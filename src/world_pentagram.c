@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include "world_expedition.h"
 #include "world_reaper.h"
+#include "world_keeper_ai.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -306,6 +307,132 @@ void world_pentagram_seat_reset(PlayerNumber plyr_idx, TbBool keep_record)
     }
     memset(s, 0, sizeof(*s));
     s->version = (uint8_t)(v + 1);
+}
+
+/******************************************************************************/
+/* A computer keeper's points (the user, 2026-12-01: enemy keepers learn the same web from the same XP, "spent by
+   personality"; their Imps were held at 13 for good). Game state: run by the simulating machine, from game state only. */
+
+/** Skills a computer keeper gets nothing from: what only a human does (the Reaper's summon, Day of Rest, Expeditions,
+ *  naming creatures, possession, the caretaker, World Bosses, the first portal in a biome) or only shows on a screen. */
+static TbBool wpg_ai_useless(int node)
+{
+    for (int k = 0; k < 2; k++)
+        switch (wpg_nodes[node].fx[k])
+        {
+        case WFX_REAPER: case WFX_DAY_OF_REST: case WFX_OMEN: case WFX_VIGIL: case WFX_LEAD_THE_CHARGE:
+        case WFX_SIEGE_MAPS: case WFX_NIGHT_WATCH: case WFX_EXPEDITION_COST: case WFX_GRAND_EXPEDITION:
+        case WFX_KEEN_EYES: case WFX_PROSPECTING_PARTY: case WFX_CULT: case WFX_RENOWN: case WFX_SCOUTS_REWARD:
+        case WFX_BOSS_SLAYER:
+            return true;
+        default:
+            break;
+        }
+    return false;
+}
+
+/** Is the node in Focus f's wing: its own, a spoke to it ("8.s1" has no Focus of its own) or a twin keystone of it. */
+static TbBool wpg_ai_in_focus(int node, int f)
+{
+    const struct WpgNode *n = &wpg_nodes[node];
+    const char *id = wpg_node_ids[node];
+    if ((n->focus == f) || (n->duo[0] == f) || (n->duo[1] == f))
+        return true;
+    return (id[0] >= '0') && (id[0] <= '9') && (id[1] == '.') && ((id[0] - '0') == f);
+}
+
+/** Learnt as far as it goes (its keystone pair picked counts for both: the other can never be learnt). */
+static TbBool wpg_ai_done(PlayerNumber plyr_idx, int node)
+{
+    const struct WpgNode *n = &wpg_nodes[node];
+    if (node == WPG_HEART_NODE)
+        return true;
+    if (n->kind == WpgK_Key)
+        return world_pentagram_group_pick(plyr_idx, n->group) >= 0;
+    return world_pentagram_points(plyr_idx, node) >= n->max;
+}
+
+/** Does tier t want the node (0: Swarm, the Imp limit; 1..nfoci: that Focus; nfoci + 1: anything of use)? */
+static TbBool wpg_ai_wants(PlayerNumber plyr_idx, int node, int t, const int8_t *foci, int nfoci)
+{
+    if ((node == WPG_HEART_NODE) || wpg_ai_done(plyr_idx, node) || wpg_ai_useless(node))
+        return false;
+    if ((wpg_nodes[node].kind == WpgK_Key) && !wpg_gate_open(plyr_idx, &wpg_nodes[node]))
+        return false; /* (a keystone's gate opens by the Focus's own points, which the tier wants anyway) */
+    if (t == 0)
+        return (wpg_nodes[node].fx[0] == WFX_IMP_CAP) || (wpg_nodes[node].fx[1] == WFX_IMP_CAP);
+    if (t <= nfoci)
+        return wpg_ai_in_focus(node, foci[t - 1]);
+    return true;
+}
+
+int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoci, uint32_t seed)
+{
+    if (!world_mode_active() || (world_pentagram_state(plyr_idx) == NULL) || (foci == NULL) || (nfoci < 0))
+        return 0;
+    const int big = 1 << 20;
+    int spent = 0;
+    for (int guard = 0; (guard < WPG_FINAL_LEVEL) && (world_pentagram_free(plyr_idx) > 0); guard++)
+    {
+        int pick = -1;
+        for (int t = 0; (t <= nfoci + 1) && (pick < 0); t++)
+        {
+            /* d[n]: the points still to learn on the way from n to the nearest node tier t wants (n's own included);
+               a node learnt to the full costs nothing to pass, the other keystone of a picked pair can't be passed */
+            static int d[WPG_NODES];
+            TbBool any = false;
+            for (int n = 0; n < WPG_NODES; n++)
+            {
+                d[n] = wpg_ai_wants(plyr_idx, n, t, foci, nfoci) ? 1 : big;
+                any |= (d[n] == 1);
+            }
+            if (!any)
+                continue;
+            for (TbBool changed = true; changed;)
+            {
+                changed = false;
+                for (int e = 0; e < WPG_EDGES; e++)
+                    for (int s = 0; s < 2; s++)
+                    {
+                        const int a = wpg_edges[e][s], b = wpg_edges[e][1 - s];
+                        if (d[a] >= big)
+                            continue;
+                        const TbBool blocked = (wpg_nodes[b].kind == WpgK_Key) && wpg_ai_done(plyr_idx, b) &&
+                            (world_pentagram_points(plyr_idx, b) == 0);
+                        if (blocked)
+                            continue;
+                        const int via = d[a] + (wpg_ai_done(plyr_idx, b) ? 0 : 1);
+                        if (via < d[b])
+                        {
+                            d[b] = via;
+                            changed = true;
+                        }
+                    }
+            }
+            uint32_t best_h = 0;
+            for (int n = 0; n < WPG_NODES; n++)
+            {
+                if ((d[n] >= big) || !world_pentagram_can_learn(plyr_idx, n) || (n == WPG_HEART_NODE))
+                    continue;
+                uint32_t h = (seed ^ ((uint32_t)n * 0x9E3779B1u)) * 0x85EBCA6Bu;
+                h ^= h >> 13;
+                if ((pick < 0) || (d[n] < d[pick]) || ((d[n] == d[pick]) && (h < best_h)))
+                {
+                    pick = n;
+                    best_h = h;
+                }
+            }
+        }
+        if (pick < 0)
+            break; /* nothing of use left to learn now (a keystone's gate shut, or the web learnt) */
+        const uint8_t b = (uint8_t)pick;
+        const int before = world_pentagram_spent(plyr_idx);
+        world_pentagram_packet_learn(plyr_idx, &b, 1);
+        if (world_pentagram_spent(plyr_idx) == before)
+            break;
+        spent++;
+    }
+    return spent;
 }
 
 /******************************************************************************/
@@ -648,7 +775,10 @@ static long wpg_strength_pct(double theirs, double ours)
 void world_pentagram_xp(PlayerNumber plyr_idx, enum WpgXpKind kind, long base, int enemy_level, PlayerNumber victim,
     MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
-    if (!world_mode_active() || (base <= 0) || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || !world_player_is_human(plyr_idx))
+    if (!world_mode_active() || (base <= 0) || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    /* humans, and since 2026-12-01 the world's computer keepers by the same rules (their points: world_keeper_ai.c) */
+    if (!world_player_is_human(plyr_idx) && !world_keeper_ai_earns_xp(plyr_idx))
         return;
     if (kind == WpgXp_Admin)
     {

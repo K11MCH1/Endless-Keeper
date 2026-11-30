@@ -22,6 +22,7 @@
 #include "thing_objects.h"
 #include "globals.h"
 #include "world_boss.h"
+#include "world_boss_roles.h"
 
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -359,6 +360,10 @@ CrAttackType creature_can_have_combat_with_creature(struct Thing *fightng, struc
     SYNCDBG(19,"Starting for %s index %d vs %s index %d",thing_model_name(fightng),(int)fightng->index,thing_model_name(enmtng),(int)enmtng->index);
     TRACE_THING(fightng);
     TRACE_THING(enmtng);
+    if (world_boss_role_fights_ranged(fightng, enmtng))
+        return AttckT_Ranged; // endless: a World Boss team's Ranged Combat creature fights the boss from afar (2026-11-30)
+    if (world_boss_role_melee_only(fightng, enmtng) && creature_has_melee_attack(fightng))
+        return AttckT_Melee; // endless: ... and a Close Combat one goes in by hand (the arena is one open room)
     TbBool can_see = false;
     if (creature_can_hear_within_distance(fightng, dist))
     {
@@ -1233,7 +1238,9 @@ TbBool set_creature_combat_state(struct Thing *fighter, struct Thing *enemy, CrA
         return false;
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(fighter);
-    if ((crconf->attack_preference == AttckT_Ranged) && creature_has_ranged_weapon(fighter))
+    // (endless: a World Boss team's Close Combat creature goes in by hand whatever its kind prefers, 2026-11-30)
+    if ((crconf->attack_preference == AttckT_Ranged) && creature_has_ranged_weapon(fighter) &&
+        !world_boss_role_melee_only(fighter, enemy))
     {
         if (add_ranged_attacker(fighter, enemy))
         {
@@ -1864,10 +1871,13 @@ long ranged_combat_move(struct Thing *thing, struct Thing *enmtng, MapCoordDelta
         }
         return false;
     }
-    if (enmdist < subtile_coord(3,0)) {
+    MapCoordDelta near_dist = subtile_coord(3,0);
+    MapCoordDelta far_dist = compute_creature_attack_range(subtile_coord(8,0), 0, cctrl->exp_level);
+    world_boss_role_distance(thing, enmtng, &near_dist, &far_dist); // endless: a World Boss team's ranged role keeps its own
+    if (enmdist < near_dist) {
         creature_retreat_from_combat(thing, enmtng, nstat, 1);
     } else
-    if (enmdist > compute_creature_attack_range(subtile_coord(8,0), 0, cctrl->exp_level)) {
+    if (enmdist > far_dist) {
         creature_move_to(thing, &enmtng->mappos, cctrl->max_speed, 0, 0);
     }
     if (!thing_in_field_of_view(thing, enmtng))
@@ -1899,6 +1909,8 @@ CrInstance get_self_spell_casting(const struct Thing *thing)
     for (int i = 0; i < game.conf.crtr_conf.instances_count; i++)
     {
         struct InstanceInfo* inst_inf = creature_instance_info_get(i);
+        if (world_boss_support_skips_self(thing, i))
+            continue; // endless: a World Boss Support's Armour, Heal and Speed go by its own rotation (2026-11-30)
         if (inst_inf->validate_source_func != 0)
         {
             ok = creature_instances_validate_func_list[inst_inf->validate_source_func]((struct Thing *)thing,
@@ -2412,7 +2424,8 @@ long melee_combat_move(struct Thing *thing, struct Thing *enmtng, long enmdist, 
             return false;
         }
         // Secondly, check if any ranged weapon is available.
-        if ((cctrl->combat_flags & (CmbtF_DoorFight|CmbtF_ObjctFight)) == 0)
+        // (endless: not for a World Boss team's Close Combat creature on its way to the boss: it closes in, 2026-11-30)
+        if (((cctrl->combat_flags & (CmbtF_DoorFight|CmbtF_ObjctFight)) == 0) && !world_boss_role_melee_only(thing, enmtng))
         {
             if (combat_has_line_of_sight(thing, enmtng, enmdist))
             {
@@ -2797,11 +2810,13 @@ long waiting_combat_move(struct Thing *figtng, struct Thing *enmtng, long enmdis
             }
         }
     }
-    if (enmdist < 768) {
+    long near_d = 768, far_d = 2048;
+    world_boss_waiting_distance(figtng, enmtng, &near_d, &far_d); // endless: waiting for a place at a World Boss: out of its reach
+    if (enmdist < near_d) {
         creature_retreat_from_combat(figtng, enmtng, retreat_crstate, 1);
         return 0;
     }
-    if (enmdist > 2048) {
+    if (enmdist > far_d) {
         creature_move_to(figtng, &enmtng->mappos, figctrl->max_speed, 0, 0);
         return 0;
     }
@@ -2909,7 +2924,9 @@ void creature_in_ranged_combat(struct Thing *creatng)
     }
     else
     {
-        weapon = get_best_ranged_offensive_weapon(creatng, dist);
+        // endless: a World Boss team's Ranged Combat creature only uses attacks that reach past a blow by hand
+        weapon = world_boss_role_fights_ranged(creatng, enmtng) ? world_boss_role_weapon(creatng, dist) :
+            get_best_ranged_offensive_weapon(creatng, dist);
         if (weapon == CrInst_NULL)
         {
             set_start_state(creatng);

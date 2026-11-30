@@ -36,6 +36,7 @@
 #include "thing_data.h"
 #include "thing_physics.h"
 #include "net_state.h"
+#include "world_boss_roles.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -163,7 +164,10 @@ static void apply_predicted_packet(struct PossessionPrediction *pred, const stru
     struct CreatureControl *cctrl = &pred->cctrl;
     apply_creature_movement_controls(&pred->thing, cctrl, pckt);
     start_predicted_instance(pred, get_packet_triggered_instance(&pred->thing, cctrl, pckt), pckt, true);
-    const CrInstance instant_id = get_packet_instant_instance(pckt);
+    CrInstance instant_id = get_packet_instant_instance(pckt);
+    if ((instant_id != CrInst_NULL) && world_boss_support_armed(&pred->thing, instant_id)) {
+        instant_id = CrInst_NULL; // endless: at a World Boss fight Armour, Heal and Speed are made ready (as packets.c)
+    }
     if ((pckt->action == PckA_CtrlCrtrSetInstnc) && (instant_id == CrInst_NULL)) {
         cctrl->active_instance_id = pckt->actn_par1;
     }
@@ -427,6 +431,11 @@ void set_packet_possession_target(struct Packet *pckt)
         inst_id = get_packet_instant_instance(pckt);
     }
     if (inst_id == CrInst_NULL) {
+        return;
+    }
+    if (world_boss_support_armed(thing, inst_id)) {
+        // endless: a ready support spell at a World Boss fight goes to the ally the aim is on (none: refused)
+        packet_set_possession_target(pckt, world_boss_support_aim(get_local_possession_view(thing), pckt->pos_x & ANGLE_MASK));
         return;
     }
     packet_set_possession_target(pckt, find_possession_target(get_local_possession_view(thing), inst_id, pckt->pos_x & ANGLE_MASK));

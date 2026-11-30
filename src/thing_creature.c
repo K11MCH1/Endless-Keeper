@@ -23,6 +23,7 @@
 
 #include "thing_creature.h"
 #include "globals.h"
+#include "world_keeper_ai.h"
 
 #include "bflib_math.h"
 #include "bflib_filelst.h"
@@ -120,6 +121,7 @@
 #include "world_hand.h"
 #include "world_expedition.h"
 #include "world_pentagram_hooks.h"
+#include "world_boss_roles.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -3611,6 +3613,7 @@ struct Thing *kill_creature(struct Thing *creatng, struct Thing *killertng, Play
     world_misdeeds_on_kill(creatng, killertng); /* endless: Misdeeds */
     world_record_kill(creatng, thing_exists(killertng) ? killertng->owner : killer_plyr_idx); /* endless: the Keeper panel */
     world_pentagram_on_kill(creatng, killertng, killer_plyr_idx); /* endless: the Pentagram */
+    world_keeper_ai_creature_died(creatng, killertng, killer_plyr_idx); /* endless: an enemy keeper's Imps lost */
 
     // 'killertng' could be a trap, so verify if it has valid creature control before increasing the kill count and adjusting its anger.
     struct CreatureControl* cctrlgrp = creature_control_get_from_thing(killertng);
@@ -4209,6 +4212,8 @@ ThingIndex find_possession_target(struct Thing *caster, CrInstance inst_id, int3
 ThingIndex get_human_controlled_creature_target(struct Thing *thing, CrInstance inst_id, const struct Packet *packet)
 {
     struct InstanceInfo *inst_inf = creature_instance_info_get(inst_id);
+    if (world_boss_support_armed(thing, inst_id))
+        return world_boss_support_target(thing, inst_id, packet); // endless: the aimed ally, or itself (right button)
 
     if((inst_inf->instance_property_flags & InstPF_SelfBuff) != 0)
     {
@@ -4249,6 +4254,13 @@ ThingIndex process_player_use_instance(struct Thing *thing, CrInstance inst_id, 
 {
     ThingIndex target_idx = get_human_controlled_creature_target(thing, inst_id, packet);
     struct InstanceInfo *inst_inf = creature_instance_info_get(inst_id);
+    if ((target_idx == 0) && world_boss_support_armed(thing, inst_id))
+    {
+        // endless: a ready support spell with no ally aimed at is not cast (nor counted as used)
+        if (is_my_player_number(thing->owner))
+            play_non_3d_sample(snd_refusal);
+        return 0;
+    }
     TbBool ok = false;
     struct Thing *target = thing_get(target_idx);
     if (flag_is_set(inst_inf->instance_property_flags, InstPF_RangedBuff) && inst_inf->validate_target_func != 0)

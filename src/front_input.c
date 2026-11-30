@@ -103,6 +103,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_expedition.h"
 #include "world_pentagram_screen.h"
 #include "world_reaper.h"
+#include "world_boss_roles.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1723,6 +1724,14 @@ static short get_creature_control_action_inputs(void)
     if (get_local_user_state()->controlled_thing_idx != 0)
     {
         short make_packet = right_button_released;
+        if (world_boss_possession_at_fight())
+        {
+            /* endless: at a World Boss fight the right button casts a ready Armour, Heal or Speed on the creature itself
+               (a packet control flag), and F leaves the creature (the user, 2026-11-30) */
+            make_packet = is_key_pressed(KC_F, KMod_DONTCARE);
+            if (make_packet)
+                clear_key_pressed(KC_F);
+        }
         struct Thing* thing = thing_get(get_local_user_state()->controlled_thing_idx);
         if (!make_packet)
         {

@@ -985,6 +985,9 @@ long get_damage_of_melee_shot(struct Thing *shotng, const struct Thing *target, 
 {
     if (NeverBlock)
         return shotng->shot.damage;
+    const long boss_chance = world_boss_blow_chance(target); /* endless: blows on a World Boss (one roll, as below) */
+    if (boss_chance >= 0)
+        return (THING_RANDOM(shotng, 256) < boss_chance) ? shotng->shot.damage : -1;
     long crdefense = calculate_correct_creature_defense(target);
     long hitchance = ((long)shotng->shot.dexterity - crdefense) / 2;
     if (hitchance < -96)

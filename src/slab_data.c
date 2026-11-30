@@ -19,6 +19,7 @@
 #include "pre_inc.h"
 #include "slab_data.h"
 #include "globals.h"
+#include "world_keeper_ai.h"
 
 #include "ariadne_update.h"
 #include "player_instances.h"
@@ -990,6 +991,8 @@ TbBool player_can_claim_slab(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabC
     }
     if (!world_rivals_may_claim(plyr_idx, slb_x, slb_y))
         return false; /* endless: a rival pair's keeper never takes its rival's home ground */
+    if (!world_keeper_ai_may_take_slab(plyr_idx, slb_x, slb_y))
+        return false; /* endless: an enemy keeper's Imps convert no foe's ground unless it attacks (world_keeper_ai.c) */
     return true;
 }
 

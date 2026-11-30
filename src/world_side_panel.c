@@ -2805,6 +2805,11 @@ static float sp_hud_u(void)
     return (float)max(16, (int)units_per_pixel) / 24.0f;
 }
 
+float world_side_hud_unit(void)
+{
+    return sp_hud_u();
+}
+
 int world_side_dial_draw(const struct TbSprite *disc, int frame)
 {
     const float u = sp_hud_u();

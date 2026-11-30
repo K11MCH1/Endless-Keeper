@@ -19,6 +19,7 @@
 #include "pre_inc.h"
 #include "creature_states_train.h"
 #include "globals.h"
+#include "world_keeper_ai.h"
 
 #include "bflib_math.h"
 
@@ -67,6 +68,8 @@ TbBool creature_can_be_trained(const struct Thing *thing)
     if (world_caretaker_active(thing->owner))
         return false;
     if (world_misdeeds_resting(thing)) /* endless: Virtues (resting after a cure: it would pay and gain nothing) */
+        return false;
+    if (world_keeper_ai_training_closed(thing->owner)) /* endless: an enemy keeper's treasury closed its Training Room */
         return false;
     if ((cctrl->exp_level >= game.conf.rules[thing->owner].rooms.training_room_max_level-1) &! (game.conf.rules[thing->owner].rooms.training_room_max_level == 0))
         return false;

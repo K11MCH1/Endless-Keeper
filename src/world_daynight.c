@@ -88,6 +88,7 @@
 #include "world_pentagram.h"
 #include "world_caretaker.h"
 #include "world_risen.h"
+#include "world_boss_roles.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -411,6 +412,7 @@ void world_daynight_draw(void)
     if ((view == PVT_CreatureContrl) || (view == PVT_CreaturePasngr))
     {
         world_boss_draw(0, -1, -1);
+        world_boss_support_draw(); /* (at a World Boss fight: the aimed ally's health bar, the "F" note; 2026-11-30) */
         return;
     }
     dn_read_lengths();

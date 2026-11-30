@@ -95,8 +95,8 @@ static TbBool truce_covers(const struct Thing *victim, PlayerNumber from, TbBool
 /** Test switch KFX_WORLD_TRUCEWATCH=n: every n turns, when something has been held off (or, with friendly fire on,
  *  let through) since the last line, how much damage between keepers at peace that is so far. */
 static int watch_every = -1;
-static long long watch_held, watch_let;
-static long watch_held_hits, watch_let_hits;
+static long long watch_held, watch_let, watch_own;
+static long watch_held_hits, watch_let_hits, watch_own_hits;
 static TbBool watch_changed;
 
 static void truce_watch(TbBool spared, HitPoints dmg)
@@ -126,12 +126,23 @@ static void truce_watch_turn(void)
         return;
     watch_changed = false;
     SYNCLOG("World truce watch: between keepers at peace so far: %lld damage held off (%ld hits), %lld let through "
-        "(%ld hits); friendly fire is %s", watch_held, watch_held_hits, watch_let, watch_let_hits,
-        world_friendly_fire() ? "on" : "off");
+        "(%ld hits); a keeper's own creatures hurt by its keeper's things: %lld (%ld hits); friendly fire is %s",
+        watch_held, watch_held_hits, watch_let, watch_let_hits, watch_own, watch_own_hits, world_friendly_fire() ? "on" : "off");
 }
 
 TbBool world_truce_no_harm(const struct Thing *victim, HitPoints dmg, PlayerNumber from)
 {
+    if (watch_every < 0)
+    {
+        const char *v = getenv("KFX_WORLD_TRUCEWATCH");
+        watch_every = (v != NULL) ? max(1, atoi(v)) : 0;
+    }
+    if ((watch_every > 0) && (victim != NULL) && (victim->class_id == TCls_Creature) && (victim->owner == from))
+    {
+        watch_own += dmg; /* (the watch: harm a keeper's own things still do its creatures - slaps among them) */
+        watch_own_hits++;
+        watch_changed = true;
+    }
     TbBool allied;
     if (!truce_covers(victim, from, &allied))
         return false;
@@ -144,6 +155,22 @@ TbBool world_truce_no_touch(const struct Thing *victim, PlayerNumber from)
 {
     TbBool allied;
     return !world_friendly_fire() && truce_covers(victim, from, &allied) && !allied;
+}
+
+TbBool world_truce_area_spares(const struct Thing *victim, PlayerNumber from)
+{
+    /* (the user, 2026-11-29: "Bile Demon Gases are doing friendly fire again. Didn't I ask you to disable Friendly Fire
+       from every source ... it should work for Single player as well": a keeper's own creatures were never covered -
+       the game's gas hits every creature in the cloud, its explosions and lightning a third as hard on the attacker's
+       own) */
+    if (world_friendly_fire() || (victim == NULL) || (victim->class_id != TCls_Creature) || (from < 0) ||
+        (from >= PLAYERS_COUNT))
+        return false;
+    TbBool allied;
+    const TbBool spared = (victim->owner == from) || truce_covers(victim, from, &allied);
+    if (spared)
+        truce_watch(true, 0);
+    return spared;
 }
 
 /** Test switch KFX_WORLD_TRUCETEST=<turn> (single player; with KFX_WORLD_PROFKEEPERS=1 and KFX_WORLD_WAKE=1 for a

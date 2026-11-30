@@ -36,6 +36,8 @@ TbBool world_side_panel_paints_page(const struct GuiMenu *gmnu);
 struct TbSprite;
 /** Whether the view's own pieces (the day's dial, the World Boss strip) are in the modern look (endless, modern). */
 TbBool world_side_hud_modern(void);
+/** The scale of the view's modern pieces (pixels a design unit): the day's dial, the World Boss strip and health bar. */
+float world_side_hud_unit(void);
 /** The modern side panel slides away (2026-11-26): its tab under the event buttons (the mouse over it; its click), TAB
  *  (true: done, the classic toggle left alone), and the game's minimap left out while the panel is away. */
 /** The message box at the foot of the view in the Molten look (2026-11-27): its drawing (true: done) and its words'

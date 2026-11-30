@@ -72,6 +72,7 @@
 #include "net_spectator.h"
 #include "creature_graphics.h"
 #include "possession_view.h"
+#include "world_boss.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -277,7 +278,11 @@ static void process_payday(void)
     int player_paid_creatures_count;
     for (plyr_idx = 0; plyr_idx < PLAYERS_COUNT; plyr_idx++)
     {
-        if (game.conf.rules[plyr_idx].gameplay.pay_day_gap <= game.pay_day_progress[plyr_idx])
+        /* endless: a payday that falls while the keeper is away at a World Boss fight waits; it comes the moment they are
+           home, for the creatures back from the fight too (the user, 2026-11-30: "save it to memory and activate it for the
+           creatures in the World Boss Event after they are teleported back to the Dungeon") */
+        if ((game.conf.rules[plyr_idx].gameplay.pay_day_gap <= game.pay_day_progress[plyr_idx]) &&
+            !world_boss_player_away(plyr_idx))
         {
             output_player_message(plyr_idx, SMsg_Payday, 0);
             game.pay_day_progress[plyr_idx] = 0;

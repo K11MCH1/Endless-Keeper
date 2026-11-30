@@ -42,9 +42,27 @@ void world_boss_turn(void);
 void world_boss_replay_due(uint32_t turn);
 /** A piece of a player's join request (the packet): three of their creatures' thing indexes, the piece's place in the
  *  list and the list's length (see world_boss.c). */
-void world_boss_packet_join(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2);
+void world_boss_packet_join(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2, uint16_t par3);
+/** The combat role (enum WorldBossRole, world_boss_roles.h) of a creature on a team at the fight; none outside one. */
+int world_boss_role_of(const struct Thing *thing);
 /** Is this player's dungeon away at a fight (no raids come for it meanwhile)? */
 TbBool world_boss_player_away(PlayerNumber plyr_idx);
+/** A creature of a keeper at a World Boss fight: no hunger, starving, needs or mood (2026-11-29). */
+TbBool world_boss_holds_needs(const struct Thing *thing);
+/** An idle creature of a keeper at the fight, in the arena: true, and it seeks no Lair, sleep or job; after a win it
+ *  walks about the arena (2026-11-30). False: the game's own idling. */
+TbBool world_boss_idle_wander(struct Thing *creatng);
+/** A blow by hand on a World Boss: its chance of landing out of 256 (-1: the game's own roll). */
+long world_boss_blow_chance(const struct Thing *target);
+/** The percent of a World Boss's armour that counts (100 for any other creature). */
+long world_boss_armour_percent(const struct Thing *thing);
+/** Harm the boss's side deals a creature at the fight, turned down to keep the pace of the team (2026-11-29). */
+HitPoints world_boss_scale_harm(const struct Thing *victim, HitPoints dmg, PlayerNumber from);
+/** Harm the boss takes, turned up to keep the pace of its fall (2026-11-29). */
+HitPoints world_boss_scale_taken(const struct Thing *victim, HitPoints dmg);
+/** A creature paused while a keeper is at a fight: its own outside the arena, and any other round its dungeon (its
+ *  Heart's surroundings or its ground). Not updated, not harmed (2026-11-29). */
+TbBool world_boss_thing_paused(const struct Thing *thing);
 /** The timer strip on the screen as last drawn (x, y, w, h; w 0: not drawn). */
 void world_boss_strip_rect(int *r);
 /** Can the strip be clicked now (the event open to join)? */
@@ -71,6 +89,9 @@ TbBool world_boss_takes_all(const struct Thing *victim);
 /** A World Boss's fight ends (it turns on another creature, or falls): its attackers without a place are let go,
  *  as those with a place are (melee: the hand-to-hand ones, else the shooters). Returns how many. */
 long world_boss_release_attackers(struct Thing *victim, TbBool melee);
+/** A creature waiting for a place in the fight against a World Boss (CmbtF_Waiting, waiting_combat_move) keeps out of
+ *  the boss's reach: its combat distance is set to between *near_d and *far_d (left as they are for any other fight). */
+void world_boss_waiting_distance(const struct Thing *fighter, const struct Thing *enemy, long *near_d, long *far_d);
 /** The chance that a blow lands, in percent of the game's own, by the blow (a shot thing): a World Boss's blows land
  *  less often (100 for any other creature's). */
 long world_boss_hit_percent(const struct Thing *shotng);

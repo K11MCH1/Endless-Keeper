@@ -38,6 +38,7 @@
 #include "config.h"
 #include "net_state.h"
 #include "world_migrate.h"
+#include "world_boss.h"
 #include "post_inc.h"
 
 // Maximum number of messages that can be queued at once.
@@ -552,6 +553,11 @@ extern "C" TbBool output_room_message(
 	/* endless worlds: while the keeper's Soul Container is carried, its creatures are away from their rooms on purpose:
 	   no "cannot reach the room it needs" (text and voice) until it is home (the user, 2026-11-19) */
 	if ((msg_kind == OMsg_RoomNoRoute) && world_migrate_quiet_room(plyr_idx, rkind)) {
+		return false;
+	}
+	/* (nor while the keeper is at a World Boss fight: its creatures are in the arena or paused at home; the user,
+	   2026-11-29: "Some of your minions are unable to reach their lairs" notifications and voice) */
+	if (((msg_kind == OMsg_RoomNoRoute) || (msg_kind == OMsg_RoomTooSmall)) && world_boss_player_away(plyr_idx)) {
 		return false;
 	}
 	netstate_event_room_message(plyr_idx, rkind, msg_kind);

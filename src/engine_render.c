@@ -76,6 +76,7 @@
 #include "world_colours.h"
 #include "world_misdeeds.h"
 #include "world_boss.h"
+#include "world_boss_roles.h"
 #include "world_migrate.h"
 #include "world_fill.h"
 #include "world_progress.h"
@@ -4938,6 +4939,26 @@ static void process_keeper_flame_on_sprite(struct BucketKindJontySprite* jspr, l
 }
 
 static unsigned short get_thing_shade(struct Thing* thing);
+/** Endless: the ally a possessed creature aims at in a World Boss fight (its support spells' target, 2026-11-30): a
+ *  yellow edge round it - its sprite drawn four times a little off, all in one yellow, just before the sprite itself. */
+static void draw_support_outline(const struct Thing *thing, short x, short y, unsigned short kspr_base, short angle,
+    unsigned char frame, long scale)
+{
+    if ((thing->class_id != TCls_Creature) || !world_boss_support_outlined(thing))
+        return;
+    const unsigned short flg_now = RendererGetDrawFlags();
+    unsigned char *remap_now = lbSpriteReMapPtr;
+    const int d = max(2, units_per_pixel * 3 / 32); /* (2 pixels at 720p, 4 at 1440p) */
+    RendererSetDrawFlags(Lb_SPRITE_REMAP);
+    lbSpriteReMapPtr = (unsigned char *)world_boss_support_outline_remap();
+    process_keeper_sprite(x - d, y, kspr_base, angle, frame, scale);
+    process_keeper_sprite(x + d, y, kspr_base, angle, frame, scale);
+    process_keeper_sprite(x, y - d, kspr_base, angle, frame, scale);
+    process_keeper_sprite(x, y + d, kspr_base, angle, frame, scale);
+    RendererSetDrawFlags(flg_now);
+    lbSpriteReMapPtr = remap_now;
+}
+
 void draw_fastview_mapwho(struct Camera *cam, struct BucketKindJontySprite *jspr)
 {
     unsigned short flg_mem;
@@ -5089,6 +5110,7 @@ void draw_fastview_mapwho(struct Camera *cam, struct BucketKindJontySprite *jspr
     {
         if (is_shown || get_my_player()->id_number == thing->owner || thing->trap.revealed)
         {
+            draw_support_outline(thing, jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, size_on_screen);
             process_keeper_sprite(jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, size_on_screen);
         }
     }
@@ -5257,11 +5279,11 @@ void fill_status_sprite_indexes(struct Thing *thing, struct CreatureControl *cct
                 {
                     stati = &game.conf.crtr_conf.states[CrSt_CreatureArrivedAtGarden];
                 }
-                else if (creature_requires_healing(thing))
+                else if (creature_requires_healing(thing) && !world_boss_holds_needs(thing)) /* endless: no sleep or pay at a World Boss fight */
                 {
                     stati = &game.conf.crtr_conf.states[CrSt_CreatureSleep];
                 }
-                else if (cctrl->paydays_owed)
+                else if (cctrl->paydays_owed && !world_boss_holds_needs(thing))
                 {
                     stati = &game.conf.crtr_conf.states[CrSt_CreatureWantsSalary];
                 }
@@ -5312,6 +5334,7 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
     }
     if (world_boss_no_flower(thing))
         return; /* endless: a World Boss's health is the bar at the top of the screen */
+    world_boss_support_status_at(thing, scrpos_x, scrpos_y); /* endless: an aimed ally's bar goes over its head */
 
     float scale_by_zoom;
     int base_size = creature_status_size * 256;
@@ -8276,6 +8299,7 @@ void draw_jonty_mapwho(struct BucketKindJontySprite *jspr)
             process_keeper_sprite(jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
             break;
         default:
+            draw_support_outline(thing, jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
             process_keeper_sprite(jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
             break;
         }

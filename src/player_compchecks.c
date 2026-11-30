@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "globals.h"
+#include "world_keeper_ai.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -256,6 +257,8 @@ int calculate_number_of_creatures_to_move(struct Dungeon *dungeon, int percent_t
 
 long computer_check_move_creatures_to_best_room(struct Computer2 *comp, struct ComputerCheck * check)
 {
+    if (world_keeper_ai_lets_creatures_be(comp->dungeon->owner))
+        return CTaskRet_Unk4; /* endless: an enemy keeper forces no creature to work (world_keeper_ai.c, 2026-11-30) */
     struct Dungeon* dungeon = comp->dungeon;
     SYNCDBG(8,"Starting for player %d",(int)dungeon->owner);
 
@@ -284,6 +287,8 @@ long computer_check_move_creatures_to_best_room(struct Computer2 *comp, struct C
 
 long computer_check_move_creatures_to_room(struct Computer2 *comp, struct ComputerCheck * check)
 {
+    if (world_keeper_ai_lets_creatures_be(comp->dungeon->owner))
+        return CTaskRet_Unk4; /* endless: nor to train (world_keeper_ai.c) */
     struct Dungeon* dungeon = comp->dungeon;
     SYNCDBG(8,"Checking player %d for move to %s", (int)dungeon->owner, room_code_name(check->secondary_parameter));
     int num_to_move = calculate_number_of_creatures_to_move(dungeon, check->primary_parameter);
@@ -371,6 +376,8 @@ long computer_check_sacrifice_diggers(struct Computer2 *comp, struct ComputerChe
 {
     SYNCDBG(8,"Starting");
     struct Dungeon* dungeon = comp->dungeon;
+    if (world_keeper_ai_lets_creatures_be(dungeon->owner))
+        return CTaskRet_Unk4; /* endless: an enemy keeper keeps its Imps alive (world_keeper_ai.c) */
     if (dungeon_invalid(dungeon) || !player_has_heart_or_needs_none(dungeon->owner)) {
         SYNCDBG(7,"Computer players %d dungeon in invalid or has no heart",(int)dungeon->owner);
         return CTaskRet_Unk4;
@@ -624,6 +631,9 @@ long computer_check_for_quick_attack(struct Computer2 *comp, struct ComputerChec
     }
     if ((check_call_to_arms(comp) != 1) || is_there_an_attack_task(comp)) {
         return CTaskRet_Unk4;
+    }
+    if (!world_keeper_ai_economy_allows_attack(dungeon->owner)) {
+        return CTaskRet_Unk4; /* endless: an enemy keeper's treasury first (world_keeper_ai.c) */
     }
     struct Room* room = get_hated_room_for_quick_attack(comp);
     if (room_is_invalid(room)) {
@@ -1372,6 +1382,8 @@ long computer_check_for_expand_room(struct Computer2 *comp, struct ComputerCheck
     }
     for (const struct ExpandRooms* expndroom = &expand_rooms[0]; expndroom->rkind != RoK_NONE; expndroom++)
     {
+        if (!world_keeper_ai_may_build_room(dungeon->owner, expndroom->rkind))
+            continue; /* endless: an enemy keeper's gold goes to Imps first (world_keeper_ai.c) */
         if (computer_check_for_expand_room_kind(comp, check, expndroom->rkind, expndroom->max_slabs, around_start)) {
             return CTaskRet_Unk1;
         }

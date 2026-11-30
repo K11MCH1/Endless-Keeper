@@ -3309,7 +3309,8 @@ void world_add_player_xp(PlayerNumber plyr_idx, uint32_t xp)
     SYNCLOG("World: player %d was given %u XP: %u XP, level %d", (int)plyr_idx, (unsigned)xp, (unsigned)wpl_xp[plyr_idx], after);
     if (after > before)
     {
-        server_admin_player_event(plyr_idx, "%s reached level %d", server_admin_player_name(plyr_idx), after);
+        if (world_player_is_human(plyr_idx)) /* (computer keepers level too since 2026-12-01: not news for the console) */
+            server_admin_player_event(plyr_idx, "%s reached level %d", server_admin_player_name(plyr_idx), after);
         world_perks_level_reached(plyr_idx, after);
     }
 }

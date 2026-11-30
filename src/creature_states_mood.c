@@ -19,6 +19,7 @@
 #include "pre_inc.h"
 #include "creature_states_mood.h"
 #include "globals.h"
+#include "world_boss.h"
 
 #include "bflib_math.h"
 #include "bflib_sound.h"
@@ -239,6 +240,8 @@ void anger_increase_creature_anger_f(struct Thing *creatng, long anger, AnnoyMot
        their mood does not sink until it is home (the user, 2026-11-19) */
     if (world_migrate_state(creatng->owner) != WMig_None)
         return;
+    if (world_boss_holds_needs(creatng))
+        return; /* (nor while its keeper is at a World Boss fight: the user, 2026-11-29, "mood should be disabled") */
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     if (anger_free_for_anger_increase(creatng))
     {

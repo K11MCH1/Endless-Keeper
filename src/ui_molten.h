@@ -72,11 +72,13 @@ void um_icon_draw(struct UiCanvas *c, long spr_idx, float x0, float y0, float x1
 /** A window painted on a canvas and shown each frame: on OpenGL/Vulkan as a true-colour picture over the UI, in
  *  software reduced to the palette and copied into the screen. Painted again only when its key (all that it shows)
  *  changes. */
-/** The picture slots (UIImage.h): over the game's UI 0-9, under it 10-15 (each group drawn in this order) */
+/** The picture slots (UIImage.h): over the game's UI 0-11, under it 12-18 (each group drawn in this order) */
 enum UmSlot {
     UmSl_KeeperPanel = 0, UmSl_Library = 1, UmSl_LibraryTip = 2, UmSl_Compass = 3, UmSl_Menu = 4, UmSl_Menu2 = 5,
-    UmSl_Front = 6, UmSl_Front2 = 7, UmSl_Tooltip = 8, UmSl_Spare = 9,
-    UmSl_SideGlass = 10, UmSl_Side = 11, UmSl_Gold = 12, UmSl_Events = 13, UmSl_Dial = 14, UmSl_Boss = 15
+    UmSl_Front = 6, UmSl_Front2 = 7, UmSl_Tooltip = 8, UmSl_Spare = 9, UmSl_BossWindow = 10, UmSl_BossTip = 11,
+    UmSl_SideGlass = 12, UmSl_Side = 13, UmSl_Gold = 14, UmSl_Events = 15, UmSl_Dial = 16, UmSl_Boss = 17,
+    UmSl_BossBar = 18, UmSl_AllyBar = 19, /* (the ally aimed at in possession at a World Boss fight: 2026-11-30) */
+    UmSl_Note = 20 /* (the "F" note at the top of the view in that possession) */
 };
 
 /** A part of a window: where it is on its canvas (pixels, with room for its glow or shadow) and a hash of what it

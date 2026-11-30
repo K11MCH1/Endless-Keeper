@@ -22,6 +22,7 @@
 #include "bflib_basics.h"
 #include "bflib_math.h"
 #include "globals.h"
+#include "world_boss.h"
 #include "bflib_sound.h"
 #include "packets.h"
 #include "light_data.h"
@@ -2660,6 +2661,8 @@ TbBool electricity_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, c
         max_dist = max_dist * game.conf.rules[tngsrc->owner].magic.friendly_fight_area_range_percent / 100;
         max_damage = max_damage * game.conf.rules[tngsrc->owner].magic.friendly_fight_area_damage_percent / 100;
     }
+    if (world_truce_area_spares(tngdst, owner))
+        max_damage = 0; /* endless: friendly fire off: no harm to its own or its allies' creatures */
     MapCoordDelta distance = get_chessboard_distance(pos, &tngdst->mappos);
     if (distance < max_dist)
     {
@@ -3732,6 +3735,8 @@ TbBool update_thing(struct Thing *thing)
     TRACE_THING(thing);
     if (thing_is_invalid(thing))
         return false;
+    if (world_boss_thing_paused(thing))
+        return true; /* endless: paused while its keeper (or the keeper whose dungeon it stands by) is at a World Boss fight */
 
     TbBool falling = flag_is_set(thing->state_flags, TF1_FallingIntoAbyss);
     if (falling) {

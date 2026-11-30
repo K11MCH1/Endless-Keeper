@@ -40,6 +40,7 @@
 #include "config_players.h"
 #include "player_instances.h"
 #include "world_migrate.h"
+#include "world_boss.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -114,6 +115,10 @@ EventIndex event_create_event_or_update_nearby_existing_event(MapCoord map_x, Ma
        reach by its move (world_migrate.c; the target is the room kind) */
     if (((evkind == EvKind_WorkRoomUnreachable) || (evkind == EvKind_StorageRoomUnreachable)) &&
         world_migrate_quiet_room(dngn_id, (RoomKind)target))
+        return 0;
+    /* ... nor any "cannot reach / no room" icon while the keeper is away at a World Boss fight (the user, 2026-11-30) */
+    if (((evkind == EvKind_WorkRoomUnreachable) || (evkind == EvKind_StorageRoomUnreachable) ||
+         (evkind == EvKind_NoMoreLivingSet) || (evkind == EvKind_TreasureRoomFull)) && world_boss_player_away(dngn_id))
         return 0;
     short range = (evkind == EvKind_HeartAttacked) ? 35 : 5;
     struct Event* event = get_event_nearby_of_type_for_player(map_x, map_y, subtile_coord(range, 0), evkind, dngn_id);

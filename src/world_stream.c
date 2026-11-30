@@ -213,6 +213,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_EXPEDITION 0x31505845u /* "EXP1": the Expedition spell's expeditions and marks (world_expedition.c) */
 #define WORLD_EXTRA_SPAWNPORTAL 0x314F5046u /* "FPO1": the portal each keeper's creatures come from (world_spawn_portal) */
 #define WORLD_EXTRA_RIVALS 0x31564952u    /* "RIV1": the rival pairs' truces and reinforcements (world_rivals.c) */
+#define WORLD_EXTRA_KEEPERXP 0x3150584Bu /* "KXP1": each world keeper's Pentagram XP while it holds no seat (world_keeper_ai.c) */
 #define WORLD_EXTRA_SETPIECES 0x32435053u /* "SPC2": the set pieces decided (world_setpiece.c) */
 #define WORLD_EXTRA_SPSCRIPTS 0x31535053u /* "SPS1": the set pieces' scripts (after SPC2) */
 static void world_extras_reset(void);
@@ -4181,6 +4182,7 @@ static void setup_keepers(void)
         }
         game.conf.rules[p].gameplay.heart_required = 1;
         wk->set_up = 1;
+        world_keeper_ai_slot_taken(p, k); /* its Pentagram XP and web (2026-12-01) */
         if (wk->state < WKSt_Passive)
             wk->state = WKSt_Passive;
         SYNCLOG("World: keeper@%d,%d set up as player %d (passive, threat radius %d)", (int)wk->id.start_cx,
@@ -4288,6 +4290,7 @@ static void keeper_release_slot(int k)
     const PlayerNumber p = wk->slot;
     struct PlayerInfo *player = get_player(p);
     struct Dungeon *dungeon = get_players_num_dungeon(p);
+    world_keeper_ai_slot_released(p, k); /* its Pentagram XP kept for it, the seat's web emptied (2026-12-01) */
     if (wk->set_up && !dungeon_invalid(dungeon) && (wk->state != WKSt_Destroyed))
         wk->money = (int32_t)max((GoldAmount)0, dungeon->offmap_money_owned);
     struct Computer2 *comp = get_computer_player(p);
@@ -12742,6 +12745,8 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_CRUSADE, world_crusade_save_size, world_crusade_save, world_crusade_load, world_crusade_reset},
     {WORLD_EXTRA_ALARM, world_alarm_save_size, world_alarm_save, world_alarm_load, world_alarm_reset},
     {WORLD_EXTRA_KEEPERAI, world_keeper_ai_save_size, world_keeper_ai_save, world_keeper_ai_load, world_keeper_ai_reset},
+    {WORLD_EXTRA_KEEPERXP, world_keeper_ai_xp_save_size, world_keeper_ai_xp_save, world_keeper_ai_xp_load,
+        world_keeper_ai_xp_reset},
     {WORLD_EXTRA_FIRES, world_watchfire_save_size, world_watchfire_save, world_watchfire_load, world_watchfire_reset},
     {WORLD_EXTRA_DARK, world_dark_save_size, world_dark_save, world_dark_load, world_dark_reset},
     {WORLD_EXTRA_RECORD, world_record_save_size, world_record_save, world_record_load, world_record_reset},

@@ -22,8 +22,10 @@
 /** Pictures a frame may hold, drawn in slot order (a window, its tooltip over it). Slots from UI_IMAGE_UNDER on are
  *  drawn under the game's UI instead, at the start of its layer (the side panel's glass: the game's minimap and
  *  tooltips over it, as over the panel art); the others over it, after the front overlay. */
-#define UI_IMAGE_SLOTS 16
-#define UI_IMAGE_UNDER 10
+#define UI_IMAGE_SLOTS 21 /* (16 until 2026-11-29: the World Boss window, its tooltip and its health bar have their own;
+                             21 since 2026-11-30: the ally's health bar and the "F" note in possession at a World Boss
+                             fight) */
+#define UI_IMAGE_UNDER 12
 
 struct UIImageFrame {
     bool on = false;

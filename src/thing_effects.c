@@ -35,6 +35,7 @@
 #include "front_simple.h"
 #include "game_legacy.h"
 #include "globals.h"
+#include "world_truce.h"
 #include "gui_soundmsgs.h"
 #include "gui_topmsg.h"
 #include "keeperfx.hpp"
@@ -1051,6 +1052,8 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
             max_dist = max_dist * game.conf.rules[owner].magic.friendly_fight_area_range_percent / 100;
             max_damage = max_damage * game.conf.rules[owner].magic.friendly_fight_area_damage_percent / 100;
         }
+        if (world_truce_area_spares(tngdst, owner))
+            max_damage = 0; /* endless: friendly fire off: no harm to its own or its allies' creatures (the push stays) */
         MapCoordDelta distance = get_2d_distance(pos, &tngdst->mappos);
         if (distance <= max_dist)
         {
@@ -1331,12 +1334,15 @@ void word_of_power_affecting_area(struct Thing *efftng, struct Thing *tngsrc, st
     if (stl_ymax > game.map_subtiles_y) {
       stl_ymax = game.map_subtiles_y;
     }
+    /* endless: a World Boss's Word of Power throws back and harms nobody (the user, 2026-11-29: "The Boss's Word of Power
+       was never supposed to damage anyone. Just knock them back.") */
+    const HitPoints area_damage = world_boss_takes_all(tngsrc) ? 0 : shotst->area_damage;
     for (long stl_y = stl_ymin; stl_y <= stl_ymax; stl_y++)
     {
         for (long stl_x = stl_xmin; stl_x <= stl_xmax; stl_x++)
         {
             struct Map* mapblk = get_map_block_at(stl_x, stl_y);
-            explosion_effect_affecting_map_block(efftng, tngsrc, mapblk, max_dist, shotst->area_damage, shotst->area_blow, shotst);
+            explosion_effect_affecting_map_block(efftng, tngsrc, mapblk, max_dist, area_damage, shotst->area_blow, shotst);
         }
     }
     world_boss_wop_cast(tngsrc, pos, max_dist); /* endless: ... and throws creatures further back */
@@ -1485,6 +1491,8 @@ TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, 
     } else {
         return affected;
     }
+    if (world_truce_area_spares(tngdst, tngsrc->owner))
+        return affected; /* endless: friendly fire off: a keeper's gas spares its own and its allies' creatures */
     if (line_of_sight_3d(pos, &tngdst->mappos))
     {
         // Note that gas has no distinction over friendly and enemy fire

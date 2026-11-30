@@ -116,6 +116,7 @@
 #include "world_pages.h"
 #include "net_state.h"
 #include "world_boss.h"
+#include "world_boss_roles.h"
 #include "world_watchfire.h"
 #include "world_keeper_panel.h"
 #include "world_fill.h"
@@ -456,6 +457,7 @@ TbBool packet_action_has_camera_position(enum TbPacketAction action)
     case PckA_ApplyRoomspaceDigTag:
     case PckA_SetTimestamp:
     case PckA_ZoomFromMap:
+    case PckA_WorldBossJoin: /* (endless: par3 carries the combat roles of the piece's three creatures, 2026-11-30) */
         return false;
     default:
         return true;
@@ -934,7 +936,7 @@ TbBool process_user_global_packet_action(NetUserId user)
       return 1;
   case PckA_WorldBossJoin:
       if (!netstate_thin_mode() || network_is_host())
-          world_boss_packet_join(plyr_idx, (uint32_t)pckt->actn_par1, (uint32_t)pckt->actn_par2);
+          world_boss_packet_join(plyr_idx, (uint32_t)pckt->actn_par1, (uint32_t)pckt->actn_par2, (uint16_t)pckt->actn_par3);
       return 1;
   case PckA_QuitToMainMenu:
       if ((user == get_local_user()) && !replay.load_enable)
@@ -1526,6 +1528,10 @@ CrInstance get_packet_triggered_instance(const struct Thing *thing, const struct
     if ((pckt->control_flags & PCtr_LBtnRelease) != 0) {
         return cctrl->active_instance_id;
     }
+    // endless: at a World Boss fight the right button casts a ready Armour, Heal or Speed on the creature itself
+    if (((pckt->control_flags & PCtr_RBtnRelease) != 0) && world_boss_support_armed(thing, cctrl->active_instance_id)) {
+        return cctrl->active_instance_id;
+    }
     // Button is held down - check whether the instance has auto-repeat
     const struct InstanceInfo *inst_inf = creature_instance_info_get(cctrl->active_instance_id);
     if (((pckt->control_flags & PCtr_LBtnHeld) != 0) && ((inst_inf->instance_property_flags & InstPF_RepeatTrigger) != 0)) {
@@ -1606,6 +1612,8 @@ void process_user_creature_control_packet_action(NetUserId user)
       if (creature_control_invalid(cctrl))
         break;
       inst_id = get_packet_instant_instance(pckt);
+      if ((inst_id != CrInst_NULL) && world_boss_support_armed(thing, inst_id))
+        inst_id = CrInst_NULL; // endless: at a World Boss fight Armour, Heal and Speed are made ready, not cast at once
       if (inst_id == CrInst_NULL) {
         cctrl->active_instance_id = pckt->actn_par1;
       } else if (possession_instance_can_start(thing, cctrl, inst_id, get_gameturn(), pckt, false)) {

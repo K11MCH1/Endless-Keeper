@@ -92,6 +92,10 @@ void world_pentagram_packet_learn(PlayerNumber plyr_idx, const uint8_t *nodes, i
 void world_pentagram_packet_reset(PlayerNumber plyr_idx);
 /** A seat starts again (keep_record) or gets a new player (!keep_record: the web goes too). */
 void world_pentagram_seat_reset(PlayerNumber plyr_idx, TbBool keep_record);
+/** A computer keeper spends its free points (2026-12-01): Swarm first, then the Foci in `foci` (best first), then the
+ *  rest, each point on the learnable node nearest what it wants; `seed` tells keepers of one personality apart.
+ *  Returns the points spent. */
+int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoci, uint32_t seed);
 
 /* This machine: asking for points (queued, sent as packets a turn at a time) */
 void world_pentagram_send_learn(const uint8_t *nodes, int count);

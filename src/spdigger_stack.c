@@ -20,6 +20,7 @@
 #include "spdigger_stack.h"
 
 #include "globals.h"
+#include "world_keeper_ai.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -99,6 +100,8 @@ TbBool add_to_dungeon_imp_stack_using_pos(SubtlCodedCoords stl_num, SpDiggerTask
     SYNCDBG(19,"Task %d at %d,%d",(int)task_type,(int)stl_num_decode_x(stl_num),(int)stl_num_decode_y(stl_num));
     if (dungeon->digger_stack_length >= DIGGER_TASK_MAX_COUNT)
         return false;
+    if (!world_keeper_ai_imp_job_ok(dungeon->owner, stl_num_decode_x(stl_num), stl_num_decode_y(stl_num), task_type))
+        return true; /* endless: an enemy keeper's Imps take no job beside a foe (world_keeper_ai.c); the list goes on */
     dstack = &dungeon->digger_stack[dungeon->digger_stack_length];
     dungeon->digger_stack_length++;
     dstack->stl_num = stl_num;
@@ -821,6 +824,8 @@ long check_place_to_pretty_excluding(struct Thing *creatng, MapSlabCoord slb_x, 
     }
     if (!world_rivals_may_claim(creatng->owner, slb_x, slb_y))
         return 0; /* endless: a rival pair's keeper never claims its rival's third of the battlefield */
+    if (!world_keeper_ai_may_take_slab(creatng->owner, slb_x, slb_y))
+        return 0; /* endless: nor an enemy keeper's Imps the path beside a foe's ground (world_keeper_ai.c) */
     struct Thing *thing;
     long i;
     unsigned long k;

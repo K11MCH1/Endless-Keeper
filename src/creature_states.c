@@ -731,6 +731,10 @@ TbBool creature_can_be_set_unconscious(const struct Thing *creatng, const struct
     {
         return false;
     }
+    if (world_boss_takes_all(creatng))
+    {
+        return false; /* endless: a World Boss falls; knocked out it stayed "alive" and its fight never ended */
+    }
     if (THING_RANDOM(creatng, 100) >= game.conf.rules[creatng->owner].creature.stun_without_prison_chance)
     {
         if (!player_has_room_of_role(killertng->owner, RoRoF_Prison))
@@ -1911,6 +1915,8 @@ short creature_doing_nothing(struct Thing *creatng)
         internal_set_thing_state(creatng, CrSt_MadKillingPsycho);
         return 1;
     }
+    if (world_boss_idle_wander(creatng)) /* endless: at a World Boss fight no Lair, sleep or job; it walks about after a win */
+        return 1;
     if (!creature_has_lair_room(creatng) && creature_can_do_healing_sleep(creatng) && creature_free_for_sleep(creatng, CrSt_CreatureWantsAHome))
     {
         if ((get_gameturn() - cctrl->tasks_check_turn > 128))
@@ -5681,6 +5687,10 @@ void process_person_moods_and_needs(struct Thing *thing)
     if (creature_is_leaving_and_cannot_be_stopped(thing))
     {
         return;
+    }
+    if (world_boss_holds_needs(thing))
+    {
+        return; /* endless: at a World Boss fight no hunger, no starving, no needs (the user, 2026-11-29) */
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     /* endless worlds: while its keeper's Soul Container is carried the creatures stay with it: they don't get hungry,

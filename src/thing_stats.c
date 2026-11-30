@@ -33,6 +33,7 @@
 #include "game_legacy.h"
 #include "game_merge.h"
 #include "globals.h"
+#include "world_boss.h"
 #include "player_data.h"
 #include "player_instances.h"
 #include "player_utils.h"
@@ -797,6 +798,7 @@ long calculate_correct_creature_armour(const struct Thing *thing)
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     long max_param = compute_creature_max_armour(crconf->armour, cctrl->exp_level);
+    max_param = max_param * world_boss_armour_percent(thing) / 100; /* endless: a World Boss's armour */
     long armour_cap = 204;
     if (creature_under_spell_effect(thing, CSAfF_Armour))
     {
@@ -1245,6 +1247,10 @@ HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber
         return 0;
     if (world_truce_no_harm(thing, dmg, dealing_plyr_idx))
         return 0; /* endless: keepers who are allied or truced cannot hurt each other's creatures (friendly fire off) */
+    if (world_boss_thing_paused(thing))
+        return 0; /* endless: what stands round a dungeon whose keeper is at a World Boss fight is paused, unharmed */
+    dmg = world_boss_scale_harm(thing, dmg, dealing_plyr_idx); /* endless: a World Boss's harm kept to the team's pace */
+    dmg = world_boss_scale_taken(thing, dmg); /* endless: ... and the harm it takes kept to the pace of its fall */
     lua_on_apply_damage_to_thing(thing, dmg, dealing_plyr_idx);
 
     HitPoints cdamage;

@@ -50,6 +50,11 @@ TbBool world_truce_no_harm(const struct Thing *victim, HitPoints dmg, PlayerNumb
  *  keeper's spell picks its target (can_cast_power_on_thing). */
 TbBool world_truce_no_touch(const struct Thing *victim, PlayerNumber from);
 
+/** Does an area attack of `from`'s (gas, an explosion, electricity) spare this creature? Yes when friendly fire is off
+ *  and the creature is `from`'s own or its keeper is at peace with `from` (2026-11-29: friendly fire from every
+ *  source, single player too). Asked in the gas, explosion and electricity code before harm or a spell is dealt. */
+TbBool world_truce_area_spares(const struct Thing *victim, PlayerNumber from);
+
 /** Every turn (a test switch only; see world_truce.c). */
 void world_truce_turn(void);
 /** A new world or a load. */
