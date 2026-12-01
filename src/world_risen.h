@@ -26,6 +26,10 @@ enum WorldRisenKind {
  *  a world day and its night. True when one of that kind (model) rises now: the keeper has fewer than 4 and the events
  *  kept reach (the ones it has + 1) x base_needed, which are used up. */
 TbBool world_risen_counts(PlayerNumber plyr_idx, int kind, int base_needed, ThingModel model);
+/** Looked at only (nothing changes): the events of that kind kept now for the keeper and how many of that kind (model)
+ *  it owns. The next one rises at (owned + 1) x base_needed events, none at world_risen_cap() owned. */
+void world_risen_state(PlayerNumber plyr_idx, int kind, ThingModel model, int *kept, int *owned);
+int world_risen_cap(void);
 
 /** Test switch KFX_WORLD_RISENTEST (world_risen.c); called every world turn. */
 void world_risen_test_turn(void);

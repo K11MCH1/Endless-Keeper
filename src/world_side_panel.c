@@ -495,6 +495,39 @@ static void sp_tab_rect(float *r)
 
 void world_side_panel_place(void)
 {
+    {
+        /* test switch KFX_WORLD_SIDETEST (any value): from turn 61 to 100 each button placed the last time is looked
+           at before it is placed again. One that something else has moved since (a maintain function of the classic
+           panel) answers the pointer where it is not drawn: the Query button did, 2026-12-01. Logged once. */
+        static int check = -1, moved = 0, moved_role = 0, looked = 0;
+        if (check < 0)
+            check = (getenv("KFX_WORLD_SIDETEST") != NULL) ? 1 : 0;
+        if ((check == 1) && sp_placed && (game.play_gameturn > 60))
+        {
+            for (int role = 1; role < SpR_Count; role++)
+            {
+                const struct GuiButton *b = sp_btn[role];
+                if ((b == NULL) || ((b->flags & LbBtnF_Active) == 0))
+                    continue;
+                float r[4];
+                sp_role_rect(role, r);
+                looked++;
+                if ((b->scr_pos_x != (short)sp_px(sp_ox + r[0] * sp_u)) || (b->scr_pos_y != (short)sp_px(sp_oy + r[1] * sp_u)) ||
+                    (b->pos_x != b->scr_pos_x) || (b->pos_y != b->scr_pos_y))
+                {
+                    moved++;
+                    if (moved_role == 0)
+                        moved_role = role;
+                }
+            }
+            if (game.play_gameturn > 100)
+            {
+                SYNCLOG("World: side panel test - buttons looked at %d times, found moved from where they are drawn %d times (first: role %d, the Information tab's begin at %d)",
+                    looked, moved, moved_role, (int)SpR_Q0);
+                check = 0;
+            }
+        }
+    }
     if (world_side_hud_modern())
         sp_animate();
     else
@@ -2894,7 +2927,8 @@ int world_side_dial_draw(const struct TbSprite *disc, int frame)
 
 void world_side_boss_strip(int y, const char *left, const char *right, TbBool clickable, TbBool hover, int *box)
 {
-    const float u = sp_hud_u();
+    const float hu = sp_hud_u();
+    const float u = hu * 0.8f; /* (80% of the side panel's size, its words and sparkles too: the user, 2026-12-01) */
     const TbBool flat = um_host_flat();
     const int edge = (int)MyScreenWidth; /* (against the screen's very edge: the user; its words inside the safe area) */
     const float inset = (float)max(0, edge - ui_safe_right_edge());
@@ -2902,7 +2936,7 @@ void world_side_boss_strip(int y, const char *left, const char *right, TbBool cl
     const int m = flat ? 0 : (int)ceilf(14.0f * u);
     const int x0 = edge - sw - m, y0 = max(0, y - m);
     const int w = edge - x0, h = y + sh + m - y0;
-    const int slid = sp_right_slide(u); /* (TAB: off to the right, with the dial) */
+    const int slid = sp_right_slide(hu); /* (TAB: off to the right, with the dial) */
     if (sp_right_away())
     {
         box[2] = 0; /* (slid away and still: not painted, and its button goes) */

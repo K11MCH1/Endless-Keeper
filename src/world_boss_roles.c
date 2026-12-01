@@ -24,11 +24,12 @@
  *     - Support (2026-11-30, the user: "whatever their default combat role is, they will prioritise Supporting while
  *       fighting"): a Support creature that has Armour, Heal or Speed casts them on its allies at the fight, at the
  *       power and for the time of its own level, whenever one is ready and somebody needs it; else it fights as the
- *       game would have it. Heal: not those at full health; itself first, then the lowest health. Armour: not those
- *       under Armour; the highest armour first. Speed: not those under Speed; the nearest to the boss first. Its own
- *       cooldowns, an ally within RANGED_HEAL's reach (5120). In possession at the fight (any creature on a team) the
- *       three are made ready instead of cast at once: the left button casts at the ally the aim is on (yellow outline,
- *       its health bar over it), the right button on the creature itself, and F leaves the creature.
+ *       game would have it. Heal: not those at full health; itself first when below half its health (else never
+ *       itself), then the lowest health. Armour: not those under Armour; the highest armour first. Speed: not those
+ *       under Speed; the nearest to the boss first. Its own cooldowns, an ally within RANGED_HEAL's reach (5120) in
+ *       any direction. In possession at the fight (any creature on a team) the three are made ready instead of cast at
+ *       once: the left button casts at the ally the aim is on (yellow outline, its health bar over it), the right
+ *       button on the creature itself, and F leaves the creature.
  *     The full note: docs/world-boss-roles.md.
  */
 /******************************************************************************/
@@ -241,7 +242,8 @@ TbBool world_boss_role_stands_off(const struct Thing *thing, const struct Thing 
 enum { WBS_HEAL = 0, WBS_ARMOUR, WBS_SPEED, WBS_COUNT };
 static const char *const wbs_inst_names[WBS_COUNT] = {"HEAL", "ARMOUR", "SPEED"};
 static const char *const wbs_spell_names[WBS_COUNT] = {"SPELL_HEAL", "SPELL_ARMOUR", "SPELL_SPEED"};
-#define WBS_REACH 5120               /* an ally within this (RANGED_HEAL's reach, 20 subtiles) */
+#define WBS_REACH 5120               /* an ally within this, in any direction (RANGED_HEAL's reach, 20 subtiles) */
+#define WBS_SELF_HEAL_PERCENT 50     /* a Support heals itself only below this much of its health (the user, 2026-12-01) */
 #define WBS_EVERY 4                  /* a Support creature looks for someone to help this often (turns) */
 #define WBS_AIM_ANGLE 39             /* the aim is on an ally within this of it (possession's own target search) */
 #define WBS_LINES 24                 /* watch lines about casts, a fight */
@@ -341,11 +343,13 @@ static long wbs_want(const struct Thing *caster, const struct Thing *t, const st
     switch (s)
     {
     case WBS_HEAL:
-        /* (not those at full health; the caster itself first, then the lowest health) */
+        /* (not those at full health; the caster itself first when it is below half its health, else not at all (the
+           user, 2026-12-01: it had come first at any scratch, and Dragons never healed their buddies); then the lowest
+           health) */
         if (t->health >= tctrl->max_health)
             return -1;
         if (t->index == caster->index)
-            return 2000000L;
+            return ((long)t->health * 100 < (long)tctrl->max_health * WBS_SELF_HEAL_PERCENT) ? 2000000L : -1;
         return 1000000L - (long)t->health * 1000 / max(1L, (long)tctrl->max_health);
     case WBS_ARMOUR:
         /* (not those under Armour already; the highest armour first) */
@@ -421,9 +425,13 @@ void world_boss_support_turn(struct Thing *thing, const struct Thing *boss)
         {
             wbs_lines++;
             const struct CreatureControl *tctrl = creature_control_get_from_thing(target);
-            SYNCLOG("World boss support: %s (index %d, level %d) casts %s on %s (index %d): health %ld of %ld, armour %ld, "
-                "%ld from the boss%s%s", thing_model_name(thing), (int)thing->index, (int)cctrl->exp_level + 1, wbs_inst_names[s],
-                (target == thing) ? "itself" : thing_model_name(target), (int)target->index, (long)target->health,
+            const long apart = (long)get_2d_distance(&thing->mappos, &target->mappos);
+            const TbBool behind = (target != thing) &&
+                (get_angle_difference(get_angle_xy_to(&thing->mappos, &target->mappos), thing->move_angle_xy) > DEGREES_90);
+            SYNCLOG("World boss support: %s (index %d, level %d) casts %s on %s (index %d, %ld from it%s): health %ld of %ld, "
+                "armour %ld, %ld from the boss%s%s", thing_model_name(thing), (int)thing->index, (int)cctrl->exp_level + 1, wbs_inst_names[s],
+                (target == thing) ? "itself" : thing_model_name(target), (int)target->index, apart, behind ? ", behind it" : "",
+                (long)target->health,
                 creature_control_invalid(tctrl) ? 0L : (long)tctrl->max_health, calculate_correct_creature_armour(target),
                 (boss != NULL) ? (long)get_2d_distance(&target->mappos, &boss->mappos) : -1L,
                 creature_under_spell_effect(target, CSAfF_Armour) ? ", under Armour" : "",

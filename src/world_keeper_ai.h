@@ -39,6 +39,11 @@ TbBool world_keeper_ai_training_closed(PlayerNumber plyr_idx);
 TbBool world_keeper_ai_lets_creatures_be(PlayerNumber plyr_idx);
 /** May KeeperFX's room processes build (or grow) a room of this kind now? */
 TbBool world_keeper_ai_may_build_room(PlayerNumber plyr_idx, RoomKind rkind);
+/** The player's Defensive assistant drops no creature and calls to arms only on a breach (its own call): true when this
+ *  drop (call_to_arms false) or Call To Arms is held back. KeeperFX's own drop and Call To Arms tasks ask. */
+TbBool world_keeper_ai_assist_holds_back(PlayerNumber plyr_idx, TbBool call_to_arms);
+/** Does the brain lay out this keeper's rooms itself (world_layout.c)? KeeperFX's room building and expanding ask. */
+TbBool world_keeper_ai_layout_builds(PlayerNumber plyr_idx);
 /** Does its treasury allow an attack (KeeperFX's quick attack asks)? */
 TbBool world_keeper_ai_economy_allows_attack(PlayerNumber plyr_idx);
 /** A creature died (kill_creature): its Imps' deaths are counted and logged. */

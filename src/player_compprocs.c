@@ -361,7 +361,8 @@ long computer_check_any_room(struct Computer2 *comp, struct ComputerProcess *cpr
         }
         return CProcRet_Wait;
     }
-    if (!world_keeper_ai_may_build_room(dungeon->owner, cproc->process_configuration_value_4))
+    if (world_keeper_ai_layout_builds(dungeon->owner) ||
+        !world_keeper_ai_may_build_room(dungeon->owner, cproc->process_configuration_value_4))
         return CProcRet_Wait; /* endless: an enemy keeper's gold goes to Imps first (world_keeper_ai.c, 2026-11-30) */
     long num_build_tasks = count_no_room_build_tasks(comp);
     if (num_build_tasks >= comp->max_room_build_tasks) {

@@ -57,6 +57,8 @@ void world_progress_client_turn(void);
 int world_progress_books_of(const struct WgStructRef *ref, uint64_t world_seed, TbBool guaranteed, uint8_t *box_kind);
 /** The object model of a research book (0 when the map pack doesn't have it). */
 ThingModel world_progress_book_model(void);
+/** Is it a research or lore book (read by a click: world_progress_activate)? */
+TbBool world_progress_is_book(const struct Thing *thing);
 /** Registers the built-in icons (custom_sprites.c, with the other built-in icons). */
 void world_progress_register_icons(void);
 /** The full map's icon for this thing when it differs from its object's MapIcon (a level-up lore book: its own icon,

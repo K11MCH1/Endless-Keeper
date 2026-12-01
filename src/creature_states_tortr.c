@@ -331,6 +331,9 @@ void convert_tortured_creature_owner(struct Thing *creatng, PlayerNumber new_own
     } else if (is_my_player_number(creatng->owner)) {
         output_message(SMsg_CreatureJoinedEnemy, 0);
     }
+    if (world_mode_active())
+        SYNCLOG("World: torture converts %s index %d (level %d) of player %d to player %d", thing_model_name(creatng),
+            (int)creatng->index, (int)creature_control_get_from_thing(creatng)->exp_level + 1, (int)creatng->owner, (int)new_owner);
     change_creature_owner(creatng, new_owner);
     anger_set_creature_anger_all_types(creatng, 0);
     struct Dungeon* dungeon = get_dungeon(new_owner);

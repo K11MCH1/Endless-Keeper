@@ -141,6 +141,8 @@
 #include "world_keeper_panel.h"
 #include "world_level_window.h"
 #include "world_keeper_ai.h"
+#include "world_aih.h"
+#include "world_layout.h"
 #include "world_rivals.h"
 #include "world_pentagram.h"
 #include "world_pentagram_screen.h"
@@ -213,6 +215,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_EXPEDITION 0x31505845u /* "EXP1": the Expedition spell's expeditions and marks (world_expedition.c) */
 #define WORLD_EXTRA_SPAWNPORTAL 0x314F5046u /* "FPO1": the portal each keeper's creatures come from (world_spawn_portal) */
 #define WORLD_EXTRA_RIVALS 0x31564952u    /* "RIV1": the rival pairs' truces and reinforcements (world_rivals.c) */
+#define WORLD_EXTRA_LAYOUT 0x3159414Cu   /* "LAY1": each seat's layout plan (world_layout.c) */
 #define WORLD_EXTRA_KEEPERXP 0x3150584Bu /* "KXP1": each world keeper's Pentagram XP while it holds no seat (world_keeper_ai.c) */
 #define WORLD_EXTRA_SETPIECES 0x32435053u /* "SPC2": the set pieces decided (world_setpiece.c) */
 #define WORLD_EXTRA_SPSCRIPTS 0x31535053u /* "SPS1": the set pieces' scripts (after SPC2) */
@@ -10542,6 +10545,31 @@ static void world_assist_hook(void)
             set_players_packet_action(get_my_player(), PckA_ToggleComputer, 0, 0, 0, 0);
             SYNCLOG("World assist: player %d asks for the computer assistant (kind %d)", (int)my_player_number, assist_kind);
         }
+        {
+            /* (KFX_WORLD_ASSIST2="kind@turn": the assistant's mode changes at that turn, as its panel's buttons do; the
+               AI harness's Move Only runs on a dungeon another mode built, 2026-12-01) */
+            static int kind2 = -1;
+            static long turn2 = 0;
+            static GameTurn sent2 = 0;
+            if (kind2 < 0)
+            {
+                const char *v2 = getenv("KFX_WORLD_ASSIST2");
+                kind2 = 0;
+                if ((v2 != NULL) && (strchr(v2, '@') != NULL))
+                {
+                    kind2 = atoi(v2);
+                    turn2 = atol(strchr(v2, '@') + 1);
+                }
+            }
+            if (game.play_gameturn < sent2)
+                sent2 = 0;
+            if ((kind2 > 0) && (sent2 == 0) && (toggle_sent != 0) && (game.play_gameturn >= (GameTurn)turn2))
+            {
+                sent2 = game.play_gameturn;
+                set_players_packet_action(get_my_player(), PckA_SetComputerKind, kind2, 0, 0, 0);
+                SYNCLOG("World assist: player %d changes the assistant to kind %d", (int)my_player_number, kind2);
+            }
+        }
         if ((assist_kind > 0) && (game.play_gameturn > (GameTurn)assist_turn) && (((game.play_gameturn - assist_turn) % 600) == 100))
         {
             for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
@@ -12226,6 +12254,7 @@ void world_process_turn(void)
     }
     world_statehash();
     world_assist_hook();
+    world_aih_turn(); /* (test switch KFX_AIH: the AI harness's lines) */
     {
         /* test hook: KFX_WORLD_FASTFORWARD=n runs n turns per drawn frame, as fast as the machine allows (pacing
            only, nothing synced) - a measure of how many turns a second the simulation alone can do */
@@ -12747,6 +12776,7 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_KEEPERAI, world_keeper_ai_save_size, world_keeper_ai_save, world_keeper_ai_load, world_keeper_ai_reset},
     {WORLD_EXTRA_KEEPERXP, world_keeper_ai_xp_save_size, world_keeper_ai_xp_save, world_keeper_ai_xp_load,
         world_keeper_ai_xp_reset},
+    {WORLD_EXTRA_LAYOUT, world_layout_save_size, world_layout_save, world_layout_load, world_layout_reset},
     {WORLD_EXTRA_FIRES, world_watchfire_save_size, world_watchfire_save, world_watchfire_load, world_watchfire_reset},
     {WORLD_EXTRA_DARK, world_dark_save_size, world_dark_save, world_dark_load, world_dark_reset},
     {WORLD_EXTRA_RECORD, world_record_save_size, world_record_save, world_record_load, world_record_reset},

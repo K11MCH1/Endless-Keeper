@@ -94,6 +94,26 @@ TbBool world_risen_counts(PlayerNumber p, int kind, int base_needed, ThingModel 
     return true;
 }
 
+void world_risen_state(PlayerNumber p, int kind, ThingModel model, int *kept, int *owned)
+{
+    *kept = 0;
+    *owned = 0;
+    if ((p < 0) || (p >= PLAYERS_MAX) || (kind < 0) || (kind >= WRis_Count))
+        return;
+    const GameTurnDelta keep = (GameTurnDelta)world_day_turns();
+    for (int i = 0; i < wris_n[p][kind]; i++)
+        if ((GameTurnDelta)(game.play_gameturn - wris_at[p][kind][i]) <= keep)
+            (*kept)++;
+    const struct Dungeon *dungeon = get_players_num_dungeon(p);
+    if (!dungeon_invalid(dungeon) && (model > 0) && (model < CREATURE_TYPES_MAX))
+        *owned = (int)dungeon->owned_creatures_of_model[model];
+}
+
+int world_risen_cap(void)
+{
+    return WRIS_CAP;
+}
+
 /******************************************************************************/
 /* Test switch KFX_WORLD_RISENTEST=T (with short days: KFX_WORLD_DAYNIGHT): at T player 0 gets five Vampire events (base 2:
    the 2nd and the 4th raise one, no creature is made); a day and its night later one more (the fifth ran out: none);

@@ -2392,6 +2392,10 @@ void maintain_player_page2(struct GuiButton *gbtn)
 
 void maintain_query_button(struct GuiButton *gbtn)
 {
+    if (world_side_panel_on())
+        return; /* endless, the modern side panel: it places the button itself each frame (moved back here to the
+                   classic panel's place, the button was drawn in one spot and answered the pointer in another:
+                   only the left part of it lit up under the pointer, 2026-12-01) */
     unsigned char current_players_count = count_current_players_count();
     if(current_players_count > 4)
     {

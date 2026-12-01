@@ -18,7 +18,10 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include <stdlib.h>
 #include "player_computer.h"
+#include "world_stream.h"
+#include "world_keeper_ai.h"
 
 #include <limits.h>
 #include <string.h>
@@ -902,6 +905,8 @@ TbBool creature_could_be_placed_in_better_room(const struct Computer2 *comp, con
     better_job_allowed = false;
     for (k=0; move_to_best_job[k].job_kind != Job_NULL; k++)
     {
+        if (world_mode_active() && (move_to_best_job[k].job_kind == Job_BARRACK))
+            continue; /* endless (the user, 2026-12-01): the Barracks only waste a creature's time; one there may go to work */
         RoomRole rrole;
         rrole = get_room_role_for_job(move_to_best_job[k].job_kind);
         // If we already have this job
@@ -943,6 +948,8 @@ CreatureJob get_job_to_place_creature_in_room(const struct Computer2 *comp, cons
     {
         const struct MoveToBestJob * mvto;
         mvto = &move_to_best_job[k];
+        if (world_mode_active() && (mvto->job_kind == Job_BARRACK))
+            continue; /* endless (the user, 2026-12-01): no creature is put in the Barracks */
         if (!creature_can_do_job_for_player(thing, dungeon->owner, mvto->job_kind, JobChk_None)) {
             continue;
         }
@@ -2228,7 +2235,30 @@ long task_dig_to_gold(struct Computer2 *comp, struct ComputerTask *ctask)
     SYNCDBG(2,"Starting");
     struct Dungeon* dungeon = comp->dungeon;
 
+    if (world_mode_active() && ((get_gameturn() - ctask->created_turn) > COMPUTER_DIG_ROOM_TIMEOUT / 2))
+    {
+        /* endless (the assistant's overhaul, 2026-12-01): gold its Imps never reach is given up, as a dig to attack is */
+        struct GoldLookup *gl = get_gold_lookup(ctask->dig_to_gold.target_lookup_idx);
+        if (gl != NULL)
+            gl->player_interested[dungeon->owner] |= 0x02;
+        comp->task_state = CTaskSt_Select;
+        remove_task(comp, ctask);
+        return CTaskRet_Unk0;
+    }
     i = dungeon->total_area * comp->dig_stack_size / 100;
+    {
+        /* (test switch KFX_AIH: the AI harness, 2026-12-01: what the assistant's dig to gold waits on) */
+        static int aih = -1;
+        if (aih < 0)
+            aih = (getenv("KFX_AIH") != NULL) ? 1 : 0;
+        if (aih && ((get_gameturn() % 600) < (GameTurn)comp->click_rate) && (dungeon->owner == PLAYER0))
+            SYNCLOG("AIHDIG p=%d age=%ld stack=%ld limit=%ld tagged=%ld of %ld delay=%ld next=%d,%d begin=%d,%d dest=%d,%d",
+                (int)dungeon->owner, (long)(get_gameturn() - ctask->created_turn), (long)dungeon->digger_stack_length, i,
+                (long)ctask->dig.valuable_slabs_tagged, (long)ctask->dig_to_gold.slabs_dig_count, (long)ctask->delay,
+                (int)subtile_slab(ctask->dig.pos_next.x.stl.num), (int)subtile_slab(ctask->dig.pos_next.y.stl.num),
+                (int)subtile_slab(ctask->dig.pos_begin.x.stl.num), (int)subtile_slab(ctask->dig.pos_begin.y.stl.num),
+                (int)subtile_slab(ctask->dig.pos_dest.x.stl.num), (int)subtile_slab(ctask->dig.pos_dest.y.stl.num));
+    }
     if ((dungeon->digger_stack_length > 0) && (dungeon->digger_stack_length >= i))
     {
         SYNCDBG(6,"Player %d did nothing because digger stack length is over %d",(int)dungeon->owner,(int)i);
@@ -3759,6 +3789,8 @@ TbBool create_task_move_creature_to_pos(struct Computer2 *comp, const struct Thi
 
 TbBool create_task_move_creatures_to_defend(struct Computer2 *comp, struct Coord3d *pos, long repeat_num, unsigned long evflags)
 {
+    if (world_keeper_ai_assist_holds_back(comp->dungeon->owner, false))
+        return false; /* endless: a player's Defensive assistant (world_keeper_ai.c, 2026-12-01) */
     struct ComputerTask *ctask;
     SYNCDBG(7,"Starting");
     ctask = get_free_task(comp, 1);
@@ -3831,6 +3863,8 @@ TbBool create_task_pickup_for_attack(struct Computer2 *comp, struct Coord3d *pos
 
 TbBool create_task_magic_battle_call_to_arms(struct Computer2 *comp, struct Coord3d *pos, long cta_duration, long repeat_num)
 {
+    if (world_keeper_ai_assist_holds_back(comp->dungeon->owner, true))
+        return false; /* endless: a player's Defensive assistant (world_keeper_ai.c, 2026-12-01) */
     struct ComputerTask *ctask;
     SYNCDBG(7,"Starting");
     ctask = get_free_task(comp, 1);
@@ -3856,6 +3890,8 @@ TbBool create_task_magic_battle_call_to_arms(struct Computer2 *comp, struct Coor
 
 TbBool create_task_magic_support_call_to_arms(struct Computer2 *comp, struct Coord3d *pos, long cta_duration, long repeat_num)
 {
+    if (world_keeper_ai_assist_holds_back(comp->dungeon->owner, true))
+        return false; /* endless: a player's Defensive assistant (world_keeper_ai.c, 2026-12-01) */
     struct ComputerTask *ctask;
     SYNCDBG(7,"Starting");
     ctask = get_free_task(comp, 0);

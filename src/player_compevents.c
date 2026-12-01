@@ -41,6 +41,7 @@
 #include "game_legacy.h"
 #include "map_utils.h"
 #include "map_data.h"
+#include "world_captives.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -648,6 +649,8 @@ long computer_event_handle_prisoner(struct Computer2* comp, struct ComputerEvent
     int power_level = cevent->secondary_parameter;
     int amount = cevent->tertiary_parameter;
 
+    if (world_captives_owned(dungeon->owner)) /* endless: the captive ledger decides (world_captives.c) */
+        return CTaskRet_Unk1;
     if (actions_allowed == 0)
     {
         return CTaskRet_Unk1;
@@ -716,6 +719,8 @@ long computer_event_rebuild_room(struct Computer2* comp, struct ComputerEvent* c
 
 long computer_event_save_tortured(struct Computer2* comp, struct ComputerEvent* cevent)
 {
+    if (world_captives_owned(comp->dungeon->owner)) /* endless: the captive ledger decides (world_captives.c) */
+        return CTaskRet_Unk1;
     struct Dungeon* dungeon = comp->dungeon;
     int health_permil = (cevent->primary_parameter * 10);
     // Do not check for PwrK_HAND here; this would prevent the computer from taking other actions without it!

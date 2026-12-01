@@ -412,6 +412,12 @@ ThingModel world_progress_book_model(void)
     return book_model;
 }
 
+TbBool world_progress_is_book(const struct Thing *thing)
+{
+    return thing_exists(thing) && (thing->class_id == TCls_Object) && (book_model > 0) &&
+        ((thing->model == book_model) || (thing->model == lore_model));
+}
+
 /* the level-up lore book's own icon on the full map's magnifier: LORE_BOOK's MapIcon is the Special box's, which hid
    them among the boxes (the user, 2026-11-26) */
 static long wpr_levelup_icon = 0;
@@ -2026,6 +2032,27 @@ static int choose_options(const int *open, int n, int biome, uint64_t roll, int 
 
 static void destroy_book(struct Thing *thing)
 {
+    /* an Imp carrying it to the Library lets go first (2026-12-01: picking a lore book destroyed the other offered one
+       in an Imp's hands - "dragging non-existing thing", then "tried to drop a spell, but it's gone") */
+    if (thing_is_dragged_or_pulled(thing))
+    {
+        const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+        long guard = 0;
+        for (ThingIndex i = slist->index; (i > 0) && (guard++ < CREATURES_COUNT);)
+        {
+            struct Thing *crtng = thing_get(i);
+            if (thing_is_invalid(crtng))
+                break;
+            i = crtng->next_of_class;
+            const struct CreatureControl *cctrl = creature_control_get_from_thing(crtng);
+            if (!creature_control_invalid(cctrl) && (cctrl->dragtng_idx == thing->index))
+            {
+                creature_drop_dragged_object(crtng, thing);
+                set_start_state(crtng);
+                break;
+            }
+        }
+    }
     remove_events_thing_is_attached_to(thing);
     destroy_object(thing);
 }
@@ -2836,22 +2863,6 @@ static void relock_hell_hounds(void)
     }
 }
 
-/** No computer assistant in endless worlds (2026-11-15, computer_assistant_allowed): one a human keeper had switched
- *  on before goes off, once after each start or load. */
-static void assistants_off(void)
-{
-    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
-    {
-        if (!world_player_is_human(p) || !player_exists(get_player(p)) ||
-            flag_is_set(get_player(p)->allocflags, PlaF_CompCtrl))
-            continue; /* (an away keeper's caretaker is a computer keeper of its own: world_caretaker.c) */
-        struct Dungeon *dungeon = get_players_num_dungeon(p);
-        if (dungeon_invalid(dungeon) || ((dungeon->computer_enabled & 0x01) == 0))
-            continue;
-        dungeon->computer_enabled &= ~0x01;
-        SYNCLOG("World progress: player %d's computer assistant is switched off (none in endless worlds)", (int)p);
-    }
-}
 
 /** Worlds begun before 2026-11-15 locked Flies, Beetles and Spiders until a portal of their biomes: they are allowed
  *  again for every keeper who got the kit (wpr_free_creatures). Once after each start or load, with the Hell Hounds. */
@@ -3019,7 +3030,6 @@ void world_progress_turn(void)
             wpr_hound_check = false;
             relock_hell_hounds();
             unlock_free_creatures();
-            assistants_off();
         }
     }
     wp_poison_turn();

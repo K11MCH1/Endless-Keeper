@@ -1136,10 +1136,15 @@ static TbBool wb_celebrating(void)
         ((GameTurnDelta)(game.world_boss_until - game.play_gameturn) > (GameTurnDelta)(WB_LOOT_TURNS - WB_CELEBRATE_TURNS));
 }
 
+static long wb_happy_voices; /* the watch: happy voices this celebration */
+
 static void wb_celebrate_turn(void)
 {
     if (!wb_celebrating())
+    {
+        wb_happy_voices = 0;
         return;
+    }
     int n = 0;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
     {
@@ -1154,6 +1159,18 @@ static void wb_celebrate_turn(void)
             struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
             if (creature_control_invalid(cctrl))
                 continue;
+            /* its happy voice, as the game's own celebrating creature has (creature_states_mood.c; the user, 2026-12-01:
+               "the creatures celebrating ... aren't playing their happiness audio"); thin clients hear it through the
+               sample's own forwarding */
+            if ((cctrl->instance_id == CrInst_NULL) || (cctrl->instance_id == CrInst_CELEBRATE_SHORT))
+            {
+                if (get_gameturn() - cctrl->mood.last_mood_sound_turn > 32)
+                {
+                    play_creature_sound(thing, CrSnd_Happy, 2, 0);
+                    cctrl->mood.last_mood_sound_turn = get_gameturn();
+                    wb_happy_voices++;
+                }
+            }
             if (cctrl->instance_id != CrInst_NULL)
             {
                 n += (cctrl->instance_id == CrInst_CELEBRATE_SHORT) ? 1 : 0;
@@ -1171,7 +1188,7 @@ static void wb_celebrate_turn(void)
         }
     }
     if (wb_watching() && (((game.world_boss_until - game.play_gameturn) % 20) == 0))
-        SYNCLOG("World boss: %d creatures celebrate", n);
+        SYNCLOG("World boss: %d creatures celebrate (%ld happy voices so far)", n, wb_happy_voices);
 }
 
 int world_boss_role_of(const struct Thing *thing)

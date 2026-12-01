@@ -260,11 +260,9 @@ TbBool user_cheats_allowed(NetUserId user)
 
 TbBool computer_assistant_allowed(void)
 {
-    /* Endless Keeper (the user, 2026-11-15: "Disable the assist toggle"): no computer assistant in endless worlds. The
-       panel's button is greyed out and the server ignores the toggle; a dungeon made while the world runs had no
-       computer keeper behind it anyway ("Computer player N has invalid dungeon" every turn it was on) */
-    if (world_mode_active())
-        return false;
+    /* Endless Keeper: off in endless worlds from 2026-11-15 (the user: "Disable the assist toggle"; it stalled there and a
+       dungeon made while the world ran had no computer keeper behind it), allowed again since its overhaul 2026-12-01
+       (world_keeper_ai.c kai_assist_think; packets.c sets a computer keeper up for a seat that has none) */
     return get_user_state(SERVER_ID)->prefs[UPref_ComputerAssistantDisabled] == 0;
 }
 

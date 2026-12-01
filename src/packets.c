@@ -1388,6 +1388,14 @@ TbBool process_user_dungeon_control_packet_action(NetUserId user)
         break;
     case PckA_ToggleComputer:
         if (computer_assistant_allowed()) {
+            /* endless (2026-12-01): a seat made while the world ran has no computer keeper behind it ("Computer player N
+               has invalid dungeon" every turn): one of the kind its player chose is set up first */
+            struct Dungeon *tdungeon = get_players_num_dungeon(plyr_idx);
+            struct Computer2 *tcomp = get_computer_player(plyr_idx);
+            if (world_mode_active() && !dungeon_invalid(tdungeon) && ((tdungeon->computer_enabled & 0x01) == 0) &&
+                (computer_player_invalid(tcomp) || dungeon_invalid(tcomp->dungeon)))
+                set_autopilot_type(plyr_idx, user_state_invalid(get_user_state(user)) ? DEFAULT_COMPUTER_ASSIST :
+                    get_user_state(user)->prefs[UPref_StartingComputerAssistantKind]);
             toggle_computer_player(plyr_idx);
         }
         break;

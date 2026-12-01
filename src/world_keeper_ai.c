@@ -55,6 +55,7 @@
 #include "player_instances.h"
 #include "player_utils.h"
 #include "power_hand.h"
+#include "power_specials.h"
 #include "room_data.h"
 #include "room_util.h"
 #include "config_trapdoor.h"
@@ -69,6 +70,10 @@
 #include "world_outpost.h"
 #include "world_progress.h"
 #include "world_pentagram.h"
+#include "world_layout.h"
+#include "world_captives.h"
+#include "world_caretaker.h"
+#include "config_compp.h"
 #include "world_rivals.h"
 #include "world_stream.h"
 #include "world_threat.h"
@@ -598,6 +603,12 @@ static TbBool kai_start_attack(struct Computer2 *comp, PlayerNumber victim, cons
 static TbBool kai_may_claim(PlayerNumber p, const struct Coord3d *c);
 static int kai_claim_r(const struct KaiTraits *tr);
 
+/* The parts of kai_nurture the player's assistant uses (its mode's): all of them for an enemy keeper. */
+enum KaiNurture { KaiN_Focus = 0x01, KaiN_Train = 0x02, KaiN_Torture = 0x04, KaiN_Explore = 0x08, KaiN_Outpost = 0x10,
+    KaiN_Revealed = 0x20, KaiN_All = 0x1F };
+static int kai_nurture_mask = KaiN_All;
+static int kai_nurture_explore = 0; /* (non-zero: the liking for exploring instead of its personality's) */
+
 /** Calm: what its Library levels (the player's rules), training, prisoners to torture, points of interest. */
 static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struct KaiView *v, PlayerNumber p,
     const struct Coord3d *heart)
@@ -605,50 +616,27 @@ static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struc
     const struct KaiTraits *tr = &kai_traits[ks->personality];
     struct Dungeon *dungeon = comp->dungeon;
     /* what the Library levels: the first of its choices that can still grow */
-    for (int i = 0; tr->focus[i] >= 0; i++)
+    for (int i = 0; (kai_nurture_mask & KaiN_Focus) && (tr->focus[i] >= 0); i++)
         if (world_level_set_focus(p, tr->focus[i]))
             break;
     /* training, while there is gold for it (not under the economy's rules, 2026-11-30: "not force them to train"; its
        creatures train by themselves while its Training Room is open) */
     const RoomKind train = (RoomKind)get_id(room_desc, "TRAINING");
-    if (!kai_eco_keeper(p) && (train > 0) && (dungeon->room_list_start[train] > 0) && (dungeon->total_money_owned > 3000) &&
+    if ((kai_nurture_mask & KaiN_Train) && !kai_eco_keeper(p) && (train > 0) && (dungeon->room_list_start[train] > 0) && (dungeon->total_money_owned > 3000) &&
         ((GameTurnDelta)(game.play_gameturn - ks->last_train) > KAI_TRAIN_GAP) && !is_task_in_progress(comp, CTT_MoveCreatureToRoom))
     {
         if (create_task_move_creatures_to_room(comp, dungeon->room_list_start[train], max(1, min(4, v->own / 3))))
             ks->last_train = game.play_gameturn;
     }
-    /* prisoners to the Torture Chamber, to convert them (the Torturer above all) */
-    const RoomKind torture = (RoomKind)get_id(room_desc, "TORTURE");
-    if ((torture > 0) && (dungeon->room_list_start[torture] > 0) && !is_task_in_progress(comp, CTT_MoveCreatureToPos))
-    {
-        const struct Room *room = room_get(dungeon->room_list_start[torture]);
-        const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
-        long guard = 0;
-        for (ThingIndex i = slist->index; (i > 0) && (guard++ < CREATURES_COUNT) && !room_is_invalid(room);)
-        {
-            const struct Thing *t = thing_get(i);
-            if (thing_is_invalid(t))
-                break;
-            i = t->next_of_class;
-            if ((t->owner == p) || !creature_is_kept_in_prison(t))
-                continue;
-            const struct Room *prison = get_room_thing_is_on(t);
-            if (room_is_invalid(prison) || (prison->owner != p))
-                continue;
-            if (create_task_move_creature_to_subtile(comp, t, room->central_stl_x, room->central_stl_y, CrSt_Torturing))
-            {
-                SYNCLOG("Keeper AI: player %d carries prisoner %s index %d to torture", (int)p, thing_model_name(t), (int)t->index);
-                break;
-            }
-        }
-    }
+    /* (prisoners: the captive ledger, world_captives.c, every thought) */
     /* capturing: imprison what it beats, once it has a Prison (the stock check sets it too; the Torturer always) */
     const RoomKind prison = (RoomKind)get_id(room_desc, "PRISON");
     if ((prison > 0) && (dungeon->room_list_start[prison] > 0) && (ks->personality == KaiP_Torturer))
         set_creature_tendencies(get_player(p), CrTend_Imprison, true);
     /* exploring: a neutral creature, a portal nobody holds, an outpost (by its liking) */
-    if ((tr->explore > 0) && ((ks->last_explore == 0) ||
-        ((GameTurnDelta)(game.play_gameturn - ks->last_explore) > KAI_EXPLORE_GAP * 100 / max(tr->explore, 10))) &&
+    const int explore = (kai_nurture_explore > 0) ? kai_nurture_explore : tr->explore;
+    if ((kai_nurture_mask & KaiN_Explore) && (explore > 0) && ((ks->last_explore == 0) ||
+        ((GameTurnDelta)(game.play_gameturn - ks->last_explore) > KAI_EXPLORE_GAP * 100 / max(explore, 10))) &&
         !is_task_in_progress(comp, CTT_DigToNeutral))
     {
         struct Coord3d to;
@@ -709,6 +697,8 @@ static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struc
                 c.y.val = subtile_coord_center(slab_subtile_center(ey));
                 c.z.val = 0;
                 const long d2 = kai_dist2(&c, heart);
+                if ((kai_nurture_mask & KaiN_Revealed) && !subtile_revealed(c.x.stl.num, c.y.stl.num, p))
+                    continue; /* (the player's assistant: only what its player has seen) */
                 if ((d2 < best) && (d2 <= KAI_SLABS2(kai_claim_r(tr))) && kai_may_claim(p, &c))
                 {
                     best = d2;
@@ -729,7 +719,7 @@ static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struc
         ks->last_explore = game.play_gameturn;
     }
     /* an outpost: raided when its army is strong enough for the guess of what guards it */
-    if (world_mode_active() && (tr->outpost > 0) && ((ks->last_outpost == 0) || ((GameTurnDelta)(game.play_gameturn - ks->last_outpost) > KAI_EXPLORE_GAP * 2)))
+    if ((kai_nurture_mask & KaiN_Outpost) && world_mode_active() && (tr->outpost > 0) && ((ks->last_outpost == 0) || ((GameTurnDelta)(game.play_gameturn - ks->last_outpost) > KAI_EXPLORE_GAP * 2)))
     {
         ks->last_outpost = game.play_gameturn;
         int64_t wx, wy;
@@ -885,6 +875,75 @@ static void kai_build_plan(struct Computer2 *comp, const struct KaiState *ks, co
                     (int)cproc->process_configuration_value_3, (int)cproc->priority);
         }
     }
+}
+
+/* Its rooms laid out in plots (world_layout.c; the user, 2026-12-01: a neat dungeon as the campaign's keepers built,
+   rooms sized to its creatures, carved bigger in place as it grows; no Barracks: they waste a creature's time). */
+#define KAI_FULL_PCT 80 /* a room this full (of its capacity) is wanted a step bigger */
+
+static int kai_assist_mode(PlayerNumber p);
+static void kai_assist_think(PlayerNumber p, int mode);
+/** The layout style of a keeper: from its record (world_layout_style_for), or KFX_WORLD_LAYOUT=n for every keeper. */
+static int kai_layout_style(uint32_t id_hash)
+{
+    static int forced = -2;
+    if (forced == -2)
+    {
+        const char *v = getenv("KFX_WORLD_LAYOUT");
+        forced = (v != NULL) ? max(0, min(atoi(v), WlS_COUNT - 1)) : -1;
+    }
+    return (forced >= 0) ? forced : world_layout_style_for(id_hash);
+}
+
+static int kai_layout_wants(PlayerNumber p, const struct KaiState *ks, const struct Dungeon *dungeon, int own,
+    struct WorldLayoutWant *wants)
+{
+    const struct KaiRoomPlan *plan = &kai_room_plans[ks->personality];
+    const int researchers = kai_researchers(dungeon);
+    const TbBool rival = world_mode_active() && world_rivals_is_rival(p);
+    int order[KaiR_COUNT];
+    for (int r = 0; r < KaiR_COUNT; r++)
+        order[r] = r;
+    for (int a = 0; a < KaiR_COUNT; a++)
+        for (int b = a + 1; b < KaiR_COUNT; b++)
+            if (plan->prio[order[b]] > plan->prio[order[a]])
+            {
+                const int t = order[a];
+                order[a] = order[b];
+                order[b] = t;
+            }
+    int n = 0;
+    for (int k = 0; k < KaiR_COUNT; k++)
+    {
+        const int r = order[k];
+        const RoomKind rkind = kai_room_kind(r);
+        if ((r == KaiR_Barracks) || (rkind <= 0) || (plan->prio[r] < 3) || !is_room_available(p, rkind))
+            continue;
+        if (!world_keeper_ai_may_build_room(p, rkind) && !world_layout_kind_planned(p, rkind))
+            continue; /* (the economy's pause: no new room; one begun is finished) */
+        int side = rival ? kai_endgame_side[r] : kai_room_side(dungeon, r, ks->personality, own, researchers);
+        const int have = world_layout_room_side(p, rkind);
+        const int fill = world_layout_fill_pct(p, rkind);
+        if ((have > 0) && (fill >= KAI_FULL_PCT) && (r != KaiR_Hatchery))
+            side = max(side, have + 2); /* (not the Hatchery: its chickens fill it whatever its size; it goes by creatures) */
+        if ((have == 0) && (fill < KAI_FULL_PCT) && (get_room_slabs_count(p, rkind) * 5 >= (long)side * side * 4) &&
+            !world_layout_room_small(p, rkind))
+            continue; /* (rooms of the kind it has elsewhere are big enough and not full: none in a plot yet) */
+        wants[n].kind = rkind;
+        wants[n].side = min(WORLD_LAYOUT_MAX_SIDE, side | 1);
+        n++;
+    }
+    return n;
+}
+
+TbBool world_keeper_ai_layout_builds(PlayerNumber plyr_idx)
+{
+    /* (KeeperFX's own room building and expanding are off for the world's keepers: the plots are theirs) */
+    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return false;
+    if (kai_is_human(plyr_idx))
+        return kai_assist_mode(plyr_idx) >= 0; /* (the player's assistant: its plots, 2026-12-01) */
+    return world_keeper_of_player(plyr_idx, NULL);
 }
 
 /** Is another keeper's ground (not an ally's, not the heroes') within r slabs of the slab? */
@@ -1204,6 +1263,19 @@ static void kai_catch_up(PlayerNumber p, const struct KaiState *ks, long days_al
                 order[a] = order[b];
                 order[b] = t;
             }
+    if (world_mode_active())
+    {
+        /* (2026-12-01: in its plots, each at the size it needs, a room a day) */
+        struct WorldLayoutWant wants[KaiR_COUNT];
+        int n = kai_layout_wants(p, ks, dungeon, 0, wants);
+        n = (int)min((long)n, min((long)KAI_CATCH_UP_MAX, days_alone));
+        struct WorldKeeperInfo wk;
+        const uint32_t seed = world_keeper_of_player(p, &wk) ? wk.id_hash : 0;
+        const int did = world_layout_step(get_computer_player(p), p, kai_layout_style(seed), seed, wants, n, true, 0);
+        SYNCLOG("Keeper AI: player %d slept %ld days: its %d rooms built or grown in their plots (%d slabs)", (int)p,
+            days_alone, n, did);
+        return;
+    }
     int left = (int)min((long)KAI_CATCH_UP_MAX, days_alone);
     int built = 0, grown = 0;
     /* the rooms it lacks */
@@ -2220,7 +2292,7 @@ static void kai_init(PlayerNumber p, uint32_t id_hash)
 
 static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiState *ks, const struct Coord3d *heartp,
     struct KaiView *vp);
-static void kai_rival_rooms(struct Computer2 *comp, PlayerNumber p);
+static void kai_rival_rooms(struct Computer2 *comp, PlayerNumber p) __attribute__((unused)); /* (2026-12-01: the plots build a rival's endgame rooms now: world_layout.c) */
 
 static void kai_pent_spend(PlayerNumber p, uint32_t id_hash);
 
@@ -2245,10 +2317,24 @@ static void kai_think(PlayerNumber p, const struct WorldKeeperInfo *wi)
     } else if (kai_ecotest_on())
         kai_eco_think(p, comp, &heart, false); /* (the comparison run: its economy logged, nothing done) */
     kai_think_stance(p, comp, ks, &heart, &v);
+    /* its captives: each one's fate by what it is worth now (the user, 2026-12-01), Heal from gold above its reserve */
+    {
+        const TbBool threatened = (v.home_d2 != LONG_MAX) || (ks->stance == KaiS_Retreat) || (ks->stance == KaiS_Defend) ||
+            (ks->stance == KaiS_Turtle) || (ks->stance == KaiS_War);
+        const long keep = kai_eco_keeper(p) ? kai_eco[p].reserve : 3000;
+        world_captives_think(comp, p, threatened, true, (long)comp->dungeon->total_money_owned - keep);
+    }
     /* building (every thought, whatever its stance): its plan, its expansion rules, defences towards a foe, outposts */
     kai_build_plan(comp, ks, &v, p);
-    if (world_mode_active() && world_rivals_is_rival(p))
-        kai_rival_rooms(comp, p);
+    if (world_mode_active())
+    {
+        struct WorldLayoutWant wants[KaiR_COUNT];
+        const int n = kai_layout_wants(p, ks, comp->dungeon, v.own, wants);
+        const long keep = kai_eco_keeper(p) ? kai_eco[p].reserve : 0;
+        const int did = world_layout_step(comp, p, kai_layout_style(wi->id_hash), wi->id_hash, wants, n, false, keep);
+        if ((did > 0) && kai_logging())
+            SYNCLOG("Keeper AI: player %d's layout: %d slabs marked or built", (int)p, did);
+    }
     kai_keep_out(comp, p);
     {
         const struct Coord3d *foe = NULL;
@@ -3262,7 +3348,14 @@ void world_keeper_ai_turn(void)
         }
         if (((game.play_gameturn + (GameTurn)p * 7) % KAI_THINK) != 0)
             continue;
-        if (kai_is_human(p) || (p == PLAYER_GOOD) || (p == game.neutral_player_num))
+        if (kai_is_human(p))
+        {
+            const int mode = kai_assist_mode(p);
+            if (mode >= 0)
+                kai_assist_think(p, mode); /* (the player's computer assistant, 2026-12-01) */
+            continue;
+        }
+        if ((p == PLAYER_GOOD) || (p == game.neutral_player_num))
             continue;
         struct WorldKeeperInfo wi;
         if (classic)
@@ -3297,8 +3390,12 @@ void world_keeper_ai_turn(void)
     }
 }
 
+static int kai_assist_mode(PlayerNumber p);
+
 TbBool world_keeper_ai_may_attack(PlayerNumber plyr_idx, PlayerNumber victim)
 {
+    if (kai_assist_mode(plyr_idx) >= 0)
+        return false; /* (the player's assistant attacks no keeper's dungeon: 2026-12-01) */
     if ((!world_mode_active() && !kai_classic()) || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || kai_is_human(plyr_idx))
         return true;
     if (world_mode_active() && world_rivals_is_rival(plyr_idx))
@@ -3342,6 +3439,330 @@ void world_keeper_ai_woke(PlayerNumber plyr_idx, long days_alone)
         world_add_player_xp(plyr_idx, xp);
         kai_pent_spend(plyr_idx, wi.id_hash);
     }
+}
+
+/******************************************************************************/
+/* The player's computer assistant in endless worlds (the user, 2026-12-01: "overhaul and improve the current existing
+   Assistant modes: Aggressive, Defensive, Construction Only, Move Only"; measured with tools/ai-harness: in an endless
+   world every mode stalled within minutes - it never explored, so no research books, no Library or Training Room,
+   creatures idle at level 1, tens of thousands of gold unspent). KeeperFX's assistant (computer6-9, keepcompp.cfg)
+   still does its stock work; the brain adds, by mode:
+   - Aggressive, Defensive, Construction: its Library's choice, Imps up to the limit (gold kept back), its Imps carried
+     out of danger, rooms in plots round the Heart sized to the dungeon (world_layout.c; KeeperFX's own room building
+     and expanding are off), digging out to what its player has seen (neutral creatures, portals, reward caves);
+   - Aggressive: a party after wild packs and raiders it is clearly stronger than, hero outposts raided;
+   - Defensive: a Call To Arms between raiders or a pack coming near and the Heart, its fighters dropped there; doors
+     and trap places towards the danger; the wounded carried to their lairs;
+   - Aggressive, Defensive, Move Only: fighters dropped on intruders, training, prisoners to torture;
+   - Move Only: creatures only, as the stock mode (no digging, no building), the wounded carried to their lairs.
+   It never attacks another keeper's dungeon (KeeperFX's attack plans are off for it), nor puts creatures in the
+   Barracks. Runs on the simulating machine, from game state only. */
+enum KaiAssistMode { KaiA_Aggressive = 0, KaiA_Defensive, KaiA_Build, KaiA_Move, KaiA_COUNT };
+static const int kai_assist_persona[KaiA_COUNT] = {KaiP_Warlord, KaiP_Turtle, KaiP_Collector, KaiP_Diplomat};
+static const char *const kai_assist_names[KaiA_COUNT] = {"Aggressive", "Defensive", "Construction", "Move Only"};
+#define KAI_WOUNDED_PM 350    /* health (per mille) under which a creature not fighting is carried to its lair */
+#define KAI_HUNT_RATIO 150    /* its army's power, % of a pack's or raid's near it, to go out after it (Aggressive) */
+#define KAI_HUNT_R 50         /* slabs: wild packs and raiders it hunts (Aggressive) or meets on their way (Defensive) */
+#define KAI_HUNT_GAP (20 * 60)
+#define KAI_BREACH_TURNS (20 * 60) /* Defensive: after the game reports a breach, this long it may call to arms */
+static uint32_t kai_breach_seen[PLAYERS_MAX];
+static GameTurn kai_breach_until[PLAYERS_MAX];
+static TbBool kai_assist_calling; /* (its own breach call: the one Call To Arms a Defensive assistant may make) */
+
+TbBool world_keeper_ai_assist_holds_back(PlayerNumber plyr_idx, TbBool call_to_arms)
+{
+    /* the user, 2026-12-01: "computer assist defensive mode keeps dropping creatures near where the heroes are tunnelling.
+       I think that is unnecessary. Only do this when the game reports a breach and use Call At Arms instead constant
+       dropping": no drops at all (KeeperFX's battle and fighter events, the brain's), a Call To Arms only its own */
+    if (kai_assist_mode(plyr_idx) != KaiA_Defensive)
+        return false;
+    return !call_to_arms || !kai_assist_calling;
+}
+
+static int kai_assist_mode(PlayerNumber p)
+{
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p) || world_caretaker_active(p))
+        return -1;
+    const struct Dungeon *dungeon = get_players_num_dungeon(p);
+    if (dungeon_invalid(dungeon) || ((dungeon->computer_enabled & 0x01) == 0))
+        return -1;
+    const struct Computer2 *comp = get_computer_player(p);
+    if (computer_player_invalid(comp))
+        return -1;
+    for (int m = 0; (m < KaiA_COUNT) && (m < COMPUTER_ASSIST_TYPES_COUNT); m++)
+        if (comp_player_conf.computer_assist_types[m] == comp->model)
+            return m;
+    return -1;
+}
+
+/** Books its player could pick up are read, as a click with the Hand does (the first teaches the Library, the second the
+ *  Training Room; a lore book offer gets its first book picked). Two a thought at most. */
+static void kai_assist_books(PlayerNumber p)
+{
+    struct PlayerInfo *player = get_player(p);
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Object);
+    int read = 0;
+    long guard = 0;
+    for (ThingIndex i = slist->index; (i > 0) && (guard++ < THINGS_COUNT) && (read < 2);)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t))
+            break;
+        i = t->next_of_class;
+        if (!world_progress_is_book(t) || thing_is_dragged_or_pulled(t) || !can_thing_be_picked_up_by_player(t, p))
+            continue; /* (one an Imp is carrying stays its load) */
+        SYNCLOG("Keeper AI: player %d's assistant reads the book at engine slab (%d,%d)", (int)p,
+            (int)subtile_slab(t->mappos.x.stl.num), (int)subtile_slab(t->mappos.y.stl.num));
+        activate_dungeon_special(t, player);
+        read++;
+    }
+}
+
+/** Gold its player has seen near its ground is dug, when its Imps have little to do (the stock Construction mode digs
+ *  none; a dungeon without income stalls). */
+#define KAI_GOLD_R 30
+#define KAI_GOLD_GAP (20 * 30)
+static GameTurn kai_gold_look[PLAYERS_MAX];
+#define KAI_ASSIST_KEEP 2000  /* gold the assistant keeps back from rooms and Imps */
+static void kai_assist_gold(PlayerNumber p, const struct Coord3d *heart, const struct Dungeon *dungeon)
+{
+    if ((kai_gold_look[p] != 0) && ((GameTurnDelta)(game.play_gameturn - kai_gold_look[p]) < KAI_GOLD_GAP) &&
+        (game.play_gameturn >= kai_gold_look[p]))
+        return;
+    kai_gold_look[p] = game.play_gameturn;
+    if ((dungeon->total_money_owned >= KAI_ASSIST_KEEP + 3000) && (dungeon->digger_stack_length > (uint32_t)(2 * dungeon->num_active_diggers)))
+        return; /* (enough to do, and gold enough) */
+    const MapSlabCoord hx = subtile_slab(heart->x.stl.num), hy = subtile_slab(heart->y.stl.num);
+    long best = LONG_MAX;
+    MapSlabCoord bx = 0, by = 0;
+    for (int dy = -KAI_GOLD_R; dy <= KAI_GOLD_R; dy++)
+        for (int dx = -KAI_GOLD_R; dx <= KAI_GOLD_R; dx++)
+        {
+            const struct SlabMap *slb = get_slabmap_block(hx + dx, hy + dy);
+            if (slabmap_block_invalid(slb) || (slb->kind != SlbT_GOLD) ||
+                !subtile_revealed(slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), p) ||
+                (find_from_task_list(p, get_subtile_number(slab_subtile_center(hx + dx), slab_subtile_center(hy + dy))) >= 0))
+                continue;
+            const long d = (long)dx * dx + (long)dy * dy;
+            if (d < best)
+            {
+                best = d;
+                bx = hx + dx;
+                by = hy + dy;
+            }
+        }
+    if (best == LONG_MAX)
+        return;
+    struct Coord3d to, edge;
+    to.x.val = subtile_coord_center(slab_subtile_center(bx));
+    to.y.val = subtile_coord_center(slab_subtile_center(by));
+    to.z.val = 0;
+    const int marked = kai_edge_toward(p, heart, &to, &edge) ? kai_mark_tunnel(p, &edge, &to) : 0;
+    int gold = 0;
+    for (int dy = -2; dy <= 2; dy++)
+        for (int dx = -2; dx <= 2; dx++)
+        {
+            const struct SlabMap *slb = get_slabmap_block(bx + dx, by + dy);
+            if (!slabmap_block_invalid(slb) && (slb->kind == SlbT_GOLD) &&
+                tag_blocks_for_digging_in_area(slab_subtile(bx + dx, 0), slab_subtile(by + dy, 0), p))
+                gold++;
+        }
+    if (kai_logging())
+        SYNCLOG("Keeper AI: player %d's assistant mines gold at engine slab (%d,%d): %d gold slabs, %d tunnel slabs", (int)p,
+            (int)bx, (int)by, gold, marked);
+}
+
+/** A tunnel into ground its player hasn't seen (a player finds what lies round them by digging): the way with the most
+ *  unseen ground and nothing that can't be dug, a dozen slabs at a time. */
+#define KAI_SCOUT_GAP (20 * 120)
+static GameTurn kai_scout_look[PLAYERS_MAX];
+static uint8_t kai_scout_n[PLAYERS_MAX];
+static void kai_assist_scout(PlayerNumber p, const struct Coord3d *heart, int reach)
+{
+    if ((kai_scout_look[p] != 0) && ((GameTurnDelta)(game.play_gameturn - kai_scout_look[p]) < KAI_SCOUT_GAP) &&
+        (game.play_gameturn >= kai_scout_look[p]))
+        return;
+    kai_scout_look[p] = game.play_gameturn;
+    static const int dx8[8] = {1, 1, 0, -1, -1, -1, 0, 1}, dy8[8] = {0, 1, 1, 1, 0, -1, -1, -1};
+    const MapSlabCoord hx = subtile_slab(heart->x.stl.num), hy = subtile_slab(heart->y.stl.num);
+    const int d = min(reach, 22 + 6 * (int)kai_scout_n[p]);
+    int best = -1, best_score = 0;
+    for (int k = 0; k < 8; k++)
+    {
+        const MapSlabCoord cx = hx + dx8[k] * d, cy = hy + dy8[k] * d;
+        int unseen = 0, solid = 0;
+        for (int yy = -4; yy <= 4; yy += 2)
+            for (int xx = -4; xx <= 4; xx += 2)
+            {
+                const struct SlabMap *slb = get_slabmap_block(cx + xx, cy + yy);
+                if (slabmap_block_invalid(slb) || (slb->kind == SlbT_ROCK) || (slb->kind == SlbT_LAVA))
+                    solid++;
+                else if (!subtile_revealed(slab_subtile_center(cx + xx), slab_subtile_center(cy + yy), p))
+                    unseen++;
+            }
+        const int score = unseen * 2 - solid * 3 + (int)((k + kai_scout_n[p]) % 8 == 0); /* (a turn each time on ties) */
+        if ((solid < 12) && (score > best_score))
+        {
+            best_score = score;
+            best = k;
+        }
+    }
+    if (best < 0)
+        return;
+    struct Coord3d to, edge;
+    to.x.val = subtile_coord_center(slab_subtile_center(hx + dx8[best] * d));
+    to.y.val = subtile_coord_center(slab_subtile_center(hy + dy8[best] * d));
+    to.z.val = 0;
+    if (!kai_edge_toward(p, heart, &to, &edge))
+        return;
+    const int marked = kai_mark_tunnel(p, &edge, &to);
+    kai_scout_n[p]++;
+    if (kai_logging() || (marked > 0))
+        SYNCLOG("Keeper AI: player %d's assistant scouts towards engine slab (%d,%d), %d slabs out: %d slabs marked", (int)p,
+            (int)subtile_slab(to.x.stl.num), (int)subtile_slab(to.y.stl.num), d, marked);
+}
+
+/** One wounded creature, not fighting, not resting, carried to its lair. */
+static void kai_assist_wounded(struct Computer2 *comp, PlayerNumber p)
+{
+    if (is_task_in_progress(comp, CTT_MoveCreatureToPos) || is_task_in_progress_using_hand(comp))
+        return;
+    struct Dungeon *dungeon = comp->dungeon;
+    long guard = 0;
+    for (ThingIndex i = dungeon->creatr_list_start; (i > 0) && (guard++ < CREATURES_COUNT);)
+    {
+        struct Thing *t = thing_get(i);
+        const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
+        if (thing_is_invalid(t) || creature_control_invalid(cctrl))
+            break;
+        i = cctrl->players_next_creature_idx;
+        if ((get_creature_health_permil(t) >= KAI_WOUNDED_PM) || (cctrl->combat_flags != 0) || (cctrl->lairtng_idx <= 0) ||
+            creature_is_sleeping(t) || (get_creature_state_besides_interruptions(t) == CrSt_CreatureGoingHomeToSleep))
+            continue;
+        const struct Thing *lair = thing_get(cctrl->lairtng_idx);
+        if (!thing_exists(lair))
+            continue;
+        if (create_task_move_creature_to_subtile(comp, t, lair->mappos.x.stl.num, lair->mappos.y.stl.num, CrSt_CreatureGoingHomeToSleep))
+        {
+            if (kai_logging())
+                SYNCLOG("Keeper AI: player %d's assistant carries wounded %s index %d to its lair", (int)p, thing_model_name(t), (int)t->index);
+            return;
+        }
+    }
+}
+
+static void kai_assist_think(PlayerNumber p, int mode)
+{
+    struct Computer2 *comp = get_computer_player(p);
+    struct Thing *heartng = find_players_dungeon_heart(p);
+    if (computer_player_invalid(comp) || dungeon_invalid(comp->dungeon) || !thing_exists(heartng))
+        return;
+    struct Dungeon *dungeon = comp->dungeon;
+    struct KaiState *ks = &kai[p];
+    if (!ks->used || (ks->personality != (uint8_t)kai_assist_persona[mode]))
+    {
+        memset(ks, 0, sizeof(*ks));
+        ks->used = 1;
+        ks->target = -1;
+        ks->personality = (uint8_t)kai_assist_persona[mode];
+        SYNCLOG("Keeper AI: player %d's computer assistant: %s", (int)p, kai_assist_names[mode]);
+    }
+    const struct Coord3d heart = heartng->mappos;
+    static struct KaiView v;
+    kai_look(p, &heart, &v);
+    const TbBool builds = (mode != KaiA_Move);
+    if (builds)
+    {
+        /* its Imps: carried out of danger, made up to the limit with gold kept back */
+        kai_eco_scan_foes(p, &heart);
+        kai_eco_rescue(p, comp, &heart);
+        const int cap = world_pentagram_imp_cap(p, WORLD_MAX_IMPS);
+        const int imps = (int)dungeon->num_active_diggers;
+        const int want = min(cap, max(6, 6 + (int)(dungeon->total_area / 30)));
+        const long price = is_power_available(p, PwrK_MKDIGGER) ? compute_power_price(p, PwrK_MKDIGGER, 0) : LONG_MAX / 2;
+        const TbBool afford = (dungeon->total_money_owned - price >= KAI_ASSIST_KEEP) ||
+            ((imps < 4) && (dungeon->total_money_owned >= price)); /* (its last Imps: below the reserve too) */
+        if ((imps < want) && afford &&
+            xy_walkable(heart.x.stl.num, heart.y.stl.num, p) && !kai_eco_foe_near(p, heart.x.stl.num, heart.y.stl.num, KAI_FOE_R))
+            try_game_action(comp, p, GA_UseMkDigger, 0, heart.x.stl.num, heart.y.stl.num, 1, 1);
+        /* books read; gold mined; ground scouted */
+        kai_assist_books(p);
+        kai_assist_gold(p, &heart, dungeon);
+        if ((v.home_d2 == LONG_MAX) && (v.near_d2[PLAYER_GOOD] == LONG_MAX) && (dungeon->total_money_owned >= 2 * KAI_ASSIST_KEEP))
+            kai_assist_scout(p, &heart, (mode == KaiA_Defensive) ? 40 : (mode == KaiA_Build) ? 45 : 70);
+        /* its rooms, in plots */
+        struct WorldLayoutWant wants[KaiR_COUNT];
+        const int n = kai_layout_wants(p, ks, dungeon, v.own, wants);
+        world_layout_step(comp, p, WlS_Compact, 0, wants, n, false, KAI_ASSIST_KEEP);
+    }
+    /* Defensive: a Call To Arms on the intruders when the game reports a breach, nothing else (no drops) */
+    if (mode == KaiA_Defensive)
+    {
+        if (dungeon->times_broken_into != kai_breach_seen[p])
+        {
+            kai_breach_seen[p] = dungeon->times_broken_into;
+            kai_breach_until[p] = game.play_gameturn + KAI_BREACH_TURNS;
+            SYNCLOG("Keeper AI: player %d's dungeon is breached: its Defensive assistant may call to arms", (int)p);
+        }
+        if ((v.home_d2 != LONG_MAX) && (game.play_gameturn < kai_breach_until[p]) &&
+            !is_task_in_progress(comp, CTT_MagicCallToArms) && computer_able_to_use_power(comp, PwrK_CALL2ARMS, 0, 1))
+        {
+            struct Coord3d at = v.home_pos;
+            kai_assist_calling = true;
+            if (create_task_magic_battle_call_to_arms(comp, &at, KAI_CTA_TURNS, kai_free_fighters(&v, 70)))
+                SYNCLOG("Keeper AI: player %d's assistant calls to arms against the breach at engine slab (%d,%d)", (int)p,
+                    (int)subtile_slab(at.x.stl.num), (int)subtile_slab(at.y.stl.num));
+            kai_assist_calling = false;
+        }
+    } else
+    /* intruders at home: fighters dropped on them, a Call To Arms (not Construction: it never moves creatures) */
+    if ((mode != KaiA_Build) && (v.home_d2 != LONG_MAX))
+    {
+        kai_defend(comp, ks, &v, p);
+        return;
+    }
+    const double own = max(v.army.power, 1.0);
+    const double wild = v.near_power[PLAYER_GOOD];
+    if ((mode == KaiA_Aggressive) && (wild > 0.0) && (v.near_d2[PLAYER_GOOD] <= KAI_SLABS2(KAI_HUNT_R)) &&
+        (own * 100.0 >= wild * KAI_HUNT_RATIO) && (v.own - v.wounded >= KAI_MIN_FIGHTERS) &&
+        ((ks->last_probe == 0) || ((GameTurnDelta)(game.play_gameturn - ks->last_probe) > KAI_HUNT_GAP)))
+    {
+        ks->last_probe = game.play_gameturn;
+        kai_send_party(comp, p, &heart, &v.near_pos[PLAYER_GOOD], kai_free_fighters(&v, 70));
+        SYNCLOG("Keeper AI: player %d's assistant goes after the heroes or a pack at engine slab (%d,%d)", (int)p,
+            (int)subtile_slab(v.near_pos[PLAYER_GOOD].x.stl.num), (int)subtile_slab(v.near_pos[PLAYER_GOOD].y.stl.num));
+    }
+    if (mode == KaiA_Defensive)
+    {
+        /* doors and trap places towards the nearest danger */
+        const struct Coord3d *foe = NULL;
+        long best = LONG_MAX;
+        for (PlayerNumber o = 0; o < PLAYERS_MAX; o++)
+            if ((v.near_d2[o] < best) && kai_enemy(p, o))
+            {
+                best = v.near_d2[o];
+                foe = &v.near_pos[o];
+            }
+        if (foe != NULL)
+            kai_fortify(comp, ks, p, &heart, foe);
+    }
+    if ((mode == KaiA_Defensive) || (mode == KaiA_Move))
+        kai_assist_wounded(comp, p);
+    if (mode == KaiA_Move)
+        kai_assist_books(p); /* (reading what lies on its ground is no digging or building) */
+    /* calm work, by mode */
+    static const int masks[KaiA_COUNT] = {
+        KaiN_Focus | KaiN_Train | KaiN_Torture | KaiN_Explore | KaiN_Outpost | KaiN_Revealed,
+        KaiN_Focus | KaiN_Train | KaiN_Torture | KaiN_Explore | KaiN_Revealed,
+        KaiN_Focus | KaiN_Explore | KaiN_Revealed,
+        KaiN_Train | KaiN_Torture};
+    kai_nurture_mask = masks[mode];
+    if (kai_nurture_mask & KaiN_Torture) /* (its player's captives: the same ledger, no Heal from its player's gold) */
+        world_captives_think(comp, p, v.home_d2 != LONG_MAX, false, 0);
+    kai_nurture_explore = 80;
+    kai_nurture(comp, ks, &v, p, &heart);
+    kai_nurture_mask = KaiN_All;
+    kai_nurture_explore = 0;
 }
 
 /******************************************************************************/
@@ -3430,6 +3851,7 @@ void world_keeper_ai_slot_released(PlayerNumber plyr_idx, int k)
     /* the seat's next holder starts with none of it: XP, web, and the brain's state (its personality is the keeper's) */
     world_set_player_xp(plyr_idx, 0);
     world_pentagram_seat_reset(plyr_idx, false);
+    world_layout_forget(plyr_idx);
     memset(&kai[plyr_idx], 0, sizeof(kai[plyr_idx]));
 }
 
@@ -3485,7 +3907,12 @@ void world_keeper_ai_reset(void)
     memset(kai_room_gold, 0, sizeof(kai_room_gold));
     memset(kai_room_fail, 0, sizeof(kai_room_fail));
     memset(kai_explore_done, 0, sizeof(kai_explore_done));
+    memset(kai_breach_until, 0, sizeof(kai_breach_until));
+    memset(kai_gold_look, 0, sizeof(kai_gold_look));
+    memset(kai_scout_look, 0, sizeof(kai_scout_look));
+    memset(kai_scout_n, 0, sizeof(kai_scout_n));
     memset(kai_explore_done_n, 0, sizeof(kai_explore_done_n));
+    world_captives_reset();
 }
 
 size_t world_keeper_ai_save_size(void)

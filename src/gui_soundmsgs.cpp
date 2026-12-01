@@ -39,6 +39,7 @@
 #include "net_state.h"
 #include "world_migrate.h"
 #include "world_boss.h"
+#include "world_layout.h"
 #include "post_inc.h"
 
 // Maximum number of messages that can be queued at once.
@@ -550,6 +551,9 @@ extern "C" TbBool output_room_message(
 	OutputMessageKind msg_kind
 )
 {
+	/* endless worlds: a room too small or full is noted for the keeper's layout, whoever plays it (2026-12-01: a new plot) */
+	if ((msg_kind == OMsg_RoomTooSmall) || (msg_kind == OMsg_RoomFull))
+		world_layout_room_too_small(plyr_idx, rkind);
 	/* endless worlds: while the keeper's Soul Container is carried, its creatures are away from their rooms on purpose:
 	   no "cannot reach the room it needs" (text and voice) until it is home (the user, 2026-11-19) */
 	if ((msg_kind == OMsg_RoomNoRoute) && world_migrate_quiet_room(plyr_idx, rkind)) {

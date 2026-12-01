@@ -89,6 +89,7 @@
 #include "world_caretaker.h"
 #include "world_risen.h"
 #include "world_boss_roles.h"
+#include "world_captives.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -3298,6 +3299,7 @@ void world_daynight_turn(void)
     dn_threattest_hook();
     world_boss_turn();
     world_risen_test_turn(); /* (test switch KFX_WORLD_RISENTEST) */
+    world_captives_test_turn(); /* (test switch KFX_WORLD_CAPTEST) */
     world_truce_turn();
     world_defectors_turn();
     world_crusade_turn();
