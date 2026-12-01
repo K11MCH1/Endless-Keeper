@@ -147,6 +147,7 @@
 #include "world_pentagram.h"
 #include "world_pentagram_screen.h"
 #include "world_reaper.h"
+#include "world_social.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -219,6 +220,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_KEEPERXP 0x3150584Bu /* "KXP1": each world keeper's Pentagram XP while it holds no seat (world_keeper_ai.c) */
 #define WORLD_EXTRA_SETPIECES 0x32435053u /* "SPC2": the set pieces decided (world_setpiece.c) */
 #define WORLD_EXTRA_SPSCRIPTS 0x31535053u /* "SPS1": the set pieces' scripts (after SPC2) */
+#define WORLD_EXTRA_SOCIAL 0x31434F53u   /* "SOC1": the Social list: players, keepers met, friends, requests (world_social.c) */
 static void world_extras_reset(void);
 #define WORLD_COOPSEATS_MAGIC 0x31535043u /* "CPS1": optional, after COP1 (last): co-op seats (partner token, played at) */
 #define WORLD_MAX_PORTALS 65536
@@ -8733,6 +8735,7 @@ static void seat_free(PlayerNumber p)
         toggle_computer_player(p);
     world_progress_seat_reset(p, false);
     seat_dungeon_reset(p, false);
+    world_social_seat_freed(p); /* (its friends and requests go with its player) */
     memset(player->player_name, 0, sizeof(player->player_name));
     /* nobody's ally any more, either way, and its own colour again (a party's seat had a borrowed one; the next player
        here inherited both: co-op audit 2026-11-15) */
@@ -12789,6 +12792,7 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_SETPIECES, world_setpieces_save_size, world_setpieces_save, world_setpieces_load, world_setpieces_reset},
     {WORLD_EXTRA_SPSCRIPTS, world_setpiece_scripts_save_size, world_setpiece_scripts_save, world_setpiece_scripts_load,
         world_setpiece_scripts_reset},
+    {WORLD_EXTRA_SOCIAL, world_social_save_size, world_social_save, world_social_load, world_social_reset},
 };
 #define WORLD_EXTRAS ((int)(sizeof(world_extras) / sizeof(world_extras[0])))
 

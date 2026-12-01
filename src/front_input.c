@@ -102,6 +102,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_level_window.h"
 #include "world_expedition.h"
 #include "world_pentagram_screen.h"
+#include "world_social_screen.h"
 #include "world_reaper.h"
 #include "world_boss_roles.h"
 #include "post_inc.h"
@@ -3252,6 +3253,8 @@ static short get_inputs(void)
     }
     TbBool inp_handled = false;
     if (world_pentagram_screen_inputs()) /* endless: the Pentagram's screen takes everything while it is open */
+        return true;
+    if (world_social_screen_inputs()) /* endless: the Social screen the same (a player's Profile over it excepted) */
         return true;
     if (!flag_is_set(game.operation_flags,GOF_Paused) || active_menu_functions_while_paused() || flag_is_set(game.operation_flags,GOF_WorldInfluence))
         inp_handled = get_gui_inputs(1);

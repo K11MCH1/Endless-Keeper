@@ -43,6 +43,7 @@
 #include "player_instances.h"
 #include "world_pages.h"
 #include "world_pentagram_hooks.h"
+#include "world_progress.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -129,7 +130,8 @@ struct Thing *create_door(struct Coord3d *pos, ThingModel tngmodel, unsigned cha
     doortng->door.orientation = orient;
     doortng->active_state = DorSt_Closed;
     doortng->creation_turn = get_gameturn();
-    doortng->health = world_pentagram_door_max(doortng, doorst->health); /* endless: the Pentagram (Bolted Doors) */
+    /* endless: the Workshop's door levels (2026-12-01), then the Pentagram (Bolted Doors) */
+    doortng->health = world_pentagram_door_max(doortng, world_door_level_health(plyr_idx, tngmodel, doorst->health));
     doortng->door.is_locked = is_locked;
     if (doorst->model_flags & DoMF_Thick)
     {

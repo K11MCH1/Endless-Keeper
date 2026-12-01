@@ -3787,12 +3787,74 @@ static void wb_scroll_draw(struct GuiButton *gbtn)
         wb_scroll < wb_list_n - WB_ROWS);
 }
 
+/* The thumb dragged with the button held (the user, 2026-12-01: "actually movable with mouse hold - You need to fix
+   this on the World Boss Events panel"): the arrows and a click beside the thumb went a row or a page, but the thumb
+   itself did not follow the mouse. */
+static float wbm_u; /* (the Molten window's scale, set with it below) */
+static TbBool wb_bar_drag_on, wb_bar_was_down, wb_bar_dragged;
+static int wb_bar_grab_y, wb_bar_grab_scroll;
+
+/** The thumb of the bar's button as either look draws it: its top (screen) and height, pixels. */
+static void wb_bar_thumb(const struct GuiButton *gbtn, float *ty, float *th, float *track)
+{
+    const float a = (float)gbtn->width;
+    *track = max(1.0f, (float)gbtn->height - 2.0f * a);
+    const float least = world_side_hud_modern() ? 10.0f * wbm_u : 6.0f;
+    *th = max(*track * (float)WB_ROWS / (float)max(wb_list_n, 1), min(*track, least));
+    *ty = (float)gbtn->scr_pos_y + a + (*track - *th) * (float)wb_scroll / (float)max(wb_list_n - WB_ROWS, 1);
+}
+
+static void wb_bar_drag(struct GuiMenu *gmnu)
+{
+    const TbBool down = (lbDisplay.MLeftButton != 0);
+    struct GuiButton *bar = NULL;
+    for (int i = 0; (i < ACTIVE_BUTTONS_COUNT) && (bar == NULL); i++)
+    {
+        struct GuiButton *gbtn = &active_buttons[i];
+        if (((gbtn->flags & LbBtnF_Active) != 0) && (gbtn->gmenu_idx == gmnu->number) && (gbtn->draw_call == wb_scroll_draw))
+            bar = gbtn;
+    }
+    if ((bar == NULL) || (wb_list_n <= WB_ROWS))
+    {
+        wb_bar_drag_on = false;
+        wb_bar_was_down = down;
+        return;
+    }
+    const int mx = GetMouseX(), my = GetMouseY();
+    float ty, th, track;
+    wb_bar_thumb(bar, &ty, &th, &track);
+    if (down && !wb_bar_was_down && (wb_role_open < 0) && (mx >= bar->scr_pos_x - 4) && (mx < bar->scr_pos_x + bar->width + 4) &&
+        (my >= (int)ty) && (my < (int)(ty + th)))
+    {
+        wb_bar_drag_on = true;
+        wb_bar_dragged = false;
+        wb_bar_grab_y = my;
+        wb_bar_grab_scroll = wb_scroll;
+    }
+    if (wb_bar_drag_on)
+    {
+        const int span = max(1, wb_list_n - WB_ROWS);
+        if (abs(my - wb_bar_grab_y) > 2)
+            wb_bar_dragged = true;
+        if (track - th > 1.0f)
+            wb_scroll = max(0, min(span, wb_bar_grab_scroll + (int)floorf((float)(my - wb_bar_grab_y) / (track - th) * (float)span + 0.5f)));
+        if (!down)
+            wb_bar_drag_on = false;
+    }
+    wb_bar_was_down = down;
+}
+
 static void wb_scroll_click(struct GuiButton *gbtn)
 {
     if (wb_role_take_click())
         return;
     if (wb_list_n <= WB_ROWS)
         return;
+    if (wb_bar_dragged)
+    {
+        wb_bar_dragged = false; /* (the click that ends a drag is the drag's) */
+        return;
+    }
     const int my = (int)GetMouseY() - gbtn->pos_y;
     int top, height;
     wb_thumb(gbtn, &top, &height);
@@ -4730,6 +4792,7 @@ static void wbm_tip(char lines[][64], int n)
 
 static void wb_pick_background(struct GuiMenu *gmnu)
 {
+    wb_bar_drag(gmnu);
     if (world_side_hud_modern())
     {
         wbm_paint(gmnu); /* (the Molten look) */
@@ -4921,7 +4984,7 @@ static void wb_mouse_test(void)
         return;
     const char what = *sp;
     const int row = ((what == 'R') || (what == 'H') || (what == 'O') || (what == 'E')) ? atoi(sp + 1) : -1;
-    const TbBool bar = (what == 'D') || (what == 'U') || (what == 'P');
+    const TbBool bar = (what == 'D') || (what == 'U') || (what == 'P') || (what == 'G');
     struct TbPoint none = {0, 0};
     if ((t % 20) == 0)
     {
@@ -4942,6 +5005,13 @@ static void wb_mouse_test(void)
             y = gbtn->pos_y + gbtn->height - gbtn->width / 2;
         else if (what == 'P')
             y = gbtn->pos_y + gbtn->height - gbtn->width - 2;
+        else if (what == 'G')
+        {
+            /* (G: the thumb taken, dragged down at +8, let go at +12) */
+            float ty, th, track;
+            wb_bar_thumb(gbtn, &ty, &th, &track);
+            y = (int)(ty + th * 0.5f);
+        }
         else if (what == 'E')
             y = gbtn->pos_y + wb_dd_pad + (gbtn->height - 2 * wb_dd_pad) * (2 * max(0, min(row, WBR_COUNT - 2)) + 1) /
                 (2 * (WBR_COUNT - 1)); /* (the middle of entry n of the open drop-down) */
@@ -4965,7 +5035,21 @@ static void wb_mouse_test(void)
         if (what != 'H')
             mouseControl(MActn_LBUTTONDOWN, &none);
     }
-    if (((t % 20) == 3) && (what != 'H') && (what != 'W'))
+    if (((t % 20) == 3) && (what != 'H') && (what != 'W') && (what != 'G'))
+        mouseControl(MActn_LBUTTONUP, &none);
+    if ((what == 'G') && ((t % 20) == 8))
+    {
+        struct GuiButton *gbtn = wb_test_button('B', -1);
+        if (gbtn != NULL)
+        {
+            float ty, th, track;
+            wb_bar_thumb(gbtn, &ty, &th, &track);
+            const int x = gbtn->pos_x + gbtn->width / 2, y = (int)(ty + th * 0.5f + (track - th) * 0.6f);
+            LbMouseSetPositionInitial(x / max((int)pixel_size, 1), y / max((int)pixel_size, 1));
+            SYNCLOG("World boss mouse test: step G: dragged to (%d,%d) with the button held (drag %d)", x, y, (int)wb_bar_drag_on);
+        }
+    }
+    if ((what == 'G') && ((t % 20) == 12))
         mouseControl(MActn_LBUTTONUP, &none);
     if ((t % 20) == 14)
     {

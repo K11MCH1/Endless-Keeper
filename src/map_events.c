@@ -41,6 +41,7 @@
 #include "player_instances.h"
 #include "world_migrate.h"
 #include "world_boss.h"
+#include "world_social.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -553,6 +554,14 @@ void activate_event_box(EventIndex evidx)
             turn_on_menu(GMnu_TEXT_INFO);
             break;
         case EvKind_Information:
+            /* (endless: the Social list's notices carry their own words, world_social.c) */
+            if (world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)))
+            {
+                snprintf(game.evntbox_scroll_window.text, sizeof(game.evntbox_scroll_window.text), "%s", game.evntbox_text_buffer);
+                other_off = 1;
+                turn_on_menu(GMnu_TEXT_INFO);
+                break;
+            }
             i = (long)event->target;
             if (i < 0) {
                 i = -i;

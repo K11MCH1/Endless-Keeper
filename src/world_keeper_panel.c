@@ -25,7 +25,9 @@
  *     it shows them). The rank is its place among the keepers of this world, by level and then XP. Migrate Dungeon arms
  *     the placing of world_migrate.c (and is Cancel Migration while one goes on); Reset Dungeon (asked twice) is the
  *     Keeper Server's /reset: the dungeon starts again elsewhere, keeping level, XP and the record (the user,
- *     2026-11-19). Upgrades and Social are empty for now (the user: "Empty tabs for now").
+ *     2026-11-19). Upgrades opens the Pentagram (world_pentagram_screen.c), Social the Social screen
+ *     (world_social_screen.c, 2026-12-01), which shows other players' Profiles in this panel: kp_view, no tabs, no
+ *     Migrate or Reset, the portrait not to be chosen, Close called Exit, drawn over that screen.
  *
  * Test hook: KFX_WORLD_PANELTEST=turn: at that turn the panel opens on Profile; 60 turns on the portrait choice shows,
  *     100 on the first kind is picked; 160 on Upgrades shows, 200 on Profile again; 240 on Migrate Dungeon is pressed
@@ -83,6 +85,8 @@
 #include "world_level_window.h"
 #include "engine_lenses.h"
 #include "world_pentagram_screen.h"
+#include "world_social.h"
+#include "world_social_screen.h"
 #include "post_inc.h"
 
 /* The window in design units. Two layouts: wide (the profile card beside the record) and stacked (the record under
@@ -118,6 +122,7 @@ static struct {
 static struct UmHost kp_host;
 static struct GuiButton *kp_btn[KpB_Count]; /* this frame's buttons, by KpButton */
 static int kp_tab;
+static PlayerNumber kp_view = PLAYER_NONE; /* another player whose Profile this shows (the Social screen's; none: ours) */
 static TbBool kp_picking;
 static GameTurn kp_reset_asked;        /* Reset Dungeon was pressed once at this turn (0: not) */
 static ThingModel kp_kinds[KP_PICKS];  /* the kinds the portrait choice shows, this frame */
@@ -132,6 +137,12 @@ static unsigned char *kp_face_px[CREATURE_TYPES_MAX];
 static int kp_face_w[CREATURE_TYPES_MAX], kp_face_h[CREATURE_TYPES_MAX];
 
 /******************************************************************************/
+/** Whose Profile the panel shows. */
+static PlayerNumber kp_who(void)
+{
+    return (kp_view != PLAYER_NONE) ? kp_view : my_player_number;
+}
+
 TbBool world_keeper_panel_open(void)
 {
     return world_mode_active() && !netstate_dedicated() && menu_is_active(GMnu_KEEPER_PANEL);
@@ -149,6 +160,8 @@ static struct KpRect kp_rect(int b)
         r.h = H;
     } else if ((b >= KpB_Tab0) && (b <= KpB_Tab2))
     {
+        if (kp_view != PLAYER_NONE)
+            return r; /* (another player's Profile: no tabs) */
         r.x = E + 118.0f * (float)(b - KpB_Tab0);
         r.y = 18.0f;
         r.w = 112.0f;
@@ -167,17 +180,21 @@ static struct KpRect kp_rect(int b)
         r.x = kp_lay.wide ? E + (292.0f - s) * 0.5f : E;
         r.y = kp_lay.wide ? 114.0f : 92.0f;
         r.w = r.h = s;
-    } else if (b == KpB_Migrate)
+    } else if ((b == KpB_Migrate) || (b == KpB_Reset))
     {
+        if (kp_view != PLAYER_NONE)
+            return r;
+        if (b == KpB_Reset)
+        {
+            r.x = E + (kp_lay.wide ? 252.0f : 222.0f);
+            r.y = H - E - 52.0f;
+            r.w = kp_lay.wide ? 200.0f : 180.0f;
+            r.h = 52.0f;
+            return r;
+        }
         r.x = E;
         r.y = H - E - 52.0f;
         r.w = kp_lay.wide ? 236.0f : 210.0f;
-        r.h = 52.0f;
-    } else if (b == KpB_Reset)
-    {
-        r.x = E + (kp_lay.wide ? 252.0f : 222.0f);
-        r.y = H - E - 52.0f;
-        r.w = kp_lay.wide ? 200.0f : 180.0f;
         r.h = 52.0f;
     } else if ((b >= KpB_Pick0) && (b < KpB_Pick0 + KP_PICKS) && kp_picking)
     {
@@ -262,6 +279,7 @@ void world_keeper_panel_show(void)
     kp_tab = KpT_Profile;
     kp_picking = false;
     kp_reset_asked = 0;
+    kp_view = PLAYER_NONE;
     if (!menu_is_active(GMnu_KEEPER_PANEL))
     {
         turn_on_menu(GMnu_KEEPER_PANEL);
@@ -278,12 +296,42 @@ void world_keeper_panel_show(void)
     SYNCLOG("World: the Keeper panel opens");
 }
 
+void world_keeper_panel_show_player(PlayerNumber plyr_idx)
+{
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    if (menu_is_active(GMnu_KEEPER_PANEL))
+        turn_off_menu(GMnu_KEEPER_PANEL);
+    world_keeper_panel_show();
+    kp_view = plyr_idx;
+    const MenuNumber num = menu_id_to_number(GMnu_KEEPER_PANEL);
+    if (num >= 0)
+    {
+        if (window_style == WinStyle_Classic)
+            kpc_place(get_active_menu(num));
+        else
+            kp_place(get_active_menu(num));
+    }
+    SYNCLOG("World: the Keeper panel shows player %d's Profile", (int)plyr_idx);
+}
+
+TbBool world_keeper_panel_over(int x, int y)
+{
+    if (!world_keeper_panel_open())
+        return false;
+    const MenuNumber num = menu_id_to_number(GMnu_KEEPER_PANEL);
+    const struct GuiMenu *gmnu = (num >= 0) ? get_active_menu(num) : NULL;
+    return (gmnu != NULL) && (x >= gmnu->pos_x) && (x < gmnu->pos_x + gmnu->width) && (y >= gmnu->pos_y) &&
+        (y < gmnu->pos_y + gmnu->height);
+}
+
 void world_keeper_panel_close(void)
 {
     if (menu_is_active(GMnu_KEEPER_PANEL))
         turn_off_menu(GMnu_KEEPER_PANEL);
     kp_picking = false;
     kp_reset_asked = 0;
+    kp_view = PLAYER_NONE;
 }
 
 /******************************************************************************/
@@ -351,6 +399,12 @@ static const char *kp_kind_name(ThingModel model)
 }
 
 /** A creature kind's portrait as a true-colour picture (made once; NULL: none). */
+static const unsigned char *kp_face(ThingModel model, int *w, int *h);
+const unsigned char *world_keeper_panel_face(ThingModel model, int *w, int *h)
+{
+    return kp_face(model, w, h);
+}
+
 static const unsigned char *kp_face(ThingModel model, int *w, int *h)
 {
     if ((model <= 0) || (model >= CREATURE_TYPES_MAX))
@@ -443,7 +497,7 @@ static TbBool kp_reset_is_asked(void)
 /** The record's six numbers as shown. */
 static void kp_stat_values(char vals[6][32])
 {
-    const struct WorldPlayerStats *ws = world_player_stats(my_player_number);
+    const struct WorldPlayerStats *ws = world_player_stats(kp_who());
     kp_time(ws->play_turns, vals[0], 32);
     kp_count(ws->hearts, vals[1], 32);
     kp_count(ws->hearts_lost, vals[2], 32);
@@ -460,8 +514,8 @@ static int kp_parts(struct UmPart *pt)
 {
     int n = 0;
     const float u = kp_lay.u, m = (float)kp_lay.margin, W = kp_lay.w, H = kp_lay.h, E = KP_E;
-    const PlayerNumber me = my_player_number;
-    for (int t = 0; t < 3; t++)
+    const PlayerNumber me = kp_who();
+    for (int t = 0; (t < 3) && (kp_view == PLAYER_NONE); t++)
     {
         const struct KpRect r = kp_rect(KpB_Tab0 + t);
         um_part(pt, &n, u, m, r.x, r.y, r.w, r.h, 16.0f, um_hash("tab %d %d %d", t, (int)(t == kp_tab), (int)kp_hot(KpB_Tab0 + t)));
@@ -484,7 +538,7 @@ static int kp_parts(struct UmPart *pt)
         um_hash("face %d %d", (int)world_player_stats(me)->portrait, (int)(kp_hot(KpB_Portrait) || kp_picking)));
     const float rx = kp_lay.wide ? E + 292.0f + 28.0f : E, ry = kp_lay.wide ? 92.0f : 232.0f;
     const float rw = kp_lay.wide ? W - E - rx : W - 2 * E;
-    um_part(pt, &n, u, m, rx, ry, rw, 20.0f, 2.0f, um_hash("mig %d", world_migrate_state(me)));
+    um_part(pt, &n, u, m, rx, ry, rw, 20.0f, 2.0f, um_hash("mig %d", (kp_view == PLAYER_NONE) ? world_migrate_state(me) : 0));
     if (kp_picking)
     {
         kp_find_kinds();
@@ -505,13 +559,12 @@ static int kp_parts(struct UmPart *pt)
             um_part(pt, &n, u, m, rx + (cw + gap) * (float)(i % 2), top + (ch + gap) * (float)(i / 2), cw, ch, 2.0f,
                 um_hash("stat %d %s", i, vals[i]));
     }
+    if (kp_view == PLAYER_NONE)
     {
         const struct KpRect r = kp_rect(KpB_Migrate);
         um_part(pt, &n, u, m, r.x, r.y, r.w, r.h, 36.0f, um_hash("migrate %d %d", world_migrate_state(me), kp_state(KpB_Migrate)));
-    }
-    {
-        const struct KpRect r = kp_rect(KpB_Reset);
-        um_part(pt, &n, u, m, r.x, r.y, r.w, r.h, 18.0f, um_hash("reset %d %d", (int)kp_reset_is_asked(), kp_state(KpB_Reset)));
+        const struct KpRect r2 = kp_rect(KpB_Reset);
+        um_part(pt, &n, u, m, r2.x, r2.y, r2.w, r2.h, 18.0f, um_hash("reset %d %d", (int)kp_reset_is_asked(), kp_state(KpB_Reset)));
     }
     {
         const float bw = kp_lay.wide ? 168.0f : 140.0f;
@@ -532,10 +585,10 @@ static void kp_paint(TbBool base)
 #define X(v) (m + (v) * u)
 #define Y(v) (m + (v) * u)
 #define S(v) ((v) * u)
-    const PlayerNumber me = my_player_number;
-    /* the tabs and Close */
+    const PlayerNumber me = kp_who();
+    /* the tabs and Close (another player's Profile: Exit alone) */
     static const char *tabs[3] = {"Profile", "Upgrades", "Social"};
-    for (int t = 0; (t < 3) && live; t++)
+    for (int t = 0; (t < 3) && live && (kp_view == PLAYER_NONE); t++)
     {
         const struct KpRect r = kp_rect(KpB_Tab0 + t);
         um_tab(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), (t == kp_tab), kp_hot(KpB_Tab0 + t), S(17.0f), tabs[t]);
@@ -543,7 +596,8 @@ static void kp_paint(TbBool base)
     if (live)
     {
         const struct KpRect r = kp_rect(KpB_Close);
-        um_button(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), UmB_Normal, kp_state(KpB_Close), S(16.0f), "Close");
+        um_button(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), UmB_Normal, kp_state(KpB_Close), S(16.0f),
+            (kp_view != PLAYER_NONE) ? "Exit" : "Close");
     }
     if (base)
         um_rule(c, st, X(E), Y(KP_TOP), X(W - E));
@@ -627,6 +681,8 @@ static void kp_paint(TbBool base)
         if (face != NULL)
             ui_image(c, (int)X(pr.x) + in, (int)Y(pr.y) + in, (int)S(pr.w) - 2 * in, (int)S(pr.h) - 2 * in, face, fw, fh,
                 st->flat ? 0.0f : r - (float)in);
+        else if (kp_view != PLAYER_NONE)
+            ui_text_box(c, UiF_Head, S(48.0f), X(pr.x), Y(pr.y), S(pr.w), S(pr.h), 1, UM_GOLD, 0.0f, !st->flat, "?");
         else
         {
             ui_text_box(c, UiF_Head, S(48.0f), X(pr.x), Y(pr.y + 12.0f), S(pr.w), S(pr.h * 0.55f), 1, UM_GOLD, 0.0f, !st->flat, "?");
@@ -637,7 +693,7 @@ static void kp_paint(TbBool base)
     /* the record, or the portrait choice in its place */
     const float rx = kp_lay.wide ? E + 292.0f + 28.0f : E, ry = kp_lay.wide ? 92.0f : 232.0f;
     const float rw = kp_lay.wide ? W - E - rx : W - 2 * E;
-    if (live && (world_migrate_state(me) != WMig_None))
+    if (live && (kp_view == PLAYER_NONE) && (world_migrate_state(me) != WMig_None))
         ui_text_box(c, UiF_Body, S(14.0f), X(rx), Y(ry), S(rw), S(20.0f), 2, UM_EMBER, 0.0f, !st->flat,
             (world_migrate_state(me) == WMig_Going) ? "Migration in progress" : "Returning home");
     if (kp_picking)
@@ -707,12 +763,14 @@ foot:
         }
         return;
     }
+    if (kp_view == PLAYER_NONE)
     {
         const int mig = world_migrate_state(me);
         const struct KpRect r = kp_rect(KpB_Migrate);
         um_button(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), UmB_Primary, (mig == WMig_Returning) ? UmS_Off : kp_state(KpB_Migrate),
             S(19.0f), (mig == WMig_None) ? "Migrate Dungeon" : ((mig == WMig_Going) ? "Cancel Migration" : "Returning Home"));
     }
+    if (kp_view == PLAYER_NONE)
     {
         const struct KpRect r = kp_rect(KpB_Reset);
         const TbBool asked = kp_reset_is_asked();
@@ -748,22 +806,28 @@ static void kp_background(struct GuiMenu *gmnu)
         kp_hover_test = (v != NULL) ? atol(v) : -1;
     }
     kp_host.name = "panel";
+    /* (over the Social screen's pictures while it shows another player's Profile) */
+    kp_host.slot = (kp_view != PLAYER_NONE) ? UmSl_BossTip : UmSl_KeeperPanel;
     kp_drag(gmnu);
     kp_place(gmnu);
     const int cw = kp_lay.pw + 2 * kp_lay.margin, ch = kp_lay.ph + 2 * kp_lay.margin;
     const unsigned long t0 = (unsigned long)LbTimerClock();
     char bkey[96];
-    snprintf(bkey, sizeof(bkey), "%d %.4f %d %d", (int)kp_lay.wide, (double)kp_lay.u, kp_tab, (int)kp_picking);
+    snprintf(bkey, sizeof(bkey), "%d %.4f %d %d %d", (int)kp_lay.wide, (double)kp_lay.u, kp_tab, (int)kp_picking, (int)kp_view);
     TbBool full = um_host_begin(&kp_host, cw, ch, bkey);
     unsigned long base_ms = 0;
     if (um_host_base_begin(&kp_host, bkey))
     {
         char gkey[64];
-        snprintf(gkey, sizeof(gkey), "%.4f %d %d", (double)kp_lay.u, kp_lay.pw, kp_lay.ph);
+        snprintf(gkey, sizeof(gkey), "%.4f %d %d %d", (double)kp_lay.u, kp_lay.pw, kp_lay.ph, (int)(kp_view != PLAYER_NONE));
         if (um_host_glass_begin(&kp_host, gkey))
         {
             const struct UmStyle gst = {kp_lay.u, um_host_flat()};
             const float m = (float)kp_lay.margin;
+            /* (over the Social screen: on a solid ground, its rows do not show through the glass) */
+            if ((kp_view != PLAYER_NONE) && !gst.flat)
+                ui_fill_rrect(&kp_host.glass, m, m, m + (float)kp_lay.pw, m + (float)kp_lay.ph, 16.0f * kp_lay.u, UIC(22, 14, 11, 255),
+                    UIC(12, 8, 7, 255), false);
             um_window(&kp_host.glass, &gst, m, m, m + (float)kp_lay.pw, m + (float)kp_lay.ph);
         }
         um_host_glass_down(&kp_host);
@@ -827,8 +891,26 @@ static void kpc_rect(int n, int *r)
     {
         r[2] = KPC_W;
         r[3] = KPC_H;
-    } else if ((n >= KpB_Tab0) && (n <= KpB_Tab2))
+    } else if (((n >= KpB_Tab0) && (n <= KpB_Tab2)) || (n == KpB_Migrate) || (n == KpB_Reset))
     {
+        if (kp_view != PLAYER_NONE)
+            return; /* (another player's Profile: no tabs, no Migrate or Reset) */
+        if (n == KpB_Migrate)
+        {
+            r[0] = KPC_EDGE;
+            r[1] = KPC_FOOT_Y;
+            r[2] = 150;
+            r[3] = KPC_FOOT_H;
+            return;
+        }
+        if (n == KpB_Reset)
+        {
+            r[0] = KPC_EDGE + 162;
+            r[1] = KPC_FOOT_Y;
+            r[2] = 140;
+            r[3] = KPC_FOOT_H;
+            return;
+        }
         r[0] = KPC_EDGE + 100 * (n - KpB_Tab0);
         r[1] = KPC_TAB_Y;
         r[2] = 96;
@@ -991,7 +1073,7 @@ static void kpc_background(struct GuiMenu *gmnu)
     const TbPixel rule = world_window_ink(WwI_Rule);
     const int lw = max((upp + 8) / 32, 1);
     LbDrawBox(gx + U(KPC_EDGE), gy + U(KPC_TOP - 6), U(KPC_W - 2 * KPC_EDGE), lw, rule);
-    const PlayerNumber me = my_player_number;
+    const PlayerNumber me = kp_who();
     if (kp_tab != KpT_Profile)
     {
         const char *what = (kp_tab == KpT_Upgrades) ? "UPGRADES" : "SOCIAL";
@@ -1037,7 +1119,7 @@ static void kpc_background(struct GuiMenu *gmnu)
             world_window_ink(WwI_Bright), line);
     }
     /* "Migration in progress" over its button */
-    if (world_migrate_state(me) != WMig_None)
+    if ((kp_view == PLAYER_NONE) && (world_migrate_state(me) != WMig_None))
     {
         const int cap = max(U(8), world_window_plain_cap());
         world_window_plain(gx + U(KPC_EDGE), gy + U(KPC_FOOT_Y) - cap - U(5), U(150), cap, 1, world_window_ink(WwI_Gold),
@@ -1087,11 +1169,13 @@ static void kpc_background(struct GuiMenu *gmnu)
 
 static void kpc_close_draw(struct GuiButton *gbtn)
 {
-    kpc_bar(gbtn, (gbtn->flags & LbBtnF_MouseOver) != 0, "Close");
+    kpc_bar(gbtn, (gbtn->flags & LbBtnF_MouseOver) != 0, (kp_view != PLAYER_NONE) ? "Exit" : "Close");
 }
 
 static void kpc_tab_draw(struct GuiButton *gbtn)
 {
+    if (kp_view != PLAYER_NONE)
+        return;
     static const char *names[3] = {"Profile", "Upgrades", "Social"};
     const int t = gbtn->content.lval;
     kpc_bar(gbtn, (t == kp_tab) || ((gbtn->flags & LbBtnF_MouseOver) != 0), names[(t >= 0) && (t < 3) ? t : 0]);
@@ -1103,7 +1187,7 @@ static void kpc_portrait_draw(struct GuiButton *gbtn)
         return;
     const int x = gbtn->scr_pos_x, y = gbtn->scr_pos_y, w = gbtn->width;
     kpc_well(x, y, w, gbtn->height);
-    const ThingModel model = world_player_stats(my_player_number)->portrait;
+    const ThingModel model = world_player_stats(kp_who())->portrait;
     if (model > 0)
         kpc_portrait(x, y, w, model); /* (to the frame's edges: the user, 2026-11-19) */
     else
@@ -1149,7 +1233,7 @@ static void kpc_pick_draw(struct GuiButton *gbtn)
 
 static void kpc_migrate_draw(struct GuiButton *gbtn)
 {
-    if (kp_tab != KpT_Profile)
+    if ((kp_tab != KpT_Profile) || (kp_view != PLAYER_NONE))
         return;
     const int st = world_migrate_state(my_player_number);
     kpc_bar(gbtn, ((gbtn->flags & LbBtnF_MouseOver) != 0) && (st != WMig_Returning),
@@ -1158,7 +1242,7 @@ static void kpc_migrate_draw(struct GuiButton *gbtn)
 
 static void kpc_reset_draw(struct GuiButton *gbtn)
 {
-    if (kp_tab != KpT_Profile)
+    if ((kp_tab != KpT_Profile) || (kp_view != PLAYER_NONE))
         return;
     const TbBool asked = (kp_reset_asked != 0) && (game.play_gameturn <= kp_reset_asked + 5 * (GameTurn)max(turns_per_second, 1));
     kpc_bar(gbtn, ((gbtn->flags & LbBtnF_MouseOver) != 0) || asked, asked ? "Are you sure?" : "Reset Dungeon");
@@ -1215,6 +1299,13 @@ static void kp_tab_click(struct GuiButton *gbtn)
         world_pentagram_screen_show();
         return;
     }
+    /* the Social screen (2026-12-01): the same, its own screen */
+    if (gbtn->content.lval == KpT_Social)
+    {
+        world_keeper_panel_close();
+        world_social_screen_show();
+        return;
+    }
     kp_tab = gbtn->content.lval;
     kp_picking = false;
     kp_reset_asked = 0;
@@ -1225,7 +1316,7 @@ static void kp_portrait_click(struct GuiButton *gbtn)
     (void)gbtn;
     if (kp_click_was_drag())
         return;
-    if (kp_tab != KpT_Profile)
+    if ((kp_tab != KpT_Profile) || (kp_view != PLAYER_NONE))
         return;
     kp_picking = !kp_picking;
 }
@@ -1246,7 +1337,7 @@ static void kp_migrate_click(struct GuiButton *gbtn)
     (void)gbtn;
     if (kp_click_was_drag())
         return;
-    if (kp_tab != KpT_Profile)
+    if ((kp_tab != KpT_Profile) || (kp_view != PLAYER_NONE))
         return;
     if (world_migrate_state(my_player_number) == WMig_Going)
     {
@@ -1267,7 +1358,7 @@ static void kp_reset_click(struct GuiButton *gbtn)
     (void)gbtn;
     if (kp_click_was_drag())
         return;
-    if (kp_tab != KpT_Profile)
+    if ((kp_tab != KpT_Profile) || (kp_view != PLAYER_NONE))
         return;
     if (!kp_reset_is_asked())
     {
@@ -1394,7 +1485,8 @@ TbBool world_hand_hover_local(void)
     const struct UserState *ustate = get_local_user_state();
     if (user_state_invalid(ustate) || (ustate->work_state != PSt_CtrlDungeon) || !power_hand_is_empty(get_my_player()))
         return false;
-    if (gameplay_cursor_is_over_gui() || world_keeper_panel_open() || world_level_window_open() || menu_is_active(GMnu_CREATURE_WINDOW))
+    if (gameplay_cursor_is_over_gui() || world_keeper_panel_open() || world_level_window_open() || menu_is_active(GMnu_CREATURE_WINDOW) ||
+        world_social_screen_open() || world_pentagram_screen_open())
         return false;
     return world_level_book_hovered() || kp_container_hovered();
 }
@@ -1461,6 +1553,13 @@ void world_keeper_panel_packet(PlayerNumber p, unsigned long par1, unsigned long
     case KpW_Portrait:
         world_record_portrait(p, (ThingModel)par2);
         break;
+    case WSoA_Request:
+    case WSoA_Accept:
+    case WSoA_Refuse:
+    case WSoA_Remove:
+    case WSoA_AcceptToggle:
+        world_social_packet(p, what, (long)par2); /* the Social screen's (world_social.c) */
+        break;
     case KpW_Reset:
     {
         char why[128] = "";
@@ -1523,6 +1622,7 @@ void world_keeper_panel_turn(void)
     if (world_keeper_panel_open() && (get_local_view_type() != PVT_DungeonTop))
         world_keeper_panel_close();
     world_migrate_local_turn();
+    world_social_screen_turn();
     if ((at < 0) || netstate_dedicated())
         return;
     const long t = (long)game.play_gameturn;

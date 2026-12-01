@@ -144,6 +144,8 @@ TbBool detonate_shot(struct Thing *shotng, TbBool destroy)
         {
             damage = compute_creature_attack_spell_damage(shotst->area_damage, luck, exp_level, shotng->owner);
         }
+        if (thing_exists(castng) && (castng->class_id == TCls_Trap)) /* endless: a trap's level adds to its blast (2026-12-01) */
+            damage = damage * (100 + world_trap_bonus(castng->owner, castng->model, WTB_DamagePercent)) / 100;
         HitTargetFlags hit_targets = hit_type_to_hit_targets(shotst->area_hit_type);
         explosion_affecting_area(shotng, &shotng->mappos, dist, damage, shotst->area_blow, hit_targets);
     }
@@ -1686,7 +1688,8 @@ static void affect_nearby_friends_with_alarm(struct Thing *traptng)
     dungeon = get_players_num_dungeon(traptng->owner);
     /* endless worlds: the heroes' alarms in their outposts and fortresses are at their strongest, calling heroes
        from three times as far (2026-11-08) */
-    const MapCoordDelta alarm_reach = (world_mode_active() && (traptng->owner == PLAYER_GOOD)) ? 3 * 4096 : 4096;
+    MapCoordDelta alarm_reach = (world_mode_active() && (traptng->owner == PLAYER_GOOD)) ? 3 * 4096 : 4096;
+    alarm_reach = alarm_reach * (100 + world_alarm_reach_percent(traptng->owner)) / 100; /* endless: the Alarm Trap's level */
     k = 0;
     i = dungeon->creatr_list_start;
     while (i != 0)

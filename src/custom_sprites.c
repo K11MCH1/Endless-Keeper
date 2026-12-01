@@ -43,6 +43,7 @@
 #include "world_expedition.h"
 #include "world_progress.h"
 #include "world_reaper.h"
+#include "world_social.h"
 #include "bflib_datetm.h"
 #include "post_inc.h"
 #include "bflib_sprite.h"
@@ -728,6 +729,7 @@ static void init_custom_sprites_load(LevelNumber lvnum)
     world_expedition_register_icons(); /* and the Expedition spell's */
     world_reaper_register_icons(); /* and the Reaper's pointer */
     world_progress_register_icons(); /* and the level-up lore book's map icon */
+    world_social_register_icons(); /* and the Friend Request notice's */
 
     if (mods_conf.after_base_cnt > 0)
     {

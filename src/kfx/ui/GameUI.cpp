@@ -28,6 +28,7 @@
 #include "world_level_window.h"
 #include "world_side_panel.h"
 #include "world_pentagram_screen.h"
+#include "world_social_screen.h"
 #include "world_reaper.h"
 #include "gui_frontmenu.h"         /* menu_is_active */
 
@@ -69,7 +70,7 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
         world_level_window_open();
     /* (the Pentagram's screen hides the game: its menus, message box, dial and chat box are not drawn over it; the
        message box was, the user 2026-11-27) */
-    const bool pentagram = world_pentagram_screen_open();
+    const bool pentagram = world_pentagram_screen_open() || world_social_screen_open(); /* (the Social screen's the same) */
     if (window_on_top && !pentagram) {
         world_daynight_draw();
         message_draw();
@@ -94,6 +95,7 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
         world_reaper_hud_draw(); /* endless worlds: the Heart's Reaper icon, top right (once the Heart is unlocked) */
     if (!pentagram)
         chat_box_draw_faded();
+    world_social_screen_draw(); /* endless: the Social screen, under a player's Profile (the Keeper panel) */
     world_keeper_panel_draw_last(); /* endless: the Keeper panel over everything but the Hand */
     world_pentagram_screen_draw(); /* endless: the Pentagram's screen over everything */
     if (!pentagram)

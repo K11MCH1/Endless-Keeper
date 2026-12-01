@@ -1015,7 +1015,8 @@ HitPoints get_thing_max_health(const struct Thing *thing)
         return thing_is_dungeon_heart(thing) ? world_pentagram_heart_max(thing, objst->health) : objst->health; /* endless: the Pentagram */
     case TCls_Door:
         struct DoorConfigStats* doorst = get_door_model_stats(thing->model);
-        return world_pentagram_door_max(thing, doorst->health); /* endless: the Pentagram (Bolted Doors) */
+        /* endless: the Workshop's door levels, then the Pentagram (Bolted Doors) */
+        return world_pentagram_door_max(thing, world_door_level_health(thing->owner, thing->model, doorst->health));
     case TCls_Shot:
         struct ShotConfigStats* shotst = get_shot_model_stats(thing->model);
         return shotst->health;

@@ -7,7 +7,8 @@
  *     The user's mockup, 2026-11-19: three tabs (Profile, Upgrades, Social). Profile: the keeper's name, a portrait,
  *     its level with the XP bar, its statistics (Time Played, Keepers Defeated, Hearts Lost, Heroes Killed, Creatures
  *     Killed, Longest Distance Dug), Migrate Dungeon, Reset Dungeon and its rank among the keepers of the world.
- *     Upgrades and Social are for later.
+ *     Upgrades opens the Pentagram's screen, Social the Social screen (2026-12-01); from the Social screen the panel
+ *     shows another player's Profile, with only Exit.
  */
 /******************************************************************************/
 #ifndef DK_WORLD_KEEPER_PANEL_H
@@ -27,6 +28,13 @@ extern struct GuiMenu world_keeper_panel_menu;
 TbBool world_keeper_panel_open(void);
 void world_keeper_panel_show(void);
 void world_keeper_panel_close(void);
+/** Another player's Profile over the Social screen (2026-12-01, the user: "the same screen ... but for the Player in
+ *  question, but without the tabs and other buttons, besides Exit"). */
+void world_keeper_panel_show_player(PlayerNumber plyr_idx);
+/** Is the mouse over the panel's window (pixels)? */
+TbBool world_keeper_panel_over(int x, int y);
+/** A creature kind's portrait as a true-colour picture (made once; NULL: none). */
+const unsigned char *world_keeper_panel_face(ThingModel model, int *w, int *h);
 /** The panel over everything else on the screen but the Hand (the user, 2026-11-19: "The panel needs to be drawn
  *  above everything"): the menus' own drawing leaves it out, the frame's drawing ends with it. */
 void world_keeper_panel_draw_last(void);

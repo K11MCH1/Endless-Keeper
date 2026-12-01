@@ -123,6 +123,7 @@
 #include "world_expedition.h"
 #include "world_pentagram.h"
 #include "world_reaper.h"
+#include "world_social.h"
 #include "post_inc.h"
 
 /* the double-click arrays (frontend.h) are indexed by user: one for every packet */
@@ -1234,7 +1235,8 @@ TbBool process_user_global_packet_action(NetUserId user)
       directly_cast_spell_on_thing(plyr_idx, pckt->actn_par1, pckt->actn_par2, i);
       return 0;
   case PckA_PlyrToggleAlly:
-      if (!is_player_ally_locked(plyr_idx, pckt->actn_par1))
+      /* (endless: friends of the Social list stay allied until one removes the other there: world_social.c) */
+      if (!is_player_ally_locked(plyr_idx, pckt->actn_par1) && !world_social_friends(plyr_idx, (PlayerNumber)pckt->actn_par1))
       {
          toggle_ally_with_player(plyr_idx, pckt->actn_par1);
          if (game.conf.rules[plyr_idx].gameplay.allies_share_vision)

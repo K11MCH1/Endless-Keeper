@@ -109,6 +109,7 @@
 #include "ui_front.h"
 #include "ui_paint.h"
 #include "ui_safe_area.h"
+#include "world_social.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -900,7 +901,8 @@ void maintain_zoom_to_event(struct GuiButton *gbtn)
     if (my_visible_event_idx)
     {
       event = &(game.event[my_visible_event_idx]);
-      if ((event->mappos_x != 0) || (event->mappos_y != 0))
+      /* (endless: a Friend Request's eye opens the Social screen: world_social.c) */
+      if ((event->mappos_x != 0) || (event->mappos_y != 0) || world_social_is_event(event))
       {
         gbtn->flags |= LbBtnF_Enabled;
         return;
@@ -1652,6 +1654,8 @@ void gui_go_to_event(struct GuiButton *gbtn)
 {
     if (my_visible_event_idx) {
         struct Event *event = &game.event[my_visible_event_idx];
+        if (world_social_event_eye(event))
+            return;
         move_local_camera_to_position(event->mappos_x, event->mappos_y);
     }
 }

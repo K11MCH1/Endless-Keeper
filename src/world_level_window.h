@@ -20,6 +20,8 @@ extern struct GuiMenu world_level_window_menu;
 
 TbBool world_level_window_open(void);
 void world_level_window_show(void);
+/** The same window for the Workshop: its traps (left) and doors (right) to level (2026-12-01). */
+void world_workshop_window_show(void);
 void world_level_window_close(void);
 /** Drawn after every other menu, over the panels (GameUI.cpp), with its tooltip. */
 void world_level_window_draw_last(void);

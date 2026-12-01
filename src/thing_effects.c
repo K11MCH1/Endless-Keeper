@@ -1336,7 +1336,9 @@ void word_of_power_affecting_area(struct Thing *efftng, struct Thing *tngsrc, st
     }
     /* endless: a World Boss's Word of Power throws back and harms nobody (the user, 2026-11-29: "The Boss's Word of Power
        was never supposed to damage anyone. Just knock them back.") */
-    const HitPoints area_damage = world_boss_takes_all(tngsrc) ? 0 : shotst->area_damage;
+    HitPoints area_damage = world_boss_takes_all(tngsrc) ? 0 : shotst->area_damage;
+    if (thing_is_deployed_trap(tngsrc)) /* endless: the Word of Power Trap's level (the Workshop's levels, 2026-12-01) */
+        area_damage = area_damage * (100 + world_trap_bonus(tngsrc->owner, tngsrc->model, WTB_DamagePercent)) / 100;
     for (long stl_y = stl_ymin; stl_y <= stl_ymax; stl_y++)
     {
         for (long stl_x = stl_xmin; stl_x <= stl_xmax; stl_x++)

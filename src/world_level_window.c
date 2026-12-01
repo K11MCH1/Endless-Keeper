@@ -2,7 +2,8 @@
 // Free implementation of Bullfrog's Dungeon Keeper strategy game.
 /******************************************************************************/
 /** @file world_level_window.c
- *     Endless worlds: the Library's spellbook and the Rooms & Spells To Level window.
+ *     Endless worlds: the Library's spellbook and the Rooms & Spells To Level window; the Workshop's trap box and the
+ *     Workshop Doors & Traps Leveling window.
  * @par Purpose:
  *     The user, 2026-11-22: "When hovering over the Library with the hand an animated icon of a spellbook will appear
  *     in the middle of the Library. [...] The spellbook flies up from the ground to above the Library in the middle,
@@ -21,9 +22,17 @@
  *     window. What the window shows is game state (world_progress.c: the levels, the bars, the choice): a joined player
  *     sees it as the server has it; the choice goes as a packet (PckA_WorldLevelFocus).
  *
+ *     The Workshop (the user, 2026-12-01: "We'll use the 'Trap Box' to do the same floating icon that we did with the
+ *     Library, floating above the Workshop room. Clicking on that Icon opens up the 'Workshop Doors & Traps Leveling'
+ *     panel. [...] Traps on the Left and Doors on the right. Same layout as the Library one."): the same window in its
+ *     second mode (lw_mode), the game's trap crate floating over the Workshop; a click on a trap or door chooses what the
+ *     Workshop's work levels (world_workshop_focus), sent as the same packet.
+ *
  * Test hook: KFX_WORLD_LEVELTEST=turn: at that turn a 3x3 Library is placed beside the Heart and the book shows over it
  *     (as if hovered) for 60 turns; then the window opens; 40 turns on the Library's tooltip shows, 80 on the Training
- *     Room is chosen, 120 on the window closes: screenshots at those turns.
+ *     Room is chosen, 120 on the window closes: screenshots at those turns. KFX_WORLD_WORKSHOPTEST=turn: the same with a
+ *     3x3 Workshop, the trap box over it, the window, the Lightning Trap's tooltip (+100), the Iron Door chosen (+140),
+ *     time of the Workshop at 1x to the top (+150), the window closed (+200).
  */
 /******************************************************************************/
 #include "pre_inc.h"
@@ -77,6 +86,11 @@
 #include "config_creature.h"
 #include "config_keeperfx.h"
 #include "engine_lenses.h"
+#include "config_trapdoor.h"
+#include "creature_graphics.h"
+#include "thing_traps.h"
+#include "player_instances.h"
+#include "config_magic.h"
 #include "post_inc.h"
 
 /* The window in design units (2026-11-25, the user: "Please do the same to the Library panel": the Keeper panel's
@@ -106,7 +120,10 @@
 #define LB_RISE_MS 900                /* the rise from the floor (2026-11-26: 450 was over before it was seen) */
 #define LB_START_SIZE 30             /* its size on the floor, in hundredths of its size on top: a book as it lies */
 #define LB_LIFT 640                  /* map units over the floor it floats at */
+#define LB_BOX_ANIM 114              /* the Workshop's trap box: the game's trap crates (objects.cfg WRKBOX_*) */
 
+static int lw_mode = 0;              /* 0 the Library's window, 1 the Workshop's (2026-12-01) */
+static int lb_mode = 0;              /* the room the floating icon is over: 0 a Library (the book), 1 a Workshop (the box) */
 static float lw_u = 1.0f;            /* pixels per design unit */
 static int lw_px, lw_py, lw_pw, lw_ph, lw_margin;
 static struct UmHost lw_host, lw_tip_host;
@@ -121,6 +138,7 @@ static TbBool lb_shown;
 static int lb_x1, lb_y1, lb_x2, lb_y2;
 static TbBool lb_pressed;
 static long lw_test_at = -2;
+static long ww_test_at = -2;
 static int lw_test_room = 0;
 static int lw_test_room_kept = 0;
 
@@ -214,10 +232,23 @@ static void lw_place(struct GuiMenu *gmnu)
 
 static void lwc_place(struct GuiMenu *gmnu);
 
+static void lw_open(int mode);
+
 void world_level_window_show(void)
+{
+    lw_open(0);
+}
+
+void world_workshop_window_show(void)
+{
+    lw_open(1);
+}
+
+static void lw_open(int mode)
 {
     if (!world_mode_active() || netstate_dedicated())
         return;
+    lw_mode = mode;
     if (menu_is_active(GMnu_CREATURE_WINDOW))
         turn_off_menu(GMnu_CREATURE_WINDOW); /* one window in the middle of the view at a time */
     if (world_keeper_panel_open())
@@ -235,7 +266,7 @@ void world_level_window_show(void)
                 lw_place(get_active_menu(num));
         }
     }
-    SYNCLOG("World: the Rooms & Spells To Level window opens");
+    SYNCLOG("World: the %s window opens", lw_mode ? "Workshop Doors & Traps Leveling" : "Rooms & Spells To Level");
 }
 
 void world_level_window_close(void)
@@ -252,9 +283,9 @@ void world_level_window_close(void)
 static TbBool lw_entry_of(int lval, struct WorldLevelEntry *out)
 {
     static struct WorldLevelEntry rooms[LW_ROOMS], spells[LW_SPELLS];
-    /* (no more than the arrays hold: gcc checks a constant lval against them) */
-    const int nr = min(world_level_entries(my_player_number, 0, rooms, LW_ROOMS), LW_ROOMS);
-    const int ns = min(world_level_entries(my_player_number, 1, spells, LW_SPELLS), LW_SPELLS);
+    /* (no more than the arrays hold: gcc checks a constant lval against them; the Workshop: traps left, doors right) */
+    const int nr = min(world_level_entries(my_player_number, lw_mode ? 2 : 0, rooms, LW_ROOMS), LW_ROOMS);
+    const int ns = min(world_level_entries(my_player_number, lw_mode ? 3 : 1, spells, LW_SPELLS), LW_SPELLS);
     if ((lval >= 0) && (lval < nr))
     {
         *out = rooms[lval];
@@ -269,11 +300,20 @@ static TbBool lw_entry_of(int lval, struct WorldLevelEntry *out)
 }
 
 /** An entry's icon (the panel's middle-sized one) as a true-colour picture (NULL: none): its shadow off, cropped. */
+static long lw_icon_sprite(const struct WorldLevelEntry *e)
+{
+    switch (e->kind_class)
+    {
+    case 0: return get_room_kind_stats(e->kind)->medsym_sprite_idx;
+    case 1: return get_power_model_stats(e->kind)->medsym_sprite_idx;
+    case 2: return get_trap_model_stats(e->kind)->medsym_sprite_idx;
+    default: return get_door_model_stats(e->kind)->medsym_sprite_idx;
+    }
+}
+
 static const unsigned char *lw_icon(const struct WorldLevelEntry *e, int *w, int *h)
 {
-    const long spr_idx = (e->kind_class == 0) ? get_room_kind_stats(e->kind)->medsym_sprite_idx :
-        get_power_model_stats(e->kind)->medsym_sprite_idx;
-    return um_icon(spr_idx, w, h);
+    return um_icon(lw_icon_sprite(e), w, h);
 }
 
 static TbBool lw_hot(int n)
@@ -353,11 +393,12 @@ static void lw_paint(TbBool base)
 #define S(v) ((v) * u)
     if (base)
     {
-        ui_text_box(c, UiF_Head, S(26.0f), X(LW_E), Y(18.0f), S(LW_W - 2 * LW_E - 130.0f), S(38.0f), 0, UM_BRIGHT, 0.0f, !st->flat,
-        "Rooms & Spells To Level");
+        const char *title = lw_mode ? "Workshop Doors & Traps Leveling" : "Rooms & Spells To Level";
+        ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(26.0f), 0.0f, S(LW_W - 2 * LW_E - 130.0f), title), X(LW_E), Y(18.0f),
+            S(LW_W - 2 * LW_E - 130.0f), S(38.0f), 0, UM_BRIGHT, 0.0f, !st->flat, title);
         um_rule(c, st, X(LW_E), Y(LW_TOP), X(LW_W - LW_E));
-        um_heading(c, st, X(LW_ROOMS_X), Y(LW_TOP + 14.0f), S(22.0f), S(16.0f), "Rooms");
-        um_heading(c, st, X(LW_SPELLS_X), Y(LW_TOP + 14.0f), S(22.0f), S(16.0f), "Spells");
+        um_heading(c, st, X(LW_ROOMS_X), Y(LW_TOP + 14.0f), S(22.0f), S(16.0f), lw_mode ? "Traps" : "Rooms");
+        um_heading(c, st, X(LW_SPELLS_X), Y(LW_TOP + 14.0f), S(22.0f), S(16.0f), lw_mode ? "Doors" : "Spells");
         /* the line between the two sides */
         const float divx = (LW_ROOMS_X + LW_COL_W + LW_SPELLS_X) * 0.5f;
         const float t = max(1.0f, floorf(S(0.75f) + 0.5f));
@@ -423,6 +464,7 @@ static void lw_paint(TbBool base)
     struct WorldLevelEntry e = {0};
     if (!lw_focus_entry(&e) && !lw_entry_of(0, &e) && !lw_entry_of(LW_SPELL_BASE, &e))
         ui_text_box(c, UiF_Body, S(16.0f), X(LW_E), Y(LW_GRID_Y + 120.0f), S(LW_W - 2 * LW_E), S(36.0f), 1, UM_DIM, 0.0f, !st->flat,
+            lw_mode ? "Nothing to level: build a Workshop and gain traps and doors first." :
             "Nothing to level: build a Library and gain rooms and spells first.");
 #undef X
 #undef Y
@@ -438,8 +480,8 @@ static void lw_background(struct GuiMenu *gmnu)
         lwc_background(gmnu);
         return;
     }
-    lw_host.name = "library";
-    lw_tip_host.name = "library_tip";
+    lw_host.name = lw_mode ? "workshop" : "library";
+    lw_tip_host.name = lw_mode ? "workshop_tip" : "library_tip";
     lw_host.slot = UmSl_Library;
     lw_tip_host.slot = UmSl_LibraryTip; /* (over the window) */
     lw_place(gmnu);
@@ -454,7 +496,7 @@ static void lw_background(struct GuiMenu *gmnu)
         struct WorldLevelEntry e = {0};
         cells = cells * 2 + (int)lw_entry_of(lw_lval_of(n), &e);
     }
-    snprintf(bkey, sizeof(bkey), "%.4f %d", (double)lw_u, cells);
+    snprintf(bkey, sizeof(bkey), "%.4f %d %d", (double)lw_u, cells, lw_mode);
     TbBool full = um_host_begin(&lw_host, cw, ch, bkey);
     unsigned long base_ms = 0;
     if (um_host_base_begin(&lw_host, bkey))
@@ -480,7 +522,7 @@ static void lw_background(struct GuiMenu *gmnu)
         um_host_parts_end(&lw_host);
         um_host_painted(&lw_host, t0);
         if ((lw_host.paints <= 3) || (lw_host.paints % 50 == 0))
-            SYNCLOG("World: the Rooms & Spells To Level window painted in %lu ms (base %lu; %dx%d, %s, scale %.2f, %s; %lu paintings)",
+            SYNCLOG("World: the leveling window painted in %lu ms (base %lu; %dx%d, %s, scale %.2f, %s; %lu paintings)",
                 lw_host.paint_ms, base_ms, cw, ch, full ? "all" : "a part", (double)lw_u, um_host_flat() ? "palette" : "true colour", lw_host.paints);
     }
     um_host_show(&lw_host, lw_px - lw_margin, lw_py - lw_margin);
@@ -504,7 +546,7 @@ static void lw_cell_click(struct GuiButton *gbtn)
     if (!lw_entry_of(gbtn->content.lval, &e) || !e.owned)
         return;
     set_players_packet_action(get_my_player(), PckA_WorldLevelFocus, (long)e.entry, 0, 0, 0);
-    SYNCLOG("World: the Library's research goes to the %s (chosen in the window)", e.label);
+    SYNCLOG("World: the %s goes to the %s (chosen in the window)", lw_mode ? "Workshop's work" : "Library's research", e.label);
 }
 
 /** The tooltip of the cell under the mouse, over everything in the window: what each level gives. */
@@ -525,7 +567,8 @@ static void lw_tooltip(void)
     else if (e.level >= e.top)
         snprintf(foot, sizeof(foot), "Level %d, its top level.", e.level);
     else
-        snprintf(foot, sizeof(foot), "Level %d. %s", e.level, e.focus ? "The Library levels it now." : "Click to level it.");
+        snprintf(foot, sizeof(foot), "Level %d. %s", e.level, e.focus ? (lw_mode ? "The Workshop levels it now." : "The Library levels it now.") :
+            "Click to level it.");
     const float u = lw_u;
     const TbBool flat = um_host_flat();
     const struct UmStyle stv = {u, flat};
@@ -699,13 +742,13 @@ static void lwc_background(struct GuiMenu *gmnu)
 #define U(v) ((v) * upp / 16)
     const int gx = gmnu->pos_x, gy = gmnu->pos_y;
     world_window_frame(gx, gy, gmnu->width, gmnu->height, upp);
-    world_window_display(gx + U(130), gy + U(16), U(LWC_W - 260), U(18), 1, "Rooms & Spells To Level");
+    world_window_display(gx + U(130), gy + U(16), U(LWC_W - 260), U(18), 1, lw_mode ? "Doors & Traps Leveling" : "Rooms & Spells To Level");
     const TbPixel rule = world_window_ink(WwI_Rule);
     const int lw = max((upp + 8) / 32, 1);
     LbDrawBox(gx + U(LWC_EDGE), gy + U(LWC_TOP - 6), U(LWC_W - 2 * LWC_EDGE), lw, rule);
     LbDrawBox(gx + U(LWC_W / 2), gy + U(LWC_TOP + 2), lw, U(LWC_FOOT_Y - LWC_TOP - 10), rule);
-    world_window_display(gx + U(LWC_ROOMS_X), gy + U(LWC_TOP + 4), U(LWC_COLS * LWC_CELL_W), U(12), 1, "ROOMS");
-    world_window_display(gx + U(LWC_SPELLS_X), gy + U(LWC_TOP + 4), U(LWC_COLS * LWC_CELL_W), U(12), 1, "SPELLS");
+    world_window_display(gx + U(LWC_ROOMS_X), gy + U(LWC_TOP + 4), U(LWC_COLS * LWC_CELL_W), U(12), 1, lw_mode ? "TRAPS" : "ROOMS");
+    world_window_display(gx + U(LWC_SPELLS_X), gy + U(LWC_TOP + 4), U(LWC_COLS * LWC_CELL_W), U(12), 1, lw_mode ? "DOORS" : "SPELLS");
     LbDrawBox(gx + U(LWC_EDGE), gy + U(LWC_FOOT_Y - 8), U(LWC_W - 2 * LWC_EDGE), lw, rule);
     /* the foot: where the Library's research goes now, and its bar */
     struct WorldLevelEntry e = {0};
@@ -719,14 +762,15 @@ static void lwc_background(struct GuiMenu *gmnu)
     if (found)
     {
         char line[96];
-        const TbBool working = (world_level_speed(my_player_number, 0, NULL) > 0);
-        snprintf(line, sizeof(line), "%s %s", working ? "Levelling:" : "Library idle:", e.label);
+        const TbBool working = (world_level_speed(my_player_number, lw_mode, NULL) > 0);
+        snprintf(line, sizeof(line), "%s %s", working ? "Levelling:" : (lw_mode ? "Workshop idle:" : "Library idle:"), e.label);
         world_window_plain(gx + U(LWC_EDGE), fy + (U(22) - cap) / 2, U(200), cap, 0,
             world_window_ink(working ? WwI_Bright : WwI_Dim), line);
         lwc_bar(gx + U(LWC_EDGE + 210), fy + U(5), U(LWC_W - 2 * LWC_EDGE - 210), U(12), e.bar, e.need);
     } else
         world_window_plain(gx + U(LWC_EDGE), fy + (U(22) - cap) / 2, U(LWC_W - 2 * LWC_EDGE), cap, 1,
-            world_window_ink(WwI_Dim), "Nothing to level: build a Library and gain rooms and spells first.");
+            world_window_ink(WwI_Dim), lw_mode ? "Nothing to level: build a Workshop and gain traps and doors first." :
+            "Nothing to level: build a Library and gain rooms and spells first.");
 #undef U
 }
 
@@ -769,8 +813,7 @@ static void lwc_cell_draw(struct GuiButton *gbtn)
         draw_gui_panel_sprite_left(x, y, ps, GPS_rpanel_frame_portrt_qmark);
     } else
     {
-        const long spr = (e.kind_class == 0) ? get_room_kind_stats(e.kind)->medsym_sprite_idx :
-            get_power_model_stats(e.kind)->medsym_sprite_idx;
+        const long spr = lw_icon_sprite(&e);
         const TbBool blink = e.focus && ((get_gameturn() % (2 * gui_blink_rate)) >= gui_blink_rate);
         if (e.focus)
             draw_gui_panel_sprite_left(x, y, ps, GPS_rpanel_frame_portrt_light);
@@ -824,7 +867,8 @@ static void lwc_tooltip(void)
     else if (e.level >= e.top)
         snprintf(foot, sizeof(foot), "Level %d, its top level.", e.level);
     else
-        snprintf(foot, sizeof(foot), "Level %d. %s", e.level, e.focus ? "The Library levels it now." : "Click to level it.");
+        snprintf(foot, sizeof(foot), "Level %d. %s", e.level, e.focus ? (lw_mode ? "The Workshop levels it now." : "The Library levels it now.") :
+            "Click to level it.");
     const int cap = max(U(9), world_window_plain_cap());
     const int row = cap + U(5);
     int w = world_window_display_width(head, U(13)) + U(24);
@@ -916,7 +960,19 @@ void world_level_window_draw_last(void)
 /******************************************************************************/
 /* The book over the Library */
 
-/** The keeper's own Library under the pointer, or the one the book is over while the pointer is on the book. */
+/** Which floating icon a room has: 0 a Library's book, 1 a Workshop's box, -1 none. */
+static int lb_mode_of(const struct Room *room)
+{
+    if (room_is_invalid(room))
+        return -1;
+    if (room_role_matches(room->kind, RoRoF_Research))
+        return 0;
+    if (room_role_matches(room->kind, RoRoF_CratesManufctr))
+        return 1;
+    return -1;
+}
+
+/** The keeper's own Library or Workshop under the pointer, or the one the icon is over while the pointer is on it. */
 static struct Room *lb_hovered_library(void)
 {
     if (lw_test_room > 0)
@@ -936,7 +992,7 @@ static struct Room *lb_hovered_library(void)
         (block_pointed_at_y >= game.map_subtiles_y))
         return INVALID_ROOM;
     struct Room *room = subtile_room_get(block_pointed_at_x, block_pointed_at_y);
-    if (room_is_invalid(room) || (room->owner != my_player_number) || !room_role_matches(room->kind, RoRoF_Research))
+    if (room_is_invalid(room) || (room->owner != my_player_number) || (lb_mode_of(room) < 0))
         return INVALID_ROOM;
     return room;
 }
@@ -972,6 +1028,7 @@ void world_level_book_draw(void)
         lb_room = room->index;
     }
     lb_shown = true;
+    lb_mode = max(0, lb_mode_of(room));
     struct Coord3d pos;
     pos.x.val = subtile_coord_center(room->central_stl_x);
     pos.y.val = subtile_coord_center(room->central_stl_y);
@@ -999,7 +1056,7 @@ void world_level_book_draw(void)
         t = 1.0;
     const double ease = 1.0 - (1.0 - t) * (1.0 - t);
     pos.z.val += (MapCoordDelta)(LB_LIFT * ease);
-    const long scale = max(8L, (long)((double)top_scale * (LB_START_SIZE + (100 - LB_START_SIZE) * ease) / 100.0));
+    long scale = max(8L, (long)((double)top_scale * (LB_START_SIZE + (100 - LB_START_SIZE) * ease) / 100.0));
     if (t >= 1.0)
         pos.z.val += (MapCoordDelta)(28.0 * sin((double)(age - LB_RISE_MS) / 420.0));
     int32_t sx, sy;
@@ -1026,10 +1083,15 @@ void world_level_book_draw(void)
     lb_y2 = sy + (int)(4 * scale / 32);
     if (fade == (TbDrawFlagsMask)-1)
         return;
-    const int frame = (int)((now / 50) % LB_FRAMES);
+    /* the Library's book, or the Workshop's trap box (2026-12-01), each with its own frames */
+    const unsigned short anim = lb_mode ? LB_BOX_ANIM : LB_ANIM;
+    if (lb_mode)
+        scale = max(8L, scale * 3 / 5); /* (the crate's picture is larger than the book's) */
+    const int frames = lb_mode ? max(1, (int)keepersprite_frames(anim)) : LB_FRAMES;
+    const int frame = (int)((now / 50) % (unsigned long)frames);
     const TbDrawFlagsMask flg_mem = RendererGetDrawFlags();
     RendererSetDrawFlags(fade);
-    RendererSubmitKeeperHandSprite((short)sx, (short)sy, LB_ANIM, 0, (unsigned char)frame, scale, fade);
+    RendererSubmitKeeperHandSprite((short)sx, (short)sy, anim, 0, (unsigned char)frame, scale, fade);
     RendererSetDrawFlags(flg_mem);
 }
 
@@ -1067,16 +1129,125 @@ TbBool world_level_window_inputs(void)
         left_button_released = 0;
         left_button_clicked = 0;
         lb_pressed = false;
-        world_level_window_show();
+        lw_open(lb_mode);
         return true;
     }
     return lb_pressed;
 }
 
 /******************************************************************************/
+/** KFX_WORLD_WORKSHOPTEST=turn (see the file's head). */
+static void ww_test_turn(void)
+{
+    if (ww_test_at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_WORKSHOPTEST");
+        ww_test_at = (v != NULL) ? atol(v) : -1;
+        if (ww_test_at >= 0)
+            SYNCLOG("World: test switch KFX_WORLD_WORKSHOPTEST=%ld", ww_test_at);
+    }
+    if ((ww_test_at < 0) || netstate_dedicated())
+        return;
+    const long t = (long)game.play_gameturn;
+    if (t == ww_test_at)
+    {
+        const struct Thing *heart = get_player_soul_container(my_player_number);
+        if (thing_exists(heart))
+        {
+            const MapSubtlCoord hx = heart->mappos.x.stl.num, hy = heart->mappos.y.stl.num;
+            struct Room *room = INVALID_ROOM;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    struct Room *r = place_room(my_player_number, (RoomKind)get_id(room_desc, "WORKSHOP"),
+                        hx + (3 + dx) * STL_PER_SLB, hy + dy * STL_PER_SLB);
+                    if (!room_is_invalid(r))
+                        room = r;
+                }
+            lw_test_room = room_is_invalid(room) ? 0 : room->index;
+            lw_test_room_kept = lw_test_room;
+            SYNCLOG("World: workshop window test: a Workshop %s (room %d)", room_is_invalid(room) ? "could not be placed" : "placed",
+                lw_test_room);
+        }
+        /* the traps and doors the keeper's, as the Workshop's research gives them */
+        static const char *const traps[4] = {"POISON_GAS", "LIGHTNING", "ALARM", "WORD_OF_POWER"};
+        static const char *const doors[5] = {"WOOD", "BRACED", "STEEL", "MAGIC", "SECRET"};
+        for (int k = 0; k < 4; k++)
+            set_trap_buildable_and_add_to_amount(my_player_number, (ThingModel)get_id(trap_desc, traps[k]), 1, 1);
+        for (int k = 0; k < 4; k++) /* (the Secret Door left out: its cell shows the question mark) */
+            set_door_buildable_and_add_to_amount(my_player_number, (ThingModel)get_id(door_desc, doors[k]), 1, 1);
+    } else if (t == ww_test_at + 60)
+    {
+        lw_test_room = 0;
+        world_workshop_window_show();
+    } else if (t == ww_test_at + 100)
+        lw_test_hover = 1; /* the Lightning Trap's cell */
+    else if (t == ww_test_at + 140)
+    {
+        lw_test_hover = -1;
+        struct GuiButton fake;
+        memset(&fake, 0, sizeof(fake));
+        fake.content.lval = LW_SPELL_BASE + 2; /* the Iron Door */
+        lw_cell_click(&fake);
+        SYNCLOG("World: workshop window test: the Workshop levels entry %d", world_workshop_focus(my_player_number));
+    } else if (t == ww_test_at + 150)
+    {
+        struct WorldLevelEntry before = {0}, after = {0};
+        lw_entry_of(LW_SPELL_BASE + 2, &before);
+        const struct DoorConfigStats *doorst = get_door_model_stats((ThingModel)get_id(door_desc, "STEEL"));
+        const long hp0 = (long)world_door_level_health(my_player_number, (int)get_id(door_desc, "STEEL"), doorst->health);
+        world_workshop_test_time(my_player_number, 24L * 3600L); /* (more than the top takes) */
+        lw_entry_of(LW_SPELL_BASE + 2, &after);
+        const long hp1 = (long)world_door_level_health(my_player_number, (int)get_id(door_desc, "STEEL"), doorst->health);
+        SYNCLOG("World: workshop window test: after a day at 1x the Iron Door went from level %d to %d (top %d), its health %ld -> %ld; "
+            "Lightning Trap damage +%d%%", before.level, after.level, after.top, hp0, hp1,
+            world_trap_bonus(my_player_number, (int)get_id(trap_desc, "LIGHTNING"), WTB_DamagePercent));
+    } else if (t == ww_test_at + 160)
+    {
+        lw_test_hover = LW_SPELL_BASE + 2;
+        /* the Alarm Trap at its top, set off by a Knight beside the Heart: shown on the map and slowed */
+        const int alarm = (int)get_id(trap_desc, "ALARM");
+        world_level_focus_packet(my_player_number, 21);
+        world_workshop_test_time(my_player_number, 24L * 3600L);
+        const struct Thing *heart = get_player_soul_container(my_player_number);
+        if (thing_exists(heart) && (alarm > 0))
+        {
+            struct Coord3d pos = heart->mappos;
+            pos.x.val += 6 * COORD_PER_STL * STL_PER_SLB;
+            struct Thing *knight = create_creature(&pos, (ThingModel)get_id(creature_desc, "KNIGHT"), PLAYER_GOOD);
+            struct Thing *trap = create_trap(&pos, (ThingModel)alarm, my_player_number);
+            if (thing_exists(knight) && thing_exists(trap))
+            {
+                activate_trap(trap, knight);
+                const SpellKind spk = (SpellKind)get_id(spell_desc, "SPELL_SLOW");
+                SYNCLOG("World: workshop window test: Alarm Trap level %d set off by a Knight: slowed %ld turns, the call reaches %d%% farther",
+                    world_trap_level(my_player_number, alarm), (long)get_spell_duration_left_on_thing(knight, spk),
+                    world_alarm_reach_percent(my_player_number));
+            } else
+                SYNCLOG("World: workshop window test: no Knight or Alarm Trap made");
+        }
+    }
+    else if (t == ww_test_at + 200)
+    {
+        lw_test_hover = -1;
+        world_level_window_close();
+    }
+    else if ((t == ww_test_at + 210) || (t == ww_test_at + 380))
+    {
+        /* (with a save and a load between them in the test's run: what the save kept) */
+        struct WorldLevelEntry iron = {0}, alarm = {0};
+        lw_mode = 1;
+        lw_entry_of(LW_SPELL_BASE + 2, &iron);
+        lw_entry_of(2, &alarm);
+        SYNCLOG("World: workshop window test: kept: Iron Door level %d, Alarm Trap level %d, the Workshop's choice %d",
+            iron.level, alarm.level, (int)game.world_workshop_researching[my_player_number] - 1);
+    }
+}
+
 /** KFX_WORLD_LEVELTEST=turn (see the file's head). */
 void world_level_window_turn(void)
 {
+    ww_test_turn();
     if (lw_test_at == -2)
     {
         const char *v = getenv("KFX_WORLD_LEVELTEST");

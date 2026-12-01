@@ -130,6 +130,8 @@ TbBool world_trap_level_manufacture(PlayerNumber plyr_idx);
 int world_level_speed(PlayerNumber plyr_idx, int where, int *workers);
 /** Test hooks: `seconds` of 1x work into the entry the Library levels now. */
 void world_level_test_time(PlayerNumber plyr_idx, long seconds);
+/** The same for the Workshop: into the trap or door it levels now. */
+void world_workshop_test_time(PlayerNumber plyr_idx, long seconds);
 /** The entry the Library's research levels now (the keeper's choice, else the Training Room, else the first that can
  *  still grow); -1 none. */
 int world_level_focus(PlayerNumber plyr_idx);
@@ -137,16 +139,29 @@ int world_level_focus(PlayerNumber plyr_idx);
 TbBool world_level_set_focus(PlayerNumber plyr_idx, int entry);
 /** Game state: the keeper chose the entry the Library levels (packets.c, PckA_WorldLevelFocus). */
 void world_level_focus_packet(PlayerNumber plyr_idx, int entry);
-/** The Library's leveling window (world_level_window.c): the rooms (which 0) or spells (1) with levels. */
+/** The trap or door the Workshop's work levels now (the keeper's choice in the Workshop's window, else the one it
+ *  makes); -1 none. */
+int world_workshop_focus(PlayerNumber plyr_idx);
+/** A door's health at its keeper's level of that door (the Workshop's levels, 2026-12-01). */
+HitPoints world_door_level_health(PlayerNumber plyr_idx, int door_kind, HitPoints base);
+/** The Alarm Trap's levels: an intruder set it off (activate_trap); the seconds it slows at a level, how much farther
+ *  (percent) the alarm calls at a level and at its keeper's level. */
+struct Thing;
+void world_trap_alarm_caught(const struct Thing *traptng, struct Thing *creatng);
+int world_alarm_slow_seconds_at(int level);
+int world_alarm_reach_at(int level);
+int world_alarm_reach_percent(PlayerNumber plyr_idx);
+/** The leveling windows (world_level_window.c): the Library's rooms (which 0) or spells (1), the Workshop's traps (2)
+ *  or doors (3), with levels. */
 struct WorldLevelEntry {
     int entry;       /* the Amenity Mastery entry */
-    int kind_class;  /* 0 a room, 1 a spell */
+    int kind_class;  /* 0 a room, 1 a spell, 2 a trap, 3 a door */
     int kind;        /* its room or power kind */
     const char *label;
     TbBool owned;
     int level, top;
     long bar, need;  /* the bar towards the next level (need 0 at the top) */
-    TbBool focus;    /* the Library's research levels it now */
+    TbBool focus;    /* the Library's research (the Workshop's work) levels it now */
     TbBool chosen;   /* the keeper chose it */
 };
 int world_level_entries(PlayerNumber plyr_idx, int which, struct WorldLevelEntry *out, int max_entries);

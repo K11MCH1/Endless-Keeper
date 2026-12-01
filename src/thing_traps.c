@@ -640,6 +640,7 @@ void activate_trap(struct Thing *traptng, struct Thing *creatng)
     }
 
     traptng->trap.revealed = 1;
+    world_trap_alarm_caught(traptng, creatng); /* endless: the Alarm Trap's levels (2026-12-01) */
     if (trapst->notify == true)
     {
         event_create_event(traptng->mappos.x.val, traptng->mappos.y.val, EvKind_AlarmTriggered, traptng->owner, 0);

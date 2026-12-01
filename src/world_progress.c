@@ -27,6 +27,8 @@
 #include "dungeon_data.h"
 #include "config_terrain.h"
 #include "config_magic.h"
+#include "world_social.h"
+#include "thing_creature.h"
 #include "config_trapdoor.h"
 #include "config_objects.h"
 #include "config_creature.h"
@@ -67,6 +69,7 @@
 #include "net_game.h"
 #include "player_utils.h"
 #include "config_magic.h"
+#include "world_social.h"
 #include "bflib_math.h"
 #include "world_migrate.h"
 #include "world_fill.h"
@@ -204,26 +207,37 @@ static ThingModel book_model, lore_model;
 /* rooms with levels: a level-up among a book's choices is item WPR_ITEMS + room */
 #define WPR_TRAINING 1
 /* Amenity Mastery (2026-11-11): the keeper's rooms, spells and traps with levels. Entries 0-3 rooms, 4-10 spells
- * (keeper powers), 11-16 more rooms, 17-20 traps. The order is saved: only append. A duplicate book no longer allows
- * the next level outright: it gives its entry XP, more the deeper it was found, and a level is allowed when the
- * entry's bar is full; the Library then researches it (the Workshop builds a trap's). */
-#define WRL_ROOMS 21
+ * (keeper powers), 11-16 more rooms, 17-20 traps, 21 the Alarm Trap and 22-26 the doors (2026-12-01, the Workshop's
+ * leveling window). The order is saved: only append. A duplicate book no longer allows the next level outright: it
+ * gives its entry XP, more the deeper it was found, and a level is allowed when the entry's bar is full; the Library
+ * then researches it (the Workshop builds a trap's or a door's). */
+#define WRL_ROOMS 27
+#define WRL_ENC_ROOMS 21 /* the entries Amenity Mastery's encoded table has (struct WrlNumbers), and lore books */
 #define WRL_FIRST_POWER 4
 #define WRL_FIRST_ROOM2 11
 #define WRL_FIRST_TRAP 17
+#define WRL_LAVA_ENTRY 20  /* the Lava Trap: levels no more (the user, 2026-12-01), keeps the one it has */
+#define WRL_ALARM_ENTRY 21
+#define WRL_FIRST_DOOR 22
 #define WRL_IS_POWER(r) (((r) >= WRL_FIRST_POWER) && ((r) < WRL_FIRST_ROOM2))
-#define WRL_IS_TRAP(r) ((r) >= WRL_FIRST_TRAP)
+#define WRL_IS_TRAP(r) (((r) >= WRL_FIRST_TRAP) && ((r) < WRL_FIRST_DOOR))
+#define WRL_IS_DOOR(r) ((r) >= WRL_FIRST_DOOR)
+/* the Workshop's levels (2026-12-01), matched to the creature levels a keeper meets on the way (see wws_mult); their
+   count and numbers are encoded (wws_enc), as Amenity Mastery's others */
+#define WRL_WS_SLOTS 8 /* room for them */
+static int wws_top(void);
 #define WRL_MAX 5 /* room for the levels of any entry */
 #define WRL_ITEM(r) (WPR_ITEMS + (r))
 #define WPR_OPTIONS (WPR_ITEMS + WRL_ROOMS)
 static const char *const wrl_names[WRL_ROOMS] = {"LAIR", "GARDEN", "RESEARCH", "TRAINING", "POWER_IMP", "POWER_SIGHT",
     "POWER_SPEED", "POWER_CONCEAL", "POWER_HEAL_CREATURE", "POWER_LIGHTNING", "POWER_PROTECT",
     "TREASURE", "WORKSHOP", "PRISON", "TORTURE", "BARRACKS", "GRAVEYARD",
-    "POISON_GAS", "LIGHTNING", "WORD_OF_POWER", "LAVA"};
+    "POISON_GAS", "LIGHTNING", "WORD_OF_POWER", "LAVA", "ALARM", "WOOD", "BRACED", "STEEL", "MAGIC", "SECRET"};
 static const char *const wrl_labels[WRL_ROOMS] = {"Lair", "Hatchery", "Library", "Training Room", "Create Imp",
     "Sight of Evil", "Speed Monster", "Conceal Monster", "Heal", "Lightning Strike", "Protect Monster",
     "Treasury", "Workshop", "Prison", "Torture Chamber", "Barracks", "Graveyard",
-    "Poison Gas Trap", "Lightning Trap", "Word of Power Trap", "Lava Trap"};
+    "Poison Gas Trap", "Lightning Trap", "Word of Power Trap", "Lava Trap", "Alarm Trap", "Wooden Door", "Braced Door",
+    "Iron Door", "Magic Door", "Secret Door"};
 /* Amenity Mastery's numbers (how many levels an entry has, what a level takes and what it gives) are kept encoded:
  * keepers are meant to find them by playing. Decoded on first use into struct WrlNumbers. */
 static const uint8_t wrl_data[] = {
@@ -256,8 +270,8 @@ static const uint8_t wrl_data[] = {
     0x8E,0x0C,0xF9,0x56,0x47,0xA0,0xC7,0xEA,0x18,0x3F,0x64,0x89,0xAE,0xD3,
 };
 struct WrlNumbers {
-    int16_t top[WRL_ROOMS];                 /* the top level of each entry */
-    int16_t need[WRL_ROOMS][4];             /* the XP a level takes (the bar starts again after a level) */
+    int16_t top[WRL_ENC_ROOMS];             /* the top level of each entry */
+    int16_t need[WRL_ENC_ROOMS][4];         /* the XP a level takes (the bar starts again after a level) */
     int16_t room[WRB_COUNT][4];             /* enum WorldRoomBonus, by level */
     int16_t power[WPB_COUNT][WRL_MAX + 1];  /* enum WorldPowerBonus, by level */
     int16_t trap[4][4][WRL_MAX + 1];        /* trap entry, enum WorldTrapBonus, by level */
@@ -318,7 +332,7 @@ static int wrl_of_levelup_kind(int kind)
         r = 12 + kind - 196;
     else if ((kind >= 128) && (kind < 136))
         r = 16 + kind - 128;
-    return ((r >= 0) && (r < WRL_ROOMS)) ? r : -1;
+    return ((r >= 0) && (r < WRL_ENC_ROOMS)) ? r : -1;
 }
 static int circle_of_pos(const struct Coord3d *pos);
 static int wrl_items[WRL_ROOMS]; /* the entry's own item, if books teach it (-1: a starting room or spell) */
@@ -346,7 +360,8 @@ static void resolve_ids(void)
     }
     for (int r = 0; r < WRL_ROOMS; r++)
     {
-        wrl_ids[r] = (int)get_id(WRL_IS_POWER(r) ? power_desc : WRL_IS_TRAP(r) ? trap_desc : room_desc, wrl_names[r]);
+        wrl_ids[r] = (int)get_id(WRL_IS_POWER(r) ? power_desc : WRL_IS_TRAP(r) ? trap_desc : WRL_IS_DOOR(r) ? door_desc : room_desc,
+            wrl_names[r]);
         wrl_items[r] = -1;
         for (int i = 0; i < WPR_ITEMS; i++)
             if (strcmp(wpr_items[i].name, wrl_names[r]) == 0)
@@ -528,7 +543,7 @@ static void set_tooltips(void)
         snprintf(game.box_tooltip[WORLD_LORE_KIND_FIRST + i], MESSAGE_TEXT_LEN, "Lore book: click to learn the %s",
             wpr_items[i].label);
     }
-    for (int r = 0; r < WRL_ROOMS; r++)
+    for (int r = 0; r < WRL_ENC_ROOMS; r++) /* (the doors and the Alarm Trap have no lore books: kinds 136+ are research books) */
     {
         snprintf(game.box_tooltip[wrl_kind(r)], MESSAGE_TEXT_LEN,
             "Lore book: click to add to your mastery of the %s%s (a full bar lets your %s)", wrl_labels[r],
@@ -1039,6 +1054,8 @@ static void give_boon(PlayerNumber plyr_idx, int grade, uint64_t roll);
 /* room levels (2026-11-09) */
 static int wrl_level(PlayerNumber p, int r)
 {
+    if ((r < 0) || (r >= WRL_ROOMS) || (p < 0) || (p >= PLAYERS_MAX))
+        return 1; /* (gcc 13 on Linux sees a -1 through the Workshop's checks) */
     const int v = game.world_room_level[p][r];
     return (v < 1) ? 1 : v;
 }
@@ -1051,7 +1068,12 @@ static int wrl_allowed(PlayerNumber p, int r)
 
 static int wrl_top_of(int r)
 {
-    return (r == WRL_TRAINING_ENTRY) ? WRL_TRAINING_TOP : wrl_top[r];
+    if (r == WRL_TRAINING_ENTRY)
+        return WRL_TRAINING_TOP;
+    /* the Workshop's traps and doors (2026-12-01); the Lava Trap keeps its old top (it levels no more) */
+    if ((r >= WRL_FIRST_TRAP) && (r != WRL_LAVA_ENTRY))
+        return wws_top();
+    return ((r >= 0) && (r < WRL_ENC_ROOMS)) ? wrl_top[r] : 1;
 }
 
 static long wrl_bar(PlayerNumber p, int r)
@@ -1069,7 +1091,7 @@ static void wrl_set_bar(PlayerNumber p, int r, long v)
 static int wrl_of_kind(int rkind)
 {
     for (int r = 0; r < WRL_ROOMS; r++)
-        if (!WRL_IS_POWER(r) && !WRL_IS_TRAP(r) && (wrl_ids[r] > 0) && (wrl_ids[r] == rkind))
+        if (!WRL_IS_POWER(r) && !WRL_IS_TRAP(r) && !WRL_IS_DOOR(r) && (wrl_ids[r] > 0) && (wrl_ids[r] == rkind))
             return r;
     return -1;
 }
@@ -1084,10 +1106,53 @@ static int wrl_of_power(int pwkind)
 
 static int wrl_of_trap(int trkind)
 {
-    for (int r = WRL_FIRST_TRAP; r < WRL_ROOMS; r++)
+    for (int r = WRL_FIRST_TRAP; r < WRL_FIRST_DOOR; r++)
         if ((wrl_ids[r] > 0) && (wrl_ids[r] == trkind))
             return r;
     return -1;
+}
+
+static int wrl_of_door(int dkind)
+{
+    for (int r = WRL_FIRST_DOOR; r < WRL_ROOMS; r++)
+        if ((wrl_ids[r] > 0) && (wrl_ids[r] == dkind))
+            return r;
+    return -1;
+}
+
+/* The Workshop's levels (the user, 2026-12-01: "Doors' levels should be designed relative to what the max possible
+   damage creatures can do and Trap's levels relative to what creatures' max health can be"): a creature's health and
+   strength grow by the same share of their base each level (creature.cfg HealthIncreaseOnExp, StrengthIncreaseOnExp:
+   the same share); traps and doors were made for creatures of a low level. A Workshop level is matched to a creature level, and
+   multiplies trap damage (doors' health) by how much creature health (strength) grows from level 5 to it, so that a
+   trap at that level bites a creature of that level as hard as it once bit a level-5 one, and a door takes as many
+   hits. The creature levels are kept encoded, as Amenity Mastery's other numbers. */
+static const uint8_t wws_enc[1 + WRL_WS_SLOTS + 2 * (WRL_WS_SLOTS + 1)] = {0xA1, 0xC1, 0xEB, 0xE0, 0x29, 0x73, 0x31, 0x16, 0xEB, 0xAC, 0xC9, 0xE6, 0x06, 0x2A, 0x32, 0x4E, 0x63, 0x80, 0xB1, 0xCE, 0xEB, 0x08, 0x17, 0x70, 0x3B, 0x18, 0xFD};
+
+static int wws_dec(int i)
+{
+    return (int)(wws_enc[i] ^ (uint8_t)(0xA7 + i * 29));
+}
+
+static int wws_top(void)
+{
+    return max(1, min(wws_dec(0), WRL_WS_SLOTS));
+}
+
+/** The multiplier at a Workshop level, in thousandths (door: by strength, else by health). */
+static long wws_mult(int level, TbBool door)
+{
+    level = max(1, min(level, wws_top()));
+    const long ref = (long)wws_dec(level);
+    long g = door ? (long)game.conf.crtr_conf.exp.strength_increase_on_exp : (long)game.conf.crtr_conf.exp.health_increase_on_exp;
+    if (g <= 0)
+        g = 35;
+    return (100 + g * (ref - 1)) * 1000 / (100 + g * 4);
+}
+
+static TbBool wrl_workshop_entry(int r)
+{
+    return (r >= WRL_FIRST_TRAP) && (r < WRL_ROOMS) && (r != WRL_LAVA_ENTRY);
 }
 
 /** The room a book's item is, if it has levels (its own item, or its level-up). */
@@ -1108,6 +1173,8 @@ static TbBool wrl_owned(PlayerNumber p, int r)
         return false;
     if (WRL_IS_TRAP(r))
         return (dungeon->mnfct_info.trap_build_flags[wrl_ids[r]] & MnfBldF_Manufacturable) != 0;
+    if (WRL_IS_DOOR(r))
+        return (dungeon->mnfct_info.door_build_flags[wrl_ids[r]] & MnfBldF_Manufacturable) != 0;
     return WRL_IS_POWER(r) ? (dungeon->magic_level[wrl_ids[r]] > 0) : ((dungeon->room_buildable[wrl_ids[r]] & 1) != 0);
 }
 
@@ -1143,6 +1210,7 @@ static void wrl_add_xp(PlayerNumber p, int r, long xp)
     if (wrl_level(p, r) >= top)
         return;
     long bar = wrl_bar(p, r) + xp;
+    const int level_was = wrl_level(p, r);
     while (wrl_level(p, r) < top)
     {
         const int to = wrl_level(p, r) + 1;
@@ -1152,11 +1220,30 @@ static void wrl_add_xp(PlayerNumber p, int r, long xp)
         bar -= need;
         game.world_room_level[p][r] = (uint8_t)to;
         world_pentagram_level_gained(p); /* (player XP, 2026-11-27) */
-        output_player_message(p, WRL_IS_TRAP(r) ? SMsg_ManufacturedTrap : WRL_IS_POWER(r) ? SMsg_ResearchedSpell :
+        output_player_message(p, (WRL_IS_TRAP(r) || WRL_IS_DOOR(r)) ? SMsg_ManufacturedTrap : WRL_IS_POWER(r) ? SMsg_ResearchedSpell :
             SMsg_ResearchedRoom, 0);
         SYNCLOG("World progress: player %d's %s is now level %d", (int)p, wrl_labels[r], to);
     }
     wrl_set_bar(p, r, (wrl_level(p, r) >= top) ? 0 : bar);
+    if (WRL_IS_DOOR(r) && (wrl_level(p, r) != level_was))
+    {
+        /* its doors already standing: their health in the same proportion (as the Pentagram's Bolted Doors) */
+        const long a = wws_mult(level_was, true), b = wws_mult(wrl_level(p, r), true);
+        const struct StructureList *slist = get_list_for_thing_class(TCls_Door);
+        int n = 0;
+        for (long i = (slist != NULL) ? (long)slist->index : 0, guard = 0; (i > 0) && (guard < THINGS_COUNT); guard++)
+        {
+            struct Thing *door = thing_get(i);
+            if (!thing_exists(door))
+                break;
+            i = door->next_of_class;
+            if ((door->owner != p) || (door->model != wrl_ids[r]) || (a <= 0))
+                continue;
+            door->health = (HitPoints)min((int64_t)INT32_MAX, (int64_t)door->health * b / a);
+            n++;
+        }
+        SYNCLOG("World progress: player %d's %d %s%s grow stronger", (int)p, n, wrl_labels[r], (n == 1) ? "" : "s");
+    }
 }
 
 static TbBool wrl_levels_for(PlayerNumber p);
@@ -1247,9 +1334,9 @@ static void wrl_time_turn(void)
                 }
             }
         }
-        if (dungeon->manufacture_class == TCls_Trap)
         {
-            const int t = wrl_of_trap(dungeon->manufacture_kind);
+            /* the Workshop's work: the trap or door the keeper chose, else the one it makes (2026-12-01) */
+            const int t = world_workshop_focus(p);
             const int sp = (t >= 0) ? world_pentagram_level_speed(p, 1, world_level_speed(p, 1, NULL)) : 0;
             if (sp > 0)
                 wrl_add_xp(p, t, 4L * sp / 10);
@@ -1278,6 +1365,13 @@ TbBool world_level_set_focus(PlayerNumber p, int entry)
     return true;
 }
 
+void world_workshop_test_time(PlayerNumber p, long seconds)
+{
+    const int r = world_workshop_focus(p);
+    if (r >= 0)
+        wrl_add_xp(p, r, seconds * 20 * 10);
+}
+
 void world_level_test_time(PlayerNumber p, long seconds)
 {
     const int r = world_level_focus(p);
@@ -1301,10 +1395,37 @@ int world_level_focus(PlayerNumber p)
     return -1;
 }
 
+int world_workshop_focus(PlayerNumber p)
+{
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
+        return -1;
+    const int chosen = (int)game.world_workshop_researching[p] - 1;
+    if (wrl_workshop_entry(chosen) && wrl_owned(p, chosen) && (wrl_level(p, chosen) < wrl_top_of(chosen)))
+        return chosen;
+    /* none chosen (or at its top): the trap or door the Workshop makes, as before the window */
+    const struct Dungeon *dungeon = get_players_num_dungeon(p);
+    if (dungeon_invalid(dungeon))
+        return -1;
+    const int r = (dungeon->manufacture_class == TCls_Trap) ? wrl_of_trap(dungeon->manufacture_kind) :
+        (dungeon->manufacture_class == TCls_Door) ? wrl_of_door(dungeon->manufacture_kind) : -1;
+    if (wrl_workshop_entry(r) && wrl_owned(p, r) && (wrl_level(p, r) < wrl_top_of(r)))
+        return r;
+    return -1;
+}
+
 void world_level_focus_packet(PlayerNumber p, int r)
 {
-    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (r < 0) || (r >= WRL_FIRST_TRAP) ||
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (r < 0) || (r >= WRL_ROOMS) ||
         !wrl_owned(p, r))
+        return;
+    if (wrl_workshop_entry(r))
+    {
+        /* the Workshop's leveling window (2026-12-01) */
+        game.world_workshop_researching[p] = (uint8_t)(r + 1);
+        SYNCLOG("World progress: player %d's Workshop now works on the %s's levels", (int)p, wrl_labels[r]);
+        return;
+    }
+    if (r >= WRL_FIRST_TRAP)
         return;
     game.world_room_researching[p] = (uint8_t)(r + 1);
     SYNCLOG("World progress: player %d's Library now works on the %s's levels", (int)p, wrl_labels[r]);
@@ -1313,15 +1434,21 @@ void world_level_focus_packet(PlayerNumber p, int r)
 /* The Library's leveling window (world_level_window.c): the rooms, then the spells, in the window's order */
 static const int wrl_window_rooms[] = {0, 1, 2, 3, 11, 12, 13, 14, 15, 16};
 static const int wrl_window_spells[] = {4, 5, 6, 7, 8, 9, 10};
+/* the Workshop's (2026-12-01, the user: "Poison Gas, Lightning, Alarm Trap and Word of Power"), then the doors */
+static const int wrl_window_traps[] = {17, 18, 21, 19};
+static const int wrl_window_doors[] = {22, 23, 24, 25, 26};
 
 int world_level_entries(PlayerNumber p, int which, struct WorldLevelEntry *out, int max_entries)
 {
-    const int *list = (which == 0) ? wrl_window_rooms : wrl_window_spells;
-    const int n = (which == 0) ? (int)(sizeof(wrl_window_rooms) / sizeof(wrl_window_rooms[0])) :
-        (int)(sizeof(wrl_window_spells) / sizeof(wrl_window_spells[0]));
-    if ((p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
+    static const int *const lists[4] = {wrl_window_rooms, wrl_window_spells, wrl_window_traps, wrl_window_doors};
+    static const int counts[4] = {(int)(sizeof(wrl_window_rooms) / sizeof(wrl_window_rooms[0])),
+        (int)(sizeof(wrl_window_spells) / sizeof(wrl_window_spells[0])), (int)(sizeof(wrl_window_traps) / sizeof(wrl_window_traps[0])),
+        (int)(sizeof(wrl_window_doors) / sizeof(wrl_window_doors[0]))};
+    if ((p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (which < 0) || (which > 3))
         return 0;
-    const int focus = world_level_focus(p);
+    const int *list = lists[which];
+    const int n = counts[which];
+    const int focus = (which >= 2) ? world_workshop_focus(p) : world_level_focus(p);
     int k = 0;
     for (int i = 0; (i < n) && (k < max_entries); i++)
     {
@@ -1330,7 +1457,7 @@ int world_level_entries(PlayerNumber p, int which, struct WorldLevelEntry *out, 
             continue;
         struct WorldLevelEntry *e = &out[k++];
         e->entry = r;
-        e->kind_class = WRL_IS_POWER(r) ? 1 : 0;
+        e->kind_class = WRL_IS_POWER(r) ? 1 : WRL_IS_TRAP(r) ? 2 : WRL_IS_DOOR(r) ? 3 : 0;
         e->kind = wrl_ids[r];
         e->label = wrl_labels[r];
         e->owned = wrl_owned(p, r);
@@ -1339,7 +1466,7 @@ int world_level_entries(PlayerNumber p, int which, struct WorldLevelEntry *out, 
         e->bar = wrl_bar(p, r);
         e->need = (e->level < e->top) ? wrl_need_of(p, r, e->level + 1) : 0;
         e->focus = (r == focus);
-        e->chosen = ((int)game.world_room_researching[p] - 1 == r);
+        e->chosen = ((int)((which >= 2) ? game.world_workshop_researching[p] : game.world_room_researching[p]) - 1 == r);
     }
     return k;
 }
@@ -1379,6 +1506,50 @@ static void wrl_effect_text(int r, int n, char *out, size_t size)
         else
             snprintf(out, size, "%d%% more armour", num->power[WPB_ProtectArmour][pl]);
         break;
+    case 17: case 18: case 19:
+    {
+        /* traps: their damage, and the extras the earlier levels had (from level 5 on, level 5's) */
+        const int t = r - WRL_FIRST_TRAP, lv = max(0, min(n, WRL_MAX));
+        const long m = wws_mult(n, false) * (100 + num->trap[t][WTB_DamagePercent][lv]) / 100;
+        int len = snprintf(out, size, "%ld.%ldx damage", m / 1000, (m % 1000) / 100);
+        if ((num->trap[t][WTB_Shots][lv] > 0) && (len < (int)size))
+            len += snprintf(out + len, size - (size_t)len, ", %d more cloud%s", num->trap[t][WTB_Shots][lv],
+                (num->trap[t][WTB_Shots][lv] == 1) ? "" : "s");
+        if ((num->trap[t][WTB_AreaPercent][lv] > 0) && (len < (int)size))
+            len += snprintf(out + len, size - (size_t)len, ", %d%% wider blast", num->trap[t][WTB_AreaPercent][lv]);
+        if ((num->trap[t][WTB_Special][lv] > 0) && (len < (int)size))
+        {
+            if (r == 18)
+                len += snprintf(out + len, size - (size_t)len, ", %d extra bolt%s", num->trap[t][WTB_Special][lv],
+                    (num->trap[t][WTB_Special][lv] == 1) ? "" : "s");
+            else if (r == 17)
+                len += snprintf(out + len, size - (size_t)len, ", a lasting poison");
+        }
+        (void)len;
+        break;
+    }
+    case WRL_ALARM_ENTRY:
+    {
+        const int slow = world_alarm_slow_seconds_at(n), reach = world_alarm_reach_at(n);
+        if (slow > 0)
+            snprintf(out, size, "intruders shown on your map 30 s, slowed %d s%s", slow, (reach > 0) ? "" : "");
+        else
+            snprintf(out, size, "intruders shown on your map for 30 seconds");
+        if (reach > 0)
+        {
+            const size_t len = strlen(out);
+            snprintf(out + len, size - len, ", calls %d%% farther", reach);
+        }
+        break;
+    }
+    case 22: case 23: case 24: case 25: case 26:
+    {
+        const long m = wws_mult(n, true);
+        const struct DoorConfigStats *doorst = (wrl_ids[r] > 0) ? get_door_model_stats(wrl_ids[r]) : NULL;
+        const long hp = (doorst != NULL) ? (long)((int64_t)doorst->health * m / 1000) : 0;
+        snprintf(out, size, "%ld.%ldx health (%ld)", m / 1000, (m % 1000) / 100, hp);
+        break;
+    }
     default: snprintf(out, size, "stronger"); break;
     }
 }
@@ -1439,7 +1610,109 @@ int world_trap_bonus(PlayerNumber plyr_idx, int trap_kind, enum WorldTrapBonus w
     const int t = wrl_of_trap(trap_kind) - WRL_FIRST_TRAP;
     if ((t < 0) || (t >= 4) || ((int)what < 0) || ((int)what > WTB_Special))
         return 0;
-    return wrl_numbers()->trap[t][what][min(level, WRL_MAX)];
+    const int v = wrl_numbers()->trap[t][what][min(level, WRL_MAX)];
+    if ((what == WTB_DamagePercent) && (t + WRL_FIRST_TRAP != WRL_LAVA_ENTRY))
+        return (int)(wws_mult(level, false) * (100 + v) / 1000) - 100; /* (the Workshop's levels, 2026-12-01) */
+    return v;
+}
+
+HitPoints world_door_level_health(PlayerNumber plyr_idx, int door_kind, HitPoints base)
+{
+    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+        return base;
+    const int r = wrl_of_door(door_kind);
+    if (r < 0)
+        return base;
+    return (HitPoints)min((int64_t)INT32_MAX, (int64_t)base * wws_mult(wrl_level(plyr_idx, r), true) / 1000);
+}
+
+/* The Alarm Trap's levels (2026-12-01): the intruder that sets it off is shown on its keeper's map for 30 seconds (its
+   ground revealed round it as it goes), from level 3 slowed too, and from level 4 the alarm calls from farther. */
+int world_alarm_slow_seconds_at(int level)
+{
+    return wws_dec(1 + WRL_WS_SLOTS + max(0, min(level, WRL_WS_SLOTS)));
+}
+
+int world_alarm_reach_at(int level)
+{
+    return wws_dec(1 + WRL_WS_SLOTS + (WRL_WS_SLOTS + 1) + max(0, min(level, WRL_WS_SLOTS)));
+}
+
+int world_alarm_reach_percent(PlayerNumber plyr_idx)
+{
+    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+        return 0;
+    return world_alarm_reach_at(wrl_level(plyr_idx, WRL_ALARM_ENTRY));
+}
+
+#define WTA_CAUGHT 32
+static struct { ThingIndex idx; GameTurn made, until; PlayerNumber owner; } wta_caught[WTA_CAUGHT];
+
+void world_trap_alarm_caught(const struct Thing *traptng, struct Thing *creatng)
+{
+    if (!world_mode_active() || netstate_is_client() || !thing_exists(traptng) || !thing_is_creature(creatng) ||
+        (wrl_ids[WRL_ALARM_ENTRY] <= 0) || (traptng->model != wrl_ids[WRL_ALARM_ENTRY]))
+        return;
+    const PlayerNumber p = traptng->owner;
+    if ((p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
+        return;
+    const int level = wrl_level(p, WRL_ALARM_ENTRY);
+    if (level < 2)
+        return;
+    int at = 0;
+    for (int i = 0; i < WTA_CAUGHT; i++)
+    {
+        if ((wta_caught[i].idx == creatng->index) && (wta_caught[i].made == creatng->creation_turn) && (wta_caught[i].owner == p))
+        {
+            at = i;
+            break;
+        }
+        if (wta_caught[i].until < wta_caught[at].until)
+            at = i;
+    }
+    wta_caught[at].idx = creatng->index;
+    wta_caught[at].made = creatng->creation_turn;
+    wta_caught[at].until = game.play_gameturn + 30 * max(turns_per_second, 1);
+    wta_caught[at].owner = p;
+    const int slow = world_alarm_slow_seconds_at(level);
+    if (slow > 0)
+    {
+        const SpellKind spk = (SpellKind)get_id(spell_desc, "SPELL_SLOW");
+        if (spk > 0)
+        {
+            apply_spell_effect_to_thing(creatng, spk, 0, p);
+            struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
+            for (int s = 0; (s < CREATURE_MAX_SPELLS_CASTED_AT) && !creature_control_invalid(cctrl); s++)
+                if (cctrl->casted_spells[s].spkind == spk)
+                    cctrl->casted_spells[s].duration = slow * max(turns_per_second, 1); /* (its level's time, not the spell's own) */
+        }
+    }
+    SYNCLOG("World progress: player %d's level %d Alarm Trap caught %s %d: shown 30 s%s", (int)p, level,
+        thing_model_name(creatng), (int)creatng->index, (slow > 0) ? ", slowed" : "");
+}
+
+/** Every 10 turns: the ground round each caught intruder is revealed to the alarm's keeper. */
+static void wta_turn(void)
+{
+    if ((game.play_gameturn % 10) != 3)
+        return;
+    for (int i = 0; i < WTA_CAUGHT; i++)
+    {
+        if ((wta_caught[i].idx == 0) || (game.play_gameturn > wta_caught[i].until) ||
+            (wta_caught[i].until > game.play_gameturn + 31 * max(turns_per_second, 1)))
+        {
+            wta_caught[i].idx = 0;
+            continue;
+        }
+        const struct Thing *t = thing_get(wta_caught[i].idx);
+        if (!thing_exists(t) || (t->creation_turn != wta_caught[i].made))
+        {
+            wta_caught[i].idx = 0;
+            continue;
+        }
+        const MapSubtlCoord x = t->mappos.x.stl.num, y = t->mappos.y.stl.num;
+        reveal_map_area(wta_caught[i].owner, max(0, x - 4), x + 4, max(0, y - 4), y + 4);
+    }
 }
 
 /** The keeper's bar for a room, spell or trap (for the panel): false when it has no levels or is at its top. */
@@ -1459,6 +1732,8 @@ TbBool world_amenity_bar(PlayerNumber plyr_idx, int kind_class, int kind, int *x
 void world_amenity_reset(void)
 {
     memset(game.world_room_xp, 0, sizeof(game.world_room_xp));
+    memset(game.world_workshop_researching, 0, sizeof(game.world_workshop_researching));
+    memset(wta_caught, 0, sizeof(wta_caught));
     memset(wpr_offer_circle, 0, sizeof(wpr_offer_circle));
 }
 
@@ -1466,7 +1741,7 @@ size_t world_amenity_save_size(void)
 {
     if (wpr_mode <= 0)
         return 0;
-    return 2 + (size_t)PLAYERS_COUNT * (2 * WRL_ROOMS + 1);
+    return 2 + (size_t)PLAYERS_COUNT * (2 * WRL_ROOMS + 1) + 2 + (size_t)PLAYERS_COUNT;
 }
 
 void world_amenity_save(uint8_t *buf)
@@ -1479,6 +1754,11 @@ void world_amenity_save(uint8_t *buf)
         buf += 2 * WRL_ROOMS;
         *buf++ = wpr_offer_circle[p];
     }
+    /* the Workshop's choice (2026-12-01; an older reader stops before it) */
+    *buf++ = 'W';
+    *buf++ = (uint8_t)PLAYERS_COUNT;
+    for (int p = 0; p < PLAYERS_COUNT; p++)
+        *buf++ = game.world_workshop_researching[p];
 }
 
 TbBool world_amenity_load(const uint8_t *buf, size_t len)
@@ -1500,6 +1780,12 @@ TbBool world_amenity_load(const uint8_t *buf, size_t len)
             wpr_offer_circle[p] = buf[2 * entries];
         }
         buf += 2 * entries + 1;
+    }
+    const size_t used = 2 + (size_t)players * (2 * (size_t)entries + 1);
+    if ((len >= used + 2) && (buf[0] == 'W') && (len >= used + 2 + buf[1]))
+    {
+        for (int p = 0; (p < buf[1]) && (p < PLAYERS_MAX); p++)
+            game.world_workshop_researching[p] = (buf[2 + p] <= WRL_ROOMS) ? buf[2 + p] : 0;
     }
     return true;
 }
@@ -2387,9 +2673,15 @@ static void test_room_levels(void)
             test_spell_effects(p, "level 1");
         }
         if (traps)
+        {
             for (int r = WRL_FIRST_TRAP; r < WRL_ROOMS; r++)
-                if (wrl_ids[r] > 0)
+            {
+                if ((wrl_ids[r] > 0) && WRL_IS_DOOR(r))
+                    set_door_buildable_and_add_to_amount(p, wrl_ids[r], 1, 1);
+                else if (wrl_ids[r] > 0)
                     set_trap_buildable_and_add_to_amount(p, wrl_ids[r], 1, 1);
+            }
+        }
         for (int r = 0; r < WRL_ROOMS; r++)
         {
             if (!wrl_owned(p, r))
@@ -3039,6 +3331,7 @@ void world_progress_turn(void)
     world_watchfire_turn();
     world_dark_turn();
     world_record_turn(); /* the Keeper panel's Time Played */
+    world_social_turn(); /* the Social list's numbers and meetings */
     world_migrate_turn(); /* Move The Heart */
     world_fill_turn(); /* the Fill room */
     world_expedition_turn(); /* the Expedition spell */
@@ -3049,6 +3342,7 @@ void world_progress_turn(void)
     test_read_books();
     test_room_levels();
     wrl_time_turn(); /* levels by time (2026-11-22) */
+    wta_turn(); /* the Alarm Trap's caught intruders (2026-12-01) */
 }
 
 void world_progress_client_turn(void)
@@ -3736,10 +4030,11 @@ void world_progress_present(void)
         for (int r = 0; (r < WRL_ROOMS) && (my_player_number < PLAYERS_MAX); r++)
         {
             const int level = wrl_level(my_player_number, r), allowed = wrl_allowed(my_player_number, r);
-            const int msg_type = WRL_IS_POWER(r) ? MsgType_KeeperSpell : WRL_IS_TRAP(r) ? MsgType_Blank : MsgType_Room;
+            const TbBool workshop = WRL_IS_TRAP(r) || WRL_IS_DOOR(r);
+            const int msg_type = WRL_IS_POWER(r) ? MsgType_KeeperSpell : workshop ? MsgType_Blank : MsgType_Room;
             const char *what = WRL_IS_POWER(r) ? " spell" : "";
             if (news && (wrl_seen_level[r] != 0) && (level > wrl_seen_level[r]))
-                message_add_fmt(msg_type, WRL_IS_TRAP(r) ? 0 : wrl_ids[r], "Your %s%s is now level %d", wrl_labels[r], what, level);
+                message_add_fmt(msg_type, workshop ? 0 : wrl_ids[r], "Your %s%s is now level %d", wrl_labels[r], what, level);
             wrl_seen_level[r] = (uint8_t)level;
             wrl_seen_allowed[r] = (uint8_t)allowed;
         }

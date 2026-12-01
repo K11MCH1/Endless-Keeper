@@ -63,6 +63,7 @@
 #include "packets.h"
 #include "world_keeper_record.h"
 #include "world_pentagram.h"
+#include "world_social.h"
 #include "replay.h"
 #include "sounds.h"
 #include "game_lghtshdw.h"
@@ -406,14 +407,18 @@ struct Game {
     /** Endless worlds (2026-11-09): each player's rooms and spells with levels (Lair, Hatchery, Library, Training Room;
      *  Create Imp, Sight of Evil, Speed Monster, Conceal Monster, Heal, Lightning Strike, Protect Monster): the level
      *  researched and the level duplicate books allow (0 counts as 1; saved with the world's progress, PRG1). */
-    uint8_t world_room_level[PLAYERS_MAX][24];
-    uint8_t world_room_allowed[PLAYERS_MAX][24];
+    uint8_t world_room_level[PLAYERS_MAX][32];   /* (24 before the Workshop's doors and Alarm Trap, 2026-12-01) */
+    uint8_t world_room_allowed[PLAYERS_MAX][32];
     uint8_t world_room_researching[PLAYERS_MAX]; /* 1 + the entry whose next level the Library researches now, 0 none */
-    uint16_t world_room_xp[PLAYERS_MAX][24];     /* Amenity Mastery: each entry's bar (here so that thin clients get it) */
+    uint16_t world_room_xp[PLAYERS_MAX][32];     /* Amenity Mastery: each entry's bar (here so that thin clients get it) */
+    uint8_t world_workshop_researching[PLAYERS_MAX]; /* 1 + the trap or door entry the Workshop levels (its window), 0 none */
     /* Misdeeds: the records live on the server. For each player, the record of the creature their query panel shows
        (0: none), copied here by the server so that a thin client's Rap Sheet has it. */
     uint16_t world_misdeed_view_thing[PLAYERS_MAX];
     uint8_t world_misdeed_view[PLAYERS_MAX][128];
+    /** Endless worlds (2026-12-01): the Social list (world_social.c): the players who came in, the computer keepers each
+     *  met, friends and Friend Requests, the seats' numbers. Here so that a thin client's Social screen has them. */
+    struct WorldSocial world_social;
     /** World Bosses (world_boss.c): the phase (WorldBossPhase), the turn it ends (0: not scheduled yet), which fight,
      *  the boss's kind and health in percent, and who joined: every machine's timer and window read them. */
     uint8_t world_boss_phase;
