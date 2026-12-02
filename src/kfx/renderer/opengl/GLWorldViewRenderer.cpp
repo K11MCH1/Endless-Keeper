@@ -12,9 +12,14 @@
 #include "kfx/renderer/ITileAtlas.h"
 #include "kfx/renderer/opengl/GLShaders.h"
 #include "kfx/renderer/opengl/GLResourceMapper.h"
+#include "kfx/renderer/RenderScale.h"
+#include "config_keeperfx.h"   // supersampling_percent, anti_aliasing_on
+#include "world_grade.h"       // world_grade_current, world_grade_heat_tiles
+#include <chrono>
 #include "kfx/renderer/RendererThread.h"   // ASSERT_GAME_THREAD/ASSERT_RENDER_THREAD
 #include "kfx/renderer/RendererSettings.h" // g_renderer_settings
 #include "kfx/renderer/RendererManager.h"  // RendererGetCurrentSpriteOwner/WantsOutline
+#include "kfx/renderer/SpriteDepth.h"
 #include "kfx/profiling/KfxProfiling.h"
 // TODO : I really don't like this touching the engine, should really be cleaning this up.
 #include "front_simple.h"                   // engine_palette
@@ -125,6 +130,7 @@ static void decode_keeper_rle(uint8_t* dst, const uint8_t* data, int w, int h)
             }
         }
     }
+    sprite_depth::Apply(dst, k_kspr_decode_dim * 2, data, w, h);
 }
 
 /******************************************************************************/
@@ -200,12 +206,16 @@ bool GLWorldViewRenderer::init_gl_resources()
     m_loc_fog_density   = glGetUniformLocation(world_shader_id, "u_fog_density");
     m_loc_lightmap      = glGetUniformLocation(world_shader_id, "u_lightmap");
     m_loc_missing_tile  = glGetUniformLocation(world_shader_id, "u_missing_tile");
+    m_loc_heat_mask     = glGetUniformLocation(world_shader_id, "u_heat_mask");
     m_loc_tile_filter   = glGetUniformLocation(world_shader_id, "u_tile_filter");
     
     glUniform1i(m_loc_fade_table,    3);  // GL_TEXTURE3
     glUniform1f(m_loc_time,          0.0f);
     glUniform1i(m_loc_lightmap,      2);  // GL_TEXTURE2
     glUniform1f(m_loc_missing_tile,  0.0f);
+    glUniform1f(m_loc_heat_mask,     0.0f);
+    glUniform1i(glGetUniformLocation(world_shader_id, "u_tile_depth"), 4); // GL_TEXTURE4 (RELIEF)
+    glUniform1f(glGetUniformLocation(world_shader_id, "u_relief"), 0.0f);
     glUseProgram(0);
     push_shade_uniforms();
 
@@ -244,6 +254,8 @@ bool GLWorldViewRenderer::init_gl_resources()
     {
         WARNLOG("GLWorldViewRenderer: lens shaders unavailable -- possession lens distortion disabled");
     }
+    if (!init_post_shaders())
+        WARNLOG("GLWorldViewRenderer: supersampling/anti-aliasing shaders unavailable");
 
     m_initialized = true;
     SYNCLOG("GLWorldViewRenderer: initialised (VBO %d verts x %u bytes)",
@@ -266,7 +278,8 @@ void GLWorldViewRenderer::push_shade_uniforms()
     glUniform1f(m_loc_shade_scale,   g_renderer_settings.shade_scale);
     glUniform1f(m_loc_shade_gamma,   g_renderer_settings.shade_gamma);
     glUniform1i(m_loc_lighting_mode, g_renderer_settings.lighting_mode);
-    glUniform1i(m_loc_darkness_mode, g_renderer_settings.darkness_mode);
+    glUniform1i(m_loc_darkness_mode, (dynamic_light_level > 0) ? 0 : g_renderer_settings.darkness_mode);
+    glUniform1f(glGetUniformLocation(world_shader_id, "u_shade_max"), (dynamic_light_level > 0) ? 1.6f : 1.0f);
     glUniform1f(m_loc_fog_speed,     g_renderer_settings.fog_speed);
     glUniform1f(m_loc_fog_density,   g_renderer_settings.fog_density);
     glUniform1i(m_loc_tile_filter,   g_renderer_settings.tile_filter);
@@ -327,7 +340,7 @@ bool GLWorldViewRenderer::compile_world_shaders()
 namespace {
 // GL-side vertex layout for the shadow pass: 7 floats/vertex
 // (x, y, u, v, layer, z_ndc, darken). Only used within this section.
-struct ShadowGLVertex { float x, y, u, v, layer, z_ndc, darken; };
+struct ShadowGLVertex { float x, y, u, v, layer, z_ndc, darken, umax, vmax, soft; };
 
 std::vector<ShadowGLVertex> s_shadow_verts;
 } // namespace
@@ -360,6 +373,7 @@ bool GLWorldViewRenderer::init_shadow_shader()
         { 2, 1, GpuVertexAttribType::Float, 4 * (uint32_t)sizeof(float) },
         { 3, 1, GpuVertexAttribType::Float, 5 * (uint32_t)sizeof(float) },
         { 4, 1, GpuVertexAttribType::Float, 6 * (uint32_t)sizeof(float) },
+        { 5, 3, GpuVertexAttribType::Float, 7 * (uint32_t)sizeof(float) },
     };
     geom_desc.dynamic = true;
     geom_desc.debug_name = "shadow_geom";
@@ -532,6 +546,726 @@ void GLWorldViewRenderer::free_lens_resources()
 
     m_lens_cmd    = IRWorldLensCmd{};
     m_rt_lens_cmd = IRWorldLensCmd{};
+    m_ss_gt_w = m_ss_gt_h = m_fxaa_gt_w = m_fxaa_gt_h = 0;
+    m_rt_ss_w = m_rt_ss_h = 0;
+    m_rt_fxaa = false;
+    m_rt_bloom = 0;
+    m_bloom_gt_w = m_bloom_gt_h = 0;
+    m_fog_gt_w = m_fog_gt_h = 0;
+    m_rt_fog = 0;
+    m_rt_heat = 0;
+    m_rt_heat_mask = false;
+    m_rs_x = m_rs_y = 1.0f;
+}
+
+/******************************************************************************/
+// Endless Keeper: supersampling and anti-aliasing of the 3D view (2026-12-02)
+/******************************************************************************/
+
+bool GLWorldViewRenderer::init_post_shaders()
+{
+    if (!m_resource_mapper) return false;
+    bool ok = true;
+    {
+        GpuProgramDesc desc;
+        desc.vertex_src = LENS_COMPOSITE_VERTEX_SHADER;
+        desc.fragment_src = POST_DOWNSAMPLE_FRAGMENT_SHADER;
+        desc.debug_name = "post_downsample";
+        m_post_down_handle = m_resource_mapper->RequestCreateProgram(desc);
+        const GLProgram* prog = m_resource_mapper->ResolveProgram(m_post_down_handle);
+        if (prog)
+        {
+            glUseProgram(prog->id);
+            glUniform1i(glGetUniformLocation(prog->id, "u_scene"), 0);
+            m_post_down_loc_dst = glGetUniformLocation(prog->id, "u_dst_size");
+            m_post_down_loc_scale = glGetUniformLocation(prog->id, "u_scale");
+            glUseProgram(0);
+        }
+        else
+            ok = false;
+    }
+    {
+        GpuProgramDesc desc;
+        desc.vertex_src = LENS_COMPOSITE_VERTEX_SHADER;
+        desc.fragment_src = POST_FXAA_FRAGMENT_SHADER;
+        desc.debug_name = "post_fxaa";
+        m_post_fxaa_handle = m_resource_mapper->RequestCreateProgram(desc);
+        const GLProgram* prog = m_resource_mapper->ResolveProgram(m_post_fxaa_handle);
+        if (prog)
+        {
+            glUseProgram(prog->id);
+            glUniform1i(glGetUniformLocation(prog->id, "u_scene"), 0);
+            m_post_fxaa_loc_size = glGetUniformLocation(prog->id, "u_size");
+            glUseProgram(0);
+        }
+        else
+            ok = false;
+    }
+    /* bloom: its samplers are set when drawn (units 0 and 1) */
+    const char* const bloom_src[6] = { POST_BLOOM_DOWN_FRAGMENT_SHADER, POST_BLOOM_UP_FRAGMENT_SHADER,
+                                       POST_BLOOM_COMPOSITE_FRAGMENT_SHADER, POST_GRADE_FRAGMENT_SHADER,
+                                       POST_FOG_FRAGMENT_SHADER, POST_HEAT_FRAGMENT_SHADER };
+    const char* const bloom_name[6] = { "post_bloom_down", "post_bloom_up", "post_bloom_comp", "post_grade", "post_fog",
+                                        "post_heat" };
+    GpuResourceHandle* const bloom_handle[6] = { &m_post_bloom_down_handle, &m_post_bloom_up_handle,
+                                                 &m_post_bloom_comp_handle, &m_post_grade_handle, &m_post_fog_handle,
+                                                 &m_post_heat_handle };
+    {
+        GpuProgramDesc desc;
+        desc.vertex_src = PARTICLE_VERTEX_SHADER;
+        desc.fragment_src = PARTICLE_FRAGMENT_SHADER;
+        desc.debug_name = "particle";
+        m_particle_handle = m_resource_mapper->RequestCreateProgram(desc);
+        if (m_resource_mapper->ResolveProgram(m_particle_handle) == nullptr)
+            ok = false;
+        GpuProgramDesc ldesc;
+        ldesc.vertex_src = PARTICLE_VERTEX_SHADER;
+        ldesc.fragment_src = DYN_LIGHT_FRAGMENT_SHADER;
+        ldesc.debug_name = "dyn_light";
+        m_dyn_light_handle = m_resource_mapper->RequestCreateProgram(ldesc);
+        if (m_resource_mapper->ResolveProgram(m_dyn_light_handle) == nullptr)
+            ok = false;
+        GpuProgramDesc cdesc;
+        cdesc.vertex_src = LENS_COMPOSITE_VERTEX_SHADER;
+        cdesc.fragment_src = POST_LIGHT_FRAGMENT_SHADER;
+        cdesc.debug_name = "post_light";
+        m_post_light_handle = m_resource_mapper->RequestCreateProgram(cdesc);
+        if (m_resource_mapper->ResolveProgram(m_post_light_handle) == nullptr)
+            ok = false;
+        GpuGeometryBufferDesc geom_desc;
+        geom_desc.vertex_stride = 10 * (uint32_t)sizeof(float);
+        geom_desc.attribs = {
+            { 0, 3, GpuVertexAttribType::Float, 0 },
+            { 1, 2, GpuVertexAttribType::Float, 3 * (uint32_t)sizeof(float) },
+            { 2, 4, GpuVertexAttribType::Float, 5 * (uint32_t)sizeof(float) },
+            { 3, 1, GpuVertexAttribType::Float, 9 * (uint32_t)sizeof(float) },
+        };
+        geom_desc.dynamic = true;
+        geom_desc.initial_vertex_capacity = 6 * 10 * 1024 * sizeof(float);
+        geom_desc.debug_name = "particles";
+        m_particle_geom_handle = m_resource_mapper->RequestCreateGeometryBuffer(geom_desc);
+    }
+    for (int i = 0; i < 6; i++)
+    {
+        GpuProgramDesc desc;
+        desc.vertex_src = LENS_COMPOSITE_VERTEX_SHADER;
+        desc.fragment_src = bloom_src[i];
+        desc.debug_name = bloom_name[i];
+        *bloom_handle[i] = m_resource_mapper->RequestCreateProgram(desc);
+        if (m_resource_mapper->ResolveProgram(*bloom_handle[i]) == nullptr)
+            ok = false;
+    }
+    return ok;
+}
+
+void GLWorldViewRenderer::EnsurePostTargets()
+{
+    ASSERT_GAME_THREAD();
+    m_rt_ss_w = m_rt_ss_h = 0;
+    m_rt_fxaa = false;
+    const int sw = RendererScreenWidth(), sh = RendererScreenHeight();
+    if (!m_resource_mapper || (sw <= 0) || (sh <= 0))
+        return;
+    const int pct = supersampling_percent;
+    if (pct > 100)
+    {
+        const int w = (sw * pct + 50) / 100, h = (sh * pct + 50) / 100;
+        if ((m_ss_rt_handle == kInvalidGpuResource) || (m_ss_gt_w != w) || (m_ss_gt_h != h))
+        {
+            GpuRenderTargetDesc desc;
+            desc.width = w;
+            desc.height = h;
+            desc.attachments = {
+                { GpuTextureFormat::RGBA8, false },
+                { GpuTextureFormat::Depth24Stencil8, true },
+            };
+            desc.debug_name = "supersample";
+            if (m_ss_rt_handle == kInvalidGpuResource)
+                m_ss_rt_handle = m_resource_mapper->RequestCreateRenderTarget(desc);
+            else
+                m_ss_rt_handle = m_resource_mapper->RequestReloadRenderTarget(m_ss_rt_handle, desc);
+            m_ss_gt_w = w;
+            m_ss_gt_h = h;
+            SYNCLOG("Supersampling: the 3D view drawn at %d%% (%dx%d for %dx%d)", pct, w, h, sw, sh);
+        }
+        m_rt_ss_w = w;
+        m_rt_ss_h = h;
+    }
+    const bool grade_any = (colour_grading_on != 0) || (vignette_level > 0) || (film_grain_level > 0);
+    if (anti_aliasing_on || (bloom_level > 0) || grade_any)
+    {
+        if ((m_fxaa_rt_handle == kInvalidGpuResource) || (m_fxaa_gt_w != sw) || (m_fxaa_gt_h != sh))
+        {
+            GpuRenderTargetDesc desc;
+            desc.width = sw;
+            desc.height = sh;
+            desc.attachments = { { GpuTextureFormat::RGBA8, false } };
+            desc.debug_name = "screen_copy";
+            if (m_fxaa_rt_handle == kInvalidGpuResource)
+                m_fxaa_rt_handle = m_resource_mapper->RequestCreateRenderTarget(desc);
+            else
+                m_fxaa_rt_handle = m_resource_mapper->RequestReloadRenderTarget(m_fxaa_rt_handle, desc);
+            m_fxaa_gt_w = sw;
+            m_fxaa_gt_h = sh;
+            if (anti_aliasing_on)
+                SYNCLOG("Anti-aliasing: FXAA over the 3D view (%dx%d)", sw, sh);
+        }
+        m_rt_fxaa = (anti_aliasing_on != 0);
+    }
+    m_rt_bloom = 0;
+    if (bloom_level > 0)
+    {
+        if ((m_bloom_gt_w != sw) || (m_bloom_gt_h != sh) || (m_bloom_down[0] == kInvalidGpuResource))
+        {
+            for (int k = 0; k < k_bloom_levels; k++)
+            {
+                GpuRenderTargetDesc desc;
+                bloom_size(sw, k, desc.width);
+                bloom_size(sh, k, desc.height);
+                desc.attachments = { { GpuTextureFormat::RGBA16F, false } };
+                desc.debug_name = "bloom";
+                m_bloom_down[k] = (m_bloom_down[k] == kInvalidGpuResource)
+                    ? m_resource_mapper->RequestCreateRenderTarget(desc)
+                    : m_resource_mapper->RequestReloadRenderTarget(m_bloom_down[k], desc);
+                if (k < k_bloom_levels - 1)
+                    m_bloom_up[k] = (m_bloom_up[k] == kInvalidGpuResource)
+                        ? m_resource_mapper->RequestCreateRenderTarget(desc)
+                        : m_resource_mapper->RequestReloadRenderTarget(m_bloom_up[k], desc);
+            }
+            m_bloom_gt_w = sw;
+            m_bloom_gt_h = sh;
+            SYNCLOG("Bloom: level %d over the 3D view (%dx%d)", (int)bloom_level, sw, sh);
+        }
+        m_rt_bloom = bloom_level;
+    }
+    /* depth fog, heat shimmer, dynamic lighting: a copy of the world's target (colour and depth), at the size the
+       world is drawn; the lighting's own buffer the same size */
+    m_rt_fog = 0;
+    m_rt_heat = 0;
+    m_rt_light = 0;
+    if (dynamic_light_level > 0)
+    {
+        const int fw = (m_rt_ss_w > 0) ? m_rt_ss_w : sw, fh = (m_rt_ss_h > 0) ? m_rt_ss_h : sh;
+        if ((m_light_rt_handle == kInvalidGpuResource) || (m_light_gt_w != fw) || (m_light_gt_h != fh))
+        {
+            GpuRenderTargetDesc desc;
+            desc.width = fw;
+            desc.height = fh;
+            desc.attachments = { { GpuTextureFormat::RGBA16F, false } };
+            desc.debug_name = "light_buffer";
+            if (m_light_rt_handle == kInvalidGpuResource)
+                m_light_rt_handle = m_resource_mapper->RequestCreateRenderTarget(desc);
+            else
+                m_light_rt_handle = m_resource_mapper->RequestReloadRenderTarget(m_light_rt_handle, desc);
+            m_light_gt_w = fw;
+            m_light_gt_h = fh;
+            SYNCLOG("Dynamic lighting: level %d over the 3D view (%dx%d)", (int)dynamic_light_level, fw, fh);
+        }
+    }
+    if ((depth_fog_level > 0) || (heat_shimmer_level > 0) || (dynamic_light_level > 0))
+    {
+        const int fw = (m_rt_ss_w > 0) ? m_rt_ss_w : sw, fh = (m_rt_ss_h > 0) ? m_rt_ss_h : sh;
+        if ((m_fog_rt_handle == kInvalidGpuResource) || (m_fog_gt_w != fw) || (m_fog_gt_h != fh))
+        {
+            GpuRenderTargetDesc desc;
+            desc.width = fw;
+            desc.height = fh;
+            desc.attachments = {
+                { GpuTextureFormat::RGBA8, false },
+                { GpuTextureFormat::Depth24Stencil8, true },
+            };
+            desc.debug_name = "world_copy";
+            if (m_fog_rt_handle == kInvalidGpuResource)
+                m_fog_rt_handle = m_resource_mapper->RequestCreateRenderTarget(desc);
+            else
+                m_fog_rt_handle = m_resource_mapper->RequestReloadRenderTarget(m_fog_rt_handle, desc);
+            m_fog_gt_w = fw;
+            m_fog_gt_h = fh;
+            SYNCLOG("Depth fog: level %d, heat shimmer: level %d over the 3D view (%dx%d)", (int)depth_fog_level,
+                    (int)heat_shimmer_level, fw, fh);
+        }
+        m_rt_fog = depth_fog_level;
+        m_rt_heat = heat_shimmer_level;
+        m_rt_light = dynamic_light_level;
+    }
+    /* the heat shimmer: which texture blocks are lava (cubes.cfg), for the tiles drawn from the next frame */
+    m_heat_tiles_on = (heat_shimmer_level > 0);
+    if (m_heat_tiles_on)
+        world_grade_heat_tiles(m_heat_tiles, (int)sizeof(m_heat_tiles));
+    m_water_tiles_on = (water_effects_level > 0);
+    if (m_water_tiles_on)
+        world_grade_water_tiles(m_water_tiles, (int)sizeof(m_water_tiles));
+    {
+        using namespace std::chrono;
+        static const steady_clock::time_point t0 = steady_clock::now();
+        m_rt_time = (float)(fmod(duration<double>(steady_clock::now() - t0).count(), 3600.0));
+    }
+    /* colour grading (the biome under the camera, eased), vignette, grain; the fog's colour */
+    m_rt_grade_on = (colour_grading_on != 0);
+    if (m_rt_grade_on || (m_rt_fog > 0))
+    {
+        struct WorldGrade g;
+        world_grade_current(&g);
+        for (int i = 0; i < 3; i++)
+            m_rt_fog_colour[i] = g.fog[i];
+        for (int i = 0; i < 3; i++)
+        {
+            m_rt_grade[i] = g.lift[i];
+            m_rt_grade[3 + i] = g.gain[i];
+        }
+        m_rt_grade[6] = g.saturation;
+        m_rt_grade[7] = g.contrast;
+    }
+    m_rt_vignette = vignette_level;
+    m_rt_grain = film_grain_level;
+}
+
+float GLWorldViewRenderer::fog_strength(int level)
+{
+    static const float s[4] = { 0.0f, 0.35f, 0.55f, 0.75f };
+    return s[(level >= 0 && level <= 3) ? level : 0];
+}
+
+void GLWorldViewRenderer::heat_uniform_values(int target_w, int target_h, float& amp, float& scale, float& debug,
+                                              float origin[2]) const
+{
+    static const float a[4] = { 0.0f, 1.0f, 1.6f, 2.4f };
+    amp = a[(m_rt_heat >= 0 && m_rt_heat <= 3) ? m_rt_heat : 0];
+    scale = (float)target_h / 480.0f;
+    static const bool dbg = (getenv("KFX_HEAT_DEBUG") != nullptr);
+    debug = dbg ? 1.0f : 0.0f;
+    // where the ground's corner (texel 0,0) lies in this target, from this frame's ground map (NDC of the 3D view to
+    // ground texels), in 480-line pixels modulo the waves' 560-pixel period: the shimmer moves with the lava
+    origin[0] = origin[1] = 0.0f;
+    const float* m = m_rt_water_map;
+    if (m[0] < 0.5f)
+        return;
+    const double det = (double)m[1] * m[5] - (double)m[2] * m[4];
+    if (std::fabs(det) < 1e-12)
+        return;
+    const double nx = (-(double)m[3] * m[5] + (double)m[6] * m[2]) / det;
+    const double ny = (-(double)m[1] * m[6] + (double)m[4] * m[3]) / det;
+    float vp[4], dbg_fog;
+    fog_uniform_values(target_w, target_h, vp, dbg_fog);
+    const double px = vp[0] + (nx * 0.5 + 0.5) * vp[2], py = vp[1] + (ny * 0.5 + 0.5) * vp[3];
+    double ox = std::fmod(px / scale, 560.0), oy = std::fmod(py / scale, 560.0);
+    origin[0] = (float)(ox < 0.0 ? ox + 560.0 : ox);
+    origin[1] = (float)(oy < 0.0 ? oy + 560.0 : oy);
+}
+
+/* the 3D view's rectangle in a target of this size (GL: from the bottom); KFX_FOG_DEBUG shows the distances */
+void GLWorldViewRenderer::fog_uniform_values(int target_w, int target_h, float vp[4], float& debug) const
+{
+    float vig, grn;
+    grade_uniform_values(vp, vig, grn);
+    const float sx = (float)target_w / (float)std::max(m_full_screen_w, 1), sy = (float)target_h / (float)std::max(m_full_screen_h, 1);
+    vp[0] *= sx;
+    vp[2] *= sx;
+    vp[1] *= sy;
+    vp[3] *= sy;
+    static const bool dbg = (getenv("KFX_FOG_DEBUG") != nullptr);
+    debug = dbg ? 1.0f : 0.0f;
+}
+
+/* the 3D view's rectangle (GL: from the bottom) and the vignette's and grain's strengths */
+void GLWorldViewRenderer::grade_uniform_values(float vp[4], float& vignette, float& grain) const
+{
+    vp[0] = (float)m_rt_vp_x;
+    vp[1] = (float)(m_full_screen_h - m_rt_vp_y - m_rt_screen_h);
+    vp[2] = (float)m_rt_screen_w;
+    vp[3] = (float)m_rt_screen_h;
+    if ((vp[2] <= 0.0f) || (vp[3] <= 0.0f))
+    {
+        vp[0] = vp[1] = 0.0f;
+        vp[2] = (float)m_full_screen_w;
+        vp[3] = (float)m_full_screen_h;
+    }
+    static const float vig[4] = { 0.0f, 0.25f, 0.40f, 0.55f }, grn[4] = { 0.0f, 0.03f, 0.05f, 0.08f };
+    vignette = vig[(m_rt_vignette >= 0 && m_rt_vignette <= 3) ? m_rt_vignette : 0];
+    grain = grn[(m_rt_grain >= 0 && m_rt_grain <= 3) ? m_rt_grain : 0];
+}
+
+/* the glow's strength by BLOOM's level (1 low, 2 medium, 3 high): the five spread levels add up */
+float GLWorldViewRenderer::bloom_strength(int level)
+{
+    return (level <= 1) ? 0.10f : ((level == 2) ? 0.18f : 0.30f);
+}
+
+/* the size of bloom step k (0 = half the screen) */
+void GLWorldViewRenderer::bloom_size(int screen, int k, int& out)
+{
+    out = screen;
+    for (int i = 0; i <= k; i++)
+        out = (out + 1) / 2;
+    if (out < 1)
+        out = 1;
+}
+
+void GLWorldViewRenderer::world_viewport(int x, int y_gl, int w, int h)
+{
+    ek_scale_rect(m_rs_x, m_rs_y, x, y_gl, w, h);
+    glViewport(x, y_gl, w, h);
+}
+
+bool GLWorldViewRenderer::BeginSupersample(const float* clear_rgba)
+{
+    ASSERT_RENDER_THREAD();
+    m_rs_x = m_rs_y = 1.0f;
+    if ((m_rt_ss_w <= 0) || (m_rt_ss_h <= 0) || !HasWorldThisFrameRT() || !m_resource_mapper ||
+        (m_full_screen_w <= 0) || (m_full_screen_h <= 0) || (ResolveShaderId(m_post_down_handle) == 0))
+        return false;
+    const GLRenderTarget* rt = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+    if ((rt == nullptr) || rt->color_attachments.empty() || (rt->width != m_rt_ss_w) || (rt->height != m_rt_ss_h))
+        return false;
+    glBindFramebuffer(GL_FRAMEBUFFER, rt->fbo);
+    glViewport(0, 0, m_rt_ss_w, m_rt_ss_h);
+    glDisable(GL_SCISSOR_TEST);
+    glDepthMask(GL_TRUE);
+    glClearColor(clear_rgba[0], clear_rgba[1], clear_rgba[2], clear_rgba[3]);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    m_rs_x = (float)m_rt_ss_w / (float)m_full_screen_w;
+    m_rs_y = (float)m_rt_ss_h / (float)m_full_screen_h;
+    return true;
+}
+
+void GLWorldViewRenderer::ResolveSupersample()
+{
+    ASSERT_RENDER_THREAD();
+    m_rs_x = m_rs_y = 1.0f;
+    if (!m_resource_mapper) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, m_resource_mapper->GetScreenFramebuffer());
+    glViewport(0, 0, m_full_screen_w, m_full_screen_h);
+    const GLRenderTarget* rt = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLuint prog = ResolveShaderId(m_post_down_handle);
+    if ((rt == nullptr) || rt->color_attachments.empty() || (quad_geom == nullptr) || (prog == 0))
+        return;
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDepthMask(GL_FALSE);
+    glUseProgram(prog);
+    glBindVertexArray(quad_geom->vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, rt->color_attachments[0]);
+    glUniform2f(m_post_down_loc_dst, (float)m_full_screen_w, (float)m_full_screen_h);
+    glUniform2f(m_post_down_loc_scale, (float)rt->width / (float)m_full_screen_w, (float)rt->height / (float)m_full_screen_h);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDepthMask(GL_TRUE);
+    if (blend) glEnable(GL_BLEND);
+}
+
+void GLWorldViewRenderer::ApplyBloom()
+{
+    ASSERT_RENDER_THREAD();
+    if ((m_rt_bloom <= 0) || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    const GLuint pd = ResolveShaderId(m_post_bloom_down_handle), pu = ResolveShaderId(m_post_bloom_up_handle),
+                 pc = ResolveShaderId(m_post_bloom_comp_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fxaa_rt_handle);
+    if ((pd == 0) || (pu == 0) || (pc == 0) || (quad_geom == nullptr) || (copy == nullptr) ||
+        copy->color_attachments.empty() || (copy->width != m_full_screen_w) || (copy->height != m_full_screen_h))
+        return;
+    const GLRenderTarget* dn[k_bloom_levels];
+    const GLRenderTarget* up[k_bloom_levels - 1];
+    for (int k = 0; k < k_bloom_levels; k++)
+    {
+        dn[k] = m_resource_mapper->ResolveRenderTarget(m_bloom_down[k]);
+        if ((dn[k] == nullptr) || dn[k]->color_attachments.empty())
+            return;
+        if (k < k_bloom_levels - 1)
+        {
+            up[k] = m_resource_mapper->ResolveRenderTarget(m_bloom_up[k]);
+            if ((up[k] == nullptr) || up[k]->color_attachments.empty())
+                return;
+        }
+    }
+    const GLuint screen = m_resource_mapper->GetScreenFramebuffer();
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    /* the picture so far copied out */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, screen);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy->fbo);
+    glBlitFramebuffer(0, 0, m_full_screen_w, m_full_screen_h, 0, 0, m_full_screen_w, m_full_screen_h,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindVertexArray(quad_geom->vao);
+    auto pass = [&](GLuint prog, const GLRenderTarget* dst, GLuint tex0, GLuint tex1) {
+        glBindFramebuffer(GL_FRAMEBUFFER, (dst != nullptr) ? dst->fbo : screen);
+        const int w = (dst != nullptr) ? dst->width : m_full_screen_w, h = (dst != nullptr) ? dst->height : m_full_screen_h;
+        glViewport(0, 0, w, h);
+        glUseProgram(prog);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, tex1);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex0);
+        glUniform2f(glGetUniformLocation(prog, "u_dst_size"), (float)w, (float)h);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+    };
+    /* down: the bright parts, then smaller and smaller */
+    glUseProgram(pd);
+    glUniform1i(glGetUniformLocation(pd, "u_src"), 0);
+    const GLint loc_thr = glGetUniformLocation(pd, "u_threshold");
+    for (int k = 0; k < k_bloom_levels; k++)
+    {
+        glUseProgram(pd);
+        glUniform1f(loc_thr, (k == 0) ? 0.62f : -1.0f);
+        pass(pd, dn[k], (k == 0) ? copy->color_attachments[0] : dn[k - 1]->color_attachments[0], 0);
+    }
+    /* up: each level gets the smaller ones spread over it */
+    glUseProgram(pu);
+    glUniform1i(glGetUniformLocation(pu, "u_low"), 0);
+    glUniform1i(glGetUniformLocation(pu, "u_cur"), 1);
+    for (int k = k_bloom_levels - 2; k >= 0; k--)
+    {
+        const GLuint low = (k == k_bloom_levels - 2) ? dn[k + 1]->color_attachments[0] : up[k + 1]->color_attachments[0];
+        pass(pu, up[k], low, dn[k]->color_attachments[0]);
+    }
+    /* the glow over the screen */
+    glUseProgram(pc);
+    glUniform1i(glGetUniformLocation(pc, "u_scene"), 0);
+    glUniform1i(glGetUniformLocation(pc, "u_bloom"), 1);
+    glUniform1f(glGetUniformLocation(pc, "u_strength"), bloom_strength(m_rt_bloom));
+    pass(pc, nullptr, copy->color_attachments[0], up[0]->color_attachments[0]);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, screen);
+    glViewport(0, 0, m_full_screen_w, m_full_screen_h);
+    glDepthMask(GL_TRUE);
+    if (blend) glEnable(GL_BLEND);
+}
+
+bool GLWorldViewRenderer::BeginHeatMask(bool wanted, bool supersampled)
+{
+    ASSERT_RENDER_THREAD();
+    m_rt_heat_mask = false;
+    if (!wanted || (m_rt_heat <= 0) || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0) ||
+        (ResolveShaderId(m_post_heat_handle) == 0) || (m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle) == nullptr))
+        return false;
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fog_rt_handle);
+    int tw = m_full_screen_w, th = m_full_screen_h;
+    if (supersampled)
+    {
+        const GLRenderTarget* ss = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+        if (ss == nullptr)
+            return false;
+        tw = ss->width;
+        th = ss->height;
+    }
+    if ((copy == nullptr) || copy->color_attachments.empty() || (copy->width != tw) || (copy->height != th))
+        return false;
+    m_rt_heat_mask = true;
+    return true;
+}
+
+void GLWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
+{
+    ASSERT_RENDER_THREAD();
+    if (!m_rt_heat_mask)
+        return;
+    m_rt_heat_mask = false;
+    const GLuint prog = ResolveShaderId(m_post_heat_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fog_rt_handle);
+    GLuint target = m_resource_mapper->GetScreenFramebuffer();
+    int tw = m_full_screen_w, th = m_full_screen_h;
+    if (supersampled)
+    {
+        const GLRenderTarget* ss = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+        target = ss->fbo;
+        tw = ss->width;
+        th = ss->height;
+    }
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    const GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy->fbo);
+    glBlitFramebuffer(0, 0, tw, th, 0, 0, tw, th, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    glViewport(0, 0, tw, th);
+    glUseProgram(prog);
+    glBindVertexArray(quad_geom->vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, copy->color_attachments[0]);
+    float amp = 0.0f, scale = 1.0f, debug = 0.0f, origin[2];
+    heat_uniform_values(tw, th, amp, scale, debug, origin);
+    glUniform1i(glGetUniformLocation(prog, "u_scene"), 0);
+    glUniform2f(glGetUniformLocation(prog, "u_origin"), origin[0], origin[1]);
+    glUniform2f(glGetUniformLocation(prog, "u_dst_size"), (float)tw, (float)th);
+    glUniform1f(glGetUniformLocation(prog, "u_time"), m_rt_time);
+    glUniform1f(glGetUniformLocation(prog, "u_amp"), amp);
+    glUniform1f(glGetUniformLocation(prog, "u_scale"), scale);
+    glUniform1f(glGetUniformLocation(prog, "u_debug"), debug);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDepthMask(GL_TRUE);
+    if (blend) glEnable(GL_BLEND);
+    if (depth_test) glEnable(GL_DEPTH_TEST);
+}
+
+void GLWorldViewRenderer::ApplyDepthFog(bool supersampled)
+{
+    ASSERT_RENDER_THREAD();
+    if ((m_rt_fog <= 0) || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    const GLuint prog = ResolveShaderId(m_post_fog_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fog_rt_handle);
+    GLuint target = m_resource_mapper->GetScreenFramebuffer();
+    int tw = m_full_screen_w, th = m_full_screen_h;
+    if (supersampled)
+    {
+        const GLRenderTarget* ss = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+        if (ss == nullptr)
+            return;
+        target = ss->fbo;
+        tw = ss->width;
+        th = ss->height;
+    }
+    if ((prog == 0) || (quad_geom == nullptr) || (copy == nullptr) || copy->color_attachments.empty() ||
+        (copy->depth_stencil_attachment == 0) || (copy->width != tw) || (copy->height != th))
+        return;
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    const GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy->fbo);
+    glBlitFramebuffer(0, 0, tw, th, 0, 0, tw, th, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    glViewport(0, 0, tw, th);
+    glUseProgram(prog);
+    glBindVertexArray(quad_geom->vao);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, copy->depth_stencil_attachment);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, copy->color_attachments[0]);
+    float vp[4], debug = 0.0f;
+    fog_uniform_values(tw, th, vp, debug);
+    glUniform1i(glGetUniformLocation(prog, "u_scene"), 0);
+    glUniform1i(glGetUniformLocation(prog, "u_depth"), 1);
+    glUniform2f(glGetUniformLocation(prog, "u_dst_size"), (float)tw, (float)th);
+    glUniform4f(glGetUniformLocation(prog, "u_view"), vp[0], vp[1], vp[2], vp[3]);
+    glUniform3f(glGetUniformLocation(prog, "u_fog_colour"), m_rt_fog_colour[0], m_rt_fog_colour[1], m_rt_fog_colour[2]);
+    glUniform1f(glGetUniformLocation(prog, "u_fog"), fog_strength(m_rt_fog));
+    glUniform1f(glGetUniformLocation(prog, "u_debug"), debug);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDepthMask(GL_TRUE);
+    if (blend) glEnable(GL_BLEND);
+    if (depth_test) glEnable(GL_DEPTH_TEST);
+    if (supersampled)
+        glViewport(0, 0, tw, th);
+}
+
+void GLWorldViewRenderer::ApplyGrade()
+{
+    ASSERT_RENDER_THREAD();
+    if (!grade_wanted() || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    const GLuint prog = ResolveShaderId(m_post_grade_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fxaa_rt_handle);
+    if ((prog == 0) || (quad_geom == nullptr) || (copy == nullptr) || copy->color_attachments.empty() ||
+        (copy->width != m_full_screen_w) || (copy->height != m_full_screen_h))
+        return;
+    const GLuint screen = m_resource_mapper->GetScreenFramebuffer();
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, screen);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy->fbo);
+    glBlitFramebuffer(0, 0, m_full_screen_w, m_full_screen_h, 0, 0, m_full_screen_w, m_full_screen_h,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, screen);
+    glViewport(0, 0, m_full_screen_w, m_full_screen_h);
+    glUseProgram(prog);
+    glBindVertexArray(quad_geom->vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, copy->color_attachments[0]);
+    float vp[4], vignette = 0.0f, grain = 0.0f;
+    grade_uniform_values(vp, vignette, grain);
+    static const float flat[8] = { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    const float* g = m_rt_grade_on ? m_rt_grade : flat;
+    glUniform1i(glGetUniformLocation(prog, "u_scene"), 0);
+    glUniform2f(glGetUniformLocation(prog, "u_dst_size"), (float)m_full_screen_w, (float)m_full_screen_h);
+    glUniform3f(glGetUniformLocation(prog, "u_lift"), g[0], g[1], g[2]);
+    glUniform3f(glGetUniformLocation(prog, "u_gain"), g[3], g[4], g[5]);
+    glUniform1f(glGetUniformLocation(prog, "u_saturation"), g[6]);
+    glUniform1f(glGetUniformLocation(prog, "u_contrast"), g[7]);
+    glUniform4f(glGetUniformLocation(prog, "u_view"), vp[0], vp[1], vp[2], vp[3]);
+    glUniform1f(glGetUniformLocation(prog, "u_vignette"), vignette);
+    glUniform1f(glGetUniformLocation(prog, "u_grain"), grain);
+    glUniform1f(glGetUniformLocation(prog, "u_frame"), (float)(m_rt_grain_frame++ & 1023u));
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDepthMask(GL_TRUE);
+    if (blend) glEnable(GL_BLEND);
+}
+
+void GLWorldViewRenderer::ApplyAntiAliasing()
+{
+    ASSERT_RENDER_THREAD();
+    if (!m_rt_fxaa || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    const GLRenderTarget* rt = m_resource_mapper->ResolveRenderTarget(m_fxaa_rt_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLuint prog = ResolveShaderId(m_post_fxaa_handle);
+    if ((rt == nullptr) || rt->color_attachments.empty() || (quad_geom == nullptr) || (prog == 0) ||
+        (rt->width != m_full_screen_w) || (rt->height != m_full_screen_h))
+        return;
+    const GLuint screen = m_resource_mapper->GetScreenFramebuffer();
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    /* the picture so far copied out, then drawn back smoothed */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, screen);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rt->fbo);
+    glBlitFramebuffer(0, 0, m_full_screen_w, m_full_screen_h, 0, 0, m_full_screen_w, m_full_screen_h,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, screen);
+    glViewport(0, 0, m_full_screen_w, m_full_screen_h);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glUseProgram(prog);
+    glBindVertexArray(quad_geom->vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, rt->color_attachments[0]);
+    glUniform2f(m_post_fxaa_loc_size, (float)m_full_screen_w, (float)m_full_screen_h);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDepthMask(GL_TRUE);
+    if (blend) glEnable(GL_BLEND);
 }
 
 void GLWorldViewRenderer::SubmitPossessionLens(const IRWorldLensCmd& cmd)
@@ -904,6 +1638,37 @@ void GLWorldViewRenderer::append_shadow_quad(const struct BucketKindCreatureShad
     m_shadow_cmds.push_back(cmd);
 }
 
+float GLWorldViewRenderer::water_strength()
+{
+    static const float k_water[4] = { 0.0f, 0.6f, 1.0f, 1.4f };
+    return ((water_effects_level > 0) && (water_effects_level <= 3)) ? k_water[water_effects_level] : 0.0f;
+}
+
+float GLWorldViewRenderer::shadow_softness()
+{
+    static const float k_soft[4] = { 0.0f, 0.6f, 1.0f, 1.5f };
+    return ((soft_shadows_level > 0) && (soft_shadows_level <= 3)) ? k_soft[soft_shadows_level] : 0.0f;
+}
+
+void GLWorldViewRenderer::soften_shadow_quad(const ShadowSubmission& in, float soft, float x[4], float y[4], float u[4], float v[4])
+{
+    // corners: 0 near/left (u 0, v last), 1 far/left (0, 0), 2 far/right (u last, 0), 3 near/right (u last, v last)
+    const float umax = in.u[2], vmax = in.v[0];
+    const float r = soft * 0.14f * std::max(umax, vmax);     // the blur's widest reach, as in SHADOW_FRAGMENT_SHADER
+    const float a = (umax > 1e-5f) ? r / umax : 0.0f;
+    const float b = (vmax > 1e-5f) ? r / vmax : 0.0f;
+    const float ss[4] = { -a, -a, 1.0f + a, 1.0f + a };
+    const float tt[4] = { 1.0f + b, -b, -b, 1.0f + b };
+    for (int i = 0; i < 4; i++)
+    {
+        const float s = ss[i], t = tt[i];
+        x[i] = (1.0f - t) * ((1.0f - s) * in.x[1] + s * in.x[2]) + t * ((1.0f - s) * in.x[0] + s * in.x[3]);
+        y[i] = (1.0f - t) * ((1.0f - s) * in.y[1] + s * in.y[2]) + t * ((1.0f - s) * in.y[0] + s * in.y[3]);
+        u[i] = s * umax;
+        v[i] = t * vmax;
+    }
+}
+
 void GLWorldViewRenderer::draw_shadows_gpu()
 {
     if (m_rt_shadow_cmds.empty() || !m_resource_mapper)
@@ -916,6 +1681,7 @@ void GLWorldViewRenderer::draw_shadows_gpu()
     std::vector<ShadowGLVertex>& s_verts = s_shadow_verts;
     s_verts.clear();
     s_verts.reserve(m_rt_shadow_cmds.size() * 6);
+    const float soft = shadow_softness();
 
     for (const auto& cmd : m_rt_shadow_cmds)
     {
@@ -924,17 +1690,25 @@ void GLWorldViewRenderer::draw_shadows_gpu()
             continue;  // atlas full/unsupported -- shadow silently dropped, matches
                        // the sprite pass's own "no CPU fallback for this beat" scope
 
+        float qx[4], qy[4], qu[4], qv[4];
+        if (soft > 0.0f)
+            soften_shadow_quad(cmd, soft, qx, qy, qu, qv);
+        else
+            for (int i = 0; i < 4; i++) { qx[i] = cmd.x[i]; qy[i] = cmd.y[i]; qu[i] = cmd.u[i]; qv[i] = cmd.v[i]; }
         const int tri[6] = { 0, 1, 2, 0, 2, 3 };
         for (int t : tri)
         {
             ShadowGLVertex gv;
-            gv.x = cmd.x[t];
-            gv.y = cmd.y[t];
-            gv.u = cmd.u[t];
-            gv.v = cmd.v[t];
+            gv.x = qx[t];
+            gv.y = qy[t];
+            gv.u = qu[t];
+            gv.v = qv[t];
             gv.layer  = (float)layer;
             gv.z_ndc  = cmd.z_ndc;
             gv.darken = cmd.darken;
+            gv.umax = cmd.u[2];
+            gv.vmax = cmd.v[0];
+            gv.soft = soft;
             s_verts.push_back(gv);
         }
     }
@@ -1000,6 +1774,9 @@ bool GLWorldViewRenderer::init_keeper_sprite_shader()
     m_kspr_loc_sprite   = glGetUniformLocation(kspr_prog->id, "u_sprite");
     m_kspr_loc_palette  = glGetUniformLocation(kspr_prog->id, "u_palette");
     m_kspr_loc_alpha    = glGetUniformLocation(kspr_prog->id, "u_alpha");
+    m_kspr_loc_smooth   = glGetUniformLocation(kspr_prog->id, "u_smooth");
+    m_kspr_loc_srelief  = glGetUniformLocation(kspr_prog->id, "u_srelief");
+    m_kspr_loc_slight   = glGetUniformLocation(kspr_prog->id, "u_slight");
     m_kspr_loc_z_ndc    = glGetUniformLocation(kspr_prog->id, "u_z_ndc");
     glUniform1i(m_kspr_loc_sprite,  0);  // GL_TEXTURE0
     glUniform1i(m_kspr_loc_palette, 1);  // GL_TEXTURE1
@@ -1087,6 +1864,9 @@ bool GLWorldViewRenderer::init_keeper_sprite_shader()
         m_kspr_atlas_loc_z_ndc    = glGetUniformLocation(atlas_prog->id, "u_z_ndc");
         m_kspr_atlas_loc_layer    = glGetUniformLocation(atlas_prog->id, "u_layer");
         m_kspr_atlas_loc_clut_v   = glGetUniformLocation(atlas_prog->id, "u_clut_v");
+        m_kspr_atlas_loc_smooth   = glGetUniformLocation(atlas_prog->id, "u_smooth");
+        m_kspr_atlas_loc_srelief  = glGetUniformLocation(atlas_prog->id, "u_srelief");
+        m_kspr_atlas_loc_slight   = glGetUniformLocation(atlas_prog->id, "u_slight");
         glUniform1i(m_kspr_atlas_loc_sprite, 0);  // GL_TEXTURE0
         glUniform1i(m_kspr_atlas_loc_clut,   1);  // GL_TEXTURE1
         glUseProgram(0);
@@ -1296,6 +2076,8 @@ bool GLWorldViewRenderer::init_keeper_sprite_instancing()
     glUseProgram(inst_prog->id);
     m_kspr_inst_loc_viewport = glGetUniformLocation(inst_prog->id, "u_viewport");
     m_kspr_inst_loc_palette_xform = glGetUniformLocation(inst_prog->id, "u_palette_xform");
+    m_kspr_inst_loc_smooth = glGetUniformLocation(inst_prog->id, "u_smooth");
+    m_kspr_inst_loc_srelief = glGetUniformLocation(inst_prog->id, "u_srelief");
     glUniform1i(glGetUniformLocation(inst_prog->id, "u_sprite"), 0);  // GL_TEXTURE0
     glUniform1i(glGetUniformLocation(inst_prog->id, "u_clut"),   1);  // GL_TEXTURE1
     glUseProgram(0);
@@ -1322,12 +2104,13 @@ bool GLWorldViewRenderer::init_keeper_sprite_instancing()
     }
 
     // Attribute byte offsets, locked to KsprInstance's layout.
-    static_assert(sizeof(KsprInstance) == 60, "KsprInstance layout changed -- update attrib offsets");
+    static_assert(sizeof(KsprInstance) == 76, "KsprInstance layout changed -- update attrib offsets");
     constexpr uintptr_t k_inst_off_rect  = 0;   // float[4]
     constexpr uintptr_t k_inst_off_src   = 16;  // float[2]
     constexpr uintptr_t k_inst_off_map   = 24;  // float[4]
     constexpr uintptr_t k_inst_off_misc  = 40;  // layer, clut_v, alpha, z_ndc
     constexpr uintptr_t k_inst_off_flags = 56;  // uint32_t
+    constexpr uintptr_t k_inst_off_light = 60;  // float[4]
 
     {
         GpuGeometryBufferDesc desc;
@@ -1355,7 +2138,9 @@ bool GLWorldViewRenderer::init_keeper_sprite_instancing()
                            (void*)k_inst_off_flags);
     glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(KsprInstance),
                           (void*)k_inst_off_map);
-    for (GLuint loc = 1; loc <= 5; ++loc)
+    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, sizeof(KsprInstance),
+                          (void*)k_inst_off_light);
+    for (GLuint loc = 1; loc <= 6; ++loc)
     {
         glEnableVertexAttribArray(loc);
         glVertexAttribDivisor(loc, 1);
@@ -1510,7 +2295,10 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
         wv->wx = (float)world_x[i];
         wv->wy = (float)world_y[i];
         wv->wz = (float)world_z[i];
-        wv->tile = (float)tile_local;
+        wv->tile = (float)(tile_local + ((m_heat_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
+                                          m_heat_tiles[tile_local]) ? 4096 : 0)
+                                      + ((m_water_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
+                                          m_water_tiles[tile_local]) ? 8192 : 0));
     }
     m_vert_count += 3;
     return true;
@@ -1742,6 +2530,7 @@ void GLWorldViewRenderer::SubmitKeeperSprite(
     cmd.wants_outline = (int8_t)RendererGetCurrentSpriteWantsOutline();
     cmd.sprite_id     = sprite_id;
     cmd.sort_key      = m_current_sprite_sort_key;
+    RendererGetCurrentSpriteLight(cmd.light);
     if (m_capturing_cursor)
         m_cursor_kspr_ir.push_back(cmd);
     else
@@ -1903,6 +2692,7 @@ void GLWorldViewRenderer::append_keeper_sprite_instance(const IRWorldKeeperSprit
     inst.z_ndc    = cmd.z_ndc;
     inst.flags    = ((cmd.draw_flags & Lb_SPRITE_FLIP_HORIZ) ? 1u : 0u)
                   | (additive ? 2u : 0u);
+    memcpy(inst.light, cmd.light, sizeof(inst.light));
     push_keeper_sprite_instance(inst, false);
     if (additive && darkens)
     {
@@ -2009,6 +2799,8 @@ void GLWorldViewRenderer::flush_keeper_sprite_instances()
             glUniform2f(m_kspr_inst_loc_viewport,
                         (float)m_draw_screen_w, (float)m_draw_screen_h);
             glUniformMatrix3fv(m_kspr_inst_loc_palette_xform, 1, GL_TRUE, &m_rt_palette_xform.m[0][0]);
+            glUniform1f(m_kspr_inst_loc_smooth, edge_smoothing_uniform());
+            glUniform1f(m_kspr_inst_loc_srelief, sprite_relief_uniform());
             glBindVertexArray(inst_geom->vao);
             glBindBuffer(GL_ARRAY_BUFFER, inst_geom->vbo);
             // Runs keep submission order; a darken run subtracts from what is already drawn.
@@ -2237,6 +3029,9 @@ int GLWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
             glUniform1f(m_kspr_atlas_loc_z_ndc, z_ndc);
             glUniform1f(m_kspr_atlas_loc_layer, (float)atlas_layer);
             glUniform1f(m_kspr_atlas_loc_clut_v, clut_v);
+            glUniform1f(m_kspr_atlas_loc_smooth, edge_smoothing_uniform());
+            glUniform1f(m_kspr_atlas_loc_srelief, sprite_relief_uniform());
+            glUniform4f(m_kspr_atlas_loc_slight, cmd.light[0], cmd.light[1], cmd.light[2], cmd.light[3]);
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, kspr_clut_tex ? kspr_clut_tex->id : 0);
             glActiveTexture(GL_TEXTURE0);
@@ -2296,6 +3091,9 @@ int GLWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
         glUseProgram(kspr_prog->id);
         glUniform2f(m_kspr_loc_viewport, (float)m_draw_screen_w, (float)m_draw_screen_h);
         glUniform1f(m_kspr_loc_alpha,    alpha);
+        glUniform1f(m_kspr_loc_smooth,   edge_smoothing_uniform());
+        glUniform1f(m_kspr_loc_srelief,  sprite_relief_uniform());
+        glUniform4f(m_kspr_loc_slight,   cmd.light[0], cmd.light[1], cmd.light[2], cmd.light[3]);
         glUniform1f(m_kspr_loc_z_ndc,    z_ndc);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, ResolvePaletteTexId());
@@ -2381,6 +3179,7 @@ void GLWorldViewRenderer::FlipBuffers()
     m_rt_screen_h  = m_screen_h;
     m_rt_vp_x      = m_vp_x;
     m_rt_vp_y      = m_vp_y;
+    EnsurePostTargets(); // (Endless Keeper: supersampling, anti-aliasing)
 
     uint8_t palette[768] = {};
     if (m_palette_data)
@@ -2414,11 +3213,213 @@ void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
         return;
     }
 
+    m_rt_light_verts.clear();
     if (m_rt_draw_cmds.empty())
         return;
 
     const int vp_y_gl = m_full_screen_h - m_rt_vp_y - m_rt_screen_h;
+    m_rt_light_verts = cmds.light_verts;
+    memcpy(m_rt_water_map, cmds.water_map, sizeof(m_rt_water_map));
+    m_rt_particles = &cmds.particle_verts;
     gpu_execute_passes(m_rt_vp_x, vp_y_gl, m_rt_screen_w, m_rt_screen_h, cmds.tile_verts);
+    m_rt_particles = nullptr;
+}
+
+/* Particles (game thread): six vertices, in the same NDC as the tiles, at a sprite's depth for the bucket */
+void GLWorldViewRenderer::AddParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b,
+                                      float a, bool additive)
+{
+    if ((m_world_write_cmds == nullptr) || (m_screen_w <= 0) || (m_screen_h <= 0) || (a <= 0.003f))
+        return;
+    std::vector<float>& v = m_world_write_cmds->particle_verts;
+    if (v.size() >= (size_t)(6 * 10 * 4096))
+        return;
+    const float x = sx / (float)m_screen_w * 2.0f - 1.0f;
+    const float y = 1.0f - sy / (float)m_screen_h * 2.0f;
+    const float hx = size_px / (float)m_screen_w, hy = size_px / (float)m_screen_h;
+    if ((x + hx < -1.0f) || (x - hx > 1.0f) || (y + hy < -1.0f) || (y - hy > 1.0f))
+        return;
+    const float z = 2.0f * ((float)bucket - 0.5f) / (float)(BUCKETS_COUNT - 1) - 1.0f;
+    const float add = additive ? 1.0f : 0.0f;
+    static const float corner[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+    for (int i = 0; i < 6; i++)
+    {
+        const float vert[10] = { x + corner[i][0] * hx, y + corner[i][1] * hy, z, corner[i][0], corner[i][1],
+                                 r, g, b, a, add };
+        v.insert(v.end(), vert, vert + 10);
+    }
+}
+
+/* Dynamic lighting (game thread): a light's quad, reaching radius_px each way, at the light's depth */
+void GLWorldViewRenderer::SetWaterMap(const float* m)
+{
+    if (m_world_write_cmds == nullptr)
+        return;
+    float* const d = m_world_write_cmds->water_map;
+    if ((m == nullptr) || (m_screen_w <= 0) || (m_screen_h <= 0))
+    {
+        d[0] = 0.0f;
+        return;
+    }
+    // the tiles' NDC from view pixels: vx = (nx + 1) w/2, vy = (1 - ny) h/2
+    const float hw = 0.5f * (float)m_screen_w, hh = 0.5f * (float)m_screen_h;
+    for (int r = 0; r < 2; r++)
+    {
+        const float a = m[r * 3 + 0], b = m[r * 3 + 1], c = m[r * 3 + 2];
+        d[1 + r * 3 + 0] = a * hw;
+        d[1 + r * 3 + 1] = -b * hh;
+        d[1 + r * 3 + 2] = a * hw + b * hh + c;
+    }
+    // test switch KFX_WATER_DEBUG: the map's subtile grid in magenta on the water (it must sit on the tiles' edges)
+    static const bool grid = (getenv("KFX_WATER_DEBUG") != nullptr);
+    d[0] = grid ? 2.0f : 1.0f;
+}
+
+void GLWorldViewRenderer::AddLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r,
+                                   float g, float b, float strength)
+{
+    if ((m_world_write_cmds == nullptr) || (m_screen_w <= 0) || (m_screen_h <= 0) || (strength <= 0.003f))
+        return;
+    std::vector<float>& v = m_world_write_cmds->light_verts;
+    if (v.size() >= (size_t)(6 * 10 * 1024))
+        return;
+    const float x = sx / (float)m_screen_w * 2.0f - 1.0f;
+    const float y = 1.0f - sy / (float)m_screen_h * 2.0f;
+    const float hx = 2.0f * radius_px / (float)m_screen_w, hy = 2.0f * radius_px / (float)m_screen_h;
+    const float z = 2.0f * (float)bucket / (float)(BUCKETS_COUNT - 1) - 1.0f;
+    const float reach = radius_world / 16.0f; /* buckets are 16 map units of the camera's depth */
+    static const float corner[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+    for (int i = 0; i < 6; i++)
+    {
+        const float vert[10] = { x + corner[i][0] * hx, y + corner[i][1] * hy, z, corner[i][0], corner[i][1],
+                                 r, g, b, strength, reach };
+        v.insert(v.end(), vert, vert + 10);
+    }
+}
+
+float GLWorldViewRenderer::relief_strength()
+{
+    static const float s[4] = { 0.0f, 0.6f, 1.0f, 1.4f };
+    return s[(relief_level <= 3) ? relief_level : 0];
+}
+
+float GLWorldViewRenderer::light_keep(int level)
+{
+    static const float k[4] = { 0.0f, 0.75f, 0.65f, 0.55f };
+    return k[(level >= 0 && level <= 3) ? level : 0];
+}
+
+void GLWorldViewRenderer::ApplyDynamicLight(bool supersampled)
+{
+    ASSERT_RENDER_THREAD();
+    if ((m_rt_light <= 0) || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0) ||
+        m_rt_light_verts.empty())
+        return;
+    const GLuint prog_l = ResolveShaderId(m_dyn_light_handle);
+    const GLuint prog_c = ResolveShaderId(m_post_light_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLGeometryBuffer* geom = m_resource_mapper->ResolveGeometryBuffer(m_particle_geom_handle);
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fog_rt_handle);
+    const GLRenderTarget* acc = m_resource_mapper->ResolveRenderTarget(m_light_rt_handle);
+    GLuint target = m_resource_mapper->GetScreenFramebuffer();
+    int tw = m_full_screen_w, th = m_full_screen_h;
+    if (supersampled)
+    {
+        const GLRenderTarget* ss = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+        if (ss == nullptr)
+            return;
+        target = ss->fbo;
+        tw = ss->width;
+        th = ss->height;
+    }
+    if ((prog_l == 0) || (prog_c == 0) || (quad_geom == nullptr) || (geom == nullptr) || (copy == nullptr) ||
+        copy->color_attachments.empty() || (copy->depth_stencil_attachment == 0) || (copy->width != tw) ||
+        (copy->height != th) || (acc == nullptr) || acc->color_attachments.empty() || (acc->width != tw) ||
+        (acc->height != th))
+        return;
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    const GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+    GLfloat clear_was[4];
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear_was);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_BLEND);
+    /* the world as drawn: colour and depth */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy->fbo);
+    glBlitFramebuffer(0, 0, tw, th, 0, 0, tw, th, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    /* the lights, added up */
+    glBindFramebuffer(GL_FRAMEBUFFER, acc->fbo);
+    glViewport(0, 0, tw, th);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    float vp[4], debug = 0.0f;
+    fog_uniform_values(tw, th, vp, debug);
+    glViewport((GLint)vp[0], (GLint)vp[1], (GLsizei)vp[2], (GLsizei)vp[3]);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glBindBuffer(GL_ARRAY_BUFFER, geom->vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m_rt_light_verts.size() * sizeof(float)), m_rt_light_verts.data(),
+                 GL_STREAM_DRAW);
+    glUseProgram(prog_l);
+    glBindVertexArray(geom->vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, copy->depth_stencil_attachment);
+    glUniform1i(glGetUniformLocation(prog_l, "u_depth"), 0);
+    glUniform2f(glGetUniformLocation(prog_l, "u_dst_size"), (float)tw, (float)th);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(m_rt_light_verts.size() / 10));
+    glDisable(GL_BLEND);
+    /* the world times its light */
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    glViewport(0, 0, tw, th);
+    glUseProgram(prog_c);
+    glBindVertexArray(quad_geom->vao);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, acc->color_attachments[0]);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, copy->color_attachments[0]);
+    glUniform1i(glGetUniformLocation(prog_c, "u_scene"), 0);
+    glUniform1i(glGetUniformLocation(prog_c, "u_light"), 1);
+    glUniform2f(glGetUniformLocation(prog_c, "u_dst_size"), (float)tw, (float)th);
+    glUniform1f(glGetUniformLocation(prog_c, "u_keep"), light_keep(m_rt_light));
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glClearColor(clear_was[0], clear_was[1], clear_was[2], clear_was[3]);
+    glDepthMask(GL_TRUE);
+    if (blend) glEnable(GL_BLEND);
+    if (depth_test) glEnable(GL_DEPTH_TEST);
+}
+
+void GLWorldViewRenderer::draw_particles()
+{
+    if ((m_rt_particles == nullptr) || m_rt_particles->empty() || !m_resource_mapper)
+        return;
+    const GLuint prog = ResolveShaderId(m_particle_handle);
+    const GLGeometryBuffer* geom = m_resource_mapper->ResolveGeometryBuffer(m_particle_geom_handle);
+    if ((prog == 0) || (geom == nullptr))
+        return;
+    glBindBuffer(GL_ARRAY_BUFFER, geom->vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m_rt_particles->size() * sizeof(float)), m_rt_particles->data(),
+                 GL_STREAM_DRAW);
+    glUseProgram(prog);
+    glBindVertexArray(geom->vao);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(m_rt_particles->size() / 10));
+    glDisable(GL_BLEND);
+    glDepthMask(GL_TRUE);
+    glBindVertexArray(0);
+    glUseProgram(0);
 }
 
 void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w, int screen_h,
@@ -2447,7 +3448,7 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                  (GLsizeiptr)(tile_verts.size() * sizeof(WorldVertex)),
                  tile_verts.data(), GL_STREAM_DRAW);
 
-    glViewport(vp_x, vp_y_gl, screen_w, screen_h);
+    world_viewport(vp_x, vp_y_gl, screen_w, screen_h);
     glUseProgram(world_shader_id);
     glBindVertexArray(world_geom->vao);
 
@@ -2499,6 +3500,27 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                 glBindTexture(GL_TEXTURE_2D, 0);
                 glBindTexture(GL_TEXTURE_2D_ARRAY, atlas_tex);
                 glUniform1f(m_loc_missing_tile, (atlas_tex == 0) ? 1.0f : 0.0f);
+                glUniform1f(m_loc_heat_mask, m_rt_heat_mask ? 1.0f : 0.0f);
+                {
+                    /* Endless Keeper (RELIEF): the heights on unit 4 */
+                    GLuint depth_tex = 0;
+                    if (m_atlas && m_atlas->IsInitialized() && m_resource_mapper &&
+                        (m_atlas->GetDepthTextureArray() != kInvalidGpuResource))
+                    {
+                        const GLTexture* const dt = m_resource_mapper->ResolveTexture(m_atlas->GetDepthTextureArray());
+                        depth_tex = dt ? dt->id : 0;
+                    }
+                    glActiveTexture(GL_TEXTURE4);
+                    glBindTexture(GL_TEXTURE_2D_ARRAY, depth_tex);
+                    glActiveTexture(GL_TEXTURE0);
+                    const GLuint wprog = ResolveShaderId(m_shader_handle);
+                    glUniform1f(glGetUniformLocation(wprog, "u_relief"), (depth_tex != 0) ? relief_strength() : 0.0f);
+                    glUniform1f(glGetUniformLocation(wprog, "u_water"), water_strength());
+                    glUniform3f(glGetUniformLocation(wprog, "u_water_mx"), m_rt_water_map[1], m_rt_water_map[2], m_rt_water_map[3]);
+                    glUniform3f(glGetUniformLocation(wprog, "u_water_my"), m_rt_water_map[4], m_rt_water_map[5], m_rt_water_map[6]);
+                    glUniform1f(glGetUniformLocation(wprog, "u_water_mapped"), m_rt_water_map[0]);
+                    glUniform1f(m_loc_time, m_rt_time);
+                }
                 atlas_bound = true;
                 if (m_tile_filter_applied != g_renderer_settings.tile_filter)
                 {
@@ -2552,7 +3574,11 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
         if (any_sprites)
         {
             glEnable(GL_SCISSOR_TEST);
-            glScissor(vp_x, vp_y_gl, screen_w, screen_h);
+            {
+                int cx = vp_x, cy = vp_y_gl, cw = screen_w, ch = screen_h;
+                ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch); // (supersampling)
+                glScissor(cx, cy, cw, ch);
+            }
             glBindVertexArray(0);
             glUseProgram(0);
 
@@ -2610,12 +3636,14 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
         }
     }
 
+    world_viewport(vp_x, vp_y_gl, screen_w, screen_h);
+    draw_particles(); /* (Endless Keeper) */
     glBindVertexArray(0);
     glUseProgram(0);
     glActiveTexture(GL_TEXTURE0);
     glDepthMask(GL_TRUE);
     glDisable(GL_DEPTH_TEST);
-    glViewport(0, 0, m_full_screen_w, m_full_screen_h);
+    world_viewport(0, 0, m_full_screen_w, m_full_screen_h);
 
     m_rt_draw_cmds.clear();
     m_rt_kspr_ir.clear();

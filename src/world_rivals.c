@@ -1213,6 +1213,85 @@ static void riv_test_reveal(void)
         (long)r->heart_y, (long)r->rival_heart_x, (long)r->rival_heart_y, loaded);
 }
 
+/** Test switch KFX_WORLD_KEEPERREVEAL=T (a played session; the user, 2026-12-02: "an enemy keeper nearby for me to
+ *  see their progress"): at T the ground of the ordinary (not rival) computer keeper nearest the start, 30 slabs round
+ *  its heart, and the ground between it and the start are loaded and revealed to player 0, as if seen, and this
+ *  machine's camera goes to its heart. With KFX_WORLD_WAKE=1 it wakes once its ground is set up and stays awake. The
+ *  log names the five nearest ordinary keepers (to choose a seed). */
+static void kpr_test_reveal(void)
+{
+    static long at = -2;
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_KEEPERREVEAL");
+        at = (v != NULL) ? max(2L, atol(v)) : -1;
+    }
+    if ((at < 0) || ((long)game.play_gameturn != at) || (world_generator() == NULL))
+        return;
+    static struct WgStructRef refs[256];
+    const int n = min(wg_structures_in(world_generator(), -2000, -2000, 2000, 2000, 1u << WgT_Keeper, refs, 256), 256);
+    int best = -1;
+    for (int i = 0; i < n; i++)
+        if ((refs[i].rival == 0) && ((best < 0) || (refs[i].distance < refs[best].distance)))
+            best = i;
+    {
+        /* the five nearest ordinary keepers, nearest first */
+        char line[256];
+        int len = 0;
+        double last = -1.0;
+        for (int k = 0; k < 5; k++)
+        {
+            int pick = -1;
+            for (int i = 0; i < n; i++)
+                if ((refs[i].rival == 0) && (refs[i].distance > last) &&
+                    ((pick < 0) || (refs[i].distance < refs[pick].distance)))
+                    pick = i;
+            if (pick < 0)
+                break;
+            last = refs[pick].distance;
+            len += snprintf(line + len, sizeof(line) - len, " (%ld,%ld) %.0f", (long)refs[pick].heart_x,
+                (long)refs[pick].heart_y, refs[pick].distance);
+            if (len >= (int)sizeof(line))
+                break;
+        }
+        SYNCLOG("World keeper reveal: nearest ordinary keepers (heart, slabs out):%s", (len > 0) ? line : " none");
+    }
+    const struct Thing *heart = find_players_dungeon_heart(PLAYER0);
+    if ((best < 0) || !thing_exists(heart))
+    {
+        SYNCLOG("World keeper reveal: no ordinary keeper within 2000 slabs of the start, or no heart");
+        return;
+    }
+    const struct WgStructRef *r = &refs[best];
+    int64_t sx, sy;
+    world_slab_to_world(subtile_slab(heart->mappos.x.stl.num), subtile_slab(heart->mappos.y.stl.num), &sx, &sy);
+    /* the box: the keeper's heart 30 slabs round and the start */
+    int64_t x1 = min(r->heart_x - 30, sx - 10), x2 = max(r->heart_x + 30, sx + 10);
+    int64_t y1 = min(r->heart_y - 30, sy - 10), y2 = max(r->heart_y + 30, sy + 10);
+    if ((x2 - x1 > 400) || (y2 - y1 > 400))
+    {
+        SYNCLOG("World keeper reveal: the keeper is too far to reveal the way (%ld x %ld slabs)", (long)(x2 - x1), (long)(y2 - y1));
+        return;
+    }
+    int loaded = 0;
+    for (int64_t y = y1 + 8; y <= y2 + 8; y += 32)
+        for (int64_t x = x1 + 8; x <= x2 + 8; x += 32)
+            loaded += world_load_chunks_round_world(x, y, 1);
+    MapSlabCoord ex1, ey1, ex2, ey2;
+    if (!world_engine_slab(x1, y1, &ex1, &ey1) || !world_engine_slab(x2, y2, &ex2, &ey2))
+    {
+        SYNCLOG("World keeper reveal: the box did not load (%d chunks loaded)", loaded);
+        return;
+    }
+    reveal_map_area(PLAYER0, slab_subtile(ex1, 0), slab_subtile(ex2, 2), slab_subtile(ey1, 0), slab_subtile(ey2, 2));
+    panel_map_update(slab_subtile(ex1, 0), slab_subtile(ey1, 0), slab_subtile(ex2 - ex1 + 1, 0), slab_subtile(ey2 - ey1 + 1, 0));
+    MapSlabCoord mx, my;
+    if (!netstate_dedicated() && world_engine_slab(r->heart_x, r->heart_y, &mx, &my))
+        world_local_camera_to(subtile_coord_center(slab_subtile_center(mx)), subtile_coord_center(slab_subtile_center(my)));
+    SYNCLOG("World keeper reveal: world slabs (%ld,%ld)-(%ld,%ld) revealed to player 0, keeper heart at (%ld,%ld), %.0f slabs "
+        "out, %d chunks loaded", (long)x1, (long)y1, (long)x2, (long)y2, (long)r->heart_x, (long)r->heart_y, r->distance, loaded);
+}
+
 /******************************************************************************/
 
 void world_rivals_turn(void)
@@ -1220,6 +1299,7 @@ void world_rivals_turn(void)
     if (!riv_runs())
         return;
     riv_test_reveal();
+    kpr_test_reveal();
     riv_test_camp();
     riv_test_turn();
     if ((game.play_gameturn % RIV_LOOK) != 9)

@@ -258,6 +258,10 @@ void RendererSubmitKeeperSprite(const struct SpriteScale* scale,
 void RendererSetCurrentSpriteContext(int player_idx, int wants_outline);
 int  RendererGetCurrentSpriteOwner(void);
 int  RendererGetCurrentSpriteWantsOutline(void);
+/** SPRITE_RELIEF: where the light on the sprite drawn next comes from, in screen space (x right, y down, z toward the
+ *  viewer, unit length) and how strong it is (0..1). Reset by RendererSetCurrentSpriteContext. */
+void RendererSetCurrentSpriteLight(float x, float y, float z, float strength);
+void RendererGetCurrentSpriteLight(float out[4]);
 
 void RendererClearKeeperSpriteAtlas(void);
 void RendererPreloadKeeperSpriteAtlas(void);
@@ -267,6 +271,18 @@ void RendererPreloadKeeperSpriteAtlas(void);
  *  reports changes. No-op when no renderer is active. */
 void RendererUpdateAnimatedTiles(void);
 
+/** Endless Keeper (particles, world_particles.c): one soft dot in the 3D view at (sx, sy) view pixels, size_px
+ *  across, at a sprite's bucket; colour r,g,b with strength a; additive (glow) or laid over (dust). */
+void RendererAddWorldParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b, float a,
+                              int additive);
+/** Endless Keeper (dynamic lighting, world_dynlight.c): one coloured light at (sx, sy) view pixels reaching
+ *  radius_px on the screen and radius_world map units, at a sprite's bucket. */
+void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r, float g,
+                           float b, float strength);
+/** Endless Keeper (WATER_EFFECTS, 2026-12-02): where the ground under the 3D view lies, as a map from view pixels to
+ *  map texels (32 a subtile): x = m6[0] vx + m6[1] vy + m6[2], y = m6[3] vx + m6[4] vy + m6[5]; NULL when unknown.
+ *  The water's sheen and glints are laid on the ground with it, so they stay put as the view moves. */
+void RendererSetWaterMap(const float *m6);
 void RendererSetWorldOverlay(float ndc_z);
 void RendererClearWorldOverlay(void);
 void RendererSetWorldOverlayFlat(float ndc_z);

@@ -385,6 +385,7 @@ bool VkCore::Init(SDL_Window* window, bool want_present, std::string& reason)
     phys = pick.pd;
     queue_family = pick.qfi;
     depth_format = pick.depth;
+    depth_sampleable = format_has(pick.pd, depth_format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     device_name = pick.name;
     vkGetPhysicalDeviceProperties(phys, &props);
     vkGetPhysicalDeviceMemoryProperties(phys, &memprops);

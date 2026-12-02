@@ -112,6 +112,7 @@ struct IRWorldKeeperSpriteCmd
     int8_t                owner         = -1;    /**< Player owner index (-1 = none). */
     int8_t                wants_outline =  0;    /**< Non-zero if depth-fail outline is wanted. */
     uint64_t              sort_key      = 0;     /**< (bucket << 32) | submission seq. */
+    float                 light[4]      = {0.0f, 0.0f, 0.0f, 0.0f};  /**< SPRITE_RELIEF: light direction (screen) + strength. */
 };
 
 /******************************************************************************/
@@ -233,6 +234,14 @@ struct WorldCommandBuffers
     // Owned here so any backend's ExecuteWorldFromIR can access them without
     // coupling to backend-private arrays.
     std::vector<WorldVertex>    tile_verts;
+    // Endless Keeper: particles, 6 vertices each of 10 floats (x, y, z NDC; u, v; r, g, b, a; additive)
+    std::vector<float>          particle_verts;
+    // Endless Keeper: coloured lights, 6 vertices each of 10 floats (x, y, z NDC; u, v; r, g, b, strength;
+    // radius in buckets)
+    std::vector<float>          light_verts;
+    // Endless Keeper (WATER_EFFECTS): [0] 1 when set, then two rows (x, y, 1) that turn a point's NDC into the
+    // ground's position in texels (32 a subtile), from RendererSetWaterMap this frame
+    float                       water_map[7] = {};
 
     void Reset()
     {
@@ -241,6 +250,9 @@ struct WorldCommandBuffers
         keeper_sprites.Reset();
         shadows.Reset();
         tile_verts.clear();
+        particle_verts.clear();
+        water_map[0] = 0.0f;
+        light_verts.clear();
     }
 
     void Reserve(size_t tiles_n, size_t sprites_n, size_t shadows_n)
@@ -258,6 +270,8 @@ struct WorldCommandBuffers
         keeper_sprites.Swap(other.keeper_sprites);
         shadows.Swap(other.shadows);
         std::swap(tile_verts, other.tile_verts);
+        std::swap(particle_verts, other.particle_verts);
+        std::swap(light_verts, other.light_verts);
     }
 };
 

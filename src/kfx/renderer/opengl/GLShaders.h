@@ -1,6 +1,8 @@
 #ifndef RENDERER_OPENGL_GLSHADERS_H
 #define RENDERER_OPENGL_GLSHADERS_H
 
+#include "KsprNeural.h"
+
 /**
  * @brief Shader source code for the OpenGL renderer.
  * 
@@ -135,12 +137,15 @@ layout(location = 3) in vec2  a_stl;       // subtile coords for lightmap (mode 
 layout(location = 4) in float a_camera_z;  // camera-space Z for perspective correction
 layout(location = 5) in float a_layer;     // texture array layer (atlas variation)
 layout(location = 6) in vec3  aWorldPos;   // pre-projection world-space position
-layout(location = 7) in float a_tile;      // tile index within the atlas layer
+layout(location = 7) in float a_tile;      // tile index within the atlas layer (+4096: lava, for the heat shimmer)
 out vec2  v_uv;
 out float v_shade;
 out vec2  v_stl;
 flat out float v_layer;
 flat out int v_tile;
+flat out float v_heat;
+flat out float v_water;
+noperspective out vec2 v_ndc;   // the point on the screen, straight across it (WATER_EFFECTS' ground map)
 out vec3  vWorldPos;
 void main()
 {
@@ -155,7 +160,11 @@ void main()
     v_shade     = a_shade;
     v_stl       = a_stl;
     v_layer     = a_layer;
-    v_tile      = int(a_tile + 0.5);
+    int tile    = int(a_tile + 0.5);
+    v_tile      = tile & 4095;
+    v_heat      = ((tile & 4096) != 0) ? 1.0 : 0.0;
+    v_water     = ((tile & 8192) != 0) ? 1.0 : 0.0;
+    v_ndc       = a_pos.xy;
     vWorldPos   = aWorldPos;
 }
 )glsl";
@@ -167,6 +176,9 @@ in float v_shade;
 in vec2  v_stl;                         // subtile coords [0..511], mode 1 only
 flat in float v_layer;                  // texture array layer (atlas variation)
 flat in int v_tile;                     // tile index within the layer
+flat in float v_heat;                   // 1: lava (heat shimmer)
+flat in float v_water;                  // 1: water (WATER_EFFECTS)
+noperspective in vec2 v_ndc;            // the point on the screen (NDC), for the water's ground map
 in vec3  vWorldPos;                     // reserved for future dynamic lighting / shadow mapping
 uniform sampler2DArray u_tile_atlas;    // R8 palette-index atlas array (unit 0)
 uniform sampler2D  u_palette;           // RGBA8 256×1 palette (unit 1)
@@ -183,6 +195,14 @@ uniform float      u_missing_tile;      // 1.0 = no valid atlas bound — show d
 uniform float      u_time;             // seconds since start (fog animation)
 uniform float      u_fog_speed;        // fog scroll speed multiplier
 uniform float      u_fog_density;      // fog opacity [0,1]
+uniform float      u_heat_mask;        // 1: lava writes alpha 0 (the heat shimmer's mask, Endless Keeper)
+uniform float      u_shade_max;        // LINEAR: the brightest a shade goes (1; dynamic lighting 1.6, as the palette's bright rows)
+uniform sampler2DArray u_tile_depth;   // R8 heights laid out as the atlas (unit 4; Endless Keeper RELIEF)
+uniform float      u_relief;           // 0: off; else the relief's strength
+uniform float      u_water;            // 0: off; else the water's ripples and glints (WATER_EFFECTS)
+uniform vec3       u_water_mx;         // the ground under a point, in texels: x = dot(u_water_mx, (ndc, 1))
+uniform vec3       u_water_my;         //   y = dot(u_water_my, (ndc, 1))
+uniform float      u_water_mapped;     // 1: the map above is this frame's (2: and its grid drawn); 0: none (tile texels)
 out vec4 fragColor;
 
 // Simple 2D hash for procedural noise (fog mode)
@@ -229,6 +249,42 @@ float tile_index(ivec2 texel)
     return texelFetch(u_tile_atlas, ivec3(origin + (texel & 31), int(v_layer + 0.5)), 0).r;
 }
 
+// Endless Keeper (RELIEF): the tile's relief shading code at a texel, wrapped as tile_index
+float tile_height(ivec2 texel)
+{
+    int cols = textureSize(u_tile_atlas, 0).x / 32;
+    ivec2 origin = ivec2(v_tile % cols, v_tile / cols) * 32;
+    return texelFetch(u_tile_depth, ivec3(origin + (texel & 31), int(v_layer + 0.5)), 0).r;
+}
+
+// how a texel catches the light by its shape (ridges lighter, crevices darker, slopes facing up lighter): worked
+// out once per texture on the CPU (TileDepth.cpp, Bake), 128 = unchanged; RELIEF_STEP = tile_depth::kStep
+const float RELIEF_STEP = 0.8 / 127.0;
+float relief_at(ivec2 t)
+{
+    float step = (tile_height(t) * 255.0 - 128.0) * RELIEF_STEP;
+    return clamp(1.0 + u_relief * step, 0.55, 1.5);
+}
+
+// Endless Keeper (WATER_EFFECTS, 2026-12-02): water's texels sway (a few texels, waves whose whole-number frequencies
+// repeat every 32 texels, so tiles meet without seams) and moving glints play over it, brighter where it is lit.
+const float WATER_TAU = 6.2831853;
+vec2 water_ripple(vec2 uv)
+{
+    vec2 p = uv * (WATER_TAU / 32.0);
+    float a = sin(2.0 * p.y + u_time * 1.6) + 0.5 * sin(3.0 * p.x + 2.0 * p.y - u_time * 1.1);
+    float b = sin(2.0 * p.x - u_time * 1.3) + 0.5 * sin(3.0 * p.y - p.x + u_time * 0.9);
+    return vec2(a, b) * (0.55 * u_water);
+}
+// glints: small twinkles where two drifting noise layers are both high, on the water itself (q = the ground in texels,
+// 32 a subtile), so they stay where they are as the view moves (2026-12-02: laid on the screen they slid with the camera
+// as big pale shapes)
+float water_glint(vec2 q)
+{
+    float n = noise2d(q / 7.0 + u_time * vec2(0.35, 0.12)) * noise2d(q / 5.0 - u_time * vec2(0.18, 0.31));
+    return smoothstep(0.52, 0.80, n);
+}
+
 void main()
 {
     // When the tile atlas slot is missing (atlas not yet loaded or variation out of
@@ -242,6 +298,10 @@ void main()
                      : vec4(0.0, 0.0, 0.0, 1.0);  // black
         return;
     }
+
+    vec2 t_uv = v_uv;   // the texel position, swayed on water (WATER_EFFECTS)
+    if ((v_water > 0.5) && (u_water > 0.0))
+        t_uv += water_ripple(v_uv);
 
     // --- Compute raw shade (fade table row) ---
     // v_shade = (S>>16) / 32.0 where S = shade_intensity<<8.
@@ -275,7 +335,7 @@ void main()
 
     if (u_tile_filter == 1) {
         // Palette-correct bilinear: sample 4 neighbours, decode each, then lerp.
-        vec2 px    = v_uv - 0.5;
+        vec2 px    = t_uv - 0.5;
         vec2 f     = fract(px);
         ivec2 base = ivec2(floor(px));
         float idx00 = tile_index(base);
@@ -306,7 +366,7 @@ void main()
         }
         pal_idx = idx00;  // kept for LINEAR shade multiply below
     } else {
-        pal_idx = tile_index(ivec2(floor(v_uv)));
+        pal_idx = tile_index(ivec2(floor(t_uv)));
         col = texture(u_palette, vec2(pal_idx, 0.5));
     }
 
@@ -366,9 +426,32 @@ void main()
     {
         // LINEAR: classic linear RGB multiply with tuning knobs.
         float shade = max(raw_shade, u_ambient);
-        shade = pow(clamp(shade * u_shade_scale, 0.0, 1.0), u_shade_gamma);
+        shade = pow(clamp(shade * u_shade_scale, 0.0, max(u_shade_max, 1.0)), u_shade_gamma);
         fragColor = vec4(col.rgb * shade, 1.0);
     }
+    if (u_relief > 0.0)
+        fragColor.rgb *= relief_at(ivec2(floor(t_uv)));
+    if ((v_water > 0.5) && (u_water > 0.0))
+    {
+        // the ground under this point in texels (the engine's map for this frame), else the tile's own texels
+        vec3 p = vec3(v_ndc, 1.0);
+        vec2 q = (u_water_mapped > 0.5) ? vec2(dot(u_water_mx, p), dot(u_water_my, p)) : t_uv;
+        float sheen = noise2d(q / 70.0 + u_time * vec2(0.05, 0.03));
+        fragColor.rgb *= 1.0 + u_water * 0.18 * (sheen - 0.45);
+        float lit = clamp(raw_shade, 0.0, 1.0);
+        fragColor.rgb += u_water * water_glint(q) * (0.12 * vec3(0.6, 0.75, 0.9) + 0.55 * fragColor.rgb) * (0.25 + 0.75 * lit);
+        if (u_water_mapped > 1.5)   // KFX_WATER_DEBUG: the map's subtile grid
+        {
+            vec2 g = abs(fract(q / 32.0 + 0.5) - 0.5) * 32.0;
+            if (min(g.x, g.y) < 0.7)
+                fragColor.rgb = vec3(1.0, 0.0, 1.0);
+            vec2 g5 = abs(fract(q / 160.0 + 0.5) - 0.5) * 160.0;   // and every 5 subtiles in cyan
+            if (min(g5.x, g5.y) < 1.5)
+                fragColor.rgb = vec3(0.0, 1.0, 1.0);
+        }
+    }
+    if (u_heat_mask > 0.5)
+        fragColor.a = 1.0 - v_heat;
 }
 )glsl";
 
@@ -390,6 +473,120 @@ ivec2 kspr_source_texel(vec2 local, vec4 map, vec2 src, float flip)
     if (flip > 0.5)
         j.x = last.x - j.x;
     return j;
+}
+)glsl"
+
+// Edge smoothing (keeperfx.cfg EDGE_SMOOTHING=XBRZ, 2026-12-02; own code in the spirit of xBR/xBRZ and Scale2x, not
+// their source): where a sprite is drawn enlarged, each screen pixel knows where inside its source texel it falls;
+// when the two neighbours toward that corner match each other (by colour, or both clear) and not the texel, and the
+// rule of Scale2x keeps lines and single pixels whole, the corner is cut along a diagonal, anti-aliased by how many
+// texels a pixel covers. So stair-steps become slopes, along the outline too (clear counts as a colour).
+// EDGE_SMOOTHING=NEURAL (2026-12-02): a small network trained on the game's own creature frames (halved, then given
+// back; tools/sprite-upscaler/train_upscaler.py writes KsprNeural.h) looks at the 4x4 texels around the point and
+// gives weights for the 2x2 whose centres surround it, so every answer is a mix of real neighbouring texels (no ringing,
+// no new colours). Trained at 2x; drawn larger, its weights are sharpened (softmax temperature) to stay crisp.
+// The shader defines vec4 kspr_px(ivec2 t) first: the texel's colour (rgb) and coverage (a, 0 or 1), clear outside.
+#define KSPR_SMOOTH_GLSL KSPR_NEURAL_NET_GLSL R"glsl(
+uniform float u_smooth;   // 0 off, 1 the corners rounded, 2 the same shown in magenta, 3 the neural upscaler
+vec2 kspr_source_frac(vec2 local, vec4 map, float flip)
+{
+    vec2 step = max(map.zw, vec2(1.0));
+    vec2 s = ((local + 0.5) * 65536.0 - map.xy - 1.0) / step;  // at the pixel's middle, floor(s) is kspr_source_texel's
+    vec2 f = fract(s);
+    if (flip > 0.5)
+        f.x = 1.0 - f.x;
+    return f;
+}
+bool kspr_same(vec4 a, vec4 b)
+{
+    if ((a.a < 0.5) || (b.a < 0.5))
+        return (a.a < 0.5) == (b.a < 0.5);
+    vec3 d = a.rgb - b.rgb;
+    return dot(d, d) < 0.025;
+}
+vec4 kspr_neural(ivec2 t, vec2 f, float tpp)
+{
+    vec2 p = vec2(t) + f - 0.5;   // in texel centres
+    ivec2 q = ivec2(floor(p));
+    vec2 g = p - vec2(q);
+    vec4 n[16];
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+        {
+            vec4 s = kspr_px(q + ivec2(x - 1, y - 1));
+            n[y * 4 + x] = vec4(s.rgb * s.a, s.a);
+        }
+    vec4 l = kspr_neural_logits(n, g) / clamp(2.0 * tpp, 0.25, 1.0);
+    vec4 w = exp(l - max(max(l.x, l.y), max(l.z, l.w)));
+    vec4 r = (w.x * n[5] + w.y * n[6] + w.z * n[9] + w.w * n[10]) / (w.x + w.y + w.z + w.w);
+    return (r.a > 0.001) ? vec4(r.rgb / r.a, r.a) : vec4(0.0);
+}
+vec4 kspr_smooth(ivec2 t, vec2 f, vec4 c, vec4 map)
+{
+    float tpp = 65536.0 / max(min(map.z, map.w), 1.0);   // source texels per screen pixel (step = pixels per texel, 16.16)
+    if ((u_smooth <= 0.0) || (tpp > 0.8))
+        return c;
+    if (u_smooth > 2.5)
+        return kspr_neural(t, f, tpp);
+    ivec2 sx = ivec2((f.x < 0.5) ? -1 : 1, 0);
+    ivec2 sy = ivec2(0, (f.y < 0.5) ? -1 : 1);
+    vec4 h = kspr_px(t + sx);
+    vec4 v = kspr_px(t + sy);
+    if (!kspr_same(h, v) || kspr_same(h, c))
+        return c;
+    if (kspr_same(v, kspr_px(t - sx)) || kspr_same(h, kspr_px(t - sy)))
+        return c;
+    float u = (f.x < 0.5) ? f.x : 1.0 - f.x;   // from the side toward h
+    float w = (f.y < 0.5) ? f.y : 1.0 - f.y;   // from the side toward v
+    // the slope: 45 degrees, or 2:1 where the other colour runs on along one side (as xBR's second level)
+    bool along_h = kspr_same(h, kspr_px(t + sx - sy));   // it runs on past h, away from v: steep
+    bool along_v = kspr_same(v, kspr_px(t + sy - sx));   // it runs on past v, away from h: shallow
+    float e = u + w;
+    if (along_h && !along_v)
+        e = u + 0.5 * w;
+    else if (along_v && !along_h)
+        e = 0.5 * u + w;
+    float k = 1.0 - smoothstep(0.5 - tpp, 0.5 + tpp, e);
+    vec4 n = (h.a < 0.5) ? vec4(0.0) : vec4((h.rgb + v.rgb) * 0.5, 1.0);
+    if ((u_smooth > 1.5) && (k > 0.01))
+        return vec4(1.0, 0.0, 1.0, 1.0);   // KFX_EDGE_DEBUG: the rounded corners in magenta
+    vec4 r = mix(vec4(c.rgb * c.a, c.a), vec4(n.rgb * n.a, n.a), k);   // premultiplied, so a clear side fades out
+    return (r.a > 0.0) ? vec4(r.rgb / r.a, r.a) : vec4(0.0);
+}
+)glsl"
+
+// Sprite relief (keeperfx.cfg SPRITE_RELIEF, 2026-12-02): the atlas's coverage byte carries an AI-made height per
+// texel (SpriteDepth.cpp: 0 clear, 128 + height in half texels). The heights' slope at the point (central differences
+// at the 4 texels around it, blended, so enlarged sprites shade smoothly) gives a normal in screen space; the light on
+// this sprite (where the nearby lights are, engine_render.c) brightens the sides that face it and darkens the others,
+// leaving surfaces that face the viewer as they were. The shader defines float kspr_ht(ivec2 t) first: the texel's
+// height in texels, -1 where clear.
+#define KSPR_RELIEF_GLSL R"glsl(
+uniform float u_srelief;   // 0 off, else strength
+float kspr_relief(ivec2 t, vec2 f, float flip, vec4 light)
+{
+    if ((u_srelief <= 0.0) || (light.w <= 0.0))
+        return 1.0;
+    vec2 p = vec2(t) + f - 0.5;
+    ivec2 q = ivec2(floor(p));
+    vec2 g = p - vec2(q);
+    float h[16];
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            h[y * 4 + x] = kspr_ht(q + ivec2(x - 1, y - 1));
+    vec2 d00 = vec2(h[6] - h[4], h[9] - h[1]);
+    vec2 d10 = vec2(h[7] - h[5], h[10] - h[2]);
+    vec2 d01 = vec2(h[10] - h[8], h[13] - h[5]);
+    vec2 d11 = vec2(h[11] - h[9], h[14] - h[6]);
+    vec2 grad = clamp(0.5 * mix(mix(d00, d10, g.x), mix(d01, d11, g.x), g.y), -2.5, 2.5);
+    if (flip > 0.5)
+        grad.x = -grad.x;
+    vec3 n = normalize(vec3(-grad, 1.0));
+    vec3 l = normalize(light.xyz);
+    float d = dot(n, l) - l.z;   // 0 for a surface facing the viewer
+    if (d < 0.0)
+        d *= 0.6;                 // the far side darkens less than the near side brightens
+    return clamp(1.0 + 0.8 * u_srelief * light.w * d, 0.6, 1.45);
 }
 )glsl"
 
@@ -456,13 +653,32 @@ uniform sampler2D u_sprite;    // GL_RG8 palette index (R) + coverage (G), 256x2
 uniform sampler2D u_palette;   // GL_RGBA8 colour table  (256x1)
 uniform float     u_alpha;     // 1.0=solid, 0.5=transpar4, 0.25=transpar8
 out vec4 fragColor;
-)glsl" KSPR_SOURCE_TEXEL_GLSL R"glsl(
+vec4 kspr_px(ivec2 t)
+{
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
+        return vec4(0.0);
+    vec4 texel = texelFetch(u_sprite, t, 0);
+    if (texel.g < 0.5)
+        return vec4(0.0);
+    return vec4(texture(u_palette, vec2(texel.r, 0.5)).rgb, 1.0);
+}
+uniform vec4 u_slight;   // SPRITE_RELIEF: the light's direction (screen) + strength
+float kspr_ht(ivec2 t)
+{
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
+        return -1.0;
+    float v = texelFetch(u_sprite, t, 0).g * 255.0;   // 0 clear, 128 + half texels
+    return (v < 127.5) ? -1.0 : (v - 128.0) * 0.5;
+}
+)glsl" KSPR_SOURCE_TEXEL_GLSL KSPR_SMOOTH_GLSL KSPR_RELIEF_GLSL R"glsl(
 void main()
 {
-    vec4 texel = texelFetch(u_sprite, kspr_source_texel(v_local, v_map, v_src, v_flip), 0);
-    if (texel.g < 0.5) discard;
-    vec4 color = texture(u_palette, vec2(texel.r, 0.5));
-    fragColor = vec4(color.rgb, u_alpha);
+    ivec2 t = kspr_source_texel(v_local, v_map, v_src, v_flip);
+    vec2 f = kspr_source_frac(v_local, v_map, v_flip);
+    vec4 s = kspr_smooth(t, f, kspr_px(t), v_map);
+    if (s.a < 0.01) discard;
+    s.rgb *= kspr_relief(t, f, v_flip, u_slight);
+    fragColor = vec4(s.rgb, u_alpha * s.a);
 }
 )glsl";
 
@@ -503,14 +719,35 @@ uniform float          u_alpha;    // 1.0=solid, 0.5=transpar4, 0.25=transpar8
 uniform float          u_layer;    // layer index in the sprite array
 uniform float          u_clut_v;   // V texcoord selecting the CLUT row
 out vec4 fragColor;
-)glsl" KSPR_SOURCE_TEXEL_GLSL R"glsl(
+vec4 kspr_px(ivec2 t)
+{
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
+        return vec4(0.0);
+    vec4 texel = texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0);
+    if (texel.g < 0.5)
+        return vec4(0.0);
+    return vec4(texture(u_clut, vec2(texel.r, u_clut_v)).rgb, 1.0);
+}
+uniform vec4 u_slight;   // SPRITE_RELIEF: the light's direction (screen) + strength
+float kspr_ht(ivec2 t)
+{
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
+        return -1.0;
+    float v = texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0).g * 255.0;   // 0 clear, 128 + half texels
+    return (v < 127.5) ? -1.0 : (v - 128.0) * 0.5;
+}
+)glsl" KSPR_SOURCE_TEXEL_GLSL KSPR_SMOOTH_GLSL KSPR_RELIEF_GLSL R"glsl(
 void main()
 {
     ivec2 t = kspr_source_texel(v_local, v_map, v_src, v_flip);
     vec4 texel = texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0);
-    if (texel.g < 0.5) discard;
     vec4 color = texture(u_clut, vec2(texel.r, u_clut_v));
-    fragColor = vec4(color.rgb, color.a * u_alpha);
+    vec4 c = vec4(color.rgb, (texel.g < 0.5) ? 0.0 : 1.0);
+    vec2 f = kspr_source_frac(v_local, v_map, v_flip);
+    vec4 s = kspr_smooth(t, f, c, v_map);
+    if (s.a < 0.01) discard;
+    s.rgb *= kspr_relief(t, f, v_flip, u_slight);
+    fragColor = vec4(s.rgb, ((c.a > 0.5) ? color.a : 1.0) * u_alpha * s.a);
 }
 )glsl";
 
@@ -647,12 +884,14 @@ layout(location = 2) in vec2 a_src;     // instance: src_w, content_h
 layout(location = 3) in vec4 a_misc;    // instance: layer, clut_v, alpha, z_ndc
 layout(location = 4) in uint a_flags;   // instance: bit0 = flip_h, bit1 = glow, bit2 = darken pass
 layout(location = 5) in vec4 a_map;     // instance: phase x/y, step x/y
+layout(location = 6) in vec4 a_light;   // instance: SPRITE_RELIEF light direction (screen) + strength
 uniform vec2 u_viewport;
 out vec2 v_local;
 flat out vec4 v_map;
 flat out vec2 v_src;
 flat out vec3 v_lca;    // layer, clut_v, alpha
 flat out uint v_flags;
+flat out vec4 v_light;
 void main()
 {
     vec2 px = a_rect.xy + a_corner * a_rect.zw;
@@ -665,6 +904,7 @@ void main()
     v_src   = a_src;
     v_lca   = a_misc.xyz;
     v_flags = a_flags;
+    v_light = a_light;
 }
 )glsl";
 
@@ -675,12 +915,29 @@ flat in vec4 v_map;
 flat in vec2 v_src;
 flat in vec3 v_lca;    // layer, clut_v, alpha
 flat in uint v_flags;  // bit0 = flip_h, bit1 = glow, bit2 = darken pass
+flat in vec4 v_light;  // SPRITE_RELIEF light direction (screen) + strength
 uniform sampler2DArray u_sprite;   // GL_RG8 decode atlas (index, coverage), one layer per sprite
 uniform sampler2D      u_clut;     // 256xN CLUT -- row 0 identity, rows 1..N remaps
 // Glow steps are engine-palette colours; this moves them into the palette drawn with.
 uniform mat3 u_palette_xform;
 out vec4 fragColor;
-)glsl" KSPR_SOURCE_TEXEL_GLSL KSPR_GLOW_GLSL R"glsl(
+vec4 kspr_px(ivec2 t)
+{
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
+        return vec4(0.0);
+    vec4 texel = texelFetch(u_sprite, ivec3(t, int(v_lca.x + 0.5)), 0);
+    if (texel.g < 0.5)
+        return vec4(0.0);
+    return vec4(texture(u_clut, vec2(texel.r, v_lca.y)).rgb, 1.0);
+}
+float kspr_ht(ivec2 t)
+{
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
+        return -1.0;
+    float v = texelFetch(u_sprite, ivec3(t, int(v_lca.x + 0.5)), 0).g * 255.0;   // 0 clear, 128 + half texels
+    return (v < 127.5) ? -1.0 : (v - 128.0) * 0.5;
+}
+)glsl" KSPR_SOURCE_TEXEL_GLSL KSPR_GLOW_GLSL KSPR_SMOOTH_GLSL KSPR_RELIEF_GLSL R"glsl(
 void main()
 {
     float flip = ((v_flags & 1u) != 0u) ? 1.0 : 0.0;
@@ -697,10 +954,14 @@ void main()
     }
     else
     {
-        if (texel.g < 0.5) discard;
         vec4 c = texture(u_clut, vec2(idx, v_lca.y));
-        float a = c.a * v_lca.z;
-        fragColor = vec4(c.rgb * a, a);  // premultiplied
+        vec4 own = vec4(c.rgb, (texel.g < 0.5) ? 0.0 : 1.0);
+        vec2 f = kspr_source_frac(v_local, v_map, flip);
+        vec4 s = kspr_smooth(t, f, own, v_map);
+        if (s.a < 0.01) discard;
+        s.rgb *= kspr_relief(t, f, flip, v_light);
+        float a = ((own.a > 0.5) ? c.a : 1.0) * v_lca.z * s.a;
+        fragColor = vec4(s.rgb * a, a);  // premultiplied
     }
 }
 )glsl";
@@ -804,10 +1065,12 @@ layout(location = 1) in vec2  a_uv;      // atlas UV [0,1]
 layout(location = 2) in float a_layer;   // atlas layer index
 layout(location = 3) in float a_z_ndc;
 layout(location = 4) in float a_darken;  // 0=no shadow, 1=fully black
+layout(location = 5) in vec3  a_soft;    // the sprite's last u and v in the atlas, softness (0 = hard; SOFT_SHADOWS)
 uniform vec2 u_viewport;
 out vec2 v_uv;
 flat out float v_layer;
 flat out float v_darken;
+flat out vec3 v_soft;
 void main()
 {
     float ndc_x = a_pos.x / u_viewport.x * 2.0 - 1.0;
@@ -816,21 +1079,50 @@ void main()
     v_uv = a_uv;
     v_layer = a_layer;
     v_darken = a_darken;
+    v_soft = a_soft;
 }
 )glsl";
 
+// Soft shadows (keeperfx.cfg SOFT_SHADOWS, 2026-12-02): the silhouette is sampled 16 times round each pixel (a golden
+// angle spiral) and the cover darkens, so the edge is a blur; sharp at the creature's feet (v = the sprite's last row)
+// and wider and fainter toward the shadow's far end, like light from a lamp of some size. The quad was widened to make
+// room (soften_shadow_quad); outside the sprite counts as clear.
 constexpr const char* SHADOW_FRAGMENT_SHADER = R"glsl(
 #version 330 core
 in vec2 v_uv;
 flat in float v_layer;
 flat in float v_darken;
+flat in vec3 v_soft;
 uniform sampler2DArray u_sprite;
 out vec4 fragColor;
+float shadow_mask(vec2 q)
+{
+    if ((q.x < 0.0) || (q.y < 0.0) || (q.x > v_soft.x) || (q.y > v_soft.y))
+        return 0.0;
+    return step(0.5, texture(u_sprite, vec3(q, v_layer)).g);
+}
 void main()
 {
-    if (texture(u_sprite, vec3(v_uv, v_layer)).g < 0.5) discard;
-    float keep = 1.0 - v_darken;
-    fragColor = vec4(keep, keep, keep, 1.0);
+    if (v_soft.z <= 0.0)
+    {
+        if (texture(u_sprite, vec3(v_uv, v_layer)).g < 0.5) discard;
+        float keep = 1.0 - v_darken;
+        fragColor = vec4(keep, keep, keep, 1.0);
+        return;
+    }
+    float far_t = clamp(1.0 - v_uv.y / max(v_soft.y, 1e-4), 0.0, 1.0);
+    float r = v_soft.z * (0.02 + 0.12 * far_t) * max(v_soft.x, v_soft.y);
+    float cov = 2.0 * shadow_mask(v_uv);
+    for (int i = 0; i < 16; i++)
+    {
+        float a = float(i) * 2.39996;
+        float d = sqrt((float(i) + 0.5) / 16.0);
+        cov += shadow_mask(v_uv + vec2(cos(a), sin(a)) * (d * r));
+    }
+    cov /= 18.0;
+    float dark = min(v_darken * cov * (1.25 - 0.6 * far_t), 0.85);   // darker at the feet, fainter far out
+    if (dark < 0.003) discard;
+    fragColor = vec4(vec3(1.0 - dark), 1.0);
 }
 )glsl";
 
@@ -1015,6 +1307,405 @@ void main()
         }
     }
     fragColor = vec4(sum, 1.0);
+}
+)glsl";
+
+/******************************************************************************/
+// Endless Keeper: supersampling and anti-aliasing of the 3D view (the user, 2026-12-02; keeperfx.cfg SUPERSAMPLING,
+// ANTI_ALIASING, the launcher's Graphics page). Both are drawn with LENS_COMPOSITE_VERTEX_SHADER's quad over the whole
+// screen and read their picture with texelFetch only (no sampler filtering is assumed), so OpenGL and Vulkan (whose
+// render targets are sampled unfiltered) draw them the same.
+/******************************************************************************/
+
+// The 3D view drawn larger (u_scale times the screen) brought down to the screen: each screen pixel is the average of
+// the big picture's pixels under it, weighted by how much of each it covers (exact for 2x, area-correct for 1.5x).
+constexpr const char* POST_DOWNSAMPLE_FRAGMENT_SHADER = R"glsl(
+#version 330 core
+in vec2 v_uv;
+uniform sampler2D u_scene;    // the big picture (bottom row first, as the screen)
+uniform vec2 u_dst_size;      // the screen, in pixels
+uniform vec2 u_scale;         // big picture size / screen size, per axis
+out vec4 fragColor;
+void main()
+{
+    vec2 dp = floor(v_uv * u_dst_size);
+    vec2 a = dp * u_scale, b = (dp + 1.0) * u_scale;
+    ivec2 i0 = ivec2(floor(a)), i1 = ivec2(ceil(b)) - 1;
+    ivec2 lim = textureSize(u_scene, 0) - 1;
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    for (int y = i0.y; y <= i1.y; y++)
+    {
+        for (int x = i0.x; x <= i1.x; x++)
+        {
+            vec2 lo = max(a, vec2(float(x), float(y))), hi = min(b, vec2(float(x + 1), float(y + 1)));
+            float w = max(hi.x - lo.x, 0.0) * max(hi.y - lo.y, 0.0);
+            sum += texelFetch(u_scene, clamp(ivec2(x, y), ivec2(0), lim), 0).rgb * w;
+            wsum += w;
+        }
+    }
+    fragColor = vec4(sum / max(wsum, 1e-6), 1.0);
+}
+)glsl";
+
+// FXAA (after Timothy Lottes' public FXAA 2): the colour along an edge is blended across it, the edge found from the
+// lightness of the corner neighbours. The picture is the screen's copy (u_scene, the screen's size).
+constexpr const char* POST_FXAA_FRAGMENT_SHADER = R"glsl(
+#version 330 core
+in vec2 v_uv;
+uniform sampler2D u_scene;
+uniform vec2 u_size;          // the picture, in pixels
+out vec4 fragColor;
+vec3 px(ivec2 p)
+{
+    return texelFetch(u_scene, clamp(p, ivec2(0), ivec2(u_size) - 1), 0).rgb;
+}
+vec3 bilinear(vec2 p)         // p in pixels (pixel centres at .5)
+{
+    vec2 q = p - 0.5;
+    ivec2 i = ivec2(floor(q));
+    vec2 f = q - floor(q);
+    return mix(mix(px(i), px(i + ivec2(1, 0)), f.x), mix(px(i + ivec2(0, 1)), px(i + ivec2(1, 1)), f.x), f.y);
+}
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+void main()
+{
+    ivec2 c = ivec2(floor(v_uv * u_size));
+    vec2 p = vec2(c) + 0.5;
+    vec3 nw = px(c + ivec2(-1, -1)), ne = px(c + ivec2(1, -1)), sw = px(c + ivec2(-1, 1)), se = px(c + ivec2(1, 1));
+    vec3 m = px(c);
+    float lnw = luma(nw), lne = luma(ne), lsw = luma(sw), lse = luma(se), lm = luma(m);
+    float lmin = min(lm, min(min(lnw, lne), min(lsw, lse)));
+    float lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
+    if (lmax - lmin < max(0.0312, lmax * 0.125))
+    {
+        fragColor = vec4(m, 1.0);   // (no edge here: left as it is)
+        return;
+    }
+    vec2 dir = vec2(-((lnw + lne) - (lsw + lse)), ((lnw + lsw) - (lne + lse)));
+    float reduce = max((lnw + lne + lsw + lse) * 0.25 * (1.0 / 8.0), 1.0 / 128.0);
+    float rcp_min = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * rcp_min, vec2(-8.0), vec2(8.0));
+    vec3 ca = 0.5 * (bilinear(p + dir * (1.0 / 3.0 - 0.5)) + bilinear(p + dir * (2.0 / 3.0 - 0.5)));
+    vec3 cb = ca * 0.5 + 0.25 * (bilinear(p - dir * 0.5) + bilinear(p + dir * 0.5));
+    float lb = luma(cb);
+    fragColor = vec4(((lb < lmin) || (lb > lmax)) ? ca : cb, 1.0);
+}
+)glsl";
+
+
+// Shared by the screen effects below: unfiltered reads with a hand-made bilinear (render targets are sampled unfiltered
+// in Vulkan), positions in pixels with pixel centres at .5.
+#define POST_FRAGMENT_COMMON R"glsl(
+#version 330 core
+in vec2 v_uv;
+out vec4 fragColor;
+vec3 post_px(sampler2D t, ivec2 p)
+{
+    return texelFetch(t, clamp(p, ivec2(0), textureSize(t, 0) - 1), 0).rgb;
+}
+vec3 post_bilinear(sampler2D t, vec2 p)
+{
+    vec2 q = p - 0.5;
+    ivec2 i = ivec2(floor(q));
+    vec2 f = q - floor(q);
+    return mix(mix(post_px(t, i), post_px(t, i + ivec2(1, 0)), f.x),
+               mix(post_px(t, i + ivec2(0, 1)), post_px(t, i + ivec2(1, 1)), f.x), f.y);
+}
+float post_luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+)glsl"
+
+// Bloom (keeperfx.cfg BLOOM, 2026-12-02): the bright parts of the 3D view (lava, fire, spells, the Heart) are taken
+// down a chain of half-size pictures, spread back up, and added over the view as a soft glow.
+// Down: this level from the one above it (four bilinear taps over a 4x4 area); the first step keeps only what is
+// brighter than u_threshold (a soft knee), weighted against single bright pixels flickering (Karis average).
+constexpr const char* POST_BLOOM_DOWN_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_src;
+uniform vec2 u_dst_size;
+uniform float u_threshold;    // < 0: no threshold (the later steps)
+vec3 bright_part(vec3 c)
+{
+    float br = max(c.r, max(c.g, c.b));
+    float knee = max(u_threshold * 0.5, 1e-4);
+    float soft = clamp(br - u_threshold + knee, 0.0, 2.0 * knee);
+    soft = soft * soft / (4.0 * knee);
+    return c * (max(soft, br - u_threshold) / max(br, 1e-4));
+}
+void main()
+{
+    vec2 src_size = vec2(textureSize(u_src, 0));
+    vec2 p = (floor(v_uv * u_dst_size) + 0.5) / u_dst_size * src_size;
+    vec2 o = 0.5 * src_size / u_dst_size;
+    vec3 a = post_bilinear(u_src, p + vec2(-o.x, -o.y)), b = post_bilinear(u_src, p + vec2(o.x, -o.y));
+    vec3 c = post_bilinear(u_src, p + vec2(-o.x, o.y)), d = post_bilinear(u_src, p + vec2(o.x, o.y));
+    if (u_threshold < 0.0)
+    {
+        fragColor = vec4((a + b + c + d) * 0.25, 1.0);
+        return;
+    }
+    a = bright_part(a); b = bright_part(b); c = bright_part(c); d = bright_part(d);
+    float wa = 1.0 / (1.0 + post_luma(a)), wb = 1.0 / (1.0 + post_luma(b));
+    float wc = 1.0 / (1.0 + post_luma(c)), wd = 1.0 / (1.0 + post_luma(d));
+    fragColor = vec4((a * wa + b * wb + c * wc + d * wd) / (wa + wb + wc + wd), 1.0);
+}
+)glsl";
+
+// Up: this level's own picture plus the smaller level spread over it (a 3x3 tent).
+constexpr const char* POST_BLOOM_UP_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_low;      // the smaller level, already spread
+uniform sampler2D u_cur;      // this level's downsample (u_dst_size)
+uniform vec2 u_dst_size;
+void main()
+{
+    vec2 dp = floor(v_uv * u_dst_size) + 0.5;
+    vec2 p = dp / u_dst_size * vec2(textureSize(u_low, 0));
+    vec3 s = post_bilinear(u_low, p) * 4.0;
+    s += (post_bilinear(u_low, p + vec2(-1.0, 0.0)) + post_bilinear(u_low, p + vec2(1.0, 0.0)) +
+          post_bilinear(u_low, p + vec2(0.0, -1.0)) + post_bilinear(u_low, p + vec2(0.0, 1.0))) * 2.0;
+    s += post_bilinear(u_low, p + vec2(-1.0, -1.0)) + post_bilinear(u_low, p + vec2(1.0, -1.0)) +
+         post_bilinear(u_low, p + vec2(-1.0, 1.0)) + post_bilinear(u_low, p + vec2(1.0, 1.0));
+    fragColor = vec4(post_px(u_cur, ivec2(dp)) + s / 16.0, 1.0);
+}
+)glsl";
+
+// The glow added over the view (u_scene: the screen's copy, u_dst_size).
+constexpr const char* POST_BLOOM_COMPOSITE_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_scene;
+uniform sampler2D u_bloom;
+uniform vec2 u_dst_size;
+uniform float u_strength;
+void main()
+{
+    vec2 dp = floor(v_uv * u_dst_size) + 0.5;
+    vec3 c = post_px(u_scene, ivec2(dp));
+    vec3 g = post_bilinear(u_bloom, dp / u_dst_size * vec2(textureSize(u_bloom, 0)));
+    fragColor = vec4(c + g * u_strength, 1.0);
+}
+)glsl";
+
+
+// Dynamic lighting (keeperfx.cfg DYNAMIC_LIGHTING, 2026-12-02). DYN_LIGHT: one light's quad (PARTICLE_VERTEX_SHADER,
+// a_add = its reach in buckets) adds its colour into the light buffer by how far each pixel is from it: across the
+// screen (the quad's uv) and in depth (the world's depth against the light's own).
+constexpr const char* DYN_LIGHT_FRAGMENT_SHADER = R"glsl(
+#version 330 core
+in vec2 v_uv;
+in vec4 v_color;
+in float v_add;
+uniform sampler2D u_depth;
+uniform vec2 u_dst_size;
+out vec4 fragColor;
+void main()
+{
+    float d = texture(u_depth, gl_FragCoord.xy / u_dst_size).r;
+    if (d >= 0.99999)
+        discard;
+    float dz = (d - gl_FragCoord.z) * 4097.0 / max(v_add, 1.0);
+    float dist = length(vec3(v_uv, dz));
+    if (dist >= 1.0)
+        discard;
+    float f = 1.0 - dist;
+    f = f * f * (3.0 - 2.0 * f);
+    fragColor = vec4(v_color.rgb * v_color.a * f, 0.0);
+}
+)glsl";
+
+// POST_LIGHT: the 3D view times its light: tinted toward the lights' colours, a little brighter where they are.
+constexpr const char* POST_LIGHT_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_scene;
+uniform sampler2D u_light;
+uniform vec2 u_dst_size;
+uniform float u_keep;      // how much of the brightening is taken back (the engine's light is already in the picture)
+void main()
+{
+    ivec2 p = ivec2(floor(v_uv * u_dst_size));
+    vec4 s = texelFetch(u_scene, clamp(p, ivec2(0), textureSize(u_scene, 0) - 1), 0);
+    vec3 l = min(post_px(u_light, p), vec3(3.0));
+    vec3 c = s.rgb * (vec3(1.0) + l) / (1.0 + post_luma(l) * u_keep);
+    fragColor = vec4(c, s.a);
+}
+)glsl";
+
+// Particles (keeperfx.cfg PARTICLES, 2026-12-02): soft round dots in the 3D view, depth-tested against it without
+// writing depth. Premultiplied: glows add (alpha 0), dust lays over (alpha = its strength).
+constexpr const char* PARTICLE_VERTEX_SHADER = R"glsl(
+#version 330 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec2 a_uv;
+layout(location = 2) in vec4 a_color;
+layout(location = 3) in float a_add;
+out vec2 v_uv;
+out vec4 v_color;
+out float v_add;
+void main()
+{
+    gl_Position = vec4(a_pos, 1.0);
+    v_uv = a_uv;
+    v_color = a_color;
+    v_add = a_add;
+}
+)glsl";
+
+constexpr const char* PARTICLE_FRAGMENT_SHADER = R"glsl(
+#version 330 core
+in vec2 v_uv;
+in vec4 v_color;
+in float v_add;
+out vec4 fragColor;
+void main()
+{
+    float d = length(v_uv);
+    if (d >= 1.0)
+        discard;
+    float a = v_color.a * (1.0 - smoothstep(0.25, 1.0, d));
+    vec3 c = v_color.rgb * (v_add > 0.5 ? (1.0 + 0.8 * (1.0 - smoothstep(0.0, 0.35, d))) : 1.0);
+    fragColor = vec4(c * a, v_add > 0.5 ? 0.0 : a);
+}
+)glsl";
+
+// Heat shimmer (keeperfx.cfg HEAT_SHIMMER, 2026-12-02): the air over lava wavers. Lava tiles wrote alpha 0 (everything
+// else in the 3D view leaves alpha at 0.75 or more); the heat round each pixel, reaching a little further up the screen
+// as hot air rises, bends where the picture is read. Before the depth fog and the anti-aliasing, into the world's target.
+// The waves are measured from where the ground's corner lies on the screen (u_origin), so they move with the lava as the
+// camera pans (user 2026-12-02: "lava warps while the camera pans", laid on the screen the lava slid under them and the
+// shimmer seemed to speed up). Their frequencies are whole multiples of HEAT_F (one 560-pixel period), so the origin is
+// passed modulo 560 and the sines stay small numbers.
+constexpr const char* POST_HEAT_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_scene;
+uniform vec2 u_dst_size;
+uniform float u_time;         // seconds
+uniform float u_amp;          // the most a pixel moves, in pixels of a 480-line screen
+uniform float u_scale;        // this target's height / 480
+uniform float u_debug;        // 1: the heat shown in red (KFX_HEAT_DEBUG)
+uniform vec2 u_origin;        // the ground's corner on the screen, in 480-line pixels, modulo 560 (0: none known)
+const float HEAT_F = 6.2831853 / 560.0;
+float heat_at(vec2 p)
+{
+    ivec2 q = clamp(ivec2(p), ivec2(0), ivec2(u_dst_size) - 1);
+    return 1.0 - smoothstep(0.05, 0.7, texelFetch(u_scene, q, 0).a);
+}
+void main()
+{
+    vec2 dp = floor(v_uv * u_dst_size) + 0.5;
+    float r = 5.0 * u_scale;
+    float h = 2.0 * heat_at(dp)
+            + heat_at(dp + vec2(r, 0.0)) + heat_at(dp - vec2(r, 0.0))
+            + heat_at(dp + vec2(0.0, r)) + heat_at(dp - vec2(0.0, r))
+            + heat_at(dp - vec2(0.0, 2.0 * r)) + heat_at(dp - vec2(r, 2.0 * r)) + heat_at(dp - vec2(-r, 2.0 * r))
+            + heat_at(dp - vec2(0.0, 3.0 * r));
+    h = clamp(h / 6.0, 0.0, 1.0);
+    vec3 c;
+    if (h <= 0.0)
+        c = post_px(u_scene, ivec2(dp));
+    else
+    {
+        vec2 q = (dp / u_scale - u_origin) * HEAT_F;
+        float t = u_time;
+        float wx = sin(q.y * 21.0 - t * 3.3 + 2.0 * sin(q.x * 4.0 + t * 0.6))
+                 + 0.5 * sin(q.y * 45.0 - t * 5.1 + q.x * 3.0);
+        float wy = sin(q.x * 17.0 + t * 2.1 + 2.0 * sin(q.y * 5.0 - t * 0.8))
+                 + 0.5 * sin(q.x * 38.0 - t * 4.3);
+        vec2 off = vec2(wx, 0.6 * wy) * (u_amp * u_scale * h / 1.5);
+        c = post_bilinear(u_scene, dp + off);
+    }
+    if (u_debug > 0.5)
+    {
+        c = mix(c, vec3(1.0, 0.0, 0.0), 0.6 * h);
+        vec2 g = abs(fract((dp / u_scale - u_origin) / 56.0 + 0.5) - 0.5) * 56.0;   // the waves' grid: it rides the ground
+        if (min(g.x, g.y) < 0.6)
+            c = vec3(1.0, 1.0, 0.0);
+    }
+    fragColor = vec4(c, 1.0);
+}
+)glsl";
+
+// Depth fog (keeperfx.cfg DEPTH_FOG, 2026-12-02): before the anti-aliasing, ground further away than the middle of the
+// 3D view fades into the biome's dark haze. The depth buffer holds the painter's bucket (camera distance / 16, linear),
+// so the distance is measured against the average depth round the middle of the view: the same look at any zoom.
+// Nothing drawn (depth 1) stays as it is.
+constexpr const char* POST_FOG_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_scene;
+uniform sampler2D u_depth;
+uniform vec2 u_dst_size;
+uniform vec4 u_view;          // the 3D view in this target: x, y (from the bottom), width, height, in pixels
+uniform vec3 u_fog_colour;
+uniform float u_fog;          // the haze's most
+uniform float u_debug;        // 1: the relative distance shown in grey (KFX_FOG_DEBUG)
+float fog_depth(vec2 p)
+{
+    ivec2 q = clamp(ivec2(p), ivec2(0), ivec2(u_dst_size) - 1);
+    return texelFetch(u_depth, q, 0).r;
+}
+void main()
+{
+    vec2 dp = floor(v_uv * u_dst_size) + 0.5;
+    vec3 c = post_px(u_scene, ivec2(dp));
+    float d = fog_depth(dp);
+    float s = 0.0, n = 0.0;
+    for (int j = 0; j < 5; j++)
+        for (int i = 0; i < 5; i++)
+        {
+            float r = fog_depth(u_view.xy + u_view.zw * (vec2(0.3) + 0.1 * vec2(float(i), float(j))));
+            if (r < 0.99999) { s += r; n += 1.0; }
+        }
+    if ((n < 1.0) || (d >= 0.99999))
+    {
+        fragColor = vec4(u_debug > 0.5 ? vec3(0.0, 0.0, 0.4) : c, 1.0);
+        return;
+    }
+    float zr = s / n;
+    float t = (d - zr) / max(zr, 1e-4);   // past the middle of the view, relative to its distance
+    if (u_debug > 0.5)
+    {
+        fragColor = vec4(vec3(clamp(0.5 + t * 2.0, 0.0, 1.0)), 1.0);
+        return;
+    }
+    float f = u_fog * smoothstep(-0.10, 0.45, t);
+    fragColor = vec4(mix(c, u_fog_colour, f), 1.0);
+}
+)glsl";
+
+// Colour grading, vignette and film grain (keeperfx.cfg COLOUR_GRADING, VIGNETTE, FILM_GRAIN, 2026-12-02), in one pass
+// after the bloom: the biome's grade (lift in the shadows, gain in the highlights, saturation, contrast round a dark
+// pivot, as the game is dark), the 3D view's edges darkened, then a fine grain that changes every frame.
+constexpr const char* POST_GRADE_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_scene;
+uniform vec2 u_dst_size;
+uniform vec3 u_lift;
+uniform vec3 u_gain;
+uniform float u_saturation;
+uniform float u_contrast;
+uniform vec4 u_view;          // the 3D view: x, y (from the bottom), width, height, in pixels
+uniform float u_vignette;     // 0 = none
+uniform float u_grain;        // 0 = none
+uniform float u_frame;        // 0..1023, a new one every frame
+float grain_hash(vec2 p)
+{
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+void main()
+{
+    vec2 dp = floor(v_uv * u_dst_size) + 0.5;
+    vec3 c = post_px(u_scene, ivec2(dp));
+    float l = post_luma(c);
+    c = c * mix(vec3(1.0), u_gain, smoothstep(0.15, 0.85, l)) + u_lift * (1.0 - smoothstep(0.0, 0.45, l));
+    c = mix(vec3(post_luma(c)), c, u_saturation);
+    c = max((c - 0.25) * u_contrast + 0.25, 0.0);
+    if (u_vignette > 0.0)
+    {
+        vec2 h = max(0.5 * u_view.zw, vec2(1.0));
+        float d = length((dp - (u_view.xy + h)) / h);
+        c *= 1.0 - u_vignette * smoothstep(0.45, 1.35, d);
+    }
+    if (u_grain > 0.0)
+    {
+        float n = grain_hash(dp + vec2(u_frame * 37.0, u_frame * 61.0)) - 0.5;
+        float lc = clamp(post_luma(c), 0.0, 1.0);
+        c += n * u_grain * (0.4 + 0.6 * min(lc * 4.0, 1.0) * (1.0 - 0.5 * lc));
+    }
+    fragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
 )glsl";
 

@@ -40,6 +40,14 @@ extern "C" {
 #define KEEPERSPRITE_ADD_NUM (ANIMATION_NONE - KEEPERSPRITE_ADD_OFFSET)
 #define ANIMATION_NONE USHRT_MAX
 
+/** Endless Keeper (particles): a map point (x, y; z = height) on the 3D view's screen, valid while the isometric
+ *  view is drawn: its position in the view's pixels and its bucket (as a sprite's). False behind the camera. */
+TbBool engine_project_point(long wx, long wy, long wz, long *scr_x, long *scr_y, long *bucket);
+/** The same with its own margin round the view (pixels) instead of 48. */
+TbBool engine_project_point_margin(long wx, long wy, long wz, long margin, long *scr_x, long *scr_y, long *bucket);
+/** The 3D view's size in the pixels engine_project_point gives. */
+void engine_view_size(long *w, long *h);
+
 struct EngineCoord { // sizeof = 28
   long view_width; // X screen position, probably not a width
   long view_height; // Y screen position, probably not a height

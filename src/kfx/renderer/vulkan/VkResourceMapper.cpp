@@ -158,7 +158,8 @@ bool VkResourceMapper::RealizeRenderTarget(const GpuRenderTargetDesc& desc, GLRe
         VkImageObj img;
         const VkFormat fmt = ToVkFormat(a.format, m_core->depth_format);
         const VkImageUsageFlags usage = a.is_depth_stencil
-            ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+            ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+               | (m_core->depth_sampleable ? (VkImageUsageFlags)VK_IMAGE_USAGE_SAMPLED_BIT : (VkImageUsageFlags)0))
             : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
                | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         if (!m_core->CreateImage(img, desc.width, desc.height, 1, fmt, usage, desc.debug_name))

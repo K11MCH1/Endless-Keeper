@@ -61,6 +61,9 @@ void world_outpost_survey(int64_t range);
  *  centre and the heart's portal, in world slabs. */
 TbBool world_outpost_nearest(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, int64_t *ex, int64_t *ey, int *odx,
     int *ody, int64_t *hx, int64_t *hy, int64_t *gx, int64_t *gy);
+/** The nearest outpost whose heart has not fallen (box corner, entrance); *opened: its entrance door is broken. */
+TbBool world_outpost_nearest_unbeaten(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, int64_t *ex, int64_t *ey,
+    TbBool *opened);
 /** The simulating machine's turn: entrances broken, hearts approached, portal rooms broken into. */
 void world_outposts_turn(void);
 /** Test hooks: every size of both kinds as text in the log, with a check that all of it can be walked to; the

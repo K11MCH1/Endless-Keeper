@@ -953,6 +953,33 @@ static void dn_raider_leaves(struct Thing *thing)
     world_remove_thing_quietly(thing);
 }
 
+/** The user, 2026-12-02: raiders slowed by long twisting tunnels "don't reach anywhere near the dungeon heart nor any rooms
+ *  to attack because they disappear by dawn": a raider standing on a keeper's claimed ground (a player's or an enemy
+ *  keeper's) when its raid turns back at dawn keeps going. It goes home only once it is off claimed ground. A party whose
+ *  leader died, and a raid on a keeper who starts again (retreating 2), still go home. The raid stays the player's one
+ *  raid while any of its heroes is out: no new raid comes for that player meanwhile. */
+static TbBool dn_raider_fleeing(const struct Thing *thing);
+
+static TbBool dn_raider_stays(const struct Thing *thing, const struct DnInvasion *inv)
+{
+    if ((inv->retreating != 1) || dn_raider_fleeing(thing))
+        return false;
+    /* (2 slabs round: an unclaimed patch or a door in a maze doesn't send it home) */
+    const MapSlabCoord tx = subtile_slab(thing->mappos.x.stl.num), ty = subtile_slab(thing->mappos.y.stl.num);
+    for (MapSlabCoord dy = -2; dy <= 2; dy++)
+        for (MapSlabCoord dx = -2; dx <= 2; dx++)
+        {
+            const struct SlabMap *slb = get_slabmap_block(tx + dx, ty + dy);
+            if (slabmap_block_invalid(slb))
+                continue;
+            const PlayerNumber o = slabmap_owner(slb);
+            if ((o >= 0) && (o < PLAYERS_MAX) && (o != PLAYER_GOOD) && (o != game.neutral_player_num) &&
+                (world_player_is_human(o) || world_player_is_keeper(o)))
+                return true;
+        }
+    return false;
+}
+
 /** A raider of a retreating invasion: on its way to the nearest landing, or gone when it is there (or can't get
  *  there, or has taken too long). Returns true when it was dealt with (it goes home or has left). */
 static TbBool dn_raider_go_home(struct Thing *thing, struct DnInvasion *inv, TbBool in_update)
@@ -1926,7 +1953,7 @@ TbBool world_raid_hero_retreating(const struct Thing *thing)
     if (!world_raid_hero(thing))
         return false;
     const int p = dn_raider_invasion(thing);
-    return (p >= 0) && (dn_inv[p].retreating || dn_raider_fleeing(thing));
+    return (p >= 0) && (dn_inv[p].retreating || dn_raider_fleeing(thing)) && !dn_raider_stays(thing, &dn_inv[p]);
 }
 
 TbBool world_raid_hero_goes_home(struct Thing *thing)
@@ -1934,7 +1961,7 @@ TbBool world_raid_hero_goes_home(struct Thing *thing)
     if (!world_raid_hero(thing))
         return false;
     const int p = dn_raider_invasion(thing);
-    if ((p < 0) || (!dn_inv[p].retreating && !dn_raider_fleeing(thing)))
+    if ((p < 0) || (!dn_inv[p].retreating && !dn_raider_fleeing(thing)) || dn_raider_stays(thing, &dn_inv[p]))
         return false;
     return dn_raider_go_home(thing, &dn_inv[p], true);
 }
@@ -2001,7 +2028,7 @@ static void dn_invasions_turn(long day, GameTurnDelta t)
                 p = tp;
             }
             count[p]++;
-            if (dn_inv[p].retreating || dn_raider_fleeing(thing))
+            if ((dn_inv[p].retreating || dn_raider_fleeing(thing)) && !dn_raider_stays(thing, &dn_inv[p]))
                 dn_raider_go_home(thing, &dn_inv[p], false);
         }
     }
@@ -3167,9 +3194,9 @@ void world_raids_player_retreat(PlayerNumber plyr_idx)
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
         return;
     struct DnInvasion *inv = &dn_inv[plyr_idx];
-    if (!inv->active || inv->retreating)
+    if (!inv->active || (inv->retreating == 2))
         return;
-    inv->retreating = 1;
+    inv->retreating = 2; /* (2: home from claimed ground too, see dn_raider_stays) */
     inv->retreat_turn = game.play_gameturn;
     for (int s = 0; s < inv->nspots; s++)
         world_load_chunks_landing_world(inv->spot_x[s], inv->spot_y[s]);

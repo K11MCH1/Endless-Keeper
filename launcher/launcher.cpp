@@ -294,6 +294,8 @@ static HANDLE g_game_process = nullptr;
    long (then the launcher closes), with Settings open on that tab */
 static std::string t_shot, t_tab;
 static bool t_bare = false; /* "bare=1": the battle alone */
+static bool t_scroll_end = false; /* "scroll=max": the settings page shown scrolled to its foot */
+static bool t_advanced = false;   /* "advanced=1": Advanced Graphics shown open */
 static bool t_hidden = false; /* "hidden=1": the window is never shown (a test that only wants the picture) */
 static float t_play = 0;    /* "play=<seconds>": Play clicks itself then */
 static int t_burst = 0;     /* "burst=<n>": that many more screenshots, a quarter of a second apart (<file>_1.bmp ...) */
@@ -1307,6 +1309,8 @@ static void settings_window(float w, float h)
         if (ImGui::BeginTabItem(titled("Graphics").c_str(), nullptr, tab_flags("Graphics")))
         {
             ImGui::BeginChild("graphics", ImVec2(0, -foot));
+            if (t_scroll_end)
+                ImGui::SetScrollY(ImGui::GetScrollMaxY());
             {
                 std::vector<std::string> v = split(s_cfg.get("INGAME_RES", "DESKTOP"));
                 v.resize(3);
@@ -1352,6 +1356,37 @@ static void settings_window(float w, float h)
                 {"PIXELPERFECT", "Pixel perfect"}, {"4BY3", "4:3"}, {"4BY3PP", "4:3 pixel perfect"}});
             cfg_check(s_lcfg, "Smoothen edges", "GAME_PARAM_VID_SMOOTH", false);
             cfg_check(s_cfg, "Enable map fade animation", "PARCHMENT_MAP_FADE", true);
+            /* Advanced Graphics (the user, 2026-12-02): the 3D view's effects, shown only after a click on the button */
+            ImGui::Separator();
+            {
+                static bool advanced_open = false;
+                if (t_advanced)
+                    advanced_open = true;
+                if (ImGui::Button((std::string(T("Advanced Graphics")) + "###advanced_graphics").c_str()))
+                    advanced_open = !advanced_open;
+                if (advanced_open)
+                {
+                    ImGui::Indent(12 * S);
+                    ImGui::TextDisabled("%s", T("OpenGL and Vulkan only"));
+                    cfg_check(s_cfg, "Anti-aliasing", "ANTI_ALIASING", false);
+                    cfg_combo(s_cfg, "Supersampling", "SUPERSAMPLING", "OFF", {{"OFF", "Off"}, {"150", "1.5x"}, {"200", "2x"}});
+                    cfg_combo(s_cfg, "Bloom", "BLOOM", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_check(s_cfg, "Colour grading (each biome's mood)", "COLOUR_GRADING", false);
+                    cfg_combo(s_cfg, "Vignette", "VIGNETTE", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Film grain", "FILM_GRAIN", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Depth fog", "DEPTH_FOG", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Heat shimmer (over lava)", "HEAT_SHIMMER", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Particles (embers, dust, sparks)", "PARTICLES", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Dynamic lighting (coloured lights)", "DYNAMIC_LIGHTING", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Relief (AI depth maps)", "RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Ambient occlusion (shaded corners)", "AMBIENT_OCCLUSION", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Soft shadows (creatures)", "SOFT_SHADOWS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Water (ripples and glints)", "WATER_EFFECTS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Edge smoothing (sprites)", "EDGE_SMOOTHING", "OFF", {{"OFF", "Off"}, {"XBRZ", "xBRZ"}, {"NEURAL", "Neural"}});
+                    cfg_combo(s_cfg, "Creature relief (AI depth maps)", "SPRITE_RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    ImGui::Unindent(12 * S);
+                }
+            }
             ImGui::Separator();
             cfg_int(s_cfg, "Creature flower size", "CREATURE_STATUS_SIZE", 16, 0, 64, true);
             cfg_int(s_cfg, "Hand size", "HAND_SIZE", 100, 25, 300, true);
@@ -2300,6 +2335,8 @@ int main(int, char **)
                 else if (key == "after") t_after = (float)atof(val.c_str());
                 else if (key == "settings") t_tab = val;
                 else if (key == "bare") t_bare = true;
+                else if (key == "scroll") t_scroll_end = (val == "max");
+                else if (key == "advanced") t_advanced = true;
                 else if (key == "hidden") t_hidden = true;
                 else if (key == "play") t_play = (float)atof(val.c_str());
                 else if (key == "burst") t_burst = atoi(val.c_str());

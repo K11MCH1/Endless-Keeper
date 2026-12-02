@@ -33,17 +33,24 @@ long world_keeper_ai_room_gold(PlayerNumber plyr_idx);
 TbBool world_keeper_ai_imp_job_ok(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y, int task_type);
 /** May its Imps convert or claim this slab (player_can_claim_slab, the path claimed beside its ground)? */
 TbBool world_keeper_ai_may_take_slab(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y);
-/** Its Training Room closed by its treasury: nobody trains, trainees leave, nobody is angry for being untrained. */
-TbBool world_keeper_ai_training_closed(PlayerNumber plyr_idx);
 /** It forces no creature to work (KeeperFX's moves of creatures to rooms are off) and sacrifices no Imp. */
 TbBool world_keeper_ai_lets_creatures_be(PlayerNumber plyr_idx);
-/** May KeeperFX's room processes build (or grow) a room of this kind now? */
-TbBool world_keeper_ai_may_build_room(PlayerNumber plyr_idx, RoomKind rkind);
-/** The player's Defensive assistant drops no creature and calls to arms only on a breach (its own call): true when this
- *  drop (call_to_arms false) or Call To Arms is held back. KeeperFX's own drop and Call To Arms tasks ask. */
+/** The player's Defensive assistant makes only its own calls (a Call To Arms on a breach or an attack on the Heart; while
+ *  it has no Call To Arms, fighters dropped at the attacked Heart): true when this drop (call_to_arms false) or Call To
+ *  Arms is held back. KeeperFX's own drop and Call To Arms tasks ask. */
 TbBool world_keeper_ai_assist_holds_back(PlayerNumber plyr_idx, TbBool call_to_arms);
-/** Does the brain lay out this keeper's rooms itself (world_layout.c)? KeeperFX's room building and expanding ask. */
-TbBool world_keeper_ai_layout_builds(PlayerNumber plyr_idx);
+/** Is this the player's computer assistant in an endless world (it sacrifices no Imp; its gold digs give up in time)? */
+TbBool world_keeper_ai_is_assistant(PlayerNumber plyr_idx);
+/** A computer keeper's defend drop: false when it is in its own Prison or Torture Chamber (none made); one in its Barracks
+ *  is moved to its floor beside it. */
+TbBool world_keeper_ai_defend_spot(PlayerNumber plyr_idx, struct Coord3d *pos);
+/** A computer keeper's drop of its own creature: a spot in its own Prison, Torture Chamber or Barracks moves to its floor
+ *  within 6 slabs. */
+void world_keeper_ai_drop_spot(PlayerNumber plyr_idx, struct Coord3d *pos);
+/** An enemy keeper's Treasuries at their cap (25 slabs + 5 a level, more only while it can't hold the gold it needs);
+ *  the gold it needs (three paydays, a minute of training). */
+TbBool world_keeper_ai_treasury_capped(PlayerNumber plyr_idx);
+long world_keeper_ai_gold_need(PlayerNumber plyr_idx);
 /** Does its treasury allow an attack (KeeperFX's quick attack asks)? */
 TbBool world_keeper_ai_economy_allows_attack(PlayerNumber plyr_idx);
 /** A creature died (kill_creature): its Imps' deaths are counted and logged. */

@@ -117,7 +117,12 @@ public:
 
     const char* GetName() const override { return "GL-UI"; }
 
+    /** Endless Keeper: the 3D view is drawn sx/sy times larger this frame (supersampling); the world layers' clip
+     *  rectangles follow. 1, 1 = the screen. */
+    void SetWorldRenderScale(float sx, float sy) { m_rs_x = sx; m_rs_y = sy; }
+
 protected:
+    float m_rs_x = 1.0f, m_rs_y = 1.0f;
     GLSpriteAtlas* m_atlas = nullptr;
     GLResourceMapper* m_resource_mapper = nullptr;
     GpuResourceHandle m_palette_tex_handle = kInvalidGpuResource;

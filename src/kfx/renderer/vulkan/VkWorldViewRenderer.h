@@ -21,6 +21,16 @@ public:
     bool BeginLensCapture(const float* clear_rgba) override;
     void ResolveLensComposite() override;
     void DrawCursorKeeperSprites() override;
+    bool BeginSupersample(const float* clear_rgba) override;
+    void ResolveSupersample() override;
+    void ApplyAntiAliasing() override;
+    void ApplyBloom() override;
+    void ApplyGrade() override;
+    void ApplyDepthFog(bool supersampled) override;
+    bool BeginHeatMask(bool wanted, bool supersampled) override;
+    void ApplyHeatShimmer(bool supersampled) override;
+    void ApplyDynamicLight(bool supersampled) override;
+    void draw_particles() override;
 
 protected:
     bool init_gl_resources() override;
@@ -39,6 +49,7 @@ protected:
     void flush_keeper_sprite_instances() override;
     int render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& cmd) override;
     bool init_lens_shaders() override;
+    bool init_post_shaders() override;
     void upload_lens_textures_if_dirty() override;
     bool init_shadow_shader() override;
     void draw_shadows_gpu() override;

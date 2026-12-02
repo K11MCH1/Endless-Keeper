@@ -96,6 +96,7 @@ public:
     VkPhysicalDeviceProperties       props = {};
     VkPhysicalDeviceMemoryProperties memprops = {};
     VkFormat         depth_format = VK_FORMAT_UNDEFINED;
+    bool             depth_sampleable = false; // (Endless Keeper: depth targets also made for sampling, e.g. depth fog)
     VkPipelineCache  pipeline_cache = VK_NULL_HANDLE;
     std::string      device_name;
 

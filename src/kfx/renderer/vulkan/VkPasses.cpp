@@ -66,6 +66,7 @@ bool VkTileAtlas::Init()
         ERRORLOG("VkTileAtlas::Init: tile atlas array texture realization failed");
         return false;
     }
+    InitDepth();
     for (int v = 0; v < TEXTURE_VARIATIONS_COUNT; v++)
         BuildVariation(v);
     m_initialized = true;
@@ -78,6 +79,7 @@ void VkTileAtlas::Rebuild()
 {
     if (!m_initialized || block_ptrs[0] == nullptr)
         return;
+    InitDepth(); /* (forgets the depth cache) */
     for (int v = 0; v < TEXTURE_VARIATIONS_COUNT; v++)
         BuildVariation(v);
 }
@@ -89,6 +91,9 @@ void VkTileAtlas::UploadFull(int variation)
     if (img == nullptr)
         return;
     vm->Core()->UploadImage(*img, 0, 0, variation, k_atlas_w, k_atlas_h, m_r8_scratch, (uint32_t)k_atlas_w, 1);
+    VkImageObj* dimg = m_depth_on ? vm->TextureImage(m_depth_handle) : nullptr;
+    if (dimg != nullptr)
+        vm->Core()->UploadImage(*dimg, 0, 0, variation, k_atlas_w, k_atlas_h, m_depth_scratch, (uint32_t)k_atlas_w, 1);
 }
 
 void VkTileAtlas::UploadAnimatedStrip(int variation, int y_offset, int h_pixels)
@@ -98,6 +103,7 @@ void VkTileAtlas::UploadAnimatedStrip(int variation, int y_offset, int h_pixels)
     if (img == nullptr)
         return;
     vm->Core()->UploadImage(*img, 0, y_offset, variation, k_atlas_w, h_pixels, m_r8_scratch, (uint32_t)k_atlas_w, 1);
+    // (no relief upload here: animated tiles are unshaded, so the depth array never changes with the animation)
 }
 
 /******************************************************************************/

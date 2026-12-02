@@ -8,11 +8,13 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "kfx/renderer/RenderScale.h"
 #include "kfx/renderer/vulkan/VkWorldViewRenderer.h"
 #include "kfx/renderer/vulkan/VkProgram.h"
 #include "kfx/renderer/ITileAtlas.h"
 #include "kfx/renderer/RendererSettings.h"
 #include "kfx/renderer/RendererManager.h"
+#include "kfx/renderer/SpriteDepth.h"
 #include "kfx/profiling/KfxProfiling.h"
 #include "engine_buckets.h"
 #include "engine_render.h"
@@ -24,6 +26,7 @@
 #include "vidmode.h"
 #include "player_data.h"
 #include "world_colours.h"
+#include "config_keeperfx.h"   // dynamic_light_level
 #include <algorithm>
 #include <cstring>
 #include "sprite_recolour.h"
@@ -81,10 +84,11 @@ static void vk_decode_keeper_rle(uint8_t* dst, const uint8_t* data, int w, int h
             }
         }
     }
+    sprite_depth::Apply(dst, k_kspr_decode_dim * 2, data, w, h);
 }
 
 namespace {
-struct ShadowVkVertex { float x, y, u, v, layer, z_ndc, darken; };
+struct ShadowVkVertex { float x, y, u, v, layer, z_ndc, darken, umax, vmax, soft; };
 }
 
 struct VkWorldViewRenderer::Impl {
@@ -94,6 +98,22 @@ struct VkWorldViewRenderer::Impl {
     VkProgram kspr_array, kspr_array_glow, kspr_array_outline, kspr_array_edge;
     VkProgram kspr_inst, kspr_inst_outline, kspr_inst_edge;
     VkProgram lens_mist, lens_remap, lens_overlay, lens_copy;
+    VkProgram post_down, post_fxaa;   // (Endless Keeper: supersampling, anti-aliasing)
+    uint8_t l_post_down = 0, l_post_fxaa = 0;
+    VkProgram bloom_down, bloom_up, bloom_comp;   // (bloom)
+    uint8_t l_bloom_down = 0, l_bloom_up = 0, l_bloom_comp = 0;
+    VkProgram grade;                              // (colour grading, vignette, grain)
+    uint8_t l_grade = 0;
+    VkProgram fog;                                // (depth fog)
+    uint8_t l_fog = 0;
+    VkProgram heat;                               // (heat shimmer)
+    uint8_t l_heat = 0;
+    VkProgram particle;                           // (particles)
+    uint8_t l_particle = 0;
+    VkProgram dyn_light;                          // (dynamic lighting: one light into the buffer)
+    uint8_t l_dyn_light = 0;
+    VkProgram post_light;                         // (dynamic lighting: the view times the buffer)
+    uint8_t l_post_light = 0;
     uint8_t l_world = 0, l_shadow = 0, l_kspr[4] = {}, l_karr[4] = {}, l_inst = 0, l_inst_ol = 0, l_inst_edge = 0;
     uint8_t l_lens[4] = {};
     bool cleared_this_frame = false;   // the sprite atlas was cleared mid-frame: later uploads go in draw order
@@ -175,6 +195,8 @@ bool VkWorldViewRenderer::init_gl_resources()
         WARNLOG("VkWorldViewRenderer: shadow pipeline unavailable -- creature shadows disabled");
     if (!init_lens_shaders())
         WARNLOG("VkWorldViewRenderer: lens pipelines unavailable -- possession lens distortion disabled");
+    if (!init_post_shaders())
+        WARNLOG("VkWorldViewRenderer: supersampling/anti-aliasing pipelines unavailable");
     m_initialized = true;
     SYNCLOG("VkWorldViewRenderer: initialised");
     return true;
@@ -188,7 +210,9 @@ void VkWorldViewRenderer::free_gl_resources()
         VkProgram* all[] = { &m_vk->world, &m_vk->shadow, &m_vk->kspr, &m_vk->kspr_glow, &m_vk->kspr_outline,
                              &m_vk->kspr_edge, &m_vk->kspr_array, &m_vk->kspr_array_glow, &m_vk->kspr_array_outline,
                              &m_vk->kspr_array_edge, &m_vk->kspr_inst, &m_vk->kspr_inst_outline, &m_vk->kspr_inst_edge,
-                             &m_vk->lens_mist, &m_vk->lens_remap, &m_vk->lens_overlay, &m_vk->lens_copy };
+                             &m_vk->lens_mist, &m_vk->lens_remap, &m_vk->lens_overlay, &m_vk->lens_copy,
+                             &m_vk->post_down, &m_vk->post_fxaa, &m_vk->bloom_down, &m_vk->bloom_up,
+                             &m_vk->bloom_comp, &m_vk->grade, &m_vk->fog, &m_vk->heat, &m_vk->particle, &m_vk->dyn_light, &m_vk->post_light };
         for (VkProgram* p : all)
             p->Destroy();
     }
@@ -202,6 +226,7 @@ bool VkWorldViewRenderer::compile_world_shaders()
     m_shader_handle = 0x7F00000000000201ull; // tells the shared code the world shader exists
     m_vk->world.Set1f("u_time", 0.0f);
     m_vk->world.Set1f("u_missing_tile", 0.0f);
+    m_vk->world.Set1f("u_heat_mask", 0.0f);
     return true;
 }
 
@@ -214,7 +239,8 @@ void VkWorldViewRenderer::push_shade_uniforms()
     w.Set1f("u_shade_scale", g_renderer_settings.shade_scale);
     w.Set1f("u_shade_gamma", g_renderer_settings.shade_gamma);
     w.Set1i("u_lighting_mode", g_renderer_settings.lighting_mode);
-    w.Set1i("u_darkness_mode", g_renderer_settings.darkness_mode);
+    w.Set1i("u_darkness_mode", (dynamic_light_level > 0) ? 0 : g_renderer_settings.darkness_mode);
+    w.Set1f("u_shade_max", (dynamic_light_level > 0) ? 1.6f : 1.0f);
     w.Set1f("u_fog_speed",   g_renderer_settings.fog_speed);
     w.Set1f("u_fog_density", g_renderer_settings.fog_density);
     w.Set1i("u_tile_filter", g_renderer_settings.tile_filter);
@@ -248,6 +274,7 @@ bool VkWorldViewRenderer::init_shadow_shader()
         { "a_layer",  VK_FORMAT_R32_SFLOAT,    4 * sizeof(float), 0 },
         { "a_z_ndc",  VK_FORMAT_R32_SFLOAT,    5 * sizeof(float), 0 },
         { "a_darken", VK_FORMAT_R32_SFLOAT,    6 * sizeof(float), 0 },
+        { "a_soft",   VK_FORMAT_R32G32B32_SFLOAT, 7 * sizeof(float), 0 },
     };
     // the shader's own attribute names are matched; any it does not have are skipped
     m_vk->l_shadow = m_vk->shadow.AddLayout(l);
@@ -262,14 +289,20 @@ void VkWorldViewRenderer::draw_shadows_gpu()
     std::vector<ShadowVkVertex>& sv = m_vk->shadow_verts;
     sv.clear();
     sv.reserve(m_rt_shadow_cmds.size() * 6);
+    const float soft = shadow_softness();
     for (const auto& cmd : m_rt_shadow_cmds)
     {
         const int layer = resolve_atlas_layer(cmd.draw_idx, cmd.data, cmd.src_w, cmd.src_h);
         if (layer < 0)
             continue;
+        float qx[4], qy[4], qu[4], qv[4];
+        if (soft > 0.0f)
+            soften_shadow_quad(cmd, soft, qx, qy, qu, qv);
+        else
+            for (int i = 0; i < 4; i++) { qx[i] = cmd.x[i]; qy[i] = cmd.y[i]; qu[i] = cmd.u[i]; qv[i] = cmd.v[i]; }
         const int tri[6] = { 0, 1, 2, 0, 2, 3 };
         for (int t : tri)
-            sv.push_back({ cmd.x[t], cmd.y[t], cmd.u[t], cmd.v[t], (float)layer, cmd.z_ndc, cmd.darken });
+            sv.push_back({ qx[t], qy[t], qu[t], qv[t], (float)layer, cmd.z_ndc, cmd.darken, cmd.u[2], cmd.v[0], soft });
     }
     if (sv.empty())
         return;
@@ -412,7 +445,7 @@ bool VkWorldViewRenderer::init_keeper_sprite_instancing()
     Impl& v = *m_vk;
     if (!v.kspr_inst.Create(v.core, "kspr_inst"))
         return false;
-    static_assert(sizeof(KsprInstance) == 60, "KsprInstance layout changed -- update attrib offsets");
+    static_assert(sizeof(KsprInstance) == 76, "KsprInstance layout changed -- update attrib offsets");
     VkVertexLayout il;
     il.stride = 2 * sizeof(float);          // the unit quad
     il.instance_stride = sizeof(KsprInstance);
@@ -423,6 +456,7 @@ bool VkWorldViewRenderer::init_keeper_sprite_instancing()
         { "a_misc",   VK_FORMAT_R32G32B32A32_SFLOAT, 40, 1 },
         { "a_flags",  VK_FORMAT_R32_UINT,            56, 1 },
         { "a_map",    VK_FORMAT_R32G32B32A32_SFLOAT, 24, 1 },
+        { "a_light",  VK_FORMAT_R32G32B32A32_SFLOAT, 60, 1 },
     };
     v.l_inst = v.kspr_inst.AddLayout(il);
     m_kspr_inst_shader_handle = 0x7F00000000000220ull;
@@ -631,6 +665,8 @@ void VkWorldViewRenderer::flush_keeper_sprite_instances()
         float m9[9];
         mat3_from_xform(m_rt_palette_xform, m9);
         p.SetMat3(p.Uniform("u_palette_xform"), m9);
+        p.Set1f("u_smooth", edge_smoothing_uniform());
+        p.Set1f("u_srelief", sprite_relief_uniform());
         p.SetTexture("u_sprite", arr);
         p.SetTexture("u_clut", clut);
         size_t first = 0;
@@ -795,6 +831,9 @@ int VkWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
             p.Set1f("u_z_ndc", z_ndc);
             p.Set1f("u_layer", (float)atlas_layer);
             p.Set1f("u_clut_v", clut_v);
+            p.Set1f("u_smooth", edge_smoothing_uniform());
+            p.Set1f("u_srelief", sprite_relief_uniform());
+            p.Set4f(p.Uniform("u_slight"), cmd.light[0], cmd.light[1], cmd.light[2], cmd.light[3]);
             p.SetTexture("u_clut", clut);
             p.SetTexture("u_sprite", arr);
             st.Blend(VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
@@ -826,6 +865,9 @@ int VkWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
         VkProgram& p = v.kspr;
         p.Set2f("u_viewport", (float)m_draw_screen_w, (float)m_draw_screen_h);
         p.Set1f("u_alpha", alpha);
+        p.Set1f("u_smooth", edge_smoothing_uniform());
+        p.Set1f("u_srelief", sprite_relief_uniform());
+        p.Set4f(p.Uniform("u_slight"), cmd.light[0], cmd.light[1], cmd.light[2], cmd.light[3]);
         p.Set1f("u_z_ndc", z_ndc);
         p.SetTexture("u_palette", pal);
         p.SetTexture("u_sprite", sprite_tex);
@@ -879,7 +921,11 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
 
     VkImageObj* lightmap = vk()->TextureImage(m_lightmap_tex_handle);
     if (!lightmap) return;
-    core.SetViewport((float)vp_x, (float)vp_y_gl, (float)screen_w, (float)screen_h);
+    {
+        int cx = vp_x, cy = vp_y_gl, cw = screen_w, ch = screen_h;
+        ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch); // (supersampling)
+        core.SetViewport((float)cx, (float)cy, (float)cw, (float)ch);
+    }
     // the lightmap snapshot (taken in FlipBuffers on the game thread)
     core.UploadImage(*lightmap, 0, 0, 0, k_lightmap_w, k_lightmap_h, m_rt_lightmap, k_lightmap_w * 2, 2);
 
@@ -896,9 +942,24 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                 continue;
             VkImageObj* atlas_img = (m_atlas && m_atlas->IsInitialized()) ? vk()->TextureImage(m_atlas->GetAtlasTextureArray()) : nullptr;
             w.Set1f("u_missing_tile", atlas_img == nullptr ? 1.0f : 0.0f);
+            w.Set1f("u_heat_mask", m_rt_heat_mask ? 1.0f : 0.0f);
             // the filter OpenGL sets on the atlas texture is the sampler here
             w.SetTexture("u_tile_atlas", atlas_img,
                          core.GetSampler(g_renderer_settings.tile_filter == RENDERER_FILTER_LINEAR, false));
+            {
+                /* Endless Keeper (RELIEF): the heights; the atlas stands in when off (the shader leaves it) */
+                VkImageObj* depth_img = (m_atlas && m_atlas->IsInitialized() &&
+                                         (m_atlas->GetDepthTextureArray() != kInvalidGpuResource))
+                    ? vk()->TextureImage(m_atlas->GetDepthTextureArray()) : nullptr;
+                w.SetTexture("u_tile_depth", (depth_img != nullptr) ? depth_img : atlas_img,
+                             core.GetSampler(false, false));
+                w.Set1f("u_relief", (depth_img != nullptr) ? relief_strength() : 0.0f);
+                w.Set1f("u_water", water_strength());
+                w.Set3f(w.Uniform("u_water_mx"), m_rt_water_map[1], m_rt_water_map[2], m_rt_water_map[3]);
+                w.Set3f(w.Uniform("u_water_my"), m_rt_water_map[4], m_rt_water_map[5], m_rt_water_map[6]);
+                w.Set1f("u_water_mapped", m_rt_water_map[0]);
+                w.Set1f("u_time", m_rt_time);
+            }
             m_tile_filter_applied = g_renderer_settings.tile_filter;
             // tiles: drawn in order with depth writes and no depth test (GL_ALWAYS)
             VkPipeState st;
@@ -943,7 +1004,11 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
     if (any_sprites)
     {
         // scissor to the world viewport: sprites must not bleed into the sidebar
-        core.SetScissor(vp_x, vp_y_gl, screen_w, screen_h);
+        {
+            int cx = vp_x, cy = vp_y_gl, cw = screen_w, ch = screen_h;
+            ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch); // (supersampling)
+            core.SetScissor(cx, cy, cw, ch);
+        }
         core.SetScissorEnabled(true);
         auto sort_range = [&](const DrawCmd& cmd) -> const std::vector<int>& {
             m_kspr_sorted_idx.clear();
@@ -984,7 +1049,13 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
         }
         core.SetScissorEnabled(false);
     }
-    core.SetViewport(0.0f, 0.0f, (float)m_full_screen_w, (float)m_full_screen_h);
+    {
+        int cx = vp_x, cy = vp_y_gl, cw = screen_w, ch = screen_h;
+        ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch);
+        core.SetViewport((float)cx, (float)cy, (float)cw, (float)ch);
+    }
+    draw_particles(); /* (Endless Keeper) */
+    core.SetViewport(0.0f, 0.0f, (float)m_full_screen_w * m_rs_x, (float)m_full_screen_h * m_rs_y);
     m_rt_draw_cmds.clear();
     m_rt_kspr_ir.clear();
     m_rt_shadow_cmds.clear();
@@ -1089,6 +1160,404 @@ void VkWorldViewRenderer::upload_lens_textures_if_dirty()
     default:
         break;
     }
+}
+
+/******************************************************************************/
+/* Endless Keeper: supersampling and anti-aliasing of the 3D view (2026-12-02) */
+/******************************************************************************/
+
+static const float k_post_quad[] = {
+    -1.0f, -1.0f,  0.0f, 0.0f,
+     1.0f, -1.0f,  1.0f, 0.0f,
+     1.0f,  1.0f,  1.0f, 1.0f,
+    -1.0f, -1.0f,  0.0f, 0.0f,
+     1.0f,  1.0f,  1.0f, 1.0f,
+    -1.0f,  1.0f,  0.0f, 1.0f,
+};
+
+bool VkWorldViewRenderer::init_post_shaders()
+{
+    Impl& v = *m_vk;
+    VkVertexLayout l;
+    l.stride = 4 * sizeof(float);
+    l.attrs = {
+        { "a_pos", VK_FORMAT_R32G32_SFLOAT, 0,                 0 },
+        { "a_uv",  VK_FORMAT_R32G32_SFLOAT, 2 * sizeof(float), 0 },
+    };
+    bool ok = true;
+    if (v.post_down.Create(v.core, "post_downsample"))
+    {
+        v.l_post_down = v.post_down.AddLayout(l);
+        m_post_down_handle = 0x7F00000000000240ull; // (ResolveShaderId: available)
+    }
+    else
+        ok = false;
+    if (v.post_fxaa.Create(v.core, "post_fxaa"))
+    {
+        v.l_post_fxaa = v.post_fxaa.AddLayout(l);
+        m_post_fxaa_handle = 0x7F00000000000241ull;
+    }
+    else
+        ok = false;
+    if (v.bloom_down.Create(v.core, "post_bloom_down") && v.bloom_up.Create(v.core, "post_bloom_up") &&
+        v.bloom_comp.Create(v.core, "post_bloom_comp"))
+    {
+        v.l_bloom_down = v.bloom_down.AddLayout(l);
+        v.l_bloom_up = v.bloom_up.AddLayout(l);
+        v.l_bloom_comp = v.bloom_comp.AddLayout(l);
+    }
+    else
+        ok = false;
+    if (v.grade.Create(v.core, "post_grade"))
+        v.l_grade = v.grade.AddLayout(l);
+    else
+        ok = false;
+    if (v.fog.Create(v.core, "post_fog"))
+        v.l_fog = v.fog.AddLayout(l);
+    else
+        ok = false;
+    if (v.heat.Create(v.core, "post_heat"))
+        v.l_heat = v.heat.AddLayout(l);
+    else
+        ok = false;
+    if (v.particle.Create(v.core, "particle"))
+    {
+        VkVertexLayout pl;
+        pl.stride = 10 * sizeof(float);
+        pl.attrs = {
+            { "a_pos",   VK_FORMAT_R32G32B32_SFLOAT,    0,                 0 },
+            { "a_uv",    VK_FORMAT_R32G32_SFLOAT,       3 * sizeof(float), 0 },
+            { "a_color", VK_FORMAT_R32G32B32A32_SFLOAT, 5 * sizeof(float), 0 },
+            { "a_add",   VK_FORMAT_R32_SFLOAT,          9 * sizeof(float), 0 },
+        };
+        v.l_particle = v.particle.AddLayout(pl);
+        if (v.dyn_light.Create(v.core, "dyn_light"))
+            v.l_dyn_light = v.dyn_light.AddLayout(pl);
+        else
+            ok = false;
+    }
+    else
+        ok = false;
+    if (v.post_light.Create(v.core, "post_light"))
+        v.l_post_light = v.post_light.AddLayout(l);
+    else
+        ok = false;
+    return ok;
+}
+
+bool VkWorldViewRenderer::BeginSupersample(const float* clear_rgba)
+{
+    m_rs_x = m_rs_y = 1.0f;
+    if ((m_vk == nullptr) || (m_rt_ss_w <= 0) || (m_rt_ss_h <= 0) || !HasWorldThisFrameRT() ||
+        (m_full_screen_w <= 0) || (m_full_screen_h <= 0) || !m_vk->post_down.Valid())
+        return false;
+    VkImageObj* color = vk()->TargetColor(m_ss_rt_handle);
+    VkImageObj* depth = vk()->TargetDepth(m_ss_rt_handle);
+    if ((color == nullptr) || (depth == nullptr) || (color->width != m_rt_ss_w) || (color->height != m_rt_ss_h))
+        return false;
+    VkCore& core = *m_vk->core;
+    core.SetScissorEnabled(false);
+    core.BeginPass(color, depth, clear_rgba, true);
+    core.SetViewport(0.0f, 0.0f, (float)m_rt_ss_w, (float)m_rt_ss_h);
+    m_rs_x = (float)m_rt_ss_w / (float)m_full_screen_w;
+    m_rs_y = (float)m_rt_ss_h / (float)m_full_screen_h;
+    return true;
+}
+
+void VkWorldViewRenderer::ResolveSupersample()
+{
+    m_rs_x = m_rs_y = 1.0f;
+    if (m_vk == nullptr) return;
+    VkCore& core = *m_vk->core;
+    vk()->BindScreen();
+    core.SetViewport(0.0f, 0.0f, (float)m_full_screen_w, (float)m_full_screen_h);
+    core.SetScissorEnabled(false);
+    VkImageObj* scene = vk()->TargetColor(m_ss_rt_handle);
+    if ((scene == nullptr) || !m_vk->post_down.Valid())
+        return;
+    VkProgram& p = m_vk->post_down;
+    p.SetTexture("u_scene", scene);
+    p.Set2f("u_dst_size", (float)m_full_screen_w, (float)m_full_screen_h);
+    p.Set2f("u_scale", (float)scene->width / (float)m_full_screen_w, (float)scene->height / (float)m_full_screen_h);
+    VkPipeState st;
+    st.layout_id = m_vk->l_post_down;
+    if (!p.Bind(st)) return;
+    core.BindVertices(k_post_quad, sizeof(k_post_quad));
+    vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+}
+
+void VkWorldViewRenderer::ApplyBloom()
+{
+    if ((m_vk == nullptr) || (m_rt_bloom <= 0) || !m_vk->bloom_down.Valid() || !m_vk->bloom_up.Valid() ||
+        !m_vk->bloom_comp.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    VkCore& core = *m_vk->core;
+    VkImageObj* copy = vk()->TargetColor(m_fxaa_rt_handle);
+    VkImageObj* screen = vk()->ScreenColor();
+    if ((copy == nullptr) || (screen == nullptr) || (copy->width != m_full_screen_w) || (copy->height != m_full_screen_h))
+        return;
+    VkImageObj* dn[k_bloom_levels];
+    VkImageObj* up[k_bloom_levels - 1];
+    for (int k = 0; k < k_bloom_levels; k++)
+    {
+        dn[k] = vk()->TargetColor(m_bloom_down[k]);
+        if (dn[k] == nullptr)
+            return;
+        if (k < k_bloom_levels - 1)
+        {
+            up[k] = vk()->TargetColor(m_bloom_up[k]);
+            if (up[k] == nullptr)
+                return;
+        }
+    }
+    /* the picture so far copied out */
+    core.CopyImage(*screen, *copy, m_full_screen_w, m_full_screen_h);
+    core.SetScissorEnabled(false);
+    auto pass = [&](VkProgram& p, uint8_t layout, VkImageObj* dst) {
+        if (dst != nullptr)
+            core.BeginPass(dst, nullptr, nullptr, false);
+        else
+            vk()->BindScreen();
+        const int w = (dst != nullptr) ? dst->width : m_full_screen_w, h = (dst != nullptr) ? dst->height : m_full_screen_h;
+        core.SetViewport(0.0f, 0.0f, (float)w, (float)h);
+        p.Set2f("u_dst_size", (float)w, (float)h);
+        VkPipeState st;
+        st.layout_id = layout;
+        if (!p.Bind(st)) return;
+        core.BindVertices(k_post_quad, sizeof(k_post_quad));
+        vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+    };
+    /* down: the bright parts, then smaller and smaller */
+    for (int k = 0; k < k_bloom_levels; k++)
+    {
+        VkProgram& p = m_vk->bloom_down;
+        p.SetTexture("u_src", (k == 0) ? copy : dn[k - 1]);
+        p.Set1f("u_threshold", (k == 0) ? 0.62f : -1.0f);
+        pass(p, m_vk->l_bloom_down, dn[k]);
+    }
+    /* up: each level gets the smaller ones spread over it */
+    for (int k = k_bloom_levels - 2; k >= 0; k--)
+    {
+        VkProgram& p = m_vk->bloom_up;
+        p.SetTexture("u_low", (k == k_bloom_levels - 2) ? dn[k + 1] : up[k + 1]);
+        p.SetTexture("u_cur", dn[k]);
+        pass(p, m_vk->l_bloom_up, up[k]);
+    }
+    /* the glow over the screen */
+    VkProgram& p = m_vk->bloom_comp;
+    p.SetTexture("u_scene", copy);
+    p.SetTexture("u_bloom", up[0]);
+    p.Set1f("u_strength", bloom_strength(m_rt_bloom));
+    pass(p, m_vk->l_bloom_comp, nullptr);
+    core.SetViewport(0.0f, 0.0f, (float)m_full_screen_w, (float)m_full_screen_h);
+}
+
+void VkWorldViewRenderer::draw_particles()
+{
+    if ((m_vk == nullptr) || (m_rt_particles == nullptr) || m_rt_particles->empty() || !m_vk->particle.Valid())
+        return;
+    VkCore& core = *m_vk->core;
+    core.SetScissorEnabled(false);
+    VkPipeState st;
+    st.Depth(true, false, VK_COMPARE_OP_LESS_OR_EQUAL);
+    st.Blend(VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA);
+    st.layout_id = m_vk->l_particle;
+    if (!m_vk->particle.Bind(st))
+        return;
+    if (!core.BindVertices(m_rt_particles->data(), m_rt_particles->size() * sizeof(float)))
+        return;
+    vkCmdDraw(core.Cmd(), (uint32_t)(m_rt_particles->size() / 10), 1, 0, 0);
+}
+
+bool VkWorldViewRenderer::BeginHeatMask(bool wanted, bool supersampled)
+{
+    m_rt_heat_mask = false;
+    if (!wanted || (m_vk == nullptr) || (m_rt_heat <= 0) || !m_vk->heat.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return false;
+    VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
+    VkImageObj* copy = vk()->TargetColor(m_fog_rt_handle);
+    if ((color == nullptr) || (copy == nullptr) || (copy->width != color->width) || (copy->height != color->height))
+        return false;
+    m_rt_heat_mask = true;
+    return true;
+}
+
+void VkWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
+{
+    if (!m_rt_heat_mask)
+        return;
+    m_rt_heat_mask = false;
+    VkCore& core = *m_vk->core;
+    VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
+    VkImageObj* copy = vk()->TargetColor(m_fog_rt_handle);
+    if ((color == nullptr) || (copy == nullptr))
+        return;
+    const int tw = color->width, th = color->height;
+    core.CopyImage(*color, *copy, tw, th);
+    VkProgram& p = m_vk->heat;
+    p.SetTexture("u_scene", copy);
+    core.BeginPass(color, nullptr, nullptr, false);
+    core.SetViewport(0.0f, 0.0f, (float)tw, (float)th);
+    core.SetScissorEnabled(false);
+    float amp = 0.0f, scale = 1.0f, debug = 0.0f, origin[2];
+    heat_uniform_values(tw, th, amp, scale, debug, origin);
+    p.Set2f("u_dst_size", (float)tw, (float)th);
+    p.Set2f("u_origin", origin[0], origin[1]);
+    p.Set1f("u_time", m_rt_time);
+    p.Set1f("u_amp", amp);
+    p.Set1f("u_scale", scale);
+    p.Set1f("u_debug", debug);
+    VkPipeState st;
+    st.layout_id = m_vk->l_heat;
+    if (!p.Bind(st)) return;
+    core.BindVertices(k_post_quad, sizeof(k_post_quad));
+    vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+}
+
+void VkWorldViewRenderer::ApplyDynamicLight(bool supersampled)
+{
+    if ((m_vk == nullptr) || (m_rt_light <= 0) || m_rt_light_verts.empty() || !m_vk->dyn_light.Valid() ||
+        !m_vk->post_light.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    VkCore& core = *m_vk->core;
+    if (!core.depth_sampleable)
+        return;
+    VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
+    VkImageObj* depth = supersampled ? vk()->TargetDepth(m_ss_rt_handle) : vk()->ScreenDepth();
+    VkImageObj* copy = vk()->TargetColor(m_fog_rt_handle);
+    VkImageObj* acc = vk()->TargetColor(m_light_rt_handle);
+    if ((color == nullptr) || (depth == nullptr) || (copy == nullptr) || (acc == nullptr) ||
+        (copy->width != color->width) || (copy->height != color->height) || (acc->width != color->width) ||
+        (acc->height != color->height))
+        return;
+    const int tw = color->width, th = color->height;
+    core.CopyImage(*color, *copy, tw, th);
+    /* the lights, added up */
+    VkProgram& pl = m_vk->dyn_light;
+    pl.SetTexture("u_depth", depth);
+    static const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    core.BeginPass(acc, nullptr, zero, false);
+    float vp[4], debug = 0.0f;
+    fog_uniform_values(tw, th, vp, debug);
+    core.SetViewport(vp[0], vp[1], vp[2], vp[3]);
+    core.SetScissorEnabled(false);
+    pl.Set2f("u_dst_size", (float)tw, (float)th);
+    {
+        VkPipeState st;
+        st.Blend(VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE);
+        st.layout_id = m_vk->l_dyn_light;
+        if (!pl.Bind(st)) return;
+        if (!core.BindVertices(m_rt_light_verts.data(), m_rt_light_verts.size() * sizeof(float))) return;
+        vkCmdDraw(core.Cmd(), (uint32_t)(m_rt_light_verts.size() / 10), 1, 0, 0);
+    }
+    /* the world times its light */
+    VkProgram& pc = m_vk->post_light;
+    pc.SetTexture("u_scene", copy);
+    pc.SetTexture("u_light", acc);
+    core.BeginPass(color, nullptr, nullptr, false);
+    core.SetViewport(0.0f, 0.0f, (float)tw, (float)th);
+    core.SetScissorEnabled(false);
+    pc.Set2f("u_dst_size", (float)tw, (float)th);
+    pc.Set1f("u_keep", light_keep(m_rt_light));
+    VkPipeState st;
+    st.layout_id = m_vk->l_post_light;
+    if (!pc.Bind(st)) return;
+    core.BindVertices(k_post_quad, sizeof(k_post_quad));
+    vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+}
+
+void VkWorldViewRenderer::ApplyDepthFog(bool supersampled)
+{
+    if ((m_vk == nullptr) || (m_rt_fog <= 0) || !m_vk->fog.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    VkCore& core = *m_vk->core;
+    if (!core.depth_sampleable)
+        return;
+    VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
+    VkImageObj* depth = supersampled ? vk()->TargetDepth(m_ss_rt_handle) : vk()->ScreenDepth();
+    VkImageObj* copy = vk()->TargetColor(m_fog_rt_handle);
+    if ((color == nullptr) || (depth == nullptr) || (copy == nullptr) || (copy->width != color->width) ||
+        (copy->height != color->height))
+        return;
+    const int tw = color->width, th = color->height;
+    core.CopyImage(*color, *copy, tw, th);
+    VkProgram& p = m_vk->fog;
+    p.SetTexture("u_scene", copy);
+    p.SetTexture("u_depth", depth);
+    core.BeginPass(color, nullptr, nullptr, false);
+    core.SetViewport(0.0f, 0.0f, (float)tw, (float)th);
+    core.SetScissorEnabled(false);
+    float vp[4], debug = 0.0f;
+    fog_uniform_values(tw, th, vp, debug);
+    p.Set2f("u_dst_size", (float)tw, (float)th);
+    p.Set4f(p.Uniform("u_view"), vp[0], vp[1], vp[2], vp[3]);
+    p.Set3f(p.Uniform("u_fog_colour"), m_rt_fog_colour[0], m_rt_fog_colour[1], m_rt_fog_colour[2]);
+    p.Set1f("u_fog", fog_strength(m_rt_fog));
+    p.Set1f("u_debug", debug);
+    VkPipeState st;
+    st.layout_id = m_vk->l_fog;
+    if (!p.Bind(st)) return;
+    core.BindVertices(k_post_quad, sizeof(k_post_quad));
+    vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+}
+
+void VkWorldViewRenderer::ApplyGrade()
+{
+    if ((m_vk == nullptr) || !grade_wanted() || !m_vk->grade.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    VkCore& core = *m_vk->core;
+    VkImageObj* copy = vk()->TargetColor(m_fxaa_rt_handle);
+    VkImageObj* screen = vk()->ScreenColor();
+    if ((copy == nullptr) || (screen == nullptr) || (copy->width != m_full_screen_w) || (copy->height != m_full_screen_h))
+        return;
+    core.CopyImage(*screen, *copy, m_full_screen_w, m_full_screen_h);
+    vk()->BindScreen();
+    core.SetViewport(0.0f, 0.0f, (float)m_full_screen_w, (float)m_full_screen_h);
+    core.SetScissorEnabled(false);
+    float vp[4], vignette = 0.0f, grain = 0.0f;
+    grade_uniform_values(vp, vignette, grain);
+    static const float flat[8] = { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    const float* g = m_rt_grade_on ? m_rt_grade : flat;
+    VkProgram& p = m_vk->grade;
+    p.SetTexture("u_scene", copy);
+    p.Set2f("u_dst_size", (float)m_full_screen_w, (float)m_full_screen_h);
+    p.Set3f(p.Uniform("u_lift"), g[0], g[1], g[2]);
+    p.Set3f(p.Uniform("u_gain"), g[3], g[4], g[5]);
+    p.Set1f("u_saturation", g[6]);
+    p.Set1f("u_contrast", g[7]);
+    p.Set4f(p.Uniform("u_view"), vp[0], vp[1], vp[2], vp[3]);
+    p.Set1f("u_vignette", vignette);
+    p.Set1f("u_grain", grain);
+    p.Set1f("u_frame", (float)(m_rt_grain_frame++ & 1023u));
+    VkPipeState st;
+    st.layout_id = m_vk->l_grade;
+    if (!p.Bind(st)) return;
+    core.BindVertices(k_post_quad, sizeof(k_post_quad));
+    vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+}
+
+void VkWorldViewRenderer::ApplyAntiAliasing()
+{
+    if ((m_vk == nullptr) || !m_rt_fxaa || !m_vk->post_fxaa.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    VkCore& core = *m_vk->core;
+    VkImageObj* copy = vk()->TargetColor(m_fxaa_rt_handle);
+    VkImageObj* screen = vk()->ScreenColor();
+    if ((copy == nullptr) || (screen == nullptr) || (copy->width != m_full_screen_w) || (copy->height != m_full_screen_h))
+        return;
+    /* the picture so far copied out, then drawn back smoothed */
+    core.CopyImage(*screen, *copy, m_full_screen_w, m_full_screen_h);
+    vk()->BindScreen();
+    core.SetViewport(0.0f, 0.0f, (float)m_full_screen_w, (float)m_full_screen_h);
+    core.SetScissorEnabled(false);
+    VkProgram& p = m_vk->post_fxaa;
+    p.SetTexture("u_scene", copy);
+    p.Set2f("u_size", (float)m_full_screen_w, (float)m_full_screen_h);
+    VkPipeState st;
+    st.layout_id = m_vk->l_post_fxaa;
+    if (!p.Bind(st)) return;
+    core.BindVertices(k_post_quad, sizeof(k_post_quad));
+    vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
 }
 
 bool VkWorldViewRenderer::BeginLensCapture(const float* clear_rgba)

@@ -48,6 +48,8 @@ void world_progress_first_turn(void);
 void world_progress_new_player(PlayerNumber plyr_idx);
 /** Each world turn (server or single player): test hooks. */
 void world_progress_turn(void);
+/** A computer keeper just set up: its rooms, spells, traps and doors are the nearest human keeper's. */
+void world_progress_keeper_set_up(PlayerNumber plyr_idx);
 /** A thin client's turn: its test hook (reading books goes through packets). */
 void world_progress_client_turn(void);
 

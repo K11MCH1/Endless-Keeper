@@ -151,6 +151,8 @@ struct RendererVulkan::Impl {
     bool lost_reported = false;
 
     bool fg_lens_captured = false;
+    bool fg_supersampled = false; // (Endless Keeper: the world went into the supersampling target)
+    bool fg_world_drawn = false;  // (the 3D view had something to draw this frame)
 
     std::string screenshot_path;
     int         screenshot_fmt = 0;
@@ -766,6 +768,11 @@ void RendererVulkan::FGBeginWorldCapture()
     frame_clear_colour(m_impl->frames[m_impl->render_idx], clear_rgba);
     m_impl->core.last_pass = "lens capture";
     m_impl->fg_lens_captured = m_impl->world.BeginLensCapture(clear_rgba);
+    /* Endless Keeper: supersampling (not under a possession lens, which has its own capture) */
+    m_impl->fg_supersampled = !m_impl->fg_lens_captured && m_impl->world.BeginSupersample(clear_rgba);
+    m_impl->fg_world_drawn = m_impl->world.HasWorldThisFrameRT();
+    m_impl->world.BeginHeatMask(m_impl->fg_world_drawn && !m_impl->fg_lens_captured, m_impl->fg_supersampled);
+    m_impl->ui.SetWorldRenderScale(m_impl->world.RenderScaleX(), m_impl->world.RenderScaleY());
 }
 
 void RendererVulkan::FGExecuteWorld()
@@ -787,6 +794,33 @@ void RendererVulkan::FGResolveWorldCapture()
     {
         m_impl->core.last_pass = "lens composite";
         m_impl->world.ResolveLensComposite();
+    }
+    /* Endless Keeper: depth fog into the world's target, the supersampled world scaled down, then anti-aliased,
+       before the UI is drawn over it */
+    if (m_impl->fg_world_drawn && !m_impl->fg_lens_captured)
+    {
+        m_impl->core.last_pass = "dynamic lighting";
+        m_impl->world.ApplyDynamicLight(m_impl->fg_supersampled);
+        m_impl->core.last_pass = "heat shimmer";
+        m_impl->world.ApplyHeatShimmer(m_impl->fg_supersampled);
+        m_impl->core.last_pass = "depth fog";
+        m_impl->world.ApplyDepthFog(m_impl->fg_supersampled);
+    }
+    if (m_impl->fg_supersampled)
+    {
+        m_impl->core.last_pass = "supersampling";
+        m_impl->world.ResolveSupersample();
+    }
+    m_impl->fg_supersampled = false;
+    m_impl->ui.SetWorldRenderScale(1.0f, 1.0f);
+    if (m_impl->fg_world_drawn)
+    {
+        m_impl->core.last_pass = "anti-aliasing";
+        m_impl->world.ApplyAntiAliasing();
+        m_impl->core.last_pass = "bloom";
+        m_impl->world.ApplyBloom();
+        m_impl->core.last_pass = "colour grading";
+        m_impl->world.ApplyGrade();
     }
 }
 

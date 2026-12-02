@@ -29,6 +29,7 @@
 #include "bflib_basics.h"
 #include "bflib_fileio.h"
 #include "bflib_math.h"
+#include <math.h>
 #include "bflib_planar.h"
 #include "bflib_render.h"
 #include "bflib_sprite.h"
@@ -75,6 +76,8 @@
 
 #include "world_colours.h"
 #include "world_misdeeds.h"
+#include "world_particles.h"
+#include "world_dynlight.h"
 #include "world_boss.h"
 #include "world_boss_roles.h"
 #include "world_migrate.h"
@@ -822,6 +825,62 @@ static TbBool map_block_has_rendered_abyss(const struct Map *mapblk, MapSubtlCoo
     return cube_is_abyss(game.top_cube[get_abyss_wall_column(get_map_column(mapblk), mapblk, stl_x, stl_y)->floor_texture]);
 }
 
+/* Endless Keeper: ambient occlusion (keeperfx.cfg AMBIENT_OCCLUSION, 2026-12-02). A corner of the map's subtile grid at
+   cube level lev is surrounded by a 4x4 block of columns (the four touching it count 20, the twelve round them 7); the
+   cubes filled at the level below and the level above it are added up. Any flat floor or flat wall fills the same
+   amount (a plane halves the block); more than that means a hollow: the corner where a wall meets the floor, a nook, the
+   floor a subtile away from a wall. Those corners darken by how much more, and the faces blend it across, so walls sit
+   in a soft shadow where they meet the ground. Ground below level 0 and unrevealed columns count as filled.
+   m0..m3 are the four touching columns' solid masks as the engine read them; (stl_x, stl_y) is the column right of and
+   above the corner, as in the fill_in_points loops. */
+static void engine_ao_corner(MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned long m0, unsigned long m1,
+    unsigned long m2, unsigned long m3, unsigned short *mul)
+{
+    static const short ao_step[4] = {0, 13, 20, 28}; /* darkening per 1/20 cube of hollow, in 1/(256*20) */
+    unsigned long ring[12];
+    int nr = 0;
+    for (int dy = -1; dy <= 2; dy++)
+        for (int dx = -2; dx <= 1; dx++)
+        {
+            if ((dx >= -1) && (dx <= 0) && (dy >= 0) && (dy <= 1))
+                continue;
+            unsigned long m = 0xff;
+            struct Map *mapblk = get_map_block_at(stl_x + dx, stl_y + dy);
+            if (!map_block_invalid(mapblk) && map_block_revealed(mapblk, my_player_number))
+                m = get_map_column(mapblk)->solidmask;
+            ring[nr++] = m;
+        }
+    const int flat = 4 * 20 + 12 * 7; /* any flat surface */
+    for (int lev = 0; lev <= COLUMN_STACK_HEIGHT; lev++)
+    {
+        int filled = 0;
+        for (int k = lev - 1; k <= lev; k++)
+        {
+            if (k < 0)
+            {
+                filled += flat;
+                continue;
+            }
+            if (k >= COLUMN_STACK_HEIGHT)
+                continue;
+            filled += 20 * (int)(((m0 >> k) & 1) + ((m1 >> k) & 1) + ((m2 >> k) & 1) + ((m3 >> k) & 1));
+            for (int r = 0; r < 12; r++)
+                filled += 7 * (int)((ring[r] >> k) & 1);
+        }
+        long m = 256;
+        if (filled > flat)
+            m = 256 - (long)ao_step[ambient_occlusion_level] * (filled - flat) / 20;
+        mul[lev] = (unsigned short)((m < 77) ? 77 : m);
+    }
+}
+
+static inline long engine_ao_shade(long lightness, const unsigned short *mul, long lev)
+{
+    if ((ambient_occlusion_level <= 0) || (ambient_occlusion_level > 3) || (lev < 0) || (lev > COLUMN_STACK_HEIGHT))
+        return lightness;
+    return (lightness * mul[lev]) >> 8;
+}
+
 static void fill_in_abyss_points_parallel(struct WibbleTable *wibl, struct EngineCol *ecol, int32_t eview_w, int32_t hview_y, int32_t hview_z, int32_t dview_h, int32_t dview_z, int32_t lightness)
 {
     ecol->cors[COLUMN_STACK_HEIGHT + 1] = ecol->cors[0];
@@ -871,6 +930,7 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
     struct Map *mapblk;
     struct Column *col;
     unsigned long pfulmask_or;
+    unsigned long ao_prev0 = 0, ao_prev1 = 0; /* the previous corner's two columns, for engine_ao_shade */
     unsigned long pfulmask_and;
     int32_t abyss_mask = 0;
     {
@@ -891,6 +951,8 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
             abyss_mask |= map_block_has_rendered_abyss(mapblk, stl_x - 1, stl_y);
         }
         pfulmask_or = mask_cur | mask_yp;
+        ao_prev0 = mask_cur;
+        ao_prev1 = mask_yp;
         pfulmask_and = mask_cur & mask_yp;
     }
 
@@ -928,6 +990,12 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
         fulmask_and = nfulmask_and & pfulmask_and;
         pfulmask_or = nfulmask_or;
         pfulmask_and = nfulmask_and;
+        const unsigned long ao_m0 = ao_prev0, ao_m1 = ao_prev1;
+        ao_prev0 = mask_cur;
+        ao_prev1 = mask_yp;
+        unsigned short ao_mul[COLUMN_STACK_HEIGHT + 1];
+        if ((ambient_occlusion_level > 0) && (ambient_occlusion_level <= 3))
+            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul);
         int lightness;
         lightness = 0;
         if ((fulmask_or & 0x10000) == 0)
@@ -958,7 +1026,7 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
                 lightness = 0;
             if (lightness > 16128)
                 lightness = 16128;
-            ecord->shade_intensity = lightness;
+            ecord->shade_intensity = engine_ao_shade(lightness, ao_mul, (long)(ecord - ecol->cors));
             wibl += 2;
             hpos += COORD_PER_STL;
             rotpers(ecord, &camera_matrix);
@@ -1043,6 +1111,7 @@ static void fill_in_points_cluedo(struct Camera *cam, long bstl_x, long bstl_y, 
     struct Map *mapblk;
     struct Column *col;
     unsigned long pfulmask_or;
+    unsigned long ao_prev0 = 0, ao_prev1 = 0; /* the previous corner's two columns, for engine_ao_shade */
     unsigned long pfulmask_and;
     int32_t abyss_mask = 0;
     {
@@ -1069,6 +1138,8 @@ static void fill_in_points_cluedo(struct Camera *cam, long bstl_x, long bstl_y, 
             }
         }
         pfulmask_or = mask_cur | mask_yp;
+        ao_prev0 = mask_cur;
+        ao_prev1 = mask_yp;
         pfulmask_and = mask_cur & mask_yp;
     }
     long view_z;
@@ -1154,6 +1225,12 @@ static void fill_in_points_cluedo(struct Camera *cam, long bstl_x, long bstl_y, 
         fulmask_and = nfulmask_and & pfulmask_and;
         pfulmask_or = nfulmask_or;
         pfulmask_and = nfulmask_and;
+        const unsigned long ao_m0 = ao_prev0, ao_m1 = ao_prev1;
+        ao_prev0 = mask_cur;
+        ao_prev1 = mask_yp;
+        unsigned short ao_mul[COLUMN_STACK_HEIGHT + 1];
+        if ((ambient_occlusion_level > 0) && (ambient_occlusion_level <= 3))
+            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul);
         int lightness;
         lightness = 0;
         if ((fulmask_or & 0x10000) == 0)
@@ -1187,7 +1264,7 @@ static void fill_in_points_cluedo(struct Camera *cam, long bstl_x, long bstl_y, 
                 lightness = 0;
             if (lightness > 16128)
                 lightness = 16128;
-            ecord->shade_intensity = lightness;
+            ecord->shade_intensity = engine_ao_shade(lightness, ao_mul, (long)(ecord - ecol->cors));
             if (ecord->z < 32) {
                 ecord->z = 0;
             } else
@@ -1272,6 +1349,7 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
     struct Map *mapblk;
     struct Column *col;
     unsigned long pfulmask_or;
+    unsigned long ao_prev0 = 0, ao_prev1 = 0; /* the previous corner's two columns, for engine_ao_shade */
     unsigned long pfulmask_and;
     int32_t abyss_mask = 0;
     {
@@ -1299,6 +1377,8 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
                 mask_yp = 0;
         }
         pfulmask_or = mask_cur | mask_yp;
+        ao_prev0 = mask_cur;
+        ao_prev1 = mask_yp;
         pfulmask_and = mask_cur & mask_yp;
     }
 
@@ -1395,6 +1475,12 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
         fulmask_and = nfulmask_and & pfulmask_and;
         pfulmask_or = nfulmask_or;
         pfulmask_and = nfulmask_and;
+        const unsigned long ao_m0 = ao_prev0, ao_m1 = ao_prev1;
+        ao_prev0 = mask_cur;
+        ao_prev1 = mask_yp;
+        unsigned short ao_mul[COLUMN_STACK_HEIGHT + 1];
+        if ((ambient_occlusion_level > 0) && (ambient_occlusion_level <= 3))
+            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul);
         int lightness;
         lightness = 0;
         if ((fulmask_or & 0x10000) == 0)
@@ -1426,7 +1512,7 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
                 lightness = 0;
             if (lightness > 15872)
                 lightness = 15872;
-            ecord->shade_intensity = lightness;
+            ecord->shade_intensity = engine_ao_shade(lightness, ao_mul, (long)(ecord - ecol->cors));
             if (ecord->z < 32) {
                 ecord->z = 0;
             } else
@@ -4959,6 +5045,61 @@ static void draw_support_outline(const struct Thing *thing, short x, short y, un
     lbSpriteReMapPtr = remap_now;
 }
 
+/** SPRITE_RELIEF (2026-12-02): where the light on this thing's sprite comes from. The lights near it (static and
+ *  moving, walked as find_closest_lights() does) are summed as directions, each weighted by its intensity and how far
+ *  inside its radius the thing stands, so lights on opposite sides cancel; the camera's rotation (camera_matrix, the
+ *  rotation part of rotpers) turns the sum into screen space: x right, y down, z toward the viewer. */
+static void sprite_relief_light(const struct Thing *thing)
+{
+    if (sprite_relief_level == 0)
+        return;
+    const double tx = thing->mappos.x.val, ty = thing->mappos.y.val, tz = thing->mappos.z.val + 160.0;
+    double sx = 0.0, sy = 0.0, sz = 0.0, total = 0.0;
+    const long lists[2] = {game.thing_lists[TngList_StaticLights].index, game.thing_lists[TngList_DynamLights].index};
+    for (int li = 0; li < 2; li++)
+    {
+        long i = lists[li];
+        unsigned long k = 0;
+        while (i > 0)
+        {
+            const struct Light *lgt = &game.lish.lights[i];
+            i = lgt->next_in_list;
+            if (++k > LIGHTS_COUNT)
+                break;
+            if (((lgt->flags & LgtF_Allocated) == 0) || (lgt->radius == 0) || (lgt->intensity == 0))
+                continue;
+            const double dx = (double)lgt->mappos.x.val - tx;
+            const double dy = (double)lgt->mappos.y.val - ty;
+            const double dz = (double)lgt->mappos.z.val - tz;
+            const double r = lgt->radius;
+            if ((dx >= r) || (dx <= -r) || (dy >= r) || (dy <= -r))
+                continue;
+            const double dist = sqrt(dx * dx + dy * dy + dz * dz);
+            if ((dist < 96.0) || (dist >= r))   // its own light, or out of reach
+                continue;
+            const double fall = 1.0 - dist / r;
+            const double w = (lgt->intensity / 32.0) * fall * fall;
+            sx += w * dx / dist;
+            sy += w * dy / dist;
+            sz += w * dz / dist;
+            total += w;
+        }
+    }
+    if (total <= 0.0)
+        return;
+    // engine coordinates: x = map x, y = height, z = -map y
+    const double ex = sx, ey = sz, ez = -sy;
+    const double cx = camera_matrix.r[0].v[0] * ex + camera_matrix.r[0].v[1] * ey + camera_matrix.r[0].v[2] * ez;
+    const double cy = camera_matrix.r[1].v[0] * ex + camera_matrix.r[1].v[1] * ey + camera_matrix.r[1].v[2] * ez;
+    const double cz = camera_matrix.r[2].v[0] * ex + camera_matrix.r[2].v[1] * ey + camera_matrix.r[2].v[2] * ez;
+    const double len = sqrt(cx * cx + cy * cy + cz * cz);
+    if (len <= 0.0)
+        return;
+    const double strength = sqrt(sx * sx + sy * sy + sz * sz);
+    RendererSetCurrentSpriteLight((float)(cx / len), (float)(-cy / len), (float)(-cz / len),
+                                  (float)((strength > 1.0) ? 1.0 : strength));
+}
+
 void draw_fastview_mapwho(struct Camera *cam, struct BucketKindJontySprite *jspr)
 {
     unsigned short flg_mem;
@@ -5066,6 +5207,7 @@ void draw_fastview_mapwho(struct Camera *cam, struct BucketKindJontySprite *jspr
         if ((ustate->view_type == PVT_CreatureContrl) || (ustate->view_type == PVT_CreaturePasngr))
             wants_outline = 0;
         RendererSetCurrentSpriteContext((int)thing->owner, wants_outline);
+        sprite_relief_light(thing);
     }
 
     if (animation_sprite_id_invalid(animation_sprite))
@@ -6857,6 +6999,8 @@ static void draw_view_map_plane(struct Camera *cam, long aposc, long bposc, long
     }
 }
 
+static void water_map_frame(struct Camera *cam);
+
 void draw_view(struct Camera *cam, unsigned char a2)
 {
     long zoom_mem;
@@ -6948,6 +7092,9 @@ void draw_view(struct Camera *cam, unsigned char a2)
             process_isometric_map_volume_box(x, y, z, my_player_number);
     }
     world_fill_draw_marks(x, y, z, 0, NULL, 0); /* endless worlds: the Fill room's marks */
+    world_particles_iso(cam, cells_away); /* Endless Keeper: embers, dust, sparks (keeperfx.cfg PARTICLES) */
+    world_dynlight_iso(cam, cells_away);  /* Endless Keeper: coloured lights (keeperfx.cfg DYNAMIC_LIGHTING) */
+    water_map_frame(cam);                 /* Endless Keeper: the water's glints stay on the water (WATER_EFFECTS) */
 
     WorldViewRenderer_DrawIsometricView();
     cam->zoom = zoom_mem;//TODO [zoom] remove when all cam->zoom will be changed to camera_zoom
@@ -7158,6 +7305,72 @@ static TbBool convert_world_coord_to_front_view_screen_coord(struct Coord3d* pos
 
 /** Endless Keeper (third-person Possession, 2026-11-28): like map_to_screen for the 3D view just drawn, but false for a
  *  point behind the camera (the perspective view's divide makes those land anywhere). Screen pixels, window included. */
+/** Endless Keeper (WATER_EFFECTS): a ground point in view pixels (the tiles' own units), either camera. */
+static TbBool water_view_point(struct Camera *cam, long x, long y, float *vx, float *vy)
+{
+    int32_t sx, sy;
+    if (cam->view_mode == PVM_FrontView)
+    {
+        struct Coord3d pos;
+        memset(&pos, 0, sizeof(pos));
+        pos.x.val = x;
+        pos.y.val = y;
+        int32_t sz;
+        if (!convert_world_coord_to_front_view_screen_coord(&pos, cam, &sx, &sy, &sz))
+            return false;
+    }
+    else
+    {
+        struct EngineCoord coord = {0};
+        coord.x = x - map_x_pos;
+        coord.y = 0 - map_z_pos;
+        coord.z = map_y_pos - y;
+        rotpers(&coord, &camera_matrix);
+        if (coord.z < 32)
+            return false;
+        sx = coord.view_width;
+        sy = coord.view_height;
+    }
+    *vx = (float)sx;
+    *vy = (float)sy;
+    return true;
+}
+
+/** Endless Keeper (WATER_EFFECTS, 2026-12-02): tells the renderer where the ground under the view lies (three points
+ *  round the camera, a slab apart, projected as the tiles are), so the water's sheen and glints are laid on the water
+ *  and not on the screen; user 2026-12-02: "white shapes that move with the camera" over water. HEAT_SHIMMER uses it
+ *  too, so the waves over lava move with the lava ("lava warps while the camera pans"). */
+static void water_map_frame(struct Camera *cam)
+{
+    if (((water_effects_level == 0) && (heat_shimmer_level == 0)) || (cam == NULL))
+        return;
+    const long cx = cam->mappos.x.val, cy = cam->mappos.y.val, d = COORD_PER_STL * STL_PER_SLB;
+    float x0, y0, x1, y1, x2, y2;
+    if (!water_view_point(cam, cx, cy, &x0, &y0) || !water_view_point(cam, cx + d, cy, &x1, &y1) ||
+        !water_view_point(cam, cx, cy + d, &x2, &y2))
+    {
+        RendererSetWaterMap(NULL);
+        return;
+    }
+    /* view pixels -> map: invert the 2x2 the two slab steps make on the screen */
+    const float a = x1 - x0, b = x2 - x0, c = y1 - y0, e = y2 - y0;
+    const float det = a * e - b * c;
+    if (fabsf(det) < 1.0f)
+    {
+        RendererSetWaterMap(NULL);
+        return;
+    }
+    const float k = (float)d / 8.0f;   /* a slab step in texels (32 a subtile, 256 map units) */
+    float m[6];
+    m[0] = k * e / det;
+    m[1] = -k * b / det;
+    m[3] = -k * c / det;
+    m[4] = k * a / det;
+    m[2] = (float)cx / 8.0f - (m[0] * x0 + m[1] * y0);
+    m[5] = (float)cy / 8.0f - (m[3] * x0 + m[4] * y0);
+    RendererSetWaterMap(m);
+}
+
 TbBool map_to_screen_in_front(const struct Coord3d *pos, int32_t *screen_x, int32_t *screen_y)
 {
     struct EngineCoord coord = {0};
@@ -7195,6 +7408,41 @@ TbBool map_to_screen(struct Coord3d *pos, int32_t *screen_x, int32_t *screen_y)
     *screen_x = local_state.engine_window_x + x;
     *screen_y = local_state.engine_window_y + y;
     return x >= 0 && y >= 0 && x < local_state.engine_window_width && y < local_state.engine_window_height;
+}
+
+TbBool engine_project_point(long wx, long wy, long wz, long *scr_x, long *scr_y, long *bucket)
+{
+    return engine_project_point_margin(wx, wy, wz, 48, scr_x, scr_y, bucket);
+}
+
+void engine_view_size(long *w, long *h)
+{
+    const long ps = (pixel_size > 0) ? pixel_size : 1;
+    *w = local_state.engine_window_width / ps;
+    *h = local_state.engine_window_height / ps;
+}
+
+TbBool engine_project_point_margin(long wx, long wy, long wz, long margin, long *scr_x, long *scr_y, long *bucket)
+{
+    struct EngineCoord ecor;
+    memset(&ecor, 0, sizeof(ecor));
+    ecor.x = wx - map_x_pos;
+    ecor.z = map_y_pos - wy;
+    ecor.y = wz - map_z_pos;
+    rotpers(&ecor, &camera_matrix);
+    if (ecor.z <= 64)
+        return false;
+    *bucket = lens_mode ? (ecor.z - 64) / 16 : (ecor.z - 64) / 16 - 6;
+    if (*bucket < 0) *bucket = 0;
+    if (*bucket > BUCKETS_COUNT - 1) *bucket = BUCKETS_COUNT - 1;
+    const long ps = (pixel_size > 0) ? pixel_size : 1;
+    *scr_x = ecor.view_width / ps;
+    *scr_y = ecor.view_height / ps;
+    /* off the view (with a margin): not wanted */
+    const long w = local_state.engine_window_width / ps, h = local_state.engine_window_height / ps;
+    if ((*scr_x < -margin) || (*scr_y < -margin) || (*scr_x > w + margin) || (*scr_y > h + margin))
+        return false;
+    return true;
 }
 
 static void add_thing_sprite_to_polypool(struct Thing *thing, long scr_x, long scr_y, long a4, long bckt_idx)
@@ -8262,6 +8510,7 @@ void draw_jonty_mapwho(struct BucketKindJontySprite *jspr)
         if ((ustate->view_type == PVT_CreatureContrl) || (ustate->view_type == PVT_CreaturePasngr))
             wants_outline = 0;
         RendererSetCurrentSpriteContext((int)thing->owner, wants_outline);
+        sprite_relief_light(thing);
     }
     if (render_sprite_debug_fn)
     {
@@ -9376,6 +9625,7 @@ void draw_frontview_engine(struct Camera *cam)
         stl_y += y_step2[qdrant];
     }
 
+    water_map_frame(cam);   /* Endless Keeper: the water's glints stay on the water (WATER_EFFECTS) */
     WorldViewRenderer_DrawFrontView(cam);
     LbScreenLoadGraphicsWindow(&grwnd);
     cam->zoom = zoom_mem;//TODO [zoom] remove when all cam->zoom will be changed to camera_zoom

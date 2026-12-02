@@ -1,4 +1,5 @@
 #include "pre_inc.h"
+#include "kfx/renderer/RenderScale.h"
 #include "kfx/renderer/opengl/GLUIRenderer.h"
 #include "kfx/renderer/opengl/GLSpriteAtlas.h"
 #include "kfx/renderer/opengl/GLTextRenderer.h"
@@ -946,7 +947,9 @@ void GLUIRenderer::DrawWorldSpriteLayerRT()
     if (scissor)
     {
         glEnable(GL_SCISSOR_TEST);
-        glScissor(m_game_vp_x, m_screen_h - m_game_vp_y - m_game_vp_h, m_game_vp_w, m_game_vp_h);
+        int cx = m_game_vp_x, cy = m_screen_h - m_game_vp_y - m_game_vp_h, cw = m_game_vp_w, ch = m_game_vp_h;
+        ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch); // (supersampling)
+        glScissor(cx, cy, cw, ch);
     }
     // Depth-tested against world geometry -- creature status should occlude behind walls
     FlushQuadLayer(m_quads[(int)IRUILayer::WorldOverlay], /*depth_test=*/true);
@@ -959,7 +962,9 @@ void GLUIRenderer::DrawWorldOverlayFlatLayerRT()
     if (scissor)
     {
         glEnable(GL_SCISSOR_TEST);
-        glScissor(m_game_vp_x, m_screen_h - m_game_vp_y - m_game_vp_h, m_game_vp_w, m_game_vp_h);
+        int cx = m_game_vp_x, cy = m_screen_h - m_game_vp_y - m_game_vp_h, cw = m_game_vp_w, ch = m_game_vp_h;
+        ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch); // (supersampling)
+        glScissor(cx, cy, cw, ch);
     }
     // Not depth-tested -- room flags/floating text always draw over world
     // geometry (matches develop's WorldOverlayFlat semantics).

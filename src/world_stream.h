@@ -209,6 +209,12 @@ int world_stamp_count(void);
 TbBool world_stamps_overlap(int64_t x1, int64_t y1, int64_t x2, int64_t y2);
 /** The engine slab of a world slab, when it is on the map now (a loaded page, or inside the window). */
 TbBool world_engine_slab(int64_t wx, int64_t wy, MapSlabCoord *ex, MapSlabCoord *ey);
+/** Dig marks anywhere (2026-12-02): is the engine slab's ground loaded (always, outside a paged world); a mark on ground
+ *  that is not loaded is held (add) or let go (!add), true when the slab is not loaded (the caller does nothing more);
+ *  is one held there for the player. */
+TbBool world_slab_loaded(MapSlabCoord slb_x, MapSlabCoord slb_y);
+TbBool world_dig_mark_unloaded(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx, TbBool add);
+TbBool world_dig_mark_held(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx);
 /** A computer keeper of the world (world_keeper_ai.c): its record, by its player slot. */
 struct WorldKeeperInfo {
     int index;

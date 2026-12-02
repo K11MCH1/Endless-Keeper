@@ -2352,10 +2352,19 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
     const TbBool is_levelup = (thing->model == lore_model) && (wrl_of_levelup_kind(kind) >= 0);
     const TbBool is_lore = (kind >= WORLD_LORE_KIND_FIRST) || is_levelup;
     const PlayerNumber plyr_idx = player->id_number;
-    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || !world_player_is_human(plyr_idx))
-        return true; /* books are for human keepers */
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx == PLAYER_GOOD) || (plyr_idx == game.neutral_player_num))
+        return true;
+    /* computer keepers read books too since 2026-12-02 (the user: "if they get Spellbooks from raiders, outposts and
+       fortresses or any other way, they're game to unlock more"): no lore offer, the first option is taken */
+    const TbBool computer = !world_player_is_human(plyr_idx);
+    if (computer && (!player_is_keeper(plyr_idx) || is_lore))
+        return true; /* (lore offers are a human's) */
     struct WprPlayer *wp = &wpr_players[plyr_idx];
     struct Coord3d pos = thing->mappos;
+    if ((kind == WORLD_OUTPOST_BOOK_KIND) && computer && library_buildable(plyr_idx))
+    {
+        /* a computer keeper's outpost book with a Library: read like any book */
+    } else
     if (kind == WORLD_OUTPOST_BOOK_KIND)
     {
         /* the first one teaches the Library (there is none to take it to); after that the imps take them there */
@@ -2450,8 +2459,10 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
     static int automatic = -1;
     if (automatic < 0)
         automatic = ((getenv("KFX_WORLD_PROGRESS") != NULL) && (strcmp(getenv("KFX_WORLD_PROGRESS"), "auto") == 0)) ? 1 : 0;
-    if ((wpr_mode == 2) || automatic || (k == 1) || (lore_model <= 0))
+    if ((wpr_mode == 2) || automatic || (k == 1) || (lore_model <= 0) || computer)
     {
+        if (computer)
+            SYNCLOG("World progress: computer keeper %d learns %s from a grade %d book", (int)plyr_idx, opt_label(opt[0]), grade);
         take_option(plyr_idx, opt[0], &pos, circle);
         wbk_learned(plyr_idx, opt[0]);
         return true;
@@ -2490,18 +2501,24 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
 /******************************************************************************/
 /* test hooks */
 
-/** KFX_WORLD_BOOKS="n[,grade]": at turn 30, n research books beside every human keeper's heart. */
+/** KFX_WORLD_BOOKS="n[,grade[,turn]]": at turn 30 (or that turn), n research books beside every human keeper's heart. */
 static void test_books(void)
 {
     static int want = -1, grade = 1;
+    static long at = 30;
     if (want < 0)
     {
         const char *v = getenv("KFX_WORLD_BOOKS");
         want = (v != NULL) ? atoi(v) : 0;
-        if ((v != NULL) && (strchr(v, ',') != NULL))
-            grade = atoi(strchr(v, ',') + 1);
+        const char *c = (v != NULL) ? strchr(v, ',') : NULL;
+        if (c != NULL)
+        {
+            grade = atoi(c + 1);
+            if (strchr(c + 1, ',') != NULL)
+                at = atol(strchr(c + 1, ',') + 1);
+        }
     }
-    if ((want <= 0) || (game.play_gameturn != 30))
+    if ((want <= 0) || ((long)game.play_gameturn != at))
         return;
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
     {
@@ -2517,6 +2534,46 @@ static void test_books(void)
             world_progress_drop_books(heart->mappos.x.stl.num + 3 + (i % 5), heart->mappos.y.stl.num + 3 + (i / 5),
                 (grade > 0) ? grade : 1 + (i % 5), i % WgB_COUNT, 1);
         }
+    }
+}
+
+/** KFX_WORLD_KEEPERBOOKS="T[,n[,grade]]": at turn T, n (3) research books of that grade (2) beside every computer keeper's
+ *  heart, for its Hand to read (books teach computer keepers since 2026-12-02). */
+static void test_keeper_books(void)
+{
+    static long at = -2;
+    static int want = 3, grade = 2;
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_KEEPERBOOKS");
+        at = -1;
+        if (v != NULL)
+        {
+            at = atol(v);
+            const char *c = strchr(v, ',');
+            if (c != NULL)
+            {
+                want = max(1, atoi(c + 1));
+                c = strchr(c + 1, ',');
+                if (c != NULL)
+                    grade = max(1, min(atoi(c + 1), 5));
+            }
+        }
+    }
+    if ((at < 0) || ((long)game.play_gameturn != at))
+        return;
+    for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
+    {
+        if (world_player_is_human(p) || (p == PLAYER_GOOD) || (p == game.neutral_player_num) || !player_is_keeper(p))
+            continue;
+        const struct Thing *heart = find_players_dungeon_heart(p);
+        if (!thing_exists(heart))
+            continue;
+        for (int i = 0; i < want; i++)
+            world_progress_drop_books(heart->mappos.x.stl.num + 3 + (i % 3), heart->mappos.y.stl.num + 3 + (i / 3), grade,
+                i % WgB_COUNT, 1);
+        SYNCLOG("World progress: test switch KFX_WORLD_KEEPERBOOKS: %d grade %d books beside computer keeper %d's heart", want,
+            grade, (int)p);
     }
 }
 
@@ -3223,85 +3280,109 @@ TbBool world_progress_book_teaches(PlayerNumber plyr_idx, PowerKind pwkind)
  *  automatically unlock them as Player progresses"). The level script gave them everything: a keeper's Library held
  *  the books of every spell and its Workshop made every trap, for the player to take. Each computer keeper's rooms,
  *  spells, traps and doors are set to those of the human keeper whose heart is nearest its own, now and whenever that
- *  keeper learns something; its creatures are its own (pools and biomes). */
+ *  keeper learns something; its creatures are its own (pools and biomes). Its rooms: the whole roster since 2026-12-02. */
+/** Computer keepers' rooms, spells, traps and doors follow the human keeper nearest them (the user, 2026-11-18: "Enemy
+ *  Keepers are currently a massive source for unlocking rooms, traps, spells. Make sure they work within the same rules as
+ *  the Player ... automatically unlock them as Player progresses"; the level script gave them everything). Since
+ *  2026-12-02 (the user: "Rooms, Traps and Spells follow me. But if they get Spellbooks from raiders, outposts and
+ *  fortresses or any other way, they're game to unlock more"): a keeper set up gets exactly the human's (exact); after that
+ *  whatever the human learns is added and nothing is taken away, so what it learns itself (books it reads, its Library's
+ *  research) stays. Rooms follow too again (the whole roster from the morning of 2026-12-02 is gone). */
+static TbBool mirror_pending[PLAYERS_MAX]; /* set up with no human keeper about yet: the first copy is exact (not saved) */
+
+static void mirror_one(PlayerNumber c, TbBool exact)
+{
+    if ((c < 0) || (c >= PLAYERS_COUNT) || (c >= PLAYERS_MAX) || (c == PLAYER_GOOD) || (c == game.neutral_player_num) || world_player_is_human(c) ||
+        !player_exists(get_player(c)))
+        return;
+    struct Dungeon *cd = get_players_num_dungeon(c);
+    struct Thing *cheart = find_players_dungeon_heart(c);
+    if (dungeon_invalid(cd) || !thing_exists(cheart))
+        return;
+    /* the human keeper nearest it */
+    PlayerNumber h = -1;
+    long best = LONG_MAX;
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    {
+        if (!world_player_is_human(p) || !player_exists(get_player(p)))
+            continue;
+        struct Thing *hh = find_players_dungeon_heart(p);
+        if (!thing_exists(hh))
+            continue;
+        /* (in 64 bits, at most LONG_MAX: `long` is 32-bit on Windows and the square wrapped from ~15,450 slabs apart, so
+           the "nearest" human could be a far one: audit 2026-11-28) */
+        const int64_t dx = (int64_t)hh->mappos.x.stl.num - cheart->mappos.x.stl.num, dy = (int64_t)hh->mappos.y.stl.num - cheart->mappos.y.stl.num;
+        const long d = (dx * dx + dy * dy > (int64_t)LONG_MAX) ? LONG_MAX : (long)(dx * dx + dy * dy);
+        if (d < best)
+        {
+            best = d;
+            h = p;
+        }
+    }
+    if (h < 0)
+    {
+        if (exact)
+            mirror_pending[c] = true;
+        return;
+    }
+    const struct Dungeon *hd = get_players_num_dungeon(h);
+    if (dungeon_invalid(hd))
+        return;
+    if (mirror_pending[c])
+        exact = true;
+    mirror_pending[c] = false;
+    int rooms = 0, powers = 0, traps = 0;
+    for (RoomKind r = 1; r < game.conf.slab_conf.room_types_count; r++)
+    {
+        const long want_res = (hd->room_resrchable[r] || (!exact && cd->room_resrchable[r])) ? 1 : 0;
+        const long want_av = (((hd->room_buildable[r] & 1) != 0) || (!exact && ((cd->room_buildable[r] & 1) != 0))) ? 1 : 0;
+        if ((cd->room_resrchable[r] != want_res) || ((cd->room_buildable[r] & 1) != want_av))
+        {
+            set_room_available(c, r, want_res, want_av);
+            rooms++;
+        }
+    }
+    for (PowerKind pw = 1; pw < game.conf.magic_conf.power_types_count; pw++)
+    {
+        const TbBool have_av = (cd->magic_level[pw] > 0);
+        const TbBool want_av = (hd->magic_level[pw] > 0) || (!exact && have_av);
+        const unsigned char want_res = (hd->magic_resrchable[pw] || (!exact && cd->magic_resrchable[pw])) ? 1 : 0;
+        if ((cd->magic_resrchable[pw] != want_res) || (want_av != have_av))
+        {
+            set_power_available(c, pw, want_res, want_av ? 1 : 0);
+            powers++;
+        }
+    }
+    for (int k = 1; k < TRAPDOOR_TYPES_MAX; k++)
+    {
+        const unsigned char tw = (hd->mnfct_info.trap_build_flags[k] | (exact ? 0 : cd->mnfct_info.trap_build_flags[k])) & MnfBldF_Manufacturable;
+        if ((cd->mnfct_info.trap_build_flags[k] & MnfBldF_Manufacturable) != tw)
+        {
+            cd->mnfct_info.trap_build_flags[k] = (unsigned char)((cd->mnfct_info.trap_build_flags[k] & ~MnfBldF_Manufacturable) | tw);
+            traps++;
+        }
+        const unsigned char dw = (hd->mnfct_info.door_build_flags[k] | (exact ? 0 : cd->mnfct_info.door_build_flags[k])) & MnfBldF_Manufacturable;
+        if ((cd->mnfct_info.door_build_flags[k] & MnfBldF_Manufacturable) != dw)
+        {
+            cd->mnfct_info.door_build_flags[k] = (unsigned char)((cd->mnfct_info.door_build_flags[k] & ~MnfBldF_Manufacturable) | dw);
+            traps++;
+        }
+    }
+    if (rooms + powers + traps > 0)
+        SYNCLOG("World progress: computer keeper %d %s player %d knows: %d rooms, %d spells, %d traps and doors changed",
+            (int)c, exact ? "starts with what" : "learns what", (int)h, rooms, powers, traps);
+}
+
 static void mirror_computer_keepers(void)
 {
     for (PlayerNumber c = 0; c < PLAYERS_COUNT; c++)
-    {
-        if ((c == PLAYER_GOOD) || (c == game.neutral_player_num) || world_player_is_human(c) || !player_exists(get_player(c)))
-            continue;
-        struct Dungeon *cd = get_players_num_dungeon(c);
-        struct Thing *cheart = find_players_dungeon_heart(c);
-        if (dungeon_invalid(cd) || !thing_exists(cheart))
-            continue;
-        /* the human keeper nearest it */
-        PlayerNumber h = -1;
-        long best = LONG_MAX;
-        for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
-        {
-            if (!world_player_is_human(p) || !player_exists(get_player(p)))
-                continue;
-            struct Thing *hh = find_players_dungeon_heart(p);
-            if (!thing_exists(hh))
-                continue;
-            /* (in 64 bits, at most LONG_MAX: `long` is 32-bit on Windows and the square wrapped from ~15,450 slabs apart, so
-               the "nearest" human could be a far one: audit 2026-11-28) */
-            const int64_t dx = (int64_t)hh->mappos.x.stl.num - cheart->mappos.x.stl.num, dy = (int64_t)hh->mappos.y.stl.num - cheart->mappos.y.stl.num;
-            const long d = (dx * dx + dy * dy > (int64_t)LONG_MAX) ? LONG_MAX : (long)(dx * dx + dy * dy);
-            if (d < best)
-            {
-                best = d;
-                h = p;
-            }
-        }
-        if (h < 0)
-            continue;
-        const struct Dungeon *hd = get_players_num_dungeon(h);
-        if (dungeon_invalid(hd))
-            continue;
-        int rooms = 0, powers = 0, traps = 0;
-        for (RoomKind r = 1; r < game.conf.slab_conf.room_types_count; r++)
-        {
-            /* (a rival pair's keeper also builds more of a room kind it has: its war needs endgame-size rooms, the user,
-               2026-11-25, "if they need bigger rooms, any room, that they build another one"; world_keeper_ai.c;
-               set_room_available keeps a room buildable only with a research value) */
-            const TbBool rival_own = world_rivals_is_rival(c) && dungeon_has_room(cd, r);
-            const long want_res = (rival_own && (hd->room_resrchable[r] == 0)) ? 1 : hd->room_resrchable[r];
-            const long want_av = ((hd->room_buildable[r] & 1) || rival_own) ? 1 : 0;
-            if ((cd->room_resrchable[r] != want_res) || ((cd->room_buildable[r] & 1) != want_av))
-            {
-                set_room_available(c, r, want_res, want_av);
-                rooms++;
-            }
-        }
-        for (PowerKind pw = 1; pw < game.conf.magic_conf.power_types_count; pw++)
-        {
-            const TbBool want_av = (hd->magic_level[pw] > 0), have_av = (cd->magic_level[pw] > 0);
-            if ((cd->magic_resrchable[pw] != hd->magic_resrchable[pw]) || (want_av != have_av))
-            {
-                set_power_available(c, pw, hd->magic_resrchable[pw], want_av ? 1 : 0);
-                powers++;
-            }
-        }
-        for (int k = 1; k < TRAPDOOR_TYPES_MAX; k++)
-        {
-            const unsigned char tw = hd->mnfct_info.trap_build_flags[k] & MnfBldF_Manufacturable;
-            if ((cd->mnfct_info.trap_build_flags[k] & MnfBldF_Manufacturable) != tw)
-            {
-                cd->mnfct_info.trap_build_flags[k] = (unsigned char)((cd->mnfct_info.trap_build_flags[k] & ~MnfBldF_Manufacturable) | tw);
-                traps++;
-            }
-            const unsigned char dw = hd->mnfct_info.door_build_flags[k] & MnfBldF_Manufacturable;
-            if ((cd->mnfct_info.door_build_flags[k] & MnfBldF_Manufacturable) != dw)
-            {
-                cd->mnfct_info.door_build_flags[k] = (unsigned char)((cd->mnfct_info.door_build_flags[k] & ~MnfBldF_Manufacturable) | dw);
-                traps++;
-            }
-        }
-        if (rooms + powers + traps > 0)
-            SYNCLOG("World progress: computer keeper %d knows what player %d knows: %d rooms, %d spells, %d traps and"
-                " doors changed", (int)c, (int)h, rooms, powers, traps);
-    }
+        mirror_one(c, false);
+}
+
+void world_progress_keeper_set_up(PlayerNumber plyr_idx)
+{
+    if (world_progress_active())
+        mirror_one(plyr_idx, true);
 }
 
 void world_progress_turn(void)
@@ -3339,6 +3420,7 @@ void world_progress_turn(void)
     if (!world_progress_active())
         return;
     test_books();
+    test_keeper_books();
     test_read_books();
     test_room_levels();
     wrl_time_turn(); /* levels by time (2026-11-22) */

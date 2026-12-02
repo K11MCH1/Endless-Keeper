@@ -135,6 +135,57 @@ extern unsigned char window_style;
 #define UI_SCALE_PERCENT_MIN 50
 #define UI_SCALE_PERCENT_MAX 300
 extern unsigned short ui_scale_percent;
+/** Endless Keeper: the 3D view's anti-aliasing and supersampling (the user, 2026-12-02; the launcher's Graphics page),
+ *  OpenGL and Vulkan only. ANTI_ALIASING=ON smooths its edges with FXAA before the UI is drawn over it; SUPERSAMPLING=150
+ *  or 200 draws it at that percent of the screen's size and scales it down (sharper distant ground, no shimmer);
+ *  OFF = 100. The UI is never scaled. */
+#define SUPERSAMPLING_PERCENT_MIN 100
+#define SUPERSAMPLING_PERCENT_MAX 200
+extern unsigned char anti_aliasing_on;
+extern unsigned short supersampling_percent;
+/** Endless Keeper: BLOOM, the soft glow round bright things in the 3D view (2026-12-02): 0 off, 1 low, 2 medium,
+ *  3 high. OpenGL and Vulkan; drawn after the anti-aliasing, before the UI. */
+extern unsigned char bloom_level;
+/** Endless Keeper (2026-12-02): COLOUR_GRADING (each biome's mood, world_grade.c), VIGNETTE and FILM_GRAIN (0 off,
+ *  1 low, 2 medium, 3 high) over the 3D view, after the bloom. OpenGL and Vulkan. */
+extern unsigned char colour_grading_on;
+extern unsigned char vignette_level;
+extern unsigned char film_grain_level;
+/** Endless Keeper (2026-12-02): DEPTH_FOG (0 off .. 3 high): distant ground fades into the biome's haze, before the
+ *  anti-aliasing. OpenGL and Vulkan. */
+extern unsigned char depth_fog_level;
+/** Endless Keeper (2026-12-02): HEAT_SHIMMER (0 off .. 3 high): the air over lava wavers. OpenGL and Vulkan. */
+extern unsigned char heat_shimmer_level;
+/** Endless Keeper (2026-12-02): PARTICLES (0 off .. 3 high): embers, dig dust, sparks (world_particles.c). */
+extern unsigned char particles_level;
+/** Endless Keeper (2026-12-02): DYNAMIC_LIGHTING (0 off .. 3 high): coloured lights (world_dynlight.c), and the
+ *  tiles' darkness a multiply instead of the palette's fade tables. */
+extern unsigned char dynamic_light_level;
+/** Endless Keeper (2026-12-02): RELIEF (0 off .. 3 high): tiles shaded by their AI-made depth maps
+ *  (fxdata/tiledepth.dat, kfx/renderer/TileDepth.cpp). */
+extern unsigned char relief_level;
+/** Endless Keeper (2026-12-02): AMBIENT_OCCLUSION (0 off .. 3 high): grid corners darkened by the cubes round them
+ *  (engine_ao_shade in engine_render.c), on every renderer. */
+extern unsigned char ambient_occlusion_level;
+/** Endless Keeper (2026-12-02): SOFT_SHADOWS (0 off .. 3 high): creatures' shadows blurred, sharp at the feet and
+ *  softer and fainter further out (SHADOW_FRAGMENT_SHADER; OpenGL and Vulkan). */
+extern unsigned char soft_shadows_level;
+/** Endless Keeper (2026-12-02): WATER_EFFECTS (0 off .. 3 high): water tiles (cubes.cfg water) ripple and catch
+ *  moving glints in the world shader (OpenGL and Vulkan). */
+extern unsigned char water_effects_level;
+/** Endless Keeper (2026-12-02): EDGE_SMOOTHING (0 off, 1 XBRZ, 2 NEURAL): sprites drawn enlarged get their
+ *  stair-steps rounded, or are enlarged by a small network trained on the game's sprites (KSPR_SMOOTH_GLSL,
+ *  KsprNeural.h; OpenGL and Vulkan). */
+extern unsigned char edge_smoothing_mode;
+/** Endless Keeper (2026-12-02): SPRITE_RELIEF (0 off .. 3 high): creatures and objects get AI-made height maps
+ *  (fxdata/spritedepth.dat, SpriteDepth.cpp) and are shaded by the direction of their nearby lights (engine_render.c
+ *  sprite_relief_light, KSPR_RELIEF_GLSL; OpenGL and Vulkan). */
+extern unsigned char sprite_relief_level;
+/** u_srelief for the sprite shaders: 0 off, else how strongly the lights shape the sprites. */
+float sprite_relief_uniform(void);
+/** u_smooth for the sprite shaders: 0 off, 1 on, 2 on with the rounded corners shown (test switch KFX_EDGE_DEBUG),
+ *  3 the neural upscaler. */
+float edge_smoothing_uniform(void);
 /** Endless Keeper: POSSESSION_VIEW=THIRD (or THIRD_FAR, farther back) starts every Possession behind the creature (the
  *  user, 2026-11-28); the C key goes round first person, behind and farther behind. enum PossessionView. */
 extern unsigned char possession_third_person_default;

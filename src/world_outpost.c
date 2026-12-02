@@ -2402,10 +2402,14 @@ void world_outpost_survey(int64_t range)
         (long long)range, text);
 }
 
+static TbBool op_nearest_unlooted; /* (world_outpost_nearest_unbeaten) */
+static int op_nearest_flags;
+
 TbBool world_outpost_nearest(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, int64_t *ex, int64_t *ey, int *odx,
     int *ody, int64_t *hx, int64_t *hy, int64_t *gx, int64_t *gy)
 {
     static struct OpPlan found; /* a copy: the cache moves on while the regions are looked at */
+    op_nearest_flags = 0;
     const struct OpPlan *best = NULL;
     int64_t best_d = 0;
     const int64_t rx0 = op_floor_div(wx, OP_REGION), ry0 = op_floor_div(wy, OP_REGION);
@@ -2420,12 +2424,15 @@ TbBool world_outpost_nearest(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, i
                     continue;
                 st = op_decide_outpost(rx, ry, INT32_MIN, INT32_MIN); /* a test asks: decide it now */
             }
+            if (op_nearest_unlooted && (st != NULL) && ((st->flags & OPF_Looted) != 0))
+                continue;
             const struct OpPlan *p = op_plan_of(st);
             if (p == NULL)
                 continue;
             const int64_t dx = p->x0 + p->n / 2 - wx, dy = p->y0 + p->n / 2 - wy;
             if ((best == NULL) || (dx * dx + dy * dy < best_d))
             {
+                op_nearest_flags = (st != NULL) ? st->flags : 0;
                 found = *p;
                 best = &found;
                 best_d = dx * dx + dy * dy;
@@ -3200,6 +3207,20 @@ TbBool world_outposts_load(const uint8_t *buf, size_t len)
     }
     op_on = true;
     return true;
+}
+
+/** The nearest outpost whose heart has not fallen (an enemy keeper's raids, 2026-12-03: it raided one outpost 20 times);
+ *  *opened: its entrance door is broken. */
+TbBool world_outpost_nearest_unbeaten(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, int64_t *ex, int64_t *ey,
+    TbBool *opened)
+{
+    int odx, ody;
+    int64_t hx, hy, gx, gy;
+    op_nearest_unlooted = true;
+    const TbBool r = world_outpost_nearest(wx, wy, x0, y0, ex, ey, &odx, &ody, &hx, &hy, &gx, &gy);
+    op_nearest_unlooted = false;
+    *opened = r && ((op_nearest_flags & OPF_Opened) != 0);
+    return r;
 }
 
 #ifdef __cplusplus

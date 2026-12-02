@@ -55,6 +55,7 @@ public:
         float    alpha;     // 1.0 / transpar4 / transpar8
         float    z_ndc;     // pre-computed NDC depth
         uint32_t flags;     // bit0 = flip_h, bit1 = glow, bit2 = darken pass
+        float    light[4];  // SPRITE_RELIEF: light direction (screen) + strength
     };
 
     /** Consecutive instances drawn with one blend: added, or subtracted for the darken pass. */
@@ -82,6 +83,10 @@ public:
         const unsigned char* data;
         int src_w, src_h;
     };
+    /** Soft shadows (SOFT_SHADOWS): the softness for the level (0 = the hard shadow), and the quad widened round the
+     *  sprite so its blur has room: corners and UVs taken further out along the quad's own bilinear mapping. */
+    static float shadow_softness();
+    static void soften_shadow_quad(const ShadowSubmission& in, float soft, float x[4], float y[4], float u[4], float v[4]);
 
     GLWorldViewRenderer() = default;
     ~GLWorldViewRenderer() override;
@@ -174,6 +179,43 @@ public:
 
     virtual void ResolveLensComposite();
 
+    // ── Endless Keeper: supersampling and anti-aliasing of the 3D view (the user, 2026-12-02) ──
+    // keeperfx.cfg SUPERSAMPLING (percent) and ANTI_ALIASING, the launcher's Graphics page. Render thread, inside the
+    // frame graph's world bracket: BeginSupersample before the world, ResolveSupersample after its layers, then
+    // ApplyAntiAliasing; the UI is drawn after them at the screen's own size.
+
+    /** The 3D view has something to draw this frame (render thread, before GPURenderNow; menus have nothing). */
+    bool HasWorldThisFrameRT() const { return !m_rt_draw_cmds.empty(); }
+    /** The world goes into the bigger target this frame: true = it is bound and cleared, and the world's
+     *  viewports are scaled (RenderScaleX/Y) until ResolveSupersample. */
+    virtual bool BeginSupersample(const float* clear_rgba);
+    /** The big picture scaled down onto the screen; the scale is 1 again. */
+    virtual void ResolveSupersample();
+    /** FXAA over the screen (the world only: the UI is not drawn yet). */
+    virtual void ApplyAntiAliasing();
+    /** Bloom over the screen (after the anti-aliasing, before the UI). */
+    virtual void ApplyBloom();
+    /** Colour grading, vignette and film grain over the screen (after the bloom, before the UI). */
+    virtual void ApplyGrade();
+    /** Depth fog over the 3D view, before the supersampling's resolve and the anti-aliasing (into the supersampling
+     *  target when it was drawn there). */
+    virtual void ApplyDepthFog(bool supersampled);
+    /** Heat shimmer: before the 3D view is drawn, whether lava marks itself this frame (it needs the world's target
+     *  copy at the right size); after it, the shimmer itself (before the depth fog). */
+    virtual bool BeginHeatMask(bool wanted, bool supersampled);
+    virtual void ApplyHeatShimmer(bool supersampled);
+    /** Dynamic lighting (RT, first of the world's own passes): the lights into the light buffer, the 3D view
+     *  multiplied by it. */
+    virtual void ApplyDynamicLight(bool supersampled);
+    void SetWaterMap(const float* m6) override;
+    void AddLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r, float g, float b,
+                  float strength) override;
+    /** Particles (game thread): one soft dot into this frame's commands. */
+    void AddParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b, float a,
+                     bool additive) override;
+    float RenderScaleX() const { return m_rs_x; }
+    float RenderScaleY() const { return m_rs_y; }
+
     /** Submit one keeper-sprite (creature/object) for GPU rendering.*/
     void SubmitKeeperSprite(const struct SpriteScale* scale,
                             const unsigned char* data, int src_w, int src_h, int32_t content_h,
@@ -254,6 +296,9 @@ protected:
     void DrawKeeperSpriteGL(const IRWorldKeeperSpriteCmd& cmd);
 
     virtual bool init_lens_shaders();
+    virtual bool init_post_shaders();   // (supersampling, anti-aliasing; after init_lens_shaders: its quad)
+    void EnsurePostTargets();           // GT, FlipBuffers: the targets for this frame's settings
+    void world_viewport(int x, int y_gl, int w, int h);   // glViewport at the render scale
     void free_lens_resources();  // called from free_gl_resources()
     void ensure_lens_fbo(int w, int h);
     virtual void upload_lens_textures_if_dirty();
@@ -354,6 +399,9 @@ protected:
     GLint  m_kspr_loc_sprite    = -1;
     GLint  m_kspr_loc_palette   = -1;
     GLint  m_kspr_loc_alpha     = -1;
+    GLint  m_kspr_loc_smooth    = -1;  // u_smooth (EDGE_SMOOTHING)
+    GLint  m_kspr_loc_srelief   = -1;  // u_srelief (SPRITE_RELIEF)
+    GLint  m_kspr_loc_slight    = -1;  // u_slight
     GLint  m_kspr_loc_z_ndc     = -1;
 
     GpuResourceHandle m_kspr_glow_shader_handle = kInvalidGpuResource;
@@ -407,6 +455,9 @@ protected:
     GLint  m_kspr_atlas_loc_z_ndc    = -1;
     GLint  m_kspr_atlas_loc_layer    = -1;
     GLint  m_kspr_atlas_loc_clut_v   = -1;
+    GLint  m_kspr_atlas_loc_smooth   = -1;  // u_smooth (EDGE_SMOOTHING)
+    GLint  m_kspr_atlas_loc_srelief  = -1;  // u_srelief (SPRITE_RELIEF)
+    GLint  m_kspr_atlas_loc_slight   = -1;  // u_slight
 
     // Additive-glow variant of the atlas shader
     GpuResourceHandle m_kspr_atlas_glow_shader_handle = kInvalidGpuResource;
@@ -436,6 +487,8 @@ protected:
     GpuResourceHandle m_kspr_inst_geom_handle = kInvalidGpuResource;
     GLint  m_kspr_inst_loc_viewport = -1;
     GLint  m_kspr_inst_loc_palette_xform = -1;
+    GLint  m_kspr_inst_loc_smooth = -1;  // u_smooth (EDGE_SMOOTHING)
+    GLint  m_kspr_inst_loc_srelief = -1;  // u_srelief (SPRITE_RELIEF)
     std::vector<KsprInstance> m_kspr_instances;  // RT: batch scratch
     std::vector<KsprInstanceRun> m_kspr_instance_runs;  // RT: batch scratch
 
@@ -482,6 +535,66 @@ protected:
     int m_lens_scene_gt_w = 0, m_lens_scene_gt_h = 0; // GT: size last committed at
 
     GpuResourceHandle m_lens_quad_geom_handle = kInvalidGpuResource; // shared unit quad, all three passes
+
+    // Endless Keeper: supersampling (RGBA8 + depth, the screen x SUPERSAMPLING%) and the anti-aliasing's copy of
+    // the screen (RGBA8)
+    GpuResourceHandle m_ss_rt_handle = kInvalidGpuResource;
+    int m_ss_gt_w = 0, m_ss_gt_h = 0;       // GT: size last committed at
+    GpuResourceHandle m_fxaa_rt_handle = kInvalidGpuResource; // (the screen's copy: anti-aliasing, bloom)
+    int m_fxaa_gt_w = 0, m_fxaa_gt_h = 0;   // GT
+    static const int k_bloom_levels = 5;    // 1/2 .. 1/32 of the screen
+    GpuResourceHandle m_bloom_down[k_bloom_levels] = {}, m_bloom_up[k_bloom_levels - 1] = {}; // RGBA16F
+    int m_bloom_gt_w = 0, m_bloom_gt_h = 0; // GT: the screen size the chain was made for
+    int m_rt_bloom = 0;                     // RT: bloom level this frame (0 = off)
+    GpuResourceHandle m_post_bloom_down_handle = kInvalidGpuResource, m_post_bloom_up_handle = kInvalidGpuResource,
+                      m_post_bloom_comp_handle = kInvalidGpuResource;
+    static float bloom_strength(int level);
+    GpuResourceHandle m_post_grade_handle = kInvalidGpuResource;
+    bool m_rt_grade_on = false;             // RT: colour grading this frame
+    float m_rt_grade[8] = {};               // RT: lift rgb, gain rgb, saturation, contrast (world_grade_current)
+    int m_rt_vignette = 0, m_rt_grain = 0;  // RT: levels this frame
+    unsigned m_rt_grain_frame = 0;          // RT: counts frames (the grain moves)
+    bool grade_wanted() const { return m_rt_grade_on || (m_rt_vignette > 0) || (m_rt_grain > 0); }
+    void grade_uniform_values(float vp[4], float& vignette, float& grain) const;
+    GpuResourceHandle m_post_fog_handle = kInvalidGpuResource;
+    GpuResourceHandle m_fog_rt_handle = kInvalidGpuResource; // (the world target's copy: colour and depth)
+    int m_fog_gt_w = 0, m_fog_gt_h = 0;     // GT
+    int m_rt_fog = 0;                       // RT: depth fog level this frame
+    float m_rt_fog_colour[3] = {};          // RT
+    static float fog_strength(int level);
+    GpuResourceHandle m_post_heat_handle = kInvalidGpuResource;
+    GLint m_loc_heat_mask = -1;             // u_heat_mask (the tile shader)
+    int m_rt_heat = 0;                      // RT: heat shimmer level this frame
+    bool m_rt_heat_mask = false;            // RT: lava marks itself in the tiles drawn now
+    float m_rt_time = 0.0f;                 // RT: seconds, for the shimmer's waves
+    bool m_heat_tiles_on = false;           // GT: lava tiles get +4096 on a_tile
+    unsigned char m_heat_tiles[4096] = {};  // GT: 1 = a lava texture block
+    bool m_water_tiles_on = false;          // GT: water tiles get +8192 on a_tile (WATER_EFFECTS)
+    unsigned char m_water_tiles[4096] = {}; // GT: 1 = a water texture block
+    static float water_strength();
+    void heat_uniform_values(int target_w, int target_h, float& amp, float& scale, float& debug, float origin[2]) const;
+    GpuResourceHandle m_particle_handle = kInvalidGpuResource;        // program
+    GpuResourceHandle m_particle_geom_handle = kInvalidGpuResource;   // dynamic VBO
+    const std::vector<float>* m_rt_particles = nullptr;                // RT: this frame's (GPURenderNow)
+    GpuResourceHandle m_dyn_light_handle = kInvalidGpuResource;       // program: one light into the buffer
+    GpuResourceHandle m_post_light_handle = kInvalidGpuResource;      // program: the view times the buffer
+    GpuResourceHandle m_light_rt_handle = kInvalidGpuResource;        // RGBA16F light buffer, the world's size
+    int m_light_gt_w = 0, m_light_gt_h = 0;                           // GT
+    int m_rt_light = 0;                                               // RT: dynamic lighting level this frame
+    std::vector<float> m_rt_light_verts;                              // RT: this frame's lights (GPURenderNow)
+    float m_rt_water_map[7] = {};                                     // RT: this frame's ground map (WorldCommandBuffers)
+    static float light_keep(int level);
+    /** RELIEF's strength (0 off). */
+    static float relief_strength();
+    /** RT, at the end of the world pass (its viewport and depth still bound): the particles. */
+    virtual void draw_particles();
+    void fog_uniform_values(int target_w, int target_h, float vp[4], float& debug) const;
+    static void bloom_size(int screen, int level, int& out);
+    int m_rt_ss_w = 0, m_rt_ss_h = 0;       // RT: this frame's supersampling size (0 = off)
+    bool m_rt_fxaa = false;                 // RT: anti-aliasing this frame
+    float m_rs_x = 1.0f, m_rs_y = 1.0f;     // RT: the scale the world is being drawn at now
+    GpuResourceHandle m_post_down_handle = kInvalidGpuResource, m_post_fxaa_handle = kInvalidGpuResource;
+    GLint m_post_down_loc_dst = -1, m_post_down_loc_scale = -1, m_post_fxaa_loc_size = -1;
 
     GpuResourceHandle m_lens_shader_mist_handle = kInvalidGpuResource;
     GLint  m_lens_mist_loc_src_x = -1, m_lens_mist_loc_view_size = -1;

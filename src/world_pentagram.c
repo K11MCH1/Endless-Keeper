@@ -777,9 +777,15 @@ void world_pentagram_xp(PlayerNumber plyr_idx, enum WpgXpKind kind, long base, i
 {
     if (!world_mode_active() || (base <= 0) || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
         return;
-    /* humans, and since 2026-12-01 the world's computer keepers by the same rules (their points: world_keeper_ai.c) */
-    if (!world_player_is_human(plyr_idx) && !world_keeper_ai_earns_xp(plyr_idx))
+    /* humans only: the world's computer keepers earned by the same rules from 2026-12-01; since 2026-12-02 their level
+       follows the nearest human's instead (the user: "Let them level up as Player levels up"; world_keeper_ai.c
+       kai_follow_level), so they earn none of their own; an admin's grant still reaches them */
+    if (!world_player_is_human(plyr_idx))
+    {
+        if ((kind == WpgXp_Admin) && world_keeper_ai_earns_xp(plyr_idx))
+            world_add_player_xp(plyr_idx, (uint32_t)base);
         return;
+    }
     if (kind == WpgXp_Admin)
     {
         world_add_player_xp(plyr_idx, (uint32_t)base);

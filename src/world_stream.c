@@ -221,6 +221,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_SETPIECES 0x32435053u /* "SPC2": the set pieces decided (world_setpiece.c) */
 #define WORLD_EXTRA_SPSCRIPTS 0x31535053u /* "SPS1": the set pieces' scripts (after SPC2) */
 #define WORLD_EXTRA_SOCIAL 0x31434F53u   /* "SOC1": the Social list: players, keepers met, friends, requests (world_social.c) */
+#define WORLD_EXTRA_DIGMARKS 0x314D4744u /* "DGM1": dig marks on ground that is not loaded (world_stream.c, wdm_*) */
 static void world_extras_reset(void);
 #define WORLD_COOPSEATS_MAGIC 0x31535043u /* "CPS1": optional, after COP1 (last): co-op seats (partner token, played at) */
 #define WORLD_MAX_PORTALS 65536
@@ -4188,6 +4189,7 @@ static void setup_keepers(void)
         game.conf.rules[p].gameplay.heart_required = 1;
         wk->set_up = 1;
         world_keeper_ai_slot_taken(p, k); /* its Pentagram XP and web (2026-12-01) */
+        world_progress_keeper_set_up(p); /* the nearest human's rooms, spells and traps (2026-12-02) */
         if (wk->state < WKSt_Passive)
             wk->state = WKSt_Passive;
         SYNCLOG("World: keeper@%d,%d set up as player %d (passive, threat radius %d)", (int)wk->id.start_cx,
@@ -5565,6 +5567,8 @@ static TbBool cm_trace_on(void)
 }
 
 /** Loads one world chunk into a new page. */
+static void wdm_chunk_loaded(int32_t ecx, int32_t ecy);
+
 static TbBool cm_load_chunk(int64_t cx, int64_t cy, uint32_t now)
 {
     const int32_t ecx = engine_chunk_of(cx), ecy = engine_chunk_of(cy);
@@ -5596,6 +5600,7 @@ static TbBool cm_load_chunk(int64_t cx, int64_t cy, uint32_t now)
     const int64_t t2 = world_prof_now();
     const int64_t tr2 = cm_trace_on() ? get_time_tick_ns() : 0;
     cm_refresh_chunk(ecx, ecy);
+    wdm_chunk_loaded(ecx, ecy); /* (dig marks held while it was away; marks on what can't be dug cleared) */
     if (tr0 != 0)
         SYNCLOG("CMTRACE L %ld %ld %c %ld %ld %ld nav %ld ceil %ld light %ld panel %ld", (long)cx, (long)cy, cm_data_source,
             (long)((tr1 - tr0) / 1000), (long)((tr2 - tr1) / 1000), (long)((get_time_tick_ns() - tr2) / 1000),
@@ -8925,6 +8930,25 @@ static void world_log_dig_tasks(const char *when)
  *  sixth number n it is marked again every n turns, as a player keeps marking a road, and the log says how far from
  *  the heart the imps have been. Only read in world levels. */
 /** Test hook KFX_WORLD_TESTGOLD="dx,dy,w,h": at turn 25 the earth there (slabs from player 0's heart) is gold. */
+/** Test hook KFX_WORLD_TESTZOOM="zoom[@T]": this machine's dungeon view zooms to zoom (520 far to 12000 near) at turn
+ *  T (default 40), for close-up screenshots of the 3D view's effects. */
+static void world_testzoom(void)
+{
+    const char *env = getenv("KFX_WORLD_TESTZOOM");
+    const char *at = (env != NULL) ? strchr(env, '@') : NULL;
+    if ((env == NULL) || (game.play_gameturn != (GameTurn)((at != NULL) ? atol(at + 1) : 40)))
+        return;
+    const long zoom = atol(env);
+    struct UserState *ustate = get_user_state(get_my_user());
+    if ((zoom <= 0) || user_state_invalid(ustate))
+        return;
+    struct DungeonCamera pose = ustate->dungeon_camera;
+    pose.zoom[false] = (int32_t)zoom;
+    ustate->dungeon_camera = pose;
+    sync_local_camera_pose(get_my_user(), &pose);
+    SYNCLOG("World test: view zooms to %ld", zoom);
+}
+
 static void world_testgold(void)
 {
     const char *env = getenv("KFX_WORLD_TESTGOLD");
@@ -8935,6 +8959,14 @@ static void world_testgold(void)
     int dx = 0, dy = 0, w = 0, h = 0;
     if (sscanf(env, "%d,%d,%d,%d", &dx, &dy, &w, &h) < 4)
         return;
+    /* ",w" or ",l" after the size: water or lava instead of gold (the WATER_EFFECTS / HEAT_SHIMMER test scenes);
+     * ",f": the earth becomes player 0's fortified walls with their banners (the RELIEF emblem test scene);
+     * ",fN": player N's walls (other keeper colours use other tile textures) */
+    const char *fw = strchr(env, 'f');
+    const TbBool walls = (fw != NULL);
+    const PlayerNumber wall_owner = ((fw != NULL) && (fw[1] >= '0') && (fw[1] <= '9')) ? (PlayerNumber)(fw[1] - '0') : PLAYER0;
+    const SlabKind slab_kind = walls ? SlbT_WALLDRAPE :
+        ((strchr(env, 'w') != NULL) ? SlbT_WATER : ((strchr(env, 'l') != NULL) ? SlbT_LAVA : SlbT_GOLD));
     struct Dungeon *dungeon = get_players_num_dungeon(PLAYER0);
     struct Thing *heart = dungeon_invalid(dungeon) ? INVALID_THING : thing_get(dungeon->dnheart_idx);
     if (!thing_exists(heart))
@@ -8945,12 +8977,17 @@ static void world_testgold(void)
         for (int x = 0; x < w; x++)
         {
             const MapSlabCoord sx = hx + dx + x, sy = hy + dy + y;
-            if (slab_coords_invalid(sx, sy) || (get_slabmap_block(sx, sy)->kind != SlbT_EARTH))
+            if (slab_coords_invalid(sx, sy))
                 continue;
-            place_slab_type_on_map(SlbT_GOLD, slab_subtile_center(sx), slab_subtile_center(sy), game.neutral_player_num, 0);
+            /* gold goes into earth; water and lava onto open floor */
+            const SlabKind was = get_slabmap_block(sx, sy)->kind;
+            if (((slab_kind == SlbT_GOLD) || walls) ? (was != SlbT_EARTH) : ((was != SlbT_PATH) && (was != SlbT_CLAIMED)))
+                continue;
+            place_slab_type_on_map(slab_kind, slab_subtile_center(sx), slab_subtile_center(sy),
+                walls ? wall_owner : game.neutral_player_num, 0);
             made++;
         }
-    SYNCLOG("World test: %d earth slabs at heart%+d,%+d (%dx%d) are gold", made, dx, dy, w, h);
+    SYNCLOG("World test: %d slabs at heart%+d,%+d (%dx%d) are %s", made, dx, dy, w, h, walls ? "fortified walls" : ((slab_kind == SlbT_WATER) ? "water" : ((slab_kind == SlbT_LAVA) ? "lava" : "gold")));
 }
 
 /** Test hook KFX_WORLD_EXPLORE="dig_turns,party_turns[,reach]": makes player 0 explore, for unattended balance
@@ -12230,6 +12267,7 @@ void world_process_turn(void)
     world_reaper_turn(); /* the Heart's Reaper while he is out */
     world_outposts_turn();
     world_testgold();
+    world_testzoom();
     world_tagdig();
     world_explore_hook();
     world_sendimp();
@@ -12758,6 +12796,194 @@ struct WorldExtra {
     TbBool (*load)(const uint8_t *buf, size_t len);
     void (*reset)(void);
 };
+/******************************************************************************/
+/* Dig marks anywhere (the user, 2026-12-02: "Allow Players and ai to highlight for digging anywhere. If the slab is valid
+   for digging, then should not pose a big deal"; "when the chunk loads and the highlights turn out to be on Impenetrable
+   walls or anything that can't be dug, clear them"): a mark on ground that is not loaded is held here by world slab and
+   owner (tag_blocks_for_digging_in_area / untag_..., map_blocks.c) and put on the map when its chunk loads, if the slab
+   can be dug then; when a chunk loads, every keeper's mark in it on what can't be dug (rock, lava, ...; gems are mined)
+   is taken off. Marks on loaded ground that unloads go with the chunk's record as before. Saved (DGM1). */
+#define WORLD_DIGMARKS_MAX 16384
+struct WorldDigMark
+{
+    int64_t wx, wy;
+    uint8_t owner, used;
+};
+static struct WorldDigMark wdm[WORLD_DIGMARKS_MAX];
+static int wdm_top;   /* entries in use lie below this */
+static int wdm_count; /* entries in use */
+
+TbBool world_slab_loaded(MapSlabCoord slb_x, MapSlabCoord slb_y)
+{
+    if (!W.active || !world_paged)
+        return true;
+    return (wp_page_of_slab(slb_x, slb_y) != NULL);
+}
+
+TbBool world_dig_mark_unloaded(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx, TbBool add)
+{
+    if (world_slab_loaded(slb_x, slb_y) || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return false;
+    int64_t wx, wy;
+    world_slab_to_world(slb_x, slb_y, &wx, &wy);
+    int free_i = -1;
+    for (int i = 0; i < wdm_top; i++)
+    {
+        if (!wdm[i].used)
+        {
+            if (free_i < 0)
+                free_i = i;
+            continue;
+        }
+        if ((wdm[i].wx == wx) && (wdm[i].wy == wy) && (wdm[i].owner == (uint8_t)plyr_idx))
+        {
+            if (!add)
+            {
+                wdm[i].used = 0;
+                wdm_count--;
+            }
+            return true;
+        }
+    }
+    if (!add)
+        return true;
+    if (free_i < 0)
+    {
+        if (wdm_top >= WORLD_DIGMARKS_MAX)
+            return true; /* (full: the mark is lost, as one on rock would be) */
+        free_i = wdm_top++;
+    }
+    wdm[free_i].wx = wx;
+    wdm[free_i].wy = wy;
+    wdm[free_i].owner = (uint8_t)plyr_idx;
+    wdm[free_i].used = 1;
+    wdm_count++;
+    return true;
+}
+
+TbBool world_dig_mark_held(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx)
+{
+    if ((wdm_count == 0) || world_slab_loaded(slb_x, slb_y))
+        return false;
+    int64_t wx, wy;
+    world_slab_to_world(slb_x, slb_y, &wx, &wy);
+    for (int i = 0; i < wdm_top; i++)
+        if (wdm[i].used && (wdm[i].wx == wx) && (wdm[i].wy == wy) && (wdm[i].owner == (uint8_t)plyr_idx))
+            return true;
+    return false;
+}
+
+/** Can a dig mark stay on this loaded slab? Anything that can be dug, and gems (mined). */
+static TbBool wdm_diggable(MapSlabCoord x, MapSlabCoord y)
+{
+    const struct SlabMap *slb = get_slabmap_block(x, y);
+    if (slabmap_block_invalid(slb))
+        return false;
+    if (slb->kind == SlbT_GEMS)
+        return true;
+    const struct SlabConfigStats *st = get_slab_stats(slb);
+    return (st != NULL) && st->is_diggable;
+}
+
+static void wdm_chunk_loaded(int32_t ecx, int32_t ecy)
+{
+    const MapSlabCoord x1 = (MapSlabCoord)ecx * WORLD_CHUNK_SLABS, y1 = (MapSlabCoord)ecy * WORLD_CHUNK_SLABS;
+    const MapSlabCoord x2 = x1 + WORLD_CHUNK_SLABS - 1, y2 = y1 + WORLD_CHUNK_SLABS - 1;
+    int cleared = 0, placed = 0, dropped = 0;
+    /* marks already on it (from its record) on what can't be dug */
+    for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
+    {
+        if (!player_is_keeper(p))
+            continue;
+        struct Dungeon *dungeon = get_dungeon(p);
+        if (dungeon_invalid(dungeon))
+            continue;
+        for (long i = min((long)dungeon->highest_task_number, (long)MAPTASKS_COUNT) - 1; i >= 0; i--)
+        {
+            const struct MapTask *mtask = &dungeon->task_list[i];
+            if (mtask->kind == 0)
+                continue;
+            const MapSlabCoord bx = subtile_slab(stl_num_decode_x(mtask->coords)), by = subtile_slab(stl_num_decode_y(mtask->coords));
+            if ((bx < x1) || (bx > x2) || (by < y1) || (by > y2) || wdm_diggable(bx, by))
+                continue;
+            untag_blocks_for_digging_in_area(slab_subtile(bx, 0), slab_subtile(by, 0), p);
+            cleared++;
+        }
+    }
+    /* marks held while it was away */
+    for (int i = 0; (i < wdm_top) && (wdm_count > 0); i++)
+    {
+        if (!wdm[i].used)
+            continue;
+        MapSlabCoord ex, ey;
+        if (!world_engine_slab(wdm[i].wx, wdm[i].wy, &ex, &ey) || (ex < x1) || (ex > x2) || (ey < y1) || (ey > y2))
+            continue;
+        const PlayerNumber p = wdm[i].owner;
+        wdm[i].used = 0;
+        wdm_count--;
+        if (player_is_keeper(p) && wdm_diggable(ex, ey) && tag_blocks_for_digging_in_area(slab_subtile(ex, 0), slab_subtile(ey, 0), p))
+            placed++;
+        else
+            dropped++;
+    }
+    while ((wdm_top > 0) && !wdm[wdm_top - 1].used)
+        wdm_top--;
+    if (cleared + placed + dropped > 0)
+        SYNCLOG("World: chunk at engine slab (%d,%d) loaded: %d held dig marks placed, %d on what can't be dug dropped, %d marks "
+            "on it cleared", (int)x1, (int)y1, placed, dropped, cleared);
+}
+
+static size_t world_digmarks_save_size(void)
+{
+    return (wdm_count == 0) ? 0 : (4 + (size_t)wdm_count * 17);
+}
+
+static void world_digmarks_save(uint8_t *buf)
+{
+    uint32_t n = 0;
+    uint8_t *at = buf + 4;
+    for (int i = 0; (i < wdm_top) && (n < (uint32_t)wdm_count); i++)
+    {
+        if (!wdm[i].used)
+            continue;
+        memcpy(at, &wdm[i].wx, 8);
+        memcpy(at + 8, &wdm[i].wy, 8);
+        at[16] = wdm[i].owner;
+        at += 17;
+        n++;
+    }
+    memcpy(buf, &n, 4);
+}
+
+static void world_digmarks_reset(void)
+{
+    memset(wdm, 0, sizeof(wdm));
+    wdm_top = 0;
+    wdm_count = 0;
+}
+
+static TbBool world_digmarks_load(const uint8_t *buf, size_t len)
+{
+    world_digmarks_reset();
+    if (len < 4)
+        return false;
+    uint32_t n;
+    memcpy(&n, buf, 4);
+    if ((n > WORLD_DIGMARKS_MAX) || (len < 4 + (size_t)n * 17))
+        return false;
+    const uint8_t *at = buf + 4;
+    for (uint32_t i = 0; i < n; i++, at += 17)
+    {
+        memcpy(&wdm[i].wx, at, 8);
+        memcpy(&wdm[i].wy, at + 8, 8);
+        wdm[i].owner = at[16];
+        wdm[i].used = (wdm[i].owner < PLAYERS_MAX) ? 1 : 0;
+        wdm_count += wdm[i].used;
+    }
+    wdm_top = (int)n;
+    return true;
+}
+
 static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_WILD, world_wild_save_size, world_wild_save, world_wild_load, world_wild_reset},
     {WORLD_EXTRA_RAIDS, world_raids_extra_save_size, world_raids_extra_save, world_raids_extra_load, world_raids_extra_reset},
@@ -12793,6 +13019,7 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_SPSCRIPTS, world_setpiece_scripts_save_size, world_setpiece_scripts_save, world_setpiece_scripts_load,
         world_setpiece_scripts_reset},
     {WORLD_EXTRA_SOCIAL, world_social_save_size, world_social_save, world_social_load, world_social_reset},
+    {WORLD_EXTRA_DIGMARKS, world_digmarks_save_size, world_digmarks_save, world_digmarks_load, world_digmarks_reset},
 };
 #define WORLD_EXTRAS ((int)(sizeof(world_extras) / sizeof(world_extras[0])))
 

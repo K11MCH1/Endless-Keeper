@@ -128,6 +128,8 @@ struct RendererOpenGL::Impl {
     bool functions_loaded = false; // guards render_thread_cleanup() from calling gl* before GLFunctions_Load() ran
 
     bool          fg_lens_captured      = false;
+    bool          fg_supersampled       = false; // (Endless Keeper: the world went into the supersampling target)
+    bool          fg_world_drawn        = false; // (the 3D view had something to draw this frame)
 
     std::string screenshot_path;
     int         screenshot_fmt = 0;
@@ -591,6 +593,11 @@ void RendererOpenGL::FGBeginWorldCapture()
     GLfloat clear_rgba[4];
     frame_clear_colour(m_impl->frames[m_impl->render_idx], clear_rgba);
     m_impl->fg_lens_captured = m_impl->world.BeginLensCapture(clear_rgba);
+    /* Endless Keeper: supersampling (not under a possession lens, which has its own capture) */
+    m_impl->fg_supersampled = !m_impl->fg_lens_captured && m_impl->world.BeginSupersample(clear_rgba);
+    m_impl->fg_world_drawn = m_impl->world.HasWorldThisFrameRT();
+    m_impl->world.BeginHeatMask(m_impl->fg_world_drawn && !m_impl->fg_lens_captured, m_impl->fg_supersampled);
+    m_impl->ui.SetWorldRenderScale(m_impl->world.RenderScaleX(), m_impl->world.RenderScaleY());
 }
 
 void RendererOpenGL::FGExecuteWorld()
@@ -610,6 +617,24 @@ void RendererOpenGL::FGResolveWorldCapture()
 {
     if (m_impl->fg_lens_captured)
         m_impl->world.ResolveLensComposite();
+    /* Endless Keeper: depth fog into the world's target, the supersampled world scaled down, then anti-aliased,
+       before the UI is drawn over it */
+    if (m_impl->fg_world_drawn && !m_impl->fg_lens_captured)
+    {
+        m_impl->world.ApplyDynamicLight(m_impl->fg_supersampled);
+        m_impl->world.ApplyHeatShimmer(m_impl->fg_supersampled);
+        m_impl->world.ApplyDepthFog(m_impl->fg_supersampled);
+    }
+    if (m_impl->fg_supersampled)
+        m_impl->world.ResolveSupersample();
+    m_impl->fg_supersampled = false;
+    m_impl->ui.SetWorldRenderScale(1.0f, 1.0f);
+    if (m_impl->fg_world_drawn)
+    {
+        m_impl->world.ApplyAntiAliasing();
+        m_impl->world.ApplyBloom();
+        m_impl->world.ApplyGrade();
+    }
 }
 
 void RendererOpenGL::FGCaptureMapFadeWorld()

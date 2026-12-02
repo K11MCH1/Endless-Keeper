@@ -42,6 +42,9 @@ public:
      *  individual textures instead. */
     virtual GpuResourceHandle GetAtlasTextureArray() const { return kInvalidGpuResource; }
 
+    /** Endless Keeper (RELIEF): the tiles' heights, laid out as the atlas (R8, 128 = flat); invalid when off. */
+    virtual GpuResourceHandle GetDepthTextureArray() const { return kInvalidGpuResource; }
+
     bool IsInitialized() const { return m_initialized; }
 
 protected:

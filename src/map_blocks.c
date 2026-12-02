@@ -46,6 +46,7 @@
 #include "world_pages.h"
 #include "world_colours.h"
 #include "world_progress.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -169,6 +170,8 @@ TbBool tag_blocks_for_digging_in_area(MapSubtlCoord stl_x, MapSubtlCoord stl_y, 
         ERRORLOG("Attempt to tag area outside of map");
         return 0;
     }
+    if (world_dig_mark_unloaded(subtile_slab(x), subtile_slab(y), plyr_idx, true))
+        return true; /* endless: ground not loaded, the mark is held till it is (world_stream.c, 2026-12-02) */
     TbBool task_added;
     task_added = false;
     struct Map *mapblk;
@@ -244,6 +247,8 @@ TbBool untag_blocks_for_digging_in_area(MapSubtlCoord stl_x, MapSubtlCoord stl_y
         ERRORLOG("Attempt to tag (%d,%d), which is outside of map",x,y);
         return 0;
     }
+    if (world_dig_mark_unloaded(subtile_slab(x), subtile_slab(y), plyr_idx, false))
+        return 1; /* endless: a held mark on ground not loaded let go (world_stream.c, 2026-12-02) */
     i = get_subtile_number(x+1,y+1);
     task_idx = find_from_task_list(plyr_idx, i);
     if (task_idx != -1) {

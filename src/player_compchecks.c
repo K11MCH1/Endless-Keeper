@@ -378,7 +378,7 @@ long computer_check_sacrifice_diggers(struct Computer2 *comp, struct ComputerChe
 {
     SYNCDBG(8,"Starting");
     struct Dungeon* dungeon = comp->dungeon;
-    if (world_keeper_ai_lets_creatures_be(dungeon->owner) || world_keeper_ai_layout_builds(dungeon->owner))
+    if (world_keeper_ai_lets_creatures_be(dungeon->owner) || world_keeper_ai_is_assistant(dungeon->owner))
         return CTaskRet_Unk4; /* endless: an enemy keeper, or a player's assistant, keeps its Imps alive (world_keeper_ai.c) */
     if (dungeon_invalid(dungeon) || !player_has_heart_or_needs_none(dungeon->owner)) {
         SYNCDBG(7,"Computer players %d dungeon in invalid or has no heart",(int)dungeon->owner);
@@ -1269,20 +1269,6 @@ TbBool computer_check_for_expand_specific_room(struct Computer2 *comp, struct Co
     if (!is_room_available(dungeon->owner, room->kind)) {
         return false;
     }
-    /* endless (the user, 2026-12-01): this only fills holes - a vandalized or unfinished room's own rectangle; it
-       spread rooms into the halls, corridors and open ground that touched them. Its rectangle: */
-    MapSlabCoord bx1 = INT32_MAX, by1 = INT32_MAX, bx2 = -1, by2 = -1;
-    {
-        unsigned long guard = 0;
-        for (SlabCodedCoords s = room->slabs_list; (s > 0) && (guard++ <= room->slabs_count); s = get_next_slab_number_in_room(s))
-        {
-            bx1 = min(bx1, (MapSlabCoord)slb_num_decode_x(s));
-            by1 = min(by1, (MapSlabCoord)slb_num_decode_y(s));
-            bx2 = max(bx2, (MapSlabCoord)slb_num_decode_x(s));
-            by2 = max(by2, (MapSlabCoord)slb_num_decode_y(s));
-        }
-    }
-    const TbBool in_rect_only = world_mode_active();
     unsigned long k = 0;
     SlabCodedCoords i = room->slabs_list;
     while (i > 0)
@@ -1309,8 +1295,6 @@ TbBool computer_check_for_expand_specific_room(struct Computer2 *comp, struct Co
                 MapSubtlCoord arstl_x = slab_subtile_center(arslb_x);
                 MapSubtlCoord arstl_y = slab_subtile_center(arslb_y);
                 long dist = grid_distance(room->central_stl_x, room->central_stl_y, arstl_x, arstl_y);
-                if (in_rect_only && ((arslb_x < bx1) || (arslb_x > bx2) || (arslb_y < by1) || (arslb_y > by2)))
-                    dist = max_radius + 1; /* (outside its rectangle) */
                 if (dist <= max_radius)
                 {
                     if (can_build_room_at_slab(dungeon->owner, room->kind, arslb_x, arslb_y))
@@ -1337,6 +1321,8 @@ TbBool computer_check_for_expand_specific_room(struct Computer2 *comp, struct Co
 TbBool computer_check_for_expand_room_kind(struct Computer2 *comp, struct ComputerCheck * check, RoomKind rkind, long max_slabs, long around_start)
 {
     struct Dungeon* dungeon = comp->dungeon;
+    if (room_role_matches(rkind, RoRoF_GoldStorage) && world_keeper_ai_treasury_capped(dungeon->owner))
+        return false; /* endless: an enemy keeper's Treasuries at their cap (world_keeper_ai.c, 2026-12-02) */
     {
         struct RoomConfigStats* roomst = get_room_kind_stats(rkind);
         // If we don't have money for the room - don't even try
@@ -1400,8 +1386,6 @@ long computer_check_for_expand_room(struct Computer2 *comp, struct ComputerCheck
     }
     for (const struct ExpandRooms* expndroom = &expand_rooms[0]; expndroom->rkind != RoK_NONE; expndroom++)
     {
-        if (world_keeper_ai_layout_builds(dungeon->owner) || !world_keeper_ai_may_build_room(dungeon->owner, expndroom->rkind))
-            continue; /* endless: an enemy keeper's gold goes to Imps first (world_keeper_ai.c) */
         if (computer_check_for_expand_room_kind(comp, check, expndroom->rkind, expndroom->max_slabs, around_start)) {
             return CTaskRet_Unk1;
         }

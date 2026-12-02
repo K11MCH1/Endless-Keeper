@@ -566,6 +566,29 @@ void RendererSubmitKeeperHandSprite(short x, short y, unsigned short kspr_base,
         cursor->SubmitKeeperHandSprite(x, y, kspr_base, angle, sprgroup, scale, draw_flags);
 }
 
+void RendererAddWorldParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b, float a,
+                              int additive)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    if (world != nullptr)
+        world->AddParticle(sx, sy, size_px, bucket, r, g, b, a, additive != 0);
+}
+
+void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r, float g,
+                           float b, float strength)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    if (world != nullptr)
+        world->AddLight(sx, sy, radius_px, bucket, radius_world, r, g, b, strength);
+}
+
+void RendererSetWaterMap(const float* m6)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    if (world != nullptr)
+        world->SetWaterMap(m6);
+}
+
 void RendererBeginWorldSpriteCapture(int32_t bucket_idx)
 {
     IWorldViewRenderer* world = active_world_renderer();
@@ -590,10 +613,26 @@ void RendererSubmitKeeperSprite(const struct SpriteScale* scale,
 static int s_current_sprite_owner         = -1;
 static int s_current_sprite_wants_outline =  0;
 
+static float s_current_sprite_light[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
 void RendererSetCurrentSpriteContext(int player_idx, int wants_outline)
 {
     s_current_sprite_owner         = player_idx;
     s_current_sprite_wants_outline = wants_outline;
+    s_current_sprite_light[0] = s_current_sprite_light[1] = s_current_sprite_light[2] = s_current_sprite_light[3] = 0.0f;
+}
+
+void RendererSetCurrentSpriteLight(float x, float y, float z, float strength)
+{
+    s_current_sprite_light[0] = x;
+    s_current_sprite_light[1] = y;
+    s_current_sprite_light[2] = z;
+    s_current_sprite_light[3] = strength;
+}
+
+void RendererGetCurrentSpriteLight(float out[4])
+{
+    memcpy(out, s_current_sprite_light, sizeof(s_current_sprite_light));
 }
 
 int RendererGetCurrentSpriteOwner(void)

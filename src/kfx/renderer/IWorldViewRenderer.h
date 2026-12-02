@@ -128,6 +128,14 @@ public:
     /** Begin capture for one world-sprite entry (one thing) at the given
      *  depth bucket. */
     virtual void BeginWorldSpriteCapture(int32_t /*bucket_idx*/) {}
+    /** Endless Keeper: one particle (RendererAddWorldParticle); GPU backends only. */
+    virtual void AddParticle(float /*sx*/, float /*sy*/, float /*size_px*/, int32_t /*bucket*/, float /*r*/,
+                             float /*g*/, float /*b*/, float /*a*/, bool /*additive*/) {}
+    /** Endless Keeper (WATER_EFFECTS): this frame's screen-to-ground map (RendererSetWaterMap); GPU backends only. */
+    virtual void SetWaterMap(const float* /*m6*/) {}
+    /** Endless Keeper: one coloured light (RendererAddWorldLight); GPU backends only. */
+    virtual void AddLight(float /*sx*/, float /*sy*/, float /*radius_px*/, int32_t /*bucket*/, float /*radius_world*/,
+                          float /*r*/, float /*g*/, float /*b*/, float /*strength*/) {}
 
     /** Clear the keeper sprite atlas (called between levels).
      *  GPU backends should flush their per-level sprite cache here.

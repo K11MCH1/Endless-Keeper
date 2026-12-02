@@ -77,6 +77,38 @@ static unsigned char parchment_map_fade_turns = 0;
 unsigned char viewport_mode = VpMode_Original;
 unsigned char window_style = WinStyle_Modern;
 unsigned short ui_scale_percent = 100;
+unsigned char anti_aliasing_on = 0;
+unsigned short supersampling_percent = 100;
+unsigned char bloom_level = 0;
+unsigned char colour_grading_on = 0;
+unsigned char vignette_level = 0;
+unsigned char film_grain_level = 0;
+unsigned char depth_fog_level = 0;
+unsigned char heat_shimmer_level = 0;
+unsigned char particles_level = 0;
+unsigned char dynamic_light_level = 0;
+unsigned char relief_level = 0;
+unsigned char ambient_occlusion_level = 0;
+unsigned char soft_shadows_level = 0;
+unsigned char water_effects_level = 0;
+unsigned char edge_smoothing_mode = 0;
+unsigned char sprite_relief_level = 0;
+float sprite_relief_uniform(void)
+{
+    static const float k_strength[4] = {0.0f, 0.55f, 0.85f, 1.2f};
+    return k_strength[(sprite_relief_level < 4) ? sprite_relief_level : 3];
+}
+float edge_smoothing_uniform(void)
+{
+    static int debug = -1;
+    if (debug < 0)
+        debug = (getenv("KFX_EDGE_DEBUG") != NULL) ? 1 : 0;
+    if (edge_smoothing_mode == 2)
+        return 3.0f;
+    if (edge_smoothing_mode != 1)
+        return 0.0f;
+    return debug ? 2.0f : 1.0f;
+}
 unsigned char possession_third_person_default = 0;
 TbBool exit_on_lua_error = false;
 TbBool FLEE_BUTTON_DEFAULT = false;
@@ -197,7 +229,38 @@ const struct NamedCommand conf_commands[] = {
   {"OFFICIAL_SET_PIECES"           , 60},
   {"UI_SCALE"                      , 61},
   {"POSSESSION_VIEW"               , 62},
+  {"ANTI_ALIASING"                 , 63},
+  {"SUPERSAMPLING"                 , 64},
+  {"BLOOM"                         , 65},
+  {"COLOUR_GRADING"                , 66},
+  {"VIGNETTE"                      , 67},
+  {"FILM_GRAIN"                    , 68},
+  {"DEPTH_FOG"                     , 69},
+  {"HEAT_SHIMMER"                  , 70},
+  {"PARTICLES"                     , 71},
+  {"DYNAMIC_LIGHTING"              , 72},
+  {"RELIEF"                        , 73},
+  {"AMBIENT_OCCLUSION"             , 74},
+  {"SOFT_SHADOWS"                  , 75},
+  {"WATER_EFFECTS"                 , 76},
+  {"EDGE_SMOOTHING"                , 77},
+  {"SPRITE_RELIEF"                 , 78},
   {NULL,                   0},
+  };
+
+  static const struct NamedCommand bloom_level_desc[] = {
+  {"OFF",    1},
+  {"LOW",    2},
+  {"MEDIUM", 3},
+  {"HIGH",   4},
+  {NULL,     0},
+  };
+
+  static const struct NamedCommand edge_smoothing_desc[] = {
+  {"OFF",    1},
+  {"XBRZ",   2},
+  {"NEURAL", 3},
+  {NULL,     0},
   };
 
   const struct NamedCommand viewport_mode_desc[] = {
@@ -893,6 +956,95 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
             break;
           }
           window_style = i;
+          break;
+      case 63: // ANTI_ALIASING: FXAA over the 3D view (OpenGL and Vulkan)
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          anti_aliasing_on = (i == 1);
+          break;
+      case 64: // SUPERSAMPLING: the 3D view drawn this many percent of the screen's size, then scaled down (OFF = 100)
+          i = 0;
+          if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
+          {
+              i = (strcasecmp(word_buf, "OFF") == 0) ? 100 : atoi(word_buf);
+          }
+          if ((i >= SUPERSAMPLING_PERCENT_MIN) && (i <= SUPERSAMPLING_PERCENT_MAX)) {
+              supersampling_percent = i;
+          } else {
+              CONFWRNLOG("Invalid \"%s\" value '%s' in %s file (OFF, or %d to %d).",COMMAND_TEXT(cmd_num),word_buf,config_textname,
+                  SUPERSAMPLING_PERCENT_MIN, SUPERSAMPLING_PERCENT_MAX);
+          }
+          break;
+      case 65: // BLOOM: the glow of bright things in the 3D view (OpenGL and Vulkan): OFF, LOW, MEDIUM or HIGH
+          i = recognize_conf_parameter(buf, &pos, len, bloom_level_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          bloom_level = i - 1;
+          break;
+      case 66: // COLOUR_GRADING: each biome's mood over the 3D view (OpenGL and Vulkan)
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          colour_grading_on = (i == 1);
+          break;
+      case 67: // VIGNETTE: the 3D view's edges darkened: OFF, LOW, MEDIUM or HIGH
+      case 68: // FILM_GRAIN: a fine moving grain over the 3D view: OFF, LOW, MEDIUM or HIGH
+      case 69: // DEPTH_FOG: distant ground fades into the biome's haze: OFF, LOW, MEDIUM or HIGH
+      case 70: // HEAT_SHIMMER: the air over lava wavers: OFF, LOW, MEDIUM or HIGH
+      case 71: // PARTICLES: embers off lava, dust where Imps dig, sparks in fights: OFF, LOW, MEDIUM or HIGH
+      case 72: // DYNAMIC_LIGHTING: coloured lights, the darkness a plain multiply: OFF, LOW, MEDIUM or HIGH
+      case 73: // RELIEF: the tiles' AI-made depth maps shade their shapes: OFF, LOW, MEDIUM or HIGH
+      case 74: // AMBIENT_OCCLUSION: corners where walls meet the floor darken: OFF, LOW, MEDIUM or HIGH
+      case 75: // SOFT_SHADOWS: creatures' shadows get soft edges, fading toward their far end: OFF, LOW, MEDIUM or HIGH
+      case 76: // WATER_EFFECTS: water ripples and catches moving glints: OFF, LOW, MEDIUM or HIGH
+      case 78: // SPRITE_RELIEF: creatures and objects lit by their AI-made depth maps: OFF, LOW, MEDIUM or HIGH
+          i = recognize_conf_parameter(buf, &pos, len, bloom_level_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          if (cmd_num == 67)
+              vignette_level = i - 1;
+          else if (cmd_num == 68)
+              film_grain_level = i - 1;
+          else if (cmd_num == 69)
+              depth_fog_level = i - 1;
+          else if (cmd_num == 70)
+              heat_shimmer_level = i - 1;
+          else if (cmd_num == 71)
+              particles_level = i - 1;
+          else if (cmd_num == 72)
+              dynamic_light_level = i - 1;
+          else if (cmd_num == 73)
+              relief_level = i - 1;
+          else if (cmd_num == 74)
+              ambient_occlusion_level = i - 1;
+          else if (cmd_num == 75)
+              soft_shadows_level = i - 1;
+          else if (cmd_num == 76)
+              water_effects_level = i - 1;
+          else
+              sprite_relief_level = i - 1;
+          break;
+      case 77: // EDGE_SMOOTHING: OFF, XBRZ or NEURAL (sprites' stair-steps rounded where drawn enlarged)
+          i = recognize_conf_parameter(buf, &pos, len, edge_smoothing_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          edge_smoothing_mode = i - 1;
           break;
       case 61: // UI_SCALE
           i = 0;

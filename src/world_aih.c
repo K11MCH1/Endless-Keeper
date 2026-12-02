@@ -34,6 +34,8 @@
 #include "thing_list.h"
 #include "world_progress.h"
 #include "world_stream.h"
+#include "spdigger_stack.h"
+#include "world_keeper_ai.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -138,8 +140,8 @@ void world_aih_turn(void)
         return;
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
     {
-        if (!world_player_is_human(p) || !player_exists(get_player(p)))
-            continue;
+        if (!(world_player_is_human(p) || world_keeper_of_player(p, NULL)) || !player_exists(get_player(p)))
+            continue; /* (enemy keepers too: their rooms and Imps' work, 2026-12-02) */
         struct Dungeon *dungeon = get_players_num_dungeon(p);
         if (dungeon_invalid(dungeon))
             continue;
@@ -185,6 +187,15 @@ void world_aih_turn(void)
                 (int)ctask->ttype, (long)game.play_gameturn - (long)ctask->created_turn);
             ti = ctask->next_task;
         }
+        int dig[4] = {0, 0, 0, 0}; /* its Imps' marked work: earth, gold, gems, the rest */
+        for (long k = 0; k < min((long)dungeon->highest_task_number, (long)MAPTASKS_COUNT); k++)
+        {
+            const int kind = dungeon->task_list[k].kind;
+            if (kind != SDDigTask_None)
+                dig[(kind == SDDigTask_DigEarth) ? 0 : (kind == SDDigTask_MineGold) ? 1 : (kind == SDDigTask_MineGems) ? 2 : 3]++;
+        }
+        snprintf(tasks + strlen(tasks), sizeof(tasks) - strlen(tasks), " dig=%d/%d/%d/%d stack=%d", dig[0], dig[1], dig[2], dig[3],
+            (int)dungeon->digger_stack_length);
         const struct Thing *heart = get_player_soul_container(p);
         const long heart_pm = thing_exists(heart) ? (long)heart->health : 0; /* (its health points) */
         const struct WorldPlayerStats *st = world_player_stats(p);

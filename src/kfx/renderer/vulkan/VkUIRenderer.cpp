@@ -7,6 +7,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "kfx/renderer/RenderScale.h"
 #include "kfx/renderer/vulkan/VkUIRenderer.h"
 #include "kfx/renderer/vulkan/VkProgram.h"
 #include "kfx/renderer/ir/UICommands.h"
@@ -419,7 +420,11 @@ void VkUIRenderer::DrawWorldSpriteLayerRT()
     // guards against bleeding into the overhead map / zoom box regions (OpenGL coordinates: bottom-left origin)
     const bool scissor = m_game_vp_set && m_game_vp_w > 0 && m_game_vp_h > 0;
     if (scissor)
-        SetClip(m_game_vp_x, m_screen_h - m_game_vp_y - m_game_vp_h, m_game_vp_w, m_game_vp_h);
+    {
+        int cx = m_game_vp_x, cy = m_screen_h - m_game_vp_y - m_game_vp_h, cw = m_game_vp_w, ch = m_game_vp_h;
+        ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch); // (supersampling)
+        SetClip(cx, cy, cw, ch);
+    }
     FlushQuadLayer(m_quads[(int)IRUILayer::WorldOverlay], /*depth_test=*/true);
     if (scissor)
         SetClip(0, 0, -1, -1);
@@ -430,7 +435,11 @@ void VkUIRenderer::DrawWorldOverlayFlatLayerRT()
     if (m_vk == nullptr) { m_quads[(int)IRUILayer::WorldOverlayFlat].clear(); return; }
     const bool scissor = m_game_vp_set && m_game_vp_w > 0 && m_game_vp_h > 0;
     if (scissor)
-        SetClip(m_game_vp_x, m_screen_h - m_game_vp_y - m_game_vp_h, m_game_vp_w, m_game_vp_h);
+    {
+        int cx = m_game_vp_x, cy = m_screen_h - m_game_vp_y - m_game_vp_h, cw = m_game_vp_w, ch = m_game_vp_h;
+        ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch); // (supersampling)
+        SetClip(cx, cy, cw, ch);
+    }
     FlushQuadLayer(m_quads[(int)IRUILayer::WorldOverlayFlat], /*depth_test=*/false);
     if (scissor)
         SetClip(0, 0, -1, -1);

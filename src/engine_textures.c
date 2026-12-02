@@ -27,6 +27,7 @@
 #include "front_simple.h"
 #include "config.h"
 #include "game_legacy.h"
+#include "world_grade.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -246,6 +247,9 @@ TbBool load_texture_map_file(unsigned long tmapidx, LevelNumber lvnum, short fgr
         dst += (TEXTURE_BLOCKS_STAT_COUNT_B * 32 * 32);
 
     }
+    /* Endless Keeper: stock tiles that don't read (the blue keeper's mark on lavender stone) */
+    world_texture_fixups(block_mem, TEXTURE_VARIATIONS_COUNT,
+                         (long)(TEXTURE_BLOCKS_STAT_COUNT_A + TEXTURE_BLOCKS_STAT_COUNT_B) * 32 * 32);
     level_textures_ready = 1;
     level_textures_generation++;
     return true;

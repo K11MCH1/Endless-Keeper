@@ -780,6 +780,8 @@ short computer_dump_held_things_on_map(struct Computer2 *comp, struct Thing *dro
             return 0;
         }
     }
+    if (thing_is_creature(droptng) && (droptng->owner == comp->dungeon->owner))
+        world_keeper_ai_drop_spot(comp->dungeon->owner, pos); /* endless: not into its own Prison/Torture/Barracks */
     if (!can_place_thing_here(droptng, pos->x.stl.num, pos->y.stl.num, comp->dungeon->owner)) {
         return 0;
     }
@@ -805,6 +807,31 @@ short computer_dump_held_things_on_map(struct Computer2 *comp, struct Thing *dro
         i = subtile_coord(3,0);
     }
     locpos.z.val += i;
+    if (world_mode_active() && thing_is_creature(droptng))
+    {
+        /* endless (the user, 2026-12-02: keepers "dropping its own creatures into prisons ... into barracks"): every such
+           drop is logged with the computer tasks then running, to find which one does it */
+        const struct Room *droom = subtile_room_get(locpos.x.stl.num, locpos.y.stl.num);
+        if (room_exists(droom) && (droom->owner == comp->dungeon->owner) && (droptng->owner == comp->dungeon->owner) &&
+            (room_role_matches(droom->kind, RoRoF_Prison) || room_role_matches(droom->kind, RoRoF_CrMakeGroup)))
+        {
+            char tasks[96];
+            int len = 0;
+            tasks[0] = 0;
+            long guard = 0;
+            for (long ti = comp->task_idx; (ti > 0) && (guard++ < COMPUTER_TASKS_COUNT) && (len < (int)sizeof(tasks) - 8);)
+            {
+                const struct ComputerTask *ct = get_computer_task(ti);
+                if (computer_task_invalid(ct))
+                    break;
+                len += snprintf(tasks + len, sizeof(tasks) - len, " %d", (int)ct->ttype);
+                ti = ct->next_task;
+            }
+            SYNCLOG("Computer drop: player %d drops its %s index %d into its %s (target state %d; tasks:%s)",
+                (int)comp->dungeon->owner, thing_model_name(droptng), (int)droptng->index, room_code_name(droom->kind),
+                (int)target_state, tasks);
+        }
+    }
     if (object_is_gold_pile(droptng))
     {
         drop_gold_coins(pos, droptng->valuable.gold_stored, comp->dungeon->owner);
@@ -2235,9 +2262,10 @@ long task_dig_to_gold(struct Computer2 *comp, struct ComputerTask *ctask)
     SYNCDBG(2,"Starting");
     struct Dungeon* dungeon = comp->dungeon;
 
-    if (world_mode_active() && ((get_gameturn() - ctask->created_turn) > COMPUTER_DIG_ROOM_TIMEOUT / 2))
+    if (world_keeper_ai_is_assistant(dungeon->owner) && ((get_gameturn() - ctask->created_turn) > COMPUTER_DIG_ROOM_TIMEOUT / 2))
     {
-        /* endless (the assistant's overhaul, 2026-12-01): gold its Imps never reach is given up, as a dig to attack is */
+        /* endless (the assistant's overhaul, 2026-12-01): gold its Imps never reach is given up, as a dig to attack is (the
+           player's assistant only: enemy keepers dig as stock, 2026-12-02) */
         struct GoldLookup *gl = get_gold_lookup(ctask->dig_to_gold.target_lookup_idx);
         if (gl != NULL)
             gl->player_interested[dungeon->owner] |= 0x02;
@@ -3791,6 +3819,8 @@ TbBool create_task_move_creatures_to_defend(struct Computer2 *comp, struct Coord
 {
     if (world_keeper_ai_assist_holds_back(comp->dungeon->owner, false))
         return false; /* endless: a player's Defensive assistant (world_keeper_ai.c, 2026-12-01) */
+    if (!world_keeper_ai_defend_spot(comp->dungeon->owner, pos))
+        return false; /* endless: not into its own Prison or Torture Chamber (world_keeper_ai.c, 2026-12-02) */
     struct ComputerTask *ctask;
     SYNCDBG(7,"Starting");
     ctask = get_free_task(comp, 1);
