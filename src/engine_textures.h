@@ -47,7 +47,10 @@ extern "C" {
 #define  TEXTURE_LAND_MARKED_GOLD     579
 /******************************************************************************/
 
-extern unsigned char block_mem[TEXTURE_VARIATIONS_COUNT * TEXTURE_BLOCKS_STAT_COUNT * 32 * 32];
+/* Endless Keeper (2026-12-03): the level's own tile set (set 0; also scratch for the land view and torture screen).
+ * The other 31 sets are loaded the first time something draws them (texture_set_ensure); until then their
+ * block_ptrs show set 0. The game used to load all 32 (36 MB, 64 files) at every level start. */
+extern unsigned char block_mem[TEXTURE_BLOCKS_STAT_COUNT * 32 * 32];
 extern unsigned char *block_ptrs[TEXTURE_VARIATIONS_COUNT * TEXTURE_BLOCKS_COUNT];
 extern long block_dimension;
 extern long block_count_per_row;
@@ -56,6 +59,9 @@ extern TbBool level_textures_ready;
 extern volatile unsigned int level_textures_generation;
 /******************************************************************************/
 void setup_texture_block_mem(void);
+/* A tile set (the slab texture pack, 0..31) is in memory, loading it the first time it is drawn in a level.
+ * Game thread (it reads files). False: the level's textures aren't loaded yet, or out of memory. */
+TbBool texture_set_ensure(int set);
 short init_animating_texture_maps(void);
 short update_animating_texture_maps(void);
 TbBool load_texture_map_file(unsigned long tmapidx, LevelNumber lvnum, short fgroup);

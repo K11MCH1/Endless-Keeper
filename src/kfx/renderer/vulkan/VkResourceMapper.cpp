@@ -26,20 +26,6 @@ VkFormat VkResourceMapper::ToVkFormat(GpuTextureFormat f, VkFormat depth_format)
     return VK_FORMAT_R8G8B8A8_UNORM;
 }
 
-uint32_t VkResourceMapper::BytesPerPixel(GpuTextureFormat f)
-{
-    switch (f)
-    {
-    case GpuTextureFormat::R8:      return 1;
-    case GpuTextureFormat::RGBA8:   return 4;
-    case GpuTextureFormat::RGBA16F: return 8;
-    case GpuTextureFormat::R16UI:   return 2;
-    case GpuTextureFormat::RG16UI:  return 4;
-    case GpuTextureFormat::RG8:     return 2;
-    default:                        return 4;
-    }
-}
-
 static bool is_integer_format(GpuTextureFormat f)
 {
     return f == GpuTextureFormat::R16UI || f == GpuTextureFormat::RG16UI;

@@ -1396,7 +1396,9 @@ static void settings_window(float w, float h)
                     cfg_combo(s_cfg, "Ambient occlusion (shaded corners)", "AMBIENT_OCCLUSION", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     cfg_combo(s_cfg, "Soft shadows (creatures)", "SOFT_SHADOWS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     cfg_combo(s_cfg, "Water (ripples and glints)", "WATER_EFFECTS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Edge smoothing (sprites)", "EDGE_SMOOTHING", "OFF", {{"OFF", "Off"}, {"XBRZ", "xBRZ"}, {"NEURAL", "Neural"}});
+                    cfg_combo(s_cfg, "Edge smoothing (sprites)", "EDGE_SMOOTHING", "OFF", {{"OFF", "Off"}, {"XBRZ", "xBRZ"}, {"NEURAL", "Neural"}, {"CRISP", "Crisp"}});
+                    cfg_combo(s_cfg, "Sprites", "SPRITE_UPSCALING", "ORIGINAL", {{"ORIGINAL", "Original"}, {"UPSCALED", "Upscaled"}});
+                    cfg_combo(s_cfg, "Sharpen", "SHARPEN", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     cfg_combo(s_cfg, "Creature relief (AI depth maps)", "SPRITE_RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     ImGui::Unindent(12 * S);
                 }
@@ -1438,6 +1440,9 @@ static void settings_window(float w, float h)
             cfg_check(s_cfg, "Lock cursor to the game window", "CAPTURE_CURSOR", true);
             cfg_check(s_cfg, "Unlock cursor when game is paused", "UNLOCK_CURSOR_WHEN_GAME_PAUSED", true);
             cfg_check(s_cfg, "Lock cursor in possession", "LOCK_CURSOR_IN_POSSESSION", true);
+            /* the view a Possession starts in; C goes round them in the game */
+            cfg_combo(s_cfg, "Possession view", "POSSESSION_VIEW", "FIRST", {{"FIRST", "First person"}, {"THIRD", "Behind"},
+                {"THIRD_FAR", "Farther behind"}, {"THIRD_FARTHEST", "Farthest behind"}});
             cfg_check(s_cfg, "Screen edge camera panning", "CURSOR_EDGE_CAMERA_PANNING", true);
             ImGui::EndChild();
             ImGui::EndTabItem();

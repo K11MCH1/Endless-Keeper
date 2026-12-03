@@ -2394,11 +2394,20 @@ int LbBullfrogMain(unsigned short argc, char *argv[])
     // Setup polyscans
     setup_bflib_render();
     // View the legal screen
-    if (!setup_screen_mode_zero(get_frontend_vidmode()))
+    /* Endless Keeper (2026-12-03): a window that can't be made for Vulkan or OpenGL (no driver for the API: SDL
+       refuses the window itself) falls back the same way a backend that fails to start does, below */
+    while (!setup_screen_mode_zero(get_frontend_vidmode()))
     {
-        ERRORLOG("Unable to set display mode for legal screen");
-        LbErrorLogClose();
-        return 0;
+        if (requested_renderer_type != RENDERER_VULKAN && requested_renderer_type != RENDERER_OPENGL)
+        {
+            ERRORLOG("Unable to set display mode for legal screen");
+            LbErrorLogClose();
+            return 0;
+        }
+        const int next = RendererFallbackAfter((RendererType)requested_renderer_type);
+        RendererNoteFallback((RendererType)requested_renderer_type, (RendererType)next, "no window could be made for it");
+        PlatformManager_DestroyWindow();
+        requested_renderer_type = next;
     }
 
     world_attract_mark("window");

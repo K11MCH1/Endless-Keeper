@@ -74,6 +74,12 @@ protected:
     virtual bool init_quad();
 
     void EnsureCaptureResources(int w, int h);
+    /** Endless Keeper (2026-12-03): the screen-sized snapshots are kept only while the map is being opened or
+     *  closed, and for a short grace after (opening it again soon reuses them). Game thread, at FlipBuffers. */
+    void keep_or_drop_snapshots(bool stepping);
+    static constexpr uint32_t k_snapshot_grace_frames = 120;   // ~2 s at 60 fps; any rate is fine
+    uint32_t m_frames_without_step = 0;
+    bool     m_snapshots_held = false;   // as of the last flip
 
     IRMapFadeCmd m_cmd;         // GT: written by SubmitStep(); reset after FlipBuffers()
     IRMapFadeCmd m_rt_cmd;      // RT: stable copy after FlipBuffers()

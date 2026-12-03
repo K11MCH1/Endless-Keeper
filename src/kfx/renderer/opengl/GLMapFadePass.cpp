@@ -98,6 +98,8 @@ bool GLMapFadePass::init_quad()
 void GLMapFadePass::Shutdown()
 {
     m_capture_gt_w = m_capture_gt_h = 0;
+    m_snapshots_held = false;
+    m_frames_without_step = 0;
     m_cmd = IRMapFadeCmd{};
     m_rt_cmd = IRMapFadeCmd{};
 }
@@ -108,7 +110,8 @@ void GLMapFadePass::SubmitStep(bool starting, float display_step, float warp_sca
     m_cmd.active = true;
     m_cmd.step = display_step;
     m_cmd.warp_scale = warp_scale;
-    m_cmd.capture_pending = starting;
+    /* (Endless Keeper: snapshots dropped during a pause in the transition are taken again) */
+    m_cmd.capture_pending = starting || !m_snapshots_held;
     if (m_cmd.capture_pending && ghost_table != nullptr)
         m_cmd.ghost_table.assign(ghost_table, ghost_table + 256 * 256);
 
@@ -119,8 +122,33 @@ void GLMapFadePass::SubmitStep(bool starting, float display_step, float warp_sca
 void GLMapFadePass::FlipBuffers()
 {
     ASSERT_GAME_THREAD();
+    const bool stepping = m_cmd.active;
     m_rt_cmd = std::move(m_cmd);
     m_cmd = IRMapFadeCmd{};
+    keep_or_drop_snapshots(stepping);
+}
+
+void GLMapFadePass::keep_or_drop_snapshots(bool stepping)
+{
+    // (made on the game thread in SubmitStep; the render thread, idle during the flip, only resolves them)
+    GpuResourceHandle* snapshots[] = { &m_parchment_rt_handle, &m_tex_world_handle };
+    m_frames_without_step = stepping ? 0u : (m_frames_without_step + 1u);
+    bool held = false;
+    for (GpuResourceHandle* h : snapshots)
+        held = held || (*h != kInvalidGpuResource);
+    if (held && (m_frames_without_step > k_snapshot_grace_frames) && (m_resource_mapper != nullptr))
+    {
+        for (GpuResourceHandle* h : snapshots)
+            if (*h != kInvalidGpuResource)
+            {
+                m_resource_mapper->RequestRelease(*h);   // (freed once the GPU is past the frames reading it)
+                *h = kInvalidGpuResource;
+            }
+        m_capture_gt_w = m_capture_gt_h = 0;
+        held = false;
+        SYNCDBG(7, "map fade: snapshots dropped after %u frames without a step", m_frames_without_step);
+    }
+    m_snapshots_held = held;
 }
 
 void GLMapFadePass::EnsureCaptureResources(int w, int h)

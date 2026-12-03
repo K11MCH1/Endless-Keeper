@@ -23,12 +23,10 @@ protected:
 };
 
 class VkTileAtlas : public GLTileAtlas {
-public:
-    bool Init() override;
-    void Rebuild() override;
 protected:
-    void UploadFull(int variation) override;
-    void UploadAnimatedStrip(int variation, int y_offset, int h_pixels) override;
+    void UploadFull(int layer) override;
+    void UploadAnimatedStrip(int layer, int y_offset, int h_pixels) override;
+    void FinishUploads() override {}
 };
 
 class VkImagePresentPass : public GLImagePresentPass {

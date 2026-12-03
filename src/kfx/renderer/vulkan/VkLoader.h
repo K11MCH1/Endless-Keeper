@@ -47,7 +47,7 @@
 #define KFX_VK_INSTANCE_OPT_FUNCS(VKF) \
     VKF(vkEnumerateInstanceVersion) \
     VKF(vkGetPhysicalDeviceFeatures2) \
-    VKF(vkGetPhysicalDeviceFeatures2KHR) \
+    VKF(vkGetPhysicalDeviceFeatures2KHR)     VKF(vkGetPhysicalDeviceMemoryProperties2)     VKF(vkGetPhysicalDeviceMemoryProperties2KHR) \
     VKF(vkCreateDebugUtilsMessengerEXT) \
     VKF(vkDestroyDebugUtilsMessengerEXT)
 

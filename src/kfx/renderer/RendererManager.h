@@ -271,6 +271,14 @@ void RendererPreloadKeeperSpriteAtlas(void);
  *  reports changes. No-op when no renderer is active. */
 void RendererUpdateAnimatedTiles(void);
 
+/** Endless Keeper (2026-12-03): one "Video memory" log line from the GPU backend `delay_frames` presented frames from
+ *  now (so the level's textures and targets are made first); `when` names the moment (a string literal). Any thread. */
+/** Endless Keeper (2026-12-03): a tile set's pixels were (re)loaded; the GPU tile atlas uploads it again. Any thread. */
+void RendererTileSetChanged(int set);
+void RendererRequestVideoMemoryLog(const char* when, int delay_frames);
+/** Render thread, once a frame: the `when` of a request that is due now (and takes it), else NULL. */
+const char* RendererTakeVideoMemoryLogDue(void);
+
 /** Endless Keeper (particles, world_particles.c): one soft dot in the 3D view at (sx, sy) view pixels, size_px
  *  across, at a sprite's bucket; colour r,g,b with strength a; additive (glow) or laid over (dust). */
 void RendererAddWorldParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b, float a,

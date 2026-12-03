@@ -12,6 +12,7 @@ struct GLTexture
     int32_t width        = 0;
     int32_t height       = 0;
     int32_t array_layers = 1;
+    uint64_t bytes       = 0; ///< Endless Keeper: its storage, for the video memory report
 };
 
 /// A realized framebuffer with N attachments.
@@ -22,6 +23,7 @@ struct GLRenderTarget
     GLuint depth_stencil_attachment = 0; ///< Zero means none.
     int32_t width  = 0;
     int32_t height = 0;
+    uint64_t bytes = 0; ///< Endless Keeper: all its attachments' storage, for the video memory report
 };
 
 /// A realized linked program.

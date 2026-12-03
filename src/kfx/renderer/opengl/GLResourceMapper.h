@@ -3,7 +3,9 @@
 
 #include "kfx/renderer/IGpuResourceMapper.h"
 #include "kfx/renderer/opengl/GLResourceTypes.h"
+#include <cstdint>
 #include <mutex>
+#include <string>
 #include <vector>
 #include <unordered_set>
 
@@ -31,6 +33,26 @@ public:
     /// @brief The framebuffer passes treat as the screen. Render thread only.
     void SetScreenFramebuffer(GLuint fbo) { m_screen_fbo = fbo; }
     GLuint GetScreenFramebuffer() const { return m_screen_fbo; }
+
+    /// Endless Keeper (2026-12-03): what the game holds in video memory, worked out from the realized objects
+    /// themselves (so it can't drift from what is really there). Any thread.
+    struct MemoryReport
+    {
+        uint64_t texture_bytes = 0;  ///< textures (atlases, caches, palettes, pictures)
+        uint64_t target_bytes  = 0;  ///< render targets (screen-sized as a rule)
+        uint64_t pending_bytes = 0;  ///< released or replaced, freed once the GPU is past the frames using them
+        int textures = 0, targets = 0;
+        struct Item { const char* name; uint64_t bytes; int count; };
+        std::vector<Item> by_name;   ///< summed by debug name, biggest first
+    };
+    void Report(MemoryReport& out);
+    /// @brief Logs the report as one "Video memory" line; `extra` is the backend's own part (may be empty). Any thread.
+    void LogReport(const char* backend, const char* when, const std::string& extra);
+    static uint64_t TextureBytes(GpuTextureFormat format, int32_t w, int32_t h, int32_t layers);
+    /// Bytes per texel of a format (shared by the backends; was the Vulkan mapper's).
+    static uint32_t BytesPerPixel(GpuTextureFormat f);
+    /// @brief A texture's storage was remade at another size outside the mapper (glTexImage2D on its id). Render thread.
+    void NoteTextureResized(GpuResourceHandle handle, int32_t w, int32_t h);
 
 protected:
     enum class SlotState : uint8_t { Free, Pending, Realized, Failed };

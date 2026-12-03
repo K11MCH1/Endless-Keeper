@@ -22,6 +22,7 @@
 #include "kfx/renderer/ITileAtlas.h"
 #include "kfx/renderer/GpuResourceHandle.h"
 
+#include "kfx/renderer/GpuResourceDesc.h"
 #include <vector>
 
 class GLResourceMapper;
@@ -40,7 +41,13 @@ public:
     // ITileAtlas
     bool              Init() override;
     void              Free() override;
-    virtual void              Rebuild();
+    /** The level's textures changed: every set with a layer is built again. */
+    void              Rebuild();
+    /** Render thread, each frame before drawing: uploads the sets not in the atlas yet. */
+    void              Sync();
+    /** Game thread (FlipBuffers): a texture of more layers when more sets are drawn than it has (doubling, up to
+     *  one per set); every set is uploaded into it again. */
+    void              GrowAtFlip() override;
     void              UpdateAnimatedTiles() override;
     GpuResourceHandle GetAtlasTextureArray() const override;
     GpuResourceHandle GetDepthTextureArray() const override;
@@ -50,13 +57,23 @@ protected:
     void BuildVariation(int variation) override;
     void BuildAnimatedStrip(int variation) override;
 
-    // TileAtlasPacker upload hooks
-    void UploadFull(int variation) override;
-    void UploadAnimatedStrip(int variation, int y_offset, int h_pixels) override;
+    // TileAtlasPacker upload hooks (the int is the LAYER the set has, not the set)
+    void UploadFull(int layer) override;
+    void UploadAnimatedStrip(int layer, int y_offset, int h_pixels) override;
+    /** After a batch of uploads (OpenGL: unbinds the array). */
+    virtual void FinishUploads();
 
 protected:
     GLResourceMapper* m_resource_mapper = nullptr;
-    GpuResourceHandle m_texture_handle = kInvalidGpuResource; // GL_TEXTURE_2D_ARRAY: 2048×1024×32 R8
+    GpuResourceHandle m_texture_handle = kInvalidGpuResource; // GL_TEXTURE_2D_ARRAY: 2048×1024×m_capacity R8
+    int      m_capacity   = 0;  // layers the textures have (4, 8, 16, 32: grown as sets are drawn)
+    uint32_t m_built_mask = 0;  // sets uploaded into their layer
+    GpuTextureDesc atlas_desc(int layers, const char* name) const;
+    int      m_most_layers = 0;        // 0: one per set; lower once a bigger texture was refused
+    int      m_previous_capacity = 0;  // before the last remake (to go back to if it is refused)
+    int      m_restore_layers = 0;     // render thread -> flip: remake at this size (a bigger one was refused)
+    bool     m_remade = false;         // flip -> render thread: new textures (check them, upload every set)
+    bool     m_depth_resize = false;   // render thread -> flip: the depth texture must follow m_capacity
     uint8_t* m_r8_scratch = nullptr;  // R8 (1 byte/pixel) CPU scratch; replaces m_rgba_scratch
     // Endless Keeper (RELIEF): the tiles' heights, as the atlas
     GpuResourceHandle m_depth_handle = kInvalidGpuResource;

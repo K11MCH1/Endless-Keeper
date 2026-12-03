@@ -207,7 +207,22 @@ struct RendererVulkan::Impl {
 
     void EnsureScreenTarget(int32_t w, int32_t h);
     void DrawAndroidOverlay(VkFrameData& fd);
+    /** Endless Keeper: the "Video memory" log line (render thread). */
+    void LogVideoMemory(const char* when);
 };
+
+void RendererVulkan::Impl::LogVideoMemory(const char* when)
+{
+    const double mib = 1024.0 * 1024.0;
+    char b[256];
+    int n = snprintf(b, sizeof(b), "Vulkan allocations: images %.1f, buffers %.1f + %.1f host",
+                     core.mem_images.load() / mib, core.mem_buffers_device.load() / mib, core.mem_buffers_host.load() / mib);
+    uint64_t usage = 0, budget = 0;
+    if ((n > 0) && (n < (int)sizeof(b)) && core.QueryDeviceLocalBudget(usage, budget))
+        snprintf(b + n, sizeof(b) - n, "; video memory in use by all programs %.0f MiB of %.0f this game may use",
+                 usage / mib, budget / mib);
+    resource_mapper.LogReport("Vulkan", when, b);
+}
 
 #ifdef KFX_ANDROID
 // 2026-11-27: the app hands over the possession controls as triangles and draws only the FPS counter in software.
@@ -676,7 +691,12 @@ void RendererVulkan::render_thread_work()
             im.world_atlas.Init();
         else if (im.world_atlas_generation != level_textures_generation)
             im.world_atlas.Rebuild();
+        else
+            im.world_atlas.Sync(); // (tile sets drawn for the first time)
         im.world_atlas_generation = level_textures_generation;
+
+        if (const char* vram_when = RendererTakeVideoMemoryLogDue())
+            im.LogVideoMemory(vram_when);
 
         if (!im.fade_tables_refreshed && fade_tables_ready)
         {
@@ -723,6 +743,7 @@ void RendererVulkan::render_thread_cleanup()
     if (im.core_ok)
     {
         vkDeviceWaitIdle(im.core.device);
+        im.LogVideoMemory("game close");
         im.ui.Shutdown();
         im.world.Shutdown();
         im.mapfade.Shutdown();

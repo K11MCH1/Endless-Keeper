@@ -173,10 +173,19 @@ extern unsigned char soft_shadows_level;
 /** Endless Keeper (2026-12-02): WATER_EFFECTS (0 off .. 3 high): water tiles (cubes.cfg water) ripple and catch
  *  moving glints in the world shader (OpenGL and Vulkan). */
 extern unsigned char water_effects_level;
-/** Endless Keeper (2026-12-02): EDGE_SMOOTHING (0 off, 1 XBRZ, 2 NEURAL): sprites drawn enlarged get their
- *  stair-steps rounded, or are enlarged by a small network trained on the game's sprites (KSPR_SMOOTH_GLSL,
- *  KsprNeural.h; OpenGL and Vulkan). */
+/** Endless Keeper (2026-12-02): EDGE_SMOOTHING (0 off, 1 XBRZ, 2 NEURAL, 3 CRISP): sprites drawn enlarged get their
+ *  stair-steps rounded, or are enlarged by a small network trained on the game's sprites, or (CRISP, 2026-12-03) keep
+ *  every source pixel sharp with only a one-screen-pixel blend where two meet (KSPR_SMOOTH_GLSL, KsprNeural.h;
+ *  OpenGL and Vulkan). */
 extern unsigned char edge_smoothing_mode;
+/** Endless Keeper (2026-12-03): SHARPEN (0 off .. 3 high): the 3D view sharpened by local contrast after it is scaled
+ *  down (supersampling) and before the UI, less where it is already sharp (POST_GRADE_FRAGMENT_SHADER; OpenGL and
+ *  Vulkan). */
+extern unsigned char sharpen_level;
+/** Endless Keeper (2026-12-03): SPRITE_UPSCALING (0 ORIGINAL, 1 UPSCALED): creature and object frames found in
+ *  fxdata/spritehd.dat (waifu2x 2x on the game palette, tools/sprite-hd) are drawn from their upscaled version where
+ *  they are drawn enlarged (SpriteHd.h; OpenGL and Vulkan). */
+extern unsigned char sprite_upscaling_on;
 /** Endless Keeper (2026-12-02): SPRITE_RELIEF (0 off .. 3 high): creatures and objects get AI-made height maps
  *  (fxdata/spritedepth.dat, SpriteDepth.cpp) and are shaded by the direction of their nearby lights (engine_render.c
  *  sprite_relief_light, KSPR_RELIEF_GLSL; OpenGL and Vulkan). */
@@ -184,10 +193,11 @@ extern unsigned char sprite_relief_level;
 /** u_srelief for the sprite shaders: 0 off, else how strongly the lights shape the sprites. */
 float sprite_relief_uniform(void);
 /** u_smooth for the sprite shaders: 0 off, 1 on, 2 on with the rounded corners shown (test switch KFX_EDGE_DEBUG),
- *  3 the neural upscaler. */
+ *  3 the neural upscaler, 4 crisp. */
 float edge_smoothing_uniform(void);
-/** Endless Keeper: POSSESSION_VIEW=THIRD (or THIRD_FAR, farther back) starts every Possession behind the creature (the
- *  user, 2026-11-28); the C key goes round first person, behind and farther behind. enum PossessionView. */
+/** Endless Keeper: POSSESSION_VIEW=THIRD (or THIRD_FAR, farther back, or THIRD_FARTHEST, farther still) starts every
+ *  Possession behind the creature (the user, 2026-11-28); the C key goes round first person, behind, farther behind and
+ *  farthest behind. enum PossessionView. */
 extern unsigned char possession_third_person_default;
 extern const struct NamedCommand lang_type[];
 extern const struct NamedCommand scrshot_type[];

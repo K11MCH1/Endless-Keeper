@@ -16,10 +16,12 @@
 #include "config_keeperfx.h"   // supersampling_percent, anti_aliasing_on
 #include "world_grade.h"       // world_grade_current, world_grade_heat_tiles
 #include <chrono>
+#include <SDL3/SDL.h>                          // SDL_GetTicks (the sprite pages)
 #include "kfx/renderer/RendererThread.h"   // ASSERT_GAME_THREAD/ASSERT_RENDER_THREAD
 #include "kfx/renderer/RendererSettings.h" // g_renderer_settings
 #include "kfx/renderer/RendererManager.h"  // RendererGetCurrentSpriteOwner/WantsOutline
 #include "kfx/renderer/SpriteDepth.h"
+#include "kfx/renderer/SpriteHd.h"
 #include "kfx/profiling/KfxProfiling.h"
 // TODO : I really don't like this touching the engine, should really be cleaning this up.
 #include "front_simple.h"                   // engine_palette
@@ -67,7 +69,7 @@ GLuint GLWorldViewRenderer::ResolveShaderId(GpuResourceHandle handle) const
 
 
 /** Max dimension of a keeper-sprite decode buffer (stride for GL_UNPACK_ROW_LENGTH). */
-static constexpr int k_kspr_decode_dim = 256;
+static constexpr int k_kspr_decode_dim = 512;   // (upscaled frames are twice the 255 a frame can be)
 
 /** Scratch buffer used to hold decoded RG pixels (palette index, coverage)
  *  before upload. Stride is always k_kspr_decode_dim pixels so glTexSubImage*()
@@ -130,7 +132,8 @@ static void decode_keeper_rle(uint8_t* dst, const uint8_t* data, int w, int h)
             }
         }
     }
-    sprite_depth::Apply(dst, k_kspr_decode_dim * 2, data, w, h);
+    if (!sprite_hd::ApplyDepth(dst, k_kspr_decode_dim * 2, data, w, h))
+        sprite_depth::Apply(dst, k_kspr_decode_dim * 2, data, w, h);
 }
 
 /******************************************************************************/
@@ -313,8 +316,8 @@ void GLWorldViewRenderer::free_gl_resources()
 
 void GLWorldViewRenderer::free_keeper_sprite_resources()
 {
-    m_kspr_atlas_used = 0;
-    m_kspr_atlas_map.clear();
+    log_kspr_pages("game close");
+    m_kspr_cells.Reset(0);
     m_kspr_clut_remaps.clear();
     m_kspr_clut_used = 1;
     memset(m_kspr_clut_palette_snap, 0, sizeof(m_kspr_clut_palette_snap));
@@ -691,7 +694,7 @@ void GLWorldViewRenderer::EnsurePostTargets()
         m_rt_ss_w = w;
         m_rt_ss_h = h;
     }
-    const bool grade_any = (colour_grading_on != 0) || (vignette_level > 0) || (film_grain_level > 0);
+    const bool grade_any = (colour_grading_on != 0) || (vignette_level > 0) || (film_grain_level > 0) || (sharpen_level > 0);
     if (anti_aliasing_on || (bloom_level > 0) || grade_any)
     {
         if ((m_fxaa_rt_handle == kInvalidGpuResource) || (m_fxaa_gt_w != sw) || (m_fxaa_gt_h != sh))
@@ -818,6 +821,14 @@ void GLWorldViewRenderer::EnsurePostTargets()
     }
     m_rt_vignette = vignette_level;
     m_rt_grain = film_grain_level;
+    m_rt_sharpen = sharpen_level;
+}
+
+/* SHARPEN's strength (1 low, 2 medium, 3 high): the neighbours' weight at full headroom (0.2 is the most that stays stable) */
+float GLWorldViewRenderer::sharpen_uniform() const
+{
+    static const float s[4] = { 0.0f, 0.08f, 0.13f, 0.19f };
+    return s[(m_rt_sharpen >= 0 && m_rt_sharpen <= 3) ? m_rt_sharpen : 0];
 }
 
 float GLWorldViewRenderer::fog_strength(int level)
@@ -1222,6 +1233,7 @@ void GLWorldViewRenderer::ApplyGrade()
     glUniform4f(glGetUniformLocation(prog, "u_view"), vp[0], vp[1], vp[2], vp[3]);
     glUniform1f(glGetUniformLocation(prog, "u_vignette"), vignette);
     glUniform1f(glGetUniformLocation(prog, "u_grain"), grain);
+    glUniform1f(glGetUniformLocation(prog, "u_sharpen"), sharpen_uniform());
     glUniform1f(glGetUniformLocation(prog, "u_frame"), (float)(m_rt_grain_frame++ & 1023u));
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glUseProgram(0);
@@ -1618,12 +1630,10 @@ void GLWorldViewRenderer::append_shadow_quad(const struct BucketKindCreatureShad
     {
         cmd.x[i] = (float)pts[i]->X;
         cmd.y[i] = (float)pts[i]->Y;
-        // U/V are TO_FIXED() content-pixel offsets (0..src_w-1 / 0..src_h-1);
-        // normalize straight to atlas-layer UV [0,1] against the full
-        // k_kspr_decode_dim (256) the atlas always allocates a layer at,
-        // matching how the atlas is sampled everywhere else in this class.
-        cmd.u[i] = (float)pts[i]->U / 65536.0f / (float)k_kspr_decode_dim;
-        cmd.v[i] = (float)pts[i]->V / 65536.0f / (float)k_kspr_decode_dim;
+        // U/V are TO_FIXED() content-pixel offsets (0..src_w-1 / 0..src_h-1): within the frame, in page units
+        // (Endless Keeper: the shader adds where the frame sits in its sprite page)
+        cmd.u[i] = (float)pts[i]->U / 65536.0f / (float)SpriteCells::k_page_texels;
+        cmd.v[i] = (float)pts[i]->V / 65536.0f / (float)SpriteCells::k_page_texels;
     }
     cmd.z_ndc   = 2.0f * (float)sh->bucket_idx / (float)(BUCKETS_COUNT - 1) - 1.0f;
     // dist_sq is clamped to [16,31] by create_shadows() -- approximate linear falloff (closer = darker). 
@@ -1807,10 +1817,10 @@ bool GLWorldViewRenderer::init_keeper_sprite_shader()
     // so unwritten regions sample as zero coverage (transparent) rather than
     // undefined garbage.
     {
-        static const uint8_t s_zero_256x256[256 * 256 * 2] = {};
+        static const uint8_t s_zero_256x256[k_kspr_decode_dim * k_kspr_decode_dim * 2] = {};   // (as big as a frame can be)
         GpuTextureDesc desc;
-        desc.width = 256;
-        desc.height = 256;
+        desc.width = k_kspr_decode_dim;
+        desc.height = k_kspr_decode_dim;
         desc.format = GpuTextureFormat::RG8;
         desc.min_filter = GpuTextureFilter::Nearest;
         desc.mag_filter = GpuTextureFilter::Nearest;
@@ -1893,13 +1903,9 @@ bool GLWorldViewRenderer::init_keeper_sprite_shader()
             }
         }
 
-        // Allocate the texture array. RequestCreateTexture's initial_pixels
-        // stays empty (nullptr upload) -- undefined storage is valid and
-        // expected here, matching the original's own glTexImage3D(...,
-        // nullptr) call.
-        // Endless Keeper (2026-11-10): an AMD integrated GPU (Ryzen 9 5900HS) refused the 2048-layer array and
-        // creatures and the heart went invisible. The driver's own limit and a refusal are checked now, the array
-        // is asked for again at half the layers down to 256, and without one the non-atlas fallback draws.
+        // The sprite pages (Endless Keeper, 2026-12-03): a few at first, more as frames come in. Endless Keeper
+        // (2026-11-10): an AMD integrated GPU (Ryzen 9 5900HS) refused a 2048-layer array and creatures and the heart
+        // went invisible; the driver's limit is respected and a refusal is met by asking for fewer.
         {
             const char *gl_vendor = (const char *)glGetString(GL_VENDOR);
             const char *gl_renderer = (const char *)glGetString(GL_RENDERER);
@@ -1908,44 +1914,13 @@ bool GLWorldViewRenderer::init_keeper_sprite_shader()
             glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &max_layers);
             SYNCLOG("GLWorldViewRenderer: %s / %s / OpenGL %s, max array layers %d", gl_vendor ? gl_vendor : "?",
                 gl_renderer ? gl_renderer : "?", gl_version ? gl_version : "?", (int)max_layers);
-            int want = k_kspr_atlas_layers;
-            const char *forced = getenv("KFX_GL_KSPR_LAYERS"); /* test hook: the first size asked for */
-            if ((forced != NULL) && (atoi(forced) > 0))
-                want = atoi(forced);
-            else if ((max_layers > 0) && (want > max_layers))
-                want = max_layers;
-            m_kspr_atlas_layers = want;
-        }
-        m_kspr_sprite_array_handle = kInvalidGpuResource;
-        for (int layers = m_kspr_atlas_layers; layers >= 256; layers /= 2)
-        {
-            GpuTextureDesc array_desc;
-            array_desc.width = k_kspr_decode_dim;
-            array_desc.height = k_kspr_decode_dim;
-            array_desc.array_layers = layers;
-            array_desc.format = GpuTextureFormat::RG8;
-            array_desc.min_filter = GpuTextureFilter::Nearest;
-            array_desc.mag_filter = GpuTextureFilter::Nearest;
-            array_desc.wrap = GpuTextureWrap::Clamp;
-            array_desc.debug_name = "kspr_sprite_array";
-            const GpuResourceHandle handle = m_resource_mapper->RequestCreateTexture(array_desc);
-            if (m_resource_mapper->ResolveTexture(handle) != nullptr)
+            if (!make_first_kspr_pages((int32_t)max_layers, "GLWorldViewRenderer"))
             {
-                m_kspr_sprite_array_handle = handle;
-                m_kspr_atlas_layers = layers;
+                m_kspr_atlas_shader_handle = kInvalidGpuResource;
+                m_kspr_atlas_glow_shader_handle = kInvalidGpuResource;
                 break;
             }
-            WARNLOG("GLWorldViewRenderer: keeper-sprite atlas of %d layers refused, trying %d", layers, layers / 2);
         }
-        if (m_kspr_sprite_array_handle == kInvalidGpuResource)
-        {
-            WARNLOG("GL_TEXTURE_2D_ARRAY alloc failed, sprite atlas disabled");
-            m_kspr_atlas_shader_handle = kInvalidGpuResource;
-            m_kspr_atlas_glow_shader_handle = kInvalidGpuResource;
-            break;
-        }
-        SYNCLOG("GLWorldViewRenderer: keeper-sprite decode atlas ready (%d layers, 256x256 GL_RG8)",
-                m_kspr_atlas_layers);
     } while (false);
 
     // CLUT texture -- only useful (and only allocated) when the atlas shader
@@ -2270,7 +2245,7 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
     // Derive NDC depth from the painter's-algorithm bucket index:
     //   high bi (far away) -> z near +1.0; low bi (close) -> z near -1.0.
     const float z_ndc = 2.0f * (float)m_current_bucket / (float)(BUCKETS_COUNT - 1) - 1.0f;
-    const float layer = (float)variation;
+    const float layer = (float)TileAtlas_SetLayer(variation); // (Endless Keeper: the set's layer in the atlas; only sets drawn have one)
 
     WorldVertex* const verts = verts_vec.data();
     const struct PolyPoint* pts[3] = { p0, p1, p2 };
@@ -2372,8 +2347,12 @@ void GLWorldViewRenderer::UpdateAnimatedTiles()
 
 void GLWorldViewRenderer::execute_clear_atlas()
 {
-    m_kspr_atlas_map.clear();
-    m_kspr_atlas_used = 0;
+    log_kspr_pages("cleared");
+    m_kspr_cells.Reset(m_kspr_cells.Pages());   // (the texture keeps its pixels; nothing has a place in it now)
+    m_kspr_cells.ClearTally();
+    m_kspr_full_warned = false;
+    if (m_kspr_cells.Pages() > k_kspr_first_pages)
+        m_kspr_pages_wanted = k_kspr_first_pages;   // a level that needed many gives them back (at the next flip)
     m_kspr_clut_remaps.clear();
     m_kspr_clut_used = 1;
     memset(m_kspr_clut_palette_snap, 0, sizeof(m_kspr_clut_palette_snap));
@@ -2390,72 +2369,175 @@ void GLWorldViewRenderer::PreloadKeeperSpriteAtlas()
 
 void GLWorldViewRenderer::execute_preload_atlas()
 {
-    if (!m_resource_mapper) return;
-    const GLTexture* sprite_array = m_resource_mapper->ResolveTexture(m_kspr_sprite_array_handle);
-    if (!sprite_array || m_kspr_atlas_shader_handle == kInvalidGpuResource) {
-        ERRORLOG("execute_preload_atlas: GL resources not ready -- preload skipped");
+    // Endless Keeper (2026-12-03): frames are decoded into the sprite pages when first drawn (this used to fill half
+    // of a 256 MB array with every frame in memory, most never drawn in the level)
+    ensure_clut_valid();  // identity row 0 must exist before any atlas draws
+}
+
+/******************************************************************************/
+// Endless Keeper (2026-12-03): the sprite pages (see SpriteCells.h and the header)
+
+GpuTextureDesc GLWorldViewRenderer::kspr_pages_desc(int32_t pages) const
+{
+    GpuTextureDesc d;
+    d.width = SpriteCells::k_page_texels;
+    d.height = SpriteCells::k_page_texels;
+    d.array_layers = pages;
+    d.format = GpuTextureFormat::RG8;
+    d.min_filter = GpuTextureFilter::Nearest;
+    d.mag_filter = GpuTextureFilter::Nearest;
+    d.wrap = GpuTextureWrap::Clamp;
+    d.debug_name = "kspr_sprite_pages";
+    return d;
+}
+
+bool GLWorldViewRenderer::make_first_kspr_pages(int32_t driver_most, const char* who)
+{
+    int32_t most = SpriteCells::k_most_pages;
+    if ((driver_most > 0) && (driver_most < most))
+        most = driver_most;
+    const char* cap = getenv("KFX_GL_KSPR_LAYERS");   /* test hook: the most pages */
+    if ((cap != NULL) && (atoi(cap) > 0))
+        most = std::min<int32_t>(most, atoi(cap));
+    m_kspr_cells.SetMostPages(most);
+    m_kspr_sprite_array_handle = kInvalidGpuResource;
+    for (int32_t pages = std::min(k_kspr_first_pages, m_kspr_cells.MostPages()); pages >= 1; pages /= 2)
+    {
+        const GpuResourceHandle handle = m_resource_mapper->RequestCreateTexture(kspr_pages_desc(pages));
+        if (m_resource_mapper->ResolveTexture(handle) != nullptr)
+        {
+            m_kspr_sprite_array_handle = handle;
+            m_kspr_pages_asked = pages;
+            m_kspr_cells.Reset(pages);
+            break;
+        }
+        WARNLOG("%s: %d creature sprite pages refused, trying %d", who, (int)pages, (int)(pages / 2));
+    }
+    if (m_kspr_sprite_array_handle == kInvalidGpuResource)
+    {
+        WARNLOG("%s: no creature sprite pages; creatures are drawn the slow way", who);
+        return false;
+    }
+    const char* corner = getenv("KFX_GL_KSPR_PACK");   /* test hook: only a corner of each page is used */
+    if ((corner != NULL) && (atoi(corner) > 0))
+        m_kspr_cells.SetUsableTexels(atoi(corner));
+    m_kspr_window_ms = SDL_GetTicks();
+    m_kspr_window_pass = m_kspr_pass;
+    SYNCLOG("%s: creature sprite pages ready: %d of %dx%d RG8 (%.0f MiB), up to %d as frames come in", who,
+            (int)m_kspr_cells.Pages(), (int)SpriteCells::k_page_texels, (int)SpriteCells::k_page_texels,
+            m_kspr_cells.Pages() * 2.0, (int)m_kspr_cells.MostPages());
+    return true;
+}
+
+void GLWorldViewRenderer::kspr_pages_at_flip()
+{
+    // game thread, with the render thread idle: the reload swaps the texture under the same slot; the old one is
+    // freed once the GPU is past the frames that used it
+    if ((m_kspr_pages_wanted <= 0) || (m_resource_mapper == nullptr) ||
+        (m_kspr_sprite_array_handle == kInvalidGpuResource))
+        return;
+    const GpuResourceHandle h = m_resource_mapper->RequestReloadTexture(m_kspr_sprite_array_handle,
+                                                                        kspr_pages_desc(m_kspr_pages_wanted));
+    if (h != kInvalidGpuResource)
+    {
+        m_kspr_sprite_array_handle = h;
+        m_kspr_pages_asked = m_kspr_pages_wanted;
+        m_kspr_pages_remade = true;
+    }
+    m_kspr_pages_wanted = 0;
+}
+
+void GLWorldViewRenderer::kspr_pages_before_pass()
+{
+    m_kspr_pass++;
+    if ((m_resource_mapper == nullptr) || (m_kspr_sprite_array_handle == kInvalidGpuResource))
+        return;
+    const uint64_t now = SDL_GetTicks();
+    if (now - m_kspr_mark_ms >= 3000)
+    {
+        m_kspr_late_pass = m_kspr_mark_pass;
+        m_kspr_mark_pass = m_kspr_pass;
+        m_kspr_mark_ms = now;
+    }
+    const bool refused = m_kspr_cells.Tally().refused > m_kspr_refused_seen;
+    m_kspr_refused_seen = m_kspr_cells.Tally().refused;
+    const int32_t had = m_kspr_cells.Pages();
+    if (m_kspr_pages_remade)
+    {
+        m_kspr_pages_remade = false;
+        if (m_resource_mapper->ResolveTexture(m_kspr_sprite_array_handle) != nullptr)
+        {
+            const bool grew = m_kspr_pages_asked > had, shrank = m_kspr_pages_asked < had;
+            m_kspr_grew += grew ? 1u : 0u;
+            m_kspr_shrank += shrank ? 1u : 0u;
+            SYNCLOG("Creature sprite pages: %d -> %d (%.0f MiB), %s; the %u frames in use are decoded into them again",
+                    (int)had, (int)m_kspr_pages_asked, m_kspr_pages_asked * 2.0,
+                    grew ? "the frames drawn of late fill them" : (shrank ? "few frames drawn of late" : "remade after a refusal"),
+                    (unsigned)m_kspr_cells.Frames());
+            m_kspr_cells.Reset(m_kspr_pages_asked);   // the new texture is empty
+            m_kspr_late_pass = m_kspr_mark_pass = m_kspr_pass;   // (nothing was drawn into it yet)
+        }
+        else
+        {
+            // refused (out of video memory, over a driver limit): the old size again, and never above it
+            WARNLOG("Creature sprite pages: %d pages refused; staying at %d", (int)m_kspr_pages_asked, (int)had);
+            m_kspr_cells.SetMostPages(had);
+            m_kspr_cells.Reset(had);
+            m_kspr_pages_wanted = had;
+        }
+        m_kspr_window_ms = SDL_GetTicks();
+        m_kspr_window_pass = m_kspr_pass;
         return;
     }
-
-    ensure_clut_valid();  // identity row 0 must exist before any atlas draws
-
-    int preloaded = 0;
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, sprite_array->id);
-
-    // Vanilla sprites: only those already resident in RAM. keepsprite[i] is
-    // lazy-loaded from disk; null entries haven't been accessed yet and
-    // cannot be preloaded without a full disk-load pass.
-    for (int i = 0; i < KEEPSPRITE_LENGTH && m_kspr_atlas_used < m_kspr_atlas_layers / 2; i++)
+    if (m_kspr_pages_wanted > 0)
+        return;   // (already asked for)
+    // more pages only for frames that are drawn: when those of late fill three quarters of the pages, or a frame
+    // found no room even after every frame not drawn in its pass was dropped (pages full of frames nobody draws
+    // any more are cheaper to drop from than to make again bigger, which decodes every frame afresh)
+    const bool crowded = refused || ((m_kspr_cells.UsedShare() > 0.75) && (m_kspr_cells.ShareDrawnSince(m_kspr_late_pass) > 0.75));
+    if (crowded && (had < m_kspr_cells.MostPages()))
     {
-        if (!keepsprite[i] || !*keepsprite[i]) continue;
-        if ((size_t)i >= creature_table_length) continue;
-        const struct KeeperSprite& ks = creature_table[i];
-        if (ks.SWidth <= 0 || ks.SHeight <= 0 ||
-            ks.SWidth > k_kspr_decode_dim || ks.SHeight > k_kspr_decode_dim) continue;
-        const uint8_t* data = *keepsprite[i];
-        if (m_kspr_atlas_map.count(i)) continue;
-
-        memset(s_kspr_decode_buf, 0, sizeof(s_kspr_decode_buf));
-        decode_keeper_rle(s_kspr_decode_buf, data, ks.SWidth, ks.SHeight);
-        int layer = m_kspr_atlas_used++;
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, k_kspr_decode_dim);
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer,
-                        ks.SWidth, k_kspr_decode_dim, 1,
-                        GL_RG, GL_UNSIGNED_BYTE, s_kspr_decode_buf);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        m_kspr_atlas_map[i] = {layer, ks.SWidth, decoded_sprite_darkens(ks.SWidth, ks.SHeight)};
-        preloaded++;
+        m_kspr_pages_wanted = std::min<int32_t>(had * 2, m_kspr_cells.MostPages());
+        return;
     }
+    // every 30 s: when the frames drawn in that time took under a quarter of the pages, half of them are given back
+    if (now - m_kspr_window_ms < 30000)
+        return;
+    if ((had > k_kspr_first_pages) && (m_kspr_cells.ShareDrawnSince(m_kspr_window_pass) < 0.25))
+        m_kspr_pages_wanted = std::max<int32_t>(had / 2, k_kspr_first_pages);
+    m_kspr_window_ms = now;
+    m_kspr_window_pass = m_kspr_pass;
+}
 
-    // Custom sprites: fully in RAM after init_custom_sprites().
-    for (int i = 0; i < KEEPERSPRITE_ADD_NUM && m_kspr_atlas_used < m_kspr_atlas_layers / 2; i++)
+int32_t GLWorldViewRenderer::kspr_place_new(int32_t sprite_id, int src_w, int src_h, bool darkens)
+{
+    int32_t place = -1;
+    switch (m_kspr_cells.Store(sprite_id, src_w, src_h, m_kspr_pass, darkens, place))
     {
-        if (!keepersprite_add[i]) continue;
-        const struct KeeperSprite& ks = creature_table_add[i];
-        if (ks.SWidth <= 0 || ks.SHeight <= 0 ||
-            ks.SWidth > k_kspr_decode_dim || ks.SHeight > k_kspr_decode_dim) continue;
-        const uint8_t* data = keepersprite_add[i];
-        const int32_t sprite_id = KEEPERSPRITE_ADD_OFFSET + i;
-        if (m_kspr_atlas_map.count(sprite_id)) continue;
-
-        memset(s_kspr_decode_buf, 0, sizeof(s_kspr_decode_buf));
-        decode_keeper_rle(s_kspr_decode_buf, data, ks.SWidth, ks.SHeight);
-        int layer = m_kspr_atlas_used++;
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, k_kspr_decode_dim);
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer,
-                        ks.SWidth, k_kspr_decode_dim, 1,
-                        GL_RG, GL_UNSIGNED_BYTE, s_kspr_decode_buf);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        m_kspr_atlas_map[sprite_id] = {layer, ks.SWidth, decoded_sprite_darkens(ks.SWidth, ks.SHeight)};
-        preloaded++;
+    case SpriteCells::Outcome::Stored:
+        return place;
+    case SpriteCells::Outcome::Full:
+        if (!m_kspr_full_warned && (m_kspr_cells.Pages() >= m_kspr_cells.MostPages()))
+            WARNLOG("Creature sprite pages: all %d full of frames drawn in this pass; some creatures are drawn the slow way",
+                    (int)m_kspr_cells.Pages());
+        m_kspr_full_warned = m_kspr_full_warned || (m_kspr_cells.Pages() >= m_kspr_cells.MostPages());
+        return -1;
+    default:
+        return -1;   // (bigger than a page: drawn the slow way)
     }
+}
 
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-    if (m_kspr_atlas_used > m_kspr_atlas_peak)
-        m_kspr_atlas_peak = m_kspr_atlas_used;
-    SYNCLOG("GLWorldViewRenderer: atlas preload complete -- %d sprites uploaded (%d/%d layers used)",
-            preloaded, m_kspr_atlas_used, m_kspr_atlas_layers);
+void GLWorldViewRenderer::log_kspr_pages(const char* when)
+{
+    const SpriteCells::Counts& c = m_kspr_cells.Tally();
+    const uint64_t draws = c.found + c.stored;
+    if ((draws == 0) || (m_kspr_cells.Pages() == 0) || (m_kspr_sprite_array_handle == kInvalidGpuResource))
+        return;
+    SYNCLOG("Creature sprite pages (%s): %d (%.0f MiB, %.0f%% taken) holding %u frames; %llu decoded, %.1f%% of draws "
+            "already there; grown %u, shrunk %u; %llu dropped for room, %llu drawn the slow way",
+            when, (int)m_kspr_cells.Pages(), m_kspr_cells.Pages() * 2.0, 100.0 * m_kspr_cells.UsedShare(),
+            (unsigned)m_kspr_cells.Frames(), (unsigned long long)c.stored, 100.0 * (double)c.found / (double)draws,
+            (unsigned)m_kspr_grew, (unsigned)m_kspr_shrank, (unsigned long long)c.dropped, (unsigned long long)c.refused);
 }
 
 void GLWorldViewRenderer::ensure_clut_valid()
@@ -2511,6 +2593,31 @@ void GLWorldViewRenderer::SubmitKeeperSprite(
     sprite_scale_axis(scale->frame_y, scale->frame_src_h, scale->frame_dst_h, scale->window_h,
                       scale->content_y, content_h, &ay);
     if (ax.dst_len <= 0 || ay.dst_len <= 0) return;
+    // Endless (SPRITE_UPSCALING): a frame drawn at 1.5 drawn pixels a texel or more (screen pixels times SUPERSAMPLING)
+    // takes its upscaled version, the same frame in source units times its scale, so the mapping lands on the same
+    // pixels with finer texels
+    sprite_hd::Frame hd;
+    if (((int64_t)std::min(ax.step, ay.step) * std::max(100, (int)supersampling_percent) >= (int64_t)98304 * 100) &&
+        sprite_hd::Find(data, src_w, src_h, hd))
+    {
+        const int k = hd.scale;
+        struct SpriteScaleAxis hx, hy;
+        sprite_scale_axis(scale->frame_x, scale->frame_src_w * k, scale->frame_dst_w, scale->window_w,
+                          scale->content_x * k, src_w * k, &hx);
+        sprite_scale_axis(scale->frame_y, scale->frame_src_h * k, scale->frame_dst_h, scale->window_h,
+                          scale->content_y * k, content_h * k, &hy);
+        if ((hx.dst_len > 0) && (hy.dst_len > 0) && (src_w * k <= k_kspr_decode_dim) && (src_h * k <= k_kspr_decode_dim))
+        {
+            ax = hx;
+            ay = hy;
+            data = hd.rle;
+            src_w *= k;
+            src_h *= k;
+            content_h *= k;
+            if (sprite_id >= 0)
+                sprite_id |= 0x20000000;   // (its own place in the sprite pages)
+        }
+    }
 
     IRWorldKeeperSpriteCmd cmd;
     cmd.dst_x         = ax.dst_start;
@@ -2552,36 +2659,25 @@ int GLWorldViewRenderer::resolve_atlas_layer(int32_t sprite_id, const unsigned c
         return -1;
     if (sprite_id < 0)
         return -1;  // no stable identity -- cannot cache safely
-    auto it = m_kspr_atlas_map.find(sprite_id);
-    if (it != m_kspr_atlas_map.end())
+    int32_t place = -1;
+    bool sprite_darkens = false;
+    if (!m_kspr_cells.Lookup(sprite_id, m_kspr_pass, place, sprite_darkens))
     {
-        m_kspr_atlas_hits++;
-        if (darkens) *darkens = it->second.darkens;
-        return it->second.layer;
+        decode_keeper_rle(s_kspr_decode_buf, data, src_w, src_h);
+        sprite_darkens = decoded_sprite_darkens(src_w, src_h);
+        place = kspr_place_new(sprite_id, src_w, src_h, sprite_darkens);
+        if (place < 0)
+            return -1;
+        // only the frame's own texels: every read is kept inside the frame (around it lie other frames)
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, sprite_array->id);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, k_kspr_decode_dim);
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, SpriteCells::PlaceX(place), SpriteCells::PlaceY(place),
+                        SpriteCells::PlacePage(place), src_w, src_h, 1, GL_RG, GL_UNSIGNED_BYTE, s_kspr_decode_buf);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     }
-    if (m_kspr_atlas_used >= m_kspr_atlas_layers)
-        return -1;
-
-    // Clear the full scratch buffer before decoding so rows beyond src_h
-    // (uploaded at full k_kspr_decode_dim height) are transparent (coverage 0).
-    memset(s_kspr_decode_buf, 0, sizeof(s_kspr_decode_buf));
-    decode_keeper_rle(s_kspr_decode_buf, data, src_w, src_h);
-    const int atlas_layer = m_kspr_atlas_used++;
-    if (m_kspr_atlas_used > m_kspr_atlas_peak)
-        m_kspr_atlas_peak = m_kspr_atlas_used;
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, sprite_array->id);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, k_kspr_decode_dim);
-    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0,
-                    0, 0, atlas_layer,
-                    src_w, k_kspr_decode_dim, 1,
-                    GL_RG, GL_UNSIGNED_BYTE, s_kspr_decode_buf);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    const bool sprite_darkens = decoded_sprite_darkens(src_w, src_h);
-    m_kspr_atlas_map[sprite_id] = {atlas_layer, src_w, sprite_darkens};
     if (darkens) *darkens = sprite_darkens;
-    m_kspr_atlas_misses++;
-    return atlas_layer;
+    return place;
 }
 
 float GLWorldViewRenderer::resolve_clut_v(const unsigned char* remap)
@@ -3200,6 +3296,9 @@ void GLWorldViewRenderer::FlipBuffers()
     m_vert_count     = 0;
     m_cmd_vert_start = 0;
     // m_kspr_ir is already empty after std::move above.
+    kspr_pages_at_flip();   // (Endless Keeper: the sprite pages remade at the size the render thread wants)
+    if (m_atlas != nullptr)
+        m_atlas->GrowAtFlip();   // (Endless Keeper: room for tile sets first drawn in this frame)
 }
 
 /******************************************************************************/
@@ -3435,8 +3534,7 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
     m_draw_screen_w = screen_w;
     m_draw_screen_h = screen_h;
 
-    m_kspr_atlas_hits   = 0;
-    m_kspr_atlas_misses = 0;
+    kspr_pages_before_pass();   // (Endless Keeper: the sprite pages)
 
     ensure_clut_valid();  // identity row 0 must exist before any sprite draws
 

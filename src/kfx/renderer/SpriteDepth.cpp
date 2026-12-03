@@ -13,6 +13,7 @@
 #include "config_keeperfx.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -113,14 +114,11 @@ void load()
 
 namespace sprite_depth {
 
-void Apply(uint8_t* rg, int stride, const uint8_t* rle, int w, int h)
+uint64_t FrameHash(const uint8_t* rle, int w, int h, bool* ok)
 {
-    if ((sprite_relief_level == 0) || (rg == nullptr) || (rle == nullptr) || (w <= 0) || (h <= 0))
-        return;
-    if (!g_loaded)
-        load();
-    if (!g_ok)
-        return;
+    *ok = false;
+    if ((rle == nullptr) || (w <= 0) || (h <= 0))
+        return 0;
     // The frame's RLE length, read the way the decoders read it.
     const signed char* sp = reinterpret_cast<const signed char*>(rle);
     const signed char* sp_end = sp + (ptrdiff_t)w * h * 3 + h;
@@ -129,7 +127,7 @@ void Apply(uint8_t* rg, int stride, const uint8_t* rle, int w, int h)
         for (;;)
         {
             if (sp >= sp_end)
-                return;
+                return 0;
             const signed char cmd = *sp++;
             if (cmd == 0)
                 break;
@@ -143,9 +141,79 @@ void Apply(uint8_t* rg, int stride, const uint8_t* rle, int w, int h)
         hash ^= *b;
         hash *= 0x100000001B3ull;
     }
+    *ok = true;
+    return hash;
+}
+
+static const Entry* find_entry(uint64_t hash, int w, int h)
+{
     const auto pos = std::lower_bound(g_entries.begin(), g_entries.end(), hash,
         [](const Entry& e, uint64_t v) { return e.hash < v; });
     if ((pos == g_entries.end()) || (pos->hash != hash) || (pos->w != w) || (pos->h != h))
+        return nullptr;
+    return &*pos;
+}
+
+void ApplyScaled(uint8_t* rg, int stride, uint64_t hash, int ow, int oh, int scale)
+{
+    if ((sprite_relief_level == 0) || (rg == nullptr) || (ow <= 0) || (oh <= 0) || (scale < 1))
+        return;
+    if (!g_loaded)
+        load();
+    if (!g_ok)
+        return;
+    const Entry* e = find_entry(hash, ow, oh);
+    if (e == nullptr)
+        return;
+    const uint8_t* src = &g_height[e->offset];
+    const int w = ow * scale, h = oh * scale;
+    for (int y = 0; y < h; ++y)
+    {
+        uint8_t* row = rg + (size_t)y * stride;
+        const float sy = ((float)y + 0.5f) / (float)scale - 0.5f;
+        const int y0 = (int)std::floor(sy);
+        const float fy = sy - (float)y0;
+        for (int x = 0; x < w; ++x)
+        {
+            if (row[x * 2 + 1] == 0)
+                continue;
+            const float sx = ((float)x + 0.5f) / (float)scale - 0.5f;
+            const int x0 = (int)std::floor(sx);
+            const float fx = sx - (float)x0;
+            // blended from the drawn texels around (heights 1 + half texels; 0 = clear, left out)
+            float sum = 0.0f, wsum = 0.0f;
+            for (int k = 0; k < 4; ++k)
+            {
+                const int tx = x0 + (k & 1), ty = y0 + (k >> 1);
+                if ((tx < 0) || (ty < 0) || (tx >= ow) || (ty >= oh))
+                    continue;
+                const uint8_t v = src[ty * ow + tx];
+                if (v == 0)
+                    continue;
+                const float wt = ((k & 1) ? fx : 1.0f - fx) * ((k >> 1) ? fy : 1.0f - fy) + 1e-4f;
+                sum += wt * (float)(v - 1);
+                wsum += wt;
+            }
+            if (wsum > 0.0f)
+                row[x * 2 + 1] = (uint8_t)(128 + std::min(127, (int)(sum / wsum * (float)scale + 0.5f)));
+        }
+    }
+}
+
+void Apply(uint8_t* rg, int stride, const uint8_t* rle, int w, int h)
+{
+    if ((sprite_relief_level == 0) || (rg == nullptr) || (rle == nullptr) || (w <= 0) || (h <= 0))
+        return;
+    if (!g_loaded)
+        load();
+    if (!g_ok)
+        return;
+    bool ok = false;
+    const uint64_t hash = FrameHash(rle, w, h, &ok);
+    if (!ok)
+        return;
+    const Entry* pos = find_entry(hash, w, h);
+    if (pos == nullptr)
         return;
     const uint8_t* src = &g_height[pos->offset];
     for (int y = 0; y < h; ++y)

@@ -158,7 +158,45 @@ struct RendererOpenGL::Impl {
     void EnsureScreenTarget(int32_t w, int32_t h);
     void BindScreenTarget(const GLFrameData& fd);
     void PresentScreenTarget(const GLFrameData& fd);
+    /** Endless Keeper: the "Video memory" log line (render thread). */
+    void LogVideoMemory(const char* when);
 };
+
+void RendererOpenGL::Impl::LogVideoMemory(const char* when)
+{
+    std::string extra;
+    /* what the driver says is free, where it tells: asked only of a driver that has the extension (asking another
+       is a GL error, which the debug log reports) */
+    static int s_nvx = -1, s_ati = -1;
+    if (s_nvx < 0)
+    {
+        s_nvx = SDL_GL_ExtensionSupported("GL_NVX_gpu_memory_info") ? 1 : 0;
+        s_ati = SDL_GL_ExtensionSupported("GL_ATI_meminfo") ? 1 : 0;
+    }
+    char b[160];
+    if (s_nvx)
+    {
+        GLint total_kb = 0, avail_kb = 0;
+        glGetIntegerv(0x9048, &total_kb); // GL_GPU_MEMORY_INFO_TOTAL_AVAILABLE_MEMORY_NVX
+        glGetIntegerv(0x9049, &avail_kb); // GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX
+        if (total_kb > 0)
+        {
+            snprintf(b, sizeof(b), "driver: %.0f MiB free of %.0f", avail_kb / 1024.0, total_kb / 1024.0);
+            extra = b;
+        }
+    }
+    else if (s_ati)
+    {
+        GLint ati[4] = {0, 0, 0, 0};
+        glGetIntegerv(0x87FC, ati); // GL_TEXTURE_FREE_MEMORY_ATI
+        if (ati[0] > 0)
+        {
+            snprintf(b, sizeof(b), "driver: %.0f MiB free for textures", ati[0] / 1024.0);
+            extra = b;
+        }
+    }
+    resource_mapper.LogReport("OpenGL", when, extra);
+}
 
 // Game thread.
 void RendererOpenGL::Impl::EnsureScreenTarget(int32_t w, int32_t h)
@@ -535,7 +573,12 @@ void RendererOpenGL::render_thread_work()
             m_impl->world_atlas.Init();
         else if (m_impl->world_atlas_generation != level_textures_generation)
             m_impl->world_atlas.Rebuild();
+        else
+            m_impl->world_atlas.Sync(); // (tile sets drawn for the first time)
         m_impl->world_atlas_generation = level_textures_generation;
+
+        if (const char* vram_when = RendererTakeVideoMemoryLogDue())
+            m_impl->LogVideoMemory(vram_when);
 
         if (!m_impl->fade_tables_refreshed && fade_tables_ready)
         {
@@ -757,6 +800,7 @@ void RendererOpenGL::Impl::DrawUIImage(const GLFrameData& fd, int slot)
     if (im.w != ui_image_tex_w[slot] || im.h != ui_image_tex_h[slot])
     {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, im.w, im.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        resource_mapper.NoteTextureResized(ui_image_tex[slot], im.w, im.h);
         ui_image_tex_w[slot] = im.w;
         ui_image_tex_h[slot] = im.h;
         ui_image_uploaded[slot] = nullptr;
@@ -872,6 +916,7 @@ void RendererOpenGL::render_thread_cleanup()
 {
     if (m_impl->functions_loaded)
     {
+        m_impl->LogVideoMemory("game close");
         m_impl->resource_mapper.ShutdownAll();
         m_impl->ui.Shutdown();
         m_impl->atlas.Free();

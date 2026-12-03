@@ -157,6 +157,7 @@ struct VkPick {
     std::vector<const char*> exts;
     VkFormat depth = VK_FORMAT_UNDEFINED;
     std::string name;
+    bool memory_budget = false;
 };
 
 static bool format_has(VkPhysicalDevice pd, VkFormat f, VkFormatFeatureFlags want)
@@ -198,6 +199,9 @@ static bool device_suitable(VkInstance inst, VkPhysicalDevice pd, VkPick& out, s
     if (!has_ext(ep, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) { why = "no swapchain extension"; return false; }
     out.exts.clear();
     out.exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    out.memory_budget = has_ext(ep, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME); // (only read for the video memory report)
+    if (out.memory_budget)
+        out.exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 
     out.core13 = p.apiVersion >= VK_API_VERSION_1_3;
     if (!out.core13)
@@ -387,6 +391,7 @@ bool VkCore::Init(SDL_Window* window, bool want_present, std::string& reason)
     depth_format = pick.depth;
     depth_sampleable = format_has(pick.pd, depth_format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     device_name = pick.name;
+    memory_budget_ext = pick.memory_budget;
     vkGetPhysicalDeviceProperties(phys, &props);
     vkGetPhysicalDeviceMemoryProperties(phys, &memprops);
 
@@ -608,6 +613,7 @@ bool VkCore::CreateImage(VkImageObj& out, int32_t w, int32_t h, int32_t layers, 
         return false;
     }
     vkBindImageMemory(device, out.image, out.memory, 0);
+    out.alloc = mr.size;
     out.format = format;
     out.aspect = format_aspect(format);
     out.width = w;
@@ -629,6 +635,7 @@ bool VkCore::CreateImage(VkImageObj& out, int32_t w, int32_t h, int32_t layers, 
         out = VkImageObj();
         return false;
     }
+    mem_images += out.alloc;
     return true;
 }
 
@@ -640,10 +647,12 @@ void VkCore::DestroyImage(VkImageObj& img)
     VkImageView view = img.view;
     VkDeviceMemory mem = img.memory;
     VkDevice dev = device;
-    Defer([dev, image, view, mem]() {
+    const VkDeviceSize alloc = img.alloc;
+    Defer([this, dev, image, view, mem, alloc]() {
         if (view) vkDestroyImageView(dev, view, nullptr);
         vkDestroyImage(dev, image, nullptr);
         if (mem) vkFreeMemory(dev, mem, nullptr);
+        mem_images -= alloc;
     });
     img = VkImageObj();
 }
@@ -681,6 +690,9 @@ bool VkCore::CreateBuffer(VkBufferObj& out, VkDeviceSize size, VkBufferUsageFlag
     }
     vkBindBufferMemory(device, out.buffer, out.memory, 0);
     out.size = size;
+    out.alloc = mr.size;
+    out.host = host_visible;
+    (host_visible ? mem_buffers_host : mem_buffers_device) += out.alloc;
     if (host_visible && vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped) != VK_SUCCESS)
     {
         DestroyBuffer(out);
@@ -696,6 +708,7 @@ void VkCore::DestroyBuffer(VkBufferObj& buf)
     if (buf.mapped) vkUnmapMemory(device, buf.memory);
     vkDestroyBuffer(device, buf.buffer, nullptr);
     vkFreeMemory(device, buf.memory, nullptr);
+    (buf.host ? mem_buffers_host : mem_buffers_device) -= buf.alloc;
     buf = VkBufferObj();
 }
 
@@ -1908,4 +1921,27 @@ void VkCore::Readback(VkImageObj& img, std::function<void(const uint8_t* rgba, i
         vkInvalidateMappedMemoryRanges(dev, 1, &mr);
         fn((const uint8_t*)mapped, w, h);
     });
+}
+
+/******************************************************************************/
+// Endless Keeper (2026-12-03): the video memory report
+
+bool VkCore::QueryDeviceLocalBudget(uint64_t& usage, uint64_t& budget) const
+{
+    usage = budget = 0;
+    PFN_vkGetPhysicalDeviceMemoryProperties2 gpmp2 = vkGetPhysicalDeviceMemoryProperties2
+        ? vkGetPhysicalDeviceMemoryProperties2 : vkGetPhysicalDeviceMemoryProperties2KHR;
+    if (!memory_budget_ext || (gpmp2 == nullptr) || (phys == VK_NULL_HANDLE))
+        return false;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT mb = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+    VkPhysicalDeviceMemoryProperties2 mp2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
+    mp2.pNext = &mb;
+    gpmp2(phys, &mp2);
+    for (uint32_t i = 0; i < mp2.memoryProperties.memoryHeapCount; i++)
+        if (mp2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+        {
+            usage += mb.heapUsage[i];
+            budget += mb.heapBudget[i];
+        }
+    return budget > 0;
 }

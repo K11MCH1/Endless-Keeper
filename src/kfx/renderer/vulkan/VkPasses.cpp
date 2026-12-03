@@ -33,76 +33,27 @@ void VkPaletteIndexLookup::upload()
 /* tile atlas                                                                 */
 /******************************************************************************/
 
-// GLTileAtlas::Init() without its texture unbind.
-bool VkTileAtlas::Init()
-{
-    if (m_initialized)
-        return true;
-    if (block_ptrs[0] == nullptr || !level_textures_ready)
-        return false;
-    if (!m_r8_scratch)
-    {
-        m_r8_scratch = (uint8_t*)malloc((size_t)k_atlas_w * k_atlas_h);
-        if (!m_r8_scratch)
-        {
-            ERRORLOG("VkTileAtlas::Init: failed to allocate the scratch buffer");
-            return false;
-        }
-    }
-    if (m_resource_mapper == nullptr)
-        return false;
-    GpuTextureDesc desc;
-    desc.width = k_atlas_w;
-    desc.height = k_atlas_h;
-    desc.array_layers = TEXTURE_VARIATIONS_COUNT;
-    desc.format = GpuTextureFormat::R8;
-    desc.min_filter = GpuTextureFilter::Nearest;
-    desc.mag_filter = GpuTextureFilter::Nearest;
-    desc.wrap = GpuTextureWrap::Clamp;
-    desc.debug_name = "tile_atlas_array";
-    m_texture_handle = m_resource_mapper->RequestCreateTexture(desc);
-    if (m_resource_mapper->ResolveTexture(m_texture_handle) == nullptr)
-    {
-        ERRORLOG("VkTileAtlas::Init: tile atlas array texture realization failed");
-        return false;
-    }
-    InitDepth();
-    for (int v = 0; v < TEXTURE_VARIATIONS_COUNT; v++)
-        BuildVariation(v);
-    m_initialized = true;
-    SYNCLOG("VkTileAtlas: loaded %d variations (%dx%dx%d R8 texture array)",
-            TEXTURE_VARIATIONS_COUNT, k_atlas_w, k_atlas_h, TEXTURE_VARIATIONS_COUNT);
-    return true;
-}
+// (Init, Rebuild and Sync are GLTileAtlas's; only the uploads differ)
 
-void VkTileAtlas::Rebuild()
-{
-    if (!m_initialized || block_ptrs[0] == nullptr)
-        return;
-    InitDepth(); /* (forgets the depth cache) */
-    for (int v = 0; v < TEXTURE_VARIATIONS_COUNT; v++)
-        BuildVariation(v);
-}
-
-void VkTileAtlas::UploadFull(int variation)
+void VkTileAtlas::UploadFull(int layer)
 {
     VkResourceMapper* vm = static_cast<VkResourceMapper*>(m_resource_mapper);
     VkImageObj* img = vm ? vm->TextureImage(m_texture_handle) : nullptr;
     if (img == nullptr)
         return;
-    vm->Core()->UploadImage(*img, 0, 0, variation, k_atlas_w, k_atlas_h, m_r8_scratch, (uint32_t)k_atlas_w, 1);
+    vm->Core()->UploadImage(*img, 0, 0, layer, k_atlas_w, k_atlas_h, m_r8_scratch, (uint32_t)k_atlas_w, 1);
     VkImageObj* dimg = m_depth_on ? vm->TextureImage(m_depth_handle) : nullptr;
     if (dimg != nullptr)
-        vm->Core()->UploadImage(*dimg, 0, 0, variation, k_atlas_w, k_atlas_h, m_depth_scratch, (uint32_t)k_atlas_w, 1);
+        vm->Core()->UploadImage(*dimg, 0, 0, layer, k_atlas_w, k_atlas_h, m_depth_scratch, (uint32_t)k_atlas_w, 1);
 }
 
-void VkTileAtlas::UploadAnimatedStrip(int variation, int y_offset, int h_pixels)
+void VkTileAtlas::UploadAnimatedStrip(int layer, int y_offset, int h_pixels)
 {
     VkResourceMapper* vm = static_cast<VkResourceMapper*>(m_resource_mapper);
     VkImageObj* img = vm ? vm->TextureImage(m_texture_handle) : nullptr;
     if (img == nullptr)
         return;
-    vm->Core()->UploadImage(*img, 0, y_offset, variation, k_atlas_w, h_pixels, m_r8_scratch, (uint32_t)k_atlas_w, 1);
+    vm->Core()->UploadImage(*img, 0, y_offset, layer, k_atlas_w, h_pixels, m_r8_scratch, (uint32_t)k_atlas_w, 1);
     // (no relief upload here: animated tiles are unshaded, so the depth array never changes with the animation)
 }
 
@@ -540,7 +491,7 @@ void VkZoomBoxTilesPass::Resolve(int screen_w, int screen_h)
             const int tile_local = tile_id % TEXTURE_BLOCKS_COUNT;
             float u0, v0, u1, v1;
             TileAtlasPacker::GetTileUV(tile_local, &u0, &v0, &u1, &v1);
-            const float layer = (float)variation;
+            const float layer = (float)TileAtlas_SetLayer(variation);
             const float x0 = (float)(m_rt_cmd.dst_x + tx * m_rt_cmd.tile_w);
             const float y0 = (float)(m_rt_cmd.dst_y + ty * m_rt_cmd.tile_h);
             const float x1 = x0 + (float)m_rt_cmd.tile_w;

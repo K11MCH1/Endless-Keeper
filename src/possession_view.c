@@ -93,17 +93,30 @@ static void crosshair_bar(long x, long y, long w, long h, long edge, TbPixel col
     crosshair_box(x, y, w, h, colour);
 }
 
-static void draw_crosshair_at(long cx, long cy, long unit, TbPixel colour)
+/** A filled disc of radius r round (cx, cy), drawn as one-pixel rows. */
+static void crosshair_disc(long cx, long cy, long r, TbPixel colour)
 {
-    const long gap = 3 * unit;
-    const long len = 5 * unit;
-    const long thick = unit;
+    long half = r;
+    for (long dy = 0; dy <= r; dy++)
+    {
+        while ((half > 0) && (half * half + dy * dy > r * r)) {
+            half--;
+        }
+        crosshair_box(cx - half, cy - dy, 2 * half + 1, 1, colour);
+        if (dy != 0) {
+            crosshair_box(cx - half, cy + dy, 2 * half + 1, 1, colour);
+        }
+    }
+}
+
+/** The crosshair: a dot with a dark rim, so it shows on bright and dark ground alike (the user, 2026-12-03: "make the
+    Crosshair a dot instead"). */
+static void draw_crosshair_dot(long cx, long cy, long unit, TbPixel colour)
+{
+    const long r = max(3, unit * 2); /* the user, 2026-12-04: "slightly bigger" (was 1.5 units) */
     const long edge = max(1, unit / 2);
-    crosshair_bar(cx - gap - len, cy - thick / 2, len, thick, edge, colour);
-    crosshair_bar(cx + gap, cy - thick / 2, len, thick, edge, colour);
-    crosshair_bar(cx - thick / 2, cy - gap - len, thick, len, edge, colour);
-    crosshair_bar(cx - thick / 2, cy + gap, thick, len, edge, colour);
-    crosshair_bar(cx - thick / 2, cy - thick / 2, thick, thick, edge, colour);
+    crosshair_disc(cx, cy, r + edge, colours[0][0][0]);
+    crosshair_disc(cx, cy, r, colour);
 }
 
 /** Corner marks round the creature the aim picks. */
@@ -190,7 +203,7 @@ void draw_possession_crosshair(void)
             draw_target_marks(tx, ty, half, unit, colour);
         }
     }
-    draw_crosshair_at(cx, cy, unit, colour);
+    draw_crosshair_dot(cx, cy, unit, colour);
     last_cross_x = cx;
     last_cross_y = cy;
     last_cross_target = target_idx;
@@ -217,9 +230,12 @@ static void possess_view_test_shot(const char *name)
 /* Test switch KFX_POSSESS_VIEW_TEST=T[,MODEL] (single player only): at T player 0 gets a MODEL (default TROLL) 6 subtiles from its
    Heart and takes it over in third person, with a hostile Archer 5 subtiles ahead of it; T+10 screenshot tp_target (the
    Archer marked if the aim picks it), T+60 its first attack and T+62 screenshot tp_swipe, T+80 screenshot
-   tp_third (crosshair, the Archer marked if the aim picks it), T+90 C (farther behind), T+102 screenshot tp_far, T+105 C
-   (first person), T+115 screenshot tp_first, T+120 C (behind), S (walking backwards) held T+120..T+320 so the camera meets a wall behind, T+330 screenshot tp_wall, T+340
-   C again (farther behind), T+380 the game quits. "POSSESS_VIEW:" lines give the camera and crosshair at each step. */
+   tp_third (crosshair, the Archer marked if the aim picks it), then tp_third_up / tp_third_down (looking fully up and
+   down); T+112 C (farther behind), screenshots tp_far, tp_far_up, tp_far_down; T+144 C (farthest behind), tp_farthest,
+   tp_farthest_up, tp_farthest_down; T+176 C (first person), T+186 screenshot tp_first, T+190 C (behind), S (walking
+   backwards) held T+190..T+330 so the camera meets a wall behind, T+340 screenshot tp_wall, T+350 C (farther behind),
+   T+362 screenshot tp_wall_far, T+370 C (farthest behind), T+382 screenshot tp_wall_farthest, T+410 the game quits.
+   "POSSESS_VIEW:" lines give the camera and crosshair at each step. */
 void possession_view_test_turn(void)
 {
     static long at = -2;
@@ -235,7 +251,7 @@ void possession_view_test_turn(void)
         }
     }
     const long t = (long)get_gameturn();
-    if ((at < 0) || (t < at) || (t > at + 380) || network_is_active())
+    if ((at < 0) || (t < at) || (t > at + 410) || network_is_active())
         return;
     const long k = t - at;
     struct Thing *thing = thing_get(idx);
@@ -290,22 +306,48 @@ void possession_view_test_turn(void)
     }
     if (k == 62)
         possess_view_test_shot("tp_swipe");
-    if (k == 80)
-        possess_view_test_shot("tp_third");
-    /* C goes round: behind -> farther behind (T+90) -> first person (T+105) -> behind (T+120) -> farther (T+340) */
-    if ((k == 90) || (k == 105) || (k == 120) || (k == 340))
+    /* each behind view in the open: level, looking fully up (the camera drops behind, towards the floor) and fully
+       down (it rises); C goes round: behind (T+80) -> farther behind (T+112) -> farthest behind (T+144) -> first person
+       (T+176) -> behind (T+190); backed up to a wall: farther (T+350) -> farthest (T+370) */
+    static const char *const view_shots[3] = {"tp_third", "tp_far", "tp_farthest"};
+    for (int v = 0; v < 3; v++)
+    {
+        const long vat = 80 + 32 * v; /* 80, 112, 144 */
+        char name[32];
+        if ((v > 0) && (k == vat))
+            toggle_local_possession_view();
+        if (k == vat + 12 - 12 * (v == 0))
+            possess_view_test_shot(view_shots[v]);
+        if ((k == vat + 14) || (k == vat + 22) || (k == vat + 30))
+        {
+            /* the possession's pitch limit is 227 either way (clamp_first_person_pitch) */
+            const int32_t pitch = (k == vat + 14) ? 227 : ((k == vat + 22) ? (ANGLE_MASK - 227 + 1) : 0);
+            local_state.camera.first_person_look_pitch = pitch;
+            local_state.camera.first_person_look_pending = true;
+            local_state.camera.destination[CamIV_FirstPerson].rotation_angle_y = pitch;
+        }
+        if ((k == vat + 20) || (k == vat + 28))
+        {
+            possess_view_test_log((k == vat + 20) ? "up" : "down", thing);
+            snprintf(name, sizeof(name), "%s_%s", view_shots[v], (k == vat + 20) ? "up" : "down");
+            possess_view_test_shot(name);
+        }
+    }
+    if ((k == 176) || (k == 190) || (k == 350) || (k == 370))
         toggle_local_possession_view();
-    if (k == 102)
-        possess_view_test_shot("tp_far");
-    if (k == 115)
+    if (k == 186)
         possess_view_test_shot("tp_first");
-    if ((k >= 120) && (k < 320))
+    if ((k >= 190) && (k < 330))
         lbKeyOn[KC_S] = 1;
-    else if (k == 320)
+    else if (k == 330)
         lbKeyOn[KC_S] = 0;
-    if (k == 330)
+    if (k == 340)
         possess_view_test_shot("tp_wall");
-    if (k == 380)
+    if (k == 362)
+        possess_view_test_shot("tp_wall_far");
+    if (k == 382)
+        possess_view_test_shot("tp_wall_farthest");
+    if (k == 410)
     {
         SYNCLOG("POSSESS_VIEW: done");
         quit_game = 1;

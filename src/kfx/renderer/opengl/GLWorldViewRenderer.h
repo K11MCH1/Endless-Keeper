@@ -12,7 +12,9 @@
 #include "kfx/renderer/ir/WorldCommands.h"
 #include "kfx/renderer/ir/IRCommandBuffer.h"
 #include "kfx/renderer/GpuResourceHandle.h"
+#include "kfx/renderer/GpuResourceDesc.h"
 #include "kfx/renderer/PaletteTransform.h"
+#include "kfx/renderer/opengl/SpriteCells.h"
 
 class GLResourceMapper;
 
@@ -50,7 +52,7 @@ public:
         float    rect[4];   // dst x, y, w, h (whole screen px)
         float    src[2];    // src_w, content_h
         float    map[4];    // phase x/y, step x/y (SpriteScaleAxis)
-        float    layer;     // atlas layer
+        float    layer;     // the frame's place in the sprite pages (SpriteCells::PlaceOf)
         float    clut_v;    // CLUT row V coord (row 0 = identity)
         float    alpha;     // 1.0 / transpar4 / transpar8
         float    z_ndc;     // pre-computed NDC depth
@@ -68,7 +70,7 @@ public:
         float rect[4];
         float src[2];
         float map[4];
-        float layer;
+        float layer;        // the frame's place in the sprite pages
         float z_ndc;        // sprite z + outline bias
         float flip;         // 0/1
         float color[4];     // owner colour + outline alpha
@@ -266,8 +268,8 @@ protected:
     virtual bool init_keeper_sprite_instancing();
     void free_keeper_sprite_resources();  // called from free_gl_resources()
 
-    /** Render-thread: bulk decode+upload of every currently-RAM-resident
-     *  keeper sprite, capped at k_kspr_atlas_preload_max. */
+    /** Render-thread, at a level's start: readies the palette rows (Endless Keeper, 2026-12-03: frames are no longer
+     *  decoded ahead; each is decoded into the sprite pages the first time it is drawn). */
     virtual void execute_preload_atlas();
 
     void execute_clear_atlas();
@@ -277,12 +279,27 @@ protected:
      *  values from the old palette). Called at the top of gpu_execute_passes(). */
     virtual void ensure_clut_valid();
 
-    /** Look up (or decode + upload) the atlas layer for a sprite. Keyed by
-     *  @p sprite_id (stable across sprite-heap reload, unlike a raw data
-     *  pointer -- see the .cpp file header). Returns -1 when the atlas is
-     *  absent/full or sprite_id is unknown (< 0). */
+    /** Look up (or decode + upload) a sprite frame's place in the sprite pages (SpriteCells::PlaceOf; drawn where
+     *  the layer number used to go). Keyed by @p sprite_id (stable across sprite-heap reload, unlike a raw data
+     *  pointer -- see the .cpp file header). Returns -1 when there are no pages, no place for it this pass (it is
+     *  drawn the slow way) or sprite_id is unknown (< 0). */
     virtual int resolve_atlas_layer(int32_t sprite_id, const unsigned char* data, int src_w, int src_h,
                             bool* darkens = nullptr);
+
+    // ── Endless Keeper (2026-12-03): the sprite pages ──
+    /** The texture for @p pages pages. */
+    GpuTextureDesc kspr_pages_desc(int32_t pages) const;
+    /** Render thread, at init: makes the first pages (fewer if refused) under @p driver_most layers; false: none. */
+    bool make_first_kspr_pages(int32_t driver_most, const char* who);
+    /** Render thread, at the top of each world pass: takes up pages the game thread remade, and decides whether
+     *  more (frames found no room, or they are 85% full) or fewer (frames drawn in the last 30 s took under a
+     *  quarter) are wanted. */
+    void kspr_pages_before_pass();
+    /** Game thread (FlipBuffers): remakes the pages at the size the render thread wants. */
+    void kspr_pages_at_flip();
+    /** A place for a newly decoded frame, or -1 (no room this pass: it is drawn the slow way). */
+    int32_t kspr_place_new(int32_t sprite_id, int src_w, int src_h, bool darkens);
+    void log_kspr_pages(const char* when);
     void push_keeper_sprite_instance(const KsprInstance& inst, bool darken);
 
     /** Look up (or lazily build) the CLUT row for a remap table. Returns the
@@ -439,14 +456,26 @@ protected:
     GLint  m_kspr_atlas_edge_loc_color    = -1;
     GLint  m_kspr_atlas_edge_loc_layer    = -1;
 
-    // Sprite decode atlas: GL_TEXTURE_2D_ARRAY where each layer holds one
-    // pre-decoded sprite (populated on first use, persists for the level).
-    // Fallback to m_kspr_sprite_tex_handle when atlas is full/absent/unsupported.
-    static const int k_kspr_atlas_layers = 2048;       // 2048x256x256 GL_RG8 = 256 MB (the most asked for)
-    // the layers the driver gave (Endless Keeper, 2026-11-10): an AMD integrated GPU refused 2048, so the atlas
-    // is asked for again at 1024, 512, 256 before the non-atlas fallback; the preload fills half of it
-    int m_kspr_atlas_layers = k_kspr_atlas_layers;
+    // The sprite pages (Endless Keeper, 2026-12-03; was a 2048-layer array of 256x256, one frame per layer,
+    // 256 MB): GL_TEXTURE_2D_ARRAY of 1024x1024 RG8 pages, frames placed in them by SpriteCells as they are first
+    // drawn. Starts at k_kspr_first_pages; the render thread asks for more or fewer between passes, the game thread
+    // remakes the texture at its next FlipBuffers (RequestReloadTexture) and frames are drawn into it afresh.
+    // Fallback to m_kspr_sprite_tex_handle for a frame with no place.
+    static const int32_t k_kspr_first_pages = 4;    // 8 MB
     GpuResourceHandle m_kspr_sprite_array_handle = kInvalidGpuResource;
+    SpriteCells m_kspr_cells;
+    uint64_t m_kspr_pass = 1;             // world passes begun, for "drawn in this pass"
+    int32_t  m_kspr_pages_wanted = 0;     // render thread -> FlipBuffers: remake at this many pages (0: no change)
+    int32_t  m_kspr_pages_asked = 0;      // FlipBuffers -> render thread: the size last remade at
+    bool     m_kspr_pages_remade = false; // FlipBuffers -> render thread: take up the new texture
+    uint64_t m_kspr_window_ms = 0;        // the 30 s window for giving pages back: its start
+    uint64_t m_kspr_window_pass = 0;      // ... and the pass it started at
+    uint64_t m_kspr_mark_ms = 0;          // every 3 s a mark: the frames drawn since the one before the last are
+    uint64_t m_kspr_mark_pass = 0;        //   "drawn of late" (3 to 6 s), what more pages are made for
+    uint64_t m_kspr_late_pass = 0;
+    uint64_t m_kspr_refused_seen = 0;     // frames with no place at all, as of the last pass
+    uint32_t m_kspr_grew = 0, m_kspr_shrank = 0;
+    bool     m_kspr_full_warned = false;
     GpuResourceHandle m_kspr_atlas_shader_handle = kInvalidGpuResource;  // sampler2DArray variant
     GLint  m_kspr_atlas_loc_viewport = -1;
     GLint  m_kspr_atlas_loc_sprite   = -1;
@@ -468,13 +497,6 @@ protected:
     GLint  m_kspr_atlas_glow_loc_palette_xform = -1;
     GLint  m_kspr_atlas_glow_loc_darken = -1;
 
-    int    m_kspr_atlas_used    = 0;  // next free layer index
-    int    m_kspr_atlas_peak    = 0;  // high-water mark (diagnostic only)
-    int    m_kspr_atlas_hits    = 0;  // cache hits this frame (diagnostic only)
-    int    m_kspr_atlas_misses  = 0;  // cache misses this frame (diagnostic only)
-    struct AtlasEntry { int layer; int src_w; bool darkens; };
-
-    std::unordered_map<int32_t, AtlasEntry> m_kspr_atlas_map;
 
     static const int k_clut_rows = 128;
     GpuResourceHandle m_kspr_clut_tex_handle = kInvalidGpuResource;
@@ -553,8 +575,10 @@ protected:
     bool m_rt_grade_on = false;             // RT: colour grading this frame
     float m_rt_grade[8] = {};               // RT: lift rgb, gain rgb, saturation, contrast (world_grade_current)
     int m_rt_vignette = 0, m_rt_grain = 0;  // RT: levels this frame
+    int m_rt_sharpen = 0;                   // RT: SHARPEN's level this frame (done in the grade pass)
     unsigned m_rt_grain_frame = 0;          // RT: counts frames (the grain moves)
-    bool grade_wanted() const { return m_rt_grade_on || (m_rt_vignette > 0) || (m_rt_grain > 0); }
+    bool grade_wanted() const { return m_rt_grade_on || (m_rt_vignette > 0) || (m_rt_grain > 0) || (m_rt_sharpen > 0); }
+    float sharpen_uniform() const;
     void grade_uniform_values(float vp[4], float& vignette, float& grain) const;
     GpuResourceHandle m_post_fog_handle = kInvalidGpuResource;
     GpuResourceHandle m_fog_rt_handle = kInvalidGpuResource; // (the world target's copy: colour and depth)

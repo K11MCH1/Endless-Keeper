@@ -28,13 +28,15 @@
 #include "config.h"
 #include "game_legacy.h"
 #include "world_grade.h"
+#include "kfx/renderer/RendererManager.h"
+#include <stdlib.h>
 #include "post_inc.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 /******************************************************************************/
-unsigned char block_mem[TEXTURE_VARIATIONS_COUNT * TEXTURE_BLOCKS_STAT_COUNT * 32 * 32];
+unsigned char block_mem[TEXTURE_BLOCKS_STAT_COUNT * 32 * 32];
 unsigned char *block_ptrs[TEXTURE_VARIATIONS_COUNT * TEXTURE_BLOCKS_COUNT];
 
 long block_dimension = 32;
@@ -42,46 +44,71 @@ long block_count_per_row = 8;
 TbBool level_textures_ready = 0;
 volatile unsigned int level_textures_generation = 0;
 
-static int32_t anim_counter;
+static int32_t anim_counter = -1;
 static int32_t anim_start_frame;
+
+#define TEXTURE_SET_BYTES ((long)TEXTURE_BLOCKS_STAT_COUNT * 32 * 32)
+/* sets 1..31, made the first time each is drawn and kept for the run (the renderer may be reading one) */
+static unsigned char *block_sets[TEXTURE_VARIATIONS_COUNT];
+static unsigned char block_set_loaded[TEXTURE_VARIATIONS_COUNT];   /* tried this level (found or not) */
+static unsigned long tex_tmapidx;
+static LevelNumber tex_lvnum;
+static short tex_fgroup;
 /******************************************************************************/
 #ifdef __cplusplus
 }
 #endif
 /******************************************************************************/
+/* Points a set's static blocks at its pixels (the animated blocks are set by animate_texture_set). */
+static void point_texture_set(int f, unsigned char *src)
+{
+    unsigned char** dst = block_ptrs + (size_t)f * TEXTURE_BLOCKS_COUNT;
+    for (int i = 0; i < TEXTURE_BLOCKS_STAT_COUNT_A / block_count_per_row; i++)
+    {
+        for (unsigned long k = 0; k < block_count_per_row; k++)
+        {
+            *dst = src;
+            src += block_dimension;
+            dst++;
+        }
+        src += (block_dimension-1)*block_dimension*block_count_per_row;
+    }
+    dst += TEXTURE_BLOCKS_ANIM_COUNT;
+
+    for (int i = 0; i < TEXTURE_BLOCKS_STAT_COUNT_B / block_count_per_row; i++)
+    {
+        for (unsigned long k = 0; k < block_count_per_row; k++)
+        {
+            *dst = src;
+            src += block_dimension;
+            dst++;
+        }
+        src += (block_dimension-1)*block_dimension*block_count_per_row;
+    }
+}
+
 void setup_texture_block_mem(void)
 {
-    unsigned char** dst = block_ptrs;
-    unsigned char* src  = block_mem;
     for (int i = 0; i < (TEXTURE_VARIATIONS_COUNT * TEXTURE_BLOCKS_COUNT); i++)
     {
         block_ptrs[i] = block_mem + block_dimension;
     }
+    /* every set shows the level's own until it is drawn (texture_set_ensure) */
     for (int f = 0; f < TEXTURE_VARIATIONS_COUNT; f++)
+        point_texture_set(f, block_mem);
+}
+
+static void animate_texture_set(int f, int32_t frame)
+{
+    unsigned char** dst = block_ptrs + (size_t)f * TEXTURE_BLOCKS_COUNT;
+    for (int i = 0; i < TEXTURE_BLOCKS_ANIM_COUNT; i++)
     {
-        for (int i = 0; i < TEXTURE_BLOCKS_STAT_COUNT_A / block_count_per_row; i++)
+        short j = game.texture_animation[TEXTURE_BLOCKS_ANIM_FRAMES*i+frame];
+        if (((j>=0) && (j<TEXTURE_BLOCKS_STAT_COUNT_A)) ||
+            ((j>=TEX_B_START_POINT) && (j<(TEX_B_START_POINT + TEXTURE_BLOCKS_STAT_COUNT_B))))
         {
-            for (unsigned long k = 0; k < block_count_per_row; k++)
-            {
-                *dst = src;
-                src += block_dimension;
-                dst++;
-            }
-            src += (block_dimension-1)*block_dimension*block_count_per_row;
+          dst[TEXTURE_BLOCKS_STAT_COUNT_A + i] = dst[j];
         }
-        dst += TEXTURE_BLOCKS_ANIM_COUNT;
-
-        for (int i = 0; i < TEXTURE_BLOCKS_STAT_COUNT_B / block_count_per_row; i++)
-        {
-            for (unsigned long k = 0; k < block_count_per_row; k++)
-            {
-                *dst = src;
-                src += block_dimension;
-                dst++;
-            }
-            src += (block_dimension-1)*block_dimension*block_count_per_row;
-        }
-
     }
 }
 
@@ -100,20 +127,8 @@ short update_animating_texture_maps(void)
       return false;
   }
   SYNCDBG(18,"Starting");
-  unsigned char** dst = block_ptrs;
   for (int f = 0; f < TEXTURE_VARIATIONS_COUNT; f++)
-  {
-      for (int i = 0; i < TEXTURE_BLOCKS_ANIM_COUNT; i++)
-      {
-          short j = game.texture_animation[TEXTURE_BLOCKS_ANIM_FRAMES*i+frame];
-          if (((j>=0) && (j<TEXTURE_BLOCKS_STAT_COUNT_A)) ||
-              ((j>=TEX_B_START_POINT) && (j<(TEX_B_START_POINT + TEXTURE_BLOCKS_STAT_COUNT_B))))
-          {
-            dst[TEXTURE_BLOCKS_STAT_COUNT_A + i] = dst[j];
-          }
-      }
-      dst += TEXTURE_BLOCKS_COUNT;
-  }
+      animate_texture_set(f, frame);
   anim_counter = frame;
   return true;
 }
@@ -235,23 +250,60 @@ TbBool load_texture_map_file(unsigned long tmapidx, LevelNumber lvnum, short fgr
     }
     unsigned char *dst = block_mem + (TEXTURE_BLOCKS_STAT_COUNT_A * 32 * 32);
     load_letter_one_file(tmapidx,'b', dst, lvnum, fgroup);
-    dst += (TEXTURE_BLOCKS_STAT_COUNT_B * 32 * 32);
-
-    for (int i = 0; i < TEXTURE_VARIATIONS_COUNT-1; i++)
-
+    /* Endless Keeper (2026-12-03): sets 1..31 (tmap000..030) are loaded the first time they are drawn
+     * (texture_set_ensure), not here; until then they show the level's own */
+    tex_tmapidx = tmapidx;
+    tex_lvnum = lvnum;
+    tex_fgroup = fgroup;
+    for (int f = 1; f < TEXTURE_VARIATIONS_COUNT; f++)
     {
-        load_letter_one_file(i,'a', dst, lvnum, fgroup);
-
-        dst += (TEXTURE_BLOCKS_STAT_COUNT_A * 32 * 32);
-        load_letter_one_file(i,'b', dst, lvnum, fgroup);
-        dst += (TEXTURE_BLOCKS_STAT_COUNT_B * 32 * 32);
-
+        block_set_loaded[f] = 0;
+        point_texture_set(f, block_mem);
     }
     /* Endless Keeper: stock tiles that don't read (the blue keeper's mark on lavender stone) */
-    world_texture_fixups(block_mem, TEXTURE_VARIATIONS_COUNT,
-                         (long)(TEXTURE_BLOCKS_STAT_COUNT_A + TEXTURE_BLOCKS_STAT_COUNT_B) * 32 * 32);
+    world_texture_fixups(block_mem, 1, TEXTURE_SET_BYTES);
+    if (anim_counter >= 0)
+        for (int f = 0; f < TEXTURE_VARIATIONS_COUNT; f++)
+            animate_texture_set(f, anim_counter);
     level_textures_ready = 1;
     level_textures_generation++;
+    SYNCLOG("Textures: the level's tile set (tmap%03lu) loaded; the other %d load when first drawn",
+            tmapidx, TEXTURE_VARIATIONS_COUNT - 1);
+    /* Endless Keeper: what the level holds in video memory, once its textures and targets are made (~2 s) */
+    RendererRequestVideoMemoryLog("level start", 120);
+    return true;
+}
+
+TbBool texture_set_ensure(int set)
+{
+    if ((set <= 0) || (set >= TEXTURE_VARIATIONS_COUNT) || block_set_loaded[set])
+        return true;
+    if (!level_textures_ready)
+        return false;
+    block_set_loaded[set] = 1;   /* once a level, found or not */
+    if (block_sets[set] == NULL)
+    {
+        block_sets[set] = (unsigned char *)malloc(TEXTURE_SET_BYTES);
+        if (block_sets[set] == NULL)
+        {
+            WARNLOG("Textures: no memory for tile set %d; it shows the level's own", set);
+            return false;
+        }
+    }
+    unsigned char *mem = block_sets[set];
+    memset(mem, 130, TEXTURE_SET_BYTES);
+    const TbBool found = load_letter_one_file(set - 1, 'a', mem, tex_lvnum, tex_fgroup);
+    load_letter_one_file(set - 1, 'b', mem + (TEXTURE_BLOCKS_STAT_COUNT_A * 32 * 32), tex_lvnum, tex_fgroup);
+    world_texture_fixups(mem, 1, TEXTURE_SET_BYTES);
+    point_texture_set(set, mem);
+    if (anim_counter >= 0)
+        animate_texture_set(set, anim_counter);
+    RendererTileSetChanged(set);
+    int in_memory = 1;
+    for (int f = 1; f < TEXTURE_VARIATIONS_COUNT; f++)
+        in_memory += (block_set_loaded[f] != 0);
+    SYNCLOG("Textures: tile set %d (tmap%03d) loaded when first drawn%s; %d of %d sets in use this level",
+            set, set - 1, found ? "" : " (its file is missing)", in_memory, TEXTURE_VARIATIONS_COUNT);
     return true;
 }
 /******************************************************************************/

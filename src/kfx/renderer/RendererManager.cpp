@@ -14,6 +14,8 @@
 #include "kfx/renderer/ir/WorldCommands.h"
 #include "kfx/lense/LensManager.h"
 #include "kfx/renderer/RendererSettings.h"
+#include "kfx/renderer/ITileAtlas.h"   // TileAtlas_SetChanged
+#include <atomic>
 #include <cstring>          // memcpy (s_last_palette_rgb8 buffering)
 #include <string>
 #include <vector>
@@ -657,6 +659,29 @@ void RendererPreloadKeeperSpriteAtlas(void)
     IWorldViewRenderer* world = active_world_renderer();
     if (world != nullptr)
         world->PreloadKeeperSpriteAtlas();
+}
+
+static std::atomic<const char*> s_vram_log_when{nullptr};
+static std::atomic<int> s_vram_log_delay{0};
+
+void RendererTileSetChanged(int set)
+{
+    TileAtlas_SetChanged(set);
+}
+
+void RendererRequestVideoMemoryLog(const char* when, int delay_frames)
+{
+    s_vram_log_delay = (delay_frames > 0) ? delay_frames : 0;
+    s_vram_log_when = when;
+}
+
+const char* RendererTakeVideoMemoryLogDue(void)
+{
+    if (s_vram_log_when.load() == nullptr)
+        return nullptr;
+    if (s_vram_log_delay.fetch_sub(1) > 0)
+        return nullptr;
+    return s_vram_log_when.exchange(nullptr);
 }
 
 void RendererUpdateAnimatedTiles(void)

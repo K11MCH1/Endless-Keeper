@@ -21,4 +21,11 @@ namespace sprite_depth {
  *  heights into G when SPRITE_RELIEF is on and the frame is known. rle = the frame's RLE data. */
 void Apply(uint8_t* rg, int stride, const uint8_t* rle, int w, int h);
 
+/** The frame's key: FNV-1a 64 of its RLE bytes (w x h rows); ok = false when the data runs past its bound. */
+uint64_t FrameHash(const uint8_t* rle, int w, int h, bool* ok);
+
+/** As Apply for a frame drawn upscaled (SpriteHd.h): the heights of the original frame (key hash, ow x oh), blended
+ *  up to scale x its size and multiplied by scale, into an RG buffer of the upscaled frame. */
+void ApplyScaled(uint8_t* rg, int stride, uint64_t hash, int ow, int oh, int scale);
+
 } // namespace sprite_depth

@@ -47,7 +47,7 @@ void set_local_camera_destination(NetUserId user);
 void set_local_camera_destination_pose(NetUserId user, const struct DungeonCamera *pose);
 void step_local_possession_camera(NetUserId user, const struct Thing *thing);
 void record_local_possession_start(NetUserId user);
-enum PossessionView { PossV_FirstPerson = 0, PossV_Behind, PossV_FarBehind, PossV_Count };
+enum PossessionView { PossV_FirstPerson = 0, PossV_Behind, PossV_FarBehind, PossV_FarthestBehind, PossV_Count };
 TbBool local_possession_third_person(void);
 unsigned char local_possession_view(void);
 void toggle_local_possession_view(void);

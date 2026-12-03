@@ -18,6 +18,18 @@
 // Pure typedef/handle header -- no GL types, so including it here doesn't
 // violate this file's own "no GL headers" contract (see file header above).
 #include "kfx/renderer/GpuResourceHandle.h"
+#include <cstdint>
+
+/** Endless Keeper (2026-12-03): the tile atlas holds only the tile sets that are drawn. A set gets the next layer the
+ *  first time anything draws it (any thread: the world's vertices are built on the game thread); the atlas uploads
+ *  the sets that have a layer before each frame is drawn. A set keeps its layer for the rest of the run. */
+int      TileAtlas_SetLayer(int set);
+int      TileAtlas_SetCount(void);
+uint32_t TileAtlas_SetMask(void);
+/** A set's pixels changed (loaded on first draw): the atlas uploads it again before the next frame. Any thread. */
+void     TileAtlas_SetChanged(int set);
+/** Sets changed since the last call (and forgets them). Render thread. */
+uint32_t TileAtlas_TakeChanged(void);
 
 /******************************************************************************/
 
@@ -44,6 +56,10 @@ public:
 
     /** Endless Keeper (RELIEF): the tiles' heights, laid out as the atlas (R8, 128 = flat); invalid when off. */
     virtual GpuResourceHandle GetDepthTextureArray() const { return kInvalidGpuResource; }
+
+    /** Endless Keeper (2026-12-03): game thread, at the world renderer's FlipBuffers (the render thread idle):
+     *  room for the tile sets given layers while this frame was built, before it is drawn. */
+    virtual void GrowAtFlip() {}
 
     bool IsInitialized() const { return m_initialized; }
 

@@ -38,6 +38,7 @@ struct VkImageObj {
     VkImageLayout  layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkSampler      sampler = VK_NULL_HANDLE; // not owned
     bool           is_array = false;
+    VkDeviceSize   alloc = 0;                // (Endless Keeper) its memory, for the video memory report
 };
 
 struct VkBufferObj {
@@ -45,6 +46,8 @@ struct VkBufferObj {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void*          mapped = nullptr;
     VkDeviceSize   size   = 0;
+    VkDeviceSize   alloc  = 0;   // (Endless Keeper) its memory, for the video memory report
+    bool           host   = false;
 };
 
 /** Where a ring allocation landed. */
@@ -108,6 +111,13 @@ public:
     bool CreateBuffer(VkBufferObj& out, VkDeviceSize size, VkBufferUsageFlags usage, bool host_visible);
     void DestroyBuffer(VkBufferObj& buf);
     VkSampler GetSampler(bool linear, bool repeat);
+
+    // ── Endless Keeper (2026-12-03): the video memory report ──
+    /** What this renderer has allocated: images, device-local buffers, host-visible (upload/readback) buffers. */
+    std::atomic<uint64_t> mem_images{0}, mem_buffers_device{0}, mem_buffers_host{0};
+    /** VK_EXT_memory_budget: the device-local heaps' use by every program and this program's budget. */
+    bool memory_budget_ext = false;
+    bool QueryDeviceLocalBudget(uint64_t& usage, uint64_t& budget) const;
     VkShaderModule CreateShaderModule(const uint32_t* code, size_t size);
     VkPipeline CreatePipeline(const VkPipelineDesc& desc);
     VkDescriptorSetLayout CreateSetLayout(const std::vector<VkDescriptorSetLayoutBinding>& bindings);

@@ -4058,7 +4058,9 @@ unsigned short engine_remap_texture_blocks(long stl_x, long stl_y, unsigned shor
     texture_scroll = (struct Coord2d){0};
     long slb_x = subtile_slab(stl_x);
     long slb_y = subtile_slab(stl_y);
-    return tex_id + ((*slab_ext_ptr(get_slab_number(slb_x,slb_y))) & 0x1F) * TEXTURE_BLOCKS_COUNT;
+    const int set = (*slab_ext_ptr(get_slab_number(slb_x,slb_y))) & 0x1F;
+    texture_set_ensure(set);   /* Endless Keeper: sets load the first time they are drawn */
+    return tex_id + set * TEXTURE_BLOCKS_COUNT;
 }
 
 static int32_t get_abyss_liquid_scroll(const struct CubeConfigStats *texturing)

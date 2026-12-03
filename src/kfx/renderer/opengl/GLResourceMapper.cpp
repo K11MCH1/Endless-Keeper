@@ -5,6 +5,8 @@
 #include "globals.h" // WARNLOG/ERRORLOG
 #include "post_inc.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 static void LogShaderCompileError(const char* stage, GLuint shader)
@@ -387,6 +389,7 @@ const GLTexture* GLResourceMapper::ResolveTexture(GpuResourceHandle handle)
     {
         if (RealizeTexture(slot.desc, slot.realized))
         {
+            slot.realized.bytes = TextureBytes(slot.desc.format, slot.desc.width, slot.desc.height, slot.desc.array_layers);
             slot.state = SlotState::Realized;
             return &slot.realized;
         }
@@ -440,6 +443,9 @@ const GLRenderTarget* GLResourceMapper::ResolveRenderTarget(GpuResourceHandle ha
     {
         if (RealizeRenderTarget(slot.desc, slot.realized))
         {
+            slot.realized.bytes = 0;
+            for (const GpuRenderTargetAttachmentDesc& a : slot.desc.attachments)
+                slot.realized.bytes += TextureBytes(a.format, slot.desc.width, slot.desc.height, 1);
             slot.state = SlotState::Realized;
             return &slot.realized;
         }
@@ -1044,3 +1050,101 @@ void GLResourceMapper::DestroyGeometryBuffer(GLGeometryBuffer& buffer)
     buffer.vertex_capacity = 0;
     buffer.index_capacity = 0;
 }
+
+/******************************************************************************/
+// Endless Keeper (2026-12-03): the video memory report
+
+uint32_t GLResourceMapper::BytesPerPixel(GpuTextureFormat f)
+{
+    switch (f)
+    {
+    case GpuTextureFormat::R8:      return 1;
+    case GpuTextureFormat::RGBA8:   return 4;
+    case GpuTextureFormat::RGBA16F: return 8;
+    case GpuTextureFormat::R16UI:   return 2;
+    case GpuTextureFormat::RG16UI:  return 4;
+    case GpuTextureFormat::RG8:     return 2;
+    default:                        return 4;
+    }
+}
+
+uint64_t GLResourceMapper::TextureBytes(GpuTextureFormat format, int32_t w, int32_t h, int32_t layers)
+{
+    if ((w <= 0) || (h <= 0))
+        return 0;
+    return (uint64_t)BytesPerPixel(format) * (uint64_t)w * (uint64_t)h * (uint64_t)std::max<int32_t>(layers, 1);
+}
+
+void GLResourceMapper::NoteTextureResized(GpuResourceHandle handle, int32_t w, int32_t h)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const uint32_t index = GpuResourceHandle_Index(handle);
+    if (index >= (uint32_t)m_textures.size() || m_textures[index].generation != GpuResourceHandle_Generation(handle))
+        return;
+    auto& slot = m_textures[index];
+    if (slot.state != SlotState::Realized)
+        return;
+    slot.realized.width = w;
+    slot.realized.height = h;
+    slot.realized.bytes = TextureBytes(slot.desc.format, w, h, slot.realized.array_layers);
+}
+
+void GLResourceMapper::Report(MemoryReport& out)
+{
+    out = MemoryReport();
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto add = [&out](const char* name, uint64_t bytes) {
+        if (name == nullptr || name[0] == '\0')
+            name = "?";
+        for (MemoryReport::Item& it : out.by_name)
+            if (strcmp(it.name, name) == 0)
+            {
+                it.bytes += bytes;
+                it.count++;
+                return;
+            }
+        out.by_name.push_back(MemoryReport::Item{name, bytes, 1});
+    };
+    for (const auto& slot : m_textures)
+        if (slot.state == SlotState::Realized)
+        {
+            out.texture_bytes += slot.realized.bytes;
+            out.textures++;
+            add(slot.desc.debug_name, slot.realized.bytes);
+        }
+    for (const auto& slot : m_render_targets)
+        if (slot.state == SlotState::Realized)
+        {
+            out.target_bytes += slot.realized.bytes;
+            out.targets++;
+            add(slot.desc.debug_name, slot.realized.bytes);
+        }
+    for (const PendingDestroy& pd : m_pending_destroys)
+        if (pd.had_realized)
+            out.pending_bytes += pd.realized_texture.bytes + pd.realized_render_target.bytes;
+    std::sort(out.by_name.begin(), out.by_name.end(),
+              [](const MemoryReport::Item& a, const MemoryReport::Item& b) { return a.bytes > b.bytes; });
+}
+
+void GLResourceMapper::LogReport(const char* backend, const char* when, const std::string& extra)
+{
+    MemoryReport r;
+    Report(r);
+    const double mib = 1024.0 * 1024.0;
+    std::string top;
+    int shown = 0;
+    for (const MemoryReport::Item& it : r.by_name)
+    {
+        if ((shown >= 6) || (it.bytes < 512 * 1024))
+            break;
+        char b[96];
+        snprintf(b, sizeof(b), "%s%s %.1f", shown ? ", " : "", it.name, it.bytes / mib);
+        top += b;
+        shown++;
+    }
+    SYNCLOG("Video memory (%s, %s): %.1f MiB held - textures %.1f (%d), targets %.1f (%d), being freed %.1f; biggest: %s%s%s",
+            backend, when, (r.texture_bytes + r.target_bytes + r.pending_bytes) / mib, r.texture_bytes / mib, r.textures,
+            r.target_bytes / mib, r.targets, r.pending_bytes / mib, top.empty() ? "-" : top.c_str(),
+            extra.empty() ? "" : "; ", extra.c_str());
+}
+

@@ -93,6 +93,8 @@ unsigned char ambient_occlusion_level = 0;
 unsigned char soft_shadows_level = 0;
 unsigned char water_effects_level = 0;
 unsigned char edge_smoothing_mode = 0;
+unsigned char sharpen_level = 0;
+unsigned char sprite_upscaling_on = 0;
 unsigned char sprite_relief_level = 0;
 float sprite_relief_uniform(void)
 {
@@ -104,6 +106,8 @@ float edge_smoothing_uniform(void)
     static int debug = -1;
     if (debug < 0)
         debug = (getenv("KFX_EDGE_DEBUG") != NULL) ? 1 : 0;
+    if (edge_smoothing_mode == 3)
+        return 4.0f;
     if (edge_smoothing_mode == 2)
         return 3.0f;
     if (edge_smoothing_mode != 1)
@@ -247,6 +251,8 @@ const struct NamedCommand conf_commands[] = {
   {"EDGE_SMOOTHING"                , 77},
   {"SPRITE_RELIEF"                 , 78},
   {"BUY_TRAPS_AND_DOORS"           , 79},
+  {"SHARPEN"                       , 80},
+  {"SPRITE_UPSCALING"              , 81},
   {NULL,                   0},
   };
 
@@ -262,7 +268,14 @@ const struct NamedCommand conf_commands[] = {
   {"OFF",    1},
   {"XBRZ",   2},
   {"NEURAL", 3},
+  {"CRISP",  4},
   {NULL,     0},
+  };
+
+  static const struct NamedCommand sprite_upscaling_desc[] = {
+  {"ORIGINAL", 1},
+  {"UPSCALED", 2},
+  {NULL,       0},
   };
 
   const struct NamedCommand viewport_mode_desc[] = {
@@ -276,6 +289,7 @@ const struct NamedCommand conf_commands[] = {
   {"FIRST",        1},
   {"THIRD",        2},
   {"THIRD_FAR",    3},
+  {"THIRD_FARTHEST", 4},
   {NULL,           0},
   };
 
@@ -1039,7 +1053,7 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
           else
               sprite_relief_level = i - 1;
           break;
-      case 77: // EDGE_SMOOTHING: OFF, XBRZ or NEURAL (sprites' stair-steps rounded where drawn enlarged)
+      case 77: // EDGE_SMOOTHING: OFF, XBRZ, NEURAL or CRISP (how sprites drawn enlarged are filled in)
           i = recognize_conf_parameter(buf, &pos, len, edge_smoothing_desc);
           if (i <= 0)
           {
@@ -1389,6 +1403,24 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
           }
           world_official_setpieces = (i == 1);
           break;
+      case 81: // SPRITE_UPSCALING: ORIGINAL or UPSCALED (creature/object frames upscaled 2x where drawn enlarged, fxdata/spritehd.dat)
+          i = recognize_conf_parameter(buf, &pos, len, sprite_upscaling_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          sprite_upscaling_on = (i == 2);
+          break;
+      case 80: // SHARPEN: the 3D view sharpened after it is scaled down (OpenGL and Vulkan): OFF, LOW, MEDIUM or HIGH
+          i = recognize_conf_parameter(buf, &pos, len, bloom_level_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          sharpen_level = i - 1;
+          break;
       case 79: // BUY_TRAPS_AND_DOORS: endless worlds' traps and doors bought with gold, their boxes built to order (the
                // launcher's Gameplay option; on by default; the host's counts, world_workshop.c)
           i = recognize_conf_parameter(buf, &pos, len, logicval_type);
@@ -1399,7 +1431,7 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
           }
           world_workshop_purchases = (i == 1);
           break;
-      case 62: // POSSESSION_VIEW: the view a Possession starts in (FIRST, THIRD or THIRD_FAR); C goes round them
+      case 62: // POSSESSION_VIEW: the view a Possession starts in (FIRST, THIRD, THIRD_FAR or THIRD_FARTHEST); C goes round them
           i = recognize_conf_parameter(buf, &pos, len, possession_view_desc);
           if (i <= 0)
           {

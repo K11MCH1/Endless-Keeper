@@ -15,6 +15,7 @@
 #include "kfx/renderer/RendererSettings.h"
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/renderer/SpriteDepth.h"
+#include "kfx/renderer/SpriteHd.h"
 #include "kfx/profiling/KfxProfiling.h"
 #include "engine_buckets.h"
 #include "engine_render.h"
@@ -32,7 +33,7 @@
 #include "sprite_recolour.h"
 #include "post_inc.h"
 
-static constexpr int k_kspr_decode_dim = 256;
+static constexpr int k_kspr_decode_dim = 512;   // (upscaled frames are twice the 255 a frame can be)
 static uint8_t s_vk_kspr_decode_buf[k_kspr_decode_dim * k_kspr_decode_dim * 2];
 
 // GLWorldViewRenderer.cpp's file-local helpers, the same code (they are static there).
@@ -84,7 +85,8 @@ static void vk_decode_keeper_rle(uint8_t* dst, const uint8_t* data, int w, int h
             }
         }
     }
-    sprite_depth::Apply(dst, k_kspr_decode_dim * 2, data, w, h);
+    if (!sprite_hd::ApplyDepth(dst, k_kspr_decode_dim * 2, data, w, h))
+        sprite_depth::Apply(dst, k_kspr_decode_dim * 2, data, w, h);
 }
 
 namespace {
@@ -365,10 +367,10 @@ bool VkWorldViewRenderer::init_keeper_sprite_shader()
     m_kspr_atlas_edge_shader_handle = 0x7F00000000000217ull;
 
     {
-        static const uint8_t s_zero_256x256[256 * 256 * 2] = {};
+        static const uint8_t s_zero_256x256[k_kspr_decode_dim * k_kspr_decode_dim * 2] = {};   // (as big as a frame can be)
         GpuTextureDesc desc;
-        desc.width = 256;
-        desc.height = 256;
+        desc.width = k_kspr_decode_dim;
+        desc.height = k_kspr_decode_dim;
         desc.format = GpuTextureFormat::RG8;
         desc.min_filter = GpuTextureFilter::Nearest;
         desc.mag_filter = GpuTextureFilter::Nearest;
@@ -379,45 +381,11 @@ bool VkWorldViewRenderer::init_keeper_sprite_shader()
         if (m_resource_mapper->ResolveTexture(m_kspr_sprite_tex_handle) == nullptr)
             return false;
     }
-    // the sprite decode atlas: 2048 layers, fewer if the device allows fewer (as OpenGL does)
+    // the sprite pages (Endless Keeper, 2026-12-03; as OpenGL's): a few at first, more as frames come in
+    if (!make_first_kspr_pages((int32_t)v.core->props.limits.maxImageArrayLayers, "VkWorldViewRenderer"))
     {
-        int want = k_kspr_atlas_layers;
-        const char* forced = getenv("KFX_GL_KSPR_LAYERS");
-        const int max_layers = (int)v.core->props.limits.maxImageArrayLayers;
-        if (forced != NULL && atoi(forced) > 0)
-            want = atoi(forced);
-        else if (max_layers > 0 && want > max_layers)
-            want = max_layers;
-        m_kspr_atlas_layers = want;
-        m_kspr_sprite_array_handle = kInvalidGpuResource;
-        for (int layers = m_kspr_atlas_layers; layers >= 256; layers /= 2)
-        {
-            GpuTextureDesc array_desc;
-            array_desc.width = k_kspr_decode_dim;
-            array_desc.height = k_kspr_decode_dim;
-            array_desc.array_layers = layers;
-            array_desc.format = GpuTextureFormat::RG8;
-            array_desc.min_filter = GpuTextureFilter::Nearest;
-            array_desc.mag_filter = GpuTextureFilter::Nearest;
-            array_desc.wrap = GpuTextureWrap::Clamp;
-            array_desc.debug_name = "kspr_sprite_array";
-            const GpuResourceHandle handle = m_resource_mapper->RequestCreateTexture(array_desc);
-            if (m_resource_mapper->ResolveTexture(handle) != nullptr)
-            {
-                m_kspr_sprite_array_handle = handle;
-                m_kspr_atlas_layers = layers;
-                break;
-            }
-            WARNLOG("VkWorldViewRenderer: keeper-sprite atlas of %d layers refused, trying %d", layers, layers / 2);
-        }
-        if (m_kspr_sprite_array_handle == kInvalidGpuResource)
-        {
-            WARNLOG("VkWorldViewRenderer: no keeper-sprite atlas, the per-sprite path draws");
-            m_kspr_atlas_shader_handle = kInvalidGpuResource;
-            m_kspr_atlas_glow_shader_handle = kInvalidGpuResource;
-        }
-        else
-            SYNCLOG("VkWorldViewRenderer: keeper-sprite decode atlas ready (%d layers, 256x256 RG8)", m_kspr_atlas_layers);
+        m_kspr_atlas_shader_handle = kInvalidGpuResource;
+        m_kspr_atlas_glow_shader_handle = kInvalidGpuResource;
     }
     if (m_kspr_atlas_shader_handle != kInvalidGpuResource && m_kspr_clut_tex_handle == kInvalidGpuResource)
     {
@@ -487,59 +455,23 @@ bool VkWorldViewRenderer::init_keeper_sprite_instancing()
     return true;
 }
 
-// Uploads the decoded sprite into an atlas layer: before the frame's draws, or in draw order once the atlas was
-// cleared this frame (a reused layer may already be drawn from earlier in the frame).
-static void upload_sprite_layer(VkCore& core, VkImageObj& arr, int layer, int src_w, bool inline_upload)
+// Uploads a decoded frame to its place in the sprite pages: before the frame's draws, or in draw order when its
+// cells may have held another frame drawn earlier in this frame (the pages were cleared, or frames were dropped for
+// room, in this pass).
+static void upload_sprite_frame(VkCore& core, VkImageObj& pages, int32_t place, int src_w, int src_h, bool inline_upload)
 {
+    const int32_t x = SpriteCells::PlaceX(place), y = SpriteCells::PlaceY(place), page = SpriteCells::PlacePage(place);
     if (inline_upload)
-        core.UploadImageInline(arr, 0, 0, layer, src_w, k_kspr_decode_dim, s_vk_kspr_decode_buf, k_kspr_decode_dim * 2, 2);
+        core.UploadImageInline(pages, x, y, page, src_w, src_h, s_vk_kspr_decode_buf, k_kspr_decode_dim * 2, 2);
     else
-        core.UploadImage(arr, 0, 0, layer, src_w, k_kspr_decode_dim, s_vk_kspr_decode_buf, k_kspr_decode_dim * 2, 2);
+        core.UploadImage(pages, x, y, page, src_w, src_h, s_vk_kspr_decode_buf, k_kspr_decode_dim * 2, 2);
 }
 
 void VkWorldViewRenderer::execute_preload_atlas()
 {
+    // Endless Keeper (2026-12-03): frames are decoded into the sprite pages when first drawn
     if (m_vk == nullptr) return;
-    VkImageObj* arr = vk()->TextureImage(m_kspr_sprite_array_handle);
-    if (!arr || m_kspr_atlas_shader_handle == kInvalidGpuResource)
-    {
-        ERRORLOG("execute_preload_atlas: resources not ready -- preload skipped");
-        return;
-    }
     ensure_clut_valid();
-    int preloaded = 0;
-    for (int i = 0; i < KEEPSPRITE_LENGTH && m_kspr_atlas_used < m_kspr_atlas_layers / 2; i++)
-    {
-        if (!keepsprite[i] || !*keepsprite[i]) continue;
-        if ((size_t)i >= creature_table_length) continue;
-        const struct KeeperSprite& ks = creature_table[i];
-        if (ks.SWidth <= 0 || ks.SHeight <= 0 || ks.SWidth > k_kspr_decode_dim || ks.SHeight > k_kspr_decode_dim) continue;
-        if (m_kspr_atlas_map.count(i)) continue;
-        memset(s_vk_kspr_decode_buf, 0, sizeof(s_vk_kspr_decode_buf));
-        vk_decode_keeper_rle(s_vk_kspr_decode_buf, *keepsprite[i], ks.SWidth, ks.SHeight);
-        const int layer = m_kspr_atlas_used++;
-        upload_sprite_layer(*m_vk->core, *arr, layer, ks.SWidth, m_vk->cleared_this_frame);
-        m_kspr_atlas_map[i] = { layer, ks.SWidth, vk_decoded_sprite_darkens(ks.SWidth, ks.SHeight) };
-        preloaded++;
-    }
-    for (int i = 0; i < KEEPERSPRITE_ADD_NUM && m_kspr_atlas_used < m_kspr_atlas_layers / 2; i++)
-    {
-        if (!keepersprite_add[i]) continue;
-        const struct KeeperSprite& ks = creature_table_add[i];
-        if (ks.SWidth <= 0 || ks.SHeight <= 0 || ks.SWidth > k_kspr_decode_dim || ks.SHeight > k_kspr_decode_dim) continue;
-        const int32_t sprite_id = KEEPERSPRITE_ADD_OFFSET + i;
-        if (m_kspr_atlas_map.count(sprite_id)) continue;
-        memset(s_vk_kspr_decode_buf, 0, sizeof(s_vk_kspr_decode_buf));
-        vk_decode_keeper_rle(s_vk_kspr_decode_buf, keepersprite_add[i], ks.SWidth, ks.SHeight);
-        const int layer = m_kspr_atlas_used++;
-        upload_sprite_layer(*m_vk->core, *arr, layer, ks.SWidth, m_vk->cleared_this_frame);
-        m_kspr_atlas_map[sprite_id] = { layer, ks.SWidth, vk_decoded_sprite_darkens(ks.SWidth, ks.SHeight) };
-        preloaded++;
-    }
-    if (m_kspr_atlas_used > m_kspr_atlas_peak)
-        m_kspr_atlas_peak = m_kspr_atlas_used;
-    SYNCLOG("VkWorldViewRenderer: atlas preload complete -- %d sprites uploaded (%d/%d layers used)",
-            preloaded, m_kspr_atlas_used, m_kspr_atlas_layers);
 }
 
 void VkWorldViewRenderer::ensure_clut_valid()
@@ -572,26 +504,20 @@ int VkWorldViewRenderer::resolve_atlas_layer(int32_t sprite_id, const unsigned c
         return -1;
     if (sprite_id < 0)
         return -1;
-    auto it = m_kspr_atlas_map.find(sprite_id);
-    if (it != m_kspr_atlas_map.end())
+    int32_t place = -1;
+    bool sprite_darkens = false;
+    if (!m_kspr_cells.Lookup(sprite_id, m_kspr_pass, place, sprite_darkens))
     {
-        m_kspr_atlas_hits++;
-        if (darkens) *darkens = it->second.darkens;
-        return it->second.layer;
+        vk_decode_keeper_rle(s_vk_kspr_decode_buf, data, src_w, src_h);
+        sprite_darkens = vk_decoded_sprite_darkens(src_w, src_h);
+        place = kspr_place_new(sprite_id, src_w, src_h, sprite_darkens);
+        if (place < 0)
+            return -1;
+        upload_sprite_frame(*m_vk->core, *arr, place, src_w, src_h,
+                            m_vk->cleared_this_frame || (m_kspr_cells.LastDropPass() == m_kspr_pass));
     }
-    if (m_kspr_atlas_used >= m_kspr_atlas_layers)
-        return -1;
-    memset(s_vk_kspr_decode_buf, 0, sizeof(s_vk_kspr_decode_buf));
-    vk_decode_keeper_rle(s_vk_kspr_decode_buf, data, src_w, src_h);
-    const int atlas_layer = m_kspr_atlas_used++;
-    if (m_kspr_atlas_used > m_kspr_atlas_peak)
-        m_kspr_atlas_peak = m_kspr_atlas_used;
-    upload_sprite_layer(*m_vk->core, *arr, atlas_layer, src_w, m_vk->cleared_this_frame);
-    const bool sprite_darkens = vk_decoded_sprite_darkens(src_w, src_h);
-    m_kspr_atlas_map[sprite_id] = { atlas_layer, src_w, sprite_darkens };
     if (darkens) *darkens = sprite_darkens;
-    m_kspr_atlas_misses++;
-    return atlas_layer;
+    return place;
 }
 
 float VkWorldViewRenderer::resolve_clut_v(const unsigned char* remap)
@@ -915,8 +841,7 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
     v.cleared_this_frame = false;
     m_draw_screen_w = screen_w;
     m_draw_screen_h = screen_h;
-    m_kspr_atlas_hits = 0;
-    m_kspr_atlas_misses = 0;
+    kspr_pages_before_pass();   // (Endless Keeper: the sprite pages)
     ensure_clut_valid();
 
     VkImageObj* lightmap = vk()->TextureImage(m_lightmap_tex_handle);
@@ -1528,6 +1453,7 @@ void VkWorldViewRenderer::ApplyGrade()
     p.Set4f(p.Uniform("u_view"), vp[0], vp[1], vp[2], vp[3]);
     p.Set1f("u_vignette", vignette);
     p.Set1f("u_grain", grain);
+    p.Set1f("u_sharpen", sharpen_uniform());
     p.Set1f("u_frame", (float)(m_rt_grain_frame++ & 1023u));
     VkPipeState st;
     st.layout_id = m_vk->l_grade;

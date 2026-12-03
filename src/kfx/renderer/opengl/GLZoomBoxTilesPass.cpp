@@ -83,6 +83,10 @@ void GLZoomBoxTilesPass::Submit(const uint16_t* tile_block_ids, int tiles_x, int
     m_cmd.dst_x = dst_x; m_cmd.dst_y = dst_y;
     m_cmd.tile_w = tile_w; m_cmd.tile_h = tile_h;
     m_cmd.tile_block_ids.assign(tile_block_ids, tile_block_ids + (size_t)tiles_x * (size_t)tiles_y);
+    /* the sets drawn get their atlas layers now, so they are uploaded before this frame is drawn */
+    for (const uint16_t id : m_cmd.tile_block_ids)
+        if (id != 0xFFFF)
+            TileAtlas_SetLayer(id / TEXTURE_BLOCKS_COUNT);
 }
 
 void GLZoomBoxTilesPass::FlipBuffers()
@@ -124,7 +128,7 @@ void GLZoomBoxTilesPass::Resolve(int screen_w, int screen_h)
             const int tile_local = tile_id % TEXTURE_BLOCKS_COUNT;
             float u0, v0, u1, v1;
             TileAtlasPacker::GetTileUV(tile_local, &u0, &v0, &u1, &v1);
-            const float layer = (float)variation;
+            const float layer = (float)TileAtlas_SetLayer(variation);
 
             const float x0 = (float)(m_rt_cmd.dst_x + tx * m_rt_cmd.tile_w);
             const float y0 = (float)(m_rt_cmd.dst_y + ty * m_rt_cmd.tile_h);

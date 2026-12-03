@@ -28,7 +28,6 @@ public:
     VkImageObj* TargetDepth(GpuResourceHandle rt);
 
     static VkFormat ToVkFormat(GpuTextureFormat f, VkFormat depth_format);
-    static uint32_t BytesPerPixel(GpuTextureFormat f);
 
     VkCore* Core() const { return m_core; }
 

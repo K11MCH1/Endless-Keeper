@@ -443,7 +443,8 @@ static void update_local_first_person_eye(struct Thing *ctrltng)
 #define THIRD_PERSON_REACH_FULL 1024
 #define THIRD_PERSON_REACH_EASE_OUT 128
 #define THIRD_PERSON_CLEARANCE 48
-#define THIRD_PERSON_TRACE_STEPS 32
+/* trace steps per half of the near view's offset: 32 for behind, 48 farther, 64 farthest, so a step is as long in each */
+#define THIRD_PERSON_TRACE_STEPS_PER_HALF 16
 
 static TbBool third_person_point_blocked(MapCoord x, MapCoord y, MapCoord z)
 {
@@ -486,15 +487,16 @@ unsigned char local_possession_view(void)
     return local_possession_third_person() ? local_state.camera.third_person : PossV_FirstPerson;
 }
 
-/* C (and the Android button) go round the three views: first person, behind, farther behind (the user, 2026-11-28) */
+/* C (and the Android button) go round the views: first person, behind, farther behind (the user, 2026-11-28) and
+   farthest behind (2026-12-03) */
 void toggle_local_possession_view(void)
 {
-    static const char *names[PossV_Count] = {"first person", "behind", "farther behind"};
+    static const char *names[PossV_Count] = {"first person", "behind", "farther behind", "farthest behind"};
     local_state.camera.third_person = (local_state.camera.third_person + 1) % PossV_Count;
     local_state.camera.third_person_chosen = true;
-    /* into the near view from first person the camera eases out from the eye; between the two behind views it
+    /* into the near view from first person the camera eases out from the eye; between the behind views it
        glides from where it is */
-    if (local_state.camera.third_person != PossV_FarBehind) {
+    if (local_state.camera.third_person <= PossV_Behind) {
         local_state.camera.third_person_reach = 0;
     }
     SYNCLOG("Possession view: %s", names[local_state.camera.third_person]);
@@ -504,8 +506,15 @@ static void place_third_person_camera(struct Camera *cam, const struct Thing *vi
 {
     const int32_t yaw = cam->rotation_angle_x;
     const int32_t pitch = cam->rotation_angle_y;
-    /* farther behind: half as far again, and as much higher (the user, 2026-11-28: "a bit farther") */
-    const int32_t reach_scale = (local_state.camera.third_person == PossV_FarBehind) ? 3 : 2;
+    /* farther behind: half as far again, and as much higher (the user, 2026-11-28: "a bit farther"); farthest behind
+       (2026-12-03): the same step again, twice the near view's offset */
+    int32_t reach_scale = 2;
+    if (local_state.camera.third_person == PossV_FarBehind) {
+        reach_scale = 3;
+    } else if (local_state.camera.third_person == PossV_FarthestBehind) {
+        reach_scale = 4;
+    }
+    const int trace_steps = THIRD_PERSON_TRACE_STEPS_PER_HALF * reach_scale;
     const int32_t back = (384 + eye_height) * reach_scale / 2;
     const int32_t up = (96 + eye_height / 4) * reach_scale / 2;
     const int64_t cos_p = LbCosL(pitch);
@@ -523,15 +532,15 @@ static void place_third_person_camera(struct Camera *cam, const struct Thing *vi
     const MapCoordDelta dz = vert;
     /* the farthest clear point on the line from the eye to the wanted place, a step short of the rock */
     int32_t clear = 0;
-    for (int i = 1; i <= THIRD_PERSON_TRACE_STEPS; i++)
+    for (int i = 1; i <= trace_steps; i++)
     {
-        if (third_person_point_blocked(pivot_x + dx * i / THIRD_PERSON_TRACE_STEPS, pivot_y + dy * i / THIRD_PERSON_TRACE_STEPS,
-                pivot_z + dz * i / THIRD_PERSON_TRACE_STEPS)) {
+        if (third_person_point_blocked(pivot_x + dx * i / trace_steps, pivot_y + dy * i / trace_steps,
+                pivot_z + dz * i / trace_steps)) {
             break;
         }
         clear = i;
     }
-    clear = clear * THIRD_PERSON_REACH_FULL / THIRD_PERSON_TRACE_STEPS;
+    clear = clear * THIRD_PERSON_REACH_FULL / trace_steps;
     int32_t reach = local_state.camera.third_person_reach + THIRD_PERSON_REACH_EASE_OUT;
     if (reach > clear) {
         reach = clear;

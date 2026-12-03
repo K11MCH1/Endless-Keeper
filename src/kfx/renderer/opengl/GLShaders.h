@@ -498,9 +498,12 @@ ivec2 kspr_source_texel(vec2 local, vec4 map, vec2 src, float flip)
 // back; tools/sprite-upscaler/train_upscaler.py writes KsprNeural.h) looks at the 4x4 texels around the point and
 // gives weights for the 2x2 whose centres surround it, so every answer is a mix of real neighbouring texels (no ringing,
 // no new colours). Trained at 2x; drawn larger, its weights are sharpened (softmax temperature) to stay crisp.
+// EDGE_SMOOTHING=CRISP (2026-12-03): each source texel is drawn as a sharp block and only the one screen pixel where
+// two texels meet is a mix of them (by where the texel edge falls inside it), so enlarged art shows its real pixels
+// without the smear of plain blending or the stair-step shimmer of nearest pixels; the outline is anti-aliased the same way.
 // The shader defines vec4 kspr_px(ivec2 t) first: the texel's colour (rgb) and coverage (a, 0 or 1), clear outside.
 #define KSPR_SMOOTH_GLSL KSPR_NEURAL_NET_GLSL R"glsl(
-uniform float u_smooth;   // 0 off, 1 the corners rounded, 2 the same shown in magenta, 3 the neural upscaler
+uniform float u_smooth;   // 0 off, 1 the corners rounded, 2 the same shown in magenta, 3 the neural upscaler, 4 crisp
 vec2 kspr_source_frac(vec2 local, vec4 map, float flip)
 {
     vec2 step = max(map.zw, vec2(1.0));
@@ -534,11 +537,24 @@ vec4 kspr_neural(ivec2 t, vec2 f, float tpp)
     vec4 r = (w.x * n[5] + w.y * n[6] + w.z * n[9] + w.w * n[10]) / (w.x + w.y + w.z + w.w);
     return (r.a > 0.001) ? vec4(r.rgb / r.a, r.a) : vec4(0.0);
 }
+vec4 kspr_crisp(ivec2 t, vec2 f, vec4 map)
+{
+    vec2 tp = 65536.0 / max(map.zw, vec2(1.0));   // source texels per screen pixel, each axis
+    vec2 p = vec2(t) + f - 0.5;                    // in texel centres
+    ivec2 q = ivec2(floor(p));
+    vec2 w = clamp((p - vec2(q) - 0.5) / tp + 0.5, 0.0, 1.0);   // 0 or 1 except within one screen pixel of the edge
+    vec4 a = kspr_px(q), b = kspr_px(q + ivec2(1, 0)), c = kspr_px(q + ivec2(0, 1)), d = kspr_px(q + ivec2(1, 1));
+    vec4 r = mix(mix(vec4(a.rgb * a.a, a.a), vec4(b.rgb * b.a, b.a), w.x),
+                 mix(vec4(c.rgb * c.a, c.a), vec4(d.rgb * d.a, d.a), w.x), w.y);
+    return (r.a > 0.001) ? vec4(r.rgb / r.a, r.a) : vec4(0.0);
+}
 vec4 kspr_smooth(ivec2 t, vec2 f, vec4 c, vec4 map)
 {
     float tpp = 65536.0 / max(min(map.z, map.w), 1.0);   // source texels per screen pixel (step = pixels per texel, 16.16)
     if ((u_smooth <= 0.0) || (tpp > 0.8))
         return c;
+    if (u_smooth > 3.5)
+        return kspr_crisp(t, f, map);
     if (u_smooth > 2.5)
         return kspr_neural(t, f, tpp);
     ivec2 sx = ivec2((f.x < 0.5) ? -1 : 1, 0);
@@ -718,25 +734,42 @@ void main()
 }
 )glsl";
 
-// Atlas variant: u_sprite is a GL_TEXTURE_2D_ARRAY;
-// u_layer selects the pre-decoded layer for this sprite.
+
+// Endless Keeper (2026-12-03): the sprite pages. A frame's place (where the layer number used to go) is
+// page * 4096 + cell row * 64 + cell column, in cells of 16 texels (SpriteCells.h); its texels start there.
+#define KSPR_PLACE_GLSL R"glsl(
+ivec3 kspr_place(float place)
+{
+    int p = int(place + 0.5);
+    return ivec3((p & 63) * 16, ((p >> 6) & 63) * 16, p >> 12);
+}
+vec4 kspr_page_texel(float place, ivec2 t)
+{
+    ivec3 at = kspr_place(place);
+    return texelFetch(u_sprite, ivec3(at.xy + t, at.z), 0);
+}
+)glsl"
+
+// Atlas variant: u_sprite is the sprite pages (GL_TEXTURE_2D_ARRAY);
+// u_layer is the frame's place in them (KSPR_PLACE_GLSL).
 constexpr const char* KSPR_ARRAY_FRAGMENT_SHADER = R"glsl(
 #version 330 core
 in vec2 v_local;
 flat in vec4  v_map;
 flat in vec2  v_src;
 flat in float v_flip;
-uniform sampler2DArray u_sprite;   // GL_RG8 texture array (index, coverage), one layer per unique sprite
+uniform sampler2DArray u_sprite;   // the sprite pages: GL_RG8 (index, coverage), frames side by side
 uniform sampler2D      u_clut;     // GL_RGBA8 256xN CLUT -- row 0=identity, rows 1..N-1=remaps
 uniform float          u_alpha;    // 1.0=solid, 0.5=transpar4, 0.25=transpar8
-uniform float          u_layer;    // layer index in the sprite array
+uniform float          u_layer;    // the frame's place in the pages
 uniform float          u_clut_v;   // V texcoord selecting the CLUT row
 out vec4 fragColor;
+)glsl" KSPR_PLACE_GLSL R"glsl(
 vec4 kspr_px(ivec2 t)
 {
     if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
         return vec4(0.0);
-    vec4 texel = texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0);
+    vec4 texel = kspr_page_texel(u_layer, t);
     if (texel.g < 0.5)
         return vec4(0.0);
     return vec4(texture(u_clut, vec2(texel.r, u_clut_v)).rgb, 1.0);
@@ -746,14 +779,14 @@ float kspr_ht(ivec2 t)
 {
     if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
         return -1.0;
-    float v = texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0).g * 255.0;   // 0 clear, 128 + half texels
+    float v = kspr_page_texel(u_layer, t).g * 255.0;   // 0 clear, 128 + half texels
     return (v < 127.5) ? -1.0 : (v - 128.0) * 0.5;
 }
 )glsl" KSPR_SOURCE_TEXEL_GLSL KSPR_SMOOTH_GLSL KSPR_RELIEF_GLSL R"glsl(
 void main()
 {
     ivec2 t = kspr_source_texel(v_local, v_map, v_src, v_flip);
-    vec4 texel = texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0);
+    vec4 texel = kspr_page_texel(u_layer, t);
     vec4 color = texture(u_clut, vec2(texel.r, u_clut_v));
     vec4 c = vec4(color.rgb, (texel.g < 0.5) ? 0.0 : 1.0);
     vec2 f = kspr_source_frac(v_local, v_map, v_flip);
@@ -777,11 +810,11 @@ uniform float          u_layer;
 uniform mat3 u_palette_xform;
 uniform bool u_darken;
 out vec4 fragColor;
-)glsl" KSPR_SOURCE_TEXEL_GLSL KSPR_GLOW_GLSL R"glsl(
+)glsl" KSPR_PLACE_GLSL KSPR_SOURCE_TEXEL_GLSL KSPR_GLOW_GLSL R"glsl(
 void main()
 {
     ivec2 t = kspr_source_texel(v_local, v_map, v_src, v_flip);
-    int px = int(texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0).r * 255.0 + 0.5);
+    int px = int(kspr_page_texel(u_layer, t).r * 255.0 + 0.5);
     vec3 delta;
     if (!kspr_glow_delta(px, u_darken, u_palette_xform, delta)) discard;
     fragColor = vec4(delta, u_darken ? 0.0 : 1.0);
@@ -819,11 +852,11 @@ uniform sampler2DArray u_sprite;
 uniform float          u_layer;
 uniform vec4           u_outline_color;
 out vec4 fragColor;
-)glsl" KSPR_SOURCE_TEXEL_GLSL R"glsl(
+)glsl" KSPR_PLACE_GLSL KSPR_SOURCE_TEXEL_GLSL R"glsl(
 void main()
 {
     ivec2 t = kspr_source_texel(v_local, v_map, v_src, v_flip);
-    if (texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0).g < 0.5) discard;
+    if (kspr_page_texel(u_layer, t).g < 0.5) discard;
     fragColor = u_outline_color;
 }
 )glsl";
@@ -871,13 +904,12 @@ uniform float          u_layer;
 uniform vec4           u_outline_color;
 out vec4 fragColor;
 const float kThr = 0.5;
-)glsl" KSPR_SOURCE_TEXEL_GLSL R"glsl(
+)glsl" KSPR_PLACE_GLSL KSPR_SOURCE_TEXEL_GLSL R"glsl(
 float coverage(ivec2 t)
 {
-    ivec2 size = textureSize(u_sprite, 0).xy;
-    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, size)))
-        return 0.0;
-    return texelFetch(u_sprite, ivec3(t, int(u_layer + 0.5)), 0).g;
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
+        return 0.0;   // past the frame lie other frames
+    return kspr_page_texel(u_layer, t).g;
 }
 void main()
 {
@@ -894,7 +926,7 @@ constexpr const char* KSPR_INST_VERTEX_SHADER = R"glsl(
 layout(location = 0) in vec2 a_corner;  // unit quad corner, (0,0)..(1,1)
 layout(location = 1) in vec4 a_rect;    // instance: dst x, y, w, h (whole screen px)
 layout(location = 2) in vec2 a_src;     // instance: src_w, content_h
-layout(location = 3) in vec4 a_misc;    // instance: layer, clut_v, alpha, z_ndc
+layout(location = 3) in vec4 a_misc;    // instance: place in the sprite pages, clut_v, alpha, z_ndc
 layout(location = 4) in uint a_flags;   // instance: bit0 = flip_h, bit1 = glow, bit2 = darken pass
 layout(location = 5) in vec4 a_map;     // instance: phase x/y, step x/y
 layout(location = 6) in vec4 a_light;   // instance: SPRITE_RELIEF light direction (screen) + strength
@@ -902,7 +934,7 @@ uniform vec2 u_viewport;
 out vec2 v_local;
 flat out vec4 v_map;
 flat out vec2 v_src;
-flat out vec3 v_lca;    // layer, clut_v, alpha
+flat out vec3 v_lca;    // place, clut_v, alpha
 flat out uint v_flags;
 flat out vec4 v_light;
 void main()
@@ -926,19 +958,20 @@ constexpr const char* KSPR_INST_FRAGMENT_SHADER = R"glsl(
 in vec2 v_local;
 flat in vec4 v_map;
 flat in vec2 v_src;
-flat in vec3 v_lca;    // layer, clut_v, alpha
+flat in vec3 v_lca;    // place, clut_v, alpha
 flat in uint v_flags;  // bit0 = flip_h, bit1 = glow, bit2 = darken pass
 flat in vec4 v_light;  // SPRITE_RELIEF light direction (screen) + strength
-uniform sampler2DArray u_sprite;   // GL_RG8 decode atlas (index, coverage), one layer per sprite
+uniform sampler2DArray u_sprite;   // the sprite pages: GL_RG8 (index, coverage), frames side by side
 uniform sampler2D      u_clut;     // 256xN CLUT -- row 0 identity, rows 1..N remaps
 // Glow steps are engine-palette colours; this moves them into the palette drawn with.
 uniform mat3 u_palette_xform;
 out vec4 fragColor;
+)glsl" KSPR_PLACE_GLSL R"glsl(
 vec4 kspr_px(ivec2 t)
 {
     if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
         return vec4(0.0);
-    vec4 texel = texelFetch(u_sprite, ivec3(t, int(v_lca.x + 0.5)), 0);
+    vec4 texel = kspr_page_texel(v_lca.x, t);
     if (texel.g < 0.5)
         return vec4(0.0);
     return vec4(texture(u_clut, vec2(texel.r, v_lca.y)).rgb, 1.0);
@@ -947,7 +980,7 @@ float kspr_ht(ivec2 t)
 {
     if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
         return -1.0;
-    float v = texelFetch(u_sprite, ivec3(t, int(v_lca.x + 0.5)), 0).g * 255.0;   // 0 clear, 128 + half texels
+    float v = kspr_page_texel(v_lca.x, t).g * 255.0;   // 0 clear, 128 + half texels
     return (v < 127.5) ? -1.0 : (v - 128.0) * 0.5;
 }
 )glsl" KSPR_SOURCE_TEXEL_GLSL KSPR_GLOW_GLSL KSPR_SMOOTH_GLSL KSPR_RELIEF_GLSL R"glsl(
@@ -955,7 +988,7 @@ void main()
 {
     float flip = ((v_flags & 1u) != 0u) ? 1.0 : 0.0;
     ivec2 t = kspr_source_texel(v_local, v_map, v_src, flip);
-    vec4 texel = texelFetch(u_sprite, ivec3(t, int(v_lca.x + 0.5)), 0);
+    vec4 texel = kspr_page_texel(v_lca.x, t);
     float idx = texel.r;
     if ((v_flags & 2u) != 0u)
     {
@@ -987,7 +1020,7 @@ constexpr const char* KSPR_INST_OUTLINE_VERTEX_SHADER = R"glsl(
 layout(location = 0) in vec2 a_corner;
 layout(location = 1) in vec4 a_rect;
 layout(location = 2) in vec2 a_src;
-layout(location = 3) in vec3 a_lzf;     // instance: layer, z_ndc, flip (0/1)
+layout(location = 3) in vec3 a_lzf;     // instance: place in the sprite pages, z_ndc, flip (0/1)
 layout(location = 4) in vec4 a_color;   // instance: outline rgba
 layout(location = 5) in vec4 a_map;
 uniform vec2 u_viewport;
@@ -1023,11 +1056,11 @@ flat in float v_flip;
 flat in vec4  v_color;
 uniform sampler2DArray u_sprite;
 out vec4 fragColor;
-)glsl" KSPR_SOURCE_TEXEL_GLSL R"glsl(
+)glsl" KSPR_PLACE_GLSL KSPR_SOURCE_TEXEL_GLSL R"glsl(
 void main()
 {
     ivec2 t = kspr_source_texel(v_local, v_map, v_src, v_flip);
-    if (texelFetch(u_sprite, ivec3(t, int(v_layer + 0.5)), 0).g < 0.5) discard;
+    if (kspr_page_texel(v_layer, t).g < 0.5) discard;
     fragColor = vec4(v_color.rgb * v_color.a, v_color.a);  // premultiplied
 }
 )glsl";
@@ -1045,13 +1078,12 @@ flat in vec4  v_color;
 uniform sampler2DArray u_sprite;
 out vec4 fragColor;
 const float kThr = 0.5;
-)glsl" KSPR_SOURCE_TEXEL_GLSL R"glsl(
+)glsl" KSPR_PLACE_GLSL KSPR_SOURCE_TEXEL_GLSL R"glsl(
 float coverage(ivec2 t)
 {
-    ivec2 size = textureSize(u_sprite, 0).xy;
-    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, size)))
-        return 0.0;
-    return texelFetch(u_sprite, ivec3(t, int(v_layer + 0.5)), 0).g;
+    if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(v_src))))
+        return 0.0;   // past the frame lie other frames
+    return kspr_page_texel(v_layer, t).g;
 }
 void main()
 {
@@ -1074,8 +1106,8 @@ void main()
 constexpr const char* SHADOW_VERTEX_SHADER = R"glsl(
 #version 330 core
 layout(location = 0) in vec2  a_pos;     // screen px
-layout(location = 1) in vec2  a_uv;      // atlas UV [0,1]
-layout(location = 2) in float a_layer;   // atlas layer index
+layout(location = 1) in vec2  a_uv;      // within the frame, in page units (texels / 1024)
+layout(location = 2) in float a_layer;   // the frame's place in the sprite pages
 layout(location = 3) in float a_z_ndc;
 layout(location = 4) in float a_darken;  // 0=no shadow, 1=fully black
 layout(location = 5) in vec3  a_soft;    // the sprite's last u and v in the atlas, softness (0 = hard; SOFT_SHADOWS)
@@ -1108,17 +1140,24 @@ flat in float v_darken;
 flat in vec3 v_soft;
 uniform sampler2DArray u_sprite;
 out vec4 fragColor;
+)glsl" KSPR_PLACE_GLSL R"glsl(
+const float kPageTexel = 1.0 / 1024.0;
+float shadow_cover(vec2 q, vec2 last)
+{
+    if ((q.x < 0.0) || (q.y < 0.0) || (q.x > last.x) || (q.y > last.y))
+        return 0.0;   // past the frame lie other frames
+    ivec3 at = kspr_place(v_layer);
+    return step(0.5, texture(u_sprite, vec3(vec2(at.xy) * kPageTexel + q, float(at.z))).g);
+}
 float shadow_mask(vec2 q)
 {
-    if ((q.x < 0.0) || (q.y < 0.0) || (q.x > v_soft.x) || (q.y > v_soft.y))
-        return 0.0;
-    return step(0.5, texture(u_sprite, vec3(q, v_layer)).g);
+    return shadow_cover(q, v_soft.xy);
 }
 void main()
 {
     if (v_soft.z <= 0.0)
     {
-        if (texture(u_sprite, vec3(v_uv, v_layer)).g < 0.5) discard;
+        if (shadow_cover(v_uv, v_soft.xy + vec2(kPageTexel)) < 0.5) discard;   // (its last texel row and column too)
         float keep = 1.0 - v_darken;
         fragColor = vec4(keep, keep, keep, 1.0);
         return;
@@ -1681,6 +1720,9 @@ void main()
 // Colour grading, vignette and film grain (keeperfx.cfg COLOUR_GRADING, VIGNETTE, FILM_GRAIN, 2026-12-02), in one pass
 // after the bloom: the biome's grade (lift in the shadows, gain in the highlights, saturation, contrast round a dark
 // pivot, as the game is dark), the 3D view's edges darkened, then a fine grain that changes every frame.
+// SHARPEN (2026-12-03) comes first in the same pass, inside the 3D view only: each pixel is pushed away from its four
+// neighbours by an amount that shrinks where the five already span a wide range (so strong edges get no halo and flat
+// dark areas no noise), weighted so the average brightness stays.
 constexpr const char* POST_GRADE_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
 uniform sampler2D u_scene;
 uniform vec2 u_dst_size;
@@ -1692,6 +1734,7 @@ uniform vec4 u_view;          // the 3D view: x, y (from the bottom), width, hei
 uniform float u_vignette;     // 0 = none
 uniform float u_grain;        // 0 = none
 uniform float u_frame;        // 0..1023, a new one every frame
+uniform float u_sharpen;      // 0 = none, up to 0.2
 float grain_hash(vec2 p)
 {
     vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -1702,6 +1745,16 @@ void main()
 {
     vec2 dp = floor(v_uv * u_dst_size) + 0.5;
     vec3 c = post_px(u_scene, ivec2(dp));
+    if ((u_sharpen > 0.0) && all(greaterThanEqual(dp, u_view.xy)) && all(lessThan(dp, u_view.xy + u_view.zw)))
+    {
+        ivec2 lo = ivec2(u_view.xy), hi = ivec2(u_view.xy + u_view.zw) - 1, ip = ivec2(dp);
+        vec3 n = post_px(u_scene, clamp(ip + ivec2(0, 1), lo, hi)), s = post_px(u_scene, clamp(ip - ivec2(0, 1), lo, hi));
+        vec3 e = post_px(u_scene, clamp(ip + ivec2(1, 0), lo, hi)), w = post_px(u_scene, clamp(ip - ivec2(1, 0), lo, hi));
+        vec3 mn = min(c, min(min(n, s), min(e, w))), mx = max(c, max(max(n, s), max(e, w)));
+        vec3 room = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));   // headroom: small where contrast is high
+        vec3 k = -u_sharpen * room;
+        c = clamp((c + (n + s + e + w) * k) / (1.0 + 4.0 * k), 0.0, 1.0);
+    }
     float l = post_luma(c);
     c = c * mix(vec3(1.0), u_gain, smoothstep(0.15, 0.85, l)) + u_lift * (1.0 - smoothstep(0.0, 0.45, l));
     c = mix(vec3(post_luma(c)), c, u_saturation);

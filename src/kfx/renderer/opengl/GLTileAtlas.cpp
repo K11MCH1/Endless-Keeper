@@ -19,11 +19,67 @@
 #include "player_instances.h"  // PLAYER_NEUTRAL
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <cstdlib>
 #include <cstring>
 #include "post_inc.h"
 
 /******************************************************************************/
+
+/******************************************************************************/
+// Endless Keeper (2026-12-03): which layer each tile set has
+
+static std::atomic<int>      s_set_layer[TEXTURE_VARIATIONS_COUNT]; // layer + 1; 0 = none yet
+static std::atomic<int>      s_set_count{0};
+static std::atomic<uint32_t> s_set_mask{0};
+static std::mutex            s_set_mutex;
+static std::atomic<uint32_t> s_set_changed{0};
+
+int TileAtlas_SetLayer(int set)
+{
+    if ((set < 0) || (set >= TEXTURE_VARIATIONS_COUNT))
+        set = 0;
+    const int known = s_set_layer[set].load(std::memory_order_acquire);
+    if (known > 0)
+        return known - 1;
+    std::lock_guard<std::mutex> guard(s_set_mutex);
+    int l = s_set_layer[set].load();
+    if (l > 0)
+        return l - 1;
+    l = s_set_count.load();
+    s_set_mask.fetch_or(1u << set);
+    s_set_layer[set].store(l + 1, std::memory_order_release);
+    s_set_count.store(l + 1);
+    return l;
+}
+
+int TileAtlas_SetCount(void) { return s_set_count.load(); }
+uint32_t TileAtlas_SetMask(void) { return s_set_mask.load(); }
+
+void TileAtlas_SetChanged(int set)
+{
+    if ((set >= 0) && (set < TEXTURE_VARIATIONS_COUNT))
+        s_set_changed.fetch_or(1u << set);
+}
+
+uint32_t TileAtlas_TakeChanged(void) { return s_set_changed.exchange(0); }
+
+/******************************************************************************/
+
+GpuTextureDesc GLTileAtlas::atlas_desc(int layers, const char* name) const
+{
+    GpuTextureDesc desc;
+    desc.width = k_atlas_w;
+    desc.height = k_atlas_h;
+    desc.array_layers = layers;
+    desc.format = GpuTextureFormat::R8;
+    desc.min_filter = GpuTextureFilter::Nearest;
+    desc.mag_filter = GpuTextureFilter::Nearest;
+    desc.wrap = GpuTextureWrap::Clamp;
+    desc.debug_name = name;
+    return desc;
+}
 
 bool GLTileAtlas::Init()
 {
@@ -52,16 +108,12 @@ bool GLTileAtlas::Init()
         return false;
     }
 
-    GpuTextureDesc desc;
-    desc.width = k_atlas_w;
-    desc.height = k_atlas_h;
-    desc.array_layers = TEXTURE_VARIATIONS_COUNT;
-    desc.format = GpuTextureFormat::R8;
-    desc.min_filter = GpuTextureFilter::Nearest;
-    desc.mag_filter = GpuTextureFilter::Nearest;
-    desc.wrap = GpuTextureWrap::Clamp;
-    desc.debug_name = "tile_atlas_array";
-    m_texture_handle = m_resource_mapper->RequestCreateTexture(desc);
+    /* the level's own set (0) has a layer from the start; room for a few more before the first growth */
+    TileAtlas_SetLayer(0);
+    m_capacity = 4;
+    while ((m_capacity < TileAtlas_SetCount()) && (m_capacity < TEXTURE_VARIATIONS_COUNT))
+        m_capacity *= 2;
+    m_texture_handle = m_resource_mapper->RequestCreateTexture(atlas_desc(m_capacity, "tile_atlas_array"));
     if (m_resource_mapper->ResolveTexture(m_texture_handle) == nullptr)
     {
         ERRORLOG("GLTileAtlas::Init — tile atlas array texture realization failed");
@@ -69,15 +121,97 @@ bool GLTileAtlas::Init()
     }
 
     InitDepth();
-    for (int v = 0; v < TEXTURE_VARIATIONS_COUNT; v++)
-        BuildVariation(v);
-
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-
+    m_built_mask = 0;
     m_initialized = true;
-    SYNCLOG("GLTileAtlas: loaded %d variations (%d×%d×%d R8 texture array)",
-            TEXTURE_VARIATIONS_COUNT, k_atlas_w, k_atlas_h, TEXTURE_VARIATIONS_COUNT);
+    Sync();
+    SYNCLOG("Tile atlas: %d tile set(s) drawn so far, %d layers made (a layer is added as sets are first drawn; relief %s)",
+            TileAtlas_SetCount(), m_capacity, m_depth_on ? "on" : "off");
     return true;
+}
+
+void GLTileAtlas::GrowAtFlip()
+{
+    // (a set is given its layer while the game thread builds a frame; this runs before that frame is drawn, so a
+    // new set is in the atlas the first time it is drawn; the old textures are freed once the GPU is past them)
+    if (!m_initialized || (m_resource_mapper == nullptr))
+        return;
+    const int most = (m_most_layers > 0) ? m_most_layers : TEXTURE_VARIATIONS_COUNT;
+    int layers = m_capacity;
+    if (m_restore_layers > 0)
+    {
+        layers = m_restore_layers;
+        m_restore_layers = 0;
+    }
+    else
+        while ((layers < TileAtlas_SetCount()) && (layers < most))
+            layers *= 2;
+    layers = std::min(layers, most);
+    const bool remake = (layers != m_capacity);
+    if (remake)
+    {
+        SYNCLOG("Tile atlas: %d tile sets drawn, %d -> %d layers (%.0f MiB)", TileAtlas_SetCount(), m_capacity, layers,
+                (double)layers * k_atlas_w * k_atlas_h * ((m_depth_handle != kInvalidGpuResource) ? 2 : 1) / (1024.0 * 1024.0));
+        m_texture_handle = m_resource_mapper->RequestReloadTexture(m_texture_handle, atlas_desc(layers, "tile_atlas_array"));
+        m_previous_capacity = m_capacity;
+        m_capacity = layers;
+    }
+    if ((m_depth_handle != kInvalidGpuResource) && (remake || m_depth_resize))
+        m_depth_handle = m_resource_mapper->RequestReloadTexture(m_depth_handle, atlas_desc(m_capacity, "tile_depth_array"));
+    if (remake || m_depth_resize)
+    {
+        m_depth_resize = false;
+        m_remade = true;
+    }
+}
+
+void GLTileAtlas::Sync()
+{
+    if (!m_initialized || (block_ptrs[0] == nullptr) || (m_resource_mapper == nullptr))
+        return;
+    if (m_remade)
+    {
+        m_remade = false;
+        m_built_mask = 0;   // the new textures are empty: every set is uploaded again
+        if (m_resource_mapper->ResolveTexture(m_texture_handle) == nullptr)
+        {
+            if (m_previous_capacity < m_capacity)   // (a bigger one refused: back to the size that worked)
+            {
+                WARNLOG("Tile atlas: %d layers refused (out of video memory?); back to %d", m_capacity, m_previous_capacity);
+                m_most_layers = m_previous_capacity;
+                m_restore_layers = m_previous_capacity;
+            }
+            else
+                ERRORLOG("Tile atlas: even %d layers were refused; the world draws without tiles", m_capacity);
+            return;
+        }
+        InitDepth();   // (relief stays off if its texture was refused)
+    }
+    const int count = TileAtlas_SetCount();
+    if (count > m_capacity)
+    {
+        static bool warned = false;
+        if (!warned && (m_capacity >= ((m_most_layers > 0) ? m_most_layers : TEXTURE_VARIATIONS_COUNT)))
+        {
+            WARNLOG("Tile atlas: no room for a %dth tile set; sets past layer %d draw blank", count, m_capacity);
+            warned = true;
+        }
+    }
+    m_built_mask &= ~TileAtlas_TakeChanged();   // sets loaded since (texture_set_ensure)
+    const uint32_t todo = TileAtlas_SetMask() & ~m_built_mask;
+    if (todo == 0)
+        return;
+    for (int v = 0; v < TEXTURE_VARIATIONS_COUNT; v++)
+        if ((todo & (1u << v)) && (TileAtlas_SetLayer(v) < m_capacity))
+        {
+            BuildVariation(v);
+            m_built_mask |= (1u << v);
+        }
+    FinishUploads();
+}
+
+void GLTileAtlas::FinishUploads()
+{
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
 
 void GLTileAtlas::InitDepth()
@@ -90,19 +224,15 @@ void GLTileAtlas::InitDepth()
     if (m_depth_scratch == nullptr)
         return;
     if (m_depth_handle == kInvalidGpuResource)
+        m_depth_handle = m_resource_mapper->RequestCreateTexture(atlas_desc(m_capacity, "tile_depth_array"));
+    const GLTexture* dt = m_resource_mapper->ResolveTexture(m_depth_handle);
+    if ((dt != nullptr) && (dt->array_layers != m_capacity))
     {
-        GpuTextureDesc desc;
-        desc.width = k_atlas_w;
-        desc.height = k_atlas_h;
-        desc.array_layers = TEXTURE_VARIATIONS_COUNT;
-        desc.format = GpuTextureFormat::R8;
-        desc.min_filter = GpuTextureFilter::Nearest;
-        desc.mag_filter = GpuTextureFilter::Nearest;
-        desc.wrap = GpuTextureWrap::Clamp;
-        desc.debug_name = "tile_depth_array";
-        m_depth_handle = m_resource_mapper->RequestCreateTexture(desc);
+        /* (relief turned on after the atlas grew: the depth array is remade to match at the next flip; flat until) */
+        m_depth_resize = true;
+        return;
     }
-    m_depth_on = (m_depth_handle != kInvalidGpuResource);
+    m_depth_on = (dt != nullptr);
     tile_depth::ForgetCache();
     if (m_depth_on)
         collect_owner_sets();
@@ -209,24 +339,29 @@ void GLTileAtlas::Free()
         m_depth_scratch = nullptr;
     }
     m_depth_on = false;
-    
+    m_built_mask = 0;
     m_initialized = false;
+    m_remade = false;
+    m_depth_resize = false;
+    m_restore_layers = 0;
 }
 
 void GLTileAtlas::Rebuild()
 {
     if (!m_initialized || block_ptrs[0] == nullptr) return;
-    tile_depth::ForgetCache();
-    for (int v = 0; v < TEXTURE_VARIATIONS_COUNT; v++)
-        BuildVariation(v);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    InitDepth(); /* (forgets the depth cache; relief may have been turned on since) */
+    m_built_mask = 0;
+    Sync();
 }
 
 void GLTileAtlas::UpdateAnimatedTiles()
 {
     if (!m_initialized) return;
+    /* only the sets in the atlas (was all 32: 16 MiB uploaded each animation step, mostly sets nobody drew) */
     for (int v = 0; v < TEXTURE_VARIATIONS_COUNT; v++)
-        BuildAnimatedStrip(v);
+        if (m_built_mask & (1u << v))
+            BuildAnimatedStrip(v);
+    FinishUploads();
 }
 
 GpuResourceHandle GLTileAtlas::GetAtlasTextureArray() const
@@ -266,7 +401,7 @@ void GLTileAtlas::BuildVariation(int variation)
     if (m_depth_on)
         flatten_owner_marks(variation);
 
-    UploadFull(variation);
+    UploadFull(TileAtlas_SetLayer(variation));
 }
 
 void GLTileAtlas::BuildAnimatedStrip(int variation)
@@ -308,13 +443,13 @@ void GLTileAtlas::BuildAnimatedStrip(int variation)
             memcpy(dst_row0 + (size_t)y * k_atlas_w, src + (size_t)y * src_stride, k_tile_dim);
     }
 
-    UploadAnimatedStrip(variation, y_offset, h_pixels);
+    UploadAnimatedStrip(TileAtlas_SetLayer(variation), y_offset, h_pixels);
 }
 
 /******************************************************************************/
 // TileAtlasPacker upload hooks
 
-void GLTileAtlas::UploadFull(int variation)
+void GLTileAtlas::UploadFull(int layer)
 {
     if (m_resource_mapper == nullptr) return;
     const GLTexture* const tex = m_resource_mapper->ResolveTexture(m_texture_handle);
@@ -322,7 +457,7 @@ void GLTileAtlas::UploadFull(int variation)
 
     glBindTexture(GL_TEXTURE_2D_ARRAY, tex->id);
     glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0,
-                    0, 0, variation,
+                    0, 0, layer,
                     k_atlas_w, k_atlas_h, 1,
                     GL_RED, GL_UNSIGNED_BYTE,
                     m_r8_scratch);
@@ -330,12 +465,12 @@ void GLTileAtlas::UploadFull(int variation)
     if (dtex != nullptr)
     {
         glBindTexture(GL_TEXTURE_2D_ARRAY, dtex->id);
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, variation, k_atlas_w, k_atlas_h, 1, GL_RED, GL_UNSIGNED_BYTE,
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, k_atlas_w, k_atlas_h, 1, GL_RED, GL_UNSIGNED_BYTE,
                         m_depth_scratch);
     }
 }
 
-void GLTileAtlas::UploadAnimatedStrip(int variation, int y_offset, int h_pixels)
+void GLTileAtlas::UploadAnimatedStrip(int layer, int y_offset, int h_pixels)
 {
     if (m_resource_mapper == nullptr) return;
     const GLTexture* const tex = m_resource_mapper->ResolveTexture(m_texture_handle);
@@ -343,7 +478,7 @@ void GLTileAtlas::UploadAnimatedStrip(int variation, int y_offset, int h_pixels)
 
     glBindTexture(GL_TEXTURE_2D_ARRAY, tex->id);
     glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0,
-                    0, y_offset, variation,
+                    0, y_offset, layer,
                     k_atlas_w, h_pixels, 1,
                     GL_RED, GL_UNSIGNED_BYTE,
                     m_r8_scratch);
