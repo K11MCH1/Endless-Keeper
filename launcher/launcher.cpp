@@ -1306,6 +1306,20 @@ static void settings_window(float w, float h)
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
+        /* Gameplay (2026-12-03): the endless worlds' rules a player may choose; in a network game the host's count */
+        if (ImGui::BeginTabItem(titled("Gameplay").c_str(), nullptr, tab_flags("Gameplay")))
+        {
+            ImGui::BeginChild("gameplay", ImVec2(0, -foot));
+            heading("Traps and doors");
+            cfg_check(s_cfg, "Buy traps and doors with gold", "BUY_TRAPS_AND_DOORS", true);
+            ImGui::PushStyleColor(ImGuiCol_Text, C_TEXT);
+            ImGui::TextWrapped("%s", T("On: every trap and door you have unlocked can be placed for its price in gold. The Workshop "
+                "then builds its box and an Imp brings it. Off: the Workshop makes boxes ahead and you place the ones it has "
+                "made, as in KeeperFX. In a network game the host's choice counts."));
+            ImGui::PopStyleColor();
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem(titled("Graphics").c_str(), nullptr, tab_flags("Graphics")))
         {
             ImGui::BeginChild("graphics", ImVec2(0, -foot));

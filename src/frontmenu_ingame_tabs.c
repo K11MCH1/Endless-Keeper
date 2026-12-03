@@ -87,6 +87,7 @@
 #include "world_fill.h"
 #include "ui_safe_area.h"
 #include "world_side_panel.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 #include "room_workshop.h"
 #include "world_pentagram_hooks.h"
@@ -1169,6 +1170,8 @@ void gui_area_trap_button(struct GuiButton *gbtn)
         amount = 0;
         break;
     }
+    if (world_workshop_rules(my_player_number)) /* endless (2026-12-03): dark while its price isn't there */
+        amount = world_trapdoor_affordable(my_player_number, manufctr->tngclass, manufctr->tngmodel) ? 1 : 0;
     int i = gbtn->sprite_idx + (amount < 1);
     if (gbtn->button_state_left_pressed || gbtn->button_state_right_pressed)
     {
@@ -1285,6 +1288,13 @@ void gui_area_big_trap_button(struct GuiButton *gbtn)
         {
             // Note that "@" is "×" in that font
             snprintf(gui_textbuf, sizeof(gui_textbuf), "@%ld", (long)amount);
+        }
+        if (world_workshop_rules(my_player_number))
+        {
+            /* endless (2026-12-03): the price, as a room's, not the number to place */
+            const GoldAmount price = world_trapdoor_price(my_player_number, manufctr->tngclass, manufctr->tngmodel);
+            snprintf(gui_textbuf, sizeof(gui_textbuf), "%ld", (long)price);
+            amount = (dungeon->total_money_owned >= price) ? 1 : 0;
         }
         if (amount <= 0) {
             draw_gui_panel_sprite_left(gbtn->scr_pos_x - 4*units_per_px/16, gbtn->scr_pos_y - 32*units_per_px/16, ps_units_per_px, gbtn->sprite_idx + 1);

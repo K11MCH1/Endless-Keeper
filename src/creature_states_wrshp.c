@@ -44,6 +44,7 @@
 #include "keeperfx.hpp"
 #include "world_progress.h"
 #include "world_misdeeds.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -55,6 +56,8 @@ TbBool creature_can_do_manufacturing(const struct Thing *creatng)
     struct Dungeon* dungeon;
     dungeon = get_dungeon(creatng->owner);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
+    if (world_workshop_rules(creatng->owner)) /* endless (2026-12-03): a box to build, or a trap or door to level */
+        return (crconf->manufacture_value > 0) && world_workshop_has_work(creatng->owner);
     return ((crconf->manufacture_value > 0) && get_next_manufacture(dungeon));
 }
 
@@ -400,7 +403,8 @@ short manufacturing(struct Thing *creatng)
         set_start_state(creatng);
         return CrStRet_ResetFail;
     }
-    if (room->used_capacity > room->total_capacity)
+    /* endless (2026-12-03): a full Workshop keeps its workers (the levels are work too; they take no box space) */
+    if ((room->used_capacity > room->total_capacity) && !world_workshop_room_rules(room->owner))
     {
         output_room_message(room->owner, room->kind, OMsg_RoomFull);
         remove_creature_from_work_room(creatng);
@@ -419,7 +423,7 @@ short manufacturing(struct Thing *creatng)
     } else
     {
         WARNDBG(9,"The %s index %d owner %d is manufacturing nothing",thing_model_name(creatng),(int)creatng->index,(int)creatng->owner);
-        if (room->used_capacity > room->total_capacity) {
+        if ((room->used_capacity > room->total_capacity) && !world_workshop_room_rules(room->owner)) {
             external_set_thing_state(creatng, CrSt_CreatureGoingHomeToSleep);
             return CrStRet_Modified;
         }

@@ -497,6 +497,9 @@ CreatureJob get_jobs_enemies_may_do_in_room(RoomKind rkind);
 CreatureJob get_jobs_enemies_may_do_in_room_role(RoomRole rrole);
 unsigned long get_flags_for_job(CreatureJob jobpref);
 int get_required_room_capacity_for_job(CreatureJob jobpref, ThingModel crmodel);
+/** The free room space a worker of this job looks for: 1, or 0 for the Library's and the Workshop's work in endless
+ *  worlds (their workers take none; a full room keeps them working). */
+int get_job_room_spare_needed(RoomRole rrole);
 CreatureJob get_creature_job_causing_going_postal(CreatureJob job_flags, RoomKind rkind);
 CreatureJob get_creature_job_causing_stress(CreatureJob job_flags, RoomKind rkind);
 CreatureJob get_job_for_subtile(const struct Thing *creatng, MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned long drop_kind_flags);

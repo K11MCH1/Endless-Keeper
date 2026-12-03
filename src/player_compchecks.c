@@ -46,6 +46,7 @@
 #include "cursor_tag.h"
 #include "gui_msgs.h"
 #include "world_stream.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1135,7 +1136,8 @@ long computer_check_for_place_door(struct Computer2 *comp, struct ComputerCheck 
     struct Dungeon* dungeon = comp->dungeon;
     for (ThingModel doorkind = game.conf.trapdoor_conf.door_types_count; doorkind > 1; doorkind--)
     {
-        if (dungeon->mnfct_info.door_amount_stored[doorkind] <= 0) {
+        if (world_workshop_rules(dungeon->owner) ? !world_trapdoor_ai_can_buy(dungeon->owner, TCls_Door, doorkind) /* (endless: bought) */
+            : (dungeon->mnfct_info.door_amount_stored[doorkind] <= 0)) {
             continue;
         }
         long rkind = check->primary_parameter;

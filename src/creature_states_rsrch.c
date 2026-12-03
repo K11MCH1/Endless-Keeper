@@ -42,6 +42,7 @@
 #include "world_progress.h"
 #include "world_caretaker.h"
 #include "world_misdeeds.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -267,7 +268,8 @@ short researching(struct Thing *thing)
         return CrStRet_ResetFail;
     }
 
-    if (room->used_capacity > room->total_capacity)
+    /* endless (2026-12-03): a full Library keeps its workers (they take no book space) */
+    if ((room->used_capacity > room->total_capacity) && !world_workshop_room_rules(room->owner))
     {
         output_room_message(room->owner, room->kind, OMsg_RoomTooSmall);
         remove_creature_from_work_room(thing);

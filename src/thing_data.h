@@ -245,6 +245,8 @@ struct Thing {
         unsigned short volley_delay;
         unsigned short firing_at;
         unsigned char flag_number;
+        unsigned char plan; /* endless (2026-12-03): low 7 bits the Workshop level its price was paid at (0 = not
+                               bought), 0x80 its box was brought once (selling gives half back then) */
       } trap;
 //TCls_Door
       struct {
@@ -253,6 +255,8 @@ struct Thing {
       short closing_counter;
       unsigned char is_locked;
       PlayerBitFlags revealed;
+      unsigned char plan; /* endless (2026-12-03): low 7 bits the Workshop level its price was paid at (0 = not bought),
+                             0x80 a plan: placed, its box not yet brought (see-through, open, 1 health) */
       } door;
 //TCls_unusedparam10
 //TCls_unusedparam11

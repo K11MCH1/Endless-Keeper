@@ -63,6 +63,7 @@
 #include "net_game.h"
 #include "world_pages.h"
 #include "net_state.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -1672,6 +1673,7 @@ TbBool player_sell_door_at_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, M
     struct Dungeon* dungeon = get_players_num_dungeon(thing->owner);
     dungeon->camera_deviate_jump = 192;
     GoldAmount sell_value = compute_value_percentage(doorst->selling_value, game.conf.rules[plyr_idx].gameplay.door_sale_percent);
+    world_trapdoor_sell_value(thing, &sell_value); /* endless: its price back, whole or half (world_workshop.c) */
     dungeon->doors_sold++;
     dungeon->manufacture_gold += sell_value;
     destroy_door(thing);

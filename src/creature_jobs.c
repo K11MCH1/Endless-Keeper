@@ -667,7 +667,7 @@ TbBool get_drop_position_for_creature_job_in_dungeon(struct Coord3d *pos, const 
     {
         int needed_capacity;
         if ((jobcfg->job_flags & JoKF_NeedsCapacity) != 0) {
-            needed_capacity = 1;
+            needed_capacity = get_job_room_spare_needed(jobcfg->room_role); /* endless: 0 for the Library and Workshop */
         } else {
             needed_capacity = 0;
         }
@@ -741,7 +741,7 @@ TbBool creature_can_do_job_for_player(const struct Thing *creatng, PlayerNumber 
         }
         if ((get_flags_for_job(new_job) & JoKF_NeedsCapacity) != 0)
         {
-            struct Room* room = find_room_of_role_with_spare_capacity(plyr_idx, job_rrole, 1);
+            struct Room* room = find_room_of_role_with_spare_capacity(plyr_idx, job_rrole, get_job_room_spare_needed(job_rrole));
             if (room_is_invalid(room))
             {
                 SYNCDBG(3,"Cannot assign %s in player %d room for %s index %d owner %d; not enough room capacity",creature_job_code_name(new_job),(int)plyr_idx,thing_model_name(creatng),(int)creatng->index,(int)creatng->owner);
@@ -983,7 +983,8 @@ TbBool attempt_job_work_in_room_for_player(struct Thing *creatng, PlayerNumber p
     RoomRole rrole = get_room_role_for_job(new_job);
     SYNCDBG(6,"Starting for %s index %d owner %d and job %s in %s room",thing_model_name(creatng),(int)creatng->index,(int)creatng->owner,creature_job_code_name(new_job),room_role_code_name(rrole));
     if ((get_flags_for_job(new_job) & JoKF_NeedsCapacity) != 0) {
-        room = find_nearest_room_of_role_for_thing_with_spare_capacity(creatng, creatng->owner, rrole, NavRtF_Default, 1);
+        room = find_nearest_room_of_role_for_thing_with_spare_capacity(creatng, creatng->owner, rrole, NavRtF_Default,
+            get_job_room_spare_needed(rrole));
     } else {
         room = find_nearest_room_of_role_for_thing(creatng, creatng->owner, rrole, NavRtF_Default);
     }

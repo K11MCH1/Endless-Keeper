@@ -61,6 +61,7 @@
 #include "world_progress.h"
 #include "world_misdeeds.h"
 #include "world_caretaker.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 #include "creature_states_lair.h"
 #include "world_pentagram_hooks.h"
@@ -1842,7 +1843,8 @@ short creature_picks_up_trap_object(struct Thing *thing)
         return 0;
     }
     if (thing_is_dragged_or_pulled(cratetng)
-      || (traptng->class_id != TCls_Trap) || (crate_thing_to_workshop_item_model(cratetng) != traptng->model))
+      || !((traptng->class_id == TCls_Trap) || world_door_is_plan(traptng)) /* (endless: or a door plan) */
+      || (crate_thing_to_workshop_item_class(cratetng) != traptng->class_id) || (crate_thing_to_workshop_item_model(cratetng) != traptng->model))
     {
         WARNLOG("Cannot use %s index %d to refill %s index %d",thing_model_name(cratetng),(int)cratetng->index,thing_model_name(traptng),(int)traptng->index);
         cctrl->arming_thing_id = 0;
@@ -2088,6 +2090,25 @@ short creature_arms_trap(struct Thing *thing)
     {
         return creature_arms_trap_first_person(thing);
     }
+    if (traptng->class_id == TCls_Door)
+    {
+        /* endless (2026-12-03): the box of a door plan (world_workshop.c) - the door stands */
+        if (!world_door_is_plan(traptng) || (get_chessboard_distance(&thing->mappos, &traptng->mappos) > 2 * COORD_PER_STL))
+        {
+            set_start_state(thing);
+            return 0;
+        }
+        world_door_complete(traptng);
+        creature_drop_dragged_object(thing, cratetng);
+        destroy_thing(cratetng);
+        set_start_state(thing);
+        if (game.conf.rules[thing->owner].workers.digger_work_experience != 0)
+        {
+            cctrl->exp_points += digger_work_experience(thing);
+            check_experience_upgrade(thing);
+        }
+        return 1;
+    }
     struct Thing* postng = get_trap_at_subtile_of_model_and_owned_by(thing->mappos.x.stl.num, thing->mappos.y.stl.num, traptng->model, thing->owner);
     // Note that this means there can be only one trap of given kind at a subtile.
     // Otherwise it won't be possible to re-arm it, as the condition below will fail.
@@ -2124,10 +2145,15 @@ short creature_arms_trap_first_person(struct Thing *creatng)
     struct Thing* traptng = thing_get(cctrl->arming_thing_id);
     controlled_creature_drop_thing(creatng, cratetng, get_appropriate_player_for_creature(creatng));
     move_thing_in_map(cratetng, &traptng->mappos);
-    rearm_trap(traptng);
-    thing_play_sample(traptng, 1000, NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
     struct Dungeon* dungeon = get_dungeon(creatng->owner);
-    dungeon->lvstats.traps_armed++;
+    if (traptng->class_id == TCls_Door)
+        world_door_complete(traptng); /* endless: a door plan's box (world_workshop.c) */
+    else
+    {
+        rearm_trap(traptng);
+        thing_play_sample(traptng, 1000, NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
+        dungeon->lvstats.traps_armed++;
+    }
     if (game.conf.rules[creatng->owner].workers.digger_work_experience != 0)
     {
         cctrl->exp_points += digger_work_experience(creatng);

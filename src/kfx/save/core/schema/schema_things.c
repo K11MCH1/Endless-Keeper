@@ -415,6 +415,7 @@ SAVE_STRUCT(Thing_door, struct Thing,
     SAVE_FIELD(struct Thing, door.closing_counter, SV_I16),
     SAVE_FIELD(struct Thing, door.is_locked, SV_U8),
     SAVE_PLAYER_MASK(struct Thing, door.revealed),
+    SAVE_FIELD(struct Thing, door.plan, SV_U8),
 );
 
 SAVE_STRUCT(Thing_effect_generator, struct Thing,
@@ -433,4 +434,5 @@ SAVE_STRUCT(Thing_trap, struct Thing,
     SAVE_FIELD(struct Thing, trap.volley_delay, SV_U16),
     SAVE_FIELD(struct Thing, trap.firing_at, SV_U16),
     SAVE_FIELD(struct Thing, trap.flag_number, SV_U8),
+    SAVE_FIELD(struct Thing, trap.plan, SV_U8),
 );

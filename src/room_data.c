@@ -59,6 +59,7 @@
 #include "lua_cfg_funcs.h"
 #include "world_progress.h"
 #include "world_migrate.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -416,6 +417,9 @@ TbBool move_thing_to_different_room(struct Thing* thing, struct Coord3d* pos)
 
 void count_workers_in_room(struct Room *room)
 {
+    /* endless (2026-12-03): the Library's and the Workshop's workers take none of the room's space (its books and boxes do), so a full room keeps them working */
+    if (world_mode_active() && room_role_matches(room->kind, RoRoF_Research | RoRoF_CratesManufctr))
+        return;
     int count = 0;
     long i = room->creatures_list;
     unsigned long k = 0;

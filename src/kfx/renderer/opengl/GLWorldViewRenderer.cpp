@@ -2256,6 +2256,9 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
                                            int32_t wx1, int32_t wy1, int32_t wz1,
                                            int32_t wx2, int32_t wy2, int32_t wz2)
 {
+    /* Endless: a door plan's see-through cube (engine_render.c sets 0x8000 on the block; the shader dithers it) */
+    const bool plan_cube = (tile_id & 0x8000) != 0;
+    tile_id &= 0x7FFF;
     const int variation  = tile_id / TEXTURE_BLOCKS_COUNT;
     const int tile_local = tile_id % TEXTURE_BLOCKS_COUNT;
 
@@ -2298,7 +2301,8 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
         wv->tile = (float)(tile_local + ((m_heat_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
                                           m_heat_tiles[tile_local]) ? 4096 : 0)
                                       + ((m_water_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
-                                          m_water_tiles[tile_local]) ? 8192 : 0));
+                                          m_water_tiles[tile_local]) ? 8192 : 0)
+                                      + (plan_cube ? 16384 : 0));
     }
     m_vert_count += 3;
     return true;

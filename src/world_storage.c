@@ -349,11 +349,63 @@ static void storage_test(void)
     }
 }
 
+/** KFX_WORLD_STORAGEBOX=turn (test switch): at that turn an Increase Level box appears 3 subtiles from this machine's
+ *  keeper's Heart and becomes their loot, as a World Boss's box does; where it lies is logged every 128 turns (with
+ *  KFX_WORLD_TRAPDOORTEST=...,lib there is an empty Library and Imps to shelve it). */
+static void storage_box_test(void)
+{
+    static long at = -2;
+    static ThingIndex box_idx;
+    static GameTurn box_born;
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_STORAGEBOX");
+        at = (v != NULL) ? atol(v) : -1;
+        if (at >= 0)
+            SYNCLOG("World: test switch KFX_WORLD_STORAGEBOX=%ld", at);
+    }
+    if ((at < 0) || ((long)game.play_gameturn < at))
+        return;
+    const PlayerNumber p = my_player_number;
+    const struct Thing *heart = get_player_soul_container(p);
+    if (!thing_exists(heart))
+        return;
+    if ((long)game.play_gameturn == at)
+    {
+        struct Coord3d pos = heart->mappos;
+        pos.y.val += 3 * COORD_PER_STL;
+        pos.z.val = 0;
+        struct Thing *box = create_object(&pos, (ThingModel)get_id(object_desc, "SPECBOX_INCLEV"), game.neutral_player_num, -1);
+        if (!thing_exists(box))
+            return;
+        box_idx = box->index;
+        box_born = box->creation_turn;
+        const TbBool ok = world_storage_add_loot(box, p);
+        SYNCLOG("World: storage box test: box %d made, loot %d", (int)box_idx, (int)ok);
+    }
+    if (((long)game.play_gameturn - at) % 128 != 0)
+        return;
+    const struct Thing *t = thing_get(box_idx);
+    if ((box_idx == 0) || !thing_exists(t) || (t->creation_turn != box_born))
+    {
+        SYNCLOG("World: storage box test: the box is gone (used or shelved into another)");
+        box_idx = 0;
+        return;
+    }
+    const struct Room *room = get_room_thing_is_on(t);
+    SYNCLOG("World: storage box test: box at slab (%d,%d) from the Heart, on %s, dragged %d, loot %d",
+        (int)(subtile_slab(t->mappos.x.stl.num) - subtile_slab(heart->mappos.x.stl.num)),
+        (int)(subtile_slab(t->mappos.y.stl.num) - subtile_slab(heart->mappos.y.stl.num)),
+        room_is_invalid(room) ? "no room" : room_code_name(room->kind), (int)thing_is_dragged_or_pulled(t),
+        (int)world_storage_is_loot(t, NULL));
+}
+
 void world_storage_turn(void)
 {
     if (!world_mode_active())
         return;
     storage_test();
+    storage_box_test();
     if ((game.play_gameturn % 256) != 71)
         return;
     /* the registry's upkeep: gone things leave it; a keeper's loot on its own ground is brought into storage */
@@ -382,11 +434,23 @@ void world_storage_turn(void)
         if (!thing_is_picked_up(t))
             note_place(&loot[i], t);
         const PlayerNumber p = loot[i].owner;
-        if ((p >= PLAYERS_COUNT) || (p == PLAYER_NEUTRAL) || thing_is_picked_up(t))
-            continue;
+        if ((p >= PLAYERS_COUNT) || (p == PLAYER_NEUTRAL) || thing_is_picked_up(t) || thing_is_dragged_or_pulled(t))
+            continue; /* (in a hand, or an Imp carrying it away: never pulled from under the carrier) */
         const struct SlabMap *slb = get_slabmap_for_subtile(t->mappos.x.stl.num, t->mappos.y.stl.num);
         if (slabmap_block_invalid(slb) || (slabmap_owner(slb) != p))
             continue; /* out in the world: it is brought home by hand */
+        /* put away in a room of its keeper that keeps such things (a book or a special box shelved in a Library):
+           no longer storage loot, it stays there (2026-12-03: a World Boss's Increase Level box an Imp shelved was
+           pulled back to the Heart every 256 turns) */
+        const struct Room *put = get_room_thing_is_on(t);
+        if (!room_is_invalid(put) && (put->owner == p) && (put->kind != RoK_DUNGHEART) && (put->kind != storage_kind()) &&
+            object_is_room_inventory(t, get_room_roles(put->kind)))
+        {
+            SYNCLOG("World: storage: player %d's %s is put away in a %s; no longer storage loot", (int)p,
+                thing_model_name(t), room_code_name(put->kind));
+            memset(&loot[i], 0, sizeof(loot[i]));
+            continue;
+        }
         struct Room *room = world_storage_room(p);
         if ((room != NULL) && !in_storage(t, room))
         {

@@ -148,6 +148,7 @@
 #include "world_pentagram_screen.h"
 #include "world_reaper.h"
 #include "world_social.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -6608,6 +6609,7 @@ const char *world_seed_text(void)
 
 void world_after_turn(void)
 {
+    world_workshop_setting_turn();
     if (W.active)
         world_daynight_after_turn();
 }

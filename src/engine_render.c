@@ -84,6 +84,7 @@
 #include "world_fill.h"
 #include "world_progress.h"
 #include "world_reaper.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -4122,6 +4123,7 @@ static unsigned short engine_remap_abyss_wall_texture_blocks(MapSubtlCoord stl_x
 }
 
 static void draw_abyss(const struct Column *colmn, const struct Map *mapblk, struct EngineCol *bec, struct EngineCol *fec, MapSubtlCoord stl_x, MapSubtlCoord stl_y);
+static void draw_plan_door_cubes(MapSubtlCoord stl_x, MapSubtlCoord stl_y, const struct Column *real, struct EngineCol *bec, struct EngineCol *fec, TbBool persp);
 
 static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, long plane_start, long plane_end)
 {
@@ -4167,6 +4169,7 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
             if (n != 0)
                 do_map_who(n);
             colmn = get_map_column(mapblk);
+            colmn = world_plan_door_shown_column(center_x, stl_y, colmn); /* endless: a door plan's door see-through */
         }
         // Retrieve solidmasks for surrounding area
         unsigned short solidmsk_center;
@@ -4240,6 +4243,8 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         }
         TbBool abyss = cube_is_abyss(game.top_cube[colmn->floor_texture]);
         draw_abyss(colmn, mapblk, bec, fec, center_x, stl_y);
+        if (colmn != blank_colmn) /* (an open door's blocks lose the door flag: the slab tells) */
+            draw_plan_door_cubes(center_x, stl_y, colmn, bec, fec, true); /* endless: a door plan */
 
         ecpos = floor_height_table[solidmsk_center];
         if (ecpos > 0)
@@ -4539,6 +4544,95 @@ static void draw_abyss(const struct Column *colmn, const struct Map *mapblk, str
     }
 }
 
+/** Endless (2026-12-03): a door plan (world_workshop.c) stands open; the closed door's cubes that the open frame
+ *  lacks are drawn over it marked see-through (block bit 0x8000: the OpenGL/Vulkan world shader dithers them away
+ *  every other pixel; the software renderer draws them solid). Faces toward the same door's other cubes are left out. */
+#define ENGINE_PLAN_BLOCK 0x8000
+static unsigned short plan_door_neighbour_mask(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+{
+    struct Map *mapblk = get_map_block_at(stl_x, stl_y);
+    if (!map_block_revealed(mapblk, my_player_number))
+        return 0;
+    unsigned short mask = get_map_column(mapblk)->solidmask;
+    const struct Column *pc = world_plan_door_column(stl_x, stl_y);
+    if (pc != NULL)
+        mask |= pc->solidmask;
+    return mask;
+}
+
+/* the plan's triangles in the view's own kind (the perspective view's near-clipped ones, or the others') */
+static void plan_tri_tr(TbBool persp, struct EngineCoord *a, struct EngineCoord *b, struct EngineCoord *c, short t, int shade)
+{
+    if (persp)
+        do_a_trig_gourad_tr(a, b, c, t, shade);
+    else
+        do_a_gpoly_gourad_tr(a, b, c, t, shade);
+}
+
+static void plan_tri_bl(TbBool persp, struct EngineCoord *a, struct EngineCoord *b, struct EngineCoord *c, short t, int shade)
+{
+    if (persp)
+        do_a_trig_gourad_bl(a, b, c, t, shade);
+    else
+        do_a_gpoly_gourad_bl(a, b, c, t, shade);
+}
+
+static void draw_plan_door_cubes(MapSubtlCoord stl_x, MapSubtlCoord stl_y, const struct Column *real, struct EngineCol *bec, struct EngineCol *fec, TbBool persp)
+{
+    const struct Column *plan = world_plan_door_column(stl_x, stl_y);
+    if (plan == NULL)
+        return;
+    const unsigned short extra = plan->solidmask & ~real->solidmask;
+    if (extra == 0)
+        return;
+    const unsigned short msk_back = plan_door_neighbour_mask(stl_x, stl_y - 1);
+    const unsigned short msk_front = plan_door_neighbour_mask(stl_x, stl_y + 1);
+    const unsigned short msk_left = plan_door_neighbour_mask(stl_x - 1, stl_y);
+    const unsigned short msk_right = plan_door_neighbour_mask(stl_x + 1, stl_y);
+    int top = -1;
+    unsigned short mask;
+    int ncor;
+    for (mask = 1, ncor = 0; (ncor < COLUMN_STACK_HEIGHT) && (mask <= extra); mask *= 2, ncor++)
+    {
+        if ((mask & extra) == 0)
+            continue;
+        top = ncor;
+        struct CubeConfigStats *cubed = get_display_cube_stats(plan->cubes[ncor]);
+        short textr_id;
+        if ((mask & msk_back) == 0)
+        {
+            textr_id = (short)(engine_remap_texture_blocks(stl_x, stl_y, cubed->texture_id[sideoris[0].back_texture_index]) | ENGINE_PLAN_BLOCK);
+            plan_tri_tr(persp, &bec[1].cors[ncor+1], &bec[0].cors[ncor+1], &bec[0].cors[ncor],   textr_id, normal_shade_back);
+            plan_tri_bl(persp, &bec[0].cors[ncor],   &bec[1].cors[ncor],   &bec[1].cors[ncor+1], textr_id, normal_shade_back);
+        }
+        if ((mask & msk_front) == 0)
+        {
+            textr_id = (short)(engine_remap_texture_blocks(stl_x, stl_y, cubed->texture_id[sideoris[0].front_texture_index]) | ENGINE_PLAN_BLOCK);
+            plan_tri_tr(persp, &fec[0].cors[ncor+1], &fec[1].cors[ncor+1], &fec[1].cors[ncor],   textr_id, normal_shade_front);
+            plan_tri_bl(persp, &fec[1].cors[ncor],   &fec[0].cors[ncor],   &fec[0].cors[ncor+1], textr_id, normal_shade_front);
+        }
+        if ((mask & msk_left) == 0)
+        {
+            textr_id = (short)(engine_remap_texture_blocks(stl_x, stl_y, cubed->texture_id[sideoris[0].bottom_texture_index]) | ENGINE_PLAN_BLOCK);
+            plan_tri_tr(persp, &bec[0].cors[ncor+1], &fec[0].cors[ncor+1], &fec[0].cors[ncor],   textr_id, normal_shade_left);
+            plan_tri_bl(persp, &fec[0].cors[ncor],   &bec[0].cors[ncor],   &bec[0].cors[ncor+1], textr_id, normal_shade_left);
+        }
+        if ((mask & msk_right) == 0)
+        {
+            textr_id = (short)(engine_remap_texture_blocks(stl_x, stl_y, cubed->texture_id[sideoris[0].top_texture_index]) | ENGINE_PLAN_BLOCK);
+            plan_tri_tr(persp, &fec[1].cors[ncor+1], &bec[1].cors[ncor+1], &bec[1].cors[ncor],   textr_id, normal_shade_right);
+            plan_tri_bl(persp, &bec[1].cors[ncor],   &fec[1].cors[ncor],   &fec[1].cors[ncor+1], textr_id, normal_shade_right);
+        }
+    }
+    if ((top >= 0) && (top + 1 <= COLUMN_STACK_HEIGHT) && ((plan->solidmask & (1 << (top + 1))) == 0) && ((real->solidmask & (1 << (top + 1))) == 0))
+    {
+        struct CubeConfigStats *cubed = get_display_cube_stats(plan->cubes[top]);
+        const short textr_id = (short)(engine_remap_top_texture_blocks(stl_x, stl_y, cubed->texture_id[4]) | ENGINE_PLAN_BLOCK);
+        plan_tri_tr(persp, &bec[0].cors[top+1], &bec[1].cors[top+1], &fec[1].cors[top+1], textr_id, -1);
+        plan_tri_bl(persp, &fec[1].cors[top+1], &fec[0].cors[top+1], &bec[0].cors[top+1], textr_id, -1);
+    }
+}
+
 static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long plane_start, long plane_end)
 {
     if ((stl_y < 1) || (stl_y > (game.map_subtiles_y - 1))) {
@@ -4588,6 +4682,7 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
               do_map_who(i);
             }
             cur_colmn = get_map_column(cur_mapblk);
+            cur_colmn = world_plan_door_shown_column(stl_x + xaval + xidx, stl_y, (struct Column *)cur_colmn); /* endless: a door plan */
             solidmsk_cur_raw = cur_colmn->solidmask;
             solidmsk_cur = solidmsk_cur_raw;
             if (solidmsk_cur >= (1<<3))
@@ -4688,6 +4783,8 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
             }
         }
         draw_abyss(cur_colmn, cur_mapblk, bec, fec, stl_x + xaval + xidx, stl_y);
+        if (cur_colmn != unrev_colmn) /* (an open door's blocks lose the door flag: the slab tells) */
+            draw_plan_door_cubes(stl_x + xaval + xidx, stl_y, cur_colmn, bec, fec, false); /* endless: a door plan */
 
         ncor = floor_height_table[solidmsk_cur];
         if ((ncor > 0) && (ncor <= COLUMN_STACK_HEIGHT))
@@ -4782,6 +4879,7 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
               do_map_who(i);
             }
             cur_colmn = get_map_column(cur_mapblk);
+            cur_colmn = world_plan_door_shown_column(stl_x + xaval + xidx, stl_y, (struct Column *)cur_colmn); /* endless: a door plan */
         }
         // Get solidmasks of sibling columns
         unsigned short solidmsk_cur;
@@ -4876,6 +4974,8 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
             }
         }
         draw_abyss(cur_colmn, cur_mapblk, bec, fec, stl_x + xaval + xidx, stl_y);
+        if (cur_colmn != unrev_colmn) /* (an open door's blocks lose the door flag: the slab tells) */
+            draw_plan_door_cubes(stl_x + xaval + xidx, stl_y, cur_colmn, bec, fec, false); /* endless: a door plan */
 
         ncor = floor_height_table[solidmsk_cur];
         if (ncor > 0)
@@ -6042,7 +6142,7 @@ static void draw_subdivided_near_polygon(struct BucketKindPolygonNearFP *polygon
     struct PolyPoint point_j;
     struct PolyPoint point_k;
     struct PolyPoint point_l;
-    vec_map = block_ptrs[polygon_data->block];
+    vec_map = block_ptrs[polygon_data->block & 0x7FFF]; /* (0x8000: a door plan's see-through cube, endless) */
     switch (polygon_data->subtype)
     {
     case 0:
@@ -6830,7 +6930,7 @@ void display_drawlist(void) // Draws isometric and 1st person view. Not frontvie
             {
             case QK_PolygonStandard: // All textured polygons for isometric and 'far' textures in 1st person view
                 vec_mode = VM_QuadTextured;
-                vec_map = block_ptrs[item.polygonStandard->block];
+                vec_map = block_ptrs[item.polygonStandard->block & 0x7FFF]; /* (0x8000: a door plan's see-through cube) */
                 draw_gpoly(&item.polygonStandard->vertex_first, &item.polygonStandard->vertex_second, &item.polygonStandard->vertex_third);
                 break;
             case QK_PolygonNearFP: // 'Near' textured polygons (closer to camera) in 1st person view

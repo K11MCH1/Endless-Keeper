@@ -50,6 +50,7 @@
 #include "world_pages.h"
 #include "world_progress.h"
 #include "world_pentagram_hooks.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -937,6 +938,8 @@ void update_trap_trigger(struct Thing* traptng)
 
 TbBool rearm_trap(struct Thing *traptng)
 {
+    if ((traptng->trap.plan & 0x7F) != 0)
+        traptng->trap.plan |= 0x80; /* endless: its box came (world_workshop.c: selling gives half back now) */
     struct TrapConfigStats *trapst = get_trap_model_stats(traptng->model);
     traptng->trap.num_shots = trapst->shots;
     if (trapst->shots > 0) /* endless: the trap's level may give more charges */
@@ -1180,6 +1183,10 @@ unsigned long remove_trap(struct Thing *traptng, int32_t *sell_value)
             // Do the refund only if we were able to sell armed trap
             struct TrapConfigStats *trapst = get_trap_model_stats(traptng->model);
             long i = compute_value_percentage(trapst->selling_value, game.conf.rules[traptng->owner].gameplay.trap_sale_percent);
+            GoldAmount bought = 0;
+            if (world_trapdoor_sell_value(traptng, &bought))
+                (*sell_value) += bought; /* endless: its price back, whole or half (world_workshop.c) */
+            else
             if (traptng->trap.num_shots == 0)
             {
                 // Trap not armed - try selling crate from workshop

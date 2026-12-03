@@ -145,6 +145,7 @@ flat out float v_layer;
 flat out int v_tile;
 flat out float v_heat;
 flat out float v_water;
+flat out float v_plan;      // 1: a door plan's see-through cube (Endless Keeper)
 noperspective out vec2 v_ndc;   // the point on the screen, straight across it (WATER_EFFECTS' ground map)
 out vec3  vWorldPos;
 void main()
@@ -164,6 +165,7 @@ void main()
     v_tile      = tile & 4095;
     v_heat      = ((tile & 4096) != 0) ? 1.0 : 0.0;
     v_water     = ((tile & 8192) != 0) ? 1.0 : 0.0;
+    v_plan      = ((tile & 16384) != 0) ? 1.0 : 0.0;
     v_ndc       = a_pos.xy;
     vWorldPos   = aWorldPos;
 }
@@ -178,6 +180,7 @@ flat in float v_layer;                  // texture array layer (atlas variation)
 flat in int v_tile;                     // tile index within the layer
 flat in float v_heat;                   // 1: lava (heat shimmer)
 flat in float v_water;                  // 1: water (WATER_EFFECTS)
+flat in float v_plan;                   // 1: a door plan's see-through cube (every other pixel left out)
 noperspective in vec2 v_ndc;            // the point on the screen (NDC), for the water's ground map
 in vec3  vWorldPos;                     // reserved for future dynamic lighting / shadow mapping
 uniform sampler2DArray u_tile_atlas;    // R8 palette-index atlas array (unit 0)
@@ -287,6 +290,10 @@ float water_glint(vec2 q)
 
 void main()
 {
+    // Endless Keeper: a door plan (placed, its box not yet brought) is drawn see-through: every other pixel (with
+    // supersampling or anti-aliasing they blend into a half-transparent door), tinted pale blue at the end
+    if ((v_plan > 0.5) && (((int(gl_FragCoord.x) + int(gl_FragCoord.y)) & 1) != 0))
+        discard;
     // When the tile atlas slot is missing (atlas not yet loaded or variation out of
     // range), show a magenta/black checkerboard so the problem is immediately visible
     // rather than a silent black tile.
@@ -449,6 +456,12 @@ void main()
             if (min(g5.x, g5.y) < 1.5)
                 fragColor.rgb = vec3(0.0, 1.0, 1.0);
         }
+    }
+    if (v_plan > 0.5)
+    {
+        // a door plan's pale blue ghost, as an unarmed trap reads over the floor (the user, 2026-12-03)
+        float lum = dot(fragColor.rgb, vec3(0.3, 0.5, 0.2));
+        fragColor.rgb = mix(fragColor.rgb, lum * vec3(0.80, 0.95, 1.45) + vec3(0.03, 0.05, 0.10), 0.7);
     }
     if (u_heat_mask > 0.5)
         fragColor.a = 1.0 - v_heat;

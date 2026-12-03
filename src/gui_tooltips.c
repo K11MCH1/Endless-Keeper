@@ -49,6 +49,7 @@
 #include "world_progress.h"
 #include "ui_safe_area.h"
 #include "world_side_panel.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 #include <math.h>
 
@@ -406,7 +407,11 @@ void setup_gui_tooltip(struct GuiButton* gbtn)
     }
     else
     {
-        set_gui_tooltip_box_fmt(0, "%s", text);
+        static char ws_tip[640];
+        if (world_workshop_tooltip(gbtn, text, ws_tip, sizeof(ws_tip))) /* endless: a trap's or door's price */
+            set_gui_tooltip_box_fmt(0, "%s", ws_tip);
+        else
+            set_gui_tooltip_box_fmt(0, "%s", text);
     }
     update_gui_tooltip_button(gbtn);
 }

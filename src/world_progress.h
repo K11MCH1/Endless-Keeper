@@ -144,6 +144,8 @@ void world_level_focus_packet(PlayerNumber plyr_idx, int entry);
 /** The trap or door the Workshop's work levels now (the keeper's choice in the Workshop's window, else the one it
  *  makes); -1 none. */
 int world_workshop_focus(PlayerNumber plyr_idx);
+/** A trap's or door's Workshop level for its keeper (1 when it has no levels or outside endless worlds). */
+int world_trapdoor_level(PlayerNumber plyr_idx, ThingClass cls, ThingModel model);
 /** A door's health at its keeper's level of that door (the Workshop's levels, 2026-12-01). */
 HitPoints world_door_level_health(PlayerNumber plyr_idx, int door_kind, HitPoints base);
 /** The Alarm Trap's levels: an intruder set it off (activate_trap); the seconds it slows at a level, how much farther

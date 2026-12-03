@@ -73,6 +73,7 @@
 #include "world_hand.h"
 #include "world_fill.h"
 #include "world_pentagram_hooks.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1174,6 +1175,12 @@ TbBool player_place_trap_without_check_at(MapSubtlCoord stl_x, MapSubtlCoord stl
         if (!dungeon_invalid(dungeon))
             dungeon->lvstats.traps_armed++;
     }
+    else if (world_workshop_rules(plyr_idx))
+    {
+        /* endless (2026-12-03): paid for; it waits unarmed for the box the Workshop builds for it (world_workshop.c) */
+        const int paid = world_trapdoor_pay(plyr_idx, TCls_Trap, tngmodel); /* (once: min() is a macro) */
+        traptng->trap.plan = (unsigned char)min(paid, 0x7F);
+    }
     else
     {
         remove_workshop_item_from_amount_placeable(plyr_idx, TCls_Trap, tngmodel);
@@ -1208,6 +1215,11 @@ TbBool player_place_trap_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumb
         SYNCDBG(7,"Player %d tried to build %s but has none to place", (int)plyr_idx, trap_code_name(tngmodel));
         return false;
     }
+    if (world_workshop_rules(plyr_idx) && !world_trapdoor_affordable(plyr_idx, TCls_Trap, tngmodel))
+    {
+        output_player_message(plyr_idx, SMsg_GoldNotEnough, 0); /* endless: its price (world_workshop.c) */
+        return false;
+    }
     return player_place_trap_without_check_at(stl_x, stl_y, plyr_idx, tngmodel,false);
 }
 
@@ -1223,7 +1235,15 @@ TbBool player_place_door_without_check_at(MapSubtlCoord stl_x, MapSubtlCoord stl
     }
     do_slab_efficiency_alteration(subtile_slab(stl_x), subtile_slab(stl_y));
     struct Dungeon* dungeon = get_players_num_dungeon(plyr_idx);
-    if (!free)
+    if (!free && world_workshop_rules(plyr_idx))
+    {
+        /* endless (2026-12-03): paid for; a plan, open and see-through, until an Imp brings the box the Workshop
+           builds for it (world_workshop.c) */
+        const int level = world_trapdoor_pay(plyr_idx, TCls_Door, tngmodel);
+        if (level > 0)
+            world_door_make_plan(door, level);
+    }
+    else if (!free)
     {
         int crate_source = remove_workshop_item_from_amount_stored(plyr_idx, TCls_Door, tngmodel, WrkCrtF_Default);
         switch (crate_source)
@@ -1254,6 +1274,11 @@ TbBool player_place_door_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumb
 {
     if (!is_door_placeable(plyr_idx, tngmodel)) {
         SYNCDBG(7,"Player %d tried to build %s but has none to place",(int)plyr_idx,door_code_name(tngmodel));
+        return false;
+    }
+    if (world_workshop_rules(plyr_idx) && !world_trapdoor_affordable(plyr_idx, TCls_Door, tngmodel))
+    {
+        output_player_message(plyr_idx, SMsg_GoldNotEnough, 0); /* endless: its price (world_workshop.c) */
         return false;
     }
     return player_place_door_without_check_at(stl_x, stl_y, plyr_idx, tngmodel,0);

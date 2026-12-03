@@ -48,6 +48,7 @@
 #include "thing_traps.h"
 
 #include "world_stream.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -666,6 +667,8 @@ long buildable_traps_amount(struct Dungeon *dungeon, ThingModel trmodel)
     if ((trmodel < 1) || (trmodel >= game.conf.trapdoor_conf.trap_types_count))
         return 0;
 
+    if (world_workshop_rules(dungeon->owner)) /* endless (2026-12-03): bought with gold, the box built after */
+        return world_trapdoor_ai_can_buy(dungeon->owner, TCls_Trap, trmodel) ? 2 : 0;
     if ((dungeon->mnfct_info.trap_build_flags[trmodel] & MnfBldF_Manufacturable) != 0)
     {
         return dungeon->mnfct_info.trap_amount_stored[trmodel];

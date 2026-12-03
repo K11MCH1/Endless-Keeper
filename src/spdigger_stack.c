@@ -59,6 +59,7 @@
 #include "world_misdeeds.h"
 #include "world_fill.h"
 #include "world_rivals.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -3224,6 +3225,7 @@ static TbBool imp_stack_update__impl2(struct Thing *creatng)
     { KFX_C_ZONE_BEGIN(z_st4, "Imp stack: add_unclaimed_dead_bodies_to_imp_stack"); add_unclaimed_dead_bodies_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/4 - 1); KFX_C_ZONE_END(z_st4); }
     { KFX_C_ZONE_BEGIN(z_st5, "Imp stack: add_unclaimed_spells_to_imp_stack"); add_unclaimed_spells_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/4 - 1); KFX_C_ZONE_END(z_st5); }
     { KFX_C_ZONE_BEGIN(z_st6, "Imp stack: add_empty_traps_to_imp_stack"); add_empty_traps_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/6); KFX_C_ZONE_END(z_st6); }
+    world_workshop_add_door_tasks(dungeon, DIGGER_TASK_MAX_COUNT/6); /* endless: door boxes to door plans */
     { KFX_C_ZONE_BEGIN(z_st7, "Imp stack: add_pretty_and_convert_to_imp_stack"); add_pretty_and_convert_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/64); KFX_C_ZONE_END(z_st7); }
     { KFX_C_ZONE_BEGIN(z_st8, "Imp stack: add_dig_tasks_to_imp_stack"); add_dig_tasks_to_imp_stack(creatng, dungeon, DIGGER_TASK_MAX_COUNT/16 - 1, DigTaskStack_Undug); KFX_C_ZONE_END(z_st8); }
     world_fill_add_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/8); /* endless worlds: the Fill room's marks */
@@ -3568,6 +3570,14 @@ long check_out_worker_pickup_crate_to_arm(struct Thing *creatng, struct DiggerSt
         if (thing_is_trap_crate(cratng))
         {
             armtng = check_for_empty_trap_for_imp_not_being_armed(creatng, crate_thing_to_workshop_item_model(cratng));
+            if (!thing_is_invalid(armtng)) {
+                break;
+            }
+        }
+        if (thing_is_door_crate(cratng) && world_workshop_room_rules(creatng->owner)) /* (plans from while the option was on, too) */
+        {
+            /* endless (2026-12-03): a door box goes to a door plan (world_workshop.c) */
+            armtng = world_workshop_plan_door_for_crate(creatng, crate_thing_to_workshop_item_model(cratng));
             if (!thing_is_invalid(armtng)) {
                 break;
             }

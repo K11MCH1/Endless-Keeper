@@ -44,6 +44,7 @@
 #include "world_pages.h"
 #include "world_pentagram_hooks.h"
 #include "world_progress.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -594,6 +595,8 @@ TngUpdateRet process_door(struct Thing *thing)
         ERRORLOG("Invalid %s (index %d) orientation %d",thing_model_name(thing),(int)thing->index,(int)thing->door.orientation);
         thing->door.orientation &= 1;
     }
+    if ((thing->door.plan & 0x80) != 0)
+        return TUFRet_Modified; /* endless: a door plan stands open until its box is brought (world_workshop.c) */
     SYNCDBG(18,"State %d",(int)thing->active_state);
     switch (thing->active_state)
     {

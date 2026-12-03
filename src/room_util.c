@@ -542,7 +542,7 @@ EventIndex update_cannot_find_room_of_role_wth_spare_capacity_event(PlayerNumber
             break;
         default:
             // Find room with worker capacity
-            room = find_room_of_role_with_spare_capacity(plyr_idx, rrole, 1);
+            room = find_room_of_role_with_spare_capacity(plyr_idx, rrole, get_job_room_spare_needed(rrole));
             break;
         }
         if (room_is_invalid(room))

@@ -47,6 +47,7 @@
 #include "net_matchmaking.h"
 #include "world_net.h"
 #include "world_setpiece.h"
+#include "world_workshop.h"
 #include "net_state.h"
 #include "post_inc.h"
 
@@ -245,6 +246,7 @@ const struct NamedCommand conf_commands[] = {
   {"WATER_EFFECTS"                 , 76},
   {"EDGE_SMOOTHING"                , 77},
   {"SPRITE_RELIEF"                 , 78},
+  {"BUY_TRAPS_AND_DOORS"           , 79},
   {NULL,                   0},
   };
 
@@ -1386,6 +1388,16 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
               break;
           }
           world_official_setpieces = (i == 1);
+          break;
+      case 79: // BUY_TRAPS_AND_DOORS: endless worlds' traps and doors bought with gold, their boxes built to order (the
+               // launcher's Gameplay option; on by default; the host's counts, world_workshop.c)
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          world_workshop_purchases = (i == 1);
           break;
       case 62: // POSSESSION_VIEW: the view a Possession starts in (FIRST, THIRD or THIRD_FAR); C goes round them
           i = recognize_conf_parameter(buf, &pos, len, possession_view_desc);

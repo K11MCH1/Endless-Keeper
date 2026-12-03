@@ -51,6 +51,7 @@
 #include "keeperfx.hpp"
 #include "world_pages.h"
 #include "world_creature_window.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 extern TbBool process_dungeon_control_packet_spell_overcharge(NetUserId user);
@@ -326,6 +327,8 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
                     }
                     if (thing->owner != plyr_idx)
                         break; /* only the keeper whose door it is turns its key (the cursor state comes from the packet) */
+                    if (world_door_is_plan(thing))
+                        break; /* endless: a door plan isn't a door yet (world_workshop.c) */
                     if (thing->door.is_locked)
                         unlock_door(thing);
                     else

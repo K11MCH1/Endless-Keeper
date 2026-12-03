@@ -45,6 +45,8 @@
 #include "creature_states_scavn.h"
 #include "creature_states_lair.h"
 #include "creature_states_pray.h"
+#include "world_workshop.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -175,6 +177,22 @@ TbBool add_creature_to_work_room(struct Thing *creatng, struct Room *room, Creat
     int required_cap = get_required_room_capacity_for_job(jobpref, creatng->model);
     if (room->used_capacity + required_cap > room->total_capacity)
         return false;
+    if (world_mode_active() && room_role_matches(room->kind, RoRoF_Research | RoRoF_CratesManufctr) &&
+        ((get_config_for_job(jobpref)->job_flags & JoKF_NeedsCapacity) != 0))
+    {
+        /* endless (2026-12-03): its workers take no item space; as many fit as the room holds items */
+        int workers = 0;
+        for (ThingIndex i = room->creatures_list, guard = 0; (i > 0) && (guard < CREATURES_COUNT); guard++)
+        {
+            const struct CreatureControl *wctrl = creature_control_get_from_thing(thing_get(i));
+            if (creature_control_invalid(wctrl))
+                break;
+            workers++;
+            i = wctrl->next_in_room;
+        }
+        if (workers >= room->total_capacity)
+            return false;
+    }
     room->used_capacity += required_cap;
     cctrl->work_room_id = room->index;
     cctrl->prev_in_room = 0;
@@ -456,6 +474,8 @@ int worker_needed_in_dungeons_room_role(const struct Dungeon *dungeon, RoomRole 
     }
     if ((rrole & RoRoF_CratesManufctr) != 0)
     {
+        if (world_workshop_rules(dungeon->owner)) /* endless (2026-12-03): boxes to order, and the levels */
+            return world_workshop_has_work(dungeon->owner) ? 2 : 0;
         // When we have low gold, allow working on any manufacture - we'll sell the crates
         long amount = get_doable_manufacture_with_minimal_amount_available(dungeon, NULL, NULL);
         GoldAmount net_gold = get_dungeon_money_less_cost(dungeon);

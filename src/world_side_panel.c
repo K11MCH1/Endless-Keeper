@@ -82,6 +82,7 @@
 #include "world_creature_window.h"
 #include "world_pentagram_hooks.h"
 #include "world_pentagram.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 /* the game's draw functions of the buttons painted here (frontmenu_ingame_tabs.c, frontmenu_ingame_evnt.c) */
@@ -729,6 +730,8 @@ static void sp_cell_of(const struct GuiButton *gbtn, struct SpCell *cell)
             amount = dungeon->mnfct_info.door_amount_placeable[model];
         }
         cell->active = false; /* (placed ones are many: the game's light frame for them is left out, it lit nearly all) */
+        if (world_workshop_rules(my_player_number)) /* endless (2026-12-03): dark while its price isn't there */
+            amount = world_trapdoor_affordable(my_player_number, manufctr->tngclass, model) ? 1 : 0;
         cell->show = 1;
         cell->spr = gbtn->sprite_idx + ((amount < 1) ? 1 : 0);
         if (manufctr->tngclass == TCls_Trap)
@@ -818,12 +821,22 @@ static TbBool sp_strip_of(const struct GuiButton *gbtn, struct SpStrip *s)
             name = game.conf.trapdoor_conf.door_cfgstats[model].name_stridx;
         } else
             return false;
+        GoldAmount price = -1;
+        if (world_workshop_rules(my_player_number))
+        {
+            /* endless (2026-12-03): the price, as a room's, not the number to place */
+            price = world_trapdoor_price(my_player_number, manufctr->tngclass, model);
+            amount = (dungeon->total_money_owned >= price) ? 1 : 0;
+        }
         s->dim = (amount < 1);
         s->dark = !s->dim && (((manufctr->tngclass == TCls_Trap) && (ustate->chosen_trap_kind == model) && (ustate->work_state == PSt_PlaceTrap)) ||
             ((manufctr->tngclass == TCls_Door) && (ustate->chosen_door_kind == model) && (ustate->work_state == PSt_PlaceDoor))) && !sp_beat();
         s->spr = gbtn->sprite_idx + (s->dim ? 1 : 0);
         snprintf(s->name, sizeof(s->name), "%s", get_string(name));
-        snprintf(s->value, sizeof(s->value), "\xC3\x97%u", amount); /* (x, the times sign) */
+        if (price >= 0)
+            snprintf(s->value, sizeof(s->value), "%ld", (long)price);
+        else
+            snprintf(s->value, sizeof(s->value), "\xC3\x97%u", amount); /* (x, the times sign) */
         return true;
     }
     return false;

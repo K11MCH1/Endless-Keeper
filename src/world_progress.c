@@ -1410,7 +1410,25 @@ int world_workshop_focus(PlayerNumber p)
         (dungeon->manufacture_class == TCls_Door) ? wrl_of_door(dungeon->manufacture_kind) : -1;
     if (wrl_workshop_entry(r) && wrl_owned(p, r) && (wrl_level(p, r) < wrl_top_of(r)))
         return r;
+    /* nothing to build (the Workshop builds boxes only for placed traps and doors since 2026-12-03): the leveling
+       goes on, on the first trap, then door, of the window that can still grow (the user: "the Traps/doors leveling
+       is a job that need carrying out") */
+    static const int order[] = {17, 18, 21, 19, 22, 23, 24, 25, 26};
+    for (size_t i = 0; i < sizeof(order) / sizeof(order[0]); i++)
+    {
+        const int e = order[i];
+        if ((e < WRL_ROOMS) && wrl_workshop_entry(e) && (wrl_ids[e] > 0) && wrl_owned(p, e) && (wrl_level(p, e) < wrl_top_of(e)))
+            return e;
+    }
     return -1;
+}
+
+int world_trapdoor_level(PlayerNumber p, ThingClass cls, ThingModel model)
+{
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
+        return 1;
+    const int r = (cls == TCls_Trap) ? wrl_of_trap(model) : (cls == TCls_Door) ? wrl_of_door(model) : -1;
+    return (r >= 0) ? wrl_level(p, r) : 1;
 }
 
 void world_level_focus_packet(PlayerNumber p, int r)

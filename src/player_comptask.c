@@ -66,6 +66,7 @@
 
 #include "keeperfx.hpp"
 #include "world_rivals.h"
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1051,7 +1052,8 @@ CreatureJob find_creature_to_be_placed_in_room_for_job(struct Computer2 *comp, s
         }
         return Job_NULL;
     }
-    room = get_room_of_given_role_for_thing(thing, dungeon, get_room_role_for_job(param.secondary_number), 1);
+    room = get_room_of_given_role_for_thing(thing, dungeon, get_room_role_for_job(param.secondary_number),
+        get_job_room_spare_needed(get_room_role_for_job(param.secondary_number)));
     if (room_is_invalid(room))
         return Job_NULL;
     *roomp = room;
@@ -3482,6 +3484,8 @@ long task_sell_traps_and_doors(struct Computer2 *comp, struct ComputerTask *ctas
             switch (tdsell->category)
             {
             case TDSC_DoorCrate:
+                if (world_workshop_rules(dungeon->owner))
+                    break; /* endless: boxes are built for placed doors and traps only (world_workshop.c) */
                 model = tdsell->model;
                 if ((model <= 0) || (model >= game.conf.trapdoor_conf.door_types_count)) {
                     ERRORLOG("Internal error - invalid door model %d in slot %d",(int)model,(int)i);
@@ -3519,6 +3523,8 @@ long task_sell_traps_and_doors(struct Computer2 *comp, struct ComputerTask *ctas
                 }
                 break;
             case TDSC_TrapCrate:
+                if (world_workshop_rules(dungeon->owner))
+                    break; /* endless: boxes are built for placed doors and traps only (world_workshop.c) */
                 model = tdsell->model;
                 if ((model <= 0) || (model >= game.conf.trapdoor_conf.trap_types_count)) {
                     ERRORLOG("Internal error - invalid trap model %d in slot %d",(int)model,(int)i);

@@ -43,6 +43,8 @@
 #include "engine_arrays.h"
 #include "game_legacy.h"
 #include "custom_sprites.h"
+#include "world_workshop.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -2487,6 +2489,17 @@ int get_required_room_capacity_for_job(CreatureJob jobpref, ThingModel crmodel)
     {
         return 0;
     }
+    /* endless (2026-12-03): the Library's and the Workshop's workers leave the room's space to its books and boxes, so
+       a full room keeps them working; how many fit is held by add_creature_to_work_room */
+    if (world_mode_active() && ((jobcfg->room_role & (RoRoF_Research | RoRoF_CratesManufctr)) != 0))
+        return 0;
+    return 1;
+}
+
+int get_job_room_spare_needed(RoomRole rrole)
+{
+    if (world_mode_active() && ((rrole & (RoRoF_Research | RoRoF_CratesManufctr)) != 0))
+        return 0;
     return 1;
 }
 

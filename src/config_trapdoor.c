@@ -39,6 +39,7 @@
 #include "thing_effects.h"
 #include "thing_traps.h"
 
+#include "world_workshop.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -606,6 +607,8 @@ TbBool is_trap_placeable(PlayerNumber plyr_idx, long tngmodel)
         ERRORLOG("Incorrect trap %d (player %d)",(int)tngmodel, (int)plyr_idx);
         return false;
     }
+    if (world_workshop_rules(plyr_idx)) /* endless (2026-12-03): once unlocked it is there to place, for its price */
+        return ((dungeon->mnfct_info.trap_build_flags[tngmodel] & MnfBldF_Manufacturable) != 0);
     if (dungeon->mnfct_info.trap_amount_placeable[tngmodel] > 0) {
         return true;
     }
@@ -678,6 +681,8 @@ TbBool is_door_placeable(PlayerNumber plyr_idx, long tngmodel)
         ERRORLOG("Incorrect door %d (player %d)",(int)tngmodel, (int)plyr_idx);
         return false;
     }
+    if (world_workshop_rules(plyr_idx)) /* endless (2026-12-03): once unlocked it is there to place, for its price */
+        return ((dungeon->mnfct_info.door_build_flags[tngmodel] & MnfBldF_Manufacturable) != 0);
     if (dungeon->mnfct_info.door_amount_placeable[tngmodel] > 0) {
         return true;
     }
