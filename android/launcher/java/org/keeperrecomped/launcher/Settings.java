@@ -82,6 +82,10 @@ final class Settings {
                 "ORIGINAL|Original", "FULL|Full", "FULL_LETTERBOX|Full (letterbox)");
         choice("graphics", "Display", "resize_movies", "FIT", "Resize Movies", null,
                 "FIT|Fit", "STRETCH|Stretch", "CROP|Crop", "PIXELPERFECT|Pixel perfect", "4BY3|4:3", "4BY3PP|4:3 pixel perfect", "OFF|Off");
+        choice("graphics", "Display", "sprite_upscaling", "ORIGINAL", "Sprites",
+                "Upscaled: the Imp, the Dungeon Heart and the Treasury gold are drawn from AI-upscaled frames (twice the detail) when you zoom in "
+                        + "or possess a creature. Original: the game's own frames.",
+                "ORIGINAL|Original", "UPSCALED|Upscaled");
         bool("graphics", "Display", "show_fps", false, "Show FPS counter", "Android overlay with the measured frame rate.");
         bool("graphics", "Display", "second_screen_map", true, "Map on second screen",
                 "On devices with a second built-in screen (Retroid Pocket Duo): the level map shows there; touch it to move the camera.");

@@ -64,6 +64,7 @@ final class ConfigWriter {
             startup.append(startup.length() > 0 ? " " : "").append("INTRO");
         v.put("STARTUP", startup.toString());
         v.put("CREATURE_STATUS_SIZE", Integer.toString(s.integer("creature_status_size")));
+        v.put("SPRITE_UPSCALING", "UPSCALED".equals(s.get("sprite_upscaling")) ? "UPSCALED" : "ORIGINAL");
         v.put("WINDOW_STYLE", "CLASSIC".equals(s.get("window_style")) ? "CLASSIC" : "MODERN");
         v.put("UI_SCALE", Integer.toString(s.integer("ui_scale")));
         v.put("HAND_SIZE", Integer.toString(s.integer("hand_size")));
