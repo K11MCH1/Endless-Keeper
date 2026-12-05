@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "world_side_panel.h"
 #include "world_keeper_panel.h"
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
@@ -1594,6 +1595,22 @@ void world_keeper_panel_turn(void)
     if ((esc_at >= 0) && ((long)game.play_gameturn == esc_at + 2))
         SYNCLOG("World: escape test: after ESC: Keeper panel open %d, Library window open %d, pause menu open %d",
             (int)world_keeper_panel_open(), (int)world_level_window_open(), (int)menu_is_active(GMnu_OPTIONS));
+    /* test switch KFX_WORLD_PANELTAB=T: TAB is pressed at turn T (and again at T+40); the log says what it did */
+    static long tab_at = -2;
+    if (tab_at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_PANELTAB");
+        tab_at = (v != NULL) ? atol(v) : -1;
+    }
+    if ((tab_at >= 0) && (((long)game.play_gameturn == tab_at) || ((long)game.play_gameturn == tab_at + 40)))
+    {
+        lbKeyOn[KC_TAB] = 1;
+        SYNCLOG("World: TAB test: TAB pressed (view %d, UI shown %d, minimap away %d)", (int)get_local_view_type(),
+            (int)local_state.show_gui, (int)world_side_minimap_away());
+    }
+    if ((tab_at >= 0) && (((long)game.play_gameturn == tab_at + 2) || ((long)game.play_gameturn == tab_at + 42)))
+        SYNCLOG("World: TAB test: after TAB: view %d, UI shown %d, minimap away %d", (int)get_local_view_type(),
+            (int)local_state.show_gui, (int)world_side_minimap_away());
     static long hand_at = -2;
     if (hand_at == -2)
     {

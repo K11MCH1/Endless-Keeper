@@ -19,6 +19,8 @@
 #include "engine_camera.h"
 #include "local_camera.h"
 #include "map_data.h"
+#include "player_data.h"
+#include "slab_data.h"
 #include "world_gen.h"
 #include "world_stream.h"
 #include "post_inc.h"
@@ -191,6 +193,56 @@ void world_grade_water_tiles(unsigned char *out, int count)
     {
         const struct CubeConfigStats *cubest = get_cube_model_stats(i);
         if ((cubest == NULL) || ((cubest->properties_flags & CPF_IsWater) == 0))
+            continue;
+        for (int k = 0; k < CUBE_TEXTURES; k++)
+            if (cubest->texture_id[k] < count)
+                out[cubest->texture_id[k]] = 1;
+    }
+}
+
+int world_grade_ground_mask(unsigned char *bin, int n, long x0, long x1, long y0, long y1)
+{
+    int changed = 0;
+    for (long y = y0; y < y1; y++)
+    {
+        unsigned char *row = bin + (size_t)(((y % n) + n) % n) * (size_t)n;
+        for (long x = x0; x < x1; x++)
+        {
+            unsigned char v = 0;
+            struct SlabMap *slb = get_slabmap_block(x, y);
+            if (!slabmap_block_invalid(slb) &&
+                map_block_revealed(get_map_block_at(slab_subtile_center(x), slab_subtile_center(y)), my_player_number))
+            {
+                if (slb->kind == SlbT_ICE)
+                    v = 1;
+                else if (slb->kind == SlbT_PATH)
+                {
+                    /* the texture pack: the slab's own, else the level's; WINTER (pack 3) is variation 2 */
+                    const unsigned char ext = *slab_ext_ptr(get_slab_number(x, y));
+                    const int variation = (ext == 0) ? (int)game.texture_id : (ext - 1);
+                    if (variation == 2)
+                        v = 2;
+                }
+            }
+            unsigned char *t = row + (((x % n) + n) % n);
+            if (*t != v)
+            {
+                *t = v;
+                changed++;
+            }
+        }
+    }
+    return changed;
+}
+
+void world_grade_ice_tiles(unsigned char *out, int count)
+{
+    memset(out, 0, (size_t)count);
+    const int cubes = game.conf.cube_conf.cube_types_count;
+    for (int i = 0; (i < cubes) && (i < CUBE_ITEMS_MAX); i++)
+    {
+        const struct CubeConfigStats *cubest = get_cube_model_stats(i);
+        if ((cubest == NULL) || (strncmp(cubest->code_name, "ICE", 3) != 0))
             continue;
         for (int k = 0; k < CUBE_TEXTURES; k++)
             if (cubest->texture_id[k] < count)

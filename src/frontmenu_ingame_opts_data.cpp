@@ -32,6 +32,7 @@
 #include "frontmenu_saves.h"
 #include "config_settings.h"
 #include "frontmenu_options.h"
+#include "gui_frontmenu.h"
 #include "game_legacy.h"
 #include "sprites.h"
 #include "post_inc.h"
@@ -48,6 +49,18 @@ struct MsgBoxInfo MsgBox;
 
 // Non-NULL no-op callback so that the controller snapping logic does not ignore the button
 static void no_op(struct GuiButton* gbtn) {}
+
+/* Endless Keeper: the Graphics, Sound and Computer Assist panels' Back button (the user, 2026-12-05): its flag closes the
+   panel and its parent_menu opens the pause menu (Options) again; the click plays the menus' sound, and the two settings
+   panels save as their other way out (turn_off_menu) does */
+extern struct GuiMenu options_menu;
+static void gui_back_to_pause_menu(struct GuiButton* gbtn)
+{
+    const struct GuiMenu *gmnu = get_active_menu(gbtn->gmenu_idx);
+    if ((gmnu != NULL) && ((gmnu->ident == GMnu_VIDEO) || (gmnu->ident == GMnu_SOUND)))
+        save_settings();
+    do_sound_menu_click();
+}
 
 struct GuiButtonInit options_menu_buttons[] = {
   {LbBtnT_NormalBtn,  BID_DEFAULT, 0, 0, NULL,               NULL,        NULL,               0, 999,  10, 999,  10,155, 32, gui_area_text,                     1, GUIStr_MnuOptions,          0,       {0},          0, NULL },
@@ -92,6 +105,7 @@ struct GuiButtonInit autopilot_menu_buttons[] = {
   {LbBtnT_RadioBtn,   BID_DEFAULT, 0, 0, gui_set_autopilot,  NULL,        NULL,               1,  60,  36,  60,  36, 46, 64, gui_area_new_vertical_button, GPS_options_cassist_btn_yellow, GUIStr_DefensiveAssistDesc,   0,{0}, 0, maintain_compsetting_button },
   {LbBtnT_RadioBtn,   BID_DEFAULT, 0, 0, gui_set_autopilot,  NULL,        NULL,               2, 108,  36, 108,  36, 46, 64, gui_area_new_vertical_button, GPS_options_cassist_btn_pink,   GUIStr_ConstructionAssistDesc,0,{0}, 0, maintain_compsetting_button },
   {LbBtnT_RadioBtn,   BID_DEFAULT, 0, 0, gui_set_autopilot,  NULL,        NULL,               3, 156,  36, 156,  36, 46, 64, gui_area_new_vertical_button, GPS_options_cassist_btn_green,  GUIStr_MoveOnlyAssistDesc,    0,{0}, 0, maintain_compsetting_button },
+  {LbBtnT_NormalBtn,  BID_DEFAULT, 0, 1, gui_back_to_pause_menu, NULL,  NULL,               0, 999, 110, 999, 110,100, 32, gui_area_text,                     1, GUIStr_Empty,            &options_menu, {.str = (char *)"Back"}, 0, NULL },
   {              -1,  BID_DEFAULT, 0, 0, NULL,               NULL,        NULL,               0,   0,   0,   0,   0,  0,  0, NULL,                              0,   0,                     0,       {0},            0, NULL },
 };
 
@@ -103,6 +117,7 @@ struct GuiButtonInit video_menu_buttons[] = {
   {LbBtnT_ToggleBtn,  BID_DEFAULT, 0, 0, gui_video_cluedo_mode,         NULL,                           NULL,  0,  28, 100,  30, 100,  46, 64, gui_area_no_anim_button, GBS_options_button_grph_wall_hi, GUIStr_OptionWallHeightDesc,        0, {.ptr = &video_cluedo_mode},1, gui_video_cluedo_maintain },
   {LbBtnT_NormalBtn,  BID_DEFAULT, 0, 0, gui_video_gamma_correction,    NULL,                           NULL,  0,  76, 100,  78, 100,  46, 64, gui_area_no_anim_button, GBS_options_button_grph_gamma, GUIStr_OptionGammaCorrectionDesc,   0, {.ptr = &video_gamma_correction}, 0, NULL },
   {LbBtnT_NormalBtn,  BID_DEFAULT, 0, 0, gui_switch_video_mode,         gui_display_current_resolution, NULL,  0, 124, 100, 126, 100,  46, 64, gui_area_no_anim_button, GBS_optionsbutton_resolution, GUIStr_DisplayResolution,           0, {0}, 0, NULL },
+  {LbBtnT_NormalBtn,  BID_DEFAULT, 0, 1, gui_back_to_pause_menu, NULL,  NULL,               0, 999, 172, 999, 172,100, 32, gui_area_text,                     1, GUIStr_Empty,            &options_menu, {.str = (char *)"Back"}, 0, NULL },
   {              -1,  BID_DEFAULT, 0, 0, NULL,                          NULL,                           NULL,  0,   0,   0,   0,   0,   0,  0, NULL,                              0,                                     0, 0, {0},            0, NULL },
 };
 
@@ -114,6 +129,7 @@ struct GuiButtonInit sound_menu_buttons[] = {
   {LbBtnT_HorizSlider,BID_SOUND_VOL, 0, 0, gui_set_sound_volume,NULL,       NULL,               0,  66,  58,  66,  58,190, 30, gui_area_slider,                   0, GUIStr_OptionSoundFx,    0, {0}, 255, NULL },
   {LbBtnT_HorizSlider,BID_MUSIC_VOL, 0, 0, gui_set_music_volume,NULL,       NULL,               0,  66, 110,  66, 110,190, 30, gui_area_slider,                   0, GUIStr_OptionMusic,      0, {0}, 255, NULL },
   {LbBtnT_HorizSlider,BID_MENTOR_VOL, 0, 0, gui_set_mentor_volume,NULL,      NULL,               0,  66, 162,  66, 162,190, 30, gui_area_slider,                   0, GUIStr_OptionVoice,      0, {0}, 255, NULL },
+  {LbBtnT_NormalBtn,  BID_DEFAULT, 0, 1, gui_back_to_pause_menu, NULL,  NULL,               0, 999, 204, 999, 204,100, 32, gui_area_text,                     1, GUIStr_Empty,            &options_menu, {.str = (char *)"Back"}, 0, NULL },
   {              -1,  BID_DEFAULT, 0, 0, NULL,               NULL,        NULL,               0,   0,   0,   0,   0,  0,  0, NULL,                              0,   0,                     0,       {0},            0, NULL },
 };
 
@@ -137,12 +153,12 @@ struct GuiMenu quit_menu =
 struct GuiMenu error_box =
  { GMnu_ERROR_BOX,    0, 1, error_box_buttons,          POS_GAMECTR,POS_GAMECTR,ERROR_BOX_WIDTH, ERROR_BOX_HEIGHT, gui_pretty_background,       0, NULL,    NULL,                    0, 1, 0,};
 struct GuiMenu autopilot_menu =
- { GMnu_AUTOPILOT,    0, 4, autopilot_menu_buttons,     POS_GAMECTR,POS_GAMECTR,224, 120, gui_pretty_background,       0, NULL,    NULL,                    0, 1, 0,};
+ { GMnu_AUTOPILOT,    0, 4, autopilot_menu_buttons,     POS_GAMECTR,POS_GAMECTR,224, 152, gui_pretty_background,       0, NULL,    NULL,                    0, 1, 0,};
 
 struct GuiMenu video_menu =
- { GMnu_VIDEO, 0, 4, video_menu_buttons,         POS_GAMECTR,POS_GAMECTR,200, 180, gui_pretty_background,       0, NULL,    init_video_menu,         0, 1, 0,};
+ { GMnu_VIDEO, 0, 4, video_menu_buttons,         POS_GAMECTR,POS_GAMECTR,200, 214, gui_pretty_background,       0, NULL,    init_video_menu,         0, 1, 0,};
 struct GuiMenu sound_menu =
- { GMnu_SOUND, 0, 4, sound_menu_buttons,         POS_GAMECTR,POS_GAMECTR,280, 225, gui_pretty_background,       0, NULL,    init_audio_menu,         0, 1, 0,};
+ { GMnu_SOUND, 0, 4, sound_menu_buttons,         POS_GAMECTR,POS_GAMECTR,280, 246, gui_pretty_background,       0, NULL,    init_audio_menu,         0, 1, 0,};
 
 struct GuiMenu message_box =
 { GMnu_MSG_BOX,    0, 1, message_box_buttons,          POS_GAMECTR,POS_GAMECTR,280, 180, gui_pretty_background,       0, NULL,    NULL,                    0, 1, 0,};

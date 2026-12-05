@@ -327,6 +327,8 @@ struct CreatureControl {
     MapSubtlCoord teleport_y;
     unsigned short corpse_to_piss_on;
     struct CoordDelta3d moveaccel;
+    struct CoordDelta3d ice_slide; /* Endless: the slide kept on ice, 1/16 map coordinates a turn (world_ice.c) */
+    GameTurn ice_turn;             /* Endless: the last turn the slide was updated */
     unsigned char bloody_footsteps_turns;
     short kills_num;
     short kills_num_allied;

@@ -76,6 +76,7 @@
 #include "world_migrate.h"
 #include "world_rivals.h"
 #include "world_reaper.h"
+#include "world_ice.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -722,8 +723,11 @@ void draw_power_hand(void)
                     RendererClearDrawFlags(Lb_SPRITE_REMAP);
                 }
 
-                RendererSubmitKeeperHandSprite(inputpos_x / pixel_size, inputpos_y / pixel_size,
-                        picktng->anim_sprite, 0, picktng->current_frame, scale_ui_value(64*global_hand_scale), RendererGetDrawFlags());
+                /* Endless Keeper: a creature with a 3D model dangles as it (CREATURE_MODELS) */
+                if (!creature_model_draw_held(picktng, inputpos_x / pixel_size, inputpos_y / pixel_size,
+                                              scale_ui_value(64*global_hand_scale)))
+                    RendererSubmitKeeperHandSprite(inputpos_x / pixel_size, inputpos_y / pixel_size,
+                            picktng->anim_sprite, 0, picktng->current_frame, scale_ui_value(64*global_hand_scale), RendererGetDrawFlags());
                 RendererSetDrawFlags(observer_watched_cursor_draw_flags());
                 EngineSpriteDrawUsingAlpha = 0;
             } else
@@ -1726,7 +1730,7 @@ TbBool can_drop_thing_here_as(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNu
         if (world_rivals_truce_ground(plyr_idx, slabmap_owner(slb)))
             return true;
     }
-    if (allow_unclaimed && slabmap_owner(slb) == game.neutral_player_num && slb->kind == SlbT_PATH)
+    if (allow_unclaimed && slabmap_owner(slb) == game.neutral_player_num && slab_kind_is_unowned_floor(slb->kind)) /* path or ice */
         return true;
     return false;
 }

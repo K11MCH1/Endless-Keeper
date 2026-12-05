@@ -110,6 +110,27 @@ void bake(const uint8_t* height, uint8_t* code)
     for (int y = 0; y < 32; y++)
         for (int x = 0; x < 32; x++)
             h[y][x] = height[y * 32 + x] / 255.0f;
+    /* The depth maps were made a tile at a time, so many do not repeat: the height jumps where the right edge meets the
+       left (or the bottom the top), and the shading, wrapped, drew a crease along every subtile's side (the user,
+       2026-12-05, on snow: "any way to remove the vertical lines" - the WINTER snow tiles jump 20..30 at their sides,
+       against 6..8 a texel inside). The jump is taken out as a gentle slope across the tile, smoothed along the edge,
+       first across x, then across y; the shapes inside stay as they are. */
+    for (int pass = 0; pass < 2; pass++)
+    {
+        float jump[32], smooth[32];
+        for (int i = 0; i < 32; i++)
+            jump[i] = (pass == 0) ? (h[i][31] - h[i][0]) : (h[31][i] - h[0][i]);
+        for (int i = 0; i < 32; i++)
+        {
+            float s = 0.0f;
+            for (int k = -2; k <= 2; k++)
+                s += jump[(i + k) & 31];
+            smooth[i] = s / 5.0f;
+        }
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++)
+                h[y][x] -= (pass == 0) ? smooth[y] * (x / 31.0f - 0.5f) : smooth[x] * (y / 31.0f - 0.5f);
+    }
     const float lx = -0.3f, ly = -0.6f, lz = 0.75f;
     const float ll = std::sqrt(lx * lx + ly * ly + lz * lz);
     for (int y = 0; y < 32; y++)

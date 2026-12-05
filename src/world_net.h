@@ -78,6 +78,8 @@ const struct WnetChatLine *wnet_menu_chat_line(int i);
 /** Bumped whenever the chat gets a line, so the menu can follow it. */
 unsigned long wnet_menu_chat_serial(void);
 void wnet_menu_say(const char *text);
+/** Test content for the World List (KFX_WORLD_MENU step f): a busy hub's worlds, names and chat. */
+void wnet_menu_test_feed(void);
 
 /* Parties (2026-11-09): two players in the menu group up, ahead of playing together. The hub relays the invites and
    keeps the parties; a party ends when either player leaves it or the World List. Only parties of two for now. */

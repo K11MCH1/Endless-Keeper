@@ -29,8 +29,11 @@ public:
     void ApplyDepthFog(bool supersampled) override;
     bool BeginHeatMask(bool wanted, bool supersampled) override;
     void ApplyHeatShimmer(bool supersampled) override;
+    void ApplyDepthFx(int vp_x, int vp_y_gl, int screen_w, int screen_h, const std::vector<WorldVertex>& tile_verts) override;
+    bool BeginDepthFx(bool wanted, bool supersampled) override;
     void ApplyDynamicLight(bool supersampled) override;
     void draw_particles() override;
+    void draw_mesh_list(const std::vector<CreatureMeshDraw>& list, bool cursor) override;
 
 protected:
     bool init_gl_resources() override;

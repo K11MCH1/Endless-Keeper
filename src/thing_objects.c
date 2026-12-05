@@ -1951,6 +1951,12 @@ struct Thing *create_gold_hoarde(struct Room *room, const struct Coord3d *pos, G
 {
     struct Thing* thing = INVALID_THING;
     GoldAmount wealth_size_holds = game.conf.rules[room->owner].gameplay.gold_per_hoard / get_wealth_size_types_count();
+    if ((value > 0) && (room->slabs_count >= 1) && (world_gold_room_left(room->owner) < value))
+    {
+        value = world_gold_room_left(room->owner); /* endless worlds: no more than the gold cap (2026-12-05) */
+        if (value <= 0)
+            return thing;
+    }
     if ((value <= 0) || (room->slabs_count < 1)) {
         ERRORLOG("Attempt to create a gold hoard with %ld gold", (long)value);
         return thing;
@@ -1992,6 +1998,8 @@ GoldAmount add_gold_to_hoarde(struct Thing *gldtng, struct Room *room, GoldAmoun
     // Fix amount
     if (gldtng->valuable.gold_stored + amount > max_hoard_size_in_room)
         amount = max_hoard_size_in_room - gldtng->valuable.gold_stored;
+    if (amount > world_gold_room_left(room->owner))
+        amount = world_gold_room_left(room->owner); /* endless worlds: no more than the gold cap (2026-12-05) */
     if (amount <= 0) {
         return 0;
     }

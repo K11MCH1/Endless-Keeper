@@ -290,7 +290,14 @@ void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, 
 /** Endless Keeper (WATER_EFFECTS, 2026-12-02): where the ground under the 3D view lies, as a map from view pixels to
  *  map texels (32 a subtile): x = m6[0] vx + m6[1] vy + m6[2], y = m6[3] vx + m6[4] vy + m6[5]; NULL when unknown.
  *  The water's sheen and glints are laid on the ground with it, so they stay put as the view moves. */
-void RendererSetWaterMap(const float *m6);
+void RendererSetWaterMap(const float *m9);   /* 3x3, view pixels -> ground texels (x, y, w): x/w, y/w */
+struct CreatureMeshDraw;
+/** Endless Keeper (CREATURE_MODELS, 2026-12-04): 1 when the world renderer draws creature models (OpenGL, Vulkan). */
+int RendererCreatureMeshesAvailable(void);
+/** Endless Keeper (CREATURE_MODELS): one creature drawn as its 3D model this frame (CreatureModel.h). */
+void RendererSubmitCreatureMesh(const struct CreatureMeshDraw *d);
+/** Endless Keeper: a creature the Hand holds, as its model (screen pixels; drawn with the cursor). */
+void RendererSubmitCursorCreatureMesh(const struct CreatureMeshDraw *d);
 void RendererSetWorldOverlay(float ndc_z);
 void RendererClearWorldOverlay(void);
 void RendererSetWorldOverlayFlat(float ndc_z);

@@ -71,6 +71,7 @@
 #include "roomspace_input.h"
 #include "net_spectator.h"
 #include "creature_graphics.h"
+#include "world_ice.h"
 #include "possession_view.h"
 #include "world_boss.h"
 #include "post_inc.h"
@@ -553,6 +554,7 @@ void update(void)
         process_armageddon();
         WORLD_PROF(WPS_Lighting, update_global_lighting());
         WORLD_PROF(WPS_World, world_process_turn());
+        world_ice_test_turn(); /* test switch KFX_ICE_TEST, any level */
 #if (BFDEBUG_LEVEL > 9)
         lights_stats_debug_dump();
         things_stats_debug_dump();

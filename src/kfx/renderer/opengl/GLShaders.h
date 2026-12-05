@@ -145,9 +145,12 @@ flat out float v_layer;
 flat out int v_tile;
 flat out float v_heat;
 flat out float v_water;
+flat out float v_ice;       // 1: ice (ICE_SHADER)
+flat out float v_gflags;    // ICE_SHADER edges: 1 a floor-level top (+2 its slab is ice, +4 snow)
 flat out float v_plan;      // 1: a door plan's see-through cube (Endless Keeper)
 noperspective out vec2 v_ndc;   // the point on the screen, straight across it (WATER_EFFECTS' ground map)
 out vec3  vWorldPos;
+flat out float v_known;     // 1: aWorldPos is the vertex's place in the world (depth effects, Endless Keeper)
 void main()
 {
     // Perspective-correct interpolation trick: multiply clip-space position by
@@ -165,9 +168,12 @@ void main()
     v_tile      = tile & 4095;
     v_heat      = ((tile & 4096) != 0) ? 1.0 : 0.0;
     v_water     = ((tile & 8192) != 0) ? 1.0 : 0.0;
+    v_ice       = ((tile & 65536) != 0) ? 1.0 : 0.0;
+    v_gflags    = float((tile >> 17) & 7);   // ICE_SHADER edges: 1 a ground top, +2 ice, +4 snow (its ground on a_stl)
     v_plan      = ((tile & 16384) != 0) ? 1.0 : 0.0;
     v_ndc       = a_pos.xy;
     vWorldPos   = aWorldPos;
+    v_known     = ((tile & 32768) != 0) ? 1.0 : 0.0;
 }
 )glsl";
 
@@ -180,9 +186,12 @@ flat in float v_layer;                  // texture array layer (atlas variation)
 flat in int v_tile;                     // tile index within the layer
 flat in float v_heat;                   // 1: lava (heat shimmer)
 flat in float v_water;                  // 1: water (WATER_EFFECTS)
+flat in float v_ice;                    // 1: ice (ICE_SHADER)
+flat in float v_gflags;                 // ICE_SHADER edges: 1 a floor-level top, its ground in v_stl (+2 ice, +4 snow)
 flat in float v_plan;                   // 1: a door plan's see-through cube (every other pixel left out)
 noperspective in vec2 v_ndc;            // the point on the screen (NDC), for the water's ground map
 in vec3  vWorldPos;                     // reserved for future dynamic lighting / shadow mapping
+flat in float v_known;                  // (depth effects: WORLD_GBUF_FRAGMENT_SHADER reads it)
 uniform sampler2DArray u_tile_atlas;    // R8 palette-index atlas array (unit 0)
 uniform sampler2D  u_palette;           // RGBA8 256×1 palette (unit 1)
 uniform usampler2D u_lightmap;          // R16UI subtile_lightness map (unit 2), mode 1
@@ -205,7 +214,19 @@ uniform float      u_relief;           // 0: off; else the relief's strength
 uniform float      u_water;            // 0: off; else the water's ripples and glints (WATER_EFFECTS)
 uniform vec3       u_water_mx;         // the ground under a point, in texels: x = dot(u_water_mx, (ndc, 1))
 uniform vec3       u_water_my;         //   y = dot(u_water_my, (ndc, 1))
+uniform vec3       u_water_mz;         //   both divided by dot(u_water_mz, (ndc, 1)) (Possession; 0,0,1 otherwise)
 uniform float      u_water_mapped;     // 1: the map above is this frame's (2: and its grid drawn); 0: none (tile texels)
+uniform float      u_lava;             // LAVA_SHADER: 0 the tiles, 1 lava drawn here at the tiles' texel size, 2 smooth
+uniform float      u_water_shader;     // WATER_SHADER: 0 the tiles, 1 water drawn here (water_nv)
+uniform sampler2DArray u_water_tex;    // WATER_SHADER: fxdata/watertex.dat (unit 7)
+uniform vec4       u_lava_ph0;         // the lava's clock, each term already wrapped (lava_clock in GLWorldViewRenderer.cpp)
+uniform vec4       u_lava_ph1;
+uniform float      u_ice;              // ICE_SHADER: 0 the tiles, 1 ice drawn here (ice_look)
+uniform sampler2DArray u_ice_tex;      // ICE_SHADER: 4 RGBA layers (unit 8): colour+height, normal+rough+occl., x2 blurred
+uniform sampler2DArray u_ground_mask;  // ICE_SHADER edges: ice (r), snow (g) slabs round the camera, 256 x 256 wrapping (unit 9)
+uniform vec4       u_ground;           // x 1: the mask is there; y, z: texels added to q for it; w 1: KFX_GROUND_DEBUG
+uniform vec2       u_snow_src;         // a snow top's atlas layer and tile (x < 0: none seen)
+uniform vec2       u_world_origin;     // the subtile vWorldPos is measured from (mod 4096; depth effects' u_origin)
 out vec4 fragColor;
 
 // Simple 2D hash for procedural noise (fog mode)
@@ -252,6 +273,14 @@ float tile_index(ivec2 texel)
     return texelFetch(u_tile_atlas, ivec3(origin + (texel & 31), int(v_layer + 0.5)), 0).r;
 }
 
+// the same, of another tile (ICE_SHADER edges: the snow's)
+float tile_index_of(int tile, float layer, ivec2 texel)
+{
+    int cols = textureSize(u_tile_atlas, 0).x / 32;
+    ivec2 origin = ivec2(tile % cols, tile / cols) * 32;
+    return texelFetch(u_tile_atlas, ivec3(origin + (texel & 31), int(layer + 0.5)), 0).r;
+}
+
 // Endless Keeper (RELIEF): the tile's relief shading code at a texel, wrapped as tile_index
 float tile_height(ivec2 texel)
 {
@@ -267,6 +296,15 @@ float relief_at(ivec2 t)
 {
     float step = (tile_height(t) * 255.0 - 128.0) * RELIEF_STEP;
     return clamp(1.0 + u_relief * step, 0.55, 1.5);
+}
+
+// the same, of another tile (ICE_SHADER edges: the snow drawn beside the snow takes its relief too)
+float relief_of(int tile, float layer, ivec2 t)
+{
+    int cols = textureSize(u_tile_atlas, 0).x / 32;
+    ivec2 origin = ivec2(tile % cols, tile / cols) * 32;
+    float h = texelFetch(u_tile_depth, ivec3(origin + (t & 31), int(layer + 0.5)), 0).r;
+    return clamp(1.0 + u_relief * ((h * 255.0 - 128.0) * RELIEF_STEP), 0.55, 1.5);
 }
 
 // Endless Keeper (WATER_EFFECTS, 2026-12-02): water's texels sway (a few texels, waves whose whole-number frequencies
@@ -286,6 +324,217 @@ float water_glint(vec2 q)
 {
     float n = noise2d(q / 7.0 + u_time * vec2(0.35, 0.12)) * noise2d(q / 5.0 - u_time * vec2(0.18, 0.31));
     return smoothstep(0.52, 0.80, n);
+}
+
+// Endless Keeper (WATER_SHADER, 2026-12-05): water drawn with the sums of #NVJOB Simple Water Shaders' "Water Surface"
+// (MIT licence; Copyright (c) 2016 #NVJOB Nicholas Veselov, https://nvjob.github.io; Copyright (c) 2016 Unity
+// Technologies; both notices in docs/third-party/nvjob-water-LICENSE.txt) and its textures (fxdata/watertex.dat,
+// u_water_tex: layer 0 = normal maps 0 and 1 (xy), layer 1 = albedo 0, albedo 1, height). Its material's numbers: two
+// normal maps drifting along a current that turns slowly round (0.4 degrees a second), micro waves, parallax, an albedo
+// with little contrast, metallic 0.95 and gloss 0.91, so what shows is mostly what the surface reflects. Unity reflects a
+// sky there; here the reflection is the cave lit as the tile is (ls), so dark water stays dark. q = the ground in texels
+// (32 a subtile), from the world-fixed base (a multiple of 102400): one repeat every 256 texels, and every tiling below
+// times 400 is whole, so there is no seam where the base steps.
+vec3 nv_unpack(vec2 xy)
+{
+    vec2 n = xy * 2.0 - 1.0;
+    return vec3(n, sqrt(max(1.0 - dot(n, n), 0.0)));
+}
+vec2 nv_turn(float deg, float dist)   // Quaternion.AngleAxis(deg, forward) * Vector2.one * dist
+{
+    float a = radians(deg);
+    return dist * vec2(cos(a) - sin(a), sin(a) + cos(a));
+}
+// WATER_SHADER (2026-12-05): the water tile's mean colour, 16 texels spread over it. The game's own water moves its
+// spots about under the ripples (user: "It has green moving spots"); its mean keeps the water's colour without them.
+vec3 water_tile_mean()
+{
+    vec3 s = vec3(0.0);
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++)
+            s += texture(u_palette, vec2(tile_index(ivec2(x * 8 + 3, y * 8 + 3)), 0.5)).rgb;
+    return s / 16.0;
+}
+vec3 water_nv(vec2 q, float t, vec2 toward_eye, float ls, vec3 tile)
+{
+    vec2 uv = q / 256.0;
+    vec2 offA = nv_turn(t * 0.4, 2.0);    // UvRotateSpeed 0.4, UvRotateDistance 2
+    vec2 offN = nv_turn(t * 0.4, 4.0);    // UvBumpRotateSpeed 0.4, UvBumpRotateDistance 4
+    vec3 V = normalize(vec3(toward_eye * 0.62, 0.78));   // to the eye (the dungeon view's tilt)
+    // how many texture texels a pixel spans: the detail fades out before it shimmers
+    float tpp = max(length(dFdx(uv)), length(dFdy(uv))) * 512.0;
+    float detail = 1.0 - smoothstep(1.5, 6.0, tpp);
+    float micro = 1.0 - smoothstep(0.6, 2.5, tpp);
+    // parallax (_ParallaxAmount 0.1, _ParallaxMapTiling 0.51, _ParallaxFlow 2.3, _ParallaxNormal2Offset 2)
+    float h = texture(u_water_tex, vec3((uv + offN * -2.3) * 0.51, 1.0)).b;
+    vec2 off = (h * 0.1 - 0.05) * V.xy / (V.z + 0.42) * detail;
+    vec2 uvA = uv - off + offA;
+    vec2 uvN = uv + off + offN;
+    vec2 uvN2 = uv + off * 2.0 + offN * -0.2;   // _NormalMap2Flow -0.2
+    vec2 uvA2 = uv - off + offA * 0.9;          // _Albedo2Flow 0.9
+    // normals: map 1 x 0.8 + map 2 (tiling 1.2) x 0.5 - micro waves (map 2 at (uv + uv2) x 2) x 0.91, over 3
+    vec3 n = nv_unpack(texture(u_water_tex, vec3(uvN, 0.0)).rg) * 0.8
+           + nv_unpack(texture(u_water_tex, vec3(uvN2 * 1.2, 0.0)).ba) * 0.5
+           - nv_unpack(texture(u_water_tex, vec3((uvA + uvN2) * 2.0, 0.0)).ba) * (0.91 * micro);
+    n = normalize(mix(vec3(0.0, 0.0, 1.0), normalize(n / 3.0), detail));
+    // albedo: A0 x colour x A1 (tiling 0.9) x 4.2, contrast 0.13
+    float a0 = texture(u_water_tex, vec3(uvA, 1.0)).r;
+    float a1 = texture(u_water_tex, vec3(uvA2 * 0.9, 1.0)).g;
+    vec3 alb = (vec3(1.0, 0.792, 0.553) * a0 * a1 * 4.2 - 0.5) * 0.13 + 0.5;
+    // lit as Unity's Standard: metallic 0.95, smoothness 0.91
+    vec3 L = normalize(vec3(-0.3, -0.6, 0.75));
+    vec3 H = normalize(L + V);
+    float nl = max(dot(n, L), 0.0), nv = max(dot(n, V), 1e-3), nh = max(dot(n, H), 0.0);
+    vec3 f0 = mix(vec3(0.04), alb, 0.95);
+    vec3 F = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+    float a2 = 0.004 + 0.02 * (1.0 - detail);     // (0.09 squared twice is a needle; wider when the pixels are big)
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159265 * d * d);
+    vec3 spec = F * min(D * 0.25 / nv, 40.0) * nl;
+    // the reflection: the cave round about, lit as this place is (the sky in Unity's scenes)
+    vec3 R = reflect(-V, n);
+    vec3 cave = mix(vec3(0.20, 0.27, 0.36), vec3(0.05, 0.07, 0.10), smoothstep(0.0, 0.8, R.z));
+    // the body: the game's own water as lit (its colour and the torches' pools of light), shaded by the ripples
+    float rip = clamp(0.55 + 0.9 * dot(n, L), 0.45, 1.6);
+    vec3 col = tile * (1.0 - 0.45 * F) * rip;
+    // on it, the reflection and the glints, as bright as the place is lit
+    col += cave * F * ls * 0.9 + alb * 0.05 * nl * ls + spec * ls * 0.25;
+    return col;
+}
+
+// Endless Keeper (LAVA_SHADER, 2026-12-05): lava drawn here instead of its tiles. Everything is a
+// function of the ground under the pixel (q: texels, 32 a subtile, from the world-fixed base of water_map_base: a
+// multiple of 102400) and the time. The noise lattices repeat every 102400 texels (a cell of 64 texels: 1600 cells), so
+// the pattern has no seam where the base steps.
+float lq_hash(ivec2 c, int per)
+{
+    c -= per * ivec2(floor(vec2(c) / float(per)));
+    uint h = uint(c.x) * 1597334677u ^ uint(c.y) * 3812015801u;
+    h ^= h >> 16;
+    h *= 2246822519u;
+    h ^= h >> 13;
+    h *= 3266489917u;
+    h ^= h >> 16;
+    return float(h) * (1.0 / 4294967295.0);
+}
+float lq_noise(vec2 x, int per)
+{
+    ivec2 i = ivec2(floor(x));
+    vec2 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(lq_hash(i, per), lq_hash(i + ivec2(1, 0), per), f.x),
+               mix(lq_hash(i + ivec2(0, 1), per), lq_hash(i + ivec2(1, 1), per), f.x), f.y);
+}
+float lq_fbm(vec2 x, int per, int octaves)
+{
+    float v = 0.0, a = 0.5, n = 0.0;
+    for (int k = 0; k < octaves; k++)
+    {
+        v += a * lq_noise(x, per);
+        n += a;
+        x = x * 2.0 + vec2(17.3, 9.1);
+        per *= 2;
+        a *= 0.5;
+    }
+    return v / n;
+}
+// Endless Keeper (ICE_SHADER, 2026-12-05): the Ice slab drawn from the user's 4K ice textures (colour, height, normal,
+// roughness, occlusion; shrunk to 1024 in fxdata/icetex.dat), in true colour, on the ground (q: texels, 32 a subtile,
+// from the world-fixed base; one repeat every 1024 texels, 32 subtiles, which divides the base's 102400, so no seam;
+// a texel of it to a texel of the stock tiles). The user: "The
+// current Ice slab is almost indistinguishable from the existing Snow slab". Lit by the place's own light (ls), its
+// relief shading the light, the deeper parts (low height) a darker blue, glossy where it is smooth (roughness), and a
+// cool reflection of the cave at grazing angles. Far off the blurred layers take over (the textures have no mipmaps).
+// a texel of another tile as the tiles show it: through the fade tables in the palette modes (ICE_SHADER edges: snow)
+vec3 snow_texel(int tile, float layer, ivec2 t, float fade_v)
+{
+    float idx = tile_index_of(tile, layer, t);
+    if (u_darkness_mode != 0)
+        idx = texture(u_fade_table, vec2(idx, fade_v)).r;
+    return texture(u_palette, vec2(idx, 0.5)).rgb;
+}
+
+// The light the stock tiles get here (ICE_SHADER): in the palette modes the fade tables are far brighter than raw_shade
+// reads (a curve), so 16 palette colours spread over the palette, faded to this row, against themselves unfaded
+float ice_light(float raw_shade, float fade_v)
+{
+    float ls = pow(clamp(max(raw_shade, u_ambient) * u_shade_scale, 0.0, max(u_shade_max, 1.0)), u_shade_gamma);
+    if (u_darkness_mode != 0)
+    {
+        float lit = 0.0, full = 0.0;
+        for (int i = 0; i < 16; i++)
+        {
+            float idx = (float(i * 16 + 8)) / 255.0;
+            vec3 u0 = texture(u_palette, vec2(idx, 0.5)).rgb;
+            vec3 u1 = texture(u_palette, vec2(texture(u_fade_table, vec2(idx, fade_v)).r, 0.5)).rgb;
+            lit += dot(u1, vec3(0.3, 0.5, 0.2));
+            full += dot(u0, vec3(0.3, 0.5, 0.2));
+        }
+        ls = min(lit / max(full, 1e-3) * 1.4, 1.15);   // (the dark colours fade sooner than the light ones)
+    }
+    return ls;
+}
+
+vec3 ice_look(vec2 q, vec2 toward_eye, float ls)
+{
+    vec2 uv = q / 1024.0;
+    vec3 V = normalize(vec3(toward_eye * 0.62, 0.78));   // to the eye (the dungeon view's tilt)
+    float tpp = max(length(dFdx(uv)), length(dFdy(uv))) * 1024.0;   // texture texels a pixel spans
+    float far = smoothstep(1.5, 6.0, tpp);
+    float h0 = mix(texture(u_ice_tex, vec3(uv, 0.0)).a, texture(u_ice_tex, vec3(uv, 2.0)).a, far);
+    uv += (h0 - 0.5) * 0.009 * V.xy / (V.z + 0.42) * (1.0 - far);   // parallax: the ice has depth
+    vec4 c = mix(texture(u_ice_tex, vec3(uv, 0.0)), texture(u_ice_tex, vec3(uv, 2.0)), far);
+    vec4 m = mix(texture(u_ice_tex, vec3(uv, 1.0)), texture(u_ice_tex, vec3(uv, 3.0)), far);
+    vec2 nxy = m.rg * 2.0 - 1.0;
+    vec3 n = normalize(vec3(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0))));
+    float rough = clamp(m.b, 0.05, 1.0), ao = m.a, h = c.a;
+    vec3 L = normalize(vec3(-0.3, -0.6, 0.75));
+    vec3 H = normalize(L + V);
+    float nl = max(dot(n, L), 0.0), nv = max(dot(n, V), 1e-3), nh = max(dot(n, H), 0.0);
+    float F = 0.02 + 0.98 * pow(1.0 - nv, 5.0);           // ice: a water-like Fresnel
+    float a = max(rough * rough, 0.01), a2 = a * a;
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float spec = min(a2 / (3.14159265 * d * d) * 0.25 / nv, 30.0) * nl * (0.04 + F);
+    vec3 R = reflect(-V, n);
+    vec3 cave = mix(vec3(0.22, 0.30, 0.40), vec3(0.05, 0.08, 0.12), smoothstep(0.0, 0.8, R.z));
+    // the body: its colour, cooler and darker where it is deep, lit by the place and shaded by its relief
+    // nearly as light as snow (the user: "almost as light as snow, but visibly distinguishable"): the colour
+    // frosted a third toward a cold white, so the blue and the cracks stay
+    vec3 body = mix(c.rgb, vec3(0.93, 0.97, 1.0), 0.35) * 1.25 * mix(vec3(0.88, 0.93, 1.0), vec3(1.0), smoothstep(0.1, 0.7, h));
+    float shape = clamp(0.75 + 0.35 * dot(n, L), 0.5, 1.3);   // flat ice: 1
+    vec3 col = body * mix(0.8, 1.0, ao) * shape * ls * (1.0 - 0.3 * F);
+    col += cave * F * ls + vec3(0.92, 0.97, 1.0) * spec * ls * 0.5;
+    return col;
+}
+
+// Lava: a molten surface, red to orange, mottled with yellow-hot blobs that well up and fade, a few darker cooling
+// streaks, all carried along a slow, churning current. heat: 0 (cool) .. 1 (white-hot); it shines by itself.
+// The clock (2026-12-05): each moving term arrives wrapped at its own lattice's repeat (ph0 = flow x, flow y, the
+// current's drift x, y; ph1 = swirl x, swirl y, pulse), worked out from the seconds in doubles, so the pattern never
+// jumps; u_time restarts every hour, and then the whole lava jumped at once.
+vec3 lava_look(vec2 q, vec4 ph0, vec4 ph1, out float heat)
+{
+    vec2 x = q / 64.0;
+    // the current: world-fixed, slowly churning; everything below is carried along it
+    vec2 flow = vec2(lq_fbm(x * 0.25 + vec2(0.0, ph0.x), 400, 3), lq_fbm(x * 0.25 + vec2(4.7, 1.9) - vec2(ph0.y, 0.0), 400, 3));
+    vec2 p = x + 2.0 * (flow - 0.5) + ph0.zw;
+    // the mottling: blobs of a third of a subtile and smaller, folded by their own slow swirl
+    vec2 sw = vec2(lq_fbm(p * 2.0 + vec2(ph1.x, 0.0), 3200, 2), lq_fbm(p * 2.0 + vec2(5.3, 3.1) - vec2(0.0, ph1.y), 3200, 2));
+    float m = lq_fbm(p * 4.0 + 1.3 * sw, 6400, 3);
+    float fine = lq_fbm(p * 14.0 + 2.0 * sw, 22400, 2);   // the speckle
+    float big = lq_fbm(p * 0.5 + vec2(1.3, 8.2), 800, 2);
+    float cool = smoothstep(0.58, 0.76, lq_fbm(p * 1.1 + vec2(9.4, 1.7) + 0.6 * sw, 1760, 3));
+    float pulse = 0.94 + 0.06 * sin(ph1.z + 6.2831853 * big);
+    heat = 0.24 + 0.56 * m + 0.16 * (big - 0.5) + 0.22 * (fine - 0.5);
+    heat += 0.26 * smoothstep(0.60, 0.78, m) + 0.18 * smoothstep(0.62, 0.80, fine);   // the hot blobs and specks
+    heat -= 0.26 * cool;                        // the cooling streaks
+    heat = clamp(heat * pulse, 0.0, 1.0);
+    vec3 c = mix(vec3(0.10, 0.012, 0.004), vec3(0.50, 0.035, 0.005), smoothstep(0.05, 0.32, heat));
+    c = mix(c, vec3(0.88, 0.13, 0.010), smoothstep(0.30, 0.55, heat));
+    c = mix(c, vec3(1.00, 0.40, 0.030), smoothstep(0.52, 0.74, heat));
+    c = mix(c, vec3(1.00, 0.74, 0.200), smoothstep(0.72, 0.90, heat));
+    c = mix(c, vec3(1.00, 0.95, 0.620), smoothstep(0.90, 1.00, heat));
+    return c;
 }
 
 void main()
@@ -438,11 +687,143 @@ void main()
     }
     if (u_relief > 0.0)
         fragColor.rgb *= relief_at(ivec2(floor(t_uv)));
+    // LAVA_SHADER: lava drawn here, shining by itself (its cooler parts lit as the tile would be)
+    if ((u_lava > 0.5) && (u_water_mapped > 0.5) && (v_heat > 0.5))
+    {
+        vec3 p = vec3(v_ndc, 1.0);
+        vec2 q = vec2(dot(u_water_mx, p), dot(u_water_my, p)) / max(dot(u_water_mz, p), 1e-6);
+        if (u_lava < 1.5)
+            q = floor(q) + 0.5;   // the tiles' texel size (32 a subtile)
+        float ls = (u_darkness_mode == 0)
+            ? pow(clamp(max(raw_shade, u_ambient) * u_shade_scale, 0.0, max(u_shade_max, 1.0)), u_shade_gamma)
+            : clamp(raw_shade, 0.0, 1.0);
+        float heat;
+        vec3 c = lava_look(q, u_lava_ph0, u_lava_ph1, heat);
+        fragColor.rgb = c * mix(max(ls, 0.3), 1.0, smoothstep(0.2, 0.55, heat));
+    }
+    // WATER_SHADER: water drawn here (water_nv), on the ground map
+    if ((u_water_shader > 0.5) && (u_water_mapped > 0.5) && (v_water > 0.5))
+    {
+        vec3 p = vec3(v_ndc, 1.0);
+        vec2 q = vec2(dot(u_water_mx, p), dot(u_water_my, p)) / max(dot(u_water_mz, p), 1e-6);
+        vec2 up = vec2(u_water_mx.y, u_water_my.y);   // the ground's way up the screen: away from the eye
+        vec2 toward_eye = (dot(up, up) > 1e-12) ? -normalize(up) : vec2(0.0, 1.0);
+        float ls = (u_darkness_mode == 0)
+            ? pow(clamp(max(raw_shade, u_ambient) * u_shade_scale, 0.0, max(u_shade_max, 1.0)), u_shade_gamma)
+            : clamp(raw_shade, 0.0, 1.0);
+        fragColor.rgb = water_nv(q, u_time, toward_eye, ls, water_tile_mean() * ls);
+    }
+    // ICE_SHADER: ice drawn here. A floor-level top knows its ground exactly (its subtile and texel: v_stl + v_uv),
+    // others take the ground map. ICE_SHADER edges (the user, 2026-12-05: "Ice now needs procedurally generated
+    // blending with its adjacent different kind slabs. Snow would need this too"): floors beside ice and snow take
+    // them in a ragged edge (noise on the ground), with a thin veil of frost or powder beyond, so the slabs' straight
+    // sides are not seen. Ice and snow only spread outward: their own tiles stay whole; ice goes over snow.
+    bool gnd = (v_gflags > 0.5);
+    if ((u_ice > 0.5) && (gnd || (u_water_mapped > 0.5) || (v_known > 0.5)))
+    {
+        vec2 q;
+        // an upright face (an Abyss pit's wall under ice, 2026-12-05): the ice laid on the wall itself, along it and
+        // down it, fixed to the world (the dungeon view knows its corners' places); without its place (Possession), the
+        // tile's own texels; the ground map would smear it down the wall
+        vec3 wn = (v_known > 0.5) ? cross(dFdx(vWorldPos), dFdy(vWorldPos)) : vec3(0.0, 0.0, 1.0);
+        bool upright = !gnd && (v_ice > 0.5) && ((v_known < 0.5) || (abs(wn.z) < 0.7 * length(wn)));
+        if (gnd)
+            q = v_stl + v_uv;
+        else if (upright && (v_known > 0.5))
+        {
+            vec2 w = u_world_origin * 32.0 + vWorldPos.xy / 8.0;   // texels: 32 a subtile (256 map units)
+            q = vec2((abs(wn.x) > abs(wn.y)) ? w.y : w.x, 512.0 - vWorldPos.z / 8.0);
+        }
+        else if (upright)
+            q = v_uv + vec2(512.0);
+        else
+        {
+            vec3 p = vec3(v_ndc, 1.0);
+            q = vec2(dot(u_water_mx, p), dot(u_water_my, p)) / max(dot(u_water_mz, p), 1e-6);
+        }
+        vec2 up = vec2(u_water_mx.y, u_water_my.y);   // the ground's way up the screen: away from the eye
+        vec2 toward_eye = ((u_water_mapped > 0.5) && (dot(up, up) > 1e-12)) ? -normalize(up) : vec2(0.0, 1.0);
+        int gf = int(v_gflags + 0.5);
+        if (v_ice > 0.5)
+            fragColor.rgb = ice_look(q, toward_eye, ice_light(raw_shade, fade_v));
+        else if (gnd && (u_ground.x > 0.5) && ((gf & 2) == 0))
+        {
+            // the mask, a slab a texel: how near the nearest ice (r) and snow (g) slab is, 1 on it, 0 four slabs off
+            // (slab middles apart), so here 4 (1 - m) - 0.5 slabs from its side
+            vec4 m = texture(u_ground_mask, vec3((q + u_ground.yz) / (96.0 * 256.0), 0.0));
+            if (m.r + m.g > 0.004)
+            {
+                // the ragged edge: noise on the ground, two scales (lattices repeat every 102400 texels: no seam)
+                // (the user: "let it procedurally blend up to 3 slabs": whole at the side, thinning into patches and
+                // islands, none past 3 slabs; a veil of frost or powder round them)
+                float e = (0.45 * lq_fbm(q / 256.0, 400, 2) + 0.35 * lq_fbm(q / 64.0, 1600, 2) + 0.2 * lq_fbm(q / 16.0, 6400, 2) - 0.5) * 3.0;
+                e = clamp(e, -0.5, 0.5);   // (so the farthest patches reach 3 slabs)
+                if (((gf & 4) == 0) && (m.g > 0.004) && (u_snow_src.x > -0.5))
+                {
+                    float v = 1.0 - (4.0 * (1.0 - m.g) - 0.5) / 3.0 + e;   // 1 at the side, 0 three slabs out, + noise
+                    float a = max(smoothstep(0.47, 0.53, v), 0.3 * smoothstep(0.3, 0.47, v));
+                    if (a > 0.0)
+                    {
+                        // drawn as the snow tiles are: shaded by the fade tables (or the linear light), the
+                        // palette-correct bilinear filter when it is on, and its relief (the user, 2026-12-05: "Why is
+                        // the blend to dirt a different textured snow?" - it had the snow's colours only)
+                        int st = int(u_snow_src.y + 0.5);
+                        vec2 qs = q;
+                        float sl = u_snow_src.x;
+                        float lin = (u_darkness_mode != 0) ? 1.0
+                            : pow(clamp(max(raw_shade, u_ambient) * u_shade_scale, 0.0, max(u_shade_max, 1.0)), u_shade_gamma);
+                        vec3 sc;
+                        if (u_tile_filter == 1)
+                        {
+                            vec2 px = qs - 0.5;
+                            vec2 f = fract(px);
+                            ivec2 b0 = ivec2(floor(px));
+                            vec3 c00 = snow_texel(st, sl, b0, fade_v), c10 = snow_texel(st, sl, b0 + ivec2(1, 0), fade_v);
+                            vec3 c01 = snow_texel(st, sl, b0 + ivec2(0, 1), fade_v), c11 = snow_texel(st, sl, b0 + ivec2(1, 1), fade_v);
+                            sc = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+                        }
+                        else
+                            sc = snow_texel(st, sl, ivec2(floor(qs)), fade_v);
+                        sc *= lin;
+                        if (u_relief > 0.0)
+                            sc *= relief_of(st, sl, ivec2(floor(qs)));
+                        fragColor.rgb = mix(fragColor.rgb, sc, a);
+                    }
+                }
+                if (m.r > 0.004)
+                {
+                    float v = 1.0 - (4.0 * (1.0 - m.r) - 0.5) / 3.0 + e;
+                    float a = max(smoothstep(0.47, 0.53, v), 0.35 * smoothstep(0.3, 0.47, v));
+                    if (a > 0.0)
+                        fragColor.rgb = mix(fragColor.rgb, ice_look(q, toward_eye, ice_light(raw_shade, fade_v)), a);
+                }
+            }
+        }
+        if ((u_ground.w > 2.5) && gnd)   // KFX_GROUND_DEBUG=3: the ground position, ramps 8 subtiles long (must be smooth)
+            fragColor.rgb = vec3(fract(q / 256.0), 0.0);
+        else if ((u_ground.w > 1.5) && gnd && (u_water_mapped > 0.5))   // KFX_GROUND_DEBUG=2: how the tile's U, V run on the ground
+        {
+            vec3 p = vec3(v_ndc, 1.0);
+            vec2 qm = vec2(dot(u_water_mx, p), dot(u_water_my, p)) / max(dot(u_water_mz, p), 1e-6);
+            mat2 je = mat2(dFdx(v_uv), dFdy(v_uv)), jm = mat2(dFdx(qm), dFdy(qm));
+            mat2 mm = je * inverse(jm);   // ground -> U, V
+            fragColor.rgb = vec3(mm[0][0], mm[1][0], mm[0][1]) * 0.5 + 0.5;   // (dU/dx, dU/dy, dV/dx)
+        }
+        else if ((u_ground.w > 0.5) && gnd)   // KFX_GROUND_DEBUG: subtile edges in magenta, the mask in red (ice) and green (snow)
+        {
+            vec4 m = texture(u_ground_mask, vec3((q + u_ground.yz) / (96.0 * 256.0), 0.0));
+            fragColor.rgb = mix(fragColor.rgb, vec3(m.r, m.g, 0.0), 0.5 * max(m.r, m.g));
+            vec2 gq = abs(fract(q / 32.0 + 0.5) - 0.5) * 32.0;
+            if (min(gq.x, gq.y) < 0.8)
+                fragColor.rgb = vec3(1.0, 0.0, 1.0);
+        }
+    }
     if ((v_water > 0.5) && (u_water > 0.0))
     {
         // the ground under this point in texels (the engine's map for this frame), else the tile's own texels
         vec3 p = vec3(v_ndc, 1.0);
-        vec2 q = (u_water_mapped > 0.5) ? vec2(dot(u_water_mx, p), dot(u_water_my, p)) : t_uv;
+        vec2 q = (u_water_mapped > 0.5) ? vec2(dot(u_water_mx, p), dot(u_water_my, p)) / max(dot(u_water_mz, p), 1e-6)
+                                        : t_uv;
         float sheen = noise2d(q / 70.0 + u_time * vec2(0.05, 0.03));
         fragColor.rgb *= 1.0 + u_water * 0.18 * (sheen - 0.45);
         float lit = clamp(raw_shade, 0.0, 1.0);
@@ -465,6 +846,49 @@ void main()
     }
     if (u_heat_mask > 0.5)
         fragColor.a = 1.0 - v_heat;
+}
+)glsl";
+
+// Depth effects (keeperfx.cfg DEPTH_SHADOWS, 2026-12-04): the tiles drawn a second time, into the world-position target
+// (RGBA16F): where each pixel is in the world (x, y in subtiles from the camera's subtile, h in cubes), and which way its
+// face looks in alpha (1 up, 2/3 +x/-x, 4/5 +y/-y; 0 = nothing known). The engine's depth buffer only holds each
+// polygon's painter bucket; this holds the true place. The face's direction comes from the place's change across the
+// pixel (one flat face per triangle); u_flip = -1 turns it round because the map's y runs south (a left-handed world;
+// checked with KFX_DEPTHFX_DEBUG=1: the faces seen from the south must come out +y).
+// The inputs are those of WORLD_FRAGMENT_SHADER, in its order (Vulkan matches them by position).
+constexpr const char* WORLD_GBUF_FRAGMENT_SHADER = R"glsl(
+#version 330 core
+in vec2  v_uv;
+in float v_shade;
+in vec2  v_stl;
+flat in float v_layer;
+flat in int v_tile;
+flat in float v_heat;
+flat in float v_water;
+flat in float v_plan;
+noperspective in vec2 v_ndc;
+in vec3  vWorldPos;
+flat in float v_known;
+uniform float u_flip;
+out vec4 fragColor;
+void main()
+{
+    if (v_known < 0.5)
+    {
+        fragColor = vec4(0.0);
+        return;
+    }
+    vec3 p = vWorldPos / 256.0;
+    vec3 n = cross(dFdx(p), dFdy(p)) * u_flip;
+    vec3 a = abs(n);
+    float code;
+    if ((a.z >= a.x) && (a.z >= a.y))
+        code = (v_heat > 0.5) ? 1.25 : 1.0;   // (lava: 1.25, still "up" to every test; the depth effects spare it)
+    else if (a.x >= a.y)
+        code = (n.x > 0.0) ? 2.0 : 3.0;
+    else
+        code = (n.y > 0.0) ? 4.0 : 5.0;
+    fragColor = vec4(p, code);
 }
 )glsl";
 
@@ -1615,6 +2039,82 @@ void main()
 }
 )glsl";
 
+// Creature models (keeperfx.cfg CREATURE_MODELS, 2026-12-04): a rigged mesh skinned here from its baked bone table
+// (u_bones: a row a frame, three texels a bone = its 3x4 matrix, rest pose -> posed), two frames mixed. u_xf maps
+// model space to NDC (the dungeon view's projection is affine: engine_render.c works it out per creature), u_nm to
+// screen-space normals. The true-colour texture is lit by the creature's shade and the direction of its nearest
+// lights; depth is written (LEQUAL, the painter buckets' depth), so the mesh hides itself and walls hide it.
+constexpr const char* CREATURE_MESH_VERTEX_SHADER = R"glsl(
+#version 330 core
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_nrm;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec4 a_joints;
+layout(location = 4) in vec4 a_weights;
+uniform sampler2D u_bones;
+uniform vec4 u_xf0;
+uniform vec4 u_xf1;
+uniform vec4 u_xf2;
+uniform vec4 u_xfw;      // the divisor's row: (0,0,0,1) for the dungeon view, the view depth in Possession
+uniform vec4 u_nm0;
+uniform vec4 u_nm1;
+uniform vec4 u_nm2;
+uniform vec4 u_frames;   // bone-table row of frame A, of frame B, the mix
+out vec2 v_uv;
+out vec3 v_nrm;
+vec4 bone_row(int b, int r, int f)
+{
+    return texelFetch(u_bones, ivec2(b * 3 + r, f), 0);
+}
+void main()
+{
+    int fa = int(u_frames.x + 0.5);
+    int fb = int(u_frames.y + 0.5);
+    vec4 hp = vec4(a_pos, 1.0);
+    vec3 p = vec3(0.0);
+    vec3 n = vec3(0.0);
+    for (int i = 0; i < 4; i++)
+    {
+        float w = a_weights[i];
+        if (w <= 0.0)
+            continue;
+        int b = int(a_joints[i] * 255.0 + 0.5);   // normalized bytes (Vulkan has no required scaled format)
+        vec4 r0 = mix(bone_row(b, 0, fa), bone_row(b, 0, fb), u_frames.z);
+        vec4 r1 = mix(bone_row(b, 1, fa), bone_row(b, 1, fb), u_frames.z);
+        vec4 r2 = mix(bone_row(b, 2, fa), bone_row(b, 2, fb), u_frames.z);
+        p += w * vec3(dot(r0, hp), dot(r1, hp), dot(r2, hp));
+        n += w * vec3(dot(r0.xyz, a_nrm), dot(r1.xyz, a_nrm), dot(r2.xyz, a_nrm));
+    }
+    vec4 mp = vec4(p, 1.0);
+    float w = dot(u_xfw, mp);
+    gl_Position = vec4(dot(u_xf0, mp), dot(u_xf1, mp), dot(u_xf2, mp) * w, w);
+    v_nrm = vec3(dot(u_nm0.xyz, n), dot(u_nm1.xyz, n), dot(u_nm2.xyz, n));
+    v_uv = a_uv;
+}
+)glsl";
+
+constexpr const char* CREATURE_MESH_FRAGMENT_SHADER = R"glsl(
+#version 330 core
+uniform sampler2D u_tex;
+uniform vec4 u_light;   // screen-space direction toward the light (x right, y down, z toward the viewer)
+uniform vec4 u_shade;   // x: brightness (1 = fully lit)
+uniform vec4 u_flash;   // rgb, amount (hit, the Hand's blink)
+in vec2 v_uv;
+in vec3 v_nrm;
+out vec4 fragColor;
+void main()
+{
+    vec4 c = texture(u_tex, v_uv);
+    if (c.a < 0.5)
+        discard;
+    vec3 n = normalize(v_nrm);
+    float key = max(dot(n, u_light.xyz), 0.0);
+    float lit = 0.42 + 0.5 * key + 0.16 * max(n.z, 0.0);
+    vec3 col = c.rgb * lit * u_shade.x;
+    fragColor = vec4(mix(col, u_flash.rgb, u_flash.a), 1.0);
+}
+)glsl";
+
 // Heat shimmer (keeperfx.cfg HEAT_SHIMMER, 2026-12-02): the air over lava wavers. Lava tiles wrote alpha 0 (everything
 // else in the 3D view leaves alpha at 0.75 or more); the heat round each pixel, reaching a little further up the screen
 // as hot air rises, bends where the picture is read. Before the depth fog and the anti-aliasing, into the world's target.
@@ -1630,7 +2130,23 @@ uniform float u_amp;          // the most a pixel moves, in pixels of a 480-line
 uniform float u_scale;        // this target's height / 480
 uniform float u_debug;        // 1: the heat shown in red (KFX_HEAT_DEBUG)
 uniform vec2 u_origin;        // the ground's corner on the screen, in 480-line pixels, modulo 560 (0: none known)
+// Possession (2026-12-04): a perspective view, where the waves are laid on the lava itself: the ground under a pixel in
+// texels is (dot(u_gx, n), dot(u_gy, n)) / dot(u_gz, n), n = (the 3D view's NDC, 1); u_vp: that view in this target
+uniform float u_ground;
+uniform vec3 u_gx;
+uniform vec3 u_gy;
+uniform vec3 u_gz;
+uniform vec4 u_vp;
 const float HEAT_F = 6.2831853 / 560.0;
+const float HEAT_G = HEAT_F * 0.7;    // (a texel counted as 0.7 of a 480-line pixel, as the dungeon view: period 800)
+vec3 ground_at(vec2 d)   // xy: texels; z: 1 on the ground in front of the camera, else 0
+{
+    vec3 n = vec3((d - u_vp.xy) / u_vp.zw * 2.0 - 1.0, 1.0);
+    float w = dot(u_gz, n);
+    if (w <= 0.0)
+        return vec3(0.0);
+    return vec3(dot(u_gx, n) / w, dot(u_gy, n) / w, 1.0);
+}
 float heat_at(vec2 p)
 {
     ivec2 q = clamp(ivec2(p), ivec2(0), ivec2(u_dst_size) - 1);
@@ -1651,23 +2167,417 @@ void main()
         c = post_px(u_scene, ivec2(dp));
     else
     {
-        vec2 q = (dp / u_scale - u_origin) * HEAT_F;
+        vec2 q;
+        float fade = 1.0;
+        if (u_ground > 0.5)
+        {
+            // on the ground; where its texels shrink below a few pixels the waves fade (they would only flicker)
+            vec3 g0 = ground_at(dp), g1 = ground_at(dp + vec2(1.0, 0.0)), g2 = ground_at(dp + vec2(0.0, 1.0));
+            float tpp = max(length(g1.xy - g0.xy), length(g2.xy - g0.xy)) * u_scale;   // texels a 480-line pixel
+            fade = g0.z * g1.z * g2.z * smoothstep(4.0, 8.0, 16.6 / max(tpp, 1e-4));
+            q = g0.xy * HEAT_G;
+        }
+        else
+            q = (dp / u_scale - u_origin) * HEAT_F;
         float t = u_time;
         float wx = sin(q.y * 21.0 - t * 3.3 + 2.0 * sin(q.x * 4.0 + t * 0.6))
                  + 0.5 * sin(q.y * 45.0 - t * 5.1 + q.x * 3.0);
         float wy = sin(q.x * 17.0 + t * 2.1 + 2.0 * sin(q.y * 5.0 - t * 0.8))
                  + 0.5 * sin(q.x * 38.0 - t * 4.3);
-        vec2 off = vec2(wx, 0.6 * wy) * (u_amp * u_scale * h / 1.5);
+        vec2 off = vec2(wx, 0.6 * wy) * (u_amp * u_scale * h * fade / 1.5);
         c = post_bilinear(u_scene, dp + off);
     }
     if (u_debug > 0.5)
     {
         c = mix(c, vec3(1.0, 0.0, 0.0), 0.6 * h);
-        vec2 g = abs(fract((dp / u_scale - u_origin) / 56.0 + 0.5) - 0.5) * 56.0;   // the waves' grid: it rides the ground
-        if (min(g.x, g.y) < 0.6)
-            c = vec3(1.0, 1.0, 0.0);
+        if (u_ground > 0.5)
+        {
+            // Possession: the ground's subtile grid (32 texels): it must sit on the tiles' edges
+            vec3 g0 = ground_at(dp), g1 = ground_at(dp + vec2(1.0, 1.0));
+            vec2 g = abs(fract(g0.xy / 32.0 + 0.5) - 0.5) * 32.0;
+            if ((g0.z > 0.5) && (min(g.x, g.y) < 0.8 * max(length(g1.xy - g0.xy), 0.05)))
+                c = vec3(1.0, 1.0, 0.0);
+        }
+        else
+        {
+            vec2 g = abs(fract((dp / u_scale - u_origin) / 56.0 + 0.5) - 0.5) * 56.0;   // the waves' grid: it rides the ground
+            if (min(g.x, g.y) < 0.6)
+                c = vec3(1.0, 1.0, 0.0);
+        }
     }
     fragColor = vec4(c, 1.0);
+}
+)glsl";
+
+// Depth shadows (keeperfx.cfg DEPTH_SHADOWS, 2026-12-04): soft, wide shadows where walls meet the floor and in narrow
+// gaps, from the world-position target (WORLD_GBUF_FRAGMENT_SHADER). Round each pixel, points within u_radius subtiles
+// (on the screen: that many subtiles at this zoom) are looked at; those above the pixel's face (toward its normal)
+// close it in. A spiral of samples turned per pixel. Drawn inside the world pass after the tiles, before the shadows
+// and sprites, so creatures are not darkened; alpha (the heat shimmer's lava mask) is kept.
+constexpr const char* POST_DFX_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_scene;
+uniform sampler2D u_gbuf;
+uniform vec2 u_dst_size;
+uniform float u_shadows;      // how dark a closed-in point gets (0: off)
+uniform float u_radius;       // how far round a point is looked at, in subtiles
+uniform float u_debug;        // KFX_DEPTHFX_DEBUG: 1 the faces' directions + the subtile grid, 2 the shadows alone,
+                              // 3 the rims alone
+uniform float u_rims;         // WALL_RIMS: how strongly the rounded edges are lit (0: off)
+uniform float u_rim_w;        // ... how far from the edge the rounding reaches, in subtiles
+uniform float u_wave;         // ROUGH_EDGES: how far an edge wanders either way, in subtiles (0: off)
+uniform vec2 u_origin;        // the subtile the places are measured from (the waves stay with the world)
+uniform float u_grid;         // HIDE_TILE_GRID: how wide a seam's band is either side, in subtiles (0: off)
+uniform float u_grid_tint;    // ... how much the slow tint over the faces varies
+uniform float u_gaps;         // DARK_WALL_SIDES: how dark the walls' sides get (0: off)
+uniform float u_gap_soft;     // ... how much of their texture's contrast is taken away
+// (the rims: a light from above, a little from the south-west; the map's y runs south)
+const vec3 k_rim_light = vec3(-0.38, 0.52, 0.76);
+float rim_lambert(vec3 n)
+{
+    return 0.42 + 0.58 * max(dot(n, k_rim_light), 0.0);
+}
+vec4 gb(ivec2 q)
+{
+    return texelFetch(u_gbuf, clamp(q, ivec2(0), ivec2(u_dst_size) - 1), 0);
+}
+vec3 face_normal(float code)
+{
+    if (code < 1.5) return vec3(0.0, 0.0, 1.0);
+    if (code < 2.5) return vec3(1.0, 0.0, 0.0);
+    if (code < 3.5) return vec3(-1.0, 0.0, 0.0);
+    if (code < 4.5) return vec3(0.0, 1.0, 0.0);
+    return vec3(0.0, -1.0, 0.0);
+}
+// a pixel's size in subtiles, from the neighbours on the same face
+float px_size(ivec2 p, vec4 g)
+{
+    float wpp = 0.0;
+    vec4 n1 = gb(p + ivec2(1, 0)), n2 = gb(p - ivec2(1, 0)), n3 = gb(p + ivec2(0, 1)), n4 = gb(p - ivec2(0, 1));
+    if (abs(n1.a - g.a) < 0.5) wpp = max(wpp, distance(n1.xyz, g.xyz));
+    if (abs(n2.a - g.a) < 0.5) wpp = max(wpp, distance(n2.xyz, g.xyz));
+    if (abs(n3.a - g.a) < 0.5) wpp = max(wpp, distance(n3.xyz, g.xyz));
+    if (abs(n4.a - g.a) < 0.5) wpp = max(wpp, distance(n4.xyz, g.xyz));
+    return (wpp > 1e-4) ? wpp : 0.02;
+}
+float cell_hash(ivec3 c)
+{
+    uint h = (uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u);
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return float(h & 0xffffu) / 65535.0;
+}
+float value_noise(vec3 x)
+{
+    ivec3 i = ivec3(floor(x));
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(cell_hash(i), cell_hash(i + ivec3(1, 0, 0)), f.x);
+    float b = mix(cell_hash(i + ivec3(0, 1, 0)), cell_hash(i + ivec3(1, 1, 0)), f.x);
+    float c = mix(cell_hash(i + ivec3(0, 0, 1)), cell_hash(i + ivec3(1, 0, 1)), f.x);
+    float d = mix(cell_hash(i + ivec3(0, 1, 1)), cell_hash(i + ivec3(1, 1, 1)), f.x);
+    return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
+}
+// which side of an edge is the rock that wanders over the other: the higher one (a top a little above its own height)
+float edge_rank(vec4 s)
+{
+    return s.z + ((s.a < 1.5) ? 0.5 : 0.0);
+}
+// Rough edges: near an edge between two faces (another face, or the same kind far away: a wall's top against the
+// floor below), the edge is moved by a wave laid on the world at the higher side's place there; a pixel the edge
+// passes over shows the other side, mirrored across the edge (so its texture runs on). Both sides of an edge find the
+// same place and the same wave. Returns the pixel to show.
+ivec2 wave_redirect(ivec2 p, vec4 g)
+{
+    float wpp = px_size(p, g);
+    float amp = u_wave / wpp;   // in pixels
+    if (amp < 1.0)
+        return p;
+    int maxk = int(min(ceil(amp), 24.0));
+    float bestd = 1e9;      // the nearest edge decides alone (a slanting look must not flip a pixel: spikes)
+    ivec2 best = p;
+    bool best_over = false;
+    for (int i = 0; i < 8; i++)
+    {
+        float ang = float(i) * 0.7853982;
+        vec2 dir = vec2(cos(ang), sin(ang));
+        vec4 prev = g;
+        for (int k = 1; k <= 24; k++)
+        {
+            if (k > maxk)
+                break;
+            vec4 s = gb(p + ivec2(floor(dir * float(k) + 0.5)));
+            if (s.a < 0.5)
+                break;
+            if ((abs(s.a - prev.a) < 0.5) && (distance(s.xyz, prev.xyz) < 4.0 * wpp + 0.05))
+            {
+                prev = s;
+                continue;
+            }
+            float dist = float(k) - 0.5;
+            bool mine_high = (edge_rank(prev) >= edge_rank(s));
+            vec3 w = (mine_high ? prev.xyz : s.xyz) + vec3(u_origin, 0.0);
+            float nz = 0.8 * value_noise(w * 1.3) + 0.2 * value_noise(w * 2.9 + 17.0);
+            float shift = (nz * 2.0 - 1.0) * amp * 1.35;   // > 0: the higher side reaches over the other
+            bool over = mine_high ? (-shift > dist) : (shift > dist);
+            if (dist < bestd)
+            {
+                bestd = dist;
+                best_over = over;
+                best = p + ivec2(floor(dir * (2.0 * dist + 1.0) + 0.5));
+            }
+            break;
+        }
+    }
+    if (!best_over)
+        return p;
+    return clamp(best, ivec2(0), ivec2(u_dst_size) - 1);
+}
+// Hide the tile grid: one axis of a face. U is the place across the seams, V along them. Within u_grid of a seam, the
+// point is shown from inside one of the two tiles (mirrored at the band's edge, so it runs on from the band); which
+// one changes along a line that wanders round the seam (world-fixed noise along V), with a short cross-fade.
+// o0/o1: how far to move for the tile before/after the seam; w1: how much of the second.
+void grid_seam(float U, float V, out float o0, out float o1, out float w1)
+{
+    o0 = 0.0;
+    o1 = 0.0;
+    w1 = 0.0;
+    float L = floor(U + 0.5);
+    float d = U - L;
+    float b = u_grid;
+    if (abs(d) >= b)
+        return;
+    float jit = (value_noise(vec3(V * 2.3, L * 0.73 + 41.0, 5.0)) * 2.0 - 1.0) * b * 0.6;
+    o0 = 2.0 * (L - b) - 2.0 * U;
+    o1 = 2.0 * (L + b) - 2.0 * U;
+    w1 = smoothstep(-0.035, 0.035, d - jit);
+}
+// the scene at a place moved (wu, wv) along the face's axes, if that pixel is still this face there; else the pixel's own
+vec4 grid_fetch(ivec2 p, vec4 g, vec4 own, mat2 inv, int au, int av, float wu, float wv, float tol)
+{
+    if ((wu == 0.0) && (wv == 0.0))
+        return own;
+    vec2 o = inv * vec2(wu, wv);
+    ivec2 q = clamp(p + ivec2(floor(o + 0.5)), ivec2(0), ivec2(u_dst_size) - 1);
+    vec4 s = gb(q);
+    vec3 want = g.xyz;
+    want[au] += wu;
+    want[av] += wv;
+    if ((abs(s.a - g.a) > 0.5) || (distance(s.xyz, want) > tol))
+        return own;
+    return texelFetch(u_scene, q, 0);
+}
+vec4 grid_sample(ivec2 p, vec4 g)
+{
+    vec4 own = texelFetch(u_scene, p, 0);
+    int au = 0, av = 1;   // the face's own axes: a top x and y; a side across (y or x) and up
+    if (g.a > 1.5)
+    {
+        au = (g.a < 3.5) ? 1 : 0;
+        av = 2;
+    }
+    // how the place changes per pixel, from the neighbours on the same face
+    vec4 gx = gb(p + ivec2(1, 0));
+    float sx = 1.0;
+    if ((abs(gx.a - g.a) > 0.5) || (distance(gx.xyz, g.xyz) > 0.5))
+    {
+        gx = gb(p - ivec2(1, 0));
+        sx = -1.0;
+    }
+    vec4 gy = gb(p + ivec2(0, 1));
+    float sy = 1.0;
+    if ((abs(gy.a - g.a) > 0.5) || (distance(gy.xyz, g.xyz) > 0.5))
+    {
+        gy = gb(p - ivec2(0, 1));
+        sy = -1.0;
+    }
+    if ((abs(gx.a - g.a) > 0.5) || (abs(gy.a - g.a) > 0.5))
+        return own;
+    vec3 dx = (gx.xyz - g.xyz) * sx, dy = (gy.xyz - g.xyz) * sy;
+    mat2 J = mat2(vec2(dx[au], dx[av]), vec2(dy[au], dy[av]));   // (pixels -> place on the face)
+    float det = determinant(J);
+    if (abs(det) < 1e-9)
+        return own;
+    mat2 inv = inverse(J);
+    float wpp = max(length(dx), length(dy));
+    vec3 W = g.xyz + vec3(u_origin, 0.0);
+    float u0 = 0.0, u1 = 0.0, uw = 0.0, v0 = 0.0, v1 = 0.0, vw = 0.0;
+    if ((g.a > 1.5) || (g.z > 2.5))   // (floors keep their own patterns, the user's choice: walls' tops and sides only)
+    {
+        grid_seam(W[au], W[av], u0, u1, uw);
+        grid_seam(W[av], W[au] + 57.0, v0, v1, vw);
+    }
+    vec4 c = own;
+    if ((u0 != 0.0) || (u1 != 0.0) || (v0 != 0.0) || (v1 != 0.0))
+    {
+        float tol = 0.12 + 3.0 * wpp;
+        vec4 c00 = grid_fetch(p, g, own, inv, au, av, u0, v0, tol);
+        vec4 c10 = grid_fetch(p, g, own, inv, au, av, u1, v0, tol);
+        vec4 c01 = grid_fetch(p, g, own, inv, au, av, u0, v1, tol);
+        vec4 c11 = grid_fetch(p, g, own, inv, au, av, u1, v1, tol);
+        c = mix(mix(c00, c10, uw), mix(c01, c11, uw), vw);
+        c.a = own.a;
+    }
+    // a slow tint, fixed to the world, so the repeats of a texture do not line up
+    float t = 0.65 * value_noise(W * 0.31 + 3.0) + 0.35 * value_noise(W * 0.83 + 11.0);
+    c.rgb *= 1.0 + u_grid_tint * (2.0 * t - 1.0);
+    return c;
+}
+// Lava's light (2026-12-05; the user: "Lava is not lighting up the short piece of wall ... It's too dark"): lava
+// (place code 1.25) and what is round it are lit by the lava, so the depth effects' darkening (closed-in shadows,
+// dark wall sides) is lifted there: 1 on lava, by how much lava lies within about 1.5 subtiles (16 looks round)
+float lava_lit(ivec2 p, vec3 P, float code, float wpp)
+{
+    if (abs(code - 1.25) < 0.1)
+        return 1.0;
+    if (P.z > 3.0)
+        return 0.0;   // (the engine's lava light is gone by then too)
+    float rl = clamp(1.5 / wpp, 3.0, 160.0);
+    float hit = 0.0;
+    for (int i = 0; i < 16; i++)
+    {
+        float ang = float(i) * 0.7853982 + ((i >= 8) ? 0.3926991 : 0.0);
+        vec2 o = vec2(cos(ang), sin(ang)) * rl * ((i >= 8) ? 1.0 : 0.5);
+        vec4 s = gb(p + ivec2(floor(o + 0.5)));
+        if ((abs(s.a - 1.25) < 0.1) && (distance(s.xyz, P) < 1.6))
+            hit += 1.0;
+    }
+    return clamp(hit / 16.0 * 3.0, 0.0, 1.0);
+}
+vec4 dfx_at(ivec2 p, bool moved)
+{
+    vec4 src = texelFetch(u_scene, p, 0);
+    vec4 g = gb(p);
+    if (g.a < 0.5)
+        return src;
+    if (u_grid > 0.0)
+        src = grid_sample(p, g);
+    vec3 P = g.xyz;
+    vec3 N = face_normal(g.a);
+    float wpp = px_size(p, g);
+    float rpx = clamp(u_radius / wpp, 3.0, 160.0);
+    float occ = 0.0;
+    float spin = 6.2831853 * fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715))));
+    const int K = 20;
+    for (int i = 0; i < ((u_shadows > 0.0) ? K : 0); i++)
+    {
+        float t = (float(i) + 0.5) / float(K);
+        float ang = spin + float(i) * 2.3999632;
+        vec2 o = vec2(cos(ang), sin(ang)) * (rpx * sqrt(t));
+        vec4 s = gb(p + ivec2(floor(o + 0.5)));
+        if (s.a < 0.5)
+            continue;
+        vec3 v = s.xyz - P;
+        float d = length(v);
+        if (d < 1e-3)
+            continue;
+        float c = dot(N, v) / d;
+        occ += max(c - 0.15, 0.0) * (1.0 - smoothstep(0.5 * u_radius, 1.5 * u_radius, d));
+    }
+    float ao = clamp(3.5 * occ / float(K), 0.0, 1.0);
+    ao = ao * (2.0 - ao);   // (soft at the edge of the shadow, full in the corner)
+    // Rims: near an outer edge, the face's direction is bent toward the face over the edge (45 degrees at the edge,
+    // none u_rim_w away), as if the edge were rounded; lit by k_rim_light, with a highlight along the edge. The other
+    // face is found by looking round (8 directions, 3 steps); an edge is outer when each face lies behind the other's
+    // plane, and the distance to it is how far behind the other face's plane this point is (the faces are square).
+    float rim_shade = 1.0;
+    if (u_rims > 0.0)
+    {
+        float best[6] = float[6](9.0, 9.0, 9.0, 9.0, 9.0, 9.0);
+        float rp = clamp(u_rim_w / wpp, 2.0, 64.0);
+        for (int i = 0; i < 8; i++)
+        {
+            float ang = 0.3926991 + float(i) * 0.7853982;
+            vec2 dir = vec2(cos(ang), sin(ang));
+            for (int j = 1; j <= 3; j++)
+            {
+                vec4 s = gb(p + ivec2(floor(dir * (rp * float(j) / 3.0) + 0.5)));
+                if ((s.a < 0.5) || (abs(s.a - g.a) < 0.5))
+                    continue;
+                vec3 v = s.xyz - P;
+                if (length(v) > 2.5 * u_rim_w)
+                    continue;      // (not the same edge: a wall's top against the floor far below)
+                vec3 N2 = face_normal(s.a);
+                float behind = dot(N2, v);   // how far this point is behind the other face's plane
+                if ((behind <= 0.0) || (dot(N, v) > 0.04))
+                    continue;      // (an inner corner, e.g. a wall's foot: the shadows' work)
+                int k = int(s.a + 0.5);
+                best[k] = min(best[k], behind);
+            }
+        }
+        vec3 nr = N;
+        float edge = 0.0;
+        for (int k = 1; k <= 5; k++)
+            if (best[k] < u_rim_w)
+            {
+                float t = 1.0 - best[k] / u_rim_w;
+                nr += face_normal(float(k)) * t;
+                edge = max(edge, t);
+            }
+        if (edge > 0.0)
+        {
+            nr = normalize(nr);
+            float hl = edge * edge * max(dot(nr, k_rim_light), 0.0);
+            rim_shade = mix(1.0, (rim_lambert(nr) / rim_lambert(N)) * (1.0 + 1.1 * hl), u_rims);
+        }
+    }
+    float lava = ((u_shadows > 0.0) || (u_gaps > 0.0)) ? lava_lit(p, P, g.a, wpp) : 0.0;
+    ao *= 1.0 - lava;
+    vec3 c = src.rgb * rim_shade * (1.0 - u_shadows * ao);
+    // Dark wall sides: a side reads as a soft dark gap between the floor and the tops: darker toward its foot (the
+    // floor's top is at 1, a wall's at 5), its texture's contrast eased toward the average round it on the same face.
+    if ((u_gaps > 0.0) && (g.a > 1.5))
+    {
+        float t = clamp((P.z - 1.0) / 4.0, 0.0, 1.0);
+        float r = max(2.0, 0.12 / wpp);
+        vec3 avg = c;
+        float nw = 1.0;
+        for (int i = 0; i < 6; i++)
+        {
+            float ang = float(i) * 1.0471976;
+            ivec2 q = p + ivec2(floor(vec2(cos(ang), sin(ang)) * r + 0.5));
+            vec4 s = gb(q);
+            if ((abs(s.a - g.a) < 0.5) && (distance(s.xyz, P) < 0.4))
+            {
+                avg += texelFetch(u_scene, q, 0).rgb * rim_shade * (1.0 - u_shadows * ao);
+                nw += 1.0;
+            }
+        }
+        avg /= nw;
+        c = mix(c, avg, u_gap_soft);
+        c *= 1.0 - u_gaps * (1.0 - 0.45 * pow(t, 0.8)) * (1.0 - lava);
+    }
+    if (u_debug > 2.5)
+        c = vec3(0.45 * rim_shade);
+    else if (u_debug > 1.5)
+        c = vec3(1.0 - ao);
+    else if (u_debug > 0.5)
+    {
+        vec3 k = (g.a < 1.5) ? vec3(0.85) : (g.a < 2.5) ? vec3(0.9, 0.2, 0.2) : (g.a < 3.5) ? vec3(0.4, 0.05, 0.05)
+               : (g.a < 4.5) ? vec3(0.2, 0.9, 0.2) : vec3(0.05, 0.4, 0.05);
+        c = mix(src.rgb, k, 0.6);
+        vec3 f = abs(fract(P + 0.5) - 0.5);   // the subtile grid on x and y, the cube levels on h
+        float line = (N.z > 0.5) ? min(f.x, f.y) : ((abs(N.x) > 0.5) ? min(f.y, f.z) : min(f.x, f.z));
+        if (line < 0.03)
+            c = vec3(0.0);
+    }
+    if ((u_debug > 3.5) && moved)
+        c = mix(c, vec3(1.0, 0.0, 1.0), 0.7);   // KFX_DEPTHFX_DEBUG=4: where the rough edges moved a pixel
+    return vec4(c, src.a);
+}
+void main()
+{
+    ivec2 p = clamp(ivec2(floor(v_uv * u_dst_size)), ivec2(0), ivec2(u_dst_size) - 1);
+    ivec2 q = p;
+    if (u_wave > 0.0)
+    {
+        vec4 g = gb(p);
+        if (g.a > 0.5)
+            q = wave_redirect(p, g);
+    }
+    vec4 o = dfx_at(q, q != p);
+    o.a = texelFetch(u_scene, p, 0).a;   // (the heat shimmer's lava mask stays where it was)
+    fragColor = o;
 }
 )glsl";
 

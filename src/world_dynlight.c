@@ -17,6 +17,7 @@
 #include "config_magic.h"
 #include "config_objects.h"
 #include "engine_camera.h"
+#include "engine_lenses.h"
 #include "engine_render.h"
 #include "game_legacy.h"
 #include "game_lghtshdw.h"
@@ -152,6 +153,32 @@ static TbBool add_light(double x, double y, double z, double radius, float r, fl
     long sx, sy, bk, ax, ay, ab, bx2, by2, bb;
     if (!engine_project_point_margin((long)x, (long)y, (long)z, 100000, &sx, &sy, &bk))
         return false;
+    if (lens_mode != 0)
+    {
+        /* Possession (2026-12-04): a perspective view. The level side points below would land anywhere (one toward
+           the camera came out 4-5 times the light's size, and it swung as the camera turned: "spaces light up while
+           moving the camera"); a sphere of this radius at this depth is lens * radius / depth across. A light near the
+           camera fades out before it passes behind it, rather than going out at once. */
+        const double dz = (double)engine_view_depth((long)x, (long)y, (long)z);
+        if (dz <= 64.0)
+            return false;
+        const long ps = (pixel_size > 0) ? pixel_size : 1;
+        float rpx = (float)((double)lens * radius / dz / (double)ps);
+        const float maxr = 2.0f * (float)(view_w + view_h);
+        if (rpx > maxr)
+            rpx = maxr;
+        if (rpx < 2.0f)
+            return false;
+        if ((sx + rpx < 0) || (sy + rpx < 0) || (sx - rpx > view_w) || (sy - rpx > view_h))
+            return false;
+        float near = (float)((dz - 64.0) / (0.5 * radius));
+        near = (near < 0.0f) ? 0.0f : (near > 1.0f) ? 1.0f : near;
+        near = near * near * (3.0f - 2.0f * near);
+        if (strength * near <= 0.003f)
+            return false;
+        RendererAddWorldLight((float)sx, (float)sy, rpx, (int32_t)bk, (float)radius, r, g, b, strength * near);
+        return true;
+    }
     if (!engine_project_point_margin((long)(x + radius), (long)y, (long)z, 100000, &ax, &ay, &ab) ||
         !engine_project_point_margin((long)x, (long)(y + radius), (long)z, 100000, &bx2, &by2, &bb))
         return false;
@@ -190,7 +217,11 @@ void world_dynlight_iso(const struct Camera *cam, long view_cells)
     colour_class(TCls_Effect, cx, cy, reach + 3000.0);
     colour_class(TCls_EffectElem, cx, cy, reach + 3000.0);
     colour_class(TCls_Creature, cx, cy, reach + 3000.0);
-    const float t = (float)(LbTimerClock() % 1000000) / 1000.0f;
+    /* the flicker's and the lava glows' angles, wrapped in doubles (2026-12-05: the seconds restarted every 1000 s,
+     * and every torch and lava glow jumped then) */
+    const double secs = (double)LbTimerClock() / 1000.0;
+    const float a11 = (float)fmod(secs * 11.0, 2.0 * M_PI), a23 = (float)fmod(secs * 23.0, 2.0 * M_PI);
+    const float a17 = (float)fmod(secs * 1.7, 2.0 * M_PI);
     int added = 0;
     /* the engine's lights */
     for (int i = 1; (i < LIGHTS_COUNT) && (added < DL_MAX_LIGHTS); i++)
@@ -208,7 +239,7 @@ void world_dynlight_iso(const struct Camera *cam, long view_cells)
         {
             memcpy(c, light_colour[i], sizeof(c));
             if (light_flicker[i])
-                k *= 0.9f + 0.06f * sinf(t * 11.0f + (float)i * 1.7f) + 0.04f * sinf(t * 23.0f + (float)i * 0.9f);
+                k *= 0.9f + 0.06f * sinf(a11 + (float)i * 1.7f) + 0.04f * sinf(a23 + (float)i * 0.9f);
         }
         if (add_light(lx, ly, (double)lgt->mappos.z.val, (double)lgt->radius * 1.15, c[0], c[1], c[2],
                       0.75f * k * ls, view_w, view_h))
@@ -232,7 +263,9 @@ void world_dynlight_iso(const struct Camera *cam, long view_cells)
                 continue;
             const double x = (double)((gx + 1) * STL_PER_SLB * COORD_PER_STL);
             const double y = (double)((gy + 1) * STL_PER_SLB * COORD_PER_STL);
-            const float pulse = 0.92f + 0.08f * sinf(t * 1.7f + (float)(gx * 7 + gy * 13));
+            /* (each glow's own angle kept small: endless slab numbers are ~5e5, so gx * 7 + gy * 13 was ~1e7, where a
+             * float has 1-radian steps, and the glows' pulse jumped instead of easing) */
+            const float pulse = 0.92f + 0.08f * sinf(a17 + (float)((gx * 7 + gy * 13) % 4096));
             if (add_light(x, y, 160.0, 1700.0, 1.0f, 0.36f, 0.08f, (0.18f + 0.08f * (float)lava) * ls * pulse,
                           view_w, view_h))
                 added++;

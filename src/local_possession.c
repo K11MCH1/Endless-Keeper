@@ -36,6 +36,7 @@
 #include "thing_data.h"
 #include "thing_physics.h"
 #include "net_state.h"
+#include "world_ice.h"
 #include "world_boss_roles.h"
 #include "post_inc.h"
 
@@ -197,14 +198,15 @@ static TbBool step_possession_prediction(struct PossessionPrediction *pred, cons
     } else {
         update_controlled_creature_movement(thing, cctrl);
     }
-    thing->velocity.x.val += cctrl->moveaccel.x.val;
-    thing->velocity.y.val += cctrl->moveaccel.y.val;
-    thing->velocity.z.val += cctrl->moveaccel.z.val;
+    /* as update_creature: the step, or on ice the slide (world_ice.c) */
     const struct Coord3d prevpos = thing->mappos;
+    const TbBool sliding = creature_ice_walk(thing, cctrl, true, pred->turn);
     struct Coord3d pos;
     if (get_creature_move_position(thing, &pos, false)) {
         thing->mappos = pos;
     }
+    if (sliding)
+        creature_ice_after_move(thing, cctrl, &prevpos);
     update_creature_move_distance(thing, cctrl, &prevpos);
     slow_down_controlled_creature(cctrl);
     thing->floor_height = get_thing_height_at(thing, &thing->mappos);

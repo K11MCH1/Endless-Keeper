@@ -28,6 +28,7 @@
 #include "gui_soundmsgs.h"
 #include "bflib_joyst.h"
 #include "world_pages.h"
+#include "world_progress.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -146,6 +147,10 @@ void player_add_offmap_gold(PlayerNumber plyr_idx, GoldAmount value)
     // If we're removing gold instead of adding, make sure we won't remove too much
     if ((value < 0) && (dungeon->offmap_money_owned < -value)) {
         value = -dungeon->offmap_money_owned;
+    }
+    // Endless worlds: no more than the gold cap (2026-12-05)
+    if ((value > 0) && (value > world_gold_room_left(plyr_idx))) {
+        value = world_gold_room_left(plyr_idx);
     }
     dungeon->offmap_money_owned += value;
     dungeon->total_money_owned += value;

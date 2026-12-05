@@ -64,6 +64,18 @@ final class ConfigWriter {
             startup.append(startup.length() > 0 ? " " : "").append("INTRO");
         v.put("STARTUP", startup.toString());
         v.put("CREATURE_STATUS_SIZE", Integer.toString(s.integer("creature_status_size")));
+        v.put("HEAT_SHIMMER", s.get("heat_shimmer"));
+        v.put("DYNAMIC_LIGHTING", s.get("dynamic_lighting"));
+        v.put("DEPTH_SHADOWS", s.get("depth_shadows"));
+        v.put("WALL_RIMS", s.get("wall_rims"));
+        v.put("ROUGH_EDGES", s.get("rough_edges"));
+        v.put("HIDE_TILE_GRID", s.get("hide_tile_grid"));
+        v.put("DARK_WALL_SIDES", s.get("dark_wall_sides"));
+        v.put("LAVA_SHADER", s.get("lava_shader"));
+        v.put("WATER_SHADER", s.get("water_shader"));
+        v.put("ICE_SHADER", s.get("ice_shader"));
+        v.put("ICE_EDGES", s.get("ice_edges"));
+        v.put("CREATURE_MODELS", s.get("creature_models"));
         v.put("SPRITE_UPSCALING", "UPSCALED".equals(s.get("sprite_upscaling")) ? "UPSCALED" : "ORIGINAL");
         v.put("WINDOW_STYLE", "CLASSIC".equals(s.get("window_style")) ? "CLASSIC" : "MODERN");
         v.put("UI_SCALE", Integer.toString(s.integer("ui_scale")));

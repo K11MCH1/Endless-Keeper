@@ -412,8 +412,12 @@ struct Game {
     uint8_t world_room_researching[PLAYERS_MAX]; /* 1 + the entry whose next level the Library researches now, 0 none */
     uint16_t world_room_xp[PLAYERS_MAX][32];     /* Amenity Mastery: each entry's bar (here so that thin clients get it) */
     uint8_t world_workshop_researching[PLAYERS_MAX]; /* 1 + the trap or door entry the Workshop levels (its window), 0 none */
+    uint8_t world_level_off[PLAYERS_MAX]; /* the windows' upgrading switches (2026-12-05): bit 0 the Library's off, bit 1 the
+                                             Workshop's (saved in AMX1; here so thin clients get it) */
     uint8_t world_workshop_classic;  /* 1: traps and doors the stock way (the launcher's Gameplay option off; set by the
                                         host or the single player each turn, world_workshop.c; here so thin clients get it) */
+    uint8_t world_virtue_event;      /* 1: a creature's new virtue comes as an Information event (the launcher's Gameplay
+                                        option VIRTUE_NOTICES; set by the host or the single player each turn, world_misdeeds.c) */
     /* Misdeeds: the records live on the server. For each player, the record of the creature their query panel shows
        (0: none), copied here by the server so that a thin client's Rap Sheet has it. */
     uint16_t world_misdeed_view_thing[PLAYERS_MAX];

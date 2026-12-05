@@ -2,8 +2,8 @@
 // Free implementation of Bullfrog's Dungeon Keeper strategy game.
 /******************************************************************************/
 /** @file world_level_window.c
- *     Endless worlds: the Library's spellbook and the Rooms & Spells To Level window; the Workshop's trap box and the
- *     Workshop Doors & Traps Leveling window.
+ *     Endless worlds: the Library's spellbook and the Library Upgrades window (once Rooms & Spells To Level); the Workshop's trap box and the
+ *     Workshop Upgrades window (once Workshop Doors & Traps Leveling); each with an upgrading switch (2026-12-05).
  * @par Purpose:
  *     The user, 2026-11-22: "When hovering over the Library with the hand an animated icon of a spellbook will appear
  *     in the middle of the Library. [...] The spellbook flies up from the ground to above the Library in the middle,
@@ -78,6 +78,7 @@
 #include "world_creature_window.h"
 #include "world_keeper_panel.h"
 #include "world_progress.h"
+#include "world_side_panel.h"
 #include "world_stream.h"
 #include "thing_creature.h"
 #include "thing_list.h"
@@ -97,22 +98,30 @@
    Molten look, ui_molten.c). Rooms on the left, spells on the right, four cells a row: an icon in a well, its level
    and its bar under it; the one the Library levels now is lit and flashes. (The foot that said so in words, with its
    bar, was left out: the user, "this part can be left out. Its redundant".) lw_place sets the scale. */
+/* (2026-12-05, the user: the icons "as small as the icons on the left-side main panel": a cell's well is the side
+   panel's cell on the screen (lw_geometry), and the window is as large as its cells need; the title is "Library
+   Upgrades" / "Workshop Upgrades", with the upgrading switch under it) */
 #define LW_E 28.0f
-#define LW_W 808.0f
-#define LW_H 514.0f
+#define LW_W lw_w
+#define LW_H lw_h
 #define LW_TOP 70.0f                 /* the rule under the title */
-#define LW_ICON 76.0f                /* a cell's well */
-#define LW_GAP_X 16.0f
-#define LW_ROW 128.0f                /* a cell's height and the room under it */
+#define LW_SWITCH_Y (LW_TOP + 16.0f) /* the upgrading switch's row */
+#define LW_SWITCH_H 30.0f
+#define LW_HEAD_Y (LW_TOP + 62.0f)   /* the columns' headings */
+#define LW_ICON lw_cell              /* a cell's well */
+#define LW_GAP_X 18.0f
+#define LW_ROW (lw_cell + 52.0f)     /* a cell's height and the room under it */
 #define LW_COLS 4
 #define LW_COL_W (LW_COLS * LW_ICON + (LW_COLS - 1) * LW_GAP_X)
 #define LW_ROOMS_X LW_E
 #define LW_SPELLS_X (LW_W - LW_E - LW_COL_W)
-#define LW_GRID_Y 118.0f
+#define LW_GRID_Y (LW_HEAD_Y + 34.0f)
 #define LW_ROOMS 10
 #define LW_SPELLS 7
 #define LW_SPELL_BASE 100            /* a cell's lval: rooms 0-9, spells 100-106 */
 #define LW_BUTTONS (2 + LW_ROOMS + LW_SPELLS)
+#define LW_SWITCH LW_BUTTONS         /* the upgrading switch's button (2026-12-05) */
+#define LW_ALL (LW_BUTTONS + 1)
 
 /* the book */
 #define LB_ANIM 777                  /* the Library's spellbooks' keeper sprite (objects.cfg SPELLBOOK_*) */
@@ -125,9 +134,10 @@
 static int lw_mode = 0;              /* 0 the Library's window, 1 the Workshop's (2026-12-01) */
 static int lb_mode = 0;              /* the room the floating icon is over: 0 a Library (the book), 1 a Workshop (the box) */
 static float lw_u = 1.0f;            /* pixels per design unit */
+static float lw_cell = 76.0f, lw_w = 808.0f, lw_h = 514.0f; /* the cells' wells and the window, in design units */
 static int lw_px, lw_py, lw_pw, lw_ph, lw_margin;
 static struct UmHost lw_host, lw_tip_host;
-static struct GuiButton *lw_btn[LW_BUTTONS];
+static struct GuiButton *lw_btn[LW_ALL];
 static int lw_hover = -1;            /* the cell the mouse is on (its lval), -1 none */
 static int lw_test_hover = -1;       /* the test hook's */
 /* icons as true-colour pictures, made once a sprite */
@@ -176,6 +186,14 @@ static void lw_rect(int n, float *r)
         r[3] = 38.0f;
         return;
     }
+    if (n == LW_SWITCH)
+    {
+        r[0] = LW_E;
+        r[1] = LW_SWITCH_Y;
+        r[2] = 250.0f;
+        r[3] = LW_SWITCH_H;
+        return;
+    }
     const int lval = lw_lval_of(n);
     if (lval < 0)
         return;
@@ -189,15 +207,32 @@ static void lw_rect(int n, float *r)
 
 /** The window's scale and place: in the middle of the safe area, as large as fits, on a computer no larger than the
  *  screen's height / 720 a unit (as the Keeper panel). */
+/** The cells and the window in design units at scale u: a well as large on the screen as the side panel's cell
+ *  (40 of its units, its icon filling 74% as here), within 34..76 units. */
+static void lw_geometry(float u)
+{
+    const float cell_px = 40.0f * world_side_hud_unit();
+    lw_cell = max(34.0f, min(76.0f, floorf(cell_px / max(u, 0.1f) + 0.5f)));
+    const float title = 2.0f * LW_E + 130.0f + 330.0f; /* (the longer title at its size, and Close) */
+    lw_w = max(title, max(620.0f, 2.0f * LW_E + 2.0f * LW_COL_W + 56.0f));
+    lw_h = LW_GRID_Y + 2.0f * LW_ROW + lw_cell + 36.0f + LW_E;
+}
+
 static void lw_place(struct GuiMenu *gmnu)
 {
     const int sx0 = ui_safe_left, sy0 = ui_safe_top;
     const int sw = max(64, ui_safe_right_edge() - ui_safe_left), sh = max(64, ui_safe_bottom_edge() - ui_safe_top);
-    float u = min((float)sw * 0.92f / LW_W, (float)sh * 0.92f / LW_H);
+    float u = 1e9f;
 #ifndef __ANDROID__
-    u = min(u, (float)MyScreenHeight / 720.0f * (float)ui_scale_percent / 100.0f); /* (UI_SCALE) */
+    u = (float)MyScreenHeight / 720.0f * (float)ui_scale_percent / 100.0f; /* (UI_SCALE) */
 #endif
+    for (int pass = 0; pass < 2; pass++)
+    {
+        lw_geometry(min(u, 8.0f));
+        u = min(u, min((float)sw * 0.92f / LW_W, (float)sh * 0.92f / LW_H));
+    }
     lw_u = max(0.72f, u);
+    lw_geometry(lw_u);
     lw_pw = (int)(LW_W * lw_u + 0.5f);
     lw_ph = (int)(LW_H * lw_u + 0.5f);
     const struct UmStyle st = {lw_u, um_host_flat()};
@@ -210,7 +245,7 @@ static void lw_place(struct GuiMenu *gmnu)
     gmnu->height = lw_ph;
     int n = 0;
     memset(lw_btn, 0, sizeof(lw_btn));
-    for (int i = 0; (i < ACTIVE_BUTTONS_COUNT) && (gmnu->buttons != NULL) && (n < LW_BUTTONS); i++)
+    for (int i = 0; (i < ACTIVE_BUTTONS_COUNT) && (gmnu->buttons != NULL) && (n < LW_ALL); i++)
     {
         struct GuiButton *gbtn = &active_buttons[i];
         if (((gbtn->flags & LbBtnF_Active) == 0) || (gbtn->gmenu_idx != gmnu->number))
@@ -266,7 +301,7 @@ static void lw_open(int mode)
                 lw_place(get_active_menu(num));
         }
     }
-    SYNCLOG("World: the %s window opens", lw_mode ? "Workshop Doors & Traps Leveling" : "Rooms & Spells To Level");
+    SYNCLOG("World: the %s window opens", lw_mode ? "Workshop Upgrades" : "Library Upgrades");
 }
 
 void world_level_window_close(void)
@@ -318,7 +353,7 @@ static const unsigned char *lw_icon(const struct WorldLevelEntry *e, int *w, int
 
 static TbBool lw_hot(int n)
 {
-    if ((n < 0) || (n >= LW_BUTTONS) || (lw_btn[n] == NULL) || (lw_btn[n]->width <= 0))
+    if ((n < 0) || (n >= LW_ALL) || (lw_btn[n] == NULL) || (lw_btn[n]->width <= 0))
         return false;
     const int lval = lw_lval_of(n);
     if ((lw_test_hover >= 0) && (lval == lw_test_hover))
@@ -366,6 +401,9 @@ static int lw_parts(struct UmPart *pt)
     lw_rect(1, r);
     um_part(pt, &n, u, m, r[0], r[1], r[2], r[3], 16.0f,
         um_hash("close %d %d", (int)lw_hot(1), (int)(lw_hot(1) && (lbDisplay.MLeftButton != 0))));
+    lw_rect(LW_SWITCH, r);
+    um_part(pt, &n, u, m, r[0], r[1], LW_W - 2.0f * LW_E, r[3], 8.0f,
+        um_hash("switch %d %d", (int)world_leveling_on(my_player_number, lw_mode), (int)lw_hot(LW_SWITCH)));
     TbBool any = false;
     for (int b = 2; b < LW_BUTTONS; b++)
     {
@@ -393,16 +431,16 @@ static void lw_paint(TbBool base)
 #define S(v) ((v) * u)
     if (base)
     {
-        const char *title = lw_mode ? "Workshop Doors & Traps Leveling" : "Rooms & Spells To Level";
+        const char *title = lw_mode ? "Workshop Upgrades" : "Library Upgrades";
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(26.0f), 0.0f, S(LW_W - 2 * LW_E - 130.0f), title), X(LW_E), Y(18.0f),
             S(LW_W - 2 * LW_E - 130.0f), S(38.0f), 0, UM_BRIGHT, 0.0f, !st->flat, title);
         um_rule(c, st, X(LW_E), Y(LW_TOP), X(LW_W - LW_E));
-        um_heading(c, st, X(LW_ROOMS_X), Y(LW_TOP + 14.0f), S(22.0f), S(16.0f), lw_mode ? "Traps" : "Rooms");
-        um_heading(c, st, X(LW_SPELLS_X), Y(LW_TOP + 14.0f), S(22.0f), S(16.0f), lw_mode ? "Doors" : "Spells");
+        um_heading(c, st, X(LW_ROOMS_X), Y(LW_HEAD_Y), S(22.0f), S(16.0f), lw_mode ? "Traps" : "Rooms");
+        um_heading(c, st, X(LW_SPELLS_X), Y(LW_HEAD_Y), S(22.0f), S(16.0f), lw_mode ? "Doors" : "Spells");
         /* the line between the two sides */
         const float divx = (LW_ROOMS_X + LW_COL_W + LW_SPELLS_X) * 0.5f;
         const float t = max(1.0f, floorf(S(0.75f) + 0.5f));
-        ui_fill_rrect(c, X(divx), Y(LW_TOP + 16.0f), X(divx) + t, Y(LW_H - LW_E), 0.0f,
+        ui_fill_rrect(c, X(divx), Y(LW_HEAD_Y + 2.0f), X(divx) + t, Y(LW_H - LW_E), 0.0f,
             st->flat ? UIC(64, 46, 26, 255) : UIC(255, 214, 170, 0), st->flat ? UIC(64, 46, 26, 255) : UIC(255, 214, 170, 50), false);
         for (int n = 2; n < LW_BUTTONS; n++)
         {
@@ -421,6 +459,31 @@ static void lw_paint(TbBool base)
         um_button(c, st, X(r[0]), Y(r[1]), X(r[0] + r[2]), Y(r[1] + r[3]), UmB_Normal,
             lw_hot(1) ? ((lbDisplay.MLeftButton != 0) ? UmS_Down : UmS_Hot) : UmS_Normal, S(16.0f), "Close");
     }
+    {
+        /* the upgrading switch (as the Social screen's): on, the workers level what is chosen for a fee */
+        float r[4];
+        lw_rect(LW_SWITCH, r);
+        const TbBool on = world_leveling_on(my_player_number, lw_mode), hot = lw_hot(LW_SWITCH);
+        const float sx0 = X(r[0]), sy0 = Y(r[1]), sx1 = sx0 + S(56.0f), sy1 = Y(r[1] + r[3]), rr = (sy1 - sy0) * 0.5f;
+        if (on)
+            ui_fill_rrect(c, sx0, sy0, sx1, sy1, st->flat ? 0.0f : rr, UIC(255, 150, 70, 255), UIC(200, 80, 30, 255), false);
+        else
+            ui_fill_rrect(c, sx0, sy0, sx1, sy1, st->flat ? 0.0f : rr, UIC(60, 44, 36, 255), UIC(40, 30, 24, 255), false);
+        ui_stroke_rrect(c, sx0, sy0, sx1, sy1, st->flat ? 0.0f : rr, 1.0f, hot ? UM_GOLD_HI : UIC(255, 214, 170, 70));
+        const float kx = on ? sx1 - rr : sx0 + rr, kr = rr - S(3.0f);
+        if (!st->flat)
+            ui_shadow_rrect(c, kx - kr, sy0 + rr - kr, kx + kr, sy0 + rr + kr, kr, S(4.0f), S(1.0f), UIC(0, 0, 0, 120));
+        ui_fill_rrect(c, kx - kr, sy0 + rr - kr, kx + kr, sy0 + rr + kr, st->flat ? 0.0f : kr, UIC(255, 244, 222, 255),
+            UIC(214, 196, 168, 255), false);
+        const char *label = on ? "Upgrading: On" : "Upgrading: Off";
+        ui_text_box(c, UiF_Body, S(17.0f), sx1 + S(14.0f), sy0, S(r[2] - 70.0f), sy1 - sy0, 0, on ? UM_TEXT : UM_DIM, 0.0f, !st->flat, label);
+        /* what it costs, at the row's right (the fee, 2026-12-05) */
+        const char *note = on ? "Upgrading costs the Training Room's fee" : "Workers only research and manufacture";
+        const float nx0 = X(r[0] + r[2] + 10.0f), nx1 = X(LW_W - LW_E);
+        if (nx1 - nx0 > S(80.0f))
+            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(14.0f), 0.0f, nx1 - nx0, note), nx0, sy0, nx1 - nx0, sy1 - sy0, 2, UM_DIM,
+                0.0f, !st->flat, note);
+    }
     const TbBool blink = lw_blink();
     for (int n = 2; n < LW_BUTTONS; n++)
     {
@@ -438,16 +501,11 @@ static void lw_paint(TbBool base)
         const unsigned char *icon = e.owned ? lw_icon(&e, &iw, &ih) : NULL;
         if (icon != NULL)
         {
-            /* the icon as large as fits in the well at a whole number of its pixels, kept sharp */
-            const float room = S(LW_ICON * 0.78f);
-            const int k = max(1, (int)floorf(room / (float)max(iw, ih)));
-            const float fit = (k * max(iw, ih) >= (int)(room * 0.75f)) ? (float)k : room / (float)max(iw, ih);
-            const int dw = (int)((float)iw * fit), dh = (int)((float)ih * fit);
-            const int dx = (int)((x0 + x1 - (float)dw) * 0.5f), dy = (int)((y0 + y1 - (float)dh) * 0.5f);
-            /* (the chosen one flashes as the panel's chosen icon: its own pixels brighter) */
-            ui_image_gain(c, dx, dy, dw, dh, icon, iw, ih, (e.focus && blink) ? 1.45f : 1.0f);
+            /* the icon as the side panel draws it in its cell (the same size on the screen, 2026-12-05); the chosen one
+               flashes as the panel's chosen icon: its own pixels brighter */
+            um_icon_draw(c, lw_icon_sprite(&e), x0, y0, x1, y1, 0.74f, (e.focus && blink) ? 1.45f : 1.0f);
         } else
-            ui_text_box(c, UiF_Head, S(36.0f), x0, y0, x1 - x0, y1 - y0, 1, UIC(160, 146, 122, 110), 0.0f, false, "?");
+            ui_text_box(c, UiF_Head, S(LW_ICON * 0.46f), x0, y0, x1 - x0, y1 - y0, 1, UIC(160, 146, 122, 110), 0.0f, false, "?");
         um_frame(c, st, x0, y0, x1, y1, rad, hot || e.focus);
         /* its level and the bar towards the next */
         char line[32];
@@ -496,7 +554,7 @@ static void lw_background(struct GuiMenu *gmnu)
         struct WorldLevelEntry e = {0};
         cells = cells * 2 + (int)lw_entry_of(lw_lval_of(n), &e);
     }
-    snprintf(bkey, sizeof(bkey), "%.4f %d %d", (double)lw_u, cells, lw_mode);
+    snprintf(bkey, sizeof(bkey), "%.4f %d %d %.1f %.1f", (double)lw_u, cells, lw_mode, (double)lw_cell, (double)lw_w);
     TbBool full = um_host_begin(&lw_host, cw, ch, bkey);
     unsigned long base_ms = 0;
     if (um_host_base_begin(&lw_host, bkey))
@@ -538,6 +596,14 @@ static void lw_close_click(struct GuiButton *gbtn)
 {
     (void)gbtn;
     world_level_window_close();
+}
+
+static void lw_switch_click(struct GuiButton *gbtn)
+{
+    (void)gbtn;
+    const TbBool on = world_leveling_on(my_player_number, lw_mode);
+    set_players_packet_action(get_my_player(), PckA_WorldLevelFocus, (long)(WRL_LEVEL_SWITCH + lw_mode * 2 + (on ? 0 : 1)), 0, 0, 0);
+    SYNCLOG("World: the %s's upgrading switched %s (in the window)", lw_mode ? "Workshop" : "Library", on ? "off" : "on");
 }
 
 static void lw_cell_click(struct GuiButton *gbtn)
@@ -665,6 +731,14 @@ static void lwc_rect(int n, int *r)
         r[3] = 24;
         return;
     }
+    if (n == LW_SWITCH)
+    {
+        r[0] = LWC_EDGE;
+        r[1] = 12;
+        r[2] = 100;
+        r[3] = 24;
+        return;
+    }
     const int lval = lw_lval_of(n);
     if (lval < 0)
         return;
@@ -691,7 +765,7 @@ static void lwc_place(struct GuiMenu *gmnu)
     gmnu->pos_y = (sh - gmnu->height - orn_top - orn_bottom) / 2 + orn_top;
     int n = 0;
     memset(lw_btn, 0, sizeof(lw_btn));
-    for (int i = 0; (i < ACTIVE_BUTTONS_COUNT) && (gmnu->buttons != NULL) && (n < LW_BUTTONS); i++)
+    for (int i = 0; (i < ACTIVE_BUTTONS_COUNT) && (gmnu->buttons != NULL) && (n < LW_ALL); i++)
     {
         struct GuiButton *gbtn = &active_buttons[i];
         if (((gbtn->flags & LbBtnF_Active) == 0) || (gbtn->gmenu_idx != gmnu->number))
@@ -742,7 +816,7 @@ static void lwc_background(struct GuiMenu *gmnu)
 #define U(v) ((v) * upp / 16)
     const int gx = gmnu->pos_x, gy = gmnu->pos_y;
     world_window_frame(gx, gy, gmnu->width, gmnu->height, upp);
-    world_window_display(gx + U(130), gy + U(16), U(LWC_W - 260), U(18), 1, lw_mode ? "Doors & Traps Leveling" : "Rooms & Spells To Level");
+    world_window_display(gx + U(130), gy + U(16), U(LWC_W - 260), U(18), 1, lw_mode ? "Workshop Upgrades" : "Library Upgrades");
     const TbPixel rule = world_window_ink(WwI_Rule);
     const int lw = max((upp + 8) / 32, 1);
     LbDrawBox(gx + U(LWC_EDGE), gy + U(LWC_TOP - 6), U(LWC_W - 2 * LWC_EDGE), lw, rule);
@@ -787,7 +861,8 @@ static void lwc_close_draw(struct GuiButton *gbtn)
         draw_lit_bar64k(gbtn->scr_pos_x - rim, gbtn->scr_pos_y - rim, bu, gbtn->width + rim);
     }
     world_window_display(gbtn->scr_pos_x + gbtn->height / 2, gbtn->scr_pos_y + (gbtn->height - cap) / 2,
-        gbtn->width - gbtn->height, cap, 1, "Close");
+        gbtn->width - gbtn->height, cap, 1, (gbtn == lw_btn[LW_SWITCH]) ?
+        (world_leveling_on(my_player_number, lw_mode) ? "Upgrade On" : "Upgrade Off") : "Close");
 }
 
 static void lwc_cell_draw(struct GuiButton *gbtn)
@@ -903,7 +978,7 @@ static void lw_button_draw(struct GuiButton *gbtn)
 {
     if (window_style != WinStyle_Classic)
         return;
-    if ((lw_btn[1] == gbtn) && (gbtn->content.lval == 0))
+    if (((lw_btn[1] == gbtn) || (lw_btn[LW_SWITCH] == gbtn)) && (gbtn->content.lval == 0))
         lwc_close_draw(gbtn);
     else if (lw_btn[0] != gbtn)
         lwc_cell_draw(gbtn);
@@ -920,11 +995,12 @@ static struct GuiButtonInit world_level_window_buttons[] = {
   LW_BTN(lw_close_click, NULL, 0),
   LW_ROOM(0), LW_ROOM(1), LW_ROOM(2), LW_ROOM(3), LW_ROOM(4), LW_ROOM(5), LW_ROOM(6), LW_ROOM(7), LW_ROOM(8), LW_ROOM(9),
   LW_SPELL(0), LW_SPELL(1), LW_SPELL(2), LW_SPELL(3), LW_SPELL(4), LW_SPELL(5), LW_SPELL(6),
+  LW_BTN(lw_switch_click, NULL, 0),
   {              -1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, {.lval = 0}, 0, NULL },
 };
 
 struct GuiMenu world_level_window_menu =
- { GMnu_LEVEL_WINDOW, 0, 1, world_level_window_buttons, POS_GAMECTR, POS_GAMECTR, (int)LW_W, (int)LW_H, lw_background, 0, NULL, NULL, 0, 0, 0,};
+ { GMnu_LEVEL_WINDOW, 0, 1, world_level_window_buttons, POS_GAMECTR, POS_GAMECTR, 808, 514, lw_background, 0, NULL, NULL, 0, 0, 0,};
 
 void world_level_window_draw_last(void)
 {
@@ -1337,5 +1413,21 @@ void world_level_window_turn(void)
     {
         lw_test_hover = -1;
         world_level_window_close();
+    }
+    /* KFX_WORLD_LEVELOFF (any value): the window's switch clicked off at +180 and on again at +300; every 40 turns from
+       +170 to +420 the log says whether the Library levels anything, its research and the treasury (off: research goes
+       on, no level work and no fee) */
+    if (getenv("KFX_WORLD_LEVELOFF") != NULL)
+    {
+        const long dt = t - lw_test_at;
+        if ((dt == 180) || (dt == 300))
+            lw_switch_click(NULL);
+        if ((dt >= 170) && (dt <= 420) && (((dt - 170) % 40) == 0))
+        {
+            const struct Dungeon *dungeon = get_my_dungeon();
+            SYNCLOG("World: level window test: +%ld: upgrading %s, leveling job %d, research %ld, treasury %ld", dt,
+                world_leveling_on(my_player_number, 0) ? "on" : "off", world_level_focus(my_player_number),
+                (long)dungeon->research_progress, (long)dungeon->total_money_owned);
+        }
     }
 }

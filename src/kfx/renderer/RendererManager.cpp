@@ -584,11 +584,31 @@ void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, 
         world->AddLight(sx, sy, radius_px, bucket, radius_world, r, g, b, strength);
 }
 
-void RendererSetWaterMap(const float* m6)
+void RendererSetWaterMap(const float* m9)
 {
     IWorldViewRenderer* world = active_world_renderer();
     if (world != nullptr)
-        world->SetWaterMap(m6);
+        world->SetWaterMap(m9);
+}
+
+int RendererCreatureMeshesAvailable(void)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    return ((world != nullptr) && world->CreatureMeshesAvailable()) ? 1 : 0;
+}
+
+void RendererSubmitCreatureMesh(const struct CreatureMeshDraw* d)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    if ((world != nullptr) && (d != nullptr))
+        world->AddCreatureMesh(*d);
+}
+
+void RendererSubmitCursorCreatureMesh(const struct CreatureMeshDraw* d)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    if ((world != nullptr) && (d != nullptr))
+        world->AddCursorCreatureMesh(*d);
 }
 
 void RendererBeginWorldSpriteCapture(int32_t bucket_idx)

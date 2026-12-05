@@ -47,6 +47,11 @@ TbBool chat_box_icon_button(const struct GuiButton *gbtn);
 /** The event slot an event button shows. */
 long event_button_slot(const struct GuiButton *gbtn);
 void chat_box_icon_draw(struct GuiButton *gbtn);
+/** The modern event column's chat icon (world_side_panel.c): the keeper's head (a panel sprite), lit while the box is
+ *  open, the head hidden in a blink's off half while new lines wait. */
+long chat_box_icon_sprite(void);
+TbBool chat_box_icon_lit(void);
+TbBool chat_box_icon_face_hidden(void);
 void chat_box_icon_click(struct GuiButton *gbtn);
 void chat_box_icon_maintain(struct GuiButton *gbtn);
 

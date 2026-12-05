@@ -89,6 +89,42 @@ final class Settings {
         bool("graphics", "Display", "show_fps", false, "Show FPS counter", "Android overlay with the measured frame rate.");
         bool("graphics", "Display", "second_screen_map", true, "Map on second screen",
                 "On devices with a second built-in screen (Retroid Pocket Duo): the level map shows there; touch it to move the camera.");
+        choice("graphics", "Effects", "heat_shimmer", "OFF", "Heat shimmer",
+                "The air above lava wavers.",
+                "OFF|Off", "LOW|Low", "MEDIUM|Medium", "HIGH|High");
+        choice("graphics", "Effects", "dynamic_lighting", "OFF", "Dynamic lighting",
+                "Coloured lights from torches, spells and lava (lava then lights its walls).",
+                "OFF|Off", "LOW|Low", "MEDIUM|Medium", "HIGH|High");
+        choice("graphics", "Effects", "depth_shadows", "OFF", "Depth shadows",
+                "Shadows at the feet of walls and in gaps.",
+                "OFF|Off", "LOW|Low", "MEDIUM|Medium", "HIGH|High");
+        choice("graphics", "Effects", "wall_rims", "OFF", "Rounded wall rims",
+                "Lit, rounded edges on wall tops.",
+                "OFF|Off", "LOW|Low", "MEDIUM|Medium", "HIGH|High");
+        choice("graphics", "Effects", "rough_edges", "OFF", "Rough wall edges",
+                "Worn, uneven rock edges.",
+                "OFF|Off", "LOW|Low", "MEDIUM|Medium", "HIGH|High");
+        choice("graphics", "Effects", "hide_tile_grid", "OFF", "Hide the tile grid",
+                "Softens the seams between wall tiles.",
+                "OFF|Off", "LOW|Low", "MEDIUM|Medium", "HIGH|High");
+        choice("graphics", "Effects", "dark_wall_sides", "OFF", "Wall sides as dark gaps",
+                "Darkens the sides of walls.",
+                "OFF|Off", "LOW|Low", "MEDIUM|Medium", "HIGH|High");
+        choice("graphics", "Effects", "lava_shader", "ORIGINAL", "Lava",
+                "Shader: lava drawn as a flowing molten surface (pixel keeps the tiles' pixel size).",
+                "ORIGINAL|Original", "PIXEL|Shader (pixel)", "SMOOTH|Shader (smooth)");
+        choice("graphics", "Effects", "water_shader", "ORIGINAL", "Water surface",
+                "Rippled: water drawn as a rippling surface, and splashes take the water's colour.",
+                "ORIGINAL|Original", "RIPPLED|Rippled");
+        choice("graphics", "Effects", "ice_shader", "TEXTURED", "Ice",
+                "Textured: the Ice slab drawn as frosted ice, told apart from snow. Original: the game's own tiles.",
+                "TEXTURED|Textured", "ORIGINAL|Original");
+        choice("graphics", "Effects", "ice_edges", "ON", "Ice and snow edges",
+                "Ice and snow blend into the floors next to them (needs Ice: Textured).",
+                "ON|On", "OFF|Off");
+        choice("graphics", "Effects", "creature_models", "OFF", "3D creatures",
+                "On: creatures that have a 3D model (so far the Imp) are drawn as it, animated. Off: the game's own sprites.",
+                "OFF|Off", "ON|On");
         choice("graphics", "Interface", "safe_area", "auto", "Screen safe area",
                 "Keeps the side panel, the minimap, the clock and the other buttons clear of rounded screen corners and "
                         + "the camera hole. The 3D view still fills the whole screen.",

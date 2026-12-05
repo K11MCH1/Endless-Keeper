@@ -40,6 +40,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include <math.h>
 #include "world_migrate.h"
 
 #include <string.h>
@@ -1690,6 +1691,51 @@ static void wm_test_turn(void)
             cammed = world_local_camera_to_heart();
             done_at = (long)game.play_gameturn;
             SYNCLOG("World: migration test: done at turn %ld; the camera to the Heart", (long)game.play_gameturn);
+            /* KFX_WORLD_MIGRATEPORTAL (any value): a second portal of this keeper's is built 4 slabs east of the new home;
+               the log says which portal its creatures come through before and after (the nearest to the Heart once it
+               has moved: the user, 2026-12-05) */
+            const struct Thing *heart = get_player_soul_container(tp);
+            if ((getenv("KFX_WORLD_MIGRATEPORTAL") != NULL) && thing_exists(heart))
+            {
+                for (int k = 0; k < 2; k++)
+                {
+                    if (k == 1)
+                    {
+                        const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num) + 4, hy = subtile_slab(heart->mappos.y.stl.num);
+                        int made = 0;
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dx = -1; dx <= 1; dx++)
+                            {
+                                place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), tp, 0);
+                                if (!room_is_invalid(place_room(tp, (RoomKind)get_id(room_desc, "ENTRANCE"), slab_subtile_center(hx + dx),
+                                    slab_subtile_center(hy + dy))))
+                                    made++;
+                            }
+                        SYNCLOG("World: migration test: a portal of %d slabs built 4 slabs east of the new home (nearer than the main portal)", made);
+                    }
+                    int portals = 0;
+                    long far = 0;
+                    for (long ri = 1; ri < ROOMS_COUNT; ri++)
+                    {
+                        const struct Room *room = room_get(ri);
+                        if (!room_exists(room) || (room->owner != tp) || !room_role_matches(room->kind, RoRoF_CrPoolSpawn))
+                            continue;
+                        portals++;
+                        const long dx = (long)room->central_stl_x - heart->mappos.x.stl.num, dy = (long)room->central_stl_y - heart->mappos.y.stl.num;
+                        far = max(far, (long)sqrt((double)(dx * dx + dy * dy)) / STL_PER_SLB);
+                    }
+                    const struct Room *sp = world_spawn_portal(tp);
+                    long d = -1;
+                    if (!room_is_invalid(sp))
+                    {
+                        const long dx = (long)sp->central_stl_x - heart->mappos.x.stl.num, dy = (long)sp->central_stl_y - heart->mappos.y.stl.num;
+                        d = (long)sqrt((double)(dx * dx + dy * dy)) / STL_PER_SLB;
+                    }
+                    SYNCLOG("World: migration test: %s: %d portals (the farthest %ld slabs from the Heart); creatures come through "
+                        "room %d, %ld slabs from the Heart (moved %d)", (k == 0) ? "before" : "after the new portal", portals, far,
+                        room_is_invalid(sp) ? -1 : (int)sp->index, d, (int)game.world_migration[tp].moved);
+                }
+            }
         }
         /* where the creatures are: at the end of the carry, then every 30 seconds (in 12 slabs of the Heart, of all) */
         if ((tp >= 0) && (((long)game.play_gameturn == at + 300) || ((long)game.play_gameturn == at + 700) || ((done_at >= 0) && ((((long)game.play_gameturn - done_at) % 600) == 0))))

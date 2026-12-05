@@ -42,6 +42,7 @@
 #include "world_stream.h"
 #include "world_pages.h"
 #include <math.h>
+#include "world_ice.h"
 #include "post_inc.h"
 
 #define EDGEFIT_LEN           64
@@ -1919,6 +1920,10 @@ static void edgelen_init(void)
 
 static TbBool ariadne_creature_reached_position(const struct Thing *thing, const struct Coord3d *pos)
 {
+    const MapCoordDelta reach = creature_ice_reach(thing); /* Endless: sliding on ice, near is enough (world_ice.c) */
+    if (reach > 0)
+        return (abs((int32_t)thing->mappos.x.val - (int32_t)pos->x.val) <= reach)
+            && (abs((int32_t)thing->mappos.y.val - (int32_t)pos->y.val) <= reach);
     if (thing->mappos.x.val != pos->x.val)
     return false;
     if (thing->mappos.y.val != pos->y.val)

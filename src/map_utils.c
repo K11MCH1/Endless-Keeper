@@ -32,6 +32,7 @@
 #include "game_merge.h"
 #include "game_legacy.h"
 #include "world_pages.h"
+#include "world_ice.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -594,7 +595,7 @@ long pos_move_in_direction_to_unowned_filled_or_water(struct Coord3d *mvpos, uns
         struct Map* mapblk = get_map_block_at(stl_x, stl_y);
         if ((!slabst->is_diggable) || (slb->kind == SlbT_GEMS) || (((mapblk->flags & SlbAtFlg_Filled) != 0) && (slabmap_owner(slb) != plyr_idx)) || (slb->kind == SlbT_WATER))
         {
-            if (((slb->kind != SlbT_CLAIMED) || (slabmap_owner(slb) != plyr_idx)) && (slb->kind != SlbT_PATH)) {
+            if (((slb->kind != SlbT_CLAIMED) || (slabmap_owner(slb) != plyr_idx)) && !slab_kind_is_unowned_floor(slb->kind)) {
                 break;
             }
         }

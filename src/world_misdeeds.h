@@ -23,6 +23,18 @@ struct Thing;
 struct CreatureControl;
 struct GuiButton;
 struct GuiMenu;
+struct Event;
+
+/** keeperfx.cfg VIRTUE_NOTICES (the launcher's Gameplay option, 2026-12-05): false (TEXT, the default) shows a
+ *  creature's new virtue as the big message text; true (INFORMATION) as an Information event, the dropping "!", whose
+ *  box holds the text. In a network game the host's (net_game.c's start sync); thin clients follow the server. */
+extern TbBool world_virtue_notice_event;
+/** Each turn on the single player's or the host's machine: the option into the game state (game.world_virtue_event). */
+void world_misdeeds_setting_turn(void);
+/** The event is a virtue notice (VIRTUE_NOTICES INFORMATION). */
+TbBool world_misdeeds_is_virtue_event(const struct Event *event);
+/** A virtue notice's text for its Information box; false for any other event. */
+TbBool world_misdeeds_virtue_event_text(const struct Event *event, char *out, size_t len);
 
 /** The longest name Rename takes (what fits a packet, the name box and the flower's label). */
 #define WORLD_MISDEED_NAME_MAX 9

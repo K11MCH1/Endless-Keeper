@@ -38,6 +38,7 @@ struct WorldCommandBuffers;
 struct IRWorldShadowCmd;
 struct IRWorldLensCmd;
 struct SpriteScale;
+struct CreatureMeshDraw;
 
 /******************************************************************************/
 
@@ -132,10 +133,16 @@ public:
     virtual void AddParticle(float /*sx*/, float /*sy*/, float /*size_px*/, int32_t /*bucket*/, float /*r*/,
                              float /*g*/, float /*b*/, float /*a*/, bool /*additive*/) {}
     /** Endless Keeper (WATER_EFFECTS): this frame's screen-to-ground map (RendererSetWaterMap); GPU backends only. */
-    virtual void SetWaterMap(const float* /*m6*/) {}
+    virtual void SetWaterMap(const float* /*m9: 3x3, the dungeon view's third row (0, 0, 1)*/) {}
     /** Endless Keeper: one coloured light (RendererAddWorldLight); GPU backends only. */
     virtual void AddLight(float /*sx*/, float /*sy*/, float /*radius_px*/, int32_t /*bucket*/, float /*radius_world*/,
                           float /*r*/, float /*g*/, float /*b*/, float /*strength*/) {}
+    /** Endless Keeper (CREATURE_MODELS): whether this backend draws creature models (else creatures stay sprites). */
+    virtual bool CreatureMeshesAvailable() const { return false; }
+    /** Endless Keeper (CREATURE_MODELS): one creature drawn as its model this frame (RendererSubmitCreatureMesh). */
+    virtual void AddCreatureMesh(const struct CreatureMeshDraw& /*d*/) {}
+    /** Game thread: a model held by the Hand, in screen pixels (drawn with the cursor, over everything). */
+    virtual void AddCursorCreatureMesh(const struct CreatureMeshDraw& /*d*/) {}
 
     /** Clear the keeper sprite atlas (called between levels).
      *  GPU backends should flush their per-level sprite cache here.

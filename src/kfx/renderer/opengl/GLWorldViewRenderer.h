@@ -27,6 +27,10 @@ struct BucketKindTexturedQuad;
 struct BucketKindCreatureShadow;
 class ITileAtlas;
 
+/** Creature models: a draw's rows (view pixels, depth bucket, divisor; CreatureModel.h) into clip space for a
+ *  sw x sh view. */
+CreatureMeshDraw creature_mesh_to_clip(const CreatureMeshDraw& d, float sw, float sh);
+
 /******************************************************************************/
 
 class GLWorldViewRenderer : public IWorldViewRenderer {
@@ -206,6 +210,12 @@ public:
      *  copy at the right size); after it, the shimmer itself (before the depth fog). */
     virtual bool BeginHeatMask(bool wanted, bool supersampled);
     virtual void ApplyHeatShimmer(bool supersampled);
+    /** Depth effects (DEPTH_SHADOWS): before the 3D view is drawn, whether they run this frame (the targets must be
+     *  at the world's size). They run inside the world pass, after the tiles and before the shadows and sprites
+     *  (ApplyDepthFx from gpu_execute_passes): the tiles drawn again into the world-position target, then the effects
+     *  laid over the view from it. */
+    virtual bool BeginDepthFx(bool wanted, bool supersampled);
+    virtual void ApplyDepthFx(int vp_x, int vp_y_gl, int screen_w, int screen_h, const std::vector<WorldVertex>& tile_verts);
     /** Dynamic lighting (RT, first of the world's own passes): the lights into the light buffer, the 3D view
      *  multiplied by it. */
     virtual void ApplyDynamicLight(bool supersampled);
@@ -215,6 +225,10 @@ public:
     /** Particles (game thread): one soft dot into this frame's commands. */
     void AddParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b, float a,
                      bool additive) override;
+    /** Creature models (game thread): whether the program is there; one creature into this frame's commands. */
+    bool CreatureMeshesAvailable() const override { return m_mesh_ok; }
+    void AddCreatureMesh(const struct CreatureMeshDraw& d) override;
+    void AddCursorCreatureMesh(const struct CreatureMeshDraw& d) override;
     float RenderScaleX() const { return m_rs_x; }
     float RenderScaleY() const { return m_rs_y; }
 
@@ -246,7 +260,8 @@ protected:
                          int32_t cam_z0 = 0, int32_t cam_z1 = 0, int32_t cam_z2 = 0,
                          int32_t wx0 = 0, int32_t wy0 = 0, int32_t wz0 = 0,
                          int32_t wx1 = 0, int32_t wy1 = 0, int32_t wz1 = 0,
-                         int32_t wx2 = 0, int32_t wy2 = 0, int32_t wz2 = 0);
+                         int32_t wx2 = 0, int32_t wy2 = 0, int32_t wz2 = 0,
+                         int ground = 0, int32_t gx = 0, int32_t gy = 0);   // (a floor-level top: ICE_SHADER edges)
 
     // Append a front-view textured quad (2 triangles = 6 vertices) from a BucketKindTexturedQuad.
     // Converts the axis-aligned screen quad to WorldVertex format using the tile atlas.
@@ -591,12 +606,53 @@ protected:
     int m_rt_heat = 0;                      // RT: heat shimmer level this frame
     bool m_rt_heat_mask = false;            // RT: lava marks itself in the tiles drawn now
     float m_rt_time = 0.0f;                 // RT: seconds, for the shimmer's waves
+    float m_rt_lava_ph[8] = {};             // RT: the lava's clock, each term wrapped (u_lava_ph0, u_lava_ph1)
     bool m_heat_tiles_on = false;           // GT: lava tiles get +4096 on a_tile
     unsigned char m_heat_tiles[4096] = {};  // GT: 1 = a lava texture block
+    GpuResourceHandle m_water_tex_handle = kInvalidGpuResource;   // WATER_SHADER: fxdata/watertex.dat (2 RGBA8 layers)
+    bool m_water_tex_tried = false;
     bool m_water_tiles_on = false;          // GT: water tiles get +8192 on a_tile (WATER_EFFECTS)
     unsigned char m_water_tiles[4096] = {}; // GT: 1 = a water texture block
+    bool m_ice_tiles_on = false;            // GT: ice tiles get +65536 on a_tile (ICE_SHADER)
+    unsigned char m_ice_tiles[4096] = {};   // GT: 1 = an ice texture block
+    GpuResourceHandle m_ice_tex_handle = kInvalidGpuResource; // ICE_SHADER: fxdata/icetex.dat (4 RGBA layers)
+    bool m_ice_tex_tried = false;
+    /* ICE_SHADER edges (GT): ice and snow slabs round the camera, a wrapping 256 x 256 map, a slab a texel: m_gbin
+       1 ice, 2 snow; m_gmask RGBA, R and G how near the nearest ice and snow slab is (255 on it, 0 four slabs off) */
+    std::vector<unsigned char> m_gbin;
+    std::vector<unsigned char> m_gmask;
+    void ground_distances(long x0, long x1, long y0, long y1);
+    GpuResourceHandle m_gmask_handle = kInvalidGpuResource;
+    long m_gmask_cx = 0, m_gmask_cy = 0;    // where it was last made whole
+    bool m_gmask_made = false;
+    int m_gmask_row = 0;                    // the next band of rows to look at again
+    bool m_gmask_dirty = false;
+    int m_gmask_wait = 0;                   // frames before it may go to the card again
+    int m_snow_cap_layer = -1, m_snow_cap_tile = -1;   // a snow top seen this frame (its atlas layer and tile)
+    int m_snow_layer = -1, m_snow_tile = -1;           // and the last frame's, which the shader takes
+    void update_ground_mask();
     static float water_strength();
     void heat_uniform_values(int target_w, int target_h, float& amp, float& scale, float& debug, float origin[2]) const;
+    GpuResourceHandle m_gbuf_prog_handle = kInvalidGpuResource;   // (depth effects: the tiles' world places)
+    GpuResourceHandle m_post_dfx_handle = kInvalidGpuResource;    // (depth effects: the effects from them)
+    GpuResourceHandle m_gbuf_rt_handle = kInvalidGpuResource;     // RGBA16F world-position target, the world's size
+    int m_gbuf_gt_w = 0, m_gbuf_gt_h = 0;   // GT
+    int m_rt_dfx_shadows = 0;               // RT: DEPTH_SHADOWS level
+    int m_rt_dfx_rims = 0;                  // RT: WALL_RIMS level
+    int m_rt_dfx_waves = 0;                 // RT: ROUGH_EDGES level
+    int m_rt_dfx_grid = 0;                  // RT: HIDE_TILE_GRID level
+    int m_rt_dfx_gaps = 0;                  // RT: DARK_WALL_SIDES level
+    float m_rt_depth_origin[2] = {};        // RT: the subtile the world places are measured from (mod 4096)
+    bool m_rt_dfx = false;                  // RT: the depth effects run in this frame's world pass
+    bool m_rt_dfx_ss = false;               // RT: ... into the supersampling target
+    bool m_rt_depth_world = false;          // RT: this frame's tiles carry their world places
+    bool m_tri_world = false;               // GT: the triangles appended now carry their world places (+32768 a_tile)
+    void dfx_uniform_values(float& shadows, float& radius, float& debug) const;
+    bool heat_ground_values(int target_w, int target_h, float g[9], float vp[4]) const;
+    void dfx_rim_values(float& rims, float& rim_w) const;
+    float dfx_wave_value() const;
+    void dfx_grid_values(float& band, float& tint) const;
+    void dfx_gap_values(float& dark, float& soft) const;
     GpuResourceHandle m_particle_handle = kInvalidGpuResource;        // program
     GpuResourceHandle m_particle_geom_handle = kInvalidGpuResource;   // dynamic VBO
     const std::vector<float>* m_rt_particles = nullptr;                // RT: this frame's (GPURenderNow)
@@ -606,12 +662,28 @@ protected:
     int m_light_gt_w = 0, m_light_gt_h = 0;                           // GT
     int m_rt_light = 0;                                               // RT: dynamic lighting level this frame
     std::vector<float> m_rt_light_verts;                              // RT: this frame's lights (GPURenderNow)
-    float m_rt_water_map[7] = {};                                     // RT: this frame's ground map (WorldCommandBuffers)
+    float m_rt_water_map[16] = {};                                     // RT: this frame's ground map (WorldCommandBuffers)
     static float light_keep(int level);
     /** RELIEF's strength (0 off). */
     static float relief_strength();
     /** RT, at the end of the world pass (its viewport and depth still bound): the particles. */
     virtual void draw_particles();
+    // Creature models (CREATURE_MODELS, 2026-12-04)
+    GpuResourceHandle m_mesh_handle = kInvalidGpuResource;           // program (OpenGL)
+    bool m_mesh_ok = false;                                           // OpenGL's or Vulkan's program is there
+    const std::vector<CreatureMeshDraw>* m_rt_meshes = nullptr;       // RT: this frame's (GPURenderNow)
+    struct GLMeshRes { GLuint vao = 0, vbo = 0, ibo = 0, tex = 0, bones = 0; bool failed = false; };
+    std::unordered_map<const CreatureModel*, GLMeshRes> m_mesh_res;   // RT: by model, made on first draw
+    const GLMeshRes* gl_mesh_res(const CreatureModel* m);
+    void free_mesh_resources();
+    /** RT, after the shadows and before the sprites (depth bound): the creatures drawn as models. */
+    void draw_meshes();
+    /** RT: the models in `list` (already in clip space); `cursor`: the Hand's, each over its own cleared depth. */
+    virtual void draw_mesh_list(const std::vector<CreatureMeshDraw>& list, bool cursor);
+    std::vector<CreatureMeshDraw> m_cursor_meshes;      // GT: the Hand's models, in screen pixels
+    std::vector<CreatureMeshDraw> m_rt_cursor_meshes;   // RT
+    /** RT: the Hand's models into clip space for the full window, drawn (before the Hand's sprites). */
+    void draw_cursor_meshes();
     void fog_uniform_values(int target_w, int target_h, float vp[4], float& debug) const;
     static void bloom_size(int screen, int level, int& out);
     int m_rt_ss_w = 0, m_rt_ss_h = 0;       // RT: this frame's supersampling size (0 = off)

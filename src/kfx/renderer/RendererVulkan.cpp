@@ -793,6 +793,7 @@ void RendererVulkan::FGBeginWorldCapture()
     m_impl->fg_supersampled = !m_impl->fg_lens_captured && m_impl->world.BeginSupersample(clear_rgba);
     m_impl->fg_world_drawn = m_impl->world.HasWorldThisFrameRT();
     m_impl->world.BeginHeatMask(m_impl->fg_world_drawn && !m_impl->fg_lens_captured, m_impl->fg_supersampled);
+    m_impl->world.BeginDepthFx(m_impl->fg_world_drawn && !m_impl->fg_lens_captured, m_impl->fg_supersampled);
     m_impl->ui.SetWorldRenderScale(m_impl->world.RenderScaleX(), m_impl->world.RenderScaleY());
 }
 

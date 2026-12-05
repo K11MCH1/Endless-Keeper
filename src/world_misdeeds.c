@@ -74,6 +74,9 @@
 #include "creature_groups.h"
 #include "creature_states_mood.h"
 #include "player_utils.h"
+#include "map_events.h"
+#include "sprites.h"
+#include "frontmenu_ingame_evnt.h"
 #include "magic_powers.h"
 #include "config_magic.h"
 #include "server_admin.h"
@@ -584,6 +587,10 @@ static int md_lose_rank(struct MdRec *rec)
 enum MdVirtue { MdT_Prudence = 0x01, MdT_Temperance = 0x02, MdT_Mercy = 0x04, MdT_ALL = 0x07 };
 #define MD_VIRTUES 3
 static const char *const md_virtue_names[MD_VIRTUES] = {"Prudence", "Temperance", "Mercy"};
+/** A virtue notice's Information event target (VIRTUE_NOTICES INFORMATION): the base, then the virtue (bits 22-23), the
+ *  creature's kind (15-21) and its thing (0-14). Stock Information events carry text numbers; the Social list's 0x534F.... */
+#define MD_VIRTUE_EVENT_MASK 0xFF000000u
+#define MD_VIRTUE_EVENT_BASE 0x56000000u
 static const char *const md_virtue_does[MD_VIRTUES] = {"runs from fights sooner", "trains a quarter slower",
     "won't finish a downed enemy"};
 #define MD_PRUDENCE_FLIGHTS 40   /* samples running from fights (about 64 seconds in all) */
@@ -1779,10 +1786,24 @@ void world_misdeeds_creature_tick(struct Thing *thing)
             SYNCLOG("Misdeeds: Virtues: %s index %d (%s) of player %d earned %s (flights %u, slept through raids %u, knockouts %u, "
                 "kills %u)", thing_model_name(thing), (int)thing->index, creature_own_name(thing), (int)thing->owner,
                 md_virtue_names[v], (unsigned)rec->flights, (unsigned)rec->slept_raids, (unsigned)rec->knockouts, (unsigned)kills);
-            char text[160], who[48];
-            snprintf(text, sizeof(text), "%s has earned a virtue: %s. It %s. Your Torture Chamber can correct that.",
-                md_called(thing, who, sizeof(who)), md_virtue_names[v], md_virtue_does[v]);
-            md_tell(thing->owner, text);
+            if (game.world_virtue_event)
+            {
+                /* the Information event (VIRTUE_NOTICES INFORMATION): its box holds the text, its eye shows where */
+                const int32_t target = (int32_t)(MD_VIRTUE_EVENT_BASE | ((uint32_t)v << 22) | (((uint32_t)thing->model & 0x7F) << 15) |
+                    ((uint32_t)thing->index & 0x7FFF));
+                struct Event *event = event_create_event(thing->mappos.x.val, thing->mappos.y.val, EvKind_Information,
+                    thing->owner, target);
+                /* the "!" sign (the user, 2026-12-05: "a dropping '!' icon"); the exclamation pair with a blink pair two
+                   sprites on, as an Information button's blink takes it (the plain "!" at 260 would blink as the battle) */
+                if (!event_is_invalid(event))
+                    event->icon_idx = GPS_message_rpanel_msg_exclam2_act;
+            } else
+            {
+                char text[160], who[48];
+                snprintf(text, sizeof(text), "%s has earned a virtue: %s. It %s. Your Torture Chamber can correct that.",
+                    md_called(thing, who, sizeof(who)), md_virtue_names[v], md_virtue_does[v]);
+                md_tell(thing->owner, text);
+            }
         }
     }
     /* sin 6's lasting part */
@@ -5343,6 +5364,23 @@ static void md_virtuetest_hook(void)
             SYNCLOG("Virtues test: the creature or its record is gone at T+%ld", t);
         return;
     }
+    if ((t == 150) && game.world_virtue_event)
+    {
+        /* (VIRTUE_NOTICES INFORMATION: the newest virtue event opened, as its button's click opens it) */
+        EventIndex last = 0;
+        int count = 0;
+        for (EventIndex i = 1; i < EVENTS_COUNT; i++)
+            if (((game.event[i].flags & EvF_Exists) != 0) && (game.event[i].owner == my_player_number) &&
+                world_misdeeds_is_virtue_event(&game.event[i]))
+            {
+                last = i;
+                count++;
+            }
+        if (last != 0)
+            activate_event_box(last);
+        SYNCLOG("Virtues test: %d virtue events; the newest (%d, icon %d) opened: \"%s\"", count, (int)last,
+            (last != 0) ? (int)game.event[last].icon_idx : -1, game.evntbox_text_buffer);
+    }
     if (t == 100)
     {
         struct Coord3d pos = thing->mappos;
@@ -7693,6 +7731,50 @@ static void md_cooptest_hook(void)
     delete_thing_structure(other, 0);
 }
 
+TbBool world_virtue_notice_event = false;
+
+void world_misdeeds_setting_turn(void)
+{
+    if (netstate_thin_mode() && netstate_is_client())
+        return; /* (the server's comes with its game state) */
+    const uint8_t ev = world_virtue_notice_event ? 1 : 0;
+    if (game.world_virtue_event != ev)
+    {
+        game.world_virtue_event = ev;
+        SYNCLOG("Misdeeds: virtue notices as %s", ev ? "Information events" : "message text");
+    }
+}
+
+TbBool world_misdeeds_is_virtue_event(const struct Event *event)
+{
+    return (event != NULL) && (event->kind == EvKind_Information) && world_mode_active() &&
+        (((uint32_t)event->target & MD_VIRTUE_EVENT_MASK) == MD_VIRTUE_EVENT_BASE);
+}
+
+TbBool world_misdeeds_virtue_event_text(const struct Event *event, char *out, size_t len)
+{
+    if (!world_misdeeds_is_virtue_event(event))
+        return false;
+    const uint32_t target = (uint32_t)event->target;
+    const int v = (int)((target >> 22) & 3);
+    const ThingModel model = (ThingModel)((target >> 15) & 0x7F);
+    const struct Thing *thing = thing_get((long)(target & 0x7FFF));
+    char who[48];
+    if (!thing_is_invalid(thing) && thing_is_creature(thing) && (thing->model == model) && (thing->owner == event->owner))
+        md_called(thing, who, sizeof(who));
+    else
+    {
+        /* (the creature is gone, or its thing is another's now: its kind still names it) */
+        const struct CreatureModelConfig *crconf = creature_stats_get(model);
+        const char *kind = (crconf != NULL) ? get_string(crconf->namestr_idx) : NULL;
+        snprintf(who, sizeof(who), "Your %s", ((kind != NULL) && (kind[0] != 0)) ? kind : creature_code_name(model));
+    }
+    snprintf(out, len, "%s has earned a virtue: %s. It %s. Your Torture Chamber can correct that.", who,
+        md_virtue_names[(v < MD_VIRTUES) ? v : 0], md_virtue_does[(v < MD_VIRTUES) ? v : 0]);
+    return true;
+}
+
+/** Once per game turn (from world_process_turn): the test hook. */
 void world_misdeeds_turn(void)
 {
     md_cooptest_hook();

@@ -118,7 +118,7 @@ static const int dir_y[4] = {-1, 0, 1, 0};
 static const char *const slab_names[WgS_COUNT] = {
     "HARD", "GOLD", "DENSE_GOLD", "GEMS", "DIRT", "PATH", "PRETTY_PATH", "LAVA", "WATER", "WALL",
     "ENTRANCE_ZONE", "HEART_PEDESTAL", "TREASURY_AREA", "LAIR_AREA", "HATCHERY", "TRAINING_AREA",
-    "BOOK_SHELVES", "DOOR_WOODEN", "DOOR_BRACE"};
+    "BOOK_SHELVES", "DOOR_WOODEN", "DOOR_BRACE", "ICE"};
 
 static const char *const type_names[WgT_COUNT] = {"start", "keeper", "fortress", "portal", "reward", "rival"};
 
@@ -4118,7 +4118,7 @@ struct WgWorld *wg_world_create_version(uint64_t seed, int version)
     w->s_seam = hash2(seed, salt2("feature:", "goldseam", 8));
     for (i = 0; i < WgT_COUNT; i++)
         w->spec_salt[i] = salt2("structure:", type_names[i], strlen(type_names[i]));
-    w->version = version >= 9 ? 9 : version >= 8 ? 8 : version >= 7 ? 7 : 6;
+    w->version = version >= 10 ? 10 : version >= 9 ? 9 : version >= 8 ? 8 : version >= 7 ? 7 : 6;
     if (w->version >= 7)
         w->gmemo = (struct GroundMemo *)calloc(1, sizeof(struct GroundMemo)); /* NULL: it works without */
     if (w->version >= 7) {
@@ -4169,6 +4169,12 @@ void wg_world_destroy(struct WgWorld *w)
 uint64_t wg_world_seed(const struct WgWorld *w)
 {
     return w->seed;
+}
+
+/* Version 10: water in the Frozen biome is ice (WG_ICE_FROM_VERSION); everything else as it is. */
+static int frozen_ground(int slab, int biome)
+{
+    return (slab == WgS_Water && biome == WgB_Frozen) ? WgS_Ice : slab;
 }
 
 int wg_generate_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *out)
@@ -4317,6 +4323,10 @@ int wg_generate_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk 
             free(L);
     }
     out->struct_count = nout;
+    /* version 10: the snow's water is ice (the land's and the structures' alike) */
+    if (w->version >= WG_ICE_FROM_VERSION)
+        for (i = 0; i < WG_CHUNK_CELLS; i++)
+            out->slabs[i] = (uint8_t)frozen_ground(out->slabs[i], out->biomes[i]);
     /* space round the start dungeon, whatever put it there: no gold or dense gold within START_GOLD_FREE and no
      * dirt path within START_PATH_FREE (both become earth) */
     if (overlap(cx0, cy0, cx0 + WG_CHUNK - 1, cy0 + WG_CHUNK - 1, START_X - START_PATH_FREE, START_Y - START_PATH_FREE,
@@ -4402,15 +4412,18 @@ int wg_terrain_at(struct WgWorld *w, int64_t x, int64_t y)
     if (w->version >= 7) {
         struct Clim7 c7;
         uint8_t g7, b7;
+        int g;
         if (ground7_known(w, x, y, &g7, &b7)) {
             int gold;
             if (b7 == WgB_DeadMans)
                 return WgS_Earth;
             gold = seam_gold(w, x, y);
-            return gold != 0 ? gold : g7;
+            g = gold != 0 ? gold : g7;
+            return w->version >= WG_ICE_FROM_VERSION ? frozen_ground(g, b7) : g;
         }
         climate7(w, x, y, &c7);
-        return terrain7(w, x, y, &c7);
+        g = terrain7(w, x, y, &c7);
+        return w->version >= WG_ICE_FROM_VERSION ? frozen_ground(g, biome7_of(&c7)) : g;
     } else {
         double clim[4];
         climate(w, x, y, clim);

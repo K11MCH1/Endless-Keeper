@@ -45,6 +45,7 @@ extern "C" {
 TbBool engine_project_point(long wx, long wy, long wz, long *scr_x, long *scr_y, long *bucket);
 /** The same with its own margin round the view (pixels) instead of 48. */
 TbBool engine_project_point_margin(long wx, long wy, long wz, long margin, long *scr_x, long *scr_y, long *bucket);
+long engine_view_depth(long wx, long wy, long wz);
 /** The 3D view's size in the pixels engine_project_point gives. */
 void engine_view_size(long *w, long *h);
 
@@ -113,7 +114,12 @@ struct stripey_line {
 extern struct stripey_line colored_stripey_lines[];
 extern unsigned char poly_pool[POLY_POOL_SIZE];
 extern unsigned char *poly_pool_end;
+/* Endless Keeper (ICE_SHADER edges): this frame's ground-map base (texels) and the camera's slab */
+extern double engine_ground_base_x, engine_ground_base_y;
+extern long engine_ground_cam_slb_x, engine_ground_cam_slb_y;
 extern long cells_away;
+/** Endless Keeper (depth effects): the subtile the dungeon view's corner places are measured from this frame */
+extern long engine_world_ox, engine_world_oy;
 extern float hud_scale;
 extern int creature_status_size;
 extern int line_box_size;
@@ -225,6 +231,9 @@ TbBool resolve_keepersprite_draw_data(unsigned short anim_sprite, short angle,
 // SubmitKeeperSprite()/EndCursorCapture(), so the render thread
 // never touches game-thread-only state (keepersprite_array(), the sprite
 // heap) directly.
+/** Endless Keeper (CREATURE_MODELS): the creature the Hand holds drawn as its 3D model where its sprite would be;
+ *  false when it keeps its sprite. */
+TbBool creature_model_draw_held(struct Thing *thing, short x, short y, long scale);
 TbBool resolve_keepersprite_cursor_geometry(short x, short y, unsigned short kspr_base,
     short kspr_angle, unsigned char sprgroup, long scale,
     struct SpriteScale *out_scale,

@@ -60,6 +60,7 @@
 #include "world_fill.h"
 #include "world_rivals.h"
 #include "world_workshop.h"
+#include "world_progress.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -2713,6 +2714,13 @@ long check_place_to_dig_and_get_position(struct Thing *thing, SubtlCodedCoords s
     place_y = stl_num_decode_y(stl_num);
     if (!block_has_diggable_side(subtile_slab(place_x), subtile_slab(place_y)))
         return 0;
+    if (world_gold_capped(thing->owner))
+    {
+        /* endless worlds: a keeper at the gold cap mines no gold or gems (the user, 2026-12-05) */
+        const long ti = find_dig_from_task_list(thing->owner, stl_num);
+        if ((ti >= 0) && (get_task_list_entry(thing->owner, ti)->kind == SDDigTask_MineGold))
+            return 0;
+    }
 
     int sorted_sides[4];
     get_sorted_small_around_side_of_slab(subtile_coord_center(place_x), subtile_coord_center(place_y), thing->mappos.x.val, thing->mappos.y.val, sorted_sides);
@@ -2798,6 +2806,8 @@ struct Thing *check_place_to_pickup_dead_body(struct Thing *creatng, long stl_x,
 
 struct Thing* check_place_to_pickup_gold(struct Thing* thing, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
+    if (world_gold_capped(thing->owner))
+        return NULL; /* endless worlds: at the gold cap no gold is gathered (the caller tests for NULL) */
     struct Map* mapblk = get_map_block_at(stl_x, stl_y);
     unsigned long k = 0;
     for (int i = get_mapwho_thing_index(mapblk); i != 0;)
@@ -3008,6 +3018,9 @@ static long check_out_imp_has_money_for_treasure_room__impl(struct Thing *thing)
     //If the imp doesn't have any money - then just return
     if (thing->creature.gold_carried <= 0) {
         return 0;
+    }
+    if (world_gold_capped(thing->owner)) {
+        return 0; /* endless worlds: the treasury is at the gold cap; the gold stays carried until it holds less */
     }
     // Find a treasure room to drop the money
     room = find_nearest_room_of_role_for_thing_with_spare_capacity(thing, thing->owner, RoRoF_GoldStorage, NavRtF_Default, 1);

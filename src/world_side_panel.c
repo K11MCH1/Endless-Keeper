@@ -26,6 +26,8 @@
 #include "bflib_datetm.h"
 #include "bflib_guibtns.h"
 #include "bflib_math.h"
+#include "bflib_mouse.h"
+#include "bflib_planar.h"
 #include "bflib_sprite.h"
 #include "bflib_video.h"
 #include "config_keeperfx.h"
@@ -444,7 +446,10 @@ static TbBool sp_right_away(void)
 
 TbBool world_side_hud_toggle(void)
 {
-    if (!world_side_hud_modern())
+    /* Possession: TAB hides and shows the whole UI, as it always did (the slide left the rest of the UI and blanked
+       the minimap while it moved; user 2026-12-04: "TAB in Possession mode broke. Its not hiding the ui") */
+    const unsigned char vt = get_local_view_type();
+    if (!world_side_hud_modern() || (vt == PVT_CreatureContrl) || (vt == PVT_CreaturePasngr))
         return false;
     sp_hide_mode = (sp_hide_mode == 2) ? 0 : 2;
     SYNCLOG("World: the side panel %s (TAB)", (sp_hide_mode == 2) ? "and the dial slide away" : "comes back");
@@ -589,7 +594,7 @@ TbBool world_side_panel_paints(const struct GuiButton *gbtn)
         return false;
     for (int role = 1; role < SpR_Count; role++)
         if (sp_btn[role] == gbtn)
-            return (role != SpR_TrapInfo) && !((role >= SpR_Ev0) && chat_box_icon_button(gbtn));
+            return (role != SpR_TrapInfo) && (!((role >= SpR_Ev0) && chat_box_icon_button(gbtn)) || world_side_hud_modern());
     return false;
 }
 
@@ -1488,9 +1493,9 @@ static void sp_paint_cell(struct UiCanvas *c, const struct UmStyle *st, int k, c
         snprintf(t, sizeof(t), "%d", cell->level);
         const float px = S(10.5f);
         const float tw = ui_text_width(UiF_Num, px, 0.0f, t);
-        /* (its middle on the well's top left corner: the user, 2026-11-26) */
+        /* (its middle on the well's top right corner: the user, 2026-12-05; it was the top left, 2026-11-26) */
         const float bw = tw + S(6.0f), bh = S(13.0f);
-        const float bx0 = floorf(x0 - bw * 0.5f + 0.5f), by0 = floorf(y0 - bh * 0.5f + 0.5f), bx1 = bx0 + bw, by1 = by0 + bh;
+        const float bx0 = floorf(x1 - bw * 0.5f + 0.5f), by0 = floorf(y0 - bh * 0.5f + 0.5f), bx1 = bx0 + bw, by1 = by0 + bh;
         if (st->flat)
             ui_fill_rrect(c, bx0, by0, bx1, by1, 0.0f, UIC(12, 8, 6, 255), UIC(12, 8, 6, 255), false);
         else
@@ -1918,11 +1923,12 @@ static void sp_paint_query(struct UiCanvas *c, const struct UmStyle *st, const s
     }
     char t[32];
     snprintf(t, sizeof(t), "%ld", q->pay);
-    sp_bar_card(c, st, SpR_Q0 + 4, 0, "Payday", t, q->pay_frac, sp_hot(SpR_Q0 + 4));
+    /* (the payday, research and workshop cards are not buttons: no hover outline, the user 2026-12-05) */
+    sp_bar_card(c, st, SpR_Q0 + 4, 0, "Payday", t, q->pay_frac, false);
     sp_bar_card(c, st, SpR_Q0 + 5, (sp_btn[SpR_Q0 + 5] != NULL) ? sp_btn[SpR_Q0 + 5]->sprite_idx : 0, NULL, NULL, q->rsch_frac,
-        sp_hot(SpR_Q0 + 5));
+        false);
     sp_bar_card(c, st, SpR_Q0 + 6, (sp_btn[SpR_Q0 + 6] != NULL) ? sp_btn[SpR_Q0 + 6]->sprite_idx : 0, NULL, NULL, q->mnfct_frac,
-        sp_hot(SpR_Q0 + 6));
+        false);
     /* the keepers: rooms, allied, creatures */
     for (int k = 0; k < 4; k++)
     {
@@ -2404,7 +2410,7 @@ static const unsigned char *sp_ev_pic(long spr, int *w, int *h)
 }
 
 struct SpEv {
-    long spr;       /* 0: none */
+    long spr;       /* 0: none; -1: the chat icon (its head: chat_box_icon_sprite) */
     TbBool hot, lit, blink;
     float y;        /* panel units (falling: on its way down) */
 };
@@ -2413,8 +2419,21 @@ static void sp_ev_of(int k, struct SpEv *ev)
 {
     memset(ev, 0, sizeof(*ev));
     const struct GuiButton *gbtn = sp_btn[SpR_Ev0 + k];
-    if ((gbtn == NULL) || ((gbtn->flags & LbBtnF_Visible) == 0) || chat_box_icon_button(gbtn))
+    if ((gbtn == NULL) || ((gbtn->flags & LbBtnF_Visible) == 0))
         return;
+    if (chat_box_icon_button(gbtn))
+    {
+        /* the chat icon: a round event button with the keeper's head in it (the user, 2026-12-05: "Use the round icon
+           design with the head (eye) figure inside"), lit while the box is open, the head blinking for new lines */
+        float r[4];
+        sp_role_rect(SpR_Ev0 + k, r);
+        ev->spr = -1;
+        ev->hot = ((gbtn->flags & LbBtnF_MouseOver) != 0);
+        ev->lit = chat_box_icon_lit() || (gbtn->button_state_left_pressed != 0);
+        ev->blink = chat_box_icon_face_hidden();
+        ev->y = r[1];
+        return;
+    }
     const EventIndex evidx = get_my_event_button_index(event_button_slot(gbtn));
     if (evidx == 0)
         return;
@@ -2518,6 +2537,14 @@ static void sp_draw_events(void)
             sp_round(c, &stv, cx, cy, rad, ev->hot || ev->lit, false);
             if (ev->lit)
                 ui_stroke_rrect(c, cx - rad, cy - rad, cx + rad, cy + rad, rad, max(1.0f, S(1.5f)), UM_GOLD_HI);
+            if (ev->spr < 0)
+            {
+                /* the chat icon's head (hidden in the blink's off half) */
+                if (!ev->blink)
+                    um_icon_draw(c, chat_box_icon_sprite(), cx - rad * 0.72f, cy - rad * 0.72f, cx + rad * 0.72f, cy + rad * 0.72f, 1.0f,
+                        (ev->hot || ev->lit) ? 1.15f : 1.0f);
+                continue;
+            }
             int iw = 0, ih = 0;
             const unsigned char *pic = sp_ev_pic(ev->spr, &iw, &ih);
             sp_picture(c, pic, iw, ih, cx - rad, cy - rad, cx + rad, cy + rad, 0.66f, ev->hot ? 1.15f : 1.0f);
@@ -2618,6 +2645,16 @@ void world_side_panel_draw(void)
                 sp_test = 8;
             else if (k == 'u') /* (paused: the Paused button) */
                 set_packet_pause_toggle();
+            else if (k == 'P') /* (the Information tab, the pointer on the Payday card from turn 100: no hover outline) */
+            {
+                set_menu_mode(GMnu_QUERY);
+                sp_test = 10;
+            }
+            else if ((k == 'V') || (k == 'N') || (k == 'A')) /* (Graphics, Sound or the assistant, and its Back button */
+            {                                                /*  clicked through the game's own mouse feed at turn 120) */
+                turn_on_menu((k == 'V') ? GMnu_VIDEO : (k == 'N') ? GMnu_SOUND : GMnu_AUTOPILOT);
+                sp_test = 9;
+            }
             else
                 set_menu_mode((k == 'q') ? GMnu_QUERY : (k == 's') ? GMnu_SPELL : (k == 'w') ? GMnu_TRAP : GMnu_CREATURE);
         }
@@ -2630,6 +2667,56 @@ void world_side_panel_draw(void)
         set_menu_visible_on(page); /* (as toggle_first_person_menu: the test's takeover leaves it hidden) */
         sp_test_turn = game.play_gameturn;
         sp_test = (sp_test == 5) ? 6 : 0;
+    }
+    if ((sp_test == 10) && (game.play_gameturn >= 100) && (sp_btn[SpR_Q0 + 4] != NULL))
+    {
+        const struct GuiButton *b = sp_btn[SpR_Q0 + 4];
+        const int x = b->scr_pos_x + b->width / 2, y = b->scr_pos_y + b->height / 2;
+        LbMouseSetPositionInitial(x / max((int)pixel_size, 1), y / max((int)pixel_size, 1));
+        SYNCLOG("World: side panel test - the pointer on the Payday card at (%d,%d)", x, y);
+        sp_test = 0;
+    }
+    if ((sp_test == 9) && (game.play_gameturn >= 120))
+    {
+        static struct TbPoint none = {0, 0};
+        static GameTurn done = 0; /* (the panel is drawn several frames a turn: each step once) */
+        const TbBool step = (done != game.play_gameturn);
+        done = game.play_gameturn;
+        if (!step)
+            ;
+        else if (game.play_gameturn == 120)
+        {
+            const struct GuiButton *back = NULL;
+            for (int i = 0; (i < ACTIVE_BUTTONS_COUNT) && (back == NULL); i++)
+            {
+                const struct GuiButton *b = &active_buttons[i];
+                if (((b->flags & LbBtnF_Active) != 0) && (b->draw_call == gui_area_text) && (b->click_event != NULL) &&
+                    (b->content.str != NULL) && (strcmp(b->content.str, "Back") == 0))
+                    back = b;
+            }
+            if (back == NULL)
+            {
+                SYNCLOG("World: back button test: no Back button on screen");
+                sp_test = 0;
+            }
+            else
+            {
+                const int x = back->pos_x + back->width / 2, y = back->pos_y + back->height / 2;
+                LbMouseSetPositionInitial(x / max((int)pixel_size, 1), y / max((int)pixel_size, 1));
+                mouseControl(MActn_LBUTTONDOWN, &none);
+                SYNCLOG("World: back button test: Back pressed at (%d,%d) (Graphics %d, Sound %d, Computer %d open)", x, y,
+                    (int)menu_is_active(GMnu_VIDEO), (int)menu_is_active(GMnu_SOUND), (int)menu_is_active(GMnu_AUTOPILOT));
+            }
+        }
+        else if (game.play_gameturn == 123)
+            mouseControl(MActn_LBUTTONUP, &none);
+        else if (game.play_gameturn == 135)
+        {
+            SYNCLOG("World: back button test: after the click: pause menu %d, Graphics %d, Sound %d, Computer %d open",
+                (int)menu_is_active(GMnu_OPTIONS), (int)menu_is_active(GMnu_VIDEO), (int)menu_is_active(GMnu_SOUND),
+                (int)menu_is_active(GMnu_AUTOPILOT));
+            sp_test = 0;
+        }
     }
     if ((sp_test == 8) && (game.play_gameturn > 30))
     {
@@ -3190,6 +3277,8 @@ TbBool world_ui_menu_paints(const struct GuiButton *gbtn)
     const struct GuiMenu *gmnu = get_active_menu(gbtn->gmenu_idx);
     if (world_side_hud_modern() && (gmnu != NULL) && (gmnu->ident == GMnu_TEXT_INFO))
         return true; /* (the message box paints all its buttons: world_ui_textbox_draw) */
+    if (world_side_hud_modern() && (gmnu != NULL) && (gmnu->ident == GMnu_CHAT_BOX))
+        return true; /* (the chat box paints all its buttons and lines: chat_box.c's cb_molten) */
     if (!sp_menu_modern(gmnu))
         return false;
     return sp_menu_kind(gbtn, sp_menu_first(gbtn)) != SpM_None;

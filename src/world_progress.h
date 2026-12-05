@@ -139,8 +139,19 @@ void world_workshop_test_time(PlayerNumber plyr_idx, long seconds);
 int world_level_focus(PlayerNumber plyr_idx);
 /** Game state: what a keeper's Library levels (a computer keeper's choice); false if the entry can't grow now. */
 TbBool world_level_set_focus(PlayerNumber plyr_idx, int entry);
-/** Game state: the keeper chose the entry the Library levels (packets.c, PckA_WorldLevelFocus). */
+/** Game state: the keeper chose the entry the Library levels (packets.c, PckA_WorldLevelFocus); or, from
+ *  WRL_LEVEL_SWITCH + where * 2 + on, switched the Library's (where 0) or the Workshop's (1) upgrading on or off. */
 void world_level_focus_packet(PlayerNumber plyr_idx, int entry);
+#define WRL_LEVEL_SWITCH 200
+/** The most gold a keeper holds in an endless world (the user, 2026-12-05). */
+#define WORLD_GOLD_CAP 999999
+/** How much more gold the keeper's treasury may take (a large number outside endless worlds or for non-keepers). */
+GoldAmount world_gold_room_left(PlayerNumber plyr_idx);
+/** The keeper holds WORLD_GOLD_CAP: its Imps neither dig gold nor bring gold to its Treasury until it holds less. */
+TbBool world_gold_capped(PlayerNumber plyr_idx);
+/** The keeper's Library (where 0) or Workshop (1) upgrades (the windows' switch, on at first; 2026-12-05). Off: its
+ *  workers ignore the leveling job and only research or manufacture, which stay free. */
+TbBool world_leveling_on(PlayerNumber plyr_idx, int where);
 /** The trap or door the Workshop's work levels now (the keeper's choice in the Workshop's window, else the one it
  *  makes); -1 none. */
 int world_workshop_focus(PlayerNumber plyr_idx);

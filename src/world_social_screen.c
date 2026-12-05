@@ -98,7 +98,7 @@ static struct {
     float col_x[SS_COLS + 1];       /* the columns' left edges (and the last one's right) */
     float row_h;
     int rows_shown;                 /* rows that fit */
-    float back[4], toggle[4], req[4];
+    float back[4], toggle[4], req[4], close[4];
     /* the list */
     struct SsRow rows[SS_ROWS_MAX];
     int nrows;
@@ -343,6 +343,11 @@ static void ss_layout(void)
     ss.back[1] = by;
     ss.back[2] = ss.pad + ui_text_width(UiF_Head, 21.0f * u, 0.0f, back) + 40.0f * u;
     ss.back[3] = by + bh;
+    /* Close, at the strip's right (the user, 2026-12-05) */
+    ss.close[2] = (float)ss.sw - ss.pad;
+    ss.close[0] = ss.close[2] - (ui_text_width(UiF_Head, 21.0f * u, 0.0f, "Close") + 40.0f * u);
+    ss.close[1] = by;
+    ss.close[3] = by + bh;
     const float oy = (ss.opts[1] + ss.opts[3]) * 0.5f;
     ss.toggle[0] = ss.opts[0] + 22.0f * u;
     ss.toggle[1] = oy - 15.0f * u;
@@ -803,6 +808,8 @@ static void ss_paint_live(struct UiCanvas *c, const struct UmStyle *st, int mx, 
     const TbBool modal = ss.menu_open || ss.req_open || world_keeper_panel_open();
     um_button(c, st, ss.back[0], ss.back[1], ss.back[2], ss.back[3], UmB_Normal,
         (!modal && ss_in(ss.back, mx, my)) ? UmS_Hot : UmS_Normal, 21.0f * u, ss.compact ? "< Profile" : "< Return to Profile");
+    um_button(c, st, ss.close[0], ss.close[1], ss.close[2], ss.close[3], UmB_Normal,
+        (!modal && ss_in(ss.close, mx, my)) ? UmS_Hot : UmS_Normal, 21.0f * u, "Close");
     {
         int players = 0, keepers = 0;
         for (int i = 0; i < ss.nrows; i++)
@@ -815,7 +822,7 @@ static void ss_paint_live(struct UiCanvas *c, const struct UmStyle *st, int mx, 
         char sub[96];
         snprintf(sub, sizeof(sub), "%d player%s, %d keeper%s met", players, (players == 1) ? "" : "s", keepers,
             (keepers == 1) ? "" : "s");
-        const float mid_l = ss.back[2] + 16.0f * u, mid_r = (float)ss.sw - ss.pad;
+        const float mid_l = ss.back[2] + 16.0f * u, mid_r = ss.close[0] - 16.0f * u;
         const float tw = ui_text_width(UiF_Head, 15.0f * u, 4.5f * u, "SOCIAL");
         if (!ss.compact)
             ui_text(c, UiF_Head, 15.0f * u, (mid_l + mid_r - tw) * 0.5f, ss.top * 0.5f - 2.0f * u, UM_GOLD, 4.5f * u, false, "SOCIAL");
@@ -1032,7 +1039,7 @@ void world_social_screen_draw(void)
         for (int i = 0; i < ss.nrows; i++)
             players += ss.rows[i].human ? 1 : 0;
         um_part(parts, &np, 1.0f, 0.0f, ss.back[2], 0.0f, (float)ss.sw - ss.back[2], ss.top - 2.0f, 0.0f,
-            um_hash("title %d %d", players, ss.nrows - players));
+            um_hash("title %d %d %d", players, ss.nrows - players, (int)(!modal && ss_in(ss.close, mx, my))));
         const int hot_row = modal ? -1 : ss_row_at(mx, my);
         const uint32_t now_min = world_social_state()->now / 30;
         for (int k = 0; k < ss.rows_shown; k++)
@@ -1293,6 +1300,11 @@ TbBool world_social_screen_inputs(void)
         {
             world_social_screen_close();
             world_keeper_panel_show();
+            return true;
+        }
+        if (ss_in(ss.close, mx, my))
+        {
+            world_social_screen_close();
             return true;
         }
         if (ss_in(ss.toggle, mx, my))

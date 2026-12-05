@@ -121,6 +121,7 @@
 #include "world_hand.h"
 #include "world_expedition.h"
 #include "world_pentagram_hooks.h"
+#include "world_ice.h"
 #include "world_boss_roles.h"
 #include "post_inc.h"
 
@@ -2958,13 +2959,18 @@ void update_tunneller_trail(struct Thing *thing)
     cctrl->party.member_pos_stl[0] = get_subtile_number(thing->mappos.x.stl.num,thing->mappos.y.stl.num);
 }
 
+TbBool creature_gait_holds_still(struct Thing *thing)
+{
+    return ((get_creature_model_flags(thing) & CMF_Fat) != 0) && creature_is_ambulating(thing)
+     && (thing->current_frame > (keepersprite_frames(thing->anim_sprite)/2));
+}
+
 TbBool get_creature_move_position(struct Thing *thing, struct Coord3d *nxpos, TbBool collide_with_doors)
 {
     int32_t velo_x = thing->velocity.x.val;
     int32_t velo_y = thing->velocity.y.val;
     const int32_t velo_z = thing->velocity.z.val;
-    if (((get_creature_model_flags(thing) & CMF_Fat) != 0) && creature_is_ambulating(thing)
-     && (thing->current_frame > (keepersprite_frames(thing->anim_sprite)/2))) {
+    if (creature_gait_holds_still(thing)) {
         velo_y = 0;
         velo_x = 0;
     }
@@ -6771,16 +6777,19 @@ TngUpdateRet update_creature(struct Thing *thing)
     }
 
     KFX_C_ZONE_BEGIN(z_move, "Creature: movement");
-    if (update_creature_movements(thing))
+    const TbBool stepping = update_creature_movements(thing);
+    if (stepping)
     {
         SYNCDBG(19,"The %s index %d acceleration is (%d,%d,%d)",thing_model_name(thing),
             (int)thing->index,(int)cctrl->moveaccel.x.val,(int)cctrl->moveaccel.y.val,(int)cctrl->moveaccel.z.val);
         block_voluntary_move_onto_toxic_terrain(thing, cctrl);
-        thing->velocity.x.val += cctrl->moveaccel.x.val;
-        thing->velocity.y.val += cctrl->moveaccel.y.val;
-        thing->velocity.z.val += cctrl->moveaccel.z.val;
     }
+    /* the step joins the velocity; on ice, the slide in its place (Endless, world_ice.c) */
+    const struct Coord3d ice_prevpos = thing->mappos;
+    const TbBool sliding = creature_ice_walk(thing, cctrl, stepping, get_gameturn());
     move_creature(thing);
+    if (sliding)
+        creature_ice_after_move(thing, cctrl, &ice_prevpos);
     KFX_C_ZONE_END(z_move);
     if (flag_is_set(thing->alloc_flags, TAlF_IsControlled))
     {

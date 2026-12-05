@@ -30,6 +30,7 @@
 #include "config_keeperfx.h"   // dynamic_light_level
 #include <algorithm>
 #include <cstring>
+#include <unordered_map>
 #include "sprite_recolour.h"
 #include "post_inc.h"
 
@@ -91,6 +92,8 @@ static void vk_decode_keeper_rle(uint8_t* dst, const uint8_t* data, int w, int h
 
 namespace {
 struct ShadowVkVertex { float x, y, u, v, layer, z_ndc, darken, umax, vmax, soft; };
+/** Creature models (CREATURE_MODELS): a model's buffers and textures, made the first time it is drawn. */
+struct VkMeshRes { VkBufferObj vb, ib; VkImageObj tex, bones; bool ready = false, failed = false; };
 }
 
 struct VkWorldViewRenderer::Impl {
@@ -110,12 +113,19 @@ struct VkWorldViewRenderer::Impl {
     uint8_t l_fog = 0;
     VkProgram heat;                               // (heat shimmer)
     uint8_t l_heat = 0;
+    VkProgram gbuf;                               // (depth effects: the tiles' world places)
+    uint8_t l_gbuf = 0;
+    VkProgram dfx;                                // (depth effects: the effects from them)
+    uint8_t l_dfx = 0;
     VkProgram particle;                           // (particles)
     uint8_t l_particle = 0;
     VkProgram dyn_light;                          // (dynamic lighting: one light into the buffer)
     uint8_t l_dyn_light = 0;
     VkProgram post_light;                         // (dynamic lighting: the view times the buffer)
     uint8_t l_post_light = 0;
+    VkProgram mesh;                               // (creature models)
+    uint8_t l_mesh = 0;
+    std::unordered_map<const CreatureModel*, VkMeshRes> meshes;
     uint8_t l_world = 0, l_shadow = 0, l_kspr[4] = {}, l_karr[4] = {}, l_inst = 0, l_inst_ol = 0, l_inst_edge = 0;
     uint8_t l_lens[4] = {};
     bool cleared_this_frame = false;   // the sprite atlas was cleared mid-frame: later uploads go in draw order
@@ -214,9 +224,20 @@ void VkWorldViewRenderer::free_gl_resources()
                              &m_vk->kspr_array_edge, &m_vk->kspr_inst, &m_vk->kspr_inst_outline, &m_vk->kspr_inst_edge,
                              &m_vk->lens_mist, &m_vk->lens_remap, &m_vk->lens_overlay, &m_vk->lens_copy,
                              &m_vk->post_down, &m_vk->post_fxaa, &m_vk->bloom_down, &m_vk->bloom_up,
-                             &m_vk->bloom_comp, &m_vk->grade, &m_vk->fog, &m_vk->heat, &m_vk->particle, &m_vk->dyn_light, &m_vk->post_light };
+                             &m_vk->bloom_comp, &m_vk->grade, &m_vk->fog, &m_vk->heat, &m_vk->gbuf, &m_vk->dfx, &m_vk->particle, &m_vk->dyn_light, &m_vk->post_light,
+                             &m_vk->mesh };
         for (VkProgram* p : all)
             p->Destroy();
+        for (auto& it : m_vk->meshes)
+        {
+            VkMeshRes& r = it.second;
+            if (r.vb.buffer != VK_NULL_HANDLE) m_vk->core->DestroyBuffer(r.vb);
+            if (r.ib.buffer != VK_NULL_HANDLE) m_vk->core->DestroyBuffer(r.ib);
+            if (r.tex.image != VK_NULL_HANDLE) m_vk->core->DestroyImage(r.tex);
+            if (r.bones.image != VK_NULL_HANDLE) m_vk->core->DestroyImage(r.bones);
+        }
+        m_vk->meshes.clear();
+        m_mesh_ok = false;
     }
 }
 
@@ -806,7 +827,14 @@ int VkWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
 
 void VkWorldViewRenderer::DrawCursorKeeperSprites()
 {
-    if (m_rt_cursor_kspr_ir.empty() || m_vk == nullptr)
+    if (m_vk == nullptr)
+        return;
+    if (!m_rt_cursor_meshes.empty())
+    {
+        m_vk->core->SetViewport(0.0f, 0.0f, (float)m_full_screen_w, (float)m_full_screen_h);
+        draw_cursor_meshes();
+    }
+    if (m_rt_cursor_kspr_ir.empty())
         return;
     ensure_clut_valid();
     const int saved_draw_w = m_draw_screen_w;
@@ -882,7 +910,30 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                 w.Set1f("u_water", water_strength());
                 w.Set3f(w.Uniform("u_water_mx"), m_rt_water_map[1], m_rt_water_map[2], m_rt_water_map[3]);
                 w.Set3f(w.Uniform("u_water_my"), m_rt_water_map[4], m_rt_water_map[5], m_rt_water_map[6]);
+                w.Set3f(w.Uniform("u_water_mz"), m_rt_water_map[7], m_rt_water_map[8], m_rt_water_map[9]);
                 w.Set1f("u_water_mapped", m_rt_water_map[0]);
+                w.Set1f("u_lava", (float)lava_shader_level);
+                {
+                    /* WATER_SHADER: the water's textures (the atlas stands in when there are none; the shader leaves it) */
+                    VkImageObj* water_img = (m_water_tex_handle != kInvalidGpuResource)
+                        ? vk()->TextureImage(m_water_tex_handle) : nullptr;
+                    w.SetTexture("u_water_tex", (water_img != nullptr) ? water_img : atlas_img, core.GetSampler(true, true));
+                    w.Set1f("u_water_shader", ((water_shader_level > 0) && (water_img != nullptr)) ? (float)water_shader_level : 0.0f);
+                    /* ICE_SHADER: the ice's textures (the atlas stands in when there are none; the shader leaves it) */
+                    VkImageObj* ice_img = (m_ice_tex_handle != kInvalidGpuResource)
+                        ? vk()->TextureImage(m_ice_tex_handle) : nullptr;
+                    w.SetTexture("u_ice_tex", (ice_img != nullptr) ? ice_img : atlas_img, core.GetSampler(true, true));
+                    w.Set1f("u_ice", ((ice_shader_level > 0) && (ice_img != nullptr)) ? 1.0f : 0.0f);
+                    /* ICE_SHADER edges: the ice and snow slabs round the camera */
+                    VkImageObj* gm_img = (m_gmask_handle != kInvalidGpuResource) ? vk()->TextureImage(m_gmask_handle) : nullptr;
+                    w.SetTexture("u_ground_mask", (gm_img != nullptr) ? gm_img : atlas_img, core.GetSampler(true, true));
+                    w.Set4f(w.Uniform("u_ground"), ((gm_img != nullptr) && (m_rt_water_map[10] > 0.5f)) ? 1.0f : 0.0f,
+                            m_rt_water_map[11], m_rt_water_map[12], m_rt_water_map[15]);
+                    w.Set2f(w.Uniform("u_snow_src"), m_rt_water_map[13], m_rt_water_map[14]);
+                    w.Set2f(w.Uniform("u_world_origin"), m_rt_depth_origin[0], m_rt_depth_origin[1]);
+                }
+                w.Set4f(w.Uniform("u_lava_ph0"), m_rt_lava_ph[0], m_rt_lava_ph[1], m_rt_lava_ph[2], m_rt_lava_ph[3]);
+                w.Set4f(w.Uniform("u_lava_ph1"), m_rt_lava_ph[4], m_rt_lava_ph[5], m_rt_lava_ph[6], m_rt_lava_ph[7]);
                 w.Set1f("u_time", m_rt_time);
             }
             m_tile_filter_applied = g_renderer_settings.tile_filter;
@@ -921,7 +972,9 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
         }
     }
 
+    ApplyDepthFx(vp_x, vp_y_gl, screen_w, screen_h, tile_verts);   /* (depth effects: after the tiles, before shadows and sprites) */
     draw_shadows_gpu();
+    draw_meshes(); /* (Endless Keeper: creature models, before the sprites, which don't write depth) */
 
     bool any_sprites = false;
     for (const auto& cmd : m_rt_draw_cmds)
@@ -1145,6 +1198,14 @@ bool VkWorldViewRenderer::init_post_shaders()
         v.l_heat = v.heat.AddLayout(l);
     else
         ok = false;
+    if (v.dfx.Create(v.core, "post_dfx"))
+        v.l_dfx = v.dfx.AddLayout(l);
+    else
+        ok = false;
+    if (v.gbuf.Create(v.core, "world_gbuf"))
+        v.l_gbuf = v.gbuf.AddLayout(world_layout());
+    else
+        ok = false;
     if (v.particle.Create(v.core, "particle"))
     {
         VkVertexLayout pl;
@@ -1156,6 +1217,23 @@ bool VkWorldViewRenderer::init_post_shaders()
             { "a_add",   VK_FORMAT_R32_SFLOAT,          9 * sizeof(float), 0 },
         };
         v.l_particle = v.particle.AddLayout(pl);
+        /* creature models: optional, creatures stay sprites without it */
+        if (v.mesh.Create(v.core, "creature_mesh"))
+        {
+            VkVertexLayout ml;
+            ml.stride = 40;
+            ml.attrs = {
+                { "a_pos",     VK_FORMAT_R32G32B32_SFLOAT, 0,  0 },
+                { "a_nrm",     VK_FORMAT_R32G32B32_SFLOAT, 12, 0 },
+                { "a_uv",      VK_FORMAT_R32G32_SFLOAT,    24, 0 },
+                { "a_joints",  VK_FORMAT_R8G8B8A8_UNORM,   32, 0 },
+                { "a_weights", VK_FORMAT_R8G8B8A8_UNORM,   36, 0 },
+            };
+            v.l_mesh = v.mesh.AddLayout(ml);
+            m_mesh_ok = true;
+        }
+        else
+            WARNLOG("VkWorldViewRenderer: creature model pipeline unavailable -- creatures stay sprites");
         if (v.dyn_light.Create(v.core, "dyn_light"))
             v.l_dyn_light = v.dyn_light.AddLayout(pl);
         else
@@ -1294,6 +1372,96 @@ void VkWorldViewRenderer::draw_particles()
     vkCmdDraw(core.Cmd(), (uint32_t)(m_rt_particles->size() / 10), 1, 0, 0);
 }
 
+/* Creature models (RT): each creature's uniforms, its model's buffers, an indexed draw with depth writes */
+static VkMeshRes* vk_mesh_res(VkCore& core, std::unordered_map<const CreatureModel*, VkMeshRes>& all,
+                              const CreatureModel* m)
+{
+    VkMeshRes& r = all[m];
+    if (r.failed)
+        return nullptr;
+    if (r.ready)
+        return &r;
+    r.failed = true;
+    const size_t vbytes = m->vertices.size(), ibytes = m->indices.size() * sizeof(uint16_t);
+    if (!core.CreateBuffer(r.vb, vbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true) ||
+        !core.CreateBuffer(r.ib, ibytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true) || (r.vb.mapped == nullptr) ||
+        (r.ib.mapped == nullptr))
+        return nullptr;
+    memcpy(r.vb.mapped, m->vertices.data(), vbytes);
+    memcpy(r.ib.mapped, m->indices.data(), ibytes);
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!core.CreateImage(r.tex, (int32_t)m->tex_w, (int32_t)m->tex_h, 1, VK_FORMAT_R8G8B8A8_UNORM, use,
+                          "creature model texture") ||
+        !core.CreateImage(r.bones, (int32_t)(m->bone_count * 3), (int32_t)m->row_count, 1,
+                          VK_FORMAT_R32G32B32A32_SFLOAT, use, "creature model bones"))
+        return nullptr;
+    core.InitSampledImage(r.tex);
+    core.InitSampledImage(r.bones);
+    core.UploadImage(r.tex, 0, 0, 0, (int32_t)m->tex_w, (int32_t)m->tex_h, m->texture.data(), m->tex_w * 4, 4);
+    core.UploadImage(r.bones, 0, 0, 0, (int32_t)(m->bone_count * 3), (int32_t)m->row_count, m->bones.data(),
+                     m->bone_count * 3 * 16, 16);
+    r.failed = false;
+    r.ready = true;
+    return &r;
+}
+
+void VkWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& list, bool cursor)
+{
+    if ((m_vk == nullptr) || list.empty() || !m_vk->mesh.Valid())
+        return;
+    VkCore& core = *m_vk->core;
+    VkProgram& p = m_vk->mesh;
+    const int u_xf0 = p.Uniform("u_xf0"), u_xf1 = p.Uniform("u_xf1"), u_xf2 = p.Uniform("u_xf2"),
+              u_nm0 = p.Uniform("u_nm0"), u_nm1 = p.Uniform("u_nm1"), u_nm2 = p.Uniform("u_nm2"),
+              u_frames = p.Uniform("u_frames"), u_light = p.Uniform("u_light"), u_shade = p.Uniform("u_shade"),
+              u_flash = p.Uniform("u_flash"), u_xfw = p.Uniform("u_xfw");
+    const int s_bones = p.Sampler("u_bones"), s_tex = p.Sampler("u_tex");
+    VkPipeState st;
+    st.Depth(true, true, VK_COMPARE_OP_LESS_OR_EQUAL);
+    st.layout_id = m_vk->l_mesh;
+    for (const CreatureMeshDraw& d : list)
+    {
+        VkMeshRes* r = vk_mesh_res(core, m_vk->meshes, d.model);
+        if (r == nullptr)
+            continue;
+        p.Set4f(u_xf0, d.xf[0], d.xf[1], d.xf[2], d.xf[3]);
+        p.Set4f(u_xf1, d.xf[4], d.xf[5], d.xf[6], d.xf[7]);
+        p.Set4f(u_xf2, d.xf[8], d.xf[9], d.xf[10], d.xf[11]);
+        p.Set4f(u_xfw, d.w[0], d.w[1], d.w[2], d.w[3]);
+        p.Set4f(u_nm0, d.nrm[0], d.nrm[1], d.nrm[2], 0.0f);
+        p.Set4f(u_nm1, d.nrm[3], d.nrm[4], d.nrm[5], 0.0f);
+        p.Set4f(u_nm2, d.nrm[6], d.nrm[7], d.nrm[8], 0.0f);
+        p.Set4f(u_frames, d.frames[0], d.frames[1], d.frames[2], 0.0f);
+        p.Set4f(u_light, d.light[0], d.light[1], d.light[2], d.light[3]);
+        p.Set4f(u_shade, d.shade, 0.0f, 0.0f, 0.0f);
+        p.Set4f(u_flash, d.flash[0], d.flash[1], d.flash[2], d.flash[3]);
+        p.SetTexture(s_bones, &r->bones, core.GetSampler(false, false));
+        p.SetTexture(s_tex, &r->tex, core.GetSampler(true, false));
+        const VkDeviceSize off = 0;
+        if (cursor)
+        {
+            /* the Hand's model hides only itself: first its own shape pushes the depth to the far end (no colour),
+               then it is drawn as usual */
+            VkPipeState reset = st;
+            reset.Depth(true, true, VK_COMPARE_OP_ALWAYS);
+            reset.write_mask = 0;
+            p.Set4f(u_xf2, 0.0f, 0.0f, 0.0f, 0.99999f);
+            if (p.Bind(reset))
+            {
+                vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &r->vb.buffer, &off);
+                vkCmdBindIndexBuffer(core.Cmd(), r->ib.buffer, 0, VK_INDEX_TYPE_UINT16);
+                vkCmdDrawIndexed(core.Cmd(), d.model->index_count, 1, 0, 0, 0);
+            }
+            p.Set4f(u_xf2, d.xf[8], d.xf[9], d.xf[10], d.xf[11]);
+        }
+        if (!p.Bind(st))
+            continue;
+        vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &r->vb.buffer, &off);
+        vkCmdBindIndexBuffer(core.Cmd(), r->ib.buffer, 0, VK_INDEX_TYPE_UINT16);
+        vkCmdDrawIndexed(core.Cmd(), d.model->index_count, 1, 0, 0, 0);
+    }
+}
+
 bool VkWorldViewRenderer::BeginHeatMask(bool wanted, bool supersampled)
 {
     m_rt_heat_mask = false;
@@ -1328,6 +1496,15 @@ void VkWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
     heat_uniform_values(tw, th, amp, scale, debug, origin);
     p.Set2f("u_dst_size", (float)tw, (float)th);
     p.Set2f("u_origin", origin[0], origin[1]);
+    {
+        float hg[9], hvp[4];
+        const bool on = heat_ground_values(tw, th, hg, hvp);
+        p.Set1f("u_ground", on ? 1.0f : 0.0f);
+        p.Set3f(p.Uniform("u_gx"), hg[0], hg[1], hg[2]);
+        p.Set3f(p.Uniform("u_gy"), hg[3], hg[4], hg[5]);
+        p.Set3f(p.Uniform("u_gz"), hg[6], hg[7], hg[8]);
+        p.Set4f(p.Uniform("u_vp"), hvp[0], hvp[1], hvp[2], hvp[3]);
+    }
     p.Set1f("u_time", m_rt_time);
     p.Set1f("u_amp", amp);
     p.Set1f("u_scale", scale);
@@ -1337,6 +1514,117 @@ void VkWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
     if (!p.Bind(st)) return;
     core.BindVertices(k_post_quad, sizeof(k_post_quad));
     vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+}
+
+bool VkWorldViewRenderer::BeginDepthFx(bool wanted, bool supersampled)
+{
+    m_rt_dfx = false;
+    if (!wanted || (m_vk == nullptr) ||
+        ((m_rt_dfx_shadows <= 0) && (m_rt_dfx_rims <= 0) && (m_rt_dfx_waves <= 0) && (m_rt_dfx_grid <= 0) &&
+         (m_rt_dfx_gaps <= 0)) ||
+        !m_vk->gbuf.Valid() ||
+        !m_vk->dfx.Valid() ||
+        (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return false;
+    VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
+    VkImageObj* copy = vk()->TargetColor(m_fog_rt_handle);
+    VkImageObj* gbuf = vk()->TargetColor(m_gbuf_rt_handle);
+    if ((color == nullptr) || (copy == nullptr) || (gbuf == nullptr) || (copy->width != color->width) ||
+        (copy->height != color->height) || (gbuf->width != color->width) || (gbuf->height != color->height))
+        return false;
+    m_rt_dfx = true;
+    m_rt_dfx_ss = supersampled;
+    return true;
+}
+
+void VkWorldViewRenderer::ApplyDepthFx(int vp_x, int vp_y_gl, int screen_w, int screen_h,
+                                       const std::vector<WorldVertex>& tile_verts)
+{
+    if (!m_rt_dfx)
+        return;
+    m_rt_dfx = false;
+    if (!m_rt_depth_world || (m_vk == nullptr) || tile_verts.empty())
+        return;
+    VkCore& core = *m_vk->core;
+    /* inside the world pass: it is ended here and begun again on the same targets after */
+    VkImageObj* color = core.PassColor();
+    VkImageObj* depth = core.PassDepth();
+    if (color == nullptr)
+        color = m_rt_dfx_ss ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
+    VkImageObj* copy = vk()->TargetColor(m_fog_rt_handle);
+    VkImageObj* gbuf = vk()->TargetColor(m_gbuf_rt_handle);
+    if ((color == nullptr) || (copy == nullptr) || (gbuf == nullptr) || (copy->width != color->width) ||
+        (copy->height != color->height) || (gbuf->width != color->width) || (gbuf->height != color->height))
+        return;
+    const int tw = color->width, th = color->height;
+    int cx = vp_x, cy = vp_y_gl, cw = screen_w, ch = screen_h;
+    ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch);
+    core.EndPass();
+    /* 1: the tiles again, in the same order and viewport, into the world-position target */
+    static const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    core.BeginPass(gbuf, nullptr, zero, false);
+    core.SetViewport((float)cx, (float)cy, (float)cw, (float)ch);
+    core.SetScissorEnabled(false);
+    {
+        VkProgram& g = m_vk->gbuf;
+        g.Set1f("u_flip", -1.0f);   /* (the map's y runs south: a left-handed world; the same as OpenGL) */
+        VkPipeState st;
+        st.layout_id = m_vk->l_gbuf;
+        if (g.Bind(st))
+        {
+            VkRingSlice s = core.RingAlloc(tile_verts.size() * sizeof(WorldVertex), 16);
+            if (s.ptr != nullptr)
+            {
+                memcpy(s.ptr, tile_verts.data(), tile_verts.size() * sizeof(WorldVertex));
+                vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &s.buffer, &s.offset);
+                for (const auto& cmd : m_rt_draw_cmds)
+                    if ((cmd.type == DrawCmd::CMD_TILES) && (cmd.vert_count > 0) &&
+                        ((size_t)(cmd.vert_start + cmd.vert_count) <= tile_verts.size()))
+                        vkCmdDraw(core.Cmd(), (uint32_t)cmd.vert_count, 1, (uint32_t)cmd.vert_start, 0);
+            }
+        }
+    }
+    /* 2: the view so far, copied; the effects drawn over it from both */
+    core.CopyImage(*color, *copy, tw, th);
+    core.BeginPass(color, nullptr, nullptr, false);
+    core.SetViewport(0.0f, 0.0f, (float)tw, (float)th);
+    core.SetScissorEnabled(false);
+    {
+        VkProgram& p = m_vk->dfx;
+        p.SetTexture("u_scene", copy);
+        p.SetTexture("u_gbuf", gbuf);
+        float shadows = 0.0f, radius = 1.0f, debug = 0.0f;
+        dfx_uniform_values(shadows, radius, debug);
+        p.Set2f("u_dst_size", (float)tw, (float)th);
+        p.Set1f("u_shadows", shadows);
+        p.Set1f("u_radius", radius);
+        p.Set1f("u_debug", debug);
+        float rims = 0.0f, rim_w = 0.3f;
+        dfx_rim_values(rims, rim_w);
+        p.Set1f("u_rims", rims);
+        p.Set1f("u_rim_w", rim_w);
+        p.Set1f("u_wave", dfx_wave_value());
+        p.Set2f("u_origin", m_rt_depth_origin[0], m_rt_depth_origin[1]);
+        float grid = 0.0f, grid_tint = 0.0f;
+        dfx_grid_values(grid, grid_tint);
+        p.Set1f("u_grid", grid);
+        p.Set1f("u_grid_tint", grid_tint);
+        float gaps = 0.0f, gap_soft = 0.0f;
+        dfx_gap_values(gaps, gap_soft);
+        p.Set1f("u_gaps", gaps);
+        p.Set1f("u_gap_soft", gap_soft);
+        VkPipeState st;
+        st.layout_id = m_vk->l_dfx;
+        if (p.Bind(st))
+        {
+            core.BindVertices(k_post_quad, sizeof(k_post_quad));
+            vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+        }
+    }
+    /* the world pass goes on: shadows, sprites */
+    core.BeginPass(color, depth, nullptr, false);
+    core.SetViewport((float)cx, (float)cy, (float)cw, (float)ch);
+    core.SetScissorEnabled(false);
 }
 
 void VkWorldViewRenderer::ApplyDynamicLight(bool supersampled)

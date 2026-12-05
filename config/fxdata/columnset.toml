@@ -11646,3 +11646,10 @@ FloorTexture = 1000
 Orientation = 0
 Cubes = [0, 0, 0, 0, 0, 0, 0, 0]
 
+[column1456]
+Lintel = 0
+Height = 1
+SolidMask = 1
+FloorTexture = 207
+Orientation = 0
+Cubes = [539, 0, 0, 0, 0, 0, 0, 0]

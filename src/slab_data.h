@@ -93,6 +93,7 @@ enum SlabTypes {
     SlbT_DOORMIDAS1         =  58,
     SlbT_DOORMIDAS2         =  59,
     SlbT_DENSEGOLD          =  60,
+    SlbT_ICE                =  62, // Endless Keeper: never claimed, creatures slide on it (world_ice.c)
 };
 
 enum WlbType {

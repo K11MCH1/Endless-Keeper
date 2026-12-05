@@ -251,7 +251,7 @@ void possession_view_test_turn(void)
         }
     }
     const long t = (long)get_gameturn();
-    if ((at < 0) || (t < at) || (t > at + 410) || network_is_active())
+    if ((at < 0) || (t < at) || (t > at + 530) || network_is_active())
         return;
     const long k = t - at;
     struct Thing *thing = thing_get(idx);
@@ -295,6 +295,18 @@ void possession_view_test_turn(void)
         return;
     if ((k % 20) == 0)
         possess_view_test_log("turn", thing);
+    {
+        /* test switch KFX_POSSESS_SPIN=D (with this test): from T+196 to T+330 the creature turns D degrees a turn, so
+           the camera sweeps round (the dynamic lights' sizes as the view turns, 2026-12-04) */
+        static int spin = -1;
+        if (spin < 0)
+        {
+            const char *sv = getenv("KFX_POSSESS_SPIN");
+            spin = (sv != NULL) ? (atoi(sv) * 2048 / 360) : 0;
+        }
+        if ((spin > 0) && (k >= 196) && (k <= 330))
+            thing->move_angle_xy = (thing->move_angle_xy + spin) & ANGLE_MASK;
+    }
     if (k == 10)
         possess_view_test_shot("tp_target");
     if (k == 60)
@@ -347,7 +359,41 @@ void possession_view_test_turn(void)
         possess_view_test_shot("tp_wall_far");
     if (k == 382)
         possess_view_test_shot("tp_wall_farthest");
-    if (k == 410)
+    {
+        /* test switch KFX_POSSESS_LEAVE (with this test, 2026-12-05): T+395 the creature is left, T+420 and T+440
+           screenshots tp_left_a / tp_left_b of the dungeon view after it (the water once lost its shader there), and
+           the game quits at T+450 */
+        static int leave = -1;
+        if (leave < 0)
+            leave = (getenv("KFX_POSSESS_LEAVE") != NULL);
+        if (leave)
+        {
+            if (k == 395)
+            {
+                /* (as the DirectCtrlExit packet does) */
+                struct UserState *ustate = get_user_state(get_my_user());
+                ustate->influenced_thing_idx = thing->index;
+                ustate->influenced_thing_creation = thing->creation_turn;
+                set_user_instance(get_my_user(), PI_DirctCtLeave, 0);
+            }
+            if (k == 420)
+                possess_view_test_shot("tp_left_a");
+            if (k == 440)
+                possess_view_test_shot("tp_left_b");
+            /* then the Full map and back (M), as the user did to get the water back: T+520 screenshot tp_left_map */
+            if ((k == 450) || (k == 490))
+                lbKeyOn[KC_M] = 1;
+            else if ((k == 452) || (k == 492))
+                lbKeyOn[KC_M] = 0;
+            if (k == 470)
+                possess_view_test_shot("tp_map");
+            if (k == 520)
+                possess_view_test_shot("tp_left_map");
+            if (k < 530)
+                return;
+        }
+    }
+    if ((k == 410) || (k == 530))
     {
         SYNCLOG("POSSESS_VIEW: done");
         quit_game = 1;

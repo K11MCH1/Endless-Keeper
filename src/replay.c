@@ -1633,7 +1633,7 @@ TbBool open_new_packet_file_for_save(void)
         set_flag(replay.head.flags, PSHF_Players16);
     if (world_mode_active() && (world_gen_version() == 7))
         set_flag(replay.head.flags, PSHF_WorldGen7);
-    if (world_mode_active() && (world_gen_version() == 8))
+    if (world_mode_active() && ((world_gen_version() == 8) || (world_gen_version() >= 10)))
         set_flag(replay.head.flags, PSHF_WorldGen8);
     if (world_mode_active() && (world_gen_version() >= 9))
         set_flag(replay.head.flags, PSHF_WorldGen9);

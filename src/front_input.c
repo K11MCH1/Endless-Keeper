@@ -541,6 +541,11 @@ static void get_interface_inputs(void)
     if (!is_key_pressed(KC_ESCAPE, KMod_DONTCARE)) {
         return;
     }
+    /* endless: the Upgrades (Pentagram) and Social screens take Escape themselves, later in get_inputs (it closes them,
+       or their search/menu first); the pause menu must not open behind them (the user, 2026-12-05) */
+    if (world_pentagram_screen_open() || world_social_screen_open()) {
+        return;
+    }
     clear_key_pressed(KC_ESCAPE);
     if (world_windows_escape()) {
         /* endless: the Keeper panel or the Library's window closes first (no pause menu behind it) */

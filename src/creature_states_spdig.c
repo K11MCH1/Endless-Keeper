@@ -533,6 +533,9 @@ long check_out_unclaimed_gold(struct Thing *spdigtng, long range)
     if (spdigtng->creature.gold_carried >= world_pentagram_gold_hold(spdigtng, crconf->gold_hold)) {
         return 0;
     }
+    if (world_gold_capped(spdigtng->owner)) {
+        return 0; /* endless worlds: at the gold cap no gold is gathered (2026-12-05) */
+    }
     const struct StructureList* slist = get_list_for_thing_class(TCls_Object);
     unsigned long k = 0;
     long i = slist->index;
@@ -1134,6 +1137,14 @@ short imp_digs_mines(struct Thing *spdigtng)
         internal_set_thing_state(spdigtng, CrSt_ImpLastDidJob);
         return 1;
     }
+    // Endless worlds: a keeper at the gold cap stops mining gold and gems (the user, 2026-12-05)
+    if ((mtask->kind == SDDigTask_MineGold) && world_gold_capped(spdigtng->owner) &&
+        !user_controls_thing(ANY_USER, spdigtng, UCT_Direct | UCT_PossessionEntryZoom))
+    {
+        clear_creature_instance(spdigtng);
+        internal_set_thing_state(spdigtng, CrSt_ImpLastDidJob);
+        return 1;
+    }
     // Turn to the correct direction to do the task
     struct Coord3d pos;
     pos.x.val = subtile_coord_center(stl_x);
@@ -1220,6 +1231,12 @@ short imp_drops_gold(struct Thing *spdigtng)
     if (spdigtng->creature.gold_carried == 0)
     {
         set_start_state(spdigtng);
+        return 1;
+    }
+    if (world_gold_capped(spdigtng->owner))
+    {
+        /* endless worlds: the treasury is at the gold cap; the Imp keeps its gold until it holds less */
+        internal_set_thing_state(spdigtng, CrSt_ImpLastDidJob);
         return 1;
     }
     struct Room* room = get_room_thing_is_on(spdigtng);

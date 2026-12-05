@@ -315,6 +315,7 @@ void world_menu_test_tick(void)
         break;
     }
     case 'D': wl_test_scroll(max(arg, 1)); break;
+    case 'f': wnet_menu_test_feed(); break; /* (the World List with test content: worlds, names, chat) */
 
     case 'U': wl_test_scroll(-max(arg, 1)); break;
     case 'K':
@@ -715,10 +716,12 @@ void world_menu_load_setup(void)
    names, where players group up into parties. Joining is the -connect way: a running world takes the joiner as a
    spectator and then gives it a seat. (A world that isn't listed is joined by address from Multiplayer > Online/LAN:
    the World List's own address box went, 2026-11-09.) */
-#define WL_ROWS        5
-#define WL_ROW_CONTENT 45  /* the rows' content values 45-49 (their hover ids) */
-#define WL_NAME_LINES  5
-#define WL_CHAT_LINES  5
+/* (2026-12-05, the user: "scale everything down further so it fits more text and objects": the screen is laid out on
+   800x600 instead of 640x480, so all of it is drawn 4/5 the size, and the room won goes to more rows and lines) */
+#define WL_ROWS        8
+#define WL_ROW_CONTENT 45  /* the rows' content values 45-52 (their hover ids; frontend_button_info's empty ones) */
+#define WL_NAME_LINES  7
+#define WL_CHAT_LINES  7
 /** Co-op is off for now (the user, 2026-11-17): "Invite to party" is greyed and does nothing, and an invite that
  *  still comes in (an older game) is refused, so no party is made and no co-op dungeon starts. 1 brings it back. */
 #define WL_COOP_ENABLED 0
@@ -1559,42 +1562,46 @@ static void wl_draw_back(struct GuiButton *gbtn)
     frontend_draw_button(gbtn, 0, "Back", Lb_TEXT_HALIGN_CENTER);
 }
 
+/* (laid out on 800x600 since 2026-12-05: see WL_ROWS) */
 static struct GuiButtonInit wl_buttons[] = {
   { LbBtnT_NormalBtn,   BID_MENU_TITLE, 0, 0, NULL,           NULL, NULL,                 0, 999,   4, 999,   4, 371,  46, wl_draw_title,          0, GUIStr_Empty, 0, {1},  0, wl_title_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  14,  52,  14,  52,  66,  24, wl_draw_server_label,   0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_server_done, NULL, frontend_over_button, 0,  72,  52,  72,  52, 318,  24, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_server}, sizeof(wl_server) - 1, NULL },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 400,  52, 400,  52,  56,  24, wl_draw_name_label,     0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_name_done,   NULL, frontend_over_button, 0, 456,  52, 456,  52, 174,  24, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_name}, sizeof(wl_name) - 1, NULL },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  10,  78,  10,  78, 594, 142, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_up,          NULL, frontend_over_button, 0, 604,  77, 604,  77,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {17}, 0, wl_up_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_down,        NULL, frontend_over_button, 0, 604, 207, 604, 207,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {18}, 0, wl_down_maintain },
-  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_scroll_drag, NULL, NULL,                 0, 608,  91, 608,  91,  20, 116, wl_scroll_draw,         0, GUIStr_Empty, 0, {40}, 0, NULL },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  22,  81,  22,  81, 572,  21, wl_draw_header,         0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 103,  22, 103, 572,  22, wl_row_draw,            0, GUIStr_Empty, 0, {45}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 126,  22, 126, 572,  22, wl_row_draw,            0, GUIStr_Empty, 0, {46}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 149,  22, 149, 572,  22, wl_row_draw,            0, GUIStr_Empty, 0, {47}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 172,  22, 172, 572,  22, wl_row_draw,            0, GUIStr_Empty, 0, {48}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 195,  22, 195, 572,  22, wl_row_draw,            0, GUIStr_Empty, 0, {49}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  10, 226,  10, 226, 114, 112, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, wl_names_panel_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_names_click, NULL, frontend_over_button, 0,  20, 233,  20, 233, 100,  98, wl_draw_names,          0, GUIStr_Empty, 0, {0},  0, wl_names_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_names_up,    NULL, frontend_over_button, 0, 124, 225, 124, 225,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {36}, 0, wl_names_up_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_names_down,  NULL, frontend_over_button, 0, 124, 324, 124, 324,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {37}, 0, wl_names_down_maintain },
-  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_names_drag,  NULL, NULL,                 0, 128, 239, 128, 239,  20,  85, wl_names_tab_draw,      0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 156, 226, 156, 226, 448, 112, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, wl_chat_panel_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 168, 233, 168, 233, 430,  98, wl_draw_chat,           0, GUIStr_Empty, 0, {0},  0, wl_chat_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_chat_up,     NULL, frontend_over_button, 0, 604, 225, 604, 225,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {38}, 0, wl_chat_up_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_chat_down,   NULL, frontend_over_button, 0, 604, 324, 604, 324,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {39}, 0, wl_chat_down_maintain },
-  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_chat_drag,   NULL, NULL,                 0, 608, 239, 608, 239,  20,  85, wl_chat_tab_draw,       0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_say_done,    NULL, frontend_over_button, 0, 156, 342, 156, 342, 474,  28, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_say}, sizeof(wl_say) - 1, wl_say_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_invite_click,NULL, frontend_over_button, 0,  60, 374,  60, 374, 247,  46, wl_draw_invite,         0, GUIStr_Empty, 0, {2},  0, wl_invite_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_leave_click, NULL, frontend_over_button, 0, 333, 374, 333, 374, 247,  46, wl_draw_leave,          0, GUIStr_Empty, 0, {4},  0, wl_leave_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_join_click,  NULL, frontend_over_button, 0,  60, 428,  60, 428, 247,  46, wl_draw_join,           0, GUIStr_Empty, 0, {5},  0, wl_join_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_ENDLESS_MENU, 333, 428, 333, 428, 247, 46, wl_draw_back, 0, GUIStr_Empty, 0, {6}, 0, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  14,  54,  14,  54,  66,  24, wl_draw_server_label,   0, GUIStr_Empty, 0, {0},  0, NULL },
+  { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_server_done, NULL, frontend_over_button, 0,  82,  54,  82,  54, 420,  24, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_server}, sizeof(wl_server) - 1, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 516,  54, 516,  54,  56,  24, wl_draw_name_label,     0, GUIStr_Empty, 0, {0},  0, NULL },
+  { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_name_done,   NULL, frontend_over_button, 0, 574,  54, 574,  54, 212,  24, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_name}, sizeof(wl_name) - 1, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  10,  82,  10,  82, 750, 212, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, NULL },
+  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_up,          NULL, frontend_over_button, 0, 760,  81, 760,  81,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {17}, 0, wl_up_maintain },
+  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_down,        NULL, frontend_over_button, 0, 760, 280, 760, 280,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {18}, 0, wl_down_maintain },
+  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_scroll_drag, NULL, NULL,                 0, 764,  95, 764,  95,  20, 185, wl_scroll_draw,         0, GUIStr_Empty, 0, {40}, 0, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  22,  85,  22,  85, 726,  21, wl_draw_header,         0, GUIStr_Empty, 0, {0},  0, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 107,  22, 107, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {45}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 130,  22, 130, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {46}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 153,  22, 153, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {47}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 176,  22, 176, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {48}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 199,  22, 199, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {49}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 222,  22, 222, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {50}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 245,  22, 245, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {51}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 268,  22, 268, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {52}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  10, 300,  10, 300, 150, 140, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, wl_names_panel_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_names_click, NULL, frontend_over_button, 0,  20, 307,  20, 307, 136, 126, wl_draw_names,          0, GUIStr_Empty, 0, {0},  0, wl_names_maintain },
+  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_names_up,    NULL, frontend_over_button, 0, 160, 299, 160, 299,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {36}, 0, wl_names_up_maintain },
+  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_names_down,  NULL, frontend_over_button, 0, 160, 426, 160, 426,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {37}, 0, wl_names_down_maintain },
+  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_names_drag,  NULL, NULL,                 0, 164, 313, 164, 313,  20, 113, wl_names_tab_draw,      0, GUIStr_Empty, 0, {0},  0, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 192, 300, 192, 300, 568, 140, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, wl_chat_panel_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 204, 307, 204, 307, 550, 126, wl_draw_chat,           0, GUIStr_Empty, 0, {0},  0, wl_chat_maintain },
+  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_chat_up,     NULL, frontend_over_button, 0, 760, 299, 760, 299,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {38}, 0, wl_chat_up_maintain },
+  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_chat_down,   NULL, frontend_over_button, 0, 760, 426, 760, 426,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {39}, 0, wl_chat_down_maintain },
+  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_chat_drag,   NULL, NULL,                 0, 764, 313, 764, 313,  20, 113, wl_chat_tab_draw,       0, GUIStr_Empty, 0, {0},  0, NULL },
+  { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_say_done,    NULL, frontend_over_button, 0, 192, 446, 192, 446, 594,  28, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_say}, sizeof(wl_say) - 1, wl_say_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_invite_click,NULL, frontend_over_button, 0,  92, 482,  92, 482, 300,  46, wl_draw_invite,         0, GUIStr_Empty, 0, {2},  0, wl_invite_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_leave_click, NULL, frontend_over_button, 0, 408, 482, 408, 482, 300,  46, wl_draw_leave,          0, GUIStr_Empty, 0, {4},  0, wl_leave_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_join_click,  NULL, frontend_over_button, 0,  92, 534,  92, 534, 300,  46, wl_draw_join,           0, GUIStr_Empty, 0, {5},  0, wl_join_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_ENDLESS_MENU, 408, 534, 408, 534, 300, 46, wl_draw_back, 0, GUIStr_Empty, 0, {6}, 0, NULL },
   {-1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, GUIStr_Empty, 0, {0}, 0, NULL },
 };
 
 struct GuiMenu world_list_menu =
- { GMnu_FEWORLD_LIST, 0, 1, wl_buttons, POS_SCRCTR, POS_SCRCTR, 640, 480, NULL, 0, NULL, NULL, 0, 0, 0,};
+ { GMnu_FEWORLD_LIST, 0, 1, wl_buttons, POS_SCRCTR, POS_SCRCTR, 800, 600, NULL, 0, NULL, NULL, 0, 0, 0,};
 
 /* "Join <name> to party?": opened over the World List while an invite waits for this player's answer, on the error
    box's scroll (it takes all the clicks until answered). Escape refuses. */

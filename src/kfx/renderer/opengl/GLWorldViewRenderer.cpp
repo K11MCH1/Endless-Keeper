@@ -42,10 +42,21 @@
 
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
+#include <vector>
+#include <zlib.h>
+#include "config.h"            // prepare_file_path (WATER_SHADER)
+static bool load_water_tex_file(std::vector<uint8_t>& px, int& size, int& layers);
 #include <algorithm>
 #include "world_colours.h"
 #include "sprite_recolour.h"
+#include <cstdio>
+#include <vector>
+#include <zlib.h>
+#include "config.h"   // prepare_file_path (ICE_SHADER's textures)
 #include "post_inc.h"
+
+static bool load_ice_tex_file(std::vector<uint8_t>& px, int& size, int& layers);
 
 /******************************************************************************/
 
@@ -218,6 +229,9 @@ bool GLWorldViewRenderer::init_gl_resources()
     glUniform1f(m_loc_missing_tile,  0.0f);
     glUniform1f(m_loc_heat_mask,     0.0f);
     glUniform1i(glGetUniformLocation(world_shader_id, "u_tile_depth"), 4); // GL_TEXTURE4 (RELIEF)
+    glUniform1i(glGetUniformLocation(world_shader_id, "u_water_tex"), 7);  // GL_TEXTURE7 (WATER_SHADER)
+    glUniform1i(glGetUniformLocation(world_shader_id, "u_ice_tex"), 8);    // GL_TEXTURE8 (ICE_SHADER)
+    glUniform1i(glGetUniformLocation(world_shader_id, "u_ground_mask"), 9); // GL_TEXTURE9 (ICE_SHADER edges)
     glUniform1f(glGetUniformLocation(world_shader_id, "u_relief"), 0.0f);
     glUseProgram(0);
     push_shade_uniforms();
@@ -307,6 +321,7 @@ void GLWorldViewRenderer::RefreshFadeTableAndSettings()
 
 void GLWorldViewRenderer::free_gl_resources()
 {
+    free_mesh_resources();
     free_keeper_sprite_resources();
     free_shadow_resources();
     free_lens_resources();
@@ -335,6 +350,23 @@ bool GLWorldViewRenderer::compile_world_shaders()
     desc.debug_name = "world";
     m_shader_handle = m_resource_mapper->RequestCreateProgram(desc);
     return m_resource_mapper->ResolveProgram(m_shader_handle) != nullptr;
+}
+
+/* LAVA_SHADER's clock (2026-12-05): each moving term of lava_look (GLShaders.h) wrapped at the length after which
+ * its noise lattice repeats, worked out in doubles from the seconds, so the lava never jumps; u_time restarts every
+ * hour, and once an hour the whole lava jumped. ph[0], ph[1]: the current's flow (lattice of 400 cells); ph[2], ph[3]:
+ * its drift (1600, the length every layer carried by it repeats after); ph[4], ph[5]: the swirl (3200); ph[6]: the
+ * pulse's angle. The speeds are lava_look's own. */
+static void lava_clock(double secs, float ph[8])
+{
+    ph[0] = (float)std::fmod(secs * 0.010, 400.0);
+    ph[1] = (float)std::fmod(secs * 0.008, 400.0);
+    ph[2] = (float)std::fmod(secs * 0.018, 1600.0);
+    ph[3] = (float)std::fmod(secs * 0.011, 1600.0);
+    ph[4] = (float)std::fmod(secs * 0.030, 3200.0);
+    ph[5] = (float)std::fmod(secs * 0.026, 3200.0);
+    ph[6] = (float)std::fmod(secs * 1.3, 2.0 * 3.14159265358979);
+    ph[7] = 0.0f;
 }
 
 /******************************************************************************/
@@ -558,6 +590,8 @@ void GLWorldViewRenderer::free_lens_resources()
     m_rt_fog = 0;
     m_rt_heat = 0;
     m_rt_heat_mask = false;
+    m_rt_dfx = false;
+    m_gbuf_gt_w = m_gbuf_gt_h = 0;
     m_rs_x = m_rs_y = 1.0f;
 }
 
@@ -605,14 +639,23 @@ bool GLWorldViewRenderer::init_post_shaders()
             ok = false;
     }
     /* bloom: its samplers are set when drawn (units 0 and 1) */
-    const char* const bloom_src[6] = { POST_BLOOM_DOWN_FRAGMENT_SHADER, POST_BLOOM_UP_FRAGMENT_SHADER,
+    const char* const bloom_src[7] = { POST_BLOOM_DOWN_FRAGMENT_SHADER, POST_BLOOM_UP_FRAGMENT_SHADER,
                                        POST_BLOOM_COMPOSITE_FRAGMENT_SHADER, POST_GRADE_FRAGMENT_SHADER,
-                                       POST_FOG_FRAGMENT_SHADER, POST_HEAT_FRAGMENT_SHADER };
-    const char* const bloom_name[6] = { "post_bloom_down", "post_bloom_up", "post_bloom_comp", "post_grade", "post_fog",
-                                        "post_heat" };
-    GpuResourceHandle* const bloom_handle[6] = { &m_post_bloom_down_handle, &m_post_bloom_up_handle,
+                                       POST_FOG_FRAGMENT_SHADER, POST_HEAT_FRAGMENT_SHADER, POST_DFX_FRAGMENT_SHADER };
+    const char* const bloom_name[7] = { "post_bloom_down", "post_bloom_up", "post_bloom_comp", "post_grade", "post_fog",
+                                        "post_heat", "post_dfx" };
+    GpuResourceHandle* const bloom_handle[7] = { &m_post_bloom_down_handle, &m_post_bloom_up_handle,
                                                  &m_post_bloom_comp_handle, &m_post_grade_handle, &m_post_fog_handle,
-                                                 &m_post_heat_handle };
+                                                 &m_post_heat_handle, &m_post_dfx_handle };
+    {
+        GpuProgramDesc gdesc;
+        gdesc.vertex_src = WORLD_VERTEX_SHADER;
+        gdesc.fragment_src = WORLD_GBUF_FRAGMENT_SHADER;
+        gdesc.debug_name = "world_gbuf";
+        m_gbuf_prog_handle = m_resource_mapper->RequestCreateProgram(gdesc);
+        if (m_resource_mapper->ResolveProgram(m_gbuf_prog_handle) == nullptr)
+            ok = false;
+    }
     {
         GpuProgramDesc desc;
         desc.vertex_src = PARTICLE_VERTEX_SHADER;
@@ -648,7 +691,18 @@ bool GLWorldViewRenderer::init_post_shaders()
         geom_desc.debug_name = "particles";
         m_particle_geom_handle = m_resource_mapper->RequestCreateGeometryBuffer(geom_desc);
     }
-    for (int i = 0; i < 6; i++)
+    {
+        /* creature models: optional, creatures stay sprites without it */
+        GpuProgramDesc desc;
+        desc.vertex_src = CREATURE_MESH_VERTEX_SHADER;
+        desc.fragment_src = CREATURE_MESH_FRAGMENT_SHADER;
+        desc.debug_name = "creature_mesh";
+        m_mesh_handle = m_resource_mapper->RequestCreateProgram(desc);
+        m_mesh_ok = (m_resource_mapper->ResolveProgram(m_mesh_handle) != nullptr);
+        if (!m_mesh_ok)
+            WARNLOG("GLWorldViewRenderer: creature model program unavailable -- creatures stay sprites");
+    }
+    for (int i = 0; i < 7; i++)
     {
         GpuProgramDesc desc;
         desc.vertex_src = LENS_COMPOSITE_VERTEX_SHADER;
@@ -765,7 +819,36 @@ void GLWorldViewRenderer::EnsurePostTargets()
             SYNCLOG("Dynamic lighting: level %d over the 3D view (%dx%d)", (int)dynamic_light_level, fw, fh);
         }
     }
-    if ((depth_fog_level > 0) || (heat_shimmer_level > 0) || (dynamic_light_level > 0))
+    if ((depth_shadows_level > 0) || (wall_rims_level > 0) || (rough_edges_level > 0) || (hide_tile_grid_level > 0) ||
+        (dark_wall_sides_level > 0))
+    {
+        /* depth effects: the tiles' world places, at the world target's size */
+        const int fw = (m_rt_ss_w > 0) ? m_rt_ss_w : sw, fh = (m_rt_ss_h > 0) ? m_rt_ss_h : sh;
+        if ((m_gbuf_rt_handle == kInvalidGpuResource) || (m_gbuf_gt_w != fw) || (m_gbuf_gt_h != fh))
+        {
+            GpuRenderTargetDesc desc;
+            desc.width = fw;
+            desc.height = fh;
+            desc.attachments = { { GpuTextureFormat::RGBA16F, false } };
+            desc.debug_name = "world_places";
+            if (m_gbuf_rt_handle == kInvalidGpuResource)
+                m_gbuf_rt_handle = m_resource_mapper->RequestCreateRenderTarget(desc);
+            else
+                m_gbuf_rt_handle = m_resource_mapper->RequestReloadRenderTarget(m_gbuf_rt_handle, desc);
+            m_gbuf_gt_w = fw;
+            m_gbuf_gt_h = fh;
+            SYNCLOG("Depth effects: shadows %d, rims %d, rough edges %d, tile grid %d, dark sides %d over the 3D view "
+                    "(%dx%d)", (int)depth_shadows_level, (int)wall_rims_level, (int)rough_edges_level,
+                    (int)hide_tile_grid_level, (int)dark_wall_sides_level, fw, fh);
+        }
+    }
+    m_rt_dfx_shadows = depth_shadows_level;
+    m_rt_dfx_rims = wall_rims_level;
+    m_rt_dfx_waves = rough_edges_level;
+    m_rt_dfx_grid = hide_tile_grid_level;
+    m_rt_dfx_gaps = dark_wall_sides_level;
+    if ((depth_fog_level > 0) || (heat_shimmer_level > 0) || (dynamic_light_level > 0) || (depth_shadows_level > 0) ||
+        (wall_rims_level > 0) || (rough_edges_level > 0) || (hide_tile_grid_level > 0) || (dark_wall_sides_level > 0))
     {
         const int fw = (m_rt_ss_w > 0) ? m_rt_ss_w : sw, fh = (m_rt_ss_h > 0) ? m_rt_ss_h : sh;
         if ((m_fog_rt_handle == kInvalidGpuResource) || (m_fog_gt_w != fw) || (m_fog_gt_h != fh))
@@ -792,16 +875,69 @@ void GLWorldViewRenderer::EnsurePostTargets()
         m_rt_light = dynamic_light_level;
     }
     /* the heat shimmer: which texture blocks are lava (cubes.cfg), for the tiles drawn from the next frame */
-    m_heat_tiles_on = (heat_shimmer_level > 0);
+    m_heat_tiles_on = (heat_shimmer_level > 0) || (lava_shader_level > 0) || (depth_shadows_level > 0) ||
+                      (dark_wall_sides_level > 0);   /* (LAVA_SHADER and the depth effects need lava marked too) */
     if (m_heat_tiles_on)
         world_grade_heat_tiles(m_heat_tiles, (int)sizeof(m_heat_tiles));
-    m_water_tiles_on = (water_effects_level > 0);
+    m_water_tiles_on = (water_effects_level > 0) || (water_shader_level > 0);   /* (WATER_SHADER needs water marked too) */
+    if ((water_shader_level > 0) && !m_water_tex_tried && (m_resource_mapper != nullptr))
+    {
+        m_water_tex_tried = true;
+        GpuTextureDesc desc;
+        int size = 0, layers = 0;
+        if (load_water_tex_file(desc.initial_pixels, size, layers))
+        {
+            desc.width = size;
+            desc.height = size;
+            desc.array_layers = layers;
+            desc.format = GpuTextureFormat::RGBA8;
+            desc.min_filter = GpuTextureFilter::Linear;
+            desc.mag_filter = GpuTextureFilter::Linear;
+            desc.wrap = GpuTextureWrap::Repeat;
+            desc.debug_name = "water_tex";
+            m_water_tex_handle = m_resource_mapper->RequestCreateTexture(desc);
+        }
+    }
     if (m_water_tiles_on)
         world_grade_water_tiles(m_water_tiles, (int)sizeof(m_water_tiles));
+    /* ICE_SHADER: its textures once, and which texture blocks are ice (the tiles drawn from the next frame) */
+    if ((ice_shader_level > 0) && !m_ice_tex_tried && (m_resource_mapper != nullptr))
+    {
+        m_ice_tex_tried = true;
+        GpuTextureDesc desc;
+        int size = 0, layers = 0;
+        if (load_ice_tex_file(desc.initial_pixels, size, layers))
+        {
+            desc.width = size;
+            desc.height = size;
+            desc.array_layers = layers;
+            desc.format = GpuTextureFormat::RGBA8;
+            desc.min_filter = GpuTextureFilter::Linear;
+            desc.mag_filter = GpuTextureFilter::Linear;
+            desc.wrap = GpuTextureWrap::Repeat;
+            desc.debug_name = "ice_tex";
+            m_ice_tex_handle = m_resource_mapper->RequestCreateTexture(desc);
+        }
+    }
+    m_ice_tiles_on = (ice_shader_level > 0) && (m_ice_tex_handle != kInvalidGpuResource);
+    if (m_ice_tiles_on)
+        world_grade_ice_tiles(m_ice_tiles, (int)sizeof(m_ice_tiles));
+    /* ICE_SHADER edges: the snow top seen last frame, and the ice and snow slabs round the camera */
+    m_snow_layer = m_snow_cap_layer;
+    m_snow_tile = m_snow_cap_tile;
+    m_snow_cap_layer = -1;
+    m_snow_cap_tile = -1;
+    if (m_ice_tiles_on && (ice_edges_level > 0))
+        update_ground_mask();
     {
         using namespace std::chrono;
         static const steady_clock::time_point t0 = steady_clock::now();
-        m_rt_time = (float)(fmod(duration<double>(steady_clock::now() - t0).count(), 3600.0));
+        const double secs = duration<double>(steady_clock::now() - t0).count();
+        /* (2026-12-05) wrapped at 57 x 20 pi s (~59.7 min): every wave of the heat shimmer and the water's ripples runs
+         * at a whole multiple of 0.1 per second, so they repeat every 20 pi s and the wrap no longer makes them jump
+         * (it was 3600 s) */
+        m_rt_time = (float)fmod(secs, 57.0 * 20.0 * 3.14159265358979);
+        lava_clock(secs, m_rt_lava_ph);
     }
     /* colour grading (the biome under the camera, eased), vignette, grain; the fog's colour */
     m_rt_grade_on = (colour_grading_on != 0);
@@ -849,8 +985,8 @@ void GLWorldViewRenderer::heat_uniform_values(int target_w, int target_h, float&
     // ground texels), in 480-line pixels modulo the waves' 560-pixel period: the shimmer moves with the lava
     origin[0] = origin[1] = 0.0f;
     const float* m = m_rt_water_map;
-    if (m[0] < 0.5f)
-        return;
+    if ((m[0] < 0.5f) || (m[7] != 0.0f) || (m[8] != 0.0f) || (m[9] != 1.0f))
+        return;   // (none, or Possession's perspective map: heat_ground_values)
     const double det = (double)m[1] * m[5] - (double)m[2] * m[4];
     if (std::fabs(det) < 1e-12)
         return;
@@ -862,6 +998,77 @@ void GLWorldViewRenderer::heat_uniform_values(int target_w, int target_h, float&
     double ox = std::fmod(px / scale, 560.0), oy = std::fmod(py / scale, 560.0);
     origin[0] = (float)(ox < 0.0 ? ox + 560.0 : ox);
     origin[1] = (float)(oy < 0.0 ? oy + 560.0 : oy);
+}
+
+/* HEAT_SHIMMER (Possession 2026-12-04, the dungeon view too since 2026-12-05): the ground map (NDC -> texels, three
+   rows; the dungeon view's third row is (0, 0, 1)) and the 3D view's rectangle in this target, so the waves are laid on
+   the lava itself. With only u_origin (a pan offset) the dungeon view's waves kept their size and speed on the screen:
+   zoomed out they ran faster over the lava, and zooming or turning slid them over it (user 2026-12-05: "the lava
+   animation's speed seems to be tied to how far the camera distance is ... There is also jitter when zooming in/out
+   and rotating the camera"). False only with no map this frame (u_origin 0 then). */
+bool GLWorldViewRenderer::heat_ground_values(int target_w, int target_h, float g[9], float vp[4]) const
+{
+    const float* m = m_rt_water_map;
+    for (int i = 0; i < 9; i++)
+        g[i] = (i == 8) ? 1.0f : 0.0f;
+    float dbg_fog;
+    fog_uniform_values(target_w, target_h, vp, dbg_fog);
+    if (m[0] < 0.5f)
+        return false;
+    for (int i = 0; i < 9; i++)
+        g[i] = m[1 + i];
+    return true;
+}
+
+/* DEPTH_SHADOWS: how dark and how wide; KFX_DEPTHFX_DEBUG=1 shows the faces' directions and the subtile grid (they
+   must sit on the tiles), =2 the shadows alone */
+void GLWorldViewRenderer::dfx_uniform_values(float& shadows, float& radius, float& debug) const
+{
+    static const float k[4] = { 0.0f, 0.6f, 0.8f, 0.95f };
+    static const float r[4] = { 0.0f, 1.5f, 2.1f, 2.8f };
+    const int lv = (m_rt_dfx_shadows >= 0 && m_rt_dfx_shadows <= 3) ? m_rt_dfx_shadows : 0;
+    shadows = k[lv];
+    radius = (lv > 0) ? r[lv] : 1.0f;
+    static const char* const dbg = getenv("KFX_DEPTHFX_DEBUG");
+    debug = (dbg == nullptr) ? 0.0f : (float)std::max(1, atoi(dbg));
+}
+
+/* WALL_RIMS: how strongly the rounded edges are lit and how far the rounding reaches (subtiles); KFX_DEPTHFX_DEBUG=3
+   shows them alone */
+void GLWorldViewRenderer::dfx_rim_values(float& rims, float& rim_w) const
+{
+    static const float k[4] = { 0.0f, 0.55f, 0.8f, 1.0f };
+    static const float w[4] = { 0.3f, 0.3f, 0.42f, 0.55f };
+    const int lv = (m_rt_dfx_rims >= 0 && m_rt_dfx_rims <= 3) ? m_rt_dfx_rims : 0;
+    rims = k[lv];
+    rim_w = w[lv];
+}
+
+/* ROUGH_EDGES: how far an edge wanders either way, in subtiles; KFX_DEPTHFX_DEBUG=4 marks the pixels it moved */
+float GLWorldViewRenderer::dfx_wave_value() const
+{
+    static const float a[4] = { 0.0f, 0.09f, 0.14f, 0.2f };
+    return a[(m_rt_dfx_waves >= 0 && m_rt_dfx_waves <= 3) ? m_rt_dfx_waves : 0];
+}
+
+/* HIDE_TILE_GRID: how wide the band either side of a seam is (subtiles) and how much the slow tint varies */
+void GLWorldViewRenderer::dfx_grid_values(float& band, float& tint) const
+{
+    static const float b[4] = { 0.0f, 0.1f, 0.14f, 0.18f };
+    static const float t[4] = { 0.0f, 0.08f, 0.12f, 0.16f };
+    const int lv = (m_rt_dfx_grid >= 0 && m_rt_dfx_grid <= 3) ? m_rt_dfx_grid : 0;
+    band = b[lv];
+    tint = t[lv];
+}
+
+/* DARK_WALL_SIDES: how dark the walls' sides get at their foot and how much of their texture's contrast goes */
+void GLWorldViewRenderer::dfx_gap_values(float& dark, float& soft) const
+{
+    static const float d[4] = { 0.0f, 0.35f, 0.5f, 0.65f };
+    static const float s[4] = { 0.0f, 0.3f, 0.45f, 0.6f };
+    const int lv = (m_rt_dfx_gaps >= 0 && m_rt_dfx_gaps <= 3) ? m_rt_dfx_gaps : 0;
+    dark = d[lv];
+    soft = s[lv];
 }
 
 /* the 3D view's rectangle in a target of this size (GL: from the bottom); KFX_FOG_DEBUG shows the distances */
@@ -1117,6 +1324,15 @@ void GLWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
     heat_uniform_values(tw, th, amp, scale, debug, origin);
     glUniform1i(glGetUniformLocation(prog, "u_scene"), 0);
     glUniform2f(glGetUniformLocation(prog, "u_origin"), origin[0], origin[1]);
+    {
+        float hg[9], hvp[4];
+        const bool on = heat_ground_values(tw, th, hg, hvp);
+        glUniform1f(glGetUniformLocation(prog, "u_ground"), on ? 1.0f : 0.0f);
+        glUniform3f(glGetUniformLocation(prog, "u_gx"), hg[0], hg[1], hg[2]);
+        glUniform3f(glGetUniformLocation(prog, "u_gy"), hg[3], hg[4], hg[5]);
+        glUniform3f(glGetUniformLocation(prog, "u_gz"), hg[6], hg[7], hg[8]);
+        glUniform4f(glGetUniformLocation(prog, "u_vp"), hvp[0], hvp[1], hvp[2], hvp[3]);
+    }
     glUniform2f(glGetUniformLocation(prog, "u_dst_size"), (float)tw, (float)th);
     glUniform1f(glGetUniformLocation(prog, "u_time"), m_rt_time);
     glUniform1f(glGetUniformLocation(prog, "u_amp"), amp);
@@ -1127,6 +1343,138 @@ void GLWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glDepthMask(GL_TRUE);
+    if (blend) glEnable(GL_BLEND);
+    if (depth_test) glEnable(GL_DEPTH_TEST);
+}
+
+bool GLWorldViewRenderer::BeginDepthFx(bool wanted, bool supersampled)
+{
+    ASSERT_RENDER_THREAD();
+    m_rt_dfx = false;
+    if (!wanted ||
+        ((m_rt_dfx_shadows <= 0) && (m_rt_dfx_rims <= 0) && (m_rt_dfx_waves <= 0) && (m_rt_dfx_grid <= 0) &&
+         (m_rt_dfx_gaps <= 0)) ||
+        !m_resource_mapper ||
+        (m_full_screen_w <= 0) ||
+        (m_full_screen_h <= 0) ||
+        (ResolveShaderId(m_gbuf_prog_handle) == 0) || (ResolveShaderId(m_post_dfx_handle) == 0) ||
+        (m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle) == nullptr))
+        return false;
+    int tw = m_full_screen_w, th = m_full_screen_h;
+    if (supersampled)
+    {
+        const GLRenderTarget* ss = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+        if (ss == nullptr)
+            return false;
+        tw = ss->width;
+        th = ss->height;
+    }
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fog_rt_handle);
+    const GLRenderTarget* gbuf = m_resource_mapper->ResolveRenderTarget(m_gbuf_rt_handle);
+    if ((copy == nullptr) || copy->color_attachments.empty() || (copy->width != tw) || (copy->height != th) ||
+        (gbuf == nullptr) || gbuf->color_attachments.empty() || (gbuf->width != tw) || (gbuf->height != th))
+        return false;
+    m_rt_dfx = true;
+    m_rt_dfx_ss = supersampled;
+    return true;
+}
+
+void GLWorldViewRenderer::ApplyDepthFx(int, int, int, int, const std::vector<WorldVertex>&)
+{
+    ASSERT_RENDER_THREAD();
+    if (!m_rt_dfx)
+        return;
+    m_rt_dfx = false;
+    if (!m_rt_depth_world)
+        return;
+    const GLuint gprog = ResolveShaderId(m_gbuf_prog_handle);
+    const GLuint pprog = ResolveShaderId(m_post_dfx_handle);
+    const GLGeometryBuffer* world_geom = m_resource_mapper->ResolveGeometryBuffer(m_geom_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fog_rt_handle);
+    const GLRenderTarget* gbuf = m_resource_mapper->ResolveRenderTarget(m_gbuf_rt_handle);
+    GLuint target = m_resource_mapper->GetScreenFramebuffer();
+    int tw = m_full_screen_w, th = m_full_screen_h;
+    if (m_rt_dfx_ss)
+    {
+        const GLRenderTarget* ss = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+        if (ss == nullptr)
+            return;
+        target = ss->fbo;
+        tw = ss->width;
+        th = ss->height;
+    }
+    if ((gprog == 0) || (pprog == 0) || (world_geom == nullptr) || (quad_geom == nullptr) || (copy == nullptr) ||
+        (gbuf == nullptr) || (copy->width != tw) || (gbuf->width != tw) || (copy->height != th) || (gbuf->height != th))
+        return;
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    const GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    GLfloat clear[4];
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    /* 1: the tiles again, in the same order and viewport, into the world-position target */
+    glBindFramebuffer(GL_FRAMEBUFFER, gbuf->fbo);
+    glViewport(0, 0, tw, th);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glUseProgram(gprog);
+    glUniform1f(glGetUniformLocation(gprog, "u_flip"), -1.0f);   /* (the map's y runs south: a left-handed world) */
+    glBindVertexArray(world_geom->vao);
+    for (const auto& cmd : m_rt_draw_cmds)
+        if ((cmd.type == DrawCmd::CMD_TILES) && (cmd.vert_count > 0))
+            glDrawArrays(GL_TRIANGLES, cmd.vert_start, cmd.vert_count);
+    /* 2: the view so far, copied; the effects drawn over it from both */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy->fbo);
+    glBlitFramebuffer(0, 0, tw, th, 0, 0, tw, th, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    glViewport(0, 0, tw, th);
+    glUseProgram(pprog);
+    glBindVertexArray(quad_geom->vao);
+    glActiveTexture(GL_TEXTURE5);   /* (units 5 and 6: the tile pass's own units keep their textures) */
+    glBindTexture(GL_TEXTURE_2D, copy->color_attachments[0]);
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, gbuf->color_attachments[0]);
+    float shadows = 0.0f, radius = 1.0f, debug = 0.0f;
+    dfx_uniform_values(shadows, radius, debug);
+    glUniform1i(glGetUniformLocation(pprog, "u_scene"), 5);
+    glUniform1i(glGetUniformLocation(pprog, "u_gbuf"), 6);
+    glUniform2f(glGetUniformLocation(pprog, "u_dst_size"), (float)tw, (float)th);
+    glUniform1f(glGetUniformLocation(pprog, "u_shadows"), shadows);
+    glUniform1f(glGetUniformLocation(pprog, "u_radius"), radius);
+    glUniform1f(glGetUniformLocation(pprog, "u_debug"), debug);
+    float rims = 0.0f, rim_w = 0.3f;
+    dfx_rim_values(rims, rim_w);
+    glUniform1f(glGetUniformLocation(pprog, "u_rims"), rims);
+    glUniform1f(glGetUniformLocation(pprog, "u_rim_w"), rim_w);
+    glUniform1f(glGetUniformLocation(pprog, "u_wave"), dfx_wave_value());
+    glUniform2f(glGetUniformLocation(pprog, "u_origin"), m_rt_depth_origin[0], m_rt_depth_origin[1]);
+    float grid = 0.0f, grid_tint = 0.0f;
+    dfx_grid_values(grid, grid_tint);
+    glUniform1f(glGetUniformLocation(pprog, "u_grid"), grid);
+    glUniform1f(glGetUniformLocation(pprog, "u_grid_tint"), grid_tint);
+    float gaps = 0.0f, gap_soft = 0.0f;
+    dfx_gap_values(gaps, gap_soft);
+    glUniform1f(glGetUniformLocation(pprog, "u_gaps"), gaps);
+    glUniform1f(glGetUniformLocation(pprog, "u_gap_soft"), gap_soft);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glUseProgram(ResolveShaderId(m_shader_handle));
+    glBindVertexArray(world_geom->vao);
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+    glDepthMask(GL_TRUE);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
     if (blend) glEnable(GL_BLEND);
     if (depth_test) glEnable(GL_DEPTH_TEST);
 }
@@ -1648,9 +1996,54 @@ void GLWorldViewRenderer::append_shadow_quad(const struct BucketKindCreatureShad
     m_shadow_cmds.push_back(cmd);
 }
 
+/* Endless Keeper (WATER_SHADER, 2026-12-05): fxdata/watertex.dat, the textures of #NVJOB Simple Water Shaders (MIT,
+ * Copyright (c) 2016 #NVJOB Nicholas Veselov), halved to 512 and packed as two RGBA8 layers: (normal map 0 xy, normal
+ * map 1 xy) and (albedo 0, albedo 1, height). "EKWT", u32 version 1, size, layers, zsize, then zlib. */
+static bool load_water_tex_file(std::vector<uint8_t>& px, int& size, int& layers)
+{
+    const char* fname = prepare_file_path(FGrp_FxData, "watertex.dat");
+    FILE* f = (fname != nullptr) ? fopen(fname, "rb") : nullptr;
+    if (f == nullptr)
+    {
+        SYNCLOG("Water shader: no %s, water stays as it is", (fname != nullptr) ? fname : "watertex.dat");
+        return false;
+    }
+    std::vector<unsigned char> file;
+    unsigned char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+        file.insert(file.end(), buf, buf + n);
+    fclose(f);
+    auto rd32 = [&](size_t o) { return (uint32_t)file[o] | ((uint32_t)file[o + 1] << 8) | ((uint32_t)file[o + 2] << 16) | ((uint32_t)file[o + 3] << 24); };
+    if ((file.size() < 20) || (memcmp(file.data(), "EKWT", 4) != 0) || (rd32(4) != 1))
+    {
+        ERRORLOG("Water shader: %s is not a water texture file", fname);
+        return false;
+    }
+    size = (int)rd32(8);
+    layers = (int)rd32(12);
+    const uint32_t zsize = rd32(16);
+    if ((size < 16) || (size > 2048) || (layers != 2) || (20 + (size_t)zsize > file.size()))
+    {
+        ERRORLOG("Water shader: %s is damaged", fname);
+        return false;
+    }
+    px.resize((size_t)size * size * 4 * layers);
+    uLongf out_len = (uLongf)px.size();
+    if ((uncompress(px.data(), &out_len, &file[20], zsize) != Z_OK) || (out_len != px.size()))
+    {
+        ERRORLOG("Water shader: %s does not unpack", fname);
+        return false;
+    }
+    SYNCLOG("Water shader: textures %dx%d, %d layers", size, size, layers);
+    return true;
+}
+
 float GLWorldViewRenderer::water_strength()
 {
     static const float k_water[4] = { 0.0f, 0.6f, 1.0f, 1.4f };
+    if (water_shader_level > 0)
+        return 0.0f;   /* (WATER_SHADER draws the water itself) */
     return ((water_effects_level > 0) && (water_effects_level <= 3)) ? k_water[water_effects_level] : 0.0f;
 }
 
@@ -2229,7 +2622,8 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
                                            int32_t cam_z0, int32_t cam_z1, int32_t cam_z2,
                                            int32_t wx0, int32_t wy0, int32_t wz0,
                                            int32_t wx1, int32_t wy1, int32_t wz1,
-                                           int32_t wx2, int32_t wy2, int32_t wz2)
+                                           int32_t wx2, int32_t wy2, int32_t wz2,
+                                           int ground, int32_t gx, int32_t gy)
 {
     /* Endless: a door plan's see-through cube (engine_render.c sets 0x8000 on the block; the shader dithers it) */
     const bool plan_cube = (tile_id & 0x8000) != 0;
@@ -2246,6 +2640,30 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
     //   high bi (far away) -> z near +1.0; low bi (close) -> z near -1.0.
     const float z_ndc = 2.0f * (float)m_current_bucket / (float)(BUCKETS_COUNT - 1) - 1.0f;
     const float layer = (float)TileAtlas_SetLayer(variation); // (Endless Keeper: the set's layer in the atlas; only sets drawn have one)
+
+    /* ICE_SHADER edges: a floor-level top's ground (its subtile's texels from this frame's base) and whether its own
+       slab is ice (2) or snow (4): the ground on a_stl (the lightmap's, unused in the software-accurate lighting), the
+       flags on the tile's bits 131072 (a ground top), 262144 (ice), 524288 (snow); aWorldPos is the depth effects' */
+    float g_x = 0.0f, g_y = 0.0f, g_flags = 0.0f;
+    if (ground && (tile_local >= 0) && (g_renderer_settings.lighting_mode == RENDERER_LIGHTING_SOFTWARE))
+    {
+        g_x = (float)((double)gx * 32.0 - engine_ground_base_x);
+        g_y = (float)((double)gy * 32.0 - engine_ground_base_y);
+        g_flags = 1.0f;
+        if (!m_gbin.empty())
+        {
+            const long sx = (long)gx / STL_PER_SLB, sy = (long)gy / STL_PER_SLB;
+            const unsigned char t = m_gbin[(size_t)(((sy % 256) + 256) % 256) * 256 + (size_t)(((sx % 256) + 256) % 256)];
+            if (t == 1)
+                g_flags += 2.0f;
+            else if (t == 2)
+            {
+                g_flags += 4.0f;
+                m_snow_cap_layer = (int)layer;
+                m_snow_cap_tile = tile_local;
+            }
+        }
+    }
 
     WorldVertex* const verts = verts_vec.data();
     const struct PolyPoint* pts[3] = { p0, p1, p2 };
@@ -2266,8 +2684,8 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
         wv->v = (float)pts[i]->V / 65536.0f;
         // S = shade_intensity<<8; (S>>16) gives shade level 0..62.
         wv->shade = (float)(pts[i]->S >> 16) / 32.0f;
-        wv->stl_x = 0.0f;
-        wv->stl_y = 0.0f;
+        wv->stl_x = g_x;
+        wv->stl_y = g_y;
         wv->camera_z = (cam_z[i] > 0) ? (float)cam_z[i] : 1.0f;
         wv->atlas_layer = layer;
         wv->wx = (float)world_x[i];
@@ -2277,9 +2695,18 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
                                           m_heat_tiles[tile_local]) ? 4096 : 0)
                                       + ((m_water_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
                                           m_water_tiles[tile_local]) ? 8192 : 0)
-                                      + (plan_cube ? 16384 : 0));
+                                      + ((m_ice_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
+                                          m_ice_tiles[tile_local]) ? 65536 : 0)
+                                      + (plan_cube ? 16384 : 0) + (m_tri_world ? 32768 : 0)
+                                      + (int)g_flags * 131072);
     }
     m_vert_count += 3;
+    if (m_tri_world)
+    {
+        m_world_write_cmds->depth_world = true;
+        m_world_write_cmds->depth_origin[0] = (float)(((engine_world_ox % 4096) + 4096) % 4096);
+        m_world_write_cmds->depth_origin[1] = (float)(((engine_world_oy % 4096) + 4096) % 4096);
+    }
     return true;
 }
 
@@ -3221,6 +3648,11 @@ void GLWorldViewRenderer::DrawKeeperSpriteGL(const IRWorldKeeperSpriteCmd& cmd)
 void GLWorldViewRenderer::DrawCursorKeeperSprites()
 {
     ASSERT_RENDER_THREAD();
+    if (!m_rt_cursor_meshes.empty())
+    {
+        glViewport(0, 0, m_full_screen_w, m_full_screen_h);
+        draw_cursor_meshes();
+    }
     if (m_rt_cursor_kspr_ir.empty())
         return;
     ensure_clut_valid();
@@ -3272,6 +3704,8 @@ void GLWorldViewRenderer::FlipBuffers()
     m_rt_draw_cmds      = std::move(m_draw_cmds);
     m_rt_kspr_ir        = std::move(m_kspr_ir);
     m_rt_cursor_kspr_ir = std::move(m_cursor_kspr_ir);
+    m_rt_cursor_meshes  = std::move(m_cursor_meshes);
+    m_cursor_meshes.clear();
     m_rt_shadow_cmds    = std::move(m_shadow_cmds);
     m_rt_lens_cmd    = std::move(m_lens_cmd);
     m_lens_cmd = IRWorldLensCmd{};
@@ -3323,9 +3757,14 @@ void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
     const int vp_y_gl = m_full_screen_h - m_rt_vp_y - m_rt_screen_h;
     m_rt_light_verts = cmds.light_verts;
     memcpy(m_rt_water_map, cmds.water_map, sizeof(m_rt_water_map));
+    m_rt_depth_world = cmds.depth_world;
+    m_rt_depth_origin[0] = cmds.depth_origin[0];
+    m_rt_depth_origin[1] = cmds.depth_origin[1];
     m_rt_particles = &cmds.particle_verts;
+    m_rt_meshes = &cmds.mesh_cmds;
     gpu_execute_passes(m_rt_vp_x, vp_y_gl, m_rt_screen_w, m_rt_screen_h, cmds.tile_verts);
     m_rt_particles = nullptr;
+    m_rt_meshes = nullptr;
 }
 
 /* Particles (game thread): six vertices, in the same NDC as the tiles, at a sprite's depth for the bucket */
@@ -3353,12 +3792,203 @@ void GLWorldViewRenderer::AddParticle(float sx, float sy, float size_px, int32_t
     }
 }
 
+/* Creature models (game thread): the engine's map to view pixels and buckets turned into the tiles' NDC */
+void GLWorldViewRenderer::AddCreatureMesh(const CreatureMeshDraw& d)
+{
+    if ((m_world_write_cmds == nullptr) || (m_screen_w <= 0) || (m_screen_h <= 0) || (d.model == nullptr))
+        return;
+    std::vector<CreatureMeshDraw>& v = m_world_write_cmds->mesh_cmds;
+    if (v.size() >= 2048)
+        return;
+    v.push_back(creature_mesh_to_clip(d, (float)m_screen_w, (float)m_screen_h));
+}
+
+/* Creature models (game thread): the Hand's, kept in screen pixels until the render thread knows the window's size */
+void GLWorldViewRenderer::AddCursorCreatureMesh(const CreatureMeshDraw& d)
+{
+    if ((d.model == nullptr) || (m_cursor_meshes.size() >= 8))
+        return;
+    m_cursor_meshes.push_back(d);
+}
+
+/* pixel x, pixel y and depth bucket over the divisor (CreatureModel.h) -> clip space: x' = x 2/sw - w,
+   y' = w - y 2/sh, z' = bucket 2/(buckets - 1) - 1 (the shader multiplies z' by w) */
+CreatureMeshDraw creature_mesh_to_clip(const CreatureMeshDraw& d, float sw, float sh)
+{
+    CreatureMeshDraw c = d;
+    float w[4] = { d.w[0], d.w[1], d.w[2], d.w[3] };
+    if ((w[0] == 0.0f) && (w[1] == 0.0f) && (w[2] == 0.0f) && (w[3] == 0.0f))
+        w[3] = 1.0f;
+    const float kx = 2.0f / sw, ky = 2.0f / sh, kz = 2.0f / (float)(BUCKETS_COUNT - 1);
+    for (int i = 0; i < 4; i++)
+    {
+        c.xf[i] = d.xf[i] * kx - w[i];
+        c.xf[4 + i] = w[i] - d.xf[4 + i] * ky;
+        c.xf[8 + i] = d.xf[8 + i] * kz;
+        c.w[i] = w[i];
+    }
+    c.xf[11] -= 1.0f;
+    return c;
+}
+
+/* Creature models (RT): a model's buffers and textures, made the first time it is drawn */
+const GLWorldViewRenderer::GLMeshRes* GLWorldViewRenderer::gl_mesh_res(const CreatureModel* m)
+{
+    GLMeshRes& r = m_mesh_res[m];
+    if (r.failed)
+        return nullptr;
+    if (r.vao != 0)
+        return &r;
+    glGenVertexArrays(1, &r.vao);
+    glGenBuffers(1, &r.vbo);
+    glGenBuffers(1, &r.ibo);
+    glGenTextures(1, &r.tex);
+    glGenTextures(1, &r.bones);
+    if ((r.vao == 0) || (r.vbo == 0) || (r.ibo == 0) || (r.tex == 0) || (r.bones == 0))
+    {
+        r.failed = true;
+        return nullptr;
+    }
+    glBindVertexArray(r.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, r.vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m->vertices.size(), m->vertices.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, r.ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(m->indices.size() * sizeof(uint16_t)), m->indices.data(),
+                 GL_STATIC_DRAW);
+    const GLsizei stride = 40;
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void*)12);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (const void*)24);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, (const void*)32);
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, (const void*)36);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glBindTexture(GL_TEXTURE_2D, r.tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)m->tex_w, (GLsizei)m->tex_h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 m->texture.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, r.bones);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, (GLsizei)(m->bone_count * 3), (GLsizei)m->row_count, 0, GL_RGBA,
+                 GL_FLOAT, m->bones.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return &r;
+}
+
+void GLWorldViewRenderer::free_mesh_resources()
+{
+    for (auto& it : m_mesh_res)
+    {
+        GLMeshRes& r = it.second;
+        if (r.vao != 0) glDeleteVertexArrays(1, &r.vao);
+        if (r.vbo != 0) glDeleteBuffers(1, &r.vbo);
+        if (r.ibo != 0) glDeleteBuffers(1, &r.ibo);
+        if (r.tex != 0) glDeleteTextures(1, &r.tex);
+        if (r.bones != 0) glDeleteTextures(1, &r.bones);
+    }
+    m_mesh_res.clear();
+}
+
+void GLWorldViewRenderer::draw_meshes()
+{
+    if ((m_rt_meshes != nullptr) && !m_rt_meshes->empty())
+        draw_mesh_list(*m_rt_meshes, false);
+}
+
+void GLWorldViewRenderer::draw_cursor_meshes()
+{
+    if (m_rt_cursor_meshes.empty() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
+        return;
+    std::vector<CreatureMeshDraw> list;
+    for (const CreatureMeshDraw& d : m_rt_cursor_meshes)
+        list.push_back(creature_mesh_to_clip(d, (float)m_full_screen_w, (float)m_full_screen_h));
+    draw_mesh_list(list, true);
+}
+
+void GLWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& list, bool cursor)
+{
+    if (list.empty() || !m_resource_mapper)
+        return;
+    const GLuint prog = ResolveShaderId(m_mesh_handle);
+    if (prog == 0)
+        return;
+    glUseProgram(prog);
+    const GLint l_xf0 = glGetUniformLocation(prog, "u_xf0"), l_xf1 = glGetUniformLocation(prog, "u_xf1"),
+                l_xf2 = glGetUniformLocation(prog, "u_xf2"), l_nm0 = glGetUniformLocation(prog, "u_nm0"),
+                l_nm1 = glGetUniformLocation(prog, "u_nm1"), l_nm2 = glGetUniformLocation(prog, "u_nm2"),
+                l_frames = glGetUniformLocation(prog, "u_frames"), l_light = glGetUniformLocation(prog, "u_light"),
+                l_shade = glGetUniformLocation(prog, "u_shade"), l_flash = glGetUniformLocation(prog, "u_flash"),
+                l_xfw = glGetUniformLocation(prog, "u_xfw");
+    glUniform1i(glGetUniformLocation(prog, "u_bones"), 5);
+    glUniform1i(glGetUniformLocation(prog, "u_tex"), 6);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    for (const CreatureMeshDraw& d : list)
+    {
+        const GLMeshRes* r = gl_mesh_res(d.model);
+        if (r == nullptr)
+            continue;
+        glActiveTexture(GL_TEXTURE5);
+        glBindTexture(GL_TEXTURE_2D, r->bones);
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, r->tex);
+        glUniform4fv(l_xf0, 1, d.xf);
+        glUniform4fv(l_xf1, 1, d.xf + 4);
+        glUniform4fv(l_xf2, 1, d.xf + 8);
+        glUniform4fv(l_xfw, 1, d.w);
+        glUniform4f(l_nm0, d.nrm[0], d.nrm[1], d.nrm[2], 0.0f);
+        glUniform4f(l_nm1, d.nrm[3], d.nrm[4], d.nrm[5], 0.0f);
+        glUniform4f(l_nm2, d.nrm[6], d.nrm[7], d.nrm[8], 0.0f);
+        glUniform4f(l_frames, d.frames[0], d.frames[1], d.frames[2], 0.0f);
+        glUniform4fv(l_light, 1, d.light);
+        glUniform4f(l_shade, d.shade, 0.0f, 0.0f, 0.0f);
+        glUniform4fv(l_flash, 1, d.flash);
+        glBindVertexArray(r->vao);
+        if (cursor)
+        {
+            /* the Hand's model hides only itself: first its own shape pushes the depth to the far end (no colour),
+               then it is drawn as usual */
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthFunc(GL_ALWAYS);
+            glUniform4f(l_xf2, 0.0f, 0.0f, 0.0f, 0.99999f);
+            glDrawElements(GL_TRIANGLES, (GLsizei)d.model->index_count, GL_UNSIGNED_SHORT, nullptr);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glDepthFunc(GL_LEQUAL);
+            glUniform4fv(l_xf2, 1, d.xf + 8);
+        }
+        glDrawElements(GL_TRIANGLES, (GLsizei)d.model->index_count, GL_UNSIGNED_SHORT, nullptr);
+    }
+    glBindVertexArray(0);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 /* Dynamic lighting (game thread): a light's quad, reaching radius_px each way, at the light's depth */
 void GLWorldViewRenderer::SetWaterMap(const float* m)
 {
     if (m_world_write_cmds == nullptr)
         return;
     float* const d = m_world_write_cmds->water_map;
+    /* ICE_SHADER edges: the mask (a slab a texel, 256 x 256, wrapping; the base's place in it), the snow's tile */
+    static const float gdebug = (getenv("KFX_GROUND_DEBUG") != nullptr) ? (float)atoi(getenv("KFX_GROUND_DEBUG")) : 0.0f;
+    d[10] = ((ice_shader_level > 0) && (ice_edges_level > 0) && (m_gmask_handle != kInvalidGpuResource)) ? 1.0f : 0.0f;
+    d[11] = (float)fmod(engine_ground_base_x, 96.0 * 256.0);
+    d[12] = (float)fmod(engine_ground_base_y, 96.0 * 256.0);
+    d[13] = (float)m_snow_layer;
+    d[14] = (float)m_snow_tile;
+    d[15] = gdebug;
     if ((m == nullptr) || (m_screen_w <= 0) || (m_screen_h <= 0))
     {
         d[0] = 0.0f;
@@ -3366,7 +3996,7 @@ void GLWorldViewRenderer::SetWaterMap(const float* m)
     }
     // the tiles' NDC from view pixels: vx = (nx + 1) w/2, vy = (1 - ny) h/2
     const float hw = 0.5f * (float)m_screen_w, hh = 0.5f * (float)m_screen_h;
-    for (int r = 0; r < 2; r++)
+    for (int r = 0; r < 3; r++)
     {
         const float a = m[r * 3 + 0], b = m[r * 3 + 1], c = m[r * 3 + 2];
         d[1 + r * 3 + 0] = a * hw;
@@ -3620,7 +4250,50 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                     glUniform1f(glGetUniformLocation(wprog, "u_water"), water_strength());
                     glUniform3f(glGetUniformLocation(wprog, "u_water_mx"), m_rt_water_map[1], m_rt_water_map[2], m_rt_water_map[3]);
                     glUniform3f(glGetUniformLocation(wprog, "u_water_my"), m_rt_water_map[4], m_rt_water_map[5], m_rt_water_map[6]);
+                    glUniform3f(glGetUniformLocation(wprog, "u_water_mz"), m_rt_water_map[7], m_rt_water_map[8], m_rt_water_map[9]);
                     glUniform1f(glGetUniformLocation(wprog, "u_water_mapped"), m_rt_water_map[0]);
+                    glUniform1f(glGetUniformLocation(wprog, "u_lava"), (float)lava_shader_level);
+                    {
+                        /* WATER_SHADER: the water's textures on unit 7 */
+                        GLuint water_tex = 0;
+                        if (m_water_tex_handle != kInvalidGpuResource)
+                        {
+                            const GLTexture* const wt = m_resource_mapper->ResolveTexture(m_water_tex_handle);
+                            water_tex = wt ? wt->id : 0;
+                        }
+                        glActiveTexture(GL_TEXTURE7);
+                        glBindTexture(GL_TEXTURE_2D_ARRAY, water_tex);
+                        glActiveTexture(GL_TEXTURE0);
+                        glUniform1f(glGetUniformLocation(wprog, "u_water_shader"),
+                                    ((water_shader_level > 0) && (water_tex != 0)) ? (float)water_shader_level : 0.0f);
+                        /* ICE_SHADER: the ice's textures on unit 8 */
+                        GLuint ice_tex = 0;
+                        if (m_ice_tex_handle != kInvalidGpuResource)
+                        {
+                            const GLTexture* const it = m_resource_mapper->ResolveTexture(m_ice_tex_handle);
+                            ice_tex = it ? it->id : 0;
+                        }
+                        glActiveTexture(GL_TEXTURE8);
+                        glBindTexture(GL_TEXTURE_2D_ARRAY, ice_tex);
+                        glActiveTexture(GL_TEXTURE0);
+                        glUniform1f(glGetUniformLocation(wprog, "u_ice"), ((ice_shader_level > 0) && (ice_tex != 0)) ? 1.0f : 0.0f);
+                        /* ICE_SHADER edges: the ice and snow slabs round the camera on unit 9 */
+                        GLuint gm_tex = 0;
+                        if (m_gmask_handle != kInvalidGpuResource)
+                        {
+                            const GLTexture* const gt = m_resource_mapper->ResolveTexture(m_gmask_handle);
+                            gm_tex = gt ? gt->id : 0;
+                        }
+                        glActiveTexture(GL_TEXTURE9);
+                        glBindTexture(GL_TEXTURE_2D_ARRAY, gm_tex);
+                        glActiveTexture(GL_TEXTURE0);
+                        glUniform4f(glGetUniformLocation(wprog, "u_ground"), ((gm_tex != 0) && (m_rt_water_map[10] > 0.5f)) ? 1.0f : 0.0f,
+                                    m_rt_water_map[11], m_rt_water_map[12], m_rt_water_map[15]);
+                        glUniform2f(glGetUniformLocation(wprog, "u_snow_src"), m_rt_water_map[13], m_rt_water_map[14]);
+                        glUniform2f(glGetUniformLocation(wprog, "u_world_origin"), m_rt_depth_origin[0], m_rt_depth_origin[1]);
+                    }
+                    glUniform4f(glGetUniformLocation(wprog, "u_lava_ph0"), m_rt_lava_ph[0], m_rt_lava_ph[1], m_rt_lava_ph[2], m_rt_lava_ph[3]);
+                    glUniform4f(glGetUniformLocation(wprog, "u_lava_ph1"), m_rt_lava_ph[4], m_rt_lava_ph[5], m_rt_lava_ph[6], m_rt_lava_ph[7]);
                     glUniform1f(m_loc_time, m_rt_time);
                 }
                 atlas_bound = true;
@@ -3660,7 +4333,9 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
     glDepthFunc(GL_LEQUAL);
 
     // ── Creature shadows  ───────────────────────────────────────────────
+    ApplyDepthFx(vp_x, vp_y_gl, screen_w, screen_h, tile_verts);   /* (depth effects: after the tiles, before shadows and sprites) */
     draw_shadows_gpu();
+    draw_meshes(); /* (Endless Keeper: creature models, before the sprites, which don't write depth) */
     glUseProgram(world_shader_id);
     glBindVertexArray(world_geom->vao);
 
@@ -3791,10 +4466,25 @@ void GLWorldViewRenderer::DrawIsometricView()
             switch (item.b->kind)
             {
             case QK_PolygonStandard: // All textured polygons for isometric and 'far' textures in 1st person view
+                if (item.polygonStandard->world_known) /* (depth effects: the corners' places, engine_render.c) */
+                {
+                    const int32_t (*wp)[3] = item.polygonStandard->world;
+                    m_tri_world = true;
+                    append_triangle(item.polygonStandard->block,
+                                    &item.polygonStandard->vertex_first,
+                                    &item.polygonStandard->vertex_second,
+                                    &item.polygonStandard->vertex_third, 0, 0, 0,
+                                    wp[0][0], wp[0][1], wp[0][2], wp[1][0], wp[1][1], wp[1][2], wp[2][0], wp[2][1], wp[2][2],
+                                    item.polygonStandard->ground, item.polygonStandard->gx, item.polygonStandard->gy);
+                    m_tri_world = false;
+                    break;
+                }
                 append_triangle(item.polygonStandard->block,
                                 &item.polygonStandard->vertex_first,
                                 &item.polygonStandard->vertex_second,
-                                &item.polygonStandard->vertex_third);
+                                &item.polygonStandard->vertex_third,
+                                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                item.polygonStandard->ground, item.polygonStandard->gx, item.polygonStandard->gy);
                 break;
             case QK_JontySprite:
                 draw_jonty_mapwho(item.jontySprite);
@@ -3858,7 +4548,9 @@ void GLWorldViewRenderer::DrawIsometricView()
                 append_triangle(item.polygonNearFP->block,
                                 &item.polygonNearFP->vertex_first,
                                 &item.polygonNearFP->vertex_second,
-                                &item.polygonNearFP->vertex_third);
+                                &item.polygonNearFP->vertex_third,
+                                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                item.polygonNearFP->ground, item.polygonNearFP->gx, item.polygonNearFP->gy);
                 break;
 
             case QK_SlabSelector: // Selection outline box for placing/digging slabs
@@ -3978,4 +4670,143 @@ void GLWorldViewRenderer::DrawFrontView(struct Camera* cam)
             m_kspr_pass_start = m_kspr_ir.size();
         }
     }
+}
+
+/* ICE_SHADER (2026-12-05): fxdata/icetex.dat, the user's 4K ice textures shrunk to 1024 and packed (make_icetex.c):
+   "EKIT", u32 version 1, u32 size, u32 layers (4), u32 zsize, zlib(layers x size x size x RGBA8). Layer 0 colour +
+   height, 1 normal x, y + roughness + occlusion, 2 and 3 the same blurred (the far view: the textures have no mipmaps) */
+static bool load_ice_tex_file(std::vector<uint8_t>& px, int& size, int& layers)
+{
+    const char* fname = prepare_file_path(FGrp_FxData, "icetex.dat");
+    FILE* f = (fname != nullptr) ? fopen(fname, "rb") : nullptr;
+    if (f == nullptr)
+    {
+        SYNCLOG("Ice shader: no %s, ice stays as its tiles", (fname != nullptr) ? fname : "icetex.dat");
+        return false;
+    }
+    std::vector<unsigned char> file;
+    unsigned char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+        file.insert(file.end(), buf, buf + n);
+    fclose(f);
+    auto rd32 = [&](size_t o) { return (uint32_t)file[o] | ((uint32_t)file[o + 1] << 8) | ((uint32_t)file[o + 2] << 16) | ((uint32_t)file[o + 3] << 24); };
+    if ((file.size() < 20) || (memcmp(file.data(), "EKIT", 4) != 0) || (rd32(4) != 1))
+    {
+        ERRORLOG("Ice shader: %s is not an ice texture file", fname);
+        return false;
+    }
+    size = (int)rd32(8);
+    layers = (int)rd32(12);
+    const uint32_t zsize = rd32(16);
+    if ((size < 16) || (size > 2048) || (layers != 4) || (20 + (size_t)zsize > file.size()))
+    {
+        ERRORLOG("Ice shader: %s is damaged", fname);
+        return false;
+    }
+    px.resize((size_t)size * size * 4 * layers);
+    uLongf out_len = (uLongf)px.size();
+    if ((uncompress(px.data(), &out_len, &file[20], zsize) != Z_OK) || (out_len != px.size()))
+    {
+        ERRORLOG("Ice shader: %s does not unpack", fname);
+        return false;
+    }
+    SYNCLOG("Ice shader: textures %dx%d, %d layers", size, size, layers);
+    return true;
+}
+
+/* ICE_SHADER edges (game thread, each frame): the ice and snow slabs round the camera into m_gmask (a slab a texel,
+   wrapping), made whole when the camera has gone far, else a band of rows a frame looked at again; to the graphics
+   card when changed, at most every few frames */
+void GLWorldViewRenderer::update_ground_mask()
+{
+    const int n = 256, half = 96, band = 16;
+    if (m_gmask.empty())
+    {
+        m_gmask.assign((size_t)n * n * 4, 0);
+        m_gbin.assign((size_t)n * n, 0);
+    }
+    const long cx = engine_ground_cam_slb_x, cy = engine_ground_cam_slb_y;
+    long y0, y1;
+    if (!m_gmask_made || (labs(cx - m_gmask_cx) > 40) || (labs(cy - m_gmask_cy) > 40))
+    {
+        m_gmask_made = true;
+        m_gmask_cx = cx;
+        m_gmask_cy = cy;
+        m_gmask_row = 0;
+        y0 = cy - half;
+        y1 = cy + half;
+    } else
+    {
+        y0 = cy - half + m_gmask_row;
+        y1 = y0 + band;
+        m_gmask_row = (m_gmask_row + band) % (2 * half);
+    }
+    if (world_grade_ground_mask(m_gbin.data(), n, cx - half, cx + half, y0, y1) > 0)
+    {
+        /* the distances of every slab within reach of a change (4 slabs) */
+        ground_distances(cx - half, cx + half, y0 - 4, y1 + 4);
+        m_gmask_dirty = true;
+    }
+    if (m_gmask_wait > 0)
+        m_gmask_wait--;
+    if (!m_gmask_dirty || (m_gmask_wait > 0) || (m_resource_mapper == nullptr))
+        return;
+    GpuTextureDesc desc;
+    desc.width = n;
+    desc.height = n;
+    desc.array_layers = 2;   /* (an array, as the ice's textures: the same binding on GL and Vulkan; layer 0 used) */
+    desc.format = GpuTextureFormat::RGBA8;
+    desc.min_filter = GpuTextureFilter::Linear;
+    desc.mag_filter = GpuTextureFilter::Linear;
+    desc.wrap = GpuTextureWrap::Repeat;
+    desc.debug_name = "ground_mask";
+    desc.initial_pixels.resize(m_gmask.size() * 2);
+    memcpy(desc.initial_pixels.data(), m_gmask.data(), m_gmask.size());
+    memcpy(desc.initial_pixels.data() + m_gmask.size(), m_gmask.data(), m_gmask.size());
+    m_gmask_handle = (m_gmask_handle == kInvalidGpuResource) ? m_resource_mapper->RequestCreateTexture(desc)
+                                                             : m_resource_mapper->RequestReloadTexture(m_gmask_handle, desc);
+    m_gmask_dirty = false;
+    m_gmask_wait = 4;
+}
+
+/* ICE_SHADER edges: how near the nearest ice and snow slab is (slab middles apart, up to 4), for the slabs x0..x1-1 of
+   rows y0..y1-1, into m_gmask from m_gbin (both wrapping 256 x 256) */
+void GLWorldViewRenderer::ground_distances(long x0, long x1, long y0, long y1)
+{
+    const int n = 256, reach = 4;
+    struct Off { int dx, dy; float d; };
+    static std::vector<Off> offs;
+    if (offs.empty())
+    {
+        for (int dy = -reach; dy <= reach; dy++)
+            for (int dx = -reach; dx <= reach; dx++)
+            {
+                const float d = sqrtf((float)(dx * dx + dy * dy));
+                if (d <= (float)reach)
+                    offs.push_back({ dx, dy, d });
+            }
+        std::sort(offs.begin(), offs.end(), [](const Off& a, const Off& b) { return a.d < b.d; });
+    }
+    for (long y = y0; y < y1; y++)
+        for (long x = x0; x < x1; x++)
+        {
+            float di = (float)reach, ds = (float)reach;
+            for (const Off& o : offs)
+            {
+                if ((o.d >= di) && (o.d >= ds))
+                    break;
+                const long xx = x + o.dx, yy = y + o.dy;
+                const unsigned char t = m_gbin[(size_t)(((yy % n) + n) % n) * n + (size_t)(((xx % n) + n) % n)];
+                if ((t == 1) && (o.d < di))
+                    di = o.d;
+                else if ((t == 2) && (o.d < ds))
+                    ds = o.d;
+            }
+            unsigned char* p = &m_gmask[((size_t)(((y % n) + n) % n) * n + (size_t)(((x % n) + n) % n)) * 4];
+            p[0] = (unsigned char)lrintf(255.0f * (1.0f - di / (float)reach));
+            p[1] = (unsigned char)lrintf(255.0f * (1.0f - ds / (float)reach));
+            p[2] = 0;
+            p[3] = 255;
+        }
 }

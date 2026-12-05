@@ -23,6 +23,7 @@
 #include <vector>
 #include "kfx/renderer/WorldVertex.h"
 #include "kfx/renderer/EngineVertex.h"
+#include "kfx/renderer/CreatureModel.h"
 
 /******************************************************************************/
 
@@ -241,7 +242,12 @@ struct WorldCommandBuffers
     std::vector<float>          light_verts;
     // Endless Keeper (WATER_EFFECTS): [0] 1 when set, then two rows (x, y, 1) that turn a point's NDC into the
     // ground's position in texels (32 a subtile), from RendererSetWaterMap this frame
-    float                       water_map[7] = {};
+    float                       water_map[16] = {};   // (and a third row: x/w, y/w; Possession's perspective); [10..15] ICE_SHADER edges
+    // Endless Keeper (CREATURE_MODELS): creatures drawn as their models, xf already in NDC
+    std::vector<CreatureMeshDraw> mesh_cmds;
+    // Endless Keeper (depth effects): some tiles this frame carry their world places (the dungeon view's columns)
+    bool                        depth_world = false;
+    float                       depth_origin[2] = {};   // ... measured from this subtile (modulo 4096)
 
     void Reset()
     {
@@ -252,7 +258,10 @@ struct WorldCommandBuffers
         tile_verts.clear();
         particle_verts.clear();
         water_map[0] = 0.0f;
+        depth_world = false;
+        water_map[10] = 0.0f;
         light_verts.clear();
+        mesh_cmds.clear();
     }
 
     void Reserve(size_t tiles_n, size_t sprites_n, size_t shadows_n)
@@ -272,6 +281,7 @@ struct WorldCommandBuffers
         std::swap(tile_verts, other.tile_verts);
         std::swap(particle_verts, other.particle_verts);
         std::swap(light_verts, other.light_verts);
+        std::swap(mesh_cmds, other.mesh_cmds);
     }
 };
 

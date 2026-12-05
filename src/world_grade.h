@@ -31,6 +31,12 @@ void world_grade_current(struct WorldGrade *out);
 /** The heat shimmer (keeperfx.cfg HEAT_SHIMMER): out[block] = 1 for each texture block a lava cube uses (cubes.cfg
  *  Properties = LAVA; lava floors use the same blocks), for the first count blocks. Works in any level. */
 void world_grade_heat_tiles(unsigned char *out, int count);
+/** out[t] = 1 for each texture block an ice cube shows (cubes.cfg names ICE_...: the Ice slab, ICE_SHADER). */
+void world_grade_ice_tiles(unsigned char *out, int count);
+/** ICE_SHADER edges: slabs x0..x1-1 of rows y0..y1-1 into a wrapping n x n map, a byte a slab (at (x mod n, y mod n)):
+ *  1 an Ice slab, 2 snow (a path in the WINTER texture pack), as this player has seen them (unrevealed: neither).
+ *  Returns how many changed. */
+int world_grade_ground_mask(unsigned char *bin, int n, long x0, long x1, long y0, long y1);
 void world_grade_water_tiles(unsigned char *out, int count);
 /** Repairs stock tile textures that don't read in the game (see world_grade.c), on the loaded block memory:
  *  `variations` sets of `variation_bytes` each, every set as its file (tiles 8 to a 256-pixel row). */

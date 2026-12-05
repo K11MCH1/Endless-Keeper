@@ -2205,7 +2205,7 @@ static int sh_overlay_plan(const struct OpPlan *p, int32_t cx, int32_t cy, struc
                 const uint8_t g = sh_in(p, x, y) ? p->ground[OPI(p, x, y)] : (uint8_t)((gen != NULL) ? wg_terrain_at(gen, gx, gy) : WgS_Earth);
                 static const SlabKind gk[] = {[WgS_Rock] = SlbT_ROCK, [WgS_Gold] = SlbT_GOLD, [WgS_DenseGold] = SlbT_DENSEGOLD,
                     [WgS_Gems] = SlbT_GEMS, [WgS_Earth] = SlbT_EARTH, [WgS_Path] = SlbT_PATH, [WgS_Claimed] = SlbT_PATH,
-                    [WgS_Lava] = SlbT_LAVA, [WgS_Water] = SlbT_WATER};
+                    [WgS_Lava] = SlbT_LAVA, [WgS_Water] = SlbT_WATER, [WgS_Ice] = SlbT_ICE};
                 const int i = (int)((gy - wy1) * WG_CHUNK + (gx - wx1));
                 ov->set[i] = 1;
                 ov->heroes[i] = 0;

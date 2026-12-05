@@ -41,6 +41,7 @@
 #include "map_events.h"
 #include "map_data.h"
 #include "slab_data.h"
+#include "map_blocks.h"
 #include "gui_soundmsgs.h"
 #include "power_specials.h"
 #include "packets.h"
@@ -1301,6 +1302,66 @@ int world_level_speed(PlayerNumber p, int where, int *workers)
     return (n > 0) ? (100 + speed) : 0;
 }
 
+/** Leveling costs a fee (the user, 2026-12-05: "at the same rate as the Training Room's fee"; normal research and
+ *  manufacturing stay free): each worker pays its Training Room fee (calculate_correct_creature_training_cost) every
+ *  train_cost_frequency turns, shown over it as the Training Room shows it (create_price_effect). The speed the paid
+ *  workers give, as world_level_speed's; a worker its keeper can't pay for adds nothing. Called every 4 turns. */
+static int wrl_paid_level_speed(PlayerNumber p, int where)
+{
+    int n = 0, speed = 0;
+    struct Dungeon *dungeon = get_players_num_dungeon(p);
+    if ((p < 0) || (p >= PLAYERS_COUNT) || dungeon_invalid(dungeon))
+        return 0;
+    if (wrl_fast_kinds[0] == 0)
+        wrl_resolve_workers();
+    const long every = max(1L, (long)game.conf.rules[p].rooms.train_cost_frequency / 4);
+    const CrtrStateId want = (where == 0) ? CrSt_Researching : CrSt_Manufacturing;
+    for (ThingIndex i = dungeon->creatr_list_start, guard = 0; (i > 0) && (guard < CREATURES_COUNT); guard++)
+    {
+        struct Thing *t = thing_get(i);
+        const struct CreatureControl *c = creature_control_get_from_thing(t);
+        if (thing_is_invalid(t) || creature_control_invalid(c))
+            break;
+        i = c->players_next_creature_idx;
+        if (get_creature_state_besides_interruptions(t) != want)
+            continue;
+        const GoldAmount fee = calculate_correct_creature_training_cost(t);
+        if ((fee > 0) && (dungeon->total_money_owned < fee))
+            continue; /* (not paid: this worker's time levels nothing) */
+        if ((fee > 0) && ((((long)(game.play_gameturn / 4)) + (long)t->index) % every == 0))
+        {
+            if (take_money_from_dungeon(p, fee, 1) < 0)
+                continue;
+            create_price_effect(&t->mappos, p, fee);
+        }
+        n++;
+        speed += wrl_worker_bonus(t->model);
+    }
+    return (n > 0) ? (100 + speed) : 0;
+}
+
+GoldAmount world_gold_room_left(PlayerNumber p)
+{
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p == PLAYER_GOOD) || (p == game.neutral_player_num))
+        return 0x3FFFFFFF;
+    const struct Dungeon *dungeon = get_players_num_dungeon(p);
+    if (dungeon_invalid(dungeon))
+        return 0x3FFFFFFF;
+    return (GoldAmount)max(0L, (long)WORLD_GOLD_CAP - (long)dungeon->total_money_owned);
+}
+
+TbBool world_gold_capped(PlayerNumber p)
+{
+    return world_gold_room_left(p) <= 0;
+}
+
+TbBool world_leveling_on(PlayerNumber p, int where)
+{
+    if ((p < 0) || (p >= PLAYERS_MAX) || (where < 0) || (where > 1))
+        return true;
+    return (game.world_level_off[p] & (1u << where)) == 0;
+}
+
 /** Every 4 turns (the simulation): the time the Library and the Workshop worked goes into their bars. */
 static void wrl_time_turn(void)
 {
@@ -1316,7 +1377,7 @@ static void wrl_time_turn(void)
         const int r = world_level_focus(p);
         if (r >= 0)
         {
-            const int sp = world_pentagram_level_speed(p, 0, world_level_speed(p, 0, NULL)); /* (Tutor) */
+            const int sp = world_pentagram_level_speed(p, 0, wrl_paid_level_speed(p, 0)); /* (Tutor; the fee paid) */
             if (sp > 0)
             {
                 wrl_add_xp(p, r, 4L * sp / 10); /* (speeds are whole tenths) */
@@ -1337,7 +1398,7 @@ static void wrl_time_turn(void)
         {
             /* the Workshop's work: the trap or door the keeper chose, else the one it makes (2026-12-01) */
             const int t = world_workshop_focus(p);
-            const int sp = (t >= 0) ? world_pentagram_level_speed(p, 1, world_level_speed(p, 1, NULL)) : 0;
+            const int sp = (t >= 0) ? world_pentagram_level_speed(p, 1, wrl_paid_level_speed(p, 1)) : 0;
             if (sp > 0)
                 wrl_add_xp(p, t, 4L * sp / 10);
         }
@@ -1383,6 +1444,8 @@ int world_level_focus(PlayerNumber p)
 {
     if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
         return -1;
+    if (!world_leveling_on(p, 0))
+        return -1; /* (upgrading switched off in the window: the researchers ignore the leveling job, 2026-12-05) */
     const int chosen = (int)game.world_room_researching[p] - 1;
     if ((chosen >= 0) && (chosen < WRL_FIRST_TRAP) && wrl_owned(p, chosen) && (wrl_level(p, chosen) < wrl_top_of(chosen)))
         return chosen;
@@ -1399,6 +1462,8 @@ int world_workshop_focus(PlayerNumber p)
 {
     if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
         return -1;
+    if (!world_leveling_on(p, 1))
+        return -1; /* (upgrading switched off: the Workshop's workers only manufacture, 2026-12-05) */
     const int chosen = (int)game.world_workshop_researching[p] - 1;
     if (wrl_workshop_entry(chosen) && wrl_owned(p, chosen) && (wrl_level(p, chosen) < wrl_top_of(chosen)))
         return chosen;
@@ -1433,6 +1498,18 @@ int world_trapdoor_level(PlayerNumber p, ThingClass cls, ThingModel model)
 
 void world_level_focus_packet(PlayerNumber p, int r)
 {
+    if (world_mode_active() && (p >= 0) && (p < PLAYERS_COUNT) && (p < PLAYERS_MAX) && (r >= WRL_LEVEL_SWITCH) &&
+        (r < WRL_LEVEL_SWITCH + 4))
+    {
+        /* the window's switch (2026-12-05): WRL_LEVEL_SWITCH + where * 2 + on (where 0 the Library, 1 the Workshop) */
+        const int where = (r - WRL_LEVEL_SWITCH) >> 1, on = (r - WRL_LEVEL_SWITCH) & 1;
+        if (on)
+            game.world_level_off[p] &= (uint8_t)~(1u << where);
+        else
+            game.world_level_off[p] |= (uint8_t)(1u << where);
+        SYNCLOG("World progress: player %d switched the %s's upgrading %s", (int)p, where ? "Workshop" : "Library", on ? "on" : "off");
+        return;
+    }
     if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (r < 0) || (r >= WRL_ROOMS) ||
         !wrl_owned(p, r))
         return;
@@ -1751,6 +1828,7 @@ void world_amenity_reset(void)
 {
     memset(game.world_room_xp, 0, sizeof(game.world_room_xp));
     memset(game.world_workshop_researching, 0, sizeof(game.world_workshop_researching));
+    memset(game.world_level_off, 0, sizeof(game.world_level_off));
     memset(wta_caught, 0, sizeof(wta_caught));
     memset(wpr_offer_circle, 0, sizeof(wpr_offer_circle));
 }
@@ -1759,7 +1837,7 @@ size_t world_amenity_save_size(void)
 {
     if (wpr_mode <= 0)
         return 0;
-    return 2 + (size_t)PLAYERS_COUNT * (2 * WRL_ROOMS + 1) + 2 + (size_t)PLAYERS_COUNT;
+    return 2 + (size_t)PLAYERS_COUNT * (2 * WRL_ROOMS + 1) + 2 + (size_t)PLAYERS_COUNT + 2 + (size_t)PLAYERS_COUNT;
 }
 
 void world_amenity_save(uint8_t *buf)
@@ -1777,6 +1855,11 @@ void world_amenity_save(uint8_t *buf)
     *buf++ = (uint8_t)PLAYERS_COUNT;
     for (int p = 0; p < PLAYERS_COUNT; p++)
         *buf++ = game.world_workshop_researching[p];
+    /* the windows' upgrading switches (2026-12-05; an older reader stops before it) */
+    *buf++ = 'O';
+    *buf++ = (uint8_t)PLAYERS_COUNT;
+    for (int p = 0; p < PLAYERS_COUNT; p++)
+        *buf++ = (p < PLAYERS_MAX) ? game.world_level_off[p] : 0;
 }
 
 TbBool world_amenity_load(const uint8_t *buf, size_t len)
@@ -1804,6 +1887,13 @@ TbBool world_amenity_load(const uint8_t *buf, size_t len)
     {
         for (int p = 0; (p < buf[1]) && (p < PLAYERS_MAX); p++)
             game.world_workshop_researching[p] = (buf[2 + p] <= WRL_ROOMS) ? buf[2 + p] : 0;
+        const size_t used2 = used + 2 + buf[1];
+        const uint8_t *o = buf + 2 + buf[1];
+        if ((len >= used2 + 2) && (o[0] == 'O') && (len >= used2 + 2 + o[1]))
+        {
+            for (int p = 0; (p < o[1]) && (p < PLAYERS_MAX); p++)
+                game.world_level_off[p] = o[2 + p] & 3;
+        }
     }
     return true;
 }
@@ -3403,9 +3493,109 @@ void world_progress_keeper_set_up(PlayerNumber plyr_idx)
         mirror_one(plyr_idx, true);
 }
 
+/** Test switch KFX_WORLD_GOLDCAP=T: at turn 30 a 3x3 Treasury west of player 0's heart and up to eight earth or wall slabs beside player 0's dug ground (within 14 slabs of
+ *  its heart) become gold and are tagged for digging, so its Imps mine; at T it is given 990,000 gold (as far as the cap
+ *  lets); from turn 100, every 100 turns, its treasury, the gold its Imps carry and how many mine gold or bring it home
+ *  are logged; at T+800 50,000 is taken (under the cap: they go back to it). */
+static void wgc_test_turn(void)
+{
+    static long t0 = -1;
+    if (t0 < 0)
+    {
+        const char *v = getenv("KFX_WORLD_GOLDCAP");
+        t0 = (v != NULL) ? max(1L, atol(v)) : 0;
+    }
+    if ((t0 == 0) || !world_mode_active())
+        return;
+    struct Dungeon *dungeon = get_players_num_dungeon(PLAYER0);
+    if (dungeon_invalid(dungeon))
+        return;
+    if (game.play_gameturn == 30)
+    {
+        const struct Thing *heart = get_player_soul_container(PLAYER0);
+        int made = 0, treasury = 0;
+        if (thing_exists(heart))
+        {
+            const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num), hy = subtile_slab(heart->mappos.y.stl.num);
+            /* a 3x3 Treasury west of the heart (a new world has none: the gold would stay in the Imps' hands) */
+            for (int ty = -1; ty <= 1; ty++)
+                for (int tx = -6; tx <= -4; tx++)
+                {
+                    place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + tx), slab_subtile_center(hy + ty), PLAYER0, 0);
+                    if (!room_is_invalid(place_room(PLAYER0, (RoomKind)get_id(room_desc, "TREASURE"), slab_subtile_center(hx + tx),
+                        slab_subtile_center(hy + ty))))
+                        treasury++;
+                }
+            for (int r = 2; (r <= 14) && (made < 8); r++)
+                for (MapSlabCoord y = hy - r; (y <= hy + r) && (made < 8); y++)
+                    for (MapSlabCoord x = hx - r; (x <= hx + r) && (made < 8); x++)
+                    {
+                        const SlabKind own = get_slabmap_block(x, y)->kind;
+                        if ((max(abs(x - hx), abs(y - hy)) != r) || !world_slab_loaded(x, y) ||
+                            ((own != SlbT_EARTH) && !slab_kind_is_fortified_wall(own))) /* (the start room's own walls too) */
+                            continue;
+                        TbBool beside = false;
+                        static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+                        for (int d = 0; d < 4; d++)
+                        {
+                            const SlabKind k = get_slabmap_block(x + dx[d], y + dy[d])->kind;
+                            if ((k == SlbT_CLAIMED) || (k == SlbT_PATH))
+                                beside = true;
+                        }
+                        if (!beside)
+                            continue;
+                        place_slab_type_on_map(SlbT_GOLD, slab_subtile_center(x), slab_subtile_center(y), game.neutral_player_num, 0);
+                        tag_blocks_for_digging_in_area(slab_subtile(x, 0), slab_subtile(y, 0), PLAYER0);
+                        made++;
+                    }
+        }
+        SYNCLOG("Gold cap test: a Treasury of %d slabs; %d gold slabs made beside the dungeon and tagged for digging", treasury,
+            made);
+    }
+    if (game.play_gameturn < 100)
+        return;
+    const GameTurn dt = game.play_gameturn - (GameTurn)t0;
+    if (game.play_gameturn == (GameTurn)t0)
+    {
+        player_add_offmap_gold(PLAYER0, 990000);
+        SYNCLOG("Gold cap test: 990,000 given; the keeper holds %ld (cap %d)", (long)dungeon->total_money_owned, WORLD_GOLD_CAP);
+    }
+    if ((game.play_gameturn >= (GameTurn)t0) && (dt == 800))
+    {
+        take_money_from_dungeon(PLAYER0, 50000, 0);
+        SYNCLOG("Gold cap test: 50,000 taken; the keeper holds %ld", (long)dungeon->total_money_owned);
+    }
+    if ((game.play_gameturn % 100) != 0)
+        return;
+    int imps = 0, mining = 0, dropping = 0;
+    long carried = 0;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    long k = slist->index;
+    for (int n = 0; (k > 0) && (n < THINGS_COUNT); n++)
+    {
+        const struct Thing *thing = thing_get(k);
+        if (thing_is_invalid(thing))
+            break;
+        k = thing->next_of_class;
+        if ((thing->owner != PLAYER0) || !thing_is_creature_digger(thing))
+            continue;
+        imps++;
+        carried += thing->creature.gold_carried;
+        const CrtrStateId st = get_creature_state_besides_interruptions(thing);
+        if (st == CrSt_ImpMinesGold)
+            mining++;
+        else if (st == CrSt_ImpDropsGold)
+            dropping++;
+    }
+    SYNCLOG("Gold cap test: turn %lu: the keeper holds %ld (%s the cap); %d Imps carry %ld gold, %d mining gold, %d bringing it home",
+        (unsigned long)game.play_gameturn, (long)dungeon->total_money_owned, (dungeon->total_money_owned > WORLD_GOLD_CAP) ? "OVER" :
+        world_gold_capped(PLAYER0) ? "at" : "under", imps, carried, mining, dropping);
+}
+
 void world_progress_turn(void)
 {
     wimp_test_turn();
+    wgc_test_turn();
     if (world_progress_active() && ((game.play_gameturn % 40) == 11))
         mirror_computer_keepers();
     if (world_mode_active() && ((game.play_gameturn % 64) == 2))

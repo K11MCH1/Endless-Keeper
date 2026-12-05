@@ -86,6 +86,7 @@
 #include "map_blocks.h"
 #include "creature_states_combt.h"
 #include "game_merge.h"
+#include "world_ice.h"
 #include "spdigger_stack.h"
 #include "tasks_list.h"
 #include "creature_states_gardn.h"
@@ -412,7 +413,7 @@ static TbBool kai_cut_off(struct Computer2 *comp, PlayerNumber p, const struct C
         for (int k = 0; k < 4; k++)
         {
             const struct SlabMap *n = get_slabmap_block(x + dx4[k], y + dy4[k]);
-            if (!slabmap_block_invalid(n) && ((n->kind == SlbT_CLAIMED) || (n->kind == SlbT_PATH) || (n->room_index > 0)))
+            if (!slabmap_block_invalid(n) && ((n->kind == SlbT_CLAIMED) || slab_kind_is_unowned_floor(n->kind) || (n->room_index > 0)))
                 open++;
         }
         if (open > 2)
@@ -599,7 +600,7 @@ static int kai_mark_tunnel(PlayerNumber p, const struct Coord3d *from, const str
         const struct SlabMap *ns = get_slabmap_block(x, y);
         const TbBool unloaded = !world_slab_loaded(x, y);
         /* only the front: the next dozen slabs still to dig (its Imps dig there together, not all along the way) */
-        const TbBool solid = unloaded || ((ns->kind != SlbT_PATH) && (ns->kind != SlbT_CLAIMED) && (ns->kind != SlbT_WATER) &&
+        const TbBool solid = unloaded || (!slab_kind_is_unowned_floor(ns->kind) && (ns->kind != SlbT_CLAIMED) && (ns->kind != SlbT_WATER) &&
             (ns->room_index <= 0));
         TbBool tagged = false;
         if (solid && !unloaded && (front_left > 0) && kai_eco_keeper(p) && kai_eco_foe_ground(p, x, y, KAI_DANGER_R, true))
@@ -1104,7 +1105,7 @@ static TbBool kai_corridor(PlayerNumber p, MapSlabCoord x, MapSlabCoord y, TbBoo
     for (int k = 0; k < 4; k++)
     {
         const struct SlabMap *nb = get_slabmap_block(x + dx4[k], y + dy4[k]);
-        open[k] = !slabmap_block_invalid(nb) && ((nb->kind == SlbT_CLAIMED) || (nb->kind == SlbT_PATH) || (nb->room_index > 0) ||
+        open[k] = !slabmap_block_invalid(nb) && ((nb->kind == SlbT_CLAIMED) || slab_kind_is_unowned_floor(nb->kind) || (nb->room_index > 0) ||
             slab_kind_is_door(nb->kind));
         n += open[k] ? 1 : 0;
     }
@@ -2997,7 +2998,7 @@ static TbBool kai_test_open_spot(const struct Coord3d *heart, int r_min, int r_m
             const MapSlabCoord x = hx + (MapSlabCoord)(r * cos(ang)), y = hy + (MapSlabCoord)(r * sin(ang));
             const struct SlabMap *slb = get_slabmap_block(x, y);
             if (slabmap_block_invalid(slb) || (slb->room_index > 0) ||
-                !((slb->kind == SlbT_PATH) || ((slb->kind == SlbT_CLAIMED) && ((r_min < KAI_HOME_R) ||
+                !(slab_kind_is_unowned_floor(slb->kind) || ((slb->kind == SlbT_CLAIMED) && ((r_min < KAI_HOME_R) ||
                 (kai_classic() && (slabmap_owner(slb) == PLAYER0)))))) /* (a normal level: player 0's own ground will do) */
                 continue;
             out->x.val = subtile_coord_center(slab_subtile_center(x));

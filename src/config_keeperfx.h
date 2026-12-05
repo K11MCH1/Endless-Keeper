@@ -173,6 +173,24 @@ extern unsigned char soft_shadows_level;
 /** Endless Keeper (2026-12-02): WATER_EFFECTS (0 off .. 3 high): water tiles (cubes.cfg water) ripple and catch
  *  moving glints in the world shader (OpenGL and Vulkan). */
 extern unsigned char water_effects_level;
+/** Endless Keeper (2026-12-04): DEPTH_SHADOWS (0 off .. 3 high): soft, wide shadows where walls meet the floor and in
+ *  narrow gaps, worked out per pixel from the walls' true depth (the world-position target: GLWorldViewRenderer
+ *  ApplyDepthFx; the corners' places come from engine_render.c). OpenGL and Vulkan, the dungeon view. */
+extern unsigned char depth_shadows_level;
+/** Endless Keeper (2026-12-04): WALL_RIMS (0 off .. 3 high): the walls' outer edges (where a top meets a side, or two
+ *  sides meet) rounded off and lit, from the same world-position target as DEPTH_SHADOWS (ApplyDepthFx). */
+extern unsigned char wall_rims_level;
+/** Endless Keeper (2026-12-04): ROUGH_EDGES (0 off .. 3 high): every edge between faces (a wall's top against the floor
+ *  below, a top against its side, a wall's foot) drawn wavy, as worn rock, from the world-position target (ApplyDepthFx);
+ *  the waves are fixed to the world (engine_world_ox/oy). */
+extern unsigned char rough_edges_level;
+/** Endless Keeper (2026-12-04): HIDE_TILE_GRID (0 off .. 3 high): the borders of each subtile's texture (the grid on
+ *  the walls' tops and sides; floors keep their patterns) replaced by the tiles' insides, meeting along a wavy line, and a slow world-fixed tint over the
+ *  faces against the repeats; from the world-position target (ApplyDepthFx). */
+extern unsigned char hide_tile_grid_level;
+/** Endless Keeper (2026-12-04): DARK_WALL_SIDES (0 off .. 3 high): the walls' sides drawn as soft dark gaps between
+ *  the floor and the tops (darker toward the foot, their texture's contrast eased), from the world-position target. */
+extern unsigned char dark_wall_sides_level;
 /** Endless Keeper (2026-12-02): EDGE_SMOOTHING (0 off, 1 XBRZ, 2 NEURAL, 3 CRISP): sprites drawn enlarged get their
  *  stair-steps rounded, or are enlarged by a small network trained on the game's sprites, or (CRISP, 2026-12-03) keep
  *  every source pixel sharp with only a one-screen-pixel blend where two meet (KSPR_SMOOTH_GLSL, KsprNeural.h;
@@ -186,6 +204,23 @@ extern unsigned char sharpen_level;
  *  fxdata/spritehd.dat (waifu2x 2x on the game palette, tools/sprite-hd) are drawn from their upscaled version where
  *  they are drawn enlarged (SpriteHd.h; OpenGL and Vulkan). */
 extern unsigned char sprite_upscaling_on;
+/** Endless Keeper (2026-12-05): LAVA_SHADER (0 ORIGINAL, 1 PIXEL, 2 SMOOTH): lava drawn by the world shader instead
+ *  of its tiles (own look and slow flow, laid on the world through the ground map; PIXEL keeps the tiles' texel size).
+ *  OpenGL and Vulkan; the software renderer keeps the tiles. */
+extern unsigned char lava_shader_level;
+/** Endless Keeper (2026-12-05): WATER_SHADER (0 ORIGINAL, 1 RIPPLED): water drawn by the world shader with the sums and
+ *  textures of #NVJOB Simple Water Shaders (MIT; fxdata/watertex.dat): drifting normal maps on a slowly turning current,
+ *  lit as a glossy surface. OpenGL and Vulkan; the software renderer keeps the tiles. */
+extern unsigned char water_shader_level;
+/** Endless Keeper (2026-12-04): CREATURE_MODELS (0 OFF, 1 ON): creatures with a 3D model (fxdata/model_<name>.dat, made
+ *  by tools/creature-models/export_model.py) are drawn as it in the dungeon view while standing or walking (OpenGL and
+ *  Vulkan; CreatureModel.h). */
+extern unsigned char creature_models_on;
+/* Endless Keeper (2026-12-05): ICE_SHADER, 0 ORIGINAL (the tiles), 1 TEXTURED (default): the Ice slab drawn by the
+   world shader from the user's ice textures (colour, height, normal, roughness, occlusion; fxdata/icetex.dat) in true
+   colour, OpenGL and Vulkan */
+extern unsigned char ice_shader_level;
+extern unsigned char ice_edges_level;
 /** Endless Keeper (2026-12-02): SPRITE_RELIEF (0 off .. 3 high): creatures and objects get AI-made height maps
  *  (fxdata/spritedepth.dat, SpriteDepth.cpp) and are shaded by the direction of their nearby lights (engine_render.c
  *  sprite_relief_light, KSPR_RELIEF_GLSL; OpenGL and Vulkan). */

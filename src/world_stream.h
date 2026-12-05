@@ -44,7 +44,7 @@ const char *world_next_seed_text(void);
 /** Generator versions: a world keeps the one it was made with (saved with it; older saves are version 6). */
 #define WORLD_GEN_OLDEST 6
 /** The version this build gives a new world (test hook KFX_WORLD_GENVERSION=6 or 7). */
-#define WORLD_NEW_GEN_VERSION 9 /* since 2026-11-24 (8 from 2026-11-22, 7 from 2026-11-12, 6 before) */
+#define WORLD_NEW_GEN_VERSION 10 /* since 2026-12-05 (9 from 2026-11-24, 8 from 2026-11-22, 7 from 2026-11-12, 6 before) */
 int world_new_gen_version(void);
 /** A replay or a network game's host says which version the next new world has (0: this build's). */
 void world_set_next_gen_version(int version);

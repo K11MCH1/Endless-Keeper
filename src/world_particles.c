@@ -52,6 +52,11 @@ static float frand(void)
     return (float)(wp_rng & 0xFFFFFF) / 16777216.0f;
 }
 static float frange(float a, float b) { return a + (b - a) * frand(); }
+static float wp_smooth(float x)   /* 0..1 eased at both ends (GLSL smoothstep(0, 1, x)) */
+{
+    x = (x < 0.0f) ? 0.0f : (x > 1.0f) ? 1.0f : x;
+    return x * x * (3.0f - 2.0f * x);
+}
 
 /* what was seen last frame: each slab's kind and health, each creature's health */
 static uint32_t wp_frame = 0;
@@ -330,16 +335,21 @@ static void hand_to_renderer(void)
         {
         case PK_Ember:
         {
-            const float flick = 0.75f + 0.25f * sinf(p->age * 23.0f + p->seed * 40.0f);
-            const float k = powf(1.0f - t, 1.3f) * flick * fminf(p->age * 6.0f, 1.0f);
+            /* Endless Keeper (2026-12-05, user: lava shapes "popping in and out too instantly. Not transitional like
+             * some others"): an ember swells in over its first 0.45 s (it was at full size and brightness in 0.17 s)
+             * and eases out at the end; its flicker is slower and shallower (it twinkled 3.7 times a second by 25%) */
+            const float grow = wp_smooth(p->age / 0.45f);
+            const float flick = 0.9f + 0.1f * sinf(p->age * 7.0f + p->seed * 40.0f);
+            const float k = wp_smooth((1.0f - t) * 2.5f) * powf(1.0f - t, 0.8f) * flick * grow;
             g *= (1.0f - 0.6f * t);
             b *= (1.0f - 0.8f * t);
             a = k;
-            px *= 1.0f - 0.4f * t;
+            px *= (0.55f + 0.45f * grow) * (1.0f - 0.4f * t);
             break;
         }
         case PK_Dust:
-            a = 0.6f * (1.0f - t) * fminf(p->age * 8.0f, 1.0f);
+            /* (2026-12-05: thickens over 0.35 s instead of 0.12 s; dark puffs drifting over lava popped in) */
+            a = 0.6f * (1.0f - t) * wp_smooth(p->age / 0.35f);
             px *= 1.0f + 0.8f * t;
             additive = 0;
             break;

@@ -8631,3 +8631,118 @@ Objects = []
 [slab61.CENTER]
 Columns = [1455, 1455, 1455, 1455, 1455, 1455, 1455, 1455, 1455]
 Objects = []
+
+[slab62]
+[slab62.S]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.W]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.N]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.E]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.SW]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.NW]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.NE]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.SE]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.ALL]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+# Endless Keeper (2026-12-05): Ice beside lava or water takes these; without them its subtiles along the liquid were
+# empty columns (column 0: no cube, texture 0) and showed as black holes at the liquid's level instead of its bank
+[slab62.S_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.W_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.N_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.E_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.SW_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.NW_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.NE_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.SE_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.ALL_LAVA]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.S_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.W_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.N_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.E_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.SW_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.NW_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.NE_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.SE_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.ALL_WATER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []
+
+[slab62.CENTER]
+Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
+Objects = []

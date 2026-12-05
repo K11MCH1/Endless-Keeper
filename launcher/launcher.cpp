@@ -295,6 +295,7 @@ static HANDLE g_game_process = nullptr;
 static std::string t_shot, t_tab;
 static bool t_bare = false; /* "bare=1": the battle alone */
 static bool t_scroll_end = false; /* "scroll=max": the settings page shown scrolled to its foot */
+static float t_scroll_at = -1.0f; /* "scroll=0.5": ... or that far down it (0 top, 1 foot) */
 static bool t_advanced = false;   /* "advanced=1": Advanced Graphics shown open */
 static bool t_hidden = false; /* "hidden=1": the window is never shown (a test that only wants the picture) */
 static float t_play = 0;    /* "play=<seconds>": Play clicks itself then */
@@ -1317,6 +1318,13 @@ static void settings_window(float w, float h)
                 "then builds its box and an Imp brings it. Off: the Workshop makes boxes ahead and you place the ones it has "
                 "made, as in KeeperFX. In a network game the host's choice counts."));
             ImGui::PopStyleColor();
+            heading("Notices");
+            cfg_combo(s_cfg, "Virtue notices", "VIRTUE_NOTICES", "TEXT", {{"TEXT", "Message text"}, {"INFORMATION", "Information event"}});
+            ImGui::PushStyleColor(ImGuiCol_Text, C_TEXT);
+            ImGui::TextWrapped("%s", T("How you hear that a creature has earned a virtue. Message text: big text on the screen. "
+                "Information event: a dropping \"!\" icon on the right; click it to read the notice, and its eye shows where the "
+                "creature earned it. In a network game the host's choice counts."));
+            ImGui::PopStyleColor();
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
@@ -1325,6 +1333,8 @@ static void settings_window(float w, float h)
             ImGui::BeginChild("graphics", ImVec2(0, -foot));
             if (t_scroll_end)
                 ImGui::SetScrollY(ImGui::GetScrollMaxY());
+            else if (t_scroll_at >= 0.0f)
+                ImGui::SetScrollY(ImGui::GetScrollMaxY() * t_scroll_at);
             {
                 std::vector<std::string> v = split(s_cfg.get("INGAME_RES", "DESKTOP"));
                 v.resize(3);
@@ -1382,24 +1392,42 @@ static void settings_window(float w, float h)
                 {
                     ImGui::Indent(12 * S);
                     ImGui::TextDisabled("%s", T("OpenGL and Vulkan only"));
+                    /* grouped by what they change (the user, 2026-12-05: "currently everything is just together") */
+                    heading("Image quality");
                     cfg_check(s_cfg, "Anti-aliasing", "ANTI_ALIASING", false);
                     cfg_combo(s_cfg, "Supersampling", "SUPERSAMPLING", "OFF", {{"OFF", "Off"}, {"150", "1.5x"}, {"200", "2x"}});
+                    cfg_combo(s_cfg, "Sharpen", "SHARPEN", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    heading("Light and shadow");
+                    cfg_combo(s_cfg, "Dynamic lighting (coloured lights)", "DYNAMIC_LIGHTING", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Ambient occlusion (shaded corners)", "AMBIENT_OCCLUSION", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Depth shadows (wall feet, gaps)", "DEPTH_SHADOWS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Soft shadows (creatures)", "SOFT_SHADOWS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    heading("Walls and floors");
+                    cfg_combo(s_cfg, "Relief (AI depth maps)", "RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Rounded wall rims (lit edges)", "WALL_RIMS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Rough wall edges (worn rock)", "ROUGH_EDGES", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Wall sides as dark gaps", "DARK_WALL_SIDES", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Hide the tile grid", "HIDE_TILE_GRID", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    heading("Water and lava");
+                    cfg_combo(s_cfg, "Water surface", "WATER_SHADER", "ORIGINAL", {{"ORIGINAL", "Original"}, {"RIPPLED", "Shader (rippled)"}});
+                    cfg_combo(s_cfg, "Water (ripples and glints)", "WATER_EFFECTS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Lava", "LAVA_SHADER", "ORIGINAL", {{"ORIGINAL", "Original"}, {"PIXEL", "Shader (pixel)"}, {"SMOOTH", "Shader (smooth)"}});
+                    cfg_combo(s_cfg, "Ice", "ICE_SHADER", "TEXTURED", {{"ORIGINAL", "Original"}, {"TEXTURED", "Textured"}});
+                    cfg_combo(s_cfg, "Ice and snow edges (blend into floors)", "ICE_EDGES", "ON", {{"OFF", "Off"}, {"ON", "On"}});
+                    cfg_combo(s_cfg, "Heat shimmer (over lava)", "HEAT_SHIMMER", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    heading("Creatures and sprites");
+                    cfg_combo(s_cfg, "3D creatures", "CREATURE_MODELS", "OFF", {{"OFF", "Off"}, {"ON", "On"}});
+                    cfg_combo(s_cfg, "Sprites", "SPRITE_UPSCALING", "ORIGINAL", {{"ORIGINAL", "Original"}, {"UPSCALED", "Upscaled"}});
+                    cfg_combo(s_cfg, "Edge smoothing (sprites)", "EDGE_SMOOTHING", "OFF", {{"OFF", "Off"}, {"XBRZ", "xBRZ"}, {"NEURAL", "Neural"}, {"CRISP", "Crisp"}});
+                    cfg_combo(s_cfg, "Creature relief (AI depth maps)", "SPRITE_RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    heading("Atmosphere");
+                    cfg_combo(s_cfg, "Particles (embers, dust, sparks)", "PARTICLES", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Depth fog", "DEPTH_FOG", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    heading("Screen effects");
                     cfg_combo(s_cfg, "Bloom", "BLOOM", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     cfg_check(s_cfg, "Colour grading (each biome's mood)", "COLOUR_GRADING", false);
                     cfg_combo(s_cfg, "Vignette", "VIGNETTE", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     cfg_combo(s_cfg, "Film grain", "FILM_GRAIN", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Depth fog", "DEPTH_FOG", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Heat shimmer (over lava)", "HEAT_SHIMMER", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Particles (embers, dust, sparks)", "PARTICLES", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Dynamic lighting (coloured lights)", "DYNAMIC_LIGHTING", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Relief (AI depth maps)", "RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Ambient occlusion (shaded corners)", "AMBIENT_OCCLUSION", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Soft shadows (creatures)", "SOFT_SHADOWS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Water (ripples and glints)", "WATER_EFFECTS", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Edge smoothing (sprites)", "EDGE_SMOOTHING", "OFF", {{"OFF", "Off"}, {"XBRZ", "xBRZ"}, {"NEURAL", "Neural"}, {"CRISP", "Crisp"}});
-                    cfg_combo(s_cfg, "Sprites", "SPRITE_UPSCALING", "ORIGINAL", {{"ORIGINAL", "Original"}, {"UPSCALED", "Upscaled"}});
-                    cfg_combo(s_cfg, "Sharpen", "SHARPEN", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
-                    cfg_combo(s_cfg, "Creature relief (AI depth maps)", "SPRITE_RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     ImGui::Unindent(12 * S);
                 }
             }
@@ -2354,7 +2382,7 @@ int main(int, char **)
                 else if (key == "after") t_after = (float)atof(val.c_str());
                 else if (key == "settings") t_tab = val;
                 else if (key == "bare") t_bare = true;
-                else if (key == "scroll") t_scroll_end = (val == "max");
+                else if (key == "scroll") { t_scroll_end = (val == "max"); if (!t_scroll_end) t_scroll_at = (float)atof(val.c_str()); }
                 else if (key == "advanced") t_advanced = true;
                 else if (key == "hidden") t_hidden = true;
                 else if (key == "play") t_play = (float)atof(val.c_str());

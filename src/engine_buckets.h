@@ -50,6 +50,12 @@ struct BucketKindPolygonStandard {
     struct PolyPoint vertex_first;
     struct PolyPoint vertex_second;
     struct PolyPoint vertex_third;
+    /* Endless Keeper (depth effects, 2026-12-04): each vertex's place in the world (map units: x and y from the
+       camera's subtile, h up from the floor's foot), when world_known; set by the dungeon view's columns */
+    int32_t world[3][3];
+    unsigned char world_known;
+    unsigned char ground;   /* Endless (ICE_SHADER edges): 1 a floor-level top (one cube high), of subtile gx, gy */
+    int32_t gx, gy;
 };
 
 struct BucketKindPolygonNearFP {
@@ -59,6 +65,8 @@ struct BucketKindPolygonNearFP {
     struct PolyPoint vertex_first;
     struct PolyPoint vertex_second;
     struct PolyPoint vertex_third;
+    unsigned char ground;   /* Endless (ICE_SHADER edges): as BucketKindPolygonStandard */
+    int32_t gx, gy;
     struct XYZ coordinate_first;
     struct XYZ coordinate_second;
     struct XYZ coordinate_third;

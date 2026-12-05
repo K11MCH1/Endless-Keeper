@@ -38,7 +38,12 @@ extern "C" {
  * more reward caves to make up for it (about 1.45 times), and computer keepers from 50 slabs; and (2026-11-25) rival
  * pairs: two enemy keepers facing each other across a battlefield, about 2 in 1000 x 1000 slabs, their nearer heart
  * 180+ slabs from the start (WgT_Rival, build_rival). */
-#define WG_GENERATOR_LATEST 9
+/* Version 10 (2026-12-05, the user: "Replace water for Ice in snow biomes"): version 9 with every water slab of the
+ * Frozen biome (the snow, texture pack WINTER) made Ice (WgS_Ice, the engine's ICE, slab 62: floor nobody owns that
+ * creatures slide on), the land's lakes and rivers and the structures' moats alike; water of other biomes, the flooded
+ * provinces too, stays water. The land is version 9's in every other way (the change is the chunk's last step). */
+#define WG_GENERATOR_LATEST 10
+#define WG_ICE_FROM_VERSION 10 /* the first generator version with Ice (WgS_Ice) */
 #define WG_RIVALS_FROM_VERSION 9 /* the first generator version with rival pairs (WgT_Rival) */
 #define WG_V6_BIOMES 8 /* the biomes of versions 2-6: points of the climate */
 #define WG_CHUNK 16
@@ -68,6 +73,7 @@ enum WgSlab {
     WgS_Library,    /* BOOK_SHELVES */
     WgS_DoorWood,   /* DOOR_WOODEN */
     WgS_DoorBrace,  /* DOOR_BRACE */
+    WgS_Ice,        /* ICE: generator version 10 on, the Frozen biome's water (WG_ICE_FROM_VERSION) */
     WgS_COUNT
 };
 

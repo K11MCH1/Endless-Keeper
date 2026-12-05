@@ -208,12 +208,13 @@ static void slab_rgb(int s, unsigned char *p)
 {
     const char *n = wg_slab_name(s);
     unsigned char r = 255, g = 0, b = 255;
-    if (strstr(n, "ROCK") || strstr(n, "Rock") || strstr(n, "rock")) { r = 25; g = 25; b = 25; }
+    if (strstr(n, "ROCK") || strstr(n, "Rock") || strstr(n, "rock") || strcmp(n, "HARD") == 0) { r = 25; g = 25; b = 25; }
     else if (strstr(n, "DENSE") || strstr(n, "dense")) { r = 255; g = 170; b = 0; }
     else if (strstr(n, "GOLD") || strstr(n, "gold")) { r = 230; g = 210; b = 40; }
-    else if (strstr(n, "EARTH") || strstr(n, "earth")) { r = 120; g = 85; b = 50; }
+    else if (strstr(n, "EARTH") || strstr(n, "earth") || strcmp(n, "DIRT") == 0) { r = 120; g = 85; b = 50; }
     else if (strstr(n, "LAVA") || strstr(n, "lava")) { r = 230; g = 60; b = 10; }
     else if (strstr(n, "WATER") || strstr(n, "water")) { r = 40; g = 100; b = 220; }
+    else if (strcmp(n, "ICE") == 0) { r = 175; g = 225; b = 255; } /* generator 10: the snow's water */
     else if (strstr(n, "GEM") || strstr(n, "gem")) { r = 200; g = 60; b = 230; }
     else if (strstr(n, "PATH") || strstr(n, "path")) { r = 190; g = 170; b = 140; }
     else { r = 240; g = 240; b = 240; }

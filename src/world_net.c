@@ -741,6 +741,51 @@ static void menu_pings(void)
     }
 }
 
+/** The World List's test content (KFX_WORLD_MENU step f): a busy hub's messages - twelve worlds, sixteen names and
+ *  a dozen chat lines, long ones too - handled as if the hub had sent them (the screen's layout with content in it; the
+ *  worlds' addresses are this machine's, on ports nothing answers). */
+void wnet_menu_test_feed(void)
+{
+    if (!WM.on)
+        return;
+    static const char *const msgs[] = {
+        "{\"t\":\"welcome\",\"name\":\"Tester\"}",
+        "{\"t\":\"servers\",\"list\":["
+        "{\"id\":\"a\",\"title\":\"The Endless Underworld (official)\",\"host\":\"127.0.0.1\",\"port\":5701,\"players\":37,\"max\":104},"
+        "{\"id\":\"b\",\"title\":\"Gold Rush - fast economy, no raids for 3 days\",\"host\":\"127.0.0.1\",\"port\":5702,\"players\":12,\"max\":64},"
+        "{\"id\":\"c\",\"title\":\"Slow and Cosy\",\"host\":\"127.0.0.1\",\"port\":5703,\"players\":3,\"max\":16},"
+        "{\"id\":\"d\",\"title\":\"Hardcore Keepers EU\",\"host\":\"127.0.0.1\",\"port\":5704,\"players\":58,\"max\":104},"
+        "{\"id\":\"e\",\"title\":\"Co-op Night\",\"host\":\"127.0.0.1\",\"port\":5705,\"players\":8,\"max\":8},"
+        "{\"id\":\"f\",\"title\":\"World Boss Weekend\",\"host\":\"127.0.0.1\",\"port\":5706,\"players\":21,\"max\":50},"
+        "{\"id\":\"g\",\"title\":\"Newcomers welcome - tutorials in chat\",\"host\":\"127.0.0.1\",\"port\":5707,\"players\":5,\"max\":32},"
+        "{\"id\":\"h\",\"title\":\"Deep Lava\",\"host\":\"127.0.0.1\",\"port\":5708,\"players\":0,\"max\":24},"
+        "{\"id\":\"i\",\"title\":\"Rival Pairs League\",\"host\":\"127.0.0.1\",\"port\":5709,\"players\":16,\"max\":16},"
+        "{\"id\":\"j\",\"title\":\"Asia Pacific\",\"host\":\"127.0.0.1\",\"port\":5710,\"players\":44,\"max\":104},"
+        "{\"id\":\"k\",\"title\":\"Builders Only\",\"host\":\"127.0.0.1\",\"port\":5711,\"players\":2,\"max\":10},"
+        "{\"id\":\"l\",\"title\":\"Midnight Imps\",\"host\":\"127.0.0.1\",\"port\":5712,\"players\":9,\"max\":40}]}",
+        "{\"t\":\"names\",\"list\":[\"Tester\",\"Morgana\",\"ImpWrangler\",\"Horny Fan 77\",\"Dungeon_Dad\","
+        "\"Lady of the Lair\",\"Grub\",\"Archmage of Nothing\",\"x_Reaper_x\",\"Tunneller\",\"Bileman\",\"Salamander\","
+        "\"Kettle\",\"Warlock Wendy\",\"Brother Moth\",\"Gnasher\"]}",
+        "{\"t\":\"history\",\"lines\":["
+        "{\"name\":\"Morgana\",\"text\":\"anyone up for the World Boss tonight?\"},"
+        "{\"name\":\"ImpWrangler\",\"text\":\"me, after I finish this library\"},"
+        "{\"name\":\"Dungeon_Dad\",\"text\":\"Gold Rush is great for learning the Workshop, the raids come late so you have time\"},"
+        "{\"name\":\"\",\"text\":\"Grub joined the World List.\"},"
+        "{\"name\":\"Grub\",\"text\":\"hi\"},"
+        "{\"name\":\"Lady of the Lair\",\"text\":\"hi Grub, the official world is the busiest, Slow and Cosy is the friendliest\"},"
+        "{\"name\":\"x_Reaper_x\",\"text\":\"Hardcore EU needs two more for the rival pairs\"},"
+        "{\"name\":\"Tunneller\",\"text\":\"I'll take one\"},"
+        "{\"name\":\"Bileman\",\"text\":\"does anyone know how to move the heart? the button is greyed out for me\"},"
+        "{\"name\":\"Morgana\",\"text\":\"you need the Pentagram node first, then it costs gold\"},"
+        "{\"name\":\"Salamander\",\"text\":\"gg everyone\"},"
+        "{\"name\":\"Kettle\",\"text\":\"see you in the deep lava world\"}]}",
+    };
+    for (size_t i = 0; i < sizeof(msgs) / sizeof(msgs[0]); i++)
+        menu_handle(msgs[i], strlen(msgs[i]));
+    LbNetLog("World list: test content fed (%d worlds, %d names, %d chat lines)\n", WM.server_count, WM.name_count,
+        WM.chat_count);
+}
+
 void wnet_menu_open(const char *player_name)
 {
     wnet_menu_close();

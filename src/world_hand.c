@@ -33,6 +33,7 @@
 #include "replay_rewind.h"
 #include <string.h>
 #include "net_state.h"
+#include "bflib_mouse.h"
 #include "player_instances.h"
 #include "world_pentagram_hooks.h"
 #include "post_inc.h"
@@ -289,13 +290,34 @@ void world_hand_test_turn(void)
 {
     hand_real_test();
     static long at = -2;
+    static char model_name[32] = "FLY";
+    static int hold_x = -1, hold_y = -1, model_count = 20;
     if (at == -2)
     {
         const char *v = getenv("KFX_WORLD_HANDTEST");
         at = (v != NULL) ? atol(v) : -1;
         if (at >= 0)
-            SYNCLOG("World: test switch KFX_WORLD_HANDTEST=%ld", at);
+            SYNCLOG("World: test switch KFX_WORLD_HANDTEST=%s", v);
+        /* "T,MODEL[,x,y]": three of MODEL instead of 20 Flies; with KFX_WORLD_HANDHOLD the pointer is kept at screen
+           (x, y) from then on, so the Hand shows them dangling (3D creature models' screenshots, 2026-12-04) */
+        const char *c = (v != NULL) ? strchr(v, ',') : NULL;
+        if (c != NULL)
+        {
+            int n = 0;
+            while ((c[1 + n] != '\0') && (c[1 + n] != ',') && (n < (int)sizeof(model_name) - 1))
+            {
+                model_name[n] = c[1 + n];
+                n++;
+            }
+            model_name[n] = '\0';
+            model_count = 3;
+            const char *xy = strchr(c + 1, ',');
+            if (xy != NULL)
+                sscanf(xy + 1, "%d,%d", &hold_x, &hold_y);
+        }
     }
+    if ((at >= 0) && (hold_x >= 0) && ((long)game.play_gameturn >= at) && (getenv("KFX_WORLD_HANDHOLD") != NULL))
+        LbMouseSetPositionInitial(hold_x / max((int)pixel_size, 1), hold_y / max((int)pixel_size, 1));
     static ThingIndex later[20];
     static int32_t later_born[20];
     static int nlater;
@@ -327,10 +349,13 @@ void world_hand_test_turn(void)
     struct Dungeon *dungeon = get_players_num_dungeon(p);
     struct Coord3d pos = heart->mappos;
     pos.y.val += 6 * COORD_PER_STL;
-    const ThingModel fly = (ThingModel)get_id(creature_desc, "FLY");
+    long fly_id = get_id(creature_desc, model_name);
+    if (fly_id <= 0)
+        fly_id = get_id(creature_desc, "FLY");
+    const ThingModel fly = (ThingModel)fly_id;
     struct Thing *made[20];
     int nmade = 0;
-    for (int i = 0; i < 20; i++)
+    for (int i = 0; i < model_count; i++)
     {
         struct Thing *t = create_creature(&pos, fly, p);
         if (!thing_is_invalid(t))

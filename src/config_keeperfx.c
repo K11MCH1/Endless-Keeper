@@ -48,6 +48,7 @@
 #include "world_net.h"
 #include "world_setpiece.h"
 #include "world_workshop.h"
+#include "world_misdeeds.h"
 #include "net_state.h"
 #include "post_inc.h"
 
@@ -95,7 +96,17 @@ unsigned char water_effects_level = 0;
 unsigned char edge_smoothing_mode = 0;
 unsigned char sharpen_level = 0;
 unsigned char sprite_upscaling_on = 0;
+unsigned char creature_models_on = 0;
 unsigned char sprite_relief_level = 0;
+unsigned char depth_shadows_level = 0;
+unsigned char wall_rims_level = 0;
+unsigned char rough_edges_level = 0;
+unsigned char hide_tile_grid_level = 0;
+unsigned char dark_wall_sides_level = 0;
+unsigned char lava_shader_level = 0;
+unsigned char water_shader_level = 0;
+unsigned char ice_shader_level = 1;   /* ICE_SHADER: 0 the tiles, 1 the ice textures (fxdata/icetex.dat) */
+unsigned char ice_edges_level = 1;    /* ICE_EDGES: ice and snow blend into the floor next to them (with ICE_SHADER TEXTURED) */
 float sprite_relief_uniform(void)
 {
     static const float k_strength[4] = {0.0f, 0.55f, 0.85f, 1.2f};
@@ -251,8 +262,19 @@ const struct NamedCommand conf_commands[] = {
   {"EDGE_SMOOTHING"                , 77},
   {"SPRITE_RELIEF"                 , 78},
   {"BUY_TRAPS_AND_DOORS"           , 79},
+  {"VIRTUE_NOTICES"                , 140},
   {"SHARPEN"                       , 80},
   {"SPRITE_UPSCALING"              , 81},
+  {"CREATURE_MODELS"               , 82},
+  {"DEPTH_SHADOWS"                 , 83},
+  {"WALL_RIMS"                     , 84},
+  {"ROUGH_EDGES"                   , 85},
+  {"HIDE_TILE_GRID"                , 86},
+  {"DARK_WALL_SIDES"               , 87},
+  {"LAVA_SHADER"                   , 88},
+  {"WATER_SHADER"                  , 89},
+  {"ICE_SHADER"                    , 90},
+  {"ICE_EDGES"                     , 91},
   {NULL,                   0},
   };
 
@@ -275,6 +297,28 @@ const struct NamedCommand conf_commands[] = {
   static const struct NamedCommand sprite_upscaling_desc[] = {
   {"ORIGINAL", 1},
   {"UPSCALED", 2},
+  {NULL,       0},
+  };
+  static const struct NamedCommand virtue_notices_desc[] = {
+  {"TEXT",        1},
+  {"INFORMATION", 2},
+  {NULL,          0},
+  };
+  static const struct NamedCommand ice_shader_desc[] = {
+  {"ORIGINAL", 1},
+  {"TEXTURED", 2},
+  {NULL,       0},
+  };
+
+  static const struct NamedCommand lava_shader_desc[] = {
+  {"ORIGINAL", 1},
+  {"PIXEL",    2},
+  {"SMOOTH",   3},
+  {NULL,       0},
+  };
+  static const struct NamedCommand water_shader_desc[] = {
+  {"ORIGINAL", 1},
+  {"RIPPLED",  2},
   {NULL,       0},
   };
 
@@ -1024,6 +1068,11 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
       case 75: // SOFT_SHADOWS: creatures' shadows get soft edges, fading toward their far end: OFF, LOW, MEDIUM or HIGH
       case 76: // WATER_EFFECTS: water ripples and catches moving glints: OFF, LOW, MEDIUM or HIGH
       case 78: // SPRITE_RELIEF: creatures and objects lit by their AI-made depth maps: OFF, LOW, MEDIUM or HIGH
+      case 83: // DEPTH_SHADOWS: soft shadows at the walls' feet and in gaps, from the walls' true depth: OFF .. HIGH
+      case 84: // WALL_RIMS: the walls' outer edges rounded and catching the light, from their true depth: OFF .. HIGH
+      case 85: // ROUGH_EDGES: the walls' edges wavy like worn rock instead of straight, from their true depth: OFF .. HIGH
+      case 86: // HIDE_TILE_GRID: the seams between the floor's and walls' tiles blended away, unevenly: OFF .. HIGH
+      case 87: // DARK_WALL_SIDES: the walls' sides as soft dark gaps (darker toward the foot, softer texture): OFF .. HIGH
           i = recognize_conf_parameter(buf, &pos, len, bloom_level_desc);
           if (i <= 0)
           {
@@ -1050,6 +1099,16 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
               soft_shadows_level = i - 1;
           else if (cmd_num == 76)
               water_effects_level = i - 1;
+          else if (cmd_num == 83)
+              depth_shadows_level = i - 1;
+          else if (cmd_num == 84)
+              wall_rims_level = i - 1;
+          else if (cmd_num == 85)
+              rough_edges_level = i - 1;
+          else if (cmd_num == 86)
+              hide_tile_grid_level = i - 1;
+          else if (cmd_num == 87)
+              dark_wall_sides_level = i - 1;
           else
               sprite_relief_level = i - 1;
           break;
@@ -1403,6 +1462,42 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
           }
           world_official_setpieces = (i == 1);
           break;
+      case 90: // ICE_SHADER: ORIGINAL or TEXTURED (the Ice slab drawn from fxdata/icetex.dat, OpenGL and Vulkan)
+          i = recognize_conf_parameter(buf, &pos, len, ice_shader_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          ice_shader_level = i - 1;
+          break;
+      case 91: // ICE_EDGES: ON or OFF (ice and snow blend out into the floor next to them, up to 3 slabs; needs ICE_SHADER TEXTURED)
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          ice_edges_level = (i == 1) ? 1 : 0;
+          break;
+      case 88: // LAVA_SHADER: ORIGINAL, PIXEL or SMOOTH (lava drawn by the world shader, OpenGL and Vulkan)
+          i = recognize_conf_parameter(buf, &pos, len, lava_shader_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          lava_shader_level = i - 1;
+          break;
+      case 89: // WATER_SHADER: ORIGINAL or RIPPLED (water drawn by the world shader with #NVJOB's water, fxdata/watertex.dat)
+          i = recognize_conf_parameter(buf, &pos, len, water_shader_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          water_shader_level = i - 1;
+          break;
       case 81: // SPRITE_UPSCALING: ORIGINAL or UPSCALED (creature/object frames upscaled 2x where drawn enlarged, fxdata/spritehd.dat)
           i = recognize_conf_parameter(buf, &pos, len, sprite_upscaling_desc);
           if (i <= 0)
@@ -1412,6 +1507,15 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
           }
           sprite_upscaling_on = (i == 2);
           break;
+      case 82: // CREATURE_MODELS: OFF or ON (creatures with a 3D model, fxdata/model_<name>.dat, drawn as it in the dungeon view)
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          creature_models_on = (i == 1);
+          break;
       case 80: // SHARPEN: the 3D view sharpened after it is scaled down (OpenGL and Vulkan): OFF, LOW, MEDIUM or HIGH
           i = recognize_conf_parameter(buf, &pos, len, bloom_level_desc);
           if (i <= 0)
@@ -1420,6 +1524,16 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
               break;
           }
           sharpen_level = i - 1;
+          break;
+      case 140: // VIRTUE_NOTICES: a creature's new virtue as the message text (TEXT) or an Information event, the dropping
+                // "!" (INFORMATION); the launcher's Gameplay option; the host's counts (world_misdeeds.c)
+          i = recognize_conf_parameter(buf, &pos, len, virtue_notices_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          world_virtue_notice_event = (i == 2);
           break;
       case 79: // BUY_TRAPS_AND_DOORS: endless worlds' traps and doors bought with gold, their boxes built to order (the
                // launcher's Gameplay option; on by default; the host's counts, world_workshop.c)

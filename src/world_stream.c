@@ -149,6 +149,7 @@
 #include "world_reaper.h"
 #include "world_social.h"
 #include "world_workshop.h"
+#include "creature_graphics.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -1143,7 +1144,7 @@ static const SlabKind wg_kinds[WgS_COUNT] = {
     [WgS_Water] = SlbT_WATER, [WgS_Wall] = SlbT_WALLDRAPE, [WgS_Portal] = SlbT_ENTRANCE,
     [WgS_Heart] = SlbT_DUNGHEART, [WgS_Treasury] = SlbT_TREASURE, [WgS_Lair] = SlbT_LAIR,
     [WgS_Hatchery] = SlbT_GARDEN, [WgS_Training] = SlbT_TRAINING, [WgS_Library] = SlbT_LIBRARY,
-    [WgS_DoorWood] = SlbT_CLAIMED, [WgS_DoorBrace] = SlbT_CLAIMED,
+    [WgS_DoorWood] = SlbT_CLAIMED, [WgS_DoorBrace] = SlbT_CLAIMED, [WgS_Ice] = SlbT_ICE,
 };
 
 static uint8_t wg_owner_to_world(uint8_t wgown, const struct WgStructId *keeper)
@@ -4629,6 +4630,11 @@ struct Room *world_spawn_portal(PlayerNumber p)
             nearest = room;
         }
     }
+    /* The Heart moved (Move The Heart): only the portal nearest it, whatever was chosen before (the user, 2026-12-05:
+       creatures still came through the other portals; a world migrated before the main portal existed kept its first
+       portal, and a main portal not loaded or lost gave way to another) */
+    if ((p < PLAYERS_MAX) && (game.world_migration[p].moved != 0) && room_exists(nearest))
+        return nearest;
     if (sp->state == 0)
     {
         if (room_is_invalid(nearest))
@@ -4673,7 +4679,7 @@ struct Room *world_leave_portal(struct Thing *creatng)
     if (!W.active || !thing_exists(creatng))
         return INVALID_ROOM;
     const PlayerNumber p = creatng->owner;
-    if ((p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (spawn_portal[p].state != 3))
+    if ((p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || ((spawn_portal[p].state != 3) && (game.world_migration[p].moved == 0)))
         return INVALID_ROOM;
     struct Room *room = world_spawn_portal(p);
     if (room_is_invalid(room) || !room_role_matches(room->kind, RoRoF_CrPoolLeave))
@@ -6610,6 +6616,7 @@ const char *world_seed_text(void)
 void world_after_turn(void)
 {
     world_workshop_setting_turn();
+    world_misdeeds_setting_turn();
     if (W.active)
         world_daynight_after_turn();
 }
@@ -8934,6 +8941,51 @@ static void world_log_dig_tasks(const char *when)
 /** Test hook KFX_WORLD_TESTGOLD="dx,dy,w,h": at turn 25 the earth there (slabs from player 0's heart) is gold. */
 /** Test hook KFX_WORLD_TESTZOOM="zoom[@T]": this machine's dungeon view zooms to zoom (520 far to 12000 near) at turn
  *  T (default 40), for close-up screenshots of the 3D view's effects. */
+/* KFX_MODEL_FOLLOW="cgi[@T]" (3D creature models' screenshots, 2026-12-04): from turn T (default 40), every 10 turns,
+   this machine's dungeon view centres on the first of its creatures showing animation cgi (CGI_*: 4 digging, 7 the
+   claiming dance, 2 dragging, 3 fighting) */
+static void world_testfollow(void)
+{
+    static int cgi = -2;
+    static long from = 40;
+    if (cgi == -2)
+    {
+        const char *env = getenv("KFX_MODEL_FOLLOW");
+        cgi = (env != NULL) ? atoi(env) : -1;
+        const char *at = (env != NULL) ? strchr(env, '@') : NULL;
+        if (at != NULL)
+            from = atol(at + 1);
+    }
+    if ((cgi < 0) || ((long)game.play_gameturn < from) || ((game.play_gameturn % 10) != 0))
+        return;
+    struct Dungeon *dungeon = get_players_num_dungeon(my_player_number);
+    struct UserState *ustate = get_user_state(get_my_user());
+    if (dungeon_invalid(dungeon) || user_state_invalid(ustate))
+        return;
+    ThingIndex lists[2] = {dungeon->digger_list_start, dungeon->creatr_list_start};
+    for (int l = 0; l < 2; l++)
+    {
+        int guard = 0;
+        for (ThingIndex i = lists[l]; (i > 0) && (guard++ < CREATURES_COUNT);)
+        {
+            struct Thing *thing = thing_get(i);
+            struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+            if (!thing_exists(thing) || creature_control_invalid(cctrl))
+                break;
+            if (thing->anim_sprite == get_creature_anim(thing, (unsigned short)cgi))
+            {
+                struct DungeonCamera pose = ustate->dungeon_camera;
+                pose.x = thing->mappos.x.val;
+                pose.y = thing->mappos.y.val;
+                ustate->dungeon_camera = pose;
+                sync_local_camera_pose(get_my_user(), &pose);
+                return;
+            }
+            i = cctrl->players_next_creature_idx;
+        }
+    }
+}
+
 static void world_testzoom(void)
 {
     const char *env = getenv("KFX_WORLD_TESTZOOM");
@@ -12270,6 +12322,7 @@ void world_process_turn(void)
     world_outposts_turn();
     world_testgold();
     world_testzoom();
+    world_testfollow();
     world_tagdig();
     world_explore_hook();
     world_sendimp();

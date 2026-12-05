@@ -1815,6 +1815,7 @@ void place_slab_type_on_map_f(SlabKind nslab, MapSubtlCoord stl_x, MapSubtlCoord
         case SlbT_PATH:
         case SlbT_CLAIMED:
         case SlbT_PURPLE:
+        case SlbT_ICE:
             remove_unwanted_things_from_floor_slab(slb_x, slb_y);
             break;
         default:

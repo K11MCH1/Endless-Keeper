@@ -1041,7 +1041,7 @@ static float wps_paint_card(struct UiCanvas *c, int node, float x, float y, floa
 
 /* the chrome's buttons, as last painted (screen pixels) */
 enum WpsBtn { WpsB_Back = 0, WpsB_Search, WpsB_Reset, WpsB_ZoomOut, WpsB_ZoomIn, WpsB_Fit, WpsB_Confirm, WpsB_Cancel, WpsB_Learn,
-    WpsB_Foci, WpsB_Rest, WpsB_Count };
+    WpsB_Foci, WpsB_Rest, WpsB_Close, WpsB_Count };
 static float wps_btn[WpsB_Count][4];
 static float wps_foci_rows[WPG_FOCI][4];
 static float wps_foci_r[4];   /* the Foci card, and the node card, as last painted (the Heart's own picture avoids them) */
@@ -1070,9 +1070,15 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
     const float bw = ui_text_width(UiF_Head, 21 * u, 0, back) + 40 * u;
     wps_set_btn(WpsB_Back, pad, by, pad + bw, by + bh);
     um_button(c, &st, pad, by, pad + bw, by + bh, UmB_Normal, wps_in(wps_btn[WpsB_Back], mx, my) ? UmS_Hot : UmS_Normal, 21 * u, back);
-    /* the right: search, reset, zoom */
+    /* the right: Close (the user, 2026-12-05), zoom, reset, search */
     float rx = (float)c->w - pad;
     const float rb = 44 * u, ry = (top - rb) / 2;
+    {
+        const float cw = ui_text_width(UiF_Head, 21 * u, 0, "Close") + 40 * u;
+        wps_set_btn(WpsB_Close, rx - cw, by, rx, by + bh);
+        um_button(c, &st, rx - cw, by, rx, by + bh, UmB_Normal, wps_in(wps_btn[WpsB_Close], mx, my) ? UmS_Hot : UmS_Normal, 21 * u, "Close");
+        rx -= cw + 16 * u;
+    }
     if (!wps.compact)
     {
         static const char *const zl[3] = {"[ ]", "+", "-"};
@@ -1726,6 +1732,8 @@ TbBool world_pentagram_screen_inputs(void)
                 world_pentagram_screen_close();
                 world_keeper_panel_show();
             }
+            else if (wps_in(wps_btn[WpsB_Close], mx, my))
+                world_pentagram_screen_close();
             else if (wps_in(wps_btn[WpsB_ZoomIn], mx, my))
                 wps_zoom_at(1.25f, wps.sw / 2.0f, wps.sh / 2.0f);
             else if (wps_in(wps_btn[WpsB_ZoomOut], mx, my))

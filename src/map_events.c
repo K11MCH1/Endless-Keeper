@@ -42,6 +42,7 @@
 #include "world_migrate.h"
 #include "world_boss.h"
 #include "world_social.h"
+#include "world_misdeeds.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -555,7 +556,8 @@ void activate_event_box(EventIndex evidx)
             break;
         case EvKind_Information:
             /* (endless: the Social list's notices carry their own words, world_social.c) */
-            if (world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)))
+            if (world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
+                world_misdeeds_virtue_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)))
             {
                 snprintf(game.evntbox_scroll_window.text, sizeof(game.evntbox_scroll_window.text), "%s", game.evntbox_text_buffer);
                 other_off = 1;
