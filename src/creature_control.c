@@ -36,6 +36,7 @@
 #include "game_legacy.h"
 #include "world_misdeeds.h"
 #include "world_caretaker.h"
+#include "net_state.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -149,11 +150,7 @@ struct Thing *create_and_control_creature_as_controller(NetUserId user, ThingMod
     struct Dungeon* dungeon = get_dungeon(thing->owner);
     dungeon->num_active_creatrs--;
     dungeon->owned_creatures_of_model[thing->model]--;
-    if (is_local_user(user))
-    {
-        toggle_status_menu(0);
-        turn_off_roaming_menus();
-    }
+    /* (this machine's status panel and roaming menus for the view: local_ui.c) */
     set_selected_creature(get_user_state(user), thing);
     thing->alloc_flags |= TAlF_IsControlled;
     thing->rendering_flags |= TRF_Invisible;
@@ -320,6 +317,33 @@ void play_creature_sound(struct Thing *thing, long snd_idx, long priority, long 
     } else {
         thing_play_sample(thing, sample_idx, NORMAL_PITCH, 0, 3, 0, priority, FULL_LOUDNESS);
     }
+}
+
+/** A creature's own sound for one keeper's ears: the Hand's pick-up and drop voices, the abyss cry (D26, 2026-12-07).
+ *  Played here, as before, when that keeper is this machine's (left out of a host's stream: it reached every client
+ *  that had the creature, the keeper's rivals too); a thin-client server sends that keeper's machine the sample the
+ *  creature chose, to play from the creature. restart: the call site stopped the kind's samples here first, and that
+ *  machine does too. */
+void play_player_creature_sound(PlayerNumber plyr_idx, struct Thing *thing, long snd_idx, long priority, long use_flags,
+    TbBool restart)
+{
+    if (is_my_player_number(plyr_idx) && !netstate_dedicated())
+    {
+        netstate_events_suppress(true);
+        play_creature_sound(thing, snd_idx, priority, use_flags);
+        netstate_events_suppress(false);
+        return;
+    }
+    if (!netstate_player_gets_events(plyr_idx))
+        return;
+    struct CreatureSound* crsound = get_creature_sound(thing, snd_idx);
+    if (crsound->index == 0)
+        return;
+    const long i = SOUND_RANDOM(crsound->count);
+    const SoundSmplTblID sample_idx = (crsound->index < 0) ? (SoundSmplTblID)(crsound->index - i) :
+        (SoundSmplTblID)(crsound->index + i);
+    netstate_event_player_thing_sample(plyr_idx, thing, (unsigned char)snd_idx, sample_idx, use_flags ? 8 : 0, priority,
+        restart);
 }
 
 void play_creature_sound_and_create_sound_thing(struct Thing *thing, long snd_idx, long sound_priority)

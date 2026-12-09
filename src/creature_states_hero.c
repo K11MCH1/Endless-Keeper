@@ -51,6 +51,7 @@
 #include "world_colours.h"
 #include "world_daynight.h"
 #include "world_outpost.h"
+#include "world_siegecamp.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -966,8 +967,9 @@ short good_doing_nothing(struct Thing *creatng)
         }
         cctrl->job_assigned_check_turn = get_gameturn();
     }
-    // Endless worlds: raid heroes going home after their third night; outpost and fortress heroes roam
-    if (world_raid_hero_goes_home(creatng) || world_stronghold_hero_wanders(creatng)) {
+    // Endless worlds: a Siege camp's heroes wait in their camp or go for the heart; raid heroes going home after their
+    // third night; outpost and fortress heroes roam
+    if (world_siegecamp_hero_idle(creatng) || world_raid_hero_goes_home(creatng) || world_stronghold_hero_wanders(creatng)) {
         return 1;
     }
     // Endless worlds: a raid's leader that went in on foot and has no way to the heart any more digs on
@@ -1428,6 +1430,10 @@ short tunneller_doing_nothing(struct Thing *creatng)
     PlayerNumber CurrentTarget = cctrl->party.target_plyr_idx;
     // Wait for some time
     if (get_gameturn() - cctrl->idle.start_gameturn <= 1) {
+        return 1;
+    }
+    // Endless worlds: a Siege camp's Tunneller digs no more: it waits in its camp, or walks to the heart (world_siegecamp.c)
+    if (world_siegecamp_hero_idle(creatng)) {
         return 1;
     }
     // Endless worlds: a raid's leader goes on its way, round what it cannot dig (world_daynight.c)

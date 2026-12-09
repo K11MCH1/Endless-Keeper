@@ -578,22 +578,14 @@ TbBool packets_process_cheats(
                 thing = thing_get(get_user_state(user)->controlled_thing_idx);
                 if ((pckt->control_flags & PCtr_RBtnRelease) != 0)
                 {
-                    if (is_local_user(user))
-                    {
-                        turn_off_query_menus();
-                        turn_on_main_panel_menu();
-                    }
+                    user_ui_cue(user, UiC_QueryMenusOff, 0); /* (local_ui.c) */
                     set_user_instance(user, PI_UnqueryCrtr, 0);
                     unset_packet_control(pckt, PCtr_RBtnRelease);
                 } else
                 if (creature_is_dying(thing))
                 {
                     set_user_instance(user, PI_UnqueryCrtr, 0);
-                    if (is_local_user(user))
-                    {
-                        turn_off_query_menus();
-                        turn_on_main_panel_menu();
-                    }
+                    user_ui_cue(user, UiC_QueryMenusOff, 0); /* (local_ui.c) */
                 }
             }
             break;
@@ -845,7 +837,7 @@ TbBool process_user_global_cheats_packet_action(NetUserId user, struct Packet* p
                     set_trap_buildable_and_add_to_amount(plyr_idx, model, 1, 1);
                 }
             }
-            update_trap_tab_to_config();
+            game_ui_tabs_changed(2); /* every machine's workshop tab (local_ui.c) */
             return false;
         }
 		case PckA_CheatWinLevel:

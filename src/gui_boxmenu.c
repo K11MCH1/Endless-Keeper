@@ -43,6 +43,7 @@
 
 #include "keeperfx.hpp"
 #include "net_game.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -976,7 +977,7 @@ TbBool point_is_over_gui_box(ScreenCoord x, ScreenCoord y)
 
 long gfa_single_player_mode(struct GuiBox* gbox, struct GuiBoxOption* goptn, int32_t * tag)
 {
-    return !network_is_active();
+    return world_rule_solo_cheats(); /* (D68, a rule) */
 }
 
 TbBool cheat_menu_is_active()

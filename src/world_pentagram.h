@@ -109,6 +109,8 @@ TbBool world_pentagram_omen_text(PlayerNumber plyr_idx, char *buf, size_t len);
 const unsigned char *world_pentagram_reaper_cursor(unsigned int *len);
 int world_pentagram_rest_wait(PlayerNumber plyr_idx);           /* days before it may be declared (0: now; -1: not learnt) */
 void world_pentagram_send_rest(void);                           /* this machine: declare it (a packet) */
+/** A client: the server's coded Day of Rest notice for this keeper (true: it was one; the message is added here). */
+TbBool world_pentagram_net_notice(const char *text);
 TbBool world_pentagram_sending(void);
 /** Each turn on a machine with a keeper: one packet of what is waiting. */
 void world_pentagram_local_turn(void);

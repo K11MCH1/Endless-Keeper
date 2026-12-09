@@ -21,6 +21,7 @@
 
 #include "bflib_datetm.h"
 #include "globals.h"
+#include "world_loading.h"
 
 #include "post_inc.h"
 
@@ -45,6 +46,7 @@ struct GameTime GameT;
 
 void level_load_time_phase(enum LevelLoadTimeKind kind)
 {
+    world_loading_phase((int)kind); /* (endless, 2026-12-09: the world's loading screen's bar: world_loading.c) */
     TbClockMSec now = LbTimerClock();
     if (kind == LevelLoadTime_EngineStartup && !level_load_time_active) {
         memset(level_load_times, 0, sizeof(level_load_times));

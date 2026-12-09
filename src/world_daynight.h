@@ -21,6 +21,8 @@ struct Thing;
 long world_day_number(void);
 /** The days a keeper's dungeon has lived (1 = its first day): the world's clock, counted from the day it began. */
 long world_seat_day(PlayerNumber plyr_idx);
+/** The keeper a day raid's hero raids (its invasion's), or -1 (not a raid hero, or its raid is over). */
+PlayerNumber world_raid_hero_target(const struct Thing *thing);
 /** A safe day (every third world day, and its night): no raids, no wild packs; the dial's text is green. */
 TbBool world_safe_day(void);
 /** A keeper's dungeon (re)starts: its days count from today. */
@@ -85,6 +87,12 @@ void world_raids_reset(void);
 void world_raids_player_retreat(PlayerNumber plyr_idx);
 /** A computer keeper's player slot is given back: its raids' records go (the next keeper there starts afresh). */
 void world_raids_forget_player(PlayerNumber plyr_idx);
+/** The Siege (every 10 days of a dungeon's own, 2026-12-09): what the dial shows a keeper - 1 the day before a Siege
+ *  (its day flashes red and white), 2 a Siege's day (red and bold), 0 neither. Streamed to the players' own games. */
+int world_siege_dial(PlayerNumber plyr_idx);
+struct Event;
+/** The Siege's notice (an information event the day before): its words. False: not that notice. */
+TbBool world_siege_event_text(const struct Event *event, char *out, size_t len);
 
 /** Draws the day/night icon in the top right corner (endless levels only; from the in-game UI). */
 void world_daynight_draw(void);

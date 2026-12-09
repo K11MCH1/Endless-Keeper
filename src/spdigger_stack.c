@@ -3664,10 +3664,10 @@ long check_out_worker_pickup_trap_for_workshop(struct Thing *thing, struct Digge
         if (evidx > 0)
         {
 
-            if ( (is_my_player_number(thing->owner)) && (!is_my_player_number(sectng->owner)) ) {
+            if (thing->owner != sectng->owner) { /* mp: D36 */
                 if (sectng->owner == game.neutral_player_num)
                 {
-                    output_message(SMsg_DiscoveredTrap, 0);
+                    output_player_message(thing->owner, SMsg_DiscoveredTrap, 0);
                 }
             }
         }
@@ -3679,10 +3679,10 @@ long check_out_worker_pickup_trap_for_workshop(struct Thing *thing, struct Digge
           EvKind_DoorCrateFound, thing->owner, sectng->index);
         if (evidx > 0)
         {
-            if ( (is_my_player_number(thing->owner)) && (!is_my_player_number(sectng->owner)) ) {
+            if (thing->owner != sectng->owner) { /* mp: D36 */
                 if (sectng->owner == game.neutral_player_num)
                 {
-                    output_message(SMsg_DiscoveredDoor, 0);
+                    output_player_message(thing->owner, SMsg_DiscoveredDoor, 0);
                 }
             }
         }

@@ -352,7 +352,7 @@ static struct MdRec *md_peek(const struct Thing *thing)
 {
     if (thing->class_id != TCls_Creature)
         return NULL;
-    if (netstate_is_client() && netstate_thin_mode())
+    if (netstate_is_client() && netstate_thin_mode()) /* mp: server */
     {
         /* a thin client has no records: the server sends the one its panel shows (md_fill_views) */
         const PlayerNumber me = my_player_number;
@@ -370,13 +370,26 @@ static struct MdRec *md_peek(const struct Thing *thing)
     return md_rec(cctrl->misdeed_id);
 }
 
+/** A joined game whose server hasn't sent this creature's record yet (it does every 4th turn for the creature the panel
+ *  shows, md_fill_views; 2026-12-09, audit 09-4): the Rap Sheet said "a clean sheet" and offered the Rename pencil on an
+ *  already renamed creature until it came. */
+static TbBool md_view_waiting(const struct Thing *thing)
+{
+    if (!netstate_is_client() || !netstate_thin_mode() || (thing->class_id != TCls_Creature)) /* mp: server */
+        return false;
+    const PlayerNumber me = my_player_number;
+    if ((me < 0) || (me >= PLAYERS_MAX))
+        return false;
+    return (game.world_misdeed_view_thing[me] != thing->index);
+}
+
 int world_misdeeds_vices_of(const struct Thing *thing, const char **names, const char **does, int max)
 {
     if (!world_mode_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature))
         return 0;
     const struct MdRec *rec = md_peek(thing);
     if (rec == NULL)
-        return (netstate_is_client() && netstate_thin_mode()) ? -1 : 0;
+        return (netstate_is_client() && netstate_thin_mode()) ? -1 : 0; /* mp: server */
     int n = 0;
     for (int i = 0; (i < MD_VICE_SLOTS) && (n < max); i++)
     {
@@ -2767,9 +2780,20 @@ const char *world_misdeeds_shown_name(const struct Thing *thing)
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if (creature_control_invalid(cctrl) || (cctrl->creature_name[0] == 0) || (cctrl->exp_level + 1 < md_vice_levels[0]))
         return NULL;
-    if (!(netstate_is_client() && netstate_thin_mode()))
+    if (netstate_is_client()) /* mp: D29 */
     {
-        /* (its record says whether its keeper gave the name; a joined machine has no records and goes by the name) */
+        /* a joined machine has no records: a name its keeper gave differs from the one the game makes up for the
+           creature, which every machine makes the same (D29, fixed 2026-12-07: a joined machine showed the made-up
+           names the server had stored) */
+        char made[CREATURE_NAME_MAX + 1];
+        made[0] = 0;
+        creature_append_made_up_name(thing, made, CREATURE_NAME_MAX);
+        if (strncmp(made, cctrl->creature_name, CREATURE_NAME_MAX) == 0)
+            return NULL;
+    }
+    else
+    {
+        /* (its record says whether its keeper gave the name) */
         const struct MdRec *rec = (cctrl->misdeed_id != 0) ? md_rec(cctrl->misdeed_id) : NULL;
         if ((rec == NULL) || !flag_is_set(rec->flags, MdF_Renamed))
             return NULL;
@@ -3009,8 +3033,10 @@ void world_misdeeds_sacrificed(struct Thing *thing, PlayerNumber temple_owner)
     SYNCLOG("Misdeeds: Past Lives: %s (%s, level %d) of player %d gave its soul to the Temple: life %d, vice %s, %d abilities "
         "to remember", soul->name, creature_code_name(thing->model), cctrl->exp_level + 1, (int)thing->owner, (int)soul->lives,
         (soul->vice != MdV_None) ? md_vice_names[soul->vice] : "none", n);
-    char text[160];
-    snprintf(text, sizeof(text), "%s's soul goes to the Temple. It will return in the next creature your portal sends.", soul->name);
+    char text[160], who[48];
+    /* (audit 2026-12-09: a creature its keeper never renamed has no name with its soul, and the message began "'s soul") */
+    snprintf(text, sizeof(text), "%s's soul goes to the Temple. It will return in the next creature your portal sends.",
+        md_called(thing, who, sizeof(who)));
     md_tell(thing->owner, text);
 }
 
@@ -3151,7 +3177,7 @@ void world_misdeeds_want_chunks(void (*want)(int64_t wx, int64_t wy, int r))
  *  in a Graveyard some other way, or a day old is lost. */
 static void md_bodies_turn(void)
 {
-    if ((md_body_count == 0) || ((game.play_gameturn & 63) != 0) || (netstate_is_client() && netstate_thin_mode()))
+    if ((md_body_count == 0) || ((game.play_gameturn & 63) != 0) || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
         return;
     for (int i = 0; i < MD_BODY_MAX; i++)
     {
@@ -3278,6 +3304,8 @@ static const char *md_rename_refusal(PlayerNumber plyr_idx, const struct Thing *
         return "no creature";
     if (cctrl->exp_level + 1 < md_vice_levels[0])
         return "below level 10";
+    if (md_view_waiting(thing))
+        return "its record isn't here yet";
     const struct MdRec *rec = md_peek(thing);
     if ((rec != NULL) && flag_is_set(rec->flags, MdF_Renamed))
         return "already renamed once";
@@ -3542,7 +3570,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     char text[96];
     if (rec == NULL)
     {
-        md_text(x0, y, w, row_px, 1, "No record: a clean sheet.");
+        md_text(x0, y, w, row_px, 1, md_view_waiting(thing) ? "Loading..." : "No record: a clean sheet.");
         return;
     }
     const long served = max(world_day_number() - (long)rec->joined_day, 0L);
@@ -3582,7 +3610,8 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     /* the vices */
     const int level = creature_control_invalid(cctrl) ? 1 : cctrl->exp_level + 1;
     const int count = md_vice_count(rec);
-    const TbBool pending = (rec->offer[0] != MdV_None) && (count < md_slots_for_level(level));
+    /* (the Pentagram's Vices-sooner node, as the server's offer: md_check_offer, 2026-12-09 audit 09-1) */
+    const TbBool pending = (rec->offer[0] != MdV_None) && (count < md_slots_for_level(world_pentagram_vice_level(thing, level)));
     const TbBool mine = is_my_player_number(thing->owner);
     md_pick_lesson = 0;
     /* Breeds */
@@ -4045,7 +4074,8 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     const TbBool mine = is_my_player_number(thing->owner);
     const int level = (md_test_level > 0) ? md_test_level : creature_control_invalid(cctrl) ? 1 : cctrl->exp_level + 1;
     const int count = md_vice_count(rec);
-    const TbBool pending = (rec->offer[0] != MdV_None) && (count < md_slots_for_level(level));
+    /* (the Pentagram's Vices-sooner node, as the server's offer: md_check_offer, 2026-12-09 audit 09-1) */
+    const TbBool pending = (rec->offer[0] != MdV_None) && (count < md_slots_for_level(world_pentagram_vice_level(thing, level)));
     const int cap = MW_B4(MW_CAP4), gap = MW_B4(mw_gap4[sh->close]), air = MW_B4(8);
     sh->fixed = 0;
     md_pick_lesson = 0;
@@ -4355,7 +4385,7 @@ void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
         sh->body = max(MW_FULL, least);
         md_window_cap = MW_B4(MW_CAP4);
         const int y1 = y + mw_heading(sh, y, "RAP SHEET");
-        mw_text(sh, y1, WwI_Dim, "No record: a clean sheet.");
+        mw_text(sh, y1, WwI_Dim, md_view_waiting(thing) ? "Loading..." : "No record: a clean sheet.");
         return;
     }
     /* set wide; if that is too high set close; then at five sixths and at two thirds, wide and close (on a 2560 x 1440
@@ -4779,6 +4809,17 @@ void world_misdeeds_rename_done(struct GuiButton *gbtn)
     set_players_packet_action(get_my_player(), PckA_WorldMisdeedName, p1, p2, 0, 0);
 }
 
+void world_misdeeds_test_rename(const struct Thing *thing, const char *name)
+{
+    char clean[WORLD_MISDEED_NAME_MAX + 1];
+    if ((thing == NULL) || thing_is_invalid(thing) || (name == NULL) || (md_clean_name(name, clean) <= 0))
+        return;
+    uint32_t p1, p2;
+    md_pack_name(clean, thing->index, &p1, &p2);
+    set_players_packet_action(get_my_player(), PckA_WorldMisdeedName, p1, p2, 0, 0);
+    SYNCLOG("Misdeeds test: this player renames %s index %d '%s'", thing_model_name(thing), (int)thing->index, clean);
+}
+
 void world_misdeeds_draw_label(const struct Thing *thing, long scr_x, long top_y, int flower_h, TbBool under_hand)
 {
     if (!world_mode_active() || (!under_hand && (thing->index != md_test_label_idx)))
@@ -4860,10 +4901,16 @@ static void md_fill_views(void)
                 memcpy(game.world_misdeed_view[p], &view, sizeof(view));
                 game.world_misdeed_view_thing[p] = thing->index;
             }
-        } else if (game.world_misdeed_view_thing[p] != 0)
+        } else
         {
-            game.world_misdeed_view_thing[p] = 0;
-            memset(game.world_misdeed_view[p], 0, sizeof(game.world_misdeed_view[p]));
+            /* no record: the creature's own index with an empty view, so a joined game tells "no record" from "not come
+               yet" (md_view_waiting; 2026-12-09, audit 09-4) */
+            const ThingIndex none = (thing_exists(thing) && (thing->class_id == TCls_Creature)) ? thing->index : 0;
+            if ((game.world_misdeed_view_thing[p] != none) || (((const struct MdView *)game.world_misdeed_view[p])->used != 0))
+            {
+                game.world_misdeed_view_thing[p] = none;
+                memset(game.world_misdeed_view[p], 0, sizeof(game.world_misdeed_view[p]));
+            }
         }
     }
 }
@@ -7735,7 +7782,7 @@ TbBool world_virtue_notice_event = false;
 
 void world_misdeeds_setting_turn(void)
 {
-    if (netstate_thin_mode() && netstate_is_client())
+    if (netstate_thin_mode() && netstate_is_client()) /* mp: D66 */
         return; /* (the server's comes with its game state) */
     const uint8_t ev = world_virtue_notice_event ? 1 : 0;
     if (game.world_virtue_event != ev)
@@ -7774,37 +7821,10 @@ TbBool world_misdeeds_virtue_event_text(const struct Event *event, char *out, si
     return true;
 }
 
-/** Once per game turn (from world_process_turn): the test hook. */
-void world_misdeeds_turn(void)
+/* the misdeeds test (KFX_WORLD_MISDEEDTEST): a creature's record, its offer, its name, its query panel opened on this
+   machine for a screenshot (check_layers.sh LOCAL_ONLY: a test, it drives this machine's screen) */
+static void md_misdeedtest_hook(void)
 {
-    md_cooptest_hook();
-    md_jointest_server();
-    md_strays_pass();
-    md_renown_pass();
-    md_fill_views();
-    md_bodies_turn();
-    md_bodytest_hook();
-    md_testunits_hook();
-    md_viceranktest_hook();
-    md_sintest_hook();
-    md_virtuetest_hook();
-    md_lessontest_hook();
-    md_regimentest_hook();
-    md_contracttest_hook();
-    md_soultest_hook();
-    md_eyestest_hook();
-    md_marchtest_hook();
-    md_alumnitest_hook();
-    md_breedtest_hook();
-    md_straytest_hook();
-    md_counttest_hook();
-    md_morevicetest_hook();
-    md_awaytest_hook();
-    md_rapview_hook();
-    md_sheetfull_hook();
-    md_scrolltest_hook();
-    md_rapmouse_hook();
-    md_contractplay_hook();
     static long base = -2;
     static int level = 10, tab = 0;
     static char name[32] = "Gnasher";
@@ -7906,4 +7926,71 @@ void world_misdeeds_turn(void)
                 (after != NULL) ? (int)flag_is_set(after->flags, MdF_Renamed) : -1, creature_own_name(again));
         }
     }
+}
+
+/** Once per game turn (from world_process_turn): the test hook. */
+/** Server, every 64 turns (2026-12-09, audit 09-2): a creature keeps a name only when its keeper gave it one
+ *  (MdF_Renamed). Names the game made up and kept before (creature_own_name keeps none in endless worlds now), and their
+ *  copies, are cleared: joined games get the creature's name with it and showed those as given ones. */
+static void md_names_pass(void)
+{
+    if ((game.play_gameturn % 64) != 21)
+        return;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    long k = slist->index;
+    int cleared = 0;
+    for (int n = 0; (k > 0) && (n < THINGS_COUNT); n++)
+    {
+        struct Thing *thing = thing_get(k);
+        if (thing_is_invalid(thing))
+            break;
+        k = thing->next_of_class;
+        struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if (creature_control_invalid(cctrl) || (cctrl->creature_name[0] == 0))
+            continue;
+        const struct MdRec *rec = (cctrl->misdeed_id != 0) ? md_rec(cctrl->misdeed_id) : NULL;
+        if ((rec != NULL) && flag_is_set(rec->flags, MdF_Renamed))
+            continue;
+        memset(cctrl->creature_name, 0, sizeof(cctrl->creature_name));
+        cleared++;
+    }
+    if (cleared > 0)
+    {
+        SYNCDBG(8, "Misdeeds: %d made-up names cleared", cleared);
+    }
+    (void)cleared;
+}
+
+void world_misdeeds_turn(void)
+{
+    md_names_pass();
+    md_cooptest_hook();
+    md_jointest_server();
+    md_strays_pass();
+    md_renown_pass();
+    md_fill_views();
+    md_bodies_turn();
+    md_bodytest_hook();
+    md_testunits_hook();
+    md_viceranktest_hook();
+    md_sintest_hook();
+    md_virtuetest_hook();
+    md_lessontest_hook();
+    md_regimentest_hook();
+    md_contracttest_hook();
+    md_soultest_hook();
+    md_eyestest_hook();
+    md_marchtest_hook();
+    md_alumnitest_hook();
+    md_breedtest_hook();
+    md_straytest_hook();
+    md_counttest_hook();
+    md_morevicetest_hook();
+    md_awaytest_hook();
+    md_rapview_hook();
+    md_sheetfull_hook();
+    md_scrolltest_hook();
+    md_rapmouse_hook();
+    md_contractplay_hook();
+    md_misdeedtest_hook();
 }

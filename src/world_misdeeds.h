@@ -180,6 +180,9 @@ TbBool world_misdeeds_net_notice(const char *text);
 /** The name a creature shows to players: the one its keeper gave it with Rename, from level 10 on. NULL: it shows no
  *  name (the names the game makes up are not shown in an endless world). */
 const char *world_misdeeds_shown_name(const struct Thing *thing);
+/** Rule tests (world_ruletest.c): renames one of this player's creatures as the creature window's name box does (its
+ *  packet; the world's machine decides). */
+void world_misdeeds_test_rename(const struct Thing *thing, const char *name);
 /** The creature's name above its health flower while the hand hovers over it. top_y: the flower's top. */
 /** Once per frame after the world is drawn: the label kept by world_misdeeds_draw_label. */
 void world_misdeeds_draw_overlay(void);

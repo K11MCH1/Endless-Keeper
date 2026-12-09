@@ -56,6 +56,7 @@ static bool pentagramOpen() { return world_pentagram_screen_open() != 0; }
 #include <atomic>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <vector>
 
@@ -804,13 +805,14 @@ static void drain() {
 }
 // Possess Creature on touch: each finger takes one role when it lands. Left of the
 // screen is a floating analog stick, the right side drags the view, and on-screen
-// buttons attack and leave. The side panel stays tappable (spells, next page).
-enum class Role { None, Stick, Look, Attack, Exit, Panel };
+// buttons attack and leave, and one under Exit goes round the views (first person and the three behind views, as
+// the C key). The side panel stays tappable (spells, next page).
+enum class Role { None, Stick, Look, Attack, Exit, View, Panel };
 struct PossessFinger { Role role; SDL_FPoint origin, last; };
 static std::map<SDL_FingerID, PossessFinger> possessFingers;
 static float stickX = 0, stickY = 0, lookX = 0, lookY = 0;
 static bool attackDown = false, possessing = false;
-struct PossessLayout { float w, h, panel; SDL_FPoint stick, attack, exit; float stickR, attackR, exitR; };
+struct PossessLayout { float w, h, panel; SDL_FPoint stick, attack, exit, view; float stickR, attackR, exitR; };
 static bool possessionActive() {
     auto* player = get_my_player();
     if (!player || !local_state.camera.ready || get_local_view_type() != PVT_CreatureContrl || a_menu_window_is_active()) return false;
@@ -836,6 +838,8 @@ static PossessLayout possessLayout() {
     l.stick = {std::max(panel, sl) + .25f*u, h - sb - .27f*u};
     l.attack = {w - sr - .2f*u, h - sb - .25f*u};
     l.exit = {w - sr - .1f*u, st + .26f*u};
+    // the view button: the size of Exit, right under it (the user, 2026-11-28)
+    l.view = {l.exit.x, l.exit.y + l.exitR*2.8f};
     return l;
 }
 static float distanceTo(SDL_FPoint a, float x, float y) { return std::hypot(a.x-x, a.y-y); }
@@ -871,6 +875,7 @@ static void possessionDown(SDL_FingerID id, float x, float y) {
     if (x < l.panel) role = Role::Panel;
     else if (distanceTo(l.attack,x,y) <= l.attackR*1.15f) role = Role::Attack;
     else if (distanceTo(l.exit,x,y) <= l.exitR*1.4f) role = Role::Exit;
+    else if (distanceTo(l.view,x,y) <= l.exitR*1.3f) role = Role::View;
     else if (x < l.w*.5f) role = stickTaken ? Role::None : Role::Stick;
     possessFingers[id] = {role, {x,y}, {x,y}};
     if (role == Role::Attack) setAttack(true);
@@ -895,6 +900,7 @@ static void possessionUp(SDL_FingerID id, float x, float y) {
     if (f.role == Role::Stick) stickX = stickY = 0;
     else if (f.role == Role::Attack) setAttack(false);
     else if (f.role == Role::Exit && distanceTo(l.exit,x,y) <= l.exitR*1.6f) { button(MActn_RBUTTONDOWN); button(MActn_RBUTTONUP); }
+    else if (f.role == Role::View && distanceTo(l.view,x,y) <= l.exitR*1.6f) toggle_local_possession_view(); // as the C key
     else if (f.role == Role::Panel && distanceTo(f.origin,x,y) <= gestures.slop()) possessionPanelTap(x,y);
     possessFingers.erase(it);
 }
@@ -929,12 +935,34 @@ extern "C" void KfxAndroidStickAxes(float* x, float* y) {
     if (std::fabs(stickX) > amount*sin22) *x = stickX > 0 ? strength : -strength;
     if (std::fabs(stickY) > amount*sin22) *y = stickY > 0 ? strength : -strength;
 }
+// One axis of the look (Endless Keeper, 2026-12-06: "Camera panning in Possession Mode jitters heavily"): the
+// engine (front_input.c) turns the value into whole mouse steps twice over - (long)(v*centre), then 255*that/centre -
+// and the sensitivity divides them again, each time dropping what is left. It asks at every input pass (in a joined
+// game many a frame, while it waits for the server's turn), so a finger's few pixels a pass came out as nothing in
+// most passes and a step in some: the view turned in fits and slow drags not at all. Now only whole steps go and the
+// rest stays in the finger's sum for the next pass.
+static float possessionLookAxis(float& sum, int size, long centre) {
+    if (!possessing || size <= 0 || centre <= 0) { sum = 0; return 0; }
+    const float unitPx = (size*.5f)/2.4f/255.f; // the finger's pixels for one step (a drag across half the window = 255*2.4)
+    const int sens = settings.first_person_move_sensitivity;
+    const long div = sens + 1 < 6 ? 5 - sens : 1; // (a low sensitivity divides the steps: only its multiples pass)
+    long steps = static_cast<long>(sum/unitPx);
+    steps -= steps % div;
+    steps = std::clamp(steps, -255L, 255L);
+    sum -= steps*unitPx;
+    if (std::fabs(sum) > 255*unitPx) sum = 0; // (more than the engine takes in a pass is gone anyway)
+    if (steps == 0) return 0;
+    // the fewest mouse pixels that give exactly `steps` (centre >= 255: every whole step is reachable)
+    const long n = std::labs(steps);
+    long px = (n*centre + 254)/255;
+    if (255*px/centre != n) px = n*centre/255 + 1;
+    return (steps > 0 ? px + .5f : -(px + .5f))/static_cast<float>(centre);
+}
 extern "C" void KfxAndroidPossessionLook(float* x, float* y) {
     // A drag across half the window is one full-strength mouse sweep.
     int w=0,h=0; GetSDLWindowSystem()->GetWindowSize(&w,&h);
-    *x = possessing && w > 0 ? lookX/(w*.5f)*2.4f : 0;
-    *y = possessing && h > 0 ? lookY/(h*.5f)*2.4f : 0;
-    lookX = lookY = 0;
+    *x = possessionLookAxis(lookX, w, MyScreenWidth/2);
+    *y = possessionLookAxis(lookY, h, MyScreenHeight/2);
 }
 // The possession controls as one list of triangles (2026-11-27): the SDL_Renderer path draws it with one
 // SDL_RenderGeometry call, the Vulkan renderer takes it as it is and draws it on the GPU (on the software picture
@@ -989,6 +1017,14 @@ static bool touchOverlayGeometry(int ow) {
     disc(at(l.exit), l.exitR*k*.88f, l.exitR*k, light);
     c = at(l.exit); a = l.exitR*k*.42f;
     bar({c.x-a,c.y-a}, {c.x+a,c.y+a}, a*.3f, light); bar({c.x-a,c.y+a}, {c.x+a,c.y-a}, a*.3f, light);
+    // The view: a figure seen from behind (head and shoulders); dark in first person, lit behind the creature, and
+    // smaller (farther off) in each farther view.
+    const unsigned char view = local_possession_view();
+    disc(at(l.view), 0, l.exitR*k, view != PossV_FirstPerson ? SDL_FColor{.85f,.6f,.15f,.55f} : shade);
+    disc(at(l.view), l.exitR*k*.88f, l.exitR*k, light);
+    c = at(l.view); a = l.exitR*k*(view == PossV_FarthestBehind ? .45f : (view == PossV_FarBehind ? .62f : 1.f));
+    disc({c.x, c.y-a*.22f}, 0, a*.2f, light);
+    bar({c.x, c.y+a*.12f}, {c.x, c.y+a*.5f}, a*.62f, light);
     return !touchIndex.empty();
 }
 extern "C" void KfxAndroidDrawTouchOverlay(SDL_Renderer* r) {

@@ -80,6 +80,7 @@
 #include "world_progress.h"
 #include "world_side_panel.h"
 #include "world_stream.h"
+#include "world_attract.h"
 #include "thing_creature.h"
 #include "thing_list.h"
 #include "creature_jobs.h"
@@ -1077,6 +1078,10 @@ static TbBool lb_may_show(void)
 {
     if (!world_mode_active() || netstate_dedicated() || (get_local_view_type() != PVT_DungeonTop))
         return false;
+    if (world_attract_active())
+        return false; /* the main menu's scenery: its unseen pointer brings up no book (2026-12-07, the user:
+                         "Remove the hand in the in-game background in the main menu. It's interacting with
+                         things as the camera moves.") */
     if ((lw_test_room > 0))
         return true;
     const struct UserState *ustate = get_local_user_state();

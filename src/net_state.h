@@ -34,6 +34,11 @@ TbBool netstate_is_client(void);
 /** Dedicated server (-dedicated): the world opens to the network by itself and the host plays no keeper. */
 void netstate_set_dedicated(TbBool on);
 TbBool netstate_dedicated(void);
+/** The server: has this user's next input come, not taken yet? Has one been taken at all? (Option B's direct path) */
+TbBool netstate_server_input_waiting(NetUserId user);
+TbBool netstate_server_input_seen(NetUserId user);
+/** What the stream holds (KFX_MEM_MARKS, lag_watch_memory_mark) */
+void netstate_memory_text(char *out, size_t len);
 /** A client's NETMSG_STATE_CAPS (what it reads), on the server. */
 void netstate_server_caps(NetUserId source, const char *buffer, size_t size);
 /** What a client said it reads (NETSTATE_CAP_*; 0 until it has said). */
@@ -73,8 +78,13 @@ void netstate_server_user_reset(NetUserId user);
 TbError netstate_client_receive(const char *buffer, size_t size);
 /** How many turns are waiting to be applied. */
 int netstate_client_queued(void);
+/** Once: a joined game's view is to be put where the server has its camera (the screen layer asks, each turn). */
+TbBool netstate_take_view_resync(void);
+uint32_t netstate_keyframes(void);
 /** Applies the next queued turn; false when there is none yet. */
 TbBool netstate_client_apply_next(void);
+/** A thin client has its world: the server's first keyframe came (before it there is nothing to draw). */
+TbBool netstate_client_has_world(void);
 /** This client was given a seat: no inputs until the keyframe that comes with it. */
 void netstate_client_await_keyframe(void);
 /** Each turn tick: the local input packet goes to the server with the next input number. */
@@ -90,6 +100,20 @@ void netstate_event_thing_sample(ThingIndex thing_idx, short smptbl_idx, unsigne
 void netstate_event_player_message(PlayerNumber plyr_idx, long msg_idx, long delay);
 void netstate_event_room_message(PlayerNumber plyr_idx, long rkind, long msg_kind);
 void netstate_event_player_sample(PlayerNumber plyr_idx, long smptbl_idx);
+/** Whether this machine, a thin-client server, sends a player its own sounds and cues as events: a human keeper whose
+ *  machine is not this one (2026-12-07). False in single player and on a joined machine. */
+TbBool netstate_player_gets_events(PlayerNumber plyr_idx);
+struct Thing;
+/** A creature's own sound for one player only (the sample the creature chose, played from the creature, or from where
+ *  it was on a machine that hasn't it): the Hand's pick-up and drop voices, the abyss cry (D26). restart: that
+ *  machine stops the creature's samples of the kind first, as the call site did here. */
+void netstate_event_player_thing_sample(PlayerNumber plyr_idx, const struct Thing *thing, unsigned char snd_kind,
+    short smptbl_idx, unsigned char flags, long priority, TbBool restart);
+/** A message for one player that plays only out of earshot of a place, judged by that player's machine
+ *  (output_message_far_from_thing: the fight voices, battle lost and won; D36). */
+void netstate_event_player_message_far(PlayerNumber plyr_idx, long msg_idx, long delay, const struct Coord3d *pos);
+/** Test switch KFX_NET_EVENTLOG=1: this machine logs the sounds and cues for its own keeper it took (2026-12-07). */
+TbBool netstate_event_log_on(void);
 /** While on, the server records no events (its own camera's footsteps and ambience are local). Nests. */
 void netstate_events_suppress(TbBool on);
 

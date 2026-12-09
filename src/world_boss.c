@@ -160,6 +160,7 @@
 #include "config_keeperfx.h"
 #include "world_pentagram.h"
 #include "replay.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #define WB_EVERY_DEFAULT (24L * 60 * 60 * 20)  /* turns between two fights: 24 hours of game time */
@@ -266,8 +267,7 @@ static GameTurn wb_quiet_since;                       /* ... and since when it h
  *  to select as many Creatures as they like on the list"). */
 static int wb_team_limit(void)
 {
-    const TbBool online = network_is_active() || netstate_is_server() || netstate_is_client() || netstate_dedicated();
-    return online ? WB_TEAM_LIMIT : WB_TEAM_MAX;
+    return world_rule_boss_team_capped() ? WB_TEAM_LIMIT : WB_TEAM_MAX; /* (D64, a rule) */
 }
 
 static long wb_open_turns(void)
@@ -325,6 +325,7 @@ void world_boss_replay_due(uint32_t turn)
 {
     wb_due_turn = (GameTurn)turn;
 }
+
 
 static void wb_real_time_countdown(void)
 {
@@ -5342,6 +5343,9 @@ struct WbSaved {
 
 void world_boss_reset(void)
 {
+    wb_tapped_event = -1; /* (this machine's strip and taunt were the last world's: 2026-12-09, audit 04-2) */
+    wb_taunt_fight = 0;
+    wb_taunt_at = 0;
     wb_due_utc = 0;
     wb_due_turn = 0;
     wb_arena_cut = false;

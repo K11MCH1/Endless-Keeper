@@ -312,8 +312,7 @@ TbBool world_fill_place(int user, PlayerNumber plyr_idx, MapSlabCoord slb_x, Map
             free_at = i;
     if (free_at < 0)
     {
-        if (is_my_player_number(plyr_idx))
-            output_message(SMsg_WorkerJobsLimit, 500);
+        output_player_message(plyr_idx, SMsg_WorkerJobsLimit, 500); /* mp: D33 */
         return false;
     }
     const struct RoomConfigStats *roomst = get_room_kind_stats(rk);
@@ -331,14 +330,13 @@ TbBool world_fill_place(int user, PlayerNumber plyr_idx, MapSlabCoord slb_x, Map
     m->cave = 1;
     m->check_turn = (int32_t)game.play_gameturn;
     m->used = 1;
-    if (is_my_player_number(plyr_idx))
     {
-        play_non_3d_sample(snd_tile_place);
+        play_player_sample(plyr_idx, snd_tile_place); /* (and a joined player's own: play_player_sample sends it; 2026-12-07) */
         const struct UserState *ustate = (user >= 0) ? get_user_state(user) : NULL;
         if ((ustate != NULL) && !user_state_invalid(ustate) && (ustate->boxsize > 2)) /* (more slabs follow this one, as a room's) */
         {
-            play_non_3d_sample(snd_larg_tile_down);
-            play_non_3d_sample(snd_larg_tile_up);
+            play_player_sample(plyr_idx, snd_larg_tile_down);
+            play_player_sample(plyr_idx, snd_larg_tile_up);
         }
     }
     SYNCDBG(8, "Player %d brings the ceiling down on engine slab (%d,%d)", (int)plyr_idx, (int)slb_x, (int)slb_y);
@@ -1375,7 +1373,7 @@ static void wf_walkers_turn(void)
 
 void world_fill_turn(void)
 {
-    if (netstate_is_client() || !world_mode_active())
+    if (netstate_is_client() || !world_mode_active()) /* mp: server */
         return;
     wf_test_turn();
     const int rk = world_fill_room_kind();
@@ -1437,14 +1435,17 @@ void world_fill_seat_reset(PlayerNumber plyr_idx)
         game.world_fill_done[plyr_idx] = 0;
 }
 
-/* FIL1 (an extra of the world save): the marks, 12 bytes each (world slab x, y, owner) */
+/* FIL1 (an extra of the world save): the marks, 12 bytes each (world slab x, y, owner); after them (2026-12-09, audit
+   10-4) "FDN1", a count and each keeper's Cave-In meter (game.world_fill_done, 2 bytes each): the meter began at zero
+   again after a load. A save without them (older) loads as before; an older game reads the marks and stops there. */
+#define FILL_DONE_TAG "FDN1"
 size_t world_fill_save_size(void)
 {
     uint32_t n = 0;
     for (int i = 0; i < WORLD_FILL_MAX; i++)
         if (wfm[i].used)
             n++;
-    return (n == 0) ? 0 : (4 + n * 12);
+    return (n == 0) ? 0 : (4 + n * 12 + 4 + 2 + PLAYERS_MAX * 2);
 }
 
 void world_fill_save(uint8_t *buf)
@@ -1461,6 +1462,12 @@ void world_fill_save(uint8_t *buf)
         n++;
     }
     memcpy(buf, &n, 4);
+    memcpy(at, FILL_DONE_TAG, 4);
+    at += 4;
+    const uint16_t count = PLAYERS_MAX;
+    memcpy(at, &count, 2);
+    at += 2;
+    memcpy(at, game.world_fill_done, PLAYERS_MAX * 2);
 }
 
 TbBool world_fill_load(const uint8_t *buf, size_t len)
@@ -1488,6 +1495,14 @@ TbBool world_fill_load(const uint8_t *buf, size_t len)
             wfm[k].check_turn = (int32_t)game.play_gameturn;
         }
         wfm[k].used = 1;
+    }
+    const size_t done_at = 4 + (size_t)n * 12;
+    if ((len >= done_at + 6) && (memcmp(buf + done_at, FILL_DONE_TAG, 4) == 0))
+    {
+        uint16_t count = 0;
+        memcpy(&count, buf + done_at + 4, 2);
+        for (int p = 0; (p < count) && (p < PLAYERS_MAX) && (done_at + 6 + (size_t)p * 2 + 2 <= len); p++)
+            memcpy(&game.world_fill_done[p], buf + done_at + 6 + (size_t)p * 2, 2);
     }
     return true;
 }

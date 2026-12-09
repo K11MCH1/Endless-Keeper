@@ -48,6 +48,11 @@ TbBool kernel_memtracker_collect(unsigned char *dirty);
 // stop tracking chunk writes
 void kernel_memtracker_disarm(void);
 
+/** Zeroed memory straight from the system (2026-12-07): a page takes no physical memory until it is touched (a thin-
+ *  client server's shadow of the game's state, mostly zeros). Free with kernel_zero_pages_free and the same length. */
+void *kernel_zero_pages_alloc(size_t len);
+void kernel_zero_pages_free(void *ptr, size_t len);
+
 /******************************************************************************/
 #ifdef __cplusplus
 }

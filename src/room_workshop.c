@@ -699,15 +699,14 @@ EventIndex update_workshop_object_pickup_event(struct Thing *creatng, struct Thi
         evidx = event_create_event_or_update_nearby_existing_event(
             picktng->mappos.x.val, picktng->mappos.y.val,
             EvKind_TrapCrateFound, creatng->owner, picktng->index);
-            if ( (is_my_player_number(picktng->owner)) && (!is_my_player_number(creatng->owner)) ) {
-                output_message(SMsg_TrapStolen, 0);
-            } else if ( (is_my_player_number(creatng->owner)) && (!is_my_player_number(picktng->owner)) ) {
+            if (picktng->owner != creatng->owner) { /* mp: D36 */
                 if (picktng->owner != game.neutral_player_num)
                 {
-                    ustate = get_local_user_state();
-                    if (creatng->index != ustate->influenced_thing_idx)
+                    output_player_message(picktng->owner, SMsg_TrapStolen, 0);
+                    ustate = get_player_primary_user_state(get_player(creatng->owner));
+                    if (!user_state_invalid(ustate) && (creatng->index != ustate->influenced_thing_idx))
                     {
-                        output_message(SMsg_TrapTaken, 0);
+                        output_player_message(creatng->owner, SMsg_TrapTaken, 0);
                     }
                 }
             }
@@ -716,15 +715,14 @@ EventIndex update_workshop_object_pickup_event(struct Thing *creatng, struct Thi
        evidx = event_create_event_or_update_nearby_existing_event(
             picktng->mappos.x.val, picktng->mappos.y.val,
             EvKind_DoorCrateFound, creatng->owner, picktng->index);
-            if ( (is_my_player_number(picktng->owner)) && (!is_my_player_number(creatng->owner)) ) {
-                output_message(SMsg_DoorStolen, 0);
-            } else if ( (is_my_player_number(creatng->owner)) && (!is_my_player_number(picktng->owner)) ) {
+            if (picktng->owner != creatng->owner) { /* mp: D36 */
                 if (picktng->owner != game.neutral_player_num)
                 {
-                    ustate = get_local_user_state();
-                    if (creatng->index != ustate->influenced_thing_idx)
+                    output_player_message(picktng->owner, SMsg_DoorStolen, 0);
+                    ustate = get_player_primary_user_state(get_player(creatng->owner));
+                    if (!user_state_invalid(ustate) && (creatng->index != ustate->influenced_thing_idx))
                     {
-                        output_message(SMsg_DoorTaken, 0);
+                        output_player_message(creatng->owner, SMsg_DoorTaken, 0);
                     }
                 }
             }

@@ -23,6 +23,7 @@
 #include "game_legacy.h"
 #include "bflib_math.h"
 #include "player_instances.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -454,7 +455,7 @@ TbBool get_map_location_id_f(const char *locname, TbMapLocation *location, const
     {
         if (strcmp(locname, "COMBAT") == 0)
         {
-            if (game.game_kind == GKind_MultiGame)
+            if (world_rule_stock_multiplayer()) /* (D71, a rule) */
             {
                 WARNLOG(" %s (line %lu) : LOCATION = '%s' cannot be used on Multiplayer maps", func_name, ln_num, locname);
                 i = PLAYER0;
@@ -483,7 +484,7 @@ TbBool get_map_location_id_f(const char *locname, TbMapLocation *location, const
     {
         if (strcmp(locname, "LAST_DEATH_EVENT") == 0)
         {
-            if (game.game_kind == GKind_MultiGame)
+            if (world_rule_stock_multiplayer()) /* (D71, a rule) */
             {
                 WARNLOG(" %s (line %lu) : LOCATION = '%s' cannot be used on Multiplayer maps", func_name, ln_num, locname);
                 i = PLAYER0;
@@ -512,7 +513,7 @@ TbBool get_map_location_id_f(const char *locname, TbMapLocation *location, const
     {
         if (strcmp(locname, "LAST_TRAP_EVENT") == 0)
         {
-            if (game.game_kind == GKind_MultiGame)
+            if (world_rule_stock_multiplayer()) /* (D71, a rule) */
             {
                 WARNLOG(" %s (line %lu) : LOCATION = '%s' cannot be used on Multiplayer maps", func_name, ln_num, locname);
                 i = PLAYER0;
@@ -541,7 +542,7 @@ TbBool get_map_location_id_f(const char *locname, TbMapLocation *location, const
     {
         if (strcmp(locname, "CTA") == 0)
         {
-            if (game.game_kind == GKind_MultiGame)
+            if (world_rule_stock_multiplayer()) /* (D71, a rule) */
             {
                 WARNLOG(" %s (line %lu) : LOCATION = '%s' cannot be used on Multiplayer maps", func_name, ln_num, locname);
                 i = PLAYER0;

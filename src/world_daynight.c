@@ -16,7 +16,13 @@
  * went, growing at most 25% a raid; each hero costs its fighting power. At most 2 parties before day 8, then 3, the
  * third landing 45-90 seconds after the others. The army's upper quarter of levels sets the leader's level and who may
  * follow (Thieves and Tunnellers, then Dwarves, Archers, Barbarians, Monks, and from level 9 the heroes of the landing's
- * biome); the followers come between its middle and upper quarter.
+ * biome); the followers come between its middle and upper quarter. From a dungeon's day 4 (2026-12-09) a party has one
+ * Tunneller, its leader; Thieves and Archers follow more often than Dwarves, now and then a Knight or a Barbarian; and the
+ * budget grows with the keeper's creature cap (+1% a creature over 10).
+ * Every 10th day of a dungeon's own the Siege comes instead of the day's raids (2026-12-09): as many heroes as the
+ * creature cap, in groups round the dungeon, each led by a Tunneller, always with an Avatar; warned of the day before.
+ * It comes in the morning; at the next dawn each group that found no way in makes a camp round the dungeon and waits
+ * there for a way to the heart (world_siegecamp.c); the Avatar leaves.
  * A raid's heroes stay until the next dawn, then walk back to where they landed and leave, and a party whose leader
  * dies goes home at once (2026-11-11; it was the dawn after their third night); no new raid comes for a player while
  * the last one's heroes are still there (the invasions are saved: RDS1).
@@ -77,10 +83,13 @@
 #include "world_defectors.h"
 #include "world_crusade.h"
 #include "world_alarm.h"
+#include "world_wild.h"
 #include "world_progress.h"
 #include "server_admin.h"
 #include "world_seasons.h"
 #include "world_creature_window.h"
+#include "world_siegecamp.h"
+#include "world_siege_roles.h"
 #include "vidfade.h"
 #include "world_wallbreak.h"
 #include "ui_safe_area.h"
@@ -90,6 +99,11 @@
 #include "world_risen.h"
 #include "world_boss_roles.h"
 #include "world_captives.h"
+#include "bflib_datetm.h"
+#include "gui_soundmsgs.h"
+#include "map_events.h"
+#include "net_state.h"
+#include "replay_rewind.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -152,6 +166,8 @@ long world_day_number(void)
 static TbBool dn_safe_day_at(long day);
 TbBool world_safe_day(void)
 {
+    if (world_attract_scenery())
+        return true; /* the main menu's scenery (2026-12-07): no raids or wild packs, nothing comes to fight */
     return dn_safe_day_at(world_day_number());
 }
 
@@ -373,17 +389,27 @@ static int dn_draw_day(int x, int y, int size)
     const int cap = own * max((6 * upp / 16 + own / 2) / own, 1);
     const int gap = max(3 * upp / 16, 2);
     const int edge = max((cap + 8) / 16, 1);
-    const int wide = world_window_plain_width(text, cap);
+    /* the Siege (the user, 2026-12-09): the day before it, the day flashes red and white; on its day, red and bold */
+    const int siege = world_siege_dial(my_player_number);
+    const int thick = (siege == 2) ? edge : 0; /* (bold: the line drawn twice, a dark edge's width apart) */
+    const int wide = world_window_plain_width(text, cap) + thick;
     const int air = edge + max(upp / 16, 1); /* the dark edge, and a unit between it and the screen's edge */
     const int tx = min(x + size / 2 - wide / 2, ui_safe_right_edge() - air - wide), ty = y + gap;
     const unsigned char dark = colours[0][0][0];
     /* (the room given is the text's own width and a little: it is never made smaller to fit) */
-    for (int dy = -1; dy <= 1; dy++)
-        for (int dx = -1; dx <= 1; dx++)
-            if ((dx != 0) || (dy != 0))
-                world_window_plain(tx + dx * edge, ty + dy * edge, wide + 4, cap, 0, dark, text);
+    for (int b = 0; b <= thick; b += max(thick, 1))
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+                if ((dx != 0) || (dy != 0))
+                    world_window_plain(tx + b + dx * edge, ty + dy * edge, wide + 4, cap, 0, dark, text);
     /* a safe day and its night (no raids, no wild packs): the text is green (the user, 2026-11-19) */
-    world_window_plain(tx, ty, wide + 4, cap, 0, world_safe_day() ? colours[4][15][4] : world_window_ink(WwI_Bright), text);
+    unsigned char ink = world_safe_day() ? colours[4][15][4] : world_window_ink(WwI_Bright);
+    if (siege == 1)
+        ink = ((((unsigned long)LbTimerClock() / 350) % 2) == 0) ? colours[15][1][1] : colours[15][15][15];
+    else if (siege == 2)
+        ink = colours[15][1][1];
+    for (int b = 0; b <= thick; b += max(thick, 1))
+        world_window_plain(tx + b, ty, wide + 4, cap, 0, ink, text);
     return gap + cap + (3 * cap + 7) / 8;
 }
 
@@ -456,7 +482,7 @@ struct DnHero {
     int weight;
 };
 
-/* Raid tiers by the player's best creature level (2026-11-08): how many parties land at once, and who follows each
+/* Raid tiers by the army's upper-quarter level (by the best creature's from 2026-11-08 to 2026-11-18): who follows each
  * party's Tunneller (Tunnellers dig, so the others can follow anywhere). Each tier adds a hero to the ones before;
  * from level 9 the heroes of the landing's biome come along too. */
 struct DnTier {
@@ -473,8 +499,18 @@ static const struct DnTier dn_tiers[] = {
     {13, 3, 5, {"MONK", 2}, 3},
 };
 #define DN_TIERS ((int)(sizeof(dn_tiers) / sizeof(dn_tiers[0])))
-/* Tunnellers follow in every tier */
+/* Tunnellers follow in every tier (before a dungeon's day DN_LATE_POOL_DAY) */
 static const struct DnHero dn_tunneller_follower = {"TUNNELLER", 2};
+/* From a dungeon's day 4 (the user, 2026-12-09: "hero raids feel too easy"): one Tunneller a party, its leader (none
+   follows it); Thieves and Archers come more often than Dwarves, all three from day 4 whatever the army's level; and now
+   and then a Knight or a Barbarian, each on its own. The tiers from level 9 add the Barbarian at its full weight, the
+   Monk and the landing biome's heroes as before. (These weights are twice the tiers' own.) */
+#define DN_LATE_POOL_DAY 4
+#define DN_LATE_THIEF 6
+#define DN_LATE_ARCHER 6
+#define DN_LATE_DWARF 4
+#define DN_LATE_RARE 1               /* a Knight, a Barbarian: each */
+#define DN_LATE_TIER_FROM 3          /* the tiers after the Thief's, the Dwarf's and the Archer's */
 
 /* The heroes each biome adds in the last two tiers */
 static const char *const dn_biome_heroes[WgB_COUNT][2] = {
@@ -501,6 +537,31 @@ static const char *const dn_biome_heroes[WgB_COUNT][2] = {
                                         a dungeon with no open ground near still gets its raid from further out */
 #define DN_PARTY_GAP 8               /* slabs at least between two parties' landings */
 #define DN_MAX_PARTIES 5
+/* The Siege (the user, 2026-12-09): every DN_SIEGE_EVERY days of a dungeon's own, in place of that day's raids, as many
+   heroes as the keeper's creature cap, split evenly into groups round the dungeon, each group led by a Tunneller to the
+   heart. The raids' budget, the Siege measured as an army is (world_threat_band_power); heroes from the raids' pool of
+   the day and the landing's biome, and always a Dwarf, a Thief, an Archer, a Barbarian, a Knight, a Giant and one
+   Avatar. No raid lands on its day, nor while its heroes are out. Not on a safe day nor on its keeper's Day of Rest (the
+   user, 2026-12-09: "If a Siege comes on Safe days or Days of Rest, skip it and don't warn the player the previous day"):
+   no notice, no voice, a plain dial; a Day of Rest declared after the warning takes the dial's flashing away
+   (dn_siege_comes). The day before: the Avatar's voice and a notice (dn_siege_eve); the dial's day flashes red and
+   white, and is red and bold on the Siege's day (world_siege_dial).
+   The user, 2026-12-09: "Sieges on the day of the Siege should start in the morning" (dn_siege_time), with the Lord of
+   the Land's voice and a hero's taunt as it lands; "If by end of dawn, they have not found a way to breach, they settle
+   around the keeper's dungeon at least 20 slabs away from their walls. The Avatar leaves" (dn_siege_settle and
+   world_siegecamp.c: a camp for each group, on one side or corner of the dungeon). */
+#define DN_SIEGE_EVERY 10
+#define DN_SIEGE_BUDGET 2.5          /* a Siege's budget: this many raids' (the user, 2026-12-09: the raids' own budget made
+                                        it weak, levels 2-3 against a level-6 army); the Avatar comes at the army's
+                                        upper-quarter level and isn't lowered to fit; the Siege's outcome leaves the raids'
+                                        adjustment as it was (a Siege is meant to hurt) */
+#define DN_SIEGE_GROUP 6             /* heroes a group, about */
+#define DN_SIEGE_GROUPS_MIN 3
+#define DN_SIEGE_GROUPS_MAX 8
+#define DN_SIEGE_MAX 64              /* heroes at most */
+#define DN_SIEGE_EVENT 0x53494547    /* the notice's mark: its event's target */
+#define DN_INV_SPOTS DN_SIEGE_GROUPS_MAX /* an invasion's landings: as many as a Siege's groups (a raid has fewer) */
+#define DN_SAVED_SPOTS 5             /* the landings a saved invasion keeps (RDS1, as it always was) */
 #define DN_RETREAT_NIGHTS 1          /* raiders go home at the next dawn (2026-11-11; it was after their third night) */
 #define DN_NIGHT_CLEAR 0 /* (the last two minutes of a day were kept free of raids till 2026-11-19: dn_night_clear) */
 #define DN_RAID_GAP (4 * 60 * 20)    /* turns at least between two raids of a day on a player, where the day has room */
@@ -558,6 +619,13 @@ static GameTurnDelta dn_night_clear(long day)
 {
     (void)day;
     return 0;
+}
+
+/** When a Siege's day's Siege comes: in the morning (the user, 2026-12-09), as soon as the day's raids may come, a
+ *  twentieth of the daylight in (the last raid's heroes still out: it waits until they are gone, dn_siege). */
+static GameTurnDelta dn_siege_time(long day)
+{
+    return dn_light(day) / 20;
 }
 
 static GameTurnDelta dn_raid_time_for(long day, int i, int n, PlayerNumber plyr_idx)
@@ -776,7 +844,21 @@ struct DnPool {
 static void dn_pool_add(struct DnPool *pool, const char *name, int weight)
 {
     const ThingModel model = dn_model(name);
-    if ((model <= 0) || (weight <= 0) || (pool->n >= 16))
+    if ((model <= 0) || (weight <= 0))
+        return;
+    for (int i = 0; i < pool->n; i++)
+        if (pool->model[i] == model)
+        {
+            /* (a hero two rules bring, as the Knight of every raid from day 4 and of an Earthen landing: the larger
+               weight) */
+            if (weight > pool->weight[i])
+            {
+                pool->total += weight - pool->weight[i];
+                pool->weight[i] = weight;
+            }
+            return;
+        }
+    if (pool->n >= 16)
         return;
     pool->model[pool->n] = model;
     pool->weight[pool->n] = weight;
@@ -784,16 +866,31 @@ static void dn_pool_add(struct DnPool *pool, const char *name, int weight)
     pool->n++;
 }
 
-static void dn_make_pool(int tier, int biome, struct DnPool *pool)
+/** The followers of a party: by the tier of the army's level, the landing's biome and the dungeon's own day. */
+static void dn_make_pool(int tier, int biome, long sday, struct DnPool *pool)
 {
     memset(pool, 0, sizeof(*pool));
-    dn_pool_add(pool, dn_tunneller_follower.name, dn_tunneller_follower.weight);
-    for (int t = 0; t <= tier; t++)
-        dn_pool_add(pool, dn_tiers[t].add.name, dn_tiers[t].add.weight);
+    int biome_x = 1;
+    if (sday < DN_LATE_POOL_DAY)
+    {
+        dn_pool_add(pool, dn_tunneller_follower.name, dn_tunneller_follower.weight);
+        for (int t = 0; t <= tier; t++)
+            dn_pool_add(pool, dn_tiers[t].add.name, dn_tiers[t].add.weight);
+    } else
+    {
+        dn_pool_add(pool, "THIEF", DN_LATE_THIEF);
+        dn_pool_add(pool, "ARCHER", DN_LATE_ARCHER);
+        dn_pool_add(pool, "DWARFA", DN_LATE_DWARF);
+        dn_pool_add(pool, "KNIGHT", DN_LATE_RARE);
+        dn_pool_add(pool, "BARBARIAN", DN_LATE_RARE);
+        for (int t = DN_LATE_TIER_FROM; t <= tier; t++)
+            dn_pool_add(pool, dn_tiers[t].add.name, 2 * dn_tiers[t].add.weight);
+        biome_x = 2;
+    }
     if ((dn_tiers[tier].biome_weight > 0) && (biome >= 0) && (biome < WgB_COUNT))
         for (int k = 0; k < 2; k++)
             if (dn_biome_heroes[biome][k] != NULL)
-                dn_pool_add(pool, dn_biome_heroes[biome][k], dn_tiers[tier].biome_weight);
+                dn_pool_add(pool, dn_biome_heroes[biome][k], biome_x * dn_tiers[tier].biome_weight);
 }
 
 static ThingModel dn_pick_follower(struct DnRng *rng, const struct DnPool *pool)
@@ -855,10 +952,11 @@ static void dn_party_levels(struct DnRng *rng, int n, int upper, int median, lon
  * through the ceiling. Saved with the world (world_raids_save). */
 struct DnInvasion {
     uint8_t active, retreating, nspots;
+    uint8_t siege;                     /* a Siege (saved as bit 7 of DnSaved's retreating) */
     int32_t day;                       /* the day it landed */
     GameTurn retreat_turn;
     GameTurn flee_turn;                /* when a party's leader last died (not saved: a load starts it again) */
-    int64_t spot_x[DN_MAX_PARTIES], spot_y[DN_MAX_PARTIES]; /* the parties' landings, world slabs */
+    int64_t spot_x[DN_INV_SPOTS], spot_y[DN_INV_SPOTS]; /* the parties' landings, world slabs */
 };
 static struct DnInvasion dn_inv[PLAYERS_MAX];
 /** The day whose first raid a player is still owed: it couldn't come while the last raid's heroes were on their way
@@ -1966,9 +2064,122 @@ TbBool world_raid_hero_goes_home(struct Thing *thing)
     return dn_raider_go_home(thing, &dn_inv[p], true);
 }
 
+/** Has this Siege hero got in: on the keeper's ground, or able to walk to its heart? */
+static TbBool dn_siege_got_in(struct Thing *thing, PlayerNumber p, TbBool path)
+{
+    const struct SlabMap *slb = get_slabmap_for_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num);
+    if (!slabmap_block_invalid(slb) && (slabmap_owner(slb) == p))
+        return true;
+    return path && creature_can_get_to_dungeon_heart(thing, p);
+}
+
+/** The dawn after a Siege (the user, 2026-12-09: "If by end of dawn, they have not found a way to breach, they settle
+ *  around the keeper's dungeon at least 20 slabs away from their walls. The Avatar leaves, but each hero party that
+ *  initially spawned settle and build an Outpost around the Player/Keeper's dungeon"): each group none of whose heroes
+ *  stands on the keeper's ground, and whose first hero (not its Tunneller, if it has another) can't walk to the heart,
+ *  makes a camp (world_siegecamp.c); its Avatar goes home. A group that got in goes on as a raid's heroes do after
+ *  dawn (those on the dungeon's ground stay), and its Avatar with it; a group with no room for a camp goes home. */
+static void dn_siege_settle(PlayerNumber p, long day)
+{
+    struct Dungeon *heroes = get_players_num_dungeon(PLAYER_GOOD);
+    if (dungeon_invalid(heroes))
+        return;
+    const ThingModel avatar = dn_model("AVATAR");
+    static ThingIndex hero[2 * DN_SIEGE_MAX], key[2 * DN_SIEGE_MAX], gkey[2 * DN_SIEGE_MAX], members[2 * DN_SIEGE_MAX];
+    static int gsize[2 * DN_SIEGE_MAX];
+    static uint8_t settled[2 * DN_SIEGE_MAX];
+    int n = 0;
+    const ThingIndex lists[2] = {heroes->creatr_list_start, heroes->digger_list_start};
+    for (int l = 0; l < 2; l++)
+    {
+        long guard = 0;
+        for (ThingIndex i = lists[l]; (i > 0) && (guard++ < CREATURES_COUNT);)
+        {
+            struct Thing *thing = thing_get(i);
+            struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+            if (thing_is_invalid(thing) || creature_control_invalid(cctrl))
+                break;
+            i = cctrl->players_next_creature_idx;
+            if (!world_raid_hero(thing) || dn_raider_fleeing(thing) || (dn_raider_invasion(thing) != p) ||
+                creature_is_dying(thing) || creature_is_kept_in_custody(thing) || creature_is_being_unconscious(thing))
+                continue;
+            if (n >= 2 * DN_SIEGE_MAX)
+                break;
+            hero[n] = thing->index;
+            key[n] = (cctrl->group_leader_idx > 0) ? (ThingIndex)cctrl->group_leader_idx : thing->index;
+            n++;
+        }
+    }
+    int ng = 0;
+    for (int k = 0; k < n; k++)
+    {
+        int g = 0;
+        while ((g < ng) && (gkey[g] != key[k]))
+            g++;
+        if (g == ng)
+            gkey[ng++] = key[k];
+    }
+    int in_groups = 0, camp_groups = 0, avatar_left = 0, at = 0;
+    for (int g = 0; g < ng; g++)
+    {
+        /* got in? (one path a group: its first hero that isn't a Tunneller, else its first) */
+        int probe = -1, first = -1;
+        for (int k = 0; k < n; k++)
+        {
+            if (key[k] != gkey[g])
+                continue;
+            if (first < 0)
+                first = k;
+            if ((probe < 0) && ((get_creature_model_flags(thing_get(hero[k])) & CMF_IsSpecDigger) == 0))
+                probe = k;
+        }
+        if (probe < 0)
+            probe = first;
+        TbBool in = false;
+        for (int k = 0; (k < n) && !in; k++)
+            if (key[k] == gkey[g])
+                in = dn_siege_got_in(thing_get(hero[k]), p, k == probe);
+        if (in)
+        {
+            in_groups++;
+            continue;
+        }
+        int cnt = 0;
+        for (int k = 0; k < n; k++)
+        {
+            if (key[k] != gkey[g])
+                continue;
+            struct Thing *thing = thing_get(hero[k]);
+            if (thing->model == avatar)
+            {
+                /* the Avatar leaves: out of the group, home to the nearest landing */
+                struct CreatureControl *actrl = creature_control_get_from_thing(thing);
+                if (actrl->group_leader_idx > 0)
+                    remove_creature_from_group(thing);
+                actrl->party.original_objective = DN_FLEEING_MARK;
+                actrl->party.objective = CHeroTsk_DefendParty;
+                dn_inv[p].flee_turn = game.play_gameturn;
+                avatar_left++;
+                continue;
+            }
+            members[at + cnt] = hero[k];
+            cnt++;
+        }
+        if (cnt > 0)
+        {
+            gsize[camp_groups++] = cnt;
+            at += cnt;
+        }
+    }
+    const int made = (camp_groups > 0) ? world_siegecamp_settle(p, day, camp_groups, gsize, members, settled) : 0;
+    SYNCLOG("World: day %ld: dawn after the Siege on player %d: %d of its %d groups got in (they go on), %d make camps, %d"
+        " had no room for one (they go home); %s", day, (int)p, in_groups, ng, made, camp_groups - made,
+        (avatar_left > 0) ? "the Avatar leaves" : "the Avatar stays with its group (or is gone)");
+}
+
 /** Every 16 turns: invasions end when their raiders are gone, turn back at the next dawn; raiders of an older save
  *  (no invasion yet) start one. */
-static void dn_threat_outcome(PlayerNumber p);
+static void dn_threat_outcome(PlayerNumber p, TbBool siege);
 
 static void dn_invasions_turn(long day, GameTurnDelta t)
 {
@@ -1982,6 +2193,8 @@ static void dn_invasions_turn(long day, GameTurnDelta t)
         struct DnInvasion *inv = &dn_inv[p];
         if (inv->active && !inv->retreating && (day >= inv->day + DN_RETREAT_NIGHTS) && (t < dn_light(day)))
         {
+            if (inv->siege)
+                dn_siege_settle(p, day); /* the groups that found no way in make camps; the Avatar leaves */
             inv->retreating = 1;
             inv->retreat_turn = game.play_gameturn;
             /* (their landings are loaded by the chunk manager, which wants them from now on - see
@@ -2036,9 +2249,10 @@ static void dn_invasions_turn(long day, GameTurnDelta t)
     {
         if (dn_inv[p].active && (count[p] == 0) && !dn_late[p].active)
         {
-            SYNCLOG("World: the raid on player %d (day %d) is over", p, (int)dn_inv[p].day);
+            const TbBool siege = (dn_inv[p].siege != 0);
+            SYNCLOG("World: the %s on player %d (day %d) is over", siege ? "Siege" : "raid", p, (int)dn_inv[p].day);
             memset(&dn_inv[p], 0, sizeof(dn_inv[p]));
-            dn_threat_outcome(p);
+            dn_threat_outcome(p, siege);
             world_progress_raid_over(p);
         } else if (dn_inv[p].active && (dn_thr[p].raid_army > 0.0f))
         {
@@ -2151,7 +2365,7 @@ static void dn_late_turn(void)
         const int made = dn_land_party(p, sx, sy, late->n, late->models, late->levels, &rng, desc, sizeof(desc));
         if (made == 0)
             continue;
-        if (dn_inv[p].nspots < DN_MAX_PARTIES)
+        if (dn_inv[p].nspots < DN_INV_SPOTS)
         {
             dn_inv[p].spot_x[dn_inv[p].nspots] = late->wx;
             dn_inv[p].spot_y[dn_inv[p].nspots] = late->wy;
@@ -2165,7 +2379,7 @@ static void dn_late_turn(void)
 }
 
 /** A raid on a player is over (its heroes all dead or gone): how it went sets the next raids' adjustment. */
-static void dn_threat_outcome(PlayerNumber p)
+static void dn_threat_outcome(PlayerNumber p, TbBool siege)
 {
     struct DnThreat *th = &dn_thr[p];
     if (th->raid_army <= 0.0f)
@@ -2202,10 +2416,15 @@ static void dn_threat_outcome(PlayerNumber p)
         a = DN_ADJUST_MIN;
     if (a > DN_ADJUST_MAX)
         a = DN_ADJUST_MAX;
+    if (siege && !fell)
+    {
+        a = before; /* (DN_SIEGE_BUDGET: a Siege meant to hurt doesn't soften the raids after it, nor harden them) */
+        how = "a Siege: the raids' adjustment stays";
+    }
     world_pentagram_raid_over(p, (int)th->made, (int)th->killed, (double)th->raid_power, (double)th->raid_army); /* XP */
-    SYNCLOG("World: the raid on player %d (power %.0f, %d heroes, %d killed) is over: army %.0f -> %.0f (%.0f%% lost), %s:"
-        " adjustment %.2f -> %.2f", (int)p, (double)th->raid_power, (int)th->made, (int)th->killed, (double)th->raid_army,
-        army.power, loss * 100.0, how, before, a);
+    SYNCLOG("World: the %s on player %d (power %.0f, %d heroes, %d killed) is over: army %.0f -> %.0f (%.0f%% lost), %s:"
+        " adjustment %.2f -> %.2f", siege ? "Siege" : "raid", (int)p, (double)th->raid_power, (int)th->made, (int)th->killed,
+        (double)th->raid_army, army.power, loss * 100.0, how, before, a);
     th->adjust = (float)a;
     th->raid_army = 0.0f;
     th->raid_power = 0.0f;
@@ -2234,6 +2453,115 @@ void world_raids_forget_player(PlayerNumber p)
     memset(&dn_army_wait[p], 0, sizeof(dn_army_wait[p]));
     memset(&dn_late[p], 0, sizeof(dn_late[p]));
     memset(&dn_thr[p], 0, sizeof(dn_thr[p]));
+}
+
+static void dn_area_free(struct DnArea *area)
+{
+    free(area->kind);
+    free(area->mine);
+    free(area->reach);
+    area->kind = area->mine = area->reach = NULL;
+}
+
+/** The ground round a heart that a raid (or a Siege) may land on: the slabs to search - inside the window's frame, or in
+ *  the chunked world everything within reach of the heart, loaded or not (unloaded slabs are read from the chunk store
+ *  or the generator) - with other keepers' floors marked as no landing, and where a Tunneller can get to the heart from
+ *  (dn_reach). False: it couldn't be read (nothing is kept). */
+static TbBool dn_landing_area(PlayerNumber plyr_idx, MapSlabCoord hx, MapSlabCoord hy, struct DnArea *area)
+{
+    MapSlabCoord bx1 = 1, by1 = 1, bx2 = game.map_tiles_x - 2, by2 = game.map_tiles_y - 2;
+    if (world_is_chunked())
+    {
+        const MapSlabCoord reach = DN_SPAWN_REACH;
+        bx1 = hx - reach;
+        by1 = hy - reach;
+        bx2 = hx + reach;
+        by2 = hy + reach;
+    }
+    const int w = bx2 - bx1 + 1, h = by2 - by1 + 1;
+    struct DnArea a = {bx1, by1, w, h, (uint8_t *)malloc((size_t)w * h), (uint8_t *)malloc((size_t)w * h), NULL};
+    *area = a;
+    if ((area->kind == NULL) || (area->mine == NULL) ||
+        !world_read_slab_box(bx1, by1, bx2, by2, area->kind, area->mine, plyr_idx))
+    {
+        dn_area_free(area);
+        return false;
+    }
+    /* another human keeper's floor is no landing either (audit 2026-11-21: a co-op partner's corridors 11 slabs from
+       the heart were open ground, and the raid landed in the partner's dungeon). Loaded ground only: the slabs read
+       from the store or the generator say just whose they are not. */
+    for (MapSlabCoord y = by1; y <= by2; y++)
+        for (MapSlabCoord x = bx1; x <= bx2; x++)
+        {
+            const size_t c = (size_t)(y - by1) * w + (size_t)(x - bx1);
+            if ((area->kind[c] != SlbT_CLAIMED) || area->mine[c] || (world_is_chunked() && (wp_page_of_slab(x, y) == NULL)))
+                continue;
+            const struct SlabMap *slb = get_slabmap_block(x, y);
+            const PlayerNumber o = slabmap_block_invalid(slb) ? PLAYER_NEUTRAL : slabmap_owner(slb);
+            if ((o >= 0) && (o < PLAYERS_COUNT) && (o != plyr_idx) && (world_player_is_human(o) || world_player_is_keeper(o)))
+                area->mine[c] = 1; /* (a computer keeper's floor too, 2026-11-25: raids come for keepers as well) */
+        }
+    dn_reach(area, hx, hy); /* only where a Tunneller can get to the heart from */
+    return true;
+}
+
+/* The keeper's creature cap (the user, 2026-12-09: "a modifier for Raids difficulty based off the Player/Keeper's max
+   creature cap"): a raid's (and a Siege's) budget grows by DN_CAP_STEP for each creature the cap allows above
+   DN_CAP_BASE (a player's first portal: 10, +0%; 30: +20%; 50 at most: +40%; a computer keeper's 25: +15%). */
+#define DN_CAP_BASE 10
+#define DN_CAP_STEP 0.01
+
+static int dn_creature_cap(PlayerNumber plyr_idx)
+{
+    struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
+    return dungeon_invalid(dungeon) ? DN_CAP_BASE : (int)dungeon->max_creatures_attracted;
+}
+
+/** A raid's budget (the threat budget, 2026-11-18): the whole army's fighting power (not its best creature) x the curve
+ *  of the dungeon's own days x the adjustment from the last raids x the creature cap's modifier, then the Pentagram's
+ *  nodes. A Siege has the same. */
+struct DnBudget {
+    struct WorldArmy army;          /* the keeper's own army */
+    double power, curve, adjust, cap_mod, budget;
+    int upper, median, cap;
+    long sday;
+    TbBool pair;
+};
+
+static void dn_budget(PlayerNumber plyr_idx, struct DnBudget *b)
+{
+    memset(b, 0, sizeof(*b));
+    world_threat_army(plyr_idx, &b->army);
+    b->power = b->army.power;
+    b->upper = b->army.upper;
+    b->median = b->army.median;
+    b->cap = dn_creature_cap(plyr_idx);
+    const PlayerNumber partner = world_coop_partner(plyr_idx);
+    if ((partner >= 0) && (partner < PLAYERS_COUNT) && (partner != plyr_idx) && world_coop_allies(plyr_idx, partner))
+    {
+        /* co-op: the party's two armies measured together and the budget shared between the two dungeons (it was: the
+           heroes a level higher) */
+        struct WorldArmy pa;
+        world_threat_army(partner, &pa);
+        b->power = (b->power + pa.power) / 2.0;
+        b->upper = (b->upper + pa.upper + 1) / 2;
+        b->median = (b->median + pa.median + 1) / 2;
+        b->cap = (b->cap + dn_creature_cap(partner) + 1) / 2;
+        b->pair = true;
+    }
+    b->sday = world_seat_day(plyr_idx); /* the dungeon's own days */
+    b->curve = DN_CURVE_DAY1 + DN_CURVE_STEP * (double)(b->sday - 1);
+    if (b->curve > DN_CURVE_TOP)
+        b->curve = DN_CURVE_TOP;
+    b->adjust = dn_adjust(plyr_idx);
+    b->cap_mod = 1.0 + DN_CAP_STEP * (double)max(0, b->cap - DN_CAP_BASE);
+    double budget = b->power * b->curve * b->adjust * b->cap_mod;
+    /* endless (2026-11-27): the Pentagram. Thin the Ranks: raids sized from 95/90/85% of the army; Vigil: 25% smaller
+       while the caretaker keeps the dungeon */
+    budget = budget * (100 + world_pentagram_fx(plyr_idx, WFX_RAID_SIZE_PCT)) / 100.0;
+    if (world_caretaker_active(plyr_idx))
+        budget = budget * (100 - world_pentagram_fx(plyr_idx, WFX_VIGIL)) / 100.0;
+    b->budget = budget;
 }
 
 static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
@@ -2291,45 +2619,20 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
     const MapSlabCoord hx = subtile_slab(heartng->mappos.x.stl.num), hy = subtile_slab(heartng->mappos.y.stl.num);
     /* the slabs to search: inside the window's frame, or in the chunked world everything within reach of the
      * heart, loaded or not (unloaded slabs are read from the chunk store or the generator) */
-    MapSlabCoord bx1 = 1, by1 = 1, bx2 = game.map_tiles_x - 2, by2 = game.map_tiles_y - 2;
-    if (world_is_chunked())
-    {
-        const MapSlabCoord reach = DN_SPAWN_REACH;
-        bx1 = hx - reach;
-        by1 = hy - reach;
-        bx2 = hx + reach;
-        by2 = hy + reach;
-    }
-    const int w = bx2 - bx1 + 1, h = by2 - by1 + 1;
-    struct DnArea area = {bx1, by1, w, h, (uint8_t *)malloc((size_t)w * h), (uint8_t *)malloc((size_t)w * h), NULL};
+    struct DnArea area;
+    if (!dn_landing_area(plyr_idx, hx, hy, &area))
+        return;
+    const MapSlabCoord bx1 = area.x1, by1 = area.y1, bx2 = area.x1 + area.w - 1, by2 = area.y1 + area.h - 1;
+    const int w = area.w, h = area.h;
     /* where to land: open ground at least DN_SPAWN_MIN_DIST out whose straight line to the heart crosses the
      * fewest slabs a Tunneller can't dig (big rock masses leave Tunnellers stuck: they can only dig round them),
      * and of those the closest to DN_SPAWN_DIST slabs (all within DN_SPAWN_SLACK of it count as equal) */
     int32_t *cand = (int32_t *)malloc(sizeof(int32_t) * (size_t)w * h);
-    if ((cand == NULL) || (area.kind == NULL) || (area.mine == NULL) ||
-        !world_read_slab_box(bx1, by1, bx2, by2, area.kind, area.mine, plyr_idx))
+    if (cand == NULL)
     {
-        free(cand);
-        free(area.kind);
-        free(area.mine);
-        free(area.reach);
+        dn_area_free(&area);
         return;
     }
-    /* another human keeper's floor is no landing either (audit 2026-11-21: a co-op partner's corridors 11 slabs from
-       the heart were open ground, and the raid landed in the partner's dungeon). Loaded ground only: the slabs read
-       from the store or the generator say just whose they are not. */
-    for (MapSlabCoord y = by1; y <= by2; y++)
-        for (MapSlabCoord x = bx1; x <= bx2; x++)
-        {
-            const size_t c = (size_t)(y - by1) * w + (size_t)(x - bx1);
-            if ((area.kind[c] != SlbT_CLAIMED) || area.mine[c] || (world_is_chunked() && (wp_page_of_slab(x, y) == NULL)))
-                continue;
-            const struct SlabMap *slb = get_slabmap_block(x, y);
-            const PlayerNumber o = slabmap_block_invalid(slb) ? PLAYER_NEUTRAL : slabmap_owner(slb);
-            if ((o >= 0) && (o < PLAYERS_COUNT) && (o != plyr_idx) && (world_player_is_human(o) || world_player_is_keeper(o)))
-                area.mine[c] = 1; /* (a computer keeper's floor too, 2026-11-25: raids come for keepers as well) */
-        }
-    dn_reach(&area, hx, hy); /* only where a Tunneller can get to the heart from */
     int ncand = 0, best_blockers = -1, best_off = 0;
     for (MapSlabCoord y = by1; y <= by2; y++)
     {
@@ -2364,35 +2667,14 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
             DN_SPAWN_MIN_DIST);
         return;
     }
-    /* the threat budget (2026-11-18): the whole army, not its best creature */
-    struct WorldArmy army;
-    world_threat_army(plyr_idx, &army);
-    double power = army.power;
-    int upper = army.upper, median = army.median;
-    const PlayerNumber partner = world_coop_partner(plyr_idx);
-    TbBool pair = false;
-    if ((partner >= 0) && (partner < PLAYERS_COUNT) && (partner != plyr_idx) && world_coop_allies(plyr_idx, partner))
-    {
-        /* co-op: the party's two armies measured together and the budget shared between the two dungeons (it was: the
-           heroes a level higher) */
-        struct WorldArmy pa;
-        world_threat_army(partner, &pa);
-        power = (power + pa.power) / 2.0;
-        upper = (upper + pa.upper + 1) / 2;
-        median = (median + pa.median + 1) / 2;
-        pair = true;
-    }
-    const long sday = world_seat_day(plyr_idx); /* the dungeon's own days */
-    double curve = DN_CURVE_DAY1 + DN_CURVE_STEP * (double)(sday - 1);
-    if (curve > DN_CURVE_TOP)
-        curve = DN_CURVE_TOP;
-    const double adjust = dn_adjust(plyr_idx);
-    double budget = power * curve * adjust;
-    /* endless (2026-11-27): the Pentagram. Thin the Ranks: raids sized from 95/90/85% of the army; Vigil: 25% smaller
-       while the caretaker keeps the dungeon */
-    budget = budget * (100 + world_pentagram_fx(plyr_idx, WFX_RAID_SIZE_PCT)) / 100.0;
-    if (world_caretaker_active(plyr_idx))
-        budget = budget * (100 - world_pentagram_fx(plyr_idx, WFX_VIGIL)) / 100.0;
+    /* the threat budget (2026-11-18): the whole army, not its best creature (dn_budget) */
+    struct DnBudget bud;
+    dn_budget(plyr_idx, &bud);
+    const struct WorldArmy army = bud.army;
+    const int upper = bud.upper, median = bud.median;
+    const TbBool pair = bud.pair;
+    const long sday = bud.sday;
+    const double curve = bud.curve, adjust = bud.adjust, budget = bud.budget;
     /* (no growth cap any more, 2026-11-22: "at most 25% more than the last raid" kept a fast-growing army's raids
        far below it - level 3 raiders against level 8 creatures; the curve and the adjustment set the budget) */
     const TbBool capped = false;
@@ -2470,7 +2752,7 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
         const MapSlabCoord sx = spot_x[s], sy = spot_y[s];
         const int biome = world_biome_at_engine_slab(sx, sy);
         struct DnPool pool;
-        dn_make_pool(tier, biome, &pool);
+        dn_make_pool(tier, biome, sday, &pool);
         /* the party: as big as its share of what is left of the budget buys (2 to 6 heroes), a size smaller now and
            then for variety; its heroes and levels as the army's (dn_party_levels) */
         int levels[6];
@@ -2545,9 +2827,9 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
             " %s: %s (power %.0f)", day, idx + 1, s + 1, made, (int)sx, (int)sy, dist, wg_biome_name(biome), desc, cost);
     }
     SYNCLOG("World: day %ld raid %d on player %d: army %.0f (%d creatures; levels: middle %d, upper quarter %d, best %d)%s;"
-        " the dungeon's day %ld: curve %.2f x adjustment %.2f = budget %.0f%s; %d parties, power %.0f", day, idx + 1,
-        (int)plyr_idx, army.power, army.count, army.median, army.upper, army.best,
-        pair ? ", measured with its party partner's" : "", sday, curve, adjust, budget,
+        " the dungeon's day %ld: curve %.2f x adjustment %.2f x creature cap %d: %.2f = budget %.0f%s; %d parties, power %.0f",
+        day, idx + 1, (int)plyr_idx, army.power, army.count, army.median, army.upper, army.best,
+        pair ? ", measured with its party partner's" : "", sday, curve, adjust, bud.cap, bud.cap_mod, budget,
         capped ? " (capped: at most 25% more than the last raid)" : "", parties, spent);
     if (made_all == 0)
     {
@@ -2574,6 +2856,466 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
     /* no message and no event: a raid is meant to be a surprise */
 }
 
+/******************************************************************************/
+/* The Siege (DN_SIEGE_EVERY) */
+
+/** What the dial shows each keeper (world_siege_dial): 1 the day before a Siege, 2 a Siege's day, 0 neither. Set each
+ *  turn by the machine that plays the world (dn_siege_marks) and streamed to the players' own games with the other
+ *  kfx_rewindable statics. */
+kfx_rewindable static uint8_t dn_siege_mark[PLAYERS_MAX];
+
+static long dn_siege_every(void)
+{
+    static long every = -2;
+    if (every == -2)
+    {
+        const char *v = getenv("KFX_WORLD_SIEGEEVERY"); /* test switch: a Siege every n days of a dungeon (0: never) */
+        every = (v != NULL) ? max(0L, atol(v)) : DN_SIEGE_EVERY;
+        if (v != NULL)
+            SYNCLOG("World: test switch KFX_WORLD_SIEGEEVERY=%ld", every);
+    }
+    return every;
+}
+
+/** Is that day of a dungeon's own a Siege's day? */
+static TbBool dn_siege_day_at(long sday)
+{
+    const long every = dn_siege_every();
+    return (every > 0) && (sday >= every) && ((sday % every) == 0) && world_mode_active() && !world_attract_scenery();
+}
+
+/** Does a Siege come on that day of a dungeon's own, which falls on the world's day wday? Not on a safe day, nor on its
+ *  keeper's Day of Rest (the user, 2026-12-09: "skip it and don't warn the player the previous day"). */
+static TbBool dn_siege_comes(PlayerNumber plyr_idx, long sday, long wday)
+{
+    return dn_siege_day_at(sday) && !dn_safe_day_at(wday) && !world_pentagram_rest_on(plyr_idx, wday);
+}
+
+/** Why no Siege comes on a Siege's day (for the logs). */
+static const char *dn_siege_skip_why(PlayerNumber plyr_idx, long wday)
+{
+    return dn_safe_day_at(wday) ? "a safe day" : (world_pentagram_rest_on(plyr_idx, wday) ? "its Day of Rest" : "");
+}
+
+static TbBool dn_siege_today(PlayerNumber plyr_idx)
+{
+    return dn_siege_comes(plyr_idx, world_seat_day(plyr_idx), world_day_number());
+}
+
+/** Each turn: each keeper's mark for the dial. */
+static void dn_siege_marks(void)
+{
+    for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
+    {
+        uint8_t mark = 0;
+        if (world_player_is_human(p) || world_player_is_keeper(p))
+        {
+            const long sday = world_seat_day(p), wday = world_day_number();
+            mark = dn_siege_comes(p, sday, wday) ? 2 : (dn_siege_comes(p, sday + 1, wday + 1) ? 1 : 0);
+        }
+        dn_siege_mark[p] = mark;
+    }
+}
+
+int world_siege_dial(PlayerNumber plyr_idx)
+{
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || !world_mode_active() || world_attract_active())
+        return 0;
+    return dn_siege_mark[plyr_idx];
+}
+
+TbBool world_siege_event_text(const struct Event *event, char *out, size_t len)
+{
+    if ((event == NULL) || (event->kind != EvKind_Information) || ((uint32_t)event->target != (uint32_t)DN_SIEGE_EVENT) ||
+        !world_mode_active())
+        return false;
+    snprintf(out, len, "Beware! The Avatar is gathering his lackeys to besiege your dungeon. Make preparations, lest he "
+        "overwhelm your gates and claim your realm.");
+    return true;
+}
+
+/** At dawn: each player whose dungeon's next day is a Siege's hears the Avatar ("I sense the presence of the Avatar",
+ *  the voice at the start of the campaign's Skybird Trill) and gets a notice, the green information sign. */
+static void dn_siege_eve(long day)
+{
+    for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
+    {
+        if (!world_player_is_human(p))
+            continue; /* (a computer keeper's Siege is skipped the same, without a word) */
+        const long sday = world_seat_day(p);
+        if (dn_siege_day_at(sday) && !dn_siege_comes(p, sday, day))
+            SYNCLOG("World: day %ld: no Siege for player %d on its dungeon's day %ld: %s", day, (int)p, sday,
+                dn_siege_skip_why(p, day));
+        if (!dn_siege_day_at(sday + 1))
+            continue;
+        if (!dn_siege_comes(p, sday + 1, day + 1))
+        {
+            SYNCLOG("World: day %ld: player %d's Siege tomorrow (its dungeon's day %ld) is skipped: %s; no warning", day,
+                (int)p, sday + 1, dn_siege_skip_why(p, day + 1));
+            continue;
+        }
+        event_create_event(0, 0, EvKind_Information, p, DN_SIEGE_EVENT);
+        if (netstate_player_gets_events(p))
+            netstate_event_player_message(p, SMsg_SenceAvatar, 0); /* (its own machine plays it) */
+        else if (is_my_player_number(p))
+            output_message(SMsg_SenceAvatar, 0);
+        SYNCLOG("World: day %ld: player %d is warned of the Siege tomorrow (its dungeon's day %ld): the Avatar's voice"
+            " (message %d) and the notice", day, (int)p, world_seat_day(p) + 1, (int)SMsg_SenceAvatar);
+    }
+}
+
+/* the heroes that always come with a Siege (the Avatar first: it goes in the largest group) */
+static const char *const dn_siege_must[] = {"AVATAR", "GIANT", "KNIGHT", "BARBARIAN", "ARCHER", "THIEF", "DWARFA"};
+#define DN_SIEGE_MUST ((int)(sizeof(dn_siege_must) / sizeof(dn_siege_must[0])))
+
+struct DnSiegeSpot {
+    int32_t cell, score;
+    uint32_t tie;
+    double angle;                   /* round the heart, from the Siege's turn: 0 to 2 pi */
+};
+
+/** How far an angle is from the middle of group g's sector, in thousandths of a radian. */
+static int dn_siege_dev(double angle, int g, int groups)
+{
+    const double middle = ((double)g + 0.5) * 2.0 * M_PI / (double)groups;
+    double d = fabs(angle - middle);
+    if (d > M_PI)
+        d = 2.0 * M_PI - d;
+    return (int)(d * 1000.0);
+}
+
+/** A Siege's landings: one for each group in its own equal sector of the circle round the heart (the circle turned by
+ *  chance), the best spot there as a raid's (fewest slabs a Tunneller can't dig on the way, then nearest DN_SPAWN_DIST
+ *  out), then the nearest the sector's middle, DN_PARTY_GAP slabs from the others; a sector with no ground for it: the
+ *  best spot left anywhere; none at all: the group lands with another. Returns the groups with a spot of their own. */
+static int dn_siege_spots(const struct DnArea *area, MapSlabCoord hx, MapSlabCoord hy, int groups, struct DnRng *rng,
+    MapSlabCoord *gx, MapSlabCoord *gy)
+{
+    const int w = area->w, h = area->h;
+    struct DnSiegeSpot *all = (struct DnSiegeSpot *)malloc(sizeof(struct DnSiegeSpot) * (size_t)w * h);
+    if (all == NULL)
+        return 0;
+    const double turn = 2.0 * M_PI * (double)dn_rand(rng, 360) / 360.0;
+    int nall = 0;
+    for (MapSlabCoord y = area->y1; y < area->y1 + h; y++)
+        for (MapSlabCoord x = area->x1; x < area->x1 + w; x++)
+        {
+            if (!dn_landing(area, x, y) || !dn_reachable(area, x, y))
+                continue;
+            const double d = sqrt((double)(x - hx) * (x - hx) + (double)(y - hy) * (y - hy));
+            if (d < DN_SPAWN_MIN_DIST)
+                continue;
+            const int off = (int)max(0.0, fabs(d - DN_SPAWN_DIST) - DN_SPAWN_SLACK);
+            double a = atan2((double)(y - hy), (double)(x - hx)) - turn;
+            while (a < 0.0)
+                a += 2.0 * M_PI;
+            all[nall].cell = (y - area->y1) * w + (x - area->x1);
+            all[nall].score = dn_line_blockers(area, x, y, hx, hy) * 1000 + min(off, 999);
+            all[nall].tie = dn_rand(rng, 0x7FFFFFFF);
+            all[nall].angle = a;
+            nall++;
+        }
+    TbBool got[DN_SIEGE_GROUPS_MAX];
+    memset(got, 0, sizeof(got));
+    int found = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int g = 0; g < groups; g++)
+        {
+            if (got[g])
+                continue;
+            int bi = -1, bdev = 0;
+            for (int k = 0; k < nall; k++)
+            {
+                if (pass == 0)
+                {
+                    int sector = (int)(all[k].angle * (double)groups / (2.0 * M_PI));
+                    if (sector >= groups)
+                        sector = groups - 1;
+                    if (sector != g)
+                        continue;
+                }
+                const MapSlabCoord sx = area->x1 + all[k].cell % w, sy = area->y1 + all[k].cell / w;
+                TbBool close = false;
+                for (int o = 0; (o < groups) && !close; o++)
+                    close = got[o] && (abs(sx - gx[o]) < DN_PARTY_GAP) && (abs(sy - gy[o]) < DN_PARTY_GAP);
+                if (close)
+                    continue;
+                const int dev = dn_siege_dev(all[k].angle, g, groups);
+                if ((bi < 0) || (all[k].score < all[bi].score) ||
+                    ((all[k].score == all[bi].score) && ((dev < bdev) || ((dev == bdev) && (all[k].tie < all[bi].tie)))))
+                {
+                    bi = k;
+                    bdev = dev;
+                }
+            }
+            if (bi < 0)
+                continue;
+            gx[g] = area->x1 + all[bi].cell % w;
+            gy[g] = area->y1 + all[bi].cell / w;
+            got[g] = true;
+            found++;
+        }
+    free(all);
+    if (found == 0)
+        return 0;
+    for (int g = 0, o = 0; g < groups; g++)
+    {
+        if (got[g])
+            continue;
+        while (!got[o % groups])
+            o++;
+        gx[g] = gx[o % groups];
+        gy[g] = gy[o % groups];
+        o++;
+    }
+    return found;
+}
+
+/** The Siege on a keeper (its time on its day, or later that day when it had to wait). */
+static void dn_siege(long day, PlayerNumber plyr_idx)
+{
+    const TbBool again = (dn_owed_day[plyr_idx] == (int32_t)day); /* (it waited: its reason was logged) */
+    dn_owed_day[plyr_idx] = 0;
+    if (dn_invasion_on(plyr_idx))
+    {
+        /* the last raid's heroes still out (staying on the dungeon's claimed ground past dawn): they go home now, from
+           claimed ground too, and the Siege comes once they are gone, today */
+        struct DnInvasion *inv = &dn_inv[plyr_idx];
+        if (inv->retreating != 2)
+        {
+            inv->retreating = 2;
+            inv->retreat_turn = game.play_gameturn;
+            for (int s = 0; s < inv->nspots; s++)
+                world_load_chunks_landing_world(inv->spot_x[s], inv->spot_y[s]);
+        }
+        dn_owed_day[plyr_idx] = (int32_t)day;
+        SYNCLOG("World: day %ld: the Siege on player %d waits: the last raid's heroes are sent home first", day, (int)plyr_idx);
+        return;
+    }
+    struct WorldArmy own;
+    world_threat_army(plyr_idx, &own);
+    if (own.count == 0)
+    {
+        dn_owed_day[plyr_idx] = (int32_t)day;
+        if (!again)
+            SYNCLOG("World: day %ld: the Siege on player %d waits: no creatures but Imps yet (it comes when one is there,"
+                " today)", day, (int)plyr_idx);
+        return;
+    }
+    struct Thing *heartng = find_players_dungeon_heart(plyr_idx);
+    if (!thing_exists(heartng) || (world_player_is_human(plyr_idx) && !world_human_heart_loaded(plyr_idx)))
+    {
+        dn_owed_day[plyr_idx] = (int32_t)day;
+        if (!again)
+            SYNCLOG("World: day %ld: the Siege on player %d waits: its heart isn't loaded", day, (int)plyr_idx);
+        return;
+    }
+    const MapSlabCoord hx = subtile_slab(heartng->mappos.x.stl.num), hy = subtile_slab(heartng->mappos.y.stl.num);
+    struct DnArea area;
+    if (!dn_landing_area(plyr_idx, hx, hy, &area))
+    {
+        SYNCLOG("World: day %ld: the Siege on player %d doesn't come: the ground round its heart couldn't be read", day,
+            (int)plyr_idx);
+        return;
+    }
+    struct DnRng rng = {dn_mix(world_seed() ^ ((uint64_t)day << 8) ^ 0x51E6E51E6E51ULL ^ dn_player_salt(plyr_idx))};
+    struct DnBudget bud;
+    dn_budget(plyr_idx, &bud);
+    /* as many heroes as the keeper's creature cap: the groups as even as they can be, never fewer heroes than a
+       Tunneller a group and the seven that always come */
+    int cap = dn_creature_cap(plyr_idx);
+    if ((getenv("KFX_WORLD_SIEGECAP") != NULL) && (atoi(getenv("KFX_WORLD_SIEGECAP")) > 0))
+        cap = atoi(getenv("KFX_WORLD_SIEGECAP")); /* (test switch: the Siege's size, as if the creature cap were this) */
+    int total = min(max(cap, 1), DN_SIEGE_MAX);
+    int groups = (total + DN_SIEGE_GROUP / 2) / DN_SIEGE_GROUP;
+    groups = max(DN_SIEGE_GROUPS_MIN, min(groups, DN_SIEGE_GROUPS_MAX));
+    total = min(max(total, groups + DN_SIEGE_MUST), DN_SIEGE_MAX);
+    MapSlabCoord gx[DN_SIEGE_GROUPS_MAX], gy[DN_SIEGE_GROUPS_MAX];
+    const int landings = dn_siege_spots(&area, hx, hy, groups, &rng, gx, gy);
+    dn_area_free(&area);
+    if (landings <= 0)
+    {
+        SYNCLOG("World: day %ld: the Siege on player %d doesn't come: no open ground at least %d slabs from the heart", day,
+            (int)plyr_idx, DN_SPAWN_MIN_DIST);
+        return;
+    }
+    int size[DN_SIEGE_GROUPS_MAX], start[DN_SIEGE_GROUPS_MAX], fill[DN_SIEGE_GROUPS_MAX], biome[DN_SIEGE_GROUPS_MAX];
+    ThingModel models[DN_SIEGE_MAX];
+    int levels[DN_SIEGE_MAX];
+    for (int g = 0, at = 0; g < groups; g++)
+    {
+        size[g] = total / groups + ((g < total % groups) ? 1 : 0);
+        start[g] = at;
+        fill[g] = at + 1;
+        models[at] = dn_model("TUNNELLER"); /* each group's leader: it digs the way to the heart */
+        biome[g] = world_biome_at_engine_slab(gx[g], gy[g]);
+        at += size[g];
+    }
+    /* the heroes that always come: each in the group with the most room left */
+    for (int m = 0; m < DN_SIEGE_MUST; m++)
+    {
+        int best = 0;
+        for (int g = 1; g < groups; g++)
+            if (start[g] + size[g] - fill[g] > start[best] + size[best] - fill[best])
+                best = g;
+        if (fill[best] >= start[best] + size[best])
+            break; /* (no room: can't happen, there are at least groups + DN_SIEGE_MUST) */
+        models[fill[best]++] = dn_model(dn_siege_must[m]);
+    }
+    /* the rest: the raids' followers of the day, by each group's landing biome; the levels as a raid party's */
+    const int tier = dn_tier_for(bud.upper);
+    /* (test switch KFX_WORLD_SIEGEKINDS="MONK,WIZARD,...": the followers are these kinds in turn) */
+    ThingModel test_kinds[16];
+    int ntest_kinds = 0, next_kind = 0;
+    {
+        const char *v = getenv("KFX_WORLD_SIEGEKINDS");
+        char word[32];
+        while ((v != NULL) && (*v != 0) && (ntest_kinds < 16))
+        {
+            int n = 0;
+            while ((*v != 0) && (*v != ',') && (n < (int)sizeof(word) - 1))
+                word[n++] = *v++;
+            word[n] = 0;
+            if (*v == ',')
+                v++;
+            const ThingModel m = dn_model(word);
+            if (m > 0)
+                test_kinds[ntest_kinds++] = m;
+        }
+    }
+    for (int g = 0; g < groups; g++)
+    {
+        struct DnPool pool;
+        dn_make_pool(tier, biome[g], bud.sday, &pool);
+        while (fill[g] < start[g] + size[g])
+            models[fill[g]++] = (ntest_kinds > 0) ? test_kinds[next_kind++ % ntest_kinds] : dn_pick_follower(&rng, &pool);
+        dn_party_levels(&rng, size[g], bud.upper, bud.median, bud.sday, &levels[start[g]]);
+    }
+    /* the Avatar at the army's upper-quarter level, never lowered to fit (DN_SIEGE_BUDGET) */
+    const ThingModel avatar = dn_model("AVATAR");
+    const int avatar_level = max(1, min(bud.upper, DN_LEVEL_CAP));
+    int avk = -1;
+    for (int k = 0; (k < total) && (avk < 0); k++)
+    {
+        if (models[k] == avatar)
+        {
+            avk = k;
+            levels[k] = avatar_level;
+        }
+    }
+    /* the budget: DN_SIEGE_BUDGET raids', the Siege measured as an army is; over it, the highest level but the
+       Avatar's comes down a level at a time (the strongest of them first) until it fits, or every other hero is at
+       level 1 */
+    const double sbudget = bud.budget * DN_SIEGE_BUDGET;
+    double cost = world_threat_band_power(total, models, levels);
+    int lowered = 0;
+    while (cost > sbudget)
+    {
+        int bi = -1;
+        double bp = 0.0;
+        for (int k = 0; k < total; k++)
+        {
+            if ((levels[k] <= 1) || (k == avk))
+                continue;
+            const double pk = world_threat_power(models[k], levels[k]);
+            if ((bi < 0) || (levels[k] > levels[bi]) || ((levels[k] == levels[bi]) && (pk > bp)))
+            {
+                bi = k;
+                bp = pk;
+            }
+        }
+        if (bi < 0)
+            break;
+        levels[bi]--;
+        lowered++;
+        cost = world_threat_band_power(total, models, levels);
+    }
+    /* (test switch KFX_WORLD_SIEGELEVEL=n: every hero of the Siege at level n, whatever the budget) */
+    if ((getenv("KFX_WORLD_SIEGELEVEL") != NULL) && (atoi(getenv("KFX_WORLD_SIEGELEVEL")) > 0))
+    {
+        for (int k = 0; k < total; k++)
+            levels[k] = min(atoi(getenv("KFX_WORLD_SIEGELEVEL")), DN_LEVEL_CAP);
+        SYNCLOG("World: day %ld: the Siege on player %d: every hero at level %d (test switch KFX_WORLD_SIEGELEVEL)", day,
+            (int)plyr_idx, levels[0]);
+    }
+    struct DnInvasion inv;
+    memset(&inv, 0, sizeof(inv));
+    int made_all = 0;
+    for (int g = 0; g < groups; g++)
+    {
+        int64_t wx, wy;
+        world_slab_to_world(gx[g], gy[g], &wx, &wy);
+        TbBool known = false;
+        for (int s = 0; s < inv.nspots; s++)
+            known = known || ((inv.spot_x[s] == wx) && (inv.spot_y[s] == wy));
+        if (!known)
+            world_load_chunks_landing(gx[g], gy[g]);
+        char desc[400];
+        const int made = dn_land_party(plyr_idx, gx[g], gy[g], size[g], &models[start[g]], &levels[start[g]], &rng, desc,
+            sizeof(desc));
+        if (made == 0)
+            continue;
+        made_all += made;
+        if (!known && (inv.nspots < DN_INV_SPOTS))
+        {
+            inv.spot_x[inv.nspots] = wx;
+            inv.spot_y[inv.nspots] = wy;
+            world_pentagram_raid_landed(plyr_idx, wx, wy); /* endless: Night Watch */
+            inv.nspots++;
+        }
+        const long dist = (long)floor(sqrt((double)(gx[g] - hx) * (gx[g] - hx) + (double)(gy[g] - hy) * (gy[g] - hy)) + 0.5);
+        SYNCLOG("World: day %ld: the Siege on player %d, group %d of %d: %d heroes tunnel in at engine slab (%d,%d), %ld"
+            " slabs from the heart, %s: %s", day, (int)plyr_idx, g + 1, groups, made, (int)gx[g], (int)gy[g], dist,
+            wg_biome_name(biome[g]), desc);
+    }
+    SYNCLOG("World: day %ld: the Siege on player %d: creature cap %d, %d heroes in %d groups (%d landings), %d landed; army"
+        " %.0f (%d creatures; levels: middle %d, upper quarter %d)%s; the dungeon's day %ld: budget %.0f (a raid's %.0f:"
+        " curve %.2f x adjustment %.2f x creature cap %.2f; x %.1f for a Siege); the Siege %.0f, measured as an army%s (%d"
+        " levels taken off to fit; the Avatar at level %d)", day, (int)plyr_idx, cap, total, groups, landings, made_all,
+        bud.army.power, bud.army.count, bud.army.median, bud.army.upper, bud.pair ? ", measured with its party partner's" : "",
+        bud.sday, sbudget, bud.budget, bud.curve, bud.adjust, bud.cap_mod, DN_SIEGE_BUDGET, cost,
+        (cost > sbudget) ? ", over it: every hero but the Avatar at level 1" : "", lowered, avatar_level);
+    server_admin_log("world", "The Siege on player %d: %d heroes", (int)plyr_idx, made_all);
+    if (made_all == 0)
+        return;
+    /* the user, 2026-12-09: "add a voice track, the one that says "Beware, the lord of the land approaches!" when the
+       Sieges spawn ... right after with a random hero taunt voice track" (the keeper's own machine plays them) */
+    if (world_player_is_human(plyr_idx))
+    {
+        const long taunt = SMsg_EnemyLordQuote + (long)dn_rand(&rng, 8);
+        if (netstate_player_gets_events(plyr_idx))
+        {
+            netstate_event_player_message(plyr_idx, SMsg_LordOfLandComming, MESSAGE_DURATION_LORD);
+            netstate_event_player_message(plyr_idx, taunt, MESSAGE_DURATION_LORD);
+        } else
+        if (is_my_player_number(plyr_idx))
+        {
+            output_message(SMsg_LordOfLandComming, MESSAGE_DURATION_LORD);
+            output_message(taunt, MESSAGE_DURATION_LORD);
+        }
+        SYNCLOG("World: day %ld: player %d hears the Siege land: the Lord of the Land's voice (message %d) and a hero's taunt"
+            " (message %ld)", day, (int)plyr_idx, (int)SMsg_LordOfLandComming, taunt);
+    }
+    {
+        struct DnThreat *th = &dn_thr[plyr_idx];
+        th->last_budget = (float)sbudget;
+        th->raid_army = (float)((bud.army.power > 1.0) ? bud.army.power : 1.0);
+        th->raid_power = (float)dn_party_cost(total, models, levels); /* (each hero at its full price, as a raid's) */
+        th->heart_hp = (int32_t)heartng->health;
+        th->heart_min = th->heart_hp;
+        th->heart_idx = (int32_t)heartng->index;
+        th->made = (int16_t)made_all;
+        th->killed = 0;
+    }
+    if (world_player_is_human(plyr_idx))
+        world_progress_raid(plyr_idx, day, 0, world_seed()); /* its book, as the day's first raid's */
+    inv.active = 1;
+    inv.siege = 1;
+    inv.day = (int32_t)day;
+    dn_inv[plyr_idx] = inv;
+    world_siege_roles_assign(plyr_idx, day); /* the user, 2026-12-09: each hero a role, at random, on whom it fits */
+}
+
 TbBool world_raid_hero(const struct Thing *thing)
 {
     if (!world_mode_active() || (thing->class_id != TCls_Creature) || (thing->owner != PLAYER_GOOD))
@@ -2584,6 +3326,14 @@ TbBool world_raid_hero(const struct Thing *thing)
         (cctrl->party.original_objective == DN_FLEEING_MARK));
 }
 
+PlayerNumber world_raid_hero_target(const struct Thing *thing)
+{
+    if (!world_raid_hero(thing))
+        return -1;
+    const int p = dn_raider_invasion(thing);
+    return ((p >= 0) && (p < PLAYERS_COUNT)) ? (PlayerNumber)p : -1;
+}
+
 /* saving: the invasions on */
 #pragma pack(1)
 struct DnSaved {
@@ -2591,7 +3341,7 @@ struct DnSaved {
     int32_t day;
     uint8_t retreating, nspots;
     uint32_t retreat_age;              /* turns since it turned back */
-    int64_t spot_x[DN_MAX_PARTIES], spot_y[DN_MAX_PARTIES];
+    int64_t spot_x[DN_SAVED_SPOTS], spot_y[DN_SAVED_SPOTS];
 };
 #pragma pack()
 
@@ -2617,8 +3367,9 @@ void world_raids_save(uint8_t *buf)
         memset(&s, 0, sizeof(s));
         s.plyr = (uint32_t)p;
         s.day = inv->day;
-        s.retreating = inv->retreating;
-        s.nspots = inv->nspots;
+        s.retreating = (uint8_t)(inv->retreating | (inv->siege ? 0x80 : 0)); /* (bit 7: a Siege) */
+        s.nspots = (uint8_t)min((int)inv->nspots, DN_SAVED_SPOTS); /* (a Siege's landings past the fifth: its heroes go
+                                                                         home to the nearest one kept) */
         s.retreat_age = inv->retreating ? (uint32_t)(game.play_gameturn - inv->retreat_turn) : 0;
         memcpy(s.spot_x, inv->spot_x, sizeof(s.spot_x));
         memcpy(s.spot_y, inv->spot_y, sizeof(s.spot_y));
@@ -2642,12 +3393,13 @@ TbBool world_raids_load(const uint8_t *buf, size_t len)
     {
         struct DnSaved s;
         memcpy(&s, buf + 4 + (size_t)i * sizeof(s), sizeof(s));
-        if ((s.plyr >= PLAYERS_MAX) || (s.nspots > DN_MAX_PARTIES))
+        if ((s.plyr >= PLAYERS_MAX) || (s.nspots > DN_SAVED_SPOTS))
             continue;
         struct DnInvasion *inv = &dn_inv[s.plyr];
         inv->active = 1;
         inv->day = s.day;
-        inv->retreating = s.retreating;
+        inv->retreating = s.retreating & 0x7F;
+        inv->siege = ((s.retreating & 0x80) != 0) ? 1 : 0;
         inv->nspots = s.nspots;
         inv->retreat_turn = game.play_gameturn - s.retreat_age;
         inv->flee_turn = game.play_gameturn;
@@ -3215,6 +3967,11 @@ void world_daynight_seat_started(PlayerNumber plyr_idx)
         return;
     dn_seat_first_day[plyr_idx] = (int32_t)world_day_number();
     world_alarm_seat_started(plyr_idx);
+    world_wild_seat_started(plyr_idx); /* (its packs' clocks too, 2026-12-09) */
+    /* (2026-12-09) the old dungeon's owed raid and its raids waiting for a creature don't carry over to the new one: an
+       owed raid landed on the new dungeon at any hour, past the first day's rules */
+    dn_owed_day[plyr_idx] = 0;
+    memset(&dn_army_wait[plyr_idx], 0, sizeof(dn_army_wait[plyr_idx]));
     /* the threat budget starts again: no cap from the last dungeon's raids, and a dungeon here before (it fell, or was
        started again) begins gently */
     const TbBool had_raids = (dn_thr[plyr_idx].last_budget > 0.0f) || (dn_thr[plyr_idx].adjust > 0.0f);
@@ -3288,7 +4045,8 @@ static void dn_omen(long day)
         if ((s == NULL) || (world_pentagram_fx(p, WFX_OMEN) <= 0))
             continue;
         int raids = 0;
-        if (!dn_safe_day_at(day + 1) && !world_pentagram_rest_on(p, day + 1) && dn_raid_target(p))
+        if (!dn_safe_day_at(day + 1) && !world_pentagram_rest_on(p, day + 1) && dn_raid_target(p) &&
+            !dn_siege_comes(p, world_seat_day(p) + 1, day + 1)) /* (a Siege's day has no raid) */
         {
             const int n = dn_raids_on_day(world_seat_day(p) + 1) + world_season_extra_raids(p);
             for (int i = 0; i < n; i++)
@@ -3313,6 +4071,7 @@ void world_daynight_turn(void)
         server_admin_log("world", "Day %ld begins", day);
         if (day > 1)
             dn_dawn_save = true;
+        dn_siege_eve(day); /* the Siege tomorrow: the Avatar's voice and the notice */
     }
     else if (t == dn_light(day))
     {
@@ -3320,6 +4079,7 @@ void world_daynight_turn(void)
         server_admin_log("world", "Night %ld begins", day);
         dn_omen(day);
     }
+    dn_siege_marks();
     dn_invasions_turn(day, t);
     dn_late_turn();
     dn_killleader_hook();
@@ -3331,6 +4091,8 @@ void world_daynight_turn(void)
     world_defectors_turn();
     world_crusade_turn();
     world_alarm_turn();
+    world_siegecamps_turn(); /* the Siege camps round dungeons: their heroes, the way to the heart */
+    world_siege_roles_turn(); /* the Siege heroes' roles: Support and Healer casts on fellow heroes (2026-12-09) */
     if (t >= dn_light(day))
     {
         for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
@@ -3359,6 +4121,11 @@ void world_daynight_turn(void)
                    minute before night falls") */
                 SYNCLOG("World: day %ld's first raid doesn't come for player %d: too near nightfall", day, (int)p);
                 dn_owed_day[p] = 0;
+                continue;
+            }
+            if (dn_siege_today(p))
+            {
+                dn_siege(day, p); /* (the Siege that waited: for the last raid's heroes to go, a creature, the heart) */
                 continue;
             }
             SYNCLOG("World: day %ld's first raid comes for player %d now: the last raid's heroes are gone", day, (int)p);
@@ -3418,6 +4185,13 @@ void world_daynight_turn(void)
             continue; /* (a co-op dungeon whose player is away is frozen: no raid comes for it; nor for a keeper at a
                          World Boss fight, nor for a computer keeper asleep) */
         const int n = dn_raids_on_day(world_seat_day(p)) + world_season_extra_raids(p); /* the Swelter: one more */
+        if (dn_siege_today(p))
+        {
+            /* a Siege's day: the Siege, in the morning, and no raid */
+            if (dn_siege_time(day) == t)
+                dn_siege(day, p);
+            continue;
+        }
         for (int i = 0; i < n; i++)
         {
             if (dn_raid_time_for(day, i, n, p) != t)

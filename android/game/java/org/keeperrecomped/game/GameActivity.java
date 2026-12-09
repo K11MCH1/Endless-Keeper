@@ -19,6 +19,23 @@ public final class GameActivity extends SDLActivity {
     private SecondScreen secondScreen; // the level map on a second built-in screen, if there is one
     private String builtEngine;
     private static native void requestMenu(int action);
+    /** chat_box.c: how many of the game view's pixels the keyboard covers, and the view's height (the chat box and
+     *  its chat line move above the keyboard). */
+    private static native void imeInset(int covered, int viewHeight);
+    private int imeCovered = -1, imeViewHeight = -1;
+    @Override protected void imeInsetChanged(WindowInsets insets, View surface) {
+        int ime = insets.isVisible(WindowInsets.Type.ime()) ? insets.getInsets(WindowInsets.Type.ime()).bottom : 0;
+        int[] at = new int[2];
+        surface.getLocationInWindow(at);
+        int below = getWindow().getDecorView().getHeight() - (at[1] + surface.getHeight()); // a black bar under the view
+        int covered = Math.max(0, Math.min(surface.getHeight(), ime - Math.max(0, below)));
+        if (covered == imeCovered && surface.getHeight() == imeViewHeight)
+            return;
+        imeCovered = covered;
+        imeViewHeight = surface.getHeight();
+        android.util.Log.i("KeeperAndroid", "keyboard covers " + covered + " of " + imeViewHeight + " px");
+        try { imeInset(covered, imeViewHeight); } catch (UnsatisfiedLinkError e) { /* an engine without the chat box */ }
+    }
     @Override protected String[] getLibraries() { return new String[]{"SDL3", "keeperfx"}; }
     @Override protected String getMainSharedObject() {
         return builtEngine != null ? builtEngine : getApplicationInfo().nativeLibraryDir + "/libkeeperfx.so";
@@ -83,6 +100,8 @@ public final class GameActivity extends SDLActivity {
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setDecorFitsSystemWindows(false);
+        // the keyboard's inset reaches the view (imeInsetChanged) instead of the window panning
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         WindowInsetsController insets=getWindow().getInsetsController();
         if(insets!=null){insets.hide(WindowInsets.Type.systemBars());insets.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);}
         WindowManager.LayoutParams screenParams=getWindow().getAttributes();

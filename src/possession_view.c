@@ -45,6 +45,9 @@
 #include "keeperfx.hpp"
 #include "player_instances.h"
 #include "thing_navigate.h"
+#include "map_blocks.h"
+#include "bflib_datetm.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "post_inc.h"
@@ -61,6 +64,62 @@ static ThingIndex last_cross_target;
 /* how far the aim is followed to rock: past this the crosshair is the aim's far point */
 #define CROSSHAIR_AIM_STEP 32
 #define CROSSHAIR_AIM_STEPS 96
+
+/** Where the aim meets rock (or its far point), smoothly. project_point_to_wall_on_angle marches whole steps of 32 with
+ *  the step's x/y/z rounded to whole units, so the line could only turn in ~2 degree notches and the point only stop on
+ *  a step: the crosshair moved in a grid (the user, 2026-12-06). Here the direction is kept exact, and the last step is
+ *  halved down to the boundary. Test switch KFX_CROSSHAIR_OLD=1: the marched point, for comparing. */
+static void crosshair_trace(const struct Coord3d *origin, struct Coord3d *hit, int32_t yaw, int32_t pitch)
+{
+    static int old = -1;
+    if (old < 0)
+        old = (getenv("KFX_CROSSHAIR_OLD") != NULL) ? 1 : 0;
+    if (old)
+    {
+        project_point_to_wall_on_angle(origin, hit, yaw, pitch, CROSSHAIR_AIM_STEP, CROSSHAIR_AIM_STEPS);
+        return;
+    }
+    const long len = 1L << 16;
+    const double ux = (double)distance_with_angle_to_coord_x(len, yaw) / (double)len;
+    const double uy = (double)distance_with_angle_to_coord_y(len, yaw) / (double)len;
+    const double uz = (double)distance_with_angle_to_coord_z(len, pitch) / (double)len;
+    /* (x/y and z each from the whole length, as the march takes them: the same line, unrounded) */
+    struct Coord3d pos = *origin;
+    double free_t = 0.0;
+    double solid_t = -1.0;
+    for (long n = 0; n <= CROSSHAIR_AIM_STEPS; n++)
+    {
+        const double t = (double)n * CROSSHAIR_AIM_STEP;
+        pos.x.val = (MapCoord)((double)origin->x.val + ux * t);
+        pos.y.val = (MapCoord)((double)origin->y.val + uy * t);
+        pos.z.val = (MapCoord)((double)origin->z.val + uz * t);
+        if (point_in_map_is_solid(&pos))
+        {
+            solid_t = t;
+            break;
+        }
+        free_t = t;
+    }
+    double t = free_t;
+    if (solid_t > 0.0)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            const double mid = (free_t + solid_t) / 2.0;
+            pos.x.val = (MapCoord)((double)origin->x.val + ux * mid);
+            pos.y.val = (MapCoord)((double)origin->y.val + uy * mid);
+            pos.z.val = (MapCoord)((double)origin->z.val + uz * mid);
+            if (point_in_map_is_solid(&pos))
+                solid_t = mid;
+            else
+                free_t = mid;
+        }
+        t = solid_t;
+    }
+    hit->x.val = (MapCoord)((double)origin->x.val + ux * t);
+    hit->y.val = (MapCoord)((double)origin->y.val + uy * t);
+    hit->z.val = (MapCoord)((double)origin->z.val + uz * t);
+}
 
 /** The shot origin of thing_fire_shot for a creature (its shot_shift, grown with its level), at the drawn place. */
 static void crosshair_shot_origin(const struct Thing *creatng, const struct CreatureControl *cctrl, const struct Coord3d *drawn,
@@ -151,6 +210,65 @@ static ThingIndex crosshair_target(struct Thing *viewtng, const struct CreatureC
     return find_possession_target(viewtng, inst_id, yaw);
 }
 
+/** Test switch KFX_CROSSHAIR_LOG=1: every 5 s, how smoothly the crosshair moved over the frames drawn (its place from the
+ *  middle of the view): frames, the mean and largest change of its step from one frame to the next ("jerk", in pixels; an
+ *  even sweep stays near 0), frames whose step was over 4 pixels off the last one, and frames it stood still while the
+ *  view turned. With KFX_POSSESS_LOOKTEST turning the view steadily. */
+static void crosshair_log_frame(long dx, long dy, int32_t yaw, int32_t pitch, const struct Coord3d *hit)
+{
+    static int on = -1;
+    if (on < 0)
+        on = (getenv("KFX_CROSSHAIR_LOG") != NULL) ? 1 : 0;
+    if (!on)
+        return;
+    static struct {
+        TbBool have, have_step;
+        long x, y, sx, sy;
+        int32_t yaw, pitch;
+        long frames, steps, still;
+        double jerk, jerk_max;
+        int64_t report_ns;
+    } cl;
+    const int64_t now = get_time_tick_ns();
+    if (cl.report_ns == 0)
+        cl.report_ns = now;
+    if (cl.have)
+    {
+        const long stx = dx - cl.x;
+        const long sty = dy - cl.y;
+        const TbBool turned = (yaw != cl.yaw) || (pitch != cl.pitch);
+        if (cl.have_step)
+        {
+            const double j = sqrt((double)((stx - cl.sx) * (stx - cl.sx) + (sty - cl.sy) * (sty - cl.sy)));
+            cl.jerk += j;
+            if (j > cl.jerk_max)
+                cl.jerk_max = j;
+            if (j > 4.0)
+                cl.steps++;
+            cl.frames++;
+        }
+        if (turned && (stx == 0) && (sty == 0))
+            cl.still++;
+        cl.sx = stx;
+        cl.sy = sty;
+        cl.have_step = true;
+    }
+    cl.x = dx;
+    cl.y = dy;
+    cl.yaw = yaw;
+    cl.pitch = pitch;
+    cl.have = true;
+    if ((now - cl.report_ns >= 5000000000LL) && (cl.frames > 0))
+    {
+        SYNCLOG("Crosshair log: %ld frames, jerk mean %.2f max %.1f px, %ld steps over 4 px, %ld still while turning; now %ld,%ld from the middle, hit %d,%d,%d",
+            cl.frames, cl.jerk / (double)cl.frames, cl.jerk_max, cl.steps, cl.still, dx, dy,
+            (int)hit->x.val, (int)hit->y.val, (int)hit->z.val);
+        cl.frames = cl.steps = cl.still = 0;
+        cl.jerk = cl.jerk_max = 0.0;
+        cl.report_ns = now;
+    }
+}
+
 void draw_possession_crosshair(void)
 {
     if (!local_possession_third_person() || (get_local_view_type() != PVT_CreatureContrl)) {
@@ -170,7 +288,7 @@ void draw_possession_crosshair(void)
     struct Coord3d origin;
     crosshair_shot_origin(thing, cctrl, &drawn.mappos, yaw, &origin);
     struct Coord3d hit;
-    project_point_to_wall_on_angle(&origin, &hit, yaw, pitch, CROSSHAIR_AIM_STEP, CROSSHAIR_AIM_STEPS);
+    crosshair_trace(&origin, &hit, yaw, pitch);
 
     const long unit = max(1, (long)MyScreenHeight / 360);
     int32_t cx = local_state.engine_window_x + local_state.engine_window_width / 2;
@@ -204,6 +322,8 @@ void draw_possession_crosshair(void)
         }
     }
     draw_crosshair_dot(cx, cy, unit, colour);
+    crosshair_log_frame(cx - (local_state.engine_window_x + local_state.engine_window_width / 2),
+        cy - (local_state.engine_window_y + local_state.engine_window_height / 2), yaw, pitch, &hit);
     last_cross_x = cx;
     last_cross_y = cy;
     last_cross_target = target_idx;

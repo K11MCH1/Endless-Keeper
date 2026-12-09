@@ -9,6 +9,7 @@
 #include "config.h"
 #include "game_legacy.h"
 
+#include "world_rules.h"
 #include "post_inc.h"
 
 
@@ -23,7 +24,7 @@ static struct ModsConfig stored_mods_conf = {0};
 const struct ModsConfig *get_loaded_mods_conf(void)
 {
     static const struct ModsConfig empty_mods_conf = {0};
-    if (network_is_active() || (game.game_kind == GKind_MultiGame))
+    if (!world_rule_mods()) /* (D67, a rule: one keeper's world, its own built-in server's too, uses them) */
         return &empty_mods_conf;
     return &stored_mods_conf;
 }

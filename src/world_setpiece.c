@@ -2028,7 +2028,7 @@ void world_setpiece_reveal_turn(void)
     spr_keep = true;
     MapSlabCoord mx, my;
     if (!netstate_dedicated() && world_engine_slab(bx0 + (p->cx1 + p->cx2) / 2, by0 + (p->cy1 + p->cy2) / 2, &mx, &my))
-        world_local_camera_to(subtile_coord_center(slab_subtile_center(mx)), subtile_coord_center(slab_subtile_center(my)));
+        world_user_view_to(subtile_coord_center(slab_subtile_center(mx)), subtile_coord_center(slab_subtile_center(my)));
     SYNCLOG("World set piece reveal: %s at world slabs (%lld,%lld)-(%lld,%lld), %.0f slabs from the heart; world slabs "
         "(%ld,%ld)-(%ld,%ld) revealed to player 0, %d chunks loaded", p->name, (long long)(bx0 + p->cx1),
         (long long)(by0 + p->cy1), (long long)(bx0 + p->cx2), (long long)(by0 + p->cy2),

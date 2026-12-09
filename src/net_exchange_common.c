@@ -48,6 +48,9 @@
 #include "world_misdeeds.h"
 #include "world_sword.h"
 #include "world_progress.h"
+#include "world_pentagram.h"
+#include "builtin_server.h"
+#include "world_rules.h"
 #include "post_inc.h"
 /******************************************************************************/
 
@@ -204,21 +207,42 @@ static TbError handle_chat_message(NetUserId source, char *read_pos, size_t mess
             /* endless worlds: one of this player's creatures melted its vices into a sin (world_misdeeds.c) */
         } else if (world_imp_net_notice(message)) {
             /* endless worlds: this player's Create Imp was refused (world_progress.c); not chat */
+        } else if (world_pentagram_net_notice(message)) {
+            /* endless worlds: this player declared a Day of Rest (world_pentagram.c); not chat */
+        } else if (builtin_server_pause_notice(message)) {
+            /* the server's pause started or ended (B2) */
+        } else if (builtin_server_message_notice(message)) {
+            /* Option B: a message single player's game logic added, from the built-in server (D39); not chat */
+        } else if (builtin_server_save_notice(message)) {
+            /* Option B: the built-in server saved the game, or could not (the Save this game asked for, D55) */
+        } else if (builtin_server_online_notice(message)) {
+            /* Option B: the built-in server went Online or offline, or moved its port (the pause menu's Online) */
         } else if (world_sword_net_notice(message)) {
             /* endless worlds: the server puts this player into a raid's hero (world_sword.c); not chat */
         } else if (chat_box_active()) {
+            world_client_test_notice(message); /* (test switch) */
             chat_box_add(-1, message); /* the chat box (chat_box.c) */
         } else {
+            world_client_test_notice(message); /* (test switch) */
             message_add(MsgType_Blank, 0, message);
         }
         return Lb_OK;
+    }
+    if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && (source < MAX_NET_USERS)
+     && builtin_server_save_request((int)source, message)) {
+        return Lb_OK; /* Option B: its owner's Save (D55); not chat */
+    }
+    if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && (source < MAX_NET_USERS)
+     && builtin_server_online_request((int)source, message)) {
+        return Lb_OK; /* Option B: its owner's Online (the pause menu); not chat */
     }
     if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && (source < MAX_NET_USERS) && !anticheat_chat_allowed(source)) {
         server_admin_notice(source, "You are sending messages too fast.");
         return Lb_OK;
     }
-    if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && netstate_dedicated() && (source < MAX_NET_USERS)) {
-        /* roles (server_roles.c): a command a role gives runs here (or is refused, with a notice) and goes no further;
+    if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && netstate_dedicated() && world_rule_roles()
+     && (source < MAX_NET_USERS)) {
+        /* roles (server_roles.c; D62, a rule: not on single player's built-in server): a command a role gives runs here (or is refused, with a notice) and goes no further;
            chat needs the chat permission */
         if ((message[0] == cmd_char) && server_admin_player_command(source, message + 1))
             return Lb_OK;
@@ -236,13 +260,18 @@ static TbError handle_chat_message(NetUserId source, char *read_pos, size_t mess
             return Lb_OK;
         }
     }
+    if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && (source < MAX_NET_USERS) && !world_rule_roles()
+     && (message[0] == cmd_char) && server_admin_world_command(source, message + 1)) {
+        return Lb_OK; /* a world's own command where the server has no roles (single player's built-in server, 2026-12-09) */
+    }
     if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && !netstate_dedicated() && (source < MAX_NET_USERS)
      && (message[0] == '/') && world_mode_active()) {
         /* a hosted endless world has no roles: its "/" lines aren't chat either */
         server_admin_notice(source, "Server commands work on a dedicated server (Keeper Server), not in a hosted world.");
         return Lb_OK;
     }
-    if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && netstate_dedicated() && (message[0] != cmd_char)) {
+    if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && netstate_dedicated() && world_rule_roles()
+     && (message[0] != cmd_char)) {
         const PlayerNumber plyr = (source < MAX_NET_USERS) ? get_user_state(source)->player_id : PLAYER_NONE;
         if (server_admin_user_muted(source)) {
             /* only this player hears it; the others never get the line */
@@ -252,7 +281,7 @@ static TbError handle_chat_message(NetUserId source, char *read_pos, size_t mess
         }
         server_admin_chat(source, plyr, netstate.users[source].name, message);
     }
-    if ((expected_frame_type == NETMSG_GAMEPLAY_UNSEQUENCED) && netstate_is_client()) {
+    if ((expected_frame_type == NETMSG_GAMEPLAY_UNSEQUENCED) && netstate_is_client()) { /* mp: D2 */
         /* thin client: nothing is simulated here, so chat shows at once (console commands run on the server) */
         if (message[0] != cmd_char)
             process_gameplay_chat_message(sender, message, -1, -1);
@@ -413,13 +442,13 @@ TbError process_network_message(NetUserId source, void *server_buf, size_t frame
         return result;
     }
     if (source == SERVER_ID && message_buffer[0] == NETMSG_STATE_TURN) {
-        if (netstate_is_client()) {
+        if (netstate_is_client()) { /* mp: net */
             netstate_client_receive(message_buffer + 1, message_size - 1);
         }
         netstate.sp->readmsg(source, netstate.msg_buffer, 0);
         return Lb_OK;
     }
-    if (source == SERVER_ID && netstate_is_client() && !network_user_is_spectator(netstate.my_id) && message_buffer[0] == NETMSG_RESYNC_DATA) {
+    if (source == SERVER_ID && netstate_is_client() && !network_user_is_spectator(netstate.my_id) && message_buffer[0] == NETMSG_RESYNC_DATA) { /* mp: net */
         netstate.sp->readmsg(source, netstate.msg_buffer, 0);
         return Lb_OK;
     }
@@ -459,7 +488,7 @@ TbError process_network_message(NetUserId source, void *server_buf, size_t frame
     case NETMSG_FRONTEND:
     case NETMSG_STARTUP_SYNC:
     case NETMSG_GAMEPLAY_UNSEQUENCED:
-        if (message_type == NETMSG_GAMEPLAY_UNSEQUENCED && (network_user_is_spectator(netstate.my_id) || netstate_is_client())) {
+        if (message_type == NETMSG_GAMEPLAY_UNSEQUENCED && (network_user_is_spectator(netstate.my_id) || netstate_is_client())) { /* mp: net */
             return Lb_OK;
         }
         return handle_exchange_message(source, server_buf, frame_size, message_type, expected_frame_type, frame_peer_id, read_pos, message_size);
@@ -614,7 +643,7 @@ TbError exchange_frame_block(enum NetMessageType msg_type, void *send_buf, void 
 
 void process_peer_msgs(NetUserId peer_id, void *server_buf, size_t frame_size)
 {
-    if (peer_id == SERVER_ID && network_user_is_spectator(netstate.my_id) && !netstate_is_client()) {
+    if (peer_id == SERVER_ID && network_user_is_spectator(netstate.my_id) && !netstate_is_client()) { /* mp: net */
         network_spectator_receive_turns(server_buf, frame_size);
         return;
     }

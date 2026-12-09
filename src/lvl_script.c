@@ -34,6 +34,14 @@
 #include "lvl_script_commands_old.h"
 #include "lvl_script_commands.h"
 #include "world_stream.h"
+#include "net_state.h"
+#include "dungeon_data.h"
+#include "creature_control.h"
+#include "gui_soundmsgs.h"
+#include "player_computer.h"
+#include "thing_creature.h"
+#include "bflib_sndlib.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -929,7 +937,7 @@ short load_script(long lvnum)
     SYNCDBG(7,"Starting");
 
     // Clear script data
-    gui_set_button_flashing(0, 0);
+    game_ui_flash_button(0, 0); /* (the screens take it: D72) */
     clear_script();
     set_script_current_condition(CONDITION_ALWAYS);
     next_command_reusable = 0;
@@ -1158,13 +1166,72 @@ void process_values(void)
 }
 
 
+/** The level script changed the music (SET_MUSIC, Lua): noted in the game's state, for joined machines, which play it
+ *  themselves (D39, 2026-12-07; this machine played it already). track 0: stopped, -1: the file fname. */
+void script_music_changed(short track, const char *fname)
+{
+    game.script_music_track = track;
+    snprintf(game.script_music_name, sizeof(game.script_music_name), "%s", ((track < 0) && (fname != NULL)) ? fname : "");
+    game.script_music_changes++;
+}
+
+/* Test switch KFX_NET_CUETEST=<turn> (single player or a thin-client server; 2026-12-07): at that turn every human keeper
+   gets one of each sound and cue a joined machine used to miss: its first Imp's drop voice (D26), a fight voice from that
+   Imp, and a battle-won voice from 100 slabs east of it (D36, the second online only), a computer keeper's taunt, panel
+   button 3 flashing for 200 turns (D72), the script timer (a 100-turn countdown on the first human keeper's timer 0, as
+   DISPLAY_COUNTDOWN has it, which ends 100 turns later) and variable displays and music track 5 (D39).
+   KFX_NET_EVENTLOG=1 on the joined machine logs what it took. */
+static void script_cue_test_turn(void)
+{
+    static long at = -1;
+    if (at < 0)
+    {
+        const char *v = getenv("KFX_NET_CUETEST");
+        at = (v != NULL) ? atol(v) : 0;
+    }
+    if ((at <= 0) || (get_gameturn() != (GameTurn)at))
+        return;
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    {
+        struct Dungeon *dungeon = get_dungeon(p);
+        if (!world_player_is_human(p) || dungeon_invalid(dungeon))
+            continue;
+        struct Thing *creatng = thing_get(dungeon->digger_list_start);
+        if (thing_is_creature(creatng))
+        {
+            play_player_creature_sound(p, creatng, CrSnd_Drop, 3, 0, true);
+            output_player_message_far_from_thing(p, creatng, SMsg_CreatureAttacking, MESSAGE_DURATION_FIGHT);
+            struct Coord3d far_pos = creatng->mappos;
+            far_pos.x.val += subtile_coord(300, 0);
+            netstate_event_player_message_far(p, SMsg_BattleWon, MESSAGE_DURATION_BATTLE, &far_pos);
+        }
+        computer_keeper_taunt(p);
+        if ((game.flags_gui & GGUI_ScriptTimer) == 0)
+        {
+            dungeon->turn_timers[0].count = get_gameturn();
+            dungeon->turn_timers[0].state = 1;
+            game.script_timer_player = p;
+            game.script_timer_id = 0;
+            game.script_timer_limit = 100;
+            game.timer_real = false;
+            game.flags_gui |= GGUI_ScriptTimer;
+        }
+        SYNCLOG("Cue test: sounds and cues given to player %d at turn %lu", (int)p, (unsigned long)get_gameturn());
+    }
+    game_ui_flash_button(3, 200);
+    game.flags_gui |= (GGUI_ScriptTimer | GGUI_Variable);
+    play_music_track(5);
+    script_music_changed(5, NULL);
+}
+
 void process_level_script(void)
 {
   SYNCDBG(6,"Starting");
+  script_cue_test_turn();
   struct PlayerInfo *player;
   player = get_my_player();
   TbBool process_script = false;
-  if (game.game_kind == GKind_MultiGame) {
+  if (world_rule_stock_multiplayer()) { /* (D71, a rule) */
       process_script = true;
   }
   if (player->victory_state == VicS_Undecided) {
@@ -1183,6 +1250,20 @@ void process_level_script(void)
       process_win_and_lose_conditions();
     //  show_onscreen_msg(8, "Flags %d %d %d %d %d %d", game.dungeon[0].script_flags[0],game.dungeon[0].script_flags[1],
     //    game.dungeon[0].script_flags[2],game.dungeon[0].script_flags[3],game.dungeon[0].script_flags[4],game.dungeon[0].script_flags[5]);
+  }
+  /* D39 (2026-12-07): the script timer's display ends when its count is over. A screen ends it as it draws
+     (draw_script_timer); a joined machine's flag is the server's (streamed), so a thin-client server ends it here */
+  if (netstate_is_server() && ((game.flags_gui & GGUI_ScriptTimer) != 0) && (game.script_timer_id < TURN_TIMERS_COUNT))
+  {
+      struct Dungeon* dungeon = get_dungeon(game.script_timer_player);
+      if (!dungeon_invalid(dungeon))
+      {
+          const unsigned long limit = game.script_timer_limit;
+          const unsigned long count = dungeon->turn_timers[game.script_timer_id].count;
+          const int nturns = (limit > 0) ? limit - (get_gameturn() - count) : get_gameturn() - count; /* (as draw_script_timer) */
+          if (nturns < 0)
+              game.flags_gui &= ~GGUI_ScriptTimer;
+      }
   }
   SYNCDBG(19,"Finished");
 }

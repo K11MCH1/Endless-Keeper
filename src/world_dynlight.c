@@ -273,3 +273,79 @@ void world_dynlight_iso(const struct Camera *cam, long view_cells)
     if ((getenv("KFX_DYNLIGHT_DEBUG") != NULL) && ((dl_frame % 120) == 0))
         JUSTMSG("Dynamic light: %d lights handed over", added);
 }
+
+/* VOLUMETRIC_FOG (2026-12-06): the strongest engine lights near the camera, for the fog to be lit by, 8 floats each:
+   x, y (subtiles from ox, oy), z (cubes), reach (subtiles), colour, strength. Their colours as the dynamic lighting's,
+   looked up here as well (it may be off). The lava glows are left out: the fog map's lava glows by itself. */
+int world_dynlight_fog_pick(const struct Camera *cam, long view_cells, long ox, long oy, float *out, int max)
+{
+    if ((cam == NULL) || (out == NULL) || (max <= 0))
+        return 0;
+    if (max > 16)
+        max = 16;
+    dl_frame++;
+    if (dl_frame == 0)
+    {
+        memset(light_stamp, 0, sizeof(light_stamp));
+        dl_frame = 1;
+    }
+    const double cx = (double)cam->mappos.x.val, cy = (double)cam->mappos.y.val;
+    long reach_slb = view_cells / STL_PER_SLB + 4;
+    if (reach_slb < 8) reach_slb = 8;
+    if (reach_slb > 40) reach_slb = 40;
+    const double reach = (double)(reach_slb * STL_PER_SLB * COORD_PER_STL);
+    colour_class(TCls_Object, cx, cy, reach + 3000.0);
+    colour_class(TCls_Shot, cx, cy, reach + 3000.0);
+    colour_class(TCls_Effect, cx, cy, reach + 3000.0);
+    colour_class(TCls_Creature, cx, cy, reach + 3000.0);
+    const double secs = (double)LbTimerClock() / 1000.0;
+    const float a11 = (float)fmod(secs * 11.0, 2.0 * M_PI), a23 = (float)fmod(secs * 23.0, 2.0 * M_PI);
+    float score[16];
+    int count = 0;
+    for (int i = 1; i < LIGHTS_COUNT; i++)
+    {
+        const struct Light *lgt = &game.lish.lights[i];
+        if (((lgt->flags & LgtF_Allocated) == 0) || (lgt->radius == 0) || (lgt->intensity == 0))
+            continue;
+        const double lx = (double)lgt->mappos.x.val, ly = (double)lgt->mappos.y.val;
+        const double dx = lx - cx, dy = ly - cy;
+        if ((fabs(dx) > reach + lgt->radius) || (fabs(dy) > reach + lgt->radius))
+            continue;
+        float c[3] = { 1.0f, 0.78f, 0.5f };
+        float k = (float)lgt->intensity / 40.0f;
+        k = (k < 0.3f) ? 0.3f : (k > 1.3f) ? 1.3f : k;
+        if (light_stamp[i] == dl_frame)
+        {
+            memcpy(c, light_colour[i], sizeof(c));
+            if (light_flicker[i])
+                k *= 0.9f + 0.06f * sinf(a11 + (float)i * 1.7f) + 0.04f * sinf(a23 + (float)i * 0.9f);
+        }
+        /* the most light near the middle of the view */
+        const double rad = (double)lgt->radius * 1.15;
+        const float s = (float)((double)k * rad / (rad + sqrt(dx * dx + dy * dy)));
+        int at = count;
+        while ((at > 0) && (score[at - 1] < s))
+            at--;
+        if (at >= max)
+            continue;
+        const int last = (count < max) ? count : max - 1;
+        for (int j = last; j > at; j--)
+        {
+            score[j] = score[j - 1];
+            memcpy(&out[8 * j], &out[8 * (j - 1)], 8 * sizeof(float));
+        }
+        score[at] = s;
+        float *o = &out[8 * at];
+        o[0] = (float)(lx / COORD_PER_STL - (double)ox);
+        o[1] = (float)(ly / COORD_PER_STL - (double)oy);
+        o[2] = (float)lgt->mappos.z.val / (float)COORD_PER_STL;
+        o[3] = (float)(rad / COORD_PER_STL);
+        o[4] = c[0];
+        o[5] = c[1];
+        o[6] = c[2];
+        o[7] = k;
+        if (count < max)
+            count++;
+    }
+    return count;
+}

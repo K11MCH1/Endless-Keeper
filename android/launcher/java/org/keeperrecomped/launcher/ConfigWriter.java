@@ -75,6 +75,7 @@ final class ConfigWriter {
         v.put("WATER_SHADER", s.get("water_shader"));
         v.put("ICE_SHADER", s.get("ice_shader"));
         v.put("ICE_EDGES", s.get("ice_edges"));
+        v.put("VOLUMETRIC_FOG", s.get("volumetric_fog"));
         v.put("CREATURE_MODELS", s.get("creature_models"));
         v.put("SPRITE_UPSCALING", "UPSCALED".equals(s.get("sprite_upscaling")) ? "UPSCALED" : "ORIGINAL");
         v.put("WINDOW_STYLE", "CLASSIC".equals(s.get("window_style")) ? "CLASSIC" : "MODERN");

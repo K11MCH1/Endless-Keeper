@@ -82,6 +82,10 @@ void sound_restore_id_redirect_snapshot(void);
 void set_music_volume(SoundVolume);
 TbBool play_music(const char * fname);
 TbBool play_music_fgroup(short fgroup, const char * fname);
+/** endless (2026-12-08): as play_music_fgroup, played once, not looped (music_ended says when it is over). */
+TbBool play_music_fgroup_once(short fgroup, const char * fname);
+/** endless (2026-12-08): the music played to its end (or was stopped): not playing and not paused. */
+TbBool music_ended(void);
 TbBool play_music_track(int);
 void pause_music(void);
 void resume_music(void);

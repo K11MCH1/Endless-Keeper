@@ -43,6 +43,8 @@ struct WnetServer {
     int players;
     int max;
     int ping_ms;               /* -1: no answer yet */
+    int fav;                   /* a world the player added (the World List's Add World): its number, 1 up; 0: not one */
+    TbBool offline;            /* a world the player added that doesn't answer: greyed in the list, "World offline" */
 };
 
 struct WnetChatLine {
@@ -80,6 +82,15 @@ unsigned long wnet_menu_chat_serial(void);
 void wnet_menu_say(const char *text);
 /** Test content for the World List (KFX_WORLD_MENU step f): a busy hub's worlds, names and chat. */
 void wnet_menu_test_feed(void);
+/* Worlds the player added by address (the World List's Add World, 2026-12-07; the save folder's favourite_worlds.txt,
+   "address<TAB>name" lines): first in the list; each asked for its name and players on its game port every 2 s while
+   the list is open, as the worlds on this network are; "Unknown World" until it has answered once (its name is kept),
+   offline - greyed - while it doesn't answer. */
+/** Adds host[:port] (port 5556 when none): its number (1 up; an address already listed gives its own), 0 when the
+ *  address can't be read or the list of added worlds is full. */
+int wnet_menu_favourite_add(const char *address);
+/** Takes the world added by hand with that number off the list. */
+TbBool wnet_menu_favourite_remove(int fav);
 
 /* Parties (2026-11-09): two players in the menu group up, ahead of playing together. The hub relays the invites and
    keeps the parties; a party ends when either player leaves it or the World List. Only parties of two for now. */

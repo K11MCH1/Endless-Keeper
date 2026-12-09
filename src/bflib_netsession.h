@@ -52,6 +52,8 @@ enum NetJoinRejection {
     NetJoin_Kicked = 12,     /* a dedicated server's admin: "You were kicked." */
     NetJoin_Banned = 13,     /* "You were banned from this server." */
     NetJoin_BannedJoin = 14, /* a banned player joining again */
+    NetJoin_WorldOffline = 15, /* a built-in server's owner took the world offline: "The world went offline." (its own
+                                  code: the farewell's words are lost when the drop comes right behind them) */
     NetJoin_Count,
 };
 

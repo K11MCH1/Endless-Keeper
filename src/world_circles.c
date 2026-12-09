@@ -793,12 +793,30 @@ void world_circles_turn(void)
             if (world_player_is_human(p))
                 wc_tell_client(p, 'Q', world_circles_breached(p));
     }
+    /* and a keeper first seen seated, within a second (2026-12-09, audit 08-2): after a load or a join its map's circle
+       names were the first circle's for up to 30 s, until the turn above came */
+    static uint8_t told[PLAYERS_MAX];
+    static GameTurn told_turn;
+    if (game.play_gameturn < told_turn)
+        memset(told, 0, sizeof(told)); /* (another world, or a load) */
+    told_turn = game.play_gameturn;
+    if (netstate_is_server() && ((game.play_gameturn % 20) == 11))
+    {
+        for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
+        {
+            const NetUserId u = get_player_primary_user(get_player(p));
+            const TbBool seated = world_player_is_human(p) && (u > SERVER_ID) && (u < MAX_NET_USERS);
+            if (seated && !told[p])
+                wc_tell_client(p, 'Q', world_circles_breached(p));
+            told[p] = seated ? 1 : 0;
+        }
+    }
 }
 
 /** The circles the keeper at this machine has breached. */
 static int wc_local_breached(void)
 {
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: server */
         return max(1, wc_client_breached);
     return world_circles_breached(my_player_number);
 }

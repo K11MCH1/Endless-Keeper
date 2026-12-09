@@ -36,6 +36,7 @@
 #include "config_crtrstates.h"
 #include "config_keeperfx.h"
 #include "net_game.h"
+#include "net_state.h"
 #include "thing_stats.h"
 #include "thing_physics.h"
 #include "thing_objects.h"
@@ -5519,7 +5520,13 @@ int32_t anger_process_creature_anger(struct Thing *creatng, const struct Creatur
             }
         }
     }
-    if (is_my_player_number(creatng->owner)) {
+    /* mp: D36 - this runs each turn for every angry creature. This machine's keeper hears it as before (played_recently
+       drops the repeats); a server sends a joined keeper's (a dedicated server's own seat is a joined player's too)
+       at most once every 64 turns a creature, or the turn's events would fill up */
+    TbBool tell_anger = is_my_player_number(creatng->owner) && !netstate_dedicated();
+    if (netstate_is_server() && (((get_gameturn() + creatng->index) & 63) == 0) && world_player_is_human(creatng->owner))
+        tell_anger = true;
+    if (tell_anger) {
         SoundSmplTblID message = SMsg_CreatrAngryAnyReason;
         switch (anger_motive) {
         case AngR_NotPaid:
@@ -5541,7 +5548,7 @@ int32_t anger_process_creature_anger(struct Thing *creatng, const struct Creatur
             ERRORLOG("The %s owned by player %d is angry but has no motive (%d).",thing_model_name(creatng),(int)creatng->owner,(int)anger_motive);
             break;
         }
-        output_message(message, MESSAGE_DURATION_CRTR_MOOD);
+        output_player_message(creatng->owner, message, MESSAGE_DURATION_CRTR_MOOD);
     }
     if (creature_is_doing_anger_job(creatng)) {
         return 0;

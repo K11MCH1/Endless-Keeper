@@ -15,6 +15,7 @@
 #include "kfx/renderer/RenderScale.h"
 #include "config_keeperfx.h"   // supersampling_percent, anti_aliasing_on
 #include "world_grade.h"       // world_grade_current, world_grade_heat_tiles
+#include "world_fog.h"         // world_fog_map (VOLUMETRIC_FOG)
 #include <chrono>
 #include <SDL3/SDL.h>                          // SDL_GetTicks (the sprite pages)
 #include "kfx/renderer/RendererThread.h"   // ASSERT_GAME_THREAD/ASSERT_RENDER_THREAD
@@ -702,6 +703,22 @@ bool GLWorldViewRenderer::init_post_shaders()
         if (!m_mesh_ok)
             WARNLOG("GLWorldViewRenderer: creature model program unavailable -- creatures stay sprites");
     }
+    {
+        /* VOLUMETRIC_FOG: optional, the fog stays off without them */
+        GpuProgramDesc desc;
+        desc.vertex_src = LENS_COMPOSITE_VERTEX_SHADER;
+        desc.fragment_src = POST_VFOG_FRAGMENT_SHADER;
+        desc.debug_name = "post_vfog";
+        m_post_vfog_handle = m_resource_mapper->RequestCreateProgram(desc);
+        GpuProgramDesc cdesc;
+        cdesc.vertex_src = LENS_COMPOSITE_VERTEX_SHADER;
+        cdesc.fragment_src = POST_VFOG_COMPOSITE_FRAGMENT_SHADER;
+        cdesc.debug_name = "post_vfog_comp";
+        m_post_vfog_comp_handle = m_resource_mapper->RequestCreateProgram(cdesc);
+        if ((m_resource_mapper->ResolveProgram(m_post_vfog_handle) == nullptr) ||
+            (m_resource_mapper->ResolveProgram(m_post_vfog_comp_handle) == nullptr))
+            WARNLOG("GLWorldViewRenderer: volumetric fog programs unavailable -- VOLUMETRIC_FOG stays off");
+    }
     for (int i = 0; i < 7; i++)
     {
         GpuProgramDesc desc;
@@ -820,9 +837,9 @@ void GLWorldViewRenderer::EnsurePostTargets()
         }
     }
     if ((depth_shadows_level > 0) || (wall_rims_level > 0) || (rough_edges_level > 0) || (hide_tile_grid_level > 0) ||
-        (dark_wall_sides_level > 0))
+        (dark_wall_sides_level > 0) || (volumetric_fog_level > 0))
     {
-        /* depth effects: the tiles' world places, at the world target's size */
+        /* depth effects, volumetric fog: the tiles' world places, at the world target's size */
         const int fw = (m_rt_ss_w > 0) ? m_rt_ss_w : sw, fh = (m_rt_ss_h > 0) ? m_rt_ss_h : sh;
         if ((m_gbuf_rt_handle == kInvalidGpuResource) || (m_gbuf_gt_w != fw) || (m_gbuf_gt_h != fh))
         {
@@ -847,8 +864,33 @@ void GLWorldViewRenderer::EnsurePostTargets()
     m_rt_dfx_waves = rough_edges_level;
     m_rt_dfx_grid = hide_tile_grid_level;
     m_rt_dfx_gaps = dark_wall_sides_level;
+    m_rt_vfog = 0;
+    if (volumetric_fog_level > 0)
+    {
+        /* the march's own target, half the world target's size */
+        const int fw = (m_rt_ss_w > 0) ? m_rt_ss_w : sw, fh = (m_rt_ss_h > 0) ? m_rt_ss_h : sh;
+        const int hw = (fw + 1) / 2, hh = (fh + 1) / 2;
+        if ((m_vfog_rt_handle == kInvalidGpuResource) || (m_vfog_gt_w != hw) || (m_vfog_gt_h != hh))
+        {
+            GpuRenderTargetDesc desc;
+            desc.width = hw;
+            desc.height = hh;
+            desc.attachments = { { GpuTextureFormat::RGBA16F, false } };
+            desc.debug_name = "volumetric_fog";
+            if (m_vfog_rt_handle == kInvalidGpuResource)
+                m_vfog_rt_handle = m_resource_mapper->RequestCreateRenderTarget(desc);
+            else
+                m_vfog_rt_handle = m_resource_mapper->RequestReloadRenderTarget(m_vfog_rt_handle, desc);
+            m_vfog_gt_w = hw;
+            m_vfog_gt_h = hh;
+            SYNCLOG("Volumetric fog: level %d over the 3D view (marched at %dx%d)", (int)volumetric_fog_level, hw, hh);
+        }
+        m_rt_vfog = volumetric_fog_level;
+        update_fog_map();
+    }
     if ((depth_fog_level > 0) || (heat_shimmer_level > 0) || (dynamic_light_level > 0) || (depth_shadows_level > 0) ||
-        (wall_rims_level > 0) || (rough_edges_level > 0) || (hide_tile_grid_level > 0) || (dark_wall_sides_level > 0))
+        (wall_rims_level > 0) || (rough_edges_level > 0) || (hide_tile_grid_level > 0) || (dark_wall_sides_level > 0) ||
+        (volumetric_fog_level > 0))
     {
         const int fw = (m_rt_ss_w > 0) ? m_rt_ss_w : sw, fh = (m_rt_ss_h > 0) ? m_rt_ss_h : sh;
         if ((m_fog_rt_handle == kInvalidGpuResource) || (m_fog_gt_w != fw) || (m_fog_gt_h != fh))
@@ -941,7 +983,7 @@ void GLWorldViewRenderer::EnsurePostTargets()
     }
     /* colour grading (the biome under the camera, eased), vignette, grain; the fog's colour */
     m_rt_grade_on = (colour_grading_on != 0);
-    if (m_rt_grade_on || (m_rt_fog > 0))
+    if (m_rt_grade_on || (m_rt_fog > 0) || (m_rt_vfog > 0))
     {
         struct WorldGrade g;
         world_grade_current(&g);
@@ -1351,13 +1393,17 @@ bool GLWorldViewRenderer::BeginDepthFx(bool wanted, bool supersampled)
 {
     ASSERT_RENDER_THREAD();
     m_rt_dfx = false;
+    m_rt_vfog_ready = false;
+    m_rt_dfx_any = (m_rt_dfx_shadows > 0) || (m_rt_dfx_rims > 0) || (m_rt_dfx_waves > 0) || (m_rt_dfx_grid > 0) ||
+                   (m_rt_dfx_gaps > 0);
+    const bool vfog = (m_rt_vfog > 0) && (m_rt_vfog_data[0] > 0.5f) && m_resource_mapper &&
+                      (ResolveShaderId(m_post_vfog_handle) != 0) && (ResolveShaderId(m_post_vfog_comp_handle) != 0);
     if (!wanted ||
-        ((m_rt_dfx_shadows <= 0) && (m_rt_dfx_rims <= 0) && (m_rt_dfx_waves <= 0) && (m_rt_dfx_grid <= 0) &&
-         (m_rt_dfx_gaps <= 0)) ||
+        (!m_rt_dfx_any && !vfog) ||
         !m_resource_mapper ||
         (m_full_screen_w <= 0) ||
         (m_full_screen_h <= 0) ||
-        (ResolveShaderId(m_gbuf_prog_handle) == 0) || (ResolveShaderId(m_post_dfx_handle) == 0) ||
+        (ResolveShaderId(m_gbuf_prog_handle) == 0) || (m_rt_dfx_any && (ResolveShaderId(m_post_dfx_handle) == 0)) ||
         (m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle) == nullptr))
         return false;
     int tw = m_full_screen_w, th = m_full_screen_h;
@@ -1404,8 +1450,9 @@ void GLWorldViewRenderer::ApplyDepthFx(int, int, int, int, const std::vector<Wor
         tw = ss->width;
         th = ss->height;
     }
-    if ((gprog == 0) || (pprog == 0) || (world_geom == nullptr) || (quad_geom == nullptr) || (copy == nullptr) ||
-        (gbuf == nullptr) || (copy->width != tw) || (gbuf->width != tw) || (copy->height != th) || (gbuf->height != th))
+    if ((gprog == 0) || (m_rt_dfx_any && (pprog == 0)) || (world_geom == nullptr) || (quad_geom == nullptr) ||
+        (copy == nullptr) || (gbuf == nullptr) || (copy->width != tw) || (gbuf->width != tw) || (copy->height != th) ||
+        (gbuf->height != th))
         return;
     const GLboolean blend = glIsEnabled(GL_BLEND);
     const GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
@@ -1430,6 +1477,20 @@ void GLWorldViewRenderer::ApplyDepthFx(int, int, int, int, const std::vector<Wor
     for (const auto& cmd : m_rt_draw_cmds)
         if ((cmd.type == DrawCmd::CMD_TILES) && (cmd.vert_count > 0))
             glDrawArrays(GL_TRIANGLES, cmd.vert_start, cmd.vert_count);
+    m_rt_vfog_ready = (m_rt_vfog > 0);   /* (the volumetric fog marches from them after the world pass) */
+    if (!m_rt_dfx_any)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, target);
+        glUseProgram(ResolveShaderId(m_shader_handle));
+        glBindVertexArray(world_geom->vao);
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        glDepthMask(GL_TRUE);
+        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+        if (blend) glEnable(GL_BLEND);
+        if (depth_test) glEnable(GL_DEPTH_TEST);
+        return;
+    }
     /* 2: the view so far, copied; the effects drawn over it from both */
     glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy->fbo);
@@ -1475,6 +1536,136 @@ void GLWorldViewRenderer::ApplyDepthFx(int, int, int, int, const std::vector<Wor
     glDepthMask(GL_TRUE);
     glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
     if (scissor) glEnable(GL_SCISSOR_TEST);
+    if (blend) glEnable(GL_BLEND);
+    if (depth_test) glEnable(GL_DEPTH_TEST);
+}
+
+void GLWorldViewRenderer::vfog_values(float& steps, float& shadow, float& density, float& debug) const
+{
+    static const float s[4] = { 0.0f, 10.0f, 16.0f, 24.0f };
+    static const float sh[4] = { 0.0f, 0.0f, 2.0f, 3.0f };
+    static const float d[4] = { 0.0f, 0.5f, 0.6f, 0.7f };
+    const int lv = (m_rt_vfog >= 0 && m_rt_vfog <= 3) ? m_rt_vfog : 0;
+    steps = s[lv];
+    shadow = sh[lv];
+    density = d[lv];
+    static const float dbg = (getenv("KFX_VFOG_DEBUG") != nullptr) ? (float)atoi(getenv("KFX_VFOG_DEBUG")) : 0.0f;
+    debug = dbg;
+}
+
+void GLWorldViewRenderer::SetVolumetricFog(const float* d, int n)
+{
+    if ((m_world_write_cmds == nullptr) || (d == nullptr))
+        return;
+    const int k = (n < 72) ? n : 72;
+    memcpy(m_world_write_cmds->vfog, d, (size_t)k * sizeof(float));
+}
+
+void GLWorldViewRenderer::ApplyVolumetricFog(bool supersampled)
+{
+    ASSERT_RENDER_THREAD();
+    const bool ready = m_rt_vfog_ready;
+    m_rt_vfog_ready = false;
+    if (!ready || (m_rt_vfog <= 0) || (m_rt_vfog_data[0] < 0.5f) || !m_resource_mapper || (m_full_screen_w <= 0) ||
+        (m_full_screen_h <= 0))
+        return;
+    const GLuint mprog = ResolveShaderId(m_post_vfog_handle);
+    const GLuint cprog = ResolveShaderId(m_post_vfog_comp_handle);
+    const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
+    const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fog_rt_handle);
+    const GLRenderTarget* gbuf = m_resource_mapper->ResolveRenderTarget(m_gbuf_rt_handle);
+    const GLRenderTarget* half = m_resource_mapper->ResolveRenderTarget(m_vfog_rt_handle);
+    const GLTexture* fmap = (m_fogmap_handle != kInvalidGpuResource) ? m_resource_mapper->ResolveTexture(m_fogmap_handle)
+                                                                     : nullptr;
+    GLuint target = m_resource_mapper->GetScreenFramebuffer();
+    int tw = m_full_screen_w, th = m_full_screen_h;
+    if (supersampled)
+    {
+        const GLRenderTarget* ss = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
+        if (ss == nullptr)
+            return;
+        target = ss->fbo;
+        tw = ss->width;
+        th = ss->height;
+    }
+    if ((mprog == 0) || (cprog == 0) || (quad_geom == nullptr) || (copy == nullptr) || copy->color_attachments.empty() ||
+        (gbuf == nullptr) || gbuf->color_attachments.empty() || (half == nullptr) || half->color_attachments.empty() ||
+        (fmap == nullptr) || (copy->width != tw) || (copy->height != th) || (gbuf->width != tw) || (gbuf->height != th))
+        return;
+    const GLboolean blend = glIsEnabled(GL_BLEND);
+    const GLboolean depth_test = glIsEnabled(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    /* 1: the view so far, copied (the mist takes its light from it, then is laid over it) */
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy->fbo);
+    glBlitFramebuffer(0, 0, tw, th, 0, 0, tw, th, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    /* 2: the march, at half size */
+    glBindFramebuffer(GL_FRAMEBUFFER, half->fbo);
+    glViewport(0, 0, half->width, half->height);
+    glUseProgram(mprog);
+    glBindVertexArray(quad_geom->vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, gbuf->color_attachments[0]);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, fmap->id);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, copy->color_attachments[0]);
+    float steps = 0.0f, shadow = 0.0f, density = 0.0f, debug = 0.0f;
+    vfog_values(steps, shadow, density, debug);
+    const float* d = m_rt_vfog_data;
+    glUniform1i(glGetUniformLocation(mprog, "u_gbuf"), 0);
+    glUniform1i(glGetUniformLocation(mprog, "u_fogmap"), 1);
+    glUniform1i(glGetUniformLocation(mprog, "u_scene"), 2);
+    glUniform2f(glGetUniformLocation(mprog, "u_dst_size"), (float)half->width, (float)half->height);
+    glUniform2f(glGetUniformLocation(mprog, "u_src_size"), (float)tw, (float)th);
+    glUniform3f(glGetUniformLocation(mprog, "u_eye"), d[1], d[2], d[3]);
+    glUniform2f(glGetUniformLocation(mprog, "u_map_origin"), d[4], d[5]);
+    glUniform2f(glGetUniformLocation(mprog, "u_origin"), m_rt_depth_origin[0], m_rt_depth_origin[1]);
+    glUniform1f(glGetUniformLocation(mprog, "u_time"), m_rt_time);
+    glUniform1f(glGetUniformLocation(mprog, "u_density"), density);
+    glUniform1f(glGetUniformLocation(mprog, "u_steps"), steps);
+    glUniform1f(glGetUniformLocation(mprog, "u_shadow"), shadow);
+    glUniform3f(glGetUniformLocation(mprog, "u_ambient"), m_rt_fog_colour[0], m_rt_fog_colour[1], m_rt_fog_colour[2]);
+    glUniform1f(glGetUniformLocation(mprog, "u_nlights"), d[6]);
+    for (int i = 0; i < 8; i++)
+    {
+        char name[8];
+        snprintf(name, sizeof(name), "u_lp%d", i);
+        glUniform4f(glGetUniformLocation(mprog, name), d[8 + 8 * i], d[9 + 8 * i], d[10 + 8 * i], d[11 + 8 * i]);
+        snprintf(name, sizeof(name), "u_lc%d", i);
+        glUniform4f(glGetUniformLocation(mprog, name), d[12 + 8 * i], d[13 + 8 * i], d[14 + 8 * i], d[15 + 8 * i]);
+    }
+    glUniform1f(glGetUniformLocation(mprog, "u_debug"), debug);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    /* 3: laid over the view */
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    glViewport(0, 0, tw, th);
+    glUseProgram(cprog);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glBindTexture(GL_TEXTURE_2D, half->color_attachments[0]);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, copy->color_attachments[0]);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, gbuf->color_attachments[0]);
+    glUniform1i(glGetUniformLocation(cprog, "u_scene"), 0);
+    glUniform1i(glGetUniformLocation(cprog, "u_vfog"), 1);
+    glUniform1i(glGetUniformLocation(cprog, "u_gbuf"), 2);
+    glUniform2f(glGetUniformLocation(cprog, "u_dst_size"), (float)tw, (float)th);
+    glUniform2f(glGetUniformLocation(cprog, "u_half_size"), (float)half->width, (float)half->height);
+    glUniform1f(glGetUniformLocation(cprog, "u_debug"), debug);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glUseProgram(0);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDepthMask(GL_TRUE);
     if (blend) glEnable(GL_BLEND);
     if (depth_test) glEnable(GL_DEPTH_TEST);
 }
@@ -3760,6 +3951,7 @@ void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
     m_rt_depth_world = cmds.depth_world;
     m_rt_depth_origin[0] = cmds.depth_origin[0];
     m_rt_depth_origin[1] = cmds.depth_origin[1];
+    memcpy(m_rt_vfog_data, cmds.vfog, sizeof(m_rt_vfog_data));
     m_rt_particles = &cmds.particle_verts;
     m_rt_meshes = &cmds.mesh_cmds;
     gpu_execute_passes(m_rt_vp_x, vp_y_gl, m_rt_screen_w, m_rt_screen_h, cmds.tile_verts);
@@ -4713,6 +4905,55 @@ static bool load_ice_tex_file(std::vector<uint8_t>& px, int& size, int& layers)
     }
     SYNCLOG("Ice shader: textures %dx%d, %d layers", size, size, layers);
     return true;
+}
+
+/* VOLUMETRIC_FOG (game thread, each frame): the slabs round the camera into m_fogmap (world_fog_map; a slab a texel,
+   wrapping, two layers), made whole when the camera has gone far, else a band of rows a frame looked at again; to the
+   graphics card when changed, at most every few frames */
+void GLWorldViewRenderer::update_fog_map()
+{
+    const int n = 256, half = 96, band = 16;
+    const size_t layer = (size_t)n * n * 4;
+    if (m_fogmap.empty())
+        m_fogmap.assign(layer * 2, 0);
+    /* (the camera's slab from its subtile: engine_ground_cam_slb_x is set only with the ground effects on) */
+    const long cx = (engine_world_ox >= 0) ? engine_world_ox / 3 : -((2 - engine_world_ox) / 3);
+    const long cy = (engine_world_oy >= 0) ? engine_world_oy / 3 : -((2 - engine_world_oy) / 3);
+    long y0, y1;
+    if (!m_fogmap_made || (labs(cx - m_fogmap_cx) > 40) || (labs(cy - m_fogmap_cy) > 40))
+    {
+        m_fogmap_made = true;
+        m_fogmap_cx = cx;
+        m_fogmap_cy = cy;
+        m_fogmap_row = 0;
+        y0 = cy - half;
+        y1 = cy + half;
+    } else
+    {
+        y0 = cy - half + m_fogmap_row;
+        y1 = y0 + band;
+        m_fogmap_row = (m_fogmap_row + band) % (2 * half);
+    }
+    if (world_fog_map(m_fogmap.data(), m_fogmap.data() + layer, n, cx - half, cx + half, y0, y1) > 0)
+        m_fogmap_dirty = true;
+    if (m_fogmap_wait > 0)
+        m_fogmap_wait--;
+    if (!m_fogmap_dirty || (m_fogmap_wait > 0) || (m_resource_mapper == nullptr))
+        return;
+    GpuTextureDesc desc;
+    desc.width = n;
+    desc.height = n;
+    desc.array_layers = 2;
+    desc.format = GpuTextureFormat::RGBA8;
+    desc.min_filter = GpuTextureFilter::Linear;
+    desc.mag_filter = GpuTextureFilter::Linear;
+    desc.wrap = GpuTextureWrap::Repeat;
+    desc.debug_name = "fog_map";
+    desc.initial_pixels = m_fogmap;
+    m_fogmap_handle = (m_fogmap_handle == kInvalidGpuResource) ? m_resource_mapper->RequestCreateTexture(desc)
+                                                               : m_resource_mapper->RequestReloadTexture(m_fogmap_handle, desc);
+    m_fogmap_dirty = false;
+    m_fogmap_wait = 4;
 }
 
 /* ICE_SHADER edges (game thread, each frame): the ice and snow slabs round the camera into m_gmask (a slab a texel,

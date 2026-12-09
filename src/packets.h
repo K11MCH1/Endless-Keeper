@@ -151,7 +151,7 @@ enum TbPacketAction {
         PckA_SetComputerKind,
         PckA_GoSpectator,//110
         PckA_DumpHeldThingToOldPos,
-        PckA_UnusedSlot112,
+        PckA_BuiltinSpeed, /* single player's built-in server: the owner's game speed (Option B; was unused) */
         PckA_UnusedSlot113,
         PckA_PwrSOEDis,
         PckA_EventBoxActivate,//115
@@ -287,6 +287,7 @@ struct PlayerInfo;
 struct CatalogueEntry;
 
 extern TbBool unpausing_in_progress;
+TbBool pause_end_on_its_way(void);
 
 
 /**
@@ -381,6 +382,9 @@ enum PacketExchangeResult {
 };
 
 enum PacketExchangeResult exchange_packets(void);
+TbBool packets_take_spectator_wait(void);
+void local_view_settings_sent(const struct Packet *pckt); /* D20: a joined machine's own view settings (packets.c) */
+void local_view_settings_turn(int applied);
 void process_packets(void);
 TbBool is_desync_warning_active(void);
 void set_local_packet_turn(void);

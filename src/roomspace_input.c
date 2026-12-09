@@ -292,6 +292,16 @@ static TbBool get_predicted_roomspace(const struct Packet *pckt, GameTurnDelta p
         MapSubtlCoord stl_y = coord_subtile(pckt->pos_y);
         ustate->render_roomspace.drag_start_x = room_drag_start_slb_x;
         ustate->render_roomspace.drag_start_y = room_drag_start_slb_y;
+        static int old = -1; /* test switch KFX_ROOMDRAG_OLD=1: as before 2026-12-06, for comparing */
+        if (old < 0)
+            old = (getenv("KFX_ROOMDRAG_OLD") != NULL) ? 1 : 0;
+        if (!old && netstate_is_client() && ((ustate->work_state == PSt_BuildRoom) || (ustate->work_state == PSt_Sell))) { /* mp: D32 */
+            /* a thin client's render_roomspace is its own (not streamed) and is put back after each prediction, so its
+               drag_mode stayed off and the drag's start went to the cursor every frame: the green box never grew while
+               the button was held (2026-12-06). On while a button is held, as the server has it (packets_input.c:
+               drag_mode = one_click_lock_cursor, which the held button sets). */
+            ustate->render_roomspace.drag_mode = ((pckt->control_flags & (PCtr_HeldAnyButton | PCtr_LBtnRelease)) != 0);
+        }
         if (ustate->work_state == PSt_BuildRoom) {
             update_dungeon_build_roomspace_preview(user, stl_x, stl_y);
         } else if (ustate->work_state == PSt_Sell) {
@@ -329,7 +339,7 @@ static void apply_dig_tag_selection(struct Packet *pckt, struct UserState *predi
     if (!apply_selection) {
         return;
     }
-    dig_tags.turn = netstate_is_client() ? get_gameturn() : pckt->turn; /* a thin client's packet turn is an input number */
+    dig_tags.turn = netstate_is_client() ? get_gameturn() : pckt->turn; /* a thin client's packet turn is an input number */ /* mp: D30 */
     int changed_slab_count = apply_roomspace_dig_tag_selection(my_player_number, roomspace, dig_cursor.previous_slb_x, dig_cursor.previous_slb_y, predicted_ustate->roomspace_highlight_mode, &dig_tags);
     if (changed_slab_count > 0) {
         /* 8 bits each; normal maps are narrower than 256 slabs, the chunked world sends the low bits (and
@@ -378,7 +388,7 @@ void update_dig_tag_input(void)
         dig_cursor.cursor_locked = false;
         dig_cursor.cursor_state = cursor_context;
     }
-    const struct Packet *previous_pckt = netstate_is_client() ? netstate_client_last_input() : get_history_packet(get_local_user(), pckt->turn - 1);
+    const struct Packet *previous_pckt = netstate_is_client() ? netstate_client_last_input() : get_history_packet(get_local_user(), pckt->turn - 1); /* mp: D30 */
     if (click || dig_input_is_blocked(previous_pckt)) {
         dig_cursor.previous_slb_x = slb_x;
         dig_cursor.previous_slb_y = slb_y;
@@ -412,7 +422,7 @@ void update_dig_tag_input(void)
  *  map's flags as they are. For the views that read the map's flags directly (front view, minimap, parchment). */
 unsigned char dig_marks_display_flags(MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned char map_flags)
 {
-    if (!netstate_is_client())
+    if (!netstate_is_client()) /* mp: D30 */
         return map_flags;
     return get_dig_prediction_render_flags(stl_x, stl_y, map_flags);
 }
@@ -425,7 +435,7 @@ unsigned char get_dig_prediction_render_flags(MapSubtlCoord stl_x, MapSubtlCoord
         return base_map_flags;
     }
     unsigned char predicted_dig_tag_mode = 0;
-    if (netstate_is_client()) {
+    if (netstate_is_client()) { /* mp: D30 */
         /* the map's mark bits are the server's own player's: this player's marks are its dig tasks */
         base_map_flags &= ~(SlbAtFlg_TaggedValuable | SlbAtFlg_Unexplored);
         const SlabCodedCoords slb_num = get_slab_number(slb_x, slb_y);
@@ -454,14 +464,14 @@ unsigned char get_dig_prediction_render_flags(MapSubtlCoord stl_x, MapSubtlCoord
 void update_dig_prediction_cursor_preview(void)
 {
     set_local_user_state_prediction(NULL);
-    if (netstate_is_client()) {
+    if (netstate_is_client()) { /* mp: D30 */
         rebuild_thin_marks();
     }
     if (!dig_input_is_enabled()) {
         return;
     }
     const struct Packet *pckt;
-    if (netstate_is_client()) {
+    if (netstate_is_client()) { /* mp: D30 */
         pckt = netstate_client_last_input();
         reconcile_thin_dig_predictions(&dig_tags);
     } else {

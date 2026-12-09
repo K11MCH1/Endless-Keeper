@@ -58,7 +58,7 @@ int32_t ysteps_array[2*SPRITE_SCALING_YSTEPS];
 unsigned char *poly_screen;
 unsigned char *vec_screen;
 unsigned char *vec_map;
-unsigned long vec_screen_width;
+long vec_screen_width; // signed: see bflib_vidraw.h
 long vec_window_width;
 long vec_window_height;
 unsigned char *dither_map;

@@ -252,6 +252,8 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
                     SDLActivity.onNativeScreenKeyboardHidden();
                 }
             }
+            if (SDLActivity.mSingleton != null)
+                SDLActivity.mSingleton.imeInsetChanged(insets, this);
         }
 
         // Pass these to any child views in case they need them

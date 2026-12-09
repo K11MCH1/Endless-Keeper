@@ -473,6 +473,7 @@ void init_creature_model_graphics(void);
 const char *creature_code_name(ThingModel crmodel);
 long creature_model_id(const char * name);
 const char *creature_own_name(const struct Thing *creatng);
+void creature_append_made_up_name(const struct Thing *creatng, char *buf, int size);
 TbBool is_creature_model_wildcard(ThingModel crmodel);
 /******************************************************************************/
 unsigned long get_creature_model_flags(const struct Thing *thing);

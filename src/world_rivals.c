@@ -148,7 +148,7 @@ static TbBool riv_logging(void)
 
 static TbBool riv_runs(void)
 {
-    return world_mode_active() && !netstate_is_client();
+    return world_mode_active() && !netstate_is_client(); /* mp: server */
 }
 
 /******************************************************************************/
@@ -1145,7 +1145,7 @@ static void riv_test_camp(void)
         made++;
     }
     if (!netstate_dedicated())
-        world_local_camera_to(subtile_coord_center(slab_subtile_center(ex)), subtile_coord_center(slab_subtile_center(ey)));
+        world_user_view_to(subtile_coord_center(slab_subtile_center(ex)), subtile_coord_center(slab_subtile_center(ey)));
     SYNCLOG("World rivals camp: a camp at world slab (%ld,%ld) beside %s (the pair at (%ld,%ld), hearts %ld slabs apart, %.0f "
         "slabs from the start; the camp %.0f and %.0f slabs from the hearts): %d chunks loaded, %d of player 0's creatures",
         (long)cx, (long)cy, wg_field_name(r->field_kind), (long)r->field_x, (long)r->field_y, (long)(2 * half), r->distance,
@@ -1207,7 +1207,7 @@ static void riv_test_reveal(void)
     panel_map_update(slab_subtile(ex1, 0), slab_subtile(ey1, 0), slab_subtile(ex2 - ex1 + 1, 0), slab_subtile(ey2 - ey1 + 1, 0));
     MapSlabCoord mx, my;
     if (!netstate_dedicated() && world_engine_slab(r->field_x, r->field_y, &mx, &my))
-        world_local_camera_to(subtile_coord_center(slab_subtile_center(mx)), subtile_coord_center(slab_subtile_center(my)));
+        world_user_view_to(subtile_coord_center(slab_subtile_center(mx)), subtile_coord_center(slab_subtile_center(my)));
     SYNCLOG("World rivals reveal: world slabs (%ld,%ld)-(%ld,%ld) revealed to player 0: %s with hearts at (%ld,%ld) and (%ld,%ld), "
         "%d chunks loaded", (long)x1, (long)y1, (long)x2, (long)y2, wg_field_name(r->field_kind), (long)r->heart_x,
         (long)r->heart_y, (long)r->rival_heart_x, (long)r->rival_heart_y, loaded);
@@ -1287,7 +1287,7 @@ static void kpr_test_reveal(void)
     panel_map_update(slab_subtile(ex1, 0), slab_subtile(ey1, 0), slab_subtile(ex2 - ex1 + 1, 0), slab_subtile(ey2 - ey1 + 1, 0));
     MapSlabCoord mx, my;
     if (!netstate_dedicated() && world_engine_slab(r->heart_x, r->heart_y, &mx, &my))
-        world_local_camera_to(subtile_coord_center(slab_subtile_center(mx)), subtile_coord_center(slab_subtile_center(my)));
+        world_user_view_to(subtile_coord_center(slab_subtile_center(mx)), subtile_coord_center(slab_subtile_center(my)));
     SYNCLOG("World keeper reveal: world slabs (%ld,%ld)-(%ld,%ld) revealed to player 0, keeper heart at (%ld,%ld), %.0f slabs "
         "out, %d chunks loaded", (long)x1, (long)y1, (long)x2, (long)y2, (long)r->heart_x, (long)r->heart_y, r->distance, loaded);
 }

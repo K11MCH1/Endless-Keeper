@@ -175,6 +175,7 @@ extern long old_mx;
 extern long old_my;
 /******************************************************************************/
 void input(void);
+void front_input_change_speed(int direction);
 short get_screen_capture_inputs(void);
 int is_game_key_pressed(long key_id, TbBool clear_pressed, TbBool ignore_mods);
 /** Endless world: where the open full-screen map is to scroll (-1, 0 or 1 each way: the move keys and the mouse at

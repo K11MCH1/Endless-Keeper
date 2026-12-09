@@ -21,6 +21,9 @@ struct Camera;
 
 /** Game thread, while the isometric view is drawn: hands this frame's coloured lights to the renderer. */
 void world_dynlight_iso(const struct Camera *cam, long view_cells);
+/** Game thread (VOLUMETRIC_FOG): up to max of the strongest lights near the camera, 8 floats each (x, y in subtiles
+ *  from ox, oy; z in cubes; reach in subtiles; r, g, b; strength); returns how many. */
+int world_dynlight_fog_pick(const struct Camera *cam, long view_cells, long ox, long oy, float *out, int max);
 
 #ifdef __cplusplus
 }

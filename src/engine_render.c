@@ -78,6 +78,7 @@
 #include "world_misdeeds.h"
 #include "world_particles.h"
 #include "world_dynlight.h"
+#include "world_fog.h"
 #include "world_boss.h"
 #include "world_boss_roles.h"
 #include "world_migrate.h"
@@ -89,6 +90,7 @@
 #include "kfx/renderer/CreatureModel.h"
 #include "config_keeperfx.h"
 #include "game_legacy.h"
+#include "world_hand_predict.h"
 #include <math.h>
 #include "post_inc.h"
 
@@ -304,6 +306,7 @@ static const char splittypes[64] = {
 #endif
 /******************************************************************************/
 static void do_map_who(short tnglist_idx);
+static void do_map_who_for_thing(struct Thing *thing);
 static void (*render_sprite_debug_fn) (struct Thing*, long scrpos_x, long scrpos_y) = NULL;
 static int render_sprite_debug_level = 0;
 static void draw_keepsprite_unscaled_in_buffer(unsigned short kspr_n, short angle, unsigned char current_frame, unsigned char *outbuf);
@@ -7367,6 +7370,23 @@ void draw_view(struct Camera *cam, unsigned char a2)
     fiddle_gamut(xcell, ycell + (cells_away+1));
 
     draw_view_map_plane(cam, aposc, bposc, xcell, ycell);
+    if (getpoly >= poly_pool_end)
+    {
+        /* the ground left over was not drawn: the screen's background (dark green) showed there (2026-12-06, the
+           user: the farthest zoom-out had a green shape at the foot of the view, the 16 MiB pool full) */
+        static TbBool pool_full_logged = false;
+        if (!pool_full_logged)
+            WARNLOG("Render pool full (%ld bytes) at zoom %ld: the ground past it was not drawn", (long)sizeof(poly_pool), (long)camera_zoom);
+        pool_full_logged = true;
+    }
+    {
+        /* a joined game: creatures this player just dropped stand where they were dropped until the server has them
+           there (world_hand_predict.c) */
+        struct Thing *ghosts[WORLD_HAND_PREDICT_MAX];
+        const int nghosts = world_hand_predict_ghosts_begin(ghosts, WORLD_HAND_PREDICT_MAX);
+        for (int gi = 0; gi < nghosts; gi++)
+            do_map_who_for_thing(ghosts[gi]);
+    }
 
     if (map_volume_box.visible && should_draw_cursor_box(get_displayed_user())) {
         poly_pool_end_reserve(0);
@@ -7378,9 +7398,11 @@ void draw_view(struct Camera *cam, unsigned char a2)
     world_fill_draw_marks(x, y, z, 0, NULL, 0); /* endless worlds: the Fill room's marks */
     world_particles_iso(cam, cells_away); /* Endless Keeper: embers, dust, sparks (keeperfx.cfg PARTICLES) */
     world_dynlight_iso(cam, cells_away);  /* Endless Keeper: coloured lights (keeperfx.cfg DYNAMIC_LIGHTING) */
+    world_fog_iso(cam, cells_away);       /* Endless Keeper: volumetric fog (keeperfx.cfg VOLUMETRIC_FOG) */
     water_map_frame(cam);                 /* Endless Keeper: the water's glints stay on the water (WATER_EFFECTS) */
 
     WorldViewRenderer_DrawIsometricView();
+    world_hand_predict_ghosts_end(); /* the dropped creatures drawn: back as the server's state has them */
     cam->zoom = zoom_mem;//TODO [zoom] remove when all cam->zoom will be changed to camera_zoom
     SYNCDBG(9,"Finished");
 }
@@ -10125,7 +10147,7 @@ static void do_map_who(short tnglist_idx)
         // Per thing code start
         /* endless: World Boss loot; the possessed creature itself in third-person Possession */
         if ((((thing->rendering_flags & TRF_Invisible) == 0) || ((third_person_shown_thing != 0) && (thing->index == third_person_shown_thing)))
-         && !world_boss_loot_hidden(thing))
+         && !world_boss_loot_hidden(thing) && !world_hand_predict_hidden(thing))
         {
             do_map_who_for_thing(thing);
         }
@@ -10149,7 +10171,7 @@ static void draw_frontview_thing_on_element(struct Thing *thing, struct Map *map
     int32_t cx;
     int32_t cy;
     int32_t cz;
-    if (((thing->rendering_flags & TRF_Invisible) != 0) || world_boss_loot_hidden(thing))
+    if (((thing->rendering_flags & TRF_Invisible) != 0) || world_boss_loot_hidden(thing) || world_hand_predict_hidden(thing))
         return;
     switch (thing->draw_class)
     {

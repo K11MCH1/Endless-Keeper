@@ -30,9 +30,9 @@ extern "C" {
 
 /******************************************************************************/
 // Limits for GUI arrays
-#define ACTIVE_BUTTONS_COUNT        160
+#define ACTIVE_BUTTONS_COUNT        256 /* (endless 2026-12-08: the side panel's lists up to 36 rows: 149 buttons for the Creatures tab) */
 #define DOUBLE_CLICK_MS 250
-#define MENU_LIST_ITEMS_COUNT       66
+#define MENU_LIST_ITEMS_COUNT       69
 #define FRONTEND_BUTTON_INFO_COUNT 119
 #define NET_MESSAGES_COUNT           8
 #define NET_MESSAGE_LEN             192
@@ -90,7 +90,10 @@ enum FrontendMenuStates {
   FeSt_SKIRMISH_LOBBY,
   FeSt_ENDLESS_MENU, /**< Endless Mode menu (world_menu.c): Continue, New Run, Load Game. */
   FeSt_ENDLESS_LOAD, /**< Endless Mode: the list of endless saves. */
-  FeSt_WORLD_LIST, /**< Endless Mode: the world list (servers, an address, the menu chat). */
+  FeSt_WORLD_LIST, /**< Endless Mode: the World List (worlds added by address, on this network, on the hub; Direct IP). */
+  FeSt_SP_WORLDS, /**< The main menu's Singleplayer: the player's worlds (front_main.c). */
+  FeSt_SP_CREATE, /**< The main menu's Create World. */
+  FeSt_MP_MENU, /**< The main menu's Multiplayer: the World List (a world goes Online from its pause menu). */
   // Special testing states
   FeSt_FONT_TEST          = 255,
 };
@@ -469,6 +472,9 @@ void toggle_gui_overlay_map(void);
 
 void update_player_objectives(PlayerNumber plyr_idx);
 void set_level_objective(PlayerNumber plyr_idx, const char *msg_text);
+void level_first_objective_note(const char *msg_text);
+const char *level_first_objective_text(void);
+void level_first_objective_clear(void);
 void display_objectives(PlayerNumber plyr_idx,MapSubtlCoord x,MapSubtlCoord y);
 void display_objectives_with_icon(PlayerNumber plyr_idx,MapSubtlCoord x,MapSubtlCoord y, short icon_idx);
 

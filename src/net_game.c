@@ -66,6 +66,8 @@
 #include "world_caretaker.h"
 #include "world_workshop.h"
 #include "world_misdeeds.h"
+#include "builtin_server.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -654,7 +656,7 @@ static void forget_user(NetUserId user)
         return;
     }
     delete_power_hand(user);
-    if ((ustate->cursor_light_idx != 0) && !netstate_is_client()) { /* (a thin client's lights are the server's) */
+    if ((ustate->cursor_light_idx != 0) && !netstate_is_client()) { /* (a thin client's lights are the server's) */ /* mp: D27 */
         light_delete_light(ustate->cursor_light_idx);
     }
     for (PlayerNumber plyr_idx = 0; plyr_idx < PLAYERS_COUNT; plyr_idx++) {
@@ -709,6 +711,7 @@ static void stop_network_game_state(void)
 static void stop_network_game_and_quit_to_main_menu(void)
 {
     stop_network_game_state();
+    world_rules_leave(); /* (its server's rules stay with that world: the next world's are guessed afresh) */
     quit_game = 1;
 }
 
@@ -999,7 +1002,7 @@ TbBool network_thin_client_server_gone(void)
     SYNCLOG("Thin client: the server is gone (%s)", timed_out ? "it stopped answering" : "it closed the connection");
     /* !delete dungeon: the server drops the player once the dungeon is gone (its words may come after the drop) */
     const char *why = world_delete_just_asked() ? "Dungeon deleted" : server_farewell_text();
-    if ((why == NULL) && (net_join_rejection >= NetJoin_Kicked) && (net_join_rejection <= NetJoin_BannedJoin))
+    if ((why == NULL) && (net_join_rejection >= NetJoin_Kicked) && (net_join_rejection <= NetJoin_WorldOffline))
         why = net_join_error_text(net_join_rejection);
     char lost[320];
     if ((why == NULL) && timed_out)
@@ -1013,7 +1016,10 @@ TbBool network_thin_client_server_gone(void)
         why = lost;
     }
     LbNetLog("Thin client: back to the World List: %s\n", (why != NULL) ? why : "the server closed the world");
-    world_menu_return_to_list((why != NULL) ? why : "The world's server has closed.");
+    if (builtin_server_playing())
+        builtin_server_left(why); /* single player's own world (Option B): the main menu, as single player's Quit */
+    else
+        world_menu_return_to_list((why != NULL) ? why : "The world's server has closed.");
     server_farewell_set(NULL);
     turn_off_all_menus();
     free_swipe_graphic();
@@ -1026,7 +1032,10 @@ TbBool network_thin_client_server_gone(void)
 void network_thin_client_leave(TbBool close_app)
 {
     SYNCLOG("Thin client: leaving the world%s", close_app ? " and closing the game" : "");
-    world_menu_return_to_list(NULL);
+    if (builtin_server_playing())
+        builtin_server_left(NULL); /* single player's own world (Option B): it saves and stops; the main menu */
+    else
+        world_menu_return_to_list(NULL);
     turn_off_all_menus();
     free_swipe_graphic();
     stop_network_game_and_quit_to_main_menu();
@@ -1188,7 +1197,12 @@ TbBool network_open_running_game(void)
         snprintf(host->player_name, sizeof(host->player_name), "%s", net_player_name);
     }
     world_list_open();
-    message_add(MsgType_Blank, 0, "The world is open: others can join");
+    {
+        /* (the words a built-in server's Online gives, builtin_server.c: the same on a phone, which opens its own) */
+        char said[96];
+        snprintf(said, sizeof(said), "Your world is online: others can join it (UDP port %u).", (unsigned)enet_get_bound_port());
+        message_add(MsgType_Blank, 0, said);
+    }
     SYNCLOG("Server: the world is open to the network (port %u, campaign %s, level %d)", (unsigned)enet_get_bound_port(),
         campaign.fname, (int)get_loaded_level_number());
     return true;
@@ -1197,6 +1211,12 @@ TbBool network_open_running_game(void)
 /** The world list: a dedicated server keeps one (the hub) unless -nohub; every open world registers. */
 static void world_list_open(void)
 {
+    if (builtin_server_child())
+    {
+        /* single player's built-in server: on no list; its game joins it (builtin_server.c) */
+        builtin_server_child_ready((unsigned short)enet_get_bound_port());
+        return;
+    }
     if (netstate_dedicated() && !wnet_hub_off)
     {
         if (wnet_hub_start(wnet_hub_port_wanted))
@@ -1239,6 +1259,8 @@ static void network_server_after_load(void)
  *  for when the world is opened again). */
 void network_after_save_loaded(void)
 {
+    if (builtin_server_child())
+        builtin_server_child_save_loaded(my_player_number); /* (the save's own keeper: its owner's, Option B) */
     if (network_is_active() && netstate_is_server() && world_mode_active()) {
         network_server_after_load();
         return;

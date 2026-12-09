@@ -36,6 +36,7 @@
 #include "thing_data.h"
 #include "thing_list.h"
 #include "world_stream.h"
+#include "local_ui.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -597,6 +598,7 @@ void replay_rewind_step(void)
     local_state.view_type = PVT_None;
     local_state.camera.move_cam = NULL;
     update_local_view(get_my_user(), false);
+    local_ui_adopt(); /* the menus' watchers start from the restored state (local_ui.c) */
     if (!restore_lua(kf) || !replay_restore_reader_pos(&kf->reader_pos))
     {
         ERRORLOG("Cannot restore replay rewind keyframe; rewind disabled");

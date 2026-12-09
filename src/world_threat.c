@@ -73,6 +73,9 @@ void world_threat_army(PlayerNumber plyr_idx, struct WorldArmy *army)
         if (thing_is_invalid(thing) || creature_control_invalid(cctrl))
             break;
         i = cctrl->players_next_creature_idx;
+        if (flag_is_set(cctrl->creature_state_flags, TF2_Spectator))
+            continue; /* a floating spirit (a possession view, a heart zoom's) is no fighter: one left over on a dedicated
+                         server made a dungeon of Imps alone look like an army, 2026-12-09 */
         const int lv = (int)cctrl->exp_level + 1;
         power[n] = world_threat_power(thing->model, lv);
         level[n] = lv;
@@ -95,6 +98,22 @@ int world_threat_upper_level(PlayerNumber plyr_idx)
     struct WorldArmy army;
     world_threat_army(plyr_idx, &army);
     return army.upper;
+}
+
+double world_threat_band_power(int n, const ThingModel *models, const int *levels)
+{
+    static double power[THREAT_MAX_COUNTED];
+    if (n > THREAT_MAX_COUNTED)
+        n = THREAT_MAX_COUNTED;
+    if (n <= 0)
+        return 0.0;
+    for (int k = 0; k < n; k++)
+        power[k] = world_threat_power(models[k], levels[k]);
+    qsort(power, (size_t)n, sizeof(power[0]), cmp_desc);
+    double sum = 0.0;
+    for (int k = 0; k < n; k++)
+        sum += (k < THREAT_FULL) ? power[k] : power[k] * THREAT_REST_SHARE;
+    return sum;
 }
 
 /******************************************************************************/

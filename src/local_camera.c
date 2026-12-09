@@ -44,9 +44,14 @@
 #include "bflib_datetm.h"
 #include "world_pages.h"
 #include "map_blocks.h"
+#include "world_stream.h"
+#include "world_attract.h"
 
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include "net_state.h"
+#include "config_players.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -56,6 +61,19 @@ extern "C" {
 static struct Packet observer_camera_packet;
 static int64_t camera_update_time;
 static TbBool camera_step_due = true;
+/* local_screen_turns: the instance seen last, and the creature whose Possession was started here */
+static unsigned char instance_watch_last = PI_Unset;
+static ThingIndex instance_watch_recorded = 0;
+/* local_screen_turns: the user's view type seen last (PVT_None: the next turn applies the view as it is) */
+static unsigned short view_watch_last = PVT_None;
+/* the camera cues game logic gave (UserState camera_jumps / camera_heads; stage 3): the counts last seen, and whose
+   (another user's, as the observer's, are taken as they are) */
+static NetUserId cue_watch_user = -1;
+static uint16_t jump_watch_last, heads_watch_last;
+/* how far the possession zoom moves the view a turn (each way): the game's 128, or more when the creature taken over
+   is farther than the zoom's turns at 128 reach, so the zoom ends at the creature (2026-12-07: a creature taken over
+   far from the middle of the view had the zoom end over the floor, half a screen short of it) */
+static int32_t possession_zoom_reach = 128;
 extern float interpolate_time;
 /******************************************************************************/
 static unsigned char get_local_user_view_type(NetUserId user);
@@ -255,6 +273,17 @@ void init_local_cameras(struct PlayerInfo *player)
     local_state.camera.first_person_look_pending = false;
     camera_update_time = get_time_tick_ns();
     camera_step_due = true;
+    /* a new level or a loaded game: an instance under way is started here (local_screen_turns) */
+    instance_watch_last = PI_Unset;
+    instance_watch_recorded = 0;
+    view_watch_last = PVT_None;
+    {
+        /* the cues so far are this view's starting point (it is put where the camera is below) */
+        const struct UserState *mine = get_user_state(get_my_user());
+        cue_watch_user = get_my_user();
+        jump_watch_last = user_state_invalid(mine) ? 0 : mine->camera_jumps;
+        heads_watch_last = user_state_invalid(mine) ? 0 : mine->camera_heads;
+    }
     struct Camera cams[CamIV_EndList];
     memset(cams, 0, sizeof(cams));
 
@@ -286,6 +315,17 @@ void init_local_cameras(struct PlayerInfo *player)
     }
     local_state.camera.move_cam = NULL;
     local_state.camera.ready = true;
+}
+
+/* one turn of a camera move to a place (move_local_camera_to_position) */
+static void step_local_camera_move(void)
+{
+    local_state.camera.move_cam->velocity_x = 0;
+    local_state.camera.move_cam->velocity_y = 0;
+    if (view_move_camera_to_position(&local_state.camera.move_cam->mappos.x.val, &local_state.camera.move_cam->mappos.y.val,
+            local_state.camera.move_target[0], local_state.camera.move_target[1], local_state.camera.move_delta[0], local_state.camera.move_delta[1])) {
+        local_state.camera.move_cam = NULL;
+    }
 }
 
 void move_local_camera_to_position(MapCoord x, MapCoord y)
@@ -371,9 +411,235 @@ static void process_local_camera_rotation(struct Camera *cam, TbBool has_pivot, 
     }
 }
 
+/* Test switch KFX_POSSESS_LOOKTEST=<angle units a second>: in Possession the mouse turns the view steadily at that
+   rate (as a hand moving the mouse would, by the time since the last look), and the drawn view's turning speed is
+   measured frame by frame (logged every 5 seconds): how even it is, still frames, backward frames.
+   KFX_POSSESS_LOOKTEST=m: only the measure (the player's own mouse or finger turns the view; a phone's swipes). */
+#define LOOK_TEST_MEASURE (-3)
+static int look_test_rate(void)
+{
+    static int rate = -2;
+    if (rate == -2)
+    {
+        const char *v = getenv("KFX_POSSESS_LOOKTEST");
+        rate = (v != NULL) ? ((v[0] == 'm') ? LOOK_TEST_MEASURE : atoi(v)) : -1;
+        if (rate > 0)
+            SYNCLOG("Possession look test: the view turns %d angle units a second", rate);
+        else if (rate == LOOK_TEST_MEASURE)
+            SYNCLOG("Possession look test: the view's turning is measured (the player turns it)");
+    }
+    return rate;
+}
+
+static int32_t look_test_turn(void)
+{
+    static int64_t last_ns = 0;
+    static int64_t carry = 0; /* in angle units times 1e9 */
+    const int64_t now = get_time_tick_ns();
+    if (last_ns == 0)
+        last_ns = now;
+    carry += (now - last_ns) * (int64_t)look_test_rate();
+    last_ns = now;
+    const int32_t turn = (int32_t)(carry / 1000000000LL);
+    carry -= (int64_t)turn * 1000000000LL;
+    return turn;
+}
+
+static void look_test_frame(void)
+{
+    static struct {
+        int64_t last_ns, report_ns;
+        int32_t last_yaw;
+        TbBool have;
+        double sum, sumsq;
+        long frames, still, back;
+        double max_speed;
+        double jerk_sq, jerk_max;
+        long jerk_n;
+    } lt;
+    if (((look_test_rate() <= 0) && (look_test_rate() != LOOK_TEST_MEASURE)) || (get_local_active_camera_index() != CamIV_FirstPerson))
+    {
+        lt.have = false;
+        return;
+    }
+    const int64_t now = get_time_tick_ns();
+    const int32_t yaw = local_state.camera.current[CamIV_FirstPerson].rotation_angle_x;
+    if (!lt.have)
+    {
+        memset(&lt, 0, sizeof(lt));
+        lt.have = true;
+        lt.last_ns = now;
+        lt.report_ns = now;
+        lt.last_yaw = yaw;
+        return;
+    }
+    const double dt = (double)(now - lt.last_ns) / 1e9;
+    if (dt <= 0.0)
+        return;
+    const int32_t d = get_angle_signed_difference(lt.last_yaw, yaw);
+    const double speed = (double)d / dt;
+    lt.last_ns = now;
+    lt.last_yaw = yaw;
+    {
+        /* the jerk: how far each frame's view is from the straight line through the frames 5 before and 5 after it (its
+           time between them): an even turn is within half an angle unit (the angles are whole), a turn in fits is not */
+        static int64_t ring_t[11];
+        static double ring_a[11];
+        static double unwrapped = 0.0;
+        static int ring_n = 0;
+        unwrapped += d;
+        for (int k = 0; k < 10; k++)
+        {
+            ring_t[k] = ring_t[k + 1];
+            ring_a[k] = ring_a[k + 1];
+        }
+        ring_t[10] = now;
+        ring_a[10] = unwrapped;
+        if (ring_n < 11)
+            ring_n++;
+        if ((ring_n == 11) && (ring_t[10] > ring_t[0]))
+        {
+            const double f = (double)(ring_t[5] - ring_t[0]) / (double)(ring_t[10] - ring_t[0]);
+            const double off = fabs(ring_a[5] - (ring_a[0] + (ring_a[10] - ring_a[0]) * f));
+            lt.jerk_sq += off * off;
+            lt.jerk_n++;
+            if (off > lt.jerk_max)
+                lt.jerk_max = off;
+        }
+    }
+    lt.frames++;
+    lt.sum += speed;
+    lt.sumsq += speed * speed;
+    if (d == 0)
+        lt.still++;
+    if (d < 0)
+        lt.back++;
+    if (speed > lt.max_speed)
+        lt.max_speed = speed;
+    if (now - lt.report_ns >= 5000000000LL)
+    {
+        const double mean = lt.sum / (double)lt.frames;
+        const double var = max(0.0, lt.sumsq / (double)lt.frames - mean * mean);
+        SYNCLOG("Possession look test: %ld frames, view turning %.0f units/s (wanted %d), unevenness %.0f%%, "
+            "still frames %ld, backward frames %ld, fastest frame %.0f units/s; off the smooth path %.2f units (rms), "
+            "most %.1f", lt.frames, mean, look_test_rate(),
+            (mean != 0.0) ? 100.0 * sqrt(var) / fabs(mean) : 0.0, lt.still, lt.back, lt.max_speed,
+            (lt.jerk_n > 0) ? sqrt(lt.jerk_sq / (double)lt.jerk_n) : 0.0, lt.jerk_max);
+        lt.report_ns = now;
+        lt.frames = lt.still = lt.back = 0;
+        lt.sum = lt.sumsq = lt.max_speed = 0.0;
+        lt.jerk_sq = lt.jerk_max = 0.0;
+        lt.jerk_n = 0;
+    }
+}
+
+/* Test switch KFX_POSSESS_MOVETEST=1: in Possession, each drawn frame's eye and the possessed creature as drawn are
+   measured, and every 5 seconds logged ("Possession move test"): how far each frame's eye height, eye place and the
+   creature's place from the eye (what third person shows) are from the straight line through the frames 5 before and
+   5 after (their time between them). A steady walk and its bob stay within a unit or two; a view that moves in fits
+   is off by its fits. For comparing single player with a joined game (walk with KFX_WORLD_CLIENTTEST=C..,W..). */
+static TbBool move_test_restart_due = false;
+
+/* the move test's 5 s windows start again from here (the client test's walk: single player and a joined game then
+   measure the same stretch of it) */
+void possession_move_test_restart(void)
+{
+    move_test_restart_due = true;
+}
+
+static void move_test_frame(void)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        const char *v = getenv("KFX_POSSESS_MOVETEST");
+        on = ((v != NULL) && (atoi(v) != 0)) ? 1 : 0;
+    }
+    enum { MT_RING = 11, MT_VALUES = 6 };
+    static int64_t ring_t[MT_RING];
+    static double ring_v[MT_RING][MT_VALUES];
+    static int ring_n = 0;
+    static int64_t report_ns = 0;
+    static double sq[3], most[3], moved;
+    static long n, frames;
+    struct Thing *ctrltng = thing_get(get_local_user_state()->controlled_thing_idx);
+    if (!on || (get_local_active_camera_index() != CamIV_FirstPerson) || !thing_is_creature(ctrltng))
+    {
+        ring_n = 0;
+        return;
+    }
+    const int64_t now = get_time_tick_ns();
+    if ((ring_n > 0) && (now <= ring_t[MT_RING - 1]))
+        return;
+    const struct Camera *eye = &local_state.camera.current[CamIV_FirstPerson];
+    const struct ThingInterpolateResult drawn = interpolate_thing(ctrltng);
+    double v[MT_VALUES];
+    v[0] = (double)eye->mappos.x.val;
+    v[1] = (double)eye->mappos.y.val;
+    v[2] = (double)eye->mappos.z.val;
+    v[3] = (double)drawn.mappos.x.val - v[0];
+    v[4] = (double)drawn.mappos.y.val - v[1];
+    v[5] = (double)drawn.mappos.z.val - v[2];
+
+    if ((ring_n > 0) && (fabs(v[0] - ring_v[MT_RING - 1][0]) + fabs(v[1] - ring_v[MT_RING - 1][1]) > 4096.0))
+        ring_n = 0; /* (a jump: the world moved, or another creature) */
+    if (ring_n > 0)
+        moved += sqrt((v[0] - ring_v[MT_RING - 1][0]) * (v[0] - ring_v[MT_RING - 1][0]) + (v[1] - ring_v[MT_RING - 1][1]) * (v[1] - ring_v[MT_RING - 1][1]));
+    memmove(&ring_t[0], &ring_t[1], sizeof(ring_t[0]) * (MT_RING - 1));
+    memmove(&ring_v[0], &ring_v[1], sizeof(ring_v[0]) * (MT_RING - 1));
+    ring_t[MT_RING - 1] = now;
+    memcpy(ring_v[MT_RING - 1], v, sizeof(v));
+    if (ring_n < MT_RING)
+        ring_n++;
+    if ((report_ns == 0) || move_test_restart_due)
+    {
+        report_ns = now;
+        memset(sq, 0, sizeof(sq));
+        memset(most, 0, sizeof(most));
+        moved = 0.0;
+        n = frames = 0;
+        move_test_restart_due = false;
+    }
+    frames++;
+    if (ring_n == MT_RING)
+    {
+        const double f = (double)(ring_t[5] - ring_t[0]) / (double)(ring_t[MT_RING - 1] - ring_t[0]);
+        double off[MT_VALUES];
+        for (int k = 0; k < MT_VALUES; k++)
+            off[k] = ring_v[5][k] - (ring_v[0][k] + (ring_v[MT_RING - 1][k] - ring_v[0][k]) * f);
+        const double d[3] = {fabs(off[2]), sqrt(off[0] * off[0] + off[1] * off[1]), sqrt(off[3] * off[3] + off[4] * off[4] + off[5] * off[5])};
+        for (int k = 0; k < 3; k++)
+        {
+            sq[k] += d[k] * d[k];
+            if (d[k] > most[k])
+                most[k] = d[k];
+        }
+        n++;
+    }
+    if (now - report_ns >= 5000000000LL)
+    {
+        const double secs = (double)(now - report_ns) / 1e9;
+        SYNCLOG("Possession move test (%s): %ld frames in %.1f s, the eye moved %.0f units/s; off the smooth path (rms / most): "
+            "eye height %.2f / %.1f, eye place %.2f / %.1f, creature from the eye %.2f / %.1f",
+            local_possession_third_person() ? "behind" : "first person", frames, secs, moved / secs,
+            (n > 0) ? sqrt(sq[0] / (double)n) : 0.0, most[0], (n > 0) ? sqrt(sq[1] / (double)n) : 0.0, most[1],
+            (n > 0) ? sqrt(sq[2] / (double)n) : 0.0, most[2]);
+        report_ns = now;
+        memset(sq, 0, sizeof(sq));
+        memset(most, 0, sizeof(most));
+        moved = 0.0;
+        n = frames = 0;
+    }
+}
+
 // applies mouse to local first-person camera
 void look_local_first_person_camera(struct Thing *ctrltng, int32_t turn_x, int32_t turn_y, int32_t *yaw, int32_t *pitch)
 {
+    if (look_test_rate() > 0)
+    {
+        turn_x = look_test_turn();
+        turn_y = 0;
+    }
     const struct Camera *cam = &local_state.camera.destination[CamIV_FirstPerson];
     if (!thing_exists(ctrltng)) {
         *yaw = cam->rotation_angle_x;
@@ -386,8 +652,34 @@ void look_local_first_person_camera(struct Thing *ctrltng, int32_t turn_x, int32
         *pitch = viewtng->move_angle_z;
         return;
     }
-    process_first_person_look(ctrltng, turn_x, turn_y, cam->rotation_angle_x, cam->rotation_angle_y,
+    /* from the look not yet applied, if there is one: a joined game reads the mouse at every pass while it waits for
+       the server's next turn, and each pass started again from the camera's last turn, so all but the last pass's
+       mouse movement was lost and the view turned in fits (the user, 2026-12-06: "Camera panning in Possession Mode
+       jitters heavily") */
+    static int old_way = -1; /* test switch KFX_POSSESS_LOOKTEST_OLD=1: the look as before, for comparison */
+    if (old_way < 0)
+        old_way = (getenv("KFX_POSSESS_LOOKTEST_OLD") != NULL) ? 1 : 0;
+    const TbBool pending = local_state.camera.first_person_look_pending && !old_way;
+    process_first_person_look(ctrltng, turn_x, turn_y,
+        pending ? local_state.camera.first_person_look_yaw : cam->rotation_angle_x,
+        pending ? local_state.camera.first_person_look_pitch : cam->rotation_angle_y,
         &local_state.camera.first_person_look_yaw, &local_state.camera.first_person_look_pitch, &local_state.camera.first_person_look_roll);
+    const long test_yaw = world_client_test_look_yaw(); /* KFX_WORLD_CLIENTTEST's walk: a fixed heading */
+    if (test_yaw >= 0)
+        local_state.camera.first_person_look_yaw = test_yaw;
+    if (pending)
+    {
+        /* still no more than the creature turns in a turn, as one pass a turn gives (and the server allows) */
+        const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(ctrltng);
+        const int32_t max_turn = max((int32_t)crconf->max_turning_speed, 1);
+        const int32_t dyaw = clamp(get_angle_signed_difference(cam->rotation_angle_x, local_state.camera.first_person_look_yaw),
+            -max_turn, max_turn);
+        const int32_t dpitch = clamp(get_angle_signed_difference(cam->rotation_angle_y, local_state.camera.first_person_look_pitch),
+            -max_turn, max_turn);
+        local_state.camera.first_person_look_yaw = (cam->rotation_angle_x + dyaw) & ANGLE_MASK;
+        local_state.camera.first_person_look_pitch = (cam->rotation_angle_y + dpitch) & ANGLE_MASK;
+        local_state.camera.first_person_look_roll = 170 * dyaw / max_turn;
+    }
     local_state.camera.first_person_look_pending = true;
     *yaw = local_state.camera.first_person_look_yaw;
     *pitch = local_state.camera.first_person_look_pitch;
@@ -550,14 +842,19 @@ static void place_third_person_camera(struct Camera *cam, const struct Thing *vi
     cam->mappos.z.val = pivot_z + dz * reach / THIRD_PERSON_REACH_FULL;
 }
 
+/* a thin client: farther than this between two of its turns (a teleport, the world moved) the eye doesn't glide */
+#define FIRST_PERSON_GLIDE_MAX (16 * COORD_PER_STL)
+
 static void update_local_first_person_camera(struct Thing *ctrltng)
 {
     struct Camera* cam = &local_state.camera.destination[CamIV_FirstPerson];
     struct Thing *viewtng = get_local_possession_view(ctrltng);
+    const TbBool was_same_eye = (local_state.camera.third_person_eye_thing == ctrltng->index);
     /* the eye's own place, without last turn's third-person offset: its height is smoothed from where it was */
     if (local_state.camera.third_person_eye_thing == ctrltng->index) {
         cam->mappos = local_state.camera.third_person_eye;
     }
+    const MapCoord eye_z_before = cam->mappos.z.val;
     update_local_first_person_eye(ctrltng);
     local_state.camera.third_person_eye = cam->mappos;
     local_state.camera.third_person_eye_thing = ctrltng->index;
@@ -566,13 +863,42 @@ static void update_local_first_person_camera(struct Thing *ctrltng)
     } else {
         local_state.camera.third_person_reach = 0;
     }
-    if (netstate_is_client()) {
-        /* a thin client's turns come in bursts: the eye moves between turns exactly as the creature is drawn (from its
-           previous position), not from wherever the camera was a burst ago */
+    if (netstate_is_client()) { /* mp: D12 */
+        /* a thin client's turns come in bursts: the eye glides from where it was last turn (as in single player: the
+           walking bob, the look behind the creature and its pull-in move between turns), carried along by the turns a
+           burst played at once, which the creature isn't drawn moving through (it is drawn from its place at the last
+           turn's start, previous_mappos). Before 2026-12-06 the glide started from the creature's step alone: the bob's
+           height and the third-person camera's swing round the creature jumped at each turn (the user: "head bobbing
+           harsh" in first person, "camera jitters heavily" behind) */
         struct Camera *prev = &local_state.camera.previous[CamIV_FirstPerson];
-        prev->mappos.x.val = cam->mappos.x.val - (viewtng->mappos.x.val - viewtng->previous_mappos.x.val);
-        prev->mappos.y.val = cam->mappos.y.val - (viewtng->mappos.y.val - viewtng->previous_mappos.y.val);
-        prev->mappos.z.val = cam->mappos.z.val - (viewtng->mappos.z.val - viewtng->previous_mappos.z.val);
+        static ThingIndex glide_idx = 0;
+        static GameTurn glide_created = 0;
+        static struct Coord3d glide_pos;
+        const MapCoordDelta skip_x = viewtng->previous_mappos.x.val - glide_pos.x.val;
+        const MapCoordDelta skip_y = viewtng->previous_mappos.y.val - glide_pos.y.val;
+        const MapCoordDelta skip_z = viewtng->previous_mappos.z.val - glide_pos.z.val;
+        static int glide_old = -1; /* test switch KFX_POSSESS_GLIDE_OLD=1: the glide as before 2026-12-06, for comparing */
+        if (glide_old < 0)
+            glide_old = (getenv("KFX_POSSESS_GLIDE_OLD") != NULL) ? 1 : 0;
+        if (!glide_old && (glide_idx == viewtng->index) && (glide_created == viewtng->creation_turn) && was_same_eye
+         && (abs(skip_x) <= FIRST_PERSON_GLIDE_MAX) && (abs(skip_y) <= FIRST_PERSON_GLIDE_MAX) && (abs(skip_z) <= FIRST_PERSON_GLIDE_MAX)) {
+            prev->mappos.x.val += skip_x;
+            prev->mappos.y.val += skip_y;
+            prev->mappos.z.val += skip_z;
+        } else {
+            /* a new creature, a jump or the world moved: from the creature's own step */
+            prev->mappos.x.val = cam->mappos.x.val - (viewtng->mappos.x.val - viewtng->previous_mappos.x.val);
+            prev->mappos.y.val = cam->mappos.y.val - (viewtng->mappos.y.val - viewtng->previous_mappos.y.val);
+            prev->mappos.z.val = cam->mappos.z.val - (viewtng->mappos.z.val - viewtng->previous_mappos.z.val);
+            /* a new Possession: its eye comes down from where it was before this step (the start of the Possession and
+               the view change's step), as single player draws it; from the creature's step its first step down was
+               never drawn (2026-12-06, the parity suite: 672 at once, single player 832 to 672) */
+            if (!was_same_eye && !glide_old)
+                prev->mappos.z.val = eye_z_before;
+        }
+        glide_idx = viewtng->index;
+        glide_created = viewtng->creation_turn;
+        glide_pos = viewtng->mappos;
     }
 }
 
@@ -605,7 +931,7 @@ void update_local_cameras(void)
     }
     struct Thing *ctrltng = thing_get(get_local_user_state()->controlled_thing_idx);
     /* a thin client keeps its packet history by input number, not by turn: its last input is this turn's */
-    const struct Packet *pckt = netstate_is_client() ? netstate_client_last_input() : get_history_packet(get_local_user(), get_gameturn());
+    const struct Packet *pckt = netstate_is_client() ? netstate_client_last_input() : get_history_packet(get_local_user(), get_gameturn()); /* mp: net */
     const int active_cam_idx = get_local_active_camera() - local_state.camera.current;
     const TbBool following_player = observer_is_active() && !is_observer_camera_active();
     const TbBool move_camera = camera_step_due || following_player;
@@ -678,12 +1004,7 @@ void update_local_cameras(void)
         cam->mappos.y.val = pckt->pos_y;
     }
     if (move_camera && local_state.camera.move_cam != NULL) {
-        local_state.camera.move_cam->velocity_x = 0;
-        local_state.camera.move_cam->velocity_y = 0;
-        if (view_move_camera_to_position(&local_state.camera.move_cam->mappos.x.val, &local_state.camera.move_cam->mappos.y.val,
-                local_state.camera.move_target[0], local_state.camera.move_target[1], local_state.camera.move_delta[0], local_state.camera.move_delta[1])) {
-            local_state.camera.move_cam = NULL;
-        }
+        step_local_camera_move();
     }
     if (local_state.camera.move_cam != cam) {
         // Same as the packet camera: a parchment map jump ignores the packet's camera controls.
@@ -822,6 +1143,20 @@ void interpolate_local_cameras(void)
         out->zoom = lroundf(zoom);
     }
     interpolate_camera_deviations();
+    look_test_frame();
+    move_test_frame();
+}
+
+void local_camera_place_frame(MapCoord x, MapCoord y)
+{
+    if (!local_state.camera.ready) {
+        return;
+    }
+    const int dungeon_cam_indices[] = {CamIV_Isometric, CamIV_FrontView};
+    for (int i = 0; i < 2; i++) {
+        local_state.camera.current[dungeon_cam_indices[i]].mappos.x.val = x;
+        local_state.camera.current[dungeon_cam_indices[i]].mappos.y.val = y;
+    }
 }
 
 static void snap_local_camera_pose(const struct DungeonCamera *pose)
@@ -881,6 +1216,9 @@ void carry_local_dungeon_position(NetUserId user, TbBool from_front_view)
     }
 }
 
+/* how far above the creature's eye the first-person eye starts a Possession */
+#define POSSESSION_EYE_START_ABOVE 640
+
 void record_local_possession_start(NetUserId user)
 {
     if (!local_camera_shows_user(user) || !local_state.camera.ready)
@@ -895,6 +1233,24 @@ void record_local_possession_start(NetUserId user)
         local_state.camera.possession_start_zoom = 0;
     } else {
         local_state.camera.possession_start_zoom = local_state.camera.destination[CamIV_Isometric].zoom;
+    }
+    /* the first-person eye comes down to the creature's eye from a set height above it, as single player's did from the
+       height its eye camera was last left at (2026-12-06, the parity suite: a joined game's eye rose from the floor,
+       single player's came down, and a later Possession started wherever the last one ended) */
+    const struct UserState *ustate = get_user_state(user);
+    const struct Thing *thing = thing_get((ustate->influenced_thing_idx != 0) ? ustate->influenced_thing_idx : ustate->controlled_thing_idx);
+    possession_zoom_reach = 128;
+    if (thing_is_creature(thing))
+    {
+        const struct Camera *iso = &local_state.camera.destination[CamIV_Isometric];
+        const int32_t far = max(labs((long)thing->mappos.x.val - (long)iso->mappos.x.val), labs((long)thing->mappos.y.val - (long)iso->mappos.y.val));
+        const int32_t turns = (ustate->instance_num == PI_PsngrCtrl) ? player_instance_info[PI_PsngrCtrl].length_turns : player_instance_info[PI_DirctCtrl].length_turns;
+        if (turns > 1)
+            possession_zoom_reach = max(128, (far + turns - 2) / (turns - 1));
+        const MapCoord start_z = thing->mappos.z.val + get_creature_eye_height(thing) + POSSESSION_EYE_START_ABOVE;
+        local_state.camera.destination[CamIV_FirstPerson].mappos.z.val = start_z;
+        local_state.camera.previous[CamIV_FirstPerson].mappos.z.val = start_z;
+        local_state.camera.current[CamIV_FirstPerson].mappos.z.val = start_z;
     }
 }
 
@@ -923,11 +1279,238 @@ void step_local_possession_camera(NetUserId user, const struct Thing *thing)
     const int32_t radius = get_creature_eye_height(thing) + thing->mappos.z.val;
     const MapCoordDelta mv_x = thing->mappos.x.val + distance_with_angle_to_coord_x(radius, cam->rotation_angle_x) - (MapCoordDelta)cam->mappos.x.val;
     const MapCoordDelta mv_y = thing->mappos.y.val + distance_with_angle_to_coord_y(radius, cam->rotation_angle_x) - (MapCoordDelta)cam->mappos.y.val;
-    cam->mappos.x.val += clamp(mv_x, -128, 128);
-    cam->mappos.y.val += clamp(mv_y, -128, 128);
+    cam->mappos.x.val += clamp(mv_x, -possession_zoom_reach, possession_zoom_reach);
+    cam->mappos.y.val += clamp(mv_y, -possession_zoom_reach, possession_zoom_reach);
     cam->velocity_x = 0;
     cam->velocity_y = 0;
     cam->velocity_rotation = 0;
+}
+
+/* The player instances' camera part (2026-12-07, the layer split, SP-MP-LAYERS.md stages 1 and 1b): the zoom towards the
+   creature taken over, the first-person eye's start, the zoom back out on leaving, the zoom out of the heart at a
+   level's start and the move to a place (an event, a room in a list). The instances themselves
+   (player_instances.c) are game logic and move no camera: they ran on the server only, so a joined game had none of
+   this (2026-12-06). Single player and a joined client both drive it from here, once for each turn played. */
+static void set_local_leave_creature_camera_at(NetUserId user, int32_t elapsed, TbBool snap)
+{
+    const struct UserState *ustate = get_user_state(user);
+    if (ustate->prefs[UPref_FrontView] != 0)
+        return;
+    struct DungeonCamera pose = ustate->dungeon_camera;
+    const int32_t dungeon_zoom = pose.zoom[false];
+    int32_t zoom = get_local_possession_start_zoom(user);
+    for (int32_t i = 0; i < player_instance_info[PI_DirctCtrl].length_turns; i++)
+        zoom = zoom_in_step(zoom, 30000, 0);
+    for (int32_t i = 0; i < elapsed; i++)
+        zoom = max(zoom_out_step(zoom, 30000, 0), dungeon_zoom);
+    pose.zoom[false] = zoom;
+    if (snap)
+        sync_local_camera_pose(user, &pose);
+    else
+        set_local_camera_destination_pose(user, &pose);
+}
+
+/* the zoom out of the heart at a level's start (moved from player_instances.c, 2026-12-07, stage 1b) */
+static void set_local_heart_zoom_out_camera(NetUserId user, TbBool snap)
+{
+    struct PlayerInfo *player = get_user_player(user);
+    const struct UserState *ustate = get_user_state(user);
+    const struct Thing *heart = get_player_soul_container(player->id_number);
+    struct DungeonCamera pose = ustate->dungeon_camera;
+    const int32_t total_turns = player_instance_info[PI_HeartZoomOut].length_turns;
+    const int32_t elapsed = player_instance_elapsed_turns(ustate, PI_HeartZoomOut);
+    if (ustate->prefs[UPref_FrontView] == 0 && thing_exists(heart) && (elapsed < total_turns))
+    {
+        /* endless (2026-12-09, the user: after the heart, "zooms out automatically to the distance that the Full map
+           sets when exiting it, and also the camera direction due north", turning "while zooming out"): it ends at the
+           view's own zoom, which leaving the map keeps, and at the dungeon camera's yaw, due north
+           (pinstfs_zoom_out_of_heart), turning there by stock's 45 degrees. The zoom goes by an even ratio a turn
+           (stock's even steps of the zoom number made most of a far zoom out come in its last two turns) */
+        const int32_t start_zoom = 24000;
+        const int32_t end_zoom = max(pose.zoom[false], 1);
+        const float t = (float)elapsed / (float)total_turns;
+        pose.zoom[false] = (int32_t)((float)start_zoom * powf((float)end_zoom / (float)start_zoom, t) + 0.5f);
+        pose.yaw[false] = (pose.yaw[false] - DEGREES_45 + elapsed * DEGREES_2_8125) & ANGLE_MASK;
+        heart_zoom_out_position(heart, pose.yaw[false], &pose.x, &pose.y);
+    }
+    if (snap)
+        sync_local_camera_pose(user, &pose);
+    else
+        set_local_camera_destination_pose(user, &pose);
+}
+
+/* one turn of it: `started`, the instance's first turn here; `ended_inum`, the instance that ended before this turn
+   (else PI_Unset) */
+static void local_instance_camera_turn(NetUserId user, TbBool started, unsigned char ended_inum)
+{
+    const struct UserState *ustate = get_user_state(user);
+    /* the launcher's background: its director (world_attract.c) has the camera every turn. Before the heart zoom
+       out moved here (stage 1b) it ran ahead of the director, which overwrote it; after it, the two took turns and the
+       background's picture flipped between the battle and the heart for a second (2026-12-07) */
+    const TbBool director = world_attract_active();
+    if ((ended_inum == PI_HeartZoomOut) && (ustate->prefs[UPref_FrontView] == 0) && !director)
+        set_local_camera_destination_pose(user, &ustate->dungeon_camera);
+    /* an instance's last step: single player took it in the instance's last turn, which is seen here already ended
+       (2026-12-06: a joined game's zoom out stopped one step short of the dungeon view) */
+    if ((ended_inum == PI_DirctCtLeave) || (ended_inum == PI_PsngrCtLeave))
+        set_local_leave_creature_camera_at(user, player_instance_info[ended_inum].length_turns, false);
+    if ((ended_inum == PI_DirctCtrl) || (ended_inum == PI_PsngrCtrl))
+    {
+        const struct Thing *thing = thing_get((ustate->influenced_thing_idx != 0) ? ustate->influenced_thing_idx : ustate->controlled_thing_idx);
+        if ((ustate->prefs[UPref_FrontView] == 0) && thing_exists(thing))
+            step_local_possession_camera(user, thing);
+    }
+    switch (ustate->instance_num)
+    {
+    case PI_DirctCtrl:
+    case PI_PsngrCtrl:
+    {
+        if (started)
+            record_local_possession_start(user);
+        const struct Thing *thing = thing_get(ustate->influenced_thing_idx);
+        if ((ustate->prefs[UPref_FrontView] == 0) && thing_exists(thing))
+            step_local_possession_camera(user, thing);
+        break;
+    }
+    case PI_DirctCtLeave:
+    case PI_PsngrCtLeave:
+    {
+        /* from the turn before (the creature's view as left), towards this turn's step */
+        const int32_t elapsed = player_instance_elapsed_turns(ustate, ustate->instance_num);
+        if (started)
+            set_local_leave_creature_camera_at(user, max(elapsed - 1, 0), true);
+        set_local_leave_creature_camera_at(user, elapsed, false);
+        break;
+    }
+    case PI_HeartZoomOut:
+        if (!director)
+            set_local_heart_zoom_out_camera(user, started);
+        break;
+    case PI_ZoomToPos:
+        /* (a click on an event or a room in a list): the view moves there; its first step in this turn, as when the
+           instance began before this turn's camera update (a joined client jumped there: the server's camera moved
+           more than six slabs, which net_state.c followed, until 2026-12-07) */
+        if (started && !is_observer_camera_active())
+        {
+            move_local_camera_to_position(ustate->zoom_to_pos_x, ustate->zoom_to_pos_y);
+            if (camera_step_due && (local_state.camera.move_cam != NULL))
+                step_local_camera_move();
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/** local camera <- the canonical dungeon camera's place only; its zoom and turn stay this machine's (a creature asked
+ *  about, followed: the server's zoom and turn are a round trip old on a joined client; the audit, 2026-12-07, finding 3) */
+static void set_local_camera_destination_position(NetUserId user)
+{
+    if (!local_camera_follows_user_dungeon(user))
+        return;
+    const struct DungeonCamera *pose = displayed_dungeon_camera();
+    const int dungeon_cam_indices[] = {CamIV_Isometric, CamIV_FrontView};
+    for (int i = 0; i < 2; i++)
+    {
+        struct Camera *cam = &local_state.camera.destination[dungeon_cam_indices[i]];
+        cam->mappos.x.val = pose->x;
+        cam->mappos.y.val = pose->y;
+        cam->velocity_x = 0;
+        cam->velocity_y = 0;
+    }
+}
+
+/* the camera cues of game logic, and a joined game's own (its view put where the server has its camera: a keyframe, a
+   jump the server made) */
+static void local_camera_cues(NetUserId user, const struct UserState *ustate)
+{
+    /* this machine's zoom before a resync puts the server's there: a KeepZoom jump keeps it (the audit, finding 6) */
+    const int zoom_isometric = local_state.camera.destination[CamIV_Isometric].zoom;
+    const int zoom_front = local_state.camera.destination[CamIV_FrontView].zoom;
+    if (netstate_take_view_resync())
+        sync_local_camera_pose(user, &ustate->dungeon_camera);
+    if (cue_watch_user != user)
+    {
+        cue_watch_user = user;
+        jump_watch_last = ustate->camera_jumps;
+        heads_watch_last = ustate->camera_heads;
+        return;
+    }
+    if (ustate->camera_jumps != jump_watch_last)
+    {
+        jump_watch_last = ustate->camera_jumps;
+        switch (ustate->camera_jump_kind)
+        {
+        case CJmp_ZoomToPos:
+            observer_camera_jump(coord_subtile(ustate->zoom_to_pos_x), coord_subtile(ustate->zoom_to_pos_y));
+            break;
+        case CJmp_KeepZoom:
+        {
+            struct DungeonCamera pose = ustate->dungeon_camera;
+            if (zoom_isometric > 0)
+                pose.zoom[false] = zoom_isometric;
+            if (zoom_front > 0)
+                pose.zoom[true] = zoom_front;
+            sync_local_camera_pose(user, &pose);
+            break;
+        }
+        default:
+            sync_local_camera_pose(user, &ustate->dungeon_camera);
+            break;
+        }
+    }
+    if (ustate->camera_heads != heads_watch_last)
+    {
+        heads_watch_last = ustate->camera_heads;
+        if ((ustate->work_state == PSt_CreatrInfo) || (ustate->work_state == PSt_CreatrInfoAll))
+            set_local_camera_destination_position(user); /* (a creature asked about, followed: its place only) */
+        else
+            set_local_camera_destination(user);
+    }
+}
+
+void local_screen_turns(NetUserId user, int turns)
+{
+    const struct UserState *ustate = get_user_state(user);
+    if (user_state_invalid(ustate))
+        return;
+    if (turns > 0)
+    {
+        /* a change of view (taking a creature over, leaving it, the map): this machine's view, camera, sound and mouse
+           for it, as set_user_view_type gave single player, which a joined client's streamed view change never ran
+           (2026-12-07, the layer split's stage 2; the map's own fade is predicted at the key, front_input.c). First,
+           so that an instance's camera (a leave's zoom out) starts from it */
+        const unsigned short view = ustate->view_type;
+        if (view != view_watch_last)
+        {
+            update_local_view(user, view_watch_last == PVT_MapScreen);
+            view_watch_last = view;
+        }
+    }
+    /* game logic's camera cues: where game logic snapped or set this machine's camera itself until stage 3 (a jump to
+       the heart, a creature's turn, the observer's zoom); also while paused */
+    local_camera_cues(user, ustate);
+    if (turns > 0)
+    {
+        const unsigned char inum = ustate->instance_num;
+        const TbBool changed = (inum != instance_watch_last);
+        for (int i = 0; i < turns; i++)
+        {
+            local_instance_camera_turn(user, (i == 0) && changed, ((i == 0) && changed) ? instance_watch_last : (unsigned char)PI_Unset);
+            if ((i == 0) && changed && ((inum == PI_DirctCtrl) || (inum == PI_PsngrCtrl)))
+                instance_watch_recorded = ustate->influenced_thing_idx;
+        }
+        instance_watch_last = inum;
+    }
+    /* a Possession whose instance this machine never saw (a joined game's turns all in one burst): started all the same */
+    const ThingIndex now = (get_user_view_type(user) == PVT_CreatureContrl) ? ustate->controlled_thing_idx : 0;
+    if ((now != 0) && (now != instance_watch_recorded))
+    {
+        /* (not the heart zoom's: its spectator is no possession, nor drawn from behind; the audit, 2026-12-07, finding 2) */
+        if ((ustate->instance_num != PI_HeartZoom) && (ustate->instance_num != PI_HeartZoomOut))
+            record_local_possession_start(user);
+        instance_watch_recorded = now;
+    }
 }
 
 void set_local_camera_destination(NetUserId user)

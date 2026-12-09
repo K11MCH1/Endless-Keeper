@@ -720,7 +720,11 @@ void world_alarm_local_turn(void)
 {
     static ThingIndex heard_idx;
     static GameTurn heard_birth;
-    if (!world_mode_active() || netstate_dedicated() || ((game.play_gameturn & 3) != 1))
+    if (!world_mode_active() || netstate_dedicated())
+        return;
+    /* (every 4th turn; a joined game, single player's on its built-in server too, at each of its turns: it takes the
+       server's turns in batches, and a batch could hold none of the 4th, the horn missed: 2026-12-09, audit 03-2) */
+    if (!netstate_is_client() && ((game.play_gameturn & 3) != 1)) /* mp: D75 */
         return;
     const struct StructureList *slist = get_list_for_thing_class(TCls_Object);
     const struct Thing *newest = INVALID_THING;

@@ -2132,6 +2132,30 @@ const char *creature_own_name(const struct Thing *creatng)
     {
         return cctrl->creature_name;
     }
+    if (world_mode_active())
+    {
+        /* endless worlds (2026-12-09, audit 09-2): the made-up name isn't kept in the creature. A kept one went to joined
+           games with the creature, and to its copies (a chunk's thaw, a defector, a Ghost) with another index and turn,
+           where a joined game took it for a name its keeper gave (world_misdeeds_shown_name). Four buffers in turn: a
+           line may name two creatures. */
+        static char made[4][CREATURE_NAME_MAX];
+        static int next;
+        char *buf = made[next];
+        next = (next + 1) & 3;
+        buf[0] = 0;
+        creature_append_made_up_name(creatng, buf, sizeof(made[0]));
+        return buf;
+    }
+    creature_append_made_up_name(creatng, cctrl->creature_name, sizeof(cctrl->creature_name));
+    return cctrl->creature_name;
+}
+
+/** Appends the name the game makes up for a creature to buf. It comes from the creature's creation turn, index and
+ *  blood type, so every machine makes the same one (a joined machine tells a given name from it:
+ *  world_misdeeds_shown_name). */
+void creature_append_made_up_name(const struct Thing *creatng, char *buf, int size)
+{
+    const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     const char ** starts;
     long starts_len;
     const char ** vowels;
@@ -2167,7 +2191,7 @@ const char *creature_own_name(const struct Thing *creatng)
         {
             int n = LB_RANDOM(starts_len, &seed);
             const char* part = starts[n];
-            str_append(cctrl->creature_name, sizeof(cctrl->creature_name), part);
+            str_append(buf, size, part);
         }
         // Append nucleus items to the name
         for (int i = 0; i < name_len - 1; i++)
@@ -2181,7 +2205,7 @@ const char *creature_own_name(const struct Thing *creatng)
                 n = LB_RANDOM(vowels_len, &seed);
                 part = vowels[n];
             }
-            str_append(cctrl->creature_name, sizeof(cctrl->creature_name), part);
+            str_append(buf, size, part);
         }
         {
             const char *part;
@@ -2193,10 +2217,9 @@ const char *creature_own_name(const struct Thing *creatng)
                 n = LB_RANDOM(end_vowels_len, &seed);
                 part = end_vowels[n];
             }
-            str_append(cctrl->creature_name, sizeof(cctrl->creature_name), part);
+            str_append(buf, size, part);
         }
     }
-    return cctrl->creature_name;
 }
 
 struct CreatureInstanceConfig *get_config_for_instance(CrInstance inst_id)

@@ -112,6 +112,8 @@ extern struct PlayerInstanceInfo player_instance_info[PLAYER_INSTANCES_COUNT];
 void set_user_instance(NetUserId user, int32_t ninum, TbBool force);
 TbBool slap_thing(struct PlayerInfo *player, NetUserId user, struct Thing *thing);
 TbBool player_instance_controls_camera(unsigned char inum);
+int32_t player_instance_elapsed_turns(const struct UserState *ustate, unsigned char inum);
+void heart_zoom_out_position(const struct Thing *heart, int32_t yaw, MapCoord *x, MapCoord *y);
 void process_user_instance(NetUserId user);
 void process_player_instances(void);
 

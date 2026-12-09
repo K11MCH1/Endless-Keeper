@@ -26,6 +26,7 @@
 #include "bflib_datetm.h"
 #include "front_landview.h"
 #include "game_legacy.h"
+#include "net_state.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -36,6 +37,8 @@ extern "C" {
 struct Packet bad_packet;
 static struct Packet local_observer_packet;
 unsigned long last_pause_toggle_time = 0;
+/* when this machine last asked a networked game (the built-in server's single player too) to end its pause */
+static TbClockMSec unpause_asked_at = 0;
 extern TbBool force_player_num;
 extern TbBool keeper_screen_redraw(void);
 /******************************************************************************/
@@ -243,14 +246,20 @@ void set_packet_pause_toggle()
         last_pause_toggle_time = current_time;
     }
     if ((game.operation_flags & GOF_Paused) == 0) {
+        unpause_asked_at = 0;
         set_players_packet_action(player, PckA_TogglePause, 1, 0, 0, 0);
         return;
     }
     if (network_is_active()) {
         MULTIPLAYER_LOG("set_packet_pause_toggle: broadcasting unpause");
+        if (netstate_is_client()) /* mp: log */
+            SYNCLOG("Thin client: asking the server to end its pause");
         unpausing_in_progress = 1;
-        keeper_screen_redraw();
-        RendererPresentFrame();
+        /* (stock drew and showed a frame here, without "Paused", before the unpause went out: lockstep's broadcast
+           could hold the game. Drawn outside the game loop's frame, the GPU renderers showed it empty, only its clear
+           colour, palette 144: the green flash on closing the Game Menu, 2026-12-09. Instead "Paused" stays hidden
+           till the server's unpause comes back: pause_end_on_its_way) */
+        unpause_asked_at = LbTimerClock();
         LbNetwork_BroadcastUnpause();
         if (network_is_host()) {
             process_pause_packet(0, 0);
@@ -259,4 +268,14 @@ void set_packet_pause_toggle()
         return;
     }
     process_pause_packet(0, 0);
+}
+
+/** This machine asked its networked game to end the pause, and the answer hasn't come yet (a frame or two with the
+ *  built-in server; at most 2 s): the world is still paused, but its "Paused" isn't shown (2026-12-09, the user:
+ *  "a slight flash/flicker when leaving the Game Menu": the box came up for those frames) */
+TbBool pause_end_on_its_way(void)
+{
+    if ((unpause_asked_at == 0) || ((game.operation_flags & GOF_Paused) == 0))
+        return false;
+    return (LbTimerClock() - unpause_asked_at < 2000);
 }

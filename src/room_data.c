@@ -3875,19 +3875,19 @@ void do_room_recalculation(struct Room* room)
 
 void output_room_takeover_message(struct Room *room, PlayerNumber oldowner, PlayerNumber newowner)
 {
+    /* mp: D36 (each keeper's own, on its own machine; one voice each, as before) */
     if (room->kind == RoK_ENTRANCE)
     {
-        if (is_my_player_number(oldowner)) {
-            output_message(SMsg_EntranceLost, 0);
-        } else if (is_my_player_number(newowner)) {
-            output_message(SMsg_EntranceClaimed, 0);
+        if (oldowner != game.neutral_player_num) {
+            output_player_message(oldowner, SMsg_EntranceLost, 0);
         }
-    } else if (is_my_player_number(newowner)) {
-        if (oldowner == game.neutral_player_num) {
-            output_message(SMsg_NewRoomTakenOver, 0);
-        } else {
-            output_message(SMsg_EnemyRoomTakeOver, 0);
+        if (newowner != oldowner) {
+            output_player_message(newowner, SMsg_EntranceClaimed, 0);
         }
+    } else if (oldowner == game.neutral_player_num) {
+        output_player_message(newowner, SMsg_NewRoomTakenOver, 0);
+    } else {
+        output_player_message(newowner, SMsg_EnemyRoomTakeOver, 0);
     }
 }
 

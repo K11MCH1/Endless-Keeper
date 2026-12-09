@@ -57,6 +57,8 @@ TbBool uf_heading(int x, int y, int w, int cap, int align, const char *text);
 TbBool uf_card(int x, int y, int w, int h, TbBool hot);
 TbBool uf_frame(int x, int y, int w, int h, TbBool marked, TbBool hot);
 TbBool uf_box(int x, int y, int w, int h, unsigned char colour);
+/** a window of its own over what was recorded before it (the error box: its words and its button come after it) */
+TbBool uf_popup(int x, int y, int w, int h);
 /** a game sprite in true colour (the game's palette), kept */
 const unsigned char *uf_sprite_true(const struct TbSprite *spr);
 TbBool uf_arrow_at(int x, int y, int w, int h, TbBool up, TbBool enabled, TbBool hot);

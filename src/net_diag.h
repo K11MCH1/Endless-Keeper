@@ -24,6 +24,10 @@ const char *net_socket_error_text(int err);
 const char *net_join_reason_text(int reason);
 /** This PC's address on its network (the one its internet traffic leaves from); no packet is sent. */
 TbBool net_local_ipv4(char *buf, size_t size);
+/** The broadcast address of each IPv4 network this machine is on ("a.b.c.d"), up to max; the count. 255.255.255.255
+ *  leaves by one adapter only (Windows: the lowest metric, often a VPN's such as Radmin or Tailscale), these reach
+ *  every network. */
+int net_ipv4_broadcasts(char out[][16], int max);
 
 /** Starts the network log: every "Net:" line, with the date and time, appended to this file (real addresses,
     unlike keeperfx.log). Kept below 4 MB: a bigger one becomes <file>.old. */

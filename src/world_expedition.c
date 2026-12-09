@@ -18,7 +18,7 @@
  *       6 slabs. A mark goes when the keeper's view reaches its slab; at most 64 a keeper (the oldest goes).
  *     - The chunks round the leading dot are loaded while it walks (as raiders load theirs), so what lies there can
  *       be found; nothing is shown to the keeper by it.
- *     - At most 8 expeditions at once a keeper. Start again / Reset Dungeon brings its Imps back and clears its marks.
+ *     - At most 8 expeditions at once a keeper. Start again / the Keeper Server's /reset brings its Imps back and clears its marks.
  *     Saved: EXP1 (the expeditions and the marks).
  */
 /******************************************************************************/
@@ -108,7 +108,7 @@ static TbBool wex_player_ok(PlayerNumber p)
 /** Game state changes here (not on a joined machine, which gets the state from the server). */
 static TbBool wex_runs(void)
 {
-    return world_mode_active() && !netstate_is_client();
+    return world_mode_active() && !netstate_is_client(); /* mp: server */
 }
 
 PowerKind world_expedition_power_kind(void)

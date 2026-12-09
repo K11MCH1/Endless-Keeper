@@ -18,6 +18,9 @@
  *     report names it too (bflib_crash.c).
  *     Each lag line ends with the memory then (2026-11-23, GitHub issue 3: a Linux game slowed down 100 times all at
  *     once, as when memory runs out and the computer swaps): the game's own, and the computer's free and swap.
+ *     The menus have their own line, "Menu lag: ..." (2026-12-08, the user: "The Main Menu is lagging once again"):
+ *     every LW_WINDOW_SECONDS in which they drew fewer than LWM_LOW_FPS frames a second or a frame took longer than
+ *     LWM_SLOW_FRAME_MS, with where the time went (drawing, the driver, the rest) and the live background's pictures.
  */
 /******************************************************************************/
 #include "pre_inc.h"
@@ -37,6 +40,8 @@
 #include "bflib_datetm.h"
 #include "game_legacy.h"
 #include "world_stream.h"
+#include "net_state.h"
+#include "front_scenery.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -127,6 +132,31 @@ static void lw_read(struct LwMem *m)
     if ((swap_total >= 0) && (swap_free >= 0))
         m->swap_kb = swap_total - swap_free;
 #endif
+}
+
+void lag_watch_memory_mark(const char *where)
+{
+    static int on = -1;
+    if (on < 0)
+        on = (getenv("KFX_MEM_MARKS") != NULL) ? 1 : 0;
+    if (!on)
+        return;
+    long long ws_kb = -1, priv_kb = -1;
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS_EX pmc;
+    memset(&pmc, 0, sizeof(pmc));
+    if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc)))
+    {
+        ws_kb = (long long)(pmc.WorkingSetSize / 1024);
+        priv_kb = (long long)(pmc.PrivateUsage / 1024);
+    }
+#else
+    ws_kb = lw_proc_kb("/proc/self/status", "VmRSS");
+    priv_kb = lw_proc_kb("/proc/self/status", "VmData");
+#endif
+    char stream[400];
+    netstate_memory_text(stream, sizeof(stream));
+    SYNCLOG("Memory (%s): working set %lld MB, private %lld MB; %s", where, ws_kb / 1024, priv_kb / 1024, stream);
 }
 
 void lag_watch_memory_text(char *out, size_t len)
@@ -297,6 +327,10 @@ void lag_watch_turn(int64_t ns, TbBool counted)
 void lag_watch_frame(int64_t draw_ns, int64_t present_ns)
 {
     const int64_t now = get_time_tick_ns();
+    if ((game.operation_flags & GOF_Paused) != 0)
+        lw.void_window = true; /* (a paused game plays no turns: its stretch isn't slow. A thin client's turns stop
+                                  without one of them seeing the pause: 2026-12-09, the Game Menu's pause gave
+                                  "Lag: 6.6 turns a second" and the detailed turn timer for the rest of the game) */
     lw.frames++;
     lw.draw_sum += draw_ns;
     lw.present_sum += present_ns;
@@ -317,6 +351,79 @@ void lag_watch_frame(int64_t draw_ns, int64_t present_ns)
 void lag_watch_idle(void)
 {
     lw.void_window = true;
+}
+
+#define LWM_LOW_FPS 50
+#define LWM_SLOW_FRAME_MS 100
+
+static struct {
+    int64_t start, last_line;
+    long frames, slow;
+    int64_t frame_sum, frame_max, draw_sum, draw_max, present_sum, present_max;
+    int state;
+} lwm;
+
+void lag_watch_menu_frame(int64_t frame_ns, int64_t draw_ns, int64_t present_ns, int state, int fixed_rate)
+{
+    const int64_t now = get_time_tick_ns();
+    if ((lwm.start == 0) || (state != lwm.state) || (frame_ns > 10000 * NS_PER_MS))
+    {
+        /* (a new stretch with each menu, and after a long wait: a level's loading, a window away) */
+        const int64_t last_line = lwm.last_line;
+        memset(&lwm, 0, sizeof(lwm));
+        lwm.start = now;
+        lwm.last_line = last_line;
+        lwm.state = state;
+        front_scenery_stats(NULL);
+        return;
+    }
+    lwm.frames++;
+    lwm.frame_sum += frame_ns;
+    lwm.draw_sum += draw_ns;
+    lwm.present_sum += present_ns;
+    lwm.frame_max = max(lwm.frame_max, frame_ns);
+    lwm.draw_max = max(lwm.draw_max, draw_ns);
+    lwm.present_max = max(lwm.present_max, present_ns);
+    if (frame_ns > LWM_SLOW_FRAME_MS * NS_PER_MS)
+    {
+        lwm.slow++;
+        if ((lwm.last_line == 0) || (now - lwm.last_line >= 1000 * NS_PER_MS))
+        {
+            lwm.last_line = now;
+            SYNCLOG("Menu lag: a frame took %.0f ms (%.0f to draw, %.0f to hand to the graphics driver), menu %d",
+                (double)frame_ns / NS_PER_MS, (double)draw_ns / NS_PER_MS, (double)present_ns / NS_PER_MS, state);
+        }
+    }
+    const int64_t span = now - lwm.start;
+    if (span < LW_WINDOW_SECONDS * 1000 * NS_PER_MS)
+        return;
+    static int always = -1; /* (KFX_LAG_ALWAYS: this line every stretch too) */
+    if (always < 0)
+        always = (getenv("KFX_LAG_ALWAYS") != NULL) ? 1 : 0;
+    const double seconds = (double)span / 1e9;
+    const double fps = (double)lwm.frames / seconds;
+    struct FrontSceneryStats st;
+    front_scenery_stats(&st);
+    if (((fps < LWM_LOW_FPS) && !fixed_rate) || (lwm.slow > 0) || always)
+    {
+        char bg[200] = "";
+        if (st.pictures > 0)
+            snprintf(bg, sizeof(bg), "; the live background: %.0f pictures a second, %.1f ms each to take in (most %.0f), its drawing %.1f ms a frame",
+                (double)st.pictures / seconds, (double)st.take_ns / st.pictures / NS_PER_MS, (double)st.take_max / NS_PER_MS,
+                (lwm.frames > 0) ? (double)st.draw_ns / lwm.frames / NS_PER_MS : 0.0);
+        SYNCLOG("Menu lag: %.0f frames a second over %.0f s (menu %d): a frame %.1f ms on average (most %.0f), drawing %.1f ms "
+            "(most %.0f), handing over %.1f ms (most %.0f), the rest %.1f ms; %ld slow frames%s", fps, seconds, lwm.state,
+            (double)lwm.frame_sum / lwm.frames / NS_PER_MS, (double)lwm.frame_max / NS_PER_MS,
+            (double)lwm.draw_sum / lwm.frames / NS_PER_MS, (double)lwm.draw_max / NS_PER_MS,
+            (double)lwm.present_sum / lwm.frames / NS_PER_MS, (double)lwm.present_max / NS_PER_MS,
+            (double)(lwm.frame_sum - lwm.draw_sum - lwm.present_sum) / lwm.frames / NS_PER_MS, lwm.slow, bg);
+    }
+    const int64_t last_line = lwm.last_line;
+    const int state0 = lwm.state;
+    memset(&lwm, 0, sizeof(lwm));
+    lwm.start = now;
+    lwm.last_line = last_line;
+    lwm.state = state0;
 }
 
 #ifdef __cplusplus

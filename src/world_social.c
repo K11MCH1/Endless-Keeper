@@ -295,7 +295,7 @@ static TbBool ws_online(PlayerNumber p, const struct PlayerInfo *player)
 
 void world_social_turn(void)
 {
-    if (!world_mode_active() || netstate_is_client() || ((game.play_gameturn % 20) != 7))
+    if (!world_mode_active() || netstate_is_client() || ((game.play_gameturn % 20) != 7)) /* mp: server */
         return;
     WS.now = (uint32_t)time(NULL);
     PlayerNumber keepers[PLAYERS_MAX];
@@ -408,7 +408,7 @@ static void ws_unfriend(PlayerNumber a, PlayerNumber b)
 
 void world_social_packet(PlayerNumber p, int what, long target)
 {
-    if (!world_mode_active() || netstate_is_client())
+    if (!world_mode_active() || netstate_is_client()) /* mp: server */
         return;
     struct WorldSocialSeat *s = ws_seat(p);
     if ((s == NULL) || (p >= PLAYERS_COUNT) || (s->kind != WSoK_Human))

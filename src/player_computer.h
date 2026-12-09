@@ -577,6 +577,7 @@ long count_creatures_for_pickup(struct Computer2 *comp, struct Coord3d *pos, str
 unsigned long count_creatures_availiable_for_fight(struct Computer2 *comp, struct Coord3d *pos);
 
 long setup_computer_attack(struct Computer2 *comp, struct ComputerProcess *cproc, struct Coord3d *pos, long victim_plyr_idx);
+void computer_keeper_taunt(PlayerNumber victim_plyr_idx);
 
 TbBool setup_a_computer_player(PlayerNumber plyr_idx, long comp_model);
 void process_computer_players2(void);

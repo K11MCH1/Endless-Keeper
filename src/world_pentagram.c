@@ -39,6 +39,10 @@
 #include "world_keeper_ai.h"
 #include "post_inc.h"
 
+/* The Day of Rest notice; a joined keeper gets it from the server as this coded notice (not chat) */
+#define WPG_REST_MARK "\x01RS" /* (no hex digit after \x01: it would join the escape) */
+#define WPG_REST_TEXT "Tomorrow is your Day of Rest: no raids, no wild packs near you, dawn to dawn."
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -507,8 +511,23 @@ static void wpg_packet_rest(PlayerNumber plyr_idx)
     s->rest_declared = (uint32_t)today;
     s->rest_day = (uint32_t)(today + 1);
     SYNCLOG("World: player %d declares world day %ld a Day of Rest", (int)plyr_idx, today + 1);
-    if (is_my_player_number(plyr_idx))
-        message_add_fmt(MsgType_Player, plyr_idx, "%s", "Tomorrow is your Day of Rest: no raids, no wild packs near you, dawn to dawn.");
+    if (is_my_player_number(plyr_idx) && !netstate_dedicated())
+        message_add_fmt(MsgType_Player, plyr_idx, "%s", WPG_REST_TEXT);
+    else if (netstate_is_server())
+    {
+        /* the keeper plays on another machine: the server tells it (world_pentagram_net_notice there; D37) */
+        const NetUserId u = get_player_primary_user(get_player(plyr_idx));
+        if ((u > SERVER_ID) && (u < MAX_NET_USERS))
+            server_admin_notice(u, WPG_REST_MARK);
+    }
+}
+
+TbBool world_pentagram_net_notice(const char *text)
+{
+    if ((text == NULL) || (strncmp(text, WPG_REST_MARK, 3) != 0))
+        return false;
+    message_add_fmt(MsgType_Player, my_player_number, "%s", WPG_REST_TEXT);
+    return true;
 }
 
 TbBool world_pentagram_sending(void)
@@ -533,7 +552,7 @@ static void wpg_test_xp(void)
         else
             turn = -1;
     }
-    if ((turn < 0) || netstate_is_client() || ((long)game.play_gameturn < turn) || ((game.play_gameturn % 50) != 0))
+    if ((turn < 0) || netstate_is_client() || ((long)game.play_gameturn < turn) || ((game.play_gameturn % 50) != 0)) /* mp: server */
         return;
     for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
         if (world_player_is_human(p) && player_exists(get_player(p)) && (world_player_xp(p) < (uint32_t)xp))
@@ -639,7 +658,7 @@ static void wpg_test_turn(void)
     if ((GameTurn)turn != game.play_gameturn)
         return;
     const PlayerNumber p = my_player_number;
-    if (!netstate_is_client())
+    if (!netstate_is_client()) /* mp: test */
         world_set_player_xp(p, (uint32_t)xp);
     SYNCLOG("Pentagram test: player %d at %ld XP: level %d, %d points; mode %s", (int)p, xp, world_player_level(p),
         world_pentagram_total(p), mode);

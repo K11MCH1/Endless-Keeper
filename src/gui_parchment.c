@@ -66,6 +66,7 @@
 #include "keeperfx.hpp"
 #include "world_stream.h"
 #include "world_daynight.h"
+#include "world_siegecamp.h"
 #include "frontmenu_ingame_map.h"
 #include "world_pages.h"
 #include "world_stream.h"
@@ -1194,8 +1195,8 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
           break;
         }
         i = thing->next_of_class;
-        // Per-thing code
-        if (!thing_is_picked_up(thing))
+        // Per-thing code (Endless world: a Siege camp's heroes waiting in their camp show no dot, world_siegecamp.c)
+        if (!thing_is_picked_up(thing) && !world_siegecamp_hidden(thing))
         {
             unsigned char color_idx = world_display_colour(thing->owner);
             TbPixel col1 = player_highlight_colours[color_idx];

@@ -18,6 +18,8 @@
 #include "config_keeperfx.h"
 
 #include <stdarg.h>
+#include <ctype.h>
+#include <sys/stat.h>
 #include "globals.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
@@ -50,6 +52,7 @@
 #include "world_workshop.h"
 #include "world_misdeeds.h"
 #include "net_state.h"
+#include "builtin_server.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -107,6 +110,7 @@ unsigned char lava_shader_level = 0;
 unsigned char water_shader_level = 0;
 unsigned char ice_shader_level = 1;   /* ICE_SHADER: 0 the tiles, 1 the ice textures (fxdata/icetex.dat) */
 unsigned char ice_edges_level = 1;    /* ICE_EDGES: ice and snow blend into the floor next to them (with ICE_SHADER TEXTURED) */
+unsigned char volumetric_fog_level = 0;   /* VOLUMETRIC_FOG: lit mist in the dungeon view (world_fog.c) */
 float sprite_relief_uniform(void)
 {
     static const float k_strength[4] = {0.0f, 0.55f, 0.85f, 1.2f};
@@ -263,6 +267,7 @@ const struct NamedCommand conf_commands[] = {
   {"SPRITE_RELIEF"                 , 78},
   {"BUY_TRAPS_AND_DOORS"           , 79},
   {"VIRTUE_NOTICES"                , 140},
+  {"BUILTIN_SERVER"                , 141},
   {"SHARPEN"                       , 80},
   {"SPRITE_UPSCALING"              , 81},
   {"CREATURE_MODELS"               , 82},
@@ -275,6 +280,7 @@ const struct NamedCommand conf_commands[] = {
   {"WATER_SHADER"                  , 89},
   {"ICE_SHADER"                    , 90},
   {"ICE_EDGES"                     , 91},
+  {"VOLUMETRIC_FOG"                , 92},
   {NULL,                   0},
   };
 
@@ -1073,6 +1079,7 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
       case 85: // ROUGH_EDGES: the walls' edges wavy like worn rock instead of straight, from their true depth: OFF .. HIGH
       case 86: // HIDE_TILE_GRID: the seams between the floor's and walls' tiles blended away, unevenly: OFF .. HIGH
       case 87: // DARK_WALL_SIDES: the walls' sides as soft dark gaps (darker toward the foot, softer texture): OFF .. HIGH
+      case 92: // VOLUMETRIC_FOG: lit mist low over the floors, thicker in graveyards, round portals and over lava: OFF .. HIGH
           i = recognize_conf_parameter(buf, &pos, len, bloom_level_desc);
           if (i <= 0)
           {
@@ -1109,6 +1116,8 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
               hide_tile_grid_level = i - 1;
           else if (cmd_num == 87)
               dark_wall_sides_level = i - 1;
+          else if (cmd_num == 92)
+              volumetric_fog_level = i - 1;
           else
               sprite_relief_level = i - 1;
           break;
@@ -1535,6 +1544,16 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
           }
           world_virtue_notice_event = (i == 2);
           break;
+      case 141: // BUILTIN_SERVER: Endless Mode's single player through a built-in server (Option B, 2026-12-07;
+                // builtin_server.c; ON by default; OFF is the old single player's path, the fallback; never on Android)
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          builtin_server_cfg = (i == 1);
+          break;
       case 79: // BUY_TRAPS_AND_DOORS: endless worlds' traps and doors bought with gold, their boxes built to order (the
                // launcher's Gameplay option; on by default; the host's counts, world_workshop.c)
           i = recognize_conf_parameter(buf, &pos, len, logicval_type);
@@ -1708,7 +1727,8 @@ short load_configuration(void)
  */
 void process_cmdline_overrides(void)
 {
-  if (flag_is_set(start_params.operation_flags, GOF_SingleLevel)) {
+  if (flag_is_set(start_params.operation_flags, GOF_SingleLevel) || builtin_server_child()) {
+    /* (single player's built-in server too, loading a save: nobody sees its splash screens, 7 s; Option B) */
     clear_flag(start_params.startup_flags, SFlg_Legal | SFlg_FX | SFlg_Intro);
   }
   // Use CD for music rather than OGG files
@@ -1768,3 +1788,244 @@ int parse_draw_fps_config_val(const char *arg, int32_t *fps_draw_main, int32_t *
 
 
 /******************************************************************************/
+
+/******************************************************************************/
+/* The Game Menu's Options (world_game_menu.c, 2026-12-08): settings changed while the game runs, as the launcher changes
+   them - the key's line rewritten in place in keeperfx.cfg (or the launcher's own file), the rest of the file kept as it
+   is, and the setting applied at once by the same parser as at startup. */
+
+static void cfg_file_path(int file, char *buf, size_t len)
+{
+    if (file == CfgF_Launcher)
+    {
+        prepare_file_path_buf(buf, (int)len, FGrp_Main, "endlesskeeper-launcher.cfg");
+        return;
+    }
+    if (start_params.overrides[Clo_ConfigFile])
+    {
+        if ((strchr(start_params.config_file, '\\') != NULL) || (strchr(start_params.config_file, '/') != NULL))
+            snprintf(buf, len, "%s", start_params.config_file);
+        else
+            prepare_file_path_buf(buf, (int)len, FGrp_Main, start_params.config_file);
+        return;
+    }
+    prepare_file_path_buf(buf, (int)len, FGrp_Main, keeper_config_file);
+}
+
+/** The whole file (malloc'd, 0-terminated), or NULL. */
+static char *cfg_file_read(const char *path, long *out_len)
+{
+    *out_len = 0;
+    FILE *f = fopen(path, "rb");
+    if (f == NULL)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    const long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if ((n < 0) || (n > 4L * 1024L * 1024L))
+    {
+        fclose(f);
+        return NULL;
+    }
+    char *buf = (char *)malloc((size_t)n + 1);
+    if (buf == NULL)
+    {
+        fclose(f);
+        return NULL;
+    }
+    const size_t got = fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    buf[got] = '\0';
+    *out_len = (long)got;
+    return buf;
+}
+
+/** The line [line, end) sets this key ("KEY=..." or "KEY = ..."; not a comment): where its value starts, else NULL. */
+static const char *cfg_line_value(const char *line, const char *end, const char *key)
+{
+    while ((line < end) && ((*line == ' ') || (*line == '\t')))
+        line++;
+    const size_t n = strlen(key);
+    if ((size_t)(end - line) <= n)
+        return NULL;
+    for (size_t i = 0; i < n; i++)
+        if (toupper((unsigned char)line[i]) != toupper((unsigned char)key[i]))
+            return NULL;
+    const char *p = line + n;
+    while ((p < end) && ((*p == ' ') || (*p == '\t')))
+        p++;
+    if ((p >= end) || (*p != '='))
+        return NULL;
+    p++;
+    while ((p < end) && ((*p == ' ') || (*p == '\t')))
+        p++;
+    return p;
+}
+
+TbBool config_file_get(int file, const char *key, char *out, size_t len)
+{
+    char path[2048];
+    cfg_file_path(file, path, sizeof(path));
+    long n;
+    char *buf = cfg_file_read(path, &n);
+    if (buf == NULL)
+        return false;
+    TbBool found = false;
+    const char *p = buf, *end = buf + n;
+    while (p < end)
+    {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *next = (le != NULL) ? le + 1 : end;
+        const char *lend = (le != NULL) ? le : end;
+        if ((lend > p) && (lend[-1] == '\r'))
+            lend--;
+        const char *v = cfg_line_value(p, lend, key);
+        if (v != NULL)
+        {
+            while ((lend > v) && ((lend[-1] == ' ') || (lend[-1] == '\t')))
+                lend--;
+            snprintf(out, len, "%.*s", (int)(lend - v), v);
+            found = true;
+            break;
+        }
+        p = next;
+    }
+    free(buf);
+    return found;
+}
+
+TbBool config_file_store(int file, const char *key, const char *value)
+{
+    char path[2048];
+    cfg_file_path(file, path, sizeof(path));
+    long n;
+    char *old = cfg_file_read(path, &n);
+    const char *eol = ((old != NULL) && (strstr(old, "\r\n") != NULL)) ? "\r\n" : "\n";
+    const size_t cap = (size_t)n + strlen(key) + strlen(value) + 16;
+    char *out = (char *)malloc(cap);
+    if (out == NULL)
+    {
+        free(old);
+        return false;
+    }
+    size_t o = 0;
+    TbBool done = false;
+    const char *p = old, *end = (old != NULL) ? old + n : NULL;
+    while ((p != NULL) && (p < end))
+    {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *next = (le != NULL) ? le + 1 : end;
+        const char *lend = (le != NULL) ? le : end;
+        if ((lend > p) && (lend[-1] == '\r'))
+            lend--;
+        if (!done && (cfg_line_value(p, lend, key) != NULL))
+        {
+            o += (size_t)snprintf(out + o, cap - o, "%s=%s", key, value);
+            memcpy(out + o, lend, (size_t)(next - lend)); /* (its own line ending) */
+            o += (size_t)(next - lend);
+            done = true;
+        } else
+        {
+            memcpy(out + o, p, (size_t)(next - p));
+            o += (size_t)(next - p);
+        }
+        p = next;
+    }
+    if (!done)
+    {
+        if ((o > 0) && (out[o - 1] != '\n'))
+            o += (size_t)snprintf(out + o, cap - o, "%s", eol);
+        o += (size_t)snprintf(out + o, cap - o, "%s=%s%s", key, value, eol);
+    }
+    free(old);
+    char tmp[2064];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (f == NULL)
+    {
+        free(out);
+        WARNLOG("Options: couldn't write %s", tmp);
+        return false;
+    }
+    const size_t put = fwrite(out, 1, o, f);
+    const int closed = fclose(f);
+    free(out);
+    if ((put != o) || (closed != 0))
+    {
+        remove(tmp);
+        WARNLOG("Options: couldn't write %s", tmp);
+        return false;
+    }
+#ifdef _WIN32
+    remove(path); /* (rename doesn't replace a file on Windows) */
+#endif
+    if (rename(tmp, path) != 0)
+    {
+        WARNLOG("Options: couldn't replace %s", path);
+        return false;
+    }
+    return true;
+}
+
+void config_keeperfx_apply(const char *key, const char *value)
+{
+    char line[512];
+    const int len = snprintf(line, sizeof(line), "%s=%s\n", key, value);
+    if ((len <= 0) || (len >= (int)sizeof(line)))
+        return;
+    load_string_configuration(line, len, "Options");
+}
+
+unsigned long config_keeperfx_stamp(void)
+{
+    /* (a hash of what it holds: two changes in the same second, the file the same size, are still told apart) */
+    char path[2048];
+    cfg_file_path(CfgF_Main, path, sizeof(path));
+    long n;
+    char *buf = cfg_file_read(path, &n);
+    if (buf == NULL)
+        return 0;
+    uint32_t h = 2166136261u;
+    for (long i = 0; i < n; i++)
+    {
+        h ^= (unsigned char)buf[i];
+        h *= 16777619u;
+    }
+    free(buf);
+    return (unsigned long)h | 1UL;
+}
+
+int config_keeperfx_reload_keys(const char *const *keys, int nkeys)
+{
+    char path[2048];
+    cfg_file_path(CfgF_Main, path, sizeof(path));
+    long n;
+    char *buf = cfg_file_read(path, &n);
+    if (buf == NULL)
+        return 0;
+    int applied = 0;
+    const char *p = buf, *end = buf + n;
+    while (p < end)
+    {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *next = (le != NULL) ? le + 1 : end;
+        const char *lend = (le != NULL) ? le : end;
+        for (int k = 0; k < nkeys; k++)
+        {
+            if (cfg_line_value(p, lend, keys[k]) != NULL)
+            {
+                char line[512];
+                const int len = snprintf(line, sizeof(line), "%.*s\n", (int)(lend - p), p);
+                if ((len > 0) && (len < (int)sizeof(line)))
+                {
+                    load_string_configuration(line, len, "Options (reloaded)");
+                    applied++;
+                }
+                break;
+            }
+        }
+        p = next;
+    }
+    free(buf);
+    return applied;
+}

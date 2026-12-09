@@ -64,6 +64,7 @@
 #include "world_pages.h"
 #include "net_state.h"
 #include "world_workshop.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -194,7 +195,7 @@ void set_player_as_won_level(struct PlayerInfo *player)
   // Computing player score
   dungeon->lvstats.player_score = compute_player_final_score(player, dungeon->max_gameplay_score);
   dungeon->lvstats.allow_save_score = 1;
-  if (game.game_kind != GKind_MultiGame)
+  if (!world_rule_stock_multiplayer()) /* (D71, a rule) */
     player->display_objective_turn = get_gameturn() + 300;
   if (my_player)
   {
@@ -203,8 +204,10 @@ void set_player_as_won_level(struct PlayerInfo *player)
         SYNCLOG("Lord Of The Land kept captive. Torture tower unlocked.");
         get_local_user_state()->additional_flags |= UsrAF_UnlockedLordTorture;
     }
-    output_message(SMsg_LevelWon, 0);
   }
+  /* mp: D36 - the winner's own machine; none where this machine only watches that keeper (a replay), as before */
+  if (my_player || !is_my_player_number(player->id_number))
+    output_player_message(player->id_number, SMsg_LevelWon, 0);
 }
 
 void set_player_as_lost_level(struct PlayerInfo *player)
@@ -228,8 +231,8 @@ void set_player_as_lost_level(struct PlayerInfo *player)
     // Computing player score
     dungeon->lvstats.player_score = compute_player_final_score(player, dungeon->max_gameplay_score);
     output_player_message(player->id_number, SMsg_LevelFailed, 0);
+    player_ui_cue(player->id_number, UiC_AllMenusOff, 0); /* (local_ui.c) */
     if (is_my_player(player)) {
-        turn_off_all_menus();
         clear_transfered_creatures();
     }
     if ((game.conf.rules[player->id_number].gameplay.classic_bugs_flags & ClscBug_NoHandPurgeOnDefeat) == 0) {
@@ -244,8 +247,7 @@ void set_player_as_lost_level(struct PlayerInfo *player)
         delete_thing_structure(thing, 0);
         dungeon->sight_casted_thing_idx = 0;
     }
-    if (is_my_player(player))
-        gui_set_button_flashing(0, 0);
+    player_ui_flash_button(player->id_number, 0, 0); /* its flash stops, on its own machine too (D72) */
     for (NetUserId user = 0; user < MAX_NET_USERS; user++) {
         if (get_net_user_player_number(user) != player->id_number)
             continue;
@@ -261,7 +263,7 @@ void set_player_as_lost_level(struct PlayerInfo *player)
         if (get_net_user_player_number(user) == player->id_number)
             set_user_work_state(user, PSt_CtrlDungeon, 0);
     }
-    if (game.game_kind != GKind_MultiGame)
+    if (!world_rule_stock_multiplayer()) /* (D71, a rule) */
         player->display_objective_turn = get_gameturn() + 300;
     if ((dungeon->computer_enabled & 0x01) != 0)
         toggle_computer_player(player->id_number);
@@ -270,7 +272,7 @@ void set_player_as_lost_level(struct PlayerInfo *player)
 long compute_player_final_score(struct PlayerInfo *player, long gameplay_score)
 {
     long i;
-    if ((game.game_kind == GKind_MultiGame)
+    if (world_rule_stock_multiplayer() /* (D71, a rule) */
       || !is_singleplayer_level(game.loaded_level_number)) {
         i = 2 * gameplay_score;
     } else {
@@ -460,10 +462,8 @@ long take_money_from_dungeon_f(PlayerNumber plyr_idx, GoldAmount amount_take, Tb
                     take_remain -= take_money_from_room(room, take_remain);
                     if (take_remain <= 0)
                     {
-                        if (is_my_player_number(plyr_idx)) {
-                            if ((total_money >= 1000) && (total_money - amount_take < 1000)) {
-                                output_message(SMsg_GoldLow, MESSAGE_DURATION_TREASURY);
-                            }
+                        if ((total_money >= 1000) && (total_money - amount_take < 1000)) { /* mp: D36 */
+                            output_player_message(plyr_idx, SMsg_GoldLow, MESSAGE_DURATION_TREASURY);
                         }
                         return amount_take;
                     }
@@ -1037,7 +1037,7 @@ void init_keeper_map_exploration_by_creatures(struct PlayerInfo *player)
 
 void turn_user_cursor_light(NetUserId user, TbBool turn_on)
 {
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: D27 */
         return; /* the cursor lights are the server's (set_mouse_light) */
     const int idx = get_user_state(user)->cursor_light_idx;
     if (idx == 0)
@@ -1060,7 +1060,7 @@ void init_user_state(NetUserId user, PlayerNumber player_id)
     ustate->player_id = player_id;
     ustate->teleport_destination = 19;
     ustate->battleid = 1;
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: D27 */
         return; /* a thin client taking its seat: the server made this user's cursor light, and its state brings it */
     struct InitLight ilght;
     memset(&ilght, 0, sizeof(struct InitLight));
@@ -1107,11 +1107,7 @@ static void reset_player_users_view_type(struct PlayerInfo *player)
 void init_player(struct PlayerInfo *player, short no_explore)
 {
     SYNCDBG(5,"Starting");
-    if (is_my_player(player)) {
-        init_local_player_state();
-        setup_engine_window(0, 0, MyScreenWidth, MyScreenHeight);
-        local_state.main_palette = engine_palette;
-    }
+    /* (this machine's keeper's panel, GUI and palette: the cue at the end) */
     // computer keepers have no users, so nothing to set up for them here
     for (NetUserId user = 0; user < MAX_NET_USERS; user++)
     {
@@ -1120,38 +1116,23 @@ void init_player(struct PlayerInfo *player, short no_explore)
             continue;
         init_user_controls(ustate);
     }
-    if (is_my_player(player))
-    {
-        if (default_tag_mode != 3)
-        {
-            settings.highlight_mode = default_tag_mode - 1;
-        }
-        local_state.show_panel = true;
-        set_gui_visible(true);
-        init_gui();
-        turn_on_menu(GMnu_MAIN);
-        turn_on_menu(GMnu_ROOM);
-    }
     switch (game.game_kind)
     {
     case GKind_LocalGame:
-        init_player_start(player, false);
-        reset_player_users_view_type(player);
-        if ( !no_explore ) {
-          init_keeper_map_exploration_by_terrain(player);
-          init_keeper_map_exploration_by_creatures(player);
-        }
-        break;
     case GKind_MultiGame:
-        if (!is_active_keeper(player))
+        /* (D71, a rule: a shared world sets up keepers only and ignores no_explore; one keeper's world, its built-in
+           server's too, as a local game) */
+        if (world_rule_stock_multiplayer() && !is_active_keeper(player))
         {
           ERRORLOG("Non Keeper in Keeper game");
           break;
         }
         init_player_start(player, false);
         reset_player_users_view_type(player);
-        init_keeper_map_exploration_by_terrain(player);
-        init_keeper_map_exploration_by_creatures(player);
+        if (!no_explore || world_rule_stock_multiplayer()) {
+          init_keeper_map_exploration_by_terrain(player);
+          init_keeper_map_exploration_by_creatures(player);
+        }
         break;
     default:
         ERRORLOG("How do I set up this player?");
@@ -1169,6 +1150,9 @@ void init_player(struct PlayerInfo *player, short no_explore)
         long safe_lvnum = (lvnum > 0) ? lvnum : 1; // guard against (lvnum - 1) % 4 going negative
         play_music_track(3 + (int)((safe_lvnum - 1) % 4)); // tracks 3..6
     }
+    /* this machine's keeper's panel, GUI and palette (local_ui.c; at a level's start local_ui_level_start, main_game.c,
+       has it at once) */
+    player_ui_cue(player->id_number, UiC_InitPlayer, 0);
 }
 
 // What the user can (canonically) see
@@ -1571,7 +1555,7 @@ void process_player_states(void)
                 if (thing_exists(thing)) {
                     ustate->dungeon_camera.x = thing->mappos.x.val;
                     ustate->dungeon_camera.y = thing->mappos.y.val;
-                    set_local_camera_destination(user);
+                    user_camera_head(user); /* the view follows (local_screen_turns; the layer split, stage 3) */
                 }
             }
             else if (ustate->view_type == PVT_CreatureContrl || ustate->view_type == PVT_CreaturePasngr)

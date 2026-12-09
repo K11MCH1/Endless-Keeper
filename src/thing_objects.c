@@ -785,9 +785,7 @@ static long food_moves(struct Thing *objtng)
         if (dangle > 62)
             dangle = 62;
         objtng->move_angle_xy = (objtng->move_angle_xy + dangle * sangle) & ANGLE_MASK;
-        if (get_local_user_state()->controlled_thing_idx == objtng->index && ((get_user_view_type(get_my_user()) == PVT_CreatureContrl) || (get_user_view_type(get_my_user()) == PVT_CreaturePasngr))) {
-            set_local_camera_destination(get_my_user());
-        }
+        user_controlled_thing_turned(objtng->index); /* its controller's view follows (local_screen_turns; the layer split, stage 3) */
         if (get_angle_difference(objtng->move_angle_xy, objtng->food.angle) < DEGREES_50)
         {
             struct ComponentVector cvec;
@@ -1917,6 +1915,25 @@ int get_wealth_size_of_gold_amount(GoldAmount value)
     return wealth_size;
 }
 
+/** The wealth size of a keeper's hoard (2026-12-09, audit 08-1): by its Pentagram Treasury size, as the Imps' routing,
+ *  the Treasury's recount and the hoard's making have it. The base size made a bigger hoard "oversized" and counted it
+ *  full, and Imps were sent to slabs that refused their gold (the Treasury-size effect stored nothing more). */
+int get_wealth_size_of_gold_amount_for(PlayerNumber owner, GoldAmount value)
+{
+    GoldAmount per_hoard = game.conf.rules[0].gameplay.gold_per_hoard;
+    if ((owner >= 0) && (owner < PLAYERS_MAX))
+        per_hoard = world_pentagram_gold_per_hoard(owner, game.conf.rules[owner].gameplay.gold_per_hoard);
+    long wealth_size_holds = per_hoard / get_wealth_size_types_count();
+    if (wealth_size_holds < 1)
+        wealth_size_holds = 1;
+    int wealth_size = (value + wealth_size_holds - 1) / wealth_size_holds;
+    if (wealth_size > get_wealth_size_types_count()) {
+        WARNLOG("Gold hoard with %d gold would be oversized",(int)value);
+        wealth_size = get_wealth_size_types_count();
+    }
+    return wealth_size;
+}
+
 /**
  * Gives amount of possible wealth sizes of gold hoard.
  */
@@ -1939,7 +1956,7 @@ struct Thing *create_gold_hoard_object(const struct Coord3d *pos, PlayerNumber p
 {
     if (value >= world_pentagram_gold_per_hoard(plyr_idx, game.conf.rules[plyr_idx].gameplay.gold_per_hoard))
         value = world_pentagram_gold_per_hoard(plyr_idx, game.conf.rules[plyr_idx].gameplay.gold_per_hoard);
-    int wealth_size = get_wealth_size_of_gold_amount(value);
+    int wealth_size = get_wealth_size_of_gold_amount_for(plyr_idx, value);
     struct Thing* gldtng = create_object(pos, gold_hoard_objects[wealth_size-1], plyr_idx, -1);
     if (thing_is_invalid(gldtng))
         return INVALID_THING;
@@ -1950,7 +1967,7 @@ struct Thing *create_gold_hoard_object(const struct Coord3d *pos, PlayerNumber p
 struct Thing *create_gold_hoarde(struct Room *room, const struct Coord3d *pos, GoldAmount value)
 {
     struct Thing* thing = INVALID_THING;
-    GoldAmount wealth_size_holds = game.conf.rules[room->owner].gameplay.gold_per_hoard / get_wealth_size_types_count();
+    GoldAmount wealth_size_holds = world_pentagram_gold_per_hoard(room->owner, game.conf.rules[room->owner].gameplay.gold_per_hoard) / get_wealth_size_types_count(); /* (the Pentagram) */
     if ((value > 0) && (room->slabs_count >= 1) && (world_gold_room_left(room->owner) < value))
     {
         value = world_gold_room_left(room->owner); /* endless worlds: no more than the gold cap (2026-12-05) */
@@ -1977,7 +1994,7 @@ struct Thing *create_gold_hoarde(struct Room *room, const struct Coord3d *pos, G
         if (!dungeon_invalid(dungeon)) {
             dungeon->total_money_owned += thing->valuable.gold_stored;
         }
-        int wealth_size = get_wealth_size_of_gold_amount(thing->valuable.gold_stored);
+        int wealth_size = get_wealth_size_of_gold_amount_for(room->owner, thing->valuable.gold_stored);
         room->used_capacity += wealth_size;
     }
     return thing;
@@ -1993,7 +2010,7 @@ struct Thing *create_gold_hoarde(struct Room *room, const struct Coord3d *pos, G
  */
 GoldAmount add_gold_to_hoarde(struct Thing *gldtng, struct Room *room, GoldAmount amount)
 {
-    GoldAmount wealth_size_holds = game.conf.rules[room->owner].gameplay.gold_per_hoard / get_wealth_size_types_count();
+    GoldAmount wealth_size_holds = world_pentagram_gold_per_hoard(room->owner, game.conf.rules[room->owner].gameplay.gold_per_hoard) / get_wealth_size_types_count(); /* (the Pentagram) */
     GoldAmount max_hoard_size_in_room = wealth_size_holds * room->total_capacity / room->slabs_count;
     // Fix amount
     if (gldtng->valuable.gold_stored + amount > max_hoard_size_in_room)
@@ -2004,7 +2021,7 @@ GoldAmount add_gold_to_hoarde(struct Thing *gldtng, struct Room *room, GoldAmoun
         return 0;
     }
     // Remove prev wealth size
-    int wealth_size = get_wealth_size_of_gold_amount(gldtng->valuable.gold_stored);
+    int wealth_size = get_wealth_size_of_gold_amount_for(room->owner, gldtng->valuable.gold_stored);
     if (wealth_size > room->used_capacity) {
         ERRORLOG("Room %s index %d has used capacity %d but stores gold hoard index %d of wealth size %d (%ld gold)",
             room_code_name(room->kind),(int)room->index,(int)room->used_capacity,(int)gldtng->index,(int)wealth_size,(long)gldtng->valuable.gold_stored);
@@ -2022,7 +2039,7 @@ GoldAmount add_gold_to_hoarde(struct Thing *gldtng, struct Room *room, GoldAmoun
         }
     }
     // Add new wealth size
-    wealth_size = get_wealth_size_of_gold_amount(gldtng->valuable.gold_stored);
+    wealth_size = get_wealth_size_of_gold_amount_for(room->owner, gldtng->valuable.gold_stored);
     room->used_capacity += wealth_size;
     // switch hoard object model
     gldtng->model = gold_hoard_objects[wealth_size-1];
@@ -2048,7 +2065,7 @@ GoldAmount remove_gold_from_hoarde(struct Thing *gldtng, struct Room *room, Gold
     if (amount > gldtng->valuable.gold_stored)
         amount = gldtng->valuable.gold_stored;
     // Remove prev wealth size
-    int wealth_size = get_wealth_size_of_gold_amount(gldtng->valuable.gold_stored);
+    int wealth_size = get_wealth_size_of_gold_amount_for(room->owner, gldtng->valuable.gold_stored);
     if (wealth_size > room->used_capacity) {
         ERRORLOG("Room %s index %d has used capacity %d but stores gold hoard index %d of wealth size %d (%ld gold)",
             room_code_name(room->kind),(int)room->index,(int)room->used_capacity,(int)gldtng->index,(int)wealth_size,(long)gldtng->valuable.gold_stored);
@@ -2069,7 +2086,7 @@ GoldAmount remove_gold_from_hoarde(struct Thing *gldtng, struct Room *room, Gold
         return amount;
     }
     // Add new wealth size
-    wealth_size = get_wealth_size_of_gold_amount(gldtng->valuable.gold_stored);
+    wealth_size = get_wealth_size_of_gold_amount_for(room->owner, gldtng->valuable.gold_stored);
     room->used_capacity += wealth_size;
     // switch hoard object model
     gldtng->model = gold_hoard_objects[wealth_size-1];

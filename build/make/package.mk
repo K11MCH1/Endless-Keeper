@@ -32,6 +32,7 @@ PKG_FXDATA_FILES = \
 	$(patsubst config/fxdata/%,pkg/fxdata/%,$(wildcard config/fxdata/*.toml)) \
 	$(patsubst config/fxdata/%,pkg/fxdata/%,$(wildcard config/fxdata/*.txt)) \
 	$(patsubst config/fxdata/%,pkg/fxdata/%,$(wildcard config/fxdata/*.dat)) \
+	$(patsubst config/fxdata/%,pkg/fxdata/%,$(wildcard config/fxdata/*.png)) \
 	$(patsubst config/%,pkg/%,$(wildcard config/fxdata/lua/**/*.lua)) \
 	$(patsubst config/%,pkg/%,$(wildcard config/fxdata/lua/*.lua))
 PKG_FXDATA_DIRS = $(sort $(dir $(PKG_FXDATA_FILES)))
@@ -140,6 +141,9 @@ pkg/fxdata/%.txt: config/fxdata/%.txt | pkg/fxdata
 	$(CP) $^ $@
 
 pkg/fxdata/%.dat: config/fxdata/%.dat | pkg/fxdata
+	$(CP) $^ $@
+
+pkg/fxdata/%.png: config/fxdata/%.png | pkg/fxdata
 	$(CP) $^ $@
 
 pkg/fxdata/lua/%.lua: config/fxdata/lua/%.lua | pkg/fxdata/lua

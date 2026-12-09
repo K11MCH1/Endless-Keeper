@@ -65,13 +65,22 @@
 #include "net_exchange_gameplay.h"
 #include "net_spectator.h"
 #include "packets.h"
+#include "local_camera.h"
 #include "timer.h"
 
 #include "kfx/save/SaveManager.h"
 #include "world_stream.h"
+#include "world_hand_predict.h"
 #include "net_state.h"
 #include "world_caretaker.h"
 #include "lag_watch.h"
+#include "kfx/platform/PlatformManager.h"
+#include "builtin_server.h"
+#include "world_rules.h"
+#include "front_scenery.h"
+#include "front_main.h"
+#include "world_attract.h"
+#include "world_loading.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -330,7 +339,7 @@ void process_dungeon_destroy(struct Thing* heartng)
                 player->allied_players = pmask_of(player->id_number);
                 /* not in endless worlds (2026-11-12): revealing every loaded chunk took 160 ms on a busy server, and a
                    fallen keeper starts again rather than watching; the fog of war stays the server's */
-                if ((game.game_kind == GKind_MultiGame) && !world_mode_active())
+                if (world_rule_stock_multiplayer() && !world_mode_active()) /* (D71, a rule) */
                     reveal_whole_map(player);
             }
         }
@@ -374,7 +383,7 @@ static bool keeper_wait_for_screen_focus()
         }
         if (LbIsActive())
           return true;
-        if (network_is_active())
+        if (!world_rule_focus_freeze()) /* (D53, a rule: one keeper's world stops, its built-in server with it) */
           return true;
         if (!freeze_game_on_focus_lost())
           return true;
@@ -445,6 +454,8 @@ static short display_should_be_updated_this_turn(void)
 
 static long double get_turn_start()
 {
+    if (builtin_server_direct() && !flag_is_set(game.operation_flags, GOF_Paused))
+        return 1.0L - builtin_server_direct_lead(); /* (its own built-in server, D9: the input goes a round trip early) */
     if (game.input_lag_turns > 0 || ! network_is_active() || netstate_thin_mode())
         return 1.0;
 
@@ -458,7 +469,7 @@ static long double get_turn_start()
 static void update_multiplayer_clock_adjust(void)
 {
     multiplayer_clock_adjust = 1.0;
-    if (netstate_is_client()) {
+    if (netstate_is_client()) { /* mp: D19 */
         /* thin client: play the server's turns faster while they pile up */
         const int queued = netstate_client_queued();
         if (queued > 2) {
@@ -511,7 +522,22 @@ void gameplay_loop_draw()
 
     if ((local_state.process_turn_time > 1.0 || local_state.fast_forward >= GAME_FAST_FORWARD_MAX) && time_since_last_draw < 1.0)
         do_draw = false;
-    if (netstate_dedicated() && network_is_active())
+    builtin_server_child_turn(); /* (saves and stops when its owner or its game is gone) */
+    if (builtin_server_child())
+    {
+        /* single player's built-in server: no window at all (builtin_server.c); with no frames to draw it sleeps until
+           its next turn is due, as a frame limiter would (it spun a whole core before: 105% of one, 2026-12-07) */
+        do_draw = false;
+        builtin_server_child_clock(); /* (due when its owner's next input has come: the direct path, D9) */
+        const long double turns_per_millisecond = turns_per_second * multiplayer_clock_adjust * max(local_state.fast_forward, 1) / 1000.L;
+        if (local_state.process_turn_time + turns_per_millisecond < 1.0) {
+            frametime_start_measurement(Frametime_Sleep);
+            SDL_Delay(1);
+            frametime_end_measurement(Frametime_Sleep);
+        }
+        return;
+    }
+    else if (netstate_dedicated() && network_is_active())
     {
         /* a dedicated server draws every 10 s: it is watched now and then, not played (a frame cost the game turn
            ~11 ms with 100 keepers: 2026-11-09 profile) */
@@ -676,8 +702,12 @@ static void gameplay_loop_logic()
     }
 #endif // FUNCTESTING
     do_draw = display_should_be_updated_this_turn() || (!LbIsActive());
-    poll_inputs();
-    const TbBool rewind_held = is_game_key_pressed(Gkey_DumpToOldPos, false, true) && !a_menu_window_is_active()
+    /* its own built-in server (D9): while this turn's input has gone and its turn is on the way, the input is not read
+       again (it went into the next turn's input too): once a turn, as single player reads it */
+    const TbBool input_held = builtin_server_direct_holds_input();
+    if (!input_held)
+        poll_inputs();
+    const TbBool rewind_held = !input_held && is_game_key_pressed(Gkey_DumpToOldPos, false, true) && !a_menu_window_is_active()
         && !flag_is_set(get_local_user_state()->init_flags, UsrIF_NewMPMessage);
     local_state.rewinding = rewind_held && replay_rewind_available();
     if (local_state.rewinding)
@@ -692,14 +722,21 @@ static void gameplay_loop_logic()
         do_draw = true;
         return;
     }
-    input_eastegg();
-    input();
-    if (netstate_is_client()) {
+    if (!input_held)
+    {
+        input_eastegg();
+        input();
+        if (!network_is_active() && (getenv("KFX_WORLD_CLIENTTEST") != NULL))
+            world_client_test_input(); /* test hook KFX_WORLD_CLIENTTEST in single player too: its possession and walk */
+        world_hand_predict_mouse_test(); /* test switch KFX_HANDPREDICT_MOUSETEST: the mouse picks up and drops an Imp */
+    }
+    if (netstate_is_client()) { /* mp: net */
         /* thin client: inputs go to the server once a turn's time; a turn is played when the server's has come */
         network_update(game.packets, sizeof(struct Packet));
         if (network_thin_client_server_gone())
             return;
-        world_client_test_input(); /* test hook KFX_WORLD_CLIENTTEST: a dig drag's mouse */
+        if (!input_held)
+            world_client_test_input(); /* test hook KFX_WORLD_CLIENTTEST: a dig drag's mouse */
         {
             static int logged = 0;
             if (logged++ == 0)
@@ -707,9 +744,14 @@ static void gameplay_loop_logic()
         }
         static TbClockMSec last_input_sent = 0;
         const TbClockMSec now = LbTimerClock();
-        if ((last_input_sent == 0) || (now - last_input_sent >= (TbClockMSec)(1000 / max(turns_per_second, 1)))) {
+        const TbBool direct = builtin_server_direct(); /* (its own built-in server: once a turn, when due; D9) */
+        if (direct ? builtin_server_direct_input_due(now) :
+            ((last_input_sent == 0) || (now - last_input_sent >= (TbClockMSec)(1000 / max(turns_per_second, 1))))) {
             last_input_sent = now;
+            if (direct)
+                builtin_server_direct_input_sent(now);
             prepare_local_packet_for_send();
+            local_view_settings_sent(get_local_packet()); /* (its view settings, saved once they come back: D20) */
             const unsigned char action = get_local_packet()->action;
             netstate_client_send_input();
             memset(get_local_packet(), 0, sizeof(struct Packet));
@@ -720,11 +762,22 @@ static void gameplay_loop_logic()
         }
         if (netstate_client_queued() == 0) {
             netstate_client_note_stall();
-            if (local_state.process_turn_time > 0.95)
+            if (direct && !flag_is_set(game.operation_flags, GOF_Paused))
+            {
+                /* the direct path: its turn is on the way, due when it comes; the clock runs on meanwhile (frames wait
+                   once it is due, as single player's when it is behind: gameplay_loop_draw), as far as a lag spike's */
+                if (local_state.process_turn_time > 2.0)
+                    local_state.process_turn_time = 2.0;
+            }
+            else if (local_state.process_turn_time > 0.95)
                 local_state.process_turn_time = 0.95;
             return;
         }
+        if (direct)
+            builtin_server_direct_turn_came();
     } else if (exchange_packets() == PExR_Wait) {
+        if (packets_take_spectator_wait())
+            update_local_cameras(); /* a network spectator waiting for the next turn: its view still moves */
         return;
     }
     frametime_start_measurement(Frametime_Logic);
@@ -779,7 +832,7 @@ static void gameplay_loop_logic()
     local_state.process_turn_time -= 1.0;
 
     const int64_t lag_turn_t0 = get_time_tick_ns();
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: net */
         update_thin_client();
     else if (netstate_is_server())
     {
@@ -898,6 +951,26 @@ static void keeper_gameplay_loop(void)
 }
 
 
+/* Endless (2026-12-08, "The Main Menu is lagging once again"): with VSYNC off nothing held the menus back, so they
+   drew 2,000-4,500 frames a second (a whole screen each): a CPU core and the GPU busy for frames nobody sees, GPU time
+   the main menu's live background (its hidden copy of the game) then lacked. The menus now draw at most at the
+   screen's rate, or at FRAMES_PER_SECOND when that is a number, as the game itself does; with VSYNC (or a renderer
+   that waits for the screen itself) the screen already holds them back. frame_start_ns: when this frame began. */
+static void frontend_frame_cap(int64_t frame_start_ns)
+{
+    if (vsync_enabled || RendererPacesFramesItself())
+        return;
+    long limit = (fps_limit_main > 0) ? (long)fps_limit_main : (long)PlatformManager_GetDisplayRefreshRate();
+    if (limit <= 0)
+        limit = 60;
+    if (limit < 30)
+        limit = 30;
+    const int64_t end = frame_start_ns + 1000000000LL / limit;
+    const int64_t now = get_time_tick_ns();
+    if (end > now)
+        SDL_DelayPrecise((Uint64)(end - now));
+}
+
 static TbBool should_use_delta_time_on_menu()
 {
     switch (frontend_menu_state) {
@@ -920,6 +993,9 @@ static TbBool should_use_delta_time_on_menu()
         case FeSt_ENDLESS_MENU: /**< Endless Mode menus: at the screen's rate, as the stock menus */
         case FeSt_ENDLESS_LOAD:
         case FeSt_WORLD_LIST:
+        case FeSt_SP_WORLDS: /* the main menu's pages (front_main.c) */
+        case FeSt_SP_CREATE:
+        case FeSt_MP_MENU:
             return true;
         default:
             return false;
@@ -1054,8 +1130,13 @@ static TbBool wait_at_frontend(void)
       exit_keeper = 1;
       return true;
     }
-    RendererClearScreen(0);
-    RendererPresentFrame();
+    /* endless (2026-12-09): the start's loading picture stays (the mode set drew it again): this black frame was the
+       flicker the user saw "after clicking Play on the Launcher" */
+    if (!world_loading_screen_kept())
+    {
+      RendererClearScreen(0);
+      RendererPresentFrame();
+    }
     if (frontend_load_data() != Lb_SUCCESS)
     {
       ERRORLOG("Unable to load frontend data");
@@ -1088,8 +1169,12 @@ static TbBool wait_at_frontend(void)
     // TODO move to separate function
     // Begin the frontend loop
     long fe_last_loop_time = LbTimerClock();
+    int64_t fe_frame_t0 = 0; /* (the menu lag line: lag_watch_menu_frame) */
+    world_loading_stop("back in the menus"); /* (endless: a world's loading screen never outlives its start) */
     do
     {
+      const int64_t fe_now = get_time_tick_ns();
+      int64_t fe_draw_ns = 0, fe_present_ns = 0;
       if (!poll_inputs())
       {
         force_application_close();
@@ -1115,16 +1200,22 @@ static TbBool wait_at_frontend(void)
         break; // end while
       }
 
+      const TbBool fe_free_rate = is_feature_on(Ft_DeltaTime) && should_use_delta_time_on_menu();
       if ((!finish_menu) && (LbIsActive() || !freeze_game_on_focus_lost()))
       {
+        const int64_t fe_d0 = get_time_tick_ns();
         frontend_draw();
+        const int64_t fe_d1 = get_time_tick_ns();
         RendererPresentFrame();
+        fe_draw_ns = fe_d1 - fe_d0;
+        fe_present_ns = get_time_tick_ns() - fe_d1;
       }
 
       if (!SoundDisabled)
       {
         process_3d_sounds();
         MonitorStreamedSoundTrack();
+        front_main_music_tick(); /* endless (2026-12-08): the menus' music, the next one when one ends */
       }
 
       if (fade_palette_in)
@@ -1133,6 +1224,7 @@ static TbBool wait_at_frontend(void)
         fade_palette_in = 0;
       } else {
         if (is_feature_on(Ft_DeltaTime) == true && should_use_delta_time_on_menu()) {
+          frontend_frame_cap(fe_now); /* endless: no more frames than the screen shows */
           update_frontend_delta_time();
         } else {
           int32_t frame_time;
@@ -1144,12 +1236,28 @@ static TbBool wait_at_frontend(void)
       fe_last_loop_time = LbTimerClock();
 
       api_update_server();
+      if (fe_frame_t0 != 0)
+        lag_watch_menu_frame(fe_now - fe_frame_t0, fe_draw_ns, fe_present_ns, (int)frontend_menu_state, !fe_free_rate);
+      fe_frame_t0 = fe_now;
 
     } while (!finish_menu);
+    front_scenery_stop(); /* endless: the main menu's live background ends with the menus (front_scenery.c) */
+    front_main_music_leave(); /* endless (2026-12-08): and their music fades out (the world plays its own) */
 
-    LbPaletteFade(0, 8, Lb_PALETTE_FADE_CLOSED);
-    RendererClearScreen(0);
-    RendererPresentFrame();
+    if (world_loading_on())
+    {
+        /* endless (2026-12-09): the world's loading screen stays up to the world (world_loading.c): no fade to black
+           and no black frame (the palette goes black at once, as the fade's end would have it) */
+        world_loading_step(0.60f, 0.62f, WlW_Load);
+        LbPaletteDataFillBlack(palette_buf);
+        RendererPaletteSet(palette_buf);
+        world_loading_frame();
+    } else
+    {
+        LbPaletteFade(0, 8, Lb_PALETTE_FADE_CLOSED);
+        RendererClearScreen(0);
+        RendererPresentFrame();
+    }
     FrontendMenuState prev_state;
     prev_state = frontend_menu_state;
     frontend_set_state(FeSt_INITIAL);
@@ -1227,12 +1335,16 @@ static TbBool user_skips_heart_zoom(NetUserId user)
     const struct UserState *ustate = get_user_state(user);
     if (user_state_invalid(ustate))
         ustate = host;
-    return (game.game_kind == GKind_LocalGame) && (host->prefs[UPref_SkipHeartZoom] != 0) && (ustate->prefs[UPref_SkipHeartZoom] != 0);
+    return world_rule_heart_zoom_skippable() && (host->prefs[UPref_SkipHeartZoom] != 0) && (ustate->prefs[UPref_SkipHeartZoom] != 0); /* (D21, a rule) */
 }
 
 // The level opens with a zoom out of the player's Dungeon Heart, unless skipped or there is no heart (HEARTREQUIRED off)
-static TbBool user_has_heart_zoom(NetUserId user)
+// (also a keeper's who joins a running world: world_stream.c seats_joined)
+TbBool user_has_heart_zoom(NetUserId user)
 {
+    if (world_attract_active())
+        return false; /* (the main menu's scenery: its white fade came in as a flash on the menu, 2026-12-07; the
+                         launcher's background too: the zoom fought its first battle's camera and went white, 2026-12-08) */
     return !user_skips_heart_zoom(user) && player_has_heart(get_net_user_player_number(user));
 }
 
@@ -1262,6 +1374,13 @@ void game_loop(void)
           for (NetUserId user = 0; user < MAX_NET_USERS; user++) {
               if (!user_present(user))
                   continue;
+              if ((user == SERVER_ID) && netstate_dedicated())
+                  continue; /* a dedicated server's own user plays no keeper (2026-12-09), as world_stream.c seats_joined:
+                               its zoom's floating spirit stayed with the world's first keeper once the host watched
+                               (network_host_become_observer), one of that keeper's creatures for good: raids took the
+                               dungeon for one with an army and came at once with two Tunnellers (world_threat.c).
+                               Single player's built-in server is a dedicated server. Only the zoom is skipped here;
+                               user_has_heart_zoom stays as it was for the server's own status menu and timer. */
               struct PlayerInfo *player = get_user_player(user);
               if (player_exists(player) && ((player->allocflags & PlaF_CompCtrl) == 0) && user_has_heart_zoom(user)) {
                   set_user_instance(user, PI_HeartZoom, 0);
@@ -1315,8 +1434,13 @@ void game_loop(void)
           }
           memset(&Timer, 0, sizeof(Timer));
       }
-      RendererClearScreen(0);
-      RendererPresentFrame();
+      /* endless (2026-12-09): the world's loading screen stays up till the world's first frame (world_loading.c): this
+         black frame was the last flicker between Create World and the world */
+      if (!world_loading_frame())
+      {
+          RendererClearScreen(0);
+          RendererPresentFrame();
+      }
       local_state.fast_forward = 0;
       keeper_gameplay_loop();
       set_pointer_graphic_none();

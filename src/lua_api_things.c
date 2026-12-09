@@ -317,14 +317,8 @@ static int thing_set_field(lua_State *L) {
     if (strcmp(key, "orientation") == 0)
     {
         thing->move_angle_xy = luaL_checkinteger(L, 3);
-        // Re-sync first-person camera with creature orientation
-        struct PlayerInfo* player = get_my_player();
-        if (!player_invalid(player)
-            && get_local_user_state()->controlled_thing_idx == thing->index
-            && (get_user_view_type(get_my_user()) == PVT_CreatureContrl || get_user_view_type(get_my_user()) == PVT_CreaturePasngr))
-        {
-            set_local_camera_destination(get_my_user());
-        }        
+        // Re-sync first-person camera with creature orientation: its controller's view follows (local_screen_turns; the layer split, stage 3)
+        user_controlled_thing_turned(thing->index);
     } else if (strcmp(key, "pitch") == 0) 
     {
         thing->move_angle_z = luaL_checkinteger(L, 3);

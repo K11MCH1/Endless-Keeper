@@ -514,6 +514,8 @@ void VkCore::Shutdown()
         for (Frame& f : m_frames)
         {
             RunGarbage(f);
+            DestroyBuffer(f.rb_host);
+            DestroyBuffer(f.rb_dev);
             for (VkDescriptorPool p : f.desc_pools) vkDestroyDescriptorPool(device, p, nullptr);
             f.desc_pools.clear();
             DestroyBuffer(f.ring);
@@ -932,9 +934,11 @@ bool VkCore::BeginFrame()
         }
         for (auto& fn : f.after_done) fn();
         f.after_done.clear();
+        f.after_done_wait = false;
         f.submitted = false;
     }
     vkResetFences(device, 1, &f.fence);
+    f.rb_used = false;
     RunGarbage(f);
     if (!m_pending_init_garbage.empty())
     {
@@ -1000,9 +1004,10 @@ void VkCore::SubmitFrame()
         return;
     }
     f.submitted = true;
-    if (!f.after_done.empty())
+    if (!f.after_done.empty() && f.after_done_wait)
     {
-        // readbacks: the picture is wanted now (the launcher's background, a screenshot), as glReadPixels gave it
+        // readbacks: the picture is wanted now (a screenshot), as glReadPixels gave it; the launcher's / main menu's
+        // background takes its pictures when this slot's fence is next waited for (BeginFrame)
         WaitFrameDone();
     }
 }
@@ -1021,6 +1026,7 @@ void VkCore::WaitFrameDone()
     }
     for (auto& fn : f.after_done) fn();
     f.after_done.clear();
+    f.after_done_wait = false;
 }
 
 void VkCore::Present()
@@ -1879,7 +1885,7 @@ void VkCore::CheckTransformChanged()
 /* readback                                                                   */
 /******************************************************************************/
 
-void VkCore::Readback(VkImageObj& img, std::function<void(const uint8_t* rgba, int w, int h)> fn)
+void VkCore::Readback(VkImageObj& img, std::function<void(const uint8_t* rgba, int w, int h)> fn, bool wait)
 {
     if (!m_in_frame || img.image == VK_NULL_HANDLE)
         return;
@@ -1891,16 +1897,66 @@ void VkCore::Readback(VkImageObj& img, std::function<void(const uint8_t* rgba, i
         img.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     }
     const VkDeviceSize size = (VkDeviceSize)img.width * img.height * 4;
-    VkBufferObj buf;
-    if (!CreateBuffer(buf, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true))
+    Frame& f = m_frames[m_frame];
+    // Endless (2026-12-08): the picture goes to a buffer in video memory first, then to the host buffer in one block.
+    // Copied straight from the image to host memory it took ~17 ms for 1706x960 on an Arc B580 (~0.4 GB/s); this way
+    // ~1 ms. (The main menu's live background is such a read-back every frame: it was held to ~40 pictures a second
+    // and its GPU time slowed the menu.)
+    VkBufferObj buf, mid;
+    bool kept = false;
+    if (!wait && !f.rb_used)
     {
-        ERRORLOG("Vulkan: no memory for a %dx%d readback", img.width, img.height);
-        return;
+        // the slot's own pair (its last use ended with the fence BeginFrame waited for); made again for a new size
+        if ((f.rb_host.buffer == VK_NULL_HANDLE) || (f.rb_host.size != size) || (f.rb_dev.buffer == VK_NULL_HANDLE))
+        {
+            DestroyBuffer(f.rb_host);
+            DestroyBuffer(f.rb_dev);
+            if (!CreateBuffer(f.rb_host, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true)
+                || !CreateBuffer(f.rb_dev, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false))
+            {
+                DestroyBuffer(f.rb_host);
+                DestroyBuffer(f.rb_dev);
+            }
+        }
+        if ((f.rb_host.buffer != VK_NULL_HANDLE) && (f.rb_dev.buffer != VK_NULL_HANDLE))
+        {
+            buf = f.rb_host;
+            mid = f.rb_dev;
+            kept = true;
+            f.rb_used = true;
+        }
+    }
+    if (!kept)
+    {
+        if (!CreateBuffer(buf, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true))
+        {
+            ERRORLOG("Vulkan: no memory for a %dx%d readback", img.width, img.height);
+            return;
+        }
+        f.temp_buffers.push_back(buf);
+        // (no video memory to spare: the straight copy, slow but right)
+        if (CreateBuffer(mid, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false))
+            f.temp_buffers.push_back(mid);
     }
     VkBufferImageCopy c = {};
     c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     c.imageExtent = { (uint32_t)img.width, (uint32_t)img.height, 1 };
-    vkCmdCopyImageToBuffer(cmd, img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf.buffer, 1, &c);
+    if (mid.buffer != VK_NULL_HANDLE)
+    {
+        vkCmdCopyImageToBuffer(cmd, img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mid.buffer, 1, &c);
+        VkBufferMemoryBarrier mb = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        mb.srcQueueFamilyIndex = mb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        mb.buffer = mid.buffer;
+        mb.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &mb, 0, nullptr);
+        VkBufferCopy bc = {};
+        bc.size = size;
+        vkCmdCopyBuffer(cmd, mid.buffer, buf.buffer, 1, &bc);
+    }
+    else
+        vkCmdCopyImageToBuffer(cmd, img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf.buffer, 1, &c);
     VkBufferMemoryBarrier bb = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
     bb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     bb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
@@ -1908,12 +1964,12 @@ void VkCore::Readback(VkImageObj& img, std::function<void(const uint8_t* rgba, i
     bb.buffer = buf.buffer;
     bb.size = VK_WHOLE_SIZE;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &bb, 0, nullptr);
-    Frame& f = m_frames[m_frame];
     const int w = img.width, h = img.height;
     VkDevice dev = device;
     VkDeviceMemory mem = buf.memory;
     void* mapped = buf.mapped;
-    f.temp_buffers.push_back(buf);
+    if (wait)
+        f.after_done_wait = true;
     f.after_done.push_back([dev, mem, mapped, w, h, fn]() {
         VkMappedMemoryRange mr = { VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE };
         mr.memory = mem;

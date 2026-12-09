@@ -326,10 +326,9 @@ void convert_creature_to_ghost(struct Room *room, struct Thing *thing)
 
 void convert_tortured_creature_owner(struct Thing *creatng, PlayerNumber new_owner)
 {
-    if (is_my_player_number(new_owner)) {
-        output_message(SMsg_TortureConverted, 0);
-    } else if (is_my_player_number(creatng->owner)) {
-        output_message(SMsg_CreatureJoinedEnemy, 0);
+    output_player_message(new_owner, SMsg_TortureConverted, 0); /* mp: D36 */
+    if ((creatng->owner != new_owner) && (creatng->owner != game.neutral_player_num)) {
+        output_player_message(creatng->owner, SMsg_CreatureJoinedEnemy, 0);
     }
     if (world_mode_active())
         SYNCLOG("World: torture converts %s index %d (level %d) of player %d to player %d", thing_model_name(creatng),
@@ -533,13 +532,9 @@ long reveal_players_map_to_player(struct Thing *thing, PlayerNumber benefit_plyr
 
     if (reveal_success)
     {
-        if (is_my_player_number(benefit_plyr_idx)) {
-          output_message(SMsg_TortureInformation, 0);
-          return 1;
-        }
-        if (is_my_player_number(thing->owner)) {
-          output_message(SMsg_CreatureRevealInfo, 0);
-          return 1;
+        output_player_message(benefit_plyr_idx, SMsg_TortureInformation, 0); /* mp: D36 */
+        if ((thing->owner != benefit_plyr_idx) && (thing->owner != game.neutral_player_num)) {
+          output_player_message(thing->owner, SMsg_CreatureRevealInfo, 0);
         }
     }
     return 1;

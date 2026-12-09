@@ -467,7 +467,7 @@ long setup_player_battlers(struct PlayerInfo *player, struct CreatureBattle *bat
         TRACE_THING(thing);
         if (!thing_is_creature(thing)) {
             /* a thin client has only the creatures in its area: the rest of the list is out of its reach */
-            if (!netstate_is_client())
+            if (!netstate_is_client()) /* mp: log */
                 ERRORLOG("Dead thing index %d in friend/enemy battle-list",(int)i);
             break;
         }

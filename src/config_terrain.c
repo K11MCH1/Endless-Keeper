@@ -196,7 +196,7 @@ static void assign_update_room_tab(const struct NamedField* named_field, int64_t
     assign_default(named_field,value,named_fields_set,idx,src_str,flags);
     if (flag_is_set(flags,ccf_DuringLevel))
     {
-        update_room_tab_to_config();
+        game_ui_tabs_changed(1); /* every machine's room tab (local_ui.c) */
     }
 }
 
@@ -211,7 +211,7 @@ static void assign_icon_update_room_tab(const struct NamedField* named_field, in
     assign_icon(named_field,value,named_fields_set,idx,src_str,flags);
     if (flag_is_set(flags,ccf_DuringLevel))
     {
-        update_room_tab_to_config();
+        game_ui_tabs_changed(1); /* every machine's room tab (local_ui.c) */
     }
 }
 

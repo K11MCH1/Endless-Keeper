@@ -41,6 +41,7 @@
 #include "net_secure.h"
 #include "net_anticheat.h"
 #include "server_admin.h"
+#include "world_rules.h"
 #include "post_inc.h"
 /******************************************************************************/
 
@@ -263,8 +264,13 @@ TbError process_login_message(NetUserId source, char *read_pos, const char *end_
         const struct GameVersionPacket *server_version = (const struct GameVersionPacket *)read_pos;
         netstate.users[SERVER_ID].version = *server_version;
         read_pos += sizeof(*server_version);
+        world_rules_joined_login(-1);
         if (network_user_is_spectator(netstate.my_id)) {
             network_spectator_chat_visible = read_pos < end_pos && *read_pos != 0;
+            /* Endless Keeper (2026-12-08): the byte after it says whether the world's level is loaded with the mods,
+               so this game loads it the same way (a server older than this sends none: the old guess stays) */
+            if (read_pos + 1 < end_pos)
+                world_rules_joined_login((read_pos[1] != 0) ? 1 : 0);
         }
         return Lb_OK;
     }
@@ -390,6 +396,10 @@ TbError process_login_message(NetUserId source, char *read_pos, const char *end_
     reply_pos += sizeof(netstate.users[SERVER_ID].version);
     if (network_user_is_spectator(source)) {
         *reply_pos++ = net_config_info.spectator_chat;
+        /* the world's level loaded with the mods or without (2026-12-08): the joiner loads it the same way before its
+           first state comes; a friend of an Online world guessed "no mods" and saw no Zombie. A game older than this
+           reads no further than the byte before. */
+        *reply_pos++ = world_rules_level_mods() ? 1 : 0;
     }
     send_message_buffer(source, reply_pos);
     SendNewUserUpdates(source);

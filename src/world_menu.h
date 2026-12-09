@@ -61,6 +61,10 @@ TbBool world_delete_just_asked(void);
 void world_respawn_prompt_turn(void);
 void world_list_menu_setup(void);
 void world_list_menu_close(void);
+/** A world being joined from the new menus, while the Online Lobbies screen is up for it (2026-12-07): 0 no (draw it),
+ *  1 a world elsewhere (the background and the "Attempting to join" box only), 2 this computer's own (the background
+ *  only). */
+int world_menu_join_quiet(void);
 /** Host: the new run opens to the network at its second turn. */
 extern TbBool world_menu_open_on_start;
 /** A thin client left its world: the next menu is the World List, showing the message (NULL: none). */
@@ -69,14 +73,33 @@ TbBool world_menu_take_return_to_list(void);
 
 /** Is the loaded campaign the Endless Mode map pack? (Leaving such a level returns to the Endless Mode menu.) */
 TbBool world_menu_endless_campaign_loaded(void);
+/** The stock Load Game menu: an Endless save under the built-in server (Option B) loads as the Endless menu's list
+ *  loads it. True: handled here (the slot is an Endless save and the switch is on). */
+TbBool world_menu_load_endless_save(int slot);
 
 /** Autosave of an endless run, in its own slot: at dawn and when the player quits to the menu. */
 void world_autosave(const char *why);
+/** Single player's built-in server (Option B, builtin_server.c): ready, join it; or it failed. */
+void world_menu_builtin_join(unsigned short port);
+void world_menu_builtin_failed(const char *why);
 /** The dawn autosave is written on its own thread: every world turn, says how it went once it is written. */
 void world_autosave_poll(void);
 /** Waits for an autosave still being written, and says how it went (the world or the game is ending). */
 void world_autosave_finish(void);
 int world_menu_slot_for_seed(const char *seed);
+/* The main menu's Singleplayer page (front_main.c, 2026-12-07): the player's worlds, newest first (relist: the saves
+   read again), each by the name given when it was made; Play, Create (a seed given or NULL), Delete (the save renamed
+   *.deleted, out of the list), Rename (2026-12-08). An entry's detail is "<left>\t<middle>\t<right>": the day, the
+   seed and when it was saved. */
+int world_menu_worlds_count(TbBool relist);
+void world_menu_worlds_entry(int i, char *name, size_t name_len, char *detail, size_t detail_len, TbBool *unloadable);
+void world_menu_play_world(int i);
+TbBool world_menu_create_world(const char *name, const char *seed);
+/** The name of the world this game plays, as the Singleplayer page shows it ("" when not known): an Online world is
+ *  listed by it (world_online.c). */
+const char *world_menu_playing_name(void);
+TbBool world_menu_delete_world(int i);
+TbBool world_menu_rename_world(int i, const char *name);
 int world_menu_new_world_state(void);
 void world_menu_write_index(void);
 

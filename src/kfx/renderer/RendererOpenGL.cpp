@@ -37,6 +37,7 @@
 #include "engine_textures.h" // block_ptrs[] -- tile atlas build-ready check
 #include "vidmode.h" // pixmap.fade_tables
 #include "front_simple.h" // engine_palette
+#include "config_keeperfx.h" // dynamic_light_level
 #include "bflib_mouse.h" // LbMouseOnBeginSwap/EndSwap -- submits the cursor sprite around present
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h> // IMG_SavePNG (screenshots), Todo : move to platform layer
@@ -80,6 +81,10 @@ struct GLFrameData {
     unsigned char palette_rgba[256 * 4] = {};
     // Palette index the frame is cleared to, as RendererClearScreen() fills the software screen.
     unsigned char clear_index = 0;
+    // a screenshot of this frame (ScheduleScreenshot): kept with the frame, as the render thread may still be on the
+    // one before when the next is asked for (one shared name lost a frame now and then, 2026-12-09)
+    std::string screenshot_path;
+    int         screenshot_fmt = 0;
 
     GLCursorSnapshot cursor_snapshot;
 
@@ -117,6 +122,7 @@ struct RendererOpenGL::Impl {
     GLPaletteIndexLookup palette_index_lookup;
 
     bool fade_tables_refreshed = false;
+    bool shade_dyn_pushed = false; /* dynamic_light_level > 0 when the shade uniforms were last pushed */
     unsigned int world_atlas_generation = 0;
 
     RenderThreadManager thread_mgr;
@@ -131,8 +137,6 @@ struct RendererOpenGL::Impl {
     bool          fg_supersampled       = false; // (Endless Keeper: the world went into the supersampling target)
     bool          fg_world_drawn        = false; // (the 3D view had something to draw this frame)
 
-    std::string screenshot_path;
-    int         screenshot_fmt = 0;
 
     // Endless Keeper: the true-colour window (UIImage.h). Game thread: the source; render thread: the rest.
     UIImageSource     ui_image_src[UI_IMAGE_SLOTS];
@@ -141,13 +145,16 @@ struct RendererOpenGL::Impl {
     GpuResourceHandle ui_image_tex[UI_IMAGE_SLOTS] = {kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
-        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource};
-    static_assert(UI_IMAGE_SLOTS == 21, "ui_image_tex's initialiser names every slot");
+        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
+        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
+        kInvalidGpuResource};
+    static_assert(UI_IMAGE_SLOTS == 27, "ui_image_tex's initialiser names every slot");
     int32_t           ui_image_tex_w[UI_IMAGE_SLOTS] = {}, ui_image_tex_h[UI_IMAGE_SLOTS] = {};
     const void*       ui_image_uploaded[UI_IMAGE_SLOTS] = {}; // the copy now in each texture
     uint32_t          ui_image_uploaded_gen[UI_IMAGE_SLOTS] = {}; // (and its generation: copies are reused)
     void DrawUIImages(const GLFrameData& fd, int first, int last);
     void DrawUIImage(const GLFrameData& fd, int slot);
+    void DrawPointerPicture(GLFrameData& fd);
 
     int swap_interval = -1; // render thread: interval last applied to the context
 
@@ -586,6 +593,14 @@ void RendererOpenGL::render_thread_work()
             m_impl->palette_index_lookup.RefreshBase(engine_palette);
             m_impl->palette_index_lookup.SetPalette(fd.palette_rgba);
             m_impl->fade_tables_refreshed = true;
+            m_impl->shade_dyn_pushed = (dynamic_light_level > 0);
+        }
+        else if (m_impl->fade_tables_refreshed && (m_impl->shade_dyn_pushed != (dynamic_light_level > 0)))
+        {
+            /* Dynamic Lighting switched while playing (the Game Menu's live Options row, 2026-12-09, audit 13-2): the
+               world shader's darkness and shade cap follow it now (push_shade_uniforms), not only at the next start */
+            m_impl->world.RefreshFadeTableAndSettings();
+            m_impl->shade_dyn_pushed = (dynamic_light_level > 0);
         }
     }
 
@@ -667,6 +682,7 @@ void RendererOpenGL::FGResolveWorldCapture()
     {
         m_impl->world.ApplyDynamicLight(m_impl->fg_supersampled);
         m_impl->world.ApplyHeatShimmer(m_impl->fg_supersampled);
+        m_impl->world.ApplyVolumetricFog(m_impl->fg_supersampled);
         m_impl->world.ApplyDepthFog(m_impl->fg_supersampled);
     }
     if (m_impl->fg_supersampled)
@@ -737,7 +753,7 @@ void RendererOpenGL::FGDrawWorldOverlayFlatLayer()
 void RendererOpenGL::FGDrawGameUI()
 {
     GLFrameData& fd = m_impl->frames[m_impl->render_idx];
-    m_impl->DrawUIImages(fd, UI_IMAGE_UNDER, UI_IMAGE_SLOTS); // (the pictures under the game's UI)
+    m_impl->DrawUIImages(fd, UI_IMAGE_UNDER, UI_IMAGE_TOP); // (the pictures under the game's UI)
     m_impl->ui.DrawGameUILayerRT(fd.text_cmds, &m_impl->text);
 }
 
@@ -745,6 +761,7 @@ void RendererOpenGL::FGDrawFrontOverlay()
 {
     m_impl->ui.DrawFrontOverlay();
     m_impl->DrawUIImages(m_impl->frames[m_impl->render_idx], 0, UI_IMAGE_UNDER);
+    m_impl->DrawUIImages(m_impl->frames[m_impl->render_idx], UI_IMAGE_TOP, UI_IMAGE_POINTER); // (the pointer's: with the cursor)
 }
 
 bool RendererOpenGL::SubmitUIImage(int slot, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t* rgba, uint32_t gen)
@@ -848,8 +865,8 @@ bool RendererOpenGL::ScheduleScreenshot(const char* path, int fmt)
 {
     if (!path || (fmt != 1 && fmt != 2))
         return false;
-    m_impl->screenshot_path = path;
-    m_impl->screenshot_fmt  = fmt;
+    m_impl->frames[m_impl->write_idx].screenshot_path = path;
+    m_impl->frames[m_impl->write_idx].screenshot_fmt  = fmt;
     return true;
 }
 
@@ -868,15 +885,14 @@ void RendererOpenGL::FGCaptureScreenshot()
             world_attract_frame(attract_pixels.data(), afd.screen_w, afd.screen_h, 1);
         }
     }
-    if (m_impl->screenshot_path.empty())
-        return;
-
     GLFrameData& fd = m_impl->frames[m_impl->render_idx];
+    if (fd.screenshot_path.empty())
+        return;
     const int w = fd.screen_w;
     const int h = fd.screen_h;
     if (w <= 0 || h <= 0)
     {
-        m_impl->screenshot_path.clear();
+        fd.screenshot_path.clear();
         return;
     }
 
@@ -895,13 +911,13 @@ void RendererOpenGL::FGCaptureScreenshot()
                                               flipped.data(), (int)row_bytes);
     if (surf != nullptr)
     {
-        bool ok = (m_impl->screenshot_fmt == 1) ? IMG_SavePNG(surf, m_impl->screenshot_path.c_str())
-                                                 : SDL_SaveBMP(surf, m_impl->screenshot_path.c_str());
+        bool ok = (fd.screenshot_fmt == 1) ? IMG_SavePNG(surf, fd.screenshot_path.c_str())
+                                            : SDL_SaveBMP(surf, fd.screenshot_path.c_str());
         if (!ok)
-            ERRORLOG("Screenshot save failed (%s): %s", m_impl->screenshot_path.c_str(), SDL_GetError());
+            ERRORLOG("Screenshot save failed (%s): %s", fd.screenshot_path.c_str(), SDL_GetError());
         SDL_DestroySurface(surf);
     }
-    m_impl->screenshot_path.clear();
+    fd.screenshot_path.clear();
 }
 
 void RendererOpenGL::FGExecuteCursor()
@@ -910,7 +926,29 @@ void RendererOpenGL::FGExecuteCursor()
     m_impl->world.DrawCursorKeeperSprites();
     m_impl->ui.DrawFromIR(fd.tooltip_ui_cmds, fd.tooltip_text_cmds, &m_impl->text);
     if (!world_attract_active()) // (the launcher's background has no pointer)
+    {
+        m_impl->DrawPointerPicture(fd); // (a pointer with a true-colour picture: that, and not its sprite)
         m_impl->cursor.DrawSnapshot(fd.cursor_snapshot);
+    }
+}
+
+// Render thread: the pointer's true-colour picture (PointerPicture.h), in the pictures' last slot
+void RendererOpenGL::Impl::DrawPointerPicture(GLFrameData& fd)
+{
+    const GLCursorSnapshot& s = fd.cursor_snapshot;
+    UIImageFrame& f = fd.ui_image[UI_IMAGE_POINTER];
+    f.on = s.has_picture && s.picture && (s.pic_w > 0) && (s.pic_h > 0);
+    if (!f.on)
+        return;
+    f.x = s.pic_x;
+    f.y = s.pic_y;
+    f.w = s.pic_w;
+    f.h = s.pic_h;
+    f.dw = 0;
+    f.dh = 0;
+    f.gen = s.pic_gen;
+    f.rgba = s.picture;
+    DrawUIImage(fd, UI_IMAGE_POINTER);
 }
 
 void RendererOpenGL::render_thread_cleanup()
@@ -999,6 +1037,7 @@ void RendererOpenGL::PresentFrame()
     // Both slots must hold the current palette, not the one last written into them.
     std::memcpy(next_fd.palette_rgba, m_impl->frames[filled].palette_rgba, sizeof(next_fd.palette_rgba));
     next_fd.clear_index = m_impl->frames[filled].clear_index;
+    next_fd.screenshot_path.clear();
 
     
     m_impl->world.FlipBuffers();

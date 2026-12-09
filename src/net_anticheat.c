@@ -42,6 +42,7 @@
 #include "world_stream.h"
 #include "map_data.h"
 #include "net_exchange_common.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 /* A report is written to the logs at most this often for one user and kind; the rest are counted and summed up. */
@@ -160,7 +161,7 @@ void anticheat_clean_name(char *name)
 
 TbBool anticheat_chat_allowed(NetUserId user)
 {
-    if (!anticheat_active() || (user <= SERVER_ID) || (user >= MAX_NET_CONNECTIONS))
+    if (!anticheat_active() || !world_rule_chat_limits() || (user <= SERVER_ID) || (user >= MAX_NET_CONNECTIONS)) /* (D3, a rule) */
         return true;
     struct AcUser *au = &ac_users[user];
     const uint64_t now = SDL_GetTicks();

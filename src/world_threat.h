@@ -36,6 +36,9 @@ double world_threat_power(ThingModel model, int level);
 void world_threat_army(PlayerNumber plyr_idx, struct WorldArmy *army);
 /** The level wild packs and raid followers are measured against: the army's upper quarter (1 for none). */
 int world_threat_upper_level(PlayerNumber plyr_idx);
+/** A band of creatures' fighting power measured as an army is (world_threat_army): the strongest ten in full, the rest
+ *  at a quarter. A Siege is priced so (2026-12-09). */
+double world_threat_band_power(int n, const ThingModel *models, const int *levels);
 
 #ifdef __cplusplus
 }

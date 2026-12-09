@@ -219,6 +219,11 @@ public:
     /** Dynamic lighting (RT, first of the world's own passes): the lights into the light buffer, the 3D view
      *  multiplied by it. */
     virtual void ApplyDynamicLight(bool supersampled);
+    /** Volumetric fog (VOLUMETRIC_FOG, RT, after the heat shimmer): the march through the mist at half size from
+     *  the world places drawn this frame (BeginDepthFx / ApplyDepthFx draw them when it is on), then laid over the
+     *  view. The dungeon view only. */
+    virtual void ApplyVolumetricFog(bool supersampled);
+    void SetVolumetricFog(const float* d, int n) override;
     void SetWaterMap(const float* m6) override;
     void AddLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r, float g, float b,
                   float strength) override;
@@ -646,6 +651,27 @@ protected:
     bool m_rt_dfx = false;                  // RT: the depth effects run in this frame's world pass
     bool m_rt_dfx_ss = false;               // RT: ... into the supersampling target
     bool m_rt_depth_world = false;          // RT: this frame's tiles carry their world places
+    bool m_rt_dfx_any = false;              // RT: some depth effect is on (else the world places are drawn for the fog alone)
+    /* VOLUMETRIC_FOG (2026-12-06) */
+    GpuResourceHandle m_post_vfog_handle = kInvalidGpuResource;        // program: the march (half size)
+    GpuResourceHandle m_post_vfog_comp_handle = kInvalidGpuResource;   // program: laid over the view
+    GpuResourceHandle m_vfog_rt_handle = kInvalidGpuResource;          // RGBA16F, half the world target: light, through
+    int m_vfog_gt_w = 0, m_vfog_gt_h = 0;   // GT
+    int m_rt_vfog = 0;                      // RT: VOLUMETRIC_FOG level this frame
+    bool m_rt_vfog_ready = false;           // RT: the world places were drawn in this frame's world pass
+    float m_rt_vfog_data[72] = {};          // RT: world_fog_iso's floats (WorldCommandBuffers::vfog)
+    /* the fog map (GT): the slabs round the camera, a wrapping 256 x 256 map, a slab a texel, two RGBA layers one
+       after the other (world_fog_map) */
+    std::vector<unsigned char> m_fogmap;
+    GpuResourceHandle m_fogmap_handle = kInvalidGpuResource;
+    long m_fogmap_cx = 0, m_fogmap_cy = 0;  // where it was last made whole
+    bool m_fogmap_made = false;
+    int m_fogmap_row = 0;                   // the next band of rows to look at again
+    bool m_fogmap_dirty = false;
+    int m_fogmap_wait = 0;                  // frames before it may go to the card again
+    void update_fog_map();
+    /** The march's settings for this frame's level: steps, the lights' shadow samples, thickness, debug. */
+    void vfog_values(float& steps, float& shadow, float& density, float& debug) const;
     bool m_tri_world = false;               // GT: the triangles appended now carry their world places (+32768 a_tile)
     void dfx_uniform_values(float& shadows, float& radius, float& debug) const;
     bool heat_ground_values(int target_w, int target_h, float g[9], float vp[4]) const;

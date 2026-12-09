@@ -23,6 +23,11 @@
 #include "slab_data.h"
 #include "world_gen.h"
 #include "world_stream.h"
+#include "net_main.h"
+#include "net_game.h"
+#include "net_state.h"
+#include "replay_rewind.h"
+#include "thing_data.h"
 #include "post_inc.h"
 
 /* Each biome's mood (enum WgBiome order). Small numbers on purpose: the game's own colours stay recognisable. The haze
@@ -66,6 +71,46 @@ static struct WorldGrade grade_now, grade_target;
 static TbBool grade_started = false;
 static TbClockMSec grade_clock = 0;
 static long grade_slab_x = -1, grade_slab_y = -1;
+static int grade_view_biome = -2; /* a joined game's: the last biome its server sent (-2: none yet) */
+
+/* The biome under each keeper's view as its server finds it (biome + 1; 0: none known), for a joined game (2026-12-09,
+   audit 13-1): a joined game's own generator is the level script's stub world, as it is never sent the world's seed
+   (which would give the whole map away), so its own lookup gave another world's biomes: single player's game is joined to
+   its built-in server. kfx_rewindable: the thin-client stream sends these statics to every joined game. */
+kfx_rewindable static uint8_t view_biome[PLAYERS_MAX];
+
+/** Server, each turn (world_process_turn): the biome under each seated keeper's view (its camera, or the creature it
+ *  controls), every 8 turns. */
+void world_grade_server_turn(void)
+{
+    if (!netstate_is_server() || ((game.play_gameturn & 7) != 0))
+        return;
+    /* each keeper's own user (an unused user slot's player_id is 0 too: going by the users wrote player 0's biome from
+       empty slots' cameras), and its view as the chunk streaming takes it (world_user_view_slab) */
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+    {
+        const struct PlayerInfo *player = get_player(p);
+        if (!player_exists(player))
+            continue;
+        const NetUserId u = get_player_primary_user(player);
+        if ((u <= SERVER_ID) || (u >= MAX_NET_USERS))
+            continue;
+        MapSlabCoord sx, sy;
+        if (!world_user_view_slab(u, &sx, &sy))
+            continue;
+        const int biome = world_biome_at_engine_slab(sx, sy);
+        const uint8_t was = view_biome[p];
+        view_biome[p] = ((biome >= 0) && (biome < WgB_COUNT)) ? (uint8_t)(biome + 1) : 0;
+        if (view_biome[p] != was)
+            SYNCLOG("Colour grade: player %d's view (slab %d,%d) is in %s", (int)p, (int)sx, (int)sy,
+                (view_biome[p] != 0) ? wg_biome_name(biome) : "no biome");
+    }
+}
+
+int world_grade_biome_used(void)
+{
+    return grade_view_biome;
+}
 
 void world_grade_current(struct WorldGrade *out)
 {
@@ -74,6 +119,26 @@ void world_grade_current(struct WorldGrade *out)
     {
         grade_target = neutral_grade;
         grade_slab_x = grade_slab_y = -1;
+        grade_view_biome = -2;
+    }
+    else if (netstate_is_client()) /* mp: server */
+    {
+        /* a joined game: the biome its server found under this keeper's view (view_biome) */
+        const int biome = (my_player_number < PLAYERS_MAX) ? (int)view_biome[my_player_number] - 1 : -1;
+        if (biome != grade_view_biome)
+        {
+            SYNCLOG("Colour grade: this joined game grades by %s (its server's biome under the view)",
+                ((biome >= 0) && (biome < WgB_COUNT)) ? wg_biome_name(biome) : "nothing yet");
+            grade_view_biome = biome;
+            if ((biome >= 0) && (biome < WgB_COUNT))
+            {
+                grade_target = biome_grade[biome];
+                for (int i = 0; i < 3; i++)
+                    grade_target.fog[i] = biome_fog[biome][i];
+            }
+            else
+                grade_target = neutral_grade;
+        }
     }
     else
     {

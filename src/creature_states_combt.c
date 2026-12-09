@@ -23,6 +23,7 @@
 #include "globals.h"
 #include "world_boss.h"
 #include "world_boss_roles.h"
+#include "world_siege_roles.h"
 
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -712,6 +713,11 @@ TbBool battle_with_creature_of_player(PlayerNumber plyr_idx, BattleIndex battle_
             ERRORLOG("Jump to invalid thing detected");
             break;
         }
+        /* Endless Keeper (2026-12-08): a battle's list holds only creatures; on a joined game the ones outside its
+           area aren't there, and an empty slot reads as owned by player 0. That made a friend's battle far away the
+           world owner's, and the owner's combat box opened on it empty. The rest of the list is out of reach too. */
+        if (!thing_is_creature(thing))
+            break;
         struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
         i = cctrl->battle_prev_creatr;
         // Per thing code starts
@@ -1211,14 +1217,11 @@ TbBool set_creature_combat_state(struct Thing *fighter, struct Thing *enemy, CrA
     figctrl->combat.attack_type = attack_type;
     // If creatures weren't at combat before, then play a speech
     if ((enmctrl->combat_flags & (CmbtF_Melee|CmbtF_Ranged|CmbtF_Waiting)) == 0) {
-        if (is_my_player_number(fighter->owner)) {
-            if (is_my_player_number(enemy->owner)) {
-                output_message_far_from_thing(fighter, SMsg_FingthingFriends, MESSAGE_DURATION_FIGHT);
-            } else {
-                output_message_far_from_thing(fighter, SMsg_CreatureAttacking, MESSAGE_DURATION_FIGHT);
-            }
-        } else if (is_my_player_number(enemy->owner)) {
-            output_message_far_from_thing(enemy, SMsg_CreatureDefending, MESSAGE_DURATION_FIGHT);
+        /* mp: D36 (each keeper's own, out of its own machine's earshot; one voice each, as before) */
+        output_player_message_far_from_thing(fighter->owner, fighter,
+            (enemy->owner == fighter->owner) ? SMsg_FingthingFriends : SMsg_CreatureAttacking, MESSAGE_DURATION_FIGHT);
+        if (enemy->owner != fighter->owner) {
+            output_player_message_far_from_thing(enemy->owner, enemy, SMsg_CreatureDefending, MESSAGE_DURATION_FIGHT);
         }
     }
     // If we're supposed to enter ranged combat
@@ -1238,9 +1241,12 @@ TbBool set_creature_combat_state(struct Thing *fighter, struct Thing *enemy, CrA
         return false;
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(fighter);
-    // (endless: a World Boss team's Close Combat creature goes in by hand whatever its kind prefers, 2026-11-30)
-    if ((crconf->attack_preference == AttckT_Ranged) && creature_has_ranged_weapon(fighter) &&
-        !world_boss_role_melee_only(fighter, enemy))
+    // (endless: a World Boss team's Close Combat creature goes in by hand whatever its kind prefers, 2026-11-30; a
+    // Siege hero's role too: Close Combat and Tank by hand, Ranged Combat, Support and Healer with a ranged attack from
+    // afar, 2026-12-09)
+    if (((crconf->attack_preference == AttckT_Ranged) || world_siege_role_ranged(fighter)) &&
+        creature_has_ranged_weapon(fighter) && !world_boss_role_melee_only(fighter, enemy) &&
+        !world_siege_role_melee_only(fighter))
     {
         if (add_ranged_attacker(fighter, enemy))
         {
@@ -1874,6 +1880,7 @@ long ranged_combat_move(struct Thing *thing, struct Thing *enmtng, MapCoordDelta
     MapCoordDelta near_dist = subtile_coord(3,0);
     MapCoordDelta far_dist = compute_creature_attack_range(subtile_coord(8,0), 0, cctrl->exp_level);
     world_boss_role_distance(thing, enmtng, &near_dist, &far_dist); // endless: a World Boss team's ranged role keeps its own
+    world_siege_role_distance(thing, &near_dist, &far_dist); // endless: ... and a Siege hero's that fights from afar (2026-12-09)
     if (enmdist < near_dist) {
         creature_retreat_from_combat(thing, enmtng, nstat, 1);
     } else
@@ -1911,6 +1918,8 @@ CrInstance get_self_spell_casting(const struct Thing *thing)
         struct InstanceInfo* inst_inf = creature_instance_info_get(i);
         if (world_boss_support_skips_self(thing, i))
             continue; // endless: a World Boss Support's Armour, Heal and Speed go by its own rotation (2026-11-30)
+        if (world_siege_role_skips_self(thing, i))
+            continue; // endless: a Siege Support's Speed, Armour, Rebound and a Siege Healer's Heal too (2026-12-09)
         if (inst_inf->validate_source_func != 0)
         {
             ok = creature_instances_validate_func_list[inst_inf->validate_source_func]((struct Thing *)thing,
@@ -2425,7 +2434,8 @@ long melee_combat_move(struct Thing *thing, struct Thing *enmtng, long enmdist, 
         }
         // Secondly, check if any ranged weapon is available.
         // (endless: not for a World Boss team's Close Combat creature on its way to the boss: it closes in, 2026-11-30)
-        if (((cctrl->combat_flags & (CmbtF_DoorFight|CmbtF_ObjctFight)) == 0) && !world_boss_role_melee_only(thing, enmtng))
+        if (((cctrl->combat_flags & (CmbtF_DoorFight|CmbtF_ObjctFight)) == 0) && !world_boss_role_melee_only(thing, enmtng) &&
+            !world_siege_role_melee_only(thing)) // (nor for a Siege's Close Combat or Tank hero, 2026-12-09)
         {
             if (combat_has_line_of_sight(thing, enmtng, enmdist))
             {
@@ -2441,6 +2451,18 @@ long melee_combat_move(struct Thing *thing, struct Thing *enmtng, long enmdist, 
     // Move to enemy
     if (creature_move_to(thing, &enmtng->mappos, cctrl->max_speed, 0, 0) == -1)
     {
+        // endless: a Siege's Close Combat or Tank hero that can't get to its enemy uses what reaches it from where it
+        // stands, as it would have without its role (2026-12-09)
+        if (world_siege_role_melee_only(thing) && thing_in_field_of_view(thing, enmtng) &&
+            combat_has_line_of_sight(thing, enmtng, enmdist))
+        {
+            inst_id = get_best_ranged_offensive_weapon(thing, enmdist);
+            if (inst_id > CrInst_NULL)
+            {
+                set_creature_instance(thing, inst_id, enmtng->index, 0);
+                return false;
+            }
+        }
         // If cannot move to enemy, and not waiting for ranged weapon cooldown, then retreat from him
         if (!creature_has_ranged_weapon(thing))
         {
@@ -2925,8 +2947,8 @@ void creature_in_ranged_combat(struct Thing *creatng)
     else
     {
         // endless: a World Boss team's Ranged Combat creature only uses attacks that reach past a blow by hand
-        weapon = world_boss_role_fights_ranged(creatng, enmtng) ? world_boss_role_weapon(creatng, dist) :
-            get_best_ranged_offensive_weapon(creatng, dist);
+        weapon = (world_boss_role_fights_ranged(creatng, enmtng) || world_siege_role_ranged(creatng)) ?
+            world_boss_role_weapon(creatng, dist) : get_best_ranged_offensive_weapon(creatng, dist); // (a Siege role's too)
         if (weapon == CrInst_NULL)
         {
             set_start_state(creatng);

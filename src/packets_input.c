@@ -406,11 +406,7 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
                 {
                     if (ustate->thing_under_hand != get_user_state(user)->controlled_thing_idx)
                     {
-                        if (is_local_user(user))
-                        {
-                            turn_off_all_panel_menus();
-                            turn_on_menu(world_creature_window_panel_menu(GMnu_CREATURE_QUERY1)); /* endless: the creature window */
-                        }
+                        user_ui_cue(user, UiC_CreatureWindow, 0); /* endless: the creature window (local_ui.c) */
                         ustate->influenced_thing_idx = ustate->thing_under_hand;
                         ustate->influenced_thing_creation = thing->creation_turn;
                         set_user_work_state(user, PSt_CreatrQuery, 0);
@@ -792,22 +788,14 @@ TbBool process_dungeon_control_packet_clicks(NetUserId user)
                 thing = thing_get(get_user_state(user)->controlled_thing_idx);
                 if ((pckt->control_flags & PCtr_RBtnRelease) != 0)
                 {
-                    if (is_local_user(user))
-                    {
-                        turn_off_query_menus();
-                        turn_on_main_panel_menu();
-                    }
+                    user_ui_cue(user, UiC_QueryMenusOff, 0); /* (local_ui.c) */
                     set_user_instance(user, PI_UnqueryCrtr, 0);
                     unset_packet_control(pckt, PCtr_RBtnRelease);
                 } else
                 if (creature_is_dying(thing) || (thing->creation_turn != ustate->influenced_thing_creation))
                 {
                     set_user_instance(user, PI_UnqueryCrtr, 0);
-                    if (is_local_user(user))
-                    {
-                        turn_off_query_menus();
-                        turn_on_main_panel_menu();
-                    }
+                    user_ui_cue(user, UiC_QueryMenusOff, 0); /* (local_ui.c) */
                 }
             }
             break;

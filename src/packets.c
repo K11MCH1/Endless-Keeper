@@ -124,6 +124,8 @@
 #include "world_pentagram.h"
 #include "world_reaper.h"
 #include "world_social.h"
+#include "builtin_server.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 /* the double-click arrays (frontend.h) are indexed by user: one for every packet */
@@ -375,6 +377,8 @@ void process_pause_packet(long curr_pause, long new_pause)
          || inum == PI_DirctCtLeave || inum == PI_PsngrCtLeave)
         {
             can = false;
+            if (netstate_thin_mode())
+                SYNCLOG("Pause: not changed while user %d is in a possession (instance %d)", (int)user, (int)inum);
             break;
         }
     }
@@ -384,6 +388,8 @@ void process_pause_packet(long curr_pause, long new_pause)
       player = get_my_player();
       const TbBool was_paused = flag_is_set(game.operation_flags, GOF_Paused);
       set_flag_value(game.operation_flags, GOF_Paused, curr_pause);
+      if (was_paused != (curr_pause != 0))
+          builtin_server_pause_changed(curr_pause != 0); /* (a thin-client server tells its players: B2) */
       if (was_paused && !curr_pause && (get_local_user() == SERVER_ID) && !replay.load_enable)
           request_timestamp_packet();
       if ((game.operation_flags & GOF_Paused) != 0) {
@@ -404,14 +410,7 @@ void process_pause_packet(long curr_pause, long new_pause)
           set_music_volume(settings.music_volume);
         }
       }
-      if ((game.operation_flags & GOF_Paused) != 0)
-      {
-          if (local_state.lightning_palette_active)
-          {
-              PaletteSetUserPalette(get_local_user(), engine_palette);
-              local_state.lightning_palette_active = false;
-          }
-      }
+      /* (the lightning's palette while paused: local_ui.c) */
   }
 }
 
@@ -714,6 +713,58 @@ void process_user_dungeon_control_packet_control(NetUserId user)
     update_mouse_light(user);
 }
 
+/* D20 (2026-12-07): a joined machine's own view settings, as the packet processing above saves single player's: its
+   tilt, zoom and highlight input is noted as it is sent, and the server's values are saved once they have come back and
+   settled (the server keeps zoom and tilt keys held 10 turns after the input stops: D9) */
+#define VIEW_SETTINGS_SETTLE_TURNS 30
+static int view_settings_wait = 0; /* applied turns until the streamed values are taken (0: nothing waits) */
+static TbBool view_settings_tilt = false;
+static TbBool view_settings_zoom = false;
+
+void local_view_settings_sent(const struct Packet *pckt)
+{
+    if (replay.load_enable)
+        return;
+    if ((pckt->control_flags & (PCtr_ViewTiltUp | PCtr_ViewTiltDown | PCtr_ViewTiltReset)) != 0) {
+        view_settings_tilt = true;
+        view_settings_wait = VIEW_SETTINGS_SETTLE_TURNS;
+    }
+    if ((pckt->control_flags & (PCtr_ViewZoomIn | PCtr_ViewZoomOut)) != 0) {
+        view_settings_zoom = true;
+        view_settings_wait = VIEW_SETTINGS_SETTLE_TURNS;
+    }
+    if (pckt->action == PckA_RoomspaceHighlightToggle) {
+        settings.highlight_mode = pckt->actn_par1;
+        if (default_tag_mode == 3)
+            save_settings();
+    }
+}
+
+void local_view_settings_turn(int applied)
+{
+    if ((view_settings_wait <= 0) || (applied <= 0))
+        return;
+    view_settings_wait -= applied;
+    if (view_settings_wait > 0)
+        return;
+    view_settings_wait = 0;
+    const struct UserState *ustate = get_user_state(get_my_user());
+    if (user_state_invalid(ustate))
+        return;
+    if (view_settings_tilt)
+        settings.isometric_tilt = ustate->dungeon_camera.pitch;
+    if (view_settings_zoom) {
+        if (ustate->prefs[UPref_FrontView] != 0) {
+            settings.frontview_zoom_level = ustate->dungeon_camera.zoom[true];
+        } else {
+            settings.isometric_view_zoom_level = ustate->dungeon_camera.zoom[false];
+        }
+    }
+    view_settings_tilt = false;
+    view_settings_zoom = false;
+    save_settings();
+}
+
 static void set_all_cameras_position(struct Camera cams[], int32_t pos_x, int32_t pos_y)
 {
     cams[CamIV_Parchment].mappos.x.val = pos_x;
@@ -838,6 +889,21 @@ static TbBool process_local_packet_action(struct UserState *ustate, const struct
     }
 }
 
+/* this machine's own user's game ends here (Quit, closing the game, a finished game): this machine's menus and the
+   swipe's picture go. Only for the local user (check_layers.sh LOCAL_ONLY): a joined client's own quit is
+   network_thin_client_leave, never the server's packet */
+static void local_user_game_ends(const char *autosave_why, TbBool close_app)
+{
+    if (autosave_why != NULL)
+        world_autosave(autosave_why); // Endless Mode: the run's autosave slot
+    turn_off_all_menus();
+    if (autosave_why != NULL)
+        frontend_save_continue_game(true);
+    free_swipe_graphic();
+    if (close_app)
+        exit_keeper = 1;
+}
+
 static TbBool process_observer_global_packet_action(void)
 {
     const struct Packet *pckt = get_local_packet();
@@ -942,10 +1008,7 @@ TbBool process_user_global_packet_action(NetUserId user)
   case PckA_QuitToMainMenu:
       if ((user == get_local_user()) && !replay.load_enable)
       {
-        world_autosave("quit"); // Endless Mode: the run's autosave slot
-        turn_off_all_menus();
-        frontend_save_continue_game(true);
-        free_swipe_graphic();
+        local_user_game_ends("quit", false);
       }
       player->display_flags |= PlaF6_PlyrHasQuit;
       process_user_leave_game_packet(user);
@@ -954,11 +1017,7 @@ TbBool process_user_global_packet_action(NetUserId user)
       {
         if ((user == get_local_user()) && !replay.load_enable)
         {
-          world_autosave("close"); // Endless Mode: the run's autosave slot
-          turn_off_all_menus();
-          frontend_save_continue_game(true);
-          free_swipe_graphic();
-          exit_keeper = 1;
+          local_user_game_ends("close", true);
         }
         else
         {
@@ -979,10 +1038,9 @@ TbBool process_user_global_packet_action(NetUserId user)
       TbBool my_player = is_my_player(player);
       int32_t victory_state = pckt->actn_par1;
       if (my_player) {
-        turn_off_all_menus();
-        free_swipe_graphic();
+        local_user_game_ends(NULL, false);
       }
-      if (game.game_kind == GKind_MultiGame) {
+      if (!world_rule_finish_level()) { /* (D57, a rule) */
         if (victory_state == VicS_WonLevel) {
           player->victory_state = VicS_WonLevel;
           if (game.conf.rules[player->id_number].gameplay.winner_tortures_loser) {
@@ -1027,14 +1085,15 @@ TbBool process_user_global_packet_action(NetUserId user)
   case PckA_SetUserPref:
       return process_local_packet_action(ustate, pckt);
   case PckA_ToggleLights:
-      if (is_local_user(user))
+      if (is_local_user(user) || (world_rule_keeper_runs_world() && (user == builtin_server_owner_user()))) /* (D41) */
       {
           light_set_lights_on(game.lish.light_enabled == 0);
       }
       return 1;
   case PckA_TogglePause:
-      if (netstate_thin_mode() && !is_local_user(user))
-          return 1; /* an endless world's server: one player can't pause the world for everyone */
+      if (netstate_thin_mode() && !is_local_user(user) && !(world_rule_keeper_runs_world() && (user == builtin_server_owner_user())))
+          return 1; /* an endless world's server: one player can't pause the world for everyone (single player's
+                       built-in server's owner can: D51) */
       process_pause_packet(pckt->actn_par1, 0);
       return 1;
   case PckA_SetPlyrState:
@@ -1078,8 +1137,17 @@ TbBool process_user_global_packet_action(NetUserId user)
   case PckA_ZoomFromMap:
       set_user_view_type(user, PVT_DungeonTop);
       return 0;
+  case PckA_BuiltinSpeed:
+      /* single player's built-in server (Option B): its owner's fast-forward is the world's speed, as single player's
+         is the game's; anyone else's is not taken */
+      if (world_rule_keeper_runs_world() && (user == builtin_server_owner_user()) && (pckt->actn_par1 >= 0) &&
+          (pckt->actn_par1 <= GAME_FAST_FORWARD_MAX)) {
+          local_state.fast_forward = (int)pckt->actn_par1;
+          SYNCLOG("Built-in server: the owner's speed x%d", local_state.fast_forward);
+      }
+      return 1;
   case PckA_UpdatePause:
-      if (netstate_thin_mode() && !is_local_user(user))
+      if (netstate_thin_mode() && !is_local_user(user) && !(world_rule_keeper_runs_world() && (user == builtin_server_owner_user())))
           return 1;
       process_pause_packet(pckt->actn_par1, pckt->actn_par2);
       return 1;
@@ -1208,6 +1276,21 @@ TbBool process_user_global_packet_action(NetUserId user)
   case PckA_PlyrFastMsg:
       //show_onscreen_msg(game.num_fps, "Message from player %d", plyr_idx);
       output_message(SMsg_EnemyHarassments+pckt->actn_par1, 0);
+      /* taunts (2026-12-07): every keeper hears it on its own machine, as every machine of a stock network game does
+         (a thin-client server's keepers run no packets); one a player every 2 seconds at most */
+      if ((pckt->actn_par1 >= 0) && (pckt->actn_par1 < 8) && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX))
+      {
+          static GameTurn fast_msg_turn[PLAYERS_MAX];
+          if ((game.play_gameturn < fast_msg_turn[plyr_idx]) || (game.play_gameturn >= fast_msg_turn[plyr_idx] + 40))
+          {
+              fast_msg_turn[plyr_idx] = game.play_gameturn;
+              for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+              {
+                  if (netstate_player_gets_events(p))
+                      netstate_event_player_message(p, SMsg_EnemyHarassments + pckt->actn_par1, 0);
+              }
+          }
+      }
       return 0;
   case PckA_SetComputerKind:
       if (pckt->actn_par1 < 1 || pckt->actn_par1 > COMPUTER_ASSIST_TYPES_COUNT)
@@ -1394,8 +1477,16 @@ TbBool process_user_dungeon_control_packet_action(NetUserId user)
                has invalid dungeon" every turn): one of the kind its player chose is set up first */
             struct Dungeon *tdungeon = get_players_num_dungeon(plyr_idx);
             struct Computer2 *tcomp = get_computer_player(plyr_idx);
+            /* (2026-12-09, audit 05-1) nor is an assistant behind it when it is another kind's computer: single player's
+               caretaker (world_caretaker.c) set up a skirmish computer while the world waited for its owner, and the
+               button switched that one back on (an empty computer: no assist mode, nothing done) */
+            TbBool assist_model = false;
+            if (!computer_player_invalid(tcomp))
+                for (int m = 0; m < COMPUTER_ASSIST_TYPES_COUNT; m++)
+                    if (comp_player_conf.computer_assist_types[m] == tcomp->model)
+                        assist_model = true;
             if (world_mode_active() && !dungeon_invalid(tdungeon) && ((tdungeon->computer_enabled & 0x01) == 0) &&
-                (computer_player_invalid(tcomp) || dungeon_invalid(tcomp->dungeon)))
+                (computer_player_invalid(tcomp) || dungeon_invalid(tcomp->dungeon) || !assist_model))
                 set_autopilot_type(plyr_idx, user_state_invalid(get_user_state(user)) ? DEFAULT_COMPUTER_ASSIST :
                     get_user_state(user)->prefs[UPref_StartingComputerAssistantKind]);
             toggle_computer_player(plyr_idx);
@@ -1717,6 +1808,16 @@ void set_local_packet_turn(void) {
 /**
  * Exchange packets if MP game
  */
+static TbBool spectator_waiting;
+
+/** Once: exchange_packets' wait was a network spectator's, waiting for the next turn. */
+TbBool packets_take_spectator_wait(void)
+{
+    const TbBool waiting = spectator_waiting;
+    spectator_waiting = false;
+    return waiting;
+}
+
 enum PacketExchangeResult exchange_packets(void)
 {
     SYNCDBG(5, "Starting");
@@ -1781,7 +1882,7 @@ enum PacketExchangeResult exchange_packets(void)
             if (result == PExR_Wait) {
                 local_state.process_turn_time = 0;
                 observer_store_packets(NULL);
-                update_local_cameras();
+                spectator_waiting = true; /* (its view still moves: game_loop.c; the layer split, stage 3) */
                 clear_packets();
             }
             return result;

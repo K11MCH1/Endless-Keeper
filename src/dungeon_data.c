@@ -373,10 +373,8 @@ void add_heart_health(PlayerNumber plyr_idx,HitPoints healthdelta,TbBool warn_on
             if (heartng->health < old_health)
             {
                 event_create_event_or_update_nearby_existing_event(heartng->mappos.x.val, heartng->mappos.y.val, EvKind_HeartAttacked, heartng->owner, heartng->index);
-                if (is_my_player_number(heartng->owner)) {
-                    output_message(SMsg_HeartUnderAttack, 400);
-                    controller_rumble(50);
-                }
+                output_player_message(heartng->owner, SMsg_HeartUnderAttack, 400); /* mp: D36 */
+                player_ui_rumble(heartng->owner); /* the pad (local_ui.c) */
             }
         }
     }

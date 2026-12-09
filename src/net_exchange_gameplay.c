@@ -18,6 +18,7 @@
 #include "kfx/renderer/RendererManager.h"
 #include "net_exchange_gameplay.h"
 #include "chat_box.h"
+#include "world_stream.h"
 #include "bflib_enet.h"
 #include "bflib_datetm.h"
 #include "game_legacy.h"
@@ -43,6 +44,8 @@
 #include "keeperfx.hpp"
 #include <zlib.h>
 #include "net_state.h"
+#include "builtin_server.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 extern void network_yield_waiting_gameplay_packets(void);
@@ -150,15 +153,20 @@ void LbNetwork_BroadcastUnpause(void)
 
 TbError process_network_unpause_message(NetUserId source, size_t buffer_size)
 {
+    if (netstate_thin_mode())
+        SYNCLOG("Server: user %d asks to end the pause (%u bytes; this machine user %d spectator %d client %d, owner %d, paused %d)",
+            (int)source, (unsigned)buffer_size, (int)netstate.my_id, (int)network_user_is_spectator(netstate.my_id),
+            (int)netstate_is_client(), builtin_server_owner_user(), (int)((game.operation_flags & GOF_Paused) != 0)); /* mp: log */
     if (buffer_size != 0) {
         WARNLOG("Invalid unpause message from peer %d", source);
         return Lb_OK;
     }
-    if (network_user_is_spectator(netstate.my_id) || netstate_is_client()) {
+    if (network_user_is_spectator(netstate.my_id) || netstate_is_client()) { /* mp: D51 */
         return Lb_OK;
     }
-    if (netstate_thin_mode() && (source != SERVER_ID)) {
-        return Lb_OK; /* a world its server alone runs: a player can't pause it, and can't end the server's pause */
+    if (netstate_thin_mode() && (source != SERVER_ID) && !(world_rule_keeper_runs_world() && (source == builtin_server_owner_user()))) {
+        return Lb_OK; /* a world its server alone runs: a player can't pause it, and can't end the server's pause
+                         (single player's built-in server's owner can: Option B) */
     }
     if ((game.operation_flags & GOF_Paused) == 0) {
         MULTIPLAYER_LOG("ProcessMessage NETMSG_UNPAUSE: ignoring, not paused");
@@ -166,13 +174,15 @@ TbError process_network_unpause_message(NetUserId source, size_t buffer_size)
     }
     MULTIPLAYER_LOG("ProcessMessage NETMSG_UNPAUSE: applying unpause");
     unpausing_in_progress = 1;
-    keeper_screen_redraw();
-    RendererPresentFrame();
+    /* (stock drew and showed a frame here; the GPU renderers showed it empty, a green flash: packets_misc.c, 2026-12-09.
+       The built-in server never drew: it has no screen, and drawing here crashed it; B2) */
     if (network_is_host()) {
         LbNetwork_BroadcastUnpause();
     }
     process_pause_packet(0, 0);
     unpausing_in_progress = 0;
+    if (netstate_thin_mode())
+        SYNCLOG("Server: the pause after the unpause: %d", (int)((game.operation_flags & GOF_Paused) != 0));
     return Lb_OK;
 }
 
@@ -223,23 +233,29 @@ void process_gameplay_chat_message(NetUserId user, const char *message, MapCoord
     if (message[0] != '\0') {
         char text[PLAYER_MP_MESSAGE_LEN];
         copy_chat_message(text, message);
-        if (!netstate_is_client()) /* a joined game's level script is the server's (audit 2026-11-21) */
+        if (!netstate_is_client()) /* a joined game's level script is the server's (audit 2026-11-21) */ /* mp: D2 */
             lua_on_chatmsg(plyr_idx, text);
         TbBool shown = true;
         char message_type = MsgType_Local;
-        if (network_is_active() || (game.game_kind == GKind_MultiGame)) {
+        if (world_rule_chat_box()) { /* (D1, a rule: a shared world's line has its sender; one keeper's is its own) */
             message_type = MsgType_Player;
         }
         if (text[0] == cmd_char) {
             const TbBool issued_here = (user == get_local_user()) && !replay.load_enable;
             const enum ConsoleCommandResult result = cmd_exec(plyr_idx, text + 1, cursor_x, cursor_y, issued_here);
             const TbBool succeeded = (result == CmdR_Succeeded) || (result == CmdR_SucceededLocally);
-            shown = (result == CmdR_Unrecognised) || (succeeded && network_is_active());
+            shown = (result == CmdR_Unrecognised) || (succeeded && world_rule_chat_box()); /* (others see it: a shared world) */
             if (result == CmdR_SucceededLocally) {
                 message_type = MsgType_Local;
             }
         }
+        /* a typed line: the machine that typed it showed it at once (D2); a server's copy is not game logic's message,
+           which single player's built-in server would send its owner again (Option B, D39) */
+        const TbBool typed_line = shown && (text[0] != cmd_char);
+        if (typed_line)
+            builtin_server_local_code(true);
         if (shown) {
+            world_client_test_chat_shown(text, (message_type == MsgType_Player) && chat_box_active()); /* (test switch) */
             if ((message_type == MsgType_Player) && chat_box_active()) {
                 if ((plyr_idx < 0) && (user >= 0) && (user < MAX_NET_CONNECTIONS) && (netstate.users[user].name[0] != '\0')) {
                     /* someone without a seat (still coming in): its name in the line, as a keeper's is put before it */
@@ -255,6 +271,8 @@ void process_gameplay_chat_message(NetUserId user, const char *message, MapCoord
             }
             play_non_3d_sample(snd_chat_message[user == get_local_user()]);
         }
+        if (typed_line)
+            builtin_server_local_code(false);
     }
 }
 

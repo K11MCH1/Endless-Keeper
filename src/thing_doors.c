@@ -653,6 +653,48 @@ long count_player_deployed_doors_of_model(PlayerNumber owner, int model)
  * @param locked Door locked state selection, or -1 for any.
  * @return
  */
+/** A joined game, each turn after its server's things came (world_client_turn; 2026-12-09, audit 10-1): a secret door's
+ *  key looks as this machine's keeper sees it. The server set the key's look by its own player number
+ *  (is_my_player_number, above), which on a dedicated server, single player's built-in one too, is no keeper's: the key
+ *  came hidden to the door's own keeper. */
+void secret_door_keys_look_here(void)
+{
+    unsigned long k = 0;
+    const struct StructureList* slist = get_list_for_thing_class(TCls_Door);
+    long i = slist->index;
+    while (i > 0)
+    {
+        struct Thing* doortng = thing_get(i);
+        if (thing_is_invalid(doortng))
+            break;
+        i = doortng->next_of_class;
+        const struct DoorConfigStats* doorst = get_door_model_stats(doortng->model);
+        if (flag_is_set(doorst->model_flags, DoMF_Secret))
+        {
+            struct Thing* keytng = find_base_thing_on_mapwho(TCls_Object, ObjMdl_SpinningKey, doortng->mappos.x.stl.num, doortng->mappos.y.stl.num);
+            if (!thing_is_invalid(keytng))
+            {
+                if (is_my_player_number(doortng->owner) || !door_is_hidden_to_player(doortng, my_player_number))
+                {
+                    clear_flag(keytng->rendering_flags, TRF_Invisible);
+                    clear_flag(keytng->rendering_flags, TRF_Transpar_Flags);
+                    set_flag(keytng->rendering_flags, TRF_Transpar_4);
+                }
+                else
+                {
+                    set_flag(keytng->rendering_flags, TRF_Invisible);
+                }
+            }
+        }
+        k++;
+        if (k > slist->count)
+        {
+            ERRORLOG("Infinite loop detected when sweeping things list");
+            break;
+        }
+    }
+}
+
 TbBool player_has_deployed_door_of_model(PlayerNumber owner, int model, short locked)
 {
     unsigned long k = 0;

@@ -33,6 +33,9 @@
  * a burrow at most once a WILD_PACK_GAP, each kind on its own clock (2026-11-19: it was five minutes for both
  * together): a roaming pack counts for the keeper whose heart is nearest, a burrow for the keeper it hunts. After a
  * world's start or load the first of each waits as long.
+ * Budget (2026-12-09: "Wild Packs don't respect the power balance: about 5 Zombies spawn at the very start of a run"):
+ * a pack is bought from the army of the keeper it counts for, like a raid (wild_budget): none for a keeper with no
+ * creatures but Imps, and no more members than its army's power buys on the dungeon's own day.
  */
 /******************************************************************************/
 #include "pre_inc.h"
@@ -62,6 +65,7 @@
 #include "thing_list.h"
 #include "world_pages.h"
 #include "world_daynight.h"
+#include "world_ruletest.h"
 #include "world_threat.h"
 #include "world_circles.h"
 #include "world_misdeeds.h"
@@ -103,6 +107,15 @@
 #define WILD_ROOM_MAX 4096      /* wild creatures remembered for that */
 #define WILD_DIG_KEEP 30        /* slabs: by day, a tunnel this near a digging Beetle doesn't fall in (it may be a day
                                    pack's, its pack still on the way along it) */
+/* The threat budget of a pack (2026-12-09): the fighting power (world_threat.c) of the army of the keeper it counts
+ * for, times the raids' curve of the dungeon's own days (world_daynight.c: half the army on its first day, 5% more each
+ * day, at most 1.2 times it). Each member costs its own fighting power at its level, so the levels (the circles) and the
+ * size are both measured against the army. Packs had a size of their own (4 to 6 Zombies, and one or two Beetles on top)
+ * whatever the army: at a run's start five Zombies came for a keeper with one or two creatures. */
+#define WILD_CURVE_DAY1 0.5
+#define WILD_CURVE_STEP 0.05
+#define WILD_CURVE_TOP 1.2
+#define WILD_BUDGET_CIRCLE 5    /* circles from this one out keep their own fixed levels and sizes: no budget there */
 
 enum WildGround {
     WiG_Path = 0, /* unclaimed dirt paths */
@@ -233,7 +246,6 @@ struct WildPlayer {
     MapSlabCoord ax[WILD_MAX_ANCHORS], ay[WILD_MAX_ANCHORS];
     PlayerNumber plyr[WILD_MAX_ANCHORS];  /* whose view or heart */
     uint8_t heart[WILD_MAX_ANCHORS];      /* a heart (not a view) */
-    int top_level[WILD_MAX_ANCHORS];      /* that keeper's strongest creature (1-based level) */
 };
 
 /** Is a slab within dist of a player: of a human heart, and (unless hearts_only) of a human player's view? */
@@ -285,6 +297,7 @@ static struct Thing *wild_spawn(struct WildRng *rng, ThingModel model, MapSlabCo
     cctrl->party.original_objective = CHeroTsk_DefendSpawn; /* marks wild creatures */
     cctrl->party.target_plyr_idx = -1;
     thing->creature.gold_carried = WILD_GOLD_PER_LEVEL * level; /* dropped when it dies (2026-11-11) */
+    world_ruletest_wild_spawned(thing); /* (test switch KFX_RULETEST: the packs' rules are checked from outside) */
     return thing;
 }
 
@@ -292,7 +305,7 @@ static struct Thing *wild_spawn(struct WildRng *rng, ThingModel model, MapSlabCo
  *  spawned. */
 static TbBool wild_in_rings(MapSlabCoord x, MapSlabCoord y);
 static void wild_roaming_beetles(struct WildRng *rng, struct Thing **members, int n, MapSlabCoord x, MapSlabCoord y,
-    int ground, int low, int top, int *counts, uint8_t *hunting);
+    int ground, int low, int top, int *counts, uint8_t *hunting, double left);
 
 /* where the wild creatures are this second (filled by world_wild_turn's count, and by the packs it makes) */
 static MapSlabCoord wild_room_x[WILD_ROOM_MAX], wild_room_y[WILD_ROOM_MAX];
@@ -339,7 +352,8 @@ static TbBool wild_pack_due(PlayerNumber plyr_idx, TbBool burrow)
     if (world_safe_day())
         return false; /* a safe day and its night: no pack of either kind (world_daynight.c) */
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
-        return true;
+        return false; /* no human keeper's heart among the anchors (a frozen chunk, a co-op seat away): no pack. It was
+                         true, which skipped the gap, the Day of Rest and the raid pause (audit 2026-12-09) */
     if (world_pentagram_rest_on(plyr_idx, world_day_number()))
         return false; /* endless (2026-11-27): the Pentagram's Day of Rest: none near this keeper today */
     GameTurn *last = &wild_last_pack[plyr_idx][burrow ? 1 : 0];
@@ -370,6 +384,61 @@ static PlayerNumber wild_pack_keeper(const struct WildPlayer *pl, MapSlabCoord x
         }
     }
     return best;
+}
+
+/** The threat budget of a pack at this place counting for this keeper (WILD_CURVE_DAY1): < 0 no limit (no keeper, or
+ *  circles WILD_BUDGET_CIRCLE and out); 0 none (the keeper has no creatures but Imps: no pack, as its raids wait). */
+static double wild_budget(PlayerNumber plyr_idx, MapSlabCoord x, MapSlabCoord y, struct WorldArmy *army)
+{
+    memset(army, 0, sizeof(*army));
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || !world_player_is_human(plyr_idx))
+        return -1.0;
+    if (world_circle_at_engine_slab(x, y) >= WILD_BUDGET_CIRCLE)
+        return -1.0;
+    world_threat_army(plyr_idx, army);
+    if ((army->count <= 0) || (army->power <= 0.0))
+        return 0.0;
+    double curve = WILD_CURVE_DAY1 + WILD_CURVE_STEP * (double)(world_seat_day(plyr_idx) - 1);
+    if (curve > WILD_CURVE_TOP)
+        curve = WILD_CURVE_TOP;
+    if (curve < WILD_CURVE_DAY1)
+        curve = WILD_CURVE_DAY1;
+    return army->power * curve;
+}
+
+/** Can the budget (< 0: no limit) buy one more of this kind at this level, with so much spent already? */
+static TbBool wild_affords(double budget, double spent, ThingModel model, int level)
+{
+    return (budget < 0.0) || (spent + world_threat_power(model, level) <= budget);
+}
+
+/** The log of a pack the budget didn't buy: once a WILD_PACK_GAP a keeper at most (the tries come every second). */
+static void wild_budget_note(PlayerNumber plyr_idx, const char *what, const struct WorldArmy *army, double budget)
+{
+    static GameTurn noted[PLAYERS_MAX];
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    GameTurn *last = &noted[plyr_idx];
+    if ((*last != 0) && (*last <= game.play_gameturn) && (game.play_gameturn - *last < (GameTurn)WILD_PACK_GAP))
+        return;
+    *last = (game.play_gameturn > 0) ? game.play_gameturn : 1;
+    if (army->count <= 0)
+        SYNCLOG("World: no %s for player %d: no creatures but Imps yet (one comes when a creature is there)", what,
+            (int)plyr_idx);
+    else
+        SYNCLOG("World: no %s for player %d: its army (%d creatures, power %.0f) buys none of it (budget %.0f on the"
+            " dungeon's day %ld)", what, (int)plyr_idx, army->count, army->power, budget, world_seat_day(plyr_idx));
+}
+
+/** The end of a pack's log line: what it cost of the budget. */
+static void wild_budget_text(char *buf, size_t n, PlayerNumber plyr_idx, double budget, double spent,
+    const struct WorldArmy *army)
+{
+    if (budget < 0.0)
+        buf[0] = 0;
+    else
+        snprintf(buf, n, "; power %.0f of a budget of %.0f (player %d's army: %d creatures, power %.0f)", spent, budget,
+            (int)plyr_idx, army->count, army->power);
 }
 
 TbBool world_wild_from_last_night(const struct Thing *thing)
@@ -410,20 +479,44 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
     const PlayerNumber keeper = wild_pack_keeper(pl, x, y);
     if (!wild_pack_due(keeper, false))
         return 0; /* that keeper had a pack not long ago */
+    struct WorldArmy army;
+    const double budget = wild_budget(keeper, x, y, &army); /* the threat budget (2026-12-09) */
+    if (budget == 0.0)
+    {
+        wild_budget_note(keeper, "wild pack", &army, budget);
+        return 0;
+    }
     int biome = world_biome_at_engine_slab(x, y);
     if (biome == WgB_DeadMans) /* Dead Man's Land: nothing lives there (version 7) */
         return 0;
     biome = world_biome_parent(biome); /* the other provinces: their parent biome's packs */
     const struct WildSpawn *list = wild_biomes[biome].on[ground];
+    /* the levels first: the budget buys a kind only if it buys one of it at the pack's lowest level */
+    const int top = world_circles_wild_level_at_slab(x, y, 1, NULL);
+    const int low = (top - WILD_LEVEL_SPREAD > 1) ? top - WILD_LEVEL_SPREAD : 1;
+    int weight[WILD_KINDS];
     int total = 0;
+    TbBool priced_out = false;
     for (int k = 0; k < WILD_KINDS; k++)
-        total += wild_weight(&list[k]);
-    if (total <= 0)
-        return 0;
-    int r = wild_rand(rng, total), k = 0;
-    while ((k < WILD_KINDS - 1) && (r >= wild_weight(&list[k])))
     {
-        r -= wild_weight(&list[k]);
+        weight[k] = wild_weight(&list[k]);
+        if ((weight[k] > 0) && !wild_affords(budget, 0.0, (ThingModel)get_id(creature_desc, list[k].name), low))
+        {
+            weight[k] = 0;
+            priced_out = true;
+        }
+        total += weight[k];
+    }
+    if (total <= 0)
+    {
+        if (priced_out)
+            wild_budget_note(keeper, "wild pack", &army, budget);
+        return 0;
+    }
+    int r = wild_rand(rng, total), k = 0;
+    while ((k < WILD_KINDS - 1) && (r >= weight[k]))
+    {
+        r -= weight[k];
         k++;
     }
     if (list[k].name == NULL)
@@ -444,12 +537,13 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
             break;
         }
     const MapSlabCoord px = x, py = y;
-    /* circles (world_circles.c): a pack is as strong as the circle it appears in */
-    const int top = world_circles_wild_level_at_slab(x, y, 1, "a wild pack");
-    const int low = (top - WILD_LEVEL_SPREAD > 1) ? top - WILD_LEVEL_SPREAD : 1;
+    /* circles (world_circles.c): a pack is as strong as the circle it appears in (its levels, worked out above, logged) */
+    (void)world_circles_wild_level_at_slab(x, y, 1, "a wild pack");
     int made = 0;
+    double spent = 0.0;
+    TbBool spent_out = false;
     struct Thing *members[16];
-    for (int m = 0; (m < group) && (counts[ground] < wild_caps[ground]); m++)
+    for (int m = 0; (m < group) && (counts[ground] < wild_caps[ground]) && !spent_out; m++)
     {
         for (int t = 0; t < WILD_MEMBER_TRIES; t++)
         {
@@ -457,9 +551,18 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
             y += wild_rand(rng, WILD_JITTER) - wild_rand(rng, WILD_JITTER);
             if ((wild_ground_at(x, y) != ground) || wild_near_player(pl, x, y, WILD_MIN_DIST, true) || wild_in_rings(x, y))
                 continue;
-            struct Thing *thing = wild_spawn(rng, (ThingModel)model, x, y, low + wild_rand(rng, top - low + 1));
+            int lv = low + wild_rand(rng, top - low + 1);
+            if (!wild_affords(budget, spent, (ThingModel)model, lv))
+                lv = low; /* the budget's last member: the pack's lowest level, if that fits */
+            if (!wild_affords(budget, spent, (ThingModel)model, lv))
+            {
+                spent_out = true; /* the budget is spent: the pack is complete */
+                break;
+            }
+            struct Thing *thing = wild_spawn(rng, (ThingModel)model, x, y, lv);
             if (!thing_is_invalid(thing))
             {
+                spent += world_threat_power((ThingModel)model, lv);
                 counts[ground]++;
                 if (made < 16)
                     members[made] = thing;
@@ -476,9 +579,12 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
         }
         for (int m = 0; m < min(made, 16); m++)
             wild_room_add(subtile_slab(members[m]->mappos.x.stl.num), subtile_slab(members[m]->mappos.y.stl.num));
-        SYNCLOG("World: %d wild %s (levels %d-%d) round engine slab (%d,%d), %s%s", made, list[k].name, low, top, (int)px,
-            (int)py, wg_biome_name(biome), world_is_day() ? " (by day)" : "");
-        wild_roaming_beetles(rng, members, min(made, 16), px, py, ground, low, top, counts, hunting);
+        char btext[160];
+        wild_budget_text(btext, sizeof(btext), keeper, budget, spent, &army);
+        SYNCLOG("World: %d wild %s (levels %d-%d) round engine slab (%d,%d), %s%s%s", made, list[k].name, low, top,
+            (int)px, (int)py, wg_biome_name(biome), world_is_day() ? " (by day)" : "", btext);
+        wild_roaming_beetles(rng, members, min(made, 16), px, py, ground, low, top, counts, hunting,
+            (budget < 0.0) ? -1.0 : budget - spent);
     }
     return made;
 }
@@ -538,6 +644,48 @@ struct WildDigger {
 };
 static struct WildDigger wild_digger[WILD_MAX_DIGGERS];
 static uint32_t wild_pack_serial = 0;
+
+void world_wild_seat_started(PlayerNumber plyr_idx)
+{
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    /* (2026-12-09) a dungeon that starts again (Start again, the Keeper panel's reset, a new seat) waits a whole
+       WILD_PACK_GAP for its first roaming pack and its first burrow, as after a world's start. The old dungeon's
+       clocks had run out: five Zombies came 37 seconds after a reset (the user's log, turn 43826 to 44563). */
+    const GameTurn now = (game.play_gameturn > 0) ? game.play_gameturn : 1;
+    wild_last_pack[plyr_idx][0] = now;
+    wild_last_pack[plyr_idx][1] = now;
+    /* the packs that hunted the old dungeon give up the hunt where they are, and their Beetles stop digging to it */
+    int stopped = 0, gave_up = 0;
+    for (int j = 0; j < WILD_MAX_DIGGERS; j++)
+    {
+        if ((wild_digger[j].idx == 0) || (wild_digger[j].plyr != plyr_idx))
+            continue;
+        memset(&wild_digger[j], 0, sizeof(wild_digger[j]));
+        stopped++;
+    }
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    long i = slist->index;
+    long guard = 0;
+    while ((i != 0) && (guard++ <= (long)slist->count))
+    {
+        struct Thing *thing = thing_get(i);
+        if (thing_is_invalid(thing))
+            break;
+        i = thing->next_of_class;
+        if (!world_wild_creature(thing))
+            continue;
+        struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if ((cctrl->party.original_objective != WILD_HUNTER_MARK) || (cctrl->party.target_plyr_idx != plyr_idx))
+            continue;
+        cctrl->party.original_objective = CHeroTsk_DefendSpawn;
+        cctrl->party.objective = CHeroTsk_DefendSpawn;
+        cctrl->party.target_plyr_idx = -1;
+        gave_up++;
+    }
+    SYNCLOG("World: player %d's dungeon starts: its first wild pack and burrow wait %ld turns (%d wild creatures hunting"
+        " it give up, %d Beetles stop digging)", (int)plyr_idx, (long)wild_pack_gap(), gave_up, stopped);
+}
 
 void world_wild_reset(void)
 {
@@ -1318,19 +1466,27 @@ static PlayerNumber wild_pack_prey(MapSlabCoord x, MapSlabCoord y, const uint8_t
  *  them: the Beetles dig towards the Imps' mining (wild_diggers_turn), breaking the fortified walls they may on the
  *  way, and the pack follows; else it roams where it came, Beetles and all. */
 static void wild_roaming_beetles(struct WildRng *rng, struct Thing **members, int n, MapSlabCoord x, MapSlabCoord y,
-    int ground, int low, int top, int *counts, uint8_t *hunting)
+    int ground, int low, int top, int *counts, uint8_t *hunting, double left)
 {
+    /* (left: what is left of the pack's threat budget, < 0 no limit; the Beetles are part of the pack, 2026-12-09) */
     const long beetle = get_id(creature_desc, "BUG");
     if (beetle <= 0)
         return;
     const int beetles = (n >= 4) ? 2 : 1;
     struct Thing *bt[2] = {INVALID_THING, INVALID_THING};
     int made = 0;
+    double spent = 0.0;
     for (int b = 0; b < beetles; b++)
     {
-        struct Thing *thing = wild_spawn(rng, (ThingModel)beetle, x, y, low + wild_rand(rng, top - low + 1));
+        int lv = low + wild_rand(rng, top - low + 1);
+        if (!wild_affords(left, spent, (ThingModel)beetle, lv))
+            lv = low;
+        if (!wild_affords(left, spent, (ThingModel)beetle, lv))
+            break; /* the threat budget is spent */
+        struct Thing *thing = wild_spawn(rng, (ThingModel)beetle, x, y, lv);
         if (thing_is_invalid(thing))
             continue;
+        spent += world_threat_power((ThingModel)beetle, lv);
         counts[ground]++;
         bt[made++] = thing;
     }
@@ -1453,21 +1609,37 @@ static int wild_burrow(struct WildRng *rng, const struct WildPlayer *pl, int a, 
     const long beetle = get_id(creature_desc, "BUG");
     if ((model <= 0) || (beetle <= 0))
         return 0;
+    /* circles (world_circles.c): a pack is as strong as the circle it appears in */
+    const int top = world_circles_wild_level_at_slab(sx[0], sy[0], 1, NULL);
+    const int low = (top - WILD_LEVEL_SPREAD > 1) ? top - WILD_LEVEL_SPREAD : 1;
+    /* the threat budget (2026-12-09): the keeper it hunts has creatures, and its army buys the Beetle that leads */
+    struct WorldArmy army;
+    const double budget = wild_budget(pl->plyr[a], x, y, &army);
+    if ((budget == 0.0) || !wild_affords(budget, 0.0, (ThingModel)beetle, low))
+    {
+        wild_budget_note(pl->plyr[a], "burrowing wild pack", &army, budget);
+        return 0;
+    }
     for (int s = 0; s < ns; s++)
         wild_open_slab(sx[s], sy[s]);
-    /* circles (world_circles.c): a pack is as strong as the circle it appears in */
-    const int top = world_circles_wild_level_at_slab(sx[0], sy[0], 1, "a burrowing wild pack");
-    const int low = (top - WILD_LEVEL_SPREAD > 1) ? top - WILD_LEVEL_SPREAD : 1;
+    (void)world_circles_wild_level_at_slab(sx[0], sy[0], 1, "a burrowing wild pack"); /* (the log) */
     const int beetles = (size >= 4) ? 2 : 1; /* the Beetles are part of the pack, not on top of it */
     const uint32_t pack = ++wild_pack_serial;
     struct Thing *leader = INVALID_THING;
     int made = 0;
+    double spent = 0.0;
     for (int m = 0; m < size + (fire_pushed ? 1 : 0); m++)
     {
-        struct Thing *thing = wild_spawn(rng, (ThingModel)((m < beetles) ? beetle : model), sx[m % ns], sy[m % ns],
-            low + wild_rand(rng, top - low + 1));
+        const ThingModel mmodel = (ThingModel)((m < beetles) ? beetle : model);
+        int lv = low + wild_rand(rng, top - low + 1);
+        if (!wild_affords(budget, spent, mmodel, lv))
+            lv = low;
+        if (!wild_affords(budget, spent, mmodel, lv))
+            break; /* the budget is spent: the pack is complete */
+        struct Thing *thing = wild_spawn(rng, mmodel, sx[m % ns], sy[m % ns], lv);
         if (thing_is_invalid(thing))
             continue;
+        spent += world_threat_power(mmodel, lv);
         struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
         cctrl->party.target_plyr_idx = pl->plyr[a]; /* a hunting pack (world_wild_turn keeps it attacking) */
         cctrl->party.original_objective = WILD_HUNTER_MARK;
@@ -1502,10 +1674,12 @@ static int wild_burrow(struct WildRng *rng, const struct WildPlayer *pl, int a, 
             wild_last_pack[pl->plyr[a]][1] = game.play_gameturn;
         }
         wild_room_add(x, y);
+        char btext[160];
+        wild_budget_text(btext, sizeof(btext), pl->plyr[a], budget, spent, &army);
         SYNCLOG("World: a pack of %d (%d Beetles, %s; levels %d-%d) breaks out of the earth at engine slab (%d,%d), %d slabs"
-            " from player %d's %s, %s (%s %ld, a burrow of %d slabs)", made, min(beetles, made), list[k].name, low, top,
+            " from player %d's %s, %s (%s %ld, a burrow of %d slabs)%s", made, min(beetles, made), list[k].name, low, top,
             (int)x, (int)y, r, (int)pl->plyr[a], site ? "imps at work" : "heart", wg_biome_name(biome),
-            world_is_day() ? "day" : "night", night, ns);
+            world_is_day() ? "day" : "night", night, ns, btext);
     }
     return made;
 }
@@ -1551,9 +1725,6 @@ void world_wild_turn(void)
             pl.count++;
         }
     }
-    for (int a = 0; a < pl.count; a++)
-        pl.top_level[a] = world_threat_upper_level(pl.plyr[a]); /* the army's upper quarter, not its best creature
-                                                                    (the threat budget, 2026-11-18) */
     const TbBool day = world_is_day();
     const GameTurn dawn = world_daylight_began();
     /* despawning, and counting against the caps */

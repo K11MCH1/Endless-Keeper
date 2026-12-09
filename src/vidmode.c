@@ -36,6 +36,7 @@
 #include "front_simple.h"
 #include "front_landview.h"
 #include "frontend.h"
+#include "front_main.h"
 #include "game_heap.h"
 #include "gui_draw.h"
 #include "gui_parchment.h"
@@ -52,6 +53,7 @@
 #include "sprites.h"
 #include "world_expedition.h"
 #include "ui_safe_area.h"
+#include "world_loading.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -305,7 +307,9 @@ TbBool set_pointer_graphic_menu(void)
     LbMouseChangeSpriteAndHotspot(NULL, 0, 0);
     return false;
   }
-  LbMouseChangeSpriteAndHotspot(get_frontend_sprite(GFS_cursor_horny), 0, 0);
+  const struct TbSprite *spr = get_frontend_sprite(GFS_cursor_horny);
+  LbMouseChangeSpriteAndHotspot(spr, 0, 0);
+  front_main_pointer_picture(spr); /* (OpenGL and Vulkan: the high-resolution picture in its place) */
   return true;
 }
 
@@ -728,13 +732,22 @@ TbScreenMode setup_screen_mode(TbScreenMode nmode, TbBool failsafe)
     }
     load_pointer_file(hi_res);
   }
-  RendererClearScreen(0);
-  RendererPresentFrame();
+  /* endless (2026-12-09): a loading screen that is up stays up through the mode set, drawn again at its end, without
+     the black frame between (the user: "the first loading screen after clicking Play on the Launcher still
+     flickers"; the world's loading screen from Create World to the world: world_loading.c) */
+  const TbBool keep_picture = world_loading_screen_kept();
+  if (!keep_picture)
+  {
+    RendererClearScreen(0);
+    RendererPresentFrame();
+  }
   update_screen_mode_data(new_mdinfo->Width, new_mdinfo->Height);
   if (parchment_loaded)
     reload_parchment_file(hi_res);
   RendererSetDrawFlags(flg_mem);
   setup_heap_manager();
+  if (keep_picture)
+    world_loading_screen_keep();
   force_video_mode_reset = false;
   SYNCDBG(8,"Finished");
   return nmode;
@@ -900,10 +913,17 @@ TbScreenMode setup_screen_mode_minimal(TbScreenMode nmode)
         }
     }
   }
-  RendererClearScreen(0);
-  RendererPresentFrame();
+  /* endless (2026-12-09): a loading screen that is up stays up (setup_screen_mode's note) */
+  const TbBool keep_picture = world_loading_screen_kept();
+  if (!keep_picture)
+  {
+    RendererClearScreen(0);
+    RendererPresentFrame();
+  }
   update_screen_mode_data(new_mdinfo->Width, new_mdinfo->Height);
   RendererSetDrawFlags(flg_mem);
+  if (keep_picture)
+    world_loading_screen_keep();
   force_video_mode_reset = false;
   return nmode;
 }

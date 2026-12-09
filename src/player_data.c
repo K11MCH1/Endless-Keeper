@@ -651,61 +651,19 @@ void set_user_work_state(NetUserId user, short nwrk_state, int32_t chosen_kind)
  */
 void set_user_view_type(NetUserId user, unsigned short nview)
 {
+  /* (this machine's view and camera for the change: local_screen_turns, local_camera.c; its window, panel, sounds and
+     the view's flags: local_ui_turns, local_ui.c; once a turn in single player and on a joined client alike;
+     2026-12-07, the layer split) */
   struct UserState* ustate = get_user_state(user);
   if (user_state_invalid(ustate))
     return;
-  const TbBool is_local = (user == get_local_user());
-  if (is_local && local_state.view_type == nview)
-    local_state.view_type = PVT_None;
   if (ustate->view_type == nview)
     return;
-  const TbBool leaving_map = (ustate->view_type == PVT_MapScreen);
   ustate->view_type = nview;
   ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
-  if (is_local)
+  if (nview == PVT_MapScreen)
   {
-    // GameUI::IsActiveForCurrentView() decides fresh each frame whether to
-    // submit sidebar content based on view_type, but a transition that also
-    // kicks off a palette fade (e.g. entering/leaving the parchment map) can
-    // have its now-correct submission get stuck behind a fade-preserve
-    // window that keeps replaying the last frame. Force one real flip so the
-    // change actually lands on the read-side buffer before any such window
-    // starts.
-    RendererForceUIFlipNextFrame();
-    game.view_mode_flags &= ~GNFldD_CreaturePasngr;
-    game.view_mode_flags |= GNFldD_CreatureViewMode;
-    stop_all_things_playing_samples();
-  }
-  switch (nview)
-  {
-  case PVT_DungeonTop:
-  {
-      if (is_local) {
-        update_local_view(user, leaving_map);
-        if (local_state.view_type == PVT_None) {
-          toggle_status_menu(local_state.show_panel);
-        }
-        setup_engine_window(0, 0, MyScreenWidth, MyScreenHeight);
-      }
-      break;
-  }
-  case PVT_CreatureContrl:
-  case PVT_CreaturePasngr:
-      if (is_local)
-      {
-        update_local_view(user, leaving_map);
-        game.view_mode_flags &= ~GNFldD_CreatureViewMode;
-        setup_engine_window(0, 0, MyScreenWidth, MyScreenHeight);
-      }
-      break;
-  case PVT_MapScreen:
-      if (is_local && local_state.view_type == PVT_None) {
-        toggle_status_menu(0);
-      }
       ustate->continue_work_state = ustate->work_state;
-      if (is_local)
-        update_local_view(user, leaving_map);
-      break;
   }
 }
 
@@ -715,14 +673,12 @@ void reset_user_view_type(NetUserId user, unsigned short nview)
   if (user_state_invalid(ustate))
     return;
   const TbBool is_local = (user == get_local_user());
-  const TbBool leaving_map = ustate->view_type == PVT_MapScreen;
   ustate->view_type = nview;
   switch (nview)
   {
     case PVT_DungeonTop:
       ustate->work_state = ustate->continue_work_state;
       if (is_local) {
-        update_local_view(user, leaving_map);
         game.view_mode_flags &= ~GNFldD_CreatureViewMode;
       }
       break;
@@ -730,14 +686,12 @@ void reset_user_view_type(NetUserId user, unsigned short nview)
     case PVT_CreaturePasngr:
       ustate->work_state = ustate->continue_work_state;
       if (is_local) {
-        update_local_view(user, leaving_map);
         game.view_mode_flags |= GNFldD_CreatureViewMode;
       }
       break;
     case PVT_MapScreen:
       ustate->work_state = ustate->continue_work_state;
       if (is_local) {
-        update_local_view(user, leaving_map);
         game.view_mode_flags &= ~GNFldD_CreatureViewMode;
       }
       break;
@@ -766,5 +720,123 @@ unsigned char get_player_color_idx(PlayerNumber plyr_idx)
         return plyr_idx;
     struct Dungeon* dungeon = get_dungeon(plyr_idx);
     return dungeon->color_idx;
+}
+
+/** Game logic moved a user's camera (dungeon_camera) to show something: that user's view jumps there at the turn's
+ *  end, in single player and on a joined client alike (local_screen_turns; the layer split, stage 3, 2026-12-07). */
+void user_camera_jump(NetUserId user, unsigned char kind)
+{
+    struct UserState *ustate = get_user_state(user);
+    if (user_state_invalid(ustate))
+        return;
+    ustate->camera_jumps++;
+    ustate->camera_jump_kind = kind;
+}
+
+/** Game logic moved a user's camera, or turned the creature it controls: that user's view heads there (glides). */
+void user_camera_head(NetUserId user)
+{
+    struct UserState *ustate = get_user_state(user);
+    if (user_state_invalid(ustate))
+        return;
+    ustate->camera_heads++;
+}
+
+/** The game (not its controller's own input) turned a creature: the view of whoever controls it follows. */
+void user_controlled_thing_turned(ThingIndex thing_idx)
+{
+    if (thing_idx <= 0)
+        return;
+    for (NetUserId user = 0; user < MAX_NET_USERS; user++)
+    {
+        const struct UserState *ustate = get_user_state(user);
+        if (user_state_invalid(ustate) || (ustate->controlled_thing_idx != thing_idx))
+            continue;
+        const unsigned char view = get_user_view_type(user);
+        if ((view == PVT_CreatureContrl) || (view == PVT_CreaturePasngr))
+            user_camera_head(user);
+    }
+}
+/** A cue for what a user's screen does (enum UserUiCues): the screen layer takes it once a turn, in single player
+ *  and on a joined client alike (local_ui.c; the layer split, stage 4, 2026-12-07). */
+void user_ui_cue(NetUserId user, unsigned char cue, unsigned short arg)
+{
+    struct UserState *ustate = get_user_state(user);
+    if (user_state_invalid(ustate))
+        return;
+    struct UserUiCue *slot = &ustate->ui_cues[ustate->ui_cue_count % USER_UI_CUES];
+    slot->cue = cue;
+    slot->arg = arg;
+    ustate->ui_cue_count++;
+}
+
+/** The cue for each user of a keeper. */
+void player_ui_cue(PlayerNumber plyr_idx, unsigned char cue, unsigned short arg)
+{
+    for (NetUserId user = 0; user < MAX_NET_USERS; user++)
+    {
+        if (get_net_user_player_number(user) == plyr_idx)
+            user_ui_cue(user, cue, arg);
+    }
+}
+
+/** A keeper's heart under attack: the pad of each of its users rumbles, once for all the hits since the screen's last
+ *  look (local_ui.c). A counter, as the hits may be many in one turn. */
+void player_ui_rumble(PlayerNumber plyr_idx)
+{
+    for (NetUserId user = 0; user < MAX_NET_USERS; user++)
+    {
+        struct UserState *ustate = get_user_state(user);
+        if ((get_net_user_player_number(user) == plyr_idx) && !user_state_invalid(ustate))
+            ustate->ui_rumbles++;
+    }
+}
+
+/** The configuration of the panel's tabs changed (a script, Lua, a cheat; 1 rooms, 2 traps and doors, 4 powers): every
+ *  machine's panel, an observer's too, rebuilds those tabs from its own configuration (local_ui.c). */
+void game_ui_tabs_changed(unsigned char tabs)
+{
+    for (int i = 0; i < 3; i++)
+    {
+        if ((tabs & (1 << i)) != 0)
+            game.ui_tab_changes[i]++;
+    }
+}
+
+/* a panel button's flash for one user: two cues, its time first (a cue's arg holds 16 bits; a longer flash is cut to
+   65535 turns, about 55 minutes; 0 or less flashes until clicked, as gui_set_button_flashing has it) */
+static void user_ui_flash_button(NetUserId user, long btn_idx, long gameturns)
+{
+    const unsigned short turns = (unsigned short)((gameturns <= 0) ? 0 : ((gameturns > 0xFFFF) ? 0xFFFF : gameturns));
+    const unsigned short btn = (unsigned short)((btn_idx <= 0) ? 0 : ((btn_idx > 0xFFFF) ? 0xFFFF : btn_idx));
+    user_ui_cue(user, UiC_FlashTurns, turns);
+    user_ui_cue(user, UiC_FlashButton, btn);
+}
+
+/** A script's flashing panel button (TUTORIAL_FLASH_BUTTON, Lua's flash button; 0: none): every user's panel, an
+ *  observer's too, as every machine of a stock game had it. Game logic used to set this machine's GUI state, which a
+ *  joined machine never had (D72, 2026-12-07); the screen layer takes the cues (local_ui.c). */
+void game_ui_flash_button(long btn_idx, long gameturns)
+{
+    for (NetUserId user = 0; user < MAX_NET_USERS; user++)
+        user_ui_flash_button(user, btn_idx, gameturns);
+}
+
+/** The flash for one keeper's users only (a keeper that lost: its flash stops). */
+void player_ui_flash_button(PlayerNumber plyr_idx, long btn_idx, long gameturns)
+{
+    for (NetUserId user = 0; user < MAX_NET_USERS; user++)
+    {
+        if (get_net_user_player_number(user) == plyr_idx)
+            user_ui_flash_button(user, btn_idx, gameturns);
+    }
+}
+
+/** A user's selected creature was hurt (1-10): that user's screen flashes red, and its pad rumbles (local_ui.c). */
+void user_ui_pain(NetUserId user, int32_t intense)
+{
+    struct UserState *ustate = get_user_state(user);
+    if (!user_state_invalid(ustate))
+        ustate->ui_pain = (uint16_t)(ustate->ui_pain + intense);
 }
 /******************************************************************************/

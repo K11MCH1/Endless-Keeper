@@ -68,6 +68,10 @@ const unsigned char *um_icon(long spr_idx, int *w, int *h);
 /** Draws it in the box (x0, y0)-(x1, y1) as large as `fill` of the box allows, at a whole number of its pixels when that
  *  is near (kept sharp), in the middle, its pixels brighter by `gain` (1: as they are). */
 void um_icon_draw(struct UiCanvas *c, long spr_idx, float x0, float y0, float x1, float y1, float fill, float gain);
+/** The modern tick (the message boxes' close; the user, 2026-12-06: "Modernize the check mark"): a smooth gold check
+ *  stroke with round ends and a soft shadow, `size` pixels across, centred on (cx, cy); hot brighter, pressed lower and
+ *  darker. */
+void um_tick(struct UiCanvas *c, float cx, float cy, float size, TbBool hot, TbBool pressed);
 
 /** A window painted on a canvas and shown each frame: on OpenGL/Vulkan as a true-colour picture over the UI, in
  *  software reduced to the palette and copied into the screen. Painted again only when its key (all that it shows)
@@ -78,7 +82,10 @@ enum UmSlot {
     UmSl_Front = 6, UmSl_Front2 = 7, UmSl_Tooltip = 8, UmSl_Spare = 9, UmSl_BossWindow = 10, UmSl_BossTip = 11,
     UmSl_SideGlass = 12, UmSl_Side = 13, UmSl_Gold = 14, UmSl_Events = 15, UmSl_Dial = 16, UmSl_Boss = 17,
     UmSl_BossBar = 18, UmSl_AllyBar = 19, /* (the ally aimed at in possession at a World Boss fight: 2026-11-30) */
-    UmSl_Note = 20 /* (the "F" note at the top of the view in that possession) */
+    UmSl_Note = 20, /* (the "F" note at the top of the view in that possession) */
+    UmSl_GameMenu = 21, UmSl_GameMenuTip = 22, /* (the Game Menu and its tooltip, 2026-12-08: over every other window) */
+    UmSl_Spare2 = 23, UmSl_Spare3 = 24, /* (spare, over everything: UI_IMAGE_TOP) */
+    UmSl_Loading = 25 /* (the loading picture in true colour, 2026-12-09: world_curtain.c; over everything) */
 };
 
 /** A part of a window: where it is on its canvas (pixels, with room for its glow or shadow) and a hash of what it
@@ -87,7 +94,7 @@ struct UmPart {
     int x0, y0, x1, y1;
     uint32_t hash;
 };
-#define UM_PARTS 48
+#define UM_PARTS 256 /* (the Creatures tab with its 36 rows: 159; 2026-12-08) */
 
 struct UmHost {
     struct UiCanvas canvas;
@@ -108,6 +115,7 @@ struct UmHost {
     int nparts;
     int dirty[4];               /* the canvas's rectangle painted last (x0, y0, x1, y1) */
     int shown_x, shown_y;       /* where it was shown last */
+    unsigned long shown_ms;     /* (KFX_UI_TCDUMP) when "shown at" was logged last */
 };
 /** Whether this frame's version is the software renderer's (flat). Test switch KFX_UI_TCDUMP=<folder>: never (the
  *  true-colour version is painted in software too, and each painting saved there as <name>_<n>.rgba: int32 width,

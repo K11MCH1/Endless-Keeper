@@ -184,7 +184,12 @@ public:
 
     // ── readback ──
     /** Copies the image into host memory after this frame's draws; fn runs once it is there. */
-    void Readback(VkImageObj& img, std::function<void(const uint8_t* rgba, int w, int h)> fn);
+    /** img's picture as this frame leaves it, to fn on the render thread. It goes through a buffer in video memory
+     *  (Endless 2026-12-08: straight to host memory the copy took ~17 ms for 1706x960 on an Arc B580). wait: fn runs
+     *  at this frame's submit (a screenshot, as glReadPixels gave it); false: when this frame slot comes round again,
+     *  one frame later, with a buffer pair kept per slot (the launcher's / main menu's live background: waiting for
+     *  each frame held its copy of the game to ~40 pictures a second). */
+    void Readback(VkImageObj& img, std::function<void(const uint8_t* rgba, int w, int h)> fn, bool wait = true);
 
     /** Name of the pass being recorded, for device-lost logs. */
     const char* last_pass = "";
@@ -218,6 +223,9 @@ private:
         std::vector<VkBufferObj> temp_buffers;
         std::vector<std::function<void()>> garbage;
         std::vector<std::function<void()>> after_done;
+        bool            after_done_wait = false; // (a read-back that wants its picture at the submit)
+        VkBufferObj     rb_host, rb_dev;         // (the not-waited read-back's buffers, kept: Readback)
+        bool            rb_used = false;         // (rb_host / rb_dev taken this frame)
     };
     Frame m_frames[kFramesInFlight];
     int  m_frame = 0;

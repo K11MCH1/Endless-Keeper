@@ -41,6 +41,8 @@
 #include "keeperfx.hpp"
 #include "kfx/save/SaveManager.h"
 #include "net_game.h"
+#include "builtin_server.h"
+#include "world_menu.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -153,14 +155,20 @@ void gui_save_game(struct GuiButton *gbtn)
     if (strcasecmp(gbtn->content.str, get_string(GUIStr_SlotUnused)) != 0)
     {
         long slot_num = loadsave_row_slot(gbtn);
-        SaveManager_FillSlot((int)slot_num, gbtn->content.str);
-        if (SaveManager_Save((int)slot_num))
+        if (builtin_server_save_ask((int)slot_num, gbtn->content.str))
         {
-            output_message(SMsg_GameSaved, 0);
+            /* Option B: the world is its built-in server's; it saves, and its answer says how it went (D55) */
         } else
-      {
-          create_error_box(GUIStr_ErrorSaving);
-      }
+        {
+            SaveManager_FillSlot((int)slot_num, gbtn->content.str);
+            if (SaveManager_Save((int)slot_num))
+            {
+                output_message(SMsg_GameSaved, 0);
+            } else
+            {
+                create_error_box(GUIStr_ErrorSaving);
+            }
+        }
   }
   set_players_packet_action(player, PckA_UpdatePause, local_state.paused_state_restore, 0, 0, 0);
 }
@@ -187,6 +195,8 @@ void frontend_load_game(struct GuiButton *gbtn)
     int i = frontend_load_game_button_to_index(gbtn);
     if (i < 0)
         return;
+    if (world_menu_load_endless_save(i))
+        return; /* (an Endless save, single player's built-in server on: Option B) */
     enum SaveCheckResult chk = SaveManager_Check(i, NULL, 0);
     if (chk == SvChk_Loadable)
     {

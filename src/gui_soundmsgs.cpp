@@ -475,6 +475,26 @@ extern "C" TbBool output_message_far_from_thing(
 	SoundSmplTblID sample_id,
 	long duration
 ) {
+	if (thing_is_invalid(thing)) {
+		return false;
+	}
+	return output_message_far_from_place(&thing->mappos, sample_id, duration);
+}
+
+/**
+ * Plays an in-game voice message for a place out of hearing range: the rule of output_message_far_from_thing, which
+ * a joined machine applies to the place of a fight the server sent (D36, 2026-12-07).
+ *
+ * @param pos The place.
+ * @param sample_id Sample ID to play.
+ * @param duration Number of ticks to supress future, identical messages.
+ * @return True if the message was either played or queued. Otherwise, false.
+ */
+extern "C" TbBool output_message_far_from_place(
+	const Coord3d * pos,
+	SoundSmplTblID sample_id,
+	long duration
+) {
 	try {
 		SYNCDBG(8, "Sample ID %d, duration %ld", sample_id, duration);
 		if ((sample_id < 0) || (sample_id >= SMsg_MAX)) {
@@ -483,16 +503,16 @@ extern "C" TbBool output_message_far_from_thing(
 		} else if (played_recently(sample_id)) {
 			SYNCDBG(8, "Sample ID (%d) played recently, skipping", sample_id);
 			return false;
-		} else if (thing_is_invalid(thing)) {
+		} else if (pos == NULL) {
 			return false;
 		}
 		Coord3d rcpos;
 		rcpos.x.val = Receiver.pos.val_x;
 		rcpos.y.val = Receiver.pos.val_y;
 		rcpos.z.val = Receiver.pos.val_z;
-		if (get_chessboard_3d_distance(&rcpos, &thing->mappos) <= MaxSoundDistance)
+		if (get_chessboard_3d_distance(&rcpos, pos) <= MaxSoundDistance)
 		{
-			SYNCDBG(8, "Thing nearby, skipping");
+			SYNCDBG(8, "Place nearby, skipping");
 			return false;
 		}
 		auto msg = std::make_unique<DefaultMessage>(sample_id, duration);
@@ -543,6 +563,23 @@ extern "C" TbBool output_player_message(PlayerNumber plyr_idx, SoundSmplTblID ms
 		return false;
 	}
 	return output_message(msg_idx, duration);
+}
+
+/**
+ * A keeper's message that plays only out of earshot of a thing (output_message_far_from_thing): the fight voices,
+ * battle lost and won. Played here only if the keeper is this machine's, as before; a thin-client server sends it to
+ * that keeper's machine with the thing's place, and that machine judges its own earshot (D36, 2026-12-07).
+ */
+extern "C" TbBool output_player_message_far_from_thing(PlayerNumber plyr_idx, const Thing * thing, SoundSmplTblID msg_idx,
+	long duration)
+{
+	if (!thing_is_invalid(thing)) {
+		netstate_event_player_message_far(plyr_idx, msg_idx, duration, &thing->mappos);
+	}
+	if (!is_my_player_number(plyr_idx)) {
+		return false;
+	}
+	return output_message_far_from_thing(thing, msg_idx, duration);
 }
 
 extern "C" TbBool output_room_message(

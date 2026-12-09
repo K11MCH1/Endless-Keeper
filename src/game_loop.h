@@ -24,6 +24,7 @@ extern "C" {
 /******************************************************************************/
 void process_dungeon_destroy(struct Thing* heartng);
 void initialise_devastate_dungeon_from_heart(PlayerNumber plyr_idx);
+TbBool user_has_heart_zoom(int user); /* (NetUserId) */
 /******************************************************************************/
 #ifdef __cplusplus
 }

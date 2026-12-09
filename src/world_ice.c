@@ -540,7 +540,7 @@ static void ice_shots(GameTurn t)
                     pose.y = subtile_coord_center(slab_subtile_center((*e == 'a') ? 25 : 30));
                 }
                 ustate->dungeon_camera = pose;
-                sync_local_camera_pose(get_my_user(), &pose);
+                user_camera_jump(get_my_user(), CJmp_Pose); /* (local_screen_turns; the layer split, stage 3) */
             }
         }
         if (at == (long)t)

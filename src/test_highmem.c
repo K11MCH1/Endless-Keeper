@@ -49,6 +49,7 @@
 #include "creature_control.h"
 #include "config_creature.h"
 #include "config.h"
+#include "builtin_server.h"
 #include "post_inc.h"
 
 static unsigned long highmem_reserved_kb = 0;
@@ -402,6 +403,7 @@ static void test_wind_hook(void)
 void test_hooks_turn(void)
 {
     test_wind_hook();
+    builtin_server_test_frame();
 #ifdef _WIN32
     static int sampling = -1;
     if (sampling < 0)

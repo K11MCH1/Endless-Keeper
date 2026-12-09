@@ -2627,6 +2627,270 @@ void main()
 }
 )glsl";
 
+// Volumetric fog (keeperfx.cfg VOLUMETRIC_FOG, 2026-12-06), at half the world target's size: from each pixel's ground
+// point (the world places, WORLD_GBUF_FRAGMENT_SHADER) toward the camera (u_eye: the dungeon view has no perspective,
+// one way for every pixel) up to the mist's top, in u_steps steps (jittered per pixel). The mist: low over open floor,
+// moving with a slow 3D noise laid on the world; thicker over ice and snow, a white mist over water, an orange haze
+// rising off lava; graveyards a low creeping mist with a faint green glow; portals a pale blue column swirling up round
+// the room's middle, glowing by itself. The fog map (world_fog_map: a slab a texel, 256 x 256 wrapping, two layers) says
+// where each is. Lit by the view's own colours round the point (the lit ground under it) and by up to 8 lights near the
+// camera (Henyey-Greenstein, g 0.35), whose way through walls (the map's closed slabs under the walls' tops) dims them:
+// u_shadow samples (Medium and High). Out: rgb the light the mist sends to the camera, a what of the ground shows
+// through. POST_VFOG_COMPOSITE lays it over the view. KFX_VFOG_DEBUG=1 the mist alone, 2 the fog map.
+constexpr const char* POST_VFOG_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_gbuf;
+uniform sampler2DArray u_fogmap;
+uniform sampler2D u_scene;
+uniform vec2 u_dst_size;      // this (half-size) target
+uniform vec2 u_src_size;      // the world places' and the view's
+uniform vec3 u_eye;           // toward the camera, unit (subtiles east, subtiles south, cubes up)
+uniform vec2 u_map_origin;    // the places' origin, subtiles modulo 768 (the fog map's 256 slabs)
+uniform vec2 u_origin;        // the places' origin, subtiles modulo 4096 (the noise stays with the world)
+uniform float u_time;
+uniform float u_density;      // the mist's thickness (the level)
+uniform float u_steps;        // steps from the ground to the top (at most 32)
+uniform float u_shadow;       // samples of a light's way through the walls (0: none)
+uniform vec3 u_ambient;       // the biome's haze
+uniform float u_nlights;
+uniform vec4 u_lp0;
+uniform vec4 u_lp1;
+uniform vec4 u_lp2;
+uniform vec4 u_lp3;
+uniform vec4 u_lp4;
+uniform vec4 u_lp5;
+uniform vec4 u_lp6;
+uniform vec4 u_lp7;
+uniform vec4 u_lc0;
+uniform vec4 u_lc1;
+uniform vec4 u_lc2;
+uniform vec4 u_lc3;
+uniform vec4 u_lc4;
+uniform vec4 u_lc5;
+uniform vec4 u_lc6;
+uniform vec4 u_lc7;
+uniform float u_debug;
+float vf_hash(ivec3 c)
+{
+    uint h = (uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u);
+    h ^= h >> 13;
+    h *= 0x5bd1e995u;
+    h ^= h >> 15;
+    return float(h & 0xffffu) / 65535.0;
+}
+float vf_noise(vec3 x)
+{
+    ivec3 i = ivec3(floor(x));
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = mix(vf_hash(i), vf_hash(i + ivec3(1, 0, 0)), f.x);
+    float b = mix(vf_hash(i + ivec3(0, 1, 0)), vf_hash(i + ivec3(1, 1, 0)), f.x);
+    float c = mix(vf_hash(i + ivec3(0, 0, 1)), vf_hash(i + ivec3(1, 0, 1)), f.x);
+    float d = mix(vf_hash(i + ivec3(0, 1, 1)), vf_hash(i + ivec3(1, 1, 1)), f.x);
+    return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
+}
+vec4 vf_map(vec2 q, float layer)
+{
+    return texture(u_fogmap, vec3((q + u_map_origin) / 768.0, layer));
+}
+// how much of a light gets from l to q: the walls on the way (closed slabs, under the walls' tops) dim it
+float vf_shadow(vec3 q, vec3 l)
+{
+    float vis = 1.0;
+    for (int i = 1; i <= 3; i++)
+    {
+        if (float(i) > u_shadow)
+            break;
+        vec3 s = mix(q, l, float(i) / (u_shadow + 1.0));
+        float wall = (1.0 - vf_map(s.xy, 0.0).r) * smoothstep(4.6, 3.6, s.z);
+        vis *= 1.0 - 0.92 * wall;
+    }
+    return vis;
+}
+vec3 vf_light(vec3 q, vec4 lp, vec4 lc)
+{
+    vec3 d = lp.xyz - q;
+    float r2 = lp.w * lp.w;
+    float d2 = dot(d, d);
+    if (d2 >= r2)
+        return vec3(0.0);
+    float a = 1.0 - d2 / r2;
+    a = a * a / (1.0 + d2 * 0.06);
+    float cs = dot(-d * inversesqrt(max(d2, 1e-4)), u_eye);
+    const float g = 0.35;
+    float ph = 1.35 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * cs, 1.5);   // (1 when seen side on)
+    float vis = (u_shadow > 0.5) ? vf_shadow(q, lp.xyz) : 1.0;
+    return lc.rgb * (lc.a * a * ph * vis);
+}
+vec3 vf_lights(vec3 q)
+{
+    vec4 lp[8] = vec4[8](u_lp0, u_lp1, u_lp2, u_lp3, u_lp4, u_lp5, u_lp6, u_lp7);
+    vec4 lc[8] = vec4[8](u_lc0, u_lc1, u_lc2, u_lc3, u_lc4, u_lc5, u_lc6, u_lc7);
+    int nl = int(u_nlights + 0.5);
+    vec3 s = vec3(0.0);
+    for (int k = 0; k < 8; k++)
+    {
+        if (k >= nl)
+            break;
+        s += vf_light(q, lp[k], lc[k]);
+    }
+    return s;
+}
+void main()
+{
+    ivec2 hp = ivec2(floor(v_uv * u_dst_size));
+    ivec2 smax = ivec2(u_src_size) - 1;
+    ivec2 sp = clamp(ivec2((vec2(hp) + 0.5) * u_src_size / u_dst_size), ivec2(0), smax);
+    vec4 g = texelFetch(u_gbuf, sp, 0);
+    if (g.a < 0.5)
+    {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    vec3 p = g.xyz;
+    if (u_debug > 1.5)
+    {
+        vec4 m0 = vf_map(p.xy, 0.0), m1 = vf_map(p.xy, 1.0);
+        fragColor = vec4(m0.r * 0.4 + m0.a * 0.6, m0.g + m1.b * 0.5, m0.b + m1.a * 0.5, 0.35);
+        return;
+    }
+    // the light round the point: the view's colours round it (the lit ground the mist hangs over), greyed a little,
+    // and the biome's haze
+    int rr = max(int(u_src_size.y * 0.035), 2);
+    vec3 amb = post_px(u_scene, sp);
+    for (int k = 0; k < 8; k++)
+    {
+        float an = float(k) * 0.7854;
+        float rk = float(rr) * ((k & 1) == 0 ? 1.0 : 2.0);
+        amb += post_px(u_scene, clamp(sp + ivec2(vec2(cos(an), sin(an)) * rk), ivec2(0), smax));
+    }
+    amb /= 9.0;
+    amb = mix(amb, vec3(dot(amb, vec3(0.3, 0.5, 0.2))), 0.4) * 1.8 + u_ambient * 1.5;
+    amb /= 1.0 + 0.9 * max(amb.r, max(amb.g, amb.b));   // (bright ground lights the mist, but it does not glare)
+    // from the ground toward the camera: up to 4.5 cubes in u_steps steps (all of the mist), then on to 10 cubes in a
+    // third as many (the sources' columns alone: portals, lava)
+    float n = clamp(u_steps, 1.0, 32.0);
+    float jit = fract(52.9829189 * fract(dot(vec2(hp), vec2(0.06711056, 0.00583715))));
+    float ez = max(u_eye.z, 0.05);
+    vec3 L = vec3(0.0);
+    float T = 1.0;
+    for (int seg = 0; seg < 2; seg++)
+    {
+        float z0 = (seg == 0) ? p.z : max(p.z, 4.5);
+        float z1 = (seg == 0) ? 4.5 : 10.0;
+        if (z1 <= z0)
+            continue;
+        float t0 = (z0 - p.z) / ez;
+        float t1 = min((z1 - p.z) / ez, 60.0);
+        float ns = (seg == 0) ? n : max(3.0, floor(n / 3.0));
+        float dt = (t1 - t0) / ns;
+        for (int i = 0; i < 32; i++)
+        {
+            if ((float(i) >= ns) || (T < 0.02))
+                break;
+            vec3 q = p + u_eye * (t0 + (float(i) + jit) * dt);
+            vec4 a = vf_map(q.xy, 0.0);
+            vec4 b = vf_map(q.xy, 1.0);
+            if (((seg == 0) ? (a.r + a.b + b.b) : 0.0) + a.g + a.a < 0.004)
+                continue;
+            vec3 w = vec3(q.xy + u_origin, q.z);
+            float h = max(q.z - 1.0, 0.0);
+            vec3 nq = w * vec3(0.26, 0.26, 0.55) + vec3(u_time * 0.06, u_time * 0.035, -u_time * 0.025);
+            float nz = vf_noise(nq) * 0.65 + vf_noise(nq * 2.31 + vec3(17.0, 5.0, 3.0)) * 0.35;
+            float wisp = smoothstep(0.32, 0.82, nz);
+            float base = 0.0, grave = 0.0;
+            if (seg == 0)
+            {
+                base = a.r * exp(-h * 1.3) * (0.06 + 2.6 * wisp * wisp) * (1.0 + 1.2 * b.a);
+                base += b.b * exp(-max(q.z - 0.3, 0.0) * 2.0) * (0.25 + 1.6 * wisp);
+                if (a.b > 0.004)
+                {
+                    vec3 gq = w * vec3(0.42, 0.42, 0.9) + vec3(u_time * 0.11, u_time * 0.05, 0.0);
+                    float gn = vf_noise(gq);
+                    grave = a.b * exp(-h * 1.8) * (0.25 + smoothstep(0.25, 0.75, gn * 0.7 + nz * 0.5) * 4.0);
+                }
+            }
+            float portal = 0.0, column = 0.0;
+            if (a.g > 0.004)
+            {
+                vec2 rel = (b.rg - 0.50196) * -63.75;   // from the room's middle, subtiles
+                float r = length(rel);
+                float ang = u_time * (0.8 + 2.0 / (1.0 + 0.5 * r)) - q.z * 0.45;
+                float ca = cos(ang), sa = sin(ang);
+                vec2 rot = vec2(ca * rel.x - sa * rel.y, sa * rel.x + ca * rel.y);
+                float pn = vf_noise(vec3(rot * 0.45, q.z * 0.8 - u_time * 0.7));
+                column = exp(-r * r / 16.0) * smoothstep(10.0, 3.0, q.z) * smoothstep(0.0, 1.0, q.z);
+                portal = a.g * (column * (0.15 + 1.3 * pn * pn) + exp(-h * 1.2) * smoothstep(0.35, 0.85, pn) * 0.5);
+            }
+            float lava = a.a * exp(-max(q.z - 0.2, 0.0) * 0.7) * (0.25 + 1.2 * wisp);
+            vec4 s4 = vec4(base, grave, portal, lava) * u_density;
+            float sig = s4.x + s4.y + s4.z + s4.w;
+            if (sig < 1e-4)
+                continue;
+            vec3 lit = amb + vf_lights(q) * 2.0;
+            vec3 tint = (s4.x * vec3(1.0) + s4.y * vec3(0.72, 0.9, 0.78) + s4.z * vec3(0.45, 0.5, 0.85) +
+                         s4.w * vec3(1.0, 0.75, 0.55)) / sig;
+            vec3 emit = s4.z * vec3(0.3, 0.38, 1.0) * (0.15 + 0.9 * column) + s4.y * vec3(0.06, 0.12, 0.08) +
+                        s4.w * vec3(1.0, 0.36, 0.08) * 0.5;
+            vec3 S = sig * lit * tint + emit;
+            float tr = exp(-sig * dt);
+            L += T * S * (1.0 - tr) / sig;
+            T *= tr;
+        }
+    }
+    fragColor = vec4(L, T);
+}
+)glsl";
+
+// VOLUMETRIC_FOG's composite, at the view's size: each pixel takes the four nearest half-size marches, weighted by
+// how near their ground points lie to its own (the mist does not bleed across a wall's edge), and shows the view
+// through it: view * a + rgb. KFX_VFOG_DEBUG=1: the mist alone over grey.
+constexpr const char* POST_VFOG_COMPOSITE_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
+uniform sampler2D u_scene;
+uniform sampler2D u_vfog;
+uniform sampler2D u_gbuf;
+uniform vec2 u_dst_size;
+uniform vec2 u_half_size;
+uniform float u_debug;
+void main()
+{
+    ivec2 p = ivec2(floor(v_uv * u_dst_size));
+    ivec2 dmax = ivec2(u_dst_size) - 1;
+    vec3 c = post_px(u_scene, p);
+    vec4 g = texelFetch(u_gbuf, clamp(p, ivec2(0), dmax), 0);
+    if (g.a < 0.5)
+    {
+        fragColor = vec4(c, 1.0);
+        return;
+    }
+    vec2 hq = (vec2(p) + 0.5) * u_half_size / u_dst_size - 0.5;
+    vec2 fl = floor(hq);
+    vec2 f = hq - fl;
+    ivec2 i0 = ivec2(fl);
+    ivec2 hmax = ivec2(u_half_size) - 1;
+    vec4 acc = vec4(0.0);
+    float wsum = 0.0;
+    for (int k = 0; k < 4; k++)
+    {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        ivec2 h = clamp(i0 + o, ivec2(0), hmax);
+        float wb = ((o.x == 1) ? f.x : 1.0 - f.x) * ((o.y == 1) ? f.y : 1.0 - f.y);
+        ivec2 rep = clamp(ivec2((vec2(h) + 0.5) * u_dst_size / u_half_size), ivec2(0), dmax);
+        vec4 gr = texelFetch(u_gbuf, rep, 0);
+        float dd = distance(gr.xyz, g.xyz);
+        float w = (wb + 1e-3) * ((gr.a < 0.5) ? 1e-3 : 1.0 / (1.0 + dd * dd * 6.0));
+        acc += w * texelFetch(u_vfog, h, 0);
+        wsum += w;
+    }
+    vec4 fog = acc / max(wsum, 1e-6);
+    if (u_debug > 1.5)
+        fragColor = vec4(mix(c, fog.rgb, 1.0 - fog.a), 1.0);
+    else if (u_debug > 0.5)
+        fragColor = vec4(vec3(0.25) * fog.a + fog.rgb, 1.0);
+    else
+        fragColor = vec4(c * fog.a + fog.rgb, 1.0);
+}
+)glsl";
+
 // Colour grading, vignette and film grain (keeperfx.cfg COLOUR_GRADING, VIGNETTE, FILM_GRAIN, 2026-12-02), in one pass
 // after the bloom: the biome's grade (lift in the shadows, gain in the highlights, saturation, contrast round a dark
 // pivot, as the game is dark), the 3D view's edges darkened, then a fine grain that changes every frame.

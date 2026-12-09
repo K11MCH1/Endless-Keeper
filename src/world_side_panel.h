@@ -45,6 +45,21 @@ float world_side_hud_unit(void);
 struct GuiMenu;
 TbBool world_ui_textbox_draw(struct GuiMenu *gmnu);
 void world_ui_textbox_maintain(struct GuiButton *gbtn);
+/** The Rooms, Research or Workshop tab (its first page's menu, GMnu_ROOM...): in the modern look its menu gets the
+ *  second page's kinds too, after its own (update_*_tab_to_config, when the kinds are set; 2026-12-08) */
+void world_side_tabs_merge(int page1_menu);
+/** The modern side panel's lists' foot on the screen (pixels): the mouse wheel scrolls the Creatures tab above it */
+int world_side_panel_foot(void);
+/** The pointer on the modern panel's glass, shown, in the dungeon's view: the mouse is the panel's there (no click
+ *  through it, the wheel doesn't zoom; 2026-12-08). */
+TbBool world_side_panel_mouse_over(void);
+/** The Creatures tab's scroll bar's mouse (each input turn): true while the mouse is the bar's. */
+TbBool world_side_panel_bar_inputs(void);
+/** Where the message, combat and special boxes start (pixels): beside the event buttons, at every UI scale and screen
+ *  shape; -1: no modern side panel. */
+int world_side_panel_box_x(void);
+/** The modern look's combat box (GMnu_BATTLE): painted whole, its buttons kept (2026-12-08). False: not this. */
+TbBool world_ui_battlebox_draw(struct GuiMenu *gmnu);
 TbBool world_side_tab_over(void);
 void world_side_tab_click(void);
 TbBool world_side_hud_toggle(void);
@@ -63,12 +78,16 @@ TbBool world_ui_menu_paints(const struct GuiButton *gbtn);
 /** The main menu in the modern look: a button (frontend_draw_button) gathered to be painted with the others (true:
  *  the game draws nothing more), the version lines the same, and all of them painted after the menu's drawing. */
 TbBool world_ui_front_button(const struct GuiButton *gbtn, const char *text);
-TbBool world_ui_front_version(int y, int h, const char *line1, const char *line2);
+TbBool world_ui_front_version(int x, int y, int h, const char *line);
 void world_ui_front_flush(void);
 /** An edited icon (a PNG at its place in fxdata/ui_icons/ or new ui/Modern UI icons/) for an icon the modern look draws:
  *  `kind` 0 a panel icon, 1 a framed button's, 2 an activity's, 3 an event sign, 4/5 a menu icon, 10 a tab (spr its
  *  number). NULL: none (the caller cuts the game's sprite); else malloc'd straight RGBA, the caller keeps it. */
 unsigned char *world_ui_icon_override(int kind, long spr, int *w, int *h);
+/** A game menu button's icon (its panel sprite `spr`) as the modern menus draw it: the edited picture (Menus <menu>/ in
+ *  new ui/Modern UI icons/, else in fxdata/ui_icons/), else the sprite without its pedestal; cropped straight RGBA, kept
+ *  (not freed by the caller). NULL: none. */
+const unsigned char *world_ui_menu_icon(long spr, int *w, int *h);
 /** The "Paused" box in the modern look (frontmenu_ingame_evnt.c): a button at the game's place for it. True: drawn. */
 TbBool world_ui_paused(const char *text, int x, int y, int w, int h, TbBool hot);
 /** The pointer's tooltip in the modern look (gui_tooltips.c): true when shown here (the game draws nothing more). */

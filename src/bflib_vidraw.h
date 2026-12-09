@@ -163,7 +163,10 @@ struct TbSourceBuffer {
 extern unsigned char *poly_screen;
 extern unsigned char *vec_screen;
 extern unsigned char *vec_map;
-extern unsigned long vec_screen_width;
+/** Bytes from one line of vec_screen to the next. Signed on purpose: draw_gpoly() multiplies it by a line number
+ * that is negative when a triangle starts above the view. As unsigned long (32 bits on 64-bit Windows) that product
+ * wrapped to about +4 GB, harmless with 32-bit pointers but a write 4 GB past the screen in the 64-bit build. */
+extern long vec_screen_width;
 extern long vec_window_width;
 extern long vec_window_height;
 extern unsigned char *dither_map;

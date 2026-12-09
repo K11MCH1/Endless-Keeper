@@ -65,6 +65,7 @@
 #include "world_daynight.h"
 #include "world_pentagram_hooks.h"
 #include "world_boss_roles.h"
+#include "world_siege_roles.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -569,6 +570,8 @@ long instf_creature_cast_spell(struct Thing *creatng, int32_t *param)
     cctrl->instance_use_turn[cctrl->instance_id] = get_gameturn();
     if (world_boss_support_cast(creatng, cctrl->targtng_idx, spl_idx))
         return 0; // endless: a World Boss Support's Armour, Heal or Speed lands on its ally directly (2026-11-30)
+    if (world_siege_role_cast(creatng, cctrl->targtng_idx, spl_idx))
+        return 0; // endless: ... and a Siege Support's or Healer's on its fellow hero (2026-12-09)
     if (!thing_is_invalid(target))
     {
         creature_cast_spell_at_thing(creatng, target, spl_idx, cctrl->exp_level);

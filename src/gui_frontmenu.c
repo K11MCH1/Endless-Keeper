@@ -34,6 +34,7 @@
 #include "keeperfx.hpp"
 #include "world_stream.h"
 #include "world_misdeeds.h"
+#include "world_game_menu.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -124,6 +125,8 @@ void update_busy_doing_gui_on_menu(void)
 void turn_off_menu(MenuID mnu_idx)
 {
     SYNCDBG(8,"Menu ID %d",(int)mnu_idx);
+    if (mnu_idx == GMnu_OPTIONS)
+        world_game_menu_close(); /* endless (2026-12-08): the pause menu is the Game Menu */
     if ((mnu_idx == GMnu_VIDEO) || (mnu_idx == GMnu_SOUND))
         save_settings();
     long menu_num = menu_id_to_number(mnu_idx);
@@ -243,6 +246,11 @@ void set_menu_mode(long mnu_idx)
 short turn_off_all_window_menus(void)
 {
     short result = false;
+    if (world_game_menu_open())
+    {
+        result = true;
+        world_game_menu_close(); /* endless (2026-12-08) */
+    }
     if (menu_is_active(GMnu_QUIT))
     {
         result = true;

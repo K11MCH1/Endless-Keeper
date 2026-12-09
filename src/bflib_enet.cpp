@@ -27,6 +27,7 @@
 #include "net_diag.h"
 #include "server_admin.h"
 #include "net_state.h"
+#include "builtin_server.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -472,6 +473,39 @@ namespace
         if (port > 0)
             actual_port = (enet_uint16)port;
         ENetAddress address;
+        if (builtin_server_child()) {
+            /* single player's built-in server (Option B): this computer only - no firewall prompt, no router forward,
+               nothing to find from outside; the port is the system's choice, told to the game by the ready file */
+            enet_address_build_loopback(&address, ENET_ADDRESS_TYPE_IPV4);
+            address.port = 0;
+            host = enet_host_create(ENET_ADDRESS_TYPE_IPV4, &address, MAX_NET_CONNECTIONS, NUM_CHANNELS, 0, 0);
+            if (host && (host->address.port == 0)) {
+                /* the port the system chose, from the socket itself (the host's own record of it once said 0) */
+                ENetAddress bound;
+                if (enet_socket_get_address(host->socket, &bound) == 0)
+                    host->address.port = bound.port;
+                if (host->address.port == 0) {
+                    LbNetLog("ENet: the built-in server's port can't be read: a fixed loopback port instead\n");
+                    enet_host_destroy(host);
+                    host = NULL;
+                }
+            }
+            for (int fixed = 27150; !host && (fixed < 27200); fixed++) {
+                /* (the last way: a port of this range nobody has) */
+                address.port = (enet_uint16)fixed;
+                host = enet_host_create(ENET_ADDRESS_TYPE_IPV4, &address, MAX_NET_CONNECTIONS, NUM_CHANNELS, 0, 0);
+                if (host)
+                    host->address.port = (enet_uint16)fixed;
+            }
+            if (!host)
+                return Lb_FAIL;
+            host_is_dual_stack = 0;
+            LbNetLog("ENet: the built-in server listens on 127.0.0.1 port %d\n", (int)host->address.port);
+            enet_host_compress_with_range_coder(host);
+            norange_setup(host);
+            external_ipv4_port = 0;
+            return Lb_OK;
+        }
         enet_address_build_any(&address, ENET_ADDRESS_TYPE_IPV6);
         address.port = actual_port;
         host = enet_host_create(ENET_ADDRESS_TYPE_ANY, &address, MAX_NET_CONNECTIONS, NUM_CHANNELS, 0, 0);
@@ -1316,7 +1350,7 @@ namespace
         destroy_incoming_queue(id);
         ENetPeer *peer = find_user_peer(id);
         if (peer != nullptr) {
-            if ((reason == NetJoin_Kicked) || (reason == NetJoin_Banned) || (reason == NetJoin_BannedJoin)) {
+            if ((reason == NetJoin_Kicked) || (reason == NetJoin_Banned) || (reason == NetJoin_BannedJoin) || (reason == NetJoin_WorldOffline)) {
                 enet_host_flush(peer->host); /* the server's last words (sent just before) go out first */
             }
             enet_peer_disconnect_now(peer, reason);
@@ -1707,4 +1741,86 @@ extern "C" void LbNetwork_SetPeerTimeout(unsigned long timeout_ms)
         if (peer->state == ENET_PEER_STATE_CONNECTED)
             enet_peer_timeout(peer, PEER_TIMEOUT_LIMIT, peer_timeout_ms, peer_timeout_ms);
     }
+}
+
+/* Endless Keeper (2026-12-07): single player's built-in server goes Online from its owner's pause menu, and back
+   (builtin_server.c), without starting its world again. Its socket moves from 127.0.0.1 (no firewall prompt while the
+   world is its owner's alone) to the public game port (5556, or the next free of the ports the World List looks on),
+   and back; the owner's game is told the new port before the move and sends there from then on
+   (enet_client_server_moved). Packets on their way meanwhile are lost and ENet sends them again. */
+static ENetSocket pending_server_socket = ENET_SOCKET_NULL;
+static enet_uint16 pending_server_port = 0;
+
+uint16_t enet_server_socket_prepare(int public_port)
+{
+    if (!host) {
+        return 0;
+    }
+    if (pending_server_socket != ENET_SOCKET_NULL) {
+        enet_socket_destroy(pending_server_socket);
+        pending_server_socket = ENET_SOCKET_NULL;
+    }
+    const int tries = public_port ? (1 + HOST_PORT_TRIES) : 1;
+    for (int k = 0; k < tries; k++) {
+        ENetSocket s = enet_socket_create(ENET_ADDRESS_TYPE_IPV4, ENET_SOCKET_TYPE_DATAGRAM);
+        if (s == ENET_SOCKET_NULL) {
+            return 0;
+        }
+        ENetAddress a;
+        if (public_port) {
+            enet_address_build_any(&a, ENET_ADDRESS_TYPE_IPV4);
+            a.port = (enet_uint16)(enet_port + k);
+        } else {
+            enet_address_build_loopback(&a, ENET_ADDRESS_TYPE_IPV4);
+            a.port = 0;
+        }
+        if (enet_socket_bind(s, &a) < 0) {
+            LbNetLog("ENet: UDP port %d can't be had (in use?)\n", (int)a.port);
+            enet_socket_destroy(s);
+            continue;
+        }
+        ENetAddress bound;
+        if (enet_socket_get_address(s, &bound) == 0) {
+            a.port = bound.port;
+        }
+        if (a.port == 0) {
+            enet_socket_destroy(s);
+            continue;
+        }
+        /* (as enet_host_create sets its socket up) */
+        enet_socket_set_option(s, ENET_SOCKOPT_NONBLOCK, 1);
+        enet_socket_set_option(s, ENET_SOCKOPT_BROADCAST, 1);
+        enet_socket_set_option(s, ENET_SOCKOPT_RCVBUF, ENET_HOST_RECEIVE_BUFFER_SIZE);
+        enet_socket_set_option(s, ENET_SOCKOPT_SNDBUF, ENET_HOST_SEND_BUFFER_SIZE);
+        pending_server_socket = s;
+        pending_server_port = a.port;
+        return a.port;
+    }
+    return 0;
+}
+
+int enet_server_socket_swap(void)
+{
+    if (!host || (pending_server_socket == ENET_SOCKET_NULL)) {
+        return 0;
+    }
+    enet_host_flush(host); /* what is queued goes the old way: the owner's notice of the port, farewells */
+    ENetSocket old = host->socket;
+    host->socket = pending_server_socket;
+    host->address.port = pending_server_port;
+    pending_server_socket = ENET_SOCKET_NULL;
+    enet_socket_destroy(old);
+    /* the World List's pings and finds are answered on the game port (only while the world is listed: world_net.c) */
+    enet_host_set_intercept_callback(host, intercept_punch);
+    LbNetLog("ENet: the server's socket is now on UDP port %d\n", (int)host->address.port);
+    return 1;
+}
+
+void enet_client_server_moved(uint16_t port)
+{
+    if (!client_peer || (port == 0)) {
+        return;
+    }
+    LbNetLog("ENet: the server moved to port %u: the connection follows\n", (unsigned)port);
+    client_peer->address.port = port;
 }

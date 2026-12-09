@@ -33,6 +33,8 @@
 #include "net_exchange_common.h"
 #include "world_stream.h"
 #include "server_admin.h"
+#include "builtin_server.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #define ROLES_FILE        "save/server_roles.txt"
@@ -343,6 +345,9 @@ TbBool server_roles_user_can(int user, int perm)
     roles_ensure();
     if ((perm < 0) || (perm >= RolP_Count))
         return false;
+    if ((user >= 0) && (user == builtin_server_owner_user()))
+        return true; /* single player's built-in server: its owner may do everything, as in single player (and as the
+                        host of its world while it is Online, 2026-12-07) */
     const PlayerNumber p = user_seat(user);
     const uint32_t bits = (p >= 0) ? seat_role_bits(p) : ((R.default_index >= 0) ? (1u << R.default_index) : 0);
     return (bits_perms(bits) & (1u << perm)) != 0;

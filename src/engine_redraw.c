@@ -48,6 +48,8 @@
 #include "engine_lenses.h"
 #include "kfx/ui/GameUI.h"
 #include "local_camera.h"
+#include "net_game.h"
+#include "net_main.h"
 #include "local_possession.h"
 #include "front_simple.h"
 #include "front_easter.h"
@@ -75,12 +77,17 @@
 #include "world_misdeeds.h"
 #include "world_expedition.h"
 #include "world_curtain.h"
+#include "net_state.h"
 #include "world_stream.h"
 #include "ui_safe_area.h"
 #include "world_keeper_panel.h"
 #include "world_side_panel.h"
 #include "world_attract.h"
 #include "possession_view.h"
+#include "world_game_menu.h"
+#include "scrcapt.h"
+#include "bflib_datetm.h"
+#include "world_loading.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -676,6 +683,14 @@ static TbBool draw_spell_cursor(NetUserId user, PowerKind pwkind, ThingIndex tng
 
 static void process_dungeon_top_pointer_graphic(NetUserId user)
 {
+    if ((user != OBSERVER_USER) && (get_net_user_player_number(user) < 0))
+    {
+        /* a user with no keeper: a dedicated server's own user once it watches (network_host_become_observer). Since
+           the server skips its level zoom (2026-12-09, game_loop.c) it is in this view, and looking its player up
+           logged "get_user_player: Tried to get non-existing player -1!" at each frame the server drew */
+        set_pointer_graphic(is_observer_camera_active() ? MousePG_Arrow : MousePG_Invisible);
+        return;
+    }
     const struct PlayerInfo *player = get_user_player(user);
     struct Thing *thing;
     struct Dungeon* dungeon = get_dungeon(player->id_number);
@@ -871,6 +886,11 @@ static void process_dungeon_top_pointer_graphic(NetUserId user)
 void process_pointer_graphic(void)
 {
     SYNCDBG(6,"Starting for view %d, player state %s, instance %d",(int)get_user_view_type(get_my_user()),player_state_code_name(get_local_user_state()->work_state),(int)get_local_user_state()->instance_num);
+    if (world_game_menu_open()) /* endless (2026-12-08): the Game Menu has the arrow */
+    {
+        set_pointer_graphic(MousePG_Arrow);
+        return;
+    }
     switch (get_local_view_type()) {
     case PVT_DungeonTop:
         // This case is complicated
@@ -914,6 +934,9 @@ void redraw_display(void)
     else
       process_pointer_graphic();
     interpolate_local_cameras();
+    world_attract_frame_camera(); /* endless: the main menu's scenery glides between the turns too (world_attract.c) */
+    if (world_attract_scenery())
+        world_game_menu_attract_tick(); /* endless (2026-12-08): the Options' graphics changes show behind them */
     const unsigned char view_type = get_local_view_type();
     if (view_type != PVT_DungeonTop) {
         observer_update_cursor();
@@ -1081,6 +1104,47 @@ void redraw_display(void)
     SYNCDBG(7,"Finished");
 }
 
+/** Test hook KFX_GAME_FRAMESHOTS=<n> (2026-12-09, "it flashes a green background" on loading a world and on opening
+ *  and closing the Game Menu): the first n frames of a world and after each opening and closing of the Game Menu saved,
+ *  scrshots/gf_<event>_<frame>.png, each logged ("Game frames:") with the time since the frame before. */
+static void game_frameshots(void)
+{
+    static const char *env = NULL;
+    static TbBool env_read = false;
+    static int event = -1, shot = 0;
+    static int menu_was = -1;
+    static TbClockMSec last = 0;
+    if (!env_read)
+    {
+        env = getenv("KFX_GAME_FRAMESHOTS");
+        env_read = true;
+    }
+    if (env == NULL)
+        return;
+    const TbClockMSec now = LbTimerClock();
+    const int menu = world_game_menu_open() ? 1 : 0;
+    if ((menu_was < 0) || (menu != menu_was) || (now - last > 1500))
+    {
+        event++;
+        shot = 0;
+        SYNCLOG("Game frames: event %d (%s)", event, (menu_was < 0) || (now - last > 1500) ? "the world's first frames" :
+            menu ? "the Game Menu opened" : "the Game Menu closed");
+    }
+    const long since = (last != 0) ? (long)(now - last) : 0;
+    menu_was = menu;
+    last = now;
+    const TbBool times_only = (env[0] == 't'); /* ("t<n>": the frames' times only, no pictures: lag) */
+    if ((shot < atoi(env + (times_only ? 1 : 0))) && (event < 12))
+    {
+        char fname[64];
+        snprintf(fname, sizeof(fname), "scrshots/gf_%d_%03d.png", event, shot++);
+        if (!times_only)
+            take_screenshot(fname);
+        SYNCLOG("Game frames: %s, %ld ms after the frame before, turn %lu, menu %d, paused %d", times_only ? "a frame" : fname,
+            since, (unsigned long)game.play_gameturn, menu, (int)flag_is_set(game.operation_flags, GOF_Paused));
+    }
+}
+
 /**
  * Redraws the game display buffer.
  */
@@ -1097,11 +1161,24 @@ TbBool keeper_screen_redraw(void)
         setup_engine_window(local_state.engine_window_x, local_state.engine_window_y,
             local_state.engine_window_width, local_state.engine_window_height);
         local_observer_rendering = get_my_player() == &local_observer_player;
+        /* endless (2026-12-09): the world's loading screen (from Create World or Play) waits for the server's first
+           keyframe too, with its bar (world_loading.c) */
+        world_loading_step(0.90f, 0.99f, WlW_Receive);
         if (world_curtain_up())
             world_curtain_draw(); /* endless: the loading screen covers this frame (a journey to a World Boss) */
+        else if (netstate_is_client() && !netstate_client_has_world() && (world_loading_draw() || world_curtain_draw_picture())) /* mp: net */
+            set_pointer_graphic_none(); /* endless: a joined game (single player's too: its built-in server) has no world
+                                           until the server's first keyframe; the loading picture stays till then
+                                           (2026-12-09, the user: "it flashes a green background" on loading a world:
+                                           the frame had nothing but its clear colour, palette 144) */
         else
+        {
+            world_loading_world_shown(); /* (endless: the world's first frame: its loading screen goes) */
+            world_curtain_picture_gone();
             redraw_display();
+        }
         local_observer_rendering = false;
+        game_frameshots();
         RendererEndFrame();
         return true;
     }

@@ -13,11 +13,16 @@
 #include <limits.h>
 #include <time.h>
 #include "world_stream.h"
+#include "world_grade.h"
+#include "replay_rewind.h"
 #include "chat_box.h"
 #include "world_shift.h"
 #include "world_gen.h"
 #include "world_daynight.h"
+#include "world_siegecamp.h"
+#include "world_siege_roles.h"
 #include "world_wild.h"
+#include "world_ruletest.h"
 #include "world_circles.h"
 #include "world_misdeeds.h"
 
@@ -30,6 +35,7 @@
 
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
+#include "bflib_keybrd.h"
 #include "game_legacy.h"
 #include "globals.h"
 #include "world_genahead.h"
@@ -59,6 +65,7 @@
 #include "player_utils.h"
 #include "player_computer.h"
 #include "player_instances.h"
+#include "game_loop.h"
 #include "player_complookup.h"
 #include "power_hand.h"
 #include "frontmenu_ingame_map.h"
@@ -150,6 +157,9 @@
 #include "world_social.h"
 #include "world_workshop.h"
 #include "creature_graphics.h"
+#include "world_rules.h"
+#include "builtin_server.h"
+#include "world_online.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -224,6 +234,8 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_SPSCRIPTS 0x31535053u /* "SPS1": the set pieces' scripts (after SPC2) */
 #define WORLD_EXTRA_SOCIAL 0x31434F53u   /* "SOC1": the Social list: players, keepers met, friends, requests (world_social.c) */
 #define WORLD_EXTRA_DIGMARKS 0x314D4744u /* "DGM1": dig marks on ground that is not loaded (world_stream.c, wdm_*) */
+#define WORLD_EXTRA_SIEGECAMPS 0x31504353u /* "SCP1": the camps of Sieges that couldn't get in (world_siegecamp.c) */
+#define WORLD_EXTRA_SIEGEROLES 0x314C5253u /* "SRL1": the roles of Siege heroes (world_siege_roles.c) */
 static void world_extras_reset(void);
 #define WORLD_COOPSEATS_MAGIC 0x31535043u /* "CPS1": optional, after COP1 (last): co-op seats (partner token, played at) */
 #define WORLD_MAX_PORTALS 65536
@@ -936,14 +948,14 @@ static PlayerNumber keeper_take_slot(int k)
     const PlayerNumber *slots = keeper_slots_9;
     size_t nslots = sizeof(keeper_slots_9) / sizeof(keeper_slots_9[0]);
     if (game.players_extended)
-        nslots = keeper_slots_extended(game.game_kind == GKind_MultiGame, &slots);
+        nslots = keeper_slots_extended(world_rule_seat_keeper_numbers(), &slots); /* (D63, a rule) */
     for (size_t i = 0; i < nslots; i++)
     {
         PlayerNumber p = slots[i];
         if (slot_in_use(p))
             continue;
         /* a network game: players 1-3 are human seats (the seats are settled after the first chunks are filled) */
-        if ((game.game_kind == GKind_MultiGame) && (p <= 3))
+        if (world_rule_seat_keeper_numbers() && (p <= 3)) /* (D63, a rule) */
             continue;
         struct PlayerInfo *player = get_player(p);
         if (player_exists(player))
@@ -1016,12 +1028,28 @@ TbBool world_player_is_keeper(PlayerNumber plyr_idx)
     return false;
 }
 
+/* each slot's keeper as its server knows it (world_player_identity + 1; 0: not known), for joined games (2026-12-09,
+   audit 13-3): a joined game has no keeper list (W.keepers is the server's), so a slot a new keeper took kept the
+   old one's colour and "met" state there. kfx_rewindable: the thin-client stream sends these statics. */
+kfx_rewindable static int32_t slot_identity[PLAYERS_MAX];
+
 int32_t world_player_identity(PlayerNumber plyr_idx)
 {
+    if (netstate_is_client() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && (slot_identity[plyr_idx] != 0)) /* mp: server */
+        return slot_identity[plyr_idx] - 1;
     for (int k = 0; k < W.keeper_count; k++)
         if ((W.keepers[k].slot == plyr_idx) && (plyr_idx >= 0))
             return 1000 + k;
     return plyr_idx;
+}
+
+/** Server, every 16 turns: each slot's keeper, for joined games (slot_identity). */
+static void slot_identity_server_turn(void)
+{
+    if (!netstate_is_server() || ((game.play_gameturn & 15) != 5))
+        return;
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+        slot_identity[p] = world_player_identity(p) + 1;
 }
 
 /** Every human player. */
@@ -1632,7 +1660,9 @@ static void apply_stamps(int32_t cx, int32_t cy, struct WorldChunkData *cd)
                 if (((k == SlbT_GOLD) || (k == SlbT_DENSEGOLD) || (k == SlbT_GEMS))
                  && (d <= stamp_reach(salt ^ 0x474F4C44u, ddx, ddy, STAMP_NO_GOLD_DIST, STAMP_NO_GOLD_WOBBLE)))
                     cd->kind[i] = SlbT_EARTH;
-                if (((k == SlbT_ROCK) || (k == SlbT_LAVA) || (k == SlbT_WATER))
+                /* (and generator v10's Ice, frozen water: never claimed, it walled a start or its way to the portal off;
+                   2026-12-09, audit 06-3) */
+                if (((k == SlbT_ROCK) || (k == SlbT_LAVA) || (k == SlbT_WATER) || (k == SlbT_ICE))
                  && ((d <= stamp_reach(salt, ddx, ddy, STAMP_CLEAR_DIST, STAMP_CLEAR_WOBBLE))
                   || stamp_way_to_portal(ddx, ddy, start.portal_x - start.heart_x, start.portal_y - start.heart_y)))
                     cd->kind[i] = SlbT_EARTH;
@@ -2965,6 +2995,7 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
                     e->spare[0] = (uint8_t)(md & 0xFF);
                     e->spare[1] = (uint8_t)(md >> 8);
                 }
+                e->spare[2] = world_siege_role_freeze(thing); /* a Siege hero's role (2026-12-09; 0: none) */
             }
             if (creature_is_kept_in_prison(thing))
                 th->flags |= WTF_Prisoner;
@@ -3505,6 +3536,7 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             cctrl->kills_num_enemy = ext->kills_num_enemy;
             cctrl->blood_type = ext->blood_type;
             world_misdeeds_thaw(thing, (uint16_t)(ext->spare[0] | (ext->spare[1] << 8)));
+            world_siege_role_thaw(thing, ext->spare[2]);
         }
         if ((th->flags & (WTF_Prisoner | WTF_Tortured)) && !creature_control_invalid(cctrl))
         {
@@ -3979,7 +4011,7 @@ static void fill_chunks(struct FillChunk *list, int count)
             reveal_all = (getenv("KFX_WORLD_REVEAL") != NULL) ? 1 : 0;
         PlayerBitFlags everyone = pmask_none();
         if (reveal_all) /* every seat, even one seated after the chunk came in */
-            everyone = pmask_or(world_human_mask(), (game.game_kind == GKind_MultiGame) ? world_seat_mask() : pmask_none());
+            everyone = pmask_or(world_human_mask(), world_rule_seats() ? world_seat_mask() : pmask_none());
         for (int y = 0; y < CHUNK_STL; y++)
         {
             for (int x = 0; x < CHUNK_STL; x++)
@@ -4870,6 +4902,8 @@ static void drop_tasks_leaving_window(MapSlabCoord dslb_x, MapSlabCoord dslb_y)
         WARNLOG("World: dropped %d tasks that the shift would have put on the window's edge", dropped);
 }
 
+static void gold_rescan(void); /* (by gold_tick, below) */
+
 static TbBool shift_window(int dcx, int dcy)
 {
     if (world_paged)
@@ -4971,7 +5005,7 @@ static TbBool shift_window(int dcx, int dcy)
         if (count == 0) { bsx = bsy = bex = bey = 0; }
         world_shift_rebuild(bsx, bsy, bex, bey);
     }
-    check_map_for_gold();
+    gold_rescan();
     const TbClockMSec t_rebuilt = LbTimerClock();
     SYNCLOG("World: shift timing: freeze %ld, clear %ld, move %ld, load/generate %ld, fill %ld, rebuild %ld ms",
         (long)(t_frozen - started), (long)(t_cleared - t_frozen), (long)(t_shifted - t_cleared),
@@ -5317,6 +5351,7 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
     world_expedition_want_chunks(cm_want_world); /* the ground round each expedition (world_expedition.c) */
     world_circles_want_chunks(cm_want_world); /* (a test switch's dig front: world_circles.c) */
     world_setpiece_want_chunks(cm_want_world); /* (a test switch's revealed set piece: world_setpiece.c) */
+    world_attract_want_chunks(cm_want_world); /* the main menu's scenery: the scene shown and the next (world_attract.c) */
     /* the human players' creatures and imps, and raid heroes (the creature list: the same set as a scan of every slot,
        in another order, which a table of keys doesn't mind) */
     const struct StructureList *creatures = get_list_for_thing_class(TCls_Creature);
@@ -5466,13 +5501,89 @@ static void area_after_changes(void)
 static TbBool gold_dirty;
 static GameTurn gold_next;
 
+/* The computer keepers' can't-reach notes on gold veins (KeeperFX's dig-to-gold marks a vein its Imps can't get to,
+ * player_interested 0x02, and goes for another) are kept across these re-scans: check_map_for_gold starts the table
+ * afresh, so every 100 turns the note went and a keeper tried the same vein again (the user's play 2026-12-09: 43
+ * "ComputerDig calls count (356) exceeds limit" lines, one vein 142 slabs off). By world slab, as long as KeeperFX
+ * keeps its own (its re-check of the gold is every GOLD_DEMAND_CHECK_INTERVAL, 5000 turns). Not saved: the table a save
+ * keeps brings them back at the first re-scan. */
+#define GOLD_NOTES 128
+#define GOLD_NOTE_TURNS 5000
+#define GOLD_NOTE_R 2
+struct GoldNote { int64_t wx, wy; GameTurn since; int plyr; };
+static struct GoldNote gold_notes[GOLD_NOTES];
+static int gold_note_n;
+
+static TbBool gold_note_near(const struct GoldNote *gn, int64_t wx, int64_t wy)
+{
+    const int64_t dx = gn->wx - wx, dy = gn->wy - wy;
+    return (dx >= -GOLD_NOTE_R) && (dx <= GOLD_NOTE_R) && (dy >= -GOLD_NOTE_R) && (dy <= GOLD_NOTE_R);
+}
+
+static void gold_rescan(void)
+{
+    const GameTurn now = game.play_gameturn;
+    /* new notes: the table's that none of the kept ones (young or old) explains */
+    for (long i = 0; i < GOLD_LOOKUP_COUNT; i++)
+    {
+        const struct GoldLookup *gl = &game.gold_lookup[i];
+        if ((gl->flags & 0x01) == 0)
+            continue;
+        int64_t wx, wy;
+        world_slab_to_world(subtile_slab(gl->stl_x), subtile_slab(gl->stl_y), &wx, &wy);
+        for (int p = 0; p < PLAYERS_MAX; p++)
+        {
+            if ((gl->player_interested[p] & 0x02) == 0)
+                continue;
+            TbBool have = false;
+            for (int k = 0; (k < gold_note_n) && !have; k++)
+                have = (gold_notes[k].plyr == p) && gold_note_near(&gold_notes[k], wx, wy);
+            if (have)
+                continue;
+            int at = gold_note_n;
+            if (at >= GOLD_NOTES)
+            {
+                at = 0; /* (full: the oldest goes) */
+                for (int k = 1; k < GOLD_NOTES; k++)
+                    if (gold_notes[k].since < gold_notes[at].since)
+                        at = k;
+            } else
+                gold_note_n++;
+            gold_notes[at].wx = wx;
+            gold_notes[at].wy = wy;
+            gold_notes[at].since = now;
+            gold_notes[at].plyr = p;
+            SYNCLOG("World: player %d's computer can't reach the gold vein at world slab (%lld,%lld): noted for %d turns", p,
+                (long long)wx, (long long)wy, GOLD_NOTE_TURNS);
+        }
+    }
+    /* old ones go (KeeperFX tries the vein again, and notes it again if it still can't get there) */
+    int n = 0;
+    for (int k = 0; k < gold_note_n; k++)
+        if ((now >= gold_notes[k].since) && ((GameTurnDelta)(now - gold_notes[k].since) < GOLD_NOTE_TURNS))
+            gold_notes[n++] = gold_notes[k];
+    gold_note_n = n;
+    check_map_for_gold();
+    for (long i = 0; (i < GOLD_LOOKUP_COUNT) && (gold_note_n > 0); i++)
+    {
+        struct GoldLookup *gl = &game.gold_lookup[i];
+        if ((gl->flags & 0x01) == 0)
+            continue;
+        int64_t wx, wy;
+        world_slab_to_world(subtile_slab(gl->stl_x), subtile_slab(gl->stl_y), &wx, &wy);
+        for (int k = 0; k < gold_note_n; k++)
+            if (gold_note_near(&gold_notes[k], wx, wy))
+                gl->player_interested[gold_notes[k].plyr] |= 0x02;
+    }
+}
+
 static void gold_tick(void)
 {
     if (!gold_dirty || (game.play_gameturn < gold_next))
         return;
     gold_dirty = false;
     gold_next = game.play_gameturn + GOLD_TURNS;
-    WORLD_PROF(WPS_CmGold, check_map_for_gold());
+    WORLD_PROF(WPS_CmGold, gold_rescan());
 }
 
 static int64_t cm_rf_us[4]; /* KFX_WORLD_CMTRACE: the last refresh's navigation, ceilings, light, minimap (us) */
@@ -6608,7 +6719,32 @@ const char *world_next_seed_text(void)
     return world_next_seed;
 }
 
+TbBool world_key_split(const char *key, char *seed, size_t seed_len, char *copy)
+{
+    if (copy != NULL)
+        *copy = 0;
+    if ((key == NULL) || (seed == NULL) || (seed_len == 0))
+        return false;
+    const size_t n = strlen(key);
+    const char c = (n >= 3) ? key[n - 1] : 0;
+    if ((n >= 3) && (key[n - 2] == '#') && (((c >= '2') && (c <= '9')) || ((c >= 'a') && (c <= 'z'))))
+    {
+        snprintf(seed, seed_len, "%.*s", (int)(n - 2), key);
+        if (copy != NULL)
+            *copy = c;
+    } else
+        snprintf(seed, seed_len, "%s", key);
+    return seed[0] != '\0';
+}
+
 const char *world_seed_text(void)
+{
+    static char plain[sizeof(W.seed_text)];
+    world_key_split(W.seed_text, plain, sizeof(plain), NULL);
+    return plain;
+}
+
+const char *world_key_text(void)
 {
     return W.seed_text;
 }
@@ -6632,11 +6768,16 @@ TbBool world_request(const char *seed_text)
         SYNCLOG("World: seed %s instead of the script's %s", next_seed, seed_text);
         seed_text = next_seed;
     }
-    if (wg_parse_seed(seed_text, &seed) != 0)
+    char plain[sizeof(W.seed_text)];
+    char copy = 0;
+    world_key_split(seed_text, plain, sizeof(plain), &copy); /* (a same-seed world's copy tag makes no other world) */
+    if (wg_parse_seed(plain, &seed) != 0)
     {
         ERRORLOG("ENDLESS_WORLD: bad seed \"%s\"", seed_text);
         return false;
     }
+    if (copy != 0)
+        SYNCLOG("World: seed %s, the world's copy %c (its own saves)", plain, copy);
     world_level_end();
     W.pending = true;
     W.seed = seed;
@@ -6675,7 +6816,11 @@ static TbBool world_init_state(void)
         wg_world_set_rival_min_dist(W.gen, atoi(getenv("KFX_WORLD_RIVALNEAR")));
         SYNCLOG("World: TEST: rival pairs from %d slabs from the start (the rule: 220)", atoi(getenv("KFX_WORLD_RIVALNEAR")));
     }
-    if (W.gen != NULL)
+    /* a joined game (single player's on its built-in server too) generates nothing ahead: its server sends the ground,
+       and its own generator is the level script's stub world. The worker took ~35 MB and generated chunks nobody used
+       (2026-12-09, audit 06-2). */
+    const TbBool joined = network_is_active() && !network_is_host() && !replay.load_enable;
+    if ((W.gen != NULL) && !joined)
         wga_start(W.seed, W.gen_version, (getenv("KFX_WORLD_RIVALNEAR") != NULL) ? atoi(getenv("KFX_WORLD_RIVALNEAR")) : 0);
     stamp_src_n = stamp_src_next = 0; /* (a new generator: the start's chunks kept for the stamps were another's, */
     book_starts_forget();             /* and so were the starts' nearest reward caves) */
@@ -6712,7 +6857,7 @@ void world_level_start(void)
     netstate_take_all_users();
     /* a network game: the other seats get their start dungeon at the first world turn; until their heart is bound
        they must not lose for having none */
-    if (game.game_kind == GKind_MultiGame)
+    if (world_rule_seats()) /* (D59, a rule) */
     {
         const PlayerNumber *seats = NULL;
         const int nseats = world_seat_players(&seats);
@@ -7592,9 +7737,74 @@ static void cameras_to_hearts(PlayerNumber only)
                 pose.y = heartng->mappos.y.val;
             }
             ustate->dungeon_camera = pose;
-            if (user == get_my_user())
-                sync_local_camera_pose(user, &pose);
+            user_camera_jump(user, CJmp_Pose); /* every user's view, a joined one's too (local_screen_turns; the layer split, stage 3) */
         }
+    }
+}
+
+/* D73: the turn a joined keeper's objective box opens (0: none). Some turns after its join: a cue given at the join itself
+   is in the state of the keyframe the seat brings, which a joined screen takes as it is (local_ui.c), so never opened
+   it (2026-12-07). 16 turns: single player's box opens at its level's turn 16. Not saved. */
+#define FIRST_OBJECTIVE_BOX_TURNS 1 /* (then as its heart zoom ends, as single player's: first_objective_boxes) */
+static GameTurn first_objective_box_at[PLAYERS_MAX];
+
+/** D73 (2026-12-07): the level's first objective (its script's, given at the level's start) for a keeper who joins the
+ *  running world: its event now and its box a little later, as single player's keeper gets them at the start. */
+static void give_first_objective(PlayerNumber plyr_idx)
+{
+    const char *text = level_first_objective_text();
+    if ((text[0] == '\0') || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
+        return;
+    snprintf(game.evntbox_text_objective[plyr_idx], MESSAGE_TEXT_LEN, "%s", text); /* (set_level_objective's text) */
+    display_objectives(plyr_idx, 0, 0);
+    first_objective_box_at[plyr_idx] = game.play_gameturn + FIRST_OBJECTIVE_BOX_TURNS;
+    SYNCLOG("World: player %d joined: it gets the level's first objective (its box opens at turn %lu)", (int)plyr_idx,
+        (unsigned long)first_objective_box_at[plyr_idx]);
+}
+
+/** Is one of the keeper's users still zooming in to its heart at its start? (Its panel comes back as the zoom in ends,
+ *  and single player's first objective box with it; the zoom out follows: D73.) */
+static TbBool keeper_in_heart_zoom(PlayerNumber plyr_idx)
+{
+    for (NetUserId user = 0; user < MAX_NET_USERS; user++)
+    {
+        if (!user_present(user) || (get_net_user_player_number(user) != plyr_idx))
+            continue;
+        const struct UserState *ustate = get_user_state(user);
+        if (!user_state_invalid(ustate) && (ustate->instance_num == PI_HeartZoom))
+            return true;
+    }
+    return false;
+}
+
+/* the boxes give_first_objective put off: each opens as its keeper's zoom in to the heart ends, as single player's (the
+   panel and the objective's event button come back then; the zoom out goes on) */
+static void first_objective_boxes(void)
+{
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    {
+        if ((first_objective_box_at[p] != 0) && (game.play_gameturn >= first_objective_box_at[p]) && !keeper_in_heart_zoom(p))
+        {
+            first_objective_box_at[p] = 0;
+            player_ui_cue(p, UiC_NewObjective, 0);
+            SYNCLOG("World: player %d's first objective box opens now", (int)p);
+        }
+    }
+}
+
+/** A keeper new to the running world opens with the zoom out of its Dungeon Heart, as single player's level does: the
+ *  game loop gives it only to the users there at the level's start (2026-12-07; a joined screen resumes it from the
+ *  keyframe its seat brings, local_ui.c ui_resume). Not on a respawn, nor for a dedicated server's own user. */
+static void heart_zoom_for_joiner(PlayerNumber plyr_idx)
+{
+    for (NetUserId user = 0; user < MAX_NET_USERS; user++)
+    {
+        if (!user_present(user) || (get_net_user_player_number(user) != plyr_idx))
+            continue;
+        if ((user == SERVER_ID) && netstate_dedicated())
+            continue;
+        if (user_has_heart_zoom(user))
+            set_user_instance(user, PI_HeartZoom, 0);
     }
 }
 
@@ -7628,6 +7838,10 @@ static void seats_joined(PlayerNumber first, PlayerNumber second)
         world_progress_new_player(plyr_idx);
         world_perks_seat_started(plyr_idx); /* what the player keeps from earlier starts (by player, not seat) */
         cameras_to_hearts(plyr_idx);
+        if (respawn_seat != plyr_idx)
+            heart_zoom_for_joiner(plyr_idx); /* (as single player's level opens) */
+        if (respawn_seat != plyr_idx)
+            give_first_objective(plyr_idx); /* (not again on a respawn) */
         const struct Thing *heartng = find_players_dungeon_heart(plyr_idx);
         SYNCLOG("World: player %d joined the running world%s, heart %d", (int)plyr_idx,
             pmask_has(made, plyr_idx) ? " with a new start dungeon" : "", thing_exists(heartng) ? (int)heartng->index : 0);
@@ -8016,6 +8230,30 @@ TbBool world_local_camera_to_heart(void)
     SYNCLOG("World: this machine's camera goes to the new heart at subtile (%d,%d)", (int)heartng->mappos.x.stl.num,
         (int)heartng->mappos.y.stl.num);
     return true;
+}
+
+/** Game logic (its test hooks): this machine's user's camera goes to a place, and its view follows at the turn's end
+ *  (the camera cue; the layer split, stage 3). world_local_camera_to is the screen layer's own. */
+TbBool world_user_view_to(MapCoord x, MapCoord y)
+{
+    const NetUserId user = get_my_user();
+    struct UserState *ustate = get_user_state(user);
+    if (!W.active || user_state_invalid(ustate))
+        return false;
+    ustate->dungeon_camera.x = x;
+    ustate->dungeon_camera.y = y;
+    user_camera_jump(user, CJmp_Pose);
+    SYNCLOG("World: this machine's camera goes to subtile (%d,%d)", (int)coord_subtile(x), (int)coord_subtile(y));
+    return true;
+}
+
+TbBool world_user_view_to_heart(void)
+{
+    const PlayerNumber plyr = get_net_user_player_number(get_my_user());
+    const struct Thing *heartng = find_players_dungeon_heart(plyr);
+    if (!thing_exists(heartng))
+        return false;
+    return world_user_view_to(heartng->mappos.x.val, heartng->mappos.y.val);
 }
 
 TbBool world_seat_can_respawn(PlayerNumber p)
@@ -8978,7 +9216,7 @@ static void world_testfollow(void)
                 pose.x = thing->mappos.x.val;
                 pose.y = thing->mappos.y.val;
                 ustate->dungeon_camera = pose;
-                sync_local_camera_pose(get_my_user(), &pose);
+                user_camera_jump(get_my_user(), CJmp_Pose); /* (local_screen_turns; the layer split, stage 3) */
                 return;
             }
             i = cctrl->players_next_creature_idx;
@@ -8990,8 +9228,12 @@ static void world_testzoom(void)
 {
     const char *env = getenv("KFX_WORLD_TESTZOOM");
     const char *at = (env != NULL) ? strchr(env, '@') : NULL;
-    if ((env == NULL) || (game.play_gameturn != (GameTurn)((at != NULL) ? atol(at + 1) : 40)))
+    /* once, at T or the first turn played after it (a thin client calls this too, from its test input, and may play
+       several turns at once) */
+    static TbBool zoomed = false;
+    if ((env == NULL) || zoomed || (game.play_gameturn < (GameTurn)((at != NULL) ? atol(at + 1) : 40)))
         return;
+    zoomed = true;
     const long zoom = atol(env);
     struct UserState *ustate = get_user_state(get_my_user());
     if ((zoom <= 0) || user_state_invalid(ustate))
@@ -10015,6 +10257,74 @@ static const struct Thing *shots_nearest_other_heart(void)
 static void world_parchment_look_at(int64_t wx, int64_t wy);
 static void local_home_slab(int64_t *wx, int64_t *wy);
 
+/** Test hook (VOLUMETRIC_FOG): KFX_VFOG_LOOK="portal|graveyard|lava|water[@turn]" moves this machine's view, from that
+ *  turn (default 150), to the middle of the nearest 3x3 of such slabs within 160 slabs and holds it there. */
+static void world_vfog_look(void)
+{
+    static const char *spec = NULL;
+    static int read = 0, found = 0, tried = 0;
+    static struct DungeonCamera held;
+    if (!read)
+    {
+        spec = getenv("KFX_VFOG_LOOK");
+        read = 1;
+    }
+    if ((spec == NULL) || (spec[0] == 0))
+        return;
+    const char *at = strchr(spec, '@');
+    const GameTurn from = (at != NULL) ? (GameTurn)atol(at + 1) : 150;
+    if (game.play_gameturn < from)
+        return;
+    struct UserState *ustate = get_user_state(get_my_user());
+    if (ustate == NULL)
+        return;
+    if (!found && !tried)
+    {
+        tried = 1;
+        SlabKind kind = SlbT_ENTRANCE;
+        if (strncmp(spec, "graveyard", 9) == 0) kind = SlbT_GRAVEYARD;
+        else if (strncmp(spec, "lava", 4) == 0) kind = SlbT_LAVA;
+        else if (strncmp(spec, "water", 5) == 0) kind = SlbT_WATER;
+        const long cx = coord_slab(ustate->dungeon_camera.x), cy = coord_slab(ustate->dungeon_camera.y);
+        long best = -1, bx = 0, by = 0;
+        /* (a square round the view: a paged world is 2^20 slabs a side) */
+        const long r = 160;
+        for (long y = max(1L, cy - r); y < min((long)game.map_tiles_y - 1, cy + r); y++)
+            for (long x = max(1L, cx - r); x < min((long)game.map_tiles_x - 1, cx + r); x++)
+            {
+                int all = 1;
+                for (int k = 0; (k < 9) && all; k++)
+                    all = (get_slabmap_block(x + k % 3 - 1, y + k / 3 - 1)->kind == kind);
+                if (!all)
+                    continue;
+                const long d = labs(x - cx) + labs(y - cy);
+                if ((best < 0) || (d < best))
+                {
+                    best = d;
+                    bx = x;
+                    by = y;
+                }
+            }
+        if (best < 0)
+        {
+            WARNLOG("Fog look: no 3x3 of %s in the loaded map", spec);
+            return;
+        }
+        found = 1;
+        held = ustate->dungeon_camera;
+        held.x = (MapCoord)(slab_subtile_center(bx) * COORD_PER_STL + COORD_PER_STL / 2);
+        held.y = (MapCoord)(slab_subtile_center(by) * COORD_PER_STL + COORD_PER_STL / 2);
+        SYNCLOG("Fog look: %s at slab (%ld,%ld), %ld slabs from the view", spec, bx, by, best);
+    }
+    if (!found)
+        return;
+    struct DungeonCamera pose = ustate->dungeon_camera;
+    pose.x = held.x;
+    pose.y = held.y;
+    ustate->dungeon_camera = pose;
+    user_camera_jump(get_my_user(), CJmp_Pose); /* (local_screen_turns; the layer split, stage 3) */
+}
+
 /** Test hook: KFX_WORLD_AUTOPAN="E300,S120,W400" scrolls the view by itself, one slab per turn (after turn
  *  100), so the window follows through the normal trigger. Only read in world levels; thin clients too. */
 static void world_autopan(void)
@@ -10076,7 +10386,6 @@ static void world_autopan(void)
     }
 }
 
-static void sync_camera_after_zoom(void);
 
 /** Test hook KFX_WORLD_SHOTS (local only). */
 static void world_shots_hook(void)
@@ -10431,6 +10740,51 @@ static void mapzoom_fight(const struct Coord3d *where)
     }
 }
 
+/** Test hook KFX_WORLD_FIGHTTEST=T (the machine that plays the world: single player, or a server through
+ *  KFX_BUILTIN_SERVER_ENV): at turn T, three subtiles east of every human keeper's heart, three of its Trolls, and two
+ *  subtiles south of them two Zombies (the zombie mod's; Archers when the kind is not loaded) and two Archers of the
+ *  heroes (the wild packs' owner): a fight for the combat box (2026-12-08; KFX_WORLD_SIDETEST=b opens it). */
+static void world_fighttest_hook(void)
+{
+    static long at = -2;
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_FIGHTTEST");
+        at = (v != NULL) ? atol(v) : -1;
+    }
+    if ((at < 0) || ((long)game.play_gameturn != at) || netstate_is_client()) /* mp: test */
+        return;
+    const ThingModel troll = (ThingModel)get_id(creature_desc, "TROLL");
+    const long zid = get_id(creature_desc, "ZOMBIE");
+    const ThingModel archer = (ThingModel)get_id(creature_desc, "ARCHER");
+    const ThingModel zombie = (zid > 0) ? (ThingModel)zid : archer;
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    {
+        if (!world_player_is_human(p))
+            continue;
+        const struct Thing *heartng = find_players_dungeon_heart(p);
+        if (!thing_exists(heartng))
+            continue;
+        for (int i = 0; i < 3; i++)
+        {
+            struct Coord3d pos = heartng->mappos;
+            pos.x.val += (3 + i - 1) * COORD_PER_STL;
+            pos.z.val = 0;
+            create_creature(&pos, troll, p);
+            if (i < 2)
+            {
+                pos.y.val += 2 * COORD_PER_STL;
+                create_creature(&pos, zombie, PLAYER_GOOD);
+                pos.x.val += COORD_PER_STL / 2;
+                create_creature(&pos, archer, PLAYER_GOOD);
+            }
+        }
+        SYNCLOG("World fight test: keeper %d: three Trolls against two %s and two Archers by its heart (%d,%d)", (int)p,
+            (zid > 0) ? "Zombies" : "Archers (no Zombie kind)", (int)heartng->mappos.x.stl.num,
+            (int)heartng->mappos.y.stl.num);
+    }
+}
+
 static void world_mapzoom_hook(void)
 {
     static long at = -2;
@@ -10536,7 +10890,7 @@ static void world_loremap_hook(void)
         const char *v = getenv("KFX_WORLD_LOREMAP");
         at = (v != NULL) ? atol(v) : -1;
     }
-    if ((at < 60) || netstate_is_client())
+    if ((at < 60) || netstate_is_client()) /* mp: test */
         return;
     const long now = (long)game.play_gameturn;
     if (now == at - 6)
@@ -10727,7 +11081,7 @@ struct ThingInterpolateResult interpolate_thing(struct Thing *thing);
 /* Test hook KFX_WORLD_CLIENTTEST="E300,D500,I600,Q1100" (thin clients, through the real input paths) */
 static struct {
     TbBool read;
-    int pan_turn, dig_turn, quit_turn, info_turn, possess_turn, walk_turn;
+    int pan_turn, dig_turn, quit_turn, info_turn, possess_turn, walk_turn, walk_after;
     int chat_turn[4], nchat;
     ThingIndex possessed;
     long eye_max;
@@ -10736,15 +11090,29 @@ static struct {
     unsigned long dig_seq;
     MapSlabCoord dig_sx, dig_sy;
     int dig_r;                  /* R<n>: the dig row is n..n+8 slabs from the heart (default 4) */
+    int leave_after, leave_turn, cam_until;
+    GameTurn cam_logged;
+    int say_turn, say_phase, say_shown; /* S<turn>: a chat line typed through the real keys */
+    int cam_first;              /* K<n>: the camera logged each turn from the level's start to turn n */
+    int zoom_turn;              /* Z<turn>: a zoom to a place near the heart (as a click on an event or a room list) */
+    TbBool zoom_sent;
+    int map_turn, map_phase;    /* M<turn>: the map opened, and closed 40 turns later (as the map key) */
+    TbClockMSec say_t0;
+    long walk_yaw;              /* the walk's heading, away from the heart (-1: not chosen yet) */
 } ct = {0};
 #define CT_DIG_SLABS 3
+#define CT_SAY_TEXT "parity chat line"
 
 static void client_test_read(void)
 {
     if (ct.read)
         return;
     ct.read = true;
-    ct.pan_turn = ct.dig_turn = ct.quit_turn = ct.info_turn = ct.possess_turn = ct.walk_turn = -1;
+    ct.pan_turn = ct.dig_turn = ct.quit_turn = ct.info_turn = ct.possess_turn = ct.walk_turn = ct.walk_after = -1;
+    ct.leave_after = ct.leave_turn = ct.cam_until = ct.say_turn = -1;
+    ct.walk_yaw = -1;
+    ct.zoom_turn = -1;
+    ct.map_turn = -1;
     const char *spec = getenv("KFX_WORLD_CLIENTTEST");
     for (const char *p = spec; (p != NULL) && (*p != '\0');)
     {
@@ -10755,8 +11123,14 @@ static void client_test_read(void)
         if (*p == 'I') ct.info_turn = t;
         if (*p == 'C') ct.possess_turn = t;
         if (*p == 'W') ct.walk_turn = t;
+        if (*p == 'w') ct.walk_after = t; /* (the walk starts that many turns after the possession has begun) */
         if (*p == 'R') ct.dig_r = t;
+        if (*p == 'L') ct.leave_after = t; /* (the possession is left that many turns after it has begun) */
         if ((*p == 'T') && (ct.nchat < 4)) ct.chat_turn[ct.nchat++] = t;
+        if (*p == 'S') ct.say_turn = t;
+        if (*p == 'K') ct.cam_first = t;
+        if (*p == 'Z') ct.zoom_turn = t;
+        if (*p == 'M') ct.map_turn = t;
         p = strchr(p, ',');
         if (p != NULL) p++;
     }
@@ -10794,11 +11168,113 @@ static TbBool client_test_find_dig(void)
     return false;
 }
 
+/** S<turn>: a chat line typed as a player does, through the real keys (Enter opens the line, Enter sends it), in single
+ *  player and on a thin client; where and when it is shown is logged by world_client_test_chat_shown (the parity suite
+ *  tools/test-suite/run_parity.ps1, 2026-12-06). */
+/* KFX_WORLD_CLIENTSAY="line|line|...": the lines S<turn> types, one after another (default CT_SAY_TEXT) */
+static char ct_say_lines[8][PLAYER_MP_MESSAGE_LEN];
+static int ct_say_count = -1, ct_say_at;
+
+static const char *client_test_say_text(void)
+{
+    if (ct_say_count < 0)
+    {
+        ct_say_count = 0;
+        const char *env = getenv("KFX_WORLD_CLIENTSAY");
+        while ((env != NULL) && (*env != '\0') && (ct_say_count < 8))
+        {
+            const char *bar = strchr(env, '|');
+            const size_t n = (bar != NULL) ? (size_t)(bar - env) : strlen(env);
+            snprintf(ct_say_lines[ct_say_count], sizeof(ct_say_lines[0]), "%.*s", (int)n, env);
+            ct_say_count++;
+            env = (bar != NULL) ? bar + 1 : env + n;
+        }
+    }
+    return (ct_say_count > 0) ? ct_say_lines[min(ct_say_at, ct_say_count - 1)] : CT_SAY_TEXT;
+}
+
+static void client_test_say(void)
+{
+    const TbClockMSec now = LbTimerClock();
+    if (ct.say_phase == 0)
+    {
+        lbKeyOn[KC_RETURN] = 1;
+        ct.say_t0 = now;
+        ct.say_phase = 1;
+        SYNCLOG("Client test: Enter pressed (the chat line opens)");
+    } else if (ct.say_phase == 1)
+    {
+        if ((get_local_user_state()->init_flags & UsrIF_NewMPMessage) == 0)
+        {
+            if (now - ct.say_t0 > 3000)
+            {
+                SYNCLOG("Client test: the chat line did not open in 3 s");
+                ct.say_phase = 3;
+            }
+            return;
+        }
+        snprintf(local_state.mp_message_text, PLAYER_MP_MESSAGE_LEN, "%s", client_test_say_text());
+        lbKeyOn[KC_RETURN] = 1;
+        ct.say_t0 = now;
+        ct.say_phase = 2;
+        SYNCLOG("Client test: chat line typed, Enter pressed: \"%s\"", client_test_say_text());
+    } else if (now - ct.say_t0 > 5000)
+    {
+        SYNCLOG("Client test: chat line shown %d times in 5 s", ct.say_shown);
+        ct.say_phase = 3;
+        if (ct_say_at + 1 < ct_say_count)
+        {
+            ct_say_at++; /* (the next line) */
+            ct.say_phase = 0;
+            ct.say_shown = 0;
+        }
+    }
+}
+
+/** Test switch KFX_WORLD_CLIENTSAY: a server notice this game shows (the answers of the typed commands) is logged. */
+void world_client_test_notice(const char *text)
+{
+    if (getenv("KFX_WORLD_CLIENTSAY") != NULL)
+        SYNCLOG("Client test: the server's notice: \"%s\"", text);
+}
+
+void world_client_test_chat_shown(const char *text, TbBool chat_box)
+{
+    if ((ct.say_phase != 2) || (strcmp(text, client_test_say_text()) != 0))
+        return;
+    ct.say_shown++;
+    SYNCLOG("Client test: chat line shown in the %s %ld ms after Enter", chat_box ? "chat box" : "message line",
+        (long)(LbTimerClock() - ct.say_t0));
+}
+
+/** The walk's heading (w<n>), for the first-person look, from the Possession to the walk's end; -1 for none. Away from
+ *  this player's heart, chosen once: single player and a joined game then walk the same ground (2026-12-06, the parity
+ *  suite: the walk went wherever the imp happened to face, and one walked up onto the heart's middle). */
+long world_client_test_look_yaw(void)
+{
+    client_test_read();
+    if ((ct.walk_after < 0) || (ct.possessed == 0) || (get_user_view_type(get_my_user()) != PVT_CreatureContrl)
+     || ((ct.walk_turn >= 0) && (game.play_gameturn >= (GameTurn)ct.walk_turn + 320)))
+        return -1;
+    if (ct.walk_yaw < 0)
+    {
+        const struct Thing *crtng = thing_get(ct.possessed);
+        const struct Thing *heart = get_player_soul_container(my_player_number);
+        if (!thing_is_creature(crtng) || !thing_exists(heart))
+            return -1;
+        ct.walk_yaw = get_angle_xy_to(&heart->mappos, &crtng->mappos) & ANGLE_MASK;
+        SYNCLOG("Client test: walking away from the heart, heading %ld", ct.walk_yaw);
+    }
+    return ct.walk_yaw;
+}
+
 /** Each frame, after input(): the dig drag's mouse, the possession and the walk, in the local packet. */
 void world_client_test_input(void)
 {
     client_test_read();
     const GameTurn turn = game.play_gameturn;
+    if ((ct.say_turn >= 0) && (turn >= (GameTurn)ct.say_turn) && (ct.say_phase < 3))
+        client_test_say();
     for (int i = 0; i < ct.nchat; i++)
     {
         if ((ct.chat_turn[i] < 0) || (turn < (GameTurn)ct.chat_turn[i]))
@@ -10836,8 +11312,81 @@ void world_client_test_input(void)
             SYNCLOG("Client test: possessing creature %d", (int)crtng->index);
         }
     }
+    if ((ct.leave_after >= 0) && (ct.leave_turn < 0) && (ct.possessed != 0) && (get_user_view_type(get_my_user()) == PVT_CreatureContrl))
+    {
+        ct.leave_turn = (int)turn + ct.leave_after;
+        SYNCLOG("Client test: leaving at turn %d", ct.leave_turn);
+    }
+    if ((ct.leave_turn >= 0) && (turn >= (GameTurn)ct.leave_turn) && (ct.cam_until < 0))
+    {
+        set_players_packet_action(get_my_player(), PckA_DirectCtrlExit, get_local_user_state()->controlled_thing_idx, 0, 0, 0);
+        ct.cam_until = (int)turn + 40;
+        SYNCLOG("Client test: leaving creature %d", (int)get_local_user_state()->controlled_thing_idx);
+    }
+    if ((ct.zoom_turn >= 0) && (turn >= (GameTurn)ct.zoom_turn) && !ct.zoom_sent)
+    {
+        /* through the packet a click on an event or a room in a list sends: the camera goes there (PI_ZoomToPos) */
+        const struct Thing *heart = get_player_soul_container(my_player_number);
+        if (thing_exists(heart))
+        {
+            const MapCoord x = heart->mappos.x.val + subtile_coord(15, 0);
+            const MapCoord y = heart->mappos.y.val + subtile_coord(9, 0);
+            set_players_packet_action(get_my_player(), PckA_ZoomToPosition, x, y, 0, 0);
+            SYNCLOG("Client test: zooming to %d,%d", (int)x, (int)y);
+        }
+        ct.zoom_sent = true;
+    }
+    if ((ct.map_turn >= 0) && (ct.map_phase < 2) && (turn >= (GameTurn)ct.map_turn + 40 * ct.map_phase))
+    {
+        /* as the map key: the packet, and this machine's view at once (update_local_view_prediction, which input()
+           has already run for this frame's packet) */
+        if (ct.map_phase == 0)
+            zoom_to_parchment_map();
+        else
+            zoom_from_parchment_map();
+        update_local_view_prediction(get_local_packet());
+        SYNCLOG("Client test: map %s", (ct.map_phase == 0) ? "opened" : "closed");
+        ct.map_phase++;
+    }
+    const TbBool cam_possession = (ct.leave_after >= 0) && (ct.possess_turn >= 0) && (turn + 2 >= (GameTurn)ct.possess_turn) &&
+        ((ct.cam_until < 0) || (turn <= (GameTurn)ct.cam_until));
+    const TbBool cam_start = (ct.cam_first > 0) && (turn <= (GameTurn)ct.cam_first);
+    const TbBool cam_zoom = (ct.zoom_turn >= 0) && (turn + 2 >= (GameTurn)ct.zoom_turn) && (turn <= (GameTurn)ct.zoom_turn + 60);
+    const TbBool cam_map = (ct.map_turn >= 0) && (turn + 2 >= (GameTurn)ct.map_turn) && (turn <= (GameTurn)ct.map_turn + 80);
+    if ((cam_possession || cam_start || cam_zoom || cam_map) && (turn != ct.cam_logged))
+    {
+        /* each turn, the camera as drawn: its zoom (the zoom in and out of a Possession) */
+        ct.cam_logged = turn;
+        const struct Camera *cam = get_local_active_camera();
+        if (cam != NULL)
+            /* (eye target: the first-person eye's height for the turn; the drawn height is between two of them, wherever
+               in the turn the frame fell) */
+        {
+            /* (and the creature being taken over or controlled, as this machine has it: the zoom in heads for it) */
+            const struct UserState *cus = get_local_user_state();
+            const struct Thing *ctng = thing_get((cus->influenced_thing_idx != 0) ? cus->influenced_thing_idx : cus->controlled_thing_idx);
+            SYNCLOG("Client test cam: turn %lu view %d inst %d zoom %ld at %d,%d,%d eye target %d zoom target %ld creature %d at %d,%d",
+                (unsigned long)turn, (int)get_user_view_type(get_my_user()), (int)get_local_user_state()->instance_num,
+                (long)cam->zoom, (int)cam->mappos.x.val, (int)cam->mappos.y.val, (int)cam->mappos.z.val,
+                (int)local_state.camera.destination[CamIV_FirstPerson].mappos.z.val,
+                (long)local_state.camera.destination[CamIV_Isometric].zoom,
+                thing_exists(ctng) ? (int)ctng->index : 0, thing_exists(ctng) ? (int)ctng->mappos.x.val : 0,
+                thing_exists(ctng) ? (int)ctng->mappos.y.val : 0);
+        }
+    }
+    if ((ct.walk_after >= 0) && (ct.walk_turn < 0) && (ct.possessed != 0) && (get_user_view_type(get_my_user()) == PVT_CreatureContrl))
+    {
+        ct.walk_turn = (int)turn + ct.walk_after;
+        SYNCLOG("Client test: walking from turn %d", ct.walk_turn);
+    }
     if ((ct.walk_turn >= 0) && (turn >= (GameTurn)ct.walk_turn) && (turn < (GameTurn)ct.walk_turn + 320))
     {
+        static TbBool walk_measured = false;
+        if (!walk_measured)
+        {
+            possession_move_test_restart(); /* (KFX_POSSESS_MOVETEST's 5 s windows start with the walk) */
+            walk_measured = true;
+        }
         /* as holding a move key: forward, left, back, right, 40 turns each (one way is open ground) */
         static const unsigned long keys[4] = {PCtr_MoveUp, PCtr_MoveLeft, PCtr_MoveDown, PCtr_MoveRight};
         get_local_packet()->control_flags |= keys[((turn - ct.walk_turn) / 40) % 4];
@@ -11145,7 +11694,7 @@ static void world_testoutpost_hook(void)
             pose.x = subtile_coord_center(slab_subtile_center((MapSlabCoord)engine_slab_x(x0 + 10)));
             pose.y = subtile_coord_center(slab_subtile_center((MapSlabCoord)engine_slab_y(y0 + 10)));
             ustate->dungeon_camera = pose;
-            sync_local_camera_pose(get_my_user(), &pose);
+            user_camera_jump(get_my_user(), CJmp_Pose); /* (local_screen_turns; the layer split, stage 3) */
         }
         SYNCLOG("World test: %d chunks loaded round the outpost; view on it", loaded);
     } else if (t == 100)
@@ -11300,7 +11849,7 @@ static void world_teststrong_hook(void)
             pose.x = subtile_coord_center(slab_subtile_center((MapSlabCoord)engine_slab_x(x0 + n / 2)));
             pose.y = subtile_coord_center(slab_subtile_center((MapSlabCoord)engine_slab_y(y0 + n / 2)));
             ustate->dungeon_camera = pose;
-            sync_local_camera_pose(get_my_user(), &pose);
+            user_camera_jump(get_my_user(), CJmp_Pose); /* (local_screen_turns; the layer split, stage 3) */
         }
         /* what came in: traps (and whether they show), doors, heroes */
         int traps = 0, shown = 0, doors = 0, heroes = 0;
@@ -11913,13 +12462,15 @@ static void client_follow_new_heart(void)
     last_y = y;
 }
 
-void world_client_turn(void)
+/** This machine's part of a world turn: its windows and panels, sounds heard here, the camera's own moves (a World
+ *  Boss fight's arena), and the test hooks that look or pan. The same in single player (update(), after
+ *  world_process_turn) and on a joined client (world_client_turn): the layer split, stage 3 (2026-12-07; until then
+ *  single player ran these inside world_process_turn). */
+void world_local_turn(void)
 {
     if (!W.active)
         return;
-    world_coop_refresh(); /* who is whose ally of a party (they see what each other sees) */
-    client_follow_new_heart();
-    world_colours_turn();
+    world_colours_turn(); /* local presentation only */
     world_progress_present();
     world_creature_window_turn();
     world_keeper_panel_turn();
@@ -11931,14 +12482,31 @@ void world_client_turn(void)
     world_level_window_turn(); /* (its test hook) */
     chat_box_turn();
     world_shots_hook();
+    /* test hook KFX_WORLD_AUTOPAN: the packets take the moved view to the server (a joined machine from turn 100, when
+       the first keyframe has put its camera where the server has the player) */
+    if (!netstate_is_client() || (game.play_gameturn >= 100)) /* mp: test */
+        world_autopan();
+    world_testzoom(); /* test switch KFX_WORLD_TESTZOOM */
+}
+
+static void kmap_poll(void);
+
+void world_client_turn(void)
+{
+    if (!W.active)
+        return;
+    if (!builtin_server_playing())
+        kmap_poll(); /* D70: what this joined machine has (single player's built-in server writes the whole world) */
+    world_coop_refresh(); /* who is whose ally of a party (they see what each other sees) */
+    client_follow_new_heart();
+    world_local_turn();
     world_assist_hook();
     world_progress_client_turn();
     world_misdeeds_client_turn(); /* test hook */
-    /* test hook KFX_WORLD_AUTOPAN: the packets take the moved view to the server (from turn 100, when the first
-       keyframe has put this machine's camera where the server has the player) */
-    if (game.play_gameturn >= 100)
-        world_autopan();
+    secret_door_keys_look_here(); /* (a secret door's key as this keeper sees it: the server's look is no keeper's) */
     world_client_test_turn();
+    world_online_test_turn(); /* test hook KFX_WORLD_ONLINE: the pause menu's Online */
+    world_ruletest_client_turn(); /* test switch KFX_RULETEST: what the player's own game checks */
 }
 
 /******************************************************************************/
@@ -12024,14 +12592,27 @@ static TbBool kmap_write(const char *path)
     memset(&b, 0, sizeof(b));
     kmap_i32(&b, (int32_t)KMAP_MAGIC);
     kmap_i32(&b, (int32_t)KMAP_VERSION);
-    const TbBool has_gen = (W.gen != NULL);
+    /* a game joined to someone's server has no seed (the stub world's generator is another world's): no seed, and the app
+       draws only the ground sent (2026-12-09, the sweep for server-only state) */
+    const TbBool has_gen = (W.gen != NULL) && !netstate_is_client(); /* mp: server */
     char seed[64];
     memset(seed, 0, sizeof(seed));
     if (has_gen)
-        snprintf(seed, sizeof(seed), "%s", W.seed_text);
+        snprintf(seed, sizeof(seed), "%s", world_seed_text()); /* (the seed: a same-seed copy's tag is no seed) */
     kmap_put(&b, seed, sizeof(seed));
     kmap_i32(&b, has_gen ? wg_world_version(W.gen) : 0);
-    kmap_i32(&b, my_player_number);
+    {
+        /* "me": on single player's built-in server (which answers the app, D70) its own number is the observer's,
+           not the owner's seat (2026-12-09, audit 07-2) */
+        int32_t me = my_player_number;
+        if (builtin_server_child() && (builtin_server_owner_user() >= 0))
+        {
+            const PlayerNumber owner = get_net_user_player_number(builtin_server_owner_user());
+            if ((owner >= 0) && (owner < PLAYERS_MAX))
+                me = owner;
+        }
+        kmap_i32(&b, me);
+    }
     kmap_i32(&b, game.neutral_player_num);
     kmap_i32(&b, game.texture_id);
     kmap_i32(&b, (int32_t)game.play_gameturn);
@@ -12221,13 +12802,12 @@ void world_process_turn(void)
     kmap_poll();
     world_autosave_poll(); /* the dawn autosave is written on its own thread: says how it went, once it is written */
     world_spread_abilities();
-    sync_camera_after_zoom();
-    if (!world_paged)
-        world_autopan();
     if (game.play_gameturn <= 1)
         world_first_turn();
-    if (world_paged)
-        world_autopan(); /* after the first turn has put the camera on the heart */
+    world_vfog_look();
+    world_grade_server_turn(); /* (the biome under each keeper's view, for joined games: they lack the seed) */
+    slot_identity_server_turn(); /* (and each slot's keeper: they lack the keeper list) */
+    first_objective_boxes(); /* (D73: a joined keeper's start objective) */
     if (W.rebind_hearts)
     {
         W.rebind_hearts = false;
@@ -12272,23 +12852,13 @@ void world_process_turn(void)
     if ((game.play_gameturn % 64) == 5)
         swap_reveal_map_boxes();
     world_coop_refresh();
-    world_colours_turn(); /* local presentation only */
-    world_progress_present();
-    world_creature_window_turn();
-    world_keeper_panel_turn();
-    world_respawn_prompt_turn();
-    world_boss_local_turn();
-    world_sword_local_turn();
-    world_alarm_local_turn(); /* the Alarm Bells' horn, wherever the camera is */
-    world_pentagram_local_turn(); /* the Pentagram's points asked for, a packet a turn */
-    world_level_window_turn(); /* (its test hook) */
-    chat_box_turn();
-    world_shots_hook();
+    /* (this machine's part of the turn: world_local_turn, from game_update.cpp) */
     world_mapdrag_hook();
     world_holdtest_hook();
     world_handpick_hook();
     world_mapedge_hook();
     world_mapzoom_hook();
+    world_fighttest_hook();
     world_loremap_hook();
     world_progress_turn();
     world_keeper_ai_turn(); /* the enemy keepers' brain */
@@ -12321,7 +12891,6 @@ void world_process_turn(void)
     world_reaper_turn(); /* the Heart's Reaper while he is out */
     world_outposts_turn();
     world_testgold();
-    world_testzoom();
     world_testfollow();
     world_tagdig();
     world_explore_hook();
@@ -12331,6 +12900,7 @@ void world_process_turn(void)
     world_profcreatures();
     world_b3_test();
     world_train_test();
+    world_ruletest_server_turn(); /* test switch KFX_RULETEST: a rule test's scene and checks (after the systems' turn) */
     {
         /* test hook KFX_WORLD_RESTARTTEST="t1,t2,...": player 0 starts again (as Start again) at each of those turns */
         static const char *rt = NULL;
@@ -12399,6 +12969,7 @@ void world_process_turn(void)
 void world_level_end(void)
 {
     world_autosave_finish(); /* (an autosave still being written on its own thread is this world's) */
+    memset(first_objective_box_at, 0, sizeof(first_objective_box_at)); /* (this world's: 2026-12-09, audit 07-1) */
     nav_level_end(); /* the navigation mesh was this world's: init_navigation builds the next level's */
     abilities_spread = false; /* the next world (or a load) spreads them again */
     cm_load_n = cm_load_i = cm_freeze_n = cm_freeze_i = 0; /* the chunk manager's queued work was this world's */
@@ -12809,7 +13380,6 @@ TbBool world_zoom_from_map(int user, int32_t *stl_x, int32_t *stl_y)
     return true;
 }
 
-static TbBool zoom_camera_sync;
 
 void world_after_zoom_from_map(int user)
 {
@@ -12817,27 +13387,9 @@ void world_after_zoom_from_map(int user)
         return;
     zoom_jumped = false;
     /* The local camera reads its own copy of the packet (the packet history, also what replays keep), with
-     * the subtile from before the jump; it is put right at the end of this game turn. */
-    if (user == get_my_user())
-        zoom_camera_sync = true;
-}
-
-static void sync_camera_after_zoom(void)
-{
-    if (!zoom_camera_sync)
-        return;
-    zoom_camera_sync = false;
-    struct UserState *ustate = get_user_state(get_my_user());
-    if (ustate == NULL)
-        return;
-    /* the place from the user's camera, the zoom as this machine's view has it (a touch pinch the server may not
-       have yet) */
-    struct DungeonCamera pose = ustate->dungeon_camera;
-    if (local_state.camera.destination[CamIV_Isometric].zoom > 0)
-        pose.zoom[false] = local_state.camera.destination[CamIV_Isometric].zoom;
-    if (local_state.camera.destination[CamIV_FrontView].zoom > 0)
-        pose.zoom[true] = local_state.camera.destination[CamIV_FrontView].zoom;
-    sync_local_camera_pose(get_my_user(), &pose);
+     * the subtile from before the jump; it is put right at the end of this game turn, the zoom as that machine's view has
+     * it (the camera cue: every user's, a joined one's too; local_screen_turns, the layer split's stage 3). */
+    user_camera_jump(user, CJmp_KeepZoom);
 }
 
 /******************************************************************************/
@@ -13043,6 +13595,8 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_WILD, world_wild_save_size, world_wild_save, world_wild_load, world_wild_reset},
     {WORLD_EXTRA_RAIDS, world_raids_extra_save_size, world_raids_extra_save, world_raids_extra_load, world_raids_extra_reset},
     {WORLD_EXTRA_THREAT, world_raids_threat_save_size, world_raids_threat_save, world_raids_threat_load, world_raids_threat_reset},
+    {WORLD_EXTRA_SIEGECAMPS, world_siegecamps_save_size, world_siegecamps_save, world_siegecamps_load, world_siegecamps_reset},
+    {WORLD_EXTRA_SIEGEROLES, world_siege_roles_save_size, world_siege_roles_save, world_siege_roles_load, world_siege_roles_reset},
     {WORLD_EXTRA_AMENITY, world_amenity_save_size, world_amenity_save, world_amenity_load, world_amenity_reset},
     {WORLD_EXTRA_CIRCLES, world_circles_save_size, world_circles_save, world_circles_load, world_circles_reset},
     {WORLD_EXTRA_GROWTH, world_growth_save_size, world_growth_save, world_growth_load, world_growth_reset},
@@ -14050,6 +14604,7 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
     if (ok)
         ok = world_extras_read(&r);
     world_train_test_after_load(); /* (test hook KFX_WORLD_TRAINTEST) */
+    world_ruletest_after_load(); /* (test hook KFX_RULETEST=load) */
     free(raw);
     if (!ok || !world_init_state())
     {

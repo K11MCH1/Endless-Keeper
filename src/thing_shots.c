@@ -165,9 +165,7 @@ TbBool detonate_shot(struct Thing *shotng, TbBool destroy)
     case ShM_Lightning:
     case ShM_GodLightning:
     case ShM_GodLightBall:
-        if (lens_mode != 0) {
-            PaletteSetUserPalette(get_local_user(), engine_palette);
-        }
+        /* (this machine's palette put back: local_ui.c) */
         break;
     case ShM_TrapTNT:
         power_level = shotng->shot.damage;
@@ -800,11 +798,11 @@ long shot_kill_object(struct Thing *shotng, struct Thing *target)
     {
         target->active_state = ObSt_BeingDestroyed;
         target->health = -1;
-        if (is_my_player_number(shotng->owner)) {
+        { /* mp: D36 */
             struct PlayerInfo* player = get_player(target->owner);
             if (is_active_keeper(player) && (shotng->owner != target->owner))
             {
-                output_message(SMsg_DefeatedKeeper, 0);
+                output_player_message(shotng->owner, SMsg_DefeatedKeeper, 0);
             }
         }
         struct Dungeon* dungeon = get_players_num_dungeon(shotng->owner);
@@ -936,10 +934,8 @@ static TbBool shot_hit_object_at(struct Thing *shotng, struct Thing *target, str
         if (shotng->owner != target->owner)
         {
             event_create_event_or_update_nearby_existing_event(shootertng->mappos.x.val, shootertng->mappos.y.val, EvKind_HeartAttacked, target->owner, shootertng->index);
-            if (is_my_player_number(target->owner)) {
-                output_message(SMsg_HeartUnderAttack, 400);
-                controller_rumble(50);
-            }
+            output_player_message(target->owner, SMsg_HeartUnderAttack, 400); /* mp: D36 */
+            player_ui_rumble(target->owner); /* the pad (local_ui.c) */
         }
     } else
     {
@@ -1671,11 +1667,6 @@ TngUpdateRet move_shot(struct Thing *shotng)
     return TUFRet_Modified;
 }
 
-static TbBool lightning_is_close_to_player(struct PlayerInfo *player, struct Coord3d *pos)
-{
-    return get_chessboard_distance(&get_local_active_camera()->mappos, pos) < subtile_coord(45,0);
-}
-
 static void affect_nearby_friends_with_alarm(struct Thing *traptng)
 {
     SYNCDBG(8,"Starting");
@@ -1747,7 +1738,6 @@ TngUpdateRet update_shot(struct Thing *thing)
     TRACE_THING(thing);
     TbBool hit = false;
     struct ShotConfigStats* shotst = get_shot_model_stats(thing->model);
-    struct PlayerInfo* myplyr = get_my_player();
     if (shotst->shot_sound != 0)
     {
         if (!S3DEmitterIsPlayingSample(thing->snd_emitter_id, shotst->shot_sound))
@@ -1834,20 +1824,8 @@ TngUpdateRet update_shot(struct Thing *thing)
         switch (shotst->update_logic)
         {
             case ShUL_Lightning:
-            {
-                if (lightning_is_close_to_player(myplyr, &thing->mappos))
-                {
-                  if (is_my_player_number(thing->owner))
-                  {
-                      if ((thing->parent_idx > 0) && (get_local_user_state()->controlled_thing_idx == thing->parent_idx))
-                      {
-                          PaletteSetUserPalette(get_local_user(), lightning_palette);
-                          local_state.lightning_palette_active = true;
-                      }
-                  }
-                }
+                /* (this machine's flash for its own creature's lightning: local_ui.c) */
                 break;
-            }
             case ShUL_Wind:
                 affect_nearby_enemy_creatures_with_wind(thing);
                 break;
@@ -1856,7 +1834,7 @@ TngUpdateRet update_shot(struct Thing *thing)
                 break;
             case ShUL_GodLightning:
                 draw_god_lightning(thing);
-                lightning_modify_palette(thing);
+                /* (this machine's palette: local_ui.c) */
                 break;
             case ShUL_Lizard:
                 thing->move_angle_xy = (thing->move_angle_xy + DEGREES_20) & ANGLE_MASK;

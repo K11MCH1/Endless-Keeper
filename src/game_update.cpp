@@ -52,6 +52,7 @@
 #include "magic_powers.h"
 #include "power_process.h"
 #include "power_hand.h"
+#include "player_instances.h"
 #include "game_merge.h"
 #include "net_game.h"
 #include "gui_soundmsgs.h"
@@ -74,6 +75,11 @@
 #include "world_ice.h"
 #include "possession_view.h"
 #include "world_boss.h"
+#include "local_ui.h"
+#include "ui_trace.h"
+#include "builtin_server.h"
+#include "world_online.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -507,6 +513,8 @@ void update(void)
     SYNCDBG(4,"Starting for turn %ld",(long)get_gameturn());
 
     const int64_t world_prof_turn = world_prof_now();
+    const GameTurn turn_before = game.play_gameturn;
+    world_rules_turn(); /* (the world's rule set, streamed with the game's state: world_rules.c) */
     WORLD_PROF(WPS_Packets, process_packets());
     update_local_cameras();
     api_update_server();
@@ -524,11 +532,6 @@ void update(void)
     {
         for (int i = 1; i < EVENTS_COUNT; i++) {
             game.event[i].flags &= ~EvF_BtnFalling;
-        }
-        if (local_state.lightning_palette_active)
-        {
-            PaletteSetUserPalette(get_local_user(), engine_palette);
-            local_state.lightning_palette_active = false;
         }
         clear_active_dungeons_stats();
         update_creature_pool_state();
@@ -550,11 +553,27 @@ void update(void)
         }
         update_footsteps_nearest_camera(get_local_active_camera());
         netstate_events_suppress(false);
+        /* this machine's menus, panel and palette for the turn (local_ui.c, the layer split's stage 4): where the player
+           instances and the game's own palette work had them, before the palette's fade (the lightning's palette is put
+           back there when no lightning is left, as the turn's start did) */
+        builtin_server_local_code(true); /* (presentation: its messages aren't sent to a built-in server's owner; D39) */
+        local_ui_turns(1);
+        builtin_server_local_code(false);
         PaletteFadePlayer(get_displayed_player());
         process_armageddon();
         WORLD_PROF(WPS_Lighting, update_global_lighting());
         WORLD_PROF(WPS_World, world_process_turn());
+        builtin_server_local_code(true);
+        local_ui_world_look(); /* the view changes world code made, this turn (as a joined client's look has them) */
+        builtin_server_local_code(false);
         world_ice_test_turn(); /* test switch KFX_ICE_TEST, any level */
+        builtin_server_local_code(true);
+        local_ui_cues(); /* the world's cues, before this machine's world hooks (as they ran inside the world's turn) */
+        world_local_turn(); /* this machine's part of the world's turn, as world_client_turn has it (stage 3) */
+        builtin_server_local_code(false);
+        if (!builtin_server_child() && !netstate_dedicated())
+            world_online_test_turn(); /* test hook KFX_WORLD_ONLINE where no built-in server plays the world (Android):
+                                         a joined machine runs it in world_client_turn */
 #if (BFDEBUG_LEVEL > 9)
         lights_stats_debug_dump();
         things_stats_debug_dump();
@@ -572,6 +591,12 @@ void update(void)
         if (replay.turns_packetoff == game.play_gameturn)
             exit_keeper = 1;
     }
+    /* this machine's screen part of the turn, as update_thin_client has it (the layer split, SP-MP-LAYERS.md) */
+    local_screen_turns(get_my_user(), (int)(game.play_gameturn - turn_before));
+    if (game.play_gameturn == turn_before)
+        local_ui_turns(0); /* paused: the cues, the lightning's palette put back (stage 4) */
+    else
+        local_ui_cues(); /* the cues given after the world's turn */
     netstate_events_suppress(true); /* this machine's own predicted sounds: not sent to thin clients */
     update_local_possession();
     update_local_first_person_view();
@@ -582,6 +607,8 @@ void update(void)
     netstate_events_suppress(true);
     update_player_sounds();
     netstate_events_suppress(false);
+    if (game.play_gameturn != turn_before)
+        ui_trace_turn(); /* test switch KFX_UI_TRACE */
     SYNCDBG(6,"Finished");
 }
 
@@ -616,11 +643,23 @@ void update_thin_client(void)
 {
     KFX_ZONE_COLOR("update_thin_client", KFX_COLOR_SIMULATION);
     const int queued = netstate_client_queued();
+    /* (how many of the server's turns were waiting at each of this machine's turns: every one waiting is a turn
+       later that this player sees their own action; logged with the sound emitters) */
+    static uint32_t waiting_seen[5];
+    waiting_seen[min(max(queued, 0), 4)]++;
     int turns = (queued > 3) ? min(queued - 2, 50) : 1;
+    int applied = 0;
     while ((turns-- > 0) && netstate_client_apply_next()) {
+        applied++;
     }
     thin_client_creature_rendering();
     update_local_cameras();
+    /* the menus, panel and palette, as single player has them (stage 4): before the camera's part and the palette's
+       fade, as in single player's turn */
+    local_ui_turns(applied);
+    local_view_settings_turn(applied); /* this machine's view settings, as single player saves them (D20) */
+    /* this machine's screen part of the turns played: view changes, the player instances' camera; as update() has it */
+    local_screen_turns(get_my_user(), applied);
     update_dig_prediction_cursor_preview();
     network_spectator_thin_notice();
     if (quit_game || exit_keeper) {
@@ -628,14 +667,14 @@ void update_thin_client(void)
     }
     if (!flag_is_set(game.operation_flags, GOF_Paused))
     {
-        if (local_state.lightning_palette_active)
-        {
-            PaletteSetUserPalette(get_local_user(), engine_palette);
-            local_state.lightning_palette_active = false;
-        }
         /* effects come with the state (the server makes them round every player's view); the ambient sounds near
-           this camera play here */
-        update_things_sounds_in_list(&game.thing_lists[TngList_AmbientSnds]);
+           this camera play here. Every thing's sound goes where the thing is now and is let go once it has played,
+           as update_thing does in single player (2026-12-07: a joined game's sounds stayed where each thing first made
+           one, and their emitters were never freed: 128 in all, then sounds went missing, slaps among them) */
+        static const int sound_lists[] = {TngList_Creatures, TngList_Shots, TngList_Objects, TngList_EffectElems,
+            TngList_DeadCreatrs, TngList_Effects, TngList_EffectGens, TngList_Traps, TngList_Doors, TngList_AmbientSnds};
+        for (size_t i = 0; i < sizeof(sound_lists) / sizeof(sound_lists[0]); i++)
+            update_things_sounds_in_list(&game.thing_lists[sound_lists[i]]);
         if ((get_user_view_type(get_my_user()) == PVT_CreatureContrl) || (get_user_view_type(get_my_user()) == PVT_CreaturePasngr))
         {
             struct Thing *thing = thing_get(get_user_state(get_displayed_user())->controlled_thing_idx);
@@ -652,6 +691,19 @@ void update_thin_client(void)
     message_update();
     update_camera_shake();
     update_player_sounds();
+    if (applied > 0)
+        ui_trace_turn(); /* test switch KFX_UI_TRACE (as update()'s: compare the two modes' menus and palette) */
+    if ((applied > 0) && ((game.play_gameturn % 400) == 0))
+    {
+        /* (sound emitters this machine holds, of 128: they used to fill up on a joined game; 2026-12-07) */
+        int used = 0;
+        for (int e = 1; e < SOUND_EMITTERS_MAX; e++)
+            used += S3DEmitterIsAllocated(e) ? 1 : 0;
+        SYNCLOG("Thin client: sound emitters in use: %d of %d; server turns waiting at a turn: 0 %lu, 1 %lu, 2 %lu, 3 %lu, more %lu",
+            used, SOUND_EMITTERS_MAX - 1, (unsigned long)waiting_seen[0], (unsigned long)waiting_seen[1],
+            (unsigned long)waiting_seen[2], (unsigned long)waiting_seen[3], (unsigned long)waiting_seen[4]);
+        memset(waiting_seen, 0, sizeof(waiting_seen));
+    }
 }
 
 /******************************************************************************/

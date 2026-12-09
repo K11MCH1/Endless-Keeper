@@ -97,7 +97,7 @@ TbBool world_workshop_purchases = true;
 
 void world_workshop_setting_turn(void)
 {
-    if (netstate_thin_mode() && netstate_is_client())
+    if (netstate_thin_mode() && netstate_is_client()) /* mp: D66 */
         return; /* (the server's comes with its game state) */
     const uint8_t classic = world_workshop_purchases ? 0 : 1;
     if (game.world_workshop_classic != classic)
@@ -681,7 +681,7 @@ static void wws_test_turn(PlayerNumber p)
             pose.y = subtile_coord_center(slab_subtile_center(wws_dy));
             pose.zoom[false] = 8000;
             ustate->dungeon_camera = pose;
-            sync_local_camera_pose(get_my_user(), &pose);
+            user_camera_jump(get_my_user(), CJmp_Pose); /* (local_screen_turns; the layer split, stage 3) */
         }
     } else if (t == wws_test_at + 10)
     {

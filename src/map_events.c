@@ -25,6 +25,7 @@
 #include "bflib_sound.h"
 #include "bflib_sndlib.h"
 #include "config_sounds.h"
+#include "net_state.h"
 #include "thing_doors.h"
 #include "thing_traps.h"
 #include "config_strings.h"
@@ -42,6 +43,7 @@
 #include "world_migrate.h"
 #include "world_boss.h"
 #include "world_social.h"
+#include "world_daynight.h"
 #include "world_misdeeds.h"
 #include "post_inc.h"
 
@@ -306,7 +308,7 @@ void event_delete_event(long plyr_idx, EventIndex evidx)
         long k = dungeon->event_button_index[i];
         if (k == evidx)
         {
-            turn_off_event_box_if_necessary(plyr_idx, evidx);
+            /* (this machine's event box, if it showed the event: local_ui.c) */
             dungeon->event_button_index[i] = 0;
             break;
         }
@@ -370,6 +372,9 @@ void event_add_to_event_buttons_list_or_replace_button(struct Event *event, stru
                     {
                         play_non_3d_sample(snd_tab_fall);
                     }
+                }
+                if (get_gameturn() > 10) { /* mp: D36 (a dedicated server's seat 0 too) */
+                    netstate_event_player_sample(dungeon->owner, snd_tab_fall); /* a joined player's own (2026-12-07) */
                 }
                 SYNCDBG(1,"New button at position %d",(int)i);
                 dungeon->event_button_index[i] = event->index;
@@ -557,7 +562,8 @@ void activate_event_box(EventIndex evidx)
         case EvKind_Information:
             /* (endless: the Social list's notices carry their own words, world_social.c) */
             if (world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
-                world_misdeeds_virtue_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)))
+                world_misdeeds_virtue_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
+                world_siege_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)))
             {
                 snprintf(game.evntbox_scroll_window.text, sizeof(game.evntbox_scroll_window.text), "%s", game.evntbox_text_buffer);
                 other_off = 1;
@@ -649,6 +655,8 @@ void maintain_my_event_list(struct Dungeon *dungeon)
                             stop_sample(get_emitter_id(emit), snd_tab_fall);
                             play_non_3d_sample(175);
                         }
+                        /* a joined player's own (2026-12-07); mp: D36 (a dedicated server's seat 0 too) */
+                        netstate_event_player_sample(dungeon->owner, 175);
                         unsigned char prev_ev_idx = dungeon->event_button_index[i - 1];
                         event = &game.event[prev_ev_idx];
                         event->flags &= ~EvF_BtnFirstFall;
@@ -751,7 +759,7 @@ void event_process_events(void)
             for (int j = 0; j <= EVENT_BUTTONS_COUNT; j++)
             {
                 if (dungeon->event_button_index[j] == subev_idx) {
-                    turn_off_event_box_if_necessary(ev_owner, dungeon->event_button_index[j]);
+                    /* (this machine's event box, if it showed the event: local_ui.c) */
                     dungeon->event_button_index[j] = 0;
                     break;
                 }
@@ -837,6 +845,7 @@ void clear_events(void)
     memset(&game.evntbox_scroll_window, 0, sizeof(struct TextScrollWindow));
     memset(&game.evntbox_text_buffer, 0, MESSAGE_TEXT_LEN);
     memset(&game.evntbox_text_objective, 0, sizeof(game.evntbox_text_objective));
+    level_first_objective_clear();
     for (i=0; i < 5; i++)
     {
       memset(&game.bookmark[i], 0, sizeof(struct Bookmark));

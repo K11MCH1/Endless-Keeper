@@ -83,6 +83,7 @@
 #include "world_pages.h"
 #include "net_state.h"
 #include "server_roles.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -2809,7 +2810,7 @@ static const int console_command_count = sizeof(console_commands) / sizeof(*cons
 
 static const char *console_command_refusal(PlayerNumber plyr_idx, const struct ConsoleCommand *entry)
 {
-    TbBool is_multiplayer = network_is_active() || (game.game_kind == GKind_MultiGame);
+    TbBool is_multiplayer = !world_rule_solo_commands(); /* (D5, a rule: where the world runs, its server too) */
     if ((entry->mode == CmdM_SingleplayerOnly) && is_multiplayer) {
         return "not available in multiplayer";
     }

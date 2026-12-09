@@ -1745,7 +1745,7 @@ static struct { ThingIndex idx; GameTurn made, until; PlayerNumber owner; } wta_
 
 void world_trap_alarm_caught(const struct Thing *traptng, struct Thing *creatng)
 {
-    if (!world_mode_active() || netstate_is_client() || !thing_exists(traptng) || !thing_is_creature(creatng) ||
+    if (!world_mode_active() || netstate_is_client() || !thing_exists(traptng) || !thing_is_creature(creatng) || /* mp: server */
         (wrl_ids[WRL_ALARM_ENTRY] <= 0) || (traptng->model != wrl_ids[WRL_ALARM_ENTRY]))
         return;
     const PlayerNumber p = traptng->owner;
@@ -2998,7 +2998,7 @@ static void ban_powers(void)
     }
     /* no spellbook of a spell that stays off lies anywhere: a Library's shelf in an older world, a book a fallen
        Library dropped (the user, 2026-11-26: "Make sure disabled Keeper spells do not appear with Spellbook drops") */
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: server */
         return;
     const struct StructureList *list = get_list_for_thing_class(TCls_Object);
     long t = list->index;
@@ -3929,7 +3929,7 @@ static GameTurn wrec_lost_made[PLAYERS_MAX];
 
 static TbBool wrec_counts(PlayerNumber p)
 {
-    return world_mode_active() && !netstate_is_client() && (p >= 0) && (p < PLAYERS_COUNT) && (p < PLAYERS_MAX) &&
+    return world_mode_active() && !netstate_is_client() && (p >= 0) && (p < PLAYERS_COUNT) && (p < PLAYERS_MAX) && /* mp: server */
         world_player_is_human(p);
 }
 
@@ -3986,7 +3986,7 @@ void world_record_portrait(PlayerNumber p, ThingModel model)
 /** Time Played: every turn a keeper is here (single player: this machine's; a server: the seats a user holds). */
 static void wrec_play_time(void)
 {
-    if (!world_mode_active() || netstate_is_client())
+    if (!world_mode_active() || netstate_is_client()) /* mp: server */
         return;
     for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
     {
@@ -4093,6 +4093,10 @@ void world_progress_seat_reset(PlayerNumber plyr_idx, TbBool keep_record)
     game.world_room_researching[plyr_idx] = 0;
     /* and the mastery bars: the next keeper of the seat began with the last one's (audit 2026-11-11) */
     memset(game.world_room_xp[plyr_idx], 0, sizeof(game.world_room_xp[plyr_idx]));
+    /* and Upgrading On/Off and the Workshop's choice (2026-12-09, audit 10-2): a keeper starting again, or the seat's
+       next player, kept "Upgrading Off" and the last one's Workshop choice (cleared only at a level start or load) */
+    game.world_level_off[plyr_idx] = 0;
+    game.world_workshop_researching[plyr_idx] = 0;
     wpr_offer_circle[plyr_idx] = 0;
     world_migrate_seat_reset(plyr_idx); /* no migration going on, and no moved Heart */
     world_fill_seat_reset(plyr_idx); /* and no Fill room marks */
@@ -4363,6 +4367,14 @@ void world_progress_present(void)
 #define WIMP_TEXT "You have reached the max allowed imps."
 #define WIMP_NOTE_MARK "\x01IC"
 
+int world_imp_cap_base(PlayerNumber plyr_idx)
+{
+    if (world_mode_active() && (plyr_idx >= 0) && (plyr_idx < PLAYERS_COUNT) && (plyr_idx != PLAYER_GOOD) &&
+        (plyr_idx != game.neutral_player_num) && !world_player_is_human(plyr_idx))
+        return WORLD_MAX_IMPS_KEEPER; /* (the user, 2026-12-10: an enemy keeper's Imps mine its gem and do its other work) */
+    return WORLD_MAX_IMPS;
+}
+
 int world_imp_count(PlayerNumber plyr_idx)
 {
     const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
@@ -4389,10 +4401,10 @@ TbBool world_imp_cap_refuses(PlayerNumber plyr_idx, int power_kind)
     if ((powerst == NULL) || (powerst->creature_model != get_players_special_digger_model(plyr_idx)))
         return false;
     const int imps = world_imp_count(plyr_idx);
-    if (imps < world_pentagram_imp_cap(plyr_idx, WORLD_MAX_IMPS)) /* (Swarm) */
+    if (imps < world_pentagram_imp_cap(plyr_idx, world_imp_cap_base(plyr_idx))) /* (Swarm) */
         return false;
-    SYNCLOG("World: player %d has %d Imps (at most %d): Create Imp refused", (int)plyr_idx, imps, world_pentagram_imp_cap(plyr_idx, WORLD_MAX_IMPS));
-    if (plyr_idx == my_player_number)
+    SYNCLOG("World: player %d has %d Imps (at most %d): Create Imp refused", (int)plyr_idx, imps, world_pentagram_imp_cap(plyr_idx, world_imp_cap_base(plyr_idx)));
+    if ((plyr_idx == my_player_number) && !netstate_dedicated()) /* (a dedicated server's seat 0 is a joined player's; D38) */
         wimp_tell_here(power_kind);
     else if (netstate_is_server())
     {

@@ -3747,8 +3747,8 @@ TbBool update_thing(struct Thing *thing)
         clear_flag(thing->state_flags, TF1_PushOnce);
         if (thing->abyss_fall_sound_delay > 0) {
             thing->abyss_fall_sound_delay--;
-            if ((thing->abyss_fall_sound_delay == 0) && thing_is_creature(thing) && is_my_player_number(thing->owner)) {
-                play_creature_sound(thing, CrSnd_Drop, 3, 0);
+            if ((thing->abyss_fall_sound_delay == 0) && thing_is_creature(thing)) {
+                play_player_creature_sound(thing->owner, thing, CrSnd_Drop, 3, 0, false); /* D26: its keeper's machine, online too */
             }
         }
         thing->veloc_push_add.z.val -= thing->fall_acceleration;
@@ -3807,18 +3807,12 @@ TbBool update_thing(struct Thing *thing)
             {
                 flags = CrDed_DiedInBattle;
                 killer = thing->pushed_by_player;
-                if (is_my_player_number(thing->owner))
-                {
-                    output_message_far_from_thing(thing, SMsg_BattleDeath, MESSAGE_DURATION_BATTLE);
-                }
+                output_player_message_far_from_thing(thing->owner, thing, SMsg_BattleDeath, MESSAGE_DURATION_BATTLE); /* mp: D36 */
             }
             else if (flag_is_set(thing->movement_flags, TMvF_Grounded))
             {
                 flags = CrDed_DiedInBattle;
-                if (is_my_player_number(thing->owner))
-                {
-                    output_message_far_from_thing(thing, SMsg_BattleDeath, MESSAGE_DURATION_BATTLE);
-                }
+                output_player_message_far_from_thing(thing->owner, thing, SMsg_BattleDeath, MESSAGE_DURATION_BATTLE); /* mp: D36 */
             }
             kill_creature(thing, INVALID_THING, killer, flags);
         } else {

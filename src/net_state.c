@@ -45,10 +45,12 @@
 #include "thing_list.h"
 #include "map_data.h"
 #include "local_camera.h"
+#include "player_instances.h"
 #include "power_hand.h"
 #include "frontmenu_ingame_map.h"
 #include "creature_control.h"
 #include "sounds.h"
+#include "config_sounds.h"
 #include "bflib_sound.h"
 #include "gui_soundmsgs.h"
 #include "room_data.h"
@@ -60,6 +62,7 @@
 #include "gui_topmsg.h"
 #include "kfx_deflate.h"
 #include "kfx_jobs.h"
+#include "kernel_memtracker.h"
 #include "../deps/zstd/zstd.h"
 #include "net_zdict.h"
 #include "kfx/profiling/KfxProfilingC.h"
@@ -70,10 +73,14 @@
 #include "scrcapt.h"
 #include "gui_parchment.h"
 #include "world_colours.h"
+#include "world_daynight.h"
+#include "world_hand_predict.h"
 #include "net_anticheat.h"
 #include "net_kscm.h"
 #include "kfx/save/core/save_schema.h"
 #include "kfx/save/core/schema/save_tables_decl.h"
+#include "builtin_server.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -141,9 +148,30 @@ struct NsRegionDef {
 static struct NsRegionDef regions[NsR_Count];
 static struct NsExcl excl[96];
 static int excl_count;
+static size_t excl_total; /* the exclusions' bytes, all elements (a joined machine keeps them packed: excl_pack) */
 
 /* server */
 static uint8_t *shadow[NsR_Count];
+/* the shadows' memory (2026-12-07): zeroed pages from the system (kernel_zero_pages_alloc), and a byte a 4 KB page: 1 once
+   the page may hold other than zeros (copied in or written); a page still 0 is all zeros and was never touched, so it
+   takes no physical memory (shadow_page_zero_same) */
+static uint8_t *shadow_used[NsR_Count];
+static size_t shadow_len[NsR_Count];
+static const uint8_t ns_zero_page[NS_PAGE];
+
+/** A shadow page never written is all zeros: when the live page is all zeros too, nothing changed and the page is left
+ *  alone (neither shadow page is read or written). Otherwise the shadow page is marked used. */
+static TbBool shadow_page_zero_same(int r, size_t off, size_t n)
+{
+    uint8_t *used = shadow_used[r];
+    const size_t pg = off / NS_PAGE;
+    if ((used == NULL) || (used[pg] != 0))
+        return false;
+    if (memcmp(regions[r].base + off, ns_zero_page, n) == 0)
+        return true;
+    used[pg] = 1;
+    return false;
+}
 struct NsPageShadow {
     int32_t cx, cy;
     uint32_t seen;
@@ -415,9 +443,35 @@ static int gone_count;
 struct NsQueued {
     uint8_t *data;
     size_t len;
+    TbClockMSec ready; /* test switch KFX_NET_SIMJITTER: not played before then (0: at once) */
+    TbClockMSec came;  /* when it was queued here (how long a turn waits to be shown: logged) */
 };
 static struct NsQueued queue[NS_QUEUE_MAX];
-static uint8_t *excl_save;  /* the client's own bytes of `game` (the exclusions), kept through what the server sends */
+
+/** Test switch KFX_NET_SIMJITTER=<ms>: a thin client plays each server turn only 0..ms later than it came (random,
+ *  in order), as a real connection's uneven arrival would; for measuring stalls and bursts on one machine. */
+static TbClockMSec sim_jitter_ready(void)
+{
+    static int jitter = -1;
+    static TbClockMSec last_ready = 0;
+    if (jitter < 0)
+    {
+        const char *v = getenv("KFX_NET_SIMJITTER");
+        jitter = (v != NULL) ? max(0, atoi(v)) : 0;
+        if (jitter > 0)
+            SYNCLOG("Thin client: test switch KFX_NET_SIMJITTER: turns come up to %d ms late", jitter);
+    }
+    if (jitter == 0)
+        return 0;
+    TbClockMSec ready = LbTimerClock() + (TbClockMSec)(UNSYNC_RANDOM(jitter + 1));
+    if (ready < last_ready)
+        ready = last_ready;
+    last_ready = ready;
+    return ready;
+}
+static uint8_t *excl_save;  /* the client's own bytes of `game` (the exclusions), packed (excl_pack), kept through what the
+                               server sends */
+static size_t excl_save_len; /* its size: excl_total when it was made */
 static int queue_head, queue_count;
 static TbBool client_has_keyframe;
 static TbBool client_keyframe_asked;
@@ -527,6 +581,7 @@ static void excl_add(size_t off, size_t len, size_t stride, uint32_t count)
     excl[excl_count].stride = stride;
     excl[excl_count].count = count;
     excl_count++;
+    excl_total += len * (size_t)((count > 0) ? count : 1);
 }
 #define EXCL_FIELD(field) excl_add(offsetof(struct Game, field), sizeof(((struct Game *)0)->field), 0, 1)
 #define EXCL_THING_FIELD(field) excl_add(offsetof(struct Game, things_data) + offsetof(struct Thing, field), \
@@ -543,6 +598,7 @@ static void excl_add(size_t off, size_t len, size_t stride, uint32_t count)
 static void excl_setup(void)
 {
     excl_count = 0;
+    excl_total = 0;
     /* Every thing is streamed, the effects too: the server makes effects round every human player's view, and they
        share the light pool, the lists and the map with the synced things. A client runs no thing updates at all. */
     EXCL_FIELD(unsync_random_seed);
@@ -570,7 +626,8 @@ static void excl_setup(void)
     EXCL_FIELD(host_checksums);
     EXCL_FIELD(log_snapshot);
     EXCL_FIELD(view_mode_flags);
-    EXCL_FIELD(flags_gui);
+    /* (flags_gui is streamed since 2026-12-07, D39: its bits are the level script's timer, countdown and variable
+       displays; the others are read off line only) */
     EXCL_FIELD(local_plyr_idx);
     EXCL_FIELD(music_track);
     EXCL_FIELD(music_fname);
@@ -674,6 +731,47 @@ static void excl_copy(uint8_t *dst, const uint8_t *src)
             const size_t off = e->off + k * e->stride;
             memcpy(dst + off, src + off, e->len);
         }
+    }
+}
+
+/** A joined machine's own bytes of `game`, packed (exclusion after exclusion, element after element: excl_total
+ *  bytes), kept through what the server sends. save: packed <- base, else base <- packed; the elements within
+ *  [off, off + n), or all of them (n == 0). As excl_copy_page, without a buffer the size of the whole state. */
+static void excl_pack(uint8_t *packed, uint8_t *base, size_t off, size_t n, TbBool save)
+{
+    const size_t end = off + n;
+    size_t at = 0; /* the exclusion's first element in packed */
+    for (int i = 0; i < excl_count; i++)
+    {
+        const struct NsExcl *e = &excl[i];
+        const uint32_t cnt = (e->count > 0) ? e->count : 1;
+        const size_t stride = (cnt > 1) ? e->stride : 0;
+        const size_t last = e->off + (stride * (cnt - 1)) + e->len;
+        if ((n != 0) && ((end <= e->off) || (off >= last)))
+        {
+            at += e->len * (size_t)cnt;
+            continue;
+        }
+        uint32_t k0 = 0, k1 = cnt - 1;
+        if ((n != 0) && (stride > 0))
+        {
+            k0 = (off >= e->off + e->len) ? (uint32_t)((off - e->off - e->len) / stride + 1) : 0;
+            k1 = (uint32_t)min((size_t)(cnt - 1), (end - 1 - e->off) / stride);
+        }
+        for (uint32_t k = k0; k <= k1; k++)
+        {
+            const size_t a = e->off + k * stride;
+            const size_t lo = (n != 0) ? max(a, off) : a;
+            const size_t hi = (n != 0) ? min(a + e->len, end) : a + e->len;
+            if (lo >= hi)
+                continue;
+            uint8_t *p = packed + at + (size_t)k * e->len + (lo - a);
+            if (save)
+                memcpy(p, base + lo, hi - lo);
+            else
+                memcpy(base + lo, p, hi - lo);
+        }
+        at += e->len * (size_t)cnt;
     }
 }
 
@@ -1175,6 +1273,8 @@ static void diff_region(int r)
     for (size_t off = 0; off < rd->len; off += NS_PAGE)
     {
         const size_t n = (off + NS_PAGE <= rd->len) ? NS_PAGE : rd->len - off;
+        if (shadow_page_zero_same(r, off, n))
+            continue; /* (zeros, and zeros on its clients: nothing to send) */
         if (r == NsR_Game)
         {
             if (page_skipped(off, n))
@@ -1253,6 +1353,8 @@ static void diff_region_page_w(struct NsPiece *pc, int r, size_t off)
 {
     const struct NsRegionDef *rd = &regions[r];
     const size_t n = (off + NS_PAGE <= rd->len) ? NS_PAGE : rd->len - off;
+    if (shadow_page_zero_same(r, off, n))
+        return; /* (zeros, and zeros on its clients: nothing to send) */
     if (r == NsR_Game)
     {
         if (page_skipped(off, n))
@@ -2293,10 +2395,25 @@ static TbBool thing_in_interest(const struct NsInterest *in, const struct Thing 
     return chunk_in_interest(in, t->mappos.x.stl.num / WP_CHUNK_STL, t->mappos.y.stl.num / WP_CHUNK_STL);
 }
 
-/** Whether a client gets a live thing: its own, one in its area, or one in its hand (a body carried out of it). */
+/** A hero of a day raid on this client's keeper (world_daynight.c), wherever it is (2026-12-09): the keeper's game draws
+ *  its raiders on the minimap and the map from the moment they land, blinking, as single player always did. Raiders land
+ *  40 to 105 slabs out on ground the keeper hasn't seen, beyond the area a client is sent and under the fog filter
+ *  (D44, D45), so once single player became a client of its built-in server the dots never showed ("raiders no longer
+ *  spawn", audit 2026-12-09). Only that keeper's raiders, and no ground with them: the rest of the fog stays. */
+static TbBool raider_for_client(const struct NsInterest *in, const struct Thing *t)
+{
+    if ((in->plyr < 0) || (t->owner != PLAYER_GOOD) || (t->class_id != TCls_Creature))
+        return false;
+    return world_raid_hero_target(t) == in->plyr;
+}
+
+/** Whether a client gets a live thing: its own, one in its area, its keeper's raiders, or one in its hand (a body
+ *  carried out of it). */
 static TbBool thing_relevant(const struct NsInterest *in, const struct Thing *t)
 {
     if (t->owner == in->plyr)
+        return true;
+    if (raider_for_client(in, t))
         return true;
     if ((in->all || thing_in_interest(in, t)) && fog_thing_ok(in, t))
         return true;
@@ -2822,6 +2939,8 @@ static void diff_client_things(struct NsWriter *w, NetUserId c, const struct NsI
             rel = false; /* on ground its keeper has not revealed */
         if (!rel && li->limbo && (in->plyr >= 0))
             rel = thing_is_in_power_hand_list(&game.things_data[i], in->plyr);
+        if (!rel && (li->owner == PLAYER_GOOD))
+            rel = raider_for_client(in, &game.things_data[i]); /* its keeper's raiders, wherever they are */
         if (!rel)
         {
             if (mine != NULL)
@@ -2870,10 +2989,27 @@ static TbBool server_alloc(void)
     {
         if ((regions[r].base == NULL) || (shadow[r] != NULL))
             continue;
-        shadow[r] = (uint8_t *)malloc(regions[r].len);
+        const size_t len = regions[r].len;
+        shadow[r] = (uint8_t *)kernel_zero_pages_alloc(len);
         if (shadow[r] == NULL)
             return false;
-        memcpy(shadow[r], regions[r].base, regions[r].len);
+        shadow_len[r] = len;
+        free(shadow_used[r]);
+        shadow_used[r] = (uint8_t *)calloc(len / NS_PAGE + 1, 1);
+        if (shadow_used[r] == NULL)
+        {
+            memcpy(shadow[r], regions[r].base, len); /* (no page bytes: every page is compared, as before) */
+            continue;
+        }
+        /* the state's pages that aren't all zeros; the rest stay untouched zeros */
+        for (size_t off = 0; off < len; off += NS_PAGE)
+        {
+            const size_t n = min((size_t)NS_PAGE, len - off);
+            if (memcmp(regions[r].base + off, ns_zero_page, n) == 0)
+                continue;
+            memcpy(shadow[r] + off, regions[r].base + off, n);
+            shadow_used[r][off / NS_PAGE] = 1;
+        }
     }
     return true;
 }
@@ -3870,6 +4006,60 @@ static TbBool packet_has_event(const struct Packet *p)
         ((p->control_flags & (PCtr_LBtnClick | PCtr_RBtnClick | PCtr_LBtnRelease | PCtr_RBtnRelease)) != 0);
 }
 
+void netstate_memory_text(char *out, size_t len)
+{
+    size_t whole_kb = 0, used_kb = 0, pages = 0, cc_pages = 0, pool_kb = 0;
+    for (int r = 0; r < NsR_Count; r++)
+        if (shadow[r] != NULL)
+        {
+            whole_kb += regions[r].len / 1024;
+            for (size_t pg = 0; pg * NS_PAGE < regions[r].len; pg++)
+                if ((shadow_used[r] == NULL) || (shadow_used[r][pg] != 0))
+                    used_kb += NS_PAGE / 1024;
+        }
+    for (int b = 0; b < NS_PAGE_BUCKETS; b++)
+        for (const struct NsPageShadow *ps = page_shadows[b]; ps != NULL; ps = ps->next)
+            pages++;
+    for (int c = 0; c < MAX_NET_CONNECTIONS; c++)
+    {
+        pool_kb += ((size_t)ns_cl[c].cap * sizeof(struct Thing)) / 1024;
+        if (ns_cc[c].page != NULL)
+            for (uint32_t q = 0; q < NS_CC_PAGES; q++)
+                if (ns_cc[c].page[q] != NULL)
+                    cc_pages++;
+    }
+    size_t zero_kb = 0; /* the game's state: its 4 KB pages that are all zero */
+    if (regions[NsR_Game].base != NULL)
+    {
+        static const uint8_t zeros[4096];
+        for (size_t o = 0; o + 4096 <= regions[NsR_Game].len; o += 4096)
+            if (memcmp(regions[NsR_Game].base + o, zeros, 4096) == 0)
+                zero_kb += 4;
+    }
+    snprintf(out, len, "the stream: the game's state %zu KB (all-zero pages %zu KB) and statics %zu KB; the server's copies: "
+        "the whole %zu KB (pages in use %zu KB), %zu chunk pages of %zu KB = %zu KB, its clients' thing copies %zu KB, creature "
+        "control pages %zu KB; a client's own bytes %zu KB", regions[NsR_Game].len / 1024, zero_kb, regions[NsR_Statics].len / 1024,
+        whole_kb, used_kb, pages,
+        (size_t)(sizeof(struct NsPageShadow) + NS_PG_SIZE) / 1024, pages * (sizeof(struct NsPageShadow) + NS_PG_SIZE) / 1024,
+        pool_kb, cc_pages * NS_PAGE / 1024, (excl_save != NULL) ? excl_save_len / 1024 : 0);
+}
+
+TbBool netstate_server_input_waiting(NetUserId user)
+{
+    if ((user <= SERVER_ID) || (user >= MAX_NET_USERS))
+        return false;
+    for (GameTurn t = next_input_seq[user]; t < next_input_seq[user] + PACKET_HISTORY_SIZE; t++)
+        if (get_history_packet(user, t) != NULL)
+            return true;
+    const struct Packet *latest = get_latest_history_packet(user); /* (after a gap: as netstate_server_take_input) */
+    return (latest != NULL) && ((GameTurnDelta)(latest->turn - next_input_seq[user]) >= PACKET_HISTORY_SIZE);
+}
+
+TbBool netstate_server_input_seen(NetUserId user)
+{
+    return (user > SERVER_ID) && (user < MAX_NET_USERS) && (next_input_seq[user] > 0);
+}
+
 void netstate_server_take_input(NetUserId user, struct Packet *out)
 {
     const GameTurn turn = game.play_gameturn;
@@ -3921,7 +4111,15 @@ void netstate_server_take_input(NetUserId user, struct Packet *out)
         }
         next_input_seq[user] = best->turn + 1;
         if (later && !packet_has_event(best))
+        {
+            if (builtin_server_child() && builtin_server_direct_log_on())
+                SYNCLOG("Direct: turn %lu skips input %lu (action %d): a later one is here", (unsigned long)turn,
+                    (unsigned long)best->turn, (int)best->action);
             continue; /* superseded by a later input: a backlog drains */
+        }
+        if (builtin_server_child() && builtin_server_direct_log_on())
+            SYNCLOG("Direct: turn %lu takes input %lu (action %d)", (unsigned long)turn, (unsigned long)best->turn,
+                (int)best->action);
         *out = *best;
         anticheat_check_packet(user, out); /* a command the player may not give never reaches the simulation */
         last_input[user] = *out;
@@ -3972,6 +4170,8 @@ enum NsEventKind {
     NsE_PlayerMessage,
     NsE_RoomMessage,
     NsE_PlayerSample,
+    NsE_PlayerThingSample,   /* a creature's own sound for one player (D26, 2026-12-07) */
+    NsE_PlayerMessageFar,    /* a message for one player, out of earshot of a place (D36, 2026-12-07) */
 };
 
 #pragma pack(1)
@@ -3992,7 +4192,45 @@ struct NsEvPlayerMessage {   /* also NsE_RoomMessage (msg_idx: room kind, delay:
     int32_t msg_idx;
     int32_t delay;
 };
+struct NsEvPlayerThingSample {
+    uint8_t kind;
+    int8_t plyr_idx;
+    uint16_t thing_idx;
+    int16_t smptbl_idx;
+    uint8_t snd_kind;   /* the creature's sound kind (CrSnd_*): not again while one of its samples of the kind plays */
+    uint8_t flags;      /* thing_play_sample's */
+    uint8_t restart;    /* stop the creature's samples of the kind first (a drop's voice) */
+    int32_t priority;
+    int32_t x, y, z;    /* where the thing was */
+};
+struct NsEvPlayerMessageFar {
+    uint8_t kind;
+    int8_t plyr_idx;
+    int32_t msg_idx;
+    int32_t delay;
+    int32_t x, y, z;    /* the place whose earshot the message waits to be out of */
+};
 #pragma pack()
+
+/** An event's size by its kind (0: no kind this build records). */
+static size_t event_len(uint8_t kind)
+{
+    switch (kind)
+    {
+    case NsE_ThingSample:
+        return sizeof(struct NsEvThingSample);
+    case NsE_PlayerMessage:
+    case NsE_RoomMessage:
+    case NsE_PlayerSample:
+        return sizeof(struct NsEvPlayerMessage);
+    case NsE_PlayerThingSample:
+        return sizeof(struct NsEvPlayerThingSample);
+    case NsE_PlayerMessageFar:
+        return sizeof(struct NsEvPlayerMessageFar);
+    default:
+        return 0;
+    }
+}
 
 /** The turn's events for one client, into its record. */
 /** The turn's events this client can hear (the events a thing it has makes, and the players' ones). */
@@ -4008,7 +4246,9 @@ static void job_events(struct NsClientJob *j)
     for (size_t pos = 0; pos < events_len;)
     {
         const uint8_t k = events_buf[pos];
-        const size_t len = (k == NsE_ThingSample) ? sizeof(struct NsEvThingSample) : sizeof(struct NsEvPlayerMessage);
+        const size_t len = event_len(k);
+        if (len == 0)
+            break; /* (never: only this file records them) */
         if (k == NsE_ThingSample)
         {
             uint16_t idx;
@@ -4075,6 +4315,44 @@ void netstate_event_player_sample(PlayerNumber plyr_idx, long smptbl_idx)
     event_for_player(NsE_PlayerSample, plyr_idx, smptbl_idx, 0);
 }
 
+TbBool netstate_player_gets_events(PlayerNumber plyr_idx)
+{
+    if ((events_suppressed > 0) || !netstate_is_server() || (!netstate_dedicated() && (plyr_idx == my_player_number)))
+        return false;
+    /* (the computer keepers, heroes and the neutral player have no machine: a spectator's has the neutral player's
+       number) */
+    return world_player_is_human(plyr_idx);
+}
+
+void netstate_event_player_thing_sample(PlayerNumber plyr_idx, const struct Thing *thing, unsigned char snd_kind,
+    short smptbl_idx, unsigned char flags, long priority, TbBool restart)
+{
+    if (!netstate_player_gets_events(plyr_idx) || (thing == NULL) || (thing->index <= 0) || (thing->index >= THINGS_COUNT))
+        return;
+    struct NsEvPlayerThingSample e = {NsE_PlayerThingSample, (int8_t)plyr_idx, (uint16_t)thing->index, smptbl_idx, snd_kind,
+        flags, (uint8_t)(restart ? 1 : 0), (int32_t)priority, thing->mappos.x.val, thing->mappos.y.val, thing->mappos.z.val};
+    event_put(&e, sizeof(e));
+    events_count++;
+}
+
+void netstate_event_player_message_far(PlayerNumber plyr_idx, long msg_idx, long delay, const struct Coord3d *pos)
+{
+    if (!netstate_player_gets_events(plyr_idx) || (pos == NULL))
+        return;
+    struct NsEvPlayerMessageFar e = {NsE_PlayerMessageFar, (int8_t)plyr_idx, (int32_t)msg_idx, (int32_t)delay, pos->x.val,
+        pos->y.val, pos->z.val};
+    event_put(&e, sizeof(e));
+    events_count++;
+}
+
+TbBool netstate_event_log_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = (getenv("KFX_NET_EVENTLOG") != NULL) ? 1 : 0;
+    return on != 0;
+}
+
 /******************************************************************************/
 /* client */
 /* the turns that came early (unreliable copies ahead of a lost turn), until the turns before them come */
@@ -4133,6 +4411,8 @@ static void order_release(void)
             const int at = (queue_head + queue_count) % NS_QUEUE_MAX;
             queue[at].data = order_early[i].raw;
             queue[at].len = order_early[i].len;
+            queue[at].ready = sim_jitter_ready();
+            queue[at].came = LbTimerClock();
             queue_count++;
             order_next++;
             order_early[i] = order_early[--order_early_count];
@@ -4265,6 +4545,8 @@ TbError netstate_client_receive(const char *buffer, size_t size)
     const int at = (queue_head + queue_count) % NS_QUEUE_MAX;
     queue[at].data = raw;
     queue[at].len = w.raw_len;
+    queue[at].ready = sim_jitter_ready();
+    queue[at].came = LbTimerClock();
     queue_count++;
     order_release();
     {
@@ -4297,12 +4579,21 @@ TbError netstate_client_receive(const char *buffer, size_t size)
 void netstate_client_await_keyframe(void)
 {
     client_has_keyframe = false;
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: net */
         client_send_caps(); /* (its next keyframe may be zstd) */
 }
 
 int netstate_client_queued(void)
 {
+    if ((queue_count > 0) && (queue[(queue_head + queue_count - 1) % NS_QUEUE_MAX].ready != 0))
+    {
+        /* (test switch KFX_NET_SIMJITTER: only the turns whose time has come) */
+        const TbClockMSec now = LbTimerClock();
+        int n = 0;
+        while ((n < queue_count) && (queue[(queue_head + n) % NS_QUEUE_MAX].ready <= now))
+            n++;
+        return n;
+    }
     return queue_count;
 }
 
@@ -4386,13 +4677,24 @@ static void client_keyframe_mem(int region, const uint8_t *src, size_t len)
     if (region == NsR_Game)
     {
         /* this machine's own bytes stay */
+        if ((excl_save != NULL) && (excl_save_len != max(excl_total, (size_t)1)))
+        {
+            free(excl_save);
+            excl_save = NULL;
+        }
         if (excl_save == NULL)
-            excl_save = (uint8_t *)malloc(regions[region].len);
+        {
+            excl_save_len = max(excl_total, (size_t)1);
+            excl_save = (uint8_t *)malloc(excl_save_len);
+            if (excl_save != NULL)
+                SYNCLOG("Thin client: its own bytes of the game's state kept packed, %lu KB (the state is %lu KB)",
+                    (unsigned long)(excl_save_len / 1024), (unsigned long)(regions[region].len / 1024));
+        }
         if (excl_save == NULL)
             return;
-        excl_copy(excl_save, regions[region].base);
+        excl_pack(excl_save, regions[region].base, 0, 0, true);
         memcpy(regions[region].base, src, len);
-        excl_copy(regions[region].base, excl_save);
+        excl_pack(excl_save, regions[region].base, 0, 0, false);
     } else
         memcpy(regions[region].base, src, len);
 }
@@ -4435,6 +4737,14 @@ static void client_rebuild_local(void)
     for (ThingIndex i = 1; i < THINGS_COUNT; i++)
     {
         struct Thing *thing = thing_get(i);
+        if (!thing_exists(thing) && (thing->snd_emitter_id != 0))
+        {
+            /* a thing gone from this client: its sounds go with it (single player's delete_thing_structure does it).
+               Kept, the emitter stayed taken for good (128 in all, then new sounds had none: slaps unheard) and a later
+               thing in the slot played from where this one was (2026-12-07) */
+            S3DDestroySoundEmitterAndSamples(thing->snd_emitter_id);
+            thing->snd_emitter_id = 0;
+        }
         in_list[i] = thing_exists(thing) && ((thing->alloc_flags & TAlF_IsInStrucList) != 0);
         thing->alloc_flags &= ~TAlF_IsInStrucList;
         thing->next_of_class = 0;
@@ -4487,7 +4797,7 @@ static int sent_cam_head, sent_cam_count;
 
 void netstate_client_sent_camera(MapCoord x, MapCoord y)
 {
-    if (!netstate_is_client())
+    if (!netstate_is_client()) /* mp: D18 */
         return;
     if (sent_cam_count > 0)
     {
@@ -4537,6 +4847,73 @@ static void touch_page(int32_t cx, int32_t cy)
 }
 
 /** Applies one record. */
+/* the view goes where the server has this player's camera (a keyframe; a jump the server made, not this machine's own
+   packets): the screen layer takes it at the turn's end (local_screen_turns; the layer split, stage 3) */
+static TbBool client_view_resync;
+
+TbBool netstate_take_view_resync(void)
+{
+    const TbBool resync = client_view_resync;
+    client_view_resync = false;
+    return resync;
+}
+
+/* the keyframes this client took: the screen layer takes a keyframe's state as it is (local_ui.c) */
+static uint32_t client_keyframes;
+
+uint32_t netstate_keyframes(void)
+{
+    return client_keyframes;
+}
+
+/* test hook KFX_NET_TESTSAY="<s>:<text>|...": chat lines this client sends that many seconds after its first keyframe
+   ("#shot": a screenshot instead; "#map": this machine's full-screen map, a test of its screen) */
+static void client_test_say(void)
+{
+    static Uint64 say_from = 0;
+    static int say_next = 0;
+    const char *ts = getenv("KFX_NET_TESTSAY");
+    if ((ts != NULL) && client_has_keyframe && !network_user_is_spectator(netstate.my_id))
+    {
+        if (say_from == 0)
+            say_from = SDL_GetTicks();
+        const char *item = ts;
+        for (int i = 0; (i < say_next) && (item != NULL); i++)
+        {
+            item = strchr(item, '|');
+            if (item != NULL)
+                item++;
+        }
+        const char *colon = ((item != NULL) && (*item != '\0')) ? strchr(item, ':') : NULL;
+        if ((colon != NULL) && (SDL_GetTicks() - say_from >= (Uint64)atol(item) * 1000))
+        {
+            const char *end = strchr(colon + 1, '|');
+            char text[128];
+            snprintf(text, sizeof(text), "%.*s", (int)((end != NULL) ? (size_t)(end - colon - 1) : strlen(colon + 1)), colon + 1);
+            if (strncmp(text, "#cheat ", 7) == 0)
+                anticheat_test(text + 7); /* the anti-cheat: a client that sends what a changed game would */
+            else if (strncmp(text, "#cb ", 4) == 0)
+                chat_box_test(text + 4); /* the chat box: "#cb eye", "#cb type hello", ... */
+            else if (strcmp(text, "#grab") == 0)
+                world_colours_test_grab(); /* co-op: an imp into the hand */
+            else if (strcmp(text, "#drop") == 0)
+                world_colours_test_drop(); /* co-op: the hand's box over the ally's floor */
+            else if (strcmp(text, "#map") == 0)
+                zoom_to_parchment_map(); /* the full-screen map */
+            else if (strcmp(text, "#unmap") == 0)
+                zoom_from_parchment_map();
+            else if (strcmp(text, "#shot") == 0)
+            {
+                char fname[64];
+                snprintf(fname, sizeof(fname), "scrshots/say_p%d_%d.png", (int)my_player_number, say_next);
+                take_screenshot(fname);
+            } else
+                send_network_chat_message(netstate.my_id, text);
+            say_next++;
+        }
+    }
+}
+
 static void client_apply(const uint8_t *data, size_t len)
 {
     struct NsReader r = {data, data + len, false};
@@ -4575,13 +4952,13 @@ static void client_apply(const uint8_t *data, size_t len)
             }
             const size_t off = (size_t)page * NS_PAGE;
             /* this machine's own bytes (the exclusions) stay, whatever the lines say */
-            const TbBool keep_own = (region == NsR_Game) && (excl_save != NULL);
+            const TbBool keep_own = (region == NsR_Game) && (excl_save != NULL) && (excl_save_len == max(excl_total, (size_t)1));
             const size_t n = min((size_t)NS_PAGE, regions[region].len - off);
             if (keep_own)
-                excl_copy_page(excl_save, regions[region].base, off, n);
+                excl_pack(excl_save, regions[region].base, off, n, true);
             apply_lines(&r, regions[region].base + off, regions[region].len - off);
             if (keep_own)
-                excl_copy_page(regions[region].base, excl_save, off, n);
+                excl_pack(excl_save, regions[region].base, off, n, false);
             break;
         }
         case NsK_MemRuns:
@@ -4601,9 +4978,10 @@ static void client_apply(const uint8_t *data, size_t len)
             const size_t off = (size_t)page * NS_PAGE;
             const size_t n = skip ? NS_PAGE : min((size_t)NS_PAGE, regions[region].len - off);
             uint8_t *dst = skip ? tmp : regions[region].base + off;
-            const TbBool keep_own = !skip && (region == NsR_Game) && (excl_save != NULL);
+            const TbBool keep_own = !skip && (region == NsR_Game) && (excl_save != NULL)
+                && (excl_save_len == max(excl_total, (size_t)1));
             if (keep_own)
-                excl_copy_page(excl_save, regions[region].base, off, n);
+                excl_pack(excl_save, regions[region].base, off, n, true);
             size_t at = 0;
             for (uint32_t k = 0; (k < nr) && !r.bad; k++)
             {
@@ -4620,7 +4998,7 @@ static void client_apply(const uint8_t *data, size_t len)
                 at += rl;
             }
             if (keep_own)
-                excl_copy_page(regions[region].base, excl_save, off, n);
+                excl_pack(excl_save, regions[region].base, off, n, false);
             break;
         }
         case NsK_MemFull:
@@ -4764,6 +5142,7 @@ static void client_apply(const uint8_t *data, size_t len)
     {
         client_has_keyframe = true;
         SYNCLOG("Thin client: keyframe applied at turn %lu", (unsigned long)h.turn);
+        world_rules_keyframe(); /* (the level loaded as its world's was?) */
         if (!client_music_started)
         {
             /* the level's music: a new game starts it in init_player (the local player's set-up), which a thin client
@@ -4788,52 +5167,7 @@ static void client_apply(const uint8_t *data, size_t len)
         }
     }
     client_rebuild_local();
-    {
-        /* test hook KFX_NET_TESTSAY="<s>:<text>|...": chat lines this client sends that many seconds after its first
-           keyframe ("#shot": a screenshot instead) */
-        static Uint64 say_from = 0;
-        static int say_next = 0;
-        const char *ts = getenv("KFX_NET_TESTSAY");
-        if ((ts != NULL) && client_has_keyframe && !network_user_is_spectator(netstate.my_id))
-        {
-            if (say_from == 0)
-                say_from = SDL_GetTicks();
-            const char *item = ts;
-            for (int i = 0; (i < say_next) && (item != NULL); i++)
-            {
-                item = strchr(item, '|');
-                if (item != NULL)
-                    item++;
-            }
-            const char *colon = ((item != NULL) && (*item != '\0')) ? strchr(item, ':') : NULL;
-            if ((colon != NULL) && (SDL_GetTicks() - say_from >= (Uint64)atol(item) * 1000))
-            {
-                const char *end = strchr(colon + 1, '|');
-                char text[128];
-                snprintf(text, sizeof(text), "%.*s", (int)((end != NULL) ? (size_t)(end - colon - 1) : strlen(colon + 1)), colon + 1);
-                if (strncmp(text, "#cheat ", 7) == 0)
-                    anticheat_test(text + 7); /* the anti-cheat: a client that sends what a changed game would */
-                else if (strncmp(text, "#cb ", 4) == 0)
-                    chat_box_test(text + 4); /* the chat box: "#cb eye", "#cb type hello", ... */
-                else if (strcmp(text, "#grab") == 0)
-                    world_colours_test_grab(); /* co-op: an imp into the hand */
-                else if (strcmp(text, "#drop") == 0)
-                    world_colours_test_drop(); /* co-op: the hand's box over the ally's floor */
-                else if (strcmp(text, "#map") == 0)
-                    zoom_to_parchment_map(); /* the full-screen map */
-                else if (strcmp(text, "#unmap") == 0)
-                    zoom_from_parchment_map();
-                else if (strcmp(text, "#shot") == 0)
-                {
-                    char fname[64];
-                    snprintf(fname, sizeof(fname), "scrshots/say_p%d_%d.png", (int)my_player_number, say_next);
-                    take_screenshot(fname);
-                } else
-                    send_network_chat_message(netstate.my_id, text);
-                say_next++;
-            }
-        }
-    }
+    client_test_say(); /* test hook KFX_NET_TESTSAY */
     {
         static struct DungeonCamera last_cam;
         static TbBool last_cam_valid = false;
@@ -4841,12 +5175,16 @@ static void client_apply(const uint8_t *data, size_t len)
         const long jump = labs((long)cam->x - last_cam.x) + labs((long)cam->y - last_cam.y);
         /* a jump this client's own packets made (its panning, a minimap click, coming back a few turns later) is not
            followed: following it threw the view back to where it was those turns ago, a rubber band while panning */
-        if (!keyframe && last_cam_valid && (jump > 6 * STL_PER_SLB * COORD_PER_STL) && !camera_sent_recently(cam->x, cam->y))
+        /* nor one a camera instance makes (a possession, the zoom to an event, the zoom out of the heart): its camera
+           part moves the view, as in single player (local_screen_turns; 2026-12-07, the layer split: a joined
+           client jumped to an event clicked, single player's view went there in eight turns) */
+        if (!keyframe && last_cam_valid && (jump > 6 * STL_PER_SLB * COORD_PER_STL) && !camera_sent_recently(cam->x, cam->y)
+         && !player_instance_controls_camera(get_user_state(get_my_user())->instance_num))
         {
             SYNCLOG("Thin client: the server moved this player's camera %ld slabs, from slab (%d,%d) to (%d,%d): the view follows",
                 jump / (STL_PER_SLB * COORD_PER_STL), (int)coord_slab(last_cam.x), (int)coord_slab(last_cam.y),
                 (int)coord_slab(cam->x), (int)coord_slab(cam->y));
-            sync_local_camera_pose(get_my_user(), cam);
+            client_view_resync = true;
         }
         last_cam = *cam;
         last_cam_valid = true;
@@ -4858,7 +5196,8 @@ static void client_apply(const uint8_t *data, size_t len)
         if (keyframe)
         {
             network_spectator_finish_seat(); /* a spectator just given a seat: the player's cameras and panel */
-            sync_local_camera_pose(get_my_user(), &get_user_state(get_my_user())->dungeon_camera);
+            client_view_resync = true;
+            client_keyframes++;
         }
     } else
     {
@@ -4869,7 +5208,7 @@ static void client_apply(const uint8_t *data, size_t len)
 
 TbBool netstate_client_apply_next(void)
 {
-    if (queue_count == 0)
+    if (netstate_client_queued() == 0)
         return false;
     struct NsQueued *q = &queue[queue_head];
     struct NsHeader h;
@@ -4889,17 +5228,37 @@ TbBool netstate_client_apply_next(void)
             }
             if ((++applied % 2000) == 0)
                 SYNCLOG("Thin client: %u turns applied, %u out of step", (unsigned)applied, (unsigned)out_of_step);
+            /* how long each turn of the server's waited here before this machine showed it: added to every action's
+               delay on a joined game (2026-12-07, the input lag) */
+            static uint64_t waited_sum;
+            static TbClockMSec waited_most;
+            const TbClockMSec waited = LbTimerClock() - q->came;
+            waited_sum += (uint64_t)waited;
+            waited_most = max(waited_most, waited);
+            if ((applied % 400) == 0)
+            {
+                SYNCLOG("Thin client: a server turn waited %.1f ms on average (most %lu) before it was shown",
+                    (double)waited_sum / 400.0, (unsigned long)waited_most);
+                waited_sum = 0;
+                waited_most = 0;
+            }
         }
         last_applied = h.turn;
     }
     if (client_has_keyframe || (h.flags & NsF_Keyframe))
         client_apply(q->data, q->len);
     set_flag_value(game.operation_flags, GOF_SingleLevel, client_single_level);
+    builtin_server_pause_keep(); /* (the server's pause as it told it: a paused server streams no turns; B2) */
     client_last_turn_ms = LbTimerClock();
     free(q->data);
     q->data = NULL;
     queue_head = (queue_head + 1) % NS_QUEUE_MAX;
     queue_count--;
+    return client_has_keyframe;
+}
+
+TbBool netstate_client_has_world(void)
+{
     return client_has_keyframe;
 }
 
@@ -4914,10 +5273,13 @@ const struct Packet *netstate_client_last_input(void)
 void netstate_client_note_stall(void)
 {
     static TbClockMSec shown = 0;
-    if (!client_has_keyframe || (client_last_turn_ms == 0))
-        return;
+    static TbClockMSec paused_at = 0;
     const TbClockMSec now = LbTimerClock();
-    if ((now - client_last_turn_ms < 3000) || (now - shown < 2000))
+    if (flag_is_set(game.operation_flags, GOF_Paused))
+        paused_at = now; /* (a paused server sends no turns: B2; nor is it late just after its pause) */
+    if (!client_has_keyframe || (client_last_turn_ms == 0) || flag_is_set(game.operation_flags, GOF_Paused))
+        return;
+    if ((now - client_last_turn_ms < 3000) || (now - paused_at < 3000) || (now - shown < 2000))
         return;
     shown = now;
     show_onscreen_msg(2 * turns_per_second, "Waiting for the server...");
@@ -4925,13 +5287,14 @@ void netstate_client_note_stall(void)
 
 void netstate_client_send_input(void)
 {
-    if (!netstate_is_client() || network_user_is_spectator(netstate.my_id))
+    if (!netstate_is_client() || network_user_is_spectator(netstate.my_id)) /* mp: D9 */
         return;
     /* nothing before the first keyframe: this machine's camera isn't where the server has the player yet, and the
        server would move the player's camera to it */
     if (!client_has_keyframe)
         return;
     struct Packet *pckt = get_local_packet();
+    world_hand_predict_input(pckt); /* the Hand picks up and drops at once on this screen (world_hand_predict.c) */
     pckt->turn = ++input_seq;
     store_packet_history(netstate.my_id, pckt);
     client_last_input = *pckt;
@@ -4963,6 +5326,13 @@ static void client_play_events(struct NsReader *r)
             struct Thing *thing = thing_get(e.thing_idx);
             if (thing_exists(thing))
             {
+                if ((snd_reinforce_hit > 0) && (e.smptbl_idx >= snd_reinforce_hit) && (e.smptbl_idx < snd_reinforce_hit + snd_reinforce_hit_count))
+                {
+                    /* an imp's hit on a wall it fortifies: as loud as single player has it for this machine's view (the
+                       server chose by its own view; instf_reinforce) */
+                    const unsigned short vt = get_user_view_type(get_my_user());
+                    e.loudness = ((vt == PVT_CreatureContrl) || (vt == PVT_CreaturePasngr)) ? FULL_LOUDNESS : 32;
+                }
                 thing_play_sample(thing, e.smptbl_idx, e.pitch, e.fil1D, e.ctype, e.flags, e.priority, e.loudness);
                 world_test_note_sample(e.smptbl_idx); /* test hook KFX_WORLD_TESTLIQUID */
             }
@@ -4983,6 +5353,64 @@ static void client_play_events(struct NsReader *r)
                 output_room_message(e.plyr_idx, (RoomKind)e.msg_idx, (OutputMessageKind)e.delay);
             else
                 play_non_3d_sample((SoundSmplTblID)e.msg_idx);
+            if (netstate_event_log_on())
+                SYNCLOG("Event test: %s %d for this keeper (%d)", (kind == NsE_PlayerMessage) ? "message" :
+                    ((kind == NsE_RoomMessage) ? "room message" : "sample"), (int)e.msg_idx, (int)e.delay);
+            break;
+        }
+        case NsE_PlayerThingSample:
+        {
+            struct NsEvPlayerThingSample e;
+            if (!rd_get(r, &e, sizeof(e)))
+                return;
+            if (e.plyr_idx != my_player_number)
+                break;
+            /* a creature's own sound for this keeper (D26): from the creature, as single player plays it (not again
+               while one of its samples of the kind plays: play_creature_sound); from where it was if this machine
+               hasn't the creature */
+            struct Thing *thing = thing_get(e.thing_idx);
+            const TbBool here = thing_exists(thing) && (thing->class_id == TCls_Creature);
+            TbBool played = false;
+            if (here)
+            {
+                if (e.restart)
+                    stop_creature_sound(thing, e.snd_kind);
+                if (!playing_creature_sound(thing, e.snd_kind))
+                {
+                    thing_play_sample(thing, e.smptbl_idx, NORMAL_PITCH, 0, 3, e.flags, e.priority, FULL_LOUDNESS);
+                    played = true;
+                }
+            } else
+            {
+                struct Coord3d pos;
+                pos.x.val = e.x;
+                pos.y.val = e.y;
+                pos.z.val = e.z;
+                play_sound_if_close_to_receiver(&pos, e.smptbl_idx);
+                played = true;
+            }
+            if (netstate_event_log_on())
+                SYNCLOG("Event test: creature sound kind %d, sample %d, thing %d (%s)%s", (int)e.snd_kind, (int)e.smptbl_idx,
+                    (int)e.thing_idx, here ? "here" : "not here: at its place", played ? "" : ", already playing");
+            break;
+        }
+        case NsE_PlayerMessageFar:
+        {
+            struct NsEvPlayerMessageFar e;
+            if (!rd_get(r, &e, sizeof(e)))
+                return;
+            if (e.plyr_idx != my_player_number)
+                break;
+            /* a fight voice or battle lost/won for this keeper (D36): only out of this machine's earshot, as single
+               player judges it for its own listener */
+            struct Coord3d pos;
+            pos.x.val = e.x;
+            pos.y.val = e.y;
+            pos.z.val = e.z;
+            const TbBool played = output_message_far_from_place(&pos, e.msg_idx, e.delay);
+            if (netstate_event_log_on())
+                SYNCLOG("Event test: far message %d at (%d,%d): %s", (int)e.msg_idx, (int)(e.x / COORD_PER_STL),
+                    (int)(e.y / COORD_PER_STL), played ? "played" : "not played (near, or played recently)");
             break;
         }
         default:
@@ -5217,6 +5645,7 @@ void netstate_level_start(void)
     client_last_input_valid = false;
     client_last_turn_ms = 0;
     client_single_level = flag_is_set(game.operation_flags, GOF_SingleLevel);
+    builtin_server_pause_reset();
     regions[NsR_Game].base = (uint8_t *)&game;
     regions[NsR_Game].len = sizeof(game);
     unsigned char *st = NULL;
@@ -5232,7 +5661,7 @@ void netstate_level_start(void)
     }
     excl_setup();
     netstate_take_all_users();
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: net */
         client_send_caps(); /* (a joiner says it before its first keyframe) */
     /* a thin client that stops for a while (a dragged window, a hang) holds nobody up, so it is kept for a minute */
     if (network_is_active() && (getenv("KFX_NET_LOCKSTEP") == NULL))
@@ -5257,8 +5686,11 @@ void netstate_level_end(void)
 {
     for (int r = 0; r < NsR_Count; r++)
     {
-        free(shadow[r]);
+        kernel_zero_pages_free(shadow[r], shadow_len[r]);
         shadow[r] = NULL;
+        shadow_len[r] = 0;
+        free(shadow_used[r]);
+        shadow_used[r] = NULL;
     }
     free_page_shadows();
     for (NetUserId c = 0; c < MAX_NET_CONNECTIONS; c++)
@@ -5275,6 +5707,7 @@ void netstate_level_end(void)
     wnet_hub_stop();
     free(excl_save);
     excl_save = NULL;
+    excl_save_len = 0;
     server_started = false;
     client_has_keyframe = false;
     LbNetwork_SetPeerTimeout(PEER_TIMEOUT_MS);

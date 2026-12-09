@@ -90,6 +90,9 @@ enum GUI_Menus {
   GMnu_CREATURE_WINDOW    = 62, /* endless world: the creature the Information tool shows, in a window (world_creature_window.c) */
   GMnu_KEEPER_PANEL       = 63, /* endless world: the Keeper panel, opened by clicking the Soul Container (world_keeper_panel.c) */
   GMnu_LEVEL_WINDOW       = 64, /* endless world: Rooms & Spells To Level, opened by the Library's spellbook (world_level_window.c) */
+  GMnu_FESP_WORLDS        = 65, /* the main menu's Singleplayer page: the player's worlds (front_main.c) */
+  GMnu_FESP_CREATE        = 66, /* the main menu's Create World page */
+  GMnu_FEMP_MENU          = 67, /* the main menu's Multiplayer page */
 };
 
 #define MENU_INVALID_ID -1

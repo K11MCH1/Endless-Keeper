@@ -73,6 +73,8 @@
 
 #include "world_stream.h"
 #include "world_attract.h"
+#include "local_ui.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 extern TbBool force_player_num;
@@ -231,6 +233,7 @@ static TbBool init_level(void)
     // Load configs which may have per-campaign part, and can even be modified within a level
     level_load_time_phase(LevelLoadTime_Sprites);
     world_attract_mark("level");
+    world_rules_level_loading(); /* (with the mods or without: world_rules.c) */
     init_custom_sprites(get_selected_level_number());
     level_load_time_phase(LevelLoadTime_Configs);
     world_attract_mark("level sprites");
@@ -431,6 +434,7 @@ TbBool startup_saved_packet_game(void)
             apply_user_preferences(user, replay.head.user_prefs[user], UPF_NewGame);
     }
     init_players();
+    local_ui_level_start(); /* this machine's keeper's panel, GUI and palette */
     for (NetUserId user = 0; user < MAX_NET_USERS; user++)
     {
         if ((get_net_user_player_number(user) >= 0) && (replay.head.user_players[user] >= 0))
@@ -475,6 +479,7 @@ void startup_network_game(CoroutineLoop *context, TbBool local)
         game.game_kind = GKind_LocalGame;
         frontnet_skirmish_resolve_seats();
         init_players_local_game();
+        local_ui_level_start(); /* this machine's keeper's panel, GUI and palette */
         if (AssignCpuKeepers || campaign.assignCpuKeepers) {
             ShouldAssignCpuKeepers = 1;
         }
@@ -486,6 +491,7 @@ void startup_network_game(CoroutineLoop *context, TbBool local)
             coroutine_clear(context, true);
             return;
         }
+        local_ui_level_start(); /* this machine's keeper's panel, GUI and palette */
     }
     setup_count_players(); // It is reset by init_level
     int args[COROUTINE_ARGS] = {ShouldAssignCpuKeepers, 0};
@@ -596,6 +602,7 @@ void clear_complete_game(void)
     replay.save_enable = start_params.packet_save_enable;
     replay.load_enable = start_params.packet_load_enable;
     my_player_number = default_loc_player;
+    world_rules_level_start(); /* (single player's or multiplayer's rules: world_rules.c) */
 }
 
 void init_seeds()

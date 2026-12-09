@@ -32,6 +32,8 @@ TbBool world_wild_from_last_night(const struct Thing *thing);
 void world_wild_raid_dug(MapSubtlCoord stl_x, MapSubtlCoord stl_y);
 void world_wild_tunnel_slab(MapSlabCoord x, MapSlabCoord y);
 void world_wild_reset(void);
+/** A keeper's dungeon starts (again): its pack clocks start again and the packs hunting its old dungeon give up. */
+void world_wild_seat_started(PlayerNumber plyr_idx);
 size_t world_wild_save_size(void);
 void world_wild_save(uint8_t *buf);
 TbBool world_wild_load(const uint8_t *buf, size_t len);

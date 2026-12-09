@@ -60,6 +60,7 @@
 #include "world_colours.h"
 #include "ui_safe_area.h"
 #include "world_side_panel.h"
+#include "net_state.h"
 #include "post_inc.h"
 
 #define HIGHLIGHTED_TEXT_FADE_LEVEL 48
@@ -687,7 +688,8 @@ void draw_watched_player_name(void)
 
 static TbBool get_paused_message_layout(struct TextBoxLayout *layout)
 {
-    if (((game.operation_flags & GOF_Paused) == 0) || ((game.operation_flags & GOF_WorldInfluence) != 0) || unpausing_in_progress) {
+    if (((game.operation_flags & GOF_Paused) == 0) || ((game.operation_flags & GOF_WorldInfluence) != 0) || unpausing_in_progress ||
+        pause_end_on_its_way()) {
         return false;
     }
     LbTextSetFont(winfont);
@@ -786,7 +788,9 @@ void draw_script_timer(PlayerNumber plyr_idx, unsigned char timer_id, unsigned l
     int nturns = (limit > 0) ? limit - (get_gameturn() - dungeon->turn_timers[timer_id].count) : get_gameturn() - dungeon->turn_timers[timer_id].count;
     if (nturns < 0)
     {
-        game.flags_gui &= ~GGUI_ScriptTimer;
+        /* (a joined machine's flag is the server's, which ends it there: process_level_script) */
+        if (!netstate_is_client()) /* mp: D39 */
+            game.flags_gui &= ~GGUI_ScriptTimer;
         return;
     }
     char text[32];

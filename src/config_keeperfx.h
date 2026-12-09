@@ -221,6 +221,10 @@ extern unsigned char creature_models_on;
    colour, OpenGL and Vulkan */
 extern unsigned char ice_shader_level;
 extern unsigned char ice_edges_level;
+/** Endless Keeper (2026-12-06): VOLUMETRIC_FOG (0 off .. 3 high): mist that hangs low over the dungeon view's floors, lit
+ *  by the lights round it and shadowed by the walls, thicker in graveyards, swirling up round portals, a haze over lava
+ *  and water (world_fog.c, OpenGL and Vulkan; the dungeon view only). */
+extern unsigned char volumetric_fog_level;
 /** Endless Keeper (2026-12-02): SPRITE_RELIEF (0 off .. 3 high): creatures and objects get AI-made height maps
  *  (fxdata/spritedepth.dat, SpriteDepth.cpp) and are shaded by the direction of their nearby lights (engine_render.c
  *  sprite_relief_light, KSPR_RELIEF_GLSL; OpenGL and Vulkan). */
@@ -275,6 +279,19 @@ unsigned char get_parchment_map_fade_turns(void);
 /******************************************************************************/
 const char *get_language_lwrstr(int lang_id);
 /******************************************************************************/
+
+/* The Game Menu's Options (world_game_menu.c, 2026-12-08): the settings' files read and rewritten a line at a time */
+enum ConfigFileKind { CfgF_Main = 0, CfgF_Launcher = 1 };
+/** A key's value in keeperfx.cfg (CfgF_Main: the -config file if given) or the launcher's endlesskeeper-launcher.cfg. */
+TbBool config_file_get(int file, const char *key, char *out, size_t len);
+/** The key's line rewritten (or added at the end), the rest of the file as it was. */
+TbBool config_file_store(int file, const char *key, const char *value);
+/** One keeperfx.cfg setting applied now, by the parser that reads the file at startup. */
+void config_keeperfx_apply(const char *key, const char *value);
+/** keeperfx.cfg's time and size (0: none), to see that it changed. */
+unsigned long config_keeperfx_stamp(void);
+/** These keys' lines of keeperfx.cfg applied again; how many. */
+int config_keeperfx_reload_keys(const char *const *keys, int nkeys);
 
 #ifdef __cplusplus
 }

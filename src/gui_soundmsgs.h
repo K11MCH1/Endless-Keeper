@@ -206,6 +206,9 @@ TbBool output_message_from_path(const char* path, long duration);
 TbBool play_speech_ref(const SpeechRef* ref, long duration);
 TbBool output_custom_message(const char * fname, long duration);
 TbBool output_message_far_from_thing(const struct Thing*, SoundSmplTblID, long duration);
+TbBool output_message_far_from_place(const struct Coord3d *pos, SoundSmplTblID, long duration);
+TbBool output_player_message_far_from_thing(PlayerNumber plyr_idx, const struct Thing *thing, SoundSmplTblID msg_idx,
+    long duration);
 void clear_messages(void);
 void process_messages(void);
 TbBool output_player_message(PlayerNumber plyr_idx, SoundSmplTblID msg_idx, int32_t duration);

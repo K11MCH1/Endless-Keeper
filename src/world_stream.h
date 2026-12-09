@@ -52,15 +52,27 @@ void world_set_next_gen_version(int version);
 int world_next_gen_version(void);
 /** The world's generator version (0: no world). */
 int world_gen_version(void);
-/** The seed as written (script or New Run), for save names. */
+/** The seed as written (script or New Run), without a copy's tag: titles, the Keeper Map app, replays. */
 const char *world_seed_text(void);
+/** Same-seed worlds (2026-12-09, the user: "This should be allowed. Minecraft does."): the world's key, which names its
+ *  autosaves and its name in world_names.txt. The seed for the first world of a seed; "<seed>#<c>" for the next ones
+ *  (c one of 2-9, a-z), the same world made again with its own saves. Kept in the save as the seed text. */
+const char *world_key_text(void);
+/** A key's seed and its copy tag: "4242#2" -> "4242", '2'; a plain seed -> itself, 0. False: no seed in it. */
+TbBool world_key_split(const char *key, char *seed, size_t seed_len, char *copy);
 /** After the level's map files are loaded: generates the first window around the start. */
 void world_level_start(void);
 /** Every game turn (from update()): shifts the window when needed, wakes keepers, checks hearts. */
 void world_process_turn(void);
 /** A thin client's world turn (network play): only this machine's presentation (colours, test shots). */
 void world_client_turn(void);
+void world_local_turn(void);
 void world_client_test_input(void);
+/** KFX_WORLD_CLIENTTEST's walk (w<n>): its fixed heading for the first-person look, or -1. */
+long world_client_test_look_yaw(void);
+/** KFX_WORLD_CLIENTTEST's S<turn> chat line: logs where (chat box or message line) and when after Enter it is shown. */
+void world_client_test_chat_shown(const char *text, TbBool chat_box);
+void world_client_test_notice(const char *text);
 /** A seat's owner: its player's reconnect token (the server's; 0 for none). */
 uint64_t world_seat_token(PlayerNumber plyr_idx);
 /** An imp's swing at gold (endless worlds): experience from mining. */
@@ -195,6 +207,8 @@ void world_slab_to_world(MapSlabCoord slb_x, MapSlabCoord slb_y, int64_t *wx, in
 /** This machine's camera goes to a map position (the camera is local: nothing is loaded for it). */
 TbBool world_local_camera_to(MapCoord x, MapCoord y);
 TbBool world_local_camera_to_heart(void);
+TbBool world_user_view_to(MapCoord x, MapCoord y);
+TbBool world_user_view_to_heart(void);
 void world_remove_thing_quietly(struct Thing *thing);
 /** Is a world chunk made already (stored, or on the map)? */
 TbBool world_chunk_made(int32_t cx, int32_t cy);

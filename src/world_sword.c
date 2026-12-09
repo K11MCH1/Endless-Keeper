@@ -105,7 +105,7 @@ TbBool world_sword_may_drive(NetUserId user, const struct Thing *thing)
 {
     if (!world_mode_active() || !thing_is_creature(thing) || (thing->owner != PLAYER_GOOD))
         return false;
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: D22 */
         return (sw_client_idx != 0) && (thing->index == sw_client_idx) && (thing->creation_turn == sw_client_turn);
     const struct PlayerInfo *player = get_user_player(user);
     if (player_invalid(player))
@@ -263,8 +263,7 @@ TbBool world_sword_net_notice(const char *text)
                     thing_exists(h) ? thing_model_name(h) : "missing", thing_exists(h) ? (long)h->creation_turn : -1L, turn,
                     (int)get_user_view_type(me));
             }
-            sw_client_pending = true;
-            world_sword_local_turn();
+            sw_client_pending = true; /* (taken by world_sword_local_turn, this machine's next turn; stage 3) */
         }
     } else if (text[3] == 'L')
     {
@@ -279,7 +278,7 @@ TbBool world_sword_net_notice(const char *text)
 
 void world_sword_local_turn(void)
 {
-    if (!sw_client_pending || !netstate_is_client())
+    if (!sw_client_pending || !netstate_is_client()) /* mp: D22 */
         return;
     const NetUserId me = get_my_user();
     const struct Thing *h = thing_get(sw_client_idx);

@@ -40,6 +40,7 @@
 #include "thing_effects.h"
 #include "thing_navigate.h"
 #include "thing_traps.h"
+#include "thing_doors.h"
 #include "thing_physics.h"
 #include "front_simple.h"
 #include "frontend.h"
@@ -153,57 +154,18 @@ static int32_t zoom_to_position_turns(const struct UserState *ustate)
     return turns;
 }
 
-static void heart_zoom_out_position(const struct Thing *heart, int32_t yaw, MapCoord *x, MapCoord *y)
+/** Where the camera looks from at the zoom out of the heart, at a yaw. */
+void heart_zoom_out_position(const struct Thing *heart, int32_t yaw, MapCoord *x, MapCoord *y)
 {
     const int32_t radius = heart->mappos.z.val + (heart->clipbox_size_z >> 1);
     *x = heart->mappos.x.val + distance_with_angle_to_coord_x(radius, yaw);
     *y = heart->mappos.y.val + distance_with_angle_to_coord_y(radius, yaw);
 }
 
-static int32_t instance_elapsed_turns(const struct UserState *ustate, unsigned char inum)
+/** How many turns of an instance have been played. */
+int32_t player_instance_elapsed_turns(const struct UserState *ustate, unsigned char inum)
 {
     return max((int32_t)player_instance_info[inum].length_turns - (int32_t)ustate->instance_remain_turns, 0);
-}
-
-static void set_local_leave_creature_camera(NetUserId user, unsigned char inum, TbBool snap)
-{
-    const struct UserState *ustate = get_user_state(user);
-    if (ustate->prefs[UPref_FrontView] != 0)
-        return;
-    struct DungeonCamera pose = ustate->dungeon_camera;
-    const int32_t dungeon_zoom = pose.zoom[false];
-    int32_t zoom = get_local_possession_start_zoom(user);
-    for (int32_t i = 0; i < player_instance_info[PI_DirctCtrl].length_turns; i++)
-        zoom = zoom_in_step(zoom, 30000, 0);
-    const int32_t elapsed = instance_elapsed_turns(ustate, inum);
-    for (int32_t i = 0; i < elapsed; i++)
-        zoom = max(zoom_out_step(zoom, 30000, 0), dungeon_zoom);
-    pose.zoom[false] = zoom;
-    if (snap)
-        sync_local_camera_pose(user, &pose);
-    else
-        set_local_camera_destination_pose(user, &pose);
-}
-
-static void set_local_heart_zoom_out_camera(NetUserId user, TbBool snap)
-{
-    struct PlayerInfo *player = get_user_player(user);
-    const struct UserState *ustate = get_user_state(user);
-    const struct Thing *heart = get_player_soul_container(player->id_number);
-    struct DungeonCamera pose = ustate->dungeon_camera;
-    const int32_t total_turns = player_instance_info[PI_HeartZoomOut].length_turns;
-    const int32_t elapsed = instance_elapsed_turns(ustate, PI_HeartZoomOut);
-    if (ustate->prefs[UPref_FrontView] == 0 && thing_exists(heart) && (elapsed < total_turns))
-    {
-        const int32_t start_zoom = 24000;
-        pose.zoom[false] = start_zoom - elapsed * ((start_zoom - pose.zoom[false]) / total_turns);
-        pose.yaw[false] = (elapsed * DEGREES_2_8125) & ANGLE_MASK;
-        heart_zoom_out_position(heart, pose.yaw[false], &pose.x, &pose.y);
-    }
-    if (snap)
-        sync_local_camera_pose(user, &pose);
-    else
-        set_local_camera_destination_pose(user, &pose);
 }
 
 TbBool player_instance_controls_camera(unsigned char inum)
@@ -415,16 +377,9 @@ int32_t pinstfs_passenger_control_creature(NetUserId user, int32_t *n)
     struct UserState *ustate = get_user_state(user);
     ustate->init_flags |= UsrIF_MouseInputDisabled;
     turn_user_cursor_light(user, false);
-    if (user == get_displayed_user())
-          local_state.palette_fade_step_possession = 1;
-    if (is_local_user(user))
-    {
-          turn_off_all_window_menus();
-          turn_off_menu(GMnu_CREATURE_QUERY1);
-          turn_off_menu(GMnu_CREATURE_QUERY2);
-    }
+    /* (the palette's fade and the menus for it: local_ui.c; the camera's zoom towards the creature: local_screen_turns,
+       local_camera.c; 2026-12-07) */
     ustate->init_flags |= UsrIF_KeyboardInputDisabled;
-    record_local_possession_start(user);
     const struct Thing *thing = thing_get(ustate->influenced_thing_idx);
     if (thing_exists(thing))
     {
@@ -445,20 +400,18 @@ int32_t pinstfs_direct_control_creature(NetUserId user, int32_t *n)
     {
         SYNCDBG(8,"Cleaning up state %s of %s index %d",creature_state_code_name(thing->active_state),thing_model_name(thing),(int)thing->index);
         initialise_thing_state(thing, CrSt_ManualControl);
-        LbGrabMouseCheck(MG_OnPossessionEnter);
+        /* (this machine's mouse grab: local_ui.c) */
     }
     return pinstfs_passenger_control_creature(user, n);
 }
 
 int32_t pinstfm_control_creature(NetUserId user, int32_t *n)
 {
-    struct PlayerInfo *player = get_user_player(user);
     struct UserState* ustate = get_user_state(user);
     struct Thing* thing = thing_get(ustate->influenced_thing_idx);
     if (!thing_exists(thing) || (thing->class_id == TCls_DeadCreature) || creature_is_dying(thing))
     {
-        if (user == get_displayed_user())
-            PaletteSetPlayerPalette(player,engine_palette);
+        /* (the palette put back: local_ui.c) */
         ustate->influenced_thing_idx = 0;
         ustate->influenced_thing_creation = 0;
         ustate->init_flags &= ~UsrIF_KeyboardInputDisabled;
@@ -466,14 +419,11 @@ int32_t pinstfm_control_creature(NetUserId user, int32_t *n)
         set_user_instance(user, PI_Unset, true);
         return 0;
     }
-    if (ustate->prefs[UPref_FrontView] == 0)
-        step_local_possession_camera(user, thing);
     return 0;
 }
 
 int32_t pinstfe_direct_control_creature(NetUserId user, int32_t *n)
 {
-    struct PlayerInfo *player = get_user_player(user);
     struct UserState* ustate = get_user_state(user);
     struct Thing* thing = thing_get(ustate->influenced_thing_idx);
     if (thing_exists(thing) && (thing->creation_turn == ustate->influenced_thing_creation))
@@ -484,31 +434,16 @@ int32_t pinstfe_direct_control_creature(NetUserId user, int32_t *n)
     }
     if (!thing_exists(thing))
     {
-        if (user == get_displayed_user()) {
-            PaletteSetPlayerPalette(player,engine_palette);
-        }
+        /* (the palette put back: local_ui.c) */
         ustate->init_flags &= ~UsrIF_KeyboardInputDisabled;
         ustate->init_flags &= ~UsrIF_MouseInputDisabled;
         return 0;
     }
     set_user_instance(user, PI_CrCtrlFade, false);
-    TbBool my_player = is_local_user(user);
+    /* (the swipe's picture, the Freeze palette and the query panel: local_ui.c) */
     if (thing->class_id == TCls_Creature)
     {
-        if (my_player) {
-            load_swipe_graphic_for_creature(thing);
-        }
-        if (user == get_displayed_user()) {
-            if (creature_under_spell_effect(thing, CSAfF_Freeze))
-            {
-                PaletteSetPlayerPalette(player,blue_palette);
-            }
-        }
         creature_choose_first_available_instance(thing);
-    }
-    if (my_player)
-    {
-        turn_on_menu(GMnu_CREATURE_QUERY1);
     }
     return 0;
 }
@@ -519,25 +454,15 @@ int32_t pinstfe_passenger_control_creature(NetUserId user, int32_t *n)
     struct Thing* thing = thing_get(ustate->influenced_thing_idx);
     if (thing_exists(thing))
     {
-        if (is_local_user(user)) {
-            load_swipe_graphic_for_creature(thing);
-        }
+        /* (the swipe's picture and the query panel: local_ui.c) */
         control_creature_as_passenger(user, thing);
     }
     set_user_instance(user, PI_CrCtrlFade, false);
-    if (is_local_user(user))
-    {
-        if (thing->class_id == TCls_Creature)
-        {
-            turn_on_menu(GMnu_CREATURE_QUERY1);
-        }
-    }
     return 0;
 }
 
 int32_t pinstfs_direct_leave_creature(NetUserId user, int32_t *n)
 {
-    struct PlayerInfo *player = get_user_player(user);
   struct UserState* ustate = get_user_state(user);
   if (ustate->influenced_thing_idx == 0)
   {
@@ -545,38 +470,23 @@ int32_t pinstfs_direct_leave_creature(NetUserId user, int32_t *n)
     return 0;
   }
   ustate->init_flags |= UsrIF_MouseInputDisabled;
+  /* (the palette, the menus, the panel and the mouse: local_ui.c) */
   struct Thing* thing = thing_get(ustate->influenced_thing_idx);
-  if (user == get_displayed_user())
-  {
-      PaletteSetPlayerPalette(player,engine_palette);
-      local_state.palette_fade_step_possession = 11;
-  }
-  if (is_local_user(user))
-  {
-      turn_off_all_window_menus();
-      turn_off_query_menus();
-      turn_on_main_panel_menu();
-      local_state.show_panel = local_state.show_gui;
-      LbGrabMouseCheck(MG_OnPossessionLeave);
-  }
-  thing = thing_get(ustate->influenced_thing_idx);
   leave_creature_as_controller(user, thing);
   ustate->init_flags |= UsrIF_KeyboardInputDisabled;
   ustate->influenced_thing_idx = 0;
   ustate->influenced_thing_creation = 0;
-  set_local_leave_creature_camera(user, PI_DirctCtLeave, true);
   return 0;
 }
 
 int32_t pinstfm_leave_creature(NetUserId user, int32_t *n)
 {
-    set_local_leave_creature_camera(user, get_user_state(user)->instance_num, false);
+    /* (the camera's zoom back out: local_screen_turns, local_camera.c; 2026-12-07) */
     return 0;
 }
 
 int32_t pinstfs_passenger_leave_creature(NetUserId user, int32_t *n)
 {
-    struct PlayerInfo *player = get_user_player(user);
   struct UserState* ustate = get_user_state(user);
   if (ustate->influenced_thing_idx == 0)
   {
@@ -584,38 +494,22 @@ int32_t pinstfs_passenger_leave_creature(NetUserId user, int32_t *n)
       return 0;
   }
   ustate->init_flags |= UsrIF_MouseInputDisabled;
+  /* (the palette, the menus and the panel: local_ui.c) */
   struct Thing* thing = thing_get(ustate->influenced_thing_idx);
-  if (user == get_displayed_user())
-  {
-    PaletteSetPlayerPalette(player,engine_palette);
-    local_state.palette_fade_step_possession = 11;
-  }
-  if (is_local_user(user))
-  {
-    turn_off_all_window_menus();
-    turn_off_query_menus();
-    turn_off_all_panel_menus();
-    turn_on_main_panel_menu();
-    local_state.show_panel = local_state.show_gui;
-  }
   leave_creature_as_passenger(user, thing);
   ustate->init_flags |= UsrIF_KeyboardInputDisabled;
   ustate->influenced_thing_idx = 0;
   ustate->influenced_thing_creation = 0;
-  set_local_leave_creature_camera(user, PI_PsngrCtLeave, true);
   return 0;
 }
 
 int32_t pinstfe_leave_creature(NetUserId user, int32_t *n)
 {
-    struct PlayerInfo *player = get_user_player(user);
     struct UserState* ustate = get_user_state(user);
-  if (user == get_displayed_user()) {
-    PaletteSetPlayerPalette(player,engine_palette);
-  }
-  ustate->init_flags &= ~UsrIF_KeyboardInputDisabled;
-  ustate->init_flags &= ~UsrIF_MouseInputDisabled;
-  return 0;
+    /* (the palette: local_ui.c) */
+    ustate->init_flags &= ~UsrIF_KeyboardInputDisabled;
+    ustate->init_flags &= ~UsrIF_MouseInputDisabled;
+    return 0;
 }
 
 int32_t pinstfs_query_creature(NetUserId user, int32_t *n)
@@ -640,9 +534,7 @@ int32_t pinstfs_zoom_to_heart(NetUserId user, int32_t *n)
     struct PlayerInfo *player = get_user_player(user);
     struct UserState* ustate = get_user_state(user);
     SYNCDBG(6,"Starting for player %d",(int)player->id_number);
-    if (user == get_displayed_user()) {
-        LbPaletteDataFillWhite(zoom_to_heart_palette);
-    }
+    /* (the white palette, and the view's flag for this machine's mouse: local_ui.c) */
     turn_user_cursor_light(user, false);
     struct Thing* thing = get_player_soul_container(player->id_number);
     ThingModel spectator_breed = get_players_spectator_model(player->id_number);
@@ -657,7 +549,6 @@ int32_t pinstfs_zoom_to_heart(NetUserId user, int32_t *n)
         cctrl->creature_control_flags |= CCFlg_NoCompControl;
         ustate->init_flags |= UsrIF_KeyboardInputDisabled;
         ustate->init_flags |= UsrIF_MouseInputDisabled;
-        game.view_mode_flags |= GNFldD_CreaturePasngr;
     }
     return 0;
 }
@@ -673,11 +564,7 @@ int32_t pinstfm_zoom_to_heart(NetUserId user, int32_t *n)
         pos.z.val = thing->mappos.z.val + (thing->solid_size_z / 2);
         move_thing_in_map(thing, &pos);
   }
-  if (user == get_displayed_user()) {
-      if (get_user_state(user)->instance_remain_turns <= 8) {
-        LbPaletteFade(zoom_to_heart_palette, 8, Lb_PALETTE_FADE_OPEN);
-      }
-  }
+  /* (the fade to white: local_ui.c) */
   return 0;
 }
 
@@ -685,9 +572,7 @@ int32_t pinstfm_zoom_to_heart(NetUserId user, int32_t *n)
 int32_t pinstfe_zoom_to_heart(NetUserId user, int32_t *n)
 {
     set_user_instance(user, PI_HeartZoomOut, false);
-    if (user == get_displayed_user()) {
-        LbPaletteStopOpenFade();
-    }
+    /* (the fade's end: local_ui.c) */
     return 0;
 }
 
@@ -716,10 +601,13 @@ int32_t pinstfs_zoom_out_of_heart(NetUserId user, int32_t *n)
     cam->yaw[true] = 0;
   } else
   {
-    cam->yaw[false] = DEGREES_45;
+    /* endless: due north at the end, as leaving the full map by a click on it turns the view (stock: 45 degrees; the
+       user, 2026-12-09: "it would have to rotate automatically to north while zooming out to the correct distance").
+       The zoom out turns there from 45 degrees short of it: local_camera.c */
+    cam->yaw[false] = 0;
     heart_zoom_out_position(thing, cam->yaw[false], &cam->x, &cam->y);
   }
-  set_local_heart_zoom_out_camera(user, true);
+  /* (the camera's zoom out: local_screen_turns, local_camera.c; 2026-12-07) */
   if (!TimerNoReset)
   {
      timerstarttime = LbTimerClock();
@@ -730,27 +618,17 @@ int32_t pinstfs_zoom_out_of_heart(NetUserId user, int32_t *n)
 
 int32_t pinstfm_zoom_out_of_heart(NetUserId user, int32_t *n)
 {
-    set_local_heart_zoom_out_camera(user, false);
-    if (user == get_displayed_user() && get_user_state(user)->instance_remain_turns >= 8) {
-        LbPaletteFade(engine_palette, 8, Lb_PALETTE_FADE_OPEN);
-    }
+    /* (the fade back from white: local_ui.c) */
     return 0;
 }
 
 int32_t pinstfe_zoom_out_of_heart(NetUserId user, int32_t *n)
 {
-    struct PlayerInfo *player = get_user_player(user);
   struct UserState* ustate = get_user_state(user);
-  if (ustate->prefs[UPref_FrontView] == 0)
-    set_local_camera_destination_pose(user, &ustate->dungeon_camera);
   turn_user_cursor_light(user, true);
   ustate->init_flags &= ~UsrIF_KeyboardInputDisabled;
   ustate->init_flags &= ~UsrIF_MouseInputDisabled;
-  game.view_mode_flags &= ~GNFldD_CreaturePasngr;
-  if (user == get_displayed_user()) {
-    LbPaletteStopOpenFade();
-    PaletteSetPlayerPalette(player,engine_palette);
-  }
+  /* (the view's flag for this machine's mouse, the fade's end and the palette: local_ui.c) */
   return 0;
 }
 
@@ -762,15 +640,8 @@ int32_t pinstfm_control_creature_fade(NetUserId user, int32_t *n)
 
 int32_t pinstfe_control_creature_fade(NetUserId user, int32_t *n)
 {
-    struct PlayerInfo *player = get_user_player(user);
   struct UserState* ustate = get_user_state(user);
-  if (user == get_displayed_user())
-  {
-    if (local_state.freeze_palette_active)
-      PaletteSetPlayerPalette(player,blue_palette);
-    else
-      PaletteSetPlayerPalette(player,engine_palette);
-  }
+  /* (the palette: local_ui.c) */
   ustate->init_flags &= ~UsrIF_KeyboardInputDisabled;
   turn_user_cursor_light(user, false);
   ustate->init_flags &= ~UsrIF_MouseInputDisabled;
@@ -815,9 +686,7 @@ int32_t pinstfs_zoom_to_position(NetUserId user, int32_t *n)
     ustate->init_flags |= UsrIF_KeyboardInputDisabled;
     ustate->instance_remain_turns = zoom_to_position_turns(get_user_state(user));
     set_view_position(&ustate->dungeon_camera.x, &ustate->dungeon_camera.y, ustate->zoom_to_pos_x, ustate->zoom_to_pos_y);
-    if (is_local_user(user) && !is_observer_camera_active()) {
-        move_local_camera_to_position(ustate->zoom_to_pos_x, ustate->zoom_to_pos_y);
-    }
+    /* (the view's move there: local_screen_turns, local_camera.c; 2026-12-07) */
     return 0;
 }
 
@@ -848,7 +717,7 @@ void set_user_instance(NetUserId user, int32_t ninum, TbBool force)
         inum = 0;
     if (inum == 0 || player_instance_info[inum].instance_state != 1 || force) {
         if (user == OBSERVER_USER && ninum == PI_ZoomToPos) {
-            observer_camera_jump(coord_subtile(ustate->zoom_to_pos_x), coord_subtile(ustate->zoom_to_pos_y));
+            user_camera_jump(user, CJmp_ZoomToPos); /* the observer's view goes there (local_screen_turns; the layer split, stage 3) */
             return;
         }
         ustate->instance_num = ninum%PLAYER_INSTANCES_COUNT;
@@ -902,6 +771,7 @@ void process_player_instances(void)
 
 void leave_creature_as_controller(NetUserId user, struct Thing *thing)
 {
+    /* (this machine's view and camera for the change of view: local_screen_turns, local_camera.c; 2026-12-07) */
     struct PlayerInfo *player = get_user_player(user);
     struct UserState* ustate = get_user_state(user);
     SYNCDBG(7,"Starting for player %d within %s index %d",(int)player->id_number,thing_model_name(thing),(int)thing->index);
@@ -917,10 +787,8 @@ void leave_creature_as_controller(NetUserId user, struct Thing *thing)
         set_user_view_type(user, PVT_DungeonTop);
         set_player_lens(player->id_number, 0);
         ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
-        update_local_view(user, false);
         ustate->dungeon_camera.x = subtile_coord_center(game.map_subtiles_x/2);
         ustate->dungeon_camera.y = subtile_coord_center(game.map_subtiles_y/2);
-        sync_local_camera(user);
         clear_selected_thing(ustate);
         return;
     }
@@ -930,14 +798,12 @@ void leave_creature_as_controller(NetUserId user, struct Thing *thing)
     thing->alloc_flags &= ~TAlF_IsControlled;
     thing->rendering_flags &= ~TRF_Invisible;
     ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
-    update_local_view(user, false);
     int32_t i = get_user_dungeon_yaw(user);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     int32_t k = max(thing->mappos.z.val + get_creature_eye_height(thing), 0);
     ustate->dungeon_camera.x = thing->mappos.x.val + distance_with_angle_to_coord_x(k,i);
     ustate->dungeon_camera.y = thing->mappos.y.val + distance_with_angle_to_coord_y(k,i);
-    sync_local_camera(user);
     if (thing->class_id == TCls_Creature)
     {
         set_start_state(thing);
@@ -966,22 +832,18 @@ void leave_creature_as_passenger(NetUserId user, struct Thing *thing)
     set_user_instance(user, PI_Unset, false);
     set_user_view_type(user, PVT_DungeonTop);
     ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
-    update_local_view(user, false);
     ustate->dungeon_camera.x = subtile_coord_center(game.map_subtiles_x/2);
     ustate->dungeon_camera.y = subtile_coord_center(game.map_subtiles_y/2);
-    sync_local_camera(user);
     clear_selected_thing(ustate);
     return;
   }
   set_user_view_type(user, PVT_DungeonTop);
   thing->rendering_flags &= ~TRF_Invisible;
   ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
-  update_local_view(user, false);
   int32_t i = get_user_dungeon_yaw(user);
   long k = thing->mappos.z.val + get_creature_eye_height(thing);
   ustate->dungeon_camera.x = thing->mappos.x.val + distance_with_angle_to_coord_x(k,i);
   ustate->dungeon_camera.y = thing->mappos.y.val + distance_with_angle_to_coord_y(k,i);
-  sync_local_camera(user);
   clear_selected_thing(ustate);
 }
 
@@ -1094,11 +956,9 @@ struct Room *player_build_room_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, Play
         // It shouldn't be possible to select unavailable room
         WARNLOG("Player %d tried to build %s on a forbidden subtile (%d,%d)",(int)plyr_idx,
             room_code_name(rkind),(int)stl_x,(int)stl_y);
-        if (is_my_player_number(player->id_number)) {
-            if (!player->roomspace.is_active)
-            {
-                play_non_3d_sample(snd_refusal);
-            }
+        if (!player->roomspace.is_active)
+        {
+            play_player_sample(player->id_number, snd_refusal); /* (and a joined player's own: play_player_sample sends it; 2026-12-07) */
         }
         return INVALID_ROOM;
     }
@@ -1136,12 +996,12 @@ struct Room *player_build_room_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, Play
             }
             dungeon->lvstats.bridges_built++;
         }
-      if (is_my_player_number(player->id_number)) {
-          play_non_3d_sample(snd_tile_place);
+      {
+          play_player_sample(player->id_number, snd_tile_place); /* (and a joined player's own: play_player_sample sends it; 2026-12-07) */
           if (slabs_left > 2) // more slabs follow this one
           {
-              play_non_3d_sample(snd_larg_tile_down);
-              play_non_3d_sample(snd_larg_tile_up);
+              play_player_sample(player->id_number, snd_larg_tile_down);
+              play_player_sample(player->id_number, snd_larg_tile_up);
           }
       }
     }
@@ -1150,6 +1010,8 @@ struct Room *player_build_room_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, Play
 
 TbBool player_place_trap_without_check_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumber plyr_idx, ThingModel tngmodel, TbBool free)
 {
+    if (!free && world_workshop_rules(plyr_idx) && !world_trapdoor_affordable(plyr_idx, TCls_Trap, tngmodel))
+        return false; /* (endless: bought; none is made that can't be paid for: 2026-12-09, audit 10-3) */
     struct TrapConfigStats* trap_cfg = get_trap_model_stats(tngmodel);
     struct Coord3d pos;
     if (trap_cfg->place_on_subtile)
@@ -1179,6 +1041,12 @@ TbBool player_place_trap_without_check_at(MapSubtlCoord stl_x, MapSubtlCoord stl
     {
         /* endless (2026-12-03): paid for; it waits unarmed for the box the Workshop builds for it (world_workshop.c) */
         const int paid = world_trapdoor_pay(plyr_idx, TCls_Trap, tngmodel); /* (once: min() is a macro) */
+        if (paid <= 0)
+        {
+            /* (not paid after all: it isn't there, rather than a free trap sold back as a stock one, audit 10-3) */
+            delete_thing_structure(traptng, 0);
+            return false;
+        }
         traptng->trap.plan = (unsigned char)min(paid, 0x7F);
     }
     else
@@ -1225,6 +1093,8 @@ TbBool player_place_trap_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumb
 
 TbBool player_place_door_without_check_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumber plyr_idx, ThingModel tngmodel,TbBool free)
 {
+    if (!free && world_workshop_rules(plyr_idx) && !world_trapdoor_affordable(plyr_idx, TCls_Door, tngmodel))
+        return false; /* (endless: bought; none is made that can't be paid for: 2026-12-09, audit 10-3) */
     unsigned char orient = find_door_angle(stl_x, stl_y, plyr_idx);
     struct Coord3d pos;
     set_coords_to_slab_center(&pos, subtile_slab(stl_x), subtile_slab(stl_y));
@@ -1240,8 +1110,13 @@ TbBool player_place_door_without_check_at(MapSubtlCoord stl_x, MapSubtlCoord stl
         /* endless (2026-12-03): paid for; a plan, open and see-through, until an Imp brings the box the Workshop
            builds for it (world_workshop.c) */
         const int level = world_trapdoor_pay(plyr_idx, TCls_Door, tngmodel);
-        if (level > 0)
-            world_door_make_plan(door, level);
+        if (level <= 0)
+        {
+            /* (not paid after all: it isn't there, rather than a free, finished door, audit 10-3) */
+            destroy_door(door);
+            return false;
+        }
+        world_door_make_plan(door, level);
     }
     else if (!free)
     {

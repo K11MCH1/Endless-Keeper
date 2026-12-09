@@ -40,7 +40,7 @@
 #include "post_inc.h"
 
 enum UfKind { UfK_Title = 1, UfK_Button, UfK_Well, UfK_Tab, UfK_Text, UfK_Arrow, UfK_Slider, UfK_Thumb,
-    UfK_Input, UfK_Sprite, UfK_Plain, UfK_Heading, UfK_Card, UfK_Frame, UfK_Box };
+    UfK_Input, UfK_Sprite, UfK_Plain, UfK_Heading, UfK_Card, UfK_Frame, UfK_Box, UfK_Popup };
 enum UfFlag { UfF_Enabled = 1, UfF_Hot = 2, UfF_Down = 4, UfF_Up = 8, UfF_Row = 16, UfF_Active = 32, UfF_OnTab = 64 };
 
 #define UF_MAX 200
@@ -77,6 +77,7 @@ static TbBool uf_state_modern(int state)
     case FeSt_FELOAD_GAME: case FeSt_NET_SERVICE: case FeSt_NET_SESSION: case FeSt_NET_START: case FeSt_HIGH_SCORES:
     case FeSt_FEOPTIONS: case FeSt_FEDEFINE_KEYS: case FeSt_LEVEL_SELECT: case FeSt_MAPPACK_SELECT: case FeSt_CAMPAIGN_SELECT:
     case FeSt_SKIRMISH_LOBBY: case FeSt_ENDLESS_MENU: case FeSt_ENDLESS_LOAD: case FeSt_WORLD_LIST:
+    case FeSt_SP_WORLDS: case FeSt_SP_CREATE: case FeSt_MP_MENU: /* (the main menu's pages: an error box over them) */
         return true;
     default:
         return false;
@@ -334,6 +335,14 @@ TbBool uf_frame(int x, int y, int w, int h, TbBool marked, TbBool hot)
     return true;
 }
 
+TbBool uf_popup(int x, int y, int w, int h)
+{
+    if (!uf_armed)
+        return false;
+    uf_add(UfK_Popup, x, y, w, h);
+    return true;
+}
+
 TbBool uf_box(int x, int y, int w, int h, unsigned char colour)
 {
     if (!uf_armed)
@@ -436,8 +445,9 @@ static void uf_slider_paint(struct UiCanvas *c, const struct UmStyle *st, float 
     const float frac = (float)it->a / 255.0f;
     const float kx = tx0 + (tx1 - tx0) * frac;
     um_well(c, st, tx0 - th * 0.5f, cy - th * 0.5f, tx1 + th * 0.5f, cy + th * 0.5f, th * 0.5f);
+    /* the volume's name just over the knob (2026-12-07: 0.1 of the height nearer than before, for the panel's margin) */
     if (it->text[0][0] != '\0')
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, h * 0.62f, 0.0f, tx1 - tx0, it->text[0]), tx0, y0 - h * 0.78f, tx1 - tx0, h * 0.7f, 0,
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, h * 0.62f, 0.0f, tx1 - tx0, it->text[0]), tx0, y0 - h * 0.68f, tx1 - tx0, h * 0.7f, 0,
             UM_SOFT, 0.0f, !st->flat, it->text[0]);
     if (st->flat)
     {
@@ -616,6 +626,16 @@ static void uf_paint_item(struct UiCanvas *c, const struct UmStyle *st, const st
     }
     case UfK_Box:
         ui_fill_rrect(c, x0, y0, x1, y1, 0.0f, (UiColour)it->col, (UiColour)it->col, false);
+        break;
+    case UfK_Popup:
+        /* (a window over the screen's own: what was recorded before lies under it, unseen) */
+        um_window(c, st, x0, y0, x1, y1);
+        if (!st->flat)
+        {
+            ui_fill_rrect(c, x0, y0, x1, y1, 16.0f * u, UIC(30, 18, 14, 255), UIC(10, 7, 6, 255), false);
+            ui_fill_rrect(c, x0 + 1, y0 + 1, x1 - 1, y0 + 72.0f * u, 16.0f * u, UIC(255, 190, 130, 26), UIC(255, 190, 130, 0), false);
+            ui_stroke_rrect(c, x0, y0, x1, y1, 16.0f * u, 1.0f, UIC(255, 214, 170, 60));
+        }
         break;
     default:
         break;

@@ -514,9 +514,7 @@ long creature_turn_to_face_angle(struct Thing *thing, long angle)
 
     thing->move_angle_xy = (thing->move_angle_xy + angle_delta) & ANGLE_MASK;
 
-    if (get_local_user_state()->controlled_thing_idx == thing->index && ((get_user_view_type(get_my_user()) == PVT_CreatureContrl) || (get_user_view_type(get_my_user()) == PVT_CreaturePasngr))) {
-        set_local_camera_destination(get_my_user());
-    }
+    user_controlled_thing_turned(thing->index); /* its controller's view follows (local_screen_turns; the layer split, stage 3) */
 
     return get_angle_difference(thing->move_angle_xy, angle);
 }

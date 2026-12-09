@@ -24,6 +24,7 @@
 #include "bflib_sprite.h"
 #include "custom_sprites.h"
 #include "front_simple.h"
+#include "sprites.h"
 #include "world_side_panel.h"
 #include "post_inc.h"
 
@@ -33,6 +34,126 @@
 static unsigned char *um_icon_px[UM_ICONS];
 static int um_icon_w[UM_ICONS], um_icon_h[UM_ICONS];
 static unsigned char um_icon_tried[UM_ICONS];
+
+/** The message boxes' eye and tick come in the game's gold octagon; the modern look shows the picture alone (the
+ *  user, 2026-12-06: "The eye on the Informational, Dialog, Chat boxes should not have the shape around the eye"). */
+static TbBool um_icon_frameless(long spr_idx)
+{
+    return (spr_idx >= GPS_message_message_btn_accept_act) && (spr_idx <= GPS_message_message_btn_show_std);
+}
+
+/** Takes off every part of the picture that reaches its edge (the frame: the picture inside stands apart from it). */
+static void um_icon_cut_frame(unsigned char *px, int sw, int sh)
+{
+    const int n = sw * sh;
+    int *stack = (int *)malloc(sizeof(int) * (size_t)n);
+    unsigned char *seen = (unsigned char *)calloc((size_t)n, 1);
+    if ((stack == NULL) || (seen == NULL))
+    {
+        free(stack);
+        free(seen);
+        return;
+    }
+    int top = 0;
+    for (int i = 0; i < n; i++)
+    {
+        const int x = i % sw, y = i / sw;
+        if (((x == 0) || (y == 0) || (x == sw - 1) || (y == sh - 1)) && (px[(size_t)i * 4 + 3] != 0))
+        {
+            seen[i] = 1;
+            stack[top++] = i;
+        }
+    }
+    while (top > 0)
+    {
+        const int i = stack[--top];
+        memset(px + (size_t)i * 4, 0, 4);
+        const int x = i % sw, y = i / sw;
+        const int nb[4] = {(x > 0) ? i - 1 : -1, (x < sw - 1) ? i + 1 : -1, (y > 0) ? i - sw : -1, (y < sh - 1) ? i + sw : -1};
+        for (int k = 0; k < 4; k++)
+            if ((nb[k] >= 0) && !seen[nb[k]] && (px[(size_t)nb[k] * 4 + 3] != 0))
+            {
+                seen[nb[k]] = 1;
+                stack[top++] = nb[k];
+            }
+    }
+    /* then only the largest piece left stays (the eye): bits of the frame's shadow inside the ring go too */
+    int *label = (int *)calloc((size_t)n, sizeof(int));
+    if (label != NULL)
+    {
+        int labels = 0, best = 0, best_size = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if ((px[(size_t)i * 4 + 3] == 0) || (label[i] != 0))
+                continue;
+            const int id = ++labels;
+            int size = 0;
+            label[i] = id;
+            stack[top++] = i;
+            while (top > 0)
+            {
+                const int j = stack[--top];
+                size++;
+                const int x = j % sw, y = j / sw;
+                const int nb[4] = {(x > 0) ? j - 1 : -1, (x < sw - 1) ? j + 1 : -1, (y > 0) ? j - sw : -1, (y < sh - 1) ? j + sw : -1};
+                for (int k = 0; k < 4; k++)
+                    if ((nb[k] >= 0) && (label[nb[k]] == 0) && (px[(size_t)nb[k] * 4 + 3] != 0))
+                    {
+                        label[nb[k]] = id;
+                        stack[top++] = nb[k];
+                    }
+            }
+            if (size > best_size)
+            {
+                best_size = size;
+                best = id;
+            }
+        }
+        for (int i = 0; i < n; i++)
+            if ((label[i] != 0) && (label[i] != best))
+                memset(px + (size_t)i * 4, 0, 4);
+        free(label);
+    }
+    /* and the eye's drop shadow (it fell on the frame): dark pixels reached from outside through dark pixels; the
+       pupil, inside the iris, stays */
+    memset(seen, 0, (size_t)n);
+    #define UM_DARK(i) ((px[(size_t)(i) * 4 + 3] != 0) && \
+        ((int)px[(size_t)(i) * 4] + (int)px[(size_t)(i) * 4 + 1] + (int)px[(size_t)(i) * 4 + 2] < 3 * 64))
+    for (int i = 0; i < n; i++)
+    {
+        if (!UM_DARK(i))
+            continue;
+        const int x = i % sw, y = i / sw;
+        const int nb[4] = {(x > 0) ? i - 1 : -1, (x < sw - 1) ? i + 1 : -1, (y > 0) ? i - sw : -1, (y < sh - 1) ? i + sw : -1};
+        TbBool outside = (x == 0) || (y == 0) || (x == sw - 1) || (y == sh - 1);
+        for (int k = 0; k < 4; k++)
+            if ((nb[k] >= 0) && (px[(size_t)nb[k] * 4 + 3] == 0))
+                outside = true;
+        if (outside)
+        {
+            seen[i] = 1;
+            stack[top++] = i;
+        }
+    }
+    while (top > 0)
+    {
+        const int i = stack[--top];
+        const int x = i % sw, y = i / sw;
+        const int nb[4] = {(x > 0) ? i - 1 : -1, (x < sw - 1) ? i + 1 : -1, (y > 0) ? i - sw : -1, (y < sh - 1) ? i + sw : -1};
+        for (int k = 0; k < 4; k++)
+            if ((nb[k] >= 0) && !seen[nb[k]] && UM_DARK(nb[k]))
+            {
+                seen[nb[k]] = 1;
+                stack[top++] = nb[k];
+            }
+    }
+    #undef UM_DARK
+    for (int i = 0; i < n; i++)
+        if (seen[i])
+            memset(px + (size_t)i * 4, 0, 4);
+    free(stack);
+    free(seen);
+}
 
 const unsigned char *um_icon(long spr_idx, int *w, int *h)
 {
@@ -67,6 +188,8 @@ const unsigned char *um_icon(long spr_idx, int *w, int *h)
             if ((q[3] != 0) && (q[0] * 3 + q[1] * 6 + q[2] < 200))
                 q[3] = 0;
         }
+        if (um_icon_frameless(spr_idx))
+            um_icon_cut_frame(px, spr->SWidth, spr->SHeight);
         /* (cropped to the picture: the sprite stands where it goes in the panel's frame, with room round it, and a
            near-black drop shadow down and to the right, which is not counted, so the picture itself is centred) */
         const int sw = spr->SWidth, sh = spr->SHeight;
@@ -110,6 +233,52 @@ void um_icon_draw(struct UiCanvas *c, long spr_idx, float x0, float y0, float x1
     const int dw = max(1, (int)((float)iw * fit)), dh = max(1, (int)((float)ih * fit));
     const int dx = (int)floorf((x0 + x1 - (float)dw) * 0.5f + 0.5f), dy = (int)floorf((y0 + y1 - (float)dh) * 0.5f + 0.5f);
     ui_image_gain(c, dx, dy, dw, dh, icon, iw, ih, gain);
+}
+
+/** One thick stroke A-B-C (a mitred bend at B) as an outline, and round dots at A and C. */
+static void um_tick_shape(struct UiCanvas *c, const float *p, float t, UiColour col)
+{
+    float n[2][2];
+    for (int s = 0; s < 2; s++)
+    {
+        const float dx = p[2 * s + 2] - p[2 * s], dy = p[2 * s + 3] - p[2 * s + 1];
+        const float len = max(0.001f, sqrtf(dx * dx + dy * dy));
+        n[s][0] = -dy / len * t * 0.5f;
+        n[s][1] = dx / len * t * 0.5f;
+    }
+    /* the bend's mitre: the two offset lines meet at B + m */
+    float mx = n[0][0] + n[1][0], my = n[0][1] + n[1][1];
+    const float dot = (mx * n[0][0] + my * n[0][1]);
+    const float h2 = n[0][0] * n[0][0] + n[0][1] * n[0][1];
+    if (dot > 0.0001f)
+    {
+        mx *= h2 / dot;
+        my *= h2 / dot;
+    }
+    const float xy[12] = {
+        p[0] + n[0][0], p[1] + n[0][1], p[2] + mx, p[3] + my, p[4] + n[1][0], p[5] + n[1][1],
+        p[4] - n[1][0], p[5] - n[1][1], p[2] - mx, p[3] - my, p[0] - n[0][0], p[1] - n[0][1]};
+    const int counts[1] = {6};
+    ui_fill_path(c, xy, counts, 1, col);
+    const float r = t * 0.5f;
+    ui_fill_rrect(c, p[0] - r, p[1] - r, p[0] + r, p[1] + r, r, col, col, false);
+    ui_fill_rrect(c, p[4] - r, p[5] - r, p[4] + r, p[5] + r, r, col, col, false);
+}
+
+void um_tick(struct UiCanvas *c, float cx, float cy, float size, TbBool hot, TbBool pressed)
+{
+    const float s = size, ox = cx - s * 0.5f, oy = cy - s * 0.5f + (pressed ? s * 0.04f : 0.0f);
+    const float t = max(2.0f, s * 0.15f);
+    const float p[6] = {ox + s * 0.17f, oy + s * 0.54f, ox + s * 0.41f, oy + s * 0.77f, ox + s * 0.85f, oy + s * 0.25f};
+    const float sh = max(1.0f, s * 0.045f);
+    const float ps[6] = {p[0] + sh, p[1] + sh * 1.4f, p[2] + sh, p[3] + sh * 1.4f, p[4] + sh, p[5] + sh * 1.4f};
+    um_tick_shape(c, ps, t * 1.15f, UIC(0, 0, 0, 120));
+    const UiColour base = pressed ? UIC(176, 120, 44, 255) : (hot ? UIC(255, 196, 92, 255) : UIC(232, 164, 64, 255));
+    um_tick_shape(c, p, t, base);
+    /* a lighter core along the stroke: molten metal, lit from above */
+    const float lift = t * 0.16f;
+    const float pc[6] = {p[0], p[1] - lift, p[2], p[3] - lift, p[4], p[5] - lift};
+    um_tick_shape(c, pc, t * 0.42f, pressed ? UIC(222, 168, 92, 200) : (hot ? UIC(255, 238, 186, 235) : UIC(255, 222, 150, 215)));
 }
 
 float um_window_margin(const struct UmStyle *st)
@@ -492,9 +661,15 @@ void um_host_show(struct UmHost *h, int x, int y)
         return;
     if (um_dumping())
     {
-        if ((x != h->shown_x) || (y != h->shown_y))
-            SYNCLOG("UI paint: %s_%lu shown at %d,%d (%dx%d) on %dx%d", (h->name != NULL) ? h->name : "window", h->paints, x, y,
-                c->w, c->h, (int)MyScreenWidth, (int)MyScreenHeight);
+        /* (logged again each second while it stays shown, with the clock as the menu tests' screenshots name it:
+         *  a tool can tell which canvases were on screen at a screenshot) */
+        const unsigned long now = (unsigned long)LbTimerClock();
+        if ((x != h->shown_x) || (y != h->shown_y) || (now - h->shown_ms >= 1000))
+        {
+            SYNCLOG("UI paint: %s_%lu shown at %d,%d (%dx%d) on %dx%d, t=%lu", (h->name != NULL) ? h->name : "window", h->paints,
+                x, y, c->w, c->h, (int)MyScreenWidth, (int)MyScreenHeight, now % 100000);
+            h->shown_ms = now;
+        }
         h->shown_x = x;
         h->shown_y = y;
         return;

@@ -22,6 +22,7 @@
 #include <lualib.h>
 #include "lua_api_sound.h"
 #include "sound_manager.h"
+#include "lvl_script.h"
 #include "bflib_sound.h"
 #include "post_inc.h"
 
@@ -171,6 +172,7 @@ int lua_PlayMusic(lua_State* L) {
         // Track number
         int track = luaL_checkinteger(L, 1);
         success = sound_manager_play_music(track);
+        script_music_changed((short)track, NULL); /* joined machines (D39) */
     } else {
         // File path - TODO: Implement play_music_file() wrapper
         // const char* filepath = luaL_checkstring(L, 1);
@@ -194,6 +196,7 @@ int lua_PlayMusic(lua_State* L) {
  */
 int lua_StopMusic(lua_State* L) {
     sound_manager_stop_music();
+    script_music_changed(0, NULL); /* joined machines (D39) */
     return 0;
 }
 

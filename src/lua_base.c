@@ -23,6 +23,7 @@
 #include "config_trapdoor.h"
 #include "config_crtrstates.h"
 
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -85,7 +86,7 @@ static void disable_lua_functions(lua_State *L)
 
     lua_blacklist(L, "package", "loadlib");
 
-    if (game.game_kind != GKind_MultiGame) {
+    if (!world_rule_stock_multiplayer()) { /* (D71, a rule) */
         return;
     }
     const char *disabled_os_functions[] = {"time", "date", "clock"};

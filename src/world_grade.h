@@ -28,6 +28,11 @@ struct WorldGrade {
 
 /** Game thread, once a frame: the grade for the camera's ground now. */
 void world_grade_current(struct WorldGrade *out);
+/** Server, each turn: the biome under each keeper's view, for joined games (whose own generator isn't the world's). */
+void world_grade_server_turn(void);
+/** The biome the grade was last set by on a joined game (its server's biome under the view): -2 none yet, -1 none
+ *  there. For the rule tests (world_ruletest.c). */
+int world_grade_biome_used(void);
 /** The heat shimmer (keeperfx.cfg HEAT_SHIMMER): out[block] = 1 for each texture block a lava cube uses (cubes.cfg
  *  Properties = LAVA; lava floors use the same blocks), for the first count blocks. Works in any level. */
 void world_grade_heat_tiles(unsigned char *out, int count);

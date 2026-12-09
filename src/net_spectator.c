@@ -36,7 +36,10 @@
 #include "server_admin.h"
 #include "net_anticheat.h"
 #include "thing_list.h"
+#include "thing_data.h"
+#include "creature_control.h"
 #include "chat_box.h"
+#include "builtin_server.h"
 #include "post_inc.h"
 
 #define THIN_JOIN_LOAD_MS 120000
@@ -401,8 +404,49 @@ static void start_spectating(PlayerNumber camera_player_number);
 
 /** Dedicated server: the host plays no keeper. It watches as an observer, and its keeper (the world's first start)
  *  becomes a free seat for the first player who joins. */
+/** Floating spirits nobody controls (2026-12-09): a dedicated server's own user used to get the level's heart zoom, and
+ *  its spirit stayed with the world's first keeper once the host watched, saved with the world and counted as one of
+ *  that keeper's creatures (raids came for a dungeon of Imps alone with two Tunnellers). A spectator creature that no
+ *  joined user controls is let go here, the host's own with it; game_loop.c gives the host no zoom any more. */
+static void release_stray_spectators(void)
+{
+    int gone = 0;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    ThingIndex i = slist->index;
+    long guard = 0;
+    while ((i != 0) && (guard++ <= (long)slist->count))
+    {
+        struct Thing *thing = thing_get(i);
+        if (thing_is_invalid(thing))
+            break;
+        i = thing->next_of_class;
+        struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if (creature_control_invalid(cctrl) || !flag_is_set(cctrl->creature_state_flags, TF2_Spectator))
+            continue;
+        TbBool held = false;
+        for (NetUserId u = SERVER_ID + 1; (u < MAX_NET_USERS) && !held; u++)
+            held = user_present(u) && (get_user_state(u)->controlled_thing_idx == thing->index);
+        if (held)
+            continue;
+        struct UserState *host = get_user_state(SERVER_ID);
+        if (!user_state_invalid(host) && (host->controlled_thing_idx == thing->index))
+        {
+            host->controlled_thing_idx = 0;
+            host->controlled_thing_creatrn = 0;
+        }
+        SYNCLOG("Server: a %s of player %d that nobody controls (index %d, made at turn %ld) is let go",
+            thing_model_name(thing), (int)thing->owner, (int)thing->index, (long)thing->creation_turn);
+        thing->alloc_flags &= ~TAlF_IsControlled;
+        delete_thing_structure(thing, 0);
+        gone++;
+    }
+    if (gone > 0)
+        SYNCLOG("Server: %d floating spirits nobody controlled are gone", gone);
+}
+
 void network_host_become_observer(void)
 {
+    release_stray_spectators();
     const PlayerNumber camera = my_player_number;
     struct PlayerInfo *player = get_player(camera);
     set_net_user_player_number(SERVER_ID, PLAYER_NONE);
@@ -763,6 +807,15 @@ static void thin_seat_joiners(void)
             /* its solo dungeon; or a new player (a free seat: one with a dungeon standing will do, as the first start of a
                dedicated server) */
             seat = thin_own_seat(token, spectator->name, false, &returning);
+            if ((seat == PLAYER_NONE) && (builtin_server_owner_user() < 0)) {
+                /* single player's built-in server (Option B): its owner plays the loaded save's own keeper, as before */
+                const int own = builtin_server_owner_seat();
+                if ((own >= 0) && (own < PLAYERS_COUNT) && player_exists(get_player(own))) {
+                    seat = (PlayerNumber)own;
+                    returning = true;
+                    SYNCLOG("Server: %s owns this built-in server: it takes the save's own keeper, player %d", spectator->name, own);
+                }
+            }
             if (seat == PLAYER_NONE) {
                 seat = thin_free_seat(false, PLAYER_NONE);
             }
@@ -840,6 +893,7 @@ static void thin_seat_joiners(void)
         }
         world_set_seat_token(seat, token);
         seat_spectator(spectator_id, user);
+        builtin_server_child_user_joined(user); /* (the first: the built-in server's owner) */
         if (!renamed_here)
             world_seats_rename(token, netstate.users[user].name); /* its other seat takes the name it plays under now */
         if (returning && (get_player(seat)->victory_state == VicS_LostLevel) && !world_seat_is_coop(seat)

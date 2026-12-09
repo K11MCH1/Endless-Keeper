@@ -55,6 +55,7 @@
 #include "game_legacy.h"
 #include "keeperfx.hpp"
 #include "player_instances.h"
+#include "sounds.h"
 #include "packets.h"
 #include "world_colours.h"
 #include "world_stream.h"
@@ -1288,9 +1289,9 @@ short imp_drops_gold(struct Thing *spdigtng)
     }
     else
     {
-        if (user_controls_thing(get_local_user(), spdigtng, UCT_Direct | UCT_Other))
+        if (user_controls_thing(ANY_USER, spdigtng, UCT_Direct | UCT_Other)) /* (any user's: a joined player's too; 2026-12-07, D17) */
         {
-            play_non_3d_sample(snd_refusal);
+            play_player_sample(spdigtng->owner, snd_refusal);
             internal_set_thing_state(spdigtng, state);
             return 1;
         }

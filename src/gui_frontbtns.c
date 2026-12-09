@@ -368,6 +368,8 @@ void gui_round_glass_background(struct GuiMenu *gmnu)
     SYNCDBG(19,"Starting");
     if (world_ui_textbox_draw(gmnu)) /* endless, the modern look: the message box in glass, a scroll bar for its arrows */
         return;
+    if (world_ui_battlebox_draw(gmnu)) /* (and the combat box) */
+        return;
     int fade_h;
     int i;
     fade_h = 0;

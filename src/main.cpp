@@ -53,6 +53,7 @@
 #include "custom_sprites.h"
 #include "version.h"
 #include "front_simple.h"
+#include "front_scenery.h"
 #include "frontend.h"
 #include "front_input.h"
 #include "frontmenu_net.h"
@@ -157,10 +158,14 @@
 #include "world_attract.h"
 #include "world_stream.h"
 #include "world_menu.h"
+#include "world_game_menu.h"
 #include "server_admin.h"
 #include "net_diag.h"
 #include "net_portforward.h"
 #include "ek_handover.h"
+#include "local_ui.h"
+#include "builtin_server.h"
+#include "lag_watch.h"
 #include "post_inc.h"
 
 #ifdef _MSC_VER
@@ -466,6 +471,12 @@ short setup_game(void)
       world_attract_mark("intro");
       display_loading_screen();
       world_attract_mark("loading screen");
+      /* endless (2026-12-08): the main menu's live background loads behind the loading screen while the game does */
+      if (!flag_is_set(start_params.operation_flags, GOF_SingleLevel) && !(game_flags2 & (GF2_Connect | GF2_Server)))
+      {
+          front_scenery_prestart();
+          world_game_menu_prewarm(); /* (Windows takes ~260 ms for the screen's modes: here, not at the Game Menu) */
+      }
   }
   LbDataFreeAll(legal_load_files);
 
@@ -474,6 +485,7 @@ short setup_game(void)
       if ( !initial_setup() )
         result = 0;
       world_attract_mark("data files");
+      lag_watch_memory_mark("startup, after the data files"); /* (KFX_MEM_MARKS) */
   }
 
   if (result == 1)
@@ -488,11 +500,21 @@ short setup_game(void)
   {
       init_keeper();
       world_attract_mark("init_keeper");
-      set_gamma(settings.gamma_correction, 0);
+      /* endless (2026-12-08): the main menu's background world (this game's own hidden copy) at the game's default
+         gamma, whatever the player's setting (the user: "the background game is too light. Set the gamma/lighting
+         to the default"). The setting itself stays as it is: the copy shares the settings file. */
+      if (world_attract_scenery())
+      {
+          const unsigned short own_gamma = settings.gamma_correction;
+          set_gamma(0, 0);
+          settings.gamma_correction = own_gamma;
+      } else
+          set_gamma(settings.gamma_correction, 0);
       set_music_volume(settings.music_volume);
       SetSoundMasterVolume(settings.sound_volume);
       setup_mesh_randomizers();
       setup_stuff();
+      lag_watch_memory_mark("startup, set up"); /* (KFX_MEM_MARKS) */
   }
 
   return result;
@@ -697,7 +719,14 @@ void reset_gui_based_on_player_mode(void)
 {
     struct UserState* ustate = get_local_user_state();
     struct PlayerInfo *player = get_my_player();
-    if (get_user_view_type(get_my_user()) == PVT_CreatureContrl)
+    /* The heart zoom's spectator creature is no possession: menus made during the zoom (a joined game whose keyframe
+       came in the zoom its seat starts; a video change during a level's start) get the top view's panel, put away until
+       the zoom ends, as a level start has it. They got the first-person menu, and the joined game kept it without its
+       side panel (2026-12-08). */
+    const struct UserState *mine = get_user_state(get_my_user());
+    const TbBool heart_zoom = !user_state_invalid(mine) && (mine->instance_num == PI_HeartZoom);
+    const unsigned char view = heart_zoom ? (unsigned char)PVT_DungeonTop : get_user_view_type(get_my_user());
+    if (view == PVT_CreatureContrl)
     {
         turn_on_menu(vid_change_query_menu);
         if (player->victory_state == VicS_LostLevel)
@@ -705,7 +734,7 @@ void reset_gui_based_on_player_mode(void)
             turn_off_query_menus();
         }
     }
-    else if (get_user_view_type(get_my_user()) == PVT_CreaturePasngr)
+    else if (view == PVT_CreaturePasngr)
     {
         turn_on_menu(vid_change_query_menu);
         turn_off_query_menus();
@@ -733,6 +762,8 @@ void reset_gui_based_on_player_mode(void)
         {
             turn_on_menu(GMnu_ROOM);
         }
+        if (heart_zoom)
+            toggle_status_menu(0); /* (the zoom's end brings it back: local_ui.c, ui_view_changed) */
     }
     set_gui_visible(local_state.show_gui || !observer_is_active());
 }
@@ -904,6 +935,7 @@ void reinit_level_after_load(void)
     rederive_local_state();
     update_panel_colors();
     reset_postal_instance_cache();
+    local_ui_adopt(); /* the loaded game's view and instances are the screen's starting point (local_ui.c) */
 }
 
 // used on resync and on every rewind turn. Must be cheap!
@@ -1129,6 +1161,9 @@ void clear_game(void)
     SYNCDBG(6,"Starting");
     clear_game_for_summary();
     game.music_track = 0;
+    game.script_music_changes = 0; /* (the level script's music for joined machines: D39) */
+    game.script_music_track = 0;
+    game.script_music_name[0] = '\0';
     clear_map();
     clear_computer();
     clear_script();
@@ -1358,6 +1393,7 @@ void process_objective_with_icon(const char *msg_text, PlayerNumber plyr_idx, Tb
     struct PlayerInfo *player = get_player(plyr_idx);
     find_map_location_coords(target, &x, &y, plyr_idx, __func__);
     set_level_objective(player->id_number, msg_text);
+    level_first_objective_note(msg_text); /* (a keeper who joins later gets it: world_stream.c seats_joined, D73) */
     display_objectives_with_icon(player->id_number, x, y, icon_idx);
 }
 
@@ -1410,7 +1446,7 @@ short complete_level(struct PlayerInfo *player)
 
 static void set_mouse_light(NetUserId user, TbBool valid, struct Coord3d pos)
 {
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: D27 */
     {
         /* a thin client: the lights are the server's (game.lish and the light lists come with its state); changing them
        here linked lights into lists the server's state then overwrote, until a list ran in a circle and the game froze
@@ -1465,7 +1501,7 @@ void update_local_mouse_light(void)
 
     NetUserId user = get_local_user();
     set_mouse_light(user, valid, pos);
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: D27 */
         return; /* (the light is the server's) */
 
     const int idx = get_user_state(user)->cursor_light_idx;
@@ -2010,6 +2046,17 @@ static short process_command_line(unsigned short argc, char *argv[])
       else if (strcasecmp(parstr,"seed") == 0)
       {
           world_set_next_seed(pr2str);
+          narg++;
+      }
+      else if (strcasecmp(parstr,"builtin") == 0)
+      {
+          /* single player's built-in server (Option B, builtin_server.c): a dedicated server for one owner, on this
+             computer only, hidden */
+          netstate_set_dedicated(true);
+          LbErrorParachuteQuiet(true);
+          builtin_server_child_configure(pr2str);
+          wnet_hub_off = true;
+          /* (its splash screens: process_cmdline_overrides, after the cfg's STARTUP has set them) */
           narg++;
       }
       else if (strcasecmp(parstr,"attract") == 0)

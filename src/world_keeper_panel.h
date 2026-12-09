@@ -6,7 +6,8 @@
  * @par Purpose:
  *     The user's mockup, 2026-11-19: three tabs (Profile, Upgrades, Social). Profile: the keeper's name, a portrait,
  *     its level with the XP bar, its statistics (Time Played, Keepers Defeated, Hearts Lost, Heroes Killed, Creatures
- *     Killed, Longest Distance Dug), Migrate Dungeon, Reset Dungeon and its rank among the keepers of the world.
+ *     Killed, Longest Distance Dug), Migrate Dungeon and its rank among the keepers of the world (Reset Dungeon was taken
+ *     out on 2026-12-09).
  *     Upgrades opens the Pentagram's screen, Social the Social screen (2026-12-01); from the Social screen the panel
  *     shows another player's Profile, with only Exit.
  */

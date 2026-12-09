@@ -32,7 +32,9 @@
 #include "bflib_netsession.h"
 #include "ver_defs.h"
 #include "net_portforward.h"
+#include "net_diag.h"
 #include "net_secure.h"
+#include "config.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -68,6 +70,13 @@ TbBool wnet_hub_off = false;
                                   the same computer hosts on the next free port: bflib_enet.cpp HOST_PORT_TRIES) */
 #define LAN_FORGET_MS     7000
 #define LAN_MAX           16
+/* worlds added by hand (2026-12-07): asked with a FIND of their own, its number marked so that the answer isn't taken
+   for a world on this network (FAV_SEQ_BIT, the world's place in the list from bit 20) */
+#define FAV_MAX           32
+#define FAV_FNAME         "favourite_worlds.txt"
+#define FAV_SEQ_BIT       0x80000000u
+#define FAV_GRACE_MS      3000  /* asked this long without an answer (or its name not found): offline */
+#define FAV_RESOLVE_MS    30000 /* a name that wasn't found is looked up again after this */
 
 #ifdef KFX_ANDROID
 /* the phone's trusted CAs, a PEM file the launcher writes before each start (--ca-bundle): the engine's OpenSSL has
@@ -337,6 +346,11 @@ static struct {
     int chat_count;
     unsigned long chat_serial;
     char status[160];
+    /* the hub's worlds as it sent them (the list, servers[], is made from them, the worlds on this network and the
+       worlds added by hand: menu_rebuild) */
+    struct WnetServer hub[WNET_SERVERS_MAX];
+    int hub_count;
+    uint32_t fav_round;
     /* the party (names as the hub gives them; "" for none) */
     char party[WNET_NAME_MAX];
     uint64_t party_key;          /* its key from the hub (0: an older hub): both players give it to the world they join */
@@ -390,34 +404,351 @@ static int menu_ping_slot(const char *host, int port)
     return -1;
 }
 
-/** The worlds found on this network go after the hub's (one the hub lists by title and port isn't added again). */
-static void menu_merge_lan(void)
+/* Worlds added by hand (the World List's Add World, 2026-12-07). Kept apart from the menu's state (which starts afresh
+   each time the list opens): read from the save folder when the list opens, written when one is added, deleted or
+   learns its name. */
+static struct {
+    int count;
+    struct {
+        char host[WNET_HOST_MAX];
+        int port;
+        char name[WNET_TITLE_MAX]; /* "" until it has answered once: "Unknown World" */
+        ENetAddress addr;
+        char ip[WNET_HOST_MAX];    /* addr as text: an answer must come from it */
+        int resolved;              /* 0 not looked up yet, 1 found, -1 not found (looked up again later) */
+        Uint32 resolved_at;
+        Uint32 asked;              /* the first ask since the list opened (0: none) */
+        Uint32 sent;               /* the last ask */
+        Uint32 seen;               /* the last answer (0: none since the list opened) */
+        TbBool told_online;        /* (the log says when it comes online and goes) */
+        int players, max, ping_ms;
+    } w[FAV_MAX];
+} FAV;
+
+/** "host", "host:port", "[IPv6]:port" or a bare IPv6 address: its host and port (5556 when none). */
+static TbBool fav_parse(const char *address, char *host, size_t size, int *port)
+{
+    while ((*address == ' ') || (*address == '\t'))
+        address++;
+    char a[WNET_HOST_MAX + 16];
+    snprintf(a, sizeof(a), "%s", address);
+    for (size_t n = strlen(a); (n > 0) && ((unsigned char)a[n - 1] <= ' '); n--)
+        a[n - 1] = '\0';
+    *port = LAN_GAME_PORT;
+    const char *h = a;
+    char *colon = strchr(a, ':');
+    if (a[0] == '[')
+    {
+        char *end = strchr(a, ']');
+        if (end == NULL)
+            return false;
+        *end = '\0';
+        h = a + 1;
+        if (end[1] == ':')
+            *port = atoi(end + 2);
+        else if (end[1] != '\0')
+            return false;
+    } else if ((colon != NULL) && (strchr(colon + 1, ':') == NULL))
+    {
+        *colon = '\0';
+        *port = atoi(colon + 1);
+    }
+    if ((h[0] == '\0') || (*port <= 0) || (*port > 65535) || (strlen(h) >= size))
+        return false;
+    for (const char *p = h; *p != '\0'; p++)
+        if ((unsigned char)*p <= ' ')
+            return false;
+    if (strchr(h, ':') != NULL)
+    {
+        /* an IPv6 address (2026-12-09, audit 11-5): the list's names are looked up, and its worlds asked, over IPv4
+           only, so one stayed "offline" for good; not taken until IPv6 is (an IPv4 address or a name is) */
+        LbNetLog("World list: %s is an IPv6 address: the list asks worlds over IPv4 only\n", h);
+        return false;
+    }
+    snprintf(host, size, "%s", h);
+    return true;
+}
+
+static void fav_save(void)
+{
+    char path[320];
+    FILE *f = fopen(save_folder_file(FAV_FNAME, path, sizeof(path)), "w");
+    if (f == NULL)
+    {
+        LbNetLog("World list: can't write %s\n", path);
+        return;
+    }
+    for (int k = 0; k < FAV.count; k++)
+    {
+        if (strchr(FAV.w[k].host, ':') != NULL)
+            fprintf(f, "[%s]:%d\t%s\n", FAV.w[k].host, FAV.w[k].port, FAV.w[k].name);
+        else
+            fprintf(f, "%s:%d\t%s\n", FAV.w[k].host, FAV.w[k].port, FAV.w[k].name);
+    }
+    fclose(f);
+}
+
+static void fav_load(void)
+{
+    memset(&FAV, 0, sizeof(FAV));
+    char path[320];
+    FILE *f = fopen(save_folder_file(FAV_FNAME, path, sizeof(path)), "r");
+    if (f == NULL)
+        return;
+    char line[WNET_HOST_MAX + WNET_TITLE_MAX + 32];
+    while ((fgets(line, sizeof(line), f) != NULL) && (FAV.count < FAV_MAX))
+    {
+        line[strcspn(line, "\r\n")] = '\0';
+        if ((line[0] == '#') || (line[0] == '\0'))
+            continue;
+        char *tab = strchr(line, '\t');
+        const char *name = "";
+        if (tab != NULL)
+        {
+            *tab = '\0';
+            name = tab + 1;
+        }
+        int port = 0;
+        if (!fav_parse(line, FAV.w[FAV.count].host, sizeof(FAV.w[FAV.count].host), &port))
+            continue;
+        FAV.w[FAV.count].port = port;
+        snprintf(FAV.w[FAV.count].name, sizeof(FAV.w[FAV.count].name), "%s", name);
+        FAV.count++;
+    }
+    fclose(f);
+    LbNetLog("World list: %d worlds added by hand (%s)\n", FAV.count, path);
+}
+
+static TbBool fav_online(int k)
+{
+    return (FAV.w[k].seen != 0) && ((int32_t)(now_ms() - FAV.w[k].seen) < LAN_FORGET_MS);
+}
+
+/** Offline: its name wasn't found, or it was asked a while ago and hasn't answered for a while. (Before that it is
+ *  neither: the list shows it as not known yet, and a join is tried.) */
+static TbBool fav_offline(int k)
+{
+    if (fav_online(k))
+        return false;
+    return (FAV.w[k].resolved < 0) || ((FAV.w[k].asked != 0) && ((int32_t)(now_ms() - FAV.w[k].asked) >= FAV_GRACE_MS));
+}
+
+static int fav_at(const char *host, int port)
+{
+    for (int k = 0; k < FAV.count; k++)
+        if ((FAV.w[k].port == port) && ((SDL_strcasecmp(FAV.w[k].host, host) == 0) || (strcmp(FAV.w[k].ip, host) == 0)))
+            return k;
+    return -1;
+}
+
+static void fav_row(int k, struct WnetServer *sv)
+{
+    memset(sv, 0, sizeof(*sv));
+    snprintf(sv->id, sizeof(sv->id), "fav");
+    snprintf(sv->title, sizeof(sv->title), "%s", (FAV.w[k].name[0] != '\0') ? FAV.w[k].name : "Unknown World");
+    snprintf(sv->host, sizeof(sv->host), "%s", FAV.w[k].host);
+    sv->port = FAV.w[k].port;
+    sv->fav = k + 1;
+    const TbBool online = fav_online(k);
+    sv->offline = fav_offline(k);
+    sv->players = online ? FAV.w[k].players : 0;
+    sv->max = online ? FAV.w[k].max : 0;
+    sv->ping_ms = online ? FAV.w[k].ping_ms : -1;
+}
+
+/** The list as the menu shows it: the worlds the player added first, then the worlds on this network, then the
+ *  hub's. A world is listed once: a hub's or this network's row at an added world's address is that world's. A world
+ *  both on this network and on the hub keeps the hub's row (a party enters a world by the hub's name for it), among
+ *  this network's, but from here it is joined on this network (lan_host): its internet address works only through the
+ *  router's port forward, and from inside the network not on every router (2026-11-14: a party could not enter the
+ *  server in its own house). */
+static void menu_rebuild(void)
 {
     int n = 0;
-    for (int s = 0; s < WM.server_count; s++)
-        if (strcmp(WM.servers[s].id, "lan") != 0)
-            WM.servers[n++] = WM.servers[s];
-    WM.server_count = n;
-    for (int s = 0; s < WM.server_count; s++)
-        WM.servers[s].lan_host[0] = '\0';
-    for (int k = 0; (k < WM.lan_count) && (WM.server_count < WNET_SERVERS_MAX); k++)
+    TbBool hub_used[WNET_SERVERS_MAX];
+    memset(hub_used, 0, sizeof(hub_used));
+    for (int k = 0; (k < FAV.count) && (n < WNET_SERVERS_MAX); k++)
+        fav_row(k, &WM.servers[n++]);
+    const int favs = n;
+    for (int k = 0; (k < WM.lan_count) && (n < WNET_SERVERS_MAX); k++)
     {
         const struct WnetServer *l = &WM.lan[k].sv;
-        TbBool listed = false;
-        for (int s = 0; (s < WM.server_count) && !listed; s++)
+        if (fav_at(l->host, l->port) >= 0)
+            continue;
+        /* an added world by its internet address that answered with this name and port: joined here */
+        TbBool taken = false;
+        for (int f = 0; (f < favs) && !taken; f++)
         {
-            listed = (WM.servers[s].port == l->port) && ((strcmp(WM.servers[s].host, l->host) == 0) ||
-                (strcmp(WM.servers[s].title, l->title) == 0));
-            /* The hub's row stays (a party enters a world by the hub's name for it), but from here the world is
-               joined on this network: its internet address works only through the router's port forward, and from
-               inside the network not on every router (2026-11-14: a party could not enter the server in its own
-               house). */
-            if (listed && (strcmp(WM.servers[s].host, l->host) != 0))
-                snprintf(WM.servers[s].lan_host, sizeof(WM.servers[s].lan_host), "%s", l->host);
+            struct WnetServer *sv = &WM.servers[f];
+            taken = !sv->offline && (sv->port == l->port) && (FAV.w[f].name[0] != '\0') && (strcmp(FAV.w[f].name, l->title) == 0);
+            if (taken)
+                snprintf(sv->lan_host, sizeof(sv->lan_host), "%s", l->host);
         }
-        if (!listed)
-            WM.servers[WM.server_count++] = *l;
+        if (taken)
+            continue;
+        int h = 0;
+        while ((h < WM.hub_count) && !((WM.hub[h].port == l->port) &&
+            ((strcmp(WM.hub[h].host, l->host) == 0) || (strcmp(WM.hub[h].title, l->title) == 0))))
+            h++;
+        if (h < WM.hub_count)
+        {
+            hub_used[h] = true;
+            WM.servers[n] = WM.hub[h];
+            WM.servers[n].lan_host[0] = '\0';
+            if (strcmp(WM.hub[h].host, l->host) != 0)
+                snprintf(WM.servers[n].lan_host, sizeof(WM.servers[n].lan_host), "%s", l->host);
+            n++;
+        } else
+            WM.servers[n++] = *l;
     }
+    for (int h = 0; (h < WM.hub_count) && (n < WNET_SERVERS_MAX); h++)
+    {
+        if (hub_used[h] || (fav_at(WM.hub[h].host, WM.hub[h].port) >= 0))
+            continue;
+        WM.servers[n] = WM.hub[h];
+        WM.servers[n].lan_host[0] = '\0';
+        n++;
+    }
+    WM.server_count = n;
+}
+
+/** A ping's answer at host:port (ms -1: none came; players, max < 0: as they were), in the list and in the rows it is
+ *  made from. */
+static void menu_ping_result(const char *host, int port, int ms, int players, int max)
+{
+    struct WnetServer *sets[2] = {WM.servers, WM.hub};
+    const int counts[2] = {WM.server_count, WM.hub_count};
+    for (int t = 0; t < 2; t++)
+    {
+        for (int s = 0; s < counts[t]; s++)
+        {
+            struct WnetServer *sv = &sets[t][s];
+            if ((sv->fav > 0) || (sv->port != port) || (strcmp(sv->host, host) != 0))
+                continue;
+            sv->ping_ms = ms;
+            if (players >= 0)
+                sv->players = players; /* fresher than the hub's */
+            if (max >= 0)
+                sv->max = max;
+        }
+    }
+    for (int k = 0; k < WM.lan_count; k++)
+        if ((WM.lan[k].sv.port == port) && (strcmp(WM.lan[k].sv.host, host) == 0))
+            WM.lan[k].sv.ping_ms = ms;
+}
+
+/** An added world's answer to its own ask (seq: FAV_SEQ_BIT, its place, the round): its name, players and seats. */
+static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned char *buf)
+{
+    const int k = (int)((seq >> 20) & 0x7FF);
+    if ((k >= FAV.count) || (FAV.w[k].resolved <= 0) || (from->port != FAV.w[k].addr.port) ||
+        !enet_address_equal_host(from, &FAV.w[k].addr))
+        return; /* (an answer to an ask from before a world was deleted: its place is another's now) */
+    char title[WNET_TITLE_MAX];
+    snprintf(title, sizeof(title), "%s", (const char *)buf + 16);
+    FAV.w[k].players = buf[12];
+    FAV.w[k].max = buf[13];
+    FAV.w[k].ping_ms = (FAV.w[k].sent != 0) ? (int)(now_ms() - FAV.w[k].sent) : -1;
+    FAV.w[k].seen = now_ms();
+    if (FAV.w[k].seen == 0)
+        FAV.w[k].seen = 1;
+    if (!FAV.w[k].told_online)
+    {
+        FAV.w[k].told_online = true;
+        LbNetLog("World list: %s:%d (added by hand) is online: \"%s\"\n", FAV.w[k].host, FAV.w[k].port, title);
+    }
+    if ((title[0] != '\0') && (strcmp(title, FAV.w[k].name) != 0))
+    {
+        /* the user: "Once it is online the World name changes to its actual name" */
+        snprintf(FAV.w[k].name, sizeof(FAV.w[k].name), "%s", title);
+        fav_save();
+    }
+    menu_rebuild();
+}
+
+/** Each round: every added world asked for its name and players (its address looked up first), and the list made
+ *  again (one that stopped answering is greyed). */
+static void fav_round(void)
+{
+    WM.fav_round++;
+    for (int k = 0; k < FAV.count; k++)
+    {
+        if ((FAV.w[k].resolved == 0) || ((FAV.w[k].resolved < 0) && ((int32_t)(now_ms() - FAV.w[k].resolved_at) >= FAV_RESOLVE_MS)))
+        {
+            FAV.w[k].resolved = (enet_address_set_host(&FAV.w[k].addr, ENET_ADDRESS_TYPE_IPV4, FAV.w[k].host) == 0) ? 1 : -1;
+            FAV.w[k].addr.port = (enet_uint16)FAV.w[k].port;
+            FAV.w[k].resolved_at = now_ms();
+            FAV.w[k].ip[0] = '\0';
+            if (FAV.w[k].resolved > 0)
+            {
+                if (enet_address_get_host_ip(&FAV.w[k].addr, FAV.w[k].ip, sizeof(FAV.w[k].ip)) < 0)
+                    FAV.w[k].ip[0] = '\0';
+                else if (strncmp(FAV.w[k].ip, "::ffff:", 7) == 0)
+                    memmove(FAV.w[k].ip, FAV.w[k].ip + 7, strlen(FAV.w[k].ip + 7) + 1);
+            } else
+                LbNetLog("World list: %s (added by hand) can't be found\n", FAV.w[k].host);
+        }
+        if (FAV.w[k].told_online && !fav_online(k))
+        {
+            FAV.w[k].told_online = false;
+            LbNetLog("World list: %s:%d (added by hand) doesn't answer: offline\n", FAV.w[k].host, FAV.w[k].port);
+        }
+        if (FAV.w[k].resolved <= 0)
+            continue;
+        unsigned char req[12];
+        memcpy(req, FIND_MAGIC, 8);
+        const uint32_t seq = FAV_SEQ_BIT | ((uint32_t)k << 20) | (WM.fav_round & 0xFFFFFu);
+        memcpy(req + 8, &seq, 4);
+        ENetBuffer b = {.data = req, .dataLength = sizeof(req)};
+        FAV.w[k].sent = now_ms();
+        if (FAV.w[k].sent == 0)
+            FAV.w[k].sent = 1;
+        if (FAV.w[k].asked == 0)
+            FAV.w[k].asked = FAV.w[k].sent;
+        enet_socket_send(WM.udp, &FAV.w[k].addr, &b, 1);
+    }
+    menu_rebuild();
+}
+
+int wnet_menu_favourite_add(const char *address)
+{
+    char host[WNET_HOST_MAX];
+    int port = 0;
+    if ((address == NULL) || !fav_parse(address, host, sizeof(host), &port))
+    {
+        LbNetLog("World list: \"%s\" isn't an address (host or host:port)\n", (address != NULL) ? address : "");
+        return 0;
+    }
+    for (int k = 0; k < FAV.count; k++)
+        if ((FAV.w[k].port == port) && (SDL_strcasecmp(FAV.w[k].host, host) == 0))
+            return k + 1;
+    if (FAV.count >= FAV_MAX)
+    {
+        LbNetLog("World list: %d worlds are added by hand already: %s isn't\n", FAV_MAX, address);
+        return 0;
+    }
+    memset(&FAV.w[FAV.count], 0, sizeof(FAV.w[0]));
+    snprintf(FAV.w[FAV.count].host, sizeof(FAV.w[FAV.count].host), "%s", host);
+    FAV.w[FAV.count].port = port;
+    FAV.count++;
+    fav_save();
+    LbNetLog("World list: %s:%d added by hand\n", host, port);
+    WM.last_ping_round = now_ms() - PING_EVERY_MS; /* (asked at once) */
+    menu_rebuild();
+    return FAV.count;
+}
+
+TbBool wnet_menu_favourite_remove(int fav)
+{
+    const int k = fav - 1;
+    if ((k < 0) || (k >= FAV.count))
+        return false;
+    LbNetLog("World list: %s:%d (\"%s\") deleted from the worlds added by hand\n", FAV.w[k].host, FAV.w[k].port, FAV.w[k].name);
+    memmove(&FAV.w[k], &FAV.w[k + 1], sizeof(FAV.w[0]) * (size_t)(FAV.count - k - 1));
+    FAV.count--;
+    fav_save();
+    menu_rebuild();
+    return true;
 }
 
 static void menu_read_servers(const VALUE *msg)
@@ -426,13 +757,13 @@ static void menu_read_servers(const VALUE *msg)
     if (value_type(list) != VALUE_ARRAY)
         return;
     struct WnetServer old[WNET_SERVERS_MAX];
-    const int old_count = WM.server_count;
-    memcpy(old, WM.servers, sizeof(old));
-    WM.server_count = 0;
-    for (int i = 0; (i < (int)value_array_size(list)) && (WM.server_count < WNET_SERVERS_MAX); i++)
+    const int old_count = WM.hub_count;
+    memcpy(old, WM.hub, sizeof(old));
+    WM.hub_count = 0;
+    for (int i = 0; (i < (int)value_array_size(list)) && (WM.hub_count < WNET_SERVERS_MAX); i++)
     {
         const VALUE *s = value_array_get(list, i);
-        struct WnetServer *sv = &WM.servers[WM.server_count];
+        struct WnetServer *sv = &WM.hub[WM.hub_count];
         memset(sv, 0, sizeof(*sv));
         json_copy(sv->id, sizeof(sv->id), s, "id");
         json_copy(sv->title, sizeof(sv->title), s, "title");
@@ -446,9 +777,9 @@ static void menu_read_servers(const VALUE *msg)
         for (int k = 0; k < old_count; k++)
             if ((strcmp(old[k].host, sv->host) == 0) && (old[k].port == sv->port))
                 sv->ping_ms = old[k].ping_ms;
-        WM.server_count++;
+        WM.hub_count++;
     }
-    menu_merge_lan();
+    menu_rebuild();
 }
 
 static void menu_handle(const char *text, size_t len)
@@ -609,6 +940,14 @@ static void menu_pings(void)
         if ((n >= 19) && (memcmp(buf, FOUND_MAGIC, 8) == 0))
         {
             /* a world on this network: seq(4) players(1) max(1) port(2) title(0-terminated) */
+            uint32_t found_seq;
+            memcpy(&found_seq, buf + 8, 4);
+            buf[sizeof(buf) - 1] = 0;
+            if ((found_seq & FAV_SEQ_BIT) != 0)
+            {
+                fav_answer(found_seq, &from, buf); /* (a world added by hand, asked by itself) */
+                continue;
+            }
             struct WnetServer found;
             memset(&found, 0, sizeof(found));
             snprintf(found.id, sizeof(found.id), "lan");
@@ -648,7 +987,7 @@ static void menu_pings(void)
             }
             WM.lan[k].sv = found;
             WM.lan[k].seen = now_ms();
-            menu_merge_lan();
+            menu_rebuild();
             continue;
         }
         if ((n < 16) || (memcmp(buf, PONG_MAGIC, 8) != 0))
@@ -661,15 +1000,7 @@ static void menu_pings(void)
                 continue;
             const int ms = (int)(now_ms() - WM.pinged[i].sent);
             WM.pinged[i].sent = 0;
-            for (int s = 0; s < WM.server_count; s++)
-            {
-                if ((WM.servers[s].port == WM.pinged[i].port) && (strcmp(WM.servers[s].host, WM.pinged[i].host) == 0))
-                {
-                    WM.servers[s].ping_ms = ms;
-                    WM.servers[s].players = buf[12]; /* fresher than the hub's */
-                    WM.servers[s].max = buf[13];
-                }
-            }
+            menu_ping_result(WM.pinged[i].host, WM.pinged[i].port, ms, buf[12], buf[13]);
         }
     }
     /* requests, every 2 s */
@@ -685,23 +1016,37 @@ static void menu_pings(void)
         if (n != WM.lan_count)
         {
             WM.lan_count = n;
-            menu_merge_lan();
+            menu_rebuild();
         }
         unsigned char req[12];
         memcpy(req, FIND_MAGIC, 8);
         WM.find_seq++;
         memcpy(req + 8, &WM.find_seq, 4);
-        ENetAddress all;
-        if (enet_address_set_host_ip(&all, "255.255.255.255") == 0)
+        /* 255.255.255.255 leaves by one network only (Windows: the adapter with the lowest metric, often a VPN's such
+           as Radmin or Tailscale: 2026-12-08, a PC never found the phone's world beside it), so each network's own
+           broadcast address is asked too (the list read again every 30 s) */
+        static char bcasts[1 + 8][16];
+        static int bcast_count = 0;
+        static uint32_t bcast_read = 0;
+        if ((bcast_count == 0) || ((int32_t)(now_ms() - bcast_read) >= 30000))
         {
-            /* (test hook KFX_WORLD_LANPORT: the first port to ask, for test servers on other ports) */
-            static int first_port = 0;
-            if (first_port == 0)
-            {
-                const char *env = getenv("KFX_WORLD_LANPORT");
-                first_port = ((env != NULL) && (atoi(env) > 0) && (atoi(env) < 65536 - LAN_GAME_PORTS)) ? atoi(env) : LAN_GAME_PORT;
-            }
-            WM.find_sent = now_ms();
+            snprintf(bcasts[0], sizeof(bcasts[0]), "255.255.255.255");
+            bcast_count = 1 + net_ipv4_broadcasts(bcasts + 1, 8);
+            bcast_read = now_ms();
+        }
+        /* (test hook KFX_WORLD_LANPORT: the first port to ask, for test servers on other ports) */
+        static int first_port = 0;
+        if (first_port == 0)
+        {
+            const char *env = getenv("KFX_WORLD_LANPORT");
+            first_port = ((env != NULL) && (atoi(env) > 0) && (atoi(env) < 65536 - LAN_GAME_PORTS)) ? atoi(env) : LAN_GAME_PORT;
+        }
+        WM.find_sent = now_ms();
+        for (int a = 0; a < bcast_count; a++)
+        {
+            ENetAddress all;
+            if (enet_address_set_host_ip(&all, bcasts[a]) != 0)
+                continue;
             for (int k = 0; k < LAN_GAME_PORTS; k++)
             {
                 all.port = (enet_uint16)(first_port + k);
@@ -710,8 +1055,11 @@ static void menu_pings(void)
             }
         }
     }
+    fav_round();
     for (int s = 0; s < WM.server_count; s++)
     {
+        if (WM.servers[s].fav > 0)
+            continue; /* (its own ask measures its ping) */
         int i = menu_ping_slot(WM.servers[s].host, WM.servers[s].port);
         if (i < 0)
         {
@@ -728,7 +1076,7 @@ static void menu_pings(void)
         if (!WM.pinged[i].resolved)
             continue;
         if (WM.pinged[i].sent != 0)
-            WM.servers[s].ping_ms = -1; /* the last one went unanswered */
+            menu_ping_result(WM.servers[s].host, WM.servers[s].port, -1, -1, -1); /* the last one went unanswered */
         unsigned char req[12];
         memcpy(req, PING_MAGIC, 8);
         WM.pinged[i].seq = ++WM.ping_seq;
@@ -792,6 +1140,8 @@ void wnet_menu_open(const char *player_name)
     memset(&WM, 0, sizeof(WM));
     WM.udp = ENET_SOCKET_NULL;
     WM.on = true;
+    fav_load();
+    menu_rebuild();
     snprintf(WM.want_name, sizeof(WM.want_name), "%s", ((player_name != NULL) && (player_name[0] != '\0')) ? player_name : "Keeper");
     url_host(menu_url(), WM.hub_host, sizeof(WM.hub_host));
     SDL_SetAtomicInt(&WM.ws.state, WsS_Idle);

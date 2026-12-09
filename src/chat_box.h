@@ -37,6 +37,8 @@ void chat_box_add(PlayerNumber plyr_idx, const char *text);
 void chat_box_turn(void);
 /** The lines alone, where the box would be: the eye, or a view without the box (possessing a creature). */
 void chat_box_draw_faded(void);
+/** The classic look: the chat line under an open box while typing (the modern look paints it with the box). */
+void chat_box_draw_input(void);
 /** The typing line is in the box (or where it would be), not at the top of the screen. */
 TbBool chat_box_draws_typing(void);
 /** A new session: the last server's lines go. */

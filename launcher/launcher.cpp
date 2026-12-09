@@ -42,6 +42,7 @@
 #define GAME_TITLE "Endless Keeper " GAME_VERSION " " ENDLESS_STAGE
 #define REPO "K11MCH1/Endless-Keeper"
 #define REPO_URL "https://github.com/" REPO
+#define DISCORD_URL "https://discord.gg/y8T9DCNnxQ" /* Endless Keeper's own Discord (the user, 2026-12-08) */
 
 /******************************************************************************/
 /* KEY=VALUE files that keep their comments and order (keeperfx.cfg, the launcher's own) */
@@ -1423,6 +1424,7 @@ static void settings_window(float w, float h)
                     heading("Atmosphere");
                     cfg_combo(s_cfg, "Particles (embers, dust, sparks)", "PARTICLES", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     cfg_combo(s_cfg, "Depth fog", "DEPTH_FOG", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+                    cfg_combo(s_cfg, "Volumetric fog (lit mist, portals, graveyards)", "VOLUMETRIC_FOG", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     heading("Screen effects");
                     cfg_combo(s_cfg, "Bloom", "BLOOM", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     cfg_check(s_cfg, "Colour grading (each biome's mood)", "COLOUR_GRADING", false);
@@ -1534,9 +1536,16 @@ static void settings_window(float w, float h)
             centred(GAME_TITLE, 24 * S, C_GOLD_HI);
             ImGui::Dummy(ImVec2(0, 4 * S));
             centred_link("repo", REPO_URL, REPO_URL);
-            const float left = ImGui::GetContentRegionAvail().y - 110 * S;
+            /* the room above the credits (110: theirs), less Endless Keeper's Discord just above them, measured as
+               link() places it, with a gap under it (2026-12-08) */
+            const char *ek_discord = "Discord - Endless Keeper";
+            const float gap = 6 * S, spacing = ImGui::GetStyle().ItemSpacing.y;
+            const float ek_discord_h = head_font()->CalcTextSizeA(17 * S, 4000.0f, 0.0f, ek_discord).y + gap + 2 * spacing;
+            const float left = ImGui::GetContentRegionAvail().y - 110 * S - ek_discord_h;
             if (left > 0)
                 ImGui::Dummy(ImVec2(0, left));
+            centred_link("ekdiscord", ek_discord, DISCORD_URL);
+            ImGui::Dummy(ImVec2(0, gap));
             ImGui::Separator();
             /* the credits: on the left */
             auto left_line = [&](const char *text, float size, ImU32 col) {

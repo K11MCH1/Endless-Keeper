@@ -134,6 +134,8 @@ public:
                              float /*g*/, float /*b*/, float /*a*/, bool /*additive*/) {}
     /** Endless Keeper (WATER_EFFECTS): this frame's screen-to-ground map (RendererSetWaterMap); GPU backends only. */
     virtual void SetWaterMap(const float* /*m9: 3x3, the dungeon view's third row (0, 0, 1)*/) {}
+    /** Endless Keeper (VOLUMETRIC_FOG): this frame's fog data (RendererSetVolumetricFog); GPU backends only. */
+    virtual void SetVolumetricFog(const float* /*d*/, int /*n*/) {}
     /** Endless Keeper: one coloured light (RendererAddWorldLight); GPU backends only. */
     virtual void AddLight(float /*sx*/, float /*sy*/, float /*radius_px*/, int32_t /*bucket*/, float /*radius_world*/,
                           float /*r*/, float /*g*/, float /*b*/, float /*strength*/) {}

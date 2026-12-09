@@ -47,6 +47,7 @@
 #include "config_magic.h"
 #include "config_spritecolors.h"
 #include "scrcapt.h"
+#include <stdlib.h>
 #include "gui_draw.h"
 #include "kjm_input.h"
 #include "vidmode.h"
@@ -96,6 +97,7 @@
 #include "moonphase.h"
 #include "config_keeperfx.h"
 #include "world_menu.h"
+#include "builtin_server.h"
 #include "world_creature_window.h"
 #include "chat_box.h"
 #include "net_state.h"
@@ -107,9 +109,16 @@
 #include "world_side_panel.h"
 #include "world_level_window.h"
 #include "ui_front.h"
+#include "front_main.h"
+#include "world_curtain.h"
+#include "front_scenery.h"
 #include "ui_paint.h"
 #include "ui_safe_area.h"
 #include "world_social.h"
+#include "world_rules.h"
+#include "world_game_menu.h"
+#include "world_loading.h"
+#include "world_curtain.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -262,6 +271,9 @@ struct GuiMenu *menu_list[] = {
     &world_creature_window_menu, //62
     &world_keeper_panel_menu, //63
     &world_level_window_menu, //64
+    &front_sp_worlds_menu, //65 (the main menu's pages: front_main.c)
+    &front_sp_create_menu, //66
+    &front_mp_menu, //67
     NULL,
 };
 
@@ -532,6 +544,8 @@ short menu_is_active(short idx)
 
 TbBool a_menu_window_is_active(void)
 {
+  if (world_game_menu_open())
+    return true; /* endless (2026-12-08): the Game Menu is a window */
   if (no_of_active_menus <= 0)
     return false;
   int i;
@@ -762,6 +776,9 @@ void create_message_box(const char *title, const char *line1, const char *line2,
 
 short game_is_busy_doing_gui(void)
 {
+    if (world_game_menu_open()) {
+        return true; /* endless (2026-12-08): the Game Menu has the mouse */
+    }
     if (battle_creature_over > 0) {
         return true;
     }
@@ -881,7 +898,8 @@ TbBool get_button_area_input(struct GuiButton *gbtn, int modifiers)
 /** Save: also while this machine serves an endless world (it holds the world). */
 void maintain_save(struct GuiButton *gbtn)
 {
-    if (!network_is_active() || netstate_is_server())
+    /* the machine that runs the world saves it; single player's game asks its built-in server (Option B, D55) */
+    if (!network_is_active() || netstate_is_server() || builtin_server_playing())
         gbtn->flags |= LbBtnF_Enabled;
     else
         gbtn->flags &= ~LbBtnF_Enabled;
@@ -2195,6 +2213,9 @@ short is_toggleable_menu(short mnu_idx)
   case GMnu_FEWORLD_LIST:
   case GMnu_WORLD_RESPAWN:
   case GMnu_FEPARTY_INVITE:
+  case GMnu_FESP_WORLDS: /* (endless, 2026-12-07: the main menu's pages, front_main.c) */
+  case GMnu_FESP_CREATE:
+  case GMnu_FEMP_MENU:
       return false;
   default:
       return true;
@@ -2255,8 +2276,12 @@ int create_button(struct GuiMenu *gmnu, struct GuiButtonInit *gbinit, int units_
         gbtn->pos_y = i;
     } else
     {
-        gbtn->pos_y = (gbinit->pos_y * units_per_px + 8) / 16 + gmnu->pos_y;
-        gbtn->scr_pos_y = gmnu->pos_y + (gbinit->scr_pos_y * units_per_px + 8) / 16;
+        /* endless, the Molten look (2026-12-07): the Sound Options panel's rows (its icons and sliders, y 136 to 200)
+           a little lower, so the volumes' names over the first row keep a margin under the panel's top (the user) */
+        const int dy = ((gmnu->ident == GMnu_FEOPTION) && front_main_modern() && (gbinit->scr_pos_y >= 136) &&
+            (gbinit->scr_pos_y <= 200)) ? 7 : 0;
+        gbtn->pos_y = ((gbinit->pos_y + dy) * units_per_px + 8) / 16 + gmnu->pos_y;
+        gbtn->scr_pos_y = gmnu->pos_y + ((gbinit->scr_pos_y + dy) * units_per_px + 8) / 16;
     }
     if (gbtn->gbtype == LbBtnT_RadioBtn)
     {
@@ -2378,6 +2403,13 @@ MenuNumber create_menu(struct GuiMenu *gmnu)
     struct GuiButtonInit *btninit;
     int i;
     SYNCDBG(18,"Starting menu ID %d",gmnu->ident);
+    /* endless (2026-12-08): the pause menu is the Game Menu now (world_game_menu.c): Escape, the side panel's Options
+       button and everything else that turns it on */
+    if ((gmnu->ident == GMnu_OPTIONS) && world_game_menu_modern())
+    {
+        world_game_menu_show();
+        return -1;
+    }
     mnu_num = menu_id_to_number(gmnu->ident);
     if (mnu_num >= 0)
     {
@@ -2421,6 +2453,18 @@ MenuNumber create_menu(struct GuiMenu *gmnu)
     amnu->pos_x = compute_menu_position_x(gmnu->pos_x,gmnu->width,units_per_px);
     // Setting position Y
     amnu->pos_y = compute_menu_position_y(gmnu->pos_y,gmnu->height,units_per_px);
+    /* endless (2026-12-08): the message, combat and special boxes beside the event buttons at every UI scale and screen
+       shape (the user: "against the informational icons, like it does with Normal scaled ui"); the game's place is in
+       its width-based units, the side panel goes by the height's */
+    if ((gmnu->ident == GMnu_TEXT_INFO) || (gmnu->ident == GMnu_BATTLE) || (gmnu->ident == GMnu_DUNGEON_SPECIAL))
+    {
+        const long box_x = world_side_panel_box_x();
+        if (box_x >= 0)
+        {
+            const long box_w = (gmnu->width * units_per_px + 8) / 16;
+            amnu->pos_x = max((long)ui_safe_left, min(box_x, (long)ui_safe_right_edge() - box_w));
+        }
+    }
 
     amnu->fade_time = gmnu->fade_time;
     if (amnu->fade_time < 1) {
@@ -2676,8 +2720,14 @@ void set_gui_visible(TbBool visible)
     switch (get_local_view_type()) {
     case PVT_CreatureContrl:
     case PVT_CreaturePasngr:
-        toggle_first_person_menu(visible);
+    {
+        /* (the heart zoom's spectator has no first-person menu: the panel is put away until the zoom ends,
+           reset_gui_based_on_player_mode; 2026-12-08) */
+        const struct UserState *mine = get_user_state(get_my_user());
+        if (user_state_invalid(mine) || (mine->instance_num != PI_HeartZoom))
+            toggle_first_person_menu(visible);
         break;
+    }
     case PVT_MapScreen:
     case PVT_MapFadeIn:
     case PVT_MapFadeOut:
@@ -2861,6 +2911,11 @@ void frontend_shutdown_state(FrontendMenuState pstate)
         save_settings();
         break;
     case FeSt_FEOPTIONS:
+        if (world_game_menu_front_open())
+        {
+            world_game_menu_front_close(); /* endless (2026-12-08): its changes written */
+            break;
+        }
         turn_off_menu(GMnu_FEOPTION);
         stop_music(true);
         break;
@@ -2886,6 +2941,11 @@ void frontend_shutdown_state(FrontendMenuState pstate)
     case FeSt_WORLD_LIST:
         turn_off_menu(GMnu_FEWORLD_LIST);
         world_list_menu_close();
+        break;
+    case FeSt_SP_WORLDS:
+    case FeSt_SP_CREATE:
+    case FeSt_MP_MENU:
+        front_main_shutdown(pstate);
         break;
     case FeSt_START_KPRLEVEL:
     case FeSt_START_MPLEVEL:
@@ -2927,11 +2987,14 @@ FrontendMenuState frontend_setup_state(FrontendMenuState nstate)
           break;
       case FeSt_MAIN_MENU:
           world_menu_mp_host = false;
-          stop_music(true);
+          if (!front_main_modern()) /* endless (2026-12-08): the new menus' own music plays on (front_main_music_start) */
+              stop_music(true);
           continue_game_option_available = SaveManager_ContinueAvailable();
           if (!is_campaign_loaded()) {
               change_campaign(CampgnT_Default,"");
           }
+          /* endless (2026-12-07): the new main menu's buttons (front_main.c), or the old ones (WINDOW_STYLE=CLASSIC) */
+          frontend_main_menu.buttons = front_main_modern() ? front_main_buttons : frontend_main_menu_buttons;
           turn_on_menu(GMnu_FEMAIN);
           last_mouse_x = GetMouseX();
           last_mouse_y = GetMouseY();
@@ -3035,6 +3098,13 @@ FrontendMenuState frontend_setup_state(FrontendMenuState nstate)
           turn_on_menu(GMnu_FEDEFINE_KEYS);
           break;
       case FeSt_FEOPTIONS:
+          if (front_main_modern())
+          {
+              /* endless (2026-12-08): the Game Menu's Options over the live scenery; the music plays on */
+              world_game_menu_front_show();
+              set_pointer_graphic_menu();
+              break;
+          }
           play_music_track(3);
           turn_on_menu(GMnu_FEOPTION);
           set_pointer_graphic_menu();
@@ -3073,6 +3143,12 @@ FrontendMenuState frontend_setup_state(FrontendMenuState nstate)
     case FeSt_WORLD_LIST:
         world_list_menu_setup();
         turn_on_menu(GMnu_FEWORLD_LIST);
+        set_pointer_graphic_menu();
+        break;
+    case FeSt_SP_WORLDS:
+    case FeSt_SP_CREATE:
+    case FeSt_MP_MENU:
+        front_main_setup(nstate); /* endless, the main menu's pages (front_main.c) */
         set_pointer_graphic_menu();
         break;
   #if (BFDEBUG_LEVEL > 0)
@@ -3131,6 +3207,9 @@ static const char * menu_state_str(FrontendMenuState state)
         case FeSt_ENDLESS_MENU: return "FeSt_ENDLESS_MENU";
         case FeSt_ENDLESS_LOAD: return "FeSt_ENDLESS_LOAD";
         case FeSt_WORLD_LIST: return "FeSt_WORLD_LIST";
+        case FeSt_SP_WORLDS: return "FeSt_SP_WORLDS";
+        case FeSt_SP_CREATE: return "FeSt_SP_CREATE";
+        case FeSt_MP_MENU: return "FeSt_MP_MENU";
         case FeSt_FONT_TEST: return "FeSt_FONT_TEST";
     }
     return "unknown";
@@ -3139,14 +3218,20 @@ static const char * menu_state_str(FrontendMenuState state)
 FrontendMenuState frontend_set_state(FrontendMenuState nstate)
 {
     SYNCDBG(8,"State %d will be switched to %d",(int)frontend_menu_state,(int)nstate);
+    nstate = (FrontendMenuState)front_main_redirect(frontend_menu_state, nstate); /* endless: the new main menu's set */
+    /* endless (2026-12-07): between the main menu's screens the live background keeps playing: no fade */
+    const TbBool keep_view = front_main_modern() && front_main_family(frontend_menu_state) && front_main_family(nstate);
     frontend_shutdown_state(frontend_menu_state);
-    if ( frontend_menu_state )
+    if ( frontend_menu_state && !keep_view )
       fade_out();
-    fade_palette_in = 1;
+    fade_palette_in = keep_view ? 0 : 1;
     SYNCMSG("Frontend state change from %d (%s) into %d (%s)",
         frontend_menu_state, menu_state_str(frontend_menu_state),
         nstate, menu_state_str(nstate));
     frontend_menu_state = frontend_setup_state(nstate);
+    /* endless (2026-12-08): the menus came up (not a page of theirs to another): their music, one at random */
+    if (front_main_modern() && front_main_family(frontend_menu_state) && !keep_view)
+        front_main_music_start();
     if (frontend_menu_state == FeSt_NETLAND_VIEW) {
         net_lobby_set_phase(NetPhase_InLandview);
     } else if (frontend_menu_state == FeSt_NET_START) {
@@ -3272,6 +3357,29 @@ void frontend_input(void)
             clear_key_pressed(KC_ESCAPE);
             frontend_close_error_box(NULL);
         }
+        get_frontend_global_inputs();
+        get_screen_capture_inputs();
+        return;
+    }
+    /* endless (2026-12-09): the world's loading screen is up (Create World or Play, world_loading.c): nothing to click;
+       the world's start goes on (the built-in server's join, which the menus' buttons did) */
+    if (world_loading_on())
+    {
+        world_loading_frontend_tick();
+        get_frontend_global_inputs();
+        get_screen_capture_inputs();
+        return;
+    }
+    /* endless (2026-12-08): the menus' loading screen is up (front_main_holding): nothing to click under it */
+    if (front_main_holding())
+    {
+        get_frontend_global_inputs();
+        get_screen_capture_inputs();
+        return;
+    }
+    /* endless (2026-12-08): the Options take the mouse and the keys (world_game_menu.c) */
+    if ((frontend_menu_state == FeSt_FEOPTIONS) && world_game_menu_front_input())
+    {
         get_frontend_global_inputs();
         get_screen_capture_inputs();
         return;
@@ -3619,10 +3727,14 @@ void draw_debug_messages() {
  * Frontend drawing function.
  * @return Gives 0 if a movie has started, 1 if normal draw occured, 2 on error.
  */
+/* endless (2026-12-08): the menus' loading screen (front_main_holding) took the pointer away / was drawn this frame */
+static TbBool fe_hold_pointer_off, fe_hold_drawn;
+
 short frontend_draw(void)
 {
     poll_inputs();
     short result;
+    fe_hold_drawn = false;
     switch (frontend_menu_state)
     {
     case FeSt_INTRO:
@@ -3646,6 +3758,13 @@ short frontend_draw(void)
         return 2;
 
     result = 1;
+    /* endless (2026-12-09): the world's loading screen, from the click on Create World or Play to the world, instead
+       of any menu (world_loading.c) */
+    if (world_loading_draw())
+    {
+        fe_hold_pointer_off = true; /* (the pointer back when a menu is drawn again: the world didn't start) */
+        fe_hold_drawn = true;
+    } else
     switch ( frontend_menu_state )
     {
     case FeSt_MAIN_MENU:
@@ -3664,12 +3783,34 @@ short frontend_draw(void)
     case FeSt_ENDLESS_MENU:
     case FeSt_ENDLESS_LOAD:
     case FeSt_WORLD_LIST:
-        frontend_copy_background();
+    case FeSt_SP_WORLDS:
+    case FeSt_SP_CREATE:
+    case FeSt_MP_MENU:
+        if (!front_main_background()) /* endless (2026-12-07): the live background (front_scenery.c), else the picture */
+            frontend_copy_background();
+        /* endless (2026-12-08): the loading screen stays up until the live background's first scene is in; no
+           pointer over it (nothing to click), back when the menu shows */
+        if (front_main_holding() && world_curtain_draw_picture())
+        {
+            if (!fe_hold_pointer_off)
+                set_pointer_graphic_none();
+            fe_hold_pointer_off = true;
+            fe_hold_drawn = true;
+            break;
+        }
+        if (fe_hold_pointer_off)
+            set_pointer_graphic_menu();
+        fe_hold_pointer_off = false;
+        world_curtain_picture_gone(); /* (endless: the menu is what the screen shows now) */
+        if (world_menu_join_quiet()) /* endless (2026-12-07): a world joined from the new menus: no lobby screen */
+            break;
         ui_blit_palette = frontend_palette; /* (endless: the software renderer's Molten windows in the frontend's palette) */
         uf_begin(); /* endless, the screens behind the main menu in the Molten look (ui_front.c) */
         draw_gui();
+        front_main_draw(); /* endless, the main menu and its pages (front_main.c) */
         world_ui_front_flush(); /* endless, the modern main menu: its buttons painted together */
         uf_flush();
+        world_game_menu_front_draw(); /* endless (2026-12-08): the Options (world_game_menu.c) */
         ui_blit_palette = NULL;
         break;
     case FeSt_LAND_VIEW:
@@ -3688,7 +3829,8 @@ short frontend_draw(void)
         frontnetmap_draw();
         break;
     case FeSt_FEDEFINE_KEYS:
-        frontend_copy_background();
+        if (!front_main_background()) /* endless: the live background */
+            frontend_copy_background();
         ui_blit_palette = frontend_palette;
         uf_begin(); /* endless, the Molten look; the "press a key" box is recorded with it, so it stays over the list */
         draw_gui();
@@ -3713,6 +3855,38 @@ short frontend_draw(void)
     }
     draw_debug_messages();
     perform_any_screen_capturing();
+    {
+        /* test hook KFX_MENU_FRAMESHOTS=<n> (2026-12-07): the first n frames after each arrival in the frontend (the
+           game's start, each return from a world) saved, scrshots/mf_<arrival>_<frame>.png (a flash looked for) */
+        static int arrival = -1, shot = 0;
+        static TbBool was_on = false, env_read = false;
+        static const char *env = NULL;
+        if (!env_read)
+        {
+            env = getenv("KFX_MENU_FRAMESHOTS");
+            env_read = true;
+        }
+        if (env != NULL)
+        {
+            static TbClockMSec last_draw = 0;
+            const TbClockMSec now = LbTimerClock();
+            if (!was_on || (now - last_draw > 1500))
+            {
+                arrival++;
+                shot = 0;
+            }
+            was_on = true;
+            last_draw = now;
+            if ((shot < atoi(env)) && (arrival < 10))
+            {
+                char fname[64];
+                snprintf(fname, sizeof(fname), "scrshots/mf_%d_%03d.png", arrival, shot++);
+                take_screenshot(fname);
+                SYNCLOG("Menu frames: %s, state %d%s", fname, (int)frontend_menu_state,
+                    fe_hold_drawn ? ", the loading screen" : "");
+            }
+        }
+    }
     RendererEndFrame();
     return result;
 }
@@ -3749,10 +3923,27 @@ void set_level_objective(PlayerNumber plyr_idx, const char *msg_text)
         return;
     }
     snprintf(game.evntbox_text_objective[plyr_idx], MESSAGE_TEXT_LEN, "%s", msg_text);
-    if (is_my_player_number(plyr_idx))
-    {
-        new_objective = 1;
-    }
+    player_ui_cue(plyr_idx, UiC_NewObjective, 0); /* mp: D73 (the box opens on the keeper's screen: local_ui.c) */
+}
+
+/* The first objective the level's script gave (to any keeper), kept for a keeper who joins the running world later:
+   single player's keeper gets it at the level's start (D73, 2026-12-07). Not saved: a loaded world's joiners get none. */
+static char level_first_objective[MESSAGE_TEXT_LEN];
+
+void level_first_objective_note(const char *msg_text)
+{
+    if ((level_first_objective[0] == '\0') && (msg_text != NULL))
+        snprintf(level_first_objective, sizeof(level_first_objective), "%s", msg_text);
+}
+
+const char *level_first_objective_text(void)
+{
+    return level_first_objective;
+}
+
+void level_first_objective_clear(void)
+{
+    level_first_objective[0] = '\0';
 }
 
 void update_player_objectives(PlayerNumber plyr_idx)
@@ -3760,7 +3951,7 @@ void update_player_objectives(PlayerNumber plyr_idx)
     struct PlayerInfo *player;
     SYNCDBG(6,"Starting for player %d",(int)plyr_idx);
     player = get_player(plyr_idx);
-    if (game.game_kind == GKind_MultiGame)
+    if (world_rule_stock_multiplayer()) /* (D71, a rule) */
     {
       if ((!player->display_objective_turn) && (player->victory_state != VicS_Undecided))
         player->display_objective_turn = get_gameturn()+1;
@@ -3854,7 +4045,8 @@ void frontend_update(short *finish_menu)
     case FeSt_MAIN_MENU:
         frontend_button_info[8].font_index = (continue_game_option_available?1:3);
         //this uses original timing function for compatibility with frontend_set_state()
-        if ( abs(LbTimerClock()-(long)time_last_played_demo) > MNU_DEMO_IDLE_TIME )
+        /* (endless, 2026-12-07: the new main menu's live background takes the idle demo's place) */
+        if ( !front_main_modern() && (abs(LbTimerClock()-(long)time_last_played_demo) > MNU_DEMO_IDLE_TIME) )
           frontend_set_state(FeSt_DEMO);
         break;
     case FeSt_FELOAD_GAME:
@@ -3967,7 +4159,11 @@ FrontendMenuState get_menu_state_when_back_from_substate(FrontendMenuState subst
          return FeSt_MAPPACK_SELECT;
     case FeSt_ENDLESS_LOAD:
     case FeSt_WORLD_LIST:
-         return FeSt_ENDLESS_MENU;
+         return (FrontendMenuState)front_main_redirect(substate, FeSt_ENDLESS_MENU); /* endless: the new main menu's set */
+    case FeSt_SP_WORLDS:
+    case FeSt_SP_CREATE:
+    case FeSt_MP_MENU:
+         return (FrontendMenuState)front_main_back_state(substate);
     case FeSt_NET_SESSION:
     case FeSt_NETLAND_VIEW:
         return FeSt_NET_SERVICE;
@@ -4246,7 +4442,9 @@ void frontend_close_error_box(struct GuiButton *gbtn)
 void frontend_draw_error_text_box(struct GuiButton *gbtn)
 {
     int units_per_px = scroll_box_get_units_per_px(gbtn);
-    draw_scroll_box(gbtn, units_per_px, 5);
+    /* endless, the Molten screens: a window over the screen (its scroll box would lie under the screen's canvas) */
+    if (!uf_popup(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height))
+        draw_scroll_box(gbtn, units_per_px, 5);
     int border = 20 * units_per_px / 16;
     int window_height = 64 * units_per_px / 16;
     LbTextSetFont(frontend_font[2]);
@@ -4297,16 +4495,12 @@ void frontend_draw_product_version(struct GuiButton *gbtn)
     char text[128];
     snprintf(text, sizeof(text), "Endless Keeper %d.%d.%d-%s %s", VER_MAJOR, VER_MINOR, VER_RELEASE,
         (ENDLESS_RELEASE[0] != '\0') ? ENDLESS_RELEASE : "dev", (ENDLESS_STAGE[0] != '\0') ? ENDLESS_STAGE : "Alpha");
-    {
-        char base[128];
-        snprintf(base, sizeof(base), "%s %s", PRODUCT_NAME, PRODUCT_VERSION);
-        if (world_ui_front_version(gbtn->scr_pos_y, h, text, base)) /* endless, the modern main menu */
-            return;
-    }
+    /* Endless Keeper's own line only, no "KeeperFX x.y" line under it any more (the user, 2026-12-08: "remove the
+       "KeeperFX" versioning. We won't advertise this moving on") */
+    if (world_ui_front_version(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->height, text)) /* endless, the modern main menu: the box front_main.c gave it */
+        return;
     const TbBool rec = uf_pause(); /* (endless, the Molten screens: the version stays in its corner, out of the window) */
-    LbTextDrawResized(0, 0, units_per_px, text);
-    snprintf(text, sizeof(text), "%s %s", PRODUCT_NAME, PRODUCT_VERSION);
-    LbTextDrawResized(0, h, units_per_px, text);
+    LbTextDrawResized(0, h, units_per_px, text); /* (where the second line was: the lower of the two) */
     uf_resume(rec);
 }
 

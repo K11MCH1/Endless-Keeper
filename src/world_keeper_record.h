@@ -21,8 +21,8 @@ extern "C" {
 #pragma pack(1)
 
 /** A player's record kept with the world (save sections PST1 and the extra REC2). The first four are the dedicated
- *  server console's record (PST1); the rest came with the Keeper panel (2026-11-19). Kept through Reset Dungeon and
- *  Start again (a lifetime record: the user, 2026-11-19), cleared when another player takes the seat. */
+ *  server console's record (PST1); the rest came with the Keeper panel (2026-11-19). Kept through the Keeper
+ *  Server's /reset and Start again (a lifetime record: the user, 2026-11-19), cleared when another player takes the seat. */
 struct WorldPlayerStats {
     uint32_t hearts;           /* keeper hearts destroyed (Keepers Defeated) */
     uint32_t outposts;         /* heroes outposts destroyed */

@@ -69,6 +69,7 @@
 #include "gui_frontmenu.h"
 #include "gui_msgs.h"
 #include "gui_soundmsgs.h"
+#include "net_state.h"
 #include "gui_topmsg.h"
 #include "kjm_input.h"
 #include "lens_api.h"
@@ -287,11 +288,7 @@ TbBool control_creature_as_controller(NetUserId user, struct Thing *thing)
         cctrl->moveto_pos.y.val = 0;
         cctrl->moveto_pos.z.val = 0;
     }
-    if (is_local_user(user))
-    {
-      toggle_status_menu(0);
-      turn_off_roaming_menus();
-    }
+    /* (this machine's status panel and roaming menus for the view: local_ui.c) */
     set_selected_creature(ustate, thing);
     thing->alloc_flags |= TAlF_IsControlled;
     thing->rendering_flags |= TRF_Invisible;
@@ -341,11 +338,7 @@ TbBool control_creature_as_passenger(NetUserId user, struct Thing *thing)
             thing_model_name(thing));
         return false;
     }
-    if (is_local_user(user))
-    {
-        toggle_status_menu(0);
-        turn_off_roaming_menus();
-    }
+    /* (this machine's status panel and roaming menus for the view: local_ui.c) */
     set_selected_thing(ustate, thing);
     set_user_view_type(user, PVT_CreaturePasngr);
     thing->rendering_flags |= TRF_Invisible;
@@ -1197,14 +1190,9 @@ TbBool set_thing_spell_flags_f(struct Thing *thing, SpellKind spell_idx, GameTur
             {
                 if (get_user_state(user)->controlled_thing_idx == thing->index)
                 {
-                    char active_menu = game.active_panel_mnu_idx;
                     leave_creature_as_controller(user, thing);
                     control_creature_as_passenger(user, thing);
-                    if (is_local_user(user))
-                    {
-                        turn_off_all_panel_menus();
-                        turn_on_menu(active_menu);
-                    }
+                    user_ui_cue(user, UiC_PanelMenu, 0); /* the panel's tab as it was (local_ui.c) */
                 }
             }
             if (external_set_thing_state(thing, CrSt_CreatureCombatFlee))
@@ -1431,14 +1419,9 @@ TbBool clear_thing_spell_flags_f(struct Thing *thing, unsigned long spell_flags,
         const NetUserId user = get_user_controlling_thing(thing, UCT_Passenger);
         if (user >= 0)
         {
-            char active_menu = game.active_panel_mnu_idx;
             leave_creature_as_passenger(user, thing);
             control_creature_as_controller(user, thing);
-            if (is_local_user(user))
-            {
-                turn_off_all_panel_menus();
-                turn_on_menu(active_menu);
-            }
+            user_ui_cue(user, UiC_PanelMenu, 0); /* the panel's tab as it was (local_ui.c) */
         }
         cleared = true;
     }
@@ -3468,24 +3451,13 @@ void prepare_to_controlled_creature_death(struct Thing *thing)
     const NetUserId user = get_user_controlling_thing(thing, UCT_Selected | UCT_Direct | UCT_Passenger | UCT_Other);
     if (user < 0)
         return;
-    struct PlayerInfo* player = get_player(thing->owner);
     leave_creature_as_controller(user, thing);
     struct UserState *ustate = get_user_state(user);
     if (!user_state_invalid(ustate)) {
         ustate->influenced_thing_idx = 0;
         ustate->influenced_thing_creation = 0;
     }
-    sync_local_camera(user);
-    if (is_local_user(user)) {
-        turn_off_all_window_menus();
-        turn_off_query_menus();
-        turn_on_main_panel_menu();
-        local_state.show_panel = local_state.show_gui;
-    }
-    if (player == get_displayed_player()) {
-        PaletteSetPlayerPalette(player, engine_palette);
-        local_state.palette_fade_step_possession = 11;
-    }
+    user_ui_cue(user, UiC_CreatureDied, 0); /* this machine's panel and palette (local_ui.c) */
 }
 
 void delete_armour_effects_attached_to_creature(struct Thing *thing)
@@ -3650,13 +3622,25 @@ struct Thing *kill_creature(struct Thing *creatng, struct Thing *killertng, Play
             dungeon->lvstats.flies_killed_by_spiders++;
         }
     }
-    if (is_my_player_number(creatng->owner)) {
-        if (flag_is_set(flags, CrDed_DiedInBattle))
-        {
-            output_message_far_from_thing(creatng, SMsg_BattleDeath, MESSAGE_DURATION_BATTLE);
+    /* mp: D36 (each keeper's own, out of its own machine's earshot; one voice each, as before) */
+    if (flag_is_set(flags, CrDed_DiedInBattle)) {
+        output_player_message_far_from_thing(creatng->owner, creatng, SMsg_BattleDeath, MESSAGE_DURATION_BATTLE);
+    }
+    if (!thing_is_invalid(killertng)) {
+        if (killertng->owner != creatng->owner) {
+            output_player_message_far_from_thing(killertng->owner, creatng, SMsg_BattleWon, MESSAGE_DURATION_BATTLE);
         }
-    } else if (is_my_player_number(killertng->owner)) {
-        output_message_far_from_thing(creatng, SMsg_BattleWon, MESSAGE_DURATION_BATTLE);
+    } else {
+        /* No killer thing (a fall into the abyss, ...): stock reads the empty thing's owner, 0, here, so player 0's
+           machine hears "battle won" for any such death of another keeper's creature. Kept for this machine only; a
+           joined machine hears it when its keeper made the kill (killer_plyr_idx): in a world of many keepers,
+           player 0's would hear them all */
+        if ((killertng->owner != creatng->owner) && is_my_player_number(killertng->owner)) {
+            output_message_far_from_thing(creatng, SMsg_BattleWon, MESSAGE_DURATION_BATTLE);
+        }
+        if (killer_plyr_idx != creatng->owner) {
+            netstate_event_player_message_far(killer_plyr_idx, SMsg_BattleWon, MESSAGE_DURATION_BATTLE, &creatng->mappos);
+        }
     }
     SYNCDBG(18, "Almost finished");
     if (!creature_can_be_set_unconscious(creatng, killertng, flags))
@@ -4263,8 +4247,7 @@ ThingIndex process_player_use_instance(struct Thing *thing, CrInstance inst_id, 
     if ((target_idx == 0) && world_boss_support_armed(thing, inst_id))
     {
         // endless: a ready support spell with no ally aimed at is not cast (nor counted as used)
-        if (is_my_player_number(thing->owner))
-            play_non_3d_sample(snd_refusal);
+        play_player_sample(thing->owner, snd_refusal); /* (and a joined player's own: play_player_sample sends it; 2026-12-07) */
         return 0;
     }
     TbBool ok = false;
@@ -4285,8 +4268,8 @@ ThingIndex process_player_use_instance(struct Thing *thing, CrInstance inst_id, 
         {
             // If cannot find a valid target, do not use it and don't consider it used.
 
-            // Make a rejection sound
-            play_non_3d_sample(snd_refusal);
+            // Make a rejection sound (its controller's: play_player_sample, a joined player's too; 2026-12-07)
+            play_player_sample(thing->owner, snd_refusal);
             return 0;
         }
     }
@@ -5901,22 +5884,6 @@ struct Thing *pick_up_creature_of_model_and_gui_job(long crmodel, long job_idx, 
     return thing;
 }
 
-/**
- *
- * @param crmodel
- * @param job_idx
-  * @param pick_flags
- * @note originally was go_to_next_creature_of_breed_and_job()
- */
-void go_to_next_creature_of_model_and_gui_job(long crmodel, long job_idx, unsigned char pick_flags)
-{
-    struct Thing* creatng = find_players_next_creature_of_breed_and_gui_job(crmodel, job_idx, my_player_number, pick_flags);
-    if (!thing_is_invalid(creatng))
-    {
-        move_local_camera_to_position(creatng->mappos.x.val, creatng->mappos.y.val);
-    }
-}
-
 TbBool creature_is_doing_job_in_room_role(const struct Thing *creatng, RoomRole rrole)
 {
     {
@@ -7118,8 +7085,25 @@ struct Thing *script_create_creature_at_location(PlayerNumber plyr_idx, ThingMod
     // Lord of the land random speech message.
     if (flag_is_set(get_creature_model_flags(thing), CMF_IsLordOfLand))
     {
-        output_message(SMsg_LordOfLandComming, MESSAGE_DURATION_LORD);
-        output_message(SMsg_EnemyLordQuote + SOUND_RANDOM(8), MESSAGE_DURATION_LORD);
+        if (!network_is_active())
+        {
+            output_message(SMsg_LordOfLandComming, MESSAGE_DURATION_LORD);
+            output_message(SMsg_EnemyLordQuote + SOUND_RANDOM(8), MESSAGE_DURATION_LORD);
+        } else /* mp: speech */
+        {
+            /* every human keeper hears it, as single player's keeper does (output_message played on the server's machine
+               only; the audit, 2026-12-07) */
+            const SoundSmplTblID quote = SMsg_EnemyLordQuote + SOUND_RANDOM(8);
+            for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+            {
+                const struct PlayerInfo *player = get_player(p);
+                if (is_active_keeper(player) && (get_player_primary_user(player) >= 0))
+                {
+                    output_player_message(p, SMsg_LordOfLandComming, MESSAGE_DURATION_LORD);
+                    output_player_message(p, quote, MESSAGE_DURATION_LORD);
+                }
+            }
+        }
     }
 
     switch (spawn_type)
@@ -7866,45 +7850,7 @@ struct Thing* script_get_creature_by_criteria(PlayerNumber plyr_idx, ThingModel 
 
 void query_creature(NetUserId user, ThingIndex index, TbBool reset, TbBool zoom)
 {
-    if (is_local_user(user))
-    {
-        MenuID menu;
-        if (reset)
-        {
-            menu = GMnu_CREATURE_QUERY1;
-        }
-        else
-        {
-            if (menu_is_active(GMnu_CREATURE_QUERY1))
-            {
-                menu = GMnu_CREATURE_QUERY1;
-            }
-            else if (menu_is_active(GMnu_CREATURE_QUERY2))
-            {
-                menu = GMnu_CREATURE_QUERY2;
-            }
-            else if (menu_is_active(GMnu_CREATURE_QUERY3))
-            {
-                menu = GMnu_CREATURE_QUERY3;
-            }
-            else if (menu_is_active(GMnu_CREATURE_QUERY4))
-            {
-                menu = GMnu_CREATURE_QUERY4;
-            }
-            else if (menu_is_active(GMnu_CREATURE_QUERY5))
-            {
-                menu = GMnu_CREATURE_QUERY5;
-            }
-            else
-            {
-                menu = GMnu_CREATURE_QUERY1;
-            }
-        }
-        menu = world_creature_window_panel_menu(menu); /* endless: the creature window has what the pages had */
-        turn_off_all_panel_menus();
-        initialise_tab_tags_and_menu(menu);
-        turn_on_menu(menu);
-    }
+    user_ui_cue(user, UiC_QueryCreature, reset ? 1 : 0); /* this machine's query panel (local_ui.c) */
     struct Thing* creatng = thing_get(index);
     struct UserState *ustate = get_user_state(user);
     ustate->influenced_thing_idx = index;

@@ -2742,6 +2742,25 @@ static void sh_runtime_rooms(const struct OpPlan *p, struct OpState *st, struct 
     }
 }
 
+/** Small and Moderate fortresses (2026-12-09, audit 03-1): no portal rooms to break into, their heroes wait inside; a
+ *  keeper's creature inside the fortress's box disturbs it once, and its Crusade road starts (world_crusade.c reads
+ *  OPF_Opened through world_outpost_fortress_get). Until now only Medium and up could ever be disturbed. */
+static void ft_runtime_small(const struct OpPlan *p, struct OpState *st)
+{
+    if ((st->flags & OPF_Opened) != 0)
+        return;
+    MapSlabCoord sx, sy;
+    if (!world_engine_slab(st->cx, st->cy, &sx, &sy))
+        return;
+    const struct Thing *near = op_keeper_creature_near(sx, sy, max(4, min(p->n / 2, 24)));
+    if (near == NULL)
+        return;
+    st->flags |= OPF_DoorSeen | OPF_Opened;
+    world_crusade_fortress_disturbed((int32_t)st->rx, (int32_t)st->ry, near->owner); /* its road grows towards them */
+    SYNCLOG("World: player %d's creatures enter a %s fortress at world slab (%lld,%lld): its Crusade road wakes",
+        (int)near->owner, sh_tier_names[p->tier], (long long)st->cx, (long long)st->cy);
+}
+
 static void op_runtime(const struct OpPlan *p, struct OpState *st)
 {
     struct OpRng rng = {op_mix(world_seed() ^ ((uint64_t)game.play_gameturn << 20) ^ (uint64_t)p->rx * 31 ^ (uint64_t)p->ry ^
@@ -2750,6 +2769,8 @@ static void op_runtime(const struct OpPlan *p, struct OpState *st)
         sh_runtime_rooms(p, st, &rng);
     else if (p->family == ShF_Outpost)
         op_runtime_entrance(p, st, &rng);
+    else if (p->family == ShF_Fortress)
+        ft_runtime_small(p, st);
 }
 
 #define OP_LOADED_MAX 16384  /* loaded chunks looked at (more than any world loads) */
@@ -2762,8 +2783,10 @@ void world_outposts_turn(void)
     for (int k = 0; k < op_state_count; k++)
     {
         struct OpState *st = &op_states[k];
-        if ((st->family != ShF_Fortress) || (st->tier < ShT_Medium) || (st->tier >= ShT_COUNT))
+        if ((st->family != ShF_Fortress) || (st->tier >= ShT_COUNT))
             continue;
+        if ((st->tier < ShT_Medium) && ((st->flags & OPF_Opened) != 0))
+            continue; /* (a Small or Moderate fortress is disturbed once: ft_runtime_small) */
         MapSlabCoord sx, sy;
         if (!world_engine_slab(st->cx, st->cy, &sx, &sy))
             continue;

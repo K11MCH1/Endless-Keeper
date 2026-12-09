@@ -56,8 +56,10 @@
 #include "thing_data.h"
 #include "thing_list.h"
 #include <stddef.h>
+#include <stdlib.h>
 #include <SDL3/SDL.h>
 #include "world_menu.h"
+#include "scrcapt.h"
 #include "post_inc.h"
 
 #include <string.h>
@@ -917,9 +919,17 @@ void display_attempting_to_join_message(int remaining_s)
         clear_key_pressed(KC_ESCAPE);
         attempting_to_join_cancelled = true;
     }
-    if (RendererBeginFrame()) {
+    if ((world_menu_join_quiet() != 2) && RendererBeginFrame()) { /* (endless: this computer's own world: no box) */
         draw_text_box(msg);
         RendererEndFrame();
+    }
+    /* test hook KFX_JOIN_SHOT (2026-12-07): the first frame of every join saved, scrshots/join_<n>.png (what a world's
+       load shows: the Online Lobbies screen no more) */
+    static int join_shots = 0;
+    if ((remaining_s < 0) && (getenv("KFX_JOIN_SHOT") != NULL) && (join_shots < 20)) {
+        char fname[64];
+        snprintf(fname, sizeof(fname), "scrshots/join_%d.png", join_shots++);
+        take_screenshot(fname);
     }
     RendererPresentFrame();
 }

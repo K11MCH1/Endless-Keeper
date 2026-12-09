@@ -27,6 +27,7 @@
 #include "world_keeper_panel.h"
 #include "world_level_window.h"
 #include "world_side_panel.h"
+#include "world_game_menu.h"
 #include "world_pentagram_screen.h"
 #include "world_social_screen.h"
 #include "world_reaper.h"
@@ -93,8 +94,10 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
     world_circles_draw(); /* endless worlds: a breached circle's name */
     if (!pentagram)
         world_reaper_hud_draw(); /* endless worlds: the Heart's Reaper icon, top right (once the Heart is unlocked) */
-    if (!pentagram)
+    if (!pentagram) {
         chat_box_draw_faded();
+        chat_box_draw_input();
+    }
     world_social_screen_draw(); /* endless: the Social screen, under a player's Profile (the Keeper panel) */
     world_keeper_panel_draw_last(); /* endless: the Keeper panel over everything but the Hand */
     world_pentagram_screen_draw(); /* endless: the Pentagram's screen over everything */
@@ -103,6 +106,7 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
     world_level_book_draw(); /* endless: the spellbook over the Library the Hand is on, under the Hand */
     world_hand_draw_hover(); /* endless: the open Hand over the Soul Container's picture and the book */
     draw_power_hand();
+    world_game_menu_draw(); /* endless (2026-12-08): the Game Menu over everything (world_game_menu.c) */
     gui_draw_all_boxes();
 }
 

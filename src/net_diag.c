@@ -12,13 +12,17 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #else
 #include <errno.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -118,6 +122,7 @@ const char *net_join_reason_text(int reason)
     case NetJoin_Kicked:                return "kicked";
     case NetJoin_Banned:                return "banned";
     case NetJoin_BannedJoin:            return "banned (tried to join again)";
+    case NetJoin_WorldOffline:          return "the world went offline";
     default:                            return "an unknown reason";
     }
 }
@@ -156,6 +161,70 @@ TbBool net_local_ipv4(char *buf, size_t size)
     if (!ok)
         buf[0] = '\0';
     return ok;
+}
+
+/** One network's broadcast address from an address and its mask (host byte order); 0 when it has none worth asking
+ *  (loopback, no address, a /31 or /32 such as a VPN's own address). */
+static uint32_t ipv4_directed_broadcast(uint32_t ip, uint32_t mask)
+{
+    if ((ip == 0) || ((ip >> 24) == 127) || (mask == 0) || ((~mask) < 3))
+        return 0;
+    return (ip & mask) | ~mask;
+}
+
+static int add_broadcast(char out[][16], int count, int max, uint32_t bcast)
+{
+    if ((bcast == 0) || (bcast == 0xFFFFFFFFu) || (count >= max))
+        return count;
+    char text[16];
+    snprintf(text, sizeof(text), "%u.%u.%u.%u", (unsigned)(bcast >> 24), (unsigned)((bcast >> 16) & 0xFF),
+        (unsigned)((bcast >> 8) & 0xFF), (unsigned)(bcast & 0xFF));
+    for (int i = 0; i < count; i++)
+        if (strcmp(out[i], text) == 0)
+            return count;
+    memcpy(out[count], text, sizeof(text));
+    return count + 1;
+}
+
+int net_ipv4_broadcasts(char out[][16], int max)
+{
+    int count = 0;
+#ifdef _WIN32
+    ULONG size = 0;
+    if (GetAdaptersInfo(NULL, &size) != ERROR_BUFFER_OVERFLOW)
+        return 0;
+    IP_ADAPTER_INFO *info = (IP_ADAPTER_INFO *)malloc(size);
+    if (info == NULL)
+        return 0;
+    if (GetAdaptersInfo(info, &size) == NO_ERROR)
+    {
+        for (IP_ADAPTER_INFO *a = info; a != NULL; a = a->Next)
+            for (IP_ADDR_STRING *s = &a->IpAddressList; s != NULL; s = s->Next)
+            {
+                const unsigned long ip = inet_addr(s->IpAddress.String), mask = inet_addr(s->IpMask.String);
+                if ((ip == INADDR_NONE) || (mask == INADDR_NONE))
+                    continue;
+                count = add_broadcast(out, count, max, ipv4_directed_broadcast(ntohl(ip), ntohl(mask)));
+            }
+    }
+    free(info);
+#else
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0)
+        return 0;
+    for (struct ifaddrs *a = list; a != NULL; a = a->ifa_next)
+    {
+        if ((a->ifa_addr == NULL) || (a->ifa_netmask == NULL) || (a->ifa_addr->sa_family != AF_INET))
+            continue;
+        if (((a->ifa_flags & IFF_UP) == 0) || ((a->ifa_flags & IFF_LOOPBACK) != 0))
+            continue;
+        const uint32_t ip = ntohl(((const struct sockaddr_in *)a->ifa_addr)->sin_addr.s_addr);
+        const uint32_t mask = ntohl(((const struct sockaddr_in *)a->ifa_netmask)->sin_addr.s_addr);
+        count = add_broadcast(out, count, max, ipv4_directed_broadcast(ip, mask));
+    }
+    freeifaddrs(list);
+#endif
+    return count;
 }
 
 /******************************************************************************/

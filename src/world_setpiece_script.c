@@ -878,7 +878,7 @@ static TbBool sps_command(struct SpsPass *ps, const struct SpScript *sc, const s
 
 void sp_script_run(const struct SpScript *sc, const struct SpScriptPlace *pl, struct SpScriptRun *run)
 {
-    if ((sc == NULL) || netstate_is_client())
+    if ((sc == NULL) || netstate_is_client()) /* mp: server */
         return;
     if (run->since == 0)
     {

@@ -122,6 +122,9 @@ final class Settings {
         choice("graphics", "Effects", "ice_edges", "ON", "Ice and snow edges",
                 "Ice and snow blend into the floors next to them (needs Ice: Textured).",
                 "ON|On", "OFF|Off");
+        choice("graphics", "Effects", "volumetric_fog", "OFF", "Volumetric fog",
+                "Lit mist: portals swirl with glowing mist, graveyards and lava steam, torches light the air.",
+                "OFF|Off", "LOW|Low", "MEDIUM|Medium", "HIGH|High");
         choice("graphics", "Effects", "creature_models", "OFF", "3D creatures",
                 "On: creatures that have a 3D model (so far the Imp) are drawn as it, animated. Off: the game's own sprites.",
                 "OFF|Off", "ON|On");

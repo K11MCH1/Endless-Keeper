@@ -49,6 +49,9 @@
 
 #include "world_stream.h"
 #include "world_workshop.h"
+#include "gui_soundmsgs.h"
+#include "net_state.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -613,6 +616,22 @@ long setup_computer_attack(struct Computer2 *comp, struct ComputerProcess *cproc
     }
     SYNCDBG(7,"Attack setup complete for destination (%d,%d)",(int)pos->x.stl.num,(int)pos->y.stl.num);
     return 1;
+}
+
+/** A computer keeper's taunt as it sets out to attack. Stock plays it on every machine that runs the game, whoever is
+ *  attacked, and so does this machine still; a thin-client server also sends it to the keepers' machines, which run no
+ *  computer keepers (taunts, 2026-12-07): a world of one keeper (single player through its built-in server) hears every
+ *  taunt, as single player always has; a shared world's keeper hears those aimed at it (world_rule_all_taunts). */
+void computer_keeper_taunt(PlayerNumber victim_plyr_idx)
+{
+    const SoundSmplTblID msg_idx = SMsg_EnemyHarassments + SOUND_RANDOM(8);
+    output_message(msg_idx, MESSAGE_DURATION_KEEPR_TAUNT);
+    const TbBool all = world_rule_all_taunts();
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    {
+        if (((p == victim_plyr_idx) || all) && netstate_player_gets_events(p))
+            netstate_event_player_message(p, msg_idx, MESSAGE_DURATION_KEEPR_TAUNT);
+    }
 }
 
 long count_entrances(const struct Computer2 *comp, PlayerNumber plyr_idx)

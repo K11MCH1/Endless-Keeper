@@ -9,7 +9,8 @@
  *     replaces with a generated world (ENDLESS_WORLD script command, world_stream.c). New Run gives that level
  *     a fresh random seed. A save made while that map pack is loaded is an endless save: those are the ones
  *     Continue (the newest) and Load Game (all of them) offer. Each run has one autosave slot, named
- *     "Endless <seed> d<day> (auto)", written at every dawn and when the player quits to the menu.
+ *     "Endless <seed> d<day> (auto)", written at every dawn and when the player quits to the menu. A second world
+ *     of a seed (Create World, 2026-12-09) has its own key "<seed>#<c>" and autosave "World <seed>#<c> d<day> (auto)".
  */
 /******************************************************************************/
 #include "pre_inc.h"
@@ -22,6 +23,9 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -71,6 +75,11 @@
 #include "chat_box.h"
 #include "net_matchmaking.h"
 #include "bflib_mouse.h"
+#include "builtin_server.h"
+#include "world_rules.h"
+#include "world_ruletest.h"
+#include "front_main.h"
+#include "world_loading.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -186,6 +195,26 @@ static void wm_load_slot(int slot)
     if (chk == SvChk_Loadable)
     {
         world_set_next_seed(NULL);
+        if (builtin_server_wanted())
+        {
+            /* single player's built-in server (Option B): it loads the save; the Endless menu waits for it */
+            SYNCLOG("Endless Mode: loading save slot %d in the built-in server", slot);
+            /* (2026-12-09: the world's loading screen at once, with its bar, until the world is shown: world_loading.c) */
+            world_loading_start(false);
+            world_loading_frame();
+            if (builtin_server_start(NULL, slot))
+            {
+                /* (the new main menu waits on its own page: front_main.c) */
+                if (!front_main_modern())
+                    frontend_set_state(FeSt_ENDLESS_MENU);
+            }
+            else
+            {
+                world_loading_stop("the built-in server could not start");
+                create_frontend_error_box("The world could not start: see keeperfx.log");
+            }
+            return;
+        }
         SYNCLOG("Endless Mode: loading save slot %d", slot);
         frontend_start_load_game(slot);
     } else
@@ -200,9 +229,21 @@ static void wm_load_slot(int slot)
     }
 }
 
+TbBool world_menu_load_endless_save(int slot)
+{
+    const struct CatalogueEntry *centry = SaveManager_Entry(slot);
+    if ((centry == NULL) || ((centry->flags & CEF_InUse) == 0) || !wm_is_endless_fname(centry->campaign_fname)
+     || !builtin_server_wanted())
+        return false;
+    wm_load_slot(slot);
+    return true;
+}
+
 static void wm_continue(struct GuiButton *gbtn);
 static void wm_new_run(struct GuiButton *gbtn);
+static TbBool wm_hosting = false; /* wm_new_run for Host: the game hosts the world itself (no built-in server) */
 static TbBool wm_run_started = false; /* the last New Run got as far as starting the level */
+static char wm_seed_given[16] = ""; /* the next New Run's seed (the main menu's Create World), else a fresh one */
 static void wl_join_server(int i);
 static void wl_join(const char *address);
 static TbBool wl_join_plain;
@@ -213,17 +254,16 @@ static void wl_set_name(const char *name);
 static void wl_server_apply(void);
 static void wm_host(struct GuiButton *gbtn);
 static void wm_join(struct GuiButton *gbtn);
-static void wl_invite_click(struct GuiButton *gbtn);
-static void wl_leave_click(struct GuiButton *gbtn);
 static void wp_answer(TbBool accept);
-/* the player chosen in the names box (by name: the list changes as people come and go), and its scroll */
-static char wl_party_sel[WNET_NAME_MAX] = "";
 static char wl_server[WNET_URL_MAX] = "";  /* the Server box: the hub's address as shown (host, host:port or a URL) */
-static int wl_names_scroll = 0;
-static int wl_chat_back = 0;              /* chat lines scrolled back from the newest (0: following the newest) */
-static unsigned long wl_chat_seen = 0;    /* the chat serial last seen: new lines keep a scrolled-back view still */
-static int wl_names_max_scroll(void);
-static int wl_chat_max_back(void);
+/* the Direct IP box (2026-12-07): an address to join (Connect) or to keep in the list (Add World); kept while the game
+   runs, as Minecraft's Direct Connect keeps the last one */
+static char wl_direct[80] = "";
+static void wl_choose_row(int i);
+static void wl_connect_click(struct GuiButton *gbtn);
+static void wl_add_click(struct GuiButton *gbtn);
+static void wl_delete_click(struct GuiButton *gbtn);
+static void wl_join_click(struct GuiButton *gbtn);
 static char wp_text[WNET_NAME_MAX + 32] = ""; /* the invite box's question */
 
 /** The player chose Host Network Game: the lobby's Start begins the endless world. */
@@ -232,12 +272,14 @@ TbBool world_menu_mp_host = false;
 /** Test hook: KFX_WORLD_MENU="E,N" presses the Endless Mode buttons by themselves, one step every 2.5 s
  *  while one of the menus (main, Endless Mode, endless saves, World List) is up: E Endless Mode, M main menu,
  *  L Load Game, N New Run, C Continue, R<n> the n-th row of the save list (0 = newest), H Host (a new run
- *  open to the network), J Join (the World List), W the World List, P<n> a screenshot of the frame, T<n> a chat
- *  line, G<n> join the n-th world of the list, A join 127.0.0.1:5556, X<port> join 127.0.0.1:<port> (a failed join), D<n>/U<n> scroll the list, K<n> the name becomes Tester<n>,
- *  s<n> any frontend screen by its state number, o<n> the mouse over the n-th clickable button, Q<n> choose the n-th name in the names box other than this player's own (0: the first), I click "Invite to party",
- *  Y accept the invite, Z refuse it, V leave the party, F<n> scroll the names box by n, B<n> scroll the chat back by n
- *  (negative: forward), h<port> the Server box becomes 127.0.0.1:<port> (h0: empty, the default hub), anything else
- *  waits. The steps carry on after a game, so one string can drive a whole session. */
+ *  open to the network), J Join (the World List), W the World List, P<n> a screenshot of the frame, G<n> join the n-th
+ *  world of the list, A join 127.0.0.1:5556, X<port> join 127.0.0.1:<port> (a failed join), D<n>/U<n> scroll the list,
+ *  K<n> the name becomes Tester<n>, s<n> any frontend screen by its state number, o<n> the mouse over the n-th
+ *  clickable button, Y accept a party invite, Z refuse it, h<port> the Server box becomes 127.0.0.1:<port> (h0: empty,
+ *  the default hub); the World List's Direct IP row (2026-12-07): i<port> the box becomes 127.0.0.1:<port> (i0:
+ *  KFX_WORLD_BOXTEXT as typed), n Connect, a Add World, r<n> choose the n-th row (as a first click), j Join (the chosen
+ *  row), e Delete (the chosen row); anything else waits. The steps carry on after a game, so one string can drive a
+ *  whole session. */
 void world_menu_test_tick(void)
 {
     static const char *steps = NULL;
@@ -297,26 +339,20 @@ void world_menu_test_tick(void)
         take_screenshot(fname);
         break;
     }
-    case 'T':
-    {
-        char line[64];
-        snprintf(line, sizeof(line), "hello from %s (%d)", wl_player_name(), arg);
-        wnet_menu_say(line);
-        break;
-    }
     case 'G': wl_join_server(arg); break;
     case 'A': wl_join("127.0.0.1:5556"); break;
     case 'X':
     {
         /* a join that fails (nothing listens on that port): its box must come up over the list */
-        char addr[32];
-        snprintf(addr, sizeof(addr), "127.0.0.1:%d", (arg > 0) ? arg : 5599);
+        /* (KFX_WORLD_MENU_HOST=<address>: that machine instead, e.g. a phone joining a test server on a PC) */
+        const char *host = getenv("KFX_WORLD_MENU_HOST");
+        char addr[80];
+        snprintf(addr, sizeof(addr), "%s:%d", ((host != NULL) && (*host != '\0')) ? host : "127.0.0.1", (arg > 0) ? arg : 5599);
         wl_join(addr);
         break;
     }
     case 'D': wl_test_scroll(max(arg, 1)); break;
-    case 'f': wnet_menu_test_feed(); break; /* (the World List with test content: worlds, names, chat) */
-
+    case 'f': wnet_menu_test_feed(); break; /* (the World List with test content: worlds) */
     case 'U': wl_test_scroll(-max(arg, 1)); break;
     case 'K':
     {
@@ -325,24 +361,23 @@ void world_menu_test_tick(void)
         wl_set_name(name);
         break;
     }
-    case 'Q':
-        for (int k = 0, other = 0; k < wnet_menu_name_count(); k++)
-        {
-            if (strcmp(wnet_menu_name(k), wnet_menu_my_name()) == 0)
-                continue;
-            if (other++ == arg)
-            {
-                snprintf(wl_party_sel, sizeof(wl_party_sel), "%s", wnet_menu_name(k));
-                break;
-            }
-        }
-        break;
-    case 'I': wl_invite_click(NULL); break;
     case 'Y': wp_answer(true); break;
     case 'Z': wp_answer(false); break;
-    case 'V': wl_leave_click(NULL); break;
-    case 'F': wl_names_scroll = max(0, min(wl_names_scroll + arg, wl_names_max_scroll())); break;
-    case 'B': wl_chat_back = max(0, min(wl_chat_back + arg, wl_chat_max_back())); break;
+    case 'i':
+    {
+        /* the Direct IP box: 127.0.0.1:<port>, or (i0) KFX_WORLD_BOXTEXT as typed */
+        const char *t = getenv("KFX_WORLD_BOXTEXT");
+        if (arg > 0)
+            snprintf(wl_direct, sizeof(wl_direct), "127.0.0.1:%d", arg);
+        else
+            snprintf(wl_direct, sizeof(wl_direct), "%s", (t != NULL) ? t : "");
+        break;
+    }
+    case 'n': wl_connect_click(NULL); break;
+    case 'a': wl_add_click(NULL); break;
+    case 'r': wl_choose_row(arg); break;
+    case 'j': wl_join_click(NULL); break;
+    case 'e': wl_delete_click(NULL); break;
     case 'h':
         if (arg > 0)
             snprintf(wl_server, sizeof(wl_server), "127.0.0.1:%d", arg);
@@ -370,12 +405,16 @@ void world_menu_test_tick(void)
         }
         break;
     case 'S': set_packet_start(NULL); break;
-    case 'C': wm_continue(NULL); break;
+    case 'C': world_menu_main_continue(NULL); break; /* (the list read first, as the main menu's Continue does: the new
+        look's main menu never lists the saves, and C did nothing there; 2026-12-09) */
     case 'R':
         if ((arg >= 0) && (arg < wm_saves_count))
             wm_load_slot(wm_saves[arg]);
         break;
-    default: break;
+    default:
+        front_main_test_step(cmd, arg); /* (the main menu's pages: k<n> clicks a button, y<n> fills Create World, c its
+                                           Create, m<n> Rename World's box, q<n> presses key n, p Play Selected World) */
+        break;
     }
 }
 
@@ -400,11 +439,30 @@ void world_menu_endless_maintain(struct GuiButton *gbtn)
 static void wm_title_maintain(struct GuiButton *gbtn)
 {
     world_menu_test_tick();
+    builtin_server_frontend_tick(); /* single player's built-in server starting (Option B) */
 }
 
 static void wm_draw_title(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Endless Mode");
+    wm_draw_caption(gbtn, builtin_server_starting() ? "Starting the world..." : "Endless Mode");
+}
+
+/** Single player's built-in server is ready (Option B): this game joins it like any world. */
+void world_menu_builtin_join(unsigned short port)
+{
+    char addr[32];
+    snprintf(addr, sizeof(addr), "127.0.0.1:%u", (unsigned)port);
+    world_loading_step(0.55f, 0.60f, WlW_Join);
+    world_loading_frame(); /* (the join waits for the server's answer: its line shows first) */
+    wl_join_plain = true;
+    wl_join(addr);
+}
+
+/** Single player's built-in server failed to start (Option B): why, on the Endless menu. */
+void world_menu_builtin_failed(const char *why)
+{
+    world_loading_stop(why);
+    create_frontend_error_box(why);
 }
 
 static void wm_draw_load_title(struct GuiButton *gbtn)
@@ -500,6 +558,7 @@ void world_menu_fresh_seed(char *seed, size_t len)
 /* The main menu's Continue (Endless Keeper, 2026-11-10): the newest Endless Mode save. */
 void world_menu_main_continue_maintain(struct GuiButton *gbtn)
 {
+    builtin_server_frontend_tick(); /* (a built-in server that ended: its save is listed now; Option B) */
     static Uint64 listed_at = 0;
     if ((listed_at == 0) || (SDL_GetTicks() - listed_at >= 2000))
     {
@@ -525,7 +584,9 @@ static void wm_host(struct GuiButton *gbtn)
 {
     /* a new run that opens to the network at once: others join it from the world list (no lobby) */
     SYNCLOG("Endless Mode: hosting a network run");
+    wm_hosting = true; /* (this game hosts it itself: no built-in server) */
     wm_new_run(NULL);
+    wm_hosting = false;
     world_menu_open_on_start = wm_run_started; /* a run that never started doesn't open the next one (audit) */
 }
 
@@ -566,9 +627,29 @@ static void wm_new_run(struct GuiButton *gbtn)
         return;
     }
     char seed[16];
-    wm_fresh_seed(seed, sizeof(seed));
+    if (wm_seed_given[0] != '\0')
+        snprintf(seed, sizeof(seed), "%s", wm_seed_given); /* (Create World's) */
+    else
+        wm_fresh_seed(seed, sizeof(seed));
     world_set_next_seed(seed);
     world_menu_mp_host = false;
+    if (builtin_server_wanted() && !wm_hosting)
+    {
+        /* single player's built-in server (Option B): it makes the world; the Endless menu waits for it */
+        world_set_next_seed(NULL);
+        SYNCLOG("Endless Mode: new run, seed %s, in the built-in server", seed);
+        wm_run_started = true;
+        /* (2026-12-09, the user: "After clicking "Create World" just transition to a loading screen with the red disc
+           right away": it is up from this frame until the world is shown, with its bar: world_loading.c) */
+        world_loading_start(true);
+        world_loading_frame();
+        if (!builtin_server_start(seed, -1))
+        {
+            world_loading_stop("the built-in server could not start");
+            create_frontend_error_box("The world could not start: see keeperfx.log");
+        }
+        return;
+    }
     SYNCLOG("Endless Mode: new run, seed %s", seed);
     game.selected_level_number = campaign.freeplay_levels[0];
     wm_run_started = true;
@@ -712,16 +793,298 @@ void world_menu_load_setup(void)
 }
 
 /******************************************************************************/
-/* The World List (stage 3.5): the worlds on the hub (title, players, ping, address) and the menu chat with everyone's
-   names, where players group up into parties. Joining is the -connect way: a running world takes the joiner as a
-   spectator and then gives it a seat. (A world that isn't listed is joined by address from Multiplayer > Online/LAN:
-   the World List's own address box went, 2026-11-09.) */
+/* The main menu's Singleplayer page (front_main.c, 2026-12-07): the player's worlds, newest first (a dedicated
+   server's own left out, as Continue leaves them), each shown by the name the player gave it when it was made
+   (save/world_names.txt, "<seed>\t<name>" lines, the newest line of a seed counting: the save's own name holds only
+   the seed and the day).
+   2026-12-08, the user: "Introduce a Rename World button": a new name is one more line (a save that is not a world's
+   autosave is named by "save:<its save name>"); and a world's second line is its day, seed and save time apart
+   (left, middle, right: the detail is "<left>\t<middle>\t<right>"). */
+
+#define WM_NAMES_FNAME "world_names.txt"
+#define WM_WORLD_NAME_LEN 48
+
+struct WmWorld {
+    int slot;
+    TbBool bad;
+    char key[40];          /* its name's key in world_names.txt: the seed, or "save:<the save's name>" */
+    char name[64];
+    char detail[96];
+};
+static struct WmWorld wm_worlds[WM_MAX_SAVES];
+static TbBool wm_key_used(const char *key);
+static int wm_worlds_count = 0;
+
+struct WmName {
+    char seed[40];             /* (the key: a seed, or "save:<the save's name>") */
+    char name[WM_WORLD_NAME_LEN];
+};
+static struct WmName *wm_names = NULL;
+static int wm_names_count = 0, wm_names_cap = 0;
+
+static void wm_copy(char *dst, size_t size, const char *src)
+{
+    if (size == 0)
+        return;
+    size_t n = (src != NULL) ? strlen(src) : 0;
+    if (n >= size)
+        n = size - 1;
+    if (n > 0)
+        memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void wm_names_load(void)
+{
+    wm_names_count = 0;
+    char path[320];
+    FILE *f = fopen(save_folder_file(WM_NAMES_FNAME, path, sizeof(path)), "r");
+    if (f == NULL)
+        return;
+    char line[160];
+    while (fgets(line, sizeof(line), f) != NULL)
+    {
+        char *tab = strchr(line, '\t');
+        if ((line[0] == '#') || (tab == NULL))
+            continue;
+        *tab = '\0';
+        char *name = tab + 1;
+        name[strcspn(name, "\r\n")] = '\0';
+        if ((line[0] == '\0') || (name[0] == '\0'))
+            continue;
+        if (wm_names_count >= wm_names_cap)
+        {
+            const int cap = (wm_names_cap > 0) ? wm_names_cap * 2 : 32;
+            struct WmName *grown = (struct WmName *)realloc(wm_names, (size_t)cap * sizeof(*grown));
+            if (grown == NULL)
+                break;
+            wm_names = grown;
+            wm_names_cap = cap;
+        }
+        struct WmName *n = &wm_names[wm_names_count++];
+        wm_copy(n->seed, sizeof(n->seed), line);
+        wm_copy(n->name, sizeof(n->name), name);
+    }
+    fclose(f);
+}
+
+static const char *wm_name_of(const char *seed)
+{
+    for (int i = wm_names_count - 1; i >= 0; i--)
+    {
+        if (strcmp(wm_names[i].seed, seed) == 0)
+            return wm_names[i].name;
+    }
+    return NULL;
+}
+
+static void wm_name_remember(const char *seed, const char *name)
+{
+    char path[320], clean[WM_WORLD_NAME_LEN];
+    size_t n = 0;
+    for (const char *p = name; (*p != '\0') && (n < sizeof(clean) - 1); p++)
+        clean[n++] = ((unsigned char)*p < 0x20) ? ' ' : *p;
+    clean[n] = '\0';
+    save_folder_file(WM_NAMES_FNAME, path, sizeof(path));
+    FILE *f = fopen(path, "a");
+    if (f == NULL)
+    {
+        /* (a new install has no save folder yet) */
+        char dir[300];
+        wm_copy(dir, sizeof(dir), (save_dir_override[0] != '\0') ? save_dir_override : "save");
+#ifdef _WIN32
+        _mkdir(dir);
+#else
+        mkdir(dir, 0755);
+#endif
+        f = fopen(path, "a");
+    }
+    if (f == NULL)
+    {
+        WARNLOG("Endless Mode: can't write %s: the world's name is not kept", path);
+        return;
+    }
+    fprintf(f, "%s\t%s\n", seed, clean);
+    fclose(f);
+    wm_names_load();
+}
+
+static void wm_worlds_make(void)
+{
+    wm_names_load();
+    wm_worlds_count = 0;
+    for (int i = 0; i < wm_saves_count; i++)
+    {
+        const struct CatalogueEntry *centry = SaveManager_Entry(wm_saves[i]);
+        if ((centry == NULL) || wm_is_server_save(centry))
+            continue;
+        struct WmWorld *w = &wm_worlds[wm_worlds_count++];
+        w->slot = wm_saves[i];
+        w->bad = ((centry->flags & CEF_Unloadable) != 0);
+        char seed[16] = "", plain[16] = "";
+        char copy = 0;
+        long day = 0;
+        /* the player's autosaves: "Endless <seed> d<day> (auto)", a same-seed world's "World <seed>#<c> d<day> (auto)" */
+        const TbBool autosave = (((sscanf(centry->textname, "Endless %15s d%ld", seed, &day) >= 1) && (strchr(seed, '#') == NULL)) ||
+            ((sscanf(centry->textname, "World %15s d%ld", seed, &day) >= 1) && (strchr(seed, '#') != NULL))) &&
+            (seed[0] >= '0') && (seed[0] <= '9') && world_key_split(seed, plain, sizeof(plain), &copy);
+        if (autosave)
+            wm_copy(w->key, sizeof(w->key), seed);
+        else
+        {
+            snprintf(w->key, sizeof(w->key), "save:%.30s", centry->textname);
+            for (char *k = w->key; *k != '\0'; k++)
+            {
+                if ((unsigned char)*k < 0x20)
+                    *k = ' '; /* (no tab or line end in the names file's key) */
+            }
+        }
+        const char *given = wm_name_of(w->key);
+        if (given != NULL)
+            wm_copy(w->name, sizeof(w->name), given);
+        else if (autosave && (copy != 0))
+            snprintf(w->name, sizeof(w->name), "World %s (%c)", plain, copy);
+        else if (autosave)
+            snprintf(w->name, sizeof(w->name), "World %s", plain);
+        else
+            wm_copy(w->name, sizeof(w->name), centry->textname);
+        char when[32] = "";
+        const time_t mt = wm_slot_mtime(w->slot);
+        const struct tm *tmv = (mt != 0) ? localtime(&mt) : NULL;
+        if (tmv != NULL)
+            strftime(when, sizeof(when), "%Y-%m-%d %H:%M", tmv);
+        if (w->bad)
+            snprintf(w->detail, sizeof(w->detail), "Can't be loaded\t\t%s", when);
+        else if (autosave)
+            snprintf(w->detail, sizeof(w->detail), "Day %ld\tSeed %s\t%s", day, plain, when);
+        else
+            snprintf(w->detail, sizeof(w->detail), "Saved game\t\t%s", when);
+    }
+}
+
+int world_menu_worlds_count(TbBool relist)
+{
+    if (relist)
+    {
+        wm_list_saves();
+        wm_worlds_make();
+    }
+    return wm_worlds_count;
+}
+
+void world_menu_worlds_entry(int i, char *name, size_t name_len, char *detail, size_t detail_len, TbBool *unloadable)
+{
+    const TbBool ok = (i >= 0) && (i < wm_worlds_count);
+    wm_copy(name, name_len, ok ? wm_worlds[i].name : "");
+    wm_copy(detail, detail_len, ok ? wm_worlds[i].detail : "");
+    if (unloadable != NULL)
+        *unloadable = ok ? wm_worlds[i].bad : true;
+}
+
+/* the name of the world this game plays, as the Singleplayer page shows it ("" when it isn't known: the old menus) */
+static char wm_playing_name[64] = "";
+
+const char *world_menu_playing_name(void)
+{
+    return wm_playing_name;
+}
+
+void world_menu_play_world(int i)
+{
+    if ((i >= 0) && (i < wm_worlds_count))
+    {
+        wm_copy(wm_playing_name, sizeof(wm_playing_name), wm_worlds[i].name);
+        wm_load_slot(wm_worlds[i].slot);
+    }
+}
+
+TbBool world_menu_create_world(const char *name, const char *seed)
+{
+    char s[16];
+    if ((seed != NULL) && (seed[0] != '\0'))
+    {
+        /* a seed the list has a world of already (2026-12-09, the user: "This should be allowed. Minecraft does."): the
+           same world again with its own key "<seed>#<c>", so its autosaves and its name are its own */
+        wm_list_saves();
+        wm_copy(s, sizeof(s), seed);
+        static const char tags[] = "23456789abcdefghijklmnopqrstuvwxyz";
+        for (const char *c = tags; wm_key_used(s); c++)
+        {
+            if (*c == '\0')
+            {
+                WARNLOG("Endless Mode: %d worlds of seed %s already: no more", (int)sizeof(tags), seed);
+                return false;
+            }
+            snprintf(s, sizeof(s), "%.8s#%c", seed, *c);
+        }
+        if (strcmp(s, seed) != 0)
+            SYNCLOG("Endless Mode: seed %s has a world already: the new one is its copy %s", seed, s);
+    }
+    else
+    {
+        /* (a world's name and autosaves go by its seed: a new one never takes a seed of the list's, 2026-12-09) */
+        wm_fresh_seed(s, sizeof(s));
+        for (int tries = 0; (tries < 8) && (world_menu_slot_for_seed(s) >= 0); tries++)
+            wm_fresh_seed(s, sizeof(s));
+    }
+    if ((name != NULL) && (name[0] != '\0'))
+        wm_name_remember(s, name);
+    wm_copy(wm_playing_name, sizeof(wm_playing_name), (name != NULL) ? name : "");
+    wm_copy(wm_seed_given, sizeof(wm_seed_given), s);
+    wm_new_run(NULL);
+    wm_seed_given[0] = '\0';
+    return wm_run_started;
+}
+
+/** Rename World: the i-th world's new name kept (world_names.txt) and the list made again. */
+TbBool world_menu_rename_world(int i, const char *name)
+{
+    if ((i < 0) || (i >= wm_worlds_count) || (name == NULL) || (name[0] == '\0') || (wm_worlds[i].key[0] == '\0'))
+        return false;
+    char key[sizeof(wm_worlds[i].key)];
+    wm_copy(key, sizeof(key), wm_worlds[i].key);
+    wm_name_remember(key, name);
+    wm_worlds_make();
+    const TbBool kept = (i < wm_worlds_count) && (strncmp(wm_worlds[i].name, name, WM_WORLD_NAME_LEN - 1) == 0);
+    if (kept)
+        SYNCLOG("Endless Mode: the world in save slot %d renamed \"%s\"", wm_worlds[i].slot, wm_worlds[i].name);
+    else
+        WARNLOG("Endless Mode: the world %d could not be renamed", i);
+    return kept;
+}
+
+TbBool world_menu_delete_world(int i)
+{
+    if ((i < 0) || (i >= wm_worlds_count))
+        return false;
+    const int slot = wm_worlds[i].slot;
+    char from[2048], to[2112];
+    wm_copy(from, sizeof(from), prepare_file_fmtpath(FGrp_Save, WM_SAVE_FNAME, slot));
+    snprintf(to, sizeof(to), "%s.%lld.deleted", from, (long long)time(NULL));
+    if (rename(from, to) != 0)
+    {
+        WARNLOG("Endless Mode: can't delete the world in %s", from);
+        return false;
+    }
+    SYNCLOG("Endless Mode: the world in save slot %d deleted (its file kept as %s)", slot, to);
+    SaveManager_DisableSlot(slot);
+    world_menu_worlds_count(true);
+    return true;
+}
+
+/******************************************************************************/
+/* The World List (stage 3.5): the worlds the player added by address, the worlds on this network (found by themselves)
+   and the hub's (title, players, ping). Joining is the -connect way: a running world takes the joiner as a spectator
+   and then gives it a seat.
+   2026-12-07, the user: hosting is Minecraft's (a world goes Online from its pause menu: world_online.c), and "remove
+   the Chat box in World List and use the new space for the List itself": the menu chat, the names box and the party
+   buttons went (the hub's chat and parties stay in world_net.c, unused); below the list a Direct IP row - an address
+   box, Connect, and Add World (a world kept by its address: "Unknown World" until it has been seen online, greyed
+   while offline, "World offline" when joined then) - and Join / Delete (a world added by hand) / Back. */
 /* (2026-12-05, the user: "scale everything down further so it fits more text and objects": the screen is laid out on
    800x600 instead of 640x480, so all of it is drawn 4/5 the size, and the room won goes to more rows and lines) */
-#define WL_ROWS        8
-#define WL_ROW_CONTENT 45  /* the rows' content values 45-52 (their hover ids; frontend_button_info's empty ones) */
-#define WL_NAME_LINES  7
-#define WL_CHAT_LINES  7
+#define WL_ROWS        15
+#define WL_ROW_CONTENT 38  /* the rows' content values 38-52 (their hover ids; frontend_button_info's empty ones) */
 /** Co-op is off for now (the user, 2026-11-17): "Invite to party" is greyed and does nothing, and an invite that
  *  still comes in (an older game) is refused, so no party is made and no co-op dungeon starts. 1 brings it back. */
 #define WL_COOP_ENABLED 0
@@ -731,9 +1094,7 @@ static char wl_return_message[320] = "";
 static int wl_scroll = 0;
 static int wl_selected = -1;
 static char wl_selected_key[WNET_HOST_MAX + 16];
-static char wl_say[WNET_TEXT_MAX] = "";
 static char wl_name[sizeof(net_player_name)] = "";
-static TbBool wl_say_reopen = false;
 TbBool world_menu_open_on_start = false;
 
 void world_menu_return_to_list(const char *message)
@@ -802,12 +1163,6 @@ static void wl_title_maintain(struct GuiButton *gbtn)
         turn_on_menu(GMnu_FEPARTY_INVITE);
     } else if ((from[0] == '\0') && (menu_id_to_number(GMnu_FEPARTY_INVITE) >= 0))
         turn_off_menu(GMnu_FEPARTY_INVITE);
-    /* the chosen player stays chosen while they are in the list (and not in this player's party) */
-    TbBool listed = false;
-    for (int k = 0; (k < wnet_menu_name_count()) && (wl_party_sel[0] != '\0') && !listed; k++)
-        listed = (strcmp(wnet_menu_name(k), wl_party_sel) == 0);
-    if (!listed || (strcmp(wl_party_sel, wnet_menu_my_name()) == 0) || (wnet_menu_party()[0] != '\0'))
-        wl_party_sel[0] = '\0';
     /* the selection follows its world when the list changes */
     wl_selected = -1;
     for (int i = 0; (i < wnet_menu_server_count()) && (wl_selected_key[0] != '\0'); i++)
@@ -968,11 +1323,18 @@ static void wl_row_draw(struct GuiButton *gbtn)
     if (sv == NULL)
         return;
     int font_idx = frontend_button_caption_font(gbtn, frontend_mouse_over_button);
+    if (sv->offline && (font_idx != 2))
+        font_idx = 3; /* a world added by hand that doesn't answer: greyed, still chosen with a click */
     if (i == wl_selected)
         font_idx = 2;
     char players[16], ping[16];
-    snprintf(players, sizeof(players), "%d/%d", sv->players, sv->max);
-    if (sv->ping_ms >= 0)
+    if (sv->offline || ((sv->fav > 0) && (sv->max <= 0)))
+        snprintf(players, sizeof(players), "-"); /* (a world added by hand before its first answer: not known yet) */
+    else
+        snprintf(players, sizeof(players), "%d/%d", sv->players, sv->max);
+    if (sv->offline)
+        snprintf(ping, sizeof(ping), "offline");
+    else if (sv->ping_ms >= 0)
         snprintf(ping, sizeof(ping), "%d ms", sv->ping_ms);
     else
         snprintf(ping, sizeof(ping), "-");
@@ -1003,6 +1365,17 @@ static void wl_back_to_list(void)
 }
 
 /** Joins the world at host[:port], the -connect way. */
+/* A world being joined from the new menus (2026-12-07): the Online Lobbies screen the join goes through is not drawn
+   (the user: "This menu appears every time a World is loaded for a split second. Remove it."). 1: a world elsewhere
+   (its "Attempting to join" box still shows over the background), 2: this computer's own (the built-in server: the
+   background alone). */
+static int wl_join_quiet = 0;
+
+int world_menu_join_quiet(void)
+{
+    return (frontend_menu_state == FeSt_NET_SESSION) ? wl_join_quiet : 0;
+}
+
 static void wl_join(const char *address)
 {
     if ((address == NULL) || (address[0] == '\0'))
@@ -1015,12 +1388,15 @@ static void wl_join(const char *address)
     else
         snprintf(addr, sizeof(addr), "%s", address);
     SYNCLOG("World list: joining %s", addr);
+    wl_join_quiet = front_main_modern() ? ((strncmp(addr, "127.0.0.1:", 10) == 0) ? 2 : 1) : 0;
     wnet_menu_close();
     LbNetwork_ClearCmdLineSessions();
     LbNetwork_InitSessionsFromCmdLine(addr);
     matchmaking_endless_session = true; /* Endless Mode's own hub: KeeperFX's lobby server is left alone */
     if (!setup_network_service(FrontendNetSvc_Online))
     {
+        wl_join_quiet = 0;
+        world_loading_stop("the network could not start");
         wl_back_to_list();
         return;
     }
@@ -1033,9 +1409,11 @@ static void wl_join(const char *address)
         net_session_index_active = 0;
         frontnet_session_join(NULL);
     }
+    wl_join_quiet = 0;
     /* still on the session screen: the join didn't work (its message box says why); back to the list */
     if (frontend_menu_state == FeSt_NET_SESSION)
     {
+        world_loading_stop("the join failed");
         LbNetwork_Stop();
         wl_back_to_list();
     }
@@ -1050,6 +1428,14 @@ static void wl_join_server(int i)
     const struct WnetServer *sv = wnet_menu_server(i);
     if (sv == NULL)
         return;
+    if (sv->offline)
+    {
+        /* a world added by hand that doesn't answer (the user: "If the user attempt to connect to it, it should show a
+           popup saying "World offline" with an 'ok' button") */
+        SYNCLOG("World list: \"%s\" (%s:%d) is offline: not joined", sv->title, sv->host, sv->port);
+        create_frontend_error_box("World offline");
+        return;
+    }
     /* co-op: in a party, the partner follows into the same world, and both logins carry the party's key */
     net_party_key = (wl_follow_key != 0) ? wl_follow_key : wnet_menu_party_go(sv->id);
     wl_follow_key = 0;
@@ -1069,42 +1455,28 @@ static void wl_join_server(int i)
     wl_join_plain = true;
 }
 
+/** The i-th world becomes the chosen one (a first click on its row, or the test step r<n>). */
+static void wl_choose_row(int i)
+{
+    const struct WnetServer *sv = wnet_menu_server(i);
+    if (sv == NULL)
+        return;
+    wl_selected = i;
+    wl_key_of(sv, wl_selected_key, sizeof(wl_selected_key));
+}
+
 static void wl_row_click(struct GuiButton *gbtn)
 {
     const int i = wl_row_index(gbtn);
-    const struct WnetServer *sv = wnet_menu_server(i);
-    if (sv == NULL)
+    if (wnet_menu_server(i) == NULL)
         return;
     if (i == wl_selected)
     {
         wl_join_server(i); /* a second click on the chosen world joins it */
         return;
     }
-    wl_selected = i;
-    wl_key_of(sv, wl_selected_key, sizeof(wl_selected_key));
+    wl_choose_row(i);
 }
-
-/* where the names box and the chat are on the screen, each with its scrollbar (left, top, right, bottom; from their
-   last maintain): the wheel over one scrolls it, anywhere else the world list */
-static int wl_names_box[4];
-static int wl_chat_box[4];
-static TbBool wl_mouse_in(const int box[4])
-{
-    const int x = GetMouseX(), y = GetMouseY();
-    return (x >= box[0]) && (x < box[2]) && (y >= box[1]) && (y < box[3]);
-}
-static TbBool wl_mouse_over_names(void) { return wl_mouse_in(wl_names_box); }
-static TbBool wl_mouse_over_chat(void) { return wl_mouse_in(wl_chat_box); }
-static void wl_box_from_panel(int box[4], const struct GuiButton *gbtn)
-{
-    box[0] = gbtn->scr_pos_x;
-    box[1] = gbtn->scr_pos_y;
-    box[3] = gbtn->scr_pos_y + gbtn->height;
-    if (box[2] < box[0] + gbtn->width)
-        box[2] = box[0] + gbtn->width;
-}
-static void wl_names_panel_maintain(struct GuiButton *gbtn) { wl_box_from_panel(wl_names_box, gbtn); }
-static void wl_chat_panel_maintain(struct GuiButton *gbtn) { wl_box_from_panel(wl_chat_box, gbtn); }
 
 static void wl_up_maintain(struct GuiButton *gbtn)
 {
@@ -1112,7 +1484,7 @@ static void wl_up_maintain(struct GuiButton *gbtn)
         gbtn->flags |= LbBtnF_Enabled;
     else
         gbtn->flags &= ~LbBtnF_Enabled;
-    if ((input_button == NULL) && ((wheel_scrolled_up && !wl_mouse_over_names() && !wl_mouse_over_chat()) || is_key_pressed(KC_UP, KMod_NONE)) && (wl_scroll > 0))
+    if ((input_button == NULL) && (wheel_scrolled_up || is_key_pressed(KC_UP, KMod_NONE)) && (wl_scroll > 0))
         wl_scroll--;
 }
 
@@ -1123,7 +1495,7 @@ static void wl_down_maintain(struct GuiButton *gbtn)
         gbtn->flags |= LbBtnF_Enabled;
     else
         gbtn->flags &= ~LbBtnF_Enabled;
-    if ((input_button == NULL) && ((wheel_scrolled_down && !wl_mouse_over_names() && !wl_mouse_over_chat()) || is_key_pressed(KC_DOWN, KMod_NONE)) && (wl_scroll < max_scroll))
+    if ((input_button == NULL) && (wheel_scrolled_down || is_key_pressed(KC_DOWN, KMod_NONE)) && (wl_scroll < max_scroll))
         wl_scroll++;
 }
 
@@ -1218,7 +1590,9 @@ static void wl_draw_entry(struct GuiButton *gbtn)
     if (gbtn == input_button)
     {
         font_idx = 2;
-        snprintf(text, sizeof(text), "%s%s", gbtn->content.str, ((LbTimerClock() / 200) & 1) ? "_" : "");
+        /* (the caret's off half is a space, not nothing: in the Molten look an empty line drew no text, and the
+           typing line's lit bar went with it, so the World List's chat line flashed red with the caret) */
+        snprintf(text, sizeof(text), "%s%s", gbtn->content.str, ((LbTimerClock() / 200) & 1) ? "_" : " ");
     } else if (gbtn->content.str == wl_server)
     {
         /* the hub's address, and whether the World List reached it */
@@ -1228,314 +1602,118 @@ static void wl_draw_entry(struct GuiButton *gbtn)
     } else if (gbtn->content.str[0] == '\0')
     {
         font_idx = 3;
-        snprintf(text, sizeof(text), "%s", (gbtn->content.str == wl_say) ? "Click here to chat" : "your name");
+        snprintf(text, sizeof(text), "%s", (gbtn->content.str == wl_direct) ? "IP:port" : "your name");
     } else
     {
         snprintf(text, sizeof(text), "%s", gbtn->content.str);
     }
     /* a long line shows its end, where the typing is */
-    const size_t keep = (gbtn->content.str == wl_say) ? 60 : (gbtn->content.str == wl_server) ? 44 : 22;
+    const size_t keep = (gbtn->content.str == wl_direct) ? 36 : (gbtn->content.str == wl_server) ? 44 : 22;
     const size_t len = strlen(text);
     frontnet_draw_scroll_selection_box(gbtn, font_idx, (len > keep) ? text + (len - keep) : text);
 }
 
-/** The font recoloured green, for the other player in this player's party. The front end's palette has one green
- *  (the rest are its own reds, browns and greys): each colour goes to the palette colour nearest a green as bright,
- *  so the letters' bright middle turns green and their dark edges stay dark. */
-static const unsigned char *wl_green_remap(void)
+static void wl_draw_direct_label(struct GuiButton *gbtn)
 {
-    static unsigned char remap[256];
-    static TbBool made = false;
-    if (!made)
-    {
-        for (int i = 0; i < 256; i++)
-        {
-            const unsigned char *c = &frontend_palette[3 * i];
-            const int v = max(c[0], max(c[1], c[2]));
-            remap[i] = LbPaletteFindColour(frontend_palette, v / 4, v, v / 8);
-        }
-        made = true;
-    }
-    return remap;
+    wl_draw_box_label(gbtn, "Direct IP:");
 }
 
-/** The names box line under the mouse (-1: none). */
-static int wl_names_line_at_mouse(const struct GuiButton *gbtn)
+/** The Direct IP box's address without the spaces round it ("" for none). */
+static const char *wl_direct_address(void)
 {
-    const int line_h = max(1, gbtn->height / WL_NAME_LINES);
-    const int x = GetMouseX(), y = GetMouseY();
-    if ((x < gbtn->scr_pos_x) || (x >= gbtn->scr_pos_x + gbtn->width) || (y < gbtn->scr_pos_y))
-        return -1;
-    const int k = (y - gbtn->scr_pos_y) / line_h;
-    return (k < WL_NAME_LINES) ? k : -1;
+    static char a[sizeof(wl_direct)];
+    const char *p = wl_direct;
+    while (*p == ' ')
+        p++;
+    snprintf(a, sizeof(a), "%s", p);
+    for (size_t n = strlen(a); (n > 0) && (a[n - 1] == ' '); n--)
+        a[n - 1] = '\0';
+    return a;
 }
 
-static int wl_names_max_scroll(void)
+static void wl_direct_done(struct GuiButton *gbtn)
 {
-    return max(0, wnet_menu_name_count() - WL_NAME_LINES);
+    snprintf(wl_direct, sizeof(wl_direct), "%s", wl_direct_address());
 }
 
-static void wl_draw_names(struct GuiButton *gbtn)
+/** Connect and Add World: there is an address to use. */
+static void wl_direct_maintain(struct GuiButton *gbtn)
 {
-    const int n = wnet_menu_name_count();
-    const int line_h = gbtn->height / WL_NAME_LINES;
-    const int hover = (first_monopoly_menu() < 0) ? wl_names_line_at_mouse(gbtn) : -1;
-    for (int k = 0; (k < WL_NAME_LINES) && (wl_names_scroll + k < n); k++)
-    {
-        const int i = wl_names_scroll + k;
-        const char *name = wnet_menu_name(i);
-        int font_idx = 1;
-        const unsigned char *remap = NULL;
-        const char *text = name;
-        if ((wnet_menu_party()[0] != '\0') && (strcmp(name, wnet_menu_party()) == 0))
-        {
-            remap = wl_green_remap(); /* the other player in this one's party */
-        } else if ((strcmp(name, wl_party_sel) == 0) || ((k == hover) && (strcmp(name, wnet_menu_my_name()) != 0)))
-        {
-            font_idx = 2; /* chosen, or under the mouse (this player's own name can't be chosen) */
-        }
-        const unsigned char *old_remap = LbTextGetRemap();
-        if (remap != NULL)
-            LbTextSetRemap(remap);
-        wl_text_in(gbtn, 0, 1000, gbtn->scr_pos_y + k * line_h, line_h, font_idx, Lb_TEXT_HALIGN_LEFT, text);
-        if (remap != NULL)
-            LbTextSetRemap(old_remap);
-    }
+    if (wl_direct_address()[0] != '\0')
+        gbtn->flags |= LbBtnF_Enabled;
+    else
+        gbtn->flags &= ~LbBtnF_Enabled;
 }
 
-/** A click on a name chooses that player (a second click lets go). */
-static void wl_names_click(struct GuiButton *gbtn)
+static void wl_draw_connect(struct GuiButton *gbtn)
 {
-    const int k = wl_names_line_at_mouse(gbtn);
-    const int i = wl_names_scroll + k;
-    if ((k < 0) || (i >= wnet_menu_name_count()))
+    frontend_draw_button(gbtn, 0, "Connect", Lb_TEXT_HALIGN_CENTER);
+}
+
+/** Connect: joins the address in the Direct IP box (port 5556 when it gives none). */
+static void wl_connect_click(struct GuiButton *gbtn)
+{
+    char address[sizeof(wl_direct)];
+    snprintf(address, sizeof(address), "%s", wl_direct_address());
+    if (address[0] == '\0')
         return;
-    const char *name = wnet_menu_name(i);
-    if ((strcmp(name, wnet_menu_my_name()) == 0) || (strcmp(name, wnet_menu_party()) == 0))
+    if (game_is_busy_doing_gui_string_input())
+        kill_button_area_input();
+    wl_join_plain = true;
+    wl_join(address);
+}
+
+static void wl_draw_add(struct GuiButton *gbtn)
+{
+    frontend_draw_button(gbtn, 0, "Add World", Lb_TEXT_HALIGN_CENTER);
+}
+
+/** Add World: the address in the Direct IP box stays in the list (the save folder's favourite_worlds.txt), chosen; a
+ *  world already there is chosen. */
+static void wl_add_click(struct GuiButton *gbtn)
+{
+    if (wl_direct_address()[0] == '\0')
         return;
-    if (strcmp(name, wl_party_sel) == 0)
-        wl_party_sel[0] = '\0';
-    else
-        snprintf(wl_party_sel, sizeof(wl_party_sel), "%s", name);
-}
-
-static void wl_names_maintain(struct GuiButton *gbtn)
-{
-    const int n = wnet_menu_name_count();
-    if (n > 0)
-        gbtn->flags |= LbBtnF_Enabled;
-    else
-        gbtn->flags &= ~LbBtnF_Enabled;
-    const int max_scroll = wl_names_max_scroll();
-    if ((input_button == NULL) && (first_monopoly_menu() < 0) && wl_mouse_over_names())
+    if (game_is_busy_doing_gui_string_input())
+        kill_button_area_input();
+    const int fav = wnet_menu_favourite_add(wl_direct_address());
+    for (int i = 0; (i < wnet_menu_server_count()) && (fav > 0); i++)
     {
-        if (wheel_scrolled_up && (wl_names_scroll > 0))
-            wl_names_scroll--;
-        if (wheel_scrolled_down && (wl_names_scroll < max_scroll))
-            wl_names_scroll++;
-    }
-    if (wl_names_scroll > max_scroll)
-        wl_names_scroll = max_scroll;
-}
-
-static void wl_names_up(struct GuiButton *gbtn)
-{
-    if (wl_names_scroll > 0)
-        wl_names_scroll--;
-}
-
-static void wl_names_down(struct GuiButton *gbtn)
-{
-    if (wl_names_scroll < wl_names_max_scroll())
-        wl_names_scroll++;
-}
-
-static void wl_names_up_maintain(struct GuiButton *gbtn)
-{
-    wl_names_box[2] = gbtn->scr_pos_x + gbtn->width; /* the box's right edge: its scrollbar's */
-    if (wl_names_scroll > 0)
-        gbtn->flags |= LbBtnF_Enabled;
-    else
-        gbtn->flags &= ~LbBtnF_Enabled;
-}
-
-static void wl_names_down_maintain(struct GuiButton *gbtn)
-{
-    if (wl_names_scroll < wl_names_max_scroll())
-        gbtn->flags |= LbBtnF_Enabled;
-    else
-        gbtn->flags &= ~LbBtnF_Enabled;
-}
-
-static void wl_names_drag(struct GuiButton *gbtn)
-{
-    wl_names_scroll = wl_tab_offset(gbtn, wl_names_max_scroll());
-}
-
-static void wl_names_tab_draw(struct GuiButton *gbtn)
-{
-    wl_draw_tab(gbtn, wl_names_scroll, wl_names_max_scroll());
-}
-
-/** A full-size button (as Join and Back) with its caption at 70%, as frontend_draw_button places one. */
-static void wl_draw_small_caption_button(struct GuiButton *gbtn, const char *text)
-{
-    frontend_draw_button(gbtn, 0, NULL, Lb_TEXT_HALIGN_CENTER);
-    const int font_idx = ((gbtn->flags & LbBtnF_Enabled) == 0) ? 3 : frontend_button_caption_font(gbtn, frontend_mouse_over_button);
-    const int units_per_px = simple_frontend_sprite_height_units_per_px(gbtn, GFS_hugebutton_a05l, 100);
-    const int text_units = units_per_px * 7 / 10;
-    const struct TbSprite *spr = get_frontend_sprite(GFS_hugebutton_a05l);
-    RendererSetDrawFlags(Lb_TEXT_HALIGN_CENTER);
-    LbTextSetFont(frontend_font[font_idx]);
-    const int h = LbTextHeight(text) * text_units / 16;
-    const int x = gbtn->scr_pos_x + ((40 * units_per_px / 16) >> 1);
-    const int y = gbtn->scr_pos_y + ((spr->SHeight * units_per_px / 16 - h) >> 1);
-    LbTextSetWindow(x, y, gbtn->width - 40 * units_per_px / 16, h);
-    LbTextDrawResized(0, 0, text_units, text);
-}
-
-static void wl_draw_invite(struct GuiButton *gbtn)
-{
-    wl_draw_small_caption_button(gbtn, "Invite to party");
-}
-
-static void wl_draw_leave(struct GuiButton *gbtn)
-{
-    wl_draw_small_caption_button(gbtn, "Leave party");
-}
-
-static void wl_invite_click(struct GuiButton *gbtn)
-{
-    if (!WL_COOP_ENABLED)
-        return; /* co-op is off for now: the greyed button does nothing */
-    wnet_menu_party_invite(wl_party_sel);
-}
-
-static void wl_leave_click(struct GuiButton *gbtn)
-{
-    wnet_menu_party_leave();
-}
-
-/** "Invite to party": a player is chosen, this one is in no party (only parties of two), and no invite is out. */
-static void wl_invite_maintain(struct GuiButton *gbtn)
-{
-    if (WL_COOP_ENABLED && wnet_menu_connected() && (wl_party_sel[0] != '\0') && (wnet_menu_party()[0] == '\0') && (wnet_menu_invite_to()[0] == '\0'))
-        gbtn->flags |= LbBtnF_Enabled;
-    else
-        gbtn->flags &= ~LbBtnF_Enabled;
-}
-
-static void wl_leave_maintain(struct GuiButton *gbtn)
-{
-    if (wnet_menu_party()[0] != '\0')
-        gbtn->flags |= LbBtnF_Enabled;
-    else
-        gbtn->flags &= ~LbBtnF_Enabled;
-}
-
-static int wl_chat_max_back(void)
-{
-    return max(0, wnet_menu_chat_count() - WL_CHAT_LINES);
-}
-
-static void wl_draw_chat(struct GuiButton *gbtn)
-{
-    /* the newest lines at the bottom, or older ones when scrolled back */
-    const int n = wnet_menu_chat_count();
-    const int line_h = gbtn->height / WL_CHAT_LINES;
-    const int first = max(0, n - WL_CHAT_LINES - wl_chat_back);
-    for (int k = first; (k < n) && (k < first + WL_CHAT_LINES); k++)
-    {
-        const struct WnetChatLine *line = wnet_menu_chat_line(k);
-        char text[WNET_NAME_MAX + WNET_TEXT_MAX + 4];
-        if (line->name[0] != '\0')
-            snprintf(text, sizeof(text), "%s: %s", line->name, line->text);
-        else
-            snprintf(text, sizeof(text), "%s", line->text); /* a note of this game's own (the party) */
-        wl_text_in(gbtn, 0, 1000, gbtn->scr_pos_y + (k - first) * line_h, line_h, 1, Lb_TEXT_HALIGN_LEFT, text);
+        if (wnet_menu_server(i)->fav != fav)
+            continue;
+        wl_choose_row(i);
+        if (i < wl_scroll)
+            wl_scroll = i;
+        else if (i >= wl_scroll + WL_ROWS)
+            wl_scroll = i - WL_ROWS + 1;
+        break;
     }
 }
 
-static void wl_chat_maintain(struct GuiButton *gbtn)
+static void wl_draw_delete(struct GuiButton *gbtn)
 {
-    /* new lines: a view scrolled back stays on the same lines (it moves back by as many) */
-    const unsigned long serial = wnet_menu_chat_serial();
-    if (serial != wl_chat_seen)
-    {
-        if (wl_chat_back > 0)
-            wl_chat_back += (int)(serial - wl_chat_seen);
-        wl_chat_seen = serial;
-    }
-    if ((input_button == NULL) && (first_monopoly_menu() < 0) && wl_mouse_over_chat())
-    {
-        if (wheel_scrolled_up)
-            wl_chat_back++;
-        if (wheel_scrolled_down && (wl_chat_back > 0))
-            wl_chat_back--;
-    }
-    wl_chat_back = max(0, min(wl_chat_back, wl_chat_max_back()));
+    frontend_draw_button(gbtn, 0, "Delete", Lb_TEXT_HALIGN_CENTER);
 }
 
-static void wl_chat_up(struct GuiButton *gbtn)
+/** Delete: the chosen world leaves the list - only one the player added (the user: "delete only manually added
+ *  Worlds"). */
+static void wl_delete_click(struct GuiButton *gbtn)
 {
-    if (wl_chat_back < wl_chat_max_back())
-        wl_chat_back++;
+    const struct WnetServer *sv = wnet_menu_server(wl_selected);
+    if ((sv == NULL) || (sv->fav <= 0))
+        return;
+    wnet_menu_favourite_remove(sv->fav);
+    wl_selected = -1;
+    wl_selected_key[0] = '\0';
 }
 
-static void wl_chat_down(struct GuiButton *gbtn)
+static void wl_delete_maintain(struct GuiButton *gbtn)
 {
-    if (wl_chat_back > 0)
-        wl_chat_back--;
-}
-
-static void wl_chat_up_maintain(struct GuiButton *gbtn)
-{
-    wl_chat_box[2] = gbtn->scr_pos_x + gbtn->width; /* the box's right edge: its scrollbar's */
-    if (wl_chat_back < wl_chat_max_back())
+    const struct WnetServer *sv = wnet_menu_server(wl_selected);
+    if ((sv != NULL) && (sv->fav > 0))
         gbtn->flags |= LbBtnF_Enabled;
     else
         gbtn->flags &= ~LbBtnF_Enabled;
-}
-
-static void wl_chat_down_maintain(struct GuiButton *gbtn)
-{
-    if (wl_chat_back > 0)
-        gbtn->flags |= LbBtnF_Enabled;
-    else
-        gbtn->flags &= ~LbBtnF_Enabled;
-}
-
-static void wl_chat_drag(struct GuiButton *gbtn)
-{
-    const int max_back = wl_chat_max_back();
-    wl_chat_back = max_back - wl_tab_offset(gbtn, max_back);
-}
-
-static void wl_chat_tab_draw(struct GuiButton *gbtn)
-{
-    const int max_back = wl_chat_max_back();
-    wl_draw_tab(gbtn, max_back - wl_chat_back, max_back);
-}
-
-static void wl_say_done(struct GuiButton *gbtn)
-{
-    if (left_button_clicked || right_button_clicked)
-        return; /* a click elsewhere ended the typing: the line isn't sent, the box doesn't take the keys back */
-    wnet_menu_say(wl_say);
-    wl_say[0] = '\0';
-    wl_chat_back = 0; /* back to the newest lines, where this one comes */
-    wl_say_reopen = true; /* keep typing: the box opens again */
-}
-
-static void wl_say_maintain(struct GuiButton *gbtn)
-{
-    if (wl_say_reopen && (input_button == NULL))
-    {
-        wl_say_reopen = false;
-        input_button = gbtn;
-        LbStartTextInput();
-        setup_input_field(gbtn, "");
-    }
 }
 
 static void wl_draw_join(struct GuiButton *gbtn)
@@ -1562,41 +1740,40 @@ static void wl_draw_back(struct GuiButton *gbtn)
     frontend_draw_button(gbtn, 0, "Back", Lb_TEXT_HALIGN_CENTER);
 }
 
-/* (laid out on 800x600 since 2026-12-05: see WL_ROWS) */
+/* (laid out on 800x600 since 2026-12-05: see WL_ROWS; the chat's room went to the list on 2026-12-07) */
 static struct GuiButtonInit wl_buttons[] = {
   { LbBtnT_NormalBtn,   BID_MENU_TITLE, 0, 0, NULL,           NULL, NULL,                 0, 999,   4, 999,   4, 371,  46, wl_draw_title,          0, GUIStr_Empty, 0, {1},  0, wl_title_maintain },
   { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  14,  54,  14,  54,  66,  24, wl_draw_server_label,   0, GUIStr_Empty, 0, {0},  0, NULL },
   { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_server_done, NULL, frontend_over_button, 0,  82,  54,  82,  54, 420,  24, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_server}, sizeof(wl_server) - 1, NULL },
   { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 516,  54, 516,  54,  56,  24, wl_draw_name_label,     0, GUIStr_Empty, 0, {0},  0, NULL },
   { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_name_done,   NULL, frontend_over_button, 0, 574,  54, 574,  54, 212,  24, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_name}, sizeof(wl_name) - 1, NULL },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  10,  82,  10,  82, 750, 212, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  10,  82,  10,  82, 750, 376, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, NULL },
   { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_up,          NULL, frontend_over_button, 0, 760,  81, 760,  81,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {17}, 0, wl_up_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_down,        NULL, frontend_over_button, 0, 760, 280, 760, 280,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {18}, 0, wl_down_maintain },
-  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_scroll_drag, NULL, NULL,                 0, 764,  95, 764,  95,  20, 185, wl_scroll_draw,         0, GUIStr_Empty, 0, {40}, 0, NULL },
+  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_down,        NULL, frontend_over_button, 0, 760, 444, 760, 444,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {18}, 0, wl_down_maintain },
+  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_scroll_drag, NULL, NULL,                 0, 764,  95, 764,  95,  20, 349, wl_scroll_draw,         0, GUIStr_Empty, 0, {0},  0, NULL },
   { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  22,  85,  22,  85, 726,  21, wl_draw_header,         0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 107,  22, 107, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {45}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 130,  22, 130, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {46}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 153,  22, 153, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {47}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 176,  22, 176, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {48}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 199,  22, 199, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {49}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 222,  22, 222, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {50}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 245,  22, 245, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {51}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 268,  22, 268, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {52}, 0, wl_row_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  10, 300,  10, 300, 150, 140, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, wl_names_panel_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_names_click, NULL, frontend_over_button, 0,  20, 307,  20, 307, 136, 126, wl_draw_names,          0, GUIStr_Empty, 0, {0},  0, wl_names_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_names_up,    NULL, frontend_over_button, 0, 160, 299, 160, 299,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {36}, 0, wl_names_up_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_names_down,  NULL, frontend_over_button, 0, 160, 426, 160, 426,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {37}, 0, wl_names_down_maintain },
-  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_names_drag,  NULL, NULL,                 0, 164, 313, 164, 313,  20, 113, wl_names_tab_draw,      0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 192, 300, 192, 300, 568, 140, frontnet_draw_lobby_panel, 0, GUIStr_Empty, 0, {0},  0, wl_chat_panel_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0, 204, 307, 204, 307, 550, 126, wl_draw_chat,           0, GUIStr_Empty, 0, {0},  0, wl_chat_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_chat_up,     NULL, frontend_over_button, 0, 760, 299, 760, 299,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {38}, 0, wl_chat_up_maintain },
-  { LbBtnT_HoldableBtn, BID_DEFAULT,    0, 0, wl_chat_down,   NULL, frontend_over_button, 0, 760, 426, 760, 426,  26,  14, frontend_draw_slider_button, 0, GUIStr_Empty, 0, {39}, 0, wl_chat_down_maintain },
-  { LbBtnT_DraggableBtn,BID_DEFAULT,    0, 0, wl_chat_drag,   NULL, NULL,                 0, 764, 313, 764, 313,  20, 113, wl_chat_tab_draw,       0, GUIStr_Empty, 0, {0},  0, NULL },
-  { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_say_done,    NULL, frontend_over_button, 0, 192, 446, 192, 446, 594,  28, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_say}, sizeof(wl_say) - 1, wl_say_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_invite_click,NULL, frontend_over_button, 0,  92, 482,  92, 482, 300,  46, wl_draw_invite,         0, GUIStr_Empty, 0, {2},  0, wl_invite_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_leave_click, NULL, frontend_over_button, 0, 408, 482, 408, 482, 300,  46, wl_draw_leave,          0, GUIStr_Empty, 0, {4},  0, wl_leave_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_join_click,  NULL, frontend_over_button, 0,  92, 534,  92, 534, 300,  46, wl_draw_join,           0, GUIStr_Empty, 0, {5},  0, wl_join_maintain },
-  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_ENDLESS_MENU, 408, 534, 408, 534, 300, 46, wl_draw_back, 0, GUIStr_Empty, 0, {6}, 0, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 107,  22, 107, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {38}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 130,  22, 130, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {39}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 153,  22, 153, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {40}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 176,  22, 176, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {41}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 199,  22, 199, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {42}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 222,  22, 222, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {43}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 245,  22, 245, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {44}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 268,  22, 268, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {45}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 291,  22, 291, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {46}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 314,  22, 314, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {47}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 337,  22, 337, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {48}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 360,  22, 360, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {49}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 383,  22, 383, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {50}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 406,  22, 406, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {51}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_row_click,   NULL, frontend_over_button, 0,  22, 429,  22, 429, 726,  22, wl_row_draw,            0, GUIStr_Empty, 0, {52}, 0, wl_row_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, NULL,           NULL, NULL,                 0,  14, 484,  14, 484, 106,  26, wl_draw_direct_label,   0, GUIStr_Empty, 0, {0},  0, NULL },
+  { LbBtnT_EditBox,     BID_DEFAULT,    0, 0, wl_direct_done, NULL, frontend_over_button, 0, 122, 484, 122, 484, 342,  26, wl_draw_entry,          0, GUIStr_Empty, 0, {.str = wl_direct}, sizeof(wl_direct) - 1, NULL },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_connect_click, NULL, frontend_over_button, 0, 476, 482, 476, 482, 150, 30, wl_draw_connect,      0, GUIStr_Empty, 0, {2},  0, wl_direct_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_add_click,   NULL, frontend_over_button, 0, 636, 482, 636, 482, 150,  30, wl_draw_add,            0, GUIStr_Empty, 0, {4},  0, wl_direct_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_join_click,  NULL, frontend_over_button, 0,  88, 534,  88, 534, 200,  46, wl_draw_join,           0, GUIStr_Empty, 0, {5},  0, wl_join_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, wl_delete_click,NULL, frontend_over_button, 0, 300, 534, 300, 534, 200,  46, wl_draw_delete,         0, GUIStr_Empty, 0, {3},  0, wl_delete_maintain },
+  { LbBtnT_NormalBtn,   BID_DEFAULT,    0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_ENDLESS_MENU, 512, 534, 512, 534, 200, 46, wl_draw_back, 0, GUIStr_Empty, 0, {6}, 0, NULL },
   {-1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, GUIStr_Empty, 0, {0}, 0, NULL },
 };
 
@@ -1656,12 +1833,6 @@ void world_list_menu_setup(void)
     wl_scroll = 0;
     wl_selected = -1;
     wl_selected_key[0] = '\0';
-    wl_say[0] = '\0';
-    wl_say_reopen = false;
-    wl_party_sel[0] = '\0';
-    wl_names_scroll = 0;
-    wl_chat_back = 0;
-    wl_chat_seen = 0;
     /* as the stock network screens do: a name of its own for a player who never set one, kept in the settings */
     if ((net_config_info.net_player_name[0] == '\0') || (strcmp(net_config_info.net_player_name, get_string(GUIStr_MnuNoName)) == 0))
     {
@@ -1695,9 +1866,35 @@ static TbBool wm_autosave_name_matches(const char *textname, const char *prefix)
     return (n >= np + ns) && (strncmp(textname, prefix, np) == 0) && (strcmp(textname + n - ns, suffix) == 0);
 }
 
-/** The newest loadable autosave of a seed, or -1. A dedicated server's own ("Server <seed> d<day> (auto)") first, else
- *  the player's ("Endless <seed> d<day> (auto)"): a server that looked for the player's only lost its own play at every
- *  start (2026-11-09 to 2026-11-10). */
+/** The start of a world's autosave names, "<kind> <key> d" (the day and " (auto)" follow): a dedicated server's own
+ *  "Server", the player's "Endless", a same-seed world's copy "World" (2026-12-09: "World 12345678#2 d9999 (auto)" is
+ *  29 characters, the most a save's name holds; "Endless" would not fit). Keys of 8 characters at most as before. */
+static void wm_autosave_prefix(char *buf, size_t len, TbBool server, const char *key)
+{
+    const TbBool copy = (strchr(key, '#') != NULL);
+    snprintf(buf, len, copy ? "%s %.10s d" : "%s %.8s d", server ? "Server" : copy ? "World" : "Endless", key);
+}
+
+/** Is a world's key taken: an autosave of it (loadable or not) in the save folder? */
+static TbBool wm_key_used(const char *key)
+{
+    for (int kind = 0; kind < 2; kind++)
+    {
+        char prefix[SAVE_TEXTNAME_LEN];
+        wm_autosave_prefix(prefix, sizeof(prefix), (kind == 0), key);
+        for (int i = 0; i < wm_saves_count; i++)
+        {
+            const struct CatalogueEntry *centry = SaveManager_Entry(wm_saves[i]);
+            if ((centry != NULL) && wm_autosave_name_matches(centry->textname, prefix))
+                return true;
+        }
+    }
+    return false;
+}
+
+/** The newest loadable autosave of a seed (or a world's key), or -1. A dedicated server's own ("Server <seed> d<day>
+ *  (auto)") first, else the player's ("Endless <seed> d<day> (auto)"): a server that looked for the player's only lost
+ *  its own play at every start (2026-11-09 to 2026-11-10). */
 int world_menu_slot_for_seed(const char *seed)
 {
     if ((seed == NULL) || (seed[0] == '\0'))
@@ -1706,7 +1903,7 @@ int world_menu_slot_for_seed(const char *seed)
     for (int kind = netstate_dedicated() ? 0 : 1; kind < 2; kind++)
     {
         char prefix[SAVE_TEXTNAME_LEN];
-        snprintf(prefix, sizeof(prefix), "%s %.8s d", (kind == 0) ? "Server" : "Endless", seed);
+        wm_autosave_prefix(prefix, sizeof(prefix), (kind == 0), seed);
         for (int i = 0; i < wm_saves_count; i++)
         {
             const struct CatalogueEntry *centry = SaveManager_Entry(wm_saves[i]);
@@ -1750,8 +1947,9 @@ void world_menu_write_index(void)
         char seed[16] = "-";
         long day = 0;
         /* the player's autosaves and a dedicated server's own (their seeds and days too: Keeper Server goes by them) */
-        if ((sscanf(centry->textname, "Endless %15s d%ld", seed, &day) < 1) && (sscanf(centry->textname, "Server %15s d%ld", seed, &day) < 1))
-            snprintf(seed, sizeof(seed), "-");
+        if ((sscanf(centry->textname, "Endless %15s d%ld", seed, &day) < 1) && (sscanf(centry->textname, "Server %15s d%ld", seed, &day) < 1) &&
+            ((sscanf(centry->textname, "World %15s d%ld", seed, &day) < 1) || (strchr(seed, '#') == NULL)))
+            snprintf(seed, sizeof(seed), "-"); /* (a same-seed world's key "<seed>#<c>" is its -loadseed, 2026-12-09) */
         fprintf(f, "%d\t%s\t%ld\t%lld\t%s\n", wm_saves[i], seed, day, (long long)wm_slot_mtime(wm_saves[i]), centry->textname);
     }
     fclose(f);
@@ -1873,19 +2071,21 @@ void world_autosave(const char *why)
     /* a network game: only the host keeps the run (every machine shares the save folder when tested on one PC) */
     if (network_is_active() && !network_is_host())
         return;
-    struct PlayerInfo *player = get_my_player();
-    if ((player->victory_state == VicS_LostLevel) && !network_is_active())
+    /* the run's keeper: this machine's, or its owner's on a built-in server (Option B) */
+    const int owner = builtin_server_owner_user();
+    struct PlayerInfo *player = (owner >= 0) ? get_user_player((NetUserId)owner) : get_my_player();
+    if (!player_invalid(player) && (player->victory_state == VicS_LostLevel) && !world_rules_shared())
         return; /* a lost single-player run; a defeated host still keeps the others' world (audit 2026-11-09) */
-    const char *seed = world_seed_text();
+    const char *key = world_key_text(); /* (the seed, or a same-seed world's "<seed>#<c>") */
     long day = world_day_number();
     if (day > 9999)
         day = 9999;
     char prefix[SAVE_TEXTNAME_LEN];
     char name[SAVE_TEXTNAME_LEN];
-    /* a dedicated server's saves have their own name: the player's Continue leaves them alone */
-    const char *kind = netstate_dedicated() ? "Server" : "Endless";
-    snprintf(prefix, sizeof(prefix), "%s %.8s d", kind, seed);
-    snprintf(name, sizeof(name), "%s %.8s d%ld (auto)", kind, seed, day);
+    /* a dedicated server's saves have their own name: the player's Continue leaves them alone (a built-in server's are
+       single player's: Option B) */
+    wm_autosave_prefix(prefix, sizeof(prefix), netstate_dedicated() && !builtin_server_child(), key);
+    snprintf(name, sizeof(name), "%s%ld (auto)", prefix, day);
     SaveManager_LoadCatalogue();
     int slots = SaveManager_SlotCount();
     int slot = -1, free_slot = -1;
@@ -1913,6 +2113,7 @@ void world_autosave(const char *why)
         wm_autosave_said(false, why, name, slot);
         return;
     }
+    world_ruletest_autosave(slot, why); /* (test hook KFX_RULETEST=save: what the save holds) */
     if (wm_autosave_in_background(why) && SaveManager_SaveInBackground(slot))
     {
         wm_autosave_bg.pending = true;
@@ -2034,7 +2235,7 @@ TbBool world_delete_command(const char *text)
         s++;
     if (*s != '\0')
         return false;
-    if (!network_is_active() || !netstate_is_client())
+    if (!world_rule_seats()) /* (D6, a rule) */
     {
         const char *say = "!delete dungeon works when you play in someone's world (a server), not in your own.";
         if (chat_box_active())
@@ -2077,17 +2278,22 @@ void world_respawn_prompt_turn(void)
     struct PlayerInfo *player = get_my_player();
     {
         /* test hook KFX_WORLD_QUITAFTER=<s>: this client leaves the world (as the Quit button) that long after its keeper
-           is in it */
-        static Uint64 quit_from = 0;
+           is in it; <s>r (2026-12-07): every world it comes into, not only the first (returns to the menu) */
+        static Uint64 quit_from = 0, quit_seen = 0;
         static TbBool quit_done = false;
         const char *quit_after = getenv("KFX_WORLD_QUITAFTER");
         if ((quit_after != NULL) && !quit_done && player_exists(player) && (player->victory_state != VicS_LostLevel))
         {
+            const Uint64 now = SDL_GetTicks();
+            if ((quit_from != 0) && (now - quit_seen > 3000))
+                quit_from = 0; /* (a while away: another world, its own count) */
+            quit_seen = now;
             if (quit_from == 0)
-                quit_from = SDL_GetTicks();
-            else if (SDL_GetTicks() - quit_from >= (Uint64)atoi(quit_after) * 1000)
+                quit_from = now;
+            else if (now - quit_from >= (Uint64)atoi(quit_after) * 1000)
             {
-                quit_done = true;
+                quit_done = (strchr(quit_after, 'r') == NULL);
+                quit_from = 0;
                 SYNCLOG("World test: this client leaves the world");
                 gui_quit_game(NULL);
                 return;

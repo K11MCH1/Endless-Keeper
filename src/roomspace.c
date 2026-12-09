@@ -1079,9 +1079,7 @@ int apply_roomspace_dig_tag_selection(PlayerNumber plyr_idx, struct RoomSpace *r
                         task_count = prediction->task_count;
                     }
                     if ((dig_tag_mode == DigTagMode_Tag) && (task_count >= MAPTASKS_COUNT)) {
-                        if (is_my_player_number(plyr_idx)) {
-                            output_message(SMsg_WorkerJobsLimit, 500);
-                        }
+                        output_player_message(plyr_idx, SMsg_WorkerJobsLimit, 500); /* mp: D36 */
                         return dig_change_count;
                     }
                     if (prediction != NULL) {

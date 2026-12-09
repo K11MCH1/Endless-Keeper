@@ -47,6 +47,7 @@
 #include "chat_box.h"
 #include "player_data.h"
 #include "ui_safe_area.h"
+#include "builtin_server.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -466,6 +467,7 @@ static void message_add_one(char type, short idx, const char *text)
     if (game.active_messages_count < GUI_MESSAGES_COUNT) {
         game.active_messages_count++;
     }
+    builtin_server_child_message(type, idx, -1, GUI_MESSAGES_DELAY, text); /* (Option B: its owner's machine shows it; D39) */
 }
 
 /* Endless worlds (the user, 2026-11-19: a season's message was cut off): a message longer than one message holds (63
@@ -541,6 +543,7 @@ void targeted_message_add(char type, PlayerNumber plyr_idx, PlayerNumber target_
     if (game.active_messages_count < GUI_MESSAGES_COUNT) {
         game.active_messages_count++;
     }
+    builtin_server_child_message(type, plyr_idx, target_idx, timeout, game.messages[0].text); /* (Option B, D39) */
     va_end(val);
 }
 

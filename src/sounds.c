@@ -320,6 +320,44 @@ TbBool update_3d_sound_receiver(struct PlayerInfo* player)
     return true;
 }
 
+/* A joined machine plays the level script's music as the server's state has it (D39, 2026-12-07): after a keyframe
+   the music of then (a joiner comes after the script set it; a track already playing goes on), then each change.
+   Single player's script plays it itself. KFX_NET_EVENTLOG=1 logs it, and the script displays (flags_gui) it takes. */
+static void client_script_music_turn(void)
+{
+    static uint32_t keyframes_seen;
+    static uint16_t changes_seen;
+    static unsigned char flags_seen;
+    if (!netstate_is_client()) /* mp: D39 */
+        return;
+    if (netstate_event_log_on() && (game.flags_gui != flags_seen))
+    {
+        SYNCLOG("Event test: script displays (flags_gui) 0x%02x", (unsigned)game.flags_gui);
+        flags_seen = game.flags_gui;
+    }
+    TbBool play = false;
+    const uint32_t keyframes = netstate_keyframes();
+    if (keyframes != keyframes_seen)
+    {
+        keyframes_seen = keyframes;
+        play = (game.script_music_changes != 0);
+    } else
+    {
+        play = (game.script_music_changes != changes_seen);
+    }
+    changes_seen = game.script_music_changes;
+    if (!play)
+        return;
+    if (game.script_music_track == 0)
+        stop_music(true);
+    else if (game.script_music_track > 0)
+        play_music_track(game.script_music_track);
+    else if (game.script_music_name[0] != '\0')
+        play_music_fgroup(FGrp_CmpgMedia, game.script_music_name);
+    if (netstate_event_log_on())
+        SYNCLOG("Event test: script music track %d %s", (int)game.script_music_track, game.script_music_name);
+}
+
 void update_player_sounds(void)
 {
     SYNCDBG(7,"Starting");
@@ -333,6 +371,7 @@ void update_player_sounds(void)
         }
     }
     find_nearest_rooms_for_ambient_sound();
+    client_script_music_turn();
     process_3d_sounds();
     int k = (game.bonus_time - get_gameturn()) / 2;
     if (bonus_timer_enabled())

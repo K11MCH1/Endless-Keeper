@@ -15,6 +15,8 @@
 #include "kfx/lense/LensManager.h"
 #include "kfx/renderer/RendererSettings.h"
 #include "kfx/renderer/ITileAtlas.h"   // TileAtlas_SetChanged
+#include "kfx/renderer/PointerPicture.h"
+#include "bflib_sprite.h"
 #include <atomic>
 #include <cstring>          // memcpy (s_last_palette_rgb8 buffering)
 #include <string>
@@ -527,6 +529,43 @@ void CursorLayer_SubmitPointerSprite(const struct TbSprite* spr, int32_t x, int3
         cursor->SubmitPointerSprite(spr, x, y, units_per_px);
 }
 
+/* Endless Keeper: the pointer's true-colour picture (PointerPicture.h); game thread */
+static PointerPicture s_pointer_picture;
+static uint32_t s_pointer_picture_gen = 0;
+
+void RendererSetPointerPicture(const struct TbSprite* spr, const unsigned char* rgba, int w, int h, int hot_x, int hot_y,
+    int draw_w)
+{
+    if ((spr == nullptr) || (rgba == nullptr) || (w <= 0) || (h <= 0) || (draw_w <= 0))
+    {
+        s_pointer_picture = PointerPicture();
+        return;
+    }
+    PointerPicture& p = s_pointer_picture;
+    if ((p.spr == spr) && (p.spr_w == (int)spr->SWidth) && (p.spr_h == (int)spr->SHeight) && (p.rgba == rgba)
+        && (p.w == w) && (p.h == h) && (p.hot_x == hot_x) && (p.hot_y == hot_y) && (p.draw_w == draw_w))
+        return; // (the same again: the made copy stays)
+    p.spr = spr;
+    p.spr_w = (int)spr->SWidth;
+    p.spr_h = (int)spr->SHeight;
+    p.rgba = rgba;
+    p.w = w;
+    p.h = h;
+    p.hot_x = hot_x;
+    p.hot_y = hot_y;
+    p.draw_w = draw_w;
+    p.gen = ++s_pointer_picture_gen;
+}
+
+const PointerPicture* RendererPointerPictureFor(const struct TbSprite* spr)
+{
+    const PointerPicture& p = s_pointer_picture;
+    if ((spr == nullptr) || (p.spr != spr) || (p.rgba == nullptr) || ((int)spr->SWidth != p.spr_w)
+        || ((int)spr->SHeight != p.spr_h))
+        return nullptr;
+    return &p;
+}
+
 static IWorldViewRenderer* active_world_renderer(void)
 {
     return (s_active_renderer != nullptr) ? s_active_renderer->GetWorldViewRenderer() : nullptr;
@@ -589,6 +628,13 @@ void RendererSetWaterMap(const float* m9)
     IWorldViewRenderer* world = active_world_renderer();
     if (world != nullptr)
         world->SetWaterMap(m9);
+}
+
+void RendererSetVolumetricFog(const float* d, int n)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    if (world != nullptr)
+        world->SetVolumetricFog(d, n);
 }
 
 int RendererCreatureMeshesAvailable(void)

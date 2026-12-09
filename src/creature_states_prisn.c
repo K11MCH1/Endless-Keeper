@@ -497,10 +497,9 @@ CrCheckRet process_prison_function(struct Thing *creatng)
         // Check the base jail break condition - whether prison touches enemy land.
         if (jailbreak_possible(room, creatng->owner) && (THING_RANDOM(creatng, 100) < game.conf.rules[room->owner].rooms.prison_break_chance))
         {
-            if (is_my_player_number(room->owner)) {
-                output_message(SMsg_PrisonersEscaping, 40);
-            } else if (is_my_player_number(creatng->owner)) {
-                output_message(SMsg_CreatrFreedPrison, 40);
+            output_player_message(room->owner, SMsg_PrisonersEscaping, 40); /* mp: D36 */
+            if ((creatng->owner != room->owner) && (creatng->owner != game.neutral_player_num)) {
+                output_player_message(creatng->owner, SMsg_CreatrFreedPrison, 40);
             }
             set_start_state(creatng);
             return CrCkRet_Continue;

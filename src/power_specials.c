@@ -844,12 +844,7 @@ void start_transfer_creature(struct PlayerInfo *player, struct Thing *thing)
     if (dungeon->num_active_creatrs != 0)
     {
         output_player_message(player->id_number, SMsg_SpecTransfer, MESSAGE_DURATION_SPECIAL);
-        if (is_my_player(player)) {
-            dungeon_special_selected = thing->index;
-            transfer_creature_scroll_offset = 0;
-            turn_off_menu(GMnu_DUNGEON_SPECIAL);
-            turn_on_menu(GMnu_TRANSFER_CREATURE);
-        }
+        player_ui_cue(player->id_number, UiC_TransferDialog, thing->index); /* (local_ui.c) */
     }
 }
 
@@ -859,12 +854,7 @@ void start_resurrect_creature(struct PlayerInfo *player, struct Thing *thing)
     if (dungeon->dead_creatures_count != 0)
     {
         output_player_message(player->id_number, SMsg_SpecResurrect, MESSAGE_DURATION_SPECIAL);
-        if (is_my_player(player)) {
-          dungeon_special_selected = thing->index;
-          resurrect_creature_scroll_offset = 0;
-          turn_off_menu(GMnu_DUNGEON_SPECIAL);
-          turn_on_menu(GMnu_RESURRECT_CREATURE);
-        }
+        player_ui_cue(player->id_number, UiC_ResurrectDialog, thing->index); /* (local_ui.c) */
     }
 }
 

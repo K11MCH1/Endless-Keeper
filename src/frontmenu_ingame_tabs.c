@@ -111,7 +111,9 @@ const short pixels_needed[] = {
     AROUND_6x6_PIXEL,
 };
 
-int32_t activity_list[24];
+int32_t activity_list[4 * CREATURE_TAB_ROWS_MAX];
+int creature_tab_rows = 6; /* (endless: the modern side panel sets it each frame, world_side_panel.c sp_rows_fit) */
+int query_tab_rows = 4; /* (endless: the Information tab's keeper rows, likewise) */
 char gui_room_type_highlighted;
 char gui_door_type_highlighted;
 char gui_trap_type_highlighted;
@@ -155,7 +157,7 @@ static PlayerNumber info_panel_pos_to_player_number(int idx)
 
     unsigned char current_players_count = 0;
 
-    idx += info_page * 3;
+    idx += info_page * (max(query_tab_rows, 2) - 1); /* (a page: the rows after this keeper's own; 3 in the classic panel) */
     for (size_t i = 0; i < PLAYERS_COUNT; i++)
     {
         if(i == my_player_number || player_is_roaming(i) || !world_player_listed(i))
@@ -2095,15 +2097,17 @@ void gui_activity_background(struct GuiMenu *gmnu)
     SYNCDBG(9,"Starting");
     unsigned short flg_mem = RendererGetDrawFlags();
     RendererClearDrawFlags(Lb_TEXT_ONE_COLOR);
-    if (no_of_breeds_owned <= 6) {
+    if (no_of_breeds_owned <= creature_tab_rows) {
         top_of_breed_list = 0;
+    } else if (top_of_breed_list > no_of_breeds_owned - creature_tab_rows) {
+        top_of_breed_list = no_of_breeds_owned - creature_tab_rows; /* (endless: the rows grew, as the UI scale or screen changed) */
     }
     struct Dungeon* dungeon = get_my_dungeon();
     int visible_count = no_of_breeds_owned;
     if (no_of_breeds_owned <= 1)
       visible_count = 1;
-    if (visible_count >= 6)
-        visible_count = 6;
+    if (visible_count >= creature_tab_rows)
+        visible_count = creature_tab_rows;
     for (int i = 0; i < visible_count; i++)
     {
         ThingModel crmodel;
@@ -2144,7 +2148,7 @@ void gui_activity_background(struct GuiMenu *gmnu)
 
 void maintain_activity_up(struct GuiButton *gbtn)
 {
-    if (no_of_breeds_owned <= 6)
+    if (no_of_breeds_owned <= creature_tab_rows)
     {
         gbtn->flags &= ~LbBtnF_Visible;
         gbtn->flags &= ~LbBtnF_Enabled;
@@ -2164,7 +2168,7 @@ void maintain_activity_up(struct GuiButton *gbtn)
 
 void maintain_activity_down(struct GuiButton *gbtn)
 {
-    if (no_of_breeds_owned <= 6)
+    if (no_of_breeds_owned <= creature_tab_rows)
     {
         gbtn->flags &= ~LbBtnF_Visible;
         gbtn->flags &= ~LbBtnF_Enabled;
@@ -2172,11 +2176,11 @@ void maintain_activity_down(struct GuiButton *gbtn)
     else
     {
         gbtn->flags |= LbBtnF_Visible;
-        gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * (no_of_breeds_owned - 6 > top_of_breed_list)) & LbBtnF_Enabled;
+        gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * (no_of_breeds_owned - creature_tab_rows > top_of_breed_list)) & LbBtnF_Enabled;
     }
     if (wheel_scrolled_down && (is_game_key_pressed(Gkey_SpeedMod, false, true) || mouse_is_over_side_panel_bottom()))
     {
-        if (top_of_breed_list + 6 < no_of_breeds_owned)
+        if (top_of_breed_list + creature_tab_rows < no_of_breeds_owned)
         {
             top_of_breed_list++;
         }
@@ -2198,7 +2202,7 @@ void maintain_activity_pic(struct GuiButton *gbtn)
     else*/
     int amount = dungeon->owned_creatures_of_model[crmodel];
     gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * (amount > 0)) & LbBtnF_Enabled;
-    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * (no_of_breeds_owned > i)) & LbBtnF_Visible;
+    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * ((no_of_breeds_owned > i) && (i < creature_tab_rows))) & LbBtnF_Visible;
     gbtn->sprite_idx = get_creature_model_graphics(crmodel, CGI_HandSymbol);
 }
 
@@ -2217,7 +2221,7 @@ void maintain_activity_row(struct GuiButton *gbtn)
     else*/
     int amount = dungeon->owned_creatures_of_model[crmodel];
     gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * (amount > 0)) & LbBtnF_Enabled;
-    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * (no_of_breeds_owned > i)) & LbBtnF_Visible;
+    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * ((no_of_breeds_owned > i) && (i < creature_tab_rows))) & LbBtnF_Visible;
 }
 
 void gui_scroll_activity_up(struct GuiButton *gbtn)
@@ -2228,7 +2232,7 @@ void gui_scroll_activity_up(struct GuiButton *gbtn)
 
 void gui_scroll_activity_down(struct GuiButton *gbtn)
 {
-    if (top_of_breed_list + 6 < no_of_breeds_owned)
+    if (top_of_breed_list + creature_tab_rows < no_of_breeds_owned)
         top_of_breed_list++;
 }
 
@@ -2292,8 +2296,12 @@ void gui_area_stat_button(struct GuiButton *gbtn)
     }
 }
 
+/** the event buttons looked after since the UI trace's last line (KFX_UI_TRACE; ui_trace.c) */
+unsigned long ui_trace_event_calls = 0;
+
 void maintain_event_button(struct GuiButton *gbtn)
 {
+    ui_trace_event_calls++;
     if (chat_box_icon_button(gbtn)) {
         chat_box_icon_maintain(gbtn);
         return;
@@ -2363,6 +2371,17 @@ void maintain_event_button(struct GuiButton *gbtn)
     gbtn->btype_value &= LbBFeF_IntValueMask;
 }
 
+/** Endless (2026-12-08): the Information tab's rows past query_tab_rows aren't shown (the classic panel's four; the
+ *  modern side panel shows as many as it has room for). True when this button's row is hidden. */
+static TbBool info_row_hidden(struct GuiButton *gbtn)
+{
+    const TbBool shown = (gbtn->content.lval < query_tab_rows);
+    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * shown) & LbBtnF_Visible;
+    if (!shown)
+        gbtn->flags &= ~LbBtnF_Enabled;
+    return !shown;
+}
+
 void gui_toggle_ally(struct GuiButton *gbtn)
 {
     PlayerNumber plyr_idx = info_panel_pos_to_player_number(gbtn->content.lval);
@@ -2390,7 +2409,11 @@ static unsigned char count_current_players_count()
 void maintain_player_page2(struct GuiButton *gbtn)
 {
     unsigned char current_players_count = count_current_players_count();
-    if(current_players_count > 4)
+    /* endless: a page that no longer has a keeper to show (fewer keepers, or more rows) goes back to the first */
+    const int per_page = max(query_tab_rows, 2) - 1;
+    if ((info_page > 0) && (current_players_count <= 1 + info_page * per_page))
+        info_page = 0;
+    if(current_players_count > query_tab_rows)
     {
         set_flag(gbtn->flags, (LbBtnF_Visible | LbBtnF_Enabled));
     }
@@ -2422,6 +2445,8 @@ void maintain_query_button(struct GuiButton *gbtn)
 
 void maintain_ally(struct GuiButton *gbtn)
 {
+    if (info_row_hidden(gbtn))
+        return;
     PlayerNumber plyr_idx = info_panel_pos_to_player_number(gbtn->content.lval);
     if (plyr_idx == -1)
     {
@@ -2461,6 +2486,8 @@ void maintain_prison_bar(struct GuiButton *gbtn)
 
 void maintain_player_info_button(struct GuiButton *gbtn)
 {
+    if (info_row_hidden(gbtn))
+        return;
     if (info_panel_pos_to_player_number(gbtn->content.lval) == -1) {
         gbtn->btype_value |= LbBFeF_NoMouseOver;
         gbtn->flags &= ~LbBtnF_Enabled;
@@ -2471,7 +2498,7 @@ void maintain_player_info_button(struct GuiButton *gbtn)
     }
 }
 
-static int get_active_computer_assist_slot(void)
+int get_active_computer_assist_slot(void)
 {
     struct PlayerInfo* player = get_my_player();
     if (!player_exists(player))
@@ -2684,22 +2711,13 @@ void gui_set_query(struct GuiButton *gbtn)
 
 void gui_switch_players_visible(struct GuiButton *gbtn)
 {
-    if(info_page == 0)
-    {
-        info_page = 1;
-        return;
-    }
-    else if (info_page == 1)
-    {
-        unsigned char current_players_count = count_current_players_count();
-        if(current_players_count > 7)
-        {
-            info_page = 2;
-            return;
-        }
-    }
-    info_page = 0;
-    return;
+    /* endless (2026-12-08): on through as many pages as there are keepers, query_tab_rows - 1 a page (the game stopped
+       at its third page of three: keepers past the tenth were never shown) */
+    const int per_page = max(query_tab_rows, 2) - 1;
+    if (count_current_players_count() > 1 + (info_page + 1) * per_page)
+        info_page++;
+    else
+        info_page = 0;
 }
 
 void draw_gold_total(PlayerNumber plyr_idx, int32_t scr_x, int32_t scr_y, int32_t units_per_px, long long value)
@@ -2932,6 +2950,7 @@ void update_room_tab_to_config(void)
         ibtn->ptover_event = gui_over_room_button;
         ibtn->draw_call = gui_area_room_button;
     }
+    world_side_tabs_merge(GMnu_ROOM); /* endless: the second page's kinds with the first's (the modern side panel) */
     // Update active menu
     if (get_user_view_type(get_my_user()) == PVT_DungeonTop)
     {
@@ -3030,6 +3049,7 @@ void update_trap_tab_to_config(void)
                 break;
         }
     }
+    world_side_tabs_merge(GMnu_TRAP); /* endless: as the rooms' */
     // Update active menu
     if (get_user_view_type(get_my_user()) == PVT_DungeonTop)
     {
@@ -3105,6 +3125,7 @@ void update_powers_tab_to_config(void)
         ibtn->draw_call = gui_area_spell_button;
         ibtn->maintain_call = maintain_spell;
     }
+    world_side_tabs_merge(GMnu_SPELL); /* endless: as the rooms' */
 }
 
 void draw_placefiller(long scr_x, long scr_y, long units_per_px)
@@ -3270,5 +3291,18 @@ void go_to_adjacent_menu_tab(int direction)
             break;
     }
     fake_button_click(tab_bid);
+}
+/**
+ * The GUI's creature buttons (and the console): this machine's view goes to the player's next creature of a kind and job.
+ * (Moved from thing_creature.c: it moves only this machine's camera; the layer split, stage 3.)
+ * @note originally was go_to_next_creature_of_breed_and_job()
+ */
+void go_to_next_creature_of_model_and_gui_job(long crmodel, long job_idx, unsigned char pick_flags)
+{
+    struct Thing* creatng = find_players_next_creature_of_breed_and_gui_job(crmodel, job_idx, my_player_number, pick_flags);
+    if (!thing_is_invalid(creatng))
+    {
+        move_local_camera_to_position(creatng->mappos.x.val, creatng->mappos.y.val);
+    }
 }
 /******************************************************************************/

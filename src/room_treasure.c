@@ -163,7 +163,7 @@ void count_gold_hoardes_in_room(struct Room *room)
         MapSlabCoord slb_y = slb_num_decode_y(i);
         struct Thing* gldtng = find_gold_hoarde_at(slab_subtile_center(slb_x), slab_subtile_center(slb_y));
         if (!thing_is_invalid(gldtng)) {
-            room->used_capacity += get_wealth_size_of_gold_amount(gldtng->valuable.gold_stored);
+            room->used_capacity += get_wealth_size_of_gold_amount_for(room->owner, gldtng->valuable.gold_stored);
             room->capacity_used_for_storage += gldtng->valuable.gold_stored;
         }
         if (!thing_is_invalid(gldtng) && (gldtng->valuable.gold_stored > max_hoard_size_in_room)) {

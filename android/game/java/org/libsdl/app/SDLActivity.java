@@ -1100,6 +1100,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected int[] safeBarsInsets(android.view.WindowInsets insets) {
         return null;
     }
+    /** Endless Keeper (2026-12-06): the window's insets changed (the keyboard among them); `surface` is the game's
+     *  view. See SDLSurface.onApplyWindowInsets. */
+    protected void imeInsetChanged(android.view.WindowInsets insets, android.view.View surface) {
+    }
     public static native void nativeAddTouch(int touchId, String name);
     public static native void nativePermissionResult(int requestCode, boolean result);
     public static native void onNativeLocaleChanged();

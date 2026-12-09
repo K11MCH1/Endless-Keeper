@@ -225,6 +225,7 @@ struct ScriptVariableDetails get_condition_details(PlayerNumber plyr_idx, unsign
 long get_condition_value(PlayerNumber plyr_idx, unsigned char valtype, short validx);
 const char* get_condition_label(PlayerNumber plyr_idx, unsigned char valtype, short validx);
 void process_level_script(void);
+void script_music_changed(short track, const char *fname);
 /******************************************************************************/
 #ifdef __cplusplus
 }

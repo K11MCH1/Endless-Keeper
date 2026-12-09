@@ -19,6 +19,7 @@
 #include "pre_inc.h"
 #include "kfx/renderer/RendererManager.h"
 #include "power_hand.h"
+#include "net_state.h"
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -77,6 +78,7 @@
 #include "world_rivals.h"
 #include "world_reaper.h"
 #include "world_ice.h"
+#include "world_hand_predict.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -514,9 +516,7 @@ TbBool insert_thing_into_power_hand_list(struct Thing *thing, PlayerNumber plyr_
     {
         powerst = get_power_model_stats(PwrK_PICKUPCRTR);
         thing_play_sample(thing, powerst->select_sound_idx, NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
-        if (is_my_player_number(plyr_idx)) {
-            play_creature_sound(thing, CrSnd_Hang, 3, 1);
-        }
+        play_player_creature_sound(plyr_idx, thing, CrSnd_Hang, 3, 1, false); /* D26: the keeper's own machine, online too */
     }
     thing->holding_player = plyr_idx;
     return true;
@@ -575,6 +575,80 @@ void remove_thing_from_limbo(struct Thing *thing)
     thing->alloc_flags &= ~TAlF_IsInLimbo;
     thing->rendering_flags &= ~TRF_Invisible;
     place_thing_in_mapwho(thing);
+}
+
+/** A joined game: the Hand as this machine predicts it right after a pick-up or a drop (world_hand_predict.c), drawn as
+ *  the real Hand draws a held creature (or an empty Hand). False: draw the real Hand. */
+static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const struct UserState *ustate,
+    int32_t cursor_x, int32_t cursor_y)
+{
+    struct Thing *held = NULL;
+    long spr = 0, frame = 0, age_ms = 0;
+    if (!world_hand_predict_hand(&held, &spr, &frame, &age_ms) || (ustate->work_state != PSt_CtrlDungeon))
+        return false;
+    const long size = scale_ui_value(64*global_hand_scale);
+    const struct PowerHandConfigStats *hcfg = &game.conf.power_hand_conf.pwrhnd_cfg_stats[player->hand_idx];
+    /* the Hand's picture (the server may not have made the Hand's own thing yet: it does when the Hand is over
+       something): only its sprite and frame are taken from this */
+    struct Thing hand;
+    memset(&hand, 0, sizeof(hand));
+    if (held == NULL)
+    {
+        /* the last thing just left the Hand: the open Hand */
+        set_thing_draw(&hand, hcfg->anim_idx[HndA_Hover], hcfg->anim_speed[HndA_Hover], -1, 0, 0, ODC_Default);
+        if (hand.max_frames > 0)
+            hand.current_frame = (unsigned char)((age_ms / 50) % hand.max_frames);
+        RendererSubmitKeeperHandSprite(cursor_x+scale_ui_value(60*global_hand_scale), cursor_y+scale_ui_value(40*global_hand_scale),
+              hand.anim_sprite, 0, hand.current_frame, size, RendererGetDrawFlags());
+        return true;
+    }
+    if (!thing_is_creature(held) || creature_under_spell_effect(held, CSAfF_Chicken))
+        return false; /* (gold, food, a chicken: the real Hand) */
+    if (age_ms < WORLD_HAND_PREDICT_GRAB_MS)
+    {
+        /* first the grab, played once, where single player draws it (the creature still on the floor beneath) */
+        set_thing_draw(&hand, hcfg->anim_idx[HndA_Pickup], hcfg->anim_speed[HndA_Pickup], -1, 1, 0, ODC_Default);
+        if (hand.max_frames > 0)
+            hand.current_frame = (unsigned char)min((long)hand.max_frames - 1, age_ms / 50);
+        RendererSubmitKeeperHandSprite(cursor_x+scale_ui_value(60*global_hand_scale), cursor_y+scale_ui_value(40*global_hand_scale),
+              hand.anim_sprite, 0, hand.current_frame, size, RendererGetDrawFlags());
+        draw_mini_things_in_hand(cursor_x+scale_ui_value(60*global_hand_scale), cursor_y);
+        return true;
+    }
+    age_ms -= WORLD_HAND_PREDICT_GRAB_MS; /* (the hold's animation from its start) */
+    struct PickedUpOffset *pickoffs = get_creature_picked_up_offset(held);
+    const int32_t inputpos_x = cursor_x + scale_ui_value(pickoffs->delta_x*global_hand_scale);
+    const int32_t inputpos_y = cursor_y + scale_ui_value(pickoffs->delta_y*global_hand_scale);
+    struct CreatureModelConfig* crconf = creature_stats_get(held->model);
+    if (crconf->transparency_flags == TRF_Transpar_8)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR8);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    else if (crconf->transparency_flags == TRF_Transpar_4)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR4);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    else if (crconf->transparency_flags == TRF_Transpar_Alpha)
+    {
+        EngineSpriteDrawUsingAlpha = 1;
+        RendererAddDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    if (!creature_model_draw_held(held, inputpos_x / pixel_size, inputpos_y / pixel_size, size))
+        RendererSubmitKeeperHandSprite(inputpos_x / pixel_size, inputpos_y / pixel_size,
+                (unsigned short)spr, 0, (unsigned short)frame, size, RendererGetDrawFlags());
+    RendererSetDrawFlags(observer_watched_cursor_draw_flags());
+    EngineSpriteDrawUsingAlpha = 0;
+    /* the Hand closed round it (the stock hold, played once) */
+    set_thing_draw(&hand, hcfg->anim_idx[HndA_Hold], hcfg->anim_speed[HndA_Hold], -1, 1, 0, ODC_Default);
+    if (hand.max_frames > 0)
+        hand.current_frame = (unsigned char)min((long)hand.max_frames - 1, age_ms / 50);
+    RendererSubmitKeeperHandSprite(cursor_x+scale_ui_value(58*global_hand_scale), cursor_y+scale_ui_value(6*global_hand_scale),
+            hand.anim_sprite, 0, hand.current_frame, size, RendererGetDrawFlags());
+    draw_mini_things_in_hand(cursor_x+scale_ui_value(60*global_hand_scale), cursor_y);
+    return true;
 }
 
 void draw_power_hand(void)
@@ -643,8 +717,24 @@ void draw_power_hand(void)
         draw_mini_things_in_hand(cursor_x+scale_ui_value(10*global_hand_scale), cursor_y+scale_ui_value(10*global_hand_scale));
         return;
     }
+    if (is_my_player(player) && draw_power_hand_predicted(player, ustate, cursor_x, cursor_y))
+        return; /* a joined game: a pick-up or drop the server hasn't confirmed yet */
     TbBool hover_hand = power_hand_is_hovering(get_displayed_user());
     thing = thing_get(ustate->hand_thing_idx);
+    struct Thing stand_in;
+    if (!thing_exists(thing) && netstate_is_client() && is_my_player(player) && !power_hand_is_empty(player) /* mp: D23 */
+        && (ustate->work_state == PSt_CtrlDungeon)
+        && ((ustate->secondary_cursor_state == CSt_DefaultArrow) || (ustate->secondary_cursor_state == CSt_PowerHand)))
+    {
+        /* a joined game holding things while the server's Hand thing is not here (it makes it when the Hand is over
+           something, and it takes a turn or more to come): the closed Hand, from the Hand's own pictures, instead of
+           nothing but the drop box (2026-12-07) */
+        const struct PowerHandConfigStats *hcfg = &game.conf.power_hand_conf.pwrhnd_cfg_stats[player->hand_idx];
+        memset(&stand_in, 0, sizeof(stand_in));
+        set_thing_draw(&stand_in, hcfg->anim_idx[HndA_Hold], hcfg->anim_speed[HndA_Hold], -1, 1, 0, ODC_Default);
+        stand_in.current_frame = (stand_in.max_frames > 0) ? (unsigned char)(stand_in.max_frames - 1) : 0;
+        thing = &stand_in;
+    } else
     if (!thing_exists(thing)) {
         if (hover_hand && ustate->work_state == PSt_CtrlDungeon) {
             RendererSubmitKeeperHandSprite(cursor_x+scale_ui_value(60*global_hand_scale), cursor_y+scale_ui_value(40*global_hand_scale),
@@ -857,7 +947,8 @@ long near_map_block_thing_filter_ready_for_hand_or_slap(const struct Thing *thin
     long dist_x;
     long dist_y;
     if (!thing_is_picked_up(thing)
-        && (thing->active_state != CrSt_CreatureUnconscious))
+        && (thing->active_state != CrSt_CreatureUnconscious)
+        && !world_hand_predict_hidden(thing)) /* (a joined game: just picked up here, on its way to the Hand) */
     {
       if (can_thing_be_picked_up_by_player(thing, param->plyr_idx) || thing_slappable(thing, param->plyr_idx) ||
           object_is_clickable_by_player(thing, param->plyr_idx))
@@ -1047,9 +1138,7 @@ void drop_held_thing_on_ground(struct Dungeon *dungeon, struct Thing *droptng, c
         }
         initialise_thing_state(droptng, CrSt_CreatureBeingDropped);
         stop_creature_sound(droptng, 5);
-        if (is_my_player_number(dungeon->owner)) {
-            play_creature_sound(droptng, CrSnd_Drop, 3, 0);
-        }
+        play_player_creature_sound(dungeon->owner, droptng, CrSnd_Drop, 3, 0, true); /* D26: the keeper's own machine, online too */
         dungeon->last_creature_dropped_gameturn = get_gameturn();
         struct CreatureModelConfig* crconf = creature_stats_get(droptng->model);
         if ((crconf->illuminated) || (creature_under_spell_effect(droptng, CSAfF_Light)))

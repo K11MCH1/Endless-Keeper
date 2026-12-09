@@ -539,7 +539,8 @@ long computer_finds_nearest_entrance2(struct Computer2 *comp, struct Coord3d *st
         }
         int32_t dist;
         struct ComputerTask* ctask = get_room_build_task_nearest_to(comp, from_stl_x, from_stl_y, &dist);
-        if (!computer_task_invalid(ctask) && (dist < near_dist)) {
+        if (!computer_task_invalid(ctask) && (dist < near_dist) &&
+            !world_keeper_ai_entrance_skip(dungeon->owner, entroom, from_plyr_idx)) { /* endless: the room test above too */
             near_dist = dist;
             near_entroom = entroom;
             near_startpos = &ctask->new_room_pos;
@@ -1206,7 +1207,7 @@ long computer_completed_attack1(struct Computer2 *comp, struct ComputerProcess *
         {
             return CProcRet_Wait;
         }
-        output_message(SMsg_EnemyHarassments + SOUND_RANDOM(8), MESSAGE_DURATION_KEEPR_TAUNT);
+        computer_keeper_taunt((ctask->ttype == CTT_DigToAttack) ? ctask->dig_somewhere.target_plyr_idx : PLAYER_NONE);
         return CProcRet_Continue;
     } else
     if (cproc->process_configuration_value_3 <= creatrs_num)
@@ -1217,7 +1218,7 @@ long computer_completed_attack1(struct Computer2 *comp, struct ComputerProcess *
             {
                 return CProcRet_Wait;
             }
-            output_message(SMsg_EnemyHarassments + SOUND_RANDOM(8), MESSAGE_DURATION_KEEPR_TAUNT);
+            computer_keeper_taunt((ctask->ttype == CTT_DigToAttack) ? ctask->dig_somewhere.target_plyr_idx : PLAYER_NONE);
             return CProcRet_Continue;
         }
     }

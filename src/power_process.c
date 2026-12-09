@@ -144,8 +144,7 @@ void process_armageddon(void)
                 {
                     event_kill_all_players_events(i);
                     set_player_as_lost_level(player);
-                    if (is_my_player_number(i))
-                        RendererPaletteSet(engine_palette);
+                    player_ui_cue(i, UiC_EnginePalette, 0); /* (local_ui.c) */
                     struct Thing* heartng = get_player_soul_container(player->id_number);
                     if (thing_exists(heartng)) {
                         heartng->health = -1;
@@ -249,51 +248,13 @@ void process_disease(struct Thing *creatng)
     }
 }
 
-void lightning_modify_palette(struct Thing *thing)
-{
-    struct Camera* camera = get_local_active_camera();
-
-    if (thing->health == 0)
-    {
-      PaletteSetUserPalette(get_local_user(), engine_palette);
-      local_state.lightning_palette_active = false;
-      return;
-    }
-    if (camera == NULL)
-    {
-        ERRORLOG("No active camera");
-        return;
-    }
-    if (((thing->health % 8) != 7) && (thing->health != 1) && (UNSYNC_RANDOM(4) != 0))
-    {
-        if (local_state.lightning_palette_active)
-        {
-            if (get_chessboard_distance(&camera->mappos, &thing->mappos) < 11520)
-            {
-                PaletteSetUserPalette(get_local_user(), engine_palette);
-                local_state.lightning_palette_active = false;
-            }
-        }
-        return;
-    }
-    if (get_local_view_type() != PVT_MapScreen)
-    {
-        if (!local_state.lightning_palette_active)
-        {
-                        if (get_chessboard_distance(&camera->mappos, &thing->mappos) < 11520)
-            {
-              PaletteSetUserPalette(get_local_user(), lightning_palette);
-              local_state.lightning_palette_active = true;
-            }
-        }
-    }
-}
+/* (lightning_modify_palette, the god lightning's flicker of this machine's palette: local_ui.c, 2026-12-07) */
 
 void update_god_lightning_ball(struct Thing *thing)
 {
     if (thing->health <= 0)
     {
-        lightning_modify_palette(thing);
+        /* (its palette: local_ui.c) */
         return;
     }
     struct ShotConfigStats* shotst;

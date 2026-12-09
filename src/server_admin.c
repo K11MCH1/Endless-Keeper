@@ -47,6 +47,7 @@
 #include "net_secure.h"
 #include "server_roles.h"
 #include "world_sword.h"
+#include "builtin_server.h"
 #include "post_inc.h"
 
 #define ADMIN_IN_MAX      8192
@@ -818,6 +819,17 @@ TbBool server_admin_drop_seat(PlayerNumber plyr_idx, const char *text)
     return drop_with(plyr_idx, NetJoin_Kicked, text);
 }
 
+TbBool server_admin_drop_user(int user, int reason, const char *text)
+{
+    if ((user <= SERVER_ID) || (user >= MAX_NET_CONNECTIONS) || !IsUserActive((NetUserId)user))
+        return false;
+    send_notice(user, SERVER_FAREWELL_SENDER, text); /* (seated or still joining: the words, then the drop) */
+    A.dropping = user;
+    netstate.sp->drop_user((NetUserId)user, (enum NetJoinRejection)reason);
+    A.dropping = -1;
+    return true;
+}
+
 static void cmd_kick(const char *name)
 {
     const PlayerNumber p = seat_by_name(name);
@@ -1167,6 +1179,45 @@ static void player_help(int user)
 TbBool server_admin_player_command(int user, const char *text)
 {
     return server_admin_player_command_as(user, text, '!');
+}
+
+/** A world's own "!" commands on a server without roles (2026-12-09): single player's built-in server, offline or
+ *  Online (D62: it has none). !help, !sword and !delete went on there as console lines, which ran nothing: they ran
+ *  only through the roles (server_admin_player_command, Keeper Server's worlds). !watchfire, !delete dungeon's box and
+ *  !open run in the player's own game (front_input.c, console_cmd.c). 1 when it was one of these. */
+TbBool server_admin_world_command(int user, const char *text)
+{
+    if (!world_mode_active() || (user <= SERVER_ID) || (user >= MAX_NET_USERS) || (text == NULL))
+        return false;
+    while (*text == ' ')
+        text++;
+    char word[32];
+    size_t wl = 0;
+    while ((text[wl] != '\0') && (text[wl] != ' ') && (wl < sizeof(word) - 1))
+    {
+        word[wl] = text[wl];
+        wl++;
+    }
+    word[wl] = '\0';
+    if ((strcasecmp(word, "help") == 0) || (strcmp(word, "?") == 0) || (strcasecmp(word, "commands") == 0))
+    {
+        server_admin_notice(user, "Your commands: !watchfire (a watchfire at the pointer), !delete dungeon (it asks first),");
+        server_admin_notice(user, "!sword <name> (a player leads the raids on your dungeon; !sword shows who), !help.");
+        if (builtin_server_child() && (user == builtin_server_owner_user()))
+            server_admin_notice(user, "Your world: !open takes it online, as the Game Menu's Online.");
+        return true;
+    }
+    if (strcasecmp(word, "delete") == 0)
+    {
+        server_admin_notice(user, "Type !delete dungeon in an up-to-date game: it asks you first, then deletes the dungeon you play.");
+        return true;
+    }
+    if (strcasecmp(word, "sword") == 0)
+    {
+        world_sword_command(user, get_user_state(user)->player_id, text + wl);
+        return true;
+    }
+    return false;
 }
 
 TbBool server_admin_player_command_as(int user, const char *text, char prefix)

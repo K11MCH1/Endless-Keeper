@@ -238,6 +238,14 @@ void RendererSetDrawColour(unsigned char colour);
 void CursorLayer_Draw(void);
 void CursorLayer_Clear(void);
 void CursorLayer_SubmitPointerSprite(const struct TbSprite* spr, int32_t x, int32_t y, int units_per_px);
+/** Endless Keeper (2026-12-07, the user: the main menu's cursor in high resolution): a true-colour picture that
+ *  OpenGL and Vulkan draw in place of the pointer sprite `spr` (PointerPicture.h). `rgba` is premultiplied, w x h,
+ *  top row first, and stays the caller's while it is set. It is drawn `draw_w` sprite units wide (scaled as the
+ *  sprite: bigger with the resolution and UI_SCALE), its pixel (hot_x, hot_y) on the spot where the sprite's top-left
+ *  corner would be drawn (the pointer's spot when the sprite's hotspot is 0,0). `spr` NULL takes it away. The
+ *  software renderer keeps drawing the sprite. Game thread. */
+void RendererSetPointerPicture(const struct TbSprite* spr, const unsigned char* rgba, int w, int h, int hot_x, int hot_y,
+    int draw_w);
 void RendererSubmitKeeperHandSprite(short x, short y, unsigned short kspr_base,
     short angle, unsigned char sprgroup, int32_t scale, TbDrawFlagsMask draw_flags);
 
@@ -291,6 +299,8 @@ void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, 
  *  map texels (32 a subtile): x = m6[0] vx + m6[1] vy + m6[2], y = m6[3] vx + m6[4] vy + m6[5]; NULL when unknown.
  *  The water's sheen and glints are laid on the ground with it, so they stay put as the view moves. */
 void RendererSetWaterMap(const float *m9);   /* 3x3, view pixels -> ground texels (x, y, w): x/w, y/w */
+/** Endless Keeper (VOLUMETRIC_FOG, world_fog.c): this frame's fog data, n floats (world_fog.h WORLD_FOG_DATA). */
+void RendererSetVolumetricFog(const float *d, int n);
 struct CreatureMeshDraw;
 /** Endless Keeper (CREATURE_MODELS, 2026-12-04): 1 when the world renderer draws creature models (OpenGL, Vulkan). */
 int RendererCreatureMeshesAvailable(void);

@@ -327,6 +327,16 @@ struct Game {
     GameTurn armageddon_over_turn;
     PlayerNumber armageddon_caster_idx;
     int8_t active_panel_mnu_idx; /**< The MenuID of currently active panel menu, or 0 if none. */
+    /** The panel's tabs to rebuild (rooms, traps and doors, powers): counts game logic raises when a script, Lua or a
+     *  cheat changes their configuration; every machine's screen layer, an observer's too, rebuilds its own tabs
+     *  (local_ui.c; the layer split, 2026-12-07). Streamed, not saved. */
+    uint8_t ui_tab_changes[3];
+    /** The level script's music (SET_MUSIC, Lua's Set_music, PlayMusic and StopMusic; D39, 2026-12-07): a count raised at
+     *  each change, the track (0: stopped, -1: the file named) and the file's name as the script gave it. Set where the
+     *  script runs, which plays it itself; a joined machine plays it from here (sounds.c). Streamed, not saved. */
+    uint16_t script_music_changes;
+    int16_t script_music_track;
+    char script_music_name[96];
     /** Imprisonment tendency variable. Used for GUI only; the real tendency is a flag inside Dungeon. */
     TbBool creatures_tend_imprison;
     /** Flee tendency variable. Used for GUI only; the real tendency is a flag inside Dungeon. */

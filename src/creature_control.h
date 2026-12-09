@@ -471,6 +471,9 @@ void play_creature_sound(struct Thing *thing, long snd_idx, long a3, long a4);
 void stop_creature_sound(struct Thing *thing, long snd_idx);
 void play_creature_sound_and_create_sound_thing(struct Thing *thing, long snd_idx, long a2);
 struct CreatureSound *get_creature_sound(struct Thing *thing, long snd_idx);
+TbBool playing_creature_sound(struct Thing *thing, long snd_idx);
+void play_player_creature_sound(PlayerNumber plyr_idx, struct Thing *thing, long snd_idx, long priority, long use_flags,
+    TbBool restart);
 TbBool creature_can_gain_experience(const struct Thing *thing);
 
 /** Convert a CreatureSound slot + variant index to the unified sample ID.

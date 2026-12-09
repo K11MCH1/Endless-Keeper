@@ -39,6 +39,7 @@
 #include "engine_textures.h"
 #include "vidmode.h"
 #include "front_simple.h"
+#include "config_keeperfx.h" // dynamic_light_level
 #include "game_legacy.h"
 #include "keeperfx.hpp"
 #include "bflib_mouse.h"
@@ -87,6 +88,10 @@ struct VkFrameData {
     bool          palette_dirty = false;
     unsigned char palette_rgba[256 * 4] = {};
     unsigned char clear_index = 0;
+    // a screenshot of this frame (ScheduleScreenshot): kept with the frame, as the render thread may still be on the
+    // one before when the next is asked for (one shared name lost a frame now and then, 2026-12-09)
+    std::string screenshot_path;
+    int         screenshot_fmt = 0;
 
     GLCursorSnapshot cursor_snapshot;
 
@@ -136,6 +141,7 @@ struct RendererVulkan::Impl {
     VkPaletteIndexLookup palette_index_lookup;
 
     bool fade_tables_refreshed = false;
+    bool shade_dyn_pushed = false; /* dynamic_light_level > 0 when the shade uniforms were last pushed */
     unsigned int world_atlas_generation = 0;
 
     RenderThreadManager thread_mgr;
@@ -153,9 +159,6 @@ struct RendererVulkan::Impl {
     bool fg_lens_captured = false;
     bool fg_supersampled = false; // (Endless Keeper: the world went into the supersampling target)
     bool fg_world_drawn = false;  // (the 3D view had something to draw this frame)
-
-    std::string screenshot_path;
-    int         screenshot_fmt = 0;
 
     GpuResourceHandle screen_rt_handle = kInvalidGpuResource;
     int32_t           screen_rt_w = 0;
@@ -182,6 +185,7 @@ struct RendererVulkan::Impl {
     uint32_t      ui_image_uploaded_gen[UI_IMAGE_SLOTS] = {}; // (and its generation: copies are reused)
     void DrawUIImages(VkFrameData& fd, int first, int last);
     void DrawUIImage(VkFrameData& fd, int slot);
+    void DrawPointerPicture(VkFrameData& fd);
 
     // Android: what a frame costs, logged every 5 s; the refresh rate asked again for each new swapchain
     uint32_t refresh_serial = 0;
@@ -704,6 +708,14 @@ void RendererVulkan::render_thread_work()
             im.palette_index_lookup.RefreshBase(engine_palette);
             im.palette_index_lookup.SetPalette(fd.palette_rgba);
             im.fade_tables_refreshed = true;
+            im.shade_dyn_pushed = (dynamic_light_level > 0);
+        }
+        else if (im.fade_tables_refreshed && (im.shade_dyn_pushed != (dynamic_light_level > 0)))
+        {
+            /* Dynamic Lighting switched while playing (the Game Menu's live Options row, 2026-12-09, audit 13-2): the
+               world shader's darkness and shade cap follow it now (push_shade_uniforms), not only at the next start */
+            im.world.RefreshFadeTableAndSettings();
+            im.shade_dyn_pushed = (dynamic_light_level > 0);
         }
     }
 
@@ -825,6 +837,8 @@ void RendererVulkan::FGResolveWorldCapture()
         m_impl->world.ApplyDynamicLight(m_impl->fg_supersampled);
         m_impl->core.last_pass = "heat shimmer";
         m_impl->world.ApplyHeatShimmer(m_impl->fg_supersampled);
+        m_impl->core.last_pass = "volumetric fog";
+        m_impl->world.ApplyVolumetricFog(m_impl->fg_supersampled);
         m_impl->core.last_pass = "depth fog";
         m_impl->world.ApplyDepthFog(m_impl->fg_supersampled);
     }
@@ -912,7 +926,7 @@ void RendererVulkan::FGDrawWorldOverlayFlatLayer()
 void RendererVulkan::FGDrawGameUI()
 {
     m_impl->core.last_pass = "game UI";
-    m_impl->DrawUIImages(m_impl->frames[m_impl->render_idx], UI_IMAGE_UNDER, UI_IMAGE_SLOTS); // (the pictures under the game's UI)
+    m_impl->DrawUIImages(m_impl->frames[m_impl->render_idx], UI_IMAGE_UNDER, UI_IMAGE_TOP); // (the pictures under the game's UI)
     m_impl->ui.DrawGameUILayerRT(m_impl->frames[m_impl->render_idx].text_cmds, &m_impl->text);
 }
 
@@ -921,6 +935,7 @@ void RendererVulkan::FGDrawFrontOverlay()
     m_impl->core.last_pass = "front overlay";
     m_impl->ui.DrawFrontOverlay();
     m_impl->DrawUIImages(m_impl->frames[m_impl->render_idx], 0, UI_IMAGE_UNDER);
+    m_impl->DrawUIImages(m_impl->frames[m_impl->render_idx], UI_IMAGE_TOP, UI_IMAGE_POINTER); // (the pointer's: with the cursor)
 }
 
 bool RendererVulkan::SubmitUIImage(int slot, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t* rgba, uint32_t gen)
@@ -945,7 +960,7 @@ bool RendererVulkan::SubmitUIImageSized(int slot, int32_t x, int32_t y, int32_t 
 // command buffer, before the frame's draws, as the Android overlay's).
 void RendererVulkan::Impl::DrawUIImages(VkFrameData& fd, int first, int last)
 {
-    bool bound = (first < UI_IMAGE_UNDER); // (the front overlay draws into the screen already)
+    bool bound = (first < UI_IMAGE_UNDER) || (first >= UI_IMAGE_TOP); // (the front overlay draws into the screen already)
     for (int slot = first; slot < last; slot++)
     {
         if (!bound && fd.ui_image[slot].on)
@@ -1012,7 +1027,31 @@ void RendererVulkan::FGExecuteCursor()
     im.world.DrawCursorKeeperSprites();
     im.ui.DrawFromIR(fd.tooltip_ui_cmds, fd.tooltip_text_cmds, &im.text);
     if (!world_attract_active()) // (the launcher's background has no pointer)
+    {
+        im.DrawPointerPicture(fd); // (a pointer with a true-colour picture: that, and not its sprite)
         im.cursor.DrawSnapshot(fd.cursor_snapshot);
+    }
+}
+
+// Render thread: the pointer's true-colour picture (PointerPicture.h), in the pictures' last slot
+void RendererVulkan::Impl::DrawPointerPicture(VkFrameData& fd)
+{
+    const GLCursorSnapshot& s = fd.cursor_snapshot;
+    UIImageFrame& f = fd.ui_image[UI_IMAGE_POINTER];
+    f.on = s.has_picture && s.picture && (s.pic_w > 0) && (s.pic_h > 0);
+    if (!f.on || fd.screen_w <= 0 || fd.screen_h <= 0)
+        return;
+    f.x = s.pic_x;
+    f.y = s.pic_y;
+    f.w = s.pic_w;
+    f.h = s.pic_h;
+    f.dw = 0;
+    f.dh = 0;
+    f.gen = s.pic_gen;
+    f.rgba = s.picture;
+    resource_mapper.BindScreen(); // (nothing when the screen is the target already)
+    core.SetViewport(0.0f, 0.0f, (float)fd.screen_w, (float)fd.screen_h);
+    DrawUIImage(fd, UI_IMAGE_POINTER);
 }
 
 // Render thread: the possession controls, straight onto the frame (SDL's blend: colour times alpha over the frame)
@@ -1083,8 +1122,8 @@ bool RendererVulkan::ScheduleScreenshot(const char* path, int fmt)
 {
     if (m_impl == nullptr || !path || (fmt != 1 && fmt != 2))
         return false;
-    m_impl->screenshot_path = path;
-    m_impl->screenshot_fmt  = fmt;
+    m_impl->frames[m_impl->write_idx].screenshot_path = path;
+    m_impl->frames[m_impl->write_idx].screenshot_fmt  = fmt;
     return true;
 }
 
@@ -1112,25 +1151,26 @@ void RendererVulkan::FGCaptureScreenshot()
     VkFrameData& fd = im.frames[im.render_idx];
     if (screen == nullptr || fd.screen_w <= 0 || fd.screen_h <= 0)
     {
-        im.screenshot_path.clear();
+        fd.screenshot_path.clear();
         return;
     }
     im.core.last_pass = "readback";
     if (world_attract_active())
     {
-        // the launcher's background: every frame goes to the launcher
+        // the launcher's / main menu's background: every frame goes to it, handed over one frame later (not waited
+        // for: waiting for each frame held the copy to ~40 pictures a second, 2026-12-08)
         im.core.Readback(*screen, [](const uint8_t* rgba, int w, int h) {
             world_attract_frame(rgba, w, h, 1);
-        });
+        }, false);
     }
-    if (im.screenshot_path.empty())
+    if (fd.screenshot_path.empty())
         return;
-    const std::string path = im.screenshot_path;
-    const int fmt = im.screenshot_fmt;
+    const std::string path = fd.screenshot_path;
+    const int fmt = fd.screenshot_fmt;
     im.core.Readback(*screen, [path, fmt](const uint8_t* rgba, int w, int h) {
         save_screenshot(rgba, w, h, path, fmt);
     });
-    im.screenshot_path.clear();
+    fd.screenshot_path.clear();
 }
 
 /******************************************************************************/
@@ -1205,6 +1245,7 @@ void RendererVulkan::PresentFrame()
     next_fd.palette_dirty = false;
     memcpy(next_fd.palette_rgba, im.frames[filled].palette_rgba, sizeof(next_fd.palette_rgba));
     next_fd.clear_index = im.frames[filled].clear_index;
+    next_fd.screenshot_path.clear();
 
     [[maybe_unused]] const bool world_drawn = im.world.HasPendingCommands(); // (the level's 3D view this frame; menus have none)
     im.world.FlipBuffers();

@@ -414,7 +414,7 @@ typedef uint8_t ThingHitType;
 /** Type which stores hit filters for things as HitTF_* flags. */
 typedef uint64_t HitTargetFlags;
 /** Index within active_buttons[] array. */
-typedef int8_t ActiveButtonID;
+typedef int16_t ActiveButtonID; /* (endless 2026-12-08: more than 127 buttons, ACTIVE_BUTTONS_COUNT) */
 /** Type which stores FeST_* values from FrontendMenuStates enumeration. */
 typedef int16_t FrontendMenuState;
 /** Type which stores digger task type as DigTsk_* values. */

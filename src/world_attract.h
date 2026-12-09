@@ -31,18 +31,31 @@ struct AttractShared {
     uint32_t width[2], height[2];
     uint32_t fade;           /* 0 (clear) .. 255 (black): the director's cut between scenes */
     char caption[128];       /* what is going on */
-    uint32_t reserved[16];
+    uint32_t mode;           /* 0: the launcher's battles; 1: scenery, the game's own main menu (2026-12-07) */
+    uint32_t reserved[15];
 };
+/* what the director plays */
+#define ATTRACT_MODE_BATTLES 0 /* the launcher's background: battles by the keeper's dungeon */
+#define ATTRACT_MODE_SCENERY 1 /* the game's own main menu: quiet scenes of the world, no battles; launcher_pid is the game's */
+/* Elsewhere than Windows the host makes the memory with shm_open("/" + name) and ftruncate to
+   sizeof(struct AttractShared) + 2 * capacity. */
 
 /** "-attract <name>": this run is the launcher's background. */
 void world_attract_configure(const char *shared_name);
 int world_attract_active(void);
+/** The background plays quiet scenes for the game's main menu (ATTRACT_MODE_SCENERY). */
+int world_attract_scenery(void);
+/** The chunk manager's wanted set (world_stream.c): the ground of the scene shown and of the next one (scenery only). */
+void world_attract_want_chunks(void (*want)(int64_t wx, int64_t wy, int r));
 /** Every world turn: the director. */
 void world_attract_turn(void);
 /** A step of the start (any run; cheap): the background's run writes them all in one log line when its first scene shows. */
 void world_attract_mark(const char *what);
 /** A drawn frame (RGBA; bottom_up: its first row is the picture's last). Any thread. */
 void world_attract_frame(const unsigned char *rgba, int width, int height, int bottom_up);
+/** Every frame, after the cameras' own blend (engine_redraw.c): the scenery's camera where its glide is at this moment,
+ *  between two turns too (2026-12-07). Nothing outside the main menu's scenery. */
+void world_attract_frame_camera(void);
 
 #ifdef __cplusplus
 }

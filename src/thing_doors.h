@@ -79,6 +79,7 @@ long count_player_available_doors_of_model(PlayerNumber plyr_idx, ThingModel mod
 long count_player_available_traps_of_model(PlayerNumber plyr_idx, ThingModel model);
 
 void update_navigation_around_all_doors();
+void secret_door_keys_look_here(void);
 
 void update_all_door_stats();
 /******************************************************************************/

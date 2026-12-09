@@ -44,6 +44,9 @@ TbBool server_admin_banned(uint64_t token, const char *name, const char *ip);
 void server_admin_notice(int user, const char *text);
 /** Sends a seated player back to the World List with these words (as a kick's; party dungeons: a deleted dungeon). */
 TbBool server_admin_drop_seat(PlayerNumber plyr_idx, const char *text);
+/** Lets a connected user go (seated or still joining) with these words (a built-in server going offline); reason is
+ *  the drop's code (enum NetJoinRejection), which the client shows when the words don't reach it. */
+TbBool server_admin_drop_user(int user, int reason, const char *text);
 /** A user left the server (how: 0 left, 1 timed out, 2 dropped). */
 void server_admin_user_left(int user, int how);
 /** A seated player's in-game "!" command that is one of the admin's, run when a role allows it (server_roles.c): 1 when
@@ -52,6 +55,7 @@ TbBool server_admin_player_command(int user, const char *text);
 /** The same for a line typed with another prefix ('/' in endless worlds, 2026-11-10): the answers name the command with
  *  it. "help" lists the commands this player's roles allow. */
 TbBool server_admin_player_command_as(int user, const char *text, char prefix);
+TbBool server_admin_world_command(int user, const char *text);
 /** A seated player's own leave packet (before the drop it causes): "left the world" / "timed out". */
 void server_admin_user_leaving(int user, TbBool timed_out);
 /** The process is closing: say bye to the admin. */

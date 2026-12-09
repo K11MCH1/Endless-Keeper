@@ -56,6 +56,7 @@
 #include <math.h>
 #include "world_stream.h"
 #include "world_daynight.h"
+#include "world_siegecamp.h"
 #include "world_pages.h"
 #include "world_colours.h"
 #include "world_expedition.h"
@@ -368,6 +369,9 @@ static void draw_overlay_possessed_thing(const struct MinimapOverlay *ov, int32_
 static void draw_overlay_creature(struct Thing *thing, const struct MinimapOverlay *ov)
 {
     if (thing_is_picked_up(thing))
+        return;
+    // Endless world: a Siege camp's heroes waiting in their camp show no dot (world_siegecamp.c)
+    if (world_siegecamp_hidden(thing))
         return;
     const PlayerNumber plyr_idx = ov->player->id_number;
     const TbBool blink_on = (get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate;

@@ -111,6 +111,8 @@ struct VkWorldViewRenderer::Impl {
     uint8_t l_grade = 0;
     VkProgram fog;                                // (depth fog)
     uint8_t l_fog = 0;
+    VkProgram vfog, vfog_comp;                    // (volumetric fog: the march, laid over the view)
+    uint8_t l_vfog = 0, l_vfog_comp = 0;
     VkProgram heat;                               // (heat shimmer)
     uint8_t l_heat = 0;
     VkProgram gbuf;                               // (depth effects: the tiles' world places)
@@ -1194,6 +1196,13 @@ bool VkWorldViewRenderer::init_post_shaders()
         v.l_fog = v.fog.AddLayout(l);
     else
         ok = false;
+    if (v.vfog.Create(v.core, "post_vfog") && v.vfog_comp.Create(v.core, "post_vfog_comp"))
+    {
+        v.l_vfog = v.vfog.AddLayout(l);
+        v.l_vfog_comp = v.vfog_comp.AddLayout(l);
+    }
+    else
+        WARNLOG("VkWorldViewRenderer: volumetric fog programs unavailable -- VOLUMETRIC_FOG stays off");   /* (optional) */
     if (v.heat.Create(v.core, "post_heat"))
         v.l_heat = v.heat.AddLayout(l);
     else
@@ -1519,11 +1528,15 @@ void VkWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
 bool VkWorldViewRenderer::BeginDepthFx(bool wanted, bool supersampled)
 {
     m_rt_dfx = false;
+    m_rt_vfog_ready = false;
+    m_rt_dfx_any = (m_rt_dfx_shadows > 0) || (m_rt_dfx_rims > 0) || (m_rt_dfx_waves > 0) || (m_rt_dfx_grid > 0) ||
+                   (m_rt_dfx_gaps > 0);
+    const bool vfog = (m_vk != nullptr) && (m_rt_vfog > 0) && (m_rt_vfog_data[0] > 0.5f) && m_vk->vfog.Valid() &&
+                      m_vk->vfog_comp.Valid();
     if (!wanted || (m_vk == nullptr) ||
-        ((m_rt_dfx_shadows <= 0) && (m_rt_dfx_rims <= 0) && (m_rt_dfx_waves <= 0) && (m_rt_dfx_grid <= 0) &&
-         (m_rt_dfx_gaps <= 0)) ||
+        (!m_rt_dfx_any && !vfog) ||
         !m_vk->gbuf.Valid() ||
-        !m_vk->dfx.Valid() ||
+        (m_rt_dfx_any && !m_vk->dfx.Valid()) ||
         (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return false;
     VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
@@ -1583,6 +1596,14 @@ void VkWorldViewRenderer::ApplyDepthFx(int vp_x, int vp_y_gl, int screen_w, int 
                         vkCmdDraw(core.Cmd(), (uint32_t)cmd.vert_count, 1, (uint32_t)cmd.vert_start, 0);
             }
         }
+    }
+    m_rt_vfog_ready = (m_rt_vfog > 0);   /* (the volumetric fog marches from them after the world pass) */
+    if (!m_rt_dfx_any)
+    {
+        core.BeginPass(color, depth, nullptr, false);
+        core.SetViewport((float)cx, (float)cy, (float)cw, (float)ch);
+        core.SetScissorEnabled(false);
+        return;
     }
     /* 2: the view so far, copied; the effects drawn over it from both */
     core.CopyImage(*color, *copy, tw, th);
@@ -1675,6 +1696,83 @@ void VkWorldViewRenderer::ApplyDynamicLight(bool supersampled)
     VkPipeState st;
     st.layout_id = m_vk->l_post_light;
     if (!pc.Bind(st)) return;
+    core.BindVertices(k_post_quad, sizeof(k_post_quad));
+    vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+}
+
+void VkWorldViewRenderer::ApplyVolumetricFog(bool supersampled)
+{
+    const bool ready = m_rt_vfog_ready;
+    m_rt_vfog_ready = false;
+    if (!ready || (m_vk == nullptr) || (m_rt_vfog <= 0) || (m_rt_vfog_data[0] < 0.5f) || !m_vk->vfog.Valid() ||
+        !m_vk->vfog_comp.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0) ||
+        (m_fogmap_handle == kInvalidGpuResource))
+        return;
+    VkCore& core = *m_vk->core;
+    VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
+    VkImageObj* copy = vk()->TargetColor(m_fog_rt_handle);
+    VkImageObj* gbuf = vk()->TargetColor(m_gbuf_rt_handle);
+    VkImageObj* half = vk()->TargetColor(m_vfog_rt_handle);
+    VkImageObj* fmap = vk()->TextureImage(m_fogmap_handle);
+    if ((color == nullptr) || (copy == nullptr) || (gbuf == nullptr) || (half == nullptr) || (fmap == nullptr) ||
+        (copy->width != color->width) || (copy->height != color->height) || (gbuf->width != color->width) ||
+        (gbuf->height != color->height))
+        return;
+    const int tw = color->width, th = color->height;
+    /* 1: the view so far, copied (the mist takes its light from it, then is laid over it) */
+    core.CopyImage(*color, *copy, tw, th);
+    /* 2: the march, at half size */
+    float steps = 0.0f, shadow = 0.0f, density = 0.0f, debug = 0.0f;
+    vfog_values(steps, shadow, density, debug);
+    const float* d = m_rt_vfog_data;
+    {
+        VkProgram& m = m_vk->vfog;
+        m.SetTexture("u_gbuf", gbuf);
+        m.SetTexture("u_fogmap", fmap, core.GetSampler(true, true));
+        m.SetTexture("u_scene", copy);
+        core.BeginPass(half, nullptr, nullptr, false);
+        core.SetViewport(0.0f, 0.0f, (float)half->width, (float)half->height);
+        core.SetScissorEnabled(false);
+        m.Set2f("u_dst_size", (float)half->width, (float)half->height);
+        m.Set2f("u_src_size", (float)tw, (float)th);
+        m.Set3f(m.Uniform("u_eye"), d[1], d[2], d[3]);
+        m.Set2f("u_map_origin", d[4], d[5]);
+        m.Set2f("u_origin", m_rt_depth_origin[0], m_rt_depth_origin[1]);
+        m.Set1f("u_time", m_rt_time);
+        m.Set1f("u_density", density);
+        m.Set1f("u_steps", steps);
+        m.Set1f("u_shadow", shadow);
+        m.Set3f(m.Uniform("u_ambient"), m_rt_fog_colour[0], m_rt_fog_colour[1], m_rt_fog_colour[2]);
+        m.Set1f("u_nlights", d[6]);
+        for (int i = 0; i < 8; i++)
+        {
+            char name[8];
+            snprintf(name, sizeof(name), "u_lp%d", i);
+            m.Set4f(m.Uniform(name), d[8 + 8 * i], d[9 + 8 * i], d[10 + 8 * i], d[11 + 8 * i]);
+            snprintf(name, sizeof(name), "u_lc%d", i);
+            m.Set4f(m.Uniform(name), d[12 + 8 * i], d[13 + 8 * i], d[14 + 8 * i], d[15 + 8 * i]);
+        }
+        m.Set1f("u_debug", debug);
+        VkPipeState st;
+        st.layout_id = m_vk->l_vfog;
+        if (!m.Bind(st)) return;
+        core.BindVertices(k_post_quad, sizeof(k_post_quad));
+        vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
+    }
+    /* 3: laid over the view */
+    VkProgram& c = m_vk->vfog_comp;
+    c.SetTexture("u_scene", copy);
+    c.SetTexture("u_vfog", half);
+    c.SetTexture("u_gbuf", gbuf);
+    core.BeginPass(color, nullptr, nullptr, false);
+    core.SetViewport(0.0f, 0.0f, (float)tw, (float)th);
+    core.SetScissorEnabled(false);
+    c.Set2f("u_dst_size", (float)tw, (float)th);
+    c.Set2f("u_half_size", (float)half->width, (float)half->height);
+    c.Set1f("u_debug", debug);
+    VkPipeState st;
+    st.layout_id = m_vk->l_vfog_comp;
+    if (!c.Bind(st)) return;
     core.BindVertices(k_post_quad, sizeof(k_post_quad));
     vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
 }

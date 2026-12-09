@@ -115,7 +115,7 @@ extern "C" {
 
 static TbBool simulating(void)
 {
-    return world_mode_active() && !netstate_is_client();
+    return world_mode_active() && !netstate_is_client(); /* mp: server */
 }
 
 static TbBool wm_player_ok(PlayerNumber p)
@@ -1688,7 +1688,7 @@ static void wm_test_turn(void)
         static long done_at = -1;
         if (!cammed && (tp >= 0) && ((long)game.play_gameturn > at) && (wm[tp].state == WMig_None) && !netstate_dedicated())
         {
-            cammed = world_local_camera_to_heart();
+            cammed = world_user_view_to_heart();
             done_at = (long)game.play_gameturn;
             SYNCLOG("World: migration test: done at turn %ld; the camera to the Heart", (long)game.play_gameturn);
             /* KFX_WORLD_MIGRATEPORTAL (any value): a second portal of this keeper's is built 4 slabs east of the new home;

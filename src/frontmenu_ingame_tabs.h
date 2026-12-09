@@ -46,7 +46,15 @@ enum IngameButtonGroupIDs {
 };
 
 /******************************************************************************/
-extern int32_t activity_list[24];
+/** The Creatures tab's rows of a kind: the classic panel shows 6; endless's modern side panel as many as it has room for,
+ *  up to CREATURE_TAB_ROWS_MAX (2026-12-08; 36 covers UI scale 50% on a 4:3 or 5:4 screen) */
+#define CREATURE_TAB_ROWS_MAX 36
+extern int creature_tab_rows;
+/** The Information tab's rows of a keeper (this keeper's own first): the classic panel shows 4; the modern side panel as
+ *  many as it has room for, up to QUERY_TAB_ROWS_MAX (2026-12-08) */
+#define QUERY_TAB_ROWS_MAX 36
+extern int query_tab_rows;
+extern int32_t activity_list[4 * CREATURE_TAB_ROWS_MAX];
 extern char gui_room_type_highlighted;
 extern char gui_door_type_highlighted;
 extern char gui_trap_type_highlighted;
@@ -132,6 +140,8 @@ void gui_scroll_activity_up(struct GuiButton *gbtn);
 void gui_scroll_activity_down(struct GuiButton *gbtn);
 
 void go_to_adjacent_menu_tab(int direction);
+/** The Computer Assist slot (0..3) the keeper's assistant is, or -1 (Endless Keeper: the Game Menu shows it too). */
+int get_active_computer_assist_slot(void);
 /******************************************************************************/
 #ifdef __cplusplus
 }

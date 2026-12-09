@@ -39,6 +39,7 @@
 #include "api.h"
 #include "world_progress.h"
 #include "world_caretaker.h"
+#include "world_keeper_ai.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -114,22 +115,23 @@ EventIndex update_library_object_pickup_event(struct Thing *creatng, struct Thin
         // Only play speech message if new event was created
         if (evidx > 0)
         {
-            if ( (is_my_player_number(picktng->owner)) && (!is_my_player_number(creatng->owner)) ) {
-                output_message(SMsg_SpellbookStolen, 0);
-            } else if ( (is_my_player_number(creatng->owner)) && (!is_my_player_number(picktng->owner)) ) {
-                ustate = get_local_user_state();
+            if (picktng->owner != creatng->owner) { /* mp: D36 */
+                if (picktng->owner != game.neutral_player_num) {
+                    output_player_message(picktng->owner, SMsg_SpellbookStolen, 0);
+                }
+                ustate = get_player_primary_user_state(get_player(creatng->owner));
                 if (picktng->owner == game.neutral_player_num)
                 {
-                   if (creatng->index != ustate->influenced_thing_idx)
+                   if (!user_state_invalid(ustate) && (creatng->index != ustate->influenced_thing_idx))
                    {
-                        output_message(SMsg_DiscoveredSpell, 0);
+                        output_player_message(creatng->owner, SMsg_DiscoveredSpell, 0);
                    }
                 }
                 else
                 {
-                   if (creatng->index != ustate->influenced_thing_idx)
+                   if (!user_state_invalid(ustate) && (creatng->index != ustate->influenced_thing_idx))
                    {
-                        output_message(SMsg_SpellbookTaken, 0);
+                        output_player_message(creatng->owner, SMsg_SpellbookTaken, 0);
                    }
                 }
             }
@@ -143,11 +145,11 @@ EventIndex update_library_object_pickup_event(struct Thing *creatng, struct Thin
         // Only play speech message if new event was created
         if (evidx > 0)
         {
-          if (is_my_player_number(creatng->owner) && !is_my_player_number(picktng->owner)) {
-              ustate = get_local_user_state();
-              if (creatng->index != ustate->influenced_thing_idx)
+          if (creatng->owner != picktng->owner) { /* mp: D36 */
+              ustate = get_player_primary_user_state(get_player(creatng->owner));
+              if (!user_state_invalid(ustate) && (creatng->index != ustate->influenced_thing_idx))
               {
-                output_message(SMsg_DiscoveredSpecial, 0);
+                output_player_message(creatng->owner, SMsg_DiscoveredSpecial, 0);
               }
           }
         }
@@ -336,7 +338,8 @@ static void process_player_research(PlayerNumber plyr_idx)
                 break;
             }
             if (room_is_invalid(room)) {
-                WARNLOG("Player %d has no %s with capacity for %s artifact, delaying creation",(int)plyr_idx,room_role_code_name(RoRoF_PowersStorage),power_code_name(pwkind));
+                if (world_keeper_ai_research_waits(plyr_idx)) /* endless: once in 5 minutes in a world; an enemy keeper builds another Library */
+                    WARNLOG("Player %d has no %s with capacity for %s artifact, delaying creation",(int)plyr_idx,room_role_code_name(RoRoF_PowersStorage),power_code_name(pwkind));
                 return;
             }
             pos.x.val = 0;

@@ -43,6 +43,7 @@
 #include "lvl_script_commands.h"
 #include "lvl_script_conditions.h"
 #include "lvl_script_lib.h"
+#include "lvl_script.h"
 #include "lua_base.h"
 #include "map_blocks.h"
 #include "player_instances.h"
@@ -2018,7 +2019,7 @@ static void set_trap_configuration_process(struct ScriptContext *context)
 static void set_room_configuration_process(struct ScriptContext *context)
 {
     set_config_process(&terrain_room_named_fields_set, context, "SET_ROOM_CONFIGURATION");
-    update_room_tab_to_config();
+    game_ui_tabs_changed(1); /* every machine's room tab (local_ui.c) */
 }
 
 static void set_hand_rule_process(struct ScriptContext* context)
@@ -5038,6 +5039,7 @@ static void set_music_process(struct ScriptContext *context)
     } else {
         play_music_track(track);
     }
+    script_music_changed(track, (track < 0) ? script_strval(context->value->longs[1]) : NULL); /* joined machines (D39) */
 }
 
 static void play_message_check(const struct ScriptLine *scline)
@@ -5574,20 +5576,7 @@ static void set_power_configuration_process(struct ScriptContext *context)
             WARNMSG("Unsupported power configuration, variable %d.", context->value->bytes[2]);
             break;
     }
-    update_powers_tab_to_config();
-    if (get_user_view_type(get_my_user()) == PVT_DungeonTop)
-    {
-        if (menu_is_active(GMnu_SPELL))
-        {
-            turn_off_menu(GMnu_SPELL);
-            turn_on_menu(GMnu_SPELL);
-        }
-        else if (menu_is_active(GMnu_SPELL2))
-        {
-            turn_off_menu(GMnu_SPELL2);
-            turn_on_menu(GMnu_SPELL2);
-        }
-    }
+    game_ui_tabs_changed(4); /* every machine's powers tab rebuilt and redrawn (local_ui.c) */
 }
 
 static void set_player_colour_check(const struct ScriptLine *scline)
@@ -7034,17 +7023,17 @@ static void tutorial_flash_button_process(struct ScriptContext* context)
             short button_id = get_button_designation(context->value->shorts[0], context->value->shorts[1]);
             if (button_id >= 0)
             {
-                gui_set_button_flashing(button_id, context->value->longs[1]);
+                game_ui_flash_button(button_id, context->value->longs[1]); /* every keeper's panel (D72) */
             }
         }
         else
         {
-            gui_set_button_flashing(context->value->shorts[1], context->value->longs[1]);
+            game_ui_flash_button(context->value->shorts[1], context->value->longs[1]);
         }
     }
     else
     {
-        gui_set_button_flashing(context->value->shorts[1], context->value->longs[1]);
+        game_ui_flash_button(context->value->shorts[1], context->value->longs[1]);
     }
 }
 

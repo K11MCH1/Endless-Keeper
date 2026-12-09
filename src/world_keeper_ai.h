@@ -53,6 +53,13 @@ TbBool world_keeper_ai_treasury_capped(PlayerNumber plyr_idx);
 long world_keeper_ai_gold_need(PlayerNumber plyr_idx);
 /** Does its treasury allow an attack (KeeperFX's quick attack asks)? */
 TbBool world_keeper_ai_economy_allows_attack(PlayerNumber plyr_idx);
+/** A player's research waits for room in a Library for its book (room_library.c): noted for its keeper's brain (another
+ *  Library); true: say so in the log (in a world once in 5 minutes, it said so every turn). */
+TbBool world_keeper_ai_research_waits(PlayerNumber plyr_idx);
+/** KeeperFX's dig to a portal planned from a room it is building (player_compprocs.c): true in a world when the portal
+ *  fails the test it has from its rooms (its owner, its can't-reach mark), so it is skipped there too. */
+struct Room;
+TbBool world_keeper_ai_entrance_skip(PlayerNumber plyr_idx, const struct Room *entroom, PlayerNumber from_plyr_idx);
 /** A creature died (kill_creature): its Imps' deaths are counted and logged. */
 struct Thing;
 void world_keeper_ai_creature_died(const struct Thing *creatng, const struct Thing *killertng, PlayerNumber killer_plyr_idx);

@@ -15,6 +15,10 @@
  *     box in glass as the message box, the game's own pictures for its eye and arrows, the lines in the Molten face,
  *     the lines alone (the eye) the same; the icon a round Molten event button with the keeper's head in it, painted
  *     with the event column (world_side_panel.c).
+ *     2026-12-06 (the user): no up and down arrows (the mouse wheel goes through the lines); what is typed goes in a
+ *     box of its own under the chat box (the chat line), which appears while typing and pushes the box up; on Android
+ *     a chat button at the box's bottom left (gui2-64 sprite 924) opens the chat line and the keyboard, and the box and
+ *     its line rise above the keyboard (its height from the app: Java_org_keeperrecomped_game_GameActivity_imeInset).
  */
 /******************************************************************************/
 #include "pre_inc.h"
@@ -29,6 +33,7 @@
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
 #include "bflib_guibtns.h"
+#include "bflib_inputctrl.h"
 #include "bflib_keybrd.h"
 #include "bflib_sprfnt.h"
 #include "bflib_video.h"
@@ -60,6 +65,7 @@
 #include "ui_molten.h"
 #include "ui_paint.h"
 #include "world_side_panel.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -75,6 +81,9 @@
 #define CB_FADED_ROWS  6
 #define CB_MAX_ROWS    24
 #define CB_WRAP_ROWS   8
+#define CB_IN_H        34    /* the chat line under the box, in menu units */
+#define CB_IN_GAP      6
+#define CB_TALK_SPRITE 924   /* the touch chat button's picture (a speech bubble, gui2-64) */
 
 struct ChatBoxLine {
     PlayerNumber plyr; /* -1: the server's line */
@@ -117,7 +126,7 @@ static GameTurn cb_test_turn(void)
 
 TbBool chat_box_active(void)
 {
-    return world_mode_active() && (network_is_active() || (cb_test_turn() > 0)) && !netstate_dedicated();
+    return world_mode_active() && (world_rule_chat_box() || (cb_test_turn() > 0)) && !netstate_dedicated(); /* (D1, a rule) */
 }
 
 static void cb_set_mode(int mode);
@@ -366,20 +375,19 @@ struct CbRow {
     TbBool first;
 };
 
-/** The lines in a text area (x, y, w, h on the screen), the newest at the bottom, with the typing line under them.
- *  faded: no box behind them; only lines younger than the fade, which fade; closed: only the typing line. */
+/** The lines in a text area (x, y, w, h on the screen), the newest at the bottom (what is typed is in the chat line
+ *  under the box). faded: no box behind them; only lines younger than the fade, which fade; closed: none. */
 static void cb_draw_lines(long x, long y, long w, long h, TbBool faded, TbBool closed)
 {
     LbTextSetFont(winfont);
     const int units = cb_text_units();
     const int row_h = max(1, LbTextLineHeight() * units / 16);
     const int rows = clamp((int)(h / row_h), 1, faded ? CB_FADED_ROWS : CB_MAX_ROWS);
-    const TbBool typing = cb_typing();
     const TbClockMSec now = LbTimerClock();
     const int indent = LbTextStringWidthM("  ", units);
     struct CbRow row[CB_MAX_ROWS];
     int nrows = 0;
-    const int text_rows = rows - (typing ? 1 : 0);
+    const int text_rows = rows;
     for (int i = cb_count - 1 - (faded ? 0 : cb_back); (i >= 0) && (nrows < text_rows) && !closed; i--)
     {
         const struct ChatBoxLine *ln = cb_line(i);
@@ -408,16 +416,6 @@ static void cb_draw_lines(long x, long y, long w, long h, TbBool faded, TbBool c
     LbTextSetWindow(x, y, w, h);
     /* in the box, the rows are centred as a whole; alone, they sit at the bottom */
     const int top = faded ? (int)h - rows * row_h : ((int)h - rows * row_h) / 2;
-    if (typing)
-    {
-        char text[PLAYER_MP_MESSAGE_LEN + 4];
-        snprintf(text, sizeof(text), ">%s_", local_state.mp_message_text);
-        const char *shown = text;
-        while ((shown[0] != '\0') && (LbTextStringWidthM(shown, units) > w))
-            shown++; /* a long line shows its end */
-        RendererSetDrawFlags(0);
-        LbTextDrawResized(0, top + (rows - 1) * row_h, units, shown);
-    }
     for (int r = 0; r < nrows; r++)
     {
         const struct ChatBoxLine *ln = cb_line(row[r].line);
@@ -428,7 +426,7 @@ static void cb_draw_lines(long x, long y, long w, long h, TbBool faded, TbBool c
             if (age >= CB_SHOW_MS)
                 step = min(CB_FADE_STEPS - 1, (int)((age - CB_SHOW_MS) * CB_FADE_STEPS / CB_FADE_MS) + 1);
         }
-        const int ry = top + (rows - 1 - r - (typing ? 1 : 0)) * row_h;
+        const int ry = top + (rows - 1 - r) * row_h;
         int rx = 0;
         if (row[r].first)
         {
@@ -456,8 +454,9 @@ static void cb_draw_lines(long x, long y, long w, long h, TbBool faded, TbBool c
 static struct UmHost cb_host;
 
 static void cb_eye(struct GuiButton *gbtn);
-static void cb_up(struct GuiButton *gbtn);
-static void cb_down(struct GuiButton *gbtn);
+static void cb_talk(struct GuiButton *gbtn);
+static void cb_input_rect(long *x, long *y, long *w, long *h);
+static TbBool cb_touch_ui(void);
 
 /** The box's button whose click is `fn` (NULL: none on screen). */
 static struct GuiButton *cb_button(Gf_Btn_Callback fn)
@@ -484,37 +483,56 @@ static UiColour cb_faded(UiColour col, int step)
     return (col & 0x00FFFFFFu) | (na << 24);
 }
 
-/** The box (box: x, y, w, h its rectangle, its eye and arrows from its buttons) or the lines alone (x, y, w, h their
- *  area; faded: only the young lines, which fade; closed: only the typing line), on a canvas in the Molten look. */
+/** The chat line's text: what is typed, its end when it is too long for `fits` (a width test). */
+static const char *cb_typed_shown(char *buf, size_t size, TbBool caret, float tw, float px)
+{
+    snprintf(buf, size, "%s%s", local_state.mp_message_text, caret ? "_" : "");
+    const char *shown = buf;
+    while ((shown[0] != '\0') && (((px > 0.0f) ? ui_text_width(UiF_Body, px, 0.0f, shown) : (float)LbTextStringWidthM(shown, cb_text_units())) > tw))
+        shown++; /* a long line shows its end */
+    return shown;
+}
+
+/** The box (box: x, y, w, h its rectangle, its eye and touch button from its buttons) or the lines alone (x, y, w, h
+ *  their area; faded: only the young lines, which fade; closed: none), and the chat line under it while typing, on one
+ *  canvas in the Molten look. */
 static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, TbBool closed)
 {
     const float u = world_side_hud_unit();
     const TbBool flat = um_host_flat();
     const struct UmStyle st = {u, flat};
-    const int m = (box && !flat) ? (int)ceilf(um_window_margin(&st) * 0.7f) : (int)ceilf(6.0f * u);
+    const int m = (!flat) ? (int)ceilf(um_window_margin(&st) * 0.7f) : (int)ceilf(6.0f * u);
     struct GuiButton *eye = box ? cb_button(cb_eye) : NULL;
-    struct GuiButton *up = box ? cb_button(cb_up) : NULL;
-    struct GuiButton *down = box ? cb_button(cb_down) : NULL;
-    /* the words: right of the eye, left of the arrows */
+    struct GuiButton *talk = box ? cb_button(cb_talk) : NULL;
+    if ((talk != NULL) && ((talk->flags & LbBtnF_Visible) == 0))
+        talk = NULL;
+    const TbBool typing = cb_typing();
+    long ix = 0, iy = 0, iw = 0, ih = 0;
+    if (typing)
+        cb_input_rect(&ix, &iy, &iw, &ih);
+    /* the words: right of the eye and the touch button */
     const float pad = 12.0f * u;
     float tx0 = (float)x, tx1 = (float)(x + w), ty0 = (float)y, ty1 = (float)(y + h);
     if (box)
     {
-        tx0 = (float)((eye != NULL) ? (eye->scr_pos_x + eye->width) : x) + pad;
-        tx1 = (float)((up != NULL) ? up->scr_pos_x : (x + w)) - pad;
+        long left = x;
+        if (eye != NULL)
+            left = max(left, eye->scr_pos_x + eye->width);
+        if (talk != NULL)
+            left = max(left, talk->scr_pos_x + talk->width);
+        tx0 = (float)left + pad;
+        tx1 = (float)(x + w) - pad - 6.0f * u;
         ty0 = (float)y + 8.0f * u;
         ty1 = (float)(y + h) - 8.0f * u;
     }
     const float px = 15.0f * u, row_h = px * 1.32f, tw = max(1.0f, tx1 - tx0);
     const int rows = clamp((int)((ty1 - ty0) / row_h), 1, faded ? CB_FADED_ROWS : CB_MAX_ROWS);
-    const TbBool typing = cb_typing();
     const TbClockMSec now = LbTimerClock();
     const float indent = ui_text_width(UiF_Body, px, 0.0f, "  ");
     struct CbRow row[CB_MAX_ROWS];
     int step_of[CB_MAX_ROWS];
     int nrows = 0;
-    const int text_rows = rows - (typing ? 1 : 0);
-    for (int i = cb_count - 1 - (faded ? 0 : cb_back); (i >= 0) && (nrows < text_rows) && !closed; i--)
+    for (int i = cb_count - 1 - (faded ? 0 : cb_back); (i >= 0) && (nrows < rows) && !closed; i--)
     {
         const struct ChatBoxLine *ln = cb_line(i);
         const TbClockMSec age = now - ln->at;
@@ -533,7 +551,7 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
             starts[0] = 0;
             lens[0] = 0;
         }
-        for (int k = max(n, 1) - 1; (k >= 0) && (nrows < text_rows); k--)
+        for (int k = max(n, 1) - 1; (k >= 0) && (nrows < rows); k--)
         {
             row[nrows].line = (short)i;
             row[nrows].start = starts[k];
@@ -545,15 +563,27 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
     }
     if (!box && (nrows == 0) && !typing)
         return;
+    /* the canvas: the box (or the lines) and the chat line under it */
+    long ux0 = x, uy0 = y, ux1 = x + w, uy1 = y + h;
+    if (!box && (nrows == 0))
+        ux0 = ix, uy0 = iy, ux1 = ix + iw, uy1 = iy + ih; /* (the chat line alone) */
+    if (typing)
+    {
+        ux0 = min(ux0, ix);
+        uy0 = min(uy0, iy);
+        ux1 = max(ux1, ix + iw);
+        uy1 = max(uy1, iy + ih);
+    }
+    const TbBool caret = ((now / 500) % 2 == 0);
     /* all that the canvas shows, for its key */
     uint32_t hsh = um_hash("%d %d %d %d", nrows, (int)typing, cb_back, cb_count);
     for (int r = 0; r < nrows; r++)
         hsh = hsh * 31u + um_hash("%d %d %d %d %d", row[r].line, row[r].start, row[r].len, step_of[r], (int)cb_line(row[r].line)->at);
     if (typing)
-        hsh = hsh * 31u + um_hash("%s %d", local_state.mp_message_text, (int)((now / 500) % 2));
-    const struct GuiButton *pics[3] = {eye, up, down};
-    int pic_state[3] = {0, 0, 0};
-    for (int k = 0; k < 3; k++)
+        hsh = hsh * 31u + um_hash("%s %d %ld %ld %ld %ld", local_state.mp_message_text, (int)caret, ix, iy, iw, ih);
+    const struct GuiButton *pics[2] = {eye, talk};
+    int pic_state[2] = {0, 0};
+    for (int k = 0; k < 2; k++)
     {
         const struct GuiButton *b = pics[k];
         if (b == NULL)
@@ -561,10 +591,10 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
         pic_state[k] = 1 + (((b->flags & LbBtnF_Enabled) != 0) ? 2 : 0) + (((b->flags & LbBtnF_MouseOver) != 0) ? 4 : 0) +
             (((b->button_state_left_pressed != 0) || (b->button_state_right_pressed != 0)) ? 8 : 0);
     }
-    const int cw = (int)w + 2 * m, ch = (int)h + 2 * m;
-    char key[200];
-    snprintf(key, sizeof(key), "%ld %ld %d %d %.4f %d %d%d%d %08x %d %d %d", x, y, cw, ch, (double)u, (int)flat, (int)box,
-        (int)faded, (int)closed, (unsigned)hsh, pic_state[0], pic_state[1], pic_state[2]);
+    const int cw = (int)(ux1 - ux0) + 2 * m, ch = (int)(uy1 - uy0) + 2 * m;
+    char key[220];
+    snprintf(key, sizeof(key), "%ld %ld %ld %ld %d %d %.4f %d %d%d%d %08x %d %d", x, y, ux0, uy0, cw, ch, (double)u, (int)flat,
+        (int)box, (int)faded, (int)closed, (unsigned)hsh, pic_state[0], pic_state[1]);
     cb_host.name = "chat";
     cb_host.slot = UmSl_Front; /* (the message box's: the two never show together, chat_box_turn) */
     if (cb_host.gen < 0x30000000u)
@@ -574,23 +604,22 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
         const unsigned long t0 = (unsigned long)LbTimerClock();
         struct UiCanvas *c = &cb_host.canvas;
         ui_canvas_clear(c);
-        const float ox = (float)(x - m), oy = (float)(y - m);
+        const float ox = (float)(ux0 - m), oy = (float)(uy0 - m);
         if (box)
         {
+            const float x0 = (float)x - ox, y0 = (float)y - oy, x1 = x0 + (float)w, y1 = y0 + (float)h;
             if (flat)
-                um_window(c, &st, (float)m, (float)m, (float)(m + w), (float)(m + h));
+                um_window(c, &st, x0, y0, x1, y1);
             else
             {
                 /* see-through glass, as the message box */
-                const float x0 = (float)m, y0 = (float)m, x1 = (float)(m + w), y1 = (float)(m + h);
                 const float r = 14.0f * u;
                 ui_fill_rrect(c, x0, y0, x1, y1, r, UIC(24, 16, 12, 120), UIC(10, 7, 5, 150), false);
                 ui_fill_rrect(c, x0 + 1.0f, y0 + 1.0f, x1 - 1.0f, y0 + (y1 - y0) * 0.4f, r, UIC(255, 226, 190, 16), UIC(255, 226, 190, 0), false);
                 ui_stroke_rrect(c, x0, y0, x1, y1, r, max(1.0f, u), UIC(255, 214, 170, 70));
             }
-            /* the eye and the arrows: the game's own pictures, as the message box's (an arrow with nothing more that
-               way dim) */
-            for (int k = 0; k < 3; k++)
+            /* the eye (the game's picture without its frame) and the touch chat button */
+            for (int k = 0; k < 2; k++)
             {
                 const struct GuiButton *b = pics[k];
                 if (b == NULL)
@@ -600,55 +629,81 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
                 const TbBool pressed = on && ((b->button_state_left_pressed != 0) || (b->button_state_right_pressed != 0));
                 const float r = (float)min(b->width, b->height) * 0.5f;
                 const float cx = (float)b->scr_pos_x - ox + (float)b->width * 0.5f, cy = (float)b->scr_pos_y - oy + (float)b->height * 0.5f;
-                um_icon_draw(c, b->sprite_idx + (pressed ? 0 : 1), cx - r * 1.4f, cy - r * 1.4f, cx + r * 1.4f, cy + r * 1.4f, 0.9f,
-                    on ? (hot ? 1.15f : 1.0f) : 0.4f);
+                const long spr = (b == eye) ? b->sprite_idx + (pressed ? 0 : 1) : CB_TALK_SPRITE;
+                um_icon_draw(c, spr, cx - r * 1.4f, cy - r * 1.4f, cx + r * 1.4f, cy + r * 1.4f, (b == eye) ? 0.62f : 0.8f,
+                    on ? (hot ? 1.15f : (pressed ? 0.8f : 1.0f)) : 0.4f);
             }
         }
-        /* the lines: in the box centred as a whole, alone at the bottom; the typing line under them */
-        ui_canvas_clip(c, (int)(tx0 - ox), (int)(ty0 - oy), (int)(tx1 - ox) + 1, (int)(ty1 - oy) + 1);
-        const float top = faded ? (ty1 - (float)rows * row_h) : (ty0 + ((ty1 - ty0) - (float)rows * row_h) * 0.5f);
+        /* the lines: in the box centred as a whole, alone at the bottom */
+        if (nrows > 0)
+        {
+            ui_canvas_clip(c, (int)(tx0 - ox), (int)(ty0 - oy), (int)(tx1 - ox) + 1, (int)(ty1 - oy) + 1);
+            const float top = faded ? (ty1 - (float)rows * row_h) : (ty0 + ((ty1 - ty0) - (float)rows * row_h) * 0.5f);
+            for (int r = 0; r < nrows; r++)
+            {
+                const struct ChatBoxLine *ln = cb_line(row[r].line);
+                const float ry = top + (float)(rows - 1 - r) * row_h - oy;
+                float rx = tx0 - ox;
+                if (row[r].first)
+                {
+                    char prefix[40];
+                    const unsigned char *tint;
+                    if (cb_sender(ln, prefix, sizeof(prefix), &tint))
+                    {
+                        /* the name in its role's colour, else gold */
+                        const char *nm = NULL;
+                        TbBool coloured = false;
+                        uint32_t rgb = 0;
+                        UiColour ncol = UM_GOLD;
+                        if (roles_client_player(ln->plyr, &nm, &coloured, &rgb) && coloured)
+                            ncol = UIC((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
+                        ui_text_box(c, UiF_Body, px, rx, ry, tw, row_h, 0, cb_faded(ncol, step_of[r]), 0.0f, true, prefix);
+                        rx += ui_text_width(UiF_Body, px, 0.0f, prefix);
+                    }
+                } else
+                    rx += indent;
+                char seg[CB_TEXT];
+                memcpy(seg, ln->text + row[r].start, row[r].len);
+                seg[row[r].len] = '\0';
+                ui_text_box(c, UiF_Body, px, rx, ry, max(1.0f, tx1 - ox - rx), row_h, 0,
+                    cb_faded((ln->plyr < 0) ? UM_SOFT : UM_TEXT, step_of[r]), 0.0f, true, seg);
+            }
+            ui_canvas_unclip(c);
+        }
+        /* the chat line: its own glass box under the chat box, lit along its edge while it takes the keys */
         if (typing)
         {
-            char text[PLAYER_MP_MESSAGE_LEN + 4];
-            snprintf(text, sizeof(text), ">%s%s", local_state.mp_message_text, ((now / 500) % 2 == 0) ? "_" : "");
-            const char *shown = text;
-            while ((shown[0] != '\0') && (ui_text_width(UiF_Body, px, 0.0f, shown) > tw))
-                shown++; /* a long line shows its end */
-            ui_text_box(c, UiF_Body, px, tx0 - ox, top + (float)(rows - 1) * row_h - oy, tw, row_h, 0, UM_BRIGHT, 0.0f, true, shown);
-        }
-        for (int r = 0; r < nrows; r++)
-        {
-            const struct ChatBoxLine *ln = cb_line(row[r].line);
-            const float ry = top + (float)(rows - 1 - r - (typing ? 1 : 0)) * row_h - oy;
-            float rx = tx0 - ox;
-            if (row[r].first)
+            const float x0 = (float)ix - ox, y0 = (float)iy - oy, x1 = x0 + (float)iw, y1 = y0 + (float)ih;
+            const float r = flat ? 0.0f : 10.0f * u;
+            if (flat)
+                um_window(c, &st, x0, y0, x1, y1);
+            else
             {
-                char prefix[40];
-                const unsigned char *tint;
-                if (cb_sender(ln, prefix, sizeof(prefix), &tint))
-                {
-                    /* the name in its role's colour, else gold */
-                    const char *nm = NULL;
-                    TbBool coloured = false;
-                    uint32_t rgb = 0;
-                    UiColour ncol = UM_GOLD;
-                    if (roles_client_player(ln->plyr, &nm, &coloured, &rgb) && coloured)
-                        ncol = UIC((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255);
-                    ui_text_box(c, UiF_Body, px, rx, ry, tw, row_h, 0, cb_faded(ncol, step_of[r]), 0.0f, true, prefix);
-                    rx += ui_text_width(UiF_Body, px, 0.0f, prefix);
-                }
+                ui_fill_rrect(c, x0, y0, x1, y1, r, UIC(20, 13, 10, 190), UIC(8, 6, 4, 210), false);
+                ui_glow_rrect(c, x0, y0, x1, y1, r, 6.0f * u, UIC(255, 170, 80, 40));
+                ui_stroke_rrect(c, x0, y0, x1, y1, r, max(1.0f, u), UIC(255, 200, 120, 150));
+            }
+            const float lx0 = x0 + 12.0f * u, lx1 = x1 - 12.0f * u;
+            const float lw = max(1.0f, lx1 - lx0);
+            ui_canvas_clip(c, (int)lx0, (int)y0, (int)lx1 + 1, (int)y1 + 1);
+            if (local_state.mp_message_text[0] == '\0')
+            {
+                ui_text_box(c, UiF_Body, px, lx0, y0, lw, y1 - y0, 0, UM_DIM, 0.0f, true,
+                    cb_touch_ui() ? "Type a message" : "Type a message (Enter sends, Esc closes)");
+                if (caret)
+                    ui_text_box(c, UiF_Body, px, lx0 - ui_text_width(UiF_Body, px, 0.0f, "_") * 0.5f, y0, lw, y1 - y0, 0, UM_BRIGHT, 0.0f,
+                        true, "_");
             } else
-                rx += indent;
-            char seg[CB_TEXT];
-            memcpy(seg, ln->text + row[r].start, row[r].len);
-            seg[row[r].len] = '\0';
-            ui_text_box(c, UiF_Body, px, rx, ry, max(1.0f, tx1 - ox - rx), row_h, 0,
-                cb_faded((ln->plyr < 0) ? UM_SOFT : UM_TEXT, step_of[r]), 0.0f, true, seg);
+            {
+                char text[PLAYER_MP_MESSAGE_LEN + 4];
+                ui_text_box(c, UiF_Body, px, lx0, y0, lw, y1 - y0, 0, UM_BRIGHT, 0.0f, true,
+                    cb_typed_shown(text, sizeof(text), caret, lw, px));
+            }
+            ui_canvas_unclip(c);
         }
-        ui_canvas_unclip(c);
         um_host_painted(&cb_host, t0);
     }
-    um_host_show(&cb_host, (int)x - m, (int)y - m);
+    um_host_show(&cb_host, (int)(ux0 - m), (int)(uy0 - m));
 }
 
 /** The box's background: the Molten look paints all of it (world_ui_menu_paints keeps its buttons from drawing). */
@@ -674,14 +729,12 @@ static void cb_menu_draw(struct GuiMenu *gmnu)
 
 static void cb_area_draw(struct GuiButton *gbtn);
 static void cb_area_maintain(struct GuiButton *gbtn);
-static void cb_up_maintain(struct GuiButton *gbtn);
-static void cb_down_maintain(struct GuiButton *gbtn);
+static void cb_talk_draw(struct GuiButton *gbtn);
 
 static struct GuiButtonInit chat_box_buttons[] = {
   { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, NULL,    NULL, NULL, 0, CB_TEXT_X, 4, CB_TEXT_X, 4, CB_TEXT_W, CB_H - 8, cb_area_draw, 0, GUIStr_Empty, 0, {0}, 0, cb_area_maintain },
   { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cb_eye,  NULL, NULL, 0,   4, 4,   4, 4, 30, 24, gui_area_new_normal_button, GPS_message_message_btn_show_act, GUIStr_Empty, 0, {0}, 0, NULL },
-  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cb_up,   NULL, NULL, 0, 446, 4, 446, 4, 30, 24, gui_area_new_normal_button, GPS_message_message_btn_up_act, GUIStr_CtrlUp, 0, {0}, 0, cb_up_maintain },
-  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cb_down, NULL, NULL, 0, 446, CB_H - 28, 446, CB_H - 28, 30, 24, gui_area_new_normal_button, GPS_message_message_btn_down_act, GUIStr_CtrlDown, 0, {0}, 0, cb_down_maintain },
+  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cb_talk, NULL, NULL, 0,   4, CB_H - 28, 4, CB_H - 28, 30, 24, cb_talk_draw, CB_TALK_SPRITE, GUIStr_Empty, 0, {0}, 0, NULL },
   {               -1, BID_DEFAULT, 0, 0, NULL,    NULL, NULL, 0,   0, 0,   0, 0,  0,  0, NULL, 0, 0, 0, {0}, 0, NULL },
 };
 
@@ -699,11 +752,58 @@ static int cb_menu_units(void)
     return max(units, 1);
 }
 
-/** The box's lowest edge: always the screen's bottom (the user, 2026-11-10: it no longer moves up above a message
- *  dialog; the two never show together, see chat_box_turn). */
+/* Android: the keyboard's height over the game's surface, from the app (GameActivity, the IME inset; SDLSurface's
+   onApplyWindowInsets): the pixels of the surface it covers and the surface's height then */
+static volatile int cb_ime_covered, cb_ime_view_h;
+
+#ifdef KFX_ANDROID
+void Java_org_keeperrecomped_game_GameActivity_imeInset(void *env, void *cls, int covered, int view_h);
+__attribute__((visibility("default"))) void Java_org_keeperrecomped_game_GameActivity_imeInset(void *env, void *cls, int covered,
+    int view_h)
+{
+    (void)env;
+    (void)cls;
+    cb_ime_covered = max(0, covered);
+    cb_ime_view_h = max(0, view_h);
+}
+#endif
+
+/** The keyboard's height on the game's screen (0: none; test switch KFX_CHATBOX_IME=<percent of the height>). */
+static long cb_keyboard_px(void)
+{
+    static int test = -1;
+    if (test < 0)
+    {
+        const char *v = getenv("KFX_CHATBOX_IME");
+        test = (v != NULL) ? clamp(atoi(v), 0, 80) : 0;
+    }
+    if (test > 0)
+        return cb_typing() ? (long)MyScreenHeight * test / 100 : 0;
+    const int covered = cb_ime_covered, view_h = cb_ime_view_h;
+    if ((covered <= 0) || (view_h <= 0))
+        return 0;
+    return (long)covered * (long)MyScreenHeight / view_h;
+}
+
+/** The touch chat button: Android (test switch KFX_CHATBOX_TOUCH=1 on a PC). */
+static TbBool cb_touch_ui(void)
+{
+#ifdef KFX_ANDROID
+    return true;
+#else
+    static int on = -1;
+    if (on < 0)
+        on = (getenv("KFX_CHATBOX_TOUCH") != NULL) ? 1 : 0;
+    return on != 0;
+#endif
+}
+
+/** The lowest edge of the box and its chat line: the screen's bottom (the user, 2026-11-10: it no longer moves up
+ *  above a message dialog; the two never show together, see chat_box_turn), above the keyboard while one is up. */
 static long cb_bottom(void)
 {
-    return ui_safe_bottom_edge();
+    const long kb = cb_keyboard_px();
+    return max(64L, (long)ui_safe_bottom_edge() - kb);
 }
 
 /** A message dialog is up: an event's text, a battle, a dungeon special. */
@@ -736,7 +836,20 @@ static void cb_geometry(struct CbGeom *g)
     g->x = max((long)ui_safe_left, min(left, (long)ui_safe_right_edge() - 64));
     g->w = ui_safe_right_edge() - g->x;
     g->h = (CB_H * g->units + 8) / 16;
-    g->y = max(0L, cb_bottom() - g->h);
+    /* while typing, the chat line takes the bottom and the box stands on it */
+    const long line = cb_typing() ? ((CB_IN_H + CB_IN_GAP) * g->units + 8) / 16 : 0;
+    g->y = max(0L, cb_bottom() - line - g->h);
+}
+
+/** The chat line's rectangle: under the box, as wide as it. */
+static void cb_input_rect(long *x, long *y, long *w, long *h)
+{
+    struct CbGeom g;
+    cb_geometry(&g);
+    *x = g.x;
+    *w = g.w;
+    *h = (CB_IN_H * g.units + 8) / 16;
+    *y = max(0L, cb_bottom() - *h);
 }
 
 static long cb_scaled(const struct CbGeom *g, int menu_units)
@@ -744,7 +857,7 @@ static long cb_scaled(const struct CbGeom *g, int menu_units)
     return (menu_units * g->units + 8) / 16;
 }
 
-/** The box and its buttons: the eye at the left, up and down at the right, the lines between. */
+/** The box and its buttons: the eye at the top left, the touch chat button under it (Android), the lines right of them. */
 static void cb_place(void)
 {
     const MenuNumber mnu = menu_id_to_number(GMnu_CHAT_BOX);
@@ -765,13 +878,17 @@ static void cb_place(void)
             continue;
         long bx = g.x + edge;
         long by = g.y + edge;
-        if ((gbtn->click_event == cb_up) || (gbtn->click_event == cb_down)) {
-            bx = g.x + g.w - edge - gbtn->width;
-            if (gbtn->click_event == cb_down)
-                by = g.y + g.h - edge - gbtn->height;
+        if (gbtn->click_event == cb_talk) {
+            by = g.y + g.h - edge - gbtn->height;
+            if (cb_touch_ui())
+                gbtn->flags |= LbBtnF_Visible | LbBtnF_Enabled;
+            else {
+                gbtn->flags &= ~(LbBtnF_Visible | LbBtnF_Enabled);
+                bx = -4000; /* (no touch: not there) */
+            }
         } else if (gbtn->click_event != cb_eye) { /* the lines */
             bx = g.x + cb_scaled(&g, CB_TEXT_X);
-            gbtn->width = max(1L, g.w - 2 * cb_scaled(&g, CB_TEXT_X));
+            gbtn->width = max(1L, g.w - cb_scaled(&g, CB_TEXT_X) - cb_scaled(&g, 8));
         }
         gbtn->pos_x = bx;
         gbtn->scr_pos_x = bx;
@@ -787,7 +904,7 @@ static void cb_text_rect(long *x, long *y, long *w, long *h)
     cb_geometry(&g);
     *x = g.x + cb_scaled(&g, CB_TEXT_X);
     *y = g.y + cb_scaled(&g, 4);
-    *w = max(1L, g.w - 2 * cb_scaled(&g, CB_TEXT_X));
+    *w = max(1L, g.w - cb_scaled(&g, CB_TEXT_X) - cb_scaled(&g, 8));
     *h = cb_scaled(&g, CB_H - 8);
 }
 
@@ -871,32 +988,49 @@ static void cb_eye(struct GuiButton *gbtn)
     cb_set_mode(CBM_Faded);
 }
 
-static void cb_up(struct GuiButton *gbtn)
+/** The touch chat button: the chat line opens and takes the keys, and the phone's keyboard comes up (again, when it was
+ *  put away while typing). */
+static void cb_talk(struct GuiButton *gbtn)
 {
-    cb_scroll(1);
+    struct UserState *ustate = get_local_user_state();
+    if (user_state_invalid(ustate))
+        return;
+    ustate->init_flags |= UsrIF_NewMPMessage;
+    LbStartTextInput();
+    SYNCLOG("Chat box: the chat line opened (touch)");
 }
 
-static void cb_down(struct GuiButton *gbtn)
+/** The classic look's touch button: the speech bubble (the modern look paints it in cb_molten). */
+static void cb_talk_draw(struct GuiButton *gbtn)
 {
-    cb_scroll(-1);
+    if ((gbtn->flags & LbBtnF_Visible) == 0)
+        return;
+    const struct TbSprite *spr = get_panel_sprite(CB_TALK_SPRITE);
+    if ((spr == NULL) || (spr->SHeight < 1) || (spr->SWidth < 1))
+        return;
+    const long sh = max(1, gbtn->height * 8 / 10);
+    const long sw = max(1L, spr->SWidth * sh / spr->SHeight);
+    LbSpriteDrawScaled(gbtn->scr_pos_x + (gbtn->width - sw) / 2, gbtn->scr_pos_y + (gbtn->height - sh) / 2, spr, sw, sh);
 }
 
-static void cb_set_enabled(struct GuiButton *gbtn, TbBool enabled)
+/** The classic look's chat line: a dark see-through box and the game's font. */
+static void cb_draw_input_classic(void)
 {
-    if (enabled)
-        gbtn->flags |= LbBtnF_Enabled;
-    else
-        gbtn->flags &= ~LbBtnF_Enabled;
-}
-
-static void cb_up_maintain(struct GuiButton *gbtn)
-{
-    cb_set_enabled(gbtn, cb_back < cb_count - 1);
-}
-
-static void cb_down_maintain(struct GuiButton *gbtn)
-{
-    cb_set_enabled(gbtn, cb_back > 0);
+    long x, y, w, h;
+    cb_input_rect(&x, &y, &w, &h);
+    const unsigned short flags_mem = RendererGetDrawFlags();
+    RendererSetDrawFlags(Lb_SPRITE_TRANSPAR4);
+    LbDrawBox(x, y, w, h, 0);
+    RendererSetDrawFlags(flags_mem);
+    LbTextSetFont(winfont);
+    const int units = cb_text_units();
+    const long pad = max(4L, h / 4);
+    char text[PLAYER_MP_MESSAGE_LEN + 4];
+    LbTextSetWindow(x + pad, y, max(1L, w - 2 * pad), h);
+    const int row_h = max(1, LbTextLineHeight() * units / 16);
+    const char *shown = cb_typed_shown(text, sizeof(text), ((LbTimerClock() / 500) % 2 == 0), (float)(w - 2 * pad), 0.0f);
+    LbTextDrawResized(0, (int)(h - row_h) / 2, units, shown);
+    LbTextSetWindow(0, 0, MyScreenWidth, MyScreenHeight);
 }
 
 void chat_box_draw_faded(void)
@@ -916,7 +1050,19 @@ void chat_box_draw_faded(void)
     if (world_side_hud_modern())
         cb_molten(x, y, w, h, false, true, closed);
     else
+    {
         cb_draw_lines(x, y, w, h, true, closed);
+        if (cb_typing())
+            cb_draw_input_classic();
+    }
+}
+
+/** The classic look draws the chat line under an open box here (the modern one paints it with the box). */
+void chat_box_draw_input(void)
+{
+    if (!chat_box_active() || !cb_box_on_screen() || !cb_typing() || world_side_hud_modern())
+        return;
+    cb_draw_input_classic();
 }
 
 /******************************************************************************/
@@ -1005,7 +1151,8 @@ void chat_box_icon_maintain(struct GuiButton *gbtn)
     gbtn->tooltip_stridx = GUIStr_Empty;
 }
 /******************************************************************************/
-/* Test hook (KFX_NET_TESTSAY "#cb <what>", net_state.c): open, eye, close, icon (the icon's click), add <text> (a line), type <text>
+/* Test hook (KFX_NET_TESTSAY "#cb <what>", net_state.c): open, eye, close, icon (the icon's click), talk (the touch chat
+   button), add <text> (a line), type <text>
    (the typing line), send (typing ends), up, down, event (the first event's dialog opens). */
 void chat_box_test(const char *what)
 {
@@ -1018,6 +1165,8 @@ void chat_box_test(const char *what)
         cb_set_mode(CBM_Closed);
     else if (strcmp(what, "icon") == 0)
         chat_box_icon_click(NULL);
+    else if (strcmp(what, "talk") == 0)
+        cb_talk(NULL);
     else if (strcmp(what, "up") == 0)
         cb_scroll(1);
     else if (strcmp(what, "down") == 0)

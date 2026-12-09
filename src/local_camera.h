@@ -39,7 +39,12 @@ TbBool update_local_camera_time(void);
 void update_local_cameras(void);
 void update_local_first_person_view(void);
 void interpolate_local_cameras(void);
+/** This frame's place of the dungeon views, after interpolate_local_cameras (the main menu's scenery glide, which knows
+ *  where its camera is between two turns: world_attract_frame_camera). */
+void local_camera_place_frame(MapCoord x, MapCoord y);
 void sync_local_camera(NetUserId user);
+/** KFX_POSSESS_MOVETEST: its 5 s windows start again from the next frame. */
+void possession_move_test_restart(void);
 void sync_local_camera_pose(NetUserId user, const struct DungeonCamera *pose);
 void update_local_dungeon_view_mode(NetUserId user);
 void rotate_local_camera(int32_t angle);
@@ -47,6 +52,10 @@ void set_local_camera_destination(NetUserId user);
 void set_local_camera_destination_pose(NetUserId user, const struct DungeonCamera *pose);
 void step_local_possession_camera(NetUserId user, const struct Thing *thing);
 void record_local_possession_start(NetUserId user);
+/** Once a frame from game_update.cpp, single player and a joined client alike, with the turns played since the last
+ *  call: this machine's screen part of them. A change of the user's view type (update_local_view), then the camera
+ *  part of its player instances (the possession zoom in, the eye's start, the zoom out, the heart, a zoom to a place). */
+void local_screen_turns(NetUserId user, int turns);
 enum PossessionView { PossV_FirstPerson = 0, PossV_Behind, PossV_FarBehind, PossV_FarthestBehind, PossV_Count };
 TbBool local_possession_third_person(void);
 unsigned char local_possession_view(void);

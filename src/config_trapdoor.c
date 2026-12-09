@@ -99,7 +99,7 @@ static void assign_panel_tab_idx_trap(const struct NamedField* named_field, int6
     assign_default(named_field, value, named_fields_set, idx, src_str, flags);
     if (flag_is_set(flags, ccf_DuringLevel))
     {
-        update_trap_tab_to_config();
+        game_ui_tabs_changed(2); /* every machine's workshop tab (local_ui.c) */
     }
 }
 
@@ -111,7 +111,7 @@ static void assign_panel_tab_idx_door(const struct NamedField* named_field, int6
     assign_default(named_field, value, named_fields_set, idx, src_str, flags);
     if (flag_is_set(flags, ccf_DuringLevel))
     {
-        update_trap_tab_to_config();
+        game_ui_tabs_changed(2); /* every machine's workshop tab (local_ui.c) */
     }
 }
 
@@ -123,7 +123,7 @@ static void assign_tooltip_idx_trap(const struct NamedField* named_field, int64_
     assign_default(named_field, value, named_fields_set, idx, src_str, flags);
     if (flag_is_set(flags, ccf_DuringLevel))
     {
-        update_trap_tab_to_config();
+        game_ui_tabs_changed(2); /* every machine's workshop tab (local_ui.c) */
     }
 }
 
@@ -135,7 +135,7 @@ static void assign_tooltip_idx_door(const struct NamedField* named_field, int64_
     assign_default(named_field, value, named_fields_set, idx, src_str, flags);
     if (flag_is_set(flags, ccf_DuringLevel))
     {
-        update_trap_tab_to_config();
+        game_ui_tabs_changed(2); /* every machine's workshop tab (local_ui.c) */
     }
 }
 
@@ -144,7 +144,7 @@ static void assign_icon_update_trap_tab(const struct NamedField* named_field, in
     assign_icon(named_field,value,named_fields_set,idx,src_str,flags);
     if (flag_is_set(flags,ccf_DuringLevel))
     {
-        update_trap_tab_to_config();
+        game_ui_tabs_changed(2); /* every machine's workshop tab (local_ui.c) */
     }
 }
 

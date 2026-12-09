@@ -679,32 +679,32 @@ long process_sacrifice_award(struct Coord3d *pos, ThingModel model, PlayerNumber
 void process_sacrifice_creature(struct Coord3d *pos, ThingModel model, PlayerNumber owner, TbBool partial)
 {
     long award = process_sacrifice_award(pos, model, owner);
-    if (is_my_player_number(owner)) {
+    { /* mp: D36 */
       switch (award)
       {
       case SacR_AngryWarn:
           if (partial)
           {
-              output_message(SMsg_SacrificeBad, 0);
+              output_player_message(owner, SMsg_SacrificeBad, 0);
           }
           break;
       case SacR_DontCare:
           if (partial)
           {
-              output_message(SMsg_SacrificeNeutral, 0);
+              output_player_message(owner, SMsg_SacrificeNeutral, 0);
           }
           break;
       case SacR_Pleased:
           if (partial)
           {
-              output_message(SMsg_SacrificeGood, 0);
+              output_player_message(owner, SMsg_SacrificeGood, 0);
           }
           break;
       case SacR_Awarded:
-          output_message(SMsg_SacrificeReward, 0);
+          output_player_message(owner, SMsg_SacrificeReward, 0);
           break;
       case SacR_Punished:
-          output_message(SMsg_SacrificePunish, 0);
+          output_player_message(owner, SMsg_SacrificePunish, 0);
           break;
       default:
           ERRORLOG("Invalid sacrifice return, %d",(int)award);

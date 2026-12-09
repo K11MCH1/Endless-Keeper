@@ -105,6 +105,10 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_social_screen.h"
 #include "world_reaper.h"
 #include "world_boss_roles.h"
+#include "builtin_server.h"
+#include "world_rules.h"
+#include "world_attract.h"
+#include "world_game_menu.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -472,22 +476,25 @@ static short get_players_message_inputs(void)
             /* endless worlds: "!watchfire" sets a watchfire down at the cursor; the line isn't sent */
         } else if (!replay.load_enable && world_delete_command(text)) {
             /* party dungeons: "!delete dungeon" asks first, in a box here; the line isn't sent */
+        } else if (!replay.load_enable && builtin_server_open_command(text)) {
+            /* "!open" in single player's game on its built-in server: as the Game Menu's Online; the line isn't sent */
         } else if (observer_is_active() && text[0] == cmd_char) {
             cmd_exec(PLAYER_NEUTRAL, text + 1, cursor_x, cursor_y, true);
         } else if (replay.load_enable) {
             if (text[0] != '\0') {
                 message_add(MsgType_Local, player->id_number, text);
             }
-        } else if ((text[0] == '/') && network_is_active() && world_mode_active() && !netstate_is_client()) {
+        } else if ((text[0] == '/') && network_is_active() && world_mode_active() && !netstate_is_client()) { /* mp: D3 */
             /* the host of an endless world typed a "/" command: there are no roles in a hosted world (Endless Keeper) */
             chat_box_add(-1, "Server commands work on a dedicated server (Keeper Server), not in a hosted world.");
         } else {
             if (network_is_active()) {
                 send_network_chat_message_at(get_local_user(), text, cursor_x, cursor_y);
             }
-            if (netstate_is_client()) {
-                /* "!" and, in endless worlds, "/" lines are commands the server answers: not shown as this one's chat */
-                if ((text[0] != cmd_char) && !((text[0] == '/') && world_mode_active()))
+            if (netstate_is_client()) { /* mp: D2 D4 */
+                /* "!" and, in a shared endless world, "/" lines are commands the server answers: not shown as this
+                   one's chat (D62, a rule: single player's built-in server has no roles) */
+                if ((text[0] != cmd_char) && !((text[0] == '/') && world_mode_active() && world_rule_roles()))
                     process_gameplay_chat_message(get_local_user(), text, cursor_x, cursor_y);
             } else if (!observer_is_active()) {
                 queue_gameplay_chat_message(get_local_user(), text, cursor_x, cursor_y);
@@ -601,8 +608,23 @@ static void clip_frame_skip(void)
     local_state.fast_forward = 0;
 }
 
+static void change_frameskip(int32_t direction);
+
+/* the speed keys' own change (the built-in server's test: builtin_server_test_frame) */
+void front_input_change_speed(int direction)
+{
+    change_frameskip(direction);
+}
+
 static void change_frameskip(int32_t direction)
 {
+    if (builtin_server_playing() && (builtin_server_online_state() != 0)) {
+        /* single player's built-in server, Online (2026-12-09): the world runs at the normal speed for everyone; its
+           server takes no speed from its owner once shared, so this game keeps the normal speed as well */
+        local_state.fast_forward = 0;
+        show_onscreen_msg(turns_per_second * 2, "%s", "Your world is online: it runs at the normal speed.");
+        return;
+    }
     if (direction > 0) {
         if (local_state.fast_forward <= 1) {
             local_state.fast_forward = 2;
@@ -615,6 +637,12 @@ static void change_frameskip(int32_t direction)
         local_state.fast_forward >>= 1;
     }
     clip_frame_skip();
+    if (builtin_server_playing()) {
+        /* single player's built-in server (Option B): the world runs at this speed; this game plays what comes */
+        struct PlayerInfo *player = get_my_player();
+        if (!player_invalid(player))
+            set_players_packet_action(player, PckA_BuiltinSpeed, local_state.fast_forward, 0, 0, 0);
+    }
     char speed_txt[256];
     if (local_state.fast_forward > 0) {
         snprintf(speed_txt, sizeof(speed_txt), "x%d", local_state.fast_forward);
@@ -1058,9 +1086,14 @@ static short get_global_inputs(void)
       return true;
   if (player->victory_state != VicS_Undecided && is_game_key_pressed(Gkey_FinishLevel, true, false))
       {
-        if (world_mode_active() && network_is_active())
+        if (world_mode_active() && !world_rule_finish_level())
         {
-            return true; /* an endless world on the network: the "Start again" box is the way on (audit 2026-11-09) */
+            return true; /* a shared endless world: the "Start again" box is the way on (audit 2026-11-09; D57, a rule) */
+        }
+        if (world_mode_active() && netstate_is_client()) /* mp: D57 */
+        {
+            gui_quit_game(NULL); /* one player's world on its server (Option B): finishing the lost run is leaving it */
+            return true;
         }
         if ((player->victory_state == VicS_LostLevel) && network_is_active() && (player->id_number == get_net_user_player_number(SERVER_ID)) && network_human_contenders_remain())
         {
@@ -1120,9 +1153,12 @@ static TbBool get_level_lost_inputs(void)
         return true;
     if (get_screen_capture_inputs())
         return true;
-    if (is_game_key_pressed(Gkey_FinishLevel, true, false) && !(world_mode_active() && network_is_active())
+    if (is_game_key_pressed(Gkey_FinishLevel, true, false) && !(world_mode_active() && !world_rule_finish_level())
      && !network_spectator_request_conversion()) {
-        set_players_packet_action(player, PckA_FinishGame, player->victory_state, 0, 0, 0);
+        if (world_mode_active() && netstate_is_client()) /* mp: D57 */
+            gui_quit_game(NULL); /* (as the dungeon view's: one player's world on its server) */
+        else
+            set_players_packet_action(player, PckA_FinishGame, player->victory_state, 0, 0, 0);
     }
     if (view_type == PVT_MapScreen)
     {
@@ -2191,11 +2227,19 @@ static void get_packet_control_mouse_clicks(void)
     if ( left_button_released)
     {
       set_players_packet_control(player, PCtr_LBtnRelease);
+      /* a joined game sends one packet a turn, gathered over the frames since the last: a frame with the button held
+         before the one that let it go left both in it, and the server takes a release with the button held as no
+         release (packets_input.c), so the drop or the end of a drag was lost (2026-12-06: one drop in ~8 stayed in
+         the Hand). In single player each packet is one frame, where a release never comes with the button held. */
+      if (!left_button_held)
+        unset_players_packet_control(player, PCtr_LBtnHeld);
     }
 
     if ( right_button_released)
     {
       set_players_packet_control(player, PCtr_RBtnRelease);
+      if (!right_button_held)
+        unset_players_packet_control(player, PCtr_RBtnHeld);
     }
 }
 
@@ -2357,7 +2401,9 @@ static void get_isometric_or_front_view_mouse_inputs(struct Packet *pckt,int rot
     if (!wheel_reserved_by_menu() && !rotate_pressed && !mods_used)
     {
         // mouse scroll zoom unaffected by frameskip
-        if ((pckt->control_flags & PCtr_MapCoordsValid) != 0)
+        // (endless: not over the modern side panel - the world view runs on under it; there the wheel is the panel's,
+        // as over the classic panel: 2026-12-08)
+        if (((pckt->control_flags & PCtr_MapCoordsValid) != 0) && !world_side_panel_mouse_over())
         {
             if (wheel_scrolled_up)
             {
@@ -2706,6 +2752,14 @@ static void get_dungeon_control_nonaction_inputs(void)
     local_state.local_thing_under_hand = 0;
   }
   unset_packet_control(pckt, PCtr_MapCoordsValid);
+  if (world_attract_active())
+  {
+      /* endless: the main menu's scenery and the launcher's background point at nothing: their pointer stays in the
+         middle of the unseen window, and the camera's glide carried creatures and rooms under it (2026-12-07, the
+         user: "Remove the hand in the in-game background in the main menu. It's interacting with things as the
+         camera moves.") */
+      local_state.local_thing_under_hand = 0;
+  } else
   if (ustate->work_state == PSt_CtrlDungeon)
   {
       unsigned char context;
@@ -2905,6 +2959,8 @@ static short get_packet_load_game_inputs(void)
         load_packets_for_turn(replay.pckt_gameturn);
         replay.pckt_gameturn++;
     }
+    if (world_game_menu_inputs()) /* endless (2026-12-08): the Game Menu (the replay waits while it shows) */
+        return false;
     gui_process_inputs();
     get_interface_inputs();
     get_observer_inputs();
@@ -3211,6 +3267,9 @@ static short get_inputs(void)
             set_players_packet_position(get_local_packet(), thing->move_angle_xy, thing->move_angle_z, 0);
         else
             set_players_packet_position(get_local_packet(), 0, 0 , 0);
+        if (world_game_menu_inputs()) /* endless (2026-12-09): the Game Menu takes the mouse even now: one opened in a world's
+                                         first moment paused the zoom to the Heart, which never ended, and got no clicks */
+            return true;
         if ((!game_is_busy_doing_gui_string_input()) && ((game.operation_flags & GOF_Paused) != 0))
         {
             if (is_game_key_pressed(Gkey_PauseMenu, true, false) || is_game_key_pressed(Gkey_TogglePause, true, false) || get_paused_message_inputs())
@@ -3230,6 +3289,8 @@ static short get_inputs(void)
         return false;
     }
     SYNCDBG(5,"Starting");
+    if (world_game_menu_inputs()) /* endless (2026-12-08): the Game Menu takes the mouse and the keys while it shows */
+        return true;
     gui_process_inputs();
     get_interface_inputs();
     if (observer_is_active()) {
@@ -3403,6 +3464,10 @@ short get_gui_inputs(short gameplay_on)
   }
   update_busy_doing_gui_on_menu();
   world_side_panel_place(); /* endless, the modern side panel: its buttons where they are drawn */
+  if (world_side_panel_mouse_over())
+      busy_doing_gui = 1; /* endless: the panel's glass, its empty places too (the world view runs on under it; 2026-12-08) */
+  if (world_side_panel_bar_inputs())
+      busy_doing_gui = 1; /* endless: the Creatures tab's scroll bar (its thumb held, dragged off the panel too) */
   if (world_reaper_hud_mouse())
       busy_doing_gui = 1; /* endless: the Reaper's icon and the World Boss strip are the HUD's (no click through them) */
   if (world_side_tab_over())

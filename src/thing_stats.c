@@ -1107,7 +1107,6 @@ static HitPoints apply_damage_to_creature(struct Thing *thing, HitPoints dmg)
     // Red palette if the possessed creature is hit very strong.
     if (user_controls_thing(ANY_USER, thing, UCT_Selected))
     {
-        struct PlayerInfo* player = get_player(thing->owner);
         HitPoints max_health = cctrl->max_health;
         if (max_health < 1)
             max_health = 1;
@@ -1118,12 +1117,8 @@ static HitPoints apply_damage_to_creature(struct Thing *thing, HitPoints dmg)
         if (i <= 0) {
             i = 1;
         }
-        PaletteApplyPainToPlayer(player, i);
-
-        if (is_my_player(player))
-        {
-            controller_rumble(100);
-        }
+        /* the red flash and the pad's rumble, for the user who has it (local_ui.c; a co-op partner's screen stays) */
+        user_ui_pain(get_user_controlling_thing(thing, UCT_Selected), i);
     }
     return cdamage;
 }

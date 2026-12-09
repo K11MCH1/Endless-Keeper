@@ -745,7 +745,10 @@ TbBool mouse_is_over_side_panel_bottom()
     if (!local_state.show_gui)
         return false;
     struct GuiMenu* gmnu = get_active_menu(menu_id_to_number(GMnu_MAIN));
-    return ((GetMouseX() < status_panel_width) && (GetMouseY() > scale_ui_value(185)) && (GetMouseY() < gmnu->height));
+    const int foot = world_side_panel_on() ? world_side_panel_foot() : gmnu->height; /* (endless: its lists reach further) */
+    if (world_side_panel_on()) /* (endless: on the modern panel's glass, as far as it reaches) */
+        return world_side_panel_mouse_over() && (GetMouseY() > scale_ui_value(185)) && (GetMouseY() < foot);
+    return ((GetMouseX() < status_panel_width) && (GetMouseY() > scale_ui_value(185)) && (GetMouseY() < foot));
 }
 
 TbBool add_input_text_to_message(char *message, int max_message_length, struct TbSpriteSheet *font, int max_width)

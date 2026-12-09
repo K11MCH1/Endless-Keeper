@@ -19,6 +19,7 @@
 #include "bflib_datetm.h"
 #include "player_utils.h"
 #include "lvl_script_lib.h"
+#include "lvl_script.h"
 #include "room_library.h"
 #include "room_util.h"
 #include "keeperfx.hpp"
@@ -890,7 +891,7 @@ static int lua_Tutorial_flash_button(lua_State *L)
     if (button >= 0)
     {
         GameTurnDelta gameturns = luaL_checkinteger(L, 2);
-        gui_set_button_flashing(button,gameturns);
+        game_ui_flash_button(button, gameturns); /* every keeper's panel, a joined one's too (D72) */
     }
     return 0;
 }
@@ -1378,7 +1379,7 @@ static int lua_Set_effect_generator_configuration(lua_State *L)
 static int lua_Set_room_configuration(lua_State *L)
 {
     set_configuration(L, &terrain_room_named_fields_set, "SET_ROOM_CONFIGURATION");
-    update_room_tab_to_config();
+    game_ui_tabs_changed(1); /* every machine's room tab (local_ui.c) */
     return 0;
 }
 
@@ -1892,9 +1893,11 @@ static int lua_Set_music(lua_State *L)
         else {
             play_music_track(track_number);
         }
+        script_music_changed((short)track_number, NULL); /* joined machines (D39) */
     } else {
         const char *track_name = luaL_checkstring(L, 1);
         play_music_fgroup(FGrp_CmpgMedia, track_name);
+        script_music_changed(-1, track_name);
     }
     return 0;
 }

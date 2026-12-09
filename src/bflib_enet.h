@@ -57,6 +57,12 @@ int enet_user_link(int user, int *rtt_ms, int *loss_permille);
 const char *enet_last_drop_detail(void);
 /** A client: why its server dropped, in words ("" when it has not). */
 const char *enet_server_drop_detail(void);
+/* A built-in server going Online and back (2026-12-07, builtin_server.c): a socket for the public game port (5556 or
+   the next free; public_port 0: 127.0.0.1, any port) made ready - its port, 0 when none could be had -, then swapped in
+   for the server's own (what is queued is sent first). The owner's game moves its connection to the new port. */
+uint16_t enet_server_socket_prepare(int public_port);
+int enet_server_socket_swap(void);
+void enet_client_server_moved(uint16_t port);
 
 #ifdef __cplusplus
 }

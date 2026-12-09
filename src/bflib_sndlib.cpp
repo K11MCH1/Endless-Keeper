@@ -776,6 +776,25 @@ extern "C" TbBool play_music_fgroup(short fgroup, const char * fname) {
     return play_music(fpath);
 }
 
+extern "C" TbBool play_music_fgroup_once(short fgroup, const char * fname) {
+	if (!play_music_fgroup(fgroup, fname)) {
+		return false;
+	}
+	std::lock_guard<std::mutex> guard(g_mix_mutex);
+	if (g_music_track != nullptr) {
+		MIX_SetTrackLoops(g_music_track, 0); // (play_music loops forever)
+	}
+	return true;
+}
+
+extern "C" TbBool music_ended(void) {
+	std::lock_guard<std::mutex> guard(g_mix_mutex);
+	if (!g_mixer || !g_music_track || !g_music_audio) {
+		return false;
+	}
+	return !MIX_TrackPlaying(g_music_track) && !MIX_TrackPaused(g_music_track);
+}
+
 // Music container extensions, in order of preference. Files of other extensions
 // (and non-audio files like MusicReadme.txt) are ignored, so they can't shift
 // the track-to-file mapping.

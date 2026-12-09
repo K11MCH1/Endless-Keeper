@@ -87,7 +87,7 @@ struct EffectElementConfigStats *get_effect_element_model_stats(ThingModel tngmo
     return &game.conf.effects_conf.effectelement_cfgstats[tngmodel];
 }
 
-static TbBool any_player_close_enough_to_see(const struct Coord3d *pos)
+TbBool any_player_close_enough_to_see(const struct Coord3d *pos)
 {
     for (NetUserId user = 0; user < MAX_NET_USERS; user++)
     {
@@ -195,7 +195,7 @@ struct Thing *create_effect_element(const struct Coord3d *pos, ThingModel eelmod
         thing->transformation_speed = 0;
     }
 
-    if ((eestat->light_radius != 0) && !netstate_is_client())
+    if ((eestat->light_radius != 0) && !netstate_is_client()) /* mp: server */
     {
         ilght.mappos.x.val = thing->mappos.x.val;
         ilght.mappos.y.val = thing->mappos.y.val;
@@ -787,28 +787,7 @@ void effect_generate_effect_elements(const struct Thing *thing)
     }
     case 4:
     {
-        HitPoints i = effcst->start_health / 2;
-        if (thing->health == effcst->start_health)
-        {
-            memset(temp_pal, 63, PALETTE_SIZE);
-        } else
-        if (thing->health > i)
-        {
-          LbPaletteFade(temp_pal, i, Lb_PALETTE_FADE_OPEN);
-        } else
-        if (thing->health == i)
-        {
-          LbPaletteStopOpenFade();
-          RendererPaletteSet(temp_pal);
-        } else
-        if (thing->health > 0)
-        {
-            LbPaletteFade(engine_palette, 8, Lb_PALETTE_FADE_OPEN);
-        } else
-        {
-            PaletteSetUserPalette(get_local_user(), engine_palette);
-            LbPaletteStopOpenFade();
-        }
+        /* (the white flash of this machine's palette, by the effect's health: local_ui.c, 2026-12-07) */
         break;
     }
     case 5:
@@ -943,7 +922,7 @@ struct Thing *create_effect(const struct Coord3d *pos, ThingModel effmodel, Play
     thing->rendering_flags |= TRF_Invisible;
     thing->health = effcst->start_health;
     thing->shot_effect.hit_type = effcst->effect_hit_type;
-    if ((effcst->ilght.radius != 0) && !netstate_is_client())
+    if ((effcst->ilght.radius != 0) && !netstate_is_client()) /* mp: server */
     {
         struct InitLight ilght;
         memcpy(&ilght, &effcst->ilght, sizeof(struct InitLight));
@@ -1124,10 +1103,8 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
                 apply_damage_to_thing(tngdst, damage, -1);
                 affected = true;
                 event_create_event_or_update_nearby_existing_event(tngdst->mappos.x.val, tngdst->mappos.y.val,EvKind_HeartAttacked, tngdst->owner, 0);
-                if (is_my_player_number(tngdst->owner)) {
-                    output_message(SMsg_HeartUnderAttack, 400);
-                    controller_rumble(50);
-                }
+                output_player_message(tngdst->owner, SMsg_HeartUnderAttack, 400); /* mp: D36 */
+                player_ui_rumble(tngdst->owner); /* the pad (local_ui.c) */
             } else // Explosions move creatures and other things
             {
                 int adjusted_blow_strength = blow_strength;

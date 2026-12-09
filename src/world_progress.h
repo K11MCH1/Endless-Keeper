@@ -316,6 +316,10 @@ GoldAmount world_level_scaled_gold(GoldAmount base, int exp_level, int percent_a
 
 /* Imps (2026-11-15): a keeper has at most WORLD_MAX_IMPS; Create Imp is refused at that many. */
 #define WORLD_MAX_IMPS 13
+#define WORLD_MAX_IMPS_KEEPER 16 /* an enemy keeper's (the user, 2026-12-10: "16 Imps instead of 13") */
+/** A player's Imp limit before the Pentagram's Swarm: WORLD_MAX_IMPS_KEEPER for an enemy keeper of a world, else
+ *  WORLD_MAX_IMPS. */
+int world_imp_cap_base(PlayerNumber plyr_idx);
 /** The keeper's Imps now (its special diggers, as the dungeon counts them). */
 int world_imp_count(PlayerNumber plyr_idx);
 /** Create Imp, cast by this keeper: true when it is refused (the keeper has WORLD_MAX_IMPS); the keeper is told in its

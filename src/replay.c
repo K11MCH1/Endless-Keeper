@@ -51,6 +51,7 @@
 #include "world_stream.h"
 #include "world_boss.h"
 #include "net_state.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -706,7 +707,7 @@ static TbBool chat_message_recorded(const char *message)
     // for privacy, on multiplayer, only record messages if they are commands
     if (message[0] == cmd_char)
         return true;
-    return !network_is_active() && (game.input_lag_turns == 0);
+    return world_rule_replay_chat() && (game.input_lag_turns == 0); /* (D7, a rule) */
 }
 
 static TbBool replay_long_turn_open;
@@ -1276,7 +1277,7 @@ static TbBool packet_recorded_while_paused(const struct Packet *pckt)
 
 void replay_record_paused_action(NetUserId user, const struct Packet *pckt)
 {
-    if (!replay.save_enable || !replay.fopened || network_is_active())
+    if (!replay.save_enable || !replay.fopened || world_rules_shared()) /* (one keeper's world: its pause, D51) */
         return;
     if (!packet_recorded_while_paused(pckt))
         return;
@@ -1625,7 +1626,7 @@ TbBool open_new_packet_file_for_save(void)
     }
     if (replay.checksum_verify)
         set_flag(replay.head.flags, PSHF_Checksum);
-    if (game.game_kind == GKind_MultiGame)
+    if (world_rules_shared()) /* (the rules it is played back by: world_rules.c; a built-in server's are single player's) */
         set_flag(replay.head.flags, PSHF_MultiGame);
     if (world_is_chunked())
         set_flag(replay.head.flags, PSHF_ChunkedWorld);

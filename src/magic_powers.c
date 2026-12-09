@@ -1078,10 +1078,9 @@ static TbResult magic_use_power_armageddon(PowerKind power_kind, PlayerNumber pl
     if (enemy_time_gap <= your_time_gap)
         enemy_time_gap = your_time_gap;
     game.armageddon_over_turn = game.conf.rules[plyr_idx].magic.armageddon_duration + enemy_time_gap;
-    if (plyr_idx == my_player_number)
     {
         struct PowerConfigStats *powerst = get_power_model_stats(power_kind);
-        play_non_3d_sample(powerst->select_sound_idx);
+        play_player_sample(plyr_idx, powerst->select_sound_idx); /* (and a joined player's own: play_player_sample sends it; 2026-12-07) */
     }
     return Lb_SUCCESS;
 }
@@ -1104,10 +1103,9 @@ static TbResult magic_use_power_obey(PowerKind power_kind, PlayerNumber plyr_idx
         dungeon->must_obey_turn = 0;
     } else {
         dungeon->must_obey_turn = get_gameturn();
-        if (plyr_idx == my_player_number)
         {
             struct PowerConfigStats *powerst = get_power_model_stats(PwrK_OBEY);
-            play_non_3d_sample(powerst->select_sound_idx);
+            play_player_sample(plyr_idx, powerst->select_sound_idx); /* (and a joined player's own: play_player_sample sends it; 2026-12-07) */
         }
     }
     update_speed_of_player_creatures_of_model(plyr_idx, 0);
@@ -1211,10 +1209,9 @@ static TbResult magic_use_power_hold_audience(PowerKind power_kind, PlayerNumber
             break;
         }
     }
-    if (plyr_idx == my_player_number)
     {
         struct PowerConfigStats *powerst = get_power_model_stats(PwrK_HOLDAUDNC);
-        play_non_3d_sample(powerst->select_sound_idx);
+        play_player_sample(plyr_idx, powerst->select_sound_idx); /* (and a joined player's own: play_player_sample sends it; 2026-12-07) */
     }
     SYNCDBG(19,"Finished");
     return Lb_SUCCESS;

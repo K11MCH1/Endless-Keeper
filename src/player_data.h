@@ -195,6 +195,13 @@ struct PlayerInfo {
  * Local games only have a single user. Networked games have one
  * user per client including the host.
  */
+/* a cue from game logic to a user's screen (UserState ui_cues; the layer split, stage 4, 2026-12-07) */
+#define USER_UI_CUES 16
+struct UserUiCue {
+    uint8_t cue;   /* enum UserUiCues */
+    uint16_t arg;
+};
+
 struct UserState {
     PlayerNumber player_id;
     PlayerNumber reconnect_player_id;
@@ -265,6 +272,19 @@ struct UserState {
     /** A lenses.cfg index, or Lua if when custom_lens is set. */
     short lens_type;
     char custom_lens[COMMAND_WORD_LEN];
+    /* Camera cues from game logic (the layer split, stage 3, 2026-12-07). Game logic only counts them; the screen layer
+       (local_screen_turns) watches them once a turn, in single player and on a joined client alike (they come with the
+       user's state in the stream). Not saved: a loaded game's view is put where its camera is. */
+    uint16_t camera_jumps;    /* the view jumps to dungeon_camera (the kind: camera_jump_kind, enum CameraJumpKinds) */
+    uint8_t camera_jump_kind;
+    uint16_t camera_heads;    /* the view heads for dungeon_camera, and a controlled creature's facing */
+    /* Menu, panel and palette cues from game logic (stage 4, 2026-12-07): what this user's screen should do (enum
+       UserUiCues), in a ring the screen layer (local_ui.c) takes once a turn, in single player and on a joined client
+       alike. Not saved. */
+    uint16_t ui_cue_count;    /* the cues given so far; the ring holds the last USER_UI_CUES */
+    uint16_t ui_pain;         /* the pain given so far (a selected creature's hits, 1-10 each): the red flash */
+    uint16_t ui_rumbles;      /* the pad's rumbles given so far (the heart under attack): one rumble a look */
+    struct UserUiCue ui_cues[USER_UI_CUES];
 };
 
 /******************************************************************************/
@@ -409,6 +429,42 @@ void reset_user_view_type(NetUserId user, unsigned short nview);
 void clear_players(void);
 
 unsigned char get_user_view_type(NetUserId user);
+/* camera cues (UserState camera_jumps / camera_heads): game logic's word that a user's view moves, taken by the screen
+   layer at the turn's end */
+enum CameraJumpKinds {
+    CJmp_Pose = 0,    /* to dungeon_camera, all of it */
+    CJmp_KeepZoom,    /* to dungeon_camera's place, this machine's zoom kept (a touch pinch the server may not have) */
+    CJmp_ZoomToPos,   /* the observer's view to zoom_to_pos */
+};
+void user_camera_jump(NetUserId user, unsigned char kind);
+void user_camera_head(NetUserId user);
+void user_controlled_thing_turned(ThingIndex thing_idx);
+/* menu, panel and palette cues (UserState ui_cues): game logic's word of what a user's screen does, taken by the screen
+   layer (local_ui.c) once a turn, in single player and on a joined client alike (stage 4, 2026-12-07) */
+enum UserUiCues {
+    UiC_None = 0,
+    UiC_InitPlayer,      /* a keeper's start: the panel, the GUI, the room tab, the palette (init_player) */
+    UiC_AllMenusOff,     /* the keeper lost (set_player_as_lost_level) */
+    UiC_QueryMenusOff,   /* the creature query panel closes: the main panel */
+    UiC_QueryCreature,   /* the creature query panel opens (query_creature); arg 1: on its first page */
+    UiC_CreatureWindow,  /* the creature window opens on its first page (a creature clicked to be queried) */
+    UiC_PanelMenu,       /* the panel's tab as it was (a creature turned between controlled and passenger) */
+    UiC_CreatureDied,    /* the controlled creature died: the dungeon's panel and palette */
+    UiC_TransferDialog,  /* arg: the special box; the Transfer Creature window opens */
+    UiC_ResurrectDialog, /* arg: the special box; the Resurrect Creature window opens */
+    UiC_EnginePalette,   /* the normal palette at once (Armageddon's loser) */
+    UiC_NewObjective,    /* a new objective: the event box opens on it (set_level_objective; D73) */
+    UiC_FlashTurns,      /* arg: how long the next UiC_FlashButton flashes, in turns (0: until clicked; D72) */
+    UiC_FlashButton,     /* arg: a panel button flashes (a script's TUTORIAL_FLASH_BUTTON, Lua; 0: none; D72) */
+};
+void user_ui_cue(NetUserId user, unsigned char cue, unsigned short arg);
+void player_ui_cue(PlayerNumber plyr_idx, unsigned char cue, unsigned short arg);
+/* counters, not cues, for what may come many times a turn (a ring of 16 would drop older cues): */
+void player_ui_rumble(PlayerNumber plyr_idx);   /* the heart under attack: the pad rumbles (UserState ui_rumbles) */
+void game_ui_tabs_changed(unsigned char tabs);  /* 1 rooms, 2 traps and doors, 4 powers: the panel's tabs rebuilt */
+void game_ui_flash_button(long btn_idx, long gameturns); /* a script's flashing panel button, every user's (D72) */
+void player_ui_flash_button(PlayerNumber plyr_idx, long btn_idx, long gameturns); /* one keeper's users' */
+void user_ui_pain(NetUserId user, int32_t intense); /* the user's selected creature hurt: the red flash (ui_pain) */
 unsigned char get_user_active_camera_index(NetUserId user);
 int32_t get_user_dungeon_yaw(NetUserId user);
 enum LocalViewMode get_dungeon_view_mode(const struct UserState *ustate);

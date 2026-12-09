@@ -40,6 +40,8 @@
 
 #include "keeperfx.hpp"
 #include "world_attract.h"
+#include "world_curtain.h"
+#include "world_loading.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -378,6 +380,15 @@ TbBool show_actv_bitmap_screen(TbClockMSec tmdelay)
  */
 TbBool display_loading_screen(void)
 {
+    /* Endless Keeper (2026-12-09): the world's loading screen with its bar is up from Create World or Play to the
+       world: it stays, without the black frame and the fade (world_loading.c) */
+    if (world_loading_on())
+    {
+        LbPaletteDataFillBlack(palette_buf);
+        RendererPaletteSet(palette_buf);
+        world_loading_frame();
+        return true;
+    }
     draw_clear_screen();
     /* Endless Keeper: nobody sees the launcher's hidden background load (the launcher shows its window at the first
        scene, and holds the picture black until then): no loading picture and no fade of it, a quarter of a second at
@@ -387,9 +398,13 @@ TbBool display_loading_screen(void)
     TbBool done = init_bitmap_screen(&astd_bmp, RBmp_WaitLoading);
     if (done)
     {
-      redraw_bitmap_screen(&astd_bmp);
       LbPaletteStopOpenFade();
-      ProperForcedFadePalette(astd_bmp.pal_data, 8, Lb_PALETTE_FADE_CLOSED);
+      /* Endless Keeper (2026-12-09): the user's upscaled picture in true colour (GPU renderers: world_curtain.c) */
+      if (!world_loading_screen_hd(astd_bmp.raw_data, astd_bmp.pal_data, astd_bmp.width, astd_bmp.height))
+      {
+        redraw_bitmap_screen(&astd_bmp);
+        ProperForcedFadePalette(astd_bmp.pal_data, 8, Lb_PALETTE_FADE_CLOSED);
+      }
     }
     if (done)
       free_bitmap_screen(&astd_bmp);

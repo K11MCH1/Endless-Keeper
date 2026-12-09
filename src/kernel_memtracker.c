@@ -379,6 +379,35 @@ void kernel_memtracker_disarm(void)
         platform_disarm();
 #endif
 }
+
+void *kernel_zero_pages_alloc(size_t len)
+{
+    if (len == 0)
+        return NULL;
+#if defined(KMT_WINDOWS)
+    return VirtualAlloc(NULL, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#elif defined(KMT_LINUX)
+    void *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return (p == MAP_FAILED) ? NULL : p;
+#else
+    return calloc(1, len);
+#endif
+}
+
+void kernel_zero_pages_free(void *ptr, size_t len)
+{
+    if (ptr == NULL)
+        return;
+#if defined(KMT_WINDOWS)
+    (void)len;
+    VirtualFree(ptr, 0, MEM_RELEASE);
+#elif defined(KMT_LINUX)
+    munmap(ptr, len);
+#else
+    (void)len;
+    free(ptr);
+#endif
+}
 /******************************************************************************/
 #ifdef __cplusplus
 }
