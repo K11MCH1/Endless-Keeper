@@ -569,6 +569,22 @@ void world_menu_main_continue_maintain(struct GuiButton *gbtn)
     wm_continue_maintain(gbtn);
 }
 
+TbBool world_menu_is_endless_save(const struct CatalogueEntry *centry)
+{
+    return (centry != NULL) && wm_is_endless_fname(centry->campaign_fname);
+}
+
+TbBool world_menu_can_continue(void)
+{
+    static Uint64 listed_at = 0;
+    if ((listed_at == 0) || (SDL_GetTicks() - listed_at >= 2000))
+    {
+        listed_at = SDL_GetTicks() | 1;
+        wm_list_saves();
+    }
+    return (wm_continue_slot() >= 0);
+}
+
 void world_menu_main_continue(struct GuiButton *gbtn)
 {
     wm_list_saves();

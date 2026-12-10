@@ -31,6 +31,11 @@ void world_menu_draw_endless_button(struct GuiButton *gbtn);
 void world_menu_endless_maintain(struct GuiButton *gbtn);
 /** The main menu's Continue: the newest Endless Mode save. */
 void world_menu_main_continue(struct GuiButton *gbtn);
+/** The main menu's Continue Game (PC): an Endless save to continue (the newest; the list read again every 2 s). */
+TbBool world_menu_can_continue(void);
+struct CatalogueEntry;
+/** A save of an Endless world (its catalogue entry's campaign is Endless's). */
+TbBool world_menu_is_endless_save(const struct CatalogueEntry *centry);
 void world_menu_main_continue_maintain(struct GuiButton *gbtn);
 
 /** Frontend state set-up for the two Endless Mode screens. */

@@ -51,6 +51,8 @@ void frontend_load_game_scroll(struct GuiButton *gbtn);
 void frontend_load_game_up_maintain(struct GuiButton *gbtn);
 void frontend_load_game_down_maintain(struct GuiButton *gbtn);
 void frontend_load_game_maintain(struct GuiButton *gbtn);
+/** How many saves the main menu's Load Game lists (Android: no Endless saves). */
+int frontend_load_listed_count(void);
 void frontend_draw_games_scroll_tab(struct GuiButton *gbtn);
 void init_load_menu(struct GuiMenu *gmnu);
 void init_save_menu(struct GuiMenu *gmnu);

@@ -87,13 +87,16 @@
 #include "world_side_panel.h"
 #include "world_stream.h"
 #include "kfx/renderer/RendererManager.h"
+#include "kfx/save/SaveManager.h"
+#include "bflib_inputctrl.h"
+#include "gui_soundmsgs.h"
 #include "post_inc.h"
 
 /******************************************************************************/
 /* The options */
 
 enum GmPage { GmP_None = 0, GmP_Menu, GmP_Options, GmP_Game, GmP_Video, GmP_Advanced, GmP_Sound, GmP_Input, GmP_Keys,
-    GmP_Count };
+    GmP_SaveGame, GmP_LoadGame, GmP_Count };
 enum GmKind { GmK_Head = 0, GmK_Note, GmK_Toggle, GmK_Choice, GmK_Slider, GmK_Number, GmK_Link };
 enum GmStore { GmS_Cfg = CfgF_Main, GmS_Launcher = CfgF_Launcher, GmS_Special };
 enum GmWhen { GmW_Live = 0, GmW_Restart, GmW_World, GmW_Launcher };
@@ -516,6 +519,8 @@ static const char *gm_page_title(int page)
     case GmP_Sound: return "Sound";
     case GmP_Input: return "Mouse & Keyboard";
     case GmP_Keys: return "Define Keys";
+    case GmP_SaveGame: return "Save Game";
+    case GmP_LoadGame: return "Load Game";
     default: return "";
     }
 }
@@ -528,6 +533,7 @@ static int gm_page_parent(int page, TbBool front)
     case GmP_Keys: return GmP_Input;
     case GmP_Game: case GmP_Video: case GmP_Sound: case GmP_Input: return GmP_Options;
     case GmP_Options: return front ? GmP_None : GmP_Menu;
+    case GmP_SaveGame: case GmP_LoadGame: return GmP_Menu;
     default: return GmP_None;
     }
 }
@@ -545,9 +551,9 @@ struct GmR {
     float x0, y0, x1, y1;
 };
 enum GmHitKind { GmH_None = 0, GmH_Button, GmH_Row, GmH_Left, GmH_Right, GmH_Value, GmH_Track, GmH_Box, GmH_Link,
-    GmH_Key, GmH_Back, GmH_Bar, GmH_Assist };
+    GmH_Key, GmH_Back, GmH_Bar, GmH_Assist, GmH_Slot };
 enum GmButton { GmB_None = 0, GmB_Resume, GmB_Options, GmB_QuitMenu, GmB_QuitDesktop, GmB_Online, GmB_Game, GmB_Video,
-    GmB_Sound, GmB_Input, GmB_Back };
+    GmB_Sound, GmB_Input, GmB_Back, GmB_SaveGame, GmB_LoadGame };
 struct GmHit {
     struct GmR r;
     unsigned char kind;
@@ -598,6 +604,8 @@ static struct {
     float hot_y0, hot_y1;
     int typing;                     /* a number being typed (-1: none) */
     char typed[8];
+    int sl_edit;                    /* Save Game: the slot whose name is being typed (-1: none) */
+    char sl_text[SAVE_TEXTNAME_LEN];
     TbBool defining;                /* Define Keys: waiting for the key */
     int defining_key;
     /* the values (keeperfx.cfg's and the launcher's, as their files have them) */
@@ -612,7 +620,7 @@ static struct {
     /* the packets a setting sends (a user preference, the view), one a turn */
     int nact;
     struct GmAct act[8];
-} gm = {.page = GmP_None, .drag_opt = -1, .hot_opt = -1, .hot_key = -1, .typing = -1};
+} gm = {.page = GmP_None, .drag_opt = -1, .hot_opt = -1, .hot_key = -1, .typing = -1, .sl_edit = -1};
 
 static struct UmHost gm_host, gm_tip_host;
 
@@ -1263,6 +1271,43 @@ static const struct GmHit *gm_hit_at(float x, float y)
     return NULL;
 }
 
+/* Save Game and Load Game (the user, 2026-12-10: "Add a Molten style "Save Game" and "Load Game" button on the Game
+   Menu. Android only."): in a game of the campaigns, the custom levels and the Free Play levels - an Endless world is
+   its built-in server's, which saves it itself, and a multiplayer game has no saves of its own. Test switch
+   KFX_GM_SAVELOAD=1 shows them on the PC too. */
+static TbBool gm_saveload_shown(void)
+{
+#ifndef KFX_ANDROID
+    static int test = -1;
+    if (test < 0)
+        test = (getenv("KFX_GM_SAVELOAD") != NULL) ? 1 : 0;
+    if (test == 0)
+        return false;
+#endif
+    return gm_in_game() && !world_mode_active() && !network_is_active();
+}
+
+/** A slot the save lists show: every slot but the Endless worlds' saves (those are Singleplayer's worlds list's). */
+static TbBool gm_slot_listed(int slot)
+{
+    const struct CatalogueEntry *centry = SaveManager_Entry(slot);
+    if ((centry != NULL) && ((centry->flags & CEF_InUse) != 0) && world_menu_is_endless_save(centry))
+        return false;
+    return true;
+}
+
+static TbBool gm_slot_used(int slot)
+{
+    const struct CatalogueEntry *centry = SaveManager_Entry(slot);
+    return (centry != NULL) && ((centry->flags & CEF_InUse) != 0);
+}
+
+static TbBool gm_slot_loadable(int slot)
+{
+    const struct CatalogueEntry *centry = SaveManager_Entry(slot);
+    return gm_slot_used(slot) && ((centry->flags & CEF_Unloadable) == 0);
+}
+
 static void gm_buttons(void)
 {
     gm.nbtn = 0;
@@ -1270,6 +1315,11 @@ static void gm_buttons(void)
     {
         gm.btn[gm.nbtn++] = GmB_Resume;
         gm.btn[gm.nbtn++] = GmB_Options;
+        if (gm_saveload_shown())
+        {
+            gm.btn[gm.nbtn++] = GmB_SaveGame;
+            gm.btn[gm.nbtn++] = GmB_LoadGame;
+        }
         gm.btn[gm.nbtn++] = GmB_QuitMenu;
         gm.btn[gm.nbtn++] = GmB_QuitDesktop;
         if (world_online_shown())
@@ -1298,6 +1348,8 @@ static const char *gm_button_label(int b)
     case GmB_Sound: return "Sound";
     case GmB_Input: return "Mouse & Keyboard";
     case GmB_Back: return "Back";
+    case GmB_SaveGame: return "Save Game";
+    case GmB_LoadGame: return "Load Game";
     default: return "";
     }
 }
@@ -1400,6 +1452,24 @@ static void gm_rows_build(void)
 {
     const float u = gm.u;
     gm.nrows = 0;
+    if ((gm.page == GmP_SaveGame) || (gm.page == GmP_LoadGame))
+    {
+        /* the saves, and free slots ("New Save") among them and after them: eight at least */
+        int free = 0;
+        for (int slot = 0; ((slot < SaveManager_SlotCount()) || (free < 8)) && (slot < SAVE_SLOTS_LIMIT) &&
+            (gm.nrows < GM_ROWS); slot++)
+        {
+            if (!gm_slot_listed(slot))
+                continue;
+            if (!gm_slot_used(slot))
+                free++;
+            gm.rows[gm.nrows].opt = -2; /* (a save slot) */
+            gm.rows[gm.nrows].key = (short)slot;
+            gm.rows[gm.nrows].h = 52.0f * u;
+            gm.nrows++;
+        }
+        return;
+    }
     if (gm.page == GmP_Keys)
     {
         for (int k = 0; (k < GAME_KEYS_COUNT) && (gm.nrows < GM_ROWS); k++)
@@ -1522,6 +1592,16 @@ static void gm_layout(void)
     gm.win.y0 = floorf(gm.safe.y0 + margin);
     gm.win.x1 = gm.win.x0 + floorf(w);
     gm.win.y1 = floorf(gm.safe.y1 - margin);
+    if ((gm.page == GmP_SaveGame) || (gm.page == GmP_LoadGame))
+    {
+        /* Save Game and Load Game (the user, 2026-12-11: "make the interface smaller ... Just make a scroll bar appear
+           when more slots appear"): seven slots high; the rest scroll (the bar, the wheel, a swipe) */
+        gm.win.y1 = fminf(gm.win.y1, ceilf(gm.win.y0 + title + 7.0f * 52.0f * u + foot) + 1.0f);
+        /* (in the middle of the screen: "its too high at the top") */
+        const float h = gm.win.y1 - gm.win.y0;
+        gm.win.y0 = floorf(gm.safe.y0 + fmaxf(0.0f, (SH - h) * 0.5f));
+        gm.win.y1 = gm.win.y0 + h;
+    }
     gm.list.x0 = gm.win.x0 + pad;
     gm.list.y0 = gm.win.y0 + title;
     gm.list.x1 = gm.win.x1 - pad - 16.0f * u;
@@ -1562,6 +1642,13 @@ static void gm_layout(void)
         gm_row_r[r] = R;
         gm.shown++;
         y += row->h;
+        if (row->opt == -2)
+        {
+            /* a save slot: Save Game takes any; Load Game a save that loads ("New Save" does nothing) */
+            if ((gm.page == GmP_SaveGame) || gm_slot_loadable(row->key))
+                gm_hit_add(R.x0, R.y0, R.x1, R.y1, GmH_Slot, -1, row->key);
+            continue;
+        }
         if (row->opt < 0)
         {
             gm_hit_add(R.x0, R.y0, R.x1, R.y1, GmH_Row, -1, row->key);
@@ -1732,6 +1819,42 @@ static void gm_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, fl
     R.x0 -= ox; R.x1 -= ox; R.y0 -= oy; R.y1 -= oy;
     const float rw = R.x1 - R.x0, rh = R.y1 - R.y0;
     char buf[96];
+    if (row->opt == -2)
+    {
+        /* a save slot: its save's name, or "New Save"; the name being typed, with its caret */
+        const int slot = row->key;
+        const TbBool editing = (gm.sl_edit == slot);
+        const TbBool used = gm_slot_used(slot);
+        const int s = gm_hit_state(GmH_Slot, -1, slot, mx, my);
+        if (editing || (s != UmS_Normal))
+            ui_fill_rrect(c, R.x0, R.y0 + 3.0f * u, R.x1, R.y1 - 3.0f * u, flat ? 0.0f : 8.0f * u,
+                editing ? UIC(255, 170, 90, 40) : UIC(255, 226, 196, (s == UmS_Down) ? 34 : 20),
+                editing ? UIC(255, 170, 90, 16) : UIC(255, 226, 196, 8), false);
+        else
+            ui_fill_rrect(c, R.x0, R.y0 + 3.0f * u, R.x1, R.y1 - 3.0f * u, flat ? 0.0f : 8.0f * u, UIC(0, 0, 0, 60),
+                UIC(0, 0, 0, 30), false);
+        const char *text;
+        UiColour col;
+        if (editing)
+        {
+            snprintf(buf, sizeof(buf), "%s%s", gm.sl_text, ((LbTimerClock() / 530) & 1) ? "_" : " ");
+            text = buf;
+            col = UM_GOLD_HI;
+        } else if (used)
+        {
+            const struct CatalogueEntry *centry = SaveManager_Entry(slot);
+            text = centry->textname;
+            col = ((centry->flags & CEF_Unloadable) != 0) ? UM_DIM : UM_BRIGHT;
+        } else
+        {
+            text = "New Save";
+            col = UM_DIM;
+        }
+        const float tw = rw - 28.0f * u;
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 19.0f * u, 0.0f, tw, text), R.x0 + 14.0f * u, R.y0, tw, rh, 0, col,
+            0.0f, !flat, text);
+        return;
+    }
     if (row->opt < 0)
     {
         /* Define Keys: the action, and its key */
@@ -1907,6 +2030,11 @@ static void gm_paint_foot(struct UiCanvas *c, const struct UmStyle *st, float ox
         col = UM_EMBER;
     } else if (gm.page == GmP_Keys)
         snprintf(text, sizeof(text), "Click an action, then press its new key.");
+    else if (gm.page == GmP_SaveGame)
+        snprintf(text, sizeof(text), "%s", (gm.sl_edit >= 0) ? "Type the save's name; Enter saves it." :
+            "Tap a slot to name the save.");
+    else if (gm.page == GmP_LoadGame)
+        snprintf(text, sizeof(text), "Tap a save to load it.");
     else
         snprintf(text, sizeof(text), "Point at an option to read what it does.");
     const float x0 = gm.back.x1 + 16.0f * u - ox, x1 = gm.win.x1 - 22.0f * u - ox, w = fmaxf(10.0f, x1 - x0);
@@ -2095,7 +2223,13 @@ static void gm_paint(int mx, int my)
             const struct GmRow *row = &gm.rows[r];
             const struct GmR *R = &gm_row_r[r];
             uint32_t h;
-            if (row->opt < 0)
+            if (row->opt == -2)
+            {
+                const struct CatalogueEntry *centry = SaveManager_Entry(row->key);
+                h = um_hash("s %d %d %s %d %d %s %d", k, row->key, gm_slot_used(row->key) ? centry->textname : "",
+                    gm_hit_state(GmH_Slot, -1, row->key, mx, my), (int)(gm.sl_edit == row->key),
+                    (gm.sl_edit == row->key) ? gm.sl_text : "", (gm.sl_edit == row->key) ? (int)((LbTimerClock() / 530) & 1) : 0);
+            } else if (row->opt < 0)
             {
                 char kt[128];
                 h = um_hash("k %d %d %s %d %d %d", k, row->key, gm_key_text(row->key, kt, sizeof(kt)),
@@ -2122,7 +2256,7 @@ static void gm_paint(int mx, int my)
         char list[400];
         gm_restart_list(list, sizeof(list));
         um_part(parts, &np, 1.0f, 0.0f, gm.back.x0 - ox, gm.back.y0 - oy, gm.win.x1 - gm.back.x0 - 20.0f * gm.u,
-            gm.back.y1 - gm.back.y0, 18.0f * gm.u, um_hash("foot %d %s %d", gm.page, list, gm_hit_state(GmH_Back, -1, 0, mx, my)));
+            gm.back.y1 - gm.back.y0, 18.0f * gm.u, um_hash("foot %d %s %d %d", gm.page, list, gm_hit_state(GmH_Back, -1, 0, mx, my), (int)(gm.sl_edit >= 0)));
         if (np >= UM_PARTS)
             full = true;
     }
@@ -2634,6 +2768,11 @@ static void gm_reset_input(void)
     gm.drag_opt = -1;
     gm.bar_drag = false;
     gm.typing = -1;
+    if (gm.sl_edit >= 0)
+    {
+        gm.sl_edit = -1;
+        LbStopTextInput();
+    }
     if (gm.defining)
         defining_a_key = 0;
     gm.defining = false;
@@ -2710,8 +2849,86 @@ static void gm_button(int b)
     case GmB_Sound: gm_go(GmP_Sound); break;
     case GmB_Input: gm_go(GmP_Input); break;
     case GmB_Back: gm_back(); break;
+    case GmB_SaveGame:
+    case GmB_LoadGame:
+        SaveManager_LoadCatalogue();
+        gm.first[(b == GmB_SaveGame) ? GmP_SaveGame : GmP_LoadGame] = 0;
+        gm_go((b == GmB_SaveGame) ? GmP_SaveGame : GmP_LoadGame);
+        break;
     default: break;
     }
+}
+
+/** Save Game: a slot tapped: its name wiped, the typing on, the keyboard up; the slot moved to the list's top (the
+ *  keyboard covers the screen's lower half). */
+static void gm_slot_edit(int slot)
+{
+    gm.sl_edit = slot;
+    gm.sl_text[0] = '\0';
+    LbStartTextInput();
+    lbInkey = KC_UNASSIGNED;
+    for (int r = 0; r < gm.nrows; r++)
+    {
+        if ((gm.rows[r].opt == -2) && (gm.rows[r].key == slot))
+            gm.first[gm.page] = r;
+    }
+    SYNCLOG("Game Menu: naming a save in slot %d", slot);
+}
+
+/** The typing ends: kept (the game saved under the name) or not (an edge swipe, Escape: nothing saved). */
+static void gm_slot_edit_done(TbBool keep)
+{
+    const int slot = gm.sl_edit;
+    char name[SAVE_TEXTNAME_LEN];
+    snprintf(name, sizeof(name), "%s", gm.sl_text);
+    gm.sl_edit = -1;
+    LbStopTextInput();
+    if (!keep || (slot < 0) || (name[0] == '\0'))
+    {
+        SYNCLOG("Game Menu: the save's name not typed: nothing saved");
+        return;
+    }
+    SaveManager_FillSlot(slot, name);
+    if (SaveManager_Save(slot))
+    {
+        SYNCLOG("Game Menu: saved in slot %d as \"%s\"", slot, name);
+        output_message(SMsg_GameSaved, 0);
+    } else
+    {
+        WARNLOG("Game Menu: the save in slot %d failed", slot);
+        create_error_box(GUIStr_ErrorSaving);
+    }
+    SaveManager_LoadCatalogue();
+}
+
+/** Load Game: a save tapped: it loads, and the menu closes (its pause ended). */
+static void gm_slot_load(int slot)
+{
+    struct PlayerInfo *player = get_my_player();
+    SYNCLOG("Game Menu: loading slot %d", slot);
+    enum SaveCheckResult why;
+    const enum SaveLoadOutcome outcome = SaveManager_Load(slot, &why);
+    if (outcome == SvLoad_Refused)
+    {
+        /* (nothing changed: the game and its menu stay) */
+        create_error_box(SaveManager_CheckMessage(why));
+        return;
+    }
+    if (outcome == SvLoad_Done)
+    {
+        network_after_save_loaded();
+        world_game_menu_close();
+        return;
+    }
+    /* (part of the save was applied: the game can't go on - as the game's own Load menu does) */
+    gm_flush();
+    gm_reset_input();
+    gm.page = GmP_None;
+    gm_pause_forget();
+    gm_forget();
+    set_players_packet_action(player, PckA_TogglePause, 0, 0, 0, 0);
+    frontend_queue_message(GUIStr_SaveLoadFailed);
+    quit_game = 1;
 }
 
 /******************************************************************************/
@@ -2822,6 +3039,12 @@ static void gm_click(const struct GmHit *h)
     case GmH_Link:
         gm_go(h->arg);
         break;
+    case GmH_Slot:
+        if (gm.page == GmP_SaveGame)
+            gm_slot_edit(h->arg);
+        else if (gm_slot_loadable(h->arg))
+            gm_slot_load(h->arg);
+        break;
     case GmH_Key:
         gm.defining = true;
         gm.defining_key = h->arg;
@@ -2855,6 +3078,80 @@ static TbBool gm_input(void)
         right_button_released = right_button_clicked = 0;
         gm.was_down = (lbDisplay.MLeftButton != 0);
         return true;
+    }
+    if (gm.sl_edit >= 0)
+    {
+        /* the save's name: Enter saves; Escape (Android's Back, its edge swipe) or the keyboard put away cancels */
+        if (lbKeyOn[KC_ESCAPE])
+        {
+            clear_key_pressed(KC_ESCAPE);
+            SYNCLOG("Game Menu: the save's name cancelled (Back)");
+            gm_slot_edit_done(false);
+            return true;
+        }
+        if (!LbIsTextInputActive())
+        {
+            SYNCLOG("Game Menu: the save's name cancelled (the keyboard put away)");
+            gm_slot_edit_done(false);
+            return true;
+        }
+        if (lbKeyOn[KC_RETURN] || lbKeyOn[KC_NUMPADENTER])
+        {
+            clear_key_pressed(KC_RETURN);
+            clear_key_pressed(KC_NUMPADENTER);
+            gm_slot_edit_done(true);
+            return true;
+        }
+        /* (a phone keyboard's Enter: its press and its release come in one frame, so the key is never seen held;
+           its press is the last key, or a new line in the text) */
+        if ((lbInkey == KC_RETURN) || (lbInkey == KC_NUMPADENTER))
+        {
+            clear_key_pressed(lbInkey);
+            lbInkey = KC_UNASSIGNED;
+            gm_slot_edit_done(true);
+            return true;
+        }
+        char in[64];
+        if (LbGetTextInput(in, sizeof(in)) > 0)
+        {
+            if ((strchr(in, '\n') != NULL) || (strchr(in, '\r') != NULL))
+            {
+                for (const char *p = in; (*p != '\0') && (*p != '\n') && (*p != '\r'); p++)
+                {
+                    const size_t n = strlen(gm.sl_text);
+                    if (((unsigned char)*p >= 32) && (*p != 127) && (n + 1 < sizeof(gm.sl_text)))
+                    {
+                        gm.sl_text[n] = *p;
+                        gm.sl_text[n + 1] = '\0';
+                    }
+                }
+                gm_slot_edit_done(true);
+                return true;
+            }
+            for (const char *p = in; *p != '\0'; p++)
+            {
+                const size_t n = strlen(gm.sl_text);
+                if (((unsigned char)*p >= 32) && (*p != 127) && (n + 1 < sizeof(gm.sl_text)))
+                {
+                    gm.sl_text[n] = *p;
+                    gm.sl_text[n + 1] = '\0';
+                }
+            }
+        }
+        if (lbInkey != KC_UNASSIGNED)
+        {
+            if ((lbInkey == KC_BACK) || (lbInkey == KC_DELETE))
+            {
+                size_t n = strlen(gm.sl_text);
+                while ((n > 0) && (((unsigned char)gm.sl_text[n - 1] & 0xC0) == 0x80))
+                    n--; /* (a whole UTF-8 letter) */
+                if (n > 0)
+                    n--;
+                gm.sl_text[n] = '\0';
+            }
+            clear_key_pressed(lbInkey);
+            lbInkey = KC_UNASSIGNED;
+        }
     }
     if (gm.typing >= 0)
     {
@@ -3524,6 +3821,51 @@ static void gm_test(TbBool ingame)
     case 'w':
         next_at = now + (unsigned long)max(0, atoi(a));
         break;
+    case 'S':
+        /* S<n>: the n-th slot of Save Game / Load Game tapped (n from 0: the list's own order) */
+        gm_layout();
+        for (int r = 0, k = 0; r < gm.nrows; r++)
+        {
+            if (gm.rows[r].opt != -2)
+                continue;
+            if (k++ != atoi(a))
+                continue;
+            const struct GmHit hit = {{0, 0, 0, 0}, GmH_Slot, -1, gm.rows[r].key};
+            SYNCLOG("Game Menu test: slot %d tapped (row %d of %d)", gm.rows[r].key, r, gm.nrows);
+            if ((gm.page == GmP_SaveGame) || gm_slot_loadable(gm.rows[r].key))
+                gm_click(&hit);
+            else
+                SYNCLOG("Game Menu test: slot %d has no save: nothing", gm.rows[r].key);
+            break;
+        }
+        break;
+    case 'T':
+        /* T<text>: the text typed into the save's name; Te: Enter; Tx: the keyboard put away */
+        if (strcmp(a, "e") == 0)
+            lbKeyOn[KC_RETURN] = 1;
+        else if (strcmp(a, "x") == 0)
+            LbStopTextInput();
+        else if (gm.sl_edit >= 0)
+            snprintf(gm.sl_text + strlen(gm.sl_text), sizeof(gm.sl_text) - strlen(gm.sl_text), "%s", a);
+        break;
+    case 'v':
+    {
+        char line[400];
+        size_t n = 0;
+        line[0] = '\0';
+        for (int r = 0; r < gm.nrows; r++)
+        {
+            if (gm.rows[r].opt != -2)
+                continue;
+            const int slot = gm.rows[r].key;
+            n += (size_t)snprintf(line + n, (n < sizeof(line)) ? sizeof(line) - n : 0, "%s%d:%s", (n > 0) ? ", " : "", slot,
+                gm_slot_used(slot) ? SaveManager_Entry(slot)->textname : "New Save");
+            if (n >= sizeof(line))
+                break;
+        }
+        SYNCLOG("Game Menu test: %s lists %d slots: %s", gm_page_title(gm.page), gm.nrows, line);
+        break;
+    }
     default:
         break;
     }

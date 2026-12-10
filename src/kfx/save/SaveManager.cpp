@@ -32,6 +32,7 @@
 #include "local_camera.h"
 #include "gui_soundmsgs.h"
 #include "game_legacy.h"
+#include "thing_list.h"
 #include "game_merge.h"
 #include "frontmenu_ingame_map.h"
 #include "gui_boxmenu.h"
@@ -627,6 +628,9 @@ enum SaveLoadOutcome SaveManager::Load(int slot_num, enum SaveCheckResult *why)
     init_local_cameras(player);
     // Update the lights system state
     load_steps.Mark("packets + state");
+    // Endless Keeper: the things' tile lists checked, and built again when a save has them broken
+    mapwho_repair_after_load();
+    load_steps.Mark("tile lists");
     light_import_system_state(&game.lightst);
     light_rebuild_after_load();
     load_steps.Mark("lights");

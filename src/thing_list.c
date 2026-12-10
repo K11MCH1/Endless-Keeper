@@ -41,6 +41,7 @@
 #include "power_hand.h"
 #include "magic_powers.h"
 #include "map_data.h"
+#include "world_pages.h"
 #include "map_utils.h"
 #include "config_creature.h"
 #include "config_terrain.h"
@@ -4782,6 +4783,78 @@ long count_creatures_in_dungeon_controlled_and_of_model_flags(const struct Dunge
         }
     }
     return count;
+}
+
+/** Endless Keeper (2026-12-10, a player's world that hung): after a load, are the things' tile lists whole? Each thing
+ *  on the map must be in its own tile's list, and its neighbours in that list must link back to it on the same tile.
+ *  A save with broken lists made the game find "infinite loops" every turn, then hang. When anything is wrong, every
+ *  list is built again from the things (the loaded tiles emptied, each thing linked again where it stands). Returns the
+ *  number of things that were wrong (0: nothing touched). */
+long mapwho_repair_after_load(void)
+{
+    long wrong = 0, things = 0;
+    for (ThingIndex i = 1; i < THINGS_COUNT; i++)
+    {
+        struct Thing *thing = thing_get(i);
+        if (!thing_exists(thing) || ((thing->alloc_flags & TAlF_IsInMapWho) == 0))
+            continue;
+        things++;
+        const struct Map *mapblk = get_map_block_at(thing->mappos.x.stl.num, thing->mappos.y.stl.num);
+        if (map_block_invalid(mapblk))
+            continue;
+        TbBool found = false;
+        unsigned long k = 0;
+        for (ThingIndex j = get_mapwho_thing_index(mapblk); (j != 0) && (k <= THINGS_COUNT); k++)
+        {
+            if (j == i) { found = true; break; }
+            const struct Thing *other = thing_get(j);
+            if (thing_is_invalid(other)) break;
+            j = other->next_on_mapblk;
+        }
+        TbBool ok = found;
+        if (ok && (thing->next_on_mapblk > 0))
+        {
+            const struct Thing *next = thing_get(thing->next_on_mapblk);
+            ok = thing_exists(next) && (next->prev_on_mapblk == i) &&
+                (next->mappos.x.stl.num == thing->mappos.x.stl.num) && (next->mappos.y.stl.num == thing->mappos.y.stl.num);
+        }
+        if (ok && (thing->prev_on_mapblk > 0))
+        {
+            const struct Thing *prev = thing_get(thing->prev_on_mapblk);
+            ok = thing_exists(prev) && (prev->next_on_mapblk == i);
+        }
+        if (!ok)
+            wrong++;
+    }
+    if (wrong == 0)
+        return 0;
+    if (world_paged)
+    {
+        for (struct WorldPage *pg = wp_first(); pg != NULL; pg = pg->next)
+            for (int c = 0; c < WP_CHUNK_STL_CELLS; c++)
+                pg->map[c].mapwho = 0;
+    } else
+    {
+        for (size_t c = 0; c < sizeof(game.map) / sizeof(game.map[0]); c++)
+            game.map[c].mapwho = 0;
+    }
+    long linked = 0;
+    for (ThingIndex i = THINGS_COUNT - 1; i > 0; i--)
+    {
+        struct Thing *thing = thing_get(i);
+        if (!thing_exists(thing) || ((thing->alloc_flags & TAlF_IsInMapWho) == 0))
+            continue;
+        thing->next_on_mapblk = 0;
+        thing->prev_on_mapblk = 0;
+        if (map_block_invalid(get_map_block_at(thing->mappos.x.stl.num, thing->mappos.y.stl.num)))
+            continue; /* on ground that isn't loaded: left as it was (its flag kept), as before */
+        thing->alloc_flags &= ~TAlF_IsInMapWho;
+        place_thing_in_mapwho(thing);
+        linked++;
+    }
+    WARNLOG("Tile lists: %ld of %ld things on the map weren't linked right after the load; every list built again (%ld things linked)",
+        wrong, things, linked);
+    return wrong;
 }
 
 void break_mapwho_infinite_chain(const struct Map *mapblk)

@@ -969,7 +969,7 @@ void frontend_continue_game_maintain(struct GuiButton *gbtn)
 
 void frontend_main_menu_load_game_maintain(struct GuiButton *gbtn)
 {
-    if (SaveManager_SavedGamesCount() > 0)
+    if (frontend_load_listed_count() > 0)
         gbtn->flags |= LbBtnF_Enabled;
     else
         gbtn->flags &= ~LbBtnF_Enabled;
@@ -1885,6 +1885,11 @@ void frontend_load_continue_game(struct GuiButton *gbtn)
     switch (SaveManager_LoadContinue())
     {
     case CntT_SavedGame:
+        /* Endless Keeper (2026-12-10): an Endless save goes to single player's built-in server, as Load's list sends it.
+           Loaded here in plain single player, a save its server wrote as it stopped had the keeper in its caretaker's
+           hands: the player's input was dropped and Quit To Main Menu closed the game (a phone player's report) */
+        if (world_menu_load_endless_save(game.save_game_slot))
+            break;
         frontend_set_state(FeSt_LOAD_GAME);
         break;
     case CntT_CampaignProgress:
@@ -1899,7 +1904,7 @@ void frontend_load_continue_game(struct GuiButton *gbtn)
 void frontend_load_game_maintain(struct GuiButton *gbtn)
 {
     int32_t game_index=load_game_scroll_offset+(gbtn->content.lval)-45;
-    if (game_index < SaveManager_SavedGamesCount())
+    if (game_index < frontend_load_listed_count())
         gbtn->flags |= LbBtnF_Enabled;
     else
         gbtn->flags &= ~LbBtnF_Enabled;
@@ -3902,10 +3907,10 @@ short frontend_draw(void)
 
 void load_game_update(void)
 {
-    if ((SaveManager_SavedGamesCount()>0) && (load_game_scroll_offset>=0))
+    if ((frontend_load_listed_count()>0) && (load_game_scroll_offset>=0))
     {
-        if ( load_game_scroll_offset > SaveManager_SavedGamesCount()-1 )
-          load_game_scroll_offset = SaveManager_SavedGamesCount()-1;
+        if ( load_game_scroll_offset > frontend_load_listed_count()-1 )
+          load_game_scroll_offset = frontend_load_listed_count()-1;
     } else
     {
         load_game_scroll_offset = 0;

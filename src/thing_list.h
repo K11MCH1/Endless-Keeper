@@ -326,6 +326,7 @@ TbBool apply_anger_to_all_players_creatures_excluding(PlayerNumber plyr_idx, lon
     long reason, const struct Thing *excltng);
 
 void break_mapwho_infinite_chain(const struct Map *mapblk);
+long mapwho_repair_after_load(void);
 
 TbBool update_thing(struct Thing *thing);
 short update_thing_sound(struct Thing *thing);

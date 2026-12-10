@@ -50,6 +50,7 @@
 #include "ui_molten.h"
 #include "ui_safe_area.h"
 #include "world_menu.h"
+#include "frontmenu_saves.h"
 #include "kfx/renderer/RendererManager.h"
 #include "world_game_menu.h"
 #include "world_game_rules.h"
@@ -311,7 +312,10 @@ static struct FmEl *fm_add(struct FmPage *p, int kind, int id, float x0, float y
 static const int fm_main_ids[] = {FmI_Single, FmI_Campaign, FmI_Continue, FmI_MapPacks, FmI_Load, FmI_Multi, FmI_Options,
     FmI_Quit};
 #else
-static const int fm_main_ids[] = {FmI_Single, FmI_Multi, FmI_Options, FmI_Quit};
+/* Continue Game back on the PC (the user, 2026-12-10: "Re-add Continue to the PC version as well, make it work for
+   Endless"): the newest Endless save, opened in single player's built-in server as the worlds list's Play does; shown
+   only while there is one */
+static const int fm_main_ids[] = {FmI_Single, FmI_Continue, FmI_Multi, FmI_Options, FmI_Quit};
 #endif
 #define FM_MAIN_MAX ((int)(sizeof(fm_main_ids) / sizeof(fm_main_ids[0])))
 
@@ -324,7 +328,10 @@ static int fm_main_rows(int *ids)
 #ifdef KFX_ANDROID
         if ((fm_main_ids[i] == FmI_Continue) && (continue_game_option_available == 0))
             continue;
-        if ((fm_main_ids[i] == FmI_Load) && (SaveManager_SavedGamesCount() <= 0))
+        if ((fm_main_ids[i] == FmI_Load) && (frontend_load_listed_count() <= 0))
+            continue;
+#else
+        if ((fm_main_ids[i] == FmI_Continue) && !world_menu_can_continue())
             continue;
 #endif
         ids[n++] = fm_main_ids[i];
@@ -1130,6 +1137,11 @@ static void fm_place(struct GuiButton *gbtn)
     case FmI_Continue: frontend_continue_game_maintain(gbtn); break;
     case FmI_MapPacks: frontend_mappacks_maintain(gbtn); break;
     case FmI_Load: frontend_main_menu_load_game_maintain(gbtn); break;
+#else
+    case FmI_Continue:
+        if (!world_menu_can_continue())
+            gbtn->flags &= ~LbBtnF_Enabled;
+        break;
 #endif
     default: break;
     }
@@ -1998,6 +2010,8 @@ struct GuiButtonInit front_main_buttons[] = {
   FM_BTN(frontend_load_continue_game, 0, FmI_Continue, fm_place),
   FM_BTN(frontend_load_mappacks, 34, FmI_MapPacks, fm_place),
   FM_BTN(frontend_change_state, FeSt_FELOAD_GAME, FmI_Load, fm_place),
+#else
+  FM_BTN(world_menu_main_continue, 0, FmI_Continue, fm_place),
 #endif
   FM_BTN(fm_click, 0, FmI_Multi, fm_place),
   FM_BTN(fm_click, 0, FmI_Options, fm_place),

@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <limits.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -50,6 +51,7 @@
 #include "config_creature.h"
 #include "config.h"
 #include "builtin_server.h"
+#include "thing_stats.h"
 #include "post_inc.h"
 
 static unsigned long highmem_reserved_kb = 0;
@@ -400,6 +402,127 @@ static void test_wind_hook(void)
     }
 }
 
+/* KFX_TEST_MWCHECK (2026-12-10, a player's broken save): every thing's tile list checked - the thing in its tile's chain,
+   its neighbours' links back to it, on its own tile; the problems logged */
+static unsigned char mw_bad[THINGS_COUNT];
+static long test_mapwho_check_x(const char *when, int watch);
+static void test_mapwho_check(const char *when) { test_mapwho_check_x(when, 0); }
+static long test_mapwho_check_x(const char *when, int watch)
+{
+    long things = 0, inmw = 0, notfound = 0, badnext = 0, badprev = 0, othertile = 0, unloaded = 0, cyclic = 0, shown = 0;
+    for (long i = 1; i < THINGS_COUNT; i++)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t) || !thing_exists(t))
+            continue;
+        things++;
+        if ((t->alloc_flags & TAlF_IsInMapWho) == 0)
+            continue;
+        inmw++;
+        const long sx = t->mappos.x.stl.num, sy = t->mappos.y.stl.num;
+        struct Map *mapblk = get_map_block_at(sx, sy);
+        const char *why = NULL;
+        long steps = 0, head = map_block_invalid(mapblk) ? -1 : get_mapwho_thing_index(mapblk);
+        if (head < 0) { unloaded++; why = "on unloaded ground"; }
+        else
+        {
+            TbBool found = false;
+            for (long j = head; (j != 0) && (steps <= THINGS_COUNT); steps++)
+            {
+                if (j == i) { found = true; break; }
+                struct Thing *u = thing_get(j);
+                if (thing_is_invalid(u)) break;
+                j = u->next_on_mapblk;
+            }
+            if (steps > THINGS_COUNT) { cyclic++; why = "its tile's chain loops"; }
+            else if (!found) { notfound++; why = "not in its tile's chain"; }
+        }
+        if (t->next_on_mapblk > 0)
+        {
+            struct Thing *n = thing_get(t->next_on_mapblk);
+            if (thing_is_invalid(n) || !thing_exists(n) || (n->prev_on_mapblk != i)) { badnext++; if (!why) why = "next doesn't point back"; }
+            else if ((n->mappos.x.stl.num != sx) || (n->mappos.y.stl.num != sy)) { othertile++; if (!why) why = "next on another tile"; }
+        }
+        if (t->prev_on_mapblk > 0)
+        {
+            struct Thing *q = thing_get(t->prev_on_mapblk);
+            if (thing_is_invalid(q) || !thing_exists(q) || (q->next_on_mapblk != i)) { badprev++; if (!why) why = "prev doesn't point to it"; }
+        }
+        if (watch)
+        {
+            const unsigned char now_bad = (why != NULL);
+            if (now_bad && !mw_bad[i] && (shown < 30))
+            {
+                shown++;
+                struct Thing *n = thing_get(t->next_on_mapblk);
+                JUSTMSG("MWWATCH turn %lu: %s %ld at stl (%ld,%ld) owner %d broke: %s; state %d/%d, prev %d next %d (at %d,%d) head %ld, created turn %lu",
+                    (unsigned long)game.play_gameturn, thing_class_and_model_name(t->class_id, t->model), i, sx, sy, (int)t->owner,
+                    why, (int)t->active_state, (int)t->continue_state, (int)t->prev_on_mapblk, (int)t->next_on_mapblk,
+                    thing_is_invalid(n) ? 0 : (int)n->mappos.x.stl.num, thing_is_invalid(n) ? 0 : (int)n->mappos.y.stl.num,
+                    head, (unsigned long)t->creation_turn);
+            }
+            mw_bad[i] = now_bad;
+            continue;
+        }
+        if (getenv("KFX_TEST_MWALL") != NULL)
+            JUSTMSG("MWT %s %ld %ld %d %lu", why ? "bad" : "ok", sx, sy, (int)t->class_id, (unsigned long)t->creation_turn);
+        if (why && (shown < 60))
+        {
+            shown++;
+            struct Thing *n = thing_get(t->next_on_mapblk), *q = thing_get(t->prev_on_mapblk);
+            JUSTMSG("MWCHECK %s: %s %ld at stl (%ld,%ld) owner %d: %s; prev %d (%s at %d,%d) next %d (%s at %d,%d) head %ld, chain steps %ld, created turn %lu",
+                when, thing_class_and_model_name(t->class_id, t->model), i, sx, sy, (int)t->owner, why,
+                (int)t->prev_on_mapblk, thing_is_invalid(q) ? "-" : thing_class_and_model_name(q->class_id, q->model),
+                thing_is_invalid(q) ? 0 : (int)q->mappos.x.stl.num, thing_is_invalid(q) ? 0 : (int)q->mappos.y.stl.num,
+                (int)t->next_on_mapblk, thing_is_invalid(n) ? "-" : thing_class_and_model_name(n->class_id, n->model),
+                thing_is_invalid(n) ? 0 : (int)n->mappos.x.stl.num, thing_is_invalid(n) ? 0 : (int)n->mappos.y.stl.num,
+                head, steps, (unsigned long)t->creation_turn);
+        }
+    }
+    if (watch)
+        return notfound + cyclic + badnext + badprev + othertile;
+    JUSTMSG("MWCHECK %s turn %lu: %ld things, %ld in the map; not in their chain %ld, chain loops %ld, next not back %ld, prev not to it %ld, next on another tile %ld, on unloaded ground %ld",
+        when, (unsigned long)game.play_gameturn, things, inmw, notfound, cyclic, badnext, badprev, othertile, unloaded);
+    return notfound + cyclic + badnext + badprev + othertile;
+}
+
+/* KFX_TEST_MWREPAIR: every tile list rebuilt from the things (the tiles round them emptied first, then each thing linked
+   again where it stands) */
+static void test_mapwho_repair(void)
+{
+    long x1 = LONG_MAX, y1 = LONG_MAX, x2 = LONG_MIN, y2 = LONG_MIN, n = 0;
+    for (long i = 1; i < THINGS_COUNT; i++)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t) || !thing_exists(t) || ((t->alloc_flags & TAlF_IsInMapWho) == 0))
+            continue;
+        x1 = min(x1, (long)t->mappos.x.stl.num); y1 = min(y1, (long)t->mappos.y.stl.num);
+        x2 = max(x2, (long)t->mappos.x.stl.num); y2 = max(y2, (long)t->mappos.y.stl.num);
+    }
+    if (x1 > x2)
+        return;
+    x1 -= 48; y1 -= 48; x2 += 48; y2 += 48;
+    for (long y = y1; y <= y2; y++)
+        for (long x = x1; x <= x2; x++)
+        {
+            struct Map *mapblk = get_map_block_at(x, y);
+            if (!map_block_invalid(mapblk) && (get_mapwho_thing_index(mapblk) != 0))
+                set_mapwho_thing_index(mapblk, 0);
+        }
+    for (long i = THINGS_COUNT - 1; i >= 1; i--)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t) || !thing_exists(t) || ((t->alloc_flags & TAlF_IsInMapWho) == 0))
+            continue;
+        t->alloc_flags &= ~TAlF_IsInMapWho;
+        t->next_on_mapblk = 0;
+        t->prev_on_mapblk = 0;
+        place_thing_in_mapwho(t);
+        n++;
+    }
+    JUSTMSG("MWREPAIR: tiles (%ld,%ld)-(%ld,%ld) emptied, %ld things linked again", x1, y1, x2, y2, n);
+}
+
 void test_hooks_turn(void)
 {
     test_wind_hook();
@@ -501,6 +624,25 @@ void test_hooks_turn(void)
         enum SaveCheckResult why = SvChk_Loadable;
         enum SaveLoadOutcome outcome = SaveManager_Load(slot, &why);
         JUSTMSG("Test: loaded slot %d: outcome %d, check %d", slot, (int)outcome, (int)why);
+        if (getenv("KFX_TEST_MWCHECK") != NULL)
+            test_mapwho_check("after the load");
+        if (getenv("KFX_TEST_MWREPAIR") != NULL)
+        {
+            test_mapwho_repair();
+            test_mapwho_check("after the repair");
+        }
+    }
+    if ((getenv("KFX_TEST_MWWATCH") != NULL) && (game.play_gameturn > 1000))
+        test_mapwho_check_x("watch", 1);
+    {
+        static int mw_runs = 0;
+        static GameTurn mw_next = 0;
+        if ((getenv("KFX_TEST_MWCHECK") != NULL) && (game.play_gameturn > 1000) && (mw_runs < 4) && (game.play_gameturn >= mw_next))
+        {
+            mw_next = game.play_gameturn + 300;
+            mw_runs++;
+            test_mapwho_check("later");
+        }
     }
 }
 /******************************************************************************/

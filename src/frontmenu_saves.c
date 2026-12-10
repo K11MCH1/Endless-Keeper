@@ -46,20 +46,48 @@
 #include "post_inc.h"
 
 /******************************************************************************/
+/* Endless Keeper (the user, 2026-12-10: "For the Android version, can you make the "Load Game" menu only show up
+   Campaign, Custom levels, Free Play Levels saves"): on Android the main menu's Load Game lists no Endless save - those
+   are Singleplayer's worlds list's, opened in the built-in server. The PC's list is as before. */
+static TbBool frontend_load_listed(int slot)
+{
+    const struct CatalogueEntry *centry = SaveManager_Entry(slot);
+    if ((centry == NULL) || ((centry->flags & CEF_InUse) == 0))
+        return false;
+#ifdef KFX_ANDROID
+    if (world_menu_is_endless_save(centry))
+        return false;
+#endif
+    return true;
+}
+
+int frontend_load_listed_count(void)
+{
+#ifdef KFX_ANDROID
+    int n = 0;
+    for (int slot = 0; slot < SaveManager_SlotCount(); slot++)
+    {
+        if (frontend_load_listed(slot))
+            n++;
+    }
+    return n;
+#else
+    return SaveManager_SavedGamesCount();
+#endif
+}
+
 int frontend_load_game_button_to_index(struct GuiButton *gbtn)
 {
     long gbidx = gbtn->content.lval;
     int k = -1;
     for (int i = gbidx + load_game_scroll_offset - 45; i >= 0; i--)
     {
-        struct CatalogueEntry* centry;
         do
         {
             k++;
             if (k >= SaveManager_SlotCount())
                 return -1;
-            centry = SaveManager_Entry(k);
-        } while ((centry->flags & CEF_InUse) == 0);
+        } while (!frontend_load_listed(k));
   }
   return k;
 }
@@ -254,7 +282,7 @@ void frontend_load_game_up_maintain(struct GuiButton *gbtn)
 
 void frontend_load_game_down_maintain(struct GuiButton *gbtn)
 {
-    if (load_game_scroll_offset < SaveManager_SavedGamesCount()-frontend_load_menu_items_visible+1)
+    if (load_game_scroll_offset < frontend_load_listed_count()-frontend_load_menu_items_visible+1)
     {
         gbtn->flags |= LbBtnF_Enabled;
     }
@@ -264,7 +292,7 @@ void frontend_load_game_down_maintain(struct GuiButton *gbtn)
     }
     if (wheel_scrolled_down || (is_key_pressed(KC_DOWN,KMod_NONE)))
     {
-        if (load_game_scroll_offset < SaveManager_SavedGamesCount()-frontend_load_menu_items_visible+1)
+        if (load_game_scroll_offset < frontend_load_listed_count()-frontend_load_menu_items_visible+1)
         {
             load_game_scroll_offset++;
         }
@@ -279,18 +307,18 @@ void frontend_load_game_up(struct GuiButton *gbtn)
 
 void frontend_load_game_down(struct GuiButton *gbtn)
 {
-    if (load_game_scroll_offset < SaveManager_SavedGamesCount()-frontend_load_menu_items_visible+1)
+    if (load_game_scroll_offset < frontend_load_listed_count()-frontend_load_menu_items_visible+1)
       load_game_scroll_offset++;
 }
 
 void frontend_load_game_scroll(struct GuiButton *gbtn)
 {
-    load_game_scroll_offset = frontend_scroll_tab_to_offset(gbtn, GetMouseY(), frontend_load_menu_items_visible-2, SaveManager_SavedGamesCount());
+    load_game_scroll_offset = frontend_scroll_tab_to_offset(gbtn, GetMouseY(), frontend_load_menu_items_visible-2, frontend_load_listed_count());
 }
 
 void frontend_draw_games_scroll_tab(struct GuiButton *gbtn)
 {
-    frontend_draw_scroll_tab(gbtn, load_game_scroll_offset, frontend_load_menu_items_visible-2, SaveManager_SavedGamesCount());
+    frontend_draw_scroll_tab(gbtn, load_game_scroll_offset, frontend_load_menu_items_visible-2, frontend_load_listed_count());
 }
 
 void init_load_menu(struct GuiMenu *gmnu)
