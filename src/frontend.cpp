@@ -117,6 +117,7 @@
 #include "world_social.h"
 #include "world_rules.h"
 #include "world_game_menu.h"
+#include "world_rules_screen.h"
 #include "world_loading.h"
 #include "world_curtain.h"
 #include "post_inc.h"
@@ -3384,6 +3385,13 @@ void frontend_input(void)
         get_screen_capture_inputs();
         return;
     }
+    /* endless (2026-12-10): Create World's Game Rules take the mouse and the keys (world_rules_screen.c) */
+    if ((frontend_menu_state == FeSt_SP_CREATE) && world_rules_screen_input())
+    {
+        get_frontend_global_inputs();
+        get_screen_capture_inputs();
+        return;
+    }
     TbBool input_consumed;
     input_consumed = false;
     switch (frontend_menu_state)
@@ -3811,6 +3819,7 @@ short frontend_draw(void)
         world_ui_front_flush(); /* endless, the modern main menu: its buttons painted together */
         uf_flush();
         world_game_menu_front_draw(); /* endless (2026-12-08): the Options (world_game_menu.c) */
+        world_rules_screen_draw(); /* endless (2026-12-10): Create World's Game Rules (world_rules_screen.c) */
         ui_blit_palette = NULL;
         break;
     case FeSt_LAND_VIEW:

@@ -3224,6 +3224,104 @@ static void gm_test_set(const char *arg)
     SYNCLOG("Game Menu test: %s set to %s", (o->key != NULL) ? o->key : o->label, v);
 }
 
+/* Test step A[<page>] (2026-12-10, "every option, toggle, slider working"): every option of the Options pages (or of
+   one page) set to each of its values - a slider or a number to its ends and middle - and read back (the game's own
+   value, and the settings file's for a filed option); then set back to the player's. One option a frame.
+   Not the screen modes (Display Resolution, Resolution): they switch the screen; their own tests do that. */
+static struct { int i, page, options, values, wrong; } gm_sweep = {-1, 0, 0, 0, 0};
+
+static TbBool gm_sweep_check(int i, int want, const char *want_text)
+{
+    const struct GmOpt *o = &gm_opts[i];
+    const int got = gm_get(i);
+    TbBool ok = ((o->special == GmX_SoundFx) || (o->special == GmX_Voice) || (o->special == GmX_Music)) ?
+        (abs(got - want) <= 1) : (got == want); /* (a volume is kept as 0-127: a percent comes back within 1) */
+    char filed[GM_VAL] = "";
+    if (ok && (want_text != NULL) && (o->key != NULL) && ((o->store == GmS_Cfg) || (o->store == GmS_Launcher)))
+        ok = config_file_get(o->store, o->key, filed, sizeof(filed)) && gm_eq(filed, want_text);
+    gm_sweep.values++;
+    if (!ok)
+    {
+        gm_sweep.wrong++;
+        SYNCLOG("Options sweep: %s set to %d (%s) reads back %d (the file: '%s'): WRONG", o->label, want,
+            (want_text != NULL) ? want_text : "-", got, filed);
+    }
+    return ok;
+}
+
+static void gm_sweep_one(int i)
+{
+    const struct GmOpt *o = &gm_opts[i];
+    if ((o->special == GmX_DisplayRes) || (o->special == GmX_Resolution) || (gm_off_reason(i) != NULL))
+    {
+        SYNCLOG("Options sweep: %s left alone (%s)", o->label, (gm_off_reason(i) != NULL) ? gm_off_reason(i) : "screen modes");
+        return;
+    }
+    const int was = gm_get(i);
+    char was_text[GM_VAL];
+    snprintf(was_text, sizeof(was_text), "%s", gm.val[i]);
+    const int before = gm_sweep.wrong;
+    int n = 0;
+    if ((o->kind == GmK_Toggle) || (o->kind == GmK_Choice))
+    {
+        const int nch = gm_nchoices(i);
+        for (int k = 0; k < nch; k++, n++)
+        {
+            gm_set_index(i, k, true);
+            gm_sweep_check(i, k, (o->store == GmS_Special) ? NULL : o->ch[k].value);
+        }
+        gm_set_index(i, was, true);
+    } else
+    {
+        int lo = o->lo, hi = o->hi;
+        if (hi <= lo)
+        {
+            lo = was;
+            hi = was;
+        }
+        const int vals[3] = {lo, lo + ((hi - lo) / 2 / max((int)o->step, 1)) * max((int)o->step, 1), hi};
+        for (int k = 0; k < 3; k++, n++)
+        {
+            gm_set_int(i, vals[k], true);
+            char t[16];
+            snprintf(t, sizeof(t), "%d", vals[k]);
+            gm_sweep_check(i, vals[k], (o->store == GmS_Special) ? NULL : t);
+        }
+        if (o->store == GmS_Special)
+            gm_set_int(i, was, true);
+    }
+    if (o->store != GmS_Special)
+    {
+        snprintf(gm.val[i], GM_VAL, "%s", was_text);
+        gm_after_set(i, true); /* (the player's own value, as it was written) */
+    }
+    gm_sweep.options++;
+    SYNCLOG("Options sweep: %s (%s page %s): %d values %s; back to %d", o->label,
+        (o->when == GmW_Live) ? "live" : (o->when == GmW_World) ? "next world" : (o->when == GmW_Restart) ? "restart" : "launcher",
+        gm_page_title(o->page), n, (gm_sweep.wrong == before) ? "read back" : "NOT all read back", gm_get(i));
+}
+
+/* one option a frame; true while the sweep runs */
+static TbBool gm_sweep_tick(void)
+{
+    if (gm_sweep.i < 0)
+        return false;
+    while (gm_sweep.i < GM_OPTS)
+    {
+        const int i = gm_sweep.i++;
+        const struct GmOpt *o = &gm_opts[i];
+        if ((o->kind != GmK_Toggle) && (o->kind != GmK_Choice) && (o->kind != GmK_Slider) && (o->kind != GmK_Number))
+            continue;
+        if ((gm_sweep.page != 0) && (o->page != gm_sweep.page))
+            continue;
+        gm_sweep_one(i);
+        return true;
+    }
+    SYNCLOG("Options sweep: done: %d options, %d values, %d wrong", gm_sweep.options, gm_sweep.values, gm_sweep.wrong);
+    gm_sweep.i = -1;
+    return false;
+}
+
 /** ingame: called from a game's frame (world_game_menu_draw), else from the main menu's (front_main_draw). */
 /* the test's screenshot, taken once the menu is drawn (the software renderer saves the screen at once) */
 static char gm_shot_name[64];
@@ -3249,8 +3347,16 @@ static void gm_test(TbBool ingame)
         next_at = (unsigned long)LbTimerClock() + 1500UL;
     }
     if ((steps == NULL) || (*steps == '\0'))
+    {
+        gm_sweep_tick();
         return;
+    }
     const unsigned long now = (unsigned long)LbTimerClock();
+    if (gm_sweep_tick())
+    {
+        next_at = now + 700UL;
+        return;
+    }
     if (now < next_at)
         return;
     const char op = *steps;
@@ -3293,6 +3399,12 @@ static void gm_test(TbBool ingame)
     }
     case 's':
         gm_test_set(a);
+        break;
+    case 'A':
+        gm_sweep.i = 0;
+        gm_sweep.page = atoi(a);
+        gm_sweep.options = gm_sweep.values = gm_sweep.wrong = 0;
+        SYNCLOG("Options sweep: every option%s", (gm_sweep.page != 0) ? " of one page" : "");
         break;
     case 't':
         gm_tipst.forced_opt = gm_opt_by_key(a, strlen(a));

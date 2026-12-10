@@ -157,6 +157,7 @@
 #include "net_state.h"
 #include "world_attract.h"
 #include "world_stream.h"
+#include "world_game_rules.h"
 #include "world_menu.h"
 #include "world_game_menu.h"
 #include "server_admin.h"
@@ -2048,6 +2049,12 @@ static short process_command_line(unsigned short argc, char *argv[])
           world_set_next_seed(pr2str);
           narg++;
       }
+      else if (strcasecmp(parstr,"worldrules") == 0)
+      {
+          /* endless (2026-12-10): the new world's own Game Rules, chosen on Create World (world_game_rules.c) */
+          world_game_rules_set_next_text(pr2str);
+          narg++;
+      }
       else if (strcasecmp(parstr,"builtin") == 0)
       {
           /* single player's built-in server (Option B, builtin_server.c): a dedicated server for one owner, on this
@@ -2317,7 +2324,10 @@ static const char* determine_log_filename(unsigned short argument_count, char *a
             if (strcasecmp(argument_name, "log") == 0 && argument_index + 1 < argument_count) {
                 /* endless: the launcher's background game has a log of its own and leaves keeperfx.log alone: it
                    is the record of the game the player just left (it was gone as soon as the launcher came back) */
-                if (!command_line_is_attract(argument_count, argument_values))
+                /* (nor does a server: the built-in server of single player runs beside the player's game, whose
+                   open keeperfx.log it deleted on Linux and Android, 2026-12-10; Windows refused the delete) */
+                if (!command_line_is_attract(argument_count, argument_values) &&
+                    !command_line_is_dedicated(argument_count, argument_values))
                     remove("keeperfx.log");
                 return argument_values[argument_index + 1];
             }

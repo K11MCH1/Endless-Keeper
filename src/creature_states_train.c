@@ -46,6 +46,7 @@
 #include "world_misdeeds.h"
 #include "world_caretaker.h"
 #include "world_pentagram_hooks.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -478,7 +479,8 @@ void process_creature_in_training_room(struct Thing *thing, struct Room *room)
                     cctrl->training.train_timeout = 1;
                 }
                 if (!world_creature_growth_frozen(thing))
-                    cctrl->exp_points += (room->efficiency * crconf->training_value) * (100 + world_room_bonus(room->owner, WRB_TrainingXp)) / 100;
+                    cctrl->exp_points += world_rules_train_xp(room->owner, (room->efficiency * crconf->training_value) *
+                        (100 + world_room_bonus(room->owner, WRB_TrainingXp)) / 100); /* endless: and the Game Rules' Creatures EXP */
               }
             }
         } else
@@ -599,6 +601,7 @@ CrStateRet training(struct Thing *thing)
         work_value = work_value * (100 + world_room_bonus(room->owner, WRB_TrainingXp)) / 100; /* endless: its level */
         work_value = work_value * (100 + world_misdeeds_train_bonus(thing)) / 100; /* endless: Bad Influence */
         work_value = world_pentagram_training_xp(thing, work_value); /* endless: the Pentagram (Drill Yard) */
+        work_value = world_rules_train_xp(thing->owner, work_value); /* endless: the world's Game Rules' Creatures EXP */
         SYNCDBG(19,"The %s index %d produced %d training points",thing_model_name(thing),(int)thing->index,(int)work_value);
         if (world_creature_growth_frozen(thing))
             work_value = 0; /* endless: the caretaker keeps the dungeon */

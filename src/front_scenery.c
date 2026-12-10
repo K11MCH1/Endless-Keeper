@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <SDL3/SDL.h>
+#include "ek_android_process.h" /* (Android: its own processes behind SDL's names; nothing elsewhere) */
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -31,6 +32,9 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#endif
 #endif
 
 #include "bflib_basics.h"
@@ -95,8 +99,17 @@ void front_scenery_stats(struct FrontSceneryStats *out)
 static TbBool fs_wanted(void)
 {
 #ifdef __ANDROID__
-    return false; /* no second process on a phone: the frontend keeps its own picture */
-#else
+    /* (a phone too since 2026-12-10, the user: "the main menu also needs the background game working as the PC
+       version": the copy is the app's windowless libkfxhost.so, drawing with the software renderer) */
+    static int host = -1;
+    if (host < 0)
+    {
+        char exe[1024];
+        host = (getenv("KFX_ANDROID_HOST") == NULL) && ek_android_host_exe(exe, sizeof(exe));
+    }
+    if (!host)
+        return false;
+#endif
     if (FS.failed || netstate_dedicated() || world_attract_active() || (window_style == WinStyle_Classic))
         return false;
     if (um_host_flat())
@@ -105,13 +118,13 @@ static TbBool fs_wanted(void)
     if ((env != NULL) && (env[0] != '\0'))
         return (atoi(env) != 0);
     return true;
-#endif
 }
 
-#ifndef __ANDROID__
 static TbBool fs_own_exe(char *buf, size_t len)
 {
-#ifdef _WIN32
+#ifdef __ANDROID__
+    return ek_android_host_exe(buf, len);
+#elif defined(_WIN32)
     const DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)len);
     return (n > 0) && (n < len);
 #else
@@ -146,12 +159,14 @@ static void fs_close_memory(void)
     if (FS.fd > 0)
         close(FS.fd);
     FS.fd = 0;
+#ifndef __ANDROID__
     if (!FS.unlinked && (FS.name[0] != '\0'))
     {
         char path[80];
         snprintf(path, sizeof(path), "/%s", FS.name);
         shm_unlink(path);
     }
+#endif
     FS.unlinked = true;
 #endif
     FS.shared = NULL;
@@ -169,6 +184,24 @@ static TbBool fs_open_memory(int w, int h)
     if (FS.map == NULL)
         return false;
     FS.shared = (struct AttractShared *)MapViewOfFile(FS.map, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+#elif defined(__ANDROID__)
+    /* (Android has no shm_open: memory with no name, its descriptor left open across the start of the copy, which is
+       given its number as the name: "fd:<n>", world_attract_configure) */
+    FS.unlinked = true;
+    FS.fd = (int)syscall(__NR_memfd_create, "EndlessKeeperMenu", 0u); /* (memfd_create: declared only for _GNU_SOURCE) */
+    if (FS.fd <= 0)
+    {
+        FS.fd = 0;
+        return false;
+    }
+    snprintf(FS.name, sizeof(FS.name), "fd:%d", FS.fd);
+    if (ftruncate(FS.fd, (off_t)FS.size) != 0)
+    {
+        fs_close_memory();
+        return false;
+    }
+    void *at = mmap(NULL, FS.size, PROT_READ | PROT_WRITE, MAP_SHARED, FS.fd, 0);
+    FS.shared = (at == MAP_FAILED) ? NULL : (struct AttractShared *)at;
 #else
     char path[80];
     snprintf(path, sizeof(path), "/%s", FS.name);
@@ -232,6 +265,11 @@ static SDL_Environment *fs_environment(void)
         }
         SDL_free(vars);
     }
+#ifdef __ANDROID__
+    /* (no window on a phone: the copy draws into memory, RendererSoftware.cpp) */
+    SDL_SetEnvironmentVariable(env, "SDL_VIDEO_DRIVER", "dummy", true);
+    SDL_SetEnvironmentVariable(env, "SDL_AUDIO_DRIVER", "dummy", true);
+#endif
     const char *more = getenv("KFX_MENU_SCENERY_ENV");
     if (more != NULL)
     {
@@ -328,6 +366,10 @@ static TbBool fs_start_process(void)
     args[n++] = "-cfg"; args[n++] = "API_ENABLED=FALSE";
     args[n++] = "-cfg"; args[n++] = "BUILTIN_SERVER=OFF";
     args[n++] = "-cfg"; args[n++] = "MATCHMAKING_SERVER=OFF";
+#ifdef __ANDROID__
+    /* (the windowless copy on a phone draws in the processor: RendererSoftware.cpp hands its pictures over) */
+    args[n++] = "-cfg"; args[n++] = "RENDERER=SOFTWARE";
+#endif
     args[n] = NULL;
     SDL_Environment *env = fs_environment();
     SDL_PropertiesID props = SDL_CreateProperties();
@@ -367,17 +409,19 @@ static void fs_kill_process(void)
 static void fs_view_size(int *w, int *h)
 {
     const int sw = max((int)MyScreenWidth, 320), sh = max((int)MyScreenHeight, 200);
+#ifdef __ANDROID__
+    int vh = min(max(sh / 2, 540), 720); /* (a phone's copy draws in the processor: fewer rows, scaled smoothly) */
+#else
     int vh = min(max(sh * 2 / 3, 720), 1080);
+#endif
     int vw = (int)((long long)vh * sw / sh);
     vw = min(max(vw, vh), vh * 12 / 5);
     *w = vw & ~1;
     *h = vh & ~1;
 }
-#endif
 
 void front_scenery_stop(void)
 {
-#ifndef __ANDROID__
     if ((FS.proc == NULL) && (FS.shared == NULL))
         return;
     fs_kill_process();
@@ -385,21 +429,15 @@ void front_scenery_stop(void)
     FS.have = false;
     FS.lit = false;
     SYNCLOG("Menu scenery: stopped");
-#endif
 }
 
 TbBool front_scenery_on(void)
 {
-#ifdef __ANDROID__
-    return false;
-#else
     if (!fs_wanted())
         return false;
     return FS.have || ((FS.proc != NULL) && (LbTimerClock() - FS.started_at < FS_FIRST_WAIT_MS));
-#endif
 }
 
-#ifndef __ANDROID__
 /** The newest picture from the copy, when there is a new one. */
 static void fs_take_picture(void)
 {
@@ -436,7 +474,7 @@ static void fs_take_picture(void)
     if (!FS.have)
     {
         SYNCLOG("Menu scenery: the first picture came %ld ms after the start", (long)(LbTimerClock() - FS.started_at));
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__ANDROID__)
         /* (the copy has it open: the name can go, so a crash leaves nothing behind) */
         char path[80];
         snprintf(path, sizeof(path), "/%s", FS.name);
@@ -446,7 +484,6 @@ static void fs_take_picture(void)
     }
     FS.have = true;
 }
-#endif
 
 static TbBool fs_draw(float veil);
 
@@ -460,10 +497,6 @@ TbBool front_scenery_draw(float veil)
 
 static TbBool fs_draw(float veil)
 {
-#ifdef __ANDROID__
-    (void)veil;
-    return false;
-#else
     if (!fs_wanted())
     {
         if ((FS.proc != NULL) || (FS.shared != NULL))
@@ -548,12 +581,10 @@ static TbBool fs_draw(float veil)
     if (a > 0)
         RendererSubmitUIImageSized(FS_SLOT_VEIL, 0, 0, 1, 1, FS.veil_px, FS.veil_gen, sw, sh);
     return true;
-#endif
 }
 
 void front_scenery_prestart(void)
 {
-#ifndef __ANDROID__
     if (!fs_wanted() || (FS.shared != NULL))
         return;
     int w = 0, h = 0;
@@ -568,14 +599,10 @@ void front_scenery_prestart(void)
     FS.hold = true;
     FS.hold_from = 0;
     SYNCLOG("Menu scenery: started behind the game's loading screen");
-#endif
 }
 
 TbBool front_scenery_holding(void)
 {
-#ifdef __ANDROID__
-    return false;
-#else
     if (!FS.hold)
         return false;
     const TbClockMSec now = LbTimerClock();
@@ -587,7 +614,6 @@ TbBool front_scenery_holding(void)
     SYNCLOG("Menu scenery: the loading screen comes down, %ld ms after the menus came up (%ld ms after the start)%s",
         (long)(now - FS.hold_from), (long)(now - FS.started_at), FS.lit ? "" : ": no scene yet");
     return false;
-#endif
 }
 
 void front_scenery_veil(float veil)

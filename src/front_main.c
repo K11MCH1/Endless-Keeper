@@ -52,6 +52,12 @@
 #include "world_menu.h"
 #include "kfx/renderer/RendererManager.h"
 #include "world_game_menu.h"
+#include "world_game_rules.h"
+#include "world_rules_screen.h"
+#ifdef KFX_ANDROID
+#include "kfx/save/SaveManager.h" /* (the main menu's Load Game row) */
+#include "keeperfx.hpp" /* (continue_game_option_available: its Continue Game row) */
+#endif
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -82,6 +88,7 @@ enum FmId {
     FmI_Discord = 81, FmI_GitHub = 93, FmI_Kofi = 94, /* the icons under Quit Game (2026-12-08) */
     FmI_Rename = 57, FmI_RenName = 58, FmI_RenOk = 59, FmI_RenNo = 60, /* Rename World (2026-12-08) */
     FmI_Version = 95, /* the version line, placed at the screen's foot (2026-12-08) */
+    FmI_Rules = 105, /* Create World's Game Rules (2026-12-10: world_rules_screen.c) */
 };
 #define FM_ROWS 8
 #define FM_IDS 120
@@ -250,6 +257,7 @@ static const char *fm_label(int id)
     case FmI_RenNo: return "Cancel";
     case FmI_Create: return "Create World";
     case FmI_Cancel: return "Cancel";
+    case FmI_Rules: return "Game Rules";
     case FmI_WorldList: return "World List";
     case FmI_MpBack: return "Back";
     default:
@@ -295,14 +303,34 @@ static struct FmEl *fm_add(struct FmPage *p, int kind, int id, float x0, float y
 }
 
 #ifdef KFX_ANDROID
-/* (Android keeps the rows the user chose for it on 2026-11-19: the campaign, its Continue, the map packs, Load Game,
-   High Scores) */
+/* Android (the user, 2026-12-10: "The main menu needs to contain the same buttons as the PC version, including what it
+   has now like the Campaign, custom levels etc and remove the buttons that we don't have now"): the PC's rows with the
+   campaigns and the map packs (Free Play Levels) among them; Continue Game and Load Game only while there is something
+   to continue or load (a grey row was a button that did nothing); no High Score Table (the PC has none). Before: the
+   rows the user chose on 2026-11-19, nine of them, grey ones too. */
 static const int fm_main_ids[] = {FmI_Single, FmI_Campaign, FmI_Continue, FmI_MapPacks, FmI_Load, FmI_Multi, FmI_Options,
-    FmI_Scores, FmI_Quit};
+    FmI_Quit};
 #else
 static const int fm_main_ids[] = {FmI_Single, FmI_Multi, FmI_Options, FmI_Quit};
 #endif
-#define FM_MAIN_N ((int)(sizeof(fm_main_ids) / sizeof(fm_main_ids[0])))
+#define FM_MAIN_MAX ((int)(sizeof(fm_main_ids) / sizeof(fm_main_ids[0])))
+
+/** The main menu's rows now (Android: Continue and Load only when they have something). */
+static int fm_main_rows(int *ids)
+{
+    int n = 0;
+    for (int i = 0; i < FM_MAIN_MAX; i++)
+    {
+#ifdef KFX_ANDROID
+        if ((fm_main_ids[i] == FmI_Continue) && (continue_game_option_available == 0))
+            continue;
+        if ((fm_main_ids[i] == FmI_Load) && (SaveManager_SavedGamesCount() <= 0))
+            continue;
+#endif
+        ids[n++] = fm_main_ids[i];
+    }
+    return n;
+}
 
 /* The icons' pages (2026-12-08). An icon whose address is empty is shown greyed and does nothing. */
 #define FM_LINK_DISCORD "https://discord.gg/y8T9DCNnxQ"
@@ -350,14 +378,16 @@ static void fm_layout_main(struct FmPage *p, float b)
         tw = maxw;
         th = tw * FM_TITLE_H / FM_TITLE_W;
     }
-    float bw = fmaxf(tw * 0.66f, 190.0f * b), bh = ((FM_MAIN_N > 5) ? 26.0f : 30.0f) * b;
-    float gap = ((FM_MAIN_N > 5) ? 6.0f : 9.0f) * b, after = 14.0f * b;
+    int rows[FM_MAIN_MAX];
+    const int nrows = fm_main_rows(rows);
+    float bw = fmaxf(tw * 0.66f, 190.0f * b), bh = ((nrows > 5) ? 26.0f : 30.0f) * b;
+    float gap = ((nrows > 5) ? 6.0f : 9.0f) * b, after = 14.0f * b;
     /* the social icons' row under Quit Game (the user, 2026-12-08: "a Discord, Github and Kofi icons") */
     float isz = bh * 1.1f, igap = bh * 0.42f, ibefore = gap * 2.2f;
     /* the version line at the screen's foot on the left, at every UI scale (the user, 2026-12-08: "It needs to always
        be at the bottom no matter the adjustment"); its room is kept clear of the buttons */
     const float vh = 26.0f * b, vres = vh + 4.0f; /* (its canvas: world_ui_front_flush) */
-    const float total = th + after + (float)FM_MAIN_N * bh + (float)(FM_MAIN_N - 1) * gap + ibefore + isz;
+    const float total = th + after + (float)nrows * bh + (float)(nrows - 1) * gap + ibefore + isz;
     const float avail = (s.y1 - s.y0) - 2.0f * m - vres;
     float f = 1.0f;
     if ((total > avail) && (avail > 0.0f))
@@ -374,16 +404,16 @@ static void fm_layout_main(struct FmPage *p, float b)
     p->title.y1 = p->title.y0 + th;
     const float bx0 = (s.x0 + s.x1 - bw) * 0.5f, bx1 = bx0 + bw;
     /* the buttons with the icons' row centred on the screen; never over the title (the sizes above fit it all) */
-    const float block = (float)FM_MAIN_N * bh + (float)(FM_MAIN_N - 1) * gap + ibefore + isz;
+    const float block = (float)nrows * bh + (float)(nrows - 1) * gap + ibefore + isz;
     float y = fmaxf((s.y0 + s.y1 - block) * 0.5f, p->title.y1 + after);
     y = fminf(y, s.y1 - m - vres - block);
     p->version.x0 = s.x0 + fmaxf(6.0f, 4.0f * b);
     p->version.x1 = p->version.x0 + 0.5f * (s.x1 - s.x0);
     p->version.y0 = s.y1 - 0.25f * m - vres;
     p->version.y1 = p->version.y0 + vh;
-    for (int i = 0; i < FM_MAIN_N; i++)
+    for (int i = 0; i < nrows; i++)
     {
-        fm_add(p, FmK_Button, fm_main_ids[i], bx0, y, bx1, y + bh, bh * 0.46f, fm_label(fm_main_ids[i]));
+        fm_add(p, FmK_Button, rows[i], bx0, y, bx1, y + bh, bh * 0.46f, fm_label(rows[i]));
         y += bh + gap;
     }
     static const int icons[3] = {FmI_Discord, FmI_GitHub, FmI_Kofi};
@@ -528,6 +558,8 @@ static void fm_layout_worlds(struct FmPage *p, float b)
 /** Create World: everything centred; what can't be chosen yet greyed. */
 static void fm_layout_create(struct FmPage *p, float b)
 {
+    if (world_rules_screen_is_open())
+        return; /* (the Game Rules screen is over it: no page, its buttons put away) */
     const float head = 34.0f, lab = 17.0f, inh = 28.0f, bh = 28.0f, cbh = 30.0f, note = 20.0f;
     const float ch = head + 12.0f + lab + inh + 10.0f + bh + 8.0f + bh + 12.0f + lab + bh + 8.0f + lab + inh + 10.0f + bh + 16.0f + cbh + note;
     struct FmBox c;
@@ -571,9 +603,10 @@ static void fm_layout_create(struct FmPage *p, float b)
         e->off = starting;
     }
     y += (inh + 10.0f) * u;
-    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x1, y + bh * u, 14.0f * u, "Game Rules");
+    e = fm_add(p, FmK_Button, FmI_Rules, c.x0, y, c.x1, y + bh * u, 14.0f * u,
+        world_game_rules_is_default(world_game_rules_draft()) ? "Game Rules: Default" : "Game Rules: Custom");
     if (e != NULL)
-        e->off = true;
+        e->off = starting;
     y += (bh + 16.0f) * u;
     const float half = (c.x1 - c.x0 - 10.0f * u) * 0.5f;
     e = fm_add(p, FmK_Button, FmI_Create, c.x0, y, c.x0 + half, y + cbh * u, 14.0f * u, fm_label(FmI_Create));
@@ -677,11 +710,20 @@ static void fm_relist(void)
 
 static void fm_open_create(int back)
 {
+    /* (the user, 2026-12-10: "Canceling the "Create New World" screen resets everything so everything is back to
+       default when they click "Create New World" again") */
+    world_rules_screen_close();
+    world_game_rules_draft_reset();
     fm_create_back = back;
     snprintf(fm_name, sizeof(fm_name), "%s", "New World");
     fm_seed[0] = '\0';
     fm_status[0] = '\0';
     frontend_set_state(FeSt_SP_CREATE);
+}
+
+void front_main_open_create_world(void)
+{
+    fm_open_create(FeSt_MAIN_MENU);
 }
 
 static void fm_singleplayer(void)
@@ -889,7 +931,12 @@ static void fm_click(struct GuiButton *gbtn)
             fm_scroll++;
         break;
     case FmI_Create: fm_create(); break;
-    case FmI_Cancel: frontend_set_state(fm_create_back); break;
+    case FmI_Cancel:
+        world_rules_screen_close();
+        world_game_rules_draft_reset();
+        frontend_set_state(fm_create_back);
+        break;
+    case FmI_Rules: world_rules_screen_open(); break;
     case FmI_WorldList: frontend_set_state(FeSt_WORLD_LIST); break;
     case FmI_MpBack: frontend_set_state(FeSt_MAIN_MENU); break;
     case FmI_Discord:
@@ -1083,7 +1130,6 @@ static void fm_place(struct GuiButton *gbtn)
     case FmI_Continue: frontend_continue_game_maintain(gbtn); break;
     case FmI_MapPacks: frontend_mappacks_maintain(gbtn); break;
     case FmI_Load: frontend_main_menu_load_game_maintain(gbtn); break;
-    case FmI_Scores: frontend_main_menu_highscores_maintain(gbtn); break;
 #endif
     default: break;
     }
@@ -1807,6 +1853,7 @@ void front_main_draw(void)
 {
     fm_draws++;
     world_game_menu_test_tick(); /* (KFX_GAME_MENU: its main menu steps) */
+    world_rules_screen_test_tick(); /* (KFX_RULES_SCREEN: Create World's Game Rules) */
     const int page = fm_page_of(frontend_menu_state);
     if (page != FmP_None)
     {
@@ -1860,7 +1907,7 @@ void front_main_shutdown(int state)
     switch (state)
     {
     case FeSt_SP_WORLDS: turn_off_menu(GMnu_FESP_WORLDS); break;
-    case FeSt_SP_CREATE: turn_off_menu(GMnu_FESP_CREATE); break;
+    case FeSt_SP_CREATE: world_rules_screen_close(); turn_off_menu(GMnu_FESP_CREATE); break;
     case FeSt_MP_MENU: turn_off_menu(GMnu_FEMP_MENU); break;
     default: break;
     }
@@ -1954,9 +2001,6 @@ struct GuiButtonInit front_main_buttons[] = {
 #endif
   FM_BTN(fm_click, 0, FmI_Multi, fm_place),
   FM_BTN(fm_click, 0, FmI_Options, fm_place),
-#ifdef KFX_ANDROID
-  FM_BTN(frontend_ldcampaign_change_state, FeSt_HIGH_SCORES, FmI_Scores, fm_place),
-#endif
   FM_BTN(fm_click, 0, FmI_Quit, fm_place),
   FM_BTN(fm_click, 0, FmI_Discord, fm_place),
   FM_BTN(fm_click, 0, FmI_GitHub, fm_place),
@@ -1994,6 +2038,7 @@ static struct GuiButtonInit fm_worlds_buttons[] = {
 static struct GuiButtonInit fm_create_buttons[] = {
   { LbBtnT_EditBox, -3, 0, 0, fm_input_done, NULL, frontend_over_button, FmI_Name, 999, 100, 999, 100, 300, 28, fm_draw, 0, GUIStr_Empty, 0, {.str = fm_name}, sizeof(fm_name) - 1, fm_place },
   { LbBtnT_EditBox, -3, 0, 0, fm_input_done, NULL, frontend_over_button, FmI_Seed, 999, 140, 999, 140, 300, 28, fm_draw, 0, GUIStr_Empty, 0, {.str = fm_seed}, sizeof(fm_seed) - 1, fm_place },
+  FM_BTN(fm_click, 0, FmI_Rules, fm_place),
   FM_BTN(fm_click, 0, FmI_Create, fm_place),
   FM_BTN(fm_click, 0, FmI_Cancel, fm_place),
   FM_END,

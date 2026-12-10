@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <SDL3/SDL.h>
+#include "ek_android_process.h" /* (Android: its own processes behind SDL's names; nothing elsewhere) */
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -55,9 +56,10 @@
 #include "world_rules.h"
 #include "world_ruletest.h"
 #include "world_loading.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
-/** keeperfx.cfg BUILTIN_SERVER (config_keeperfx.c): on by default (Windows and Linux; never on Android) */
+/** keeperfx.cfg BUILTIN_SERVER (config_keeperfx.c): on by default (Windows, Linux, and Android since 2026-12-10) */
 TbBool builtin_server_cfg = true;
 
 #define BS_READY_FILE "builtin_server.ready"
@@ -204,19 +206,26 @@ void builtin_server_direct_turn_came(void)
 
 TbBool builtin_server_wanted(void)
 {
-#ifdef __ANDROID__
-    return false; /* no second process on a phone: single player keeps its own path there */
-#else
+    /* (Android too since 2026-12-10, the user: "Singleplayer needs to be a server just like PC version": the server is
+       the app's libkfxhost.so, ek_android_process.c) */
     const char *env = getenv("KFX_BUILTIN_SERVER");
     if ((env != NULL) && (env[0] != '\0'))
         return (atoi(env) != 0);
-    return builtin_server_cfg;
+#ifdef __ANDROID__
+    if (getenv("KFX_ANDROID_HOST") != NULL)
+        return false; /* (the windowless process itself never starts another) */
+    char host[1024];
+    if (!ek_android_host_exe(host, sizeof(host)))
+        return false; /* (an APK without the program: single player keeps its own path) */
 #endif
+    return builtin_server_cfg;
 }
 
 static TbBool own_exe_path(char *buf, size_t len)
 {
-#ifdef _WIN32
+#ifdef __ANDROID__
+    return ek_android_host_exe(buf, len);
+#elif defined(_WIN32)
     const DWORD n = GetModuleFileNameA(NULL, buf, (DWORD)len);
     return (n > 0) && (n < len);
 #else
@@ -358,6 +367,14 @@ TbBool builtin_server_start(const char *seed, int load_slot)
     {
         args[n++] = "-seed";
         args[n++] = seed;
+    }
+    char rules[2 * sizeof(struct WorldGameRules) + 8];
+    if ((load_slot < 0) && !world_game_rules_is_default(world_game_rules_draft()))
+    {
+        /* (Create World's Game Rules: the new world's own, world_game_rules.c) */
+        world_game_rules_to_text(world_game_rules_draft(), rules, sizeof(rules));
+        args[n++] = "-worldrules";
+        args[n++] = rules;
     }
     args[n] = NULL;
     SDL_Environment *env = server_environment();
@@ -638,6 +655,20 @@ TbBool builtin_server_message_notice(const char *notice)
 #define BS_SAVE_MARK "\x01SV"
 #define BS_SAVED_MARK "\x01SR"
 
+#define BS_SAVE_AUTOSAVE 9999 /* (the slot number that asks for the world's autosave) */
+
+/* The game went into the background (Android: SDL_EVENT_WILL_ENTER_BACKGROUND; its system may stop it and its
+   built-in server there without warning, 2026-12-10): the built-in server autosaves the world. */
+void builtin_server_background(void)
+{
+    if (!builtin_server_playing() || builtin_server_child())
+        return;
+    char buf[PLAYER_MP_MESSAGE_LEN];
+    snprintf(buf, sizeof(buf), BS_SAVE_MARK "%d %s", BS_SAVE_AUTOSAVE, "into the background");
+    send_network_chat_message_at(get_local_user(), buf, -1, -1);
+    SYNCLOG("Built-in server: its game goes into the background: the world's autosave asked for");
+}
+
 TbBool builtin_server_save_ask(int slot, const char *name)
 {
     if (!builtin_server_playing() || (slot < 0) || (name == NULL))
@@ -668,6 +699,14 @@ TbBool builtin_server_save_request(int user, const char *message)
         return true;
     }
     const char *name = message + mark + used;
+    if (slot == BS_SAVE_AUTOSAVE)
+    {
+        /* its game went into the background (a phone): the world's autosave now, as at dawn; no answer (the game
+           may be stopped by its system next, and the player saved nothing themselves) */
+        SYNCLOG("Built-in server: its game asks for the world's autosave (%s)", name);
+        world_autosave("background");
+        return true;
+    }
     world_autosave_finish(); /* (an autosave still being written comes first) */
     SaveManager_LoadCatalogue();
     const TbBool ok = SaveManager_FillSlot(slot, name) && SaveManager_Save(slot);

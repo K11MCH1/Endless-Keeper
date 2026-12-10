@@ -1128,6 +1128,9 @@ long task_dig_room(struct Computer2 *comp, struct ComputerTask *ctask)
     {
         int digger_tasks = dungeon->digger_stack_length;
         if ((digger_tasks > 0) && (comp->dig_stack_size * dungeon->total_area / 100 <= digger_tasks)) {
+            if (world_keeper_ai_trace() && ((get_gameturn() % 200) == 0))
+                SYNCLOG("Room trace: player %d's %s dig waits: digging marks %d, limit %ld", (int)dungeon->owner,
+                    room_code_name(ctask->rkind), digger_tasks, (long)(comp->dig_stack_size * dungeon->total_area / 100));
             return CTaskRet_Unk2;
         }
     }
@@ -1187,6 +1190,143 @@ long task_dig_room(struct Computer2 *comp, struct ComputerTask *ctask)
 /**
  * Counts the slabs which are supposed to be used for room building, and which cannot be used for the building.
  */
+/******************************************************************************/
+/* Endless worlds (the user, 2026-12-10: "The placing should also happen from left to right, exactly like the Campaign
+   does it, and fast. Sometimes it doesn't even finish it completely and leaves the room half, or in several pieces ...
+   Sometimes dug rooms are also left empty and never get filled"): a room task's slabs are the stock spiral's (the same
+   area from the same centre); in a world they are placed row by row, left to right, one a step, a slab that can't take
+   the room skipped (the stock spiral never reached its count then and walked on round the room), and the task ends
+   when none is left. Its digging gets its marks back every WRT_REMARK turns (the keeper brain takes marks off), slabs
+   that can never be dug don't cancel it, and after WRT_RETRIES timeouts the room goes on what is ready instead of the
+   dug ground being left empty. */
+#define WRT_CELLS_MAX 400
+#define WRT_REMARK 600
+#define WRT_RETRIES 3
+#define WRT_IDLE_MAX 250
+static uint8_t wrt_retries[COMPUTER_TASKS_COUNT];
+
+/** The task's slabs (the stock spiral from stl_x, stl_y over area slabs), sorted row by row, left to right. */
+static int wrt_room_cells(MapSubtlCoord stl_x, MapSubtlCoord stl_y, long area, MapSlabCoord *cx, MapSlabCoord *cy)
+{
+    int n = 0, m = 0, imax = 0;
+    long nchecked = 0, guard = 0;
+    area = min(area, (long)WRT_CELLS_MAX);
+    while ((n < area) && (guard++ < 4 * WRT_CELLS_MAX))
+    {
+        if (nchecked & 1)
+            imax++;
+        for (int i = imax; (i > 0) && (n < area); i--)
+        {
+            if ((stl_x >= 0) && (stl_y >= 0) && (stl_x < game.map_subtiles_x) && (stl_y < game.map_subtiles_y))
+            {
+                cx[n] = subtile_slab(stl_x);
+                cy[n] = subtile_slab(stl_y);
+                n++;
+            }
+            stl_x += lookup[m].delta_x;
+            stl_y += lookup[m].delta_y;
+        }
+        m = (m + 1) & 3;
+        nchecked++;
+    }
+    for (int i = 1; i < n; i++)
+    {
+        const MapSlabCoord x = cx[i], y = cy[i];
+        int j = i - 1;
+        while ((j >= 0) && ((cy[j] > y) || ((cy[j] == y) && (cx[j] > x))))
+        {
+            cx[j + 1] = cx[j];
+            cy[j + 1] = cy[j];
+            j--;
+        }
+        cx[j + 1] = x;
+        cy[j + 1] = y;
+    }
+    return n;
+}
+
+/** A slab of the room's area that is dug but can't take it yet (its Imps still claim it), or not dug. */
+static TbBool wrt_slab_waits(PlayerNumber plyr_idx, MapSlabCoord x, MapSlabCoord y, RoomKind rkind)
+{
+    const struct SlabMap *slb = get_slabmap_block(x, y);
+    if (slabmap_block_invalid(slb) || slab_kind_is_bridgeable(slb->kind) || slab_kind_is_indestructible(slb->kind))
+        return false;
+    if (slab_kind_is_room(slb->kind))
+        return false;
+    return ((slb->kind != SlbT_CLAIMED) || (slabmap_owner(slb) != plyr_idx));
+}
+
+/** Its marks back on what is still to dig of the room's area. */
+static int wrt_remark(struct Computer2 *comp, struct ComputerTask *ctask)
+{
+    static MapSlabCoord cx[WRT_CELLS_MAX], cy[WRT_CELLS_MAX];
+    const PlayerNumber plyr_idx = comp->dungeon->owner;
+    const int n = wrt_room_cells(ctask->new_room_pos.x.stl.num, ctask->new_room_pos.y.stl.num, ctask->create_room.area, cx, cy);
+    int marked = 0;
+    for (int i = 0; i < n; i++)
+    {
+        const struct SlabMap *slb = get_slabmap_block(cx[i], cy[i]);
+        if (slabmap_block_invalid(slb) || !((slb->kind == SlbT_EARTH) || (slb->kind == SlbT_TORCHDIRT) || (slb->kind == SlbT_GOLD)))
+            continue;
+        const MapSubtlCoord sx = slab_subtile_center(cx[i]), sy = slab_subtile_center(cy[i]);
+        if (find_from_task_list(plyr_idx, get_subtile_number(sx, sy)) >= 0)
+            continue;
+        if (try_game_action(comp, plyr_idx, GA_MarkDig, 0, sx, sy, 1, 1) > Lb_OK)
+            marked++;
+    }
+    return marked;
+}
+
+/** The room placed row by row, left to right, one slab a step; true once it is finished. */
+static long wrt_place_room(struct Computer2 *comp, struct ComputerTask *ctask, RoomKind rkind)
+{
+    static MapSlabCoord cx[WRT_CELLS_MAX], cy[WRT_CELLS_MAX];
+    struct Dungeon *dungeon = comp->dungeon;
+    const PlayerNumber plyr_idx = dungeon->owner;
+    const int n = wrt_room_cells(ctask->new_room_pos.x.stl.num, ctask->new_room_pos.y.stl.num, ctask->create_room.area, cx, cy);
+    int waiting = 0, done = 0;
+    for (int i = 0; i < n; i++)
+    {
+        const struct SlabMap *slb = get_slabmap_block(cx[i], cy[i]);
+        if (slabmap_block_invalid(slb))
+            continue;
+        if ((slb->room_index > 0) && (slabmap_owner(slb) == plyr_idx) && (room_get(slb->room_index)->kind == rkind))
+        {
+            done++;
+            continue;
+        }
+        const MapSubtlCoord sx = slab_subtile_center(cx[i]), sy = slab_subtile_center(cy[i]);
+        if (player_can_sell_trap_on_slab(plyr_idx, cx[i], cy[i]))
+            try_game_action(comp, plyr_idx, GA_SellTrap, 0, sx, sy, 1, 0);
+        if (can_build_room_at_slab(plyr_idx, rkind, cx[i], cy[i]))
+        {
+            if (try_game_action(comp, plyr_idx, GA_PlaceRoom, 0, sx, sy, 1, rkind) > Lb_OK)
+            {
+                ctask->dig.room.slabs_processed = 0; /* (the steps it has waited since) */
+                if (world_keeper_ai_trace())
+                    SYNCLOG("Room trace: player %d places %s slab %d of %d at (%d,%d)", (int)plyr_idx, room_code_name(rkind),
+                        done + 1, n, (int)cx[i], (int)cy[i]);
+                return CTaskRet_Unk0;
+            }
+            waiting++; /* (its gold, or the game said no this step) */
+            continue;
+        }
+        if (wrt_slab_waits(plyr_idx, cx[i], cy[i], rkind))
+            waiting++;
+    }
+    if ((waiting > 0) && (ctask->dig.room.slabs_processed++ < WRT_IDLE_MAX))
+    {
+        if (((ctask->dig.room.slabs_processed % 50) == 1) && (wrt_remark(comp, ctask) > 0) && world_keeper_ai_trace())
+            SYNCLOG("Room trace: player %d's %s: digging marks back on its area", (int)plyr_idx, room_code_name(rkind));
+        return CTaskRet_Unk0;
+    }
+    if (world_keeper_ai_trace() || (waiting > 0))
+        SYNCLOG("Room trace: player %d's %s finished: %d of %d slabs%s", (int)plyr_idx, room_code_name(rkind), done, n,
+            (waiting > 0) ? " (the rest never got ready)" : "");
+    shut_down_task_process(comp, ctask);
+    return CTaskRet_Unk1;
+}
+
 void count_slabs_where_room_cannot_be_built(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y, RoomKind rkind, long slabs_num, int32_t *waiting_slabs, int32_t *wrong_slabs)
 {
     SlabKind room_slbkind;
@@ -1248,6 +1388,28 @@ void count_slabs_where_room_cannot_be_built(PlayerNumber plyr_idx, MapSubtlCoord
 long task_check_room_dug(struct Computer2 *comp, struct ComputerTask *ctask)
 {
     SYNCDBG(9,"Starting");
+    const long ti = (long)(ctask - &game.computer_task[0]);
+    const TbBool world = world_mode_active() && (ti >= 0) && (ti < COMPUTER_TASKS_COUNT);
+    if (world && (get_gameturn() - ctask->created_turn > COMPUTER_DIG_ROOM_TIMEOUT))
+    {
+        /* (a world: its marks back and more time, then the room on what is ready: never dug ground left empty) */
+        if (wrt_retries[ti] < WRT_RETRIES)
+        {
+            wrt_retries[ti]++;
+            ctask->created_turn = get_gameturn();
+            const int marked = wrt_remark(comp, ctask);
+            SYNCLOG("Room trace: player %d's %s isn't dug in time: %d digging marks back, waits again (%d of %d)",
+                (int)comp->dungeon->owner, room_code_name(ctask->create_room.kind), marked, (int)wrt_retries[ti], WRT_RETRIES);
+            return CTaskRet_Unk0;
+        }
+        wrt_retries[ti] = 0;
+        SYNCLOG("Room trace: player %d's %s isn't dug after %d waits: placed on what is ready", (int)comp->dungeon->owner,
+            room_code_name(ctask->create_room.kind), WRT_RETRIES);
+        ctask->ttype = CTT_PlaceRoom;
+        setup_computer_dig_room(&ctask->dig, &ctask->new_room_pos, ctask->create_room.area);
+        ctask->dig.room.slabs_processed = WRT_IDLE_MAX; /* (no waiting for the rest) */
+        return CTaskRet_Unk1;
+    }
     if (get_gameturn() - ctask->created_turn > COMPUTER_DIG_ROOM_TIMEOUT) {
         WARNLOG("Task %s couldn't be completed in reasonable time, reset",computer_task_code_name(ctask->ttype));
         restart_task_process(comp, ctask);
@@ -1258,12 +1420,20 @@ long task_check_room_dug(struct Computer2 *comp, struct ComputerTask *ctask)
     waiting_slabs = 0; wrong_slabs = 0;
     count_slabs_where_room_cannot_be_built(comp->dungeon->owner, ctask->new_room_pos.x.stl.num, ctask->new_room_pos.y.stl.num,
         ctask->create_room.kind, ctask->create_room.area, &waiting_slabs, &wrong_slabs);
+    if (world && (waiting_slabs > 0) && ((get_gameturn() - ctask->created_turn) % WRT_REMARK == WRT_REMARK - 1))
+        wrt_remark(comp, ctask); /* (marks the keeper brain took off) */
+    if (world && (wrong_slabs > 0) && (wrong_slabs < ctask->create_room.area))
+        wrong_slabs = 0; /* (a world: a slab that can't take the room is left out, the rest built) */
     if (wrong_slabs > 0) {
         WARNLOG("Task %s couldn't be completed as %d wrong slabs are in destination area, reset",computer_task_code_name(ctask->ttype),(int)wrong_slabs);
         restart_task_process(comp, ctask);
         return CTaskRet_Unk0;
     }
     if (waiting_slabs > 0) {
+        if (world_keeper_ai_trace() && ((get_gameturn() % 200) == 0))
+            SYNCLOG("Room trace: player %d's %s waits for %d of %d slabs (task age %ld)", (int)comp->dungeon->owner,
+                room_code_name(ctask->create_room.kind), (int)waiting_slabs, (int)ctask->create_room.area,
+                (long)(get_gameturn() - ctask->created_turn));
         SYNCDBG(9,"The %d/%d tiles around %d,%d are not ready to place room",(int)wrong_slabs,
             (int)ctask->create_room.area, (int)ctask->new_room_pos.x.stl.num, (int)ctask->new_room_pos.y.stl.num);
         return CTaskRet_Unk4;
@@ -1276,6 +1446,11 @@ long task_check_room_dug(struct Computer2 *comp, struct ComputerTask *ctask)
     }
     ctask->ttype = CTT_PlaceRoom;
     setup_computer_dig_room(&ctask->dig, &ctask->new_room_pos, ctask->create_room.area);
+    if (world)
+    {
+        wrt_retries[ti] = 0;
+        ctask->dig.room.slabs_processed = 0;
+    }
     return CTaskRet_Unk1;
 }
 
@@ -1317,6 +1492,8 @@ long task_place_room(struct Computer2 *comp, struct ComputerTask *ctask)
         shut_down_task_process(comp, ctask);
         return CTaskRet_Unk1;
     }
+    if (world_mode_active())
+        return wrt_place_room(comp, ctask, rkind);
     MapSubtlCoord stl_x = ctask->dig.pos_begin.x.stl.num;
     MapSubtlCoord stl_y = ctask->dig.pos_begin.y.stl.num;
     if (ctask->dig.action_success_flag == 1) // this check might be unneeded, can't see when action_success_flag != 1

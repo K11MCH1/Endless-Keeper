@@ -81,6 +81,7 @@
 #include "front_main.h"
 #include "world_attract.h"
 #include "world_loading.h"
+#include "world_curtain.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1220,7 +1221,12 @@ static TbBool wait_at_frontend(void)
 
       if (fade_palette_in)
       {
-        fade_in();
+        /* endless (2026-12-10): under the menus' loading picture no fade: its frames show the bare screen under the
+           picture, brightening for a fifth of a second (a brown blink, back from a world on a phone) */
+        if (front_main_holding())
+            RendererPaletteSet(frontend_palette);
+        else
+            fade_in();
         fade_palette_in = 0;
       } else {
         if (is_feature_on(Ft_DeltaTime) == true && should_use_delta_time_on_menu()) {
@@ -1444,8 +1450,14 @@ void game_loop(void)
       local_state.fast_forward = 0;
       keeper_gameplay_loop();
       set_pointer_graphic_none();
-      RendererClearScreen(0);
-      RendererPresentFrame();
+      /* endless (2026-12-10): back to the menus: the loading picture from here to the menus' loading screen (it was a
+         black frame, the picture for a frame, black again for the menus' setup, then the picture: a blink, seen on a
+         phone's recording) */
+      if (exit_keeper || !front_main_modern() || !world_curtain_picture_show())
+      {
+          RendererClearScreen(0);
+          RendererPresentFrame();
+      }
       stop_atmos_sounds();
       stop_music(true);
       stop_streamed_samples();

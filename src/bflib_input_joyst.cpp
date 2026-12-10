@@ -7,6 +7,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include <cstdlib>
 #include "bflib_joyst.h"
 #include "bflib_inputctrl.h"
 #include "bflib_keybrd.h"
@@ -187,6 +188,12 @@ void controller_rumble(long ms)
 
 void init_controller_input()
 {
+#ifdef __ANDROID__
+    /* Endless Keeper (2026-12-10): the game's windowless second process on a phone (android/kfxhost.c: the built-in
+       server, the menu's background) has no Java, which SDL's gamepads need there; it has no use for them either */
+    if (getenv("KFX_ANDROID_HOST") != NULL)
+        return;
+#endif
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         ERRORLOG("SDL gamepad init: %s", SDL_GetError());
         return;

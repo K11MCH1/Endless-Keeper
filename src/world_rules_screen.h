@@ -1,0 +1,33 @@
+/******************************************************************************/
+// Endless Keeper - Create World's Game Rules screen
+/******************************************************************************/
+/** @file world_rules_screen.h
+ *     The Game Rules screen of the main menu's Create World (2026-12-10): tabs General, World, Creatures, and the
+ *     Rooms, Spells, Doors & Traps page (tabs Rooms, Spells, Doors, Traps). It edits Create World's draft
+ *     (world_game_rules_draft, world_game_rules.c).
+ */
+/******************************************************************************/
+#ifndef WORLD_RULES_SCREEN_H
+#define WORLD_RULES_SCREEN_H
+
+#include "bflib_basics.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Opens it over Create World (its page hides meanwhile). */
+void world_rules_screen_open(void);
+void world_rules_screen_close(void);
+TbBool world_rules_screen_is_open(void);
+/** Each frame in the frontend (after the main menu's pages): drawn while it is open. */
+void world_rules_screen_draw(void);
+/** The frontend's input while it is open (true: it took it). */
+TbBool world_rules_screen_input(void);
+/** Test hook KFX_RULES_SCREEN (docs/test-settings.md): its steps, from the main menu's drawing. */
+void world_rules_screen_test_tick(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

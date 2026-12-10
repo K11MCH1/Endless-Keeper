@@ -37,6 +37,7 @@
 #include "world_expedition.h"
 #include "world_reaper.h"
 #include "world_keeper_ai.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 /* The Day of Rest notice; a joined keeper gets it from the server as this coded notice (not chat) */
@@ -848,6 +849,7 @@ void world_pentagram_xp(PlayerNumber plyr_idx, enum WpgXpKind kind, long base, i
         s->xp_day_done = (uint16_t)min(65535L, (long)s->xp_day_done + full);
         xp = full + (xp - full) / 4;
     }
+    xp = world_rules_player_xp(plyr_idx, xp); /* the world's Game Rules' Player EXP (2026-12-10) */
     if (xp <= 0)
         return;
     SYNCLOG("World: player %d earns %ld XP (kind %d, base %ld)", (int)plyr_idx, xp, (int)kind, base);

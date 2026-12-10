@@ -40,6 +40,7 @@
 #include <SDL3/SDL.h>
 #include "kfx/renderer/RendererManager.h" // RendererPhysicalWidth
 #include "world_attract.h"
+#include "builtin_server.h"
 #include "ui_safe_area.h"
 #include "post_inc.h"
 
@@ -553,6 +554,28 @@ static void process_event(const SDL_Event *ev)
 TbBool LbPollInputs(void)
 {
     SDL_Event ev;
+#ifdef __ANDROID__
+    /* Endless Keeper (2026-12-10): the game's windowless second process on a phone (android/kfxhost.c) has no Java,
+       whose lifecycle semaphore SDL's Android event pump waits on: without it the pump spins for ever (SDL takes a
+       missing semaphore as signalled). That process takes no input: no events are read there. */
+    static int headless = -1;
+    if (headless < 0)
+        headless = (getenv("KFX_ANDROID_HOST") != NULL) ? 1 : 0;
+    if (headless)
+        return (lbUserQuit < 1);
+    /* a phone going into the background: the world saved before its system may stop the game (and its built-in
+       server with it). An event watch, as SDL asks: the game blocks as soon as the event is queued (2026-12-10). */
+    static bool watching = false;
+    if (!watching)
+    {
+        watching = true;
+        SDL_AddEventWatch([](void *, SDL_Event *e) -> bool {
+            if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND)
+                builtin_server_background();
+            return true;
+        }, NULL);
+    }
+#endif
     //process events until event queue is empty
     while (SDL_PollEvent(&ev)) {
         process_event(&ev);

@@ -72,6 +72,7 @@
 #include "power_hand.h"
 #include "gui_parchment.h"
 #include "world_pentagram.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 static int al_reach = 200;           /* slabs from a fortress's middle its bell hears */
@@ -240,6 +241,8 @@ void world_alarm_gold_mined(const struct Thing *creatng, MapSubtlCoord stl_x, Ma
 {
     if (!world_mode_active() || !thing_exists(creatng) || (gold <= 0))
         return;
+    if (!world_rules_alarm_bells())
+        return; /* (the world's Game Rules: the bells stay silent, 2026-12-10) */
     al_read_test();
     const PlayerNumber p = creatng->owner;
     if ((p >= PLAYERS_MAX) || !world_player_is_human(p) || world_caretaker_active(p) || world_coop_seat_away(p))

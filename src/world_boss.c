@@ -161,6 +161,7 @@
 #include "world_pentagram.h"
 #include "replay.h"
 #include "world_rules.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #define WB_EVERY_DEFAULT (24L * 60 * 60 * 20)  /* turns between two fights: 24 hours of game time */
@@ -301,11 +302,14 @@ static long wb_every_turns(void)
     if (wb_every < 0)
     {
         const char *v = getenv("KFX_WORLD_BOSSEVERY");
-        wb_every = ((v != NULL) && (atol(v) > 0)) ? atol(v) : WB_EVERY_DEFAULT;
+        wb_every = ((v != NULL) && (atol(v) > 0)) ? atol(v) : 0;
         if (v != NULL)
             SYNCLOG("World boss test: a fight every %ld turns", wb_every);
     }
-    return wb_every;
+    if (wb_every > 0)
+        return wb_every;
+    /* (WB_EVERY_DEFAULT is Endless Keeper's; a world's Game Rules may have another, 2026-12-10) */
+    return max(1L, WB_EVERY_DEFAULT / 100 * world_rules_boss_pct());
 }
 
 /** The countdown to the next fight runs in real time (the user, 2026-11-28: "it should be real time"): its end is a
@@ -2719,6 +2723,15 @@ void world_boss_turn(void)
 {
     if (!world_mode_active())
         return;
+    if ((world_rules_boss_pct() <= 0) && (wb_every <= 0) && (getenv("KFX_WORLD_BOSSEVERY") == NULL) &&
+        (game.world_boss_phase == WBP_Waiting))
+    {
+        /* the world's Game Rules: no World Boss (2026-12-10); no countdown, no strip under the dial */
+        game.world_boss_until = 0;
+        wb_due_utc = 0;
+        wb_due_turn = 0;
+        return;
+    }
     wb_knock_test();
     wb_team_test();
     wb_payday_test();

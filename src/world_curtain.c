@@ -237,6 +237,19 @@ TbBool world_curtain_picture_frame(void)
     return true;
 }
 
+TbBool world_curtain_picture_show(void)
+{
+    if (!RendererIsGPUBackend() || !curtain_load())
+        return false;
+    start_picture_shown = true;
+    if (!world_curtain_picture_frame())
+    {
+        start_picture_shown = false;
+        return false;
+    }
+    return true;
+}
+
 static void curtain_free(void)
 {
     free(curtain_img);

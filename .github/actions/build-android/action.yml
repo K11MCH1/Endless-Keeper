@@ -61,6 +61,10 @@ runs:
           --native android/native --skip-seams 29 --extra-seams android/kit/seams-5593.json --ndk "$ANDROID_NDK"
         mkdir -p "$RUNNER_TEMP/ek-native"
         cp android/prebuilt/arm64-v8a/*.so "$RUNNER_TEMP/ek-engine/libkeeperfx.so" "$RUNNER_TEMP/ek-native/"
+        # the built-in server's and the menu scenery's process (single player runs on a built-in server, as on the
+        # PC): a small program packed as a library so Android installs it executable beside the engine
+        "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=aarch64-linux-android33 -O2 -fPIE -pie \
+          -Wall -Wextra -Werror android/host/kfxhost.c -o "$RUNNER_TEMP/ek-native/libkfxhost.so" -ldl -llog
         major=$(sed -n 's/^VER_MAJOR=//p' version.mk); minor=$(sed -n 's/^VER_MINOR=//p' version.mk)
         rel=$(sed -n 's/^VER_RELEASE=//p' version.mk)
         echo "KFX_VERSION=$major.$minor.$rel.$build" >> "$GITHUB_ENV"

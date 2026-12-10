@@ -22,7 +22,7 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
-#elif !defined(__ANDROID__)
+#else
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -74,7 +74,7 @@ static struct AttractShared *shared = NULL;
 static unsigned char *pictures = NULL;
 #ifdef _WIN32
 static HANDLE launcher_process = NULL;
-#elif !defined(__ANDROID__)
+#else
 static pid_t launcher_pid = 0;
 #endif
 
@@ -202,8 +202,32 @@ void world_attract_configure(const char *shared_name)
     pictures = (unsigned char *)(shared + 1);
     launcher_pid = (pid_t)shared->launcher_pid;
 #else
-    (void)shared_name;
-    return;
+    /* (2026-12-10) Android: the game's main menu made the memory with memfd_create and left it open for this copy
+       (android/kfxhost.c); its number is the name: "fd:<n>" (front_scenery.c) */
+    const int fd = (strncmp(shared_name, "fd:", 3) == 0) ? atoi(shared_name + 3) : -1;
+    struct stat st;
+    memset(&st, 0, sizeof(st));
+    void *mem = MAP_FAILED;
+    if ((fd > 2) && (fstat(fd, &st) == 0) && (st.st_size >= (off_t)sizeof(struct AttractShared)))
+        mem = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (fd > 2)
+        close(fd);
+    if (mem == MAP_FAILED)
+    {
+        WARNLOG("Attract: no shared memory %s", shared_name);
+        return;
+    }
+    shared = (struct AttractShared *)mem;
+    if ((shared->magic != ATTRACT_MAGIC) || (shared->capacity < 64 * 64 * 4) ||
+        ((uint64_t)st.st_size < (uint64_t)sizeof(struct AttractShared) + 2ull * shared->capacity))
+    {
+        WARNLOG("Attract: the shared memory %s isn't the game's", shared_name);
+        munmap(mem, (size_t)st.st_size);
+        shared = NULL;
+        return;
+    }
+    pictures = (unsigned char *)(shared + 1);
+    launcher_pid = (pid_t)shared->launcher_pid;
 #endif
     scenery_on = (shared->mode == ATTRACT_MODE_SCENERY);
     attract_on = true;
@@ -1798,7 +1822,7 @@ void world_attract_turn(void)
     /* the launcher has gone (or started the real game and closed this one's memory): so does this */
     if ((launcher_process != NULL) && ((game.play_gameturn % 20) == 0) && (WaitForSingleObject(launcher_process, 0) == WAIT_OBJECT_0))
         TerminateProcess(GetCurrentProcess(), 0);
-#elif !defined(__ANDROID__)
+#else
     /* (the host's process is gone. _exit, as TerminateProcess: no exit handlers while the renderer's threads run) */
     if ((launcher_pid > 0) && ((game.play_gameturn % 20) == 0) && (kill(launcher_pid, 0) == -1) && (errno == ESRCH))
         _exit(0);
@@ -1813,7 +1837,7 @@ void world_attract_turn(void)
 #ifdef _WIN32
         if (game.play_gameturn > 200)
             TerminateProcess(GetCurrentProcess(), 0);
-#elif !defined(__ANDROID__)
+#else
         if (game.play_gameturn > 200)
             _exit(0);
 #endif

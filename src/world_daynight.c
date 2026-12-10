@@ -33,6 +33,7 @@
 #include "world_attract.h"
 #include "world_daynight_art.h"
 #include "world_stream.h"
+#include "world_game_rules.h"
 #include "world_threat.h"
 #include "gui_draw.h"
 #include "custom_sprites.h"
@@ -112,11 +113,20 @@
 #define DN_DAY_TURNS_DEFAULT   (12 * 60 * 20)
 #define DN_NIGHT_TURNS_DEFAULT (8 * 60 * 20)
 
-static GameTurnDelta dn_day_turns = DN_DAY_TURNS_DEFAULT;
-static GameTurnDelta dn_night_turns = DN_NIGHT_TURNS_DEFAULT;
+/* the lengths: the world's Game Rules' day length (2026-12-10, world_game_rules.c), or the test hook's */
+static GameTurnDelta dn_test_day_turns = 0, dn_test_night_turns = 0; /* (0: no test lengths) */
+static GameTurnDelta dn_length(TbBool day)
+{
+    if (dn_test_day_turns > 0)
+        return day ? dn_test_day_turns : dn_test_night_turns;
+    return (GameTurnDelta)((long)(day ? DN_DAY_TURNS_DEFAULT : DN_NIGHT_TURNS_DEFAULT) * world_rules_day_pct() / 100);
+}
+#define dn_day_turns dn_length(true)
+#define dn_night_turns dn_length(false)
 /* each possible raid of a day happens with this chance, in percent (KFX_WORLD_RAIDCHANCE changes it for tests) */
-#define DN_RAID_CHANCE 50
-static int dn_raid_chance = DN_RAID_CHANCE;
+#define DN_RAID_CHANCE 50 /* (Endless Keeper's; a world's Game Rules may have another: world_rules_raid_chance) */
+static int dn_test_raid_chance = -1; /* (-1: no test chance) */
+#define dn_raid_chance ((dn_test_raid_chance >= 0) ? dn_test_raid_chance : world_rules_raid_chance())
 /** Set on the first turn of each day after the first: autosave once the turn is over. */
 static TbBool dn_dawn_save;
 
@@ -131,14 +141,14 @@ static void dn_read_lengths(void)
     long d = 0, n = 0;
     if ((e != NULL) && (sscanf(e, "%ld,%ld", &d, &n) == 2) && (d > 0) && (n > 0))
     {
-        dn_day_turns = d;
-        dn_night_turns = n;
+        dn_test_day_turns = d;
+        dn_test_night_turns = n;
         SYNCLOG("World: test day/night lengths %ld and %ld turns", d, n);
     }
     const char *c = getenv("KFX_WORLD_RAIDCHANCE");
     if ((c != NULL) && (atoi(c) >= 0) && (atoi(c) <= 100))
     {
-        dn_raid_chance = atoi(c);
+        dn_test_raid_chance = atoi(c);
         SYNCLOG("World: test raid chance %d%%", dn_raid_chance);
     }
 }
@@ -174,14 +184,16 @@ TbBool world_safe_day(void)
 /** Is that world day a safe day (every third)? */
 static TbBool dn_safe_day_at(long day)
 {
-    static long every = -2;
-    if (every == -2)
+    static long tested = -2;
+    if (tested == -2)
     {
         const char *v = getenv("KFX_WORLD_SAFEEVERY");
-        every = (v != NULL) ? max(0L, atol(v)) : DN_SAFE_EVERY;
+        tested = (v != NULL) ? max(0L, atol(v)) : -1;
         if (v != NULL)
-            SYNCLOG("World: test switch KFX_WORLD_SAFEEVERY=%ld", every);
+            SYNCLOG("World: test switch KFX_WORLD_SAFEEVERY=%ld", tested);
     }
+    /* (DN_SAFE_EVERY is Endless Keeper's; a world's Game Rules may have another, 2026-12-10) */
+    const long every = (tested >= 0) ? tested : (long)world_rules_safe_every();
     if ((every <= 0) || !world_mode_active())
         return false;
     return (day % every) == 0;
@@ -2866,15 +2878,16 @@ kfx_rewindable static uint8_t dn_siege_mark[PLAYERS_MAX];
 
 static long dn_siege_every(void)
 {
-    static long every = -2;
-    if (every == -2)
+    static long tested = -2;
+    if (tested == -2)
     {
         const char *v = getenv("KFX_WORLD_SIEGEEVERY"); /* test switch: a Siege every n days of a dungeon (0: never) */
-        every = (v != NULL) ? max(0L, atol(v)) : DN_SIEGE_EVERY;
+        tested = (v != NULL) ? max(0L, atol(v)) : -1;
         if (v != NULL)
-            SYNCLOG("World: test switch KFX_WORLD_SIEGEEVERY=%ld", every);
+            SYNCLOG("World: test switch KFX_WORLD_SIEGEEVERY=%ld", tested);
     }
-    return every;
+    /* (DN_SIEGE_EVERY is Endless Keeper's; a world's Game Rules may have another, 2026-12-10) */
+    return (tested >= 0) ? tested : (long)world_rules_siege_every();
 }
 
 /** Is that day of a dungeon's own a Siege's day? */

@@ -374,7 +374,10 @@ static void seat_spectator(NetUserId spectator_id, NetUserId player_id)
     PlayerNumber plyr_idx = get_user_state(player_id)->reconnect_player_id;
     NETLOG("Spectator %d takes over player %d as user %d", spectator_id, plyr_idx, player_id);
     netstate.users[spectator_id].spectator_icon = 0;
-    send_spectator_notice(spectator_id, SpectatorNotice_BecamePlayer, ALL_NET_CONNECTIONS_MASK);
+    /* (not a single player's own game joining its built-in server: nobody else is there to be told, and the player
+       was told "<own name> has joined the game", 2026-12-10) */
+    if (!builtin_server_child() || (builtin_server_owner_user() >= 0))
+        send_spectator_notice(spectator_id, SpectatorNotice_BecamePlayer, ALL_NET_CONNECTIONS_MASK);
     struct NetUser *player = &netstate.users[player_id];
     *player = netstate.users[spectator_id];
     player->id = player_id;

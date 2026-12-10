@@ -57,6 +57,10 @@ TbBool world_curtain_picture_shown(void);
 void world_curtain_picture_gone(void);
 /** A frame of its own with the whole loading picture, when world_curtain_picture_shown. */
 TbBool world_curtain_picture_frame(void);
+/** A world left for the menus (2026-12-10): the loading picture shown now and kept (the screen mode set and the menus'
+ *  first frames draw it, not black) until the menus' loading screen takes over. False: not shown (no GPU renderer,
+ *  no picture). */
+TbBool world_curtain_picture_show(void);
 
 #define WORLD_CURTAIN_MAX_TURNS (20 * 20)
 #define WORLD_CURTAIN_MAX_MS 30000

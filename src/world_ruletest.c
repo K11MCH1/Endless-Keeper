@@ -59,6 +59,8 @@
 #include "world_siege_roles.h"
 #include "local_camera.h"
 #include "world_stream.h"
+#include "world_game_rules.h"
+#include "world_progress.h"
 #include "world_threat.h"
 #include "world_wild.h"
 #include "world_workshop.h"
@@ -2411,6 +2413,100 @@ static void rt_siegeroles_server(void)
     }
 }
 
+/******************************************************************************/
+/* gamerules (2026-12-10): a world made through Create World's Game Rules screen (the player's game sets them with
+   KFX_RULES_SCREEN and clicks Create World) plays by them on its built-in server */
+
+#define RT_GR_AT 300            /* the checks of what the world took (after the kit) */
+#define RT_GR_HUNGER 1500       /* a creature's hunger looked at again this many turns later */
+static struct { TbBool started, done; ThingIndex crt; long hunger0; } rgr;
+
+static TbBool rgr_room(PlayerNumber h, const char *name, int *buildable, int *researchable)
+{
+    const struct Dungeon *dungeon = get_players_num_dungeon(h);
+    const long id = get_id(room_desc, name);
+    if (dungeon_invalid(dungeon) || (id <= 0))
+        return false;
+    *buildable = dungeon->room_buildable[id] & 1;
+    *researchable = dungeon->room_resrchable[id] != 0;
+    return true;
+}
+
+static void rt_gamerules_server(void)
+{
+    const PlayerNumber h = rt_human();
+    MapSlabCoord hx, hy;
+    if ((h < 0) || !rt_heart_slab(h, &hx, &hy) || rgr.done)
+        return;
+    const long t = (long)game.play_gameturn;
+    if (!rgr.started && (t >= RT_GR_AT))
+    {
+        rgr.started = true;
+        /* the choices the screen made: Gold x4, Player EXP -x4, Long days, raids Off, Wild Packs Off, World Bosses Off,
+           seasons Off, walls Both; Hunger Disabled, Creatures EXP x6; Vampires 2, Skeletons no limit */
+        const int want[WgrR_Count] = {2, 2, 0, 2, 0, 0, 0, 3, 1, 7, 3, 0, 8};
+        char got[96];
+        size_t n = 0;
+        TbBool same = true;
+        for (int r = 0; r < WgrR_Count; r++)
+        {
+            n += (size_t)snprintf(got + n, sizeof(got) - n, "%d", world_game_rule(r));
+            same = same && (world_game_rule(r) == want[r]);
+        }
+        rt_check("rules_taken", same, "the world's rules %s (want 2202000317308)", got);
+        rt_value("rules", "%s", got);
+        rt_check("day_length", world_day_turns() == 2L * (12 + 8) * 60 * 20, "a day and its night last %ld turns (Long: %d)",
+            world_day_turns(), 2 * (12 + 8) * 60 * 20);
+        rt_check("gains_scaled", (world_rules_gold(h, 100) == 400) && (world_rules_player_xp(h, 100) == 25) &&
+            (world_rules_train_xp(h, 100) == 600), "100 gold mined gives %ld, 100 XP %ld, 100 training XP %ld (x4, -x4, x6)",
+            world_rules_gold(h, 100), world_rules_player_xp(h, 100), world_rules_train_xp(h, 100));
+        rt_check("off_systems", (world_rules_raid_chance() == 0) && !world_rules_wild_packs() && !world_rules_seasons() &&
+            (game.world_boss_until == 0) && world_rules_raid_walls() && world_rules_beetle_walls(),
+            "raid chance %d, wild packs %d, seasons %d, the boss countdown %lu, walls %d/%d", world_rules_raid_chance(),
+            (int)world_rules_wild_packs(), (int)world_rules_seasons(), (unsigned long)game.world_boss_until,
+            (int)world_rules_raid_walls(), (int)world_rules_beetle_walls());
+        rt_check("risen_limits", (world_rules_risen_cap(0) == 2) && (world_rules_risen_cap(1) == -1) && (world_rules_risen_cap(2) == 4),
+            "Vampires %d, Skeletons %d, Ghosts %d (want 2, -1 no limit, 4)", world_rules_risen_cap(0), world_rules_risen_cap(1),
+            world_rules_risen_cap(2));
+        int wb = 0, wr = 0, tb = 0, tr = 0, lb = 0, lr = 0;
+        const TbBool rooms = rgr_room(h, "WORKSHOP", &wb, &wr) && rgr_room(h, "TRAINING", &tb, &tr) &&
+            rgr_room(h, "RESEARCH", &lb, &lr);
+        const struct Dungeon *dungeon = get_players_num_dungeon(h);
+        const long sight = get_id(power_desc, "POWER_SIGHT"), tunn = get_id(power_desc, "POWER_TUNNELLER");
+        const TbBool sight_had = (sight > 0) && (dungeon->magic_level[sight] > 0);
+        const long scav = get_id(room_desc, "SCAVENGER");
+        rt_check("items", rooms && !wb && !wr && !tb && tr && lb && sight_had && !world_progress_room_banned((RoomKind)scav) &&
+            !world_progress_power_banned((PowerKind)tunn) && world_progress_power_banned((PowerKind)get_id(power_desc, "POWER_ARMAGEDDON")),
+            "Workshop %d/%d (off), Training %d/%d (researchable), Library %d/%d (unlocked), Sight of Evil %d (unlocked), the "
+            "Scavenger Room banned %d (switched on), Tunneller banned %d (switched on), Armageddon banned %d",
+            wb, wr, tb, tr, lb, lr, (int)sight_had, (int)world_progress_room_banned((RoomKind)scav),
+            (int)world_progress_power_banned((PowerKind)tunn),
+            (int)world_progress_power_banned((PowerKind)get_id(power_desc, "POWER_ARMAGEDDON")));
+        rt_check("saved_with_world", world_game_rules_save_size() > 0, "the world's save carries its rules (%u bytes)",
+            (unsigned)world_game_rules_save_size());
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 2));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        struct Thing *c = create_creature(&pos, (ThingModel)get_id(creature_desc, "TROLL"), h);
+        if (!thing_is_invalid(c))
+        {
+            rgr.crt = c->index;
+            rgr.hunger0 = (long)creature_control_get_from_thing(c)->hunger_level;
+        }
+        return;
+    }
+    if (rgr.started && (t >= RT_GR_AT + RT_GR_HUNGER))
+    {
+        const struct Thing *c = thing_get(rgr.crt);
+        const long hl = thing_exists(c) ? (long)creature_control_get_from_thing(c)->hunger_level : -1;
+        rt_check("no_hunger", thing_exists(c) && (hl <= rgr.hunger0), "a Troll's hunger %ld after %d turns (was %ld; Disabled)",
+            hl, RT_GR_HUNGER, rgr.hunger0);
+        rgr.done = true;
+        rt_done();
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
     {"raids", rt_raids_server, rt_raids_client, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
@@ -2430,6 +2526,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"keepers", rt_keepers_server, NULL, NULL},
     {"assist", NULL, rt_assist_client, NULL},
     {"owner", NULL, NULL, NULL}, /* (pause and speed: KFX_BUILTIN_TEST's own lines, read by the runner) */
+    {"gamerules", rt_gamerules_server, NULL, NULL},
 };
 
 static const struct RtScenario *rt_scen(void)

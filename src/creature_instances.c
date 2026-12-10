@@ -66,6 +66,7 @@
 #include "world_pentagram_hooks.h"
 #include "world_boss_roles.h"
 #include "world_siege_roles.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -684,9 +685,12 @@ long instf_dig(struct Thing *creatng, int32_t *param)
     }
     long dig_damage = calculate_damage_did_to_slab_with_single_hit(creatng, slb);
     dig_damage = world_pentagram_dig_damage(creatng, stl_x, stl_y, (taskkind == SDDigTask_MineGold), dig_damage); /* endless: the Pentagram */
-    if ((slb->health > dig_damage) || slab_kind_is_indestructible(slb->kind))
+    /* endless (2026-12-10): a world's Game Rules' Unlimited gold - gold seams never run out, as gems don't */
+    const TbBool endless_seam = (taskkind == SDDigTask_MineGold) && world_rules_gold_unlimited(creatng->owner) &&
+        (slb->health > 0);
+    if ((slb->health > dig_damage) || slab_kind_is_indestructible(slb->kind) || endless_seam)
     {
-        if (!slab_kind_is_indestructible(slb->kind))
+        if (!slab_kind_is_indestructible(slb->kind) && !endless_seam)
             slb->health -= dig_damage;
         struct ShotConfigStats* shotst = get_shot_model_stats(ShM_Dig);
         thing_play_sample(creatng, shotst->dig.sndsample_idx + SOUND_RANDOM(shotst->dig.sndsample_range), NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
@@ -694,6 +698,7 @@ long instf_dig(struct Thing *creatng, int32_t *param)
         if (taskkind == SDDigTask_MineGold)
         {
             gold = calculate_gold_digged_out_of_slab_with_single_hit(dig_damage, slb);
+            gold = world_rules_gold(creatng->owner, gold); /* endless: the world's Game Rules' Gold gains */
             creatng->creature.gold_carried += gold;
             dungeon->lvstats.gold_mined += gold;
             world_alarm_gold_mined(creatng, stl_x, stl_y, gold); /* endless worlds: a fortress's bell hears it */
@@ -708,6 +713,7 @@ long instf_dig(struct Thing *creatng, int32_t *param)
         if (!slab_kind_is_indestructible(slb->kind))
             slb->health -= dig_damage; // otherwise, we won't get the final lot of gold
         gold = calculate_gold_digged_out_of_slab_with_single_hit(dig_damage, slb);
+        gold = world_rules_gold(creatng->owner, gold); /* endless: the world's Game Rules' Gold gains */
         creatng->creature.gold_carried += gold;
         dungeon->lvstats.gold_mined += gold;
         world_alarm_gold_mined(creatng, stl_x, stl_y, gold); /* endless worlds: a fortress's bell hears it */

@@ -12,6 +12,8 @@
 #include "kfx/renderer/RendererFrameCounter.h"
 #include "bflib_mouse.h"       // LbMouseOnBeginSwap/EndSwap (submits the cursor sprite around present)
 #include <SDL3_image/SDL_image.h> // IMG_SavePNG (screenshots)
+#include "world_attract.h"     // world_attract_frame (Android's windowless background copy)
+#include <cstdlib>
 #include "post_inc.h"
 
 bool RendererSoftware::Init()
@@ -328,9 +330,59 @@ bool RendererSoftware::SubmitLandviewZoom(const unsigned char* src_buf, int src_
     return true;
 }
 
+#ifdef __ANDROID__
+/* Endless Keeper (2026-12-10): the game's windowless second process on a phone (android/kfxhost.c: the built-in server,
+   the main menu's live background) has no Activity, and SDL's renderers there wait for one forever: it shows nothing.
+   The background's copy hands each picture to the game instead (world_attract_frame), as the GPU renderers do on the PC. */
+static bool sw_headless_child(void)
+{
+    static int headless = -1;
+    if (headless < 0)
+        headless = (getenv("KFX_ANDROID_HOST") != NULL) ? 1 : 0;
+    return (headless != 0);
+}
+
+static void sw_hand_over(SDL_Surface* draw_surface)
+{
+    if (!world_attract_active())
+        return;
+    static SDL_Surface* rgba = NULL;
+    if ((rgba == NULL) || (rgba->w != draw_surface->w) || (rgba->h != draw_surface->h))
+    {
+        if (rgba != NULL)
+            SDL_DestroySurface(rgba);
+        rgba = SDL_CreateSurface(draw_surface->w, draw_surface->h, SDL_PIXELFORMAT_RGBA32);
+        if (rgba == NULL)
+            return;
+    }
+    if (!SDL_BlitSurface(draw_surface, NULL, rgba, NULL))
+        return;
+    if (rgba->pitch == rgba->w * 4)
+        world_attract_frame((const unsigned char*)rgba->pixels, rgba->w, rgba->h, 0);
+}
+#endif
+
 void RendererSoftware::PresentFrame()
 {
     SDL_Surface* draw_surface = SwDisplaySurfaceGet();
+#ifdef __ANDROID__
+    if (sw_headless_child())
+    {
+        if (draw_surface == NULL)
+            return;
+        RenderTaskProducerRegistry_ProduceAll(RendererFrameCounter_Current());
+        LbMouseOnBeginSwap();
+        if (RendererBeginFrame())
+        {
+            RenderGraph::Execute(*this);
+            RendererEndFrame();
+        }
+        RendererFrameCounter_Advance();
+        sw_hand_over(draw_surface);
+        LbMouseOnEndSwap();
+        return;
+    }
+#endif
     if (draw_surface == NULL || !ensure_present_target())
         return;
     SDL_Surface* texture_surface;

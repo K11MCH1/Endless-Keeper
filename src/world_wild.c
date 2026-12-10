@@ -82,6 +82,7 @@
 #include "world_wallbreak.h"
 #include "world_dark.h"
 #include "world_pentagram.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #define WILD_CYCLE_TURNS 20     /* one spawn cycle a second */
@@ -282,6 +283,8 @@ static struct Thing *wild_spawn(struct WildRng *rng, ThingModel model, MapSlabCo
 {
     if (!creature_count_below_map_limit(0))
         return INVALID_THING;
+    if (!world_rules_wild_packs())
+        return INVALID_THING; /* (the world's Game Rules: no wild creatures come, 2026-12-10) */
     struct Coord3d pos;
     pos.x.val = subtile_coord_center(slab_subtile_center(x)) + (MapCoord)(wild_rand(rng, 193) - 96);
     pos.y.val = subtile_coord_center(slab_subtile_center(y)) + (MapCoord)(wild_rand(rng, 193) - 96);

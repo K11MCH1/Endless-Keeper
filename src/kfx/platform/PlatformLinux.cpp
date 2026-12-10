@@ -40,6 +40,24 @@ const char* PlatformLinux::GetUserPrefDir()
     static char pref_path[512] = {};
     if (pref_path[0] != '\0')
         return pref_path;
+#ifdef __ANDROID__
+    /* Endless Keeper (2026-12-10): the game's windowless second process (android/kfxhost.c) has no Java, which SDL's
+       folders need on Android: the game hands its own over (ek_android_process.c) */
+    const char *given = getenv("KFX_ANDROID_HOST") ? getenv("KFX_ANDROID_PREFDIR") : NULL;
+    if ((given != NULL) && (given[0] != '\0'))
+    {
+        snprintf(pref_path, sizeof(pref_path), "%s", given);
+        size_t len = strlen(pref_path);
+        if (len > 0 && pref_path[len - 1] == '/')
+            pref_path[len - 1] = '\0';
+        return pref_path;
+    }
+    if (getenv("KFX_ANDROID_HOST") != NULL)
+    {
+        snprintf(pref_path, sizeof(pref_path), "%s", keeper_runtime_directory);
+        return pref_path;
+    }
+#endif
     char* sdl_path = SDL_GetPrefPath("keeperfx", "keeperfx");
     if (sdl_path)
     {

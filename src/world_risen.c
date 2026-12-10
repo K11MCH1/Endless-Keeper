@@ -33,6 +33,7 @@
 #include "config_creature.h"
 #include "world_daynight.h"
 #include "world_stream.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #define WRIS_CAP 4      /* of each kind a keeper may have */
@@ -75,7 +76,9 @@ TbBool world_risen_counts(PlayerNumber p, int kind, int base_needed, ThingModel 
     const struct Dungeon *dungeon = get_players_num_dungeon(p);
     const int owned = (dungeon_invalid(dungeon) || (model <= 0) || (model >= CREATURE_TYPES_MAX)) ? 0 :
         (int)dungeon->owned_creatures_of_model[model];
-    if (owned >= WRIS_CAP)
+    /* (a human keeper's limit is its world's Game Rules', 2026-12-10: -1 none; computer keepers keep WRIS_CAP) */
+    const int cap = world_player_is_human(p) ? world_rules_risen_cap(kind) : WRIS_CAP;
+    if ((cap >= 0) && (owned >= cap))
     {
         SYNCLOG("World risen: player %d has %d %ss (the most it may have): %d in the last day kept, none rises",
             (int)p, owned, wris_names[kind], wris_n[p][kind]);

@@ -64,6 +64,7 @@
 #include "world_keeper_record.h"
 #include "world_pentagram.h"
 #include "world_social.h"
+#include "world_game_rules.h"
 #include "replay.h"
 #include "sounds.h"
 #include "game_lghtshdw.h"
@@ -428,6 +429,9 @@ struct Game {
                                         host or the single player each turn, world_workshop.c; here so thin clients get it) */
     uint8_t world_virtue_event;      /* 1: a creature's new virtue comes as an Information event (the launcher's Gameplay
                                         option VIRTUE_NOTICES; set by the host or the single player each turn, world_misdeeds.c) */
+    /** Endless worlds (2026-12-10): the world's own Game Rules (world_game_rules.c), set each turn by the machine that runs
+     *  the world; here so that a thin client's dial and windows follow the server's days. All zero: Endless Keeper's. */
+    struct WorldGameRules world_game_rules;
     /* Misdeeds: the records live on the server. For each player, the record of the creature their query panel shows
        (0: none), copied here by the server so that a thin client's Rap Sheet has it. */
     uint16_t world_misdeed_view_thing[PLAYERS_MAX];

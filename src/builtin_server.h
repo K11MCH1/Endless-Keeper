@@ -86,6 +86,7 @@ TbBool builtin_server_message_notice(const char *notice);
    saves itself); the server saves for its owner (true: the line was a save request, not chat); the game takes the
    answer (true: it was one) */
 TbBool builtin_server_save_ask(int slot, const char *name);
+void builtin_server_background(void);
 TbBool builtin_server_save_request(int user, const char *message);
 TbBool builtin_server_save_notice(const char *notice);
 /* Online (2026-12-07): the pause menu's toggle (world_online.c). The owner's game asks (on: with the world's name for

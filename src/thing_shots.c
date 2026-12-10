@@ -64,6 +64,7 @@
 #include "world_misdeeds.h"
 #include "world_sword.h"
 #include "world_pentagram_hooks.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -191,6 +192,7 @@ TbBool give_gold_to_creature_or_drop_on_map_when_digging(struct Thing *creatng, 
     struct Dungeon* dungeon = get_dungeon(creatng->owner);
     struct SlabMap* slb = get_slabmap_for_subtile(stl_x, stl_y);
     long gold = calculate_gold_digged_out_of_slab_with_single_hit(damage, slb);
+    gold = world_rules_gold(creatng->owner, gold); /* endless: the world's Game Rules' Gold gains */
     creatng->creature.gold_carried += gold;
     if (!dungeon_invalid(dungeon)) {
         dungeon->lvstats.gold_mined += gold;

@@ -37,6 +37,7 @@
 #include "thing_physics.h"
 #include "bflib_planar.h"
 #include "config_creature.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -106,7 +107,7 @@ TbBool world_wallbreak_raids(void)
     static int on = -1;
     if (on < 0)
         on = ((getenv("KFX_WORLD_RAIDWALLS") != NULL) && (strcmp(getenv("KFX_WORLD_RAIDWALLS"), "on") == 0)) ? 1 : 0;
-    return on != 0;
+    return (on != 0) || world_rules_raid_walls(); /* (or the world's Game Rules, 2026-12-10) */
 }
 
 TbBool world_wallbreak_beetles(void)
@@ -116,7 +117,7 @@ TbBool world_wallbreak_beetles(void)
     static int on = -1;
     if (on < 0)
         on = ((getenv("KFX_WORLD_BEETLEWALLS") != NULL) && (strcmp(getenv("KFX_WORLD_BEETLEWALLS"), "on") == 0)) ? 1 : 0;
-    return on != 0;
+    return (on != 0) || world_rules_beetle_walls(); /* (or the world's Game Rules, 2026-12-10) */
 }
 
 static long wb_tunneller_model(void)

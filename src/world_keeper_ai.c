@@ -49,6 +49,7 @@
 #include "creature_states.h"
 #include "creature_jobs.h"
 #include "creature_states_train.h"
+#include "creature_states_rsrch.h"
 #include "dungeon_data.h"
 #include "game_legacy.h"
 #include "map_data.h"
@@ -723,6 +724,8 @@ static int kai_nurture_mask = KaiN_Enemy;
 static int kai_nurture_explore = 0; /* (non-zero: the liking for exploring instead of its personality's) */
 
 static void kai_train_one(struct Computer2 *comp, PlayerNumber p);
+static void kai_build_more(struct Computer2 *comp, PlayerNumber p, RoomKind kind, int slot, const char *what,
+    const char *why);
 
 /** Calm: what its Library levels (the player's rules), training, prisoners to torture, points of interest. */
 static void kai_nurture(struct Computer2 *comp, struct KaiState *ks, const struct KaiView *v, PlayerNumber p,
@@ -1693,17 +1696,52 @@ static void kai_gem_mining(PlayerNumber p)
     }
 }
 
+/** Its creatures' work (the user, 2026-12-10: "The priority should be Training as much as possible, Library research
+ *  secondary if training room is full. Make sure it builds more Training rooms and Libraries if they're full."): a
+ *  free creature (idle, or asleep at full health) that can still train goes to a Training Room with room for it (one
+ *  researching is taken there too); one that can't train (at the level cap) or finds the Training Rooms full researches
+ *  in a Library with room (a researcher a slab). One creature a thought (the Hand carries one). Creatures that wait for
+ *  a full Training Room or Library get another one built (kai_build_more). */
+static int kai_waits[PLAYERS_MAX][3]; /* (the report: waiting to train, to research; the last call's exit) */
 static void kai_train_one(struct Computer2 *comp, PlayerNumber p)
 {
     struct Dungeon *dungeon = comp->dungeon;
+    kai_waits[p][2] = 1;
     const struct KaiEco *e = &kai_eco[p];
     if (dungeon_invalid(dungeon) || is_task_in_progress_using_hand(comp) ||
         (dungeon->total_money_owned < max(3000L, e->reserve * 3 / 2)))
         return;
-    struct Room *room = find_room_of_role_with_spare_capacity(p, RoRoF_CrTrainExp, 1);
-    if (room_is_invalid(room))
-        return;
+    kai_waits[p][2] = 2;
+    struct Room *troom = find_room_of_role_with_spare_capacity(p, RoRoF_CrTrainExp, 1);
+    /* its Libraries: a researcher a slab */
+    const RoomKind lib = kai_room_kind(KaiR_Library);
+    struct Room *lroom = INVALID_ROOM;
+    long lib_slabs = 0, researchers = 0;
+    for (RoomIndex r = (lib > 0) ? dungeon->room_list_start[lib] : 0; r > 0;)
+    {
+        struct Room *room = room_get(r);
+        if (room_is_invalid(room))
+            break;
+        r = room->next_of_owner;
+        lib_slabs += room->slabs_count;
+        if (room_is_invalid(lroom) || (room->slabs_count > lroom->slabs_count))
+            lroom = room;
+    }
     long guard = 0;
+    for (ThingIndex i = dungeon->creatr_list_start; (i > 0) && (guard++ < CREATURES_COUNT);)
+    {
+        struct Thing *t = thing_get(i);
+        const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
+        if (thing_is_invalid(t) || creature_control_invalid(cctrl))
+            break;
+        i = cctrl->players_next_creature_idx;
+        const CrtrStateId rst = get_creature_state_besides_interruptions(t);
+        if ((rst == CrSt_Researching) || (rst == CrSt_AtResearchRoom) || (thing_is_picked_up(t) && (cctrl->target_room_id > 0)))
+            researchers++; /* (and those on their way there) */
+    }
+    const TbBool lib_room = !room_is_invalid(lroom) && (researchers < lib_slabs);
+    int wait_train = 0, wait_lib = 0;
+    guard = 0;
     for (ThingIndex i = dungeon->creatr_list_start; (i > 0) && (guard++ < CREATURES_COUNT);)
     {
         struct Thing *t = thing_get(i);
@@ -1716,20 +1754,49 @@ static void kai_train_one(struct Computer2 *comp, PlayerNumber p)
             (cctrl->combat_flags != 0) || creature_is_called_to_arms(t) || !can_thing_be_picked_up_by_player(t, p))
             continue;
         const CrtrStateId st = get_creature_state_besides_interruptions(t);
-        if (st != CrSt_CreatureDoingNothing)
-            continue; /* (asleep, eating, paid, praying, working, training already: let it be) */
+        const TbBool researching = (st == CrSt_Researching);
+        if ((st != CrSt_CreatureDoingNothing) && (st != CrSt_CreatureSleep) && (st != CrSt_CreatureGoingHomeToSleep) &&
+            !researching)
+            continue; /* (eating, paid, praying, working, training already: let it be) */
         if ((cctrl->max_health <= 0) || (t->health * 100 < cctrl->max_health * 95) || hunger_is_creature_hungry(t) ||
-            anger_is_creature_angry(t) || (cctrl->paydays_owed > 0) || !creature_can_be_trained(t) ||
-            !creature_can_do_job_for_player(t, p, Job_TRAIN, JobChk_None))
+            anger_is_creature_angry(t) || (cctrl->paydays_owed > 0))
+            continue; /* (a sleeper that is still healing sleeps on) */
+        /* (the job check fails while every Training Room is full: then one that can be trained waits for another) */
+        if (creature_can_be_trained(t) && (room_is_invalid(troom) || creature_can_do_job_for_player(t, p, Job_TRAIN, JobChk_None)))
+        {
+            struct Coord3d pos;
+            if (!room_is_invalid(troom) && get_drop_position_for_creature_job_in_room(&pos, troom, Job_TRAIN, t))
+            {
+                if (create_task_move_creature_to_pos(comp, t, pos, CrSt_Training))
+                    SYNCLOG("Keeper AI: player %d sends its %s %s index %d (level %d) to train", (int)p,
+                        researching ? "researching" : "free", thing_model_name(t), (int)t->index, (int)cctrl->exp_level + 1);
+                return;
+            }
+            wait_train++;
+        }
+        if (researching)
             continue;
-        struct Coord3d pos;
-        if (!get_drop_position_for_creature_job_in_room(&pos, room, Job_TRAIN, t))
-            return;
-        if (create_task_move_creature_to_pos(comp, t, pos, CrSt_Training))
-            SYNCLOG("Keeper AI: player %d sends its idle %s index %d (level %d) to train", (int)p, thing_model_name(t),
-                (int)t->index, (int)cctrl->exp_level + 1);
-        return;
+        if (creature_can_do_research(t) && creature_can_do_job_for_player(t, p, Job_RESEARCH, JobChk_None))
+        {
+            struct Coord3d pos;
+            if (lib_room && get_drop_position_for_creature_job_in_room(&pos, lroom, Job_RESEARCH, t))
+            {
+                if (create_task_move_creature_to_pos(comp, t, pos, CrSt_Researching))
+                    SYNCLOG("Keeper AI: player %d sends its free %s index %d (level %d) to research: %s",
+                        (int)p, thing_model_name(t), (int)t->index, (int)cctrl->exp_level + 1,
+                        creature_can_be_trained(t) ? "its Training Rooms are full" : "it can't train now");
+                return;
+            }
+            wait_lib++;
+        }
     }
+    kai_waits[p][0] = wait_train;
+    kai_waits[p][1] = wait_lib;
+    kai_waits[p][2] = 3;
+    if (wait_train > 0)
+        kai_build_more(comp, p, (RoomKind)get_id(room_desc, "TRAINING"), 1, "Training Room", "creatures wait to train");
+    else if ((wait_lib > 0) && !room_is_invalid(lroom))
+        kai_build_more(comp, p, lib, 0, "Library", "creatures wait to research");
 }
 
 /******************************************************************************/
@@ -1743,6 +1810,10 @@ static void kai_train_one(struct Computer2 *comp, PlayerNumber p)
 #define KAI_GEM_R 30
 #define KAI_GEM_GAP (20 * 10)
 static GameTurn kai_gem_look[PLAYERS_MAX];
+static GameTurn kai_gem_dug_at[PLAYERS_MAX]; /* (when nothing was left to dig in its square) */
+static TbBool kai_gem_placing[PLAYERS_MAX];
+#define KAI_GEM_STALL (20 * 120)
+#define KAI_GEM_PLACE 8
 static int16_t kai_gem_said_x[PLAYERS_MAX], kai_gem_said_y[PLAYERS_MAX], kai_gem_said_s[PLAYERS_MAX];
 
 /** Inside the square: a gem, its own Treasury, or what its Imps dig or claim (earth, gold, its walls, open or its floor). */
@@ -1986,22 +2057,57 @@ static void kai_gem_treasury(struct Computer2 *comp, PlayerNumber p, const struc
         if (kai_floor_nearest(p, x0 + side / 2, y0 + side / 2, side / 2 + 12, &edge) || kai_edge_toward(p, heart, &to, &edge))
             marked += kai_mark_tunnel(p, &edge, &to);
     }
-    /* Treasury slabs on what they claimed */
+    /* Treasury slabs (the user, 2026-12-10: rooms placed fast, left to right, finished): once the whole square is
+       claimed (or nothing is left to dig in it for KAI_GEM_STALL turns), row by row, left to right, KAI_GEM_PLACE a
+       thought, started once its gold pays for all of it, then carried on to the end */
     const struct RoomConfigStats *roomst = get_room_kind_stats(treasury);
     const long keep = max(1000L, kai_eco[p].reserve);
+    int todo = 0, waits = 0, undug = 0;
+    for (int dy = 0; dy < side; dy++)
+        for (int dx = 0; dx < side; dx++)
+        {
+            const struct SlabMap *slb = get_slabmap_block(x0 + dx, y0 + dy);
+            if (slabmap_block_invalid(slb) || (slb->kind == SlbT_GEMS) || (slb->room_index > 0))
+                continue;
+            if ((slb->kind == SlbT_CLAIMED) && (slabmap_owner(slb) == p))
+                todo++;
+            else
+                waits++;
+            if ((slb->kind == SlbT_EARTH) || (slb->kind == SlbT_TORCHDIRT) || (slb->kind == SlbT_GOLD) ||
+                ((slb->kind >= SlbT_WALLDRAPE) && (slb->kind <= SlbT_DAMAGEDWALL)))
+                undug++;
+        }
+    if (undug > 0)
+        kai_gem_dug_at[p] = 0;
+    else if (kai_gem_dug_at[p] == 0)
+        kai_gem_dug_at[p] = max((GameTurn)game.play_gameturn, (GameTurn)1);
+    const TbBool ready = (waits == 0) ||
+        ((kai_gem_dug_at[p] != 0) && ((GameTurnDelta)(game.play_gameturn - kai_gem_dug_at[p]) > KAI_GEM_STALL));
+    if (!kai_gem_placing[p])
+    {
+        if (!ready || (todo == 0) || ((long)dungeon->total_money_owned - (long)roomst->cost * todo < keep))
+            return;
+        kai_gem_placing[p] = true;
+        SYNCLOG("Keeper AI: player %d places its %dx%d Treasury: %d slabs (gold %ld)", (int)p, side, side, todo,
+            (long)dungeon->total_money_owned);
+    }
     int placed = 0;
-    for (int dy = 0; (dy < side) && (placed < 3); dy++)
-        for (int dx = 0; (dx < side) && (placed < 3); dx++)
+    for (int dy = 0; (dy < side) && (placed < KAI_GEM_PLACE); dy++)
+        for (int dx = 0; (dx < side) && (placed < KAI_GEM_PLACE); dx++)
         {
             const MapSlabCoord x = x0 + dx, y = y0 + dy;
             const struct SlabMap *slb = get_slabmap_block(x, y);
             if (slabmap_block_invalid(slb) || (slb->room_index > 0) || (slb->kind != SlbT_CLAIMED) || (slabmap_owner(slb) != p))
                 continue;
-            if ((dungeon->total_money_owned - roomst->cost < keep) || !can_build_room_at_slab(p, treasury, x, y))
+            if (((long)dungeon->total_money_owned < roomst->cost) || !can_build_room_at_slab(p, treasury, x, y))
                 continue;
             if (try_game_action(comp, p, GA_PlaceRoom, 0, slab_subtile_center(x), slab_subtile_center(y), 1, treasury) > Lb_OK)
                 placed++;
         }
+    if ((todo - placed <= 0) || ((placed == 0) && ((long)dungeon->total_money_owned < roomst->cost)))
+        kai_gem_placing[p] = false; /* (done; or broke: it starts again once its gold pays for the rest) */
+    else
+        kai_gem_look[p] = 0; /* (the next thought carries on) */
     (void)marked;
 }
 
@@ -2517,6 +2623,107 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
 static void kai_wx_why(PlayerNumber p, const char *why);
 static PlayerNumber kai_nearest_human(PlayerNumber p);
 
+/** Test hook KFX_KAI_REPORT=<seconds> (debug: what an enemy keeper's creatures do, its Training Rooms and Libraries):
+    one log line per keeper each <seconds> of game time. */
+/** Debug: the computer room tasks log their steps in a world while KFX_KAI_REPORT is set. */
+TbBool world_keeper_ai_trace(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = (getenv("KFX_KAI_REPORT") != NULL) ? 1 : 0;
+    return (on > 0) && world_mode_active();
+}
+
+static void kai_report(PlayerNumber p, struct Computer2 *comp, const struct KaiView *v)
+{
+    static int every = -1;
+    static GameTurn last[PLAYERS_MAX];
+    if (every < 0)
+    {
+        const char *e = getenv("KFX_KAI_REPORT");
+        every = (e != NULL) ? max(1, atoi(e)) * 20 : 0;
+    }
+    static TbBool lv_done[PLAYERS_MAX];
+    if (!lv_done[p])
+    {
+        /* KFX_KAI_LEVELTIME=<seconds>: once, that much Library work on what it levels (its Training Room's levels) */
+        lv_done[p] = true;
+        const char *lt = getenv("KFX_KAI_LEVELTIME");
+        if ((lt != NULL) && (atol(lt) > 0))
+        {
+            world_level_test_time(p, atol(lt));
+            SYNCLOG("Keeper AI report: player %d gets %ld s of Library work: level cap %d", (int)p, atol(lt),
+                world_creature_level_cap(p));
+        }
+    }
+    static TbBool bt_done[PLAYERS_MAX];
+    if (!bt_done[p] && (game.play_gameturn > 200))
+    {
+        /* KFX_KAI_BUILDTEST=<room>: once, another 5x5 room of that kind */
+        const char *bt = getenv("KFX_KAI_BUILDTEST");
+        if (bt != NULL)
+        {
+            bt_done[p] = true;
+            const RoomKind k = (RoomKind)get_id(room_desc, bt);
+            if (k > 0)
+                kai_build_more(comp, p, k, 1, bt, "the build test");
+        }
+    }
+    if ((every == 0) || ((last[p] != 0) && ((GameTurnDelta)(game.play_gameturn - last[p]) < every)))
+        return;
+    last[p] = max((GameTurn)game.play_gameturn, (GameTurn)1);
+    struct Dungeon *dungeon = comp->dungeon;
+    const RoomKind train = (RoomKind)get_id(room_desc, "TRAINING");
+    const RoomKind lib = kai_room_kind(KaiR_Library);
+    int32_t tt = 0, tu = 0, lt = 0, lu = 0;
+    if (train > 0)
+        get_room_kind_total_and_used_capacity(dungeon, train, &tt, &tu);
+    if (lib > 0)
+        get_room_kind_total_and_used_capacity(dungeon, lib, &lt, &lu);
+    int nt = 0, nl = 0;
+    for (RoomIndex r = (train > 0) ? dungeon->room_list_start[train] : 0; r > 0; r = room_get(r)->next_of_owner)
+        nt++;
+    for (RoomIndex r = (lib > 0) ? dungeon->room_list_start[lib] : 0; r > 0; r = room_get(r)->next_of_owner)
+        nl++;
+    const int cap = world_creature_level_cap(p);
+    int lv[CREATURE_MAX_LEVEL_LIMIT + 1] = {0}, n = 0, at_cap = 0, trainable = 0, research = 0;
+    long st_n[CrSt_ListEnd] = {0};
+    long guard = 0;
+    for (ThingIndex i = dungeon->creatr_list_start; (i > 0) && (guard++ < CREATURES_COUNT);)
+    {
+        struct Thing *t = thing_get(i);
+        const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
+        if (thing_is_invalid(t) || creature_control_invalid(cctrl))
+            break;
+        i = cctrl->players_next_creature_idx;
+        if (thing_is_creature_digger(t))
+            continue;
+        n++;
+        lv[min((int)cctrl->exp_level + 1, CREATURE_MAX_LEVEL_LIMIT)]++;
+        if (cctrl->exp_level + 1 >= cap)
+            at_cap++;
+        if (creature_can_be_trained(t))
+            trainable++;
+        if (creature_can_do_job_for_player(t, p, Job_RESEARCH, JobChk_None))
+            research++;
+        const CrtrStateId st = get_creature_state_besides_interruptions(t);
+        if ((long)st < (long)CrSt_ListEnd)
+            st_n[st]++;
+    }
+    char lvs[160] = "", sts[600] = "";
+    for (int k = 1; k <= CREATURE_MAX_LEVEL_LIMIT; k++)
+        if (lv[k] > 0)
+            snprintf(lvs + strlen(lvs), sizeof(lvs) - strlen(lvs), " L%d:%d", k, lv[k]);
+    for (int k = 0; k < CrSt_ListEnd; k++)
+        if (st_n[k] > 0)
+            snprintf(sts + strlen(sts), sizeof(sts) - strlen(sts), " %s:%ld", creature_state_code_name(k), st_n[k]);
+    SYNCLOG("Keeper AI report: player %d: gold %ld (reserve %ld), level cap %d, Library levels entry %d, %d Training "
+        "Rooms %d/%d used, %d Libraries %d/%d used, creatures %d (at the cap %d, trainable %d, can research %d), levels%s, "
+        "a foe near home %s, stance %d, waits %d/%d (%d), doing%s", (int)p, (long)dungeon->total_money_owned, (long)kai_eco[p].reserve, cap, world_level_focus(p), nt,
+        (int)tu, (int)tt, nl, (int)lu, (int)lt, n, at_cap, trainable, research, lvs, (v->home_d2 == LONG_MAX) ? "no" : "yes",
+        (int)kai[p].stance, kai_waits[p][0], kai_waits[p][1], kai_waits[p][2], sts);
+}
+
 static void kai_think(PlayerNumber p, const struct WorldKeeperInfo *wi)
 {
     kai_init(p, wi->id_hash);
@@ -2529,6 +2736,7 @@ static void kai_think(PlayerNumber p, const struct WorldKeeperInfo *wi)
     const struct Coord3d heart = heartng->mappos;
     static struct KaiView v;
     kai_look(p, &heart, &v);
+    kai_report(p, comp, &v); /* (debug: KFX_KAI_REPORT) */
     if (kai_eco_keeper(p))
     {
         /* the economy and its Imps first (2026-11-30) */
@@ -2724,7 +2932,7 @@ static void kai_rival_rooms(struct Computer2 *comp, PlayerNumber p)
 #define KAI_LIB_SAY_GAP (20 * 60 * 5)
 #define KAI_LIB_GAP (20 * 60)
 #define KAI_LIB_SIDE 5
-static GameTurn kai_lib_wait[PLAYERS_MAX], kai_lib_said[PLAYERS_MAX], kai_lib_look[PLAYERS_MAX];
+static GameTurn kai_lib_wait[PLAYERS_MAX], kai_lib_said[PLAYERS_MAX];
 
 TbBool world_keeper_ai_research_waits(PlayerNumber plyr_idx)
 {
@@ -2756,23 +2964,58 @@ static void kai_library(struct Computer2 *comp, PlayerNumber p)
     const GameTurn now = game.play_gameturn;
     if ((kai_lib_wait[p] == 0) || (now < kai_lib_wait[p]) || ((GameTurnDelta)(now - kai_lib_wait[p]) > 20 * 10))
         return; /* (its research waits for nothing) */
-    if ((kai_lib_look[p] != 0) && (now >= kai_lib_look[p]) && ((GameTurnDelta)(now - kai_lib_look[p]) < KAI_LIB_GAP))
+    kai_build_more(comp, p, kai_room_kind(KaiR_Library), 0, "Library", "its research waits for room for a book");
+}
+
+/** Another KAI_LIB_SIDE x KAI_LIB_SIDE room of a kind through KeeperFX's own room building, once its gold above its
+ *  reserve pays for it (one at a time, KAI_LIB_GAP turns apart for each kind: slot 0 the Library, 1 the Training Room). */
+static void kai_build_more(struct Computer2 *comp, PlayerNumber p, RoomKind kind, int slot, const char *what, const char *why)
+{
+    static GameTurn look[PLAYERS_MAX][2];
+    const GameTurn now = game.play_gameturn;
+    if ((slot < 0) || (slot > 1) || (p < 0) || (p >= PLAYERS_MAX))
         return;
-    kai_lib_look[p] = max(now, (GameTurn)1);
-    const RoomKind lib = kai_room_kind(KaiR_Library);
+    if ((look[p][slot] != 0) && (now >= look[p][slot]) && ((GameTurnDelta)(now - look[p][slot]) < KAI_LIB_GAP))
+        return;
+    look[p][slot] = max(now, (GameTurn)1);
     struct Dungeon *dungeon = comp->dungeon;
-    if ((lib <= 0) || !is_room_available(p, lib) || (count_no_room_build_tasks(comp) > 0))
+    if ((kind <= 0) || !is_room_available(p, kind))
         return;
-    const struct RoomConfigStats *roomst = get_room_kind_stats(lib);
-    const long cost = (long)world_pentagram_room_cost(p, lib, roomst->cost) * KAI_LIB_SIDE * KAI_LIB_SIDE;
+    if (count_no_room_build_tasks(comp) > 0)
+    {
+        const char *bk = "?";
+        int bt = -1;
+        GameTurn bturn = 0;
+        long guard = 0;
+        for (long i = comp->task_idx; (i != 0) && (guard++ < COMPUTER_TASKS_COUNT);)
+        {
+            const struct ComputerTask *ctask = get_computer_task(i);
+            if (computer_task_invalid(ctask))
+                break;
+            i = ctask->next_task;
+            if (flag_is_set(ctask->flags, ComTsk_Unkn0001) && ((ctask->ttype == CTT_DigRoomPassage) ||
+                (ctask->ttype == CTT_DigRoom) || (ctask->ttype == CTT_CheckRoomDug) || (ctask->ttype == CTT_PlaceRoom)))
+            {
+                bk = room_code_name(ctask->rkind);
+                bt = ctask->ttype;
+                bturn = ctask->created_turn;
+                break;
+            }
+        }
+        SYNCLOG("Keeper AI: player %d's %s: another %s waits for the room it is building (%s, task type %d, since turn %lu)",
+            (int)p, why, what, bk, bt, (unsigned long)bturn);
+        return;
+    }
+    const struct RoomConfigStats *roomst = get_room_kind_stats(kind);
+    const long cost = (long)world_pentagram_room_cost(p, kind, roomst->cost) * KAI_LIB_SIDE * KAI_LIB_SIDE;
     if ((long)dungeon->total_money_owned < cost + kai_eco[p].reserve)
         return; /* (its gold first) */
-    struct ComputerTask *ctask = computer_setup_build_room(comp, lib, KAI_LIB_SIDE, KAI_LIB_SIDE, -1);
+    struct ComputerTask *ctask = computer_setup_build_room(comp, kind, KAI_LIB_SIDE, KAI_LIB_SIDE, -1);
     if (computer_task_invalid(ctask))
-        ctask = kai_rival_room_far(comp, lib, KAI_LIB_SIDE);
+        ctask = kai_rival_room_far(comp, kind, KAI_LIB_SIDE);
     if (computer_task_invalid(ctask))
     {
-        SYNCLOG("Keeper AI: player %d's research waits for room for a book, but it finds no place for another Library", (int)p);
+        SYNCLOG("Keeper AI: player %d's %s, but it finds no place for another %s", (int)p, why, what);
         return;
     }
     /* the task's process: the stock one of the kind (its completion wakes it), else none */
@@ -2783,15 +3026,15 @@ static void kai_library(struct Computer2 *comp, PlayerNumber p)
         if (flag_is_set(cproc->flags, ComProc_ListEnd))
             break;
         if ((computer_process_func_list[cproc->func_check] == computer_check_any_room) &&
-            ((RoomKind)cproc->process_configuration_value_4 == lib))
+            ((RoomKind)cproc->process_configuration_value_4 == kind))
         {
             pi = i;
             break;
         }
     }
     ctask->cproc_idx = pi;
-    SYNCLOG("Keeper AI: player %d builds another %dx%d Library: its research waits for room for a book (gold %ld)", (int)p,
-        KAI_LIB_SIDE, KAI_LIB_SIDE, (long)dungeon->total_money_owned);
+    SYNCLOG("Keeper AI: player %d builds another %dx%d %s: %s (gold %ld)", (int)p, KAI_LIB_SIDE, KAI_LIB_SIDE, what, why,
+        (long)dungeon->total_money_owned);
 }
 
 long world_keeper_ai_room_gold(PlayerNumber plyr_idx)

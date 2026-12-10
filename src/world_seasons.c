@@ -30,6 +30,7 @@
 #include "keeperfx.hpp"
 #include "world_caretaker.h"
 #include "world_pentagram.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -42,6 +43,12 @@ static const char *const season_lines[WSe_COUNT] = {
     "The heroes come more often, and fire burns hotter.",
     "Hatcheries falter, and the Graveyard fills twice as fast.",
     "Night is long, wild packs are bigger, and portals are slow."};
+
+/** Seasons change anything only in an endless world whose Game Rules have them (2026-12-10: Seasons Off). */
+static TbBool season_on(void)
+{
+    return world_mode_active() && world_rules_seasons();
+}
 
 /** KFX_WORLD_SEASON=n (test switch): it is always season n. */
 static int forced_season(void)
@@ -92,12 +99,12 @@ TbBool world_season_harsh_for(PlayerNumber p)
 
 TbBool world_season_long_night(long day)
 {
-    return world_mode_active() && (world_season_of_day(day) == WSe_LongNight);
+    return season_on() && (world_season_of_day(day) == WSe_LongNight);
 }
 
 static int season_hatch_pct(PlayerNumber p)
 {
-    if (!world_mode_active())
+    if (!season_on())
         return 0;
     switch (world_season())
     {
@@ -117,25 +124,25 @@ int world_season_hatch_pct(PlayerNumber p)
 
 int world_season_extra_raids(PlayerNumber p)
 {
-    return (world_mode_active() && (world_season() == WSe_Swelter) && world_season_harsh_for(p)) ? 1 : 0;
+    return (season_on() && (world_season() == WSe_Swelter) && world_season_harsh_for(p)) ? 1 : 0;
 }
 
 int world_season_fire_pct(const struct Thing *victim)
 {
-    if (!world_mode_active() || (world_season() != WSe_Swelter) || !thing_exists(victim))
+    if (!season_on() || (world_season() != WSe_Swelter) || !thing_exists(victim))
         return 0;
     return world_season_harsh_for(victim->owner) ? 25 : 0;
 }
 
 int world_season_grave_pct(PlayerNumber p)
 {
-    return (world_mode_active() && (world_season() == WSe_Rot) && world_season_harsh_for(p)) ? 50 : 100;
+    return (season_on() && (world_season() == WSe_Rot) && world_season_harsh_for(p)) ? 50 : 100;
 }
 
 int world_season_pack_extra(TbBool by_water, TbBool *flies)
 {
     *flies = false;
-    if (!world_mode_active())
+    if (!season_on())
         return 0;
     const int s = world_season();
     if ((s == WSe_Thaw) && by_water)
@@ -148,14 +155,14 @@ int world_season_pack_extra(TbBool by_water, TbBool *flies)
 
 int world_season_portal_pct(PlayerNumber p)
 {
-    return (world_mode_active() && (world_season() == WSe_LongNight) && world_season_harsh_for(p)) ? 50 : 0;
+    return (season_on() && (world_season() == WSe_LongNight) && world_season_harsh_for(p)) ? 50 : 0;
 }
 
 /******************************************************************************/
 /** The year's ring: 28 marks round the dial, coloured by season, today's bright. */
 void world_seasons_draw_ring(int x, int y, int size)
 {
-    if (!world_mode_active())
+    if (!season_on())
         return;
     static TbPixel col[WSe_COUNT][2];
     static TbBool made = false;
@@ -189,7 +196,7 @@ void world_seasons_draw_ring(int x, int y, int size)
 /** KFX_WORLD_SEASONTEST=1 (test switch): every day's dawn logs the season and what it does for this machine's keeper. */
 void world_seasons_turn(void)
 {
-    if (!world_mode_active())
+    if (!season_on())
         return;
     static int last = -1;
     static GameTurn seen = 0;

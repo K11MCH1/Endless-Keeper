@@ -80,6 +80,7 @@
 #include "world_ruletest.h"
 #include "front_main.h"
 #include "world_loading.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -630,7 +631,10 @@ static void wm_new_run(struct GuiButton *gbtn)
     if (wm_seed_given[0] != '\0')
         snprintf(seed, sizeof(seed), "%s", wm_seed_given); /* (Create World's) */
     else
+    {
         wm_fresh_seed(seed, sizeof(seed));
+        world_game_rules_draft_reset(); /* (Game Rules are Create World's: any other new run has Endless Keeper's) */
+    }
     world_set_next_seed(seed);
     world_menu_mp_host = false;
     if (builtin_server_wanted() && !wm_hosting)
@@ -651,6 +655,7 @@ static void wm_new_run(struct GuiButton *gbtn)
         return;
     }
     SYNCLOG("Endless Mode: new run, seed %s", seed);
+    world_game_rules_set_next(world_game_rules_draft()); /* (the world made in this game: Create World's Game Rules) */
     game.selected_level_number = campaign.freeplay_levels[0];
     wm_run_started = true;
     frontend_set_state(FeSt_START_KPRLEVEL);
@@ -993,6 +998,7 @@ void world_menu_play_world(int i)
 {
     if ((i >= 0) && (i < wm_worlds_count))
     {
+        world_game_rules_set_next(NULL); /* (a saved world has its own rules in its save) */
         wm_copy(wm_playing_name, sizeof(wm_playing_name), wm_worlds[i].name);
         wm_load_slot(wm_worlds[i].slot);
     }

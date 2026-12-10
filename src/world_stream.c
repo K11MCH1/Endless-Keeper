@@ -130,6 +130,7 @@
 #include "world_boss.h"
 #include "world_risen.h"
 #include "world_truce.h"
+#include "world_game_rules.h"
 #include "world_defectors.h"
 #include "world_crusade.h"
 #include "world_alarm.h"
@@ -214,6 +215,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_BOSS 0x31534F42u     /* "BOS1": World Bosses: the schedule, who joined, the boss, the arena */
 #define WORLD_EXTRA_RISEN 0x31534952u    /* "RIS1": the last day's corpses and deaths that raise Vampires, Skeletons, Ghosts (world_risen.c) */
 #define WORLD_EXTRA_STORAGE 0x31525453u  /* "STR1": the loot registry (world_storage.c) */
+#define WORLD_EXTRA_GAMERULES 0x314C5247u /* "GRL1": the world's own Game Rules, chosen on Create World (world_game_rules.c) */
 #define WORLD_EXTRA_TRUCE 0x31435254u    /* "TRC1": friendly fire between keepers who are allied or truced (world_truce.c) */
 #define WORLD_EXTRA_DEFECTORS 0x31464544u /* "DEF1": each defector's line: the keeper it left, why, the day */
 #define WORLD_EXTRA_CRUSADE 0x31535243u  /* "CRS1": the Crusade roads */
@@ -6751,6 +6753,7 @@ const char *world_key_text(void)
 
 void world_after_turn(void)
 {
+    world_game_rules_turn();
     world_workshop_setting_turn();
     world_misdeeds_setting_turn();
     if (W.active)
@@ -6845,6 +6848,7 @@ void world_level_start(void)
         return;
     W.pending = false;
     netstate_level_start();
+    world_game_rules_new_world(); /* (a new world's own Game Rules, from Create World; a load's come with its save) */
     world_progress_level_start();
     if ((game.map_tiles_x != WORLD_WINDOW_SLABS) || (game.map_tiles_y != WORLD_WINDOW_SLABS))
     {
@@ -13592,6 +13596,7 @@ static TbBool world_digmarks_load(const uint8_t *buf, size_t len)
 }
 
 static const struct WorldExtra world_extras[] = {
+    {WORLD_EXTRA_GAMERULES, world_game_rules_save_size, world_game_rules_save, world_game_rules_load, world_game_rules_reset},
     {WORLD_EXTRA_WILD, world_wild_save_size, world_wild_save, world_wild_load, world_wild_reset},
     {WORLD_EXTRA_RAIDS, world_raids_extra_save_size, world_raids_extra_save, world_raids_extra_load, world_raids_extra_reset},
     {WORLD_EXTRA_THREAT, world_raids_threat_save_size, world_raids_threat_save, world_raids_threat_load, world_raids_threat_reset},

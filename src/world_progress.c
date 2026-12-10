@@ -85,6 +85,7 @@
 #include "world_progress_icons.h"
 #include "world_pentagram.h"
 #include "world_pentagram_hooks.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -162,8 +163,33 @@ static const struct WprItem wpr_items[] = {
 #define WPR_TORTURE 15
 #define WPR_ARMAGEDDON (WPR_ITEMS - 1)
 
-/** Destroy Walls and Armageddon stay off in endless worlds (2026-11-07): no book teaches them. */
+static TbBool wpr_item_endless_off(int i);
+static int wpr_rule_item(int i)
+{
+    if ((i < 0) || (i >= WPR_ITEMS))
+        return -1;
+    static const uint8_t kinds[4] = {WgrI_Room, WgrI_Spell, WgrI_Trap, WgrI_Door}; /* (WprK_* to WgrI_*) */
+    return world_game_rules_item_find(kinds[wpr_items[i].kind & 3], wpr_items[i].name);
+}
+
+/** Is the item off for human keepers (no book teaches it)? Endless Keeper's own list, or the world's Game Rules
+ *  (2026-12-10: Rooms, Spells, Doors & Traps - an item switched on or off there). */
 static TbBool wpr_item_disabled(int i)
+{
+    const int k = wpr_rule_item(i);
+    if (k >= 0)
+        return !world_rules_item_on(k);
+    return wpr_item_endless_off(i);
+}
+
+/** Is the item off for this keeper? Computer keepers keep Endless Keeper's own list, whatever a world's rules say. */
+static TbBool wpr_item_off_for(int i, PlayerNumber p)
+{
+    return world_player_is_human(p) ? wpr_item_disabled(i) : wpr_item_endless_off(i);
+}
+
+/** Destroy Walls and Armageddon stay off in endless worlds (2026-11-07): no book teaches them. */
+static TbBool wpr_item_endless_off(int i)
 {
     return (i == WPR_ARMAGEDDON) || ((i >= 0) && (i < WPR_ITEMS) && ((strcmp(wpr_items[i].name, "POWER_DESTROY_WALLS") == 0) ||
         (strcmp(wpr_items[i].name, "POWER_DISEASE") == 0) || /* Disease: off since 2026-11-09 */
@@ -487,6 +513,74 @@ static TbBool kit_power(const char *name)
 static void lock_portal_creatures(PlayerNumber plyr_idx);
 static void hell_hound_entrance(void);
 
+/** The world's Game Rules (2026-12-10, the Rooms, Spells, Doors & Traps page): what a human keeper starts with beyond the
+ *  kit - an item switched off is locked (the kit's too), Unlocked is had from the start, Researched opens its research
+ *  (the Library's, or a trap or door the Workshop can make). Endless default leaves the item to the books. */
+static void apply_rule_items(PlayerNumber plyr_idx)
+{
+    struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
+    if (dungeon_invalid(dungeon) || !world_player_is_human(plyr_idx))
+        return;
+    int off = 0, had = 0, open = 0;
+    for (int k = 0; k < world_game_rules_item_count(); k++)
+    {
+        const struct WgrItemInfo *it = world_game_rules_item_info(k);
+        const struct NamedCommand *desc = (it->kind == WgrI_Room) ? room_desc : (it->kind == WgrI_Spell) ? power_desc :
+            (it->kind == WgrI_Trap) ? trap_desc : door_desc;
+        const long id = get_id(desc, it->name);
+        if (id <= 0)
+            continue;
+        int i = -1; /* (its book item, if it has one) */
+        for (int j = 0; j < WPR_ITEMS; j++)
+            if ((wpr_rule_item(j) == k))
+                i = j;
+        if (!world_rules_item_on(k))
+        {
+            switch (it->kind)
+            {
+            case WgrI_Room: set_room_available(plyr_idx, id, 0, 0); break;
+            case WgrI_Spell: set_power_available(plyr_idx, id, 0, 0); break;
+            case WgrI_Trap: dungeon->mnfct_info.trap_build_flags[id] = 0; break;
+            case WgrI_Door: dungeon->mnfct_info.door_build_flags[id] = 0; break;
+            }
+            off++;
+            continue;
+        }
+        switch (world_rules_item_how(k))
+        {
+        case WgrH_Unlocked:
+            switch (it->kind)
+            {
+            case WgrI_Room: set_room_available(plyr_idx, id, 1, 1); break;
+            case WgrI_Spell: set_power_available(plyr_idx, id, 1, 1); break;
+            case WgrI_Trap: set_trap_buildable_and_add_to_amount(plyr_idx, id, 1, 0);
+                dungeon->mnfct_info.trap_build_flags[id] |= MnfBldF_Built; break;
+            case WgrI_Door: set_door_buildable_and_add_to_amount(plyr_idx, id, 1, 0);
+                dungeon->mnfct_info.door_build_flags[id] |= MnfBldF_Built; break;
+            }
+            if (i >= 0)
+                wpr_players[plyr_idx].unlocked |= (uint64_t)1 << i;
+            had++;
+            break;
+        case WgrH_Researched:
+            switch (it->kind)
+            {
+            case WgrI_Room: if ((dungeon->room_buildable[id] & 1) == 0) dungeon->room_resrchable[id] = 1; break;
+            case WgrI_Spell: if (dungeon->magic_level[id] == 0) dungeon->magic_resrchable[id] = 1; break;
+            case WgrI_Trap: set_trap_buildable_and_add_to_amount(plyr_idx, id, 1, 0); break;
+            case WgrI_Door: set_door_buildable_and_add_to_amount(plyr_idx, id, 1, 0); break;
+            }
+            open++;
+            break;
+        default:
+            break;
+        }
+    }
+    if (off + had + open > 0)
+        SYNCLOG("World progress: the world's Game Rules give player %d %d items, open %d to research, switch %d off",
+            (int)plyr_idx, had, open, off);
+}
+
 static void apply_kit(PlayerNumber plyr_idx)
 {
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
@@ -526,6 +620,7 @@ static void apply_kit(PlayerNumber plyr_idx)
     }
     SYNCLOG("World progress: player %d starts with the kit (%d rooms and %d powers locked, traps and doors too)",
         (int)plyr_idx, rooms, powers);
+    apply_rule_items(plyr_idx);
 }
 
 static void set_tooltips(void)
@@ -2003,11 +2098,13 @@ TbBool world_room_level_research_bar(PlayerNumber p, int *required, int *progres
 }
 
 /** The Library's work fills the chosen entry's bar by time alongside the "?" research (wrl_time_turn). With no "?"
- *  research left, the Library keeps working for the levels: true then, and the stock code stays off its job. */
+ *  research left, the Library keeps working for the levels: true then, and the stock code stays off its job. Enemy
+ *  keepers too (the user's play 2026-12-10: an enemy keeper with nothing left to research had no researchers, its
+ *  Training Room stayed at level 1 and 40 of its 43 creatures sat at the level cap, untrained). */
 TbBool world_room_level_research(PlayerNumber p)
 {
     if (!world_mode_active() || !world_progress_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) ||
-        !world_player_is_human(p))
+        !wrl_levels_for(p))
         return false;
     struct Dungeon *dungeon = get_players_num_dungeon(p);
     if (dungeon_invalid(dungeon) || (dungeon->research_num <= 0))
@@ -2971,13 +3068,13 @@ static void ban_powers(void)
     hell_hound_entrance();
     for (int i = 0; i < WPR_ITEMS; i++)
     {
-        if (!wpr_item_disabled(i) || !item_usable(i) || (wpr_items[i].kind != WprK_Room))
+        if (!item_usable(i) || (wpr_items[i].kind != WprK_Room))
             continue;
         /* a room that stays off (the Scavenger Room): nobody can build it, a computer keeper neither */
         for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
         {
             struct Dungeon *dungeon = get_players_num_dungeon(p);
-            if (dungeon_invalid(dungeon) || !player_exists(get_player(p)))
+            if (dungeon_invalid(dungeon) || !player_exists(get_player(p)) || !wpr_item_off_for(i, p))
                 continue;
             if ((dungeon->room_buildable[wpr_ids[i]] != 0) || (dungeon->room_resrchable[wpr_ids[i]] != 0))
                 set_room_available(p, wpr_ids[i], 0, 0);
@@ -2985,12 +3082,12 @@ static void ban_powers(void)
     }
     for (int i = 0; i < WPR_ITEMS; i++)
     {
-        if (!wpr_item_disabled(i) || !item_usable(i) || (wpr_items[i].kind != WprK_Power))
+        if (!item_usable(i) || (wpr_items[i].kind != WprK_Power))
             continue;
         for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
         {
             struct Dungeon *dungeon = get_players_num_dungeon(p);
-            if (dungeon_invalid(dungeon) || !player_exists(get_player(p)))
+            if (dungeon_invalid(dungeon) || !player_exists(get_player(p)) || !wpr_item_off_for(i, p))
                 continue;
             if ((dungeon->magic_resrchable[wpr_ids[i]] != 0) || (dungeon->magic_level[wpr_ids[i]] > 0))
                 set_power_available(p, wpr_ids[i], 0, 0);
