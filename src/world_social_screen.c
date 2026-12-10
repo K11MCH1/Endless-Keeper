@@ -1554,3 +1554,12 @@ void world_social_screen_turn(void)
     else if (t == at + 340)
         world_social_screen_close();
 }
+
+/** Touch (Android, 2026-12-10): the list's scroll bar at the point (screen pixels): a finger there drags it. */
+TbBool world_social_screen_bar_at(long x, long y)
+{
+    if (!world_social_screen_open() || (ss.bar[2] <= ss.bar[0]))
+        return false;
+    const float pad = 10.0f;
+    return ((float)x >= ss.bar[0] - pad) && ((float)x < ss.bar[2] + pad) && ((float)y >= ss.bar[1]) && ((float)y < ss.bar[3]);
+}

@@ -47,6 +47,8 @@ void world_boss_packet_join(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2,
 int world_boss_role_of(const struct Thing *thing);
 /** Is this player's dungeon away at a fight (no raids come for it meanwhile)? */
 TbBool world_boss_player_away(PlayerNumber plyr_idx);
+/** Touch: the World Boss picker's scroll bar at the point: a finger there drags it. */
+TbBool world_boss_bar_at(long x, long y);
 /** A creature of a keeper at a World Boss fight: no hunger, starving, needs or mood (2026-11-29). */
 TbBool world_boss_holds_needs(const struct Thing *thing);
 /** An idle creature of a keeper at the fight, in the arena: true, and it seeks no Lair, sleep or job; after a win it

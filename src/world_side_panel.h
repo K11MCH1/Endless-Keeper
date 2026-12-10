@@ -53,6 +53,17 @@ int world_side_panel_foot(void);
 /** The pointer on the modern panel's glass, shown, in the dungeon's view: the mouse is the panel's there (no click
  *  through it, the wheel doesn't zoom; 2026-12-08). */
 TbBool world_side_panel_mouse_over(void);
+/** The same for a point (screen pixels): touch (Android) asks before the pointer is there (2026-12-10, the user: a
+ *  finger on the panel panned the camera, dug and picked creatures behind it). */
+TbBool world_side_panel_over(long x, long y);
+/** Touch: the Creatures tab's rows (not its bar) under the point while the list scrolls: a swipe there scrolls it. */
+TbBool world_side_panel_list_at(long x, long y);
+/** Moves the Creatures list by rows (more: further down the list). */
+void world_side_panel_list_scroll(int rows);
+/** Touch: the text box (its words longer than its room) under the point: a swipe there sends it the wheel. */
+TbBool world_side_panel_textbox_at(long x, long y);
+/** Touch: the Creatures list's or the text box's scroll bar under the point: a finger there drags it. */
+TbBool world_side_panel_bar_at(long x, long y);
 /** The Creatures tab's scroll bar's mouse (each input turn): true while the mouse is the bar's. */
 TbBool world_side_panel_bar_inputs(void);
 /** Where the message, combat and special boxes start (pixels): beside the event buttons, at every UI scale and screen

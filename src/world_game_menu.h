@@ -19,6 +19,11 @@ TbBool world_game_menu_modern(void);
 
 /* In a game: Escape, the side panel's Options button (anything that turned on the old pause menu, GMnu_OPTIONS) */
 TbBool world_game_menu_open(void);
+/** Touch (Android, 2026-12-10): a swipe at the point (screen pixels) scrolls the page's list (not on a slider or the
+ *  scroll bar, which the finger drags). */
+TbBool world_game_menu_swipe_at(long x, long y);
+/** Touch: a slider or the scroll bar at the point: a finger there takes it at once and drags it. */
+TbBool world_game_menu_drag_at(long x, long y);
 void world_game_menu_show(void);
 void world_game_menu_close(void);
 /** The screen's modes asked now (behind the start's loading screen): the Options' list without a wait later. */

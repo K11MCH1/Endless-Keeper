@@ -38,6 +38,12 @@
 #include "player_instances.h"
 #include "gui_parchment.h"
 #include "gui_boxmenu.h"
+#include "world_side_panel.h"
+#include "world_game_menu.h"
+#include "world_rules_screen.h"
+#include "world_social_screen.h"
+#include "front_scenery.h"
+#include "world_boss.h"
 #include <cstring>
 #include <jni.h>
 // Endless Keeper (2026-11-09): the endless world's full-screen map scrolls with one finger and zooms with a pinch
@@ -158,6 +164,14 @@ static GameTurn clickTurn = 0;
 static bool clickQuick = false;
 static uint64_t clickFrame = 0;
 static uint64_t frameCount = 0;
+static uint64_t clickStartMs = 0;
+/** A Molten window takes the screen (the Game Menu and its Options, the Game Rules, the Social screen, a menu window), or
+ *  the main menu's live background runs: no finger is the world's. Those windows see a press only while the button
+ *  is down when they look (2026-12-10, the user: their buttons and sliders reacted late or not at all). */
+static bool moltenOpen() {
+    return world_game_menu_open() || world_game_menu_front_open() || world_rules_screen_is_open() || world_social_screen_open()
+        || a_menu_window_is_active();
+}
 static void releaseClick() {
     if (!clickReleaseAt) return;
     clickReleaseAt = 0;
@@ -170,13 +184,14 @@ static void click(bool quick = false) {
     clickTurn = get_gameturn();
     clickQuick = quick;
     clickFrame = frameCount;
+    clickStartMs = SDL_GetTicks();
 }
 static bool pointerOnGui(); // (below)
 // Picking up acts on release, so with a creature under the hand click at once, before it
 // walks away; anything else gets the held click.
 static void tap() {
     const auto* player = get_my_player();
-    if (player && get_local_view_type() == PVT_DungeonTop && local_state.local_thing_under_hand > 0) {
+    if (player && get_local_view_type() == PVT_DungeonTop && local_state.local_thing_under_hand > 0 && !moltenOpen() && !front_scenery_on()) {
         releaseClick();
         button(MActn_LBUTTONDOWN); button(MActn_LBUTTONUP);
     } else click(pointerOnGui());
@@ -184,12 +199,16 @@ static void tap() {
 static void stepClick(uint64_t now) {
     if (!clickReleaseAt) return;
     // On a button or menu: two frames (the press is seen whichever side of the game's input it landed on).
-    if (clickQuick) { if (frameCount >= clickFrame + 2) releaseClick(); return; }
+    // (A Molten window looks once an input turn: held 0.08 s at least there.)
+    if (clickQuick) { if (frameCount >= clickFrame + 2 && (now >= clickStartMs + 80 || (!moltenOpen() && !front_scenery_on()))) releaseClick(); return; }
     // On the world: until a game turn has seen it (digging tags on a held press), never longer than a quarter second
     // (pause). It had a 0.08 s floor on top before 2026-11-24.
     if (frameCount > clickFrame && (get_gameturn() != clickTurn || now >= clickReleaseAt + 250)) releaseClick();
 }
 static bool inEngineWindow(SDL_FPoint p) {
+    // The modern side panel's glass is over the view (2026-12-10, the user: a finger on it panned the camera, dug and
+    // picked up creatures behind it).
+    if (world_side_panel_over(static_cast<long>(p.x), static_cast<long>(p.y))) return false;
     return p.x>=local_state.engine_window_x && p.x<local_state.engine_window_x+local_state.engine_window_width
         && p.y>=local_state.engine_window_y && p.y<local_state.engine_window_y+local_state.engine_window_height;
 }
@@ -203,12 +222,15 @@ static GuiButton* buttonAt(int gx, int gy) {
 }
 /** The pointer is on a button or a menu box (the main menu's, a level's panels, icons and dialogs), not the world. */
 static bool pointerOnGui() {
-    return buttonAt(cursor.x, cursor.y) != nullptr || point_is_over_gui_menu(cursor.x, cursor.y) >= 0;
+    return buttonAt(cursor.x, cursor.y) != nullptr || point_is_over_gui_menu(cursor.x, cursor.y) >= 0 || moltenOpen() || front_scenery_on();
 }
 
 // Tap and hold on a creature-panel count keeps picking creatures up, one per game
 // turn at most (each pickup is a packet action).
 static bool leftHeld = false;
+// A finger on a slider's knob or a scroll bar presses at once and drags it until it lifts (2026-12-10, the user: "The
+// knob on sliders in options should be able to be draggable by touch hold / And scrolling bars on any menu").
+static bool barDrag = false;
 static uint64_t nextPickupAt = 0;
 static GameTurn lastPickupTurn = 0;
 static void repeatPickup(uint64_t now) {
@@ -794,6 +816,7 @@ static void drain() {
         case Kind::RightUp:
             if (rightIgnored) { rightIgnored = false; break; }
             button(MActn_RBUTTONUP); break;
+        case Kind::DragUp: if (barDrag) { barDrag = false; button(MActn_LBUTTONUP); } break;
         case Kind::Pan: if (gripping) break; panX -= a.dx; panY -= a.dy; break;
         case Kind::Zoom:
             if (gripping || endlessMap() || pentagramOpen()) break; // the map's and the Pentagram's pinches go by the fingers (mapFrame, pentagramFrame)
@@ -803,6 +826,79 @@ static void drain() {
         }
     }
 }
+// ---- A swipe scrolls a list (2026-12-10, the user: "On the creatures list Players should be able to swipe up and down
+// to scroll the list. Do this on any list that has a scroller in-game"). A finger that lands on a list and goes further
+// up or down than sideways moves the list, a row a step, and clicks nothing; sideways it stays a drag (a slider), and a
+// scroll bar's thumb keeps its own drag. The side panel's Creatures list is moved directly, the others by the wheel.
+enum class SwipeKind { None, PanelList, Wheel };
+struct Swipe {
+    bool armed = false, active = false; SDL_FingerID id = 0; float x0 = 0, y0 = 0, lastY = 0, acc = 0;
+    int gx = 0, gy = 0, pending = 0; SwipeKind kind = SwipeKind::None; uint64_t nextAt = 0;
+};
+static Swipe swipe;
+static SwipeKind swipeAt(float x, float y) {
+    const auto p = gamePosition(x, y);
+    const long gx = static_cast<long>(p.x), gy = static_cast<long>(p.y);
+    if (world_game_menu_open() || world_game_menu_front_open()) return world_game_menu_swipe_at(gx, gy) ? SwipeKind::Wheel : SwipeKind::None;
+    if (world_rules_screen_is_open()) return world_rules_screen_swipe_at(gx, gy) ? SwipeKind::Wheel : SwipeKind::None;
+    if (world_social_screen_open()) return SwipeKind::Wheel;
+    if (world_side_panel_list_at(gx, gy)) return SwipeKind::PanelList;
+    if (world_side_panel_textbox_at(gx, gy)) return SwipeKind::Wheel;
+    for (int idx = 0; idx < ACTIVE_MENUS_COUNT; idx++) { // the World Boss's picker: the wheel moves its list
+        const struct GuiMenu& m = active_menus[idx];
+        if (m.visual_state != 2 || !m.is_turned_on || m.ident != GMnu_WORLD_BOSS_PICK) continue;
+        if (gx >= m.pos_x && gx < m.pos_x + m.width && gy >= m.pos_y && gy < m.pos_y + m.height) return SwipeKind::Wheel;
+    }
+    return SwipeKind::None;
+}
+static void armSwipe(SDL_FingerID id, float x, float y) {
+    const SwipeKind kind = swipeAt(x, y);
+    if (kind == SwipeKind::None) return;
+    const auto p = gamePosition(x, y);
+    swipe = {};
+    swipe.armed = true; swipe.id = id; swipe.x0 = x; swipe.y0 = swipe.lastY = y; swipe.kind = kind;
+    swipe.gx = static_cast<int>(p.x); swipe.gy = static_cast<int>(p.y);
+}
+/** The swipe's finger moving or lifting: true when the swipe took the event. */
+static bool swipeEvent(const SDL_Event* e, float x, float y) {
+    if (!swipe.armed || e->tfinger.fingerID != swipe.id) return false;
+    if (e->type == SDL_EVENT_FINGER_UP) { const bool took = swipe.active; swipe.armed = swipe.active = false; return took; }
+    if (e->type != SDL_EVENT_FINGER_MOTION) return false;
+    if (!swipe.active) {
+        const float dx = x - swipe.x0, dy = y - swipe.y0;
+        if (std::hypot(dx, dy) <= gestures.slop()) return false;
+        if (std::fabs(dy) <= std::fabs(dx)) { swipe.armed = false; return false; } // sideways: a drag
+        swipe.active = true; swipe.acc = dy;
+        if (KfxAndroidInputDiagnostics()) LbSyncLog("AndroidSwipe start kind=%d at=%d,%d\n", static_cast<int>(swipe.kind), swipe.gx, swipe.gy);
+        gestures.cancel(); drain(); gestFingers.erase(swipe.id); // nothing pressed or held by it
+    } else swipe.acc += y - swipe.lastY;
+    swipe.lastY = y;
+    int w = 0, h = 0; GetSDLWindowSystem()->GetWindowSize(&w, &h);
+    const float step = std::max(12.0f, static_cast<float>(std::min(w, h)) / 16.0f);
+    while (swipe.acc <= -step) { swipe.pending++; swipe.acc += step; } // up: further down the list
+    while (swipe.acc >= step) { swipe.pending--; swipe.acc -= step; }
+    return true;
+}
+static void stepSwipe(uint64_t now) {
+    if (swipe.pending == 0) return;
+    if (KfxAndroidInputDiagnostics()) LbSyncLog("AndroidSwipe step kind=%d rows=%d\n", static_cast<int>(swipe.kind), swipe.pending);
+    if (swipe.kind == SwipeKind::PanelList) { world_side_panel_list_scroll(swipe.pending); swipe.pending = 0; return; }
+    if (now < swipe.nextAt) return; // (a wheel step an input turn)
+    const int dir = swipe.pending > 0 ? 1 : -1;
+    setCursor(swipe.gx, swipe.gy);
+    button(dir > 0 ? MActn_WHEELMOVEDOWN : MActn_WHEELMOVEUP);
+    swipe.pending -= dir; swipe.nextAt = now + 55;
+}
+
+/** A slider or a scroll bar under the finger (the Game Menu and its Options, the Game Rules, the Social screen, the side
+ *  panel's Creatures list and text box, the World Boss picker). */
+static bool barAt(float x, float y) {
+    const auto p = gamePosition(x, y);
+    const long gx = static_cast<long>(p.x), gy = static_cast<long>(p.y);
+    return world_game_menu_drag_at(gx, gy) || world_rules_screen_drag_at(gx, gy) || world_social_screen_bar_at(gx, gy)
+        || world_side_panel_bar_at(gx, gy) || world_boss_bar_at(gx, gy);
+}
+
 // Possess Creature on touch: each finger takes one role when it lands. Left of the
 // screen is a floating analog stick, the right side drags the view, and on-screen
 // buttons attack and leave, and one under Exit goes round the views (first person and the three behind views, as
@@ -1095,7 +1191,10 @@ static void follow(Gesture& g, const Fingers& f, float dtMs, const View& v, cons
     if (g.zoomOpen) g.zoomLeft = catchUp(g.zoomLeft, keep, .0005f);
     else { g.zoomOpen = std::fabs(dist - g.dist0) >= t.zoomGate; g.zoomLeft = logZoom; }
     if (g.rotateOpen) g.twistLeft = catchUp(g.twistLeft, keep, .0005f);
-    else { g.rotateOpen = std::fabs(g.twist) >= t.rotateGate; g.twistLeft = g.twist; }
+    else {
+        // A pinch that is zooming turns only on a clear twist (2026-12-10, the user: zooming turned the camera).
+        g.rotateOpen = std::fabs(g.twist) >= (g.zoomOpen ? t.rotateGate * 1.6f : t.rotateGate); g.twistLeft = g.twist;
+    }
     const float zoom = g.origin.zoom * std::exp(logZoom - g.zoomLeft);
     const float limited = std::clamp(zoom, v.zoomMin, v.zoomMax);
     // Pulling past a limit moves the reference along: the way back starts at once.
@@ -1195,7 +1294,7 @@ static void cameraFrame() {
     const struct Camera* cam = &local_state.camera.destination[idx];
     const grip::View view = viewOf(cam, idx);
     const float shortSide = static_cast<float>(std::max<long>(1, std::min(RendererPhysicalWidth(), RendererPhysicalHeight())));
-    const grip::Tuning tuning{shortSide * .014f, shortSide * .02f, .10f, 33.0f, .5f};
+    const grip::Tuning tuning{shortSide * .014f, shortSide * .02f, .26f, 33.0f, .5f}; // (twist gate .10 rad before 2026-12-10)
     if (!gripping || movedBySomethingElse(cam, idx)) {
         // From what is on screen, not from the destination the smoothing may still be on its way to.
         const grip::Pose shown = poseOf(&local_state.camera.current[idx]);
@@ -1279,6 +1378,7 @@ extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
         pendingTap.active = false; releaseClick(); endSquare(false); releaseSquareHold(nullptr); stopRoomClick();
         spentFingers.clear(); endPossessionInput(); // cancelled fingers send no lift; their ids come back
         holdDeferred = rightIgnored = false; endHandStroke(); gestFingers.clear(); endGrip(); endMagnifier();
+        swipe = {};
         return 0;
     }
     if ((e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) && KfxAndroidInputDiagnostics())
@@ -1298,6 +1398,7 @@ extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
         if (e->type == SDL_EVENT_FINGER_UP) spentFingers.erase(spent);
         return 1;
     }
+    if (swipeEvent(e, x, y)) return 1;
     if (magnifierEvent(e, x, y)) return 1;
     if (squareActive) { squareFingerEvent(e,x,y); return 1; }
     if (handFingerEvent(e, x, y)) return 1;
@@ -1313,12 +1414,23 @@ extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
         const auto* player = get_my_player();
         bool world = player && !endlessMap() && !pentagramOpen() && (get_local_view_type() == PVT_DungeonTop || get_local_view_type() == PVT_MapScreen);
         if (windowOverViewAt(x, y)) world = false; // (a window over the view: its own finger, no pan, no grip)
+        if (moltenOpen() || front_scenery_on()) world = false; // (the Game Menu, the Game Rules, the main menu: 2026-12-10)
+        if (KfxAndroidInputDiagnostics()) LbSyncLog("AndroidFinger down world=%d engine=%d panel=%d molten=%d\n", static_cast<int>(world),
+            static_cast<int>(inEngineWindow(gamePosition(x,y))), static_cast<int>(world_side_panel_over(static_cast<long>(gamePosition(x,y).x), static_cast<long>(gamePosition(x,y).y))), static_cast<int>(moltenOpen()));
+        if (gestFingers.empty() && !swipe.armed) armSwipe(e->tfinger.fingerID, x, y);
+        else if (!swipe.active) swipe.armed = false; // a second finger: a pinch, not a swipe
         gestures.setPanEnabled(world && inEngineWindow(gamePosition(x,y)));
         // The first finger on the map is asked about by the hand's rules (it may come to drop or slap).
         if (gestFingers.empty() && handInForce(x,y)) startHandStroke(e->tfinger.fingerID, x, y);
         else endHandStroke(); // a second finger: the first one's stroke is part of something else now
         gestFingers[e->tfinger.fingerID] = {x, y, world && inEngineWindow(gamePosition(x,y))};
         gestures.down(static_cast<int64_t>(e->tfinger.fingerID),x,y,SDL_GetTicks());
+        if (gestFingers.size() == 1 && !barDrag && barAt(x, y) && gestures.captureAsDrag()) {
+            swipe.armed = false; drain();
+            position(x, y); releaseClick(); button(MActn_LBUTTONDOWN); barDrag = true;
+            if (KfxAndroidInputDiagnostics()) LbSyncLog("AndroidBar grab at=%d,%d\n", cursor.x, cursor.y);
+            return 1;
+        }
         if (pendingTap.active && SDL_GetTicks()-pendingTap.at < doubleTapMs
          && std::hypot(x-pendingTap.x, y-pendingTap.y) <= std::max(48.0f, gestures.slop()*3) && gestures.captureAsDrag()) {
             pendingTap.active = false;
@@ -1355,6 +1467,7 @@ extern "C" void KfxAndroidTouchTick(void) {
     pentagramFrame();
     if (magnifierHeld && !endlessMap()) endMagnifier();
     stepClick(now);
+    stepSwipe(now);
     stepDigDrag();
     stepSquare();
     stepRoomClick();

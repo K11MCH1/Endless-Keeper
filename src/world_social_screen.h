@@ -15,6 +15,8 @@ extern "C" {
 #endif
 
 TbBool world_social_screen_open(void);
+/** Touch: the list's scroll bar at the point: a finger there drags it. */
+TbBool world_social_screen_bar_at(long x, long y);
 void world_social_screen_show(void);
 void world_social_screen_close(void);
 /** Each frame (GameUI, over everything but a player's Profile and the pointer). */

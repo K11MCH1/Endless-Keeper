@@ -1067,6 +1067,22 @@ static int wrs_digit(TbKeyCode k)
     return -1;
 }
 
+/* endless (2026-12-10, Android): the finger's distance from the knob when it took it (as the Game Menu's gm_drag_dx) */
+static int wrs_drag_dx;
+
+/** The rule's knob on the screen (pixels; -1: not a rule row). */
+static inline int wrs_knob_x(int r) /* (Android only) */
+{
+    if ((r < 0) || (r >= ws.nrows) || (ws.rows[r].kind != WR_Rule))
+        return -1;
+    struct WrsCtl k;
+    wrs_ctl(&ws.rows[r], ws.row_r[r], &k);
+    const struct WgrRuleInfo *in = world_game_rules_info(ws.rows[r].id);
+    const float w = fmaxf(1.0f, k.track.x1 - k.track.x0);
+    const float frac = (in->nch > 1) ? (float)rule_get(ws.rows[r].id) / (float)(in->nch - 1) : 0.0f;
+    return (int)(k.track.x0 + fminf(1.0f, fmaxf(0.0f, frac)) * w + 0.5f);
+}
+
 static void wrs_slider_to(int r, int mx)
 {
     if ((r < 0) || (r >= ws.nrows) || (ws.rows[r].kind != WR_Rule))
@@ -1231,7 +1247,15 @@ TbBool world_rules_screen_input(void)
         if ((h != NULL) && (h->kind == WH_Track))
         {
             ws.drag_row = h->row;
-            wrs_slider_to(h->row, mx);
+#ifdef KFX_ANDROID
+            {
+                const int kx = wrs_knob_x(h->row);
+                wrs_drag_dx = (kx >= 0) ? kx - mx : 0;
+            }
+#else
+            wrs_drag_dx = 0;
+#endif
+            wrs_slider_to(h->row, mx + wrs_drag_dx);
         } else if ((h != NULL) && (h->kind == WH_Bar))
         {
             int *first = wrs_first();
@@ -1250,7 +1274,7 @@ TbBool world_rules_screen_input(void)
     }
     if (ws.drag_row >= 0)
     {
-        wrs_slider_to(ws.drag_row, mx);
+        wrs_slider_to(ws.drag_row, mx + wrs_drag_dx);
         if (!down)
         {
             ws.drag_row = -1;
@@ -1317,6 +1341,14 @@ void world_rules_screen_close(void)
 TbBool world_rules_screen_is_open(void)
 {
     return ws.open;
+}
+
+TbBool world_rules_screen_swipe_at(long x, long y)
+{
+    if (!ws.open || (ws.drop_row >= 0))
+        return false;
+    const struct WrsHit *h = wrs_hit_at((float)x, (float)y);
+    return (h == NULL) || ((h->kind != WH_Track) && (h->kind != WH_Bar)); /* (a slider and the bar drag) */
 }
 
 void world_rules_screen_draw(void)
@@ -1469,4 +1501,13 @@ void world_rules_screen_test_tick(void)
     default:
         break;
     }
+}
+
+/** Touch: a slider or the scroll bar at the point (world_rules_screen.h). */
+TbBool world_rules_screen_drag_at(long x, long y)
+{
+    if (!ws.open || (ws.drop_row >= 0))
+        return false;
+    const struct WrsHit *h = wrs_hit_at((float)x, (float)y);
+    return (h != NULL) && ((h->kind == WH_Track) || (h->kind == WH_Bar));
 }

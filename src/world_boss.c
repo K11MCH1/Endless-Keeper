@@ -5540,3 +5540,19 @@ TbBool world_boss_load(const uint8_t *buf, size_t len)
     wb_pan_arm = true; /* (test KFX_WORLD_BOSSPAN) */
     return true;
 }
+
+/** Touch (Android, 2026-12-10): the picker's scroll bar at the point (screen pixels): a finger there drags it. */
+TbBool world_boss_bar_at(long x, long y)
+{
+    for (int i = 0; i < ACTIVE_BUTTONS_COUNT; i++)
+    {
+        const struct GuiButton *gbtn = &active_buttons[i];
+        if (((gbtn->flags & LbBtnF_Active) == 0) || (gbtn->draw_call != wb_scroll_draw) || (wb_list_n <= WB_ROWS))
+            continue;
+        if (!active_menus[(unsigned char)gbtn->gmenu_idx].is_turned_on)
+            continue;
+        return (x >= gbtn->scr_pos_x - 8) && (x < gbtn->scr_pos_x + gbtn->width + 8) && (y >= gbtn->scr_pos_y) &&
+            (y < gbtn->scr_pos_y + gbtn->height);
+    }
+    return false;
+}

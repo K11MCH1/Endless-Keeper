@@ -861,11 +861,21 @@ static int32_t get_small_map_inputs(int32_t x, int32_t y, int32_t zoom, struct P
     } else {
         clicked_on_small_map = 0;
     }
+#ifdef KFX_ANDROID
+    /* endless (2026-12-10): the finger is up and its release went elsewhere: the drag ends (it held the map zoomed
+       and took every input: the user, "the minimap sometimes bugs out") */
+    if ((grabbed_small_map || clicked_on_small_map) && !lbDisplay.MLeftButton && !left_button_held && !left_button_released) {
+        grabbed_small_map = 0;
+        clicked_on_small_map = 0;
+        game.small_map_state = 0;
+    }
+#else
     if (grabbed_small_map) {
         TbGraphicsWindow ewnd;
         store_engine_window(&ewnd, 1);
         LbMouseSetPosition(ewnd.x + (ewnd.width >> 1), ewnd.y + (ewnd.height >> 1));
     }
+#endif
     old_mx = curr_mx;
     old_my = curr_my;
     if (grabbed_small_map) {

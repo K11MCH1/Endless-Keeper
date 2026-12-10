@@ -2740,6 +2740,29 @@ static void gm_typing_done(TbBool keep)
     gm_set_int(i, atoi(gm.typed), true);
 }
 
+/* endless (2026-12-10, Android): the finger's distance from the knob when it took it: the knob keeps it, so it moves
+   by the finger's moves and never jumps to where the finger landed (the user: "unable to do gradual slider movements
+   ... It kinda teleports") */
+static int gm_drag_dx;
+
+/** The slider's knob on the screen (pixels; -1: its row isn't shown). */
+static inline int gm_knob_x(int i) /* (Android only) */
+{
+    for (int k = 0; k < gm.shown; k++)
+    {
+        const int r = gm.first[gm.page] + k;
+        if (gm.rows[r].opt != i)
+            continue;
+        struct GmCtl c;
+        gm_ctl(gm_row_r[r], &c);
+        const struct GmOpt *o = &gm_opts[i];
+        const float w = fmaxf(1.0f, c.track.x1 - c.track.x0);
+        const float frac = (o->hi > o->lo) ? (float)(gm_get(i) - o->lo) / (float)(o->hi - o->lo) : 0.0f;
+        return (int)(c.track.x0 + fminf(1.0f, fmaxf(0.0f, frac)) * w + 0.5f);
+    }
+    return -1;
+}
+
 static void gm_slider_to(int i, int mx, TbBool final)
 {
     for (int k = 0; k < gm.shown; k++)
@@ -2900,7 +2923,15 @@ static TbBool gm_input(void)
         if ((h != NULL) && (h->kind == GmH_Track))
         {
             gm.drag_opt = h->opt;
-            gm_slider_to(h->opt, mx, false);
+#ifdef KFX_ANDROID
+            {
+                const int kx = gm_knob_x(h->opt);
+                gm_drag_dx = (kx >= 0) ? kx - mx : 0;
+            }
+#else
+            gm_drag_dx = 0;
+#endif
+            gm_slider_to(h->opt, mx + gm_drag_dx, false);
         } else if ((h != NULL) && (h->kind == GmH_Bar))
         {
             const float H = gm.bar.y1 - gm.bar.y0;
@@ -2921,10 +2952,10 @@ static TbBool gm_input(void)
     if (gm.drag_opt >= 0)
     {
         if (down)
-            gm_slider_to(gm.drag_opt, mx, false);
+            gm_slider_to(gm.drag_opt, mx + gm_drag_dx, false);
         else
         {
-            gm_slider_to(gm.drag_opt, mx, true);
+            gm_slider_to(gm.drag_opt, mx + gm_drag_dx, true);
             if (gm.drag_opt >= 0)
                 gm_after_set(gm.drag_opt, true);
             gm.drag_opt = -1;
@@ -3031,6 +3062,22 @@ void world_game_menu_draw(void)
     gm_paint(mx, my);
     gm_tip();
     gm_test_shot();
+}
+
+TbBool world_game_menu_swipe_at(long x, long y)
+{
+    if ((gm.page == GmP_None) || gm.button_page) /* (in a world or the main menu's Options) */
+        return false;
+    const struct GmHit *h = gm_hit_at((float)x, (float)y);
+    return (h == NULL) || ((h->kind != GmH_Track) && (h->kind != GmH_Bar)); /* (a slider and the bar drag) */
+}
+
+TbBool world_game_menu_drag_at(long x, long y)
+{
+    if (gm.page == GmP_None) /* (in a world or the main menu's Options) */
+        return false;
+    const struct GmHit *h = gm_hit_at((float)x, (float)y);
+    return (h != NULL) && ((h->kind == GmH_Track) || (h->kind == GmH_Bar));
 }
 
 TbBool world_game_menu_inputs(void)

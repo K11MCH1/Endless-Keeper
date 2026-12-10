@@ -832,10 +832,17 @@ short do_left_map_drag(int32_t curr_x, int32_t curr_y, int32_t zoom, struct Pack
     grabbed_small_map = 0;
     return 0;
   }
+#ifdef KFX_ANDROID
+  /* endless (2026-12-10): a finger can't be put back in the middle as the mouse is (each move came as its distance
+     from the middle: the camera ran off and the drag stuck); it moves by its own steps */
+  float x = (curr_x - old_mx) / 2.f;
+  float y = (curr_y - old_my) / 2.f;
+#else
   TbGraphicsWindow ewnd;
   store_engine_window(&ewnd, 1);
   float x = (curr_x - (ewnd.x + (ewnd.width  >> 1))) / 2.f;
   float y = (curr_y - (ewnd.y + (ewnd.height >> 1))) / 2.f;
+#endif
   if (!grabbed_small_map)
   {
     if ((abs(curr_x - old_mx) < 2) && (abs(curr_y - old_my) < 2))
@@ -873,7 +880,9 @@ short do_left_map_click(long begin_x, long begin_y, int32_t curr_x, int32_t curr
       if (grabbed_small_map)
       {
         game.small_map_state = 2;
+#ifndef KFX_ANDROID
         LbMouseSetPosition(begin_x + MapDiagonalLength/2, begin_y + MapDiagonalLength/2);
+#endif
       } else
       {
         do_map_rotate_stuff_subtile(curr_x - begin_x - MapDiagonalLength/2, curr_y - begin_y - MapDiagonalLength/2, &curr_x, &curr_y, zoom);

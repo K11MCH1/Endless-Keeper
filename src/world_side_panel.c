@@ -801,14 +801,39 @@ int point_is_over_gui_menu(long x, long y); /* (gui_frontmenu.c; the side mouse 
  *  height and the world view goes on under it, so its empty places are the panel's too. */
 TbBool world_side_panel_mouse_over(void)
 {
+    return world_side_panel_over(GetMouseX(), GetMouseY());
+}
+
+TbBool world_side_panel_over(long mx, long my)
+{
     if (!sp_placed || (sp_glass_x1 <= 0) || !local_state.show_gui)
         return false;
     if ((unsigned long)LbTimerClock() - sp_glass_ms > 250) /* (not shown lately: another view) */
         return false;
     if (get_local_view_type() != PVT_DungeonTop)
         return false;
-    const long mx = GetMouseX(), my = GetMouseY();
     return (mx >= 0) && (mx < sp_glass_x1) && (my >= 0) && (my < (long)MyScreenHeight);
+}
+
+TbBool world_side_panel_list_at(long x, long y)
+{
+    if (!world_side_panel_over(x, y) || !sp_cr_bar || ((int)no_of_breeds_owned <= sp_cr_rows))
+        return false;
+    float x0, y0, x1, y1;
+    sp_cr_bar_px(&x0, &y0, &x1, &y1);
+    const float pad = 4.0f * sp_u;
+    if (((float)x >= x0 - pad) && ((float)x < x1 + pad)) /* (the bar: its thumb drags) */
+        return false;
+    /* (the rows beside the bar, a row above it (the first scrolling row) to its foot) */
+    return ((float)y >= y0 - SP_CR_ROW_STEP * sp_u) && ((float)y < y1) && ((float)x < x0);
+}
+
+void world_side_panel_list_scroll(int rows)
+{
+    const int span = (int)no_of_breeds_owned - sp_cr_rows;
+    if (span <= 0)
+        return;
+    top_of_breed_list = (char)max(0, min(span, (int)top_of_breed_list + rows));
 }
 
 /** The Creatures tab's scroll bar, each input turn after the buttons are placed: pressed on its thumb it drags (on while
@@ -5744,4 +5769,35 @@ TbBool world_ui_battlebox_draw(struct GuiMenu *gmnu)
     }
     um_host_show(&sp_bb_host, gmnu->pos_x - m, gmnu->pos_y - m);
     return true;
+}
+
+/** Touch: the text box under the point (world_side_panel.h). */
+TbBool world_side_panel_textbox_at(long x, long y)
+{
+    if (!world_side_hud_modern() || (sp_tb_max <= 0.0f))
+        return false;
+    for (int idx = 0; idx < ACTIVE_MENUS_COUNT; idx++)
+    {
+        const struct GuiMenu *gmnu = &active_menus[idx];
+        if ((gmnu->visual_state != 2) || !gmnu->is_turned_on || (gmnu->ident != GMnu_TEXT_INFO))
+            continue;
+        return (x >= gmnu->pos_x) && (x < gmnu->pos_x + gmnu->width) && (y >= gmnu->pos_y) && (y < gmnu->pos_y + gmnu->height);
+    }
+    return false;
+}
+
+/** Touch: a scroll bar of the panel's under the point (world_side_panel.h). */
+TbBool world_side_panel_bar_at(long x, long y)
+{
+    if (sp_placed && sp_cr_bar && world_side_panel_over(x, y))
+    {
+        float x0, y0, x1, y1;
+        sp_cr_bar_px(&x0, &y0, &x1, &y1);
+        const float pad = 6.0f * sp_u;
+        if (((float)x >= x0 - pad) && ((float)x < x1 + pad) && ((float)y >= y0) && ((float)y < y1))
+            return true;
+    }
+    if (world_side_panel_textbox_at(x, y) && (sp_tb_bar[2] > 0))
+        return (x >= sp_tb_bar[0] - 8) && (x < sp_tb_bar[0] + sp_tb_bar[2] + 8) && (y >= sp_tb_bar[1]) && (y < sp_tb_bar[1] + sp_tb_bar[3]);
+    return false;
 }

@@ -20,6 +20,10 @@ extern "C" {
 void world_rules_screen_open(void);
 void world_rules_screen_close(void);
 TbBool world_rules_screen_is_open(void);
+/** Touch (Android, 2026-12-10): a swipe at the point (screen pixels) scrolls the list (not on a slider or the bar). */
+TbBool world_rules_screen_swipe_at(long x, long y);
+/** Touch: a slider or the scroll bar at the point: a finger there takes it at once and drags it. */
+TbBool world_rules_screen_drag_at(long x, long y);
 /** Each frame in the frontend (after the main menu's pages): drawn while it is open. */
 void world_rules_screen_draw(void);
 /** The frontend's input while it is open (true: it took it). */
