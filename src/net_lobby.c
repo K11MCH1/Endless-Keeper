@@ -290,7 +290,7 @@ TbError process_login_message(NetUserId source, char *read_pos, const char *end_
     const TbBool password_later = secure_server && (password[0] == '\0');
     if (!password_later && netstate.password[0] != 0 && strncmp(password, netstate.password, sizeof(netstate.password)) != 0) {
         NETMSG("Peer chose wrong password");
-        netstate.sp->drop_user(source, NetJoin_Locked);
+        netstate.sp->drop_user(source, NetJoin_Password); /* (its own code: the joiner is asked for it) */
         return Lb_OK;
     }
 
@@ -355,7 +355,7 @@ TbError process_login_message(NetUserId source, char *read_pos, const char *end_
             NETMSG("Peer %d comes with a party", (int)source);
         if (password_later && netstate.password[0] != 0 && strncmp(sealed_password, netstate.password, sizeof(netstate.password)) != 0) {
             NETMSG("Peer chose wrong password");
-            netstate.sp->drop_user(source, NetJoin_Locked);
+            netstate.sp->drop_user(source, NetJoin_Password);
             return Lb_OK;
         }
     } else if (user->reconnect_token != 0) {
@@ -468,6 +468,7 @@ uint64_t net_local_reconnect_token(void);
 
 /* the key of the party this player joins a world with (the World List sets it before the join, 0 for none) */
 uint64_t net_party_key = 0;
+char net_join_password[32] = "";
 
 static uint64_t local_reconnect_token(void)
 {
@@ -697,6 +698,8 @@ TbError LbNetwork_Join(struct TbNetworkSessionNameEntry *nsname, char *plyr_name
     }
     snprintf(net_lobby_settings.net_lobby_name, sizeof(net_lobby_settings.net_lobby_name), "%s", nsname->text);
     netstate.my_id = INVALID_USER_ID;
+    /* (Endless Keeper, 2026-12-12) the network's start cleared it: the login's password is the join's */
+    snprintf(netstate.password, sizeof(netstate.password), "%s", net_join_password);
     if (LbNetwork_ExchangeLogin(plyr_name) == Lb_FAIL) {
         netstate.sp->disconnect();
         return Lb_FAIL;

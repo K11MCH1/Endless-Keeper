@@ -57,6 +57,8 @@ extern int query_tab_rows;
 /** Endless: the modern side panel's keeper rows scrolled (the rows after this keeper's own), its scroll bar (2026-12-11) */
 extern int query_tab_top;
 int world_info_panel_keepers(void);
+/** Endless: the keeper in a row of the Information tab (-1: none); its buttons hold the row, not the player */
+PlayerNumber world_info_panel_player(int idx);
 extern int32_t activity_list[4 * CREATURE_TAB_ROWS_MAX];
 extern char gui_room_type_highlighted;
 extern char gui_door_type_highlighted;

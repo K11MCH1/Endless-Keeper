@@ -123,6 +123,7 @@ const char *net_join_reason_text(int reason)
     case NetJoin_Banned:                return "banned";
     case NetJoin_BannedJoin:            return "banned (tried to join again)";
     case NetJoin_WorldOffline:          return "the world went offline";
+    case NetJoin_Password:              return "a missing or wrong password";
     default:                            return "an unknown reason";
     }
 }

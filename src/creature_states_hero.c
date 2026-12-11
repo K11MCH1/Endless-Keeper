@@ -1123,7 +1123,7 @@ short good_leave_through_exit_door(struct Thing *thing)
         creature_drop_dragged_object(thing, dragtng);
         destroy_object(dragtng);
     }
-    create_effect(&thing->mappos, ball_puff_effects[world_display_colour(thing->owner)], thing->owner);
+    create_effect(&thing->mappos, ball_puff_effects[get_player_color_idx(thing->owner)], thing->owner);
     place_thing_in_creature_controlled_limbo(thing);
     internal_set_thing_state(thing, CrSt_GoodWaitInExitDoor);
     return 1;

@@ -570,7 +570,7 @@ static int gm_page_parent(int page, TbBool front)
 #define GM_ROWS 96
 #define GM_HITS 192
 #define GM_RES_N 72
-#define GM_BTNS 8
+#define GM_BTNS 12
 
 struct GmR {
     float x0, y0, x1, y1;
@@ -578,7 +578,7 @@ struct GmR {
 enum GmHitKind { GmH_None = 0, GmH_Button, GmH_Row, GmH_Left, GmH_Right, GmH_Value, GmH_Track, GmH_Box, GmH_Link,
     GmH_Key, GmH_Back, GmH_Bar, GmH_Assist, GmH_Slot };
 enum GmButton { GmB_None = 0, GmB_Resume, GmB_Options, GmB_QuitMenu, GmB_QuitDesktop, GmB_Online, GmB_Game, GmB_Video,
-    GmB_Sound, GmB_Input, GmB_Back, GmB_SaveGame, GmB_LoadGame };
+    GmB_Sound, GmB_Input, GmB_Back, GmB_SaveGame, GmB_LoadGame, GmB_PassToggle, GmB_PassField };
 struct GmHit {
     struct GmR r;
     unsigned char kind;
@@ -631,6 +631,8 @@ static struct {
     char typed[8];
     int sl_edit;                    /* Save Game: the slot whose name is being typed (-1: none) */
     char sl_text[SAVE_TEXTNAME_LEN];
+    TbBool pw_edit;                 /* the Online password being typed */
+    char pw_text[WORLD_ONLINE_PASSWORD_MAX + 1];
     TbBool defining;                /* Define Keys: waiting for the key */
     int defining_key;
     /* the values (keeperfx.cfg's and the launcher's, as their files have them) */
@@ -648,6 +650,8 @@ static struct {
 } gm = {.page = GmP_None, .drag_opt = -1, .hot_opt = -1, .hot_key = -1, .typing = -1, .sl_edit = -1};
 
 static struct UmHost gm_host, gm_tip_host;
+static void gm_pw_edit(void);
+static void gm_pw_done(TbBool keep);
 
 /******************************************************************************/
 /* The values */
@@ -1348,7 +1352,13 @@ static void gm_buttons(void)
         gm.btn[gm.nbtn++] = GmB_QuitMenu;
         gm.btn[gm.nbtn++] = GmB_QuitDesktop;
         if (world_online_shown())
+        {
             gm.btn[gm.nbtn++] = GmB_Online;
+            /* (the user, 2026-12-12: "Also integrate Password protection for Online. A toggle to enable password. An
+               input for the password that is greyed out when the toggle is not enabled") */
+            gm.btn[gm.nbtn++] = GmB_PassToggle;
+            gm.btn[gm.nbtn++] = GmB_PassField;
+        }
     } else
     {
         gm.btn[gm.nbtn++] = GmB_Game;
@@ -1368,6 +1378,7 @@ static const char *gm_button_label(int b)
     case GmB_QuitMenu: return "Quit To Main Menu";
     case GmB_QuitDesktop: return "Quit To Desktop";
     case GmB_Online: return "Online";
+    case GmB_PassToggle: return "Password";
     case GmB_Game: return "Game";
     case GmB_Video: return "Video";
     case GmB_Sound: return "Sound";
@@ -1521,6 +1532,9 @@ static void gm_rows_build(void)
     }
 }
 
+/* (Android) how far the menu goes up while its password is typed */
+static float gm_pw_lift;
+
 static void gm_layout(void)
 {
     gm.sw = (int)MyScreenWidth;
@@ -1566,7 +1580,7 @@ static void gm_layout(void)
 #undef GM_MENU_H
         const float w = bw + 2.0f * pad;
         gm.win.x0 = floorf(gm.safe.x0 + (SW - w) * 0.5f);
-        gm.win.y0 = floorf(gm.safe.y0 + fmaxf(0.0f, (SH - h) * 0.5f));
+        gm.win.y0 = floorf(gm.safe.y0 + fmaxf(0.0f, (SH - h) * 0.5f) - gm_pw_lift);
         gm.win.x1 = gm.win.x0 + w;
         gm.win.y1 = gm.win.y0 + h;
         float y = gm.win.y0 + pad + title;
@@ -1578,9 +1592,21 @@ static void gm_layout(void)
             gm.btn_r[b].y0 = y;
             gm.btn_r[b].x1 = gm.win.x0 + pad + bw;
             gm.btn_r[b].y1 = y + bh;
-            gm_hit_add(gm.btn_r[b].x0, gm.btn_r[b].y0, gm.btn_r[b].x1, gm.btn_r[b].y1, GmH_Button, -1, gm.btn[b]);
+            if ((gm.btn[b] != GmB_PassField) || world_online_password_on()) /* (greyed: nothing to click) */
+                gm_hit_add(gm.btn_r[b].x0, gm.btn_r[b].y0, gm.btn_r[b].x1, gm.btn_r[b].y1, GmH_Button, -1, gm.btn[b]);
             y += bh + gap;
         }
+#ifdef KFX_ANDROID
+        /* the password typed: the keyboard covers the screen's lower half, so the menu goes up until its field shows
+           above it (as Save Game's slot goes to its list's top); the next frame has it there */
+        if (gm.pw_edit)
+        {
+            for (int b = 0; b < gm.nbtn; b++)
+                if (gm.btn[b] == GmB_PassField)
+                    gm_pw_lift = fmaxf(0.0f, gm_pw_lift + gm.btn_r[b].y1 - (gm.safe.y0 + SH * 0.42f));
+        } else
+            gm_pw_lift = 0.0f;
+#endif
         if (gm.assist)
         {
             /* (under the Online toggle; without it, in the space that would set the toggle apart) */
@@ -2093,17 +2119,77 @@ static void gm_paint_bar(struct UiCanvas *c, const struct UmStyle *st, float ox,
         hot ? UM_GOLD_HI : UM_GOLD, hot ? UIC(214, 150, 70, 255) : UIC(170, 120, 56, 255), false);
 }
 
+/** What a main-page button shows besides its pointer state (its picture's key). */
+static uint32_t gm_btn_look(int id)
+{
+    if (id == GmB_Online)
+        return (uint32_t)world_online_state();
+    if (id == GmB_PassToggle)
+        return world_online_password_on() ? 1u : 0u;
+    if (id == GmB_PassField)
+        return um_hash("%d %d %s %d", (int)world_online_password_on(), (int)gm.pw_edit,
+            gm.pw_edit ? gm.pw_text : world_online_password(), gm.pw_edit ? (int)((LbTimerClock() / 530) & 1) : 0);
+    return 0;
+}
+
 static void gm_paint_button(struct UiCanvas *c, const struct UmStyle *st, int b, float ox, float oy, int mx, int my)
 {
     const struct GmR *r = &gm.btn_r[b];
     const float u = st->u;
     const int id = gm.btn[b];
     const int s = gm_hit_state(GmH_Button, -1, id, mx, my);
+    if (id == GmB_PassField)
+    {
+        /* the password's box: stars for it, what is typed while typing; greyed while the toggle is off */
+        const TbBool on = world_online_password_on();
+        const float rad = st->flat ? 0.0f : 9.0f * u;
+        const float x0 = r->x0 - ox, y0 = r->y0 - oy, x1 = r->x1 - ox, y1 = r->y1 - oy;
+        um_well(c, st, x0, y0, x1, y1, rad);
+        if (on)
+            um_frame(c, st, x0, y0, x1, y1, rad, gm.pw_edit || (s != UmS_Normal));
+        char t[WORLD_ONLINE_PASSWORD_MAX + 8];
+        UiColour col = UM_TEXT;
+        const char *pw = world_online_password();
+        if (gm.pw_edit)
+        {
+            snprintf(t, sizeof(t), "%s%s", gm.pw_text, (((LbTimerClock() / 530) & 1) == 0) ? "_" : "");
+            col = UM_BRIGHT;
+        } else if (!on)
+        {
+            /* greyed: the switch is off (a password kept from before shows as its stars, faded) */
+            const size_t n = min(strlen(pw), sizeof(t) - 1);
+            if (n > 0)
+            {
+                memset(t, '*', n);
+                t[n] = '\0';
+            } else
+                snprintf(t, sizeof(t), "No password");
+            col = UIC(118, 108, 92, 255);
+        } else if (pw[0] == '\0')
+        {
+#ifdef KFX_ANDROID
+            snprintf(t, sizeof(t), "Tap to type a password");
+#else
+            snprintf(t, sizeof(t), "Click to type a password");
+#endif
+            col = UM_DIM;
+        } else
+        {
+            const size_t n = min(strlen(pw), sizeof(t) - 1);
+            memset(t, '*', n);
+            t[n] = '\0';
+        }
+        ui_text_box(c, UiF_Body, 17.0f * u, x0 + 16.0f * u, y0, fmaxf(1.0f, (x1 - x0) - 32.0f * u), y1 - y0, 0, col, 0.0f,
+            !st->flat, t);
+        if (!on)
+            ui_fill_rrect(c, x0, y0, x1, y1, rad, UIC(12, 9, 6, 110), UIC(12, 9, 6, 110), false);
+        return;
+    }
     const int kind = (id == GmB_Resume) ? UmB_Primary : UmB_Normal;
     um_button(c, st, r->x0 - ox, r->y0 - oy, r->x1 - ox, r->y1 - oy, kind, s, 19.0f * u, gm_button_label(id));
-    if (id == GmB_Online)
+    if ((id == GmB_Online) || (id == GmB_PassToggle))
     {
-        const int os = world_online_state();
+        const int os = (id == GmB_Online) ? world_online_state() : (world_online_password_on() ? 2 : 0);
         const float h = fminf(26.0f * u, (r->y1 - r->y0) * 0.5f);
         struct GmR sw = {r->x1 - ox - 20.0f * u - 2.0f * h, (r->y0 + r->y1) * 0.5f - oy - h * 0.5f, r->x1 - ox - 20.0f * u,
             (r->y0 + r->y1) * 0.5f - oy + h * 0.5f};
@@ -2230,8 +2316,8 @@ static void gm_paint(int mx, int my)
         {
             const struct GmR *r = &gm.btn_r[b];
             um_part(parts, &np, 1.0f, 0.0f, r->x0 - ox, r->y0 - oy, r->x1 - r->x0, r->y1 - r->y0, 18.0f * gm.u,
-                um_hash("b %d %d %d %d", b, gm.btn[b], gm_hit_state(GmH_Button, -1, gm.btn[b], mx, my),
-                    (gm.btn[b] == GmB_Online) ? world_online_state() : 0));
+                um_hash("b %d %d %d %u", b, gm.btn[b], gm_hit_state(GmH_Button, -1, gm.btn[b], mx, my),
+                    (unsigned)gm_btn_look(gm.btn[b])));
         }
         for (int k = 0; gm.assist && (k < COMPUTER_ASSIST_TYPES_COUNT); k++)
         {
@@ -2386,6 +2472,9 @@ static const char *gm_button_tip(int b)
     case GmB_Online: return "Opens your world to other players: it is listed on the World List and on your network by "
         "its name. While Online it keeps running when this menu is open, and plays by multiplayer's rules. A world is "
         "offline each time it is loaded.";
+    case GmB_PassToggle: return "Players who join your world must type this password. It is kept for every world you "
+        "open; the players already in a world stay.";
+    case GmB_PassField: return "The password others type to join your world. Enter keeps it.";
     case GmB_Game: return "Language, the game's speed, replays, and the worlds' rules.";
     case GmB_Video: return "The screen, the graphics and the size of the interface. Changes show at once behind the menu.";
     case GmB_Sound: return "Volumes, music and the dungeon's sounds.";
@@ -2798,6 +2887,11 @@ static void gm_reset_input(void)
         gm.sl_edit = -1;
         LbStopTextInput();
     }
+    if (gm.pw_edit)
+    {
+        gm.pw_edit = false;
+        LbStopTextInput();
+    }
     if (gm.defining)
         defining_a_key = 0;
     gm.defining = false;
@@ -2869,6 +2963,18 @@ static void gm_button(int b)
     case GmB_QuitMenu: gm_quit(false); break;
     case GmB_QuitDesktop: gm_quit(true); break;
     case GmB_Online: world_online_click(NULL); break;
+    case GmB_PassToggle:
+        if (gm.pw_edit)
+            gm_pw_done(true);
+        world_online_password_set(!world_online_password_on(), world_online_password());
+        save_settings();
+        if (world_online_password_on() && (world_online_password()[0] == '\0'))
+            gm_pw_edit(); /* (on, with none yet: straight to typing it) */
+        break;
+    case GmB_PassField:
+        if (world_online_password_on() && !gm.pw_edit)
+            gm_pw_edit();
+        break;
     case GmB_Game: gm_go(GmP_Game); break;
     case GmB_Video: gm_go(GmP_Video); break;
     case GmB_Sound: gm_go(GmP_Sound); break;
@@ -2926,6 +3032,30 @@ static void gm_slot_edit_done(TbBool keep)
     SaveManager_LoadCatalogue();
 }
 
+/** The Online password: its box clicked (or the toggle turned on with none): what it is, to be changed; the keyboard up. */
+static void gm_pw_edit(void)
+{
+    gm.pw_edit = true;
+    snprintf(gm.pw_text, sizeof(gm.pw_text), "%s", world_online_password());
+    LbStartTextInput();
+    lbInkey = KC_UNASSIGNED;
+    SYNCLOG("Game Menu: typing the Online password");
+}
+
+/** The password's typing ends: Enter (or a click elsewhere) keeps it, Back (an edge swipe) or Escape doesn't. */
+static void gm_pw_done(TbBool keep)
+{
+    gm.pw_edit = false;
+    LbStopTextInput();
+    if (!keep)
+    {
+        SYNCLOG("Game Menu: the Online password not changed");
+        return;
+    }
+    world_online_password_set(world_online_password_on(), gm.pw_text);
+    save_settings();
+}
+
 /** Load Game: a save tapped: it loads, and the menu closes (its pause ended). */
 static void gm_slot_load(int slot)
 {
@@ -2958,6 +3088,62 @@ static void gm_slot_load(int slot)
 
 /******************************************************************************/
 /* Input */
+
+/** A name or a password typed (Save Game's slot, the Online password): 1 Enter, -1 Escape (Android's Back, its edge
+ *  swipe), -2 the keyboard put away, 0 still typing. A phone keyboard's Enter comes as its press and release in one
+ *  frame (never seen held: the last key, or a new line in the text). */
+static int gm_text_typing(char *buf, size_t size)
+{
+    if (lbKeyOn[KC_ESCAPE])
+    {
+        clear_key_pressed(KC_ESCAPE);
+        return -1;
+    }
+    if (!LbIsTextInputActive())
+        return -2;
+    if (lbKeyOn[KC_RETURN] || lbKeyOn[KC_NUMPADENTER])
+    {
+        clear_key_pressed(KC_RETURN);
+        clear_key_pressed(KC_NUMPADENTER);
+        return 1;
+    }
+    if ((lbInkey == KC_RETURN) || (lbInkey == KC_NUMPADENTER))
+    {
+        clear_key_pressed(lbInkey);
+        lbInkey = KC_UNASSIGNED;
+        return 1;
+    }
+    char in[64];
+    if (LbGetTextInput(in, sizeof(in)) > 0)
+    {
+        for (const char *p = in; *p != '\0'; p++)
+        {
+            if ((*p == '\n') || (*p == '\r'))
+                return 1;
+            const size_t n = strlen(buf);
+            if (((unsigned char)*p >= 32) && (*p != 127) && (n + 1 < size))
+            {
+                buf[n] = *p;
+                buf[n + 1] = '\0';
+            }
+        }
+    }
+    if (lbInkey != KC_UNASSIGNED)
+    {
+        if ((lbInkey == KC_BACK) || (lbInkey == KC_DELETE))
+        {
+            size_t n = strlen(buf);
+            while ((n > 0) && (((unsigned char)buf[n - 1] & 0xC0) == 0x80))
+                n--; /* (a whole UTF-8 letter) */
+            if (n > 0)
+                n--;
+            buf[n] = '\0';
+        }
+        clear_key_pressed(lbInkey);
+        lbInkey = KC_UNASSIGNED;
+    }
+    return 0;
+}
 
 static int gm_digit(TbKeyCode k)
 {
@@ -3107,75 +3293,25 @@ static TbBool gm_input(void)
     if (gm.sl_edit >= 0)
     {
         /* the save's name: Enter saves; Escape (Android's Back, its edge swipe) or the keyboard put away cancels */
-        if (lbKeyOn[KC_ESCAPE])
+        const int t = gm_text_typing(gm.sl_text, sizeof(gm.sl_text));
+        if (t != 0)
         {
-            clear_key_pressed(KC_ESCAPE);
-            SYNCLOG("Game Menu: the save's name cancelled (Back)");
-            gm_slot_edit_done(false);
+            if (t == -1)
+                SYNCLOG("Game Menu: the save's name cancelled (Back)");
+            else if (t == -2)
+                SYNCLOG("Game Menu: the save's name cancelled (the keyboard put away)");
+            gm_slot_edit_done(t > 0);
             return true;
         }
-        if (!LbIsTextInputActive())
+    }
+    if (gm.pw_edit)
+    {
+        /* the Online password: as a save's name */
+        const int t = gm_text_typing(gm.pw_text, sizeof(gm.pw_text));
+        if (t != 0)
         {
-            SYNCLOG("Game Menu: the save's name cancelled (the keyboard put away)");
-            gm_slot_edit_done(false);
+            gm_pw_done(t > 0);
             return true;
-        }
-        if (lbKeyOn[KC_RETURN] || lbKeyOn[KC_NUMPADENTER])
-        {
-            clear_key_pressed(KC_RETURN);
-            clear_key_pressed(KC_NUMPADENTER);
-            gm_slot_edit_done(true);
-            return true;
-        }
-        /* (a phone keyboard's Enter: its press and its release come in one frame, so the key is never seen held;
-           its press is the last key, or a new line in the text) */
-        if ((lbInkey == KC_RETURN) || (lbInkey == KC_NUMPADENTER))
-        {
-            clear_key_pressed(lbInkey);
-            lbInkey = KC_UNASSIGNED;
-            gm_slot_edit_done(true);
-            return true;
-        }
-        char in[64];
-        if (LbGetTextInput(in, sizeof(in)) > 0)
-        {
-            if ((strchr(in, '\n') != NULL) || (strchr(in, '\r') != NULL))
-            {
-                for (const char *p = in; (*p != '\0') && (*p != '\n') && (*p != '\r'); p++)
-                {
-                    const size_t n = strlen(gm.sl_text);
-                    if (((unsigned char)*p >= 32) && (*p != 127) && (n + 1 < sizeof(gm.sl_text)))
-                    {
-                        gm.sl_text[n] = *p;
-                        gm.sl_text[n + 1] = '\0';
-                    }
-                }
-                gm_slot_edit_done(true);
-                return true;
-            }
-            for (const char *p = in; *p != '\0'; p++)
-            {
-                const size_t n = strlen(gm.sl_text);
-                if (((unsigned char)*p >= 32) && (*p != 127) && (n + 1 < sizeof(gm.sl_text)))
-                {
-                    gm.sl_text[n] = *p;
-                    gm.sl_text[n + 1] = '\0';
-                }
-            }
-        }
-        if (lbInkey != KC_UNASSIGNED)
-        {
-            if ((lbInkey == KC_BACK) || (lbInkey == KC_DELETE))
-            {
-                size_t n = strlen(gm.sl_text);
-                while ((n > 0) && (((unsigned char)gm.sl_text[n - 1] & 0xC0) == 0x80))
-                    n--; /* (a whole UTF-8 letter) */
-                if (n > 0)
-                    n--;
-                gm.sl_text[n] = '\0';
-            }
-            clear_key_pressed(lbInkey);
-            lbInkey = KC_UNASSIGNED;
         }
     }
     if (gm.typing >= 0)
@@ -3242,6 +3378,8 @@ static TbBool gm_input(void)
             gm.press.kind = GmH_None;
         if ((gm.typing >= 0) && ((h == NULL) || (h->kind != GmH_Box) || (h->opt != gm.typing)))
             gm_typing_done(true);
+        if (gm.pw_edit && ((h == NULL) || (h->kind != GmH_Button) || (h->arg != GmB_PassField)))
+            gm_pw_done(true);
         if ((h != NULL) && (h->kind == GmH_Track))
         {
             gm.drag_opt = h->opt;

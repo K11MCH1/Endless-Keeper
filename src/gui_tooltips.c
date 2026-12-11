@@ -49,6 +49,7 @@
 #include "world_progress.h"
 #include "ui_safe_area.h"
 #include "world_side_panel.h"
+#include "frontmenu_ingame_tabs.h"
 #include "world_workshop.h"
 #include "post_inc.h"
 #include <math.h>
@@ -376,8 +377,10 @@ void setup_gui_tooltip(struct GuiButton* gbtn)
     const char* text = get_string(i);
     if ((i == GUIStr_NumberOfCreaturesDesc) || (i == GUIStr_NumberOfRoomsDesc))
     {
+        /* endless (2026-12-12, "When hovering over the first entry, red, which I assume is me, it lists it as Diablo"):
+           the button holds the row, not the player: the keeper drawn in it (gui_area_player_creature_info) */
         if (tool_tip_box.gbutton != NULL)
-            k = tool_tip_box.gbutton->content.lval;
+            k = world_info_panel_player(tool_tip_box.gbutton->content.lval);
         else
             k = -1;
         struct PlayerInfo* player = get_player(k);

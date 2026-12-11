@@ -1097,7 +1097,10 @@ int32_t network_session_join(void)
         if (spectator_join_error[0] != '\0') {
             error = spectator_join_error;
         }
-        if (error) {
+        if (error && (net_join_rejection == NetJoin_Password) && world_menu_join_asks_password()) {
+            /* endless (2026-12-12): the World List asks for the password in a box of its own */
+            SYNCLOG("Join: the world wants a password: the World List asks for it");
+        } else if (error) {
             create_frontend_error_box(error);
         } else {
             process_network_error(-802);

@@ -87,6 +87,8 @@ const char *net_join_error_text(enum NetJoinRejection reason)
         return "You are banned from this server. To appeal the ban contact an Admin.";
     case NetJoin_WorldOffline:
         return "The world went offline.";
+    case NetJoin_Password:
+        return (net_join_password[0] != '\0') ? "Wrong password." : "This world needs a password.";
     default:
         return NULL;
     }

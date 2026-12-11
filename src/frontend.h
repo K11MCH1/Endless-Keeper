@@ -32,7 +32,7 @@ extern "C" {
 // Limits for GUI arrays
 #define ACTIVE_BUTTONS_COUNT        256 /* (endless 2026-12-08: the side panel's lists up to 36 rows: 149 buttons for the Creatures tab) */
 #define DOUBLE_CLICK_MS 250
-#define MENU_LIST_ITEMS_COUNT       69
+#define MENU_LIST_ITEMS_COUNT       70
 #define FRONTEND_BUTTON_INFO_COUNT 119
 #define NET_MESSAGES_COUNT           8
 #define NET_MESSAGE_LEN             192

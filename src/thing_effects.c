@@ -346,7 +346,7 @@ void process_spells_affected_by_effect_elements(struct Thing *thing)
         {
             crconf = creature_stats_get_from_thing(thing);
             if ((dturn % 2) == 0) {
-                effeltng = create_effect_element(&thing->mappos, birth_effect_element[world_display_colour(thing->owner)], thing->owner);
+                effeltng = create_effect_element(&thing->mappos, birth_effect_element[get_player_color_idx(thing->owner)], thing->owner);
             }
             creature_turn_to_face_angle(thing, thing->move_angle_xy + crconf->max_turning_speed);
         }

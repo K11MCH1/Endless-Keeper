@@ -231,6 +231,9 @@ void set_call_to_arms_as_dying(struct Thing *objtng);
 void set_call_to_arms_as_rebirthing(struct Thing *objtng);
 
 struct PickedUpOffset* get_object_picked_up_offset(struct Thing* thing);
+/** The Heart's twinkles and lightning, one a colour (endless: drawn in the colour shown, world_colours.c) */
+extern unsigned short twinkle_eff_elements[];
+extern unsigned short lightning_spangles[];
 /******************************************************************************/
 #ifdef __cplusplus
 }

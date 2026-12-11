@@ -57,7 +57,7 @@
 #include "post_inc.h"
 
 #define SS_ROWS_MAX (PLAYERS_MAX + WORLD_SOCIAL_SEEN + 64)
-#define SS_COLS 9
+#define SS_COLS 10
 #define SS_NOTE_IN 250UL
 #define SS_NOTE_HOLD 2500UL
 #define SS_NOTE_OUT 250UL
@@ -65,7 +65,7 @@
 #define SS_REQ_ROWS 6
 #define SS_LAST_PAD 14.0f  /* Last Online's right margin (units) */
 
-enum SsCol { SsC_Face = 0, SsC_Name, SsC_Level, SsC_Creatures, SsC_Rooms, SsC_Spells, SsC_Traps, SsC_Played, SsC_Last };
+enum SsCol { SsC_Face = 0, SsC_Name, SsC_Level, SsC_Creatures, SsC_Rooms, SsC_Spells, SsC_Traps, SsC_Played, SsC_Last, SsC_Ping };
 /* the hot spots of the screen (besides the rows) */
 enum SsHot { SsH_None = 0, SsH_Back, SsH_Toggle, SsH_Requests, SsH_Bar, SsH_Row };
 
@@ -81,6 +81,7 @@ struct SsRow {
     long played;            /* turns (-1: not a player) */
     int online;             /* 1 online, 0 not, -1 not a player */
     uint32_t last_online;
+    int ping;               /* ms (-1: not known: offline, a computer keeper) */
     TbBool friend_;
     uint32_t order;
 };
@@ -212,6 +213,7 @@ static void ss_build_rows(void)
         r->played = (long)world_player_stats(p)->play_turns;
         r->online = s->online ? 1 : 0;
         r->last_online = s->last_online;
+        r->ping = r->online ? world_social_ping_ms(s) : -1;
         r->friend_ = world_social_friends(me, p);
         r->order = s->joined;
     }
@@ -231,6 +233,7 @@ static void ss_build_rows(void)
             r->level = r->creatures = r->rooms = r->spells = r->traps = -1;
             r->played = -1;
             r->online = -1;
+            r->ping = -1;
             r->order = s->seen[i].turn;
             for (int k = 0; k < WORLD_SOCIAL_KEEPERS; k++)
             {
@@ -273,6 +276,7 @@ static void ss_build_rows(void)
         r->played = (long)(i + 1) * 20 * 60 * 37;
         r->online = (i % 3 == 0) ? 1 : 0;
         r->last_online = (ws->now > 0) ? ws->now - (uint32_t)(i * 2900) : 0;
+        r->ping = (r->online > 0) ? 18 + (i * 37) % 260 : -1;
         r->friend_ = (i % 4 == 1);
         r->order = 100000 + i;
     }
@@ -322,7 +326,7 @@ static void ss_layout(void)
     ss.bar[3] = ss.list[3];
     ss.rows_shown = max(1, (int)floorf((ss.list[3] - ss.list[1]) / ss.row_h));
     /* the columns: fixed widths (units) shrunk to leave the name at least 150 units */
-    static const float fixed[SS_COLS] = {64, 0, 84, 112, 88, 88, 84, 132, 178};
+    static const float fixed[SS_COLS] = {64, 0, 84, 112, 88, 88, 84, 132, 178, 84};
     float sum = 0.0f;
     for (int c = 0; c < SS_COLS; c++)
         sum += fixed[c];
@@ -770,6 +774,19 @@ static void ss_paint_row(struct UiCanvas *c, const struct UmStyle *st, int i, in
         ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, cw - orb - SS_LAST_PAD * u, v), cx, cy0, cw - SS_LAST_PAD * u, ch,
             2, (r->online > 0) ? UIC(140, 240, 160, 255) : ((r->online < 0) ? UM_DIM : UM_SOFT), 0.0f, false, v);
     }
+    /* the ping: green to 100 ms, gold to 250, red beyond */
+    if (r->ping < 0)
+        snprintf(v, sizeof(v), "-");
+    else if (r->ping >= 1280)
+        snprintf(v, sizeof(v), "1280+ ms");
+    else
+        snprintf(v, sizeof(v), "%d ms", r->ping);
+    {
+        const float cx = ss.col_x[SsC_Ping], cw = ss.col_x[SsC_Ping + 1] - cx;
+        const UiColour pc = (r->ping < 0) ? UM_DIM : ((r->ping <= 100) ? UIC(140, 240, 160, 255) :
+            ((r->ping <= 250) ? UIC(240, 200, 110, 255) : UIC(240, 120, 100, 255)));
+        ui_text_box(c, UiF_Num, ui_text_fit(UiF_Num, 17.0f * u, 0.0f, cw - 8.0f * u, v), cx, cy0, cw, ch, 1, pc, 0.0f, false, v);
+    }
 }
 
 static void ss_paint_base(struct UiCanvas *c, const struct UmStyle *st)
@@ -784,7 +801,7 @@ static void ss_paint_base(struct UiCanvas *c, const struct UmStyle *st)
     um_window(c, st, ss.opts[0], ss.opts[1], ss.opts[2], ss.opts[3]);
     /* the columns' heads */
     static const char *const heads[SS_COLS] = {"", "NAME", "LEVEL", "CREATURES", "ROOMS", "SPELLS", "TRAPS", "TIME PLAYED",
-        "LAST ONLINE"};
+        "LAST ONLINE", "PING"};
     const float hy0 = ss.card[1] + 14.0f * u, hh = ss.list[1] - hy0;
     for (int col = 1; col < SS_COLS; col++)
     {
@@ -1049,8 +1066,8 @@ void world_social_screen_draw(void)
             if (i < ss.nrows)
             {
                 const struct SsRow *r = &ss.rows[i];
-                h = um_hash("row %d %d %s %d %d %d %d %d %d %ld %d %u %d %d %d %u", k, r->key, r->name, r->portrait, r->level,
-                    r->creatures, r->rooms, r->spells, r->traps, r->played / 1200, r->online, (unsigned)(r->last_online / 30),
+                h = um_hash("row %d %d %s %d %d %d %d %d %d %ld %d %u %d %d %d %d %u", k, r->key, r->name, r->portrait, r->level,
+                    r->creatures, r->rooms, r->spells, r->traps, r->played / 1200, r->online, (unsigned)(r->last_online / 30), r->ping,
                     (int)r->friend_, (int)(r->key == ss.selected), (int)(i == hot_row), (unsigned)now_min);
             }
             um_part(parts, &np, 1.0f, 0.0f, ss.list[0], ss.list[1] + ss.row_h * (float)k, ss.list[2] - ss.list[0], ss.row_h, 2.0f, h);

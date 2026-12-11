@@ -2771,6 +2771,10 @@ CrAttackType check_for_possible_combat(struct Thing *creatng, struct Thing **fig
  */
 TbBool creature_change_to_most_suitable_combat(struct Thing *figtng)
 {
+    /* endless (2026-12-12, "it makes them rubberband between the creature that casted it and the original target ...
+       play the battle cry repeatedly"): held by Intimidation, it stays on the one that holds it (as check_for_better_combat) */
+    if (world_intimidate_holds(figtng))
+        return false;
     //set_start_state(thing); return true; -- this is how originally such situation was handled
     // Compute highest possible score from battles
     uint32_t other_score = 0;

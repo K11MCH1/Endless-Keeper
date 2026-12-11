@@ -120,11 +120,19 @@ TbBool S3DSoundEmitterInvalid(struct SoundEmitter *emit)
     return false;
 }
 
+/* endless (2026-12-12): the last sample a check found not playing. The world's machine plays no sound, so every
+   "unless it plays already" check there says no (a fireball's flight sound, update_shot: asked each turn); the sample
+   it then sends its players is marked to play only where it isn't playing (netstate_event_thing_sample) */
+SoundSmplTblID s3d_last_unplayed_query = 0;
+
 TbBool S3DEmitterIsPlayingSample(SoundEmitterID eidx, SoundSmplTblID smpl_idx)
 {
     struct SoundEmitter* emit = S3DGetSoundEmitter(eidx);
     if (S3DSoundEmitterInvalid(emit))
+    {
+        s3d_last_unplayed_query = smpl_idx;
         return false;
+    }
     for (long i = 0; i < MaxNoSounds; i++)
     {
         struct S3DSample* sample = &SampleList[i];

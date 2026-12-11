@@ -267,7 +267,7 @@ static void wex_heart_pos(PlayerNumber p, struct Coord3d *pos, TbBool *found)
 static void wex_send_imp(struct Thing *thing, PlayerNumber p)
 {
     initialise_thing_state(thing, CrSt_ImpOnExpedition);
-    create_effect(&thing->mappos, ball_puff_effects[world_display_colour(p)], p);
+    create_effect(&thing->mappos, ball_puff_effects[get_player_color_idx(p)], p);
     place_thing_in_creature_controlled_limbo(thing);
     /* it waits at the Heart (out of the world): its chunk stays loaded, and it comes back there */
     struct Coord3d pos;
@@ -294,7 +294,7 @@ static void wex_return_imp(PlayerNumber p, ThingIndex idx, int32_t made, int k)
     thing->mappos = pos;
     remove_thing_from_creature_controlled_limbo(thing);
     set_start_state(thing);
-    create_effect(&thing->mappos, ball_puff_effects[world_display_colour(p)], p);
+    create_effect(&thing->mappos, ball_puff_effects[get_player_color_idx(p)], p);
 }
 
 static void wex_end(PlayerNumber p, int i, const char *why)

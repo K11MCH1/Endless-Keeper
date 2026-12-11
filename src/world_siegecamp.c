@@ -457,7 +457,7 @@ static void sc_build(MapSlabCoord x0, MapSlabCoord y0, MapSlabCoord hx, MapSlabC
 
 static void sc_puff(struct Thing *thing)
 {
-    create_effect(&thing->mappos, ball_puff_effects[world_display_colour(thing->owner)], thing->owner);
+    create_effect(&thing->mappos, ball_puff_effects[get_player_color_idx(thing->owner)], thing->owner);
 }
 
 /** A hero of the group into its camp: out of its group, marked, set down on the camp's floor. */

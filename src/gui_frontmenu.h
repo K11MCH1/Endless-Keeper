@@ -93,6 +93,7 @@ enum GUI_Menus {
   GMnu_FESP_WORLDS        = 65, /* the main menu's Singleplayer page: the player's worlds (front_main.c) */
   GMnu_FESP_CREATE        = 66, /* the main menu's Create World page */
   GMnu_FEMP_MENU          = 67, /* the main menu's Multiplayer page */
+  GMnu_FEPASSWORD         = 68, /* World List: a world's password asked for (world_menu.c) */
 };
 
 #define MENU_INVALID_ID -1

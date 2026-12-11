@@ -55,6 +55,8 @@ void LbNetwork_ClearCmdLineSessions(void);
 uint64_t net_local_reconnect_token(void);
 /** The key of the party this player joins a world with (World List; 0: none). It goes in the sealed login. */
 extern uint64_t net_party_key;
+/** The password the next join logs in with (a password world's prompt, world_menu.c; the owner's own world's, world_online.c) */
+extern char net_join_password[32];
 TbError LbNetwork_Join(struct TbNetworkSessionNameEntry *nsname, char *playr_name, int32_t *playr_num, void *optns);
 TbError LbNetwork_Create(char *plyr_name, uint32_t *plyr_num, void *optns);
 TbError LbNetwork_EnableNewPlayers(TbBool allow);

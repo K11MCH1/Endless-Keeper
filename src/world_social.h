@@ -49,7 +49,8 @@ struct WorldSocialSeat {
     uint8_t kind;         /* WSoK_* */
     uint8_t online;       /* its player is online now */
     uint8_t accept;       /* Accept Friend Requests (off when a seat begins) */
-    uint8_t reserved;
+    uint8_t ping;         /* its player's ping to the world's server while online: 0 not known, 1-201 0-200 ms, then
+                             20 ms steps (world_social_ping_ms; was a spare byte, so saves keep their size) */
     uint16_t creatures, rooms, spells, traps; /* the seat's numbers, read by the server every second */
     PlayerBitFlags friends;  /* its friends (both ways) */
     PlayerBitFlags requests; /* players who asked to be its friend, not answered yet */
@@ -82,6 +83,8 @@ TbBool world_social_friends(PlayerNumber a, PlayerNumber b);
 TbBool world_social_apart(PlayerNumber a, PlayerNumber b);
 /** The state (read only; the screen reads it). */
 const struct WorldSocial *world_social_state(void);
+/** A seat's ping in ms (-1: not known). */
+int world_social_ping_ms(const struct WorldSocialSeat *s);
 /** A computer keeper's name, made from its world index (the same on every machine, every time). */
 void world_social_keeper_name(int32_t keeper, char *out, size_t len);
 /** The Friend Request notices (events): is this one ours; its text; the eye opens the Social screen. */

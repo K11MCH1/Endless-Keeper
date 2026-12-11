@@ -275,6 +275,7 @@ struct GuiMenu *menu_list[] = {
     &front_sp_worlds_menu, //65 (the main menu's pages: front_main.c)
     &front_sp_create_menu, //66
     &front_mp_menu, //67
+    &world_password_menu, //68 (the World List's password box: world_menu.c)
     NULL,
 };
 
@@ -2219,6 +2220,7 @@ short is_toggleable_menu(short mnu_idx)
   case GMnu_FEWORLD_LIST:
   case GMnu_WORLD_RESPAWN:
   case GMnu_FEPARTY_INVITE:
+  case GMnu_FEPASSWORD:
   case GMnu_FESP_WORLDS: /* (endless, 2026-12-07: the main menu's pages, front_main.c) */
   case GMnu_FESP_CREATE:
   case GMnu_FEMP_MENU:

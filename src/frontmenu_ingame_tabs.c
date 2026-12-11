@@ -1731,6 +1731,19 @@ RoomIndex find_next_room_of_type(PlayerNumber plyr_idx, RoomKind rkind)
 void go_to_my_next_room_of_type(RoomKind rkind)
 {
     //_DK_go_to_my_next_room_of_type(rkind); return;
+    /* endless worlds (2026-12-12, the user: "The "H" key rotates between previous Heart location and the current. It
+       should only be the current Heart location."): Move The Heart leaves the old Heart room standing (its flames out),
+       so the Heart's key and the Dungeon Heart's room button go to the Heart itself, wherever it is now (on its way
+       too), not from one Heart room to the next */
+    if (world_mode_active() && (rkind == RoK_DUNGHEART))
+    {
+        const struct Thing *heartng = get_player_soul_container(my_player_number);
+        if (thing_exists(heartng))
+        {
+            move_local_camera_to_position(heartng->mappos.x.val, heartng->mappos.y.val);
+            return;
+        }
+    }
     RoomIndex room_idx = find_my_next_room_of_type(rkind);
     if (room_idx > 0) {
         struct Room* room = room_get(room_idx);

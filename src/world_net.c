@@ -65,6 +65,7 @@ TbBool wnet_hub_off = false;
    by each endless world's server on it with its title (a phone's list can't reach a hub at 127.0.0.1) */
 #define FIND_MAGIC        "KFXWFIND"
 #define FOUND_MAGIC       "KFXWFOUN"
+#define WNET_FLAG_LOCKED  0x01   /* an answer's flags: joining needs a password (2026-12-12) */
 #define LAN_GAME_PORT     5556
 #define LAN_GAME_PORTS    4    /* worlds are looked for on this port and the next ones (a game beside a server on
                                   the same computer hosts on the next free port: bflib_enet.cpp HOST_PORT_TRIES) */
@@ -421,6 +422,7 @@ static struct {
         Uint32 sent;               /* the last ask */
         Uint32 seen;               /* the last answer (0: none since the list opened) */
         TbBool told_online;        /* (the log says when it comes online and goes) */
+        TbBool locked;             /* its answer says joining needs a password */
         int players, max, ping_ms;
     } w[FAV_MAX];
 } FAV;
@@ -554,6 +556,7 @@ static void fav_row(int k, struct WnetServer *sv)
     sv->players = online ? FAV.w[k].players : 0;
     sv->max = online ? FAV.w[k].max : 0;
     sv->ping_ms = online ? FAV.w[k].ping_ms : -1;
+    sv->locked = online && FAV.w[k].locked;
 }
 
 /** The list as the menu shows it: the worlds the player added first, then the worlds on this network, then the
@@ -595,6 +598,7 @@ static void menu_rebuild(void)
             hub_used[h] = true;
             WM.servers[n] = WM.hub[h];
             WM.servers[n].lan_host[0] = '\0';
+            WM.servers[n].locked = WM.hub[h].locked || l->locked;
             if (strcmp(WM.hub[h].host, l->host) != 0)
                 snprintf(WM.servers[n].lan_host, sizeof(WM.servers[n].lan_host), "%s", l->host);
             n++;
@@ -614,7 +618,7 @@ static void menu_rebuild(void)
 
 /** A ping's answer at host:port (ms -1: none came; players, max < 0: as they were), in the list and in the rows it is
  *  made from. */
-static void menu_ping_result(const char *host, int port, int ms, int players, int max)
+static void menu_ping_result(const char *host, int port, int ms, int players, int max, int locked)
 {
     struct WnetServer *sets[2] = {WM.servers, WM.hub};
     const int counts[2] = {WM.server_count, WM.hub_count};
@@ -630,15 +634,21 @@ static void menu_ping_result(const char *host, int port, int ms, int players, in
                 sv->players = players; /* fresher than the hub's */
             if (max >= 0)
                 sv->max = max;
+            if (locked >= 0)
+                sv->locked = (locked != 0);
         }
     }
     for (int k = 0; k < WM.lan_count; k++)
         if ((WM.lan[k].sv.port == port) && (strcmp(WM.lan[k].sv.host, host) == 0))
+        {
             WM.lan[k].sv.ping_ms = ms;
+            if (locked >= 0)
+                WM.lan[k].sv.locked = (locked != 0);
+        }
 }
 
 /** An added world's answer to its own ask (seq: FAV_SEQ_BIT, its place, the round): its name, players and seats. */
-static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned char *buf)
+static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned char *buf, TbBool locked)
 {
     const int k = (int)((seq >> 20) & 0x7FF);
     if ((k >= FAV.count) || (FAV.w[k].resolved <= 0) || (from->port != FAV.w[k].addr.port) ||
@@ -648,6 +658,7 @@ static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned cha
     snprintf(title, sizeof(title), "%s", (const char *)buf + 16);
     FAV.w[k].players = buf[12];
     FAV.w[k].max = buf[13];
+    FAV.w[k].locked = locked;
     FAV.w[k].ping_ms = (FAV.w[k].sent != 0) ? (int)(now_ms() - FAV.w[k].sent) : -1;
     FAV.w[k].seen = now_ms();
     if (FAV.w[k].seen == 0)
@@ -931,7 +942,7 @@ static void menu_pings(void)
         enet_uint32 wait = ENET_SOCKET_WAIT_RECEIVE;
         if ((enet_socket_wait(WM.udp, &wait, 0) < 0) || !(wait & ENET_SOCKET_WAIT_RECEIVE))
             break;
-        unsigned char buf[64];
+        unsigned char buf[16 + WNET_TITLE_MAX + 8];
         ENetBuffer b = {.data = buf, .dataLength = sizeof(buf)};
         ENetAddress from;
         const int n = enet_socket_receive(WM.udp, &from, &b, 1);
@@ -943,9 +954,12 @@ static void menu_pings(void)
             uint32_t found_seq;
             memcpy(&found_seq, buf + 8, 4);
             buf[sizeof(buf) - 1] = 0;
+            /* the flags byte after the title's end (none from older servers) */
+            const size_t ftl = strnlen((const char *)buf + 16, (size_t)n - 16);
+            const TbBool flocked = ((size_t)n > 16 + ftl + 1) && ((buf[16 + ftl + 1] & WNET_FLAG_LOCKED) != 0);
             if ((found_seq & FAV_SEQ_BIT) != 0)
             {
-                fav_answer(found_seq, &from, buf); /* (a world added by hand, asked by itself) */
+                fav_answer(found_seq, &from, buf, flocked); /* (a world added by hand, asked by itself) */
                 continue;
             }
             struct WnetServer found;
@@ -975,6 +989,7 @@ static void menu_pings(void)
             buf[sizeof(buf) - 1] = 0;
             snprintf(found.title, sizeof(found.title), "%s", (const char *)buf + 16);
             found.ping_ms = (WM.find_sent != 0) ? (int)(now_ms() - WM.find_sent) : -1;
+            found.locked = flocked;
             int k = 0;
             while ((k < WM.lan_count) && !((WM.lan[k].sv.port == found.port) && (strcmp(WM.lan[k].sv.host, found.host) == 0)))
                 k++;
@@ -1000,7 +1015,7 @@ static void menu_pings(void)
                 continue;
             const int ms = (int)(now_ms() - WM.pinged[i].sent);
             WM.pinged[i].sent = 0;
-            menu_ping_result(WM.pinged[i].host, WM.pinged[i].port, ms, buf[12], buf[13]);
+            menu_ping_result(WM.pinged[i].host, WM.pinged[i].port, ms, buf[12], buf[13], (buf[14] & WNET_FLAG_LOCKED) ? 1 : 0);
         }
     }
     /* requests, every 2 s */
@@ -1076,7 +1091,7 @@ static void menu_pings(void)
         if (!WM.pinged[i].resolved)
             continue;
         if (WM.pinged[i].sent != 0)
-            menu_ping_result(WM.servers[s].host, WM.servers[s].port, -1, -1, -1); /* the last one went unanswered */
+            menu_ping_result(WM.servers[s].host, WM.servers[s].port, -1, -1, -1, -1); /* the last one went unanswered */
         unsigned char req[12];
         memcpy(req, PING_MAGIC, 8);
         WM.pinged[i].seq = ++WM.ping_seq;
@@ -2430,6 +2445,19 @@ void wnet_hub_poll(void)
 
 /******************************************************************************/
 /* The ping, answered on the game port */
+/* (the user, 2026-12-12: "Servers are being advertised across the world either way. Add a lock icon for when a World
+   is protected by password in the World List.") The answers carry a flags byte, bit 0 "a password is needed": the
+   ping's in its spare byte 14 (0 from older servers), the find's after its title's end (older ones send none). The
+   hub only lists worlds: each row's own ping says whether it is locked. */
+static TbBool server_locked = false;
+
+void wnet_server_set_locked(TbBool locked)
+{
+    if (locked != server_locked)
+        LbNetLog("World list: this world %s\n", locked ? "needs a password to join (a padlock on its row)" : "needs no password");
+    server_locked = locked;
+}
+
 int wnet_game_port_intercept(void *enet_host)
 {
     ENetHost *host = (ENetHost *)enet_host;
@@ -2438,7 +2466,7 @@ int wnet_game_port_intercept(void *enet_host)
         if (!WS.on)
             return 0;
         /* a World List on this network looking for worlds: seq, players, max, port, title */
-        unsigned char reply[16 + WNET_TITLE_MAX];
+        unsigned char reply[16 + WNET_TITLE_MAX + 1];
         memcpy(reply, FOUND_MAGIC, 8);
         memcpy(reply + 8, host->receivedData + 8, 4);
         reply[12] = (unsigned char)((status_players < 0) ? 0 : (status_players > 255) ? 255 : status_players);
@@ -2448,7 +2476,8 @@ int wnet_game_port_intercept(void *enet_host)
         const size_t tl = strnlen(WS.title, WNET_TITLE_MAX - 1);
         memcpy(reply + 16, WS.title, tl);
         reply[16 + tl] = 0;
-        ENetBuffer b = {.data = reply, .dataLength = 16 + tl + 1};
+        reply[16 + tl + 1] = server_locked ? WNET_FLAG_LOCKED : 0;
+        ENetBuffer b = {.data = reply, .dataLength = 16 + tl + 2};
         enet_socket_send(host->socket, &host->receivedAddress, &b, 1);
         return 1;
     }
@@ -2461,7 +2490,7 @@ int wnet_game_port_intercept(void *enet_host)
     memcpy(reply + 8, host->receivedData + 8, 4);
     reply[12] = (unsigned char)((status_players < 0) ? 0 : (status_players > 255) ? 255 : status_players);
     reply[13] = (unsigned char)((status_max < 0) ? 0 : (status_max > 255) ? 255 : status_max);
-    reply[14] = 0;
+    reply[14] = server_locked ? WNET_FLAG_LOCKED : 0;
     reply[15] = 0;
     ENetBuffer b = {.data = reply, .dataLength = sizeof(reply)};
     enet_socket_send(host->socket, &host->receivedAddress, &b, 1);

@@ -294,7 +294,7 @@ CrStateRet creature_add_lair_to_room(struct Thing *creatng, struct Room *room)
     }
 
     thing_play_sample(creatng, 158, NORMAL_PITCH, 0, 3, 1, 2, FULL_LOUDNESS);
-    create_effect(&creatng->mappos, imp_spangle_effects[world_display_colour(creatng->owner)], creatng->owner);
+    create_effect(&creatng->mappos, imp_spangle_effects[get_player_color_idx(creatng->owner)], creatng->owner);
     remove_thing_from_mapwho(creatng);
     place_thing_in_mapwho(creatng);
     return CrStRet_ResetOk;

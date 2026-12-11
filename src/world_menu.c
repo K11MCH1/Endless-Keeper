@@ -81,6 +81,7 @@
 #include "front_main.h"
 #include "world_loading.h"
 #include "world_game_rules.h"
+#include "world_online.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -266,6 +267,15 @@ static void wl_add_click(struct GuiButton *gbtn);
 static void wl_delete_click(struct GuiButton *gbtn);
 static void wl_join_click(struct GuiButton *gbtn);
 static char wp_text[WNET_NAME_MAX + 32] = ""; /* the invite box's question */
+/* the password box (wpw_open) */
+static char wpw_text[64] = "";
+static char wpw_password[WORLD_ONLINE_PASSWORD_MAX + 1] = "";
+static char wpw_addr[80] = "";
+static uint64_t wpw_party = 0;
+static TbBool wpw_retry = false;     /* the next wl_join is the box's Join: its password goes along */
+static TbBool wpw_join_due = false;  /* Join (or Enter) clicked: joined at the box's next frame */
+static TbBool wpw_focus_due = false; /* the box opened: its line takes the typing (a phone's keyboard comes up) */
+static TbBool wl_in_join = false;
 
 /** The player chose Host Network Game: the lobby's Start begins the endless world. */
 TbBool world_menu_mp_host = false;
@@ -363,6 +373,33 @@ void world_menu_test_tick(void)
         break;
     }
     case 'Y': wp_answer(true); break;
+    case 'T':
+    {
+        /* the password box: the n-th of KFX_WORLD_MENU_PASSWORD's "a|b|..." typed (default "test"), then Join */
+        static int nth = 0;
+        const char *pw = getenv("KFX_WORLD_MENU_PASSWORD");
+        char one[WORLD_ONLINE_PASSWORD_MAX + 1] = "test";
+        for (int k = 0; (pw != NULL) && (*pw != '\0'); k++)
+        {
+            const char *bar = strchr(pw, '|');
+            const size_t n = (bar != NULL) ? (size_t)(bar - pw) : strlen(pw);
+            snprintf(one, sizeof(one), "%.*s", (int)min(n, sizeof(one) - 1), pw);
+            if ((k >= nth) || (bar == NULL))
+                break;
+            pw = bar + 1;
+        }
+        nth++;
+        snprintf(wpw_password, sizeof(wpw_password), "%s", one);
+        if (input_button != NULL)
+        {
+            input_button = NULL;
+            LbStopTextInput();
+        }
+        SYNCLOG("Endless Mode test: the password box %s", (menu_id_to_number(GMnu_FEPASSWORD) >= 0) ? "is open: Join" : "is not open");
+        if (menu_id_to_number(GMnu_FEPASSWORD) >= 0)
+            wpw_join_due = true;
+        break;
+    }
     case 'Z': wp_answer(false); break;
     case 'i':
     {
@@ -1338,6 +1375,98 @@ static int wl_row_index(const struct GuiButton *gbtn)
     return wl_scroll + (int)gbtn->content.lval - WL_ROW_CONTENT;
 }
 
+/** The font in use: below its line's top, the row under the '0' glyph's last visible row (the digits' bottom, in the
+ *  font's own pixels; kept per font). Glyphs are drawn from the line's top (bflib_sprfnt.c), their sprites' runs: > 0
+ *  that many pixels, < 0 that many skipped, 0 the row's end. The glyph's dark shadow under it doesn't count (a row is
+ *  seen when a pixel of it is at least half as bright as the glyph's brightest, in the palette in use). */
+static int wl_digit_bottom_rows(void)
+{
+    static const struct TbSpriteSheet *font = NULL;
+    static int rows = -1;
+    if ((font == lbFontPtr) && (rows >= 0))
+        return rows;
+    const struct TbSprite *spr = LbFontCharSprite(lbFontPtr, '0');
+    const unsigned char *pal = LbPaletteGetReadonly();
+    int last = -1;
+    if ((spr != NULL) && (spr->Data != NULL) && (pal != NULL))
+    {
+        int bright[256];
+        int top = 0;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            const signed char *sp = (const signed char *)spr->Data;
+            for (int y = 0; (y < spr->SHeight) && (y < 256); y++)
+            {
+                if (pass == 0)
+                    bright[y] = 0;
+                for (int guard = 0; guard < 4096; guard++)
+                {
+                    const signed char c = *sp;
+                    if (c == 0)
+                    {
+                        sp++;
+                        break;
+                    }
+                    if (c < 0)
+                    {
+                        sp++;
+                        continue;
+                    }
+                    for (int k = 0; (pass == 0) && (k < c); k++)
+                    {
+                        const unsigned char *rgb = pal + 3 * (unsigned char)sp[1 + k];
+                        const int v = rgb[0] + rgb[1] + rgb[2];
+                        if (v > bright[y])
+                            bright[y] = v;
+                        if (v > top)
+                            top = v;
+                    }
+                    sp += c + 1;
+                }
+                if ((pass == 1) && (top > 0) && (bright[y] * 2 >= top))
+                    last = y;
+            }
+        }
+    }
+    font = lbFontPtr;
+    rows = (last >= 0) ? last + 1 : LbTextLineHeight();
+    return rows;
+}
+
+/** A world that needs a password (2026-12-12, the user: "Add a lock icon for when a World is protected by password in
+ *  the World List"): a padlock just after its name (before the Players column): a gold body with its keyhole and the
+ *  shackle over it, drawn in boxes at the row's own size (any screen, any scale). Its foot is on the name's digits'
+ *  bottom (the user: "can you line the padlock with the bottom of the numbers"). */
+static void wl_draw_padlock(const struct GuiButton *gbtn, const char *title, int font_idx)
+{
+    LbTextSetFont(frontend_font[font_idx]);
+    const int h = gbtn->height;
+    const int units = (h * 13 / 11) * 16 / max(1, (int)LbTextLineHeight());
+    const int text_w = LbTextStringWidthM(title, units);
+    const int lh = max(7, h * 62 / 100);          /* the padlock's height */
+    const int lw = max(6, lh * 78 / 100);         /* its width */
+    const int t = max(1, lw / 6);                 /* the shackle's thickness */
+    const int col_end = gbtn->scr_pos_x + gbtn->width * WL_COL_PLAYERS / 1000;
+    int x = gbtn->scr_pos_x + text_w + max(4, h / 3);
+    if (x + lw > col_end - 2)
+        x = col_end - 2 - lw; /* (a long name: at the column's end) */
+    /* (the text's line starts at the row's top: wl_text_in) */
+    int y = gbtn->scr_pos_y + wl_digit_bottom_rows() * units / 16 - lh;
+    if (y < gbtn->scr_pos_y)
+        y = gbtn->scr_pos_y;
+    const int body_y = y + lh * 45 / 100;
+    const TbPixel gold = colours[13][10][4], dark = colours[2][1][0];
+    /* the shackle: an arch of three bars over the body */
+    const int sx0 = x + lw / 6, sx1 = x + lw - lw / 6 - t;
+    LbDrawBox(sx0, y, t, body_y - y, gold);
+    LbDrawBox(sx1, y, t, body_y - y, gold);
+    LbDrawBox(sx0, y, sx1 + t - sx0, t, gold);
+    /* the body and its keyhole */
+    LbDrawBox(x, body_y, lw, y + lh - body_y, gold);
+    const int kh = max(2, (y + lh - body_y) / 2);
+    LbDrawBox(x + (lw - t) / 2, body_y + (y + lh - body_y - kh) / 2, t, kh, dark);
+}
+
 static void wl_row_draw(struct GuiButton *gbtn)
 {
     const int i = wl_row_index(gbtn);
@@ -1361,6 +1490,8 @@ static void wl_row_draw(struct GuiButton *gbtn)
     else
         snprintf(ping, sizeof(ping), "-");
     wl_text_in(gbtn, 0, WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, font_idx, Lb_TEXT_HALIGN_LEFT, sv->title);
+    if (sv->locked && !sv->offline)
+        wl_draw_padlock(gbtn, sv->title, font_idx);
     wl_text_in(gbtn, WL_COL_PLAYERS, WL_COL_PING - WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, font_idx, Lb_TEXT_HALIGN_CENTER, players);
     wl_text_in(gbtn, WL_COL_PING, 1000 - WL_COL_PING, gbtn->scr_pos_y, gbtn->height, font_idx, Lb_TEXT_HALIGN_RIGHT, ping);
 }
@@ -1398,10 +1529,53 @@ int world_menu_join_quiet(void)
     return (frontend_menu_state == FeSt_NET_SESSION) ? wl_join_quiet : 0;
 }
 
+/* (the user, 2026-12-12: "Players who try to join a password protected World need to input the same password. So
+   design a prompt for it.") A world that refused a join for its password: a box over the World List with the
+   password's line, Join and Cancel; Enter joins, Escape (Android's Back, its edge swipe) cancels. The world's
+   refusal says only "password": the box says "Wrong password" when one was sent. */
+
+TbBool world_menu_join_asks_password(void)
+{
+    return wl_in_join;
+}
+
+static void wpw_open(const char *addr, uint64_t party, TbBool wrong)
+{
+    snprintf(wpw_addr, sizeof(wpw_addr), "%s", addr);
+    wpw_party = party;
+    snprintf(wpw_text, sizeof(wpw_text), "%s", wrong ? "Wrong password. Try again." : "This world needs a password.");
+    wpw_password[0] = '\0';
+    wpw_join_due = false;
+    if (game_is_busy_doing_gui_string_input())
+        kill_button_area_input();
+    if (menu_id_to_number(GMnu_FEPASSWORD) < 0)
+        turn_on_menu(GMnu_FEPASSWORD);
+    wpw_focus_due = true;
+    SYNCLOG("World list: %s asks for its password (%s)", addr, wrong ? "the one sent was wrong" : "none was sent");
+}
+
+static void wpw_close(void)
+{
+    if ((input_button != NULL) && (input_button->gmenu_idx == menu_id_to_number(GMnu_FEPASSWORD)))
+    {
+        input_button = NULL;
+        LbStopTextInput();
+    }
+    if (menu_id_to_number(GMnu_FEPASSWORD) >= 0)
+        turn_off_menu(GMnu_FEPASSWORD);
+    wpw_focus_due = false;
+    wpw_join_due = false;
+}
+
 static void wl_join(const char *address)
 {
     if ((address == NULL) || (address[0] == '\0'))
         return;
+    /* a join of its own sends no password; the password box's Join sends what was typed */
+    const TbBool retry = wpw_retry;
+    wpw_retry = false;
+    if (!retry)
+        net_join_password[0] = '\0';
     if (wl_join_plain)
         net_party_key = 0; /* a join by address: no party goes along */
     char addr[80];
@@ -1426,18 +1600,25 @@ static void wl_join(const char *address)
     frontnet_session_setup();
     net_number_of_sessions = 0;
     memset(net_session, 0, sizeof(net_session));
+    const uint64_t party = net_party_key;
     if (LbNetwork_EnumerateSessions(enum_sessions_callback, 0) == 0)
     {
         net_session_index_active = 0;
+        wl_in_join = true;
         frontnet_session_join(NULL);
+        wl_in_join = false;
     }
     wl_join_quiet = 0;
     /* still on the session screen: the join didn't work (its message box says why); back to the list */
     if (frontend_menu_state == FeSt_NET_SESSION)
     {
+        const TbBool password = (net_join_rejection == NetJoin_Password);
+        const TbBool sent = (net_join_password[0] != '\0');
         world_loading_stop("the join failed");
         LbNetwork_Stop();
         wl_back_to_list();
+        if (password)
+            wpw_open(addr, party, sent);
     }
 }
 
@@ -1850,6 +2031,114 @@ static struct GuiButtonInit world_party_buttons[] = {
 struct GuiMenu world_party_menu =
  { GMnu_FEPARTY_INVITE, 0, 1, world_party_buttons, POS_SCRCTR, POS_SCRCTR, 640, 480, NULL, 0, NULL, NULL, 0, 1, 0,};
 
+/* the password box (see wpw_open) */
+static void wpw_join_now(void)
+{
+    char addr[sizeof(wpw_addr)];
+    snprintf(addr, sizeof(addr), "%s", wpw_addr);
+    snprintf(net_join_password, sizeof(net_join_password), "%s", wpw_password);
+    const uint64_t party = wpw_party;
+    wpw_close();
+    SYNCLOG("World list: joining %s with a password", addr);
+    wpw_retry = true;
+    const TbBool plain = wl_join_plain;
+    wl_join_plain = false;
+    net_party_key = party;
+    wl_join(addr);
+    wl_join_plain = plain;
+}
+
+static void wpw_join_click(struct GuiButton *gbtn)
+{
+    if (wpw_password[0] != '\0')
+        wpw_join_due = true; /* (next frame: the join changes the screens under the button) */
+}
+
+static void wpw_cancel(struct GuiButton *gbtn)
+{
+    SYNCLOG("World list: the password box cancelled");
+    wpw_close();
+}
+
+static void wpw_draw_join(struct GuiButton *gbtn)
+{
+    frontend_draw_button(gbtn, 0, "Join", Lb_TEXT_HALIGN_CENTER);
+}
+
+static void wpw_draw_cancel(struct GuiButton *gbtn)
+{
+    frontend_draw_button(gbtn, 0, "Cancel", Lb_TEXT_HALIGN_CENTER);
+}
+
+/** The password's line: a star a letter (what is typed shows only as stars), with the caret while typing. */
+static void wpw_draw_entry(struct GuiButton *gbtn)
+{
+    char text[WORLD_ONLINE_PASSWORD_MAX + 8];
+    const size_t n = min(strlen(wpw_password), (size_t)WORLD_ONLINE_PASSWORD_MAX);
+    int font_idx = 1;
+    memset(text, '*', n);
+    text[n] = '\0';
+    if (gbtn == input_button)
+    {
+        font_idx = 2;
+        snprintf(text + n, sizeof(text) - n, "%s", ((LbTimerClock() / 200) & 1) ? "_" : " ");
+    } else if (n == 0)
+    {
+        font_idx = 3;
+#ifdef KFX_ANDROID
+        snprintf(text, sizeof(text), "%s", "tap to type the password");
+#else
+        snprintf(text, sizeof(text), "%s", "type the password");
+#endif
+    }
+    frontnet_draw_scroll_selection_box(gbtn, font_idx, text);
+}
+
+static void wpw_entry_maintain(struct GuiButton *gbtn)
+{
+    if (wpw_focus_due)
+    {
+        wpw_focus_due = false;
+        input_button = gbtn;
+        LbStartTextInput();
+        setup_input_field(gbtn, NULL);
+    }
+}
+
+static void wpw_join_maintain(struct GuiButton *gbtn)
+{
+    if (wpw_password[0] != '\0')
+        gbtn->flags |= LbBtnF_Enabled;
+    else
+        gbtn->flags &= ~LbBtnF_Enabled;
+}
+
+static void wpw_maintain(struct GuiButton *gbtn)
+{
+    if (wpw_join_due)
+    {
+        wpw_join_due = false;
+        wpw_join_now();
+        return;
+    }
+    if ((input_button == NULL) && is_key_pressed(KC_ESCAPE, KMod_DONTCARE))
+    {
+        clear_key_pressed(KC_ESCAPE);
+        wpw_cancel(gbtn);
+    }
+}
+
+static struct GuiButtonInit world_password_buttons[] = {
+  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, NULL,           NULL, NULL,                 0, 999,  90, 999,  90, 450, 176, frontend_draw_error_text_box, 0, GUIStr_Empty, 0, {.str = wpw_text}, 0, wpw_maintain },
+  { LbBtnT_EditBox,   BID_DEFAULT, 0, 0, wpw_join_click, NULL, frontend_over_button, 0, 155, 170, 155, 170, 330,  26, wpw_draw_entry, 0, GUIStr_Empty, 0, {.str = wpw_password}, sizeof(wpw_password) - 1, wpw_entry_maintain },
+  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, wpw_join_click, NULL, frontend_over_button, 0, 110, 214, 110, 214, 204,  38, wpw_draw_join, 0, GUIStr_Empty, 0, {8}, 0, wpw_join_maintain },
+  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, wpw_cancel,     NULL, frontend_over_button, 0, 326, 214, 326, 214, 204,  38, wpw_draw_cancel, 0, GUIStr_Empty, 0, {9}, 0, NULL },
+  {-1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, GUIStr_Empty, 0, {0}, 0, NULL },
+};
+
+struct GuiMenu world_password_menu =
+ { GMnu_FEPASSWORD, 0, 1, world_password_buttons, POS_SCRCTR, POS_SCRCTR, 640, 480, NULL, 0, NULL, NULL, 0, 1, 0,};
+
 void world_list_menu_setup(void)
 {
     wl_scroll = 0;
@@ -1875,6 +2164,8 @@ void world_list_menu_close(void)
 {
     if (menu_id_to_number(GMnu_FEPARTY_INVITE) >= 0)
         turn_off_menu(GMnu_FEPARTY_INVITE);
+    if ((menu_id_to_number(GMnu_FEPASSWORD) >= 0) && !wpw_join_due)
+        wpw_close();
     wnet_menu_close();
 }
 

@@ -4196,6 +4196,9 @@ enum NsEventKind {
 };
 
 #pragma pack(1)
+/* the class of the thing a client last played a sound on, a slot each (its sounds when it is gone) */
+static uint8_t sound_thing_class[THINGS_COUNT];
+
 struct NsEvThingSample {
     uint8_t kind;
     uint16_t thing_idx;
@@ -4206,6 +4209,7 @@ struct NsEvThingSample {
     uint8_t flags;
     int32_t priority;
     uint32_t loudness;
+    uint8_t once;       /* played only where the thing isn't playing it already (the server asked first; 2026-12-12) */
 };
 struct NsEvPlayerMessage {   /* also NsE_RoomMessage (msg_idx: room kind, delay: message kind) and NsE_PlayerSample */
     uint8_t kind;
@@ -4312,8 +4316,10 @@ void netstate_event_thing_sample(ThingIndex thing_idx, short smptbl_idx, unsigne
 {
     if ((events_suppressed > 0) || !netstate_is_server() || (thing_idx <= 0) || (thing_idx >= THINGS_COUNT))
         return;
+    const uint8_t once = ((smptbl_idx != 0) && (smptbl_idx == s3d_last_unplayed_query)) ? 1 : 0;
+    s3d_last_unplayed_query = 0;
     struct NsEvThingSample e = {NsE_ThingSample, (uint16_t)thing_idx, smptbl_idx, pitch, (int8_t)fil1D, ctype, flags,
-        (int32_t)priority, (uint32_t)loudness};
+        (int32_t)priority, (uint32_t)loudness, once};
     event_put(&e, sizeof(e));
     events_count++;
 }
@@ -4781,9 +4787,15 @@ static void client_rebuild_local(void)
         {
             /* a thing gone from this client: its sounds go with it (single player's delete_thing_structure does it).
                Kept, the emitter stayed taken for good (128 in all, then new sounds had none: slaps unheard) and a later
-               thing in the slot played from where this one was (2026-12-07) */
-            S3DDestroySoundEmitterAndSamples(thing->snd_emitter_id);
+               thing in the slot played from where this one was (2026-12-07). An effect's sounds play on to their end,
+               as single player's destroy_effect_thing has it (2026-12-12, "Library research sound doesn't play
+               completely": the Library's sparkles last 8 turns, their sound longer; an explosion's too) */
+            if ((sound_thing_class[i] == TCls_Effect) || (sound_thing_class[i] == TCls_EffectElem))
+                S3DDestroySoundEmitter(thing->snd_emitter_id);
+            else
+                S3DDestroySoundEmitterAndSamples(thing->snd_emitter_id);
             thing->snd_emitter_id = 0;
+            sound_thing_class[i] = 0;
         }
         in_list[i] = thing_exists(thing) && ((thing->alloc_flags & TAlF_IsInStrucList) != 0);
         thing->alloc_flags &= ~TAlF_IsInStrucList;
@@ -5373,8 +5385,13 @@ static void client_play_events(struct NsReader *r)
             if (!rd_get(r, &e, sizeof(e)))
                 return;
             struct Thing *thing = thing_get(e.thing_idx);
+            if (thing_exists(thing) && e.once && (thing->snd_emitter_id != 0) &&
+                S3DEmitterIsPlayingSample(thing->snd_emitter_id,
+                    (e.smptbl_idx < 0) ? (SoundSmplTblID)(get_custom_offset() + (-e.smptbl_idx) - 1) : e.smptbl_idx))
+                break; /* (2026-12-12, "Wizards' fire ball spell sound are buggy": restarted every turn) */
             if (thing_exists(thing))
             {
+                sound_thing_class[e.thing_idx] = thing->class_id;
                 if ((snd_reinforce_hit > 0) && (e.smptbl_idx >= snd_reinforce_hit) && (e.smptbl_idx < snd_reinforce_hit + snd_reinforce_hit_count))
                 {
                     /* an imp's hit on a wall it fortifies: as loud as single player has it for this machine's view (the

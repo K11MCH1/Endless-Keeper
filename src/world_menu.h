@@ -55,6 +55,10 @@ extern struct GuiMenu world_list_menu;
 /** "Start again" or "Quit": the box shown 5 s after this machine's keeper is defeated in an endless world. */
 extern struct GuiMenu world_respawn_menu;
 extern struct GuiMenu world_party_menu;
+/** The World List's password box: a world refused the join for its password (2026-12-12). */
+extern struct GuiMenu world_password_menu;
+/** A World List join is being made: a refusal for the password opens its box instead of the error box. */
+TbBool world_menu_join_asks_password(void);
 /** !delete dungeon's "Are you sure?" Yes/No box (party dungeons, 2026-11-10). */
 extern struct GuiMenu world_delete_menu;
 /** A chat line this machine's player typed: "!delete dungeon" (or /delete dungeon) opens the box and is not sent. */

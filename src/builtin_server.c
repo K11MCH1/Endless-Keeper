@@ -59,6 +59,8 @@ TbBool world_is_day(void);
 #include "world_ruletest.h"
 #include "world_loading.h"
 #include "world_game_rules.h"
+#include "world_online.h"
+#include "net_lobby.h"
 #include "post_inc.h"
 
 /** keeperfx.cfg BUILTIN_SERVER (config_keeperfx.c): on by default (Windows, Linux, and Android since 2026-12-10) */
@@ -752,6 +754,7 @@ TbBool builtin_server_save_notice(const char *notice)
 #define BS_ONLINE_MARK "\x01ON"       /* the owner's game: ON1<name> online, ON0 offline */
 #define BS_MOVED_MARK "\x01OP"        /* the server: its port is now <port> (the owner's connection follows) */
 #define BS_ONLINE_STATE_MARK "\x01OS" /* the server: OS1<port> online, OS0 offline, OSE<why> it couldn't */
+#define BS_PASSWORD_MARK "\x01PW"     /* the owner's game: PW<password> (none: anyone may join) */
 
 static struct { int ask; char name[WNET_TITLE_MAX]; TbBool on; unsigned short port; } online;
 
@@ -760,6 +763,8 @@ TbBool builtin_server_online_ask(TbBool on, const char *name)
     if (!builtin_server_playing() || (G.online == 1) || (G.online == 3))
         return false;
     char buf[PLAYER_MP_MESSAGE_LEN];
+    if (on)
+        builtin_server_password_ask(world_online_password_effective()); /* (before the world opens) */
     if (on)
         snprintf(buf, sizeof(buf), BS_ONLINE_MARK "1%s", (name != NULL) ? name : "");
     else
@@ -864,8 +869,36 @@ TbBool builtin_server_online(void)
     return C.on && online.on;
 }
 
+/* (the user, 2026-12-12: "Also integrate Password protection for Online") the owner's game tells its server the
+   password new players must log in with; it goes before each Online ask and whenever the Game Menu changes it. The
+   owner's own game is in already (its connection follows the world's moves without a new login). */
+TbBool builtin_server_password_ask(const char *password)
+{
+    if (!builtin_server_playing())
+        return false;
+    char buf[PLAYER_MP_MESSAGE_LEN];
+    snprintf(buf, sizeof(buf), BS_PASSWORD_MARK "%s", (password != NULL) ? password : "");
+    send_network_chat_message_at(get_local_user(), buf, -1, -1);
+    snprintf(net_join_password, sizeof(net_join_password), "%s", (password != NULL) ? password : "");
+    SYNCLOG("Built-in server: its game asks for %s", ((password != NULL) && (password[0] != '\0')) ? "a password" : "no password");
+    return true;
+}
+
 TbBool builtin_server_online_request(int user, const char *message)
 {
+    const size_t pw_mark = sizeof(BS_PASSWORD_MARK) - 1;
+    if (C.on && (message != NULL) && (strncmp(message, BS_PASSWORD_MARK, pw_mark) == 0))
+    {
+        if (user != C.owner)
+        {
+            WARNLOG("Built-in server: a password from user %d, not its owner's: refused", user);
+            return true;
+        }
+        snprintf(netstate.password, sizeof(netstate.password), "%s", message + pw_mark);
+        SYNCLOG("Built-in server: joining needs %s", (netstate.password[0] != '\0') ? "a password" : "no password");
+        wnet_server_set_locked(netstate.password[0] != '\0');
+        return true;
+    }
     const size_t mark = sizeof(BS_ONLINE_MARK) - 1;
     if (!C.on || (message == NULL) || (strncmp(message, BS_ONLINE_MARK, mark) != 0))
         return false;

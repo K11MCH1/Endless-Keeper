@@ -528,6 +528,18 @@ static short get_players_message_inputs(void)
         if (chpos > 0)
             local_state.mp_message_text[chpos-1] = '\0';
         clear_key_pressed(KC_BACK);
+    } else if (chat_box_draws_typing()) {
+        /* endless: as far as the chat box's line reaches (chat_box_typed_fits, 2026-12-12) */
+        const size_t had = strlen(local_state.mp_message_text);
+        result = add_input_text_to_message(local_state.mp_message_text, PLAYER_MP_MESSAGE_LEN, winfont, 0x3FFFFFFF);
+        int chpos = (int)strlen(local_state.mp_message_text);
+        while (((size_t)chpos > had) && !chat_box_typed_fits(local_state.mp_message_text))
+        {
+            do
+                chpos--;
+            while ((chpos > (int)had) && ((local_state.mp_message_text[chpos] & 0xc0) == 0x80));
+            local_state.mp_message_text[chpos] = '\0';
+        }
     } else {
         result = add_input_text_to_message(local_state.mp_message_text, PLAYER_MP_MESSAGE_LEN, winfont, 450);
     }

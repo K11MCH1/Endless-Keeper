@@ -32,6 +32,10 @@
 #include "gui_msgs.h"
 #include "power_hand.h"
 #include "packets.h"
+#include "room_data.h"
+#include "thing_effects.h"
+#include "config_effects.h"
+#include "engine_arrays.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -367,9 +371,75 @@ void world_colours_test_grab(void)
     SYNCLOG("World co-op test (this machine): player %d picks up its imp %d", (int)my_player_number, (int)imp->index);
 }
 
+/* (2026-12-12, a joined game: "their dungeon aura is shown in the colours of join order", then "the claiming tile
+   effect that is in the wrong color") effect elements that come one a keeper colour (a room's edge flames, an Imp's
+   claiming and reinforcing sparkles, a new Imp's puff, the ball puffs, the Heart's twinkles and lightning) are made by
+   the world's machine in their keeper's own colour; here they show in the colour this machine shows that keeper in,
+   as its rooms' flags do. The colour comes from the element's own model (its place in its family). */
+#define WC_FX_COLOURS 9
+
+/** The element a colour's effect makes (an effect that makes a single kind), or TngEffElm_None. */
+static ThingModel wc_effect_element(ThingModel effmodel)
+{
+    if (effmodel <= 0)
+        return TngEffElm_None;
+    const struct EffectConfigStats *est = get_effect_model_stats(effmodel);
+    if ((est == NULL) || (est->kind_min <= 0) || (est->kind_min != est->kind_max))
+        return TngEffElm_None;
+    return est->kind_min;
+}
+
+/** Family f's element of colour c (TngEffElm_None: none). */
+static ThingModel wc_family_element(int f, int c)
+{
+    switch (f)
+    {
+    case 0: return room_effect_elements[c];
+    case 1: return birth_effect_element[c];
+    case 2: return twinkle_eff_elements[c];
+    case 3: return lightning_spangles[c];
+    case 4: return wc_effect_element(imp_spangle_effects[c]);
+    case 5: return wc_effect_element(ball_puff_effects[c]);
+    default: return TngEffElm_None;
+    }
+}
+#define WC_FX_FAMILIES 6
+
+static unsigned short world_colour_effect_element_sprite(const struct Thing *thing)
+{
+    if ((thing->owner == game.neutral_player_num) || (thing->owner >= PLAYERS_COUNT) ||
+        (thing->owner == PLAYER_GOOD))
+        return thing->anim_sprite;
+    for (int f = 0; f < WC_FX_FAMILIES; f++)
+    {
+        for (int c = 0; c < WC_FX_COLOURS; c++)
+        {
+            const ThingModel m = wc_family_element(f, c);
+            if ((m == TngEffElm_None) || (thing->model != m))
+                continue;
+            if (c >= COLOURS_COUNT)
+                return thing->anim_sprite;
+            const unsigned char shown = colour_table[c];
+            if ((shown == c) || (shown >= WC_FX_COLOURS))
+                return thing->anim_sprite;
+            const ThingModel to = wc_family_element(f, shown);
+            if ((to == TngEffElm_None) || (to == m))
+                return thing->anim_sprite;
+            const struct EffectElementConfigStats *eest = get_effect_element_model_stats(to);
+            return ((eest != NULL) && (eest->sprite_idx != 0)) ? (unsigned short)get_td_animation_sprite(eest->sprite_idx) :
+                thing->anim_sprite;
+        }
+    }
+    return thing->anim_sprite;
+}
+
 unsigned short world_display_thing_sprite(const struct Thing *thing)
 {
-    if (!table_on || (thing->class_id != TCls_Object))
+    if (!table_on)
+        return thing->anim_sprite;
+    if (thing->class_id == TCls_EffectElem)
+        return world_colour_effect_element_sprite(thing);
+    if (thing->class_id != TCls_Object)
         return thing->anim_sprite;
     const ThingModel base = get_coloured_object_base_model(thing->model);
     if (base == 0)

@@ -95,6 +95,8 @@ TbBool builtin_server_save_notice(const char *notice);
    (true: the line was one, not chat) and goes online or offline at its next turn; the game takes the answers (the new
    port, the state; true: it was one). builtin_server_online: the server is online now. */
 TbBool builtin_server_online_ask(TbBool on, const char *name);
+/** The owner's game: the password new players log in with ("": anyone may join). */
+TbBool builtin_server_password_ask(const char *password);
 TbBool builtin_server_open_command(const char *text);
 int builtin_server_online_state(void);
 TbBool builtin_server_online_notice(const char *notice);

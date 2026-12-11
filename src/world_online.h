@@ -30,6 +30,20 @@ void world_online_click(struct GuiButton *gbtn);
 void world_online_maintain(struct GuiButton *gbtn);
 /** The pause menu's create callback: one row taller when the button is shown. */
 void world_online_options_create(struct GuiMenu *amnu);
+
+/* The Online password (the user, 2026-12-12: "A toggle to enable password. An input for the password that is greyed
+   out when the toggle is not enabled"): this machine's, for every world it opens (settings.toml [network]). */
+#define WORLD_ONLINE_PASSWORD_MAX 31
+TbBool world_online_password_on(void);
+const char *world_online_password(void);
+/** What new players must type: the password while the toggle is on, else "" (none). */
+const char *world_online_password_effective(void);
+/** The Game Menu changed it: kept, and an open world takes it at once. */
+void world_online_password_set(TbBool on, const char *text);
+/** settings.toml: read, and whether it changed since it was last read or written. */
+void world_online_password_load(TbBool on, const char *text);
+TbBool world_online_password_changed(void);
+void world_online_password_saved(void);
 /** Test hook KFX_WORLD_ONLINE (world_online.c): each turn of this machine's world. */
 void world_online_test_turn(void);
 

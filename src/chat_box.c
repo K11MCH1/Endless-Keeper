@@ -1013,6 +1013,25 @@ static void cb_talk_draw(struct GuiButton *gbtn)
     LbSpriteDrawScaled(gbtn->scr_pos_x + (gbtn->width - sw) / 2, gbtn->scr_pos_y + (gbtn->height - sh) / 2, spr, sw, sh);
 }
 
+/* (2026-12-12, "The Player Chat allows for very few characters. Allow to write all the way to the far right end of
+   the box": typing stopped at 450 of the game font's pixels, a third of the line on a large screen) */
+TbBool chat_box_typed_fits(const char *text)
+{
+    long x, y, w, h;
+    cb_input_rect(&x, &y, &w, &h);
+    char buf[PLAYER_MP_MESSAGE_LEN + 4];
+    snprintf(buf, sizeof(buf), "%s_", text);
+    if (world_side_hud_modern())
+    {
+        /* cb_molten's chat line: 12 units in from each end, the body font at 15 units */
+        const float u = world_side_hud_unit();
+        return ui_text_width(UiF_Body, 15.0f * u, 0.0f, buf) <= (float)w - 24.0f * u;
+    }
+    LbTextSetFont(winfont);
+    const long pad = max(4L, h / 4);
+    return LbTextStringWidthM(buf, cb_text_units()) <= w - 2 * pad;
+}
+
 /** The classic look's chat line: a dark see-through box and the game's font. */
 static void cb_draw_input_classic(void)
 {

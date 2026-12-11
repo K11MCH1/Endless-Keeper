@@ -45,12 +45,17 @@ struct WnetServer {
     int ping_ms;               /* -1: no answer yet */
     int fav;                   /* a world the player added (the World List's Add World): its number, 1 up; 0: not one */
     TbBool offline;            /* a world the player added that doesn't answer: greyed in the list, "World offline" */
+    TbBool locked;             /* its own answer (ping, this network's find) says joining needs a password: a padlock */
 };
 
 struct WnetChatLine {
     char name[WNET_NAME_MAX];
     char text[WNET_TEXT_MAX];
 };
+
+/** This machine's world wants a password to join (2026-12-12): its answers to the World List's pings and finds say
+ *  so (a padlock on its row), on the hub's rows too, without the hub. */
+void wnet_server_set_locked(TbBool locked);
 
 /** The hub address (WORLD_LIST_SERVER in keeperfx.cfg; -worldlist on the command line). */
 extern char world_list_server[WNET_URL_MAX];

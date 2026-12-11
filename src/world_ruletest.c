@@ -2532,8 +2532,10 @@ static void rt_gamerules_server(void)
 #define RT_TK_ROAR_BY   (RT_TK_TANK_AT + 400)
 #define RT_TK_FIGHT     40
 #define RT_TK_COOL      380
+#define RT_TK_STAY_TO   190   /* held heroes checked every turn up to here: they stay on it (2026-12-12, rubberbanding) */
 static struct {
-    TbBool imp_made, imp_toking, imp_checked, tank_made, held_checked, fight_checked, done;
+    TbBool imp_made, imp_toking, imp_checked, tank_made, held_checked, fight_checked, stay_checked, done;
+    int stray, stray_turns;
     ThingIndex imp, demon;
     int32_t imp_born, demon_born;
     GameTurn cast_turn;
@@ -2674,6 +2676,21 @@ static void rt_tanks_server(void)
     {
         rtk.held_checked = true;
         rt_check("enemies_held", demon_here && (held >= 1), "%d heroes held by the Bile Demon's roar", held);
+    }
+    if (rtk.fight_checked && !rtk.stay_checked)
+    {
+        /* every turn of the hold: a held hero in a fight fights the Bile Demon, never back on its first target */
+        if (held_fighting > held_on_it)
+        {
+            rtk.stray_turns++;
+            rtk.stray += held_fighting - held_on_it;
+        }
+        if (now >= rtk.cast_turn + RT_TK_STAY_TO)
+        {
+            rtk.stay_checked = true;
+            rt_check("held_stay", rtk.stray_turns == 0, "%d turns of %d with a held hero fighting another (%d in all)",
+                rtk.stray_turns, RT_TK_STAY_TO - RT_TK_FIGHT, rtk.stray);
+        }
     }
     if (!rtk.fight_checked && (now >= rtk.cast_turn + RT_TK_FIGHT))
     {

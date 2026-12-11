@@ -58,6 +58,7 @@
 #include "thing_creature.h"
 #include "kfx/platform/IPlatform.h"
 #include "world_stream.h"
+#include "world_rules.h"
 #include "bflib_datetm.h"
 #include "kfx_jobs.h"
 #include "post_inc.h"
@@ -461,6 +462,11 @@ static TbBool apply_game_kfxs(const char *fname, struct LoadedSave *loaded_save,
     load_steps.Mark("campaign + strings");
     // Load configs which may have per-campaign part, and can even be modified within a level
     recheck_all_mod_exist();
+    /* endless (2026-12-12): with the mods or without, as a level's start has it (main_game.c). A save's load never
+       said: a built-in server that loaded a saved world told its joiners "without the mods" (its last level's word,
+       or none) while it had them, and their games drew no Zombie ("A Wild Pack creature was seen invisible by 2
+       players") */
+    world_rules_level_loading();
     load_steps.Mark("mods");
     init_custom_sprites(centry->level_num);
     load_steps.Mark("custom sprites");

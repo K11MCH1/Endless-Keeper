@@ -38,6 +38,7 @@
 #include "value_util.h"
 #include "world_net.h"
 #include "chat_box.h"
+#include "world_online.h"
 #include <ctype.h>
 #include "post_inc.h"
 
@@ -555,6 +556,13 @@ TbBool load_settings(void)
             chat_box_mode_load(value_int32(val));
             chat_box_saved = chat_box_mode_setting();
         }
+        {
+            /* Endless Keeper: the Online password (world_online.c) */
+            VALUE *von = value_dict_get(vsec, "online_password_on");
+            VALUE *vpw = value_dict_get(vsec, "online_password");
+            world_online_password_load((von != NULL) && value_coerce_bool(von),
+                ((vpw != NULL) && (value_type(vpw) == VALUE_STRING)) ? value_string(vpw) : "");
+        }
         val = value_dict_get(vsec, "max_players");
         if (val && value_type(val) == VALUE_INT32) net_config_info.max_players = (uint8_t)clamp(value_int32(val), MIN_NET_USERS, STOCK_NET_USERS);
         val = value_dict_get(vsec, "spectators_enabled");
@@ -603,7 +611,8 @@ short save_settings(void)
 {
     if (memcmp(&settings, &settings_saved, sizeof(settings)) == 0 && memcmp(&net_config_info, &net_config_saved, sizeof(net_config_info)) == 0
      && memcmp(&skirmish_config_info, &skirmish_config_saved, sizeof(skirmish_config_info)) == 0
-     && (strcmp(wnet_menu_hub_setting(), world_list_server_saved) == 0) && (chat_box_mode_setting() == chat_box_saved))
+     && (strcmp(wnet_menu_hub_setting(), world_list_server_saved) == 0) && (chat_box_mode_setting() == chat_box_saved)
+     && !world_online_password_changed())
         return true;
 
     char *fname = prepare_file_path(FGrp_Save, "settings.toml");
@@ -667,6 +676,12 @@ short save_settings(void)
         TOSAVE("world_list_server = \"%s\"\n", hub);
     }
     TOSAVE("chat_box = %d\n", chat_box_mode_setting());
+    {
+        char pw[2 * (WORLD_ONLINE_PASSWORD_MAX + 1)];
+        escape_toml_string(pw, sizeof(pw), world_online_password());
+        TOSAVE("online_password_on = %s\n", world_online_password_on() ? "true" : "false");
+        TOSAVE("online_password = \"%s\"\n", pw);
+    }
     TOSAVE("max_players = %d\n", (int)net_config_info.max_players);
     TOSAVE("spectators_enabled = %d\n", (int)net_config_info.spectators_enabled);
     TOSAVE("spectator_chat = %d\n", (int)net_config_info.spectator_chat);
@@ -684,6 +699,7 @@ short save_settings(void)
     net_config_saved = net_config_info;
     snprintf(world_list_server_saved, sizeof(world_list_server_saved), "%s", wnet_menu_hub_setting());
     chat_box_saved = chat_box_mode_setting();
+    world_online_password_saved();
     skirmish_config_saved = skirmish_config_info;
     return true;
 }

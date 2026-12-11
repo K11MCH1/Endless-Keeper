@@ -290,7 +290,7 @@ void count_lair_occupants_on_slab(struct Room *room,MapSlabCoord slb_x, MapSlabC
             int required_cap = world_misdeeds_lair_places(creatng, get_required_room_capacity_for_object(RoRoF_LairStorage, 0, creatng->model)); /* endless: Contracts */
             if (room->used_capacity + required_cap > room->total_capacity)
             {
-                create_effect(&lairtng->mappos, imp_spangle_effects[world_display_colour(lairtng->owner)], lairtng->owner);
+                create_effect(&lairtng->mappos, imp_spangle_effects[get_player_color_idx(lairtng->owner)], lairtng->owner);
                 delete_lair_totem(lairtng);
             } else
             {

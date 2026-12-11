@@ -131,6 +131,7 @@ long S3DCreateSoundEmitterPri(long x, long y, long z, SoundSmplTblID, SoundPitch
 TbBool S3DEmitterIsAllocated(SoundEmitterID);
 TbBool S3DEmitterIsPlayingAnySample(SoundEmitterID);
 TbBool S3DEmitterIsPlayingSample(SoundEmitterID, SoundSmplTblID);
+extern SoundSmplTblID s3d_last_unplayed_query; /* endless: see S3DEmitterIsPlayingSample */
 TbBool S3DDeleteSampleFromEmitter(SoundEmitterID, SoundSmplTblID);
 TbBool S3DDeleteAllSamplesFromEmitter(SoundEmitterID);
 TbBool S3DDestroySoundEmitterAndSamples(SoundEmitterID);

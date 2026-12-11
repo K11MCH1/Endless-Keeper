@@ -41,6 +41,8 @@ void chat_box_draw_faded(void);
 void chat_box_draw_input(void);
 /** The typing line is in the box (or where it would be), not at the top of the screen. */
 TbBool chat_box_draws_typing(void);
+/** Typed text (with its caret) fits the chat line from its left end to its right, as the box draws it. */
+TbBool chat_box_typed_fits(const char *text);
 /** A new session: the last server's lines go. */
 void chat_box_reset(void);
 

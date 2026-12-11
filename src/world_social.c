@@ -46,6 +46,7 @@
 #include "net_state.h"
 #include "net_game.h"
 #include "net_main.h"
+#include "bflib_enet.h"
 #include "world_stream.h"
 #include "world_progress.h"
 #include "world_social_screen.h"
@@ -293,6 +294,34 @@ static TbBool ws_online(PlayerNumber p, const struct PlayerInfo *player)
     return (p == my_player_number);
 }
 
+/* (2026-12-12, "In the Social panel, add a "Ping" in 'ms' to the right of the 'Last Online' column"): the world's
+   server measures each player's connection (ENet's round trip) and the Social list carries it to everyone */
+static uint8_t ws_ping(const struct PlayerInfo *player)
+{
+    if (!network_is_active())
+        return 0;
+    const NetUserId u = get_player_primary_user(player);
+    int rtt = -1, loss = 0;
+    if (u == SERVER_ID)
+        rtt = 0; /* (the hosting machine's own keeper) */
+    else if ((u <= SERVER_ID) || (u >= MAX_NET_USERS) || (enet_user_link(u, &rtt, &loss) != 0))
+        rtt = -1;
+    if (rtt < 0)
+        return 0;
+    if (rtt <= 200)
+        return (uint8_t)(rtt + 1);
+    return (uint8_t)min(255, 201 + (rtt - 200 + 19) / 20);
+}
+
+int world_social_ping_ms(const struct WorldSocialSeat *s)
+{
+    if ((s == NULL) || (s->ping == 0))
+        return -1;
+    if (s->ping <= 201)
+        return (int)s->ping - 1;
+    return 200 + ((int)s->ping - 201) * 20;
+}
+
 void world_social_turn(void)
 {
     if (!world_mode_active() || netstate_is_client() || ((game.play_gameturn % 20) != 7)) /* mp: server */
@@ -312,6 +341,7 @@ void world_social_turn(void)
             kind = WSoK_Keeper;
         s->kind = kind;
         s->online = 0;
+        s->ping = 0;
         if (kind == WSoK_None)
             continue;
         ws_count(p, &s->creatures, &s->rooms, &s->spells, &s->traps);
@@ -324,6 +354,7 @@ void world_social_turn(void)
                     (unsigned long)s->joined);
             }
             s->online = ws_online(p, player) ? 1 : 0;
+            s->ping = s->online ? ws_ping(player) : 0;
             if (s->online)
                 s->last_online = WS.now;
             continue;
