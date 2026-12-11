@@ -683,6 +683,13 @@ bool GLResourceMapper::RealizeTexture(const GpuTextureDesc& desc, GLTexture& out
     }
 
     GLenum target = (desc.array_layers > 1) ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
+    /* Endless Keeper (2026-12-11, "OpenGL flickers when claiming snow biomes"): a texture is made the first time it is
+       used, which can be in the middle of drawing (the ice and snow edges' ground mask, remade every few frames while
+       snow or ice is claimed, made on unit 0 where the tile atlas is bound). Unbinding after the upload left unit 0
+       without the atlas, and every tile but the ice drew black for that frame. Whatever was bound is bound again. */
+    GLint prev_bound = 0;
+    glGetIntegerv((target == GL_TEXTURE_2D_ARRAY) ? 0x8C1D /* GL_TEXTURE_BINDING_2D_ARRAY */ : 0x8069 /* GL_TEXTURE_BINDING_2D */,
+        &prev_bound);
     glBindTexture(target, tex_id);
 
     GLenum min_filter = (desc.min_filter == GpuTextureFilter::Linear) ? GL_LINEAR : GL_NEAREST;
@@ -757,7 +764,7 @@ bool GLResourceMapper::RealizeTexture(const GpuTextureDesc& desc, GLTexture& out
     }
     const GLenum alloc_error = glGetError();
 
-    glBindTexture(target, 0);
+    glBindTexture(target, (GLuint)prev_bound);
 
     if (alloc_error != GL_NO_ERROR)
     {
