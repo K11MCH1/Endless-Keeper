@@ -77,6 +77,7 @@
 #include "world_migrate.h"
 #include "world_rivals.h"
 #include "world_reaper.h"
+#include "world_pages.h"
 #include "world_ice.h"
 #include "world_hand_predict.h"
 #include "post_inc.h"
@@ -269,6 +270,26 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
     }
     // Other things are pickable only for placing in hand
     return can_cast_spell(plyr_idx, PwrK_HAND, thing->mappos.x.stl.num, thing->mappos.y.stl.num, thing, CastChk_Default);
+}
+
+/** endless worlds (2026-12-11, a player: "with these flies, I can pick one up but the other three can't"): the
+ *  Creatures list's pick of a player's own creature on ground this machine doesn't hold. A joined game (single player's
+ *  too, on its built-in server, since release 26) holds the map only round its view and its heart, so a creature
+ *  scouting farther stood on ground "not revealed" here and the list skipped it. Such a creature passes every check but
+ *  the ground's; the world's machine checks the pickup again with the whole map (PckA_UsePwrHandPick: use_power_hand,
+ *  the power's final cast check). Where the ground is held, as on the world's machine always, this is false and the
+ *  stock check alone decides. */
+TbBool world_pick_own_creature_off_map(const struct Thing *thing, PlayerNumber plyr_idx)
+{
+    if (!world_mode_active() || !thing_is_creature(thing) || (thing->owner != plyr_idx))
+        return false;
+    if (wp_page_of_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num) != NULL)
+        return false; /* (its ground is here: the stock check decided) */
+    if (world_reaper_is(thing) || flag_is_set(thing->state_flags, TF1_FallingIntoAbyss) ||
+        flag_is_set(get_creature_model_flags(thing), CMF_CannotPickUp) || thing_pickup_is_blocked_by_hand_rule(thing, plyr_idx) ||
+        creature_is_leaving_and_cannot_be_stopped(thing))
+        return false;
+    return is_power_available(plyr_idx, PwrK_HAND) && can_cast_power_on_thing(plyr_idx, thing, PwrK_HAND);
 }
 
 TbBool can_thing_be_picked_up2_by_player(const struct Thing *thing, PlayerNumber plyr_idx)

@@ -5373,7 +5373,7 @@ long player_list_creature_filter_most_experienced_and_pickable1(const struct Thi
         && !thing_is_picked_up(thing)
         && (thing->active_state != CrSt_CreatureUnconscious) && (nmaxim > maximizer) )
     {
-        if (can_thing_be_picked_up_by_player(thing, param->plyr_idx))
+        if (can_thing_be_picked_up_by_player(thing, param->plyr_idx) || world_pick_own_creature_off_map(thing, param->plyr_idx))
         {
             return nmaxim;
         }
@@ -5456,7 +5456,7 @@ long player_list_creature_filter_least_experienced_and_pickable1(const struct Th
       && !thing_is_picked_up(thing)
       && (thing->active_state != CrSt_CreatureUnconscious) && (nmaxim > maximizer) )
     {
-      if (can_thing_be_picked_up_by_player(thing, param->plyr_idx))
+      if (can_thing_be_picked_up_by_player(thing, param->plyr_idx) || world_pick_own_creature_off_map(thing, param->plyr_idx))
       {
         return nmaxim;
       }
@@ -5534,7 +5534,7 @@ long player_list_creature_filter_of_gui_job_and_pickable1(const struct Thing *th
       && ((param->primary_number == -1) || (get_creature_gui_job(thing) == param->primary_number)) // job_idx
       && (thing->active_state != CrSt_CreatureUnconscious) )
     {
-      if (can_thing_be_picked_up_by_player(thing, param->plyr_idx))
+      if (can_thing_be_picked_up_by_player(thing, param->plyr_idx) || world_pick_own_creature_off_map(thing, param->plyr_idx))
       {
           // New 'maximizer' equal to MAX_LONG will stop the sweeping
           // and return this thing immediately.

@@ -34,6 +34,7 @@
 #include "game_legacy.h"
 #include "map_blocks.h"
 #include "map_data.h"
+#include "power_hand.h"
 #include "map_events.h"
 #include "net_state.h"
 #include "packets.h"
@@ -2739,8 +2740,82 @@ TbBool world_ruletest_on(void)
     return rt_scen() != NULL;
 }
 
+/* test switch KFX_PICKCHECK=1 (2026-12-11, a player: "with these flies, I can pick one up but the other three can't" from
+   the Creatures list): every 400 turns, how many of the player's own creatures this machine's Creatures list could pick
+   up, and why not the others (the ground under them not revealed here: a joined game holds the map only round its view
+   and its heart). On the world's machine and the player's game alike, to compare. */
+static void rt_pickcheck(TbBool client)
+{
+    static int on = -1;
+    static GameTurn last = 0;
+    static ThingIndex asked = 0;
+    static int checks = 0;
+    if (on < 0)
+        on = (getenv("KFX_PICKCHECK") != NULL) ? 1 : 0;
+    if (!on || !world_mode_active() || (game.play_gameturn < 100) || ((last != 0) && (game.play_gameturn < last + 400)))
+        return;
+    const PlayerNumber p = client ? my_player_number : rt_human();
+    const struct Thing *heart = find_players_dungeon_heart(p);
+    if ((p < 0) || !thing_exists(heart))
+        return;
+    last = game.play_gameturn;
+    checks++;
+    if (client && (asked != 0))
+        SYNCLOG("Pick check (the player's game): the creature asked for, index %d, %s", (int)asked,
+            thing_is_in_power_hand_list(thing_get(asked), p) ? "is in the hand" : "is NOT in the hand");
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    int total = 0, ok = 0, unrevealed = 0, other = 0, logged = 0;
+    long far_ok = 0, far_no = 0;
+    long guard = 0;
+    for (ThingIndex i = d->creatr_list_start; (i > 0) && (guard++ <= (long)THINGS_COUNT);)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t))
+            break;
+        const struct CreatureControl *cc = creature_control_get_from_thing(t);
+        if (creature_control_invalid(cc))
+            break;
+        i = cc->players_next_creature_idx;
+        total++;
+        const long dist = max(labs((long)t->mappos.x.stl.num - (long)heart->mappos.x.stl.num),
+            labs((long)t->mappos.y.stl.num - (long)heart->mappos.y.stl.num)) / STL_PER_SLB;
+        const TbBool stock = can_thing_be_picked_up_by_player(t, p);
+        const TbBool pick = !thing_is_picked_up(t) && (stock || world_pick_own_creature_off_map(t, p));
+        if (client && pick && !stock && (asked == 0) && (checks >= 2)) /* (not on the world's first turn here) */
+        {
+            /* once: the list's pick of a creature whose ground isn't here, as pick_up_creature_of_model_and_gui_job asks */
+            asked = t->index;
+            set_players_packet_action(get_player(p), PckA_UsePwrHandPick, t->index, 0, 0, 0);
+            SYNCLOG("Pick check (the player's game): asked the world to pick up %s index %d, %ld slabs from its heart, on "
+                "ground not held here", thing_model_name(t), (int)t->index, dist);
+        }
+        const TbBool rev = map_block_revealed(get_map_block_at(t->mappos.x.stl.num, t->mappos.y.stl.num), p);
+        if (pick)
+        {
+            ok++;
+            far_ok = max(far_ok, dist);
+        } else
+        {
+            far_no = (far_no == 0) ? dist : min(far_no, dist);
+            if (!rev)
+                unrevealed++;
+            else
+                other++;
+            if (logged++ < 6)
+                SYNCLOG("Pick check (%s): %s index %d, %ld slabs from its heart: can't be picked up here (its ground %s here)",
+                    client ? "the player's game" : "the world's machine", thing_model_name(t), (int)t->index, dist,
+                    rev ? "revealed" : "NOT revealed");
+        }
+    }
+    SYNCLOG("Pick check (%s) at turn %lu: %d own creatures (not Imps): %d can be picked up from the list here (farthest %ld "
+        "slabs from the heart), %d can't (nearest %ld slabs): %d on ground not revealed here, %d otherwise",
+        client ? "the player's game" : "the world's machine", (unsigned long)game.play_gameturn, total, ok, far_ok,
+        total - ok, far_no, unrevealed, other);
+}
+
 void world_ruletest_server_turn(void)
 {
+    rt_pickcheck(false);
     const struct RtScenario *sc = rt_scen();
     if ((sc == NULL) || rt_finished || (sc->server_turn == NULL) || !world_mode_active())
         return;
@@ -2749,6 +2824,7 @@ void world_ruletest_server_turn(void)
 
 void world_ruletest_client_turn(void)
 {
+    rt_pickcheck(true);
     const struct RtScenario *sc = rt_scen();
     if ((sc == NULL) || rt_finished || !world_mode_active())
         return;
