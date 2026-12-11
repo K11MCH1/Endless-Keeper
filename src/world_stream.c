@@ -232,6 +232,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_RIVALS 0x31564952u    /* "RIV1": the rival pairs' truces and reinforcements (world_rivals.c) */
 #define WORLD_EXTRA_LAYOUT 0x3159414Cu   /* "LAY1": each seat's layout plan (world_layout.c) */
 #define WORLD_EXTRA_KEEPERXP 0x3150584Bu /* "KXP1": each world keeper's Pentagram XP while it holds no seat (world_keeper_ai.c) */
+#define WORLD_EXTRA_KEEPERGROW 0x3152474Bu /* "KGR1": each world keeper's growth: meeting day, grants, cap (world_keeper_ai.c) */
 #define WORLD_EXTRA_SETPIECES 0x32435053u /* "SPC2": the set pieces decided (world_setpiece.c) */
 #define WORLD_EXTRA_SPSCRIPTS 0x31535053u /* "SPS1": the set pieces' scripts (after SPC2) */
 #define WORLD_EXTRA_SOCIAL 0x31434F53u   /* "SOC1": the Social list: players, keepers met, friends, requests (world_social.c) */
@@ -4622,6 +4623,29 @@ static void update_creature_limit(void)
             else
                 SYNCLOG("World: player %d owns %d portals, creature limit %d", (int)p, owned, limit);
             dungeon->max_creatures_attracted = limit;
+        }
+    }
+    /* an enemy keeper (the user, 2026-12-11): at least the human's cap when they met, and a portal's worth more for each
+       portal it owns after the first (world_keeper_ai.c); never lowered here (it grows while it sleeps too); a rival
+       pair's keeper keeps its war size */
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    {
+        if (world_player_is_human(p) || !world_player_is_keeper(p) || world_rivals_is_rival(p))
+            continue;
+        const int base = world_keeper_ai_cap_base(p);
+        struct Dungeon *dungeon = get_players_num_dungeon(p);
+        if ((base <= 0) || dungeon_invalid(dungeon))
+            continue;
+        int owned = 0;
+        for (int i = 0; i < W.portal_count; i++)
+            if (W.portals[i].owner == p)
+                owned++;
+        const int floor_cap = min(base + WORLD_CREATURES_PER_PORTAL * max(owned - 1, 0), 60);
+        if ((int)dungeon->max_creatures_attracted < floor_cap)
+        {
+            SYNCLOG("World: computer keeper %d owns %d portals, creature limit %d (player's when they met: %d)", (int)p,
+                owned, floor_cap, base);
+            dungeon->max_creatures_attracted = floor_cap;
         }
     }
 }
@@ -13016,6 +13040,44 @@ void world_level_end(void)
 /******************************************************************************/
 /* Minimap */
 
+/* A joined machine (single player's built-in server too) holds only the pages its server sends - the ground near it -
+   and dropped each one whole, minimap codes and all: the minimap showed a square of the near ground and nothing of
+   what the keeper had seen beyond (players' report, 2026-12-11). The machine playing the world keeps such a memory
+   when it unloads a chunk (above); a joined machine now keeps one of each page it is told to drop. */
+void world_memory_remember_page(int32_t pcx, int32_t pcy, const unsigned short *panel)
+{
+    if (!W.active || !world_paged || (panel == NULL))
+        return;
+    TbBool any = false;
+    for (int i = 0; i < CHUNK_STL_CELLS; i++)
+    {
+        if (panel[i] != 0)
+        {
+            any = true;
+            break;
+        }
+    }
+    if (!any)
+        return;
+    /* (a page and a memory chunk are both 16 slabs; world slab 0 is engine slab WP_ORIGIN_SLB, a whole page) */
+    const int32_t cx = pcx - (int32_t)(WP_ORIGIN_SLB / WORLD_CHUNK_SLABS);
+    const int32_t cy = pcy - (int32_t)(WP_ORIGIN_SLB / WORLD_CHUNK_SLABS);
+    uint16_t *codes = (uint16_t *)malloc(CHUNK_STL_CELLS * sizeof(uint16_t));
+    if (codes == NULL)
+        return;
+    memcpy(codes, panel, CHUNK_STL_CELLS * sizeof(uint16_t));
+    struct ChunkSlot *s = table_insert(&W.memory, cx, cy);
+    if (s == NULL)
+    {
+        free(codes);
+        return;
+    }
+    free(s->data);
+    s->data = (uint8_t *)codes;
+    s->len = CHUNK_STL_CELLS * sizeof(uint16_t);
+    world_memory_gen++;
+}
+
 unsigned short world_minimap_code(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
     if (!W.active)
@@ -13619,6 +13681,8 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_KEEPERAI, world_keeper_ai_save_size, world_keeper_ai_save, world_keeper_ai_load, world_keeper_ai_reset},
     {WORLD_EXTRA_KEEPERXP, world_keeper_ai_xp_save_size, world_keeper_ai_xp_save, world_keeper_ai_xp_load,
         world_keeper_ai_xp_reset},
+    {WORLD_EXTRA_KEEPERGROW, world_keeper_ai_growth_save_size, world_keeper_ai_growth_save, world_keeper_ai_growth_load,
+        world_keeper_ai_growth_reset},
     {WORLD_EXTRA_LAYOUT, world_layout_save_size, world_layout_save, world_layout_load, world_layout_reset},
     {WORLD_EXTRA_FIRES, world_watchfire_save_size, world_watchfire_save, world_watchfire_load, world_watchfire_reset},
     {WORLD_EXTRA_DARK, world_dark_save_size, world_dark_save, world_dark_load, world_dark_reset},

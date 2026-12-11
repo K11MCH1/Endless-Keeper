@@ -814,6 +814,20 @@ void seat_network_user(NetUserId user, PlayerNumber plyr_idx, const UserPreferen
     }
     apply_user_preferences(user, prefs, UPF_NewGame);
     apply_user_preferences(user, seat_prefs, UPF_ApplyOnLoad);
+    if (world_mode_active())
+    {
+        /* an endless world: a keeper whose player never set its tendencies gets the player's "Automatically enable
+           flee / imprison" (they were never given in a world: its buttons lit from this machine's copy while the
+           keeper's own were off, players' report 2026-12-11); a keeper set before keeps what its player chose */
+        struct Dungeon *dungeon = get_players_dungeon(player);
+        if (!dungeon_invalid(dungeon) && ((dungeon->creature_tendencies & CrTend_Chosen) == 0))
+        {
+            apply_user_start_tendencies(user);
+            dungeon->creature_tendencies |= CrTend_Chosen;
+            JUSTLOG("p:%d the keeper's tendencies from its player's settings: imprison %d, flee %d", (int)plyr_idx,
+                (dungeon->creature_tendencies & CrTend_Imprison) != 0, (dungeon->creature_tendencies & CrTend_Flee) != 0);
+        }
+    }
     init_user_controls(get_user_state(user));
     reset_user_view_type(user, PVT_DungeonTop);
     init_player_cameras(player);

@@ -1152,7 +1152,10 @@ TbBool keeper_screen_redraw(void)
 {
     SYNCDBG(5,"Starting");
     update_local_view_effects();
-    RendererClearScreen(144);
+    /* black, not the palette's 144 (dark green): whatever the view leaves undrawn (past the farthest cells it draws,
+       a full render pool) looks like the dark past the loaded ground (2026-12-11, the user: green at the sides of the
+       farthest zoom) */
+    RendererClearScreen(0);
     if (RendererBeginFrame())
     {
         if (update_animating_texture_maps()) {

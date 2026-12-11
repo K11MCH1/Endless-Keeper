@@ -26,6 +26,7 @@
 #include "config_creature.h"
 #include "config_terrain.h"
 #include "config_trapdoor.h"
+#include "config_crtrstates.h"
 #include "creature_control.h"
 #include "creature_jobs.h"
 #include "creature_states.h"
@@ -62,6 +63,7 @@
 #include "world_game_rules.h"
 #include "world_progress.h"
 #include "world_threat.h"
+#include "world_intimidate.h"
 #include "world_wild.h"
 #include "world_workshop.h"
 #include "post_inc.h"
@@ -567,8 +569,11 @@ static void rt_biome_server(void)
 
 static void rt_biome_client(void)
 {
-    if (game.play_gameturn != RT_BIOME_AT + 16)
+    /* (the first turn this game sees from then on: a built-in server fast-forwarding sends some turns, not all) */
+    static TbBool done = false;
+    if (done || (game.play_gameturn < RT_BIOME_AT + 16))
         return;
+    done = true;
     struct WorldGrade g;
     world_grade_current(&g); /* (the renderer asks each frame; the software one never does) */
     const int biome = world_grade_biome_used();
@@ -929,19 +934,26 @@ static void rt_names_server(void)
 
 static void rt_names_client(void)
 {
+    /* each step on the first turn this game sees from then on (a built-in server fast-forwarding sends some turns, not
+       all; 2026-12-11), one step a turn, and a rename only once the last one's packet has gone */
+    static int stage = 0;
     const long t = (long)game.play_gameturn;
     const PlayerNumber me = my_player_number;
-    if (t == RT_NM_AT + 60)
+    if ((stage == 0) && (t >= RT_NM_AT + 60))
     {
+        stage = 1;
         char first[80] = "";
         const int shown = rt_names_shown(me, first, sizeof(first));
         rt_check("unrenamed_hidden", shown == 0, "%d of the player's creatures show a name before any was renamed%s%s", shown,
             (shown > 0) ? ": " : "", first);
         world_misdeeds_test_rename(rt_find_creature(me, "ORC", 10), RT_NM_NAME);
-    } else if (t == RT_NM_AT + 80)
-        world_misdeeds_test_rename(rt_find_creature(me, "TROLL", 5), RT_NM_LOW); /* (a packet carries one action a turn) */
-    else if (t == RT_NM_AT + 300)
+    } else if ((stage == 1) && (t >= RT_NM_AT + 80) && (get_local_packet()->action == PckA_None))
     {
+        stage = 2;
+        world_misdeeds_test_rename(rt_find_creature(me, "TROLL", 5), RT_NM_LOW); /* (a packet carries one action a turn) */
+    } else if ((stage == 2) && (t >= RT_NM_AT + 300))
+    {
+        stage = 3;
         rt_names_check(me);
         rt_done();
     }
@@ -1261,8 +1273,10 @@ static void rt_keepers_server(void)
 
 static void rt_assist_client(void)
 {
-    if (game.play_gameturn != 100)
+    static TbBool done = false; /* (the first turn this game sees from turn 100 on: as rt_biome_client) */
+    if (done || (game.play_gameturn < 100))
         return;
+    done = true;
     const char *off = world_game_menu_assist_off();
     rt_check("assist_clickable", off == NULL, "the row %s%s", (off == NULL) ? "can be clicked" : "is greyed: ",
         (off == NULL) ? "" : off);
@@ -2507,6 +2521,175 @@ static void rt_gamerules_server(void)
     }
 }
 
+/* "tanks" (2026-12-11): an Imp hurt to a third goes to its Heart, smokes there until whole and goes back to work; a
+   Bile Demon in a fight roars (Intimidation): the heroes within 2 slabs are held and fight it, and it doesn't roar
+   again before its 20 seconds' cooldown. The heroes come from 11 subtiles away: it roars only once the one it fights
+   is within 2 slabs, not when it first sees them (the user, 2026-12-11) */
+#define RT_TK_IMP_AT    200
+#define RT_TK_IMP_BY    700
+#define RT_TK_TANK_AT   800
+#define RT_TK_ROAR_BY   (RT_TK_TANK_AT + 400)
+#define RT_TK_FIGHT     40
+#define RT_TK_COOL      380
+static struct {
+    TbBool imp_made, imp_toking, imp_checked, tank_made, held_checked, fight_checked, done;
+    ThingIndex imp, demon;
+    int32_t imp_born, demon_born;
+    GameTurn cast_turn;
+    int casts_at_cast;
+} rtk;
+
+static void rt_tanks_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || rtk.done)
+        return;
+    const struct Thing *heart = find_players_dungeon_heart(h);
+    if (!thing_exists(heart))
+        return;
+    const GameTurn now = game.play_gameturn;
+    if (!rtk.imp_made && (now >= RT_TK_IMP_AT))
+    {
+        rtk.imp_made = true;
+        struct Coord3d pos = heart->mappos;
+        pos.x.val += 6 * COORD_PER_STL;
+        pos.z.val = 0;
+        struct Thing *imp = create_creature(&pos, (ThingModel)get_id(creature_desc, "IMP"), h);
+        if (!thing_is_invalid(imp))
+        {
+            struct CreatureControl *cctrl = creature_control_get_from_thing(imp);
+            imp->health = cctrl->max_health / 3;
+            rtk.imp = imp->index;
+            rtk.imp_born = imp->creation_turn;
+        }
+        SYNCLOG("Rule test: an Imp of player %d at a third of its health, 6 subtiles from its Heart", (int)h);
+    }
+    struct Thing *imp = thing_get(rtk.imp);
+    const TbBool imp_here = thing_is_creature(imp) && (imp->creation_turn == rtk.imp_born);
+    if (rtk.imp_made && !rtk.imp_checked && imp_here)
+    {
+        const CrtrStateId st = get_creature_state_besides_move(imp);
+        if ((st == CrSt_ImpToking) || (st == CrSt_CreatureGoingToSafetyForToking) ||
+            (imp->continue_state == CrSt_ImpToking))
+            rtk.imp_toking = true;
+    }
+    if (rtk.imp_made && !rtk.imp_checked && (now >= RT_TK_IMP_BY))
+    {
+        rtk.imp_checked = true;
+        rt_check("imp_goes_to_heal", rtk.imp_toking, "the hurt Imp %s to its Heart to heal", rtk.imp_toking ? "went" : "never went");
+        const struct CreatureControl *cctrl = imp_here ? creature_control_get_from_thing(imp) : NULL;
+        const TbBool whole = (cctrl != NULL) && (imp->health >= cctrl->max_health);
+        rt_check("imp_heals_whole", whole, "the Imp's health %ld of %ld after %d turns", imp_here ? (long)imp->health : -1L,
+            (cctrl != NULL) ? (long)cctrl->max_health : -1L, RT_TK_IMP_BY - RT_TK_IMP_AT);
+        const CrtrStateId st = imp_here ? get_creature_state_besides_move(imp) : CrSt_Unused;
+        rt_check("imp_back_to_work", whole && (st != CrSt_ImpToking) && (st != CrSt_CreatureGoingToSafetyForToking),
+            "the whole Imp's state %s", imp_here ? creature_state_code_name(st) : "(gone)");
+    }
+    if (!rtk.tank_made && (now >= RT_TK_TANK_AT))
+    {
+        rtk.tank_made = true;
+        struct Coord3d pos = heart->mappos;
+        pos.y.val += 5 * COORD_PER_STL;
+        pos.z.val = 0;
+        struct Thing *demon = create_creature(&pos, (ThingModel)get_id(creature_desc, "BILE_DEMON"), h);
+        if (!thing_is_invalid(demon))
+        {
+            init_creature_level(demon, 7);
+            rtk.demon = demon->index;
+            rtk.demon_born = demon->creation_turn;
+        }
+        static const char *const kinds[3] = {"ARCHER", "DWARFA", "THIEF"};
+        int made = 0;
+        for (int k = 0; k < 3; k++)
+        {
+            struct Coord3d hp = pos;
+            hp.x.val += (MapCoordDelta)(k - 1) * 3 * COORD_PER_STL;
+            hp.y.val -= 11 * COORD_PER_STL;
+            struct Thing *hero = create_creature(&hp, (ThingModel)get_id(creature_desc, kinds[k]), PLAYER_GOOD);
+            if (!thing_is_invalid(hero))
+            {
+                init_creature_level(hero, 3);
+                made++;
+            }
+        }
+        SYNCLOG("Rule test: a Bile Demon of player %d and %d heroes 11 subtiles from it", (int)h, made);
+        return;
+    }
+    if (!rtk.tank_made)
+        return;
+    int last_caster = 0;
+    GameTurn last_turn = 0;
+    const int casts = world_intimidate_casts(&last_caster, &last_turn);
+    struct Thing *demon = thing_get(rtk.demon);
+    const TbBool demon_here = thing_is_creature(demon) && (demon->creation_turn == rtk.demon_born);
+    if ((rtk.cast_turn == 0) && (casts > 0) && (last_caster == rtk.demon))
+    {
+        rtk.cast_turn = last_turn;
+        rtk.casts_at_cast = casts;
+    }
+    if ((rtk.cast_turn == 0) && (now >= RT_TK_ROAR_BY))
+    {
+        rt_check("tank_roars", false, "the Bile Demon never roared in %d turns (%d casts by others)", RT_TK_ROAR_BY - RT_TK_TANK_AT, casts);
+        rtk.done = true;
+        rt_done();
+        return;
+    }
+    if (rtk.cast_turn == 0)
+        return;
+    rt_check("tank_roars", true, "the Bile Demon roared %ld turns after it was made", (long)(rtk.cast_turn - RT_TK_TANK_AT));
+    if (!rtk.held_checked)
+    {
+        long dist = 0, first_dist = 0;
+        GameTurn fight_turns = 0;
+        world_intimidate_last_cast(&dist, &first_dist, &fight_turns);
+        rt_check("roar_in_reach", (dist <= 2 * STL_PER_SLB * COORD_PER_STL), "its enemy %ld subtiles away at the roar (2 slabs"
+            " are %d)", dist / COORD_PER_STL, 2 * STL_PER_SLB);
+        rt_check("not_on_sight", (first_dist > 2 * STL_PER_SLB * COORD_PER_STL) && (fight_turns > 0), "its fight began with "
+            "the enemy %ld subtiles away, %lu turns before the roar", first_dist / COORD_PER_STL, (unsigned long)fight_turns);
+    }
+    int held = 0, held_on_it = 0, held_fighting = 0;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = list->index; (i > 0) && (guard++ <= (long)THINGS_COUNT);)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t))
+            break;
+        i = t->next_of_class;
+        if (t->owner != PLAYER_GOOD)
+            continue;
+        if (world_intimidate_taunter(t) != demon)
+            continue;
+        held++;
+        const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
+        if (!creature_control_invalid(cctrl) && (cctrl->combat_flags != 0))
+        {
+            held_fighting++;
+            if (cctrl->combat.battle_enemy_idx == rtk.demon)
+                held_on_it++;
+        }
+    }
+    if (!rtk.held_checked)
+    {
+        rtk.held_checked = true;
+        rt_check("enemies_held", demon_here && (held >= 1), "%d heroes held by the Bile Demon's roar", held);
+    }
+    if (!rtk.fight_checked && (now >= rtk.cast_turn + RT_TK_FIGHT))
+    {
+        rtk.fight_checked = true;
+        rt_check("held_fight_tank", (held_fighting > 0) && (held_on_it == held_fighting), "%d of the %d held heroes in a fight"
+            " fight the Bile Demon (%d held)", held_on_it, held_fighting, held);
+    }
+    if (now >= rtk.cast_turn + RT_TK_COOL)
+    {
+        const int again = casts - rtk.casts_at_cast;
+        rt_check("cooldown", again == 0, "%d more casts in %d turns after the roar (the"
+            " last by thing %d)", again, RT_TK_COOL, last_caster);
+        rtk.done = true;
+        rt_done();
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
     {"raids", rt_raids_server, rt_raids_client, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
@@ -2527,6 +2710,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"assist", NULL, rt_assist_client, NULL},
     {"owner", NULL, NULL, NULL}, /* (pause and speed: KFX_BUILTIN_TEST's own lines, read by the runner) */
     {"gamerules", rt_gamerules_server, NULL, NULL},
+    {"tanks", rt_tanks_server, NULL, NULL},
 };
 
 static const struct RtScenario *rt_scen(void)

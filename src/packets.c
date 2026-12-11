@@ -1115,6 +1115,8 @@ TbBool process_user_global_packet_action(NetUserId user)
   case PckA_ToggleTendency:
       toggle_creature_tendencies(player, pckt->actn_par1);
       dungeon = get_players_dungeon(player);
+      if (world_mode_active() && !dungeon_invalid(dungeon))
+          dungeon->creature_tendencies |= CrTend_Chosen; /* (seat_network_user leaves it as its player set it) */
       if (!user_state_invalid(ustate) && !dungeon_invalid(dungeon))
           ustate->prefs[UPref_StartingTendencies] = dungeon->creature_tendencies & (CrTend_Imprison | CrTend_Flee);
       if (is_my_player(player)) {

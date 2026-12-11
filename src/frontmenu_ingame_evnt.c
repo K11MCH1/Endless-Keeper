@@ -74,11 +74,44 @@ unsigned char my_event_button_state[EVENTS_COUNT];
 int debug_display_network_stats = 0;
 
 /******************************************************************************/
+/* A player's event put away (gui_kill_event) is hidden on this machine at once, before its keeper's machine deletes it.
+   A joined machine never saw the event made again (event_create clears the state on the machine playing the world),
+   so a later event that got the same number stayed hidden and took its button slot: the events above it stopped
+   there instead of falling to the foot (players' report, 2026-12-11). The state of a number no longer on the buttons
+   is cleared, once a turn. */
+static void my_event_button_state_refresh(void)
+{
+    static GameTurn done_turn = (GameTurn)-1;
+    if (get_gameturn() == done_turn)
+        return;
+    done_turn = get_gameturn();
+    struct Dungeon *dungeon = get_my_dungeon();
+    if (dungeon_invalid(dungeon))
+        return;
+    for (EventIndex e = 1; e < EVENTS_COUNT; e++)
+    {
+        if (my_event_button_state[e] == 0)
+            continue;
+        TbBool listed = false;
+        for (int i = 0; i <= EVENT_BUTTONS_COUNT; i++)
+        {
+            if (dungeon->event_button_index[i] == e)
+            {
+                listed = true;
+                break;
+            }
+        }
+        if (!listed)
+            my_event_button_state[e] = 0;
+    }
+}
+
 EventIndex get_my_event_button_index(unsigned int button_idx)
 {
     if (button_idx > EVENT_BUTTONS_COUNT) {
         return 0;
     }
+    my_event_button_state_refresh();
     EventIndex evidx = get_my_dungeon()->event_button_index[button_idx];
     if (my_event_button_state[evidx] & EvBtnS_Hidden) {
         return 0;

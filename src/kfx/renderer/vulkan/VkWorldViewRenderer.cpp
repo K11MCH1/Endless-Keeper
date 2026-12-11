@@ -575,7 +575,7 @@ float VkWorldViewRenderer::resolve_clut_v(const unsigned char* remap)
 
 void VkWorldViewRenderer::flush_keeper_sprite_instances()
 {
-    if (m_kspr_instances.empty() && m_kspr_outline_instances.empty())
+    if (m_kspr_instances.empty() && m_kspr_outline_instances.empty() && m_kspr_glow_instances.empty())
         return;
     if (m_vk == nullptr) return;
     Impl& v = *m_vk;
@@ -635,9 +635,26 @@ void VkWorldViewRenderer::flush_keeper_sprite_instances()
             first += run.count;
         }
     }
+    // Endless Keeper (Intimidation, 2026-12-11): the coloured edges over the sprites, where the sprites show
+    if (!m_kspr_glow_instances.empty() && v.kspr_inst_edge.Valid())
+    {
+        VkProgram& p = v.kspr_inst_edge;
+        p.Set2f("u_viewport", (float)m_draw_screen_w, (float)m_draw_screen_h);
+        p.SetTexture("u_sprite", arr);
+        VkPipeState st = base;
+        st.Depth(true, false, v.depth_off ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_LESS_OR_EQUAL);
+        st.layout_id = v.l_inst_edge;
+        if (p.Bind(st))
+        {
+            core.BindVertices(k_unit_quad, sizeof(k_unit_quad), 0);
+            core.BindVertices(m_kspr_glow_instances.data(), m_kspr_glow_instances.size() * sizeof(KsprOutlineInstance), 1);
+            vkCmdDraw(core.Cmd(), 4, (uint32_t)m_kspr_glow_instances.size(), 0, 0);
+        }
+    }
     m_kspr_instances.clear();
     m_kspr_instance_runs.clear();
     m_kspr_outline_instances.clear();
+    m_kspr_glow_instances.clear();
 }
 
 int VkWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& cmd)

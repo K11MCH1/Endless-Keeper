@@ -1854,7 +1854,8 @@ TbBool front_main_background(void)
     /* the pages behind the main menu darken it a little, so their words stay easy to read (the frontend's own
        picture too, when there is no live background) */
     /* (2026-12-08: none behind the Options' Video pages: the scenery shows their changes) */
-    const float veil = ((frontend_menu_state == FeSt_MAIN_MENU) || world_game_menu_clear_view()) ? 0.0f : 0.45f;
+    /* (2026-12-11, the user: the main menu's menus don't dim their background any more) */
+    const float veil = 0.0f;
     if (front_scenery_draw(veil))
         return true;
     front_scenery_veil(veil);

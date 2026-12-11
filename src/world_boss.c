@@ -78,6 +78,7 @@
 #include "pre_inc.h"
 #include "world_boss.h"
 #include "world_boss_roles.h"
+#include "world_intimidate.h"
 #include "world_stream.h"
 #include "world_progress.h"
 #include "world_storage.h"
@@ -192,6 +193,11 @@
 #define WB_CLEAVE_REACH (5 * STL_PER_SLB * COORD_PER_STL / 2) /* ... those within two and a half slabs of its middle ... */
 #define WB_CLEAVE_ARC DEGREES_60                /* ... and within 60 degrees either side of where it faces (the reach and
                                                    the arc are my numbers: "the enemies in front of him") */
+#define WB_CLEAVE_HITS 3                        /* the blow also strikes this many more (the user, 2026-12-11: "the
+                                                   Avatar's custom Cleave attacks only hitting 1 creature ... It should
+                                                   hit 3 to 4 creatures": it threw them back, but only its target took
+                                                   the blow) ... */
+#define WB_CLEAVE_HIT_ARC DEGREES_90            /* ... the nearest within its reach and in front of it (half round) */
 #define WB_BOSS_ABOVE 3                         /* the boss's level above the best creature of the keepers who joined */
 #define WB_GOLD_PER_LEVEL 1000                  /* a share's gold for each level of the boss its keeper alone would meet */
 #define WB_GOLD_MIN 5000
@@ -694,6 +700,15 @@ TbBool world_boss_no_fear(const struct Thing *thing)
         return false;
     const MapSlabCoord sx = subtile_slab(thing->mappos.x.stl.num), sy = subtile_slab(thing->mappos.y.stl.num);
     return (sx >= x1) && (sx <= x2) && (sy >= y1) && (sy <= y2);
+}
+
+unsigned long world_boss_immune_flags(const struct Thing *thing)
+{
+    /* the user, 2026-12-11: "The World Boss should be immune to Slow and Freeze" (from its coming to its end, by any
+       caster, trap or power) */
+    if ((wb_boss_idx != 0) && (thing != NULL) && (thing->index == wb_boss_idx) && world_mode_active())
+        return CSAfF_Slow | CSAfF_Freeze;
+    return 0;
 }
 
 TbBool world_boss_takes_all(const struct Thing *victim)
@@ -1370,12 +1385,46 @@ void world_boss_wop_cast(struct Thing *caster, const struct Coord3d *pos, MapCoo
             COORD_PER_STL, thrown);
 }
 
-void world_boss_cleave(struct Thing *shooter, struct Thing *shotng, const struct Thing *target)
+int world_boss_cleave(struct Thing *shooter, struct Thing *shotng, const struct Thing *target, struct Thing **struck,
+    int max_struck)
 {
     if (!world_boss_takes_all(shooter) || ((game.world_boss_kind % 4) != 0) || wb_plain() || (shotng == NULL))
-        return;
+        return 0;
     if ((long)THING_RANDOM(shotng, 100) >= WB_CLEAVE_PERCENT)
-        return;
+        return 0;
+    /* the blow strikes the nearest others in front of it too (thing_shots.c deals them its damage) */
+    int nstruck = 0;
+    MapCoordDelta struck_dist[WB_CLEAVE_HITS];
+    max_struck = min(max_struck, WB_CLEAVE_HITS);
+    for (PlayerNumber p = 0; (p < PLAYERS_MAX) && (struck != NULL); p++)
+    {
+        if (game.world_boss_joined[p] != 1)
+            continue;
+        for (int k = 0; k < (int)wb_pick_n[p]; k++)
+        {
+            struct Thing *thing;
+            if (!wb_pick_alive(p, k, &thing) || (thing == target) || thing_is_picked_up(thing) || (thing->health < 0))
+                continue;
+            const MapCoordDelta d = get_2d_distance(&shooter->mappos, &thing->mappos);
+            if ((d > WB_CLEAVE_REACH) || (get_angle_difference(shooter->move_angle_xy, get_angle_xy_to(&shooter->mappos,
+                &thing->mappos)) > WB_CLEAVE_HIT_ARC))
+                continue;
+            /* kept nearest first */
+            int at = nstruck;
+            while ((at > 0) && (struck_dist[at - 1] > d))
+                at--;
+            if (at >= max_struck)
+                continue;
+            for (int j = min(nstruck, max_struck - 1); j > at; j--)
+            {
+                struck[j] = struck[j - 1];
+                struck_dist[j] = struck_dist[j - 1];
+            }
+            struck[at] = thing;
+            struck_dist[at] = d;
+            nstruck = min(nstruck + 1, max_struck);
+        }
+    }
     int thrown = 0;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
     {
@@ -1396,7 +1445,9 @@ void world_boss_cleave(struct Thing *shooter, struct Thing *shotng, const struct
         }
     }
     if (wb_watching())
-        SYNCLOG("World boss watch: the boss cleaves: %d creatures thrown back", thrown);
+        SYNCLOG("World boss watch: the boss cleaves: %d creatures thrown back, %d struck besides its target", thrown,
+            nstruck);
+    return nstruck;
 }
 
 /** A creature comes in at a corner of the arena picked at random for it (the user, 2026-11-29: "Creatures are
@@ -1410,6 +1461,11 @@ static void wb_move_to_corner(struct Thing *thing, int corner, int j, MapSlabCoo
     const int dx = j % 6, dy = (j / 6) % 10;
     const TbBool east = (corner == 1) || (corner == 2), south = (corner == 2) || (corner == 3);
     wb_move_to(thing, east ? x2 - 2 - dx : x1 + 2 + dx, south ? y2 - 2 - dy : y1 + 2 + dy, j);
+}
+
+int world_boss_tank_limit(int creatures)
+{
+    return (max(creatures, 1) + 9) / 10;
 }
 
 /** A keeper's join is whole: the creatures of the list that may go are its team. The first keeper to join starts the
@@ -1438,6 +1494,24 @@ static void wb_commit_join(PlayerNumber p)
         roles[wb_pick_role[p][n]]++;
         wb_picks[p][n++] = idx;
     }
+    /* 1 Tank a 10 creatures of the team (the user, 2026-12-11; 1-10 creatures 1, 11-20 2): the first ones listed keep it,
+       the rest fight as Close Combat (the Join window already keeps to it; this is a machine's that doesn't) */
+    const int tank_limit = world_boss_tank_limit(n);
+    int tanks = 0, demoted = 0;
+    for (int k = 0; k < n; k++)
+    {
+        if (wb_pick_role[p][k] != WBR_Tank)
+            continue;
+        if (++tanks <= tank_limit)
+            continue;
+        wb_pick_role[p][k] = WBR_Close;
+        roles[WBR_Tank]--;
+        roles[WBR_Close]++;
+        demoted++;
+    }
+    if (demoted > 0)
+        SYNCLOG("World boss: player %d asked for %d tanks, %d at most for %d creatures: %d made Close Combat", (int)p, tanks,
+            tank_limit, n, demoted);
     const int asked = (int)wb_pend_n[p];
     wb_pick_n[p] = (uint16_t)n;
     wb_pend_n[p] = 0;
@@ -2481,6 +2555,20 @@ static void wb_boss_hunt(struct Thing *boss, struct Thing *nearest, MapCoordDelt
         creature_is_being_unconscious(boss) || thing_is_picked_up(boss) || creature_under_spell_effect(boss, CSAfF_Freeze) ||
         creature_under_spell_effect(boss, CSAfF_Chicken))
         return;
+    {
+        /* a Tank's Intimidation (world_intimidate.c, 2026-12-11): the boss goes for the one that roared, before the
+           nearest (the Tank role's plan in world_boss_roles.c) */
+        struct Thing *held_by = world_intimidate_taunter(boss);
+        if (held_by != NULL)
+        {
+            if ((bctrl->combat_flags != 0) && (bctrl->combat.battle_enemy_idx == held_by->index))
+                return;
+            if ((bctrl->combat_flags != 0) || (boss->active_state != CrSt_MoveToPosition) ||
+                (get_chessboard_distance(&bctrl->moveto_pos, &held_by->mappos) >= 3 * COORD_PER_STL))
+                wb_boss_goes_for(boss, held_by);
+            return;
+        }
+    }
     const MapCoordDelta tile = STL_PER_SLB * COORD_PER_STL;
     if (bctrl->combat_flags != 0)
     {
@@ -3522,6 +3610,40 @@ static int wb_ticked(void)
     return n;
 }
 
+/** Tanks among the ticked creatures, but for entry `except` (-1: none). */
+static int wb_ticked_tanks(int except)
+{
+    int n = 0;
+    for (int k = 0; k < wb_list_n; k++)
+        n += ((k != except) && wb_list_on[k] && (wb_list_role[k] == WBR_Tank)) ? 1 : 0;
+    return n;
+}
+
+/** May entry e not be made a Tank: the team (with it, ticked or not) has its 1 Tank a 10 creatures already? */
+static TbBool wb_tank_full(int e)
+{
+    if ((e < 0) || (e >= wb_list_n) || (wb_list_role[e] == WBR_Tank))
+        return false;
+    return wb_ticked_tanks(e) >= world_boss_tank_limit(wb_ticked() + (wb_list_on[e] ? 0 : 1));
+}
+
+/** The ticked tanks beyond the limit (a creature unticked, or a Tank ticked) fight as Close Combat: the last ticked
+ *  ones in the list give it up. */
+static void wb_tanks_fit(void)
+{
+    const int limit = world_boss_tank_limit(wb_ticked());
+    int tanks = wb_ticked_tanks(-1);
+    for (int k = wb_list_n - 1; (k >= 0) && (tanks > limit); k--)
+    {
+        if (!wb_list_on[k] || (wb_list_role[k] != WBR_Tank))
+            continue;
+        wb_list_role[k] = WBR_Close;
+        tanks--;
+        SYNCLOG("World boss: this player's %s (index %d) is Close Combat: %d Tank%s at most for %d creatures",
+            thing_model_name(thing_get(wb_list_thing[k])), (int)wb_list_thing[k], limit, (limit == 1) ? "" : "s", wb_ticked());
+    }
+}
+
 static void wb_scroll_by(int rows)
 {
     wb_scroll = max(0, min(wb_scroll + rows, wb_list_n - WB_ROWS));
@@ -3563,7 +3685,7 @@ static TbBool wb_role_take_click(void)
         return false;
     const int e = wb_row_entry(wb_role_open);
     const int i = wb_role_entry_under_mouse();
-    if ((e >= 0) && (i >= 0) && !wb_i_am_ready() && !wb_leaving)
+    if ((e >= 0) && (i >= 0) && !wb_i_am_ready() && !wb_leaving && !(((WBR_Close + i) == WBR_Tank) && wb_tank_full(e)))
     {
         wb_list_role[e] = (uint8_t)(WBR_Close + i);
         const struct Thing *thing = thing_get(wb_list_thing[e]);
@@ -4007,6 +4129,15 @@ static void wb_role_menu_draw(struct GuiButton *gbtn)
     for (int i = 0; i < WBR_COUNT - 1; i++)
     {
         const int role = WBR_Close + i, ey = y + wb_dd_pad + i * eh;
+        if ((role == WBR_Tank) && wb_tank_full(e))
+        {
+            const int a = max(eh - 4 * u, 1), px = eh * 5 / 12;
+            wb_role_icon_classic(x + 6 * u, ey + 2 * u, a, role);
+            const int tx = x + 6 * u + a + 4 * u, tw = max(x + w - 6 * u - tx, 1);
+            char fit[48];
+            wb_text(tx, wb_text_y(ey, eh, px), tw, px, 0, wb_fit("Tank (1 per 10)", tw, px, fit, sizeof(fit)));
+            continue; /* (full: 1 Tank a 10 creatures) */
+        }
         if ((i == hot) || (role == wb_list_role[e]))
             wb_stone_box(x + 4 * u, ey + u, w - 8 * u, eh - 2 * u, (i == hot) ? colours[15][12][3] : colours[9][6][2], i != hot);
         const int a = max(eh - 4 * u, 1), px = eh * 5 / 12;
@@ -4155,7 +4286,16 @@ static void wb_row_click(struct GuiButton *gbtn)
     if (wb_list_on[e])
         wb_list_on[e] = 0;
     else if (wb_ticked() < wb_team_limit())
+    {
         wb_list_on[e] = 1; /* online five at most: a sixth is not ticked until one is unticked */
+        if ((wb_list_role[e] == WBR_Tank) && (wb_ticked_tanks(e) >= world_boss_tank_limit(wb_ticked())))
+        {
+            wb_list_role[e] = WBR_Close; /* (the team's Tanks are full: the one just ticked gives it up, not another) */
+            SYNCLOG("World boss: this player's %s (index %d) is Close Combat: the team's Tanks are full",
+                thing_model_name(thing_get(wb_list_thing[e])), (int)wb_list_thing[e]);
+        }
+    }
+    wb_tanks_fit();
 }
 
 static void wb_row_maintain(struct GuiButton *gbtn)
@@ -4183,6 +4323,7 @@ static void wb_all_click(struct GuiButton *gbtn)
         wb_list_on[k] = (!none && (n < limit) && wb_may_go(thing_get(wb_list_thing[k]), my_player_number)) ? 1 : 0;
         n += wb_list_on[k] ? 1 : 0;
     }
+    wb_tanks_fit();
 }
 
 /* This machine's join on its way to the server: three creatures a packet (world_boss_packet_join), one packet a turn */
@@ -4194,6 +4335,7 @@ static void wb_send_join(void)
 {
     wb_queue_n = 0;
     wb_role_open = -1;
+    wb_tanks_fit();
     for (int k = 0; (k < wb_list_n) && (wb_queue_n < WB_TEAM_MAX); k++)
         if (wb_list_on[k] && (wb_list_thing[k] != 0))
         {
@@ -4715,7 +4857,8 @@ static void wbm_paint(struct GuiMenu *gmnu)
             {
                 const int role = WBR_Close + i;
                 const float ey0 = y0 + WS(WBM_MENU_PAD + WBM_ENTRY_H * (float)i), ey1 = ey0 + WS(WBM_ENTRY_H);
-                const TbBool mine = (role == wb_list_role[de]), lit = (i == menu_hot);
+                const TbBool full = (role == WBR_Tank) && wb_tank_full(de); /* (1 Tank a 10 creatures: dim, never lit) */
+                const TbBool mine = (role == wb_list_role[de]), lit = (i == menu_hot) && !full;
                 if (lit || mine)
                 {
                     const float ex0 = x0 + WS(4.0f), ex1 = x1 - WS(4.0f), er = flat ? 0.0f : WS(6.0f);
@@ -4727,11 +4870,11 @@ static void wbm_paint(struct GuiMenu *gmnu)
                 const float ia = WS(WBM_ENTRY_H - 6.0f), ix = x0 + WS(10.0f);
                 const long rspr = world_boss_role_icon(role);
                 if (rspr > 0)
-                    um_icon_draw(c, rspr, ix, ey0 + WS(3.0f), ix + ia, ey0 + WS(3.0f) + ia, 1.0f, 1.0f);
-                char rfit[32];
+                    um_icon_draw(c, rspr, ix, ey0 + WS(3.0f), ix + ia, ey0 + WS(3.0f) + ia, 1.0f, full ? 0.45f : 1.0f);
+                char rfit[48];
                 const float tx0 = ix + ia + WS(8.0f), tw = (x1 - WS(10.0f)) - tx0;
-                ui_text_box(c, UiF_Body, WS(14.0f), tx0, ey0, tw, ey1 - ey0, 0, lit ? UM_GOLD_HI : mine ? UM_GOLD : UM_BRIGHT, 0.0f,
-                    !flat, wbm_fit(world_boss_role_name(role), UiF_Body, WS(14.0f), tw, rfit, sizeof(rfit)));
+                ui_text_box(c, UiF_Body, WS(14.0f), tx0, ey0, tw, ey1 - ey0, 0, full ? UM_DIM : lit ? UM_GOLD_HI : mine ? UM_GOLD : UM_BRIGHT,
+                    0.0f, !flat, wbm_fit(full ? "Tank (1 per 10)" : world_boss_role_name(role), UiF_Body, WS(14.0f), tw, rfit, sizeof(rfit)));
             }
         }
         um_host_painted(&wbm_host, t0);
@@ -5359,6 +5502,7 @@ void world_boss_reset(void)
     wb_tapped_event = -1; /* (this machine's strip and taunt were the last world's: 2026-12-09, audit 04-2) */
     wb_taunt_fight = 0;
     wb_taunt_at = 0;
+    world_intimidate_reset(); /* (Intimidation's holds and pictures were the last world's) */
     wb_due_utc = 0;
     wb_due_turn = 0;
     wb_arena_cut = false;

@@ -268,6 +268,19 @@ protected:
                          int32_t wx2 = 0, int32_t wy2 = 0, int32_t wz2 = 0,
                          int ground = 0, int32_t gx = 0, int32_t gy = 0);   // (a floor-level top: ICE_SHADER edges)
 
+    // append_triangle's work without the list: the three vertices written to out (bucket: the painter's bucket,
+    // tri_world: its corners' world places carried); a snow top seen sets *snow_layer/*snow_tile. Reads only:
+    // drawing cores (RENDER_THREADS, 2026-12-11) run it at once on parts of the frame's triangles.
+    void fill_triangle(struct WorldVertex* out, int bucket, bool tri_world, int tile_id,
+                       const struct PolyPoint* p0, const struct PolyPoint* p1, const struct PolyPoint* p2,
+                       int32_t cam_z0, int32_t cam_z1, int32_t cam_z2,
+                       int32_t wx0, int32_t wy0, int32_t wz0, int32_t wx1, int32_t wy1, int32_t wz1,
+                       int32_t wx2, int32_t wy2, int32_t wz2,
+                       int ground, int32_t gx, int32_t gy, int* snow_layer, int* snow_tile) const;
+    static void mt_convert_part(int part, int parts, void* ctx);
+    struct MtTri { const void* item; int bucket; int standard; };
+    std::vector<MtTri> m_mt_tris;           // the frame's ground triangles, gathered for the drawing cores
+
     // Append a front-view textured quad (2 triangles = 6 vertices) from a BucketKindTexturedQuad.
     // Converts the axis-aligned screen quad to WorldVertex format using the tile atlas.
     bool append_frontview_quad(const struct BucketKindTexturedQuad* txquad);
@@ -541,6 +554,7 @@ protected:
     GLint  m_kspr_inst_outline_loc_viewport = -1;
     GLint  m_kspr_inst_edge_loc_viewport    = -1;
     std::vector<KsprOutlineInstance> m_kspr_outline_instances;  // RT: batch scratch
+    std::vector<KsprOutlineInstance> m_kspr_glow_instances;     // RT: Endless Keeper's coloured edges (Intimidation)
 
     const uint8_t* m_palette_data = nullptr;  // GT:
     uint8_t m_rt_palette[768] = {};           // RT: snapshotted at FlipBuffers()

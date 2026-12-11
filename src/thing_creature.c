@@ -781,6 +781,9 @@ TbBool creature_is_immune_to_spell_effect_f(const struct Thing *thing, unsigned 
     {
         return false;
     }
+    const unsigned long boss_immune = world_boss_immune_flags(thing); // endless: the World Boss takes no Slow nor Freeze (2026-12-11)
+    if ((boss_immune != 0) && ((spell_flags & ~boss_immune) == 0))
+        return true;
     if (creature_under_spell_effect(thing, CSAfF_SpellBlocks))
     {
         struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
@@ -792,7 +795,7 @@ TbBool creature_is_immune_to_spell_effect_f(const struct Thing *thing, unsigned 
             }
         }
     }
-    return flag_is_set(crconf->immunity_flags, spell_flags);
+    return flag_is_set((crconf->immunity_flags | boss_immune), spell_flags); // (the macro does not bracket its flags)
 }
 
 /* Returns an available instance associated to a spell kind that can set spell effect.

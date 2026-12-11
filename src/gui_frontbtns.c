@@ -39,6 +39,8 @@
 #include "custom_sprites.h"
 #include "config_spritecolors.h"
 #include "world_side_panel.h"
+#include "world_stream.h"
+#include "dungeon_data.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -919,6 +921,16 @@ void gui_set_menu_mode(struct GuiButton *gbtn)
 void gui_area_flash_cycle_button(struct GuiButton *gbtn)
 {
     SYNCDBG(10,"Starting");
+    if (world_mode_active() && ((gbtn->content.ptr == &game.creatures_tend_imprison) || (gbtn->content.ptr == &game.creatures_tend_flee)))
+    {
+        /* endless worlds: the tendency buttons follow the keeper's own (world_side_panel.c does the same) */
+        struct Dungeon *dungeon = get_my_dungeon();
+        if (!dungeon_invalid(dungeon))
+        {
+            game.creatures_tend_imprison = ((dungeon->creature_tendencies & CrTend_Imprison) != 0);
+            game.creatures_tend_flee = ((dungeon->creature_tendencies & CrTend_Flee) != 0);
+        }
+    }
     int spr_idx;
     spr_idx = gbtn->sprite_idx;
     int ps_units_per_px;

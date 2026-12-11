@@ -70,6 +70,7 @@ enum DungeonCreatureTendencies {
     CrTend_None       = 0,
     CrTend_Imprison   = 1,
     CrTend_Flee       = 2,
+    CrTend_Chosen     = 0x80, /* endless worlds: the keeper's tendencies were set by its player (start or button) */
 };
 
 enum DungeonResearchCategory {

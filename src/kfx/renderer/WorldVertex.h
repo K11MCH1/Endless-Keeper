@@ -47,6 +47,12 @@ struct WorldVertex {
     float wy;        /**< World-space Y from EngineCoord.y */
     float wz;        /**< World-space Z from EngineCoord.z */
     float tile;      /**< Tile index within the atlas variation layer */
+#ifdef __cplusplus
+    /* Endless Keeper (2026-12-11): left unset when made, as GLWorldViewRenderer::append_triangle (the only place the
+       world's vertex list grows) writes every field: its resize zeroed each corner first, a second pass over about
+       90 MB a frame at the farthest zoom */
+    WorldVertex() {}
+#endif
 };
 
 /******************************************************************************/

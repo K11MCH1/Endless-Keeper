@@ -772,6 +772,12 @@ static void gameplay_loop_logic()
             }
             else if (local_state.process_turn_time > 0.95)
                 local_state.process_turn_time = 0.95;
+            if (!direct && builtin_server_playing() && (local_state.fast_forward > 0))
+            {
+                /* its own built-in server fast-forwarding sends a turn every 50 ms or so: this game waits for it
+                   asleep, not spinning a core the server's turns could use (2026-12-11) */
+                SDL_Delay(1);
+            }
             return;
         }
         if (direct)

@@ -440,6 +440,42 @@ int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoc
     return spent;
 }
 
+/** Up to count free points spent anywhere in the web, at random (an enemy keeper's bonus levels, the user, 2026-12-11:
+ *  "Uses the extra points into its Skill Tree, randomly"); nodes of no use to a computer keeper are left out. */
+int world_pentagram_ai_spend_random(PlayerNumber plyr_idx, int count, uint32_t seed)
+{
+    if (!world_mode_active() || (world_pentagram_state(plyr_idx) == NULL) || (count <= 0))
+        return 0;
+    int spent = 0;
+    for (int guard = 0; (spent < count) && (guard < count + 8) && (world_pentagram_free(plyr_idx) > 0); guard++)
+    {
+        int pick = -1;
+        uint32_t best = 0;
+        const uint32_t step = (uint32_t)(world_pentagram_spent(plyr_idx) + 1) * 0x85EBCA77u;
+        for (int n = 0; n < WPG_NODES; n++)
+        {
+            if ((n == WPG_HEART_NODE) || wpg_ai_useless(n) || !world_pentagram_can_learn(plyr_idx, n))
+                continue;
+            uint32_t h = (seed ^ ((uint32_t)n * 0x9E3779B1u) ^ step) * 0xC2B2AE3Du;
+            h ^= h >> 15;
+            if ((pick < 0) || (h < best))
+            {
+                pick = n;
+                best = h;
+            }
+        }
+        if (pick < 0)
+            break;
+        const uint8_t b = (uint8_t)pick;
+        const int before = world_pentagram_spent(plyr_idx);
+        world_pentagram_packet_learn(plyr_idx, &b, 1);
+        if (world_pentagram_spent(plyr_idx) == before)
+            break;
+        spent++;
+    }
+    return spent;
+}
+
 /******************************************************************************/
 /* This machine: points asked for go a packet a turn (8 to a packet) */
 

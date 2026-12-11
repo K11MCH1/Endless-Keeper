@@ -50,6 +50,9 @@ void world_progress_new_player(PlayerNumber plyr_idx);
 void world_progress_turn(void);
 /** A computer keeper just set up: its rooms, spells, traps and doors are the nearest human keeper's. */
 void world_progress_keeper_set_up(PlayerNumber plyr_idx);
+/** An enemy keeper's rooms, spells, traps and doors at least human h's levels + all_levels (+ grow_levels for its
+ *  Training Room, spells and traps), each at most its top; how many were raised. */
+int world_progress_keeper_raise(PlayerNumber c, PlayerNumber h, int all_levels, int grow_levels);
 /** A thin client's turn: its test hook (reading books goes through packets). */
 void world_progress_client_turn(void);
 

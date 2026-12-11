@@ -24,6 +24,7 @@
 #include "world_boss.h"
 #include "world_boss_roles.h"
 #include "world_siege_roles.h"
+#include "world_intimidate.h"
 
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -2734,6 +2735,16 @@ CrAttackType check_for_possible_combat(struct Thing *creatng, struct Thing **fig
     uint32_t outscore = 0;
     // Check for combat with attacker - someone who already participates in a fight
     struct Thing* enmtng;
+    {
+        /* endless: a creature held by Intimidation fights the one that holds it, when it can (2026-12-11) */
+        struct Thing *held_by = INVALID_THING;
+        const CrAttackType held_at = (CrAttackType)world_intimidate_possible(creatng, &held_by);
+        if (held_at > AttckT_Unset)
+        {
+            *fightng = held_by;
+            return held_at;
+        }
+    }
     KFX_C_ZONE_BEGIN_COLOR(ctx_cfpc_attacker, "check_for_possible_combat.WithAttacker", KFX_COLOR_AI);
     CrAttackType attack_type = check_for_possible_combat_with_attacker_within_distance(creatng, &enmtng, INT32_MAX, &outscore);
     KFX_C_ZONE_END(ctx_cfpc_attacker);
@@ -2782,6 +2793,8 @@ long check_for_better_combat(struct Thing *figtng)
     // Allow the switch only once per certain amount of turns
     if (((get_gameturn() + figtng->index) % BATTLE_CHECK_INTERVAL) != 0)
         return 0;
+    if (world_intimidate_holds(figtng))
+        return 0; // endless: held by Intimidation, it stays on the one that holds it (2026-12-11)
     struct Thing* enmtng = INVALID_THING;
     CrAttackType attack_type = check_for_possible_combat(figtng, &enmtng);
     if (attack_type <= AttckT_Unset)
@@ -3021,6 +3034,14 @@ short creature_in_combat(struct Thing *creatng)
     {
         set_start_state(creatng);
         return 0;
+    }
+    {
+        /* endless: Intimidation - a Tank's roar, and a held creature turns on the one that roared (2026-12-11) */
+        const int turned = world_intimidate_combat_turn(creatng, enmtng);
+        if (turned < 0)
+            return 0;
+        if (turned > 0)
+            enmtng = thing_get(cctrl->combat.battle_enemy_idx);
     }
     if (creature_too_scared_for_combat(creatng, enmtng))
     {

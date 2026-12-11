@@ -88,6 +88,11 @@ TbBool world_boss_spares(const struct Thing *victim, PlayerNumber from);
  *  places for attackers hand to hand and four for shooters, and the others wait for one; at a World Boss the
  *  attackers past those eight fight without a place (the user, 2026-11-14: "There shouldnt be a limit here"). */
 TbBool world_boss_takes_all(const struct Thing *victim);
+/** The spell flags the World Boss is immune to besides its kind's own (Slow and Freeze), 0 for any other thing
+ *  (creature_is_immune_to_spell_effect). */
+unsigned long world_boss_immune_flags(const struct Thing *thing);
+/** Tanks a keeper's team of this many creatures may have: 1 a 10 creatures (1-10: 1, 11-20: 2; the user, 2026-12-11). */
+int world_boss_tank_limit(int creatures);
 /** A World Boss's fight ends (it turns on another creature, or falls): its attackers without a place are let go,
  *  as those with a place are (melee: the hand-to-hand ones, else the shooters). Returns how many. */
 long world_boss_release_attackers(struct Thing *victim, TbBool melee);
@@ -116,8 +121,11 @@ long world_boss_effect_spread_percent(const struct Thing *efftng);
  *  Called when the spell goes off (`reach` in map units, from `pos`). */
 void world_boss_wop_cast(struct Thing *caster, const struct Coord3d *pos, MapCoordDelta reach);
 /** Cleave, the Avatar's own: half of its blows by hand also throw back, by two slabs, every creature of the keepers
- *  in front of it. Called at each blow by hand that reaches its target. */
-void world_boss_cleave(struct Thing *shooter, struct Thing *shotng, const struct Thing *target);
+ *  in front of it, and strike up to three more of them (the nearest in front of it): they are put in struck (at most
+ *  max_struck), for the caller to deal the blow's damage to; how many. Called at each blow by hand that reaches its
+ *  target. */
+int world_boss_cleave(struct Thing *shooter, struct Thing *shotng, const struct Thing *target, struct Thing **struck,
+    int max_struck);
 /** This machine's keeper is at a World Boss fight: its camera stays inside this box (map coordinates) ... */
 TbBool world_boss_view_box(MapCoord *x1, MapCoord *y1, MapCoord *x2, MapCoord *y2);
 /** ... and its full-screen map stays on the arena (world slabs); only the map's zoom works. */

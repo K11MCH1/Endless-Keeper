@@ -371,7 +371,7 @@ TbResult game_action(PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel
             break;
         return Lb_SUCCESS;
     case GA_SetTendencies:
-        dungeon->creature_tendencies = param1;
+        dungeon->creature_tendencies = (param1 & ~CrTend_Chosen) | (dungeon->creature_tendencies & CrTend_Chosen);
         return Lb_SUCCESS;
     case GA_PlaceTrap:
         if (!player_place_trap_at(stl_x, stl_y, plyr_idx, param1))

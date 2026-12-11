@@ -72,6 +72,13 @@ TbBool world_keeper_ai_earns_xp(PlayerNumber plyr_idx);
 void world_keeper_ai_slot_taken(PlayerNumber plyr_idx, int k);
 void world_keeper_ai_slot_released(PlayerNumber plyr_idx, int k);
 void world_keeper_ai_xp_reset(void);
+/** An enemy keeper's creature cap when it met a human keeper (that keeper's cap then; 0: not met). (2026-12-11) */
+int world_keeper_ai_cap_base(PlayerNumber plyr_idx);
+/* Its growth (meeting day, grants, the random points; world extra KGR1) */
+void world_keeper_ai_growth_reset(void);
+size_t world_keeper_ai_growth_save_size(void);
+void world_keeper_ai_growth_save(uint8_t *buf);
+TbBool world_keeper_ai_growth_load(const uint8_t *buf, size_t len);
 size_t world_keeper_ai_xp_save_size(void);
 void world_keeper_ai_xp_save(uint8_t *buf);
 TbBool world_keeper_ai_xp_load(const uint8_t *buf, size_t len);

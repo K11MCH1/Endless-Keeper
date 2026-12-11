@@ -114,6 +114,7 @@ struct IRWorldKeeperSpriteCmd
     int8_t                wants_outline =  0;    /**< Non-zero if depth-fail outline is wanted. */
     uint64_t              sort_key      = 0;     /**< (bucket << 32) | submission seq. */
     float                 light[4]      = {0.0f, 0.0f, 0.0f, 0.0f};  /**< SPRITE_RELIEF: light direction (screen) + strength. */
+    float                 glow[4]       = {0.0f, 0.0f, 0.0f, 0.0f};  /**< Endless Keeper: an edge along the outline (rgb, strength). */
 };
 
 /******************************************************************************/

@@ -107,6 +107,8 @@ struct Thing;
 /** A creature's own sound for one player only (the sample the creature chose, played from the creature, or from where
  *  it was on a machine that hasn't it): the Hand's pick-up and drop voices, the abyss cry (D26). restart: that
  *  machine stops the creature's samples of the kind first, as the call site did here. */
+/** A Tank's Intimidation (world_intimidate.c): its picture on the clients that have the caster. */
+void netstate_event_intimidate(const struct Thing *caster);
 void netstate_event_player_thing_sample(PlayerNumber plyr_idx, const struct Thing *thing, unsigned char snd_kind,
     short smptbl_idx, unsigned char flags, long priority, TbBool restart);
 /** A message for one player that plays only out of earshot of a place, judged by that player's machine

@@ -30,7 +30,7 @@
 extern "C" {
 #endif
 /******************************************************************************/
-#define POLY_POOL_SIZE 67108864 // Originally 262144, adjusted for view distance; 64 MiB since 2026-12-06: the farthest zoom-out (MAX_ZOOM_DISTANCE=100) took ~25 MiB and the 16 MiB pool left the near ground undrawn
+#define POLY_POOL_SIZE 134217728 // Originally 262144, adjusted for view distance; 64 MiB since 2026-12-06: the farthest zoom-out (MAX_ZOOM_DISTANCE=100) took ~25 MiB and the 16 MiB pool left the near ground undrawn; 128 MiB since 2026-12-11: MAX_ZOOM_DISTANCE=200 took up to ~61 MiB at 2560x1440
 #define Z_DRAW_DISTANCE_MAX 65536 // Originally 11232, adjusted for view distance
 #define BUCKETS_COUNT 4098 // Originally 704, adjusted for view distance. (65536/16)+2
 #define BUCKETS_STEP 16 // Bucket size in Z steps

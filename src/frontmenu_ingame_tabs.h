@@ -54,6 +54,9 @@ extern int creature_tab_rows;
  *  many as it has room for, up to QUERY_TAB_ROWS_MAX (2026-12-08) */
 #define QUERY_TAB_ROWS_MAX 36
 extern int query_tab_rows;
+/** Endless: the modern side panel's keeper rows scrolled (the rows after this keeper's own), its scroll bar (2026-12-11) */
+extern int query_tab_top;
+int world_info_panel_keepers(void);
 extern int32_t activity_list[4 * CREATURE_TAB_ROWS_MAX];
 extern char gui_room_type_highlighted;
 extern char gui_door_type_highlighted;

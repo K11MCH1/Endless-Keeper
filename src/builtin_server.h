@@ -61,6 +61,7 @@ int builtin_server_owner_user(void);
 /** D9, the direct path: the game sends its input once a turn when its turn is due and its built-in server runs that
  *  turn as soon as the input has come (KFX_BUILTIN_DIRECT=0: the server's own clock) */
 TbBool builtin_server_direct(void);
+TbBool builtin_server_child_batches(void);
 long double builtin_server_direct_lead(void);
 TbBool builtin_server_direct_holds_input(void);
 /** test switch KFX_BUILTIN_DIRECTLOG: whether to log this line of the direct path (counts it) */

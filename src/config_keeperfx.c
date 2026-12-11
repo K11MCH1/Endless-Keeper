@@ -53,6 +53,7 @@
 #include "world_misdeeds.h"
 #include "net_state.h"
 #include "builtin_server.h"
+#include "kfx/renderer/RenderThreads.h" /* render_threads_mode (RENDER_THREADS) */
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -79,6 +80,8 @@ uint32_t max_replays[ReplTyp_Count] = {5, 5, 10};
 uint32_t replay_rewind_buffer_kb = 65536;
 unsigned long features_enabled = 0;
 static unsigned char parchment_map_fade_turns = 0;
+int full_map_max_zoom = 100; /* FULL_MAP_MAX_ZOOM */
+TbBool simple_far_view = false; /* SIMPLE_FAR_VIEW */
 unsigned char viewport_mode = VpMode_Original;
 unsigned char window_style = WinStyle_Modern;
 unsigned short ui_scale_percent = 100;
@@ -268,6 +271,9 @@ const struct NamedCommand conf_commands[] = {
   {"BUY_TRAPS_AND_DOORS"           , 79},
   {"VIRTUE_NOTICES"                , 140},
   {"BUILTIN_SERVER"                , 141},
+  {"FULL_MAP_MAX_ZOOM"             , 142},
+  {"SIMPLE_FAR_VIEW"               , 143},
+  {"RENDER_THREADS"                , 144},
   {"SHARPEN"                       , 80},
   {"SPRITE_UPSCALING"              , 81},
   {"CREATURE_MODELS"               , 82},
@@ -284,6 +290,12 @@ const struct NamedCommand conf_commands[] = {
   {NULL,                   0},
   };
 
+  static const struct NamedCommand render_threads_desc[] = {
+  {"OFF",    1},
+  {"AUTO",   2},
+  {"FULL",   3},
+  {NULL,     0},
+  };
   static const struct NamedCommand bloom_level_desc[] = {
   {"OFF",    1},
   {"LOW",    2},
@@ -940,9 +952,15 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
             i = atoi(word_buf);
           }
           if ((i >= 0) && (i <= 32768)) {
-              if (i > 100) {i = 100;}
-              zoom_distance_setting = LbLerp(4100, CAMERA_ZOOM_MIN, (float)i/100.0);
-              frontview_zoom_distance_setting = LbLerp(16384, FRONTVIEW_CAMERA_ZOOM_MIN, (float)i/100.0);
+              if (i > 200) {i = 200;}
+              /* Endless Keeper (2026-12-11): 0-100 as before, 100-200 twice as far again */
+              if (i <= 100) {
+                  zoom_distance_setting = LbLerp(4100, CAMERA_ZOOM_AT_100, (float)i/100.0);
+                  frontview_zoom_distance_setting = LbLerp(16384, FRONTVIEW_CAMERA_ZOOM_AT_100, (float)i/100.0);
+              } else {
+                  zoom_distance_setting = LbLerp(CAMERA_ZOOM_AT_100, CAMERA_ZOOM_MIN, (float)(i - 100)/100.0);
+                  frontview_zoom_distance_setting = LbLerp(FRONTVIEW_CAMERA_ZOOM_AT_100, FRONTVIEW_CAMERA_ZOOM_MIN, (float)(i - 100)/100.0);
+              }
           } else {
               CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.",COMMAND_TEXT(cmd_num),config_textname);
           }
@@ -1543,6 +1561,38 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
               break;
           }
           world_virtue_notice_event = (i == 2);
+          break;
+      case 143: // SIMPLE_FAR_VIEW: ON or OFF (zoomed out past 100, what lies beyond the old farthest view is drawn a
+                // slab to a cell: much less to draw; engine_render.c, 2026-12-11)
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          simple_far_view = (i == 1);
+          break;
+      case 144: // RENDER_THREADS: OFF, AUTO or FULL (the view's drawing spread over the processor's cores: AUTO as many
+                // as the frame needs, FULL all of them; kfx/renderer/RenderThreads.cpp, 2026-12-11)
+          i = recognize_conf_parameter(buf, &pos, len, render_threads_desc);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          render_threads_mode = i - 1;
+          break;
+      case 142: // FULL_MAP_MAX_ZOOM: how far out the endless world's full map zooms, 100 (its old farthest, 4 pixels a
+                // slab at 1080 lines) to 200 (twice as far across); gui_parchment.c (2026-12-11)
+          i = 0;
+          if (get_conf_parameter_single(buf, &pos, len, word_buf, sizeof(word_buf)) > 0)
+              i = atoi(word_buf);
+          if ((i < 100) || (i > 200))
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          full_map_max_zoom = i;
           break;
       case 141: // BUILTIN_SERVER: Endless Mode's single player through a built-in server (Option B, 2026-12-07;
                 // builtin_server.c; ON by default; OFF is the old single player's path, the fallback; never on Android)

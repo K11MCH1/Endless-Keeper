@@ -19,6 +19,7 @@
 #include <chrono>
 #include <SDL3/SDL.h>                          // SDL_GetTicks (the sprite pages)
 #include "kfx/renderer/RendererThread.h"   // ASSERT_GAME_THREAD/ASSERT_RENDER_THREAD
+#include "kfx/renderer/RenderThreads.h"    // render_threads_parts/run (the drawing cores)
 #include "kfx/renderer/RendererSettings.h" // g_renderer_settings
 #include "kfx/renderer/RendererManager.h"  // RendererGetCurrentSpriteOwner/WantsOutline
 #include "kfx/renderer/SpriteDepth.h"
@@ -340,6 +341,7 @@ void GLWorldViewRenderer::free_keeper_sprite_resources()
     m_kspr_instances.clear();
     m_kspr_instance_runs.clear();
     m_kspr_outline_instances.clear();
+    m_kspr_glow_instances.clear();
 }
 
 bool GLWorldViewRenderer::compile_world_shaders()
@@ -2816,20 +2818,41 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
                                            int32_t wx2, int32_t wy2, int32_t wz2,
                                            int ground, int32_t gx, int32_t gy)
 {
+    if (!m_world_write_cmds)
+        return false;
+    std::vector<WorldVertex>& verts_vec = m_world_write_cmds->tile_verts;
+    verts_vec.resize((size_t)(m_vert_count + 3));
+    int snow_layer = m_snow_cap_layer, snow_tile = m_snow_cap_tile;
+    fill_triangle(verts_vec.data() + m_vert_count, m_current_bucket, m_tri_world, tile_id, p0, p1, p2,
+        cam_z0, cam_z1, cam_z2, wx0, wy0, wz0, wx1, wy1, wz1, wx2, wy2, wz2, ground, gx, gy, &snow_layer, &snow_tile);
+    m_snow_cap_layer = snow_layer;
+    m_snow_cap_tile = snow_tile;
+    m_vert_count += 3;
+    if (m_tri_world)
+    {
+        m_world_write_cmds->depth_world = true;
+        m_world_write_cmds->depth_origin[0] = (float)(((engine_world_ox % 4096) + 4096) % 4096);
+        m_world_write_cmds->depth_origin[1] = (float)(((engine_world_oy % 4096) + 4096) % 4096);
+    }
+    return true;
+}
+
+void GLWorldViewRenderer::fill_triangle(struct WorldVertex* out, int bucket, bool tri_world, int tile_id,
+                                        const struct PolyPoint* p0, const struct PolyPoint* p1, const struct PolyPoint* p2,
+                                        int32_t cam_z0, int32_t cam_z1, int32_t cam_z2,
+                                        int32_t wx0, int32_t wy0, int32_t wz0, int32_t wx1, int32_t wy1, int32_t wz1,
+                                        int32_t wx2, int32_t wy2, int32_t wz2,
+                                        int ground, int32_t gx, int32_t gy, int* snow_layer, int* snow_tile) const
+{
     /* Endless: a door plan's see-through cube (engine_render.c sets 0x8000 on the block; the shader dithers it) */
     const bool plan_cube = (tile_id & 0x8000) != 0;
     tile_id &= 0x7FFF;
     const int variation  = tile_id / TEXTURE_BLOCKS_COUNT;
     const int tile_local = tile_id % TEXTURE_BLOCKS_COUNT;
 
-    if (!m_world_write_cmds)
-        return false;
-    std::vector<WorldVertex>& verts_vec = m_world_write_cmds->tile_verts;
-    verts_vec.resize((size_t)(m_vert_count + 3));
-
     // Derive NDC depth from the painter's-algorithm bucket index:
     //   high bi (far away) -> z near +1.0; low bi (close) -> z near -1.0.
-    const float z_ndc = 2.0f * (float)m_current_bucket / (float)(BUCKETS_COUNT - 1) - 1.0f;
+    const float z_ndc = 2.0f * (float)bucket / (float)(BUCKETS_COUNT - 1) - 1.0f;
     const float layer = (float)TileAtlas_SetLayer(variation); // (Endless Keeper: the set's layer in the atlas; only sets drawn have one)
 
     /* ICE_SHADER edges: a floor-level top's ground (its subtile's texels from this frame's base) and whether its own
@@ -2850,31 +2873,39 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
             else if (t == 2)
             {
                 g_flags += 4.0f;
-                m_snow_cap_layer = (int)layer;
-                m_snow_cap_tile = tile_local;
+                *snow_layer = (int)layer;
+                *snow_tile = tile_local;
             }
         }
     }
 
-    WorldVertex* const verts = verts_vec.data();
+    WorldVertex* const verts = out;
     const struct PolyPoint* pts[3] = { p0, p1, p2 };
     const int32_t cam_z[3]   = { cam_z0, cam_z1, cam_z2 };
     const int32_t world_x[3] = { wx0, wx1, wx2 };
     const int32_t world_y[3] = { wy0, wy1, wy2 };
     const int32_t world_z[3] = { wz0, wz1, wz2 };
+    /* (worked out once a triangle, not for each corner: the far zoom sends over a million triangles a frame) */
+    const bool known_tile = (tile_local >= 0) && (tile_local < 4096);
+    const float tile_f = (float)(tile_local + ((m_heat_tiles_on && known_tile && m_heat_tiles[tile_local]) ? 4096 : 0)
+                                            + ((m_water_tiles_on && known_tile && m_water_tiles[tile_local]) ? 8192 : 0)
+                                            + ((m_ice_tiles_on && known_tile && m_ice_tiles[tile_local]) ? 65536 : 0)
+                                            + (plan_cube ? 16384 : 0) + (tri_world ? 32768 : 0)
+                                            + (int)g_flags * 131072);
+    const float ndc_sx = 2.0f / (float)m_screen_w, ndc_sy = 2.0f / (float)m_screen_h;
     for (int i = 0; i < 3; i++)
     {
-        WorldVertex* wv = &verts[m_vert_count + i];
+        WorldVertex* wv = &verts[i];
         // X/Y are integer screen pixels (not 16:16 fixed-point).
-        wv->x = (float)(pts[i]->X) / (float)m_screen_w * 2.0f - 1.0f;
-        wv->y = 1.0f - (float)(pts[i]->Y) / (float)m_screen_h * 2.0f;
+        wv->x = (float)(pts[i]->X) * ndc_sx - 1.0f;
+        wv->y = 1.0f - (float)(pts[i]->Y) * ndc_sy;
         wv->z = z_ndc;
         // U/V are 16:16 texel coordinates. They can run past the tile (scrolled
         // liquid); the shader wraps them within the tile like the software rasteriser.
-        wv->u = (float)pts[i]->U / 65536.0f;
-        wv->v = (float)pts[i]->V / 65536.0f;
+        wv->u = (float)pts[i]->U * (1.0f / 65536.0f);
+        wv->v = (float)pts[i]->V * (1.0f / 65536.0f);
         // S = shade_intensity<<8; (S>>16) gives shade level 0..62.
-        wv->shade = (float)(pts[i]->S >> 16) / 32.0f;
+        wv->shade = (float)(pts[i]->S >> 16) * (1.0f / 32.0f);
         wv->stl_x = g_x;
         wv->stl_y = g_y;
         wv->camera_z = (cam_z[i] > 0) ? (float)cam_z[i] : 1.0f;
@@ -2882,23 +2913,49 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
         wv->wx = (float)world_x[i];
         wv->wy = (float)world_y[i];
         wv->wz = (float)world_z[i];
-        wv->tile = (float)(tile_local + ((m_heat_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
-                                          m_heat_tiles[tile_local]) ? 4096 : 0)
-                                      + ((m_water_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
-                                          m_water_tiles[tile_local]) ? 8192 : 0)
-                                      + ((m_ice_tiles_on && (tile_local >= 0) && (tile_local < 4096) &&
-                                          m_ice_tiles[tile_local]) ? 65536 : 0)
-                                      + (plan_cube ? 16384 : 0) + (m_tri_world ? 32768 : 0)
-                                      + (int)g_flags * 131072);
+        wv->tile = tile_f;
     }
-    m_vert_count += 3;
-    if (m_tri_world)
+}
+
+/* The drawing cores (RENDER_THREADS): one part of the frame's gathered ground triangles turned into vertices */
+struct MtConvertJob {
+    const GLWorldViewRenderer* self;
+    WorldVertex* base;
+    const void* tris;       /* (GLWorldViewRenderer::MtTri, protected) */
+    size_t count;
+    int snow_layer[16], snow_tile[16];
+};
+
+void GLWorldViewRenderer::mt_convert_part(int part, int parts, void* ctx)
+{
+    MtConvertJob* job = (MtConvertJob*)ctx;
+    const size_t from = job->count * (size_t)part / (size_t)parts, to = job->count * (size_t)(part + 1) / (size_t)parts;
+    int snow_layer = -1, snow_tile = -1;
+    for (size_t i = from; i < to; i++)
     {
-        m_world_write_cmds->depth_world = true;
-        m_world_write_cmds->depth_origin[0] = (float)(((engine_world_ox % 4096) + 4096) % 4096);
-        m_world_write_cmds->depth_origin[1] = (float)(((engine_world_oy % 4096) + 4096) % 4096);
+        const MtTri& t = ((const MtTri*)job->tris)[i];
+        WorldVertex* out = job->base + 3 * i;
+        if (t.standard)
+        {
+            const struct BucketKindPolygonStandard* p = (const struct BucketKindPolygonStandard*)t.item;
+            if (p->world_known)
+            {
+                const int32_t (*wp)[3] = p->world;
+                job->self->fill_triangle(out, t.bucket, true, p->block, &p->vertex_first, &p->vertex_second,
+                    &p->vertex_third, 0, 0, 0, wp[0][0], wp[0][1], wp[0][2], wp[1][0], wp[1][1], wp[1][2],
+                    wp[2][0], wp[2][1], wp[2][2], p->ground, p->gx, p->gy, &snow_layer, &snow_tile);
+            } else
+                job->self->fill_triangle(out, t.bucket, false, p->block, &p->vertex_first, &p->vertex_second,
+                    &p->vertex_third, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, p->ground, p->gx, p->gy, &snow_layer, &snow_tile);
+        } else
+        {
+            const struct BucketKindPolygonNearFP* p = (const struct BucketKindPolygonNearFP*)t.item;
+            job->self->fill_triangle(out, t.bucket, false, p->block, &p->vertex_first, &p->vertex_second,
+                &p->vertex_third, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, p->ground, p->gx, p->gy, &snow_layer, &snow_tile);
+        }
     }
-    return true;
+    job->snow_layer[part] = snow_layer;
+    job->snow_tile[part] = snow_tile;
 }
 
 bool GLWorldViewRenderer::append_frontview_quad(const struct BucketKindTexturedQuad* txquad)
@@ -3260,6 +3317,7 @@ void GLWorldViewRenderer::SubmitKeeperSprite(
     cmd.sprite_id     = sprite_id;
     cmd.sort_key      = m_current_sprite_sort_key;
     RendererGetCurrentSpriteLight(cmd.light);
+    RendererGetCurrentSpriteGlow(cmd.glow);
     if (m_capturing_cursor)
         m_cursor_kspr_ir.push_back(cmd);
     else
@@ -3451,6 +3509,22 @@ void GLWorldViewRenderer::append_keeper_sprite_instance(const IRWorldKeeperSprit
         o.color[3] = g_renderer_settings.creature_outline_alpha;
         m_kspr_outline_instances.push_back(o);
     }
+    // Endless Keeper (Intimidation, 2026-12-11): a coloured edge along the sprite's outline, over the sprite
+    if ((cmd.glow[3] > 0.01f) && !additive && (m_kspr_inst_edge_shader_handle != kInvalidGpuResource))
+    {
+        KsprOutlineInstance o;
+        memcpy(o.rect, inst.rect, sizeof(o.rect));
+        memcpy(o.src,  inst.src,  sizeof(o.src));
+        memcpy(o.map,  inst.map,  sizeof(o.map));
+        o.layer    = (float)layer;
+        o.z_ndc    = cmd.z_ndc;
+        o.flip     = (cmd.draw_flags & Lb_SPRITE_FLIP_HORIZ) ? 1.0f : 0.0f;
+        o.color[0] = cmd.glow[0];
+        o.color[1] = cmd.glow[1];
+        o.color[2] = cmd.glow[2];
+        o.color[3] = cmd.glow[3];
+        m_kspr_glow_instances.push_back(o);
+    }
 }
 
 void GLWorldViewRenderer::push_keeper_sprite_instance(const KsprInstance& inst, bool darken)
@@ -3463,7 +3537,7 @@ void GLWorldViewRenderer::push_keeper_sprite_instance(const KsprInstance& inst, 
 
 void GLWorldViewRenderer::flush_keeper_sprite_instances()
 {
-    if (m_kspr_instances.empty() && m_kspr_outline_instances.empty())
+    if (m_kspr_instances.empty() && m_kspr_outline_instances.empty() && m_kspr_glow_instances.empty())
         return;
     if (!m_resource_mapper) return;
 
@@ -3535,6 +3609,25 @@ void GLWorldViewRenderer::flush_keeper_sprite_instances()
         }
     }
 
+    // Endless Keeper (Intimidation): the edges over the sprites, where the sprites show
+    if (!m_kspr_glow_instances.empty())
+    {
+        const GLProgram* prog = m_resource_mapper->ResolveProgram(m_kspr_inst_edge_shader_handle);
+        const GLGeometryBuffer* outline_geom = m_resource_mapper->ResolveGeometryBuffer(m_kspr_inst_outline_geom_handle);
+        if (prog && outline_geom)
+        {
+            glDepthFunc(GL_LEQUAL);
+            glUseProgram(prog->id);
+            glUniform2f(m_kspr_inst_edge_loc_viewport, (float)m_draw_screen_w, (float)m_draw_screen_h);
+            glBindVertexArray(outline_geom->vao);
+            glBindBuffer(GL_ARRAY_BUFFER, outline_geom->vbo);
+            glBufferData(GL_ARRAY_BUFFER,
+                         (GLsizeiptr)(m_kspr_glow_instances.size() * sizeof(KsprOutlineInstance)),
+                         m_kspr_glow_instances.data(), GL_STREAM_DRAW);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)m_kspr_glow_instances.size());
+        }
+    }
+
     glDepthFunc(GL_LEQUAL);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_BLEND);
@@ -3544,6 +3637,7 @@ void GLWorldViewRenderer::flush_keeper_sprite_instances()
     m_kspr_instances.clear();
     m_kspr_instance_runs.clear();
     m_kspr_outline_instances.clear();
+    m_kspr_glow_instances.clear();
 }
 
 int GLWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& cmd)
@@ -4648,6 +4742,11 @@ void GLWorldViewRenderer::DrawIsometricView()
         struct BucketKindSlabSelector *slabSelector;
     } item;
     struct Camera *cam;
+    /* the drawing cores (RENDER_THREADS, 2026-12-11): the ground's triangles are gathered in the walk and turned into
+       vertices afterwards, in parts at once, in the same order (they are drawn as one batch before everything else) */
+    const bool gather = (render_threads_mode > 0);
+    bool gathered_world = false;
+    m_mt_tris.clear();
 
     for (long bucket_num = BUCKETS_COUNT - 1; bucket_num > 0; bucket_num--)
     {
@@ -4658,6 +4757,12 @@ void GLWorldViewRenderer::DrawIsometricView()
             switch (item.b->kind)
             {
             case QK_PolygonStandard: // All textured polygons for isometric and 'far' textures in 1st person view
+                if (gather)
+                {
+                    m_mt_tris.push_back(MtTri{item.b, (int)bucket_num, 1});
+                    gathered_world |= (item.polygonStandard->world_known != 0);
+                    break;
+                }
                 if (item.polygonStandard->world_known) /* (depth effects: the corners' places, engine_render.c) */
                 {
                     const int32_t (*wp)[3] = item.polygonStandard->world;
@@ -4737,6 +4842,11 @@ void GLWorldViewRenderer::DrawIsometricView()
             }
 
             case QK_PolygonNearFP:
+                if (gather)
+                {
+                    m_mt_tris.push_back(MtTri{item.b, (int)bucket_num, 0});
+                    break;
+                }
                 append_triangle(item.polygonNearFP->block,
                                 &item.polygonNearFP->vertex_first,
                                 &item.polygonNearFP->vertex_second,
@@ -4761,6 +4871,31 @@ void GLWorldViewRenderer::DrawIsometricView()
             default:
                 break;
             }
+        }
+    }
+    if (gather && !m_mt_tris.empty() && m_world_write_cmds)
+    {
+        std::vector<WorldVertex>& verts_vec = m_world_write_cmds->tile_verts;
+        verts_vec.resize((size_t)m_vert_count + 3 * m_mt_tris.size());
+        MtConvertJob job;
+        job.self = this;
+        job.base = verts_vec.data() + m_vert_count;
+        job.tris = m_mt_tris.data();
+        job.count = m_mt_tris.size();
+        const int parts = render_threads_parts((long)job.count, 60000);
+        render_threads_run(parts, &GLWorldViewRenderer::mt_convert_part, &job);
+        for (int i = 0; i < parts; i++)
+            if (job.snow_layer[i] >= 0)
+            {
+                m_snow_cap_layer = job.snow_layer[i];
+                m_snow_cap_tile = job.snow_tile[i];
+            }
+        m_vert_count += (int)(3 * m_mt_tris.size());
+        if (gathered_world)
+        {
+            m_world_write_cmds->depth_world = true;
+            m_world_write_cmds->depth_origin[0] = (float)(((engine_world_ox % 4096) + 4096) % 4096);
+            m_world_write_cmds->depth_origin[1] = (float)(((engine_world_oy % 4096) + 4096) % 4096);
         }
     }
 

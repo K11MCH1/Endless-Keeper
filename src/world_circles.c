@@ -342,7 +342,7 @@ static void wc_breach(PlayerNumber plyr_idx, int circle, const char *how)
         local ? ": banner" : "");
     if (local)
         wc_banner_start(circle);
-    else
+    else if (world_player_is_human(plyr_idx))
         wc_tell_client(plyr_idx, 'B', circle);
 }
 
@@ -350,8 +350,8 @@ void world_circles_dug(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord
 {
     if (!world_mode_active() || world_attract_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
         return;
-    if (!world_player_is_human(plyr_idx))
-        return;
+    if (!world_player_is_human(plyr_idx) && !world_player_is_keeper(plyr_idx))
+        return; /* (a computer keeper's breaches are kept too, 2026-12-11: they make its raids harder; no banner) */
     const int circle = world_circle_at_engine_slab(subtile_slab(stl_x), subtile_slab(stl_y));
     {
         static int logged;

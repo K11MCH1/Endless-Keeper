@@ -270,6 +270,10 @@ int  RendererGetCurrentSpriteWantsOutline(void);
  *  viewer, unit length) and how strong it is (0..1). Reset by RendererSetCurrentSpriteContext. */
 void RendererSetCurrentSpriteLight(float x, float y, float z, float strength);
 void RendererGetCurrentSpriteLight(float out[4]);
+/** Endless Keeper (Intimidation, 2026-12-11): a coloured edge along the outline of the sprite drawn next (rgb, strength
+ *  0..1; 0: none). Reset by RendererSetCurrentSpriteContext. GL and Vulkan's batched sprites draw it. */
+void RendererSetCurrentSpriteGlow(float r, float g, float b, float a);
+void RendererGetCurrentSpriteGlow(float out[4]);
 
 void RendererClearKeeperSpriteAtlas(void);
 void RendererPreloadKeeperSpriteAtlas(void);

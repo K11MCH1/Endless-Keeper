@@ -208,9 +208,45 @@ void play_thing_walking(struct Thing *thing)
     }
 }
 
+/* A world played over the network (single player's built-in server too): the room ambience is this machine's own
+   sound. The game plays it from a thing, and a joined machine's things are the server's: the stream wrote over that
+   thing and dropped it, its emitter went, and the next frame started the loop again - the Graveyard's bell rang on
+   and on (players' report, 2026-12-11). */
+static SoundEmitterID room_ambient_emitter = 0;
+
+static void set_room_playing_ambient_sound_local(struct Coord3d *pos, long sample_idx)
+{
+    if (sample_idx == 0)
+    {
+        if (room_ambient_emitter != 0)
+            S3DDestroySoundEmitterAndSamples(room_ambient_emitter);
+        room_ambient_emitter = 0;
+        return;
+    }
+    if ((room_ambient_emitter != 0) && S3DEmitterIsPlayingSample(room_ambient_emitter, sample_idx))
+    {
+        S3DMoveSoundEmitterTo(room_ambient_emitter, pos->x.val, pos->y.val, pos->z.val);
+        return;
+    }
+    if (room_ambient_emitter != 0)
+        S3DDestroySoundEmitterAndSamples(room_ambient_emitter);
+    const SoundVolume volume_scale = LbLerp(0, FULL_LOUDNESS, (float)settings.sound_volume / 127.0);
+    room_ambient_emitter = S3DCreateSoundEmitterPri(pos->x.val, pos->y.val, pos->z.val, sample_idx, NORMAL_PITCH,
+        volume_scale, -1, 0x01, 6);
+    if (room_ambient_emitter < 0)
+        room_ambient_emitter = 0;
+}
+
 void set_room_playing_ambient_sound(struct Coord3d *pos, long sample_idx)
 {
     long i;
+    if (netstate_thin_mode())
+    {
+        set_room_playing_ambient_sound_local(pos, sample_idx);
+        return;
+    }
+    if (room_ambient_emitter != 0)
+        set_room_playing_ambient_sound_local(NULL, 0);
     if (game.ambient_sound_thing_idx == 0)
     {
         ERRORLOG("No room ambient sound object");
@@ -518,6 +554,7 @@ struct Thing *create_ambient_sound(const struct Coord3d *pos, ThingModel model, 
 
 TbBool ambient_sound_prepare(void)
 {
+    room_ambient_emitter = 0; /* (a new level: the sound system's emitters were all let go) */
     struct Coord3d pos;
     memset(&pos,0,sizeof(struct Coord3d)); // ambient sound position
     struct Thing* thing = create_ambient_sound(&pos, 1, game.neutral_player_num);

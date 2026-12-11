@@ -171,15 +171,25 @@ struct SpQuery;
 struct SpCrRow;
 static const struct SpQuery *sp_q_now;   /* the Information or Creatures tab's state as painted this frame */
 static const struct SpCrRow *sp_rows_now;
-/* The Creatures tab's scroll bar (the user, 2026-12-08: "Let's replace the Arrow scrollers with a scroll bar instead at
-   the right edge, from within of the panel"): a thin bar at the glass's right edge beside the rows that scroll (the
-   first row, the diggers, stays); the counts' columns narrower while it is up, to leave it room. */
+/* The scroll bars (the user, 2026-12-08, the Creatures tab: "Let's replace the Arrow scrollers with a scroll bar instead
+   at the right edge, from within of the panel"; 2026-12-11, the Rooms, Research and Workshop grids and the Information
+   tab's keepers as well: "Replace the arrow tab with a scrolling bar and allow the mouse when hovering that area to wheel
+   scroll"): a thin bar at the glass's right edge beside the rows that scroll, the list's columns narrower while it is
+   up, to leave it room. The Creatures tab's first row (the diggers) and the Information tab's (this keeper's) stay. */
 #define SP_CR_BAR_X 187.5f
 #define SP_CR_BAR_W 6.0f
 #define SP_CR_FOOT 7.0f                     /* the glass under the Creatures tab's rows: the last row's foot (32 of its 35) and 10 */
-static TbBool sp_cr_bar;                    /* the bar is up (more kinds than the rows) */
-static TbBool sp_cr_drag;                   /* its thumb held */
-static int sp_cr_grab_y, sp_cr_grab_top;    /* where it was taken (pointer y, the list's top then) */
+enum SpBarKind { SpB_Cr = 0, SpB_Cell, SpB_Q, SpB_N };
+static TbBool sp_bar_up[SpB_N];             /* each bar is up (more rows than shown) */
+static int sp_bar_held = -1;                /* the bar whose thumb is held (-1: none) */
+static int sp_bar_grab_y, sp_bar_grab_top;  /* where it was taken (pointer y, its list's top then) */
+#define sp_cr_bar (sp_bar_up[SpB_Cr])
+#define sp_cr_drag (sp_bar_held == SpB_Cr)
+static int sp_cell_top;                     /* the grid's first row shown (its scroll) */
+static int sp_cell_all = 4;                 /* the grid's rows in all */
+static int sp_cell_menu = -1;               /* the tab menu sp_cell_top is of (another tab: back to its top) */
+static TbBool sp_cell_narrow;               /* the grid's cells a little smaller and closer (its bar beside them) */
+static int sp_q_all = 1;                    /* the Information tab's keeper rows in all (this keeper's own the first) */
 static int sp_glass_x1 = -1;                /* the glass's right edge on the screen where it was last shown (pixels; -1 none) */
 static unsigned long sp_glass_ms;           /* when it was last shown */
 
@@ -193,47 +203,126 @@ static float sp_cr_col_w(void)
     return sp_cr_bar ? 41.5f : 43.5f;
 }
 
-/** The bar (panel units): from the second row's top to the last row's foot. */
-static void sp_cr_bar_rect(float *r)
+static float sp_cell_step(void)
+{
+    return sp_cell_narrow ? 42.0f : SP_CELL_STEP;
+}
+
+static float sp_cell_size(void)
+{
+    return sp_cell_narrow ? 39.0f : SP_CELL;
+}
+
+/** A bar's list: its rows shown that scroll, its rows in all that scroll, the first of them shown. */
+static void sp_bar_list(int b, int *shown, int *all, int *top)
+{
+    if (b == SpB_Cr)
+    {
+        *shown = max(1, sp_cr_rows - 1);
+        *all = max(*shown, (int)no_of_breeds_owned - 1);
+        *top = (int)top_of_breed_list;
+    } else if (b == SpB_Cell)
+    {
+        *shown = max(1, sp_cell_rows);
+        *all = max(*shown, sp_cell_all);
+        *top = sp_cell_top;
+    } else
+    {
+        *shown = max(1, sp_q_rows - 1);
+        *all = max(*shown, sp_q_all - 1);
+        *top = query_tab_top;
+    }
+}
+
+/** A bar's list scrolled to top (kept within its rows). */
+static void sp_bar_set_top(int b, int top)
+{
+    int shown, all, now;
+    sp_bar_list(b, &shown, &all, &now);
+    top = max(0, min(all - shown, top));
+    if (b == SpB_Cr)
+        top_of_breed_list = (char)top;
+    else if (b == SpB_Cell)
+        sp_cell_top = top;
+    else
+        query_tab_top = top;
+}
+
+/** The bar (panel units): beside the rows that scroll, from the first's top to the last's foot. */
+static void sp_bar_rect(int b, float *r)
 {
     r[0] = SP_CR_BAR_X;
-    r[1] = SP_CR_ROW_Y + SP_CR_ROW_STEP;
     r[2] = SP_CR_BAR_W;
-    r[3] = (float)(sp_cr_rows - 2) * SP_CR_ROW_STEP + 32.0f;
-    /* (on the screen: at a large UI scale the rows run past its foot) */
+    if (b == SpB_Cr)
+    {
+        r[1] = SP_CR_ROW_Y + SP_CR_ROW_STEP;
+        r[3] = (float)(sp_cr_rows - 2) * SP_CR_ROW_STEP + 32.0f;
+    } else if (b == SpB_Cell)
+    {
+        r[1] = SP_GRID_Y;
+        r[3] = (float)(sp_cell_rows - 1) * sp_cell_step() + sp_cell_size();
+    } else
+    {
+        r[1] = SP_Q_ROW_Y + SP_Q_ROW_STEP;
+        r[3] = (float)(sp_q_rows - 2) * SP_Q_ROW_STEP + 28.0f;
+    }
+    /* (on the screen: its rows are as many as fit above its foot, the least of them at the largest UI scales may not) */
     const float foot = ((float)MyScreenHeight - sp_oy) / sp_u - 4.0f;
     if (r[1] + r[3] > foot)
         r[3] = foot - r[1];
 }
 
-/** Its thumb (panel units from the bar's top): as long as the rows that scroll are of the kinds that do, where they are. */
-static void sp_cr_thumb(const float *bar, float *t0, float *th)
+/** Its thumb (panel units from the bar's top): as long as the rows shown are of the rows in all, where they are. */
+static void sp_bar_thumb(int b, const float *bar, float *t0, float *th)
 {
-    const int shown = max(1, sp_cr_rows - 1), all = max(shown + 1, (int)no_of_breeds_owned - 1), span = all - shown;
-    *th = max(bar[3] * (float)shown / (float)all, min(bar[3], 18.0f));
-    *t0 = (bar[3] - *th) * (float)max(0, min(span, (int)top_of_breed_list)) / (float)span;
+    int shown, all, top;
+    sp_bar_list(b, &shown, &all, &top);
+    const int span = all - shown;
+    *th = max(bar[3] * (float)shown / (float)max(all, 1), min(bar[3], 18.0f));
+    *t0 = (span > 0) ? (bar[3] - *th) * (float)max(0, min(span, top)) / (float)span : 0.0f;
 }
 
 /** The bar on the screen (pixels). */
-static void sp_cr_bar_px(float *x0, float *y0, float *x1, float *y1)
+static void sp_bar_px(int b, float *x0, float *y0, float *x1, float *y1)
 {
-    float b[4];
-    sp_cr_bar_rect(b);
-    *x0 = sp_ox + b[0] * sp_u;
-    *y0 = sp_oy + b[1] * sp_u;
-    *x1 = sp_ox + (b[0] + b[2]) * sp_u;
-    *y1 = sp_oy + (b[1] + b[3]) * sp_u;
+    float r[4];
+    sp_bar_rect(b, r);
+    *x0 = sp_ox + r[0] * sp_u;
+    *y0 = sp_oy + r[1] * sp_u;
+    *x1 = sp_ox + (r[0] + r[2]) * sp_u;
+    *y1 = sp_oy + (r[1] + r[3]) * sp_u;
 }
 
 /** The pointer on the bar (a few units either side of it count: it is thin). */
-static TbBool sp_cr_bar_hot(void)
+static TbBool sp_bar_hot(int b)
 {
-    if (!sp_placed || !sp_cr_bar)
+    if (!sp_placed || !sp_bar_up[b])
         return false;
     float x0, y0, x1, y1;
-    sp_cr_bar_px(&x0, &y0, &x1, &y1);
+    sp_bar_px(b, &x0, &y0, &x1, &y1);
     const float mx = (float)GetMouseX(), my = (float)GetMouseY(), pad = 4.0f * sp_u;
     return (mx >= x0 - pad) && (mx < x1 + pad) && (my >= y0) && (my < y1);
+}
+
+/* (the Creatures tab's bar by the names it had before the others) */
+static void sp_cr_bar_rect(float *r)
+{
+    sp_bar_rect(SpB_Cr, r);
+}
+
+static void sp_cr_thumb(const float *bar, float *t0, float *th)
+{
+    sp_bar_thumb(SpB_Cr, bar, t0, th);
+}
+
+static void sp_cr_bar_px(float *x0, float *y0, float *x1, float *y1)
+{
+    sp_bar_px(SpB_Cr, x0, y0, x1, y1);
+}
+
+static TbBool sp_cr_bar_hot(void)
+{
+    return sp_bar_hot(SpB_Cr);
 }
 
 /** The modern side panel: in every level (endless worlds, campaigns, map packs, multiplayer) unless the window style
@@ -324,7 +413,7 @@ static int sp_main_role(const struct GuiButtonInit *init)
 /** The page button: under the rows of cells (524 under four) */
 static float sp_next_y(void)
 {
-    return SP_GRID_Y + (float)sp_cell_rows * SP_CELL_STEP + 10.0f;
+    return SP_GRID_Y + (float)sp_cell_rows * sp_cell_step() + 10.0f;
 }
 
 /** The Information tab's keeper rows (the game's list: rows 0-3 at 7, 11 and 15 on, each later row's three from 19):
@@ -376,7 +465,7 @@ static float sp_glass_bottom(void)
     if (sp_cq_ident(sp_info_menu))
         return 576.0f;
     return ((sp_btn[SpR_Next] != NULL) && (sp_btn[SpR_Next]->flags & LbBtnF_Visible)) ? sp_next_y() + SP_NEXT_H + 8.0f :
-        SP_GRID_Y + (float)(sp_cell_rows - 1) * SP_CELL_STEP + SP_CELL + 8.0f;
+        SP_GRID_Y + (float)(sp_cell_rows - 1) * sp_cell_step() + sp_cell_size() + 8.0f;
 }
 
 /** The place of a role's button (panel units). */
@@ -412,9 +501,9 @@ static void sp_role_rect(int role, float *r)
     if ((role >= SpR_Cell0) && (role < SpR_Cell0 + SP_CELLS_MAX))
     {
         const int k = role - SpR_Cell0;
-        r[0] = SP_COL_X + (float)(k % 4) * SP_CELL_STEP;
-        r[1] = SP_GRID_Y + (float)(k / 4) * SP_CELL_STEP;
-        r[2] = r[3] = SP_CELL;
+        r[0] = SP_COL_X + (float)(k % 4) * sp_cell_step();
+        r[1] = SP_GRID_Y + (float)(k / 4 - sp_cell_top) * sp_cell_step(); /* (its row as the grid is scrolled) */
+        r[2] = r[3] = sp_cell_size();
         return;
     }
     if ((role >= SpR_Q0) && (role < SpR_Q0 + SP_Q_ROLES))
@@ -431,6 +520,8 @@ static void sp_role_rect(int role, float *r)
             r[1] = SP_Q_ROW_Y + (float)row * SP_Q_ROW_STEP + cols[j][1];
             r[2] = cols[j][2];
             r[3] = cols[j][3];
+            if ((j == 0) && sp_bar_up[SpB_Q])
+                r[2] = 66.0f; /* (the keepers' scroll bar beside it) */
             return;
         }
         static const float q[7][4] = {
@@ -739,10 +830,18 @@ static void sp_away(int role)
  *  along with the panel (when the GUI scale option is adjusted) to use all the empty space"): the Creatures tab's rows
  *  down to the screen's foot (6 at least, as before); the Rooms, Research and Workshop tabs' second page's kinds after
  *  the first page's while all of them fit (the page button then goes), else the game's two pages as they were. */
+/** The grid's foot (panel units) with rows of cells at a step and size; next: the page button under them. */
+static float sp_grid_foot(int rows, float step, float size, TbBool next)
+{
+    return SP_GRID_Y + (float)(rows - 1) * step + size + 8.0f + (next ? step - size + 10.0f + SP_NEXT_H : 0.0f);
+}
+
 static void sp_rows_fit(void)
 {
     const float room = ((float)MyScreenHeight - sp_oy) / sp_u; /* (panel units from the menu's origin to the screen's foot) */
-    sp_cr_rows = max(6, min(SP_CR_ROWS_MAX, (int)floorf((room - (SP_CR_ROW_Y + SP_CR_FOOT)) / SP_CR_ROW_STEP)));
+    /* the Creatures tab: 2 rows at least, the diggers' and one that scrolls (the user, 2026-12-11: at a large UI scale
+       its 6 ran under the screen's foot and the bar never brought the last kinds up) */
+    sp_cr_rows = max(2, min(SP_CR_ROWS_MAX, (int)floorf((room - (SP_CR_ROW_Y + SP_CR_FOOT)) / SP_CR_ROW_STEP)));
     creature_tab_rows = sp_cr_rows;
     for (int r = sp_cr_rows; r < SP_CR_ROWS_MAX; r++)
         for (int j = 0; j < 4; j++)
@@ -751,40 +850,67 @@ static void sp_rows_fit(void)
        still runs (the mouse wheel over the list) */
     sp_away(SpR_C0 + 3);
     sp_away(SpR_C0 + 4);
-    sp_cr_bar = (sp_info_menu == GMnu_CREATURE) && ((int)no_of_breeds_owned > sp_cr_rows);
-    if (sp_cr_bar)
-    {
-        float b[4];
-        sp_cr_bar_rect(b);
-        sp_cr_bar = (b[3] >= 24.0f); /* (the list off the screen's foot at a large UI scale: the wheel still scrolls it) */
-    }
-    if (!sp_cr_bar)
-        sp_cr_drag = false;
-    /* the Information tab's keeper rows likewise, its two buttons under them (4 rows at least, as the game's; the user,
-       2026-12-08: "The list should fill all the way to the bottom, just like the Creatures list") */
-    sp_q_rows = max(4, min(SP_Q_ROWS_MAX, (int)floorf((room - (SP_Q_ROW_Y + 34.0f)) / SP_Q_ROW_STEP)));
+    sp_bar_up[SpB_Cr] = (sp_info_menu == GMnu_CREATURE) && ((int)no_of_breeds_owned > sp_cr_rows);
+    /* the Information tab's keeper rows likewise, its Query button under them: 3 at least (the user, 2026-12-11: "That
+       page should stop adjusting once 3 keeper info are the only ones visible and the Query button below it. If there
+       are more keepers, a scroll bar should appear."); its page button goes, the bar instead */
+    sp_q_rows = max(3, min(SP_Q_ROWS_MAX, (int)floorf((room - (SP_Q_ROW_Y + 34.0f)) / SP_Q_ROW_STEP)));
     query_tab_rows = sp_q_rows;
     for (int r = sp_q_rows; r < SP_Q_ROWS_MAX; r++)
         for (int j = 0; j < 3; j++)
             sp_away(sp_q_role(r, j));
-    sp_cell_rows = 4;
-    int last = -1;
-    for (int k = 16; k < SP_CELLS_MAX; k++)
-        if (sp_btn[SpR_Cell0 + k] != NULL)
-            last = k;
-    if (last < 0)
-        return;
-    const int rows = last / 4 + 1;
-    /* (the page button as the game keeps it: shown while its second page has a kind to show) */
-    const TbBool second = (sp_btn[SpR_Next] != NULL) && ((sp_btn[SpR_Next]->flags & LbBtnF_Visible) != 0);
-    if (second && (SP_GRID_Y + (float)(rows - 1) * SP_CELL_STEP + SP_CELL + 8.0f <= room))
+    sp_away(SpR_Q0 + 1);
+    sp_q_all = (sp_info_menu == GMnu_QUERY) ? world_info_panel_keepers() : 1;
+    sp_bar_up[SpB_Q] = (sp_info_menu == GMnu_QUERY) && (sp_q_all > sp_q_rows);
+    if (!sp_bar_up[SpB_Q])
+        query_tab_top = 0;
+    sp_bar_set_top(SpB_Q, query_tab_top);
+    /* the Rooms, Research and Workshop grids: the second page's kinds after the first's (world_side_tabs_merge), as many
+       rows as the panel has room for and a scroll bar beside them when not all fit (the user, 2026-12-11: the page
+       button that was there instead stood under the screen's foot at a large UI scale) */
+    if (sp_tab_menu != sp_cell_menu)
     {
-        sp_cell_rows = rows;
-        sp_away(SpR_Next);
-        return;
+        sp_cell_top = 0;
+        sp_cell_menu = sp_tab_menu;
     }
-    for (int k = 16; k < SP_CELLS_MAX; k++)
-        sp_away(SpR_Cell0 + k);
+    sp_cell_rows = 4;
+    sp_cell_all = 4;
+    sp_cell_narrow = false;
+    sp_bar_up[SpB_Cell] = false;
+    if (sp_tab_menu < 0)
+        return;
+    const TbBool first = (sp_tab_menu == GMnu_ROOM) || (sp_tab_menu == GMnu_SPELL) || (sp_tab_menu == GMnu_TRAP);
+    /* (the page button as the game keeps it: shown while its second page has a kind to show; on a second page, opened
+       some other way, it goes back to the first and stays) */
+    const TbBool second = (sp_btn[SpR_Next] != NULL) && ((sp_btn[SpR_Next]->flags & LbBtnF_Visible) != 0);
+    if (first)
+    {
+        int last = -1;
+        for (int k = 16; k < SP_CELLS_MAX; k++)
+            if (sp_btn[SpR_Cell0 + k] != NULL)
+                last = k;
+        if (second && (last >= 16))
+            sp_cell_all = last / 4 + 1;
+        sp_away(SpR_Next);
+    }
+    const TbBool next = !first && second;
+    if (sp_grid_foot(sp_cell_all, SP_CELL_STEP, SP_CELL, next) > room)
+    {
+        sp_cell_narrow = true;
+        int fit = 1;
+        while ((fit < sp_cell_all) && (sp_grid_foot(fit + 1, sp_cell_step(), sp_cell_size(), next) <= room))
+            fit++;
+        sp_cell_rows = fit;
+        sp_bar_up[SpB_Cell] = (sp_cell_rows < sp_cell_all);
+    } else
+        sp_cell_rows = sp_cell_all;
+    sp_bar_set_top(SpB_Cell, sp_cell_top);
+    for (int k = 0; k < SP_CELLS_MAX; k++)
+    {
+        const int row = k / 4;
+        if ((row < sp_cell_top) || (row >= sp_cell_top + sp_cell_rows) || (row >= sp_cell_all))
+            sp_away(SpR_Cell0 + k);
+    }
 }
 
 int world_side_panel_foot(void)
@@ -815,73 +941,109 @@ TbBool world_side_panel_over(long mx, long my)
     return (mx >= 0) && (mx < sp_glass_x1) && (my >= 0) && (my < (long)MyScreenHeight);
 }
 
+/** The list of an up bar's at the point (pixels; with_bar: the bar's own strip as well): its bar, -1 none. */
+static int sp_list_kind_at(long x, long y, TbBool with_bar)
+{
+    if (!sp_placed || !world_side_panel_over(x, y))
+        return -1;
+    for (int b = 0; b < SpB_N; b++)
+    {
+        if (!sp_bar_up[b])
+            continue;
+        float x0, y0, x1, y1;
+        sp_bar_px(b, &x0, &y0, &x1, &y1);
+        const float pad = 4.0f * sp_u, fx = (float)x, fy = (float)y;
+        if (!with_bar && (fx >= x0 - pad) && (fx < x1 + pad))
+            continue; /* (the bar: its thumb drags) */
+        /* (the rows beside the bar: the Creatures tab's from a row above it, its diggers', to its foot) */
+        const float top = (b == SpB_Cr) ? y0 - SP_CR_ROW_STEP * sp_u : y0;
+        if ((fy >= top) && (fy < y1) && (fx >= sp_ox + SP_COL_X * sp_u) && (fx < x1 + pad))
+            return b;
+    }
+    return -1;
+}
+
 TbBool world_side_panel_list_at(long x, long y)
 {
-    if (!world_side_panel_over(x, y) || !sp_cr_bar || ((int)no_of_breeds_owned <= sp_cr_rows))
-        return false;
-    float x0, y0, x1, y1;
-    sp_cr_bar_px(&x0, &y0, &x1, &y1);
-    const float pad = 4.0f * sp_u;
-    if (((float)x >= x0 - pad) && ((float)x < x1 + pad)) /* (the bar: its thumb drags) */
-        return false;
-    /* (the rows beside the bar, a row above it (the first scrolling row) to its foot) */
-    return ((float)y >= y0 - SP_CR_ROW_STEP * sp_u) && ((float)y < y1) && ((float)x < x0);
+    return (sp_list_kind_at(x, y, false) >= 0);
 }
 
+/** The list shown (the Creatures tab's, the Information tab's keepers or a grid) scrolled by rows: a touch's swipe. */
 void world_side_panel_list_scroll(int rows)
 {
-    const int span = (int)no_of_breeds_owned - sp_cr_rows;
-    if (span <= 0)
+    const int b = (sp_info_menu == GMnu_CREATURE) ? SpB_Cr : (sp_info_menu == GMnu_QUERY) ? SpB_Q : (sp_tab_menu >= 0) ? SpB_Cell : -1;
+    if (b < 0)
         return;
-    top_of_breed_list = (char)max(0, min(span, (int)top_of_breed_list + rows));
+    int shown, all, top;
+    sp_bar_list(b, &shown, &all, &top);
+    if (all > shown)
+        sp_bar_set_top(b, top + rows);
 }
 
-/** The Creatures tab's scroll bar, each input turn after the buttons are placed: pressed on its thumb it drags (on while
- *  the button is held, the pointer anywhere), pressed above or below the thumb it goes a page up or down. True while the
- *  mouse is the bar's (no click for the dungeon). */
+/** The panel's scroll bars, each input turn after the buttons are placed: pressed on a thumb it drags (on while the
+ *  button is held, the pointer anywhere), pressed above or below it its list goes a page up or down; the wheel over the
+ *  grid or the keepers scrolls them (over the Creatures list its own arrows' maintain takes the wheel,
+ *  frontmenu_ingame_tabs.c). True while the mouse is a bar's (no click for the dungeon). */
 TbBool world_side_panel_bar_inputs(void)
 {
-    if (!sp_placed || !sp_cr_bar)
+    if (!sp_placed)
     {
-        sp_cr_drag = false;
+        sp_bar_held = -1;
         return false;
     }
-    float x0, y0, x1, y1, b[4], t0, th;
-    sp_cr_bar_px(&x0, &y0, &x1, &y1);
-    sp_cr_bar_rect(b);
-    sp_cr_thumb(b, &t0, &th);
     const int my = GetMouseY();
-    const int span = (int)no_of_breeds_owned - sp_cr_rows;
-    if (sp_cr_drag)
+    if (sp_bar_held >= 0)
     {
-        if (lbDisplay.MLeftButton || left_button_held) /* (held: the game hasn't seen the release yet) */
+        const int b = sp_bar_held;
+        if (sp_bar_up[b] && (lbDisplay.MLeftButton || left_button_held)) /* (held: the game hasn't seen the release yet) */
         {
-            const float track = (b[3] - th) * sp_u;
+            float r[4], t0, th;
+            sp_bar_rect(b, r);
+            sp_bar_thumb(b, r, &t0, &th);
+            int shown, all, top;
+            sp_bar_list(b, &shown, &all, &top);
+            const int span = all - shown;
+            const float track = (r[3] - th) * sp_u;
             if ((track > 0.0f) && (span > 0))
-                top_of_breed_list = (char)max(0, min(span, sp_cr_grab_top + (int)floorf((float)(my - sp_cr_grab_y) * (float)span / track + 0.5f)));
+                sp_bar_set_top(b, sp_bar_grab_top + (int)floorf((float)(my - sp_bar_grab_y) * (float)span / track + 0.5f));
             left_button_clicked = 0;
             return true;
         }
-        sp_cr_drag = false; /* (let go: its release is not a click on what is under the pointer) */
+        sp_bar_held = -1; /* (let go: its release is not a click on what is under the pointer) */
         left_button_clicked = 0;
         left_button_released = 0;
         return true;
     }
-    if (left_button_clicked && sp_cr_bar_hot())
+    for (int b = 0; b < SpB_N; b++)
     {
+        if (!left_button_clicked || !sp_bar_hot(b))
+            continue;
+        float x0, y0, x1, y1, r[4], t0, th;
+        sp_bar_px(b, &x0, &y0, &x1, &y1);
+        sp_bar_rect(b, r);
+        sp_bar_thumb(b, r, &t0, &th);
+        int shown, all, top;
+        sp_bar_list(b, &shown, &all, &top);
         const float at = ((float)my - y0) / sp_u;
         if ((at >= t0) && (at < t0 + th))
         {
-            sp_cr_drag = true;
-            sp_cr_grab_y = my;
-            sp_cr_grab_top = top_of_breed_list;
+            sp_bar_held = b;
+            sp_bar_grab_y = my;
+            sp_bar_grab_top = top;
         } else
-        {
-            const int page = max(1, sp_cr_rows - 1);
-            top_of_breed_list = (char)max(0, min(span, (int)top_of_breed_list + ((at < t0) ? -page : page)));
-        }
+            sp_bar_set_top(b, top + ((at < t0) ? -shown : shown));
         left_button_clicked = 0;
         return true;
+    }
+    if (wheel_scrolled_up != wheel_scrolled_down)
+    {
+        const int b = sp_list_kind_at(GetMouseX(), my, true);
+        if ((b == SpB_Cell) || (b == SpB_Q))
+        {
+            int shown, all, top;
+            sp_bar_list(b, &shown, &all, &top);
+            sp_bar_set_top(b, top + (wheel_scrolled_up ? -1 : 1));
+        }
     }
     return false;
 }
@@ -1730,6 +1892,22 @@ static int sp_cx0, sp_cy0;         /* the panel canvas's top left on the screen 
 #define Y(v) ((float)(v) * u + (sp_oy - (float)sp_cy0))
 #define S(v) ((float)(v) * u)
 
+/** A scroll bar of the panel's (sp_bar_rect): its track and its thumb where its list is. */
+static void sp_paint_bar(struct UiCanvas *c, const struct UmStyle *st, int b)
+{
+    if (!sp_bar_up[b])
+        return;
+    const float u = st->u;
+    float r[4], t0, th;
+    sp_bar_rect(b, r);
+    sp_bar_thumb(b, r, &t0, &th);
+    const float bx0 = X(r[0]), bx1 = X(r[0] + r[2]);
+    const float rad = st->flat ? 0.0f : (bx1 - bx0) * 0.5f;
+    ui_fill_rrect(c, bx0, Y(r[1]), bx1, Y(r[1] + r[3]), rad, UIC(255, 236, 214, 22), UIC(255, 236, 214, 22), false);
+    ui_fill_rrect(c, bx0, Y(r[1] + t0), bx1, Y(r[1] + t0 + th), rad, (sp_bar_hot(b) || (sp_bar_held == b)) ? UM_GOLD_HI : UM_GOLD,
+        UIC(150, 104, 44, 255), false);
+}
+
 /** The vector icons, in a 24 x 24 box: points and outlines */
 static const float sp_icon_map[] = {2.0f, 5.2f, 8.2f, 3.0f, 15.8f, 5.6f, 22.0f, 3.4f, 22.0f, 18.8f, 15.8f, 21.0f, 8.2f, 18.4f, 2.0f, 20.6f,
     9.6f, 5.6f, 14.4f, 7.2f, 14.4f, 18.4f, 9.6f, 16.8f};
@@ -2005,7 +2183,7 @@ static void sp_paint(TbBool base, const struct SpCell *cells, const struct SpStr
             ui_hollow_circle(c, sp_map_cx - (float)sp_cx0, sp_map_cy - (float)sp_cy0, sp_map_r + S(5.0f), S(16.0f));
         if (tab >= 1 && tab <= 3)
         {
-            for (int k = 0; k < 4 * sp_cell_rows; k++)
+            for (int k = 4 * sp_cell_top; k < 4 * (sp_cell_top + sp_cell_rows); k++)
             {
                 float r[4];
                 sp_role_rect(SpR_Cell0 + k, r);
@@ -2041,8 +2219,9 @@ static void sp_paint(TbBool base, const struct SpCell *cells, const struct SpStr
     if (tab >= 1 && tab <= 3)
     {
         const TbBool blink = sp_blink();
-        for (int k = 0; k < 4 * sp_cell_rows; k++)
+        for (int k = 4 * sp_cell_top; k < 4 * (sp_cell_top + sp_cell_rows); k++)
             sp_paint_cell(c, st, k, &cells[k], blink);
+        sp_paint_bar(c, st, SpB_Cell);
         if (has_strip)
             sp_paint_strip(c, st, strip);
         if (sp_shown(SpR_Next))
@@ -2268,6 +2447,13 @@ static void sp_query_of(struct SpQuery *q)
             q->ally_spr[k] = get_player_colored_icon_idx(GPS_plyrsym_symbol_player_red_std_b, p);
         q->face_dark[k] = !(((d->num_active_creatrs < d->max_creatures_attracted) && (!game.pool.is_empty)) || sp_beat());
     }
+    /* the buttons blink from game.creatures_tend_*, this machine's: in a world they follow the keeper's own (a joined
+       machine's copy was never changed: lit while off, players' report 2026-12-11) */
+    if (world_mode_active())
+    {
+        game.creatures_tend_imprison = q->imprison;
+        game.creatures_tend_flee = q->flee;
+    }
     for (int k = 0; k < 2; k++)
     {
         const struct GuiButton *b = sp_btn[SpR_Q0 + 2 + k];
@@ -2360,6 +2546,7 @@ static void sp_paint_query(struct UiCanvas *c, const struct UmStyle *st, const s
         sp_icon_tile(c, st, x0, y0, x1, y1, sp_normal_spr(sp_btn[SpR_Q0 + k]), sp_hot(SpR_Q0 + k), sp_down(SpR_Q0 + k),
             (sp_btn[SpR_Q0 + k]->flags & LbBtnF_Enabled) != 0, false, 0.8f, 1.0f);
     }
+    sp_paint_bar(c, st, SpB_Q);
 }
 
 struct SpCrRow {
@@ -2423,18 +2610,7 @@ static void sp_paint_creatures(struct UiCanvas *c, const struct UmStyle *st, con
         const unsigned char *pic = sp_inner_pic(heads[j] - (sp_down(SpR_C0 + j) ? 1 : 0), 5, &iw, &ih);
         sp_picture(c, pic, iw, ih, x0, y0, x1, y1, 0.78f, hot ? 1.15f : 1.0f);
     }
-    if (sp_cr_bar)
-    {
-        /* the scroll bar (instead of the arrows): a thin track beside the rows that scroll, its thumb where they are */
-        float b[4], t0, th;
-        sp_cr_bar_rect(b);
-        sp_cr_thumb(b, &t0, &th);
-        const float bx0 = X(b[0]), bx1 = X(b[0] + b[2]);
-        const float rad = st->flat ? 0.0f : (bx1 - bx0) * 0.5f;
-        ui_fill_rrect(c, bx0, Y(b[1]), bx1, Y(b[1] + b[3]), rad, UIC(255, 236, 214, 22), UIC(255, 236, 214, 22), false);
-        ui_fill_rrect(c, bx0, Y(b[1] + t0), bx1, Y(b[1] + t0 + th), rad, (sp_cr_bar_hot() || sp_cr_drag) ? UM_GOLD_HI : UM_GOLD,
-            UIC(150, 104, 44, 255), false);
-    }
+    sp_paint_bar(c, st, SpB_Cr); /* (the scroll bar instead of the arrows) */
     for (int r = 0; r < sp_cr_rows; r++)
     {
         if (rows[r].spr == 0)
@@ -3226,17 +3402,35 @@ void world_side_panel_draw(void)
                     sp_px(sp_oy + e13[1] * sp_u), sp_px(sp_oy + (e1[1] + e1[3]) * sp_u), sp_px(sp_oy + (tb[1] + tb[3]) * sp_u),
                     ui_scale_percent);
             }
-            /* the page button's own call on the Information tab: the next keepers at 400, the first page again at 420 */
-            if (((t == 400) || (t == 420)) && menu_is_active(GMnu_QUERY))
+            for (int i = 0; i < 5; i++)
             {
-                const PlayerNumber before = world_info_panel_player(1);
-                gui_switch_players_visible(NULL);
-                world_side_panel_place();
-                int shown = 0;
-                for (int k = 0; k < sp_q_rows; k++)
-                    shown += (world_info_panel_player(k) >= 0) ? 1 : 0;
-                SYNCLOG("World: side lists test: the page button: the second row was player %d, now %d; %d keepers shown",
-                    (int)before, (int)world_info_panel_player(1), shown);
+                /* (2026-12-11: each list scrolled to its end: its last row on the screen, above the panel's foot) */
+                const GameTurn at = 150 + 50 * (GameTurn)i;
+                const int bk = (i < 3) ? SpB_Cell : (i == 3) ? SpB_Cr : SpB_Q;
+                if (t == at + 30)
+                {
+                    world_side_panel_list_scroll(99);
+                    world_side_panel_place();
+                }
+                if (t != at + 40)
+                    continue;
+                int foot = -1;
+                for (int role = 1; role < SpR_Count; role++)
+                {
+                    const struct GuiButton *gb = sp_btn[role];
+                    const TbBool listed = ((role >= SpR_Cell0) && (role < SpR_Cell0 + SP_CELLS_MAX)) ||
+                        ((role >= SpR_C0 + 5) && (role < SpR_C0 + SP_CR_ROLES)) || ((role >= SpR_Q0 + 7) && (role < SpR_Q0 + SP_Q_ROLES));
+                    if ((gb != NULL) && listed && ((gb->flags & LbBtnF_Visible) != 0))
+                        foot = max(foot, (int)(gb->scr_pos_y + gb->height));
+                }
+                int shown, all, top;
+                sp_bar_list(bk, &shown, &all, &top);
+                char fname[64];
+                snprintf(fname, sizeof(fname), "scrshots/sidelists_%s_end.png", names[i]);
+                take_screenshot(fname);
+                SYNCLOG("World: side lists test: %s scrolled to its end: rows from %d, %d shown of %d (the end %s), bar %d, the lowest "
+                    "row's foot %d, panel foot %d of %d, UI scale %d%%", names[i], top, shown, all, (top + shown >= all) ? "reached" : "NOT reached",
+                    (int)sp_bar_up[bk], foot, world_side_panel_foot(), (int)MyScreenHeight, ui_scale_percent);
             }
             if (t > 450)
                 sp_test = 0;
@@ -3590,8 +3784,8 @@ void world_side_panel_draw(void)
     }
     /* the base: the glass, the hollow, the wells; by the scale, the size and the tab */
     char bkey[128];
-    snprintf(bkey, sizeof(bkey), "%.4f %d %d %d %d %d %d %.1f %.1f %d %d %d %d", (double)u, cw, ch, sp_cx0, sp_cy0, tab, sp_info_menu,
-        (double)sp_map_cx, (double)sp_map_cy, sp_cell_rows, sp_cr_rows, sp_q_rows, (int)sp_cr_bar);
+    snprintf(bkey, sizeof(bkey), "%.4f %d %d %d %d %d %d %.1f %.1f %d %d %d %d %d", (double)u, cw, ch, sp_cx0, sp_cy0, tab, sp_info_menu,
+        (double)sp_map_cx, (double)sp_map_cy, sp_cell_rows, sp_cr_rows, sp_q_rows, (int)sp_cr_bar, (int)sp_cell_narrow);
     const unsigned long t0 = (unsigned long)LbTimerClock();
     TbBool full = um_host_begin(&sp_host, cw, ch, bkey);
     if (um_host_base_begin(&sp_host, bkey))
@@ -3625,7 +3819,7 @@ void world_side_panel_draw(void)
     if ((tab >= 1) && (tab <= 3))
     {
         const TbBool blink = sp_blink();
-        for (int k = 0; k < 4 * sp_cell_rows; k++)
+        for (int k = 4 * sp_cell_top; k < 4 * (sp_cell_top + sp_cell_rows); k++)
         {
             const struct SpCell *cl = &cells[k];
             float r[4];
@@ -3642,6 +3836,12 @@ void world_side_panel_draw(void)
         um_part(parts, &np, u, 0.0f, r[0] + offx, r[1] + offy, r[2], r[3], 6.0f,
             um_hash("n%d %d %d %d %d", (int)sp_shown(SpR_Next), (int)sp_hot(SpR_Next), (int)sp_down(SpR_Next), sp_tab_menu,
                 (sp_btn[SpR_Next] != NULL) ? (int)sp_btn[SpR_Next]->flags : 0));
+        if (sp_bar_up[SpB_Cell])
+        {
+            sp_bar_rect(SpB_Cell, r);
+            um_part(parts, &np, u, 0.0f, r[0] + offx, r[1] + offy, r[2], r[3], 4.0f,
+                um_hash("gbar %d %d %d %d %d", sp_cell_top, sp_cell_all, sp_cell_rows, (int)sp_bar_hot(SpB_Cell), (int)(sp_bar_held == SpB_Cell)));
+        }
     }
     static struct SpQuery q;
     static struct SpCrRow rows[SP_CR_ROWS_MAX];
@@ -3659,6 +3859,13 @@ void world_side_panel_draw(void)
             float r[4];
             sp_role_rect(SpR_Q0 + n, r);
             um_part(parts, &np, u, 0.0f, r[0] + offx, r[1] + offy, r[2], r[3], 10.0f, sp_query_hash(n, &q));
+        }
+        if (sp_bar_up[SpB_Q])
+        {
+            float b[4];
+            sp_bar_rect(SpB_Q, b);
+            um_part(parts, &np, u, 0.0f, b[0] + offx, b[1] + offy, b[2], b[3], 4.0f,
+                um_hash("qbar %d %d %d %d %d", query_tab_top, sp_q_all, sp_q_rows, (int)sp_bar_hot(SpB_Q), (int)(sp_bar_held == SpB_Q)));
         }
     } else if (sp_info_menu == GMnu_CREATURE)
     {
@@ -5789,10 +5996,12 @@ TbBool world_side_panel_textbox_at(long x, long y)
 /** Touch: a scroll bar of the panel's under the point (world_side_panel.h). */
 TbBool world_side_panel_bar_at(long x, long y)
 {
-    if (sp_placed && sp_cr_bar && world_side_panel_over(x, y))
+    for (int b = 0; sp_placed && (b < SpB_N) && world_side_panel_over(x, y); b++)
     {
+        if (!sp_bar_up[b])
+            continue;
         float x0, y0, x1, y1;
-        sp_cr_bar_px(&x0, &y0, &x1, &y1);
+        sp_bar_px(b, &x0, &y0, &x1, &y1);
         const float pad = 6.0f * sp_u;
         if (((float)x >= x0 - pad) && ((float)x < x1 + pad) && ((float)y >= y0) && ((float)y < y1))
             return true;

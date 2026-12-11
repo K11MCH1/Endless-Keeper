@@ -1131,7 +1131,21 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
         return 0;
     struct Thing* shooter = get_parent_thing(shotng);
     struct CreatureControl* tgcctrl = creature_control_get_from_thing(trgtng);
-    world_boss_cleave(shooter, shotng, trgtng); /* endless: the Avatar's Cleave */
+    struct Thing *cleaved[3];
+    const int ncleaved = world_boss_cleave(shooter, shotng, trgtng, cleaved, 3); /* endless: the Avatar's Cleave */
+    for (int c = 0; c < ncleaved; c++)
+    {
+        /* endless (2026-12-11): the Cleave's blow strikes them too, as it does its target */
+        struct Thing *othtng = cleaved[c];
+        long odmg = get_damage_of_melee_shot(shotng, othtng, flag_is_set(shotst->model_flags, ShMF_NeverBlock));
+        odmg = world_misdeeds_adjust_damage(othtng, shooter, odmg);
+        odmg = world_pentagram_adjust_damage(othtng, shooter, odmg);
+        if (odmg > 0)
+        {
+            create_relevant_effect_for_shot_hitting_thing(shotng, othtng);
+            apply_damage_to_thing_and_display_health(othtng, odmg, thing_is_invalid(shooter) ? -1 : shooter->owner);
+        }
+    }
     long damage = get_damage_of_melee_shot(shotng, trgtng, flag_is_set(shotst->model_flags, ShMF_NeverBlock));
     damage = world_misdeeds_adjust_damage(trgtng, shooter, damage); /* endless: the vices */
     damage = world_misdeeds_shot_damage(shotng, shooter, trgtng, damage); /* endless: Lessons, Breeds */

@@ -96,6 +96,8 @@ void world_pentagram_seat_reset(PlayerNumber plyr_idx, TbBool keep_record);
  *  rest, each point on the learnable node nearest what it wants; `seed` tells keepers of one personality apart.
  *  Returns the points spent. */
 int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoci, uint32_t seed);
+/** Up to count free points spent anywhere in the web, at random (an enemy keeper's bonus levels); how many were. */
+int world_pentagram_ai_spend_random(PlayerNumber plyr_idx, int count, uint32_t seed);
 
 /* This machine: asking for points (queued, sent as packets a turn at a time) */
 void world_pentagram_send_learn(const uint8_t *nodes, int count);

@@ -88,6 +88,7 @@
 #include "creature_states_combt.h"
 #include "game_merge.h"
 #include "world_ice.h"
+#include "world_circles.h"
 #include "spdigger_stack.h"
 #include "tasks_list.h"
 #include "creature_states_gardn.h"
@@ -4921,6 +4922,139 @@ static PlayerNumber kai_nearest_human(PlayerNumber p)
     return h;
 }
 
+/******************************************************************************/
+/* Enemy keepers' growth (the user, 2026-12-11):
+ *   - "Every 10th day after encountering an Enemy Keeper, it will receive 2 Levels. Uses the extra points into its Skill
+ *     Tree, randomly, not just on the skills that were mirrored from the Player. Their training room gains 2 levels,
+ *     their spells and traps also gain 2 levels. These Levels stop at each kind's maximum level."
+ *   - "Enemy Keepers in the first 3 circles ... receive +1 level on everything on top of the mirrored gains from Player
+ *     on encounter. From circle 4 to 6 gains 2 levels. From 7 to 9 gains 3 levels."
+ *   - "make sure that the Enemy Keeper's creature cap mirrors the Player's creature cap on encounter, despite Enemy
+ *     Keeper not possessing the extra Portals ... and build up from there with extra portals."
+ * A keeper meets a human the first time the brain thinks for it with a human keeper about (its seat set up and awake):
+ * that world day is kept by the keeper (its record, KGR1), with its grants and the human's creature cap then. Its level
+ * is the nearest human's (as since 2026-12-02) plus its circle's levels plus 2 a grant; those levels' Ability Points go
+ * anywhere in the web at random, the rest by its personality. Its rooms, spells, traps and doors are at least the
+ * human's levels plus its circle's (Training Room, spells and traps 2 more a grant too), each at most its top: Amenity
+ * levels follow the player as its unlocks do. Its creature cap is at least the human's when they met, plus a portal's
+ * worth for each portal it owns after the first (world_stream.c update_creature_limit); a rival pair's keepers keep their
+ * war sizes. */
+#define KGR_DAYS 10      /* a grant every this many world days after they met ... */
+#define KGR_LEVELS 2     /* ... of this many levels */
+#define KGR_CAP_MAX 60   /* (a keeper's cap grows to this while it sleeps too) */
+struct KgrKeeper {
+    int32_t met_day;     /* the world day it met a human keeper (0: not yet) */
+    uint8_t grants;      /* grants given */
+    uint8_t cap;         /* the human's creature cap when they met */
+    uint8_t spare[2];
+};
+static struct KgrKeeper kgr[KAI_XP_KEEPERS];
+static uint16_t kgr_random[PLAYERS_MAX]; /* the seat's web: points spent at random (its bonus levels') */
+static uint8_t kgr_extra[PLAYERS_MAX];   /* the seat's keeper: its levels over the human's (last thought) */
+
+static struct KgrKeeper *kgr_of(PlayerNumber p)
+{
+    struct WorldKeeperInfo wi;
+    if (!world_keeper_of_player(p, &wi) || (wi.index < 0) || (wi.index >= KAI_XP_KEEPERS))
+        return NULL;
+    return &kgr[wi.index];
+}
+
+/** The levels its circle gives: 1 in the first three, 2 in the 4th to 6th, 3 in the 7th to 9th. */
+static int kgr_circle_levels(PlayerNumber p, int *circle)
+{
+    const struct Thing *heartng = find_players_dungeon_heart(p);
+    int c = 1;
+    if (thing_exists(heartng))
+        c = world_circle_at_engine_slab(subtile_slab(heartng->mappos.x.stl.num), subtile_slab(heartng->mappos.y.stl.num));
+    if (circle != NULL)
+        *circle = c;
+    return (c <= 3) ? 1 : (c <= 6) ? 2 : 3;
+}
+
+/** Its meeting and grants brought up to date; the levels over human h's: all (everything) and grow (its Training Room,
+ *  spells and traps, and its level). */
+static void kgr_update(PlayerNumber p, PlayerNumber h, int *all, int *grow)
+{
+    *all = 0;
+    *grow = 0;
+    struct KgrKeeper *g = kgr_of(p);
+    if ((g == NULL) || (h < 0))
+        return;
+    const long today = max(1L, world_day_number());
+    int circle = 1;
+    const int circle_levels = kgr_circle_levels(p, &circle);
+    if (g->met_day <= 0)
+    {
+        g->met_day = (int32_t)today;
+        g->grants = 0;
+        const struct Dungeon *hd = get_players_num_dungeon(h);
+        g->cap = (uint8_t)(dungeon_invalid(hd) ? 0 : min((int)hd->max_creatures_attracted, KGR_CAP_MAX));
+        struct Dungeon *d = get_players_num_dungeon(p);
+        if (!dungeon_invalid(d) && !world_rivals_is_rival(p) && ((int)d->max_creatures_attracted < (int)g->cap))
+            d->max_creatures_attracted = g->cap;
+        SYNCLOG("Keeper AI: player %d meets player %d on day %ld: in circle %d, +%d levels on everything; creature cap %d"
+            " (player %d's)", (int)p, (int)h, today, circle, circle_levels,
+            dungeon_invalid(d) ? 0 : (int)d->max_creatures_attracted, (int)h);
+    }
+    const long due = min((today - g->met_day) / KGR_DAYS, 200L);
+    if (due > (long)g->grants)
+    {
+        SYNCLOG("Keeper AI: player %d, day %ld (%ld days since it met a keeper): +%d levels (%ld grants)", (int)p, today,
+            today - g->met_day, KGR_LEVELS * (int)(due - g->grants), due);
+        g->grants = (uint8_t)due;
+    }
+    *all = circle_levels;
+    *grow = KGR_LEVELS * (int)g->grants;
+}
+
+int world_keeper_ai_cap_base(PlayerNumber plyr_idx)
+{
+    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || world_player_is_human(plyr_idx))
+        return 0;
+    const struct KgrKeeper *g = kgr_of(plyr_idx);
+    return ((g == NULL) || (g->met_day <= 0)) ? 0 : (int)g->cap;
+}
+
+void world_keeper_ai_growth_reset(void)
+{
+    memset(kgr, 0, sizeof(kgr));
+    memset(kgr_random, 0, sizeof(kgr_random));
+    memset(kgr_extra, 0, sizeof(kgr_extra));
+}
+
+size_t world_keeper_ai_growth_save_size(void)
+{
+    for (int k = 0; k < KAI_XP_KEEPERS; k++)
+        if (kgr[k].met_day > 0)
+            return 8 + sizeof(kgr) + sizeof(kgr_random);
+    return 0;
+}
+
+void world_keeper_ai_growth_save(uint8_t *buf)
+{
+    const uint32_t n = KAI_XP_KEEPERS, np = PLAYERS_MAX;
+    memcpy(buf, &n, 4);
+    memcpy(buf + 4, &np, 4);
+    memcpy(buf + 8, kgr, sizeof(kgr));
+    memcpy(buf + 8 + sizeof(kgr), kgr_random, sizeof(kgr_random));
+}
+
+TbBool world_keeper_ai_growth_load(const uint8_t *buf, size_t len)
+{
+    world_keeper_ai_growth_reset();
+    if (len < 8)
+        return (len == 0);
+    uint32_t n, np;
+    memcpy(&n, buf, 4);
+    memcpy(&np, buf + 4, 4);
+    if (len < 8 + (size_t)n * sizeof(struct KgrKeeper) + (size_t)np * 2)
+        return false;
+    memcpy(kgr, buf + 8, (size_t)min((long)n, (long)KAI_XP_KEEPERS) * sizeof(struct KgrKeeper));
+    memcpy(kgr_random, buf + 8 + (size_t)n * sizeof(struct KgrKeeper), (size_t)min((long)np, (long)PLAYERS_MAX) * 2);
+    return true;
+}
+
 /** The user, 2026-12-02: "Let them level up as Player levels up ... as they level automatically, give them the appropriate
  *  skill points for them to fill in": a computer keeper's XP (so its level and its Ability Points) follows the human keeper
  *  nearest it; it earns none of its own (world_pentagram_xp) and its points are spent at once (kai_pent_spend). It never
@@ -4930,7 +5064,17 @@ static void kai_follow_level(PlayerNumber p)
     const PlayerNumber h = kai_nearest_human(p);
     if (h < 0)
         return;
-    const uint32_t xp = world_player_xp(h);
+    /* (2026-12-11) its circle's levels and its grants' over the human's: its level, its rooms, spells and traps */
+    int all = 0, grow = 0;
+    kgr_update(p, h, &all, &grow);
+    kgr_extra[p] = (uint8_t)min(all + grow, 255);
+    const int raised = world_progress_keeper_raise(p, h, all, grow);
+    if (raised > 0)
+        SYNCLOG("Keeper AI: player %d: %d of its rooms, spells, traps and doors raised (player %d's levels, +%d, +%d more for"
+            " its Training Room, spells and traps)", (int)p, raised, (int)h, all, grow);
+    uint32_t xp = world_player_xp(h);
+    if (all + grow > 0)
+        xp = max(xp, world_pentagram_level_xp(world_player_level(h) + all + grow));
     if (world_player_xp(p) >= xp)
         return;
     const int was = world_player_level(p);
@@ -4948,6 +5092,18 @@ static void kai_pent_spend(PlayerNumber p, uint32_t id_hash)
     kai_test_xp(p);
     if (world_pentagram_free(p) <= 0)
         return;
+    /* its bonus levels' points (2026-12-11): anywhere in the web, at random */
+    const int owed = (int)kgr_extra[p] - (int)kgr_random[p];
+    if (owed > 0)
+    {
+        const int r = world_pentagram_ai_spend_random(p, owed, id_hash ^ 0x6B677231u ^ (uint32_t)kgr_random[p] * 0x9E3779B9u);
+        kgr_random[p] = (uint16_t)(kgr_random[p] + r);
+        if (r > 0)
+            SYNCLOG("Keeper AI: player %d spent %d Ability Point%s at random (its bonus levels'; %d so far)", (int)p, r,
+                (r == 1) ? "" : "s", (int)kgr_random[p]);
+        if (world_pentagram_free(p) <= 0)
+            return;
+    }
     const int n = world_pentagram_ai_spend(p, kai_pent_foci[kai[p].personality], 4, id_hash);
     if (n > 0)
         SYNCLOG("Keeper AI: player %d (%s, level %d) spent %d Ability Point%s: %d spent, %d free; Imp limit %d", (int)p,
@@ -4960,6 +5116,7 @@ void world_keeper_ai_slot_taken(PlayerNumber plyr_idx, int k)
     if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || (k < 0) || (k >= KAI_XP_KEEPERS))
         return;
     world_pentagram_seat_reset(plyr_idx, false);
+    kgr_random[plyr_idx] = 0; /* (its web is learnt again: its bonus points go at random again) */
     world_set_player_xp(plyr_idx, kai_xp[k]);
     struct WorldKeeperInfo wi;
     if (!world_keeper_of_player(plyr_idx, &wi))
@@ -4980,6 +5137,8 @@ void world_keeper_ai_slot_released(PlayerNumber plyr_idx, int k)
     /* the seat's next holder starts with none of it: XP, web, and the brain's state (its personality is the keeper's) */
     world_set_player_xp(plyr_idx, 0);
     world_pentagram_seat_reset(plyr_idx, false);
+    kgr_random[plyr_idx] = 0;
+    kgr_extra[plyr_idx] = 0;
     world_layout_forget(plyr_idx);
     memset(&kai[plyr_idx], 0, sizeof(kai[plyr_idx]));
 }

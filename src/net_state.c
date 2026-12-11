@@ -81,6 +81,7 @@
 #include "kfx/save/core/schema/save_tables_decl.h"
 #include "builtin_server.h"
 #include "world_rules.h"
+#include "world_intimidate.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -110,7 +111,11 @@ enum NsKind {
 
 enum NsFlags {
     NsF_Keyframe = 0x01,
+    NsF_Batch = 0x02, /* turns before this one weren't recorded: a built-in server fast-forwarding (2026-12-11) */
 };
+
+/* a built-in server fast-forwarding: a record every NS_BATCH_MS at most (builtin_server_child_batches) */
+#define NS_BATCH_MS 50
 
 enum NsRegion {
     NsR_Game = 0,
@@ -3784,6 +3789,7 @@ void netstate_server_after_turn(void)
             kf_mcaps[c] = false;
         }
     }
+    uint32_t record_flags = 0;
     {
         /* A record carries the game turn, and a client takes each turn once. On a pass where the turn hasn't moved
            (the host paused) a second record of the same turn was made: clients dropped it as had already, while the
@@ -3799,6 +3805,20 @@ void netstate_server_after_turn(void)
                 return;
             keyframe_wanted = clients;
         }
+        /* a built-in server fast-forwarding: a record every NS_BATCH_MS (and on every 200th turn, for the numbers
+           below); what changed meanwhile goes out with it, as after a paused pass. Events wait for it too. */
+        static TbClockMSec last_record_ms;
+        static TbBool batch_skipped = false;
+        const TbClockMSec now_ms = LbTimerClock();
+        if (builtin_server_child_batches() && (numask_count(keyframe_wanted) == 0) && ((game.play_gameturn % 200) != 0) &&
+            (now_ms - last_record_ms < NS_BATCH_MS))
+        {
+            batch_skipped = true;
+            return;
+        }
+        last_record_ms = now_ms;
+        record_flags = batch_skipped ? NsF_Batch : 0;
+        batch_skipped = false;
         last_record_turn = game.play_gameturn;
         last_record_known = true;
     }
@@ -3812,7 +3832,7 @@ void netstate_server_after_turn(void)
             if (numask_has(clients, c) && !sim_client(c) && ((ns_caps[c] & NS_CAP_RUNS1) == 0))
                 ns_runs_turn = false; /* one that doesn't read them: lines for all (the shared part is made once) */
     }
-    rec_begin(0);
+    rec_begin(record_flags);
     KFX_C_PLOT("Stream: clients", numask_count(clients));
     int64_t tp = get_time_tick_ns();
     KFX_C_ZONE_BEGIN(z_shared, "stream: shared diff");
@@ -4172,6 +4192,7 @@ enum NsEventKind {
     NsE_PlayerSample,
     NsE_PlayerThingSample,   /* a creature's own sound for one player (D26, 2026-12-07) */
     NsE_PlayerMessageFar,    /* a message for one player, out of earshot of a place (D36, 2026-12-07) */
+    NsE_Intimidate,          /* a Tank's Intimidation: its picture (world_intimidate.c, 2026-12-11) */
 };
 
 #pragma pack(1)
@@ -4210,6 +4231,12 @@ struct NsEvPlayerMessageFar {
     int32_t delay;
     int32_t x, y, z;    /* the place whose earshot the message waits to be out of */
 };
+struct NsEvIntimidate {
+    uint8_t kind;
+    uint16_t thing_idx; /* the caster */
+    int8_t owner;
+    int32_t x, y, z;    /* where it stood */
+};
 #pragma pack()
 
 /** An event's size by its kind (0: no kind this build records). */
@@ -4227,6 +4254,8 @@ static size_t event_len(uint8_t kind)
         return sizeof(struct NsEvPlayerThingSample);
     case NsE_PlayerMessageFar:
         return sizeof(struct NsEvPlayerMessageFar);
+    case NsE_Intimidate:
+        return sizeof(struct NsEvIntimidate);
     default:
         return 0;
     }
@@ -4249,7 +4278,7 @@ static void job_events(struct NsClientJob *j)
         const size_t len = event_len(k);
         if (len == 0)
             break; /* (never: only this file records them) */
-        if (k == NsE_ThingSample)
+        if ((k == NsE_ThingSample) || (k == NsE_Intimidate))
         {
             uint16_t idx;
             memcpy(&idx, events_buf + pos + 1, 2);
@@ -4341,6 +4370,17 @@ void netstate_event_player_message_far(PlayerNumber plyr_idx, long msg_idx, long
         return;
     struct NsEvPlayerMessageFar e = {NsE_PlayerMessageFar, (int8_t)plyr_idx, (int32_t)msg_idx, (int32_t)delay, pos->x.val,
         pos->y.val, pos->z.val};
+    event_put(&e, sizeof(e));
+    events_count++;
+}
+
+void netstate_event_intimidate(const struct Thing *caster)
+{
+    if ((events_suppressed > 0) || !netstate_is_server() || (caster == NULL) || (caster->index <= 0) ||
+        (caster->index >= THINGS_COUNT))
+        return;
+    struct NsEvIntimidate e = {NsE_Intimidate, (uint16_t)caster->index, (int8_t)caster->owner, caster->mappos.x.val,
+        caster->mappos.y.val, caster->mappos.z.val};
     event_put(&e, sizeof(e));
     events_count++;
 }
@@ -5087,7 +5127,12 @@ static void client_apply(const uint8_t *data, size_t len)
             rd_get(&r, &cy, 4);
             cache_flush();
             if (!r.bad && world_paged)
+            {
+                const struct WorldPage *gone = wp_page_of_subtile((MapSubtlCoord)cx * WP_CHUNK_STL, (MapSubtlCoord)cy * WP_CHUNK_STL);
+                if (gone != NULL)
+                    world_memory_remember_page(gone->cx, gone->cy, gone->panel); /* (the minimap keeps it) */
                 wp_free(cx, cy);
+            }
             break;
         }
         case NsK_PageSetEnd:
@@ -5100,7 +5145,10 @@ static void client_apply(const uint8_t *data, size_t len)
             {
                 struct WorldPage *next = pg->next;
                 if (pg->wanted_turn != keyframe_pass)
+                {
+                    world_memory_remember_page(pg->cx, pg->cy, pg->panel); /* (the minimap keeps it) */
                     wp_free(pg->cx, pg->cy);
+                }
                 pg = next;
             }
             break;
@@ -5220,7 +5268,8 @@ TbBool netstate_client_apply_next(void)
         static uint32_t applied, out_of_step;
         if ((h.flags & NsF_Keyframe) == 0)
         {
-            if (client_has_keyframe && (h.turn != last_applied + 1))
+            /* (a record after a batch follows turns that weren't sent: a built-in server fast-forwarding) */
+            if (client_has_keyframe && (h.turn != last_applied + 1) && !((h.flags & NsF_Batch) && (h.turn > last_applied)))
             {
                 out_of_step++;
                 if (out_of_step <= 5)
@@ -5392,6 +5441,16 @@ static void client_play_events(struct NsReader *r)
             if (netstate_event_log_on())
                 SYNCLOG("Event test: creature sound kind %d, sample %d, thing %d (%s)%s", (int)e.snd_kind, (int)e.smptbl_idx,
                     (int)e.thing_idx, here ? "here" : "not here: at its place", played ? "" : ", already playing");
+            break;
+        }
+        case NsE_Intimidate:
+        {
+            struct NsEvIntimidate e;
+            if (!rd_get(r, &e, sizeof(e)))
+                return;
+            world_intimidate_show(e.thing_idx, e.owner, e.x, e.y, e.z);
+            if (netstate_event_log_on())
+                SYNCLOG("Event test: Intimidation by thing %d", (int)e.thing_idx);
             break;
         }
         case NsE_PlayerMessageFar:

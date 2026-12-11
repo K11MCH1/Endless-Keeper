@@ -39,10 +39,12 @@ struct CreatureControl;
 
 // Camera constants; zoom max is zoomed in (everything large), zoom min is zoomed out (everything small)
 #define CAMERA_ZOOM_MAX 12000
-#define CAMERA_ZOOM_MIN 520 // Originally 4100, adjusted for view distance
+#define CAMERA_ZOOM_MIN 260 // Originally 4100, adjusted for view distance; Endless Keeper: MAX_ZOOM_DISTANCE 200 (2026-12-11)
+#define CAMERA_ZOOM_AT_100 520 // MAX_ZOOM_DISTANCE 100 (the farthest before 2026-12-11)
 #define FRONTVIEW_CAMERA_ZOOM_MAX 65536
-#define FRONTVIEW_CAMERA_ZOOM_MIN 3000 // Originally 16384, adjusted for view distance
-#define MINMAX_LENGTH 512 // Originally 64, adjusted for view distance
+#define FRONTVIEW_CAMERA_ZOOM_MIN 1500 // Originally 16384, adjusted for view distance; MAX_ZOOM_DISTANCE 200
+#define FRONTVIEW_CAMERA_ZOOM_AT_100 3000
+#define MINMAX_LENGTH 1024 // Originally 64, adjusted for view distance; 1024 since 2026-12-11: MAX_ZOOM_DISTANCE=200 on a wide screen needs ~360 cells each way (512 drew a square, the sides left as the screen's background)
 #define MINMAX_ALMOST_HALF ((MINMAX_LENGTH/2)-1)
 #define CAMERA_TILT_DEFAULT -266
 #define CAMERA_TILT_MIN -350

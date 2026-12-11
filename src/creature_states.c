@@ -19,6 +19,7 @@
 #include "pre_inc.h"
 #include "creature_states.h"
 #include "globals.h"
+#include "world_imp_heal.h"
 #include "world_boss.h"
 #include "world_rivals.h"
 
@@ -1616,6 +1617,11 @@ short creature_being_dropped(struct Thing *creatng)
     // TODO CREATURE_JOBS it would be great if these jobs were also returned by get_job_for_subtile()
     if (!creature_under_spell_effect(creatng, CSAfF_Chicken))
     {
+        if (world_imp_heal_on_drop(creatng))
+        {
+            cctrl->creature_control_flags &= ~CCFlg_NoCompControl;
+            return CrStRet_ResetOk; /* endless worlds: a hurt Imp dropped at its Heart heals there (world_imp_heal.c) */
+        }
         // Special tasks for diggers
         if (thing_is_creature_digger(creatng))
         {
@@ -5701,6 +5707,10 @@ void process_person_moods_and_needs(struct Thing *thing)
         return; /* endless: at a World Boss fight no hunger, no starving, no needs (the user, 2026-11-29) */
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+    if (world_imp_heal_needs(thing))
+    {
+        return; /* endless worlds: a hurt Imp leaves its work to heal at its Heart (world_imp_heal.c) */
+    }
     /* endless worlds: while its keeper's Soul Container is carried the creatures stay with it: they don't get hungry,
        starve or go off to eat until it is home (the user, 2026-11-28: starvation took them away from the migrating Heart) */
     const TbBool migrating = (world_migrate_state(thing->owner) != WMig_None);

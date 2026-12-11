@@ -17,6 +17,8 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "builtin_server.h"
+long world_day_number(void); /* world_daynight.h: the day the dial shows (its header clashes with this file's) */
+TbBool world_is_day(void);
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +68,8 @@ TbBool builtin_server_cfg = true;
 #define BS_LOG_FILE "keeperfx_builtin.log"
 #define BS_START_MS 90000   /* a new world's first ground takes a few seconds; a big save more */
 #define BS_OWNER_WAIT_MS 60000
+#define BS_END_WAIT_MS 90000  /* the last world's server saving a big world before the next one starts (it was 10 s and
+                                 a server still saving was ended unsaved) */
 
 enum BsState { BsS_None = 0, BsS_Starting, BsS_Joining, BsS_Failed };
 
@@ -132,8 +136,14 @@ TbBool builtin_server_direct_log_on(void)
 
 TbBool builtin_server_direct(void)
 {
-    /* (an Online world runs on its server's own clock: the others' turns don't wait for its owner's input) */
-    return builtin_server_playing() && direct_enabled() && (G.online == 0);
+    /* (an Online world runs on its server's own clock: the others' turns don't wait for its owner's input; so does a
+       world its owner fast-forwards: it runs as fast as it can and sends some of its turns, builtin_server_child_batches) */
+    const TbBool on = builtin_server_playing() && direct_enabled() && (G.online == 0) && (local_state.fast_forward == 0);
+    static TbBool was_on = false;
+    if (on != was_on)
+        direct.awaiting = false; /* (the path starts or ends: the next input goes at once, not on the resend's clock) */
+    was_on = on;
+    return on;
 }
 
 TbBool builtin_server_direct_input_due(TbClockMSec now)
@@ -308,7 +318,7 @@ TbBool builtin_server_start(const char *seed, int load_slot)
 {
     lag_watch_memory_mark("the game, before its built-in server starts");
     if (G.proc != NULL)
-        builtin_server_wait_end(10000);
+        builtin_server_wait_end(BS_END_WAIT_MS); /* (the last world's server is still saving: it is waited for) */
     char exe[1024];
     if (!own_exe_path(exe, sizeof(exe)))
     {
@@ -956,6 +966,16 @@ static void online_turn(void)
 #define BS_PAUSE_MARK "\x01PZ"
 static struct { TbBool told; TbBool paused; } server_pause;
 
+/** While its owner fast-forwards (offline), the built-in server sends its owner's game a turn about every 50 ms, not
+ *  every turn: what changed meanwhile goes with it (net_state.c). Packing and sending a grown world's turn took longer
+ *  than the turn itself (about 6 ms against 4.4 in a player's day-38 world), so x512 ran at about x4, and the day dial
+ *  and the day count crawled; with the world in the game, as before 2026-12-07, the same world ran at about x12
+ *  (2026-12-11). Its own clock runs then, not the direct path (builtin_server_child_clock). */
+TbBool builtin_server_child_batches(void)
+{
+    return C.on && !online.on && (local_state.fast_forward > 0);
+}
+
 void builtin_server_pause_changed(TbBool paused)
 {
     if (!network_is_active() || netstate_is_client() || !netstate_thin_mode()) /* mp: net */
@@ -1059,8 +1079,9 @@ void builtin_server_test_frame(void)
     static unsigned long at_before = 0;
     static GameTurn turn_before = 0;
     if (on < 0) {
+        /* (=1: x2; =2..9: the speed key pressed that many times, x4 to x512: 2026-12-11, Fast Forward's top speeds) */
         const char *v = getenv("KFX_BUILTIN_TEST");
-        on = ((v != NULL) && (v[0] == '1')) ? 1 : 0;
+        on = ((v != NULL) && (v[0] >= '1') && (v[0] <= '9')) ? (v[0] - '0') : 0;
     }
     if (!on || (step >= 5))
         return;
@@ -1078,17 +1099,19 @@ void builtin_server_test_frame(void)
         return;
     const double secs = (now - at_before) / 1000.0;
     JUSTMSG("Built-in server test: step %d at %.1f s: turn %lu, %.1f turns a second since the step before, paused %d, "
-        "speed x%d, built-in %d", step, (now - t0) / 1000.0, (unsigned long)game.play_gameturn,
+        "speed x%d, built-in %d; the dial: %s %ld", step, (now - t0) / 1000.0, (unsigned long)game.play_gameturn,
         (secs > 0) ? (double)(game.play_gameturn - turn_before) / secs : 0.0, (int)((game.operation_flags & GOF_Paused) != 0),
-        local_state.fast_forward, (int)builtin_server_playing());
+        local_state.fast_forward, (int)builtin_server_playing(), world_is_day() ? "Day" : "Night", world_day_number());
     at_before = now;
     turn_before = game.play_gameturn;
     switch (step) {
     case 0:
-        front_input_change_speed(1);
+        for (int i = 0; i < on; i++)
+            front_input_change_speed(1);
         break;
     case 1:
-        front_input_change_speed(-1);
+        for (int i = 0; i < on; i++)
+            front_input_change_speed(-1);
         break;
     case 2:
     case 3:
@@ -1111,6 +1134,8 @@ void builtin_server_child_clock(void)
        one has come, and not before; until then, and when stopping, the server's own clock */
     if (!C.on || (C.owner < 0) || C.stopping || !direct_enabled() || online.on || !netstate_server_input_seen((NetUserId)C.owner))
         return;
+    if (local_state.fast_forward > 0)
+        return; /* (fast-forwarding: its own clock, as fast as it can; builtin_server_child_batches) */
     static TbBool told = false;
     if (!told)
     {
@@ -1218,4 +1243,12 @@ void builtin_server_child_turn(void)
     }
     if (!user_present((NetUserId)C.owner))
         stop("its owner left");
+    else if (!network_user_active((NetUserId)C.owner))
+    {
+        /* its owner's game has gone from the network, but the world hasn't heard it yet: a leave is heard in a game
+           turn, and a world paused when its owner quit (the Game Menu pauses it) played none, so it never saved nor
+           stopped, and the game ended it unsaved 10 s into its next Play or Continue (a player's lost worlds,
+           2026-12-11) */
+        stop("its owner's game left (the world paused)");
+    }
 }

@@ -1508,6 +1508,30 @@ static TbBool wrl_levels_for(PlayerNumber p)
     return world_player_is_human(p) || player_is_keeper(p);
 }
 
+/** An enemy keeper's rooms, spells, traps and doors (the user, 2026-12-11): each it has at least at the level the human
+ *  keeper h has it, plus all_levels (its circle's), plus grow_levels for its Training Room, spells and traps (its days
+ *  since they met); never above the entry's top, never lowered. How many entries were raised. */
+int world_progress_keeper_raise(PlayerNumber c, PlayerNumber h, int all_levels, int grow_levels)
+{
+    if (!world_progress_active() || !wrl_levels_for(c) || world_player_is_human(c))
+        return 0;
+    int raised = 0;
+    for (int r = 0; r < WRL_ROOMS; r++)
+    {
+        if ((r == WRL_LAVA_ENTRY) || !wrl_owned(c, r))
+            continue;
+        const int grow = ((r == WRL_TRAINING_ENTRY) || WRL_IS_POWER(r) || WRL_IS_TRAP(r)) ? grow_levels : 0;
+        const int base = ((h >= 0) && (h < PLAYERS_MAX) && wrl_owned(h, r)) ? wrl_level(h, r) : 1;
+        const int want = min(wrl_top_of(r), base + max(0, all_levels) + max(0, grow));
+        if (wrl_level(c, r) >= want)
+            continue;
+        game.world_room_level[c][r] = (uint8_t)want;
+        wrl_set_bar(c, r, 0);
+        raised++;
+    }
+    return raised;
+}
+
 TbBool world_level_set_focus(PlayerNumber p, int entry)
 {
     if (!world_mode_active() || !wrl_levels_for(p) || (entry < 0) || (entry >= WRL_FIRST_TRAP) || !wrl_owned(p, entry) ||

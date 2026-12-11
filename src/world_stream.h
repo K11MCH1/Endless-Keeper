@@ -327,6 +327,8 @@ int world_peek_warm(MapSlabCoord x1, MapSlabCoord y1, MapSlabCoord x2, MapSlabCo
 /** Minimap: the panel colour code of an engine subtile outside the loaded window (or in the frame), from
  *  the map memory. 0 (unexplored) when nothing is remembered. Never generates or loads anything. */
 unsigned short world_minimap_code(MapSubtlCoord stl_x, MapSubtlCoord stl_y);
+/** A joined machine: a page its server stops sending, kept on the minimap (its colour codes). */
+void world_memory_remember_page(int32_t pcx, int32_t pcy, const unsigned short *panel);
 
 /** Full-screen (parchment) map: it shows a game-map-sized view of the world that can be scrolled beyond the
  *  loaded window; outside the window it draws the map memory. These are local view settings, not game

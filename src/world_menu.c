@@ -2019,7 +2019,7 @@ void world_autosave_finish(void)
     world_autosave_poll();
 }
 
-/** May this autosave be written on its own thread? Only the dawn's: the others come as the world or the game ends,
+/** May this autosave be written on its own thread? Only the dawn's and the timed one's: the others come as the world or the game ends,
  *  or at an admin's word, and are done when the call returns. KFX_SAVE_SYNC=1 writes every save in the turn, as
  *  before. */
 static TbBool wm_autosave_in_background(const char *why)
@@ -2027,7 +2027,7 @@ static TbBool wm_autosave_in_background(const char *why)
     static int sync = -1;
     if (sync < 0)
         sync = ((getenv("KFX_SAVE_SYNC") != NULL) && (atoi(getenv("KFX_SAVE_SYNC")) > 0)) ? 1 : 0;
-    return !sync && (strcmp(why, "dawn") == 0);
+    return !sync && ((strcmp(why, "dawn") == 0) || (strcmp(why, "timed") == 0));
 }
 
 /** A whole file, malloc'd (NULL: it can't be read). */

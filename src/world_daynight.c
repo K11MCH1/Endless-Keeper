@@ -33,6 +33,7 @@
 #include "world_attract.h"
 #include "world_daynight_art.h"
 #include "world_stream.h"
+#include "world_circles.h"
 #include "world_game_rules.h"
 #include "world_threat.h"
 #include "gui_draw.h"
@@ -941,7 +942,7 @@ TbBool script_support_send_tunneller_to_dungeon_heart(struct Thing *creatng, Pla
  *  level more for every DN_LEADER_DAY_STEP days (at most DN_LEADER_DAY_MAX); the others spread evenly from the upper
  *  quarter down to the army's middle level; each moved by -1, 0 or +1. (It was: the leader at the best creature + 1 +
  *  1 per 3 days, the others from just under the best down to half of it.) */
-static void dn_party_levels(struct DnRng *rng, int n, int upper, int median, long day, int *levels)
+static void dn_party_levels(struct DnRng *rng, int n, int upper, int median, long day, int circle_levels, int *levels)
 {
     levels[0] = upper + 1 + min((int)((day - 1) / DN_LEADER_DAY_STEP), DN_LEADER_DAY_MAX);
     const int m = n - 1;
@@ -950,7 +951,7 @@ static void dn_party_levels(struct DnRng *rng, int n, int upper, int median, lon
         levels[j] = (int)floor(low + (upper - low) * (double)(m - j) / (double)((m > 1) ? m - 1 : 1) + 0.5);
     for (int j = 0; j < n; j++)
     {
-        levels[j] += (int)dn_rand(rng, 3) - 1;
+        levels[j] += (int)dn_rand(rng, 3) - 1 + circle_levels; /* (the circles breached, DN_CIRCLE_STEP) */
         if (levels[j] < 1)
             levels[j] = 1;
         if (levels[j] > DN_LEVEL_CAP)
@@ -2529,13 +2530,31 @@ static int dn_creature_cap(PlayerNumber plyr_idx)
     return dungeon_invalid(dungeon) ? DN_CAP_BASE : (int)dungeon->max_creatures_attracted;
 }
 
+/* The circles (the user, 2026-12-11: "a modifier that increases the modifiers that handles the budget and level of
+   the raids and sieges. Each time Player or Keeper breaches a circle ... the difficulty increases"): each circle the
+   raided keeper has breached beyond the first adds DN_CIRCLE_STEP to the budget, and every DN_CIRCLE_LEVEL_EVERY of
+   them a level to every hero (the Siege's Avatar too). A computer keeper counts the circle its Heart is in as
+   breached. The first circle: as before; the ninth: budget x1.8, heroes +4 levels. */
+#define DN_CIRCLE_STEP 0.10
+#define DN_CIRCLE_LEVEL_EVERY 2
+
+static int dn_circle(PlayerNumber plyr_idx)
+{
+    int c = world_circles_breached(plyr_idx);
+    const struct Thing *heartng = find_players_dungeon_heart(plyr_idx);
+    if (thing_exists(heartng))
+        c = max(c, world_circle_at_engine_slab(subtile_slab(heartng->mappos.x.stl.num), subtile_slab(heartng->mappos.y.stl.num)));
+    return max(1, c);
+}
+
 /** A raid's budget (the threat budget, 2026-11-18): the whole army's fighting power (not its best creature) x the curve
- *  of the dungeon's own days x the adjustment from the last raids x the creature cap's modifier, then the Pentagram's
- *  nodes. A Siege has the same. */
+ *  of the dungeon's own days x the adjustment from the last raids x the creature cap's modifier x the circles', then
+ *  the Pentagram's nodes. A Siege has the same. */
 struct DnBudget {
     struct WorldArmy army;          /* the keeper's own army */
-    double power, curve, adjust, cap_mod, budget;
+    double power, curve, adjust, cap_mod, circle_mod, budget;
     int upper, median, cap;
+    int circle, circle_levels;      /* the circle breached; the levels it adds to every hero */
     long sday;
     TbBool pair;
 };
@@ -2548,6 +2567,7 @@ static void dn_budget(PlayerNumber plyr_idx, struct DnBudget *b)
     b->upper = b->army.upper;
     b->median = b->army.median;
     b->cap = dn_creature_cap(plyr_idx);
+    b->circle = dn_circle(plyr_idx);
     const PlayerNumber partner = world_coop_partner(plyr_idx);
     if ((partner >= 0) && (partner < PLAYERS_COUNT) && (partner != plyr_idx) && world_coop_allies(plyr_idx, partner))
     {
@@ -2559,6 +2579,7 @@ static void dn_budget(PlayerNumber plyr_idx, struct DnBudget *b)
         b->upper = (b->upper + pa.upper + 1) / 2;
         b->median = (b->median + pa.median + 1) / 2;
         b->cap = (b->cap + dn_creature_cap(partner) + 1) / 2;
+        b->circle = max(b->circle, dn_circle(partner)); /* (the deeper of the two) */
         b->pair = true;
     }
     b->sday = world_seat_day(plyr_idx); /* the dungeon's own days */
@@ -2567,7 +2588,9 @@ static void dn_budget(PlayerNumber plyr_idx, struct DnBudget *b)
         b->curve = DN_CURVE_TOP;
     b->adjust = dn_adjust(plyr_idx);
     b->cap_mod = 1.0 + DN_CAP_STEP * (double)max(0, b->cap - DN_CAP_BASE);
-    double budget = b->power * b->curve * b->adjust * b->cap_mod;
+    b->circle_mod = 1.0 + DN_CIRCLE_STEP * (double)(b->circle - 1);
+    b->circle_levels = (b->circle - 1) / DN_CIRCLE_LEVEL_EVERY;
+    double budget = b->power * b->curve * b->adjust * b->cap_mod * b->circle_mod;
     /* endless (2026-11-27): the Pentagram. Thin the Ranks: raids sized from 95/90/85% of the army; Vigil: 25% smaller
        while the caretaker keeps the dungeon */
     budget = budget * (100 + world_pentagram_fx(plyr_idx, WFX_RAID_SIZE_PCT)) / 100.0;
@@ -2769,7 +2792,7 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
            then for variety; its heroes and levels as the army's (dn_party_levels) */
         int levels[6];
         ThingModel models[6];
-        dn_party_levels(&rng, 6, upper, median, sday, levels);
+        dn_party_levels(&rng, 6, upper, median, sday, bud.circle_levels, levels);
         models[0] = dn_model("TUNNELLER");
         for (int k = 1; k < 6; k++)
             models[k] = dn_pick_follower(&rng, &pool);
@@ -2839,9 +2862,11 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
             " %s: %s (power %.0f)", day, idx + 1, s + 1, made, (int)sx, (int)sy, dist, wg_biome_name(biome), desc, cost);
     }
     SYNCLOG("World: day %ld raid %d on player %d: army %.0f (%d creatures; levels: middle %d, upper quarter %d, best %d)%s;"
-        " the dungeon's day %ld: curve %.2f x adjustment %.2f x creature cap %d: %.2f = budget %.0f%s; %d parties, power %.0f",
+        " the dungeon's day %ld: curve %.2f x adjustment %.2f x creature cap %d: %.2f x circle %d: %.2f (+%d levels)"
+        " = budget %.0f%s; %d parties, power %.0f",
         day, idx + 1, (int)plyr_idx, army.power, army.count, army.median, army.upper, army.best,
-        pair ? ", measured with its party partner's" : "", sday, curve, adjust, bud.cap, bud.cap_mod, budget,
+        pair ? ", measured with its party partner's" : "", sday, curve, adjust, bud.cap, bud.cap_mod, bud.circle,
+        bud.circle_mod, bud.circle_levels, budget,
         capped ? " (capped: at most 25% more than the last raid)" : "", parties, spent);
     if (made_all == 0)
     {
@@ -3202,11 +3227,11 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
         dn_make_pool(tier, biome[g], bud.sday, &pool);
         while (fill[g] < start[g] + size[g])
             models[fill[g]++] = (ntest_kinds > 0) ? test_kinds[next_kind++ % ntest_kinds] : dn_pick_follower(&rng, &pool);
-        dn_party_levels(&rng, size[g], bud.upper, bud.median, bud.sday, &levels[start[g]]);
+        dn_party_levels(&rng, size[g], bud.upper, bud.median, bud.sday, bud.circle_levels, &levels[start[g]]);
     }
     /* the Avatar at the army's upper-quarter level, never lowered to fit (DN_SIEGE_BUDGET) */
     const ThingModel avatar = dn_model("AVATAR");
-    const int avatar_level = max(1, min(bud.upper, DN_LEVEL_CAP));
+    const int avatar_level = max(1, min(bud.upper + bud.circle_levels, DN_LEVEL_CAP));
     int avk = -1;
     for (int k = 0; (k < total) && (avk < 0); k++)
     {
@@ -3283,10 +3308,10 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
     }
     SYNCLOG("World: day %ld: the Siege on player %d: creature cap %d, %d heroes in %d groups (%d landings), %d landed; army"
         " %.0f (%d creatures; levels: middle %d, upper quarter %d)%s; the dungeon's day %ld: budget %.0f (a raid's %.0f:"
-        " curve %.2f x adjustment %.2f x creature cap %.2f; x %.1f for a Siege); the Siege %.0f, measured as an army%s (%d"
+        " curve %.2f x adjustment %.2f x creature cap %.2f x circle %d: %.2f, +%d levels; x %.1f for a Siege); the Siege %.0f, measured as an army%s (%d"
         " levels taken off to fit; the Avatar at level %d)", day, (int)plyr_idx, cap, total, groups, landings, made_all,
         bud.army.power, bud.army.count, bud.army.median, bud.army.upper, bud.pair ? ", measured with its party partner's" : "",
-        bud.sday, sbudget, bud.budget, bud.curve, bud.adjust, bud.cap_mod, DN_SIEGE_BUDGET, cost,
+        bud.sday, sbudget, bud.budget, bud.curve, bud.adjust, bud.cap_mod, bud.circle, bud.circle_mod, bud.circle_levels, DN_SIEGE_BUDGET, cost,
         (cost > sbudget) ? ", over it: every hero but the Avatar at level 1" : "", lowered, avatar_level);
     server_admin_log("world", "The Siege on player %d: %d heroes", (int)plyr_idx, made_all);
     if (made_all == 0)
@@ -4033,18 +4058,55 @@ TbBool world_seatdays_load(const uint8_t *buf, size_t len)
     return true;
 }
 
+/* The timed autosave (2026-12-11, the user: "Make sure the world is saved on any Exit ... forced exits etc."): every
+   5 minutes of game time since the world's last autosave, on its own thread as the dawn's. An exit saves as it goes;
+   one that ends the world's machine too (a crash, Windows shutting down) loses at most these 5 minutes. Test switch
+   KFX_WORLD_TIMEDSAVE=n: every n turns (0: never). */
+#define DN_TIMED_SAVE_TURNS (5 * 60 * 20)
+static GameTurn dn_saved_turn = 0; /* the world's last autosave (0: none since its start or load) */
+
+static GameTurnDelta dn_timed_save_turns(void)
+{
+    static long every = -2;
+    if (every == -2)
+    {
+        const char *v = getenv("KFX_WORLD_TIMEDSAVE");
+        every = (v != NULL) ? max(0L, atol(v)) : DN_TIMED_SAVE_TURNS;
+        if (v != NULL)
+            SYNCLOG("World: test switch KFX_WORLD_TIMEDSAVE=%ld", every);
+    }
+    return (GameTurnDelta)every;
+}
+
 void world_daynight_level_end(void)
 {
     dn_dawn_save = false;
+    dn_saved_turn = 0;
     world_raids_reset();
 }
 
 void world_daynight_after_turn(void)
 {
-    if (!dn_dawn_save)
+    const GameTurn now = game.play_gameturn;
+    if (dn_dawn_save)
+    {
+        dn_dawn_save = false;
+        dn_saved_turn = now;
+        world_autosave("dawn");
         return;
-    dn_dawn_save = false;
-    world_autosave("dawn");
+    }
+    const GameTurnDelta every = dn_timed_save_turns();
+    if ((every <= 0) || !world_mode_active() || world_attract_active())
+        return;
+    if ((dn_saved_turn == 0) || (dn_saved_turn > now))
+    {
+        dn_saved_turn = now; /* (the world's start or load: its 5 minutes from here) */
+        return;
+    }
+    if ((GameTurnDelta)(now - dn_saved_turn) < every)
+        return;
+    dn_saved_turn = now;
+    world_autosave("timed");
 }
 
 /** endless (2026-11-27): the Pentagram's Omen. At nightfall, tomorrow's raids for each keeper who has it (counted

@@ -99,14 +99,28 @@ static MapSlabCoord parchment_tiles_y(void)
  * on others). Local presentation only, kept while the game runs. */
 static const unsigned char pmap_zoom_levels[] = {4, 5, 6, 8, 10, 12, 16, 20, 24, 32};
 #define PMAP_ZOOM_DEFAULT 2
+/* beyond the farthest (FULL_MAP_MAX_ZOOM over 100, 2026-12-11): levels -1, -2, ... in tenths of a pixel a slab */
+static const unsigned char pmap_far_tenths[] = {36, 32, 28, 25, 22, 20};
+#define PMAP_FAR_LEVELS ((int)(sizeof(pmap_far_tenths) / sizeof(pmap_far_tenths[0])))
 static int pmap_zoom = PMAP_ZOOM_DEFAULT;
 /* The unexplored world under the full-screen map: the dark brown of the old map's marble (palette index) */
 #define PMAP_BACKGROUND 2
 
 static long pmap_block_of(int level)
 {
-    const long block = ((long)pmap_zoom_levels[level] * RendererPhysicalHeight() + 540) / 1080;
+    const long tenths = (level >= 0) ? 10L * pmap_zoom_levels[min(level, (int)(sizeof(pmap_zoom_levels) - 1))]
+        : (long)pmap_far_tenths[min(-level, PMAP_FAR_LEVELS) - 1];
+    const long block = (tenths * RendererPhysicalHeight() + 5400) / 10800;
     return max(block, 1L);
+}
+
+/** The farthest level FULL_MAP_MAX_ZOOM allows: 0 at 100, down to -PMAP_FAR_LEVELS (2 pixels a slab) at 200 */
+static int pmap_min_level(void)
+{
+    int lo = 0;
+    while ((lo > -PMAP_FAR_LEVELS) && ((long)pmap_far_tenths[-lo] * full_map_max_zoom >= 4000))
+        lo--;
+    return lo;
 }
 #define PMAP_LEVELS ((int)(sizeof(pmap_zoom_levels) / sizeof(pmap_zoom_levels[0])))
 /* A touch pinch (2026-11-19, the user: the map's pinch zoom jittered, stepping between the levels): any whole number of
@@ -114,10 +128,22 @@ static long pmap_block_of(int level)
    pixels is kept, so a slow pinch still gets there. */
 static long pmap_free_block = 0;
 static float pmap_pinch_block = 0.0f;
+/* A zoom step glides there (2026-12-11, the user: the full map's zoom should be smooth), through every whole pixel size
+   between, the world point under the pointer staying put; most of the way in a sixth of a second */
+static float pmap_glide = 0.0f;   /* the pixels a slab shown while gliding; 0: as the level (or the pinch) says */
+static long pmap_glide_x, pmap_glide_y;
+static int64_t pmap_glide_ns;
+
+static long pmap_target_block(void)
+{
+    return (pmap_free_block > 0) ? pmap_free_block : pmap_block_of(max(pmap_zoom, pmap_min_level()));
+}
 
 static long pmap_block_now(void)
 {
-    return (pmap_free_block > 0) ? pmap_free_block : pmap_block_of(pmap_zoom);
+    if (pmap_glide > 0.0f)
+        return max(1L, (long)lroundf(pmap_glide));
+    return pmap_target_block();
 }
 
 /******************************************************************************/
@@ -344,18 +370,18 @@ void parchment_zoom(int dir, long screen_x, long screen_y)
 {
     if (!world_mode_active())
         return;
-    struct TbRect area;
-    const long old_block = get_parchment_map_area_rect(&area);
-    int level = pmap_zoom;
+    const long old_block = pmap_target_block(); /* (where a glide under way is going: quick steps add up) */
+    const int lo = pmap_min_level();
+    int level = max(pmap_zoom, lo);
     long new_block;
     if (pmap_free_block > 0)
     {
         /* after a pinch: the next level beyond its size */
-        level = (dir > 0) ? -1 : PMAP_LEVELS;
+        level = (dir > 0) ? lo - 1 : PMAP_LEVELS;
         while (true)
         {
             level += (dir > 0) ? 1 : -1;
-            if ((level < 0) || (level >= PMAP_LEVELS))
+            if ((level < lo) || (level >= PMAP_LEVELS))
                 return;
             new_block = pmap_block_of(level);
             if ((dir > 0) ? (new_block > old_block) : (new_block < old_block))
@@ -366,28 +392,69 @@ void parchment_zoom(int dir, long screen_x, long screen_y)
     {
         /* the next level that changes the size (small screens round some of them to the same) */
         level += (dir > 0) ? 1 : -1;
-        if ((level < 0) || (level >= PMAP_LEVELS))
+        if ((level < lo) || (level >= PMAP_LEVELS))
             return;
         new_block = pmap_block_of(level);
     } while (new_block == old_block);
-    /* the world point under the given screen point stays there */
+    /* the shown size glides there (pmap_glide_tick), the world point under the given screen point staying there */
+    if (pmap_glide <= 0.0f)
+    {
+        pmap_glide = (float)pmap_block_now();
+        pmap_glide_ns = get_time_tick_ns();
+    }
+    pmap_glide_x = screen_x;
+    pmap_glide_y = screen_y;
+    pmap_zoom = level;
+    pmap_free_block = 0;
+}
+
+/** The view scrolled so that the world point at a screen point stays there as the pixels a slab change */
+static void pmap_keep_point(long screen_x, long screen_y, long old_block, long new_block)
+{
+    struct TbRect area;
+    get_parchment_map_area_rect(&area);
     const int64_t rx = screen_x - (area.left + area.right) / 2;
     const int64_t ry = screen_y - (area.top + area.bottom) / 2;
     const int64_t dx = rx * 256 / old_block - rx * 256 / new_block;
     const int64_t dy = ry * 256 / old_block - ry * 256 / new_block;
     if ((dx != 0) || (dy != 0))
         world_parchment_scroll_fine(dx, dy);
-    pmap_zoom = level;
-    pmap_free_block = 0;
+}
+
+/** Each frame of the full map: a glide's next step */
+static void pmap_glide_tick(void)
+{
+    if (pmap_glide <= 0.0f)
+        return;
+    const int64_t now = get_time_tick_ns();
+    const float dt = (float)(now - pmap_glide_ns) / 1e9f;
+    pmap_glide_ns = now;
+    const long old_shown = pmap_block_now();
+    const float target = (float)pmap_target_block();
+    if ((dt > 0.5f) || (target <= 0.0f))
+    {
+        pmap_glide = 0.0f; /* (the map was shut meanwhile) */
+        return;
+    }
+    /* in proportion, as quick at every size: 90 percent of the way in about 0.16 seconds */
+    const float k = 1.0f - expf(-max(dt, 0.0f) / 0.07f);
+    pmap_glide = expf(logf(pmap_glide) + (logf(target) - logf(pmap_glide)) * k);
+    if (fabsf(pmap_glide - target) < 0.3f)
+        pmap_glide = 0.0f;
+    const long new_shown = pmap_block_now();
+    if (new_shown != old_shown)
+        pmap_keep_point(pmap_glide_x, pmap_glide_y, old_shown, new_shown);
 }
 
 void parchment_pinch(float log_scale, long screen_x, long screen_y)
 {
     if (!world_mode_active())
         return;
+    if (pmap_glide > 0.0f)
+        pmap_glide = 0.0f; /* (a pinch takes over from a glide where it was going) */
     struct TbRect area;
     const long old_block = get_parchment_map_area_rect(&area);
-    const float lo = (float)pmap_block_of(0);
+    const float lo = (float)pmap_block_of(pmap_min_level());
     const float hi = (float)pmap_block_of(PMAP_LEVELS - 1);
     if ((pmap_pinch_block <= 0.0f) || (lroundf(pmap_pinch_block) != old_block))
         pmap_pinch_block = (float)old_block; /* something else zoomed meanwhile */
@@ -408,8 +475,8 @@ void parchment_pinch(float log_scale, long screen_x, long screen_y)
         world_parchment_scroll_fine(dx, dy);
     pmap_free_block = new_block;
     /* the nearest level: what the keys and the magnifier go by */
-    int best = 0;
-    for (int i = 1; i < PMAP_LEVELS; i++)
+    int best = pmap_min_level();
+    for (int i = best + 1; i < PMAP_LEVELS; i++)
         if (labs(pmap_block_of(i) - new_block) < labs(pmap_block_of(best) - new_block))
             best = i;
     pmap_zoom = best;
@@ -626,10 +693,15 @@ static TbBool parchment_point_hidden(int x, int y)
     return RendererPointInZoomBoxScreenRect(x, y);
 }
 
-static int get_overhead_mapblock_style(const struct Map* mapblk, const struct SlabMap* slb, MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx, int gui_frame, TbPixel neutral_colour)
+/* changes: set when the style can change from turn to turn by itself (a dig mark's blink, a room's or a door's highlight,
+   neutral rooms' flashing); may be NULL */
+static int get_overhead_mapblock_style(const struct Map* mapblk, const struct SlabMap* slb, MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx, int gui_frame, TbPixel neutral_colour, TbBool *changes)
 {
     PlayerNumber owner = slb->owner;
     const unsigned char mark_flags = dig_marks_display_flags(slab_subtile_center(slb_x), slab_subtile_center(slb_y), mapblk->flags); /* a thin client's own dig marks */
+    if ((changes != NULL) && (((mark_flags & (SlbAtFlg_Unexplored | SlbAtFlg_TaggedValuable)) != 0) ||
+        ((mapblk->flags & (SlbAtFlg_IsRoom | SlbAtFlg_IsDoor)) != 0)))
+        *changes = true;
     if ((((mark_flags & SlbAtFlg_Unexplored) != 0) || ((mark_flags & SlbAtFlg_TaggedValuable) != 0)) && (gui_frame >= 4)) {
         if (slb->kind == SlbT_GEMS) {
             return OMapSt_TaggedGems;
@@ -737,7 +809,7 @@ static void fill_overhead_scratch_with_parchment_background(unsigned char* omap_
     }
 }
 
-static int get_overhead_world_style(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx, int gui_frame, TbPixel neutral_colour)
+static int get_overhead_world_style(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx, int gui_frame, TbPixel neutral_colour, TbBool *changes)
 {
     /* the live map where it is loaded (the window inside its rock frame, or any loaded page); memory elsewhere */
     const TbBool live = world_paged ? (wp_page_of_slab(slb_x, slb_y) != NULL)
@@ -746,7 +818,7 @@ static int get_overhead_world_style(MapSlabCoord slb_x, MapSlabCoord slb_y, Play
     {
         const struct Map* mapblk = get_map_block_at(slab_subtile_center(slb_x), slab_subtile_center(slb_y));
         const struct SlabMap* slb = get_slabmap_block(slb_x, slb_y);
-        return get_overhead_mapblock_style(mapblk, slb, slb_x, slb_y, plyr_idx, gui_frame, neutral_colour);
+        return get_overhead_mapblock_style(mapblk, slb, slb_x, slb_y, plyr_idx, gui_frame, neutral_colour, changes);
     }
     PlayerNumber owner;
     unsigned short code = world_minimap_code(slab_subtile_center(slb_x), slab_subtile_center(slb_y));
@@ -768,7 +840,11 @@ static int get_overhead_world_style(MapSlabCoord slb_x, MapSlabCoord slb_y, Play
     {
         unsigned char color_idx = world_display_colour(owner);
         if (color_idx == PLAYER_NEUTRAL)
+        {
+            if (changes != NULL)
+                *changes = true;
             return neutral_colour;
+        }
         return player_room_colours[color_idx];
     }
     default:
@@ -867,7 +943,7 @@ void draw_overhead_map(const struct TbRect *map_area, long block_size, PlayerNum
     for (MapSlabCoord slb_y = 0; slb_y < parchment_tiles_y(); slb_y++, dstrow += block_stride) {
         const struct Map* mapblk = get_map_block_at(slab_subtile_center(0), slab_subtile_center(slb_y));
         for (MapSlabCoord slb_x = 0; slb_x < parchment_tiles_x(); slb_x++, slb++, mapblk += STL_PER_SLB) {
-            styles[slb_x] = get_overhead_mapblock_style(mapblk, slb, slb_x, slb_y, plyr_idx, gui_frame, neutral_colour);
+            styles[slb_x] = get_overhead_mapblock_style(mapblk, slb, slb_x, slb_y, plyr_idx, gui_frame, neutral_colour, NULL);
         }
         draw_overhead_style_row(dstrow, map_w, styles, parchment_tiles_x(), block_size);
     }
@@ -887,6 +963,80 @@ void draw_overhead_map(const struct TbRect *map_area, long block_size, PlayerNum
 
     KfxFree(omap_scratch);
     RendererSetDrawFlags(0);
+}
+
+/* Endless world: the full-screen map's slab styles kept from frame to frame (2026-12-11: zoomed far out it worked out
+ * over a hundred thousand slabs' styles every frame, half a million at FULL_MAP_MAX_ZOOM 200). A kept style is worked
+ * out again within PMC_SPREAD ticks of 50 ms (a dithered quarter of them a tick, so nothing sweeps across), at once
+ * when its slab comes into view; one that blinks or follows the highlight every frame. Indexed by the world slab
+ * (a ring as wide and high as the view needs), each cell tagged with the rest of its slab's place. */
+#define PMC_TICK_NS 50000000LL
+#define PMC_SPREAD 4
+#define PMC_NONE INT16_MIN
+struct PmapCacheCell {
+    int16_t style;
+    uint16_t tick;
+    uint16_t tag_x, tag_y;
+};
+static struct PmapCacheCell *pmc_cells;
+static int pmc_wbits, pmc_hbits;
+static int64_t pmc_last_ns;
+static PlayerNumber pmc_player = -1;
+
+static void pmc_prepare(MapSlabCoord tiles_x, MapSlabCoord tiles_y, PlayerNumber plyr_idx, int64_t now)
+{
+    int wb = 6, hb = 6;
+    while ((1L << wb) < (long)tiles_x + 2)
+        wb++;
+    while ((1L << hb) < (long)tiles_y + 2)
+        hb++;
+    /* (shut a while, another player, or the slabs' world places moved: everything again) */
+    static int64_t origin_x, origin_y;
+    int64_t ox, oy;
+    world_slab_to_world(0, 0, &ox, &oy);
+    TbBool clear = (now - pmc_last_ns > 500000000LL) || (plyr_idx != pmc_player) || (ox != origin_x) || (oy != origin_y);
+    origin_x = ox;
+    origin_y = oy;
+    pmc_last_ns = now;
+    pmc_player = plyr_idx;
+    if ((pmc_cells == NULL) || (wb > pmc_wbits) || (hb > pmc_hbits))
+    {
+        KfxFree(pmc_cells);
+        pmc_wbits = max(wb, pmc_wbits);
+        pmc_hbits = max(hb, pmc_hbits);
+        pmc_cells = (struct PmapCacheCell *)KfxAlloc(sizeof(struct PmapCacheCell) << (pmc_wbits + pmc_hbits));
+        clear = true;
+    }
+    if (clear && (pmc_cells != NULL))
+    {
+        const size_t n = (size_t)1 << (pmc_wbits + pmc_hbits);
+        for (size_t i = 0; i < n; i++)
+            pmc_cells[i].style = PMC_NONE;
+    }
+}
+
+static int pmc_style(MapSlabCoord sx, MapSlabCoord sy, PlayerNumber plyr_idx, int gui_frame, TbPixel neutral_colour,
+    uint16_t tick)
+{
+    if (pmc_cells == NULL)
+        return get_overhead_world_style(sx, sy, plyr_idx, gui_frame, neutral_colour, NULL);
+    struct PmapCacheCell *c = &pmc_cells[((size_t)((uint32_t)sy & ((1u << pmc_hbits) - 1)) << pmc_wbits)
+        | (size_t)((uint32_t)sx & ((1u << pmc_wbits) - 1))];
+    const uint16_t tag_x = (uint16_t)((uint32_t)sx >> pmc_wbits), tag_y = (uint16_t)((uint32_t)sy >> pmc_hbits);
+    if ((c->style != PMC_NONE) && (c->tag_x == tag_x) && (c->tag_y == tag_y))
+    {
+        const uint16_t age = (uint16_t)(tick - c->tick);
+        const unsigned phase = ((uint32_t)sx * 7u + (uint32_t)sy * 13u) & (PMC_SPREAD - 1);
+        if ((age == 0) || ((age < PMC_SPREAD) && (phase != (tick & (PMC_SPREAD - 1)))))
+            return c->style;
+    }
+    TbBool changes = false;
+    const int style = get_overhead_world_style(sx, sy, plyr_idx, gui_frame, neutral_colour, &changes);
+    c->style = changes ? PMC_NONE : (int16_t)style;
+    c->tick = tick;
+    c->tag_x = tag_x;
+    c->tag_y = tag_y;
+    return style;
 }
 
 /** Endless world: the full-screen map. The slabs are drawn into a buffer a little larger than the screen (whole
@@ -928,9 +1078,11 @@ static void draw_overhead_world_map(const struct TbRect *map_area, long block_si
     GameTurn turn = get_gameturn();
     int gui_frame = (turn / gui_blink_rate) & 7;
     TbPixel neutral_colour = player_room_colours[(turn / neutral_flash_rate) & 3];
+    pmc_prepare(tiles_x, tiles_y, plyr_idx, draw_start);
+    const uint16_t pmc_tick = (uint16_t)(draw_start / PMC_TICK_NS);
     for (MapSlabCoord ty = 0; ty < tiles_y; ty++) {
         for (MapSlabCoord tx = 0; tx < tiles_x; tx++) {
-            styles[tx] = get_overhead_world_style(view_x + tx, view_y + ty, plyr_idx, gui_frame, neutral_colour);
+            styles[tx] = pmc_style(view_x + tx, view_y + ty, plyr_idx, gui_frame, neutral_colour, pmc_tick);
         }
         draw_overhead_style_row(omap_scratch + (size_t)ty * block_size * buf_w, buf_w, styles, tiles_x, block_size);
     }
@@ -942,8 +1094,9 @@ static void draw_overhead_world_map(const struct TbRect *map_area, long block_si
     {
         const int gx = (int)tiles_x / CIRCLE_GRID + 2, gy = (int)tiles_y / CIRCLE_GRID + 2;
         float *dist = (float *)KfxAlloc(sizeof(float) * (size_t)gx * (size_t)gy);
+        int *gcircle = (int *)KfxAlloc(sizeof(int) * (size_t)gx * (size_t)gy);
         signed char *above = (signed char *)KfxAlloc((size_t)tiles_x);
-        if ((dist != NULL) && (above != NULL))
+        if ((dist != NULL) && (gcircle != NULL) && (above != NULL))
         {
             for (int j = 0; j < gy; j++)
                 for (int i = 0; i < gx; i++)
@@ -951,6 +1104,7 @@ static void draw_overhead_world_map(const struct TbRect *map_area, long block_si
                     int64_t wx, wy;
                     world_slab_to_world(view_x + i * CIRCLE_GRID, view_y + j * CIRCLE_GRID, &wx, &wy);
                     dist[j * gx + i] = (float)world_circles_distance(wx, wy); /* (with the circles' test hook too) */
+                    gcircle[j * gx + i] = world_circle_of_distance(dist[j * gx + i]);
                 }
             const TbPixel line_col = colours[9][3][2];
             const MapSlabCoord mid_y = tiles_y / 2;
@@ -963,10 +1117,16 @@ static void draw_overhead_world_map(const struct TbRect *map_area, long block_si
                 for (MapSlabCoord tx = 0; tx < tiles_x; tx++)
                 {
                     const int i = (int)tx / CIRCLE_GRID;
-                    const float fx = (float)(tx % CIRCLE_GRID) / CIRCLE_GRID;
-                    const float *g = &dist[j * gx + i];
-                    const float dd = (g[0] * (1 - fx) + g[1] * fx) * (1 - fy) + (g[gx] * (1 - fx) + g[gx + 1] * fx) * fy;
-                    const int circle = world_circle_of_distance(dd);
+                    const int *gc = &gcircle[j * gx + i];
+                    int circle = gc[0];
+                    if ((gc[1] != circle) || (gc[gx] != circle) || (gc[gx + 1] != circle))
+                    {
+                        /* (where the corners' circles differ; elsewhere the blend stays between them: their circle) */
+                        const float fx = (float)(tx % CIRCLE_GRID) / CIRCLE_GRID;
+                        const float *g = &dist[j * gx + i];
+                        const float dd = (g[0] * (1 - fx) + g[1] * fx) * (1 - fy) + (g[gx] * (1 - fx) + g[gx + 1] * fx) * fy;
+                        circle = world_circle_of_distance(dd);
+                    }
                     const TbBool edge = ((tx > 0) && (circle != left)) || ((ty > 0) && (circle != above[tx]));
                     if (edge && ((block_size > 1) || (((tx + ty) & 1) == 0)))
                         omap_scratch[(size_t)ty * block_size * buf_w + (size_t)tx * block_size] = line_col;
@@ -983,6 +1143,7 @@ static void draw_overhead_world_map(const struct TbRect *map_area, long block_si
             }
         }
         KfxFree(dist);
+        KfxFree(gcircle);
         KfxFree(above);
     }
     if (world_dark_on())
@@ -1416,6 +1577,8 @@ void draw_2d_map(void)
         render_fade_tables = pixmap.fade_tables;
     }
     struct PlayerInfo* player = get_my_player();
+    if (world_mode_active())
+        pmap_glide_tick(); /* (a zoom step gliding: this frame's size) */
     // Size of the parchment map on which we're drawing
     struct TbRect map_area;
     long block_size = get_parchment_map_area_rect(&map_area);

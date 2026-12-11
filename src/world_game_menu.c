@@ -132,6 +132,11 @@ static const struct GmChoice gm_level[] = {
     {"MEDIUM", "Medium", "Stronger."},
     {"HIGH", "High", "The strongest; costs the most."},
 };
+static const struct GmChoice gm_cores[] = {
+    {"OFF", "Off", "One core draws the view, as before."},
+    {"AUTO", "Auto", "As many cores as the view needs: more the farther out the camera is."},
+    {"FULL", "Full", "Every core the computer has."},
+};
 static const struct GmChoice gm_language[] = {
     {"ENG", "English", NULL}, {"ITA", "Italian", NULL}, {"FRE", "French", NULL}, {"SPA", "Spanish", NULL},
     {"DUT", "Dutch", NULL}, {"GER", "German", NULL}, {"POL", "Polish", NULL}, {"SWE", "Swedish", NULL},
@@ -278,9 +283,21 @@ static const struct GmOpt gm_opts[] = {
         .tip = "On: each game is recorded in the replays folder, to watch again or to find what went wrong; the oldest "
             "go as new ones come. Off: nothing is recorded."},
     {.page = GmP_Game, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "Max Zoom Distance",
-        .key = "MAX_ZOOM_DISTANCE", .def = "60", .lo = 0, .hi = 100, .step = 1,
+        .key = "MAX_ZOOM_DISTANCE", .def = "60", .lo = 0, .hi = 200, .step = 1,
         .tip = "How far out the camera may zoom (default 60). Higher shows more of the map at once, with everything "
             "smaller; 0 keeps the camera close."},
+    {.page = GmP_Game, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "Full Map Max Zoom Distance",
+        .key = "FULL_MAP_MAX_ZOOM", .def = "100", .lo = 100, .hi = 200, .step = 1,
+        .tip = "How far out the full map may zoom (default 100). 200 shows twice as far across, with every slab "
+            "smaller."},
+    {.page = GmP_Game, .kind = GmK_Toggle, .store = GmS_Cfg, .when = GmW_Live, .label = "Simpler Far View",
+        .key = "SIMPLE_FAR_VIEW", .def = "FALSE", .ch = GM_CH(gm_bool),
+        .tip = "On: zoomed out past 100, what lies beyond the old farthest view is drawn a slab at a time, much faster, "
+            "a little plainer. Off: every part drawn in full."},
+    {.page = GmP_Game, .kind = GmK_Choice, .store = GmS_Cfg, .when = GmW_Live, .label = "Drawing Cores",
+        .key = "RENDER_THREADS", .def = "OFF", .ch = GM_CH(gm_cores),
+        .tip = "How many of the processor's cores share the view's drawing: Off one, Auto as many as it needs, Full "
+            "all of them. Helps most when zoomed far out."},
     {.page = GmP_Game, .kind = GmK_Number, .store = GmS_Cfg, .when = GmW_World, .label = "Gameturns Per Second",
         .key = "TURNS_PER_SECOND", .def = "20", .lo = 1, .hi = 200,
         .tip = "The game's speed: how many turns it plays each second (default 20). Higher makes everything happen "
@@ -291,6 +308,14 @@ static const struct GmOpt gm_opts[] = {
         .tip = "On: every trap and door you have unlocked can be placed for its price in gold; the Workshop then builds "
             "its box and an Imp brings it. Off: the Workshop makes boxes ahead and you place the ones it has made, as "
             "in KeeperFX. In a network game the host's choice counts."},
+    {.page = GmP_Game, .kind = GmK_Toggle, .store = GmS_Cfg, .when = GmW_Live, .label = "Automatically Enable Flee",
+        .key = "FLEE_BUTTON_DEFAULT", .def = "FALSE", .ch = GM_CH(gm_bool),
+        .tip = "On: a new dungeon starts with Flee on, so hurt creatures run from fights to heal. The Flee button on the "
+            "Information tab turns it on and off in the game."},
+    {.page = GmP_Game, .kind = GmK_Toggle, .store = GmS_Cfg, .when = GmW_Live, .label = "Automatically Enable Imprison",
+        .key = "IMPRISON_BUTTON_DEFAULT", .def = "FALSE", .ch = GM_CH(gm_bool),
+        .tip = "On: a new dungeon starts with Imprison on, so your creatures knock out enemies and take them to your "
+            "Prison. The Imprison button on the Information tab turns it on and off in the game."},
     {.page = GmP_Game, .kind = GmK_Choice, .store = GmS_Cfg, .when = GmW_World, .label = "Virtue Notices",
         .key = "VIRTUE_NOTICES", .def = "TEXT", .ch = GM_CH(gm_virtue),
         .tip = "How you hear that a creature has earned a virtue. In a network game the host's choice counts."},

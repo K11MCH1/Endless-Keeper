@@ -682,12 +682,27 @@ static int s_current_sprite_owner         = -1;
 static int s_current_sprite_wants_outline =  0;
 
 static float s_current_sprite_light[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+static float s_current_sprite_glow[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
 void RendererSetCurrentSpriteContext(int player_idx, int wants_outline)
 {
     s_current_sprite_owner         = player_idx;
     s_current_sprite_wants_outline = wants_outline;
     s_current_sprite_light[0] = s_current_sprite_light[1] = s_current_sprite_light[2] = s_current_sprite_light[3] = 0.0f;
+    s_current_sprite_glow[0] = s_current_sprite_glow[1] = s_current_sprite_glow[2] = s_current_sprite_glow[3] = 0.0f;
+}
+
+void RendererSetCurrentSpriteGlow(float r, float g, float b, float a)
+{
+    s_current_sprite_glow[0] = r;
+    s_current_sprite_glow[1] = g;
+    s_current_sprite_glow[2] = b;
+    s_current_sprite_glow[3] = a;
+}
+
+void RendererGetCurrentSpriteGlow(float out[4])
+{
+    memcpy(out, s_current_sprite_glow, sizeof(s_current_sprite_glow));
 }
 
 void RendererSetCurrentSpriteLight(float x, float y, float z, float strength)

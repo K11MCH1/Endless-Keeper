@@ -46,6 +46,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_siege_roles.h"
+#include "world_intimidate.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,6 +106,19 @@ static int wsr_lines;
 struct WsrPending { ThingIndex target; int8_t spell; GameTurn until; };
 static struct WsrPending wsr_pending[WSR_PENDING];
 
+/* Enemy keepers' creatures have roles too (the user, 2026-12-11: "Implement the "Roles" system from the World Boss
+   Event to the Enemy Keeper. Their creatures receive a random role where applicable, same way as the Sieges do"): a
+   computer keeper's creature (not its Imps) gets one at random among those it fits, once, soon after it joins
+   (wsr_keeper_scan); it keeps it while a computer keeper owns it (a creature the player takes loses it). */
+#define WSR_KEEPER_SCAN 32 /* turns between looks for a keeper's creatures without a role */
+
+static TbBool wsr_role_owner(PlayerNumber o)
+{
+    if (o == PLAYER_GOOD)
+        return true;
+    return world_mode_active() && (o >= 0) && (o < PLAYERS_COUNT) && !world_player_is_human(o) && world_player_is_keeper(o);
+}
+
 const char *world_siege_role_name(int role)
 {
     return ((role >= 0) && (role < WSR_COUNT)) ? wsr_names[role] : wsr_names[0];
@@ -145,7 +159,7 @@ static void wsr_set(const struct Thing *thing, int role)
 
 int world_siege_role_of(const struct Thing *thing)
 {
-    if ((wsr_tab == NULL) || (thing == NULL) || (thing->class_id != TCls_Creature) || (thing->owner != PLAYER_GOOD) ||
+    if ((wsr_tab == NULL) || (thing == NULL) || (thing->class_id != TCls_Creature) || !wsr_role_owner(thing->owner) ||
         (thing->index <= 0) || (thing->index >= wsr_tab_n))
         return WSR_None;
     const struct WsrEntry *e = &wsr_tab[thing->index];
@@ -242,6 +256,8 @@ static unsigned wsr_fits(const struct Thing *thing)
     const TbBool far = wsr_has_far_attack(thing, NULL);
     if (creature_has_melee_attack(thing) && !far)
         fits |= (1u << WSR_Close) | (1u << WSR_Tank);
+    if (world_intimidate_kind(thing))
+        fits |= 1u << WSR_Tank; /* Intimidation is the Tank's (world_intimidate.c, 2026-12-11) */
     if (far)
         fits |= 1u << WSR_Ranged;
     if (wsr_has_spell(thing, WSS_SPEED) || wsr_has_spell(thing, WSS_ARMOUR) || wsr_has_spell(thing, WSS_REBOUND))
@@ -538,8 +554,50 @@ TbBool world_siege_role_cast(struct Thing *caster, ThingIndex target_idx, SpellK
     return true;
 }
 
+/** A computer keeper's creatures without a role get one (as a Siege's heroes). */
+static void wsr_keeper_scan(void)
+{
+    if (!wsr_table())
+        return;
+    int n = 0, by_role[WSR_COUNT] = {0};
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = slist->index; (i > 0) && (guard++ <= (long)THINGS_COUNT);)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t))
+            break;
+        i = t->next_of_class;
+        if ((t->owner == PLAYER_GOOD) || !wsr_role_owner(t->owner) || thing_is_creature_digger(t) ||
+            creature_is_dying(t) || creature_is_kept_in_custody(t) || (world_siege_role_of(t) != WSR_None))
+            continue;
+        const unsigned fits = wsr_fits(t);
+        int choices[WSR_COUNT], nc = 0;
+        for (int r = WSR_Close; r < WSR_COUNT; r++)
+            if ((fits & (1u << r)) != 0)
+                choices[nc++] = r;
+        const uint64_t z = wsr_mix(world_seed() ^ ((uint64_t)(uint32_t)t->creation_turn << 20) ^
+            ((uint64_t)(t->owner + 1) << 52) ^ (uint64_t)t->index ^ 0x4B52201EULL);
+        const int role = choices[z % (uint64_t)nc];
+        wsr_set(t, role);
+        wsr_stats.given[role]++;
+        by_role[role]++;
+        n++;
+    }
+    static int said;
+    if ((n > 0) && (said < 200))
+    {
+        said++;
+        SYNCLOG("World: roles for %d of the computer keepers' creatures: Close Combat %d, Ranged Combat %d, Tank %d,"
+            " Support %d, Healer %d", n, by_role[WSR_Close], by_role[WSR_Ranged], by_role[WSR_Tank], by_role[WSR_Support],
+            by_role[WSR_Healer]);
+    }
+}
+
 void world_siege_roles_turn(void)
 {
+    if (world_mode_active() && ((game.play_gameturn % WSR_KEEPER_SCAN) == 7))
+        wsr_keeper_scan();
     if ((wsr_tab == NULL) || (wsr_live_n == 0) || !world_mode_active())
         return;
     const GameTurn now = game.play_gameturn;
@@ -579,7 +637,7 @@ uint8_t world_siege_role_freeze(const struct Thing *thing)
 
 void world_siege_role_thaw(struct Thing *thing, uint8_t role)
 {
-    if ((role > WSR_None) && (role < WSR_COUNT) && (thing != NULL) && (thing->owner == PLAYER_GOOD))
+    if ((role > WSR_None) && (role < WSR_COUNT) && (thing != NULL) && wsr_role_owner(thing->owner))
         wsr_set(thing, role);
 }
 
@@ -628,6 +686,7 @@ void world_siege_roles_save(uint8_t *buf)
 TbBool world_siege_roles_load(const uint8_t *buf, size_t len)
 {
     world_siege_roles_reset();
+    world_intimidate_reset();
     if (len < 4)
         return (len == 0);
     uint32_t n;
@@ -661,7 +720,7 @@ TbBool world_siege_roles_load(const uint8_t *buf, size_t len)
         }
         wsr_live[wsr_live_n++] = (ThingIndex)idx;
     }
-    SYNCLOG("World: %lu Siege heroes' roles loaded", (unsigned long)n);
+    SYNCLOG("World: %lu roles loaded (Siege heroes, computer keepers' creatures)", (unsigned long)n);
     return true;
 }
 

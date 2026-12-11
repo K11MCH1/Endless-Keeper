@@ -114,6 +114,7 @@ const short pixels_needed[] = {
 int32_t activity_list[4 * CREATURE_TAB_ROWS_MAX];
 int creature_tab_rows = 6; /* (endless: the modern side panel sets it each frame, world_side_panel.c sp_rows_fit) */
 int query_tab_rows = 4; /* (endless: the Information tab's keeper rows, likewise) */
+int query_tab_top = 0; /* (endless: those rows after this keeper's own scrolled by the modern side panel's bar) */
 char gui_room_type_highlighted;
 char gui_door_type_highlighted;
 char gui_trap_type_highlighted;
@@ -157,7 +158,8 @@ static PlayerNumber info_panel_pos_to_player_number(int idx)
 
     unsigned char current_players_count = 0;
 
-    idx += info_page * (max(query_tab_rows, 2) - 1); /* (a page: the rows after this keeper's own; 3 in the classic panel) */
+    idx += info_page * (max(query_tab_rows, 2) - 1) + query_tab_top; /* (a page: the rows after this keeper's own; 3 in the classic panel;
+                                                                    the modern side panel scrolls them instead, 2026-12-11) */
     for (size_t i = 0; i < PLAYERS_COUNT; i++)
     {
         if(i == my_player_number || player_is_roaming(i) || !world_player_listed(i))
@@ -2242,6 +2244,22 @@ PlayerNumber world_info_panel_player(int idx)
     return info_panel_pos_to_player_number(idx);
 }
 
+/** Endless, the modern side panel: the Information tab's rows in all (this keeper's own and one for each other keeper
+ *  info_panel_pos_to_player_number lists). */
+int world_info_panel_keepers(void)
+{
+    int n = 1;
+    for (size_t i = 0; i < PLAYERS_COUNT; i++)
+    {
+        if ((i == my_player_number) || player_is_roaming(i) || !world_player_listed(i))
+            continue;
+        struct PlayerInfo *player = get_player(i);
+        if (player_exists(player) || player_is_seat(player))
+            n++;
+    }
+    return n;
+}
+
 void gui_area_ally(struct GuiButton *gbtn)
 {
     PlayerNumber plyr_idx = info_panel_pos_to_player_number(gbtn->content.lval);
@@ -2409,6 +2427,11 @@ static unsigned char count_current_players_count()
 void maintain_player_page2(struct GuiButton *gbtn)
 {
     unsigned char current_players_count = count_current_players_count();
+    /* endless (2026-12-11): the modern side panel scrolls its keepers by a bar and has no pages; the classic one pages */
+    if (world_side_panel_on())
+        info_page = 0;
+    else
+        query_tab_top = 0;
     /* endless: a page that no longer has a keeper to show (fewer keepers, or more rows) goes back to the first */
     const int per_page = max(query_tab_rows, 2) - 1;
     if ((info_page > 0) && (current_players_count <= 1 + info_page * per_page))

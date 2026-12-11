@@ -1285,7 +1285,7 @@ static void settings_window(float w, float h)
                     ImGui::PopStyleColor();
                 }
             }
-            cfg_int(s_cfg, "Max. zoom distance\n(default = 60)", "MAX_ZOOM_DISTANCE", 60, 0, 100, true);
+            cfg_int(s_cfg, "Max. zoom distance\n(default = 60)", "MAX_ZOOM_DISTANCE", 60, 0, 200, true);
             cfg_int(s_cfg, "Gameturns per second\n(default = 20)", "TURNS_PER_SECOND", 20, 1, 200, false);
             {
                 std::vector<std::string> r = split(s_cfg.get("MAX_REPLAYS", "5 5 10"));
