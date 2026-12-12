@@ -241,7 +241,7 @@ static void cr_grow(struct CrRoad *r, long day)
     const int ri = (int)(r - cr_roads);
     if (state == 0)
     {
-        int64_t sx, sy;
+        int64_t sx = rx, sy = ry; /* (set by cr_side_region when it finds one: given a value for gcc's -Werror=maybe-uninitialized) */
         if (cr_side_region(rx, ry, hx, hy, &sx, &sy))
         {
             SYNCLOG("World: the Crusade road of the fortress at chunk (%d,%d): region (%lld,%lld) was made without an outpost;"
