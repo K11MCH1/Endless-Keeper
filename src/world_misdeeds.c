@@ -18,6 +18,7 @@
 #include "ui_front.h"
 #include "kfx/renderer/RendererManager.h"
 #include "world_misdeeds.h"
+#include "world_champion.h"
 #include "world_stream.h"
 #include "world_caretaker.h"
 #include "world_daynight.h"
@@ -96,6 +97,8 @@
 #include "world_defectors.h"
 #include "config_keeperfx.h"
 #include "world_pentagram_hooks.h"
+#include "replay_rewind.h"
+#include "map_events.h"
 #include "post_inc.h"
 
 #define MD_SAMPLE 32            /* a creature is sampled one turn in this many */
@@ -330,6 +333,9 @@ static int md_log_budget = 24; /* effect log lines per run */
 static TbBool md_jointest_client = false; /* test hook: a joined client logs the notices it gets */
 static void md_lost(struct MdRec *rec, PlayerNumber owner, ThingModel model, const char *name);
 static void md_tell(PlayerNumber plyr_idx, const char *text);
+static void md_notice(PlayerNumber plyr_idx, MapCoord x, MapCoord y, const char *text);
+#define MD_NOTES 24
+#define MD_NOTE_TEXT 128
 static void md_tell_sin(PlayerNumber plyr_idx, int sin, const char *who);
 static const char *md_called(const struct Thing *thing, char *buf, size_t size);
 static void md_log_ranks(const char *when, const struct MdRec *rec);
@@ -342,6 +348,15 @@ static struct MdRec *md_rec(int id)
     if ((id <= 0) || (id > md_top) || !md_recs[id].used)
         return NULL;
     return &md_recs[id];
+}
+
+/** A kind's name as players read it ("Warlock", "Dark Mistress"); its code name only when the game has no name for it
+ *  (2026-12-12, the user: Bad Blood's message said "your next SORCEROR inherits..."). */
+static const char *md_kind_name(ThingModel model)
+{
+    const struct CreatureModelConfig *crconf = creature_stats_get(model);
+    const char *kind = (crconf != NULL) ? get_string(crconf->namestr_idx) : NULL;
+    return ((kind != NULL) && (kind[0] != 0)) ? kind : creature_code_name(model);
 }
 
 _Static_assert(sizeof(struct MdView) <= sizeof(game.world_misdeed_view[0]), "a Misdeeds view must fit its place in the game state");
@@ -504,14 +519,15 @@ static void md_slot_start(struct MdRec *rec, int slot)
     rec->rank[slot] = 1;
 }
 
-/** A vice's strength at a rank: its base value plus a quarter of it for each rank above I. */
+/** A vice's strength at a rank: its base value plus 1 (percent) for each rank, +1 at rank I to +5 at rank V (2026-12-12,
+ *  the user: "How much stronger: +1% per rank"; it was a quarter of the base for each rank above I). */
 static int md_ranked(int base, int rank)
 {
-    return base + base * max(rank - 1, 0) / 4;
+    return base + max(rank, 0);
 }
 
 /* Territorial at a rank: the share of the hit it takes, and how near the weaker creature may be */
-#define MD_TERR_SHARE(rank) (MD_TERRITORIAL_SHARE + 5 * (max((rank), 1) - 1))
+#define MD_TERR_SHARE(rank) (MD_TERRITORIAL_SHARE + max((rank), 1)) /* (+1% a rank, 2026-12-12) */
 #define MD_TERR_REACH(rank) (MD_TERRITORIAL_SLABS + (max((rank), 1) - 1) / 2)
 /* Knows a Shortcut at a rank: how near the creatures of its group may be */
 #define MD_SHORT_REACH(rank) (MD_SHORTCUT_SLABS + max((rank), 1) - 1)
@@ -724,7 +740,9 @@ static ThingModel md_kind(const char *name)
 }
 static TbBool md_driven_by(const struct Thing *thing)
 {
-    return flag_is_set(thing->alloc_flags, TAlF_IsControlled);
+    /* Seeing Through Their Eyes (removed 2026-12-12, the user: "Milestones to remove completely"): a possessed creature is no different */
+    (void)thing;
+    return false;
 }
 static ThingIndex md_vampire_read[PLAYERS_MAX]; /* the last hero each keeper's Vampire read */
 
@@ -745,6 +763,8 @@ enum MdGift { MdG_None, MdG_Harder, MdG_Sooner, MdG_Wounded };
 /** Marching Order: the post a creature holds now (MdP_None outside a party). */
 static int md_post_now(const struct Thing *thing, const struct MdRec *rec)
 {
+    if (thing != NULL) /* Marching Order (removed 2026-12-12, the user: "Milestones to remove completely") */
+        return MdP_None;
     if ((rec == NULL) || (rec->post == MdP_None) || (rec->post >= MdP_COUNT) || !creature_is_group_member(thing))
         return MdP_None;
     return rec->post;
@@ -783,8 +803,8 @@ static void md_standard_add(struct Thing *leader, int gift)
 #define MD_RENOWN_PER_LEVEL 5
 #define MD_RENOWN_BENEATH 5
 #define MD_RENOWN_WAIT_MAX 50
-static int md_renown[PLAYERS_MAX];
-static int md_best_level[PLAYERS_MAX];
+kfx_rewindable static int md_renown[PLAYERS_MAX]; /* (rewindable: the players' games show it, the Profile's Portal Level) */
+kfx_rewindable static int md_best_level[PLAYERS_MAX];
 static int md_newcomer_level(int plyr_idx);
 
 static void md_renown_pass(void)
@@ -839,6 +859,8 @@ static const char *const md_breed_does[MdB_COUNT] = {"", "Freezes from level 1",
 
 static int md_breed_for(ThingModel model, int biome)
 {
+    if (model >= 0) /* Breeds (removed 2026-12-12, the user: "Milestones to remove completely") */
+        return MdB_None;
     const TbBool frozen = (biome == WgB_Frozen), ruins = (biome == WgB_Ruins), sand = (biome == WgB_Sandstone);
     const TbBool lava = (biome == WgB_Volcanic) || (biome == WgB_LavaOcean) || (biome == WgB_LavaRivers);
     const TbBool water = (biome == WgB_Flooded) || (biome == WgB_FloodedOcean) || (biome == WgB_FloodedRivers);
@@ -1616,7 +1638,16 @@ static void md_melt(struct MdRec *rec, struct Thing *thing)
     SYNCLOG("Misdeeds: Deadly Pairs: %s index %d of player %d melted two vices on the rack into sin %d; %d vices left",
         thing_model_name(thing), (int)thing->index, (int)thing->owner, sin, md_vice_count(rec));
     char who[48];
-    md_tell_sin(thing->owner, sin, md_called(thing, who, sizeof(who)));
+    md_called(thing, who, sizeof(who));
+    if (game.world_virtue_event && world_player_is_human(thing->owner))
+    {
+        /* (VIRTUE_NOTICES INFORMATION: the sin's name and line in one notice, 2026-12-12) */
+        char name[MD_SIN_TEXT_MAX], line[MD_SIN_TEXT_MAX], text[MD_NOTE_TEXT];
+        snprintf(text, sizeof(text), "%s's vices melted into a sin on the rack. %s: %s.", who, md_sin_text(0, sin, name),
+            md_sin_text(1, sin, line));
+        md_notice(thing->owner, thing->mappos.x.val, thing->mappos.y.val, text);
+    } else
+        md_tell_sin(thing->owner, sin, who);
 }
 
 void world_misdeeds_creature_tick(struct Thing *thing)
@@ -1830,7 +1861,7 @@ void world_misdeeds_creature_tick(struct Thing *thing)
     md_lend_lightning(thing, cctrl, rec);
     md_imp_book(thing, cctrl, rec);
     if (rec->breed != MdB_None)
-        md_breed_apply(thing, cctrl, rec); /* (after the lending: giving Lightning back recounts its abilities) */
+        rec->breed = MdB_None; /* (Breeds removed 2026-12-12: a breed from before goes) */
     /* Seeing Through Their Eyes: a possessed Fly sees other keepers' hidden traps near it */
     if (md_driven_by(thing) && (thing->model == md_kind("FLY")))
     {
@@ -1929,9 +1960,9 @@ void world_misdeeds_creature_tick(struct Thing *thing)
                 thing_model_name(thing), (int)thing->index, creature_own_name(thing), (int)thing->owner, md_vice_names[vice],
                 md_roman[r], (unsigned)(md_deeds(rec, vice) - rec->rank_base[i]));
             char text[160], who[48];
-            snprintf(text, sizeof(text), "%s's vice %s rose to rank %s.", md_called(thing, who, sizeof(who)), md_vice_names[vice],
-                md_roman[r]);
-            md_tell(thing->owner, text);
+            snprintf(text, sizeof(text), "%s's vice %s grew stronger: +%d.", md_called(thing, who, sizeof(who)),
+                md_vice_names[vice], r);
+            md_notice(thing->owner, thing->mappos.x.val, thing->mappos.y.val, text);
         }
         rec->rank[i] = (uint8_t)r;
     }
@@ -2549,6 +2580,7 @@ void world_misdeeds_thaw(struct Thing *thing, uint16_t id)
 
 void world_misdeeds_reset(void)
 {
+    world_misdeeds_notes_reset();
     free(md_recs);
     md_recs = NULL;
     md_cap = 0;
@@ -2705,6 +2737,61 @@ TbBool world_misdeeds_load(const uint8_t *buf, size_t len)
 /******************************************************************************/
 /* Unfinished Business and Bad Blood */
 
+static void md_tell(PlayerNumber plyr_idx, const char *text);
+
+/* Creature notices as Information events (2026-12-12, the user, of Loss Legacy's messages, vices melted into a sin and
+   Deeper Vices' ranks: "convert the messages into falling blue info notifications ... Make it also part of the toggle
+   that swaps between notifications and top screen messages", VIRTUE_NOTICES). The text is made where the world runs and
+   kept in a ring that the players' games get with the rest of the rewindable state; the event's target names its place.
+   With VIRTUE_NOTICES TEXT they stay messages at the top of the screen. A ring entry overwritten before the event is
+   read (MD_NOTES notices later), or an event from a loaded save, shows a plain line instead. */
+#define MD_NOTE_EVENT_MASK 0xFF000000u
+#define MD_NOTE_EVENT_BASE 0x57000000u
+/* (the ring is in struct Game - every joined game has it, whatever its platform; game is rewound with the rest) */
+#define md_notes (game.world_md_notes)
+#define md_note_serial (game.world_md_note_serial)
+
+/** A creature notice for its keeper: an Information event (VIRTUE_NOTICES INFORMATION; its eye shows x, y, or nothing
+ *  at 0, 0), else the message at the top of the screen. */
+static void md_notice(PlayerNumber plyr_idx, MapCoord x, MapCoord y, const char *text)
+{
+    if (!game.world_virtue_event || netstate_is_client() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) ||
+        !world_player_is_human(plyr_idx))
+    {
+        md_tell(plyr_idx, text);
+        return;
+    }
+    md_note_serial = (md_note_serial + 1) & 0xFFFFFFu;
+    if (md_note_serial == 0)
+        md_note_serial = 1;
+    struct WorldMdNote *n = &md_notes[md_note_serial % WORLD_MD_NOTES];
+    n->serial = md_note_serial;
+    snprintf(n->text, sizeof(n->text), "%s", text);
+    struct Event *event = event_create_event(x, y, EvKind_Information, plyr_idx, (int32_t)(MD_NOTE_EVENT_BASE | md_note_serial));
+    if (event_is_invalid(event))
+        md_tell(plyr_idx, text);
+}
+
+TbBool world_misdeeds_note_event_text(const struct Event *event, char *out, size_t len)
+{
+    if ((event == NULL) || (event->kind != EvKind_Information) || !world_mode_active() ||
+        (((uint32_t)event->target & MD_NOTE_EVENT_MASK) != MD_NOTE_EVENT_BASE))
+        return false;
+    const uint32_t serial = (uint32_t)event->target & 0xFFFFFFu;
+    const struct WorldMdNote *n = &md_notes[serial % WORLD_MD_NOTES];
+    if ((n->serial == serial) && (n->text[0] != 0))
+        snprintf(out, len, "%s", n->text);
+    else
+        snprintf(out, len, "News of one of your creatures. Its words are lost.");
+    return true;
+}
+
+void world_misdeeds_notes_reset(void)
+{
+    memset(md_notes, 0, sizeof(md_notes));
+    md_note_serial = 0;
+}
+
 static void md_tell(PlayerNumber plyr_idx, const char *text)
 {
     if (is_my_player_number(plyr_idx) && !netstate_dedicated()) /* (a dedicated server's own number is a joined player's) */
@@ -2766,8 +2853,8 @@ static void md_lost(struct MdRec *rec, PlayerNumber owner, ThingModel model, con
         creature_code_name(model), (int)owner, md_vice_names[vice], creature_code_name(model));
     char text[160];
     snprintf(text, sizeof(text), "%s is lost for good. Bad Blood: your next %s inherits %s at level 10.", name,
-        creature_code_name(model), md_vice_names[vice]);
-    md_tell(owner, text);
+        md_kind_name(model), md_vice_names[vice]);
+    md_notice(owner, 0, 0, text);
 }
 
 /** The name a creature shows to players. Only a creature its keeper renamed has one (Rename, once, from level 10),
@@ -2897,7 +2984,7 @@ void world_misdeeds_corpse_made(struct Thing *deadtng, uint16_t id)
         (long)world_day_turns());
     char text[160];
     snprintf(text, sizeof(text), "%s has Unfinished Business: bring the body to your Graveyard within a day.", body->name);
-    md_tell(body->owner, text);
+    md_notice(body->owner, deadtng->mappos.x.val, deadtng->mappos.y.val, text);
 }
 
 TbBool world_misdeeds_body_keep(const struct Thing *deadtng)
@@ -2953,8 +3040,8 @@ TbBool world_misdeeds_body_home(struct Thing *deadtng, struct Room *room)
         SYNCLOG("Misdeeds: Unfinished Business: %s (%s, level %d) of player %d is back as thing %d; %s fell to rank %s; %d vices",
             was.name, creature_code_name(was.model), was.level + 1, (int)was.owner, (int)thing->index, md_vice_names[vice],
             md_roman[rec->rank[dropped]], md_vice_count(rec));
-        snprintf(text, sizeof(text), "%s is back from the grave, but %s fell to rank %s.", was.name, md_vice_names[vice],
-            md_roman[rec->rank[dropped]]);
+        snprintf(text, sizeof(text), "%s is back from the grave, but its vice %s fell to +%d.", was.name, md_vice_names[vice],
+            (int)rec->rank[dropped]);
     } else
     {
         int gone = MdV_None;
@@ -2979,7 +3066,7 @@ TbBool world_misdeeds_body_home(struct Thing *deadtng, struct Room *room)
             rec->flags &= ~(MdF_Dying | MdF_Frozen);
             create_effect(&pos, TngEff_Explosion3, was.owner);
             delete_thing_structure(deadtng, 0);
-            md_tell(was.owner, text);
+            md_notice(was.owner, pos.x.val, pos.y.val, text);
             return true;
         }
         rec->c[MdC_Spare]++;
@@ -2991,14 +3078,16 @@ TbBool world_misdeeds_body_home(struct Thing *deadtng, struct Room *room)
     rec->flags &= ~(MdF_Dying | MdF_Frozen);
     create_effect(&pos, TngEff_Explosion3, was.owner);
     delete_thing_structure(deadtng, 0);
-    md_tell(was.owner, text);
+    md_notice(was.owner, pos.x.val, pos.y.val, text);
     return true;
 }
 
 void world_misdeeds_sacrificed(struct Thing *thing, PlayerNumber temple_owner)
 {
+    /* (2026-12-12: Past Lives' panel decides now - Reincarnate there, or a plain sacrifice; no soul waits for the
+       portal any more. A soul left waiting in an older save still returns, md_soul_returns.) */
     if ((md_top == 0) || !world_mode_active() || (thing->owner != temple_owner) || !world_player_is_human(thing->owner) ||
-        !md_soul_owner_ok(thing->owner))
+        !md_soul_owner_ok(thing->owner) || true)
         return;
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     const struct MdRec *rec = creature_control_invalid(cctrl) ? NULL : md_rec(cctrl->misdeed_id);
@@ -3108,6 +3197,21 @@ static int md_newcomer_level(int plyr_idx)
         return 1;
     const int by_renown = 1 + md_renown[plyr_idx] / MD_RENOWN_PER_LEVEL;
     return max(1, min(by_renown, md_best_level[plyr_idx] - MD_RENOWN_BENEATH));
+}
+
+/* (2026-12-12, the user: "Add a 'Portal Level' in the Player profile with an experience bar just like the Player
+   experience bar. It should also mention what Level new creatures come in.") */
+void world_misdeeds_portal_level(PlayerNumber plyr_idx, int *level, int *have, int *need, int *arrive)
+{
+    const TbBool seat = (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX);
+    /* (a joined game: from struct Game, which it gets whatever its platform) */
+    const int renown = !seat ? 0 : netstate_is_client() ? (int)game.world_md_renown[plyr_idx] : md_renown[plyr_idx];
+    const int best = !seat ? 1 : netstate_is_client() ? (int)game.world_md_best_level[plyr_idx] : md_best_level[plyr_idx];
+    const int r = max(renown, 0);
+    *level = 1 + r / MD_RENOWN_PER_LEVEL;
+    *have = r % MD_RENOWN_PER_LEVEL;
+    *need = MD_RENOWN_PER_LEVEL;
+    *arrive = !seat ? 1 : max(1, min(1 + r / MD_RENOWN_PER_LEVEL, best - MD_RENOWN_BENEATH));
 }
 
 long world_misdeeds_entrance_wait(PlayerNumber plyr_idx, long wait)
@@ -3354,10 +3458,22 @@ static void md_packet_mark(PlayerNumber plyr_idx, struct Thing *thing, int slot)
         (int)thing->index, (int)plyr_idx, slot, (rec->rack_marks & (1 << slot)) ? "marked" : "unmarked", md_bits(rec->rack_marks));
 }
 
+static void md_pl_packet(PlayerNumber p, ThingIndex idx, int choice);
+
 void world_misdeeds_packet_pick(PlayerNumber plyr_idx, ThingIndex idx, int choice)
 {
     if (!world_mode_active())
         return;
+    if (choice == 150)
+    {
+        world_champion_packet_choose(plyr_idx, idx); /* (the Keeper's Champion is named, 2026-12-12) */
+        return;
+    }
+    if (choice >= 100)
+    {
+        md_pl_packet(plyr_idx, idx, choice); /* (Past Lives' panel, 2026-12-12) */
+        return;
+    }
     struct Thing *thing = thing_get(idx);
     if ((choice >= 2) && (choice < 2 + MD_VICE_SLOTS))
     {
@@ -3372,6 +3488,7 @@ void world_misdeeds_packet_pick(PlayerNumber plyr_idx, ThingIndex idx, int choic
     }
     if ((choice >= 60) && (choice < 60 + MdP_COUNT))
     {
+        return; /* (Marching Order removed 2026-12-12) */
         struct MdRec *prec = (thing_exists(thing) && (thing->owner == plyr_idx)) ? md_peek(thing) : NULL;
         if (prec != NULL)
         {
@@ -3614,15 +3731,15 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     const TbBool pending = (rec->offer[0] != MdV_None) && (count < md_slots_for_level(world_pentagram_vice_level(thing, level)));
     const TbBool mine = is_my_player_number(thing->owner);
     md_pick_lesson = 0;
-    /* Breeds */
-    if ((rec->breed != MdB_None) && (rec->breed < MdB_COUNT) && (y + S(8) <= y_end))
+    /* Breeds (removed 2026-12-12) */
+    if (false && (rec->breed != MdB_None) && (rec->breed < MdB_COUNT) && (y + S(8) <= y_end))
     {
         snprintf(text, sizeof(text), "%s: %s", md_breed_names[rec->breed], md_breed_does[rec->breed]);
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
     }
-    /* Seeing Through Their Eyes */
-    if ((rec->driven > 0) && (y + S(8) <= y_end))
+    /* Seeing Through Their Eyes (removed 2026-12-12) */
+    if (false && (rec->driven > 0) && (y + S(8) <= y_end))
     {
         snprintf(text, sizeof(text), "Driven: %u kills while you rode it", (unsigned)rec->driven);
         md_text(x0, y, w, small_px, 1, text);
@@ -3633,15 +3750,15 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     {
         if (rec->foreign_inst != 0)
             snprintf(text, sizeof(text), "Past lives %d: once a %s; remembers %s", (int)rec->past_lives,
-                creature_code_name(rec->past_model), md_ability_name(rec->foreign_inst));
+                md_kind_name(rec->past_model), md_ability_name(rec->foreign_inst));
         else
-            snprintf(text, sizeof(text), "Past lives %d: once a %s", (int)rec->past_lives, creature_code_name(rec->past_model));
+            snprintf(text, sizeof(text), "Past lives %d: once a %s", (int)rec->past_lives, md_kind_name(rec->past_model));
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
     }
     /* Marching Order: its post (the row its keeper clicks to change it) */
     md_post_box[2] = 0;
-    if ((y + S(8) <= y_end) && (rec->post < MdP_COUNT))
+    if (false && (y + S(8) <= y_end) && (rec->post < MdP_COUNT)) /* (Marching Order removed 2026-12-12) */
     {
         if (rec->post == MdP_None)
             snprintf(text, sizeof(text), "Party post: none");
@@ -3782,7 +3899,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
         /* Deeper Vices: its rank, and how far it is towards the next one */
         const int vice = rec->vices[i];
         const int rank = max(md_slot_rank(rec, i), 1);
-        snprintf(text, sizeof(text), "%s %s", md_vice_short[vice], md_roman[rank]);
+        snprintf(text, sizeof(text), "%s +%d", md_vice_short[vice], rank); /* (+1% a rank, 2026-12-12) */
         md_text(x0, y, w, row_px, 1, text);
         if (rank < MD_RANKS)
         {
@@ -3918,6 +4035,8 @@ static int md_window_cap = 8;     /* ... the body's capitals, in pixels */
 static int md_window_pick = 30;   /* ... and the height of a pick with one line of what it does */
 static int md_test_level = 0;     /* test (KFX_WORLD_SHEETFULL): the level the window's sheet takes the creature to have */
 static char md_row_text[3][96];   /* the window's clickable rows: regimen, contract, post (drawn by their buttons) */
+static TbBool md_row_live[3];     /* ... and whether a click changes it; a row that doesn't is a button for its tooltip
+                                     alone, drawn as plain text (2026-12-12) */
 /* the window's sheet scrolls where it is higher than its room */
 static int md_sheet_scroll = 0;   /* how far it is scrolled, in pixels */
 static int md_sheet_over = 0;     /* how much higher than its room it is (0: it fits, and there is no bar) */
@@ -3990,6 +4109,24 @@ static int mw_line(struct MdSheet *sh, int x, int y, int w, int align, int ink, 
     return h;
 }
 
+/** A vice's title: its name, and its rank as a green "+n" beside it (2026-12-12, the user: "a rank up should be reflected
+ *  on the Rap Sheet with a green "+n" ... +1, +2 up to +5"; a rank lost brings it down). */
+static int mw_vice_title(struct MdSheet *sh, int y, const char *name, int rank)
+{
+    const int h = MW_B4(mw_line4[sh->close]);
+    if (sh->draw && mw_in(sh, y, h, MW_B4(8)))
+    {
+        const int cap = MW_B4(MW_CAP4);
+        char plus[8];
+        snprintf(plus, sizeof(plus), "+%d", rank);
+        const int nw = world_window_plain_width(name, cap), pw = world_window_plain_width(plus, cap), gap = max(cap / 2, 2);
+        const int x = sh->x + max((sh->w - nw - gap - pw) / 2, 0);
+        world_window_plain(x, y + MW_B4(4), nw, cap, 0, world_window_ink(WwI_Bright), name);
+        world_window_plain(x + nw + gap, y + MW_B4(4), pw, cap, 0, world_window_ink(WwI_Green), plus);
+    }
+    return h;
+}
+
 /** Text over the whole column, broken at its words into lines. */
 static int mw_text(struct MdSheet *sh, int y, int ink, const char *text)
 {
@@ -4008,18 +4145,16 @@ static int mw_row(struct MdSheet *sh, int *box, char *keep, TbBool clickable, in
     const int h = MW_B4(mw_btn4[sh->close]);
     if (sh->draw && mw_in(sh, y, h, 0))
     {
-        if (clickable)
-        {
-            box[0] = x;
-            box[1] = y;
-            box[2] = w;
-            box[3] = h;
-            snprintf(keep, 96, "%s", text);
-        } else
-        {
-            const int cap = MW_B4(MW_CAP4);
-            world_window_plain(x, y + (h - cap) / 2, w, cap, 1, world_window_ink(WwI_Bright), text);
-        }
+        /* (a row that can't be clicked is still its button's place, for its tooltip, 2026-12-12; the button draws it
+           as plain text) */
+        box[0] = x;
+        box[1] = y;
+        box[2] = w;
+        box[3] = h;
+        snprintf(keep, 96, "%s", text);
+        const int row = (int)((keep - &md_row_text[0][0]) / (int)sizeof(md_row_text[0]));
+        if ((row >= 0) && (row < 3))
+            md_row_live[row] = clickable;
     }
     return h;
 }
@@ -4131,7 +4266,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
            click: side by side where both have room, else one under the other; under them what the post does and what
            its training has made of it */
         const int between = MW_U(6), half = (sh->w - between) / 2;
-        const int post = (rec->post < MdP_COUNT) ? rec->post : MdP_None;
+        const int post = MdP_None; /* (Marching Order removed 2026-12-12: the regimen's row alone) */
         char left[64], right[64];
         snprintf(left, sizeof(left), "Party post: %s", md_post_names[post]);
         snprintf(right, sizeof(right), "Regimen: %s", md_regimen_names[(rec->regimen < MdR_COUNT) ? rec->regimen : 0]);
@@ -4140,15 +4275,11 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
         const int row_air = mw_molten() ? MW_B4(2 * mw_gap4[sh->close]) : 0;
         y += row_air;
         sh->fixed += 2 * row_air;
-        if (need <= half)
-        {
-            mw_row(sh, md_post_box, md_row_text[2], mine, sh->x, y, half, left);
-            y += mw_row(sh, md_regimen_box, md_row_text[0], mine, sh->x + half + between, y, sh->w - half - between, right) + air;
-        } else
-        {
-            y += mw_row(sh, md_post_box, md_row_text[2], mine, sh->x, y, sh->w, left) + gap;
-            y += mw_row(sh, md_regimen_box, md_row_text[0], mine, sh->x, y, sh->w, right) + air;
-        }
+        (void)need;
+        (void)left;
+        (void)half;
+        (void)gap;
+        y += mw_row(sh, md_regimen_box, md_row_text[0], mine, sh->x, y, sh->w, right) + air;
         y += row_air;
         if (post != MdP_None)
         {
@@ -4163,14 +4294,14 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
             y += mw_text(sh, y, WwI_Dim, text);
         }
     }
-    /* Breeds */
-    if ((rec->breed != MdB_None) && (rec->breed < MdB_COUNT))
+    /* Breeds (removed 2026-12-12) */
+    if (false && (rec->breed != MdB_None) && (rec->breed < MdB_COUNT))
     {
         snprintf(text, sizeof(text), "%s: %s", md_breed_names[rec->breed], md_breed_does[rec->breed]);
         y += mw_text(sh, y, WwI_Dim, text);
     }
-    /* Seeing Through Their Eyes */
-    if (rec->driven > 0)
+    /* Seeing Through Their Eyes (removed 2026-12-12) */
+    if (false && (rec->driven > 0))
     {
         snprintf(text, sizeof(text), "Driven: %u kills while you rode it", (unsigned)rec->driven);
         y += mw_text(sh, y, WwI_Dim, text);
@@ -4180,9 +4311,9 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     {
         if (rec->foreign_inst != 0)
             snprintf(text, sizeof(text), "Past lives %d: once a %s; remembers %s", (int)rec->past_lives,
-                creature_code_name(rec->past_model), md_ability_name(rec->foreign_inst));
+                md_kind_name(rec->past_model), md_ability_name(rec->foreign_inst));
         else
-            snprintf(text, sizeof(text), "Past lives %d: once a %s", (int)rec->past_lives, creature_code_name(rec->past_model));
+            snprintf(text, sizeof(text), "Past lives %d: once a %s", (int)rec->past_lives, md_kind_name(rec->past_model));
         y += mw_text(sh, y, WwI_Dim, text);
     }
     /* Lessons: the abilities it mastered */
@@ -4264,8 +4395,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
         /* (a vice that can be marked is a button: its lines stand clear of the frame the button draws) */
         if (markable)
             y += MW_B4(6);
-        snprintf(text, sizeof(text), "%s %s", md_vice_short[vice], md_roman[rank]);
-        y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Bright, text);
+        y += mw_vice_title(sh, y, md_vice_short[vice], rank);
         if (rank < MD_RANKS)
         {
             /* Deeper Vices: the way to its next rank, a bar under the name and clear of it */
@@ -4644,6 +4774,12 @@ void world_misdeeds_regimen_draw(struct GuiButton *gbtn)
         /* the window's: a stone button, gold-framed under the mouse, the row's words on its middle and clear of its frame */
         const int x = gbtn->scr_pos_x, y = gbtn->scr_pos_y, w = gbtn->width, h = gbtn->height;
         const int cap = md_window_cap, pad = max(h / 2, 2);
+        if (!md_row_live[row])
+        {
+            /* (not to be clicked: the text alone, on the row's middle line; its tooltip still shows) */
+            world_window_plain(x, y + (h - cap) / 2, w, cap, 1, world_window_ink(WwI_Bright), md_row_text[row]);
+            return;
+        }
         md_stone(x, y, w, h, over);
         world_window_plain(x + pad, y + (h - cap) / 2, w - 2 * pad, cap, 1, world_window_ink(over ? WwI_Gold : WwI_Bright),
             md_row_text[row]);
@@ -4659,6 +4795,9 @@ void world_misdeeds_regimen_click(struct GuiButton *gbtn)
     const struct MdRec *rec = thing_is_invalid(thing) ? NULL : md_peek(thing);
     if ((rec == NULL) || !is_my_player_number(thing->owner))
         return;
+    const int row = (gbtn->content.lval == 2) ? 2 : (gbtn->content.lval == 1) ? 1 : 0;
+    if (md_window && !md_row_live[row])
+        return; /* (a row shown for its tooltip only) */
     if (gbtn->content.lval == 2)
     {
         const int next = (rec->post + 1) % MdP_COUNT;
@@ -4673,6 +4812,28 @@ void world_misdeeds_regimen_click(struct GuiButton *gbtn)
     }
     const int next = (rec->regimen + 1) % MdR_COUNT;
     set_players_packet_action(get_my_player(), PckA_WorldMisdeedPick, thing->index, (unsigned long)(30 + next), 0, 0);
+}
+
+/* (2026-12-12, the user: "'Party Post' and 'Regimen' in the Rap Sheet need a tooltip. Currently nobody can know what
+   this does and what each choice does. 'Contracts' also needs a tooltip.") */
+TbBool world_misdeeds_button_tooltip(const struct GuiButton *gbtn, char *out, size_t len)
+{
+    if ((gbtn == NULL) || (gbtn->click_event != world_misdeeds_regimen_click) || !world_mode_active())
+        return false;
+    if (gbtn->content.lval == 1)
+        snprintf(out, len, "Contract: how this creature is paid. Every %d levels it renegotiates, and until its next level "
+            "you can click to change it. Gold: its wage. Plunder: no wage, a bounty for each kill, and nothing on a day "
+            "without one. Bed and Board: no wage; it eats twice as much and its lair is bigger. Glory: no wage; it rages "
+            "after a day without a kill.", 10);
+    else if (gbtn->content.lval == 2)
+        snprintf(out, len, "Party post: its place in a Barracks party. Click to change it. Van: takes %d%% less from "
+            "hits. Flank: %d%% quicker. Rear: its abilities reach %d%% further. Standard: its kind gives the whole party a "
+            "gift.", 100 - MD_VAN_TAKEN, MD_FLANK_SPEED, MD_REAR_REACH);
+    else
+        snprintf(out, len, "Regimen: what this creature trains for. Click to change it. Each level it earns raises one "
+            "strength by %d%% and lowers the others by %d%% (at most +%d%% and -%d%%). Brawn: strength. Guard: defence. "
+            "Aim: dexterity. Grit: health. None: trains evenly.", MD_REG_UP, MD_REG_DOWN, MD_REG_UP_MAX, MD_REG_DOWN_MAX);
+    return true;
 }
 
 void world_misdeeds_pick_maintain(struct GuiButton *gbtn)
@@ -6517,6 +6678,8 @@ static TbBool md_stray_room(PlayerNumber plyr_idx)
 
 TbBool world_misdeeds_stray_kept(const struct Thing *thing)
 {
+    if (thing != NULL) /* Strays (removed 2026-12-12, the user: "Milestones to remove completely") */
+        return false;
     if ((md_top == 0) || !world_mode_active() || !is_neutral_thing(thing))
         return false;
     const struct MdRec *rec = md_peek(thing);
@@ -6535,11 +6698,14 @@ static struct MdRec *md_stray_fed_rec(const struct Thing *thing)
 
 TbBool world_misdeeds_stray_fed(const struct Thing *thing)
 {
-    return (md_stray_fed_rec(thing) != NULL);
+    (void)thing;
+    return false; /* (Strays removed 2026-12-12) */
 }
 
 void world_misdeeds_stray_dawn(struct Thing *thing)
 {
+    if (thing != NULL) /* (Strays removed 2026-12-12) */
+        return;
     const struct MdRec *rec = md_stray_fed_rec(thing);
     if (rec == NULL)
         return;
@@ -6553,6 +6719,8 @@ void world_misdeeds_stray_dawn(struct Thing *thing)
 
 int world_misdeeds_stray_feed(PlayerNumber plyr_idx, struct Thing *food, struct Thing *creatng)
 {
+    if (food != NULL) /* (Strays removed 2026-12-12) */
+        return 0;
     if (!world_mode_active() || !md_soul_owner_ok(plyr_idx) || !world_player_is_human(plyr_idx) || !thing_exists(food) ||
         !thing_is_object(food) || !object_is_mature_food(food) || !thing_exists(creatng) || !thing_is_creature(creatng) ||
         creature_is_dying(creatng) || !md_stray_kind_ok(creatng->model))
@@ -6648,6 +6816,8 @@ int world_misdeeds_stray_feed(PlayerNumber plyr_idx, struct Thing *food, struct 
 /** Every 256 turns: strays not fed for STRAY_FORGET nights go wild again. */
 static void md_strays_pass(void)
 {
+    if (md_top >= 0) /* (Strays removed 2026-12-12) */
+        return;
     if ((game.play_gameturn % STRAY_PERIOD) != 9)
         return;
     const long night = world_day_number();
@@ -7961,8 +8131,21 @@ static void md_names_pass(void)
     (void)cleared;
 }
 
+static void md_pl_turn(void);
+
 void world_misdeeds_turn(void)
 {
+    if (world_mode_active() && !netstate_is_client())
+    {
+        /* (the Portal Level as the players' games show it: struct Game, whatever their platform) */
+        for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+        {
+            game.world_md_renown[p] = md_renown[p];
+            game.world_md_best_level[p] = md_best_level[p];
+        }
+    }
+    world_champion_turn(); /* (the Keeper's Champion, 2026-12-12: world_champion.c) */
+    md_pl_turn();
     md_names_pass();
     md_cooptest_hook();
     md_jointest_server();
@@ -7993,4 +8176,523 @@ void world_misdeeds_turn(void)
     md_rapmouse_hook();
     md_contractplay_hook();
     md_misdeedtest_hook();
+}
+
+/******************************************************************************/
+/* Past Lives' panel (2026-12-12, the user: "Player drops the Level 30 creature in the Temple and a panel opens up with a
+   header 'Reincarnate or Sacrifice'"): the world's machine holds the creature on the pool and keeps the offer in the
+   game state (world_pastlives.c draws it on the keeper's machine); the keeper's clicks come as Misdeeds picks of 100 and
+   more. */
+#define MD_PL_LIVES_MAX 4
+#define MD_PL_REROLLS 3
+#define MD_PL_PRICE_FIRST 100000
+#define MD_PL_PRICE_STEP 100000
+#define MD_PL_PRICE_MAX 300000
+
+const char *world_misdeeds_vice_name(int vice)
+{
+    return ((vice > MdV_None) && (vice < MdV_COUNT)) ? md_vice_names[vice] : "None";
+}
+
+const char *world_misdeeds_ability_name(int inst)
+{
+    return md_ability_name((CrInstance)inst);
+}
+
+const char *world_misdeeds_kind_name(int model)
+{
+    return md_kind_name((ThingModel)model);
+}
+
+int world_misdeeds_petal_lives(const struct Thing *thing)
+{
+    if (!world_mode_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) || (thing->index == 0))
+        return 0;
+    for (int i = 0; i < 128; i++)
+        if (game.world_pl_petal_thing[i] == thing->index)
+            return min((int)game.world_pl_petal_lives[i], MD_PL_LIVES_MAX);
+        else if (game.world_pl_petal_thing[i] == 0)
+            break;
+    return 0;
+}
+
+static long md_pl_price(int rerolls)
+{
+    return min((long)MD_PL_PRICE_FIRST + (long)MD_PL_PRICE_STEP * rerolls, (long)MD_PL_PRICE_MAX);
+}
+
+/** A kind a soul may come back as: any creature or hero (not a digger, the Floating Spirit or the Avatar), none of the
+ *  four given. */
+static ThingModel md_pl_random_kind(ThingModel a, ThingModel b, ThingModel c, ThingModel d)
+{
+    ThingModel pool[CREATURE_TYPES_MAX];
+    int n = 0;
+    for (ThingModel m = 1; (m < game.conf.crtr_conf.model_count) && (n < CREATURE_TYPES_MAX); m++)
+    {
+        const struct CreatureModelConfig *crconf = creature_stats_get(m);
+        if ((crconf == NULL) || ((crconf->model_flags & (CMF_IsSpecDigger | CMF_IsSpectator | CMF_IsDiggingCreature)) != 0))
+            continue;
+        if ((m == a) || (m == b) || (m == c) || (m == d) || (strcasecmp(creature_code_name(m), "AVATAR") == 0))
+            continue;
+        pool[n++] = m;
+    }
+    return (n > 0) ? pool[GAME_RANDOM(n)] : 0;
+}
+
+/* Past Lives' open offers in the world save (2026-12-12, the user: "an open offer isn't saved; it reopens after loading":
+   "Save it"): each keeper's offer by its creature's Misdeeds record (thing slots are not kept by a save), its kinds, the
+   rerolls paid for, the choices made. Read back, an offer waits here until its creature is held on the pool again. */
+#define MD_PLO_BYTES 27
+struct MdPlo {
+    uint8_t used;
+    uint16_t rec;
+    uint16_t cand[3];
+    uint8_t pick, rerolls;
+    uint16_t spells[4];
+    uint8_t spell;
+    uint8_t vices[4];
+    uint8_t vice, lives, answer;
+};
+static struct MdPlo md_plo[PLAYERS_MAX];
+
+static TbBool md_plo_of(PlayerNumber p, struct MdPlo *o)
+{
+    if (game.world_pl_thing[p] != 0)
+    {
+        const struct Thing *thing = thing_get(game.world_pl_thing[p]);
+        const struct CreatureControl *cctrl = thing_exists(thing) ? creature_control_get_from_thing(thing) : NULL;
+        if ((cctrl == NULL) || creature_control_invalid(cctrl) || (cctrl->misdeed_id == 0))
+            return false;
+        o->used = 1;
+        o->rec = cctrl->misdeed_id;
+        memcpy(o->cand, game.world_pl_cand[p], sizeof(o->cand));
+        o->pick = game.world_pl_pick[p];
+        o->rerolls = game.world_pl_rerolls[p];
+        memcpy(o->spells, game.world_pl_spells[p], sizeof(o->spells));
+        o->spell = game.world_pl_spell[p];
+        memcpy(o->vices, game.world_pl_vices[p], sizeof(o->vices));
+        o->vice = game.world_pl_vice[p];
+        o->lives = game.world_pl_lives[p];
+        o->answer = game.world_pl_answer[p];
+        return true;
+    }
+    if (md_plo[p].used)
+    {
+        *o = md_plo[p]; /* (read from a save, its creature not yet back on the pool) */
+        return true;
+    }
+    return false;
+}
+
+size_t world_pastlives_save_size(void)
+{
+    if (!world_mode_active())
+        return 0;
+    int n = 0;
+    struct MdPlo o;
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+        n += md_plo_of(p, &o) ? 1 : 0;
+    return (n == 0) ? 0 : 8 + (size_t)n * (1 + MD_PLO_BYTES);
+}
+
+void world_pastlives_save(uint8_t *buf)
+{
+    uint32_t head[2] = {0x314F4C50u, 0}; /* "PLO1" */
+    uint8_t *at = buf + 8;
+    struct MdPlo o;
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+    {
+        if (!md_plo_of(p, &o))
+            continue;
+        at[0] = (uint8_t)p;
+        memcpy(at + 1, &o.rec, 2);
+        memcpy(at + 3, o.cand, 6);
+        at[9] = o.pick;
+        at[10] = o.rerolls;
+        memcpy(at + 11, o.spells, 8);
+        at[19] = o.spell;
+        memcpy(at + 20, o.vices, 4);
+        at[24] = o.vice;
+        at[25] = o.lives;
+        at[26] = o.answer;
+        at += 1 + MD_PLO_BYTES;
+        head[1]++;
+    }
+    memcpy(buf, head, 8);
+    if (head[1] > 0)
+        SYNCLOG("Past Lives: %lu open offers saved", (unsigned long)head[1]);
+}
+
+void world_pastlives_reset(void)
+{
+    memset(md_plo, 0, sizeof(md_plo));
+}
+
+TbBool world_pastlives_load(const uint8_t *buf, size_t len)
+{
+    world_pastlives_reset();
+    uint32_t head[2];
+    if (len < 8)
+        return false;
+    memcpy(head, buf, 8);
+    if ((head[0] != 0x314F4C50u) || (head[1] > PLAYERS_MAX) || (len < 8 + (size_t)head[1] * (1 + MD_PLO_BYTES)))
+        return false;
+    const uint8_t *at = buf + 8;
+    for (uint32_t i = 0; i < head[1]; i++, at += 1 + MD_PLO_BYTES)
+    {
+        const PlayerNumber p = at[0];
+        if (p >= PLAYERS_MAX)
+            continue;
+        struct MdPlo *o = &md_plo[p];
+        o->used = 1;
+        memcpy(&o->rec, at + 1, 2);
+        memcpy(o->cand, at + 3, 6);
+        o->pick = at[9];
+        o->rerolls = at[10];
+        memcpy(o->spells, at + 11, 8);
+        o->spell = at[19];
+        memcpy(o->vices, at + 20, 4);
+        o->vice = at[24];
+        o->lives = at[25];
+        o->answer = at[26];
+        SYNCLOG("Past Lives: player %d's open offer read back (record %d, rerolls %d): it waits for its creature on the pool",
+            (int)p, (int)o->rec, (int)o->rerolls);
+    }
+    return true;
+}
+
+static void md_pl_clear(PlayerNumber p)
+{
+    game.world_pl_thing[p] = 0;
+    memset(game.world_pl_cand[p], 0, sizeof(game.world_pl_cand[p]));
+    game.world_pl_pick[p] = 0;
+    game.world_pl_rerolls[p] = 0;
+    memset(game.world_pl_spells[p], 0, sizeof(game.world_pl_spells[p]));
+    game.world_pl_spell[p] = 0;
+    memset(game.world_pl_vices[p], 0, sizeof(game.world_pl_vices[p]));
+    game.world_pl_vice[p] = 0;
+    game.world_pl_lives[p] = 0;
+    game.world_pl_answer[p] = 0;
+}
+
+static TbBool md_pl_held_state(const struct Thing *thing)
+{
+    const CrtrStateId st = get_creature_state_besides_interruptions(thing);
+    return thing_exists(thing) && ((st == CrSt_CreatureSacrifice) || (st == CrSt_CreatureBeingSacrificed));
+}
+
+TbBool world_misdeeds_temple_hold(struct Thing *thing)
+{
+    if ((md_top == 0) || !world_mode_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
+        return false;
+    const PlayerNumber p = thing->owner;
+    if ((p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p))
+        return false;
+    struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+    if (creature_control_invalid(cctrl) || (cctrl->exp_level + 1 < MD_SOUL_LEVEL))
+        return false;
+    {
+        const struct SlabMap *slb = get_slabmap_for_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num);
+        if (slabmap_owner(slb) != p)
+            return false; /* (another keeper's Temple: as ever) */
+    }
+    if (game.world_pl_thing[p] == thing->index)
+        return (game.world_pl_answer[p] == 0);
+    if (game.world_pl_thing[p] != 0)
+    {
+        const struct Thing *other = thing_get(game.world_pl_thing[p]);
+        if (md_pl_held_state(other) && (other->owner == p))
+            return true; /* (one offer at a time: this one waits on the pool) */
+        md_pl_clear(p);
+    }
+    /* an offer read from a save: as it was, its kinds, rerolls and choices kept */
+    if (md_plo[p].used && (cctrl->misdeed_id != 0) && (md_plo[p].rec == cctrl->misdeed_id))
+    {
+        const struct MdPlo *o = &md_plo[p];
+        md_pl_clear(p);
+        game.world_pl_thing[p] = thing->index;
+        memcpy(game.world_pl_cand[p], o->cand, sizeof(o->cand));
+        game.world_pl_pick[p] = o->pick;
+        game.world_pl_rerolls[p] = o->rerolls;
+        memcpy(game.world_pl_spells[p], o->spells, sizeof(o->spells));
+        game.world_pl_spell[p] = o->spell;
+        memcpy(game.world_pl_vices[p], o->vices, sizeof(o->vices));
+        game.world_pl_vice[p] = o->vice;
+        game.world_pl_lives[p] = o->lives;
+        game.world_pl_answer[p] = o->answer;
+        md_plo[p].used = 0;
+        SYNCLOG("Past Lives: player %d's saved offer is back: %s (index %d), %d rerolls paid", (int)p, thing_model_name(thing),
+            (int)thing->index, (int)o->rerolls);
+        return (game.world_pl_answer[p] == 0);
+    }
+    /* the offer */
+    struct MdRec *rec = md_get(thing, cctrl);
+    md_pl_clear(p);
+    game.world_pl_thing[p] = thing->index;
+    game.world_pl_lives[p] = (uint8_t)min((rec != NULL) ? (int)rec->past_lives : 0, 255);
+    game.world_pl_cand[p][0] = (uint16_t)md_pl_random_kind(thing->model, 0, 0, 0);
+    game.world_pl_pick[p] = (game.world_pl_cand[p][0] != 0) ? 1 : 0;
+    int n = 0;
+    const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
+    for (int i = LEARNED_INSTANCES_COUNT - 1; (i >= 2) && (n < 4); i--)
+    {
+        const int k = crconf->learned_instance_id[i];
+        if ((k > 0) && cctrl->instance_available[k])
+            game.world_pl_spells[p][n++] = (uint16_t)k;
+    }
+    if ((n < 4) && (rec != NULL) && (rec->foreign_inst != 0))
+        game.world_pl_spells[p][n++] = rec->foreign_inst;
+    game.world_pl_spell[p] = (n == 0) ? 255 : 0;
+    int v = 0;
+    for (int i = 0; (rec != NULL) && (i < MD_VICE_SLOTS) && (v < 4); i++)
+        if ((rec->vices[i] > MdV_None) && (rec->vices[i] < MdV_COUNT))
+            game.world_pl_vices[p][v++] = rec->vices[i];
+    game.world_pl_vice[p] = (v == 0) ? 255 : 0;
+    SYNCLOG("Past Lives: %s (index %d, level %d) of player %d waits on its Temple's pool: past lives %d, first offer %s, "
+        "%d abilities and %d vices to choose from", thing_model_name(thing), (int)thing->index, cctrl->exp_level + 1, (int)p,
+        (int)game.world_pl_lives[p], creature_code_name(game.world_pl_cand[p][0]), n, v);
+    return true;
+}
+
+/** The keeper's clicks: 100 reroll, 110+k a kind, 120+k an ability, 130+k a vice, 140 Reincarnate, 141 Sacrifice, 142
+ *  Cancel. */
+static void md_pl_packet(PlayerNumber p, ThingIndex idx, int choice)
+{
+    if ((p < 0) || (p >= PLAYERS_MAX) || (game.world_pl_thing[p] == 0) || (game.world_pl_thing[p] != idx) ||
+        (game.world_pl_answer[p] != 0))
+        return;
+    const TbBool last = (game.world_pl_lives[p] >= MD_PL_LIVES_MAX);
+    if (choice == 100)
+    {
+        if (last || (game.world_pl_rerolls[p] >= MD_PL_REROLLS))
+            return;
+        const long price = md_pl_price(game.world_pl_rerolls[p]);
+        struct Dungeon *dungeon = get_players_num_dungeon(p);
+        if (dungeon_invalid(dungeon) || (dungeon->total_money_owned < price))
+        {
+            md_tell(p, "You haven't the gold for another reroll.");
+            return;
+        }
+        const struct Thing *thing = thing_get(idx);
+        const ThingModel kind = md_pl_random_kind(thing_exists(thing) ? thing->model : 0, game.world_pl_cand[p][0],
+            game.world_pl_cand[p][1], game.world_pl_cand[p][2]);
+        if (kind == 0)
+            return;
+        take_money_from_dungeon(p, price, 1);
+        int at = -1;
+        for (int k = 0; (k < 3) && (at < 0); k++)
+            if (game.world_pl_cand[p][k] == 0)
+                at = k;
+        if (at < 0)
+        {
+            /* (the three places are full: the oldest one not picked gives way) */
+            for (int k = 0; (k < 3) && (at < 0); k++)
+                if (game.world_pl_pick[p] != k + 1)
+                    at = k;
+        }
+        game.world_pl_cand[p][at] = (uint16_t)kind;
+        game.world_pl_rerolls[p]++;
+        SYNCLOG("Past Lives: player %d rerolls for %ld gold (%d of %d): %s", (int)p, price, (int)game.world_pl_rerolls[p],
+            MD_PL_REROLLS, creature_code_name(kind));
+        return;
+    }
+    if ((choice >= 110) && (choice < 113))
+    {
+        if (game.world_pl_cand[p][choice - 110] != 0)
+            game.world_pl_pick[p] = (uint8_t)(choice - 110 + 1);
+        return;
+    }
+    if ((choice >= 120) && (choice < 124))
+    {
+        if (game.world_pl_spells[p][choice - 120] != 0)
+            game.world_pl_spell[p] = (uint8_t)(choice - 120 + 1);
+        return;
+    }
+    if ((choice >= 130) && (choice < 134))
+    {
+        if (game.world_pl_vices[p][choice - 130] != 0)
+            game.world_pl_vice[p] = (uint8_t)(choice - 130 + 1);
+        return;
+    }
+    if ((choice == 140) && !last && (game.world_pl_pick[p] != 0) && (game.world_pl_spell[p] != 0) && (game.world_pl_vice[p] != 0))
+        game.world_pl_answer[p] = 1;
+    else if (choice == 141)
+        game.world_pl_answer[p] = 2;
+    else if ((choice == 142) && last)
+        game.world_pl_answer[p] = 3;
+    else
+        return;
+    SYNCLOG("Past Lives: player %d answers %s", (int)p, (game.world_pl_answer[p] == 1) ? "Reincarnate" :
+        (game.world_pl_answer[p] == 2) ? "Sacrifice" : "Cancel");
+}
+
+int world_misdeeds_temple_done(struct Thing *thing, PlayerNumber temple_owner)
+{
+    if ((md_top == 0) || !world_mode_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
+        return 0;
+    const PlayerNumber p = thing->owner;
+    if ((p < 0) || (p >= PLAYERS_MAX) || (p != temple_owner) || (game.world_pl_thing[p] != thing->index))
+        return 0;
+    const int answer = game.world_pl_answer[p];
+    struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+    struct Coord3d pos = thing->mappos;
+    if (answer == 3)
+    {
+        /* Cancel on its last life: down it went, and the Temple throws it back out */
+        md_pl_clear(p);
+        create_effect(&pos, TngEff_Explosion4, p);
+        thing->movement_flags &= ~TMvF_BeingSacrificed;
+        if (!creature_control_invalid(cctrl))
+            cctrl->sacrifice.animation_counter = 0;
+        const int a = (int)GAME_RANDOM(DEGREES_360);
+        thing->veloc_push_add.x.val += distance_with_angle_to_coord_x(160, a);
+        thing->veloc_push_add.y.val += distance_with_angle_to_coord_y(160, a);
+        thing->veloc_push_add.z.val += 120;
+        thing->state_flags |= TF1_PushAdd;
+        set_start_state(thing);
+        SYNCLOG("Past Lives: %s (index %d) of player %d is thrown back out of the Temple", thing_model_name(thing),
+            (int)thing->index, (int)p);
+        md_tell(p, "The Temple will not take another life from it: it is thrown back out.");
+        return 2;
+    }
+    if (answer != 1)
+    {
+        md_pl_clear(p); /* (Sacrifice: the Temple takes it as ever) */
+        return 0;
+    }
+    /* Reincarnate: its soul takes the kind picked, with its name, one more past life, the ability and the vice picked */
+    const ThingModel kind = (ThingModel)game.world_pl_cand[p][max(0, (int)game.world_pl_pick[p] - 1) % 3];
+    const int sp = game.world_pl_spell[p], vc = game.world_pl_vice[p];
+    const uint16_t inst = ((sp >= 1) && (sp <= 4)) ? game.world_pl_spells[p][sp - 1] : 0;
+    const uint8_t vice = ((vc >= 1) && (vc <= 4)) ? game.world_pl_vices[p][vc - 1] : 0;
+    const int lives = min((int)game.world_pl_lives[p] + 1, MD_PL_LIVES_MAX);
+    char name[sizeof(cctrl->creature_name)];
+    {
+        const char *given = world_misdeeds_shown_name(thing);
+        snprintf(name, sizeof(name), "%s", (given != NULL) ? given : "");
+    }
+    const ThingModel was = thing->model;
+    md_pl_clear(p);
+    if (kind <= 0)
+        return 0;
+    const TbBool was_champion = world_champion_take(thing); /* (the Champion is reborn the Champion: world_champion.c) */
+    kill_creature(thing, INVALID_THING, -1, CrDed_NoEffects | CrDed_NotReallyDying);
+    struct Thing *born = create_creature(&pos, kind, p);
+    if (thing_is_invalid(born))
+    {
+        ERRORLOG("Past Lives: no %s could be made", creature_code_name(kind));
+        return 1;
+    }
+    init_creature_level(born, (CrtrExpLevel)max(0, md_newcomer_level(p) - 1));
+    internal_set_thing_state(born, CrSt_CreatureBeingSummoned);
+    born->movement_flags |= TMvF_BeingSacrificed;
+    struct CreatureControl *bctrl = creature_control_get_from_thing(born);
+    bctrl->sacrifice.animation_duration = 48;
+    struct MdRec *rec = md_get(born, bctrl);
+    if (name[0] != 0)
+    {
+        snprintf(bctrl->creature_name, sizeof(bctrl->creature_name), "%s", name);
+        if (rec != NULL)
+            rec->flags |= MdF_Renamed;
+    }
+    if (rec != NULL)
+    {
+        rec->past_lives = (uint8_t)lives;
+        rec->past_model = (uint16_t)was;
+        if ((vice > MdV_None) && (vice < MdV_COUNT))
+        {
+            memset(rec->vices, 0, sizeof(rec->vices));
+            rec->vices[0] = vice;
+            md_slot_start(rec, 0);
+        }
+        if ((inst > 0) && (inst < INSTANCE_TYPES_MAX))
+        {
+            const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(born);
+            TbBool its_own = false;
+            for (int i = 0; i < LEARNED_INSTANCES_COUNT; i++)
+                its_own = its_own || (crconf->learned_instance_id[i] == inst);
+            if (!its_own)
+                rec->foreign_inst = inst;
+            bctrl->instance_available[inst] = true;
+        }
+    }
+    if (was_champion)
+        world_champion_give_reborn(born);
+    output_player_message(p, SMsg_SacrificeReward, 0); /* "The Gods have rewarded your offering" */
+    SYNCLOG("Past Lives: %s (a %s) of player %d is reborn as a %s (index %d): life %d, vice %s, takes %s", (name[0] != 0) ? name :
+        "a creature", creature_code_name(was), (int)p, creature_code_name(kind), (int)born->index, lives + 1,
+        world_misdeeds_vice_name(vice), (inst != 0) ? creature_instance_code_name(inst) : "nothing");
+    {
+        char text[160];
+        const struct CreatureModelConfig *now = creature_stats_get(kind);
+        const char *kname = (now != NULL) ? get_string(now->namestr_idx) : NULL;
+        const char *shown = ((kname != NULL) && (kname[0] != 0)) ? kname : creature_code_name(kind);
+        snprintf(text, sizeof(text), "%s is reborn as %s %s.", (name[0] != 0) ? name : "Your creature",
+            (strchr("AEIOUaeiou", shown[0]) != NULL) ? "an" : "a", shown);
+        md_tell(p, text);
+    }
+    return 1;
+}
+
+/** Each turn on the world's machine: an offer whose creature has gone from the pool (taken in the Hand, killed) is
+ *  dropped; every 16 turns the list of creatures with past lives, for their petals. */
+static void md_pl_turn(void)
+{
+    if (!world_mode_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
+        return;
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+        if (game.world_pl_thing[p] != 0)
+        {
+            const struct Thing *thing = thing_get(game.world_pl_thing[p]);
+            if (!md_pl_held_state(thing) || (thing->owner != p))
+            {
+                SYNCLOG("Past Lives: player %d's offer ends: its creature left the pool", (int)p);
+                md_pl_clear(p);
+            }
+        }
+    if ((game.play_gameturn & 15) != 0)
+        return;
+    int n = 0;
+    const struct StructureList *clist = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = clist->index; (i > 0) && (guard++ <= (long)THINGS_COUNT) && (n < 128);)
+    {
+        const struct Thing *c = thing_get(i);
+        if (thing_is_invalid(c))
+            break;
+        i = c->next_of_class;
+        const struct CreatureControl *cc = creature_control_get_from_thing(c);
+        if (creature_control_invalid(cc) || (cc->misdeed_id == 0))
+            continue;
+        const struct MdRec *rec = md_rec(cc->misdeed_id);
+        if ((rec != NULL) && (rec->past_lives > 0))
+        {
+            game.world_pl_petal_thing[n] = c->index;
+            game.world_pl_petal_lives[n] = rec->past_lives;
+            n++;
+        }
+    }
+    for (int k = n; k < 128; k++)
+    {
+        game.world_pl_petal_thing[k] = 0;
+        game.world_pl_petal_lives[k] = 0;
+    }
+}
+
+/******************************************************************************/
+/* For the Keeper's Champion (world_champion.c, 2026-12-12) */
+
+void world_misdeeds_tell(PlayerNumber plyr_idx, const char *text)
+{
+    md_tell(plyr_idx, text);
+}
+
+uint16_t world_misdeeds_record_of(struct Thing *thing)
+{
+    if ((md_top == 0) || !thing_exists(thing) || (thing->class_id != TCls_Creature))
+        return 0;
+    struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+    if (creature_control_invalid(cctrl))
+        return 0;
+    return (md_get(thing, cctrl) != NULL) ? cctrl->misdeed_id : 0;
 }

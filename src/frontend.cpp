@@ -103,6 +103,7 @@
 #include "net_state.h"
 #include "server_admin.h"
 #include "world_stream.h"
+#include "world_pastlives.h"
 #include "world_caretaker.h"
 #include "world_boss.h"
 #include "world_keeper_panel.h"
@@ -780,6 +781,15 @@ short game_is_busy_doing_gui(void)
 {
     if (world_game_menu_open()) {
         return true; /* endless (2026-12-08): the Game Menu has the mouse */
+    }
+    if (world_pastlives_mouse_over()) {
+        return true; /* endless (2026-12-12): Past Lives' panel has the mouse */
+    }
+    if (world_side_buffs_mouse_over()) {
+        return true; /* endless (2026-12-12): the buffs row beside the minimap keeps its tooltip */
+    }
+    if (world_boss_panel_mouse_over() || world_boss_overlay_mouse_over()) {
+        return true; /* endless (2026-12-12): the classic World Boss window's Players list */
     }
     if (battle_creature_over > 0) {
         return true;

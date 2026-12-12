@@ -42,6 +42,8 @@ TbBool world_progress_active(void);
 /** May a spell book teach this keeper its spell (taken from another keeper, or in a claimed Library)? Not a human keeper
  *  with the progression on who hasn't learnt it by research books (2026-11-18). */
 TbBool world_progress_book_teaches(PlayerNumber plyr_idx, PowerKind pwkind);
+/** Endless: a keeper whose Library is captured keeps a spell whose last book it held there (2026-12-12). */
+TbBool world_progress_keeps_captured_spell(PlayerNumber plyr_idx, PowerKind pwkind);
 /** The first world turn of a new run: every human keeper gets the starting kit; book tooltips. */
 void world_progress_first_turn(void);
 /** A player joined the running world: the starting kit, unless that seat had it. */
@@ -277,6 +279,8 @@ void world_record_kill(const struct Thing *victim, PlayerNumber killer);
 void world_record_dug(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y);
 /** The Profile's portrait (a creature kind; the panel's packet). */
 void world_record_portrait(PlayerNumber plyr_idx, ThingModel model);
+/** Whether a keeper has ever had a creature of the kind (its portrait can be chosen). */
+TbBool world_record_kind_seen(PlayerNumber plyr_idx, ThingModel model);
 void world_record_turn(void);
 size_t world_record_save_size(void);
 void world_record_save(uint8_t *buf);

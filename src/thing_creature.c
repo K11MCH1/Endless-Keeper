@@ -115,6 +115,7 @@
 #include "world_daynight.h"
 #include "world_stream.h"
 #include "world_misdeeds.h"
+#include "world_champion.h"
 #include "world_creature_window.h"
 #include "world_boss.h"
 #include "world_caretaker.h"
@@ -3591,6 +3592,9 @@ struct Thing *kill_creature(struct Thing *creatng, struct Thing *killertng, Play
         }
     }
     update_kills_counters(creatng, killertng, killer_plyr_idx, flags);
+    world_champion_on_kill(creatng, killertng); /* endless: the Keeper's Champion's kills */
+    if (!flag_is_set(flags, CrDed_NotReallyDying) && world_champion_felled(creatng, killertng))
+        return INVALID_THING; /* endless: the Keeper's Champion falls, whatever struck it - it is never killed for good */
     world_misdeeds_on_kill(creatng, killertng); /* endless: Misdeeds */
     world_record_kill(creatng, thing_exists(killertng) ? killertng->owner : killer_plyr_idx); /* endless: the Keeper panel */
     world_pentagram_on_kill(creatng, killertng, killer_plyr_idx); /* endless: the Pentagram */
@@ -3725,12 +3729,13 @@ long calculate_melee_damage(struct Thing *creatng, short damage_percent)
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     long strength = calculate_correct_creature_strength(creatng);
-    long damage = compute_creature_attack_melee_damage(strength, crconf->luck, cctrl->exp_level, creatng);
+    /* endless: a Champion's aura near lifts its luck (+2% each, 2026-12-12) */
+    long damage = compute_creature_attack_melee_damage(strength, world_champion_stat(creatng, crconf->luck, 255), cctrl->exp_level, creatng);
     if (damage_percent != 0)
     {
         damage = (damage * damage_percent) / 100;
     }
-    damage = damage * world_boss_melee_percent(creatng) / 100; /* endless: a World Boss's blows by hand */
+    damage = damage * world_boss_damage_percent(creatng) / 100; /* endless: a World Boss's blows by hand (500%) */
     return damage;
 }
 
@@ -3744,7 +3749,7 @@ long project_melee_damage(const struct Thing *creatng)
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     long strength = calculate_correct_creature_strength(creatng);
-    return project_creature_attack_melee_damage(strength, 0, crconf->luck, cctrl->exp_level, creatng);
+    return project_creature_attack_melee_damage(strength, 0, world_champion_stat(creatng, crconf->luck, 255), cctrl->exp_level, creatng);
 }
 
 /**
@@ -3757,8 +3762,8 @@ long calculate_shot_damage(struct Thing *creatng, ThingModel shot_model)
     const struct ShotConfigStats* shotst = get_shot_model_stats(shot_model);
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
-    return compute_creature_attack_spell_damage(shotst->damage, crconf->luck, cctrl->exp_level, creatng->owner) *
-        world_boss_damage_percent(creatng) / 100; /* endless: a World Boss's terrible blows */
+    return compute_creature_attack_spell_damage(shotst->damage, world_champion_stat(creatng, crconf->luck, 255), cctrl->exp_level, creatng->owner) *
+        world_boss_damage_percent(creatng) / 100; /* endless: a World Boss's spells (500%) */
 }
 
 static void shot_init_lizard(const struct Thing *target, short angle_xy, unsigned char dexterity, struct Thing *shotng)
@@ -4294,6 +4299,7 @@ TbBool creature_instance_has_reset_at(const struct Thing *thing, const struct Cr
         ritime = inst_inf->fp_reset_time;
     }
     world_misdeeds_reset_time(thing, inst_idx, &ritime); /* endless: Lessons */
+    world_champion_reset_time(thing, &ritime); /* endless: a Champion's aura near (attack speed +2% each) */
     if (flag_is_set(inst_inf->instance_property_flags, InstPF_ReadyFromStart) && (cctrl->instance_use_turn[inst_idx] == 0))
         return true; // never used: no waiting from the start of the game (for abilities with a long reset time)
     ritime += cctrl->inst_total_turns - cctrl->inst_action_turns;
@@ -5875,11 +5881,13 @@ struct Thing *pick_up_creature_of_model_and_gui_job(long crmodel, long job_idx, 
         if ((job_idx == -1) || (((job_idx & 0x03) <= 2) && dungeon->guijob_all_creatrs_count[crmodel][job_idx & 0x03]))
         {
             set_players_packet_action(get_player(plyr_idx), PckA_UsePwrHandPick, thing->index, 0, 0, 0);
+            world_far_ask(plyr_idx, thing, 1); /* endless: "too far away" if it doesn't come (2026-12-12) */
         }
     } else
     if (crmodel == CREATURE_ANY)
     {
         set_players_packet_action(get_player(plyr_idx), PckA_UsePwrHandPick, thing->index, 0, 0, 0);
+        world_far_ask(plyr_idx, thing, 1); /* endless: "too far away" if it doesn't come (2026-12-12) */
     } else
     {
         ERRORLOG("Creature model %d out of range.",(int)crmodel);

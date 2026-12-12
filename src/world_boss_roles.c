@@ -84,10 +84,10 @@
 #define WBR_NEAR (5 * COORD_PER_STL)     /* a ranged fighter backs away from the boss nearer than this ... */
 #define WBR_FAR (10 * COORD_PER_STL)     /* ... and closes in further than this (or than its attacks reach) */
 
-static const char *const wbr_names[WBR_COUNT] = {"Default", "Close Combat", "Ranged Combat", "Tank", "Support"};
+static const char *const wbr_names[WBR_COUNT] = {"Default", "Close Combat", "Ranged Combat", "Tank", "Support", "Healer"};
 /* the game's own pictures: the sword's swing, the Fireball (the arrow's thin picture read as a stick at a chip's size),
    Armour and Heal (their ability symbols) */
-static const char *const wbr_icon_instance[WBR_COUNT] = {NULL, "SWING_WEAPON_SWORD", "FIREBALL", "ARMOUR", "HEAL"};
+static const char *const wbr_icon_instance[WBR_COUNT] = {NULL, "SWING_WEAPON_SWORD", "FIREBALL", "ARMOUR", "SPEED", "HEAL"};
 
 const char *world_boss_role_name(int role)
 {
@@ -152,7 +152,7 @@ static int wbr_test_mode(void)
         const char *v = getenv("KFX_WORLD_BOSSROLE");
         if (v != NULL)
         {
-            static const char *const words[] = {"none", "close", "ranged", "tank", "support", "split"};
+            static const char *const words[] = {"none", "close", "ranged", "tank", "support", "split", "healers", "helpers"};
             for (int i = 0; i < (int)(sizeof(words) / sizeof(words[0])); i++)
                 if (strcmp(v, words[i]) == 0)
                     mode = i;
@@ -162,21 +162,47 @@ static int wbr_test_mode(void)
     return mode;
 }
 
+static CrInstance wbs_instance(int s);
 int world_boss_role_default(const struct Thing *thing, int k)
 {
     const int mode = wbr_test_mode();
     if (mode == 5)
         return ((k & 1) == 0) ? WBR_Close : WBR_Ranged;
-    if (mode >= 0)
+    if ((mode == 6) && thing_exists(thing) && (thing->class_id == TCls_Creature) && (wbs_instance(0) != CrInst_NULL) &&
+        creature_instance_is_available(thing, wbs_instance(0)))
+        return WBR_Healer; /* (test "healers": every creature that can heal; the rest by the creature) */
+    if ((mode == 7) && thing_exists(thing) && (thing->class_id == TCls_Creature))
+    {
+        /* (test "helpers", 2026-12-13: every creature that can heal a Healer, one with Armour or Speed a Support, the
+           rest by the creature) */
+        if ((wbs_instance(0) != CrInst_NULL) && creature_instance_is_available(thing, wbs_instance(0)))
+            return WBR_Healer;
+        for (int s = 1; s <= 2; s++)
+            if ((wbs_instance(s) != CrInst_NULL) && creature_instance_is_available(thing, wbs_instance(s)))
+                return WBR_Support;
+    }
+    if ((mode >= 0) && (mode != 6) && (mode != 7))
         return mode;
     if (!thing_exists(thing) || (thing->class_id != TCls_Creature))
         return WBR_Close;
     return wbr_has_far_attack(thing, NULL) ? WBR_Ranged : WBR_Close;
 }
 
+/* how Healers and Support act while fighters are left: back at a Ranged creature's distance, no attacks */
+#define WBR_STAND_BACK 100
+
+/** Healers and Support standing back now (the user, 2026-12-13: "Healers should also stand back, same distance as
+ *  Ranged attackers and just heal the creatures that are losing Health. Not attacking. Supporters should do the same
+ *  and cast their Support spells from a distance."). Their spells come from world_boss_support_turn. */
+static TbBool wbr_stands_back(const struct Thing *fighter)
+{
+    const int role = world_boss_role_of(fighter);
+    return ((role == WBR_Support) || (role == WBR_Healer)) && world_boss_fighters_left();
+}
+
 /** The role the fighter acts on against this enemy: none unless it is on a team at the fight and the enemy is the
- *  boss. Tank acts as Close Combat until its own ability exists; Support fights as the game would have it (its
- *  support spells come first: world_boss_support_turn). */
+ *  boss. Tank acts as Close Combat until its own ability exists; Healers and Support stand back while a Close Combat,
+ *  Tank or Ranged Combat creature is left at the fight, and go in by hand once none is. */
 static int wbr_acting(const struct Thing *fighter, const struct Thing *enemy)
 {
     if ((enemy == NULL) || !world_boss_takes_all(enemy))
@@ -185,13 +211,16 @@ static int wbr_acting(const struct Thing *fighter, const struct Thing *enemy)
     {
     case WBR_Close: case WBR_Tank: return WBR_Close;
     case WBR_Ranged: return WBR_Ranged;
+    case WBR_Support: case WBR_Healer: return world_boss_fighters_left() ? WBR_STAND_BACK : WBR_Close;
     default: return WBR_None;
     }
 }
 
 TbBool world_boss_role_fights_ranged(const struct Thing *fighter, const struct Thing *enemy)
 {
-    return (wbr_acting(fighter, enemy) == WBR_Ranged) && wbr_has_far_attack(fighter, NULL);
+    const int acting = wbr_acting(fighter, enemy);
+    /* (standing back is a ranged fight without its attacks: world_boss_role_weapon gives none) */
+    return ((acting == WBR_Ranged) && wbr_has_far_attack(fighter, NULL)) || (acting == WBR_STAND_BACK);
 }
 
 TbBool world_boss_role_melee_only(const struct Thing *fighter, const struct Thing *enemy)
@@ -204,6 +233,9 @@ CrInstance world_boss_role_weapon(const struct Thing *fighter, long dist)
     /* (as get_best_combat_weapon_instance_to_use: the first one ready and in reach; else, as a negative number, the
        first one it has, waiting for its cooldown) */
     CrInstance waiting = CrInst_NULL;
+    if (wbr_stands_back(fighter))
+        return -1; /* (a Healer or Support standing back attacks nothing: as if waiting on a cooldown, it keeps its
+                      distance and casts its spells) */
     for (CrInstance i = 1; i < game.conf.crtr_conf.instances_count; i++)
     {
         if (!wbr_far_attack(i) || !creature_instance_is_available(fighter, i))
@@ -222,6 +254,12 @@ void world_boss_role_distance(const struct Thing *fighter, const struct Thing *e
     MapCoordDelta *far_dist)
 {
     long reach = 0;
+    if (wbr_acting(fighter, enemy) == WBR_STAND_BACK)
+    {
+        *near_dist = WBR_NEAR; /* (a Healer or Support standing back: where a Ranged creature stands) */
+        *far_dist = WBR_FAR;
+        return;
+    }
     if ((wbr_acting(fighter, enemy) != WBR_Ranged) || !wbr_has_far_attack(fighter, &reach))
         return;
     /* (its attacks' reach bounds it: Lightning reaches 20 tiles, Drain too; most reach any distance) */
@@ -402,7 +440,8 @@ static int wbs_test_on(void);
 
 void world_boss_support_turn(struct Thing *thing, const struct Thing *boss)
 {
-    if ((world_boss_role_of(thing) != WBR_Support) || ((thing->alloc_flags & TAlF_IsControlled) != 0) ||
+    const int role = world_boss_role_of(thing);
+    if (((role != WBR_Support) && (role != WBR_Healer)) || ((thing->alloc_flags & TAlF_IsControlled) != 0) ||
         (((game.play_gameturn + thing->index) % WBS_EVERY) != 0))
         return;
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
@@ -412,6 +451,8 @@ void world_boss_support_turn(struct Thing *thing, const struct Thing *boss)
     /* (Heal first, then Armour, then Speed: the first that is ready and wanted; none, and it fights as it would) */
     for (int s = 0; s < WBS_COUNT; s++)
     {
+        if ((role == WBR_Healer) != (s == WBS_HEAL))
+            continue; /* (2026-12-12: a Healer casts Heal, a Support Armour and Speed) */
         const CrInstance inst = wbs_instance(s);
         if ((inst == CrInst_NULL) || !creature_instance_is_available(thing, inst) || !creature_instance_has_reset(thing, inst))
             continue;
@@ -443,7 +484,7 @@ void world_boss_support_turn(struct Thing *thing, const struct Thing *boss)
 
 TbBool world_boss_support_skips_self(const struct Thing *thing, CrInstance inst)
 {
-    return (wbs_kind(inst) >= 0) && (world_boss_role_of(thing) == WBR_Support);
+    return (wbs_kind(inst) >= 0) && ((world_boss_role_of(thing) == WBR_Support) || (world_boss_role_of(thing) == WBR_Healer));
 }
 
 TbBool world_boss_support_cast(struct Thing *caster, ThingIndex target_idx, SpellKind spl_idx)
@@ -474,8 +515,10 @@ TbBool world_boss_support_cast(struct Thing *caster, ThingIndex target_idx, Spel
             draw_lightning(&from, &to, shotst->effect_spacing, shotst->effect_id);
         play_shot_firing_sound(caster, spconf->shot_model);
     }
+    const long health_before = (long)target->health;
     apply_spell_effect_to_thing(target, spl_idx, cctrl->exp_level, caster->owner);
     wbs_drop_pending(target_idx, s);
+    world_boss_note_support(caster->owner, (s == WBS_HEAL) ? max(1L, (long)target->health - health_before) : 0L);
     return true;
 }
 
@@ -861,7 +904,7 @@ static const char *wbr_stat_name(int s)
     if (s == WBR_COUNT)
         return "Ranged Combat without a ranged attack (default combat)";
     if (s == WBR_COUNT + 1)
-        return "Support without a ranged attack (default combat)";
+        return "Support or Healer without a ranged attack (default combat)";
     return world_boss_role_name(s);
 }
 
@@ -893,7 +936,8 @@ void world_boss_roles_watch(int slot, const struct Thing *thing, const struct Th
         return;
     const CrInstance inst = cctrl->instance_id;
     const TbBool has_far = wbr_has_far_attack(thing, NULL);
-    const int s = (((role == WBR_Ranged) || (role == WBR_Support)) && !has_far) ? WBR_COUNT + (role == WBR_Support) : role;
+    const TbBool helper = (role == WBR_Support) || (role == WBR_Healer);
+    const int s = (((role == WBR_Ranged) || helper) && !has_far) ? WBR_COUNT + (helper ? 1 : 0) : role;
     if ((inst != CrInst_NULL) && (inst != wbr_last_inst[slot]))
     {
         /* an attack begun (the instance changed from none or another) */
@@ -907,7 +951,7 @@ void world_boss_roles_watch(int slot, const struct Thing *thing, const struct Th
             wbr_other[s]++, wbr_total_other[s]++;
         /* (an attack against the role: from afar by a close fighter, by hand by a ranged fighter that has a ranged attack;
            a few lines a fight say who, what and where) */
-        const int acting = (role == WBR_Tank) ? WBR_Close : (role == WBR_Support) ? WBR_Ranged : role;
+        const int acting = (role == WBR_Tank) ? WBR_Close : helper ? WBR_Ranged : role;
         if ((wbr_odd_lines < 12) && (((acting == WBR_Close) && far_a) ||
             ((acting == WBR_Ranged) && melee_a && has_far)))
         {

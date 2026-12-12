@@ -80,6 +80,9 @@
 #include "world_misdeeds.h"
 #include "world_particles.h"
 #include "world_intimidate.h"
+#include "world_consecrate.h"
+#include "world_champion.h"
+#include "world_pastlives.h"
 #include "world_dynlight.h"
 #include "world_fog.h"
 #include "world_boss.h"
@@ -5948,6 +5951,10 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
 
     flg_mem = RendererGetDrawFlags();
     RendererSetDrawFlags(0);
+    if (view_type != PVT_MapScreen) /* endless: the "silenced" mark of Consecrated Ground, shown at all times */
+        world_consecrate_status_at(thing, scrpos_x, scrpos_y, (long)(units_per_pixel_ui_base * 2 * scale_by_zoom));
+    if (view_type != PVT_MapScreen) /* endless: the Keeper's Champion's crown, shown at all times */
+        world_champion_status_at(thing, scrpos_x, scrpos_y, (long)(units_per_pixel_ui_base * 2 * scale_by_zoom));
 
     struct CreatureControl *cctrl;
     cctrl = creature_control_get_from_thing(thing);
@@ -6057,6 +6064,14 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         spr = get_button_sprite_for_player(health_spridx, thing->owner);
         w = ((base_size * spr->SWidth * bs_units_per_px / 16) >> 13) * level_scale / 100;
         h = ((base_size * spr->SHeight * bs_units_per_px / 16) >> 13) * level_scale / 100;
+        const struct TbSprite *petals = world_pastlives_flower(thing, flash_color); /* endless: Past Lives' petals */
+        if (petals != NULL)
+        {
+            const int pw = ((base_size * petals->SWidth * bs_units_per_px / 16) >> 13) * level_scale / 100;
+            const int ph = ((base_size * petals->SHeight * bs_units_per_px / 16) >> 13) * level_scale / 100;
+            LbSpriteDrawScaledOneColour(scrpos_x - pw / 2, scrpos_y - h_add - h / 2 - ph / 2, petals, pw, ph,
+                player_flash_colours[flash_color]);
+        } else
         LbSpriteDrawScaledOneColour(scrpos_x - w / 2, scrpos_y - h - h_add, spr, w, h, player_flash_colours[flash_color]);
         if (ndigits > 0)
         {
@@ -6120,6 +6135,17 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
                 spr = get_button_sprite_for_player(health_spridx, thing->owner);
                 w = ((base_size * spr->SWidth * bs_units_per_px / 16) >> 13) * level_scale / 100;
                 h = ((base_size * spr->SHeight * bs_units_per_px / 16) >> 13) * level_scale / 100;
+                int pcol = world_display_colour(thing->owner);
+                if (pcol == PLAYER_NEUTRAL)
+                    pcol = (get_gameturn() % (4 * neutral_flash_rate)) / neutral_flash_rate;
+                const struct TbSprite *petals = world_pastlives_flower(thing, pcol); /* endless: Past Lives' petals */
+                if (petals != NULL)
+                {
+                    /* (the user's drawings are larger than the flower: its middle where the plain flower's is) */
+                    const int pw = ((base_size * petals->SWidth * bs_units_per_px / 16) >> 13) * level_scale / 100;
+                    const int ph = ((base_size * petals->SHeight * bs_units_per_px / 16) >> 13) * level_scale / 100;
+                    LbSpriteDrawScaled(scrpos_x - pw / 2, scrpos_y - h_add - h / 2 - ph / 2, petals, pw, ph);
+                } else
                 LbSpriteDrawScaled(scrpos_x - w / 2, scrpos_y - h - h_add, spr, w, h);
                 flower_h = h;
             }
@@ -9617,6 +9643,26 @@ static TbBool creature_model_draw(struct Thing *thing)
     return true;
 }
 
+/** Endless Keeper (2026-12-12): in first-person Possession, the afterimages Speed (and Teleport) leave of the creature
+ *  itself - effect elements copying its sprite where it stands - are not drawn: looking down, they showed its body from
+ *  inside ("the Speed spell is causing the creature body to show up as if its in 3rd person view"). */
+static TbBool possession_own_afterimage(const struct Thing *thing)
+{
+    if ((lens_mode == 0) || (third_person_shown_thing != 0) || (thing->class_id != TCls_EffectElem))
+        return false;
+    if (get_local_view_type() != PVT_CreatureContrl)
+        return false;
+    const struct Thing *me = thing_get(get_local_user_state()->controlled_thing_idx);
+    if (!thing_exists(me) || (me->class_id != TCls_Creature))
+        return false;
+    if (thing->anim_sprite == me->anim_sprite)
+        return true;
+    for (unsigned short cgi = CGI_Stand; cgi <= CGI_DropDead; cgi++)
+        if ((int32_t)thing->anim_sprite == get_td_animation_sprite(get_creature_model_graphics(me->model, cgi)))
+            return true;
+    return false;
+}
+
 /** Endless Keeper (CREATURE_MODELS): Speed and Teleport leave afterimages, effect elements that copy the creature's
  *  sprite; a creature drawn as its model leaves none (they would show the old sprite next to the model). True for
  *  such an afterimage: an effect element showing an animation of a creature kind that has a model. */
@@ -10663,7 +10709,7 @@ static void do_map_who(short tnglist_idx)
         // Per thing code start
         /* endless: World Boss loot; the possessed creature itself in third-person Possession */
         if ((((thing->rendering_flags & TRF_Invisible) == 0) || ((third_person_shown_thing != 0) && (thing->index == third_person_shown_thing)))
-         && !world_boss_loot_hidden(thing) && !world_hand_predict_hidden(thing))
+         && !world_boss_loot_hidden(thing) && !world_hand_predict_hidden(thing) && !possession_own_afterimage(thing))
         {
             do_map_who_for_thing(thing);
         }

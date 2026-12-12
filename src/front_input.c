@@ -98,6 +98,9 @@
 void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBridge.cpp */
 #endif
 #include "world_keeper_panel.h"
+#include "world_boss.h"
+#include "world_champion.h"
+#include "world_pastlives.h"
 #include "world_side_panel.h"
 #include "world_level_window.h"
 #include "world_expedition.h"
@@ -3364,6 +3367,16 @@ static short get_inputs(void)
     {
     case PVT_DungeonTop:
         if (!inp_handled)
+            inp_handled = world_pastlives_inputs(); /* endless worlds: Past Lives' panel (Reincarnate or Sacrifice) */
+        if (!inp_handled)
+            inp_handled = world_boss_overlay_inputs(); /* endless worlds: the Battle Report's and Defeated's buttons */
+        world_far_tick(); /* endless worlds: a far creature's pickup or possession that didn't happen says so */
+        if (world_mode_active() && is_key_pressed(KC_K, KMod_NONE) && !game_is_busy_doing_gui_string_input())
+        {
+            clear_key_pressed(KC_K);
+            world_champion_possess_key(); /* endless worlds: K - into the Keeper's Champion, wherever it is */
+        }
+        if (!inp_handled)
             inp_handled = world_reaper_inputs(); /* endless worlds: the Reaper's icon and his placing */
         if (!inp_handled)
             inp_handled = world_level_window_inputs(); /* endless worlds: a click on the Library's spellbook */
@@ -3380,6 +3393,8 @@ static short get_inputs(void)
 #endif
         return inp_handled;
     case PVT_CreatureContrl:
+        if (!inp_handled)
+            inp_handled = world_boss_overlay_inputs(); /* endless worlds: the Battle Report's and Defeated's buttons */
         if (!inp_handled)
             inp_handled = get_creature_control_action_inputs();
         get_creature_control_nonaction_inputs();

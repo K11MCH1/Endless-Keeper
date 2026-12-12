@@ -181,15 +181,21 @@ struct Thing *world_intimidate_taunter(const struct Thing *victim)
     return by;
 }
 
+/* the rule test "tanks": Bile Demons roar outside a World Boss fight too, to test the roar itself */
+static TbBool win_test_anywhere = false;
+
+void world_intimidate_test_anywhere(TbBool on)
+{
+    win_test_anywhere = on;
+}
+
 static TbBool win_may_cast(const struct Thing *thing)
 {
     if (!world_intimidate_kind(thing) || ((thing->alloc_flags & TAlF_IsControlled) != 0))
         return false;
-    const int siege = world_siege_role_of(thing);
-    if ((siege != WSR_None) && (siege != WSR_Tank))
-        return false;
-    const int boss = world_boss_role_of(thing);
-    if ((boss != WBR_None) && (boss != WBR_Tank))
+    /* (2026-12-12, the user: "Intimidation spell should only work on World Boss Event for now."): only a Tank of a
+       team at a World Boss fight roars; Sieges, enemy keepers' creatures and a keeper's own creatures elsewhere don't */
+    if (!win_test_anywhere && (world_boss_role_of(thing) != WBR_Tank))
         return false;
     const struct WinCaster *c = &win_caster[thing->index];
     return (c->born != thing->creation_turn) || (game.play_gameturn >= c->ready);  /* (ready 0: never roared) */

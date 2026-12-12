@@ -37,6 +37,11 @@
 static float light_colour[LIGHTS_COUNT][3];
 static uint32_t light_stamp[LIGHTS_COUNT];
 static unsigned char light_flicker[LIGHTS_COUNT];
+/* VOLUMETRIC_FOG: the lights picked for the mist last time, and how far each has come in (0..1) */
+static uint32_t fog_picked[LIGHTS_COUNT];
+static float fog_fade[LIGHTS_COUNT];
+static uint32_t fog_pick_frame;
+static long fog_pick_clock;
 static uint32_t dl_frame = 0;
 
 static float level_strength(int level)
@@ -300,7 +305,19 @@ int world_dynlight_fog_pick(const struct Camera *cam, long view_cells, long ox, 
     colour_class(TCls_Creature, cx, cy, reach + 3000.0);
     const double secs = (double)LbTimerClock() / 1000.0;
     const float a11 = (float)fmod(secs * 11.0, 2.0 * M_PI), a23 = (float)fmod(secs * 23.0, 2.0 * M_PI);
+    /* (2026-12-12, the user: "Volumetric Fog causes torch light to flicker on and off constantly". With more lights in
+       view than the mist takes, a torch's own flicker moved it in and out of the picked ones every frame. Now they are
+       ranked by their steady strength, the ones picked last time keep their place unless another is a third stronger,
+       and a newly picked one comes in over a third of a second.) */
+    const long clock_now = LbTimerClock();
+    float fade_step = (fog_pick_clock == 0) ? 1.0f : (float)(clock_now - fog_pick_clock) / 330.0f;
+    fade_step = (fade_step < 0.0f) ? 0.0f : (fade_step > 1.0f) ? 1.0f : fade_step;
+    fog_pick_clock = clock_now;
+    const uint32_t last_pick = fog_pick_frame;
+    fog_pick_frame = dl_frame;
     float score[16];
+    int picked[16];
+    float shine[16];
     int count = 0;
     for (int i = 1; i < LIGHTS_COUNT; i++)
     {
@@ -314,15 +331,18 @@ int world_dynlight_fog_pick(const struct Camera *cam, long view_cells, long ox, 
         float c[3] = { 1.0f, 0.78f, 0.5f };
         float k = (float)lgt->intensity / 40.0f;
         k = (k < 0.3f) ? 0.3f : (k > 1.3f) ? 1.3f : k;
+        float lit = k; /* (its strength this frame; k stays steady for the ranking) */
         if (light_stamp[i] == dl_frame)
         {
             memcpy(c, light_colour[i], sizeof(c));
             if (light_flicker[i])
-                k *= 0.9f + 0.06f * sinf(a11 + (float)i * 1.7f) + 0.04f * sinf(a23 + (float)i * 0.9f);
+                lit *= 0.9f + 0.06f * sinf(a11 + (float)i * 1.7f) + 0.04f * sinf(a23 + (float)i * 0.9f);
         }
         /* the most light near the middle of the view */
         const double rad = (double)lgt->radius * 1.15;
-        const float s = (float)((double)k * rad / (rad + sqrt(dx * dx + dy * dy)));
+        float s = (float)((double)k * rad / (rad + sqrt(dx * dx + dy * dy)));
+        if ((last_pick != 0) && (fog_picked[i] == last_pick))
+            s *= 1.35f;
         int at = count;
         while ((at > 0) && (score[at - 1] < s))
             at--;
@@ -332,9 +352,13 @@ int world_dynlight_fog_pick(const struct Camera *cam, long view_cells, long ox, 
         for (int j = last; j > at; j--)
         {
             score[j] = score[j - 1];
+            picked[j] = picked[j - 1];
+            shine[j] = shine[j - 1];
             memcpy(&out[8 * j], &out[8 * (j - 1)], 8 * sizeof(float));
         }
         score[at] = s;
+        picked[at] = i;
+        shine[at] = lit;
         float *o = &out[8 * at];
         o[0] = (float)(lx / COORD_PER_STL - (double)ox);
         o[1] = (float)(ly / COORD_PER_STL - (double)oy);
@@ -343,9 +367,18 @@ int world_dynlight_fog_pick(const struct Camera *cam, long view_cells, long ox, 
         o[4] = c[0];
         o[5] = c[1];
         o[6] = c[2];
-        o[7] = k;
+        o[7] = lit;
         if (count < max)
             count++;
+    }
+    for (int j = 0; j < count; j++)
+    {
+        const int i = picked[j];
+        if (fog_picked[i] != last_pick)
+            fog_fade[i] = 0.0f; /* (newly picked) */
+        fog_fade[i] = (fog_fade[i] + fade_step > 1.0f) ? 1.0f : fog_fade[i] + fade_step;
+        fog_picked[i] = dl_frame;
+        out[8 * j + 7] = shine[j] * fog_fade[i];
     }
     return count;
 }

@@ -3495,6 +3495,24 @@ static void repair_trap_looks(void)
 }
 
 static void wimp_test_turn(void);
+/* (2026-12-12, the user: "Captured Library containing Spells are Spells that are lost and disappear from the Spells tab,
+   until the Library is re-captured or the Spell is re-researched."): in an Endless world a spell, once a keeper has it,
+   isn't lost when an enemy captures the Library its book lies in; the capturer gains it as ever. A keeper with two of its
+   books (a level above 1) loses one, as before; its last is kept. */
+TbBool world_progress_keeps_captured_spell(PlayerNumber plyr_idx, PowerKind pwkind)
+{
+    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
+        return false;
+    const struct Dungeon *dungeon = get_dungeon(plyr_idx);
+    if (dungeon_invalid(dungeon) || (pwkind <= 0) || (pwkind >= (PowerKind)(sizeof(dungeon->magic_level) / sizeof(dungeon->magic_level[0]))))
+        return false;
+    if (dungeon->magic_level[pwkind] != 1)
+        return false;
+    SYNCLOG("World: player %d's Library was captured: it keeps the spell %s (its last book was there)", (int)plyr_idx,
+        power_code_name(pwkind));
+    return true;
+}
+
 TbBool world_progress_book_teaches(PlayerNumber plyr_idx, PowerKind pwkind)
 {
     if (!world_progress_active() || !world_player_is_human(plyr_idx))
@@ -4096,6 +4114,51 @@ void world_record_dug(PlayerNumber p, MapSlabCoord slb_x, MapSlabCoord slb_y)
         wps[p].dug_farthest = d;
 }
 
+/* The kinds of creature each keeper has ever had (2026-12-12, the user, of the portraits: "They should stay even if that
+   creature is no longer in your dungeon ... Every portrait in the game should show up as long as the Player owns one of
+   them, even skeleton, ghost, vampire, zombie and heroes"): looked for every 64 turns; kept like the record (Start again
+   keeps it, another player in the seat starts without), in the world save after REC2's own. The first kind other than
+   the diggers becomes the portrait of a keeper who has none ("They should show up as the creature that enters your
+   dungeon"). */
+kfx_rewindable static uint8_t wrec_kinds[PLAYERS_MAX][CREATURE_TYPES_MAX / 8];
+
+TbBool world_record_kind_seen(PlayerNumber p, ThingModel model)
+{
+    if ((p < 0) || (p >= PLAYERS_MAX) || (model <= 0) || (model >= CREATURE_TYPES_MAX))
+        return false;
+    /* (a joined game: from struct Game, which it gets whatever its platform) */
+    const uint8_t *kinds = netstate_is_client() ? game.world_rec_kinds[p] : wrec_kinds[p];
+    return (kinds[model / 8] & (1u << (model % 8))) != 0;
+}
+
+static void wrec_kinds_turn(void)
+{
+    if (world_mode_active() && !netstate_is_client())
+        memcpy(game.world_rec_kinds, wrec_kinds, sizeof(game.world_rec_kinds)); /* (for the players' games) */
+    if (!world_mode_active() || netstate_is_client() || ((game.play_gameturn % 64) != 21)) /* mp: server */
+        return;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    long k = slist->index;
+    for (int n = 0; (k > 0) && (n < THINGS_COUNT); n++)
+    {
+        const struct Thing *thing = thing_get(k);
+        if (thing_is_invalid(thing))
+            break;
+        k = thing->next_of_class;
+        const PlayerNumber p = thing->owner;
+        if ((p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || !world_player_is_human(p) || (thing->model <= 0) ||
+            (thing->model >= CREATURE_TYPES_MAX) || (thing->model >= game.conf.crtr_conf.model_count))
+            continue;
+        if (!world_record_kind_seen(p, thing->model))
+        {
+            wrec_kinds[p][thing->model / 8] |= (uint8_t)(1u << (thing->model % 8));
+            SYNCLOG("World: player %d has had a %s: its portrait can be chosen", (int)p, creature_code_name(thing->model));
+        }
+        if ((wps[p].portrait == 0) && !creature_kind_is_for_dungeon_diggers_list(p, thing->model))
+            world_record_portrait(p, thing->model);
+    }
+}
+
 void world_record_portrait(PlayerNumber p, ThingModel model)
 {
     if ((p < 0) || (p >= PLAYERS_MAX) || (model <= 0) || (model >= game.conf.crtr_conf.model_count))
@@ -4129,16 +4192,28 @@ static void wrec_play_time(void)
 void world_record_turn(void)
 {
     wrec_play_time();
+    wrec_kinds_turn();
 }
 
 /* REC2 (an extra of the world save): the record's fields that came with the Keeper panel (PST1 has the first four) */
 size_t world_record_save_size(void)
 {
     uint32_t n = 0;
+    uint32_t kn = 0;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+    {
         if ((wps[p].hearts_lost | wps[p].heroes_killed | wps[p].creatures_killed | wps[p].dug_farthest | wps[p].portrait) != 0)
             n++;
-    return (n == 0) ? 0 : (4 + n * 6 * 4);
+        for (size_t b = 0; b < sizeof(wrec_kinds[p]); b++)
+            if (wrec_kinds[p][b] != 0)
+            {
+                kn++;
+                break;
+            }
+    }
+    /* (after the records: "KND1", a count, then each keeper's seat and its kinds; an older game reads the records alone) */
+    const size_t kinds = (kn == 0) ? 0 : (8 + kn * (4 + sizeof(wrec_kinds[0])));
+    return ((n == 0) && (kn == 0)) ? 0 : (4 + n * 6 * 4 + kinds);
 }
 
 void world_record_save(uint8_t *buf)
@@ -4157,6 +4232,26 @@ void world_record_save(uint8_t *buf)
         n++;
     }
     memcpy(buf, &n, 4);
+    uint32_t kn = 0;
+    uint8_t *kat = at + 8;
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+    {
+        TbBool any = false;
+        for (size_t b = 0; b < sizeof(wrec_kinds[p]); b++)
+            any |= (wrec_kinds[p][b] != 0);
+        if (!any)
+            continue;
+        const uint32_t seat = (uint32_t)p;
+        memcpy(kat, &seat, 4);
+        memcpy(kat + 4, wrec_kinds[p], sizeof(wrec_kinds[p]));
+        kat += 4 + sizeof(wrec_kinds[p]);
+        kn++;
+    }
+    if (kn > 0)
+    {
+        memcpy(at, "KND1", 4);
+        memcpy(at + 4, &kn, 4);
+    }
 }
 
 TbBool world_record_load(const uint8_t *buf, size_t len)
@@ -4180,6 +4275,19 @@ TbBool world_record_load(const uint8_t *buf, size_t len)
         st->dug_farthest = v[4];
         st->portrait = (uint16_t)v[5];
     }
+    const size_t kat = 4 + (size_t)n * 24, one = 4 + sizeof(wrec_kinds[0]);
+    if ((len >= kat + 8) && (memcmp(buf + kat, "KND1", 4) == 0))
+    {
+        uint32_t kn = 0;
+        memcpy(&kn, buf + kat + 4, 4);
+        for (uint32_t k = 0; (k < kn) && (kat + 8 + (size_t)(k + 1) * one <= len); k++)
+        {
+            uint32_t seat = 0;
+            memcpy(&seat, buf + kat + 8 + k * one, 4);
+            if (seat < PLAYERS_MAX)
+                memcpy(wrec_kinds[seat], buf + kat + 8 + k * one + 4, sizeof(wrec_kinds[seat]));
+        }
+    }
     return true;
 }
 
@@ -4193,6 +4301,7 @@ void world_record_reset(void)
         wps[p].dug_farthest = 0;
         wps[p].portrait = 0;
     }
+    memset(wrec_kinds, 0, sizeof(wrec_kinds));
     memset(wrec_lost_heart, 0, sizeof(wrec_lost_heart));
     memset(wrec_lost_made, 0, sizeof(wrec_lost_made));
 }

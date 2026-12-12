@@ -35,6 +35,13 @@ void world_misdeeds_setting_turn(void);
 TbBool world_misdeeds_is_virtue_event(const struct Event *event);
 /** A virtue notice's text for its Information box; false for any other event. */
 TbBool world_misdeeds_virtue_event_text(const struct Event *event, char *out, size_t len);
+/** The Rap Sheet's rows' tooltips (regimen, contract, party post); false for any other button. */
+TbBool world_misdeeds_button_tooltip(const struct GuiButton *gbtn, char *out, size_t len);
+/** A creature notice's text (Bad Blood, Unfinished Business, a sin, a vice's rank: VIRTUE_NOTICES INFORMATION) for its
+ *  Information box; false for any other event. */
+TbBool world_misdeeds_note_event_text(const struct Event *event, char *out, size_t len);
+/** A new world or a load: the notices' texts are forgotten. */
+void world_misdeeds_notes_reset(void);
 
 /** The longest name Rename takes (what fits a packet, the name box and the flower's label). */
 #define WORLD_MISDEED_NAME_MAX 9
@@ -124,6 +131,26 @@ TbBool world_misdeeds_stray_fed(const struct Thing *thing);
 void world_misdeeds_stray_dawn(struct Thing *thing);
 /** Alumni: the turns between a keeper's portal arrivals, shortened by renown. */
 long world_misdeeds_entrance_wait(PlayerNumber plyr_idx, long wait);
+/** Alumni: a keeper's Portal Level (1 + renown / 5), its renown toward the next (have of need), and the level its
+ *  newcomers arrive at (never within 5 of its best creature's). */
+void world_misdeeds_portal_level(PlayerNumber plyr_idx, int *level, int *have, int *need, int *arrive);
+/** Past Lives' panel (2026-12-12): a keeper's level 30 creature on its own Temple's pool waits there for the keeper's
+ *  answer (true: hold it). */
+TbBool world_misdeeds_temple_hold(struct Thing *thing);
+/** At the end of its sinking: 0 the Temple takes it as ever, 1 it was reborn as another kind (gone), 2 the keeper
+ *  cancelled: thrown back out. */
+int world_misdeeds_temple_done(struct Thing *thing, PlayerNumber temple_owner);
+/** A vice's name (Past Lives' panel). */
+const char *world_misdeeds_vice_name(int vice);
+/** A creature notice for a keeper (the Keeper's Champion's messages). */
+void world_misdeeds_tell(PlayerNumber plyr_idx, const char *text);
+/** A creature's Misdeeds record (made when it has none; 0: none can be made): the Champion is known by it. */
+uint16_t world_misdeeds_record_of(struct Thing *thing);
+/** An ability's and a kind's names as players read them. */
+const char *world_misdeeds_ability_name(int inst);
+const char *world_misdeeds_kind_name(int model);
+/** The past lives of a creature for its petals (every machine: from the game state's list). */
+int world_misdeeds_petal_lives(const struct Thing *thing);
 /** Past Lives: a creature is sacrificed in a Temple of this owner. */
 void world_misdeeds_sacrificed(struct Thing *thing, PlayerNumber temple_owner);
 /** Contracts: the size a creature's lair totem is drawn at (Bed and Board: bigger). */
@@ -146,6 +173,11 @@ void world_misdeeds_reset(void);
 /** A seat gets a new dungeon: the strays its old keeper fed go wild again. */
 void world_misdeeds_strays_seat_reset(PlayerNumber plyr_idx);
 size_t world_misdeeds_save_size(void);
+/* Past Lives' open offers (the world save's "PLO1", 2026-12-12) */
+size_t world_pastlives_save_size(void);
+void world_pastlives_save(uint8_t *buf);
+TbBool world_pastlives_load(const uint8_t *buf, size_t len);
+void world_pastlives_reset(void);
 void world_misdeeds_save(uint8_t *buf);
 TbBool world_misdeeds_load(const uint8_t *buf, size_t len);
 

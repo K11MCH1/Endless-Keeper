@@ -69,6 +69,7 @@
 #include "world_truce.h"
 #include "world_expedition.h"
 #include "world_pentagram_hooks.h"
+#include "world_consecrate.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -152,6 +153,10 @@ TbBool can_cast_spell_f(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoord s
     {
         return (slab_is_wall(subtile_slab(stl_x), subtile_slab(stl_y)) == false);
     }
+    if (world_consecrate_blocks_keeper(plyr_idx, stl_x, stl_y))
+        return false; /* endless: inside an enemy Monk's Consecrated Ground no power is cast (2026-12-12) */
+    if (world_boss_keeper_defeated(plyr_idx))
+        return false; /* endless: a Defeated keeper at the World Boss watches, it can't help its allies (2026-12-12) */
     if ((flags & CastChk_SkipAvailiabilty) == 0)
     {
         if (!is_power_available(plyr_idx, pwkind)) {

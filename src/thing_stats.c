@@ -50,6 +50,7 @@
 #include "world_misdeeds.h"
 #include "world_truce.h"
 #include "world_pentagram_hooks.h"
+#include "world_champion.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -773,6 +774,7 @@ HitPoints calculate_correct_creature_max_health(const struct Thing *thing)
         max_health = compute_max_health;
     }
     max_health = world_pentagram_max_health(thing, max_health); /* endless: the Pentagram */
+    max_health = world_champion_max_health(thing, max_health); /* endless: the Keeper's Champion */
     return world_misdeeds_regimen_stat(thing, 4, max_health); /* endless: Regimens */
 }
 
@@ -799,6 +801,7 @@ long calculate_correct_creature_armour(const struct Thing *thing)
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     long max_param = compute_creature_max_armour(crconf->armour, cctrl->exp_level);
     max_param = max_param * world_boss_armour_percent(thing) / 100; /* endless: a World Boss's armour */
+    max_param = max_param * world_champion_armour_percent(thing) / 100; /* endless: the Keeper's Champion */
     long armour_cap = 204;
     if (creature_under_spell_effect(thing, CSAfF_Armour))
     {
@@ -831,7 +834,8 @@ long calculate_correct_creature_defense(const struct Thing *thing)
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     long max_param = compute_creature_max_defense(crconf->defense, cctrl->exp_level);
     // TODO: Add a dungeon modifier.
-    return world_misdeeds_regimen_stat(thing, 2, max_param); /* endless: Regimens */
+    /* endless: Regimens; a Champion's aura near (+2% each, 2026-12-12) */
+    return world_champion_stat(thing, world_misdeeds_regimen_stat(thing, 2, max_param), 255);
 }
 
 long calculate_correct_creature_dexterity(const struct Thing *thing)
@@ -840,7 +844,8 @@ long calculate_correct_creature_dexterity(const struct Thing *thing)
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     long max_param = compute_creature_max_dexterity(crconf->dexterity, cctrl->exp_level);
     // TODO: Add a dungeon modifier.
-    return world_misdeeds_regimen_stat(thing, 3, max_param); /* endless: Regimens */
+    /* endless: Regimens; a Champion's aura near (+2% each, 2026-12-12) */
+    return world_champion_stat(thing, world_misdeeds_regimen_stat(thing, 3, max_param), 255);
 }
 
 long calculate_correct_creature_maxspeed(const struct Thing *thing)
@@ -869,6 +874,7 @@ long calculate_correct_creature_maxspeed(const struct Thing *thing)
             speed = 5 * speed / 4;
     }
     speed = world_pentagram_speed(thing, speed); /* endless: the Pentagram */
+    speed = world_champion_speed(thing, speed); /* endless: the Keeper's Champion */
     return world_misdeeds_speed(thing, speed); /* endless: the vices */
 }
 
@@ -1245,8 +1251,7 @@ HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber
         return 0; /* endless: keepers who are allied or truced cannot hurt each other's creatures (friendly fire off) */
     if (world_boss_thing_paused(thing))
         return 0; /* endless: what stands round a dungeon whose keeper is at a World Boss fight is paused, unharmed */
-    dmg = world_boss_scale_harm(thing, dmg, dealing_plyr_idx); /* endless: a World Boss's harm kept to the team's pace */
-    dmg = world_boss_scale_taken(thing, dmg); /* endless: ... and the harm it takes kept to the pace of its fall */
+    world_boss_note_harm(thing, dmg, dealing_plyr_idx); /* endless: test KFX_WORLD_BOSSHITS: a World Boss's harm, logged */
     lua_on_apply_damage_to_thing(thing, dmg, dealing_plyr_idx);
 
     HitPoints cdamage;
@@ -1255,6 +1260,7 @@ HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber
     case TCls_Creature:
         cdamage = apply_damage_to_creature(thing, dmg);
         world_misdeeds_on_damage(thing, cdamage, dealing_plyr_idx); /* endless: Misdeeds */
+        world_boss_on_damage(thing, cdamage, dealing_plyr_idx); /* endless: the World Boss's Battle Report */
         if (thing->health < 0)
         {
             struct CreatureControl* cctrl = creature_control_get_from_thing(thing);

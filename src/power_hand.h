@@ -63,6 +63,11 @@ TbBool thing_is_in_power_hand_list(const struct Thing *thing, PlayerNumber plyr_
 
 long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber plyr_idx);
 TbBool world_pick_own_creature_off_map(const struct Thing *thing, PlayerNumber plyr_idx);
+/** endless: this machine asked to pick up (kind 1) or possess (kind 2) a creature; world_far_tick says when one far away
+ *  did not happen (2026-12-12) */
+void world_far_ask(PlayerNumber plyr_idx, const struct Thing *thing, int kind);
+void world_far_ask_index(PlayerNumber plyr_idx, ThingIndex idx, int kind);
+void world_far_tick(void);
 TbBool can_thing_be_picked_up2_by_player(const struct Thing *thing, PlayerNumber plyr_idx);
 
 TbBool thing_is_picked_up(const struct Thing *thing);

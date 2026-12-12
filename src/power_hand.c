@@ -80,6 +80,9 @@
 #include "world_pages.h"
 #include "world_ice.h"
 #include "world_hand_predict.h"
+#include "world_consecrate.h"
+#include "bflib_datetm.h"
+#include "gui_msgs.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -240,6 +243,8 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
 {
     if (world_reaper_is(thing)) /* endless: the Heart's Reaper is never picked up */
         return false;
+    if (world_consecrate_blocks_thing(plyr_idx, thing))
+        return false; /* endless: inside an enemy Monk's Consecrated Ground (2026-12-12) */
     if (flag_is_set(thing->state_flags, TF1_FallingIntoAbyss)) {
         return false;
     }
@@ -279,6 +284,117 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
  *  the ground's; the world's machine checks the pickup again with the whole map (PckA_UsePwrHandPick: use_power_hand,
  *  the power's final cast check). Where the ground is held, as on the world's machine always, this is false and the
  *  stock check alone decides. */
+/* "Too far away" (2026-12-12, the user: "Give an error message if any creature is too far for possessing or picking
+   up at the messages area, top screen. I noticed this is becoming a prevalent issue"): this machine remembers the last
+   pickup and possession it asked the world for; when neither has happened a few seconds later and the creature stands
+   where this machine holds no ground (or it is not on this machine at all), the top of the screen says why. */
+#define WFAR_WAIT_MS 2500
+static struct {
+    ThingIndex idx;
+    GameTurn born;
+    int kind;                 /* 1 pick up, 2 possess */
+    unsigned long at;         /* when asked (real time, ms) */
+    ThingModel model;
+} wfar;
+
+static TbBool wfar_far(const struct Thing *thing)
+{
+    if (!thing_exists(thing))
+        return true; /* (not on this machine at all) */
+    return (wp_page_of_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num) == NULL);
+}
+
+void world_far_ask(PlayerNumber plyr_idx, const struct Thing *thing, int kind)
+{
+    if (!world_mode_active() || netstate_dedicated() || !is_my_player_number(plyr_idx) || thing_is_invalid(thing))
+        return;
+    wfar.idx = thing->index;
+    wfar.born = thing->creation_turn;
+    wfar.kind = kind;
+    wfar.at = (unsigned long)LbTimerClock();
+    wfar.model = thing->model;
+}
+
+void world_far_ask_index(PlayerNumber plyr_idx, ThingIndex idx, int kind)
+{
+    const struct Thing *thing = thing_get(idx);
+    if (!thing_is_invalid(thing) && thing_exists(thing))
+    {
+        world_far_ask(plyr_idx, thing, kind);
+        return;
+    }
+    if (!world_mode_active() || netstate_dedicated() || !is_my_player_number(plyr_idx) || (idx == 0))
+        return;
+    /* (not on this machine: asked all the same, the world decides) */
+    wfar.idx = idx;
+    wfar.born = 0;
+    wfar.kind = kind;
+    wfar.at = (unsigned long)LbTimerClock();
+    wfar.model = 0;
+}
+
+/** Each frame: an unanswered pickup or possession of a far creature says so. */
+void world_far_tick(void)
+{
+    /* (it runs with the dungeon view's inputs: a gap - in a creature, on the map - drops what was asked before it) */
+    static unsigned long last_tick = 0;
+    const unsigned long tick_now = (unsigned long)LbTimerClock();
+    {
+        /* test switch KFX_WORLD_FARTEST=T (2026-12-12): at T this machine asks to pick up a creature it doesn't hold (the
+           last thing slot): the message should come 2.5 s later */
+        static long far_at = -2;
+        if (far_at == -2)
+        {
+            const char *v = getenv("KFX_WORLD_FARTEST");
+            far_at = (v != NULL) ? atol(v) : -1;
+        }
+        if ((far_at >= 0) && ((long)game.play_gameturn >= far_at))
+        {
+            far_at = -1;
+            last_tick = tick_now;
+            world_far_ask_index(my_player_number, THINGS_COUNT - 1, 1);
+            SYNCLOG("World: far test: asked to pick up thing %d (not here)", (int)(THINGS_COUNT - 1));
+        }
+    }
+    if (tick_now - last_tick > 1000UL)
+        wfar.idx = 0;
+    last_tick = tick_now;
+    if ((wfar.idx == 0) || !world_mode_active())
+        return;
+    const PlayerNumber me = my_player_number;
+    struct Thing *thing = thing_get(wfar.idx);
+    const TbBool same = !thing_is_invalid(thing) && thing_exists(thing) && ((wfar.born == 0) || (thing->creation_turn == wfar.born));
+    TbBool done = false;
+    if (wfar.kind == 1)
+        done = same && thing_is_in_power_hand_list(thing, me);
+    else
+    {
+        const struct PlayerInfo *player = get_my_player();
+        done = (get_local_view_type() == PVT_CreatureContrl) ||
+            ((player != NULL) && (get_player_primary_user_state((struct PlayerInfo *)player)->controlled_thing_idx == wfar.idx));
+    }
+    if (done)
+    {
+        wfar.idx = 0;
+        return;
+    }
+    if ((unsigned long)LbTimerClock() - wfar.at < WFAR_WAIT_MS)
+        return;
+    const TbBool far = !same || wfar_far(thing);
+    if (far)
+    {
+        const ThingModel model = same ? thing->model : wfar.model;
+        const char *kind = (model > 0) ? world_misdeeds_kind_name(model) : "That creature";
+        char text[128];
+        snprintf(text, sizeof(text), "%s%s is too far away to %s. Move your view closer to it first.", (model > 0) ? "Your " : "",
+            kind, (wfar.kind == 1) ? "pick up" : "possess");
+        message_add(MsgType_Blank, 0, text);
+        SYNCLOG("World: the %s asked for (index %d) is too far away to %s here", (model > 0) ? creature_code_name(model) : "creature",
+            (int)wfar.idx, (wfar.kind == 1) ? "pick up" : "possess");
+    }
+    wfar.idx = 0;
+}
+
 TbBool world_pick_own_creature_off_map(const struct Thing *thing, PlayerNumber plyr_idx)
 {
     if (!world_mode_active() || !thing_is_creature(thing) || (thing->owner != plyr_idx))
@@ -994,6 +1110,8 @@ TbBool thing_slappable(const struct Thing *thing, PlayerNumber plyr_idx)
     case TCls_Shot:
         return shot_is_slappable_by_player(thing, plyr_idx);
     case TCls_Creature:
+        if (world_consecrate_blocks_thing(plyr_idx, thing))
+            return false; /* endless: inside an enemy Monk's Consecrated Ground (2026-12-12) */
         return creature_is_slappable(thing, plyr_idx);
     case TCls_Trap:
         return trap_is_slappable_by_player(thing, plyr_idx);
@@ -1813,6 +1931,8 @@ TbBool can_drop_thing_here_as(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNu
         return false;
     if (((mapblk->flags & SlbAtFlg_Blocking) != 0) || ((mapblk->flags & SlbAtFlg_IsDoor) != 0))
         return false;
+    if (creature && world_consecrate_blocks_keeper(plyr_idx, stl_x, stl_y))
+        return false; /* endless: no creature dropped inside an enemy Monk's Consecrated Ground (2026-12-12) */
     struct SlabMap *slb;
     slb = get_slabmap_for_subtile(stl_x, stl_y);
     if (game.conf.rules[plyr_idx].gameplay.allies_share_drop)

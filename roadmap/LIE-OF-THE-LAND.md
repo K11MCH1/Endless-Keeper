@@ -18,5 +18,5 @@ gives the other biomes a use beyond being crossed: you settle in them.
 ## Still being decided
 
 - What each biome gives each room, and how much. What an arena teaches is one of the open questions.
-- How this adds up with [Neighbours](NEIGHBOURS.md) and [The Shape of a Room](THE-SHAPE-OF-A-ROOM.md), so that three
-  small bonuses don't stack into a large one.
+- How this adds up with [The Shape of a Room](THE-SHAPE-OF-A-ROOM.md), so that two small bonuses don't stack
+  into a large one.

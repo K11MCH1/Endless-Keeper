@@ -1201,7 +1201,7 @@ TbBool server_admin_world_command(int user, const char *text)
     word[wl] = '\0';
     if ((strcasecmp(word, "help") == 0) || (strcmp(word, "?") == 0) || (strcasecmp(word, "commands") == 0))
     {
-        server_admin_notice(user, "Your commands: !watchfire (a watchfire at the pointer), !delete dungeon (it asks first),");
+        server_admin_notice(user, "Your commands: !delete dungeon (it asks first),");
         server_admin_notice(user, "!sword <name> (a player leads the raids on your dungeon; !sword shows who), !help.");
         if (builtin_server_child() && (user == builtin_server_owner_user()))
             server_admin_notice(user, "Your world: !open takes it online, as the Game Menu's Online.");

@@ -35,6 +35,10 @@ enum WorldSeason { WSe_Thaw = 0, WSe_Swelter, WSe_Rot, WSe_LongNight, WSe_COUNT 
 int world_season_of_day(long day);
 /** The season now. */
 int world_season(void);
+/** Whether the seasons are on in this world (its Game Rules). */
+TbBool world_seasons_on(void);
+/** The season's icon's tooltip for a keeper: its name, days left and what it does to that keeper. */
+void world_season_tip(PlayerNumber plyr_idx, char *out, size_t len);
 const char *world_season_name(int season);
 /** Whether a keeper feels the harsh half of the seasons (not in its first 7 days; any non-keeper does). */
 TbBool world_season_harsh_for(PlayerNumber plyr_idx);

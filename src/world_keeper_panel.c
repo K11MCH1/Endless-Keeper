@@ -89,25 +89,32 @@
 #include "world_social.h"
 #include "world_social_screen.h"
 #include "world_attract.h"
+#include "world_misdeeds.h"
+#include "world_champion.h"
+#include "creature_control.h"
+#include "thing_creature.h"
 #include "post_inc.h"
 
 /* The window in design units. Two layouts: wide (the profile card beside the record) and stacked (the record under
    the profile), whichever comes out larger on the screen. */
 #define KP_E 28.0f                      /* the window's inner margin */
 #define KP_WIDE_W 880.0f
-#define KP_WIDE_H 500.0f
+#define KP_WIDE_H 592.0f                /* (+92: the Portal Level, 2026-12-12) */
 #define KP_STACK_W 620.0f
-#define KP_STACK_H 640.0f
+#define KP_STACK_H 732.0f
+#define KP_PORTAL_H 80.0f               /* the Portal Level's strip, under the profile and the record */
 #define KP_TOP 70.0f                    /* the rule under the tabs: the strip above it drags the window */
 #define KP_PICK_COLS 6
 #define KP_PICK_ROWS 4
 #define KP_PICKS (KP_PICK_COLS * KP_PICK_ROWS)
 
-enum KpTab { KpT_Profile = 0, KpT_Upgrades, KpT_Social };
+enum KpTab { KpT_Profile = 0, KpT_Upgrades, KpT_Social, KpT_Champion /* (2026-12-12: the Keeper's Champion) */ };
 enum KpWhat { KpW_Migrate = 1, KpW_Cancel = 2, KpW_OldReset = 3 /* Reset Dungeon, taken out: ignored */, KpW_Portrait = 4 };
 /* the buttons, in the order of world_keeper_panel_buttons[] */
+#define KP_CH_ROWS 8 /* (the Champion's choice: creatures shown at once) */
 enum KpButton { KpB_Ground = 0, KpB_Tab0, KpB_Tab1, KpB_Tab2, KpB_Close, KpB_Portrait, KpB_Migrate, KpB_Pick0,
-    KpB_Count = KpB_Pick0 + KP_PICKS };
+    KpB_TabCh = KpB_Pick0 + KP_PICKS, KpB_ChChoose, KpB_ChRow0, KpB_ChUp = KpB_ChRow0 + KP_CH_ROWS, KpB_ChDown,
+    KpB_Count };
 
 struct KpRect {
     float x, y, w, h;
@@ -149,6 +156,157 @@ TbBool world_keeper_panel_open(void)
     return world_mode_active() && !netstate_dedicated() && menu_is_active(GMnu_KEEPER_PANEL);
 }
 
+/* The Champion page (2026-12-12, the user: "Add a new tab called 'Champion'. This tab will go for a page like the
+   Profile tab ... a drop down menu that shows all available creatures"): its layout in design units, the choice's
+   list (this keeper's creatures, highest level first) */
+struct KpChLay {
+    float cx, cy, cw, ch;       /* the Champion's card */
+    float px, py, ps;           /* its portrait */
+    float tx, tw, ty;           /* its name's column, from ty down */
+    float rx, rw, hy;           /* the right column (or under the card), its heading */
+    float dx, dy, dw;           /* the choice's button */
+    float timer_y, rules_y, rules_h, stats_y, gear_y;
+};
+#define KP_CH_LIST 96
+static TbBool kp_ch_open;
+static int kp_ch_first;
+static ThingIndex kp_ch_list[KP_CH_LIST];
+static int kp_ch_n;
+
+static TbBool kp_ch_bar_drag, kp_ch_was_down;
+static float kp_ch_grab_y;
+static int kp_ch_grab_first;
+static struct KpRect kp_rect(int b);
+
+/** The scroll bar's thumb (panel units): its top and height. */
+static void kp_ch_thumb(float *ty, float *th)
+{
+    const struct KpRect bar = kp_rect(KpB_ChUp);
+    const int span = max(1, kp_ch_n - KP_CH_ROWS);
+    *th = max(26.0f, bar.h * (float)KP_CH_ROWS / (float)max(1, kp_ch_n));
+    *th = min(*th, bar.h);
+    *ty = bar.y + (bar.h - *th) * (float)max(0, min(kp_ch_first, span)) / (float)span;
+}
+
+static void kp_ch_lay(struct KpChLay *L)
+{
+    const float W = kp_lay.w, E = KP_E;
+    if (kp_lay.wide)
+    {
+        L->cx = E; L->cy = 92.0f; L->cw = 292.0f; L->ch = 286.0f;
+        L->ps = 124.0f; L->px = E + (292.0f - 124.0f) * 0.5f; L->py = 112.0f;
+        L->tx = E + 20.0f; L->tw = 252.0f; L->ty = 246.0f;
+        L->rx = E + 292.0f + 28.0f; L->rw = W - E - L->rx; L->hy = 92.0f;
+        L->dx = L->rx; L->dy = 120.0f; L->dw = L->rw;
+        L->timer_y = 166.0f; L->rules_y = 194.0f; L->rules_h = 180.0f; L->stats_y = 390.0f; L->gear_y = 484.0f;
+    } else
+    {
+        L->cx = E; L->cy = 84.0f; L->cw = W - 2.0f * E; L->ch = 150.0f;
+        L->ps = 112.0f; L->px = E + 14.0f; L->py = 103.0f;
+        L->tx = L->px + 112.0f + 20.0f; L->tw = W - E - 14.0f - L->tx; L->ty = 96.0f;
+        L->rx = E; L->rw = W - 2.0f * E; L->hy = 246.0f;
+        L->dx = L->rx; L->dy = 272.0f; L->dw = L->rw;
+        L->timer_y = 318.0f; L->rules_y = 342.0f; L->rules_h = 180.0f; L->stats_y = 532.0f; L->gear_y = 622.0f;
+    }
+}
+
+/** This keeper's creatures for the choice (Imps aside), highest level first. */
+static void kp_ch_gather(void)
+{
+    kp_ch_n = 0;
+    const struct Dungeon *dungeon = get_players_num_dungeon(my_player_number);
+    long guard = 0;
+    for (long i = dungeon_invalid(dungeon) ? 0 : dungeon->creatr_list_start; (i > 0) && (guard++ < CREATURES_COUNT) &&
+        (kp_ch_n < KP_CH_LIST);)
+    {
+        const struct Thing *thing = thing_get(i);
+        if (!thing_exists(thing))
+            break;
+        const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if (creature_control_invalid(cctrl))
+            break;
+        i = cctrl->players_next_creature_idx;
+        if (thing_is_creature_digger(thing))
+            continue;
+        kp_ch_list[kp_ch_n++] = thing->index;
+    }
+    for (int a = 1; a < kp_ch_n; a++)
+        for (int b = a; b > 0; b--)
+        {
+            const struct CreatureControl *x = creature_control_get_from_thing(thing_get(kp_ch_list[b - 1]));
+            const struct CreatureControl *y = creature_control_get_from_thing(thing_get(kp_ch_list[b]));
+            if (x->exp_level >= y->exp_level)
+                break;
+            const ThingIndex t = kp_ch_list[b - 1];
+            kp_ch_list[b - 1] = kp_ch_list[b];
+            kp_ch_list[b] = t;
+        }
+    kp_ch_first = max(0, min(kp_ch_first, kp_ch_n - KP_CH_ROWS));
+}
+
+/** May this keeper name a Champion now? (0: yes; 1: the week's wait. A fallen or taken Champion does not stop it: a new
+ *  one ends the half damage - 2026-12-12, the user: "Assigning a new champion invalidates the previous champion's -50%
+ *  debuff") */
+static int kp_ch_blocked(void)
+{
+    const PlayerNumber me = my_player_number;
+    if ((me < 0) || (me >= PLAYERS_MAX))
+        return 1;
+    return (world_champion_wait_seconds(me) > 0) ? 1 : 0;
+}
+
+static void kp_ch_span(long secs, char *out, size_t len);
+
+/** The line about naming a Champion: what stops it, and the half damage while the Champion is down (colour: 0 plain,
+ *  1 waiting, 2 the punishment). */
+static int kp_ch_wait_line(char *line, size_t len)
+{
+    const PlayerNumber me = my_player_number;
+    if ((me < 0) || (me >= PLAYERS_MAX))
+    {
+        snprintf(line, len, "-");
+        return 0;
+    }
+    const TbBool have = (game.world_ch_thing[me] != 0);
+    const long wait = world_champion_wait_seconds(me);
+    char t[32];
+    kp_ch_span(wait, t, sizeof(t));
+    if (game.world_ch_lost[me] != 0)
+    {
+        if (wait > 0)
+            snprintf(line, len, "An enemy took your Champion: half damage until you name a new one (in %s).", t);
+        else
+            snprintf(line, len, "An enemy took your Champion: half damage until you name a new one.");
+        return 2;
+    }
+    if (have && (game.world_ch_out_until[me] != 0))
+    {
+        if (wait > 0)
+            snprintf(line, len, "Your Champion lies fallen: half damage until it wakes, or a new one in %s.", t);
+        else
+            snprintf(line, len, "Your Champion lies fallen: half damage until it wakes, or you name a new one.");
+        return 2;
+    }
+    if (wait > 0)
+    {
+        snprintf(line, len, "You may name a new Champion in %s.", t);
+        return 1;
+    }
+    snprintf(line, len, have ? "You may pass the title to another creature now." : "Name your Champion.");
+    return 0;
+}
+
+static void kp_ch_span(long secs, char *out, size_t len)
+{
+    secs = max(secs, 0L);
+    if (secs >= 86400)
+        snprintf(out, len, "%ldd %ldh %02ldm", secs / 86400, (secs / 3600) % 24, (secs / 60) % 60);
+    else if (secs >= 3600)
+        snprintf(out, len, "%ldh %02ldm", secs / 3600, (secs / 60) % 60);
+    else
+        snprintf(out, len, "%ldm %02lds", secs / 60, secs % 60);
+}
+
 /** Where each button is, in design units (none: zero size, so it cannot be hovered or pressed). */
 static struct KpRect kp_rect(int b)
 {
@@ -159,13 +317,16 @@ static struct KpRect kp_rect(int b)
     {
         r.w = W;
         r.h = H;
-    } else if ((b >= KpB_Tab0) && (b <= KpB_Tab2))
+    } else if (((b >= KpB_Tab0) && (b <= KpB_Tab2)) || (b == KpB_TabCh))
     {
         if (kp_view != PLAYER_NONE)
             return r; /* (another player's Profile: no tabs) */
-        r.x = E + 118.0f * (float)(b - KpB_Tab0);
+        /* (Profile, Champion, Upgrades, Social: narrower in the tall layout, clear of Close) */
+        const int slot = (b == KpB_Tab0) ? 0 : (b == KpB_TabCh) ? 1 : (b == KpB_Tab1) ? 2 : 3;
+        const float tw = min(112.0f, (W - 2.0f * E - 110.0f - 12.0f - 18.0f) / 4.0f);
+        r.x = E + (tw + 6.0f) * (float)slot;
         r.y = 18.0f;
-        r.w = 112.0f;
+        r.w = tw;
         r.h = 38.0f;
     } else if (b == KpB_Close)
     {
@@ -173,6 +334,28 @@ static struct KpRect kp_rect(int b)
         r.y = 18.0f;
         r.w = 110.0f;
         r.h = 38.0f;
+    } else if ((kp_tab == KpT_Champion) && (b >= KpB_ChChoose) && (b <= KpB_ChDown))
+    {
+        if (kp_view != PLAYER_NONE)
+            return r;
+        struct KpChLay L;
+        kp_ch_lay(&L);
+        const TbBool paged = (kp_ch_n > KP_CH_ROWS);
+        if (b == KpB_ChChoose)
+        {
+            r.x = L.dx; r.y = L.dy; r.w = L.dw; r.h = 40.0f;
+        } else if (kp_ch_open && (b >= KpB_ChRow0) && (b < KpB_ChRow0 + KP_CH_ROWS))
+        {
+            const int k = b - KpB_ChRow0;
+            if (kp_ch_first + k < kp_ch_n)
+            {
+                r.x = L.dx; r.y = L.dy + 42.0f + 34.0f * (float)k; r.w = L.dw - (paged ? 30.0f : 0.0f); r.h = 34.0f;
+            }
+        } else if (kp_ch_open && paged && (b == KpB_ChUp))
+        {
+            /* the list's scroll bar (the user, 2026-12-12: "Replace the Arrows to scroll the list with a scroll bar") */
+            r.x = L.dx + L.dw - 26.0f; r.w = 20.0f; r.y = L.dy + 46.0f; r.h = 34.0f * (float)KP_CH_ROWS - 8.0f;
+        }
     } else if (!profile)
         return r;
     else if (b == KpB_Portrait)
@@ -370,7 +553,7 @@ static void kp_count(unsigned long v, char *out, size_t len)
     out[o] = '\0';
 }
 
-/** The kinds of creature the keeper has now (the portrait's choice). */
+/** The kinds of creature the keeper has now or has ever had (the portrait's choice). */
 static void kp_find_kinds(void)
 {
     kp_kinds_n = 0;
@@ -378,7 +561,7 @@ static void kp_find_kinds(void)
     if (dungeon_invalid(dungeon))
         return;
     for (ThingModel m = 1; (m < game.conf.crtr_conf.model_count) && (m < CREATURE_TYPES_MAX) && (kp_kinds_n < KP_PICKS); m++)
-        if (dungeon->owned_creatures_of_model[m] > 0)
+        if ((dungeon->owned_creatures_of_model[m] > 0) || world_record_kind_seen(my_player_number, m))
             kp_kinds[kp_kinds_n++] = m;
 }
 
@@ -452,6 +635,109 @@ static void kp_drag(const struct GuiMenu *gmnu)
     kp_was_down = down;
 }
 
+/** The Champion's list scrolled: its bar's thumb dragged (a press on the track brings the thumb there), the mouse wheel
+ *  over the list (a finger's swipe on Android comes as the wheel). */
+/* The classic window's place (kpc_place) and its unit, for the choice's list and bar */
+static int kpc_x, kpc_y;
+static int kpc_upp = 16;
+#define KPC_CH_X 250                     /* the choice's button and list (classic units) */
+#define KPC_CH_W 206
+#define KPC_CH_Y 74
+#define KPC_CH_ROW 22
+
+/** The choice's list and its scroll bar on the screen (pixels), in either window style; false while the list is not
+ *  paged (or not open). The thumb's top and height too. */
+static TbBool kp_ch_px(float *b, float *l, float *ty, float *th)
+{
+    if (!kp_ch_open || (kp_tab != KpT_Champion) || (kp_view != PLAYER_NONE) || (kp_ch_n <= KP_CH_ROWS))
+        return false;
+    if (window_style == WinStyle_Classic)
+    {
+        const float u = (float)kpc_upp / 16.0f;
+        b[0] = (float)kpc_x + (float)(KPC_CH_X + KPC_CH_W - 20) * u; b[2] = b[0] + 18.0f * u;
+        b[1] = (float)kpc_y + (float)(KPC_CH_Y + 28) * u; b[3] = b[1] + (float)(KPC_CH_ROW * KP_CH_ROWS - 4) * u;
+        l[0] = (float)kpc_x + (float)KPC_CH_X * u; l[2] = l[0] + (float)(KPC_CH_W - 24) * u;
+        l[1] = (float)kpc_y + (float)(KPC_CH_Y + 26) * u; l[3] = l[1] + (float)(KPC_CH_ROW * KP_CH_ROWS) * u;
+        const float bh = b[3] - b[1];
+        const int span = max(1, kp_ch_n - KP_CH_ROWS);
+        *th = min(bh, max(16.0f * u, bh * (float)KP_CH_ROWS / (float)max(1, kp_ch_n)));
+        *ty = b[1] + (bh - *th) * (float)max(0, min(kp_ch_first, span)) / (float)span;
+        return true;
+    }
+    const float u = kp_lay.u;
+    const struct KpRect bar = kp_rect(KpB_ChUp);
+    struct KpChLay L;
+    kp_ch_lay(&L);
+    b[0] = (float)kp_lay.px + bar.x * u; b[2] = b[0] + bar.w * u;
+    b[1] = (float)kp_lay.py + bar.y * u; b[3] = b[1] + bar.h * u;
+    l[0] = (float)kp_lay.px + L.dx * u; l[2] = l[0] + (L.dw - 30.0f) * u;
+    l[1] = (float)kp_lay.py + (L.dy + 42.0f) * u; l[3] = l[1] + 34.0f * (float)KP_CH_ROWS * u;
+    float dty, dth;
+    kp_ch_thumb(&dty, &dth);
+    *ty = (float)kp_lay.py + dty * u;
+    *th = dth * u;
+    return true;
+}
+
+static void kp_ch_scroll(void)
+{
+    const TbBool down = (lbDisplay.MLeftButton != 0);
+    const int mx = GetMouseX(), my = GetMouseY();
+    float b[4], l[4], pty, pth;
+    if (!kp_ch_px(b, l, &pty, &pth))
+    {
+        kp_ch_bar_drag = false;
+        kp_ch_was_down = down;
+        return;
+    }
+    const int span = kp_ch_n - KP_CH_ROWS;
+    const float x0 = b[0], x1 = b[2], y0 = b[1], y1 = b[3];
+    const float track = (y1 - y0) - pth;
+    if (down && !kp_ch_was_down && ((float)mx >= x0 - 6.0f) && ((float)mx < x1 + 6.0f) && ((float)my >= y0) && ((float)my < y1))
+    {
+        kp_ch_bar_drag = true;
+        const float t0 = pty, t1 = t0 + pth;
+        if ((track > 1.0f) && (((float)my < t0) || ((float)my >= t1)))
+            kp_ch_first = (int)floorf(((float)my - y0 - pth * 0.5f) / track * (float)span + 0.5f);
+        kp_ch_first = max(0, min(kp_ch_first, span));
+        kp_ch_grab_y = (float)my;
+        kp_ch_grab_first = kp_ch_first;
+    }
+    if (kp_ch_bar_drag)
+    {
+        if (track > 1.0f)
+            kp_ch_first = kp_ch_grab_first + (int)floorf(((float)my - kp_ch_grab_y) / track * (float)span + 0.5f);
+        kp_ch_first = max(0, min(kp_ch_first, span));
+        if (!down)
+            kp_ch_bar_drag = false;
+    }
+    kp_ch_was_down = down;
+    if (wheel_scrolled_up || wheel_scrolled_down)
+    {
+        if (((float)mx >= l[0]) && ((float)mx < b[2]) && ((float)my >= l[1]) && ((float)my < l[3]))
+        {
+            kp_ch_first = max(0, min(kp_ch_first + (wheel_scrolled_down ? 1 : -1), span));
+            wheel_scrolled_up = wheel_scrolled_down = false;
+        }
+    }
+}
+
+TbBool world_keeper_panel_swipe_at(long x, long y)
+{
+    float b[4], l[4], ty, th;
+    if (!world_keeper_panel_open() || !kp_ch_px(b, l, &ty, &th))
+        return false;
+    return ((float)x >= l[0]) && ((float)x < l[2]) && ((float)y >= l[1]) && ((float)y < l[3]);
+}
+
+TbBool world_keeper_panel_bar_at(long x, long y)
+{
+    float b[4], l[4], ty, th;
+    if (!world_keeper_panel_open() || !kp_ch_px(b, l, &ty, &th))
+        return false;
+    return ((float)x >= b[0] - 10.0f) && ((float)x < b[2] + 10.0f) && ((float)y >= b[1]) && ((float)y < b[3]);
+}
+
 /** A button's click at the end of a drag is the drag's, not the button's. */
 static TbBool kp_click_was_drag(void)
 {
@@ -501,14 +787,38 @@ static int kp_parts(struct UmPart *pt)
     int n = 0;
     const float u = kp_lay.u, m = (float)kp_lay.margin, W = kp_lay.w, H = kp_lay.h, E = KP_E;
     const PlayerNumber me = kp_who();
-    for (int t = 0; (t < 3) && (kp_view == PLAYER_NONE); t++)
+    for (int t = 0; (t < 4) && (kp_view == PLAYER_NONE); t++)
     {
-        const struct KpRect r = kp_rect(KpB_Tab0 + t);
-        um_part(pt, &n, u, m, r.x, r.y, r.w, r.h, 16.0f, um_hash("tab %d %d %d", t, (int)(t == kp_tab), (int)kp_hot(KpB_Tab0 + t)));
+        const int b = (t < 3) ? KpB_Tab0 + t : KpB_TabCh, id = (t < 3) ? t : KpT_Champion;
+        const struct KpRect r = kp_rect(b);
+        um_part(pt, &n, u, m, r.x, r.y, r.w, r.h, 16.0f, um_hash("tab %d %d %d", t, (int)(id == kp_tab), (int)kp_hot(b)));
     }
     {
         const struct KpRect r = kp_rect(KpB_Close);
         um_part(pt, &n, u, m, r.x, r.y, r.w, r.h, 16.0f, um_hash("close %d", kp_state(KpB_Close)));
+    }
+    if (kp_tab == KpT_Champion)
+    {
+        /* (the page as one part: what it shows, by the minute) */
+        const PlayerNumber q = my_player_number;
+        const long wait = world_champion_wait_seconds(q);
+        const long fallen = (long)(GameTurnDelta)(game.world_ch_out_until[q] - game.play_gameturn) / max(1L, (long)turns_per_second);
+        int hot = -1;
+        for (int b = KpB_ChChoose; b <= KpB_ChDown; b++)
+            if (kp_hot(b))
+                hot = b;
+        if (kp_ch_bar_drag)
+            hot = 1000;
+        uint32_t list = 0;
+        for (int k = 0; kp_ch_open && (k < kp_ch_n); k++)
+            list = list * 31u + kp_ch_list[k];
+        um_part(pt, &n, u, m, KP_E, KP_TOP + 4.0f, W - 2.0f * KP_E, H - KP_TOP - 4.0f - KP_E, 20.0f,
+            um_hash("ch %d %d %d %d %d %s %lu %lu %lu %lu %ld %ld %d %d %d %u %d", (int)game.world_ch_thing[q], (int)game.world_ch_model[q],
+            (int)game.world_ch_level[q], (int)game.world_ch_bonus[q], (int)game.world_ch_xp[q], game.world_ch_name[q],
+            (unsigned long)game.world_ch_heroes[q], (unsigned long)game.world_ch_creatures[q], (unsigned long)game.world_ch_felled[q],
+            (unsigned long)((game.play_gameturn - game.world_ch_since[q]) / (60 * 20)), wait / 60, (game.world_ch_out_until[q] != 0) ? fallen : -1,
+            (int)kp_ch_open, kp_ch_first, kp_ch_n, (unsigned)list, hot));
+        return n;
     }
     if (kp_tab != KpT_Profile)
         return n;
@@ -545,6 +855,12 @@ static int kp_parts(struct UmPart *pt)
             um_part(pt, &n, u, m, rx + (cw + gap) * (float)(i % 2), top + (ch + gap) * (float)(i / 2), cw, ch, 2.0f,
                 um_hash("stat %d %s", i, vals[i]));
     }
+    {
+        int pl = 1, have = 0, need = 1, arrive = 1;
+        world_misdeeds_portal_level(me, &pl, &have, &need, &arrive);
+        const float py = kp_lay.wide ? 390.0f : 530.0f;
+        um_part(pt, &n, u, m, E, py, W - 2.0f * E, KP_PORTAL_H, 2.0f, um_hash("portal %d %d %d %d", pl, have, need, arrive));
+    }
     if (kp_view == PLAYER_NONE)
     {
         const struct KpRect r = kp_rect(KpB_Migrate);
@@ -555,6 +871,281 @@ static int kp_parts(struct UmPart *pt)
         um_part(pt, &n, u, m, W - E - bw, H - E - 52.0f, bw, 52.0f, 2.0f, um_hash("rank %d", kp_rank(me)));
     }
     return n;
+}
+
+/** Lines no wider than w (painted when c is given, the first line's top at y); the number of lines. */
+static int kp_wrap(struct UiCanvas *c, int font, float px, float x, float y, float w, float lh, UiColour col, TbBool shadow,
+    const char *text)
+{
+    char buf[480];
+    int lines = 0;
+    const char *p = text;
+    while (*p != '\0')
+    {
+        size_t best = 0, j = 0;
+        for (;;)
+        {
+            size_t e = j;
+            while (p[e] == ' ')
+                e++;
+            while ((p[e] != '\0') && (p[e] != ' '))
+                e++;
+            if ((e == j) || (e >= sizeof(buf)))
+                break;
+            memcpy(buf, p, e);
+            buf[e] = '\0';
+            if ((best > 0) && (ui_text_width(font, px, 0.0f, buf) > w))
+                break;
+            best = e;
+            j = e;
+            if (p[e] == '\0')
+                break;
+        }
+        if (best == 0)
+            best = min(strlen(p), sizeof(buf) - 1);
+        if (c != NULL)
+        {
+            memcpy(buf, p, best);
+            buf[best] = '\0';
+            ui_text(c, font, px, x, y + (float)lines * lh + lh * 0.74f, col, 0.0f, shadow, buf);
+        }
+        lines++;
+        p += best;
+        while (*p == ' ')
+            p++;
+    }
+    return lines;
+}
+
+/** A diamond slot (the Champion's gear, a later feature): gold rim, dark well. */
+static void kp_ch_diamond(struct UiCanvas *c, float cx, float cy, float r, TbBool flat)
+{
+    const int counts[1] = {4};
+    const float o[8] = {cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy};
+    ui_fill_path(c, o, counts, 1, flat ? UM_GOLD : UIC(222, 178, 88, 200));
+    const float k = r - max(2.0f, r * 0.12f);
+    const float i[8] = {cx, cy - k, cx + k, cy, cx, cy + k, cx - k, cy};
+    ui_fill_path(c, i, counts, 1, UIC(20, 13, 10, 240));
+    const float g = k * 0.35f;
+    const float s[8] = {cx, cy - g, cx + g, cy, cx, cy + g, cx - g, cy};
+    ui_fill_path(c, s, counts, 1, UIC(80, 58, 36, 200));
+}
+
+/** The Champion page: its card (portrait, name, level with the keeper's levels on top, its bar), the choice, the
+ *  week's wait, the rules, its record, the gear's slots. */
+static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
+{
+    const float u = kp_lay.u, m = (float)kp_lay.margin, W = kp_lay.w, E = KP_E;
+#define CX(v) (m + (v) * u)
+#define CS(v) ((v) * u)
+    const PlayerNumber me = my_player_number;
+    if ((me < 0) || (me >= PLAYERS_MAX))
+        return;
+    struct KpChLay L;
+    kp_ch_lay(&L);
+    const TbBool have = (game.world_ch_thing[me] != 0);
+    const TbBool fallen = have && (game.world_ch_out_until[me] != 0);
+    const int blocked = kp_ch_blocked();
+    /* the card */
+    um_card(c, st, CX(L.cx), CX(L.cy), CX(L.cx + L.cw), CX(L.cy + L.ch));
+    {
+        const float r = CS(14.0f);
+        um_well(c, st, CX(L.px), CX(L.py), CX(L.px + L.ps), CX(L.py + L.ps), r);
+        int fw = 0, fh = 0;
+        const unsigned char *face = have ? kp_face((ThingModel)game.world_ch_model[me], &fw, &fh) : NULL;
+        const int in = (int)max(1.0f, CS(2.0f));
+        if (face != NULL)
+            ui_image(c, (int)CX(L.px) + in, (int)CX(L.py) + in, (int)CS(L.ps) - 2 * in, (int)CS(L.ps) - 2 * in, face, fw, fh,
+                st->flat ? 0.0f : r - (float)in);
+        else
+            ui_text_box(c, UiF_Head, CS(48.0f), CX(L.px), CX(L.py), CS(L.ps), CS(L.ps), 1, UM_GOLD, 0.0f, !st->flat, "?");
+        um_frame(c, st, CX(L.px), CX(L.py), CX(L.px + L.ps), CX(L.py + L.ps), r, have);
+    }
+    {
+        char name[64], level[64], xpline[64];
+        if (!have)
+        {
+            snprintf(name, sizeof(name), "No Champion");
+            snprintf(level, sizeof(level), "Choose one of your creatures");
+        } else
+        {
+            const char *kind = kp_kind_name((ThingModel)game.world_ch_model[me]);
+            snprintf(name, sizeof(name), "%s", (game.world_ch_name[me][0] != 0) ? game.world_ch_name[me] : kind);
+            if (game.world_ch_bonus[me] > 0)
+                snprintf(level, sizeof(level), "Level %d  (+%d)", (int)game.world_ch_level[me], (int)game.world_ch_bonus[me]);
+            else
+                snprintf(level, sizeof(level), "Level %d", (int)game.world_ch_level[me]);
+        }
+        const int align = kp_lay.wide ? 1 : 0;
+        ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, CS(28.0f), 0.0f, CS(L.tw), name), CX(L.tx), CX(L.ty), CS(L.tw), CS(34.0f), align,
+            UM_BRIGHT, 0.0f, !st->flat, name);
+        ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, CS(18.0f), 0.0f, CS(L.tw), level), CX(L.tx), CX(L.ty + 36.0f), CS(L.tw),
+            CS(22.0f), align, have ? UM_GOLD_HI : UM_DIM, 0.0f, !st->flat, level);
+        if (have)
+        {
+            const float frac = (float)game.world_ch_xp[me] / 255.0f;
+            um_bar(c, st, CX(L.tx), CX(L.ty + 66.0f), CX(L.tx + L.tw), CX(L.ty + 80.0f), frac);
+            if (fallen)
+            {
+                char t[32];
+                kp_ch_span((long)(GameTurnDelta)(game.world_ch_out_until[me] - game.play_gameturn) / max(1L, (long)turns_per_second),
+                    t, sizeof(t));
+                snprintf(xpline, sizeof(xpline), "Fallen: wakes in %s", t);
+                ui_text_box(c, UiF_Body, CS(14.0f), CX(L.tx), CX(L.ty + 86.0f), CS(L.tw), CS(18.0f), align, UIC(226, 70, 52, 255), 0.0f,
+                    !st->flat, xpline);
+            } else
+            {
+                snprintf(xpline, sizeof(xpline), "%d%% to Level %d", (int)game.world_ch_xp[me] * 100 / 255, (int)game.world_ch_level[me] + 1);
+                ui_text_box(c, UiF_Body, CS(14.0f), CX(L.tx), CX(L.ty + 86.0f), CS(L.tw), CS(18.0f), align, UM_SOFT, 0.0f, !st->flat,
+                    xpline);
+            }
+        }
+    }
+    /* the rules */
+    um_heading(c, st, CX(L.rx), CX(L.hy), CS(20.0f), CS(15.0f), "The Keeper's Champion");
+    {
+        static const char *const rules[5] = {
+            "Your Champion wears your crown for every keeper to see. Press K to possess it, wherever it is.",
+            "Benefits: +5% damage, armour, health and speed, your keeper levels on top of its own (no more than your "
+            "dungeon's age in days), and +2% to your creatures within 5 slabs of it.",
+            "It is never killed for good: a fallen Champion is pulled back to its lair, lies there a whole day and wakes one "
+            "level lower.",
+            "Punishment: while it lies fallen, or an enemy holds or turns it, all your creatures deal half damage - until it "
+            "wakes or you name another.",
+            "You may pass the title on once a week. Given to the Temple, the title ends; reincarnated, it lives on."};
+        /* (wrapped to the column; smaller until all five fit their space) */
+        float px = 14.0f, lh = 18.0f, gap = 6.0f;
+        for (int tries = 0; tries < 8; tries++)
+        {
+            int lines = 0;
+            for (int i = 0; i < 5; i++)
+                lines += kp_wrap(NULL, UiF_Body, CS(px), 0.0f, 0.0f, CS(L.rw), CS(lh), UM_SOFT, false, rules[i]);
+            if ((float)lines * lh + 4.0f * gap <= L.rules_h)
+                break;
+            px -= 0.75f;
+            lh = px * 1.28f;
+            gap = max(3.0f, gap - 0.5f);
+        }
+        float ry = L.rules_y;
+        for (int i = 0; i < 5; i++)
+        {
+            const int n = kp_wrap(c, UiF_Body, CS(px), CX(L.rx), CX(ry), CS(L.rw), CS(lh), (i == 3) ? UIC(240, 150, 120, 255) : UM_SOFT,
+                !st->flat, rules[i]);
+            ry += (float)n * lh + gap;
+        }
+    }
+    /* the record */
+    {
+        char vals[4][32];
+        kp_count(game.world_ch_heroes[me], vals[0], 32);
+        kp_count(game.world_ch_creatures[me], vals[1], 32);
+        if (have)
+            kp_ch_span((long)(game.play_gameturn - game.world_ch_since[me]) / max(1L, (long)turns_per_second), vals[2], 32);
+        else
+            snprintf(vals[2], 32, "-");
+        kp_count(game.world_ch_felled[me], vals[3], 32);
+        static const char *labels[4] = {"HEROES KILLED", "CREATURES KILLED", "TIME AS CHAMPION", "TIMES FELLED"};
+        const float gap = 12.0f, cw = (W - 2.0f * E - 3.0f * gap) / 4.0f, ch = 80.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            const float cx = E + (cw + gap) * (float)i, cy = L.stats_y;
+            um_card(c, st, CX(cx), CX(cy), CX(cx + cw), CX(cy + ch));
+            const float lpx = ui_text_fit(UiF_Body, CS(12.0f), CS(1.0f), CS(cw - 24.0f), labels[i]);
+            ui_text_box(c, UiF_Body, lpx, CX(cx + 12.0f), CX(cy + 12.0f), CS(cw - 24.0f), CS(18.0f), 0, UM_DIM, CS(1.0f), false, labels[i]);
+            ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, CS(24.0f), 0.0f, CS(cw - 24.0f), vals[i]), CX(cx + 12.0f), CX(cy + 36.0f),
+                CS(cw - 24.0f), CS(30.0f), 0, UM_BRIGHT, 0.0f, !st->flat, vals[i]);
+        }
+    }
+    /* the gear's slots (a later feature) */
+    {
+        const float gx = E, gw = W - 2.0f * E, gy = L.gear_y, gh = 80.0f;
+        um_card(c, st, CX(gx), CX(gy), CX(gx + gw), CX(gy + gh));
+        const float tw = gw - 4.0f * 64.0f - 40.0f;
+        ui_text_box(c, UiF_Head, CS(17.0f), CX(gx + 18.0f), CX(gy + 12.0f), CS(tw), CS(22.0f), 0, UM_GOLD_HI, 0.0f, !st->flat, "Gear");
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, CS(13.0f), 0.0f, CS(tw), "Slots for your Champion's gear: coming later."),
+            CX(gx + 18.0f), CX(gy + 40.0f), CS(tw), CS(20.0f), 0, UM_DIM, 0.0f, !st->flat, "Slots for your Champion's gear: coming later.");
+        for (int i = 0; i < 4; i++)
+            kp_ch_diamond(c, CX(gx + gw - 20.0f - 32.0f - 64.0f * (float)(3 - i)), CX(gy + gh * 0.5f), CS(28.0f), st->flat);
+    }
+    /* the week's wait, and the half damage while the Champion is down or taken */
+    {
+        char line[128];
+        const int kind = kp_ch_wait_line(line, sizeof(line));
+        const UiColour col = (kind == 2) ? UIC(226, 70, 52, 255) : (kind == 1) ? UM_EMBER : UM_SOFT;
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, CS(14.0f), 0.0f, CS(L.rw), line), CX(L.rx), CX(L.timer_y), CS(L.rw), CS(20.0f), 0,
+            col, 0.0f, !st->flat, line);
+    }
+    /* the choice: its button, and its list over the rules */
+    {
+        char text[96];
+        if (have && (game.world_ch_name[me][0] != 0))
+            snprintf(text, sizeof(text), "%s, %s, level %d", game.world_ch_name[me], kp_kind_name((ThingModel)game.world_ch_model[me]),
+                (int)game.world_ch_level[me]);
+        else if (have)
+            snprintf(text, sizeof(text), "%s, level %d", kp_kind_name((ThingModel)game.world_ch_model[me]), (int)game.world_ch_level[me]);
+        else
+            snprintf(text, sizeof(text), "Choose a creature...");
+        const int state = (blocked != 0) ? UmS_Off : (kp_hot(KpB_ChChoose) || kp_ch_open) ? UmS_Hot : UmS_Normal;
+        um_button(c, st, CX(L.dx), CX(L.dy), CX(L.dx + L.dw), CX(L.dy + 40.0f), UmB_Normal, state, CS(15.0f), "");
+        ui_text_box(c, UiF_Body, CS(15.0f), CX(L.dx + 14.0f), CX(L.dy), CS(L.dw - 50.0f), CS(40.0f), 0, (blocked != 0) ? UM_DIM : UM_LIGHT,
+            0.0f, !st->flat, text);
+        const float ax = L.dx + L.dw - 22.0f, ay = L.dy + 20.0f;
+        const float xy[6] = {CX(ax - 6.0f), CX(ay - 3.0f), CX(ax + 6.0f), CX(ay - 3.0f), CX(ax), CX(ay + 4.0f)};
+        const int counts[1] = {3};
+        ui_fill_path(c, xy, counts, 1, (blocked != 0) ? UM_DIM : UM_GOLD);
+    }
+    if (kp_ch_open && (blocked == 0))
+    {
+        const int rows = min(KP_CH_ROWS, max(1, kp_ch_n - kp_ch_first));
+        const float ly0 = L.dy + 42.0f, ly1 = ly0 + 34.0f * (float)max(rows, 1);
+        ui_fill_rrect(c, CX(L.dx), CX(ly0), CX(L.dx + L.dw), CX(ly1), st->flat ? 0.0f : CS(8.0f), UIC(24, 16, 12, 250),
+            UIC(24, 16, 12, 250), false);
+        if (kp_ch_n == 0)
+            ui_text_box(c, UiF_Body, CS(15.0f), CX(L.dx + 14.0f), CX(ly0), CS(L.dw - 28.0f), CS(34.0f), 0, UM_DIM, 0.0f, !st->flat,
+                "You have no creatures to choose from.");
+        for (int k = 0; k < rows; k++)
+        {
+            if (kp_ch_first + k >= kp_ch_n)
+                break;
+            const struct Thing *thing = thing_get(kp_ch_list[kp_ch_first + k]);
+            if (!thing_exists(thing))
+                continue;
+            const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+            const float ry0 = ly0 + 34.0f * (float)k;
+            const struct KpRect rr = kp_rect(KpB_ChRow0 + k);
+            if (kp_hot(KpB_ChRow0 + k))
+                ui_fill_rrect(c, CX(rr.x + 3.0f), CX(ry0 + 2.0f), CX(rr.x + rr.w - 3.0f), CX(ry0 + 32.0f), st->flat ? 0.0f : CS(6.0f),
+                    UIC(96, 60, 30, 230), UIC(96, 60, 30, 230), false);
+            const char *given = world_misdeeds_shown_name(thing);
+            char row[96];
+            if ((given != NULL) && (given[0] != 0))
+                snprintf(row, sizeof(row), "%s, %s", given, kp_kind_name(thing->model));
+            else
+                snprintf(row, sizeof(row), "%s", kp_kind_name(thing->model));
+            char lv[24];
+            snprintf(lv, sizeof(lv), "Level %d", creature_control_invalid(cctrl) ? 0 : (int)cctrl->exp_level + 1);
+            const TbBool cur = (thing->index == game.world_ch_thing[me]);
+            ui_text_box(c, UiF_Body, CS(15.0f), CX(rr.x + 14.0f), CX(ry0), CS(rr.w - 130.0f), CS(34.0f), 0, cur ? UM_GOLD_HI : UM_LIGHT,
+                0.0f, !st->flat, row);
+            ui_text_box(c, UiF_Body, CS(14.0f), CX(rr.x + rr.w - 112.0f), CX(ry0), CS(100.0f), CS(34.0f), 2, UM_SOFT, 0.0f, !st->flat, lv);
+        }
+        if (kp_ch_n > KP_CH_ROWS)
+        {
+            const struct KpRect bar = kp_rect(KpB_ChUp);
+            float ty, th;
+            kp_ch_thumb(&ty, &th);
+            ui_fill_rrect(c, CX(bar.x + 6.0f), CX(bar.y), CX(bar.x + bar.w - 6.0f), CX(bar.y + bar.h), st->flat ? 0.0f : CS(4.0f),
+                UIC(10, 7, 5, 230), UIC(10, 7, 5, 230), false);
+            const TbBool hot = kp_ch_bar_drag || kp_hot(KpB_ChUp);
+            const UiColour tc = hot ? UIC(214, 160, 84, 255) : UIC(150, 104, 54, 255);
+            ui_fill_rrect(c, CX(bar.x + 3.0f), CX(ty), CX(bar.x + bar.w - 3.0f), CX(ty + th), st->flat ? 0.0f : CS(6.0f), tc, tc, false);
+            ui_stroke_rrect(c, CX(bar.x + 3.0f), CX(ty), CX(bar.x + bar.w - 3.0f), CX(ty + th), st->flat ? 0.0f : CS(6.0f), CS(1.0f),
+                UM_GOLD);
+        }
+        ui_stroke_rrect(c, CX(L.dx), CX(ly0), CX(L.dx + L.dw), CX(ly1), st->flat ? 0.0f : CS(8.0f), CS(1.5f), UM_GOLD);
+    }
+#undef CX
+#undef CS
 }
 
 /** One layer: base (the glass, the cards and their labels: what changes with the layout, the tab and the choice
@@ -571,11 +1162,12 @@ static void kp_paint(TbBool base)
 #define S(v) ((v) * u)
     const PlayerNumber me = kp_who();
     /* the tabs and Close (another player's Profile: Exit alone) */
-    static const char *tabs[3] = {"Profile", "Upgrades", "Social"};
-    for (int t = 0; (t < 3) && live && (kp_view == PLAYER_NONE); t++)
+    static const char *tabs[4] = {"Profile", "Upgrades", "Social", "Champion"};
+    for (int t = 0; (t < 4) && live && (kp_view == PLAYER_NONE); t++)
     {
-        const struct KpRect r = kp_rect(KpB_Tab0 + t);
-        um_tab(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), (t == kp_tab), kp_hot(KpB_Tab0 + t), S(17.0f), tabs[t]);
+        const int b = (t < 3) ? KpB_Tab0 + t : KpB_TabCh, id = (t < 3) ? t : KpT_Champion;
+        const struct KpRect r = kp_rect(b);
+        um_tab(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), (id == kp_tab), kp_hot(b), S(17.0f), tabs[id]);
     }
     if (live)
     {
@@ -585,6 +1177,12 @@ static void kp_paint(TbBool base)
     }
     if (base)
         um_rule(c, st, X(E), Y(KP_TOP), X(W - E));
+    if (kp_tab == KpT_Champion)
+    {
+        if (live)
+            kp_ch_paint(c, st);
+        return;
+    }
     if (kp_tab != KpT_Profile)
     {
         if (live)
@@ -732,6 +1330,31 @@ static void kp_paint(TbBool base)
                 S(cw - 36.0f), S(30.0f), 0, UM_BRIGHT, 0.0f, !st->flat, vals[i]);
         }
     }
+    /* the Portal Level (Alumni): its card under the profile and the record */
+    if (!kp_picking)
+    {
+        const float py = kp_lay.wide ? 390.0f : 530.0f, px = E, pw = W - 2.0f * E;
+        if (base)
+        {
+            um_card(c, st, X(px), Y(py), X(px + pw), Y(py + KP_PORTAL_H));
+        } else
+        {
+            int pl = 1, have = 0, need = 1, arrive = 1;
+            world_misdeeds_portal_level(me, &pl, &have, &need, &arrive);
+            char head[32], line[64], left[48], right[48];
+            snprintf(head, sizeof(head), "Portal Level %d", pl);
+            snprintf(line, sizeof(line), "New creatures arrive at level %d", arrive);
+            snprintf(left, sizeof(left), "Renown %d / %d", have, need);
+            snprintf(right, sizeof(right), "%d to Portal Level %d", need - have, pl + 1);
+            const float ix = px + 20.0f, iw = pw - 40.0f;
+            ui_text_box(c, UiF_Head, S(18.0f), X(ix), Y(py + 10.0f), S(iw), S(22.0f), 0, UM_GOLD_HI, 0.0f, !st->flat, head);
+            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(15.0f), 0.0f, S(iw * 0.6f), line), X(ix), Y(py + 10.0f), S(iw),
+                S(22.0f), 2, UM_BRIGHT, 0.0f, !st->flat, line);
+            um_bar(c, st, X(ix), Y(py + 40.0f), X(ix + iw), Y(py + 52.0f), (float)have / (float)max(need, 1));
+            ui_text_box(c, UiF_Body, S(14.0f), X(ix), Y(py + 56.0f), S(iw), S(18.0f), 0, UM_SOFT, 0.0f, !st->flat, left);
+            ui_text_box(c, UiF_Body, S(14.0f), X(ix), Y(py + 56.0f), S(iw), S(18.0f), 2, UM_DIM, 0.0f, !st->flat, right);
+        }
+    }
     /* the foot: Migrate Dungeon, the rank */
 foot:
     if (base)
@@ -787,6 +1410,7 @@ static void kp_background(struct GuiMenu *gmnu)
     kp_host.slot = (kp_view != PLAYER_NONE) ? UmSl_BossTip : UmSl_KeeperPanel;
     kp_drag(gmnu);
     kp_place(gmnu);
+    kp_ch_scroll();
     const int cw = kp_lay.pw + 2 * kp_lay.margin, ch = kp_lay.ph + 2 * kp_lay.margin;
     const unsigned long t0 = (unsigned long)LbTimerClock();
     char bkey[96];
@@ -834,7 +1458,7 @@ static void kp_background(struct GuiMenu *gmnu)
 
 /* The window in its own units (a unit is a side panel's unit where there is room: kp_place). */
 #define KPC_W 480
-#define KPC_H 280
+#define KPC_H 352                        /* (280 before 2026-12-12: room for the Portal Level and the Champion page) */
 #define KPC_EDGE 24
 #define KPC_TAB_Y 12
 #define KPC_TAB_H 24
@@ -858,7 +1482,6 @@ static void kp_background(struct GuiMenu *gmnu)
 #define KPC_ORN_BOTTOM 30
 #define KPC_AIR 2
 
-static int kpc_upp = 16;
 
 /** Where button n stood in the classic layout, in its units (x, y, w, h). */
 static void kpc_rect(int n, int *r)
@@ -868,10 +1491,12 @@ static void kpc_rect(int n, int *r)
     {
         r[2] = KPC_W;
         r[3] = KPC_H;
-    } else if (((n >= KpB_Tab0) && (n <= KpB_Tab2)) || (n == KpB_Migrate))
+    } else if (((n >= KpB_Tab0) && (n <= KpB_Tab2)) || (n == KpB_TabCh) || (n == KpB_Migrate))
     {
         if (kp_view != PLAYER_NONE)
             return; /* (another player's Profile: no tabs, no Migrate) */
+        if ((n == KpB_Migrate) && (kp_tab != KpT_Profile))
+            return;
         if (n == KpB_Migrate)
         {
             r[0] = KPC_EDGE;
@@ -880,9 +1505,10 @@ static void kpc_rect(int n, int *r)
             r[3] = KPC_FOOT_H;
             return;
         }
-        r[0] = KPC_EDGE + 100 * (n - KpB_Tab0);
+        const int slot = (n == KpB_Tab0) ? 0 : (n == KpB_TabCh) ? 1 : (n == KpB_Tab1) ? 2 : 3;
+        r[0] = KPC_EDGE + 84 * slot; /* (four tabs since 2026-12-12: clear of Close) */
         r[1] = KPC_TAB_Y;
-        r[2] = 96;
+        r[2] = 80;
         r[3] = KPC_TAB_H;
     } else if (n == KpB_Close)
     {
@@ -890,7 +1516,29 @@ static void kpc_rect(int n, int *r)
         r[1] = KPC_TAB_Y;
         r[2] = 96;
         r[3] = KPC_TAB_H;
-    } else if (n == KpB_Portrait)
+    } else if ((n >= KpB_ChChoose) && (n <= KpB_ChDown))
+    {
+        /* the Champion's choice (2026-12-12, the classic window: "Finish it completely then") */
+        if ((kp_tab != KpT_Champion) || (kp_view != PLAYER_NONE))
+            return;
+        const TbBool paged = (kp_ch_n > KP_CH_ROWS);
+        if (n == KpB_ChChoose)
+        {
+            r[0] = KPC_CH_X; r[1] = KPC_CH_Y; r[2] = KPC_CH_W; r[3] = 24;
+        } else if (kp_ch_open && (n >= KpB_ChRow0) && (n < KpB_ChRow0 + KP_CH_ROWS))
+        {
+            const int k = n - KpB_ChRow0;
+            if (kp_ch_first + k < kp_ch_n)
+            {
+                r[0] = KPC_CH_X; r[1] = KPC_CH_Y + 26 + KPC_CH_ROW * k; r[2] = KPC_CH_W - (paged ? 24 : 0); r[3] = KPC_CH_ROW;
+            }
+        } else if (kp_ch_open && paged && (n == KpB_ChUp))
+        {
+            r[0] = KPC_CH_X + KPC_CH_W - 20; r[1] = KPC_CH_Y + 28; r[2] = 18; r[3] = KPC_CH_ROW * KP_CH_ROWS - 4;
+        }
+    } else if (kp_tab != KpT_Profile)
+        return; /* (the Profile's portrait, its choice and Migrate: on the Profile only) */
+    else if (n == KpB_Portrait)
     {
         r[0] = KPC_EDGE;
         r[1] = KPC_TOP + 26;
@@ -930,6 +1578,8 @@ static void kpc_place(struct GuiMenu *gmnu)
     kp_off_y = y - ((sh - gmnu->height - orn_top - orn_bottom) / 2 + orn_top);
     gmnu->pos_x = x;
     gmnu->pos_y = y;
+    kpc_x = x;
+    kpc_y = y;
     kp_lay.u = (float)upp / 16.0f; /* (the drag's threshold) */
     int n = 0;
     memset(kp_btn, 0, sizeof(kp_btn));
@@ -1025,10 +1675,219 @@ static void kpc_drag(const struct GuiMenu *gmnu)
     kp_was_down = down;
 }
 
+/** The side panel's long bar (the Profile's level bar) at (bx, by), bw wide: lit to frac, the text on it. */
+static void kpc_xpbar(int bx, int by, int bw, float frac, const char *text)
+{
+    const int pn = bw * 100 / 95; /* (the bar's own measures are 140ths of this: see the creature window's name bar) */
+    const struct TbSprite *spr = get_panel_sprite(GPS_rpanel_bar_long_full);
+    if ((spr != NULL) && (spr->SWidth > 0))
+        draw_gui_panel_sprite_left(bx, by, bw * 16 / spr->SWidth, GPS_rpanel_bar_long_full);
+    long lost = 126 - (long)(126.0f * max(0.0f, min(frac, 1.0f)));
+    lost = max(0L, min(lost, 126L));
+    if (lost > 0)
+        LbDrawBox(bx + ((128 - lost) * pn + 70) / 140, by + (4 * pn + 70) / 140, (lost * pn + 70) / 140, (14 * pn + 70) / 140,
+            colours[0][0][0]);
+    const int cap = max(9 * kpc_upp / 16, world_window_plain_cap());
+    world_window_plain(bx, by + (4 * pn + 70) / 140 + ((14 * pn / 140) - cap) / 2, bw * 128 / 133, cap, 1, world_window_ink(WwI_Bright),
+        text);
+}
+
+/** A gear slot: a diamond, dark inside a gold edge, (cx, cy) its middle, r its half width (pixels). */
+static void kpc_diamond(int cx, int cy, int r)
+{
+    const int lw = max(1, kpc_upp / 16);
+    const TbPixel edge = world_window_ink(WwI_Gold), inner = world_window_ink(WwI_Rule);
+    for (int dy = -r; dy <= r; dy++)
+    {
+        const int half = r - abs(dy);
+        LbDrawBox(cx - half, cy + dy, 2 * half + 1, 1, colours[0][0][0]);
+        LbDrawBox(cx - half, cy + dy, min(lw + 1, half + 1), 1, edge);
+        LbDrawBox(cx + half - min(lw, half), cy + dy, min(lw + 1, half + 1), 1, edge);
+        const int ih = half - 3 * lw;
+        if ((ih > 0) && (abs(dy) <= r - 3 * lw))
+        {
+            LbDrawBox(cx - ih, cy + dy, 1, 1, inner);
+            LbDrawBox(cx + ih, cy + dy, 1, 1, inner);
+        }
+    }
+}
+
+/** The classic window's Champion page (2026-12-12): the Champion's portrait, name, level and bar on the left (as the
+ *  Profile's), the gear's slots beside the portrait; the choice, the wait, the record on the right; the rules under
+ *  both; the choice's list over the right column while it is open. */
+static void kpc_champion(const struct GuiMenu *gmnu)
+{
+    const int upp = kpc_upp;
+#define U(v) ((v) * upp / 16)
+    const int gx = gmnu->pos_x, gy = gmnu->pos_y;
+    const PlayerNumber me = my_player_number;
+    if ((me < 0) || (me >= PLAYERS_MAX))
+        return;
+    const int cap = max(U(9), world_window_plain_cap());
+    const TbBool have = (game.world_ch_thing[me] != 0);
+    const TbBool fallen = have && (game.world_ch_out_until[me] != 0);
+    /* the name over the portrait */
+    {
+        char name[64];
+        if (have)
+            snprintf(name, sizeof(name), "%s", (game.world_ch_name[me][0] != 0) ? game.world_ch_name[me] :
+                kp_kind_name((ThingModel)game.world_ch_model[me]));
+        else
+            snprintf(name, sizeof(name), "No Champion");
+        world_window_display(gx + U(KPC_EDGE), gy + U(KPC_TOP + 4), U(KPC_CH_X - KPC_EDGE - 30), U(15), 0, name);
+    }
+    /* the portrait */
+    {
+        const int x = gx + U(KPC_EDGE), y = gy + U(KPC_TOP + 26), w = U(KPC_PORTRAIT);
+        kpc_well(x, y, w, w);
+        if (have)
+            kpc_portrait(x, y, w, (ThingModel)game.world_ch_model[me]);
+        else
+            world_window_display(x, y + w / 4, w, w / 3, 1, "?");
+    }
+    /* the gear's slots beside it: four diamonds (a later feature) */
+    {
+        const int x0 = KPC_EDGE + KPC_PORTRAIT + 12, x1 = KPC_CH_X - 30;
+        const int cxa = (x0 * 3 + x1) / 4, cxb = (x0 + x1 * 3) / 4;
+        const int r = U(17);
+        kpc_diamond(gx + U(cxa), gy + U(KPC_TOP + 26 + 20), r);
+        kpc_diamond(gx + U(cxb), gy + U(KPC_TOP + 26 + 20), r);
+        kpc_diamond(gx + U(cxa), gy + U(KPC_TOP + 26 + 62), r);
+        kpc_diamond(gx + U(cxb), gy + U(KPC_TOP + 26 + 62), r);
+        world_window_plain(gx + U(x0), gy + U(KPC_TOP + 26 + 84) - cap / 2, U(x1 - x0), cap, 1, world_window_ink(WwI_Dim), "Gear: later");
+    }
+    /* its level and bar, as the Profile's */
+    {
+        char line[64];
+        const int ly = gy + U(KPC_TOP + 28 + KPC_PORTRAIT + 10);
+        if (!have)
+            snprintf(line, sizeof(line), "CHOOSE A CREATURE");
+        else if (game.world_ch_bonus[me] > 0)
+            snprintf(line, sizeof(line), "LEVEL %d (+%d)", (int)game.world_ch_level[me], (int)game.world_ch_bonus[me]);
+        else
+            snprintf(line, sizeof(line), "LEVEL %d", (int)game.world_ch_level[me]);
+        world_window_display(gx + U(KPC_EDGE), ly, U(190), U(11), 0, line);
+        if (have)
+        {
+            char t[48];
+            snprintf(t, sizeof(t), "%d%% to Level %d", (int)game.world_ch_xp[me] * 100 / 255, (int)game.world_ch_level[me] + 1);
+            kpc_xpbar(gx + U(KPC_EDGE), ly + U(17), U(200), (float)game.world_ch_xp[me] / 255.0f, t);
+        }
+        if (fallen)
+        {
+            char t[32], s[64];
+            kp_ch_span((long)(GameTurnDelta)(game.world_ch_out_until[me] - game.play_gameturn) / max(1L, (long)turns_per_second), t,
+                sizeof(t));
+            snprintf(s, sizeof(s), "Fallen: wakes in %s", t);
+            world_window_plain(gx + U(KPC_EDGE), ly + U(42), U(200), cap, 0, world_window_ink(WwI_Gold), s);
+        }
+    }
+    /* the right column: its heading, the record */
+    world_window_display(gx + U(KPC_CH_X), gy + U(KPC_TOP + 4), U(KPC_W - KPC_EDGE - KPC_CH_X), U(15), 2, "CHAMPION");
+    {
+        char line[128], lines[3][WORLD_WINDOW_LINE];
+        const int kind = kp_ch_wait_line(line, sizeof(line));
+        const int n = world_window_plain_wrap(line, cap, U(KPC_CH_W), lines, 3);
+        for (int i = 0; i < n; i++)
+            world_window_plain(gx + U(KPC_CH_X), gy + U(KPC_CH_Y + 30) + i * (cap + U(3)), U(KPC_CH_W), cap, 0,
+                world_window_ink((kind == 2) ? WwI_Gold : (kind == 1) ? WwI_Bright : WwI_Dim), lines[i]);
+    }
+    {
+        char vals[4][32];
+        kp_count(game.world_ch_heroes[me], vals[0], 32);
+        kp_count(game.world_ch_creatures[me], vals[1], 32);
+        if (have)
+            kp_ch_span((long)(game.play_gameturn - game.world_ch_since[me]) / max(1L, (long)turns_per_second), vals[2], 32);
+        else
+            snprintf(vals[2], 32, "-");
+        kp_count(game.world_ch_felled[me], vals[3], 32);
+        static const char *labels[4] = {"HEROES KILLED", "CREATURES KILLED", "TIME AS CHAMPION", "TIMES FELLED"};
+        for (int r = 0; r < 4; r++)
+        {
+            const int ry = gy + U(KPC_CH_Y + 70 + 24 * r);
+            world_window_display(gx + U(KPC_RIGHT_X - 20), ry + U(4), U(KPC_VALUE_X - 8 - (KPC_RIGHT_X - 20)), U(9), 2, labels[r]);
+            kpc_well(gx + U(KPC_VALUE_X), ry, U(KPC_VALUE_W), U(17));
+            world_window_plain(gx + U(KPC_VALUE_X + 4), ry + (U(17) - cap) / 2, U(KPC_VALUE_W - 8), cap, 2,
+                world_window_ink(WwI_Bright), vals[r]);
+        }
+    }
+    /* the rules, under both columns */
+    {
+        const TbPixel rule = world_window_ink(WwI_Rule);
+        const int lw = max((upp + 8) / 32, 1);
+        const int top = KPC_CH_Y + 70 + 24 * 4 + 4;
+        LbDrawBox(gx + U(KPC_EDGE), gy + U(top), U(KPC_W - 2 * KPC_EDGE), lw, rule);
+        static const char *const rules[3] = {
+            "Your Champion wears your crown for all to see; press K to possess it. It gains +5% damage, armour, health and speed and "
+            "your keeper levels on top of its own (up to your dungeon's age in days), and gives +2% to your creatures within 5 slabs.",
+            "It never dies for good: fallen, it sleeps a day in its lair and wakes a level lower. While it lies fallen, or an enemy "
+            "holds or turns it, all your creatures deal half damage - until it wakes or you name another.",
+            "You may name a new Champion once a week. Given to the Temple, the title ends."};
+        int y = gy + U(top + 6);
+        const int bottom = gy + U(KPC_H - 12);
+        for (int i = 0; i < 3; i++)
+        {
+            char lines[6][WORLD_WINDOW_LINE];
+            const int n = world_window_plain_wrap(rules[i], cap, U(KPC_W - 2 * KPC_EDGE), lines, 6);
+            for (int k = 0; (k < n) && (y + cap <= bottom); k++)
+            {
+                world_window_plain(gx + U(KPC_EDGE), y, U(KPC_W - 2 * KPC_EDGE), cap, 0,
+                    world_window_ink((i == 1) ? WwI_Gold : WwI_Dim), lines[k]);
+                y += cap + U(3);
+            }
+            y += U(3);
+        }
+    }
+    /* the choice's list over the right column */
+    if (kp_ch_open && (kp_ch_blocked() == 0))
+    {
+        const int rows = min(KP_CH_ROWS, max(1, kp_ch_n - kp_ch_first));
+        const int lx = gx + U(KPC_CH_X), ly = gy + U(KPC_CH_Y + 26), lwid = U(KPC_CH_W);
+        kpc_well(lx, ly, lwid, U(KPC_CH_ROW) * rows + U(2));
+        if (kp_ch_n == 0)
+            world_window_plain(lx + U(6), ly + (U(KPC_CH_ROW) - cap) / 2, lwid - U(12), cap, 0, world_window_ink(WwI_Dim),
+                "You have no creatures to choose from.");
+        const TbBool paged = (kp_ch_n > KP_CH_ROWS);
+        for (int k = 0; k < rows; k++)
+        {
+            if (kp_ch_first + k >= kp_ch_n)
+                break;
+            const struct Thing *thing = thing_get(kp_ch_list[kp_ch_first + k]);
+            if (!thing_exists(thing))
+                continue;
+            const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+            const int ry = ly + U(1) + U(KPC_CH_ROW) * k, rw = lwid - (paged ? U(24) : 0);
+            const struct GuiButton *rb = kp_btn[KpB_ChRow0 + k];
+            const TbBool hot = (rb != NULL) && ((rb->flags & LbBtnF_MouseOver) != 0);
+            if (hot)
+                LbDrawBox(lx + U(2), ry, rw - U(4), U(KPC_CH_ROW) - U(1), world_window_ink(WwI_Rule));
+            const char *given = world_misdeeds_shown_name(thing);
+            char row[96], lv[16];
+            if ((given != NULL) && (given[0] != 0))
+                snprintf(row, sizeof(row), "%s, %s", given, kp_kind_name(thing->model));
+            else
+                snprintf(row, sizeof(row), "%s", kp_kind_name(thing->model));
+            snprintf(lv, sizeof(lv), "L%d", creature_control_invalid(cctrl) ? 0 : (int)cctrl->exp_level + 1);
+            const TbBool cur = (thing->index == game.world_ch_thing[me]);
+            world_window_plain(lx + U(6), ry + (U(KPC_CH_ROW) - cap) / 2, rw - U(46), cap, 0,
+                world_window_ink(cur ? WwI_Gold : WwI_Bright), row);
+            world_window_plain(lx + rw - U(40), ry + (U(KPC_CH_ROW) - cap) / 2, U(34), cap, 2, world_window_ink(WwI_Dim), lv);
+        }
+        float b[4], l[4], ty, th;
+        if (kp_ch_px(b, l, &ty, &th))
+        {
+            LbDrawBox((int)b[0], (int)b[1], (int)(b[2] - b[0]), (int)(b[3] - b[1]), world_window_ink(WwI_Rule));
+            LbDrawBox((int)b[0] + U(3), (int)ty, (int)(b[2] - b[0]) - U(6), max(2, (int)th), world_window_ink(kp_ch_bar_drag ? WwI_Bright : WwI_Gold));
+        }
+    }
+#undef U
+}
+
 static void kpc_background(struct GuiMenu *gmnu)
 {
     kpc_drag(gmnu);
     kpc_place(gmnu);
+    kp_ch_scroll();
     const int upp = kpc_upp;
 #define U(v) ((v) * upp / 16)
     const int gx = gmnu->pos_x, gy = gmnu->pos_y;
@@ -1037,6 +1896,11 @@ static void kpc_background(struct GuiMenu *gmnu)
     const int lw = max((upp + 8) / 32, 1);
     LbDrawBox(gx + U(KPC_EDGE), gy + U(KPC_TOP - 6), U(KPC_W - 2 * KPC_EDGE), lw, rule);
     const PlayerNumber me = kp_who();
+    if ((kp_tab == KpT_Champion) && (kp_view == PLAYER_NONE))
+    {
+        kpc_champion(gmnu);
+        return;
+    }
     if (kp_tab != KpT_Profile)
     {
         const char *what = (kp_tab == KpT_Upgrades) ? "UPGRADES" : "SOCIAL";
@@ -1080,6 +1944,21 @@ static void kpc_background(struct GuiMenu *gmnu)
         const int cap = max(U(9), world_window_plain_cap()); /* (as the statistics' numbers) */
         world_window_plain(bx, by + (4 * pn + 70) / 140 + ((14 * pn / 140) - cap) / 2, bw * 128 / 133, cap, 1,
             world_window_ink(WwI_Bright), line);
+    }
+    /* the Portal Level (2026-12-12, "Add a 'Portal Level' in the Player profile with an experience bar just like the
+       Player experience bar. It should also mention what Level new creatures come in"): under the keeper's level */
+    if (world_mode_active())
+    {
+        int pl = 1, have = 0, need = 1, arrive = 1;
+        world_misdeeds_portal_level(me, &pl, &have, &need, &arrive);
+        char line[64], t[32];
+        const int py = gy + U(KPC_TOP + 28 + KPC_PORTRAIT + 10 + 50);
+        snprintf(line, sizeof(line), "PORTAL LEVEL %d", pl);
+        world_window_display(gx + U(KPC_EDGE), py, U(190), U(11), 0, line);
+        snprintf(t, sizeof(t), "%d / %d", have, max(need, 1));
+        kpc_xpbar(gx + U(KPC_EDGE), py + U(17), U(200), (float)have / (float)max(need, 1), t);
+        snprintf(line, sizeof(line), "New creatures arrive at level %d", arrive);
+        world_window_plain(gx + U(KPC_EDGE), py + U(42), U(200), max(U(9), world_window_plain_cap()), 0, world_window_ink(WwI_Dim), line);
     }
     /* "Migration in progress" over its button */
     if ((kp_view == PLAYER_NONE) && (world_migrate_state(me) != WMig_None))
@@ -1139,9 +2018,9 @@ static void kpc_tab_draw(struct GuiButton *gbtn)
 {
     if (kp_view != PLAYER_NONE)
         return;
-    static const char *names[3] = {"Profile", "Upgrades", "Social"};
+    static const char *names[4] = {"Profile", "Upgrades", "Social", "Champion"};
     const int t = gbtn->content.lval;
-    kpc_bar(gbtn, (t == kp_tab) || ((gbtn->flags & LbBtnF_MouseOver) != 0), names[(t >= 0) && (t < 3) ? t : 0]);
+    kpc_bar(gbtn, (t == kp_tab) || ((gbtn->flags & LbBtnF_MouseOver) != 0), names[(t >= 0) && (t < 4) ? t : 0]);
 }
 
 static void kpc_portrait_draw(struct GuiButton *gbtn)
@@ -1212,7 +2091,7 @@ static void kp_button_draw(struct GuiButton *gbtn)
     for (int b = 0; (b < KpB_Count) && (n < 0); b++)
         if (kp_btn[b] == gbtn)
             n = b;
-    if ((n >= KpB_Tab0) && (n <= KpB_Tab2))
+    if (((n >= KpB_Tab0) && (n <= KpB_Tab2)) || (n == KpB_TabCh))
         kpc_tab_draw(gbtn);
     else if (n == KpB_Close)
         kpc_close_draw(gbtn);
@@ -1220,8 +2099,21 @@ static void kp_button_draw(struct GuiButton *gbtn)
         kpc_portrait_draw(gbtn);
     else if (n == KpB_Migrate)
         kpc_migrate_draw(gbtn);
-    else if (n >= KpB_Pick0)
+    else if ((n >= KpB_Pick0) && (n < KpB_Pick0 + KP_PICKS))
         kpc_pick_draw(gbtn);
+    else if ((n == KpB_ChChoose) && (kp_tab == KpT_Champion) && (kp_view == PLAYER_NONE))
+    {
+        const PlayerNumber me = my_player_number;
+        const TbBool blocked = (kp_ch_blocked() != 0);
+        char text[64];
+        if (blocked)
+            snprintf(text, sizeof(text), "Locked");
+        else if ((me >= 0) && (me < PLAYERS_MAX) && (game.world_ch_thing[me] != 0))
+            snprintf(text, sizeof(text), "Pass the title");
+        else
+            snprintf(text, sizeof(text), "Choose");
+        kpc_bar(gbtn, !blocked && (((gbtn->flags & LbBtnF_MouseOver) != 0) || kp_ch_open), text);
+    }
 }
 
 /******************************************************************************/
@@ -1261,6 +2153,40 @@ static void kp_tab_click(struct GuiButton *gbtn)
     }
     kp_tab = gbtn->content.lval;
     kp_picking = false;
+    kp_ch_open = false;
+}
+
+static void kp_ch_choose_click(struct GuiButton *gbtn)
+{
+    (void)gbtn;
+    if (kp_click_was_drag() || (kp_tab != KpT_Champion) || (kp_view != PLAYER_NONE) || (kp_ch_blocked() != 0))
+        return;
+    kp_ch_open = !kp_ch_open;
+    if (kp_ch_open)
+    {
+        kp_ch_first = 0;
+        kp_ch_gather();
+        SYNCLOG("Champion: the choice opens (%d creatures)", kp_ch_n);
+    }
+}
+
+static void kp_ch_row_click(struct GuiButton *gbtn)
+{
+    if (kp_click_was_drag() || !kp_ch_open)
+        return;
+    const int k = kp_ch_first + (int)gbtn->content.lval;
+    if ((k < 0) || (k >= kp_ch_n))
+        return;
+    kp_ch_open = false;
+    SYNCLOG("Champion: this keeper names creature %d", (int)kp_ch_list[k]);
+    set_players_packet_action(get_my_player(), PckA_WorldMisdeedPick, kp_ch_list[k], 150, 0, 0);
+}
+
+static void kp_ch_page_click(struct GuiButton *gbtn)
+{
+    if (kp_click_was_drag() || !kp_ch_open)
+        return;
+    (void)gbtn; /* (the scroll bar is dragged each frame: kp_ch_scroll) */
 }
 
 static void kp_portrait_click(struct GuiButton *gbtn)
@@ -1320,6 +2246,12 @@ static struct GuiButtonInit world_keeper_panel_buttons[] = {
   KP_PICK(0), KP_PICK(1), KP_PICK(2), KP_PICK(3), KP_PICK(4), KP_PICK(5), KP_PICK(6), KP_PICK(7),
   KP_PICK(8), KP_PICK(9), KP_PICK(10), KP_PICK(11), KP_PICK(12), KP_PICK(13), KP_PICK(14), KP_PICK(15),
   KP_PICK(16), KP_PICK(17), KP_PICK(18), KP_PICK(19), KP_PICK(20), KP_PICK(21), KP_PICK(22), KP_PICK(23),
+  /* the Champion's tab and page (2026-12-12) */
+  KP_BTN(kp_tab_click, NULL, KpT_Champion),
+  KP_BTN(kp_ch_choose_click, NULL, 0),
+  KP_BTN(kp_ch_row_click, NULL, 0), KP_BTN(kp_ch_row_click, NULL, 1), KP_BTN(kp_ch_row_click, NULL, 2), KP_BTN(kp_ch_row_click, NULL, 3),
+  KP_BTN(kp_ch_row_click, NULL, 4), KP_BTN(kp_ch_row_click, NULL, 5), KP_BTN(kp_ch_row_click, NULL, 6), KP_BTN(kp_ch_row_click, NULL, 7),
+  KP_BTN(kp_ch_page_click, NULL, -1), KP_BTN(kp_ch_page_click, NULL, 1),
   {              -1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, {.lval = 0}, 0, NULL },
 };
 
@@ -1570,6 +2502,55 @@ void world_keeper_panel_turn(void)
         world_keeper_panel_close();
     world_migrate_local_turn();
     world_social_screen_turn();
+    {
+        /* KFX_WORLD_CHAMPTEST=T (2026-12-12, screenshots; with the rule test "champion" on the world's machine): at T the
+           panel opens on the Champion page, +10 its choice opens, +28 it closes, +90 the panel closes and the view goes to
+           the Champion (its crown) */
+        static long ch_at = -2;
+        if (ch_at == -2)
+        {
+            const char *v = getenv("KFX_WORLD_CHAMPTEST");
+            ch_at = (v != NULL) ? atol(v) : -1;
+        }
+        const long ct = (long)game.play_gameturn;
+        if ((ch_at >= 0) && !netstate_dedicated())
+        {
+            struct GuiButton fake;
+            memset(&fake, 0, sizeof(fake));
+            if (ct == ch_at)
+            {
+                world_keeper_panel_show();
+                kp_tab = KpT_Champion;
+                SYNCLOG("Champion test: the Champion page opens");
+            } else if (ct == ch_at + 10)
+            {
+                kp_ch_choose_click(&fake);
+                SYNCLOG("Champion test: the choice %s (%d creatures)", kp_ch_open ? "opens" : "stays shut", kp_ch_n);
+            } else if (ct == ch_at + 28)
+                kp_ch_open = false;
+            else if (ct == ch_at + 40)
+            {
+                world_keeper_panel_close();
+                const struct Thing *champ = thing_get(game.world_ch_thing[my_player_number]);
+                if ((game.world_ch_thing[my_player_number] != 0) && thing_exists(champ))
+                    world_local_camera_to(champ->mappos.x.val, champ->mappos.y.val);
+                SYNCLOG("Champion test: the view on the Champion (index %d)", (int)game.world_ch_thing[my_player_number]);
+            } else if ((ct > ch_at + 40) && (ct < ch_at + 70))
+                LbMouseSetPosition(MyScreenWidth - 8, MyScreenHeight / 2); /* (the Hand away from it: the crown seen) */
+            else if (ct == ch_at + 70)
+            {
+                world_keeper_panel_show();
+                kp_tab = KpT_Champion;
+            } else if (ct == ch_at + 90)
+                world_keeper_panel_close();
+            if ((ct > ch_at) && (ct <= ch_at + 90) && ((ct - ch_at) % 15 == 0))
+                SYNCLOG("Champion test: the page: Champion %d (%s), level %d +%d, fallen until %lu, felled %lu, wait %ld s",
+                    (int)game.world_ch_thing[my_player_number], game.world_ch_name[my_player_number],
+                    (int)game.world_ch_level[my_player_number], (int)game.world_ch_bonus[my_player_number],
+                    (unsigned long)game.world_ch_out_until[my_player_number], (unsigned long)game.world_ch_felled[my_player_number],
+                    world_champion_wait_seconds(my_player_number));
+        }
+    }
     if ((at < 0) || netstate_dedicated())
         return;
     const long t = (long)game.play_gameturn;

@@ -44,6 +44,7 @@
 #include "world_social_screen.h"
 #include "front_scenery.h"
 #include "world_boss.h"
+#include "world_keeper_panel.h"
 #include <cstring>
 #include <jni.h>
 // Endless Keeper (2026-11-09): the endless world's full-screen map scrolls with one finger and zooms with a pinch
@@ -842,6 +843,7 @@ static SwipeKind swipeAt(float x, float y) {
     if (world_game_menu_open() || world_game_menu_front_open()) return world_game_menu_swipe_at(gx, gy) ? SwipeKind::Wheel : SwipeKind::None;
     if (world_rules_screen_is_open()) return world_rules_screen_swipe_at(gx, gy) ? SwipeKind::Wheel : SwipeKind::None;
     if (world_social_screen_open()) return SwipeKind::Wheel;
+    if (world_keeper_panel_swipe_at(gx, gy)) return SwipeKind::Wheel; // the Champion's list (2026-12-12)
     if (world_side_panel_list_at(gx, gy)) return SwipeKind::PanelList;
     if (world_side_panel_textbox_at(gx, gy)) return SwipeKind::Wheel;
     for (int idx = 0; idx < ACTIVE_MENUS_COUNT; idx++) { // the World Boss's picker: the wheel moves its list
@@ -896,7 +898,7 @@ static bool barAt(float x, float y) {
     const auto p = gamePosition(x, y);
     const long gx = static_cast<long>(p.x), gy = static_cast<long>(p.y);
     return world_game_menu_drag_at(gx, gy) || world_rules_screen_drag_at(gx, gy) || world_social_screen_bar_at(gx, gy)
-        || world_side_panel_bar_at(gx, gy) || world_boss_bar_at(gx, gy);
+        || world_side_panel_bar_at(gx, gy) || world_boss_bar_at(gx, gy) || world_keeper_panel_bar_at(gx, gy);
 }
 
 // Possess Creature on touch: each finger takes one role when it lands. Left of the

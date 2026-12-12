@@ -309,6 +309,21 @@ void world_menu_test_tick(void)
     if (now < next)
         return;
     next = now + 2500;
+    /* (2026-12-13: a world load that the steps did not start - the player clicked Continue in a play session before
+       the steps' own click - ends the steps: a second Continue while the first world loaded left the game waiting for
+       good. One the steps started is waited out, so steps after it still run.) */
+    static TbBool steps_load = false;
+    if (world_loading_on())
+    {
+        if (!steps_load)
+        {
+            SYNCLOG("Endless Mode test: a world is loading that the steps did not start: the steps left (%s) are dropped",
+                steps);
+            steps = "";
+        }
+        return;
+    }
+    steps_load = false;
     char cmd = *steps;
     int arg = atoi(steps + 1);
     const char *comma = strchr(steps, ',');
@@ -454,6 +469,7 @@ void world_menu_test_tick(void)
                                            Create, m<n> Rename World's box, q<n> presses key n, p Play Selected World) */
         break;
     }
+    steps_load = world_loading_on(); /* (a world load this step started) */
 }
 
 /******************************************************************************/

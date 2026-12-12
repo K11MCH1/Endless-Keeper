@@ -51,6 +51,7 @@
 #include "world_side_panel.h"
 #include "frontmenu_ingame_tabs.h"
 #include "world_workshop.h"
+#include "world_misdeeds.h"
 #include "post_inc.h"
 #include <math.h>
 
@@ -368,6 +369,19 @@ short setup_scrolling_tooltips(struct Coord3d *mappos)
 void setup_gui_tooltip(struct GuiButton* gbtn)
 {
     long k;
+    {
+        /* endless (2026-12-12): the Rap Sheet's regimen, contract and party post rows explain themselves */
+        static char md_tip[640];
+        if (world_misdeeds_button_tooltip(gbtn, md_tip, sizeof(md_tip)))
+        {
+            if (settings.tooltips_on)
+            {
+                set_gui_tooltip_box_fmt(0, "%s", md_tip);
+                update_gui_tooltip_button(gbtn);
+            }
+            return;
+        }
+    }
     if (string_idx_is_empty(gbtn->tooltip_stridx))
         return;
     if (!settings.tooltips_on)

@@ -563,6 +563,7 @@ void activate_event_box(EventIndex evidx)
             /* (endless: the Social list's notices carry their own words, world_social.c) */
             if (world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_misdeeds_virtue_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
+                world_misdeeds_note_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_siege_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)))
             {
                 snprintf(game.evntbox_scroll_window.text, sizeof(game.evntbox_scroll_window.text), "%s", game.evntbox_text_buffer);

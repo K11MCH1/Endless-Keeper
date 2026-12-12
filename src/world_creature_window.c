@@ -312,6 +312,8 @@ unsigned char world_window_ink(int ink)
         return colours[15][12][3];
     case WwI_Rule:
         return colours[6][5][2];
+    case WwI_Green: /* (a vice's rank, 2026-12-12) */
+        return colours[4][15][4];
     default:
         return colours[15][14][11];
     }

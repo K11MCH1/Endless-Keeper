@@ -75,6 +75,8 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
     if (window_on_top && !pentagram) {
         world_daynight_draw();
         message_draw();
+        if (show_sidebar)
+            world_side_buffs_draw(); /* endless: the buffs row, under the window */
     }
     if (!pentagram)
         draw_gui();
@@ -84,8 +86,10 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
     if (show_sidebar && !pentagram) {
         if (world_side_panel_on())
             world_side_panel_draw_over(); /* endless, the modern side panel's compass letters */
-        else
+        else if (!menu_is_active(GMnu_WORLD_BOSS_PICK)) /* (endless: the boss's Players list lies over the classic minimap) */
             draw_overlay_compass(local_state.minimap_pos_x, local_state.minimap_pos_y);
+        if (!window_on_top)
+            world_side_buffs_draw(); /* endless: the buffs row beside the minimap (either panel) */
     }
 
     if (!window_on_top && !pentagram) {

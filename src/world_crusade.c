@@ -182,6 +182,40 @@ static TbBool cr_near_any_heart(int64_t x, int64_t y, double dist)
     return false;
 }
 
+/* (2026-12-12, the user: "The Crusade Road: is this working properly?") A step into a region whose ground was made
+   already without an outpost was spent at once: a keeper who disturbed a fortress has explored the ground between, so
+   a road towards it spent its three steps and founded nothing. Such a step now takes the nearest region beside it
+   whose ground is not made yet (nearest the keeper first, never within 100 slabs of a heart); with none, the road
+   waits a day, and spends the step only after CR_SIDE_WAITS days of waiting (not saved: a load waits afresh). */
+#define CR_SIDE_WAITS 3
+static uint8_t cr_side_waits[CR_ROADS];
+
+/** A region beside (rx, ry) whose ground is not made yet, the nearest to (hx, hy); false with none. */
+static TbBool cr_side_region(int64_t rx, int64_t ry, int64_t hx, int64_t hy, int64_t *ox, int64_t *oy)
+{
+    double best = -1.0;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            if ((dx == 0) && (dy == 0))
+                continue;
+            const int64_t cx = rx + dx, cy = ry + dy;
+            if (world_outpost_region_state(cx, cy) >= 0)
+                continue; /* its ground is made (with an outpost or without) */
+            const int64_t mx = cx * CR_REGION + CR_REGION / 2, my = cy * CR_REGION + CR_REGION / 2;
+            if (cr_near_any_heart(mx, my, CR_HEART_MIN + CR_REGION / 2))
+                continue;
+            const double d = (double)(hx - mx) * (hx - mx) + (double)(hy - my) * (hy - my);
+            if ((best < 0.0) || (d < best))
+            {
+                best = d;
+                *ox = cx;
+                *oy = cy;
+            }
+        }
+    return (best >= 0.0);
+}
+
 static void cr_grow(struct CrRoad *r, long day)
 {
     int64_t hx, hy;
@@ -201,10 +235,38 @@ static void cr_grow(struct CrRoad *r, long day)
         r->next_day = (int32_t)(day + 1); /* any nearer would come within 100 slabs of a heart: it waits there */
         return;
     }
-    const int64_t rx = cr_floor_div(nx, CR_REGION), ry = cr_floor_div(ny, CR_REGION);
-    const int state = world_outpost_region_state(rx, ry);
-    r->lx = nx;
-    r->ly = ny;
+    int64_t rx = cr_floor_div(nx, CR_REGION), ry = cr_floor_div(ny, CR_REGION);
+    int state = world_outpost_region_state(rx, ry);
+    int64_t lx = nx, ly = ny;
+    const int ri = (int)(r - cr_roads);
+    if (state == 0)
+    {
+        int64_t sx, sy;
+        if (cr_side_region(rx, ry, hx, hy, &sx, &sy))
+        {
+            SYNCLOG("World: the Crusade road of the fortress at chunk (%d,%d): region (%lld,%lld) was made without an outpost;"
+                " the road turns aside to region (%lld,%lld)", (int)r->fcx, (int)r->fcy, (long long)rx, (long long)ry,
+                (long long)sx, (long long)sy);
+            rx = sx;
+            ry = sy;
+            lx = sx * CR_REGION + CR_REGION / 2;
+            ly = sy * CR_REGION + CR_REGION / 2;
+            state = world_outpost_region_state(rx, ry);
+        } else
+        if ((ri >= 0) && (ri < CR_ROADS) && (cr_side_waits[ri] < CR_SIDE_WAITS))
+        {
+            cr_side_waits[ri]++;
+            r->next_day = (int32_t)(day + 1);
+            SYNCLOG("World: the Crusade road of the fortress at chunk (%d,%d): region (%lld,%lld) and those beside it are made"
+                " without outposts: it waits (%d of %d)", (int)r->fcx, (int)r->fcy, (long long)rx, (long long)ry,
+                (int)cr_side_waits[ri], CR_SIDE_WAITS);
+            return;
+        }
+    }
+    if ((ri >= 0) && (ri < CR_ROADS))
+        cr_side_waits[ri] = 0;
+    r->lx = lx;
+    r->ly = ly;
     r->next_day = (int32_t)(day + (cr_test ? 1 : CR_EVERY_DAYS));
     if (state == 0)
     {
@@ -378,6 +440,7 @@ void world_crusade_turn(void)
 
 void world_crusade_reset(void)
 {
+    memset(cr_side_waits, 0, sizeof(cr_side_waits));
     memset(cr_roads, 0, sizeof(cr_roads));
     memset(cr_disturbed, 0, sizeof(cr_disturbed));
 }

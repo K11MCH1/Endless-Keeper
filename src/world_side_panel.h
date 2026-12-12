@@ -58,6 +58,9 @@ TbBool world_side_panel_mouse_over(void);
 TbBool world_side_panel_over(long x, long y);
 /** Touch: the Creatures tab's rows (not its bar) under the point while the list scrolls: a swipe there scrolls it. */
 TbBool world_side_panel_list_at(long x, long y);
+/** The buffs row beside the minimap (the season, the Champion's half damage) has the mouse: the world's tooltip waits. */
+TbBool world_side_buffs_mouse_over(void);
+void world_side_buffs_draw(void);
 /** Moves the Creatures list by rows (more: further down the list). */
 void world_side_panel_list_scroll(int rows);
 /** Touch: the text box (its words longer than its room) under the point: a swipe there sends it the wheel. */

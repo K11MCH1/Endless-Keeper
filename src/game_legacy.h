@@ -222,6 +222,16 @@ struct LogDetailedSnapshot {
     unsigned short dig_task_counts[DUNGEONS_MAX];
 };
 
+/* (2026-12-12) creature notices' texts in struct Game (world_misdeeds.c) */
+#define WORLD_MD_NOTES 24
+#define WORLD_MD_NOTE_TEXT 128
+struct WorldMdNote {
+    uint32_t serial;
+    char text[WORLD_MD_NOTE_TEXT];
+};
+
+#define WCH_EXTRA_MAX 16 /* the Keeper's Champion: Champions turned from enemies (world_champion.c) */
+
 struct Game {
     LevelNumber continue_level_number;
     TbBool run_after_victory;
@@ -448,7 +458,8 @@ struct Game {
     uint32_t world_boss_number;
     uint8_t world_boss_joined[PLAYERS_MAX];
     int32_t world_boss_arena_x, world_boss_arena_y; /* the arena's middle, world slabs (0,0: none yet) */
-    uint16_t world_boss_loot[PLAYERS_MAX][4]; /* each player's loot lying in the arena (things; 0: none) */
+    uint16_t world_boss_loot[PLAYERS_MAX][8]; /* each player's loot lying in the arena (things; 0: none; 8 since
+                                                 2026-12-12: gold, up to 4 books and 2 boxes) */
     /** The boss while its fight is on (its thing; 0: none), its health and its full health: every machine draws the
      *  health bar at the top of the screen from them and leaves the boss's health flower off. */
     uint16_t world_boss_thing;
@@ -456,6 +467,71 @@ struct Game {
     /** While an event is ready: how many keepers it counts on, those who are ready and those who could still be (the
      *  window's "Players ready: 2 of 4"; the last of them to click Ready starts the fight). */
     uint8_t world_boss_wanted;
+    /** The event's lobby (2026-12-12, world_boss.c): how many creatures each keeper has ticked in its window (0: not in
+     *  the Players list) and of them how many of each role (enum WorldBossRole), the turn the 10 second start ends once
+     *  every keeper in the list is ready (0: not all ready), the Battle Report's numbers and grade (1 F .. 7 S; 0: none)
+     *  and whether each keeper has closed it, and the keepers whose creatures all fell (1: the "Defeated" screen, 2:
+     *  Return to Dungeon clicked). Not saved: an event in its lobby starts again with an empty list. */
+    uint8_t world_boss_lobby[PLAYERS_MAX];
+    uint8_t world_boss_lobby_roles[PLAYERS_MAX][6];
+    uint32_t world_boss_go;
+    int32_t world_boss_rep_dmg[PLAYERS_MAX];
+    int32_t world_boss_rep_assist[PLAYERS_MAX];
+    int32_t world_boss_rep_heal[PLAYERS_MAX];
+    uint8_t world_boss_rep_grade[PLAYERS_MAX];
+    uint8_t world_boss_rep_closed[PLAYERS_MAX];
+    uint8_t world_boss_defeated[PLAYERS_MAX];
+    /** Past Lives (2026-12-12, world_misdeeds.c, world_pastlives.c): each keeper's reincarnation offer - its level 30
+     *  creature held on the Temple's pool (0: none), the kinds it may come back as (0: an empty place), the one picked
+     *  (1-3; 0: none), the rerolls bought, the abilities and vices it may take along (0: an empty place) and the ones
+     *  picked (1-4; 0: none; 255: it has none to take), its past lives (4: its last life) and the keeper's answer (1
+     *  Reincarnate, 2 Sacrifice, 3 Cancel). And the creatures with past lives, for their petals (refreshed by the
+     *  world's machine). Not saved: a held creature is offered again after a load. */
+    uint16_t world_pl_thing[PLAYERS_MAX];
+    uint16_t world_pl_cand[PLAYERS_MAX][3];
+    uint8_t world_pl_pick[PLAYERS_MAX];
+    uint8_t world_pl_rerolls[PLAYERS_MAX];
+    uint16_t world_pl_spells[PLAYERS_MAX][4];
+    uint8_t world_pl_spell[PLAYERS_MAX];
+    uint8_t world_pl_vices[PLAYERS_MAX][4];
+    uint8_t world_pl_vice[PLAYERS_MAX];
+    uint8_t world_pl_lives[PLAYERS_MAX];
+    uint8_t world_pl_answer[PLAYERS_MAX];
+    uint16_t world_pl_petal_thing[128];
+    uint8_t world_pl_petal_lives[128];
+    /** The Keeper's Champion (2026-12-12, world_champion.c): each keeper's as every machine shows it (the crown, the
+     *  Champion page, the K key) - its thing (0: none), kind, trained level, the keeper's levels on top, its bar to the
+     *  next level (0-255), the turn it became the Champion, the turn a fallen one wakes (0: up), its kills, its falls,
+     *  the world machine's clock when it was named (one change a week) and its given name. Kept by the world's machine
+     *  (its own save, "CHM1"). */
+    uint16_t world_ch_thing[PLAYERS_MAX];
+    uint16_t world_ch_model[PLAYERS_MAX];
+    uint8_t world_ch_level[PLAYERS_MAX];
+    uint8_t world_ch_bonus[PLAYERS_MAX];
+    uint8_t world_ch_xp[PLAYERS_MAX];
+    uint32_t world_ch_since[PLAYERS_MAX];
+    uint32_t world_ch_out_until[PLAYERS_MAX];
+    uint32_t world_ch_heroes[PLAYERS_MAX];
+    uint32_t world_ch_creatures[PLAYERS_MAX];
+    uint32_t world_ch_felled[PLAYERS_MAX];
+    int64_t world_ch_changed[PLAYERS_MAX];
+    char world_ch_name[PLAYERS_MAX][24];
+    /** (2026-12-12, the user's rules) the keeper's Champion is held or was turned by an enemy: its keeper's creatures
+     *  strike at half until it is free again or the keeper names another; and the Champions keepers turned from their
+     *  enemies (each wears its new keeper's crown: +5%, the aura; 0: an empty place). */
+    uint8_t world_ch_lost[PLAYERS_MAX];
+    uint16_t world_ch_extra_thing[WCH_EXTRA_MAX];
+    uint8_t world_ch_extra_owner[WCH_EXTRA_MAX];
+    /** (2026-12-12, the user: "Mixed platforms ... fix it") what the players' games show of the world machine's own
+     *  state, here so that a joined game on another platform gets it too (the rewindable statics are laid out by each
+     *  build's compiler and linker, and a PC's can't be applied on a phone): the creature notices' texts (the
+     *  Information events name their place), the Portal Level's renown and best level (Alumni), and the kinds each
+     *  keeper has had (the portraits; 128 kinds, a bit each). */
+    struct WorldMdNote world_md_notes[WORLD_MD_NOTES];
+    uint32_t world_md_note_serial;
+    int32_t world_md_renown[PLAYERS_MAX];
+    int32_t world_md_best_level[PLAYERS_MAX];
+    uint8_t world_rec_kinds[PLAYERS_MAX][16];
     /** Defectors (world_defectors.c): the line on the Rap Sheet of the creature each player looks at, if it came
      *  over from another keeper, and that creature (written by the server: a joined player's sheet shows it too). */
     char world_defector_line[PLAYERS_MAX][48];

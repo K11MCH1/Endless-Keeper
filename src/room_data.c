@@ -3508,7 +3508,7 @@ static void change_ownership_or_delete_object_thing_in_room(struct Room *room, s
 
         oldowner = thing->owner;
         thing->owner = newowner;
-        if (oldowner != game.neutral_player_num) {
+        if ((oldowner != game.neutral_player_num) && !world_progress_keeps_captured_spell(oldowner, book_thing_to_power_kind(thing))) {
             remove_power_from_player(book_thing_to_power_kind(thing), oldowner);
         }
         if ((newowner != game.neutral_player_num) && world_progress_book_teaches(newowner, book_thing_to_power_kind(thing))) {

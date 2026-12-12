@@ -48,6 +48,8 @@
 #include "thing_list.h"
 #include "thing_doors.h"
 #include "thing_navigate.h"
+#include "thing_physics.h"
+#include "map_columns.h"
 #include "builtin_server.h"
 #include "world_boss.h"
 #include "world_daynight.h"
@@ -55,6 +57,7 @@
 #include "world_gen.h"
 #include "world_grade.h"
 #include "world_misdeeds.h"
+#include "world_champion.h"
 #include "world_pentagram.h"
 #include "world_progress.h"
 #include "world_siegecamp.h"
@@ -1547,19 +1550,20 @@ static void rt_siege_client(void)
     }
 }
 
-/* The Siege skipped (2026-12-09): none on a safe day nor on its keeper's Day of Rest, and no warning the day before (the
-   user: "If a Siege comes on Safe days or Days of Rest, skip it and don't warn the player the previous day"). Days of
-   1,300 turns (KFX_WORLD_DAYNIGHT=1000,300), a Siege every 3 days, every 6th day safe: day 3's Siege is warned of at dawn
-   of day 2, then a Day of Rest is declared for day 3 (as the Pentagram's skill does: the dial's flashing goes, no Siege
-   comes); day 6 is a safe day (no warning on day 5, no Siege); day 9's comes as ever, warned of on day 8. */
+/* The Siege on a safe day or a Day of Rest (2026-12-09: skipped, no warning the day before; 2026-12-12, the user: "Sieges
+   not working properly. Reached day 40 and only saw 1 party": it comes on the next day that is neither, warned of the day
+   before). Days of 1,300 turns (KFX_WORLD_DAYNIGHT=1000,300), a Siege every 3 days, every 6th day safe: day 3's Siege is
+   warned of at dawn of day 2, then a Day of Rest is declared for day 3 (as the Pentagram's skill does): nothing comes on
+   day 3, the dial flashes on day 3 and day 3's Siege comes on day 4; day 6 is a safe day: no warning on day 5, nothing
+   on day 6, warned of on day 6 and day 6's Siege comes on day 7. */
 #define RT_SK_CYCLE 1300
 #define RT_SK_LIGHT 1000
 #define RT_SK_DAWN(d) ((GameTurn)((d) - 1) * RT_SK_CYCLE)
 
 static struct {
-    TbBool given, rested, safe_noticed, warned8;
-    GameTurn land_turn;
-    int early3, early6;
+    TbBool given, rested, safe_noticed, warned3, warned6;
+    GameTurn land4, land7;
+    int early3, on6;
 } rk;
 
 static void rt_siegeskip_server(void)
@@ -1591,16 +1595,29 @@ static void rt_siegeskip_server(void)
         }
         SYNCLOG("Rule test: player %d declares world day 3 a Day of Rest (%s)", (int)h, (s != NULL) ? "set" : "NO Pentagram");
     }
-    if ((now >= RT_SK_DAWN(5)) && (now < RT_SK_DAWN(6)) && rt_siege_notice(h))
+    if ((now >= RT_SK_DAWN(3) + 100) && !rk.warned3)
+    {
+        rk.warned3 = true;
+        const int e = rt_siege_notice_idx(h);
+        rt_check("warned_on_rest_day", e != 0, "the Siege's notice for player %d %s by turn %lu (day 3, its Day of Rest: "
+            "the Siege comes on day 4)", (int)h, (e != 0) ? "came" : "didn't come", (unsigned long)now);
+    }
+    if ((now >= RT_SK_DAWN(5) - 60) && (now < RT_SK_DAWN(5)))
+    {
+        const int e = rt_siege_notice_idx(h);
+        if (e != 0)
+            event_delete_event(h, (EventIndex)e); /* (day 3's notice gone before day 5 is watched) */
+    }
+    if ((now >= RT_SK_DAWN(5) + 20) && (now < RT_SK_DAWN(6)) && rt_siege_notice(h))
         rk.safe_noticed = true;
     if ((now >= RT_SK_DAWN(6)) && (now < RT_SK_DAWN(6) + 50))
         rt_check("safe_no_warning", !rk.safe_noticed, "the Siege's notice for player %d %s on day 5 (day 6 is a safe day)",
             (int)h, rk.safe_noticed ? "came" : "didn't come");
-    if ((now >= RT_SK_DAWN(8) + 100) && !rk.warned8)
+    if ((now >= RT_SK_DAWN(6) + 100) && !rk.warned6)
     {
-        rk.warned8 = true;
-        rt_check("warned_day_8", rt_siege_notice(h), "the Siege's notice for player %d %s by turn %lu (day 8, before day "
-            "9's Siege)", (int)h, rt_siege_notice(h) ? "came" : "didn't come", (unsigned long)now);
+        rk.warned6 = true;
+        rt_check("warned_on_safe_day", rt_siege_notice(h), "the Siege's notice for player %d %s by turn %lu (day 6, a "
+            "safe day: the Siege comes on day 7)", (int)h, rt_siege_notice(h) ? "came" : "didn't come", (unsigned long)now);
     }
     const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
     long guard = 0;
@@ -1612,29 +1629,37 @@ static void rt_siegeskip_server(void)
         i = t->next_of_class;
         if ((world_raid_hero_target(t) != h) || !rs_new(t))
             continue;
-        if (now < RT_SK_DAWN(6))
+        if (now < RT_SK_DAWN(4))
             rk.early3++;
-        else if (now < RT_SK_DAWN(9))
-            rk.early6++;
-        else if (rk.land_turn == 0)
-            rk.land_turn = now;
+        else if (now < RT_SK_DAWN(5))
+        {
+            if (rk.land4 == 0)
+                rk.land4 = now;
+        } else
+        if ((now >= RT_SK_DAWN(6)) && (now < RT_SK_DAWN(7)))
+            rk.on6++;
+        else if ((now >= RT_SK_DAWN(7)) && (rk.land7 == 0))
+            rk.land7 = now;
     }
     if ((now >= RT_SK_DAWN(4)) && (now < RT_SK_DAWN(4) + 50))
         rt_check("rest_skips", rk.early3 == 0, "%d hero(es) came for player %d by day 3's end (day 3 its Day of Rest)",
             rk.early3, (int)h);
+    if ((now >= RT_SK_DAWN(5)) && (now < RT_SK_DAWN(5) + 50))
+        rt_check("rest_siege_day_4", rk.land4 != 0, "day 3's Siege %s for player %d on day 4 (turn %lu)",
+            (rk.land4 != 0) ? "came" : "didn't come", (int)h, (unsigned long)rk.land4);
     if ((now >= RT_SK_DAWN(7)) && (now < RT_SK_DAWN(7) + 50))
-        rt_check("safe_skips", rk.early6 == 0, "%d hero(es) came for player %d on days 4 to 6 (day 6 a safe day)",
-            rk.early6, (int)h);
-    if (rk.land_turn != 0)
+        rt_check("safe_skips", rk.on6 == 0, "%d hero(es) came for player %d on day 6 (a safe day)", rk.on6, (int)h);
+    if (rk.land7 != 0)
     {
-        rt_check("siege_after_skips", (rk.land_turn >= RT_SK_DAWN(9)) && (rk.land_turn < RT_SK_DAWN(9) + RT_SK_LIGHT),
-            "day 9's Siege came for player %d at turn %lu (its light: turns %lu to %lu)", (int)h, (unsigned long)rk.land_turn,
-            (unsigned long)RT_SK_DAWN(9), (unsigned long)(RT_SK_DAWN(9) + RT_SK_LIGHT - 1));
+        rt_check("safe_siege_day_7", rk.land7 < RT_SK_DAWN(7) + RT_SK_LIGHT, "day 6's Siege came for player %d at turn %lu"
+            " (day 7's light: turns %lu to %lu)", (int)h, (unsigned long)rk.land7, (unsigned long)RT_SK_DAWN(7),
+            (unsigned long)(RT_SK_DAWN(7) + RT_SK_LIGHT - 1));
         rt_done();
     }
-    if ((rk.land_turn == 0) && (now > RT_SK_DAWN(9) + RT_SK_LIGHT))
+    if ((rk.land7 == 0) && (now > RT_SK_DAWN(7) + RT_SK_LIGHT))
     {
-        rt_check("siege_after_skips", false, "no Siege for player %d by turn %lu (day 9's)", (int)h, (unsigned long)now);
+        rt_check("safe_siege_day_7", false, "no Siege for player %d by turn %lu (day 6's, late on day 7)", (int)h,
+            (unsigned long)now);
         rt_done();
     }
 }
@@ -1647,20 +1672,20 @@ static void rt_siegeskip_client(void)
         rt_check("dial_plain_after_rest", dial == 0, "the dial's Siege mark %d at turn %lu, day 2 after day 3 became a Day "
             "of Rest (0: plain)", dial, (unsigned long)now);
     if ((now >= RT_SK_DAWN(3) + 100) && (now < RT_SK_DAWN(3) + RT_SK_LIGHT))
-        rt_check("dial_plain_rest_day", dial == 0, "the dial's Siege mark %d at turn %lu, day 3 (a Day of Rest)", dial,
+        rt_check("dial_flashes_rest_day", dial == 1, "the dial's Siege mark %d at turn %lu, day 3 (a Day of Rest; 1: the "
+            "Siege comes on day 4)", dial, (unsigned long)now);
+    if ((now >= RT_SK_DAWN(4) + 100) && (now < RT_SK_DAWN(4) + RT_SK_LIGHT))
+        rt_check("dial_red_day_4", dial == 2, "the dial's Siege mark %d at turn %lu, day 4 (2: day 3's Siege comes)", dial,
             (unsigned long)now);
     if ((now >= RT_SK_DAWN(5) + 100) && (now < RT_SK_DAWN(5) + RT_SK_LIGHT))
         rt_check("dial_plain_before_safe", dial == 0, "the dial's Siege mark %d at turn %lu, day 5 (day 6 is a safe day)",
             dial, (unsigned long)now);
     if ((now >= RT_SK_DAWN(6) + 100) && (now < RT_SK_DAWN(6) + RT_SK_LIGHT))
-        rt_check("dial_plain_safe_day", dial == 0, "the dial's Siege mark %d at turn %lu, day 6 (a safe day)", dial,
-            (unsigned long)now);
-    if ((now >= RT_SK_DAWN(8) + 100) && (now < RT_SK_DAWN(8) + RT_SK_LIGHT))
-        rt_check("dial_flashes_day_8", dial == 1, "the dial's Siege mark %d at turn %lu, day 8 (1: day 9's Siege comes)",
-            dial, (unsigned long)now);
-    if ((now >= RT_SK_DAWN(9) + 100) && (now < RT_SK_DAWN(9) + RT_SK_LIGHT))
+        rt_check("dial_flashes_safe_day", dial == 1, "the dial's Siege mark %d at turn %lu, day 6 (a safe day; 1: the Siege"
+            " comes on day 7)", dial, (unsigned long)now);
+    if ((now >= RT_SK_DAWN(7) + 100) && (now < RT_SK_DAWN(7) + RT_SK_LIGHT))
     {
-        rt_check("dial_red_day_9", dial == 2, "the dial's Siege mark %d at turn %lu, day 9 (2: the Siege's day)", dial,
+        rt_check("dial_red_day_7", dial == 2, "the dial's Siege mark %d at turn %lu, day 7 (2: day 6's Siege comes)", dial,
             (unsigned long)now);
         rt_done();
     }
@@ -2533,8 +2558,13 @@ static void rt_gamerules_server(void)
 #define RT_TK_FIGHT     40
 #define RT_TK_COOL      380
 #define RT_TK_STAY_TO   190   /* held heroes checked every turn up to here: they stay on it (2026-12-12, rubberbanding) */
+#define RT_TK_QUIET_AT  250   /* a Bile Demon outside a World Boss fight, a hero beside it: it must not roar (2026-12-12, */
+#define RT_TK_QUIET_BY  650   /* the user: "Intimidation spell should only work on World Boss Event for now.") */
 static struct {
-    TbBool imp_made, imp_toking, imp_checked, tank_made, held_checked, fight_checked, stay_checked, done;
+    TbBool imp_made, imp_toking, imp_checked, tank_made, held_checked, fight_checked, stay_checked, done, quiet_made,
+        quiet_checked;
+    ThingIndex quiet;
+    int32_t quiet_born;
     int stray, stray_turns;
     ThingIndex imp, demon;
     int32_t imp_born, demon_born;
@@ -2566,6 +2596,40 @@ static void rt_tanks_server(void)
             rtk.imp_born = imp->creation_turn;
         }
         SYNCLOG("Rule test: an Imp of player %d at a third of its health, 6 subtiles from its Heart", (int)h);
+    }
+    if (!rtk.quiet_made && (now >= RT_TK_QUIET_AT))
+    {
+        rtk.quiet_made = true;
+        world_intimidate_test_anywhere(false);
+        struct Coord3d pos = heart->mappos;
+        pos.x.val -= 9 * COORD_PER_STL;
+        pos.z.val = 0;
+        struct Thing *demon = create_creature(&pos, (ThingModel)get_id(creature_desc, "BILE_DEMON"), h);
+        if (!thing_is_invalid(demon))
+        {
+            init_creature_level(demon, 7);
+            rtk.quiet = demon->index;
+            rtk.quiet_born = demon->creation_turn;
+        }
+        struct Coord3d hp = pos;
+        hp.y.val -= 8 * COORD_PER_STL;
+        struct Thing *hero = create_creature(&hp, (ThingModel)get_id(creature_desc, "ARCHER"), PLAYER_GOOD);
+        if (!thing_is_invalid(hero))
+            init_creature_level(hero, 3);
+        SYNCLOG("Rule test: a Bile Demon of player %d outside any World Boss fight, an Archer 8 subtiles from it", (int)h);
+    }
+    if (rtk.quiet_made && !rtk.quiet_checked && (now >= RT_TK_QUIET_BY))
+    {
+        rtk.quiet_checked = true;
+        int qc = 0;
+        GameTurn qt = 0;
+        const int qcasts = world_intimidate_casts(&qc, &qt);
+        rt_check("no_roar_outside_boss", qcasts == 0, "%d roars outside a World Boss fight in %d turns", qcasts,
+            RT_TK_QUIET_BY - RT_TK_QUIET_AT);
+        struct Thing *q = thing_get(rtk.quiet);
+        if (thing_is_creature(q) && (q->creation_turn == rtk.quiet_born))
+            kill_creature(q, INVALID_THING, -1, CrDed_NoEffects | CrDed_NoUnconscious);
+        world_intimidate_test_anywhere(true); /* the roar itself, tested as before */
     }
     struct Thing *imp = thing_get(rtk.imp);
     const TbBool imp_here = thing_is_creature(imp) && (imp->creation_turn == rtk.imp_born);
@@ -2708,6 +2772,421 @@ static void rt_tanks_server(void)
     }
 }
 
+/******************************************************************************/
+/* The Keeper's Champion (2026-12-12): named, stronger; one change a week; felled it is not killed - out a day, its
+   keeper's creatures at half damage; struck again while down it stays down, counted once; it wakes one level lower */
+
+static struct Thing *rt_make_one(PlayerNumber p, const char *kind, int level, int dx, int dy)
+{
+    const struct Thing *heart = find_players_dungeon_heart(p);
+    const long model = get_id(creature_desc, kind);
+    if (!thing_exists(heart) || (model <= 0))
+        return INVALID_THING;
+    struct Coord3d pos = heart->mappos;
+    pos.x.val += (MapCoordDelta)dx * COORD_PER_STL;
+    pos.y.val += (MapCoordDelta)dy * COORD_PER_STL;
+    pos.z.val = 0;
+    struct Thing *c = create_creature(&pos, (ThingModel)model, p);
+    if (!thing_is_invalid(c) && (level > 1))
+        init_creature_level(c, (CrtrExpLevel)(level - 1));
+    return c;
+}
+
+#define RT_CH_MAKE_AT 100
+#define RT_CH_NAME_AT 120
+static struct {
+    ThingIndex champ, other;
+    int32_t champ_born, other_born;
+    HitPoints health_before;
+    int level_before;
+    GameTurn fell_at;
+    TbBool woke_checked;
+    GameTurn p2;            /* after it woke: the aura, the turned Champion, a new one */
+    PlayerNumber q;
+} rch;
+
+static void rt_champion_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    if (t == RT_CH_MAKE_AT)
+    {
+        struct Thing *a = rt_make_one(h, "TROLL", 8, -2, 3);
+        struct Thing *b = rt_make_one(h, "ORC", 8, 2, 3);
+        if (!thing_is_invalid(a))
+        {
+            rch.champ = a->index;
+            rch.champ_born = a->creation_turn;
+            rch.health_before = creature_control_get_from_thing(a)->max_health;
+            rch.level_before = creature_control_get_from_thing(a)->exp_level;
+        }
+        if (!thing_is_invalid(b))
+        {
+            rch.other = b->index;
+            rch.other_born = b->creation_turn;
+        }
+        SYNCLOG("Rule test: a level-8 Troll and Orc for player %d", (int)h);
+    }
+    struct Thing *a = thing_get(rch.champ);
+    const TbBool a_here = (rch.champ != 0) && thing_is_creature(a) && (a->creation_turn == rch.champ_born);
+    struct Thing *b = thing_get(rch.other);
+    const TbBool b_here = (rch.other != 0) && thing_is_creature(b) && (b->creation_turn == rch.other_born);
+    if (t == RT_CH_NAME_AT)
+    {
+        if (!a_here || !b_here)
+        {
+            rt_check("named", false, "the test's creatures were not made");
+            rt_done();
+            return;
+        }
+        world_champion_packet_choose(h, a->index);
+    }
+    if (t == RT_CH_NAME_AT + 20)
+    {
+        const struct CreatureControl *cc = creature_control_get_from_thing(a);
+        rt_check("named", a_here && world_champion_is(a) && (game.world_ch_thing[h] == a->index), "Champion of player %d: index %d "
+            "(the Troll is %d)", (int)h, (int)game.world_ch_thing[h], (int)rch.champ);
+        rt_check("stronger", a_here && (cc->max_health > rch.health_before) && (world_champion_speed(a, 100) == 105) &&
+            (world_champion_armour_percent(a) >= 105), "max health %ld from %ld, speed 100 -> %ld, armour %ld%%, %d keeper levels on top",
+            (long)cc->max_health, (long)rch.health_before, world_champion_speed(a, 100), world_champion_armour_percent(a),
+            (int)game.world_ch_bonus[h]);
+        world_champion_packet_choose(h, b->index); /* (too soon: one change a week) */
+    }
+    if (t == RT_CH_NAME_AT + 40)
+    {
+        rt_check("week_wait", (game.world_ch_thing[h] == rch.champ) && (world_champion_wait_seconds(h) > 0), "after naming another "
+            "at once the Champion is index %d; %ld seconds to wait", (int)game.world_ch_thing[h], world_champion_wait_seconds(h));
+        rch.fell_at = t;
+        kill_creature(a, INVALID_THING, -1, CrDed_Default);
+    }
+    if ((rch.fell_at != 0) && (t == rch.fell_at + 20))
+    {
+        rt_check("felled_not_dead", a_here && creature_is_being_unconscious(a) && (game.world_ch_out_until[h] != 0) &&
+            (game.world_ch_felled[h] == 1), "after a killing blow the Troll is here %d, unconscious %d, health %ld; out until %lu, "
+            "felled %lu", (int)a_here, a_here ? (int)creature_is_being_unconscious(a) : 0, a_here ? (long)a->health : -1L,
+            (unsigned long)game.world_ch_out_until[h], (unsigned long)game.world_ch_felled[h]);
+        const HitPoints dmg = b_here ? world_champion_adjust_damage(a, b, 100) : -1;
+        rt_check("half_damage", dmg == 50, "while it lies fallen another creature of its keeper deals %ld of 100", (long)dmg);
+        if (a_here)
+            kill_creature(a, INVALID_THING, -1, CrDed_Default); /* (struck again while down) */
+    }
+    if ((rch.fell_at != 0) && (t == rch.fell_at + 40))
+        rt_check("struck_again", a_here && creature_is_being_unconscious(a) && (game.world_ch_felled[h] == 1), "struck again while "
+            "down: here %d, unconscious %d, felled %lu", (int)a_here, a_here ? (int)creature_is_being_unconscious(a) : 0,
+            (unsigned long)game.world_ch_felled[h]);
+    if ((rch.fell_at != 0) && (t > rch.fell_at + 40) && (game.world_ch_out_until[h] == 0) && !rch.woke_checked)
+    {
+        rch.woke_checked = true;
+        const struct CreatureControl *cc = creature_control_get_from_thing(a);
+        const HitPoints dmg = b_here ? world_champion_adjust_damage(a, b, 100) : -1;
+        const long want = 100L * (100L + 2L * (b_here ? world_champion_aura(b) : 0)) / 100L; /* (+2% if near it) */
+        rt_check("wakes_lower", a_here && !creature_is_being_unconscious(a) && ((int)cc->exp_level == rch.level_before - 1) &&
+            (dmg == want), "%lu turns after it fell: here %d, unconscious %d, level %d (was %d); another creature deals %ld of 100 "
+            "(%ld wanted: the aura)", (unsigned long)(t - rch.fell_at), (int)a_here, a_here ? (int)creature_is_being_unconscious(a) : 0,
+            a_here ? (int)cc->exp_level + 1 : 0, rch.level_before + 1, (long)dmg, want);
+        rch.p2 = t;
+    }
+    /* the aura (2026-12-12): +2% to its keeper's creatures within 5 slabs; then its captors turn it: its keeper strikes at
+       half until it names another, and the turned one wears its new keeper's crown */
+    if ((rch.p2 != 0) && (t == rch.p2 + 1) && a_here && b_here)
+    {
+        struct Coord3d pos = a->mappos;
+        pos.x.val += COORD_PER_STL;
+        move_thing_in_map(b, &pos);
+    }
+    if ((rch.p2 != 0) && (t == rch.p2 + 5))
+    {
+        const HitPoints dmg = (a_here && b_here) ? world_champion_adjust_damage(a, b, 100) : -1;
+        rt_check("aura", a_here && b_here && (world_champion_aura(b) == 1) && (dmg == 102), "beside its Champion the Orc has %d "
+            "Champions near and deals %ld of 100", b_here ? world_champion_aura(b) : -1, (long)dmg);
+        rch.q = PLAYER_GOOD; /* (no other keeper here: the heroes take it; a neutral one would rejoin at the Heart) */
+        for (PlayerNumber q = 0; q < PLAYERS_MAX; q++)
+            if ((q != h) && (q != PLAYER_GOOD) && (q != PLAYER_NEUTRAL) && player_exists(get_player(q)) &&
+                thing_exists(find_players_dungeon_heart(q)))
+            {
+                rch.q = q;
+                break;
+            }
+        SYNCLOG("Rule test: the Champion goes over to player %d (its captors)", (int)rch.q);
+        if (a_here)
+            change_creature_owner(a, rch.q);
+    }
+    if ((rch.p2 != 0) && (t == rch.p2 + 30))
+    {
+        const HitPoints dmg = b_here ? world_champion_adjust_damage(a, b, 100) : -1;
+        rt_check("turned_half", (game.world_ch_thing[h] == 0) && world_champion_debuff(h) && (dmg == 50), "after its Champion "
+            "went over: Champion %d, half strength %d, the Orc deals %ld of 100", (int)game.world_ch_thing[h],
+            (int)world_champion_debuff(h), (long)dmg);
+        if ((rch.q != PLAYER_NEUTRAL) && (rch.q != PLAYER_GOOD))
+        {
+            TbBool crowned = false;
+            for (int k = 0; k < WCH_EXTRA_MAX; k++)
+                crowned |= a_here && (game.world_ch_extra_thing[k] == a->index) && (game.world_ch_extra_owner[k] == rch.q);
+            rt_check("turned_crown", crowned && a_here && world_champion_is(a), "the turned Troll is player %d's Champion: %d",
+                (int)rch.q, (int)crowned);
+        }
+        world_champion_test_open_week(h);
+        if (b_here)
+            world_champion_packet_choose(h, b->index);
+    }
+    if ((rch.p2 != 0) && (t == rch.p2 + 50))
+    {
+        rt_check("new_ends_half", b_here && (game.world_ch_thing[h] == b->index) && !world_champion_debuff(h), "after naming the "
+            "Orc: Champion %d (the Orc is %d), half strength %d", (int)game.world_ch_thing[h], b_here ? (int)b->index : -1,
+            (int)world_champion_debuff(h));
+        rt_done();
+    }
+    if ((rch.fell_at != 0) && !rch.woke_checked && (t > rch.fell_at + (GameTurn)world_day_turns() + 600))
+    {
+        rt_check("wakes_lower", false, "not awake %lu turns after it fell (a day is %ld turns)", (unsigned long)(t - rch.fell_at),
+            world_day_turns());
+        rt_done();
+    }
+}
+
+/******************************************************************************/
+/* Past Lives (2026-12-12), through a real Temple: a 3x3 Temple east of the Heart; a level-30 Troll set on its pool (as a
+   drop there does) waits on the offer; a reroll adds a kind for its gold; Reincarnate waits for every choice; the Troll
+   sinks and is reborn as the kind picked, rising, one past life on (its petals), still its keeper's Champion; then an Orc
+   on its "last life" (the offer's count set to 4): Reincarnate is refused, Cancel throws it back out of the pool */
+
+#define RT_PL_LATE 2400
+static struct {
+    ThingIndex a, b, born;
+    int32_t a_born, b_born;
+    ThingModel kind;
+    GoldAmount gold;
+    MapSlabCoord tx, ty;
+    GameTurn chosen_at, born_at, b_at, cancel_at;
+    TbBool b_offer_checked;
+} rpl;
+
+static TbBool rt_pl_temple(PlayerNumber h)
+{
+    MapSlabCoord hx, hy;
+    if (!rt_heart_slab(h, &hx, &hy))
+        return false;
+    const int hroom = get_slabmap_block(hx, hy)->room_index;
+    int e = 1;
+    while ((e < 6) && (get_slabmap_block(hx + e, hy)->room_index == hroom))
+        e++;
+    const RoomKind temple = (RoomKind)get_id(room_desc, "TEMPLE");
+    int placed = 0;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = 0; dx < 3; dx++)
+        {
+            const struct SlabMap *slb = get_slabmap_block(hx + e + dx, hy + dy);
+            if (slabmap_block_invalid(slb) || (slb->room_index > 0))
+                continue;
+            if (!room_is_invalid(place_room(h, temple, slab_subtile_center(hx + e + dx), slab_subtile_center(hy + dy))))
+                placed++;
+        }
+    rpl.tx = hx + e + 1;
+    rpl.ty = hy;
+    const TbBool pool = subtile_has_sacrificial_on_top(slab_subtile_center(rpl.tx), slab_subtile_center(rpl.ty));
+    SYNCLOG("Rule test: a Temple of %d slabs for player %d, its middle at slab (%d,%d): pool %d", placed, (int)h, (int)rpl.tx,
+        (int)rpl.ty, (int)pool);
+    return pool;
+}
+
+/** As a drop on the Temple's pool does: the creature there, sinking to be offered. */
+static void rt_pl_onto_pool(struct Thing *c)
+{
+    struct Coord3d pos;
+    pos.x.val = subtile_coord_center(slab_subtile_center(rpl.tx));
+    pos.y.val = subtile_coord_center(slab_subtile_center(rpl.ty));
+    pos.z.val = 0;
+    pos.z.val = get_thing_height_at(c, &pos);
+    move_thing_in_map(c, &pos);
+    internal_set_thing_state(c, CrSt_CreatureSacrifice);
+}
+
+static struct Thing *rt_pl_find_born(PlayerNumber h, ThingModel kind, GameTurn after)
+{
+    const struct Dungeon *dungeon = get_players_num_dungeon(h);
+    long guard = 0;
+    for (long i = dungeon_invalid(dungeon) ? 0 : dungeon->creatr_list_start; (i > 0) && (guard++ < CREATURES_COUNT);)
+    {
+        struct Thing *c = thing_get(i);
+        if (!thing_exists(c))
+            break;
+        const struct CreatureControl *cc = creature_control_get_from_thing(c);
+        if (creature_control_invalid(cc))
+            break;
+        i = cc->players_next_creature_idx;
+        if ((c->model == kind) && ((GameTurn)c->creation_turn > after))
+            return c;
+    }
+    return INVALID_THING;
+}
+
+static void rt_pastlives_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    struct Dungeon *dungeon = get_players_num_dungeon(h);
+    if (t == 100)
+    {
+        const TbBool pool = rt_pl_temple(h);
+        struct Thing *a = rt_make_one(h, "TROLL", 30, -2, 3);
+        struct Thing *b = rt_make_one(h, "ORC", 30, 2, 3);
+        if (!thing_is_invalid(a))
+        {
+            rpl.a = a->index;
+            rpl.a_born = a->creation_turn;
+        }
+        if (!thing_is_invalid(b))
+        {
+            rpl.b = b->index;
+            rpl.b_born = b->creation_turn;
+        }
+        player_add_offmap_gold(h, 600000);
+        SYNCLOG("Rule test: a level-30 Troll and Orc and 600,000 gold for player %d", (int)h);
+        if (!pool || thing_is_invalid(a) || thing_is_invalid(b))
+        {
+            rt_check("offer_made", false, "no Temple pool (%d) or no test creatures", (int)pool);
+            rt_done();
+            return;
+        }
+    }
+    struct Thing *a = thing_get(rpl.a);
+    const TbBool a_here = (rpl.a != 0) && thing_is_creature(a) && (a->creation_turn == rpl.a_born);
+    struct Thing *b = thing_get(rpl.b);
+    const TbBool b_here = (rpl.b != 0) && thing_is_creature(b) && (b->creation_turn == rpl.b_born);
+    if ((t == 105) && a_here)
+        rt_pl_onto_pool(a);
+    if ((t == 110) && a_here)
+        world_champion_packet_choose(h, a->index); /* (the Troll is its keeper's Champion: it is reborn the Champion) */
+    if (t == 130)
+    {
+        rt_check("offer_made", a_here && (game.world_pl_thing[h] == rpl.a) && (game.world_pl_cand[h][0] != 0) &&
+            (game.world_pl_cand[h][0] != a->model) && (game.world_pl_pick[h] == 1), "on the pool: offer for index %d (the Troll %d, "
+            "state %d): %s, picked %d; abilities %d,%d,%d,%d (chosen %d); vices chosen %d", (int)game.world_pl_thing[h], (int)rpl.a,
+            a_here ? (int)a->active_state : -1, creature_code_name(game.world_pl_cand[h][0]), (int)game.world_pl_pick[h],
+            (int)game.world_pl_spells[h][0], (int)game.world_pl_spells[h][1], (int)game.world_pl_spells[h][2],
+            (int)game.world_pl_spells[h][3], (int)game.world_pl_spell[h], (int)game.world_pl_vice[h]);
+        rpl.gold = dungeon_invalid(dungeon) ? 0 : dungeon->total_money_owned;
+        if (a_here)
+        {
+            world_misdeeds_packet_pick(h, a->index, 140); /* (not ready: the ability not chosen yet, when it has one) */
+            rt_check("not_ready_early", (game.world_pl_answer[h] == 0) || (game.world_pl_spell[h] == 255), "Reincarnate before an "
+                "ability was chosen: answer %d (ability chosen %d)", (int)game.world_pl_answer[h], (int)game.world_pl_spell[h]);
+            world_misdeeds_packet_pick(h, a->index, 100); /* reroll */
+        }
+    }
+    /* the open offer through a save (2026-12-12, the user: "Save it"): written as a world save writes it, the game's copy
+       wiped as a load leaves it, then the creature still on the pool gets it back as it was */
+    static uint16_t rt_pl_saved_c1;
+    if ((t == 134) && a_here)
+    {
+        const size_t n = world_pastlives_save_size();
+        uint8_t *buf = (n > 0) ? (uint8_t *)malloc(n) : NULL;
+        rt_pl_saved_c1 = game.world_pl_cand[h][1];
+        if (buf != NULL)
+        {
+            world_pastlives_save(buf);
+            const TbBool read = world_pastlives_load(buf, n);
+            free(buf);
+            game.world_pl_thing[h] = 0;
+            memset(game.world_pl_cand[h], 0, sizeof(game.world_pl_cand[h]));
+            game.world_pl_pick[h] = 0;
+            game.world_pl_rerolls[h] = 0;
+            SYNCLOG("Rule test: the open offer saved (%lu bytes, read back %d) and wiped from the game", (unsigned long)n, (int)read);
+        } else
+            SYNCLOG("Rule test: no open offer to save");
+    }
+    if (t == 138)
+        rt_check("offer_saved", a_here && (game.world_pl_thing[h] == rpl.a) && (game.world_pl_rerolls[h] == 1) &&
+            (rt_pl_saved_c1 != 0) && (game.world_pl_cand[h][1] == rt_pl_saved_c1), "after a save and a load the offer is index %d "
+            "(the Troll %d), rerolls %d, second kind %s (was %s)", (int)game.world_pl_thing[h], (int)rpl.a,
+            (int)game.world_pl_rerolls[h], creature_code_name(game.world_pl_cand[h][1]), creature_code_name(rt_pl_saved_c1));
+    if (t == 140)
+    {
+        const GoldAmount now = dungeon_invalid(dungeon) ? 0 : dungeon->total_money_owned;
+        rt_check("reroll_adds", (game.world_pl_cand[h][1] != 0) && (game.world_pl_cand[h][1] != game.world_pl_cand[h][0]) &&
+            (rpl.gold - now == 100000) && (game.world_pl_rerolls[h] == 1), "second kind %s; %ld gold taken; rerolls %d",
+            creature_code_name(game.world_pl_cand[h][1]), (long)(rpl.gold - now), (int)game.world_pl_rerolls[h]);
+        if (a_here)
+        {
+            world_misdeeds_packet_pick(h, a->index, 111); /* the second kind */
+            if (game.world_pl_spells[h][0] != 0)
+                world_misdeeds_packet_pick(h, a->index, 120);
+            if (game.world_pl_vices[h][0] != 0)
+                world_misdeeds_packet_pick(h, a->index, 130);
+            rpl.kind = game.world_pl_cand[h][1];
+            world_misdeeds_packet_pick(h, a->index, 140);
+            rt_check("reincarnate_chosen", (game.world_pl_pick[h] == 2) && (game.world_pl_answer[h] == 1), "picked %d, answer %d",
+                (int)game.world_pl_pick[h], (int)game.world_pl_answer[h]);
+            rpl.chosen_at = t;
+        }
+    }
+    if ((rpl.chosen_at != 0) && (rpl.born_at == 0))
+    {
+        struct Thing *born = rt_pl_find_born(h, rpl.kind, rpl.chosen_at);
+        if (!thing_is_invalid(born))
+        {
+            rpl.born = born->index;
+            rpl.born_at = t;
+            rt_check("reborn", (born->active_state == CrSt_CreatureBeingSummoned) && !a_here, "%lu turns after Reincarnate the Troll "
+                "is gone (%d) and a %s rises (index %d, state %d)", (unsigned long)(t - rpl.chosen_at), (int)!a_here,
+                creature_code_name(rpl.kind), (int)born->index, (int)born->active_state);
+        }
+    }
+    if ((rpl.born_at != 0) && (t == rpl.born_at + 60))
+    {
+        struct Thing *born = thing_get(rpl.born);
+        const TbBool here = (rpl.born != 0) && thing_is_creature(born) && (born->model == rpl.kind);
+        rt_check("one_past_life", here && (world_misdeeds_petal_lives(born) == 1), "its petals: %d past lives",
+            here ? world_misdeeds_petal_lives(born) : -1);
+        rt_check("champion_reborn", here && (game.world_ch_thing[h] == rpl.born), "Champion of player %d: index %d (reborn index %d)",
+            (int)h, (int)game.world_ch_thing[h], (int)rpl.born);
+        rt_check("risen", here && (born->active_state != CrSt_CreatureBeingSummoned) && !(born->movement_flags & TMvF_BeingSacrificed),
+            "60 turns on (a rise takes 48): state %d, rising %d", here ? (int)born->active_state : -1,
+            here ? (int)((born->movement_flags & TMvF_BeingSacrificed) != 0) : -1);
+        if (b_here)
+        {
+            rt_pl_onto_pool(b);
+            rpl.b_at = t;
+        }
+    }
+    if ((rpl.b_at != 0) && (t == rpl.b_at + 10) && (game.world_pl_thing[h] == rpl.b))
+        game.world_pl_lives[h] = 4; /* (its last life: the panel's warning shows for a while) */
+    if ((rpl.b_at != 0) && (t == rpl.b_at + 25) && !rpl.b_offer_checked)
+    {
+        rpl.b_offer_checked = true;
+        const TbBool held = b_here && (game.world_pl_thing[h] == rpl.b) && (game.world_pl_lives[h] == 4);
+        if (b_here)
+        {
+            world_misdeeds_packet_pick(h, b->index, 120);
+            world_misdeeds_packet_pick(h, b->index, 130);
+            world_misdeeds_packet_pick(h, b->index, 140);
+        }
+        rt_check("last_life_refused", held && (game.world_pl_answer[h] == 0), "the Orc on the pool: offer %d (the Orc %d); "
+            "Reincarnate on the last life: answer %d", (int)game.world_pl_thing[h], (int)rpl.b, (int)game.world_pl_answer[h]);
+        if (b_here)
+            world_misdeeds_packet_pick(h, b->index, 142);
+        rpl.cancel_at = t;
+    }
+    if ((rpl.cancel_at != 0) && (t == rpl.cancel_at + 120))
+    {
+        const CrtrStateId st = b_here ? get_creature_state_besides_interruptions(b) : CrSt_Unused;
+        rt_check("cancel_throws_out", b_here && !(b->movement_flags & TMvF_BeingSacrificed) && (game.world_pl_thing[h] == 0) &&
+            (st != CrSt_CreatureSacrifice) && (st != CrSt_CreatureBeingSacrificed), "120 turns after Cancel: the Orc here %d, "
+            "sinking %d, state %d, offer %d", (int)b_here, b_here ? (int)((b->movement_flags & TMvF_BeingSacrificed) != 0) : -1,
+            (int)st, (int)game.world_pl_thing[h]);
+        rt_done();
+    }
+    if (t > RT_PL_LATE)
+    {
+        rt_check((rpl.born_at == 0) ? "reborn" : "cancel_throws_out", false, "not reached by turn %lu", (unsigned long)t);
+        rt_done();
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
     {"raids", rt_raids_server, rt_raids_client, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
@@ -2729,6 +3208,8 @@ static const struct RtScenario rt_scenarios[] = {
     {"owner", NULL, NULL, NULL}, /* (pause and speed: KFX_BUILTIN_TEST's own lines, read by the runner) */
     {"gamerules", rt_gamerules_server, NULL, NULL},
     {"tanks", rt_tanks_server, NULL, NULL},
+    {"champion", rt_champion_server, NULL, NULL},
+    {"pastlives", rt_pastlives_server, NULL, NULL},
 };
 
 static const struct RtScenario *rt_scen(void)

@@ -43,6 +43,7 @@
 #include "gui_soundmsgs.h"
 #include "game_legacy.h"
 #include "world_misdeeds.h"
+#include "world_champion.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -729,6 +730,15 @@ short creature_being_sacrificed(struct Thing *thing)
     }
     struct SlabMap* slb = get_slabmap_for_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num);
     long owner = slabmap_owner(slb);
+    {
+        /* endless: Past Lives' answer (2026-12-12): reborn as another kind, or thrown back out of the Temple */
+        const int done = world_misdeeds_temple_done(thing, (PlayerNumber)owner);
+        if (done == 1)
+            return -1;
+        if (done == 2)
+            return 1;
+        world_champion_sacrificed(thing); /* (the Champion given to the Temple: its title and page start again) */
+    }
     add_creature_to_sacrifice_list(owner, thing->model, cctrl->exp_level);
     world_misdeeds_sacrificed(thing, (PlayerNumber)owner); /* endless: Past Lives */
     struct Coord3d pos;
@@ -767,6 +777,8 @@ short creature_sacrifice(struct Thing *thing)
     }
     if (thing_touching_floor(thing))
     {
+        if (world_misdeeds_temple_hold(thing))
+            return 1; /* endless: Past Lives' panel (2026-12-12): the keeper's answer is awaited on the pool */
         cctrl->sacrifice.animation_counter = 48;
         cctrl->sacrifice.animation_duration = 48;
         thing->movement_flags |= TMvF_BeingSacrificed;

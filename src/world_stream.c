@@ -25,6 +25,7 @@
 #include "world_ruletest.h"
 #include "world_circles.h"
 #include "world_misdeeds.h"
+#include "world_champion.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -152,6 +153,7 @@
 #include "world_aih.h"
 #include "world_layout.h"
 #include "world_rivals.h"
+#include "world_consecrate.h"
 #include "world_pentagram.h"
 #include "world_pentagram_screen.h"
 #include "world_reaper.h"
@@ -238,6 +240,8 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_SOCIAL 0x31434F53u   /* "SOC1": the Social list: players, keepers met, friends, requests (world_social.c) */
 #define WORLD_EXTRA_DIGMARKS 0x314D4744u /* "DGM1": dig marks on ground that is not loaded (world_stream.c, wdm_*) */
 #define WORLD_EXTRA_SIEGECAMPS 0x31504353u /* "SCP1": the camps of Sieges that couldn't get in (world_siegecamp.c) */
+#define WORLD_EXTRA_CHAMPION 0x314D4843u /* "CHM1": each keeper's Champion (world_champion.c) */
+#define WORLD_EXTRA_PASTLIVES 0x314F4C50u /* "PLO1": Past Lives' open offers (world_misdeeds.c, 2026-12-12) */
 #define WORLD_EXTRA_SIEGEROLES 0x314C5253u /* "SRL1": the roles of Siege heroes (world_siege_roles.c) */
 static void world_extras_reset(void);
 #define WORLD_COOPSEATS_MAGIC 0x31535043u /* "CPS1": optional, after COP1 (last): co-op seats (partner token, played at) */
@@ -12891,6 +12895,7 @@ void world_process_turn(void)
     world_progress_turn();
     world_keeper_ai_turn(); /* the enemy keepers' brain */
     world_rivals_turn(); /* rival pairs: their war kept going, their truces */
+    world_consecrate_turn(); /* Monks' Consecrated Ground: its flames, its end */
     world_caretaker_turn(); /* away players' dungeons: the gold held */
     world_attract_turn(); /* the launcher's background: its battles and camera */
     coop_upkeep(); /* party dungeons: defeats, deleted seats freed, unplayed ones deleted */
@@ -13668,6 +13673,8 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_CIRCLES, world_circles_save_size, world_circles_save, world_circles_load, world_circles_reset},
     {WORLD_EXTRA_GROWTH, world_growth_save_size, world_growth_save, world_growth_load, world_growth_reset},
     {WORLD_EXTRA_MISDEEDS, world_misdeeds_save_size, world_misdeeds_save, world_misdeeds_load, world_misdeeds_reset},
+    {WORLD_EXTRA_CHAMPION, world_champion_save_size, world_champion_save, world_champion_load, world_champion_reset},
+    {WORLD_EXTRA_PASTLIVES, world_pastlives_save_size, world_pastlives_save, world_pastlives_load, world_pastlives_reset},
     {WORLD_EXTRA_POOLS, world_pools_save_size, world_pools_save, world_pools_load, world_pools_reset},
     {WORLD_EXTRA_SWORD, world_sword_save_size, world_sword_save, world_sword_load, world_sword_reset},
     {WORLD_EXTRA_SEATDAYS, world_seatdays_save_size, world_seatdays_save, world_seatdays_load, world_seatdays_reset},

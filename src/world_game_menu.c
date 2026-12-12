@@ -145,9 +145,10 @@ static const struct GmChoice gm_language[] = {
     {"CHI", "Chinese (Simplified)", NULL}, {"CHT", "Chinese (Traditional)", NULL},
 };
 static const struct GmChoice gm_virtue[] = {
-    {"TEXT", "Message Text", "Big text across the screen when a creature earns a virtue."},
-    {"INFORMATION", "Information Event", "A dropping \"!\" icon on the right; click it to read the notice, and its eye "
-        "shows where the creature earned it."},
+    {"TEXT", "Message Text", "Big text across the screen when a creature earns a virtue, a vice grows, two vices melt "
+        "into a sin, or a creature leaves Unfinished Business or Bad Blood."},
+    {"INFORMATION", "Information Event", "A dropping icon on the right; click it to read the notice, and its eye "
+        "shows where it happened."},
 };
 static const struct GmChoice gm_shadows[] = {
     {"0", "Off", "Creatures and things cast no shadows."},
@@ -316,9 +317,10 @@ static const struct GmOpt gm_opts[] = {
         .key = "IMPRISON_BUTTON_DEFAULT", .def = "FALSE", .ch = GM_CH(gm_bool),
         .tip = "On: a new dungeon starts with Imprison on, so your creatures knock out enemies and take them to your "
             "Prison. The Imprison button on the Information tab turns it on and off in the game."},
-    {.page = GmP_Game, .kind = GmK_Choice, .store = GmS_Cfg, .when = GmW_World, .label = "Virtue Notices",
+    {.page = GmP_Game, .kind = GmK_Choice, .store = GmS_Cfg, .when = GmW_World, .label = "Creature Notices",
         .key = "VIRTUE_NOTICES", .def = "TEXT", .ch = GM_CH(gm_virtue),
-        .tip = "How you hear that a creature has earned a virtue. In a network game the host's choice counts."},
+        .tip = "How you hear of your creatures' virtues, vices, sins, Unfinished Business and Bad Blood. In a network game "
+            "the host's choice counts."},
 
     /* ---- Video ---- */
     {.page = GmP_Video, .kind = GmK_Head, .label = "Graphics"},

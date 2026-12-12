@@ -50,6 +50,8 @@ extern struct TooltipDebugInfo tool_tip_dbg;
 void toggle_tooltips(void);
 void update_paused_message_tooltip(void);
 void draw_tooltip(void);
+/* (endless: the classic box at a given place - the buffs row beside the classic panel, 2026-12-12) */
+void draw_tooltip_at(long ttpos_x, long ttpos_y, char *tttext);
 TbBool input_gameplay_tooltips(TbBool gameplay_on);
 short setup_scrolling_tooltips(struct Coord3d *mappos);
 void setup_gui_tooltip(struct GuiButton *gbtn);

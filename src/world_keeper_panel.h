@@ -34,6 +34,9 @@ void world_keeper_panel_close(void);
 void world_keeper_panel_show_player(PlayerNumber plyr_idx);
 /** Is the mouse over the panel's window (pixels)? */
 TbBool world_keeper_panel_over(int x, int y);
+/** Touch (Android): the Champion list's rows at the point (a swipe moves it, as the wheel) / its scroll bar (a finger drags it). */
+TbBool world_keeper_panel_swipe_at(long x, long y);
+TbBool world_keeper_panel_bar_at(long x, long y);
 /** A creature kind's portrait as a true-colour picture (made once; NULL: none). */
 const unsigned char *world_keeper_panel_face(ThingModel model, int *w, int *h);
 /** The panel over everything else on the screen but the Hand (the user, 2026-11-19: "The panel needs to be drawn

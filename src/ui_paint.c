@@ -702,11 +702,34 @@ static struct UiFace *face_get(int font)
     if (face->state != 0)
         return (face->state > 0) ? face : NULL;
     face->state = -1;
-    static const char *const own[UiF_Count] = {"ui_head.ttf", "ui_body.ttf", "ui_num.ttf"};
+    static const char *const own[UiF_Count] = {"ui_head.ttf", "ui_body.ttf", "ui_num.ttf", "ui_impact.ttf"};
     if (face_try(face, prepare_file_path(FGrp_FxData, own[font])))
     {
         face->state = 1;
         return face;
+    }
+    if (font == UiF_Impact)
+    {
+#ifdef _WIN32
+        /* (every Windows has Impact) */
+        const char *iwindir = getenv("WINDIR");
+        char ipath[512];
+        snprintf(ipath, sizeof(ipath), "%s\\Fonts\\impact.ttf", ((iwindir != NULL) && (iwindir[0] != '\0')) ? iwindir : "C:\\Windows");
+        if (face_try(face, ipath))
+        {
+            face->state = 1;
+            return face;
+        }
+#endif
+        /* no Impact: the heading face stands in */
+        struct UiFace *o = face_get(UiF_Head);
+        if (o != NULL)
+        {
+            *face = *o;
+            face->state = 1;
+            return face;
+        }
+        return NULL;
     }
 #ifdef _WIN32
     static const char *const head[] = {"palab.ttf", "georgiab.ttf", "segoeuib.ttf", "arialbd.ttf"};

@@ -4942,6 +4942,7 @@ static PlayerNumber kai_nearest_human(PlayerNumber p)
 #define KGR_DAYS 10      /* a grant every this many world days after they met ... */
 #define KGR_LEVELS 2     /* ... of this many levels */
 #define KGR_CAP_MAX 60   /* (a keeper's cap grows to this while it sleeps too) */
+#define KGR_OVER_MAX 3   /* its levels over the human's, at most (2026-12-12: a soft cap) */
 struct KgrKeeper {
     int32_t met_day;     /* the world day it met a human keeper (0: not yet) */
     uint8_t grants;      /* grants given */
@@ -5006,6 +5007,13 @@ static void kgr_update(PlayerNumber p, PlayerNumber h, int *all, int *grow)
     }
     *all = circle_levels;
     *grow = KGR_LEVELS * (int)g->grants;
+    /* (2026-12-12, the user: "This needs a soft cap of max 3 levels above Player's level. That cap increases as Player's
+       level increases."): its circle's levels and its grants together at most KGR_OVER_MAX over the human's; the human's
+       own level rises the cap. The grants still count (g->grants), so the cap holds them back and gives nothing more */
+    if (*all > KGR_OVER_MAX)
+        *all = KGR_OVER_MAX;
+    if (*all + *grow > KGR_OVER_MAX)
+        *grow = KGR_OVER_MAX - *all;
 }
 
 int world_keeper_ai_cap_base(PlayerNumber plyr_idx)

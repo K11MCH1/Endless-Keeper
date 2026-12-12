@@ -38,7 +38,9 @@ struct UiCanvas {
 
 /* the book face (headings), the plain face (text), and a sharp face for numbers (the side panel's gold and levels:
    the user 2026-11-26, "something more sharp than elegant") */
-enum UiFont { UiF_Head = 0, UiF_Body, UiF_Num, UiF_Count };
+/* UiF_Impact (2026-12-12, the user's Impact for the World Boss's "Defeated"): fxdata/ui_impact.ttf, else Windows' own
+   Impact, else the heading face */
+enum UiFont { UiF_Head = 0, UiF_Body, UiF_Num, UiF_Impact, UiF_Count };
 
 /** Makes the canvas w x h (keeping its memory when it fits) and clears it to transparent. False: out of memory. */
 TbBool ui_canvas_size(struct UiCanvas *c, int w, int h);

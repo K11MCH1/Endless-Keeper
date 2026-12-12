@@ -26,7 +26,10 @@ enum WorldBossRole {
     WBR_Close,     /* closes in and fights by hand */
     WBR_Ranged,    /* keeps its distance and fights with its ranged attacks and spells */
     WBR_Tank,      /* template: draws the boss to itself (until its taunt exists it fights as Close Combat) */
-    WBR_Support,   /* casts Armour, Heal and Speed on its allies; fights as it would between (2026-11-30) */
+    WBR_Support,   /* casts Armour and Speed on its allies; fights as it would between (2026-11-30; Heal went to the
+                      Healer 2026-12-12) */
+    WBR_Healer,    /* casts Heal on its allies (2026-12-12: the event's Players list counts Healers apart from Support, as
+                      the Sieges' roles have them) */
     WBR_COUNT,
 };
 
@@ -68,6 +71,9 @@ TbBool world_boss_support_skips_self(const struct Thing *thing, CrInstance inst)
 /** instf_creature_cast_spell: a support spell cast at an ally at the fight lands on that ally directly, at the caster's
  *  level (a beam's shot would hit whatever stands at the ally's place: the boss, beside it). True: done. */
 TbBool world_boss_support_cast(struct Thing *caster, ThingIndex target_idx, SpellKind spl_idx);
+/** world_boss.c: a support spell of a keeper's creature landed on an ally at the fight (the Battle Report): healed > 0
+ *  the health a Heal gave back, else an Armour or Speed. */
+void world_boss_note_support(PlayerNumber plyr_idx, long healed);
 /** Possession at the fight: Armour, Heal and Speed are made ready (the active ability) instead of cast at once. */
 TbBool world_boss_support_armed(const struct Thing *thing, CrInstance inst);
 /** Possession at the fight, a ready support spell used: its target (right button: the creature itself; left: the ally

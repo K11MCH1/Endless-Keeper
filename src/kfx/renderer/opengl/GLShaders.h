@@ -2755,15 +2755,32 @@ void main()
     }
     // the light round the point: the view's colours round it (the lit ground the mist hangs over), greyed a little,
     // and the biome's haze
+    // (2026-12-12: the eight places round it turn with each pixel, and only the middle five of the nine by brightness
+    // count; a creature or a chicken over a few of them is left out. Before, the same eight places for every pixel
+    // drew eight faint copies of each sprite in the mist round it.)
     int rr = max(int(u_src_size.y * 0.035), 2);
-    vec3 amb = post_px(u_scene, sp);
+    float turn = 6.2832 * fract(52.9829189 * fract(dot(vec2(hp), vec2(0.06711056, 0.00583715))) + 0.31);
+    vec3 tap[9];
+    float lum[9];
+    tap[0] = post_px(u_scene, sp);
     for (int k = 0; k < 8; k++)
     {
-        float an = float(k) * 0.7854;
+        float an = turn + float(k) * 0.7854;
         float rk = float(rr) * ((k & 1) == 0 ? 1.0 : 2.0);
-        amb += post_px(u_scene, clamp(sp + ivec2(vec2(cos(an), sin(an)) * rk), ivec2(0), smax));
+        tap[k + 1] = post_px(u_scene, clamp(sp + ivec2(vec2(cos(an), sin(an)) * rk), ivec2(0), smax));
     }
-    amb /= 9.0;
+    for (int k = 0; k < 9; k++)
+        lum[k] = dot(tap[k], vec3(0.3, 0.5, 0.2));
+    vec3 amb = vec3(0.0);
+    for (int k = 0; k < 9; k++)
+    {
+        int below = 0;
+        for (int j = 0; j < 9; j++)
+            below += ((lum[j] < lum[k]) || ((lum[j] == lum[k]) && (j < k))) ? 1 : 0;
+        if ((below >= 2) && (below <= 6))
+            amb += tap[k];
+    }
+    amb /= 5.0;
     amb = mix(amb, vec3(dot(amb, vec3(0.3, 0.5, 0.2))), 0.4) * 1.8 + u_ambient * 1.5;
     amb /= 1.0 + 0.9 * max(amb.r, max(amb.g, amb.b));   // (bright ground lights the mist, but it does not glare)
     // from the ground toward the camera: up to 4.5 cubes in u_steps steps (all of the mist), then on to 10 cubes in a

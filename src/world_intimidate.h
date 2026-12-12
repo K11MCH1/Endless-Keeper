@@ -43,6 +43,8 @@ void world_intimidate_iso(const struct Camera *cam);
 void world_intimidate_sprite_glow(const struct Thing *thing);
 
 void world_intimidate_reset(void);
+/** Rule test: Intimidation outside a World Boss fight too (it is cast by a fight's Tanks only, 2026-12-12). */
+void world_intimidate_test_anywhere(TbBool on);
 /** Casts so far in this play, and the last one's caster and turn (the rule test). */
 int world_intimidate_casts(int *last_caster, GameTurn *last_turn);
 /** The last roar: its enemy's distance then, when the fight began, and the turns in between (the rule test). */

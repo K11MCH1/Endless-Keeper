@@ -15,10 +15,9 @@ A well-enclosed room already works better. Now the way a room is cut gives it a 
 
 A room's flag names its shape as soon as the room qualifies.
 
-[Neighbours](NEIGHBOURS.md) rewards what a room is built next to. This rewards how the room itself is laid out.
+This rewards how the room itself is laid out.
 
 ## Still being decided
 
 - What exactly counts as each shape, and how much each one gives.
-- How this adds up with [Neighbours](NEIGHBOURS.md) and [Lie of the Land](LIE-OF-THE-LAND.md), so that three small
-  bonuses don't stack into a large one.
+- How this adds up with [Lie of the Land](LIE-OF-THE-LAND.md), so that two small bonuses don't stack into a large one.

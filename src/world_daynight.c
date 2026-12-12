@@ -2924,9 +2924,40 @@ static TbBool dn_siege_day_at(long sday)
 
 /** Does a Siege come on that day of a dungeon's own, which falls on the world's day wday? Not on a safe day, nor on its
  *  keeper's Day of Rest (the user, 2026-12-09: "skip it and don't warn the player the previous day"). */
+/* (2026-12-12, the user: "Sieges not working properly. Reached day 40 and only saw 1 party."): a Siege's day that fell on
+   a safe day (every third world day) or a Day of Rest was skipped, so a dungeon lost a Siege one time in three: theirs
+   had its day 10 on a safe day, its day 20's Siege, and its day 30 still to come at world day 40. Such a Siege now
+   comes on the dungeon's next day that is neither (warned the day before as ever), at most DN_SIEGE_LATE days late. */
+#define DN_SIEGE_LATE 5
+
+static TbBool dn_siege_blocked(PlayerNumber plyr_idx, long wday)
+{
+    return dn_safe_day_at(wday) || world_pentagram_rest_on(plyr_idx, wday);
+}
+
 static TbBool dn_siege_comes(PlayerNumber plyr_idx, long sday, long wday)
 {
-    return dn_siege_day_at(sday) && !dn_safe_day_at(wday) && !world_pentagram_rest_on(plyr_idx, wday);
+    if (dn_siege_blocked(plyr_idx, wday))
+        return false;
+    for (long k = 0; (k <= DN_SIEGE_LATE) && (sday - k >= 1); k++)
+    {
+        if (dn_siege_day_at(sday - k))
+            return true; /* its own day (k 0), or a Siege's day k days back with every day since blocked */
+        if (!dn_siege_blocked(plyr_idx, wday - k - 1))
+            return false; /* the day before was free: any Siege owed came then */
+    }
+    return false;
+}
+
+/** The Siege's day k days back that today's Siege comes late for (0: on its own day or none). */
+static long dn_siege_late_by(PlayerNumber plyr_idx, long sday, long wday)
+{
+    if (!dn_siege_comes(plyr_idx, sday, wday))
+        return 0;
+    for (long k = 0; (k <= DN_SIEGE_LATE) && (sday - k >= 1); k++)
+        if (dn_siege_day_at(sday - k))
+            return k;
+    return 0;
 }
 
 /** Why no Siege comes on a Siege's day (for the logs). */
@@ -2982,16 +3013,19 @@ static void dn_siege_eve(long day)
             continue; /* (a computer keeper's Siege is skipped the same, without a word) */
         const long sday = world_seat_day(p);
         if (dn_siege_day_at(sday) && !dn_siege_comes(p, sday, day))
-            SYNCLOG("World: day %ld: no Siege for player %d on its dungeon's day %ld: %s", day, (int)p, sday,
-                dn_siege_skip_why(p, day));
-        if (!dn_siege_day_at(sday + 1))
-            continue;
+            SYNCLOG("World: day %ld: no Siege for player %d on its dungeon's day %ld: %s (it comes on the next day that"
+                " isn't)", day, (int)p, sday, dn_siege_skip_why(p, day));
         if (!dn_siege_comes(p, sday + 1, day + 1))
         {
-            SYNCLOG("World: day %ld: player %d's Siege tomorrow (its dungeon's day %ld) is skipped: %s; no warning", day,
-                (int)p, sday + 1, dn_siege_skip_why(p, day + 1));
+            if (dn_siege_day_at(sday + 1))
+                SYNCLOG("World: day %ld: player %d's Siege tomorrow (its dungeon's day %ld) waits: %s; no warning", day,
+                    (int)p, sday + 1, dn_siege_skip_why(p, day + 1));
             continue;
         }
+        const long late = dn_siege_late_by(p, sday + 1, day + 1);
+        if (late > 0)
+            SYNCLOG("World: day %ld: player %d's Siege of its dungeon's day %ld comes tomorrow, %ld day%s late", day, (int)p,
+                sday + 1 - late, late, (late == 1) ? "" : "s");
         event_create_event(0, 0, EvKind_Information, p, DN_SIEGE_EVENT);
         if (netstate_player_gets_events(p))
             netstate_event_player_message(p, SMsg_SenceAvatar, 0); /* (its own machine plays it) */

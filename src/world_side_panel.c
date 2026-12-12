@@ -60,6 +60,9 @@
 #include "world_daynight.h"
 #include "chat_box.h"
 #include "gui_draw.h"
+#include "gui_tooltips.h"
+#include "world_boss.h"
+#include "bflib_sprfnt.h"
 #include "creature_states_rsrch.h"
 #include "world_colours.h"
 #include "config_spritecolors.h"
@@ -74,6 +77,7 @@
 #include "frontmenu_ingame_evnt.h"
 #include "map_events.h"
 #include "world_seasons.h"
+#include "world_champion.h"
 #include "ui_safe_area.h"
 #include "ui_front.h"
 #include "thing_navigate.h"
@@ -3918,6 +3922,200 @@ void world_side_panel_draw(void)
     sp_draw_events();
 }
 
+/* The buffs row (2026-12-12) beside the minimap (out past the panel's glass, level with the minimap's top), as in MMO
+   games: Seasons Below's season now (the days it has left in its corner) and the Keeper's Champion's half damage (a
+   sword and an arrow pointing down, while its keeper's creatures strike at half); the mouse over one shows what it
+   does, and the row keeps the mouse (the world's own tooltip no longer takes over: the user, "after a while the
+   tooltip changes to whatever is in the background"). The pictures are fxdata/ui_icons/Seasons (the Swelter's the
+   user's sweat.png; the others drawn for it: thawing ice, a rotting skull, the moon) and ui_icons/HUD/champion_debuff.
+   Drawn in the "F" note's slot, which shows only in possession, when the panel is away. */
+static struct UmHost sp_season_host;
+static unsigned char *sp_season_px[WSe_COUNT];
+static int sp_season_w[WSe_COUNT], sp_season_h[WSe_COUNT];
+static TbBool sp_season_tried[WSe_COUNT];
+static unsigned char *sp_debuff_px;
+static int sp_debuff_w, sp_debuff_h;
+static TbBool sp_debuff_tried;
+static long sp_buffs_rect[4];          /* the row on the screen (x0, y0, x1, y1) ... */
+static unsigned long sp_buffs_drawn;   /* ... when it was last drawn (LbTimerClock) */
+static unsigned char *sp_png_read(const char *path, int *w, int *h);
+
+enum SpBuff { SpBf_Season = 0, SpBf_Debuff, SpBf_COUNT };
+
+/** The Champion's half damage's tooltip, and the label in its icon's corner. */
+static void sp_debuff_tip(PlayerNumber me, char *tip, size_t len)
+{
+    if (game.world_ch_lost[me] != 0)
+    {
+        const long wait = world_champion_wait_seconds(me);
+        char when[48];
+        if (wait <= 0)
+            snprintf(when, sizeof(when), "you may name one now");
+        else if (wait >= 24L * 3600L)
+            snprintf(when, sizeof(when), "you may name one in %ld day%s", wait / (24L * 3600L), (wait / (24L * 3600L) == 1) ? "" : "s");
+        else
+            snprintf(when, sizeof(when), "you may name one in %ld h %ld min", wait / 3600L, (wait / 60L) % 60L);
+        snprintf(tip, len, "Champion taken: your Champion is held or was turned by the enemy. Your creatures deal half damage until "
+            "it is free again or you name a new Champion (%s).", when);
+        return;
+    }
+    const long left = (long)(GameTurnDelta)(game.world_ch_out_until[me] - game.play_gameturn) / max(1L, (long)turns_per_second);
+    snprintf(tip, len, "Champion fallen: your Champion lies in its lair. Your creatures deal half damage until it wakes (in %ld min %ld s) "
+        "or you name a new Champion.", max(0L, left) / 60L, max(0L, left) % 60L);
+}
+
+static void sp_draw_season(void)
+{
+    if (!world_mode_active())
+        return;
+    const PlayerNumber me = my_player_number;
+    const int s = world_seasons_on() ? world_season() : -1;
+    const TbBool season = (s >= 0) && (s < WSe_COUNT);
+    const TbBool debuff = world_champion_debuff(me);
+    if (!season && !debuff)
+        return;
+    if (season && !sp_season_tried[s])
+    {
+        static const char *const names[WSe_COUNT] = {"season_thaw", "season_swelter", "season_rot", "season_long_night"};
+        char rel[96];
+        snprintf(rel, sizeof(rel), "ui_icons/Seasons/%s.png", names[s]);
+        sp_season_px[s] = sp_png_read(prepare_file_path(FGrp_FxData, rel), &sp_season_w[s], &sp_season_h[s]);
+        sp_season_tried[s] = true;
+        if (sp_season_px[s] == NULL)
+            WARNLOG("Seasons Below: %s.png not found in fxdata/ui_icons/Seasons", names[s]);
+    }
+    if (debuff && !sp_debuff_tried)
+    {
+        sp_debuff_px = sp_png_read(prepare_file_path(FGrp_FxData, "ui_icons/HUD/champion_debuff.png"), &sp_debuff_w, &sp_debuff_h);
+        sp_debuff_tried = true;
+        if (sp_debuff_px == NULL)
+            WARNLOG("Champion: champion_debuff.png not found in fxdata/ui_icons/HUD");
+    }
+    int kinds[SpBf_COUNT];
+    int n = 0;
+    if (season)
+        kinds[n++] = SpBf_Season;
+    if (debuff)
+        kinds[n++] = SpBf_Debuff;
+    /* (the modern panel: out past its glass, level with the minimap's top; the classic panel: just right of it, at the
+       screen's top - the user, 2026-12-12: every window style) */
+    const TbBool modern = world_side_panel_on();
+    const float u = modern ? sp_u : max(0.5f, (float)MyScreenHeight / 720.0f);
+    const float box = 46.0f * u, gap = 8.0f * u;
+    const float bx = modern ? (sp_ox + (SP_GLASS_X1 + 14.0f) * u) : ((float)status_panel_width + 10.0f * u);
+    float by = modern ? (sp_map_cy - sp_map_r) : (150.0f * u); /* (below the messages, beside the minimap) */
+    {
+        const long foot = world_boss_health_bar_bottom(); /* (the World Boss's health bar across the top: under it) */
+        if ((foot > 0) && (by < (float)foot + 4.0f * u))
+            by = (float)foot + 4.0f * u;
+    }
+    const int m = um_host_flat() ? 0 : (int)ceilf(10.0f * u);
+    const float roww = box * (float)n + gap * (float)(n - 1);
+    const int w = (int)ceilf(roww) + 2 * m, h = (int)ceilf(box) + 2 * m;
+    const long day = max(world_day_number(), 1L);
+    const int left = SEASON_DAYS - (int)((day - 1) % SEASON_DAYS);
+    char key[96];
+    snprintf(key, sizeof(key), "%d %d %d %d %.4f %d", season ? s : -1, left, (int)debuff, (int)game.world_ch_lost[me], (double)u,
+        (int)um_host_flat());
+    sp_season_host.name = "season";
+    sp_season_host.slot = UmSl_Note;
+    if (um_host_begin(&sp_season_host, w, h, key))
+    {
+        const unsigned long t0 = (unsigned long)LbTimerClock();
+        struct UiCanvas *c = &sp_season_host.canvas;
+        const struct UmStyle stv = {u, um_host_flat()};
+        const float r = 10.0f * u;
+        for (int i = 0; i < n; i++)
+        {
+            const float x0 = (float)m + (box + gap) * (float)i, y0 = (float)m;
+            if (!stv.flat)
+                ui_shadow_rrect(c, x0, y0, x0 + box, y0 + box, r, (float)m, 3.0f * u, UIC(0, 0, 0, 140));
+            um_well(c, &stv, x0, y0, x0 + box, y0 + box, stv.flat ? 0.0f : r);
+            const unsigned char *px = (kinds[i] == SpBf_Season) ? sp_season_px[s] : sp_debuff_px;
+            const int pw = (kinds[i] == SpBf_Season) ? sp_season_w[s] : sp_debuff_w;
+            const int ph = (kinds[i] == SpBf_Season) ? sp_season_h[s] : sp_debuff_h;
+            if (px != NULL)
+            {
+                const float room = box - 8.0f * u;
+                const float k = min(room / (float)pw, room / (float)ph);
+                const int iw = max(1, (int)floorf((float)pw * k)), ih = max(1, (int)floorf((float)ph * k));
+                ui_image(c, (int)floorf(x0 + (box - (float)iw) * 0.5f), (int)floorf(y0 + (box - (float)ih) * 0.5f), iw, ih,
+                    px, pw, ph, 0.0f);
+            }
+            char corner[8];
+            if (kinds[i] == SpBf_Season)
+                snprintf(corner, sizeof(corner), "%d", left);
+            else
+                snprintf(corner, sizeof(corner), "-50%%");
+            const float dpx = 13.0f * u, dw = ui_text_width(UiF_Head, dpx, 0.0f, corner) + 8.0f * u, dh = 15.0f * u;
+            ui_fill_rrect(c, x0 + box - dw, y0 + box - dh, x0 + box, y0 + box, stv.flat ? 0.0f : 5.0f * u, UIC(16, 10, 8, 220),
+                UIC(16, 10, 8, 220), false);
+            ui_text_box(c, UiF_Head, dpx, x0 + box - dw, y0 + box - dh, dw, dh, 1,
+                (kinds[i] == SpBf_Season) ? UM_GOLD_HI : UIC(255, 96, 80, 255), 0.0f, !stv.flat, corner);
+            um_frame(c, &stv, x0, y0, x0 + box, y0 + box, stv.flat ? 0.0f : r, false);
+        }
+        um_host_painted(&sp_season_host, t0);
+    }
+    const int sx = sp_px(bx) - m, sy = sp_px(by) - m;
+    um_host_show(&sp_season_host, sx, sy);
+    sp_buffs_rect[0] = sx + m;
+    sp_buffs_rect[1] = sy + m;
+    sp_buffs_rect[2] = sx + m + (long)roww;
+    sp_buffs_rect[3] = sy + m + (long)box;
+    sp_buffs_drawn = (unsigned long)LbTimerClock();
+    {
+        /* test switch KFX_WORLD_BUFFHOVER=T (2026-12-12, screenshots): from turn T the pointer rests on the row's last icon */
+        static long hover_at = -2;
+        if (hover_at == -2)
+        {
+            const char *v = getenv("KFX_WORLD_BUFFHOVER");
+            hover_at = (v != NULL) ? atol(v) : -1;
+        }
+        if ((hover_at >= 0) && ((long)game.play_gameturn >= hover_at) && (n > 0))
+            LbMouseSetPosition((long)(sx + m + (long)((box + gap) * (float)(n - 1)) + (long)(box / 2)), sy + m + (long)(box / 2));
+    }
+    const long mx = GetMouseX(), my = GetMouseY();
+    if ((my < sy + m) || (my >= sy + m + (long)box))
+        return;
+    for (int i = 0; i < n; i++)
+    {
+        const long ix0 = sx + m + (long)((box + gap) * (float)i);
+        if ((mx < ix0) || (mx >= ix0 + (long)box))
+            continue;
+        char tip[320];
+        if (kinds[i] == SpBf_Season)
+            world_season_tip(me, tip, sizeof(tip));
+        else
+            sp_debuff_tip(me, tip, sizeof(tip));
+        if (!world_ui_tooltip(tip, mx, my))
+        {
+            /* (the classic look: the game's own box) */
+            LbTextSetFont(winfont);
+            draw_tooltip_at(mx, my + scale_ui_value(86), tip);
+            LbTextSetWindow(0, 0, MyScreenWidth / pixel_size, MyScreenHeight / pixel_size);
+        }
+    }
+}
+
+TbBool world_side_buffs_mouse_over(void)
+{
+    if (!world_mode_active() || (sp_buffs_rect[2] <= sp_buffs_rect[0]))
+        return false;
+    if ((unsigned long)LbTimerClock() - sp_buffs_drawn > 250UL)
+        return false;
+    const long mx = GetMouseX(), my = GetMouseY();
+    return (mx >= sp_buffs_rect[0]) && (mx < sp_buffs_rect[2]) && (my >= sp_buffs_rect[1]) && (my < sp_buffs_rect[3]);
+}
+
+/** The buffs row (the Seasons, the Champion's half strength), either panel: drawn under the windows over the view
+ *  (GameUI.cpp: before the menus when one is open, else after them). */
+void world_side_buffs_draw(void)
+{
+    if (!world_mode_active() || (world_side_panel_on() && world_side_minimap_away()))
+        return;
+    sp_draw_season();
+}
+
 void world_side_panel_draw_over(void)
 {
     if (!world_side_panel_on() || world_side_minimap_away())
@@ -4159,11 +4357,11 @@ TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y)
     /* lines of at most `wrap` wide, broken at spaces */
     const float px = 13.0f * u, pad = 10.0f * u, line_h = 18.0f * u;
     const float wrap = min(300.0f * u, (float)MyScreenWidth * 0.6f);
-    char lines[6][256];
+    char lines[10][256]; /* (10: the Rap Sheet's long tooltips, 2026-12-12) */
     int nl = 0;
     float widest = 0.0f;
     const char *p = clean;
-    while ((*p != '\0') && (nl < 6))
+    while ((*p != '\0') && (nl < 10))
     {
         while (*p == ' ')
             p++;

@@ -1320,11 +1320,11 @@ static void settings_window(float w, float h)
                 "made, as in KeeperFX. In a network game the host's choice counts."));
             ImGui::PopStyleColor();
             heading("Notices");
-            cfg_combo(s_cfg, "Virtue notices", "VIRTUE_NOTICES", "TEXT", {{"TEXT", "Message text"}, {"INFORMATION", "Information event"}});
+            cfg_combo(s_cfg, "Creature notices", "VIRTUE_NOTICES", "TEXT", {{"TEXT", "Message text"}, {"INFORMATION", "Information event"}});
             ImGui::PushStyleColor(ImGuiCol_Text, C_TEXT);
-            ImGui::TextWrapped("%s", T("How you hear that a creature has earned a virtue. Message text: big text on the screen. "
-                "Information event: a dropping \"!\" icon on the right; click it to read the notice, and its eye shows where the "
-                "creature earned it. In a network game the host's choice counts."));
+            ImGui::TextWrapped("%s", T("How you hear about your creatures: a virtue earned, a Sin, a Deeper Vice's new rank, Bad Blood and Unfinished "
+                "Business. Message text: big text on the screen. Information event: a dropping \"!\" icon on the right; click it "
+                "to read the notice, and its eye shows where the creature is. In a network game the host's choice counts."));
             ImGui::PopStyleColor();
             ImGui::EndChild();
             ImGui::EndTabItem();

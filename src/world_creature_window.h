@@ -42,7 +42,7 @@ void world_window_pencil(struct UiCanvas *c, float x0, float y0, float x1, float
 /* The window's lettering, for what is drawn into it from elsewhere (the Rap Sheet, world_misdeeds.c).
  * Places are in pixels: (x, y) is the top left corner of the capitals themselves, `cap` their height, `w` the room
  * the line has; align 0 left, 1 centre, 2 right. A line too long for its room is drawn smaller, never cut. */
-enum WorldWindowInk { WwI_Bright, WwI_Dim, WwI_Gold, WwI_Rule };
+enum WorldWindowInk { WwI_Bright, WwI_Dim, WwI_Gold, WwI_Rule, WwI_Green };
 #define WORLD_WINDOW_LINE 128
 /** A colour of the window's lettering. */
 unsigned char world_window_ink(int ink);

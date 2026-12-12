@@ -25,6 +25,7 @@
 #include "world_boss_roles.h"
 #include "world_siege_roles.h"
 #include "world_intimidate.h"
+#include "world_consecrate.h"
 
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -3046,6 +3047,7 @@ short creature_in_combat(struct Thing *creatng)
             return 0;
         if (turned > 0)
             enmtng = thing_get(cctrl->combat.battle_enemy_idx);
+        world_consecrate_combat_turn(creatng, enmtng); /* endless: a Monk's Consecrated Ground (2026-12-12) */
     }
     if (creature_too_scared_for_combat(creatng, enmtng))
     {

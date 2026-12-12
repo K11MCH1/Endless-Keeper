@@ -99,17 +99,22 @@ static const struct Watchfire *fire_at(MapSlabCoord x, MapSlabCoord y, PlayerNum
 
 TbBool world_watchfire_covers(MapSlabCoord x, MapSlabCoord y)
 {
-    return world_mode_active() && (fire_at(x, y, -1) != NULL);
+    (void)x;
+    (void)y;
+    return false; /* (Watchfires removed 2026-12-12) */
 }
 
 TbBool world_watchfire_covers_for(PlayerNumber owner, MapSlabCoord x, MapSlabCoord y)
 {
-    return world_mode_active() && (owner >= 0) && (fire_at(x, y, owner) != NULL);
+    (void)owner;
+    (void)x;
+    (void)y;
+    return false; /* (Watchfires removed 2026-12-12) */
 }
 
 TbBool world_watchfire_push(MapSlabCoord *x, MapSlabCoord *y)
 {
-    if (!world_mode_active())
+    if (!world_mode_active() || (x != NULL)) /* (Watchfires removed 2026-12-12) */
         return false;
     const struct Watchfire *f = fire_at(*x, *y, -1);
     if (f == NULL)
@@ -129,6 +134,8 @@ TbBool world_watchfire_push(MapSlabCoord *x, MapSlabCoord *y)
 
 TbBool world_watchfire_unnerved(const struct Thing *creatng)
 {
+    if (creatng != NULL) /* (Watchfires removed 2026-12-12) */
+        return false;
     if (!world_mode_active() || world_is_day() || !thing_exists(creatng) || (creatng->owner >= PLAYERS_COUNT)
         || !world_player_is_human(creatng->owner))
         return false;
@@ -210,8 +217,11 @@ static TbBool other_keeper_near(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
     return false;
 }
 
+/* Watchfires (removed 2026-12-12, the user: "Milestones to remove completely"): none is set down, and the ones in a save are not kept up (world_watchfire_turn) */
 void world_watchfire_place(PlayerNumber p, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
+    if (p >= 0)
+        return;
     if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || !world_player_is_human(p))
         return;
     const int shops = workshops_of(p);
@@ -284,6 +294,7 @@ TbBool world_watchfire_command(const char *text, MapCoord cursor_x, MapCoord cur
         return false;
     if (strcasecmp(text + 1, "watchfire") != 0)
         return false;
+    return false; /* (Watchfires removed 2026-12-12: "!watchfire" is an ordinary line) */
     set_players_packet_action(get_my_player(), PckA_WorldWatchfire, (unsigned long)coord_subtile(cursor_x),
         (unsigned long)coord_subtile(cursor_y), 0, 0);
     return true;
@@ -441,6 +452,8 @@ static void fire_test_after(void)
 void world_watchfire_turn(void)
 {
     if (!world_mode_active() || (network_is_active() && !netstate_is_server()))
+        return;
+    if (game.play_gameturn > 0) /* (Watchfires removed 2026-12-12) */
         return;
     fire_test();
     fire_test_after();

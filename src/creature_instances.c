@@ -67,6 +67,7 @@
 #include "world_boss_roles.h"
 #include "world_siege_roles.h"
 #include "world_game_rules.h"
+#include "world_consecrate.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -206,6 +207,8 @@ TbBool creature_instance_is_available(const struct Thing *thing, CrInstance inst
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     if (creature_control_invalid(cctrl))
         return false;
+    if (cctrl->instance_available[inst_id] && world_consecrate_blocks_instance(thing, inst_id))
+        return false; /* endless: silenced by an enemy Monk's Consecrated Ground (2026-12-12) */
     return cctrl->instance_available[inst_id];
 }
 

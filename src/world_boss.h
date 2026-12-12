@@ -47,8 +47,14 @@ void world_boss_packet_join(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2,
 int world_boss_role_of(const struct Thing *thing);
 /** Is this player's dungeon away at a fight (no raids come for it meanwhile)? */
 TbBool world_boss_player_away(PlayerNumber plyr_idx);
+/** A keeper whose creatures at the World Boss have all fallen (on its Defeated prompt, or spectating): no powers. */
+TbBool world_boss_keeper_defeated(PlayerNumber plyr_idx);
+/** The mouse is over the classic join window's Players list (drawn beside the window). */
+TbBool world_boss_panel_mouse_over(void);
+TbBool world_boss_overlay_mouse_over(void);
 /** Touch: the World Boss picker's scroll bar at the point: a finger there drags it. */
 TbBool world_boss_bar_at(long x, long y);
+long world_boss_health_bar_bottom(void);
 /** A creature of a keeper at a World Boss fight: no hunger, starving, needs or mood (2026-11-29). */
 TbBool world_boss_holds_needs(const struct Thing *thing);
 /** An idle creature of a keeper at the fight, in the arena: true, and it seeks no Lair, sleep or job; after a win it
@@ -59,9 +65,8 @@ long world_boss_blow_chance(const struct Thing *target);
 /** The percent of a World Boss's armour that counts (100 for any other creature). */
 long world_boss_armour_percent(const struct Thing *thing);
 /** Harm the boss's side deals a creature at the fight, turned down to keep the pace of the team (2026-11-29). */
-HitPoints world_boss_scale_harm(const struct Thing *victim, HitPoints dmg, PlayerNumber from);
+void world_boss_note_harm(const struct Thing *victim, HitPoints dmg, PlayerNumber from);
 /** Harm the boss takes, turned up to keep the pace of its fall (2026-11-29). */
-HitPoints world_boss_scale_taken(const struct Thing *victim, HitPoints dmg);
 /** A creature paused while a keeper is at a fight: its own outside the arena, and any other round its dungeon (its
  *  Heart's surroundings or its ground). Not updated, not harmed (2026-11-29). */
 TbBool world_boss_thing_paused(const struct Thing *thing);
@@ -72,7 +77,7 @@ TbBool world_boss_strip_clickable(void);
 /** A World Boss's blows: this percent of the creature's own (100 for anything else). */
 long world_boss_damage_percent(const struct Thing *thing);
 /** The same for its blows by hand (its weapon), which have a percent of their own. */
-long world_boss_melee_percent(const struct Thing *thing);
+long world_dodge_bypass_percent(const struct Thing *attacker);
 /** Is this creature in a World Boss's arena while its fight is on? Nothing there is too scared to fight (the boss
  *  draws every creature as an enemy's Dungeon Heart does, and stands its own ground). */
 TbBool world_boss_no_fear(const struct Thing *thing);
@@ -88,6 +93,7 @@ TbBool world_boss_spares(const struct Thing *victim, PlayerNumber from);
  *  places for attackers hand to hand and four for shooters, and the others wait for one; at a World Boss the
  *  attackers past those eight fight without a place (the user, 2026-11-14: "There shouldnt be a limit here"). */
 TbBool world_boss_takes_all(const struct Thing *victim);
+TbBool world_boss_fighters_left(void);
 /** The spell flags the World Boss is immune to besides its kind's own (Slow and Freeze), 0 for any other thing
  *  (creature_is_immune_to_spell_effect). */
 unsigned long world_boss_immune_flags(const struct Thing *thing);
@@ -153,6 +159,11 @@ void world_boss_reset(void);
 size_t world_boss_save_size(void);
 void world_boss_save(uint8_t *buf);
 TbBool world_boss_load(const uint8_t *buf, size_t len);
+
+/** apply_damage_to_thing: harm done at a World Boss fight, counted for the Battle Report (the world's machine). */
+void world_boss_on_damage(const struct Thing *victim, HitPoints dmg, PlayerNumber from);
+/** The World Boss's screens over the view: the Battle Report, Defeated. A click taken by them: true. */
+TbBool world_boss_overlay_inputs(void);
 
 #ifdef __cplusplus
 }

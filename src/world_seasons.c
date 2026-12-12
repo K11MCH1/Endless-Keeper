@@ -66,6 +66,43 @@ static int forced_season(void)
     return forced;
 }
 
+TbBool world_seasons_on(void)
+{
+    return season_on();
+}
+
+/* (2026-12-12, the user: "visible icons placed at the top screen right next to the minimap. Like a 'buff' icon in mmorpg
+   games. Hover over the mouse and it tells you what effect is active.") */
+void world_season_tip(PlayerNumber p, char *out, size_t len)
+{
+    const long day = max(world_day_number(), 1L);
+    const int s = world_season();
+    const int left = SEASON_DAYS - (int)((day - 1) % SEASON_DAYS);
+    const TbBool harsh = world_season_harsh_for(p);
+    const char *does = "";
+    switch (s)
+    {
+    case WSe_Thaw:
+        does = "Hatcheries hatch a quarter sooner. Wild packs by the water come as bigger swarms of Flies.";
+        break;
+    case WSe_Swelter:
+        does = harsh ? "The heroes send one more raid each day. Fire does a quarter more harm."
+                     : "Its heat spares your dungeon for now.";
+        break;
+    case WSe_Rot:
+        does = harsh ? "Hatcheries hatch half as often. A body laid in a Graveyard rises in half the time."
+                     : "Its rot spares your dungeon for now.";
+        break;
+    case WSe_LongNight:
+        does = harsh ? "Day and night swap lengths. Wild packs are one bigger. Portals bring creatures more slowly."
+                     : "Day and night swap lengths. Wild packs are one bigger.";
+        break;
+    default:
+        break;
+    }
+    snprintf(out, len, "%s (%d day%s left). %s", world_season_name(s), left, (left == 1) ? "" : "s", does);
+}
+
 int world_season_of_day(long day)
 {
     const int f = forced_season();

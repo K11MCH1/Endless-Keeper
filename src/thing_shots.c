@@ -65,6 +65,7 @@
 #include "world_sword.h"
 #include "world_pentagram_hooks.h"
 #include "world_game_rules.h"
+#include "world_champion.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -144,9 +145,13 @@ TbBool detonate_shot(struct Thing *shotng, TbBool destroy)
         else
         {
             damage = compute_creature_attack_spell_damage(shotst->area_damage, luck, exp_level, shotng->owner);
+            damage = damage * world_boss_damage_percent(castng) / 100; /* endless: a World Boss's blasts too (500%) */
         }
         if (thing_exists(castng) && (castng->class_id == TCls_Trap)) /* endless: a trap's level adds to its blast (2026-12-01) */
             damage = damage * (100 + world_trap_bonus(castng->owner, castng->model, WTB_DamagePercent)) / 100;
+        if ((shotng->model == ShM_WordOfPower) && thing_exists(castng) && world_boss_takes_all(castng))
+            damage = 0; /* endless: a World Boss's Word of Power throws back and harms nobody (the user, 2026-11-29 and
+                           2026-12-13): its spell's own blast still harmed (402 at level 22) - the push stays */
         HitTargetFlags hit_targets = hit_type_to_hit_targets(shotst->area_hit_type);
         explosion_affecting_area(shotng, &shotng->mappos, dist, damage, shotst->area_blow, hit_targets);
     }
@@ -1003,6 +1008,10 @@ long get_damage_of_melee_shot(struct Thing *shotng, const struct Thing *target, 
     {
         return shotng->shot.damage;
     }
+    /* endless: Dodge Bypass (2026-12-13): a dodged blow lands anyway this often (a World Boss: 60%; nobody else rolls) */
+    const long bypass = world_dodge_bypass_percent(get_parent_thing(shotng));
+    if ((bypass > 0) && (THING_RANDOM(shotng, 100) < bypass))
+        return shotng->shot.damage;
     return -1;
 }
 
@@ -1140,6 +1149,7 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
         long odmg = get_damage_of_melee_shot(shotng, othtng, flag_is_set(shotst->model_flags, ShMF_NeverBlock));
         odmg = world_misdeeds_adjust_damage(othtng, shooter, odmg);
         odmg = world_pentagram_adjust_damage(othtng, shooter, odmg);
+        odmg = world_champion_adjust_damage(othtng, shooter, odmg);
         if (odmg > 0)
         {
             create_relevant_effect_for_shot_hitting_thing(shotng, othtng);
@@ -1150,6 +1160,7 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
     damage = world_misdeeds_adjust_damage(trgtng, shooter, damage); /* endless: the vices */
     damage = world_misdeeds_shot_damage(shotng, shooter, trgtng, damage); /* endless: Lessons, Breeds */
     damage = world_pentagram_adjust_damage(trgtng, shooter, damage); /* endless: the Pentagram */
+    damage = world_champion_adjust_damage(trgtng, shooter, damage); /* endless: the Keeper's Champion */
     if (flag_is_set(shotst->model_flags, ShMF_Fire))
         damage = creature_fire_adjust_damage(trgtng, damage);
     if (damage > 0)
@@ -1348,6 +1359,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         HitPoints vice_damage = world_misdeeds_adjust_damage(trgtng, shooter, shotng->shot.damage); /* endless: the vices */
         vice_damage = world_misdeeds_shot_damage(shotng, shooter, trgtng, vice_damage); /* endless: Lessons, Breeds */
         vice_damage = world_pentagram_adjust_damage(trgtng, shooter, vice_damage); /* endless: the Pentagram */
+        vice_damage = world_champion_adjust_damage(trgtng, shooter, vice_damage); /* endless: the Keeper's Champion */
         if (flag_is_set(shotst->model_flags, ShMF_Fire))
             vice_damage = creature_fire_adjust_damage(trgtng, vice_damage);
         if (thing_exists(shooter)) {

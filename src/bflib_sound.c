@@ -143,6 +143,9 @@ TbBool S3DEmitterIsPlayingSample(SoundEmitterID eidx, SoundSmplTblID smpl_idx)
             }
         }
     }
+    /* (2026-12-12, "Bile Demon projectile sound repeating": the world's machine may keep an emitter for the shot that
+       plays nothing; the grenade's sound was sent unmarked every turn and its players started it again each time) */
+    s3d_last_unplayed_query = smpl_idx;
     return false;
 }
 

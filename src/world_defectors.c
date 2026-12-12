@@ -130,6 +130,8 @@ static struct DfLine *df_line_of(uint16_t rec)
 
 TbBool world_defectors_leaving(struct Thing *creatng)
 {
+    if (creatng != NULL) /* Defectors (removed 2026-12-12, the user: "Milestones to remove completely"): a creature that leaves just goes */
+        return false;
     if (!world_mode_active() || !thing_exists(creatng) || (creatng->class_id != TCls_Creature))
         return false;
     const PlayerNumber from = creatng->owner;
@@ -329,7 +331,7 @@ static void df_test(void)
 /* The line for the creature each player looks at, worked out by the server into the game state */
 void world_defectors_turn(void)
 {
-    if (!world_mode_active())
+    if (!world_mode_active() || (game.play_gameturn > 0)) /* (Defectors removed 2026-12-12) */
         return;
     df_test();
     if ((game.play_gameturn % 16) != 11)
