@@ -1,7 +1,8 @@
 # Consecrated Ground
 
 > [!NOTE]
-> This is a planned feature. It is not in the game yet, and details may change before it arrives.
+> In the game since Endless Keeper 1.4.0-30 Alpha. This page is the design it was built from, and some details
+> differ in the game.
 
 A hero Monk, or a chapel inside an outpost, sheds a small ring where your Hand does nothing: no drops, no pick-ups,
 no slaps and no spells, until the Monk dies or the altar is broken. A raid that brings one is beaten by your layout,

@@ -15,7 +15,7 @@ creature in their Prison, well fed and untouched, for as long as the pact lasts.
 their hostage to the other's Torture Chamber.
 
 Most keepers live too far apart to need one. A pact is for keepers who happen to live close together, and for worlds
-where keepers go to war, as in [Portal Wars](PORTAL-WARS.md).
+where keepers go to war.
 
 ## Still being decided
 

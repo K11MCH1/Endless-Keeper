@@ -1,7 +1,8 @@
 # The Keeper's Champion
 
 > [!NOTE]
-> This is a planned feature. It is not in the game yet, and details may change before it arrives.
+> In the game since Endless Keeper 1.4.0-30 Alpha. This page is the design it was built from, and some details
+> differ in the game.
 
 One of your creatures can be made your Champion, at the Dungeon Heart. It is as close as a keeper comes to walking
 the dungeon in person.

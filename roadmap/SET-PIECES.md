@@ -1,7 +1,8 @@
 # Set Pieces
 
 > [!NOTE]
-> This is a planned feature. It is not in the game yet, and details may change before it arrives.
+> In the game since Endless Keeper 1.4.0-17 Alpha. This page is the design it was built from, and some details
+> differ in the game.
 
 Places drawn by hand, set down in a generated world. Small pieces are made in the map editor, each for a biome, a
 [circle](CIRCLES-OF-HELL.md) and a size, and the world places them in its caves and strongholds. For example:

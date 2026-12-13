@@ -1,7 +1,8 @@
 # Move the Heart
 
 > [!NOTE]
-> This is a planned feature. It is not in the game yet, and details may change before it arrives.
+> In the game since Endless Keeper 1.4.0-13 Alpha. This page is the design it was built from, and some details
+> differ in the game.
 
 When the land round a dungeon has nothing left to give, the dungeon can pack up and go.
 
