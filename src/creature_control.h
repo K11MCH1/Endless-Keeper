@@ -69,6 +69,7 @@ enum CreatureSoundTypes {
     CrSnd_Foot = 9,
     CrSnd_Fight = 10,
     CrSnd_Piss = 11,
+    CrSnd_VoicePitch = 12, /* endless: not a sound - the [sounds] block's Pitch line (creature_voice_pitch) */
 };
 
 enum CreatureControlFlags {
@@ -88,6 +89,9 @@ enum CreatureControlSpells {
     CCSpl_ChickenRel    = 0x01, // This is something related to chicken spell, but the spell itself is CSAfF_Chicken.
     CCSpl_Freeze        = 0x02, // Related to CSAfF_Freeze.
     CCSpl_Teleport      = 0x04, // Related to CSAfF_Teleport.
+    CCSpl_BatForm       = 0x08, // Related to CSAfF_BatForm (creature_batform.c).
+    CCSpl_Submerged     = 0x10, // Under water or dragging one under (property SUBMERGE, creature_submerge.c).
+    CCSpl_Dragged       = 0x20, // Dragged under water by one (creature_submerge.c).
 };
 
 enum CreatureControlMoodFlags {
@@ -371,6 +375,7 @@ struct CreatureControl {
     unsigned char blood_type;
     char creature_name[CREATURE_NAME_MAX];
     unsigned short misdeed_id; /* endless worlds: its Misdeeds record (world_misdeeds.c); 0: none */
+    unsigned short keepsake_set; /* endless worlds: the Keepsakes it wears (game.world_keepsake_sets, 1-based); 0: none */
     struct Coord3d flee_pos;
     int32_t flee_start_turn;
     struct MemberPos followers_pos[GROUP_MEMBERS_COUNT];
@@ -488,6 +493,12 @@ static inline SoundSmplTblID creature_sound_unified_id(const struct CreatureSoun
     return (SoundSmplTblID)(crsound->index + i);
 }
 /******************************************************************************/
+/* endless (2026-12-15, the Sahuagin: "swap its voice soundtracks to the Dragon ones but adjust it with a higher
+   pitch"): a creature kind's voice pitch in percent (its [sounds] block, Pitch = 135; 0 or none: as recorded). Every
+   sound of the kind but its footsteps and its piss. */
+void creature_voice_pitch_set(long model, long snd_idx, int percent);
+long creature_voice_pitch(const struct Thing *thing, long snd_idx);
+
 #ifdef __cplusplus
 }
 #endif

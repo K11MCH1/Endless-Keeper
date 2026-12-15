@@ -66,6 +66,8 @@
 #include "world_pentagram_hooks.h"
 #include "world_game_rules.h"
 #include "world_champion.h"
+#include "world_keepsake.h"
+#include "world_intimidate.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -994,6 +996,7 @@ long get_damage_of_melee_shot(struct Thing *shotng, const struct Thing *target, 
     if (boss_chance >= 0)
         return (THING_RANDOM(shotng, 256) < boss_chance) ? shotng->shot.damage : -1;
     long crdefense = calculate_correct_creature_defense(target);
+    crdefense = world_keepsake_target_defence(get_parent_thing(shotng), crdefense); /* endless: Keepsakes' Armour-piercing */
     long hitchance = ((long)shotng->shot.dexterity - crdefense) / 2;
     if (hitchance < -96)
     {
@@ -1140,6 +1143,13 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
         return 0;
     struct Thing* shooter = get_parent_thing(shotng);
     struct CreatureControl* tgcctrl = creature_control_get_from_thing(trgtng);
+    if (world_keepsake_dodges(trgtng, shooter))
+    {
+        /* endless: a Keepsake's Displacement - the blow misses (the shot goes as after a hit) */
+        if (shotst->destroy_on_first_hit)
+            delete_thing_structure(shotng, 0);
+        return 1;
+    }
     struct Thing *cleaved[3];
     const int ncleaved = world_boss_cleave(shooter, shotng, trgtng, cleaved, 3); /* endless: the Avatar's Cleave */
     for (int c = 0; c < ncleaved; c++)
@@ -1179,6 +1189,8 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
         {
             give_shooter_drained_health(shooter, damage / 2);
         }
+        world_intimidate_hurt(trgtng, shooter, damage); /* endless: the hate list (Threat) */
+        world_keepsake_melee_hit(shooter, trgtng, damage); /* endless: Keepsakes' Lifesteal, Knockback, Rupture, Destruction, Hate */
         if (shotst->cast_spell_kind != 0)
         {
             struct CreatureControl* scctrl = creature_control_get_from_thing(shooter);
@@ -1343,6 +1355,13 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         return melee_shot_hit_creature_at(shotng, trgtng, pos);
     }
 
+    if (world_keepsake_dodges(trgtng, shooter))
+    {
+        /* endless: a Keepsake's Displacement - the shot misses (and goes as after a hit) */
+        if (shotst->destroy_on_first_hit != 0)
+            delete_thing_structure(shotng, 0);
+        return 1;
+    }
     // Immunity to boulders
     if (shot_is_boulder(shotng))
     {
@@ -1362,6 +1381,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         vice_damage = world_champion_adjust_damage(trgtng, shooter, vice_damage); /* endless: the Keeper's Champion */
         if (flag_is_set(shotst->model_flags, ShMF_Fire))
             vice_damage = creature_fire_adjust_damage(trgtng, vice_damage);
+        vice_damage = world_keepsake_resist_shot(trgtng, shotng->model, vice_damage); /* endless: Keepsakes' resistances */
         if (thing_exists(shooter)) {
             damage_done = apply_damage_to_thing_and_display_health(trgtng, vice_damage, shooter->owner);
         } else {
@@ -1370,6 +1390,11 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         if (shotst->model_flags & ShMF_LifeDrain)
         {
             give_shooter_drained_health(shooter, damage_done / 2);
+        }
+        if (thing_exists(shooter))
+        {
+            world_intimidate_hurt(trgtng, shooter, damage_done); /* endless: the hate list (Threat) */
+            world_keepsake_shot_hit(shooter, trgtng, damage_done); /* endless: Keepsakes' Destruction */
         }
     }
     struct CreatureControl* cctrl = creature_control_get_from_thing(trgtng);
@@ -1903,7 +1928,9 @@ TngUpdateRet update_shot(struct Thing *thing)
                       /* endless: the trap's level: a second bolt, a chain */
                       world_trap_lightning_extras(thing, target, shotst->damage, get_shot_model_stats(thing->model)->max_range,
                           shotst->effect_spacing, shotst->effect_id);
-                      apply_damage_to_thing_and_display_health(target, shotst->damage, thing->owner);
+                      /* (endless: Keepsakes' electric resistance) */
+                      apply_damage_to_thing_and_display_health(target,
+                          world_keepsake_resist(target, WksP_ElectricRes, shotst->damage), thing->owner);
                   }
                 }
                 break;

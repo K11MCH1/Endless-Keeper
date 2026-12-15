@@ -938,6 +938,14 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                         ? vk()->TextureImage(m_water_tex_handle) : nullptr;
                     w.SetTexture("u_water_tex", (water_img != nullptr) ? water_img : atlas_img, core.GetSampler(true, true));
                     w.Set1f("u_water_shader", ((water_shader_level > 0) && (water_img != nullptr)) ? (float)water_shader_level : 0.0f);
+                    {
+                        /* WATER_SHADER: the marks in the water below */
+                        static const char* const wm_names[8] = {"u_wm0", "u_wm1", "u_wm2", "u_wm3", "u_wm4", "u_wm5", "u_wm6", "u_wm7"};
+                        w.Set1f("u_wm_n", m_rt_water_marks[0]);
+                        for (int i = 0; i < 8; i++)
+                            w.Set4f(w.Uniform(wm_names[i]), m_rt_water_marks[1 + 4 * i], m_rt_water_marks[2 + 4 * i],
+                                    m_rt_water_marks[3 + 4 * i], m_rt_water_marks[4 + 4 * i]);
+                    }
                     /* ICE_SHADER: the ice's textures (the atlas stands in when there are none; the shader leaves it) */
                     VkImageObj* ice_img = (m_ice_tex_handle != kInvalidGpuResource)
                         ? vk()->TextureImage(m_ice_tex_handle) : nullptr;
@@ -1440,7 +1448,7 @@ void VkWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& li
     const int u_xf0 = p.Uniform("u_xf0"), u_xf1 = p.Uniform("u_xf1"), u_xf2 = p.Uniform("u_xf2"),
               u_nm0 = p.Uniform("u_nm0"), u_nm1 = p.Uniform("u_nm1"), u_nm2 = p.Uniform("u_nm2"),
               u_frames = p.Uniform("u_frames"), u_light = p.Uniform("u_light"), u_shade = p.Uniform("u_shade"),
-              u_flash = p.Uniform("u_flash"), u_xfw = p.Uniform("u_xfw");
+              u_flash = p.Uniform("u_flash"), u_xfw = p.Uniform("u_xfw"), u_shine = p.Uniform("u_shine");
     const int s_bones = p.Sampler("u_bones"), s_tex = p.Sampler("u_tex");
     VkPipeState st;
     st.Depth(true, true, VK_COMPARE_OP_LESS_OR_EQUAL);
@@ -1461,6 +1469,7 @@ void VkWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& li
         p.Set4f(u_light, d.light[0], d.light[1], d.light[2], d.light[3]);
         p.Set4f(u_shade, d.shade, 0.0f, 0.0f, 0.0f);
         p.Set4f(u_flash, d.flash[0], d.flash[1], d.flash[2], d.flash[3]);
+        p.Set4f(u_shine, d.shine[0], d.shine[1], d.shine[2], d.shine[3]);
         p.SetTexture(s_bones, &r->bones, core.GetSampler(false, false));
         p.SetTexture(s_tex, &r->tex, core.GetSampler(true, false));
         const VkDeviceSize off = 0;

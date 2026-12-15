@@ -475,7 +475,8 @@ TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing,
                 SYNCDBG(8,"Player %d cannot cast %s on %s index %d while entering/leaving",(int)plyr_idx,power_code_name(pwkind),thing_model_name(thing),(int)thing->index);
                 return false;
             }
-            if (flag_is_set(cctrl->stateblock_flags, CCSpl_Teleport)) {
+            /* (any of them: flag_is_set wants every bit of its mask; endless: the swarm of bats, under water, dragged) */
+            if ((cctrl->stateblock_flags & (CCSpl_Teleport | CCSpl_BatForm | CCSpl_Submerged | CCSpl_Dragged)) != 0) {
                 SYNCDBG(8,"Player %d cannot cast %s on %s index %d while teleporting",(int)plyr_idx,power_code_name(pwkind),thing_model_name(thing),(int)thing->index);
                 return false;
             }
@@ -1524,6 +1525,7 @@ static TbResult magic_use_power_lightning(PowerKind power_kind, PlayerNumber ply
     dungeon->camera_deviate_jump = 256;
     i = powerst->strength[power_level];
     max_damage = i * shotst->damage;
+    max_damage = (long)min((int64_t)max_damage * world_lightning_level_permille(plyr_idx) / 1000, (int64_t)INT32_MAX); /* endless: its level, matched to creature levels (2026-12-14) */
     max_damage = max_damage * (100 + world_power_bonus(plyr_idx, WPB_LightningDamage)) / 100; /* endless: its level */
     range = (i << 8) / 2;
     if (power_sight_explored(stl_x, stl_y, plyr_idx))

@@ -48,6 +48,9 @@
 #include "creature_senses.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
+#include "creature_batform.h"
+#include "creature_weapon.h"
+#include "creature_submerge.h"
 #include "creature_states_gardn.h"
 #include "creature_states_hero.h"
 #include "creature_states_lair.h"
@@ -125,6 +128,7 @@
 #include "world_pentagram_hooks.h"
 #include "world_ice.h"
 #include "world_boss_roles.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1214,6 +1218,20 @@ TbBool set_thing_spell_flags_f(struct Thing *thing, SpellKind spell_idx, GameTur
         }
         affected = true;
     }
+    // BAT FORM (endless: creature_batform.c). Not applied when there is nowhere to fly.
+    if (flag_is_set(spconf->spell_flags, CSAfF_BatForm)
+    && (!creature_is_immune_to_spell_effect(thing, CSAfF_BatForm)))
+    {
+        if (creature_under_spell_effect(thing, CSAfF_BatForm))
+        {
+            affected = true;
+        } else
+        if (creature_batform_begin(thing))
+        {
+            set_flag(cctrl->spell_flags, CSAfF_BatForm);
+            affected = true;
+        }
+    }
     // TELEPORT.
     if (flag_is_set(spconf->spell_flags, CSAfF_Teleport)
     && (!creature_is_immune_to_spell_effect(thing, CSAfF_Teleport)))
@@ -1430,6 +1448,13 @@ TbBool clear_thing_spell_flags_f(struct Thing *thing, unsigned long spell_flags,
         cleared = true;
     }
     // TELEPORT.
+    if (flag_is_set(spell_flags, CSAfF_BatForm)
+    && (creature_under_spell_effect(thing, CSAfF_BatForm)))
+    {
+        clear_flag(cctrl->spell_flags, CSAfF_BatForm);
+        creature_batform_end(thing);
+        cleared = true;
+    }
     if (flag_is_set(spell_flags, CSAfF_Teleport)
     && (creature_under_spell_effect(thing, CSAfF_Teleport)))
     {
@@ -2034,6 +2059,11 @@ void process_thing_spell_effects(struct Thing *thing)
         if (cspell->spkind == cctrl->active_teleport_spell)
         {
             process_thing_spell_teleport_effects(thing, cspell);
+        }
+        // Bat form: the swarm flies and its bats are steered (endless: creature_batform.c).
+        if (flag_is_set(spconf->spell_flags, CSAfF_BatForm) && creature_under_spell_effect(thing, CSAfF_BatForm))
+        {
+            creature_batform_process(thing, cspell);
         }
         /* Process spell with cleansing & CSAfF_SpellBlocks.
         if (flag_is_set(spconf->spell_flags, CSAfF_SpellBlocks)
@@ -3092,11 +3122,15 @@ void creature_rebirth_at_lair(struct Thing *thing)
             return;
         rebirth_pos = lairtng->mappos;
     }
-    create_effect(&thing->mappos, TngEff_HarmlessGas2, thing->owner);
+    /* endless: a creature whose powers include a swarm of bats leaves as bats and comes back out of bats
+     * (creature_batform.c); every other one in the two gas clouds, as ever */
+    if (!creature_batform_rebirth_leave(thing))
+        create_effect(&thing->mappos, TngEff_HarmlessGas2, thing->owner);
     move_thing_in_map(thing, &rebirth_pos);
     reset_interpolation_of_thing(thing);
     lua_on_creature_rebirth(thing);
-    create_effect(&rebirth_pos, TngEff_HarmlessGas2, thing->owner);
+    if (!creature_batform_rebirth_arrive(thing))
+        create_effect(&rebirth_pos, TngEff_HarmlessGas2, thing->owner);
 }
 
 void throw_out_gold(struct Thing* thing, long amount)
@@ -3729,8 +3763,10 @@ long calculate_melee_damage(struct Thing *creatng, short damage_percent)
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     long strength = calculate_correct_creature_strength(creatng);
-    /* endless: a Champion's aura near lifts its luck (+2% each, 2026-12-12) */
-    long damage = compute_creature_attack_melee_damage(strength, world_champion_stat(creatng, crconf->luck, 255), cctrl->exp_level, creatng);
+    /* endless: a Champion's aura near lifts its luck (+2% each, 2026-12-12); a Keepsake's Luck */
+    long damage = compute_creature_attack_melee_damage(strength,
+        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, crconf->luck), 255), cctrl->exp_level, creatng);
+    world_keepsake_luck_strike(creatng, (strength > 0) && (damage >= 2 * strength)); /* endless: Keepsakes' Knockback */
     if (damage_percent != 0)
     {
         damage = (damage * damage_percent) / 100;
@@ -3749,7 +3785,8 @@ long project_melee_damage(const struct Thing *creatng)
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     long strength = calculate_correct_creature_strength(creatng);
-    return project_creature_attack_melee_damage(strength, 0, world_champion_stat(creatng, crconf->luck, 255), cctrl->exp_level, creatng);
+    return project_creature_attack_melee_damage(strength, 0,
+        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, crconf->luck), 255), cctrl->exp_level, creatng);
 }
 
 /**
@@ -3762,7 +3799,8 @@ long calculate_shot_damage(struct Thing *creatng, ThingModel shot_model)
     const struct ShotConfigStats* shotst = get_shot_model_stats(shot_model);
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
-    return compute_creature_attack_spell_damage(shotst->damage, world_champion_stat(creatng, crconf->luck, 255), cctrl->exp_level, creatng->owner) *
+    return compute_creature_attack_spell_damage(shotst->damage,
+        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, crconf->luck), 255), cctrl->exp_level, creatng->owner) *
         world_boss_damage_percent(creatng) / 100; /* endless: a World Boss's spells (500%) */
 }
 
@@ -3916,6 +3954,7 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
     }
     damage = creature_pack_adjust_damage(firing, damage);
     damage = creature_frenzy_adjust_damage(firing, damage);
+    damage = world_keepsake_shot_damage(firing, shot_model, damage); /* endless: a Keepsake's Fireball, Spell Power */
     if ((shotst->model_flags & ShMF_Disarming) && thing_is_deployed_trap(target))
     {
         hit_type = THit_TrapsAll;
@@ -4300,6 +4339,7 @@ TbBool creature_instance_has_reset_at(const struct Thing *thing, const struct Cr
     }
     world_misdeeds_reset_time(thing, inst_idx, &ritime); /* endless: Lessons */
     world_champion_reset_time(thing, &ritime); /* endless: a Champion's aura near (attack speed +2% each) */
+    world_keepsake_reset_time(thing, &ritime); /* endless: a Keepsake's attack speed */
     if (flag_is_set(inst_inf->instance_property_flags, InstPF_ReadyFromStart) && (cctrl->instance_use_turn[inst_idx] == 0))
         return true; // never used: no waiting from the start of the game (for abilities with a long reset time)
     ritime += cctrl->inst_total_turns - cctrl->inst_action_turns;
@@ -6116,6 +6156,13 @@ int32_t get_foot_creature_has_down(const struct Thing *thing, const struct Creat
     if (val == (cctrl->anim_time >> 8))
         return 0;
     unsigned short frame = (creature_is_dragging_something(thing)) ? CGI_Drag : CGI_Ambulate;
+    if (creature_weapon_changes(thing))
+    {
+        // summoned weapon: it drags with its walk, and walks armed while it fights
+        frame = CGI_Ambulate;
+        if (get_td_animation_sprite(get_creature_model_graphics(thing->model, CGI_AmbulateArmed)) == thing->anim_sprite)
+            frame = CGI_AmbulateArmed;
+    }
     n = get_creature_model_graphics(thing->model, frame);
     i = get_td_animation_sprite(n);
     if (i != thing->anim_sprite)
@@ -6442,8 +6489,9 @@ void process_landscape_affecting_creature(struct Thing *thing)
         if (cube_is_lava(i))
         {
             struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
-            if (!world_misdeeds_lava_proof(thing)) /* endless: the vice Asbestos Hide */
-                apply_damage_to_thing_and_display_health(thing, creature_fire_adjust_damage(thing, crconf->hurt_by_lava), -1);
+            if (!world_misdeeds_lava_proof(thing)) /* endless: the vice Asbestos Hide; a Keepsake's fire resistance */
+                apply_damage_to_thing_and_display_health(thing,
+                    world_keepsake_resist(thing, WksP_FireRes, creature_fire_adjust_damage(thing, crconf->hurt_by_lava)), -1);
             thing->movement_flags |= TMvF_IsOnLava;
         } else
         if (cube_is_water(i))
@@ -6768,6 +6816,7 @@ TngUpdateRet update_creature(struct Thing *thing)
     move_creature(thing);
     if (sliding)
         creature_ice_after_move(thing, cctrl, &ice_prevpos);
+    creature_submerge_after_move(thing); /* endless: the Sahuagin under water and what it drags (creature_submerge.c) */
     KFX_C_ZONE_END(z_move);
     if (flag_is_set(thing->alloc_flags, TAlF_IsControlled))
     {
@@ -7204,7 +7253,7 @@ void controlled_creature_pick_thing_up(struct Thing *creatng, struct Thing *pick
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     cctrl->pickup_object_id = picktng->index;
     struct CreatureSound* crsound = get_creature_sound(creatng, CrSnd_Hit);
-    thing_play_sample(creatng, creature_sound_unified_id(crsound, 1), 90, 0, 3, 0, 2, FULL_LOUDNESS * 5/4);
+    thing_play_sample(creatng, creature_sound_unified_id(crsound, 1), (SoundPitch)(90 * creature_voice_pitch(creatng, CrSnd_Hit) / NORMAL_PITCH), 0, 3, 0, 2, FULL_LOUDNESS * 5/4);
     display_controlled_pick_up_thing_name(picktng, (GUI_MESSAGES_DELAY >> 4), plyr_idx);
 }
 /**
@@ -7302,7 +7351,11 @@ void controlled_creature_drop_thing(struct Thing *creatng, struct Thing *droptng
     {
         if (room->owner == creatng->owner)
         {
-            if (room_role_matches(room->kind, RoRoF_PowersStorage))
+            if (room_role_matches(room->kind, RoRoF_GoldStorage) && (world_keepsake_gem_grade(droptng) > 0))
+            {
+                world_keepsake_delivered(creatng, droptng, room); /* endless: a possessed Imp's gem into the Inventory */
+            }
+            else if (room_role_matches(room->kind, RoRoF_PowersStorage))
             {
                 if (thing_is_spellbook(droptng))
                 {
@@ -7676,6 +7729,13 @@ TbBool thing_is_pickable_by_digger(struct Thing *picktng, struct Thing *creatng)
     {
         return ( (get_room_of_role_slabs_count(creatng->owner, RoRoF_DeadStorage) > 0) && (corpse_ready_for_collection(picktng))
             && !world_misdeeds_body_not_for(picktng, creatng->owner) ); /* endless: Unfinished Business */
+    }
+    else if (world_keepsake_gem_grade(picktng) > 0)
+    {
+        /* endless: a possessed Imp carries a Keepsakes gem to a Treasury (world_keepsake.c) */
+        return thing_can_be_picked_to_place_in_player_room_of_role(picktng, creatng->owner, RoRoF_GoldStorage, TngFRPickF_Default)
+            && creature_can_pickup_library_object_at_subtile(creatng, picktng->mappos.x.stl.num, picktng->mappos.y.stl.num)
+            && (get_room_of_role_slabs_count(creatng->owner, RoRoF_GoldStorage) > 0);
     }
     else if (thing_can_be_picked_to_place_in_player_room_of_role(picktng, creatng->owner, RoRoF_PowersStorage, TngFRPickF_Default))
     {

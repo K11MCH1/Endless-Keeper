@@ -104,6 +104,7 @@
 #include "server_admin.h"
 #include "world_stream.h"
 #include "world_pastlives.h"
+#include "world_inventory.h"
 #include "world_caretaker.h"
 #include "world_boss.h"
 #include "world_keeper_panel.h"
@@ -784,6 +785,9 @@ short game_is_busy_doing_gui(void)
     }
     if (world_pastlives_mouse_over()) {
         return true; /* endless (2026-12-12): Past Lives' panel has the mouse */
+    }
+    if (world_inventory_mouse_over()) {
+        return true; /* endless (2026-12-15): the Keepsakes Inventory has the mouse */
     }
     if (world_side_buffs_mouse_over()) {
         return true; /* endless (2026-12-12): the buffs row beside the minimap keeps its tooltip */

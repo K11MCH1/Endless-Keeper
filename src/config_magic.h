@@ -58,6 +58,7 @@ enum CreatureSpellAffectedFlags {
     CSAfF_Timebomb     = 0x010000,
     CSAfF_Wind         = 0x020000,
     CSAfF_SpellBlocks  = 0x040000,
+    CSAfF_BatForm      = 0x100000, // A swarm of bats: hidden, carried up to 6 slabs, then itself again (creature_batform.c).
     CSAfF_Frenzy       = 0x080000, // Berserk: more damage and faster attacks, with sparks of its own round the creature.
 };
 

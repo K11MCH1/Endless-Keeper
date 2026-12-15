@@ -26,6 +26,9 @@ struct CreatureModel;
 /** Game thread: the model of creature kind `crmodel` (fxdata/model_<code name in lower case>.dat), loaded once;
  *  NULL when it has none. */
 const struct CreatureModel* creature_model_for(int crmodel);
+/** Game thread: a model that belongs to no creature kind (fxdata/model_<stem in lower case>.dat; the Keepsakes
+ *  diamonds), loaded once; NULL when there is no such file. */
+const struct CreatureModel* object_model_named(const char* stem);
 /** The clip called `name`: its first row in the bone table, its frame count and frames per second; 0 when none. */
 int creature_model_clip(const struct CreatureModel* m, const char* name, int* first_row, int* frames, float* fps);
 /** The lowest point of the clip's first frame (model units; 0 = the rest pose's feet; below 0 for a pose that reaches
@@ -52,6 +55,7 @@ struct CreatureMeshDraw {
     float frames[3];   /* the two bone-table rows and the mix between them */
     float shade;       /* brightness: 1 = fully lit */
     float flash[4];    /* rgb, amount: the hit and the Hand's blink */
+    float shine[4];    /* gem shine (the Keepsakes diamonds): sparkle, fire, rim, on (1); creatures: all 0 */
 };
 
 #ifdef __cplusplus

@@ -3,7 +3,7 @@
 /******************************************************************************/
 /** @file world_particles.h
  *     Particles over the 3D view (keeperfx.cfg PARTICLES): embers rising from lava, dust where Imps dig and where
- *     ground is dug out, sparks where creatures are hurt.
+ *     ground is dug out, sparks where creatures are hurt, glowing motes round Keepsakes diamonds.
  * @par Purpose:
  *     Purely for the eye: watched from what the game already does (a slab's health falling, a creature's health
  *     falling), simulated with their own random numbers on real time, never touching the game's state, so the

@@ -51,6 +51,7 @@
 #include "keeperfx.hpp"
 #include "world_pages.h"
 #include "world_colours.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -278,7 +279,8 @@ void update_god_lightning_ball(struct Thing *thing)
         if (!thing_exists(target))
             break;
         shotst = get_shot_model_stats(thing->model);
-        apply_damage_to_thing_and_display_health(target, shotst->damage, thing->owner);
+        /* (endless: Keepsakes' electric resistance) */
+        apply_damage_to_thing_and_display_health(target, world_keepsake_resist(target, WksP_ElectricRes, shotst->damage), thing->owner);
         if (target->health < 0)
         {
             struct CreatureControl* cctrl = creature_control_get_from_thing(target);

@@ -21,6 +21,7 @@
 
 #include "bflib_sound.h"
 #include "creature_states_pray.h"
+#include "creature_submerge.h"
 #include "frontmenu_ingame_map.h"
 #include "gui_soundmsgs.h"
 #include "keeperfx.hpp"
@@ -635,6 +636,23 @@ void script_process_value(unsigned long var_index, unsigned long plr_range_id, l
           } else {
               clear_flag(crconf->model_flags, CMF_PackFighter);
           }
+          break;
+      case 45: // SUMMONED_WEAPON
+          if (param3 >= 1) {
+              set_flag(crconf->model_flags, CMF_SummonedWeapon);
+          } else {
+              clear_flag(crconf->model_flags, CMF_SummonedWeapon);
+          }
+          break;
+      case 46: // BATTLE_STANCE
+          if (param3 >= 1) {
+              set_flag(crconf->model_flags, CMF_BattleStance);
+          } else {
+              clear_flag(crconf->model_flags, CMF_BattleStance);
+          }
+          break;
+      case 47: // SUBMERGE
+          creature_submerge_set_model(param1, param3 >= 1);
           break;
       default:
           SCRPTERRLOG("Unknown creature property '%ld'", param2);

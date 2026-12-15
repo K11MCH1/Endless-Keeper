@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <zlib.h>
 #include "post_inc.h"
@@ -29,13 +30,23 @@ std::unordered_map<int, std::unique_ptr<CreatureModel>> g_models;   // by creatu
 uint32_t rd32(const unsigned char* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 float rdf(const unsigned char* p) { uint32_t u = rd32(p); float f; memcpy(&f, &u, 4); return f; }
 
+std::unordered_map<std::string, std::unique_ptr<CreatureModel>> g_named;   // object models by file stem
+
+std::unique_ptr<CreatureModel> load_file(const char* stem, int crmodel);
+
 std::unique_ptr<CreatureModel> load(int crmodel)
 {
     const char* code = creature_code_name((ThingModel)crmodel);
     if ((code == nullptr) || (code[0] == '\0'))
         return nullptr;
+    return load_file(code, crmodel);
+}
+
+/* fxdata/model_<stem in lower case>.dat */
+std::unique_ptr<CreatureModel> load_file(const char* stem, int crmodel)
+{
     char name[64];
-    snprintf(name, sizeof(name), "model_%s.dat", code);
+    snprintf(name, sizeof(name), "model_%s.dat", stem);
     for (char* c = name; *c; c++)
         *c = (char)tolower((unsigned char)*c);
     const char* fname = prepare_file_path(FGrp_FxData, name);
@@ -305,6 +316,16 @@ extern "C" const struct CreatureModel* creature_model_for(int crmodel)
     auto it = g_models.find(crmodel);
     if (it == g_models.end())
         it = g_models.emplace(crmodel, load(crmodel)).first;
+    return it->second.get();
+}
+
+extern "C" const struct CreatureModel* object_model_named(const char* stem)
+{
+    if ((stem == nullptr) || (stem[0] == '\0'))
+        return nullptr;
+    auto it = g_named.find(stem);
+    if (it == g_named.end())
+        it = g_named.emplace(stem, load_file(stem, -1)).first;
     return it->second.get();
 }
 

@@ -1,0 +1,31 @@
+# Vampire Lord mod: only this effect element; everything else comes from the game.
+
+# One bat of the Swarm of Bats. The engine puts it in its place every turn (MoveType 5 = it does not move itself)
+# and keeps it alive while the swarm lasts.
+[effectElement130]
+Name = "EFFECTELEMENT_VLORD_BAT"
+DrawClass = 2
+MoveType = 5
+Unanimated = 0
+Lifespan = [3,3]
+AnimationId = "VLORD_BAT"
+SpriteSize = [300,300]
+AnimateOnce = 0
+SpriteSpeed = [150,210]
+AnimateOnFloor = true
+Unshaded = true
+Transparent = 0
+ThroughWalls = 1
+SizeChange = 0
+FallAcceleration = 0
+InertiaFloor = 0
+InertiaAir = 0
+SubeffectModel = 0
+SubeffectDelay = 0
+Movable = false
+Impacts = false
+TransformModel = 0
+LightRadius = 0
+LightIntensity = 0
+LightFlags = 0
+AffectedByWind = 0

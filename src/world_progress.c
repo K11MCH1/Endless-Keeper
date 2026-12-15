@@ -86,6 +86,7 @@
 #include "world_pentagram.h"
 #include "world_pentagram_hooks.h"
 #include "world_game_rules.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1235,15 +1236,38 @@ static int wws_top(void)
     return max(1, min(wws_dec(0), WRL_WS_SLOTS));
 }
 
-/** The multiplier at a Workshop level, in thousandths (door: by strength, else by health). */
+/** The multiplier at a Workshop level, in thousandths (door: by strength, else by health). Since 2026-12-14 (the user:
+    "Rewrite wws_mult() so it uses world_level_scale_permille") it follows the level curve creatures grow on
+    (thing_stats.c), not the straight line: with health's growth falling off past level 10, the line made the top
+    levels' traps bite far harder than they were matched to. */
 static long wws_mult(int level, TbBool door)
 {
     level = max(1, min(level, wws_top()));
-    const long ref = (long)wws_dec(level);
-    long g = door ? (long)game.conf.crtr_conf.exp.strength_increase_on_exp : (long)game.conf.crtr_conf.exp.health_increase_on_exp;
+    const int ref = wws_dec(level);
+    int g = door ? (int)game.conf.crtr_conf.exp.strength_increase_on_exp : (int)game.conf.crtr_conf.exp.health_increase_on_exp;
     if (g <= 0)
         g = 35;
-    return (100 + g * (ref - 1)) * 1000 / (100 + g * 4);
+    return (long)((int64_t)world_level_scale_permille(ref - 1, g) * 1000 / max(1, world_level_scale_permille(4, g)));
+}
+
+/* Lightning Strike's Library levels matched to creature levels (the user, 2026-12-14: "match it to creature levels the
+   way traps are"): a level multiplies its damage by how much creature health grows from level 5 to the creature level
+   it is matched to, on the level curve, with the level's own percent and the Pentagram's on top. The count and the
+   creature levels are kept encoded, as the Workshop's. */
+static const uint8_t wpl_enc[1 + 4] = {0x3F, 0x6F, 0x87, 0xF4, 0x93};
+
+static int wpl_dec(int i)
+{
+    return (int)(wpl_enc[i] ^ (uint8_t)(0x3B + i * 47));
+}
+
+static long wpl_mult(int level)
+{
+    level = max(1, min(level, min(wpl_dec(0), 4)));
+    int g = (int)game.conf.crtr_conf.exp.health_increase_on_exp;
+    if (g <= 0)
+        g = 35;
+    return (long)((int64_t)world_level_scale_permille(wpl_dec(level) - 1, g) * 1000 / max(1, world_level_scale_permille(4, g)));
 }
 
 static TbBool wrl_workshop_entry(int r)
@@ -1712,7 +1736,13 @@ static void wrl_effect_text(int r, int n, char *out, size_t size)
     case 6: snprintf(out, size, "creatures move %d%% faster", num->power[WPB_SpeedEffect][pl]); break;
     case 7: snprintf(out, size, "lasts %d seconds longer", num->power[WPB_ConcealTurns][pl] / 20); break;
     case 8: snprintf(out, size, "heals up to %d health", num->power[WPB_HealTop][pl]); break;
-    case 9: snprintf(out, size, "%d%% more damage", num->power[WPB_LightningDamage][pl]); break;
+    case 9:
+    {
+        /* Lightning Strike: its level's creature-level match and its own percent (2026-12-14) */
+        const long m = wpl_mult(n) * (100 + num->power[WPB_LightningDamage][pl]) / 100;
+        snprintf(out, size, "%ld.%ldx damage", m / 1000, (m % 1000) / 100);
+        break;
+    }
     case 10:
         if (num->power[WPB_ProtectTurns][pl] > 0)
             snprintf(out, size, "%d%% more armour, lasts %d seconds longer", num->power[WPB_ProtectArmour][pl],
@@ -2086,6 +2116,23 @@ int world_power_bonus(PlayerNumber plyr_idx, enum WorldPowerBonus what)
         return 0;
     return world_pentagram_power_bonus(plyr_idx, (int)what,
         wrl_numbers()->power[what][min(wrl_level(plyr_idx, entry_of[what]), WRL_MAX)]); /* (the Pentagram on top) */
+}
+
+long world_lightning_level_permille(PlayerNumber plyr_idx)
+{
+    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+        return 1000;
+    return wpl_mult(wrl_level(plyr_idx, 9)); /* (entry 9: Lightning Strike, as world_power_bonus's) */
+}
+
+long world_level_curve_test_mult(int what, int level)
+{
+    return (what == 0) ? wws_mult(level, false) : (what == 1) ? wws_mult(level, true) : wpl_mult(level);
+}
+
+int world_level_curve_test_top(int what)
+{
+    return (what == 2) ? min(wpl_dec(0), 4) : wws_top();
 }
 
 PlayerNumber world_power_caster = -1;
@@ -4336,6 +4383,7 @@ void world_progress_seat_reset(PlayerNumber plyr_idx, TbBool keep_record)
     world_misdeeds_strays_seat_reset(plyr_idx); /* Strays: the old keeper's strays go wild again */
     world_watchfire_seat_reset(plyr_idx); /* and the watchfires */
     world_pentagram_seat_reset(plyr_idx, keep_record); /* the Pentagram is the player's, as the level is */
+    world_keepsake_seat_reset(plyr_idx); /* the Inventory was the dungeon's, in its Treasuries: gone with it */
     SYNCLOG("World: player %d's research progress starts again from zero; level, XP and records %s", (int)plyr_idx,
         keep_record ? "kept" : "too");
 }
@@ -4454,6 +4502,7 @@ void world_heart_destroyed(const struct Thing *heartng)
     if (!world_mode_active() || !thing_exists(heartng))
         return;
     world_outpost_heart_destroyed(heartng); /* an outpost's heart drops its spellbook */
+    world_keepsake_heart_destroyed(heartng); /* a heroes' or an enemy keeper's heart drops Keepsakes gems */
     world_misdeeds_heart_destroyed(heartng);
     world_record_heart_lost(heartng); /* the Keeper panel's Hearts Lost */
     const int i = wpl_hit_slot(heartng);

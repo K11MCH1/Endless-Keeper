@@ -126,6 +126,7 @@
 #include "world_social.h"
 #include "builtin_server.h"
 #include "world_rules.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 /* the double-click arrays (frontend.h) are indexed by user: one for every packet */
@@ -995,6 +996,10 @@ TbBool process_user_global_packet_action(NetUserId user)
   case PckA_WorldReaperSummon:
       if (!netstate_thin_mode() || network_is_host())
           world_reaper_summon_packet(plyr_idx, (MapSubtlCoord)pckt->actn_par1, (MapSubtlCoord)pckt->actn_par2);
+      return 1;
+  case PckA_WorldKeepsake:
+      if (!netstate_thin_mode() || network_is_host())
+          world_keepsake_packet(plyr_idx, (uint32_t)pckt->actn_par1, (uint32_t)pckt->actn_par2);
       return 1;
   case PckA_WorldKeeperPanel:
       /* the Keeper panel: migrate, call it off, portrait, reset (game state: the server, or every lockstep machine) */

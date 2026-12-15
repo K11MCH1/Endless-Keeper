@@ -44,6 +44,8 @@
 #include "config_terrain.h"
 #include "config_keeperfx.h"
 #include "creature_graphics.h"
+#include "creature_batform.h"
+#include "creature_submerge.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
 #include "creature_states_gardn.h"
@@ -81,6 +83,9 @@
 #include "world_particles.h"
 #include "world_intimidate.h"
 #include "world_consecrate.h"
+#include "world_keepsake.h"
+#include "world_level_window.h"
+#include "world_resurrect.h"
 #include "world_champion.h"
 #include "world_pastlives.h"
 #include "world_dynlight.h"
@@ -103,6 +108,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+static void keepsake_float_gem_draw(void); /* (Endless Keeper: the Treasury's floating gem) */
 
 #define TO_FIXED(x)    ((x) << 16)
 #define FROM_FIXED(x)    ((x) >> 16)
@@ -5584,6 +5591,8 @@ void draw_fastview_mapwho(struct Camera *cam, struct BucketKindJontySprite *jspr
     int size_on_screen = thing->sprite_size * (int)((((int64_t)camera_zoom << 13) / 0x10000) / pixel_size) / 0x10000;
     const unsigned char *book_remap = world_book_draw_remap(thing, shade_intensity); /* endless: a book's grade colour */
     const unsigned char *splash_remap = world_water_splash_remap(thing, shade_intensity); /* endless: the water's colour */
+    if (splash_remap == NULL)
+        splash_remap = world_creature_skin_remap(thing, shade_intensity); /* endless: the Sahuagin's blue-grey skin */
     if ( thing->rendering_flags & TRF_Tint_Flags )
     {
         RendererAddDrawFlags(Lb_SPRITE_REMAP);
@@ -5929,6 +5938,8 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
     }
     if (world_boss_no_flower(thing))
         return; /* endless: a World Boss's health is the bar at the top of the screen */
+    if (creature_submerge_look(thing) == SubLook_Hidden)
+        return; /* endless: under water nothing shows where it is (creature_submerge.c) */
     world_boss_support_status_at(thing, scrpos_x, scrpos_y); /* endless: an aimed ally's bar goes over its head */
 
     float scale_by_zoom;
@@ -7913,7 +7924,9 @@ void draw_view(struct Camera *cam, unsigned char a2)
             process_isometric_map_volume_box(x, y, z, my_player_number);
     }
     world_fill_draw_marks(x, y, z, 0, NULL, 0); /* endless worlds: the Fill room's marks */
+    keepsake_float_gem_draw();            /* Endless Keeper: the Treasury's floating gem (the Keepsakes Inventory) */
     world_particles_iso(cam, cells_away); /* Endless Keeper: embers, dust, sparks (keeperfx.cfg PARTICLES) */
+    world_resurrect_iso(cam);             /* Endless Keeper: the Monks' Resurrection orbs and sparkles (2026-12-15) */
     world_intimidate_iso(cam);            /* Endless Keeper: Intimidation's red rings (2026-12-11) */
     world_dynlight_iso(cam, cells_away);  /* Endless Keeper: coloured lights (keeperfx.cfg DYNAMIC_LIGHTING) */
     world_fog_iso(cam, cells_away);       /* Endless Keeper: volumetric fog (keeperfx.cfg VOLUMETRIC_FOG) */
@@ -8203,6 +8216,7 @@ static void water_map_frame(struct Camera *cam)
     /* (ICE_SHADER edges: the floor tops' ground is measured from the same base) */
     engine_ground_base_x = water_map_base(cam->mappos.x.val);
     engine_ground_base_y = water_map_base(cam->mappos.y.val);
+    creature_submerge_water_marks(cam, engine_ground_base_x, engine_ground_base_y); /* (WATER_SHADER: the Sahuagin's) */
     engine_ground_cam_slb_x = cam->mappos.x.val / (COORD_PER_STL * STL_PER_SLB);
     engine_ground_cam_slb_y = cam->mappos.y.val / (COORD_PER_STL * STL_PER_SLB);
     if ((lens_mode != 0) && (cam->view_mode != PVM_FrontView))
@@ -9219,6 +9233,25 @@ void process_keeper_sprite(short x, short y, unsigned short kspr_base, short ksp
             water_source_cutoff = 2 * cutoff;
             water_y_offset = (scale * cutoff) >> 5;
         }
+        if (((thing_being_displayed->movement_flags & TMvF_BeingSacrificed) == 0) && thing_is_creature(thing_being_displayed)
+         && creature_submerge_model(thing_being_displayed->model))
+        {
+            /* endless (2026-12-15, the user: "The walk and attack animations are still not partly underwater"): the
+               cut above went by the frame's foot of empty rows, so it hid what lay below the feet and each animation
+               waded differently. The Sahuagin (creature_submerge.c) wades knee-deep in every animation: its frame's
+               rows below the foot point, then a fixed height of body above it, and a fixed sink ("They are now too
+               deep. It should just be knees deep": 14/16 rows were to the hips, now about half). */
+            const long below = max(0L, (long)creature_sprites->FrameHeight + (long)creature_sprites->offset_y);
+            if ((get_local_view_type() == PVT_CreatureContrl) || (get_local_view_type() == PVT_CreaturePasngr))
+            {
+                water_source_cutoff = below + 8;
+                water_y_offset = (2 * scale * 5) >> 5;
+            } else
+            {
+                water_source_cutoff = below + 7;
+                water_y_offset = (scale * 5) >> 5;
+            }
+        }
     }
     scaled_y += water_y_offset;
     if (creature_sprites->Rotable == 0)
@@ -9313,6 +9346,11 @@ static void prepare_jonty_remap_and_scale(int32_t *scale, const struct BucketKin
     if ((jonty_splash_remap = world_water_splash_remap(thing, (int)shade_factor)) != NULL)
     {
         RendererAddDrawFlags(Lb_SPRITE_REMAP); /* endless: a splash in the water's colour */
+        lbSpriteReMapPtr = (unsigned char *)jonty_splash_remap;
+    } else
+    if ((jonty_splash_remap = world_creature_skin_remap(thing, (int)shade_factor)) != NULL)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_REMAP); /* endless: the Sahuagin's blue-grey skin */
         lbSpriteReMapPtr = (unsigned char *)jonty_splash_remap;
     } else
     if (shade_factor == 32)
@@ -9643,6 +9681,204 @@ static TbBool creature_model_draw(struct Thing *thing)
     return true;
 }
 
+/** Endless Keeper (2026-12-14): a Keepsakes diamond (world_keepsake.c) drawn as its 3D model with the gem shine, in
+ *  OpenGL and Vulkan, in the dungeon view and in Possession (else its sprite). It hovers (its middle HOVER map units
+ *  over the floor, bobbing), turns on its own axis (one turn in SPIN_MS, each diamond at its own phase), and in the
+ *  dungeon view leans with its point towards the camera so that it is seen from LEAN (18) degrees above its side
+ *  whatever the camera's pitch (about 60 degrees down): the pointed bottom shows under the crown (the user,
+ *  2026-12-14). Size: WIDTH map units across (the spellbook's sprite is about as wide).
+ *  Test hooks: KFX_KEEPSAKE_SIZE (width), KFX_KEEPSAKE_HOVER, KFX_KEEPSAKE_LEAN (seen from, degrees), KFX_KEEPSAKE_SHINE
+ *  ("sparkle,fire,rim"). Returns true when it was handed to the renderer. */
+static TbBool keepsake_mesh_draw(int colour, const struct Coord3d *at, double phase_ms, double width_mul, double hover_set,
+    float shade, TbBool blink, int debug_idx)
+{
+    TbBool persp;
+    if (lens_mode == 0)
+    {
+        struct Camera *cam = get_local_active_camera();
+        if ((cam == NULL) || ((cam->view_mode != PVM_IsoWibbleView) && (cam->view_mode != PVM_IsoStraightView)))
+            return false;
+        persp = false;
+    } else
+    if ((lens_mode == 1) || (lens_mode == 2))
+    {
+        if ((get_displayed_view_type() != PVT_CreatureContrl) && (get_displayed_view_type() != PVT_CreaturePasngr))
+            return false;
+        persp = true;
+    } else
+        return false;
+    if (!RendererCreatureMeshesAvailable())
+        return false;
+    const struct CreatureModel *mdl = object_model_named(world_keepsake_model_stem(colour));
+    if (mdl == NULL)
+        return false;
+    static double width = -1.0, hover = 0.0, lean = 0.0, shine[3];
+    if (width < 0.0)
+    {
+        const char *e;
+        width = ((e = getenv("KFX_KEEPSAKE_SIZE")) != NULL) ? atof(e) : 230.0;
+        if ((width < 20.0) || (width > 2000.0))
+            width = 230.0;
+        hover = world_keepsake_hover();
+        lean = ((e = getenv("KFX_KEEPSAKE_LEAN")) != NULL) ? atof(e) : 18.0;
+        shine[0] = 0.75; shine[1] = 0.42; shine[2] = 0.22;
+        if ((e = getenv("KFX_KEEPSAKE_SHINE")) != NULL)
+            sscanf(e, "%lf,%lf,%lf", &shine[0], &shine[1], &shine[2]);
+    }
+    struct CreatureMeshDraw d;
+    memset(&d, 0, sizeof(d));
+    d.model = mdl;
+    int first_row = 0, frames = 0;
+    float fps = 0.0f;
+    if (creature_model_clip(mdl, "stand", &first_row, &frames, &fps))
+        d.frames[0] = d.frames[1] = (float)first_row;
+    /* time on the clock (smooth at any frame rate; the look only), each diamond at its own phase */
+    const double ms = (double)LbTimerClock() + phase_ms;
+    const double SPIN_MS = 8000.0, BOB_MS = 2600.0;
+    const double spin = fmod(ms, SPIN_MS) / SPIN_MS * 2.0 * 3.14159265358979;
+    const double bob = 14.0 * sin(fmod(ms, BOB_MS) / BOB_MS * 2.0 * 3.14159265358979);
+    const double h = (double)creature_model_height(mdl);
+    const double s = width * width_mul / (2.0 * (double)creature_model_radius(mdl));
+    const double hov = (hover_set >= 0.0) ? hover_set : hover;
+    const double c = cos(spin), sn = sin(spin);
+    /* model (x right, y forward, z up, point at z 0) -> engine axes relative to the camera (x east, y up, z north);
+       the model's middle (z = h/2) at hover + bob over the thing's place */
+    const double E[3][4] = {
+        { s * c,  s * sn, 0.0, (double)at->x.val - (double)map_x_pos },
+        { 0.0,    0.0,    s,   (double)at->z.val - (double)map_z_pos + hov + bob - s * h / 2.0 },
+        { -s * sn, s * c, 0.0, (double)map_y_pos - (double)at->y.val },
+    };
+    double R[3][4];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 4; j++)
+            R[i][j] = ((double)camera_matrix.r[i].v[0] * E[0][j] + (double)camera_matrix.r[i].v[1] * E[1][j] +
+                       (double)camera_matrix.r[i].v[2] * E[2][j]) / 16384.0;
+    /* the camera's pitch: how far its depth axis points down (camera_matrix rows are unit vectors x 16384) */
+    const double pitch = asin(fmin(1.0, fabs((double)camera_matrix.r[2].v[1]) / 16384.0)) * 180.0 / 3.14159265358979;
+    const double lean_deg = persp ? 0.0 : fmax(0.0, pitch - lean);
+    if (lean_deg > 0.0)
+    {
+        /* lean about the camera's horizontal axis (x) through the model's middle, the top away from the camera, so
+           the gem is seen from `lean` degrees above its side whatever the camera's pitch */
+        const double t = lean_deg * 3.14159265358979 / 180.0, ct = cos(t), st = sin(t);
+        double mid[3];
+        for (int i = 0; i < 3; i++)
+            mid[i] = R[i][2] * h / 2.0 + R[i][3];
+        for (int j = 0; j < 3; j++)
+        {
+            const double y = R[1][j], z = R[2][j];
+            R[1][j] = y * ct - z * st;
+            R[2][j] = y * st + z * ct;
+        }
+        for (int i = 0; i < 3; i++)
+            R[i][3] = mid[i] - R[i][2] * h / 2.0;
+    }
+    struct EngineCoord ecor;
+    memset(&ecor, 0, sizeof(ecor));
+    ecor.x = at->x.val - map_x_pos;
+    ecor.y = at->z.val - map_z_pos;
+    ecor.z = map_y_pos - at->y.val;
+    rotpers(&ecor, &camera_matrix);
+    long bckt = persp ? (ecor.z - 64) / 16 : (ecor.z - 64) / 16 - 6;
+    if (bckt < 0)
+        bckt = 0;
+    if (bckt > BUCKETS_COUNT - 1)
+        bckt = BUCKETS_COUNT - 1;
+    const double ps = (pixel_size > 0) ? (double)pixel_size : 1.0;
+    if (!persp)
+    {
+        const double zoom = (double)(camera_zoom / ((pixel_size > 0) ? pixel_size : 1));
+        for (int j = 0; j < 4; j++)
+        {
+            d.xf[j] = (float)(R[0][j] * zoom / 65536.0 / ps);
+            d.xf[4 + j] = (float)(-R[1][j] * zoom / 65536.0 / ps);
+        }
+        d.xf[3] += (float)(view_width_over_2 / ps);
+        d.xf[7] += (float)(view_height_over_2 / ps);
+        d.w[3] = 1.0f;
+        for (int j = 0; j < 3; j++)
+            d.xf[8 + j] = (float)(R[2][j] / 32.0 * 0.05);
+    } else
+    {
+        if (R[2][3] < 64.0)
+            return false;
+        for (int j = 0; j < 4; j++)
+        {
+            d.xf[j] = (float)((view_width_over_2 * R[2][j] + (double)lens * R[0][j]) / ps);
+            d.xf[4 + j] = (float)((view_height_over_2 * R[2][j] - (double)lens * R[1][j]) / ps);
+            d.w[j] = (float)R[2][j];
+        }
+        for (int j = 0; j < 3; j++)
+            d.xf[8 + j] = (float)(R[2][j] / 16.0 * 0.05);
+    }
+    d.xf[11] = (float)bckt - 0.3f;
+    for (int i = 0; i < 3; i++)
+    {
+        const double sg = (i == 0) ? 1.0 : -1.0;
+        for (int j = 0; j < 3; j++)
+            d.nrm[i * 3 + j] = (float)(sg * R[i][j] / s);
+    }
+    float rl[4];
+    RendererGetCurrentSpriteLight(rl);
+    double lx = -0.45, ly = -0.55, lz = 0.70;
+    const double stl = (rl[3] > 0.0f) ? fmin(1.0, (double)rl[3]) : 0.0;
+    lx = lx * (1.0 - stl) + rl[0] * stl;
+    ly = ly * (1.0 - stl) + rl[1] * stl;
+    lz = lz * (1.0 - stl) + rl[2] * stl;
+    const double ln = sqrt(lx * lx + ly * ly + lz * lz);
+    if (ln > 1e-6)
+    {
+        d.light[0] = (float)(lx / ln);
+        d.light[1] = (float)(ly / ln);
+        d.light[2] = (float)(lz / ln);
+    }
+    d.light[3] = 1.0f;
+    d.shade = shade;
+    if (blink)
+    {
+        d.flash[0] = d.flash[1] = d.flash[2] = 1.0f;
+        d.flash[3] = 0.35f;
+    }
+    d.shine[0] = (float)shine[0];
+    d.shine[1] = (float)shine[1];
+    d.shine[2] = (float)shine[2];
+    d.shine[3] = 1.0f;
+    static int ks_debug = -1;
+    if (ks_debug < 0)
+        ks_debug = (getenv("KFX_KEEPSAKE_DEBUG") != NULL) ? 1 : 0;
+    if (ks_debug && ((get_gameturn() % 50) == 0))
+        SYNCLOG("Keepsakes: diamond %d colour %d camera pitch %.1f lean %.1f shade %.2f", debug_idx, colour, pitch,
+                lean_deg, d.shade);
+    RendererSubmitCreatureMesh(&d);
+    return true;
+}
+
+static TbBool keepsake_diamond_draw(struct Thing *thing)
+{
+    const int colour = world_keepsake_diamond_colour(thing);
+    if (colour < 0)
+        return false;
+    const struct ThingInterpolateResult tp = interpolate_thing(thing);
+    const long shade = get_thing_shade(thing);
+    const TbBool blink = (local_state.local_thing_under_hand == thing->index) &&
+        ((get_gameturn() % (4 * gui_blink_rate)) >= 2 * gui_blink_rate);
+    /* (its own light lifts the spot: never past normal, the colour stays deep) */
+    return keepsake_mesh_draw(colour, &tp.mappos, 997.0 * (double)thing->index, 1.0, -1.0,
+        (float)fmin(1.0, fmax(0.0, shade / 8192.0)), blink, (int)thing->index);
+}
+
+/** Endless Keeper (2026-12-15): the Treasury's floating gem (world_level_window.c: the Library's book's place over a
+ *  Treasury opens the Keepsakes Inventory), drawn in the view's own pass as the diamonds are. */
+static void keepsake_float_gem_draw(void)
+{
+    struct Coord3d pos;
+    int colour = 0;
+    double size = 1.0, light = 1.0;
+    if (!world_level_float_gem(&pos, &colour, &size, &light))
+        return;
+    keepsake_mesh_draw(colour, &pos, 0.0, size, 0.0, (float)light, false, -1);
+}
+
 /** Endless Keeper (2026-12-12): in first-person Possession, the afterimages Speed (and Teleport) leave of the creature
  *  itself - effect elements copying its sprite where it stands - are not drawn: looking down, they showed its body from
  *  inside ("the Speed spell is causing the creature body to show up as if its in 3rd person view"). */
@@ -9860,6 +10096,7 @@ void draw_jonty_mapwho(struct BucketKindJontySprite *jspr)
         RendererSetCurrentSpriteContext((int)thing->owner, wants_outline);
         sprite_relief_light(thing);
         world_intimidate_sprite_glow(thing); /* endless: Intimidation's red edge (2026-12-11) */
+        world_resurrect_sprite_glow(thing);  /* endless: a raised creature's white (2026-12-15) */
     }
     if (render_sprite_debug_fn)
     {
@@ -9881,7 +10118,9 @@ void draw_jonty_mapwho(struct BucketKindJontySprite *jspr)
                 process_keeper_flame_on_sprite(jspr, angle, scaled_size);
                 break;
             }
+            keepersprite_drawn_as_model = keepsake_diamond_draw(thing); /* (Endless Keeper: Keepsakes diamonds) */
             process_keeper_sprite(jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
+            keepersprite_drawn_as_model = false;
             break;
         case TCls_Trap:
             trapst = get_trap_model_stats(thing->model);
@@ -10707,9 +10946,12 @@ static void do_map_who(short tnglist_idx)
         }
         i = thing->next_on_mapblk;
         // Per thing code start
-        /* endless: World Boss loot; the possessed creature itself in third-person Possession */
-        if ((((thing->rendering_flags & TRF_Invisible) == 0) || ((third_person_shown_thing != 0) && (thing->index == third_person_shown_thing)))
-         && !world_boss_loot_hidden(thing) && !world_hand_predict_hidden(thing) && !possession_own_afterimage(thing))
+        /* endless: World Boss loot; the possessed creature itself in third-person Possession - but not while it is a
+           swarm of bats: then there is no body to see, only the bats (creature_batform.c) */
+        if ((((thing->rendering_flags & TRF_Invisible) == 0) || ((third_person_shown_thing != 0) && (thing->index == third_person_shown_thing)
+              && (creature_batform_look(thing) != BatLook_Hidden)))
+         && !world_boss_loot_hidden(thing) && !world_hand_predict_hidden(thing) && !possession_own_afterimage(thing)
+         && !creature_submerge_sign_in_water(thing))
         {
             do_map_who_for_thing(thing);
         }
@@ -10733,7 +10975,8 @@ static void draw_frontview_thing_on_element(struct Thing *thing, struct Map *map
     int32_t cx;
     int32_t cy;
     int32_t cz;
-    if (((thing->rendering_flags & TRF_Invisible) != 0) || world_boss_loot_hidden(thing) || world_hand_predict_hidden(thing))
+    if (((thing->rendering_flags & TRF_Invisible) != 0) || world_boss_loot_hidden(thing) || world_hand_predict_hidden(thing)
+        || creature_submerge_sign_in_water(thing))
         return;
     switch (thing->draw_class)
     {

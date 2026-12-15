@@ -93,6 +93,8 @@
 #include "thing_traps.h"
 #include "player_instances.h"
 #include "config_magic.h"
+#include "world_keepsake.h"
+#include "world_inventory.h"
 #include "post_inc.h"
 
 /* The window in design units (2026-11-25, the user: "Please do the same to the Library panel": the Keeper panel's
@@ -1046,6 +1048,8 @@ static int lb_mode_of(const struct Room *room)
         return 0;
     if (room_role_matches(room->kind, RoRoF_CratesManufctr))
         return 1;
+    if (room_role_matches(room->kind, RoRoF_GoldStorage))
+        return 2; /* (2026-12-15: a Treasury: the Keepsakes gem, the Inventory) */
     return -1;
 }
 
@@ -1088,14 +1092,34 @@ static TbBool lb_may_show(void)
     if (user_state_invalid(ustate) || (ustate->work_state != PSt_CtrlDungeon) || !power_hand_is_empty(get_my_player()))
         return false;
     if (world_level_window_open() || world_keeper_panel_open() || menu_is_active(GMnu_CREATURE_WINDOW) ||
-        gameplay_cursor_is_over_gui())
+        world_inventory_open() || gameplay_cursor_is_over_gui())
         return false;
+    return true;
+}
+
+/* the Treasury's gem (lb_mode 2): drawn by the view's pass (engine_render.c), from what the last frame worked out */
+#define LG_LIFT 520                  /* map units over the floor its middle floats at */
+#define LG_TOP_SIZE 1.8              /* its width on top, in diamonds' widths (about a slab and a half) */
+static struct Coord3d lg_pos;
+static double lg_size, lg_light;
+static int lg_colour;
+static TbBool lg_on;
+
+TbBool world_level_float_gem(struct Coord3d *pos, int *colour, double *size, double *light)
+{
+    if (!lg_on || !lb_shown || (lb_mode != 2))
+        return false;
+    *pos = lg_pos;
+    *colour = lg_colour;
+    *size = lg_size;
+    *light = lg_light;
     return true;
 }
 
 void world_level_book_draw(void)
 {
     struct Room *room = lb_may_show() ? lb_hovered_library() : INVALID_ROOM;
+    lg_on = false;
     if (room_is_invalid(room))
     {
         lb_shown = false;
@@ -1136,6 +1160,31 @@ void world_level_book_draw(void)
     if (t > 1.0)
         t = 1.0;
     const double ease = 1.0 - (1.0 - t) * (1.0 - t);
+    if (lb_mode == 2)
+    {
+        /* the Treasury's Keepsakes gem (2026-12-15): the 3D diamond in the keeper's colour, drawn by the view's pass;
+           it rises from the floor growing from a third of its size and comes up out of the dark (the models have no
+           see-through: it never pops in) */
+        lg_pos = pos;
+        lg_pos.z.val += (MapCoordDelta)(LG_LIFT * ease);
+        lg_size = LG_TOP_SIZE * (0.3 + 0.7 * ease);
+        lg_light = 0.12 + 0.88 * ease;
+        lg_colour = world_keepsake_player_colour(my_player_number);
+        lg_on = true;
+        int32_t gx, gy;
+        if (!map_to_screen(&lg_pos, &gx, &gy))
+        {
+            lb_x1 = lb_y1 = lb_x2 = lb_y2 = 0;
+            return;
+        }
+        /* where a click finds it: about the gem's width (it bobs and turns: a little more) */
+        const int half = max(10, (int)(slab_px * LG_TOP_SIZE * 0.45 * (0.3 + 0.7 * ease)));
+        lb_x1 = gx - half;
+        lb_x2 = gx + half;
+        lb_y1 = gy - half - half / 2;
+        lb_y2 = gy + half;
+        return;
+    }
     pos.z.val += (MapCoordDelta)(LB_LIFT * ease);
     long scale = max(8L, (long)((double)top_scale * (LB_START_SIZE + (100 - LB_START_SIZE) * ease) / 100.0));
     if (t >= 1.0)
@@ -1210,7 +1259,10 @@ TbBool world_level_window_inputs(void)
         left_button_released = 0;
         left_button_clicked = 0;
         lb_pressed = false;
-        lw_open(lb_mode);
+        if (lb_mode == 2)
+            world_inventory_show(); /* (a Treasury's gem: the Keepsakes Inventory, 2026-12-15) */
+        else
+            lw_open(lb_mode);
         return true;
     }
     return lb_pressed;

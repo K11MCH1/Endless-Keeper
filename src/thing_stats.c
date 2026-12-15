@@ -51,6 +51,7 @@
 #include "world_truce.h"
 #include "world_pentagram_hooks.h"
 #include "world_champion.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -443,6 +444,58 @@ CrtrExpLevel creature_size_exp_level(CrtrExpLevel exp_level)
     return (exp_level < CREATURE_MAX_LEVEL) ? exp_level : (CREATURE_MAX_LEVEL - 1);
 }
 
+/* endless: the level curve (the user, 2026-12-14: "Diminishing HP/strength growth past level 10"). The stock game
+   adds the same share of the base every level, so at level 100 health and melee damage were 35.65 times level 1's while
+   creature spells were 8.92 times and defence and dexterity stop at 255 early: high-level creatures shrugged off spells
+   and Lightning, and hit each other half the time. Up to level 10 a stat still grows by pct_per_level of its base each
+   level, exactly as stock. Past level 10 it grows on a square-root curve that joins that line smoothly (the same slope
+   at level 10): after endless_level_curve_falloff levels past 10 a level adds half of what a level below 10 does,
+   after three times as many a third... With creature.cfg's 35% and 10, level 50 is about 10x and level 100 about 14x.
+   Integers only (the game must stay the same on every machine and in replays). */
+static uint64_t wls_isqrt(uint64_t v)
+{
+    if (v < 2)
+        return v;
+    uint64_t x = v, y = v / 2 + 1;
+    while (y < x)
+    {
+        x = y;
+        y = (x + v / x) / 2;
+    }
+    return x;
+}
+
+int32_t world_level_scale_permille(int exp_level, int pct_per_level)
+{
+    if (exp_level < 0)
+        exp_level = 0;
+    if (exp_level >= CREATURE_MAX_LEVEL_LIMIT)
+        exp_level = CREATURE_MAX_LEVEL_LIMIT - 1;
+    const int64_t g = pct_per_level;
+    const int64_t h = endless_level_curve_falloff;
+    int64_t m;
+    if ((exp_level < CREATURE_MAX_LEVEL) || (g <= 0) || (h <= 0))
+    {
+        m = 1000 + 10 * g * exp_level; /* (the stock straight line) */
+    } else
+    {
+        /* past level 10, x levels: the line's slope times (2h/3) * (sqrt(1 + 3x/h) - 1), in millionths */
+        const int64_t x = exp_level - (CREATURE_MAX_LEVEL - 1);
+        const int64_t one = 1000000;
+        const int64_t root = (int64_t)wls_isqrt((uint64_t)((h + 3 * x) * one * one / h));
+        const int64_t f = 2 * h * (root - one) / 3;
+        m = 1000 + 10 * g * (CREATURE_MAX_LEVEL - 1) + 10 * g * f / one;
+    }
+    return (int32_t)max((int64_t)0, min(m, (int64_t)INT32_MAX));
+}
+
+/** endless: base times the level curve's multiplier, saturated to 32 bits. */
+static int64_t wls_scaled(int64_t base, int exp_level, int pct_per_level)
+{
+    const int64_t v = base * world_level_scale_permille(exp_level, pct_per_level) / 1000;
+    return max((int64_t)INT32_MIN, min(v, (int64_t)INT32_MAX));
+}
+
 /* Computes max health of a creature on given level. */
 HitPoints compute_creature_max_health(HitPoints base_health, CrtrExpLevel exp_level)
 {
@@ -450,6 +503,8 @@ HitPoints compute_creature_max_health(HitPoints base_health, CrtrExpLevel exp_le
     {
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
     }
+    if (world_mode_active()) /* endless: the level curve */
+        return (HitPoints)wls_scaled(base_health, exp_level, game.conf.crtr_conf.exp.health_increase_on_exp);
     // Compute max health using 64-bit arithmetic to ensure precision when multiplied by 'health_increase_on_exp'.
     int64_t compute_max_health = (int64_t)base_health + ((int64_t)game.conf.crtr_conf.exp.health_increase_on_exp * (int64_t)base_health * (int64_t)exp_level) / 100;
     if (compute_max_health >= INT32_MAX)
@@ -468,6 +523,8 @@ long compute_creature_max_strength(long base_param, CrtrExpLevel exp_level)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
     }
     long max_param = base_param + (game.conf.crtr_conf.exp.strength_increase_on_exp * base_param * (long)exp_level) / 100;
+    if (world_mode_active()) /* endless: the level curve, in step with health */
+        max_param = (long)wls_scaled(base_param, exp_level, game.conf.crtr_conf.exp.strength_increase_on_exp);
     if (flag_is_set(game.conf.rules[0].gameplay.classic_bugs_flags, ClscBug_Overflow8bitVal))
     {
         return min(max_param, UCHAR_MAX+1); // DK1 limited shot damage to 256, not 255.
@@ -527,6 +584,8 @@ long compute_creature_max_loyalty(long base_param, CrtrExpLevel exp_level)
     if (exp_level >= CREATURE_MAX_LEVEL_LIMIT)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
     long max_param = base_param + (game.conf.crtr_conf.exp.loyalty_increase_on_exp * base_param * (long)exp_level) / 100;
+    if (world_mode_active()) /* endless: the level curve */
+        max_param = (long)wls_scaled(base_param, exp_level, game.conf.crtr_conf.exp.loyalty_increase_on_exp);
     return saturate_set_unsigned(max_param, 24);
 }
 
@@ -627,6 +686,8 @@ long compute_creature_attack_spell_damage(long base_param, long luck, CrtrExpLev
     if (exp_level >= CREATURE_MAX_LEVEL_LIMIT)
         exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
     long max_param = base_param + (game.conf.crtr_conf.exp.spell_damage_increase_on_exp * base_param * (long)exp_level) / 100;
+    if (world_mode_active()) /* endless: the level curve, at EndlessSpellDamageIncreaseOnExp (keeps up with health) */
+        max_param = (long)wls_scaled(base_param, exp_level, endless_spell_damage_increase_on_exp);
     // Apply modifier.
     if (!dungeon_invalid(dungeon))
     {
@@ -668,6 +729,8 @@ HitPoints compute_creature_spell_damage_over_time(HitPoints spell_damage, CrtrEx
         caster_level = CREATURE_MAX_LEVEL_LIMIT-1;
     }
     HitPoints max_damage = spell_damage + (game.conf.crtr_conf.exp.spell_damage_increase_on_exp * spell_damage * caster_level) / 100;
+    if (world_mode_active()) /* endless: the level curve, as creature spells' first blow */
+        max_damage = (HitPoints)wls_scaled(spell_damage, caster_level, endless_spell_damage_increase_on_exp);
     // Apply modifier.
     if (!player_is_neutral(caster_owner))
     {
@@ -696,6 +759,8 @@ long compute_creature_work_value(long base_param, long efficiency, CrtrExpLevel 
     if (efficiency > 1024)
         efficiency = 1024;
     long max_param = base_param + (game.conf.crtr_conf.exp.job_value_increase_on_exp * base_param * (long)exp_level) / 100;
+    if (world_mode_active()) /* endless: the level curve */
+        max_param = (long)wls_scaled(base_param, exp_level, game.conf.crtr_conf.exp.job_value_increase_on_exp);
     return (max_param * efficiency) / ROOM_EFFICIENCY_MAX;
 }
 
@@ -775,7 +840,8 @@ HitPoints calculate_correct_creature_max_health(const struct Thing *thing)
     }
     max_health = world_pentagram_max_health(thing, max_health); /* endless: the Pentagram */
     max_health = world_champion_max_health(thing, max_health); /* endless: the Keeper's Champion */
-    return world_misdeeds_regimen_stat(thing, 4, max_health); /* endless: Regimens */
+    max_health = world_misdeeds_regimen_stat(thing, 4, max_health); /* endless: Regimens */
+    return world_keepsake_stat(thing, WksS_Health, max_health); /* endless: Keepsakes */
 }
 
 long calculate_correct_creature_strength(const struct Thing *thing)
@@ -791,7 +857,8 @@ long calculate_correct_creature_strength(const struct Thing *thing)
         unsigned short modifier = dungeon->modifier.strength;
         max_param = (max_param * modifier) / 100;
     }
-    return world_misdeeds_regimen_stat(thing, 1, max_param); /* endless: Regimens */
+    /* endless: Regimens, Keepsakes */
+    return world_keepsake_stat(thing, WksS_Strength, world_misdeeds_regimen_stat(thing, 1, max_param));
 }
 
 long calculate_correct_creature_armour(const struct Thing *thing)
@@ -822,6 +889,7 @@ long calculate_correct_creature_armour(const struct Thing *thing)
         unsigned short modifier = dungeon->modifier.armour;
         max_param = (max_param * modifier) / 100;
     }
+    max_param = world_keepsake_stat(thing, WksS_Armour, max_param); /* endless: Keepsakes */
     // Value cannot exceed 255 with modifier.
     if (max_param >= 255)
         max_param = 255;
@@ -834,8 +902,8 @@ long calculate_correct_creature_defense(const struct Thing *thing)
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     long max_param = compute_creature_max_defense(crconf->defense, cctrl->exp_level);
     // TODO: Add a dungeon modifier.
-    /* endless: Regimens; a Champion's aura near (+2% each, 2026-12-12) */
-    return world_champion_stat(thing, world_misdeeds_regimen_stat(thing, 2, max_param), 255);
+    /* endless: Regimens; Keepsakes; a Champion's aura near (+2% each, 2026-12-12) */
+    return world_champion_stat(thing, world_keepsake_stat(thing, WksS_Defence, world_misdeeds_regimen_stat(thing, 2, max_param)), 255);
 }
 
 long calculate_correct_creature_dexterity(const struct Thing *thing)
@@ -844,8 +912,8 @@ long calculate_correct_creature_dexterity(const struct Thing *thing)
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     long max_param = compute_creature_max_dexterity(crconf->dexterity, cctrl->exp_level);
     // TODO: Add a dungeon modifier.
-    /* endless: Regimens; a Champion's aura near (+2% each, 2026-12-12) */
-    return world_champion_stat(thing, world_misdeeds_regimen_stat(thing, 3, max_param), 255);
+    /* endless: Regimens; Keepsakes; a Champion's aura near (+2% each, 2026-12-12) */
+    return world_champion_stat(thing, world_keepsake_stat(thing, WksS_Dexterity, world_misdeeds_regimen_stat(thing, 3, max_param)), 255);
 }
 
 long calculate_correct_creature_maxspeed(const struct Thing *thing)

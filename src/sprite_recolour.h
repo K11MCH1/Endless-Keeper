@@ -27,7 +27,7 @@ struct SpriteRecolour {
  *  table with other contents is registered again). Game thread; at most SPRITE_RECOLOURS_MAX tables. */
 void sprite_recolour_register(const unsigned char *remap, const unsigned char *src, const unsigned char *mask,
     const struct SpriteRecolour *rc);
-#define SPRITE_RECOLOURS_MAX 64
+#define SPRITE_RECOLOURS_MAX 128 /* (2026-12-15: 64 with the books, the splashes and the Sahuagin's skin was too few) */
 
 /** For the renderers' colour rows (any thread): when a registered table has these 256 bytes, its recoloured entries
  *  of `out_rgba` (256 x RGBA8) are written in true colour from the palette in use and true is returned. `pal6`: 768

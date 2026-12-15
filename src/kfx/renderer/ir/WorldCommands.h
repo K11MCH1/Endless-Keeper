@@ -244,6 +244,9 @@ struct WorldCommandBuffers
     // Endless Keeper (WATER_EFFECTS): [0] 1 when set, then two rows (x, y, 1) that turn a point's NDC into the
     // ground's position in texels (32 a subtile), from RendererSetWaterMap this frame
     float                       water_map[16] = {};   // (and a third row: x/w, y/w; Possession's perspective); [10..15] ICE_SHADER edges
+    // Endless Keeper (WATER_SHADER, the Sahuagin): [0] how many marks in the water below, then 8 x (x, y, z, w)
+    // (RendererSetWaterMarks; the shader's u_wm0..7)
+    float                       water_marks[33] = {};
     // Endless Keeper (CREATURE_MODELS): creatures drawn as their models, xf already in NDC
     std::vector<CreatureMeshDraw> mesh_cmds;
     // Endless Keeper (depth effects): some tiles this frame carry their world places (the dungeon view's columns)
@@ -261,6 +264,7 @@ struct WorldCommandBuffers
         tile_verts.clear();
         particle_verts.clear();
         water_map[0] = 0.0f;
+        water_marks[0] = 0.0f;
         depth_world = false;
         water_map[10] = 0.0f;
         vfog[0] = 0.0f;

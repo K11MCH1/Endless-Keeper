@@ -122,6 +122,8 @@ every run is new, every tunnel can lead somewhere, and your dungeon keeps growin
 | ⛧ | **The Pentagram** | Every player level gives an Ability Point to spend in the Pentagram, a full-screen web of 214 skills in 10 Foci, with keystones where you choose one of two. Enemy keepers learn it too. |
 | 💀 | **The Keeper panel** | Click your Soul Container for your Profile (level, statistics and your rank among the world's keepers), your Upgrades and the Social screen. |
 | 👑 | **The Keeper's Champion** | Pick one of your creatures as your Champion. It wears a crown every player can see, is stronger and strengthens your creatures near it, and the **K** key possesses it wherever it is. A fallen Champion is knocked out for a day, and until it wakes all your creatures deal half damage. |
+| 💎 | **Keepsakes** | Gems drop from raids, Sieges, heroes' hearts, cave Treasuries and enemy keepers, and your Imps carry them to a Treasury. Each grade of gem has its own colour. Hover over a Treasury and click its gem to open your **Inventory**. Lose every Treasury and you lose the gems in it. |
+| 🔮 | **Attunement** | A tab of the creature panel next to the Rap Sheet: slot gems into your creatures, one slot at first and one more every 5 levels, up to 4. A slotted gem stays for good. |
 | 📜 | **Misdeeds** | Every creature keeps a record of what it has done, shown on the Rap Sheet, a new tab of the creature panel. High-level creatures earn vices picked from what they did most, and can be renamed once. |
 | 🩸 | **Veterans matter** | A veteran speeds up the training of newcomers of its kind. When one falls, your imps can carry its body home to the Graveyard, and a veteran lost for good passes a vice on to the next creature of its kind. |
 
@@ -143,8 +145,11 @@ every run is new, every tunnel can lead somewhere, and your dungeon keeps growin
 
 | | Feature | What it means |
 |:-:|---|---|
-| 🧟 | **The Zombie** | A new creature with its own sprites and voice. More are on the [roadmap](roadmap/NEW-CREATURES.md). |
+| 🧟 | **The Zombie** | A new creature with its own sprites and voice. |
+| 🦇 | **The Vampire Lord** | His sword appears in his hand only in battle. He turns into a swarm of bats to reappear 6 slabs away, and when he dies he returns to his lair as bats. He doesn't appear in worlds yet. |
+| 🔱 | **The Sahuagin** | A water creature with a spear. Wild ones hide under the water and drag whatever steps over them under, then jump out to fight. More new creatures are on the [roadmap](roadmap/NEW-CREATURES.md). |
 | 😱 | **Intimidation** | Bile Demons and Dragons roar a battle cry that turns every enemy near them on themselves for a few seconds. |
+| ✨ | **Resurrection** | Monks raise a fallen ally if they reach its body within 10 seconds. It keeps its level, name, Vices, Past Lives and gems. |
 | ⛪ | **Consecrated Ground** | Monks cast a circle in which enemy creatures can't cast spells, and where the keeper can't cast, pick up, drop or slap. |
 | 🎭 | **Combat roles** | Creatures fight in roles: Close Combat, Ranged Combat, Tank and Support. Close Combat and Tanks fight by hand, Ranged Combat keeps its distance, and Support stands back to heal and cast Armour, Heal and Speed on its allies. You give each creature its role when you send it to a World Boss. The heroes of a Siege take roles too, and so do enemy keepers' creatures. |
 | 🌸 | **Past Lives** | Drop a level 30 creature in the Temple to have it reborn as a new creature. You choose which spell and Vice it keeps, and each past life adds a longer petal to its health flower. |
@@ -201,17 +206,16 @@ Arrived and still growing:
 
 - [Misdeeds](roadmap/MISDEEDS.md) · [Circles of Hell](roadmap/CIRCLES-OF-HELL.md) · [Amenity Mastery](roadmap/AMENITY-MASTERY.md) · [New Creatures](roadmap/NEW-CREATURES.md)
 - **Threats:** [Alarm Bells](roadmap/ALARM-BELLS.md) · [The Crusade Road](roadmap/THE-CRUSADE-ROAD.md) · [Consecrated Ground](roadmap/CONSECRATED-GROUND.md)
-- **The keeper:** [The Hand Grows](roadmap/THE-HAND-GROWS.md) · [The Keeper's Champion](roadmap/THE-KEEPERS-CHAMPION.md)
-- **Creatures:** [Contracts](roadmap/CONTRACTS.md) · [Virtues](roadmap/VIRTUES.md) · [Regimens](roadmap/REGIMENS.md) · [Lessons](roadmap/LESSONS.md) · [Deadly Pairs](roadmap/DEADLY-PAIRS.md) · [Deeper Vices](roadmap/DEEPER-VICES.md) · [Past Lives](roadmap/PAST-LIVES.md) · [Alumni](roadmap/ALUMNI.md)
+- **The keeper:** [The Hand Grows](roadmap/THE-HAND-GROWS.md) · [The Keeper's Champion](roadmap/THE-KEEPERS-CHAMPION.md) · [Attunement](roadmap/ATTUNEMENT.md)
+- **Creatures:** [Contracts](roadmap/CONTRACTS.md) · [Virtues](roadmap/VIRTUES.md) · [Regimens](roadmap/REGIMENS.md) · [Lessons](roadmap/LESSONS.md) · [Deadly Pairs](roadmap/DEADLY-PAIRS.md) · [Deeper Vices](roadmap/DEEPER-VICES.md) · [Past Lives](roadmap/PAST-LIVES.md) · [Alumni](roadmap/ALUMNI.md) · [Keepsakes](roadmap/KEEPSAKES.md)
 - **Survival:** [Seasons Below](roadmap/SEASONS-BELOW.md) · [Move the Heart](roadmap/MOVE-THE-HEART.md)
 - **The world:** [Set Pieces](roadmap/SET-PIECES.md)
 - **Playing together:** [World Bosses](roadmap/WORLD-BOSSES.md) · [Take Up the Sword](roadmap/TAKE-UP-THE-SWORD.md)
 
 Planned:
 
-- **The keeper:** [Attunement](roadmap/ATTUNEMENT.md)
 - **The dungeon:** [Heresies](roadmap/HERESIES.md) · [The Unholy Cookbook](roadmap/THE-UNHOLY-COOKBOOK.md) · [Rigging](roadmap/RIGGING.md) · [The False Heart](roadmap/THE-FALSE-HEART.md) · [The Storage Room](roadmap/THE-STORAGE-ROOM.md)
-- **Creatures:** [Foul Chemistry](roadmap/FOUL-CHEMISTRY.md) · [Keepsakes](roadmap/KEEPSAKES.md)
+- **Creatures:** [Foul Chemistry](roadmap/FOUL-CHEMISTRY.md)
 - **The world:** [The Five Provinces](roadmap/THE-FIVE-PROVINCES.md) · [Dead Dominions](roadmap/DEAD-DOMINIONS.md)
 - **Playing together:** [Hostage Pacts](roadmap/HOSTAGE-PACTS.md) · [The Auction House](roadmap/THE-AUCTION-HOUSE.md)
 

@@ -281,6 +281,12 @@ static int md_body_count = 0;
 static struct MdBlood md_blood[MD_BLOOD_MAX];
 /* the creature that is dying this moment (set by world_misdeeds_dying, used before its thing is gone) */
 static struct { uint16_t rec; uint16_t model; uint8_t owner, level; char name[24]; } md_dying;
+/* Resurrection (world_resurrect.c, 2026-12-15; the user, of a raised creature's Misdeeds and Past Lives: "They need to be
+   kept"): a dying creature's record is held, not lost, while a Monk may still raise its body; raised, the creature has
+   it again (its vices, its name, its past lives, a Champion's title); not raised, it is lost then as it would have been
+   at once. Not saved (nor are the Monks' 10 seconds): a record held when the world was saved is dropped by the load. */
+#define MD_HELD_MAX 32
+static struct { uint16_t rec; uint16_t model; uint8_t owner; char name[24]; } md_held[MD_HELD_MAX];
 #define MD_BODY_MAGIC 0x3142534Du /* "MSB1": the bodies and inheritances after the records */
 
 /* the creatures whose vice works on others, seen at their last sample */
@@ -2591,6 +2597,7 @@ void world_misdeeds_reset(void)
     md_body_count = 0;
     memset(md_blood, 0, sizeof(md_blood));
     memset(&md_dying, 0, sizeof(md_dying));
+    memset(md_held, 0, sizeof(md_held));
     memset(md_soul, 0, sizeof(md_soul));
     memset(md_vampire_read, 0, sizeof(md_vampire_read));
     memset(md_renown, 0, sizeof(md_renown));
@@ -2711,6 +2718,28 @@ TbBool world_misdeeds_load(const uint8_t *buf, size_t len)
                 }
             }
         }
+    }
+    {
+        /* (a record held for a Monk's Resurrection when the world was saved - its creature had died moments before:
+           dying, no body keeps it - is dropped; the Monks' 10 seconds are not saved: world_misdeeds_hold) */
+        int dropped = 0;
+        for (int i = 1; i <= md_top; i++)
+        {
+            struct MdRec *rec = &md_recs[i];
+            if (!rec->used || !flag_is_set(rec->flags, MdF_Dying) || flag_is_set(rec->flags, MdF_Frozen))
+                continue;
+            TbBool body = false;
+            for (int b = 0; (b < MD_BODY_MAX) && !body; b++)
+                body = (md_body[b].rec == (uint16_t)i);
+            if (!body)
+            {
+                rec->used = 0;
+                dropped++;
+            }
+        }
+        if (dropped > 0)
+            SYNCLOG("Misdeeds: %d record%s held for a Resurrection when the world was saved: dropped", dropped,
+                (dropped == 1) ? "" : "s");
     }
     /* Past Lives: the souls, after the records and (when there are any) the bodies */
     for (size_t at = recs_end; at + 4 + sizeof(md_soul) <= len; )
@@ -2938,6 +2967,9 @@ uint16_t world_misdeeds_corpse_begin(struct Thing *thing)
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if (creature_control_invalid(cctrl) || (cctrl->misdeed_id == 0) || (cctrl->misdeed_id != md_dying.rec))
         return 0;
+    if (world_apart_thing(thing))
+        return 0; /* (in the world apart, a World Boss's arena, no body waits a day (world_misdeeds_corpse_made): its
+                     record stays with the creature, held for a Monk's Resurrection or lost with it) */
     struct MdRec *rec = md_rec(cctrl->misdeed_id);
     if ((rec == NULL) || !flag_is_set(rec->flags, MdF_Dying) || (md_vice_count(rec) + ((rec->sin != 0) ? 2 : 0) < MD_BODY_VICES))
         return 0;
@@ -2985,6 +3017,103 @@ void world_misdeeds_corpse_made(struct Thing *deadtng, uint16_t id)
     char text[160];
     snprintf(text, sizeof(text), "%s has Unfinished Business: bring the body to your Graveyard within a day.", body->name);
     md_notice(body->owner, deadtng->mappos.x.val, deadtng->mappos.y.val, text);
+}
+
+static int md_held_of(uint16_t id)
+{
+    for (int i = 0; (i < MD_HELD_MAX) && (id != 0); i++)
+        if (md_held[i].rec == id)
+            return i;
+    return -1;
+}
+
+static int md_held_free(void)
+{
+    for (int i = 0; i < MD_HELD_MAX; i++)
+        if (md_held[i].rec == 0)
+            return i;
+    return -1;
+}
+
+uint16_t world_misdeeds_hold(struct Thing *thing)
+{
+    struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+    if (creature_control_invalid(cctrl) || (cctrl->misdeed_id == 0) || (cctrl->misdeed_id != md_dying.rec))
+        return 0;
+    struct MdRec *rec = md_rec(cctrl->misdeed_id);
+    const int k = md_held_free();
+    if ((rec == NULL) || !flag_is_set(rec->flags, MdF_Dying) || (k < 0))
+        return 0; /* (32 held already: this one is lost now, as without the Monks) */
+    const uint16_t id = cctrl->misdeed_id;
+    md_held[k].rec = id;
+    md_held[k].owner = md_dying.owner;
+    md_held[k].model = md_dying.model;
+    memcpy(md_held[k].name, md_dying.name, sizeof(md_held[k].name));
+    md_dying.rec = 0;
+    cctrl->misdeed_id = 0; /* (its deletion leaves the record be) */
+    return id;
+}
+
+uint16_t world_misdeeds_hold_body(struct Thing *deadtng)
+{
+    struct MdBody *body = md_body_of(deadtng);
+    const int k = md_held_free();
+    if ((body == NULL) || (k < 0) || (md_rec(body->rec) == NULL))
+        return 0;
+    const uint16_t id = body->rec;
+    md_held[k].rec = id;
+    md_held[k].owner = body->owner;
+    md_held[k].model = body->model;
+    memcpy(md_held[k].name, body->name, sizeof(md_held[k].name));
+    md_body_drop(body); /* (no longer Unfinished Business: a Monk raises it) */
+    return id;
+}
+
+void world_misdeeds_release(uint16_t id)
+{
+    const int k = md_held_of(id);
+    if (k < 0)
+        return;
+    struct MdRec *rec = md_rec(id);
+    if (rec != NULL)
+    {
+        SYNCLOG("Misdeeds: %s (%s) of player %d was not raised: lost for good", md_held[k].name,
+            creature_code_name(md_held[k].model), (int)md_held[k].owner);
+        md_lost(rec, md_held[k].owner, md_held[k].model, md_held[k].name);
+    }
+    memset(&md_held[k], 0, sizeof(md_held[k]));
+}
+
+void world_misdeeds_raised(struct Thing *thing, uint16_t id)
+{
+    const int k = md_held_of(id);
+    if (k < 0)
+        return;
+    memset(&md_held[k], 0, sizeof(md_held[k]));
+    struct MdRec *rec = md_rec(id);
+    struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+    if ((rec == NULL) || creature_control_invalid(cctrl))
+        return;
+    world_misdeeds_on_delete(cctrl); /* (a record the new thing got meanwhile) */
+    cctrl->misdeed_id = id;
+    rec->flags &= ~(MdF_Dying | MdF_Frozen | MdF_HasLast | MdF_InFight | MdF_Down);
+    rec->speed_bits = 0;
+    rec->sin_speed = 0;
+    SYNCLOG("Misdeeds: %s index %d of player %d is raised with its record %d (%d vices, %d past lives)", thing_model_name(thing),
+        (int)thing->index, (int)thing->owner, (int)id, md_vice_count(rec), (int)rec->past_lives);
+}
+
+int world_misdeeds_test_past_lives(struct Thing *thing, int lives)
+{
+    struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+    if (!thing_exists(thing) || (thing->class_id != TCls_Creature) || creature_control_invalid(cctrl) || (md_top == 0))
+        return -1;
+    struct MdRec *rec = md_rec(cctrl->misdeed_id);
+    if (rec == NULL)
+        return -1;
+    if (lives >= 0)
+        rec->past_lives = (uint8_t)min(lives, 255);
+    return (int)rec->past_lives;
 }
 
 TbBool world_misdeeds_body_keep(const struct Thing *deadtng)
@@ -3576,6 +3705,8 @@ static int md_mark_box[MD_VICE_SLOTS][4];
 /* The sheet drawn last is the creature window's (world_creature_window.c), not the panel's page: its buttons draw
    themselves as the window's stone buttons. */
 static TbBool md_window = false;
+/* The creature window's tabs (2026-12-15, Rap Sheet / Attunement): under them the sheet has no heading of its own */
+static TbBool md_tabbed = false;
 
 static struct Thing *md_panel_thing(void)
 {
@@ -4216,7 +4347,8 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     md_pick_lesson = 0;
 
     /* --- the record --- */
-    y += mw_heading(sh, y, "RAP SHEET");
+    if (!md_tabbed)
+        y += mw_heading(sh, y, "RAP SHEET"); /* (under the creature window's tabs: the tab is its heading) */
     {
         const long served = max(world_day_number() - (long)rec->joined_day, 0L);
         snprintf(text, sizeof(text), "Joined day %d, served %ld days", (int)rec->joined_day, served);
@@ -4480,8 +4612,8 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     return end;
 }
 
-/** The creature window's Rap Sheet, in the box (x, y, w, h); upp is the window's scale. */
-void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
+/** The creature window's sheet with no place for its buttons yet (they hide till it is drawn). */
+static void md_window_clear(int upp)
 {
     md_window = true;
     md_window_upp = upp;
@@ -4494,6 +4626,22 @@ void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
     md_sheet_over = 0;
     for (int i = 0; i < MD_VICE_SLOTS; i++)
         md_mark_box[i][2] = 0;
+}
+
+void world_misdeeds_window_tabbed(TbBool tabbed)
+{
+    md_tabbed = tabbed;
+}
+
+void world_misdeeds_window_hide(int upp)
+{
+    md_window_clear(upp); /* (the Attunement tab is shown: the sheet's buttons hide with it) */
+}
+
+/** The creature window's Rap Sheet, in the box (x, y, w, h); upp is the window's scale. */
+void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
+{
+    md_window_clear(upp);
     if (!world_mode_active())
         return;
     const struct Thing *thing = md_panel_thing();
@@ -4514,7 +4662,7 @@ void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
         sh->draw = true;
         sh->body = max(MW_FULL, least);
         md_window_cap = MW_B4(MW_CAP4);
-        const int y1 = y + mw_heading(sh, y, "RAP SHEET");
+        const int y1 = md_tabbed ? y : y + mw_heading(sh, y, "RAP SHEET");
         mw_text(sh, y1, WwI_Dim, md_view_waiting(thing) ? "Loading..." : "No record: a clean sheet.");
         return;
     }

@@ -72,6 +72,7 @@
 #include "net_game.h"
 #include "creature_states.h"
 #include "creature_groups.h"
+#include "creature_submerge.h"
 #include "thing_navigate.h"
 #include "map_blocks.h"
 #include "slab_data.h"
@@ -148,17 +149,22 @@ struct WildBiome {
 #define WILD_ZOMBIES {"ZOMBIE", 100, 4, 6}
 #define WILD_BASE WILD_ZOMBIES, {"SKELETON", 100, 4, 4}, {"BUG", 95, 4, 4}
 #define WILD_FLIES {"FLY", 100, 2, 4}
+/* The Sahuagin (the user, 2026-12-15: "a water creature. They will only be found in flooded areas or near water. Some
+ * may spawn in water"): packs on water, more of them in the Flooded Grottos; two in three of a pack come already
+ * under water (creature_submerge.c). A mod's creature: without the mod the entry is skipped. */
+#define WILD_SAHUAGIN {"SAHUAGIN", 60, 2, 4}
+#define WILD_SAHUAGIN_SUNK_ONE_IN 3   /* one in three of a pack stands on the water, the others wait under it */
 static const struct WildBiome wild_biomes[WG_V6_BIOMES] = { /* version 7's provinces: world_biome_parent */
-    {{{WILD_BASE}, {WILD_FLIES}}},                                                         /* Earthen Caverns */
-    {{{WILD_BASE}, {WILD_FLIES}}},                                                         /* Rocky Depths */
-    {{{WILD_BASE, {"HELL_HOUND", 10, 1, 2}}, {WILD_FLIES}}},                               /* Volcanic Rifts */
-    {{{WILD_BASE}, {{"FLY", 150, 2, 4}, {"TENTACLE", 10, 1, 1}}}},                         /* Flooded Grottos */
+    {{{WILD_BASE}, {WILD_FLIES, WILD_SAHUAGIN}}},                                                         /* Earthen Caverns */
+    {{{WILD_BASE}, {WILD_FLIES, WILD_SAHUAGIN}}},                                                         /* Rocky Depths */
+    {{{WILD_BASE, {"HELL_HOUND", 10, 1, 2}}, {WILD_FLIES, WILD_SAHUAGIN}}},                               /* Volcanic Rifts */
+    {{{WILD_BASE}, {{"FLY", 150, 2, 4}, {"TENTACLE", 10, 1, 1}, {"SAHUAGIN", 120, 3, 5}}}},                         /* Flooded Grottos */
     {{{{"SKELETON", 180, 4, 4}, WILD_ZOMBIES, {"BUG", 95, 4, 4}, {"GHOST", 10, 1, 1}},
-      {WILD_FLIES}}},                                                                      /* Frozen Hollows */
+      {WILD_FLIES, WILD_SAHUAGIN}}},                                                                      /* Frozen Hollows */
     {{{{"BUG", 175, 4, 4}, WILD_ZOMBIES, {"SKELETON", 100, 4, 4}},
-      {WILD_FLIES}}},                                                                      /* Sandstone Wastes */
-    {{{WILD_BASE}, {WILD_FLIES}}},                                                         /* Crystal Caverns */
-    {{{WILD_BASE, {"GHOST", 10, 1, 1}}, {WILD_FLIES}}},                                    /* Ancient Ruins */
+      {WILD_FLIES, WILD_SAHUAGIN}}},                                                                      /* Sandstone Wastes */
+    {{{WILD_BASE}, {WILD_FLIES, WILD_SAHUAGIN}}},                                                         /* Crystal Caverns */
+    {{{WILD_BASE, {"GHOST", 10, 1, 1}}, {WILD_FLIES, WILD_SAHUAGIN}}},                                    /* Ancient Ruins */
 };
 
 /** The weight of a list entry: none for an empty entry or a creature kind that is not loaded. */
@@ -565,6 +571,9 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
             struct Thing *thing = wild_spawn(rng, (ThingModel)model, x, y, lv);
             if (!thing_is_invalid(thing))
             {
+                /* the Sahuagin: most of a pack waits under the water (creature_submerge.c) */
+                if (creature_submerge_model(model) && (wild_rand(rng, WILD_SAHUAGIN_SUNK_ONE_IN) != 0))
+                    creature_submerge_begin(thing, true);
                 spent += world_threat_power((ThingModel)model, lv);
                 counts[ground]++;
                 if (made < 16)

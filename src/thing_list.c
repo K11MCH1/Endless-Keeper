@@ -46,6 +46,8 @@
 #include "config_creature.h"
 #include "config_terrain.h"
 #include "config_magic.h"
+#include "creature_batform.h"
+#include "creature_submerge.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
 #include "room_data.h"
@@ -1358,6 +1360,7 @@ void update_things(void)
     optimised_lights = 0;
     total_lights = 0;
     do_lights = game.lish.light_enabled;
+    creature_batform_turn();        /* endless: the swarms of bats left where a creature died (creature_batform.c) */
 
     KFX_C_PLOT("Creatures", game.thing_lists[TngList_Creatures].count);
     TSP_EMIT_TURN();
@@ -3944,6 +3947,10 @@ TbBool thing_is_shootable(const struct Thing *thing, PlayerNumber shot_owner, Hi
             return false;
         if (world_truce_no_touch(thing, shot_owner))
             return false; /* endless: a truce between keepers who are not allied (friendly fire off) */
+        if (creature_in_bat_form(thing))
+            return false; /* endless: a swarm of bats is not hit (creature_batform.c) */
+        if (creature_submerge_untouchable(thing))
+            return false; /* endless: under water, dragging or dragged (creature_submerge.c) */
         // Armour spell may prevent from hitting
         if ((hit_targets & HitTF_ArmourAffctdCreatrs) == 0) {
             if (creature_under_spell_effect(thing, CSAfF_Armour))

@@ -26,6 +26,7 @@
 #include "world_creature_window.h"
 #include "world_keeper_panel.h"
 #include "world_level_window.h"
+#include "world_inventory.h"
 #include "world_side_panel.h"
 #include "world_game_menu.h"
 #include "world_pentagram_screen.h"
@@ -107,6 +108,8 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
     world_pentagram_screen_draw(); /* endless: the Pentagram's screen over everything */
     if (!pentagram)
         world_level_window_draw_last(); /* endless: Rooms & Spells To Level, the same (its slots are the Pentagram's) */
+    if (!pentagram)
+        world_inventory_draw(); /* endless: the Keepsakes Inventory (a Treasury's gem; the Library's slots) */
     world_level_book_draw(); /* endless: the spellbook over the Library the Hand is on, under the Hand */
     world_hand_draw_hover(); /* endless: the open Hand over the Soul Container's picture and the book */
     draw_power_hand();

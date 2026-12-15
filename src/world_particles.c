@@ -22,10 +22,12 @@
 #include "slab_data.h"
 #include "thing_data.h"
 #include "thing_list.h"
+#include "creature_weapon.h"
+#include "world_keepsake.h"
 #include "kfx/renderer/RendererManager.h"
 #include "post_inc.h"
 
-enum ParticleKind { PK_Ember = 0, PK_Dust, PK_Spark };
+enum ParticleKind { PK_Ember = 0, PK_Dust, PK_Spark, PK_Mote, PK_GemMote };
 
 struct Particle {
     double x, y;         /* map coordinates (doubles: endless worlds' coordinates are far too big for floats) */
@@ -218,7 +220,65 @@ static void emit_round(long cx_slb, long cy_slb, long reach, float dt, int cap, 
         }
 }
 
-static void emit_sparks(double cx, double cy, double reach, int cap, float rate, TbBool watch)
+/* Summoned weapon (creature_weapon.c, the Vampire Lord's sword): while the weapon forms in the hand, red motes
+ * gather from round the hand into it; while it fades, they drift up off the blade. The flow rises and falls with
+ * the animation (a bell over its length) and each mote swells in and eases out, so nothing pops. */
+static void emit_weapon_motes(const struct Thing *thing, float dt, int cap, float rate)
+{
+    float prog = 0.0f;
+    const int which = creature_weapon_change_shown(thing, &prog);
+    if ((which == 0) || (dt <= 0.0f))
+        return;
+    if (flag_is_set(thing->rendering_flags, TRF_Invisible))
+        return;     /* not drawn (a swarm of bats, creature_batform.c): no hand for the motes to gather round */
+    const float bell = sinf(prog * 3.14159f);
+    float want = 46.0f * rate * bell * dt + frand();   /* about 46 a second at the peak on Medium */
+    const float size = (float)thing->clipbox_size_z;
+    const float ang = (float)thing->move_angle_xy * (6.2832f / 2048.0f);
+    const float fx = sinf(ang), fy = -cosf(ang);         /* the way it faces */
+    const float rx = cosf(ang), ry = sinf(ang);          /* its right */
+    /* the sword hand: forward and to the right of the body, at half the sprite's height. The sprite is an upright
+     * picture while real heights are foreshortened by the view from above (measured 2026-12-14: a point at half the
+     * box's height was drawn at a fifth of the sprite's), so the height is nearly twice what the box says (0.9 of the box for half the sprite). */
+    const double hx = (double)thing->mappos.x.val + (double)((fx * 0.48f + rx * 0.20f) * size);
+    const double hy = (double)thing->mappos.y.val + (double)((fy * 0.48f + ry * 0.20f) * size);
+    const float hz = (float)thing->mappos.z.val + size * 0.90f;
+    for (; want >= 1.0f; want -= 1.0f)
+    {
+        struct Particle *p = wp_new(cap, PK_Mote);
+        if (p == NULL)
+            break;
+        p->life = frange(0.38f, 0.62f);
+        p->size = frange(30.0f, 52.0f);
+        p->r = 1.0f;
+        p->g = frange(0.05f, 0.16f);
+        p->b = frange(0.02f, 0.07f);
+        if (which == 1)
+        {
+            /* forming: starts on a shell round the hand and ends in it */
+            const float a = frange(0.0f, 6.2832f), el = frange(-0.9f, 1.1f), rad = size * frange(0.30f, 0.55f);
+            const float ox = cosf(a) * cosf(el) * rad, oy = sinf(a) * cosf(el) * rad, oz = sinf(el) * rad * 2.0f;
+            p->x = hx + ox;
+            p->y = hy + oy;
+            p->z = hz + oz;
+            p->vx = -ox / p->life;
+            p->vy = -oy / p->life;
+            p->vz = -oz / p->life;
+        } else
+        {
+            /* fading: leaves a point along the blade and drifts up and a little outwards */
+            const float along = frange(0.0f, 0.62f) * size;
+            p->x = hx + (double)(fx * along) + frange(-12.0f, 12.0f);
+            p->y = hy + (double)(fy * along) + frange(-12.0f, 12.0f);
+            p->z = hz + frange(-10.0f, 20.0f);
+            p->vx = frange(-70.0f, 70.0f);
+            p->vy = frange(-70.0f, 70.0f);
+            p->vz = frange(160.0f, 360.0f);
+        }
+    }
+}
+
+static void emit_sparks(double cx, double cy, double reach, int cap, float rate, TbBool watch, float dt)
 {
     const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
     long i = slist->index;
@@ -236,6 +296,7 @@ static void emit_sparks(double cx, double cy, double reach, int cap, float rate,
         if ((fabs(tx - cx) > reach) || (fabs(ty - cy) > reach))
             continue;
         const int32_t health = (int32_t)thing->health;
+        emit_weapon_motes(thing, dt, cap, rate);
         dbg_crtr++;
         if (crtr_seen[idx] + 1 == wp_frame)
             dbg_seen++;
@@ -275,6 +336,73 @@ static void emit_sparks(double cx, double cy, double reach, int cap, float rate,
     }
 }
 
+/* Keepsakes diamonds (2026-12-14, user: "they need a 'glow' particle"): motes in the gem's colour drift up round it,
+ * swelling in and fading out (never popping); about 2.2 a second each at PARTICLES=MEDIUM */
+static void emit_keepsake_motes(double cx, double cy, double reach, float dt, int cap, float rate)
+{
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Object);
+    long i = slist->index;
+    long guard = 0;
+    const float hover = (float)world_keepsake_hover();
+    while ((i > 0) && (guard++ < THINGS_COUNT))
+    {
+        struct Thing *thing = thing_get(i);
+        if (thing_is_invalid(thing))
+            break;
+        i = thing->next_of_class;
+        const int colour = world_keepsake_diamond_colour(thing);
+        if (colour < 0)
+            continue;
+        {
+            /* KFX_KEEPSAKE_DEBUG: every 2 s each diamond this machine holds, and when it was last drawn */
+            static int dbg = -1;
+            static TbClockMSec dbg_next = 0;
+            if (dbg < 0)
+                dbg = (getenv("KFX_KEEPSAKE_DEBUG") != NULL) ? 1 : 0;
+            if (dbg && (LbTimerClock() >= dbg_next))
+            {
+                if (guard > 0)
+                    SYNCLOG("Keepsakes: held diamond %d colour %d model %d flags 0x%x drawclass %d sprite %d z %d "
+                            "last drawn %lu (now %lu) mapblk next %d", (int)thing->index, colour, (int)thing->model,
+                            (unsigned)thing->rendering_flags, (int)thing->draw_class, (int)thing->anim_sprite,
+                            (int)thing->mappos.z.val, (unsigned long)thing->last_turn_drawn,
+                            (unsigned long)get_gameturn(), (int)thing->next_on_mapblk);
+                if (colour == 7)
+                    dbg_next = LbTimerClock() + 2000;
+            }
+        }
+        const double tx = (double)thing->mappos.x.val, ty = (double)thing->mappos.y.val;
+        if ((fabs(tx - cx) > reach) || (fabs(ty - cy) > reach))
+            continue;
+        float want = 2.2f * rate * dt;
+        while (want > 0.0f)
+        {
+            if (frand() < want)
+            {
+                struct Particle *p = wp_new(cap, PK_GemMote);
+                if (p == NULL)
+                    return;
+                const float a = frange(0.0f, 6.2832f), d = frange(70.0f, 150.0f);
+                p->x = tx + cosf(a) * d;
+                p->y = ty + sinf(a) * d;
+                p->z = (float)thing->mappos.z.val + hover + frange(-90.0f, 50.0f);
+                p->vx = cosf(a) * frange(5.0f, 25.0f);
+                p->vy = sinf(a) * frange(5.0f, 25.0f);
+                p->vz = frange(45.0f, 95.0f);
+                p->life = frange(1.6f, 2.6f);
+                p->size = frange(26.0f, 46.0f);
+                float c[3];
+                world_keepsake_glow_rgb(colour, c);
+                const float w = frange(0.15f, 0.45f);   /* some motes paler: a glint of white */
+                p->r = c[0] + (1.0f - c[0]) * w;
+                p->g = c[1] + (1.0f - c[1]) * w;
+                p->b = c[2] + (1.0f - c[2]) * w;
+            }
+            want -= 1.0f;
+        }
+    }
+}
+
 static void move_particles(float dt)
 {
     int out = 0;
@@ -291,10 +419,17 @@ static void move_particles(float dt)
             p.vx += sinf(p.age * 5.0f + p.seed * 20.0f) * 60.0f * dt;
             p.vy += cosf(p.age * 4.3f + p.seed * 13.0f) * 60.0f * dt;
             break;
+        case PK_GemMote:
+            p.vx += sinf(p.age * 2.1f + p.seed * 17.0f) * 18.0f * dt;
+            p.vy += cosf(p.age * 1.7f + p.seed * 11.0f) * 18.0f * dt;
+            p.vz *= expf(-0.4f * dt);
+            break;
         case PK_Dust:
             p.vx *= expf(-1.8f * dt);
             p.vy *= expf(-1.8f * dt);
             p.vz = p.vz * expf(-1.8f * dt) - 90.0f * dt;
+            break;
+        case PK_Mote:   /* steady: a gathering mote arrives at the hand as it ends */
             break;
         default: /* spark */
             p.vz -= 2600.0f * dt;
@@ -347,12 +482,31 @@ static void hand_to_renderer(void)
             px *= (0.55f + 0.45f * grow) * (1.0f - 0.4f * t);
             break;
         }
+        case PK_GemMote:
+        {
+            /* swells in over 0.6 s, fades over its last 60%, a slow shallow twinkle */
+            const float in = wp_smooth(p->age / 0.6f);
+            const float out = wp_smooth((1.0f - t) / 0.6f);
+            const float tw = 0.85f + 0.15f * sinf(p->age * 4.0f + p->seed * 30.0f);
+            a = 0.75f * in * out * tw;
+            px *= 0.6f + 0.4f * in;
+            break;
+        }
         case PK_Dust:
             /* (2026-12-05: thickens over 0.35 s instead of 0.12 s; dark puffs drifting over lava popped in) */
             a = 0.6f * (1.0f - t) * wp_smooth(p->age / 0.35f);
             px *= 1.0f + 0.8f * t;
             additive = 0;
             break;
+        case PK_Mote:
+        {
+            /* swells in over its first 0.14 s, eases out over its last third, twinkles a little */
+            const float grow = wp_smooth(p->age / 0.14f);
+            const float fade = wp_smooth((1.0f - t) * 3.0f);
+            a = grow * fade * (0.85f + 0.15f * sinf(p->age * 9.0f + p->seed * 40.0f));
+            px *= (0.5f + 0.5f * grow) * (0.6f + 0.4f * fade);
+            break;
+        }
         default:
             a = 1.0f - t;
             break;
@@ -392,7 +546,8 @@ void world_particles_iso(const struct Camera *cam, long view_cells)
     if (reach > 48) reach = 48;
     emit_round((long)cx / (STL_PER_SLB * COORD_PER_STL), (long)cy / (STL_PER_SLB * COORD_PER_STL), reach, dt, cap,
                rate, watch && (dt > 0.0f));
-    emit_sparks(cx, cy, (double)(reach * STL_PER_SLB * COORD_PER_STL), cap, rate, watch && (dt > 0.0f));
+    emit_sparks(cx, cy, (double)(reach * STL_PER_SLB * COORD_PER_STL), cap, rate, watch && (dt > 0.0f), dt);
+    emit_keepsake_motes(cx, cy, (double)(reach * STL_PER_SLB * COORD_PER_STL), dt, cap, rate);
     {
         /* KFX_PARTICLES_DEBUG=2: a dust puff and a burst of sparks at the view's middle every second */
         static TbClockMSec next_demo = 0;

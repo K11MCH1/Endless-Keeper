@@ -32,6 +32,14 @@ int world_intimidate_combat_turn(struct Thing *fighter, struct Thing *enemy);
 int world_intimidate_possible(struct Thing *creatng, struct Thing **enmtng);
 /** check_for_better_combat: true while a taunted creature fights its taunter (it looks for no better fight). */
 TbBool world_intimidate_holds(const struct Thing *fighter);
+/** (2026-12-15) The hate list (Threat): an enemy creature's damage to a creature (thing_shots.c). */
+void world_intimidate_hurt(struct Thing *victim, const struct Thing *attacker, long damage);
+/** A Keepsake's Hate: the blow puts its striker on top of the victim's hate list and holds the victim on it. */
+void world_intimidate_hate(struct Thing *victim, struct Thing *by);
+/** The top of a creature's hate list (NULL: none) and how much it has hurt it. */
+struct Thing *world_intimidate_hated(const struct Thing *victim, long *amount);
+/** Fighters turned by their hate lists so far (the rule tests). */
+int world_intimidate_hate_turns(void);
 /** The creature whose Intimidation holds the victim, while it lasts (else NULL). */
 struct Thing *world_intimidate_taunter(const struct Thing *victim);
 

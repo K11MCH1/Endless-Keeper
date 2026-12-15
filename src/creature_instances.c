@@ -33,6 +33,7 @@
 #include "thing_shots.h"
 #include "thing_navigate.h"
 #include "creature_control.h"
+#include "creature_batform.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
 #include "config_creature.h"
@@ -68,6 +69,7 @@
 #include "world_siege_roles.h"
 #include "world_game_rules.h"
 #include "world_consecrate.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -142,6 +144,7 @@ const struct NamedCommand creature_instances_validate_func_type[] = {
     {"validate_target_non_idle",                                11},
     {"validate_target_takes_gas_damage",                        12},
     {"validate_target_requires_cleansing",                      13},
+    {"validate_target_benefits_from_bat_form",                  14},
     {NULL, 0},
 };
 
@@ -160,6 +163,7 @@ Creature_Validate_Func creature_instances_validate_func_list[] = {
     validate_target_non_idle,
     validate_target_takes_gas_damage,
     validate_target_requires_cleansing,
+    validate_target_benefits_from_bat_form,
     NULL,
 };
 
@@ -550,6 +554,7 @@ long instf_creature_fire_shot(struct Thing *creatng, int32_t *param)
     thing_fire_shot(creatng, target, *param, 1, hittype);
     // Start cooldown after shot is fired
     cctrl->instance_use_turn[cctrl->instance_id] = get_gameturn();
+    world_keepsake_instance_used(creatng, cctrl->instance_id); /* endless: a Keepsake's daily spell */
     return 0;
 }
 
@@ -572,6 +577,7 @@ long instf_creature_cast_spell(struct Thing *creatng, int32_t *param)
     }
     // Start cooldown after spell effect activates
     cctrl->instance_use_turn[cctrl->instance_id] = get_gameturn();
+    world_keepsake_instance_used(creatng, cctrl->instance_id); /* endless: a Keepsake's daily spell */
     if (world_boss_support_cast(creatng, cctrl->targtng_idx, spl_idx))
         return 0; // endless: a World Boss Support's Armour, Heal or Speed lands on its ally directly (2026-11-30)
     if (world_siege_role_cast(creatng, cctrl->targtng_idx, spl_idx))

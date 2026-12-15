@@ -122,8 +122,33 @@ int world_intimidate_casts(int *last_caster, GameTurn *last_turn)
     return win_casts;
 }
 
+/* (2026-12-15) The hate list (Threat), the user with the Keepsakes' Hate: "The creature/hero having dealt the most
+   damage to the opposing team will be the target of his attacks and spells. At first, enemies attacks are directed to
+   the first one they saw, but as soon as they have been dealt damage by a creature/hero, the enemy may redirect their
+   attack to the one at the top of their hate list." Each creature remembers the four enemies that hurt it most (their
+   damage halves every 10 seconds); once a second a fighter turns on the top of its list when that one has hurt it more
+   than the one it fights, and holds to it 5 seconds (the Intimidation hold: no rubber band). Hate's blow (a Keepsake)
+   puts its striker on top and holds the enemy on it 4 seconds. The world's machine only; a World Boss and a possessed
+   creature keep their own ways. */
+#define WHL_N 4
+#define WHL_DECAY_TURNS 200   /* the hate halves every 10 seconds */
+#define WHL_CHECK_TURNS 20    /* a fighter looks at its list once a second */
+#define WHL_HOLD 100          /* turning on the top of its list: 5 seconds */
+#define WHL_TAUNT 80          /* Hate's draw: 4 seconds */
+struct WinHate {             /* by the hated-at creature's thing index */
+    int32_t my_born;
+    uint32_t decayed;        /* when its list last halved */
+    uint16_t by[WHL_N];
+    int32_t by_born[WHL_N];
+    uint16_t amount[WHL_N];
+};
+static struct WinHate win_hate[THINGS_COUNT];
+static int win_hate_turns = 0;  /* (the rule tests: fighters turned by their lists) */
+
 void world_intimidate_reset(void)
 {
+    memset(win_hate, 0, sizeof(win_hate));
+    win_hate_turns = 0;
     memset(win_hold, 0, sizeof(win_hold));
     memset(win_caster, 0, sizeof(win_caster));
     memset(win_glow, 0, sizeof(win_glow));
@@ -250,7 +275,8 @@ static void win_cast(struct Thing *caster, long dist)
     if ((crsound != NULL) && (crsound->count > 0))
     {
         const long n = SOUND_RANDOM(crsound->count);
-        thing_play_sample(caster, creature_sound_unified_id(crsound, n), NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
+        thing_play_sample(caster, creature_sound_unified_id(crsound, n), (SoundPitch)creature_voice_pitch(caster, CrSnd_Fight), 0, 3,
+            0, 2, FULL_LOUDNESS);
     }
     netstate_event_intimidate(caster);
     world_intimidate_show(caster->index, caster->owner, caster->mappos.x.val, caster->mappos.y.val, caster->mappos.z.val);
@@ -275,6 +301,147 @@ static int win_turn_on(struct Thing *fighter, struct Thing *by)
     if (at <= AttckT_Unset)
         return 0;
     return change_current_combat(fighter, by, at) ? 1 : -1;
+}
+
+static struct WinHate *whl_get(const struct Thing *victim, TbBool make)
+{
+    if ((victim->index <= 0) || (victim->index >= THINGS_COUNT))
+        return NULL;
+    struct WinHate *h = &win_hate[victim->index];
+    if (h->my_born != (int32_t)victim->creation_turn)
+    {
+        if (!make)
+            return NULL;
+        memset(h, 0, sizeof(*h));
+        h->my_born = (int32_t)victim->creation_turn;
+        h->decayed = game.play_gameturn;
+    }
+    const uint32_t periods = (game.play_gameturn - h->decayed) / WHL_DECAY_TURNS;
+    if (periods > 0)
+    {
+        for (int k = 0; k < WHL_N; k++)
+            h->amount[k] = (periods >= 16) ? 0 : (uint16_t)(h->amount[k] >> periods);
+        h->decayed += periods * WHL_DECAY_TURNS;
+    }
+    return h;
+}
+
+/** The attacker's place in the list (-1: not in it). */
+static int whl_find(const struct WinHate *h, const struct Thing *attacker)
+{
+    for (int k = 0; k < WHL_N; k++)
+        if ((h->by[k] == attacker->index) && (h->by_born[k] == (int32_t)attacker->creation_turn) && (h->amount[k] > 0))
+            return k;
+    return -1;
+}
+
+static int whl_place(struct WinHate *h, const struct Thing *attacker)
+{
+    int at = whl_find(h, attacker);
+    if (at >= 0)
+        return at;
+    at = 0;
+    for (int k = 1; k < WHL_N; k++)
+        if (h->amount[k] < h->amount[at])
+            at = k;
+    h->by[at] = attacker->index;
+    h->by_born[at] = (int32_t)attacker->creation_turn;
+    h->amount[at] = 0;
+    return at;
+}
+
+void world_intimidate_hurt(struct Thing *victim, const struct Thing *attacker, long damage)
+{
+    if (!win_runs_world() || (damage <= 0) || !thing_is_creature(victim) || !thing_is_creature(attacker) ||
+        !players_are_enemies(victim->owner, attacker->owner))
+        return;
+    struct WinHate *h = whl_get(victim, true);
+    if (h == NULL)
+        return;
+    const int at = whl_place(h, attacker);
+    h->amount[at] = (uint16_t)min(65535L, (long)h->amount[at] + damage);
+}
+
+void world_intimidate_hate(struct Thing *victim, struct Thing *by)
+{
+    if (!win_runs_world() || !thing_is_creature(victim) || !thing_is_creature(by) || !win_standing(by) ||
+        !players_are_enemies(victim->owner, by->owner) || (world_boss_corpse_size(victim) > 0))
+        return;
+    struct WinHate *h = whl_get(victim, true);
+    if (h == NULL)
+        return;
+    uint16_t top = 0;
+    for (int k = 0; k < WHL_N; k++)
+        top = max(top, h->amount[k]);
+    const int at = whl_place(h, by);
+    h->amount[at] = (uint16_t)min(65535, (int)top + 1); /* the top of its list */
+    struct WinHold *w = &win_hold[victim->index];
+    const TbBool same = (w->by == by->index) && (w->my_born == (int32_t)victim->creation_turn) &&
+        (w->by_born == (int32_t)by->creation_turn) && (w->until > game.play_gameturn);
+    if (!same && (world_intimidate_taunter(victim) != NULL))
+        return; /* (a Tank's roar holds it already: that stands) */
+    w->my_born = (int32_t)victim->creation_turn;
+    w->by_born = (int32_t)by->creation_turn;
+    w->by = by->index;
+    w->until = max(same ? w->until : 0, game.play_gameturn + WHL_TAUNT);
+    w->next_try = 0;
+}
+
+struct Thing *world_intimidate_hated(const struct Thing *victim, long *amount)
+{
+    if (!thing_is_creature(victim))
+        return NULL;
+    struct WinHate *h = whl_get(victim, false);
+    if (h == NULL)
+        return NULL;
+    struct Thing *best = NULL;
+    long best_amount = 0;
+    for (int k = 0; k < WHL_N; k++)
+    {
+        if (h->amount[k] <= best_amount)
+            continue;
+        struct Thing *t = thing_get(h->by[k]);
+        if (!win_standing(t) || ((int32_t)t->creation_turn != h->by_born[k]) || !players_are_enemies(t->owner, victim->owner))
+            continue;
+        best = t;
+        best_amount = h->amount[k];
+    }
+    if (amount != NULL)
+        *amount = best_amount;
+    return best;
+}
+
+int world_intimidate_hate_turns(void)
+{
+    return win_hate_turns;
+}
+
+/** Once a second a fighter not held by a roar turns on the top of its hate list, when that one has hurt it more than
+ *  the one it fights. */
+static int whl_turn(struct Thing *fighter, struct Thing *enemy)
+{
+    if (((game.play_gameturn + fighter->index) % WHL_CHECK_TURNS) != 0)
+        return 0;
+    if (((fighter->alloc_flags & TAlF_IsControlled) != 0) || (world_boss_corpse_size(fighter) > 0))
+        return 0;
+    long top_amount = 0;
+    struct Thing *top = world_intimidate_hated(fighter, &top_amount);
+    if ((top == NULL) || (top->index == enemy->index))
+        return 0;
+    struct WinHate *h = whl_get(fighter, false);
+    const int at = (h != NULL) ? whl_find(h, enemy) : -1;
+    if ((at >= 0) && (h->amount[at] >= top_amount))
+        return 0;
+    struct WinHold *w = &win_hold[fighter->index];
+    w->my_born = (int32_t)fighter->creation_turn;
+    w->by_born = (int32_t)top->creation_turn;
+    w->by = top->index;
+    w->until = game.play_gameturn + WHL_HOLD;
+    w->next_try = 0;
+    const int turned = win_turn_on(fighter, top);
+    if (turned > 0)
+        win_hate_turns++;
+    return turned;
 }
 
 int world_intimidate_combat_turn(struct Thing *fighter, struct Thing *enemy)
@@ -302,7 +469,9 @@ int world_intimidate_combat_turn(struct Thing *fighter, struct Thing *enemy)
     if ((dist <= WIN_REACH) && win_may_cast(fighter) && players_are_enemies(fighter->owner, enemy->owner))
         win_cast(fighter, dist);
     struct Thing *by = world_intimidate_taunter(fighter);
-    if ((by == NULL) || (by->index == enemy->index))
+    if (by == NULL)
+        return whl_turn(fighter, enemy); /* (no roar holds it: its hate list may turn it) */
+    if (by->index == enemy->index)
         return 0;
     return win_turn_on(fighter, by);
 }

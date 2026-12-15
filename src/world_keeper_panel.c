@@ -93,6 +93,7 @@
 #include "world_champion.h"
 #include "creature_control.h"
 #include "thing_creature.h"
+#include "world_inventory.h"
 #include "post_inc.h"
 
 /* The window in design units. Two layouts: wide (the profile card beside the record) and stacked (the record under
@@ -917,18 +918,33 @@ static int kp_wrap(struct UiCanvas *c, int font, float px, float x, float y, flo
     return lines;
 }
 
+void world_window_gem_diamond(struct UiCanvas *c, float cx, float cy, float r, TbBool flat, TbBool lit, TbBool shut)
+{
+    const int counts[1] = {4};
+    if (lit && !flat)
+    {
+        /* (lit: a soft gold glow round it) */
+        for (int i = 3; i >= 1; i--)
+        {
+            const float g = r + max(1.0f, r * 0.06f) * (float)i;
+            const float o2[8] = {cx, cy - g, cx + g, cy, cx, cy + g, cx - g, cy};
+            ui_fill_path(c, o2, counts, 1, UIC(255, 200, 110, 34));
+        }
+    }
+    const float o[8] = {cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy};
+    ui_fill_path(c, o, counts, 1, lit ? UM_GOLD_HI : shut ? UIC(120, 94, 54, 150) : flat ? UM_GOLD : UIC(222, 178, 88, 200));
+    const float k = r - max(2.0f, r * 0.12f);
+    const float i[8] = {cx, cy - k, cx + k, cy, cx, cy + k, cx - k, cy};
+    ui_fill_path(c, i, counts, 1, shut ? UIC(14, 10, 8, 230) : UIC(20, 13, 10, 240));
+    const float g = k * 0.35f;
+    const float s[8] = {cx, cy - g, cx + g, cy, cx, cy + g, cx - g, cy};
+    ui_fill_path(c, s, counts, 1, lit ? UIC(130, 94, 50, 220) : shut ? UIC(44, 32, 22, 190) : UIC(80, 58, 36, 200));
+}
+
 /** A diamond slot (the Champion's gear, a later feature): gold rim, dark well. */
 static void kp_ch_diamond(struct UiCanvas *c, float cx, float cy, float r, TbBool flat)
 {
-    const int counts[1] = {4};
-    const float o[8] = {cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy};
-    ui_fill_path(c, o, counts, 1, flat ? UM_GOLD : UIC(222, 178, 88, 200));
-    const float k = r - max(2.0f, r * 0.12f);
-    const float i[8] = {cx, cy - k, cx + k, cy, cx, cy + k, cx - k, cy};
-    ui_fill_path(c, i, counts, 1, UIC(20, 13, 10, 240));
-    const float g = k * 0.35f;
-    const float s[8] = {cx, cy - g, cx + g, cy, cx, cy + g, cx - g, cy};
-    ui_fill_path(c, s, counts, 1, UIC(80, 58, 36, 200));
+    world_window_gem_diamond(c, cx, cy, r, flat, false, false);
 }
 
 /** The Champion page: its card (portrait, name, level with the keeper's levels on top, its bar), the choice, the
@@ -2341,6 +2357,12 @@ TbBool world_windows_escape(void)
         world_level_window_close();
         return true;
     }
+    if (world_inventory_open())
+    {
+        if (!world_inventory_cancel()) /* (the Sort list or Destroy's question first) */
+            world_inventory_close(); /* (the Keepsakes Inventory, 2026-12-15) */
+        return true;
+    }
     return false;
 }
 
@@ -2355,7 +2377,7 @@ TbBool world_hand_hover_local(void)
     if (user_state_invalid(ustate) || (ustate->work_state != PSt_CtrlDungeon) || !power_hand_is_empty(get_my_player()))
         return false;
     if (gameplay_cursor_is_over_gui() || world_keeper_panel_open() || world_level_window_open() || menu_is_active(GMnu_CREATURE_WINDOW) ||
-        world_social_screen_open() || world_pentagram_screen_open())
+        world_social_screen_open() || world_pentagram_screen_open() || world_inventory_open())
         return false;
     return world_level_book_hovered() || kp_container_hovered();
 }

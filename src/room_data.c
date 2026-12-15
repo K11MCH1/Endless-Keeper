@@ -60,6 +60,7 @@
 #include "world_progress.h"
 #include "world_migrate.h"
 #include "world_stream.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -3951,6 +3952,7 @@ long claim_enemy_room(struct Room *room, struct Thing *claimtng)
     room = merge_adjacent_rooms_of_same_kind(room);
     do_room_recalculation(room);
     output_room_takeover_message(room, oldowner, claimtng->owner);
+    world_keepsake_room_taken(room, oldowner, claimtng->owner); /* endless: a keeper's last Treasury takes its Keepsakes */
     return 1;
 }
 
@@ -3984,6 +3986,7 @@ long take_over_room(struct Room* room, PlayerNumber newowner)
         event_create_event_or_update_nearby_existing_event(ccor_x, ccor_y, EvKind_RoomLost, oldowner, room->kind);
         room = merge_adjacent_rooms_of_same_kind(room);
         do_room_recalculation(room);
+        world_keepsake_room_taken(room, oldowner, newowner); /* endless: a keeper's last Treasury takes its Keepsakes */
         return 1;
     }
     else

@@ -36,6 +36,7 @@
 #include "game_legacy.h"
 #include "world_misdeeds.h"
 #include "world_caretaker.h"
+#include "world_keepsake.h"
 #include "net_state.h"
 #include "post_inc.h"
 
@@ -121,6 +122,7 @@ struct CreatureControl *allocate_free_control_structure(void)
 void delete_control_structure(struct CreatureControl *cctrl)
 {
     world_misdeeds_on_delete(cctrl); /* endless: its Misdeeds record goes with it */
+    world_keepsake_on_delete(cctrl); /* endless: the Keepsakes it wears too (unless frozen or held for a Monk) */
     memset(cctrl, 0, sizeof(struct CreatureControl));
 }
 
@@ -286,6 +288,34 @@ void stop_creature_sound(struct Thing *thing, long snd_idx)
     }
 }
 
+/* [model][sound]: index 0 the whole voice's (the Pitch line's first value), the others a sound's own (its name and
+ * value after it); 0 = not set */
+static unsigned short creature_voice_pitch_pct[CREATURE_TYPES_MAX][CrSnd_VoicePitch];
+
+void creature_voice_pitch_set(long model, long snd_idx, int percent)
+{
+    if ((model < 0) || (model >= CREATURE_TYPES_MAX) || (snd_idx < 0) || (snd_idx >= CrSnd_VoicePitch))
+        return;
+    if ((snd_idx == 0) && (percent == 0))
+    {
+        memset(creature_voice_pitch_pct[model], 0, sizeof(creature_voice_pitch_pct[model]));
+        return;
+    }
+    creature_voice_pitch_pct[model][snd_idx] = (unsigned short)max(0, min(400, percent));
+}
+
+long creature_voice_pitch(const struct Thing *thing, long snd_idx)
+{
+    if (thing_is_invalid(thing) || ((thing->class_id != TCls_Creature) && (thing->class_id != TCls_DeadCreature)) ||
+        (snd_idx == CrSnd_Foot) || (snd_idx == CrSnd_Piss) || (snd_idx <= 0) || (snd_idx >= CrSnd_VoicePitch))
+        return NORMAL_PITCH;
+    if ((thing->model < 0) || (thing->model >= CREATURE_TYPES_MAX))
+        return NORMAL_PITCH;
+    const unsigned short pct = creature_voice_pitch_pct[thing->model][snd_idx] ? creature_voice_pitch_pct[thing->model][snd_idx]
+        : creature_voice_pitch_pct[thing->model][0];
+    return pct ? ((long)NORMAL_PITCH * pct / 100) : NORMAL_PITCH;
+}
+
 void play_creature_sound(struct Thing *thing, long snd_idx, long priority, long use_flags)
 {
     SYNCDBG(8,"Starting");
@@ -312,10 +342,11 @@ void play_creature_sound(struct Thing *thing, long snd_idx, long priority, long 
     SYNCDBG(18,"Playing sample %d (sound type %ld, index %d) for creature %d",
             sample_idx, snd_idx, crsound->index, thing->model);
 
+    const SoundPitch pitch = (SoundPitch)creature_voice_pitch(thing, snd_idx);
     if ( use_flags ) {
-        thing_play_sample(thing, sample_idx, NORMAL_PITCH, 0, 3, 8, priority, FULL_LOUDNESS);
+        thing_play_sample(thing, sample_idx, pitch, 0, 3, 8, priority, FULL_LOUDNESS);
     } else {
-        thing_play_sample(thing, sample_idx, NORMAL_PITCH, 0, 3, 0, priority, FULL_LOUDNESS);
+        thing_play_sample(thing, sample_idx, pitch, 0, 3, 0, priority, FULL_LOUDNESS);
     }
 }
 
@@ -360,7 +391,7 @@ void play_creature_sound_and_create_sound_thing(struct Thing *thing, long snd_id
     struct Thing* efftng = create_effect(&thing->mappos, TngEff_Dummy, thing->owner);
     if (!thing_is_invalid(efftng)) {
         thing_play_sample(efftng, (SoundSmplTblID)(crsound->index < 0 ? crsound->index - i : crsound->index + i),
-            NORMAL_PITCH, 0, 3, 0, sound_priority, FULL_LOUDNESS);
+            (SoundPitch)creature_voice_pitch(thing, snd_idx), 0, 3, 0, sound_priority, FULL_LOUDNESS);
     }
 }
 

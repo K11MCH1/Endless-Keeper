@@ -231,6 +231,50 @@ struct WorldMdNote {
 };
 
 #define WCH_EXTRA_MAX 16 /* the Keeper's Champion: Champions turned from enemies (world_champion.c) */
+/* (2026-12-15) Keepsakes: one slot of a keeper's Inventory (world_keepsake.c; the panel: world_inventory.c) */
+#define WKS_SLOTS 40
+struct WorldKeepsakeGem {
+    uint32_t id;        /* 0: an empty slot; else the keeper's own count of the gems it has found (the order found) */
+    uint8_t grade;      /* 1-7 Grade I-VII (White, Blue, Green, Yellow, Orange, Red, Purple), 8 Cursed (Black) */
+    uint8_t flags;      /* WKSF_* */
+    uint8_t stat[2];    /* enum WksStat (0: none) */
+    uint8_t val[2];     /* each stat's value: flat, or percent (bit k of pct) */
+    uint8_t pct;
+    uint8_t passive;    /* enum WksPassive (0: none) */
+    uint8_t pval;       /* the passive's value */
+    uint8_t spell;      /* enum WksSpell: a daily spell (Grade II on; 0: none) */
+    uint16_t found_day; /* the world day it was found */
+    uint16_t holder;    /* (unused: a worn gem lies in its wearer's set, struct WorldKeepsakeSet) */
+};
+/* (2026-12-15, Grade II) the gems a creature wears (its Attunement): one set a creature, by its control's keepsake_set
+   (1-based). A gem slotted is never taken out again; the set goes when its creature dies (held for a Monk's 10 s) */
+#define WKS_WORN_SLOTS 4
+#define WKS_SETS 1024
+struct WorldKeepsakeSet {
+    uint16_t thing;      /* the wearer's thing index (0: frozen in a chunk's record, or held for a Monk) */
+    uint8_t owner;       /* its keeper when last seen */
+    uint8_t flags;       /* WKSS_* (0: a free set) */
+    int32_t born;        /* the wearer's creation turn */
+    uint16_t key;        /* counts the set's uses: a frozen record's number is checked by it */
+    uint8_t lent;        /* bit s (enum WksSpell): that spell is lent to the creature now (its ability made available) */
+    uint8_t spare;
+    uint8_t uses[WKS_WORN_SLOTS];     /* a gem's daily spell: casts used on use_day */
+    uint16_t use_day[WKS_WORN_SLOTS];
+    struct WorldKeepsakeGem gem[WKS_WORN_SLOTS]; /* id 0: an empty slot */
+};
+/* (2026-12-15) Monks' Resurrection (world_resurrect.c): an orb on its way to a corpse (map coordinates; the turns it
+   left and arrives; caster/target thing indexes; 0 arrive: an empty place) and a risen creature's white shine */
+#define WRES_ORBS 16
+#define WRES_SHINES 16
+struct WorldResOrb {
+    uint16_t caster, target;
+    int32_t sx, sy, sz, tx, ty, tz;
+    uint32_t start, arrive;
+};
+struct WorldResShine {
+    uint16_t thing;
+    uint32_t start;
+};
 
 struct Game {
     LevelNumber continue_level_number;
@@ -536,6 +580,17 @@ struct Game {
      *  over from another keeper, and that creature (written by the server: a joined player's sheet shows it too). */
     char world_defector_line[PLAYERS_MAX][48];
     uint16_t world_defector_line_thing[PLAYERS_MAX];
+    /** Keepsakes (2026-12-15, world_keepsake.c): each keeper's Inventory (40 slots) and its count of gems found. Kept by
+     *  the world's machine (its own save, "KSK1"); here so that every keeper's game shows its own Inventory. */
+    struct WorldKeepsakeGem world_keepsakes[PLAYERS_MAX][WKS_SLOTS];
+    uint32_t world_keepsake_found[PLAYERS_MAX];
+    /** ... and the gems creatures wear (Attunement, 2026-12-15): a creature's set by its control's keepsake_set; streamed
+     *  so that a joined keeper's creature window shows them. Saved in the same extra ("KSK2"). */
+    struct WorldKeepsakeSet world_keepsake_sets[WKS_SETS];
+    /** Monks' Resurrection (2026-12-15, world_resurrect.c): the orbs in flight and the risen's white shine, for every
+     *  machine to draw (the world's machine keeps them). */
+    struct WorldResOrb world_res_orbs[WRES_ORBS];
+    struct WorldResShine world_res_shine[WRES_SHINES];
     /** The wind shots' lists of the creatures they pushed (thing_data.h; they were in every thing). wind_nodes_used:
      *  the highest node ever handed out; wind_free_head: the chain of nodes given back (0: none). All zero is empty. */
     struct WindNode wind_nodes[WIND_NODES_COUNT];

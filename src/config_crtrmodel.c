@@ -19,6 +19,7 @@
 #include "kfx_memory.h"
 #include "pre_inc.h"
 #include "config_crtrmodel.h"
+#include "creature_submerge.h"
 #include "globals.h"
 #include "game_merge.h"
 #include "game_legacy.h"
@@ -143,6 +144,9 @@ const struct NamedCommand creatmodel_properties_commands[] = {
   {"WEAK_HEALING",      42},
   {"FLAMMABLE",         43},
   {"PACK_FIGHTER",      44},
+  {"SUMMONED_WEAPON",   45},
+  {"BATTLE_STANCE",     46},
+  {"SUBMERGE",          47},
   {NULL,                 0},
   };
 
@@ -255,6 +259,7 @@ const struct NamedCommand creatmodel_sounds_commands[] = {
   {"FOOT",                 CrSnd_Foot},
   {"FIGHT",                CrSnd_Fight},
   {"PISS",                 CrSnd_Piss},
+  {"PITCH",                CrSnd_VoicePitch},
   {NULL,                   0},
   };
 
@@ -624,6 +629,7 @@ TbBool parse_creaturemodel_attributes_blocks(long crtr_model,char *buf,long len,
           crconf->can_see_invisible = false;
           crconf->can_go_locked_doors = false;
           crconf->model_flags = 0;
+          creature_submerge_set_model(crtr_model, false);
           while (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
           {
             k = get_id(creatmodel_properties_commands, word_buf);
@@ -800,6 +806,18 @@ TbBool parse_creaturemodel_attributes_blocks(long crtr_model,char *buf,long len,
                 break;
             case 44: // PACK_FIGHTER
                 crconf->model_flags |= CMF_PackFighter;
+                n++;
+                break;
+            case 45: // SUMMONED_WEAPON
+                crconf->model_flags |= CMF_SummonedWeapon;
+                n++;
+                break;
+            case 46: // BATTLE_STANCE
+                crconf->model_flags |= CMF_BattleStance;
+                n++;
+                break;
+            case 47: // SUBMERGE (kept beside the model flags, which are full: creature_submerge.c)
+                creature_submerge_set_model(crtr_model, true);
                 n++;
                 break;
             default:
@@ -2434,6 +2452,8 @@ TbBool parse_creaturemodel_sounds_blocks(long crtr_model,char *buf,long len,cons
             WARNMSG("Block [%s] not found in %s file.", block_name, config_textname);
         return false;
     }
+    if ((flags & CnfLd_AcceptPartial) == 0)
+        creature_voice_pitch_set(crtr_model, 0, 0); /* (a kind's whole block read again: as recorded unless it says) */
 #define COMMAND_TEXT(cmd_num) get_conf_parameter_text(creatmodel_sounds_commands,cmd_num)
     while (pos<len)
     {
@@ -2802,6 +2822,30 @@ TbBool parse_creaturemodel_sounds_blocks(long crtr_model,char *buf,long len,cons
                         }
                     }
                     n++;
+                }
+            }
+            if (n < 1)
+            {
+              CONFWRNLOG("Incorrect value of \"%s\" parameter in [%s] block of %s file.",
+                  COMMAND_TEXT(cmd_num), block_name, config_textname);
+            }
+            break;
+        case CrSnd_VoicePitch: /* endless: the voice's pitch in percent (creature_voice_pitch) */
+            /* "Pitch = 135" the whole voice; "Pitch = 135 Hit 150 Die 150": those sounds their own */
+            if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
+            {
+                creature_voice_pitch_set(crtr_model, 0, atoi(word_buf));
+                n++;
+                while (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
+                {
+                    const long snd = get_id(creatmodel_sounds_commands, word_buf);
+                    if ((snd <= 0) || (snd >= CrSnd_VoicePitch) ||
+                        (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) <= 0))
+                    {
+                        n = 0;
+                        break;
+                    }
+                    creature_voice_pitch_set(crtr_model, snd, atoi(word_buf));
                 }
             }
             if (n < 1)

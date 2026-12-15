@@ -167,6 +167,10 @@ short get_player_colored_button_sprite_idx(const short base_icon_idx,const Playe
     else
     {
         color_idx = world_display_colour(plyr_idx);
+        /* endless worlds: a keeper not met yet is shown as nobody's, and the health flower has no neutral entry (its
+           creatures showed the level with no flower: 2026-12-14); white, the grey look, as get_player_colored_icon_idx */
+        if ((color_idx == get_player_color_idx(PLAYER_NEUTRAL)) && !world_player_met(plyr_idx))
+            color_idx = 4; /* white */
     }
 
     return get_player_colored_idx(base_icon_idx,color_idx + 1,button_sprite_eq);

@@ -3,6 +3,7 @@
 #include "kfx/renderer/opengl/GLUIRenderer.h"
 #include "kfx/renderer/opengl/GLWorldViewRenderer.h"
 #include "bflib_sprite.h"
+#include "bflib_vidraw.h" // lbSpriteReMapPtr
 #include "engine_render.h"  // resolve_keepersprite_cursor_geometry()
 #include "kfx/renderer/SpriteScale.h"
 #include "kfx/renderer/PointerPicture.h"
@@ -138,7 +139,8 @@ void GLCursorLayer::SubmitKeeperHandSprite(short x, short y, unsigned short kspr
 
     m_world->BeginCursorCapture();
     m_world->SubmitKeeperSprite(&sprite_scale, data, src_w, src_h, src_h,
-                                (unsigned int)draw_flags, nullptr, draw_idx);
+                                (unsigned int)draw_flags, (draw_flags & Lb_SPRITE_REMAP) ? lbSpriteReMapPtr : nullptr,
+                                draw_idx); /* (endless: a held creature's colour remap, the Sahuagin's skin) */
     m_world->EndCursorCapture();
 }
 

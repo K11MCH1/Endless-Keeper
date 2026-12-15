@@ -61,6 +61,8 @@
 #include "world_rivals.h"
 #include "world_workshop.h"
 #include "world_progress.h"
+#include "world_keepsake.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1920,6 +1922,13 @@ TbBool thing_can_be_picked_to_place_in_player_room_of_role(const struct Thing* t
 {
     if (thing_is_object(thing))
     {
+        if (world_keepsake_gem_grade(thing) > 0)
+        {
+            /* endless: a Keepsakes gem goes to a Treasury, while the keeper's Inventory has room (world_keepsake.c) */
+            if (!world_keepsake_room_item(thing, rrole) || !world_keepsake_wanted(plyr_idx)) {
+                return false;
+            }
+        } else
         if (!object_is_room_inventory(thing, rrole)) {
             return false;
         }
@@ -2285,6 +2294,43 @@ int add_unclaimed_dead_bodies_to_imp_stack(struct Dungeon *dungeon, int max_task
     }
     SYNCDBG(8,"Done, added %d tasks",(int)(max_tasks-remain_num));
     return (max_tasks-remain_num);
+}
+
+/** Endless (2026-12-15): Keepsakes gems lying on the keeper's ground are carried to a Treasury (world_keepsake.c),
+ *  through the spellbooks' task and states. */
+static int add_unclaimed_keepsakes_to_imp_stack(struct Dungeon *dungeon, int max_tasks)
+{
+    if (!dungeon_has_room_of_role(dungeon, RoRoF_GoldStorage) || !world_keepsake_wanted(dungeon->owner))
+        return 0;
+    int remain_num = max_tasks;
+    unsigned long k = 0;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Object);
+    long i = slist->index;
+    while (i > 0)
+    {
+        struct Thing *thing = thing_get(i);
+        if (thing_is_invalid(thing))
+            break;
+        i = thing->next_of_class;
+        if ((dungeon->digger_stack_length >= DIGGER_TASK_MAX_COUNT) || (remain_num <= 0))
+            break;
+        if ((world_keepsake_gem_grade(thing) > 0) &&
+            thing_can_be_picked_to_place_in_player_room_of_role(thing, dungeon->owner, RoRoF_GoldStorage, TngFRPickF_Default) &&
+            creature_can_pickup_library_object_at_subtile_owner(dungeon->owner, thing->mappos.x.stl.num, thing->mappos.y.stl.num))
+        {
+            const SubtlCodedCoords stl_num = get_subtile_number(thing->mappos.x.stl.num, thing->mappos.y.stl.num);
+            if (!add_to_dungeon_imp_stack_using_pos(stl_num, DigTsk_PicksUpSpellBook, dungeon))
+                break;
+            remain_num--;
+        }
+        k++;
+        if (k > slist->count)
+        {
+            ERRORLOG("Infinite loop detected when sweeping things list");
+            break;
+        }
+    }
+    return max_tasks - remain_num;
 }
 
 int add_unclaimed_spells_to_imp_stack(struct Dungeon *dungeon, int max_tasks)
@@ -2829,6 +2875,11 @@ struct Thing* check_place_to_pickup_gold(struct Thing* thing, MapSubtlCoord stl_
     return INVALID_THING;
 }
 
+TbBool creature_can_pickup_library_object_at_subtile_owner(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+{
+    return (slabmap_owner(get_slabmap_for_subtile(stl_x, stl_y)) == plyr_idx);
+}
+
 TbBool creature_can_pickup_library_object_at_subtile(struct Thing* spdigtng, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
     struct SlabMap* slb = get_slabmap_for_subtile(stl_x, stl_y);
@@ -2853,7 +2904,8 @@ struct Thing *check_place_to_pickup_spell(struct Thing *spdigtng, MapSubtlCoord 
         return INVALID_THING;
     }
     unsigned long k = 0;
-    while (!thing_can_be_picked_to_place_in_player_room_of_role(rettng, spdigtng->owner, RoRoF_PowersStorage, TngFRPickF_Default))
+    /* (endless: a Keepsakes gem's room is a Treasury) */
+    while (!thing_can_be_picked_to_place_in_player_room_of_role(rettng, spdigtng->owner, world_keepsake_storage_role(rettng), TngFRPickF_Default))
     {
         rettng = thing_get(rettng->next_on_mapblk);
         if (thing_is_invalid(rettng))
@@ -3237,6 +3289,8 @@ static TbBool imp_stack_update__impl2(struct Thing *creatng)
     { KFX_C_ZONE_BEGIN(z_st3, "Imp stack: add_unclaimed_unconscious_bodies_to_imp_stack"); add_unclaimed_unconscious_bodies_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/4 - 1); KFX_C_ZONE_END(z_st3); }
     { KFX_C_ZONE_BEGIN(z_st4, "Imp stack: add_unclaimed_dead_bodies_to_imp_stack"); add_unclaimed_dead_bodies_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/4 - 1); KFX_C_ZONE_END(z_st4); }
     { KFX_C_ZONE_BEGIN(z_st5, "Imp stack: add_unclaimed_spells_to_imp_stack"); add_unclaimed_spells_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/4 - 1); KFX_C_ZONE_END(z_st5); }
+    if (world_mode_active())
+        add_unclaimed_keepsakes_to_imp_stack(dungeon, 8); /* endless: Keepsakes gems to a Treasury */
     { KFX_C_ZONE_BEGIN(z_st6, "Imp stack: add_empty_traps_to_imp_stack"); add_empty_traps_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/6); KFX_C_ZONE_END(z_st6); }
     world_workshop_add_door_tasks(dungeon, DIGGER_TASK_MAX_COUNT/6); /* endless: door boxes to door plans */
     { KFX_C_ZONE_BEGIN(z_st7, "Imp stack: add_pretty_and_convert_to_imp_stack"); add_pretty_and_convert_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/64); KFX_C_ZONE_END(z_st7); }
@@ -3528,7 +3582,8 @@ long check_out_worker_pickup_spellbook(struct Thing *thing, struct DiggerStack *
     MapSubtlCoord stl_y;
     stl_x = stl_num_decode_x(dstack->stl_num);
     stl_y = stl_num_decode_y(dstack->stl_num);
-    if (!player_has_room_of_role(thing->owner, RoRoF_PowersStorage)) {
+    /* endless: the task may be a Keepsakes gem's, for a Treasury (world_keepsake.c): no Library needed for it */
+    if (!player_has_room_of_role(thing->owner, RoRoF_PowersStorage) && !player_has_room_of_role(thing->owner, RoRoF_GoldStorage)) {
         return 0;
     }
     struct Thing *sectng;
@@ -3538,15 +3593,22 @@ long check_out_worker_pickup_spellbook(struct Thing *thing, struct DiggerStack *
         dstack->task_type = DigTsk_None;
         return -1;
     }
+    const RoomRole sec_role = world_keepsake_storage_role(sectng);
+    if (!player_has_room_of_role(thing->owner, sec_role)) {
+        return 0;
+    }
     if (imp_will_soon_be_working_at_excluding(thing, stl_x, stl_y))
     {
         return 0;
     }
     struct Room *room;
-    room = find_nearest_room_of_role_for_thing_with_spare_item_capacity(thing, thing->owner, RoRoF_PowersStorage, NavRtF_Default);
+    if (sec_role == RoRoF_GoldStorage)
+        room = find_nearest_room_of_role_for_thing(thing, thing->owner, RoRoF_GoldStorage, NavRtF_Default); /* (gold or not) */
+    else
+        room = find_nearest_room_of_role_for_thing_with_spare_item_capacity(thing, thing->owner, RoRoF_PowersStorage, NavRtF_Default);
     if (room_is_invalid(room))
     {
-        update_cannot_find_room_of_role_wth_spare_capacity_event(thing->owner, thing, RoRoF_PowersStorage);
+        update_cannot_find_room_of_role_wth_spare_capacity_event(thing->owner, thing, sec_role);
         dstack->task_type = DigTsk_None;
         return -1;
     }

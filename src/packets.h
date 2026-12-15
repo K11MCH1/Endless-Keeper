@@ -217,6 +217,7 @@ enum TbPacketAction {
         PckA_WorldPentagramLearn, /* endless world: Pentagram points (8 node numbers, a byte each, in par1 and par2; 255 none) */
         PckA_WorldPentagramReset, /* endless world: Reset Tree (world_pentagram.c) */
         PckA_WorldReaperSummon,   /* endless world: the Heart's Reaper summoned at subtile (par1, par2) (world_reaper.c) */
+        PckA_WorldKeepsake,       /* endless world: the Inventory's Keepsakes (world_keepsake.c: a slot mask in par1 and par2's low byte, what in its top byte) */
 };
 
 /** Packet flags for non-action player operation. **/

@@ -15,6 +15,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_ruletest.h"
+#include "thing_stats.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -27,6 +28,7 @@
 #include "config_terrain.h"
 #include "config_trapdoor.h"
 #include "config_crtrstates.h"
+#include "config_objects.h"
 #include "creature_control.h"
 #include "creature_jobs.h"
 #include "creature_states.h"
@@ -67,9 +69,22 @@
 #include "world_game_rules.h"
 #include "world_progress.h"
 #include "world_threat.h"
+#include "creature_weapon.h"
+#include "creature_batform.h"
+#include "creature_submerge.h"
+#include "creature_instances.h"
 #include "world_intimidate.h"
 #include "world_wild.h"
 #include "world_workshop.h"
+#include "world_keepsake.h"
+#include "spdigger_stack.h"
+#include "creature_instances.h"
+#include "config_magic.h"
+#include "room_list.h"
+#include "world_resurrect.h"
+#include "world_torture.h"
+#include "creature_states_hero.h"
+#include "room_util.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -2420,6 +2435,14 @@ static void rt_siegeroles_server(void)
         SYNCLOG("Rule test: %d of the Siege's heroes set down on %d slabs of player %d's floor round its heart; %d (not its"
             " Healers) hurt to 40%% of their health", placed, nfloor, (int)h, hurt);
     }
+    /* the Heart stays whole while the fight is watched: the roles are looked at, not the Heart (with the level curve,
+       2026-12-14, the heroes' spells hit harder and the Heart fell about 300 turns after they were set down by it) */
+    if (rl.hurt && !rl.watched)
+    {
+        struct Thing *heartng = get_player_soul_container(h);
+        if (thing_exists(heartng))
+            heartng->health = get_object_model_stats(heartng->model)->health;
+    }
     struct WorldSiegeRoleStats st;
     world_siege_roles_stats(&st);
     const TbBool enough = (st.casts[0] > 0) && (st.casts[1] + st.casts[2] + st.casts[3] > 0) &&
@@ -3187,6 +3210,1976 @@ static void rt_pastlives_server(void)
     }
 }
 
+/******************************************************************************/
+/* "curve" (2026-12-14, the user: "Rebalance creature level scaling"): the level curve (thing_stats.c) and what follows
+   it. Up to level 10 the stock straight line; then each level adds no more than the one before, joining without a jump;
+   about 10x at level 50 and 14x at level 100 with the shipped creature.cfg; creature health, strength and spell damage
+   on it; the Workshop's and Lightning Strike's level multipliers rise from 1x. Prints the table (levels 1, 10, 20, 50,
+   100) to the log: run_rules.ps1 -Only curve. */
+
+static void rt_curve_line(int lvl, int g, int gs)
+{
+    const long m = world_level_scale_permille(lvl - 1, g), line = 100 + (long)g * (lvl - 1);
+    const long sm = world_level_scale_permille(lvl - 1, gs);
+    const long old = 100 + (long)game.conf.crtr_conf.exp.spell_damage_increase_on_exp * (lvl - 1);
+    SYNCLOG("Level curve: level %3d: health/strength %2ld.%03ldx (straight line %2ld.%02ldx), creature spells %2ld.%03ldx "
+        "(stock %ld.%02ldx)", lvl, m / 1000, m % 1000, line / 100, line % 100, sm / 1000, sm % 1000, old / 100, old % 100);
+}
+
+static void rt_curve_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || ((long)game.play_gameturn != 300))
+        return;
+    const int g = (int)game.conf.crtr_conf.exp.health_increase_on_exp, gs = (int)endless_spell_damage_increase_on_exp;
+    SYNCLOG("Level curve: health %d%%, strength %d%%, creature spells %d%% a level; falloff %d levels past 10", g,
+        (int)game.conf.crtr_conf.exp.strength_increase_on_exp, gs, (int)endless_level_curve_falloff);
+    static const int shown[] = {1, 10, 20, 50, 100};
+    for (size_t i = 0; i < sizeof(shown) / sizeof(shown[0]); i++)
+        rt_curve_line(shown[i], g, gs);
+    TbBool stock = true;
+    for (int l = 0; l < CREATURE_MAX_LEVEL; l++)
+        stock = stock && (world_level_scale_permille(l, g) == 1000 + 10 * g * l);
+    rt_check("stock_to_10", stock, "levels 1 to 10 %s the stock line (level 10: %d)", stock ? "follow" : "DO NOT follow",
+        (int)world_level_scale_permille(CREATURE_MAX_LEVEL - 1, g));
+    const int step9 = world_level_scale_permille(CREATURE_MAX_LEVEL - 1, g) - world_level_scale_permille(CREATURE_MAX_LEVEL - 2, g);
+    const int step10 = world_level_scale_permille(CREATURE_MAX_LEVEL, g) - world_level_scale_permille(CREATURE_MAX_LEVEL - 1, g);
+    rt_check("smooth_join", (step10 <= step9) && (step10 * 100 >= step9 * 85), "level 10 adds %d, level 11 adds %d (thousandths)",
+        step9, step10);
+    TbBool falls = true;
+    int worst = 0, prev = step9;
+    for (int l = CREATURE_MAX_LEVEL; l < CREATURE_MAX_LEVEL_LIMIT; l++)
+    {
+        const int step = world_level_scale_permille(l, g) - world_level_scale_permille(l - 1, g);
+        if ((step <= 0) || (step > prev + 1)) /* (a thousandth either way is the rounding of whole thousandths) */
+        {
+            falls = false;
+            worst = l + 1;
+        }
+        prev = step;
+    }
+    rt_check("diminishing", falls, "every level past 10 adds more than nothing and no more than the one before%s (level "
+        "100 adds %d thousandths)", falls ? "" : " - NOT at every level", prev);
+    if (!falls)
+        SYNCLOG("Level curve: first level out of step: %d", worst);
+    const long at50 = world_level_scale_permille(49, g), at100 = world_level_scale_permille(99, g);
+    rt_check("targets", (g != 35) || (endless_level_curve_falloff != ENDLESS_LEVEL_CURVE_FALLOFF) ||
+        ((at50 >= 9500) && (at50 <= 10500) && (at100 >= 13000) && (at100 <= 15000)), "level 50 %ld.%03ldx, level 100 "
+        "%ld.%03ldx (about 10x and 14x with the shipped creature.cfg)", at50 / 1000, at50 % 1000, at100 / 1000, at100 % 1000);
+    const struct Dungeon *dungeon = get_dungeon(h);
+    const long spell_mod = dungeon_invalid(dungeon) ? 100 : (long)dungeon->modifier.spell_damage;
+    const HitPoints hp = compute_creature_max_health(1000, 49);
+    const long st = compute_creature_max_strength(100, 49);
+    const long sp = compute_creature_attack_spell_damage(1000, 0, 49, h);
+    const HitPoints dot = compute_creature_spell_damage_over_time(1000, 49, h);
+    const long want_sp = (long)((int64_t)1000 * world_level_scale_permille(49, gs) / 1000 * spell_mod / 100);
+    const TbBool stats = (hp == (HitPoints)at50) && (st == (long)((int64_t)100 * world_level_scale_permille(49,
+        (int)game.conf.crtr_conf.exp.strength_increase_on_exp) / 1000)) && (sp == want_sp) && (dot == (HitPoints)want_sp);
+    rt_check("creature_stats", stats, "a level-50 creature with 1000 health, 100 strength and a 1000 spell: %ld health, "
+        "%ld strength, %ld spell, %ld a turn over time (spells want %ld)", (long)hp, st, sp, (long)dot, want_sp);
+    for (int what = 0; what < 3; what++)
+    {
+        static const char *const names[] = {"Workshop trap", "Workshop door", "Lightning Strike"};
+        static const char *const checks[] = {"workshop_rises", "doors_rise", "lightning_rises"};
+        const int top = world_level_curve_test_top(what);
+        TbBool rises = (world_level_curve_test_mult(what, 1) == 1000);
+        char line[200];
+        int len = snprintf(line, sizeof(line), "Level curve: %s levels:", names[what]);
+        for (int l = 1; l <= top; l++)
+        {
+            const long m = world_level_curve_test_mult(what, l);
+            if ((l > 1) && (m <= world_level_curve_test_mult(what, l - 1)))
+                rises = false;
+            if ((len > 0) && (len < (int)sizeof(line)))
+                len += snprintf(line + len, sizeof(line) - (size_t)len, " %ld.%02ldx", m / 1000, (m % 1000) / 10);
+        }
+        SYNCLOG("%s", line);
+        rt_check(checks[what], rises, "%d levels, from 1x, each above the last%s", top, rises ? "" : " - NOT");
+    }
+    const long lp = world_lightning_level_permille(h);
+    rt_check("lightning_cast", lp == world_level_curve_test_mult(2, 1), "a new keeper's Lightning Strike: %ld.%03ldx from "
+        "its level", lp / 1000, lp % 1000);
+    rt_done();
+}
+
+/* weapon: the summoned weapon (creature_weapon.c, creature property SUMMONED_WEAPON; the Vampire Lord's sword).
+ * The kind is a mod's, so the scene gives the property to the Orc for the test: an Orc of level 8 by the Heart, then
+ * a hero Knight beside it. Promises: no weapon out of battle; the weapon is never out without having formed first
+ * (the forming takes CREATURE_WEAPON_CHANGE_TURNS); it stays out CREATURE_WEAPON_HOLD_TURNS after the last
+ * fighting turn, then fades; then the Orc is unarmed again. */
+#define RT_WPN_AT 300
+#define RT_WPN_GIVE_UP 2400
+
+static void rt_weapon_server(void)
+{
+    static ThingIndex orc = 0;
+    static long drawn_at = -1, out_at = -1, last_fight = -1, sheathe_at = -1;
+    static TbBool over = false, popped = false;
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || over)
+        return;
+    const long t = (long)game.play_gameturn - RT_WPN_AT;
+    if (t < 0)
+        return;
+    const long model = get_id(creature_desc, "ORC");
+    if (t == 0)
+    {
+        const struct Thing *heart = find_players_dungeon_heart(h);
+        struct CreatureModelConfig *crconf = creature_stats_get((ThingModel)model);
+        struct Coord3d pos = heart->mappos;
+        pos.y.val += 3 * COORD_PER_STL;
+        pos.z.val = 0;
+        set_flag(crconf->model_flags, CMF_SummonedWeapon);
+        struct Thing *o = create_creature(&pos, (ThingModel)model, h);
+        if (thing_is_invalid(o))
+        {
+            rt_check("away_out_of_battle", false, "no Orc could be made");
+            over = true;
+            rt_done();
+            return;
+        }
+        init_creature_level(o, 7);
+        orc = o->index;
+        return;
+    }
+    struct Thing *o = thing_get(orc);
+    const struct CreatureControl *oc = creature_control_get_from_thing(o);
+    if (!thing_exists(o) || creature_control_invalid(oc) || (t > RT_WPN_GIVE_UP))
+    {
+        rt_check("away_out_of_battle", false, "turn %ld: the Orc is gone or the fight never ended", t);
+        rt_check("forms_first", false, "formed at %ld, out at %ld", drawn_at, out_at);
+        rt_check("held_then_fades", false, "last fighting turn %ld, fading from %ld", last_fight, sheathe_at);
+        rt_check("away_again", false, "not reached");
+        over = true;
+        clear_flag(creature_stats_get((ThingModel)model)->model_flags, CMF_SummonedWeapon);
+        rt_done();
+        return;
+    }
+    const int phase = creature_weapon_phase(o);
+    if (t == 40)
+    {
+        rt_check("away_out_of_battle", phase == WpnPh_Away, "40 turns with no enemy: weapon phase %d (1 = away)", phase);
+        struct Coord3d pos = o->mappos;
+        pos.x.val += 4 * COORD_PER_STL;
+        struct Thing *k = create_creature(&pos, (ThingModel)get_id(creature_desc, "KNIGHT"), PLAYER_GOOD);
+        if (thing_is_invalid(k))
+            rt_check("forms_first", false, "no Knight could be made");
+        return;
+    }
+    if (t < 40)
+        return;
+    if ((oc->combat_flags != 0) || (phase == WpnPh_Drawing))
+        last_fight = (oc->combat_flags != 0) ? t : last_fight;
+    if ((phase == WpnPh_Drawing) && (drawn_at < 0))
+        drawn_at = t;
+    if ((phase == WpnPh_Out) && (out_at < 0))
+    {
+        out_at = t;
+        popped = (drawn_at < 0);
+        rt_check("forms_first", !popped && (out_at - drawn_at == CREATURE_WEAPON_CHANGE_TURNS),
+            "the weapon formed from turn %ld and was out at %ld (%d turns of forming)", drawn_at, out_at, CREATURE_WEAPON_CHANGE_TURNS);
+    }
+    if ((phase == WpnPh_Sheathing) && (sheathe_at < 0) && (out_at >= 0))
+    {
+        sheathe_at = t;
+        /* (the phase is worked out before the turn's fighting is known: one turn either way) */
+        rt_check("held_then_fades", (last_fight >= 0) && (sheathe_at - last_fight >= CREATURE_WEAPON_HOLD_TURNS - 1),
+            "last fighting turn %ld, the weapon fades from %ld (held %d turns)", last_fight, sheathe_at, CREATURE_WEAPON_HOLD_TURNS);
+    }
+    if ((sheathe_at >= 0) && (t == sheathe_at + CREATURE_WEAPON_CHANGE_TURNS + 2))
+    {
+        rt_check("away_again", (phase == WpnPh_Away) || (oc->combat_flags != 0),
+            "%d turns after the fading began: weapon phase %d (1 = away)", CREATURE_WEAPON_CHANGE_TURNS + 2, phase);
+        over = true;
+        clear_flag(creature_stats_get((ThingModel)model)->model_flags, CMF_SummonedWeapon);
+        rt_done();
+    }
+}
+
+/******************************************************************************/
+/* submerge: moving underwater (creature_submerge.c; the Sahuagin, the user's design of 2026-12-15). The kind is a
+ * mod's, so the scene gives the property SUBMERGE to the Orc: a pool of water east of the Heart, a wild (heroes') Orc
+ * of level 3 waiting under it, and the keeper's Troll of level 1 set down on its slab. Promises: the grab's chance is
+ * the user's (100% up to its own level, 10% less a level above); under water it is not drawn, not hit and not
+ * fought; it grabs what steps on its slab, jumping out where it is seen; the one dragged is seen going down; the
+ * drag lasts 3 seconds and hurts it (never to death); then both are out and fight. */
+#define RT_SUB_AT 300
+#define RT_SUB_GIVE_UP 400
+
+static void rt_submerge_server(void)
+{
+    static ThingIndex orc = 0, troll = 0;
+    static long grab_at = -1, drag_at = -1, leap_at = -1, out_at = -1;
+    static HitPoints troll_health = 0;
+    static TbBool over = false, seen_jump = false, seen_sinking = false;
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || over)
+        return;
+    const long t = (long)game.play_gameturn - RT_SUB_AT;
+    if (t < 0)
+        return;
+    const long omodel = get_id(creature_desc, "ORC");
+    if (t == 0)
+    {
+        MapSlabCoord hx = 0, hy = 0;
+        if (!rt_heart_slab(h, &hx, &hy))
+            return;
+        rt_check("chance_rule", (creature_submerge_grab_chance(2, 0) == 100) && (creature_submerge_grab_chance(2, 2) == 100)
+            && (creature_submerge_grab_chance(2, 3) == 90) && (creature_submerge_grab_chance(2, 5) == 70)
+            && (creature_submerge_grab_chance(2, 12) == 0),
+            "levels 3 against 1, 3, 4, 6, 13: %d%% %d%% %d%% %d%% %d%%", creature_submerge_grab_chance(2, 0),
+            creature_submerge_grab_chance(2, 2), creature_submerge_grab_chance(2, 3), creature_submerge_grab_chance(2, 5),
+            creature_submerge_grab_chance(2, 12));
+        for (int dx = 3; dx <= 7; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                rt_slab(game.neutral_player_num, hx + dx, hy + dy, SlbT_WATER);
+        creature_submerge_set_model(omodel, true);
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 5));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        struct Thing *o = create_creature(&pos, (ThingModel)omodel, PLAYER_GOOD);
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 1));
+        struct Thing *k = create_creature(&pos, (ThingModel)get_id(creature_desc, "TROLL"), h);
+        if (thing_is_invalid(o) || thing_is_invalid(k))
+        {
+            rt_check("hidden_untouchable", false, "no Orc or Troll could be made");
+            over = true;
+            creature_submerge_set_model(omodel, false);
+            rt_done();
+            return;
+        }
+        init_creature_level(o, 2);
+        init_creature_level(k, 0);
+        orc = o->index;
+        troll = k->index;
+        rt_check("goes_under", creature_submerge_begin(o, true), "the Orc on water goes under at once");
+        return;
+    }
+    struct Thing *o = thing_get(orc);
+    struct Thing *k = thing_get(troll);
+    struct CreatureControl *oc = creature_control_get_from_thing(o);
+    struct CreatureControl *kc = creature_control_get_from_thing(k);
+    if (!thing_exists(o) || !thing_exists(k) || creature_control_invalid(oc) || creature_control_invalid(kc) || (t > RT_SUB_GIVE_UP))
+    {
+        rt_check("grabs_it", grab_at >= 0, "turn %ld: Orc or Troll gone, or nothing happened (grab at %ld)", t, grab_at);
+        rt_check("seen_going_down", false, "not reached");
+        rt_check("drag_3_seconds", false, "drag from %ld, out at %ld", drag_at, leap_at);
+        rt_check("out_and_fight", false, "not reached");
+        over = true;
+        creature_submerge_set_model(omodel, false);
+        rt_done();
+        return;
+    }
+    if (t == 5)
+    {
+        rt_check("hidden_untouchable", (creature_submerge_look(o) == SubLook_Hidden) && !thing_is_shootable(o, h, HitTF_EnemyCreatures)
+            && !creature_will_attack_creature(k, o) && (thing_is_shootable(k, PLAYER_GOOD, HitTF_EnemyCreatures)),
+            "look %d (2 = hidden), shootable %d, the Troll would fight it %d", creature_submerge_look(o),
+            (int)thing_is_shootable(o, h, HitTF_EnemyCreatures), (int)creature_will_attack_creature(k, o));
+        /* the Troll is set down on its slab */
+        struct Coord3d pos = o->mappos;
+        pos.x.val += 60;
+        pos.z.val = get_floor_height_at(&pos);
+        move_thing_in_map(k, &pos);
+        troll_health = k->health;
+        return;
+    }
+    if (t < 5)
+        return;
+    const int ph = creature_submerge_phase(o);
+    if ((ph == 3) && (grab_at < 0))
+        grab_at = t;
+    if ((ph == 3) && (creature_submerge_look(o) != SubLook_Hidden))
+        seen_jump = true;
+    if ((ph == 4) && (drag_at < 0))
+        drag_at = t;
+    if ((ph == 4) && flag_is_set(kc->stateblock_flags, CCSpl_Dragged) && (creature_submerge_look(k) == SubLook_Faded)
+        && flag_is_set(k->movement_flags, TMvF_BeingSacrificed) && (kc->sacrifice.animation_counter < kc->sacrifice.animation_duration))
+        seen_sinking = true;
+    if ((ph == 5) && (leap_at < 0))
+        leap_at = t;
+    if ((grab_at >= 0) && (ph == 0) && (out_at < 0))
+    {
+        out_at = t;
+        rt_check("grabs_it", (grab_at <= 10) && seen_jump, "grabbed %ld turns after it stepped on the slab, seen jumping out %d",
+            grab_at - 5, (int)seen_jump);
+        rt_check("seen_going_down", seen_sinking, "the Troll drawn sinking and see-through while dragged: %d", (int)seen_sinking);
+        rt_check("drag_3_seconds", (drag_at >= 0) && (leap_at - drag_at >= 59) && (leap_at - drag_at <= 61)
+            && (k->health < troll_health) && (k->health > 0),
+            "dragged from %ld to %ld (%ld turns, 60 = 3 s), health %d -> %d", drag_at, leap_at, leap_at - drag_at,
+            (int)troll_health, (int)k->health);
+    }
+    if ((out_at >= 0) && (t == out_at + 3))
+    {
+        rt_check("out_and_fight", (oc->stateblock_flags == 0) && (kc->stateblock_flags == 0)
+            && !flag_is_set(o->movement_flags, TMvF_BeingSacrificed) && !flag_is_set(k->movement_flags, TMvF_BeingSacrificed)
+            && (creature_submerge_look(o) == SubLook_Solid) && ((oc->combat_flags != 0) || (kc->combat_flags != 0)),
+            "blocked %d/%d, look %d, fighting %d/%d", (int)oc->stateblock_flags, (int)kc->stateblock_flags,
+            creature_submerge_look(o), (int)(oc->combat_flags != 0), (int)(kc->combat_flags != 0));
+        over = true;
+        creature_submerge_set_model(omodel, false);
+        rt_done();
+    }
+}
+
+/******************************************************************************/
+/* batform: the spell effect BAT_FORM (creature_batform.c; the Vampire Lord's Swarm of Bats). The spell is a mod's, so
+ * the scene gives the effect to the Sight spell for the test: an Orc of level 8 on a strip of claimed ground running
+ * 11 slabs east of the Heart. Promises: under the spell it is a swarm (hidden, not hit, its bats round it); the
+ * swarm flies BATFORM_REACH_SLABS and no further, never through anything solid; then it is itself again, on the
+ * floor, free to act; and with a wall close ahead the spell does nothing at all. */
+#define RT_BAT_AT 300
+#define RT_BAT_GIVE_UP 400
+
+static void rt_batform_server(void)
+{
+    static ThingIndex orc = 0;
+    static struct Coord3d from;
+    static long cast_at = -1, landed_at = -1;
+    static TbBool over = false, in_wall = false, shown = false;
+    static struct SpellConfig kept;
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || over)
+        return;
+    const long t = (long)game.play_gameturn - RT_BAT_AT;
+    if (t < 0)
+        return;
+    const SpellKind spell = (SpellKind)get_id(spell_desc, "SPELL_SIGHT");
+    struct SpellConfig *spconf = get_spell_config(spell);
+    MapSlabCoord hx = 0, hy = 0;
+    if (t == 0)
+    {
+        if (!rt_heart_slab(h, &hx, &hy))
+            return;
+        for (int dx = 2; dx <= 12; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                rt_slab(h, hx + dx, hy + dy, SlbT_CLAIMED);
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 2));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        struct Thing *o = create_creature(&pos, (ThingModel)get_id(creature_desc, "ORC"), h);
+        if (thing_is_invalid(o))
+        {
+            rt_check("becomes_swarm", false, "no Orc could be made");
+            over = true;
+            rt_done();
+            return;
+        }
+        init_creature_level(o, 7);
+        orc = o->index;
+        kept = *spconf;
+        spconf->spell_flags = CSAfF_BatForm;
+        spconf->duration = 60;
+        spconf->aura_effect = effect_or_effect_element_id("EFFECTELEMENT_CLEANSE_DURATION");
+        spconf->aura_duration = 0;
+        spconf->aura_frequency = 0;
+        spconf->linked_power = 0;
+        return;
+    }
+    struct Thing *o = thing_get(orc);
+    struct CreatureControl *oc = creature_control_get_from_thing(o);
+    if (!thing_exists(o) || creature_control_invalid(oc) || (t > RT_BAT_GIVE_UP))
+    {
+        rt_check("becomes_swarm", false, "turn %ld: the Orc is gone or the flight never ended (cast at %ld, landed at %ld)", t, cast_at, landed_at);
+        rt_check("flies_six_slabs", false, "not reached");
+        rt_check("itself_again", false, "not reached");
+        rt_check("wall_stops_it", false, "not reached");
+        over = true;
+        *spconf = kept;
+        rt_done();
+        return;
+    }
+    if (t == 2)
+    {
+        from = o->mappos;
+        o->move_angle_xy = ANGLE_EAST;
+        apply_spell_effect_to_thing(o, spell, 8, h);
+        cast_at = t;
+        return;
+    }
+    if (cast_at < 0)
+        return;
+    if (landed_at < 0)
+    {
+        if (creature_in_bat_form(o))
+        {
+            in_wall = in_wall || thing_in_wall_at(o, &o->mappos);
+            if ((t == cast_at + 14) && !shown)
+            {
+                int bats = 0;
+                const struct StructureList *el = get_list_for_thing_class(TCls_EffectElem);
+                for (long i = el->index, k = 0; (i != 0) && (k < THINGS_COUNT); k++)
+                {
+                    const struct Thing *e = thing_get(i);
+                    i = e->next_of_class;
+                    if (e->parent_idx == o->index)
+                        bats++;
+                }
+                shown = true;
+                rt_check("becomes_swarm", (creature_batform_look(o) == BatLook_Hidden) && (oc->stateblock_flags != 0)
+                    && !thing_is_shootable(o, PLAYER_GOOD, HitTF_EnemyCreatures | HitTF_ArmourAffctdCreatrs | HitTF_PreventDmgCreatrs) && (bats == BATFORM_BATS),
+                    "14 turns in: look %d (2 = hidden), blocked %d, %d bats round it (of %d), %.2f slabs flown", creature_batform_look(o),
+                    (int)oc->stateblock_flags, bats, BATFORM_BATS, (double)get_2d_distance(&from, &o->mappos) / COORD_PER_SLB);
+            }
+            return;
+        }
+        landed_at = t;
+        const double flown = (double)get_2d_distance(&from, &o->mappos) / COORD_PER_SLB;
+        if (!shown)
+            rt_check("becomes_swarm", false, "the form was over after %ld turns", landed_at - cast_at);
+        rt_check("flies_six_slabs", (flown > BATFORM_REACH_SLABS - 0.5) && (flown <= BATFORM_REACH_SLABS + 0.01) && !in_wall,
+            "flew %.2f slabs in %ld turns (reach %d), %s", flown, landed_at - cast_at, BATFORM_REACH_SLABS,
+            in_wall ? "passed through something solid" : "never inside anything solid");
+        struct Coord3d floor = o->mappos;
+        floor.z.val = get_floor_height_at(&floor);
+        rt_check("itself_again", (oc->stateblock_flags == 0) && !creature_under_spell_effect(o, CSAfF_BatForm)
+            && !flag_is_set(o->movement_flags, TMvF_Flying) && (o->mappos.z.val == floor.z.val) && (creature_batform_look(o) == BatLook_Solid),
+            "blocked %d, flying %d, height %ld over the floor, look %d", (int)oc->stateblock_flags,
+            (int)flag_is_set(o->movement_flags, TMvF_Flying), (long)o->mappos.z.val - (long)floor.z.val, creature_batform_look(o));
+        return;
+    }
+    if (t == landed_at + 5)
+    {
+        /* from the middle row, facing the wall north of the strip: no flight of 1.5 slabs, so no spell */
+        struct Coord3d pos = o->mappos;
+        pos.y.val = subtile_coord_center(slab_subtile_center(subtile_slab(from.y.stl.num)));
+        move_thing_in_map(o, &pos);
+        o->move_angle_xy = ANGLE_NORTH;
+        struct Coord3d dest;
+        const TbBool way = creature_batform_destination(o, &dest);
+        apply_spell_effect_to_thing(o, spell, 8, h);
+        rt_check("wall_stops_it", !way && !creature_in_bat_form(o) && !creature_under_spell_effect(o, CSAfF_BatForm),
+            "facing a wall 1.5 slabs away: a way %d, in bat form %d", (int)way, (int)creature_in_bat_form(o));
+        /* its sound comes in files by the swarm's length (22 turns, then 4 more each): the shortest flight takes
+         * the first, the longest the last of six, and the count of turns is the swarm's real one */
+        const int near_turns = creature_batform_flight_turns(BATFORM_MIN_FLIGHT);
+        const int far_turns = creature_batform_flight_turns(COORD_PER_SLB * BATFORM_REACH_SLABS);
+        rt_check("sound_fits_flight", (creature_batform_sound_variant(near_turns, 6) == 0)
+            && (creature_batform_sound_variant(far_turns, 6) >= 4) && (creature_batform_sound_variant(far_turns, 0) == -1)
+            && (abs(far_turns - (int)(landed_at - cast_at)) <= 3),
+            "1.5 slabs: %d turns, file %d; 6 slabs: %d turns counted, %d flown in this test, file %d of 6", near_turns,
+            creature_batform_sound_variant(near_turns, 6) + 1, far_turns, (int)(landed_at - cast_at),
+            creature_batform_sound_variant(far_turns, 6) + 1);
+        over = true;
+        *spconf = kept;
+        rt_done();
+    }
+}
+
+/******************************************************************************/
+/* batrebirth: a creature with a swarm of bats among its powers is reborn at its lair as bats (creature_batform.c;
+ * the user, 2026-12-15: where it died "transforms into the bats and they spread out, make it procedural between 3
+ * slabs to 5"; at the lair "the bats appear procedurally between 5 to 3 slabs and move in to merge and make the
+ * Vampire Lord appear"). The spell is a mod's: the Sight spell gets the effect and is named every creature's swarm
+ * spell for the test. An Orc of level 7 eight slabs east of the Heart; the test calls the return itself (who returns is stock: a
+ * creature needs a lair for it, the user, 2026-12-15: "Do not make him return to the Heart in case of no Lair").
+ * Promises: its bats scatter from where it died, each 3 to 5 slabs, and are gone after; at home it is hidden and
+ * not hit while bats come in from 3 to 5 slabs; then it stands there, itself, one level lower, full health; a
+ * creature without the power is reborn in the gas clouds as ever. */
+#define RT_BRB_AT 300
+#define RT_BRB_GIVE_UP 200
+
+/** Bats (effect elements of the model) with this parent: how many, and the nearest and farthest from the spot. */
+static int rt_bats_round(ThingIndex parent, ThingModel model, const struct Coord3d *spot, double *nearest, double *farthest)
+{
+    int bats = 0;
+    *nearest = 1e9;
+    *farthest = 0;
+    const struct StructureList *el = get_list_for_thing_class(TCls_EffectElem);
+    for (long i = el->index, k = 0; (i != 0) && (k < THINGS_COUNT); k++)
+    {
+        const struct Thing *e = thing_get(i);
+        i = e->next_of_class;
+        if ((e->parent_idx != parent) || (e->model != model))
+            continue;
+        const double d = (double)get_2d_distance(spot, &e->mappos) / COORD_PER_SLB;
+        bats++;
+        if (d < *nearest) *nearest = d;
+        if (d > *farthest) *farthest = d;
+    }
+    return bats;
+}
+
+static void rt_batrebirth_server(void)
+{
+    static ThingIndex orc = 0;
+    static struct Coord3d died, home;
+    static long back_at = -1;
+    static int level0 = 0, out_bats = 0, in_bats = 0, hidden_turns = 0, hit_turns = 0;
+    static double out_near = 0, out_far = 0, in_near = 0, in_far = 0, out_first = 0;
+    static TbBool over = false;
+    static struct SpellConfig kept;
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || over)
+        return;
+    const long t = (long)game.play_gameturn - RT_BRB_AT;
+    if (t < 0)
+        return;
+    const SpellKind spell = (SpellKind)get_id(spell_desc, "SPELL_SIGHT");
+    struct SpellConfig *spconf = get_spell_config(spell);
+    MapSlabCoord hx = 0, hy = 0;
+    if (t == 0)
+    {
+        if (!rt_heart_slab(h, &hx, &hy))
+            return;
+        for (int dx = 2; dx <= 10; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                rt_slab(h, hx + dx, hy + dy, SlbT_CLAIMED);
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 8));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        struct Thing *o = create_creature(&pos, (ThingModel)get_id(creature_desc, "ORC"), h);
+        if (thing_is_invalid(o))
+        {
+            rt_check("scatters_3_to_5", false, "no Orc could be made");
+            over = true;
+            rt_done();
+            return;
+        }
+        init_creature_level(o, 7);
+        orc = o->index;
+        kept = *spconf;
+        spconf->spell_flags = CSAfF_BatForm;
+        spconf->duration = 60;
+        spconf->aura_effect = effect_or_effect_element_id("EFFECTELEMENT_CLEANSE_DURATION");
+        spconf->aura_duration = 0;
+        spconf->aura_frequency = 0;
+        spconf->linked_power = 0;
+        return;
+    }
+    struct Thing *o = thing_get(orc);
+    struct CreatureControl *oc = creature_control_get_from_thing(o);
+    const ThingModel eel = (ThingModel)(-spconf->aura_effect);
+    if (!thing_exists(o) || creature_control_invalid(oc) || (t > RT_BRB_GIVE_UP))
+    {
+        rt_check("scatters_3_to_5", false, "turn %ld: the Orc is gone or it never came back (back at %ld)", t, back_at);
+        rt_check("gathers_3_to_5", false, "not reached");
+        rt_check("appears_one_lower", false, "not reached");
+        rt_check("others_keep_gas", false, "not reached");
+        over = true;
+        *spconf = kept;
+        creature_batform_test_spell(0);
+        rt_done();
+        return;
+    }
+    if (t == 1)
+    {
+        /* without the power: the gas clouds as ever, no swarm */
+        const int level = oc->exp_level;
+        o->health = 1;
+        creature_rebirth_at_lair(o);
+        rt_check("others_keep_gas", (creature_batform_flocks() == 0) && !creature_in_bat_form(o) && (oc->exp_level == level - 1),
+            "an Orc without the power: %d scattering swarms, in bat form %d, level %d -> %d", creature_batform_flocks(),
+            (int)creature_in_bat_form(o), level + 1, oc->exp_level + 1);
+        return;
+    }
+    if (t == 3)
+    {
+        struct Coord3d pos;
+        if (!rt_heart_slab(h, &hx, &hy))
+            return;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 8));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        pos.z.val = get_floor_height_at(&pos);
+        move_thing_in_map(o, &pos);
+        return;
+    }
+    if (t == 5)
+    {
+        creature_batform_test_spell(spell);
+        died = o->mappos;
+        level0 = oc->exp_level;
+        o->health = 1;
+        creature_rebirth_at_lair(o);
+        home = o->mappos;
+        return;
+    }
+    if (t < 5)
+        return;
+    const long since = t - 5;
+    double n = 0, f = 0;
+    /* where it died: bats with no parent */
+    const int ob = rt_bats_round(0, eel, &died, &n, &f);
+    if (since == 2)
+        out_first = f;
+    if (since == BATFORM_SCATTER_TURNS - 6)
+    {
+        out_bats = ob;
+        out_near = n;
+        out_far = f;
+    }
+    /* at home: its own bats */
+    if (back_at < 0)
+    {
+        const int ib = rt_bats_round(o->index, eel, &home, &n, &f);
+        if (since == 1)
+        {
+            in_bats = ib;
+            in_near = n;
+            in_far = f;
+        }
+        if (creature_in_bat_form(o))
+        {
+            hidden_turns += (creature_batform_look(o) == BatLook_Hidden) ? 1 : 0;
+            hit_turns += thing_is_shootable(o, PLAYER_GOOD, HitTF_EnemyCreatures | HitTF_ArmourAffctdCreatrs | HitTF_PreventDmgCreatrs) ? 1 : 0;
+            return;
+        }
+        back_at = since;
+    }
+    if (since < BATFORM_SCATTER_TURNS + 6)
+        return;
+    const int left = rt_bats_round(0, eel, &died, &n, &f);
+    /* a bat's own way is 3 to 5 slabs; the cloud's loop adds up to about half a slab either way */
+    rt_check("scatters_3_to_5", (out_bats == BATFORM_BATS) && (out_first < 1.5) && (out_near > 2.3) && (out_far < 5.6)
+        && (out_far - out_near > 0.5) && (left == 0) && (creature_batform_flocks() == 0),
+        "where it died: %d bats (of %d), within %.2f slabs 2 turns in, %.2f to %.2f slabs out near the end; %d bats and %d swarms left after",
+        out_bats, BATFORM_BATS, out_first, out_near, out_far, left, creature_batform_flocks());
+    rt_check("gathers_3_to_5", (in_bats == BATFORM_BATS) && (in_near > 2.3) && (in_far < 5.6) && (hit_turns == 0)
+        && (hidden_turns >= BATFORM_ARRIVE_TURNS) && (get_2d_distance(&home, &died) > COORD_PER_SLB * 4),
+        "at home (%.1f slabs from where it died): %d bats %.2f to %.2f slabs out at the start; hidden %d turns, could be hit on %d",
+        (double)get_2d_distance(&home, &died) / COORD_PER_SLB, in_bats, in_near, in_far, hidden_turns, hit_turns);
+    rt_check("appears_one_lower", (back_at >= BATFORM_ARRIVE_TURNS) && (back_at <= BATFORM_ARRIVE_TURNS + 12)
+        && (oc->stateblock_flags == 0) && (creature_batform_look(o) == BatLook_Solid) && (oc->exp_level == level0 - 1)
+        && (o->health == oc->max_health) && !flag_is_set(o->movement_flags, TMvF_Flying),
+        "itself again after %ld turns: blocked %d, look %d, level %d -> %d, health %d of %d", back_at,
+        (int)oc->stateblock_flags, creature_batform_look(o), level0 + 1, oc->exp_level + 1, (int)o->health, (int)oc->max_health);
+    over = true;
+    *spconf = kept;
+    creature_batform_test_spell(0);
+    rt_done();
+}
+
+/******************************************************************************/
+/* batretreat: the Swarm of Bats in a fight (creature_batform.c; the user, 2026-12-14: "The bat spell should only be
+ * used every 2 lost health petals to retreat from the enemy, then barrage them with the Drain spell until the enemy
+ * gets close again, then start melee'ing"). The spell and its power are a mod's, so the scene lends them to the Orc:
+ * the Sight spell gets the effect, the Sight power the swarm's check. An Orc of level 8 in the middle of a strip of
+ * claimed ground, a hero Knight beside it; both are kept alive, the Orc's health is put where the test wants it.
+ * Promises: one lost petal is no reason to leave; at two it becomes a swarm, and the swarm lands further from the
+ * enemy than it was; landed, it stands its ground while the enemy is more than BATFORM_HOLD_CLOSE away; with the
+ * enemy close again it fights by hand; and it does not leave again without two more petals lost. */
+#define RT_BRT_AT 300
+#define RT_BRT_GIVE_UP 900
+
+static void rt_batretreat_server(void)
+{
+    static ThingIndex orc = 0, knight = 0;
+    static long fight_at = -1, hurt_at = -1, cast_at = -1, landed_at = -1, free_at = -1, melee_at = -1;
+    static long casts = 0, held_turns = 0;
+    static int lent_slot = -1;
+    static double cast_dist = 0, held_moved = 0, free_dist = 0;
+    static struct Coord3d landed;
+    static TbBool over = false, set_up = false, was_swarm = false;
+    static struct SpellConfig kept;
+    static struct InstanceInfo kept_inst;
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || over)
+        return;
+    const long t = (long)game.play_gameturn - RT_BRT_AT;
+    if (t < 0)
+        return;
+    const SpellKind spell = (SpellKind)get_id(spell_desc, "SPELL_SIGHT");
+    struct SpellConfig *spconf = get_spell_config(spell);
+    struct InstanceInfo *inst_inf = creature_instance_info_get(CrInst_SIGHT);
+    const ThingModel model = (ThingModel)get_id(creature_desc, "ORC");
+    struct CreatureModelConfig *crconf = creature_stats_get(model);
+    MapSlabCoord hx = 0, hy = 0;
+    if (t == 0)
+    {
+        if (!rt_heart_slab(h, &hx, &hy))
+            return;
+        for (int dx = 2; dx <= 14; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                rt_slab(h, hx + dx, hy + dy, SlbT_CLAIMED);
+        kept = *spconf;
+        kept_inst = *inst_inf;
+        spconf->spell_flags = CSAfF_BatForm;
+        spconf->duration = 70;
+        spconf->aura_effect = effect_or_effect_element_id("EFFECTELEMENT_CLEANSE_DURATION");
+        spconf->aura_duration = 0;
+        spconf->aura_frequency = 0;
+        spconf->linked_power = 0;
+        inst_inf->reset_time = 100;
+        inst_inf->validate_source_func = 0;
+        inst_inf->validate_target_func = 0;
+        for (int i = 1; creature_instances_validate_func_list[i] != NULL; i++)
+        {
+            if (creature_instances_validate_func_list[i] == validate_source_generic)
+                inst_inf->validate_source_func = (uint8_t)i;
+            if (creature_instances_validate_func_list[i] == validate_target_benefits_from_bat_form)
+                inst_inf->validate_target_func = (uint8_t)i;
+        }
+        inst_inf->validate_source_func_params[0] = inst_inf->validate_source_func_params[1] = 0;
+        inst_inf->validate_target_func_params[0] = inst_inf->validate_target_func_params[1] = 0;
+        for (int i = 0; (i < LEARNED_INSTANCES_COUNT) && (lent_slot < 0); i++)
+            if (crconf->learned_instance_id[i] <= CrInst_NULL)
+                lent_slot = i;
+        if (lent_slot >= 0)
+        {
+            crconf->learned_instance_id[lent_slot] = CrInst_SIGHT;
+            crconf->learned_instance_level[lent_slot] = 1;
+        }
+        set_up = true;
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 8));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        struct Thing *o = create_creature(&pos, model, h);
+        if (!thing_is_invalid(o))
+        {
+            init_creature_level(o, 7);
+            creature_increase_available_instances(o);
+            orc = o->index;
+            pos.x.val += 4 * COORD_PER_STL;
+            struct Thing *k = create_creature(&pos, (ThingModel)get_id(creature_desc, "KNIGHT"), PLAYER_GOOD);
+            if (!thing_is_invalid(k))
+            {
+                init_creature_level(k, 7);
+                knight = k->index;
+            }
+        }
+        return;
+    }
+    struct Thing *o = thing_get(orc);
+    struct Thing *k = thing_get(knight);
+    struct CreatureControl *oc = creature_control_get_from_thing(o);
+    struct CreatureControl *kc = creature_control_get_from_thing(k);
+    TbBool done = false;
+    if ((lent_slot < 0) || !thing_exists(o) || !thing_exists(k) || creature_control_invalid(oc) || creature_control_invalid(kc)
+     || (inst_inf->validate_target_func == 0) || (t > RT_BRT_GIVE_UP))
+    {
+        static const char *const names[5] = {"one_petal_stays", "two_petals_swarm", "lands_away", "holds_ground", "melee_when_close"};
+        const TbBool reached[5] = {cast_at >= 0, cast_at >= 0, landed_at >= 0, free_at >= 0, melee_at >= 0};
+        for (int i = 0; i < 5; i++)
+            if (!reached[i])
+                rt_check(names[i], false, "turn %ld: not reached (the fight from %ld, hurt at %ld, cast at %ld, landed at %ld, free at %ld)",
+                    t, fight_at, hurt_at, cast_at, landed_at, free_at);
+        rt_check("no_second_swarm", false, "not reached");
+        done = true;
+    }
+    else
+    {
+        const long dist = get_2d_distance(&o->mappos, &k->mappos);
+        const TbBool swarm = creature_in_bat_form(o);
+        if (swarm && !was_swarm)
+            casts++;
+        was_swarm = swarm;
+        k->health = kc->max_health;
+        /* the Orc's health: whole, then one petal lost (6 of 7 left), then two (5 left) */
+        if ((oc->combat_flags != 0) && (fight_at < 0))
+            fight_at = t;
+        const long whole = oc->max_health;
+        if (fight_at < 0)
+            o->health = whole;
+        else if (t < fight_at + 80)
+            o->health = whole * 80 / 100;
+        else
+            o->health = whole * 70 / 100;
+        if ((fight_at >= 0) && (t == fight_at + 80))
+        {
+            hurt_at = t;
+            rt_check("one_petal_stays", (casts == 0) && (dist < 2 * COORD_PER_SLB),
+                "80 turns of the fight at 80%% of its health: %ld swarms, the Knight %.2f slabs away", casts, (double)dist / COORD_PER_SLB);
+        }
+        if ((hurt_at >= 0) && (cast_at < 0) && swarm)
+        {
+            cast_at = t;
+            cast_dist = (double)dist / COORD_PER_SLB;
+            rt_check("two_petals_swarm", cast_at - hurt_at <= 40, "at 70%% of its health from turn %ld: a swarm at %ld", hurt_at, cast_at);
+        }
+        if ((cast_at >= 0) && (landed_at < 0) && !swarm)
+        {
+            int mark = 0;
+            landed_at = t;
+            landed = o->mappos;
+            const int state = creature_batform_retreat_state(o, &mark);
+            rt_check("lands_away", ((double)dist / COORD_PER_SLB >= cast_dist + 2.0) && (state == 2),
+                "the Knight was %.2f slabs away, is %.2f away at the landing (%ld turns); state %d (2 = holding), petals counted from %d",
+                cast_dist, (double)dist / COORD_PER_SLB, landed_at - cast_at, state, mark);
+        }
+        if ((landed_at >= 0) && (free_at < 0))
+        {
+            const double moved = (double)get_2d_distance(&o->mappos, &landed) / COORD_PER_SLB;
+            if (creature_batform_retreat_state(o, NULL) == 2)
+            {
+                held_turns++;
+                if (moved > held_moved)
+                    held_moved = moved;
+            } else
+            {
+                free_at = t;
+                free_dist = (double)dist / COORD_PER_SLB;
+                /* (an Orc throws nothing: bare-handed, the holding is over after BATFORM_HOLD_BARE_TURNS at the latest) */
+                rt_check("holds_ground", (held_turns >= 20) && (held_moved < 0.5),
+                    "held %ld turns, moved %.2f slabs in them; over with the Knight %.2f slabs away", held_turns, held_moved, free_dist);
+            }
+        }
+        if ((free_at >= 0) && (melee_at < 0) && (oc->combat_flags != 0) && (dist < 3 * COORD_PER_SLB / 2)
+         && (oc->instance_id != CrInst_NULL) && (oc->instance_id != CrInst_SIGHT))
+        {
+            melee_at = t;
+            rt_check("melee_when_close", true, "%ld turns after the holding: power %d at the Knight %.2f slabs away",
+                melee_at - free_at, (int)oc->instance_id, (double)dist / COORD_PER_SLB);
+        }
+        if ((melee_at >= 0) && (t == melee_at + 150))
+        {
+            rt_check("no_second_swarm", casts == 1, "150 turns more of the fight at the same health: %ld swarms in all", casts);
+            done = true;
+        }
+    }
+    if (done)
+    {
+        over = true;
+        if (set_up)
+        {
+            *spconf = kept;
+            *inst_inf = kept_inst;
+            if (lent_slot >= 0)
+            {
+                crconf->learned_instance_id[lent_slot] = CrInst_NULL;
+                crconf->learned_instance_level[lent_slot] = 0;
+            }
+        }
+        rt_done();
+    }
+}
+
+/******************************************************************************/
+/* Keepsakes, torture, Resurrection (2026-12-15) */
+
+/** A 3x3 room of the kind beside the heart room, on its east (side 1) or west (side -1); the room on its middle slab. */
+static struct Room *rt_room_beside_heart(PlayerNumber h, const char *kind_name, int side)
+{
+    MapSlabCoord hx, hy;
+    if (!rt_heart_slab(h, &hx, &hy))
+        return INVALID_ROOM;
+    const int hroom = get_slabmap_block(hx, hy)->room_index;
+    int e = 1;
+    while ((e < 6) && (get_slabmap_block(hx + side * e, hy)->room_index == hroom))
+        e++;
+    const long kind_id = get_id(room_desc, kind_name);
+    if (kind_id <= 0)
+    {
+        SYNCLOG("Rule test: no room kind %s", kind_name);
+        return INVALID_ROOM;
+    }
+    const RoomKind kind = (RoomKind)kind_id;
+    int placed = 0;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = 0; dx < 3; dx++)
+        {
+            const MapSlabCoord x = hx + side * (e + dx), y = hy + dy;
+            const struct SlabMap *slb = get_slabmap_block(x, y);
+            if (slabmap_block_invalid(slb) || (slb->room_index > 0))
+                continue;
+            if (!room_is_invalid(place_room(h, kind, slab_subtile_center(x), slab_subtile_center(y))))
+                placed++;
+        }
+    struct Room *room = subtile_room_get(slab_subtile_center(hx + side * (e + 1)), slab_subtile_center(hy));
+    SYNCLOG("Rule test: a %s of %d slabs for player %d beside its heart room (side %d)", kind_name, placed, (int)h, side);
+    return room;
+}
+
+static void rt_ks_packet(PlayerNumber h, uint64_t mask, int what)
+{
+    world_keepsake_packet(h, (uint32_t)(mask & 0xFFFFFFFFu), ((uint32_t)what << 24) | (uint32_t)((mask >> 32) & 0xFFu));
+}
+
+/** A Grade II gem made to order in the keeper's Inventory: its slot there (-1: no room). */
+static int rt_att_gem(PlayerNumber h, int stat, int val, int passive, int pval, int spell)
+{
+    static uint64_t made;
+    if (!world_keepsake_add(h, 2, 0xA77E0000ULL + (uint64_t)game.play_gameturn * 131u + (made++)))
+        return -1;
+    int slot = -1;
+    uint32_t newest = 0;
+    for (int i = 0; i < WKS_SLOTS; i++)
+        if (game.world_keepsakes[h][i].id > newest)
+        {
+            newest = game.world_keepsakes[h][i].id;
+            slot = i;
+        }
+    if (slot < 0)
+        return -1;
+    struct WorldKeepsakeGem *g = &game.world_keepsakes[h][slot];
+    g->stat[0] = (uint8_t)stat;
+    g->val[0] = (uint8_t)val;
+    g->stat[1] = 0;
+    g->val[1] = 0;
+    g->pct = 0;
+    g->passive = (uint8_t)passive;
+    g->pval = (uint8_t)pval;
+    g->spell = (uint8_t)spell;
+    return slot;
+}
+
+/** The Attunement page's packet: the keeper slots its Inventory's gem in the creature's slot (as
+ *  world_keepsake_send_slot sends it). */
+static void rt_att_slot_packet(PlayerNumber h, int inv_slot, const struct Thing *c, int cslot)
+{
+    const uint32_t id = game.world_keepsakes[h][inv_slot].id;
+    const uint32_t par1 = (uint32_t)c->index | ((uint32_t)cslot << 16) | ((uint32_t)(c->creation_turn & 0xFF) << 24);
+    const uint32_t par2 = (uint32_t)inv_slot | ((id & 0xFFFFu) << 8) | ((uint32_t)WksPk_Slot << 24);
+    world_keepsake_packet(h, par1, par2);
+}
+
+static struct {
+    int before;
+    ThingIndex gem;
+    int32_t gem_born;
+    GameTurn dropped_at, carried_at;
+    TbBool carried;
+} rks;
+
+static void rt_keepsakes_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    if (t == 100)
+    {
+        /* the user's Grade I rules (2026-12-15), over 4,000 rolls: one stat, 5-20 flat or 1-5%; 30% a second;
+           10% one of the seven passives, each in its range */
+        int two = 0, passive = 0, bad = 0, kinds = 0;
+        int seen[WksP_Count];
+        memset(seen, 0, sizeof(seen));
+        for (int i = 0; i < 4000; i++)
+        {
+            struct WorldKeepsakeGem g;
+            world_keepsake_roll(&g, 1, 0x9E3779B97F4A7C15ULL * (uint64_t)(i + 1) + 12345u);
+            const int n = (g.stat[1] != 0) ? 2 : 1;
+            two += (n == 2);
+            if (g.grade != 1)
+                bad++;
+            for (int k = 0; k < n; k++)
+            {
+                if ((g.stat[k] <= WksS_None) || (g.stat[k] >= WksS_Count))
+                    bad++;
+                else if ((g.pct & (1u << k)) != 0)
+                    bad += ((g.val[k] < 1) || (g.val[k] > 5));
+                else
+                    bad += ((g.val[k] < 5) || (g.val[k] > 20));
+            }
+            if ((n == 2) && (g.stat[0] == g.stat[1]))
+                bad++;
+            if (g.passive == WksP_None)
+                continue;
+            passive++;
+            if (g.passive >= WksP_Count)
+            {
+                bad++;
+                continue;
+            }
+            seen[g.passive]++;
+            int lo = 0, hi = 0;
+            switch (g.passive)
+            {
+            case WksP_Lifesteal:    lo = 5;  hi = 10; break;
+            case WksP_AttackSpeed:  lo = 1;  hi = 6;  break;
+            case WksP_FireRes:
+            case WksP_ElectricRes:
+            case WksP_GasRes:       lo = 10; hi = 20; break;
+            case WksP_ArmourPierce: lo = 5;  hi = 10; break;
+            default:                lo = 2;  hi = 2;  break; /* Knockback: 2 slabs */
+            }
+            bad += ((g.pval < lo) || (g.pval > hi));
+        }
+        for (int p = 1; p < WksP_Count; p++)
+            kinds += (seen[p] > 0);
+        rt_check("roll_ranges", bad == 0, "4,000 Grade I gems rolled: %d values out of the user's ranges", bad);
+        rt_check("two_stats_30", (two >= 1080) && (two <= 1320), "%d of 4,000 have a second stat (30%%: 1,200 wanted)", two);
+        rt_check("passive_10", (passive >= 330) && (passive <= 470) && (kinds == WKSP_GRADE1_COUNT), "%d of 4,000 have a passive "
+            "(10%%: 400 wanted); %d of the 7 passives seen", passive, kinds);
+        /* the Inventory: gems come in New; Seen clears it; Destroy takes the marked; all of it survives a save */
+        rks.before = world_keepsake_count(h);
+        for (int i = 0; i < 3; i++)
+            world_keepsake_add(h, 1, 0xC0FFEEu + (uint64_t)i);
+        int fresh = 0;
+        uint64_t all = 0;
+        for (int i = 0; i < WKS_SLOTS; i++)
+            if (game.world_keepsakes[h][i].id != 0)
+            {
+                all |= (uint64_t)1 << i;
+                fresh += ((game.world_keepsakes[h][i].flags & WKSF_New) != 0);
+            }
+        rt_check("inventory_adds", (world_keepsake_count(h) == rks.before + 3) && (fresh >= 3), "3 gems given: %d in the "
+            "Inventory (%d before), %d marked New", world_keepsake_count(h), rks.before, fresh);
+        rt_ks_packet(h, all, WksPk_Seen);
+        fresh = 0;
+        for (int i = 0; i < WKS_SLOTS; i++)
+            fresh += ((game.world_keepsakes[h][i].id != 0) && ((game.world_keepsakes[h][i].flags & WKSF_New) != 0));
+        rt_check("seen_clears_new", fresh == 0, "after the Inventory is seen %d gems are still New", fresh);
+        struct WorldKeepsakeGem kept[PLAYERS_MAX][WKS_SLOTS];
+        memcpy(kept, game.world_keepsakes, sizeof(kept));
+        const size_t sz = world_keepsake_save_size();
+        uint8_t *buf = (uint8_t *)malloc(sz);
+        TbBool loaded = false;
+        if (buf != NULL)
+        {
+            world_keepsake_save(buf);
+            memset(game.world_keepsakes, 0, sizeof(game.world_keepsakes));
+            loaded = world_keepsake_load(buf, sz);
+            free(buf);
+        }
+        rt_check("saved", loaded && (memcmp(kept, game.world_keepsakes, sizeof(kept)) == 0), "the Inventories through a save of "
+            "%lu bytes and a load: loaded %d, the same %d", (unsigned long)sz, (int)loaded,
+            (int)(memcmp(kept, game.world_keepsakes, sizeof(kept)) == 0));
+        int last = -1;
+        for (int i = 0; i < WKS_SLOTS; i++)
+            if (game.world_keepsakes[h][i].id != 0)
+                last = i;
+        const int n_before = world_keepsake_count(h);
+        if (last >= 0)
+            rt_ks_packet(h, (uint64_t)1 << last, WksPk_Destroy);
+        rt_check("destroy", (last >= 0) && (world_keepsake_count(h) == n_before - 1) && (game.world_keepsakes[h][last].id == 0),
+            "Destroy on slot %d: %d gems from %d", last, world_keepsake_count(h), n_before);
+        /* a gem on the keeper's ground: an Imp carries it to a Treasury, into the Inventory */
+        rt_room_beside_heart(h, "TREASURE", 1);
+        rt_make_one(h, "IMP", 1, -2, -3);
+        rt_make_one(h, "IMP", 1, 2, -3);
+        const struct Thing *heart = find_players_dungeon_heart(h);
+        if (thing_exists(heart))
+        {
+            struct Coord3d pos = heart->mappos;
+            pos.y.val += 4 * COORD_PER_STL;
+            struct Thing *gem = world_keepsake_drop(1, &pos, "the rule test's");
+            if (!thing_is_invalid(gem))
+            {
+                rks.gem = gem->index;
+                rks.gem_born = gem->creation_turn;
+            }
+        }
+        rks.before = world_keepsake_count(h);
+        rks.dropped_at = t;
+        if (rks.gem == 0)
+        {
+            rt_check("imp_carries", false, "no gem object to drop (objects.cfg's KEEPSAKE_DIAMOND objects?)");
+            rt_done();
+        }
+        return;
+    }
+    if ((rks.dropped_at == 0) || rt_finished)
+        return;
+    if (!rks.carried && ((t - rks.dropped_at) % 300 == 150))
+    {
+        /* (what an Imp sees of the gem, in the world's log while it waits) */
+        const struct Thing *gem = thing_get(rks.gem);
+        const struct Dungeon *dg = get_players_num_dungeon(h);
+        if (thing_exists(gem) && !dungeon_invalid(dg))
+        {
+            const struct Room *on = get_room_thing_is_on((struct Thing *)gem);
+            const SubtlCodedCoords at = get_subtile_number(gem->mappos.x.stl.num, gem->mappos.y.stl.num);
+            int tasks = 0, here = 0;
+            for (unsigned long k = 0; k < dg->digger_stack_length; k++)
+            {
+                tasks += (dg->digger_stack[k].task_type == DigTsk_PicksUpSpellBook);
+                here += (dg->digger_stack[k].stl_num == at);
+            }
+            SYNCLOG("Rule test: the gem (grade %d, owner %d) on ground of player %d, room %s; revealed %d, pickable %d, Treasury %d, "
+                "wanted %d; %lu tasks, %d book/gem tasks, %d at the gem; %d Imps", world_keepsake_gem_grade(gem), (int)gem->owner,
+                (int)slabmap_owner(get_slabmap_for_subtile(gem->mappos.x.stl.num, gem->mappos.y.stl.num)),
+                room_is_invalid(on) ? "none" : room_code_name(on->kind), (int)thing_revealed(gem, h),
+                (int)thing_can_be_picked_to_place_in_player_room_of_role(gem, h, RoRoF_GoldStorage, TngFRPickF_Default),
+                (int)player_has_room_of_role(h, RoRoF_GoldStorage), (int)world_keepsake_wanted(h),
+                (unsigned long)dg->digger_stack_length, tasks, here, (int)dg->num_active_diggers);
+        }
+    }
+    if (!rks.carried)
+    {
+        const struct Thing *gem = thing_get(rks.gem);
+        const TbBool gone = !thing_exists(gem) || (gem->creation_turn != rks.gem_born);
+        if (gone && (world_keepsake_count(h) == rks.before + 1))
+        {
+            rks.carried = true;
+            rks.carried_at = t;
+            rt_check("imp_carries", true, "an Imp took the gem to the Treasury %lu turns after it fell: %d gems",
+                (unsigned long)(t - rks.dropped_at), world_keepsake_count(h));
+        } else if (t > rks.dropped_at + 3000)
+        {
+            rt_check("imp_carries", false, "after %lu turns the gem is %s and the Inventory has %d gems (%d before)",
+                (unsigned long)(t - rks.dropped_at), gone ? "gone" : "still lying", world_keepsake_count(h), rks.before);
+            rt_done();
+        }
+        return;
+    }
+    if (t == rks.carried_at + 20)
+    {
+        /* the user: an enemy that takes all of a keeper's Treasuries takes every gem, but those on creatures (one is
+           slotted in a Troll by the Attunement page's packet) */
+        int worn = -1;
+        for (int i = 0; (i < WKS_SLOTS) && (worn < 0); i++)
+            if (game.world_keepsakes[h][i].id != 0)
+                worn = i;
+        struct Thing *wearer = rt_make_one(h, "TROLL", 6, 3, 3);
+        uint32_t worn_id = 0;
+        if ((worn >= 0) && !thing_is_invalid(wearer))
+        {
+            worn_id = game.world_keepsakes[h][worn].id;
+            rt_att_slot_packet(h, worn, wearer, 0);
+        }
+        const int n_before = world_keepsake_count(h);
+        struct Dungeon *dungeon = get_players_num_dungeon(h);
+        const RoomKind tk = (RoomKind)get_id(room_desc, "TREASURE");
+        int taken = 0;
+        for (int guard = 0; (guard < 64) && !dungeon_invalid(dungeon) && (dungeon->room_list_start[tk] > 0); guard++)
+        {
+            struct Room *room = room_get(dungeon->room_list_start[tk]);
+            if (room_is_invalid(room))
+                break;
+            take_over_room(room, PLAYER_GOOD);
+            taken++;
+        }
+        const struct WorldKeepsakeSet *ws = thing_is_invalid(wearer) ? NULL : world_keepsake_set_of(wearer);
+        const TbBool kept = (worn_id != 0) && (ws != NULL) && (ws->gem[0].id == worn_id);
+        rt_check("treasuries_lost", kept && (n_before > 0) && (world_keepsake_count(h) == 0), "%d Treasuries taken by the heroes: "
+            "%d gems left in the Inventory of %d; the gem slotted in a Troll (id %u) %s", taken, world_keepsake_count(h), n_before,
+            (unsigned)worn_id, kept ? "is still on it" : "is gone");
+        rt_done();
+    }
+}
+
+/* Grade II gems and Attunement (2026-12-15): the rolls, the second circle's drops, slots by level, slotting by the
+   Attunement page's packet, what worn gems do, daily spells, enemy keepers' slotting, death and Resurrection */
+static struct {
+    ThingIndex troll, orc, hero;
+    long fire;
+    long shot;
+    TbBool knew;
+    int left_after;
+    uint32_t gem_a, gem_b;
+} rat;
+
+static struct Thing *rt_make_hero(PlayerNumber h, const char *kind, int level);
+
+static struct Thing *rt_att_get(ThingIndex i)
+{
+    struct Thing *t = thing_get(i);
+    return ((i != 0) && thing_is_creature(t)) ? t : NULL;
+}
+
+static void rt_att_rolls(void)
+{
+    /* the user's Grade II rules over 4,000 rolls: one stat 25-40 flat or 6-13%; 30% a second; 10% one of twelve
+       passives, each in its range; 3% a daily spell, Fireball or Speed */
+    int two = 0, passive = 0, spells = 0, bad = 0, kinds = 0;
+    int seen[WksP_Count], sp_seen[WksSp_Count];
+    memset(seen, 0, sizeof(seen));
+    memset(sp_seen, 0, sizeof(sp_seen));
+    for (int i = 0; i < 4000; i++)
+    {
+        struct WorldKeepsakeGem g;
+        world_keepsake_roll(&g, 2, 0x51ED270B27ULL * (uint64_t)(i + 1) + 777u);
+        const int n = (g.stat[1] != 0) ? 2 : 1;
+        two += (n == 2);
+        bad += (g.grade != 2);
+        for (int k = 0; k < n; k++)
+        {
+            if ((g.stat[k] <= WksS_None) || (g.stat[k] >= WksS_Count))
+                bad++;
+            else if ((g.pct & (1u << k)) != 0)
+                bad += ((g.val[k] < 6) || (g.val[k] > 13));
+            else
+                bad += ((g.val[k] < 25) || (g.val[k] > 40));
+        }
+        if ((n == 2) && (g.stat[0] == g.stat[1]))
+            bad++;
+        if (g.spell != 0)
+        {
+            spells++;
+            if (g.spell >= WksSp_Count)
+                bad++;
+            else
+                sp_seen[g.spell]++;
+        }
+        if (g.passive == WksP_None)
+            continue;
+        passive++;
+        if (g.passive >= WksP_Count)
+        {
+            bad++;
+            continue;
+        }
+        seen[g.passive]++;
+        int lo = 0, hi = 0;
+        switch (g.passive)
+        {
+        case WksP_Lifesteal:    lo = 15; hi = 30; break;
+        case WksP_AttackSpeed:  lo = 7;  hi = 12; break;
+        case WksP_FireRes:
+        case WksP_ElectricRes:
+        case WksP_GasRes:       lo = 25; hi = 40; break;
+        case WksP_ArmourPierce: lo = 12; hi = 17; break;
+        case WksP_Knockback:    lo = 2;  hi = 2;  break; /* 2 slabs */
+        case WksP_Rupture:      lo = 30; hi = 30; break; /* slowed 30 seconds */
+        case WksP_Displacement: lo = 20; hi = 20; break; /* 20% miss */
+        case WksP_SpellPower:   lo = 5;  hi = 5;  break; /* 5% */
+        case WksP_Destruction:  lo = 1;  hi = 1;  break; /* -1 Defence a stack */
+        default:                lo = 50; hi = 50; break; /* Hate: 50% */
+        }
+        bad += ((g.pval < lo) || (g.pval > hi));
+    }
+    for (int p = 1; p < WksP_Count; p++)
+        kinds += (seen[p] > 0);
+    rt_check("g2_ranges", bad == 0, "4,000 Grade II gems rolled: %d values out of the user's ranges", bad);
+    rt_check("g2_two_stats", (two >= 1080) && (two <= 1320), "%d of 4,000 have a second stat (30%%: 1,200 wanted)", two);
+    rt_check("g2_passives", (passive >= 330) && (passive <= 470) && (kinds == WksP_Count - 1), "%d of 4,000 have a passive "
+        "(10%%: 400 wanted); %d of the 12 passives seen", passive, kinds);
+    rt_check("g2_spells", (spells >= 70) && (spells <= 170) && (sp_seen[WksSp_Fireball] > 0) && (sp_seen[WksSp_Speed] > 0),
+        "%d of 4,000 have a daily spell (3%%: 120 wanted): %d Fireball, %d Speed", spells, sp_seen[WksSp_Fireball],
+        sp_seen[WksSp_Speed]);
+}
+
+/** The share (per mille) of 4,000 drops from a source in a circle that give a gem of the grade as their first/second. */
+static void rt_att_drop_rates(int source, int circle, int out[4])
+{
+    /* out: [0] has a Grade II, [1] has a Grade I, [2] two gems, [3] a Grade I with no Grade II */
+    memset(out, 0, 4 * sizeof(int));
+    for (int i = 0; i < 4000; i++)
+    {
+        int grades[2] = {0, 0};
+        const int n = world_keepsake_drop_table(source, circle, 0xD80B5EEDULL * (uint64_t)(i + 1) + (uint64_t)source, grades);
+        int g1 = 0, g2 = 0;
+        for (int k = 0; k < n; k++)
+        {
+            g1 += (grades[k] == 1);
+            g2 += (grades[k] == 2);
+        }
+        out[0] += (g2 > 0);
+        out[1] += (g1 > 0);
+        out[2] += (n == 2);
+        out[3] += ((g1 > 0) && (g2 == 0));
+    }
+    for (int k = 0; k < 4; k++)
+        out[k] = out[k] / 4; /* (per mille) */
+}
+
+static TbBool rt_att_near(int got, int want)
+{
+    return (got >= want - 30) && (got <= want + 30); /* (3%: four times a share's spread over 4,000) */
+}
+
+static void rt_att_drops(void)
+{
+    int r[4], h[4], c[4], k[4];
+    /* the first circle: Grade I only - raids and caves 70%; hero hearts one and 50% a second; keepers 70%, then 50% */
+    rt_att_drop_rates(WksSrc_Raid, 1, r);
+    rt_att_drop_rates(WksSrc_HeroHeart, 1, h);
+    rt_att_drop_rates(WksSrc_Cave, 1, c);
+    rt_att_drop_rates(WksSrc_KeeperHeart, 1, k);
+    rt_check("drops_circle1", (r[0] == 0) && (h[0] == 0) && (c[0] == 0) && (k[0] == 0) && rt_att_near(r[1], 700) &&
+        (h[1] == 1000) && rt_att_near(h[2], 500) && rt_att_near(c[1], 700) && rt_att_near(k[1], 700) && rt_att_near(k[2], 350),
+        "per mille - raids %d gem, hero hearts %d gem %d two, caves %d, keepers %d gem %d two; Grade II: %d %d %d %d", r[1], h[1],
+        h[2], c[1], k[1], k[2], r[0], h[0], c[0], k[0]);
+    /* the second circle: raids 70% Grade II and 40% Grade I; caves 70% and 50%; hero hearts a Grade II, 50% a second, and
+       when that fails 50% a Grade I; keepers 70% Grade II, then 50% a second */
+    rt_att_drop_rates(WksSrc_Raid, 2, r);
+    rt_att_drop_rates(WksSrc_HeroHeart, 2, h);
+    rt_att_drop_rates(WksSrc_Cave, 2, c);
+    rt_att_drop_rates(WksSrc_KeeperHeart, 2, k);
+    rt_check("drops_circle2", rt_att_near(r[0], 700) && rt_att_near(r[1], 400) && (h[0] == 1000) && rt_att_near(h[2], 750) &&
+        rt_att_near(h[1], 250) && rt_att_near(c[0], 700) && rt_att_near(c[1], 500) && rt_att_near(k[0], 700) &&
+        rt_att_near(k[2], 350) && (k[1] == 0), "per mille - raids Grade II %d Grade I %d; hero hearts Grade II %d, two %d, a "
+        "Grade I %d; caves %d %d; keepers Grade II %d, two %d, Grade I %d", r[0], r[1], h[0], h[2], h[1], c[0], c[1], k[0], k[2], k[1]);
+}
+
+static void rt_attune_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    if (t == 100)
+    {
+        rt_att_rolls();
+        rt_att_drops();
+        /* the user: "Level 1 to 5 creatures have 1 slot. Level 5 to 10 have 2 slots and so on ... till a max 4 slots." */
+        char got[120] = "";
+        TbBool ok = true;
+        for (int lv = 1; lv <= 20; lv++)
+        {
+            const int want = min(4, 1 + lv / 5), n = world_keepsake_slots_for_level(lv);
+            ok = ok && (n == want);
+            char one[8];
+            snprintf(one, sizeof(one), "%d", n);
+            strncat(got, one, sizeof(got) - strlen(got) - 1);
+        }
+        rt_check("slots_by_level", ok, "slots at levels 1-20: %s", got);
+        struct Thing *troll = rt_make_one(h, "TROLL", 6, 3, 3);
+        struct Thing *orc = rt_make_one(h, "ORC", 10, -3, 3);
+        struct Thing *hero = rt_make_hero(h, "KNIGHT", 5);
+        rat.fire = get_id(instance_desc, "FIREBALL");
+        if (thing_is_invalid(troll) || thing_is_invalid(orc) || thing_is_invalid(hero) || (rat.fire <= 0))
+        {
+            rt_check("slot_packet", false, "the test's creatures were not made (or no FIREBALL ability)");
+            rt_done();
+            return;
+        }
+        rat.troll = troll->index;
+        rat.orc = orc->index;
+        rat.hero = hero->index;
+        rat.shot = creature_instance_info_get(rat.fire)->func_params[0];
+        struct CreatureControl *tc = creature_control_get_from_thing(troll);
+        rat.knew = tc->instance_available[rat.fire];
+        /* the Attunement page's packet: a Health +30 gem with Destruction in the Troll's first slot */
+        const long hp0 = (long)tc->max_health;
+        const int a = rt_att_gem(h, WksS_Health, 30, WksP_Destruction, 1, 0);
+        rat.gem_a = (a >= 0) ? game.world_keepsakes[h][a].id : 0;
+        if (a >= 0)
+            rt_att_slot_packet(h, a, troll, 0);
+        const struct WorldKeepsakeSet *s = world_keepsake_set_of(troll);
+        rt_check("slot_packet", (rat.gem_a != 0) && (s != NULL) && (s->gem[0].id == rat.gem_a) && (game.world_keepsakes[h][a].id == 0),
+            "gem %u slotted by the packet: on the Troll %u, left the Inventory %d", (unsigned)rat.gem_a,
+            (s != NULL) ? (unsigned)s->gem[0].id : 0u, (a >= 0) ? (int)(game.world_keepsakes[h][a].id == 0) : 0);
+        rt_check("health_rises", (long)tc->max_health == hp0 + 30, "the Troll's max health %ld (it was %ld: +30 wanted)",
+            (long)tc->max_health, hp0);
+        /* a Strength gem with Fireball: refused in the full first slot and in the third (shut at level 6), taken in the
+           second */
+        const int b = rt_att_gem(h, WksS_Strength, 25, 0, 0, WksSp_Fireball);
+        rat.gem_b = (b >= 0) ? game.world_keepsakes[h][b].id : 0;
+        TbBool refused = (b >= 0);
+        if (b >= 0)
+        {
+            rt_att_slot_packet(h, b, troll, 0);
+            refused = refused && (game.world_keepsakes[h][b].id == rat.gem_b);
+            rt_att_slot_packet(h, b, troll, 2);
+            refused = refused && (game.world_keepsakes[h][b].id == rat.gem_b);
+            rt_att_slot_packet(h, b, troll, 1);
+        }
+        s = world_keepsake_set_of(troll);
+        rt_check("slot_refused", refused, "a gem for a full slot and for a slot not open at level 6: %s", refused ? "both refused" :
+            "taken");
+        rt_check("second_slot", (s != NULL) && (s->gem[1].id == rat.gem_b) && (b >= 0) && (game.world_keepsakes[h][b].id == 0),
+            "the Fireball gem %u in the second slot: %u", (unsigned)rat.gem_b, (s != NULL) ? (unsigned)s->gem[1].id : 0u);
+        /* the Orc (level 10: three slots) wears Displacement, Rupture and Spell Power */
+        const int c = rt_att_gem(h, WksS_Armour, 25, WksP_Displacement, 20, 0);
+        const int d = rt_att_gem(h, WksS_Luck, 25, WksP_Rupture, 30, 0);
+        const int e = rt_att_gem(h, WksS_Dexterity, 25, WksP_SpellPower, 5, 0);
+        const TbBool orc_ok = (c >= 0) && (d >= 0) && (e >= 0) && world_keepsake_slot(h, c, orc, 0, "the rule test") &&
+            world_keepsake_slot(h, d, orc, 1, "the rule test") && world_keepsake_slot(h, e, orc, 2, "the rule test");
+        /* the sets through a save */
+        static struct WorldKeepsakeSet kept[WKS_SETS];
+        memcpy(kept, game.world_keepsake_sets, sizeof(kept));
+        const size_t sz = world_keepsake_save_size();
+        uint8_t *buf = (uint8_t *)malloc(sz);
+        TbBool loaded = false;
+        if (buf != NULL)
+        {
+            world_keepsake_save(buf);
+            memset(game.world_keepsake_sets, 0, sizeof(game.world_keepsake_sets));
+            loaded = world_keepsake_load(buf, sz);
+            free(buf);
+        }
+        rt_check("sets_saved", orc_ok && loaded && (memcmp(kept, game.world_keepsake_sets, sizeof(kept)) == 0), "the worn gems "
+            "through a save of %lu bytes and a load: the Orc's three slotted %d, loaded %d, the same %d", (unsigned long)sz,
+            (int)orc_ok, (int)loaded, (int)(memcmp(kept, game.world_keepsake_sets, sizeof(kept)) == 0));
+        /* Destruction: -1 Defence a blow, ten stacks at most */
+        for (int i = 0; i < 12; i++)
+            world_keepsake_melee_hit(troll, hero, 10);
+        const int stacks = world_keepsake_sunder_stacks(hero);
+        const long def = world_keepsake_stat(hero, WksS_Defence, 60);
+        rt_check("destruction_stacks", (stacks == 10) && (def == 50), "12 blows by the Troll: %d stacks on the Knight (10 wanted), "
+            "its Defence 60 -> %ld", stacks, def);
+        /* Displacement: 20% of an enemy's blows miss */
+        int dodged = 0;
+        for (int i = 0; i < 2000; i++)
+            dodged += world_keepsake_dodges(orc, hero) ? 1 : 0;
+        rt_check("displacement_20", (dodged >= 330) && (dodged <= 470), "%d of the Knight's 2,000 blows miss the Orc (20%%: 400)",
+            dodged);
+        /* Rupture: a luck strike slows the target */
+        world_keepsake_luck_strike(orc, true);
+        world_keepsake_melee_hit(orc, hero, 10);
+        rt_check("rupture_slows", creature_under_spell_effect(hero, CSAfF_Slow), "the Orc's luck strike: the Knight %s",
+            creature_under_spell_effect(hero, CSAfF_Slow) ? "is slowed" : "is not slowed");
+        /* Spell Power: 5% more damage on spells */
+        const long sp = world_keepsake_shot_damage(orc, rat.shot, 100);
+        rt_check("spell_power", sp == 105, "a spell of 100 damage by the Orc: %ld (105 wanted)", sp);
+        /* the hate list: the one that hurt it most is its top; a Hate blow puts the striker on top */
+        world_intimidate_hurt(hero, troll, 10);
+        world_intimidate_hurt(hero, orc, 40);
+        long amount = 0;
+        const struct Thing *top1 = world_intimidate_hated(hero, &amount);
+        world_intimidate_hate(hero, troll);
+        const struct Thing *top2 = world_intimidate_hated(hero, &amount);
+        rt_check("hate_list", (top1 == orc) && (top2 == troll), "the Knight hurt by the Troll (10) and the Orc (40) hates the %s "
+            "most; after a Hate blow by the Troll the %s", (top1 == orc) ? "Orc" : (top1 == troll) ? "Troll" : "none",
+            (top2 == troll) ? "Troll" : (top2 == orc) ? "Orc" : "none");
+        delete_thing_structure(hero, 0); /* (gone: no fight to spend the Troll's Fireballs before they are counted) */
+        rat.hero = 0;
+        return;
+    }
+    struct Thing *troll = rt_att_get(rat.troll);
+    if ((troll == NULL) || rt_finished)
+        return;
+    struct CreatureControl *tc = creature_control_get_from_thing(troll);
+    const struct WorldKeepsakeSet *s = world_keepsake_set_of(troll);
+    if (t == 140)
+    {
+        /* the daily spell lent: 3 Fireballs of 50 damage today */
+        const int left = world_keepsake_spell_left(s, WksSp_Fireball);
+        const long dmg = world_keepsake_shot_damage(troll, rat.shot, 20);
+        const TbBool lent = tc->instance_available[rat.fire];
+        rt_check("spell_lent", !rat.knew && lent && (left == 3) && (dmg == 50), "the Troll (knew Fireball before: %d) can cast its "
+            "gem's Fireball %d; %d left today (3 wanted), its damage %ld (50 wanted)", (int)rat.knew, (int)lent, left, dmg);
+        for (int i = 0; i < 4; i++)
+            world_keepsake_instance_used(troll, rat.fire);
+        rat.left_after = world_keepsake_spell_left(s, WksSp_Fireball);
+    }
+    if (t == 180)
+    {
+        rt_check("spell_spent", (rat.left_after == 0) && !tc->instance_available[rat.fire], "four casts: %d left; the Troll can "
+            "still cast it %d", rat.left_after, (int)tc->instance_available[rat.fire]);
+        world_keepsake_test_day(world_day_number() + 1);
+    }
+    if (t == 220)
+    {
+        rt_check("spell_next_day", tc->instance_available[rat.fire] && (world_keepsake_spell_left(s, WksSp_Fireball) == 3), "the next "
+            "day: the Troll can cast it %d, %d left", (int)tc->instance_available[rat.fire], world_keepsake_spell_left(s, WksSp_Fireball));
+        world_keepsake_test_day(-1);
+        /* enemy keepers slot their best gem in their best creature with room (here the keeper's own, by the same code) */
+        struct Thing *mistress = rt_make_one(h, "DARK_MISTRESS", 20, 0, 4);
+        world_keepsake_add(h, 1, 0x1234ULL);
+        const int best = rt_att_gem(h, WksS_Strength, 30, 0, 0, 0);
+        const uint32_t best_id = (best >= 0) ? game.world_keepsakes[h][best].id : 0;
+        const TbBool did = !thing_is_invalid(mistress) && world_keepsake_ai_slot(h);
+        const struct WorldKeepsakeSet *ms = thing_is_invalid(mistress) ? NULL : world_keepsake_set_of(mistress);
+        rt_check("ai_slots_best", did && (ms != NULL) && (ms->gem[0].id == best_id), "the slotting enemy keepers do: done %d; the "
+            "level-20 Mistress wears %u (the Grade II gem %u wanted)", (int)did, (ms != NULL) ? (unsigned)ms->gem[0].id : 0u,
+            (unsigned)best_id);
+        /* a creature's gems go with it when it dies for good */
+        struct Thing *orc = rt_att_get(rat.orc);
+        const int orc_set = (orc != NULL) ? (int)creature_control_get_from_thing(orc)->keepsake_set : 0;
+        if (orc != NULL)
+            delete_thing_structure(orc, 0);
+        rt_check("death_frees", (orc_set >= 1) && (orc_set <= WKS_SETS) && (game.world_keepsake_sets[orc_set - 1].flags == 0),
+            "the Orc gone: its set %d %s", orc_set, ((orc_set >= 1) && (orc_set <= WKS_SETS) &&
+            (game.world_keepsake_sets[orc_set - 1].flags == 0)) ? "is free" : "is still kept");
+        /* held for a Monk, then raised: the risen creature wears them again */
+        const uint16_t held = world_keepsake_hold(troll);
+        delete_thing_structure(troll, 0);
+        struct Thing *risen = rt_make_one(h, "TROLL", 6, 3, 3);
+        if (!thing_is_invalid(risen))
+            world_keepsake_raised(risen, held);
+        const struct WorldKeepsakeSet *rset = thing_is_invalid(risen) ? NULL : world_keepsake_set_of(risen);
+        rt_check("held_and_raised", (held != 0) && (rset != NULL) && (rset->gem[0].id == rat.gem_a) && (rset->gem[1].id == rat.gem_b),
+            "the Troll's set held (%d) through its death and given to the risen one: %u, %u (%u, %u wanted)", (int)held,
+            (rset != NULL) ? (unsigned)rset->gem[0].id : 0u, (rset != NULL) ? (unsigned)rset->gem[1].id : 0u, (unsigned)rat.gem_a,
+            (unsigned)rat.gem_b);
+        rt_done();
+    }
+}
+
+/** A hero (the heroes have no heart) at the keeper's, 5 subtiles south of its heart. */
+static struct Thing *rt_make_hero(PlayerNumber h, const char *kind, int level)
+{
+    const struct Thing *heart = find_players_dungeon_heart(h);
+    const long model = get_id(creature_desc, kind);
+    if (!thing_exists(heart) || (model <= 0))
+        return INVALID_THING;
+    struct Coord3d pos = heart->mappos;
+    pos.y.val += 5 * COORD_PER_STL;
+    pos.z.val = 0;
+    struct Thing *c = create_creature(&pos, (ThingModel)model, PLAYER_GOOD);
+    if (!thing_is_invalid(c) && (level > 1))
+        init_creature_level(c, (CrtrExpLevel)(level - 1));
+    return c;
+}
+
+/** The newest body of the keeper's creatures of the kind. */
+static struct Thing *rt_res_body(PlayerNumber h, const char *kind)
+{
+    const ThingModel model = (ThingModel)get_id(creature_desc, kind);
+    struct Thing *best = NULL;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_DeadCreature);
+    long i = slist->index;
+    long k = 0;
+    while ((i > 0) && (k++ < THINGS_COUNT))
+    {
+        struct Thing *th = thing_get(i);
+        if (!thing_exists(th))
+            break;
+        i = th->next_of_class;
+        if ((th->owner == h) && (th->model == model) && ((best == NULL) || (th->creation_turn > best->creation_turn)))
+            best = th;
+    }
+    return best;
+}
+
+static void rt_torture_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || (game.play_gameturn != 100))
+        return;
+    const int keeper = world_player_level(h);
+    /* the user: 100% at the keeper's level or below; 10% less for each level above it */
+    static const int over[] = {-1, 0, 1, 4, 9, 10, 12};
+    char got[200] = "";
+    TbBool ok = true;
+    for (size_t i = 0; i < sizeof(over) / sizeof(over[0]); i++)
+    {
+        const int level = max(1, min(30, keeper + over[i]));
+        struct Thing *c = rt_make_hero(h, "ARCHER", level);
+        if (thing_is_invalid(c))
+        {
+            ok = false;
+            break;
+        }
+        const int lv = (int)creature_control_get_from_thing(c)->exp_level + 1;
+        const int want = max(0, min(100, 100 - 10 * max(0, lv - keeper)));
+        const int chance = world_torture_convert_chance(c, h);
+        ok = ok && (chance == want);
+        char one[24];
+        snprintf(one, sizeof(one), "%sL%d:%d%%", (i > 0) ? ", " : "", lv, chance);
+        strncat(got, one, sizeof(got) - strlen(got) - 1);
+        delete_thing_structure(c, 0);
+    }
+    rt_check("chance_by_level", ok, "the keeper at level %d; heroes' chances to convert: %s", keeper, got);
+    /* a broken victim that does not convert goes free and goes for a room to wreck (here a Treasury) */
+    rt_room_beside_heart(h, "TREASURE", -1);
+    struct Thing *low = rt_make_hero(h, "ARCHER", 1);
+    struct Thing *high = rt_make_hero(h, "KNIGHT", min(30, keeper + 11));
+    if (thing_is_invalid(low) || thing_is_invalid(high))
+    {
+        rt_check("low_converts", false, "the test's heroes were not made");
+        rt_done();
+        return;
+    }
+    rt_check("low_converts", world_torture_converts(low, h), "a level-1 Archer under a level-%d keeper converts", keeper);
+    const TbBool converts = world_torture_converts(high, h);
+    const TbBool wrecks = converts ? false : world_torture_release(high, h);
+    const struct CreatureControl *cc = creature_control_get_from_thing(high);
+    rt_check("high_freed", !converts && (high->owner == PLAYER_GOOD) && !creature_is_kept_in_custody(high) &&
+        (cc->party.objective == CHeroTsk_AttackRooms) && (cc->party.target_plyr_idx == h), "a level-%d Knight: converts %d; "
+        "freed as player %d, in custody %d, objective %d (Attack Rooms %d) against player %d", (int)cc->exp_level + 1,
+        (int)converts, (int)high->owner, (int)creature_is_kept_in_custody(high), (int)cc->party.objective,
+        (int)CHeroTsk_AttackRooms, (int)cc->party.target_plyr_idx);
+    rt_check("goes_wrecking", wrecks, "the freed Knight %s", wrecks ? "heads for a room to wreck" : "found no room to wreck");
+    delete_thing_structure(low, 0);
+    delete_thing_structure(high, 0);
+    rt_done();
+}
+
+/* Resurrection: a Monk raises a body within 5 slabs inside 10 seconds, once in 5 minutes, at a third of its health */
+static struct {
+    ThingIndex monk, monk2, monk3, troll, orc, sleeper, hero, imp;
+    uint32_t troll_gem;
+    uint16_t troll_rec;
+    int32_t troll_born;
+    int troll_level;
+    MapSlabCoord far_x, far_y;
+    GameTurn troll_fell, orc_fell, sleeper_fell, hero_fell, imp_fell;
+    int casts_at_far, casts_at_orc;
+    TbBool raised;
+} rrs;
+
+static struct Thing *rt_res_get(ThingIndex i)
+{
+    struct Thing *t = thing_get(i);
+    return ((i != 0) && thing_is_creature(t)) ? t : NULL;
+}
+
+static void rt_res_put(struct Thing *t, const struct Coord3d *pos)
+{
+    struct Coord3d p = *pos;
+    p.z.val = 0;
+    p.z.val = get_thing_height_at(t, &p);
+    move_thing_in_map(t, &p);
+}
+
+static void rt_resurrect_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    MapSlabCoord hx, hy;
+    if (!rt_heart_slab(h, &hx, &hy))
+        return;
+    if (t == 100)
+    {
+        /* a corridor south out of the heart room: claimed ground between walls, 10 slabs long */
+        const int hroom = get_slabmap_block(hx, hy)->room_index;
+        int n = 1;
+        while ((n < 6) && (get_slabmap_block(hx, hy + n)->room_index == hroom))
+            n++;
+        for (int d = n; d < n + 10; d++)
+        {
+            rt_slab(h, hx, hy + d, SlbT_CLAIMED);
+            rt_slab(h, hx - 1, hy + d, SlbT_WALLDRAPE);
+            rt_slab(h, hx + 1, hy + d, SlbT_WALLDRAPE);
+        }
+        rt_slab(h, hx, hy + n + 10, SlbT_WALLDRAPE);
+        rrs.far_x = hx;
+        rrs.far_y = hy + n + 8;
+        struct Thing *m = rt_make_one(h, "MONK", 5, 0, -3);
+        struct Thing *tr = rt_make_one(h, "TROLL", 6, 0, -3);
+        if (thing_is_invalid(m) || thing_is_invalid(tr))
+        {
+            rt_check("out_of_reach", false, "the test's Monk or Troll was not made");
+            rt_done();
+            return;
+        }
+        rrs.monk = m->index;
+        rrs.troll = tr->index;
+        rrs.troll_level = (int)creature_control_get_from_thing(tr)->exp_level;
+        rrs.troll_rec = world_misdeeds_record_of(tr); /* (its Misdeeds record now, with two past lives in it) */
+        world_misdeeds_test_past_lives(tr, 2);
+        {
+            /* a gem in its first slot (Strength: its health is the test's) */
+            const int gs = rt_att_gem(h, WksS_Strength, 30, 0, 0, 0);
+            if ((gs >= 0) && world_keepsake_slot(h, gs, tr, 0, "the rule test"))
+                rrs.troll_gem = world_keepsake_set_of(tr)->gem[0].id;
+        }
+        struct Coord3d far;
+        far.x.val = subtile_coord_center(slab_subtile_center(rrs.far_x));
+        far.y.val = subtile_coord_center(slab_subtile_center(rrs.far_y));
+        far.z.val = 0;
+        rt_res_put(tr, &far);
+        SYNCLOG("Rule test: a Monk in the heart room, a level-%d Troll %d slabs south at slab (%d,%d)", rrs.troll_level + 1,
+            (int)(rrs.far_y - hy), (int)rrs.far_x, (int)rrs.far_y);
+    }
+    struct Thing *monk = rt_res_get(rrs.monk);
+    if ((t == 110) && (rt_res_get(rrs.troll) != NULL))
+    {
+        rrs.troll_fell = t;
+        kill_creature(rt_res_get(rrs.troll), INVALID_THING, -1, CrDed_Default);
+    }
+    if (t == 150)
+    {
+        /* 40 turns (2 seconds) with the Monk 8+ slabs away: no orb */
+        rrs.casts_at_far = world_resurrect_casts(NULL, NULL);
+        rt_check("out_of_reach", (rrs.casts_at_far == 0), "a body %d slabs from the Monk: %d Resurrections in 2 seconds",
+            (int)(rrs.far_y - hy), rrs.casts_at_far);
+        /* then the Monk comes within 2 slabs of it (inside its 10 seconds) */
+        if (monk != NULL)
+        {
+            struct Coord3d p;
+            p.x.val = subtile_coord_center(slab_subtile_center(rrs.far_x));
+            p.y.val = subtile_coord_center(slab_subtile_center(rrs.far_y - 2));
+            rt_res_put(monk, &p);
+        }
+    }
+    if ((t > 150) && (t <= 230) && !rrs.raised)
+    {
+        int last_monk = 0, last_target = 0;
+        const int casts = world_resurrect_casts(&last_monk, &last_target);
+        struct Thing *risen = rt_pl_find_born(h, (ThingModel)get_id(creature_desc, "TROLL"), rrs.troll_fell);
+        if (!thing_is_invalid(risen) && (casts == 1))
+        {
+            rrs.raised = true;
+            rrs.troll = risen->index;
+            rrs.troll_born = risen->creation_turn;
+            const struct CreatureControl *cc = creature_control_get_from_thing(risen);
+            const long third = max(1L, (long)cc->max_health / 3);
+            rt_check("in_reach", last_monk == (int)rrs.monk, "within 2 slabs the Monk (index %d) sent the orb: caster %d, %d casts, "
+                "%lu turns after the Troll fell", (int)rrs.monk, last_monk, casts, (unsigned long)(t - rrs.troll_fell));
+            rt_check("raised_third", ((long)risen->health == third) && ((int)cc->exp_level == rrs.troll_level) &&
+                (risen->owner == h), "the Troll stands again: health %ld of %ld (a third: %ld), level %d (was %d), player %d",
+                (long)risen->health, (long)cc->max_health, third, (int)cc->exp_level + 1, rrs.troll_level + 1, (int)risen->owner);
+            int shine = 0;
+            for (int i = 0; i < WRES_SHINES; i++)
+                shine += (game.world_res_shine[i].thing == risen->index);
+            rt_check("shines", shine == 1, "the raised Troll's white shine is %s", (shine == 1) ? "on" : "missing");
+            {
+                const uint16_t rec = world_misdeeds_record_of(risen);
+                const int lives = world_misdeeds_test_past_lives(risen, -1);
+                rt_check("keeps_record", (rrs.troll_rec != 0) && (rec == rrs.troll_rec) && (lives == 2), "the raised Troll's "
+                    "Misdeeds record %d (it had %d), %d past lives (it had 2)", (int)rec, (int)rrs.troll_rec, lives);
+                const struct WorldKeepsakeSet *gs = world_keepsake_set_of(risen);
+                rt_check("keeps_gems", (rrs.troll_gem != 0) && (gs != NULL) && (gs->gem[0].id == rrs.troll_gem), "the raised Troll "
+                    "wears gem %u in its first slot (it wore %u)", (gs != NULL) ? (unsigned)gs->gem[0].id : 0u, (unsigned)rrs.troll_gem);
+            }
+            /* an Orc falls beside the Monk at once: on its 5 minutes' wait, no orb */
+            struct Thing *o = rt_make_one(h, "ORC", 3, 0, 0);
+            if ((o != NULL) && !thing_is_invalid(o) && (monk != NULL))
+            {
+                struct Coord3d p = monk->mappos;
+                p.x.val += COORD_PER_STL;
+                rt_res_put(o, &p);
+                rrs.orc = o->index;
+                rrs.orc_fell = t;
+                kill_creature(o, INVALID_THING, -1, CrDed_Default);
+            }
+        } else if (t == 230)
+        {
+            rt_check("in_reach", false, "no Troll raised 4 seconds after the Monk came near: %d casts (last by %d)", casts, last_monk);
+            rt_done();
+            return;
+        }
+    }
+    if ((rrs.orc_fell != 0) && (t == rrs.orc_fell + 60))
+    {
+        rrs.casts_at_orc = world_resurrect_casts(NULL, NULL);
+        rt_check("cooldown", rrs.casts_at_orc == 1, "an Orc fell beside the Monk 3 seconds after its Resurrection: %d casts in all",
+            rrs.casts_at_orc);
+    }
+    /* a second Monk, 11 seconds after the Orc fell: too late for it */
+    if ((rrs.orc_fell != 0) && (t == rrs.orc_fell + 220))
+    {
+        struct Thing *m2 = rt_make_one(h, "MONK", 5, 0, 0);
+        if (!thing_is_invalid(m2) && (monk != NULL))
+        {
+            struct Coord3d p = monk->mappos;
+            p.y.val -= COORD_PER_STL;
+            rt_res_put(m2, &p);
+            rrs.monk2 = m2->index;
+        }
+    }
+    if ((rrs.orc_fell != 0) && (t == rrs.orc_fell + 260))
+    {
+        const int casts = world_resurrect_casts(NULL, NULL);
+        const struct Thing *body = rt_res_body(h, "ORC");
+        rt_check("ten_seconds", (rrs.monk2 != 0) && (body != NULL) && (casts == 1), "a ready Monk beside the Orc's body 11 "
+            "seconds after it fell: the body there %d, %d casts in all", (int)(body != NULL), casts);
+        /* the same Monk wakes a creature knocked out (the Imprison case) */
+        struct Thing *m2 = rt_res_get(rrs.monk2);
+        struct Thing *s = rt_make_one(h, "ORC", 3, 0, 0);
+        if ((m2 != NULL) && !thing_is_invalid(s))
+        {
+            struct Coord3d p = m2->mappos;
+            p.x.val += COORD_PER_STL;
+            rt_res_put(s, &p);
+            rrs.sleeper = s->index;
+            rrs.sleeper_fell = t;
+            make_creature_unconscious(s);
+            s->health = 1;
+        }
+    }
+    if ((rrs.sleeper_fell != 0) && (t == rrs.sleeper_fell + 60))
+    {
+        struct Thing *s = rt_res_get(rrs.sleeper);
+        const struct CreatureControl *cc = (s != NULL) ? creature_control_get_from_thing(s) : NULL;
+        const long third = (cc != NULL) ? max(1L, (long)cc->max_health / 3) : 0;
+        rt_check("wakes_senseless", (s != NULL) && !creature_is_being_unconscious(s) && ((long)s->health >= third) &&
+            (world_resurrect_casts(NULL, NULL) == 2), "an Orc knocked out beside a ready Monk: here %d, unconscious %d, health %ld "
+            "(a third: %ld); %d casts in all", (int)(s != NULL), (s != NULL) ? (int)creature_is_being_unconscious(s) : 0,
+            (s != NULL) ? (long)s->health : -1L, third, world_resurrect_casts(NULL, NULL));
+        /* a third Monk: a hero falls beside it (no ally: stays dead), then one of its keeper's Imps (raised) */
+        struct Thing *m3 = rt_make_one(h, "MONK", 5, 0, 0);
+        const struct Thing *heart = find_players_dungeon_heart(h);
+        if (!thing_is_invalid(m3) && thing_exists(heart))
+        {
+            struct Coord3d p;
+            p.x.val = subtile_coord_center(slab_subtile_center(rrs.far_x));
+            p.y.val = subtile_coord_center(slab_subtile_center(rrs.far_y - 5));
+            rt_res_put(m3, &p);
+            rrs.monk3 = m3->index;
+            p.x.val += COORD_PER_STL;
+            p.z.val = 0;
+            struct Thing *hero = create_creature(&p, (ThingModel)get_id(creature_desc, "ARCHER"), PLAYER_GOOD);
+            if (!thing_is_invalid(hero))
+            {
+                rrs.hero = hero->index;
+                rrs.hero_fell = t;
+                kill_creature(hero, INVALID_THING, -1, CrDed_Default);
+            }
+        }
+    }
+    if ((rrs.hero_fell != 0) && (t == rrs.hero_fell + 60))
+    {
+        const int casts = world_resurrect_casts(NULL, NULL);
+        rt_check("enemies_stay", casts == 2, "a hero fell beside the keeper's ready Monk: %d casts in all", casts);
+        struct Thing *m3 = rt_res_get(rrs.monk3);
+        struct Thing *imp = rt_make_one(h, "IMP", 2, 0, 0);
+        if ((m3 != NULL) && !thing_is_invalid(imp))
+        {
+            struct Coord3d p = m3->mappos;
+            p.x.val -= COORD_PER_STL;
+            rt_res_put(imp, &p);
+            rrs.imp_fell = t;
+            kill_creature(imp, INVALID_THING, -1, CrDed_Default);
+        }
+    }
+    if ((rrs.imp_fell != 0) && (t == rrs.imp_fell + 60))
+    {
+        int last_monk = 0;
+        const int casts = world_resurrect_casts(&last_monk, NULL);
+        rt_check("allies_raised", (casts == 3) && (last_monk == (int)rrs.monk3), "then one of its keeper's Imps fell there: %d "
+            "casts in all, the last by index %d (the third Monk %d)", casts, last_monk, (int)rrs.monk3);
+        rt_done();
+    }
+}
+
+/* Resurrection at a World Boss fight (2026-12-15, the user: "Should work in World Boss Events"): a Monk on the team
+   raises a creature that falls there - it takes its place on the team, its Misdeeds record its again, and it comes home
+   with the rest; the other Monk wakes the keeper's fallen Champion at once. The boss and the test's creatures are kept
+   whole while it works (the boss's blows or the team's would end it first), then the boss is felled. */
+static struct {
+    ThingIndex monk1, monk2, orc, troll, risen;
+    uint16_t orc_rec;
+    GameTurn fight_turn, orc_fell, troll_fell, boss_felled, end_turn;
+    TbBool named, raised, woke;
+} rbr;
+
+static void rt_bossraise_whole(ThingIndex i)
+{
+    struct Thing *c = rt_res_get(i);
+    const struct CreatureControl *cc = (c != NULL) ? creature_control_get_from_thing(c) : NULL;
+    if ((cc != NULL) && !creature_control_invalid(cc) && !creature_is_dying(c) && !creature_is_being_unconscious(c))
+        c->health = cc->max_health;
+}
+
+static void rt_bossraise_beside(struct Thing *who, const struct Thing *monk)
+{
+    struct Coord3d p = monk->mappos;
+    p.x.val += COORD_PER_STL;
+    rt_res_put(who, &p);
+}
+
+static void rt_bossraise_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    const int phase = (int)game.world_boss_phase;
+    if (t == 100)
+    {
+        struct Thing *m1 = rt_make_one(h, "MONK", 8, -2, 2);
+        struct Thing *m2 = rt_make_one(h, "MONK", 8, 2, 2);
+        struct Thing *o = rt_make_one(h, "ORC", 8, -2, 3);
+        struct Thing *tr = rt_make_one(h, "TROLL", 8, 2, 3);
+        if (thing_is_invalid(m1) || thing_is_invalid(m2) || thing_is_invalid(o) || thing_is_invalid(tr))
+        {
+            rt_check("raised_on_team", false, "the test's creatures were not made");
+            rt_done();
+            return;
+        }
+        rbr.monk1 = m1->index;
+        rbr.monk2 = m2->index;
+        rbr.orc = o->index;
+        rbr.troll = tr->index;
+        rbr.orc_rec = world_misdeeds_record_of(o);
+        world_misdeeds_test_past_lives(o, 1);
+        SYNCLOG("Rule test: two Monks, an Orc (record %d, one past life) and a Troll, level 8, for player %d's team",
+            (int)rbr.orc_rec, (int)h);
+    }
+    if (t == 110)
+        world_champion_packet_choose(h, rbr.troll); /* (the Troll is the keeper's Champion) */
+    if ((t == 130) && !rbr.named)
+    {
+        rbr.named = world_champion_is(rt_res_get(rbr.troll));
+        if (!rbr.named)
+        {
+            rt_check("champion_raised", false, "the Troll did not become the Champion");
+            rt_done();
+            return;
+        }
+    }
+    if ((phase == WBP_Fight) && (rbr.fight_turn == 0))
+        rbr.fight_turn = t;
+    struct Thing *boss = (game.world_boss_thing != 0) ? thing_get(game.world_boss_thing) : NULL;
+    if ((rbr.boss_felled == 0) && (phase == WBP_Fight))
+    {
+        if ((boss != NULL) && thing_is_creature(boss))
+        {
+            const struct CreatureControl *bc = creature_control_get_from_thing(boss);
+            if (!creature_control_invalid(bc) && !creature_is_dying(boss))
+                boss->health = bc->max_health;
+        }
+        rt_bossraise_whole(rbr.monk1);
+        rt_bossraise_whole(rbr.monk2);
+        if (rbr.orc_fell == 0)
+            rt_bossraise_whole(rbr.orc);
+        if (rbr.troll_fell == 0)
+            rt_bossraise_whole(rbr.troll);
+    }
+    struct Thing *m1 = rt_res_get(rbr.monk1);
+    struct Thing *m2 = rt_res_get(rbr.monk2);
+    /* the Orc falls beside the first Monk, in the arena */
+    if ((rbr.fight_turn != 0) && (t == rbr.fight_turn + 100))
+    {
+        struct Thing *o = rt_res_get(rbr.orc);
+        if ((m1 == NULL) || (o == NULL) || !world_apart_thing(m1) || !world_apart_thing(o) || !world_boss_on_team(o))
+        {
+            rt_check("raised_on_team", false, "the Monk or the Orc is not at the fight (Monk %d, Orc %d, Orc on the team %d)",
+                (int)(m1 != NULL), (int)(o != NULL), (o != NULL) ? (int)world_boss_on_team(o) : 0);
+            rt_done();
+            return;
+        }
+        rt_bossraise_beside(o, m1);
+        rbr.orc_fell = t;
+        kill_creature(o, INVALID_THING, -1, CrDed_Default);
+    }
+    if ((rbr.orc_fell != 0) && !rbr.raised && (t > rbr.orc_fell) && (t <= rbr.orc_fell + 100))
+    {
+        struct Thing *risen = rt_pl_find_born(h, (ThingModel)get_id(creature_desc, "ORC"), rbr.orc_fell);
+        if (!thing_is_invalid(risen))
+        {
+            rbr.raised = true;
+            rbr.risen = risen->index;
+            rt_check("raised_on_team", world_apart_thing(risen) && world_boss_on_team(risen), "the Orc stands again %lu turns "
+                "after it fell, in the arena %d, on its keeper's team %d", (unsigned long)(t - rbr.orc_fell),
+                (int)world_apart_thing(risen), (int)world_boss_on_team(risen));
+            const uint16_t rec = world_misdeeds_record_of(risen);
+            const int lives = world_misdeeds_test_past_lives(risen, -1);
+            rt_check("keeps_record", (rbr.orc_rec != 0) && (rec == rbr.orc_rec) && (lives == 1), "its Misdeeds record %d (it "
+                "had %d), %d past lives (it had 1)", (int)rec, (int)rbr.orc_rec, lives);
+            /* the Champion falls beside the Monk that did not cast */
+            int last_monk = 0;
+            world_resurrect_casts(&last_monk, NULL);
+            struct Thing *other = (last_monk == (int)rbr.monk1) ? m2 : m1;
+            struct Thing *tr = rt_res_get(rbr.troll);
+            if ((other != NULL) && (tr != NULL))
+            {
+                rt_bossraise_beside(tr, other);
+                rbr.troll_fell = t;
+                kill_creature(tr, INVALID_THING, -1, CrDed_Default);
+                SYNCLOG("Rule test: the Champion is struck down beside Monk %d (fallen %d)", (int)other->index,
+                    (int)creature_is_being_unconscious(tr));
+            }
+        } else if (t == rbr.orc_fell + 100)
+        {
+            rt_check("raised_on_team", false, "no Orc raised 5 seconds after it fell beside a ready Monk (%d casts)",
+                world_resurrect_casts(NULL, NULL));
+            rt_done();
+            return;
+        }
+    }
+    if ((rbr.troll_fell != 0) && !rbr.woke && (t > rbr.troll_fell))
+    {
+        struct Thing *tr = rt_res_get(rbr.troll);
+        const TbBool up = (tr != NULL) && !creature_is_being_unconscious(tr);
+        if (up || (t == rbr.troll_fell + 100))
+        {
+            rbr.woke = true;
+            rt_check("champion_raised", up && world_champion_is(tr) && !world_champion_debuff(h) && world_boss_on_team(tr),
+                "the fallen Champion %s %lu turns later: the Champion %d, its keeper at half strength %d, on the team %d",
+                up ? "stands" : "still lies", (unsigned long)(t - rbr.troll_fell), (tr != NULL) ? (int)world_champion_is(tr) : 0,
+                (int)world_champion_debuff(h), (tr != NULL) ? (int)world_boss_on_team(tr) : 0);
+            /* then the boss falls */
+            if ((boss != NULL) && thing_is_creature(boss) && !creature_is_dying(boss))
+            {
+                rbr.boss_felled = t;
+                kill_creature(boss, INVALID_THING, -1, CrDed_NoUnconscious);
+                SYNCLOG("Rule test: the boss is felled");
+            }
+        }
+    }
+    if ((rbr.boss_felled != 0) && (phase == WBP_Waiting) && (rbr.end_turn == 0))
+        rbr.end_turn = t;
+    if ((rbr.end_turn != 0) && (t == rbr.end_turn + 60))
+    {
+        struct Thing *risen = rt_res_get(rbr.risen);
+        rt_check("raised_comes_home", (risen != NULL) && !world_apart_thing(risen) && !creature_is_dying(risen),
+            "60 turns after the event the raised Orc is %s", (risen == NULL) ? "gone" : world_apart_thing(risen) ?
+            "still in the arena" : "home");
+        rt_done();
+        return;
+    }
+    const char *late = ((rbr.fight_turn == 0) && (t > 9000)) ? "raised_on_team" :
+        ((rbr.boss_felled != 0) && (rbr.end_turn == 0) && (t > rbr.boss_felled + 4000)) ? "raised_comes_home" : NULL;
+    if (late != NULL)
+    {
+        rt_check(late, false, "not reached by turn %lu (phase %d)", (unsigned long)t, phase);
+        rt_done();
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
     {"raids", rt_raids_server, rt_raids_client, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
@@ -3210,6 +5203,17 @@ static const struct RtScenario rt_scenarios[] = {
     {"tanks", rt_tanks_server, NULL, NULL},
     {"champion", rt_champion_server, NULL, NULL},
     {"pastlives", rt_pastlives_server, NULL, NULL},
+    {"curve", rt_curve_server, NULL, NULL},
+    {"weapon", rt_weapon_server, NULL, NULL},
+    {"batform", rt_batform_server, NULL, NULL},
+    {"batretreat", rt_batretreat_server, NULL, NULL},
+    {"batrebirth", rt_batrebirth_server, NULL, NULL},
+    {"submerge", rt_submerge_server, NULL, NULL},
+    {"keepsakes", rt_keepsakes_server, NULL, NULL},
+    {"attune", rt_attune_server, NULL, NULL},
+    {"torture", rt_torture_server, NULL, NULL},
+    {"resurrect", rt_resurrect_server, NULL, NULL},
+    {"bossraise", rt_bossraise_server, NULL, NULL},
 };
 
 static const struct RtScenario *rt_scen(void)

@@ -168,6 +168,7 @@ SAVE_STRUCT(CreatureControl, struct CreatureControl,
     SAVE_FIELD(struct CreatureControl, blood_type, SV_U8),
     SAVE_STRING(struct CreatureControl, creature_name),  /* plain-char */
     SAVE_FIELD(struct CreatureControl, misdeed_id, SV_U16),
+    SAVE_FIELD(struct CreatureControl, keepsake_set, SV_U16),
     SAVE_SUB(struct CreatureControl, flee_pos, Coord3d),
     SAVE_FIELD(struct CreatureControl, flee_start_turn, SV_I32),
     SAVE_SUB_ARRAY(struct CreatureControl, followers_pos, MemberPos),

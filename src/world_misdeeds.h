@@ -108,6 +108,16 @@ void world_misdeeds_thaw(struct Thing *thing, uint16_t id);
 void world_misdeeds_dying(struct Thing *thing);
 uint16_t world_misdeeds_corpse_begin(struct Thing *thing);
 void world_misdeeds_corpse_made(struct Thing *deadtng, uint16_t id);
+/** Resurrection (world_resurrect.c): hold: before a dying creature is deleted, its record is kept back from it for a
+ *  Monk's Resurrection (its number; 0: it has none, or an Unfinished Business body takes it); hold_body: an Unfinished
+ *  Business body a Monk raises gives up its record the same way; release: not raised, the record is lost now (Bad
+ *  Blood as at a death); raised: the creature raised from the body has it again (its vices, name and past lives). */
+uint16_t world_misdeeds_hold(struct Thing *thing);
+uint16_t world_misdeeds_hold_body(struct Thing *deadtng);
+void world_misdeeds_release(uint16_t id);
+void world_misdeeds_raised(struct Thing *thing, uint16_t id);
+/** Test: a creature's past lives in its record (set when lives >= 0); -1: it has no record. */
+int world_misdeeds_test_past_lives(struct Thing *thing, int lives);
 /** A body that waits for its rescue does not vanish (for a day). */
 TbBool world_misdeeds_body_keep(const struct Thing *deadtng);
 /** A waiting body is only its own keeper's to carry: true when that player's imps must leave it alone. */
@@ -189,6 +199,10 @@ TbBool world_misdeeds_rap_page_shown(void);
  *  box (x, y, w, h) in pixels; upp is the window's scale (16: one pixel a unit). Its clickable rows and picks are the
  *  buttons of the panel's page (the same callbacks), placed where this draws them. */
 void world_misdeeds_window_draw(int x, int y, int w, int h, int upp);
+/** The creature window's tabs (2026-12-15): tabbed, the sheet draws no "RAP SHEET" heading of its own (the tab is it). */
+void world_misdeeds_window_tabbed(TbBool tabbed);
+/** The Attunement tab is shown instead of the sheet: the sheet's buttons hide (as before the sheet is drawn). */
+void world_misdeeds_window_hide(int upp);
 /** The bar the window's sheet scrolls with, where it is higher than its room (and the mouse wheel). */
 void world_misdeeds_scroll_maintain(struct GuiButton *gbtn);
 void world_misdeeds_scroll_draw(struct GuiButton *gbtn);

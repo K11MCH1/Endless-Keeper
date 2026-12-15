@@ -84,8 +84,13 @@ const struct NamedCommand creaturetype_experience_commands[] = {
   {"EXPFORHITTINGINCREASEONEXP",  12},
   {"TRAININGCOSTINCREASEONEXP",   13},
   {"SCAVENGINGCOSTINCREASEONEXP", 14},
+  {"ENDLESSLEVELCURVEFALLOFF",    15}, /* endless (2026-12-14) */
+  {"ENDLESSSPELLDAMAGEINCREASEONEXP", 16}, /* endless (2026-12-14) */
   {NULL,                           0},
   };
+
+int32_t endless_level_curve_falloff = ENDLESS_LEVEL_CURVE_FALLOFF;
+int32_t endless_spell_damage_increase_on_exp = ENDLESS_SPELL_DAMAGE_INCREASE_ON_EXP;
 
 const struct NamedCommand creaturetype_instance_commands[] = {
   {"Name",            1},
@@ -211,6 +216,13 @@ const struct NamedCommand creature_graphics_desc[] = {
   {"CUSTOM",            1+CGI_Custom      },
   {"GOTOSLEEP",         1+CGI_GoToSleep   }, // lair animations: same entry as CUSTOM
   {"WAKEUP",            1+CGI_WakeUp      }, // lair animations: same entry as SMOKE
+  {"STANDARMED",        1+CGI_StandArmed    }, // summoned weapon: same entry as DIG
+  {"AMBULATEARMED",     1+CGI_AmbulateArmed }, // summoned weapon: same entry as CUSTOM
+  {"DRAWWEAPON",        1+CGI_DrawWeapon    }, // summoned weapon: same entry as PISS
+  {"WALKDRAWWEAPON",    1+CGI_WalkDrawWeapon}, // summoned weapon: same entry as DRAG
+  {"CASTARMED",         1+CGI_CastArmed     }, // summoned weapon: same entry as PRETTYDANCE
+  {"JUMP",              1+CGI_Jump          }, // the Sahuagin's leap out of the water: same entry as ROAR
+  {"DIVE",              1+CGI_Dive          }, // the Sahuagin's dive into the water: same entry as SMOKE
   {NULL,                                 0},
   };
 
@@ -384,7 +396,7 @@ void check_and_auto_fix_stats(void)
             long n = crconf->learned_instance_level[i];
             if (crconf->learned_instance_id[i] != CrInst_NULL)
             {
-                if ((n < 1) || (n > CREATURE_MAX_LEVEL))
+                if ((n < 1) || (n > CREATURE_MAX_LEVEL_LIMIT)) /* endless: creatures level past 10, so a power may be learned there */
                 {
                     ERRORLOG("Creature model %d (%s) Learn Level for Instance slot %d Invalid - Fixing", (int)model, creature_code_name(model), (int)(i+1));
                     crconf->learned_instance_level[i] = 1;
@@ -768,6 +780,8 @@ TbBool parse_creaturetype_experience_blocks(char *buf, long len, const char *con
         game.conf.crtr_conf.exp.armour_increase_on_exp = 0;
         game.conf.crtr_conf.exp.training_cost_increase_on_exp = 0;
         game.conf.crtr_conf.exp.scavenging_cost_increase_on_exp = 0;
+        endless_level_curve_falloff = ENDLESS_LEVEL_CURVE_FALLOFF;
+        endless_spell_damage_increase_on_exp = ENDLESS_SPELL_DAMAGE_INCREASE_ON_EXP;
     }
     // Find the block
     const char * block_name = "experience";
@@ -964,6 +978,32 @@ TbBool parse_creaturetype_experience_blocks(char *buf, long len, const char *con
             {
                 k = atoi(word_buf);
                 game.conf.crtr_conf.exp.scavenging_cost_increase_on_exp = k;
+                n++;
+            }
+            if (n < 1)
+            {
+                CONFWRNLOG("Incorrect value of \"%s\" parameter in [%s] block of %s file.",
+                    COMMAND_TEXT(cmd_num), block_name, config_textname);
+            }
+            break;
+        case 15: // ENDLESSLEVELCURVEFALLOFF (endless: 0 = the stock straight line past level 10)
+            if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
+            {
+                k = atoi(word_buf);
+                endless_level_curve_falloff = max(0, min(k, 10000));
+                n++;
+            }
+            if (n < 1)
+            {
+                CONFWRNLOG("Incorrect value of \"%s\" parameter in [%s] block of %s file.",
+                    COMMAND_TEXT(cmd_num), block_name, config_textname);
+            }
+            break;
+        case 16: // ENDLESSSPELLDAMAGEINCREASEONEXP
+            if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)
+            {
+                k = atoi(word_buf);
+                endless_spell_damage_increase_on_exp = max(0, min(k, 1000));
                 n++;
             }
             if (n < 1)

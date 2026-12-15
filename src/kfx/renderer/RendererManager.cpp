@@ -623,6 +623,13 @@ void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, 
         world->AddLight(sx, sy, radius_px, bucket, radius_world, r, g, b, strength);
 }
 
+void RendererSetWaterMarks(const float* v, int n)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    if (world != nullptr)
+        world->SetWaterMarks(v, n);
+}
+
 void RendererSetWaterMap(const float* m9)
 {
     IWorldViewRenderer* world = active_world_renderer();

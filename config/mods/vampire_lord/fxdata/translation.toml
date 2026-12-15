@@ -1,0 +1,5 @@
+[creature_vampire_lord]
+ENG = "Vampire Lord"
+
+[vlord_bat_swarm_tooltip]
+ENG = "Swarm of Bats: The creature becomes a swarm of bats, flies up to six tiles and takes its shape again. Nothing can hit the swarm."

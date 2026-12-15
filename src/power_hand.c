@@ -83,6 +83,7 @@
 #include "world_consecrate.h"
 #include "bflib_datetm.h"
 #include "gui_msgs.h"
+#include "world_splash.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -773,6 +774,11 @@ static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const s
         RendererAddDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
         RendererClearDrawFlags(Lb_SPRITE_REMAP);
     }
+    else if (world_creature_skin_remap(held, 32) != NULL)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_REMAP); /* endless: the Sahuagin's blue-grey skin */
+        lbSpriteReMapPtr = (unsigned char *)world_creature_skin_remap(held, 32);
+    }
     if (!creature_model_draw_held(held, inputpos_x / pixel_size, inputpos_y / pixel_size, size))
         RendererSubmitKeeperHandSprite(inputpos_x / pixel_size, inputpos_y / pixel_size,
                 (unsigned short)spr, 0, (unsigned short)frame, size, RendererGetDrawFlags());
@@ -948,6 +954,11 @@ void draw_power_hand(void)
                     EngineSpriteDrawUsingAlpha = 1;
                     RendererAddDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
                     RendererClearDrawFlags(Lb_SPRITE_REMAP);
+                }
+                else if (world_creature_skin_remap(picktng, 32) != NULL)
+                {
+                    RendererAddDrawFlags(Lb_SPRITE_REMAP); /* endless: the Sahuagin's blue-grey skin */
+                    lbSpriteReMapPtr = (unsigned char *)world_creature_skin_remap(picktng, 32);
                 }
 
                 /* Endless Keeper: a creature with a 3D model dangles as it (CREATURE_MODELS) */

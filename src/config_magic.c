@@ -86,6 +86,7 @@ const struct NamedCommand spell_effect_flags[] = {
     {"SPEED",         CSAfF_Speed},
     {"ARMOUR",        CSAfF_Armour},
     {"FRENZY",        CSAfF_Frenzy},
+    {"BAT_FORM",      CSAfF_BatForm},
     {"REBOUND",       CSAfF_Rebound},
     {"FLYING",        CSAfF_Flying},
     {"INVISIBILITY",  CSAfF_Invisibility},

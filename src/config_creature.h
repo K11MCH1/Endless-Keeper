@@ -73,7 +73,12 @@ enum CreatureModelFlags {
     CMF_WeakHealing       = 0x8000000, // Healing spells restore only half as much health.
     CMF_Flammable         = 0x10000000, // Takes 15% more damage from fire: shots with the FIRE property, and lava.
     CMF_PackFighter       = 0x20000000, // Deals 2% more damage per other creature of its kind and owner within one slab.
+    CMF_SummonedWeapon    = 0x40000000, // Carries its weapon only while fighting: armed sprites, and the weapon forms in / fades from its hand (creature_weapon.c).
 };
+/* Endless (2026-12-15, the Sahuagin): the last bit, a define as an enum constant must fit an int. Shows its armed
+ * sprites while it fights and changes between the two sets with its DrawWeapon / WalkDrawWeapon sprites, like
+ * SUMMONED_WEAPON, but the weapon is always in its hands: no motes (creature_weapon.c). */
+#define CMF_BattleStance 0x80000000u
 
 // Before C23 standard, we cannot specify the underlaying type (in this case we want 64bit int) of enum.
 // Some compilers may handle it well but some may not. We use #define to avoid the portability issue.
@@ -418,6 +423,13 @@ struct CreatureExperience {
     int32_t training_cost_increase_on_exp;
     int32_t scavenging_cost_increase_on_exp;
 };
+
+/* endless (the user, 2026-12-14: "Rebalance creature level scaling"): creature.cfg [experience]'s Endless keys. They are
+   kept out of struct CreatureExperience, which saves and network games carry by its size. */
+#define ENDLESS_LEVEL_CURVE_FALLOFF 10          /* EndlessLevelCurveFalloff */
+#define ENDLESS_SPELL_DAMAGE_INCREASE_ON_EXP 30 /* EndlessSpellDamageIncreaseOnExp */
+extern int32_t endless_level_curve_falloff;
+extern int32_t endless_spell_damage_increase_on_exp;
 
 struct CreatureConfig {
     int32_t model_count;

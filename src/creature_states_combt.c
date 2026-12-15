@@ -18,6 +18,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "creature_states_combt.h"
+#include "creature_batform.h"
 #include "config_objects.h"
 #include "thing_objects.h"
 #include "globals.h"
@@ -2450,6 +2451,13 @@ long melee_combat_move(struct Thing *thing, struct Thing *enmtng, long enmdist, 
             }
         }
     }
+    // endless: bat form (creature_batform.c, 2026-12-14) - after its retreat as a swarm the creature holds its ground
+    // and uses what reaches the enemy from there (above), until the enemy is close again
+    if (creature_batform_holds_ground(thing, enmdist) && combat_has_line_of_sight(thing, enmtng, enmdist))
+    {
+        creature_turn_to_face(thing, &enmtng->mappos);
+        return false;
+    }
     // Move to enemy
     if (creature_move_to(thing, &enmtng->mappos, cctrl->max_speed, 0, 0) == -1)
     {
@@ -2957,6 +2965,8 @@ void creature_in_ranged_combat(struct Thing *creatng)
     CrInstance buff_inst = get_self_spell_casting(creatng);
     CrInstance weapon = CrInst_NULL;
     long dist = get_combat_distance(creatng, enmtng);
+    if (creature_batform_combat_turn(creatng, dist))
+        return; // endless: bat form - the retreat as a swarm (creature_batform.c)
     if (buff_inst > CrInst_NULL)
     {
         SYNCDBG(9,"The %s index %d can use self buff %s now.", thing_model_name(creatng),
@@ -3009,6 +3019,8 @@ void creature_in_melee_combat(struct Thing *creatng)
         return;
     }
     long dist = get_combat_distance(creatng, enmtng);
+    if (creature_batform_combat_turn(creatng, dist))
+        return; // endless: bat form - the retreat as a swarm, every two lost petals (creature_batform.c)
     CrInstance weapon = get_best_melee_offensive_weapon(creatng, dist);
     if (weapon == CrInst_NULL)
     {

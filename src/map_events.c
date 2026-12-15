@@ -45,6 +45,7 @@
 #include "world_social.h"
 #include "world_daynight.h"
 #include "world_misdeeds.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -564,7 +565,8 @@ void activate_event_box(EventIndex evidx)
             if (world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_misdeeds_virtue_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_misdeeds_note_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
-                world_siege_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)))
+                world_siege_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
+                world_keepsake_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)))
             {
                 snprintf(game.evntbox_scroll_window.text, sizeof(game.evntbox_scroll_window.text), "%s", game.evntbox_text_buffer);
                 other_off = 1;

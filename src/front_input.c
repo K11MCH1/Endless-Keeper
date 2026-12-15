@@ -101,6 +101,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_boss.h"
 #include "world_champion.h"
 #include "world_pastlives.h"
+#include "world_inventory.h"
 #include "world_side_panel.h"
 #include "world_level_window.h"
 #include "world_expedition.h"
@@ -3369,6 +3370,8 @@ static short get_inputs(void)
         if (!inp_handled)
             inp_handled = world_pastlives_inputs(); /* endless worlds: Past Lives' panel (Reincarnate or Sacrifice) */
         if (!inp_handled)
+            inp_handled = world_inventory_inputs(); /* endless worlds: the Keepsakes Inventory (2026-12-15) */
+        if (!inp_handled)
             inp_handled = world_boss_overlay_inputs(); /* endless worlds: the Battle Report's and Defeated's buttons */
         world_far_tick(); /* endless worlds: a far creature's pickup or possession that didn't happen says so */
         if (world_mode_active() && is_key_pressed(KC_K, KMod_NONE) && !game_is_busy_doing_gui_string_input())
@@ -3500,6 +3503,30 @@ short get_gui_inputs(short gameplay_on)
       }
   }
   update_busy_doing_gui_on_menu();
+  if (world_inventory_modal())
+  {
+      /* endless (2026-12-15): the Keepsakes Inventory open over the creature window to choose a gem for a slot - the
+         window under it waits (no button of it lit or clicked; its buttons still kept up to date) */
+      for (int idx = 0; idx < ACTIVE_BUTTONS_COUNT; idx++)
+      {
+          struct GuiButton *gbtn = &active_buttons[idx];
+          if ((gbtn->flags & LbBtnF_Active) == 0)
+              continue;
+          gbtn->flags &= ~LbBtnF_MouseOver;
+          gbtn->button_state_left_pressed = 0;
+          gbtn->button_state_right_pressed = 0;
+          if ((gbtn->maintain_call != NULL) && get_active_menu(gbtn->gmenu_idx)->is_turned_on)
+              gbtn->maintain_call(gbtn);
+      }
+      busy_doing_gui = 1;
+      clear_flag(tool_tip_box.flags, TTip_Visible);
+      world_inventory_inputs();
+      left_button_clicked = 0;
+      left_button_released = 0;
+      right_button_clicked = 0;
+      right_button_released = 0;
+      return true;
+  }
   world_side_panel_place(); /* endless, the modern side panel: its buttons where they are drawn */
   if (world_side_panel_mouse_over())
       busy_doing_gui = 1; /* endless: the panel's glass, its empty places too (the world view runs on under it; 2026-12-08) */

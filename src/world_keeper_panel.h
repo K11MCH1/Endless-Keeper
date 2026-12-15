@@ -23,7 +23,13 @@ extern "C" {
 #endif
 
 struct Thing;
+struct UiCanvas;
 extern struct GuiMenu world_keeper_panel_menu;
+
+/** A gear slot as the Profile's (the Champion's) has it - a diamond: gold rim, dark well - centred on (cx, cy), r its half
+ *  width; lit: its rim bright in a soft glow (pointed at); shut: dim (not open yet). The creature window's Attunement
+ *  page has its gem slots so (2026-12-15). */
+void world_window_gem_diamond(struct UiCanvas *c, float cx, float cy, float r, TbBool flat, TbBool lit, TbBool shut);
 
 /** Is the panel on the screen now? */
 TbBool world_keeper_panel_open(void);

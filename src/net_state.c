@@ -2907,6 +2907,15 @@ static void keep_client_bytes(struct Thing *dst, const struct Thing *src)
     dst->last_turn_drawn = src->last_turn_drawn;
 }
 
+/** A client rewrites some things' rendering flags itself (thin_client_creature_rendering: its own view of creatures,
+ *  e.g. TRF_Invisible), so its byte may differ from this copy's. When the slot's thing goes, or another thing takes
+ *  the slot, the byte is always sent: otherwise the next thing there kept the client's flags (2026-12-14: a Keepsakes
+ *  diamond made in the slot of a creature the client had hidden stayed invisible on the joined machine). */
+static void force_rendering_flags(struct Thing *mine, const struct Thing *target)
+{
+    mine->rendering_flags = (unsigned char)~target->rendering_flags;
+}
+
 /** The changes of the things in a client's area (and of its own), against its copy; appended to `rec`. */
 /** A client's copy of a thing that is gone, or not to be sent to it: dropped when it is gone from the client's area
  *  too (to the client the thing goes back to zero); else the client sees it go. */
@@ -2922,6 +2931,7 @@ static void client_thing_leaves(struct NsWriter *w, NetUserId c, const struct Ns
     {
         struct Thing target = zero_thing;
         keep_client_bytes(&target, mine);
+        force_rendering_flags(mine, &target);
         diff_page_w(w, (uint8_t *)mine, (const uint8_t *)&target, sizeof(struct Thing), thing_head_w, &idx);
         cl_drop_copy(c, i);
         return;
@@ -2952,6 +2962,7 @@ static void diff_client_things(struct NsWriter *w, NetUserId c, const struct NsI
                 client_thing_leaves(w, c, in, i, mine);
             continue;
         }
+        TbBool fresh = false;
         if (mine == NULL)
         {
             mine = cl_new_copy(c, i);
@@ -2960,12 +2971,16 @@ static void diff_client_things(struct NsWriter *w, NetUserId c, const struct NsI
                 w->failed = true;
                 return;
             }
+            fresh = true;
         } else if (thing_same[i])
         {
             continue; /* the same as at the last turn, when this copy was brought up to date */
         }
         const struct Thing *live = &game.things_data[i];
         const uint16_t idx = (uint16_t)i;
+        if (fresh || (mine->creation_turn != live->creation_turn) || (mine->class_id != live->class_id) ||
+            (mine->model != live->model))
+            force_rendering_flags(mine, live); /* (a new thing in the slot) */
         keep_client_bytes(mine, live);
         diff_page_w(w, (uint8_t *)mine, (const uint8_t *)live, sizeof(struct Thing), thing_head_w, &idx);
     }
@@ -5443,7 +5458,8 @@ static void client_play_events(struct NsReader *r)
                     stop_creature_sound(thing, e.snd_kind);
                 if (!playing_creature_sound(thing, e.snd_kind))
                 {
-                    thing_play_sample(thing, e.smptbl_idx, NORMAL_PITCH, 0, 3, e.flags, e.priority, FULL_LOUDNESS);
+                    thing_play_sample(thing, e.smptbl_idx, (SoundPitch)creature_voice_pitch(thing, e.snd_kind), 0, 3, e.flags, e.priority,
+                        FULL_LOUDNESS);
                     played = true;
                 }
             } else

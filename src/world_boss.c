@@ -83,6 +83,7 @@
 #include "world_boss_roles.h"
 #include "world_intimidate.h"
 #include "world_consecrate.h"
+#include "world_resurrect.h"
 #include "world_stream.h"
 #include "world_progress.h"
 #include "world_storage.h"
@@ -1199,6 +1200,49 @@ int world_boss_role_of(const struct Thing *thing)
             return wb_pick_alive(p, k, &alive) ? world_boss_role_valid(wb_pick_role[p][k]) : WBR_None;
         }
     return WBR_None;
+}
+
+/* Resurrection at the fight (world_resurrect.c, 2026-12-15, the user: "Should work in World Boss Events"): a creature of
+   a team that falls there may be raised while its keeper still fights (not Defeated); raised from its body it is a new
+   thing, which takes the fallen one's place on the team - its role kept - so it is driven to the boss, counted standing
+   and taken home with the rest. */
+
+/** The place on its keeper's team of the creature that was thing `was`, made at `born` (-1: none, or no fight). */
+static int wb_pick_of(PlayerNumber p, ThingIndex was, GameTurn born)
+{
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || (game.world_boss_phase < WBP_Fight) ||
+        (game.world_boss_joined[p] != 1) || (was == 0))
+        return -1;
+    for (int k = 0; k < (int)wb_pick_n[p]; k++)
+        if ((wb_picks[p][k] == was) && ((wb_pick_turn[p][k] == 0) || (wb_pick_turn[p][k] == born)))
+            return k;
+    return -1;
+}
+
+TbBool world_boss_may_raise(PlayerNumber plyr_idx, ThingIndex was, GameTurn born)
+{
+    return (wb_pick_of(plyr_idx, was, born) >= 0) && (game.world_boss_defeated[plyr_idx] == 0);
+}
+
+void world_boss_raised(struct Thing *thing, ThingIndex was, GameTurn born)
+{
+    const PlayerNumber p = thing->owner;
+    const int k = wb_pick_of(p, was, born);
+    if (k < 0)
+        return;
+    wb_picks[p][k] = thing->index;
+    wb_pick_turn[p][k] = thing->creation_turn;
+    SYNCLOG("World boss: player %d's %s raised at the fight takes its place on the team (index %d, was %d)", (int)p,
+        creature_code_name(thing->model), (int)thing->index, (int)was);
+}
+
+TbBool world_boss_on_team(const struct Thing *thing)
+{
+    if ((thing == NULL) || !thing_exists(thing) || (thing->class_id != TCls_Creature))
+        return false;
+    const int k = wb_pick_of(thing->owner, thing->index, thing->creation_turn);
+    struct Thing *alive;
+    return (k >= 0) && wb_pick_alive(thing->owner, k, &alive);
 }
 
 /** The greatest health among the creatures a keeper owns, sent or not (not its imps, not a joined seat's spirit). */
@@ -6152,6 +6196,7 @@ void world_boss_reset(void)
     wb_taunt_at = 0;
     world_intimidate_reset(); /* (Intimidation's holds and pictures were the last world's) */
     world_consecrate_reset(); /* (and Consecrated Ground's circles) */
+    world_resurrect_reset(); /* (and the Monks' Resurrections: orbs, the raised's glow, the dead written down) */
     wb_due_utc = 0;
     wb_due_turn = 0;
     wb_arena_cut = false;

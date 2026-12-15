@@ -93,6 +93,8 @@ long compute_creature_attack_spell_damage(long base_param, long luck, CrtrExpLev
 long compute_creature_attack_range(long base_param, long luck, CrtrExpLevel exp_level);
 HitPoints compute_creature_spell_damage_over_time(HitPoints spell_damage, CrtrExpLevel caster_level, PlayerNumber caster_owner);
 long compute_creature_work_value(long base_param, long efficiency, CrtrExpLevel exp_level);
+/* endless: a creature stat's multiplier at a level, in thousandths (the level curve, thing_stats.c) */
+int32_t world_level_scale_permille(int exp_level, int pct_per_level);
 HitPoints compute_creature_max_health(HitPoints base_health, CrtrExpLevel exp_level);
 struct CreatureModelConfig;
 CrtrExpLevel creature_max_levels_for_owner(PlayerNumber owner);

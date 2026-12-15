@@ -64,6 +64,8 @@
 #include "world_misdeeds.h"
 #include "world_caretaker.h"
 #include "world_workshop.h"
+#include "world_keepsake.h"
+#include "room_list.h"
 #include "post_inc.h"
 #include "creature_states_lair.h"
 #include "world_pentagram_hooks.h"
@@ -1776,27 +1778,35 @@ short creature_picks_up_spell_object(struct Thing *creatng)
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     struct Thing* picktng = thing_get(cctrl->pickup_object_id);
     TRACE_THING(picktng);
-    if (!thing_can_be_picked_to_place_in_player_room_of_role(picktng, creatng->owner, RoRoF_PowersStorage, TngFRPickF_Default)
+    /* endless: a Keepsakes gem goes to a Treasury, gold in it or not (world_keepsake.c) */
+    const TbBool gem = (world_keepsake_gem_grade(picktng) > 0);
+    const RoomRole rrole = gem ? RoRoF_GoldStorage : RoRoF_PowersStorage;
+    if (!thing_can_be_picked_to_place_in_player_room_of_role(picktng, creatng->owner, rrole, TngFRPickF_Default)
      || (get_chessboard_distance(&creatng->mappos, &picktng->mappos) >= subtile_coord(2,0)))
     {
         set_start_state(creatng);
         return 0;
     }
     struct Room* enmroom = get_room_thing_is_on(picktng);
-    struct Room* dstroom = find_nearest_room_of_role_for_thing_with_spare_capacity(creatng, creatng->owner, RoRoF_PowersStorage, NavRtF_Default, 1);
-    if ( room_is_invalid(dstroom) || !find_random_valid_position_for_thing_in_room_avoiding_object(creatng, dstroom, &pos) )
+    struct Room* dstroom = gem ? find_nearest_room_of_role_for_thing(creatng, creatng->owner, rrole, NavRtF_Default) :
+        find_nearest_room_of_role_for_thing_with_spare_capacity(creatng, creatng->owner, rrole, NavRtF_Default, 1);
+    if ( room_is_invalid(dstroom) || (!find_random_valid_position_for_thing_in_room_avoiding_object(creatng, dstroom, &pos)
+        && !(gem && find_random_valid_position_for_thing_in_room(creatng, dstroom, &pos))) )
     {
-        WARNLOG("Player %d can't pick %s - doesn't have proper %s to store it",(int)creatng->owner,thing_model_name(picktng),room_role_code_name(RoRoF_PowersStorage));
+        WARNLOG("Player %d can't pick %s - doesn't have proper %s to store it",(int)creatng->owner,thing_model_name(picktng),room_role_code_name(rrole));
         set_start_state(creatng);
         return 0;
     }
-    // Check if we're stealing the spell from a library
-    if (!room_is_invalid(enmroom))
+    if (!gem)
     {
-        remove_spell_from_library(enmroom, picktng, creatng->owner);
+        // Check if we're stealing the spell from a library
+        if (!room_is_invalid(enmroom))
+        {
+            remove_spell_from_library(enmroom, picktng, creatng->owner);
+        }
+        // Create event to inform player about the spell or special (need to be done before pickup due to ownership changes)
+        update_library_object_pickup_event(creatng, picktng);
     }
-    // Create event to inform player about the spell or special (need to be done before pickup due to ownership changes)
-    update_library_object_pickup_event(creatng, picktng);
     creature_drag_object(creatng, picktng);
     if (!setup_person_move_backwards_to_coord(creatng, &pos, NavRtF_Default))
     {
@@ -2039,30 +2049,48 @@ short creature_drops_spell_object_in_library(struct Thing *creatng)
     }
     // Check if we're on correct room
     struct Room* room = get_room_thing_is_on(creatng);
+    /* endless: a Keepsakes gem goes into the keeper's Inventory in a Treasury (world_keepsake.c) */
+    const TbBool gem = (world_keepsake_gem_grade(spelltng) > 0);
+    const RoomRole rrole = gem ? RoRoF_GoldStorage : RoRoF_PowersStorage;
     if ( room_is_invalid(room) )
     {
-        WARNLOG("Tried to drop %s index %d in %s, but room no longer exists",thing_model_name(spelltng),(int)spelltng->index,room_role_code_name(RoRoF_PowersStorage));
-        if (creature_drop_thing_to_another_room(creatng, room, RoRoF_PowersStorage)) {
+        WARNLOG("Tried to drop %s index %d in %s, but room no longer exists",thing_model_name(spelltng),(int)spelltng->index,room_role_code_name(rrole));
+        if (!gem && creature_drop_thing_to_another_room(creatng, room, rrole)) {
             creatng->continue_state = CrSt_CreatureDropsSpellObjectInLibrary;
             return 1;
         }
+        if (gem)
+            creature_drop_dragged_object(creatng, spelltng); /* (left here: the Imps' list finds it again) */
         set_start_state(creatng);
         return 0;
     }
-    if (!room_role_matches(room->kind, RoRoF_PowersStorage) || (room->owner != creatng->owner)
-        || (room->used_capacity >= room->total_capacity))
+    if (!room_role_matches(room->kind, rrole) || (room->owner != creatng->owner)
+        || (!gem && (room->used_capacity >= room->total_capacity)))
     {
-        WARNLOG("Tried to drop %s index %d in %s room, but room won't accept it",thing_model_name(spelltng),(int)spelltng->index,room_role_code_name(RoRoF_PowersStorage));
-        if (creature_drop_thing_to_another_room(creatng, room, RoRoF_PowersStorage)) {
+        WARNLOG("Tried to drop %s index %d in %s room, but room won't accept it",thing_model_name(spelltng),(int)spelltng->index,room_role_code_name(rrole));
+        if (!gem && creature_drop_thing_to_another_room(creatng, room, rrole)) {
             creatng->continue_state = CrSt_CreatureDropsSpellObjectInLibrary;
             return 1;
         }
+        if (gem)
+            creature_drop_dragged_object(creatng, spelltng);
         set_start_state(creatng);
         return 0;
     }
     // Do the dropping
     creature_drop_dragged_object(creatng, spelltng);
     spelltng->owner = game.neutral_player_num;
+    if (gem)
+    {
+        world_keepsake_delivered(creatng, spelltng, room); /* (the gem is gone into the Inventory, or stays: full) */
+        set_start_state(creatng);
+        if (game.conf.rules[creatng->owner].workers.digger_work_experience != 0)
+        {
+            cctrl->exp_points += digger_work_experience(creatng);
+            check_experience_upgrade(creatng);
+        }
+        return 1;
+    }
     if (thing_is_spellbook(spelltng))
     {
         if (!add_item_to_room_capacity(room, true)) {

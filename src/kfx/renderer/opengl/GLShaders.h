@@ -219,6 +219,9 @@ uniform float      u_water_mapped;     // 1: the map above is this frame's (2: a
 uniform float      u_lava;             // LAVA_SHADER: 0 the tiles, 1 lava drawn here at the tiles' texel size, 2 smooth
 uniform float      u_water_shader;     // WATER_SHADER: 0 the tiles, 1 water drawn here (water_nv)
 uniform sampler2DArray u_water_tex;    // WATER_SHADER: fxdata/watertex.dat (unit 7)
+uniform float      u_wm_n;             // WATER_SHADER: the marks in the water below (creature_submerge.c), at most 8:
+uniform vec4       u_wm0, u_wm1, u_wm2, u_wm3, u_wm4, u_wm5, u_wm6, u_wm7; // xy = ground texels; z > 0: a shadow that
+                                       // strong, z < 0: a bubble -z through its life; w = its seed
 uniform vec4       u_lava_ph0;         // the lava's clock, each term already wrapped (lava_clock in GLWorldViewRenderer.cpp)
 uniform vec4       u_lava_ph1;
 uniform float      u_ice;              // ICE_SHADER: 0 the tiles, 1 ice drawn here (ice_look)
@@ -400,6 +403,60 @@ vec3 water_nv(vec2 q, float t, vec2 toward_eye, float ls, vec3 tile)
     // on it, the reflection and the glints, as bright as the place is lit
     col += cave * F * ls * 0.9 + alb * 0.05 * nl * ls + spec * ls * 0.25;
     return col;
+}
+
+// Endless Keeper (2026-12-15, the Sahuagin): one mark in the water below. A shadow: a soft dark shape about a subtile
+// across whose rim sways slowly, darkening the water it is under (so it is always the water's own colour, only
+// darker). A bubble (its life a, 0..1): a small bright dome swelling on the surface, then popping into a ring that runs
+// out and fades, both a lighter shade of the water, eased in and out. q, c: the ground (texels) and the water drawn.
+vec3 water_mark(vec2 q, vec3 c, vec4 m, float t, vec3 tl)
+{
+    vec2 d = q - m.xy;
+    float r = length(d);
+    if (m.z > 0.0)
+    {
+        if (r > 48.0)
+            return c;
+        float ang = atan(d.y, d.x);
+        float sway = 1.0 + 0.10 * sin(3.0 * ang + t * 1.3 + m.w) + 0.06 * sin(5.0 * ang - t * 0.9 + 2.0 * m.w);
+        float k = 1.0 - smoothstep(10.0, 32.0, r / sway);
+        // darker in the middle; the ripples' light on it dimmed more than the water's body, so it reads under them
+        return c * (1.0 - 0.72 * m.z * k * k * (3.0 - 2.0 * k));
+    }
+    float a = -m.z;
+    if (r > 30.0)
+        return c;
+    vec3 foam = c + tl * 2.6 + vec3(0.07);    // a lighter shade of the water itself (tl: its colour as lit)
+    float swell = smoothstep(0.0, 0.35, a) * (1.0 - smoothstep(0.38, 0.45, a));
+    float dome_r = mix(2.0, 6.5, smoothstep(0.0, 0.4, a));
+    float dome = (1.0 - smoothstep(dome_r - 1.5, dome_r, r)) * swell;
+    float rim = exp(-pow((r - dome_r + 0.8) / 0.9, 2.0)) * swell;               // its edge catches the light
+    float u = clamp((a - 0.42) / 0.58, 0.0, 1.0);
+    float ring_r = mix(6.0, 26.0, 1.0 - (1.0 - u) * (1.0 - u));
+    float ring = exp(-pow((r - ring_r) / mix(1.2, 2.6, u), 2.0)) * step(0.42, a) * (1.0 - u) * (1.0 - u);
+    // and a glint on the dome's top, away from the light (the dome is a little mirror)
+    float glint = exp(-dot(d - vec2(-0.35, -0.45) * dome_r, d - vec2(-0.35, -0.45) * dome_r) / 1.4) * swell;
+    return mix(c, foam, clamp(0.45 * dome + 0.75 * rim + 0.8 * ring, 0.0, 1.0)) + (tl * 1.5 + vec3(0.10)) * glint;
+}
+
+vec3 water_marks(vec2 q, vec3 c, float t, vec3 tl)
+{
+    if (u_wm_n < 0.5) return c;
+    c = water_mark(q, c, u_wm0, t, tl);
+    if (u_wm_n < 1.5) return c;
+    c = water_mark(q, c, u_wm1, t, tl);
+    if (u_wm_n < 2.5) return c;
+    c = water_mark(q, c, u_wm2, t, tl);
+    if (u_wm_n < 3.5) return c;
+    c = water_mark(q, c, u_wm3, t, tl);
+    if (u_wm_n < 4.5) return c;
+    c = water_mark(q, c, u_wm4, t, tl);
+    if (u_wm_n < 5.5) return c;
+    c = water_mark(q, c, u_wm5, t, tl);
+    if (u_wm_n < 6.5) return c;
+    c = water_mark(q, c, u_wm6, t, tl);
+    if (u_wm_n < 7.5) return c;
+    return water_mark(q, c, u_wm7, t, tl);
 }
 
 // Endless Keeper (LAVA_SHADER, 2026-12-05): lava drawn here instead of its tiles. Everything is a
@@ -711,7 +768,8 @@ void main()
         float ls = (u_darkness_mode == 0)
             ? pow(clamp(max(raw_shade, u_ambient) * u_shade_scale, 0.0, max(u_shade_max, 1.0)), u_shade_gamma)
             : clamp(raw_shade, 0.0, 1.0);
-        fragColor.rgb = water_nv(q, u_time, toward_eye, ls, water_tile_mean() * ls);
+        vec3 wtl = water_tile_mean() * ls;
+        fragColor.rgb = water_marks(q, water_nv(q, u_time, toward_eye, ls, wtl), u_time, wtl);
     }
     // ICE_SHADER: ice drawn here. A floor-level top knows its ground exactly (its subtile and texel: v_stl + v_uv),
     // others take the ground map. ICE_SHADER edges (the user, 2026-12-05: "Ice now needs procedurally generated
@@ -2099,9 +2157,32 @@ uniform sampler2D u_tex;
 uniform vec4 u_light;   // screen-space direction toward the light (x right, y down, z toward the viewer)
 uniform vec4 u_shade;   // x: brightness (1 = fully lit)
 uniform vec4 u_flash;   // rgb, amount (hit, the Hand's blink)
+uniform vec4 u_shine;   // gem shine (Keepsakes diamonds): sparkle, fire, rim, on (w = 1); 0 for creatures
 in vec2 v_uv;
 in vec3 v_nrm;
 out vec4 fragColor;
+// Gem shine (2026-12-14, same maths as the diamond model's Blender material "Diamond Shine"): the view
+// direction mirrored on the facet's normal is compared with 12 light directions (a tilted icosahedron round the
+// gem, in screen space); a facet flashes white whole when its mirror direction comes within 9 degrees of one
+// (smoothstep, flat normals), the same lights split 4.5 degrees apart into red, green and blue (11-degree lobes)
+// give the rainbow fire, and a fresnel rim lights the edges turning away. The gem turning makes the flashes jump.
+const vec3 GEM_L[12] = vec3[12](
+    vec3(-0.5161, 0.7842, 0.3446), vec3(0.5161, 0.8428, 0.1528), vec3(-0.5161, -0.8428, -0.1528),
+    vec3(0.5161, -0.7842, -0.3446), vec3(0.1623, -0.7469, 0.6448), vec3(0.1623, 0.2586, 0.9522),
+    vec3(-0.1623, -0.2586, -0.9522), vec3(-0.1623, 0.7469, -0.6448), vec3(0.7347, 0.1983, -0.6487),
+    vec3(0.9353, -0.1034, 0.3383), vec3(-0.9353, 0.1034, -0.3383), vec3(-0.7347, -0.1983, 0.6487));
+// a flash: a bell curve of the angle between the reflection and a light, exp(-angle^2 / (2 k)) with k = sigma^2
+// (1 - cos a ~ a^2 / 2), so a facet's flash swells and fades as the gem turns (user 2026-12-14: "the shine while
+// turning appears too instant"; it was a 9-degree step with a flat top, on and off in about 0.15 s)
+float gem_lobe(vec3 r, vec3 l, float k)
+{
+    return exp((dot(r, l) - 1.0) / k);
+}
+vec3 gem_turn(vec3 l, float a)   // about the screen's vertical axis
+{
+    float c = cos(a), s = sin(a);
+    return vec3(c * l.x + s * l.z, l.y, -s * l.x + c * l.z);
+}
 void main()
 {
     vec4 c = texture(u_tex, v_uv);
@@ -2110,6 +2191,32 @@ void main()
     vec3 n = normalize(v_nrm);
     float key = max(dot(n, u_light.xyz), 0.0);
     float lit = 0.42 + 0.5 * key + 0.16 * max(n.z, 0.0);
+    if (u_shine.w > 0.5)
+    {
+        // body: the texture with deeper darks (Blender: Contrast 1.6; lighter here, the dungeon is dark)
+        vec3 body = pow(c.rgb, vec3(1.35)) * 0.95;
+        vec3 col = body * (0.55 + 0.45 * key + 0.25 * max(n.z, 0.0)) * max(u_shade.x, 0.45);
+        // R = reflect(-V, n) with V = (0, 0, 1) toward the viewer
+        vec3 r = vec3(2.0 * n.z * n.x, 2.0 * n.z * n.y, 2.0 * n.z * n.z - 1.0);
+        const float WK = 0.01493;   // white: sigma 7 degrees
+        const float FK = 0.02467;   // fire: sigma 9 degrees
+        const float SPLIT = 0.07854;              // 4.5 degrees
+        float white = 0.0;
+        vec3 fire = vec3(0.0);
+        for (int i = 0; i < 12; i++)
+        {
+            vec3 l = GEM_L[i];
+            white += gem_lobe(r, l, WK);
+            fire += vec3(gem_lobe(r, gem_turn(l, -SPLIT), FK), gem_lobe(r, l, FK),
+                         gem_lobe(r, gem_turn(l, SPLIT), FK));
+        }
+        float rim = pow(1.0 - max(n.z, 0.0), 3.0);
+        // the flashes are the gem's own light: shown even in the dark, a little weaker there
+        float glow = 0.6 + 0.4 * clamp(u_shade.x, 0.0, 1.0);
+        col += (vec3(white * u_shine.x) + fire * u_shine.y + vec3(rim * u_shine.z)) * glow;
+        fragColor = vec4(mix(col, u_flash.rgb, u_flash.a), 1.0);
+        return;
+    }
     vec3 col = c.rgb * lit * u_shade.x;
     fragColor = vec4(mix(col, u_flash.rgb, u_flash.a), 1.0);
 }

@@ -31,6 +31,10 @@ int world_champion_bonus_levels(const struct Thing *thing);
  *  (true: so it went; not killed). */
 TbBool world_champion_felled(struct Thing *creatng, struct Thing *killertng);
 /** kill_creature: a Champion's kills, for its page. */
+/** A Monk's Resurrection woke the fallen Champion (world_resurrect.c; at a World Boss fight only, the user 2026-12-15:
+ *  Resurrection "Should work in World Boss Events"): it is up at once, and its keeper's creatures strike at full
+ *  strength. */
+void world_champion_raised(struct Thing *thing);
 void world_champion_on_kill(struct Thing *victim, struct Thing *killer);
 /** The Temple took it: the title and the page start again (the week's wait does not). */
 void world_champion_sacrificed(struct Thing *thing);

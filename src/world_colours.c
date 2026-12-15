@@ -179,29 +179,30 @@ unsigned short world_display_cube(unsigned short cube_id)
     return (other != 0) ? other : cube_id;
 }
 
-/** Is any of a player's creatures revealed to the local player? */
-static TbBool creature_seen(PlayerNumber plyr_idx)
+/** The keepers of open whose creatures the local player can see. From the creature list, which every machine has: a
+ *  joined machine's keepers' own lists can be empty, and a keeper whose creatures came from far away (a raid) stayed
+ *  nobody's, with no health flower over them (2026-12-14, the user: "There is a bug with the health flowers from team
+ *  colors after Green. They do not show up."). A keeper's seat need not be in use: its creatures can outlive it. */
+static PlayerBitFlags creatures_seen(PlayerBitFlags open)
 {
-    const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
-    if (dungeon_invalid(dungeon))
-        return false;
-    const ThingIndex lists[2] = {dungeon->creatr_list_start, dungeon->digger_list_start};
-    for (int l = 0; l < 2; l++)
+    PlayerBitFlags found = pmask_none();
+    if (!pmask_any(open))
+        return found;
+    long i = game.thing_lists[TngList_Creatures].index;
+    long guard = 0;
+    while ((i > 0) && (guard++ < THINGS_COUNT))
     {
-        long i = lists[l];
-        long guard = 0;
-        while ((i > 0) && (guard++ < CREATURES_COUNT))
-        {
-            struct Thing *thing = thing_get(i);
-            if (!thing_exists(thing))
-                break;
-            const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
-            i = creature_control_invalid(cctrl) ? 0 : cctrl->players_next_creature_idx;
-            if (thing_revealed(thing, my_player_number))
-                return true;
-        }
+        const struct Thing *thing = thing_get(i);
+        if (thing_is_invalid(thing))
+            break;
+        i = thing->next_of_class;
+        const PlayerNumber o = thing->owner;
+        if ((o < 0) || (o >= PLAYERS_COUNT) || !pmask_has(open, o) || pmask_has(found, o))
+            continue;
+        if (thing_revealed(thing, my_player_number))
+            pmask_add(&found, o);
     }
-    return false;
+    return found;
 }
 
 /** Has the local player met this keeper (its colour shows)? Always outside endless worlds. */
@@ -280,20 +281,20 @@ void world_colours_turn(void)
                 SYNCLOG("World colours: player %d has no allied keeper any more", (int)my_player_number);
         }
     }
-    /* the keepers not met yet */
+    /* the keepers not met yet: by a creature of theirs seen (any seat), or by their ground (the seats in use) */
+    PlayerBitFlags unmet = pmask_none();
     PlayerBitFlags open = pmask_none();
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
     {
         if ((p == my_player_number) || (p == PLAYER_GOOD) || (p == PLAYER_NEUTRAL) || (p == game.neutral_player_num))
             continue;
-        if (!player_exists(get_player(p)) || (met_index(world_player_identity(p)) >= 0))
+        if (met_index(world_player_identity(p)) >= 0)
             continue;
-        pmask_add(&open, p);
+        pmask_add(&unmet, p);
+        if (player_exists(get_player(p)))
+            pmask_add(&open, p);
     }
-    PlayerBitFlags found = pmask_none();
-    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
-        if (pmask_has(open, p) && creature_seen(p))
-            pmask_add(&found, p);
+    PlayerBitFlags found = creatures_seen(unmet);
     /* their ground: a slab of theirs whose centre the local player has seen */
     if (pmask_any(pmask_andnot(open, found)))
     {
@@ -355,6 +356,17 @@ void world_colours_test_drop(void)
         (int)my_player_number, (int)coop_ally, (int)subtile_revealed(slab_subtile_center(sx), slab_subtile_center(sy), my_player_number),
         thing_is_creature(held) ? "a creature" : (thing_exists(held) ? "a thing" : "nothing"),
         can_drop_thing_here(slab_subtile_center(sx), slab_subtile_center(sy), my_player_number, 0) ? "green" : "red");
+}
+
+void world_colours_test_meet(PlayerNumber plyr_idx)
+{
+    if ((met_index(world_player_identity(plyr_idx)) < 0) && (met_count < MET_MAX))
+    {
+        met_ids[met_count++] = world_player_identity(plyr_idx);
+        SYNCLOG("World colours (test): player %d met %s, shown as colour %d", (int)my_player_number,
+            player_code_name(plyr_idx), (int)display_cycle[(met_count - 1) % DISPLAY_CYCLE_LEN]);
+    }
+    refresh_table();
 }
 
 /** Test hook (KFX_NET_TESTSAY "#grab"): the local player picks up its first imp. */

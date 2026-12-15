@@ -29,6 +29,7 @@
 #include "thing_list.h"
 #include "thing_objects.h"
 #include "kfx/renderer/RendererManager.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #define DL_MAX_LIGHTS 400
@@ -89,7 +90,10 @@ static void colour_of_thing(const struct Thing *thing, float c[3], unsigned char
     case TCls_Object:
     {
         const char *name = object_code_name(thing->model);
-        if (has(name, "HEARTFLAME_BLUE"))
+        const int keepsake = world_keepsake_diamond_colour(thing);
+        if (keepsake >= 0)
+            world_keepsake_glow_rgb(keepsake, c);
+        else if (has(name, "HEARTFLAME_BLUE"))
             set3(c, 0.35f, 0.5f, 1.0f);
         else if (has(name, "HEARTFLAME_GREEN"))
             set3(c, 0.4f, 1.0f, 0.35f);

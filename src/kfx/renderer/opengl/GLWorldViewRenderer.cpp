@@ -4042,6 +4042,7 @@ void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
     const int vp_y_gl = m_full_screen_h - m_rt_vp_y - m_rt_screen_h;
     m_rt_light_verts = cmds.light_verts;
     memcpy(m_rt_water_map, cmds.water_map, sizeof(m_rt_water_map));
+    memcpy(m_rt_water_marks, cmds.water_marks, sizeof(m_rt_water_marks));
     m_rt_depth_world = cmds.depth_world;
     m_rt_depth_origin[0] = cmds.depth_origin[0];
     m_rt_depth_origin[1] = cmds.depth_origin[1];
@@ -4214,7 +4215,7 @@ void GLWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& li
                 l_nm1 = glGetUniformLocation(prog, "u_nm1"), l_nm2 = glGetUniformLocation(prog, "u_nm2"),
                 l_frames = glGetUniformLocation(prog, "u_frames"), l_light = glGetUniformLocation(prog, "u_light"),
                 l_shade = glGetUniformLocation(prog, "u_shade"), l_flash = glGetUniformLocation(prog, "u_flash"),
-                l_xfw = glGetUniformLocation(prog, "u_xfw");
+                l_xfw = glGetUniformLocation(prog, "u_xfw"), l_shine = glGetUniformLocation(prog, "u_shine");
     glUniform1i(glGetUniformLocation(prog, "u_bones"), 5);
     glUniform1i(glGetUniformLocation(prog, "u_tex"), 6);
     glDisable(GL_BLEND);
@@ -4242,6 +4243,7 @@ void GLWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& li
         glUniform4fv(l_light, 1, d.light);
         glUniform4f(l_shade, d.shade, 0.0f, 0.0f, 0.0f);
         glUniform4fv(l_flash, 1, d.flash);
+        glUniform4fv(l_shine, 1, d.shine);
         glBindVertexArray(r->vao);
         if (cursor)
         {
@@ -4259,6 +4261,21 @@ void GLWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& li
     }
     glBindVertexArray(0);
     glActiveTexture(GL_TEXTURE0);
+}
+
+/* WATER_SHADER (game thread): the marks in the water below (creature_submerge.c) */
+void GLWorldViewRenderer::SetWaterMarks(const float* v, int n)
+{
+    if (m_world_write_cmds == nullptr)
+        return;
+    float* const d = m_world_write_cmds->water_marks;
+    if ((v == nullptr) || (n < 0))
+        n = 0;
+    if (n > 8)
+        n = 8;
+    d[0] = (float)n;
+    if (n > 0)
+        memcpy(d + 1, v, sizeof(float) * 4 * (size_t)n);
 }
 
 /* Dynamic lighting (game thread): a light's quad, reaching radius_px each way, at the light's depth */
@@ -4552,6 +4569,14 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                         glActiveTexture(GL_TEXTURE0);
                         glUniform1f(glGetUniformLocation(wprog, "u_water_shader"),
                                     ((water_shader_level > 0) && (water_tex != 0)) ? (float)water_shader_level : 0.0f);
+                        {
+                            /* WATER_SHADER: the marks in the water below */
+                            static const char* const wm_names[8] = {"u_wm0", "u_wm1", "u_wm2", "u_wm3", "u_wm4", "u_wm5", "u_wm6", "u_wm7"};
+                            glUniform1f(glGetUniformLocation(wprog, "u_wm_n"), m_rt_water_marks[0]);
+                            for (int i = 0; i < 8; i++)
+                                glUniform4f(glGetUniformLocation(wprog, wm_names[i]), m_rt_water_marks[1 + 4 * i],
+                                            m_rt_water_marks[2 + 4 * i], m_rt_water_marks[3 + 4 * i], m_rt_water_marks[4 + 4 * i]);
+                        }
                         /* ICE_SHADER: the ice's textures on unit 8 */
                         GLuint ice_tex = 0;
                         if (m_ice_tex_handle != kInvalidGpuResource)

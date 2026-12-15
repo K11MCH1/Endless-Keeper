@@ -154,6 +154,8 @@
 #include "world_layout.h"
 #include "world_rivals.h"
 #include "world_consecrate.h"
+#include "world_keepsake.h"
+#include "world_resurrect.h"
 #include "world_pentagram.h"
 #include "world_pentagram_screen.h"
 #include "world_reaper.h"
@@ -163,6 +165,9 @@
 #include "world_rules.h"
 #include "builtin_server.h"
 #include "world_online.h"
+#include "creature_weapon.h"
+#include "creature_batform.h"
+#include "creature_submerge.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -243,6 +248,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_CHAMPION 0x314D4843u /* "CHM1": each keeper's Champion (world_champion.c) */
 #define WORLD_EXTRA_PASTLIVES 0x314F4C50u /* "PLO1": Past Lives' open offers (world_misdeeds.c, 2026-12-12) */
 #define WORLD_EXTRA_SIEGEROLES 0x314C5253u /* "SRL1": the roles of Siege heroes (world_siege_roles.c) */
+#define WORLD_EXTRA_KEEPSAKES 0x314B534Bu /* "KSK1": each keeper's Inventory of Keepsakes gems (world_keepsake.c, 2026-12-15) */
 static void world_extras_reset(void);
 #define WORLD_COOPSEATS_MAGIC 0x31535043u /* "CPS1": optional, after COP1 (last): co-op seats (partner token, played at) */
 #define WORLD_MAX_PORTALS 65536
@@ -1117,7 +1123,9 @@ enum WorldThingFlags {
 };
 
 /** What a frozen creature keeps besides its WorldThing: its mood, hunger, wages and kills (the CEX1 block). */
-#define WORLD_CREXT_MAGIC 0x31584543u /* "CEX1": optional, after the dig flags */
+#define WORLD_CREXT_MAGIC 0x31584543u  /* "CEX1": optional, after the dig flags */
+#define WORLD_CREXT_MAGIC2 0x32584543u /* "CEX2" (2026-12-15): the same with the Keepsakes a creature wears */
+#define WORLD_CREXT_V1_BYTES 42
 #pragma pack(1)
 struct WorldCreatureExt {
     uint16_t ordinal;           /* its index in the chunk's things */
@@ -1134,6 +1142,7 @@ struct WorldCreatureExt {
     int16_t kills_num_enemy;
     uint8_t blood_type;
     uint8_t spare[3];
+    uint32_t keepsakes;         /* (CEX2) its Keepsakes' set: number | key << 16 (world_keepsake.c; 0: none) */
 };
 #pragma pack()
 
@@ -1491,6 +1500,32 @@ static void decorate_rewards(const struct WgChunk *ch, int32_t cx, int32_t cy, s
             continue;
         const SlabKind floor = (ref->reward == WgR_SpecialBox) ? SlbT_CLAIMED :
             ((ref->reward == WgR_GoldHoard) ? SlbT_TREASURE : SlbT_PATH);
+        /* (2026-12-15) a gold hoard's treasury holds Keepsakes gems by its circle (the first: 70% a Grade I; the second:
+           70% a Grade II and 50% a Grade I): on the slabs east and west of its middle (fixed spots, so a cave across two
+           chunks gets each gem once: the chunk that holds the spot lays it) */
+        int gem_grades[2] = {0, 0};
+        const int gems = (ref->reward == WgR_GoldHoard) ? world_keepsake_cave_gems(W.seed, ref->origin_x, ref->origin_y,
+            gem_grades) : 0;
+        for (int gi = 0; gi < gems; gi++)
+        {
+            const long gem_model = world_keepsake_object_model(gem_grades[gi]);
+            if ((gem_model <= 0) || (cd->thing_count >= WORLD_MAX_THINGS_PER_CHUNK))
+                continue;
+            const int64_t lx = ref->origin_x + ((gi == 0) ? 1 : -1) - (int64_t)cx * WG_CHUNK;
+            const int64_t ly = ref->origin_y - (int64_t)cy * WG_CHUNK;
+            if ((lx >= 0) && (ly >= 0) && (lx < WG_CHUNK) && (ly < WG_CHUNK) && (cd->kind[ly * WG_CHUNK + lx] == floor))
+            {
+                struct WorldThing *th = &cd->things[cd->thing_count++];
+                memset(th, 0, sizeof(*th));
+                th->oclass = TCls_Object;
+                th->model = (uint16_t)gem_model;
+                th->owner = WOwn_Neutral;
+                th->x = (int32_t)(lx * STL_PER_SLB + 1) * COORD_PER_STL + COORD_PER_STL / 2;
+                th->y = (int32_t)(ly * STL_PER_SLB + 1) * COORD_PER_STL + COORD_PER_STL / 2;
+                th->z = -1;
+                th->health = -1;
+            }
+        }
         for (int64_t wy = ref->origin_y - 3; wy <= ref->origin_y + 3; wy++)
             for (int64_t wx = ref->origin_x - 3; wx <= ref->origin_x + 3; wx++)
             {
@@ -2682,7 +2717,7 @@ static TbBool record_pack(const struct WorldChunkData *cd, uint8_t **out, uint32
     rec_put_masks(&w, cd->dig, WG_CHUNK_CELLS, words);
     if (cd->ext_count > 0)
     {
-        rec_u32(&w, WORLD_CREXT_MAGIC);
+        rec_u32(&w, WORLD_CREXT_MAGIC2);
         rec_u32(&w, (uint32_t)cd->ext_count);
         rec_put(&w, cd->ext, (uint32_t)(sizeof(struct WorldCreatureExt) * cd->ext_count));
     }
@@ -2791,13 +2826,23 @@ static TbBool load_chunk_record(int32_t cx, int32_t cy, struct WorldChunkData *c
     if ((magic == WORLD_REC_MAGIC_V4) || (magic == WORLD_REC_MAGIC_V3))
         rec_get_masks16(&r, cd->dig, WG_CHUNK_CELLS);
     cd->thing_count = r.bad ? 0 : (int)n;
-    if (!r.bad && (r.len - r.pos >= 8) && (rec_peek_u32(&r) == WORLD_CREXT_MAGIC))
+    if (!r.bad && (r.len - r.pos >= 8) && ((rec_peek_u32(&r) == WORLD_CREXT_MAGIC) || (rec_peek_u32(&r) == WORLD_CREXT_MAGIC2)))
     {
-        rec_get_u32(&r);
+        const TbBool v1 = (rec_get_u32(&r) == WORLD_CREXT_MAGIC);
         const uint32_t ne = rec_get_u32(&r);
-        if ((ne <= WORLD_MAX_THINGS_PER_CHUNK) && (r.len - r.pos >= sizeof(struct WorldCreatureExt) * ne))
+        const size_t each = v1 ? WORLD_CREXT_V1_BYTES : sizeof(struct WorldCreatureExt);
+        if ((ne <= WORLD_MAX_THINGS_PER_CHUNK) && (r.len - r.pos >= each * ne))
         {
-            rec_get(&r, cd->ext, (uint32_t)(sizeof(struct WorldCreatureExt) * ne));
+            if (v1)
+            {
+                /* (a record from before the Keepsakes' sets: each creature's part as it was, no gems) */
+                for (uint32_t k = 0; k < ne; k++)
+                {
+                    memset(&cd->ext[k], 0, sizeof(cd->ext[k]));
+                    rec_get(&r, &cd->ext[k], WORLD_CREXT_V1_BYTES);
+                }
+            } else
+                rec_get(&r, cd->ext, (uint32_t)(sizeof(struct WorldCreatureExt) * ne));
             cd->ext_count = r.bad ? 0 : (int)ne;
         } else
             WARNLOG("World: chunk (%d,%d): its creatures' moods are damaged; they are left out", (int)cx, (int)cy);
@@ -3003,6 +3048,7 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
                     e->spare[1] = (uint8_t)(md >> 8);
                 }
                 e->spare[2] = world_siege_role_freeze(thing); /* a Siege hero's role (2026-12-09; 0: none) */
+                e->keepsakes = world_keepsake_freeze(thing); /* the Keepsakes it wears (2026-12-15; 0: none) */
             }
             if (creature_is_kept_in_prison(thing))
                 th->flags |= WTF_Prisoner;
@@ -3526,6 +3572,9 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
         }
         if (th->health > 0)
             thing->health = th->health;
+        /* (a creature past level 10 stored before the level curve, 2026-12-14, had more health than it has now) */
+        if (!creature_control_invalid(cctrl) && (cctrl->exp_level >= CREATURE_MAX_LEVEL) && (thing->health > cctrl->max_health))
+            thing->health = cctrl->max_health;
         thing->creature.gold_carried = th->gold;
         if ((ext != NULL) && !creature_control_invalid(cctrl))
         {
@@ -3544,6 +3593,7 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             cctrl->blood_type = ext->blood_type;
             world_misdeeds_thaw(thing, (uint16_t)(ext->spare[0] | (ext->spare[1] << 8)));
             world_siege_role_thaw(thing, ext->spare[2]);
+            world_keepsake_thaw(thing, ext->keepsakes); /* the Keepsakes it wore */
         }
         if ((th->flags & (WTF_Prisoner | WTF_Tortured)) && !creature_control_invalid(cctrl))
         {
@@ -7561,8 +7611,11 @@ static PlayerBitFlags make_seat_starts(TbBool staged)
 /** After the level's players are set up: hearts, keepers. Called from the first world turn. */
 /** Levels to 100 (2026-11-07): a creature's abilities in the order it learns them; the 1st and 2nd keep
  *  their levels, the 3rd comes at level 10, the 4th at 20, the 5th at 30 ... Every model, heroes too, but the Imp
- *  (the user, 2026-11-15: Imps keep their stock levels, Speed at 3 and Teleport at 10); it gives the same result when
- *  run again (a load), and every creature's abilities follow at once. */
+ *  (the user, 2026-11-15: Imps keep their stock levels, Speed at 3 and Teleport at 10), and but for a creature whose own
+ *  list already goes past level 10: that one was written for these levels and keeps them (the Vampire Lord mod, the
+ *  user 2026-12-14: "Learns Drain at Level 6. Learns Armour at Level 10. Learns Slow at Level 15."). It gives the
+ *  same result when run again (a load: a list moved before goes past 10 only where it is already as moved), and every
+ *  creature's abilities follow at once. */
 static TbBool abilities_spread = false;
 static void world_spread_abilities(void)
 {
@@ -7599,10 +7652,16 @@ static void world_spread_abilities(void)
             continue;
         }
         int order[LEARNED_INSTANCES_COUNT];
-        int n = 0;
+        int n = 0, highest = 0;
         for (int i = 0; i < LEARNED_INSTANCES_COUNT; i++)
             if (crconf->learned_instance_id[i] > 0)
+            {
                 order[n++] = i;
+                if (crconf->learned_instance_level[i] > highest)
+                    highest = crconf->learned_instance_level[i];
+            }
+        if (highest > CREATURE_MAX_LEVEL)
+            continue; /* written for levels past 10 (or moved here before): as it is */
         /* by the level it was learnt at, the slot order breaking ties */
         for (int a = 1; a < n; a++)
             for (int b = a; (b > 0) && (crconf->learned_instance_level[order[b - 1]] > crconf->learned_instance_level[order[b]]); b--)
@@ -10483,6 +10542,108 @@ static void world_shots_hook(void)
     }
 }
 
+/** Test hook KFX_WORLD_FLOWERCOLS=T (local, plain single player; 2026-12-14, the user: "There is a bug with the health
+ *  flowers from team colors after Green. They do not show up."): at T a row of level 10 Archers south of the heart, at
+ *  half health with their flowers forced on, one for the local player, then players 1, 2, 3, 6, 7 and 8 met in that
+ *  order (shown blue, green, yellow, purple, black, orange), then the heroes; the view on the row; each one's flower
+ *  index logged; the game's own screenshot at T+20 (scrshots/flowercols.png). */
+static void world_flowercols_hook(void)
+{
+    static long at = -2;
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_FLOWERCOLS");
+        at = (v != NULL) ? atol(v) : -1;
+    }
+    if (at < 0)
+        return;
+    static ThingIndex made[8];
+    if ((long)game.play_gameturn == at)
+    {
+        const struct Thing *heart = find_players_dungeon_heart(my_player_number);
+        if (!thing_exists(heart))
+        {
+            SYNCLOG("Flower colours test: no heart");
+            at = -1;
+            return;
+        }
+        static const PlayerNumber owners[8] = {0, 1, 2, 3, 6, 7, 8, PLAYER_GOOD};
+        for (int k = 0; k < 8; k++)
+        {
+            const PlayerNumber p = owners[k];
+            if ((p != my_player_number) && (p != PLAYER_GOOD) && !((p == 8) && (getenv("KFX_WORLD_FLOWERCOLS_UNMET") != NULL)))
+                world_colours_test_meet(p);
+            struct Coord3d pos = heart->mappos;
+            pos.x.val += (MapCoord)(k * 2 - 7) * COORD_PER_STL;
+            pos.y.val += (MapCoord)5 * COORD_PER_STL;
+            pos.z.val = 0;
+            struct Thing *c = create_creature(&pos, (ThingModel)get_id(creature_desc, "ARCHER"), p);
+            if (!thing_exists(c))
+            {
+                SYNCLOG("Flower colours test: no Archer for player %d", (int)p);
+                continue;
+            }
+            move_thing_in_map(c, &pos);
+            set_creature_level(c, 9);
+            struct CreatureControl *cctrl = creature_control_get_from_thing(c);
+            cctrl->force_health_flower_displayed = true;
+            c->health = cctrl->max_health / 2;
+            made[k] = c->index;
+        }
+        world_user_view_to(heart->mappos.x.val, heart->mappos.y.val + 5 * COORD_PER_STL);
+    }
+    if ((long)game.play_gameturn == at + 19)
+    {
+        for (int k = 0; k < 8; k++)
+        {
+            struct Thing *c = thing_get(made[k]);
+            if (!thing_exists(c) || (made[k] == 0))
+                continue;
+            struct CreatureControl *cctrl = creature_control_get_from_thing(c);
+            c->health = cctrl->max_health / 2;
+            SYNCLOG("Flower colours test: player %d's Archer %d, shown as colour %d, flower sprite %d",
+                (int)c->owner, (int)c->index, (int)world_display_colour(c->owner),
+                (int)get_player_colored_button_sprite_idx(88, c->owner));
+        }
+    }
+    if ((long)game.play_gameturn == at + 20)
+    {
+        take_screenshot("scrshots/flowercols.png");
+        SYNCLOG("Flower colours test: done");
+    }
+}
+
+/** Test hook KFX_WORLD_BUFFMSG="T[,d]" (local, plain single player; 2026-12-15, the user: the notifications covered the
+ *  buffs row): at T three messages (a room's level, a long one, a creature's); with "d" the Champion's debuff too (the
+ *  row's second icon; KFX_WORLD_SEASON=n gives the first); the game's own screenshot at T+15 (scrshots/buffmsg.png). */
+static void world_buffmsg_hook(void)
+{
+    static long at = -2;
+    static TbBool debuff = false;
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_BUFFMSG");
+        at = (v != NULL) ? atol(v) : -1;
+        debuff = (v != NULL) && (strchr(v, 'd') != NULL);
+    }
+    if (at < 0)
+        return;
+    if (debuff && ((long)game.play_gameturn >= at) && (my_player_number < PLAYERS_MAX))
+        game.world_ch_lost[my_player_number] = 1; /* (each turn: the Champion's turn copies its own record) */
+    if ((long)game.play_gameturn == at)
+    {
+        message_add_fmt(MsgType_Room, RoK_GARDEN, "Your Hatchery is now level 2");
+        message_add_fmt(MsgType_Blank, 0, "A long notification, to see where its lines break now that it starts further right than before");
+        message_add_fmt(MsgType_Creature, get_id(creature_desc, "ORC"), "An Orc has joined your dungeon");
+        SYNCLOG("Buffs and messages test: messages added%s", debuff ? ", the Champion's debuff on" : "");
+    }
+    if ((long)game.play_gameturn == at + 15)
+    {
+        take_screenshot("scrshots/buffmsg.png");
+        SYNCLOG("Buffs and messages test: done");
+    }
+}
+
 /** Test hook KFX_WORLD_MAPDRAG=T (local only): at T-60 the full-screen map opens; at T the left button goes down on
  *  the middle of the map, the mouse moves 80 pixels right and 50 down over 10 turns and the button comes up (a drag:
  *  the view moves, the map stays open); at T+30 a click that doesn't move (the camera goes there, the map closes).
@@ -10604,6 +10765,978 @@ static void world_holdtest_hook(void)
             creature_instance_code_name(oc->active_instance_id));
 }
 
+/** Test hook KFX_WORLD_VLORDTEST=T (local, single player; 2026-12-14, the Vampire Lord's summoned sword and throne):
+ *  at T a claimed yard and a 3x3 Lair are laid east of player 0's heart and a Vampire Lord of level 8 stands in the
+ *  yard, the view on him; at T+60 a hero Knight of level 3 comes at him. The game's own screenshots are saved as
+ *  scrshots/vlord_<stage>.png: unarmed, the sword forming, the fight, the sword fading, unarmed again. Then the Lord
+ *  is hurt to a fifth of his health, so that he goes to the Lair, makes his throne and sleeps on it (two more
+ *  pictures). Every change of the weapon's phase is logged.
+ *  KFX_WORLD_VLORDTEST=play[,T[,shot]] is the set-up of a game somebody plays: at T (60) the yard, the Lair, a 3x3
+ *  Hatchery beyond it and the Vampire Lord, and nothing after that (no Knight, no hurting, the view left alone);
+ *  with "shot" one picture scrshots/vlord_play.png 40 turns later (the unattended check of this set-up).
+ *  KFX_WORLD_VLORDTEST=play,T,possess (plain single player): the same set-up; at T+30 the Lord is taken over in
+ *  third-person Possession (behind) facing east, at T+50 he casts the Swarm of Bats; pictures
+ *  scrshots/vlord_possess_NN.png every 3 turns from T+48 to T+120 with his look logged (0 solid, 1 half-clear,
+ *  2 hidden): while he is the swarm his body must not be in the picture (the user, 2026-12-15: "In possession mode,
+ *  when retreating in 3rd person mode, it still shows the body"). */
+/** KFX_WORLD_VLORDTEST=rebirth[,T]: the Vampire Lord is reborn as bats (creature_batform.c). He stands 8 slabs east
+ * of where he was made; at turn 60 he is reborn (no lair: at the Heart). Pictures every other turn
+ * (vlord_rebirth_NN), the view between the two places. */
+static void world_vlordtest_rebirth(struct Thing *l, long t, TbBool screen, const struct Coord3d *start)
+{
+    static int shots = 0;
+    struct CreatureControl *lc = creature_control_get_from_thing(l);
+    if (screen)
+    {
+        struct UserState *ustate = get_user_state(get_my_user());
+        if (ustate != NULL)
+        {
+            struct DungeonCamera pose = ustate->dungeon_camera;
+            /* the view: on him (where he dies, then where he appears); "stay" keeps it where he died */
+            static int stay = -1;
+            static struct Coord3d view;
+            if (stay < 0)
+            {
+                const char *v = getenv("KFX_WORLD_VLORDTEST");
+                stay = ((v != NULL) && (strstr(v, "stay") != NULL)) ? 1 : 0;
+            }
+            if (!stay || (t <= 59))
+                view = l->mappos;
+            if ((pose.x != view.x.val) || (pose.y != view.y.val))
+            {
+                pose.x = view.x.val;
+                pose.y = view.y.val;
+                ustate->dungeon_camera = pose;
+                sync_local_camera_pose(get_my_user(), &pose);
+            }
+        }
+        lbDisplay.MMouseX = lbDisplay.MouseX = 3;
+        lbDisplay.MMouseY = lbDisplay.MouseY = (long)lbDisplay.PhysicalScreenHeight - 3;
+    }
+    if (t == 39)
+    {
+        struct Coord3d pos = *start;
+        pos.x.val += 8 * COORD_PER_SLB;
+        pos.z.val = get_floor_height_at(&pos);
+        move_thing_in_map(l, &pos);
+        reset_interpolation_of_thing(l);
+    }
+    if (t == 60)
+    {
+        const struct Coord3d was = l->mappos;
+        const int level = lc->exp_level;
+        /* the return itself: he has no lair in this scene, and without one a real death is for good (the user,
+         * 2026-12-15: "Do not make him return to the Heart in case of no Lair") */
+        creature_rebirth_at_lair(l);
+        SYNCLOG("VLord rebirth: turn %ld: reborn %.2f slabs away, level %d -> %d, in bat form %d, %d scattering swarms", t,
+            (double)get_2d_distance(&was, &l->mappos) / COORD_PER_SLB, level + 1, lc->exp_level + 1, (int)creature_in_bat_form(l),
+            creature_batform_flocks());
+    }
+    if ((t > 60) && (t <= 112) && ((t % 4) == 0))
+        SYNCLOG("VLord rebirth: turn %ld: in bat form %d, look %d, %d scattering swarms", t, (int)creature_in_bat_form(l),
+            creature_batform_look(l), creature_batform_flocks());
+    if (screen && (t >= 58) && (t <= 112) && ((t & 1) == 0) && (shots < 30))
+    {
+        char fname[64];
+        snprintf(fname, sizeof(fname), "scrshots/vlord_rebirth_%02d.png", shots++);
+        take_screenshot(fname);
+    }
+    if (t == 125)
+        SYNCLOG("VLord bats: done at turn %ld (rebirth)", t);
+}
+
+/** The Swarm of Bats part of KFX_WORLD_VLORDTEST (=bats[,T]): the retreat (creature_batform.c). A Vampire Lord of
+ *  level 8 six slabs along a strip of claimed ground running east of the heart; 40 turns in a Knight of level 8 comes
+ *  from the strip's east end. Once they fight his health is put just under three quarters (two petals lost): he must
+ *  become the swarm, fly away from the Knight, hold his ground and throw Drain until the Knight is within 1.5 slabs,
+ *  then fight by hand. 100 turns after that his health is put just under half, for a second retreat. Both are kept
+ *  alive. Everything is logged; pictures scrshots/vlord_bats_<a|b>_NN.png while a cast, a flight, the landing or the
+ *  holding shows. */
+static void world_vlordtest_bats(struct Thing *l, long t, TbBool screen, const struct Coord3d *start)
+{
+    static int stage = 0, shots = 0, was = 0, hold_was = 0, hurts = 0, drains = 0, drains_held = 0, swung = 0;
+    static long since = -1, cast_at = -1, hold_at = -1, held_end = -1;
+    static ThingIndex knight = 0;
+    static CrInstance last_inst = 0;
+    static struct Coord3d from;
+    struct CreatureControl *lc = creature_control_get_from_thing(l);
+    const CrInstance inst = (CrInstance)get_id(instance_desc, "BAT_SWARM");
+    const CrInstance drain = (CrInstance)get_id(instance_desc, "DRAIN");
+    const CrInstance swing = (CrInstance)get_id(instance_desc, "SWING_WEAPON_SWORD");
+    if (screen)
+    {
+        struct UserState *ustate = get_user_state(get_my_user());
+        if (ustate != NULL)
+        {
+            struct DungeonCamera pose = ustate->dungeon_camera;
+            /* the view stays on the middle of the strip */
+            if ((pose.x != start->x.val + 2 * COORD_PER_SLB) || (pose.y != start->y.val))
+            {
+                pose.x = start->x.val + 2 * COORD_PER_SLB;
+                pose.y = start->y.val;
+                ustate->dungeon_camera = pose;
+                sync_local_camera_pose(get_my_user(), &pose);
+            }
+        }
+        lbDisplay.MMouseX = lbDisplay.MouseX = 3;
+        lbDisplay.MMouseY = lbDisplay.MouseY = (long)lbDisplay.PhysicalScreenHeight - 3;
+    }
+    if (t == 39)
+    {
+        struct Coord3d pos = *start;
+        pos.x.val += 6 * COORD_PER_SLB;
+        pos.z.val = get_floor_height_at(&pos);
+        l->move_angle_xy = ANGLE_EAST;
+        move_thing_in_map(l, &pos);
+        reset_interpolation_of_thing(l);
+    }
+    if (t == 40)
+    {
+        struct Coord3d pos = *start;
+        pos.x.val += 10 * COORD_PER_SLB;
+        struct Thing *k = create_creature(&pos, (ThingModel)get_id(creature_desc, "KNIGHT"), PLAYER_GOOD);
+        if (thing_exists(k))
+        {
+            init_creature_level(k, 7);
+            knight = k->index;
+        }
+        SYNCLOG("VLord bats: turn %ld: %s four slabs east of him (his powers: swarm %d, Drain %d)", t,
+            thing_exists(k) ? "a Knight of level 8 comes" : "no Knight", (int)creature_instance_is_available(l, inst),
+            (int)creature_instance_is_available(l, drain));
+    }
+    struct Thing *k = thing_get(knight);
+    const TbBool kok = (knight != 0) && thing_exists(k) && thing_is_creature(k);
+    const double kdist = kok ? (double)get_2d_distance(&l->mappos, &k->mappos) / COORD_PER_SLB : -1.0;
+    int mark = -1;
+    const int hold = creature_batform_retreat_state(l, &mark);
+    if (kok)
+    {
+        /* both live through the test */
+        struct CreatureControl *kc = creature_control_get_from_thing(k);
+        if (k->health < kc->max_health / 2)
+            k->health = kc->max_health;
+        if (l->health < lc->max_health * 3 / 10)
+            l->health = lc->max_health * 3 / 10;
+    }
+    if ((hurts < 2) && kok && (lc->combat_flags != 0) && !creature_in_bat_form(l) && (hold == 0)
+     && (((hurts == 0) && (t >= 100)) || ((hurts == 1) && (held_end >= 0) && (t - held_end >= 100))))
+    {
+        const HitPoints want = lc->max_health * ((hurts == 0) ? 74 : 49) / 100;
+        if (l->health > want)
+            l->health = want;
+        hurts++;
+        SYNCLOG("VLord bats: turn %ld: his health put to %ld of %ld (petals counted from %d; the Knight %.2f slabs away)", t,
+            (long)l->health, (long)lc->max_health, mark, kdist);
+    }
+    /* what he starts doing */
+    if ((lc->instance_id != CrInst_NULL) && (lc->inst_turn <= 1) && ((lc->instance_id != last_inst) || (lc->inst_turn == 0)))
+    {
+        if (lc->instance_id == drain)
+        {
+            drains++;
+            if (hold == 2)
+                drains_held++;
+        }
+        if ((lc->instance_id == swing) && (held_end >= 0) && !swung)
+        {
+            swung = 1;
+            SYNCLOG("VLord bats: turn %ld: his first sword swing after holding (%ld turns after; the Knight %.2f slabs away)", t,
+                t - held_end, kdist);
+        }
+    }
+    last_inst = lc->instance_id;
+    const int now = creature_in_bat_form(l) ? 2 : ((inst > 0) && (lc->instance_id == inst)) ? 1 : 0;
+    if (now != was)
+    {
+        if ((now != 0) && (was == 0))
+        {
+            stage++;
+            shots = 0;
+            cast_at = t;
+            from = l->mappos;
+            swung = 0;
+            held_end = -1;
+        }
+        SYNCLOG("VLord bats: turn %ld: %s (weapon phase %d, state %d, %.2f slabs from the cast, the Knight %.2f slabs away)", t,
+            (now == 2) ? "a swarm of bats" : (now == 1) ? "casting" : "himself again", creature_weapon_phase(l),
+            (int)l->active_state, (cast_at >= 0) ? (double)get_2d_distance(&from, &l->mappos) / COORD_PER_SLB : 0.0, kdist);
+        if (now == 0)
+            since = t;
+        was = now;
+    }
+    if (hold != hold_was)
+    {
+        if (hold == 2)
+        {
+            hold_at = t;
+            drains_held = 0;
+            SYNCLOG("VLord bats: turn %ld: holds his ground (the Knight %.2f slabs away, state %d, combat %d)", t, kdist,
+                (int)l->active_state, (int)lc->combat_flags);
+        } else if (hold_was == 2)
+        {
+            held_end = t;
+            SYNCLOG("VLord bats: turn %ld: holding over after %ld turns: %d Drains thrown from there, the Knight %.2f slabs away", t,
+                t - hold_at, drains_held, kdist);
+        }
+        hold_was = hold;
+    }
+    if ((hold == 2) && (((t - hold_at) % 20) == 10))
+        SYNCLOG("VLord bats: turn %ld: holding: the Knight %.2f slabs away, %d Drains so far, state %d, instance %d", t, kdist,
+            drains_held, (int)l->active_state, (int)lc->instance_id);
+    if (screen && (stage > 0) && (stage <= 2) && (shots < 70)
+     && ((((t & 1) == 0) && ((now != 0) || ((since >= 0) && (t - since <= 16)))) || ((hold == 2) && ((t % 5) == 0))
+      || ((held_end >= 0) && (t - held_end <= 30) && ((t % 5) == 0))))
+    {
+        char fname[64];
+        snprintf(fname, sizeof(fname), "scrshots/vlord_bats_%c_%02d.png", 'a' + stage - 1, shots++);
+        take_screenshot(fname);
+    }
+    if ((t == 1200) || ((stage >= 2) && (held_end >= 0) && (t - held_end == 60)))
+        SYNCLOG("VLord bats: done at turn %ld (%d retreats, %d Drains in all)", t, stage, drains);
+}
+
+/** Test hook KFX_WORLD_SAHTEST=T[,sleep] (local, single player; 2026-12-15, the Sahuagin under water,
+ *  creature_submerge.c): at T a pool of water 5x3 slabs is laid east of player 0's heart with a claimed strip
+ *  before it, a wild (heroes') Sahuagin of level 3 waits under its middle, a keeper's Sahuagin of level 2 stands on
+ *  the strip, the view on the pool. At T+60 a keeper's Troll of level 1 is set down on the hidden one's slab. The
+ *  game's own screenshots: scrshots/sah_<NN>.png every 4 turns from T+30 to T+200 (bubbles and shadow, the grab, the
+ *  drag, the leap, the fight), every phase change logged. "sleep": instead a 3x3 Lair beside the strip and the
+ *  keeper's Sahuagin hurt to a fifth, so that it sleeps in its altar (pictures sah_sleep_NN every 10 turns). */
+/** KFX_WORLD_SAHTEST=play (2026-12-15): the user's play scene. At T, east of player 0's Heart (beside its 3x3): a claimed yard
+ *  3 slabs wide, a pool of 6x5 slabs beyond it with three wild (heroes') Sahuagins of levels 3, 4 and 5 hidden under
+ *  it, two of the keeper's Sahuagins of level 4 and two Trolls of level 2 on the yard, a 3x3 Lair south of the yard,
+ *  the area revealed and the view on the pool. Nothing is driven after that. "shot": one picture at T+40
+ *  (scrshots/sah_play.png). */
+static ThingIndex sahtest_wader = 0;
+static TbBool sahtest_corpse = false;
+static TbBool sahtest_speed = false;    /* "play,T,wade,speed": the wader under Speed (its afterimages) */   /* "play,T,wade,corpse": the wader killed on the yard, then one in the Hand */
+static struct Coord3d sahtest_corpse_pos;
+
+static void world_sahtest_play(long t, int mode)
+{
+    if ((mode == 2) && (t == 40))
+        take_screenshot("scrshots/sah_play.png");
+    if ((mode == 3) && (t > 0))
+    {
+        /* the wading check: the view kept on the keeper's Sahuagin in the pool, a picture every 3 turns */
+        struct Thing *wd = thing_get(sahtest_wader);
+        if (sahtest_corpse)
+        {
+            /* the corpse check: the wader moved onto the yard and killed; its corpse pictured; then a Sahuagin held */
+            if ((t == 20) && thing_exists(wd))
+            {
+                struct Coord3d yp = wd->mappos;
+                yp.x.val -= 4 * COORD_PER_STL * STL_PER_SLB;
+                yp.z.val = get_floor_height_at(&yp);
+                move_thing_in_map(wd, &yp);
+            }
+            if ((t == 24) && thing_exists(wd))
+            {
+                sahtest_corpse_pos = wd->mappos;
+                kill_creature(wd, INVALID_THING, -1, CrDed_Default);
+                SYNCLOG("Sah corpse: killed at (%d,%d)", (int)sahtest_corpse_pos.x.val, (int)sahtest_corpse_pos.y.val);
+            }
+            const TbBool hold = (t >= 100);
+            if (t == 100)
+            {
+                struct Thing *heart = find_players_dungeon_heart(PLAYER0);
+                const long model = get_id(creature_desc, "SAHUAGIN");
+                struct Thing *h = thing_exists(heart) ? create_creature(&heart->mappos, (ThingModel)model, PLAYER0) : INVALID_THING;
+                SYNCLOG("Sah corpse: held %d", (int)(thing_exists(h) && place_thing_in_power_hand(h, PLAYER0)));
+            }
+            lbDisplay.MMouseX = lbDisplay.MouseX = hold ? (long)lbDisplay.PhysicalScreenWidth / 2 : 3;
+            lbDisplay.MMouseY = lbDisplay.MouseY = hold ? (long)lbDisplay.PhysicalScreenHeight / 2 : (long)lbDisplay.PhysicalScreenHeight - 3;
+            struct UserState *us = get_user_state(get_my_user());
+            if ((us != NULL) && (t >= 24))
+            {
+                struct DungeonCamera pose = us->dungeon_camera;
+                pose.x = sahtest_corpse_pos.x.val;
+                pose.y = sahtest_corpse_pos.y.val;
+                us->dungeon_camera = pose;
+                sync_local_camera_pose(get_my_user(), &pose);
+            }
+            if ((t >= 30) && ((t % 10) == 0) && (t <= 120))
+            {
+                char fname[64];
+                snprintf(fname, sizeof(fname), "scrshots/sah_corpse_%03ld.png", t);
+                take_screenshot(fname);
+            }
+            return;
+        }
+        if (!thing_exists(wd))
+            return;
+        if (sahtest_speed && ((t == 10) || (t == 90)))
+        {
+            const long spk = get_id(spell_desc, "SPELL_SPEED");
+            if (spk > 0)
+                apply_spell_effect_to_thing(wd, (SpellKind)spk, 5, PLAYER0);
+            SYNCLOG("Sah speed: spell %ld, under it %d", spk, (int)creature_under_spell_effect(wd, CSAfF_Speed));
+        }
+        lbDisplay.MMouseX = lbDisplay.MouseX = 3; /* (the hand out of the pictures) */
+        lbDisplay.MMouseY = lbDisplay.MouseY = (long)lbDisplay.PhysicalScreenHeight - 3;
+        if (t == 60)
+        {
+            /* a hero to fight in the water (the thrust while wading) */
+            struct Coord3d bp = wd->mappos;
+            bp.x.val += 300;
+            struct Thing *b = create_creature(&bp, (ThingModel)get_id(creature_desc, "BARBARIAN"), PLAYER_GOOD);
+            if (thing_exists(b))
+                init_creature_level(b, 1);
+        }
+        struct UserState *us = get_user_state(get_my_user());
+        if (us != NULL)
+        {
+            struct DungeonCamera pose = us->dungeon_camera;
+            pose.x = wd->mappos.x.val;
+            pose.y = wd->mappos.y.val;
+            us->dungeon_camera = pose;
+            sync_local_camera_pose(get_my_user(), &pose);
+        }
+        if ((t >= 10) && ((t % 3) == 0) && (t <= 160))
+        {
+            char fname[64];
+            snprintf(fname, sizeof(fname), "scrshots/sah_wade_%03ld.png", t);
+            take_screenshot(fname);
+            SYNCLOG("Sah wade: turn %ld %s: state %d, sprite %d frame %d, on water %d, at (%d,%d) z %d", t, fname,
+                (int)wd->active_state, (int)wd->anim_sprite, (int)wd->current_frame,
+                (int)((wd->movement_flags & TMvF_IsOnWater) != 0), (int)wd->mappos.x.val, (int)wd->mappos.y.val,
+                (int)wd->mappos.z.val);
+        }
+        return;
+    }
+    if (t != 0)
+        return;
+    struct Thing *heart = find_players_dungeon_heart(PLAYER0);
+    const long model = get_id(creature_desc, "SAHUAGIN");
+    if (!thing_exists(heart) || (model <= 0))
+    {
+        SYNCLOG("Sah play: no heart or no SAHUAGIN kind (%ld)", model);
+        return;
+    }
+    const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num), hy = subtile_slab(heart->mappos.y.stl.num);
+    for (int dy = -2; dy <= 5; dy++)
+        for (int dx = 2; dx <= 4; dx++)
+            place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), PLAYER0, 0);
+    for (int dy = -2; dy <= 2; dy++)
+        for (int dx = 5; dx <= 10; dx++)
+            place_slab_type_on_map(SlbT_WATER, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), game.neutral_player_num, 0);
+    for (int dy = 3; dy <= 5; dy++)
+        for (int dx = 2; dx <= 4; dx++)
+            replace_slab_from_script(hx + dx, hy + dy, SlbT_LAIR); /* (claimed first: a room keeps the slab's owner) */
+    reveal_map_area(PLAYER0, slab_subtile_center(hx) - 4, slab_subtile_center(hx + 11) + 2, slab_subtile_center(hy - 3) - 2,
+        slab_subtile_center(hy + 6) + 2);
+    static const signed char wild_at[3][2] = {{7, -1}, {9, 1}, {6, 2}};
+    int made = 0;
+    for (int i = 0; i < ((mode == 3) ? 0 : 3); i++)
+    {
+        struct Coord3d pos = heart->mappos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + wild_at[i][0]));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy + wild_at[i][1]));
+        pos.z.val = 0;
+        struct Thing *w = create_creature(&pos, (ThingModel)model, PLAYER_GOOD);
+        if (thing_exists(w))
+        {
+            init_creature_level(w, 2 + i);
+            creature_submerge_begin(w, true);
+            made++;
+        }
+    }
+    const long troll = get_id(creature_desc, "TROLL");
+    for (int i = 0; i < 4; i++)
+    {
+        struct Coord3d pos = heart->mappos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 3));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy - 1 + i));
+        pos.z.val = 0;
+        const long kind = (i < 2) ? model : troll;
+        struct Thing *c = (kind > 0) ? create_creature(&pos, (ThingModel)kind, PLAYER0) : INVALID_THING;
+        if (thing_exists(c))
+            init_creature_level(c, (i < 2) ? 3 : 1);
+    }
+    if (mode == 3)
+    {
+        struct Coord3d pos = heart->mappos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 7));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        struct Thing *wd = create_creature(&pos, (ThingModel)model, PLAYER0);
+        if (thing_exists(wd))
+        {
+            init_creature_level(wd, 3);
+            sahtest_wader = wd->index;
+        }
+    }
+    struct UserState *ustate = get_user_state(get_my_user());
+    if (ustate != NULL)
+    {
+        struct DungeonCamera pose = ustate->dungeon_camera;
+        pose.x = subtile_coord_center(slab_subtile_center(hx + 6));
+        pose.y = subtile_coord_center(slab_subtile_center(hy + 1));
+        ustate->dungeon_camera = pose;
+        sync_local_camera_pose(get_my_user(), &pose);
+    }
+    SYNCLOG("Sah play: yard, pool and Lair east of the heart at slab (%d,%d); %d wild Sahuagins hidden in the pool", (int)hx,
+        (int)hy, made);
+}
+
+static void world_sahtest_hook(void)
+{
+    static long at = -2;
+    static int sleep_mode = 0, fight_mode = 0, dive_mode = 0, play_mode = 0;
+    static ThingIndex wild = 0, own = 0, prey = 0, foe = 0;
+    static int last_phase = -1;
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_SAHTEST");
+        at = (v != NULL) ? atol(v) : -1;
+        if ((v != NULL) && (strstr(v, "sleep") != NULL))
+            sleep_mode = 1;
+        if ((v != NULL) && (strstr(v, "dive") != NULL))
+            dive_mode = 1; /* the wild one stands in the pool and dives at T+30 (pictures every turn) */
+        if ((v != NULL) && (strstr(v, "fight") != NULL))
+            sleep_mode = fight_mode = 1; /* (the sleep test's open ground, no Lair) */
+        if ((v != NULL) && (strncmp(v, "play", 4) == 0))
+        {
+            /* "play[,T][,shot]": a scene for the user to PLAY (play_sahuagin.ps1), nothing driven after it is laid */
+            const char *c = strchr(v, ',');
+            at = (c != NULL) ? atol(c + 1) : 60;
+            play_mode = ((c != NULL) && (strstr(c, "shot") != NULL)) ? 2 : 1;
+            if ((c != NULL) && (strstr(c, "wade") != NULL))
+                play_mode = 3; /* the check of wading: no wild ones, a keeper's Sahuagin in the pool, pictures */
+            sahtest_corpse = (c != NULL) && (strstr(c, "corpse") != NULL);
+            sahtest_speed = (c != NULL) && (strstr(c, "speed") != NULL);
+        }
+        if ((v != NULL) && (at <= 0))
+            at = 60;
+    }
+    if ((at < 0) || netstate_dedicated())
+        return;
+    const long t = (long)game.play_gameturn - at;
+    if (t < 0)
+        return;
+    if (play_mode)
+    {
+        world_sahtest_play(t, play_mode);
+        if ((t > 0) && ((play_mode == 1) || ((play_mode == 2) && (t >= 40)) || ((play_mode == 3) && (t > 160))))
+            at = -1;
+        return;
+    }
+    struct Thing *heart = find_players_dungeon_heart(PLAYER0);
+    if (!thing_exists(heart))
+    {
+        SYNCLOG("Sah test: no heart");
+        at = -1;
+        return;
+    }
+    const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num), hy = subtile_slab(heart->mappos.y.stl.num);
+    const long model = get_id(creature_desc, "SAHUAGIN");
+    if (t == 0)
+    {
+        if (model <= 0)
+        {
+            SYNCLOG("Sah test: no SAHUAGIN kind");
+            at = -1;
+            return;
+        }
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + 2), slab_subtile_center(hy + dy), PLAYER0, 0);
+            for (int dx = 3; dx <= 7; dx++)
+                place_slab_type_on_map(SlbT_WATER, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), game.neutral_player_num, 0);
+        }
+        if (sleep_mode) /* (an open claimed border round it, so nothing stands behind rock) */
+            for (int dx = 1; dx <= 5; dx++)
+                for (int dy = 2; dy <= 6; dy++)
+                    place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), PLAYER0, 0);
+        if (sleep_mode && !fight_mode)
+            for (int dx = 2; dx <= 4; dx++)
+                for (int dy = 3; dy <= 5; dy++)
+                {
+                    /* (claimed first: a room keeps the slab's owner) */
+                    place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), PLAYER0, 0);
+                    replace_slab_from_script(hx + dx, hy + dy, SlbT_LAIR);
+                }
+        if (sleep_mode)
+            reveal_map_area(PLAYER0, slab_subtile_center(hx) - 4, slab_subtile_center(hx + 7), slab_subtile_center(hy) - 4,
+                slab_subtile_center(hy + 8));
+        struct Coord3d pos = heart->mappos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 5));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        struct Thing *w = sleep_mode ? INVALID_THING : create_creature(&pos, (ThingModel)model, PLAYER_GOOD);
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 2));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy + 1));
+        struct Thing *o = create_creature(&pos, (ThingModel)model, PLAYER0);
+        if (thing_exists(w))
+        {
+            init_creature_level(w, 2);
+            wild = w->index;
+            if (!dive_mode)
+                creature_submerge_begin(w, true);
+        }
+        if (thing_exists(o))
+        {
+            init_creature_level(o, 1);
+            own = o->index;
+        }
+        if (fight_mode && thing_exists(o))
+        {
+            /* a Barbarian of the heroes two slabs off on the diagonal, the keeper's Sahuagin in the open */
+            init_creature_level(o, 4);
+            struct Coord3d at3 = o->mappos;
+            at3.x.val = subtile_coord_center(slab_subtile_center(hx + 2));
+            at3.y.val = subtile_coord_center(slab_subtile_center(hy + 3));
+            move_thing_in_map(o, &at3);
+            pos.x.val = subtile_coord_center(slab_subtile_center(hx + 4));
+            pos.y.val = subtile_coord_center(slab_subtile_center(hy + 5));
+            struct Thing *b = create_creature(&pos, (ThingModel)get_id(creature_desc, "BARBARIAN"), PLAYER_GOOD);
+            if (thing_exists(b))
+            {
+                init_creature_level(b, 2);
+                foe = b->index;
+            }
+        }
+        struct UserState *ustate = get_user_state(get_my_user());
+        if (ustate != NULL)
+        {
+            struct DungeonCamera pose = ustate->dungeon_camera;
+            pose.x = subtile_coord_center(slab_subtile_center(hx + 4));
+            pose.y = subtile_coord_center(slab_subtile_center(hy + (sleep_mode ? 2 : 0)));
+            ustate->dungeon_camera = pose;
+            sync_local_camera_pose(get_my_user(), &pose);
+        }
+        SYNCLOG("Sah test: pool east of the heart, wild Sahuagin %d under it, keeper's Sahuagin %d", (int)wild, (int)own);
+        return;
+    }
+    lbDisplay.MMouseX = lbDisplay.MouseX = 3;
+    lbDisplay.MMouseY = lbDisplay.MouseY = (long)lbDisplay.PhysicalScreenHeight - 3;
+    {
+        /* the view stays where it was put (the arrival view would take it back to the heart) */
+        struct UserState *ustate = get_user_state(get_my_user());
+        if (ustate != NULL)
+        {
+            struct DungeonCamera pose = ustate->dungeon_camera;
+            const MapCoord want_x = subtile_coord_center(slab_subtile_center(hx + (sleep_mode ? 2 : 4)));
+            const MapCoord want_y = subtile_coord_center(slab_subtile_center(hy + (sleep_mode ? 2 : 0)));
+            if ((pose.x != want_x) || (pose.y != want_y))
+            {
+                pose.x = want_x;
+                pose.y = want_y;
+                ustate->dungeon_camera = pose;
+                sync_local_camera_pose(get_my_user(), &pose);
+            }
+        }
+    }
+    char fname[64];
+    if (sleep_mode)
+    {
+        struct Thing *o = thing_get(own);
+        if (fight_mode)
+        {
+            struct Thing *b = thing_get(foe);
+            if ((t >= 20) && ((t % 2) == 0) && (t <= 260) && thing_exists(o))
+            {
+                snprintf(fname, sizeof(fname), "scrshots/sah_fight_%03ld.png", t);
+                take_screenshot(fname);
+                const long want = thing_exists(b) ? (long)get_angle_xy_to(&o->mappos, &b->mappos) : -1;
+                SYNCLOG("Sah fight: turn %ld %s: state %d, sprite %d frame %d, facing %d, to foe %ld, cam %d, foe at (%d,%d) me (%d,%d) foe hp %d",
+                    t, fname, (int)o->active_state, (int)o->anim_sprite, (int)o->current_frame, (int)o->move_angle_xy, want,
+                    (int)get_user_state(get_my_user())->dungeon_camera.yaw[0],
+                    thing_exists(b) ? (int)b->mappos.x.val : -1, thing_exists(b) ? (int)b->mappos.y.val : -1,
+                    (int)o->mappos.x.val, (int)o->mappos.y.val, thing_exists(b) ? (int)b->health : -1);
+            }
+            if (t > 260)
+            {
+                SYNCLOG("Sah test: done (fight)");
+                at = -1;
+            }
+            return;
+        }
+        if (t == 30 && thing_exists(o))
+        {
+            o->health = max(1, o->health / 5);
+            SYNCLOG("Sah test: turn %ld: the keeper's Sahuagin is hurt to %d", t, (int)o->health);
+        }
+        if ((t >= 100) && ((t % 4) == 0) && (t <= 300))
+        {
+            snprintf(fname, sizeof(fname), "scrshots/sah_sleep_%02ld.png", (t - 100) / 4);
+            take_screenshot(fname);
+            if (thing_exists(o))
+                SYNCLOG("Sah test: turn %ld picture %s: state %d, sprite %d", t, fname, (int)o->active_state, (int)o->anim_sprite);
+        }
+        if (t > 300)
+        {
+            SYNCLOG("Sah test: done (sleep)");
+            at = -1;
+        }
+        return;
+    }
+    struct Thing *w = thing_get(wild);
+    if (dive_mode)
+    {
+        if ((t == 30) && thing_exists(w))
+            SYNCLOG("Sah test: turn %ld: dive %s", t, creature_submerge_begin(w, false) ? "begun" : "refused");
+        const int dph = thing_exists(w) ? creature_submerge_phase(w) : -1;
+        if ((t >= 26) && (t <= 60))
+        {
+            snprintf(fname, sizeof(fname), "scrshots/sah_dive_%03ld.png", t);
+            take_screenshot(fname);
+            SYNCLOG("Sah test: turn %ld %s: phase %d, look %d, sprite %d frame %d/%d, depth %d", t, fname, dph,
+                thing_exists(w) ? creature_submerge_look(w) : -1, thing_exists(w) ? (int)w->anim_sprite : -1,
+                thing_exists(w) ? (int)w->current_frame : -1, thing_exists(w) ? (int)w->max_frames : -1,
+                thing_exists(w) ? (int)creature_control_get_from_thing(w)->sacrifice.animation_counter : -1);
+        }
+        if (t > 60)
+        {
+            SYNCLOG("Sah test: done (dive)");
+            at = -1;
+        }
+        return;
+    }
+    if (t == 60)
+    {
+        struct Coord3d pos = thing_exists(w) ? w->mappos : heart->mappos;
+        pos.x.val += 60;
+        struct Thing *k = create_creature(&pos, (ThingModel)get_id(creature_desc, "TROLL"), PLAYER0);
+        if (thing_exists(k))
+        {
+            init_creature_level(k, 0);
+            prey = k->index;
+        }
+        SYNCLOG("Sah test: turn %ld: a Troll set down on its slab (%d)", t, (int)prey);
+    }
+    const int ph = thing_exists(w) ? creature_submerge_phase(w) : -1;
+    if (ph != last_phase)
+    {
+        struct Thing *k = thing_get(prey);
+        SYNCLOG("Sah test: turn %ld: wild Sahuagin phase %d, look %d, sprite %d; Troll health %d", t, ph,
+            thing_exists(w) ? creature_submerge_look(w) : -1, thing_exists(w) ? (int)w->anim_sprite : -1,
+            thing_exists(k) ? (int)k->health : -1);
+        last_phase = ph;
+    }
+    if ((t >= 2) && (t <= 200) && ((t <= 40) ? ((t % 2) == 0) : ((t % 4) == 2)))
+    {
+        snprintf(fname, sizeof(fname), "scrshots/sah_t%03ld.png", t);
+        take_screenshot(fname);
+    }
+    if (t > 200)
+    {
+        SYNCLOG("Sah test: done");
+        at = -1;
+    }
+}
+
+static void world_vlordtest_hook(void)
+{
+    static long at = -2;
+    static int play = 0, bats = 0;
+    static struct Coord3d bats_start;
+    static ThingIndex lord = 0, knight = 0;
+    static int last_phase = -1, fought = 0, hurt = 0, slept = 0;
+    static long phase_at = 0, sleep_at = -1, hurt_at = -1, fight_last = -1;
+    static struct Coord3d home;
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_VLORDTEST");
+        at = (v != NULL) ? atol(v) : -1;
+        if ((v != NULL) && (strncmp(v, "play", 4) == 0))
+        {
+            const char *c = strchr(v, ',');
+            at = (c != NULL) ? atol(c + 1) : 60;
+            if (at <= 0)
+                at = 60;
+            play = ((c != NULL) && (strstr(c, "shot") != NULL)) ? 2 : 1;
+            if ((c != NULL) && (strstr(c, "possess") != NULL))
+                play = 3;
+        }
+        if ((v != NULL) && (strncmp(v, "bats", 4) == 0))
+        {
+            const char *c = strchr(v, ',');
+            at = (c != NULL) ? atol(c + 1) : 60;
+            if (at <= 0)
+                at = 60;
+            bats = 1;
+        }
+        if ((v != NULL) && (strncmp(v, "rebirth", 7) == 0))
+        {
+            /* the bats scene's strip; he is reborn at the Heart from its far end (world_vlordtest_rebirth) */
+            const char *c = strchr(v, ',');
+            at = (c != NULL) ? atol(c + 1) : 60;
+            if (at <= 0)
+                at = 60;
+            bats = 2;
+        }
+    }
+    if (at < 0)
+        return;
+    const long t = (long)game.play_gameturn - at;
+    if (t < 0)
+        return;
+    if (play && (t > 0))
+    {
+        if ((play == 2) && (t == 40) && !netstate_dedicated())
+            take_screenshot("scrshots/vlord_play.png");
+        if (play == 3)
+        {
+            struct Thing *l = thing_get(lord);
+            if (!thing_exists(l) || network_is_active())
+            {
+                SYNCLOG("VLord test: the Vampire Lord is gone (possession)");
+                at = -1;
+                return;
+            }
+            if (t == 30)
+            {
+                /* (he has wandered since T: back to where he was made, the whole yard, Lair and Hatchery east of him) */
+                move_thing_in_map(l, &home);
+                reset_interpolation_of_thing(l);
+                l->move_angle_xy = ANGLE_EAST;
+                local_state.camera.third_person = PossV_Behind;
+                local_state.camera.third_person_chosen = true;
+                SYNCLOG("VLord possess: taken over in third person: %d", (int)control_creature_as_controller(get_my_user(), l));
+            }
+            if (t == 50)
+            {
+                const CrInstance inst = (CrInstance)get_id(instance_desc, "BAT_SWARM");
+                l->move_angle_xy = ANGLE_EAST;
+                if (inst > 0)
+                    set_creature_instance(l, inst, 0, 0);
+                SYNCLOG("VLord possess: casts the Swarm of Bats (instance %d) at (%d,%d)", (int)inst, (int)l->mappos.x.val,
+                    (int)l->mappos.y.val);
+            }
+            if ((t >= 48) && (t <= 120) && ((t % 3) == 0))
+            {
+                char fname[64];
+                snprintf(fname, sizeof(fname), "scrshots/vlord_possess_%02ld.png", (t - 48) / 3);
+                take_screenshot(fname);
+                SYNCLOG("VLord possess: turn %ld picture %02ld: look %d (2 = hidden), in bat form %d, at (%d,%d), view %d", t,
+                    (t - 48) / 3, creature_batform_look(l), (int)creature_in_bat_form(l), (int)l->mappos.x.val,
+                    (int)l->mappos.y.val, (int)local_possession_view());
+            }
+            if (t >= 122)
+            {
+                SYNCLOG("VLord test: done (possession)");
+                at = -1;
+            }
+            return;
+        }
+        if ((play == 1) || (t >= 40))
+            at = -1;
+        return;
+    }
+    /* on a world's own machine (the built-in server, by KFX_BUILTIN_SERVER_ENV) there is no screen: the scene and
+       the log lines only; the player's game takes its pictures with KFX_WORLD_SHOTS */
+    const TbBool screen = !netstate_dedicated();
+    if (t == 0)
+    {
+        struct Thing *heart = find_players_dungeon_heart(PLAYER0);
+        const long model = get_id(creature_desc, "VAMPIRE_LORD");
+        if (!thing_exists(heart) || (model <= 0))
+        {
+            SYNCLOG("VLord test: no heart or no VAMPIRE_LORD kind (%ld)", model);
+            at = -1;
+            return;
+        }
+        const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num), hy = subtile_slab(heart->mappos.y.stl.num);
+        for (int dx = 2; dx <= 5; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), PLAYER0, 0);
+        for (int dx = 6; dx <= 8; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                if (bats)
+                    place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), PLAYER0, 0);
+                else
+                    replace_slab_from_script(hx + dx, hy + dy, SlbT_LAIR);
+            }
+        if (bats)
+            for (int dx = 9; dx <= 13; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(hx + dx), slab_subtile_center(hy + dy), PLAYER0, 0);
+        if (play)
+            for (int dx = 9; dx <= 11; dx++)
+                for (int dy = -1; dy <= 1; dy++)
+                    replace_slab_from_script(hx + dx, hy + dy, SlbT_GARDEN);
+        struct Coord3d pos = heart->mappos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 3));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        struct Thing *l = create_creature(&pos, (ThingModel)model, PLAYER0);
+        if (!thing_exists(l))
+        {
+            SYNCLOG("VLord test: the Vampire Lord could not be made");
+            at = -1;
+            return;
+        }
+        init_creature_level(l, 7);
+        lord = l->index;
+        home = pos;
+        if (bats)
+        {
+            bats_start = pos;
+            SYNCLOG("VLord bats: a Vampire Lord (kind %ld, thing %d) on a strip east of the heart", model, (int)lord);
+            return;
+        }
+        if (play)
+        {
+            SYNCLOG("VLord play: a Vampire Lord (kind %ld, thing %d) east of the heart, a Lair and a Hatchery beyond", model,
+                (int)lord);
+            return;
+        }
+        struct UserState *ustate = screen ? get_user_state(get_my_user()) : NULL;
+        if (ustate != NULL)
+        {
+            struct DungeonCamera pose = ustate->dungeon_camera;
+            pose.x = subtile_coord_center(slab_subtile_center(hx + 5));
+            pose.y = pos.y.val;
+            ustate->dungeon_camera = pose;
+            sync_local_camera_pose(get_my_user(), &pose);
+        }
+        SYNCLOG("VLord test: a Vampire Lord (kind %ld, thing %d) east of the heart, a Lair beyond", model, (int)lord);
+        return;
+    }
+    struct Thing *l = thing_get(lord);
+    if (!thing_exists(l) || !thing_is_creature(l))
+    {
+        if (lord != 0)
+            SYNCLOG("VLord test: turn %ld: the Vampire Lord is gone", t);
+        lord = 0;
+        at = -1;
+        return;
+    }
+    if (bats == 2)
+    {
+        world_vlordtest_rebirth(l, t, screen, &bats_start);
+        return;
+    }
+    if (bats)
+    {
+        world_vlordtest_bats(l, t, screen, &bats_start);
+        return;
+    }
+    if (screen)
+    {
+        /* the view stays on him (the world's arrival view would take it back to the heart), the mouse out of the way */
+        struct UserState *ustate = get_user_state(get_my_user());
+        if (ustate != NULL)
+        {
+            struct DungeonCamera pose = ustate->dungeon_camera;
+            if ((pose.x != l->mappos.x.val) || (pose.y != l->mappos.y.val))
+            {
+                pose.x = l->mappos.x.val;
+                pose.y = l->mappos.y.val;
+                ustate->dungeon_camera = pose;
+                sync_local_camera_pose(get_my_user(), &pose);
+            }
+        }
+        lbDisplay.MMouseX = lbDisplay.MouseX = 3;
+        lbDisplay.MMouseY = lbDisplay.MouseY = (long)lbDisplay.PhysicalScreenHeight - 3;
+    }
+    char fname[64];
+    const char *shot = NULL;
+    if (t == 50)
+        shot = "1_unarmed";
+    if (t == 60)
+    {
+        /* four slabs off, so that the sword forms while he walks at it */
+        struct Coord3d pos = l->mappos;
+        pos.x.val += 4 * COORD_PER_SLB;
+        struct Thing *k = create_creature(&pos, (ThingModel)get_id(creature_desc, "KNIGHT"), PLAYER_GOOD);
+        if (thing_exists(k))
+        {
+            init_creature_level(k, 2);
+            knight = k->index;
+        }
+        SYNCLOG("VLord test: turn %ld: %s", t, thing_exists(k) ? "a Knight comes" : "no Knight");
+    }
+    const int phase = creature_weapon_phase(l);
+    if (phase != last_phase)
+    {
+        static const char *const names[] = {"none", "away", "drawing", "out", "sheathing"};
+        SYNCLOG("VLord test: turn %ld: weapon %s (state %d, sprite %d)", t, names[(phase >= 0 && phase <= 4) ? phase : 0],
+            (int)l->active_state, (int)l->anim_sprite);
+        last_phase = phase;
+        phase_at = t;
+        if (phase == WpnPh_Out)
+            fought = 1;
+    }
+    const long pt = t - phase_at;
+    static char change_shot[32];
+    {
+        struct CreatureControl *lc = creature_control_get_from_thing(l);
+        if (lc->combat_flags != 0)
+            fight_last = t;
+        /* 40 turns after the fight he is sent walking (three slabs or more), so that the sword fades as he walks */
+        if (fought && (hurt == 0) && (phase == WpnPh_Out) && (fight_last >= 0) && (t - fight_last == 40))
+        {
+            struct Coord3d to = home;
+            to.x.val += (l->mappos.x.val > home.x.val + 2 * COORD_PER_SLB) ? -COORD_PER_SLB : 5 * COORD_PER_SLB;
+            const TbBool ok = setup_person_move_to_coord(l, &to, NavRtF_Default);
+            if (ok)
+                l->continue_state = CrSt_CreatureDoingNothing;
+            SYNCLOG("VLord test: turn %ld: sent walking %.1f slabs (%s)", t,
+                (double)get_2d_distance(&l->mappos, &to) / COORD_PER_SLB, ok ? "on his way" : "no way");
+        }
+        if ((phase == WpnPh_Drawing) || (phase == WpnPh_Sheathing))
+        {
+            /* a picture every turn of the change, and what he shows */
+            snprintf(change_shot, sizeof(change_shot), "%s_%02ld", (phase == WpnPh_Drawing) ? "2_draw" : "4_sheathe", pt);
+            shot = change_shot;
+            if ((pt % 3) == 0)
+                SYNCLOG("VLord test: turn %ld: %s turn %ld: sprite %d frame %d of %d, moving %d", t,
+                    (phase == WpnPh_Drawing) ? "forming" : "fading", pt, (int)l->anim_sprite, (int)l->current_frame,
+                    (int)l->max_frames, (int)lc->distance_to_destination);
+        }
+    }
+    if ((phase == WpnPh_Out) && (hurt == 0))
+        shot = (pt == 5) ? "3_fight_a" : (pt == 13) ? "3_fight_b" : (pt == 21) ? "3_fight_c" : (pt == 45) ? "3_fight_d" : shot;
+    if ((phase == WpnPh_Away) && fought && (hurt == 0))
+    {
+        if (pt == 12)
+            shot = "5_unarmed_again";
+        if (pt == 30)
+        {
+            /* hurt, so that he goes home to sleep */
+            struct CreatureControl *lc = creature_control_get_from_thing(l);
+            l->health = lc->max_health / 5;
+            hurt = 1;
+            hurt_at = t;
+            SYNCLOG("VLord test: turn %ld: hurt to %ld of %ld health", t, (long)l->health, (long)lc->max_health);
+        }
+    }
+    if (hurt && !slept && (l->active_state == CrSt_CreatureSleep))
+    {
+        slept = 1;
+        sleep_at = t;
+        SYNCLOG("VLord test: turn %ld: asleep at %d,%d (sprite %d)", t, (int)l->mappos.x.stl.num, (int)l->mappos.y.stl.num,
+            (int)l->anim_sprite);
+        struct UserState *ustate = screen ? get_user_state(get_my_user()) : NULL;
+        if (ustate != NULL)
+        {
+            struct DungeonCamera pose = ustate->dungeon_camera;
+            pose.x = l->mappos.x.val;
+            pose.y = l->mappos.y.val;
+            ustate->dungeon_camera = pose;
+            sync_local_camera_pose(get_my_user(), &pose);
+        }
+    }
+    if (hurt && !slept && (((t - hurt_at) % 100) == 99))
+        SYNCLOG("VLord test: turn %ld: not asleep yet (state %d, health %ld)", t, (int)l->active_state, (long)l->health);
+    if (slept && (t - sleep_at == 20))
+        shot = "6_sleep_a";
+    if (slept && (t - sleep_at == 50))
+    {
+        shot = "6_sleep_b";
+        SYNCLOG("VLord test: done at turn %ld", t);
+    }
+    if ((shot != NULL) && screen)
+    {
+        snprintf(fname, sizeof(fname), "scrshots/vlord_%s.png", shot);
+        take_screenshot(fname);
+        SYNCLOG("VLord test: turn %ld: picture %s", t, shot);
+    }
+    (void)knight;
+}
+
 /** Test hook KFX_WORLD_HANDPICK="T,KIND[,LEVEL]" (local, single player, with KFX_WORLD_SHOTS for a picture): at T a
  *  creature of that kind and level, an Orc of level 5 and a Fly of level 3 are put in player 0's Hand, and the mouse is kept in the middle of the screen
  *  (2026-11-18: a picked-up Troll drawn huge). */
@@ -10633,14 +11766,16 @@ static void world_handpick_hook(void)
         create_power_hand(get_my_user()); /* (made the first time the hand is used: a test never moved it) */
     /* the Hand is drawn from the user's predicted state: it has the hand too */
     ((struct UserState *)get_user_state_prediction(get_my_user()))->hand_thing_idx = get_user_state(get_my_user())->hand_thing_idx;
-    /* "T,KIND,LEVEL": that one at that level, then an Orc of level 5 and a Fly of level 3 */
+    /* "T,KIND,LEVEL": that one at that level, then an Orc of level 5 and a Fly of level 3 (the Hand shows the last
+       one large); "T,KIND,LEVEL,alone": that one only (2026-12-14: where the Hand holds the Vampire Lord) */
     const char *lv = strchr(kind, ',');
     const int level = (lv != NULL) ? max(1, atoi(lv + 1)) : 1;
+    const int count = ((lv != NULL) && (strstr(lv + 1, "alone") != NULL)) ? 1 : 3;
     if (lv != NULL)
         *(char *)lv = 0;
     const char *const kinds[3] = {kind, "ORC", "FLY"};
     const int levels[3] = {level, 5, 3};
-    for (int k = 0; k < 3; k++)
+    for (int k = 0; k < count; k++)
     {
         struct Thing *c = create_creature(&pos, (ThingModel)get_id(creature_desc, kinds[k]), PLAYER0);
         if (!thing_exists(c))
@@ -12514,6 +13649,8 @@ void world_local_turn(void)
     world_level_window_turn(); /* (its test hook) */
     chat_box_turn();
     world_shots_hook();
+    world_flowercols_hook();
+    world_buffmsg_hook();
     /* test hook KFX_WORLD_AUTOPAN: the packets take the moved view to the server (a joined machine from turn 100, when
        the first keyframe has put its camera where the server has the player) */
     if (!netstate_is_client() || (game.play_gameturn >= 100)) /* mp: test */
@@ -12887,6 +14024,8 @@ void world_process_turn(void)
     /* (this machine's part of the turn: world_local_turn, from game_update.cpp) */
     world_mapdrag_hook();
     world_holdtest_hook();
+    world_vlordtest_hook();
+    world_sahtest_hook();
     world_handpick_hook();
     world_mapedge_hook();
     world_mapzoom_hook();
@@ -12896,6 +14035,8 @@ void world_process_turn(void)
     world_keeper_ai_turn(); /* the enemy keepers' brain */
     world_rivals_turn(); /* rival pairs: their war kept going, their truces */
     world_consecrate_turn(); /* Monks' Consecrated Ground: its flames, its end */
+    world_resurrect_turn(); /* Monks' Resurrection: casts, orbs landing */
+    world_keepsake_turn(); /* Keepsakes diamonds (only the test switch for now) */
     world_caretaker_turn(); /* away players' dungeons: the gold held */
     world_attract_turn(); /* the launcher's background: its battles and camera */
     coop_upkeep(); /* party dungeons: defeats, deleted seats freed, unplayed ones deleted */
@@ -13705,6 +14846,7 @@ static const struct WorldExtra world_extras[] = {
         world_setpiece_scripts_reset},
     {WORLD_EXTRA_SOCIAL, world_social_save_size, world_social_save, world_social_load, world_social_reset},
     {WORLD_EXTRA_DIGMARKS, world_digmarks_save_size, world_digmarks_save, world_digmarks_load, world_digmarks_reset},
+    {WORLD_EXTRA_KEEPSAKES, world_keepsake_save_size, world_keepsake_save, world_keepsake_load, world_keepsake_reset},
 };
 #define WORLD_EXTRAS ((int)(sizeof(world_extras) / sizeof(world_extras[0])))
 

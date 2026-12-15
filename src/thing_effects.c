@@ -59,6 +59,7 @@
 #include "world_boss.h"
 #include "world_reaper.h"
 #include "world_stream.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1044,6 +1045,7 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
                     HitPoints damage = get_radially_decaying_value(max_damage, max_dist / 4, 3 * max_dist / 4, distance) + 1;
                     if (flag_is_set(shotst->model_flags, ShMF_Fire))
                         damage = creature_fire_adjust_damage(tngdst, damage);
+                    damage = world_keepsake_resist_named(tngdst, shotst->code_name, damage); /* endless: Keepsakes */
                     SYNCDBG(7,"Causing %d damage to %s at distance %d",(int)damage,thing_model_name(tngdst),(int)distance);
                     apply_damage_to_thing_and_display_health(tngdst, damage, owner);
                     if (flag_is_set(shotst->model_flags,ShMF_LifeDrain))
@@ -1489,6 +1491,7 @@ TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, 
                     {
                         HitPoints damage;
                         damage = get_radially_decaying_value(max_damage, max_dist / 4, 3 * max_dist / 4, distance) + 1;
+                        damage = world_keepsake_resist(tngdst, WksP_GasRes, damage); /* endless: Keepsakes' gas resistance */
                         SYNCDBG(7, "Causing %d damage to %s at distance %d", (int)damage, thing_model_name(tngdst), (int)distance);
                         world_trap_gas_hit(tngsrc, tngdst, damage); /* endless: a level 5 gas trap's lasting poison */
                         apply_damage_to_thing_and_display_health(tngdst, damage, tngsrc->owner);
@@ -1499,6 +1502,7 @@ TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, 
                     {
                         HitPoints damage;
                         damage = get_radially_decaying_value(max_damage, 3 * max_dist / 4, max_dist / 4, distance) + 1;
+                        damage = world_keepsake_resist(tngdst, WksP_GasRes, damage); /* endless: Keepsakes' gas resistance */
                         SYNCDBG(7, "Causing %d damage to %s at distance %d", (int)damage, thing_model_name(tngdst), (int)distance);
                         world_trap_gas_hit(tngsrc, tngdst, damage); /* endless: a level 5 gas trap's lasting poison */
                         apply_damage_to_thing_and_display_health(tngdst, damage, tngsrc->owner);

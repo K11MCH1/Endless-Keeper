@@ -225,6 +225,7 @@ public:
     virtual void ApplyVolumetricFog(bool supersampled);
     void SetVolumetricFog(const float* d, int n) override;
     void SetWaterMap(const float* m6) override;
+    void SetWaterMarks(const float* v, int n) override;
     void AddLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r, float g, float b,
                   float strength) override;
     /** Particles (game thread): one soft dot into this frame's commands. */
@@ -702,6 +703,7 @@ protected:
     int m_light_gt_w = 0, m_light_gt_h = 0;                           // GT
     int m_rt_light = 0;                                               // RT: dynamic lighting level this frame
     std::vector<float> m_rt_light_verts;                              // RT: this frame's lights (GPURenderNow)
+    float m_rt_water_marks[33] = {};                                   // RT: this frame's marks in the water (u_wm*)
     float m_rt_water_map[16] = {};                                     // RT: this frame's ground map (WorldCommandBuffers)
     static float light_keep(int level);
     /** RELIEF's strength (0 off). */

@@ -60,6 +60,8 @@ TbBool world_side_panel_over(long x, long y);
 TbBool world_side_panel_list_at(long x, long y);
 /** The buffs row beside the minimap (the season, the Champion's half damage) has the mouse: the world's tooltip waits. */
 TbBool world_side_buffs_mouse_over(void);
+/** The buffs row's right edge on the screen (pixels), 0 while it isn't shown: the top messages start past it. */
+long world_side_buffs_right(void);
 void world_side_buffs_draw(void);
 /** Moves the Creatures list by rows (more: further down the list). */
 void world_side_panel_list_scroll(int rows);
@@ -107,6 +109,8 @@ TbBool world_ui_paused(const char *text, int x, int y, int w, int h, TbBool hot)
 /** The pointer's tooltip in the modern look (gui_tooltips.c): true when shown here (the game draws nothing more). */
 TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y);
 void world_side_boss_strip(int y, const char *left, const char *right, TbBool clickable, TbBool hover, int *box);
+/** A PNG file as straight RGBA, cropped to what is drawn (malloc'd: the caller frees it). NULL: none. */
+unsigned char *world_png_rgba_read(const char *path, int *w, int *h);
 
 #ifdef __cplusplus
 }

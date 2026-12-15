@@ -302,6 +302,8 @@ void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, 
 /** Endless Keeper (WATER_EFFECTS, 2026-12-02): where the ground under the 3D view lies, as a map from view pixels to
  *  map texels (32 a subtile): x = m6[0] vx + m6[1] vy + m6[2], y = m6[3] vx + m6[4] vy + m6[5]; NULL when unknown.
  *  The water's sheen and glints are laid on the ground with it, so they stay put as the view moves. */
+void RendererSetWaterMarks(const float *v, int n); /* WATER_SHADER: n (at most 8) marks in the water: ground texels x, y;
+                                                    z > 0 a shadow that strong, z < 0 a bubble -z through its life; w seed */
 void RendererSetWaterMap(const float *m9);   /* 3x3, view pixels -> ground texels (x, y, w): x/w, y/w */
 /** Endless Keeper (VOLUMETRIC_FOG, world_fog.c): this frame's fog data, n floats (world_fog.h WORLD_FOG_DATA). */
 void RendererSetVolumetricFog(const float *d, int n);

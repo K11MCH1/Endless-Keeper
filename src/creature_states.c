@@ -93,6 +93,7 @@
 #include "world_colours.h"
 #include "world_progress.h"
 #include "world_misdeeds.h"
+#include "world_resurrect.h"
 #include "world_caretaker.h"
 #include "world_defectors.h"
 #include "world_wallbreak.h"
@@ -101,6 +102,7 @@
 #include "world_pentagram_hooks.h"
 #include "world_migrate.h"
 #include "world_game_rules.h"
+#include "creature_submerge.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -3313,6 +3315,7 @@ void make_creature_unconscious(struct Thing *creatng)
     cctrl->creature_control_flags |= CCFlg_PreventDamage;
     cctrl->creature_control_flags |= CCFlg_NoCompControl;
     cctrl->conscious_back_turns = game.conf.rules[creatng->owner].creature.game_turns_unconscious;
+    world_resurrect_fainted(creatng); /* endless: a Monk of its side can raise it for 10 seconds */
 }
 
 void make_creature_conscious_without_changing_state(struct Thing *creatng)
@@ -4616,7 +4619,8 @@ TbBool creature_will_attack_creature(const struct Thing *fightng, const struct T
     // Final check - if creature is in control and can see the enemy - fight.
     TSP_ZONE_BEGIN(z_vis, "TS/WillAttack: ControlAndVisibility");
     TbBool can_fight = creature_control_exists(enmctrl) && ((enmctrl->creature_control_flags & CCFlg_NoCompControl) == 0)
-        && (!creature_is_invisible(enmtng) || creature_can_see_invisible(fightng));
+        && (!creature_is_invisible(enmtng) || creature_can_see_invisible(fightng))
+        && !creature_submerge_untouchable(enmtng); /* endless: under water nothing sees it (creature_submerge.c) */
     TSP_ZONE_END(z_vis);
     if (can_fight)
     {
@@ -4685,7 +4689,8 @@ TbBool creature_will_attack_creature_incl_til_death(const struct Thing *fightng,
     // Final check - if creature is in control and can see the enemy - fight.
     if ((creature_control_exists(enmctrl)) && ((enmctrl->creature_control_flags & CCFlg_NoCompControl) == 0))
     {
-        if (!creature_is_invisible(enmtng) || creature_can_see_invisible(fightng))
+        if ((!creature_is_invisible(enmtng) || creature_can_see_invisible(fightng))
+            && !creature_submerge_untouchable(enmtng)) /* endless: under water nothing sees it (creature_submerge.c) */
         {
             return true;
         }
@@ -4889,7 +4894,7 @@ short seek_the_enemy(struct Thing *creatng)
                 {
                     crsound = get_creature_sound(creatng, CrSnd_Fight);
                     long fight_i = SOUND_RANDOM(crsound->count);
-                    thing_play_sample(creatng, creature_sound_unified_id(crsound, fight_i), NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
+                    thing_play_sample(creatng, creature_sound_unified_id(crsound, fight_i), (SoundPitch)creature_voice_pitch(creatng, CrSnd_Fight), 0, 3, 0, 2, FULL_LOUDNESS);
                     set_creature_instance(creatng, CrInst_CELEBRATE_SHORT, 0, 0);
                     return 1;
                 }

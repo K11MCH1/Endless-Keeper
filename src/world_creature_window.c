@@ -34,6 +34,7 @@
 #include "pre_inc.h"
 #include "kfx/renderer/RendererManager.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "world_creature_window.h"
 #include "bflib_basics.h"
@@ -66,6 +67,9 @@
 #include "vidfade.h"
 #include "world_misdeeds.h"
 #include "world_stream.h"
+#include "world_keepsake.h"
+#include "world_inventory.h"
+#include "world_keeper_panel.h"
 #include "ui_front.h"
 #include "config_keeperfx.h"
 #include "ui_paint.h"
@@ -487,11 +491,51 @@ static void cw_place(struct GuiMenu *gmnu)
 }
 
 static void cwm_place(struct GuiMenu *gmnu);
+static void cwm_tab_reset(void);
+static void cwm_tab_for(const struct Thing *thing);
+
+/* test switch KFX_KEEPSAKE_WEAR=T,n (this machine; screenshots): from turn T, while the window shows one of this keeper's
+   creatures, the Inventory's first gem is sent for its first empty open slot every 10 turns, n times, as the
+   Attunement page's Slot sends it (world_keepsake_send_slot: one packet a turn) */
+static void cwm_wear_test(void)
+{
+    static int at = -2, n = 0;
+    if (at == -2)
+    {
+        const char *e = getenv("KFX_KEEPSAKE_WEAR");
+        at = -1;
+        if ((e == NULL) || (sscanf(e, "%d,%d", &at, &n) < 2))
+            at = -1;
+    }
+    if ((at < 0) || (n <= 0) || (game.play_gameturn < (GameTurn)at) || ((int)my_player_number >= PLAYERS_MAX))
+        return;
+    struct Thing *thing = world_creature_window_thing();
+    if (thing_is_invalid(thing) || !is_my_player_number(thing->owner))
+        return;
+    const struct WorldKeepsakeSet *s = world_keepsake_set_of(thing);
+    int k = 0;
+    while ((k < world_keepsake_creature_slots(thing)) && (s != NULL) && (s->gem[k].id != 0))
+        k++;
+    int i = 0;
+    while ((i < WKS_SLOTS) && (game.world_keepsakes[my_player_number][i].id == 0))
+        i++;
+    if ((k >= world_keepsake_creature_slots(thing)) || (i >= WKS_SLOTS))
+    {
+        at = -1;
+        return;
+    }
+    world_keepsake_send_slot(i, thing, k);
+    SYNCLOG("Keepsakes test: gem %u sent for %s index %d's slot %d", (unsigned)game.world_keepsakes[my_player_number][i].id,
+        thing_model_name(thing), (int)thing->index, k + 1);
+    n--;
+    at = (int)game.play_gameturn + 10;
+}
 
 void world_creature_window_turn(void)
 {
     if (!world_creature_window_used())
         return;
+    cwm_wear_test();
     const struct UserState *ustate = get_local_user_state();
     if (user_state_invalid(ustate))
         return;
@@ -519,6 +563,8 @@ void world_creature_window_turn(void)
     {
         if (!menu_is_active(GMnu_CREATURE_WINDOW))
         {
+            cwm_tab_reset(); /* (opened anew: its first tab) */
+            cwm_tab_for(cw_thing());
             turn_on_menu(GMnu_CREATURE_WINDOW);
             const MenuNumber num = menu_id_to_number(GMnu_CREATURE_WINDOW);
             if (num >= 0) /* (at once: the mouse is tested against the buttons before the first frame) */
@@ -666,10 +712,21 @@ long anger_get_creature_highest_anger_type_and_byte_percentage(struct Thing *cre
 #define CWM_RIGHT_X (CWM_MID_X + CWM_MID_W + 28.0f) /* the Rap Sheet */
 #define CWM_RIGHT_W (CWM_W - CWM_E - CWM_RIGHT_X)
 #define CWM_FOOT 76.0f                  /* the Close button's strip */
+/* the right part's tabs (2026-12-15): the Rap Sheet and Attunement (the gems it wears) */
+#define CWM_TAB_Y (CWM_TOP + 14.0f)
+#define CWM_TAB_H 36.0f
+#define CWM_PAGE_Y (CWM_TAB_Y + CWM_TAB_H + 10.0f)
+#define CWM_PAGE_H (CWM_H - CWM_FOOT - 12.0f - CWM_PAGE_Y)
+#define CWM_ATT_ROW_Y (CWM_PAGE_Y + 30.0f) /* Attunement's slots: a column, each its gem's effects beside it */
+#define CWM_ATT_ROW_H 86.0f
+#define CWM_ATT_ROW_G 6.0f
+#define CWM_ATT_WARN_Y (CWM_ATT_ROW_Y + 4.0f * CWM_ATT_ROW_H + 3.0f * CWM_ATT_ROW_G + 8.0f)
 
 /* the buttons of the table, by their place in it */
 enum CwmButton { CwmB_Ground = 0, CwmB_Mood, CwmB_Level, CwmB_Name, CwmB_Pencil, CwmB_Ability0, CwmB_Stat0 = CwmB_Ability0 + 10,
-    CwmB_Sheet0 = CwmB_Stat0 + 20, CwmB_Close = CwmB_Sheet0 + 11, CwmB_Count };
+    CwmB_Sheet0 = CwmB_Stat0 + 20, CwmB_Close = CwmB_Sheet0 + 11, CwmB_Tab0, CwmB_Tab1, CwmB_Gem0,
+    CwmB_Count = CwmB_Gem0 + WKS_WORN_SLOTS };
+enum CwmTab { CwmT_Sheet = 0, CwmT_Attunement };
 
 static struct {
     float u;
@@ -684,6 +741,44 @@ static TbBool cwm_recording;
 static int cwm_off_x, cwm_off_y;
 static int cwm_grab_mx, cwm_grab_my, cwm_grab_x, cwm_grab_y;
 static TbBool cwm_dragging, cwm_was_down;
+/* the right part's tab: the Rap Sheet each time a creature is looked at (the user: "The "Rap Sheet" tab will be opened by
+   default when Player uses the Query tool on a creature") */
+static int cwm_tab = CwmT_Sheet;
+static ThingIndex cwm_tab_thing;
+static GameTurn cwm_tab_born;
+
+/** The tab a creature is first shown on: the Rap Sheet (test switch KFX_CREATURE_TAB=1: Attunement, for screenshots). */
+/* test switch KFX_CREATURE_TAB="1[,k]" (this machine; screenshots): the window opens on Attunement; slot k (1-4) is drawn
+   as if the mouse were over it */
+static int cwm_test_hover = -1;
+static int cwm_first_tab(void)
+{
+    static int first = -1;
+    if (first < 0)
+    {
+        const char *e = getenv("KFX_CREATURE_TAB");
+        first = ((e != NULL) && (atoi(e) == 1)) ? CwmT_Attunement : CwmT_Sheet;
+        const char *comma = (e != NULL) ? strchr(e, ',') : NULL;
+        cwm_test_hover = (comma != NULL) ? atoi(comma + 1) - 1 : -1;
+    }
+    return first;
+}
+
+static void cwm_tab_reset(void)
+{
+    cwm_tab_thing = 0;
+    cwm_tab_born = 0;
+}
+
+/** A new creature looked at (or the window opened anew): its first tab. */
+static void cwm_tab_for(const struct Thing *thing)
+{
+    if ((thing->index == cwm_tab_thing) && (thing->creation_turn == cwm_tab_born))
+        return;
+    cwm_tab_thing = thing->index;
+    cwm_tab_born = thing->creation_turn;
+    cwm_tab = cwm_first_tab();
+}
 
 static TbBool cwm_modern(void)
 {
@@ -717,6 +812,16 @@ static struct CwmRect cwm_rect(int b)
     }
     else if (b == CwmB_Close)
         r = (struct CwmRect){(CWM_W - 200.0f) * 0.5f, CWM_H - CWM_FOOT + 16.0f, 200.0f, 46.0f};
+    else if ((b == CwmB_Tab0) || (b == CwmB_Tab1))
+    {
+        const float tw = (CWM_RIGHT_W - 8.0f) * 0.5f;
+        r = (struct CwmRect){CWM_RIGHT_X + (float)(b - CwmB_Tab0) * (tw + 8.0f), CWM_TAB_Y, tw, CWM_TAB_H};
+    }
+    else if ((b >= CwmB_Gem0) && (b < CwmB_Gem0 + WKS_WORN_SLOTS))
+    {
+        const int k = b - CwmB_Gem0;
+        r = (struct CwmRect){CWM_RIGHT_X, CWM_ATT_ROW_Y + (float)k * (CWM_ATT_ROW_H + CWM_ATT_ROW_G), CWM_RIGHT_W, CWM_ATT_ROW_H};
+    }
     return r;
 }
 
@@ -758,13 +863,15 @@ static void cwm_place(struct GuiMenu *gmnu)
         const int b = n++;
         if ((b >= CwmB_Sheet0) && (b < CwmB_Close))
             continue; /* (the Rap Sheet's: the sheet places them) */
-        const struct CwmRect r = cwm_rect(b);
+        struct CwmRect r = cwm_rect(b);
+        if ((b >= CwmB_Gem0) && (cwm_tab != CwmT_Attunement))
+            r.w = r.h = 0.0f; /* (Attunement's slots: on its tab only) */
         gbtn->scr_pos_x = cwm.px + (int)(r.x * cwm.u + 0.5f);
         gbtn->scr_pos_y = cwm.py + (int)(r.y * cwm.u + 0.5f);
         gbtn->pos_x = gbtn->scr_pos_x;
         gbtn->pos_y = gbtn->scr_pos_y;
-        gbtn->width = max(1, (int)(r.w * cwm.u + 0.5f));
-        gbtn->height = max(1, (int)(r.h * cwm.u + 0.5f));
+        gbtn->width = (r.w > 0.0f) ? max(1, (int)(r.w * cwm.u + 0.5f)) : 0;
+        gbtn->height = (r.h > 0.0f) ? max(1, (int)(r.h * cwm.u + 0.5f)) : 0;
     }
 }
 
@@ -793,7 +900,7 @@ static int cwm_btn_stat(int k)
 /** What the window shows now, as a key: painted again only when it changes. */
 static uint32_t cwm_state_hash(struct Thing *thing)
 {
-    char key[1024];
+    char key[2048];
     int kn = 0;
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     int32_t angr_typ = 0, angr_prct = 0;
@@ -827,6 +934,19 @@ static uint32_t cwm_state_hash(struct Thing *thing)
             kn += snprintf(key + kn, sizeof(key) - kn, ";%d,%d,%d", (int)inst, (int)avail, clock);
         }
     }
+    kn += snprintf(key + kn, sizeof(key) - kn, "|tab %d", cwm_tab);
+    if ((cwm_tab == CwmT_Attunement) && (kn < (int)sizeof(key) - 64))
+    {
+        const struct WorldKeepsakeSet *s = world_keepsake_set_of(thing);
+        kn += snprintf(key + kn, sizeof(key) - kn, "|%d %d %d %d", world_keepsake_creature_slots(thing), world_inventory_pick_slot(thing),
+            (int)world_inventory_modal(), (int)is_my_player_number(thing->owner));
+        for (int k = 0; (k < WKS_WORN_SLOTS) && (kn < (int)sizeof(key) - 120); k++)
+        {
+            char sp[96] = "";
+            world_keepsake_worn_spell_text(thing, k, sp, sizeof(sp));
+            kn += snprintf(key + kn, sizeof(key) - kn, ";%u %s", (s != NULL) ? (unsigned)s->gem[k].id : 0u, sp);
+        }
+    }
     return um_hash("%s", key);
 }
 
@@ -853,6 +973,95 @@ static void cwm_pencil(struct UiCanvas *c, float x0, float y0, float x1, float y
 void world_window_pencil(struct UiCanvas *c, float x0, float y0, float x1, float y1, TbBool hot)
 {
     cwm_pencil(c, x0, y0, x1, y1, hot);
+}
+
+/** A gem's colour for its name (its grade's glow, a little lighter). */
+static UiColour cwm_gem_colour(int grade)
+{
+    float rgb[3];
+    world_keepsake_glow_rgb(world_keepsake_grade_colour(grade), rgb);
+    int v[3];
+    for (int i = 0; i < 3; i++)
+        v[i] = (int)(max(0.0f, min(1.0f, rgb[i] + (1.0f - rgb[i]) * 0.2f)) * 255.0f + 0.5f);
+    return UIC(v[0], v[1], v[2], 255);
+}
+
+/** The Attunement tab (2026-12-15): the creature's gem slots in a column, each slotted gem's name and effects beside
+ *  it; an empty open slot pointed at lights and says "Click to slot a Gem" (its keeper's own creatures); the slots not
+ *  open yet say at which level they open; under them the warning that a slotted gem stays. */
+static void cwm_attunement(struct UiCanvas *c, const struct UmStyle *st, struct Thing *thing, float m)
+{
+    const float u = cwm.u;
+#define X(v) (m + (v) * u)
+#define Y(v) (m + (v) * u)
+#define S(v) ((v) * u)
+#define RX(r) X((r).x), Y((r).y), X((r).x + (r).w), Y((r).y + (r).h)
+    const int slots = world_keepsake_creature_slots(thing);
+    const struct WorldKeepsakeSet *s = world_keepsake_set_of(thing);
+    const TbBool mine = is_my_player_number(thing->owner);
+    const int picking = world_inventory_pick_slot(thing);
+    const TbBool modal = world_inventory_modal();
+    char line[160];
+    if (slots >= WKS_WORN_SLOTS)
+        snprintf(line, sizeof(line), "All %d gem slots are open.", WKS_WORN_SLOTS);
+    else
+        snprintf(line, sizeof(line), "%d of %d gem slots open. The next opens at level %d.", slots, WKS_WORN_SLOTS, 5 * slots);
+    ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(14.0f), 0.0f, S(CWM_RIGHT_W), line), X(CWM_RIGHT_X), Y(CWM_PAGE_Y), S(CWM_RIGHT_W),
+        S(22.0f), 0, UM_SOFT, 0.0f, !st->flat, line);
+    for (int k = 0; k < WKS_WORN_SLOTS; k++)
+    {
+        const struct CwmRect r = cwm_rect(CwmB_Gem0 + k);
+        const TbBool open = (k < slots);
+        const struct WorldKeepsakeGem *g = ((s != NULL) && (s->gem[k].id != 0)) ? &s->gem[k] : NULL;
+        const TbBool can = mine && open && (g == NULL);
+        const TbBool lit = (can && !modal && (cwm_hot(CwmB_Gem0 + k) || (cwm_test_hover == k))) || (picking == k);
+        um_card(c, st, RX(r));
+        if (lit && !st->flat)
+            ui_stroke_rrect(c, RX(r), S(10.0f), max(1.0f, S(1.0f)), UIC(255, 214, 150, 170));
+        const float cx = X(r.x + 46.0f), cy = Y(r.y + r.h * 0.5f), rad = S(35.0f);
+        world_window_gem_diamond(c, cx, cy, rad, st->flat, lit, !open);
+        if (g != NULL)
+            world_inventory_gem_picture(c, cx, cy, rad * 1.3f, g->grade);
+        const float tx = r.x + 94.0f, tw = r.w - 94.0f - 10.0f;
+        if (g != NULL)
+        {
+            char name[96], lines[8][96];
+            world_keepsake_name(g, name, sizeof(name));
+            const int n = world_keepsake_lines(g, lines, 8);
+            if ((g->spell != 0) && (n > 0))
+                world_keepsake_worn_spell_text(thing, k, lines[n - 1], sizeof(lines[0])); /* (its casts left today) */
+            const int rows = min(n, 4);
+            const float row = 15.0f, top = r.y + (r.h - (21.0f + row * (float)rows)) * 0.5f;
+            ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(15.0f), 0.0f, S(tw), name), X(tx), Y(top), S(tw), S(20.0f), 0,
+                cwm_gem_colour(g->grade), 0.0f, !st->flat, name);
+            for (int i = 0; i < rows; i++)
+                ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(12.5f), 0.0f, S(tw), lines[i]), X(tx), Y(top + 21.0f + row * (float)i),
+                    S(tw), S(row), 0, UM_TEXT, 0.0f, !st->flat, lines[i]);
+            continue;
+        }
+        if (!open)
+            snprintf(line, sizeof(line), "Opens at level %d", 5 * k);
+        else if (picking == k)
+            snprintf(line, sizeof(line), "Choosing a Gem...");
+        else if (lit)
+            snprintf(line, sizeof(line), "Click to slot a Gem");
+        else
+            snprintf(line, sizeof(line), "Empty slot");
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(15.0f), 0.0f, S(tw), line), X(tx), Y(r.y), S(tw), S(r.h), 0,
+            lit ? UM_GOLD_HI : UM_DIM, 0.0f, !st->flat, line);
+    }
+    /* the warning (the user: "Add a warning saying that Gems cannot removed after slotting. It would require a magical
+       item that has not been implemented yet.") */
+    const char *w1 = "Warning: Gems cannot be removed after slotting.";
+    const char *w2 = "Removing one needs a magical item not yet in the game.";
+    ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(13.5f), 0.0f, S(CWM_RIGHT_W), w1), X(CWM_RIGHT_X), Y(CWM_ATT_WARN_Y), S(CWM_RIGHT_W),
+        S(19.0f), 1, UM_EMBER, 0.0f, !st->flat, w1);
+    ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(12.5f), 0.0f, S(CWM_RIGHT_W), w2), X(CWM_RIGHT_X), Y(CWM_ATT_WARN_Y + 19.0f),
+        S(CWM_RIGHT_W), S(18.0f), 1, UM_DIM, 0.0f, !st->flat, w2);
+#undef RX
+#undef S
+#undef Y
+#undef X
 }
 
 static void cwm_paint(struct Thing *thing)
@@ -998,8 +1207,16 @@ static void cwm_paint(struct Thing *thing)
         ui_text_box(c, UiF_Num, ui_text_fit(UiF_Num, S(18.0f), 0.0f, S(r.w - 52.0f), v), X(r.x + 44.0f), Y(r.y), S(r.w - 54.0f), S(r.h), 2,
             hot ? UM_GOLD_HI : UM_TEXT, 0.0f, !st->flat, v);
     }
-    /* the Rap Sheet, as world_misdeeds.c drew it (recorded) */
-    uf_window_paint(c, st, cwm.px - cwm.margin, cwm.py - cwm.margin);
+    /* the right part's tabs: the Rap Sheet, as world_misdeeds.c drew it (recorded), or Attunement */
+    for (int t = 0; t < 2; t++)
+    {
+        const struct CwmRect r = cwm_rect(CwmB_Tab0 + t);
+        um_tab(c, st, RX(r), (cwm_tab == t), cwm_hot(CwmB_Tab0 + t) && !world_inventory_modal(), S(16.0f), t ? "Attunement" : "Rap Sheet");
+    }
+    if (cwm_tab == CwmT_Sheet)
+        uf_window_paint(c, st, cwm.px - cwm.margin, cwm.py - cwm.margin);
+    else
+        cwm_attunement(c, st, thing, m);
     /* Close */
     {
         const struct CwmRect r = cwm_rect(CwmB_Close);
@@ -1037,15 +1254,57 @@ static void cwm_drag(void)
 
 static void cwm_background(struct GuiMenu *gmnu)
 {
-    cwm_drag();
-    cwm_place(gmnu);
+    if (!world_inventory_modal())
+        cwm_drag(); /* (not while the Inventory over it chooses a gem) */
     struct Thing *thing = cw_thing();
+    if (!thing_is_invalid(thing))
+        cwm_tab_for(thing);
+    cwm_place(gmnu);
     if (thing_is_invalid(thing))
         return;
     uf_window_begin();
     cwm_recording = true;
-    world_misdeeds_window_draw(cwm.px + (int)(CWM_RIGHT_X * cwm.u), cwm.py + (int)((CWM_TOP + 14.0f) * cwm.u), (int)(CWM_RIGHT_W * cwm.u),
-        (int)((CWM_H - CWM_FOOT - CWM_TOP - 26.0f) * cwm.u), cw_upp);
+    if (cwm_tab == CwmT_Sheet)
+    {
+        /* (under its tab, which is its heading) */
+        world_misdeeds_window_tabbed(true);
+        world_misdeeds_window_draw(cwm.px + (int)(CWM_RIGHT_X * cwm.u), cwm.py + (int)(CWM_PAGE_Y * cwm.u), (int)(CWM_RIGHT_W * cwm.u),
+            (int)(CWM_PAGE_H * cwm.u), cw_upp);
+        world_misdeeds_window_tabbed(false);
+    } else
+        world_misdeeds_window_hide(cw_upp);
+}
+
+struct Thing *world_creature_window_thing(void)
+{
+    if (!world_creature_window_open())
+        return INVALID_THING;
+    return cw_thing();
+}
+
+/** A tab: the Rap Sheet or Attunement. */
+static void cwm_tab_click(struct GuiButton *gbtn)
+{
+    const int t = (int)gbtn->content.lval;
+    if ((t == cwm_tab) || world_inventory_modal())
+        return;
+    cwm_tab = t;
+    SYNCLOG("World: the creature window shows its %s", (t == CwmT_Attunement) ? "Attunement" : "Rap Sheet");
+}
+
+/** An Attunement slot: an empty open one of this keeper's creature opens the Inventory over the window to choose its
+ *  gem. */
+static void cwm_gem_click(struct GuiButton *gbtn)
+{
+    struct Thing *thing = cw_thing();
+    const int k = (int)gbtn->content.lval;
+    if (thing_is_invalid(thing) || (cwm_tab != CwmT_Attunement) || world_inventory_modal() || !is_my_player_number(thing->owner) ||
+        (k < 0) || (k >= world_keepsake_creature_slots(thing)))
+        return;
+    const struct WorldKeepsakeSet *s = world_keepsake_set_of(thing);
+    if ((s != NULL) && (s->gem[k].id != 0))
+        return; /* (a slotted gem stays) */
+    world_inventory_pick(thing, k);
 }
 
 void world_creature_window_drawn(struct GuiMenu *gmnu)
@@ -1201,6 +1460,14 @@ static struct GuiButtonInit world_creature_window_buttons[] = {
   CW_SHEET(world_misdeeds_scroll_click, world_misdeeds_scroll_draw, world_misdeeds_scroll_maintain, 0),
   /* Close, on the middle of the window's foot */
   {LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cw_close_click, NULL, NULL, 0, CW_AT((CW_W - 124) / 2, CW_H - 35, 124, 26), cw_close_draw, 0, GUIStr_Empty, 0, {.lval = 0}, 0, NULL },
+  /* the right part's tabs, Rap Sheet and Attunement, and Attunement's four gem slots (2026-12-15; the Molten look
+     places them: no size in the classic window, which keeps the Rap Sheet alone) */
+  CW_SHEET(cwm_tab_click, NULL, NULL, 0),
+  CW_SHEET(cwm_tab_click, NULL, NULL, 1),
+  CW_SHEET(cwm_gem_click, NULL, NULL, 0),
+  CW_SHEET(cwm_gem_click, NULL, NULL, 1),
+  CW_SHEET(cwm_gem_click, NULL, NULL, 2),
+  CW_SHEET(cwm_gem_click, NULL, NULL, 3),
   {              -1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, {.lval = 0}, 0, NULL },
 };
 

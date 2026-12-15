@@ -45,6 +45,12 @@ void world_boss_replay_due(uint32_t turn);
 void world_boss_packet_join(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2, uint16_t par3);
 /** The combat role (enum WorldBossRole, world_boss_roles.h) of a creature on a team at the fight; none outside one. */
 int world_boss_role_of(const struct Thing *thing);
+/** Resurrection at the fight (world_resurrect.c, 2026-12-15): may the creature that was thing `was` (made at `born`) be
+ *  raised there - on its keeper's team, the keeper not Defeated; raised: the new thing takes its place on the team;
+ *  on_team: is this creature one of a team at the fight, standing (tests). */
+TbBool world_boss_may_raise(PlayerNumber plyr_idx, ThingIndex was, GameTurn born);
+void world_boss_raised(struct Thing *thing, ThingIndex was, GameTurn born);
+TbBool world_boss_on_team(const struct Thing *thing);
 /** Is this player's dungeon away at a fight (no raids come for it meanwhile)? */
 TbBool world_boss_player_away(PlayerNumber plyr_idx);
 /** A keeper whose creatures at the World Boss have all fallen (on its Defeated prompt, or spectating): no powers. */

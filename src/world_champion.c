@@ -12,6 +12,7 @@
  *       they are applied as the stats those levels would give (health, armour, damage);
  *     - it is never killed for good: a fallen Champion is pulled back to its lair at 1 health, out of action a whole
  *       (world) day, and wakes one level lower; while it is out its keeper's creatures deal half damage;
+ *       at a World Boss fight a Monk's Resurrection wakes it at once, no level lost (world_champion_raised, 2026-12-15);
  *     - one change a week, real time (the world's machine's clock);
  *     - +5% damage, armour, health and walking speed;
  *     - reincarnated (Past Lives), it stays the Champion; given to the Temple, its title and page start again, the
@@ -685,6 +686,24 @@ TbBool world_champion_felled(struct Thing *creatng, struct Thing *killertng)
     return true;
 }
 
+void world_champion_raised(struct Thing *thing)
+{
+    if (!wch_server() || !thing_exists(thing) || (thing->class_id != TCls_Creature))
+        return;
+    const PlayerNumber p = thing->owner;
+    if (!wch_seat_ok(p) || (wch[p].rec == 0) || (wch[p].out_until == 0))
+        return;
+    const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+    if (creature_control_invalid(cctrl) || (cctrl->misdeed_id != wch[p].rec))
+        return;
+    wch[p].out_until = 0; /* (up at once: no day out, no level lost) */
+    wch_thing[p] = thing->index;
+    wch_publish(p, thing);
+    SYNCLOG("Champion: player %d's Champion is raised by a Monk (felled %lu times)", (int)p, (unsigned long)wch[p].felled);
+    if (wch[p].lost == 0)
+        world_misdeeds_tell(p, "A Monk raised your Champion! Your creatures strike at full strength again.");
+}
+
 void world_champion_on_kill(struct Thing *victim, struct Thing *killer)
 {
     if (!wch_server() || !thing_exists(victim) || !thing_exists(killer) || (killer->class_id != TCls_Creature))
@@ -801,8 +820,9 @@ static long wch_level_pct(long inc, int lvl, int bonus)
 {
     if ((bonus <= 0) || (inc <= 0))
         return 100;
-    const long top = min(lvl + bonus, CREATURE_MAX_LEVEL_LIMIT - 1);
-    return (100L * (100L + inc * top)) / (100L + inc * (long)lvl);
+    const int top = min(lvl + bonus, CREATURE_MAX_LEVEL_LIMIT - 1);
+    /* (on the level curve creatures grow by, thing_stats.c, since 2026-12-14) */
+    return (long)((int64_t)100 * world_level_scale_permille(top, (int)inc) / max(1, world_level_scale_permille(lvl, (int)inc)));
 }
 
 HitPoints world_champion_adjust_damage(struct Thing *victim, struct Thing *attacker, HitPoints dmg)

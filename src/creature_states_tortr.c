@@ -45,6 +45,7 @@
 #include "world_pentagram_hooks.h"
 #include "world_risen.h"
 #include "world_stream.h"
+#include "world_torture.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -642,6 +643,19 @@ CrCheckRet process_torture_function(struct Thing *creatng)
         if (THING_RANDOM(creatng, 100) >= (int)game.conf.rules[room->owner].rooms.torture_death_chance)
         {
             SYNCDBG(4, "The %s has been broken", thing_model_name(creatng));
+            if (world_mode_active())
+            {
+                /* endless worlds (the user, 2026-12-15): the torturer's level decides (world_torture.c): 100% at its
+                   level or below, 10% less for each level over it; a victim that does not convert goes free and wrecks
+                   rooms */
+                if (world_torture_converts(creatng, room->owner))
+                {
+                    convert_tortured_creature_owner(creatng, room->owner);
+                    return CrCkRet_Continue;
+                }
+                world_torture_release(creatng, room->owner);
+                return CrCkRet_Continue;
+            }
             if (THING_RANDOM(creatng, 100) < (int)game.conf.rules[room->owner].rooms.torture_convert_chance)
             { // Converting creature and ending the torture.
                 convert_tortured_creature_owner(creatng, room->owner);

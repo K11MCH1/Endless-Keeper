@@ -62,6 +62,27 @@ enum CreatureGraphicsInstances {
  * of the per-creature animation table, and with it saved games, stays as it is. */
 #define CGI_GoToSleep CGI_Custom
 #define CGI_WakeUp    CGI_Smoke
+/* Summoned weapon (creature property SUMMONED_WEAPON, the Vampire Lord's sword): the creature carries its weapon
+ * only while it fights. Four entries such a creature has no other use for hold the armed set: standing and walking
+ * with the weapon, and the weapon forming in the hand / fading from it, standing and walking. Again no new entries
+ * (saved games keep their layout). Such a creature drags with its walk, relaxes where others piss, and cannot dig
+ * or have LAIR_ANIMATIONS (GoToSleep is the same entry as AmbulateArmed).
+ * DrawWeapon and WalkDrawWeapon each hold both ways: the forming steps, then the same steps backwards (the fading).
+ * WalkDrawWeapon holds a whole walk cycle for every step, so the walk goes on unbroken while the weapon forms or
+ * fades (frame = step x walk frames + walk frame). creature_weapon.c picks the frame. */
+#define CGI_StandArmed     CGI_Dig
+#define CGI_AmbulateArmed  CGI_Custom
+#define CGI_DrawWeapon     CGI_Piss
+#define CGI_WalkDrawWeapon CGI_Drag
+/* ...and a fifth, the spell cast with the weapon in the hand (CastSpell and RangedAttack instances while the weapon
+ * is out); the entry the engine itself never plays. */
+#define CGI_CastArmed      CGI_PrettyDance
+/* Endless (the Sahuagin, creature_submerge.c): its leap out of the water, arms spread, in the Roar entry. */
+#define CGI_Jump           CGI_Roar
+/* ...and its dive into the water (2026-12-15), in the Smoke entry: the engine plays Smoke only as a LAIR_ANIMATIONS
+ * creature's waking up (CGI_WakeUp), which a creature with BATTLE_STANCE cannot have (its AmbulateArmed holds that
+ * creature's GoToSleep entry). creature_submerge.c picks the frame. */
+#define CGI_Dive           CGI_Smoke
 /******************************************************************************/
 #pragma pack(1)
 
@@ -126,6 +147,7 @@ unsigned char keepersprite_rotable(unsigned short n);
 void get_keepsprite_unscaled_dimensions(long kspr_anim, long angle, long frame, short *orig_w, short *orig_h, short *unsc_w, short *unsc_h);
 long get_lifespan_of_animation(long ani, long speed);
 int32_t get_creature_anim(struct Thing *thing, unsigned short frame);
+TbBool update_creature_anim(struct Thing *thing, long speed, long seq_idx);
 int32_t get_creature_model_graphics(long crmodel, unsigned short frame);
 void set_creature_model_graphics(long crmodel, unsigned short frame, unsigned long val);
 void set_creature_graphic(struct Thing *thing);

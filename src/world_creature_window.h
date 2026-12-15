@@ -35,6 +35,9 @@ int world_creature_window_panel_menu(int menu);
 /** Every turn, on the machine that shows the game: the window is open exactly while this player looks at a creature
  *  with the Information tool. */
 void world_creature_window_turn(void);
+/** The creature the window shows (INVALID_THING: the window is not open). */
+struct Thing;
+struct Thing *world_creature_window_thing(void);
 /** The pencil by a creature's name (renaming) on a Molten canvas. */
 struct UiCanvas;
 void world_window_pencil(struct UiCanvas *c, float x0, float y0, float x1, float y1, TbBool hot);

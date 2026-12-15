@@ -4107,6 +4107,15 @@ TbBool world_side_buffs_mouse_over(void)
     return (mx >= sp_buffs_rect[0]) && (mx < sp_buffs_rect[2]) && (my >= sp_buffs_rect[1]) && (my < sp_buffs_rect[3]);
 }
 
+long world_side_buffs_right(void)
+{
+    if (!world_mode_active() || (sp_buffs_rect[2] <= sp_buffs_rect[0]))
+        return 0;
+    if ((unsigned long)LbTimerClock() - sp_buffs_drawn > 250UL)
+        return 0; /* (not drawn lately: no Season, no debuff, or hidden) */
+    return sp_buffs_rect[2];
+}
+
 /** The buffs row (the Seasons, the Champion's half strength), either panel: drawn under the windows over the view
  *  (GameUI.cpp: before the menus when one is open, else after them). */
 void world_side_buffs_draw(void)
@@ -5500,6 +5509,11 @@ static void sp_ov_register(const char *name, long spr, int kind)
     while ((n > 0) && (o->rel[n - 1] == ' '))
         n--;
     o->rel[n] = '\0';
+}
+
+unsigned char *world_png_rgba_read(const char *path, int *w, int *h)
+{
+    return sp_png_read(path, w, h);
 }
 
 static unsigned char *sp_png_read(const char *path, int *w, int *h)

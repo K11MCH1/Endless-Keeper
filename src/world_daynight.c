@@ -106,6 +106,7 @@
 #include "map_events.h"
 #include "net_state.h"
 #include "replay_rewind.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -2027,7 +2028,10 @@ void world_raid_creature_died(struct Thing *thing)
         /* the raid's toll (dn_threat_outcome: a raid crushed makes the next one stronger) */
         const int tp = dn_raider_invasion(thing);
         if ((tp >= 0) && (tp < PLAYERS_MAX) && (dn_thr[tp].made > 0))
+        {
             dn_thr[tp].killed++;
+            world_keepsake_raider_fell(tp, thing); /* (a beaten raid's Keepsakes gem drops where its last raider fell) */
+        }
     }
     if (!world_raid_hero(thing) || !creature_is_group_leader(thing))
         return;
@@ -2435,6 +2439,7 @@ static void dn_threat_outcome(PlayerNumber p, TbBool siege)
         how = "a Siege: the raids' adjustment stays";
     }
     world_pentagram_raid_over(p, (int)th->made, (int)th->killed, (double)th->raid_power, (double)th->raid_army); /* XP */
+    world_keepsake_raid_over(p, siege, (int)th->made, (int)th->killed, fell); /* a beaten one: 70% a Keepsakes gem */
     SYNCLOG("World: the %s on player %d (power %.0f, %d heroes, %d killed) is over: army %.0f -> %.0f (%.0f%% lost), %s:"
         " adjustment %.2f -> %.2f", siege ? "Siege" : "raid", (int)p, (double)th->raid_power, (int)th->made, (int)th->killed,
         (double)th->raid_army, army.power, loss * 100.0, how, before, a);

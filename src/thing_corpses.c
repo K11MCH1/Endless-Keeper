@@ -44,6 +44,7 @@
 #include "world_boss.h"
 #include "world_risen.h"
 #include "world_stream.h"
+#include "world_resurrect.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -527,9 +528,11 @@ struct Thing *destroy_creature_and_create_corpse(struct Thing *thing, long crpsc
     remove_creature_score_from_owner(thing);
     const uint16_t misdeed_body = world_misdeeds_corpse_begin(thing); /* endless: Unfinished Business */
     const long boss_size = world_boss_corpse_size(thing); /* endless: a World Boss falls as big as it stood */
+    world_resurrect_dying(thing); /* endless: what it was, for a Monk's Resurrection */
     delete_thing_structure(thing, 0);
     struct Thing* deadtng = create_dead_creature(&pos, crmodel, crpscondition, owner, exp_level);
     world_misdeeds_corpse_made(deadtng, misdeed_body);
+    world_resurrect_corpse(deadtng); /* endless: its body can be raised for 10 seconds */
     if (thing_is_invalid(deadtng))
     {
         ERRORLOG("Could not create dead thing while killing %s index %d owned by player %d.",creature_code_name(crmodel),(int)prev_idx,(int)owner);

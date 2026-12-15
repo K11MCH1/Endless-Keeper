@@ -255,6 +255,7 @@ void script_move_creature_with_criteria(PlayerNumber plyr_idx, ThingModel crmode
 void script_move_creature(struct Thing* thing, TbMapLocation location, EffectOrEffElModel effect_id);
 TbBool script_change_creatures_annoyance(PlayerNumber plyr_idx, ThingModel crmodel, long operation, long anger);
 /******************************************************************************/
+void creature_rebirth_at_lair(struct Thing *thing);
 void throw_out_gold(struct Thing* thing, long amount);
 ThingModel get_random_creature_kind_with_model_flags(unsigned long model_flags);
 ThingModel get_random_appropriate_creature_kind(ThingModel original_model);

@@ -30,6 +30,9 @@
 #include "creature_instances.h"
 #include "creature_states.h"
 #include "creature_states_lair.h"
+#include "creature_weapon.h"
+#include "creature_batform.h"
+#include "creature_submerge.h"
 #include "engine_lenses.h"
 #include "engine_arrays.h"
 #include "gui_draw.h"
@@ -438,6 +441,32 @@ void update_creature_rendering_flags(struct Thing *thing)
             set_flag(thing->rendering_flags, crconf->transparency_flags);
         }
     }
+    /* Under water: hidden; deep in the water (going under, dragging or dragged): see-through (creature_submerge.c). */
+    switch (creature_submerge_look(thing))
+    {
+    case SubLook_Hidden:
+        thing->rendering_flags |= TRF_Invisible;
+        break;
+    case SubLook_Faded:
+        thing->rendering_flags &= ~TRF_Transpar_Flags;
+        thing->rendering_flags |= TRF_Transpar_4;
+        break;
+    default:
+        break;
+    }
+    /* Bat form: hidden while it is a swarm of bats, half-clear for the first and last turns (creature_batform.c). */
+    switch (creature_batform_look(thing))
+    {
+    case BatLook_Hidden:
+        thing->rendering_flags |= TRF_Invisible;
+        break;
+    case BatLook_Faded:
+        thing->rendering_flags &= ~TRF_Transpar_Flags;
+        thing->rendering_flags |= TRF_Transpar_4;
+        break;
+    default:
+        break;
+    }
     if (creature_is_invisible(thing)) {
         if (is_my_player_number(thing->owner)) {
             thing->rendering_flags &= ~TRF_Transpar_Flags;
@@ -466,6 +495,11 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
     TRACE_THING(thing);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     struct InstanceInfo* inst_inf;
+    // Summoned weapon (SUMMONED_WEAPON): where the creature is between "weapon away" and "weapon out" this turn.
+    const int weapon = creature_weapon_update(thing, cctrl);
+    const unsigned short sprite_before = thing->anim_sprite;
+    unsigned short sub_gfx = CGI_Stand;
+    long sub_speed = 128;
     if ((thing->size_change & TSC_ChangeSize) != 0)
     {
       thing->size_change &= ~TSC_ChangeSize;
@@ -473,6 +507,17 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
     if ((thing->active_state == CrSt_CreatureHeroEntering) && (cctrl->countdown >= 0))
     {
       thing->rendering_flags |= TRF_Invisible;
+    } else
+    if (creature_submerge_anim(thing, &sub_gfx, &sub_speed))
+    {
+        /* under water, dragging or dragged (creature_submerge.c) */
+        update_creature_anim(thing, sub_speed, sub_gfx);
+        const int sub_frame = creature_submerge_anim_frame(thing, thing->max_frames);
+        if (sub_frame >= 0)
+        {
+            thing->current_frame = sub_frame;
+            thing->anim_time = (int32_t)sub_frame << 8;
+        }
     } else
     if (!creature_under_spell_effect(thing, CSAfF_Chicken))
     {
@@ -483,13 +528,18 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
           {
               thing->rendering_flags &= ~(TRF_Transpar_Flags);
           }
+          /* Summoned weapon: a spell cast while the weapon is out plays the armed cast animation, if it has one. */
+          int inst_gfx = inst_inf->graphics_idx;
+          if ((weapon == WpnPh_Out) && ((inst_gfx == CGI_CastSpell) || (inst_gfx == CGI_RangedAttack))
+           && (game.conf.crtr_conf.creature_graphics[thing->model][CGI_CastArmed] != ANIMATION_NONE))
+              inst_gfx = CGI_CastArmed;
           if (!creature_under_spell_effect(thing, CSAfF_Freeze))
           {
-              update_creature_anim(thing, cctrl->instance_anim_step_turns, inst_inf->graphics_idx);
+              update_creature_anim(thing, cctrl->instance_anim_step_turns, inst_gfx);
           }
           else
           {
-              update_creature_anim(thing, 0, inst_inf->graphics_idx);
+              update_creature_anim(thing, 0, inst_gfx);
           }
         } else
         if ((cctrl->frozen_on_hit != 0) || creature_is_dying(thing) || creature_under_spell_effect(thing, CSAfF_Freeze))
@@ -510,7 +560,8 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
         } else
         if (thing->active_state == CrSt_CreaturePiss)
         {
-            update_creature_anim(thing, 128, CGI_Piss);
+            // (a summoned-weapon creature's Piss entry holds its weapon animation)
+            update_creature_anim(thing, 128, (weapon != WpnPh_None) ? CGI_Relax : CGI_Piss);
         } else
         if (thing->active_state == CrSt_CreatureUnconscious)
         {
@@ -533,30 +584,39 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
                 break;
             }
         } else
+        if ((weapon == WpnPh_Drawing) || (weapon == WpnPh_Sheathing))
+        {
+            // Summoned weapon: it forms in the hand, or fades from it; while he walks, the walk goes on under it.
+            creature_weapon_show_change(thing, cctrl, weapon);
+        } else
         if (cctrl->distance_to_destination == 0)
         {
-            update_creature_anim(thing, crconf->walking_anim_speed, CGI_Stand);
+            update_creature_anim(thing, crconf->walking_anim_speed, (weapon == WpnPh_Out) ? CGI_StandArmed : CGI_Stand);
         } else
         if (!thing_touching_floor(thing))
         {
             i = (((long)cctrl->distance_to_destination) << 8) / (crconf->walking_anim_speed + 1);
-            update_creature_anim(thing, i, CGI_Stand);
+            update_creature_anim(thing, i, (weapon == WpnPh_Out) ? CGI_StandArmed : CGI_Stand);
         } else
-        if ((cctrl->dragtng_idx != 0) && (thing_get(cctrl->dragtng_idx)->state_flags & TF1_IsDragged1))
+        if ((weapon == WpnPh_None) && (cctrl->dragtng_idx != 0) && (thing_get(cctrl->dragtng_idx)->state_flags & TF1_IsDragged1))
         {
             i = (((long)cctrl->distance_to_destination) << 8) / (crconf->walking_anim_speed+1);
             update_creature_anim(thing, i, CGI_Drag);
         } else
         if (crconf->fixed_anim_speed)
         {
-            update_creature_anim(thing, 256, CGI_Ambulate);
+            update_creature_anim(thing, 256, (weapon == WpnPh_Out) ? CGI_AmbulateArmed : CGI_Ambulate);
+            if (weapon != WpnPh_None)
+                creature_weapon_keep_walk(thing, sprite_before);
         } else
         {
             i = (((long)cctrl->distance_to_destination) << 8) / (crconf->walking_anim_speed + 1);
-            if (!update_creature_anim(thing, i, CGI_Ambulate))
+            if (!update_creature_anim(thing, i, (weapon == WpnPh_Out) ? CGI_AmbulateArmed : CGI_Ambulate))
             {
                 thing->anim_speed = i;
             }
+            if (weapon != WpnPh_None)
+                creature_weapon_keep_walk(thing, sprite_before);   // armed <-> unarmed walk: no jump back to its first frame
         }
     } else // chickened
     {

@@ -7,6 +7,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_threat.h"
+#include "thing_stats.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -33,10 +34,10 @@ double world_threat_power(ThingModel model, int level)
         return 0.0;
     if (level < 1)
         level = 1;
-    /* the game's own growth per level (35% health and 35% strength in the stock config): fighting power grows with
-       both, so about with the square of the level */
-    const double h = 1.0 + (double)game.conf.crtr_conf.exp.health_increase_on_exp * (level - 1) / 100.0;
-    const double s = 1.0 + (double)game.conf.crtr_conf.exp.strength_increase_on_exp * (level - 1) / 100.0;
+    /* the game's own growth per level (35% health and 35% strength in the stock config, on the level curve past level 10
+       since 2026-12-14: thing_stats.c): fighting power grows with both */
+    const double h = world_level_scale_permille(level - 1, (int)game.conf.crtr_conf.exp.health_increase_on_exp) / 1000.0;
+    const double s = world_level_scale_permille(level - 1, (int)game.conf.crtr_conf.exp.strength_increase_on_exp) / 1000.0;
     const double health = (crconf->health > 0) ? (double)crconf->health : 1.0;
     const double strength = (crconf->strength > 0) ? (double)crconf->strength : 1.0;
     return health * h * strength * s / 1000.0;

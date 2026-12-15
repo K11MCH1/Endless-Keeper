@@ -214,6 +214,11 @@ enum WorldPowerBonus {
     WPB_COUNT
 };
 int world_power_bonus(PlayerNumber plyr_idx, enum WorldPowerBonus what);
+/** Lightning Strike's damage multiplier from its level, in thousandths (matched to creature levels, 2026-12-14). */
+long world_lightning_level_permille(PlayerNumber plyr_idx);
+/** For the rule test "curve": the multipliers (thousandths) of the trap (0), door (1) and Lightning (2) levels. */
+long world_level_curve_test_mult(int what, int level);
+int world_level_curve_test_top(int what);
 /** The keeper whose power is being cast right now (-1 otherwise): Heal and the longer Conceal and Protect count only
  *  for a keeper's own casts, not for creatures casting the same spells. */
 extern PlayerNumber world_power_caster;

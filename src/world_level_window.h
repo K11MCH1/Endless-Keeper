@@ -16,6 +16,7 @@ extern "C" {
 #endif
 
 struct GuiMenu;
+struct Coord3d;
 extern struct GuiMenu world_level_window_menu;
 
 TbBool world_level_window_open(void);
@@ -34,6 +35,10 @@ void world_level_window_turn(void);
 
 /** The pointer is on the floating spellbook (drawn this frame or the last). */
 TbBool world_level_book_hovered(void);
+/** (2026-12-15) Over a Treasury the floating icon is a Keepsakes gem in the keeper's colour (its click opens the
+ *  Inventory, world_inventory.c): where the view draws it (engine_render.c, the view's pass), its diamond colour, its
+ *  size (1: full) and how lit it is (0..1: it comes up out of the dark). False: none now. */
+TbBool world_level_float_gem(struct Coord3d *pos, int *colour, double *size, double *light);
 
 #ifdef __cplusplus
 }
