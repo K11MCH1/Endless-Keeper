@@ -1309,6 +1309,11 @@ TbBool navigation_points_connected(struct Coord3d *pt1, struct Coord3d *pt2)
   return nav_same_component(pt1->x.val, pt1->y.val, pt2->x.val, pt2->y.val);
 }
 
+long navigation_point_triangle(const struct Coord3d *pt)
+{
+  return triangle_findSE8(pt->x.val, pt->y.val);
+}
+
 static TbBool triangulation_border_tag(void)
 {
     if (border_tags_to_current(Border, ix_Border) != ix_Border)

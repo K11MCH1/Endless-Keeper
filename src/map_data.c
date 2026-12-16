@@ -31,6 +31,7 @@
 #include "room_util.h"
 #include "world_pages.h"
 #include "world_stream.h"
+#include "world_debug_menu.h"
 #include "world_pentagram_hooks.h"
 #include "post_inc.h"
 
@@ -329,6 +330,8 @@ PlayerBitFlags get_player_vision_mask(PlayerNumber plyr_idx)
 
 TbBool map_block_revealed(const struct Map *mapblk, PlayerNumber plyr_idx)
 {
+    if (world_debug_fog_off && (plyr_idx == my_player_number) && !map_block_invalid(mapblk))
+        return true; /* the debug menu's fog off (cheats on): this machine's keeper sees all */
     if (local_observer_rendering) {
         return map_block_revealed_directly(mapblk, plyr_idx);
     }
@@ -349,6 +352,8 @@ TbBool map_block_revealed_to_players(const struct Map *mapblk, PlayerBitFlags pl
 
 TbBool map_block_revealed_directly(const struct Map* mapblk, PlayerNumber plyr_idx)
 {
+    if (world_debug_fog_off && (plyr_idx == my_player_number) && !map_block_invalid(mapblk))
+        return true;
     if (local_observer_rendering) {
         return map_block_revealed_to_players(mapblk, local_observer_player.allied_players);
     }

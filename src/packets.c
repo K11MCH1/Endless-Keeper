@@ -123,6 +123,7 @@
 #include "world_expedition.h"
 #include "world_pentagram.h"
 #include "world_reaper.h"
+#include "world_debug_menu.h"
 #include "world_social.h"
 #include "builtin_server.h"
 #include "world_rules.h"
@@ -157,6 +158,12 @@ void set_packet_action(struct Packet *pckt, unsigned char pcktype, long par1, lo
         ERRORLOG("Packet action %d carries a camera position, so it can't use par3/par4; dropping them", (int)pcktype);
         par3 = 0;
         par4 = 0;
+    }
+    if (((pckt->action == PckA_QuitToMainMenu) || (pckt->action == PckA_ForceApplicationClose)) && (pcktype != pckt->action))
+    {
+        /* (2026-12-16: a player's Quit To Main Menu never reached the world's server twice and wasn't reproduced; if
+           anything replaces a quit before it goes, the log says what) */
+        SYNCLOG("Packets: the quit (action %d) was replaced by action %d before it was sent", (int)pckt->action, (int)pcktype);
     }
 
     pckt->actn_par1 = par1;
@@ -459,6 +466,7 @@ TbBool packet_action_has_camera_position(enum TbPacketAction action)
     case PckA_SetTimestamp:
     case PckA_ZoomFromMap:
     case PckA_WorldBossJoin: /* (endless: par3 carries the combat roles of the piece's three creatures, 2026-11-30) */
+    case PckA_WorldDebug:    /* (the debug menu's creature: par3 its kind and level, par4 its team; 2026-12-05) */
         return false;
     default:
         return true;
@@ -1000,6 +1008,12 @@ TbBool process_user_global_packet_action(NetUserId user)
   case PckA_WorldKeepsake:
       if (!netstate_thin_mode() || network_is_host())
           world_keepsake_packet(plyr_idx, (uint32_t)pckt->actn_par1, (uint32_t)pckt->actn_par2);
+      return 1;
+  case PckA_WorldDebug:
+      /* the debug menu: gold, the World Boss now, a creature, the fog (refused without cheats: world_debug_menu.c) */
+      if (!netstate_thin_mode() || network_is_host())
+          world_debug_menu_packet(user, plyr_idx, (unsigned long)(uint32_t)pckt->actn_par1,
+              (unsigned long)(uint32_t)pckt->actn_par2, (unsigned short)pckt->actn_par3, (unsigned short)pckt->actn_par4);
       return 1;
   case PckA_WorldKeeperPanel:
       /* the Keeper panel: migrate, call it off, portrait, reset (game state: the server, or every lockstep machine) */

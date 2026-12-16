@@ -89,6 +89,7 @@
 #include "game_merge.h"
 #include "world_ice.h"
 #include "world_circles.h"
+#include "world_game_rules.h"
 #include "spdigger_stack.h"
 #include "tasks_list.h"
 #include "creature_states_gardn.h"
@@ -4259,6 +4260,8 @@ TbBool world_keeper_ai_may_attack(PlayerNumber plyr_idx, PlayerNumber victim)
     return (ks->stance == KaiS_Assault) && ((ks->target < 0) || (ks->target == victim));
 }
 
+#define KGR_SLEEP_PORTALS 5 /* (a keeper's cap grows while it sleeps too: a portal's worth a day, up to this many portals'
+                               worth over the world's cap; 2026-12-16, it was up to 60) */
 void world_keeper_ai_woke(PlayerNumber plyr_idx, long days_alone)
 {
     {
@@ -4276,7 +4279,12 @@ void world_keeper_ai_woke(PlayerNumber plyr_idx, long days_alone)
     const long gold = min(days_alone * 1500L, 30000L);
     dungeon->offmap_money_owned += gold;
     dungeon->total_money_owned += gold;
-    dungeon->max_creatures_attracted = (unsigned char)min(60L, (long)dungeon->max_creatures_attracted + days_alone * 2);
+    {
+        const long per_portal = world_rules_creatures_per_portal();
+        const long top = min((long)world_rules_creature_cap() + KGR_SLEEP_PORTALS * per_portal, (long)WGR_CAP_MAX);
+        if ((long)dungeon->max_creatures_attracted < top)
+            dungeon->max_creatures_attracted = (int)min(top, (long)dungeon->max_creatures_attracted + days_alone * per_portal);
+    }
     SYNCLOG("Keeper AI: player %d slept %ld days: %ld gold, room for %d creatures", (int)plyr_idx, days_alone, gold,
         (int)dungeon->max_creatures_attracted);
     struct WorldKeeperInfo wi;
@@ -4941,13 +4949,12 @@ static PlayerNumber kai_nearest_human(PlayerNumber p)
  * war sizes. */
 #define KGR_DAYS 10      /* a grant every this many world days after they met ... */
 #define KGR_LEVELS 2     /* ... of this many levels */
-#define KGR_CAP_MAX 60   /* (a keeper's cap grows to this while it sleeps too) */
 #define KGR_OVER_MAX 3   /* its levels over the human's, at most (2026-12-12: a soft cap) */
 struct KgrKeeper {
     int32_t met_day;     /* the world day it met a human keeper (0: not yet) */
     uint8_t grants;      /* grants given */
-    uint8_t cap;         /* the human's creature cap when they met */
-    uint8_t spare[2];
+    uint8_t cap;         /* the human's creature cap when they met (at most 255: saves before 2026-12-16) */
+    uint16_t cap_wide;   /* the same, up to 999 (0: a save from before, read cap) */
 };
 static struct KgrKeeper kgr[KAI_XP_KEEPERS];
 static uint16_t kgr_random[PLAYERS_MAX]; /* the seat's web: points spent at random (its bonus levels') */
@@ -4990,10 +4997,12 @@ static void kgr_update(PlayerNumber p, PlayerNumber h, int *all, int *grow)
         g->met_day = (int32_t)today;
         g->grants = 0;
         const struct Dungeon *hd = get_players_num_dungeon(h);
-        g->cap = (uint8_t)(dungeon_invalid(hd) ? 0 : min((int)hd->max_creatures_attracted, KGR_CAP_MAX));
+        const int hcap = dungeon_invalid(hd) ? 0 : min((int)hd->max_creatures_attracted, WGR_CAP_MAX);
+        g->cap = (uint8_t)min(hcap, 255);
+        g->cap_wide = (uint16_t)hcap;
         struct Dungeon *d = get_players_num_dungeon(p);
-        if (!dungeon_invalid(d) && !world_rivals_is_rival(p) && ((int)d->max_creatures_attracted < (int)g->cap))
-            d->max_creatures_attracted = g->cap;
+        if (!dungeon_invalid(d) && !world_rivals_is_rival(p) && ((int)d->max_creatures_attracted < hcap))
+            d->max_creatures_attracted = hcap;
         SYNCLOG("Keeper AI: player %d meets player %d on day %ld: in circle %d, +%d levels on everything; creature cap %d"
             " (player %d's)", (int)p, (int)h, today, circle, circle_levels,
             dungeon_invalid(d) ? 0 : (int)d->max_creatures_attracted, (int)h);
@@ -5021,7 +5030,9 @@ int world_keeper_ai_cap_base(PlayerNumber plyr_idx)
     if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || world_player_is_human(plyr_idx))
         return 0;
     const struct KgrKeeper *g = kgr_of(plyr_idx);
-    return ((g == NULL) || (g->met_day <= 0)) ? 0 : (int)g->cap;
+    if ((g == NULL) || (g->met_day <= 0))
+        return 0;
+    return (g->cap_wide > 0) ? (int)g->cap_wide : (int)g->cap;
 }
 
 void world_keeper_ai_growth_reset(void)

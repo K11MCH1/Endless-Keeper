@@ -115,7 +115,7 @@ enum KpWhat { KpW_Migrate = 1, KpW_Cancel = 2, KpW_OldReset = 3 /* Reset Dungeon
 #define KP_CH_ROWS 8 /* (the Champion's choice: creatures shown at once) */
 enum KpButton { KpB_Ground = 0, KpB_Tab0, KpB_Tab1, KpB_Tab2, KpB_Close, KpB_Portrait, KpB_Migrate, KpB_Pick0,
     KpB_TabCh = KpB_Pick0 + KP_PICKS, KpB_ChChoose, KpB_ChRow0, KpB_ChUp = KpB_ChRow0 + KP_CH_ROWS, KpB_ChDown,
-    KpB_Count };
+    KpB_MigHelp /* (the "?" by Migrate Dungeon, 2026-12-16) */, KpB_Count };
 
 struct KpRect {
     float x, y, w, h;
@@ -373,6 +373,16 @@ static struct KpRect kp_rect(int b)
         r.y = H - E - 52.0f;
         r.w = kp_lay.wide ? 236.0f : 210.0f;
         r.h = 52.0f;
+    } else if (b == KpB_MigHelp)
+    {
+        /* the "?" beside it (the user, 2026-12-16: "next to the migrate button add a circle icon with "?", same one as
+           the Notifications icon"): a round event button */
+        if (kp_view != PLAYER_NONE)
+            return r;
+        const float s = 40.0f;
+        r.x = E + (kp_lay.wide ? 236.0f : 210.0f) + 14.0f;
+        r.y = H - E - 52.0f + (52.0f - s) * 0.5f;
+        r.w = r.h = s;
     } else if ((b >= KpB_Pick0) && (b < KpB_Pick0 + KP_PICKS) && kp_picking)
     {
         /* the portrait choice: a grid in the record's place */
@@ -866,6 +876,9 @@ static int kp_parts(struct UmPart *pt)
     {
         const struct KpRect r = kp_rect(KpB_Migrate);
         um_part(pt, &n, u, m, r.x, r.y, r.w, r.h, 36.0f, um_hash("migrate %d %d", world_migrate_state(me), kp_state(KpB_Migrate)));
+        const struct KpRect q = kp_rect(KpB_MigHelp);
+        if (q.w > 0.0f)
+            um_part(pt, &n, u, m, q.x, q.y, q.w, q.h, 14.0f, um_hash("mighelp %d", (int)kp_hot(KpB_MigHelp)));
     }
     {
         const float bw = kp_lay.wide ? 168.0f : 140.0f;
@@ -1392,6 +1405,11 @@ foot:
         const struct KpRect r = kp_rect(KpB_Migrate);
         um_button(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), UmB_Primary, (mig == WMig_Returning) ? UmS_Off : kp_state(KpB_Migrate),
             S(19.0f), (mig == WMig_None) ? "Migrate Dungeon" : ((mig == WMig_Going) ? "Cancel Migration" : "Returning Home"));
+        /* the "?": the Objective notification's sign on its round button, lit while hovered */
+        const struct KpRect q = kp_rect(KpB_MigHelp);
+        if (q.w > 0.0f)
+            world_side_panel_event_sign(c, u, st->flat, kp_hot(KpB_MigHelp) ? GPS_message_rpanel_msg_questn_act :
+                GPS_message_rpanel_msg_questn_std, X(q.x + q.w * 0.5f), Y(q.y + q.h * 0.5f), S(q.w * 0.5f), kp_hot(KpB_MigHelp));
     }
     {
         const float bw = kp_lay.wide ? 168.0f : 140.0f, bx = W - E - bw, by = H - E - 52.0f;
@@ -1409,17 +1427,107 @@ foot:
 
 static void kpc_background(struct GuiMenu *gmnu);
 
+/* The "?" by Migrate Dungeon (the user, 2026-12-16: "Hovering over it will make a small screen appear above it
+   explaining the requirements to Migrate"): what world_migrate.c asks of a new home (wm_start: the floor, the rooms
+   near, a way there) and the carry's four Imps, and how. */
+#define KP_MIG_TEXTS 6
+#define KP_MIG_LINE 160
+static const char *const kp_mig_head = "Migrate Dungeon";
+
+static int kp_mig_texts(char out[KP_MIG_TEXTS][KP_MIG_LINE])
+{
+    /* (wm_home_fits, wm_home_lacks, wm_passable; the carry waits for free Imps, so they are no condition; after the move
+       the rooms nearer the new home are its own: wm_room_far, 2026-12-16) */
+    snprintf(out[0], KP_MIG_LINE, "Moves your Soul Container to a new home. The new home needs:");
+    snprintf(out[1], KP_MIG_LINE, "- %d by %d slabs of your own claimed floor, with no room on it.", WORLD_MIGRATE_ROOM_SIZE,
+        WORLD_MIGRATE_ROOM_SIZE);
+    snprintf(out[2], KP_MIG_LINE, "- A Portal of yours within %d slabs of it: your main Portal from then on.", WORLD_MIGRATE_NEED_REACH);
+    snprintf(out[3], KP_MIG_LINE, "- A way there over open floor: no rock, earth, gold, walls or lava, and no doors but your own.");
+    snprintf(out[4], KP_MIG_LINE, "After the move your creatures use only the rooms nearer the new home than the old one, within "
+        "%d slabs of it. Until it has a Lair, they wait by the Heart.", WORLD_MIGRATE_ROOM_REACH);
+    snprintf(out[5], KP_MIG_LINE, "Four of your Imps carry it there. Press Migrate Dungeon, then click where the new home's middle "
+        "goes; a right click calls it off.");
+    return KP_MIG_TEXTS;
+}
+
+static struct UmHost kp_tip_host;
+
+/** The modern look's box: over the window, above the "?" (below it when there is no room above). */
+static void kp_mig_tip(void)
+{
+    const struct KpRect q = kp_rect(KpB_MigHelp);
+    if ((q.w <= 0.0f) || !kp_hot(KpB_MigHelp))
+        return;
+    char texts[KP_MIG_TEXTS][KP_MIG_LINE];
+    const int nt = kp_mig_texts(texts);
+    const float u = kp_lay.u;
+    const TbBool flat = um_host_flat();
+    const struct UmStyle stv = {u, flat};
+    const float pad = 16.0f * u, hpx = 19.0f * u, bpx = 14.0f * u, row = 20.0f * u, gap = 6.0f * u;
+    const float tw = min(440.0f * u, (float)MyScreenWidth - 8.0f), iw = tw - 2.0f * pad;
+    int nl[KP_MIG_TEXTS], lines = 0;
+    for (int i = 0; i < nt; i++)
+    {
+        nl[i] = max(1, kp_wrap(NULL, UiF_Body, bpx, 0.0f, 0.0f, iw, row, UM_TEXT, false, texts[i]));
+        lines += nl[i];
+    }
+    const float th = pad + 26.0f * u + 8.0f * u + (float)lines * row + gap * 2.0f + pad;
+    const int m = (int)(um_window_margin(&stv) * 0.5f);
+    kp_tip_host.name = "panel_tip";
+    kp_tip_host.slot = UmSl_LibraryTip; /* (over the window: the Profile has no other tip) */
+    char key[64];
+    snprintf(key, sizeof(key), "mig %.4f %d %.1f", (double)u, (int)flat, (double)tw);
+    if (um_host_begin(&kp_tip_host, (int)(tw + 0.5f) + 2 * m, (int)(th + 0.5f) + 2 * m, key))
+    {
+        const unsigned long t0 = (unsigned long)LbTimerClock();
+        struct UiCanvas *c = &kp_tip_host.canvas;
+        const float x0 = (float)m, y0 = (float)m, x1 = (float)m + tw, y1 = (float)m + th;
+        if (flat)
+        {
+            ui_fill_rrect(c, x0, y0, x1, y1, 0.0f, UIC(16, 11, 9, 255), UIC(16, 11, 9, 255), false);
+            ui_stroke_rrect(c, x0, y0, x1, y1, 0.0f, 1.0f, UM_GOLD);
+        } else
+        {
+            const float r = 12.0f * u;
+            ui_shadow_rrect(c, x0, y0, x1, y1, r, (float)m, 6.0f * u, UIC(0, 0, 0, 170));
+            ui_fill_rrect(c, x0, y0, x1, y1, r, UIC(34, 20, 15, 255), UIC(14, 9, 8, 255), false);
+            ui_stroke_rrect(c, x0, y0, x1, y1, r, 1.0f, UIC(222, 178, 88, 110));
+        }
+        float ty = y0 + pad;
+        ui_text_box(c, UiF_Head, hpx, x0 + pad, ty, iw, 26.0f * u, 0, UM_GOLD_HI, 0.0f, !flat, kp_mig_head);
+        ty += 26.0f * u + 8.0f * u;
+        for (int i = 0; i < nt; i++)
+        {
+            /* (the requirements bright; what it does and how, a gap away, gold) */
+            if ((i == 1) || (i == 4))
+                ty += gap;
+            const UiColour col = ((i == 0) || (i >= 4)) ? UM_GOLD : UM_TEXT;
+            kp_wrap(c, UiF_Body, bpx, x0 + pad, ty, iw, row, col, !flat, texts[i]);
+            ty += (float)nl[i] * row;
+        }
+        um_host_painted(&kp_tip_host, t0);
+    }
+    /* above the "?", its middle over the icon's, kept on the screen */
+    const float icx = (float)kp_lay.px + (q.x + q.w * 0.5f) * u, itop = (float)kp_lay.py + q.y * u;
+    int x = (int)(icx - tw * 0.5f), y = (int)(itop - th - 10.0f * u);
+    x = max(4, min(x, (int)MyScreenWidth - 4 - (int)tw));
+    if (y < 4)
+        y = (int)((float)kp_lay.py + (q.y + q.h) * u + 10.0f * u);
+    um_host_show(&kp_tip_host, x - m, y - m);
+}
+
 static void kp_background(struct GuiMenu *gmnu)
 {
+    if (kp_hover_test == -2)
+    {
+        /* (read before the classic look's turn: its "?" by Migrate reads it too) */
+        const char *v = getenv("KFX_WORLD_PANELHOVER");
+        kp_hover_test = (v != NULL) ? atol(v) : -1;
+    }
     if (window_style == WinStyle_Classic)
     {
         kpc_background(gmnu);
         return;
-    }
-    if (kp_hover_test == -2)
-    {
-        const char *v = getenv("KFX_WORLD_PANELHOVER");
-        kp_hover_test = (v != NULL) ? atol(v) : -1;
     }
     kp_host.name = "panel";
     /* (over the Social screen's pictures while it shows another player's Profile) */
@@ -1465,6 +1573,7 @@ static void kp_background(struct GuiMenu *gmnu)
                 um_host_flat() ? "palette" : "true colour", kp_host.paints);
     }
     um_host_show(&kp_host, kp_lay.px - kp_lay.margin, kp_lay.py - kp_lay.margin);
+    kp_mig_tip();
 }
 
 /******************************************************************************/
@@ -1565,6 +1674,13 @@ static void kpc_rect(int n, int *r)
         r[1] = KPC_FOOT_Y;
         r[2] = 150;
         r[3] = KPC_FOOT_H;
+    } else if (n == KpB_MigHelp)
+    {
+        if (kp_view != PLAYER_NONE)
+            return;
+        r[0] = KPC_EDGE + 150 + 8; /* (the "?" beside Migrate, 2026-12-16) */
+        r[1] = KPC_FOOT_Y;
+        r[2] = r[3] = KPC_FOOT_H;
     } else if ((n >= KpB_Pick0) && (n < KpB_Pick0 + KPC_PICKS))
     {
         const int k = n - KpB_Pick0;
@@ -2098,6 +2214,51 @@ static void kpc_migrate_draw(struct GuiButton *gbtn)
         (st == WMig_None) ? "Migrate Dungeon" : "Cancel Migration");
 }
 
+/** The classic look's "?" by Migrate Dungeon: the Objective notification's own button (its "?"), lit while
+ *  hovered, and then its box above it in the window's dress (a sunken well, the plain font). */
+static void kpc_mig_help_draw(struct GuiButton *gbtn)
+{
+    if ((kp_tab != KpT_Profile) || (kp_view != PLAYER_NONE))
+        return;
+    const TbBool hot = ((gbtn->flags & LbBtnF_MouseOver) != 0) || (kp_hover_test == KpB_MigHelp);
+    const int ps = simple_gui_panel_sprite_height_units_per_px(gbtn, GPS_message_rpanel_msg_questn_act, 100);
+    draw_gui_panel_sprite_left(gbtn->scr_pos_x, gbtn->scr_pos_y, ps, hot ? GPS_message_rpanel_msg_questn_act :
+        GPS_message_rpanel_msg_questn_std);
+    if (!hot)
+        return;
+    const int upp = kpc_upp;
+#define U(v) ((v) * upp / 16)
+    char texts[KP_MIG_TEXTS][KP_MIG_LINE];
+    const int nt = kp_mig_texts(texts);
+    const int cap = max(U(8), world_window_plain_cap()), row = cap + U(5), pad = U(9), w = U(300), head = U(13);
+    char lines[24][WORLD_WINDOW_LINE];
+    int first[KP_MIG_TEXTS + 1], nl = 0;
+    for (int i = 0; i < nt; i++)
+    {
+        first[i] = nl;
+        nl += world_window_plain_wrap(texts[i], cap, w - 2 * pad, &lines[nl], 24 - nl);
+    }
+    first[nt] = nl;
+    const int h = pad + head + U(8) + nl * row + 2 * U(4) + pad;
+    const int sw = MyScreenWidth / pixel_size;
+    int x = gbtn->scr_pos_x + gbtn->width / 2 - w / 2, y = gbtn->scr_pos_y - h - U(6);
+    x = max(2, min(x, sw - 2 - w));
+    if (y < 2)
+        y = gbtn->scr_pos_y + gbtn->height + U(6);
+    kpc_well(x, y, w, h);
+    world_window_display(x + pad, y + pad, w - 2 * pad, head, 0, kp_mig_head);
+    int ty = y + pad + head + U(8);
+    for (int i = 0; i < nt; i++)
+    {
+        if ((i == 1) || (i == 4))
+            ty += U(4);
+        const unsigned char ink = world_window_ink(((i == 0) || (i >= 4)) ? WwI_Gold : WwI_Bright);
+        for (int k = first[i]; k < first[i + 1]; k++, ty += row)
+            world_window_plain(x + pad, ty, w - 2 * pad, cap, 0, ink, lines[k]);
+    }
+#undef U
+}
+
 /** A button's drawing: the classic look draws each; the modern one paints them all with the window. */
 static void kp_button_draw(struct GuiButton *gbtn)
 {
@@ -2115,6 +2276,8 @@ static void kp_button_draw(struct GuiButton *gbtn)
         kpc_portrait_draw(gbtn);
     else if (n == KpB_Migrate)
         kpc_migrate_draw(gbtn);
+    else if (n == KpB_MigHelp)
+        kpc_mig_help_draw(gbtn);
     else if ((n >= KpB_Pick0) && (n < KpB_Pick0 + KP_PICKS))
         kpc_pick_draw(gbtn);
     else if ((n == KpB_ChChoose) && (kp_tab == KpT_Champion) && (kp_view == PLAYER_NONE))
@@ -2268,6 +2431,8 @@ static struct GuiButtonInit world_keeper_panel_buttons[] = {
   KP_BTN(kp_ch_row_click, NULL, 0), KP_BTN(kp_ch_row_click, NULL, 1), KP_BTN(kp_ch_row_click, NULL, 2), KP_BTN(kp_ch_row_click, NULL, 3),
   KP_BTN(kp_ch_row_click, NULL, 4), KP_BTN(kp_ch_row_click, NULL, 5), KP_BTN(kp_ch_row_click, NULL, 6), KP_BTN(kp_ch_row_click, NULL, 7),
   KP_BTN(kp_ch_page_click, NULL, -1), KP_BTN(kp_ch_page_click, NULL, 1),
+  /* the "?" by Migrate Dungeon (2026-12-16): hovered, a box above it says what Migrate needs */
+  KP_BTN(NULL, NULL, 0),
   {              -1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, {.lval = 0}, 0, NULL },
 };
 

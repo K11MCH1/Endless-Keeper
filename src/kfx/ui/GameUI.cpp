@@ -32,6 +32,7 @@
 #include "world_pentagram_screen.h"
 #include "world_social_screen.h"
 #include "world_reaper.h"
+#include "world_debug_menu.h"
 #include "gui_frontmenu.h"         /* menu_is_active */
 
 #include "post_inc.h"
@@ -99,6 +100,8 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
     world_circles_draw(); /* endless worlds: a breached circle's name */
     if (!pentagram)
         world_reaper_hud_draw(); /* endless worlds: the Heart's Reaper icon, top right (once the Heart is unlocked) */
+    if (!pentagram)
+        world_debug_menu_draw(); /* the DEBUG button and its window (cheats on) */
     if (!pentagram) {
         chat_box_draw_faded();
         chat_box_draw_input();

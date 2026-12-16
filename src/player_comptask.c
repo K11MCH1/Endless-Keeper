@@ -371,8 +371,14 @@ TbResult game_action(PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel
             break;
         return Lb_SUCCESS;
     case GA_SetTendencies:
-        dungeon->creature_tendencies = (param1 & ~CrTend_Chosen) | (dungeon->creature_tendencies & CrTend_Chosen);
+    {
+        unsigned short keep = dungeon->creature_tendencies & CrTend_Chosen;
+        /* (2026-12-17) a human's keeper keeps the Imprison and Flee its player switched on */
+        if (computer_plays_for_human(get_player(plyr_idx)))
+            keep |= dungeon->creature_tendencies & (CrTend_Imprison | CrTend_Flee);
+        dungeon->creature_tendencies = (param1 & ~CrTend_Chosen) | keep;
         return Lb_SUCCESS;
+    }
     case GA_PlaceTrap:
         if (!player_place_trap_at(stl_x, stl_y, plyr_idx, param1))
             break;

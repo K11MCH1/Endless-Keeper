@@ -775,10 +775,12 @@ void hand_waiting_placeholders_to_ai(void)
     if (world_mode_active()) {
         /* an endless world: a caretaker keeps an away player's dungeon (defends, trains, researches; no digging or
            building), on a server too. This used to run only while a server's network was still starting, and gave
-           every away player a full computer keeper that dug its dungeon out for the whole session */
+           every away player a full computer keeper that dug its dungeon out for the whole session. Only a player who
+           left while the world was played (world_caretaker_due, 2026-12-16): a seat away because the world was just
+           loaded - the owner's, before its game has joined the built-in server - gets none */
         for (PlayerNumber plyr_idx = 0; plyr_idx < PLAYERS_COUNT; plyr_idx++) {
             struct PlayerInfo *player = get_player(plyr_idx);
-            if (!player_exists(player) || !player_is_placeholder(player)
+            if (!player_exists(player) || !player_is_placeholder(player) || !world_caretaker_due(plyr_idx)
                 || (player->victory_state != VicS_Undecided) || flag_is_set(player->allocflags, PlaF_CompCtrl)) {
                 continue;
             }
@@ -875,7 +877,13 @@ static TbBool remove_user_from_game(NetUserId user, const char *announce_fmt)
     if (!player_exists(player) || get_player_primary_user(player) >= 0) {
         return false;
     }
-    return abandon_network_player(player, announce_fmt);
+    const TbBool held = abandon_network_player(player, announce_fmt);
+    if (held && world_mode_active() && ((int)user != builtin_server_owner_user())) {
+        /* an endless world: a player who left while it was played gets a caretaker (not the built-in server's owner:
+           that world stops; 2026-12-16) */
+        world_caretaker_player_left(player->id_number);
+    }
+    return held;
 }
 
 static void leave_network_if_alone(void)

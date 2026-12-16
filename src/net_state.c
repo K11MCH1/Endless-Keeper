@@ -74,6 +74,7 @@
 #include "gui_parchment.h"
 #include "world_colours.h"
 #include "world_daynight.h"
+#include "world_debug_menu.h"
 #include "world_hand_predict.h"
 #include "net_anticheat.h"
 #include "net_kscm.h"
@@ -2275,6 +2276,8 @@ static void interest_of(NetUserId c, struct NsInterest *in)
     {
         in->fog = true;
         in->vision = get_player_vision_mask(in->plyr);
+        if (world_debug_player_sees_all(in->plyr))
+            in->fog = false; /* (the debug menu, cheats on: the fog off for this player, on its machine and here) */
     }
     if ((in->plyr < 0) || user_state_invalid(ustate))
     {

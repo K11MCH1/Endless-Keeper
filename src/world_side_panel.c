@@ -3146,6 +3146,19 @@ static void sp_draw_events(void)
     um_host_show(&sp_ev_host, x0, y0);
 }
 
+/** A round event button with its sign, as the notifications at the screen's foot are painted (2026-12-16: the "?"
+ *  by Migrate Dungeon, world_keeper_panel.c): spr is the sign's sprite (an event's lit one; +1 its unlit). */
+void world_side_panel_event_sign(struct UiCanvas *c, float u, TbBool flat, long spr, float cx, float cy, float rad,
+    TbBool hot)
+{
+    const struct UmStyle stv = {u, flat};
+    sp_round(c, &stv, cx, cy, rad, hot, false);
+    int iw = 0, ih = 0;
+    const unsigned char *pic = sp_ev_pic(spr, &iw, &ih);
+    if (pic != NULL)
+        sp_picture(c, pic, iw, ih, cx - rad, cy - rad, cx + rad, cy + rad, 0.66f, hot ? 1.15f : 1.0f);
+}
+
 static void sp_icon_dump(void);
 
 void world_side_panel_draw(void)

@@ -97,6 +97,7 @@
 #include "world_splash.h"
 #include "world_progress.h"
 #include "world_reaper.h"
+#include "world_debug_menu.h"
 #include "world_workshop.h"
 #include "kfx/renderer/CreatureModel.h"
 #include "config_keeperfx.h"
@@ -7828,6 +7829,7 @@ void draw_view(struct Camera *cam, unsigned char a2)
     }
     world_migrate_cursor_box(); /* endless worlds: the 5x5 highlight of Move The Heart's placing */
     world_reaper_cursor_box(); /* endless worlds: the Reaper's placing (green: he can be summoned there) */
+    world_debug_menu_cursor_box(); /* the debug menu's creature placer (cheats on) */
     if (map_volume_box.visible)
     {
         poly_pool_end_reserve(14);
@@ -11172,6 +11174,7 @@ void draw_frontview_engine(struct Camera *cam)
     update_local_mouse_light();
     world_migrate_cursor_box(); /* endless worlds: the 5x5 highlight of Move The Heart's placing */
     world_reaper_cursor_box(); /* endless worlds: the Reaper's placing (green: he can be summoned there) */
+    world_debug_menu_cursor_box(); /* the debug menu's creature placer (cheats on) */
     if (map_volume_box.visible && should_draw_cursor_box(get_displayed_user())) {
         if (world_migrate_armed())
             create_frontview_map_volume_box(cam, ((zoom >> 8) & 0xFF), map_volume_box.color); /* endless: Move The Heart */

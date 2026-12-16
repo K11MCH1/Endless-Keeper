@@ -109,6 +109,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_pentagram_screen.h"
 #include "world_social_screen.h"
 #include "world_reaper.h"
+#include "world_debug_menu.h"
 #include "world_boss_roles.h"
 #include "builtin_server.h"
 #include "world_rules.h"
@@ -3347,6 +3348,8 @@ static short get_inputs(void)
     TbBool inp_handled = false;
     if (world_pentagram_screen_inputs()) /* endless: the Pentagram's screen takes everything while it is open */
         return true;
+    if (world_debug_menu_inputs()) /* the debug menu's window and its creature placer (cheats on) */
+        return true;
     if (world_social_screen_inputs()) /* endless: the Social screen the same (a player's Profile over it excepted) */
         return true;
     if (!flag_is_set(game.operation_flags,GOF_Paused) || active_menu_functions_while_paused() || flag_is_set(game.operation_flags,GOF_WorldInfluence))
@@ -3539,6 +3542,8 @@ short get_gui_inputs(short gameplay_on)
       busy_doing_gui = 1; /* endless: the panel's glass, its empty places too (the world view runs on under it; 2026-12-08) */
   if (world_side_panel_bar_inputs())
       busy_doing_gui = 1; /* endless: the Creatures tab's scroll bar (its thumb held, dragged off the panel too) */
+  if (world_debug_menu_mouse_over())
+      busy_doing_gui = 1; /* the debug menu's button and window (cheats on) */
   if (world_reaper_hud_mouse())
       busy_doing_gui = 1; /* endless: the Reaper's icon and the World Boss strip are the HUD's (no click through them) */
   if (world_side_tab_over())

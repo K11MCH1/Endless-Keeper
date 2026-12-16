@@ -33,6 +33,8 @@
 #include "creature_jobs.h"
 #include "creature_states.h"
 #include "dungeon_data.h"
+#include "player_computer.h"
+#include "keeperfx.hpp"
 #include "game_legacy.h"
 #include "map_blocks.h"
 #include "map_data.h"
@@ -44,6 +46,8 @@
 #include "player_instances.h"
 #include "player_utils.h"
 #include "room_data.h"
+#include "world_migrate.h"
+#include "bflib_planar.h"
 #include "slab_data.h"
 #include "thing_creature.h"
 #include "thing_data.h"
@@ -67,6 +71,8 @@
 #include "local_camera.h"
 #include "world_stream.h"
 #include "world_game_rules.h"
+#include "world_circles.h"
+#include "creature_groups.h"
 #include "world_progress.h"
 #include "world_threat.h"
 #include "creature_weapon.h"
@@ -298,16 +304,16 @@ static TbBool rr_new(const struct Thing *t)
 }
 
 /** The keeper's creature cap, and the raids' modifier for it (the user, 2026-12-09: +1% a creature the cap allows over
- *  10). */
+ *  the world's cap with one portal: 10 until 2026-12-16, the world's Game Rules' since, 50). */
 static int rt_cap(PlayerNumber p)
 {
     struct Dungeon *dungeon = get_players_num_dungeon(p);
-    return dungeon_invalid(dungeon) ? 10 : (int)dungeon->max_creatures_attracted;
+    return dungeon_invalid(dungeon) ? world_rules_creature_cap() : (int)dungeon->max_creatures_attracted;
 }
 
 static double rt_cap_mod(PlayerNumber p)
 {
-    return 1.0 + 0.01 * (double)max(0, rt_cap(p) - 10);
+    return 1.0 + 0.01 * (double)max(0, rt_cap(p) - world_rules_creature_cap());
 }
 
 static void rt_raids_server(void)
@@ -1892,7 +1898,8 @@ static void rt_siegecamp_server(void)
         rc.sealed_again = true; /* (whatever its Imps opened since) */
         SYNCLOG("Rule test: player %d walled in again: %d slabs", (int)h, rc_seal(h, hx, hy));
     }
-    /* the Siege: its time, its groups (a Tunneller each) */
+    /* the Siege: its time, its groups (a Tunneller leads each; on the Siege's first days more Tunnellers come among the
+       others, so the leaders are counted: 2026-12-16, the 50-hero Siege of the new creature cap) */
     const long tunneller = get_id(creature_desc, "TUNNELLER"), avatar = get_id(creature_desc, "AVATAR");
     const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
     long guard = 0;
@@ -1906,7 +1913,7 @@ static void rt_siegecamp_server(void)
             continue;
         if (rc.land_turn == 0)
             rc.land_turn = now;
-        if ((now <= rc.land_turn + 100) && (t->model == tunneller))
+        if ((now <= rc.land_turn + 100) && (t->model == tunneller) && (!creature_is_group_member(t) || creature_is_group_leader(t)))
             rc.groups++;
     }
     if ((rc.land_turn != 0) && (now == rc.land_turn + 101))
@@ -2509,7 +2516,8 @@ static void rt_gamerules_server(void)
     {
         rgr.started = true;
         /* the choices the screen made: Gold x4, Player EXP -x4, Long days, raids Off, Wild Packs Off, World Bosses Off,
-           seasons Off, walls Both; Hunger Disabled, Creatures EXP x6; Vampires 2, Skeletons no limit */
+           seasons Off, walls Both; Hunger Disabled, Creatures EXP x6; the creature cap 120, 7 a portal; Vampires 2,
+           Skeletons no limit */
         const int want[WgrR_Count] = {2, 2, 0, 2, 0, 0, 0, 3, 1, 7, 3, 0, 8};
         char got[96];
         size_t n = 0;
@@ -2531,6 +2539,11 @@ static void rt_gamerules_server(void)
             "raid chance %d, wild packs %d, seasons %d, the boss countdown %lu, walls %d/%d", world_rules_raid_chance(),
             (int)world_rules_wild_packs(), (int)world_rules_seasons(), (unsigned long)game.world_boss_until,
             (int)world_rules_raid_walls(), (int)world_rules_beetle_walls());
+        /* the creature cap typed on the Creatures tab (2026-12-16): 120, and 7 more a portal after the first */
+        rt_check("creature_cap", (world_rules_creature_cap() == 120) && (world_rules_creatures_per_portal() == 7) &&
+            (rt_cap(h) >= 120) && (((rt_cap(h) - 120) % 7) == 0), "the world's creature cap %d, %d a portal; player %d's cap %d"
+            " (want 120, 7: 120 and 7 more for each portal after the first)", world_rules_creature_cap(),
+            world_rules_creatures_per_portal(), (int)h, rt_cap(h));
         rt_check("risen_limits", (world_rules_risen_cap(0) == 2) && (world_rules_risen_cap(1) == -1) && (world_rules_risen_cap(2) == 4),
             "Vampires %d, Skeletons %d, Ghosts %d (want 2, -1 no limit, 4)", world_rules_risen_cap(0), world_rules_risen_cap(1),
             world_rules_risen_cap(2));
@@ -5508,8 +5521,710 @@ static void rt_growup_server(void)
     }
 }
 
+/******************************************************************************/
+/* impreach (player report 2026-12-16, "imps stop reinforcing walls far out"): jobs no Imp of the keeper can walk to
+   stay off the Imps' job list (spdigger_stack.c, imp_reach_begin). The keeper's land in a box of rock west of its Heart,
+   with path slabs beside it (78 claim jobs no Imp can reach: more than the 32 that kept wall reinforcing off the list),
+   and a corridor of earth walls east of the Heart: the box's jobs stay off the list, walls get on it, and the Imps
+   reinforce the corridor. */
+
+#define RT_IR_AT 300
+#define RT_IR_RUN 3000
+
+static struct {
+    MapSlabCoord bx0, by0, bx1, by1;   /* the box of rock, its ring included */
+    MapSlabCoord wall_x[24], wall_y[24];
+    int walls;
+    GameTurn seen_update;
+    int lists, island_most, reinforce_most, len_most;
+} rir;
+
+static void rt_ir_slab(PlayerNumber owner, PlayerNumber seer, MapSlabCoord x, MapSlabCoord y, SlabKind kind)
+{
+    place_slab_type_on_map(kind, slab_subtile_center(x), slab_subtile_center(y), owner, 0);
+    set_slab_explored(seer, x, y);
+}
+
+static int rt_ir_reinforced(void)
+{
+    int n = 0;
+    for (int i = 0; i < rir.walls; i++)
+    {
+        const SlabKind k = get_slabmap_block(rir.wall_x[i], rir.wall_y[i])->kind;
+        if (!slab_kind_is_friable_dirt(k) && (get_slab_kind_stats(k)->category == SlbAtCtg_FortifiedWall))
+            n++;
+    }
+    return n;
+}
+
+static void rt_impreach_server(void)
+{
+    const PlayerNumber h = rt_human();
+    MapSlabCoord hx, hy;
+    if ((h < 0) || !rt_heart_slab(h, &hx, &hy))
+        return;
+    const GameTurn t = game.play_gameturn;
+    struct Dungeon *dungeon = get_players_num_dungeon(h);
+    const PlayerNumber neutral = game.neutral_player_num;
+    if (t == RT_IR_AT)
+    {
+        /* the box: 15 x 15 slabs of rock, 30 slabs west of the Heart; inside, columns of the keeper's claimed ground
+           and of path, every path slab beside the keeper's ground */
+        rir.bx1 = hx - 30;
+        rir.bx0 = rir.bx1 - 14;
+        rir.by0 = hy - 7;
+        rir.by1 = hy + 7;
+        for (MapSlabCoord y = rir.by0; y <= rir.by1; y++)
+        {
+            for (MapSlabCoord x = rir.bx0; x <= rir.bx1; x++)
+            {
+                if ((x == rir.bx0) || (x == rir.bx1) || (y == rir.by0) || (y == rir.by1))
+                    rt_ir_slab(neutral, h, x, y, SlbT_ROCK);
+                else if (((x - rir.bx0) & 1) != 0)
+                    rt_ir_slab(h, h, x, y, SlbT_CLAIMED);
+                else
+                    rt_ir_slab(neutral, h, x, y, SlbT_PATH);
+            }
+        }
+        /* the corridor: east out of the heart room, claimed ground between earth walls, an earth wall at its end */
+        const int hroom = get_slabmap_block(hx, hy)->room_index;
+        int n = 1;
+        while ((n < 6) && (get_slabmap_block(hx + n, hy)->room_index == hroom))
+            n++;
+        rir.walls = 0;
+        for (int d = n; d < n + 8; d++)
+        {
+            rt_ir_slab(h, h, hx + d, hy, SlbT_CLAIMED);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                rt_ir_slab(neutral, h, hx + d, hy + s, SlbT_EARTH);
+                rir.wall_x[rir.walls] = hx + d;
+                rir.wall_y[rir.walls] = hy + s;
+                rir.walls++;
+            }
+        }
+        rt_ir_slab(neutral, h, hx + n + 8, hy, SlbT_EARTH);
+        rir.wall_x[rir.walls] = hx + n + 8;
+        rir.wall_y[rir.walls] = hy;
+        rir.walls++;
+        rt_give(h, "IMP", 8, 1);
+        game.map_changed_for_navigation = 1;
+        dungeon->digger_stack_update_turn = 0; /* the Imps' job list is built again at once */
+        rir.seen_update = t;
+        SYNCLOG("Rule test: player %d's land boxed in rock at slabs (%d,%d)-(%d,%d); a corridor of %d earth walls east of "
+            "its heart (%d,%d)", (int)h, (int)rir.bx0, (int)rir.by0, (int)rir.bx1, (int)rir.by1, rir.walls, (int)hx, (int)hy);
+        return;
+    }
+    if (t <= RT_IR_AT)
+        return;
+    if (dungeon->digger_stack_update_turn != rir.seen_update)
+    {
+        /* a new job list: the box's jobs on it, and the walls */
+        rir.seen_update = dungeon->digger_stack_update_turn;
+        int island = 0, reinforce = 0;
+        for (int i = 0; i < dungeon->digger_stack_length; i++)
+        {
+            const struct DiggerStack *ds = &dungeon->digger_stack[i];
+            if (ds->task_type == DigTsk_None)
+                continue;
+            const MapSlabCoord x = subtile_slab(stl_num_decode_x(ds->stl_num));
+            const MapSlabCoord y = subtile_slab(stl_num_decode_y(ds->stl_num));
+            if ((x >= rir.bx0) && (x <= rir.bx1) && (y >= rir.by0) && (y <= rir.by1))
+                island++;
+            if (ds->task_type == DigTsk_ReinforceWall)
+                reinforce++;
+        }
+        rir.lists++;
+        if (rir.lists >= 2) /* (the first may come before the navigation knows the new ground) */
+        {
+            rir.island_most = max(rir.island_most, island);
+            rir.reinforce_most = max(rir.reinforce_most, reinforce);
+            rir.len_most = max(rir.len_most, (int)dungeon->digger_stack_length);
+        }
+        SYNCLOG("Rule test: job list %d at turn %lu: %d jobs, %d in the box, %d walls to reinforce, %d corridor walls "
+            "reinforced", rir.lists, (unsigned long)t, (int)dungeon->digger_stack_length, island, reinforce, rt_ir_reinforced());
+    }
+    if (t == RT_IR_AT + 600)
+    {
+        rt_check("box_jobs_off", (rir.lists >= 3) && (rir.island_most == 0), "%d job lists: at most %d jobs in the "
+            "box of rock (none can be walked to)", rir.lists, rir.island_most);
+        rt_check("walls_listed", rir.reinforce_most > 0, "at most %d walls to reinforce on a list (at most %d jobs)",
+            rir.reinforce_most, rir.len_most);
+    }
+    if (t == RT_IR_AT + RT_IR_RUN)
+    {
+        const int done = rt_ir_reinforced();
+        rt_value("corridor_reinforced", "%d", done);
+        rt_check("walls_reinforced", done >= 4, "%d of the corridor's %d earth walls reinforced in %d turns", done,
+            rir.walls, RT_IR_RUN);
+        rt_done();
+    }
+}
+
+/******************************************************************************/
+/* lockA / lockB (a player's report 2026-12-16: "My Horned Reaper that lives on a separate locked area, is now guarding
+   a guard Post with other creatures when I load the game"): a level-5 Horned Reaper in a 3x3 Lair shut in by rock and
+   one locked door of his keeper's, east of the heart room; three Orcs guarding a Guard Post west of it. lockA: the Save
+   button's save, then the quit's autosave; lockB loads it and watches him and the door from the loaded world's first
+   turn on. The Assistant is off. */
+
+#define RT_LK_AT 100
+#define RT_LK_WATCH 1200
+
+static struct {
+    MapSlabCoord dx, dy;          /* the door's slab */
+    MapSlabCoord x0, y0, x1, y1;  /* the Lair's slabs */
+    GameTurn from;                /* watched from this turn */
+    int looks, out;               /* turns looked, turns he stood outside the Lair */
+    GameTurn first_out;
+    MapSlabCoord out_x, out_y;
+} rlk;
+
+static TbBool rt_lk_layout(PlayerNumber h)
+{
+    MapSlabCoord hx, hy;
+    if (!rt_heart_slab(h, &hx, &hy))
+        return false;
+    const int hroom = get_slabmap_block(hx, hy)->room_index;
+    int n = 1;
+    while ((n < 6) && (get_slabmap_block(hx + n, hy)->room_index == hroom))
+        n++;
+    rlk.dx = hx + n + 3;
+    rlk.dy = hy;
+    rlk.x0 = rlk.dx + 1;
+    rlk.x1 = rlk.dx + 3;
+    rlk.y0 = hy - 1;
+    rlk.y1 = hy + 1;
+    return true;
+}
+
+static void rt_lk_build(PlayerNumber h)
+{
+    const PlayerNumber neutral = game.neutral_player_num;
+    if (!rt_lk_layout(h))
+        return;
+    const MapSlabCoord hy = rlk.dy;
+    for (MapSlabCoord x = rlk.dx - 3; x < rlk.dx; x++)
+    {
+        rt_ir_slab(h, h, x, hy, SlbT_CLAIMED);
+        rt_ir_slab(neutral, h, x, hy - 1, SlbT_ROCK);
+        rt_ir_slab(neutral, h, x, hy + 1, SlbT_ROCK);
+    }
+    for (MapSlabCoord y = hy - 2; y <= hy + 2; y++)
+        for (MapSlabCoord x = rlk.dx; x <= rlk.x1 + 1; x++)
+        {
+            const TbBool inside = (x >= rlk.x0) && (x <= rlk.x1) && (y >= rlk.y0) && (y <= rlk.y1);
+            rt_ir_slab((inside || ((x == rlk.dx) && (y == hy))) ? h : neutral, h, x, y,
+                (inside || ((x == rlk.dx) && (y == hy))) ? SlbT_CLAIMED : SlbT_ROCK);
+        }
+    const long lair = get_id(room_desc, "LAIR");
+    int placed = 0;
+    for (MapSlabCoord y = rlk.y0; (y <= rlk.y1) && (lair > 0); y++)
+        for (MapSlabCoord x = rlk.x0; x <= rlk.x1; x++)
+            if (!room_is_invalid(place_room(h, (RoomKind)lair, slab_subtile_center(x), slab_subtile_center(y))))
+                placed++;
+    script_place_door(h, 1, rlk.dx, rlk.dy, true, true);
+    const struct Thing *doortng = get_door_for_position(slab_subtile_center(rlk.dx), slab_subtile_center(rlk.dy));
+    struct Coord3d pos;
+    pos.x.val = subtile_coord_center(slab_subtile_center(rlk.x0 + 1));
+    pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+    pos.z.val = 0;
+    struct Thing *reaper = create_creature(&pos, (ThingModel)get_id(creature_desc, "HORNY"), h);
+    if (thing_exists(reaper))
+        init_creature_level(reaper, 4);
+    struct Room *gp = rt_room_beside_heart(h, "GUARD_POST", -1);
+    int guards = 0;
+    for (int k = 0; (k < 3) && !room_is_invalid(gp); k++)
+    {
+        pos.x.val = subtile_coord_center(gp->central_stl_x + (k - 1));
+        pos.y.val = subtile_coord_center(gp->central_stl_y);
+        struct Thing *orc = create_creature(&pos, (ThingModel)get_id(creature_desc, "ORC"), h);
+        if (thing_exists(orc) && send_creature_to_job_for_player(orc, h, Job_GUARD))
+            guards++;
+    }
+    game.map_changed_for_navigation = 1;
+    SYNCLOG("Rule test: player %d: a Lair of %d slabs at (%d,%d)-(%d,%d) shut in by rock, its door at (%d,%d) %s; a Horned "
+        "Reaper %d in it; a Guard Post %s with %d Orcs sent to guard", (int)h, placed, (int)rlk.x0, (int)rlk.y0, (int)rlk.x1,
+        (int)rlk.y1, (int)rlk.dx, (int)rlk.dy, (thing_exists(doortng) && doortng->door.is_locked) ? "locked" : "NOT LOCKED",
+        thing_exists(reaper) ? (int)reaper->index : -1, room_is_invalid(gp) ? "not made" : "made", guards);
+}
+
+/** Where the Reaper is, each turn from rlk.from (logged every 100 turns and when he is first seen out). */
+static void rt_lk_watch(PlayerNumber h, const char *when)
+{
+    const struct Thing *reaper = rt_find_creature(h, "HORNY", 5);
+    const GameTurn t = game.play_gameturn;
+    if (!thing_exists(reaper))
+    {
+        if ((t % 100) == 0)
+            SYNCLOG("Rule test: %s, turn %lu: no level-5 Horned Reaper of player %d", when, (unsigned long)t, (int)h);
+        return;
+    }
+    const MapSlabCoord x = subtile_slab(reaper->mappos.x.stl.num), y = subtile_slab(reaper->mappos.y.stl.num);
+    const TbBool in = (x >= rlk.x0) && (x <= rlk.x1) && (y >= rlk.y0) && (y <= rlk.y1);
+    rlk.looks++;
+    if (!in)
+    {
+        if (rlk.out == 0)
+        {
+            rlk.first_out = t;
+            rlk.out_x = x;
+            rlk.out_y = y;
+        }
+        rlk.out++;
+    }
+    if (((t % 100) == 0) || (!in && (rlk.out == 1)))
+    {
+        const struct Thing *doortng = get_door_for_position(slab_subtile_center(rlk.dx), slab_subtile_center(rlk.dy));
+        const struct Room *room = get_room_thing_is_on(reaper);
+        SYNCLOG("Rule test: %s, turn %lu: the Reaper %d at slab (%d,%d) %s the Lair, in room %s, state %s; the door %s",
+            when, (unsigned long)t, (int)reaper->index, (int)x, (int)y, in ? "in" : "OUT OF", room_is_invalid(room) ? "none" :
+            room_code_name(room->kind), creature_state_code_name(reaper->active_state), !thing_exists(doortng) ? "GONE" :
+            (doortng->door.is_locked ? "locked" : "NOT LOCKED"));
+    }
+}
+
+static void rt_lock_save_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    rt_save_h = h;
+    const GameTurn t = game.play_gameturn;
+    if (t == RT_LK_AT)
+    {
+        rt_lk_build(h);
+        rlk.from = t + 1;
+        return;
+    }
+    if ((t < RT_LK_AT) || (rlk.from == 0))
+        return;
+    rt_lk_watch(h, "before the quit");
+    if ((rt_saved_turn != 0) && (t == rt_saved_turn + 300))
+    {
+        rt_check("stays_before_quit", (rlk.looks > 0) && (rlk.out == 0), "the Reaper was out of his Lair %d of %d turns "
+            "before the quit (first at turn %lu, slab %d,%d)", rlk.out, rlk.looks, (unsigned long)rlk.first_out,
+            (int)rlk.out_x, (int)rlk.out_y);
+        rt_done(); /* (the runner quits the game now: the world's machine autosaves as it stops) */
+    }
+    if ((rt_saved_turn == 0) && (t > 4000))
+    {
+        rt_check("saved", false, "no save asked for by turn 4000 (KFX_BUILTIN_SAVETEST)");
+        rt_done();
+    }
+}
+
+static void rt_lock_load_server(void)
+{
+    if (!rt_loaded)
+    {
+        if (game.play_gameturn > 600)
+        {
+            rt_check("loaded", false, "the world's machine started without a save");
+            rt_done();
+        }
+        return;
+    }
+    const PlayerNumber h = PLAYER0;
+    const GameTurn t = game.play_gameturn;
+    if (rlk.from == 0)
+    {
+        rt_lk_layout(h);
+        rlk.from = t;
+        const struct Thing *doortng = get_door_for_position(slab_subtile_center(rlk.dx), slab_subtile_center(rlk.dy));
+        const struct Thing *reaper = rt_find_creature(h, "HORNY", 5);
+        const TbBool in = thing_exists(reaper) && (subtile_slab(reaper->mappos.x.stl.num) >= rlk.x0) &&
+            (subtile_slab(reaper->mappos.x.stl.num) <= rlk.x1) && (subtile_slab(reaper->mappos.y.stl.num) >= rlk.y0) &&
+            (subtile_slab(reaper->mappos.y.stl.num) <= rlk.y1);
+        rt_check("loaded", true, "the save loaded; the loaded world's first turn here is %lu", (unsigned long)t);
+        rt_check("in_lair_on_load", in, "on the loaded world's first turn the Reaper %s at slab (%d,%d); the Lair is "
+            "(%d,%d)-(%d,%d)", thing_exists(reaper) ? "stands" : "is MISSING", thing_exists(reaper) ?
+            (int)subtile_slab(reaper->mappos.x.stl.num) : -1, thing_exists(reaper) ? (int)subtile_slab(reaper->mappos.y.stl.num) :
+            -1, (int)rlk.x0, (int)rlk.y0, (int)rlk.x1, (int)rlk.y1);
+        rt_check("door_locked_on_load", thing_exists(doortng) && doortng->door.is_locked, "the door at (%d,%d) %s",
+            (int)rlk.dx, (int)rlk.dy, !thing_exists(doortng) ? "is GONE" : (doortng->door.is_locked ? "is locked" :
+            "is NOT LOCKED"));
+    }
+    rt_lk_watch(h, "after the load");
+    if (t == rlk.from + RT_LK_WATCH)
+    {
+        rt_check("stays_after_load", (rlk.looks > 0) && (rlk.out == 0), "the Reaper was out of his Lair %d of %d turns "
+            "after the load (first at turn %lu, slab %d,%d)", rlk.out, rlk.looks, (unsigned long)rlk.first_out,
+            (int)rlk.out_x, (int)rlk.out_y);
+        rt_done();
+    }
+}
+
+/******************************************************************************/
+/* The creature cap and the circles' raids (the user, 2026-12-16): every keeper's cap 50 with one portal, 2 more for each
+   portal after the first, at most 999 (the world's Game Rules, typed on Create World); from the fourth circle each raid
+   party (each Siege group) brings more heroes on top of its budget, none of them a Tunneller, Dwarf or Thief; in the
+   ninth every hero is at level 100 and a Siege group brings 10 more. capcircle: the numbers, the player's cap and a
+   raid in the fourth circle (KFX_WORLD_CIRCLETEST=breach=4@100); siege9: a Siege in the ninth (breach=9@100,
+   KFX_WORLD_SIEGECAP=20: 3 groups of 20 heroes, 50 with the circle's). */
+
+#define RCC_MAX RT_SIEGE_MAX
+
+static struct {
+    TbBool given, rules_checked, cap_checked;
+    GameTurn land_turn;
+    int seen;
+    ThingIndex seen_idx[RCC_MAX];
+    int32_t seen_made[RCC_MAX];
+    int n;
+    ThingIndex leader[RCC_MAX];
+    ThingModel model[RCC_MAX];
+    int level[RCC_MAX];
+    int top[RCC_MAX];   /* the highest level its kind can have, at most 100 */
+} rcc;
+
+static TbBool rcc_new(const struct Thing *t)
+{
+    for (int i = 0; i < rcc.seen; i++)
+        if ((rcc.seen_idx[i] == t->index) && (rcc.seen_made[i] == t->creation_turn))
+            return false;
+    if (rcc.seen < RCC_MAX)
+    {
+        rcc.seen_idx[rcc.seen] = t->index;
+        rcc.seen_made[rcc.seen] = t->creation_turn;
+        rcc.seen++;
+    }
+    return true;
+}
+
+/** Raid heroes for the player landing within 100 turns of the first: each with its party's leader. */
+static void rcc_collect(PlayerNumber h, GameTurn from)
+{
+    const GameTurn now = game.play_gameturn;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = list->index; (i > 0) && (guard++ <= (long)THINGS_COUNT);)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t))
+            break;
+        i = t->next_of_class;
+        if ((now < from) || (world_raid_hero_target(t) != h) || !rcc_new(t))
+            continue;
+        if (rcc.land_turn == 0)
+            rcc.land_turn = now;
+        if ((now <= rcc.land_turn + 100) && (rcc.n < RCC_MAX))
+        {
+            const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
+            const struct Thing *lt = get_group_leader(t);
+            rcc.leader[rcc.n] = thing_is_invalid(lt) ? t->index : lt->index;
+            rcc.model[rcc.n] = t->model;
+            rcc.level[rcc.n] = creature_control_invalid(cctrl) ? 1 : (int)cctrl->exp_level + 1;
+            /* (a kind that grows up at 10 goes no higher: a Thief becomes a Knight) */
+            rcc.top[rcc.n] = min(100, (int)creature_levels_count(t));
+            rcc.n++;
+        }
+    }
+}
+
+/** The parties among the heroes seen: how many, the smallest, and the fewest of a party's heroes that are no Tunneller,
+ *  Dwarf or Thief (the circle's extras are among those). */
+static int rcc_parties(int *smallest, int *fewest_other)
+{
+    const ThingModel tun = (ThingModel)get_id(creature_desc, "TUNNELLER"), dwf = (ThingModel)get_id(creature_desc, "DWARFA"),
+        thf = (ThingModel)get_id(creature_desc, "THIEF");
+    ThingIndex leaders[RCC_MAX];
+    int nl = 0;
+    *smallest = 1 << 20;
+    *fewest_other = 1 << 20;
+    for (int k = 0; k < rcc.n; k++)
+    {
+        TbBool known = false;
+        for (int j = 0; j < nl; j++)
+            known = known || (leaders[j] == rcc.leader[k]);
+        if (known)
+            continue;
+        leaders[nl++] = rcc.leader[k];
+        int size = 0, other = 0;
+        for (int j = 0; j < rcc.n; j++)
+        {
+            if (rcc.leader[j] != rcc.leader[k])
+                continue;
+            size++;
+            other += ((rcc.model[j] != tun) && (rcc.model[j] != dwf) && (rcc.model[j] != thf)) ? 1 : 0;
+        }
+        *smallest = min(*smallest, size);
+        *fewest_other = min(*fewest_other, other);
+    }
+    return nl;
+}
+
+static void rt_capcircle_server(void)
+{
+    const PlayerNumber h = rt_human();
+    MapSlabCoord hx, hy;
+    if ((h < 0) || !rt_heart_slab(h, &hx, &hy))
+        return;
+    const GameTurn now = game.play_gameturn;
+    if (!rcc.rules_checked)
+    {
+        rcc.rules_checked = true;
+        /* the world's numbers (the defaults: no Game Rules given) and the cap with portals */
+        const int c1 = world_rules_creature_cap_with(1), c2 = world_rules_creature_cap_with(2),
+            c10 = world_rules_creature_cap_with(10), c475 = world_rules_creature_cap_with(475),
+            c476 = world_rules_creature_cap_with(476), cbig = world_rules_creature_cap_with(60000);
+        rt_check("cap_rule", (world_rules_creature_cap() == 50) && (world_rules_creatures_per_portal() == 2) && (c1 == 50) &&
+            (c2 == 52) && (c10 == 68) && (c475 == 998) && (c476 == 999) && (cbig == 999), "cap %d, %d a portal; with 1, 2, "
+            "10, 475, 476 and 60,000 portals: %d, %d, %d, %d, %d, %d (50, 52, 68, 998, 999, 999 wanted)",
+            world_rules_creature_cap(), world_rules_creatures_per_portal(), c1, c2, c10, c475, c476, cbig);
+        /* typed numbers kept to their ranges, and through the server's command line (-worldrules) */
+        struct WorldGameRules r, back, old;
+        memset(&r, 0, sizeof(r));
+        world_game_rules_set_number(&r, WgrN_CreatureCap, 5000);
+        const int over = world_game_rules_number_in(&r, WgrN_CreatureCap);
+        world_game_rules_set_number(&r, WgrN_CreatureCap, 0);
+        const int under = world_game_rules_number_in(&r, WgrN_CreatureCap);
+        world_game_rules_set_number(&r, WgrN_PerPortal, 0);
+        const int none = world_game_rules_number_in(&r, WgrN_PerPortal);
+        world_game_rules_set_number(&r, WgrN_CreatureCap, 120);
+        world_game_rules_set_number(&r, WgrN_PerPortal, 999);
+        char text[512];
+        world_game_rules_to_text(&r, text, sizeof(text));
+        const TbBool read = world_game_rules_from_text(text, &back);
+        /* a rules text from a build before the numbers (88 bytes): the numbers' defaults */
+        text[2 + 2 * 88] = '\0';
+        const TbBool read_old = world_game_rules_from_text(text, &old);
+        rt_check("cap_clamp", (over == 999) && (under == 1) && (none == 0) && read &&
+            (world_game_rules_number_in(&back, WgrN_CreatureCap) == 120) &&
+            (world_game_rules_number_in(&back, WgrN_PerPortal) == 999) && read_old &&
+            (world_game_rules_number_in(&old, WgrN_CreatureCap) == 50) && (world_game_rules_number_in(&old, WgrN_PerPortal) == 2),
+            "typed 5000, 0 and 0: %d, %d, %d (999, 1, 0 wanted); 120 and 999 through the command line: %d, %d; an older "
+            "build's rules text: %d, %d (50, 2 wanted)", over, under, none, world_game_rules_number_in(&back, WgrN_CreatureCap),
+            world_game_rules_number_in(&back, WgrN_PerPortal), world_game_rules_number_in(&old, WgrN_CreatureCap),
+            world_game_rules_number_in(&old, WgrN_PerPortal));
+    }
+    if (!rcc.cap_checked && (now >= 600))
+    {
+        rcc.cap_checked = true;
+        const int cap = rt_cap(h);
+        rt_check("human_cap", (cap >= 50) && (cap <= 999) && (((cap - 50) % 2) == 0), "player %d's creature cap %d (50, and 2 "
+            "more for each portal after the first, wanted)", (int)h, cap);
+    }
+    if ((now == RT_RAID_GIVE) && !rcc.given)
+    {
+        rcc.given = true;
+        SYNCLOG("Rule test: %d creatures given to player %d (circle %d)", rt_give(h, "ORC", 2, 3) + rt_give(h, "TROLL", 1, 3),
+            (int)h, world_circles_breached(h));
+    }
+    rcc_collect(h, RT_RAID_GIVE);
+    if ((rcc.land_turn != 0) && (now == rcc.land_turn + 101))
+    {
+        int smallest = 0, fewest_other = 0;
+        const int parties = rcc_parties(&smallest, &fewest_other);
+        rt_check("circle_raid", (world_circles_breached(h) == 4) && (parties >= 1) && (smallest >= 5) && (fewest_other >= 3),
+            "circle %d: %d heroes in %d parties landed; the smallest party %d (2 bought + 3 wanted), the fewest heroes in a "
+            "party that are no Tunneller, Dwarf or Thief %d (3 wanted)", world_circles_breached(h), rcc.n, parties, smallest,
+            fewest_other);
+        rt_done();
+    }
+    if ((rcc.land_turn == 0) && (now > RT_RAID_GIVE + RT_RAID_WAIT + 1000))
+    {
+        rt_check("circle_raid", false, "no raider for player %d by turn %lu", (int)h, (unsigned long)now);
+        rt_done();
+    }
+}
+
+static void rt_siege9_server(void)
+{
+    const PlayerNumber h = rt_human();
+    MapSlabCoord hx, hy;
+    if ((h < 0) || !rt_heart_slab(h, &hx, &hy))
+        return;
+    const GameTurn now = game.play_gameturn;
+    if (!rcc.given && (now >= 200))
+    {
+        rcc.given = true;
+        SYNCLOG("Rule test: %d creatures given to player %d", rt_give(h, "TROLL", 5, 6) + rt_give(h, "ORC", 5, 6), (int)h);
+    }
+    rcc_collect(h, RT_SIEGE_DAY);
+    if ((rcc.land_turn != 0) && (now == rcc.land_turn + 101))
+    {
+        int smallest = 0, fewest_other = 0;
+        const int groups = rcc_parties(&smallest, &fewest_other);
+        int at100 = 0;
+        for (int k = 0; k < rcc.n; k++)
+            at100 += (rcc.level[k] == rcc.top[k]) ? 1 : 0;
+        rt_check("siege9_size", (world_circles_breached(h) == 9) && (groups == 3) && (rcc.n == 50), "circle %d: %d heroes in "
+            "%d groups (a creature cap of 20: 3 groups, 20 heroes and 10 more a group, 50, wanted)", world_circles_breached(h),
+            rcc.n, groups);
+        rt_check("siege9_level100", (rcc.n > 0) && (at100 == rcc.n), "%d of the Siege's %d heroes at level 100 (or their"
+            " kind's top: a Thief's 10)", at100, rcc.n);
+        rt_check("siege9_extras", fewest_other >= 10, "the fewest heroes in a group that are no Tunneller, Dwarf or Thief: %d"
+            " (10 wanted)", fewest_other);
+        rt_done();
+    }
+    if ((rcc.land_turn == 0) && (now > RT_SIEGE_DAY + RT_SIEGE_LIGHT))
+    {
+        rt_check("siege9_size", false, "no Siege for player %d by turn %lu", (int)h, (unsigned long)now);
+        rt_done();
+    }
+}
+
+/******************************************************************************/
+/* Migrate (2026-12-16, the user: "there has to be a better way to handle the escorts staying at the new dungeon after a
+   migration. If a migration is done within 40 slabs, the escorts move back to the old dungeon"): a move of 14 slabs
+   (KFX_WORLD_MIGRATETEST on the world's machine: the old dungeon's Treasure Room, Library, Lair, Hatchery and Training
+   Room south of the Heart with creatures in them and gold for their wages; the new home 14 slabs east with a Portal,
+   and a Lair beside it unless the scenario is "migratenl"). After it, the creatures want the old rooms (they are
+   refused them), and none works or keeps its lair in a room nearer the old home than the Heart; with the new home's
+   Lair they make their lairs there, without one they wait by the Heart. */
+
+#define RT_MG_AT 300        /* (KFX_WORLD_MIGRATETEST's turn, in run_rules.ps1) */
+#define RT_MG_WATCH 2400    /* turns watched after the Heart is home */
+static struct {
+    GameTurn arrived;
+    unsigned long refused0;
+    int old_work, old_lair, samples;
+    char who[160];
+} rmg;
+
+static void rt_migrate_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    const TbBool nolair = (strcmp(rt_scen()->name, "migratenl") == 0);
+    const struct Dungeon *dungeon = get_players_num_dungeon(h);
+    const struct Thing *heart = get_player_soul_container(h);
+    if (dungeon_invalid(dungeon) || !thing_exists(heart))
+        return;
+    if ((rmg.arrived == 0) && (t > RT_MG_AT) && (world_migrate_state(h) == WMig_None) && game.world_migration[h].moved)
+    {
+        rmg.arrived = t;
+        rmg.refused0 = world_migrate_old_refusals();
+        SYNCLOG("Rule test: the Soul Container of player %d is home at turn %lu", (int)h, (unsigned long)t);
+    }
+    if ((rmg.arrived == 0) && (t > RT_MG_AT + 4000))
+    {
+        rt_check("arrived", false, "the Soul Container of player %d isn't home by turn %lu", (int)h, (unsigned long)t);
+        rt_done();
+        return;
+    }
+    if ((rmg.arrived == 0) || (t < rmg.arrived + 100) || ((t % 10) != 0))
+        return;
+    /* every creature (not the Imps): the room it works in and its lair */
+    int all = 0, near = 0, new_lair = 0, idle = 0;
+    long i = dungeon->creatr_list_start;
+    unsigned long guard = 0;
+    while ((i != 0) && (guard++ < CREATURES_COUNT))
+    {
+        const struct Thing *thing = thing_get(i);
+        const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if (creature_control_invalid(cctrl))
+            break;
+        i = cctrl->players_next_creature_idx;
+        if (thing_is_creature_digger(thing))
+            continue;
+        all++;
+        const struct Room *work = (cctrl->work_room_id > 0) ? room_get(cctrl->work_room_id) : INVALID_ROOM;
+        const struct Room *lair = (cctrl->lair_room_id > 0) ? room_get(cctrl->lair_room_id) : INVALID_ROOM;
+        if (room_exists(work) && world_migrate_room_old(work))
+        {
+            if (rmg.old_work++ == 0)
+                snprintf(rmg.who, sizeof(rmg.who), "%s works in old room %d (%s) at turn %lu", thing_model_name(thing),
+                    (int)work->index, room_code_name(work->kind), (unsigned long)t);
+        }
+        if (room_exists(lair) && world_migrate_room_old(lair))
+            rmg.old_lair++;
+        else if (room_exists(lair))
+            new_lair++;
+        if (get_chessboard_distance(&thing->mappos, &heart->mappos) <= 12 * COORD_PER_SLB)
+            near++;
+        if (!room_exists(work))
+            idle++;
+    }
+    rmg.samples++;
+    if (t < rmg.arrived + RT_MG_WATCH)
+        return;
+    const unsigned long refused = world_migrate_old_refusals() - rmg.refused0;
+    SYNCLOG("Rule test: %d creatures (not Imps): %d within 12 slabs of the Heart, %d with lairs in the new home, %d without "
+        "work; %lu old rooms refused them since the Heart came home", all, near, new_lair, idle, refused);
+    rt_check("arrived", true, "the Soul Container came home at turn %lu (moved 14 slabs east)", (unsigned long)rmg.arrived);
+    rt_check("old_rooms_wanted", refused > 0, "the creatures were refused old rooms %lu times in %d turns (without the rule "
+        "they would have gone back to them)", refused, RT_MG_WATCH);
+    rt_check("no_old_rooms", rmg.old_work == 0, "%d times a creature was seen working in an old room in %d looks%s%s",
+        rmg.old_work, rmg.samples, (rmg.old_work > 0) ? ": " : "", rmg.who);
+    rt_check("no_old_lairs", rmg.old_lair == 0, "%d times a creature was seen with its lair in an old room", rmg.old_lair);
+    if (!nolair)
+        rt_check("lairs_new", (all > 0) && (new_lair > 0), "%d of %d creatures have their lairs in the new home's Lair", new_lair, all);
+    else
+        rt_check("wait_by_heart", (all > 0) && (near * 2 >= all) && (new_lair == 0), "%d of %d creatures wait within 12 slabs "
+            "of the Heart, %d with lairs (the new home has no Lair)", near, all, new_lair);
+    rt_done();
+}
+
+/******************************************************************************/
+/* Computer Assist keeps Imprison and Flee (2026-12-17, a player's report: "looks like the Computer Assist disables it
+   even if Imprison Automation is enabled in Options"; the user: "Make it so that Computer Assists do not disable
+   Imprison and Flee Automation if they are enabled"). Computer Assist "Move Only" (the only kind with the computer's
+   prison check); the keeper has no Prison, so the prison check
+   (keepcompp.cfg Prison1: off below 2 prisoners' room) wants Imprison off; with the assist on for 1,500 turns, Imprison
+   and Flee stay on. */
+
+#define RT_AI_AT 200
+#define RT_AI_WATCH 1500
+static struct {
+    unsigned long kept0;
+    int samples, imprison_off, flee_off;
+    GameTurn first_off;
+} rai;
+
+static void rt_assistimp_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    struct PlayerInfo *player = get_player(h);
+    struct Dungeon *dungeon = get_players_num_dungeon(h);
+    if (dungeon_invalid(dungeon))
+        return;
+    if (t == RT_AI_AT)
+    {
+        set_creature_tendencies(player, CrTend_Imprison, true);
+        set_creature_tendencies(player, CrTend_Flee, true);
+        /* Move Only: of the four kinds the only one with the prison check (keepcompp.cfg computer9, Prison1) */
+        set_autopilot_type(h, 4);
+        if ((dungeon->computer_enabled & 0x01) == 0)
+            toggle_computer_player(h);
+        rai.kept0 = computer_prison_tendency_kept();
+        SYNCLOG("Rule test: player %d: Imprison and Flee on, Computer Assist on (%d) at turn %lu", (int)h,
+            (dungeon->computer_enabled & 0x01) != 0, (unsigned long)t);
+        return;
+    }
+    if ((t <= RT_AI_AT) || ((t % 10) != 0))
+        return;
+    rai.samples++;
+    if ((dungeon->creature_tendencies & CrTend_Imprison) == 0)
+    {
+        if (rai.imprison_off++ == 0)
+            rai.first_off = t;
+    }
+    if ((dungeon->creature_tendencies & CrTend_Flee) == 0)
+        rai.flee_off++;
+    if (t < RT_AI_AT + RT_AI_WATCH)
+        return;
+    const unsigned long wanted = computer_prison_tendency_kept() - rai.kept0;
+    SYNCLOG("Rule test: %d looks: Imprison off %d times (first at turn %lu), Flee off %d times; the computer wanted "
+        "Imprison off %lu times", rai.samples, rai.imprison_off, (unsigned long)rai.first_off, rai.flee_off, wanted);
+    rt_check("assist_on", (dungeon->computer_enabled & 0x01) != 0, "Computer Assist is on for player %d", (int)h);
+    rt_check("assist_wanted_off", wanted > 0, "the computer's prison check wanted Imprison off %lu times (no Prison)", wanted);
+    rt_check("imprison_kept", rai.imprison_off == 0, "Imprison was off in %d of %d looks", rai.imprison_off, rai.samples);
+    rt_check("flee_kept", rai.flee_off == 0, "Flee was off in %d of %d looks", rai.flee_off, rai.samples);
+    rt_done();
+}
+
 static const struct RtScenario rt_scenarios[] = {
     {"raids", rt_raids_server, rt_raids_client, NULL},
+    {"assistimp", rt_assistimp_server, NULL, NULL},
+    {"migrate", rt_migrate_server, NULL, NULL},
+    {"migratenl", rt_migrate_server, NULL, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
     {"siegeskip", rt_siegeskip_server, rt_siegeskip_client, NULL},
     {"siegecamp", rt_siegecamp_server, rt_siegecamp_client, NULL},
@@ -5545,6 +6260,11 @@ static const struct RtScenario rt_scenarios[] = {
     {"tunnelfall", rt_tunnelfall_server, NULL, NULL},
     {"growup", rt_growup_server, NULL, NULL},
     {"animlist", rt_animlist_server, NULL, NULL},
+    {"impreach", rt_impreach_server, NULL, NULL},
+    {"capcircle", rt_capcircle_server, NULL, NULL},
+    {"siege9", rt_siege9_server, NULL, NULL},
+    {"lockA", rt_lock_save_server, NULL, NULL},
+    {"lockB", rt_lock_load_server, rt_load_client, NULL},
 };
 
 static const struct RtScenario *rt_scen(void)
@@ -5669,7 +6389,7 @@ void world_ruletest_client_turn(void)
 void world_ruletest_saved(int slot, TbBool ok)
 {
     const struct RtScenario *sc = rt_scen();
-    if ((sc == NULL) || rt_finished || (strcmp(sc->name, "save") != 0))
+    if ((sc == NULL) || rt_finished || ((strcmp(sc->name, "save") != 0) && (strcmp(sc->name, "lockA") != 0)))
         return;
     char fp[240];
     rt_fingerprint((rt_save_h >= 0) ? rt_save_h : PLAYER0, fp, sizeof(fp));

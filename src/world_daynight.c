@@ -551,6 +551,8 @@ static const char *const dn_biome_heroes[WgB_COUNT][2] = {
                                         a dungeon with no open ground near still gets its raid from further out */
 #define DN_PARTY_GAP 8               /* slabs at least between two parties' landings */
 #define DN_MAX_PARTIES 5
+#define DN_CIRCLE_EXTRA_MAX 10       /* a party's heroes over what its budget buys, at most (the ninth circle's; dn_circle_rule) */
+#define DN_PARTY_MAX (6 + DN_CIRCLE_EXTRA_MAX) /* a raid party's heroes at most: 6 bought, the circle's on top */
 /* The Siege (the user, 2026-12-09): every DN_SIEGE_EVERY days of a dungeon's own, in place of that day's raids, as many
    heroes as the keeper's creature cap, split evenly into groups round the dungeon, each group led by a Tunneller to the
    heart. The raids' budget, the Siege measured as an army is (world_threat_band_power); heroes from the raids' pool of
@@ -573,6 +575,7 @@ static const char *const dn_biome_heroes[WgB_COUNT][2] = {
 #define DN_SIEGE_GROUPS_MIN 3
 #define DN_SIEGE_GROUPS_MAX 8
 #define DN_SIEGE_MAX 64              /* heroes at most */
+#define DN_SIEGE_ALL (DN_SIEGE_MAX + DN_SIEGE_GROUPS_MAX * DN_CIRCLE_EXTRA_MAX) /* with the circle's extra heroes */
 #define DN_SIEGE_EVENT 0x53494547    /* the notice's mark: its event's target */
 #define DN_INV_SPOTS DN_SIEGE_GROUPS_MAX /* an invasion's landings: as many as a Siege's groups (a raid has fewer) */
 #define DN_SAVED_SPOTS 5             /* the landings a saved invasion keeps (RDS1, as it always was) */
@@ -821,8 +824,8 @@ struct DnLate {
     int64_t wx, wy;             /* where, world slab */
     int32_t day;
     int idx, n;
-    ThingModel models[6];
-    int levels[6];
+    ThingModel models[DN_PARTY_MAX];
+    int levels[DN_PARTY_MAX];
     double cost;
     uint64_t seed;
 };
@@ -920,6 +923,32 @@ static ThingModel dn_pick_follower(struct DnRng *rng, const struct DnPool *pool)
     return pool->model[i];
 }
 
+/** A circle's extra hero for a party (the user, 2026-12-16: "non tunnellers, dwarf, thief"): one of the party's
+ *  followers but those; an Archer when its pool has nothing else. */
+static ThingModel dn_pick_extra(struct DnRng *rng, const struct DnPool *pool)
+{
+    const ThingModel no[3] = {dn_model("TUNNELLER"), dn_model("DWARFA"), dn_model("THIEF")};
+    struct DnPool p;
+    memset(&p, 0, sizeof(p));
+    for (int i = 0; i < pool->n; i++)
+    {
+        if ((pool->model[i] == no[0]) || (pool->model[i] == no[1]) || (pool->model[i] == no[2]))
+            continue;
+        p.model[p.n] = pool->model[i];
+        p.weight[p.n] = pool->weight[i];
+        p.total += pool->weight[i];
+        p.n++;
+    }
+    return (p.n > 0) ? dn_pick_follower(rng, &p) : dn_model("ARCHER");
+}
+
+/** The levels of a party's extra heroes (levels[n] on): its followers' in turn, the leader's when it has none. */
+static void dn_extra_levels(int n, int extra, int *levels)
+{
+    for (int k = 0; k < extra; k++)
+        levels[n + k] = (n > 1) ? levels[1 + k % (n - 1)] : levels[0];
+}
+
 /** Does possible raid i of a day come? Fixed by the seed: DN_RAID_CHANCE percent of them do. */
 /** Each human player gets their own raids; PLAYER0's dice are those of a single-player run. */
 static uint64_t dn_player_salt(PlayerNumber plyr_idx)
@@ -952,7 +981,7 @@ static void dn_party_levels(struct DnRng *rng, int n, int upper, int median, lon
         levels[j] = (int)floor(low + (upper - low) * (double)(m - j) / (double)((m > 1) ? m - 1 : 1) + 0.5);
     for (int j = 0; j < n; j++)
     {
-        levels[j] += (int)dn_rand(rng, 3) - 1 + circle_levels; /* (the circles breached, DN_CIRCLE_STEP) */
+        levels[j] += (int)dn_rand(rng, 3) - 1 + circle_levels; /* (the circles breached, dn_circle_rule) */
         if (levels[j] < 1)
             levels[j] = 1;
         if (levels[j] > DN_LEVEL_CAP)
@@ -2524,24 +2553,37 @@ static TbBool dn_landing_area(PlayerNumber plyr_idx, MapSlabCoord hx, MapSlabCoo
 }
 
 /* The keeper's creature cap (the user, 2026-12-09: "a modifier for Raids difficulty based off the Player/Keeper's max
-   creature cap"): a raid's (and a Siege's) budget grows by DN_CAP_STEP for each creature the cap allows above
-   DN_CAP_BASE (a player's first portal: 10, +0%; 30: +20%; 50 at most: +40%; a computer keeper's 25: +15%). */
-#define DN_CAP_BASE 10
+   creature cap"): a raid's (and a Siege's) budget grows by DN_CAP_STEP for each creature the cap allows above the
+   world's creature cap with one portal (2026-12-16: the world's Game Rules, 50; it was 10: a cap of 50 everywhere would
+   have made every raid 40% stronger from the first day). With 2 more a portal: +2% for each portal after the first. */
 #define DN_CAP_STEP 0.01
 
 static int dn_creature_cap(PlayerNumber plyr_idx)
 {
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
-    return dungeon_invalid(dungeon) ? DN_CAP_BASE : (int)dungeon->max_creatures_attracted;
+    return dungeon_invalid(dungeon) ? world_rules_creature_cap() : (int)dungeon->max_creatures_attracted;
 }
 
 /* The circles (the user, 2026-12-11: "a modifier that increases the modifiers that handles the budget and level of
-   the raids and sieges. Each time Player or Keeper breaches a circle ... the difficulty increases"): each circle the
-   raided keeper has breached beyond the first adds DN_CIRCLE_STEP to the budget, and every DN_CIRCLE_LEVEL_EVERY of
-   them a level to every hero (the Siege's Avatar too). A computer keeper counts the circle its Heart is in as
-   breached. The first circle: as before; the ninth: budget x1.8, heroes +4 levels. */
-#define DN_CIRCLE_STEP 0.10
-#define DN_CIRCLE_LEVEL_EVERY 2
+   the raids and sieges. Each time Player or Keeper breaches a circle ... the difficulty increases"; 2026-12-16: "Power
+   increase for Raids and Sieges (spawns amount and level): The 3 first circles 10%, like normal. 4th circle 20% + 3
+   more heroes in the party (non tunnellers, dwarf, thief). 5th circle 25% + 4 ... 6th circle 30% + 5 ... 7th circle
+   35% + 6 ... 8th circle 40% + 7 ... 9th circle all heroes are Level 100 and come with + 10 more heroes"). Each
+   circle's step adds to the ones before it. The raid's budget (how many heroes it buys, how high a Siege's levels can
+   stay) grows by the circle's total, and every hero (the Siege's Avatar too) by a level for each
+   DN_CIRCLE_PCT_PER_LEVEL percent of it: the first three circles exactly as before (+1 level in the third). From the
+   fourth, each party (each group of a Siege) brings that many more heroes on top of what its budget buys
+   (dn_pick_extra: no Tunneller, Dwarf or Thief), at its followers' levels. In the ninth every hero is at level 100
+   and none is lowered to fit the budget. A computer keeper counts the circle its Heart is in as breached. */
+#define DN_CIRCLES 9
+#define DN_CIRCLE_PCT_PER_LEVEL 20
+#define DN_CIRCLE_TOP_LEVEL 100
+static const struct { int pct, extra; } dn_circle_rule[DN_CIRCLES + 1] = {
+    {0, 0},                                       /* (no circle) */
+    {0, 0}, {10, 0}, {20, 0},                     /* the first three: 10% a circle, as always */
+    {40, 3}, {65, 4}, {95, 5}, {130, 6}, {170, 7}, /* the 4th to the 8th: +20%, +25%, +30%, +35%, +40% */
+    {170, DN_CIRCLE_EXTRA_MAX},                   /* the ninth: every hero at DN_CIRCLE_TOP_LEVEL */
+};
 
 static int dn_circle(PlayerNumber plyr_idx)
 {
@@ -2560,6 +2602,8 @@ struct DnBudget {
     double power, curve, adjust, cap_mod, circle_mod, budget;
     int upper, median, cap;
     int circle, circle_levels;      /* the circle breached; the levels it adds to every hero */
+    int circle_extra;               /* the heroes it adds to every party (a Siege's group) */
+    int top_level;                  /* every hero at this level (the ninth circle; 0: none) */
     long sday;
     TbBool pair;
 };
@@ -2592,9 +2636,12 @@ static void dn_budget(PlayerNumber plyr_idx, struct DnBudget *b)
     if (b->curve > DN_CURVE_TOP)
         b->curve = DN_CURVE_TOP;
     b->adjust = dn_adjust(plyr_idx);
-    b->cap_mod = 1.0 + DN_CAP_STEP * (double)max(0, b->cap - DN_CAP_BASE);
-    b->circle_mod = 1.0 + DN_CIRCLE_STEP * (double)(b->circle - 1);
-    b->circle_levels = (b->circle - 1) / DN_CIRCLE_LEVEL_EVERY;
+    b->cap_mod = 1.0 + DN_CAP_STEP * (double)max(0, b->cap - world_rules_creature_cap());
+    b->circle = max(1, min(b->circle, DN_CIRCLES));
+    b->circle_mod = 1.0 + (double)dn_circle_rule[b->circle].pct / 100.0;
+    b->circle_levels = dn_circle_rule[b->circle].pct / DN_CIRCLE_PCT_PER_LEVEL;
+    b->circle_extra = min(dn_circle_rule[b->circle].extra, DN_CIRCLE_EXTRA_MAX);
+    b->top_level = (b->circle >= DN_CIRCLES) ? min(DN_CIRCLE_TOP_LEVEL, DN_LEVEL_CAP) : 0;
     double budget = b->power * b->curve * b->adjust * b->cap_mod * b->circle_mod;
     /* endless (2026-11-27): the Pentagram. Thin the Ranks: raids sized from 95/90/85% of the army; Vigil: 25% smaller
        while the caretaker keeps the dungeon */
@@ -2795,9 +2842,12 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
         dn_make_pool(tier, biome, sday, &pool);
         /* the party: as big as its share of what is left of the budget buys (2 to 6 heroes), a size smaller now and
            then for variety; its heroes and levels as the army's (dn_party_levels) */
-        int levels[6];
-        ThingModel models[6];
+        int levels[DN_PARTY_MAX];
+        ThingModel models[DN_PARTY_MAX];
         dn_party_levels(&rng, 6, upper, median, sday, bud.circle_levels, levels);
+        if (bud.top_level > 0)
+            for (int k = 0; k < 6; k++)
+                levels[k] = bud.top_level; /* (the ninth circle) */
         models[0] = dn_model("TUNNELLER");
         for (int k = 1; k < 6; k++)
             models[k] = dn_pick_follower(&rng, &pool);
@@ -2809,7 +2859,10 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
             cost = dn_party_cost(--n, models, levels);
         if ((n > 2) && (dn_rand(&rng, 4) == 0))
             cost = dn_party_cost(--n, models, levels);
-        if ((cost > left) && (s == 0))
+        if ((cost > left) && (s == 0) && (bud.top_level > 0))
+        {
+            /* (the ninth circle: the first party comes at level 100 all the same) */
+        } else if ((cost > left) && (s == 0))
         {
             /* the first party always comes (a raid is never nothing): weaker until it fits, or all at level 1 */
             TbBool lowered = true;
@@ -2828,6 +2881,11 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
             break; /* the budget is spent */
         spent += cost;
         parties++;
+        /* the circle's extra heroes, on top of what the budget bought (2026-12-16) */
+        for (int k = 0; k < bud.circle_extra; k++)
+            models[n + k] = dn_pick_extra(&rng, &pool);
+        dn_extra_levels(n, bud.circle_extra, levels);
+        n += bud.circle_extra;
         if (s >= 2)
         {
             /* a third party comes later, from another side (the user, 2026-11-18: "Especially when 3 at a time start
@@ -2854,7 +2912,7 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
         const int landing_chunks = world_load_chunks_landing(sx, sy);
         if (landing_chunks > 0)
             SYNCLOG("World: day %ld raid %d: the chunk of landing %d loaded, the ones round it follow", day, idx + 1, s + 1);
-        char desc[200];
+        char desc[320];
         const int made = dn_land_party(plyr_idx, sx, sy, n, models, levels, &rng, desc, sizeof(desc));
         if (made == 0)
             continue;
@@ -2867,11 +2925,11 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
             " %s: %s (power %.0f)", day, idx + 1, s + 1, made, (int)sx, (int)sy, dist, wg_biome_name(biome), desc, cost);
     }
     SYNCLOG("World: day %ld raid %d on player %d: army %.0f (%d creatures; levels: middle %d, upper quarter %d, best %d)%s;"
-        " the dungeon's day %ld: curve %.2f x adjustment %.2f x creature cap %d: %.2f x circle %d: %.2f (+%d levels)"
-        " = budget %.0f%s; %d parties, power %.0f",
+        " the dungeon's day %ld: curve %.2f x adjustment %.2f x creature cap %d: %.2f x circle %d: %.2f (+%d levels, +%d"
+        " heroes a party%s) = budget %.0f%s; %d parties, power %.0f",
         day, idx + 1, (int)plyr_idx, army.power, army.count, army.median, army.upper, army.best,
         pair ? ", measured with its party partner's" : "", sday, curve, adjust, bud.cap, bud.cap_mod, bud.circle,
-        bud.circle_mod, bud.circle_levels, budget,
+        bud.circle_mod, bud.circle_levels, bud.circle_extra, (bud.top_level > 0) ? ", every hero at level 100" : "", budget,
         capped ? " (capped: at most 25% more than the last raid)" : "", parties, spent);
     if (made_all == 0)
     {
@@ -3217,8 +3275,8 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
         return;
     }
     int size[DN_SIEGE_GROUPS_MAX], start[DN_SIEGE_GROUPS_MAX], fill[DN_SIEGE_GROUPS_MAX], biome[DN_SIEGE_GROUPS_MAX];
-    ThingModel models[DN_SIEGE_MAX];
-    int levels[DN_SIEGE_MAX];
+    ThingModel models[DN_SIEGE_ALL];
+    int levels[DN_SIEGE_ALL];
     for (int g = 0, at = 0; g < groups; g++)
     {
         size[g] = total / groups + ((g < total % groups) ? 1 : 0);
@@ -3270,7 +3328,10 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
     }
     /* the Avatar at the army's upper-quarter level, never lowered to fit (DN_SIEGE_BUDGET) */
     const ThingModel avatar = dn_model("AVATAR");
-    const int avatar_level = max(1, min(bud.upper + bud.circle_levels, DN_LEVEL_CAP));
+    const int avatar_level = (bud.top_level > 0) ? bud.top_level : max(1, min(bud.upper + bud.circle_levels, DN_LEVEL_CAP));
+    if (bud.top_level > 0)
+        for (int k = 0; k < total; k++)
+            levels[k] = bud.top_level; /* (the ninth circle: every hero) */
     int avk = -1;
     for (int k = 0; (k < total) && (avk < 0); k++)
     {
@@ -3286,7 +3347,7 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
     const double sbudget = bud.budget * DN_SIEGE_BUDGET;
     double cost = world_threat_band_power(total, models, levels);
     int lowered = 0;
-    while (cost > sbudget)
+    while ((cost > sbudget) && (bud.top_level == 0)) /* (the ninth circle's heroes stay at level 100) */
     {
         int bi = -1;
         double bp = 0.0;
@@ -3306,6 +3367,34 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
         levels[bi]--;
         lowered++;
         cost = world_threat_band_power(total, models, levels);
+    }
+    /* the circle's extra heroes (2026-12-16): each group brings bud.circle_extra more, on top of the budget, at its
+       followers' levels */
+    const int base_total = total;
+    if (bud.circle_extra > 0)
+    {
+        ThingModel xm[DN_SIEGE_ALL];
+        int xl[DN_SIEGE_ALL];
+        int at = 0;
+        for (int g = 0; g < groups; g++)
+        {
+            struct DnPool pool;
+            dn_make_pool(tier, biome[g], bud.sday, &pool);
+            const int s0 = at;
+            for (int k = 0; k < size[g]; k++, at++)
+            {
+                xm[at] = models[start[g] + k];
+                xl[at] = levels[start[g] + k];
+            }
+            for (int k = 0; k < bud.circle_extra; k++)
+                xm[at++] = dn_pick_extra(&rng, &pool);
+            dn_extra_levels(size[g], bud.circle_extra, &xl[s0]);
+            start[g] = s0;
+            size[g] += bud.circle_extra;
+        }
+        memcpy(models, xm, sizeof(models[0]) * (size_t)at);
+        memcpy(levels, xl, sizeof(levels[0]) * (size_t)at);
+        total = at;
     }
     /* (test switch KFX_WORLD_SIEGELEVEL=n: every hero of the Siege at level n, whatever the budget) */
     if ((getenv("KFX_WORLD_SIEGELEVEL") != NULL) && (atoi(getenv("KFX_WORLD_SIEGELEVEL")) > 0))
@@ -3345,13 +3434,15 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
             " slabs from the heart, %s: %s", day, (int)plyr_idx, g + 1, groups, made, (int)gx[g], (int)gy[g], dist,
             wg_biome_name(biome[g]), desc);
     }
+    SYNCLOG("World: day %ld: the Siege on player %d: circle %d: %d more heroes a group%s (%d with them)", day, (int)plyr_idx,
+        bud.circle, bud.circle_extra, (bud.top_level > 0) ? ", every hero at level 100" : "", total);
     SYNCLOG("World: day %ld: the Siege on player %d: creature cap %d, %d heroes in %d groups (%d landings), %d landed; army"
         " %.0f (%d creatures; levels: middle %d, upper quarter %d)%s; the dungeon's day %ld: budget %.0f (a raid's %.0f:"
         " curve %.2f x adjustment %.2f x creature cap %.2f x circle %d: %.2f, +%d levels; x %.1f for a Siege); the Siege %.0f, measured as an army%s (%d"
-        " levels taken off to fit; the Avatar at level %d)", day, (int)plyr_idx, cap, total, groups, landings, made_all,
+        " levels taken off to fit; the Avatar at level %d)", day, (int)plyr_idx, cap, base_total, groups, landings, made_all,
         bud.army.power, bud.army.count, bud.army.median, bud.army.upper, bud.pair ? ", measured with its party partner's" : "",
         bud.sday, sbudget, bud.budget, bud.curve, bud.adjust, bud.cap_mod, bud.circle, bud.circle_mod, bud.circle_levels, DN_SIEGE_BUDGET, cost,
-        (cost > sbudget) ? ", over it: every hero but the Avatar at level 1" : "", lowered, avatar_level);
+        ((cost > sbudget) && (bud.top_level == 0)) ? ", over it: every hero but the Avatar at level 1" : "", lowered, avatar_level);
     server_admin_log("world", "The Siege on player %d: %d heroes", (int)plyr_idx, made_all);
     if (made_all == 0)
         return;

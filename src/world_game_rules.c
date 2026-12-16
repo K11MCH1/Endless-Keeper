@@ -17,6 +17,8 @@
  *       (game.world_game_rules) so a joined game's dial and windows follow the server's days.
  *     - The rules are for human keepers: enemy keepers' rooms and spells, gold, hunger and XP stay Endless Keeper's.
  *     - Every field's 0 is Endless Keeper's own rule. Test switches (KFX_WORLD_*) still win over a world's rule.
+ *     - The creature cap and its portals' (2026-12-16) are for every keeper, enemy keepers too: two numbers typed on
+ *       the Creatures tab, 1 to 999 and 0 to 999.
  */
 /******************************************************************************/
 #include "pre_inc.h"
@@ -245,6 +247,53 @@ int world_game_rules_risen_cap_in(const struct WorldGameRules *r, int kind)
     return (cap < 0) ? 0 : (cap > WGR_RISEN_MAX) ? WGR_RISEN_MAX : cap;
 }
 
+/* The number rules (2026-12-16): typed in a box, kept as steps from their defaults */
+static const struct {
+    int def, min;
+    const char *label, *tip;
+} wgr_numbers[WGR_NUMBERS] = {
+    {WGR_CAP_DEFAULT, WGR_CAP_MIN, "Creature Cap",
+        "How many creatures each keeper can have with one Portal, enemy keepers too. Imps don't count. 1 to 999."},
+    {WGR_PER_PORTAL_DEFAULT, 0, "Creatures per Portal",
+        "How much the creature cap grows for each Portal a keeper owns after the first. The cap stops at 999."},
+};
+
+int world_game_rules_number_default(int which)
+{
+    return ((which < 0) || (which >= WGR_NUMBERS)) ? 0 : wgr_numbers[which].def;
+}
+
+int world_game_rules_number_min(int which)
+{
+    return ((which < 0) || (which >= WGR_NUMBERS)) ? 0 : wgr_numbers[which].min;
+}
+
+const char *world_game_rules_number_label(int which)
+{
+    return ((which < 0) || (which >= WGR_NUMBERS)) ? "" : wgr_numbers[which].label;
+}
+
+const char *world_game_rules_number_tip(int which)
+{
+    return ((which < 0) || (which >= WGR_NUMBERS)) ? "" : wgr_numbers[which].tip;
+}
+
+int world_game_rules_number_in(const struct WorldGameRules *r, int which)
+{
+    if ((which < 0) || (which >= WGR_NUMBERS))
+        return 0;
+    const int n = wgr_numbers[which].def + ((r != NULL) ? (int)r->number[which] : 0);
+    return (n < wgr_numbers[which].min) ? wgr_numbers[which].min : (n > WGR_CAP_MAX) ? WGR_CAP_MAX : n;
+}
+
+void world_game_rules_set_number(struct WorldGameRules *r, int which, int n)
+{
+    if ((r == NULL) || (which < 0) || (which >= WGR_NUMBERS))
+        return;
+    n = (n < wgr_numbers[which].min) ? wgr_numbers[which].min : (n > WGR_CAP_MAX) ? WGR_CAP_MAX : n;
+    r->number[which] = (int16_t)(n - wgr_numbers[which].def);
+}
+
 TbBool world_game_rules_is_default(const struct WorldGameRules *r)
 {
     static const struct WorldGameRules zero;
@@ -330,6 +379,8 @@ static void wgr_log(const struct WorldGameRules *r)
     SYNCLOG("World rules: %s", line);
     SYNCLOG("World rules: risen limits %d/%d/%d (-1: none)", world_game_rules_risen_cap_in(r, 0),
         world_game_rules_risen_cap_in(r, 1), world_game_rules_risen_cap_in(r, 2));
+    SYNCLOG("World rules: creature cap %d, %d more for each portal after the first (at most %d)",
+        world_game_rules_number_in(r, WgrN_CreatureCap), world_game_rules_number_in(r, WgrN_PerPortal), WGR_CAP_MAX);
     for (int k = 0; k < WGR_ITEMS_USED; k++)
     {
         if (r->item[k] == 0)
@@ -535,6 +586,22 @@ long world_rules_train_xp(PlayerNumber plyr_idx, long xp)
 int world_rules_risen_cap(int kind)
 {
     return world_game_rules_risen_cap_in(wgr(), kind);
+}
+
+int world_rules_creature_cap(void)
+{
+    return world_game_rules_number_in(wgr(), WgrN_CreatureCap);
+}
+
+int world_rules_creatures_per_portal(void)
+{
+    return world_game_rules_number_in(wgr(), WgrN_PerPortal);
+}
+
+int world_rules_creature_cap_with(int portals)
+{
+    const long n = (long)world_rules_creature_cap() + (long)world_rules_creatures_per_portal() * (long)max(portals - 1, 0);
+    return (int)min(n, (long)WGR_CAP_MAX);
 }
 
 TbBool world_rules_item_on(int k)

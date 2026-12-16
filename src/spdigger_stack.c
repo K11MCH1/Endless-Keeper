@@ -38,6 +38,8 @@
 #include "config_terrain.h"
 #include "thing_corpses.h"
 #include "thing_navigate.h"
+#include "ariadne.h"
+#include "ariadne_regions.h"
 #include "thing_stats.h"
 #include "thing_physics.h"
 #include "thing_objects.h"
@@ -74,6 +76,103 @@ static long const dig_pos[] = {0, -1, 1};
 static long r_stackpos;
 static struct DiggerStack reinforce_stack[DIGGER_TASK_MAX_COUNT];
 
+/* Endless worlds (2026-12-16): a job no Imp of the keeper can walk to stays off the Imps' job list. The list holds 64
+ * jobs, built again from the same search every 128 turns, and wall reinforcing gets in only while it holds fewer than
+ * 32. In a big world the keeper's land that rock has cut off (an old dungeon, a Cave-In, far dig marks) gave jobs that
+ * kept those places for good: Imps stood idle beside unreinforced walls (1,237 such walls, all out of reach, in a
+ * 9,553-slab dungeon). A job counts when its slab, or a slab beside it, is in the navigation's connected area of one
+ * of the keeper's Imps on the map; with no Imp on the map every job counts (as before). Normal levels: no change.
+ * The walls for the reinforce list are found nearest first (the ground joined to the Heart, then the cut-off ground):
+ * after IMP_REACH_WALL_MISSES walls out of reach the list takes no more walls that time (the 1,237 walls' checks
+ * doubled the list's building time, 2 ms to 4 ms). */
+#define IMP_REACH_AREAS 8
+#define IMP_REACH_WALL_MISSES 256
+static long imp_reach_tri[IMP_REACH_AREAS];   /* a triangle in each connected area holding the keeper's Imps */
+static int imp_reach_areas;
+static PlayerNumber imp_reach_owner = -1;     /* the keeper whose job list is being built (-1: no check) */
+static int imp_reach_wall_misses;             /* walls out of reach met by this list's building */
+
+static void imp_reach_begin(const struct Dungeon *dungeon)
+{
+    imp_reach_areas = 0;
+    imp_reach_owner = -1;
+    imp_reach_wall_misses = 0;
+    if (!world_paged)
+        return;
+    long k = 0;
+    for (long i = dungeon->digger_list_start; i > 0; )
+    {
+        struct Thing *thing = thing_get(i);
+        if (thing_is_invalid(thing))
+            break;
+        struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if (creature_control_invalid(cctrl))
+            break;
+        i = cctrl->players_next_creature_idx;
+        if (++k > CREATURES_COUNT)
+            break;
+        if (thing_is_picked_up(thing))
+            continue;
+        const long tri = navigation_point_triangle(&thing->mappos);
+        if (tri < 0)
+            continue;
+        TbBool known = false;
+        for (int a = 0; (a < imp_reach_areas) && !known; a++)
+            known = regions_connected(imp_reach_tri[a], tri);
+        if (!known && (imp_reach_areas < IMP_REACH_AREAS))
+            imp_reach_tri[imp_reach_areas++] = tri;
+    }
+    if (imp_reach_areas > 0)
+        imp_reach_owner = dungeon->owner;
+}
+
+static void imp_reach_end(void)
+{
+    imp_reach_owner = -1;
+}
+
+/** Whether one of the keeper's Imps can walk to the job at the subtile, or (around_only, for a wall) to a slab beside
+ *  it (see imp_reach_begin). */
+static TbBool imp_reach_ok(PlayerNumber owner, SubtlCodedCoords stl_num, TbBool around_only)
+{
+    if ((imp_reach_owner < 0) || (imp_reach_owner != owner))
+        return true;
+    const MapSlabCoord slb_x = subtile_slab(stl_num_decode_x(stl_num));
+    const MapSlabCoord slb_y = subtile_slab(stl_num_decode_y(stl_num));
+    for (int n = (around_only ? 0 : -1); n < SMALL_AROUND_LENGTH; n++)
+    {
+        const MapSlabCoord x = slb_x + ((n < 0) ? 0 : small_around[n].delta_x);
+        const MapSlabCoord y = slb_y + ((n < 0) ? 0 : small_around[n].delta_y);
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(x));
+        pos.y.val = subtile_coord_center(slab_subtile_center(y));
+        pos.z.val = 0;
+        const long tri = navigation_point_triangle(&pos);
+        if (tri < 0)
+            continue;
+        for (int a = 0; a < imp_reach_areas; a++)
+        {
+            if (regions_connected(imp_reach_tri[a], tri))
+                return true;
+        }
+    }
+    return false;
+}
+
+/** For the reinforce list: whether the keeper's Imps can walk beside the wall; none more once the list's building
+ *  has met IMP_REACH_WALL_MISSES walls out of reach. */
+static TbBool imp_reach_wall_ok(PlayerNumber owner, SubtlCodedCoords stl_num)
+{
+    if ((imp_reach_owner < 0) || (imp_reach_owner != owner))
+        return true;
+    if (imp_reach_wall_misses >= IMP_REACH_WALL_MISSES)
+        return false;
+    if (imp_reach_ok(owner, stl_num, true))
+        return true;
+    imp_reach_wall_misses++;
+    return false;
+}
+
 /******************************************************************************/
 /**
  * Returns if given digger needs to have its task revised due to recent digger tasks list update.
@@ -106,6 +205,8 @@ TbBool add_to_dungeon_imp_stack_using_pos(SubtlCodedCoords stl_num, SpDiggerTask
         return false;
     if (!world_keeper_ai_imp_job_ok(dungeon->owner, stl_num_decode_x(stl_num), stl_num_decode_y(stl_num), task_type))
         return true; /* endless: an enemy keeper's Imps take no job beside a foe (world_keeper_ai.c); the list goes on */
+    if (!imp_reach_ok(dungeon->owner, stl_num, (task_type == DigTsk_ReinforceWall) || (task_type == DigTsk_DigOrMine)))
+        return true; /* endless: nor one none of the keeper's Imps can walk to (imp_reach_begin); the list goes on */
     dstack = &dungeon->digger_stack[dungeon->digger_stack_length];
     dungeon->digger_stack_length++;
     dstack->stl_num = stl_num;
@@ -1474,6 +1575,7 @@ long add_to_reinforce_stack_if_need_to(long slb_x, long slb_y, struct Dungeon *d
           && subtile_revealed(slab_subtile_center(slb_x), slab_subtile_center(slb_y), dungeon->owner)
           && slab_by_players_land(dungeon->owner, slb_x, slb_y)
           && find_in_imp_stack_using_pos(stl_num, DigTsk_ReinforceWall, reinforce_stack, r_stackpos) < 0
+          && imp_reach_wall_ok(dungeon->owner, stl_num) /* endless: walls the keeper's Imps can walk beside (imp_reach_begin) */
           )
         {
             add_to_reinforce_stack(slb_x, slb_y, DigTsk_ReinforceWall);
@@ -3267,6 +3369,7 @@ static TbBool imp_stack_update__impl(struct Thing *creatng)
     imp_stack_updating = true;
     slbopt_owned_ok = false;
     const TbBool r = imp_stack_update__impl2(creatng);
+    imp_reach_end();
     imp_stack_updating = false;
     slbopt_owned_ok = false;
     return r;
@@ -3285,6 +3388,7 @@ static TbBool imp_stack_update__impl2(struct Thing *creatng)
         WARNLOG("Played %d has no dungeon",(int)creatng->owner);
         return false;
     }
+    imp_reach_begin(dungeon); /* endless: the jobs the keeper's Imps can walk to */
     { KFX_C_ZONE_BEGIN(z_st2, "Imp stack: add_unsaved_unconscious_creature_to_imp_stack"); add_unsaved_unconscious_creature_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT*5/8); KFX_C_ZONE_END(z_st2); }
     { KFX_C_ZONE_BEGIN(z_st3, "Imp stack: add_unclaimed_unconscious_bodies_to_imp_stack"); add_unclaimed_unconscious_bodies_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/4 - 1); KFX_C_ZONE_END(z_st3); }
     { KFX_C_ZONE_BEGIN(z_st4, "Imp stack: add_unclaimed_dead_bodies_to_imp_stack"); add_unclaimed_dead_bodies_to_imp_stack(dungeon, DIGGER_TASK_MAX_COUNT/4 - 1); KFX_C_ZONE_END(z_st4); }

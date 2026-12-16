@@ -47,6 +47,7 @@
 #include "gui_msgs.h"
 #include "world_stream.h"
 #include "world_workshop.h"
+#include "player_utils.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1396,6 +1397,20 @@ long computer_check_for_expand_room(struct Computer2 *comp, struct ComputerCheck
     return CTaskRet_Unk0;
 }
 
+/* (rule test "assistimp": how often the computer would have switched off a human keeper's Imprison) */
+static unsigned long prison_kept_on;
+
+unsigned long computer_prison_tendency_kept(void)
+{
+    return prison_kept_on;
+}
+
+/** A human's keeper played by the computer for now: Computer Assist, or a caretaker while a joiner is away. */
+TbBool computer_plays_for_human(const struct PlayerInfo *player)
+{
+    return ((player->allocflags & PlaF_CompCtrl) == 0) || player_is_placeholder(player);
+}
+
 long computer_check_prison_tendency(struct Computer2* comp, struct ComputerCheck* check)
 {
     SYNCDBG(8, "Starting");
@@ -1451,6 +1466,15 @@ long computer_check_prison_tendency(struct Computer2* comp, struct ComputerCheck
         if ((dungeon->creature_tendencies & CrTend_Imprison) == 0)
         {
             SYNCDBG(8, "Prison tendency already disabled");
+            return CTaskRet_Unk1;
+        }
+        /* (2026-12-17, the user: "Make it so that Computer Assists do not disable Imprison and Flee Automation if they
+           are enabled"; a player's report: the assist switched Imprison off though it was on in the Options) a human's
+           keeper keeps its Imprison: the computer may switch it on, never off */
+        if (computer_plays_for_human(player))
+        {
+            prison_kept_on++;
+            SYNCDBG(8, "Player %d is a human's keeper: its Imprison stays on", (int)player->id_number);
             return CTaskRet_Unk1;
         }
         if (status != 2)

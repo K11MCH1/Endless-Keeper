@@ -25,9 +25,14 @@
  *
  *     The creatures. While the Heart is on the move, every second each of the keeper's creatures (not fighting, held or
  *     carried) is kept at its own place of the escort: a slab of the Heart's way from three behind it to four ahead,
- *     a subtile across. After the move, until a Lair is built near it, the ones with nothing to do are called back. Once a Heart has moved, rooms more than 40 slabs from it are not taken by its creatures
- *     (find_first_valid_position_for_thing_anywhere_in_room asks world_migrate_room_too_far), so they stay by it and
- *     use the old rooms only where they are near (the user, 2026-11-19: "Kept, used only if near").
+ *     a subtile across. After the move, until a Lair is built near it, the ones with nothing to do are called back. Once a Heart has moved, its creatures take a room only when it
+ *     is the new home's: within 40 slabs of the Heart and nearer the Heart than the home it last left
+ *     (find_first_valid_position_for_thing_anywhere_in_room asks world_migrate_room_too_far). The user, 2026-11-19:
+ *     "Kept, used only if near"; 2026-12-16: a move of less than 40 slabs left every old room near, and the creatures
+ *     went back to them ("there has to be a better way to handle the escorts staying at the new dungeon"): each room
+ *     belongs to the nearer home now, whatever the distance. A lair in an old room is given up (the creature makes a
+ *     new one in a Lair of the new home, or waits by the Heart till there is one), so the new home needs no Lair of
+ *     its own to be chosen: only a Portal within 20 slabs (its main Portal from then on).
  *
  * Test hook: KFX_WORLD_MIGRATETEST=turn: at that turn this machine's keeper (on a server: the first joined keeper)
  *     gets a 5x5 of its claimed floor 14 slabs east of its Heart, joined to the dungeon by a claimed corridor, and
@@ -114,6 +119,13 @@ extern "C" {
 #define WM_PATH_MAX 8192
 
 #define wm game.world_migration
+
+/* The home the Heart last left for good (world slabs; meaningful with wm[p].moved): rooms nearer it than the Heart are
+   the old dungeon's (the user, 2026-12-16). Set when a carry arrives; a carry called off back home keeps the one before.
+   Only the world's machine runs the creatures, so it lives here, not in struct Game; saved in MIG1's eighth number as
+   its offset from the old home's middle (a save from before it has 0 there: the old home is the one left). */
+static int32_t wm_left_x[PLAYERS_MAX], wm_left_y[PLAYERS_MAX];
+static unsigned long wm_old_refusals; /* (rule test "migrate": the old rooms a creature would have taken) */
 
 static TbBool simulating(void)
 {
@@ -204,20 +216,17 @@ static struct Room *wm_room_near(PlayerNumber p, MapSlabCoord cx, MapSlabCoord c
 }
 
 /** The rooms the new home lacks near it (the user, 2026-11-28: "The Soul Container can only be placed if a Portal and
- *  Lair is within a 20 slabs radius"): NULL when it has both, else what is missing. */
+ *  Lair is within a 20 slabs radius"; 2026-12-16: the Lair no more, the creatures wait by the Heart till the new home
+ *  has one): NULL when it has a Portal, else what is missing. */
 static const char *wm_home_lacks(PlayerNumber p, MapSlabCoord cx, MapSlabCoord cy)
 {
-    const TbBool portal = !room_is_invalid(wm_room_near(p, cx, cy, RoRoF_CrPoolSpawn));
-    const TbBool lair = !room_is_invalid(wm_room_near(p, cx, cy, RoRoF_LairStorage));
-    if (portal && lair)
-        return NULL;
-    return (!portal && !lair) ? "a Portal and a Lair" : (!portal ? "a Portal" : "a Lair");
+    return room_is_invalid(wm_room_near(p, cx, cy, RoRoF_CrPoolSpawn)) ? "a Portal" : NULL;
 }
 
 static void wm_lacks_text(char *buf, size_t size, const char *lacks)
 {
-    snprintf(buf, size, "The Soul Container needs a Portal and a Lair of yours within %d slabs of its new home (missing: %s).",
-        WORLD_MIGRATE_NEED_REACH, lacks);
+    (void)lacks;
+    snprintf(buf, size, "The Soul Container needs a Portal of yours within %d slabs of its new home.", WORLD_MIGRATE_NEED_REACH);
 }
 
 /** Can the Heart be carried over this slab? */
@@ -880,6 +889,63 @@ void world_migrate_packet(PlayerNumber p, int what, MapSubtlCoord stl_x, MapSubt
 /******************************************************************************/
 /* Every turn (the simulating machine) */
 
+/** Is a room of the old dungeon's: after a move, nearer the home the Heart last left than the Heart? (Its middle: a
+ *  room on the halfway line is the new home's.) */
+static TbBool wm_room_old(PlayerNumber p, const struct Thing *heart, const struct Room *room)
+{
+    if (!wm[p].moved)
+        return false;
+    int64_t rx, ry, hx, hy;
+    world_slab_to_world(subtile_slab(room->central_stl_x), subtile_slab(room->central_stl_y), &rx, &ry);
+    world_slab_to_world(subtile_slab(heart->mappos.x.stl.num), subtile_slab(heart->mappos.y.stl.num), &hx, &hy);
+    const int64_t ax = rx - hx, ay = ry - hy, bx = rx - (int64_t)wm_left_x[p], by = ry - (int64_t)wm_left_y[p];
+    return (bx * bx + by * by) < (ax * ax + ay * ay);
+}
+
+/** Not the new home's room: more than WORLD_MIGRATE_ROOM_REACH slabs from the Heart, or the old dungeon's. */
+static TbBool wm_room_far(PlayerNumber p, const struct Thing *heart, const struct Room *room)
+{
+    const long dx = labs((long)room->central_stl_x - (long)heart->mappos.x.stl.num);
+    const long dy = labs((long)room->central_stl_y - (long)heart->mappos.y.stl.num);
+    if (max(dx, dy) > WORLD_MIGRATE_ROOM_REACH * STL_PER_SLB)
+        return true;
+    return wm_room_old(p, heart, room);
+}
+
+/** The new home's Lair nearest the Heart (with room for a creature of lair size `need`, 0: any); INVALID_ROOM: none. */
+static struct Room *wm_lair_home(PlayerNumber p, const struct Thing *heart, long need)
+{
+    const struct Dungeon *dungeon = get_players_num_dungeon(p);
+    if (dungeon_invalid(dungeon))
+        return INVALID_ROOM;
+    struct Room *best = INVALID_ROOM;
+    long best_d = LONG_MAX;
+    for (RoomKind rkind = 0; rkind < game.conf.slab_conf.room_types_count; rkind++)
+    {
+        if (!room_role_matches(rkind, RoRoF_LairStorage))
+            continue;
+        long i = dungeon->room_list_start[rkind];
+        unsigned long guard = 0;
+        while ((i != 0) && (guard++ < ROOMS_COUNT))
+        {
+            struct Room *room = room_get(i);
+            if (room_is_invalid(room))
+                break;
+            i = room->next_of_owner;
+            if (wm_room_far(p, heart, room) || ((long)room->total_capacity - (long)room->used_capacity < need))
+                continue;
+            const long dx = (long)room->central_stl_x - (long)heart->mappos.x.stl.num;
+            const long dy = (long)room->central_stl_y - (long)heart->mappos.y.stl.num;
+            if (dx * dx + dy * dy < best_d)
+            {
+                best = room;
+                best_d = dx * dx + dy * dy;
+            }
+        }
+    }
+    return best;
+}
+
 /** Has the keeper a Lair within reach of its Heart (its creatures' new rooms are being built)? */
 static TbBool wm_lair_near(PlayerNumber p, const struct Thing *heart)
 {
@@ -898,13 +964,47 @@ static TbBool wm_lair_near(PlayerNumber p, const struct Thing *heart)
             if (room_is_invalid(room))
                 break;
             i = room->next_of_owner;
-            const long dx = labs((long)room->central_stl_x - (long)heart->mappos.x.stl.num);
-            const long dy = labs((long)room->central_stl_y - (long)heart->mappos.y.stl.num);
-            if (max(dx, dy) <= WORLD_MIGRATE_ROOM_REACH * STL_PER_SLB)
+            if (!wm_room_far(p, heart, room))
                 return true;
         }
     }
     return false;
+}
+
+/** A lair in an old room is given up (the user, 2026-12-16: the escorts stay at the new home): the creature makes a
+ *  new one in a Lair of the new home, or waits by the Heart till there is one. One on its way to it or asleep in it is
+ *  stopped first. The number given up. */
+static int wm_far_lairs(PlayerNumber p, const struct Thing *heart)
+{
+    const struct Dungeon *dungeon = get_players_num_dungeon(p);
+    if (dungeon_invalid(dungeon) || !wm[p].moved)
+        return 0;
+    int dropped = 0;
+    long i = dungeon->creatr_list_start;
+    unsigned long guard = 0;
+    while ((i != 0) && (guard++ < CREATURES_COUNT))
+    {
+        struct Thing *thing = thing_get(i);
+        struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if (creature_control_invalid(cctrl))
+            break;
+        i = cctrl->players_next_creature_idx;
+        if ((cctrl->lair_room_id <= 0) || thing_is_creature_digger(thing) || (thing->alloc_flags & TAlF_IsControlled))
+            continue;
+        const struct Room *lair = room_get(cctrl->lair_room_id);
+        if (!room_exists(lair) || !wm_room_far(p, heart, lair))
+            continue;
+        const CrtrStateId st = get_creature_state_besides_interruptions(thing);
+        const TbBool at_lair = creature_is_sleeping(thing) || (st == CrSt_CreatureGoingHomeToSleep) || (st == CrSt_CreatureSleep) ||
+            (st == CrSt_CreatureAtNewLair) || (st == CrSt_CreatureChangeLair) || (st == CrSt_CreatureAtChangedLair);
+        if (at_lair)
+            cleanup_current_thing_state(thing);
+        remove_creature_lair(thing);
+        if (at_lair)
+            set_start_state(thing);
+        dropped++;
+    }
+    return dropped;
 }
 
 /** A creature with nothing to do (standing about, or wandering off with nothing to do at the end of it). */
@@ -1006,17 +1106,24 @@ static void wm_follow(PlayerNumber p, const struct Thing *heart)
 #define WM_ESCORT_SLABS 14   /* creatures this near the Soul Container when it is set down were its escort */
 
 /** The Heart is in its new home (the user, 2026-11-28): the Portal near it is the main entrance and exit from now on,
- *  and the creatures that followed and guarded it make their new lairs in the Lair near it (each walks to a free place
- *  there and its old lair goes; a creature for which the Lair has no room keeps its old one). */
+ *  and the creatures that followed and guarded it make their new lairs in the new home's Lair nearest it (each walks to
+ *  a free place there and its old lair goes). A lair in an old room is given up (2026-12-16): with no Lair of the new
+ *  home's, or no room in it, the creature waits by the Heart till there is one. */
 static void wm_new_home_rooms(PlayerNumber p, const struct Thing *heart, MapSlabCoord gx, MapSlabCoord gy)
 {
     struct Room *portal = wm_room_near(p, gx, gy, RoRoF_CrPoolSpawn);
     if (!room_is_invalid(portal))
         world_spawn_portal_set_main(p, portal);
-    struct Room *lair = wm_room_near(p, gx, gy, RoRoF_LairStorage);
+    struct Room *lair = wm_lair_home(p, heart, 0);
     const struct Dungeon *dungeon = get_players_num_dungeon(p);
     if (room_is_invalid(lair) || dungeon_invalid(dungeon))
+    {
+        const int dropped = wm_far_lairs(p, heart);
+        SYNCLOG("World: migration of player %d: the main portal is the one at subtile (%d,%d); no Lair of the new home's: "
+            "%d lairs in old rooms given up (their creatures wait by the Heart)", (int)p, room_is_invalid(portal) ? -1 :
+            (int)portal->central_stl_x, room_is_invalid(portal) ? -1 : (int)portal->central_stl_y, dropped);
         return;
+    }
     long room_left = (long)lair->total_capacity - (long)lair->used_capacity;
     int moved = 0, full = 0;
     long i = dungeon->creatr_list_start;
@@ -1035,6 +1142,12 @@ static void wm_new_home_rooms(PlayerNumber p, const struct Thing *heart, MapSlab
         const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
         if ((crconf->lair_size <= 0) || (cctrl->lair_room_id == lair->index))
             continue;
+        {
+            /* (a lair already in the new home stays) */
+            const struct Room *own = (cctrl->lair_room_id > 0) ? room_get(cctrl->lair_room_id) : INVALID_ROOM;
+            if (room_exists(own) && !wm_room_far(p, heart, own))
+                continue;
+        }
         if (crconf->lair_size > room_left)
         {
             full++;
@@ -1050,10 +1163,11 @@ static void wm_new_home_rooms(PlayerNumber p, const struct Thing *heart, MapSlab
         } else
             set_start_state(thing); /* (it finds a lair of its own later) */
     }
+    const int dropped = wm_far_lairs(p, heart);
     SYNCLOG("World: migration of player %d: the main portal is the one at subtile (%d,%d); %d of its escort make their lairs "
-        "in the Lair at subtile (%d,%d)%s", (int)p, room_is_invalid(portal) ? -1 : (int)portal->central_stl_x,
-        room_is_invalid(portal) ? -1 : (int)portal->central_stl_y, moved, (int)lair->central_stl_x, (int)lair->central_stl_y,
-        (full > 0) ? " (it is full for the others)" : "");
+        "in the Lair at subtile (%d,%d)%s; %d lairs in old rooms given up", (int)p, room_is_invalid(portal) ? -1 :
+        (int)portal->central_stl_x, room_is_invalid(portal) ? -1 : (int)portal->central_stl_y, moved, (int)lair->central_stl_x,
+        (int)lair->central_stl_y, (full > 0) ? " (it is full for the others)" : "", dropped);
 }
 
 static void wm_arrive(PlayerNumber p, struct Thing *heart, MapSlabCoord gx, MapSlabCoord gy)
@@ -1082,6 +1196,8 @@ static void wm_arrive(PlayerNumber p, struct Thing *heart, MapSlabCoord gx, MapS
         if (world_engine_slab(wm[p].from_x, wm[p].from_y, &ox, &oy))
             doused = wm_douse(ox, oy);
         wm[p].moved = 1;
+        wm_left_x[p] = wm[p].from_x; /* (the old dungeon's rooms: the ones nearer it than the Heart) */
+        wm_left_y[p] = wm[p].from_y;
         {
             /* set down as a room is placed: the camera's jump, when the keeper's camera is near the new home (its
                sounds: world_migrate_local_turn, on the keeper's own machine) */
@@ -1381,10 +1497,17 @@ void world_migrate_turn(void)
             wm_turn_one(p);
         else if (wm[p].moved && ((game.play_gameturn % 40) == ((p + 20) % 40)))
         {
-            /* moved, and no Lair near the new home yet: the idle creatures wait by the Heart */
+            /* moved, and no Lair near the new home yet: the idle creatures wait by the Heart; a lair in an old room
+               (one taken before the move, or a save's from before 2026-12-16) is given up */
             const struct Thing *heart = get_player_soul_container(p);
             if (thing_exists(heart) && !wm_lair_near(p, heart))
                 wm_gather(p, heart, true, WM_WAIT_SLABS * COORD_PER_SLB);
+            if (thing_exists(heart))
+            {
+                const int dropped = wm_far_lairs(p, heart);
+                if (dropped > 0)
+                    SYNCLOG("World: migration of player %d: %d lairs in old rooms given up", (int)p, dropped);
+            }
         }
     }
 }
@@ -1401,9 +1524,24 @@ TbBool world_migrate_room_too_far(const struct Thing *creatng, const struct Room
     const struct Thing *heart = get_player_soul_container(p);
     if (!thing_exists(heart))
         return false;
-    const long dx = labs((long)room->central_stl_x - (long)heart->mappos.x.stl.num);
-    const long dy = labs((long)room->central_stl_y - (long)heart->mappos.y.stl.num);
-    return (max(dx, dy) > WORLD_MIGRATE_ROOM_REACH * STL_PER_SLB);
+    if (!wm_room_far(p, heart, room))
+        return false;
+    if (wm_room_old(p, heart, room))
+        wm_old_refusals++;
+    return true;
+}
+
+unsigned long world_migrate_old_refusals(void)
+{
+    return wm_old_refusals;
+}
+
+TbBool world_migrate_room_old(const struct Room *room)
+{
+    if (!world_mode_active() || room_is_invalid(room) || !wm_player_ok(room->owner))
+        return false;
+    const struct Thing *heart = get_player_soul_container(room->owner);
+    return thing_exists(heart) && wm_room_old(room->owner, heart, room);
 }
 
 void world_migrate_local_turn(void)
@@ -1450,10 +1588,8 @@ TbBool world_migrate_quiet_room(PlayerNumber p, RoomKind rkind)
         if (room_is_invalid(room))
             break;
         i = room->next_of_owner;
-        const long dx = labs((long)room->central_stl_x - (long)heart->mappos.x.stl.num);
-        const long dy = labs((long)room->central_stl_y - (long)heart->mappos.y.stl.num);
-        if (max(dx, dy) <= WORLD_MIGRATE_ROOM_REACH * STL_PER_SLB)
-            return false; /* (one of them is near: a creature that can't get there is worth telling) */
+        if (!wm_room_far(p, heart, room))
+            return false; /* (one of them is the new home's: a creature that can't get there is worth telling) */
     }
     return true;
 }
@@ -1843,6 +1979,8 @@ static void wm_test_turn(void)
        north and south of it, each joined to it by a claimed slab */
     for (int s = -1; s <= 1; s += 2)
     {
+        if ((s < 0) && (getenv("KFX_WORLD_MIGRATENOLAIR") != NULL))
+            continue; /* (2026-12-16: the new home needs no Lair; its creatures wait by the Heart till it has one) */
         for (int j = 3; j <= 6; j++)
             for (int i = -1; i <= 1; i++)
                 if ((j > 3) || (i == 0))
@@ -1937,8 +2075,11 @@ void world_migrate_save(uint8_t *buf)
     {
         if ((wm[p].state == WMig_None) && !wm[p].moved)
             continue;
+        /* (the eighth: the home last left, as its offset from the old home's middle, two 16-bit halves) */
+        const int32_t lx = wm[p].moved ? max(-32768, min(32767, wm_left_x[p] - wm[p].from_x)) : 0;
+        const int32_t ly = wm[p].moved ? max(-32768, min(32767, wm_left_y[p] - wm[p].from_y)) : 0;
         const int32_t v[8] = {(int32_t)p, (int32_t)wm[p].state | ((int32_t)wm[p].moved << 8), wm[p].to_x, wm[p].to_y,
-            wm[p].from_x, wm[p].from_y, wm[p].from_z, 0};
+            wm[p].from_x, wm[p].from_y, wm[p].from_z, (int32_t)(((uint32_t)(uint16_t)ly << 16) | (uint32_t)(uint16_t)lx)};
         memcpy(at, v, sizeof(v));
         at += sizeof(v);
         n++;
@@ -1971,6 +2112,8 @@ TbBool world_migrate_load(const uint8_t *buf, size_t len)
         m->from_x = v[4];
         m->from_y = v[5];
         m->from_z = v[6];
+        wm_left_x[v[0]] = m->from_x + (int32_t)(int16_t)(uint16_t)((uint32_t)v[7] & 0xFFFF);
+        wm_left_y[v[0]] = m->from_y + (int32_t)(int16_t)(uint16_t)(((uint32_t)v[7] >> 16) & 0xFFFF);
     }
     return true;
 }
@@ -1978,6 +2121,8 @@ TbBool world_migrate_load(const uint8_t *buf, size_t len)
 void world_migrate_reset(void)
 {
     memset(wm, 0, sizeof(wm));
+    memset(wm_left_x, 0, sizeof(wm_left_x));
+    memset(wm_left_y, 0, sizeof(wm_left_y));
     memset(wm_hop, 0, sizeof(wm_hop));
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         wm_path_clear(p);

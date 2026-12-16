@@ -10,6 +10,14 @@
  *     room, digs nothing (the player's own dig marks wait for them), attacks nobody and casts nothing, and the
  *     dungeon's gold doesn't go below what it was when the player left, so wages are paid and nobody gets angry.
  *     When the player comes back, the caretaker goes.
+ *
+ *     Only for a player who leaves an online world while it is played (2026-12-16, the user: "The caretaker should only
+ *     work during an online Multiplayer world and a Player's seat (with an existing dungeon) is offline ... Do not
+ *     activate a caretaker when loading a World itself"): a joiner with a dungeon leaves, and its caretaker starts.
+ *     Never for a world being loaded: a seat nobody has taken yet (the owner's own, in the second before its game joins
+ *     the built-in server; every seat of a dedicated server just started) gets none, and a caretaker saved with the
+ *     world is switched off when it loads. Before, a single-player load woke one for the owner's seat, and in that
+ *     second it lifted a Horned Reaper out of a locked Lair into a Guard Post (a player's report).
  */
 /******************************************************************************/
 #include "pre_inc.h"
@@ -66,6 +74,9 @@ static PlayerBitFlags caretaker_on;
    seat (a computer-controlled player's input is ignored, and the keeper casts spells in the arena) */
 static PlayerBitFlags caretaker_hold;
 static GoldAmount caretaker_gold[PLAYERS_MAX];
+/* seats whose player left the world while it was played, still away (world_caretaker_player_left): only those get a
+   caretaker. Not saved: a loaded world has none. */
+static PlayerBitFlags caretaker_due;
 
 static TbBool name_in(const char *name, const char *const *list, int count)
 {
@@ -171,6 +182,7 @@ TbBool world_caretaker_start(PlayerNumber plyr_idx)
     if ((dungeon->computer_enabled & 0x01) == 0)
         toggle_computer_player(plyr_idx);
     pmask_add(&caretaker_on, plyr_idx);
+    pmask_add(&caretaker_due, plyr_idx); /* (a reset dungeon's caretaker goes on as its player's who left) */
     caretaker_gold[plyr_idx] = dungeon->total_money_owned;
     SYNCLOG("World: player %d (%s) is away: a caretaker keeps the dungeon (model %ld: %d checks, %d events; gold held at %ld)",
         (int)plyr_idx, player->player_name, model, checks, events, (long)dungeon->total_money_owned);
@@ -192,8 +204,48 @@ void world_caretaker_hold(PlayerNumber plyr_idx, TbBool on)
     }
 }
 
+void world_caretaker_player_left(PlayerNumber plyr_idx)
+{
+    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    if (world_seat_is_coop(plyr_idx))
+        return; /* (a co-op dungeon has no caretaker: world_caretaker_start) */
+    if (!thing_exists(find_players_dungeon_heart(plyr_idx)))
+    {
+        SYNCLOG("World: player %d left with no dungeon: no caretaker", (int)plyr_idx);
+        return;
+    }
+    pmask_add(&caretaker_due, plyr_idx);
+}
+
+TbBool world_caretaker_due(PlayerNumber plyr_idx)
+{
+    return (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX) && pmask_has(caretaker_due, plyr_idx);
+}
+
+void world_caretaker_after_load(void)
+{
+    for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
+    {
+        struct PlayerInfo *player = get_player(p);
+        struct Dungeon *dungeon = get_players_num_dungeon(p);
+        if (!player_exists(player) || dungeon_invalid(dungeon) || !flag_is_set(player->allocflags, PlaF_CompCtrl) ||
+            !world_player_is_human(p))
+            continue;
+        /* a caretaker's computer saved with the world (a server stopped with its player away): off, before any turn;
+           the seat stays its player's, away until they take it */
+        if ((dungeon->computer_enabled & 0x01) != 0)
+            toggle_computer_player(p);
+        player->allocflags &= ~PlaF_CompCtrl;
+        player->allocflags |= PlaF_Placeholder;
+        SYNCLOG("World: player %d's caretaker, saved with the world, is switched off: a loaded world starts none", (int)p);
+    }
+}
+
 void world_caretaker_end(PlayerNumber plyr_idx)
 {
+    if ((plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX))
+        pmask_del(&caretaker_due, plyr_idx); /* (back, or its seat reset or freed) */
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || !pmask_has(caretaker_on, plyr_idx))
         return;
     pmask_del(&caretaker_on, plyr_idx);
@@ -337,16 +389,9 @@ void world_caretaker_turn(void)
                assist button, Alt+F4 - so a seat someone plays is never left like that (2026-11-09) */
             caretaker_release(p, player, dungeon);
             SYNCLOG("World: player %d is played here: the caretaker's computer control left from the save goes", (int)p);
-        } else
-        if (!pmask_has(caretaker_on, p) && flag_is_set(player->allocflags, PlaF_Placeholder) &&
-            ((dungeon->computer_enabled & 0x01) != 0) && (player->victory_state == VicS_Undecided))
-        {
-            /* the caretaker of a seat still away when the world was saved: it goes on (no digging, gold held) */
-            pmask_add(&caretaker_on, p);
-            caretaker_gold[p] = dungeon->total_money_owned;
-            SYNCLOG("World: player %d is still away: its caretaker goes on (gold held at %ld)", (int)p,
-                (long)dungeon->total_money_owned);
         }
+        /* (a seat still away when the world was saved got its caretaker back here, and went on with it; since
+           2026-12-16 a loaded world starts none: world_caretaker_after_load switches the saved one off) */
     }
     for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
     {
@@ -370,6 +415,7 @@ void world_caretaker_reset(void)
 {
     caretaker_on = pmask_none();
     caretaker_hold = pmask_none();
+    caretaker_due = pmask_none();
     memset(caretaker_gold, 0, sizeof(caretaker_gold));
 }
 /******************************************************************************/

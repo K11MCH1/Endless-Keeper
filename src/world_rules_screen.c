@@ -52,7 +52,7 @@ struct WrsR { float x0, y0, x1, y1; };
 
 enum WrsHitKind { WH_None = 0, WH_Row, WH_Tab, WH_Left, WH_Right, WH_Value, WH_Switch, WH_Track, WH_Link, WH_Box, WH_Drop,
     WH_DropItem, WH_Bar, WH_Reset, WH_Done };
-enum WrsRowKind { WR_Rule = 0, WR_Link, WR_Head, WR_Risen, WR_Item };
+enum WrsRowKind { WR_Rule = 0, WR_Link, WR_Head, WR_Risen, WR_Item, WR_Number };
 enum WrsPage { WrsP_Rules = 0, WrsP_Items };
 
 struct WrsHit {
@@ -70,6 +70,7 @@ struct WrsRow {
 #define WRS_ROWS 64
 #define WRS_HITS 320
 #define WRS_HOWS 3
+#define WRS_TYPE_NUM 100   /* ws.typing: a number rule's box (2026-12-16: the creature cap, its portals'), this + which */
 
 static const char *const wrs_rules_tabs[3] = {"General", "World", "Creatures"};
 static const char *const wrs_item_tabs[4] = {"Rooms", "Spells", "Doors", "Traps"};
@@ -98,7 +99,7 @@ static struct {
     int grab_first;
     int drop_row;           /* the item row whose Options list is open, -1 */
     struct WrsR drop_r, drop_e[WRS_HOWS];
-    int typing;             /* the Risen kind whose number is being typed, -1 */
+    int typing;             /* the Risen kind whose number is being typed, WRS_TYPE_NUM + a number rule's, -1 */
     char typed[4];
     int tip_kind, tip_id;   /* 0 none, 1 a row, 2 a tab, 3 Reset, 4 Done */
     unsigned long tip_since;
@@ -178,6 +179,12 @@ static void risen_set_number(int kind, int n)
     SYNCLOG("Game Rules: %s limit %d", wrs_risen_names[kind], n);
 }
 
+/** What ws.typing is while the row's box is being typed in (-1: the row has none). */
+static int wrs_row_typing(const struct WrsRow *row)
+{
+    return (row->kind == WR_Risen) ? row->id : (row->kind == WR_Number) ? WRS_TYPE_NUM + row->id : -1;
+}
+
 static void wrs_reset_tab(void)
 {
     struct WorldGameRules *r = dr();
@@ -190,6 +197,7 @@ static void wrs_reset_tab(void)
         {
             memset(r->risen_free, 0, sizeof(r->risen_free));
             memset(r->risen_cap, 0, sizeof(r->risen_cap));
+            memset(r->number, 0, sizeof(r->number));
         }
         SYNCLOG("Game Rules: the %s tab reset", wrs_rules_tabs[ws.tab[0]]);
     } else
@@ -255,6 +263,8 @@ static void wrs_rows_build(void)
             WRS_ROW(WR_Link, 0, 66.0f);
         if (tab == WgrT_Creatures)
         {
+            for (int k = 0; k < WGR_NUMBERS; k++)
+                WRS_ROW(WR_Number, k, 52.0f);
             WRS_ROW(WR_Head, 0, 50.0f);
             for (int k = 0; k < WGR_RISEN; k++)
                 WRS_ROW(WR_Risen, k, 52.0f);
@@ -294,7 +304,9 @@ static void wrs_ctl(const struct WrsRow *row, struct WrsR R, struct WrsCtl *k)
         k->drop = wrs_rect(R.x1 - 10.0f * u - dw, R.y0 + 8.0f * u, R.x1 - 10.0f * u, R.y1 - 8.0f * u);
         const float scx = k->drop.x0 - 24.0f * u - 60.0f * u;
         k->sw = wrs_rect(scx - sw * 0.5f, cy - sh * 0.5f, scx + sw * 0.5f, cy + sh * 0.5f);
-    } else if (row->kind == WR_Risen)
+    } else if (row->kind == WR_Number)
+        k->box = wrs_rect(k->c.x1 - 90.0f * u, k->c.y0, k->c.x1, k->c.y1);
+    else if (row->kind == WR_Risen)
     {
         k->box = wrs_rect(k->c.x1 - 90.0f * u, k->c.y0, k->c.x1, k->c.y1);
         k->sw = wrs_rect(k->box.x0 - 22.0f * u - sw, cy - sh * 0.5f, k->box.x0 - 22.0f * u, cy + sh * 0.5f);
@@ -389,6 +401,9 @@ static void wrs_layout(void)
         }
         case WR_Link:
             wrs_hit_add(wrs_rect(R.x0 + 4.0f * u, R.y0 + 10.0f * u, R.x1 - 4.0f * u, R.y1 - 10.0f * u), WH_Link, r, 0);
+            break;
+        case WR_Number:
+            wrs_hit_add(k.box, WH_Box, r, 0);
             break;
         case WR_Risen:
             wrs_hit_add(wrs_rect(k.sw.x0 - 6.0f * u, k.c.y0, k.sw.x1 + 6.0f * u, k.c.y1), WH_Switch, r, 0);
@@ -546,7 +561,7 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
     const float rw = R.x1 - R.x0, ch = k.c.y1 - k.c.y0;
     const TbBool hot_row = (ws.tip_kind == 1) && (ws.tip_id == r) && (ws.drag_row < 0) && (ws.drop_row < 0);
     if ((row->kind != WR_Head) && (row->kind != WR_Link) && (hot_row || (ws.drag_row == r) || (ws.drop_row == r) ||
-        ((row->kind == WR_Risen) && (ws.typing == row->id))))
+        ((ws.typing >= 0) && (wrs_row_typing(row) == ws.typing))))
         ui_fill_rrect(c, R.x0, R.y0 + 2.0f * u, R.x1, R.y1 - 2.0f * u, flat ? 0.0f : 8.0f * u, UIC(255, 226, 196, 18),
             UIC(255, 226, 196, 7), false);
     switch (row->kind)
@@ -602,6 +617,32 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
             ui_fill_rrect(c, R.x0, R.y1 - 4.0f * u, R.x1, R.y1 - 4.0f * u + 1.0f, 0.0f, UIC(104, 78, 36, 255), UIC(104, 78, 36, 255), false);
         else
             ui_line_fade(c, R.x0, R.y1 - 4.0f * u, R.x1, fmaxf(1.0f, 1.2f * u), UIC(255, 214, 170, 70));
+        break;
+    }
+    case WR_Number:
+    {
+        /* a number typed in a box (2026-12-16: the creature cap, its portals') */
+        const int which = row->id;
+        const int n = world_game_rules_number_in(dr(), which);
+        const TbBool typing = (ws.typing == WRS_TYPE_NUM + which);
+        wrs_label(c, st, R, k.box.x0 - 12.0f * u, world_game_rules_number_label(which), UM_BRIGHT);
+        um_well(c, st, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u);
+        if (typing)
+            ui_stroke_rrect(c, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u, fmaxf(1.0f, 1.5f * u), UM_GOLD);
+        else if (wrs_state(WH_Box, r, 0, mx, my) != UmS_Normal)
+            ui_stroke_rrect(c, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u, 1.0f, UIC(255, 214, 150, 120));
+        char nb[8];
+        snprintf(nb, sizeof(nb), "%d", n);
+        const char *t = typing ? ws.typed : nb;
+        const float bp = 10.0f * u, cy = (k.box.y0 + k.box.y1) * 0.5f;
+        ui_text_box(c, UiF_Body, 17.0f * u, k.box.x0 + bp, k.box.y0, k.box.x1 - k.box.x0 - 2.0f * bp, k.box.y1 - k.box.y0, 0,
+            (n != world_game_rules_number_default(which)) ? UM_GOLD_HI : UM_BRIGHT, 0.0f, !flat, t);
+        if (typing && (((LbTimerClock() / 530) & 1) == 0))
+        {
+            const float cx = k.box.x0 + bp + ui_text_width(UiF_Body, 17.0f * u, 0.0f, ws.typed) + 1.0f;
+            const float cap = ui_text_cap(UiF_Body, 17.0f * u);
+            ui_fill_rrect(c, cx, cy - cap * 0.75f, cx + fmaxf(1.0f, 1.4f * u), cy + cap * 0.75f, 0.0f, UM_GOLD_HI, UM_GOLD_HI, false);
+        }
         break;
     }
     case WR_Risen:
@@ -856,6 +897,11 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
                 "comes: from the research books as usual, from the start, or ready to research from the start. Those "
                 "Endless Keeper switches off can be switched on there.");
             return true;
+        case WR_Number:
+            snprintf(head, hn, "%s", world_game_rules_number_label(row->id));
+            snprintf(body, bn, "%s Endless Keeper's: %d.", world_game_rules_number_tip(row->id),
+                world_game_rules_number_default(row->id));
+            return true;
         case WR_Head:
         case WR_Risen:
             snprintf(head, hn, "Risen Limit");
@@ -1033,7 +1079,12 @@ static void wrs_typing_done(TbBool keep)
 {
     const int k = ws.typing;
     ws.typing = -1;
-    if (keep && (k >= 0) && (ws.typed[0] != '\0'))
+    if (keep && (k >= WRS_TYPE_NUM) && (ws.typed[0] != '\0'))
+    {
+        world_game_rules_set_number(dr(), k - WRS_TYPE_NUM, atoi(ws.typed));
+        SYNCLOG("Game Rules: %s %d", world_game_rules_number_label(k - WRS_TYPE_NUM),
+            world_game_rules_number_in(dr(), k - WRS_TYPE_NUM));
+    } else if (keep && (k >= 0) && (ws.typed[0] != '\0'))
         risen_set_number(k, atoi(ws.typed));
 }
 
@@ -1138,8 +1189,9 @@ static void wrs_click(const struct WrsHit *h)
     case WH_Box:
         if (row != NULL)
         {
-            ws.typing = row->id;
-            snprintf(ws.typed, sizeof(ws.typed), "%d", risen_number(row->id));
+            ws.typing = wrs_row_typing(row);
+            snprintf(ws.typed, sizeof(ws.typed), "%d", (row->kind == WR_Number) ?
+                world_game_rules_number_in(dr(), row->id) : risen_number(row->id));
             lbInkey = KC_UNASSIGNED;
         }
         break;
@@ -1188,7 +1240,8 @@ TbBool world_rules_screen_input(void)
         {
             const int d = wrs_digit(lbInkey);
             const size_t n = strlen(ws.typed);
-            if ((d >= 0) && (n < 2))
+            const size_t most = (ws.typing >= WRS_TYPE_NUM) ? 3 : 2; /* (999 at most; a Risen limit 99) */
+            if ((d >= 0) && (n < most))
             {
                 if ((n == 1) && (ws.typed[0] == '0'))
                     ws.typed[0] = (char)('0' + d);
@@ -1197,7 +1250,7 @@ TbBool world_rules_screen_input(void)
                     ws.typed[n] = (char)('0' + d);
                     ws.typed[n + 1] = '\0';
                 }
-            } else if ((d >= 0) && (n >= 2))
+            } else if ((d >= 0) && (n >= most))
             {
                 /* (full: the next digit starts it again) */
                 ws.typed[0] = (char)('0' + d);
@@ -1242,7 +1295,7 @@ TbBool world_rules_screen_input(void)
             ws.press = *h;
         else
             ws.press.kind = WH_None;
-        if ((ws.typing >= 0) && ((h == NULL) || (h->kind != WH_Box) || (h->row < 0) || (ws.rows[h->row].id != ws.typing)))
+        if ((ws.typing >= 0) && ((h == NULL) || (h->kind != WH_Box) || (h->row < 0) || (wrs_row_typing(&ws.rows[h->row]) != ws.typing)))
             wrs_typing_done(true);
         if ((h != NULL) && (h->kind == WH_Track))
         {
@@ -1455,11 +1508,17 @@ void world_rules_screen_test_tick(void)
     }
     case 'n':
     {
-        /* n<row>=<number>: a Risen limit's number */
+        /* n<row>=<number>: a Risen limit's number, or a number rule's (the creature cap, its portals') */
         const int r = atoi(a);
         const char *eq = strchr(a, '=');
         if ((eq != NULL) && (r >= 0) && (r < ws.nrows) && (ws.rows[r].kind == WR_Risen))
             risen_set_number(ws.rows[r].id, atoi(eq + 1));
+        else if ((eq != NULL) && (r >= 0) && (r < ws.nrows) && (ws.rows[r].kind == WR_Number))
+        {
+            world_game_rules_set_number(dr(), ws.rows[r].id, atoi(eq + 1));
+            SYNCLOG("Game Rules: %s %d", world_game_rules_number_label(ws.rows[r].id),
+                world_game_rules_number_in(dr(), ws.rows[r].id));
+        }
         break;
     }
     case 'k':

@@ -84,7 +84,7 @@ enum UmSlot {
     UmSl_BossBar = 18, UmSl_AllyBar = 19, /* (the ally aimed at in possession at a World Boss fight: 2026-11-30) */
     UmSl_Note = 20, /* (the "F" note at the top of the view in that possession) */
     UmSl_GameMenu = 21, UmSl_GameMenuTip = 22, /* (the Game Menu and its tooltip, 2026-12-08: over every other window) */
-    UmSl_Spare2 = 23, UmSl_Spare3 = 24, /* (spare, over everything: UI_IMAGE_TOP) */
+    UmSl_Debug = 23, UmSl_DebugTag = 24, /* (a debug build's debug menu and its button: over everything, UI_IMAGE_TOP) */
     UmSl_Loading = 25 /* (the loading picture in true colour, 2026-12-09: world_curtain.c; over everything) */
 };
 

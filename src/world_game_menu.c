@@ -4794,7 +4794,8 @@ void world_game_menu_attract_tick(void)
    s<KEY>=<value> sets an option as the menu does (a choice's value or label, a number); t<KEY> shows that option's
    tooltip (until the next page); d<n> scrolls the list to its n-th row; p a screenshot (scrshots/gamemenu_<n>.png);
    x Escape; c closes it; o clicks Online; through the mouse: h<n> puts the pointer on the n-th Computer Assist icon,
-   a<n> does and presses the left button there, r lets go; l logs the Computer Assist row's state. */
+   a<n> does and presses the left button there, b<n> does that on the page's n-th button, r lets go; l logs the
+   Computer Assist row's state. */
 
 static int gm_opt_by_key(const char *key, size_t n)
 {
@@ -5064,6 +5065,25 @@ static void gm_test(TbBool ingame)
                 (int)r->x1, (int)r->y1, (op == 'a') ? ", the left button pressed" : "");
         } else
             SYNCLOG("Game Menu test: no Computer Assist icon %d (row shown %d)", n, (int)gm.assist);
+        break;
+    }
+    case 'b': /* (the pointer on the page's n-th button, the left button pressed; r lets go: a click by the mouse) */
+    {
+        gm_layout();
+        const int n = atoi(a);
+        for (int i = 0; (n >= 0) && (n < gm.nbtn) && (i < gm.nhit); i++)
+        {
+            const struct GmHit *h = &gm.hit[i];
+            if ((h->kind != GmH_Button) || (h->arg != gm.btn[n]))
+                continue;
+            const int ps = max((int)pixel_size, 1);
+            LbMouseSetPositionInitial((long)((h->r.x0 + h->r.x1) * 0.5f) / ps, (long)((h->r.y0 + h->r.y1) * 0.5f) / ps);
+            static struct TbPoint none = {0, 0};
+            mouseControl(MActn_LBUTTONDOWN, &none);
+            SYNCLOG("Game Menu test: the pointer on button %d at (%d,%d)-(%d,%d), the left button pressed", n, (int)h->r.x0,
+                (int)h->r.y0, (int)h->r.x1, (int)h->r.y1);
+            break;
+        }
         break;
     }
     case 'r':

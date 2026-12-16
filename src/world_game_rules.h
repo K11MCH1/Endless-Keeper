@@ -25,6 +25,14 @@ struct Thing;
 #define WGR_RISEN_DEFAULT 4
 #define WGR_RISEN_MAX 99
 #define WGR_CHOICES 12
+/* The creature cap (the user, 2026-12-16: "Creature cap per Player, including enemy keepers by default should be 50.
+   Reduce portal creature addition per portal to 2 ... Max amount that can be set is 999"): every keeper's cap is
+   WGR_CAP_DEFAULT, and WGR_PER_PORTAL_DEFAULT more for each portal it owns after the first, at most WGR_CAP_MAX. */
+#define WGR_CAP_DEFAULT 50
+#define WGR_PER_PORTAL_DEFAULT 2
+#define WGR_CAP_MIN 1
+#define WGR_CAP_MAX 999
+#define WGR_NUMBERS 2
 
 /** A world's rules. Every field's 0 is Endless Keeper's own rule (a world saved before the rules, or a zeroed game
  *  state, plays as before). */
@@ -34,7 +42,11 @@ struct WorldGameRules {
     int8_t risen_cap[WGR_RISEN];    /* the limit, as steps from WGR_RISEN_DEFAULT */
     uint8_t item[WGR_ITEMS];        /* bits 0-1: availability (WgrA_*), bits 2-3: how it comes (WgrH_*) */
     uint8_t spare[2];
+    int16_t number[WGR_NUMBERS];    /* the creature cap and its portals' (enum WgrNumber), as steps from their defaults
+                                       (2026-12-16; a world saved before them reads 0s: the defaults) */
 };
+
+enum WgrNumber { WgrN_CreatureCap = 0, WgrN_PerPortal };
 
 enum WgrRule {
     WgrR_DayLength = 0, WgrR_SafeDays, WgrR_Raids, WgrR_Sieges, WgrR_WildPacks, WgrR_Bosses, WgrR_Seasons,
@@ -76,6 +88,13 @@ void world_game_rules_set_choice(struct WorldGameRules *r, int rule, int choice)
 TbBool world_game_rules_item_on_in(const struct WorldGameRules *r, int k);
 int world_game_rules_item_how_in(const struct WorldGameRules *r, int k);
 int world_game_rules_risen_cap_in(const struct WorldGameRules *r, int kind); /* -1: no limit */
+/** A number rule (enum WgrNumber) of these rules, and setting it (kept to its range). */
+int world_game_rules_number_in(const struct WorldGameRules *r, int which);
+void world_game_rules_set_number(struct WorldGameRules *r, int which, int n);
+int world_game_rules_number_default(int which);
+int world_game_rules_number_min(int which);
+const char *world_game_rules_number_label(int which);
+const char *world_game_rules_number_tip(int which);
 TbBool world_game_rules_is_default(const struct WorldGameRules *r);
 /** As text for the built-in server's command line (-worldrules), and back. */
 void world_game_rules_to_text(const struct WorldGameRules *r, char *buf, size_t len);
@@ -110,6 +129,10 @@ int world_rules_hunger_step(const struct Thing *creatng);  /* how much its hunge
 long world_rules_player_xp(PlayerNumber plyr_idx, long xp);
 long world_rules_train_xp(PlayerNumber plyr_idx, long xp);
 int world_rules_risen_cap(int kind);      /* -1: no limit */
+int world_rules_creature_cap(void);       /* every keeper's creature cap with one portal (WGR_CAP_DEFAULT) */
+int world_rules_creatures_per_portal(void); /* the cap's growth for each portal after the first */
+/** A keeper's creature cap with that many portals: the world's cap and its portals', at most WGR_CAP_MAX. */
+int world_rules_creature_cap_with(int portals);
 TbBool world_rules_item_on(int k);
 int world_rules_item_how(int k);
 

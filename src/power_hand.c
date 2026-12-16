@@ -77,6 +77,7 @@
 #include "world_migrate.h"
 #include "world_rivals.h"
 #include "world_reaper.h"
+#include "world_debug_menu.h"
 #include "world_pages.h"
 #include "world_ice.h"
 #include "world_hand_predict.h"
@@ -855,6 +856,8 @@ void draw_power_hand(void)
         return; /* endless worlds: placing the Soul Container (Move The Heart) */
     if (!gameplay_cursor_is_over_gui() && world_reaper_draw_hand(cursor_x, cursor_y))
         return; /* endless worlds: placing the Reaper: his icon is the hand */
+    if (!gameplay_cursor_is_over_gui() && world_debug_menu_draw_hand(cursor_x, cursor_y))
+        return; /* the debug menu's creature placer (cheats on) */
     if (gameplay_cursor_is_over_gui()) {
         SYNCDBG(7,"Drawing while GUI busy");
         draw_mini_things_in_hand(cursor_x+scale_ui_value(10*global_hand_scale), cursor_y+scale_ui_value(10*global_hand_scale));

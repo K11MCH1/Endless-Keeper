@@ -365,6 +365,13 @@ void world_boss_replay_due(uint32_t turn)
     wb_due_turn = (GameTurn)turn;
 }
 
+void world_boss_debug_now(void)
+{
+    if (game.world_boss_phase != WBP_Waiting)
+        return;
+    wb_due_utc = (int64_t)time(NULL) - 1; /* (the next turn finds it due and records it for a replay) */
+    SYNCLOG("World boss: started now from the debug menu");
+}
 
 static void wb_real_time_countdown(void)
 {

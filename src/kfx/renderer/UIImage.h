@@ -28,8 +28,8 @@
                              2026-12-08: the Game Menu and its tooltip, UmSl_GameMenu; 27 since 2026-12-09: the
                              loading picture in true colour, UmSl_Loading) */
 #define UI_IMAGE_UNDER 12
-/* Slots from UI_IMAGE_TOP on are over the game's UI again, drawn after the others over it (2026-12-08: the Game Menu and
-   its tooltip) */
+/* Slots from UI_IMAGE_TOP on are over the game's UI again, drawn after the others over it (2026-11-30: a debug build's
+   debug menu and its button; 2026-12-08: the Game Menu and its tooltip under them) */
 #define UI_IMAGE_TOP 21
 /* The last slot is the pointer's own picture (2026-12-07: the menus' pointer in high resolution, PointerPicture.h): the
    renderer fills it from the cursor's snapshot and draws it with the cursor, after everything else */

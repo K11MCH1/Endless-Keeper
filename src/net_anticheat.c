@@ -43,6 +43,7 @@
 #include "map_data.h"
 #include "net_exchange_common.h"
 #include "world_rules.h"
+#include "world_debug_menu.h"
 #include "post_inc.h"
 
 /* A report is written to the logs at most this often for one user and kind; the rest are counted and summed up. */
@@ -292,6 +293,14 @@ void anticheat_check_packet(NetUserId user, struct Packet *pckt)
             ally_turn[user] = game.play_gameturn;
         break;
     }
+    case PckA_WorldDebug:
+        /* the debug menu is the cheats' (world_debug_menu.c; shipped in every build since 2026-12-17) */
+        if (!user_cheats_allowed(user) && world_debug_packet_needs_cheats((unsigned long)(uint32_t)par1, (unsigned long)(uint32_t)par2))
+        {
+            anticheat_report(user, ACk_Impossible, "debug menu without cheats (request %lu)", (unsigned long)(uint32_t)par1 >> 28);
+            drop_action(pckt);
+        }
+        break;
     case PckA_SetPlyrState:
         if ((par1 < 0) || (par1 >= PSt_ListEnd))
         {
@@ -440,7 +449,8 @@ void anticheat_check_packet(NetUserId user, struct Packet *pckt)
  *   resurrect  a level 10 Horned Reaper from nowhere             ability   creature ability 1999, then 5000
  *   comp       switching the computer keepers off                spectate  going spectator while alive
  *   view       view type 99, then a creature's view              flood     30 chat lines at once
- *   zoom X Y   the camera X, Y slabs from this keeper's heart    fog       logs what this game has been sent */
+ *   zoom X Y   the camera X, Y slabs from this keeper's heart    fog       logs what this game has been sent
+ *   debug      the debug menu's 5,000 gold (refused without cheats) */
 void anticheat_test(const char *what)
 {
     struct PlayerInfo *player = get_my_player();
@@ -467,6 +477,8 @@ void anticheat_test(const char *what)
         set_players_packet_action(player, PckA_SetViewType, 99, 0, 0, 0);
     else if (strcmp(what, "view2") == 0)
         set_players_packet_action(player, PckA_SetViewType, PVT_CreatureContrl, 0, 0, 0);
+    else if (strcmp(what, "debug") == 0)
+        world_debug_menu_test_gold();
     else if (strcmp(what, "flood") == 0)
     {
         for (int i = 0; i < 30; i++)

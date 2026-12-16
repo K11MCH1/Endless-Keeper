@@ -25,6 +25,10 @@ TbBool world_side_panel_on(void);
 void world_side_panel_place(void);
 /** Paints and shows the panel under the game's UI (instead of the panel art and the gold). */
 void world_side_panel_draw(void);
+/** A round event button with its sign on a Molten canvas, as the notifications are painted (spr: the sign's sprite). */
+struct UiCanvas;
+void world_side_panel_event_sign(struct UiCanvas *c, float u, TbBool flat, long spr, float cx, float cy, float rad,
+    TbBool hot);
 /** The compass letters round the minimap, over it (where the game drew its compass). */
 void world_side_panel_draw_over(void);
 /** True when the modern panel paints this button itself (the game's drawing of it is left out). */

@@ -31,9 +31,10 @@ enum WorldMigrateState {
 };
 
 #define WORLD_MIGRATE_ROOM_SIZE 5     /* the new home: 5x5 slabs */
-#define WORLD_MIGRATE_ROOM_REACH 40   /* slabs from the Heart: farther rooms are left alone after a migration */
-#define WORLD_MIGRATE_NEED_REACH 20   /* slabs: a Portal and a Lair of the keeper's must be this near the new home (the user,
-                                         2026-11-28); that Portal is the main one after the move, the escort lairs in that Lair */
+#define WORLD_MIGRATE_ROOM_REACH 40   /* slabs from the Heart: farther rooms are left alone after a migration (and, since
+                                         2026-12-16, rooms nearer the home it left than the Heart) */
+#define WORLD_MIGRATE_NEED_REACH 20   /* slabs: a Portal (a Lair too before 2026-12-16) of the keeper's must be this near the new home (the user,
+                                         2026-11-28); that Portal is the main one after the move */
 
 /** The keeper's migration: WMig_* (on every machine: struct Game). */
 int world_migrate_state(PlayerNumber plyr_idx);
@@ -60,8 +61,12 @@ void world_migrate_request_cancel(void);
 void world_migrate_packet(PlayerNumber plyr_idx, int what, MapSubtlCoord stl_x, MapSubtlCoord stl_y);
 void world_migrate_turn(void);
 /** After a migration (or during one), a room of the keeper's farther than WORLD_MIGRATE_ROOM_REACH slabs from its
- *  Heart: its creatures (not its Imps) do not go there. */
+ *  Heart, or nearer the home it left than the Heart: its creatures (not its Imps) do not go there. */
 TbBool world_migrate_room_too_far(const struct Thing *creatng, const struct Room *room);
+/** After a move, is the room the old dungeon's: nearer the home the Heart last left than the Heart? (2026-12-16) */
+TbBool world_migrate_room_old(const struct Room *room);
+/** (Rule tests) How often a creature was refused an old dungeon's room since the game began. */
+unsigned long world_migrate_old_refusals(void);
 /** Is "your creature cannot reach the room it needs" (the event, its text and voice) for this kind of room kept quiet:
  *  while the keeper's Soul Container is carried (the user, 2026-11-19: "disabled until the Soul Container reaches its
  *  destination"), and after a move while every room of the kind is out of reach (its creatures leave them alone on
