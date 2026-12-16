@@ -92,6 +92,7 @@
 #include "ariadne_tringls.h"
 #include "ariadne_points.h"
 #include "light_data.h"
+#include "thing_stats.h"
 #include "keeperfx.hpp"
 #include "thing_navigate.h"
 #include "room_lair.h"
@@ -8676,6 +8677,75 @@ static void reset_shared_chunk(struct WorldChunkData *cd, int32_t cx, int32_t cy
         memset(mem->data, 0, mem->len);
         world_memory_gen++;
     }
+}
+
+void world_user_leaves_creature(int user)
+{
+    /* (audit 2026-12-16 MP-3: a player who quit, crashed or dropped while possessing left the creature controlled,
+       unseen and still for good, and saved so: Continue brought it back that way) */
+    if (!world_mode_active() || netstate_is_client()) /* mp: server */
+        return;
+    struct UserState *ustate = get_user_state(user);
+    if (user_state_invalid(ustate) || (ustate->controlled_thing_idx <= 0))
+        return;
+    struct Thing *ctrl = thing_get(ustate->controlled_thing_idx);
+    if (!thing_exists(ctrl) || (ctrl->class_id != TCls_Creature))
+        return;
+    if (ustate->view_type == PVT_CreatureContrl)
+    {
+        SYNCLOG("World: user %d leaves the %s (index %d) it possessed", (int)user, thing_model_name(ctrl), (int)ctrl->index);
+        leave_creature_as_controller(user, ctrl);
+    } else if (ustate->view_type == PVT_CreaturePasngr)
+        leave_creature_as_passenger(user, ctrl);
+}
+
+int world_release_orphan_possessions(void)
+{
+    /* a world saved by an older build may hold a creature its player left while possessing it: controlled, unseen and
+       still for good (audit 2026-12-16 MP-3). A server opening the world lets go of every one no joined user drives
+       (spectator spirits are release_stray_spectators' in net_spectator.c). */
+    if (!world_mode_active() || netstate_is_client()) /* mp: server */
+        return 0;
+    int freed = 0;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    ThingIndex i = slist->index;
+    long guard = 0;
+    while ((i != 0) && (guard++ <= (long)THINGS_COUNT))
+    {
+        struct Thing *thing = thing_get(i);
+        if (thing_is_invalid(thing))
+            break;
+        i = thing->next_of_class;
+        struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if (creature_control_invalid(cctrl) || !flag_is_set(thing->alloc_flags, TAlF_IsControlled) ||
+            flag_is_set(cctrl->creature_state_flags, TF2_Spectator))
+            continue;
+        TbBool held = false;
+        for (NetUserId u = SERVER_ID + 1; (u < MAX_NET_USERS) && !held; u++)
+            held = user_present(u) && (get_user_state(u)->controlled_thing_idx == thing->index);
+        if (held)
+            continue;
+        struct UserState *host = get_user_state(SERVER_ID); /* (the server's own user drives nothing: it watches) */
+        if (!user_state_invalid(host) && (host->controlled_thing_idx == thing->index))
+        {
+            host->controlled_thing_idx = 0;
+            host->controlled_thing_creatrn = 0;
+        }
+        thing->alloc_flags &= ~TAlF_IsControlled;
+        thing->rendering_flags &= ~TRF_Invisible;
+        set_start_state(thing);
+        cctrl->max_speed = calculate_correct_creature_maxspeed(thing);
+        const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
+        if ((thing->light_id != 0) && !crconf->illuminated && !creature_under_spell_effect(thing, CSAfF_Light))
+        {
+            light_delete_light(thing->light_id); /* (the possession's light, as leave_creature_as_controller) */
+            thing->light_id = 0;
+        }
+        SYNCLOG("World: a %s of player %d (index %d) was saved possessed by a player who had left: it is let go",
+            thing_model_name(thing), (int)thing->owner, (int)thing->index);
+        freed++;
+    }
+    return freed;
 }
 
 /** Users of the seat out of a creature and back over the dungeon. */

@@ -82,6 +82,10 @@
 #include "world_loading.h"
 #include "world_game_rules.h"
 #include "world_online.h"
+#include "world_pentagram_screen.h"
+#include "world_social_screen.h"
+#include "world_keeper_panel.h"
+#include "world_inventory.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -2473,6 +2477,16 @@ static Uint64 wr_defeat_seen = 0;   /* when this machine saw its keeper defeated
 static Uint64 wr_asked_at = 0;      /* when "Start again" was clicked (0: not yet) */
 static TbBool wr_shown = false;     /* the box was shown for this defeat */
 static Uint64 wr_camera_until = 0;  /* started again: the camera goes to the new heart once it is here (until then) */
+/* The full-screen Endless screens (not GUI menus, so the defeat's menus-off cue leaves them) go when the keeper is
+   defeated: a defeated keeper's inputs stop before theirs and the game skips draw_gui while one is open, so the
+   Upgrades or Social screen froze and hid the "Start again" box (audit 2026-12-16 UI-1) */
+static void wr_close_screens(void)
+{
+    world_pentagram_screen_close();
+    world_social_screen_close();
+    world_keeper_panel_close();
+    world_inventory_close();
+}
 static char wr_title[] = "You have been defeated";
 static char wr_again[] = "Start again";
 static char wr_quit_text[] = "Quit";
@@ -2657,7 +2671,10 @@ void world_respawn_prompt_turn(void)
         return;
     }
     if (wr_defeat_seen == 0)
+    {
         wr_defeat_seen = now;
+        wr_close_screens();
+    }
     if (menu_is_active(GMnu_WORLD_RESPAWN))
     {
         /* test hook KFX_WORLD_RESPAWN=<ms>: "Start again" clicks itself that long after the box came up */
@@ -2687,6 +2704,7 @@ void world_respawn_prompt_turn(void)
     /* on the full-screen map the box's buttons get no clicks (a click there zooms): back to the dungeon first */
     if (get_local_view_type() == PVT_MapScreen)
         zoom_from_parchment_map();
+    wr_close_screens();
     turn_on_menu(GMnu_WORLD_RESPAWN);
 }
 /******************************************************************************/

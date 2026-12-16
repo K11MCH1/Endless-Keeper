@@ -80,6 +80,14 @@
 #include "user_prefs.h"
 #include "vidmode.h"
 #include "gui_parchment.h"
+#include "gui_draw.h"
+#include "custom_sprites.h"
+#include "sprites.h"
+#include "vidfade.h"
+#include "front_simple.h"
+#include "bflib_sprfnt.h"
+#include "bflib_vidraw.h"
+#include "world_creature_window.h"
 #include "world_caretaker.h"
 #include "world_curtain.h"
 #include "world_menu.h"
@@ -1534,6 +1542,8 @@ static void gm_rows_build(void)
     }
 }
 
+static TbBool gm_classic(void);
+
 /* (Android) how far the menu goes up while its password is typed */
 static float gm_pw_lift;
 
@@ -1545,6 +1555,17 @@ static void gm_layout(void)
     const float SW = gm.safe.x1 - gm.safe.x0, SH = gm.safe.y1 - gm.safe.y0;
     const float scale = (ui_scale_percent > 0) ? (float)ui_scale_percent / 100.0f : 1.0f;
     float u = fmaxf(0.5f, fminf(SW / 1920.0f, SH / 1080.0f) * scale);
+    if (gm.front && gm_classic())
+    {
+        /* (the classic main menu's Options at the frontend's own scale: its buttons as tall as its menus' plaques,
+           46 of the units create_menu gives a 640 x 480 menu, as the main menu and Multiplayer have them) */
+        int fe_upp = min((int)units_per_pixel, (int)units_per_pixel_min * 16 / 10);
+        if (640 * fe_upp > RendererPhysicalWidth() * 16)
+            fe_upp = RendererPhysicalWidth() * 16 / 640;
+        if (480 * fe_upp > RendererPhysicalHeight() * 16)
+            fe_upp = RendererPhysicalHeight() * 16 / 480;
+        u = fmaxf(0.5f, (46.0f * (float)fe_upp / 16.0f) / 54.0f);
+    }
     u = fminf(u, fmaxf(0.5f, SH / 600.0f)); /* (a settings page keeps room for its title, a few rows and Back) */
     u = fminf(u, fmaxf(0.5f, SW / 470.0f));
     gm.u = u;
@@ -2772,6 +2793,1079 @@ static void gm_tip(void)
 }
 
 /******************************************************************************/
+/* The classic look (WINDOW_STYLE=CLASSIC; the user, 2026-12-16: "Rework the Game Menu/Pause menu. It is missing options
+   that the modern menu has. Add "Options" with its content, "Quit to Main Menu", "Quit to Desktop", The password toggle
+   and its input box. The remove the original icons." and "Options in the Main Menu should be reworked into the one that
+   the Modern UI has." - "Do it all using the original game's ui textures and design to keep the vanilla feel."): the
+   same pages, places, clicks and tooltips, drawn into the game's palette screen with its own sprites and lettering. In a
+   game in the side panel's dress (the ornate frame, the gold bars lit under the pointer, the slider and its jewel, the
+   Options' ticks, the Load and Save scroll bar, the message box for the tooltips); in the main menu in the frontend's
+   (its plaques, its scroll box, its slider and scroll bar, its fonts). */
+
+void draw_slider64k(long scr_x, long scr_y, int units_per_px, long width); /* (frontend.cpp) */
+
+static TbBool gm_classic(void)
+{
+    return (window_style == WinStyle_Classic);
+}
+
+static TbBool cg_front; /* (the frontend's dress: the main menu's Options) */
+
+/** The palette's colour nearest (r, g, b): the frontend's palette there, else the game's. */
+static TbPixel cg_rgb(int r, int g, int b)
+{
+    static const unsigned char *pal_of = NULL;
+    static uint32_t key[40];
+    static TbPixel val[40];
+    static int n = 0;
+    const unsigned char *pal = cg_front ? frontend_palette : engine_palette;
+    if (pal == NULL)
+        return 0;
+    if (pal != pal_of)
+    {
+        pal_of = pal;
+        n = 0;
+    }
+    const uint32_t k = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    for (int i = 0; i < n; i++)
+        if (key[i] == k)
+            return val[i];
+    int best = 0;
+    long bd = 0x7fffffffL;
+    for (int i = 0; i < 256; i++)
+    {
+        const long dr = pal[i * 3] * 4 - r, dg = pal[i * 3 + 1] * 4 - g, db = pal[i * 3 + 2] * 4 - b;
+        const long d = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+        if (d < bd)
+        {
+            bd = d;
+            best = i;
+        }
+    }
+    if (n < 40)
+    {
+        key[n] = k;
+        val[n] = (TbPixel)best;
+        n++;
+    }
+    return (TbPixel)best;
+}
+
+enum CgInk { CgI_Bright = 0, CgI_Dim, CgI_Gold, CgI_Hot, CgI_Ember, CgI_Grey };
+
+static TbPixel cg_ink(int ink)
+{
+    switch (ink)
+    {
+    case CgI_Dim: return cg_front ? cg_rgb(150, 122, 92) : world_window_ink(WwI_Dim);
+    case CgI_Gold: return cg_front ? cg_rgb(232, 182, 82) : world_window_ink(WwI_Gold);
+    case CgI_Hot: return cg_rgb(255, 228, 128);
+    case CgI_Ember: return cg_rgb(255, 122, 50);
+    case CgI_Grey: return cg_rgb(108, 98, 84);
+    default: return cg_front ? cg_rgb(238, 222, 192) : world_window_ink(WwI_Bright);
+    }
+}
+
+/** The frontend's font for an ink: 1 its red, 2 its lit, 3 its dark. */
+static int cg_font_of(int ink)
+{
+    switch (ink)
+    {
+    case CgI_Hot: case CgI_Gold: return 2;
+    case CgI_Dim: case CgI_Grey: return 3;
+    default: return 1;
+    }
+}
+
+/** The frontend's font `font` with its lines px high, made smaller to fit w; returns its units per pixel. */
+static int cgf_font(int font, float px, float w, const char *text)
+{
+    if (frontend_font[font] == NULL)
+        return 0;
+    LbTextSetFont(frontend_font[font]);
+    const int lh = max(1, LbTextLineHeight());
+    int upp = max(1, (int)(px * 16.0f / (float)lh + 0.5f));
+    const int tw = (text != NULL) ? LbTextStringWidthM(text, upp) : 0;
+    if ((tw > (int)w) && (w > 4.0f))
+        upp = max(1, upp * (int)w / tw);
+    return upp;
+}
+
+static void cgf_text(int font, float x, float y, float w, float h, int align, float px, const char *text)
+{
+    if ((text == NULL) || (text[0] == '\0') || (w < 4.0f))
+        return;
+    const int upp = cgf_font(font, px, w, text);
+    if (upp <= 0)
+        return;
+    const int dh = LbTextLineHeight() * upp / 16;
+    const unsigned short flg = RendererGetDrawFlags();
+    RendererSetDrawFlags((align == 1) ? Lb_TEXT_HALIGN_CENTER : (align == 2) ? Lb_TEXT_HALIGN_RIGHT : Lb_TEXT_HALIGN_LEFT);
+    LbTextSetWindow((int)x, (int)(y + (h - (float)dh) * 0.5f), (int)w, dh);
+    LbTextDrawResized(0, 0, upp, text);
+    RendererSetDrawFlags(flg);
+    LbTextSetWindow(0, 0, MyScreenWidth, MyScreenHeight);
+}
+
+/** The plain capitals for a line px high (the modern look's sizes: TrueType ems). */
+static int cg_cap(float px)
+{
+    return max(world_window_plain_cap(), (int)(px * 0.62f + 0.5f));
+}
+
+/** Text to be read, on the middle of (x, y, w, h): in a game the plain font in one colour; in the frontend its fonts. */
+static void cg_text(float x, float y, float w, float h, int align, int ink, float px, const char *text)
+{
+    if ((text == NULL) || (text[0] == '\0') || (w < 4.0f))
+        return;
+    if (cg_front)
+    {
+        cgf_text(cg_font_of(ink), x, y, w, h, align, px * 1.32f, text);
+        return;
+    }
+    const int cap = cg_cap(px);
+    world_window_plain((int)x, (int)(y + (h - (float)cap) * 0.5f), (int)w, cap, align, cg_ink(ink), text);
+}
+
+static float cg_text_w(int ink, float px, const char *text)
+{
+    if (cg_front)
+    {
+        const int upp = cgf_font(cg_font_of(ink), px * 1.32f, 0.0f, NULL);
+        return (upp > 0) ? (float)LbTextStringWidthM(text, upp) : 0.0f;
+    }
+    return (float)world_window_plain_width(text, cg_cap(px));
+}
+
+/** Headings and buttons' words: in a game the game's own gold capitals; in the frontend its fonts (lit: its lit one). */
+static void cg_display(float x, float y, float w, float h, int align, float px, TbBool lit, const char *text)
+{
+    if ((text == NULL) || (text[0] == '\0') || (w < 4.0f))
+        return;
+    if (cg_front)
+    {
+        cgf_text(lit ? 2 : 1, x, y, w, h, align, px * 1.25f, text);
+        return;
+    }
+    const int cap = max(4, (int)(px * 0.62f + 0.5f));
+    world_window_display((int)x, (int)(y + (h - (float)cap) * 0.5f), (int)w, cap, align, text);
+}
+
+static float cg_display_w(float px, const char *text)
+{
+    if (cg_front)
+    {
+        const int upp = cgf_font(1, px * 1.25f, 0.0f, NULL);
+        return (upp > 0) ? (float)LbTextStringWidthM(text, upp) : 0.0f;
+    }
+    return (float)world_window_display_width(text, max(4, (int)(px * 0.62f + 0.5f)));
+}
+
+/** Splits text at its spaces into lines no wider than w (the last takes what is left). */
+static int cg_wrap(int ink, float px, float w, const char *text, char lines[][WORLD_WINDOW_LINE], int max_lines)
+{
+    int n = 0;
+    const char *p = text;
+    while ((p != NULL) && (*p != '\0') && (n < max_lines))
+    {
+        while (*p == ' ')
+            p++;
+        if (*p == '\0')
+            break;
+        char line[WORLD_WINDOW_LINE] = "";
+        size_t len = 0;
+        const char *q = p;
+        while (*q != '\0')
+        {
+            const char *e = q;
+            while ((*e != '\0') && (*e != ' '))
+                e++;
+            char cand[WORLD_WINDOW_LINE];
+            const size_t wl = (size_t)(e - q);
+            if (len + (len ? 1 : 0) + wl >= sizeof(cand))
+                break;
+            memcpy(cand, line, len);
+            size_t cl = len;
+            if (cl > 0)
+                cand[cl++] = ' ';
+            memcpy(cand + cl, q, wl);
+            cl += wl;
+            cand[cl] = '\0';
+            if ((len > 0) && (cg_text_w(ink, px, cand) > w) && (n < max_lines - 1))
+                break;
+            memcpy(line, cand, cl + 1);
+            len = cl;
+            q = e;
+            while (*q == ' ')
+                q++;
+        }
+        if (len == 0)
+            break;
+        snprintf(lines[n++], WORLD_WINDOW_LINE, "%s", line);
+        p = q;
+    }
+    return n;
+}
+
+static void cg_rule(float x0, float y, float x1)
+{
+    if (x1 - x0 < 2.0f)
+        return;
+    LbDrawBox((int)x0, (int)y, (int)(x1 - x0), max(1, (int)(gm.u * 1.4f + 0.5f)),
+        cg_front ? cg_rgb(150, 100, 40) : world_window_ink(WwI_Rule));
+}
+
+/** A black well with a thin rule round it (lit: the rule bright). */
+static void cg_well(float x0, float y0, float x1, float y1, TbBool lit)
+{
+    const int x = (int)x0, y = (int)y0, w = (int)(x1 - x0), h = (int)(y1 - y0);
+    if ((w <= 2) || (h <= 2))
+        return;
+    const int lw = max(1, (int)(gm.u * 1.2f + 0.5f));
+    LbDrawBox(x, y, w, h, cg_rgb(cg_front ? 14 : 0, cg_front ? 8 : 0, cg_front ? 4 : 0));
+    const TbPixel rule = lit ? cg_ink(CgI_Hot) : (cg_front ? cg_rgb(120, 82, 36) : world_window_ink(WwI_Rule));
+    LbDrawBox(x, y, w, lw, rule);
+    LbDrawBox(x, y + h - lw, w, lw, rule);
+    LbDrawBox(x, y, lw, h, rule);
+    LbDrawBox(x + w - lw, y, lw, h, rule);
+}
+
+/** A choice's arrow: a gold triangle with a dark rim, pointing left (dir < 0) or right. */
+static void cg_arrow(const struct GmR *r, int dir, int state)
+{
+    const float cx = (r->x0 + r->x1) * 0.5f, cy = (r->y0 + r->y1) * 0.5f;
+    const float hh = (r->y1 - r->y0) * 0.27f, hw = hh * 0.78f;
+    const TbPixel col = (state == UmS_Off) ? cg_ink(CgI_Grey) : ((state == UmS_Hot) || (state == UmS_Down)) ?
+        cg_ink(CgI_Hot) : cg_rgb(204, 150, 60);
+    const float o = fmaxf(1.0f, gm.u * 1.3f);
+    for (int pass = 0; pass < 2; pass++)
+    {
+        const float g = pass ? 0.0f : o, H = hh + g, W = 2.0f * hw + 2.0f * g;
+        const float base = (dir < 0) ? (cx + hw + g) : (cx - hw - g);
+        for (int y = (int)floorf(cy - H); y < (int)ceilf(cy + H); y++)
+        {
+            const float t = 1.0f - fabsf(((float)y + 0.5f - cy) / H);
+            if (t <= 0.0f)
+                continue;
+            const float len = W * t;
+            const float xa = (dir < 0) ? base - len : base, xb = (dir < 0) ? base : base + len;
+            if (xb - xa >= 0.5f)
+                LbDrawBox((int)xa, y, max(1, (int)(xb - xa + 0.5f)), 1, pass ? col : cg_rgb(0, 0, 0));
+        }
+    }
+}
+
+/* the frontend's plaques: huge (left, middles, right; 46 high) for long ones, large (left, right; 40) for short ones */
+static void cgf_plaque(const struct GmR *r, int state, TbBool off, float px, const char *label)
+{
+    static const int anim[8] = {0, 1, 2, 3, 4, 3, 2, 1};
+    const float W = r->x1 - r->x0, H = r->y1 - r->y0;
+    const TbBool hot = !off && ((state == UmS_Hot) || (state == UmS_Down));
+    const int fr = hot ? anim[(LbTimerClock() / 100) & 7] : 4;
+    const TbBool huge = (W >= H * 5.0f);
+    const long l = huge ? GFS_hugebutton_a01l + 3 * fr : GFS_largebutton_a01l + 2 * fr;
+    const long c = huge ? l + 1 : 0, rr = huge ? l + 2 : l + 1;
+    const struct TbSprite *sl = get_frontend_sprite(l), *sr = get_frontend_sprite(rr);
+    const struct TbSprite *sc = (c != 0) ? get_frontend_sprite(c) : NULL;
+    if ((sl == NULL) || (sr == NULL) || (sl->SHeight == 0))
+        return;
+    const int upp = max(1, (int)(H * 16.0f / (float)sl->SHeight + 0.5f));
+    int n = 0;
+    if ((sc != NULL) && (sc->SWidth > 0))
+        n = max(0, (int)((W * 16.0f / (float)upp - (float)(sl->SWidth + sr->SWidth)) / (float)sc->SWidth + 0.5f));
+    const int pw = (sl->SWidth + n * ((sc != NULL) ? sc->SWidth : 0) + sr->SWidth) * upp / 16;
+    const int x0 = (int)(r->x0 + (W - (float)pw) * 0.5f), y = (int)r->y0;
+    int x = x0;
+    LbSpriteDrawResized(x, y, upp, sl);
+    x += sl->SWidth * upp / 16;
+    for (int i = 0; i < n; i++)
+    {
+        LbSpriteDrawResized(x, y, upp, sc);
+        x += sc->SWidth * upp / 16;
+    }
+    LbSpriteDrawResized(x, y, upp, sr);
+    const float d = (state == UmS_Down) ? fmaxf(1.0f, gm.u) : 0.0f;
+    cgf_text(off ? 3 : hot ? 2 : 1, (float)x0 + 24.0f * (float)upp / 16.0f, r->y0 + d, (float)pw - 48.0f * (float)upp / 16.0f,
+        H, 1, px, label);
+}
+
+/** A button: in a game the side panel's gold bar (lit under the pointer) with its word in the game's capitals; in the
+ *  frontend its plaque. Returns the room for its word (x0, x1). */
+static void cg_button(const struct GmR *r, int state, TbBool off, int align, const char *label)
+{
+    const float H = r->y1 - r->y0;
+    if (cg_front)
+    {
+        cgf_plaque(r, state, off, H * 0.56f, label);
+        return;
+    }
+    const struct TbSprite *spr = get_button_sprite(GBS_frontend_button_std_c);
+    if ((spr == NULL) || (spr->SHeight == 0))
+        return;
+    const int x = (int)r->x0, y = (int)r->y0, w = (int)(r->x1 - r->x0);
+    const int bu = max(1, (int)(H * 16.0f / (float)spr->SHeight));
+    if (w < 72 * bu / 16)
+        return;
+    draw_bar64k(x, y, bu, w);
+    if (!off && ((state == UmS_Hot) || (state == UmS_Down)))
+    {
+        const int rim = 6 * bu / 16;
+        draw_lit_bar64k(x - rim, y - rim, bu, w + rim);
+    }
+    const float d = (state == UmS_Down) ? fmaxf(1.0f, gm.u) : 0.0f;
+    cg_display(r->x0 + H * 0.55f, r->y0 + d, (r->x1 - r->x0) - H * 1.1f, H, align, H * 0.62f, false, label);
+}
+
+/** The frontend's scroll box (its textured area and thin rim) over (x0, y0, x1, y1): a row of corner, middles and corner
+ *  for its top, as many of its thin rows as its height takes, and its bottom; each piece stretched a little to fit. */
+static void cgf_box_row(long first, float x0, float y, float x1, int h, int upp)
+{
+    const struct TbSprite *l = get_frontend_sprite(first), *r = get_frontend_sprite(first + 5);
+    const struct TbSprite *c = get_frontend_sprite(first + 1);
+    if ((l == NULL) || (r == NULL) || (c == NULL) || (c->SWidth == 0) || (h <= 0))
+        return;
+    const int lw = max(1, l->SWidth * upp / 16), rw = max(1, r->SWidth * upp / 16);
+    LbSpriteDrawScaled((int)x0, (int)y, l, lw, h);
+    const float span = (x1 - x0) - (float)(lw + rw);
+    const int n = max(1, (int)(span / ((float)c->SWidth * (float)upp / 16.0f) + 0.5f));
+    for (int i = 0; i < n; i++)
+    {
+        const int xa = (int)(x0 + (float)lw + span * (float)i / (float)n);
+        const int xb = (int)(x0 + (float)lw + span * (float)(i + 1) / (float)n);
+        if (xb > xa)
+            LbSpriteDrawScaled(xa, (int)y, get_frontend_sprite(first + 1 + (i & 3)), xb - xa, h);
+    }
+    LbSpriteDrawScaled((int)(x1 - (float)rw), (int)y, r, rw, h);
+}
+
+static void cgf_box(float x0, float y0, float x1, float y1)
+{
+    const int upp = max(4, (int)(gm.u * 20.0f + 0.5f));
+    const struct TbSprite *tl = get_frontend_sprite(GFS_hugearea_thn_cor_tl), *ml = get_frontend_sprite(GFS_hugearea_thn_cor_ml);
+    const struct TbSprite *bl = get_frontend_sprite(GFS_hugearea_thn_cor_bl);
+    if ((tl == NULL) || (ml == NULL) || (bl == NULL) || (ml->SHeight == 0))
+        return;
+    const int th = max(1, tl->SHeight * upp / 16), bh = max(1, bl->SHeight * upp / 16);
+    const float mh = (float)ml->SHeight * (float)upp / 16.0f;
+    cgf_box_row(GFS_hugearea_thn_cor_tl, x0, y0, x1, th, upp);
+    const float span = (y1 - y0) - (float)(th + bh);
+    const int n = max(1, (int)(span / mh + 0.5f));
+    for (int i = 0; i < n; i++)
+    {
+        const int ya = (int)(y0 + (float)th + span * (float)i / (float)n), yb = (int)(y0 + (float)th + span * (float)(i + 1) / (float)n);
+        cgf_box_row(GFS_hugearea_thn_cor_ml, x0, (float)ya, x1, yb - ya, upp);
+    }
+    cgf_box_row(GFS_hugearea_thn_cor_bl, x0, y1 - (float)bh, x1, bh, upp);
+}
+
+/** An Options' tick in a square (r): in a game the Options' own tick lit for on, the dull cross for off; in the frontend its
+ *  square marker, lit for on. */
+static void cg_tick(const struct GmR *r, TbBool on, TbBool hot)
+{
+    const float side = r->y1 - r->y0;
+    const struct TbSprite *spr = cg_front ? get_frontend_sprite(on ? GFS_slidrect_indicator_act : GFS_slidrect_indicator_std0) :
+        get_button_sprite(on ? GBS_options_button_sma_yes : GBS_options_button_smd_no);
+    if ((spr == NULL) || (spr->SHeight == 0))
+        return;
+    const int upp = max(1, (int)(side * 16.0f / (float)spr->SHeight));
+    const int x = (int)(r->x1 - (float)(spr->SWidth * upp / 16)), y = (int)r->y0;
+    if (hot)
+        LbSpriteDrawResizedRemap(x, y, upp, spr, &pixmap.fade_tables[40 * 256]);
+    else
+        LbSpriteDrawResized(x, y, upp, spr);
+}
+
+/** A slider over the control's track: in a game the panel's slider and its jewel, in the frontend its own. */
+static void cg_slider(const struct GmCtl *k, float frac, int state, TbBool off)
+{
+    const float cy = (k->c.y0 + k->c.y1) * 0.5f, tw = k->track.x1 - k->track.x0, fx = k->track.x0 + frac * tw;
+    const TbBool hot = !off && (state != UmS_Normal);
+    if (cg_front)
+    {
+        const struct TbSprite *sc = get_frontend_sprite(GFS_slider_horiz_c);
+        const struct TbSprite *sl = get_frontend_sprite(GFS_slider_horiz_l), *sr = get_frontend_sprite(GFS_slider_horiz_r);
+        if ((sc == NULL) || (sl == NULL) || (sr == NULL) || (sc->SHeight == 0))
+            return;
+        const float h = fminf(k->c.y1 - k->c.y0, 24.0f * gm.u);
+        const int upp = max(1, (int)(h * 16.0f / (float)sc->SHeight + 0.5f));
+        const int lw = sl->SWidth * upp / 16, rw = sr->SWidth * upp / 16, ih = sc->SHeight * upp / 16;
+        const float pad = 14.0f * (float)upp / 16.0f;
+        const int x0 = (int)(k->track.x0 - pad), x1 = (int)(k->track.x1 + pad), y = (int)(cy - (float)ih * 0.5f);
+        LbSpriteDrawResized(x0, y, upp, sl);
+        const int span = x1 - x0 - lw - rw, n = max(1, (int)((float)span / ((float)sc->SWidth * (float)upp / 16.0f) + 0.5f));
+        for (int i = 0; i < n; i++)
+        {
+            const int xa = x0 + lw + span * i / n, xb = x0 + lw + span * (i + 1) / n;
+            LbSpriteDrawScaled(xa, y, sc, xb - xa, ih);
+        }
+        LbSpriteDrawResized(x1 - rw, y, upp, sr);
+        const struct TbSprite *ind = get_frontend_sprite(hot ? GFS_slider_indicator_act : GFS_slider_indicator_std);
+        if (ind != NULL)
+            LbSpriteDrawResized((int)(fx - (float)(ind->SWidth * upp / 32)), (int)(cy - (float)(ind->SHeight * upp / 32)), upp, ind);
+        return;
+    }
+    const struct TbSprite *bar = get_button_sprite(GBS_frontend_button_std_c);
+    if ((bar == NULL) || (bar->SHeight == 0))
+        return;
+    const float h = fminf(k->c.y1 - k->c.y0, 34.0f * gm.u);
+    const int bu = max(1, (int)(h * 16.0f / (float)bar->SHeight));
+    const int bx = (int)(k->track.x0 - 35.0f * (float)bu / 16.0f), bw = (int)(tw + 64.0f * (float)bu / 16.0f);
+    const int by = (int)(cy - (float)(bar->SHeight * bu / 16) * 0.5f);
+    if (bw < 72 * bu / 16)
+        return;
+    draw_slider64k(bx, by, bu, bw);
+    const struct TbSprite *jw = get_button_sprite(off ? GBS_guisymbols_jewel_off : GBS_guisymbols_jewel_on);
+    if (jw == NULL)
+        return;
+    const int jx = (int)(fx - (float)(jw->SWidth * bu / 32)), jy = by + 6 * bu / 16;
+    if (hot)
+        LbSpriteDrawResizedRemap(jx, jy, bu, jw, &pixmap.fade_tables[44 * 256]);
+    else
+        LbSpriteDrawResized(jx, jy, bu, jw);
+}
+
+/* The frontend slider's pieces stood upright for the main menu Options' scroll bar (the user, 2026-12-16: the bar was
+   "very odd" - the slider's design instead): each mirrored along its diagonal, so its light still falls from the top
+   left. Made once and kept: the frontend's sprites are the same file every time it loads. */
+enum { CgV_Top, CgV_Mid, CgV_Bottom, CgV_Knob, CgV_KnobLit, CgV_N };
+static struct TbSprite cg_vspr[CgV_N];
+static signed char cg_vspr_state; /* 0 not made yet, 1 made, -1 could not be made */
+static int cg_vclear_top, cg_vclear_foot; /* (the ends' clear rows outside: room for a slider's knob to stand over) */
+
+/** How many of a sprite's rows are clear at its top (or at its foot). */
+static int cg_clear_rows(const struct TbSprite *spr, TbBool foot)
+{
+    const unsigned char *d = spr->Data;
+    int first = -1, last = -1;
+    for (int y = 0; y < spr->SHeight; y++)
+    {
+        TbBool any = false;
+        for (;;)
+        {
+            const signed char cmd = (signed char)*d++;
+            if (cmd == 0)
+                break;
+            if (cmd > 0)
+            {
+                any = true;
+                d += cmd;
+            }
+        }
+        if (any)
+        {
+            if (first < 0)
+                first = y;
+            last = y;
+        }
+    }
+    if (first < 0)
+        return 0;
+    return foot ? (spr->SHeight - 1 - last) : first;
+}
+
+static TbBool cg_transpose(const struct TbSprite *src, struct TbSprite *dst)
+{
+    if ((src == NULL) || (src->Data == NULL) || (src->SWidth == 0) || (src->SHeight == 0))
+        return false;
+    const int w = src->SWidth, h = src->SHeight;
+    unsigned char *px = calloc((size_t)w * (size_t)h, 1), *on = calloc((size_t)w * (size_t)h, 1);
+    unsigned char *out = malloc((size_t)w * (size_t)(2 * h + 2)); /* (the most a row can take: a pixel and its count each) */
+    if ((px == NULL) || (on == NULL) || (out == NULL))
+    {
+        free(px);
+        free(on);
+        free(out);
+        return false;
+    }
+    /* the game's rows: a positive count of pixels that follow, a negative count of clear ones, 0 ends the row */
+    const unsigned char *d = src->Data;
+    for (int y = 0; y < h; y++)
+    {
+        int x = 0;
+        for (;;)
+        {
+            const signed char cmd = (signed char)*d++;
+            if (cmd == 0)
+                break;
+            if (cmd < 0)
+            {
+                x -= cmd;
+                continue;
+            }
+            for (int i = 0; i < cmd; i++, x++, d++)
+                if (x < w)
+                {
+                    px[y * w + x] = *d;
+                    on[y * w + x] = 1;
+                }
+        }
+    }
+    unsigned char *o = out;
+    for (int y = 0; y < w; y++) /* (the upright sprite's row y is the old column y) */
+    {
+        int x = 0;
+        while (x < h)
+        {
+            int n = 0;
+            while ((x + n < h) && !on[(x + n) * w + y] && (n < 127))
+                n++;
+            if (n > 0)
+            {
+                if (x + n >= h)
+                    break;
+                *o++ = (unsigned char)(signed char)(-n);
+                x += n;
+                continue;
+            }
+            while ((x + n < h) && on[(x + n) * w + y] && (n < 127))
+                n++;
+            *o++ = (unsigned char)n;
+            for (int i = 0; i < n; i++)
+                *o++ = px[(x + i) * w + y];
+            x += n;
+        }
+        *o++ = 0;
+    }
+    free(px);
+    free(on);
+    dst->Data = out;
+    dst->SWidth = h;
+    dst->SHeight = w;
+    return true;
+}
+
+static TbBool cg_vspr_ready(void)
+{
+    if (cg_vspr_state == 0)
+    {
+        static const long from[CgV_N] = {GFS_slider_horiz_l, GFS_slider_horiz_c, GFS_slider_horiz_r, GFS_slider_indicator_std,
+            GFS_slider_indicator_act};
+        TbBool ok = true;
+        for (int i = 0; (i < CgV_N) && ok; i++)
+        {
+            const struct TbSprite *spr = get_frontend_sprite(from[i]);
+            ok = (spr != NULL) && (spr->SWidth > 0) && (spr->SHeight > 0) && cg_transpose(spr, &cg_vspr[i]);
+        }
+        cg_vspr_state = ok ? 1 : -1; /* (not made: the frontend's own bar is drawn instead) */
+        if (ok)
+        {
+            cg_vclear_top = cg_clear_rows(&cg_vspr[CgV_Top], false);
+            cg_vclear_foot = cg_clear_rows(&cg_vspr[CgV_Bottom], true);
+        }
+    }
+    return (cg_vspr_state > 0);
+}
+
+/** The upright slider's scale: about as thick as the Options' sliders are high. */
+static int cg_vbar_upp(void)
+{
+    return max(1, (int)(22.0f * gm.u * 16.0f / (float)max(1, cg_vspr[CgV_Mid].SWidth) + 0.5f));
+}
+
+/** The list's scroll bar's thumb as drawn and as grabbed, in each look: its top and length, and how far it travels from
+ *  the list's first row to its last. */
+static void gm_bar_thumb(float *ty, float *th, float *travel)
+{
+    const float y0 = gm.bar.y0, y1 = gm.bar.y1, H = y1 - y0, at = (float)gm.first[gm.page] / (float)max(1, gm.max_first);
+    if (gm_classic() && gm.front && cg_vspr_ready())
+    {
+        /* the slider's knob, kept inside the bar's ends (a slider's knob may stand over them; this one would reach
+           the rows above and below) */
+        const int upp = cg_vbar_upp();
+        const float kl = (float)(cg_vspr[CgV_Knob].SHeight * upp / 16);
+        const float e = kl * 0.5f + 3.0f * (float)upp / 16.0f;
+        *travel = fmaxf(0.0f, H - 2.0f * e);
+        *th = kl;
+        *ty = y0 + e + *travel * at - kl * 0.5f;
+        return;
+    }
+    if (gm_classic() && !gm.front)
+    {
+        /* between the Load and Save bar's capped ends, as long as the share of the list shown (its own length at least) */
+        const struct TbSprite *top = get_button_sprite(GBS_vscroll_cap_top_std), *bot = get_button_sprite(GBS_vscroll_cap_bottom_std);
+        const struct TbSprite *thb = get_button_sprite(GBS_vscroll_thumb);
+        if ((top != NULL) && (bot != NULL) && (thb != NULL) && (top->SWidth > 0))
+        {
+            const int upp = max(1, (int)(18.0f * gm.u * 16.0f / (float)top->SWidth + 0.5f));
+            const float t0 = y0 + (float)(top->SHeight * upp / 16), t1 = y1 - (float)(bot->SHeight * upp / 16);
+            const float len = fmaxf((float)(thb->SHeight * upp / 16), (t1 - t0) * (float)gm.shown / (float)max(1, gm.nrows));
+            *travel = fmaxf(0.0f, t1 - t0 - len);
+            *th = len;
+            *ty = t0 + *travel * at;
+            return;
+        }
+    }
+    *th = fmaxf(30.0f * gm.u, H * (float)gm.shown / (float)max(1, gm.nrows));
+    *travel = H - *th;
+    *ty = y0 + *travel * at;
+}
+
+/** The list's scroll bar: in a game the Load and Save one (its capped ends, its track, its thumb), in the frontend the
+ *  Options' slider stood upright; the thumb where the list is. */
+static void cg_vscroll(int mx, int my)
+{
+    if (gm.max_first <= 0)
+        return;
+    const float u = gm.u, cx = (gm.bar.x0 + gm.bar.x1) * 0.5f, bw = 18.0f * u;
+    const TbBool hot = gm.bar_drag || (gm_hit_state(GmH_Bar, -1, 0, mx, my) != UmS_Normal);
+    float ty, th, travel;
+    gm_bar_thumb(&ty, &th, &travel);
+    if (cg_front && cg_vspr_ready())
+    {
+        const struct TbSprite *top = &cg_vspr[CgV_Top], *mid = &cg_vspr[CgV_Mid], *bot = &cg_vspr[CgV_Bottom];
+        const struct TbSprite *knob = &cg_vspr[hot ? CgV_KnobLit : CgV_Knob];
+        const int upp = cg_vbar_upp();
+        const int w = mid->SWidth * upp / 16, x = (int)(cx - (float)w * 0.5f);
+        /* (the ends' clear rows stand outside the bar's place: its frame from the list's top to its foot) */
+        const int y0 = (int)gm.bar.y0 - cg_vclear_top * upp / 16, y1 = (int)gm.bar.y1 + cg_vclear_foot * upp / 16;
+        const int tl = top->SHeight * upp / 16, bl = bot->SHeight * upp / 16;
+        const int span = y1 - y0 - tl - bl;
+        if (span > 0)
+        {
+            const int n = max(1, (int)((float)span / ((float)mid->SHeight * (float)upp / 16.0f) + 0.5f));
+            for (int i = 0; i < n; i++)
+            {
+                const int ya = y0 + tl + span * i / n, yb = y0 + tl + span * (i + 1) / n;
+                if (yb > ya)
+                    LbSpriteDrawScaled(x, ya, mid, w, yb - ya);
+            }
+        }
+        /* (the ends lined up with the middle along one edge, as the slider lies its pieces) */
+        LbSpriteDrawResized(x, y0, upp, top);
+        LbSpriteDrawResized(x, y1 - bl, upp, bot);
+        LbSpriteDrawResized((int)(cx - (float)(knob->SWidth * upp / 32)), (int)ty, upp, knob);
+        return;
+    }
+    const struct TbSprite *top = cg_front ? get_frontend_sprite(GFS_scrollbar_toparrow_std) : get_button_sprite(GBS_vscroll_cap_top_std);
+    const struct TbSprite *trk = cg_front ? get_frontend_sprite(GFS_scrollbar_vert_ct_long) : get_button_sprite(GBS_vscroll_track);
+    const struct TbSprite *bot = cg_front ? get_frontend_sprite(GFS_scrollbar_btmarrow_std) : get_button_sprite(GBS_vscroll_cap_bottom_std);
+    const struct TbSprite *thb = cg_front ? get_frontend_sprite(hot ? GFS_scrollbar_indicator_act : GFS_scrollbar_indicator_std) :
+        get_button_sprite(GBS_vscroll_thumb);
+    if ((top == NULL) || (trk == NULL) || (bot == NULL) || (thb == NULL) || (top->SWidth == 0) || (trk->SHeight == 0))
+        return;
+    const int upp = max(1, (int)(bw * 16.0f / (float)top->SWidth + 0.5f));
+    const int x = (int)(cx - bw * 0.5f), w = top->SWidth * upp / 16;
+    const int y0 = (int)gm.bar.y0, y1 = (int)gm.bar.y1;
+    const int tth = top->SHeight * upp / 16, bh = bot->SHeight * upp / 16;
+    const int t0 = y0 + tth, t1 = y1 - bh;
+    const int n = max(1, (int)((float)(t1 - t0) / ((float)trk->SHeight * (float)upp / 16.0f) + 0.5f));
+    for (int i = 0; i < n; i++)
+    {
+        const int ya = t0 + (t1 - t0) * i / n, yb = t0 + (t1 - t0) * (i + 1) / n;
+        if (yb > ya)
+            LbSpriteDrawScaled(x, ya, trk, trk->SWidth * upp / 16, yb - ya);
+    }
+    LbSpriteDrawResized(x, y0, upp, top);
+    LbSpriteDrawResized(x, t1, upp, bot);
+    const int tx = x + (w - thb->SWidth * upp / 16) / 2;
+    if (hot && !cg_front)
+        LbSpriteDrawScaledRemap(tx, (int)ty, thb, thb->SWidth * upp / 16, (int)th, &pixmap.fade_tables[44 * 256]);
+    else
+        LbSpriteDrawScaled(tx, (int)ty, thb, thb->SWidth * upp / 16, (int)th);
+}
+
+/** A window: in a game the ornate frame of the creature window and the Keeper panel; in the frontend its scroll box. */
+static void cg_window(const struct GmR *w)
+{
+    if (cg_front)
+    {
+        cgf_box(w->x0, w->y0, w->x1, w->y1);
+        return;
+    }
+    world_window_frame((int)w->x0, (int)w->y0, (int)(w->x1 - w->x0), (int)(w->y1 - w->y0), max(8, (int)(gm.u * 22.0f + 0.5f)));
+}
+
+/** A small mark after an option's name: what its change waits for. */
+static float cg_tag(float x, float y0, float y1, int when, TbBool pending, TbBool paint)
+{
+    const char *text = (when == GmW_World) ? "Next World" : "Restart";
+    const float u = gm.u, px = 13.0f * u;
+    const float w = cg_text_w(CgI_Ember, px, text) + 12.0f * u, h = fminf(22.0f * u, y1 - y0);
+    if (!paint)
+        return w;
+    const float cy = (y0 + y1) * 0.5f;
+    cg_well(x, cy - h * 0.5f, x + w, cy + h * 0.5f, pending);
+    cg_text(x + 6.0f * u, cy - h * 0.5f, w - 12.0f * u, h, 1, (when == GmW_World) ? CgI_Gold : CgI_Ember, px, text);
+    return w;
+}
+
+static void gm_classic_row(int r, int mx, int my)
+{
+    const struct GmRow *row = &gm.rows[r];
+    const float u = gm.u;
+    const struct GmR R = gm_row_r[r];
+    const float rw = R.x1 - R.x0, rh = R.y1 - R.y0;
+    char buf[96];
+    if (row->opt == -2)
+    {
+        /* a save slot: its save's name, or "New Save"; the name being typed, with its caret */
+        const int slot = row->key;
+        const TbBool editing = (gm.sl_edit == slot);
+        const int s = gm_hit_state(GmH_Slot, -1, slot, mx, my);
+        cg_well(R.x0, R.y0 + 4.0f * u, R.x1, R.y1 - 4.0f * u, editing || (s != UmS_Normal));
+        const char *text;
+        int ink;
+        if (editing)
+        {
+            snprintf(buf, sizeof(buf), "%s%s", gm.sl_text, ((LbTimerClock() / 530) & 1) ? "_" : " ");
+            text = buf;
+            ink = CgI_Hot;
+        } else if (gm_slot_used(slot))
+        {
+            const struct CatalogueEntry *centry = SaveManager_Entry(slot);
+            text = centry->textname;
+            ink = ((centry->flags & CEF_Unloadable) != 0) ? CgI_Dim : (s != UmS_Normal) ? CgI_Hot : CgI_Bright;
+        } else
+        {
+            text = "New Save";
+            ink = (s != UmS_Normal) ? CgI_Gold : CgI_Dim;
+        }
+        cg_text(R.x0 + 14.0f * u, R.y0, rw - 28.0f * u, rh, 0, ink, 19.0f * u, text);
+        return;
+    }
+    if (row->opt < 0)
+    {
+        /* Define Keys: the action, and its key */
+        const TbBool waiting = gm.defining && (gm.defining_key == row->key);
+        const TbBool hot = (gm_hit_state(GmH_Key, -1, row->key, mx, my) != UmS_Normal) || waiting;
+        cg_text(R.x0 + 14.0f * u, R.y0, rw * 0.55f - 14.0f * u, rh, 0, hot ? CgI_Hot : CgI_Bright, 18.0f * u,
+            get_string(game_key_settings[row->key].string_id));
+        char kt[128];
+        const char *v = waiting ? "Press a key (Esc cancels)" : gm_key_text(row->key, kt, sizeof(kt));
+        const float vw = rw * 0.45f - 24.0f * u;
+        cg_text(R.x1 - 12.0f * u - vw, R.y0, vw, rh, 2, waiting ? CgI_Ember : CgI_Gold, 18.0f * u, v);
+        cg_rule(R.x0 + 8.0f * u, R.y1 - 1.0f, R.x1 - 8.0f * u);
+        return;
+    }
+    const int i = row->opt;
+    const struct GmOpt *o = &gm_opts[i];
+    if (o->kind == GmK_Head)
+    {
+        cg_display(R.x0 + 4.0f * u, R.y0 + 10.0f * u, rw - 8.0f * u, rh - 16.0f * u, 0, 28.0f * u, true, o->label);
+        cg_rule(R.x0, R.y1 - 5.0f * u, R.x1);
+        return;
+    }
+    if (o->kind == GmK_Note)
+    {
+        cg_text(R.x0 + 4.0f * u, R.y0, rw - 8.0f * u, rh, 0, CgI_Dim, 15.0f * u, o->label);
+        return;
+    }
+    if (o->kind == GmK_Link)
+    {
+        const struct GmR b = {R.x0 + 4.0f * u, R.y0 + 8.0f * u, R.x1 - 4.0f * u, R.y1 - 8.0f * u};
+        cg_button(&b, gm_hit_state(GmH_Link, i, o->link, mx, my), false, 1, o->label);
+        return;
+    }
+    const char *off = gm_off_reason(i);
+    const TbBool hot_row = ((gm.hot_opt == i) && (gm.drag_opt < 0)) || (gm.drag_opt == i) || (gm.typing == i);
+    struct GmCtl k;
+    gm_ctl(R, &k);
+    /* the name, and its mark */
+    const TbBool tagged = (o->when != GmW_Live);
+    const float tagw = tagged ? cg_tag(0.0f, 0.0f, 1.0f, o->when, false, false) : 0.0f;
+    const float lx = R.x0 + 14.0f * u, lmax = fmaxf(10.0f, k.c.x0 - lx - 10.0f * u - (tagged ? tagw + 10.0f * u : 0.0f));
+    cg_text(lx, R.y0, lmax, rh, 0, (off != NULL) ? CgI_Dim : hot_row ? CgI_Hot : CgI_Bright, 19.0f * u, o->label);
+    if (tagged)
+        cg_tag(lx + fminf(lmax, cg_text_w(CgI_Bright, 19.0f * u, o->label)) + 10.0f * u, R.y0, R.y1, o->when, gm_pending(i), true);
+    const float ch = k.c.y1 - k.c.y0;
+    switch (o->kind)
+    {
+    case GmK_Toggle:
+    {
+        const TbBool on = (gm_get(i) == 1);
+        const int s = (off != NULL) ? UmS_Off : gm_hit_state(GmH_Value, i, 0, mx, my);
+        const float side = fminf(ch * 1.15f, 46.0f * u);
+        const struct GmR tk = {k.c.x1 - side * 1.1f, (k.c.y0 + k.c.y1 - side) * 0.5f, k.c.x1, (k.c.y0 + k.c.y1 + side) * 0.5f};
+        cg_tick(&tk, on, (s == UmS_Hot) || (s == UmS_Down));
+        cg_text(k.c.x0, k.c.y0, tk.x0 - 12.0f * u - side * 0.3f - k.c.x0, ch, 2, (off != NULL) ? CgI_Dim : on ? CgI_Gold : CgI_Dim,
+            17.0f * u, on ? o->ch[1].label : o->ch[0].label);
+        break;
+    }
+    case GmK_Choice:
+    {
+        const int sl = (off != NULL) ? UmS_Off : gm_hit_state(GmH_Left, i, 0, mx, my);
+        const int sr = (off != NULL) ? UmS_Off : gm_hit_state(GmH_Right, i, 0, mx, my);
+        const int sm = (off != NULL) ? UmS_Off : gm_hit_state(GmH_Value, i, 0, mx, my);
+        cg_well(k.c.x0, k.c.y0, k.c.x1, k.c.y1, (sm == UmS_Hot) || (sm == UmS_Down));
+        cg_arrow(&k.left, -1, sl);
+        cg_arrow(&k.right, 1, sr);
+        cg_text(k.mid.x0 + 2.0f * u, k.c.y0, k.mid.x1 - k.mid.x0 - 4.0f * u, ch, 1, (off != NULL) ? CgI_Dim : CgI_Bright, 17.0f * u,
+            gm_value_text(i, buf, sizeof(buf)));
+        break;
+    }
+    case GmK_Slider:
+    {
+        const int v = gm_get(i);
+        const float frac = (o->hi > o->lo) ? fminf(1.0f, fmaxf(0.0f, (float)(v - o->lo) / (float)(o->hi - o->lo))) : 0.0f;
+        const int s = (gm.drag_opt == i) ? UmS_Down : gm_hit_state(GmH_Track, i, 0, mx, my);
+        cg_slider(&k, frac, s, off != NULL);
+        cg_text(k.value.x0, k.c.y0, k.value.x1 - k.value.x0, ch, 2, CgI_Bright, 17.0f * u, gm_value_text(i, buf, sizeof(buf)));
+        break;
+    }
+    case GmK_Number:
+    {
+        const TbBool typing = (gm.typing == i);
+        const int s = gm_hit_state(GmH_Box, i, 0, mx, my);
+        cg_well(k.box.x0, k.box.y0, k.box.x1, k.box.y1, typing || (s != UmS_Normal));
+        char t[24];
+        if (typing)
+            snprintf(t, sizeof(t), "%s%s", gm.typed, (((LbTimerClock() / 530) & 1) == 0) ? "_" : "");
+        cg_text(k.box.x0 + 10.0f * u, k.box.y0, k.box.x1 - k.box.x0 - 20.0f * u, ch, 0, typing ? CgI_Hot : CgI_Bright, 17.0f * u,
+            typing ? t : gm_value_text(i, buf, sizeof(buf)));
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/** The title: in a game the game's capitals over a rule, in the frontend a plaque. */
+static void cg_title(const char *t)
+{
+    const float u = gm.u, w = gm.win.x1 - gm.win.x0;
+    if (cg_front)
+    {
+        const float pw = fminf(w - 40.0f * u, fmaxf(360.0f * u, cg_display_w(30.0f * u, t) + 140.0f * u));
+        const struct GmR p = {gm.win.x0 + (w - pw) * 0.5f, gm.win.y0 + 4.0f * u, gm.win.x0 + (w + pw) * 0.5f,
+            gm.win.y0 + 66.0f * u};
+        cgf_plaque(&p, UmS_Normal, false, 44.0f * u, t);
+        return;
+    }
+    cg_display(gm.win.x0 + 24.0f * u, gm.win.y0 + 14.0f * u, w - 48.0f * u, 48.0f * u, 1, 44.0f * u, true, t);
+    cg_rule(gm.win.x0 + 26.0f * u, gm.win.y0 + 66.0f * u, gm.win.x1 - 26.0f * u);
+}
+
+/** A main page's button: its bar (or plaque); Online and Password with their tick and state at the right; the
+ *  password's box. */
+static void gm_classic_button(int b, int mx, int my)
+{
+    const struct GmR *r = &gm.btn_r[b];
+    const float u = gm.u, H = r->y1 - r->y0;
+    const int id = gm.btn[b];
+    const int s = gm_hit_state(GmH_Button, -1, id, mx, my);
+    if (id == GmB_PassField)
+    {
+        /* the password's box: stars for it, what is typed while typing; greyed while the toggle is off */
+        const TbBool on = world_online_password_on();
+        cg_well(r->x0, r->y0, r->x1, r->y1, on && (gm.pw_edit || (s != UmS_Normal)));
+        char t[WORLD_ONLINE_PASSWORD_MAX + 8];
+        int ink = CgI_Bright;
+        const char *pw = world_online_password();
+        const size_t n = min(strlen(pw), sizeof(t) - 1);
+        if (gm.pw_edit)
+        {
+            snprintf(t, sizeof(t), "%s%s", gm.pw_text, (((LbTimerClock() / 530) & 1) == 0) ? "_" : "");
+            ink = CgI_Hot;
+        } else if (n > 0)
+        {
+            memset(t, '*', n);
+            t[n] = '\0';
+            ink = on ? CgI_Bright : CgI_Grey;
+        } else
+        {
+            snprintf(t, sizeof(t), "%s", !on ? "No password" : "Click to type a password");
+            ink = on ? CgI_Dim : CgI_Grey;
+        }
+        cg_text(r->x0 + 16.0f * u, r->y0, (r->x1 - r->x0) - 32.0f * u, H, 0, ink, 17.0f * u, t);
+        return;
+    }
+    const TbBool toggle = (id == GmB_Online) || (id == GmB_PassToggle);
+    if (!toggle)
+    {
+        cg_button(r, s, false, 1, gm_button_label(id));
+        return;
+    }
+    /* (the toggle's word at the left, its state and tick at the right) */
+    const int os = (id == GmB_Online) ? world_online_state() : (world_online_password_on() ? 2 : 0);
+    const float side = H * 0.80f;
+    const struct GmR tk = {r->x1 - H * 0.55f - side, r->y0 + (H - side) * 0.5f, r->x1 - H * 0.55f, r->y0 + (H + side) * 0.5f};
+    if (cg_front)
+    {
+        cgf_plaque(r, s, false, H * 0.56f, gm_button_label(id));
+    } else
+    {
+        cg_button(r, s, false, 0, "");
+        cg_display(r->x0 + H * 0.55f, r->y0 + ((s == UmS_Down) ? fmaxf(1.0f, u) : 0.0f), (r->x1 - r->x0) * 0.6f, H, 0, H * 0.62f,
+            false, gm_button_label(id));
+    }
+    cg_tick(&tk, os == 2, false);
+    cg_text(tk.x0 - 90.0f * u, r->y0, 80.0f * u, H, 2, (os == 2) ? CgI_Hot : CgI_Dim, 16.0f * u,
+        (os == 2) ? "On" : (os == 1) ? "..." : "Off");
+}
+
+/** A Computer Assist icon: the game's own sprite, its lit frame for the kind chosen (and under the pointer); dimmed
+ *  when the world is Online. */
+static void gm_classic_assist(int k, int mx, int my)
+{
+    const struct GmR *r = &gm.assist_r[k];
+    const TbBool off = (gm_assist_off() != NULL);
+    const int s = off ? UmS_Normal : gm_hit_state(GmH_Assist, -1, k, mx, my);
+    const TbBool chosen = (gm_assist_slot() == k);
+    const long idx = (long)gm_assist_type(k)->sprite_idx + ((!off && (chosen || (s != UmS_Normal))) ? 0 : 1);
+    const struct TbSprite *spr = get_panel_sprite((short)idx);
+    if ((spr == NULL) || (spr->SWidth == 0) || (spr->SHeight == 0))
+        return;
+    const float fit = fminf((r->x1 - r->x0) / (float)spr->SWidth, (r->y1 - r->y0) / (float)spr->SHeight);
+    const int upp = max(1, (int)(fit * 16.0f));
+    const int w = spr->SWidth * upp / 16, h = spr->SHeight * upp / 16;
+    const int x = (int)((r->x0 + r->x1 - (float)w) * 0.5f), y = (int)((r->y0 + r->y1 - (float)h) * 0.5f) + ((s == UmS_Down) ? 1 : 0);
+    if (off)
+        LbSpriteDrawResizedRemap(x, y, upp, spr, &pixmap.fade_tables[14 * 256]);
+    else if (s == UmS_Hot)
+        LbSpriteDrawResizedRemap(x, y, upp, spr, &pixmap.fade_tables[40 * 256]);
+    else
+        LbSpriteDrawResized(x, y, upp, spr);
+}
+
+static void gm_classic_paint(int mx, int my)
+{
+    cg_front = gm.front;
+    const unsigned short flg = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    const float u = gm.u;
+    if (gm.button_page)
+    {
+        /* (the frontend's Options page: its plaques on the scenery, as the main menu's; in a game: in the window) */
+        if (!cg_front)
+            cg_window(&gm.win);
+        cg_title(gm_page_title(gm.page));
+        for (int b = 0; b < gm.nbtn; b++)
+            gm_classic_button(b, mx, my);
+        if (gm.assist)
+        {
+            const struct GmR *a = &gm.assist_head;
+            const char *ht = "Computer Assist";
+            const float px = fminf(28.0f * u, (a->y1 - a->y0) * 0.66f), hw = cg_display_w(px, ht);
+            const float cx = (a->x0 + a->x1) * 0.5f, cy = (a->y0 + a->y1) * 0.5f;
+            cg_display(a->x0, a->y0, a->x1 - a->x0, a->y1 - a->y0, 1, px, true, ht);
+            cg_rule(a->x0 + 4.0f * u, cy, cx - hw * 0.5f - 14.0f * u);
+            cg_rule(cx + hw * 0.5f + 14.0f * u, cy, a->x1 - 4.0f * u);
+            for (int k = 0; k < COMPUTER_ASSIST_TYPES_COUNT; k++)
+                gm_classic_assist(k, mx, my);
+        }
+    } else
+    {
+        if (cg_front)
+            cgf_box(gm.win.x0, gm.win.y0 + 70.0f * u, gm.win.x1, gm.win.y1);
+        else
+            cg_window(&gm.win);
+        cg_title(gm_page_title(gm.page));
+        for (int k = 0; k < gm.shown; k++)
+            gm_classic_row(gm.first[gm.page] + k, mx, my);
+        cg_vscroll(mx, my);
+        cg_button(&gm.back, gm_hit_state(GmH_Back, -1, 0, mx, my), false, 1, "Back");
+        char list[400];
+        gm_restart_list(list, sizeof(list));
+        char text[480];
+        int ink = CgI_Dim;
+        if (list[0] != '\0')
+        {
+            snprintf(text, sizeof(text), "Restart the game to apply: %s", list);
+            ink = CgI_Ember;
+        } else if (gm.page == GmP_Keys)
+            snprintf(text, sizeof(text), "Click an action, then press its new key.");
+        else if (gm.page == GmP_SaveGame)
+            snprintf(text, sizeof(text), "%s", (gm.sl_edit >= 0) ? "Type the save's name; Enter saves it." :
+                "Click a slot to name the save.");
+        else if (gm.page == GmP_LoadGame)
+            snprintf(text, sizeof(text), "Click a save to load it.");
+        else
+            snprintf(text, sizeof(text), "Point at an option to read what it does.");
+        cg_text(gm.back.x1 + 16.0f * u, gm.back.y0, fmaxf(10.0f, gm.win.x1 - 22.0f * u - gm.back.x1 - 16.0f * u),
+            gm.back.y1 - gm.back.y0, 2, ink, 15.0f * u, text);
+    }
+    RendererSetDrawFlags(flg);
+}
+
+/** The tooltip in the game's message box (in the frontend its scroll box): the same lines as the modern one's. */
+static void gm_classic_tip(void)
+{
+    if ((gm_tipst.kind == 0) || (gm.drag_opt >= 0) || gm.bar_drag || (gm.typing >= 0) || gm.defining)
+        return;
+    if ((unsigned long)LbTimerClock() - gm_tipst.since < 400UL)
+        return;
+    struct GmTipLine L[GM_TIP_LINES];
+    static char bufs[16][320];
+    const int n = gm_tip_build(L, bufs);
+    if (n <= 0)
+        return;
+    cg_front = gm.front;
+    const float u = gm.u, pad = 18.0f * u;
+    const float SW = gm.safe.x1 - gm.safe.x0;
+    const float tw = fminf(460.0f * u, SW - 24.0f * u), iw = tw - 2.0f * pad;
+    /* the lines, wrapped */
+    enum { CG_TIP_ROWS = 48 };
+    static char rows[CG_TIP_ROWS][WORLD_WINDOW_LINE];
+    int row_of[GM_TIP_LINES], nrow[GM_TIP_LINES], ink[GM_TIP_LINES];
+    int nr = 0;
+    float th = 2.0f * pad;
+    for (int k = 0; k < n; k++)
+    {
+        const UiColour c = L[k].col;
+        ink[k] = (c == UM_EMBER) ? CgI_Ember : ((c == UM_DIM) || (c == UM_SOFT)) ? CgI_Dim : ((c == UM_GOLD) || (c == UM_GOLD_HI)) ?
+            CgI_Gold : CgI_Bright;
+        const float px = L[k].px * u, ind = (L[k].dot || (L[k].px < 15.0f)) ? 14.0f * u : 0.0f;
+        row_of[k] = nr;
+        if (L[k].font == UiF_Head)
+        {
+            nrow[k] = (nr < CG_TIP_ROWS) ? 1 : 0;
+            if (nrow[k] > 0)
+                snprintf(rows[nr], WORLD_WINDOW_LINE, "%s", L[k].text);
+        } else
+            nrow[k] = cg_wrap(ink[k], px, iw - ind, L[k].text, rows + nr, CG_TIP_ROWS - nr);
+        nr += nrow[k];
+        th += L[k].gap * u + (float)nrow[k] * px * 1.3f;
+    }
+    /* beside the window (or the button), else over the other half of the screen (as the modern one) */
+    const struct GmR *about = &gm_tipst.r;
+    float x, y;
+    const float gap = 14.0f * u;
+    if (gm.win.x1 + gap + tw <= gm.safe.x1)
+        x = gm.win.x1 + gap;
+    else if (gm.win.x0 - gap - tw >= gm.safe.x0)
+        x = gm.win.x0 - gap - tw;
+    else
+        x = gm.safe.x0 + (SW - tw) * 0.5f;
+    if ((x >= gm.win.x1) || (x + tw <= gm.win.x0))
+        y = (about->y0 + about->y1) * 0.5f - th * 0.5f;
+    else
+        y = ((about->y0 + about->y1) * 0.5f < (gm.safe.y0 + gm.safe.y1) * 0.5f) ? (about->y1 + gap) : (about->y0 - gap - th);
+    y = fmaxf(gm.safe.y0 + 8.0f * u, fminf(y, gm.safe.y1 - 8.0f * u - th));
+    x = floorf(x);
+    y = floorf(y);
+    const unsigned short flg = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    if (cg_front)
+    {
+        cgf_box(x, y, x + tw, y + th);
+    } else
+    {
+        draw_round_slab64k((long)x, (long)y, max(8, (int)(gm.u * 16.0f)), (long)tw, (long)th, ROUNDSLAB64K_DARKER);
+    }
+    float yy = y + pad;
+    for (int k = 0; k < n; k++)
+    {
+        const float px = L[k].px * u, lh = px * 1.3f;
+        const float ind = (L[k].dot || (L[k].px < 15.0f)) ? 14.0f * u : 0.0f;
+        yy += L[k].gap * u;
+        if (L[k].dot)
+        {
+            const float d = fmaxf(2.0f, 5.0f * u);
+            LbDrawBox((int)(x + pad + 2.0f * u), (int)(yy + (lh - d) * 0.5f), (int)d, (int)d, cg_ink(CgI_Hot));
+        }
+        for (int q = 0; q < nrow[k]; q++)
+        {
+            if (L[k].font == UiF_Head)
+                cg_display(x + pad, yy, iw, lh, 0, px, true, rows[row_of[k] + q]);
+            else
+                cg_text(x + pad + ind, yy, iw - ind, lh, 0, ink[k], px, rows[row_of[k] + q]);
+            yy += lh;
+        }
+    }
+    RendererSetDrawFlags(flg);
+}
+
+/******************************************************************************/
 /* Pages, the pause, quitting */
 
 static struct {
@@ -3396,12 +4490,12 @@ static TbBool gm_input(void)
             gm_slider_to(h->opt, mx + gm_drag_dx, false);
         } else if ((h != NULL) && (h->kind == GmH_Bar))
         {
-            const float H = gm.bar.y1 - gm.bar.y0;
-            const float th = fmaxf(30.0f * gm.u, H * (float)gm.shown / (float)max(1, gm.nrows));
-            const float ty = gm.bar.y0 + (H - th) * (float)gm.first[gm.page] / (float)max(1, gm.max_first);
+            float ty, th, travel;
+            gm_bar_thumb(&ty, &th, &travel); /* (the thumb as this look draws it) */
             if (((float)my < ty) || ((float)my >= ty + th))
             {
-                /* (beside the thumb: a page on) */
+                /* (beside the thumb: a page on, with the click) */
+                do_sound_menu_click();
                 gm.first[gm.page] = max(0, min(gm.max_first, gm.first[gm.page] + (((float)my < ty) ? -gm.shown : gm.shown)));
             } else
             {
@@ -3426,9 +4520,8 @@ static TbBool gm_input(void)
     }
     if (gm.bar_drag)
     {
-        const float H = gm.bar.y1 - gm.bar.y0;
-        const float th = fmaxf(30.0f * gm.u, H * (float)gm.shown / (float)max(1, gm.nrows));
-        const float track = H - th;
+        float ty, th, track;
+        gm_bar_thumb(&ty, &th, &track);
         if (track > 1.0f)
             gm.first[gm.page] = max(0, min(gm.max_first, gm.grab_first + (int)floorf(((float)my - gm.grab_y) / track *
                 (float)gm.max_first + 0.5f)));
@@ -3459,7 +4552,8 @@ static TbBool gm_input(void)
 
 TbBool world_game_menu_modern(void)
 {
-    return (window_style != WinStyle_Classic) && !netstate_dedicated();
+    /* (both looks since 2026-12-16: the classic one is drawn with the game's own sprites, gm_classic_paint) */
+    return !netstate_dedicated();
 }
 
 TbBool world_game_menu_open(void)
@@ -3521,8 +4615,15 @@ void world_game_menu_draw(void)
     gm_layout();
     const int mx = GetMouseX(), my = GetMouseY();
     gm_hover(mx, my);
-    gm_paint(mx, my);
-    gm_tip();
+    if (gm_classic())
+    {
+        gm_classic_paint(mx, my);
+        gm_classic_tip();
+    } else
+    {
+        gm_paint(mx, my);
+        gm_tip();
+    }
     gm_test_shot();
 }
 
@@ -3590,8 +4691,15 @@ void world_game_menu_front_draw(void)
     gm_layout();
     const int mx = GetMouseX(), my = GetMouseY();
     gm_hover(mx, my);
-    gm_paint(mx, my);
-    gm_tip();
+    if (gm_classic())
+    {
+        gm_classic_paint(mx, my);
+        gm_classic_tip();
+    } else
+    {
+        gm_paint(mx, my);
+        gm_tip();
+    }
     gm_test_shot();
 }
 

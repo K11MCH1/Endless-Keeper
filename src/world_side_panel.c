@@ -18,6 +18,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_side_panel.h"
+#include "world_game_menu.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -772,8 +773,7 @@ static struct GuiButtonInit *sp_merge_own[3]; /* each first page's own list: its
 
 void world_side_tabs_merge(int page1_menu)
 {
-    if (window_style == WinStyle_Classic)
-        return;
+    /* (both looks since 2026-12-16: the classic panel shows the merged rows while they all fit, world_classic_panel.c) */
     struct GuiMenu *m1, *m2;
     int t;
     switch (page1_menu)
@@ -3964,6 +3964,79 @@ static void sp_debuff_tip(PlayerNumber me, char *tip, size_t len)
         "or you name a new Champion.", max(0L, left) / 60L, max(0L, left) % 60L);
 }
 
+/** A game sprite as a true-colour picture (panel sprites: kind 0; button sprites: kind 1), kept for the game's run. */
+static const unsigned char *sp_game_sprite_px(int kind, long idx, int *w, int *h)
+{
+    static struct { int kind; long idx; unsigned char *px; int w, h; } cache[16];
+    static int ncache = 0;
+    for (int i = 0; i < ncache; i++)
+        if ((cache[i].kind == kind) && (cache[i].idx == idx))
+        {
+            *w = cache[i].w;
+            *h = cache[i].h;
+            return cache[i].px;
+        }
+    const struct TbSprite *spr = (kind == 0) ? get_panel_sprite((short)idx) : get_button_sprite((short)idx);
+    if ((spr == NULL) || (spr->SWidth == 0) || (spr->SHeight == 0) || (engine_palette == NULL) || (ncache >= 16))
+        return NULL;
+    unsigned char *px = (unsigned char *)calloc((size_t)spr->SWidth * spr->SHeight, 4);
+    if (px == NULL)
+        return NULL;
+    ui_sprite_rgba(spr, engine_palette, px);
+    cache[ncache].kind = kind;
+    cache[ncache].idx = idx;
+    cache[ncache].px = px;
+    cache[ncache].w = *w = spr->SWidth;
+    cache[ncache].h = *h = spr->SHeight;
+    ncache++;
+    return px;
+}
+
+/** A buff's icon in the classic look: dark inside the game's octagon frame (the panel's double hex), the days left in the
+ *  game's gold digits in its lower right corner (days < 0: the Champion's "-50%", red). */
+static void sp_classic_buff(struct UiCanvas *c, const struct UmStyle *stv, float x0, float y0, float box,
+    const unsigned char *px, int pw, int ph, int days)
+{
+    const float in = box * 0.09f;
+    ui_fill_rrect(c, x0 + in, y0 + in, x0 + box - in, y0 + box - in, 0.0f, UIC(0, 0, 0, 215), UIC(0, 0, 0, 215), false);
+    if (px != NULL)
+    {
+        const float room = box * 0.66f;
+        const float k = min(room / (float)pw, room / (float)ph);
+        const int iw = max(1, (int)floorf((float)pw * k)), ih = max(1, (int)floorf((float)ph * k));
+        ui_image(c, (int)floorf(x0 + (box - (float)iw) * 0.5f), (int)floorf(y0 + (box - (float)ih) * 0.5f) - (int)(box * 0.03f),
+            iw, ih, px, pw, ph, 0.0f);
+    }
+    int fw = 0, fh = 0;
+    const unsigned char *frame = sp_game_sprite_px(0, GPS_rpanel_frame_double_hex_med, &fw, &fh);
+    if (frame != NULL)
+        ui_image(c, (int)floorf(x0), (int)floorf(y0), (int)ceilf(box), (int)ceilf(box), frame, fw, fh, 0.0f);
+    if (days >= 0)
+    {
+        char t[8];
+        snprintf(t, sizeof(t), "%d", days);
+        const int nd = (int)strlen(t);
+        int dw0 = 0, dh0 = 0;
+        if (sp_game_sprite_px(1, GBS_fontchars_number_dig0, &dw0, &dh0) == NULL)
+            return;
+        const float dh = box * 0.40f, dw = dh * (float)dw0 / (float)max(dh0, 1), step = dw * 0.85f;
+        float x = x0 + box - box * 0.12f - dw;
+        const float y = y0 + box - box * 0.10f - dh;
+        for (int i = nd - 1; i >= 0; i--, x -= step)
+        {
+            int gw = 0, gh = 0;
+            const unsigned char *g = sp_game_sprite_px(1, GBS_fontchars_number_dig0 + (t[i] - '0'), &gw, &gh);
+            if (g != NULL)
+                ui_image(c, (int)floorf(x), (int)floorf(y), (int)ceilf(dw), (int)ceilf(dh), g, gw, gh, 0.0f);
+        }
+        return;
+    }
+    const float dpx = box * 0.26f;
+    const float dw = ui_text_width(UiF_Head, dpx, 0.0f, "-50%") + box * 0.08f, dh = box * 0.30f;
+    ui_fill_rrect(c, x0 + box - in - dw, y0 + box - in - dh, x0 + box - in, y0 + box - in, 0.0f, UIC(0, 0, 0, 230), UIC(0, 0, 0, 230), false);
+    ui_text_box(c, UiF_Head, dpx, x0 + box - in - dw, y0 + box - in - dh, dw, dh, 1, UIC(255, 96, 80, 255), 0.0f, !stv->flat, "-50%");
+}
+
 static void sp_draw_season(void)
 {
     if (!world_mode_active())
@@ -3973,6 +4046,10 @@ static void sp_draw_season(void)
     const TbBool season = (s >= 0) && (s < WSe_COUNT);
     const TbBool debuff = world_champion_debuff(me);
     if (!season && !debuff)
+        return;
+    /* (the classic Game Menu is drawn in the game's palette screen, under these true-colour pictures: they go while it
+       shows) */
+    if ((window_style == WinStyle_Classic) && world_game_menu_open())
         return;
     if (season && !sp_season_tried[s])
     {
@@ -4000,10 +4077,15 @@ static void sp_draw_season(void)
     /* (the modern panel: out past its glass, level with the minimap's top; the classic panel: just right of it, at the
        screen's top - the user, 2026-12-12: every window style) */
     const TbBool modern = world_side_panel_on();
-    const float u = modern ? sp_u : max(0.5f, (float)MyScreenHeight / 720.0f);
+    /* the classic look in the dungeon's view (the user, 2026-12-16: "The buff/debuff zone is too low and should be at the
+       corner of the main panel and the top screen"): in the corner of the panel and the screen's top, as large as the
+       panel is (the UI scale), in the game's own octagon frame; the messages start past it (message_world_place) */
+    const TbBool at_corner = !modern && (window_style == WinStyle_Classic) && (get_local_view_type() == PVT_DungeonTop);
+    const float u = modern ? sp_u : at_corner ? max(0.5f, (float)status_panel_width / 220.0f) : max(0.5f, (float)MyScreenHeight / 720.0f);
     const float box = 46.0f * u, gap = 8.0f * u;
-    const float bx = modern ? (sp_ox + (SP_GLASS_X1 + 14.0f) * u) : ((float)status_panel_width + 10.0f * u);
-    float by = modern ? (sp_map_cy - sp_map_r) : (150.0f * u); /* (below the messages, beside the minimap) */
+    const float corner_x = (float)(local_state.show_gui ? status_panel_width : ui_safe_left) + 8.0f * u;
+    const float bx = modern ? (sp_ox + (SP_GLASS_X1 + 14.0f) * u) : at_corner ? corner_x : ((float)status_panel_width + 10.0f * u);
+    float by = modern ? (sp_map_cy - sp_map_r) : at_corner ? ((float)ui_safe_top + 8.0f * u) : (150.0f * u); /* (below the messages, beside the minimap) */
     {
         const long foot = world_boss_health_bar_bottom(); /* (the World Boss's health bar across the top: under it) */
         if ((foot > 0) && (by < (float)foot + 4.0f * u))
@@ -4015,8 +4097,8 @@ static void sp_draw_season(void)
     const long day = max(world_day_number(), 1L);
     const int left = SEASON_DAYS - (int)((day - 1) % SEASON_DAYS);
     char key[96];
-    snprintf(key, sizeof(key), "%d %d %d %d %.4f %d", season ? s : -1, left, (int)debuff, (int)game.world_ch_lost[me], (double)u,
-        (int)um_host_flat());
+    snprintf(key, sizeof(key), "%d %d %d %d %.4f %d %d", season ? s : -1, left, (int)debuff, (int)game.world_ch_lost[me], (double)u,
+        (int)um_host_flat(), (int)at_corner);
     sp_season_host.name = "season";
     sp_season_host.slot = UmSl_Note;
     if (um_host_begin(&sp_season_host, w, h, key))
@@ -4025,7 +4107,14 @@ static void sp_draw_season(void)
         struct UiCanvas *c = &sp_season_host.canvas;
         const struct UmStyle stv = {u, um_host_flat()};
         const float r = 10.0f * u;
-        for (int i = 0; i < n; i++)
+        for (int i = 0; (i < n) && at_corner; i++)
+        {
+            const float x0 = (float)m + (box + gap) * (float)i, y0 = (float)m;
+            sp_classic_buff(c, &stv, x0, y0, box, (kinds[i] == SpBf_Season) ? sp_season_px[s] : sp_debuff_px,
+                (kinds[i] == SpBf_Season) ? sp_season_w[s] : sp_debuff_w, (kinds[i] == SpBf_Season) ? sp_season_h[s] : sp_debuff_h,
+                (kinds[i] == SpBf_Season) ? left : -1);
+        }
+        for (int i = 0; (i < n) && !at_corner; i++)
         {
             const float x0 = (float)m + (box + gap) * (float)i, y0 = (float)m;
             if (!stv.flat)

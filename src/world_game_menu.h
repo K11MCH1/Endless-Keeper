@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-/** The modern look has the Game Menu and these Options (WINDOW_STYLE=CLASSIC keeps the old menus). */
+/** Both looks have the Game Menu and these Options (WINDOW_STYLE=CLASSIC draws them in the game's own look, 2026-12-16). */
 TbBool world_game_menu_modern(void);
 
 /* In a game: Escape, the side panel's Options button (anything that turned on the old pause menu, GMnu_OPTIONS) */

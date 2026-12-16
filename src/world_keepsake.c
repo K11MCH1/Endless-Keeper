@@ -1127,6 +1127,26 @@ void world_keepsake_release(uint16_t set_id)
     wks_set_free(s);
 }
 
+void world_keepsake_move(struct Thing *from, struct Thing *to)
+{
+    /* (audit 2026-12-16 RUL-2: a grown-up creature lost its worn gems; the user's rule: worn gems are lost only on
+       death. Every gem goes, also past a smaller creature's open slots: a slotted gem is never taken out.) */
+    if (!world_mode_active() || netstate_is_client() || !thing_is_creature(from) || !thing_is_creature(to)) /* mp: server */
+        return;
+    struct CreatureControl *fctrl = creature_control_get_from_thing(from);
+    struct CreatureControl *tctrl = creature_control_get_from_thing(to);
+    if (creature_control_invalid(fctrl) || creature_control_invalid(tctrl) || (fctrl->keepsake_set == 0))
+        return;
+    struct WorldKeepsakeSet *s = wks_set(fctrl->keepsake_set);
+    fctrl->keepsake_set = 0; /* (the old creature's deletion leaves the set be) */
+    if ((s == NULL) || ((s->flags & WKSS_Used) == 0))
+        return;
+    world_keepsake_on_delete(tctrl); /* (a set the new creature had: none, it is new) */
+    wks_attach(s, to);
+    SYNCLOG("Keepsakes: %s index %d is made again as %s index %d and wears its %d gems", thing_model_name(from), (int)from->index,
+        thing_model_name(to), (int)to->index, wks_set_gems(s));
+}
+
 /** The world day the daily spells count by (the rule tests set it). */
 static long wks_day_override = -1;
 

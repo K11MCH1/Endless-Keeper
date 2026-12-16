@@ -182,6 +182,12 @@ int world_misdeeds_vices_of(const struct Thing *thing, const char **names, const
 void world_misdeeds_reset(void);
 /** A seat gets a new dungeon: the strays its old keeper fed go wild again. */
 void world_misdeeds_strays_seat_reset(PlayerNumber plyr_idx);
+/** Another player takes the seat: the old keeper's soul waiting at the Temple and its Bad Blood go with it. */
+void world_misdeeds_seat_reset(PlayerNumber plyr_idx);
+/** The record is kept for a creature frozen with its chunk (false: no such record, or its creature is in the world). */
+TbBool world_misdeeds_record_frozen(uint16_t id);
+/** A creature is made again as another (grow-up): its record goes to the new creature. */
+void world_misdeeds_move(struct Thing *from, struct Thing *to);
 size_t world_misdeeds_save_size(void);
 /* Past Lives' open offers (the world save's "PLO1", 2026-12-12) */
 size_t world_pastlives_save_size(void);

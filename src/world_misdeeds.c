@@ -99,6 +99,7 @@
 #include "world_pentagram_hooks.h"
 #include "replay_rewind.h"
 #include "map_events.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #define MD_SAMPLE 32            /* a creature is sampled one turn in this many */
@@ -2582,6 +2583,49 @@ void world_misdeeds_thaw(struct Thing *thing, uint16_t id)
     if (rec->stray_by != 0)
         SYNCLOG("Misdeeds: Strays: a stray %s of player %d's thaws (owner %d)", creature_code_name(thing->model),
             (int)rec->stray_by - 1, (int)thing->owner);
+}
+
+TbBool world_misdeeds_record_frozen(uint16_t id)
+{
+    const struct MdRec *rec = md_rec(id);
+    return (rec != NULL) && flag_is_set(rec->flags, MdF_Frozen);
+}
+
+void world_misdeeds_move(struct Thing *from, struct Thing *to)
+{
+    /* (audit 2026-12-16 RUL-2: a Demon Spawn grown into a Dragon lost its vices, Past Lives, given name and a Champion's
+       title; the user's rule: what makes a creature again carries its record. As world_defectors.c does.) */
+    struct CreatureControl *fctrl = creature_control_get_from_thing(from);
+    struct CreatureControl *tctrl = creature_control_get_from_thing(to);
+    if (!world_mode_active() || creature_control_invalid(fctrl) || creature_control_invalid(tctrl) || (fctrl->misdeed_id == 0))
+        return;
+    if (md_rec(fctrl->misdeed_id) == NULL)
+        return;
+    world_misdeeds_on_delete(tctrl); /* (a record the new thing got meanwhile) */
+    tctrl->misdeed_id = fctrl->misdeed_id;
+    fctrl->misdeed_id = 0; /* (the old creature's deletion leaves the record be) */
+    SYNCLOG("Misdeeds: %s index %d grows into %s index %d: its record %d goes with it", creature_code_name(from->model),
+        (int)from->index, creature_code_name(to->model), (int)to->index, (int)tctrl->misdeed_id);
+}
+
+void world_misdeeds_seat_reset(PlayerNumber plyr_idx)
+{
+    /* (audit 2026-12-16 RUL-3: the old keeper's soul sent to the Temple came back in the new player's first portal
+       creature, and its Bad Blood landed on the new keeper's creatures) */
+    if (!md_soul_owner_ok(plyr_idx))
+        return;
+    const TbBool soul = (md_soul[plyr_idx].used != 0);
+    memset(&md_soul[plyr_idx], 0, sizeof(md_soul[plyr_idx]));
+    int blood = 0;
+    for (int i = 0; i < MD_BLOOD_MAX; i++)
+        if ((md_blood[i].vice != MdV_None) && (md_blood[i].owner == (uint8_t)plyr_idx))
+        {
+            memset(&md_blood[i], 0, sizeof(md_blood[i]));
+            blood++;
+        }
+    if (soul || (blood > 0))
+        SYNCLOG("Misdeeds: player %d's seat goes to another player: %s soul at the Temple, %d Bad Blood lines dropped",
+            (int)plyr_idx, soul ? "its" : "no", blood);
 }
 
 void world_misdeeds_reset(void)
@@ -8724,14 +8768,19 @@ int world_misdeeds_temple_done(struct Thing *thing, PlayerNumber temple_owner)
     if (kind <= 0)
         return 0;
     const TbBool was_champion = world_champion_take(thing); /* (the Champion is reborn the Champion: world_champion.c) */
+    /* its worn Keepsakes are reborn with it (the user, 2026-12-16: "Does Reincarnate keep worn gems? Yes"; they were
+       lost as at a death, audit RUL-6), every one, also past the reborn creature's open slots */
+    const uint16_t gems = world_keepsake_hold(thing);
     kill_creature(thing, INVALID_THING, -1, CrDed_NoEffects | CrDed_NotReallyDying);
     struct Thing *born = create_creature(&pos, kind, p);
     if (thing_is_invalid(born))
     {
         ERRORLOG("Past Lives: no %s could be made", creature_code_name(kind));
+        world_keepsake_release(gems);
         return 1;
     }
     init_creature_level(born, (CrtrExpLevel)max(0, md_newcomer_level(p) - 1));
+    world_keepsake_raised(born, gems);
     internal_set_thing_state(born, CrSt_CreatureBeingSummoned);
     born->movement_flags |= TMvF_BeingSacrificed;
     struct CreatureControl *bctrl = creature_control_get_from_thing(born);

@@ -410,6 +410,8 @@ public final class LauncherActivity extends Activity {
         @JavascriptInterface
         public String schema() {
             try {
+                // what the game's Options changed since the last Play shows here too (GFX-3)
+                ConfigWriter.readBack(Paths.kfx(LauncherActivity.this), settings);
                 return settings.schema().toString();
             } catch (Exception e) {
                 return "{\"settings\":[]}";

@@ -655,6 +655,7 @@ static void forget_user(NetUserId user)
     if (user_state_invalid(ustate)) {
         return;
     }
+    world_user_leaves_creature(user); /* (endless worlds: a creature it possessed is let go, audit 2026-12-16 MP-3) */
     delete_power_hand(user);
     if ((ustate->cursor_light_idx != 0) && !netstate_is_client()) { /* (a thin client's lights are the server's) */ /* mp: D27 */
         light_delete_light(ustate->cursor_light_idx);
@@ -1016,8 +1017,17 @@ TbBool network_thin_client_server_gone(void)
     SYNCLOG("Thin client: the server is gone (%s)", timed_out ? "it stopped answering" : "it closed the connection");
     /* !delete dungeon: the server drops the player once the dungeon is gone (its words may come after the drop) */
     const char *why = world_delete_just_asked() ? "Dungeon deleted" : server_farewell_text();
-    if ((why == NULL) && (net_join_rejection >= NetJoin_Kicked) && (net_join_rejection <= NetJoin_WorldOffline))
+    if ((why == NULL) && (((net_join_rejection >= NetJoin_Kicked) && (net_join_rejection <= NetJoin_WorldOffline)) ||
+        (net_join_rejection == NetJoin_Full) || (net_join_rejection == NetJoin_Password)))
         why = net_join_error_text(net_join_rejection);
+    char other_release[160];
+    if ((why == NULL) && (net_join_rejection == NetJoin_Version))
+    {
+        /* (audit 2026-12-16 MP-1: a player on another release was told "The world's server has closed.") */
+        snprintf(other_release, sizeof(other_release), "This world runs another version of Endless Keeper (this game is "
+            "%s). Both need the same release.", NET_ENDLESS_TAG);
+        why = other_release;
+    }
     char lost[320];
     if ((why == NULL) && timed_out)
     {

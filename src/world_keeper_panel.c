@@ -268,7 +268,7 @@ static int kp_ch_wait_line(char *line, size_t len)
         snprintf(line, len, "-");
         return 0;
     }
-    const TbBool have = (game.world_ch_thing[me] != 0);
+    const TbBool have = world_champion_named(me); /* (also one frozen with its far ground) */
     const long wait = world_champion_wait_seconds(me);
     char t[32];
     kp_ch_span(wait, t, sizeof(t));
@@ -959,7 +959,7 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
         return;
     struct KpChLay L;
     kp_ch_lay(&L);
-    const TbBool have = (game.world_ch_thing[me] != 0);
+    const TbBool have = world_champion_named(me); /* (also one frozen with its far ground) */
     const TbBool fallen = have && (game.world_ch_out_until[me] != 0);
     const int blocked = kp_ch_blocked();
     /* the card */
@@ -1740,7 +1740,7 @@ static void kpc_champion(const struct GuiMenu *gmnu)
     if ((me < 0) || (me >= PLAYERS_MAX))
         return;
     const int cap = max(U(9), world_window_plain_cap());
-    const TbBool have = (game.world_ch_thing[me] != 0);
+    const TbBool have = world_champion_named(me); /* (also one frozen with its far ground) */
     const TbBool fallen = have && (game.world_ch_out_until[me] != 0);
     /* the name over the portrait */
     {
@@ -2124,7 +2124,7 @@ static void kp_button_draw(struct GuiButton *gbtn)
         char text[64];
         if (blocked)
             snprintf(text, sizeof(text), "Locked");
-        else if ((me >= 0) && (me < PLAYERS_MAX) && (game.world_ch_thing[me] != 0))
+        else if ((me >= 0) && (me < PLAYERS_MAX) && world_champion_named(me))
             snprintf(text, sizeof(text), "Pass the title");
         else
             snprintf(text, sizeof(text), "Choose");

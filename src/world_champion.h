@@ -63,6 +63,11 @@ void world_champion_reset_time(const struct Thing *thing, int32_t *ritime);
 TbBool world_champion_debuff(PlayerNumber plyr_idx);
 /** For the Champion page: seconds until this keeper may name another Champion (0: now). */
 long world_champion_wait_seconds(PlayerNumber plyr_idx);
+/** Every machine: the keeper has a Champion, also one frozen with its chunk (then game.world_ch_thing is 0). */
+TbBool world_champion_named(PlayerNumber plyr_idx);
+/** The seat starts again (Start again, or another player takes it): no Champion, no week's wait, no half strength,
+ *  and its turned Champions are plain creatures (world_progress_seat_reset). */
+void world_champion_seat_reset(PlayerNumber plyr_idx);
 
 void world_champion_reset(void);
 size_t world_champion_save_size(void);

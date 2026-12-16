@@ -449,6 +449,11 @@ void world_champion_turn(void)
         struct Thing *thing = wch_find_rec(wch_ex[k].rec, &wch_ex_thing[k]);
         if (thing == NULL)
         {
+            if (world_misdeeds_record_frozen(wch_ex[k].rec))
+            {
+                wch_ex_missing[k] = 0; /* (frozen with its chunk: still a Champion, as below) */
+                continue;
+            }
             if (++wch_ex_missing[k] >= 40)
                 wch_ex_drop(k, "not found for 40 checks");
             continue;
@@ -482,7 +487,7 @@ void world_champion_turn(void)
     {
         if (wch[p].rec == 0)
         {
-            if ((game.world_ch_thing[p] != 0) || (game.world_ch_lost[p] != wch[p].lost))
+            if ((game.world_ch_thing[p] != 0) || (game.world_ch_model[p] != 0) || (game.world_ch_lost[p] != wch[p].lost))
                 wch_publish(p, NULL);
             game.world_ch_changed[p] = wch[p].changed;
             continue;
@@ -492,6 +497,15 @@ void world_champion_turn(void)
         struct Thing *thing = wch_find(p);
         if (thing == NULL)
         {
+            if (world_misdeeds_record_frozen(wch[p].rec))
+            {
+                /* frozen with its chunk (its keeper logged off in a shared world, or it was left far off): still the
+                   Champion, shown by its last name, kind and level, with no thing till it thaws, as the Keepsakes keep a
+                   frozen set (audit 2026-12-16 RUL-1: it lost its title after 40 checks, and the week's wait stayed) */
+                wch_missing[p] = 0;
+                game.world_ch_thing[p] = 0; /* (its index may be another thing's now) */
+                continue;
+            }
             /* (not in the world now: out of the loaded ground for a while, or gone) */
             if (++wch_missing[p] >= 40)
                 wch_clear(p, "not found for 40 checks");
@@ -919,6 +933,12 @@ void world_champion_possess_key(void)
     const PlayerNumber me = my_player_number;
     if (!world_mode_active() || !wch_seat_ok(me))
         return;
+    if ((game.world_ch_thing[me] == 0) && (game.world_ch_model[me] != 0))
+    {
+        SYNCLOG("Champion: K pressed while the Champion is frozen with its far ground");
+        message_add(MsgType_Blank, 0, "Your Champion is too far away: its ground isn't loaded now.");
+        return;
+    }
     if (game.world_ch_thing[me] == 0)
     {
         SYNCLOG("Champion: K pressed with no Champion");
@@ -952,6 +972,31 @@ long world_champion_wait_seconds(PlayerNumber p)
         return 0;
     const int64_t left = game.world_ch_changed[p] + (int64_t)WCH_WEEK_SECONDS - wch_now();
     return (left > 0) ? (long)min(left, (int64_t)WCH_WEEK_SECONDS) : 0;
+}
+
+TbBool world_champion_named(PlayerNumber p)
+{
+    return world_mode_active() && wch_seat_ok(p) && ((game.world_ch_thing[p] != 0) || (game.world_ch_model[p] != 0));
+}
+
+void world_champion_seat_reset(PlayerNumber p)
+{
+    /* (audit 2026-12-16 RUL-3/MP-4: a freed seat's next player inherited the half strength, the week's wait and the
+       page's counts; the user, 2026-12-16: Start again by the same player resets the week too) */
+    if (!wch_server() || !wch_seat_ok(p))
+        return;
+    const TbBool had = (wch[p].rec != 0) || (wch[p].changed != 0) || (wch[p].lost != 0);
+    wch_clear(p, "its seat starts again");
+    memset(&wch[p], 0, sizeof(wch[p]));
+    wch_thing[p] = 0;
+    wch_missing[p] = 0;
+    for (int k = 0; k < WCH_EXTRA_MAX; k++)
+        if ((wch_ex[k].rec != 0) && (wch_ex[k].owner == (uint8_t)p))
+            wch_ex_drop(k, "its keeper's seat starts again");
+    wch_publish(p, NULL);
+    wch_ex_publish();
+    if (had)
+        SYNCLOG("Champion: player %d's seat starts again: no Champion, no week's wait, no half strength", (int)p);
 }
 
 /******************************************************************************/

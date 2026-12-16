@@ -2016,6 +2016,20 @@ static TbBool kf_kscm_switch(void)
         on = ((getenv("KFX_NET_KFKSC") != NULL) && (atoi(getenv("KFX_NET_KFKSC")) <= 0)) ? 0 : 1; /* (on unless =0) */
     return on != 0;
 }
+/** This game's Endless release, after the layout in the caps (audit 2026-12-16 MP-1: every release logs in as KeeperFX
+ *  1.4.0.5593, and a hotfix keeps struct Game's size, so a friend on 31 played a 31.1 world with mismatched code):
+ *  FNV-1a of "Endless <release>". Test switch KFX_NET_TESTRELEASE=1: as a client of another release. */
+static uint32_t ns_release_hash(void)
+{
+    uint32_t h = 2166136261u;
+    for (const char *s = NET_ENDLESS_TAG; *s != '\0'; s++)
+    {
+        h ^= (uint8_t)*s;
+        h *= 16777619u;
+    }
+    return (getenv("KFX_NET_TESTRELEASE") != NULL) ? (h ^ 0x5A5A5A5Au) : h;
+}
+
 /** A client says what it reads (after each keyframe, and before one: level start, asking for one). KFX_NET_NOZSTD=1:
  *  zlib only, as older clients; KFX_NET_NOKSCM=1: no KSC-M keyframes. */
 static void client_send_caps(void)
@@ -2030,8 +2044,9 @@ static void client_send_caps(void)
        another size, is turned away by the server; it used to wait for ever on keyframes it could not use (its log
        said "a different version", its screen nothing; World List servers and their players run any release).
        Older servers read the first 4 bytes only. Test switch KFX_NET_TESTLAYOUT=1: as a client of another release. */
-    const uint32_t layout[3] = {NS_LAYOUT_MAGIC,
-        (uint32_t)sizeof(struct Game) + ((getenv("KFX_NET_TESTLAYOUT") != NULL) ? 8u : 0u), (uint32_t)NS_PG_SIZE};
+    const uint32_t layout[4] = {NS_LAYOUT_MAGIC,
+        (uint32_t)sizeof(struct Game) + ((getenv("KFX_NET_TESTLAYOUT") != NULL) ? 8u : 0u), (uint32_t)NS_PG_SIZE,
+        ns_release_hash()}; /* (older servers read the first three) */
     char *wp = begin_net_message(NETMSG_STATE_CAPS);
     memcpy(wp, &caps, 4);
     memcpy(wp + 4, layout, sizeof(layout));
@@ -2113,6 +2128,19 @@ void netstate_server_caps(NetUserId source, const char *buffer, size_t size)
             WARNLOG("Thin-client server: user %d's game state is %u bytes with pages of %u (here %u and %u): another version, "
                 "turned away", (int)source, (unsigned)layout[1], (unsigned)layout[2], (unsigned)sizeof(struct Game),
                 (unsigned)NS_PG_SIZE);
+            server_admin_log("warn", "%s runs another version of the game: turned away", netstate.users[source].name);
+            if ((netstate.sp != NULL) && (netstate.sp->drop_user != NULL))
+                netstate.sp->drop_user(source, NetJoin_Version);
+            return;
+        }
+        /* and the Endless release (audit 2026-12-16 MP-1): a client of an earlier build sends no fourth word */
+        uint32_t release = 0;
+        if (size >= 4 + 4 * sizeof(uint32_t))
+            memcpy(&release, buffer + 4 + 3 * sizeof(uint32_t), sizeof(release));
+        if ((layout[0] == NS_LAYOUT_MAGIC) && (release != ns_release_hash()))
+        {
+            WARNLOG("Thin-client server: user %d runs another Endless release (%s here): turned away", (int)source,
+                NET_ENDLESS_TAG);
             server_admin_log("warn", "%s runs another version of the game: turned away", netstate.users[source].name);
             if ((netstate.sp != NULL) && (netstate.sp->drop_user != NULL))
                 netstate.sp->drop_user(source, NetJoin_Version);
@@ -4333,8 +4361,9 @@ void netstate_event_thing_sample(ThingIndex thing_idx, short smptbl_idx, unsigne
         return;
     const uint8_t once = ((smptbl_idx != 0) && (smptbl_idx == s3d_last_unplayed_query)) ? 1 : 0;
     s3d_last_unplayed_query = 0;
-    struct NsEvThingSample e = {NsE_ThingSample, (uint16_t)thing_idx, smptbl_idx, pitch, (int8_t)fil1D, ctype, flags,
-        (int32_t)priority, (uint32_t)loudness, once};
+    /* (a custom sound as -(bank index + 1): the world's machine numbers its custom bank apart, AUD-1) */
+    struct NsEvThingSample e = {NsE_ThingSample, (uint16_t)thing_idx, sound_id_for_network(smptbl_idx), pitch, (int8_t)fil1D,
+        ctype, flags, (int32_t)priority, (uint32_t)loudness, once};
     event_put(&e, sizeof(e));
     events_count++;
 }
@@ -4362,7 +4391,7 @@ void netstate_event_room_message(PlayerNumber plyr_idx, long rkind, long msg_kin
 
 void netstate_event_player_sample(PlayerNumber plyr_idx, long smptbl_idx)
 {
-    event_for_player(NsE_PlayerSample, plyr_idx, smptbl_idx, 0);
+    event_for_player(NsE_PlayerSample, plyr_idx, sound_id_for_network((SoundSmplTblID)smptbl_idx), 0);
 }
 
 TbBool netstate_player_gets_events(PlayerNumber plyr_idx)
@@ -4379,7 +4408,8 @@ void netstate_event_player_thing_sample(PlayerNumber plyr_idx, const struct Thin
 {
     if (!netstate_player_gets_events(plyr_idx) || (thing == NULL) || (thing->index <= 0) || (thing->index >= THINGS_COUNT))
         return;
-    struct NsEvPlayerThingSample e = {NsE_PlayerThingSample, (int8_t)plyr_idx, (uint16_t)thing->index, smptbl_idx, snd_kind,
+    struct NsEvPlayerThingSample e = {NsE_PlayerThingSample, (int8_t)plyr_idx, (uint16_t)thing->index,
+        sound_id_for_network(smptbl_idx), snd_kind,
         flags, (uint8_t)(restart ? 1 : 0), (int32_t)priority, thing->mappos.x.val, thing->mappos.y.val, thing->mappos.z.val};
     event_put(&e, sizeof(e));
     events_count++;
@@ -5433,7 +5463,7 @@ static void client_play_events(struct NsReader *r)
             else if (kind == NsE_RoomMessage)
                 output_room_message(e.plyr_idx, (RoomKind)e.msg_idx, (OutputMessageKind)e.delay);
             else
-                play_non_3d_sample((SoundSmplTblID)e.msg_idx);
+                play_non_3d_sample(sound_id_from_network((SoundSmplTblID)e.msg_idx));
             if (netstate_event_log_on())
                 SYNCLOG("Event test: %s %d for this keeper (%d)", (kind == NsE_PlayerMessage) ? "message" :
                     ((kind == NsE_RoomMessage) ? "room message" : "sample"), (int)e.msg_idx, (int)e.delay);
@@ -5468,7 +5498,7 @@ static void client_play_events(struct NsReader *r)
                 pos.x.val = e.x;
                 pos.y.val = e.y;
                 pos.z.val = e.z;
-                play_sound_if_close_to_receiver(&pos, e.smptbl_idx);
+                play_sound_if_close_to_receiver(&pos, sound_id_from_network(e.smptbl_idx));
                 played = true;
             }
             if (netstate_event_log_on())

@@ -450,6 +450,7 @@ static void release_stray_spectators(void)
 void network_host_become_observer(void)
 {
     release_stray_spectators();
+    world_release_orphan_possessions(); /* (and creatures saved possessed by a player who had left) */
     const PlayerNumber camera = my_player_number;
     struct PlayerInfo *player = get_player(camera);
     set_net_user_player_number(SERVER_ID, PLAYER_NONE);

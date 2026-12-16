@@ -28,7 +28,7 @@ extern "C" {
 
 // note - this is temporary value; not correct
 #define CREATURE_FRAMELIST_LENGTH    982
-#define CREATURE_GRAPHICS_INSTANCES   25
+#define CREATURE_GRAPHICS_INSTANCES   34
 
 enum CreatureGraphicsInstances {
     CGI_Stand        =  0,
@@ -56,33 +56,24 @@ enum CreatureGraphicsInstances {
     CGI_CastSpell    = 22,
     CGI_RangedAttack = 23,
     CGI_Custom       = 24,
+    /* Endless: the animations of its own creatures' abilities. Until 2026-12-16 each of these borrowed an entry
+     * above; a creature file written then still works (creature_model_old_graphics in config_crtrmodel.c). */
+    CGI_GoToSleep      = 25, // LAIR_ANIMATIONS: lying down in its lair
+    CGI_WakeUp         = 26, // LAIR_ANIMATIONS: getting up from it
+    CGI_StandArmed     = 27, // SUMMONED_WEAPON / BATTLE_STANCE: standing with the weapon
+    CGI_AmbulateArmed  = 28, // ...walking with it
+    CGI_DrawWeapon     = 29, // ...the weapon forming in the hand, standing
+    CGI_WalkDrawWeapon = 30, // ...the same, walking
+    CGI_CastArmed      = 31, // ...a spell cast with the weapon in the hand
+    CGI_Jump           = 32, // SUBMERGE (the Sahuagin): its leap out of the water, arms spread
+    CGI_Dive           = 33, // SUBMERGE: its dive into the water
 };
-/* Lair animations (creature property LAIR_ANIMATIONS): two entries the engine never plays by itself are
- * read as "going to sleep" and "coming out of sleep" for such a creature. No new entries, so the size
- * of the per-creature animation table, and with it saved games, stays as it is. */
-#define CGI_GoToSleep CGI_Custom
-#define CGI_WakeUp    CGI_Smoke
-/* Summoned weapon (creature property SUMMONED_WEAPON, the Vampire Lord's sword): the creature carries its weapon
- * only while it fights. Four entries such a creature has no other use for hold the armed set: standing and walking
- * with the weapon, and the weapon forming in the hand / fading from it, standing and walking. Again no new entries
- * (saved games keep their layout). Such a creature drags with its walk, relaxes where others piss, and cannot dig
- * or have LAIR_ANIMATIONS (GoToSleep is the same entry as AmbulateArmed).
+/* Summoned weapon (SUMMONED_WEAPON, the Vampire Lord's sword; BATTLE_STANCE, the Sahuagin's spear): the creature
+ * carries its weapon only while it fights. Such a creature drags with its walk and relaxes where others piss.
  * DrawWeapon and WalkDrawWeapon each hold both ways: the forming steps, then the same steps backwards (the fading).
  * WalkDrawWeapon holds a whole walk cycle for every step, so the walk goes on unbroken while the weapon forms or
- * fades (frame = step x walk frames + walk frame). creature_weapon.c picks the frame. */
-#define CGI_StandArmed     CGI_Dig
-#define CGI_AmbulateArmed  CGI_Custom
-#define CGI_DrawWeapon     CGI_Piss
-#define CGI_WalkDrawWeapon CGI_Drag
-/* ...and a fifth, the spell cast with the weapon in the hand (CastSpell and RangedAttack instances while the weapon
- * is out); the entry the engine itself never plays. */
-#define CGI_CastArmed      CGI_PrettyDance
-/* Endless (the Sahuagin, creature_submerge.c): its leap out of the water, arms spread, in the Roar entry. */
-#define CGI_Jump           CGI_Roar
-/* ...and its dive into the water (2026-12-15), in the Smoke entry: the engine plays Smoke only as a LAIR_ANIMATIONS
- * creature's waking up (CGI_WakeUp), which a creature with BATTLE_STANCE cannot have (its AmbulateArmed holds that
- * creature's GoToSleep entry). creature_submerge.c picks the frame. */
-#define CGI_Dive           CGI_Smoke
+ * fades (frame = step x walk frames + walk frame). creature_weapon.c picks the frame; creature_submerge.c picks
+ * the Dive's. */
 /******************************************************************************/
 #pragma pack(1)
 

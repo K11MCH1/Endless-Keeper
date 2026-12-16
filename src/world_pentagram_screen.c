@@ -47,6 +47,15 @@
 #include "bflib_video.h"
 #include "front_simple.h"
 #include "world_keeper_panel.h"
+#include "config_keeperfx.h"
+#include "kfx/renderer/RendererManager.h"
+#include "custom_sprites.h"
+#include "gui_draw.h"
+#include "sprites.h"
+#include "world_creature_window.h"
+#include "bflib_guibtns.h"
+#include "bflib_sound.h"
+#include "config_sounds.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -253,6 +262,72 @@ static void wps_cancel(void)
 {
     memset(wps.pend, 0, sizeof(wps.pend));
     wps.norder = 0;
+}
+
+/* The game's own button sounds: the click for a button that acts, the refusal for one that cannot (the user,
+   2026-12-16: "make sure every button or click contain their proper sounds") */
+static void wps_snd(TbBool ok)
+{
+    if (ok)
+        do_sound_menu_click();
+    else
+        play_non_3d_sample_no_overlap(snd_refusal);
+}
+
+/** A click on a skill: learnt (pending) with the click, or the refusal where it cannot be. */
+static void wps_learn_click(int node)
+{
+    if (node < 0)
+        return;
+    wps_snd(wps_can_learn(node) && (wps.norder < (int)sizeof(wps.order)));
+    wps_learn(node);
+}
+
+/** A right-click on a skill: its last pending point taken back (the click), the refusal where something hangs on it. */
+static void wps_unpend_click(int node)
+{
+    if ((node < 0) || (node >= WPG_NODES) || (wps.pend[node] == 0))
+        return;
+    const int before = wps.pend[node];
+    wps_unpend(node);
+    wps_snd(wps.pend[node] < before);
+}
+
+/** Reset Tree: armed, then reset, with the click; the refusal while nothing can be reset. */
+static void wps_reset_click(void)
+{
+    if ((wps.reset_armed != 0) && (game.play_gameturn - wps.reset_armed < 100))
+    {
+        wps_snd(true);
+        wps_cancel();
+        world_pentagram_send_reset();
+        wps.reset_armed = 0;
+    } else if (world_pentagram_reset_cost(my_player_number) > 0)
+    {
+        wps_snd(true);
+        wps.reset_armed = game.play_gameturn;
+    } else
+        wps_snd(false);
+}
+
+static void wps_rest_click(void)
+{
+    const TbBool ok = (world_pentagram_rest_wait(my_player_number) == 0);
+    wps_snd(ok);
+    if (ok)
+        world_pentagram_send_rest();
+}
+
+static void wps_confirm_click(void)
+{
+    wps_snd(wps.norder > 0);
+    wps_confirm();
+}
+
+static void wps_cancel_click(void)
+{
+    wps_snd(wps.norder > 0);
+    wps_cancel();
 }
 
 /******************************************************************************/
@@ -1471,10 +1546,1149 @@ static void wps_animate(int mx, int my, unsigned long now)
    the Heart's over that. The software renderer keeps the one picture (wps_host). */
 static struct UmHost wps_web_host, wps_ov_host, wps_chrome_host;
 
+/******************************************************************************/
+/* The classic look (WINDOW_STYLE=CLASSIC; the user, 2026-12-16: "Redesign the "Upgrades" [...] page to a simpler design
+   while retaining the original game's ui design. The "Upgrades" page, instead of a 'Pentagram', just do a simple page
+   with the Skills placed in order from top to down with guidelines that indicate the following skill [...] With the
+   last Secret Skill placed at the very bottom in the middle. Make sure the highlight of an active skill is the same as
+   the original classic hight and the guidelines should also highlight to indicate the path to the next skill is
+   open."): the same web, its pending points, Confirm, Cancel, Reset Tree and Day of Rest, drawn into the game's palette
+   screen as a tree in the creature window's frame. The ten Foci stand as columns in two bands (Dominion to Conquest,
+   then Avarice back to Warband: the ring unrolled, so neighbours stay side by side), each from its spoke at the top
+   down to its keystones; the ring's and the bridges' skills stand between the two columns they join, and the links
+   from one band to the other run down the sides. Each skill is a cell of the side panel (a room's frame; learnt: the
+   frame lit, as a chosen room's; pending: the lit frame blinking; out of reach: its icon darkened); a guideline is lit
+   where it joins a learnt skill to a learnt or open one. The Heart's secret skill is last, at the foot in the middle,
+   a question mark until every other skill is learnt. The skills' icons are made into the game's palette once, at the
+   cells' size. */
+
+#define WPC_ROWS 11
+#define WPC_LEFT 2.2f      /* the slots left of the first column (the lanes to the other band) */
+#define WPC_SLOTS 29.4f    /* the tree's width in slots */
+#define WPC_HEART_X 12.5f  /* the Heart's slot: the middle of the columns */
+#define WPC_TIP_MS 250UL
+
+static TbBool wpc_on(void)
+{
+    return (window_style == WinStyle_Classic);
+}
+
+/* where each skill stands: its slot (x), its row in its band, its band (0, 1; -1 the Heart; -2 none), its cell's height
+   as a share of a slot */
+static struct {
+    TbBool built;
+    float sx[WPG_NODES], row[WPG_NODES], size[WPG_NODES];
+    int8_t band[WPG_NODES];
+    char role[WPG_NODES][6];
+} wpcl;
+
+enum WpcBtn { WpcB_Profile = 0, WpcB_Reset, WpcB_Rest, WpcB_Confirm, WpcB_Cancel, WpcB_Close, WpcB_Count };
+
+static struct {
+    float u;
+    int fupp;                          /* the frame's units per pixel */
+    int wx, wy, ww, wh;                /* the window */
+    int vx0, vy0, vx1, vy1;            /* the tree's view */
+    int bar[4];                        /* its scroll bar */
+    float p, py, ox, head, band_h, gap, heart_top, content_h;
+    float scroll, max_scroll;
+    TbBool was_down, bar_drag, view_drag, dragged;
+    int press_mx, press_my;
+    float press_scroll;
+    int hover, tip_key;
+    unsigned long tip_since;
+    int btn[WpcB_Count][4];
+    uint8_t has[WPG_NODES], open[WPG_NODES];
+} wpc = {.hover = -1, .tip_key = -1};
+
+static float wpc_slot0(int f)
+{
+    const int j = (f < 5) ? f : (9 - f);
+    return 1.0f + 5.0f * (float)j;
+}
+
+/** The slot between Focus g and the next (g 4 and 9: the ends of the bands). */
+static float wpc_gutter(int g)
+{
+    if (g <= 4)
+        return 5.0f + 5.0f * (float)g;
+    return (g == 9) ? 0.0f : (45.0f - 5.0f * (float)g);
+}
+
+static void wpc_build(void)
+{
+    if (wpcl.built)
+        return;
+    wpcl.built = true;
+    static const struct { const char *role; int k; float row; } parts[] = {
+        {"s1", -1, 0}, {"s2", -1, 2}, {"s3", -1, 3}, {"entry", -1, 4}, {"core", -1, 5},
+        {"a", 0, 6}, {"c", 1, 6}, {"d", 2, 6}, {"b", 3, 6},
+        {"M1", 0, 7}, {"M3", 1, 7}, {"M4", 2, 7}, {"M2", 3, 7},
+        {"e", -1, 8}, {"f", 1, 8}, {"g", 2, 8}, {"M5", -1, 9}, {"KA", 1, 9}, {"KB", 2, 9}};
+    TbBool five[WPG_FOCI];
+    memset(five, 0, sizeof(five));
+    for (int i = 0; i < WPG_NODES; i++)
+    {
+        const char *id = wpg_node_ids[i];
+        if (isdigit((unsigned char)id[0]) && (id[1] == '.') && (strcmp(id + 2, "M5") == 0) && (id[0] - '0' < WPG_FOCI))
+            five[id[0] - '0'] = true;
+    }
+    int unplaced = 0;
+    for (int i = 0; i < WPG_NODES; i++)
+    {
+        const char *id = wpg_node_ids[i];
+        const struct WpgNode *n = &wpg_nodes[i];
+        wpcl.band[i] = -2;
+        wpcl.size[i] = (n->kind == WpgK_Minor) ? 0.64f : 0.92f;
+        wpcl.role[i][0] = 0;
+        if (i == WPG_HEART_NODE)
+        {
+            wpcl.band[i] = -1;
+            wpcl.size[i] = 1.40f;
+            wpcl.sx[i] = WPC_HEART_X;
+            continue;
+        }
+        if (isdigit((unsigned char)id[0]) && (id[1] == '.'))
+        {
+            const int f = id[0] - '0';
+            for (size_t k = 0; (k < sizeof(parts) / sizeof(parts[0])) && (f < WPG_FOCI); k++)
+                if (strcmp(id + 2, parts[k].role) == 0)
+                {
+                    const float s0 = wpc_slot0(f);
+                    const int kk = (parts[k].k < 0) ? -1 : ((f >= 5) ? 3 - parts[k].k : parts[k].k);
+                    wpcl.sx[i] = (kk < 0) ? (s0 + 1.5f) : (s0 + (float)kk);
+                    wpcl.row[i] = parts[k].row;
+                    if (((strcmp(parts[k].role, "KA") == 0) || (strcmp(parts[k].role, "KB") == 0)) && five[f])
+                        wpcl.row[i] = 10.0f;
+                    wpcl.band[i] = (f >= 5) ? 1 : 0;
+                    snprintf(wpcl.role[i], sizeof(wpcl.role[i]), "%s", parts[k].role);
+                }
+        } else if (((id[0] == 'h') || (id[0] == 'b') || (id[0] == 'x')) && isdigit((unsigned char)id[1]))
+        {
+            const int g = id[1] - '0';
+            const float gx = wpc_gutter(g);
+            wpcl.band[i] = (g <= 4) ? 0 : 1;
+            wpcl.sx[i] = gx;
+            if (id[0] == 'h')
+                wpcl.row[i] = 1.0f;
+            else if (id[0] == 'b')
+                wpcl.row[i] = 8.0f;
+            else if (id[2] == 'A')
+            {
+                wpcl.sx[i] = gx - 0.6f;
+                wpcl.row[i] = 10.0f;
+            } else if (id[2] == 'B')
+            {
+                wpcl.sx[i] = gx + 0.6f;
+                wpcl.row[i] = 10.0f;
+            } else
+                wpcl.row[i] = 9.0f;
+            snprintf(wpcl.role[i], sizeof(wpcl.role[i]), "%c%s", id[0], id + 2);
+        }
+        if (wpcl.band[i] == -2)
+            unplaced++;
+    }
+    if (unplaced > 0)
+        SYNCLOG("World: the classic Upgrades page left %d skills out", unplaced);
+}
+
+/** The window, the tree's measures and the buttons, for the screen as it is now. */
+static void wpc_layout(void)
+{
+    wpc_build();
+    const float SW = (float)MyScreenWidth, SH = (float)MyScreenHeight;
+    const float scale = (ui_scale_percent > 0) ? (float)ui_scale_percent / 100.0f : 1.0f;
+    float u = fmaxf(0.45f, fminf(SW / 1920.0f, SH / 1080.0f) * scale);
+    u = fminf(u, fmaxf(0.45f, SH / 620.0f)); /* (room for the title, a few rows and the buttons) */
+    u = fminf(u, fmaxf(0.45f, SW / 640.0f));
+    wpc.u = u;
+    wpc.fupp = max(8, (int)(u * 22.0f + 0.5f));
+    /* (the frame's ornaments stand out of the window: room for them) */
+    const int side = (int)(48.0f * u) + 6, top = (int)(20.0f * u) + 6, bottom = (int)(44.0f * u) + 6;
+    int ww = (int)SW - 2 * side, wh = (int)SH - top - bottom;
+    const float pad = 22.0f * u, title_h = 104.0f * u, foot_h = fmaxf(66.0f * u, (float)max(26, (int)(36.0f * u)) + 18.0f), bar_w = 28.0f * u, bar_gap = 8.0f * u;
+    float p = fminf(((float)ww - 2.0f * pad - bar_w - bar_gap) / WPC_SLOTS, 64.0f * u);
+    p = fmaxf(p, 10.0f);
+    wpc.p = p;
+    wpc.py = floorf(p * 1.08f);
+    wpc.head = fmaxf(wpc.py * 0.95f, (float)(9 + 3 + world_window_plain_cap() + 6)); /* (room for the Foci's names) */
+    wpc.gap = wpc.py * 0.45f;
+    wpc.band_h = wpc.head + (float)WPC_ROWS * wpc.py;
+    wpc.heart_top = wpc.py * 0.25f + 2.0f * wpc.band_h + wpc.gap + wpc.py * 0.6f;
+    wpc.content_h = wpc.heart_top + 1.40f * p + wpc.py * 0.5f;
+    /* no wider or taller than the tree needs */
+    ww = min(ww, (int)(WPC_SLOTS * p + 2.0f * pad + bar_w + bar_gap) + 2);
+    wh = min(wh, (int)(title_h + wpc.content_h + foot_h) + 2);
+    wpc.ww = ww;
+    wpc.wh = wh;
+    wpc.wx = ((int)SW - ww) / 2;
+    wpc.wy = top + (((int)SH - top - bottom) - wh) / 2;
+    wpc.vx0 = wpc.wx + (int)pad;
+    wpc.vx1 = wpc.wx + ww - (int)(pad + bar_w + bar_gap);
+    wpc.vy0 = wpc.wy + (int)title_h;
+    wpc.vy1 = wpc.wy + wh - (int)foot_h;
+    wpc.ox = floorf(((float)(wpc.vx1 - wpc.vx0) - WPC_SLOTS * p) * 0.5f);
+    wpc.max_scroll = fmaxf(0.0f, wpc.content_h - (float)(wpc.vy1 - wpc.vy0));
+    wpc.scroll = fmaxf(0.0f, fminf(wpc.scroll, wpc.max_scroll));
+    wpc.bar[0] = wpc.vx1 + (int)bar_gap;
+    wpc.bar[1] = wpc.vy0;
+    wpc.bar[2] = wpc.bar[0] + (int)bar_w;
+    wpc.bar[3] = wpc.vy1;
+    /* the buttons: Return to Profile, Reset Tree and Day of Rest on the left; Confirm and Cancel in the middle (while
+       points wait); Close on the right */
+    memset(wpc.btn, 0, sizeof(wpc.btn));
+    const int bh = max(26, (int)(36.0f * u)), by = wpc.wy + wh - (int)(foot_h * 0.5f) - bh / 2 - (int)(4.0f * u);
+    const int cap = max(4, (int)(bh * 0.42f));
+    const int bgap = (int)(12.0f * u);
+    char text[64];
+    int x = wpc.vx0 + (int)(10.0f * u);
+#define WPC_PLACE(b, t, xx) do { const int w_ = world_window_display_width((t), cap) + (int)(bh * 1.3f); \
+        wpc.btn[b][0] = (xx); wpc.btn[b][1] = by; wpc.btn[b][2] = (xx) + w_; wpc.btn[b][3] = by + bh; } while (0)
+    WPC_PLACE(WpcB_Profile, "Return to Profile", x);
+    x = wpc.btn[WpcB_Profile][2] + bgap;
+    const long cost = world_pentagram_reset_cost(my_player_number);
+    if ((wps.reset_armed != 0) && (game.play_gameturn - wps.reset_armed < 100))
+        snprintf(text, sizeof(text), "Click again: %ld gold", cost);
+    else
+        snprintf(text, sizeof(text), "Reset Tree");
+    WPC_PLACE(WpcB_Reset, text, x);
+    x = wpc.btn[WpcB_Reset][2] + bgap;
+    if (world_pentagram_rest_wait(my_player_number) >= 0)
+    {
+        WPC_PLACE(WpcB_Rest, "Day of Rest", x);
+        x = wpc.btn[WpcB_Rest][2] + bgap;
+    }
+    {
+        const int cw = world_window_display_width("Close", cap) + (int)(bh * 1.3f);
+        const int cx = wpc.wx + ww - (int)pad - (int)(10.0f * u) - cw;
+        WPC_PLACE(WpcB_Close, "Close", cx);
+    }
+    if (wps_pending() > 0)
+    {
+        snprintf(text, sizeof(text), "Confirm %d Point%s", wps_pending(), (wps_pending() == 1) ? "" : "s");
+        const int w1 = world_window_display_width(text, cap) + (int)(bh * 1.3f);
+        const int w2 = world_window_display_width("Cancel", cap) + (int)(bh * 1.3f);
+        int mx0 = (wpc.wx + ww / 2) - (w1 + bgap + w2) / 2;
+        mx0 = max(mx0, x);
+        if (mx0 + w1 + bgap + w2 > wpc.btn[WpcB_Close][0] - bgap)
+            mx0 = wpc.btn[WpcB_Close][0] - bgap - (w1 + bgap + w2);
+        WPC_PLACE(WpcB_Confirm, text, mx0);
+        WPC_PLACE(WpcB_Cancel, "Cancel", mx0 + w1 + bgap);
+    }
+#undef WPC_PLACE
+}
+
+static TbBool wpc_in(const int *r, int mx, int my)
+{
+    return (r[2] > r[0]) && (mx >= r[0]) && (mx < r[2]) && (my >= r[1]) && (my < r[3]);
+}
+
+static float wpc_band_top(int b)
+{
+    return wpc.py * 0.25f + (float)b * (wpc.band_h + wpc.gap);
+}
+
+/** A skill's middle in the view (pixels from the view's top left, the scroll taken off). */
+static void wpc_node_xy(int i, float *x, float *y)
+{
+    *x = wpc.ox + (wpcl.sx[i] + WPC_LEFT) * wpc.p;
+    if (wpcl.band[i] == -1)
+        *y = wpc.heart_top + 0.70f * wpc.p - wpc.scroll;
+    else
+        *y = wpc_band_top(wpcl.band[i]) + wpc.head + (wpcl.row[i] + 0.5f) * wpc.py - wpc.scroll;
+}
+
+/** A skill's cell (the room frame's sprite at units per pixel upp), in the view: its top left and size. */
+static void wpc_cell(int i, int *x, int *y, int *w, int *h, int *upp)
+{
+    const struct TbSprite *spr = get_panel_sprite(GPS_rpanel_frame_portrt_empty);
+    float cx, cy;
+    wpc_node_xy(i, &cx, &cy);
+    const float want = wpcl.size[i] * wpc.p;
+    if ((spr == NULL) || (spr->SHeight == 0))
+    {
+        *upp = 16;
+        *w = *h = (int)want;
+    } else
+    {
+        *upp = max(1, (int)(want * 16.0f / (float)spr->SHeight + 0.5f));
+        *w = spr->SWidth * *upp / 16;
+        *h = spr->SHeight * *upp / 16;
+    }
+    *x = (int)floorf(cx - (float)*w * 0.5f);
+    *y = (int)floorf(cy - (float)*h * 0.5f);
+}
+
+static int wpc_node_at(int mx, int my)
+{
+    if ((mx < wpc.vx0) || (mx >= wpc.vx1) || (my < wpc.vy0) || (my >= wpc.vy1))
+        return -1;
+    const int vx = mx - wpc.vx0, vy = my - wpc.vy0;
+    for (int i = 0; i < WPG_NODES; i++)
+    {
+        if (wpcl.band[i] == -2)
+            continue;
+        int x, y, w, h, upp;
+        wpc_cell(i, &x, &y, &w, &h, &upp);
+        if ((vx >= x) && (vx < x + w) && (vy >= y) && (vy < y + h))
+            return i;
+    }
+    return -1;
+}
+
+/** Open: the skill could take a point now, Ability Points apart (joined to the web, its gate open, not full). */
+static TbBool wpc_open_now(int node)
+{
+    const struct WpgNode *n = &wpg_nodes[node];
+    if (node == WPG_HEART_NODE)
+        return (wps_pts(node) == 0) && wps_all_learnt();
+    if (n->kind == WpgK_Key)
+        return (wps_group_pick(n->group) < 0) && wps_gate_open(n) && wps_joined(node);
+    const int p = wps_pts(node);
+    return (p < n->max) && ((p > 0) || wps_joined(node));
+}
+
+/** The skills' icons in the game's palette, made at one size (made again at another). */
+static struct TbSprite wpc_spr[WPG_ICONS];
+static unsigned char *wpc_spr_data[WPG_ICONS];
+static int wpc_spr_size;
+
+static TbPixel wpc_rgb(int r, int g, int b)
+{
+    static unsigned char made[32768 / 8];
+    static TbPixel table[32768];
+    static const unsigned char *pal_of = NULL;
+    if (engine_palette == NULL)
+        return 0;
+    if (pal_of != engine_palette)
+    {
+        memset(made, 0, sizeof(made));
+        pal_of = engine_palette;
+    }
+    const int k = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    if ((made[k >> 3] & (1 << (k & 7))) == 0)
+    {
+        table[k] = LbPaletteFindColour(engine_palette, (unsigned char)((((r >> 3) << 3) | 4) >> 2),
+            (unsigned char)((((g >> 3) << 3) | 4) >> 2), (unsigned char)((((b >> 3) << 3) | 4) >> 2));
+        made[k >> 3] |= (unsigned char)(1 << (k & 7));
+    }
+    return table[k];
+}
+
+static const struct TbSprite *wpc_icon(int icon, int size)
+{
+    if ((icon < 0) || (icon >= WPG_ICONS) || (size < 4) || (size > 255) || (engine_palette == NULL))
+        return NULL;
+    if (size != wpc_spr_size)
+    {
+        RendererForgetSprites(wpc_spr, WPG_ICONS);
+        for (int k = 0; k < WPG_ICONS; k++)
+        {
+            free(wpc_spr_data[k]);
+            wpc_spr_data[k] = NULL;
+        }
+        memset(wpc_spr, 0, sizeof(wpc_spr));
+        wpc_spr_size = size;
+    }
+    if (wpc_spr_data[icon] != NULL)
+        return &wpc_spr[icon];
+    int w = 0, h = 0;
+    const unsigned char *src = world_pentagram_icon(icon, &w, &h);
+    if ((src == NULL) || (w <= 0) || (h <= 0))
+        return NULL;
+    unsigned char *buf = (unsigned char *)malloc((size_t)size * (size_t)(2 * size + 2) + 4);
+    if (buf == NULL)
+        return NULL;
+    /* each pixel: the picture's pixels under it, averaged (by their cover), solid where at least half is covered;
+       written as the game's sprites are (a row's runs: n solid pixels and their colours, -n clear ones, 0 its end) */
+    unsigned char *o = buf;
+    unsigned char row_px[256];
+    TbBool row_solid[256];
+    for (int y = 0; y < size; y++)
+    {
+        const int y0 = y * h / size, y1 = max(y0 + 1, (y + 1) * h / size);
+        for (int x = 0; x < size; x++)
+        {
+            const int x0 = x * w / size, x1 = max(x0 + 1, (x + 1) * w / size);
+            long sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+            for (int yy = y0; yy < y1; yy++)
+                for (int xx = x0; xx < x1; xx++)
+                {
+                    const unsigned char *s = src + ((size_t)yy * (size_t)w + (size_t)xx) * 4;
+                    sr += (long)s[0] * s[3];
+                    sg += (long)s[1] * s[3];
+                    sb += (long)s[2] * s[3];
+                    sa += s[3];
+                    cnt++;
+                }
+            row_solid[x] = (cnt > 0) && (sa * 2 >= cnt * 255);
+            row_px[x] = row_solid[x] ? wpc_rgb((int)(sr / sa), (int)(sg / sa), (int)(sb / sa)) : 0;
+        }
+        int x = 0;
+        while (x < size)
+        {
+            int run = 0;
+            const TbBool solid = row_solid[x];
+            while ((x + run < size) && (row_solid[x + run] == solid) && (run < 127))
+                run++;
+            if (solid)
+            {
+                *o++ = (unsigned char)run;
+                memcpy(o, row_px + x, (size_t)run);
+                o += run;
+            } else
+                *o++ = (unsigned char)(-run);
+            x += run;
+        }
+        *o++ = 0;
+    }
+    wpc_spr_data[icon] = buf;
+    wpc_spr[icon].Data = buf;
+    wpc_spr[icon].SWidth = (unsigned char)size;
+    wpc_spr[icon].SHeight = (unsigned char)size;
+    return &wpc_spr[icon];
+}
+
+/** A line of the tree: lw thick, from (xa, ya) to (xb, yb), level or upright. */
+static void wpc_seg(float xa, float ya, float xb, float yb, int lw, TbPixel col)
+{
+    if (fabsf(ya - yb) < 0.5f)
+    {
+        const float x = fminf(xa, xb), w = fabsf(xb - xa);
+        LbDrawBox((int)x - lw / 2, (int)ya - lw / 2, (int)w + lw, lw, col);
+    } else
+    {
+        const float y = fminf(ya, yb), h = fabsf(yb - ya);
+        LbDrawBox((int)xa - lw / 2, (int)y - lw / 2, lw, (int)h + lw, col);
+    }
+}
+
+/** The way a link goes, as a line of points (level and upright pieces); 0 when it is not drawn. */
+static int wpc_route(int a, int b, float *px, float *py)
+{
+    if ((a == WPG_HEART_NODE) || (b == WPG_HEART_NODE) || (wpcl.band[a] < 0) || (wpcl.band[b] < 0))
+        return 0;
+    float ax, ay, bx, by;
+    int x, y, w, h, upp;
+    wpc_node_xy(a, &ax, &ay);
+    wpc_node_xy(b, &bx, &by);
+    wpc_cell(a, &x, &y, &w, &h, &upp);
+    const float ahw = (float)w * 0.5f, ahh = (float)h * 0.5f;
+    wpc_cell(b, &x, &y, &w, &h, &upp);
+    const float bhw = (float)w * 0.5f, bhh = (float)h * 0.5f;
+    if (wpcl.band[a] == wpcl.band[b])
+    {
+        if (fabsf(wpcl.row[a] - wpcl.row[b]) < 0.01f)
+        {
+            const TbBool ab = (ax < bx);
+            px[0] = ab ? ax + ahw : ax - ahw; py[0] = ay;
+            px[1] = ab ? bx - bhw : bx + bhw; py[1] = by;
+            return 2;
+        }
+        const TbBool a_up = (wpcl.row[a] < wpcl.row[b]);
+        const float ux = a_up ? ax : bx, uy = a_up ? ay : by, uhh = a_up ? ahh : bhh;
+        const float lx = a_up ? bx : ax, ly = a_up ? by : ay, lhh = a_up ? bhh : ahh;
+        if (fabsf(ux - lx) < 0.5f)
+        {
+            px[0] = ux; py[0] = uy + uhh;
+            px[1] = lx; py[1] = ly - lhh;
+            return 2;
+        }
+        const float ym = uy + wpc.py * 0.5f;
+        px[0] = ux; py[0] = uy + uhh;
+        px[1] = ux; py[1] = ym;
+        px[2] = lx; py[2] = ym;
+        px[3] = lx; py[3] = ly - lhh;
+        return 4;
+    }
+    /* from one band to the other: down a side (the ring's links nearest the tree, then the Majors', then the bridges') */
+    const int top = (wpcl.band[a] == 0) ? a : b, low = (top == a) ? b : a;
+    const TbBool right = (wpcl.sx[a] + wpcl.sx[b] > 2.0f * WPC_HEART_X);
+    int lane = 2;
+    if ((wpcl.role[a][0] == 'h') || (wpcl.role[b][0] == 'h'))
+        lane = 0;
+    else if ((wpcl.row[a] == 7.0f) && (wpcl.row[b] == 7.0f))
+        lane = 1;
+    const float lx = wpc.ox + (WPC_LEFT + (right ? (26.4f + 0.3f * (float)lane) : (-1.4f - 0.3f * (float)lane))) * wpc.p;
+    int n = 0;
+    for (int end = 0; end < 2; end++)
+    {
+        const int i = (end == 0) ? top : low;
+        float nx, ny;
+        wpc_node_xy(i, &nx, &ny);
+        wpc_cell(i, &x, &y, &w, &h, &upp);
+        const float hw = (float)w * 0.5f, hh = (float)h * 0.5f;
+        const float band_y = wpc_band_top(wpcl.band[i]) + wpc.head - wpc.scroll;
+        float sx = nx, sy = ny, ex = nx, ey = ny; /* where the line leaves the cell, and where it turns to the side */
+        if ((strcmp(wpcl.role[i], "s1") == 0) || (strcmp(wpcl.role[i], "s2") == 0))
+        {
+            /* on the spoke, as the ring's skills join it (between the spoke's first two) */
+            ey = band_y + 1.5f * wpc.py;
+            sy = (wpcl.role[i][1] == '1') ? ny + hh : ny - hh;
+        } else if ((strcmp(wpcl.role[i], "M3") == 0) || (strcmp(wpcl.role[i], "M4") == 0))
+        {
+            ey = ny + wpc.py * 0.5f;
+            sy = ny + hh;
+        } else
+        {
+            sx = right ? nx + hw : nx - hw;
+            ex = sx;
+        }
+        if (end == 0)
+        {
+            px[n] = sx; py[n] = sy; n++;
+            if ((sx != ex) || (sy != ey))
+            {
+                px[n] = ex; py[n] = ey; n++;
+            }
+            px[n] = lx; py[n] = ey; n++;
+        } else
+        {
+            px[n] = lx; py[n] = ey; n++;
+            px[n] = ex; py[n] = ey; n++;
+            if ((sx != ex) || (sy != ey))
+            {
+                px[n] = sx; py[n] = sy; n++;
+            }
+        }
+    }
+    return n;
+}
+
+/** A Minor skill's mark (it has no icon): a diamond, dark inside a gold edge; learnt, bright. */
+static void wpc_diamond(int cx, int cy, int r, TbBool lit, TbBool dim)
+{
+    const TbPixel edge = dim ? world_window_ink(WwI_Rule) : world_window_ink(WwI_Gold);
+    const TbPixel inner = lit ? wpc_rgb(255, 214, 110) : wpc_rgb(0, 0, 0);
+    const int lw = max(1, r / 4);
+    for (int dy = -r; dy <= r; dy++)
+    {
+        const int half = r - abs(dy);
+        LbDrawBox(cx - half, cy + dy, 2 * half + 1, 1, edge);
+        if (half > lw)
+            LbDrawBox(cx - half + lw, cy + dy, 2 * (half - lw) + 1, 1, inner);
+    }
+}
+
+static void wpc_draw_tree(int mx, int my)
+{
+    const unsigned long now = LbTimerClock();
+    const TbBool blink = ((now / 400UL) & 1UL) != 0;
+    const int lw = max(2, (int)(wpc.p * 0.05f + 0.5f));
+    const TbPixel dull = world_window_ink(WwI_Rule), lit = wpc_rgb(244, 192, 76);
+    const int vw = wpc.vx1 - wpc.vx0, vh = wpc.vy1 - wpc.vy0;
+    /* the side panel's stone inside the cells, as its own cells have it (the sunken frame over it; learnt, the raised
+       one); drawn first, on the screen's own measures (the stone does not take the view's clip) */
+    for (int i = 0; i < WPG_NODES; i++)
+    {
+        if (wpcl.band[i] == -2)
+            continue;
+        int x, y, w, h, upp;
+        wpc_cell(i, &x, &y, &w, &h, &upp);
+        int x0 = wpc.vx0 + x + w * 3 / 38, y0 = wpc.vy0 + y + h * 3 / 46;
+        int x1 = wpc.vx0 + x + w - w * 3 / 38, y1 = wpc.vy0 + y + h - h * 3 / 46;
+        x0 = max(x0, wpc.vx0); y0 = max(y0, wpc.vy0);
+        x1 = min(x1, wpc.vx1); y1 = min(y1, wpc.vy1);
+        if ((x1 > x0) && (y1 > y0))
+            draw_slab64k_background(x0, y0, x1 - x0, y1 - y0);
+    }
+    TbGraphicsWindow grwnd;
+    LbScreenStoreGraphicsWindow(&grwnd);
+    LbScreenSetGraphicsWindow(wpc.vx0, wpc.vy0, vw, vh);
+    /* the bands' rules, and the spokes' first lines (each Focus's own start: open from the first point) */
+    for (int b = 0; b < 2; b++)
+    {
+        const float y = wpc_band_top(b) + wpc.head * 0.86f - wpc.scroll;
+        if ((y > -wpc.py) && (y < (float)vh + wpc.py))
+            LbDrawBox((int)(wpc.ox + (WPC_LEFT + 0.5f) * wpc.p), (int)y, (int)(24.0f * wpc.p), max(1, lw / 2), dull);
+    }
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (int i = 0; i < WPG_NODES; i++)
+        {
+            if (strcmp(wpcl.role[i], "s1") != 0)
+                continue;
+            const TbBool on = wpc.has[i] || wpc.open[i];
+            if (on != (pass == 1))
+                continue;
+            float x, y;
+            int cx, cy, w, h, upp;
+            wpc_node_xy(i, &x, &y);
+            wpc_cell(i, &cx, &cy, &w, &h, &upp);
+            const float y0 = wpc_band_top(wpcl.band[i]) + wpc.head * 0.86f - wpc.scroll;
+            wpc_seg(x, y0, x, (float)cy, lw, on ? lit : dull);
+        }
+        /* the links: dark ones first, the lit ones over them */
+        for (int e = 0; e < WPG_EDGES; e++)
+        {
+            const int a = wpg_edges[e][0], b = wpg_edges[e][1];
+            const TbBool on = (wpc.has[a] && (wpc.has[b] || wpc.open[b])) || (wpc.has[b] && wpc.open[a]);
+            if (on != (pass == 1))
+                continue;
+            float px[8], py[8];
+            const int n = wpc_route(a, b, px, py);
+            for (int k = 0; k + 1 < n; k++)
+                wpc_seg(px[k], py[k], px[k + 1], py[k + 1], lw, on ? lit : dull);
+        }
+    }
+    /* the line down to the Heart: lit once every other skill is learnt */
+    {
+        float hx, hy;
+        int cx, cy, w, h, upp;
+        wpc_node_xy(WPG_HEART_NODE, &hx, &hy);
+        wpc_cell(WPG_HEART_NODE, &cx, &cy, &w, &h, &upp);
+        const float y0 = wpc_band_top(1) + wpc.band_h + wpc.gap * 0.5f - wpc.scroll;
+        const TbBool on = wpc.has[WPG_HEART_NODE] || wpc.open[WPG_HEART_NODE];
+        LbDrawBox((int)(wpc.ox + (WPC_LEFT + 0.5f) * wpc.p), (int)y0, (int)(24.0f * wpc.p), max(1, lw / 2), dull);
+        wpc_seg(hx, y0, hx, (float)cy, lw, on ? lit : dull);
+    }
+    /* the cells */
+    for (int i = 0; i < WPG_NODES; i++)
+    {
+        if (wpcl.band[i] == -2)
+            continue;
+        int x, y, w, h, upp;
+        wpc_cell(i, &x, &y, &w, &h, &upp);
+        if ((y + h < 0) || (y > vh) || (x + w < 0) || (x > vw))
+            continue;
+        const struct WpgNode *n = &wpg_nodes[i];
+        const TbBool heart = (i == WPG_HEART_NODE);
+        const int learnt = world_pentagram_points(my_player_number, i);
+        const int pend = wps.pend[i];
+        const TbBool full_dark = !wpc.has[i] && !wpc.open[i];
+        draw_gui_panel_sprite_left(x, y, upp, GPS_rpanel_frame_portrt_empty);
+        if ((learnt > 0) || ((pend > 0) && !blink))
+            draw_gui_panel_sprite_left(x, y, upp, GPS_rpanel_frame_portrt_light);
+        if (heart && (learnt == 0) && !wpc.open[i])
+        {
+            /* the secret: the game's own question mark, as a room not yet researched */
+            draw_gui_panel_sprite_left(x, y, upp, GPS_rpanel_frame_portrt_qmark);
+        } else
+        {
+            const int icon = heart ? world_pentagram_heart_icon() : n->icon;
+            const int side = (int)((float)w * 0.74f);
+            const struct TbSprite *spr = (icon >= 0) ? wpc_icon(icon, side) : NULL;
+            if (spr != NULL)
+            {
+                const int ix = x + (w - side) / 2, iy = y + (h - side) / 2;
+                if (full_dark)
+                    LbSpriteDrawResizedRemap(ix, iy, 16, spr, &pixmap.fade_tables[17 * 256]);
+                else
+                    LbSpriteDrawResized(ix, iy, 16, spr);
+            } else
+                wpc_diamond(x + w / 2, y + h / 2, max(3, (int)((float)w * 0.24f)), wpc.has[i], full_dark);
+        }
+        /* a skill of more than one point: its points as pips over the foot of the cell */
+        if ((n->max > 1) && (n->kind != WpgK_Key))
+        {
+            const int d = max(3, h / 9), gap = max(1, d / 2), total = n->max * d + (n->max - 1) * gap;
+            const int px0 = x + (w - total) / 2, py0 = y + h - d - max(2, h / 9);
+            const int pts = wps_pts(i);
+            for (int k = 0; k < n->max; k++)
+            {
+                const int xx = px0 + k * (d + gap);
+                LbDrawBox(xx - 1, py0 - 1, d + 2, d + 2, wpc_rgb(0, 0, 0));
+                const TbBool got = (k < pts), wait = (k >= learnt) && got;
+                LbDrawBox(xx, py0, d, d, !got ? world_window_ink(WwI_Rule) : (wait && blink) ? world_window_ink(WwI_Rule) :
+                    wait ? wpc_rgb(255, 238, 150) : wpc_rgb(244, 192, 76));
+            }
+        }
+        if (i == wpc.hover)
+        {
+            const TbPixel hot = wpc_rgb(255, 232, 140);
+            const int t = max(1, lw / 2);
+            LbDrawBox(x - t, y - t, w + 2 * t, t, hot);
+            LbDrawBox(x - t, y + h, w + 2 * t, t, hot);
+            LbDrawBox(x - t, y, t, h, hot);
+            LbDrawBox(x + w, y, t, h, hot);
+        }
+    }
+    LbScreenLoadGraphicsWindow(&grwnd);
+    (void)mx;
+    (void)my;
+    /* the Foci's names over their columns (where the whole name is in the view) */
+    const int cap = max(9, (int)(wpc.py * 0.24f)); /* (readable on a small screen: the head's room grows for it) */
+    const int pcap = max(world_window_plain_cap(), (int)(wpc.py * 0.17f));
+    for (int f = 0; f < WPG_FOCI; f++)
+    {
+        const int b = (f < 5) ? 0 : 1;
+        const float x0 = wpc.ox + (WPC_LEFT + wpc_slot0(f) - 0.95f) * wpc.p; /* (its four columns and half the gaps beside) */
+        const float y0 = (float)wpc.vy0 + wpc_band_top(b) - wpc.scroll + wpc.head * 0.08f;
+        const float y1 = y0 + (float)cap + 4.0f + (float)pcap;
+        if ((y0 < (float)wpc.vy0) || (y1 > (float)wpc.vy1))
+            continue;
+        const int got = wps_focus_pts(f) + ((wps_group_pick(f) >= 0) ? 1 : 0);
+        world_window_display(wpc.vx0 + (int)x0, (int)y0, (int)(4.9f * wpc.p), cap, 1, wpg_foci_names[f]);
+        char pts[32];
+        snprintf(pts, sizeof(pts), (got == 1) ? "%d point" : "%d points", got);
+        world_window_plain(wpc.vx0 + (int)x0, (int)y0 + cap + max(2, cap / 3), (int)(4.9f * wpc.p), pcap, 1,
+            world_window_ink(got ? WwI_Bright : WwI_Dim), pts);
+    }
+}
+
+/** The tree's scroll bar (the Load and Save list's: its capped ends, its track, its thumb). */
+static void wpc_thumb(int *t0, int *t1, int *ty, int *len);
+
+static void wpc_draw_bar(int mx, int my)
+{
+    if (wpc.max_scroll <= 0.0f)
+        return;
+    const struct TbSprite *top = get_button_sprite(GBS_vscroll_cap_top_std), *trk = get_button_sprite(GBS_vscroll_track);
+    const struct TbSprite *bot = get_button_sprite(GBS_vscroll_cap_bottom_std), *thb = get_button_sprite(GBS_vscroll_thumb);
+    if ((top == NULL) || (trk == NULL) || (bot == NULL) || (thb == NULL) || (top->SWidth == 0) || (trk->SHeight == 0))
+        return;
+    const int bw = wpc.bar[2] - wpc.bar[0];
+    const int upp = max(1, bw * 16 / top->SWidth);
+    const int x = wpc.bar[0], w = top->SWidth * upp / 16;
+    const int y0 = wpc.bar[1], y1 = wpc.bar[3];
+    const int th = top->SHeight * upp / 16, bh = bot->SHeight * upp / 16;
+    const int t0 = y0 + th, t1 = y1 - bh;
+    const int n = max(1, (int)((float)(t1 - t0) / ((float)trk->SHeight * (float)upp / 16.0f) + 0.5f));
+    for (int i = 0; i < n; i++)
+    {
+        const int ya = t0 + (t1 - t0) * i / n, yb = t0 + (t1 - t0) * (i + 1) / n;
+        if (yb > ya)
+            LbSpriteDrawScaled(x, ya, trk, trk->SWidth * upp / 16, yb - ya);
+    }
+    LbSpriteDrawResized(x, y0, upp, top);
+    LbSpriteDrawResized(x, t1, upp, bot);
+    /* the caps lit under the pointer while they can scroll (the Load and Save windows' own) */
+    const struct TbSprite *top_lit = get_button_sprite(GBS_vscroll_cap_top_act), *bot_lit = get_button_sprite(GBS_vscroll_cap_bottom_act);
+    if ((top_lit != NULL) && (wpc.scroll > 0.0f) && (mx >= x) && (mx < x + w) && (my >= y0) && (my < t0))
+        LbSpriteDrawResized(x, y0, upp, top_lit);
+    if ((bot_lit != NULL) && (wpc.scroll < wpc.max_scroll) && (mx >= x) && (mx < x + w) && (my >= t1) && (my < y1))
+        LbSpriteDrawResized(x, t1, upp, bot_lit);
+    /* the thumb at its own size, as the game draws it */
+    int a0, a1, ty, len;
+    wpc_thumb(&a0, &a1, &ty, &len);
+    const int tx = x + (w - thb->SWidth * upp / 16) / 2;
+    const TbBool hot = wpc.bar_drag || ((mx >= x) && (mx < x + w) && (my >= ty) && (my < ty + len));
+    if (hot)
+        LbSpriteDrawResizedRemap(tx, ty, upp, thb, &pixmap.fade_tables[44 * 256]);
+    else
+        LbSpriteDrawResized(tx, ty, upp, thb);
+}
+
+/** The thumb's length and top (pixels) for the scroll as it is. */
+static void wpc_thumb(int *t0, int *t1, int *ty, int *len)
+{
+    const struct TbSprite *top = get_button_sprite(GBS_vscroll_cap_top_std), *bot = get_button_sprite(GBS_vscroll_cap_bottom_std);
+    const struct TbSprite *thb = get_button_sprite(GBS_vscroll_thumb);
+    const int bw = wpc.bar[2] - wpc.bar[0];
+    const int upp = ((top != NULL) && (top->SWidth > 0)) ? max(1, bw * 16 / top->SWidth) : 16;
+    *t0 = wpc.bar[1] + ((top != NULL) ? top->SHeight * upp / 16 : 0);
+    *t1 = wpc.bar[3] - ((bot != NULL) ? bot->SHeight * upp / 16 : 0);
+    const int nat = (thb != NULL) ? thb->SHeight * upp / 16 : 8;
+    *len = nat;
+    *ty = *t0 + (int)((float)(*t1 - *t0 - *len) * ((wpc.max_scroll > 0.0f) ? wpc.scroll / wpc.max_scroll : 0.0f));
+}
+
+/** A button: the side panel's gold bar, lit under the pointer, its word in the game's capitals. */
+static void wpc_button(int b, int mx, int my, TbBool off, const char *label)
+{
+    const int *r = wpc.btn[b];
+    if (r[2] <= r[0])
+        return;
+    const struct TbSprite *spr = get_button_sprite(GBS_frontend_button_std_c);
+    if ((spr == NULL) || (spr->SHeight == 0))
+        return;
+    const int x = r[0], y = r[1], w = r[2] - r[0], h = r[3] - r[1];
+    const int bu = max(1, h * 16 / spr->SHeight);
+    if (w < 72 * bu / 16)
+        return;
+    draw_bar64k(x, y, bu, w);
+    const TbBool hot = !off && wpc_in(r, mx, my);
+    if (hot)
+    {
+        const int rim = 6 * bu / 16;
+        draw_lit_bar64k(x - rim, y - rim, bu, w + rim);
+    }
+    /* (never under the body text's size while the bar can hold it: small screens) */
+    const int cap = max(max(4, (int)(h * 0.42f)), min(world_window_plain_cap() + 2, (int)(h * 0.55f)));
+    const int d = (hot && lbDisplay.MLeftButton) ? max(1, (int)wpc.u) : 0;
+    if (off)
+        world_window_plain(x + h / 2, y + (h - world_window_plain_cap()) / 2, w - h, world_window_plain_cap(), 1,
+            world_window_ink(WwI_Dim), label);
+    else
+        world_window_display(x + h / 2, y + (h - cap) / 2 + d, w - h, cap, 1, label);
+}
+
+/** The level bar: the side panel's long bar, lit to the share of the level done, the words on it. */
+static void wpc_level_bar(int bx, int by, int bw, float frac, const char *text)
+{
+    const int pn = bw * 100 / 95;
+    const struct TbSprite *spr = get_panel_sprite(GPS_rpanel_bar_long_full);
+    if ((spr != NULL) && (spr->SWidth > 0))
+        draw_gui_panel_sprite_left(bx, by, bw * 16 / spr->SWidth, GPS_rpanel_bar_long_full);
+    long lost = 126 - (long)(126.0f * fmaxf(0.0f, fminf(frac, 1.0f)));
+    lost = max(0L, min(lost, 126L));
+    if (lost > 0)
+        LbDrawBox(bx + (int)(((128 - lost) * pn + 70) / 140), by + (4 * pn + 70) / 140, (int)((lost * pn + 70) / 140),
+            (14 * pn + 70) / 140, wpc_rgb(0, 0, 0));
+    const int cap = max(world_window_plain_cap(), 9 * pn / 140);
+    world_window_plain(bx, by + (4 * pn + 70) / 140 + ((14 * pn / 140) - cap) / 2, bw * 128 / 133, cap, 1,
+        world_window_ink(WwI_Bright), text);
+}
+
+/** The tooltip in the game's message box: a skill's card (as the modern one), or a button's. */
+static void wpc_tip(void)
+{
+    const int key = (wpc.hover >= 0) ? wpc.hover : -1;
+    int btn = -1;
+    const int mx = GetMouseX(), my = GetMouseY();
+    if (key < 0)
+    {
+        if (wpc_in(wpc.btn[WpcB_Reset], mx, my))
+            btn = WpcB_Reset;
+        else if (wpc_in(wpc.btn[WpcB_Rest], mx, my))
+            btn = WpcB_Rest;
+        else if (wpc_in(wpc.btn[WpcB_Confirm], mx, my))
+            btn = WpcB_Confirm;
+    }
+    const int tk = (key >= 0) ? key : (btn >= 0) ? 1000 + btn : -1;
+    if (tk != wpc.tip_key)
+    {
+        wpc.tip_key = tk;
+        wpc.tip_since = LbTimerClock();
+    }
+    if ((tk < 0) || wpc.dragged || wpc.bar_drag || ((unsigned long)LbTimerClock() - wpc.tip_since < WPC_TIP_MS))
+        return;
+    enum { WPC_TIP_ROWS = 24 };
+    static char rows[WPC_TIP_ROWS][WORLD_WINDOW_LINE];
+    int ink[WPC_TIP_ROWS], dot[WPC_TIP_ROWS], indr[WPC_TIP_ROWS];
+    TbBool head[WPC_TIP_ROWS];
+    int nr = 0;
+    const float u = wpc.u;
+    const int tw = (int)fminf(440.0f * u, (float)MyScreenWidth - 24.0f * u), pad = (int)(16.0f * u);
+    const int cap = max(world_window_plain_cap(), (int)(10.0f * u)), hcap = max(cap + 4, (int)(14.0f * u));
+    const int iw = tw - 2 * pad, ind = (int)(14.0f * u);
+#define WPC_ADD(text_, ink_, dot_, indent_) do { const int got_ = world_window_plain_wrap((text_), cap, iw - ((indent_) ? ind : 0), \
+        &rows[nr], WPC_TIP_ROWS - nr); for (int q_ = 0; q_ < got_; q_++) { ink[nr + q_] = (ink_); dot[nr + q_] = (q_ == 0) ? (dot_) : 0; \
+        indr[nr + q_] = (indent_) ? 1 : 0; head[nr + q_] = false; } nr += got_; } while (0)
+    if (key >= 0)
+    {
+        const struct WpgNode *n = &wpg_nodes[key];
+        const TbBool heart = (key == WPG_HEART_NODE);
+        const TbBool secret = heart && (world_pentagram_points(my_player_number, key) == 0);
+        snprintf(rows[nr], WORLD_WINDOW_LINE, "%s", secret ? "Secret Skill" : n->name);
+        head[nr] = true;
+        ink[nr] = WwI_Gold;
+        dot[nr] = 0;
+        indr[nr] = 0;
+        nr++;
+        static const char *const kinds[5] = {"The last point", "Minor skill", "Major skill", "Focus core", "Keystone (choose one of two)"};
+        const int pts = (n->kind == WpgK_Key || heart) ? ((wpc.has[key] && !secret) ? 1 : 0) : wps_pts(key);
+        char line[200];
+        if (secret)
+        {
+            WPC_ADD("The last point of all.", WwI_Dim, 0, false);
+            WPC_ADD(wpc.open[key] ? "Every other skill is learnt: click to learn it." : "Learn every other skill to reveal it.",
+                WwI_Gold, 0, false);
+        } else
+        {
+            snprintf(line, sizeof(line), "%s  -  %s  -  %d/%d", n->where, kinds[n->kind], pts, n->max);
+            WPC_ADD(line, WwI_Dim, 0, false);
+            for (int k = 0; k < 3; k++)
+            {
+                if (n->lines[k][0] == 0)
+                    continue;
+                const TbBool had = (k < pts), next = (k == pts) && wpc.open[key];
+                WPC_ADD(n->lines[k], had ? WwI_Bright : next ? WwI_Gold : WwI_Dim, had ? 2 : 1, true);
+            }
+            const char *why = wps_can_learn(key) ? "Click: learn (pending until Confirm). Right-click: take a pending point back" :
+                ((wps.pend[key] > 0) ? "Pending: Confirm to spend it" : world_pentagram_why(my_player_number, key));
+            if ((why != NULL) && (why[0] != 0))
+                WPC_ADD(why, WwI_Gold, 0, false);
+        }
+    } else
+    {
+        char line[200];
+        if (btn == WpcB_Reset)
+        {
+            snprintf(rows[nr], WORLD_WINDOW_LINE, "Reset Tree");
+            head[nr] = true; ink[nr] = WwI_Gold; dot[nr] = 0; indr[nr] = 0; nr++;
+            snprintf(line, sizeof(line), "Every point spent comes back, for %ld gold (500 a point). Click twice.",
+                world_pentagram_reset_cost(my_player_number));
+            WPC_ADD(line, WwI_Bright, 0, false);
+        } else if (btn == WpcB_Rest)
+        {
+            const int wait = world_pentagram_rest_wait(my_player_number);
+            snprintf(rows[nr], WORLD_WINDOW_LINE, "Day of Rest");
+            head[nr] = true; ink[nr] = WwI_Gold; dot[nr] = 0; indr[nr] = 0; nr++;
+            WPC_ADD("Declare tomorrow a safe day for you alone: no raids. Once every 5 world days.", WwI_Bright, 0, false);
+            if (wait > 0)
+            {
+                snprintf(line, sizeof(line), "Ready in %d day%s.", wait, (wait == 1) ? "" : "s");
+                WPC_ADD(line, WwI_Gold, 0, false);
+            }
+        } else
+        {
+            snprintf(rows[nr], WORLD_WINDOW_LINE, "Confirm");
+            head[nr] = true; ink[nr] = WwI_Gold; dot[nr] = 0; indr[nr] = 0; nr++;
+            WPC_ADD("Spends the pending points (the blinking ones). Until then Cancel takes them back.", WwI_Bright, 0, false);
+        }
+    }
+#undef WPC_ADD
+    if (nr <= 0)
+        return;
+    const int lh = cap * 17 / 10, hh = hcap * 19 / 10;
+    int th = 2 * pad;
+    for (int k = 0; k < nr; k++)
+        th += head[k] ? hh : lh;
+    /* beside the cell (or the button), else above or below it */
+    int ax0 = mx, ay0 = my, ax1 = mx, ay1 = my;
+    if (key >= 0)
+    {
+        int x, y, w, h, upp;
+        wpc_cell(key, &x, &y, &w, &h, &upp);
+        ax0 = wpc.vx0 + x; ay0 = wpc.vy0 + y; ax1 = ax0 + w; ay1 = ay0 + h;
+    } else
+    {
+        ax0 = wpc.btn[btn][0]; ay0 = wpc.btn[btn][1]; ax1 = wpc.btn[btn][2]; ay1 = wpc.btn[btn][3];
+    }
+    const int gap = (int)(10.0f * u);
+    int x, y;
+    if (key >= 0)
+    {
+        x = (ax1 + gap + tw <= (int)MyScreenWidth - 4) ? (ax1 + gap) : (ax0 - gap - tw);
+        y = (ay0 + ay1) / 2 - th / 2;
+    } else
+    {
+        x = (ax0 + ax1) / 2 - tw / 2;
+        y = ay0 - gap - th;
+    }
+    x = max(4, min(x, (int)MyScreenWidth - 4 - tw));
+    y = max(4, min(y, (int)MyScreenHeight - 4 - th));
+    const unsigned short flg = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    draw_round_slab64k(x, y, max(8, (int)(u * 16.0f)), tw, th, ROUNDSLAB64K_DARKER);
+    int yy = y + pad;
+    for (int k = 0; k < nr; k++)
+    {
+        if (head[k])
+        {
+            world_window_display(x + pad, yy + (hh - hcap) / 2, iw, hcap, 0, rows[k]);
+            yy += hh;
+            continue;
+        }
+        const int indent = indr[k] ? ind : 0;
+        if (dot[k] != 0)
+        {
+            const int d = max(2, (int)(5.0f * u));
+            LbDrawBox(x + pad + (int)(2.0f * u), yy + (lh - d) / 2, d, d, (dot[k] == 2) ? wpc_rgb(255, 214, 110) : world_window_ink(WwI_Rule));
+        }
+        world_window_plain(x + pad + indent, yy + (lh - cap) / 2, iw - indent, cap, 0, world_window_ink(ink[k]), rows[k]);
+        yy += lh;
+    }
+    RendererSetDrawFlags(flg);
+}
+
+static void wpc_draw(void)
+{
+    wpc_layout();
+    const int mx = GetMouseX(), my = GetMouseY();
+    for (int i = 0; i < WPG_NODES; i++)
+    {
+        wpc.has[i] = (uint8_t)wps_has(i);
+        wpc.open[i] = (uint8_t)wpc_open_now(i);
+    }
+    /* (the Heart is the web's start: it counts as had for the links, not as learnt) */
+    wpc.has[WPG_HEART_NODE] = (uint8_t)(world_pentagram_points(my_player_number, WPG_HEART_NODE) + wps.pend[WPG_HEART_NODE] > 0);
+    const unsigned short flg = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    const float u = wpc.u;
+    world_window_frame(wpc.wx, wpc.wy, wpc.ww, wpc.wh, wpc.fupp);
+    /* the title, the points and the level */
+    world_window_display(wpc.wx + (int)(24.0f * u), wpc.wy + (int)(16.0f * u), wpc.ww - (int)(48.0f * u), max(world_window_plain_cap() + 6, (int)(20.0f * u)), 1,
+        "Upgrades");
+    {
+        char info[128];
+        const int total = world_pentagram_total(my_player_number), free_pts = wps_free();
+        snprintf(info, sizeof(info), "Ability Points: %d free  -  %d of %d spent", free_pts, wps_spent(), total);
+        const int cap = max(world_window_plain_cap(), (int)(12.0f * u));
+        world_window_plain(wpc.wx + (int)(24.0f * u), wpc.wy + (int)(46.0f * u), wpc.ww - (int)(48.0f * u), cap, 1,
+            world_window_ink(free_pts > 0 ? WwI_Gold : WwI_Bright), info);
+        const int lv = world_player_level(my_player_number);
+        const uint32_t xp = world_player_xp(my_player_number);
+        const uint32_t a = world_player_level_xp(lv), b = world_player_level_xp(lv + 1);
+        const float frac = (b > a) ? (float)(xp - a) / (float)(b - a) : 1.0f;
+        char lvl[32];
+        snprintf(lvl, sizeof(lvl), "Level %d", lv);
+        const int bw = (int)(240.0f * u);
+        wpc_level_bar(wpc.wx + (wpc.ww - bw) / 2, wpc.wy + (int)(66.0f * u), bw, frac, lvl);
+    }
+    /* the tree's well */
+    {
+        const int lw = max(1, (int)(u * 1.2f + 0.5f));
+        const int x = wpc.vx0 - lw, y = wpc.vy0 - lw, w = wpc.vx1 - wpc.vx0 + 2 * lw, h = wpc.vy1 - wpc.vy0 + 2 * lw;
+        LbDrawBox(x, y, w, h, wpc_rgb(0, 0, 0));
+        const TbPixel rule = world_window_ink(WwI_Rule);
+        LbDrawBox(x, y, w, lw, rule);
+        LbDrawBox(x, y + h - lw, w, lw, rule);
+        LbDrawBox(x, y, lw, h, rule);
+        LbDrawBox(x + w - lw, y, lw, h, rule);
+    }
+    wpc_draw_tree(mx, my);
+    wpc_draw_bar(mx, my);
+    /* the buttons */
+    {
+        char text[64];
+        wpc_button(WpcB_Profile, mx, my, false, "Return to Profile");
+        const long cost = world_pentagram_reset_cost(my_player_number);
+        if ((wps.reset_armed != 0) && (game.play_gameturn - wps.reset_armed < 100))
+            snprintf(text, sizeof(text), "Click again: %ld gold", cost);
+        else
+            snprintf(text, sizeof(text), "Reset Tree");
+        wpc_button(WpcB_Reset, mx, my, cost <= 0, text);
+        const int wait = world_pentagram_rest_wait(my_player_number);
+        if (wait >= 0)
+            wpc_button(WpcB_Rest, mx, my, wait != 0, "Day of Rest");
+        if (wps_pending() > 0)
+        {
+            snprintf(text, sizeof(text), "Confirm %d Point%s", wps_pending(), (wps_pending() == 1) ? "" : "s");
+            wpc_button(WpcB_Confirm, mx, my, false, text);
+            wpc_button(WpcB_Cancel, mx, my, false, "Cancel");
+        }
+        wpc_button(WpcB_Close, mx, my, false, "Close");
+    }
+    wpc_tip();
+    RendererSetDrawFlags(flg);
+}
+
+static TbBool wpc_inputs(void)
+{
+    wpc_layout();
+    const int mx = GetMouseX(), my = GetMouseY();
+    if (lbKeyOn[KC_ESCAPE])
+    {
+        clear_key_pressed(KC_ESCAPE);
+        world_pentagram_screen_close();
+        return true;
+    }
+    if (wheel_scrolled_up || wheel_scrolled_down)
+    {
+        wpc.scroll += (wheel_scrolled_down ? 2.0f : -2.0f) * wpc.py;
+        wpc.scroll = fmaxf(0.0f, fminf(wpc.scroll, wpc.max_scroll));
+        wheel_scrolled_up = wheel_scrolled_down = false;
+    }
+    const TbBool down = (lbDisplay.MLeftButton != 0);
+    int t0, t1, ty, len;
+    wpc_thumb(&t0, &t1, &ty, &len);
+    if (down && !wpc.was_down)
+    {
+        wpc.press_mx = mx;
+        wpc.press_my = my;
+        wpc.press_scroll = wpc.scroll;
+        wpc.dragged = false;
+        wpc.bar_drag = false;
+        wpc.view_drag = false;
+        if ((wpc.max_scroll > 0.0f) && wpc_in(wpc.bar, mx, my))
+        {
+            if ((my < t0) || (my >= t1))
+            {
+                /* a cap: two rows up or down */
+                wpc.scroll = fmaxf(0.0f, fminf(wpc.scroll + ((my < t0) ? -2.0f : 2.0f) * wpc.py, wpc.max_scroll));
+                wpc.dragged = true;
+                do_sound_menu_click();
+            } else if ((my >= ty) && (my < ty + len))
+                wpc.bar_drag = true;
+            else
+            {
+                /* a page up or down */
+                const float page = (float)(wpc.vy1 - wpc.vy0) * 0.85f;
+                wpc.scroll = fmaxf(0.0f, fminf(wpc.scroll + ((my < ty) ? -page : page), wpc.max_scroll));
+                wpc.dragged = true;
+                do_sound_menu_click();
+            }
+        } else if ((mx >= wpc.vx0) && (mx < wpc.vx1) && (my >= wpc.vy0) && (my < wpc.vy1))
+            wpc.view_drag = true;
+    }
+    if (down && wpc.bar_drag)
+    {
+        const int room = max(1, (t1 - t0) - len);
+        wpc.scroll = fmaxf(0.0f, fminf(wpc.press_scroll + (float)(my - wpc.press_my) * wpc.max_scroll / (float)room, wpc.max_scroll));
+        wpc.dragged = true;
+    }
+    if (down && wpc.view_drag)
+    {
+        if (abs(my - wpc.press_my) + abs(mx - wpc.press_mx) > max(6, (int)(8.0f * wpc.u)))
+            wpc.dragged = true;
+        if (wpc.dragged)
+            wpc.scroll = fmaxf(0.0f, fminf(wpc.press_scroll - (float)(my - wpc.press_my), wpc.max_scroll));
+    }
+    if (!down)
+    {
+        wpc.bar_drag = false;
+        wpc.view_drag = false;
+    }
+    wpc.was_down = down;
+    wpc.hover = (wpc.dragged && down) ? -1 : wpc_node_at(mx, my);
+    {
+        /* test switch KFX_WORLD_PENTAGRAMHOVER=<skill name>: that skill's tooltip, as under the pointer (scrolled to) */
+        static int forced = -2;
+        if (forced == -2)
+        {
+            const char *v = getenv("KFX_WORLD_PENTAGRAMHOVER");
+            forced = -1;
+            for (int i = 0; (v != NULL) && (i < WPG_NODES) && (forced < 0); i++)
+                if (strcmp(wpg_nodes[i].name, v) == 0)
+                    forced = i;
+            if (forced >= 0)
+            {
+                float x, y;
+                wpc_node_xy(forced, &x, &y);
+                wpc.scroll = fmaxf(0.0f, fminf(wpc.scroll + y - (float)(wpc.vy1 - wpc.vy0) * 0.5f, wpc.max_scroll));
+            }
+        }
+        if (forced >= 0)
+            wpc.hover = forced;
+    }
+    if (left_button_released)
+    {
+        left_button_released = 0;
+        left_button_clicked = 0;
+        if (!wpc.dragged)
+        {
+            if (wpc_in(wpc.btn[WpcB_Profile], mx, my))
+            {
+                do_sound_menu_click();
+                world_pentagram_screen_close();
+                world_keeper_panel_show();
+            } else if (wpc_in(wpc.btn[WpcB_Close], mx, my))
+            {
+                do_sound_menu_click();
+                world_pentagram_screen_close();
+            } else if (wpc_in(wpc.btn[WpcB_Reset], mx, my))
+                wps_reset_click();
+            else if (wpc_in(wpc.btn[WpcB_Rest], mx, my))
+                wps_rest_click();
+            else if (wpc_in(wpc.btn[WpcB_Confirm], mx, my))
+                wps_confirm_click();
+            else if (wpc_in(wpc.btn[WpcB_Cancel], mx, my))
+                wps_cancel_click();
+            else
+                wps_learn_click(wpc_node_at(mx, my));
+        }
+        wpc.dragged = false;
+    }
+    if (right_button_released)
+    {
+        right_button_released = 0;
+        right_button_clicked = 0;
+        wps_unpend_click(wpc_node_at(mx, my));
+    }
+    return true;
+}
+
 void world_pentagram_screen_draw(void)
 {
     if (!world_pentagram_screen_open())
         return;
+    if (wpc_on())
+    {
+        wpc_draw();
+        return;
+    }
     wps_layout();
     if (!wps.fitted)
         wps_fit();
@@ -1642,6 +2856,8 @@ TbBool world_pentagram_screen_inputs(void)
 {
     if (!world_pentagram_screen_open())
         return false;
+    if (wpc_on())
+        return wpc_inputs();
     wps_layout();
     if (!wps.fitted)
         wps_fit();
@@ -1729,46 +2945,52 @@ TbBool world_pentagram_screen_inputs(void)
             if (wps_in(wps_btn[WpsB_Back], mx, my))
             {
                 /* back to the Player Profile (the Keeper panel the Upgrades tab opened this from) */
+                do_sound_menu_click();
                 world_pentagram_screen_close();
                 world_keeper_panel_show();
             }
             else if (wps_in(wps_btn[WpsB_Close], mx, my))
+            {
+                do_sound_menu_click();
                 world_pentagram_screen_close();
+            }
             else if (wps_in(wps_btn[WpsB_ZoomIn], mx, my))
+            {
+                do_sound_menu_click();
                 wps_zoom_at(1.25f, wps.sw / 2.0f, wps.sh / 2.0f);
+            }
             else if (wps_in(wps_btn[WpsB_ZoomOut], mx, my))
+            {
+                do_sound_menu_click();
                 wps_zoom_at(1.0f / 1.25f, wps.sw / 2.0f, wps.sh / 2.0f);
+            }
             else if (wps_in(wps_btn[WpsB_Fit], mx, my))
+            {
+                do_sound_menu_click();
                 wps_fit();
+            }
             else if (wps_in(wps_btn[WpsB_Search], mx, my))
+            {
+                do_sound_menu_click();
                 wps.search_on = !wps.search_on;
+            }
             else if (wps_in(wps_btn[WpsB_Reset], mx, my))
-            {
-                if ((wps.reset_armed != 0) && (game.play_gameturn - wps.reset_armed < 100))
-                {
-                    wps_cancel();
-                    world_pentagram_send_reset();
-                    wps.reset_armed = 0;
-                } else if (world_pentagram_reset_cost(my_player_number) > 0)
-                    wps.reset_armed = game.play_gameturn;
-            }
+                wps_reset_click();
             else if (wps_in(wps_btn[WpsB_Rest], mx, my))
-            {
-                if (world_pentagram_rest_wait(my_player_number) == 0)
-                    world_pentagram_send_rest();
-            }
+                wps_rest_click();
             else if (wps_in(wps_btn[WpsB_Confirm], mx, my))
-                wps_confirm();
+                wps_confirm_click();
             else if (wps_in(wps_btn[WpsB_Cancel], mx, my))
-                wps_cancel();
+                wps_cancel_click();
             else if (wps.compact && wps_in(wps_btn[WpsB_Learn], mx, my))
-                wps_learn(wps.selected);
+                wps_learn_click(wps.selected);
             else
             {
                 TbBool taken = false;
                 for (int f = 0; (f < WPG_FOCI) && !taken; f++)
                     if (wps_in(wps_foci_rows[f], mx, my))
                     {
+                        do_sound_menu_click();
                         for (int i = 0; i < WPG_NODES; i++)
                             if ((wpg_nodes[i].focus == f) && (wpg_nodes[i].kind == WpgK_Core))
                                 wps_fly_to(wpg_nodes[i].x, wpg_nodes[i].y);
@@ -1779,11 +3001,13 @@ TbBool world_pentagram_screen_inputs(void)
                     const int node = wps_node_at(mx, my);
                     if (wps.compact)
                     {
+                        if ((node >= 0) && (node != WPG_HEART_NODE))
+                            do_sound_menu_click();
                         wps.selected = node;
                         if (node == WPG_HEART_NODE)
-                            wps_learn(node); /* (the Heart has no card before it is unlocked) */
-                    } else if (node >= 0)
-                        wps_learn(node);
+                            wps_learn_click(node); /* (the Heart has no card before it is unlocked) */
+                    } else
+                        wps_learn_click(node);
                 }
             }
         }
@@ -1792,9 +3016,7 @@ TbBool world_pentagram_screen_inputs(void)
     {
         right_button_released = 0;
         right_button_clicked = 0;
-        const int node = wps_node_at(mx, my);
-        if (node >= 0)
-            wps_unpend(node);
+        wps_unpend_click(wps_node_at(mx, my));
     }
     return true;
 }

@@ -889,7 +889,9 @@ long calculate_correct_creature_armour(const struct Thing *thing)
         unsigned short modifier = dungeon->modifier.armour;
         max_param = (max_param * modifier) / 100;
     }
-    max_param = world_keepsake_stat(thing, WksS_Armour, max_param); /* endless: Keepsakes */
+    /* endless: Keepsakes, after the 80% cap on purpose (the user, 2026-12-16: "Should Keepsake armour be allowed past the
+       80% armour cap? Yes"); 255 stays the top */
+    max_param = world_keepsake_stat(thing, WksS_Armour, max_param);
     // Value cannot exceed 255 with modifier.
     if (max_param >= 255)
         max_param = 255;

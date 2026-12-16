@@ -72,6 +72,9 @@
 #include "creature_weapon.h"
 #include "creature_batform.h"
 #include "creature_submerge.h"
+#include "config_crtrmodel.h"
+#include "creature_graphics.h"
+#include "engine_render.h"
 #include "creature_instances.h"
 #include "world_intimidate.h"
 #include "world_wild.h"
@@ -2976,7 +2979,9 @@ static void rt_champion_server(void)
    on its "last life" (the offer's count set to 4): Reincarnate is refused, Cancel throws it back out of the pool */
 
 #define RT_PL_LATE 2400
+static int rt_att_gem(PlayerNumber h, int stat, int val, int passive, int pval, int spell);
 static struct {
+    uint32_t gem;           /* a gem the Troll wears: the reborn wears it too (the user, 2026-12-16) */
     ThingIndex a, b, born;
     int32_t a_born, b_born;
     ThingModel kind;
@@ -3069,6 +3074,10 @@ static void rt_pastlives_server(void)
         }
         player_add_offmap_gold(h, 600000);
         SYNCLOG("Rule test: a level-30 Troll and Orc and 600,000 gold for player %d", (int)h);
+        const int g = !thing_is_invalid(a) ? rt_att_gem(h, WksS_Health, 30, 0, 0, 0) : -1;
+        rpl.gem = (g >= 0) ? game.world_keepsakes[h][g].id : 0;
+        if ((g < 0) || !world_keepsake_slot(h, g, a, 0, "the rule test"))
+            rpl.gem = 0;
         if (!pool || thing_is_invalid(a) || thing_is_invalid(b))
         {
             rt_check("offer_made", false, "no Temple pool (%d) or no test creatures", (int)pool);
@@ -3167,6 +3176,9 @@ static void rt_pastlives_server(void)
             here ? world_misdeeds_petal_lives(born) : -1);
         rt_check("champion_reborn", here && (game.world_ch_thing[h] == rpl.born), "Champion of player %d: index %d (reborn index %d)",
             (int)h, (int)game.world_ch_thing[h], (int)rpl.born);
+        const struct WorldKeepsakeSet *ks = here ? world_keepsake_set_of(born) : NULL;
+        rt_check("gems_reborn", (rpl.gem != 0) && (ks != NULL) && (ks->gem[0].id == rpl.gem), "the gem %u the Troll wore: the "
+            "reborn wears %u", (unsigned)rpl.gem, (ks != NULL) ? (unsigned)ks->gem[0].id : 0u);
         rt_check("risen", here && (born->active_state != CrSt_CreatureBeingSummoned) && !(born->movement_flags & TMvF_BeingSacrificed),
             "60 turns on (a rise takes 48): state %d, rising %d", here ? (int)born->active_state : -1,
             here ? (int)((born->movement_flags & TMvF_BeingSacrificed) != 0) : -1);
@@ -5344,6 +5356,158 @@ static void rt_tunnelfall_server(void)
     }
 }
 
+/******************************************************************************/
+/* What a creature keeps when it grows up, and a freed seat (audit 2026-12-16): a level-9 Demon Spawn wearing a gem, its
+   keeper's Champion, grows into a Dragon: the Dragon wears the gem, keeps the record (its title) and is the Champion;
+   a creature left possessed by a player who is gone is let go when a server opens the world; a seat's reset leaves no
+   Champion, no week's wait and no half strength for the next player */
+
+static struct {
+    ThingIndex spawn, grown, orc;
+    int32_t spawn_born, orc_born;
+    uint32_t gem;
+    uint16_t set, rec;
+} rgu;
+
+/* animlist: the animation list (2026-12-16). Endless's own creatures' abilities have entries of their own; until then
+ * each borrowed a stock one (the Sahuagin's leap was its Roar, so a furious Sahuagin played its leap). The Orc stands in,
+ * and everything is put back: an own entry written leaves the 25 stock entries as they are; a creature file of before
+ * (the leap written as Roar) still leaps with it once the creature has SUBMERGE; a file of now keeps the leap and the
+ * roar apart; without the ability nothing is copied; a creature without a roar stands while it rages. */
+static void rt_animlist_server(void)
+{
+    static TbBool over = false;
+    if (over || (rt_human() < 0) || (game.play_gameturn < 100))
+        return;
+    over = true;
+    const long m = get_id(creature_desc, "ORC");
+    unsigned short *gfx = game.conf.crtr_conf.creature_graphics[m];
+    unsigned short keep[CREATURE_GRAPHICS_INSTANCES];
+    memcpy(keep, gfx, sizeof(keep));
+    const TbBool had_submerge = creature_submerge_model(m);
+
+    TbBool apart = true;
+    for (int k = CGI_GoToSleep; k < CREATURE_GRAPHICS_INSTANCES; k++)
+        gfx[k] = 777;
+    for (int k = 0; k <= CGI_Custom; k++)
+        if (gfx[k] != keep[k])
+            apart = false;
+    rt_check("own_entries_apart", apart && (CREATURE_GRAPHICS_INSTANCES == CGI_Dive + 1) && (CGI_GoToSleep == CGI_Custom + 1),
+        "%d entries; the 9 own ones written, the 25 stock ones %s", CREATURE_GRAPHICS_INSTANCES, apart ? "unchanged" : "CHANGED");
+    memcpy(gfx, keep, sizeof(keep));
+
+    char old_file[] = "[sprites]\nRoar = 700\n";
+    char new_file[] = "[sprites]\nJump = 701\nRoar = 702\n";
+    creature_submerge_set_model(m, true);
+    gfx[CGI_Jump] = ANIMATION_NONE;
+    parse_creaturemodel_sprites_blocks(m, old_file, (long)strlen(old_file), "animlist (a file of before)", 0);
+    rt_check("old_file_leaps", (gfx[CGI_Jump] == 700) && (gfx[CGI_Roar] == 700),
+        "a file of before, leap written as Roar 700: Jump %u, Roar %u", gfx[CGI_Jump], gfx[CGI_Roar]);
+    gfx[CGI_Jump] = ANIMATION_NONE;
+    parse_creaturemodel_sprites_blocks(m, new_file, (long)strlen(new_file), "animlist (a file of now)", 0);
+    rt_check("new_file_apart", (gfx[CGI_Jump] == 701) && (gfx[CGI_Roar] == 702),
+        "a file of now, Jump 701 and Roar 702: Jump %u, Roar %u", gfx[CGI_Jump], gfx[CGI_Roar]);
+    creature_submerge_set_model(m, had_submerge);
+    gfx[CGI_Jump] = ANIMATION_NONE;
+    parse_creaturemodel_sprites_blocks(m, old_file, (long)strlen(old_file), "animlist (no ability)", 0);
+    rt_check("no_ability_no_copy", had_submerge || (gfx[CGI_Jump] == ANIMATION_NONE),
+        "the same file of before without SUBMERGE: Jump %u (%u = none)", gfx[CGI_Jump], (unsigned)ANIMATION_NONE);
+
+    gfx[CGI_Roar] = ANIMATION_NONE;
+    const int32_t raging = get_creature_model_graphics(m, CGI_Roar);
+    rt_check("no_roar_stands", (gfx[CGI_Stand] != ANIMATION_NONE) && (raging == gfx[CGI_Stand]),
+        "no Roar: it plays %ld (its Stand is %u)", (long)raging, gfx[CGI_Stand]);
+    memcpy(gfx, keep, sizeof(keep));
+    rt_done();
+}
+
+static void rt_growup_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    if (t == 100)
+    {
+        struct Thing *spawn = rt_make_one(h, "DEMONSPAWN", 9, -2, 3);
+        struct Thing *orc = rt_make_one(h, "ORC", 5, 2, 3);
+        if (thing_is_invalid(spawn) || thing_is_invalid(orc))
+        {
+            rt_check("grow_gems", false, "the test's creatures were not made");
+            rt_done();
+            return;
+        }
+        rgu.spawn = spawn->index;
+        rgu.spawn_born = spawn->creation_turn;
+        rgu.orc = orc->index;
+        rgu.orc_born = orc->creation_turn;
+        const int g = rt_att_gem(h, WksS_Health, 30, 0, 0, 0);
+        rgu.gem = (g >= 0) ? game.world_keepsakes[h][g].id : 0;
+        if ((g < 0) || !world_keepsake_slot(h, g, spawn, 0, "the rule test"))
+            rgu.gem = 0;
+        world_champion_packet_choose(h, spawn->index);
+        SYNCLOG("Rule test: a level-9 Demon Spawn wearing gem %u, named Champion, and an Orc for player %d", (unsigned)rgu.gem,
+            (int)h);
+    }
+    struct Thing *spawn = thing_get(rgu.spawn);
+    const TbBool spawn_here = (rgu.spawn != 0) && thing_is_creature(spawn) && (spawn->creation_turn == rgu.spawn_born);
+    if (t == 120)
+    {
+        const long dragon = get_id(creature_desc, "DRAGON");
+        if (!spawn_here || (dragon <= 0) || (game.world_ch_thing[h] != rgu.spawn))
+        {
+            rt_check("grow_gems", false, "before growing up: the Demon Spawn here %d, Champion %d (it is %d)", (int)spawn_here,
+                (int)game.world_ch_thing[h], (int)rgu.spawn);
+            rt_done();
+            return;
+        }
+        struct CreatureControl *sc = creature_control_get_from_thing(spawn);
+        rgu.set = sc->keepsake_set;
+        rgu.rec = sc->misdeed_id;
+        struct Thing *grown = grow_up_creature(spawn, (ThingModel)dragon, sc->exp_level);
+        rgu.grown = thing_is_invalid(grown) ? 0 : grown->index;
+        SYNCLOG("Rule test: the Demon Spawn (set %u, record %u) grows up: index %d", (unsigned)rgu.set, (unsigned)rgu.rec,
+            (int)rgu.grown);
+    }
+    if (t == 140)
+    {
+        struct Thing *grown = thing_get(rgu.grown);
+        const TbBool here = (rgu.grown != 0) && thing_is_creature(grown);
+        const struct CreatureControl *gc = here ? creature_control_get_from_thing(grown) : NULL;
+        const struct WorldKeepsakeSet *ks = here ? world_keepsake_set_of(grown) : NULL;
+        rt_check("grow_gems", (rgu.gem != 0) && (ks != NULL) && (ks->gem[0].id == rgu.gem) && (gc->keepsake_set == rgu.set),
+            "the Dragon wears gem %u (the Demon Spawn wore %u), set %u (was %u)", (ks != NULL) ? (unsigned)ks->gem[0].id : 0u,
+            (unsigned)rgu.gem, (gc != NULL) ? (unsigned)gc->keepsake_set : 0u, (unsigned)rgu.set);
+        rt_check("grow_record", (rgu.rec != 0) && (gc != NULL) && (gc->misdeed_id == rgu.rec) && !spawn_here, "the Dragon's record "
+            "%u (the Demon Spawn's %u); the Demon Spawn gone %d", (gc != NULL) ? (unsigned)gc->misdeed_id : 0u, (unsigned)rgu.rec,
+            (int)!spawn_here);
+        rt_check("grow_champion", here && (game.world_ch_thing[h] == rgu.grown) && world_champion_is(grown), "Champion of player "
+            "%d: index %d (the Dragon is %d)", (int)h, (int)game.world_ch_thing[h], (int)rgu.grown);
+        /* a creature saved possessed by a player who is gone: the server lets it go when it opens the world */
+        struct Thing *orc = thing_get(rgu.orc);
+        const TbBool orc_here = (rgu.orc != 0) && thing_is_creature(orc) && (orc->creation_turn == rgu.orc_born);
+        if (orc_here)
+        {
+            orc->alloc_flags |= TAlF_IsControlled;
+            orc->rendering_flags |= TRF_Invisible;
+        }
+        const int freed = world_release_orphan_possessions();
+        rt_check("orphan_let_go", orc_here && (freed >= 1) && !flag_is_set(orc->alloc_flags, TAlF_IsControlled) &&
+            !flag_is_set(orc->rendering_flags, TRF_Invisible), "a creature left possessed: %d let go, controlled %d, unseen %d",
+            freed, orc_here ? (int)flag_is_set(orc->alloc_flags, TAlF_IsControlled) : -1,
+            orc_here ? (int)flag_is_set(orc->rendering_flags, TRF_Invisible) : -1);
+        world_champion_seat_reset(h);
+    }
+    if (t == 160)
+    {
+        rt_check("seat_reset_champion", (game.world_ch_thing[h] == 0) && (game.world_ch_model[h] == 0) &&
+            (world_champion_wait_seconds(h) == 0) && !world_champion_debuff(h) && !world_champion_named(h), "after the seat's "
+            "reset: Champion %d (kind %d), %ld seconds to wait, half strength %d", (int)game.world_ch_thing[h],
+            (int)game.world_ch_model[h], world_champion_wait_seconds(h), (int)world_champion_debuff(h));
+        rt_done();
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
     {"raids", rt_raids_server, rt_raids_client, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
@@ -5379,6 +5543,8 @@ static const struct RtScenario rt_scenarios[] = {
     {"resurrect", rt_resurrect_server, NULL, NULL},
     {"bossraise", rt_bossraise_server, NULL, NULL},
     {"tunnelfall", rt_tunnelfall_server, NULL, NULL},
+    {"growup", rt_growup_server, NULL, NULL},
+    {"animlist", rt_animlist_server, NULL, NULL},
 };
 
 static const struct RtScenario *rt_scen(void)

@@ -87,6 +87,7 @@
 #include "world_pentagram_hooks.h"
 #include "world_game_rules.h"
 #include "world_keepsake.h"
+#include "world_champion.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -4384,6 +4385,9 @@ void world_progress_seat_reset(PlayerNumber plyr_idx, TbBool keep_record)
     world_watchfire_seat_reset(plyr_idx); /* and the watchfires */
     world_pentagram_seat_reset(plyr_idx, keep_record); /* the Pentagram is the player's, as the level is */
     world_keepsake_seat_reset(plyr_idx); /* the Inventory was the dungeon's, in its Treasuries: gone with it */
+    world_champion_seat_reset(plyr_idx); /* no Champion, no week's wait (the user, 2026-12-16: Start again resets it too) */
+    if (!keep_record)
+        world_misdeeds_seat_reset(plyr_idx); /* the old keeper's soul at the Temple and its Bad Blood go with it */
     SYNCLOG("World: player %d's research progress starts again from zero; level, XP and records %s", (int)plyr_idx,
         keep_record ? "kept" : "too");
 }

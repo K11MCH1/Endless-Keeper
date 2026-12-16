@@ -29,6 +29,7 @@ extern "C" {
 #endif
 /******************************************************************************/
 TbBool load_default_creaturemodel_config(ThingModel crmodel, unsigned short flags);
+TbBool parse_creaturemodel_sprites_blocks(long crtr_model, char *buf, long len, const char *config_textname, unsigned short flags);
 TbBool swap_creature(ThingModel ncrt_id, ThingModel crtr_id);
 TbBool make_all_creatures_free();
 TbBool change_max_health_of_creature_kind(ThingModel crmodel, HitPoints new_max);

@@ -163,6 +163,8 @@ uint16_t world_keepsake_hold(struct Thing *creatng);
 /** ... raised: the risen creature wears the set again; or not raised: its gems are lost. */
 void world_keepsake_raised(struct Thing *creatng, uint16_t set_id);
 void world_keepsake_release(uint16_t set_id);
+/** A creature is made again as another (grow-up): the new creature wears its gems, every one of them. */
+void world_keepsake_move(struct Thing *from, struct Thing *to);
 
 /* What worn gems give a creature (the test switch KFX_KEEPSAKE_EQUIP=1: every creature of a human keeper also wears
    all of its keeper's Inventory) */

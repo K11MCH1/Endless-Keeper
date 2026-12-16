@@ -6623,6 +6623,10 @@ void transfer_creature_data_and_gold(struct Thing *oldtng, struct Thing *newtng)
         newtng->creature.gold_carried = ncrconf->gold_hold;
         oldtng->creature.gold_carried -= ncrconf->gold_hold;
     }
+    /* endless worlds: its Misdeeds record (vices, Past Lives, given name, a Champion's title) and its worn Keepsakes go
+       with it (audit 2026-12-16 RUL-2) */
+    world_misdeeds_move(oldtng, newtng);
+    world_keepsake_move(oldtng, newtng);
     return;
 }
 

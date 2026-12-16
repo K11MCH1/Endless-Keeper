@@ -5,17 +5,47 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Writes keeperfx.cfg in a game root from the launcher settings. The existing
  * file (or KeeperFX's own _keeperfx.cfg template) is kept line for line: only
  * the keys below are replaced, so comments and keys we do not manage survive.
+ *
+ * <p>The game's own Options (graphics, Window Style, UI scale, ...) store into the same file. A key the launcher's
+ * control has not changed since its last write keeps the file's value, and such a value is taken back into the
+ * launcher's settings (Endless Keeper, audit 2026-12-16 GFX-3: every Play wrote the launcher's values over them).
  */
 final class ConfigWriter {
     private ConfigWriter() {}
+
+    /** Keys the launcher always writes: what Android needs, whatever the game's Options say. */
+    private static final Set<String> FORCED = new HashSet<>(Arrays.asList("INSTALL_PATH", "FRONTEND_RES", "INGAME_RES",
+            "DISPLAY_NUMBER", "MUSIC_FROM_DISK", "CAPTURE_CURSOR", "RELATIVE_MOUSE_MODE", "CURSOR_EDGE_CAMERA_PANNING",
+            "POINTER_SENSITIVITY"));
+
+    /** keeperfx.cfg keys whose launcher setting has another name (the others: the key in lower case). */
+    private static final Map<String, String> SETTING_FOR = new HashMap<>();
+    static {
+        SETTING_FOR.put("MAX_ZOOM_DISTANCE", "max_zoom");
+        SETTING_FOR.put("FREEZE_GAME_ON_FOCUS_LOST", "pause_on_minimize");
+        SETTING_FOR.put("PAUSE_MUSIC_WHEN_GAME_PAUSED", "pause_music_when_paused");
+        SETTING_FOR.put("MUTE_AUDIO_ON_FOCUS_LOST", "mute_when_unfocused");
+        SETTING_FOR.put("FLEE_BUTTON_DEFAULT", "auto_flee");
+        SETTING_FOR.put("IMPRISON_BUTTON_DEFAULT", "auto_imprison");
+        // made from several settings: never read back (the file's value still stays while they are unchanged)
+        SETTING_FOR.put("STARTUP", null);
+        SETTING_FOR.put("MAX_REPLAYS", null);
+        SETTING_FOR.put("FRAMES_PER_SECOND", null);
+        SETTING_FOR.put("MATCHMAKING_SERVER", null);
+    }
 
     static Map<String, String> values(Settings s) {
         Map<String, String> v = new LinkedHashMap<>();
@@ -97,15 +127,76 @@ final class ConfigWriter {
         return v;
     }
 
+    /** keeperfx.cfg's keys and values (the first of a key; comments left out). */
+    private static Map<String, String> fileValues(File cfg) {
+        Map<String, String> v = new LinkedHashMap<>();
+        if (!cfg.isFile())
+            return v;
+        try {
+            for (String line : Files.readAllLines(cfg.toPath(), StandardCharsets.UTF_8)) {
+                String trimmed = line.trim();
+                int eq = trimmed.indexOf('=');
+                if (trimmed.startsWith(";") || eq <= 0)
+                    continue;
+                String key = trimmed.substring(0, eq).trim().toUpperCase(Locale.ROOT);
+                if (!v.containsKey(key))
+                    v.put(key, trimmed.substring(eq + 1).trim());
+            }
+        } catch (IOException ignored) {
+        }
+        return v;
+    }
+
+    /**
+     * Takes into the launcher's settings what the game's Options changed in a root's keeperfx.cfg since the launcher
+     * last wrote it, where the launcher's own control is unchanged since (a change made in the launcher wins).
+     */
+    static void readBack(File gameRoot, Settings s) {
+        Map<String, String> last = s.lastWritten(gameRoot.getPath());
+        if (last.isEmpty())
+            return; // never written by this launcher (or by one before it kept a record): nothing to compare
+        Map<String, String> now = values(s);
+        for (Map.Entry<String, String> e : fileValues(new File(gameRoot, "keeperfx.cfg")).entrySet()) {
+            String key = e.getKey();
+            String was = last.get(key);
+            if (was == null || was.equals(e.getValue()) || FORCED.contains(key) || !was.equals(now.get(key)))
+                continue;
+            takeBack(s, key, e.getValue());
+        }
+    }
+
+    private static void takeBack(Settings s, String key, String value) {
+        if ("RENDERER".equals(key)) {
+            // Vulkan, or the software drawing shown through OpenGL ES (the game's OPENGL is the software one here)
+            s.set("renderer", "VULKAN".equalsIgnoreCase(value) ? "vulkan" : "gles");
+            return;
+        }
+        String setting = SETTING_FOR.containsKey(key) ? SETTING_FOR.get(key) : key.toLowerCase(Locale.ROOT);
+        Settings.Type type = (setting != null) ? Settings.typeOf(setting) : null;
+        if (type == null || type == Settings.Type.TEXT)
+            return;
+        if (type == Settings.Type.BOOL) {
+            String v = value.toUpperCase(Locale.ROOT);
+            if (v.equals("ON") || v.equals("TRUE") || v.equals("1"))
+                s.set(setting, "1");
+            else if (v.equals("OFF") || v.equals("FALSE") || v.equals("0"))
+                s.set(setting, "0");
+            return;
+        }
+        s.set(setting, value); // (checked there: a value the launcher doesn't offer is left out)
+    }
+
     static void write(File gameRoot, Settings settings) throws IOException {
         File target = new File(gameRoot, "keeperfx.cfg");
         File template = new File(gameRoot, "_keeperfx.cfg");
+        readBack(gameRoot, settings);
         List<String> lines = new ArrayList<>();
         if (target.isFile())
             lines.addAll(Files.readAllLines(target.toPath(), StandardCharsets.UTF_8));
         else if (template.isFile())
             lines.addAll(Files.readAllLines(template.toPath(), StandardCharsets.UTF_8));
         Map<String, String> values = values(settings);
+        Map<String, String> last = settings.lastWritten(gameRoot.getPath());
         Map<String, Boolean> written = new LinkedHashMap<>();
         for (int i = 0; i < lines.size(); i++) {
             String line = lines.get(i);
@@ -113,8 +204,13 @@ final class ConfigWriter {
             int eq = trimmed.indexOf('=');
             if (trimmed.startsWith(";") || eq <= 0)
                 continue;
-            String key = trimmed.substring(0, eq).trim().toUpperCase();
+            String key = trimmed.substring(0, eq).trim().toUpperCase(Locale.ROOT);
             if (values.containsKey(key)) {
+                // unchanged in the launcher since its last write: the file's value stays (the game's Options)
+                if (!FORCED.contains(key) && values.get(key).equals(last.get(key))) {
+                    written.put(key, true);
+                    continue;
+                }
                 lines.set(i, key + "=" + values.get(key));
                 written.put(key, true);
             }
@@ -134,6 +230,7 @@ final class ConfigWriter {
         Files.write(tmp.toPath(), (String.join("\r\n", lines) + "\r\n").getBytes(StandardCharsets.UTF_8));
         if (!tmp.renameTo(target))
             throw new IOException("Cannot replace " + target);
+        settings.setLastWritten(gameRoot.getPath(), values);
     }
 
     private static String onOff(boolean b) { return b ? "ON" : "OFF"; }

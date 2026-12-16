@@ -739,7 +739,10 @@ void GLWorldViewRenderer::EnsurePostTargets()
     ASSERT_GAME_THREAD();
     m_rt_ss_w = m_rt_ss_h = 0;
     m_rt_fxaa = false;
-    const int sw = RendererScreenWidth(), sh = RendererScreenHeight();
+    /* the screen's real size, as the screen target and m_full_screen_w: RendererScreenWidth() is the 8-bit surface's
+       pitch, which SDL rounds up to 4 bytes, so at 1366x768 every target was 1368 wide and every pass refused it
+       (audit 2026-12-16 GFX-2) */
+    const int sw = RendererPhysicalWidth(), sh = RendererPhysicalHeight();
     if (!m_resource_mapper || (sw <= 0) || (sh <= 0))
         return;
     const int pct = supersampling_percent;

@@ -354,10 +354,22 @@ int32_t get_creature_model_graphics(long crmodel, unsigned short seq_idx)
     // Backward compatibility for custom creatures. Use the attack animation if the extra animation is undefined, return 0 if the attack animation is also undefined.
     if (game.conf.crtr_conf.creature_graphics[crmodel][seq_idx] == ANIMATION_NONE)
     {
-        if ((seq_idx >= CGI_CastSpell) && (game.conf.crtr_conf.creature_graphics[crmodel][CGI_Attack] != ANIMATION_NONE))
+        if ((seq_idx >= CGI_CastSpell) && (seq_idx <= CGI_Custom)
+         && (game.conf.crtr_conf.creature_graphics[crmodel][CGI_Attack] != ANIMATION_NONE))
         {
             return game.conf.crtr_conf.creature_graphics[crmodel][CGI_Attack];
         }
+        /* Endless: a creature without a roar (its rage when it snaps) or without its armed or leaping set stands
+         * or walks plainly. The other own entries stay 0 when empty: their callers check for that. */
+        unsigned short plain = CREATURE_GRAPHICS_INSTANCES;
+        switch (seq_idx)
+        {
+        case CGI_Roar: case CGI_StandArmed: case CGI_Jump: plain = CGI_Stand; break;
+        case CGI_AmbulateArmed: plain = CGI_Ambulate; break;
+        default: break;
+        }
+        if ((plain < CREATURE_GRAPHICS_INSTANCES) && (game.conf.crtr_conf.creature_graphics[crmodel][plain] != ANIMATION_NONE))
+            return game.conf.crtr_conf.creature_graphics[crmodel][plain];
         return 0;
     }
     return game.conf.crtr_conf.creature_graphics[crmodel][seq_idx];
@@ -560,7 +572,7 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
         } else
         if (thing->active_state == CrSt_CreaturePiss)
         {
-            // (a summoned-weapon creature's Piss entry holds its weapon animation)
+            // (a creature that changes weapons has no Piss of its own: it relaxes)
             update_creature_anim(thing, 128, (weapon != WpnPh_None) ? CGI_Relax : CGI_Piss);
         } else
         if (thing->active_state == CrSt_CreatureUnconscious)
@@ -584,7 +596,8 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
                 break;
             }
         } else
-        if ((weapon == WpnPh_Drawing) || (weapon == WpnPh_Sheathing))
+        if (((weapon == WpnPh_Drawing) || (weapon == WpnPh_Sheathing))
+         && (game.conf.crtr_conf.creature_graphics[thing->model][CGI_DrawWeapon] != ANIMATION_NONE))
         {
             // Summoned weapon: it forms in the hand, or fades from it; while he walks, the walk goes on under it.
             creature_weapon_show_change(thing, cctrl, weapon);

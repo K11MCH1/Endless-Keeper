@@ -8,6 +8,7 @@
 #include "game_legacy.h"
 #include "custom_zip.h"
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <cstring>
 #include "post_inc.h"
@@ -184,6 +185,8 @@ SoundSmplTblID SoundManager::loadCustomSound(const std::string& name, const std:
     
     SYNCDBG(7,"Loaded custom sound '%s' as bank index %d (filepath: %s)",
            name.c_str(), bank_index, filepath.c_str());
+    if (getenv("KFX_SOUND_BANKLOG") != NULL) /* test switch: the world's machine and a player's game number them alike (AUD-1) */
+        SYNCLOG("Custom sound bank %d: %s", (int)bank_index, name.c_str());
     
     return get_custom_offset() + bank_index;
 }
@@ -213,6 +216,8 @@ SoundSmplTblID SoundManager::loadCustomSoundFromMemory(const std::string& name, 
 
     SYNCDBG(7,"Loaded custom sound '%s' as bank index %d (from memory, %" PRIuSIZE " bytes)",
            name.c_str(), bank_index, SZCAST(size));
+    if (getenv("KFX_SOUND_BANKLOG") != NULL)
+        SYNCLOG("Custom sound bank %d: %s (from memory)", (int)bank_index, name.c_str());
 
     return get_custom_offset() + bank_index;
 }

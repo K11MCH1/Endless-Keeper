@@ -8,6 +8,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -209,12 +210,15 @@ final class Settings {
     }
 
     private final SharedPreferences prefs;
+    /** What ConfigWriter last wrote into each game root's keeperfx.cfg: root path -> JSON of key -> value */
+    private final SharedPreferences written;
 
     /** Highest refresh rate the built-in screen supports (0 if unknown), for "Display maximum". */
     final int displayMaxHz;
 
     Settings(Context context) {
         prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        written = context.getSharedPreferences("cfg_written", Context.MODE_PRIVATE);
         int hz = 0;
         try {
             android.view.Display d = context.getSystemService(android.hardware.display.DisplayManager.class)
@@ -239,6 +243,30 @@ final class Settings {
     }
 
     boolean bool(String key) { return "1".equals(get(key)); }
+
+    /** A setting's type, or null when there is no such setting. */
+    static Type typeOf(String key) {
+        Def d = BY_KEY.get(key);
+        return d == null ? null : d.type;
+    }
+
+    /** The keeperfx.cfg values ConfigWriter last wrote into a game root (empty: none recorded). */
+    Map<String, String> lastWritten(String root) {
+        Map<String, String> m = new LinkedHashMap<>();
+        try {
+            JSONObject o = new JSONObject(written.getString(root, "{}"));
+            for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+                String k = it.next();
+                m.put(k, o.getString(k));
+            }
+        } catch (JSONException ignored) {
+        }
+        return m;
+    }
+
+    void setLastWritten(String root, Map<String, String> values) {
+        written.edit().putString(root, new JSONObject(values).toString()).apply();
+    }
 
     int integer(String key) {
         try {
@@ -285,7 +313,10 @@ final class Settings {
         return null;
     }
 
-    void resetAll() { prefs.edit().clear().apply(); }
+    void resetAll() {
+        prefs.edit().clear().apply();
+        written.edit().clear().apply(); // (the next write puts every default in)
+    }
 
     /** Definitions and current values for the WebView. */
     JSONObject schema() throws JSONException {

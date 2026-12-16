@@ -214,15 +214,15 @@ const struct NamedCommand creature_graphics_desc[] = {
   {"CASTSPELL",         1+CGI_CastSpell   },
   {"RANGEDATTACK",      1+CGI_RangedAttack},
   {"CUSTOM",            1+CGI_Custom      },
-  {"GOTOSLEEP",         1+CGI_GoToSleep   }, // lair animations: same entry as CUSTOM
-  {"WAKEUP",            1+CGI_WakeUp      }, // lair animations: same entry as SMOKE
-  {"STANDARMED",        1+CGI_StandArmed    }, // summoned weapon: same entry as DIG
-  {"AMBULATEARMED",     1+CGI_AmbulateArmed }, // summoned weapon: same entry as CUSTOM
-  {"DRAWWEAPON",        1+CGI_DrawWeapon    }, // summoned weapon: same entry as PISS
-  {"WALKDRAWWEAPON",    1+CGI_WalkDrawWeapon}, // summoned weapon: same entry as DRAG
-  {"CASTARMED",         1+CGI_CastArmed     }, // summoned weapon: same entry as PRETTYDANCE
-  {"JUMP",              1+CGI_Jump          }, // the Sahuagin's leap out of the water: same entry as ROAR
-  {"DIVE",              1+CGI_Dive          }, // the Sahuagin's dive into the water: same entry as SMOKE
+  {"GOTOSLEEP",         1+CGI_GoToSleep     }, // lair animations
+  {"WAKEUP",            1+CGI_WakeUp        }, // lair animations
+  {"STANDARMED",        1+CGI_StandArmed    }, // summoned weapon / battle stance
+  {"AMBULATEARMED",     1+CGI_AmbulateArmed }, // summoned weapon / battle stance
+  {"DRAWWEAPON",        1+CGI_DrawWeapon    }, // summoned weapon / battle stance
+  {"WALKDRAWWEAPON",    1+CGI_WalkDrawWeapon}, // summoned weapon / battle stance
+  {"CASTARMED",         1+CGI_CastArmed     }, // summoned weapon / battle stance
+  {"JUMP",              1+CGI_Jump          }, // submerge: the leap out of the water
+  {"DIVE",              1+CGI_Dive          }, // submerge: the dive into the water
   {NULL,                                 0},
   };
 

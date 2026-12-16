@@ -1230,6 +1230,11 @@ static void stop(const char *why)
         return;
     C.stopping = true;
     SYNCLOG("Built-in server: %s: saving and stopping", why);
+    /* a creature its owner possessed is let go before the save: the owner's game may be gone before its leave was
+       heard (a paused world plays no turn), and Continue brought the creature back unseen and still (audit 2026-12-16
+       MP-3) */
+    for (NetUserId user = 0; user < MAX_NET_USERS; user++)
+        world_user_leaves_creature(user);
     world_autosave("stop");
     exit_keeper = 1;
 }

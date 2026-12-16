@@ -32,6 +32,7 @@
 #include "bflib_sprite.h"
 #include "bflib_sprfnt.h"
 #include "bflib_vidraw.h"
+#include "vidmode.h"
 #include "bflib_text.h"
 #include "player_data.h"
 #include "dungeon_data.h"
@@ -773,22 +774,42 @@ void gui_go_to_next_spell(struct GuiButton *gbtn)
     gui_choose_spell(gbtn);
 }
 
-/** Endless worlds: a room's or spell's level on its panel icon, top right: the next level in grey (to research), or
- *  the last level reached in white; a dark shadow under it so it reads over any icon. */
+/** Endless worlds: a room's or spell's level on its panel icon, top right: the next level dimmed (to research), or
+ *  the last level reached bright. In the game's own gold digits, the gold counter's, as large as the icon allows (the
+ *  user, 2026-12-16: "The level count on icons are unreadable. Fix this." - a thin white font over busy icons): their
+ *  dark outline reads over any icon. */
 static void draw_level_badge(struct GuiButton *gbtn, int number, TbBool reached)
 {
-    char level_text[8];
-    snprintf(level_text, sizeof(level_text), "%d", number);
-    LbTextSetFont(winfont);
-    RendererSetDrawFlags(Lb_TEXT_HALIGN_RIGHT | Lb_TEXT_ONE_COLOR);
-    const int tx_units_per_px = max(1, (gbtn->height * 16 * 2 / 5) / max(1, (int)LbTextLineHeight()));
-    const int shadow = max(1, gbtn->height / 40);
-    RendererSetDrawColour(colours[0][0][0]);
-    LbTextSetWindow(gbtn->scr_pos_x + shadow, gbtn->scr_pos_y + shadow, gbtn->width - gbtn->width / 9, gbtn->height);
-    LbTextDrawResized(0, gbtn->height / 16, tx_units_per_px, level_text);
-    RendererSetDrawColour(reached ? colours[15][15][15] : colours[10][10][10]);
-    LbTextSetWindow(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width - gbtn->width / 9, gbtn->height);
-    LbTextDrawResized(0, gbtn->height / 16, tx_units_per_px, level_text);
+    const struct TbSprite *d0 = get_button_sprite(GBS_fontchars_number_dig0);
+    if ((d0 == NULL) || (d0->SHeight <= 0) || (number <= 0))
+        return;
+    /* (placed on the icon as drawn: its frame is 128% of the button's height from its top left, as draw_mastery_bar) */
+    const struct TbSprite *frame = get_panel_sprite(GPS_rpanel_frame_portrt_empty);
+    const int fupp = simple_gui_panel_sprite_height_units_per_px(gbtn, GPS_rpanel_frame_portrt_empty, 128);
+    const int fw = (frame->SWidth > 0) ? frame->SWidth * fupp / 16 : gbtn->width;
+    const int fh = (frame->SHeight > 0) ? frame->SHeight * fupp / 16 : gbtn->height;
+    const int ndigits = (number >= 100) ? 3 : (number >= 10) ? 2 : 1;
+    /* (a digit 42% of the frame's height; two digits never wider than 70% of it) */
+    int upp = max(1, fh * 42 / 100 * 16 / d0->SHeight);
+    const int step_num = 7, step_den = 8; /* (the digits close up a little: their outlines touch) */
+    while ((upp > 1) && ((d0->SWidth * upp / 16) * (ndigits - 1) * step_num / step_den + d0->SWidth * upp / 16 > fw * 70 / 100))
+        upp--;
+    const int dw = d0->SWidth * upp / 16;
+    const int step = max(1, dw * step_num / step_den);
+    int x = gbtn->scr_pos_x + fw - fw / 8 - dw; /* (the last digit's left) */
+    const int y = gbtn->scr_pos_y + fh / 9;
+    unsigned short flg_mem = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    for (int rem = number; rem > 0; rem /= 10)
+    {
+        const struct TbSprite *spr = get_button_sprite(GBS_fontchars_number_dig0 + (rem % 10));
+        if (reached)
+            LbSpriteDrawResized(x, y, upp, spr);
+        else
+            LbSpriteDrawResizedRemap(x, y, upp, spr, &pixmap.fade_tables[20 * 256]); /* (62% bright: still read) */
+        x -= step;
+    }
+    RendererSetDrawFlags(flg_mem);
 }
 
 /** Endless worlds, Amenity Mastery: the bar of a room (class 0), spell (1) or trap (2) along the foot of its icon: how far its

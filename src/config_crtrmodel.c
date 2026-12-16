@@ -49,6 +49,7 @@
 #include "lvl_script_lib.h"
 #include "keeperfx.hpp"
 #include "bflib_sound.h"
+#include "engine_render.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -2256,6 +2257,30 @@ TbBool parse_creaturemodel_jobs_blocks(long crtr_model,char *buf,long len,const 
     return true;
 }
 
+/* Until 2026-12-16 the animations of Endless's creature abilities borrowed entries of the list (creature_graphics.h):
+ * a creature file from then names its leap "Roar", for example. A creature with the ability that leaves its own
+ * entry empty gets the entry it borrowed, so such files work as before. */
+static void creature_model_old_graphics(long crtr_model)
+{
+    static const struct { unsigned char now, was; unsigned char ability; } old_entry[] = {
+        {CGI_GoToSleep, CGI_Custom, 1},      {CGI_WakeUp, CGI_Smoke, 1},
+        {CGI_StandArmed, CGI_Dig, 2},        {CGI_AmbulateArmed, CGI_Custom, 2}, {CGI_DrawWeapon, CGI_Piss, 2},
+        {CGI_WalkDrawWeapon, CGI_Drag, 2},   {CGI_CastArmed, CGI_PrettyDance, 2},
+        {CGI_Jump, CGI_Roar, 3},             {CGI_Dive, CGI_Smoke, 3},
+    };
+    if ((crtr_model < 0) || (crtr_model >= CREATURE_TYPES_MAX))
+        return;
+    const uint32_t mflags = creature_stats_get(crtr_model)->model_flags;
+    const TbBool has[4] = {false, (mflags & CMF_LairAnimations) != 0,
+        (mflags & (CMF_SummonedWeapon | CMF_BattleStance)) != 0, creature_submerge_model(crtr_model)};
+    unsigned short *gfx = game.conf.crtr_conf.creature_graphics[crtr_model];
+    for (size_t i = 0; i < sizeof(old_entry) / sizeof(old_entry[0]); i++)
+    {
+        if (has[old_entry[i].ability] && (gfx[old_entry[i].now] == ANIMATION_NONE) && (gfx[old_entry[i].was] != ANIMATION_NONE))
+            gfx[old_entry[i].now] = gfx[old_entry[i].was];
+    }
+}
+
 TbBool parse_creaturemodel_sprites_blocks(long crtr_model,char *buf,long len,const char *config_textname,unsigned short flags)
 {
   int n;
@@ -2324,6 +2349,7 @@ TbBool parse_creaturemodel_sprites_blocks(long crtr_model,char *buf,long len,con
       skip_conf_to_next_line(buf,&pos,len);
   }
 #undef COMMAND_TEXT
+  creature_model_old_graphics(crtr_model);
   return true;
 }
 
@@ -2421,13 +2447,10 @@ static void load_creature_sound_from_path(long crtr_model, const char* sound_key
     for (int i = 0; i < exp_n; i++)
         SYNCDBG(7, "  [%d] '%s'", i, expanded[i]);
 
-    if (SoundDisabled)
-    {
-        /* Endless Keeper: no sound in this run (-nosound: the launcher's background, a dedicated server): the files are
-           not read (each one failed to decode, throwing three C++ exceptions, at every load of the configs) */
-        SYNCDBG(5, "Custom sound: %s.%s left out (sound is off)", creature_code_name(crtr_model), sound_key);
-        return;
-    }
+    /* Endless Keeper: with no sound in this run (-nosound: the world's built-in or dedicated server) the files still take
+       their places in the custom bank, undecoded (bflib_sndlib.cpp), so the creature's slots get the numbers the players'
+       games give them: the world's machine picks the sounds they hear (audit 2026-12-16 AUD-1: they were left out, and
+       mod creatures were silent in single player and online) */
     int result = load_creature_custom_sounds(crtr_model, sound_key,
         (const char*)expanded, exp_n, config_textname);
     if (!result)

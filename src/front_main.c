@@ -198,10 +198,24 @@ static int fm_page_of(int state)
     }
 }
 
+/* (the classic look: where the World List was opened from - its Back goes there) */
+static int fm_wl_from = 0;
+
 int front_main_redirect(int from, int nstate)
 {
+    if ((nstate == FeSt_WORLD_LIST) && ((from == FeSt_MP_MENU) || (from == FeSt_ENDLESS_MENU)))
+        fm_wl_from = from;
     if (!front_main_modern())
+    {
+        /* the classic look (the user, 2026-12-16: "The Multiplayer screen should be reworked to the one that the modern
+           ui has."): the main menu's Multiplayer opens the World List's page (no Online, LAN or Skirmish), and the
+           World List opened from it goes back to it */
+        if ((nstate == FeSt_NET_SERVICE) && (from == FeSt_MAIN_MENU))
+            return FeSt_MP_MENU;
+        if ((nstate == FeSt_ENDLESS_MENU) && (from == FeSt_WORLD_LIST) && (fm_wl_from == FeSt_MP_MENU))
+            return FeSt_MP_MENU;
         return nstate;
+    }
     switch (nstate)
     {
     case FeSt_ENDLESS_MENU:
@@ -1865,7 +1879,6 @@ TbBool front_main_background(void)
 void front_main_draw(void)
 {
     fm_draws++;
-    world_game_menu_test_tick(); /* (KFX_GAME_MENU: its main menu steps) */
     world_rules_screen_test_tick(); /* (KFX_RULES_SCREEN: Create World's Game Rules) */
     const int page = fm_page_of(frontend_menu_state);
     if (page != FmP_None)
@@ -1882,6 +1895,8 @@ void front_main_draw(void)
 
 /******************************************************************************/
 /* The pages' frontend states */
+
+static void fm_multi_pick(void);
 
 void front_main_setup(int state)
 {
@@ -1902,6 +1917,7 @@ void front_main_setup(int state)
         break;
     case FeSt_MP_MENU:
         fm_status[0] = '\0';
+        fm_multi_pick();
         turn_on_menu(GMnu_FEMP_MENU);
         break;
     default:
@@ -2065,12 +2081,42 @@ static struct GuiButtonInit fm_multi_buttons[] = {
   FM_END,
 };
 
+/* The classic look's Multiplayer (2026-12-16): the modern page's World List and Back as the frontend's own plaques, under
+   its title plaque, where the game's Multiplayer menu had its title and its Return to Main Menu. */
+static void fmc_draw_title(struct GuiButton *gbtn)
+{
+    frontend_draw_button(gbtn, 1, "Multiplayer", Lb_TEXT_HALIGN_CENTER);
+}
+
+static void fmc_draw_worldlist(struct GuiButton *gbtn)
+{
+    frontend_draw_button(gbtn, 1, "World List", Lb_TEXT_HALIGN_CENTER);
+}
+
+static void fmc_draw_back(struct GuiButton *gbtn)
+{
+    frontend_draw_button(gbtn, 1, "Return to Main Menu", Lb_TEXT_HALIGN_CENTER);
+}
+
+static struct GuiButtonInit fm_multi_classic_buttons[] = {
+  { LbBtnT_NormalBtn, BID_MENU_TITLE, 0, 0, NULL, NULL, NULL, 0, 999, 30, 999, 30, 371, 46, fmc_draw_title, 0, GUIStr_Empty, 0, {10}, 0, NULL },
+  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_WORLD_LIST, 999, 160, 999, 160, 371, 46, fmc_draw_worldlist, 0, GUIStr_Empty, 0, {4}, 0, NULL },
+  { LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, frontend_change_state, NULL, frontend_over_button, FeSt_MAIN_MENU, 999, 404, 999, 404, 371, 46, fmc_draw_back, 0, GUIStr_Empty, 0, {6}, 0, NULL },
+  FM_END,
+};
+
 struct GuiMenu front_sp_worlds_menu =
  { GMnu_FESP_WORLDS, 0, 1, fm_worlds_buttons, POS_SCRCTR, POS_SCRCTR, 640, 480, NULL, 0, NULL, NULL, 0, 0, 0,};
 struct GuiMenu front_sp_create_menu =
  { GMnu_FESP_CREATE, 0, 1, fm_create_buttons, POS_SCRCTR, POS_SCRCTR, 640, 480, NULL, 0, NULL, NULL, 0, 0, 0,};
 struct GuiMenu front_mp_menu =
  { GMnu_FEMP_MENU, 0, 1, fm_multi_buttons, POS_SCRCTR, POS_SCRCTR, 640, 480, NULL, 0, NULL, NULL, 0, 0, 0,};
+
+/** Multiplayer's buttons for the look: the modern page's, or the classic plaques. */
+static void fm_multi_pick(void)
+{
+    front_mp_menu.buttons = front_main_modern() ? fm_multi_buttons : fm_multi_classic_buttons;
+}
 
 /******************************************************************************/
 #ifdef __cplusplus

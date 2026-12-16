@@ -93,6 +93,9 @@ class openal_buffer {
 public:
 	ALuint id = 0;
 
+	/* a machine without sound (audit 2026-12-16 AUD-1): a custom sound's place in the bank, with no OpenAL buffer */
+	explicit openal_buffer(std::nullptr_t) noexcept {}
+
 	openal_buffer() {
 		ALuint buffers[1];
 		alGenBuffers(1, buffers);
@@ -104,7 +107,8 @@ public:
 	}
 
 	inline ~openal_buffer() noexcept {
-		alDeleteBuffers(1, &id);
+		if (id != 0)
+			alDeleteBuffers(1, &id);
 	}
 
 	openal_buffer(const openal_buffer &) = delete;
@@ -370,6 +374,10 @@ struct sound_sample {
 		}
 	}
 
+	/* a machine without sound: the sample keeps its place in the bank (its number), nothing is decoded or buffered */
+	sound_sample(const char * _name, SoundSFXID _sfx_id, std::nullptr_t)
+	: name(_name), sfx_id(_sfx_id), buffer(nullptr) {}
+
 	sound_sample(const char * _name, SoundSFXID _sfx_id,
 	             const std::vector<uint8_t> & pcm, ALenum format, int samplerate) {
 		name = _name;
@@ -450,7 +458,12 @@ std::vector<openal_source> g_sources;
 std::array<std::vector<sound_sample>, 2> g_banks;
 std::vector<sound_sample> g_custom_bank;  // Third bank for custom sounds loaded at runtime
 SoundSmplTblID g_speech_offset = 0;  // Unified ID start of speech bank
-SoundSmplTblID g_custom_offset = 0;  // Unified ID start of custom bank
+/* Endless Keeper (audit 2026-12-16 AUD-1): a machine without sound (-nosound: the built-in or dedicated server that runs
+   the world) loads no banks; its custom bank started at 0, where the effects are. It starts far above them instead, and
+   a custom sound goes over the network as -(its bank index + 1), which each machine turns into its own number (the
+   speech bank's size, so the offset, depends on the language). Overwritten by load_sound_banks. */
+#define CUSTOM_OFFSET_NOSOUND 20000
+SoundSmplTblID g_custom_offset = CUSTOM_OFFSET_NOSOUND;  // Unified ID start of custom bank
 
 static std::unordered_map<SoundSmplTblID, SoundSmplTblID> g_id_redirects;
 
@@ -564,6 +577,138 @@ struct queued_sample {
 	SoundVolume volume;
 };
 
+#ifdef _WIN32
+// Sound effects through SDL's audio output (player report 2026-12-16: "When playing the game on a PC while using an
+// external audio interface, only the ambient music plays. No creature sounds or room sounds play."). The OpenAL Soft
+// built into the game (kfx-deps 2024-11-14, 32 and 64 bit) has no WASAPI output, only DirectSound (its backends are
+// null, loopback and dsound), while music, speech, movies and the launcher play through SDL3 over WASAPI.
+// DirectSound can fail on studio audio interfaces, and a failed open turned sound effects off for the whole session;
+// a device it did open was also kept when Windows' default output changed. OpenAL now mixes into a loopback device
+// and SDL plays that mix on the default output beside the music, so effects play wherever the music plays and follow
+// the default output. OpenAL's own (DirectSound) device stays as the fallback when SDL cannot play, and is used when
+// KFX_SOUND_DIRECTSOUND=1 or ALSOFT_DRIVERS is set (tests).
+SDL_AudioStream * g_effects_stream = nullptr;
+bool g_effects_sdl_audio = false; // the SDL audio subsystem reference held for g_effects_stream
+LPALCRENDERSAMPLESSOFT g_alc_render_samples = nullptr;
+
+// SDL's audio thread asks for more sound: mix that much from the loopback device.
+void SDLCALL render_effects(void * userdata, SDL_AudioStream * stream, int additional_amount, int)
+{
+	auto device = static_cast<ALCdevice *>(userdata);
+	constexpr int chunk_frames = 512;
+	constexpr int frame_bytes = 2 * int(sizeof(float));
+	float samples[chunk_frames * 2];
+	int frames = (additional_amount + frame_bytes - 1) / frame_bytes;
+	while (frames > 0) {
+		const int count = std::min(frames, chunk_frames);
+		g_alc_render_samples(device, samples, count);
+		SDL_PutAudioStreamData(stream, samples, count * frame_bytes);
+		frames -= count;
+	}
+}
+
+void close_effects_stream()
+{
+	// SDL_Quit (atexit) destroys every stream itself: only a live audio subsystem still holds this one.
+	const bool sdl_audio_up = (SDL_WasInit(SDL_INIT_AUDIO) != 0);
+	if (g_effects_stream != nullptr) {
+		if (sdl_audio_up) {
+			SDL_DestroyAudioStream(g_effects_stream); // returns once SDL's audio thread has let go of it
+		}
+		g_effects_stream = nullptr;
+	}
+	if (g_effects_sdl_audio) {
+		if (sdl_audio_up) {
+			SDL_QuitSubSystem(SDL_INIT_AUDIO);
+		}
+		g_effects_sdl_audio = false;
+	}
+}
+
+// Opens the loopback device and its SDL output, paused until start_effects_stream(). Leaves both pointers empty
+// when that cannot work; the caller then opens OpenAL's own device as before.
+void open_effects_through_sdl(ALCdevice_ptr & device_out, ALCcontext_ptr & context_out)
+{
+	const char * force_direct = getenv("KFX_SOUND_DIRECTSOUND");
+	if (force_direct != nullptr && atoi(force_direct) != 0) {
+		LbJustLog("Sound effects: OpenAL's own device (KFX_SOUND_DIRECTSOUND)\n");
+		return;
+	}
+	// OpenAL Soft's own driver list: silent test runs set ALSOFT_DRIVERS=null, which must stay silent.
+	const char * openal_drivers = getenv("ALSOFT_DRIVERS");
+	if (openal_drivers != nullptr && openal_drivers[0] != '\0') {
+		LbJustLog("Sound effects: OpenAL's own device (ALSOFT_DRIVERS=%s)\n", openal_drivers);
+		return;
+	}
+	if (!alcIsExtensionPresent(nullptr, "ALC_SOFT_loopback")) {
+		WARNLOG("OpenAL has no loopback device; sound effects use OpenAL's own device");
+		return;
+	}
+	const auto loopback_open = reinterpret_cast<LPALCLOOPBACKOPENDEVICESOFT>(
+		alcGetProcAddress(nullptr, "alcLoopbackOpenDeviceSOFT"));
+	const auto format_supported = reinterpret_cast<LPALCISRENDERFORMATSUPPORTEDSOFT>(
+		alcGetProcAddress(nullptr, "alcIsRenderFormatSupportedSOFT"));
+	g_alc_render_samples = reinterpret_cast<LPALCRENDERSAMPLESSOFT>(
+		alcGetProcAddress(nullptr, "alcRenderSamplesSOFT"));
+	if (loopback_open == nullptr || format_supported == nullptr || g_alc_render_samples == nullptr) {
+		WARNLOG("OpenAL loopback functions missing; sound effects use OpenAL's own device");
+		return;
+	}
+	if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+		WARNLOG("Cannot start SDL audio for sound effects (%s); they use OpenAL's own device", SDL_GetError());
+		return;
+	}
+	g_effects_sdl_audio = true;
+	// Mix at the output's own rate where it is below 48 kHz (no second resampling); 96 and 192 kHz interfaces get
+	// 48 kHz, which SDL converts up.
+	int freq = 48000;
+	SDL_AudioSpec out_spec;
+	if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &out_spec, nullptr)
+		&& out_spec.freq >= 22050 && out_spec.freq < 48000) {
+		freq = out_spec.freq;
+	}
+	ALCdevice_ptr device(loopback_open(nullptr));
+	if (!device || !format_supported(device.get(), freq, ALC_STEREO_SOFT, ALC_FLOAT_SOFT)) {
+		WARNLOG("OpenAL loopback cannot mix stereo at %d Hz; sound effects use OpenAL's own device", freq);
+		close_effects_stream();
+		return;
+	}
+	const ALCint attributes[] = {
+		ALC_FORMAT_CHANNELS_SOFT, ALC_STEREO_SOFT,
+		ALC_FORMAT_TYPE_SOFT, ALC_FLOAT_SOFT,
+		ALC_FREQUENCY, freq,
+		0
+	};
+	ALCcontext_ptr context(alcCreateContext(device.get(), attributes));
+	if (!context) {
+		WARNLOG("Cannot create the OpenAL loopback context; sound effects use OpenAL's own device");
+		close_effects_stream();
+		return;
+	}
+	SDL_AudioSpec spec;
+	spec.format = SDL_AUDIO_F32;
+	spec.channels = 2;
+	spec.freq = freq;
+	g_effects_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, render_effects, device.get());
+	if (g_effects_stream == nullptr) {
+		WARNLOG("Cannot open SDL audio output for sound effects (%s); they use OpenAL's own device", SDL_GetError());
+		close_effects_stream();
+		return;
+	}
+	LbJustLog("Sound effects: OpenAL mixes at %d Hz, SDL plays them (%s) on the default output with the music\n",
+		freq, SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?");
+	device_out = std::move(device);
+	context_out = std::move(context);
+}
+
+void start_effects_stream()
+{
+	if (g_effects_stream != nullptr && !SDL_ResumeAudioStreamDevice(g_effects_stream)) {
+		WARNLOG("Cannot start SDL audio output for sound effects: %s", SDL_GetError());
+	}
+}
+#endif
+
 } // local
 
 extern "C" void FreeAudio() {
@@ -594,6 +739,11 @@ extern "C" void FreeAudio() {
 	// Destroy the mixer + tracks and quit SDL3_mixer (safe if never opened).
 	ShutDownSDLAudio();
 	SYNCDBG(7, "SDL_mixer shutdown complete");
+
+#ifdef _WIN32
+	// SDL must stop pulling sound effects from the loopback device before that device goes away.
+	close_effects_stream();
+#endif
 
 	// Clear OpenAL sources and buffers while context is still current
 	g_sources.clear();
@@ -995,14 +1145,22 @@ extern "C" TbBool InitAudio(const SoundSettings * settings) {
 			return true;
 		}
 		print_device_info();
-		ALCdevice_ptr device(alcOpenDevice(nullptr));
+		ALCdevice_ptr device;
+		ALCcontext_ptr context;
+#ifdef _WIN32
+		open_effects_through_sdl(device, context);
+#endif
 		if (!device) {
-			throw openal_error("Cannot open default audio device");
+			device.reset(alcOpenDevice(nullptr));
+			if (!device) {
+				throw openal_error("Cannot open default audio device");
+			}
+			context.reset(alcCreateContext(device.get(), nullptr));
+			if (!context) {
+				throw openal_error("Cannot create context");
+			}
 		}
-		ALCcontext_ptr context(alcCreateContext(device.get(), nullptr));
-		if (!context) {
-			throw openal_error("Cannot create context");
-		} else if (!alcMakeContextCurrent(context.get())) {
+		if (!alcMakeContextCurrent(context.get())) {
 			throw openal_error("Cannot make context current");
 		}
 		g_sources.resize(settings->max_number_of_samples);
@@ -1012,10 +1170,16 @@ extern "C" TbBool InitAudio(const SoundSettings * settings) {
 		load_sound_banks();
 		g_openal_device = std::move(device);
 		g_openal_context = std::move(context);
+#ifdef _WIN32
+		start_effects_stream();
+#endif
 		return true;
 	} catch (const std::exception & e) {
 		ERRORLOG("%s", e.what());
 	}
+#ifdef _WIN32
+	close_effects_stream(); // never started, so SDL never read the loopback device freed above
+#endif
 	SoundDisabled = true;
 	return false;
 }
@@ -1246,6 +1410,21 @@ extern "C" SoundSFXID get_sample_sfxid(SoundSmplTblID smptbl_id) {
 extern "C" SoundSmplTblID get_speech_offset(void) { return g_speech_offset; }
 extern "C" SoundSmplTblID get_custom_offset(void) { return g_custom_offset; }
 
+/* A sample number as the network carries it (AUD-1): a custom sound as -(bank index + 1), any other unchanged */
+extern "C" SoundSmplTblID sound_id_for_network(SoundSmplTblID smptbl_id)
+{
+	const int idx = (int)smptbl_id - (int)g_custom_offset;
+	if ((idx >= 0) && (idx < (int)g_custom_bank.size()))
+		return (SoundSmplTblID)(-idx - 1);
+	return smptbl_id;
+}
+
+/* ... and back to this machine's number */
+extern "C" SoundSmplTblID sound_id_from_network(SoundSmplTblID smptbl_id)
+{
+	return (smptbl_id < 0) ? (SoundSmplTblID)((int)g_custom_offset + (-(int)smptbl_id) - 1) : smptbl_id;
+}
+
 extern "C" int InitialiseSDLAudio()
 {
 	if (!SDL_Init(SDL_INIT_AUDIO)) {
@@ -1404,6 +1583,14 @@ static TbBool decode_mp3_and_store(const char* filepath, int sample_id,
 static TbBool decode_audio_buffer_and_store(const char* logical_name, int sample_id,
 	const uint8_t* data, size_t size)
 {
+	if (SoundDisabled || (alcGetCurrentContext() == nullptr)) {
+		/* Endless Keeper (audit 2026-12-16 AUD-1): no sound on this machine (the world's server runs -nosound). The
+		   sound still takes its place in the bank, so its name and creature slot are registered with the number the
+		   players' games give it: the world's machine picks every sound they hear. Nothing is decoded (each file
+		   threw three C++ exceptions with no OpenAL context). */
+		g_custom_bank.emplace_back(logical_name, sample_id, nullptr);
+		return true;
+	}
 	// Detect BMU V1.0 wrapper (8-byte ASCII prefix used by some campaigns).
 	// After the prefix the payload is a standard MP3 (often with an ID3 tag).
 	static const uint8_t bmu_magic[8] = { 'B','M','U',' ','V','1','.','0' };

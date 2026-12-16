@@ -105,6 +105,8 @@
 #include "world_stream.h"
 #include "world_pastlives.h"
 #include "world_inventory.h"
+#include "world_pentagram_screen.h"
+#include "world_social_screen.h"
 #include "world_caretaker.h"
 #include "world_boss.h"
 #include "world_keeper_panel.h"
@@ -788,6 +790,9 @@ short game_is_busy_doing_gui(void)
     }
     if (world_inventory_mouse_over()) {
         return true; /* endless (2026-12-15): the Keepsakes Inventory has the mouse */
+    }
+    if ((window_style == WinStyle_Classic) && (world_pentagram_screen_open() || world_social_screen_open())) {
+        return true; /* endless (2026-12-16): the classic Upgrades or Social page has the mouse (the arrow, no Hand on it) */
     }
     if (world_side_buffs_mouse_over()) {
         return true; /* endless (2026-12-12): the buffs row beside the minimap keeps its tooltip */
@@ -2761,6 +2766,16 @@ void set_gui_visible(TbBool visible)
         toggle_status_menu(visible);
         break;
     }
+    if (visible)
+    {
+        /* Endless worlds: their in-game menus are toggleable too, so one made while Tab hid the UI was made switched
+           off, and nothing above turns it back on: the World Boss strip took no clicks for the whole lobby, a creature
+           window stayed unseen (audit 2026-12-16 UI-3). They come back as they would have been made. */
+        static const MenuID world_menus[] = {GMnu_CHAT_BOX, GMnu_WORLD_DELETE, GMnu_WORLD_BOSS_BAR, GMnu_WORLD_BOSS_PICK,
+            GMnu_CREATURE_WINDOW, GMnu_KEEPER_PANEL, GMnu_LEVEL_WINDOW};
+        for (size_t i = 0; i < sizeof(world_menus) / sizeof(world_menus[0]); i++)
+            set_menu_visible_on(world_menus[i]); /* (does nothing for a menu that isn't up) */
+    }
     setup_engine_window(0, 0, MyScreenWidth, MyScreenHeight);
 }
 
@@ -3120,9 +3135,10 @@ FrontendMenuState frontend_setup_state(FrontendMenuState nstate)
           turn_on_menu(GMnu_FEDEFINE_KEYS);
           break;
       case FeSt_FEOPTIONS:
-          if (front_main_modern())
+          if (!netstate_dedicated())
           {
-              /* endless (2026-12-08): the Game Menu's Options over the live scenery; the music plays on */
+              /* endless (2026-12-08): the Game Menu's Options over the live scenery; the music plays on (the classic look
+                 too since 2026-12-16, in the frontend's own dress: world_game_menu.c) */
               world_game_menu_front_show();
               set_pointer_graphic_menu();
               break;
@@ -3372,6 +3388,9 @@ void frontend_input(void)
 {
     SYNCDBG(7,"Starting");
     world_menu_test_tick(); /* (endless: KFX_WORLD_MENU steps on every screen; timed, so a second call a frame is harmless) */
+    /* (endless: KFX_GAME_MENU's main menu steps - here, not while the screen is drawn: a state change mid-draw left the
+       screen unlocked under the next draw, 2026-12-16) */
+    world_game_menu_test_tick();
     if (menu_is_active(GMnu_FEERROR_BOX)) {
         time_last_played_demo = LbTimerClock();
         get_gui_inputs(0);

@@ -158,6 +158,10 @@ void kick_out_sample(SoundSmplTblID);
 SoundSFXID get_sample_sfxid(SoundSmplTblID smptbl_id);
 SoundSmplTblID get_speech_offset(void);
 SoundSmplTblID get_custom_offset(void);
+/** A sample number as the network carries it: a custom sound as -(bank index + 1), the same on every machine. */
+SoundSmplTblID sound_id_for_network(SoundSmplTblID smptbl_id);
+/** A sample number from the network, as this machine numbers it. */
+SoundSmplTblID sound_id_from_network(SoundSmplTblID smptbl_id);
 
 /******************************************************************************/
 #ifdef __cplusplus

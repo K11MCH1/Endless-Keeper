@@ -83,6 +83,10 @@ void world_imp_mined_gold_for(struct Thing *creatng, int turns);
 void world_set_seat_token(PlayerNumber plyr_idx, uint64_t token);
 /** The box made in place of one of this model at a place (endless worlds: no Reveal Map box). */
 ThingModel world_box_kind(ThingModel model, MapCoord x, MapCoord y);
+/** The world's machine: a user that leaves (or a world that stops and saves) lets go of the creature it possesses. */
+void world_user_leaves_creature(int user);
+/** A server opening the world: creatures saved possessed by a player who had left are let go (how many). */
+int world_release_orphan_possessions(void);
 /** A player joined the running world (server): a new start dungeon, gold, the kit, and the view on the heart. */
 void world_seat_joined(PlayerNumber plyr_idx);
 /* Co-op (2026-11-10): two players who made a party in the World List are allied keepers in the world they enter: allied

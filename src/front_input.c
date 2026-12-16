@@ -103,6 +103,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_pastlives.h"
 #include "world_inventory.h"
 #include "world_side_panel.h"
+#include "world_classic_panel.h"
 #include "world_level_window.h"
 #include "world_expedition.h"
 #include "world_pentagram_screen.h"
@@ -3357,9 +3358,12 @@ static short get_inputs(void)
     get_screen_capture_inputs();
     unsigned char view_type = get_local_view_type();
     SYNCDBG(7,"Getting inputs for view %d",(int)view_type);
+    /* Endless worlds: the chat's letters still set lbKeyOn, so the two Endless keys below wait while a chat line is
+       typed (audit 2026-12-16 UI-2: "ok" in the chat possessed the Champion, a "c" turned the possession camera) */
+    const TbBool chat_typing = ((get_local_user_state()->init_flags & UsrIF_NewMPMessage) != 0);
     /* Endless Keeper: C goes round Possession's views - first person, behind, farther behind (the user, 2026-11-28);
        the camera only */
-    if (((view_type == PVT_CreatureContrl) || (view_type == PVT_CreaturePasngr)) && is_key_pressed(KC_C, KMod_NONE))
+    if (!chat_typing && ((view_type == PVT_CreatureContrl) || (view_type == PVT_CreaturePasngr)) && is_key_pressed(KC_C, KMod_NONE))
     {
         clear_key_pressed(KC_C);
         toggle_local_possession_view();
@@ -3374,7 +3378,7 @@ static short get_inputs(void)
         if (!inp_handled)
             inp_handled = world_boss_overlay_inputs(); /* endless worlds: the Battle Report's and Defeated's buttons */
         world_far_tick(); /* endless worlds: a far creature's pickup or possession that didn't happen says so */
-        if (world_mode_active() && is_key_pressed(KC_K, KMod_NONE) && !game_is_busy_doing_gui_string_input())
+        if (world_mode_active() && !chat_typing && is_key_pressed(KC_K, KMod_NONE) && !game_is_busy_doing_gui_string_input())
         {
             clear_key_pressed(KC_K);
             world_champion_possess_key(); /* endless worlds: K - into the Keeper's Champion, wherever it is */
@@ -3528,6 +3532,9 @@ short get_gui_inputs(short gameplay_on)
       return true;
   }
   world_side_panel_place(); /* endless, the modern side panel: its buttons where they are drawn */
+  world_classic_panel_place(); /* endless, the classic panel: its buttons in the room down to the screen's foot */
+  if (world_classic_panel_mouse_over())
+      busy_doing_gui = 1; /* endless: the classic panel's art under its menu (the world view runs on under it) */
   if (world_side_panel_mouse_over())
       busy_doing_gui = 1; /* endless: the panel's glass, its empty places too (the world view runs on under it; 2026-12-08) */
   if (world_side_panel_bar_inputs())

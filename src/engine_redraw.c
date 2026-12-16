@@ -81,6 +81,8 @@
 #include "world_stream.h"
 #include "ui_safe_area.h"
 #include "world_keeper_panel.h"
+#include "world_pentagram_screen.h"
+#include "world_social_screen.h"
 #include "world_side_panel.h"
 #include "world_attract.h"
 #include "possession_view.h"
@@ -1093,7 +1095,11 @@ void redraw_display(void)
     if (pointer_shown)
         world_misdeeds_draw_overlay(); /* endless worlds: the hovered creature's name above its flower */
     draw_eastegg();
-    if ((map_fade == PVT_None) && pointer_shown) {
+    /* endless (2026-12-16): the classic Upgrades and Social pages draw their own tooltips; the view's (the ground
+       under the pointer, left from before the page opened) stays off them - a Profile over the Social page keeps its */
+    const TbBool classic_page = (window_style == WinStyle_Classic) &&
+        (world_pentagram_screen_open() || (world_social_screen_open() && !world_keeper_panel_open()));
+    if ((map_fade == PVT_None) && pointer_shown && !classic_page) {
         RendererBeginOverlayCapture(OVERLAY_CAPTURE_TOOLTIP);
         draw_tooltip();
         RendererEndOverlayCapture(OVERLAY_CAPTURE_TOOLTIP);
