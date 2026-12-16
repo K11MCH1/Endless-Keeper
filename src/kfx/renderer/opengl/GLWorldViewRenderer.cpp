@@ -2917,6 +2917,19 @@ void GLWorldViewRenderer::fill_triangle(struct WorldVertex* out, int bucket, boo
     }
 }
 
+/* Endless Keeper (2026-12-16): a near triangle's corner's depth from the eye, for the GPU's perspective. The first-person
+   view's triangles near the eye (QK_PolygonNearFP, closer than about 4 subtiles) were drawn with no depth, so the GPU
+   spread their texture evenly over the screen: a wall the eye stood against turned into stretched flat bands (the
+   user's videos, 2026-12-16: "the walls glitching out in possession mode whenever the Player touches the walls"). The
+   software renderer hides the same error by cutting such triangles into up to 16 pieces (draw_subdivided_near_polygon).
+   engine_render.c gives every near triangle its corners in the eye's space, cut off at depth 32 (in front of the eye),
+   and placed on the screen from them (perspective_standard), so the GPU's divide by the depth puts the texture where
+   the eye sees it. (0: unknown, drawn flat as before) */
+static inline int32_t near_tri_depth(const struct XYZ *c)
+{
+    return (c->z >= 32) ? (int32_t)c->z : 0;
+}
+
 /* The drawing cores (RENDER_THREADS): one part of the frame's gathered ground triangles turned into vertices */
 struct MtConvertJob {
     const GLWorldViewRenderer* self;
@@ -2951,7 +2964,9 @@ void GLWorldViewRenderer::mt_convert_part(int part, int parts, void* ctx)
         {
             const struct BucketKindPolygonNearFP* p = (const struct BucketKindPolygonNearFP*)t.item;
             job->self->fill_triangle(out, t.bucket, false, p->block, &p->vertex_first, &p->vertex_second,
-                &p->vertex_third, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, p->ground, p->gx, p->gy, &snow_layer, &snow_tile);
+                &p->vertex_third, near_tri_depth(&p->coordinate_first), near_tri_depth(&p->coordinate_second),
+                near_tri_depth(&p->coordinate_third), 0, 0, 0, 0, 0, 0, 0, 0, 0, p->ground, p->gx, p->gy,
+                &snow_layer, &snow_tile);
         }
     }
     job->snow_layer[part] = snow_layer;
@@ -4872,11 +4887,16 @@ void GLWorldViewRenderer::DrawIsometricView()
                     m_mt_tris.push_back(MtTri{item.b, (int)bucket_num, 0});
                     break;
                 }
+                /* Endless Keeper (2026-12-16): with the corners' depths (near_tri_depth), as the GPU then lays the
+                   texture on in perspective */
                 append_triangle(item.polygonNearFP->block,
                                 &item.polygonNearFP->vertex_first,
                                 &item.polygonNearFP->vertex_second,
                                 &item.polygonNearFP->vertex_third,
-                                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                near_tri_depth(&item.polygonNearFP->coordinate_first),
+                                near_tri_depth(&item.polygonNearFP->coordinate_second),
+                                near_tri_depth(&item.polygonNearFP->coordinate_third),
+                                0, 0, 0, 0, 0, 0, 0, 0, 0,
                                 item.polygonNearFP->ground, item.polygonNearFP->gx, item.polygonNearFP->gy);
                 break;
 

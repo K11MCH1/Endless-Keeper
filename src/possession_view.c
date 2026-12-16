@@ -269,8 +269,10 @@ static void crosshair_log_frame(long dx, long dy, int32_t yaw, int32_t pitch, co
     }
 }
 
+static void wall_test_frame(void);
 void draw_possession_crosshair(void)
 {
+    wall_test_frame(); /* (KFX_POSSESS_WALLTEST) */
     if (!local_possession_third_person() || (get_local_view_type() != PVT_CreatureContrl)) {
         return;
     }
@@ -356,8 +358,157 @@ static void possess_view_test_shot(const char *name)
    backwards) held T+190..T+330 so the camera meets a wall behind, T+340 screenshot tp_wall, T+350 C (farther behind),
    T+362 screenshot tp_wall_far, T+370 C (farthest behind), T+382 screenshot tp_wall_farthest, T+410 the game quits.
    "POSSESS_VIEW:" lines give the camera and crosshair at each step. */
+/* Test switch KFX_POSSESS_WALLTEST=T[,MODEL] (2026-12-16, single player; the user's videos of the view going inside the
+   walls in first-person Possession when the creature walks against them): at T player 0 gets a MODEL (default IMP) 6
+   subtiles east of its Heart and takes it over in first person; then it walks against the walls: east (T+10), 30
+   degrees left of east (T+90), 60 degrees right of east (T+170), north (T+250), and stands against the wall turning
+   round (T+330); the game quits at T+420. Every turn "WALLTEST:" logs the creature, the eye and how near rock is to
+   each (the nearest solid point round them, level with the eye: 0 = in rock); every drawn frame is measured too (the
+   drawn eye), and every 20 turns the frames' nearest rock is logged; the first four frames nearer rock than 40 are
+   saved as screenshots wt_near_N. */
+static long wall_test_at = -2;
+static int wall_test_frames = 0, wall_test_near32 = 0, wall_test_near64 = 0, wall_test_in_rock = 0, wall_test_min = 9999;
+static int wall_test_shots = 0;
+
+/** How near rock is to pos, level with it: the nearest of 16 directions' first solid point, out to 256; 0 in rock. */
+static int wall_test_clearance(const struct Coord3d *pos)
+{
+    if (point_in_map_is_solid(pos))
+        return 0;
+    for (int r = 4; r <= 256; r += 4)
+        for (int d = 0; d < 16; d++)
+        {
+            const double a = (double)d * 3.14159265358979 / 8.0;
+            struct Coord3d q = *pos;
+            q.x.val += (MapCoordDelta)(r * cos(a));
+            q.y.val += (MapCoordDelta)(r * sin(a));
+            if (point_in_map_is_solid(&q))
+                return r;
+        }
+    return 9999;
+}
+
+/** Each drawn frame in Possession while the wall test runs: the drawn eye's nearness to rock. */
+static void wall_test_frame(void)
+{
+    if ((wall_test_at < 0) || ((long)get_gameturn() < wall_test_at + 2))
+        return;
+    const struct Camera *cam = get_local_active_camera();
+    if (cam == NULL)
+        return;
+    const int c = wall_test_clearance(&cam->mappos);
+    wall_test_frames++;
+    if (c < 64)
+        wall_test_near64++;
+    if (c < 32)
+        wall_test_near32++;
+    if (c == 0)
+        wall_test_in_rock++;
+    if (c < wall_test_min)
+        wall_test_min = c;
+    if ((c < 40) && (wall_test_shots < 4))
+    {
+        char name[32];
+        snprintf(name, sizeof(name), "wt_near_%d", wall_test_shots++);
+        SYNCLOG("WALLTEST: frame turn %lu: the drawn eye (%d,%d,%d) %d from rock", (unsigned long)get_gameturn(),
+            (int)cam->mappos.x.val, (int)cam->mappos.y.val, (int)cam->mappos.z.val, c);
+        possess_view_test_shot(name);
+    }
+}
+
+static void possession_wall_test_turn(void)
+{
+    static ThingIndex idx = 0;
+    static char model_name[32] = "IMP";
+    if (wall_test_at == -2)
+    {
+        const char *v = getenv("KFX_POSSESS_WALLTEST");
+        wall_test_at = (v != NULL) ? atol(v) : -1;
+        const char *comma = (v != NULL) ? strchr(v, ',') : NULL;
+        if (comma != NULL)
+            snprintf(model_name, sizeof(model_name), "%s", comma + 1);
+    }
+    const long t = (long)get_gameturn();
+    if ((wall_test_at < 0) || (t < wall_test_at) || (t > wall_test_at + 420) || network_is_active())
+        return;
+    const long k = t - wall_test_at;
+    struct Thing *thing = thing_get(idx);
+    if (k == 0)
+    {
+        struct Thing *heart = get_player_soul_container(PLAYER0);
+        const ThingModel model = get_id(creature_desc, model_name);
+        if (!thing_exists(heart) || (model <= 0))
+        {
+            SYNCLOG("WALLTEST: no heart or no creature %s", model_name);
+            wall_test_at = -1;
+            return;
+        }
+        struct Coord3d pos = heart->mappos;
+        pos.x.val += 6 * COORD_PER_STL;
+        pos.z.val = 0;
+        thing = create_creature(&pos, model, PLAYER0);
+        if (!thing_exists(thing))
+        {
+            wall_test_at = -1;
+            return;
+        }
+        move_thing_in_map(thing, &pos);
+        thing->move_angle_xy = ANGLE_EAST;
+        idx = thing->index;
+        local_state.camera.third_person = PossV_FirstPerson;
+        local_state.camera.third_person_chosen = true;
+        SYNCLOG("WALLTEST: taking over %s index %d: %d", thing_model_name(thing), (int)thing->index,
+            (int)control_creature_as_controller(get_my_user(), thing));
+        return;
+    }
+    if (!thing_exists(thing))
+        return;
+    /* the look: where it walks */
+    int32_t yaw = -1;
+    if ((k >= 10) && (k < 90))
+        yaw = ANGLE_EAST;
+    else if ((k >= 90) && (k < 170))
+        yaw = (ANGLE_EAST - 171) & ANGLE_MASK;
+    else if ((k >= 170) && (k < 250))
+        yaw = (ANGLE_EAST + 341) & ANGLE_MASK;
+    else if ((k >= 250) && (k < 330))
+        yaw = ANGLE_NORTH;
+    else if ((k >= 330) && (k < 410))
+        yaw = (ANGLE_NORTH + (k - 330) * 26) & ANGLE_MASK;
+    if (yaw >= 0)
+    {
+        local_state.camera.first_person_look_yaw = yaw;
+        local_state.camera.first_person_look_pitch = 0;
+        local_state.camera.first_person_look_pending = true;
+    }
+    lbKeyOn[KC_W] = ((k >= 10) && (k < 330)) ? 1 : 0;
+    {
+        const struct Camera *cam = &local_state.camera.destination[CamIV_FirstPerson];
+        struct Coord3d eye_level = thing->mappos;
+        eye_level.z.val = cam->mappos.z.val;
+        SYNCLOG("WALLTEST: turn %ld yaw %d: creature (%d,%d,%d) rock %d; eye (%d,%d,%d) rock %d, %d from the creature",
+            k, (int)thing->move_angle_xy, (int)thing->mappos.x.val, (int)thing->mappos.y.val, (int)thing->mappos.z.val,
+            wall_test_clearance(&eye_level), (int)cam->mappos.x.val, (int)cam->mappos.y.val, (int)cam->mappos.z.val,
+            wall_test_clearance(&cam->mappos), (int)get_2d_distance(&thing->mappos, &cam->mappos));
+    }
+    if ((k % 20) == 0)
+    {
+        SYNCLOG("WALLTEST: frames %d: nearest rock %d; nearer than 64: %d, nearer than 32: %d, in rock: %d",
+            wall_test_frames, wall_test_min, wall_test_near64, wall_test_near32, wall_test_in_rock);
+        wall_test_frames = wall_test_near64 = wall_test_near32 = wall_test_in_rock = 0;
+        wall_test_min = 9999;
+    }
+    if (k == 420)
+    {
+        SYNCLOG("WALLTEST: done");
+        quit_game = 1;
+        exit_keeper = 1;
+    }
+}
+
 void possession_view_test_turn(void)
 {
+    possession_wall_test_turn();
     static long at = -2;
     static ThingIndex idx = 0;
     static char model_name[32] = "TROLL";

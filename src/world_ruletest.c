@@ -5180,6 +5180,170 @@ static void rt_bossraise_server(void)
     }
 }
 
+/******************************************************************************/
+/* tunnelfall: a raid's tunnel falls in by day behind the raiders, never between a keeper's creature and home (a
+   player's report, 2026-12-16: the keeper's creatures that fought raiders in their tunnel were shut in when it fell in
+   round them). The scene, east of the heart: the keeper's claimed corridor out into earth, a slab of water, then a
+   tunnel of 14 slabs
+   (the wild tunnel list, as a raid Tunneller's dug slabs are) with a branch of 5 north from its middle; a Troll of the
+   keeper held at the tunnel's far end. The branch falls in; the way from the Troll home stays open; once the Troll is
+   home, the rest falls in as well. */
+#define RT_TF_AT 200
+#define RT_TF_HOLD 400               /* turns the way home is watched after the branch fell */
+#define RT_TF_GIVE_UP 3000
+#define RT_TF_LEN 14
+#define RT_TF_BRANCH 5
+
+static void rt_tunnelfall_server(void)
+{
+    static TbBool over = false;
+    static ThingIndex troll = 0;
+    static long branch_gone = -1, sent_home = -1;
+    static MapSlabCoord hx = 0, hy = 0;
+    const PlayerNumber h = rt_human();
+    if ((h < 0) || over)
+        return;
+    const long t = (long)game.play_gameturn - RT_TF_AT;
+    if (t < 0)
+        return;
+    const MapSlabCoord tx0 = hx + 8, tx1 = hx + 8 + RT_TF_LEN - 1, bx = hx + 8 + RT_TF_LEN / 2;
+    if (t == 0)
+    {
+        if (!rt_heart_slab(h, &hx, &hy))
+        {
+            rt_check("branch_falls", false, "player %d has no heart", (int)h);
+            over = true;
+            rt_done();
+            return;
+        }
+        const MapSlabCoord ex1 = hx + 8 + RT_TF_LEN + 2;
+        for (MapSlabCoord x = hx + 3; x <= ex1; x++)
+            for (MapSlabCoord y = hy - RT_TF_BRANCH - 2; y <= hy + 2; y++)
+                rt_slab(game.neutral_player_num, x, y, SlbT_EARTH);
+        for (MapSlabCoord x = hx + 2; x <= hx + 6; x++)
+            rt_slab(h, x, hy, SlbT_CLAIMED);
+        /* (a slab of water between: creatures walk through it, the keeper's Imps can't claim it, so they don't claim the
+           tunnel from its mouth) */
+        rt_slab(game.neutral_player_num, hx + 7, hy, SlbT_WATER);
+        for (MapSlabCoord x = hx + 8; x <= hx + 8 + RT_TF_LEN - 1; x++)
+            world_wild_tunnel_slab(x, hy);
+        for (MapSlabCoord y = hy - 1; y >= hy - RT_TF_BRANCH; y--)
+            world_wild_tunnel_slab(hx + 8 + RT_TF_LEN / 2, y);
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(hx + 8 + RT_TF_LEN - 1));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        struct Thing *k = create_creature(&pos, (ThingModel)get_id(creature_desc, "TROLL"), h);
+        if (thing_is_invalid(k))
+        {
+            rt_check("branch_falls", false, "no Troll could be made");
+            over = true;
+            rt_done();
+            return;
+        }
+        troll = k->index;
+        SYNCLOG("Rule test: tunnel of %d slabs from engine slab (%d,%d) east, a branch of %d north from (%d,%d); player %d's"
+            " Troll held at its far end (%d,%d); day %d", RT_TF_LEN, (int)(hx + 8), (int)hy, RT_TF_BRANCH,
+            (int)(hx + 8 + RT_TF_LEN / 2), (int)hy, (int)h, (int)(hx + 8 + RT_TF_LEN - 1), (int)hy, (int)world_is_day());
+        return;
+    }
+    struct Thing *k = thing_get(troll);
+    if (!thing_exists(k) || (t > RT_TF_GIVE_UP))
+    {
+        rt_check("branch_falls", branch_gone >= 0, "the Troll gone or time up at turn %ld", t);
+        rt_check("way_home_open", false, "not reached (turn %ld)", t);
+        rt_check("falls_behind", false, "not reached (turn %ld)", t);
+        over = true;
+        rt_done();
+        return;
+    }
+    int main_open = 0, branch_open = 0;
+    MapSlabCoord first_shut = -1;
+    for (MapSlabCoord x = tx0; x <= tx1; x++)
+    {
+        const struct SlabMap *slb = get_slabmap_block(x, hy);
+        if (!slabmap_block_invalid(slb) && (slb->kind == SlbT_PATH))
+            main_open++;
+        else if (first_shut < 0)
+            first_shut = x;
+    }
+    for (MapSlabCoord y = hy - 1; y >= hy - RT_TF_BRANCH; y--)
+    {
+        const struct SlabMap *slb = get_slabmap_block(bx, y);
+        if (!slabmap_block_invalid(slb) && (slb->kind == SlbT_PATH))
+            branch_open++;
+    }
+    if (sent_home < 0)
+    {
+        /* held at the far end (as a creature fighting there stays): frozen, the spell cast again while it lasts */
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(tx1));
+        pos.y.val = subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val = 0;
+        if (!creature_under_spell_effect(k, CSAfF_Freeze))
+        {
+            if ((subtile_slab(k->mappos.x.stl.num) != tx1) || (subtile_slab(k->mappos.y.stl.num) != hy))
+            {
+                pos.z.val = get_floor_height_at(&pos);
+                move_thing_in_map(k, &pos);
+            }
+            apply_spell_effect_to_thing(k, (SpellKind)get_id(spell_desc, "SPELL_FREEZE"), 8, game.neutral_player_num);
+        }
+        if ((subtile_slab(k->mappos.x.stl.num) != tx1) || (subtile_slab(k->mappos.y.stl.num) != hy))
+        {
+            rt_check("way_home_open", false, "the Troll moved off the tunnel's end while frozen (turn %ld)", t);
+            rt_check("falls_behind", false, "not reached");
+            rt_check("branch_falls", branch_open == 0, "%d of the branch's %d slabs open (turn %ld)", branch_open,
+                RT_TF_BRANCH, t);
+            over = true;
+            rt_done();
+            return;
+        }
+        if ((branch_gone < 0) && (branch_open == 0))
+        {
+            branch_gone = t;
+            rt_check("branch_falls", true, "the branch's %d slabs fell in by turn %ld (day %d)", RT_TF_BRANCH, t,
+                (int)world_is_day());
+        }
+        if ((main_open < RT_TF_LEN) || ((branch_gone >= 0) && (t >= branch_gone + RT_TF_HOLD)))
+        {
+            rt_check("branch_falls", branch_open == 0, "%d of the branch's %d slabs open when the way home was looked at "
+                "(turn %ld)", branch_open, RT_TF_BRANCH, t);
+            rt_check("way_home_open", main_open == RT_TF_LEN, "%d of the %d tunnel slabs between the Troll and home open "
+                "%ld turns after the branch fell (first shut: %+d slabs from the tunnel's mouth)", main_open, RT_TF_LEN,
+                (branch_gone >= 0) ? t - branch_gone : -1L, (first_shut >= 0) ? (int)(first_shut - tx0) : 0);
+            /* home: it walks off the tunnel (put on its keeper's corridor) */
+            pos.x.val = subtile_coord_center(slab_subtile_center(hx + 5));
+            pos.z.val = 0;
+            pos.z.val = get_floor_height_at(&pos);
+            move_thing_in_map(k, &pos);
+            sent_home = t;
+        }
+        if ((branch_gone < 0) && (t > 1200))
+        {
+            rt_check("branch_falls", false, "%d of the branch's %d slabs still open at turn %ld (day %d)", branch_open,
+                RT_TF_BRANCH, t, (int)world_is_day());
+            rt_check("way_home_open", false, "not reached");
+            rt_check("falls_behind", false, "not reached");
+            over = true;
+            rt_done();
+        }
+        return;
+    }
+    if (main_open == 0)
+    {
+        rt_check("falls_behind", true, "the whole tunnel fell in %ld turns after the Troll left it", t - sent_home);
+        over = true;
+        rt_done();
+    } else if (t > sent_home + 1200)
+    {
+        rt_check("falls_behind", false, "%d of the %d tunnel slabs still open %ld turns after the Troll left it", main_open,
+            RT_TF_LEN, t - sent_home);
+        over = true;
+        rt_done();
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
     {"raids", rt_raids_server, rt_raids_client, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
@@ -5214,6 +5378,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"torture", rt_torture_server, NULL, NULL},
     {"resurrect", rt_resurrect_server, NULL, NULL},
     {"bossraise", rt_bossraise_server, NULL, NULL},
+    {"tunnelfall", rt_tunnelfall_server, NULL, NULL},
 };
 
 static const struct RtScenario *rt_scen(void)

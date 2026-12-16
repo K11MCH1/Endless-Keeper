@@ -32,7 +32,10 @@
  *     (as if hovered) for 60 turns; then the window opens; 40 turns on the Library's tooltip shows, 80 on the Training
  *     Room is chosen, 120 on the window closes: screenshots at those turns. KFX_WORLD_WORKSHOPTEST=turn: the same with a
  *     3x3 Workshop, the trap box over it, the window, the Lightning Trap's tooltip (+100), the Iron Door chosen (+140),
- *     time of the Workshop at 1x to the top (+150), the window closed (+200).
+ *     time of the Workshop at 1x to the top (+150), the window closed (+200). KFX_WORLD_ROOMICONS=turn (2026-12-16): a
+ *     3x3 Library east of the Heart, a Workshop west, a Treasury south; from that turn each one's floating icon shows
+ *     (as if hovered) for 100 turns in turn - the book, the trap box, the Keepsakes gem - then none: screenshots to
+ *     compare their sizes and heights.
  */
 /******************************************************************************/
 #include "pre_inc.h"
@@ -153,6 +156,7 @@ static TbBool lb_pressed;
 static long lw_test_at = -2;
 static long ww_test_at = -2;
 static int lw_test_room = 0;
+static int ri_logged = -1;          /* KFX_WORLD_ROOMICONS: -1 off, else which icons' places were logged (bits) */
 static int lw_test_room_kept = 0;
 
 /******************************************************************************/
@@ -1098,8 +1102,15 @@ static TbBool lb_may_show(void)
 }
 
 /* the Treasury's gem (lb_mode 2): drawn by the view's pass (engine_render.c), from what the last frame worked out */
-#define LG_LIFT 520                  /* map units over the floor its middle floats at */
-#define LG_TOP_SIZE 1.8              /* its width on top, in diamonds' widths (about a slab and a half) */
+/* As big and as high as the Library's book and the Workshop's box (the user, 2026-12-16: "the Treasury's inventory
+   floating icon is too small. It should be as big and floating as high as the icons from Workshop and Library"; it was
+   a third of their width, its middle a quarter of their height over the floor - its size was counted in diamonds'
+   widths, 230 map units, not in slabs). Measured at the same view (KFX_WORLD_ROOMICONS): the book about 1.4 slabs
+   wide, its middle 1.75 slabs' screen widths over its room's floor middle; the box 1.4 (1.8 with its corners), 1.4. */
+#define LG_LIFT 2400                 /* map units over the floor its middle floats at (seen from above, about 1.55 slabs' widths up) */
+#define LG_TOP_SLABS 1.65            /* its width on top, in slabs (as wide as the book and the box with its corners; two thirds as tall) */
+#define LG_DIAMOND_WIDTH 230.0       /* map units: a diamond's own width (engine_render.c keepsake_mesh_draw) */
+#define LG_TOP_SIZE (LG_TOP_SLABS * (double)(COORD_PER_STL * STL_PER_SLB) / LG_DIAMOND_WIDTH) /* in diamonds' widths */
 static struct Coord3d lg_pos;
 static double lg_size, lg_light;
 static int lg_colour;
@@ -1153,6 +1164,8 @@ void world_level_book_draw(void)
     map_to_screen(&b, &bx, &by);
     const double slab_px = sqrt((double)(bx - ax) * (bx - ax) + (double)(by - ay) * (by - ay));
     const long top_scale = max(24L, min((long)(slab_px * 1.6), 800L)); /* (32 = the sprite's own pixels: about a slab tall) */
+    int32_t fx = 0, fy = 0;
+    const TbBool floor_seen = (ri_logged >= 0) && map_to_screen(&pos, &fx, &fy);
     /* the rise: from the floor up, slowing as it arrives, growing from a book's size to its size on top, out of nothing to
        fully seen on arrival; then it floats */
     const long age = (long)(now - lb_since);
@@ -1178,11 +1191,17 @@ void world_level_book_draw(void)
             return;
         }
         /* where a click finds it: about the gem's width (it bobs and turns: a little more) */
-        const int half = max(10, (int)(slab_px * LG_TOP_SIZE * 0.45 * (0.3 + 0.7 * ease)));
+        const int half = max(10, (int)(slab_px * LG_TOP_SLABS * 0.5 * (0.3 + 0.7 * ease)));
         lb_x1 = gx - half;
         lb_x2 = gx + half;
-        lb_y1 = gy - half - half / 2;
+        lb_y1 = gy - half;
         lb_y2 = gy + half;
+        if (floor_seen && (t >= 1.0) && !(ri_logged & 4))
+        {
+            ri_logged |= 4;
+            SYNCLOG("World: room icons test: the gem's middle at screen (%d,%d), the room's floor middle (%d,%d), a slab %.1f px",
+                (int)gx, (int)gy, (int)fx, (int)fy, slab_px);
+        }
         return;
     }
     pos.z.val += (MapCoordDelta)(LB_LIFT * ease);
@@ -1217,6 +1236,12 @@ void world_level_book_draw(void)
     const unsigned short anim = lb_mode ? LB_BOX_ANIM : LB_ANIM;
     if (lb_mode)
         scale = max(8L, scale * 3 / 5); /* (the crate's picture is larger than the book's) */
+    if (floor_seen && (t >= 1.0) && !(ri_logged & (1 << lb_mode)))
+    {
+        ri_logged |= (1 << lb_mode);
+        SYNCLOG("World: room icons test: the %s drawn at screen (%d,%d) scale %ld, the room's floor middle (%d,%d), a slab %.1f px",
+            lb_mode ? "trap box" : "book", (int)sx, (int)sy, scale, (int)fx, (int)fy, slab_px);
+    }
     const int frames = lb_mode ? max(1, (int)keepersprite_frames(anim)) : LB_FRAMES;
     const int frame = (int)((now / 50) % (unsigned long)frames);
     const TbDrawFlagsMask flg_mem = RendererGetDrawFlags();
@@ -1378,9 +1403,58 @@ static void ww_test_turn(void)
 }
 
 /** KFX_WORLD_LEVELTEST=turn (see the file's head). */
+/** KFX_WORLD_ROOMICONS=turn (see the file's head). */
+static void ri_test_turn(void)
+{
+    static long at = -2;
+    static int rooms[3];
+    if (at == -2)
+    {
+        const char *v = getenv("KFX_WORLD_ROOMICONS");
+        at = (v != NULL) ? atol(v) : -1;
+        if (at >= 0)
+        {
+            SYNCLOG("World: test switch KFX_WORLD_ROOMICONS=%ld", at);
+            ri_logged = 0;
+        }
+    }
+    if ((at < 0) || netstate_dedicated())
+        return;
+    const long t = (long)game.play_gameturn - at;
+    if (t == 0)
+    {
+        const struct Thing *heart = get_player_soul_container(my_player_number);
+        if (!thing_exists(heart))
+            return;
+        static const char *const kinds[3] = {"RESEARCH", "WORKSHOP", "TREASURE"};
+        static const int ox[3] = {4, -4, 0}, oy[3] = {0, 0, 4};
+        const MapSubtlCoord hx = heart->mappos.x.stl.num, hy = heart->mappos.y.stl.num;
+        for (int k = 0; k < 3; k++)
+        {
+            rooms[k] = 0;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    struct Room *r = place_room(my_player_number, (RoomKind)get_id(room_desc, kinds[k]),
+                        hx + (ox[k] + dx) * STL_PER_SLB, hy + (oy[k] + dy) * STL_PER_SLB);
+                    if (!room_is_invalid(r))
+                        rooms[k] = r->index;
+                }
+            SYNCLOG("World: room icons test: a %s %s (room %d)", kinds[k], (rooms[k] > 0) ? "placed" : "could not be placed",
+                rooms[k]);
+        }
+    }
+    if ((t >= 0) && (t <= 300) && ((t % 100) == 0))
+    {
+        lw_test_room = (t < 300) ? rooms[t / 100] : 0;
+        SYNCLOG("World: room icons test: the icon of room %d shown", lw_test_room);
+    }
+}
+
 void world_level_window_turn(void)
 {
     ww_test_turn();
+    ri_test_turn();
     if (lw_test_at == -2)
     {
         const char *v = getenv("KFX_WORLD_LEVELTEST");

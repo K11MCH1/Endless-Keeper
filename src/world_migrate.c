@@ -8,14 +8,16 @@
  *     only the simulating machine changes it.
  *
  *     The carry. The Heart's way is found over slabs (floor it can be carried over: no rock, earth, gold or wall, no
- *     lava, no door but the keeper's own), from where it is to the new home's middle, and kept in world slabs (the
+ *     lava, no door but the keeper's own; round raised room slabs - a Portal, a Library's shelves - where there is a
+ *     way round), from where it is to the new home's middle, and kept in world slabs (the
  *     engine window moves). Four Imps are given the four corners round the Heart, right at it; each is walked to its
  *     corner and held there. The Heart goes up once all four are at their corners, and moves along its way only on a turn
  *     when all four are at them still (it waits in the air for one that is behind), at a walk the slowest keeps up with.
  *     An Imp that is fighting, fleeing, afraid, picked up, knocked out or dead lets go: the Heart drops to the floor
  *     where it is, and the task stays - a free Imp takes the empty corner as soon as there is one. Over its pedestal
- *     (raised: no floor to walk on at the corners) an Imp walks to the pedestal's corner and steps up onto its corner of
- *     the Heart, and is taken along with it until there is floor again.
+ *     (raised: no floor to walk on at the corners), or over other raised ground with no floor between its corner and
+ *     the Heart, an Imp walks to the floor beyond the corner and steps up onto its corner of the Heart, and is taken
+ *     along with it until there is floor again.
  *
  *     Arriving. The new home's middle 3x3 is made a Dungeon Heart pedestal, as a start dungeon's: pedestal and flames,
  *     the room's own (the slabs' own objects), claimed floor round it. The Heart is set on it at the height it had over the old one. The old room stays as it is, its
@@ -236,6 +238,19 @@ static TbBool wm_passable(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
     return (slabst->block_flags & (SlbAtFlg_Filled | SlbAtFlg_Digable | SlbAtFlg_Valuable)) == 0;
 }
 
+/** Is the slab raised: no flat floor at its middle where the Soul Container would be carried over it (a Portal's ring
+ *  and pillars, a Library's shelves)? Not a door (its middle is the door, which opens) nor the keeper's own pedestal
+ *  (the Imps step up onto that). (A player's report, 2026-12-16: the way went over a Portal, which has no FILLED flag;
+ *  set down on its ring, the Soul Container had a corner on a pillar and no floor on the way in, so it never went up
+ *  again.) */
+static TbBool wm_slab_raised(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
+{
+    const struct SlabMap *slb = get_slabmap_block(x, y);
+    if (slabmap_block_invalid(slb) || slab_kind_is_door(slb->kind) || ((slb->kind == SlbT_DUNGHEART) && (slabmap_owner(slb) == p)))
+        return false;
+    return get_floor_filled_subtiles_at(slab_subtile_center(x), slab_subtile_center(y)) > 1;
+}
+
 static TbBool wm_standable(MapCoord x, MapCoord y);
 
 /* each keeper's way, in world slabs: [0] is the Heart's next slab */
@@ -253,10 +268,12 @@ static void wm_path_clear(PlayerNumber p)
 
 /** Finds the Heart's way from (sx,sy) to (tx,ty), engine slabs, over slabs it can be carried over (breadth first, the
  *  four sides), inside a box round the two with WM_PATH_MARGIN slabs to spare (an endless map's engine coordinates
- *  are far larger than any search could cover). False when there is none. */
+ *  are far larger than any search could cover). False when there is none. Strict: no raised slab on the way
+ *  (wm_slab_raised) but the one it starts on (a Soul Container set down on a Portal is carried straight off it). */
 #define WM_PATH_MARGIN 48
 #define WM_PATH_BOX 1024
-static TbBool wm_find_path(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, MapSlabCoord tx, MapSlabCoord ty)
+static TbBool wm_find_path_by(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, MapSlabCoord tx, MapSlabCoord ty,
+    TbBool strict)
 {
     wm_path_clear(p);
     const long x0 = max(0L, (long)min(sx, tx) - WM_PATH_MARGIN), y0 = max(0L, (long)min(sy, ty) - WM_PATH_MARGIN);
@@ -293,6 +310,8 @@ static TbBool wm_find_path(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, Map
             const int32_t n = (int32_t)(ny * w + nx);
             if ((from[n] >= 0) || !wm_passable(p, x0 + nx, y0 + ny))
                 continue;
+            if (strict && wm_slab_raised(p, x0 + nx, y0 + ny))
+                continue;
             from[n] = c;
             queue[tail++] = n;
         }
@@ -327,6 +346,18 @@ static TbBool wm_find_path(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, Map
     free(from);
     free(queue);
     return found;
+}
+
+/** The Heart's way: round raised slabs where there is a way round, else over them (the Imps step up onto its corners
+ *  there, as over its pedestal). */
+static TbBool wm_find_path(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, MapSlabCoord tx, MapSlabCoord ty)
+{
+    if (wm_find_path_by(p, sx, sy, tx, ty, true))
+        return true;
+    if (!wm_find_path_by(p, sx, sy, tx, ty, false))
+        return false;
+    SYNCLOG("World: migration of player %d: no way round raised ground (a Portal, shelves): the way goes over it", (int)p);
+    return true;
 }
 
 /** Can the Soul Container be carried in a straight line from a to b: at every point of the line, all four of its Imps'
@@ -1151,6 +1182,8 @@ static void wm_turn_one(PlayerNumber p)
         wm_corner_close(heart, k, &close);
         const struct SlabMap *under = get_slabmap_for_subtile(close.x.stl.num, close.y.stl.num);
         const TbBool pedestal = !slabmap_block_invalid(under) && (under->kind == SlbT_DUNGHEART) && (slabmap_owner(under) == p);
+        /* raised: no floor to walk to at its corner, nor on the way in - the Imp steps up onto it as over the pedestal */
+        TbBool raised = pedestal;
         if (!wm_standable(close.x.val, close.y.val) && !pedestal)
         {
             /* no floor there and no pedestal (a door's post, a wall's edge): its corner comes in towards the Soul
@@ -1169,10 +1202,16 @@ static void wm_turn_one(PlayerNumber p)
                     break;
                 }
                 if (d == 0)
+                {
+                    /* (a player's report, 2026-12-16: set down on a Portal's ring, the Soul Container's own place was
+                       raised too and its corner on a pillar; the Imp was sent onto the pillar for good and the
+                       Container never went up again) */
+                    raised = true;
                     break;
+                }
             }
         }
-        if (wm_standable(close.x.val, close.y.val) || !pedestal)
+        if (wm_standable(close.x.val, close.y.val) || !raised)
         {
             wm_hop[p][k] = 0;
             target = close;

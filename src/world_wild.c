@@ -842,12 +842,264 @@ static TbBool wild_creature_on_slab(MapSlabCoord x, MapSlabCoord y)
     return false;
 }
 
+/* A keeper's creatures out by the tunnels keep their way home open (a player's report, 2026-12-16: creatures that
+   fought raiders in their tunnel were shut in when it fell in round them - only the slab each stood on was spared, and
+   once the raiders were gone nothing else kept it). Each one off its keeper's ground and near a tunnel is followed
+   home over open ground (breadth first, the four sides, in a box of WILD_WAYOUT_BOX slabs round it), and the tunnel
+   slabs of that way stay open; with no way home in the box, every tunnel slab it can walk to stays open. So a tunnel
+   still falls in behind a creature, never between it and home. */
+#define WILD_WAYOUT_BOX 64           /* slabs round a creature its way home is looked for in */
+#define WILD_WAYOUT_CELL 16          /* slabs a side of the cells the tunnels are looked up by */
+#define WILD_WAYOUT_CELLS 50000      /* slabs looked at in one pass, at most (a full box is 16641) */
+#define WILD_SLAB_SET 8192           /* a power of two, twice WILD_MAX_TUNNEL */
+#define WILD_BFS_SIDE (2 * WILD_WAYOUT_BOX + 1)
+
+/* engine slabs, looked up by place: the open tunnel slabs (value: the first index in wild_tunnel), the cells they are in */
+struct WildSlabSet {
+    MapSlabCoord x[WILD_SLAB_SET], y[WILD_SLAB_SET];
+    int16_t v[WILD_SLAB_SET];        /* -1: empty */
+};
+static struct WildSlabSet wild_open_set, wild_cell_set;
+static uint8_t wild_needed[WILD_MAX_TUNNEL]; /* by wild_open_set's index: a creature's way home */
+static int32_t wild_bfs_from[WILD_BFS_SIDE * WILD_BFS_SIDE];
+static int32_t wild_bfs_queue[WILD_BFS_SIDE * WILD_BFS_SIDE];
+static uint32_t wild_bfs_seen[WILD_BFS_SIDE * WILD_BFS_SIDE];
+static uint32_t wild_bfs_mark = 0;
+
+static uint32_t wild_set_hash(MapSlabCoord x, MapSlabCoord y)
+{
+    return (((uint32_t)x * 73856093u) ^ ((uint32_t)y * 19349663u)) & (WILD_SLAB_SET - 1);
+}
+
+static void wild_set_put(struct WildSlabSet *s, MapSlabCoord x, MapSlabCoord y, int16_t v)
+{
+    uint32_t h = wild_set_hash(x, y);
+    for (int n = 0; n < WILD_SLAB_SET; n++, h = (h + 1) & (WILD_SLAB_SET - 1))
+    {
+        if (s->v[h] < 0)
+        {
+            s->x[h] = x;
+            s->y[h] = y;
+            s->v[h] = v;
+            return;
+        }
+        if ((s->x[h] == x) && (s->y[h] == y))
+            return; /* (a slab listed twice: the first stays) */
+    }
+}
+
+static int wild_set_get(const struct WildSlabSet *s, MapSlabCoord x, MapSlabCoord y)
+{
+    uint32_t h = wild_set_hash(x, y);
+    for (int n = 0; n < WILD_SLAB_SET; n++, h = (h + 1) & (WILD_SLAB_SET - 1))
+    {
+        if (s->v[h] < 0)
+            return -1;
+        if ((s->x[h] == x) && (s->y[h] == y))
+            return s->v[h];
+    }
+    return -1;
+}
+
+/** Can a keeper's creature walk over this slab (open ground; a door only when it is its own keeper's)? */
+static TbBool wild_walkable_for(MapSlabCoord x, MapSlabCoord y, PlayerNumber owner)
+{
+    if ((x < 0) || (y < 0) || (x >= game.map_tiles_x) || (y >= game.map_tiles_y))
+        return false;
+    const struct SlabMap *slb = get_slabmap_block(x, y);
+    if (slabmap_block_invalid(slb) || (slb->kind == SlbT_LAVA))
+        return false;
+    if (slab_kind_is_door(slb->kind))
+        return (slabmap_owner(slb) == owner);
+    const struct SlabConfigStats *slabst = get_slab_kind_stats(slb->kind);
+    return (slabst->block_flags & (SlbAtFlg_Filled | SlbAtFlg_Digable | SlbAtFlg_Valuable)) == 0;
+}
+
+/** A keeper's creature out on ground that isn't its keeper's (not a hero, a wild creature, a view's spirit, one held
+ *  in the Hand, dying or another keeper's captive)? */
+static TbBool wild_keeper_creature_out(const struct Thing *thing)
+{
+    if ((thing->owner == PLAYER_GOOD) || (thing->owner == game.neutral_player_num) || (thing->owner >= PLAYERS_COUNT) ||
+        world_wild_creature(thing) || thing_is_picked_up(thing) || creature_is_dying(thing) || creature_is_kept_in_custody(thing))
+        return false;
+    const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+    if (creature_control_invalid(cctrl) || flag_is_set(cctrl->creature_state_flags, TF2_Spectator))
+        return false;
+    const struct SlabMap *slb = get_slabmap_for_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num);
+    return !slabmap_block_invalid(slb) && (slabmap_owner(slb) != thing->owner);
+}
+
+/** Is a tunnel slab within about WILD_WAYOUT_BOX slabs (by its cell)? */
+static TbBool wild_tunnel_near(MapSlabCoord x, MapSlabCoord y)
+{
+    const int r = WILD_WAYOUT_BOX / WILD_WAYOUT_CELL;
+    const MapSlabCoord cx = x / WILD_WAYOUT_CELL, cy = y / WILD_WAYOUT_CELL;
+    for (int j = -r; j <= r; j++)
+        for (int i = -r; i <= r; i++)
+            if (wild_set_get(&wild_cell_set, cx + i, cy + j) >= 0)
+                return true;
+    return false;
+}
+
+/* the last search this pass (a creature inside it, of the same keeper, shares its way home: a group fighting together
+   costs one search) */
+static MapSlabCoord wild_tree_x0, wild_tree_y0;
+static PlayerNumber wild_tree_owner;
+static TbBool wild_tree_valid = false, wild_tree_home = false;
+
+/** Marks the tunnel slabs from cell c back to the search's start (wild_bfs_from); how many were not marked yet. */
+static int wild_mark_back(MapSlabCoord x0, MapSlabCoord y0, int32_t c)
+{
+    const int32_t start = WILD_WAYOUT_BOX * WILD_BFS_SIDE + WILD_WAYOUT_BOX;
+    int marked = 0;
+    for (long guard = 0; guard < (long)WILD_BFS_SIDE * WILD_BFS_SIDE; guard++, c = wild_bfs_from[c])
+    {
+        const int k = wild_set_get(&wild_open_set, x0 + c % WILD_BFS_SIDE, y0 + c / WILD_BFS_SIDE);
+        if ((k >= 0) && !wild_needed[k])
+        {
+            wild_needed[k] = 1;
+            marked++;
+        }
+        if (c == start)
+            break;
+    }
+    return marked;
+}
+
+/** Marks the tunnel slabs of the way home of a keeper's creature at (sx,sy) as needed (wild_needed); with no way home
+ *  in the box, every tunnel slab it can walk to. How many it marked; -1: the pass's budget of slabs looked at ran out. */
+static int wild_keep_way_home(PlayerNumber owner, MapSlabCoord sx, MapSlabCoord sy, long *budget)
+{
+    if (wild_tree_valid && (owner == wild_tree_owner))
+    {
+        const MapSlabCoord bx = sx - wild_tree_x0, by = sy - wild_tree_y0;
+        if ((bx >= 0) && (by >= 0) && (bx < WILD_BFS_SIDE) && (by < WILD_BFS_SIDE) &&
+            (wild_bfs_seen[by * WILD_BFS_SIDE + bx] == wild_bfs_mark))
+            /* inside the last search: to its start, whose way home is marked (or with none, all it reached is) */
+            return wild_tree_home ? wild_mark_back(wild_tree_x0, wild_tree_y0, by * WILD_BFS_SIDE + bx) : 0;
+    }
+    const MapSlabCoord x0 = sx - WILD_WAYOUT_BOX, y0 = sy - WILD_WAYOUT_BOX;
+    if (++wild_bfs_mark == 0)
+    {
+        memset(wild_bfs_seen, 0, sizeof(wild_bfs_seen));
+        wild_bfs_mark = 1;
+    }
+    wild_tree_valid = false;
+    const int32_t start = WILD_WAYOUT_BOX * WILD_BFS_SIDE + WILD_WAYOUT_BOX;
+    long head = 0, tail = 0;
+    wild_bfs_seen[start] = wild_bfs_mark;
+    wild_bfs_from[start] = start;
+    wild_bfs_queue[tail++] = start;
+    int32_t home = -1;
+    static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+    while ((head < tail) && (home < 0))
+    {
+        if (--(*budget) < 0)
+            return -1;
+        const int32_t c = wild_bfs_queue[head++];
+        const int cx = c % WILD_BFS_SIDE, cy = c / WILD_BFS_SIDE;
+        for (int d = 0; d < 4; d++)
+        {
+            const int nx = cx + dx[d], ny = cy + dy[d];
+            if ((nx < 0) || (ny < 0) || (nx >= WILD_BFS_SIDE) || (ny >= WILD_BFS_SIDE))
+                continue;
+            const int32_t n = ny * WILD_BFS_SIDE + nx;
+            if ((wild_bfs_seen[n] == wild_bfs_mark) || !wild_walkable_for(x0 + nx, y0 + ny, owner))
+                continue;
+            wild_bfs_seen[n] = wild_bfs_mark;
+            wild_bfs_from[n] = c;
+            wild_bfs_queue[tail++] = n;
+            if (slabmap_owner(get_slabmap_block(x0 + nx, y0 + ny)) == owner)
+            {
+                home = n;
+                break;
+            }
+        }
+    }
+    wild_tree_valid = true;
+    wild_tree_owner = owner;
+    wild_tree_x0 = x0;
+    wild_tree_y0 = y0;
+    wild_tree_home = (home >= 0);
+    if (home >= 0)
+        return wild_mark_back(x0, y0, home);
+    int marked = 0;
+    for (long q = 0; q < tail; q++)
+    {
+        const int32_t c = wild_bfs_queue[q];
+        const int k = wild_set_get(&wild_open_set, x0 + c % WILD_BFS_SIDE, y0 + c / WILD_BFS_SIDE);
+        if ((k >= 0) && !wild_needed[k])
+        {
+            wild_needed[k] = 1;
+            marked++;
+        }
+    }
+    return marked;
+}
+
+/** This pass's open tunnel slabs, and the ways home of the keepers' creatures out by them (wild_needed). How many
+ *  tunnel slabs those ways keep open; -1: too many creatures out to follow them all home this pass (nothing may fall). */
+static int wild_ways_home(void)
+{
+    memset(wild_open_set.v, 0xFF, sizeof(wild_open_set.v));
+    memset(wild_cell_set.v, 0xFF, sizeof(wild_cell_set.v));
+    memset(wild_needed, 0, sizeof(wild_needed));
+    wild_tree_valid = false;
+    int open = 0;
+    for (int i = 0; i < wild_tunnels; i++)
+    {
+        MapSlabCoord x, y;
+        if (!world_engine_slab(wild_tunnel[i].x, wild_tunnel[i].y, &x, &y) || !wild_open_at(x, y))
+            continue;
+        wild_set_put(&wild_open_set, x, y, (int16_t)i);
+        wild_set_put(&wild_cell_set, x / WILD_WAYOUT_CELL, y / WILD_WAYOUT_CELL, 0);
+        open++;
+    }
+    if (open == 0)
+        return 0;
+    int marked = 0;
+    long budget = WILD_WAYOUT_CELLS;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = slist->index; (i != 0) && (guard++ <= (long)slist->count);)
+    {
+        const struct Thing *thing = thing_get(i);
+        if (thing_is_invalid(thing))
+            break;
+        i = thing->next_of_class;
+        if (!wild_keeper_creature_out(thing))
+            continue;
+        const MapSlabCoord x = subtile_slab(thing->mappos.x.stl.num), y = subtile_slab(thing->mappos.y.stl.num);
+        if (!wild_tunnel_near(x, y))
+            continue;
+        const int m = wild_keep_way_home(thing->owner, x, y, &budget);
+        if (m < 0)
+            return -1;
+        marked += m;
+    }
+    return marked;
+}
+
 /** By day, once a second: the burrows and tunnels that are still nobody's, open and empty fall in again; the ones
  *  somebody claimed or built on are theirs and are forgotten; the ones in ground that isn't loaded wait. */
 static struct Thing *wild_digger_thing(const struct WildDigger *dg);
 static void wild_collapse_turn(void)
 {
+    if (wild_tunnels <= 0)
+        return;
     int fell = 0, kept = 0;
+    /* the keepers' creatures out by the tunnels: their ways home stay open; too many to follow home this second,
+       nothing falls in (the tunnels wait - better than shutting one in) */
+    static TbBool waited = false;
+    const int ways = wild_ways_home();
+    if (ways < 0)
+    {
+        if (!waited)
+            SYNCLOG("World: wild tunnels wait: too many keepers' creatures out by them to follow home this second");
+        waited = true;
+        return;
+    }
+    waited = false;
     /* the Beetles digging now (a day pack's tunnel is still in use behind them) */
     MapSlabCoord dig_x[WILD_MAX_DIGGERS], dig_y[WILD_MAX_DIGGERS];
     int digs = 0;
@@ -894,7 +1146,8 @@ static void wild_collapse_turn(void)
                     keep = false; /* claimed, built on or dug into something else: no longer a wild tunnel */
                 else if ((fell < WILD_COLLAPSE_A_PASS) && !wild_creature_on_slab(x, y))
                 {
-                    TbBool in_use = false;
+                    const int k = wild_set_get(&wild_open_set, x, y);
+                    TbBool in_use = (k >= 0) && wild_needed[k];
                     for (int d = 0; (d < digs) && !in_use; d++)
                         in_use = (wild_dist2(x, y, dig_x[d], dig_y[d]) <= (long)WILD_DIG_KEEP * WILD_DIG_KEEP);
                     for (int d = 0; (d < raiders) && !in_use; d++)
@@ -916,7 +1169,8 @@ static void wild_collapse_turn(void)
     }
     wild_tunnels = kept;
     if (fell > 0)
-        SYNCLOG("World: %d slabs of wild burrows and tunnels fell in (%d left)", fell, wild_tunnels);
+        SYNCLOG("World: %d slabs of wild burrows and tunnels fell in (%d left; %d kept open as keepers' creatures' way home)",
+            fell, wild_tunnels, ways);
 }
 
 /** What a hunting Beetle digs towards: the nearest of the keeper's imps that is digging; else the nearest of the
