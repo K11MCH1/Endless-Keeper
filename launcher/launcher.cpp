@@ -10,8 +10,16 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #include "stb_image.h"
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include "linux.h"
+#include <clocale>
+#include <cwctype>
+#include <filesystem>
+#include <iterator>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -79,7 +87,11 @@ struct CfgFile {
         path = file;
         lines.clear();
         dirty = false;
+#ifdef _WIN32
         std::ifstream f(file.c_str());
+#else
+        std::ifstream f(narrow(file));
+#endif
         std::string l;
         while (std::getline(f, l))
         {
@@ -90,11 +102,16 @@ struct CfgFile {
     }
     bool save()
     {
+#ifdef _WIN32
         std::ofstream f(path.c_str(), std::ios::binary | std::ios::trunc);
+#else
+        std::ofstream f(narrow(path), std::ios::binary | std::ios::trunc);
+#endif
         if (!f)
             return false;
         for (const std::string &l : lines)
             f << l << "\r\n";
+        if (!f.flush()) return false;
         dirty = false;
         return true;
     }
@@ -161,11 +178,21 @@ static std::map<std::string, std::string> g_texts;
 
 static std::string resource_text(int id)
 {
+#ifdef _WIN32
     const HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA);
     if (res == nullptr)
         return std::string();
     const HGLOBAL mem = LoadResource(nullptr, res);
     return std::string((const char *)LockResource(mem), SizeofResource(nullptr, res));
+#else
+    std::string file;
+    if (id == OWN_TEXTS_RESOURCE) file = "own.txt";
+    for (const Language &l : g_languages)
+        if (id == l.resource && id != 0) file = std::string(l.code) + ".po";
+    if (file.empty()) return {};
+    std::ifstream in(linux_launcher::resources + "/ek-launcher-data/" + file);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+#endif
 }
 
 /** The text of a .po line's "..." (escapes undone), added to out. */
@@ -255,9 +282,16 @@ static std::string titled(const char *english)
 /** The language Windows is shown in, when the launcher has it. */
 static const char *system_language()
 {
+#ifdef _WIN32
     wchar_t name[LOCALE_NAME_MAX_LENGTH] = L"";
     GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH);
     const std::string n = narrow(name);
+#else
+    const char *lang = std::getenv("LC_ALL");
+    if (!lang || !*lang) lang = std::getenv("LC_MESSAGES");
+    if (!lang || !*lang) lang = std::getenv("LANG");
+    const std::string n = lang ? lang : "en";
+#endif
     if (n.rfind("zh", 0) == 0)
         return ((n.find("Hant") != std::string::npos) || (n.find("TW") != std::string::npos) || (n.find("HK") != std::string::npos)) ? "en" : "zh-hans";
     for (const Language &l : g_languages)
@@ -277,7 +311,10 @@ static SDL_Texture *g_header = nullptr;
 static int g_header_w = 0, g_header_h = 0;
 static float S = 1.0f;              /* the interface's scale */
 static bool g_battle = false;
-static bool opt_no_update = false, opt_no_battle = false, opt_play = false, opt_32bit = false;
+static bool opt_no_update = false, opt_no_battle = false, opt_play = false;
+#ifdef _WIN32
+static bool opt_32bit = false;
+#endif
 
 enum UpdateState { UP_CHECKING, UP_FAILED, UP_LISTED, UP_INSTALLING, UP_INSTALL_FAILED, UP_RESTART };
 static std::mutex g_mx;             /* guards the fields below, shared with the worker threads */
@@ -290,7 +327,11 @@ static bool g_prompt_update = false, g_prompted = false;
 static bool g_manual_check = false; /* "Check for Update" was pressed: its answer is shown when the check is done */
 static bool g_show_settings = false, g_show_options = false;
 static std::string g_message;       /* a box with one line and OK */
+#ifdef _WIN32
 static HANDLE g_game_process = nullptr;
+#else
+static pid_t g_game_process = 0;
+#endif
 /* test hook EKL_TEST="shot=<file.bmp>;after=<seconds>;settings=<tab>;size=<w>x<h>": the window as drawn, saved after that
    long (then the launcher closes), with Settings open on that tab */
 static std::string t_shot, t_tab;
@@ -346,9 +387,13 @@ static float box_alpha(const char *name);
 static void apply_look()
 {
     g_look = (t_look >= 0) ? t_look : look_from(g_lcfg.get("LAUNCHER_LOOK", "MOLTEN"));
+#ifdef _WIN32
     BOOL animations = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
-    fx_motion = (g_look != LOOK_CLASSIC) && g_lcfg.flag("LAUNCHER_EFFECTS", true) && (animations != FALSE) && !t_still;
+#else
+    const bool animations = true;
+#endif
+    fx_motion = (g_look != LOOK_CLASSIC) && g_lcfg.flag("LAUNCHER_EFFECTS", true) && animations && !t_still;
     g_restyle = true;
     /* the Soul Container's beat with the glows: the game's sound on, the launcher's switch on, at the game's own
        sound-effect volume times the launcher's heartbeat volume (the game's is read again when the game has closed:
@@ -402,13 +447,21 @@ static std::string upper(const char *text)
 {
     std::wstring w = widen(text);
     if (!w.empty())
+#ifdef _WIN32
         CharUpperBuffW(&w[0], (DWORD)w.size());
+#else
+        for (auto &ch : w) ch = std::towupper(ch);
+#endif
     return narrow(w);
 }
 
 static void open_url(const char *url)
 {
+#ifdef _WIN32
     ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+    if (strncmp(url, "https://", 8) == 0) SDL_OpenURL(url);
+#endif
 }
 
 /******************************************************************************/
@@ -776,6 +829,7 @@ static void apply_style()
 /******************************************************************************/
 /* starting the game */
 
+#ifdef _WIN32
 static bool windows_is_64bit()
 {
     SYSTEM_INFO si;
@@ -793,6 +847,13 @@ static std::wstring game_exe()
     return g_game_dir + L"\\EndlessKeeper.exe";
 }
 
+#else
+static std::wstring game_exe()
+{
+    return g_game_dir + L"/endlesskeeper";
+}
+
+#endif
 static std::string game_arguments()
 {
     std::string args;
@@ -810,6 +871,7 @@ static std::string game_arguments()
 
 static void play()
 {
+#ifdef _WIN32
     if (g_game_process != nullptr)
         return;
     const std::wstring exe = game_exe();
@@ -836,6 +898,17 @@ static void play()
     CloseHandle(pi.hThread);
     g_game_process = pi.hProcess;
     engine_view_note(("Play: started " + narrow(cmd)).c_str());
+#else
+    if (g_game_process) return;
+    engine_view_pause();
+    g_game_process = linux_launcher::play(game_exe(), game_arguments(), g_message);
+    if (!g_game_process)
+    {
+        engine_view_resume();
+        return;
+    }
+    engine_view_note("Play: started endlesskeeper");
+#endif
     SDL_HideWindow(g_window); /* back when the game has closed */
 }
 
@@ -851,13 +924,19 @@ static std::vector<int> installed_version()
     return version_numbers(t_version.empty() ? GAME_VERSION : t_version);
 }
 
+#ifdef _WIN32
+static void launch_worker(std::function<void()> task) { std::thread(std::move(task)).detach(); }
+#else
+using linux_launcher::launch_worker;
+#endif
+
 static void check_updates()
 {
     {
         std::lock_guard<std::mutex> lock(g_mx);
         g_up = UP_CHECKING;
     }
-    std::thread([] {
+    launch_worker([] {
         std::vector<Release> list;
         std::string why;
         const Uint64 asked_at = SDL_GetTicks();
@@ -877,7 +956,7 @@ static void check_updates()
             g_up_why = why;
             g_up = UP_FAILED;
         }
-    }).detach();
+    });
 }
 
 /** "Check for Update": the list is fetched again; when it comes, the update prompt if there is a newer release, else a
@@ -899,7 +978,7 @@ static void start_update(const Release &rel)
         g_up_stage = "Downloading";
         g_up_fraction = 0;
     }
-    std::thread([rel] {
+    launch_worker([rel] {
         std::string why;
         const bool ok = install_release(rel, g_game_dir, g_self_exe, [](const char *stage, float fraction) {
             std::lock_guard<std::mutex> lock(g_mx);
@@ -922,7 +1001,7 @@ static void start_update(const Release &rel)
         std::lock_guard<std::mutex> lock(g_mx);
         g_up_why = why;
         g_up = ok ? UP_RESTART : UP_INSTALL_FAILED;
-    }).detach();
+    });
 }
 
 /* Settings, Game: "Download" beside the creator's set pieces option */
@@ -937,7 +1016,7 @@ static void start_setpieces_download()
         std::lock_guard<std::mutex> lock(g_mx);
         g_sp_status = "Looking for the latest set pieces...";
     }
-    std::thread([] {
+    launch_worker([] {
         std::vector<Release> list;
         std::string why;
         if (!fetch_releases(REPO, list, why))
@@ -977,7 +1056,7 @@ static void start_setpieces_download()
         else
             g_sp_status = "The set pieces could not be downloaded: " + why;
         g_sp_busy = false;
-    }).detach();
+    });
 }
 
 /** A release's notes without what the launcher's font can't show (emoji) or doesn't need (markdown marks). */
@@ -1594,7 +1673,10 @@ static void settings_window(float w, float h)
         static const char *const rows[][2] = {{"--play", "start the game at once, without the launcher's window"},
             {"--game-dir <folder>", "the game's folder, when the launcher isn't in it"},
             {"--no-update-check", "don't look for new releases"}, {"--no-battle", "a plain background: the game doesn't run behind the launcher"},
-            {"--32bit", "start the 32-bit game on 64-bit Windows too"}};
+#ifdef _WIN32
+            {"--32bit", "start the 32-bit game on 64-bit Windows too"}
+#endif
+        };
         for (const auto &r : rows)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, C_GOLD);
@@ -1912,6 +1994,7 @@ static void message_boxes(float w, float h)
             ImGui::Dummy(ImVec2(0, 4 * S));
             if (ImGui::Button(titled("OK").c_str(), ImVec2(bw, 0)))
             {
+#ifdef _WIN32
                 STARTUPINFOW si;
                 PROCESS_INFORMATION pi;
                 memset(&si, 0, sizeof(si));
@@ -1922,6 +2005,11 @@ static void message_boxes(float w, float h)
                     CloseHandle(pi.hThread);
                     CloseHandle(pi.hProcess);
                 }
+#else
+                if (!linux_launcher::spawn({narrow(g_self_exe), "--game-dir", narrow(g_game_dir)}))
+                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Endless Keeper",
+                        "Please reopen ek-launcher to finish the update.", g_window);
+#endif
                 SDL_Event quit;
                 memset(&quit, 0, sizeof(quit));
                 quit.type = SDL_EVENT_QUIT;
@@ -2182,6 +2270,7 @@ static void frame(float w, float h)
 
 static SDL_Texture *load_header()
 {
+#ifdef _WIN32
     const HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(100), (LPCWSTR)RT_RCDATA);
     if (res == nullptr)
         return nullptr;
@@ -2189,6 +2278,10 @@ static SDL_Texture *load_header()
     const void *data = LockResource(mem);
     int comp = 0;
     unsigned char *px = stbi_load_from_memory((const unsigned char *)data, (int)SizeofResource(nullptr, res), &g_header_w, &g_header_h, &comp, 4);
+#else
+    int comp = 0;
+    unsigned char *px = stbi_load((linux_launcher::resources + "/ek-header.png").c_str(), &g_header_w, &g_header_h, &comp, 4);
+#endif
     if (px == nullptr)
         return nullptr;
     SDL_Texture *tex = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, g_header_w, g_header_h);
@@ -2210,10 +2303,11 @@ static SDL_Texture *load_header()
     return tex;
 }
 
-int main(int, char **)
+int main(int argc_in, char **argv_in)
 {
     /* where the game is: beside the launcher, unless told otherwise */
     {
+#ifdef _WIN32
         wchar_t path[MAX_PATH * 2];
         GetModuleFileNameW(nullptr, path, MAX_PATH * 2);
         g_self_exe = path;
@@ -2254,6 +2348,29 @@ int main(int, char **)
     }
     g_cfg.load(g_game_dir + L"\\keeperfx.cfg");
     g_lcfg.load(g_game_dir + L"\\endlesskeeper-launcher.cfg");
+#else
+        std::setlocale(LC_CTYPE, "");
+        if (!linux_launcher::init(g_self_exe, g_game_dir)) return 1;
+        for (int i = 1; i < argc_in; ++i)
+        {
+            std::string arg = argv_in[i];
+            if (arg == "--play") opt_play = true;
+            else if (arg == "--no-update-check") opt_no_update = true;
+            else if (arg == "--no-battle") opt_no_battle = true;
+            else if (arg == "--game-dir" && i + 1 < argc_in) g_game_dir = widen(argv_in[++i]);
+            else linux_launcher::extra.push_back(arg);
+        }
+        if (chdir(narrow(g_game_dir).c_str()) != 0)
+        {
+            perror("Cannot open the game folder");
+            return 1;
+        }
+        g_game_dir = widen(std::filesystem::current_path().string());
+    }
+    start_mark("main");
+    g_cfg.load(g_game_dir + L"/keeperfx.cfg");
+    g_lcfg.load(g_game_dir + L"/endlesskeeper-launcher.cfg");
+#endif
     if (g_lcfg.find("LAUNCHER_LANGUAGE") < 0)
     {
         g_lcfg.set("LAUNCHER_LANGUAGE", system_language()); /* the first start: Windows' language, when there is one */
@@ -2263,6 +2380,7 @@ int main(int, char **)
     start_mark("config and language");
     if (opt_play)
     {
+#ifdef _WIN32
         const std::wstring exe = game_exe();
         std::wstring cmd = L"\"" + exe + L"\"" + widen(game_arguments());
         SetEnvironmentVariableW(L"EK_FROM_LAUNCHER", L"1"); /* (see above: no hand-back) */
@@ -2276,6 +2394,11 @@ int main(int, char **)
             CloseHandle(pi.hProcess);
             return 0;
         }
+#else
+        if (linux_launcher::play(game_exe(), game_arguments(), g_message)) return 0;
+        SDL_Log("%s", g_message.c_str());
+        return 1;
+#endif
     }
     engine_view_set_dir(g_game_dir);
     /* the background's game first: its load is most of the wait for the window, and needs nothing of the launcher's */
@@ -2283,7 +2406,11 @@ int main(int, char **)
     if (!SDL_Init(SDL_INIT_VIDEO))
     {
         engine_view_shutdown();
+#ifdef _WIN32
         MessageBoxA(nullptr, SDL_GetError(), "Endless Keeper", MB_ICONERROR);
+#else
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Endless Keeper", SDL_GetError(), nullptr);
+#endif
         return 1;
     }
     start_mark("SDL");
@@ -2294,11 +2421,23 @@ int main(int, char **)
     if (g_renderer == nullptr)
     {
         engine_view_shutdown();
+#ifdef _WIN32
         MessageBoxA(nullptr, SDL_GetError(), "Endless Keeper", MB_ICONERROR);
+#else
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Endless Keeper", SDL_GetError(), nullptr);
+#endif
         return 1;
     }
     start_mark("window and renderer");
+#ifdef _WIN32
     SDL_SetWindowMinimumSize(g_window, (int)(640 * display_scale), (int)(480 * display_scale));
+#else
+    SDL_Rect bounds;
+    SDL_SetWindowMinimumSize(g_window, 600, 340);
+    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &bounds))
+        SDL_SetWindowSize(g_window, std::min((int)(1180 * display_scale), bounds.w - 12),
+            std::min((int)(720 * display_scale), bounds.h - 52));
+#endif
     SDL_SetRenderVSync(g_renderer, 1);
     SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     IMGUI_CHECKVERSION();
@@ -2306,6 +2445,7 @@ int main(int, char **)
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
     {
+#ifdef _WIN32
         /* a book face for the game's feel: Windows' own fonts (none is shipped) */
         wchar_t win[MAX_PATH];
         GetWindowsDirectoryW(win, MAX_PATH);
@@ -2368,6 +2508,9 @@ int main(int, char **)
            Molten look's notes and settings) */
         g_font_head = face({L"\\Fonts\\palab.ttf", L"\\Fonts\\georgiab.ttf", L"\\Fonts\\segoeuib.ttf", L"\\Fonts\\arialbd.ttf"});
         g_font_body = face({L"\\Fonts\\segoeui.ttf", L"\\Fonts\\arial.ttf"});
+#else
+        linux_launcher::fonts(io.Fonts, g_font_head, g_font_body);
+#endif
     }
     start_mark("fonts");
     ImGui_ImplSDL3_InitForSDLRenderer(g_window, g_renderer);
@@ -2436,14 +2579,22 @@ int main(int, char **)
             if ((e.type == SDL_EVENT_QUIT) || ((e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) && (e.window.windowID == SDL_GetWindowID(g_window))))
                 running = false;
         }
-        if (g_game_process != nullptr)
+        if (g_game_process)
         {
             /* the game is on: the launcher waits, hidden and silent, and comes back when it has closed */
             heart_sound_frame(false, 0);
+#ifdef _WIN32
             if (WaitForSingleObject(g_game_process, 200) == WAIT_OBJECT_0)
             {
                 CloseHandle(g_game_process);
                 g_game_process = nullptr;
+#else
+            int status;
+            SDL_Delay(100);
+            if (linux_launcher::finished(g_game_process, status))
+            {
+                g_game_process = 0;
+#endif
                 engine_view_note("Play: the game has closed; the launcher is back");
                 g_cfg.load(g_cfg.path);
                 apply_look(); /* (the sound-effect volume may have been changed in the game) */
@@ -2568,6 +2719,9 @@ int main(int, char **)
         }
     }
     g_cancel = true;
+#ifndef _WIN32
+    linux_launcher::stop_workers();
+#endif
     heart_sound_shutdown();
     engine_view_shutdown();
     fx_shutdown();

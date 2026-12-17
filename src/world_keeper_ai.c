@@ -4260,8 +4260,8 @@ TbBool world_keeper_ai_may_attack(PlayerNumber plyr_idx, PlayerNumber victim)
     return (ks->stance == KaiS_Assault) && ((ks->target < 0) || (ks->target == victim));
 }
 
-#define KGR_SLEEP_PORTALS 5 /* (a keeper's cap grows while it sleeps too: a portal's worth a day, up to this many portals'
-                               worth over the world's cap; 2026-12-16, it was up to 60) */
+#define KGR_SLEEP_GROWTH 2 /* (a keeper's cap grows by this a day while it sleeps too, up to the Creature Cap; until
+                              2026-12-16 up to 60) */
 void world_keeper_ai_woke(PlayerNumber plyr_idx, long days_alone)
 {
     {
@@ -4280,10 +4280,9 @@ void world_keeper_ai_woke(PlayerNumber plyr_idx, long days_alone)
     dungeon->offmap_money_owned += gold;
     dungeon->total_money_owned += gold;
     {
-        const long per_portal = world_rules_creatures_per_portal();
-        const long top = min((long)world_rules_creature_cap() + KGR_SLEEP_PORTALS * per_portal, (long)WGR_CAP_MAX);
+        const long top = world_rules_creature_cap();
         if ((long)dungeon->max_creatures_attracted < top)
-            dungeon->max_creatures_attracted = (int)min(top, (long)dungeon->max_creatures_attracted + days_alone * per_portal);
+            dungeon->max_creatures_attracted = (int)min(top, (long)dungeon->max_creatures_attracted + days_alone * KGR_SLEEP_GROWTH);
     }
     SYNCLOG("Keeper AI: player %d slept %ld days: %ld gold, room for %d creatures", (int)plyr_idx, days_alone, gold,
         (int)dungeon->max_creatures_attracted);
@@ -4997,7 +4996,7 @@ static void kgr_update(PlayerNumber p, PlayerNumber h, int *all, int *grow)
         g->met_day = (int32_t)today;
         g->grants = 0;
         const struct Dungeon *hd = get_players_num_dungeon(h);
-        const int hcap = dungeon_invalid(hd) ? 0 : min((int)hd->max_creatures_attracted, WGR_CAP_MAX);
+        const int hcap = dungeon_invalid(hd) ? 0 : min((int)hd->max_creatures_attracted, world_rules_creature_cap());
         g->cap = (uint8_t)min(hcap, 255);
         g->cap_wide = (uint16_t)hcap;
         struct Dungeon *d = get_players_num_dungeon(p);

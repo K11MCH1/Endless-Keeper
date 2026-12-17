@@ -304,16 +304,16 @@ static TbBool rr_new(const struct Thing *t)
 }
 
 /** The keeper's creature cap, and the raids' modifier for it (the user, 2026-12-09: +1% a creature the cap allows over
- *  the world's cap with one portal: 10 until 2026-12-16, the world's Game Rules' since, 50). */
+ *  a player's cap with one portal, 10). */
 static int rt_cap(PlayerNumber p)
 {
     struct Dungeon *dungeon = get_players_num_dungeon(p);
-    return dungeon_invalid(dungeon) ? world_rules_creature_cap() : (int)dungeon->max_creatures_attracted;
+    return dungeon_invalid(dungeon) ? world_rules_creature_start() : (int)dungeon->max_creatures_attracted;
 }
 
 static double rt_cap_mod(PlayerNumber p)
 {
-    return 1.0 + 0.01 * (double)max(0, rt_cap(p) - world_rules_creature_cap());
+    return 1.0 + 0.01 * (double)max(0, rt_cap(p) - world_rules_creature_start());
 }
 
 static void rt_raids_server(void)
@@ -1590,6 +1590,89 @@ static struct {
     int early3, on6;
 } rk;
 
+/* siegeretry: lose the morning on day 3, then every landing until night. Day 4 is safe.
+   Day 5 must deliver once, even after reloading the raid extra. Day 6 recovers the same day. */
+enum RtSiegeFault world_ruletest_siege_fault(PlayerNumber p)
+{
+    const struct RtScenario *sc = rt_scen();
+    if ((sc == NULL) || (strcmp(sc->name, "siegeretry") != 0) || (p != rt_human()))
+        return RtSiege_None;
+    const GameTurn now = game.play_gameturn;
+    if ((now >= RT_SK_DAWN(3)) && (now < RT_SK_DAWN(4)))
+    {
+        const GameTurn t = now - RT_SK_DAWN(3);
+        if (t < 200) return RtSiege_Away;
+        if (t < 400) return RtSiege_Read;
+        if (t < 600) return RtSiege_Ground;
+        if (t < 800) return RtSiege_Zero;
+        return RtSiege_Partial;
+    }
+    if ((now >= RT_SK_DAWN(6)) && (now < RT_SK_DAWN(6) + 400))
+        return RtSiege_Partial;
+    return RtSiege_None;
+}
+
+static void rt_siegeretry_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    const GameTurn now = game.play_gameturn;
+    if (now == 200)
+        rt_give(h, "TROLL", 5, 6);
+    if (now == RT_SK_DAWN(2) + 100)
+        rt_check("warned", rt_siege_notice(h), "notice before the missed morning");
+    if ((now == RT_SK_DAWN(4) + 100) || (now == RT_SK_DAWN(5) + 300))
+    {
+        const size_t len = world_raids_extra_save_size();
+        uint8_t *buf = (uint8_t *)malloc(len);
+        TbBool ok = false;
+        if ((len > 0) && (buf != NULL))
+        {
+            world_raids_extra_save(buf);
+            world_raids_extra_reset();
+            ok = world_raids_extra_load(buf, len);
+        }
+        free(buf);
+        rt_check(now < RT_SK_DAWN(5) ? "pending_saved" : "landed_saved", ok, "raid extra %lu bytes", (unsigned long)len);
+    }
+    static int early, carried, retried, avatars, leaders, kinds;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = list->index; (i > 0) && (guard++ <= (long)THINGS_COUNT);)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t))
+            break;
+        i = t->next_of_class;
+        if ((world_raid_hero_target(t) != h) || !rs_new(t))
+            continue;
+        if ((now < RT_SK_DAWN(5) + 50) || ((now >= RT_SK_DAWN(6)) && (now < RT_SK_DAWN(6) + 400)))
+            early++;
+        else if (now < RT_SK_DAWN(6))
+        {
+            carried++;
+            avatars += t->model == get_id(creature_desc, "AVATAR");
+            leaders += t->model == get_id(creature_desc, "TUNNELLER");
+            for (int m = 0; m < 6; m++)
+                if (t->model == get_id(creature_desc, rt_siege_must[m]))
+                    kinds |= 1 << m;
+        }
+        else
+            retried++;
+        world_remove_thing_quietly(t); /* end it immediately so duplicate deliveries are observable */
+    }
+    if (now == RT_SK_DAWN(5) + 800)
+        rt_check("carried_once", (carried == 20) && (avatars == 1) && (leaders == 3) && (kinds == 63) &&
+            (world_siege_dial(h) == 2), "day 5: %d heroes, %d Avatars, %d leaders, kinds %d", carried, avatars, leaders, kinds);
+    if (now >= RT_SK_DAWN(6) + 900)
+    {
+        rt_check("no_partial", early == 0, "%d heroes during failed attempts or safe day", early);
+        rt_check("retry_once", (retried == 20) && (carried == 20), "day 5: %d heroes, day 6: %d", carried, retried);
+        rt_done();
+    }
+}
+
 static void rt_siegeskip_server(void)
 {
     const PlayerNumber h = rt_human();
@@ -2539,11 +2622,12 @@ static void rt_gamerules_server(void)
             "raid chance %d, wild packs %d, seasons %d, the boss countdown %lu, walls %d/%d", world_rules_raid_chance(),
             (int)world_rules_wild_packs(), (int)world_rules_seasons(), (unsigned long)game.world_boss_until,
             (int)world_rules_raid_walls(), (int)world_rules_beetle_walls());
-        /* the creature cap typed on the Creatures tab (2026-12-16): 120, and 7 more a portal after the first */
+        /* the creature cap typed on the Creatures tab (2026-12-16): 120, and 7 more a portal after the first (a player
+           starts at 10: 2026-12-17) */
         rt_check("creature_cap", (world_rules_creature_cap() == 120) && (world_rules_creatures_per_portal() == 7) &&
-            (rt_cap(h) >= 120) && (((rt_cap(h) - 120) % 7) == 0), "the world's creature cap %d, %d a portal; player %d's cap %d"
-            " (want 120, 7: 120 and 7 more for each portal after the first)", world_rules_creature_cap(),
-            world_rules_creatures_per_portal(), (int)h, rt_cap(h));
+            (rt_cap(h) >= 10) && (rt_cap(h) <= 120) && (((rt_cap(h) - 10) % 7 == 0) || (rt_cap(h) == 120)),
+            "the world's creature cap %d, %d a portal; player %d's cap %d (want 120, 7: 10 and 7 more for each portal "
+            "after the first, at most 120)", world_rules_creature_cap(), world_rules_creatures_per_portal(), (int)h, rt_cap(h));
         rt_check("risen_limits", (world_rules_risen_cap(0) == 2) && (world_rules_risen_cap(1) == -1) && (world_rules_risen_cap(2) == 4),
             "Vampires %d, Skeletons %d, Ghosts %d (want 2, -1 no limit, 4)", world_rules_risen_cap(0), world_rules_risen_cap(1),
             world_rules_risen_cap(2));
@@ -2852,7 +2936,7 @@ static void rt_champion_server(void)
     const GameTurn t = game.play_gameturn;
     if (t == RT_CH_MAKE_AT)
     {
-        struct Thing *a = rt_make_one(h, "TROLL", 8, -2, 3);
+        struct Thing *a = rt_make_one(h, "TROLL", 30, -2, 3);
         struct Thing *b = rt_make_one(h, "ORC", 8, 2, 3);
         if (!thing_is_invalid(a))
         {
@@ -2866,7 +2950,7 @@ static void rt_champion_server(void)
             rch.other = b->index;
             rch.other_born = b->creation_turn;
         }
-        SYNCLOG("Rule test: a level-8 Troll and Orc for player %d", (int)h);
+        SYNCLOG("Rule test: a level-30 Troll and level-8 Orc for player %d", (int)h);
     }
     struct Thing *a = thing_get(rch.champ);
     const TbBool a_here = (rch.champ != 0) && thing_is_creature(a) && (a->creation_turn == rch.champ_born);
@@ -2892,6 +2976,7 @@ static void rt_champion_server(void)
             (long)cc->max_health, (long)rch.health_before, world_champion_speed(a, 100), world_champion_armour_percent(a),
             (int)game.world_ch_bonus[h]);
         world_champion_packet_choose(h, b->index); /* (too soon: one change a week) */
+        world_misdeeds_packet_pick(h, a->index, MdPick_Reincarnate);
     }
     if (t == RT_CH_NAME_AT + 40)
     {
@@ -2925,6 +3010,8 @@ static void rt_champion_server(void)
             (dmg == want), "%lu turns after it fell: here %d, unconscious %d, level %d (was %d); another creature deals %ld of 100 "
             "(%ld wanted: the aura)", (unsigned long)(t - rch.fell_at), (int)a_here, a_here ? (int)creature_is_being_unconscious(a) : 0,
             a_here ? (int)cc->exp_level + 1 : 0, rch.level_before + 1, (long)dmg, want);
+        rt_check("mark_wakes", a_here && world_reincarnation_marked(a) && world_reincarnation_enabled(h, a),
+            "Champion keeps its mark through knockout and level loss");
         rch.p2 = t;
     }
     /* the aura (2026-12-12): +2% to its keeper's creatures within 5 slabs; then its captors turn it: its keeper strikes at
@@ -3103,7 +3190,13 @@ static void rt_pastlives_server(void)
     struct Thing *b = thing_get(rpl.b);
     const TbBool b_here = (rpl.b != 0) && thing_is_creature(b) && (b->creation_turn == rpl.b_born);
     if ((t == 105) && a_here)
+    {
+        world_misdeeds_packet_pick((h + 1) % PLAYERS_MAX, a->index, MdPick_Reincarnate);
+        rt_check("owner_only", !world_reincarnation_marked(a), "another keeper cannot mark this Troll");
+        world_misdeeds_packet_pick(h, a->index, MdPick_Reincarnate);
+        rt_check("marked", world_reincarnation_marked(a), "the keeper marks its level 30 Troll");
         rt_pl_onto_pool(a);
+    }
     if ((t == 110) && a_here)
         world_champion_packet_choose(h, a->index); /* (the Troll is its keeper's Champion: it is reborn the Champion) */
     if (t == 130)
@@ -3181,10 +3274,23 @@ static void rt_pastlives_server(void)
                 creature_code_name(rpl.kind), (int)born->index, (int)born->active_state);
         }
     }
+    if ((rpl.born_at != 0) && (t == rpl.born_at + 5) && b_here)
+    {
+        world_misdeeds_packet_pick(h, b->index, MdPick_Reincarnate);
+        make_creature_unconscious(b);
+        creature_control_get_from_thing(b)->conscious_back_turns = 15;
+    }
+    if ((rpl.born_at != 0) && (t == rpl.born_at + 10))
+        rt_check("marked_knockout", b_here && creature_is_being_unconscious(b) && world_reincarnation_marked(b),
+            "ordinary Orc is unconscious with its mark intact");
     if ((rpl.born_at != 0) && (t == rpl.born_at + 60))
     {
         struct Thing *born = thing_get(rpl.born);
         const TbBool here = (rpl.born != 0) && thing_is_creature(born) && (born->model == rpl.kind);
+        if (here)
+            world_misdeeds_packet_pick(h, born->index, MdPick_Reincarnate);
+        rt_check("level_gate", here && !world_reincarnation_marked(born) && !world_reincarnation_enabled(h, born),
+            "reborn creature below level 30 has no mark and cannot be marked");
         rt_check("one_past_life", here && (world_misdeeds_petal_lives(born) == 1), "its petals: %d past lives",
             here ? world_misdeeds_petal_lives(born) : -1);
         rt_check("champion_reborn", here && (game.world_ch_thing[h] == rpl.born), "Champion of player %d: index %d (reborn index %d)",
@@ -3197,6 +3303,8 @@ static void rt_pastlives_server(void)
             here ? (int)((born->movement_flags & TMvF_BeingSacrificed) != 0) : -1);
         if (b_here)
         {
+            rt_check("orc_wakes", !creature_is_being_unconscious(b) && world_reincarnation_marked(b),
+                "ordinary Orc wakes marked and is offered without a second click");
             rt_pl_onto_pool(b);
             rpl.b_at = t;
         }
@@ -3226,6 +3334,20 @@ static void rt_pastlives_server(void)
             (st != CrSt_CreatureSacrifice) && (st != CrSt_CreatureBeingSacrificed), "120 turns after Cancel: the Orc here %d, "
             "sinking %d, state %d, offer %d", (int)b_here, b_here ? (int)((b->movement_flags & TMvF_BeingSacrificed) != 0) : -1,
             (int)st, (int)game.world_pl_thing[h]);
+        if (b_here)
+        {
+            world_misdeeds_packet_pick(h, b->index, MdPick_Reincarnate);
+            const TbBool marked = world_reincarnation_marked(b);
+            world_misdeeds_packet_pick(h, b->index, MdPick_CancelReincarnation);
+            rt_check("cancel_mark", marked && !world_reincarnation_marked(b), "cancel before the drop");
+            rt_pl_onto_pool(b);
+        }
+    }
+    if ((rpl.cancel_at != 0) && (t == rpl.cancel_at + 145))
+    {
+        rt_check("unmarked_sinks", b_here && (game.world_pl_thing[h] == 0) && (b->movement_flags & TMvF_BeingSacrificed),
+            "unmarked level 30 Orc: offer %d, sinking %d", (int)game.world_pl_thing[h],
+            (int)(b_here && (b->movement_flags & TMvF_BeingSacrificed)));
         rt_done();
     }
     if (t > RT_PL_LATE)
@@ -5964,14 +6086,21 @@ static void rt_capcircle_server(void)
     if (!rcc.rules_checked)
     {
         rcc.rules_checked = true;
-        /* the world's numbers (the defaults: no Game Rules given) and the cap with portals */
+        /* the world's numbers (the defaults: no Game Rules given) and the cap with portals (the user, 2026-12-17: start
+           at 10, 2 more a portal after the first, until the cap of 50); with a cap of 999 typed, 999 at most */
         const int c1 = world_rules_creature_cap_with(1), c2 = world_rules_creature_cap_with(2),
-            c10 = world_rules_creature_cap_with(10), c475 = world_rules_creature_cap_with(475),
-            c476 = world_rules_creature_cap_with(476), cbig = world_rules_creature_cap_with(60000);
-        rt_check("cap_rule", (world_rules_creature_cap() == 50) && (world_rules_creatures_per_portal() == 2) && (c1 == 50) &&
-            (c2 == 52) && (c10 == 68) && (c475 == 998) && (c476 == 999) && (cbig == 999), "cap %d, %d a portal; with 1, 2, "
-            "10, 475, 476 and 60,000 portals: %d, %d, %d, %d, %d, %d (50, 52, 68, 998, 999, 999 wanted)",
-            world_rules_creature_cap(), world_rules_creatures_per_portal(), c1, c2, c10, c475, c476, cbig);
+            c10 = world_rules_creature_cap_with(10), c21 = world_rules_creature_cap_with(21),
+            c22 = world_rules_creature_cap_with(22), cbig = world_rules_creature_cap_with(60000);
+        struct WorldGameRules r999;
+        memset(&r999, 0, sizeof(r999));
+        world_game_rules_set_number(&r999, WgrN_CreatureCap, 999);
+        const int m495 = world_rules_creature_cap_with_in(&r999, 495), m496 = world_rules_creature_cap_with_in(&r999, 496),
+            mbig = world_rules_creature_cap_with_in(&r999, 60000);
+        rt_check("cap_rule", (world_rules_creature_cap() == 50) && (world_rules_creatures_per_portal() == 2) && (c1 == 10) &&
+            (c2 == 12) && (c10 == 28) && (c21 == 50) && (c22 == 50) && (cbig == 50) && (m495 == 998) && (m496 == 999) &&
+            (mbig == 999), "cap %d, %d a portal; with 1, 2, 10, 21, 22 and 60,000 portals: %d, %d, %d, %d, %d, %d (10, 12, "
+            "28, 50, 50, 50 wanted); a cap of 999 with 495, 496 and 60,000: %d, %d, %d (998, 999, 999 wanted)",
+            world_rules_creature_cap(), world_rules_creatures_per_portal(), c1, c2, c10, c21, c22, cbig, m495, m496, mbig);
         /* typed numbers kept to their ranges, and through the server's command line (-worldrules) */
         struct WorldGameRules r, back, old;
         memset(&r, 0, sizeof(r));
@@ -6002,8 +6131,20 @@ static void rt_capcircle_server(void)
     {
         rcc.cap_checked = true;
         const int cap = rt_cap(h);
-        rt_check("human_cap", (cap >= 50) && (cap <= 999) && (((cap - 50) % 2) == 0), "player %d's creature cap %d (50, and 2 "
-            "more for each portal after the first, wanted)", (int)h, cap);
+        /* every enemy keeper at most the Creature Cap too (it was 60) */
+        int keepers = 0, over = 0, top = 0;
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+        {
+            const struct Dungeon *kd = get_players_num_dungeon(p);
+            if ((p == h) || !world_player_is_keeper(p) || dungeon_invalid(kd))
+                continue;
+            keepers++;
+            top = max(top, (int)kd->max_creatures_attracted);
+            over += ((int)kd->max_creatures_attracted > world_rules_creature_cap()) ? 1 : 0;
+        }
+        rt_check("human_cap", (cap >= 10) && (cap <= 50) && (((cap - 10) % 2) == 0) && (over == 0), "player %d's creature cap %d "
+            "(10, and 2 more for each portal after the first, at most 50, wanted); %d enemy keepers, %d over the cap (the "
+            "highest %d)", (int)h, cap, keepers, over, top);
     }
     if ((now == RT_RAID_GIVE) && !rcc.given)
     {
@@ -6226,6 +6367,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"migrate", rt_migrate_server, NULL, NULL},
     {"migratenl", rt_migrate_server, NULL, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
+    {"siegeretry", rt_siegeretry_server, NULL, NULL},
     {"siegeskip", rt_siegeskip_server, rt_siegeskip_client, NULL},
     {"siegecamp", rt_siegecamp_server, rt_siegecamp_client, NULL},
     {"siegeroles", rt_siegeroles_server, NULL, NULL},

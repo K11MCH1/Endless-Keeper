@@ -18,6 +18,10 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "front_main.h"
+#include "front_classic.h"
+#include "bflib_vidraw.h"
+#include "custom_sprites.h"
+#include "sprites.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -186,7 +190,7 @@ TbBool front_main_family(int state)
 
 static int fm_page_of(int state)
 {
-    if (!front_main_modern())
+    if (netstate_dedicated() || (!front_main_modern() && (state != FeSt_SP_WORLDS) && (state != FeSt_SP_CREATE)))
         return FmP_None;
     switch (state)
     {
@@ -214,6 +218,8 @@ int front_main_redirect(int from, int nstate)
             return FeSt_MP_MENU;
         if ((nstate == FeSt_ENDLESS_MENU) && (from == FeSt_WORLD_LIST) && (fm_wl_from == FeSt_MP_MENU))
             return FeSt_MP_MENU;
+        if (!netstate_dedicated() && ((nstate == FeSt_ENDLESS_MENU) || (nstate == FeSt_ENDLESS_LOAD)))
+            return FeSt_SP_WORLDS;
         return nstate;
     }
     switch (nstate)
@@ -666,7 +672,7 @@ static void fm_build(struct FmPage *p)
     p->page = fm_page_of(frontend_menu_state);
     memset(&p->title, 0, sizeof(p->title));
     memset(&p->version, 0, sizeof(p->version));
-    const float b = fm_unit();
+    const float b = front_main_modern() ? fm_unit() : fmaxf(0.8f, fm_unit());
     p->u = b * (2.0f / 3.0f);
     switch (p->page)
     {
@@ -1365,6 +1371,86 @@ static void fm_paint_icon(struct UiCanvas *c, int id, float cx, float cy, float 
     }
 }
 
+static int fm_row_parts(const char *s, char part[3][64])
+{
+    int np = 0;
+    while (np < 3)
+    {
+        const size_t n = strcspn(s, "\t");
+        snprintf(part[np], sizeof(part[np]), "%.*s", (int)min(n, sizeof(part[np]) - 1), s);
+        np++;
+        if (s[n] != '\t')
+            break;
+        s += n + 1;
+    }
+    return np;
+}
+
+/* Use the same measured rectangles, focus, selection and enabled states as Modern. */
+static void fm_paint_classic(const struct FmPage *p)
+{
+    const unsigned short flags = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    const float u = p->u;
+    for (int i = 0; i < p->n; i++)
+    {
+        const struct FmEl *e = &p->el[i];
+        const float x = e->r.x0, y = e->r.y0, x1 = e->r.x1, y1 = e->r.y1;
+        const float w = x1 - x, h = y1 - y;
+        const int state = fm_el_state(e);
+        const TbBool hot = (state == UmS_Hot) || (state == UmS_Down);
+        switch (e->kind)
+        {
+        case FmK_Heading:
+        {
+            const float pad = fmaxf(0.0f, (w - h * 10.0f) * 0.5f);
+            cgf_button(x + pad, y, x1 - pad, y1, state, e->px, e->text);
+            break;
+        }
+        case FmK_List:
+            cgf_box(x, y, x1, y1, u);
+            break;
+        case FmK_Row:
+        {
+            const TbBool selected = (e->style & 1) != 0, bad = (e->style & 2) != 0;
+            const float pad = 9.0f * u, width = w - 2.0f * pad;
+            if (selected || hot)
+                cgf_well(x, y, x1, y1, selected, u);
+            cgf_text(bad ? 3 : selected || hot ? 2 : 1, x + pad, y, width, h * 0.52f, 0, e->px * 1.25f, e->text);
+            char part[3][64];
+            const int n = fm_row_parts(e->text2, part);
+            const float col = (n == 1) ? width : width / 3.0f;
+            for (int k = 0; k < n; k++)
+                cgf_text(bad ? 3 : 1, x + pad + (float)k * col, y + h * 0.52f, col, h * 0.44f, k, e->px * 1.06f, part[k]);
+            break;
+        }
+        case FmK_Arrow:
+        {
+            const int sprite = e->style ? GFS_scrollbar_btmarrow_std : GFS_scrollbar_toparrow_std;
+            LbSpriteDrawScaled((int)x, (int)(y + h * 0.2f), get_frontend_sprite(sprite + hot), (int)w, (int)(h * 0.6f));
+            break;
+        }
+        case FmK_Button:
+            cgf_button(x, y, x1, y1, state, h * 0.68f, e->text);
+            break;
+        case FmK_Input:
+            cgf_input(x, y, x1, y1, state, e->text, e->text2, fm_el_typing(e) ? max(0, input_field_pos) : -1);
+            break;
+        case FmK_Label:
+        case FmK_Note:
+            if (e->text2 != NULL)
+            {
+                cgf_text(2, x, y, w, h * 0.5f, 1, h * 0.49f, e->text);
+                cgf_text(1, x, y + h * 0.5f, w, h * 0.5f, 1, h * 0.45f, e->text2);
+            }
+            else
+                cgf_text(2, x, y, w, h, 1, e->px * 1.25f, e->text);
+            break;
+        }
+    }
+    RendererSetDrawFlags(flags);
+}
+
 static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const struct FmEl *e, float ox, float oy)
 {
     const float x0 = e->r.x0 - ox, y0 = e->r.y0 - oy, x1 = e->r.x1 - ox, y1 = e->r.y1 - oy;
@@ -1435,17 +1521,7 @@ static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const stru
             /* the second line, "<left>\t<middle>\t<right>" (the day, the seed, when it was saved: the user, 2026-12-08,
                "move the Date and time to the far right and the Seed to the middle of the row"), one size for all three */
             char part[3][64];
-            int np = 0;
-            const char *s = e->text2;
-            while (np < 3)
-            {
-                const size_t n = strcspn(s, "\t");
-                snprintf(part[np], sizeof(part[np]), "%.*s", (int)min(n, sizeof(part[np]) - 1), s);
-                np++;
-                if (s[n] != '\t')
-                    break;
-                s += n + 1;
-            }
+            const int np = fm_row_parts(e->text2, part);
             const float lw = x1 - x0 - 2.0f * pad, ly = y0 + h * 0.5f, lh = h * 0.42f;
             const UiColour dc = bad ? UIC(190, 110, 90, 255) : UM_DIM;
             if (np == 1)
@@ -1887,7 +1963,10 @@ void front_main_draw(void)
         const struct FmPage *p = fm_page();
         if (page == FmP_Main)
             fm_paint_title(p);
-        fm_paint(p);
+        if (front_main_modern())
+            fm_paint(p);
+        else
+            fm_paint_classic(p);
     }
     memset(fm_st, 0, sizeof(fm_st));
     fm_changed();

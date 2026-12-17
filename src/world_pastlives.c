@@ -4,10 +4,8 @@
 /** @file world_pastlives.c
  *     Endless Keeper: Past Lives' panel and petals (2026-12-12), the keeper's machine.
  * @par Comment:
- *     The user: "Player drops the Level 30 creature in the Temple and a panel opens up with a header 'Reincarnate or
- *     Sacrifice'. This panel shows what the creature will be reincarnated into ... a 'Reroll' button with the price next
- *     to it ... a drop down button to pick and choose which Creature Spell ... which Vice ... 'Reincarnate' which is
- *     greyed out ... a 'Sacrifice' button". The world's machine holds the creature and keeps the offer in the game state
+ *     Query marks creatures from level 30. The wings show that the Temple will offer Reincarnate or Sacrifice.
+ *     The world's machine holds the creature and keeps the offer in the game state
  *     (world_misdeeds.c, game.world_pl_*); this draws it for the keeper whose creature waits and sends its clicks as
  *     Misdeeds picks of 100 and more. On its 4th and last life the panel warns and offers Cancel and Sacrifice.
  *     The petals: "Each Past life, the creature receives an elongated petal on his health sprite" - the user's drawings
@@ -27,6 +25,9 @@
 #include "bflib_mouse.h"
 #include "bflib_datetm.h"
 #include "bflib_sprite.h"
+#include "bflib_video.h"
+#include "bflib_vidraw.h"
+#include "kfx/renderer/RendererManager.h"
 #include "kjm_input.h"
 #include "game_legacy.h"
 #include "player_data.h"
@@ -72,6 +73,29 @@ static struct TbSprite pl_petal[8][PL_LIVES_MAX][8];
 static unsigned char pl_petal_tried[8][PL_LIVES_MAX][8];
 
 /******************************************************************************/
+/* 32 frames, 100 ms each at normal speed. Follow the simulation through pause and fast forward. */
+void world_pastlives_wings(int x, int bottom, int height)
+{
+    static struct TbSprite wings[32], glow[32];
+    static TbBool tried;
+    if (!tried)
+    {
+        tried = true;
+        if (!world_png_animation("ui_icons/HUD/angel_wings.png", 8, 4, wings, glow))
+            WARNLOG("Past Lives: could not load ui_icons/HUD/angel_wings.png");
+    }
+    const int frame = (game.play_gameturn / 2) % 32;
+    if ((height <= 0) || (wings[frame].Data == NULL))
+        return;
+    const int width = max(1, (height * 21 + 8) / 17);
+    const unsigned short flags = RendererGetDrawFlags();
+    RendererSetDrawFlags(Lb_SPRITE_TRANSPAR4);
+    LbSpriteDrawScaled(x - width / 2, bottom - height, &glow[frame], width, height);
+    RendererSetDrawFlags(0);
+    LbSpriteDrawScaled(x - width / 2, bottom - height, &wings[frame], width, height);
+    RendererSetDrawFlags(flags);
+}
+
 /* The petals */
 
 const struct TbSprite *world_pastlives_flower(const struct Thing *thing, int colour)

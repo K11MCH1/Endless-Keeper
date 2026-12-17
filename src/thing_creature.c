@@ -5082,6 +5082,8 @@ void change_creature_owner(struct Thing *creatng, PlayerNumber nowner)
         remove_events_thing_is_attached_to(creatng);
     }
     // Add the creature to new owner
+    if (world_mode_active() && (creatng->owner != nowner))
+        creature_control_get_from_thing(creatng)->creature_control_flags &= ~CCFlg_Reincarnate;
     creatng->owner = nowner;
     set_first_creature(creatng);
     set_start_state(creatng);
@@ -6625,6 +6627,8 @@ void transfer_creature_data_and_gold(struct Thing *oldtng, struct Thing *newtng)
     }
     /* endless worlds: its Misdeeds record (vices, Past Lives, given name, a Champion's title) and its worn Keepsakes go
        with it (audit 2026-12-16 RUL-2) */
+    if (world_mode_active() && (oldtng->owner == newtng->owner))
+        newcctrl->creature_control_flags |= oldcctrl->creature_control_flags & CCFlg_Reincarnate;
     world_misdeeds_move(oldtng, newtng);
     world_keepsake_move(oldtng, newtng);
     return;

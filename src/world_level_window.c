@@ -98,6 +98,7 @@
 #include "config_magic.h"
 #include "world_keepsake.h"
 #include "world_inventory.h"
+#include "world_touch.h"
 #include "post_inc.h"
 
 /* The window in design units (2026-11-25, the user: "Please do the same to the Library panel": the Keeper panel's
@@ -1191,7 +1192,8 @@ void world_level_book_draw(void)
             return;
         }
         /* where a click finds it: about the gem's width (it bobs and turns: a little more) */
-        const int half = max(10, (int)(slab_px * LG_TOP_SLABS * 0.5 * (0.3 + 0.7 * ease)));
+        const int min_half = world_touch_enabled() ? max(20, MyScreenHeight / 22) : 10;
+        const int half = max(min_half, (int)(slab_px * LG_TOP_SLABS * 0.5 * (0.3 + 0.7 * ease)));
         lb_x1 = gx - half;
         lb_x2 = gx + half;
         lb_y1 = gy - half;
@@ -1271,6 +1273,15 @@ TbBool world_level_window_inputs(void)
     {
         lb_pressed = false;
         return false;
+    }
+    /* Android emits the click on finger-up. Take it while the moving gem is
+       still under the tap, including when both edges arrive in one frame. */
+    if (lb_mode == 2 && left_button_clicked && world_touch_enabled())
+    {
+        left_button_clicked = left_button_held = left_button_released = 0;
+        lb_pressed = false;
+        world_inventory_show();
+        return true;
     }
     if (left_button_clicked)
     {

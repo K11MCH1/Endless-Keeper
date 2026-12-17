@@ -1430,24 +1430,22 @@ static void kpc_background(struct GuiMenu *gmnu);
 /* The "?" by Migrate Dungeon (the user, 2026-12-16: "Hovering over it will make a small screen appear above it
    explaining the requirements to Migrate"): what world_migrate.c asks of a new home (wm_start: the floor, the rooms
    near, a way there) and the carry's four Imps, and how. */
-#define KP_MIG_TEXTS 6
-#define KP_MIG_LINE 160
-static const char *const kp_mig_head = "Migrate Dungeon";
-
-static int kp_mig_texts(char out[KP_MIG_TEXTS][KP_MIG_LINE])
+static void kp_mig_texts(struct WorldHelpCard *card)
 {
+    card->title = "Migrate Dungeon";
+    char (*out)[WorldHelpLength] = card->lines;
+    const size_t size = sizeof(card->lines[0]);
     /* (wm_home_fits, wm_home_lacks, wm_passable; the carry waits for free Imps, so they are no condition; after the move
        the rooms nearer the new home are its own: wm_room_far, 2026-12-16) */
-    snprintf(out[0], KP_MIG_LINE, "Moves your Soul Container to a new home. The new home needs:");
-    snprintf(out[1], KP_MIG_LINE, "- %d by %d slabs of your own claimed floor, with no room on it.", WORLD_MIGRATE_ROOM_SIZE,
+    snprintf(out[0], size, "Moves your Soul Container to a new home. The new home needs:");
+    snprintf(out[1], size, "- %d by %d slabs of your own claimed floor, with no room on it.", WORLD_MIGRATE_ROOM_SIZE,
         WORLD_MIGRATE_ROOM_SIZE);
-    snprintf(out[2], KP_MIG_LINE, "- A Portal of yours within %d slabs of it: your main Portal from then on.", WORLD_MIGRATE_NEED_REACH);
-    snprintf(out[3], KP_MIG_LINE, "- A way there over open floor: no rock, earth, gold, walls or lava, and no doors but your own.");
-    snprintf(out[4], KP_MIG_LINE, "After the move your creatures use only the rooms nearer the new home than the old one, within "
+    snprintf(out[2], size, "- A Portal of yours within %d slabs of it: your main Portal from then on.", WORLD_MIGRATE_NEED_REACH);
+    snprintf(out[3], size, "- A way there over open floor: no rock, earth, gold, walls or lava, and no doors but your own.");
+    snprintf(out[4], size, "After the move your creatures use only the rooms nearer the new home than the old one, within "
         "%d slabs of it. Until it has a Lair, they wait by the Heart.", WORLD_MIGRATE_ROOM_REACH);
-    snprintf(out[5], KP_MIG_LINE, "Four of your Imps carry it there. Press Migrate Dungeon, then click where the new home's middle "
+    snprintf(out[5], size, "Four of your Imps carry it there. Press Migrate Dungeon, then click where the new home's middle "
         "goes; a right click calls it off.");
-    return KP_MIG_TEXTS;
 }
 
 static struct UmHost kp_tip_host;
@@ -1458,25 +1456,31 @@ static void kp_mig_tip(void)
     const struct KpRect q = kp_rect(KpB_MigHelp);
     if ((q.w <= 0.0f) || !kp_hot(KpB_MigHelp))
         return;
-    char texts[KP_MIG_TEXTS][KP_MIG_LINE];
-    const int nt = kp_mig_texts(texts);
+    struct WorldHelpCard card;
+    kp_mig_texts(&card);
     const float u = kp_lay.u;
+    world_window_help_tip(&card, u, kp_lay.px + (q.x + q.w * 0.5f) * u, kp_lay.py + q.y * u, kp_lay.py + (q.y + q.h) * u);
+}
+
+void world_window_help_tip(const struct WorldHelpCard *card, float u, float icx, float itop, float bottom)
+{
+    const int nt = WorldHelpLines;
     const TbBool flat = um_host_flat();
     const struct UmStyle stv = {u, flat};
     const float pad = 16.0f * u, hpx = 19.0f * u, bpx = 14.0f * u, row = 20.0f * u, gap = 6.0f * u;
     const float tw = min(440.0f * u, (float)MyScreenWidth - 8.0f), iw = tw - 2.0f * pad;
-    int nl[KP_MIG_TEXTS], lines = 0;
+    int nl[WorldHelpLines], lines = 0;
     for (int i = 0; i < nt; i++)
     {
-        nl[i] = max(1, kp_wrap(NULL, UiF_Body, bpx, 0.0f, 0.0f, iw, row, UM_TEXT, false, texts[i]));
+        nl[i] = max(1, kp_wrap(NULL, UiF_Body, bpx, 0.0f, 0.0f, iw, row, UM_TEXT, false, card->lines[i]));
         lines += nl[i];
     }
     const float th = pad + 26.0f * u + 8.0f * u + (float)lines * row + gap * 2.0f + pad;
     const int m = (int)(um_window_margin(&stv) * 0.5f);
     kp_tip_host.name = "panel_tip";
-    kp_tip_host.slot = UmSl_LibraryTip; /* (over the window: the Profile has no other tip) */
+    kp_tip_host.slot = world_creature_window_open() ? UmSl_Tooltip : UmSl_LibraryTip;
     char key[64];
-    snprintf(key, sizeof(key), "mig %.4f %d %.1f", (double)u, (int)flat, (double)tw);
+    snprintf(key, sizeof(key), "%s %.4f %d %.1f", card->title, (double)u, (int)flat, (double)tw);
     if (um_host_begin(&kp_tip_host, (int)(tw + 0.5f) + 2 * m, (int)(th + 0.5f) + 2 * m, key))
     {
         const unsigned long t0 = (unsigned long)LbTimerClock();
@@ -1494,7 +1498,7 @@ static void kp_mig_tip(void)
             ui_stroke_rrect(c, x0, y0, x1, y1, r, 1.0f, UIC(222, 178, 88, 110));
         }
         float ty = y0 + pad;
-        ui_text_box(c, UiF_Head, hpx, x0 + pad, ty, iw, 26.0f * u, 0, UM_GOLD_HI, 0.0f, !flat, kp_mig_head);
+        ui_text_box(c, UiF_Head, hpx, x0 + pad, ty, iw, 26.0f * u, 0, UM_GOLD_HI, 0.0f, !flat, card->title);
         ty += 26.0f * u + 8.0f * u;
         for (int i = 0; i < nt; i++)
         {
@@ -1502,17 +1506,16 @@ static void kp_mig_tip(void)
             if ((i == 1) || (i == 4))
                 ty += gap;
             const UiColour col = ((i == 0) || (i >= 4)) ? UM_GOLD : UM_TEXT;
-            kp_wrap(c, UiF_Body, bpx, x0 + pad, ty, iw, row, col, !flat, texts[i]);
+            kp_wrap(c, UiF_Body, bpx, x0 + pad, ty, iw, row, col, !flat, card->lines[i]);
             ty += (float)nl[i] * row;
         }
         um_host_painted(&kp_tip_host, t0);
     }
     /* above the "?", its middle over the icon's, kept on the screen */
-    const float icx = (float)kp_lay.px + (q.x + q.w * 0.5f) * u, itop = (float)kp_lay.py + q.y * u;
     int x = (int)(icx - tw * 0.5f), y = (int)(itop - th - 10.0f * u);
     x = max(4, min(x, (int)MyScreenWidth - 4 - (int)tw));
     if (y < 4)
-        y = (int)((float)kp_lay.py + (q.y + q.h) * u + 10.0f * u);
+        y = (int)(bottom + 10.0f * u);
     um_host_show(&kp_tip_host, x - m, y - m);
 }
 
@@ -2221,22 +2224,27 @@ static void kpc_mig_help_draw(struct GuiButton *gbtn)
     if ((kp_tab != KpT_Profile) || (kp_view != PLAYER_NONE))
         return;
     const TbBool hot = ((gbtn->flags & LbBtnF_MouseOver) != 0) || (kp_hover_test == KpB_MigHelp);
+    struct WorldHelpCard card;
+    kp_mig_texts(&card);
+    world_window_classic_help(gbtn, kpc_upp, hot, &card);
+}
+
+void world_window_classic_help(struct GuiButton *gbtn, int upp, TbBool hot, const struct WorldHelpCard *card)
+{
     const int ps = simple_gui_panel_sprite_height_units_per_px(gbtn, GPS_message_rpanel_msg_questn_act, 100);
     draw_gui_panel_sprite_left(gbtn->scr_pos_x, gbtn->scr_pos_y, ps, hot ? GPS_message_rpanel_msg_questn_act :
         GPS_message_rpanel_msg_questn_std);
     if (!hot)
         return;
-    const int upp = kpc_upp;
 #define U(v) ((v) * upp / 16)
-    char texts[KP_MIG_TEXTS][KP_MIG_LINE];
-    const int nt = kp_mig_texts(texts);
+    const int nt = WorldHelpLines;
     const int cap = max(U(8), world_window_plain_cap()), row = cap + U(5), pad = U(9), w = U(300), head = U(13);
     char lines[24][WORLD_WINDOW_LINE];
-    int first[KP_MIG_TEXTS + 1], nl = 0;
+    int first[WorldHelpLines + 1], nl = 0;
     for (int i = 0; i < nt; i++)
     {
         first[i] = nl;
-        nl += world_window_plain_wrap(texts[i], cap, w - 2 * pad, &lines[nl], 24 - nl);
+        nl += world_window_plain_wrap(card->lines[i], cap, w - 2 * pad, &lines[nl], 24 - nl);
     }
     first[nt] = nl;
     const int h = pad + head + U(8) + nl * row + 2 * U(4) + pad;
@@ -2246,7 +2254,7 @@ static void kpc_mig_help_draw(struct GuiButton *gbtn)
     if (y < 2)
         y = gbtn->scr_pos_y + gbtn->height + U(6);
     kpc_well(x, y, w, h);
-    world_window_display(x + pad, y + pad, w - 2 * pad, head, 0, kp_mig_head);
+    world_window_display(x + pad, y + pad, w - 2 * pad, head, 0, card->title);
     int ty = y + pad + head + U(8);
     for (int i = 0; i < nt; i++)
     {

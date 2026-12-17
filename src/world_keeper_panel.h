@@ -24,6 +24,15 @@ extern "C" {
 
 struct Thing;
 struct UiCanvas;
+struct GuiButton;
+/** The round help sign and its hover card, shared by Profile and Query. */
+enum { WorldHelpLines = 6, WorldHelpLength = 160 };
+struct WorldHelpCard {
+    const char *title;
+    char lines[WorldHelpLines][WorldHelpLength];
+};
+void world_window_help_tip(const struct WorldHelpCard *card, float u, float cx, float top, float bottom);
+void world_window_classic_help(struct GuiButton *gbtn, int upp, TbBool hot, const struct WorldHelpCard *card);
 extern struct GuiMenu world_keeper_panel_menu;
 
 /** A gear slot as the Profile's (the Champion's) has it - a diamond: gold rim, dark well - centred on (cx, cy), r its half

@@ -144,8 +144,10 @@ long world_misdeeds_entrance_wait(PlayerNumber plyr_idx, long wait);
 /** Alumni: a keeper's Portal Level (1 + renown / 5), its renown toward the next (have of need), and the level its
  *  newcomers arrive at (never within 5 of its best creature's). */
 void world_misdeeds_portal_level(PlayerNumber plyr_idx, int *level, int *have, int *need, int *arrive);
-/** Past Lives' panel (2026-12-12): a keeper's level 30 creature on its own Temple's pool waits there for the keeper's
- *  answer (true: hold it). */
+enum { MdPick_Reincarnate = 151, MdPick_CancelReincarnation = 152 };
+TbBool world_reincarnation_marked(const struct Thing *thing);
+TbBool world_reincarnation_enabled(PlayerNumber p, const struct Thing *thing);
+/** Only a marked creature waits for an answer on its keeper's Temple pool. */
 TbBool world_misdeeds_temple_hold(struct Thing *thing);
 /** At the end of its sinking: 0 the Temple takes it as ever, 1 it was reborn as another kind (gone), 2 the keeper
  *  cancelled: thrown back out. */
@@ -207,6 +209,8 @@ TbBool world_misdeeds_rap_page_shown(void);
 void world_misdeeds_window_draw(int x, int y, int w, int h, int upp);
 /** The creature window's tabs (2026-12-15): tabbed, the sheet draws no "RAP SHEET" heading of its own (the tab is it). */
 void world_misdeeds_window_tabbed(TbBool tabbed);
+enum MdHelp { MdHelp_Regimen, MdHelp_Contracts, MdHelp_Vices, MdHelp_Count };
+int world_misdeeds_help_y(enum MdHelp topic);
 /** The Attunement tab is shown instead of the sheet: the sheet's buttons hide (as before the sheet is drawn). */
 void world_misdeeds_window_hide(int upp);
 /** The bar the window's sheet scrolls with, where it is higher than its room (and the mouse wheel). */

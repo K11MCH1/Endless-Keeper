@@ -27,6 +27,9 @@ extern "C" {
 
 struct Thing;
 
+enum RtSiegeFault { RtSiege_None, RtSiege_Away, RtSiege_Read, RtSiege_Ground, RtSiege_Zero, RtSiege_Partial };
+enum RtSiegeFault world_ruletest_siege_fault(PlayerNumber p);
+
 /** Is a rule test running on this machine (KFX_RULETEST)? */
 TbBool world_ruletest_on(void);
 /** The machine that plays the world, each world turn (world_process_turn, after the world's systems). */

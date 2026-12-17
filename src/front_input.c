@@ -102,6 +102,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_champion.h"
 #include "world_pastlives.h"
 #include "world_inventory.h"
+#include "world_touch.h"
 #include "world_side_panel.h"
 #include "world_classic_panel.h"
 #include "world_level_window.h"
@@ -2230,6 +2231,16 @@ static void get_packet_control_mouse_clicks(void)
 
     struct PlayerInfo* player = get_my_player();
     struct Packet* pckt = get_local_packet();
+    /* Route a touch on a creature through the same packet as a right-click. Keep
+       the left release out of the packet even when the creature cannot be slapped. */
+    if (world_touch_slap_active() && left_button_released && !(pckt->control_flags & PCtr_Gui) &&
+        get_local_user_state_prediction()->work_state == PSt_CtrlDungeon && power_hand_is_empty(player) &&
+        !local_cursor_is_locked() && local_state.local_thing_under_hand > 0 &&
+        thing_is_creature(thing_get(local_state.local_thing_under_hand)))
+    {
+        left_button_clicked = left_button_held = left_button_released = 0;
+        right_button_released = true;
+    }
     set_packet_action_for_thing_under_hand(pckt);
 
     if ( left_button_held )
@@ -3388,6 +3399,8 @@ static short get_inputs(void)
         }
         if (!inp_handled)
             inp_handled = world_reaper_inputs(); /* endless worlds: the Reaper's icon and his placing */
+        if (!inp_handled)
+            inp_handled = world_touch_slap_inputs();
         if (!inp_handled)
             inp_handled = world_level_window_inputs(); /* endless worlds: a click on the Library's spellbook */
         if (!inp_handled)

@@ -39,6 +39,8 @@
 #include "world_creature_window.h"
 #include "bflib_basics.h"
 #include "bflib_guibtns.h"
+#include "bflib_mouse.h"
+#include "bflib_planar.h"
 #include "bflib_sprite.h"
 #include "bflib_sprfnt.h"
 #include "bflib_video.h"
@@ -70,6 +72,7 @@
 #include "world_keepsake.h"
 #include "world_inventory.h"
 #include "world_keeper_panel.h"
+#include "world_side_panel.h"
 #include "ui_front.h"
 #include "config_keeperfx.h"
 #include "ui_paint.h"
@@ -701,7 +704,8 @@ static void cwc_background(struct GuiMenu *gmnu)
 
 long anger_get_creature_highest_anger_type_and_byte_percentage(struct Thing *creatng, int32_t *out_angr_typ, int32_t *out_angr_prct);
 
-#define CWM_W 960.0f
+#define CWM_HELP_W 68.0f
+#define CWM_W (960.0f + CWM_HELP_W)
 #define CWM_H 668.0f
 #define CWM_E 28.0f                     /* the inner margin */
 #define CWM_TOP 70.0f                   /* the rule under the title */
@@ -725,7 +729,7 @@ long anger_get_creature_highest_anger_type_and_byte_percentage(struct Thing *cre
 /* the buttons of the table, by their place in it */
 enum CwmButton { CwmB_Ground = 0, CwmB_Mood, CwmB_Level, CwmB_Name, CwmB_Pencil, CwmB_Ability0, CwmB_Stat0 = CwmB_Ability0 + 10,
     CwmB_Sheet0 = CwmB_Stat0 + 20, CwmB_Close = CwmB_Sheet0 + 11, CwmB_Tab0, CwmB_Tab1, CwmB_Gem0,
-    CwmB_Count = CwmB_Gem0 + WKS_WORN_SLOTS };
+    CwmB_Reincarnate = CwmB_Gem0 + WKS_WORN_SLOTS, CwmB_ReincarnateHelp, CwmB_Count };
 enum CwmTab { CwmT_Sheet = 0, CwmT_Attunement };
 
 static struct {
@@ -811,7 +815,11 @@ static struct CwmRect cwm_rect(int b)
         r = (struct CwmRect){CWM_MID_X + (float)(k % 2) * 126.0f, CWM_TOP + 18.0f + (float)(k / 2) * 50.0f, 118.0f, 44.0f};
     }
     else if (b == CwmB_Close)
-        r = (struct CwmRect){(CWM_W - 200.0f) * 0.5f, CWM_H - CWM_FOOT + 16.0f, 200.0f, 46.0f};
+        r = (struct CwmRect){CWM_W - CWM_E - 200.0f, CWM_H - CWM_FOOT + 16.0f, 200.0f, 46.0f};
+    else if (b == CwmB_Reincarnate)
+        r = (struct CwmRect){CWM_E, CWM_H - CWM_FOOT + 16.0f, 256.0f, 46.0f};
+    else if (b == CwmB_ReincarnateHelp)
+        r = (struct CwmRect){CWM_E + 270.0f, CWM_H - CWM_FOOT + 19.0f, 40.0f, 40.0f};
     else if ((b == CwmB_Tab0) || (b == CwmB_Tab1))
     {
         const float tw = (CWM_RIGHT_W - 8.0f) * 0.5f;
@@ -864,7 +872,7 @@ static void cwm_place(struct GuiMenu *gmnu)
         if ((b >= CwmB_Sheet0) && (b < CwmB_Close))
             continue; /* (the Rap Sheet's: the sheet places them) */
         struct CwmRect r = cwm_rect(b);
-        if ((b >= CwmB_Gem0) && (cwm_tab != CwmT_Attunement))
+        if ((b >= CwmB_Gem0) && (b < CwmB_Reincarnate) && (cwm_tab != CwmT_Attunement))
             r.w = r.h = 0.0f; /* (Attunement's slots: on its tab only) */
         gbtn->scr_pos_x = cwm.px + (int)(r.x * cwm.u + 0.5f);
         gbtn->scr_pos_y = cwm.py + (int)(r.y * cwm.u + 0.5f);
@@ -873,6 +881,107 @@ static void cwm_place(struct GuiMenu *gmnu)
         gbtn->width = (r.w > 0.0f) ? max(1, (int)(r.w * cwm.u + 0.5f)) : 0;
         gbtn->height = (r.h > 0.0f) ? max(1, (int)(r.h * cwm.u + 0.5f)) : 0;
     }
+}
+
+static const struct WorldHelpCard cwm_sheet_cards[MdHelp_Count] = {
+    [MdHelp_Regimen] = {"Regimen", {
+        "Click Regimen to choose a focus for the Training Room.",
+        "Brawn builds strength. Guard builds defence.",
+        "Aim improves dexterity. Grit improves health.",
+        "Choose None to stop specialising and keep past gains.",
+        "Each level gained in the Training Room adds 3% to the chosen stat and takes 1% from each of the other three.",
+        "Only 15 levels of specialisation count at a time."
+    }},
+    [MdHelp_Contracts] = {"Contracts", {
+        "A contract decides how you pay this creature.",
+        "Gold pays its usual wage. Plunder pays per kill.",
+        "Bed and Board costs twice the food and extra lair space.",
+        "Glory costs no gold, but a day without a kill brings rage.",
+        "Rename a creature to negotiate every 10 levels.",
+        "While renegotiating, click its contract to cycle through the options before it levels up again."
+    }},
+    [MdHelp_Vices] = {"Virtues and Vices", {
+        "From level 10, fleeing, sleeping through raids or sparing enemies can give a creature a harmful Virtue.",
+        "To cure one, put the creature in your Torture Chamber and cast a spell on it while it is on the rack.",
+        "Each spell cures one Virtue. Let the creature rest afterwards.",
+        "Vices reward misdeeds. Choose a bonus when offered at levels 10, 25, 50, 75 and 100.",
+        "Repeat the deed to raise its rank. The bar shows progress.",
+        "Mark two Vices and put the creature on the rack to replace both with a Sin. You can do this once."
+    }}
+};
+
+/* The sheet measures several layouts before drawing. Use only its final visible rows. */
+static struct CwmRect cwm_sheet_help(int topic)
+{
+    if (cwm_tab == CwmT_Sheet)
+    {
+        const int cy = world_misdeeds_help_y((enum MdHelp)topic);
+        if (cy > 0)
+        {
+            const float y = (cy - cwm.py) / cwm.u - 20.0f;
+            return (struct CwmRect){CWM_W - CWM_E - 40.0f, max(CWM_PAGE_Y, min(y, CWM_PAGE_Y + CWM_PAGE_H - 40.0f)), 40.0f, 40.0f};
+        }
+    }
+    return (struct CwmRect){0};
+}
+
+static int cwm_sheet_hover(void)
+{
+    if ((cwm_tab == CwmT_Sheet) && !world_inventory_modal() && !cwm_dragging)
+    {
+        const float x = (GetMouseX() - cwm.px) / cwm.u, y = (GetMouseY() - cwm.py) / cwm.u;
+        for (int i = 0; i < MdHelp_Count; i++)
+        {
+            const struct CwmRect q = cwm_sheet_help(i);
+            if ((x >= q.x) && (x < q.x + q.w) && (y >= q.y) && (y < q.y + q.h))
+                return i;
+        }
+    }
+    return -1;
+}
+
+void world_creature_help_mouse_test(int topic)
+{
+    if (!world_creature_window_open() || !cwm_modern() || (topic < 0) || (topic >= MdHelp_Count))
+        return;
+    const struct CwmRect q = cwm_sheet_help(topic);
+    if (q.w > 0)
+        LbMouseSetPositionInitial((int)(cwm.px + (q.x + q.w / 2) * cwm.u) / max(1, pixel_size),
+            (int)(cwm.py + (q.y + q.h / 2) * cwm.u) / max(1, pixel_size));
+}
+
+static const struct WorldHelpCard cw_rebirth_card = {
+    "Reincarnation", {
+        "Mark one of your level 30 or higher creatures for a new life.",
+        "Select Reincarnate. Angel wings appear above its health flower.",
+        "Drop the marked creature into the pool in your Temple.",
+        "Choose its new form, spell and vice, then confirm Reincarnate.",
+        "To remove the mark before the drop, select Cancel Reincarnation.",
+        "An unmarked creature is sacrificed without a prompt."
+    }
+};
+
+static const char *cw_rebirth_label(const struct Thing *thing)
+{
+    return world_reincarnation_marked(thing) ? "Cancel Reincarnation" : "Reincarnate";
+}
+
+static void cw_rebirth_click(struct GuiButton *gbtn)
+{
+    (void)gbtn;
+    const struct Thing *thing = cw_thing();
+    if (world_inventory_modal() || !world_reincarnation_enabled(my_player_number, thing))
+        return;
+    const int pick = world_reincarnation_marked(thing) ? MdPick_CancelReincarnation : MdPick_Reincarnate;
+    set_players_packet_action(get_my_player(), PckA_WorldMisdeedPick, thing->index, pick, 0, 0);
+}
+
+static void cw_rebirth_maintain(struct GuiButton *gbtn)
+{
+    if (world_reincarnation_enabled(my_player_number, cw_thing()) && !world_inventory_modal())
+        gbtn->flags |= LbBtnF_Enabled;
+    else
+        gbtn->flags &= ~LbBtnF_Enabled;
 }
 
 static TbBool cwm_hot(int b)
@@ -911,6 +1020,8 @@ static uint32_t cwm_state_hash(struct Thing *thing)
         creature_control_invalid(cctrl) ? 0L : (long)cctrl->exp_points, (long)creature_thing_exp_to_next_level(thing), (int)(5 * angr_prct / 256),
         (given != NULL) ? given : "", (cwm_btn[CwmB_Pencil] == input_button) ? world_misdeeds_name_typed() : "",
         ((LbTimerClock() / 250) & 1) && (cwm_btn[CwmB_Pencil] == input_button));
+    kn += snprintf(key + kn, sizeof(key) - kn, "%d%d", (int)world_reincarnation_marked(thing),
+        (int)world_reincarnation_enabled(my_player_number, thing));
     for (int b = 0; (b < CwmB_Count) && (kn < (int)sizeof(key) - 8); b++)
         kn += snprintf(key + kn, sizeof(key) - kn, "%d", (int)cwm_hot(b));
     for (int k = 0; (k < 20) && (kn < (int)sizeof(key) - 40); k++)
@@ -1064,7 +1175,7 @@ static void cwm_attunement(struct UiCanvas *c, const struct UmStyle *st, struct 
 #undef X
 }
 
-static void cwm_paint(struct Thing *thing)
+static void cwm_paint(struct Thing *thing, int hover)
 {
     struct UiCanvas *c = &cwm_host.canvas;
     const struct UmStyle stv = {cwm.u, um_host_flat()};
@@ -1217,6 +1328,23 @@ static void cwm_paint(struct Thing *thing)
         uf_window_paint(c, st, cwm.px - cwm.margin, cwm.py - cwm.margin);
     else
         cwm_attunement(c, st, thing, m);
+    {
+        const struct CwmRect r = cwm_rect(CwmB_Reincarnate);
+        const struct CwmRect q = cwm_rect(CwmB_ReincarnateHelp);
+        const TbBool hot = cwm_hot(CwmB_ReincarnateHelp);
+        const TbBool enabled = world_reincarnation_enabled(my_player_number, thing);
+        um_button(c, st, RX(r), enabled ? UmB_Primary : UmB_Normal,
+            !enabled ? UmS_Off : cwm_hot(CwmB_Reincarnate) ? UmS_Hot : UmS_Normal, S(18.0f), cw_rebirth_label(thing));
+        world_side_panel_event_sign(c, u, st->flat, hot ? GPS_message_rpanel_msg_questn_act : GPS_message_rpanel_msg_questn_std,
+            X(q.x + q.w * 0.5f), Y(q.y + q.h * 0.5f), S(q.w * 0.5f), hot);
+    }
+    for (int i = 0; i < MdHelp_Count; i++)
+    {
+        const struct CwmRect q = cwm_sheet_help(i);
+        if (q.w > 0)
+            world_side_panel_event_sign(c, u, st->flat, hover == i ? GPS_message_rpanel_msg_questn_act : GPS_message_rpanel_msg_questn_std,
+                X(q.x + q.w * 0.5f), Y(q.y + q.h * 0.5f), S(17.0f), hover == i);
+    }
     /* Close */
     {
         const struct CwmRect r = cwm_rect(CwmB_Close);
@@ -1268,7 +1396,7 @@ static void cwm_background(struct GuiMenu *gmnu)
     {
         /* (under its tab, which is its heading) */
         world_misdeeds_window_tabbed(true);
-        world_misdeeds_window_draw(cwm.px + (int)(CWM_RIGHT_X * cwm.u), cwm.py + (int)(CWM_PAGE_Y * cwm.u), (int)(CWM_RIGHT_W * cwm.u),
+        world_misdeeds_window_draw(cwm.px + (int)(CWM_RIGHT_X * cwm.u), cwm.py + (int)(CWM_PAGE_Y * cwm.u), (int)((CWM_RIGHT_W - CWM_HELP_W) * cwm.u),
             (int)(CWM_PAGE_H * cwm.u), cw_upp);
         world_misdeeds_window_tabbed(false);
     } else
@@ -1317,8 +1445,9 @@ void world_creature_window_drawn(struct GuiMenu *gmnu)
     if (thing_is_invalid(thing) || (gmnu == NULL))
         return;
     const int cw = cwm.pw + 2 * cwm.margin, ch = cwm.ph + 2 * cwm.margin;
+    const int hover = cwm_sheet_hover();
     char key[96];
-    snprintf(key, sizeof(key), "%d %d %.4f %d %08x %08x", cw, ch, (double)cwm.u, (int)um_host_flat(), (unsigned)cwm_state_hash(thing),
+    snprintf(key, sizeof(key), "%d %d %d %.4f %d %08x %08x", hover, cw, ch, (double)cwm.u, (int)um_host_flat(), (unsigned)cwm_state_hash(thing),
         (unsigned)uf_window_hash());
     cwm_host.name = "creature";
     cwm_host.slot = UmSl_Front2; /* (the frontend's slot: free in a game) */
@@ -1327,13 +1456,25 @@ void world_creature_window_drawn(struct GuiMenu *gmnu)
     if (um_host_begin(&cwm_host, cw, ch, key))
     {
         const unsigned long t0 = (unsigned long)LbTimerClock();
-        cwm_paint(thing);
+        cwm_paint(thing, hover);
         um_host_painted(&cwm_host, t0);
         if ((cwm_host.paints <= 3) || (cwm_host.paints % 100 == 0))
             SYNCLOG("World: the creature window painted in %lu ms (%dx%d, scale %.2f, %s; %lu paintings)", cwm_host.paint_ms, cw, ch,
                 (double)cwm.u, um_host_flat() ? "palette" : "true colour", cwm_host.paints);
     }
     um_host_show(&cwm_host, cwm.px - cwm.margin, cwm.py - cwm.margin);
+    if (hover >= 0)
+    {
+        const struct CwmRect q = cwm_sheet_help(hover);
+        world_window_help_tip(&cwm_sheet_cards[hover], cwm.u, cwm.px + (q.x + q.w * 0.5f) * cwm.u,
+            cwm.py + q.y * cwm.u, cwm.py + (q.y + q.h) * cwm.u);
+    }
+    else if (!world_inventory_modal() && cwm_hot(CwmB_ReincarnateHelp))
+    {
+        const struct CwmRect q = cwm_rect(CwmB_ReincarnateHelp);
+        world_window_help_tip(&cw_rebirth_card, cwm.u, cwm.px + (q.x + q.w * 0.5f) * cwm.u,
+            cwm.py + q.y * cwm.u, cwm.py + (q.y + q.h) * cwm.u);
+    }
 }
 
 /* the buttons' own drawing: the classic look only (the Molten one paints them on its canvas) */
@@ -1378,11 +1519,59 @@ static void cw_close_click(struct GuiButton *gbtn)
     set_players_packet_action(get_my_player(), PckA_SetPlyrState, PSt_CtrlDungeon, 0, 0, 0);
 }
 
-/** The Close button: the game's own button bar, lit while the mouse is on it, its word on its middle. */
-static void cw_close_draw(struct GuiButton *gbtn)
+static void cw_rebirth_help_draw(struct GuiButton *gbtn)
+{
+    if (!cwm_modern())
+        world_window_classic_help(gbtn, cw_upp, (gbtn->flags & LbBtnF_MouseOver) != 0, &cw_rebirth_card);
+}
+
+static void cw_footer_draw(struct GuiButton *gbtn);
+
+/* KFX_WORLD_RAPMOUSE=T,rebirth. Exercise the actual button positions and input path in both looks. */
+void world_creature_rebirth_mouse_test(long t)
+{
+    struct Thing *thing = world_creature_window_thing();
+    if (thing_is_invalid(thing) || netstate_is_client() || netstate_dedicated()) /* mp: test */
+        return;
+    if (t == 0)
+        init_creature_level(thing, 29);
+    struct TbPoint none = {0, 0};
+    if ((t == 13) || (t == 43) || (t == 63))
+        mouseControl(MActn_LBUTTONUP, &none);
+    if ((t == 18) || (t == 48) || (t == 68))
+        SYNCLOG("Wings: turn +%ld, index %d marked %d", t, (int)thing->index, (int)world_reincarnation_marked(thing));
+    if (t == 75)
+        cw_close_click(NULL);
+    if ((t != 10) && (t != 25) && (t != 40) && (t != 60))
+        return;
+    for (int i = 0; i < ACTIVE_BUTTONS_COUNT; i++)
+    {
+        const struct GuiButton *b = &active_buttons[i];
+        if (!(b->flags & LbBtnF_Active) || (b->draw_call != ((t == 25) ? cw_rebirth_help_draw : cw_footer_draw)) ||
+            ((t != 25) && (b->click_event != cw_rebirth_click)))
+            continue;
+        LbMouseSetPositionInitial((b->scr_pos_x + b->width / 2) / max(1, pixel_size),
+            (b->scr_pos_y + b->height / 2) / max(1, pixel_size));
+        if (t != 25)
+            mouseControl(MActn_LBUTTONDOWN, &none);
+        break;
+    }
+}
+
+static void cw_footer_draw(struct GuiButton *gbtn)
 {
     if (cwm_modern())
         return; /* (painted on the Molten canvas) */
+    const TbBool rebirth = (gbtn->click_event == cw_rebirth_click);
+    const char *label = rebirth ? cw_rebirth_label(cw_thing()) : "Close";
+    if (rebirth && !world_reincarnation_enabled(my_player_number, cw_thing()))
+    {
+        const int cap = max(world_window_plain_cap(), gbtn->height * 2 / 5);
+        LbDrawBox(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, colours[3][3][3]);
+        world_window_plain(gbtn->scr_pos_x, gbtn->scr_pos_y + (gbtn->height - cap) / 2, gbtn->width,
+            cap, 1, colours[10][10][10], label);
+        return;
+    }
     const TbBool over = (gbtn->flags & LbBtnF_MouseOver) != 0;
     const int bu = simple_button_sprite_height_units_per_px(gbtn, GBS_frontend_button_std_c, 100);
     const int cap = gbtn->height * 15 / 26;
@@ -1396,7 +1585,7 @@ static void cw_close_draw(struct GuiButton *gbtn)
         draw_lit_bar64k(gbtn->scr_pos_x - rim, gbtn->scr_pos_y - rim, bu, gbtn->width + rim);
     }
     world_window_display(gbtn->scr_pos_x + gbtn->height / 2, gbtn->scr_pos_y + (gbtn->height - cap) / 2, gbtn->width - gbtn->height,
-        cap, 1, "Close");
+        cap, 1, label);
 }
 
 /* a button's place in the window's units (cw_place puts it there at the window's scale) */
@@ -1458,8 +1647,8 @@ static struct GuiButtonInit world_creature_window_buttons[] = {
   CW_SHEET(world_misdeeds_regimen_click, world_misdeeds_regimen_draw, world_misdeeds_regimen_maintain, 2),
   /* ... and the bar the sheet scrolls with where it is higher than its room */
   CW_SHEET(world_misdeeds_scroll_click, world_misdeeds_scroll_draw, world_misdeeds_scroll_maintain, 0),
-  /* Close, on the middle of the window's foot */
-  {LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cw_close_click, NULL, NULL, 0, CW_AT((CW_W - 124) / 2, CW_H - 35, 124, 26), cw_close_draw, 0, GUIStr_Empty, 0, {.lval = 0}, 0, NULL },
+  /* Close, on the right of the window's foot */
+  {LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cw_close_click, NULL, NULL, 0, CW_AT(CW_W - CW_EDGE - 124, CW_H - 35, 124, 26), cw_footer_draw, 0, GUIStr_Empty, 0, {.lval = 0}, 0, NULL },
   /* the right part's tabs, Rap Sheet and Attunement, and Attunement's four gem slots (2026-12-15; the Molten look
      places them: no size in the classic window, which keeps the Rap Sheet alone) */
   CW_SHEET(cwm_tab_click, NULL, NULL, 0),
@@ -1468,6 +1657,10 @@ static struct GuiButtonInit world_creature_window_buttons[] = {
   CW_SHEET(cwm_gem_click, NULL, NULL, 1),
   CW_SHEET(cwm_gem_click, NULL, NULL, 2),
   CW_SHEET(cwm_gem_click, NULL, NULL, 3),
+  {LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cw_rebirth_click, NULL, NULL, 0, CW_AT(CW_EDGE, CW_H - 35, 188, 26),
+    cw_footer_draw, 0, GUIStr_Empty, 0, {.lval = 0}, 0, cw_rebirth_maintain },
+  {LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, CW_AT(CW_EDGE + 196, CW_H - 34, 24, 24),
+    cw_rebirth_help_draw, 0, GUIStr_Empty, 0, {.lval = 0}, 0, NULL },
   {              -1, BID_DEFAULT, 0, 0, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, {.lval = 0}, 0, NULL },
 };
 

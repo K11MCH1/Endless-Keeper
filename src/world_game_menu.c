@@ -32,6 +32,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_game_menu.h"
+#include "front_classic.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -2818,7 +2819,7 @@ static TbPixel cg_rgb(int r, int g, int b)
     static uint32_t key[40];
     static TbPixel val[40];
     static int n = 0;
-    const unsigned char *pal = cg_front ? frontend_palette : engine_palette;
+    const unsigned char *pal = (cg_front || (ui_blit_palette == frontend_palette)) ? frontend_palette : engine_palette;
     if (pal == NULL)
         return 0;
     if (pal != pal_of)
@@ -2891,7 +2892,7 @@ static int cgf_font(int font, float px, float w, const char *text)
     return upp;
 }
 
-static void cgf_text(int font, float x, float y, float w, float h, int align, float px, const char *text)
+void cgf_text(int font, float x, float y, float w, float h, int align, float px, const char *text)
 {
     if ((text == NULL) || (text[0] == '\0') || (w < 4.0f))
         return;
@@ -3016,28 +3017,56 @@ static void cg_rule(float x0, float y, float x1)
 }
 
 /** A black well with a thin rule round it (lit: the rule bright). */
-static void cg_well(float x0, float y0, float x1, float y1, TbBool lit)
+static void cg_draw_well(float x0, float y0, float x1, float y1, TbBool lit, TbBool front, float unit)
 {
     const int x = (int)x0, y = (int)y0, w = (int)(x1 - x0), h = (int)(y1 - y0);
     if ((w <= 2) || (h <= 2))
         return;
-    const int lw = max(1, (int)(gm.u * 1.2f + 0.5f));
-    LbDrawBox(x, y, w, h, cg_rgb(cg_front ? 14 : 0, cg_front ? 8 : 0, cg_front ? 4 : 0));
-    const TbPixel rule = lit ? cg_ink(CgI_Hot) : (cg_front ? cg_rgb(120, 82, 36) : world_window_ink(WwI_Rule));
+    const int lw = max(1, (int)(unit * 1.2f + 0.5f));
+    LbDrawBox(x, y, w, h, cg_rgb(front ? 14 : 0, front ? 8 : 0, front ? 4 : 0));
+    const TbPixel rule = lit ? cg_ink(CgI_Hot) : (front ? cg_rgb(120, 82, 36) : world_window_ink(WwI_Rule));
     LbDrawBox(x, y, w, lw, rule);
     LbDrawBox(x, y + h - lw, w, lw, rule);
     LbDrawBox(x, y, lw, h, rule);
     LbDrawBox(x + w - lw, y, lw, h, rule);
 }
 
-/** A choice's arrow: a gold triangle with a dark rim, pointing left (dir < 0) or right. */
-static void cg_arrow(const struct GmR *r, int dir, int state)
+static void cg_well(float x0, float y0, float x1, float y1, TbBool lit)
 {
-    const float cx = (r->x0 + r->x1) * 0.5f, cy = (r->y0 + r->y1) * 0.5f;
-    const float hh = (r->y1 - r->y0) * 0.27f, hw = hh * 0.78f;
+    cg_draw_well(x0, y0, x1, y1, lit, cg_front, gm.u);
+}
+
+void cgf_well(float x0, float y0, float x1, float y1, TbBool lit, float unit)
+{
+    cg_draw_well(x0, y0, x1, y1, lit, true, unit);
+}
+
+void cgf_input(float x0, float y0, float x1, float y1, int state, const char *text, const char *hint, int caret)
+{
+    const float h = y1 - y0, pad = h * 0.28f, w = x1 - x0 - 2.0f * pad;
+    cgf_well(x0, y0, x1, y1, caret >= 0 || state == UmS_Hot, h / 40.0f);
+    const TbBool empty = (caret < 0) && !*text && (hint != NULL);
+    const float px = h * 0.65f;
+    cgf_text(empty || state == UmS_Off ? 3 : 1, x0 + pad, y0, w, h, 0, px, empty ? hint : text);
+    if ((caret >= 0) && (((LbTimerClock() / 530) & 1) == 0))
+    {
+        char prefix[64];
+        snprintf(prefix, sizeof(prefix), "%.*s", caret, text);
+        const int upp = cgf_font(1, px, w, text);
+        if (upp > 0)
+            LbDrawBox((int)(x0 + pad) + LbTextStringWidthM(prefix, upp), (int)(y0 + h * 0.2f),
+                max(1, (int)(h * 0.04f)), (int)(h * 0.6f), cg_ink(CgI_Hot));
+    }
+}
+
+/** A choice's arrow: a gold triangle with a dark rim, pointing left (dir < 0) or right. */
+void cgf_arrow(float x0, float y0, float x1, float y1, int dir, int state, float unit)
+{
+    const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+    const float hh = (y1 - y0) * 0.27f, hw = hh * 0.78f;
     const TbPixel col = (state == UmS_Off) ? cg_ink(CgI_Grey) : ((state == UmS_Hot) || (state == UmS_Down)) ?
         cg_ink(CgI_Hot) : cg_rgb(204, 150, 60);
-    const float o = fmaxf(1.0f, gm.u * 1.3f);
+    const float o = fmaxf(1.0f, unit * 1.3f);
     for (int pass = 0; pass < 2; pass++)
     {
         const float g = pass ? 0.0f : o, H = hh + g, W = 2.0f * hw + 2.0f * g;
@@ -3056,10 +3085,11 @@ static void cg_arrow(const struct GmR *r, int dir, int state)
 }
 
 /* the frontend's plaques: huge (left, middles, right; 46 high) for long ones, large (left, right; 40) for short ones */
-static void cgf_plaque(const struct GmR *r, int state, TbBool off, float px, const char *label)
+void cgf_button(float x0, float y0, float x1, float y1, int state, float px, const char *label)
 {
     static const int anim[8] = {0, 1, 2, 3, 4, 3, 2, 1};
-    const float W = r->x1 - r->x0, H = r->y1 - r->y0;
+    const float W = x1 - x0, H = y1 - y0;
+    const TbBool off = (state == UmS_Off);
     const TbBool hot = !off && ((state == UmS_Hot) || (state == UmS_Down));
     const int fr = hot ? anim[(LbTimerClock() / 100) & 7] : 4;
     const TbBool huge = (W >= H * 5.0f);
@@ -3069,24 +3099,33 @@ static void cgf_plaque(const struct GmR *r, int state, TbBool off, float px, con
     const struct TbSprite *sc = (c != 0) ? get_frontend_sprite(c) : NULL;
     if ((sl == NULL) || (sr == NULL) || (sl->SHeight == 0))
         return;
-    const int upp = max(1, (int)(H * 16.0f / (float)sl->SHeight + 0.5f));
-    int n = 0;
-    if ((sc != NULL) && (sc->SWidth > 0))
-        n = max(0, (int)((W * 16.0f / (float)upp - (float)(sl->SWidth + sr->SWidth)) / (float)sc->SWidth + 0.5f));
-    const int pw = (sl->SWidth + n * ((sc != NULL) ? sc->SWidth : 0) + sr->SWidth) * upp / 16;
-    const int x0 = (int)(r->x0 + (W - (float)pw) * 0.5f), y = (int)r->y0;
-    int x = x0;
-    LbSpriteDrawResized(x, y, upp, sl);
-    x += sl->SWidth * upp / 16;
-    for (int i = 0; i < n; i++)
+    /* Fit the sprite pieces to the actual hit rectangle. Rounding the number of middle
+       pieces alone can push the end caps into the adjacent button. */
+    const int x = (int)x0, y = (int)y0, w = (int)x1 - x, h = (int)y1 - y;
+    if ((w < 2) || (h < 1))
+        return;
+    const float scale = H / (float)sl->SHeight;
+    const int ends = sl->SWidth + sr->SWidth;
+    const int n = ((sc != NULL) && (sc->SWidth > 0)) ?
+        max(0, (int)((W / scale - (float)ends) / (float)sc->SWidth + 0.5f)) : 0;
+    const int total = max(1, ends + (n ? n * sc->SWidth : 0));
+    int at = w * sl->SWidth / total;
+    LbSpriteDrawScaled(x, y, sl, at, h);
+    for (int i = 1; i <= n; i++)
     {
-        LbSpriteDrawResized(x, y, upp, sc);
-        x += sc->SWidth * upp / 16;
+        const int next = w * (sl->SWidth + i * sc->SWidth) / total;
+        LbSpriteDrawScaled(x + at, y, sc, next - at, h);
+        at = next;
     }
-    LbSpriteDrawResized(x, y, upp, sr);
-    const float d = (state == UmS_Down) ? fmaxf(1.0f, gm.u) : 0.0f;
-    cgf_text(off ? 3 : hot ? 2 : 1, (float)x0 + 24.0f * (float)upp / 16.0f, r->y0 + d, (float)pw - 48.0f * (float)upp / 16.0f,
-        H, 1, px, label);
+    LbSpriteDrawScaled(x + at, y, sr, w - at, h);
+    const float d = (state == UmS_Down) ? fmaxf(1.0f, H / 44.0f) : 0.0f;
+    const float pad = fminf(0.15f * W, H * 0.48f);
+    cgf_text(off ? 3 : hot ? 2 : 1, x0 + pad, y0 + d, W - 2.0f * pad, H, 1, px, label);
+}
+
+static void cgf_plaque(const struct GmR *r, int state, TbBool off, float px, const char *label)
+{
+    cgf_button(r->x0, r->y0, r->x1, r->y1, off ? UmS_Off : state, px, label);
 }
 
 /** A button: in a game the side panel's gold bar (lit under the pointer) with its word in the game's capitals; in the
@@ -3138,9 +3177,9 @@ static void cgf_box_row(long first, float x0, float y, float x1, int h, int upp)
     LbSpriteDrawScaled((int)(x1 - (float)rw), (int)y, r, rw, h);
 }
 
-static void cgf_box(float x0, float y0, float x1, float y1)
+void cgf_box(float x0, float y0, float x1, float y1, float unit)
 {
-    const int upp = max(4, (int)(gm.u * 20.0f + 0.5f));
+    const int upp = max(4, (int)(unit * 20.0f + 0.5f));
     const struct TbSprite *tl = get_frontend_sprite(GFS_hugearea_thn_cor_tl), *ml = get_frontend_sprite(GFS_hugearea_thn_cor_ml);
     const struct TbSprite *bl = get_frontend_sprite(GFS_hugearea_thn_cor_bl);
     if ((tl == NULL) || (ml == NULL) || (bl == NULL) || (ml->SHeight == 0))
@@ -3176,32 +3215,38 @@ static void cg_tick(const struct GmR *r, TbBool on, TbBool hot)
 }
 
 /** A slider over the control's track: in a game the panel's slider and its jewel, in the frontend its own. */
+void cgf_slider(float x0t, float x1t, float cy, float height, float frac, TbBool hot, float unit)
+{
+    const float fx = x0t + frac * (x1t - x0t);
+    const struct TbSprite *sc = get_frontend_sprite(GFS_slider_horiz_c);
+    const struct TbSprite *sl = get_frontend_sprite(GFS_slider_horiz_l), *sr = get_frontend_sprite(GFS_slider_horiz_r);
+    if ((sc == NULL) || (sl == NULL) || (sr == NULL) || (sc->SHeight == 0))
+        return;
+    const float h = fminf(height, 24.0f * unit);
+    const int upp = max(1, (int)(h * 16.0f / (float)sc->SHeight + 0.5f));
+    const int lw = sl->SWidth * upp / 16, rw = sr->SWidth * upp / 16, ih = sc->SHeight * upp / 16;
+    const float pad = 14.0f * (float)upp / 16.0f;
+    const int x0 = (int)(x0t - pad), x1 = (int)(x1t + pad), y = (int)(cy - (float)ih * 0.5f);
+    LbSpriteDrawResized(x0, y, upp, sl);
+    const int span = x1 - x0 - lw - rw, n = max(1, (int)((float)span / ((float)sc->SWidth * (float)upp / 16.0f) + 0.5f));
+    for (int i = 0; i < n; i++)
+    {
+        const int xa = x0 + lw + span * i / n, xb = x0 + lw + span * (i + 1) / n;
+        LbSpriteDrawScaled(xa, y, sc, xb - xa, ih);
+    }
+    LbSpriteDrawResized(x1 - rw, y, upp, sr);
+    const struct TbSprite *ind = get_frontend_sprite(hot ? GFS_slider_indicator_act : GFS_slider_indicator_std);
+    if (ind != NULL)
+        LbSpriteDrawResized((int)(fx - (float)(ind->SWidth * upp / 32)), (int)(cy - (float)(ind->SHeight * upp / 32)), upp, ind);
+}
+
 static void cg_slider(const struct GmCtl *k, float frac, int state, TbBool off)
 {
     const float cy = (k->c.y0 + k->c.y1) * 0.5f, tw = k->track.x1 - k->track.x0, fx = k->track.x0 + frac * tw;
     const TbBool hot = !off && (state != UmS_Normal);
     if (cg_front)
     {
-        const struct TbSprite *sc = get_frontend_sprite(GFS_slider_horiz_c);
-        const struct TbSprite *sl = get_frontend_sprite(GFS_slider_horiz_l), *sr = get_frontend_sprite(GFS_slider_horiz_r);
-        if ((sc == NULL) || (sl == NULL) || (sr == NULL) || (sc->SHeight == 0))
-            return;
-        const float h = fminf(k->c.y1 - k->c.y0, 24.0f * gm.u);
-        const int upp = max(1, (int)(h * 16.0f / (float)sc->SHeight + 0.5f));
-        const int lw = sl->SWidth * upp / 16, rw = sr->SWidth * upp / 16, ih = sc->SHeight * upp / 16;
-        const float pad = 14.0f * (float)upp / 16.0f;
-        const int x0 = (int)(k->track.x0 - pad), x1 = (int)(k->track.x1 + pad), y = (int)(cy - (float)ih * 0.5f);
-        LbSpriteDrawResized(x0, y, upp, sl);
-        const int span = x1 - x0 - lw - rw, n = max(1, (int)((float)span / ((float)sc->SWidth * (float)upp / 16.0f) + 0.5f));
-        for (int i = 0; i < n; i++)
-        {
-            const int xa = x0 + lw + span * i / n, xb = x0 + lw + span * (i + 1) / n;
-            LbSpriteDrawScaled(xa, y, sc, xb - xa, ih);
-        }
-        LbSpriteDrawResized(x1 - rw, y, upp, sr);
-        const struct TbSprite *ind = get_frontend_sprite(hot ? GFS_slider_indicator_act : GFS_slider_indicator_std);
-        if (ind != NULL)
-            LbSpriteDrawResized((int)(fx - (float)(ind->SWidth * upp / 32)), (int)(cy - (float)(ind->SHeight * upp / 32)), upp, ind);
+        cgf_slider(k->track.x0, k->track.x1, cy, k->c.y1 - k->c.y0, frac, hot, gm.u);
         return;
     }
     const struct TbSprite *bar = get_button_sprite(GBS_frontend_button_std_c);
@@ -3469,7 +3514,7 @@ static void cg_window(const struct GmR *w)
 {
     if (cg_front)
     {
-        cgf_box(w->x0, w->y0, w->x1, w->y1);
+        cgf_box(w->x0, w->y0, w->x1, w->y1, gm.u);
         return;
     }
     world_window_frame((int)w->x0, (int)w->y0, (int)(w->x1 - w->x0), (int)(w->y1 - w->y0), max(8, (int)(gm.u * 22.0f + 0.5f)));
@@ -3587,8 +3632,8 @@ static void gm_classic_row(int r, int mx, int my)
         const int sr = (off != NULL) ? UmS_Off : gm_hit_state(GmH_Right, i, 0, mx, my);
         const int sm = (off != NULL) ? UmS_Off : gm_hit_state(GmH_Value, i, 0, mx, my);
         cg_well(k.c.x0, k.c.y0, k.c.x1, k.c.y1, (sm == UmS_Hot) || (sm == UmS_Down));
-        cg_arrow(&k.left, -1, sl);
-        cg_arrow(&k.right, 1, sr);
+        cgf_arrow(k.left.x0, k.left.y0, k.left.x1, k.left.y1, -1, sl, gm.u);
+        cgf_arrow(k.right.x0, k.right.y0, k.right.x1, k.right.y1, 1, sr, gm.u);
         cg_text(k.mid.x0 + 2.0f * u, k.c.y0, k.mid.x1 - k.mid.x0 - 4.0f * u, ch, 1, (off != NULL) ? CgI_Dim : CgI_Bright, 17.0f * u,
             gm_value_text(i, buf, sizeof(buf)));
         break;
@@ -3746,7 +3791,7 @@ static void gm_classic_paint(int mx, int my)
     } else
     {
         if (cg_front)
-            cgf_box(gm.win.x0, gm.win.y0 + 70.0f * u, gm.win.x1, gm.win.y1);
+            cgf_box(gm.win.x0, gm.win.y0 + 70.0f * u, gm.win.x1, gm.win.y1, gm.u);
         else
             cg_window(&gm.win);
         cg_title(gm_page_title(gm.page));
@@ -3837,7 +3882,7 @@ static void gm_classic_tip(void)
     RendererSetDrawFlags(0);
     if (cg_front)
     {
-        cgf_box(x, y, x + tw, y + th);
+        cgf_box(x, y, x + tw, y + th, gm.u);
     } else
     {
         draw_round_slab64k((long)x, (long)y, max(8, (int)(gm.u * 16.0f)), (long)tw, (long)th, ROUNDSLAB64K_DARKER);

@@ -38,6 +38,8 @@ void world_creature_window_turn(void);
 /** The creature the window shows (INVALID_THING: the window is not open). */
 struct Thing;
 struct Thing *world_creature_window_thing(void);
+void world_creature_rebirth_mouse_test(long t);
+void world_creature_help_mouse_test(int topic);
 /** The pencil by a creature's name (renaming) on a Molten canvas. */
 struct UiCanvas;
 void world_window_pencil(struct UiCanvas *c, float x0, float y0, float x1, float y1, TbBool hot);

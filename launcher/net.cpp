@@ -1,11 +1,17 @@
 // Endless Keeper launcher: the release list from GitHub, downloads, and installing an update.
 #include "net.h"
 #include "json.h"
+#ifdef _WIN32
 #include "migrate.h"
 #include <windows.h>
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <tlhelp32.h>
+#else
+#include <cstring>
+#include <strings.h>
+#define _stricmp strcasecmp
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -13,6 +19,7 @@
 
 namespace fs = std::filesystem;
 
+#ifdef _WIN32
 std::wstring widen(const std::string &s)
 {
     if (s.empty())
@@ -33,6 +40,7 @@ std::string narrow(const std::wstring &w)
     return s;
 }
 
+#endif
 std::vector<int> version_numbers(const std::string &text)
 {
     std::vector<int> v;
@@ -63,6 +71,7 @@ bool version_newer(const std::vector<int> &a, const std::vector<int> &b)
 
 namespace {
 
+#ifdef _WIN32
 struct Handle {
     HINTERNET h = nullptr;
     ~Handle() { if (h != nullptr) WinHttpCloseHandle(h); }
@@ -235,12 +244,14 @@ std::wstring tar_exe()
     return L"";
 }
 
+#endif
 bool ends_with(const std::string &s, const char *tail)
 {
     const size_t n = strlen(tail);
     return (s.size() >= n) && (_stricmp(s.c_str() + s.size() - n, tail) == 0);
 }
 
+#ifdef _WIN32
 /** The patch of a release: the files to lay over an Endless Keeper folder (a zip first: every Windows can unpack one). */
 const ReleaseAsset *patch_asset(const Release &rel)
 {
@@ -262,8 +273,10 @@ bool keep_players_own(const fs::path &rel, const fs::path &dest)
     return (_wcsicmp(rel.wstring().c_str(), L"keeperfx.cfg") == 0) && fs::exists(dest);
 }
 
+#endif
 } // namespace
 
+#ifdef _WIN32
 bool http_get(const std::string &url, std::string &out, std::string &why)
 {
     out.clear();
@@ -296,6 +309,7 @@ bool http_download(const std::string &url, const std::wstring &file, const std::
     return ok;
 }
 
+#endif
 bool fetch_releases(const std::string &repo, std::vector<Release> &out, std::string &why)
 {
     std::string text;
@@ -338,6 +352,7 @@ bool fetch_releases(const std::string &repo, std::vector<Release> &out, std::str
     return true;
 }
 
+#ifdef _WIN32
 /** What the player calls a program of the game folder (its path under the folder, in small letters). */
 static std::string program_name(const std::wstring &rel_path)
 {
@@ -577,6 +592,7 @@ bool install_release(const Release &rel, const std::wstring &game_dir, const std
 /******************************************************************************/
 /* the creator's set pieces (2026-11-25): one zip per release, its folders being the pieces */
 
+#endif
 const ReleaseAsset *setpieces_asset(const Release &rel)
 {
     for (const ReleaseAsset &a : rel.assets)
@@ -585,6 +601,7 @@ const ReleaseAsset *setpieces_asset(const Release &rel)
     return nullptr;
 }
 
+#ifdef _WIN32
 static std::string read_small_text(const fs::path &p)
 {
     std::string s;
@@ -711,3 +728,4 @@ SetPiecesResult install_setpieces(const Release &rel, const std::wstring &game_d
     fs::remove_all(work, ec);
     return SP_INSTALLED;
 }
+#endif

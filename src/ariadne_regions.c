@@ -41,8 +41,10 @@ kfx_rewindable struct RegionT Regions[REGIONS_COUNT];
 kfx_rewindable static int32_t max_RegionStore;
 static int32_t ix_RegionQput;
 static int32_t ix_RegionQget;
-static int32_t count_RegionQ;
-static int32_t RegionQueue[REGION_QUEUE_LEN];
+/* region_connect and nearest_search_f mark each triangle before enqueueing it,
+ * so even a complete traversal fits. A full ring used to look empty, leaving
+ * a partially labelled region cached as disconnected from its own neighbours. */
+static int32_t RegionQueue[TRIANLGLES_COUNT];
 /******************************************************************************/
 struct RegionT bad_region;
 /******************************************************************************/
@@ -235,42 +237,26 @@ void region_store_init(void)
 {
     ix_RegionQput = 0;
     ix_RegionQget = 0;
-    count_RegionQ = 0;
 }
 
 long region_get(void)
 {
-    long qget = ix_RegionQget;
-    count_RegionQ--;
-    long regn;
-    if (ix_RegionQget != ix_RegionQput)
-    {
-        qget = ix_RegionQget + 1;
-        if (qget >= REGION_QUEUE_LEN)
-            qget = 0;
-        regn = RegionQueue[ix_RegionQget];
-    } else
-    {
-        regn = -1;
+    if (ix_RegionQget == ix_RegionQput) {
+        return -1;
     }
-    ix_RegionQget = qget;
-    return regn;
+    return RegionQueue[ix_RegionQget++];
 }
 
 void region_put(long nreg)
 {
-    long qpos = ix_RegionQput;
-    ix_RegionQput++;
-    if (ix_RegionQput >= REGION_QUEUE_LEN) {
-        ix_RegionQput = 0;
+    if (ix_RegionQput >= TRIANLGLES_COUNT) {
+        ERRORLOG("Region search queued more triangles than the mesh can hold");
+        return;
     }
-    if (ix_RegionQput == ix_RegionQget) {
-        ERRORLOG("Q overflow");
-    }
-    RegionQueue[qpos] = nreg;
-    count_RegionQ++;
-    if (max_RegionStore < count_RegionQ) {
-        max_RegionStore = count_RegionQ;
+    RegionQueue[ix_RegionQput++] = nreg;
+    int32_t queued = ix_RegionQput - ix_RegionQget;
+    if (max_RegionStore < queued) {
+        max_RegionStore = queued;
     }
 }
 

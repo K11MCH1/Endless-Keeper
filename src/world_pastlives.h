@@ -17,6 +17,8 @@ extern "C" {
 
 struct Thing;
 
+void world_pastlives_wings(int x, int bottom, int height);
+
 /** "Reincarnate or Sacrifice": drawn while this keeper's creature waits on its Temple's pool (each frame). */
 void world_pastlives_draw(void);
 /** Not drawn this frame (another window in its place): its buttons go too. */

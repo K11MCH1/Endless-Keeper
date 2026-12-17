@@ -94,28 +94,23 @@ static unsigned char wps_nearest(int r, int g, int b)
     return (unsigned char)best;
 }
 
-TbBool world_png_sprite(const char *fxrel, struct TbSprite *spr)
+static TbBool wps_frame(const unsigned char *px, int stride, int w, int h, int lo, int hi, struct TbSprite *spr)
 {
-    memset(spr, 0, sizeof(*spr));
-    if (engine_palette == NULL)
-        return false;
-    int w = 0, h = 0;
-    unsigned char *px = wps_read(prepare_file_path(FGrp_FxData, fxrel), &w, &h);
-    if (px == NULL)
-        return false;
     unsigned char *idx = (unsigned char *)calloc((size_t)w * h, 1);
     unsigned char *buf = (unsigned char *)malloc((size_t)w * h * 2 + (size_t)h + 16);
     if ((idx == NULL) || (buf == NULL))
     {
-        free(px);
         free(idx);
         free(buf);
         return false;
     }
-    for (int i = 0; i < w * h; i++)
-        if (px[4 * i + 3] >= 128)
-            idx[i] = wps_nearest(px[4 * i], px[4 * i + 1], px[4 * i + 2]);
-    free(px);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            const unsigned char *p = px + 4 * (y * stride + x);
+            if ((p[3] >= lo) && (p[3] <= hi))
+                idx[y * w + x] = wps_nearest(p[0], p[1], p[2]);
+        }
     size_t o = 0;
     for (int y = 0; y < h; y++)
     {
@@ -146,6 +141,52 @@ TbBool world_png_sprite(const char *fxrel, struct TbSprite *spr)
     spr->Data = (TbSpriteData)buf;
     spr->SWidth = w;
     spr->SHeight = h;
+    return true;
+}
+
+TbBool world_png_sprite(const char *fxrel, struct TbSprite *spr)
+{
+    memset(spr, 0, sizeof(*spr));
+    if (engine_palette == NULL)
+        return false;
+    int w = 0, h = 0;
+    unsigned char *px = wps_read(prepare_file_path(FGrp_FxData, fxrel), &w, &h);
+    if (px == NULL)
+        return false;
+    const TbBool ok = wps_frame(px, w, w, h, 128, 255, spr);
+    free(px);
+    return ok;
+}
+
+TbBool world_png_animation(const char *fxrel, int cols, int rows, struct TbSprite *solid, struct TbSprite *glow)
+{
+    if ((engine_palette == NULL) || (cols <= 0) || (rows <= 0))
+        return false;
+    int w = 0, h = 0;
+    unsigned char *px = wps_read(prepare_file_path(FGrp_FxData, fxrel), &w, &h);
+    if ((px == NULL) || (w % cols != 0) || (h % rows != 0))
+    {
+        free(px);
+        return false;
+    }
+    const int fw = w / cols, fh = h / rows;
+    for (int i = 0; i < cols * rows; i++)
+    {
+        const unsigned char *p = px + 4 * ((i / cols) * fh * w + (i % cols) * fw);
+        solid[i].Data = glow[i].Data = NULL;
+        if (!wps_frame(p, w, fw, fh, 164, 255, &solid[i]) || !wps_frame(p, w, fw, fh, 40, 163, &glow[i]))
+        {
+            for (int j = 0; j <= i; j++)
+            {
+                free(solid[j].Data);
+                free(glow[j].Data);
+                solid[j].Data = glow[j].Data = NULL;
+            }
+            free(px);
+            return false;
+        }
+    }
+    free(px);
     return true;
 }
 

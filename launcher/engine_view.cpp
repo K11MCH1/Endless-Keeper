@@ -5,7 +5,16 @@
 #include "../src/world_attract.h"
 #include <SDL3/SDL.h>
 #include "imgui.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "linux.h"
+#include <signal.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <sys/resource.h>
+#endif
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -20,7 +29,14 @@ const int VIEW_W = 1280, VIEW_H = 720;
 SDL_Renderer *g_ren = nullptr;
 SDL_Texture *g_tex = nullptr;
 int g_tex_w = 0, g_tex_h = 0;
+#ifdef _WIN32
 HANDLE g_map = nullptr, g_process = nullptr;
+#else
+std::string map_name;
+pid_t g_process = 0;
+constexpr size_t frame_bytes = VIEW_W * VIEW_H * 4;
+constexpr size_t map_bytes = sizeof(AttractShared) + 2 * frame_bytes;
+#endif
 AttractShared *g_shared = nullptr;
 const unsigned char *g_pictures = nullptr;
 uint32_t g_seen = 0;
@@ -42,6 +58,7 @@ std::vector<Mark> g_marks;
 
 unsigned ms_since_process_began()
 {
+#ifdef _WIN32
     FILETIME made, ended, kernel, user, now;
     if (!GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user))
         return 0;
@@ -62,10 +79,14 @@ unsigned ms_since_process_began()
     const unsigned long long a = ((unsigned long long)made.dwHighDateTime << 32) | made.dwLowDateTime;
     const unsigned long long b = ((unsigned long long)now.dwHighDateTime << 32) | now.dwLowDateTime;
     return (b > a) ? (unsigned)((b - a) / 10000ull) : 0;
+#else
+    return (unsigned)SDL_GetTicks();
+#endif
 }
 
 void stop_process()
 {
+#ifdef _WIN32
     if (g_process != nullptr)
     {
         TerminateProcess(g_process, 0);
@@ -73,12 +94,24 @@ void stop_process()
         CloseHandle(g_process);
         g_process = nullptr;
     }
+#else
+    if (g_process > 0)
+    {
+        kill(g_process, SIGKILL);
+        while (waitpid(g_process, nullptr, 0) < 0 && errno == EINTR) {}
+        g_process = 0;
+    }
+#endif
 }
 
 /** A line in endlesskeeper-launcher.log (beside the game): what the background's game did. */
 void note(const char *format, ...)
 {
+#ifdef _WIN32
     FILE *f = _wfopen((g_dir + L"/endlesskeeper-launcher.log").c_str(), L"a");
+#else
+    FILE *f = fopen(narrow((g_dir + L"/endlesskeeper-launcher.log")).c_str(), "a");
+#endif
     if (f == nullptr)
         return;
     va_list args;
@@ -93,7 +126,11 @@ std::wstring still_file() { return g_dir + L"/endlesskeeper-launcher.bg"; }
 
 void load_still()
 {
+#ifdef _WIN32
     FILE *f = _wfopen(still_file().c_str(), L"rb");
+#else
+    FILE *f = fopen(narrow(still_file()).c_str(), "rb");
+#endif
     if (f == nullptr)
         return;
     uint32_t head[2] = {0, 0};
@@ -138,7 +175,11 @@ void save_still()
             o[2] = a[2];
             o[3] = 255;
         }
+#ifdef _WIN32
     FILE *f = _wfopen(still_file().c_str(), L"wb");
+#else
+    FILE *f = fopen(narrow(still_file()).c_str(), "wb");
+#endif
     if (f == nullptr)
         return;
     fwrite(head, 4, 2, f);
@@ -157,6 +198,7 @@ bool start_process()
     g_seen = 0;
     g_have_picture = false;
     g_first_noted = false;
+#ifdef _WIN32
     char name[64];
     snprintf(name, sizeof(name), "EndlessKeeperAttract_%lu", (unsigned long)GetCurrentProcessId());
     wchar_t args[1024];
@@ -179,6 +221,24 @@ bool start_process()
     start_mark("background started");
     CloseHandle(pi.hThread);
     g_process = pi.hProcess;
+#else
+    const std::string res = std::to_string(VIEW_W) + "x" + std::to_string(VIEW_H) + "w32";
+    const std::string seed = std::to_string(SDL_GetPerformanceCounter() % 99999989u + 1);
+    g_process = linux_launcher::spawn({narrow(g_exe), "-attract", map_name.substr(1), "-level", "1", "-campaign",
+        "levels/endless", "-seed", seed, "-nointro", "-nosound", "-altinput", "-log", "attract.log",
+        "-cfg", "FRONTEND_RES=" + res + " " + res + " " + res, "-cfg", "INGAME_RES=" + res,
+        "-cfg", "FRAMES_PER_SECOND=30", "-cfg", "AUTOMATIC_REPLAYS=FALSE", "-cfg", "FREEZE_GAME_ON_FOCUS_LOST=FALSE",
+        "-cfg", "CURSOR_EDGE_CAMERA_PANNING=FALSE", "-cfg", "API_ENABLED=FALSE",
+        "-cfg", "BUILTIN_SERVER=OFF", "-cfg", "MATCHMAKING_SERVER=OFF"});
+    if (!g_process)
+    {
+        g_wanted = false;
+        note("Background: could not start endlesskeeper");
+        return false;
+    }
+    setpriority(PRIO_PROCESS, g_process, 10);
+    start_mark("background started");
+#endif
     g_started_at = SDL_GetTicks();
     return true;
 }
@@ -189,6 +249,7 @@ bool engine_view_start(const std::wstring &game_exe, const std::wstring &game_di
 {
     g_exe = game_exe;
     g_dir = game_dir;
+#ifdef _WIN32
     if (GetFileAttributesW(game_exe.c_str()) == INVALID_FILE_ATTRIBUTES)
         return false;
     const DWORD capacity = (DWORD)VIEW_W * VIEW_H * 4, size = (DWORD)sizeof(AttractShared) + capacity * 2;
@@ -200,10 +261,34 @@ bool engine_view_start(const std::wstring &game_exe, const std::wstring &game_di
     g_shared = (AttractShared *)MapViewOfFile(g_map, FILE_MAP_ALL_ACCESS, 0, 0, 0);
     if (g_shared == nullptr)
         return false;
+#else
+    if (access(narrow(game_exe).c_str(), X_OK)) return false;
+    const uint32_t capacity = frame_bytes;
+    // The native engine opens "/" + the -attract argument (world_attract_configure).
+    const std::string name = "/EndlessKeeperAttract_" + std::to_string(getpid()) + "_" +
+        std::to_string(SDL_GetPerformanceCounter());
+    const int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) return false;
+    void *mem = MAP_FAILED;
+    if (ftruncate(fd, map_bytes) == 0 && posix_fallocate(fd, 0, map_bytes) == 0)
+        mem = mmap(nullptr, map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (mem == MAP_FAILED)
+    {
+        shm_unlink(name.c_str());
+        return false;
+    }
+    map_name = name;
+    g_shared = static_cast<AttractShared *>(mem);
+#endif
     memset(g_shared, 0, sizeof(*g_shared));
     g_shared->magic = ATTRACT_MAGIC;
     g_shared->capacity = capacity;
+#ifdef _WIN32
     g_shared->launcher_pid = GetCurrentProcessId();
+#else
+    g_shared->launcher_pid = getpid();
+#endif
     g_pictures = (const unsigned char *)(g_shared + 1);
     g_wanted = true;
     return start_process();
@@ -244,18 +329,26 @@ void engine_view_shutdown()
     if (g_still != nullptr)
         SDL_DestroyTexture(g_still);
     g_still = nullptr;
+#ifdef _WIN32
     if (g_shared != nullptr)
         UnmapViewOfFile(g_shared);
     g_shared = nullptr;
     if (g_map != nullptr)
         CloseHandle(g_map);
     g_map = nullptr;
+#else
+    if (g_shared) munmap(g_shared, map_bytes);
+    g_shared = nullptr;
+    if (!map_name.empty()) shm_unlink(map_name.c_str());
+    map_name.clear();
+#endif
 }
 
 void engine_view_update(float dt)
 {
     if ((g_shared == nullptr) || (g_ren == nullptr))
         return;
+#ifdef _WIN32
     if (g_wanted && (g_process != nullptr) && (WaitForSingleObject(g_process, 0) == WAIT_OBJECT_0))
     {
         /* the game ended (its keeper fell, or it could not run): another, unless it keeps ending at once */
@@ -264,11 +357,18 @@ void engine_view_update(float dt)
         note("Background: the game ended after %d s (exit code %lu)", (int)((SDL_GetTicks() - g_started_at) / 1000), (unsigned long)code);
         CloseHandle(g_process);
         g_process = nullptr;
+#else
+    int code;
+    if (g_wanted && g_process && linux_launcher::finished(g_process, code))
+    {
+        note("Background: the game ended (status %d)", code);
+        g_process = 0;
+#endif
         g_quick_ends = (SDL_GetTicks() - g_started_at < 20000) ? g_quick_ends + 1 : 0;
         g_retry_at = SDL_GetTicks() + 2000;
         g_have_picture = false;
     }
-    if (g_wanted && (g_process == nullptr) && (g_quick_ends < 3) && (SDL_GetTicks() >= g_retry_at))
+    if (g_wanted && !g_process && (g_quick_ends < 3) && (SDL_GetTicks() >= g_retry_at))
         start_process();
     const uint32_t frame = g_shared->frame;
     if ((frame != g_seen) && (frame > 0))

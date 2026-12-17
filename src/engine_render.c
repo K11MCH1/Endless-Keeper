@@ -5965,7 +5965,8 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
     RendererSetDrawFlags(0);
     if (view_type != PVT_MapScreen) /* endless: the "silenced" mark of Consecrated Ground, shown at all times */
         world_consecrate_status_at(thing, scrpos_x, scrpos_y, (long)(units_per_pixel_ui_base * 2 * scale_by_zoom));
-    if (view_type != PVT_MapScreen) /* endless: the Keeper's Champion's crown, shown at all times */
+    const TbBool marked = (view_type != PVT_MapScreen) && world_reincarnation_marked(thing);
+    if ((view_type != PVT_MapScreen) && !marked) /* the wings take the crown's place */
         world_champion_status_at(thing, scrpos_x, scrpos_y, (long)(units_per_pixel_ui_base * 2 * scale_by_zoom));
 
     struct CreatureControl *cctrl;
@@ -6066,6 +6067,26 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         if ((lw > 0) && (need_w > lw))
             level_scale = need_w * 100 / lw;
     }
+    int wings_h = 0;
+    int wings_top = scrpos_y;
+    if (marked && !creature_is_being_unconscious(thing) && !creature_is_dying(thing) &&
+        !(thing->movement_flags & TMvF_BeingSacrificed))
+    {
+        const struct TbSprite *flower = get_button_sprite(GBS_creature_flower_level_01);
+        wings_h = ((base_size * flower->SHeight * bs_units_per_px / 16) >> 13) * level_scale / 100;
+        int top = scrpos_y - h_add - wings_h;
+        if (world_misdeeds_petal_lives(thing) > 0)
+            top -= wings_h * 3 / 17;
+        if (world_consecrate_silenced(thing))
+        {
+            const struct TbSprite *cloud = get_button_sprite(GBS_creature_states_cloud);
+            const struct TbSprite *silence = get_panel_sprite(924);
+            if (silence != NULL)
+                top = min(top, scrpos_y - wings_h - ((base_size * (cloud->SHeight + silence->SHeight) * bs_units_per_px / 16) >> 13));
+        }
+        world_pastlives_wings(scrpos_x, top, wings_h);
+        wings_top = top - wings_h;
+    }
     if ((thing->lair.spr_size > 0) && (health_spridx > 0) && ((get_gameturn() % (2 * gui_blink_rate)) >= gui_blink_rate))
     {
         int flash_color = world_display_colour(thing->owner);
@@ -6111,7 +6132,8 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         TbBool is_allied = false;
         TbBool should_drag_to_lair = false;
         TbBool is_zombie_player = !flag_is_set(get_player(thing->owner)->allocflags, PlaF_Allocated);
-        TbBool forced_visible = cctrl->force_health_flower_displayed;
+        /* Keep the marked creature's flower beneath its wings even at full health. */
+        TbBool forced_visible = cctrl->force_health_flower_displayed || (wings_h > 0);
         if (!is_enemy_and_visible)
         {
             is_owned_and_hurt = creature_would_benefit_from_healing(thing) && !creature_is_being_unconscious(thing) && (player->id_number == thing->owner);
@@ -6186,7 +6208,8 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
             }
             /* endless worlds: its name above the flower while the hand is over it (Misdeeds) */
             RendererClearDrawFlags(Lb_SPRITE_FLIP_HORIZ);
-            world_misdeeds_draw_label(thing, scrpos_x, scrpos_y - max(flower_h, h) - h_add, max(flower_h, h), is_thing_under_hand);
+            world_misdeeds_draw_label(thing, scrpos_x, min(wings_top, scrpos_y - max(flower_h, h) - h_add),
+                max(flower_h, h), is_thing_under_hand);
         }
     }
     RendererSetDrawFlags(flg_mem);

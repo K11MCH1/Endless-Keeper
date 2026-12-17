@@ -1,0 +1,26 @@
+// Linux services for the shared launcher.
+#pragma once
+#include <cstdio>
+#include <string>
+#include <vector>
+#include <sys/types.h>
+#include <strings.h>
+#include <unistd.h>
+#include "net.h"
+
+#define _stricmp strcasecmp
+#define _strnicmp strncasecmp
+
+struct ImFontAtlas;
+struct ImFont;
+namespace linux_launcher {
+extern std::string resources;
+extern std::vector<std::string> extra;
+bool init(std::wstring &exe, std::wstring &dir);
+pid_t spawn(std::vector<std::string> args, int output = -1);
+bool finished(pid_t pid, int &status);
+pid_t play(const std::wstring &exe, const std::string &options, std::string &error);
+void fonts(ImFontAtlas *atlas, ImFont *&head, ImFont *&body);
+void launch_worker(std::function<void()> task);
+void stop_workers();
+}

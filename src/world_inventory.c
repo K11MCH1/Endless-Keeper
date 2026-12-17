@@ -24,6 +24,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_inventory.h"
+#include "world_touch.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -98,7 +99,7 @@ extern "C" {
 #define IV_BTN_H 44.0f
 #define IV_DESTROY_X (IV_W / 2.0f - 10.0f - IV_BTN_W)
 #define IV_CLOSE_X (IV_W / 2.0f + 10.0f)
-#define IV_TIP_MS 1500                   /* the description shows after this long on a gem */
+#define IV_TIP_MS (world_touch_enabled() ? 500UL : 1500UL)                   /* the description shows after this long on a gem */
 
 enum IvSort { IvS_New = 0, IvS_Old, IvS_Grade, IvS_AZ, IvS_ZA, IvS_Count };
 static const char *const iv_sort_label[IvS_Count] = {"New", "Old", "Grade", "A - Z", "Z - A"};

@@ -3632,11 +3632,42 @@ static void md_packet_mark(PlayerNumber plyr_idx, struct Thing *thing, int slot)
 }
 
 static void md_pl_packet(PlayerNumber p, ThingIndex idx, int choice);
+static TbBool md_pl_held_state(const struct Thing *thing);
+
+TbBool world_reincarnation_marked(const struct Thing *thing)
+{
+    if (!world_mode_active() || !thing_is_creature(thing))
+        return false;
+    const struct CreatureControl *cc = creature_control_get_from_thing(thing);
+    return !creature_control_invalid(cc) && ((cc->creature_control_flags & CCFlg_Reincarnate) != 0);
+}
+
+TbBool world_reincarnation_enabled(PlayerNumber p, const struct Thing *thing)
+{
+    if (!world_mode_active() || !thing_is_creature(thing) || (thing->owner != p) || md_pl_held_state(thing))
+        return false;
+    const struct CreatureControl *cc = creature_control_get_from_thing(thing);
+    /* A fallen Champion may lose a level. Its existing mark can still be cancelled. */
+    return !creature_control_invalid(cc) && ((cc->exp_level + 1 >= MD_SOUL_LEVEL) ||
+        ((cc->creature_control_flags & CCFlg_Reincarnate) != 0));
+}
 
 void world_misdeeds_packet_pick(PlayerNumber plyr_idx, ThingIndex idx, int choice)
 {
     if (!world_mode_active())
         return;
+    if ((choice == MdPick_Reincarnate) || (choice == MdPick_CancelReincarnation))
+    {
+        struct Thing *target = thing_get(idx);
+        if (!world_reincarnation_enabled(plyr_idx, target) || !world_player_is_human(plyr_idx))
+            return;
+        struct CreatureControl *cc = creature_control_get_from_thing(target);
+        if (choice == MdPick_Reincarnate)
+            cc->creature_control_flags |= CCFlg_Reincarnate;
+        else
+            cc->creature_control_flags &= ~CCFlg_Reincarnate;
+        return;
+    }
     if (choice == 150)
     {
         world_champion_packet_choose(plyr_idx, idx); /* (the Keeper's Champion is named, 2026-12-12) */
@@ -3751,6 +3782,15 @@ static int md_mark_box[MD_VICE_SLOTS][4];
 static TbBool md_window = false;
 /* The creature window's tabs (2026-12-15, Rap Sheet / Attunement): under them the sheet has no heading of its own */
 static TbBool md_tabbed = false;
+static int md_help_y[MdHelp_Count];
+
+/** Centre of a visible Rap Sheet row, in screen pixels. Zero when scrolled out. */
+int world_misdeeds_help_y(enum MdHelp topic)
+{
+    if (topic == MdHelp_Regimen)
+        return md_regimen_box[2] ? md_regimen_box[1] + md_regimen_box[3] / 2 : 0;
+    return md_help_y[topic];
+}
 
 static struct Thing *md_panel_thing(void)
 {
@@ -4253,7 +4293,7 @@ static TbBool mw_molten(void)
 }
 
 /** A heading: the game's lettering, a thin rule to each side of it. */
-static int mw_heading(struct MdSheet *sh, int y, const char *text)
+static int mw_heading(struct MdSheet *sh, int y, const char *text, enum MdHelp topic)
 {
     const int cap = max(MW_U(MW_HEAD_CAP), MW_HEAD_FLOOR);
     const int above = mw_molten() ? MW_U(9) : 0, below = mw_molten() ? MW_U(7) : 0;
@@ -4264,6 +4304,8 @@ static int mw_heading(struct MdSheet *sh, int y, const char *text)
         const int wide = min(world_window_display_width(text, cap), sh->w);
         const int rule = (sh->w - wide) / 2 - MW_U(5);
         const int cap_y = y + h - below - cap - max(MW_U(3), 1);
+        if (topic != MdHelp_Count)
+            md_help_y[topic] = cap_y + cap / 2;
         world_window_display(sh->x, cap_y, sh->w, cap, 1, text);
         if (rule >= MW_U(6))
         {
@@ -4392,7 +4434,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
 
     /* --- the record --- */
     if (!md_tabbed)
-        y += mw_heading(sh, y, "RAP SHEET"); /* (under the creature window's tabs: the tab is its heading) */
+        y += mw_heading(sh, y, "RAP SHEET", MdHelp_Count); /* (under the creature window's tabs: the tab is its heading) */
     {
         const long served = max(world_day_number() - (long)rec->joined_day, 0L);
         snprintf(text, sizeof(text), "Joined day %d, served %ld days", (int)rec->joined_day, served);
@@ -4507,7 +4549,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     }
 
     /* --- Contracts: its pay; its keeper's to change with a click while a renegotiation is open --- */
-    y += mw_heading(sh, y, "CONTRACTS");
+    y += mw_heading(sh, y, "CONTRACTS", MdHelp_Contracts);
     if (rec->contract < MdK_COUNT)
     {
         const TbBool open = (rec->contract_open != 0);
@@ -4519,7 +4561,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     /* --- Lessons: the lesson waiting (shown when no vice is) --- */
     if (!pending && (rec->lesson_learn != 0))
     {
-        y += mw_heading(sh, y, "LESSONS");
+        y += mw_heading(sh, y, "LESSONS", MdHelp_Count);
         snprintf(text, sizeof(text), mine ? "Level %d lesson: pick one" : "Level %d lesson: not picked",
             MD_LESSON_STEP * (rec->lessons_done + 1));
         y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Gold, text) + gap;
@@ -4535,7 +4577,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     }
 
     /* --- the vices: its sin and virtues, the vices it has, the one to pick, those to come --- */
-    y += mw_heading(sh, y, "VICES");
+    y += mw_heading(sh, y, "VICES", MdHelp_Vices);
     /* Deadly Pairs: its sin */
     if (rec->sin != 0)
     {
@@ -4587,7 +4629,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
                 if (pct > 0)
                     LbDrawBox(bar_x, y, max(bar_w * (int)pct / 100, 1), bar_h, world_window_ink(WwI_Gold));
             }
-            y += bar_h + MW_B4(3);
+            y += bar_h + MW_B4(pending ? 3 : 14);
         }
         if (!pending)
         {
@@ -4667,6 +4709,7 @@ static void md_window_clear(int upp)
     md_contract_box[2] = 0;
     md_regimen_box[2] = 0;
     md_scroll_box[2] = 0;
+    memset(md_help_y, 0, sizeof(md_help_y));
     md_sheet_over = 0;
     for (int i = 0; i < MD_VICE_SLOTS; i++)
         md_mark_box[i][2] = 0;
@@ -4706,7 +4749,7 @@ void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
         sh->draw = true;
         sh->body = max(MW_FULL, least);
         md_window_cap = MW_B4(MW_CAP4);
-        const int y1 = md_tabbed ? y : y + mw_heading(sh, y, "RAP SHEET");
+        const int y1 = md_tabbed ? y : y + mw_heading(sh, y, "RAP SHEET", MdHelp_Count);
         mw_text(sh, y1, WwI_Dim, md_view_waiting(thing) ? "Loading..." : "No record: a clean sheet.");
         return;
     }
@@ -7937,17 +7980,31 @@ static void md_scrolltest_hook(void)
  *  creature is signed on. */
 static void md_rapmouse_hook(void)
 {
+    static TbBool rebirth, help;
     static long base = -2;
     if (base == -2)
     {
         const char *v = getenv("KFX_WORLD_RAPMOUSE");
         base = (v != NULL) ? atol(v) : -1;
+        rebirth = (v != NULL) && (strstr(v, ",rebirth") != NULL);
+        help = (v != NULL) && (strstr(v, ",help") != NULL);
     }
     if (base < 0)
         return;
     const long t = (long)game.play_gameturn - base;
     if ((t < 0) || (t > 100))
         return;
+    if (help)
+    {
+        if ((t % 20 == 0) && (t / 20 < MdHelp_Count))
+            world_creature_help_mouse_test(t / 20);
+        return;
+    }
+    if (rebirth)
+    {
+        world_creature_rebirth_mouse_test(t);
+        return;
+    }
     struct TbPoint none = {0, 0};
     const long step = t % 40;
     if (step == 0)
@@ -8371,8 +8428,7 @@ void world_misdeeds_turn(void)
 }
 
 /******************************************************************************/
-/* Past Lives' panel (2026-12-12, the user: "Player drops the Level 30 creature in the Temple and a panel opens up with a
-   header 'Reincarnate or Sacrifice'"): the world's machine holds the creature on the pool and keeps the offer in the
+/* Past Lives: only a creature marked in Query gets an offer. The world's machine holds it on the pool and keeps the offer in the
    game state (world_pastlives.c draws it on the keeper's machine); the keeper's clicks come as Misdeeds picks of 100 and
    more. */
 #define MD_PL_LIVES_MAX 4
@@ -8575,19 +8631,25 @@ static TbBool md_pl_held_state(const struct Thing *thing)
 
 TbBool world_misdeeds_temple_hold(struct Thing *thing)
 {
-    if ((md_top == 0) || !world_mode_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
+    if (!world_mode_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
         return false;
     const PlayerNumber p = thing->owner;
     if ((p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p))
         return false;
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
-    if (creature_control_invalid(cctrl) || (cctrl->exp_level + 1 < MD_SOUL_LEVEL))
+    if (creature_control_invalid(cctrl))
         return false;
     {
         const struct SlabMap *slb = get_slabmap_for_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num);
         if (slabmap_owner(slb) != p)
             return false; /* (another keeper's Temple: as ever) */
     }
+    /* Honour offers already paid for in older saves. A new drop always needs the Query mark. */
+    const TbBool saved = md_plo[p].used && (cctrl->misdeed_id != 0) && (md_plo[p].rec == cctrl->misdeed_id);
+    if (saved)
+        cctrl->creature_control_flags |= CCFlg_Reincarnate;
+    if (!world_reincarnation_marked(thing))
+        return false;
     if (game.world_pl_thing[p] == thing->index)
         return (game.world_pl_answer[p] == 0);
     if (game.world_pl_thing[p] != 0)
@@ -8598,7 +8660,7 @@ TbBool world_misdeeds_temple_hold(struct Thing *thing)
         md_pl_clear(p);
     }
     /* an offer read from a save: as it was, its kinds, rerolls and choices kept */
-    if (md_plo[p].used && (cctrl->misdeed_id != 0) && (md_plo[p].rec == cctrl->misdeed_id))
+    if (saved)
     {
         const struct MdPlo *o = &md_plo[p];
         md_pl_clear(p);
@@ -8728,6 +8790,8 @@ int world_misdeeds_temple_done(struct Thing *thing, PlayerNumber temple_owner)
     const int answer = game.world_pl_answer[p];
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     struct Coord3d pos = thing->mappos;
+    if (!creature_control_invalid(cctrl))
+        cctrl->creature_control_flags &= ~CCFlg_Reincarnate;
     if (answer == 3)
     {
         /* Cancel on its last life: down it went, and the Temple throws it back out */

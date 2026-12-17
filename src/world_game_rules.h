@@ -26,8 +26,11 @@ struct Thing;
 #define WGR_RISEN_MAX 99
 #define WGR_CHOICES 12
 /* The creature cap (the user, 2026-12-16: "Creature cap per Player, including enemy keepers by default should be 50.
-   Reduce portal creature addition per portal to 2 ... Max amount that can be set is 999"): every keeper's cap is
-   WGR_CAP_DEFAULT, and WGR_PER_PORTAL_DEFAULT more for each portal it owns after the first, at most WGR_CAP_MAX. */
+   Reduce portal creature addition per portal to 2 ... Max amount that can be set is 999"; 2026-12-17: "I wanted the Max
+   creatures that Players and Enemy Keepers can have to be 50 ... Portal capture adds 2 to that until the max cap of 50
+   is hit", "Start at 10"): a player's cap is WGR_CAP_START with its first portal and WGR_PER_PORTAL_DEFAULT more for each
+   portal after it, never above the Creature Cap (WGR_CAP_DEFAULT, typed up to WGR_CAP_MAX); enemy keepers stop there too. */
+#define WGR_CAP_START 10
 #define WGR_CAP_DEFAULT 50
 #define WGR_PER_PORTAL_DEFAULT 2
 #define WGR_CAP_MIN 1
@@ -129,10 +132,13 @@ int world_rules_hunger_step(const struct Thing *creatng);  /* how much its hunge
 long world_rules_player_xp(PlayerNumber plyr_idx, long xp);
 long world_rules_train_xp(PlayerNumber plyr_idx, long xp);
 int world_rules_risen_cap(int kind);      /* -1: no limit */
-int world_rules_creature_cap(void);       /* every keeper's creature cap with one portal (WGR_CAP_DEFAULT) */
+int world_rules_creature_cap(void);       /* the most creatures any keeper can have (WGR_CAP_DEFAULT, at most WGR_CAP_MAX) */
+int world_rules_creature_start(void);     /* a player's cap with one portal: WGR_CAP_START, at most the Creature Cap */
 int world_rules_creatures_per_portal(void); /* the cap's growth for each portal after the first */
-/** A keeper's creature cap with that many portals: the world's cap and its portals', at most WGR_CAP_MAX. */
+/** A player's creature cap with that many portals: WGR_CAP_START and the portals' after the first, at most the Creature
+ *  Cap (world_rules_creature_cap_with_in: with those rules). */
 int world_rules_creature_cap_with(int portals);
+int world_rules_creature_cap_with_in(const struct WorldGameRules *r, int portals);
 TbBool world_rules_item_on(int k);
 int world_rules_item_how(int k);
 

@@ -253,9 +253,10 @@ static const struct {
     const char *label, *tip;
 } wgr_numbers[WGR_NUMBERS] = {
     {WGR_CAP_DEFAULT, WGR_CAP_MIN, "Creature Cap",
-        "How many creatures each keeper can have with one Portal, enemy keepers too. Imps don't count. 1 to 999."},
+        "The most creatures a keeper can have, enemy keepers too. Imps don't count. You start with room for 10, and "
+        "captured Portals add more until this cap. 1 to 999."},
     {WGR_PER_PORTAL_DEFAULT, 0, "Creatures per Portal",
-        "How much the creature cap grows for each Portal a keeper owns after the first. The cap stops at 999."},
+        "How much room for creatures each Portal a keeper captures after its first adds, until the Creature Cap."},
 };
 
 int world_game_rules_number_default(int which)
@@ -379,8 +380,8 @@ static void wgr_log(const struct WorldGameRules *r)
     SYNCLOG("World rules: %s", line);
     SYNCLOG("World rules: risen limits %d/%d/%d (-1: none)", world_game_rules_risen_cap_in(r, 0),
         world_game_rules_risen_cap_in(r, 1), world_game_rules_risen_cap_in(r, 2));
-    SYNCLOG("World rules: creature cap %d, %d more for each portal after the first (at most %d)",
-        world_game_rules_number_in(r, WgrN_CreatureCap), world_game_rules_number_in(r, WgrN_PerPortal), WGR_CAP_MAX);
+    SYNCLOG("World rules: creature cap %d (a player starts at %d, %d more for each portal after the first)",
+        world_game_rules_number_in(r, WgrN_CreatureCap), WGR_CAP_START, world_game_rules_number_in(r, WgrN_PerPortal));
     for (int k = 0; k < WGR_ITEMS_USED; k++)
     {
         if (r->item[k] == 0)
@@ -598,10 +599,21 @@ int world_rules_creatures_per_portal(void)
     return world_game_rules_number_in(wgr(), WgrN_PerPortal);
 }
 
+int world_rules_creature_start(void)
+{
+    return min(WGR_CAP_START, world_rules_creature_cap());
+}
+
+int world_rules_creature_cap_with_in(const struct WorldGameRules *r, int portals)
+{
+    const long cap = world_game_rules_number_in(r, WgrN_CreatureCap);
+    const long n = (long)WGR_CAP_START + (long)world_game_rules_number_in(r, WgrN_PerPortal) * (long)max(portals - 1, 0);
+    return (int)min(n, cap);
+}
+
 int world_rules_creature_cap_with(int portals)
 {
-    const long n = (long)world_rules_creature_cap() + (long)world_rules_creatures_per_portal() * (long)max(portals - 1, 0);
-    return (int)min(n, (long)WGR_CAP_MAX);
+    return world_rules_creature_cap_with_in(wgr(), portals);
 }
 
 TbBool world_rules_item_on(int k)

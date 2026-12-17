@@ -253,10 +253,12 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 static void world_extras_reset(void);
 #define WORLD_COOPSEATS_MAGIC 0x31535043u /* "CPS1": optional, after COP1 (last): co-op seats (partner token, played at) */
 #define WORLD_MAX_PORTALS 65536
-/* The player's creature limit (imps don't count, as in stock): the world's Game Rules (2026-12-16, the user: 50, and 2
-   more for each portal after the first, at most 999; world_rules_creature_cap_with). (It was 10, +5 a portal, at most
-   50: 100 keepers of 50 each fit the world's creature budget, CREATURES_COUNT; a portal's creature that can't be made
-   when the world is full just doesn't come.) */
+/* The player's creature limit (imps don't count, as in stock): 10 with the first portal and the world's Game Rules'
+   number more for each portal after it (2), at most the Creature Cap (50, typed up to 999; world_rules_creature_cap_with;
+   the user, 2026-12-17). (Until 2026-12-16 it was +5 a portal, at most 50: 100 keepers of 50 each fit the world's
+   creature budget, CREATURES_COUNT; a portal's creature that can't be made when the world is full just doesn't come.)
+   An enemy keeper starts at WORLD_KEEPER_START_CREATURES. */
+#define WORLD_KEEPER_START_CREATURES 25
 /* Chunked world: how far a keeper's threat radius (at most 56 slabs from its heart) reaches beyond its box (24) */
 #define WORLD_KEEPER_REACH 40
 
@@ -4275,7 +4277,7 @@ static void setup_keepers(void)
         {
             dungeon->offmap_money_owned += wk->money;
             dungeon->total_money_owned += wk->money;
-            dungeon->max_creatures_attracted = world_rules_creature_cap(); /* (the world's, as a player's: 2026-12-16) */
+            dungeon->max_creatures_attracted = min(WORLD_KEEPER_START_CREATURES, world_rules_creature_cap());
         }
         game.conf.rules[p].gameplay.heart_required = 1;
         wk->set_up = 1;
@@ -4653,8 +4655,8 @@ static struct WorldPortal *portal_add(int64_t wx, int64_t wy)
     return p;
 }
 
-/** The player's creature limit: the world's creature cap, plus its portals' for each portal they own after the first,
- *  loaded or frozen; at most WGR_CAP_MAX (world_rules_creature_cap_with). */
+/** The player's creature limit: 10, plus the Game Rules' number for each portal they own after the first, loaded or
+ *  frozen; at most the Creature Cap (world_rules_creature_cap_with). */
 static void update_creature_limit(void)
 {
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
@@ -4668,8 +4670,8 @@ static void update_creature_limit(void)
         for (int i = 0; i < W.portal_count; i++)
             if (W.portals[i].owner == p)
                 owned++;
-        /* the first portal adds nothing (the user, 2026-11-15); 2026-12-16: 50, and 2 more for each portal after it, at
-           most 999 (more portals at 999 add nothing) */
+        /* the first portal adds nothing (the user, 2026-11-15); 2026-12-17: 10, and 2 more for each portal after it, at
+           most the Creature Cap (more portals at the cap add nothing) */
         const int limit = world_rules_creature_cap_with(owned);
         if (dungeon->max_creatures_attracted != limit)
         {
@@ -4681,24 +4683,23 @@ static void update_creature_limit(void)
         }
     }
     /* an enemy keeper (the user, 2026-12-11): at least the human's cap when they met, and a portal's worth more for each
-       portal it owns after the first (world_keeper_ai.c); 2026-12-16: at least the world's creature cap (50) before it
-       meets one too, at most 999; never lowered here (it grows while it sleeps too); a rival pair's keeper keeps its
-       war size */
+       portal it owns after the first (world_keeper_ai.c), at most the Creature Cap (2026-12-17: "the Max creatures that
+       Players and Enemy Keepers can have"; it was 60); never lowered here (it grows while it sleeps too); a rival pair's
+       keeper keeps its war size */
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
     {
         if (world_player_is_human(p) || !world_player_is_keeper(p) || world_rivals_is_rival(p))
             continue;
         const int met = world_keeper_ai_cap_base(p);
-        const int base = max(met, world_rules_creature_cap());
         struct Dungeon *dungeon = get_players_num_dungeon(p);
-        if (dungeon_invalid(dungeon))
+        if ((met <= 0) || dungeon_invalid(dungeon))
             continue;
         int owned = 0;
         for (int i = 0; i < W.portal_count; i++)
             if (W.portals[i].owner == p)
                 owned++;
-        const int floor_cap = (int)min((long)base + (long)world_rules_creatures_per_portal() * (long)max(owned - 1, 0),
-            (long)WGR_CAP_MAX);
+        const int floor_cap = (int)min((long)met + (long)world_rules_creatures_per_portal() * (long)max(owned - 1, 0),
+            (long)world_rules_creature_cap());
         if ((int)dungeon->max_creatures_attracted < floor_cap)
         {
             SYNCLOG("World: computer keeper %d owns %d portals, creature limit %d (player's when they met: %d)", (int)p,

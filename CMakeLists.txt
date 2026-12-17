@@ -51,6 +51,10 @@ if(WIN32)
     add_subdirectory(tools)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    add_subdirectory(launcher)
+endif()
+
 include(Packaging)
 
 # Optional self-contained Linux/Steam Deck bundle (-DKFX_DECK_BUNDLE=ON).

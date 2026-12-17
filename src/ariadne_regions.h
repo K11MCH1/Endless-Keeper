@@ -23,7 +23,6 @@
 #include "globals.h"
 
 #define REGIONS_COUNT        1000 /* 300 before; at most 1023 (the region's 10 bits of region_and_edgelen) */
-#define REGION_QUEUE_LEN     200
 
 struct RegionT {
     unsigned short num_triangles;

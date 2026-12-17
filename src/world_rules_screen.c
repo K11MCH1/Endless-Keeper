@@ -35,6 +35,11 @@
 #include "bflib_video.h"
 #include "config_keeperfx.h"
 #include "front_main.h"
+#include "front_classic.h"
+#include "bflib_vidraw.h"
+#include "custom_sprites.h"
+#include "sprites.h"
+#include "kfx/renderer/RendererManager.h"
 #include "frontend.h"
 #include "keeperfx.hpp"
 #include "kjm_input.h"
@@ -321,14 +326,20 @@ static void wrs_layout(void)
     if (ws.safe.y1 <= ws.safe.y0 + 64.0f) { ws.safe.y0 = 0.0f; ws.safe.y1 = (float)MyScreenHeight; }
     const float SW = ws.safe.x1 - ws.safe.x0, SH = ws.safe.y1 - ws.safe.y0;
     const float scale = (ui_scale_percent > 0) ? (float)ui_scale_percent / 100.0f : 1.0f;
-    float u = fmaxf(0.5f, fminf(SW / 1920.0f, SH / 1080.0f) * scale);
+    /* The Classic sprite font needs more height than a TrueType em. Keep the
+       tabs and footer stable as the player switches between lists. */
+    const TbBool classic = !front_main_modern();
+    const float base = fminf(SW / 1920.0f, SH / 1080.0f) * scale;
+    float u = classic ? fmaxf(0.58f, base * 1.4f) : fmaxf(0.5f, base);
     u = fminf(u, fmaxf(0.5f, SH / 640.0f)); /* (room for the title, the tabs, a few rows and the foot) */
     u = fminf(u, fmaxf(0.5f, SW / 560.0f));
     ws.u = u;
     ws.nhit = 0;
     const float margin = 24.0f * u, pad = 22.0f * u, title = 70.0f * u, tabs_h = 42.0f * u, foot = 82.0f * u;
     const float w = fminf(800.0f * u, SW - 2.0f * margin);
-    ws.win = wrs_rect(floorf(ws.safe.x0 + (SW - w) * 0.5f), floorf(ws.safe.y0 + margin), 0.0f, floorf(ws.safe.y1 - margin));
+    const float max_h = ((ws.page == WrsP_Items) ? 1000.0f : 680.0f) * u;
+    const float inset = classic ? fmaxf(margin, (SH - max_h) * 0.5f) : margin;
+    ws.win = wrs_rect(floorf(ws.safe.x0 + (SW - w) * 0.5f), floorf(ws.safe.y0 + inset), 0.0f, floorf(ws.safe.y1 - inset));
     ws.win.x1 = ws.win.x0 + floorf(w);
     /* the tabs, at the top */
     ws.ntabs = (ws.page == WrsP_Rules) ? 3 : 4;
@@ -741,6 +752,165 @@ static uint32_t wrs_fnv(uint32_t h, const void *p, size_t n)
     return h;
 }
 
+static void wrs_classic_text(struct WrsR r, int font, int align, const char *text)
+{
+    const float pad = 6.0f * ws.u;
+    cgf_text(font, r.x0 + pad, r.y0, r.x1 - r.x0 - 2.0f * pad, r.y1 - r.y0, align, 25.0f * ws.u, text);
+}
+
+static void wrs_classic_button(struct WrsR r, int state, const char *label)
+{
+    cgf_button(r.x0, r.y0, r.x1, r.y1, state, (r.y1 - r.y0) * 0.57f, label);
+}
+
+static void wrs_classic_switch(struct WrsR r, TbBool on, int state)
+{
+    const float h = r.y1 - r.y0;
+    cgf_well(r.x0, r.y0, r.x1, r.y1, state != UmS_Normal, ws.u);
+    const int id = on ? GFS_slidrect_indicator_act : GFS_slidrect_indicator_std0;
+    LbSpriteDrawScaled((int)(on ? r.x1 - h : r.x0), (int)r.y0, get_frontend_sprite(id), (int)h, (int)h);
+}
+
+/* The controls use wrs_layout's hits, including the scroll offset and open Options list. */
+static void wrs_classic_row(int r, int mx, int my)
+{
+    const struct WrsRow *row = &ws.rows[r];
+    const int id = row->id;
+    const float u = ws.u;
+    const struct WrsR R = ws.row_r[r];
+    struct WrsCtl k;
+    wrs_ctl(row, R, &k);
+    struct WrsR label = R;
+    const int font = ((ws.tip_kind == 1) && (ws.tip_id == r)) ? 2 : 1;
+    switch (row->kind)
+    {
+    case WR_Rule:
+    {
+        const struct WgrRuleInfo *in = world_game_rules_info(id);
+        const int v = rule_get(id), value = wrs_state(WH_Value, r, 0, mx, my);
+        label.x1 = k.c.x0;
+        wrs_classic_text(label, font, 0, in->label);
+        if (in->kind == WgrK_Toggle)
+        {
+            wrs_classic_switch(k.sw, v != 0, value);
+            k.c.x1 = k.sw.x0 - 6.0f * u;
+            wrs_classic_text(k.c, v ? 2 : 1, 2, in->ch[v]);
+        }
+        else if (in->kind == WgrK_Choice)
+        {
+            cgf_well(k.c.x0, k.c.y0, k.c.x1, k.c.y1, value != UmS_Normal, u);
+            cgf_arrow(k.left.x0, k.left.y0, k.left.x1, k.left.y1, -1, wrs_state(WH_Left, r, 0, mx, my), u);
+            cgf_arrow(k.right.x0, k.right.y0, k.right.x1, k.right.y1, 1, wrs_state(WH_Right, r, 0, mx, my), u);
+            wrs_classic_text(k.mid, v != in->def ? 2 : 1, 1, in->ch[v]);
+        }
+        else
+        {
+            const TbBool hot = (ws.drag_row == r) || (wrs_state(WH_Track, r, 0, mx, my) != UmS_Normal);
+            cgf_slider(k.track.x0, k.track.x1, (R.y0 + R.y1) * 0.5f, k.c.y1 - k.c.y0, (float)v / (float)max(1, in->nch - 1), hot, u);
+            wrs_classic_text(k.value, v != in->def ? 2 : 1, 2, in->ch[v]);
+        }
+        break;
+    }
+    case WR_Link:
+        wrs_classic_button(wrs_rect(R.x0 + 4.0f * u, R.y0 + 10.0f * u, R.x1 - 4.0f * u, R.y1 - 10.0f * u),
+            wrs_state(WH_Link, r, 0, mx, my), "Rooms, Spells, Doors & Traps");
+        break;
+    case WR_Head:
+        wrs_classic_text(R, 2, 0, "Risen Limit");
+        break;
+    case WR_Number:
+    case WR_Risen:
+    {
+        const TbBool risen = (row->kind == WR_Risen), enabled = !risen || risen_limited(id);
+        label.x1 = risen ? k.sw.x0 - 110.0f * u : k.box.x0;
+        wrs_classic_text(label, font, 0, risen ? wrs_risen_names[id] : world_game_rules_number_label(id));
+        if (risen)
+        {
+            wrs_classic_switch(k.sw, enabled, wrs_state(WH_Switch, r, 0, mx, my));
+            wrs_classic_text(wrs_rect(label.x1, R.y0, k.sw.x0, R.y1), enabled ? 2 : 1, 2, enabled ? "Limit" : "No limit");
+        }
+        char number[16];
+        snprintf(number, sizeof(number), "%d", risen ? risen_number(id) : world_game_rules_number_in(dr(), id));
+        const TbBool typing = (ws.typing == wrs_row_typing(row));
+        cgf_input(k.box.x0, k.box.y0, k.box.x1, k.box.y1, enabled ? wrs_state(WH_Box, r, 0, mx, my) : UmS_Off,
+            typing ? ws.typed : number, NULL, typing ? (int)strlen(ws.typed) : -1);
+        break;
+    }
+    case WR_Item:
+    {
+        const struct WgrItemInfo *it = world_game_rules_item_info(id);
+        const TbBool on = item_on(id);
+        label.x1 = k.sw.x0 - (it->banned ? 150.0f : 12.0f) * u;
+        wrs_classic_text(label, on ? font : 3, 0, it->label);
+        if (it->banned)
+            wrs_classic_text(wrs_rect(label.x1, R.y0, k.sw.x0, R.y1), 1, 1, "OFF IN ENDLESS");
+        wrs_classic_switch(k.sw, on, wrs_state(WH_Switch, r, 0, mx, my));
+        const int state = on ? wrs_state(WH_Drop, r, 0, mx, my) : UmS_Off;
+        const TbBool hot = (ws.drop_row == r) || (on && state != UmS_Normal);
+        cgf_well(k.drop.x0, k.drop.y0, k.drop.x1, k.drop.y1, hot, u);
+        k.drop.x1 -= 30.0f * u;
+        wrs_classic_text(k.drop, !on ? 3 : hot ? 2 : 1, 0, wrs_hows[item_how(id)]);
+        LbSpriteDrawScaled((int)k.drop.x1, (int)(k.drop.y0 + 10.0f * u),
+            get_frontend_sprite(GFS_scrollbar_btmarrow_std + hot), (int)(24.0f * u), (int)(14.0f * u));
+        break;
+    }
+    }
+}
+
+static void wrs_classic(int mx, int my)
+{
+    const float u = ws.u;
+    const TbBool items = (ws.page == WrsP_Items);
+    const float mid = (ws.win.x0 + ws.win.x1) * 0.5f;
+    const float half = fminf(mid - ws.win.x0, (items ? 320.0f : 190.0f) * u);
+    cgf_button(mid - half, ws.win.y0 + 4.0f * u, mid + half, ws.win.y0 + 66.0f * u, UmS_Normal, 42.0f * u,
+        items ? "Rooms, Spells, Doors & Traps" : "Game Rules");
+    cgf_box(ws.win.x0, ws.win.y0 + 70.0f * u, ws.win.x1, ws.win.y1, u);
+    for (int i = 0; i < ws.ntabs; i++)
+    {
+        const int state = (ws.tab[ws.page] == i) ? UmS_Down : wrs_state(WH_Tab, -1, i, mx, my);
+        wrs_classic_button(ws.tab_r[i], state, items ? wrs_item_tabs[i] : wrs_rules_tabs[i]);
+    }
+    if (items)
+    {
+        const struct WrsRow fake = {WR_Item, 0, ws.cols.y1 - ws.cols.y0};
+        struct WrsCtl k;
+        wrs_ctl(&fake, ws.cols, &k);
+        const float split = (k.sw.x0 + k.sw.x1) * 0.5f - 80.0f * u;
+        wrs_classic_text(wrs_rect(ws.cols.x0, ws.cols.y0, split, ws.cols.y1), 2, 0, wrs_item_tabs[ws.tab[1]]);
+        wrs_classic_text(wrs_rect(split, ws.cols.y0, k.drop.x0, ws.cols.y1), 2, 1, "Availability");
+        wrs_classic_text(wrs_rect(k.drop.x0, ws.cols.y0, k.drop.x1, ws.cols.y1), 2, 1, "Options");
+    }
+    for (int i = 0; i < ws.shown; i++)
+        wrs_classic_row(*wrs_first() + i, mx, my);
+    if (ws.max_first > 0)
+    {
+        const float h = ws.bar.y1 - ws.bar.y0;
+        const float th = fmaxf(30.0f * u, h * (float)ws.shown / (float)max(1, ws.nrows));
+        const float y = ws.bar.y0 + (h - th) * (float)*wrs_first() / (float)ws.max_first;
+        const TbBool hot = ws.bar_drag || wrs_state(WH_Bar, -1, 0, mx, my) != UmS_Normal;
+        cgf_well(ws.bar.x0, ws.bar.y0, ws.bar.x1, ws.bar.y1, false, u);
+        LbSpriteDrawScaled((int)ws.bar.x0, (int)y, get_frontend_sprite(hot ? GFS_slider_indicator_act : GFS_slider_indicator_std),
+            (int)(ws.bar.x1 - ws.bar.x0), (int)th);
+    }
+    wrs_classic_button(ws.reset, wrs_state(WH_Reset, -1, 0, mx, my), "Reset");
+    wrs_classic_button(ws.done, wrs_state(WH_Done, -1, 0, mx, my), items ? "Back" : "Done");
+    wrs_classic_text(wrs_rect(ws.reset.x1, ws.reset.y0, ws.done.x0, ws.reset.y1), 1, 1,
+        world_game_rules_is_default(dr()) ? "Endless Keeper's own rules." : "This world has its own rules.");
+    if (ws.drop_row >= 0)
+    {
+        cgf_well(ws.drop_r.x0, ws.drop_r.y0, ws.drop_r.x1, ws.drop_r.y1, true, u);
+        const int current = item_how(ws.rows[ws.drop_row].id);
+        for (int i = 0; i < WRS_HOWS; i++)
+        {
+            const struct WrsR e = ws.drop_e[i];
+            if (wrs_state(WH_DropItem, ws.drop_row, i, mx, my) != UmS_Normal)
+                cgf_well(e.x0, e.y0, e.x1, e.y1, true, u);
+            wrs_classic_text(e, i == current ? 2 : 1, 0, wrs_hows[i]);
+        }
+    }
+}
+
 static void wrs_paint(int mx, int my)
 {
     const unsigned long now = (unsigned long)LbTimerClock();
@@ -955,7 +1125,7 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
     }
 }
 
-static int wrs_wrap(struct UiCanvas *c, int font, float px, float x, float y, float w, float lh, UiColour col, TbBool shadow,
+static int wrs_wrap(TbBool classic, struct UiCanvas *c, int font, float px, float x, float y, float w, float lh, UiColour col, TbBool shadow,
     const char *text)
 {
     char buf[480];
@@ -984,11 +1154,14 @@ static int wrs_wrap(struct UiCanvas *c, int font, float px, float x, float y, fl
         }
         if (best == 0)
             best = min(strlen(p), sizeof(buf) - 1);
-        if (c != NULL)
+        if ((c != NULL) || classic)
         {
             memcpy(buf, p, best);
             buf[best] = '\0';
-            ui_text(c, font, px, x, y + (float)lines * lh + lh * 0.74f, col, 0.0f, shadow, buf);
+            if (classic)
+                cgf_text(font == UiF_Head ? 2 : 1, x, y + (float)lines * lh, w, lh, 0, px * 1.25f, buf);
+            else
+                ui_text(c, font, px, x, y + (float)lines * lh + lh * 0.74f, col, 0.0f, shadow, buf);
         }
         lines++;
         p += best;
@@ -1011,8 +1184,8 @@ static void wrs_tip(void)
     const float SW = ws.safe.x1 - ws.safe.x0;
     const float tw = fminf(440.0f * u, SW - 24.0f * u), iw = tw - 2.0f * pad;
     const float hpx = 19.0f * u, hlh = hpx * 1.35f, bpx = 15.0f * u, blh = bpx * 1.35f;
-    const int hl = wrs_wrap(NULL, UiF_Head, hpx, 0.0f, 0.0f, iw, hlh, 0, false, head);
-    const int bl = wrs_wrap(NULL, UiF_Body, bpx, 0.0f, 0.0f, iw, blh, 0, false, body);
+    const int hl = wrs_wrap(false, NULL, UiF_Head, hpx, 0.0f, 0.0f, iw, hlh, 0, false, head);
+    const int bl = wrs_wrap(false, NULL, UiF_Body, bpx, 0.0f, 0.0f, iw, blh, 0, false, body);
     const float th = 2.0f * pad + (float)hl * hlh + 6.0f * u + (float)bl * blh;
     const struct WrsR *about = &ws.tip_r;
     const float gap = 14.0f * u;
@@ -1028,6 +1201,13 @@ static void wrs_tip(void)
     else
         y = ((about->y0 + about->y1) * 0.5f < (ws.safe.y0 + ws.safe.y1) * 0.5f) ? (about->y1 + gap) : (about->y0 - gap - th);
     y = fmaxf(ws.safe.y0 + 8.0f * u, fminf(y, ws.safe.y1 - 8.0f * u - th));
+    if (!front_main_modern())
+    {
+        cgf_well(x, y, x + tw, y + th, true, u);
+        wrs_wrap(true, NULL, UiF_Head, hpx, x + pad, y + pad, iw, hlh, 0, false, head);
+        wrs_wrap(true, NULL, UiF_Body, bpx, x + pad, y + pad + (float)hl * hlh + 6.0f * u, iw, blh, 0, false, body);
+        return;
+    }
     const struct UmStyle st = {u, um_host_flat()};
     const int m = (int)um_window_margin(&st);
     const int cw = (int)ceilf(tw) + 2 * m, ch = (int)ceilf(th) + 2 * m;
@@ -1052,8 +1232,8 @@ static void wrs_tip(void)
                 UIC(255, 190, 130, 0), false);
         }
         float yy = y0 + pad;
-        yy += (float)wrs_wrap(c, UiF_Head, hpx, x0 + pad, yy, iw, hlh, UM_GOLD, !st.flat, head) * hlh + 6.0f * u;
-        wrs_wrap(c, UiF_Body, bpx, x0 + pad, yy, iw, blh, UM_TEXT, !st.flat, body);
+        yy += (float)wrs_wrap(false, c, UiF_Head, hpx, x0 + pad, yy, iw, hlh, UM_GOLD, !st.flat, head) * hlh + 6.0f * u;
+        wrs_wrap(false, c, UiF_Body, bpx, x0 + pad, yy, iw, blh, UM_TEXT, !st.flat, body);
         um_host_painted(&wrs_tip_host, t0);
     }
     um_host_show(&wrs_tip_host, (int)ox, (int)oy);
@@ -1411,8 +1591,16 @@ void world_rules_screen_draw(void)
         wrs_layout();
         const int mx = GetMouseX(), my = GetMouseY();
         wrs_hover(mx, my);
-        wrs_paint(mx, my);
+        const unsigned short flags = RendererGetDrawFlags();
+        if (front_main_modern())
+            wrs_paint(mx, my);
+        else
+        {
+            RendererSetDrawFlags(0);
+            wrs_classic(mx, my);
+        }
         wrs_tip();
+        RendererSetDrawFlags(flags);
     }
     if (wrs_shot_name[0] != '\0')
     {

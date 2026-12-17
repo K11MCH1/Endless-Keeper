@@ -79,6 +79,7 @@
 #include "world_rules.h"
 #include "world_ruletest.h"
 #include "front_main.h"
+#include "front_classic.h"
 #include "world_loading.h"
 #include "world_game_rules.h"
 #include "world_online.h"
@@ -211,7 +212,7 @@ static void wm_load_slot(int slot)
             if (builtin_server_start(NULL, slot))
             {
                 /* (the new main menu waits on its own page: front_main.c) */
-                if (!front_main_modern())
+                if (!front_main_modern() && (frontend_menu_state != FeSt_SP_WORLDS))
                     frontend_set_state(FeSt_ENDLESS_MENU);
             }
             else
@@ -256,6 +257,7 @@ static TbBool wl_join_plain;
 static uint64_t wl_follow_key;
 static const char *wl_player_name(void);
 static void wl_test_scroll(int delta);
+static TbBool wl_test_offline = false;
 static void wl_set_name(const char *name);
 static void wl_server_apply(void);
 static void wm_host(struct GuiButton *gbtn);
@@ -297,6 +299,7 @@ TbBool world_menu_mp_host = false;
  *  whole session. */
 void world_menu_test_tick(void)
 {
+    static int interval = 2500;
     static const char *steps = NULL;
     static TbBool read = false;
     static TbClockMSec next = 0;
@@ -312,7 +315,7 @@ void world_menu_test_tick(void)
         next = now + 2500;
     if (now < next)
         return;
-    next = now + 2500;
+    next = now + interval;
     /* (2026-12-13: a world load that the steps did not start - the player clicked Continue in a play session before
        the steps' own click - ends the steps: a second Continue while the first world loaded left the game waiting for
        good. One the steps started is waited out, so steps after it still run.) */
@@ -341,6 +344,15 @@ void world_menu_test_tick(void)
     case 'N': wm_new_run(NULL); break;
     case 'H': wm_host(NULL); break;
     case 'J': wm_join(NULL); break;
+    case 't': /* menu screenshot sweeps */
+        interval = max(100, min(arg, 10000));
+        next = now + interval;
+        break;
+    case 'F': /* the populated World List without a hub connection or discovery pings */
+        frontend_set_state(FeSt_WORLD_LIST);
+        wl_test_offline = true;
+        wnet_menu_test_feed();
+        break;
     case 'W': frontend_set_state(FeSt_WORLD_LIST); break;
     case 'o':
     {
@@ -1227,7 +1239,8 @@ static void wl_title_maintain(struct GuiButton *gbtn)
         create_frontend_error_box(wl_return_message);
         wl_return_message[0] = '\0';
     }
-    wnet_menu_poll();
+    if (!wl_test_offline)
+        wnet_menu_poll();
     /* an invite: "Join <name> to party?" over the list until it is answered (or ends) */
     const char *from = wnet_menu_invite_from();
     if (!WL_COOP_ENABLED && (from[0] != '\0'))
@@ -1604,7 +1617,8 @@ static void wl_join(const char *address)
     else
         snprintf(addr, sizeof(addr), "%s", address);
     SYNCLOG("World list: joining %s", addr);
-    wl_join_quiet = front_main_modern() ? ((strncmp(addr, "127.0.0.1:", 10) == 0) ? 2 : 1) : 0;
+    const TbBool single = (frontend_menu_state == FeSt_SP_CREATE) || (frontend_menu_state == FeSt_SP_WORLDS);
+    wl_join_quiet = (front_main_modern() || single) ? ((strncmp(addr, "127.0.0.1:", 10) == 0) ? 2 : 1) : 0;
     wnet_menu_close();
     LbNetwork_ClearCmdLineSessions();
     LbNetwork_InitSessionsFromCmdLine(addr);
@@ -1868,9 +1882,25 @@ static void wl_direct_maintain(struct GuiButton *gbtn)
         gbtn->flags &= ~LbBtnF_Enabled;
 }
 
+static void wl_action_button(struct GuiButton *gbtn, const char *label)
+{
+    if (front_main_modern())
+    {
+        frontend_draw_button(gbtn, 0, label, Lb_TEXT_HALIGN_CENTER);
+        return;
+    }
+    const int state = !(gbtn->flags & LbBtnF_Enabled) ? UmS_Off : gbtn->button_state_left_pressed ? UmS_Down :
+        (gbtn->flags & LbBtnF_MouseOver) ? UmS_Hot : UmS_Normal;
+    const float x = (float)gbtn->scr_pos_x, y = (float)gbtn->scr_pos_y, h = (float)gbtn->height;
+    const unsigned short flags = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    cgf_button(x, y, x + (float)gbtn->width, y + h, state, h * 0.56f, label);
+    RendererSetDrawFlags(flags);
+}
+
 static void wl_draw_connect(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Connect", Lb_TEXT_HALIGN_CENTER);
+    wl_action_button(gbtn, "Connect");
 }
 
 /** Connect: joins the address in the Direct IP box (port 5556 when it gives none). */
@@ -1888,7 +1918,7 @@ static void wl_connect_click(struct GuiButton *gbtn)
 
 static void wl_draw_add(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Add World", Lb_TEXT_HALIGN_CENTER);
+    wl_action_button(gbtn, "Add World");
 }
 
 /** Add World: the address in the Direct IP box stays in the list (the save folder's favourite_worlds.txt), chosen; a
@@ -1915,7 +1945,7 @@ static void wl_add_click(struct GuiButton *gbtn)
 
 static void wl_draw_delete(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Delete", Lb_TEXT_HALIGN_CENTER);
+    wl_action_button(gbtn, "Delete");
 }
 
 /** Delete: the chosen world leaves the list - only one the player added (the user: "delete only manually added
@@ -1941,7 +1971,7 @@ static void wl_delete_maintain(struct GuiButton *gbtn)
 
 static void wl_draw_join(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Join", Lb_TEXT_HALIGN_CENTER);
+    wl_action_button(gbtn, "Join");
 }
 
 static void wl_join_click(struct GuiButton *gbtn)
@@ -1960,7 +1990,7 @@ static void wl_join_maintain(struct GuiButton *gbtn)
 
 static void wl_draw_back(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Back", Lb_TEXT_HALIGN_CENTER);
+    wl_action_button(gbtn, "Back");
 }
 
 /* (laid out on 800x600 since 2026-12-05: see WL_ROWS; the chat's room went to the list on 2026-12-07) */
@@ -2182,6 +2212,7 @@ void world_list_menu_setup(void)
 
 void world_list_menu_close(void)
 {
+    wl_test_offline = false;
     if (menu_id_to_number(GMnu_FEPARTY_INVITE) >= 0)
         turn_off_menu(GMnu_FEPARTY_INVITE);
     if ((menu_id_to_number(GMnu_FEPASSWORD) >= 0) && !wpw_join_due)

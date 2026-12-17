@@ -3,7 +3,11 @@
 #include "engine_view.h"
 #include "fx.h"
 #include <SDL3/SDL.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "net.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -76,7 +80,11 @@ bool parse_wav(const std::vector<unsigned char> &w, Sample &out)
     is; the head's third entry is the directory of 32-byte sample records (name, data offset, rate, size ...). */
 bool load_samples(const std::wstring &game_dir)
 {
+#ifdef _WIN32
     std::ifstream f((game_dir + L"\\sound\\sound.dat").c_str(), std::ios::binary);
+#else
+    std::ifstream f(narrow(game_dir) + "/sound/sound.dat", std::ios::binary);
+#endif
     if (!f)
         return false;
     unsigned char b[64];
@@ -121,7 +129,11 @@ void work(std::wstring game_dir)
 
 float heart_sound_game_volume(const std::wstring &game_dir)
 {
+#ifdef _WIN32
     std::ifstream f((game_dir + L"\\save\\settings.toml").c_str());
+#else
+    std::ifstream f(narrow(game_dir) + "/save/settings.toml");
+#endif
     std::string line;
     bool audio = false;
     while (std::getline(f, line))
