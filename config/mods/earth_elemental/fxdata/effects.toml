@@ -1,4 +1,4 @@
-[effectElement135]
+[effectElement136]
 Name = "EFFECTELEMENT_EARTH_GRIP"
 DrawClass = 2
 MoveType = 5
@@ -26,7 +26,7 @@ LightIntensity = 0
 LightFlags = 0
 AffectedByWind = 0
 
-[effectElement136]
+[effectElement137]
 Name = "EFFECTELEMENT_EARTH_SHATTER"
 DrawClass = 2
 MoveType = 5
@@ -54,7 +54,7 @@ LightIntensity = 0
 LightFlags = 0
 AffectedByWind = 0
 
-[effectElement137]
+[effectElement138]
 Name = "EFFECTELEMENT_EARTH_DUST"
 DrawClass = 2
 MoveType = 1
