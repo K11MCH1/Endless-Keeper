@@ -85,6 +85,7 @@ public:
         float x[4], y[4], u[4], v[4];
         float z_ndc;
         float darken;
+        bool canopy;
         int32_t draw_idx;
         const unsigned char* data;
         int src_w, src_h;
@@ -228,6 +229,7 @@ public:
     void SetWaterMarks(const float* v, int n) override;
     void AddLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r, float g, float b,
                   float strength) override;
+    void AddShield(const ShieldVertex *grid, int slices, int stacks, float beat, float phase) override;
     /** Particles (game thread): one soft dot into this frame's commands. */
     void AddParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b, float a,
                      bool additive) override;
@@ -362,6 +364,7 @@ protected:
                             int src_w, int src_h);
 
     virtual void draw_shadows_gpu();
+    void draw_shadow_pass(bool canopy);
 
     GLuint ResolvePaletteTexId() const;
     GLuint ResolveShaderId(GpuResourceHandle handle) const;
@@ -607,12 +610,14 @@ protected:
                       m_post_bloom_comp_handle = kInvalidGpuResource;
     static float bloom_strength(int level);
     GpuResourceHandle m_post_grade_handle = kInvalidGpuResource;
+    float m_rt_forest_mist[20] = {};
+    float m_rt_forest_shade = 0.f;
     bool m_rt_grade_on = false;             // RT: colour grading this frame
     float m_rt_grade[8] = {};               // RT: lift rgb, gain rgb, saturation, contrast (world_grade_current)
     int m_rt_vignette = 0, m_rt_grain = 0;  // RT: levels this frame
     int m_rt_sharpen = 0;                   // RT: SHARPEN's level this frame (done in the grade pass)
     unsigned m_rt_grain_frame = 0;          // RT: counts frames (the grain moves)
-    bool grade_wanted() const { return m_rt_grade_on || (m_rt_vignette > 0) || (m_rt_grain > 0) || (m_rt_sharpen > 0); }
+    bool grade_wanted() const { return (m_rt_forest_shade > 0.f) || m_rt_grade_on || (m_rt_vignette > 0) || (m_rt_grain > 0) || (m_rt_sharpen > 0); }
     float sharpen_uniform() const;
     void grade_uniform_values(float vp[4], float& vignette, float& grain) const;
     GpuResourceHandle m_post_fog_handle = kInvalidGpuResource;

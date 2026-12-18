@@ -42,6 +42,7 @@
 #include "world_wild.h"
 #include "world_stream.h"
 #include "world_gen.h"
+#include "forest_elf_trap.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -455,6 +456,47 @@ TbBool world_wild_from_last_night(const struct Thing *thing)
     return world_wild_creature(thing) && ((GameTurn)thing->creation_turn < world_daylight_began());
 }
 
+/* A dug tunnel, a bridge and a courtyard are not natural cave floor.
+ * Test both the current slab and the underlying generated terrain. */
+TbBool world_wild_cave(MapSlabCoord x, MapSlabCoord y)
+{
+    if (wild_ground_at(x,y)!=WiG_Path || world_circle_at_engine_slab(x,y)<2 ||
+        world_biome_at_engine_slab(x,y)>=WG_V6_BIOMES || !world_generator()) return false;
+    int64_t wx, wy;
+    world_slab_to_world(x,y,&wx,&wy);
+    return wg_terrain_at(world_generator(),wx,wy)==WgS_Path;
+}
+
+TbBool world_wild_perch(MapSlabCoord x, MapSlabCoord y)
+{
+    return wild_ground_at(x,y)==WiG_Path && forest_perch(x,y) &&
+        world_biome_at_engine_slab(x,y)==WgB_DarkForest &&
+        !forest_elf_shadow_strength(slab_subtile(x,0),slab_subtile(y,0));
+}
+
+static TbBool wild_ambush(struct Thing *thing, struct WildRng *rng, TbBool forest, TbBool trap)
+{
+    if (forest) {
+        thing->flags |= TAF_Perched;
+    } else if (trap) {
+        if (!creature_submerge_begin(thing,true)) return false;
+        thing->flags |= TAF_WaterAmbush;
+    } else if (creature_submerge_model(thing->model) && wild_rand(rng,WILD_SAHUAGIN_SUNK_ONE_IN)!=0) {
+        creature_submerge_begin(thing,true);
+    }
+    return true;
+}
+
+struct Thing *world_wild_test_member(const char *name, MapSlabCoord x, MapSlabCoord y)
+{
+    struct WildRng rng={7};
+    int m=get_id(creature_desc,name);
+    if (m<=0 || !world_ruletest_on()) return INVALID_THING;
+    struct Thing *t=wild_spawn(&rng,m,x,y,2);
+    if (thing_exists(t)) wild_ambush(t,&rng,!strcmp(name,"FOREST_ELF"),!strcmp(name,"SAHUAGIN"));
+    return t;
+}
+
 static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *counts, const int *wild_caps, uint8_t *hunting)
 {
     MapSlabCoord x, y;
@@ -498,8 +540,17 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
     int biome = world_biome_at_engine_slab(x, y);
     if (biome == WgB_DeadMans) /* Dead Man's Land: nothing lives there (version 7) */
         return 0;
-    biome = world_biome_parent(biome); /* the other provinces: their parent biome's packs */
-    const struct WildSpawn *list = wild_biomes[biome].on[ground];
+    const TbBool modern=world_gen_version()>=WG_FOREST_VERSION;
+    const TbBool forest=biome==WgB_DarkForest && ground==WiG_Path;
+    struct WildSpawn list[WILD_KINDS];
+    memcpy(list, wild_biomes[world_biome_parent(biome)].on[ground], sizeof(list));
+    if (forest) {
+        if (!world_wild_perch(x,y)) return 0;
+        memset(list,0,sizeof(list));
+        list[0]=(struct WildSpawn){"FOREST_ELF",100,2,4};
+    } else if (modern && ground==WiG_Path && world_wild_cave(x,y)) {
+        list[WILD_KINDS-1]=(struct WildSpawn){"EARTH_ELEMENTAL",65,1,3};
+    }
     /* the levels first: the budget buys a kind only if it buys one of it at the pack's lowest level */
     const int top = world_circles_wild_level_at_slab(x, y, 1, NULL);
     const int low = (top - WILD_LEVEL_SPREAD > 1) ? top - WILD_LEVEL_SPREAD : 1;
@@ -532,7 +583,7 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
         return 0;
     TbBool season_flies = false;
     const int season_extra = world_season_pack_extra(ground == WiG_Water, &season_flies); /* the seasons */
-    const long model = season_flies ? get_id(creature_desc, "FLY") : get_id(creature_desc, list[k].name);
+    const long model = (season_flies && !forest) ? get_id(creature_desc, "FLY") : get_id(creature_desc, list[k].name);
     if (model <= 0)
         return 0;
     int group = list[k].min_group + wild_rand(rng, list[k].max_group - list[k].min_group + 1) + season_extra +
@@ -545,6 +596,8 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
             group--;
             break;
         }
+    const TbBool stone=!strcmp(creature_code_name(model),"EARTH_ELEMENTAL");
+    const TbBool trap=modern && ground==WiG_Water && !strcmp(creature_code_name(model),"SAHUAGIN");
     const MapSlabCoord px = x, py = y;
     /* circles (world_circles.c): a pack is as strong as the circle it appears in (its levels, worked out above, logged) */
     (void)world_circles_wild_level_at_slab(x, y, 1, "a wild pack");
@@ -556,8 +609,19 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
     {
         for (int t = 0; t < WILD_MEMBER_TRIES; t++)
         {
-            x += wild_rand(rng, WILD_JITTER) - wild_rand(rng, WILD_JITTER);
-            y += wild_rand(rng, WILD_JITTER) - wild_rand(rng, WILD_JITTER);
+            if (forest || trap || stone) {
+                x=px;
+                y=py;
+                if (m || t) {
+                    x+=wild_rand(rng,4)-wild_rand(rng,4);
+                    y+=wild_rand(rng,4)-wild_rand(rng,4);
+                }
+                if ((forest && !world_wild_perch(x,y)) || (stone && !world_wild_cave(x,y))) continue;
+            } else {
+                x += wild_rand(rng, WILD_JITTER) - wild_rand(rng, WILD_JITTER);
+                y += wild_rand(rng, WILD_JITTER) - wild_rand(rng, WILD_JITTER);
+                if (modern && ground==WiG_Path && world_biome_at_engine_slab(x,y)==WgB_DarkForest) continue;
+            }
             if ((wild_ground_at(x, y) != ground) || wild_near_player(pl, x, y, WILD_MIN_DIST, true) || wild_in_rings(x, y))
                 continue;
             int lv = low + wild_rand(rng, top - low + 1);
@@ -571,9 +635,10 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
             struct Thing *thing = wild_spawn(rng, (ThingModel)model, x, y, lv);
             if (!thing_is_invalid(thing))
             {
-                /* the Sahuagin: most of a pack waits under the water (creature_submerge.c) */
-                if (creature_submerge_model(model) && (wild_rand(rng, WILD_SAHUAGIN_SUNK_ONE_IN) != 0))
-                    creature_submerge_begin(thing, true);
+                if (!wild_ambush(thing,rng,forest,trap)) {
+                    delete_thing_structure(thing,0);
+                    continue;
+                }
                 spent += world_threat_power((ThingModel)model, lv);
                 counts[ground]++;
                 if (made < 16)
@@ -595,8 +660,11 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
         wild_budget_text(btext, sizeof(btext), keeper, budget, spent, &army);
         SYNCLOG("World: %d wild %s (levels %d-%d) round engine slab (%d,%d), %s%s%s", made, list[k].name, low, top,
             (int)px, (int)py, wg_biome_name(biome), world_is_day() ? " (by day)" : "", btext);
-        wild_roaming_beetles(rng, members, min(made, 16), px, py, ground, low, top, counts, hunting,
-            (budget < 0.0) ? -1.0 : budget - spent);
+        /* A visible escort gives away a trap and orders the hidden
+         * creatures to abandon their tree or water to follow a digger. */
+        if (!forest && !trap)
+            wild_roaming_beetles(rng, members, min(made, 16), px, py, ground, low, top, counts, hunting,
+                (budget < 0.0) ? -1.0 : budget - spent);
     }
     return made;
 }
@@ -1856,7 +1924,7 @@ static int wild_burrow(struct WildRng *rng, const struct WildPlayer *pl, int a, 
     if (ns < 3)
         return 0;
     int biome = world_biome_at_engine_slab(x, y);
-    if (biome == WgB_DeadMans) /* Dead Man's Land: no burrows either (version 7) */
+    if (biome == WgB_DeadMans || biome == WgB_DarkForest) /* archers wait in trees */
         return 0;
     biome = world_biome_parent(biome);
     const struct WildSpawn *list = wild_biomes[biome].on[WiG_Path];

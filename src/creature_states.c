@@ -20,6 +20,7 @@
 #include "creature_states.h"
 #include "globals.h"
 #include "world_imp_heal.h"
+#include "world_outpost.h"
 #include "world_boss.h"
 #include "world_rivals.h"
 
@@ -103,6 +104,8 @@
 #include "world_migrate.h"
 #include "world_game_rules.h"
 #include "creature_submerge.h"
+#include "creature_cube.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -759,7 +762,7 @@ TbBool creature_can_be_set_unconscious(const struct Thing *creatng, const struct
     {
         return false;
     }
-    if (flag_is_set(get_creature_model_flags(creatng), CMF_NoImprisonment))
+    if (is_earth_elemental(creatng) || flag_is_set(get_creature_model_flags(creatng), CMF_NoImprisonment))
     {
         return false;
     }
@@ -1925,6 +1928,8 @@ short creature_doing_nothing(struct Thing *creatng)
         internal_set_thing_state(creatng, CrSt_MadKillingPsycho);
         return 1;
     }
+    if ((creatng->flags & TAF_UndeadPost) && !creature_affected_by_call_to_arms(creatng) && undead_patrol(creatng))
+        return 1;
     if (world_boss_idle_wander(creatng)) /* endless: at a World Boss fight no Lair, sleep or job; it walks about after a win */
         return 1;
     if (!creature_has_lair_room(creatng) && creature_can_do_healing_sleep(creatng) && creature_free_for_sleep(creatng, CrSt_CreatureWantsAHome))
@@ -2105,6 +2110,7 @@ TbBool creature_choose_random_destination_on_valid_adjacent_slab(struct Thing *t
 short creature_dormant(struct Thing *creatng)
 {
     TRACE_THING(creatng);
+    if (world_sh_freed(creatng)) return 0; /* site controller owns the route */
     if (creature_choose_random_destination_on_valid_adjacent_slab(creatng))
     {
       creatng->continue_state = CrSt_CreatureDormant;
@@ -3300,6 +3306,7 @@ void stop_creature_being_dragged_by(struct Thing *dragtng, struct Thing *creatng
 
 void make_creature_unconscious(struct Thing *creatng)
 {
+    if (is_gelatinous_cube(creatng) || is_earth_elemental(creatng)) return;
     TRACE_THING(creatng);
     SYNCDBG(18,"Starting");
     clear_creature_instance(creatng);
@@ -4394,7 +4401,7 @@ void create_effect_around_thing(struct Thing *thing, long eff_kind)
 
 void remove_health_from_thing_and_display_health(struct Thing *thing, HitPoints delta)
 {
-    if ((thing->health >= 0) && (delta > 0))
+    if ((thing->health >= 0) && (delta > 0) && !bloody_pool_protects(thing))
     {
         thing->creature.health_bar_turns = 8;
         thing->health -= delta;
@@ -4405,6 +4412,15 @@ TbBool process_creature_hunger(struct Thing *thing)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+    /* A castle defender has no food need. Clear any previous hunger before
+     * the meal decision as well as suppressing starvation damage. */
+    if (undead_keeper(thing->owner))
+    {
+        cctrl->hunger_level = 0;
+        cctrl->hunger_loss = 0;
+        cctrl->hunger_amount = 0;
+        return false;
+    }
     if ((crconf->hunger_rate == 0) || creature_under_spell_effect(thing, CSAfF_Freeze) || is_neutral_thing(thing))
         return false;
     SYNCDBG(19,"Hungering %s index %d",thing_model_name(thing), (int)thing->index);

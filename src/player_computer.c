@@ -52,6 +52,7 @@
 #include "gui_soundmsgs.h"
 #include "net_state.h"
 #include "world_rules.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1600,7 +1601,7 @@ void process_computer_players2(void)
         if (!player_exists(player) || dungeon_invalid(dungeon))
             continue;
         // Endless world: a keeper sleeps until the player comes within its threat radius
-        if (world_keeper_is_passive(i))
+        if (undead_keeper(i) || world_keeper_is_passive(i))
             continue;
         if (((player->allocflags & PlaF_CompCtrl) != 0) || ((dungeon->computer_enabled & 0x01) != 0))
         {

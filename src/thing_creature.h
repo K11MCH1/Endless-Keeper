@@ -79,6 +79,7 @@ extern unsigned long creature_create_errors;
 /******************************************************************************/
 struct Thing *create_creature(struct Coord3d *pos, ThingModel model, PlayerNumber owner);
 /** A fat creature between its steps (it doesn't move on those frames). */
+TbBool is_earth_elemental(const struct Thing *thing);
 TbBool creature_gait_holds_still(struct Thing *thing);
 TbBool creature_count_below_map_limit(TbBool temp_creature);
 long move_creature(struct Thing *thing);

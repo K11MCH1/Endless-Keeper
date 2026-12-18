@@ -361,8 +361,15 @@ void wind_list_free(struct Thing *shotng);
 
 enum ThingAddFlags //named this way because they were part of the ThingAdd structure
 {
+    TAF_Eyestalk = 0x080000,
+    TAF_Sealed = 0x100000,
     TAF_ROTATED_SHIFT = 16,
     TAF_ROTATED_MASK = 0x070000,
+    TAF_Perched = 0x02000000,
+    TAF_WaterAmbush = 0x04000000,
+    TAF_ShObjective = 0x10000000,
+    TAF_ShSealed = 0x20000000,
+    TAF_ShCaptain = 0x40000000,
 };
 
 #pragma pack()

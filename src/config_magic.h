@@ -38,6 +38,10 @@ extern "C" {
 #define MAGIC_OVERCHARGE_LEVELS (POWER_MAX_LEVEL+1)
 #define POWER_TYPES_MAX         2000
 
+// Endless Keeper: four contiguous bits in the saved and streamed spell word.
+// Only the low bit is exposed to the spell parser. Consume the highest bit first.
+#define MIRROR_IMAGES_MASK (0x0fu * CSAfF_MirrorImage)
+#define MIRROR_IMAGE_BITS(flags) (((flags) & MIRROR_IMAGES_MASK) / CSAfF_MirrorImage)
 enum CreatureSpellAffectedFlags {
     CSAfF_Slow         = 0x000001,
     CSAfF_Speed        = 0x000002,
@@ -58,6 +62,10 @@ enum CreatureSpellAffectedFlags {
     CSAfF_Timebomb     = 0x010000,
     CSAfF_Wind         = 0x020000,
     CSAfF_SpellBlocks  = 0x040000,
+    CSAfF_RockGrab     = 0x02000000, // Mirror Image occupies bits 21 through 24.
+    CSAfF_Electricity  = 0x04000000, // immunity only
+    CSAfF_Paralysis    = 0x08000000, // hit stun immunity
+    CSAfF_MirrorImage  = 0x200000, // The first image is also the active spell flag.
     CSAfF_BatForm      = 0x100000, // A swarm of bats: hidden, carried up to 6 slabs, then itself again (creature_batform.c).
     CSAfF_Frenzy       = 0x080000, // Berserk: more damage and faster attacks, with sparks of its own round the creature.
 };
@@ -132,6 +140,7 @@ enum ShotModelFlags {
     ShMF_WindImmune      = 0x80000,
     ShMF_FixedDamage     = 0x100000,
     ShMF_HiddenProjectile = 0x200000,
+    ShMF_PiercingArrow    = 0x800000, // Up to four distinct creature hits.
     ShMF_Fire             = 0x400000, // Fire damage: creatures with the FLAMMABLE property take more of it.
 };
 

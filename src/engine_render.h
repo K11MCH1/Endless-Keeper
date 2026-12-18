@@ -233,6 +233,8 @@ TbBool resolve_keepersprite_draw_data(unsigned short anim_sprite, short angle,
 // heap) directly.
 /** Endless Keeper (CREATURE_MODELS): the creature the Hand holds drawn as its 3D model where its sprite would be;
  *  false when it keeps its sprite. */
+void draw_held_creature_sprite(const struct Thing *thing, short x, short y, unsigned short sprite,
+    unsigned char frame, long scale);
 TbBool creature_model_draw_held(struct Thing *thing, short x, short y, long scale);
 TbBool resolve_keepersprite_cursor_geometry(short x, short y, unsigned short kspr_base,
     short kspr_angle, unsigned char sprgroup, long scale,

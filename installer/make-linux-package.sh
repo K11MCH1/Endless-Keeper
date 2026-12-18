@@ -40,6 +40,12 @@ mkdir -p pkg/data
 cp config/mods/zombie/data/zompal.pal pkg/data/
 rm -rf pkg/mods/zombie/data
 
+echo "== Dark Forest terrain and footsteps, stronghold objectives and Undead wards"
+mkdir -p pkg/fxdata pkg/levels/endless_cfgs
+cp config/data/tmap[ab]014.dat pkg/data/
+cp config/fxdata/forest_*.wav pkg/fxdata/
+cp levels/endless_cfgs/strongholds.zip levels/endless_cfgs/undead_eyes.zip pkg/levels/endless_cfgs/
+
 echo "== Unicode fonts"
 ( cd tools/fxfontmaker
   python3 rescale_unifont_hex.py unifont-17.0.04.hex unifont12.hex > /dev/null

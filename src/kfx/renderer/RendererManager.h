@@ -295,6 +295,14 @@ const char* RendererTakeVideoMemoryLogDue(void);
  *  across, at a sprite's bucket; colour r,g,b with strength a; additive (glow) or laid over (dust). */
 void RendererAddWorldParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b, float a,
                               int additive);
+/* Projected vertices in latitude rows, with true depth and world normals. */
+struct ShieldVertex {
+    float x,y,bucket;
+    float nx,ny,nz;
+    float facing;
+};
+void RendererAddShield(const struct ShieldVertex *grid, int slices, int stacks, float beat, float phase);
+
 /** Endless Keeper (dynamic lighting, world_dynlight.c): one coloured light at (sx, sy) view pixels reaching
  *  radius_px on the screen and radius_world map units, at a sprite's bucket. */
 void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r, float g,

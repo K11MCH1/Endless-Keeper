@@ -18,6 +18,7 @@
 #include "chat_box.h"
 #include "world_shift.h"
 #include "world_gen.h"
+#include "sounds.h"
 #include "world_daynight.h"
 #include "world_siegecamp.h"
 #include "world_siege_roles.h"
@@ -107,6 +108,7 @@
 #include "net_state.h"
 #include "world_progress.h"
 #include "world_outpost.h"
+#include "creature_cube.h"
 #include "world_setpiece.h"
 #include "thing_effects.h"
 #include "config_effects.h"
@@ -975,6 +977,7 @@ static PlayerNumber keeper_take_slot(int k)
         struct PlayerInfo *player = get_player(p);
         if (player_exists(player))
             continue;
+        undead_bind(k, p);
         wk->slot = p;
         wk->state = WKSt_Passive;
         SYNCLOG("World: keeper@%d,%d takes player %d", (int)wk->id.start_cx, (int)wk->id.start_cy, (int)p);
@@ -1116,6 +1119,7 @@ static uint8_t owner_to_world(PlayerNumber plyr_idx)
 /* Chunk contents in engine terms: what a frozen record or a generated chunk holds. */
 
 enum WorldThingFlags {
+    WTF_WaterAmbush = 0x40, /* an authored Sahuagin still waiting when the chunk froze */
     WTF_Locked = 0x01,
     WTF_Lair = 0x02,       /* creature: z holds its lair's subtile relative to the chunk (x low 16 bits, y high) */
     WTF_LaidToRest = 0x04, /* a dead body in a graveyard */
@@ -1408,6 +1412,8 @@ static uint8_t setpiece_keeper_owner(const struct SetPieceKeeper *sk)
     ref.threat_radius = sk->threat_radius;
     ref.money = sk->money;
     const int k = keeper_register(&ref);
+    if (k >= 0 && sk->undead)
+        undead_register(k, sk);
     return ((k >= 0) && (k < WORLD_KEEPER_CODES)) ? (uint8_t)(WOwn_Keeper0 + k) : (uint8_t)WOwn_Neutral;
 }
 
@@ -1469,6 +1475,8 @@ static void apply_setpieces(int32_t cx, int32_t cy, struct WorldChunkData *cd)
         th->z = -1;
         th->health = -1;
         th->extra = o->extra;
+        if (o->oclass == TCls_Creature && (o->extra & UD_POST) && th->owner >= WOwn_Keeper0 && th->owner < WOwn_HumanBase)
+            th->level = undead_guard_level(th->owner - WOwn_Keeper0, o->level);
         th->gold = o->gold;
     }
 }
@@ -1493,6 +1501,7 @@ static void decorate_rewards(const struct WgChunk *ch, int32_t cx, int32_t cy, s
         [WgB_FloodedOcean] = {"CATTAILS", "FERN_SMALL", "MUSHROOM_GREEN"},
         [WgB_LavaRivers] = {"LAVA_ROCK", "LAVA_PILLAR", "LAVA_ROCK"},
         [WgB_FloodedRivers] = {"CATTAILS", "FERN_SMALL", "MUSHROOM_GREEN"},
+        [WgB_DarkForest] = {"FERN_BROWN", "ROCK", "FERN_BROWN"},
         [WgB_DeadMans] = {"GRAVE_STONE", "ROCK", "GRAVE_STONE"},
     };
     for (int s = 0; s < ch->struct_count; s++)
@@ -2252,7 +2261,7 @@ TbBool world_land_fits(int64_t x1, int64_t y1, int64_t x2, int64_t y2, TbBool no
         {
             const int b = wg_biome_at(W.gen, min(x, x2), min(y, y2));
             if ((b == WgB_DeadMans) || (b == WgB_LavaOcean) || (b == WgB_FloodedOcean) ||
-                (no_provinces && (b >= WG_V6_BIOMES)))
+                (no_provinces && (b >= WG_V6_BIOMES) && b!=WgB_DarkForest))
                 return false;
         }
     return true;
@@ -2453,6 +2462,15 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
         const int raised = coop_raise_enemies(cd, bonus);
         if (raised > 0)
             SYNCLOG("World: chunk (%d,%d): %d enemies a level higher (the nearest start is a party's)", (int)cx, (int)cy, raised);
+    }
+    /* Elite posts double the final stronghold grade, including circles and co-op.
+     * Only fresh generation takes this path. A thawed Vampire keeps its earned level. */
+    for (int t = 0; t < cd->thing_count; t++)
+    {
+        struct WorldThing *th = &cd->things[t];
+        if (th->oclass == TCls_Creature && th->owner >= WOwn_Keeper0 && th->owner < WOwn_HumanBase &&
+            (th->extra & (UD_POST|UD_ELITE)) == (UD_POST|UD_ELITE))
+            th->level = min(CREATURE_MAX_LEVEL_LIMIT, 2 * th->level);
     }
     cm_soon_mats(cx, cy, cd); /* a new start's Welcome Mat, laid while this chunk of its ground was still to come */
     gt[5] = world_prof_now();
@@ -2905,6 +2923,7 @@ static TbBool thing_is_frozen_kind(const struct Thing *thing)
     case TCls_DeadCreature:
         return true;
     case TCls_Object:
+        if (thing->flags & TAF_ShObjective) return false; /* recreated from OPS */
         if (thing_is_dungeon_heart(thing))
             return true; /* a slab object, but its health is kept while the chunk is frozen */
         if (thing_is_slab_object(thing))
@@ -3019,7 +3038,9 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
         {
             th->level = (uint8_t)(cctrl->exp_level + 1);
             th->exp_points = (uint32_t)cctrl->exp_points;
-            th->extra = cctrl->party.original_objective; /* day-raid heroes: CHeroTsk_AttackEnemies */
+            if ((thing->flags & TAF_WaterAmbush) && creature_is_submerged(thing))
+                th->flags |= WTF_WaterAmbush;
+            th->extra = undead_keeper(thing->owner) ? undead_post(thing) : cctrl->party.original_objective; /* day-raid heroes: CHeroTsk_AttackEnemies */
             if ((thing->owner == PLAYER_GOOD) && (th->extra > 0) && (cctrl->party.target_plyr_idx > PLAYER0) &&
                 (cctrl->party.target_plyr_idx < PLAYERS_COUNT))
                 th->extra |= (uint16_t)((cctrl->party.target_plyr_idx + 1) << 8); /* raid target other than PLAYER0 */
@@ -3557,6 +3578,8 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
         thing = create_creature(&pos, th->model, owner);
         if (thing_is_invalid(thing))
             return;
+        if ((th->extra & UD_POST) && th->owner >= WOwn_Keeper0 && th->owner < WOwn_HumanBase)
+            undead_post_set(thing, th->extra);
         init_creature_level(thing, (th->level > 0) ? th->level - 1 : 0);
         struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
         if (!creature_control_invalid(cctrl) && (th->name[0] != 0))
@@ -3566,10 +3589,13 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
         }
         if (!creature_control_invalid(cctrl))
             cctrl->exp_points = th->exp_points;
+        if (!creature_control_invalid(cctrl) && owner==game.neutral_player_num && (th->extra==SH_FREED || (th->extra>=SH_LEAVE && th->extra<=SH_LEAVE+48)))
+            cctrl->party.original_objective=th->extra;
         if (!creature_control_invalid(cctrl) && (th->extra > 0) && (owner == PLAYER_GOOD))
         {
             cctrl->party.original_objective = (unsigned char)(th->extra & 0xFF);
-            cctrl->party.objective = (unsigned char)(th->extra & 0xFF);
+            cctrl->party.objective = (W.gen_version>=WG_STRONGHOLDS_VERSION &&
+                world_stronghold_guard(th->extra & 0xFF)) ? CHeroTsk_DefendRooms : (unsigned char)(th->extra & 0xFF);
             cctrl->party.target_plyr_idx = (th->extra >> 8) ? (PlayerNumber)((th->extra >> 8) - 1) : PLAYER0;
         }
         if (th->health > 0)
@@ -3580,13 +3606,16 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
         thing->creature.gold_carried = th->gold;
         if ((ext != NULL) && !creature_control_invalid(cctrl))
         {
-            cctrl->hunger_amount = ext->hunger_amount;
-            cctrl->hunger_loss = ext->hunger_loss;
-            cctrl->hunger_level = ext->hunger_level;
+            if (!undead_keeper(thing->owner))
+            {
+                cctrl->hunger_amount = ext->hunger_amount;
+                cctrl->hunger_loss = ext->hunger_loss;
+                cctrl->hunger_level = ext->hunger_level;
+                cctrl->paydays_owed = ext->paydays_owed;
+                cctrl->paydays_advanced = ext->paydays_advanced;
+            }
             for (int k = 0; k < 5; k++)
                 cctrl->annoyance_level[k] = ext->annoyance_level[k];
-            cctrl->paydays_owed = ext->paydays_owed;
-            cctrl->paydays_advanced = ext->paydays_advanced;
             cctrl->mood_flags = ext->mood_flags;
             cctrl->joining_age = ext->joining_age;
             cctrl->kills_num = ext->kills_num;
@@ -3597,6 +3626,8 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             world_siege_role_thaw(thing, ext->spare[2]);
             world_keepsake_thaw(thing, ext->keepsakes); /* the Keepsakes it wore */
         }
+        if ((th->flags & WTF_WaterAmbush) && creature_submerge_begin(thing,true))
+            thing->flags |= TAF_WaterAmbush;
         if ((th->flags & (WTF_Prisoner | WTF_Tortured)) && !creature_control_invalid(cctrl))
         {
             /* back into the captor's prison or torture room it was frozen in */
@@ -3666,6 +3697,7 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
                the number alone left a trap with charges looking empty (the outposts' traps, and a keeper's own
                once its ground had been put away and brought back) */
             set_trap_shots(thing, th->extra);
+            if (th->extra && is_cube_trap(thing)) cube_arm_trap(thing);
             thing->trap.revealed = (th->flags & WTF_Revealed) ? 1 : 0; /* hidden until it goes off, then it shows */
         }
         break;
@@ -3998,6 +4030,11 @@ static void fill_chunks(struct FillChunk *list, int count)
             struct SlabMap *slb = get_slabmap_block(x, y);
             if (slabmap_block_invalid(slb))
                 continue; /* paged mode: a chunk that isn't loaded */
+            /* The bounding box and its ring can include previously loaded doors.
+             * Their animation owns the columns. Static terrain variants contain
+             * placeholder graphics. Incoming doors are placed over claimed land below. */
+            if (slab_kind_is_door(slb->kind))
+                continue;
             TbBool in_band = (x >= bx1) && (x <= bx2) && (y >= by1) && (y <= by2);
             HitPoints health = slb->health;
             place_single_slab_type_on_map(slb->kind, x, y, slabmap_owner(slb));
@@ -4258,6 +4295,8 @@ static void setup_keepers(void)
     for (int k = 0; k < W.keeper_count; k++)
     {
         struct WorldKeeper *wk = &W.keepers[k];
+        if (wk->slot >= 0)
+            undead_bind(k, wk->slot);
         if ((wk->slot < 0) || wk->set_up || (wk->state == WKSt_Destroyed))
             continue;
         struct Thing *heartng = find_players_dungeon_heart(wk->slot);
@@ -4282,6 +4321,8 @@ static void setup_keepers(void)
         game.conf.rules[p].gameplay.heart_required = 1;
         wk->set_up = 1;
         world_keeper_ai_slot_taken(p, k); /* its Pentagram XP and web (2026-12-01) */
+        if (undead_keeper(p))
+            undead_setup(p);
         world_progress_keeper_set_up(p); /* the nearest human's rooms, spells and traps (2026-12-02) */
         if (wk->state < WKSt_Passive)
             wk->state = WKSt_Passive;
@@ -4390,6 +4431,9 @@ static void keeper_release_slot(int k)
     const PlayerNumber p = wk->slot;
     struct PlayerInfo *player = get_player(p);
     struct Dungeon *dungeon = get_players_num_dungeon(p);
+    if (undead_keeper(p))
+        world_pools_release(p);
+    undead_bind(-1, p);
     world_keeper_ai_slot_released(p, k); /* its Pentagram XP kept for it, the seat's web emptied (2026-12-01) */
     if (wk->set_up && !dungeon_invalid(dungeon) && (wk->state != WKSt_Destroyed))
         wk->money = (int32_t)max((GoldAmount)0, dungeon->offmap_money_owned);
@@ -4480,7 +4524,8 @@ static void update_keepers(void)
             wk->state = WKSt_Active;
             W.keeper_last_near[k] = game.play_gameturn;
             SYNCLOG("World: keeper@%d,%d (player %d) wakes up", (int)wk->id.start_cx, (int)wk->id.start_cy, (int)wk->slot);
-            world_keeper_ai_woke(wk->slot, days_alone); /* its life while it slept (world_keeper_ai.c) */
+            if (!undead_keeper(wk->slot))
+                world_keeper_ai_woke(wk->slot, days_alone); /* its life while it slept (world_keeper_ai.c) */
         } else
         if ((wk->state == WKSt_Active) && world_paged && !wake_all)
         {
@@ -5449,6 +5494,8 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
         ci = thing->next_of_class;
         if (!thing_exists(thing) || (thing->class_id != TCls_Creature) || thing_is_picked_up(thing))
             continue;
+        if (thing->owner==game.neutral_player_num && W.gen_version>=WG_STRONGHOLDS_VERSION)
+            world_sh_rescue_pages(thing,cm_want_world);
         if (owner_in_mask(thing->owner, humans) || world_raid_hero(thing) || world_alarm_hero(thing))
             cm_want_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num, CM_CREATURE_RADIUS);
         if (world_paged && owner_in_mask(thing->owner, humans))
@@ -6889,6 +6936,134 @@ TbBool world_request(const char *seed_text)
     return true;
 }
 
+static unsigned forest_raw_noise(unsigned x, unsigned y)
+{
+    unsigned v = x * 0x9e3779b9u + y * 0x85ebca6bu;
+    v = (v ^ (v >> 16)) * 0x7feb352du;
+    v = (v ^ (v >> 15)) * 0x846ca68bu;
+    return v ^ (v >> 16);
+}
+
+/* Choose once per slab. A winding leaf path separates the two banks. */
+int forest_cover(int sx,int sy)
+{
+    static const int bend[9]={1,1,0,0,-1,0,0,1,1};
+    int dx=((sx+4)%9+9)%9-4-bend[(sy%9+9)%9];
+    if (dx==0 || (dx==1 && sy%3!=0)) return 0;
+    return forest_raw_noise(sx,sy)%5<2 ? 2 : 1;
+}
+
+/* A field is neutral walking ground. The sparse trail still uses normal path rules. */
+static TbBool forest_ground(MapSlabCoord sx, MapSlabCoord sy)
+{
+    return world_mode_active() && world_gen_version() >= WG_FOREST_VERSION && !slab_coords_invalid(sx,sy) &&
+        !slabmap_block_invalid(get_slabmap_block(sx,sy)) &&
+        (*slab_ext_ptr(get_slab_number(sx,sy)) & 31)==15 &&
+        get_slabmap_block(sx,sy)->kind==SlbT_PATH;
+}
+
+TbBool forest_grass_slab(MapSlabCoord sx, MapSlabCoord sy)
+{
+    return forest_ground(sx,sy) && forest_cover(sx,sy)!=0;
+}
+
+unsigned forest_noise(unsigned x, unsigned y)
+{
+    return forest_raw_noise(x,y);
+}
+
+/* One possible trunk per slab. Roots are three subtiles apart in both
+ * axes. Keep two clear lanes, including every slab centre, across seams. */
+int forest_kind(int x, int y)
+{
+    int sx=subtile_slab(x), sy=subtile_slab(y);
+    if (!forest_cover(sx,sy)) return -1;
+    unsigned h=forest_noise(x,y)%100;
+    if (x==slab_subtile(sx,0) && y==slab_subtile(sy,0))
+        return h<47 ? 2 : h<60 ? 3 : h<69 ? 4 : h<76 ? 6 : -1;
+    return h<4 ? 5 : h<50 ? 0 : 1;
+}
+
+int forest_obstacle_at(int x, int y)
+{
+    if (x%3 || y%3 || !forest_grass_slab(subtile_slab(x),subtile_slab(y))) return 0;
+    int kind=forest_kind(x,y);
+    return kind>=2 && kind!=5 ? kind : 0;
+}
+
+int forest_perch(MapSlabCoord x, MapSlabCoord y)
+{
+    return forest_obstacle_at(slab_subtile(x,0),slab_subtile(y,0))==2;
+}
+
+TbBool forest_blocks_step(const struct Thing *thing, const struct Coord3d *pos)
+{
+    if (!world_mode_active() || world_gen_version()<WG_FOREST_VERSION) return false;
+    /* Follow the same cell boundaries used by the triangulation. Wall hugging
+     * expects straight edges, even though manual movement slides around a trunk. */
+    int margin=thing_nav_sizexy(thing)/2;
+    for (int y=coord_subtile(pos->y.val-margin);y<=coord_subtile(pos->y.val+margin);y++)
+        for (int x=coord_subtile(pos->x.val-margin);x<=coord_subtile(pos->x.val+margin);x++)
+            if (forest_obstacle_at(x,y))
+            {
+                int dx=abs(pos->x.val-subtile_coord_center(x));
+                int dy=abs(pos->y.val-subtile_coord_center(y));
+                int ox=abs(thing->mappos.x.val-subtile_coord_center(x));
+                int oy=abs(thing->mappos.y.val-subtile_coord_center(y));
+                if (max(dx,dy)<=max(ox,oy)) return true;
+            }
+    return false;
+}
+
+/* Test the full step against the same displaced roots and scaled props as the renderer.
+ * Project the remainder along the first tangent and repeat at corners. */
+void forest_clip_move(const struct Thing *thing, struct Coord3d *next)
+{
+    const int sx=coord_subtile(thing->mappos.x.val), sy=coord_subtile(thing->mappos.y.val);
+    if (!world_mode_active() || world_gen_version()<WG_FOREST_VERSION) return;
+    if (!forest_obstacle_at(((sx+1)/3)*3,((sy+1)/3)*3)) return;
+    /* Measured around the lower trunks, above the roots. Dead wood varies most. */
+    static const int radii[]={0,0,88,0,104,0,115};
+    static const int dead_radii[]={155,150,119,112};
+    double px=thing->mappos.x.val, py=thing->mappos.y.val;
+    double vx=next->x.val-px, vy=next->y.val-py;
+    const double body=fmin(115,thing->clipbox_size_xy*.5);
+    for (int pass=0;pass<4;pass++)
+    {
+        double step=vx*vx+vy*vy;
+        if (step<.25) break;
+        double hit=1, nx=0, ny=0;
+        for (int y=sy-2;y<=sy+2;y++)
+            for (int x=sx-2;x<=sx+2;x++)
+            {
+                int kind=forest_obstacle_at(x,y);
+                if (!kind) continue;
+                unsigned h=forest_noise(x,y);
+                double dx=px-subtile_coord_center(x), dy=py-subtile_coord_center(y);
+                int radius=kind==3 ? dead_radii[(h>>6)&3] : radii[kind];
+                /* Keep the trunk collider inside the cell the pathfinder marks blocked. */
+                double r=body+fmin(120.,radius*(.82+((h>>23)%40)*.01));
+                double approach=-(dx*vx+dy*vy);
+                if (approach<=0) continue; /* Allow escape if dropped onto a prop. */
+                double disc=approach*approach-step*(dx*dx+dy*dy-r*r);
+                if (disc<=0) continue;
+                double t=fmax(0,(approach-sqrt(disc))/step);
+                if (t>=hit) continue;
+                hit=t;
+                nx=dx+t*vx;
+                ny=dy+t*vy;
+            }
+        px+=vx*hit;
+        py+=vy*hit;
+        if (hit>=1) break;
+        double dot=(vx*nx+vy*ny)/(nx*nx+ny*ny);
+        vx=(vx-dot*nx)*(1-hit);
+        vy=(vy-dot*ny)*(1-hit);
+    }
+    next->x.val=lround(px);
+    next->y.val=lround(py);
+}
+
 static void world_start_test(void);
 
 static TbBool world_init_state(void)
@@ -6927,6 +7102,7 @@ static TbBool world_init_state(void)
 
 void world_level_start(void)
 {
+    if (!SoundDisabled) forest_load_steps();
     if (!W.pending)
         return;
     W.pending = false;
@@ -7005,7 +7181,14 @@ void world_level_start(void)
             }
         }
     }
+    /* A castle beside the starting Heart puts doors in the initial pages. Their local
+     * navigation updates must wait for init_navigation just after world_level_start. */
+    const TbBool preview_doors = world_paged && getenv("KFX_WORLD_SETPIECENEAR") != NULL;
+    if (preview_doors)
+        nav_defer_begin();
     fill_chunks(list, count);
+    if (preview_doors)
+        nav_defer_end(0, 0, game.map_subtiles_x, game.map_subtiles_y);
     for (int c = 0; c < count; c++)
         free(list[c].cd);
     place_frame();
@@ -7424,7 +7607,7 @@ static void world_start_test(void)
                 const int b = wg_biome_at(W.gen, x, y), t = wg_terrain_at(W.gen, x, y);
                 if ((b >= 0) && (b < WgB_COUNT))
                     counts[b]++;
-                provinces += (b >= WG_V6_BIOMES);
+                provinces += (b >= WG_V6_BIOMES && b!=WgB_DarkForest);
                 liquid += ((t == WgS_Lava) || (t == WgS_Water));
                 samples++;
             }
@@ -7639,6 +7822,8 @@ static void world_spread_abilities(void)
     for (ThingModel model = 1; model < game.conf.crtr_conf.model_count; model++)
     {
         struct CreatureModelConfig *crconf = creature_stats_get(model);
+        if (model == get_id(creature_desc,"EARTH_ELEMENTAL"))
+            continue; /* Boulder Throw at 3 and Grab at 6 in extended-level worlds too. */
         if (model == imp)
         {
             /* the Imp's abilities keep their stock levels; a world saved before has the moved ones in its config
@@ -10586,10 +10771,20 @@ static void world_shots_hook(void)
                     SYNCLOG("World shots: map on %s's heart", player_code_name(best->owner));
                 }
             }
-            if ((*end == 'k') && (atol(sp) - 40 == (long)game.play_gameturn) && (game.game_kind != GKind_MultiGame))
+            if ((*end=='k' || *end=='o') && (atol(sp)-40==(long)game.play_gameturn) && game.game_kind!=GKind_MultiGame)
             {
-                /* "900k": look at the nearest other keeper's heart first */
-                const struct Thing *best = shots_nearest_other_heart();
+                const struct Thing *best=(*end=='k') ? shots_nearest_other_heart() : NULL;
+                if (*end=='o')
+                    for (int i=1; i<THINGS_COUNT; ++i)
+                    {
+                        const struct Thing *obj=thing_get(i);
+                        if (!thing_exists(obj) || !(obj->flags & TAF_ShObjective) ||
+                            obj->valuable.unusedparam!=atoi(end+1)) continue;
+                        best=obj;
+                        int ax=obj->mappos.x.stl.num,ay=obj->mappos.y.stl.num;
+                        reveal_map_area(my_player_number,ax-24,ay-24,ax+24,ay+24);
+                        break;
+                    }
                 struct UserState *ustate = get_user_state(get_my_user());
                 if ((best != NULL) && (ustate != NULL))
                 {
@@ -10598,7 +10793,7 @@ static void world_shots_hook(void)
                     pose.y = best->mappos.y.val;
                     ustate->dungeon_camera = pose;
                     sync_local_camera_pose(get_my_user(), &pose);
-                    SYNCLOG("World shots: view on %s's heart", player_code_name(best->owner));
+                    SYNCLOG("World shots: view on %s",thing_model_name(best));
                 }
             }
             if (atol(sp) == (long)game.play_gameturn)
@@ -14106,6 +14301,7 @@ void world_process_turn(void)
     world_fighttest_hook();
     world_loremap_hook();
     world_progress_turn();
+    undead_turn();
     world_keeper_ai_turn(); /* the enemy keepers' brain */
     world_rivals_turn(); /* rival pairs: their war kept going, their truces */
     world_consecrate_turn(); /* Monks' Consecrated Ground: its flames, its end */
@@ -14419,6 +14615,20 @@ TbBool world_keeper_rival(PlayerNumber plyr_idx, struct WorldKeeperRival *out)
         return true;
     }
     return false;
+}
+
+/* A partial garrison during streaming cannot certify the last death. */
+TbBool world_castle_loaded(int k)
+{
+    if (k < 0 || k >= W.keeper_count) return false;
+    const struct WorldKeeper *wk = &W.keepers[k];
+    for (int64_t cy = floor_div(wk->bbox_y1,WG_CHUNK); cy <= floor_div(wk->bbox_y2,WG_CHUNK); cy++)
+        for (int64_t cx = floor_div(wk->bbox_x1,WG_CHUNK); cx <= floor_div(wk->bbox_x2,WG_CHUNK); cx++)
+        {
+            MapSlabCoord x,y;
+            if (!world_engine_slab(cx*WG_CHUNK,cy*WG_CHUNK,&x,&y)) return false;
+        }
+    return true;
 }
 
 TbBool world_keeper_of_player(PlayerNumber plyr_idx, struct WorldKeeperInfo *out)
@@ -14915,6 +15125,7 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_EXPEDITION, world_expedition_save_size, world_expedition_save, world_expedition_load, world_expedition_reset},
     {WORLD_EXTRA_SPAWNPORTAL, spawn_portal_save_size, spawn_portal_save, spawn_portal_load, spawn_portal_reset_all},
     {WORLD_EXTRA_RIVALS, world_rivals_save_size, world_rivals_save, world_rivals_load, world_rivals_reset},
+    {0x31444E55u, undead_save_size, undead_save, undead_load, undead_reset}, /* UND1 */
     {WORLD_EXTRA_SETPIECES, world_setpieces_save_size, world_setpieces_save, world_setpieces_load, world_setpieces_reset},
     {WORLD_EXTRA_SPSCRIPTS, world_setpiece_scripts_save_size, world_setpiece_scripts_save, world_setpiece_scripts_load,
         world_setpiece_scripts_reset},
@@ -15753,7 +15964,7 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
         const uint32_t n = rec_get_u32(&r);
         if (!r.bad && (n <= r.len - r.pos))
         {
-            world_outposts_load(r.buf + r.pos, n);
+            if (!world_outposts_load(r.buf + r.pos, n)) r.bad = true;
             r.pos += n;
         } else
             r.bad = true;
@@ -15895,6 +16106,10 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
     }
     if (ok)
         ok = world_extras_read(&r);
+    if (ok)
+        for (int k = 0; k < W.keeper_count; k++)
+            if (W.keepers[k].slot >= 0 && W.keepers[k].slot < PLAYERS_MAX)
+                undead_bind(k, W.keepers[k].slot);
     world_train_test_after_load(); /* (test hook KFX_WORLD_TRAINTEST) */
     world_ruletest_after_load(); /* (test hook KFX_RULETEST=load) */
     free(raw);

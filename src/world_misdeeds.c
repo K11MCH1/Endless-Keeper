@@ -100,6 +100,7 @@
 #include "replay_rewind.h"
 #include "map_events.h"
 #include "world_keepsake.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #define MD_SAMPLE 32            /* a creature is sampled one turn in this many */
@@ -1284,6 +1285,10 @@ int world_misdeeds_lair_size(const struct Thing *creatng, int size)
  *  payday, and one already on its way there turns back. */
 TbBool world_misdeeds_no_wage(const struct Thing *thing)
 {
+    /* Castle service is unpaid regardless of the model or contract. This also
+     * turns back a guard already heading for a Treasury on a restored map. */
+    if (undead_keeper(thing->owner))
+        return true;
     if ((md_top == 0) || !world_mode_active())
         return false;
     const struct MdRec *rec = md_peek(thing);

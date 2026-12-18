@@ -6,7 +6,7 @@
  * @par Purpose:
  *     Hero strongholds found by exploring: heroes outposts (one iron entrance, a Heroes Heart at the far end, rooms
  *     with hero portals, heavy traps) and hero fortresses (walled hero ground over the generator's fortresses), each
- *     in five sizes picked by the finder's best creature level. Small and Moderate outposts wake when their entrance
+ *     in five sizes picked by site since version 11 (by finder in older worlds). Small and Moderate outposts wake when their entrance
  *     breaks (the heart's portal when a creature comes near it); from Medium up each portal room wakes when broken
  *     into. A fallen outpost heart drops heroes' spellbooks (world_progress); their heroes roam.
  */
@@ -22,6 +22,28 @@ extern "C" {
 #endif
 
 struct Thing;
+int world_stronghold_finder_level(int64_t wx, int64_t wy, int64_t bx1, int64_t by1, int64_t bx2, int64_t by2);
+
+/* 0x80..0xaf identify individual guards in the saved hero objective byte. */
+#define SH_LEAVE 0xb2u
+#define SH_FREED 0xb0
+#define SH_AVATAR 0xb1
+enum ShKind { ShO_Sword, ShO_Standard, ShO_Bell, ShO_Fountain, ShO_Rack, ShO_Cage, ShO_Altar, ShO_COUNT };
+TbBool world_sh_freed(const struct Thing *t);
+void world_sh_rescue_pages(const struct Thing *t, void (*want)(int64_t,int64_t,int));
+void world_sh_death(const struct Thing *t);
+long world_sh_damage(struct Thing *t, long hit);
+struct Thing *world_sh_target(struct Thing *c);
+const char *world_sh_hint(const struct Thing *t);
+enum ShStat { ShStat_Armour, ShStat_Defence, ShStat_Dexterity, ShStat_Melee, ShStat_Ranged, ShStat_Magic, ShStat_Healing };
+int world_sh_bonus(const struct Thing *t, int stat);
+#define SH_MARK 0x80
+#define SH_SLOTS 48
+static inline TbBool world_stronghold_guard(unsigned int mark)
+{
+    return (mark >= SH_MARK && mark < SH_MARK + SH_SLOTS) || mark==SH_AVATAR;
+}
+TbBool world_stronghold_holds_post(const struct Thing *thing, unsigned int mark);
 
 #define OUTPOST_OVERLAY_THINGS 192
 
@@ -66,6 +88,7 @@ TbBool world_outpost_nearest_unbeaten(int64_t wx, int64_t wy, int64_t *x0, int64
     TbBool *opened);
 /** The simulating machine's turn: entrances broken, hearts approached, portal rooms broken into. */
 void world_outposts_turn(void);
+TbBool world_stronghold_tooltip(MapSlabCoord x, MapSlabCoord y, char *text, size_t length);
 /** Test hooks: every size of both kinds as text in the log, with a check that all of it can be walked to; the
  *  outpost (family 0) or fortress (1) nearest a world slab, decided now (its box, size, a portal to break into). */
 void world_strongholds_test_dump(void);

@@ -45,6 +45,7 @@
 #include "world_pentagram_hooks.h"
 #include "world_progress.h"
 #include "world_workshop.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -249,6 +250,9 @@ void lock_door(struct Thing *doortng)
 
 long destroy_door(struct Thing *doortng)
 {
+    if (doortng->flags & TAF_ShSealed) return 0;
+    if (undead_sealed(doortng))
+        return 0;
     SYNCDBG(18,"Starting for %s index %d owned by player %d",thing_model_name(doortng),(int)doortng->index,(int)doortng->owner);
     struct Coord3d pos;
     pos.x.val = doortng->mappos.x.val;
@@ -408,7 +412,7 @@ TbBool door_can_stand(struct Thing *thing)
 TbBool check_door_should_open(struct Thing *thing)
 {
     // If doors are locked, never should open
-    if (thing->door.is_locked != 0)
+    if ((thing->flags & TAF_ShSealed) || undead_sealed(thing) || thing->door.is_locked != 0)
     {
         return false;
     }
@@ -422,7 +426,7 @@ TbBool check_door_should_open(struct Thing *thing)
 
 TbBool door_will_open_for_thing(const struct Thing *doortng, const struct Thing *creatng)
 {
-  if ( !doortng->door.is_locked && thing_is_creature(creatng) )
+  if (!(doortng->flags & TAF_ShSealed) && !undead_sealed(doortng) && !doortng->door.is_locked && thing_is_creature(creatng))
   {
     if ( players_are_mutual_allies(doortng->owner,creatng->owner) )
     {
@@ -584,7 +588,7 @@ TngUpdateRet process_door(struct Thing *thing)
         }
     }
 
-    if ( !door_can_stand(thing) || (thing->health <= 0) )
+    if (!(thing->flags & TAF_ShSealed) && !undead_sealed(thing) && (!door_can_stand(thing) || thing->health <= 0))
     {
         thing->health = -1;
         destroy_door(thing);

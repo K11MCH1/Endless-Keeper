@@ -167,7 +167,7 @@ void main()
     int tile    = int(a_tile + 0.5);
     v_tile      = tile & 4095;
     v_heat      = ((tile & 4096) != 0) ? 1.0 : 0.0;
-    v_water     = ((tile & 8192) != 0) ? 1.0 : 0.0;
+    v_water     = ((tile & 1048576) != 0) ? 2.0 : (((tile & 8192) != 0) ? 1.0 : 0.0);
     v_ice       = ((tile & 65536) != 0) ? 1.0 : 0.0;
     v_gflags    = float((tile >> 17) & 7);   // ICE_SHADER edges: 1 a ground top, +2 ice, +4 snow (its ground on a_stl)
     v_plan      = ((tile & 16384) != 0) ? 1.0 : 0.0;
@@ -177,8 +177,70 @@ void main()
 }
 )glsl";
 
+// One volume shared by terrain and skinned meshes. Coordinates are local
+// subtiles, z=1 at the path and z=2.7 at the taller blades.
+#define FOREST_MIST_COMMON R"glsl(
+uniform vec4 u_mist[5]; // origin/mode/time, eye, three inverse camera axes
+float mistHash(vec2 p)
+{
+    vec3 v = fract(vec3(p.xyx) * vec3(.1031,.1030,.0973));
+    v += dot(v, v.yzx + 33.33);
+    return fract((v.x + v.y)*v.z);
+}
+float mistNoise(vec2 p)
+{
+    vec2 i = floor(p), f = fract(p);
+    f = f*f*(3.0-2.0*f);
+    return mix(mix(mistHash(i),mistHash(i+vec2(1,0)),f.x),
+               mix(mistHash(i+vec2(0,1)),mistHash(i+1.0),f.x),f.y);
+}
+vec3 forestMist(vec3 col, vec3 p)
+{
+    bool inside = u_mist[0].z > 1.5;
+    vec3 ray = inside ? u_mist[1].xyz-p : -u_mist[4].xyz;
+    if (!inside && ray.z < 0.0) ray = -ray;
+    float dist = inside ? length(ray) : 6.0;
+    if (inside) ray /= max(dist,0.001);
+    // Clip to the layer and to the visible surface before integrating.
+    float lo = 0.0, hi = dist;
+    if (abs(ray.z) > .0001)
+    {
+        vec2 t = (vec2(.95,3.08)-p.z)/ray.z;
+        lo = max(lo,min(t.x,t.y));
+        hi = min(hi,max(t.x,t.y));
+    }
+    else if (p.z < .95 || p.z > 3.08) return col;
+    if (hi <= lo) return col;
+    vec2 reach = max(abs(u_mist[1].xy)-vec2(14.,11.),vec2(0));
+    if (inside && length(reach)>dist) return col;
+    // Both motions close on the renderer's time wrap. Wisps drift slowly
+    // through broader banks, with a little shear between the roots and tips.
+    float angle = .1*u_mist[0].w;
+    vec2 flow = vec2(sin(angle), cos(angle));
+    float sum = 0.;
+    const int steps = 4;
+    for (int i=0; i<steps; ++i)
+    {
+        vec3 q = p + ray*mix(lo,hi,(float(i)+.5)/float(steps));
+        vec2 bank = 1.-smoothstep(vec2(12.,9.),vec2(13.8,10.8),abs(q.xy));
+        if (bank.x*bank.y <= 0.) continue;
+        vec2 uv = q.xy + vec2(.42,-.19)*q.z + flow*1.35;
+        float a = mistNoise(uv*vec2(.30,.45));
+        float b = mistNoise(uv*vec2(.67,1.37) + 1.7*a + flow.yx*.7);
+        float plumes = smoothstep(.24,.82,.66*a+.34*b);
+        float layer = 1.-smoothstep(1.58,2.89+.19*plumes,q.z);
+        sum += bank.x*bank.y*layer*(.48+1.32*plumes);
+    }
+    // A ground-level view crosses a much longer column than the keeper's.
+    const float density = 1.10;
+    float optical = density*sum*(hi-lo)/float(steps)*(inside ? .082 : .142);
+    vec3 fog = vec3(.45,.53,.535);
+    return mix(col,fog,1.-exp(-optical));
+}
+)glsl"
 constexpr const char* WORLD_FRAGMENT_SHADER = R"glsl(
 #version 330 core
+)glsl" FOREST_MIST_COMMON R"glsl(
 in vec2  v_uv;                          // texel coords within the tile, wrapped below
 in float v_shade;
 in vec2  v_stl;                         // subtile coords [0..511], mode 1 only
@@ -423,20 +485,39 @@ vec3 water_mark(vec2 q, vec3 c, vec4 m, float t, vec3 tl)
         // darker in the middle; the ripples' light on it dimmed more than the water's body, so it reads under them
         return c * (1.0 - 0.72 * m.z * k * k * (3.0 - 2.0 * k));
     }
-    float a = -m.z;
-    if (r > 30.0)
+    if (r > 34.0)
         return c;
-    vec3 foam = c + tl * 2.6 + vec3(0.07);    // a lighter shade of the water itself (tl: its colour as lit)
-    float swell = smoothstep(0.0, 0.35, a) * (1.0 - smoothstep(0.38, 0.45, a));
-    float dome_r = mix(2.0, 6.5, smoothstep(0.0, 0.4, a));
-    float dome = (1.0 - smoothstep(dome_r - 1.5, dome_r, r)) * swell;
-    float rim = exp(-pow((r - dome_r + 0.8) / 0.9, 2.0)) * swell;               // its edge catches the light
-    float u = clamp((a - 0.42) / 0.58, 0.0, 1.0);
-    float ring_r = mix(6.0, 26.0, 1.0 - (1.0 - u) * (1.0 - u));
-    float ring = exp(-pow((r - ring_r) / mix(1.2, 2.6, u), 2.0)) * step(0.42, a) * (1.0 - u) * (1.0 - u);
-    // and a glint on the dome's top, away from the light (the dome is a little mirror)
-    float glint = exp(-dot(d - vec2(-0.35, -0.45) * dome_r, d - vec2(-0.35, -0.45) * dome_r) / 1.4) * swell;
-    return mix(c, foam, clamp(0.45 * dome + 0.75 * rim + 0.8 * ring, 0.0, 1.0)) + (tl * 1.5 + vec3(0.10)) * glint;
+    // A staggered group of air pockets. Reflections stay in the water's own light.
+    vec3 foam = tl * 2.1 + vec3(0.105);
+    float age = -m.z;
+    float shine = 0.0;
+    float shadow = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        float j = float(i);
+        float a = (age - 0.135 * j) / 0.73;
+        if (a <= 0.0 || a >= 1.0)
+            continue;
+        float angle = m.w + 2.4 * j;
+        vec2 drift = vec2(cos(angle), sin(angle));
+        vec2 v = d - drift * (3.5 + 4.0*j + 3.0*a);
+        v.y *= 1.10;
+        float len = length(v);
+        float size = 6.0 - j * 1.22;
+        float radius = size * mix(0.22, 1.0, smoothstep(0.0, 0.43, a));
+        float bubble = smoothstep(0.0, 0.17, a) * (1.0 - smoothstep(0.40, 0.49, a));
+        float rim = 1.0 - smoothstep(0.35, 1.45, abs(len - radius));
+        vec2 spec = v + vec2(0.36,0.45) * radius;
+        float glint = 1.0 - smoothstep(0.3, 1.9, length(spec));
+        shadow += bubble * (1.0 - smoothstep(0.0, radius, len));
+        shine += bubble * (0.70 * rim + 1.55 * glint);
+        float u = clamp((a - 0.41) / 0.59, 0.0, 1.0);
+        float wave = len - size - 14.0 * u * (2.0 - u);
+        float crest = 1.0 - smoothstep(0.1, 1.45 + u, abs(wave));
+        float wake = 1.0 - smoothstep(0.0, 1.6, abs(wave + 4.0));
+        shine += smoothstep(0.0, 0.08, u) * (1.0 - u) * (crest + 0.32 * wake);
+    }
+    return c * (1.0 - 0.48 * min(shadow, 1.0)) + foam * min(shine, 1.6);
 }
 
 vec3 water_marks(vec2 q, vec3 c, float t, vec3 tl)
@@ -896,12 +977,31 @@ void main()
                 fragColor.rgb = vec3(0.0, 1.0, 1.0);
         }
     }
+    // Bloody Pool. Deep crimson even in the palette's lavender highlights.
+    // Keep the lit water's contrast, ripples, marks and moving reflections.
+    if (v_water > 1.5)
+    {
+        float light = dot(fragColor.rgb, vec3(0.73,0.18,0.09));
+        float gleam = smoothstep(0.72,1.0,light);
+        float red = 0.72 * light / (1.0 + 0.23*light);
+        fragColor.rgb = red * vec3(1.0,0.075,0.105) + gleam * vec3(0.10,0.06,0.035);
+    }
     if (v_plan > 0.5)
     {
         // a door plan's pale blue ghost, as an unarmed trap reads over the floor (the user, 2026-12-03)
         float lum = dot(fragColor.rgb, vec3(0.3, 0.5, 0.2));
         fragColor.rgb = mix(fragColor.rgb, lum * vec3(0.80, 0.95, 1.45) + vec3(0.03, 0.05, 0.10), 0.7);
     }
+    if (u_mist[0].z > 1.5)
+    {
+        // Possession uses perspective-correct near triangles. Far ones
+        // keep their view depth in 16-unit painter buckets.
+        float depth = gl_FragCoord.w < .5 ? 1./(256.*gl_FragCoord.w) : gl_FragCoord.z*u_mist[1].w;
+        vec3 axis = u_mist[4].xyz + v_ndc.x*u_mist[2].xyz + v_ndc.y*u_mist[3].xyz;
+        fragColor.rgb = forestMist(fragColor.rgb, u_mist[1].xyz + axis*depth);
+    }
+    else if (u_mist[0].z > .5 && v_known > .5)
+        fragColor.rgb = forestMist(fragColor.rgb, vWorldPos/256. + vec3(u_mist[0].xy,0.));
     if (u_heat_mask > 0.5)
         fragColor.a = 1.0 - v_heat;
 }
@@ -1637,6 +1737,14 @@ float shadow_mask(vec2 q)
 }
 void main()
 {
+    if (v_layer < 0.0)
+    {
+        // A sphere's shadow under the pine. The floor projection supplies the foreshortening.
+        float radius = length(2.0 * v_uv - 1.0);
+        float coverage = 1.0 - smoothstep(0.38, 1.0, radius);
+        fragColor = vec4(vec3(1.0 - v_darken * coverage), 1.0);
+        return;
+    }
     if (v_soft.z <= 0.0)
     {
         if (shadow_cover(v_uv, v_soft.xy + vec2(kPageTexel)) < 0.5) discard;   // (its last texel row and column too)
@@ -2088,6 +2196,25 @@ in float v_add;
 out vec4 fragColor;
 void main()
 {
+    if (v_add > 1.5)
+    {
+        // A single translucent surface. Lighting the far side or drawing
+        // complete latitude bands can read as a second shield.
+        if (v_uv.x < 0.0) discard;
+        vec3 n = normalize(v_color.xyz);
+        float facing = clamp(v_uv.x, 0.0, 1.0);
+        float pulse = 0.76 + 0.24*v_color.w;
+        float rim = pow(1.0-facing, 2.4);
+        float a = v_uv.y;
+        vec3 light = normalize(vec3(-0.52 + 0.11*cos(a),0.14 + 0.12*sin(a),0.84));
+        float spec = pow(max(0.0, dot(n,light)), 32.0);
+        float sky = smoothstep(-0.7,0.98,n.z);
+        float opacity = (0.14 + 0.21*sky + 0.26*rim) * pulse;
+        vec3 glass = mix(vec3(0.015,0.06,0.37),vec3(0.045,0.44,1.0),sky);
+        vec3 shine = (vec3(0.04,0.48,1.0)*rim + vec3(0.42,0.88,1.0)*spec*0.70) * pulse;
+        fragColor = vec4(glass*opacity + shine, opacity);
+        return;
+    }
     float d = length(v_uv);
     if (d >= 1.0)
         discard;
@@ -2120,6 +2247,8 @@ uniform vec4 u_nm2;
 uniform vec4 u_frames;   // bone-table row of frame A, of frame B, the mix
 out vec2 v_uv;
 out vec3 v_nrm;
+uniform vec3 u_mist_pose[2];
+out vec3 v_mist_point;
 vec4 bone_row(int b, int r, int f)
 {
     return texelFetch(u_bones, ivec2(b * 3 + r, f), 0);
@@ -2143,6 +2272,8 @@ void main()
         p += w * vec3(dot(r0, hp), dot(r1, hp), dot(r2, hp));
         n += w * vec3(dot(r0.xyz, a_nrm), dot(r1.xyz, a_nrm), dot(r2.xyz, a_nrm));
     }
+    vec3 sc = u_mist_pose[1];
+    v_mist_point = u_mist_pose[0] + vec3(dot(sc.xy,p.xy),dot(vec2(sc.y,-sc.x),p.xy),sc.z*p.z);
     vec4 mp = vec4(p, 1.0);
     float w = dot(u_xfw, mp);
     gl_Position = vec4(dot(u_xf0, mp), dot(u_xf1, mp), dot(u_xf2, mp) * w, w);
@@ -2153,6 +2284,14 @@ void main()
 
 constexpr const char* CREATURE_MESH_FRAGMENT_SHADER = R"glsl(
 #version 330 core
+)glsl" FOREST_MIST_COMMON R"glsl(
+in vec3 v_mist_point;
+uniform vec3 u_mist_pose[2];
+vec3 meshMist(vec3 c)
+{
+    if (u_mist[0].z < .5 || u_mist_pose[1].z <= 0.) return c;
+    return forestMist(c, v_mist_point+vec3(u_mist[0].xy,0.));
+}
 uniform sampler2D u_tex;
 uniform vec4 u_light;   // screen-space direction toward the light (x right, y down, z toward the viewer)
 uniform vec4 u_shade;   // x: brightness (1 = fully lit)
@@ -2185,6 +2324,22 @@ vec3 gem_turn(vec3 l, float a)   // about the screen's vertical axis
 }
 void main()
 {
+    // Forest study only. Match terrain texels, stepped light and warm palette shadows.
+    if (u_light.w > 1.5)
+    {
+        ivec2 sz = textureSize(u_tex, 0);
+        ivec2 p = clamp(ivec2(v_uv * vec2(sz)), ivec2(0), sz-1);
+        vec4 ink = texelFetch(u_tex,p,0);
+        if (ink.a < 0.5) discard;
+        vec3 n = normalize(v_nrm);
+        float key = max(dot(n, u_light.xyz), 0.0);
+        float l = (0.57 + 0.44*key + 0.11*max(n.z,0.0))*u_shade.x;
+        float d = float((p.x ^ p.y) & 1);
+        l = floor(l*12.0 + 0.23 + 0.54*d)/12.0;
+        vec3 rgb = ink.rgb * vec3(1.08,1.0,0.84) * l;
+        fragColor = vec4(meshMist(floor(rgb*63.0+0.5)/63.0),1.0);
+        return;
+    }
     vec4 c = texture(u_tex, v_uv);
     if (c.a < 0.5)
         discard;
@@ -2217,7 +2372,7 @@ void main()
         fragColor = vec4(mix(col, u_flash.rgb, u_flash.a), 1.0);
         return;
     }
-    vec3 col = c.rgb * lit * u_shade.x;
+    vec3 col = meshMist(c.rgb * lit * u_shade.x);
     fragColor = vec4(mix(col, u_flash.rgb, u_flash.a), 1.0);
 }
 )glsl";
@@ -3028,6 +3183,7 @@ uniform vec3 u_lift;
 uniform vec3 u_gain;
 uniform float u_saturation;
 uniform float u_contrast;
+uniform float u_forest_shade;
 uniform vec4 u_view;          // the 3D view: x, y (from the bottom), width, height, in pixels
 uniform float u_vignette;     // 0 = none
 uniform float u_grain;        // 0 = none
@@ -3057,6 +3213,8 @@ void main()
     c = c * mix(vec3(1.0), u_gain, smoothstep(0.15, 0.85, l)) + u_lift * (1.0 - smoothstep(0.0, 0.45, l));
     c = mix(vec3(post_luma(c)), c, u_saturation);
     c = max((c - 0.25) * u_contrast + 0.25, 0.0);
+    // Cool the undergrowth, keeping torch cores and other highlights legible.
+    c *= 1.0 - u_forest_shade * vec3(0.392, 0.368, 0.320) * (1.0 - 0.68 * smoothstep(0.5, 0.95, l));
     if (u_vignette > 0.0)
     {
         vec2 h = max(0.5 * u_view.zw, vec2(1.0));

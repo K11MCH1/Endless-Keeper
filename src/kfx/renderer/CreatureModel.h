@@ -53,6 +53,7 @@ struct CreatureMeshDraw {
     float nrm[9];      /* model -> screen-space normal (x right, y down, z toward the viewer): three rows */
     float light[4];    /* screen-space direction toward the light (unit), how much it counts (0..1) */
     float frames[3];   /* the two bone-table rows and the mix between them */
+    float mist_pose[6]; /* local root xyz, scaled cosine and sine, vertical scale (subtiles) */
     float shade;       /* brightness: 1 = fully lit */
     float flash[4];    /* rgb, amount: the hit and the Hand's blink */
     float shine[4];    /* gem shine (the Keepsakes diamonds): sparkle, fire, rim, on (1); creatures: all 0 */

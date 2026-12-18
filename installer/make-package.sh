@@ -38,6 +38,12 @@ mkdir -p pkg/data
 cp config/mods/zombie/data/zompal.pal pkg/data/
 rm -rf pkg/mods/zombie/data
 
+echo "== Dark Forest terrain and footsteps, stronghold objectives and Undead wards"
+mkdir -p pkg/fxdata pkg/levels/endless_cfgs
+cp config/data/tmap[ab]014.dat pkg/data/
+cp config/fxdata/forest_*.wav pkg/fxdata/
+cp levels/endless_cfgs/strongholds.zip levels/endless_cfgs/undead_eyes.zip pkg/levels/endless_cfgs/
+
 echo "== launcher (ek-launcher.exe: what players start; the game is EndlessKeeper.exe since 2026-11-28)"
 launcher/build.sh out/launcher > /dev/null
 cp out/launcher/ek-launcher.exe pkg/

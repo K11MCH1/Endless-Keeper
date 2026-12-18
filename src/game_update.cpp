@@ -24,6 +24,7 @@
 #include "gui_msgs.h"
 #include "packets.h"
 #include "config_terrain.h"
+#include "config.h"
 #include "config_creature.h"
 #include "lua_triggers.h"
 #include "lvl_script.h"
@@ -47,6 +48,7 @@
 #include "map_events.h"
 #include "map_blocks.h"
 #include "creature_control.h"
+#include "creature_cube.h"
 #include "creature_states.h"
 #include "light_data.h"
 #include "magic_powers.h"
@@ -80,6 +82,7 @@
 #include "builtin_server.h"
 #include "world_online.h"
 #include "world_rules.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -270,6 +273,11 @@ static void process_payday(void)
     PlayerNumber plyr_idx;
     for (plyr_idx=0; plyr_idx < PLAYERS_COUNT; plyr_idx++)
     {
+        if (undead_keeper(plyr_idx))
+        {
+            game.pay_day_progress[plyr_idx] = 0;
+            continue;
+        }
         game.pay_day_progress[plyr_idx] = game.pay_day_progress[plyr_idx] + (game.conf.rules[plyr_idx].gameplay.pay_day_speed / 100);
         if (player_is_roaming(plyr_idx) || (plyr_idx == game.neutral_player_num)) {
             continue;
@@ -289,7 +297,7 @@ static void process_payday(void)
            home, for the creatures back from the fight too (the user, 2026-11-30: "save it to memory and activate it for the
            creatures in the World Boss Event after they are teleported back to the Dungeon") */
         if ((game.conf.rules[plyr_idx].gameplay.pay_day_gap <= game.pay_day_progress[plyr_idx]) &&
-            !world_boss_player_away(plyr_idx))
+            !undead_keeper(plyr_idx) && !world_boss_player_away(plyr_idx))
         {
             output_player_message(plyr_idx, SMsg_Payday, 0);
             game.pay_day_progress[plyr_idx] = 0;
@@ -317,8 +325,15 @@ static void process_dungeons(void)
   SYNCDBG(9,"Finished");
 }
 
-static void update_near_creatures_for_footsteps(int32_t *near_creatures, const struct Coord3d *srcpos)
+/* A cube makes a body sound once per fold. Keep it out of the three
+ * footstep slots so a closer walker cannot silence it along a tunnel.
+ * Reuse the normal creature sweep, including cubes between strides. */
+static ThingIndex gel_walkers[CREATURES_COUNT];
+static int gel_count;
+
+static void update_near_creatures_for_footsteps(int32_t *near_creatures, const struct Coord3d *srcpos, long gel_model)
 {
+    gel_count = 0;
     long near_distance[3];
     // Don't allow creatures which are far by over 20 subtiles
     near_distance[0] = subtile_coord(20,0);
@@ -346,7 +361,12 @@ static void update_near_creatures_for_footsteps(int32_t *near_creatures, const s
         i = thing->next_of_class;
         // Per-thing code
         thing->state_flags &= ~TF1_DoFootsteps;
-        if ( (!thing_is_picked_up(thing)) && (!thing_is_dragged_or_pulled(thing)) )
+        if (gel_model > 0 && thing->model == gel_model)
+        {
+            if (gel_count < CREATURES_COUNT)
+                gel_walkers[gel_count++] = thing->index;
+        }
+        else if ( (!thing_is_picked_up(thing)) && (!thing_is_dragged_or_pulled(thing)) )
         {
             struct CreatureSound *crsound;
             crsound = get_creature_sound(thing, CrSnd_Foot);
@@ -432,8 +452,24 @@ static void update_footsteps_nearest_camera(struct Camera *cam)
     srcpos.x.val = cam->mappos.x.val;
     srcpos.y.val = cam->mappos.y.val;
     srcpos.z.val = cam->mappos.z.val;
-    if (timeslice == 0) {
-        update_near_creatures_for_footsteps(near_creatures, &srcpos);
+    /* A new creature can reach frame 2 before the next four-turn sweep. */
+    static ThingIndex previous_head;
+    const ThingIndex head = get_list_for_thing_class(TCls_Creature)->index;
+    if (timeslice == 0 || head != previous_head) {
+        const long gel_model = get_id(creature_desc, "GELATINOUS_CUBE");
+        if (timeslice == 0 || gel_model > 0)
+            update_near_creatures_for_footsteps(near_creatures, &srcpos, gel_model);
+    }
+    previous_head = head;
+    for (int n = 0; n < gel_count; ++n)
+    {
+        struct Thing *gel = thing_get(gel_walkers[n]);
+        if (!is_gelatinous_cube(gel) || thing_is_picked_up(gel) || thing_is_dragged_or_pulled(gel))
+            continue;
+        if (get_chessboard_distance(&srcpos, &gel->mappos) < MaxSoundDistance) {
+            gel->state_flags |= TF1_DoFootsteps;
+            play_thing_walking(gel);
+        }
     }
     long i;
     for (i=0; i < 3; i++)
@@ -442,7 +478,7 @@ static void update_footsteps_nearest_camera(struct Camera *cam)
         if (near_creatures[i] == 0)
             break;
         thing = thing_get(near_creatures[i]);
-        if (thing_is_creature(thing)) {
+        if (thing_is_creature(thing) && !is_gelatinous_cube(thing)) {
             thing->state_flags |= TF1_DoFootsteps;
             play_thing_walking(thing);
         }

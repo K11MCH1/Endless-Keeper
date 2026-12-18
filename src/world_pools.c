@@ -66,6 +66,11 @@ int32_t *world_pool_for(PlayerNumber plyr_idx)
     return wpl[plyr_idx];
 }
 
+void world_pools_release(PlayerNumber p)
+{
+    pmask_del(&wpl_on, p);
+}
+
 void world_pools_reset(void)
 {
     memset(wpl_base, 0, sizeof(wpl_base));

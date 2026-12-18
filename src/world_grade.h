@@ -28,6 +28,10 @@ struct WorldGrade {
 
 /** Game thread, once a frame: the grade for the camera's ground now. */
 void world_grade_current(struct WorldGrade *out);
+/** Local camera's Dark Forest shade and mist. */
+float world_forest_shade(void);
+int world_forest_center(long *x, long *y);
+void forest_mist_view(float view[20]);
 /** Server, each turn: the biome under each keeper's view, for joined games (whose own generator isn't the world's). */
 void world_grade_server_turn(void);
 /** The biome the grade was last set by on a joined game (its server's biome under the view): -2 none yet, -1 none

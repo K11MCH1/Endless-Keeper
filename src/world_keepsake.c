@@ -1329,6 +1329,8 @@ long world_keepsake_resist(const struct Thing *trgtng, int passive, long damage)
 {
     if ((damage <= 0) || (passive == 0) || (trgtng == NULL) || (trgtng->class_id != TCls_Creature))
         return damage;
+    if (passive == WksP_ElectricRes && creature_is_immune_to_spell_effect(trgtng, CSAfF_Electricity))
+        return 0;
     const int r = world_keepsake_passive(trgtng, passive);
     if (r <= 0)
         return damage;

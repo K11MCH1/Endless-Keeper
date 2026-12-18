@@ -1,0 +1,1 @@
+REM Blackglass Citadel - Black Undead stronghold. Ward groups in setpiece.cfg.

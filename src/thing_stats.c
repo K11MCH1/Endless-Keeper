@@ -25,10 +25,12 @@
 #include "config_crtrstates.h"
 #include "config_effects.h"
 #include "config_magic.h"
+#include "net_state.h"
 #include "config_objects.h"
 #include "config_terrain.h"
 #include "config_trapdoor.h"
 #include "creature_control.h"
+#include "creature_cube.h"
 #include "creature_states.h"
 #include "game_legacy.h"
 #include "game_merge.h"
@@ -52,6 +54,8 @@
 #include "world_pentagram_hooks.h"
 #include "world_champion.h"
 #include "world_keepsake.h"
+#include "world_outpost.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -869,6 +873,7 @@ long calculate_correct_creature_armour(const struct Thing *thing)
     long max_param = compute_creature_max_armour(crconf->armour, cctrl->exp_level);
     max_param = max_param * world_boss_armour_percent(thing) / 100; /* endless: a World Boss's armour */
     max_param = max_param * world_champion_armour_percent(thing) / 100; /* endless: the Keeper's Champion */
+    max_param = max_param * world_sh_bonus(thing,ShStat_Armour) / 100;
     long armour_cap = 204;
     if (creature_under_spell_effect(thing, CSAfF_Armour))
     {
@@ -903,6 +908,7 @@ long calculate_correct_creature_defense(const struct Thing *thing)
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     long max_param = compute_creature_max_defense(crconf->defense, cctrl->exp_level);
+    max_param = max_param * world_sh_bonus(thing,ShStat_Defence) / 100;
     // TODO: Add a dungeon modifier.
     /* endless: Regimens; Keepsakes; a Champion's aura near (+2% each, 2026-12-12) */
     return world_champion_stat(thing, world_keepsake_stat(thing, WksS_Defence, world_misdeeds_regimen_stat(thing, 2, max_param)), 255);
@@ -913,6 +919,7 @@ long calculate_correct_creature_dexterity(const struct Thing *thing)
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     long max_param = compute_creature_max_dexterity(crconf->dexterity, cctrl->exp_level);
+    max_param = max_param * world_sh_bonus(thing,ShStat_Dexterity) / 100;
     // TODO: Add a dungeon modifier.
     /* endless: Regimens; Keepsakes; a Champion's aura near (+2% each, 2026-12-12) */
     return world_champion_stat(thing, world_keepsake_stat(thing, WksS_Dexterity, world_misdeeds_regimen_stat(thing, 3, max_param)), 255);
@@ -1137,6 +1144,8 @@ TbBool set_creature_health_to_max_with_heal_effect(struct Thing* thing)
 
 TbBool apply_health_to_thing(struct Thing *thing, HitPoints amount)
 {
+    if (amount>0 && world_sh_bonus(thing,ShStat_Healing)>100)
+        amount+=amount/4;
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     HitPoints new_health = thing->health;
     amount = world_pentagram_heal(thing, amount); /* endless: the Pentagram (Second Wind) */
@@ -1165,14 +1174,22 @@ void apply_health_to_thing_and_display_health(struct Thing *thing, HitPoints amo
  * @return Amount of damage really inflicted.
  * @see apply_damage_to_thing() should be called instead of this function.
  */
-static HitPoints apply_damage_to_creature(struct Thing *thing, HitPoints dmg)
+static HitPoints apply_damage_to_creature(struct Thing *thing, HitPoints dmg, TbBool acid)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     if ((cctrl->creature_control_flags & CCFlg_PreventDamage) != 0) {
         return 0;
     }
+    // Endless Keeper: only a successful hit reaches here, after truce, dodge and invulnerability.
+    // Shift out the outermost image. The last hit also clears the active spell bit.
+    if ((cctrl->spell_flags & CSAfF_MirrorImage) && !netstate_is_client()) /* mp: server */
+    {
+        const uint32_t images = MIRROR_IMAGE_BITS(cctrl->spell_flags);
+        cctrl->spell_flags = (cctrl->spell_flags & ~MIRROR_IMAGES_MASK) | ((images >> 1) * CSAfF_MirrorImage);
+        return 0;
+    }
     // Get correct armour value.
-    long carmor = calculate_correct_creature_armour(thing);
+    long carmor = acid ? 0 : calculate_correct_creature_armour(thing);
     // Now compute damage.
     HitPoints cdamage = (dmg * (256 - carmor)) / 256;
     if (cdamage <= 0)
@@ -1259,6 +1276,12 @@ HitPoints collide_door_and_boulder(struct Thing* doortng, struct Thing* boulder)
     TbBool is_magic = flag_is_set(doorst->model_flags, DoMF_ResistNonMagic);
     TbBool is_midas = flag_is_set(doorst->model_flags, DoMF_Midas);
 
+    if (doortng->flags & TAF_ShSealed) return 0;
+    if (undead_sealed(doortng))
+    {
+        boulder->health = 0;
+        return doortng->health;
+    }
     HitPoints boulder_damage = boulder->health;
     HitPoints door_health = doortng->health;
     HitPoints boulder_health = boulder->health;
@@ -1299,6 +1322,8 @@ HitPoints collide_door_and_boulder(struct Thing* doortng, struct Thing* boulder)
     return doortng->health;
 }
 
+enum DamageSource { DamageOrdinary, DamageSpell, DamageAcid };
+
 /**
  * Applies given damage points to a thing.
  * In case of targeting creature, uses its defense values to compute the actual damage.
@@ -1308,7 +1333,7 @@ HitPoints collide_door_and_boulder(struct Thing* doortng, struct Thing* boulder)
  * @param inflicting_plyr_idx
  * @return Amount of damage really inflicted.
  */
-HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx)
+static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx, enum DamageSource source)
 {
     // We're here to damage, not to heal.
     SYNCDBG(19, "Dealing %d damage to %s by player %d", (int)dmg, thing_model_name(thing), (int)dealing_plyr_idx);
@@ -1316,6 +1341,17 @@ HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber
         return 0;
     // If it's already dead, then don't interfere.
     if (thing->health < 0)
+        return 0;
+    if (undead_sealed(thing) || undead_heart_guarded(thing) || bloody_pool_protects(thing) ||
+        (undead_eye(thing) && thing->health <= 0))
+        return 0;
+    if (thing->flags & (TAF_ShSealed|TAF_Perched)) return 0;
+    if (thing->flags & TAF_ShObjective) return world_sh_damage(thing,dmg);
+    if (source==DamageSpell && thing->class_id==TCls_Creature)
+        dmg=(HitPoints)((int64_t)dmg*world_sh_bonus(thing,ShStat_Magic)/100);
+    /* Unclassified damage (including slap, cleave and terrain) cannot
+     * affect a cube. Reject it before hit callbacks and damage reports. */
+    if (source != DamageSpell && is_gelatinous_cube(thing))
         return 0;
     if (world_truce_no_harm(thing, dmg, dealing_plyr_idx))
         return 0; /* endless: keepers who are allied or truced cannot hurt each other's creatures (friendly fire off) */
@@ -1328,7 +1364,10 @@ HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber
     switch (thing->class_id)
     {
     case TCls_Creature:
-        cdamage = apply_damage_to_creature(thing, dmg);
+        cdamage = apply_damage_to_creature(thing, dmg, source == DamageAcid);
+        /* A cube dies at exactly zero. The engine reserves negative HP for death. */
+        if (cdamage > 0 && thing->health == 0 && is_gelatinous_cube(thing))
+            thing->health = -1;
         world_misdeeds_on_damage(thing, cdamage, dealing_plyr_idx); /* endless: Misdeeds */
         world_boss_on_damage(thing, cdamage, dealing_plyr_idx); /* endless: the World Boss's Battle Report */
         if (thing->health < 0)
@@ -1343,6 +1382,8 @@ HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber
     case TCls_Trap:
     case TCls_Object:
         cdamage = apply_damage_to_object(thing, dmg);
+        if (undead_eye(thing))
+            undead_hit(thing);
         break;
     case TCls_Door:
         cdamage = apply_damage_to_door(thing, dmg);
@@ -1352,6 +1393,30 @@ HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber
         break;
     }
     return cdamage;
+}
+
+HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx)
+{
+    return damage_thing(thing, dmg, dealing_plyr_idx, DamageOrdinary);
+}
+
+HitPoints apply_spell_damage_and_display_health(struct Thing *thing, HitPoints dmg, PlayerNumber owner)
+{
+    const HitPoints dealt = damage_thing(thing, dmg, owner, DamageSpell);
+    if (dealt > 0)
+        thing->creature.health_bar_turns = 8;
+    return dealt;
+}
+
+/* Internal acid bypasses armour, keeping immunities, truces and damage reporting. */
+HitPoints apply_acid_damage(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx)
+{
+    return damage_thing(thing, dmg, dealing_plyr_idx, DamageAcid);
+}
+
+HitPoints apply_unarmoured_damage_to_creature(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx)
+{
+    return damage_thing(thing, dmg, dealing_plyr_idx, DamageAcid);
 }
 
 long calculate_damage_did_to_slab_with_single_hit(const struct Thing *diggertng, const struct SlabMap *slb)

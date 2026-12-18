@@ -52,6 +52,7 @@
 #include "world_daynight.h"
 #include "world_outpost.h"
 #include "world_siegecamp.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -644,6 +645,13 @@ short good_back_at_start(struct Thing *thing)
 
 }
 
+/* Heroes can still raid rooms. Do not use a protected Heart as the
+ * destination, even when a tunneller has no other place to aim for. */
+static TbBool heart_hidden_from_enemy(const struct Thing *creatng, const struct Thing *heart)
+{
+    return creatng->owner != heart->owner && undead_heart_guarded(heart);
+}
+
 TbBool good_can_move_to_dungeon_heart(struct Thing *creatng, PlayerNumber plyr_idx)
 {
     SYNCDBG(18,"Starting");
@@ -656,6 +664,8 @@ TbBool good_can_move_to_dungeon_heart(struct Thing *creatng, PlayerNumber plyr_i
     }
     struct Thing* heartng = get_player_soul_container(plyr_idx);
     TRACE_THING(heartng);
+    if (heart_hidden_from_enemy(creatng, heartng))
+        return false;
     if (!thing_exists(heartng))
     {
         // A player who plays without a heart (HEARTREQUIRED off): its dungeon stands in for the heart
@@ -705,6 +715,8 @@ TbBool good_setup_wander_to_dungeon_heart(struct Thing *creatng, PlayerNumber pl
     }
     struct Thing* heartng = get_player_soul_container(plyr_idx);
     TRACE_THING(heartng);
+    if (heart_hidden_from_enemy(creatng, heartng))
+        return false;
     if (!thing_exists(heartng))
     {
         // A player who plays without a heart (HEARTREQUIRED off): wander to its dungeon instead
@@ -751,8 +763,7 @@ TbBool good_setup_rush_to_dungeon_heart(struct Thing* creatng, PlayerNumber plyr
         WARNLOG("The %s index %d tried to wander to player %d which has no heart", thing_model_name(creatng), (int)creatng->index, (int)plyr_idx);
         return false;
     }
-    set_creature_object_snipe(creatng, heartng);
-    return true;
+    return set_creature_object_snipe(creatng, heartng);
 }
 
 TbBool good_setup_wander_to_own_heart(struct Thing* creatng)
@@ -1054,7 +1065,8 @@ short good_doing_nothing(struct Thing *creatng)
                 thing_model_name(creatng),(int)creatng->index);
             if (cctrl->party.original_objective > CHeroTsk_Default)
             {
-                cctrl->party.objective = cctrl->party.original_objective;
+                cctrl->party.objective = world_stronghold_guard(cctrl->party.original_objective) ?
+                    CHeroTsk_DefendRooms : cctrl->party.original_objective;
             }
             cctrl->wait_to_turn = get_gameturn() + 16;
             if (creature_choose_random_destination_on_valid_adjacent_slab(creatng))
@@ -1311,6 +1323,8 @@ TbBool script_support_send_tunneller_to_dungeon(struct Thing *creatng, PlayerNum
     struct Coord3d pos;
     if (!get_random_position_in_dungeon_for_creature(plyr_idx, CrWaS_WithinDungeon, creatng, &pos)) {
         WARNLOG("Tried to send %s to player %d but can't find position", thing_model_name(creatng), (int)plyr_idx);
+        if (heart_hidden_from_enemy(creatng, heartng))
+            return false;
         return send_tunneller_to_point_in_dungeon(creatng, plyr_idx, &heartpos);
     }
     if (!send_tunneller_to_point_in_dungeon(creatng, plyr_idx, &pos)) {
@@ -1332,6 +1346,8 @@ TbBool script_support_send_tunneller_to_dungeon_heart(struct Thing *creatng, Pla
         WARNLOG("Tried to send %s to player %d which has no heart", thing_model_name(creatng), (int)plyr_idx);
         return false;
     }
+    if (heart_hidden_from_enemy(creatng, heartng))
+        return false;
     if (!send_tunneller_to_point_in_dungeon(creatng, plyr_idx, &heartpos)) {
         WARNLOG("Tried to send %s to player %d but can't start the task", thing_model_name(creatng), (int)plyr_idx);
         return false;
@@ -1409,6 +1425,8 @@ static TbBool get_tunneller_place_in_dungeon(struct Thing *creatng, PlayerNumber
     struct Thing* heartng = get_player_soul_container(plyr_idx);
     if (thing_exists(heartng))
     {
+        if (heart_hidden_from_enemy(creatng, heartng))
+            return false;
         *pos = heartng->mappos;
         return true;
     }
@@ -1483,7 +1501,7 @@ short tunneller_doing_nothing(struct Thing *creatng)
         {
             struct Thing* heartng = get_player_soul_container(plyr_idx);
             struct Coord3d heartpos = heartng->mappos;
-            TbBool has_home = thing_exists(heartng);
+            TbBool has_home = thing_exists(heartng) && !heart_hidden_from_enemy(creatng, heartng);
             // A player who plays without a heart (HEARTREQUIRED off): its dungeon stands in for the heart
             if (get_heartless_home_pos(plyr_idx, &heartpos))
                 has_home = true;

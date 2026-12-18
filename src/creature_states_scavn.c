@@ -44,6 +44,7 @@
 #include "gui_soundmsgs.h"
 #include "game_legacy.h"
 #include "world_stream.h"
+#include "creature_cube.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -250,6 +251,7 @@ TbBool can_scavenge_creature_from_pool(const struct Dungeon * dungeon, ThingMode
 
 TbBool thing_is_valid_scavenge_target(const struct Thing *calltng, const struct Thing *scavtng)
 {
+    if (is_gelatinous_cube(scavtng)) return false;
     // Only creatures of same model can be scavenged
     if (!thing_is_creature(scavtng) || (scavtng->model != calltng->model)) {
         return false;

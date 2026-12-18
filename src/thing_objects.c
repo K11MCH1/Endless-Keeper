@@ -63,6 +63,7 @@
 #include "world_progress.h"
 #include "world_misdeeds.h"
 #include "world_pentagram_hooks.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -276,6 +277,9 @@ void destroy_object(struct Thing *thing)
 
 TbBool object_can_be_damaged (const struct Thing* thing)
 {
+    if (thing->flags & TAF_ShObjective) return thing->health>0;
+    if (undead_eye(thing))
+        return thing->health > 0;
     //todo make this an object property. Then include the possibility to kill the other object types.
     if (thing->class_id != TCls_Object)
         return false;
@@ -297,7 +301,7 @@ TbBool thing_is_object_with_mandatory_tooltip(const struct Thing* thing)
 }
 TbBool thing_is_object_with_optional_tooltip(const struct Thing* thing)
 {
-    return thing_is_object_with_tooltip(thing, 1);
+    return (thing->flags & TAF_ShObjective) || thing_is_object_with_tooltip(thing, 1);
 }
 
 TbBool thing_is_object(const struct Thing *thing)

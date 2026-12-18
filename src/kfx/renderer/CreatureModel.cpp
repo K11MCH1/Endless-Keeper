@@ -205,7 +205,7 @@ std::unique_ptr<CreatureModel> load_file(const char* stem, int crmodel)
     std::vector<uint8_t> used(m->vertex_count, 0);
     for (uint32_t t = 0; t + 2 < m->index_count; t += 3)
     {
-        if (stray(find(m->indices[t])))
+        if (std::strncmp(stem,"forest_",7) != 0 && stray(find(m->indices[t])))
             continue;
         for (int k = 0; k < 3; k++)
         {

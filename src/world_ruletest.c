@@ -16,6 +16,16 @@
 #include "pre_inc.h"
 #include "world_ruletest.h"
 #include "thing_stats.h"
+#include "thing_effects.h"
+#include "thing_shots.h"
+#include "thing_shots.h"
+#include "thing_effects.h"
+#include "world_undead.h"
+#include "replay_rewind.h"
+#include "room_entrance.h"
+#include "thing_objects.h"
+#include "custom_sprites.h"
+#include "world_colours.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -29,9 +39,12 @@
 #include "config_trapdoor.h"
 #include "config_crtrstates.h"
 #include "config_objects.h"
+#include "config_effects.h"
 #include "creature_control.h"
+#include "magic_powers.h"
 #include "creature_jobs.h"
 #include "creature_states.h"
+#include "creature_states_combt.h"
 #include "dungeon_data.h"
 #include "player_computer.h"
 #include "keeperfx.hpp"
@@ -61,6 +74,8 @@
 #include "world_daynight.h"
 #include "world_game_menu.h"
 #include "world_gen.h"
+#include "world_outpost.h"
+#include "custom_sprites.h"
 #include "world_grade.h"
 #include "world_misdeeds.h"
 #include "world_champion.h"
@@ -70,6 +85,7 @@
 #include "world_siege_roles.h"
 #include "local_camera.h"
 #include "world_stream.h"
+#include "config_strings.h"
 #include "world_game_rules.h"
 #include "world_circles.h"
 #include "creature_groups.h"
@@ -84,6 +100,9 @@
 #include "creature_instances.h"
 #include "world_intimidate.h"
 #include "world_wild.h"
+#include "forest_elf_trap.h"
+#include "creature_states_prisn.h"
+#include "creature_states_tortr.h"
 #include "world_workshop.h"
 #include "world_keepsake.h"
 #include "spdigger_stack.h"
@@ -94,6 +113,10 @@
 #include "world_torture.h"
 #include "creature_states_hero.h"
 #include "room_util.h"
+#include "creature_states_lair.h"
+#include "thing_traps.h"
+#include "creature_states_combt.h"
+#include "config_effects.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -3544,6 +3567,79 @@ static void rt_weapon_server(void)
 }
 
 /******************************************************************************/
+/* The Troll starts inside the detection circle, flees just beyond it, then returns.
+ * The channel bends around a bank, so steering straight at it would strand the hunter. */
+static void rt_subhunt_server(void)
+{
+    static ThingIndex hunter = 0, prey = 0;
+    static TbBool over = false, stayed_wet = true, took_detour = false;
+    static struct Coord3d origin, stop, goal;
+    const PlayerNumber h = rt_human();
+    const long t = (long)game.play_gameturn - 150;
+    if (over || (h < 0) || (t < 0))
+        return;
+    if (t == 0)
+    {
+        MapSlabCoord x, y;
+        if (!rt_heart_slab(h, &x, &y))
+            return;
+        x += 15;
+        for (int i = 0; i <= 10; i++)
+        {
+            rt_slab(game.neutral_player_num, x+i, y, (i == 2) ? SlbT_ROCK : (i == 7) ? SlbT_PATH : SlbT_WATER);
+            rt_slab(game.neutral_player_num, x+i, y+1, SlbT_WATER);
+        }
+        origin.x.val = subtile_coord_center(slab_subtile_center(x));
+        origin.y.val = subtile_coord_center(slab_subtile_center(y));
+        origin.z.val = get_floor_height_at(&origin);
+        goal = origin;
+        goal.x.val += 7 * COORD_PER_SLB - 80;
+        const long model = get_id(creature_desc, "ORC");
+        creature_submerge_set_model(model, true);
+        struct Thing *o = create_creature(&origin, (ThingModel)model, PLAYER_GOOD);
+        struct Thing *k = create_creature(&goal, (ThingModel)get_id(creature_desc, "TROLL"), h);
+        if (!thing_exists(o) || !thing_exists(k) || !creature_submerge_begin(o, true))
+        {
+            rt_check("hunt_started", false, "pool setup failed");
+            creature_submerge_set_model(model, false);
+            over = true;
+            rt_done();
+            return;
+        }
+        hunter = o->index;
+        prey = k->index;
+        return;
+    }
+    struct Thing *o = thing_get(hunter);
+    struct Thing *k = thing_get(prey);
+    const int phase = creature_submerge_phase(o);
+    if (!thing_exists(o) || !thing_exists(k) || (phase != 1) || (t > 175))
+    {
+        rt_check("water_route", (phase == 3) && stayed_wet && took_detour, "turn %ld phase %d wet %d detour %d", t, phase, (int)stayed_wet, (int)took_detour);
+        creature_submerge_set_model(get_id(creature_desc, "ORC"), false);
+        over = true;
+        rt_done();
+        return;
+    }
+    if (get_slabmap_block(coord_slab(o->mappos.x.val), coord_slab(o->mappos.y.val))->kind != SlbT_WATER)
+        stayed_wet = false;
+    if (o->mappos.y.val - origin.y.val > COORD_PER_SLB / 2)
+        took_detour = true;
+    if (t == 8)
+    {
+        stop = o->mappos;
+        rt_check("hunt_started", (stop.x.val > origin.x.val), "swam %ld units toward prey", (long)(stop.x.val - origin.x.val));
+    }
+    if (t == 22)
+        rt_check("hunt_lost", (stop.x.val == o->mappos.x.val) && (stop.y.val == o->mappos.y.val),
+            "movement after target left radius %ld", (long)get_2d_distance(&stop, &o->mappos));
+    struct Coord3d pos = goal;
+    if ((t >= 8) && (t < 22))
+        pos.x.val = stop.x.val + 7 * COORD_PER_SLB + COORD_PER_STL / 2;
+    pos.z.val = get_floor_height_at(&pos);
+    move_thing_in_map(k, &pos);
+}
+
 /* submerge: moving underwater (creature_submerge.c; the Sahuagin, the user's design of 2026-12-15). The kind is a
  * mod's, so the scene gives the property SUBMERGE to the Orc: a pool of water east of the Heart, a wild (heroes') Orc
  * of level 3 waiting under it, and the keeper's Troll of level 1 set down on its slab. Promises: the grab's chance is
@@ -3556,7 +3652,9 @@ static void rt_weapon_server(void)
 static void rt_submerge_server(void)
 {
     static ThingIndex orc = 0, troll = 0;
-    static long grab_at = -1, drag_at = -1, leap_at = -1, out_at = -1;
+    static long grab_at = -1, drag_at = -1, eject_at = -1, leap_at = -1, out_at = -1;
+    static long height = 0;
+    static TbBool victim_free = false;
     static HitPoints troll_health = 0;
     static TbBool over = false, seen_jump = false, seen_sinking = false;
     const PlayerNumber h = rt_human();
@@ -3644,6 +3742,18 @@ static void rt_submerge_server(void)
     if ((ph == 4) && flag_is_set(kc->stateblock_flags, CCSpl_Dragged) && (creature_submerge_look(k) == SubLook_Faded)
         && flag_is_set(k->movement_flags, TMvF_BeingSacrificed) && (kc->sacrifice.animation_counter < kc->sacrifice.animation_duration))
         seen_sinking = true;
+    if (ph == 7)
+    {
+        if (eject_at < 0)
+        {
+            eject_at = t;
+            victim_free = !creature_submerge_untouchable(k) && !flag_is_set(k->movement_flags, TMvF_BeingSacrificed)
+                && (creature_submerge_look(o) == SubLook_Hidden);
+        }
+        const long above = k->mappos.z.val - get_floor_height_at(&k->mappos);
+        if (above > height)
+            height = above;
+    }
     if ((ph == 5) && (leap_at < 0))
         leap_at = t;
     if ((grab_at >= 0) && (ph == 0) && (out_at < 0))
@@ -3652,13 +3762,15 @@ static void rt_submerge_server(void)
         rt_check("grabs_it", (grab_at <= 10) && seen_jump, "grabbed %ld turns after it stepped on the slab, seen jumping out %d",
             grab_at - 5, (int)seen_jump);
         rt_check("seen_going_down", seen_sinking, "the Troll drawn sinking and see-through while dragged: %d", (int)seen_sinking);
-        rt_check("drag_3_seconds", (drag_at >= 0) && (leap_at - drag_at >= 59) && (leap_at - drag_at <= 61)
+        rt_check("drag_3_seconds", (drag_at >= 0) && (eject_at - drag_at == 60)
             && (k->health < troll_health) && (k->health > 0),
-            "dragged from %ld to %ld (%ld turns, 60 = 3 s), health %d -> %d", drag_at, leap_at, leap_at - drag_at,
+            "dragged from %ld to %ld (%ld turns, 60 = 3 s), health %d -> %d", drag_at, eject_at, eject_at - drag_at,
             (int)troll_health, (int)k->health);
     }
     if ((out_at >= 0) && (t == out_at + 3))
     {
+        rt_check("victim_first", victim_free && (height > COORD_PER_STL) && (leap_at - eject_at == 20),
+            "victim free %d, height %ld, launched %ld, hunter jumped %ld", (int)victim_free, height, eject_at, leap_at);
         rt_check("out_and_fight", (oc->stateblock_flags == 0) && (kc->stateblock_flags == 0)
             && !flag_is_set(o->movement_flags, TMvF_BeingSacrificed) && !flag_is_set(k->movement_flags, TMvF_BeingSacrificed)
             && (creature_submerge_look(o) == SubLook_Solid) && ((oc->combat_flags != 0) || (kc->combat_flags != 0)),
@@ -3671,6 +3783,382 @@ static void rt_submerge_server(void)
 }
 
 /******************************************************************************/
+/* Seed 7 preview. Check real movement, the drop and the resulting combat target. */
+// Live preview. Leave all subsequent combat decisions to the two creatures.
+static void rt_earth_duel(void)
+{
+    static ThingIndex elemental, archer;
+    static int seen = 0;
+    const int t = game.play_gameturn;
+    const PlayerNumber h = rt_human();
+    const int model = get_id(creature_desc, "EARTH_ELEMENTAL");
+    if (t < 120 || h < 0 || model <= 0)
+        return;
+    if (!elemental)
+    {
+        MapSlabCoord x, y;
+        if (!rt_heart_slab(h, &x, &y))
+            return;
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dy = 2; dy <= 4; ++dy)
+                rt_slab(h, x+dx, y+dy, SlbT_CLAIMED);
+        struct Coord3d p = {0};
+        p.x.val = subtile_coord_center(slab_subtile_center(x-1));
+        p.y.val = subtile_coord_center(slab_subtile_center(y+2));
+        p.z.val = COORD_PER_STL;
+        struct Thing *a = create_creature(&p, model, h);
+        p.x.val += 7 * COORD_PER_STL;
+        struct Thing *b = create_creature(&p, get_id(creature_desc, "ARCHER"), PLAYER_GOOD);
+        if (thing_is_invalid(a) || thing_is_invalid(b))
+        {
+            rt_check("spawn", false, "no duel");
+            rt_done();
+            return;
+        }
+        elemental = a->index;
+        archer = b->index;
+        init_creature_level(a, 5);
+        init_creature_level(b, 9);
+        a->move_angle_xy = DEGREES_90;
+        b->move_angle_xy = DEGREES_270;
+        set_creature_in_combat_to_the_death(a, b, AttckT_Ranged);
+        set_creature_in_combat_to_the_death(b, a, AttckT_Ranged);
+    }
+    const struct Thing *unit = thing_get(elemental);
+    const struct Thing *victim = thing_get(archer);
+    if (thing_is_creature(unit) && thing_is_creature(victim))
+    {
+        const struct CreatureControl *cc = creature_control_get_from_thing(unit);
+        const int lob = get_id(instance_desc, "BOULDER_THROW");
+        const int grab = get_id(instance_desc, "GRAB");
+        int mask = (lob > 0 && cc->instance_use_turn[lob] ? 1 : 0) |
+                   (grab > 0 && cc->instance_use_turn[grab] ? 2 : 0) |
+                   (creature_under_spell_effect(victim, CSAfF_RockGrab) ? 4 : 0);
+        if (t < 165 || mask != seen)
+            SYNCLOG("Earth duel turn %d: action %d, mask %d, archer hp %ld", t, cc->instance_id, mask, (long)victim->health);
+        seen = mask;
+    }
+    if (t >= 255)
+        rt_done();
+}
+
+static void rt_earth_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0 || game.play_gameturn < 120)
+        return;
+    MapSlabCoord x, y;
+    if (!rt_heart_slab(h, &x, &y))
+        return;
+    for (int dx = -2; dx <= 2; ++dx)
+        for (int dy = 2; dy <= 4; ++dy)
+            rt_slab(h, x+dx, y+dy, SlbT_CLAIMED);
+    const int model = get_id(creature_desc, "EARTH_ELEMENTAL");
+    const TbBool mod = model > 0;
+    const int rock = get_id(shot_desc, mod ? "SHOT_EARTH_BOULDER" : "SHOT_ARROW");
+    const int spell = get_id(spell_desc, mod ? "SPELL_ROCK_GRAB" : "SPELL_SIGHT");
+    const int lob = get_id(instance_desc, mod ? "BOULDER_THROW" : "FIRE_ARROW");
+    const int grab = get_id(instance_desc, mod ? "GRAB" : "FREEZE");
+    struct Coord3d pos = {0};
+    pos.x.val = subtile_coord_center(slab_subtile_center(x-1));
+    pos.y.val = subtile_coord_center(slab_subtile_center(y+2));
+    pos.z.val = COORD_PER_STL;
+    struct Thing *unit = create_creature(&pos, mod ? model : get_id(creature_desc, "GIANT"), h);
+    pos.x.val += 7 * COORD_PER_STL;
+    struct Thing *foe = create_creature(&pos, get_id(creature_desc, "ARCHER"), PLAYER_GOOD);
+    if (thing_is_invalid(unit) || thing_is_invalid(foe) || rock <= 0 || spell <= 0 || lob <= 0 || grab <= 0)
+    {
+        rt_check("kit", false, "missing actor or config");
+        rt_done();
+        return;
+    }
+    struct SpellConfig *sp = get_spell_config(spell);
+    struct ShotConfigStats *sh = get_shot_model_stats(rock);
+    struct InstanceInfo *b = creature_instance_info_get(lob);
+    struct InstanceInfo *g = creature_instance_info_get(grab);
+    struct CreatureModelConfig *cfg = creature_stats_get(unit->model);
+    const struct SpellConfig old_sp = *sp;
+    const struct ShotConfigStats old_sh = *sh;
+    const struct InstanceInfo old_b = *b, old_g = *g;
+    const unsigned int old_immunity = cfg->immunity_flags;
+    if (!mod) // Exercise the same mechanics on stock data without requiring the art.
+    {
+        sh->update_logic = ShUL_ThrownRock;
+        sh->speed = 155;
+        sp->spell_flags = CSAfF_RockGrab;
+        sp->duration = 80;
+        sp->linked_power = 0;
+        sp->cast_at_thing = 1;
+        g->func_params[0] = spell;
+        b->reset_time = b->fp_reset_time = 120;
+        g->reset_time = g->fp_reset_time = 400;
+        b->instance_property_flags |= InstPF_FixedCooldown;
+        g->instance_property_flags |= InstPF_FixedCooldown;
+        cfg->immunity_flags |= CSAfF_Electricity | CSAfF_PoisonCloud | CSAfF_Freeze | CSAfF_Paralysis | CSAfF_RockGrab;
+    }
+    init_creature_level(unit, 1);
+    TbBool levels = !creature_instance_is_available(unit, lob);
+    init_creature_level(unit, 2);
+    levels &= creature_instance_is_available(unit, lob) && !creature_instance_is_available(unit, grab);
+    init_creature_level(unit, 4);
+    levels &= !creature_instance_is_available(unit, grab);
+    init_creature_level(unit, 5);
+    init_creature_level(foe, 9);
+    levels &= creature_instance_is_available(unit, grab);
+    rt_check("kit", !mod || (levels && cfg->health == 1500 && cfg->strength == 180 && cfg->defense == 140
+        && cfg->dexterity == 110 && cfg->luck == 20 && cfg->base_speed == 32 && cfg->armour == 60
+        && b->graphics_idx == CGI_Attack && g->graphics_idx == CGI_CastSpell),
+        "mod %d, unlocks %d, graphics %d/%d", mod, levels, b->graphics_idx, g->graphics_idx);
+    rt_check("immune", creature_is_immune_to_spell_effect(unit, CSAfF_PoisonCloud)
+        && creature_is_immune_to_spell_effect(unit, CSAfF_Freeze) && creature_is_immune_to_spell_effect(unit, CSAfF_Paralysis)
+        && creature_is_immune_to_spell_effect(unit, CSAfF_RockGrab) && !world_keepsake_resist(unit, WksP_ElectricRes, 70),
+        "mask %lx", (unsigned long)cfg->immunity_flags);
+    struct CreatureControl *cc = creature_control_get_from_thing(unit);
+    clear_creature_instance(unit);
+    set_creature_instance(unit, lob, foe->index, NULL);
+    for (int i = 0; i < 20 && !cc->instance_use_turn[lob]; i++)
+        process_creature_instance(unit);
+    struct Thing *projectile = thing_get(get_list_for_thing_class(TCls_Shot)->index);
+    const HitPoints initial = foe->health;
+    int rise = 0, frames = 0;
+    if (thing_exists(projectile) && projectile->model == rock && projectile->parent_idx == unit->index)
+    {
+        int z = projectile->mappos.z.val;
+        while (frames++ < 25 && update_shot(projectile) != TUFRet_Deleted)
+            rise = max(rise, projectile->mappos.z.val - z);
+    }
+    rt_check("arc", rise > 0 && frames > 3 && initial > foe->health, "rise %d, frames %d, damage %d", rise, frames, initial-foe->health);
+    clear_creature_instance(unit);
+    set_creature_instance(unit, grab, foe->index, NULL);
+    for (int i = 0; i < 20 && !cc->instance_use_turn[grab]; i++)
+        process_creature_instance(unit);
+    GameTurn release = cc->instance_use_turn[grab];
+    rt_check("cooldowns", release && cc->instance_use_turn[lob] == release && b->fp_reset_time == 120 && g->fp_reset_time == 400
+        && !creature_instance_has_reset_at(unit, cc, lob, release+119) && creature_instance_has_reset_at(unit, cc, lob, release+120)
+        && !creature_instance_has_reset_at(unit, cc, grab, release+399) && creature_instance_has_reset_at(unit, cc, grab, release+400),
+        "released %ld/%ld, cooldowns %ld/%ld", (long)cc->instance_use_turn[lob], (long)release, (long)b->reset_time, (long)g->reset_time);
+    const HitPoints hp = foe->health;
+    int held = 0;
+    TbBool ticks = true, shot = false;
+    const CrInstance arrow = get_id(instance_desc, "FIRE_ARROW");
+    clear_creature_instance(foe);
+    set_creature_instance(foe, arrow, unit->index, NULL);
+    for (int turn = 1; turn <= 80; ++turn)
+    {
+        struct Coord3d next = foe->mappos;
+        foe->velocity.x.val = 50;
+        get_creature_move_position(foe, &next, true);
+        if (creature_under_spell_effect(foe, CSAfF_RockGrab) && next.x.val == foe->mappos.x.val)
+            ++held;
+        process_creature_instance(foe);
+        if (creature_under_spell_effect(foe, CSAfF_RockGrab) && creature_control_get_from_thing(foe)->instance_use_turn[arrow])
+            shot = true;
+        process_thing_spell_effects(foe);
+        ticks &= hp - foe->health == (turn/30)*50;
+    }
+    rt_check("hold", held == 80 && !creature_under_spell_effect(foe, CSAfF_RockGrab) && shot,
+        "pinned %d, fired while pinned %d", held, shot);
+    rt_check("ticks", ticks, "health %d to %d, expected 50 on turns 30 and 60", hp, foe->health);
+    *sp = old_sp;
+    *sh = old_sh;
+    *b = old_b;
+    *g = old_g;
+    cfg->immunity_flags = old_immunity;
+    rt_done();
+}
+
+static void rt_forest_elf_server(void)
+{
+    static ThingIndex elf, targets[5];
+    static HitPoints remaining[5];
+    static struct Coord3d home;
+    static long cast = -1;
+    static struct SpellConfig old_spell;
+    static struct ShotConfigStats old_arrow;
+    static struct InstanceInfo old_instance;
+    const PlayerNumber h = rt_human();
+    const long t = (long)game.play_gameturn - 120;
+    if (h < 0 || t < 0)
+        return;
+    const int model = get_id(creature_desc, "FOREST_ELF");
+    const TbBool mod = model > 0;
+    const SpellKind spell = get_id(spell_desc, mod ? "SPELL_MIRROR_IMAGE" : "SPELL_SIGHT");
+    const ThingModel shot = get_id(shot_desc, mod ? "SHOT_PIERCING_ARROW" : "SHOT_ARROW");
+    const CrInstance inst = get_id(instance_desc, mod ? "MIRROR_IMAGE" : "SPEED");
+    if (spell <= 0 || shot <= 0 || inst <= 0)
+    {
+        rt_check("spells", false, "missing spell %d, shot %d or instance %d", (int)spell, (int)shot, (int)inst);
+        rt_done();
+        return;
+    }
+    struct SpellConfig *sp = get_spell_config(spell);
+    struct ShotConfigStats *ar = get_shot_model_stats(shot);
+    struct InstanceInfo *mi = creature_instance_info_get(inst);
+    if (t == 0)
+    {
+        MapSlabCoord x, y;
+        if (!rt_heart_slab(h, &x, &y))
+            return;
+        for (int dx = -3; dx <= 4; dx++)
+            for (int dy = 2; dy <= 4; dy++)
+                rt_slab(h, x + dx, y + dy, SlbT_CLAIMED);
+        home.x.val = subtile_coord_center(slab_subtile_center(x - 1));
+        home.y.val = subtile_coord_center(slab_subtile_center(y + 2));
+        home.z.val = COORD_PER_STL;
+        struct Thing *unit = create_creature(&home, mod ? model : get_id(creature_desc, "ARCHER"), h);
+        if (thing_is_invalid(unit))
+        {
+            rt_check("spells", false, "no archer");
+            rt_done();
+            return;
+        }
+        elf = unit->index;
+        init_creature_level(unit, 9);
+        old_spell = *sp;
+        old_arrow = *ar;
+        old_instance = *mi;
+        if (!mod)
+        {
+            sp->spell_flags = CSAfF_MirrorImage;
+            sp->duration = 120;
+            sp->caster_affected = 1;
+            sp->linked_power = 0;
+            mi->func_params[0] = spell;
+            mi->reset_time = mi->fp_reset_time = 1200;
+            ar->model_flags |= ShMF_PiercingArrow | ShMF_Penetrating;
+            ar->destroy_on_first_hit = 0;
+        }
+        const CrInstance pierce = get_id(instance_desc, mod ? "PIERCING_ARROW" : "FIRE_ARROW");
+        rt_check("spells", (!mod || (creature_instance_is_available(unit, inst) && creature_instance_is_available(unit, pierce)
+            && creature_instance_info_get(pierce)->func_params[0] == shot && get_spell_kind_from_instance(inst) == spell
+            && !creature_instance_is_available(unit, CrInst_SPEED))) && mi->fp_reset_time == 1200 && sp->duration == 120,
+            "mod %d, mirror %d, piercing %d, duration %d, reset %d", mod, (int)inst, (int)pierce, (int)sp->duration, (int)mi->fp_reset_time);
+    }
+    struct Thing *unit = thing_get(elf);
+    if (!thing_is_creature(unit) || (t > 22 && cast < 0))
+    {
+        rt_check("cast", false, "the spell did not activate");
+        rt_done();
+        return;
+    }
+    struct CreatureControl *cc = creature_control_get_from_thing(unit);
+    // Let the initial state change finish before giving the elf a casting action.
+    if (t == 5)
+        set_creature_instance(unit, inst, elf, NULL);
+    if (cast < 0 && creature_under_spell_effect(unit, CSAfF_MirrorImage))
+    {
+        cast = t;
+        rt_check("cast", MIRROR_IMAGE_BITS(cc->spell_flags) == 15, "four images on turn %ld, mask %u", t, (unsigned)MIRROR_IMAGE_BITS(cc->spell_flags));
+        const GameTurn used = cc->instance_use_turn[inst];
+        rt_check("minute", used != 0 && !creature_instance_has_reset_at(unit, cc, inst, used + 1199)
+            && creature_instance_has_reset_at(unit, cc, inst, used + 1200), "cast at %ld, reset %d", (long)used, (int)mi->reset_time);
+    }
+    if (cast < 0)
+        return;
+    const long age = t - cast;
+    if (age < 120)
+    {
+        move_thing_in_map(unit, &home);
+        if (!creature_under_spell_effect(unit, CSAfF_MirrorImage))
+            rt_check("six_seconds", false, "ended after %ld turns", age);
+        return;
+    }
+    if (age == 120)
+    {
+        rt_check("six_seconds", !creature_under_spell_effect(unit, CSAfF_MirrorImage),
+            "remaining image mask at 120 turns: %u", (unsigned)MIRROR_IMAGE_BITS(cc->spell_flags));
+        apply_spell_effect_to_thing(unit, spell, 9, h);
+        const HitPoints hp = unit->health;
+        apply_damage_to_thing(unit, 0, PLAYER_GOOD);
+        TbBool blocked = MIRROR_IMAGE_BITS(cc->spell_flags) == 15;
+        for (int i = 0; i < 4; ++i)
+        {
+            const int dealt = apply_damage_to_thing(unit, 80, PLAYER_GOOD);
+            blocked = blocked && dealt == 0 && hp == unit->health && MIRROR_IMAGE_BITS(cc->spell_flags) == (15u >> (i + 1));
+        }
+        rt_check("four_blocks", blocked, "four hits, health %ld to %ld", (long)hp, (long)unit->health);
+        apply_damage_to_thing(unit, 80, PLAYER_GOOD);
+        rt_check("fifth_hurts", unit->health < hp, "fifth hit, health %ld to %ld", (long)hp, (long)unit->health);
+        struct Thing *row[5];
+        HitPoints before[5];
+        struct Coord3d p = home;
+        for (int i = 0; i < 5; ++i)
+        {
+            p.x.val += 2 * COORD_PER_STL;
+            row[i] = create_creature(&p, get_id(creature_desc, "KNIGHT"), PLAYER_GOOD);
+            if (thing_is_invalid(row[i]))
+            {
+                rt_check("four_targets", false, "could not make target %d", i);
+                rt_done();
+                return;
+            }
+            init_creature_level(row[i], 0);
+            before[i] = row[i]->health;
+        }
+        p = home;
+        p.z.val += COORD_PER_STL;
+        struct Thing *arrow = create_shot(&p, shot, h);
+        if (thing_is_invalid(arrow))
+        {
+            rt_check("four_targets", false, "could not shoot");
+            rt_done();
+            return;
+        }
+        arrow->shot.hit_type = THit_CrtrsOnlyNotOwn;
+        arrow->shot.damage = 25;
+        arrow->parent_idx = elf;
+        arrow->velocity.x.val = 80;
+        // Only show the live shot in screenshots.
+        ar->visual.effect_model = 0;
+        for (int i = 0; i < 35 && thing_exists(arrow); ++i)
+            if (update_shot(arrow) == TUFRet_Deleted)
+                break;
+        int hits = 0;
+        for (int i = 0; i < 4; ++i)
+            hits += row[i]->health < before[i];
+        rt_check("four_targets", hits == 4 && !thing_exists(arrow) && before[4] == row[4]->health,
+            "hit %d of the first four, fifth lost %ld, shot alive %d", hits, (long)(before[4] - row[4]->health), (int)thing_exists(arrow));
+        *sp = old_spell;
+        *ar = old_arrow;
+        *mi = old_instance;
+        if (!mod)
+        {
+            rt_done();
+            return;
+        }
+        for (int i = 0; i < 5; ++i)
+        {
+            targets[i] = row[i]->index;
+            remaining[i] = row[i]->health;
+            creature_control_get_from_thing(row[i])->frozen_on_hit = 15;
+        }
+        unit->move_angle_xy = DEGREES_90;
+        thing_fire_shot(unit, row[0], shot, 9, THit_CrtrsOnlyNotOwn);
+    }
+    if (mod && age >= 120)
+    {
+        if (age == 130)
+        {
+            int hits = 0;
+            for (int i = 0; i < 4; i++)
+                hits += thing_get(targets[i])->health < remaining[i];
+            rt_check("live_shot", hits == 4 && thing_get(targets[4])->health == remaining[4],
+                "normal launch hit %d, fifth lost %ld", hits, (long)(remaining[4] - thing_get(targets[4])->health));
+            int glints = 0;
+            const struct StructureList *el = get_list_for_thing_class(TCls_EffectElem);
+            for (long i = el->index, k = 0; i != 0 && k < THINGS_COUNT; k++)
+            {
+                const struct Thing *e = thing_get(i);
+                i = e->next_of_class;
+                if (e->model == -ar->visual.effect_model && e->shot_effect.parent_model == shot && !(e->rendering_flags & TRF_Invisible))
+                    glints++;
+            }
+            rt_check("trail", glints >= 10, "%d glints along path, effect %d", glints, (int)ar->visual.effect_model);
+            rt_done();
+        }
+    }
+}
+
 /* batform: the spell effect BAT_FORM (creature_batform.c; the Vampire Lord's Swarm of Bats). The spell is a mod's, so
  * the scene gives the effect to the Sight spell for the test: an Orc of level 8 on a strip of claimed ground running
  * 11 slabs east of the Heart. Promises: under the spell it is a swarm (hidden, not hit, its bats round it); the
@@ -4836,6 +5324,552 @@ static struct Thing *rt_make_hero(PlayerNumber h, const char *kind, int level)
     return c;
 }
 
+/* Three parallel tunnels. Each stationary Orc is outside the cube's possible
+ * centre line. The cube has to draw it away from the rock before it can feed. */
+static void rt_cube_wall(void)
+{
+    const PlayerNumber h = rt_human();
+    const long t = (long)game.play_gameturn - 120;
+    if (h < 0 || t < 0) return;
+    static const char *const names[] = {"side","end","corner"};
+    static ThingIndex gel[3], orc[3];
+    static long caught[3] = {-1,-1,-1};
+    static int steps[3], hits[3], screams, hurt;
+    static TbBool last_hit;
+    static TbBool early[3];
+    const int model = get_id(creature_desc,"GELATINOUS_CUBE");
+    if (t == 0 && model > 0)
+    {
+        MapSlabCoord x,y;
+        if (!rt_heart_slab(h,&x,&y)) return;
+        y -= 5; /* clear of the starting creatures beside the Heart */
+        for (int i=0; i<3; ++i, y-=2)
+        {
+            for (int dx=-3; dx<=3; ++dx)
+            {
+                rt_slab(h,x+dx,y-1,SlbT_ROCK);
+                rt_slab(h,x+dx,y+1,SlbT_ROCK);
+                rt_slab(h,x+dx,y,(i && dx>0) ? SlbT_ROCK : SlbT_CLAIMED);
+            }
+            struct Coord3d p;
+            p.x.val = subtile_coord_center(slab_subtile_center(x));
+            p.y.val = subtile_coord_center(slab_subtile_center(y));
+            p.z.val = get_floor_height_at(&p);
+            p.x.val -= 600;
+            struct Thing *a = create_creature(&p,model,h);
+            p.x.val += 600 + (i == 0 ? 0 : 272);
+            p.y.val += i == 1 ? 0 : (i == 2 ? -272 : 272);
+            struct Thing *b = create_creature(&p,get_id(creature_desc,"ORC"),PLAYER_GOOD);
+            if (!thing_exists(a) || !thing_exists(b)) break;
+            gel[i] = a->index;
+            orc[i] = b->index;
+            creature_control_get_from_thing(b)->stopped_for_hand_turns = 240;
+            b->health = 300;
+        }
+    }
+    for (int i=0; i<3; ++i)
+    {
+        struct Thing *a = thing_get(gel[i]);
+        struct Thing *b = thing_get(orc[i]);
+        /* Count audible folds separately in each lane, including the return
+         * trip after the Orc dies. A silent rule run only tests movement. */
+        if (thing_is_creature(a) && a->model == model && a->current_frame == 2 &&
+            a->anim_sprite == get_creature_anim(a, CGI_Ambulate))
+        {
+            const struct CreatureControl *cc = creature_control_get_from_thing(a);
+            const struct CreatureSound *foot = get_creature_sound(a,CrSnd_Foot);
+            int active = 0;
+            for (int k=0; k<foot->count; ++k)
+                if (S3DEmitterIsPlayingSample(a->snd_emitter_id,creature_sound_unified_id(foot,k))) active = k+1;
+            rt_value("stride","%s t%ld moved %d floor %d selected %d sample %d",names[i],t,
+                (int)cc->distance_to_destination,(int)thing_touching_floor(a),!!(a->state_flags & TF1_DoFootsteps),active);
+        }
+        /* The dying Orc is gone by this turn. Listen for its hit sample on
+         * the separate emitter at the point where the body fell. */
+        if (i == 0 && caught[i] >= 0 && t-caught[i] == 59 && thing_exists(a))
+        {
+            const struct CreatureSound *snd = &game.conf.crtr_conf.creature_sounds[get_id(creature_desc,"ORC")].hit;
+            ThingIndex idx = get_list_for_thing_class(TCls_Effect)->index;
+            for (int n=0; idx && n<THINGS_COUNT; ++n)
+            {
+                const struct Thing *e = thing_get(idx);
+                if (thing_is_invalid(e)) break;
+                idx = e->next_of_class;
+                if (e->model != TngEff_Dummy || abs(e->mappos.y.val-a->mappos.y.val)>64 ||
+                    abs(e->mappos.x.val-a->mappos.x.val)>64) continue;
+                for (int k=0; k<snd->count; ++k)
+                    if (S3DEmitterIsPlayingSample(e->snd_emitter_id,creature_sound_unified_id(snd,k))) last_hit = true;
+            }
+        }
+        if (!thing_exists(a) || !thing_exists(b) || a->model != model || !thing_is_creature(b))
+        {
+            if (caught[i] < 0) rt_check(names[i],false,"lost test pair");
+            continue;
+        }
+        const long dx = abs(a->mappos.x.val-b->mappos.x.val);
+        const long dy = abs(a->mappos.y.val-b->mappos.y.val);
+        if (caught[i] < 0)
+        {
+            if (b->health != 300) early[i] = true;
+            if ((i == 1 ? dx : dy) > 64 && (i == 1 ? dx : dy) < 240) ++steps[i];
+            if (dx == 0 && dy == 0) caught[i] = t;
+        }
+        if (caught[i] >= 0)
+        {
+            const long age = t-caught[i];
+            if (i == 0 && age % 40 == 0 && playing_creature_sound(b,CrSnd_Torture)) ++screams;
+            if (age == 19 || age == 39)
+            {
+                if (b->health == (age == 19 ? 200 : 100) && dx == 0 && dy == 0) ++hits[i];
+                if (i == 0 && playing_creature_sound(b,CrSnd_Hit)) ++hurt;
+            }
+            if (age == 39)
+                rt_check(names[i],steps[i] > 1 && !early[i] && hits[i] == 2,
+                    "centred %ld approach %d early %d pulses %d",caught[i],steps[i],early[i],hits[i]);
+        }
+        if (t == 150 && (caught[i] < 0 || t-caught[i] < 39))
+            rt_check(names[i],false,"centre gap %ld,%ld hp %ld",dx,dy,(long)b->health);
+    }
+    if (t == 150)
+    {
+        /* The suite also runs with -nosound. Only inspect live emitters for an audio run. */
+        rt_value("voices","torture %d hit %d fatal %d",screams,hurt,last_hit);
+        rt_done();
+    }
+}
+
+/* Compare actual HP before and after the normal collision and blast handlers. */
+static void rt_cube_hit(struct Thing *a, struct Thing *b, ThingModel model, TbBool blast, TbBool spell, const char *label)
+{
+    struct Coord3d pos = a->mappos;
+    pos.z.val += 80;
+    struct Thing *s = create_shot(&pos,model,b->owner);
+    if (!thing_exists(s))
+    {
+        rt_check(label,false,"failed to create shot");
+        return;
+    }
+    const HitPoints hp = a->health;
+    s->parent_idx = b->index;
+    s->shot.damage = 45;
+    s->shot.dexterity = 255;
+    s->shot.hit_type = THit_CrtrsOnlyNotOwn;
+    if (blast)
+        explosion_affecting_thing(s,a,&pos,512,45,0,get_shot_model_stats(model));
+    else
+        shot_hit_creature_at(s,a,&pos);
+    const long left = thing_is_creature(a) ? (long)a->health : 0;
+    rt_check(label,spell ? left < hp : left == hp,"hp %ld -> %ld",(long)hp,left);
+    if (thing_exists(s) && thing_is_shot(s)) delete_thing_structure(s,0);
+}
+
+/* A real map trap, a keeper Orc with its own bed, and a Sorceror.
+ * Observe positions and damage through the regular trap and shot paths. */
+static void rt_cube_trap(void)
+{
+    const PlayerNumber h = rt_human();
+    const long t = (long)game.play_gameturn - 120;
+    if (t < 0 || h < 0) return;
+    static ThingIndex trap, orc, mage, gel;
+    static struct Coord3d spot, bed, launch;
+    static long fell = -1, landed = -1, fired = -1, hit = -1, home = -1;
+    static int high, previous_z, fall_steps, flight_steps, closest = 99999;
+    static TbBool square = true, fled, launched;
+    const int model = get_id(creature_desc,"GELATINOUS_CUBE");
+    const int kind = get_id(trap_desc,"GELATINOUS_CUBE_TRAP");
+    if (t == 0 && model > 0 && kind > 0)
+    {
+        MapSlabCoord x,y;
+        if (!rt_heart_slab(h,&x,&y)) return;
+        y -= 9; /* keep the worked ground by the Heart out of this lane */
+        for (int i=-6; i<=5; ++i)
+        {
+            rt_slab(h,x+i,y-1,SlbT_ROCK);
+            rt_slab(h,x+i,y,SlbT_CLAIMED);
+            rt_slab(h,x+i,y+1,SlbT_CLAIMED);
+            rt_slab(h,x+i,y+2,SlbT_CLAIMED);
+            rt_slab(h,x+i,y+3,SlbT_ROCK);
+        }
+        reveal_map_area(h,slab_subtile(x-6,0),slab_subtile(x+5,2),slab_subtile(y-1,0),slab_subtile(y+3,2));
+        spot.x.val = subtile_coord_center(slab_subtile_center(x));
+        spot.y.val = subtile_coord_center(slab_subtile_center(y));
+        spot.z.val = get_floor_height_at(&spot);
+        bed = spot;
+        bed.x.val -= 5*COORD_PER_SLB;
+        struct Room *room = place_room(h,get_id(room_desc,"LAIR"),bed.x.stl.num,bed.y.stl.num);
+        struct Coord3d p = spot;
+        p.x.val -= 2*COORD_PER_SLB;
+        struct Thing *b = create_creature(&p,get_id(creature_desc,"ORC"),h);
+        place_room(h,get_id(room_desc,"PRISON"),slab_subtile_center(x+5),slab_subtile_center(y+2));
+        p.x.val = spot.x.val + 2*COORD_PER_SLB;
+        struct Thing *m = create_creature(&p,get_id(creature_desc,"SORCEROR"),h);
+        struct Thing *a = create_trap(&spot,kind,PLAYER_GOOD);
+        if (thing_exists(a) && thing_exists(b) && thing_exists(m) && !room_is_invalid(room)
+            && creature_place_lair_totem(b,room,&bed))
+        {
+            trap = a->index;
+            mage = m->index;
+            orc = b->index;
+            creature_control_get_from_thing(b)->stopped_for_hand_turns = 250;
+            creature_control_get_from_thing(m)->stopped_for_hand_turns = 250;
+            b->move_angle_xy = 512;
+            m->move_angle_xy = 1536;
+            set_creature_tendencies(get_player(h),CrTend_Imprison,true);
+        }
+    }
+    struct Thing *b = thing_get(orc);
+    struct Thing *m = thing_get(mage);
+    if (!thing_is_creature(b) || !thing_is_creature(m) || !trap)
+    {
+        rt_check("setup",false,"model %d trap %d Orc %d Sorceror %d",model,kind,orc,mage);
+        rt_done();
+        return;
+    }
+    struct Thing *marker = thing_get(trap);
+    if (t == 40)
+        rt_check("ambush",thing_exists(marker) && marker->class_id == TCls_Trap &&
+            (marker->rendering_flags & TRF_Invisible) && marker->mappos.z.val > spot.z.val + COORD_PER_SLB,
+            "out of range, hidden %d z %d",(int)!!(marker->rendering_flags & TRF_Invisible),(int)marker->mappos.z.val);
+    if (!gel)
+    {
+        ThingIndex idx = get_list_for_thing_class(TCls_Creature)->index;
+        for (int i=0; idx && i<CREATURES_COUNT; ++i)
+        {
+            const struct Thing *a = thing_get(idx);
+            if (thing_is_invalid(a)) break;
+            idx = a->next_of_class;
+            if (a->model == model) { gel = a->index; break; }
+        }
+        if (!gel)
+        {
+            if (t >= 40) creature_control_get_from_thing(b)->move_speed = 32;
+            if (t > 80) { rt_check("trigger",false,"no drop at x %ld",(long)(b->mappos.x.val-spot.x.val)); rt_done(); }
+            return;
+        }
+        fell = t;
+        clear_thing_velocity(b);
+        creature_control_get_from_thing(b)->move_speed = 0;
+        const int gap = subtile_slab(spot.x.stl.num) - subtile_slab(b->mappos.x.stl.num);
+        rt_check("trigger",t>40 && gap==1 && (!thing_exists(marker) || marker->class_id!=TCls_Trap),
+            "turn %ld gap %d slab",t,gap);
+    }
+    struct Thing *a = thing_get(gel);
+    if (hit < 0 && (!thing_is_creature(a) || a->model != model))
+    {
+        rt_check("chase",false,"lost cube at %ld",t);
+        rt_done();
+        return;
+    }
+    if (landed < 0)
+    {
+        const int z = a->mappos.z.val-spot.z.val;
+        if (t == fell) high = z;
+        if (z < previous_z) ++fall_steps;
+        previous_z = z;
+        square &= a->mappos.x.val == spot.x.val && a->mappos.y.val == spot.y.val;
+        if (z > 0 && t < fell+30) return;
+        landed = t;
+        rt_check("fall",square && z == 0 && high > COORD_PER_SLB && fall_steps>3,
+            "start %d steps %d same slab %d at %ld",high,fall_steps,square,landed);
+        change_creature_owner(a,h);
+        rt_check("convert",a->owner==PLAYER_GOOD,"owner %d",a->owner);
+    }
+    if (fired < 0)
+    {
+        if (t%20==0) rt_value("pursuit","t%ld x%ld Orc x%ld gap%ld hp%ld",t,
+            (long)(a->mappos.x.val-spot.x.val),(long)(b->mappos.x.val-spot.x.val),
+            (long)get_chessboard_distance(&a->mappos,&b->mappos),(long)b->health);
+        if (b->health == 700 && t < landed+160) return;
+        const TbBool held = get_chessboard_distance(&a->mappos,&b->mappos)==0;
+        rt_check("chase",held && b->health == 600 && a->mappos.x.val < spot.x.val-COORD_PER_SLB,
+            "held %d hp %ld turn %ld",held,(long)b->health,t);
+        rt_check("bound",!can_cast_power_on_thing(h,b,PwrK_HAND),"pickup blocked");
+        rt_cube_hit(a,m,ShM_Arrow,false,false,"arrow");
+        rt_check("held",!creature_is_fleeing_combat(b) && b->mappos.z.val > spot.z.val,"after arrow");
+        /* Even a creature's spell must actually do damage. */
+        struct CreatureControl *ac = creature_control_get_from_thing(a);
+        ac->creature_control_flags |= CCFlg_PreventDamage;
+        rt_cube_hit(a,m,ShM_Fireball,false,false,"blocked");
+        ac->creature_control_flags &= ~CCFlg_PreventDamage;
+        rt_check("still_held",!creature_is_fleeing_combat(b) && !can_cast_power_on_thing(h,b,PwrK_HAND),
+            "blocked spell left the captive inside");
+        fired = t;
+        thing_fire_shot(m,a,ShM_Fireball,0,THit_CrtrsOnlyNotOwn);
+        return;
+    }
+    if (hit < 0)
+    {
+        if (a->health == 1200 && t < fired+35) return;
+        rt_check("rescue",a->health < 1200 && creature_is_fleeing_combat(b),
+            "one projectile, flight %ld turns Cube hp %ld Orc hp %ld",t-fired,(long)a->health,(long)b->health);
+        launch = b->mappos;
+        hit = t;
+        return;
+    }
+    const int dist = get_chessboard_distance(&launch,&b->mappos);
+    const int to_bed = get_chessboard_distance(&bed,&b->mappos);
+    if (to_bed < closest) closest = to_bed;
+    if (home < 0 && to_bed <= COORD_PER_STL/2) home = t;
+    if (t <= hit+12 && b->mappos.z.val > spot.z.val) ++flight_steps;
+    if (t == hit+12)
+    {
+        launched = dist == 2*COORD_PER_SLB && b->mappos.z.val == spot.z.val;
+        rt_check("eject",launched && flight_steps > 4 && b->health == 600,
+            "distance %d airborne %d z %d hp %ld",dist,flight_steps,(int)b->mappos.z.val,(long)b->health);
+    }
+    if (t > hit+12 && creature_is_fleeing_combat(b) && dist > 2*COORD_PER_SLB) fled = true;
+    if (t == hit+20)
+    {
+        const TbBool imprison = player_creature_tends_to(h,CrTend_Imprison) && player_has_room_of_role(h,RoRoF_Prison);
+        const TbBool immune = !creature_can_be_set_unconscious(a,m,CrDed_Default);
+        a->health = 45;
+        rt_cube_hit(a,m,ShM_Fireball,false,true,"lethal");
+        rt_check("death",imprison && immune && (!thing_is_creature(a) || a->model != model),
+            "imprison %d immune %d still alive %d",imprison,immune,thing_is_creature(a));
+    }
+    if ((home >= 0 && t > hit+20) || t >= hit+160)
+    {
+        rt_check("lair",fled && home >= 0 && b->health >= 600,"flee %d home %ld closest %d",fled,home,closest);
+        rt_done();
+    }
+}
+
+/* Exercise the real slap and possession transitions separately from the playable encounter. */
+static void rt_cube_control(void)
+{
+    const PlayerNumber h = rt_human();
+    const long t = (long)game.play_gameturn - 120;
+    static ThingIndex gel, orc;
+    static struct Coord3d start;
+    static TbBool reacted, still = true;
+    if (t < 0 || h < 0) return;
+    struct PlayerInfo *player = get_player(h);
+    const NetUserId user = get_player_primary_user(player);
+    const int model = get_id(creature_desc,"GELATINOUS_CUBE");
+    if (t == 0 && model > 0)
+    {
+        MapSlabCoord x,y;
+        if (!rt_heart_slab(h,&x,&y)) return;
+        y -= 5;
+        for (int i=-3; i<=3; ++i)
+            for (int j=-1; j<=1; ++j)
+                rt_slab(h,x+i,y+j,SlbT_CLAIMED);
+        start.x.val = subtile_coord_center(slab_subtile_center(x));
+        start.y.val = subtile_coord_center(slab_subtile_center(y));
+        start.z.val = get_floor_height_at(&start);
+        struct Thing *a = create_creature(&start,model,h);
+        start.x.val += 950;
+        struct Thing *b = create_creature(&start,get_id(creature_desc,"ORC"),PLAYER_GOOD);
+        if (thing_exists(a) && thing_exists(b))
+        {
+            gel = a->index;
+            orc = b->index;
+            creature_control_get_from_thing(b)->stopped_for_hand_turns = 150;
+            b->health = 500;
+            const HitPoints hp = a->health;
+            slap_creature(player,a);
+            rt_check("slap",a->health == hp,"hp %ld -> %ld",(long)hp,(long)a->health);
+            reacted = a->active_state == CrSt_CreatureSlapCowers;
+        }
+    }
+    struct Thing *a = thing_get(gel);
+    struct Thing *b = thing_get(orc);
+    if (!thing_exists(a) || !thing_exists(b) || a->model != model || !thing_is_creature(b))
+    {
+        rt_check("setup",false,"need a cube and an Orc");
+        rt_done();
+        return;
+    }
+    struct CreatureControl *cc = creature_control_get_from_thing(a);
+    if (t == 24)
+    {
+        rt_check("recover",reacted && a->active_state != CrSt_CreatureSlapCowers &&
+            a->anim_sprite != get_creature_anim(a,CGI_GotSlapped) && !cc->cowers_from_slap_turns,
+            "reacted %d remaining %d",reacted,cc->cowers_from_slap_turns);
+        if (!control_creature_as_controller(user,a) || !(a->alloc_flags & TAlF_IsControlled))
+        {
+            rt_check("possess",false,"could not take control");
+            rt_done();
+            return;
+        }
+        start = a->mappos;
+        a->move_angle_xy = 1536; /* face west, away from the Orc */
+    }
+    if (t > 24 && t <= 34)
+        still &= a->mappos.x.val == start.x.val && a->mappos.y.val == start.y.val && a->move_angle_xy == 1536;
+    if (t == 34)
+        rt_check("idle",still,"drift %ld facing %d",(long)(a->mappos.x.val-start.x.val),a->move_angle_xy);
+    if (t >= 34 && t < 44)
+        cc->move_speed = 12;
+    if (t == 44)
+    {
+        rt_check("steer",a->mappos.x.val < start.x.val-80 && a->move_angle_xy == 1536,
+            "west %ld facing %d",(long)(start.x.val-a->mappos.x.val),a->move_angle_xy);
+        move_thing_in_map(b,&a->mappos);
+    }
+    if (t >= 44 && t < 66) cc->move_speed = -6;
+    if (t == 66)
+    {
+        rt_check("passive",b->health == 400 && b->mappos.x.val == a->mappos.x.val &&
+            b->mappos.y.val == a->mappos.y.val && (a->alloc_flags & TAlF_IsControlled),
+            "captive hp %ld",(long)b->health);
+        leave_creature_as_controller(user,a);
+        start = a->mappos;
+    }
+    if (t == 80)
+    {
+        rt_check("resume",!(a->alloc_flags & TAlF_IsControlled) &&
+            (a->mappos.x.val != start.x.val || a->mappos.y.val != start.y.val),"wander after release");
+        rt_cube_hit(a,b,ShM_SwingSword,false,false,"sword");
+        rt_cube_hit(a,b,ShM_Arrow,false,false,"arrow");
+        rt_cube_hit(a,b,get_id(shot_desc,"SHOT_BALLISTA"),false,false,"ballista");
+        rt_cube_hit(a,b,ShM_TrapTNT,true,false,"tnt");
+        rt_cube_hit(a,b,ShM_Hail_storm,false,true,"hail");
+        rt_cube_hit(a,b,ShM_Fireball,false,true,"fireball");
+        rt_cube_hit(a,b,ShM_WordOfPower,true,true,"blast");
+        rt_done();
+    }
+}
+
+/* Run a measured step at four depths, then let the cube catch an armoured Orc. */
+static struct Thing *rt_res_body(PlayerNumber h, const char *kind);
+static void rt_cube_server(void)
+{
+    const PlayerNumber h = rt_human();
+    const long t = (long)game.play_gameturn - 120;
+    static ThingIndex gel, orc, second;
+    static struct Coord3d home;
+    static long step[4], from, caught = -1, start_x, facing;
+    static TbBool carried = true, walk, rage, turned, foam, pulse = true, away;
+    if (t < 0 || h < 0) return;
+    const int model = get_id(creature_desc, "GELATINOUS_CUBE");
+    if (model <= 0)
+    {
+        rt_check("width",false,"enable the Gelatinous Cube mod");
+        rt_done();
+        return;
+    }
+    if (t == 0)
+    {
+        MapSlabCoord x, y;
+        if (!rt_heart_slab(h,&x,&y)) return;
+        y -= 5;
+        for (int dx=-4; dx<=5; ++dx)
+        {
+            rt_slab(h,x+dx,y,SlbT_CLAIMED);
+            if (!getenv("KFX_CUBE_GALLERY"))
+                rt_slab(h,x+dx,y+1,SlbT_ROCK);
+            else
+                for (int j=1; j<=2; ++j) rt_slab(h,x+dx,y+j,SlbT_CLAIMED);
+            rt_slab(h,x+dx,y-1,SlbT_ROCK);
+        }
+        reveal_map_area(h, slab_subtile(x-4,0), slab_subtile(x+5,2), slab_subtile(y-1,0), slab_subtile(y+2,2));
+        home.x.val = subtile_coord_center(slab_subtile_center(x-1));
+        home.y.val = subtile_coord_center(slab_subtile_center(y));
+        home.z.val = get_floor_height_at(&home);
+        struct Thing *a = create_creature(&home,model,h);
+        struct Thing *b = create_creature(&home,get_id(creature_desc,"ORC"),PLAYER_GOOD);
+        if (!thing_exists(a) || !thing_exists(b))
+        {
+            rt_check("width",false,"creation failed");
+            rt_done();
+            return;
+        }
+        gel = a->index;
+        orc = b->index;
+        rt_check("width",a->clipbox_size_xy==718 && a->solid_size_xy==COORD_PER_SLB,
+            "clip %d solid %d",(int)a->clipbox_size_xy,(int)a->solid_size_xy);
+        creature_control_get_from_thing(b)->stopped_for_hand_turns = 200;
+        b->health = 500;
+    }
+    struct Thing *a = thing_get(gel);
+    struct Thing *b = thing_get(orc);
+    if (!thing_exists(a) || !thing_is_creature(a))
+    {
+        rt_check("live",false,"lost cube");
+        rt_done();
+        return;
+    }
+    /* The sound-enabled local showcase can verify the emitted sample as
+     * well as the animation. The headless rule suite runs with -nosound. */
+    static int prev_step;
+    const struct CreatureControl *cc = creature_control_get_from_thing(a);
+    if (prev_step != cc->footstep_counter)
+    {
+        const struct CreatureSound *foot = get_creature_sound(a,CrSnd_Foot);
+        int active = 0;
+        for (int k=0; k<foot->count; ++k)
+            if (S3DEmitterIsPlayingSample(a->snd_emitter_id,creature_sound_unified_id(foot,k))) active = k+1;
+        rt_value("stride","turn %ld frame %d sample %d of %d",t,(int)a->current_frame,active,(int)foot->count);
+        prev_step = cc->footstep_counter;
+    }
+    if (t && t <= 4) step[t-1] = from - b->mappos.x.val;
+    if (t<=4)
+    {
+        if (t==4)
+            rt_check("drag",step[0]>step[1] && step[1]>step[2] && step[2]>step[3] && step[3]>0,
+                "free %ld touch %ld halfway %ld deep %ld",step[0],step[1],step[2],step[3]);
+        const int dist[] = {700,384+b->clipbox_size_xy/2,280,110,650};
+        struct Coord3d pos = home;
+        pos.x.val += dist[t];
+        move_thing_in_map(a,&home);
+        move_thing_in_map(b,&pos);
+        clear_thing_velocity(a);
+        clear_thing_velocity(b);
+        b->move_angle_xy = 1536;
+        creature_control_get_from_thing(b)->move_speed = t==4 ? 0 : 48;
+        from = pos.x.val;
+        return;
+    }
+    if (t > 210 || !thing_exists(b) || !thing_is_creature(b) || b->model != get_id(creature_desc,"ORC"))
+    {
+        struct Thing *body = rt_res_body(PLAYER_GOOD,"ORC");
+        rt_check("struggle",walk && rage && turned && carried,"walk %d rage %d turned %d held %d",walk,rage,turned,carried);
+        rt_check("acid",foam && pulse && caught>=0 && t-caught==99,"bubbles %d damage %d first %ld end %ld",foam,pulse,caught,t);
+        rt_check("wander",away && second && thing_get(second)->health==700,"moved away %d",away);
+        rt_check("body",body && body->mappos.z.val==get_floor_height_at(&body->mappos),
+            "corpse %d z %ld",body!=NULL,body?(long)body->mappos.z.val:-1L);
+        rt_done();
+        return;
+    }
+    if (caught<0 && a->mappos.x.val==b->mappos.x.val && a->mappos.y.val==b->mappos.y.val)
+    {
+        caught = t;
+        facing = b->move_angle_xy;
+        start_x = a->mappos.x.val;
+        rt_check("engulf",t>20 && t<100 && b->health==500 && start_x-home.x.val>=560,
+            "turn %ld travelled %ld health %ld",t,start_x-home.x.val,(long)b->health);
+        struct Coord3d pos = a->mappos;
+        pos.x.val -= 940;
+        struct Thing *o = create_creature(&pos,get_id(creature_desc,"ORC"),PLAYER_GOOD);
+        if (thing_exists(o))
+        {
+            second = o->index;
+            creature_control_get_from_thing(o)->stopped_for_hand_turns = 180;
+            o->health = 700;
+        }
+    }
+    if (t%10==0)
+        rt_value("motion","t%ld x%ld gap%ld hp%ld anim%d frame%d",t,(long)(a->mappos.x.val-home.x.val),
+            (long)(b->mappos.x.val-a->mappos.x.val),(long)b->health,(int)b->anim_sprite,(int)a->current_frame);
+    if (caught<0) return;
+    carried &= a->mappos.x.val==b->mappos.x.val && a->mappos.y.val==b->mappos.y.val;
+    walk |= b->anim_sprite==get_creature_anim(b,CGI_Ambulate);
+    rage |= b->anim_sprite==get_creature_anim(b,CGI_Roar);
+    turned |= b->move_angle_xy!=facing;
+    away |= a->mappos.x.val>start_x+100;
+    pulse &= b->health==500-100*((t-caught+1)/20);
+    const long fx = get_id(effectelem_desc,"EFFECTELEMENT_GEL_ACID");
+    ThingIndex idx = get_list_for_thing_class(TCls_EffectElem)->index;
+    for (int n=0; idx && n<THINGS_COUNT; ++n)
+    {
+        struct Thing *e = thing_get(idx);
+        if (thing_is_invalid(e)) break;
+        if (e->model==fx && abs(e->mappos.x.val-a->mappos.x.val)<384) foam=true;
+        idx = e->next_of_class;
+    }
+}
+
 /** The newest body of the keeper's creatures of the kind. */
 static struct Thing *rt_res_body(PlayerNumber h, const char *kind)
 {
@@ -5527,12 +6561,12 @@ static void rt_animlist_server(void)
     for (int k = 0; k <= CGI_Custom; k++)
         if (gfx[k] != keep[k])
             apart = false;
-    rt_check("own_entries_apart", apart && (CREATURE_GRAPHICS_INSTANCES == CGI_Dive + 1) && (CGI_GoToSleep == CGI_Custom + 1),
-        "%d entries; the 9 own ones written, the 25 stock ones %s", CREATURE_GRAPHICS_INSTANCES, apart ? "unchanged" : "CHANGED");
+    rt_check("own_entries_apart", apart && (CREATURE_GRAPHICS_INSTANCES == CGI_WaterDrag + 1) && (CGI_GoToSleep == CGI_Custom + 1),
+        "%d entries; the 10 own ones written, the 25 stock ones %s", CREATURE_GRAPHICS_INSTANCES, apart ? "unchanged" : "CHANGED");
     memcpy(gfx, keep, sizeof(keep));
 
     char old_file[] = "[sprites]\nRoar = 700\n";
-    char new_file[] = "[sprites]\nJump = 701\nRoar = 702\n";
+    char new_file[] = "[sprites]\nJump = 701\nRoar = 702\nWaterDrag = 703\n";
     creature_submerge_set_model(m, true);
     gfx[CGI_Jump] = ANIMATION_NONE;
     parse_creaturemodel_sprites_blocks(m, old_file, (long)strlen(old_file), "animlist (a file of before)", 0);
@@ -5540,6 +6574,8 @@ static void rt_animlist_server(void)
         "a file of before, leap written as Roar 700: Jump %u, Roar %u", gfx[CGI_Jump], gfx[CGI_Roar]);
     gfx[CGI_Jump] = ANIMATION_NONE;
     parse_creaturemodel_sprites_blocks(m, new_file, (long)strlen(new_file), "animlist (a file of now)", 0);
+    rt_check("water_drag_apart", (gfx[CGI_WaterDrag] == 703) && (gfx[CGI_Drag] == keep[CGI_Drag])
+        && (gfx[CGI_Attack] == keep[CGI_Attack]), "WaterDrag %u, Drag %u, Attack %u", gfx[CGI_WaterDrag], gfx[CGI_Drag], gfx[CGI_Attack]);
     rt_check("new_file_apart", (gfx[CGI_Jump] == 701) && (gfx[CGI_Roar] == 702),
         "a file of now, Jump 701 and Roar 702: Jump %u, Roar %u", gfx[CGI_Jump], gfx[CGI_Roar]);
     creature_submerge_set_model(m, had_submerge);
@@ -6361,7 +7397,939 @@ static void rt_assistimp_server(void)
     rt_done();
 }
 
+/* Use the real generator, day clock, streamed pages and restored site record.
+ * Count guards in the world, including casualties, independently of the roster. */
+/* Isolate path finding and attacks. Wound the targets and clear the
+ * garrison, then let the prisoners do the rest without Keeper orders. */
+static void rt_rescue_server(void)
+{
+    static int64_t x,y;
+    static int n,first,departed;
+    GameTurn turn=game.play_gameturn;
+    PlayerNumber h=rt_human();
+    if (h<0 || turn<50) return;
+    if (turn==50)
+    {
+        int tier;
+        int64_t gx,gy,ex,ey;
+        world_stronghold_test_target(0,8,8,&x,&y,&n,&gx,&gy,&ex,&ey,&tier);
+    }
+    if (n && turn%8==2) world_load_chunks_round_world(x+n/2,y+n/2,1+n/32);
+    if (turn%20!=0 || turn<100) return;
+    int goals=0,doors=0,hearts=0,walking=0,leaving=0,rx=0,ry=0;
+    for (int i=1; i<THINGS_COUNT; ++i)
+    {
+        struct Thing *t=thing_get(i);
+        if (!thing_exists(t) || t->health<=0) continue;
+        int64_t wx,wy;
+        world_slab_to_world(subtile_slab(t->mappos.x.stl.num),subtile_slab(t->mappos.y.stl.num),&wx,&wy);
+        if (wx<x || wy<y || wx>=x+n || wy>=y+n) continue;
+        if (t->class_id==TCls_Creature && world_sh_freed(t))
+        {
+            if (creature_control_get_from_thing(t)->party.original_objective>=SH_LEAVE) ++leaving;
+            ++walking;
+            rx=wx-x; ry=wy-y;
+        }
+        if (t->owner!=PLAYER_GOOD) continue;
+        if (t->class_id==TCls_Trap || t->class_id==TCls_Creature)
+            delete_thing_structure(t,false);
+        else if (t->class_id==TCls_Object && (t->flags&TAF_ShObjective))
+        {
+            ++goals;
+            if (turn==100)
+                apply_damage_to_thing(t,t->health-(t->valuable.unusedparam!=ShO_Cage),h);
+        }
+        else if (t->class_id==TCls_Door)
+        {
+            ++doors;
+            if (turn==100 && !(t->flags&TAF_ShSealed)) t->health=1;
+        }
+        else if (t->class_id==TCls_Object && thing_is_dungeon_heart(t))
+        {
+            ++hearts;
+            t->health=1;
+        }
+    }
+    if (turn==100) first=goals;
+    if (turn==120) rt_check("rebels",walking==2 && first>3,"released %d into %d goals",walking,first);
+    if (turn%200==0) rt_value("route","%d goals %d doors %d hearts %d walking at %d,%d",goals,doors,hearts,walking,rx,ry);
+    if (leaving) departed=1;
+    if ((departed && !walking) || turn>=3000)
+    {
+        rt_check("raid",!goals && !hearts && departed && !walking,"goals %d, hearts %d, left %d, walking %d",goals,hearts,departed,walking);
+        rt_done();
+    }
+}
+
+/* Only the design rolls are fixed in this scenario. Exercise both outcomes
+ * using generated sites, real combat damage and a round trip through OPS. */
+static void rt_objectives_server(void)
+{
+    static int64_t x[2],y[2],gx[2],gy[2];
+    static int n[2], freed, leaving, saw_avatar;
+    const GameTurn turn=game.play_gameturn;
+    PlayerNumber h=rt_human();
+    if (h<0 || turn<50) return;
+    if (turn==50)
+    {
+        rt_give(h,"ORC",6,4);
+        for (int f=0; f<2; ++f)
+        {
+            int tier;
+            int64_t ex,ey;
+            world_stronghold_test_target(f,8,8,&x[f],&y[f],&n[f],&gx[f],&gy[f],&ex,&ey,&tier);
+        }
+    }
+    /* After the release only the prisoners and ordinary streaming keep
+       these sites active. No test camera or repeated test load is needed. */
+    if (turn<=124 && turn%16==2)
+        for (int f=0; f<2; ++f)
+            if (n[f]) world_load_chunks_round_world(x[f]+n[f]/2,y[f]+n[f]/2,1+n[f]/32);
+    if (turn!=100 && turn!=124 && turn!=150 && turn!=180 && turn!=220 && turn!=920 &&
+        turn!=944 && turn!=970 && turn!=1100) return;
+    int fell=0,doors=0,hearts=0,swords=0,art=0,cages=0,racks=0,bells=0,standards=0,fountains=0;
+    int captives=0,blessed=0,armoured=0,cubes=0,commanders=0,corrupt=0;
+    const int cube=get_id(trap_desc,"GELATINOUS_CUBE_TRAP");
+    struct Thing *avatar=INVALID_THING, *runner=INVALID_THING, *bell=INVALID_THING;
+    for (int i=1; i<THINGS_COUNT; i++)
+    {
+        struct Thing *t=thing_get(i);
+        if (!thing_exists(t) || t->health<=0) continue;
+        int64_t wx,wy;
+        world_slab_to_world(subtile_slab(t->mappos.x.stl.num),subtile_slab(t->mappos.y.stl.num),&wx,&wy);
+        int f=0;
+        while (f<2 && (wx<x[f] || wx>=x[f]+n[f] || wy<y[f] || wy>=y[f]+n[f])) ++f;
+        if (f==2) continue;
+        if (t->class_id==TCls_Trap && t->model==cube && t->trap.num_shots==1 && (t->rendering_flags&TRF_Invisible)) ++cubes;
+        if (t->class_id==TCls_Door && (t->flags&TAF_ShSealed))
+        {
+            HitPoints hp=t->health;
+            if (turn==100) apply_damage_to_thing(t,5000,h);
+            if (t->health==hp) ++doors;
+        }
+        if (t->class_id==TCls_Creature)
+        {
+            if (world_sh_freed(t))
+            {
+                ++captives;
+                if (creature_control_get_from_thing(t)->party.original_objective>=SH_LEAVE) ++leaving;
+            }
+            if (t->owner!=PLAYER_GOOD) continue;
+            if (t->flags&TAF_ShCaptain) ++commanders;
+            if (f && creature_control_get_from_thing(t)->party.original_objective==SH_MARK) runner=t;
+            if (creature_control_get_from_thing(t)->party.original_objective==SH_AVATAR) avatar=t;
+            if (world_sh_bonus(t,ShStat_Armour)>=110) ++armoured;
+            if (!f && world_sh_bonus(t,ShStat_Defence)==120 && world_sh_bonus(t,ShStat_Dexterity)==120 &&
+                world_sh_bonus(t,ShStat_Melee)==120) ++blessed;
+        }
+        if (t->class_id!=TCls_Object) continue;
+        if (thing_is_dungeon_heart(t) && t->owner==PLAYER_GOOD)
+        {
+            ++hearts;
+            if (turn==944)
+            {
+                apply_damage_to_thing(t,10000000,h);
+                if (t->health<=0) ++fell;
+            }
+        }
+        if (!(t->flags & TAF_ShObjective)) continue;
+        int kind=t->valuable.unusedparam;
+        if (kind==ShO_Sword)
+        {
+            ++swords;
+            if (t->anim_sprite==get_anim_id_("SH_SWORD")) ++art;
+        }
+        racks+=kind==ShO_Rack;
+        bells+=kind==ShO_Bell;
+        if (kind==ShO_Bell && f) bell=t;
+        cages+=kind==ShO_Cage;
+        fountains+=kind==ShO_Fountain;
+        if (kind==ShO_Fountain && f)
+        {
+            if (turn==100)
+            {
+                int sx=subtile_slab(t->mappos.x.stl.num),sy=subtile_slab(t->mappos.y.stl.num);
+                set_slab_owner(sx-1,sy,h);
+                set_slab_owner(sx+1,sy,h);
+                set_slab_owner(sx,sy+1,h);
+            }
+            if (t->owner==h && t->anim_sprite==get_anim_id_("SH_TAINTED")) ++corrupt;
+        }
+        standards+=kind==ShO_Standard;
+        if ((turn==100 && (kind==ShO_Cage || kind==ShO_Standard || (kind==ShO_Bell && !f))) ||
+            (turn==150 && (kind==ShO_Sword || kind==ShO_Rack)) || (turn==920 && kind==ShO_Altar && !f))
+            apply_damage_to_thing(t,5000,h);
+    }
+    if (turn==100)
+    {
+        if (thing_exists(runner) && thing_exists(bell))
+            move_thing_in_map(runner,&bell->mappos);
+        rt_check("sites",hearts==1 && swords>=2 && cages==2 && racks==4 && bells==2 && fountains==2 && standards==2,
+            "hearts %d swords %d cages %d racks %d bells %d fountains %d standards %d",hearts,swords,cages,racks,bells,fountains,standards);
+        rt_check("art",art==swords && art>0,"%d swords with custom art",art);
+        rt_check("sealed",doors>=2,"%d golden doors resisted damage",doors);
+        rt_check("cube",cube<=0 || cubes==2,"trap kind %d hidden ambushes %d",cube,cubes);
+        for (int f=0; f<2; f++)
+        {
+            MapSlabCoord sx,sy;
+            if (!world_engine_slab(gx[f],gy[f],&sx,&sy)) continue;
+            struct Coord3d pos;
+            pos.x.val=subtile_coord_center(slab_subtile_center(sx));
+            pos.y.val=subtile_coord_center(slab_subtile_center(sy));
+            pos.z.val=0;
+            create_creature(&pos,get_id(creature_desc,"TROLL"),h);
+        }
+    }
+    if (turn==124)
+    {
+        freed=captives;
+        rt_check("free",captives==4 && !cages && !standards && bells==1,"independent %d, cages %d standards %d bells %d",captives,cages,standards,bells);
+        rt_check("armour",armoured>0,"%d heroes receive armour",armoured);
+    }
+    if (turn==150)
+    {
+        size_t len=world_outposts_save_size();
+        uint8_t *buf=malloc(len);
+        TbBool restored=false;
+        if (buf)
+        {
+            world_outposts_save(buf);
+            restored=world_outposts_load(buf,len);
+            free(buf);
+        }
+        rt_check("record",restored,"OPS %lu bytes",(unsigned long)len);
+    }
+    if (turn==180)
+        rt_check("corruption",corrupt==1,"claimed and restored %d fountains",corrupt);
+    if (turn==180)
+        rt_check("unlock",!swords && !doors && !racks && !cages,"after load %d swords %d doors %d racks %d cages",swords,doors,racks,cages);
+    if (turn==220)
+    {
+        int heard=0;
+        for (int i=0; i<game.sh_reports; ++i)
+        {
+            const struct ShIntel *v=&game.sh_intel[i];
+            if (v->bell_turn) heard|=1<<v->family;
+        }
+        rt_check("alarm",heard==2,"only the intact fortress bell rang, mask %d",heard);
+        rt_check("commanders",commanders>0,"%d crowned leaders",commanders);
+    }
+    if (turn==920)
+    {
+        struct WorldArmy army;
+        world_threat_army(h,&army);
+        if (thing_exists(avatar)) saw_avatar=creature_control_get_from_thing(avatar)->exp_level+1;
+        rt_check("summon",saw_avatar==army.best+2,"Avatar level %d best %d",saw_avatar,army.best);
+        rt_check("bless",blessed>0,"%d heroes with all three bonuses",blessed);
+        if (thing_exists(avatar)) kill_creature(avatar,INVALID_THING,h,CrDed_NoUnconscious);
+    }
+    if (turn==944) rt_check("heart",fell==1,"lethal hits on live Hearts %d",fell);
+    if (turn==944) rt_check("lift",!blessed && !thing_exists(avatar),"blessed %d, avatar %d",blessed,thing_exists(avatar));
+    if (turn==1100)
+    {
+        rt_check("exit",freed && leaving && !captives,"freed %d, celebrating or leaving %d, left %d",freed,leaving,captives);
+        rt_done();
+    }
+}
+
+/* The reference castle's authored slab positions, independent of the runtime link table. */
+kfx_rewindable static struct Coord3d ward_view;
+static void rt_undead_client(void)
+{
+    if (!ward_view.x.val) return;
+    static long seen;
+    if (!seen) seen = game.play_gameturn;
+    if (game.play_gameturn < seen + 35) return;
+    for (ThingIndex i=get_list_for_thing_class(TCls_Door)->index; i>0; i=thing_get(i)->next_of_class)
+    {
+        struct Thing *door=thing_get(i);
+        if (!undead_sealed(door)) continue;
+        if (game.play_gameturn < seen + 145) return;
+        rt_check("black", world_display_colour(door->owner)==7, "Black seal on client owner %d", door->owner);
+        rt_done();
+        return;
+    }
+    if (game.play_gameturn > seen + 240)
+    {
+        rt_check("black", false, "no field among %d doors map %d visible %d",get_list_for_thing_class(TCls_Door)->count,
+            map_block_invalid(get_map_block_at(ward_view.x.stl.num,ward_view.y.stl.num)),
+            subtile_revealed(ward_view.x.stl.num,ward_view.y.stl.num,my_player_number));
+        rt_done();
+    }
+}
+/* The door thing can survive a terrain rebuild with the wrong graphics. Check
+ * all nine columns against its current animation, including open doors. */
+static void rt_undead_doors(PlayerNumber p, int expected_count)
+{
+    int doors = 0, broken = 0;
+    for (ThingIndex i = get_list_for_thing_class(TCls_Door)->index; i; i = thing_get(i)->next_of_class)
+    {
+        const struct Thing *door = thing_get(i);
+        if (door->owner != p) continue;
+        doors++;
+        MapSubtlCoord x = door->mappos.x.stl.num, y = door->mappos.y.stl.num;
+        int kind = get_door_model_stats(door->model)->slbkind[door->door.orientation];
+        int frame = door->door.closing_counter / 256;
+        const struct SlabSet *set = &game.slabset[SLABSETS_PER_SLAB * kind + frame];
+        for (int j = 0; j < 9; j++)
+        {
+            const struct Column *actual = get_column_at(x-1+j%3, y-1+j/3);
+            const struct Column *expected = get_column(-set->col_idx[j]);
+            if (get_slabmap_for_subtile(x,y)->kind != kind || actual->solidmask != expected->solidmask)
+            {
+                SYNCLOG("Door %d at %d,%d kind %d frame %d column %d mask %d expected %d",
+                    i,x,y,kind,frame,j,actual->solidmask,expected->solidmask);
+                broken++;
+                break;
+            }
+        }
+    }
+    rt_check("doors",doors==expected_count && !broken,"doors %d broken %d",doors,broken);
+}
+
+static void rt_undead_server(void)
+{
+    static const int blackglass[][2] = {{13,13},{71,13},{13,65},{71,65},{30,25},{54,25},{30,45},{54,45},
+        {42,23},{28,35},{56,35},{42,47},{42,28},{35,35},{49,35},{42,42}};
+    static const int gloamspire[][2] = {{9,17},{36,8},{62,39},{100,38},{85,12},{96,7},{95,18},{119,8},
+        {79,9},{79,15},{85,24},{93,24},{103,16},{109,10},{109,22},{115,16}};
+    const TbBool spire = strcmp(rt_scen()->name,"gloamspire")==0;
+    const int (*pos)[2] = spire ? gloamspire : blackglass;
+    const int heart_x = spire ? 109 : 42, heart_y = spire ? 16 : 35;
+    long t = game.play_gameturn;
+    if (t < 200) return;
+    PlayerNumber p;
+    struct WorldKeeperInfo info;
+    for (p = 0; p < PLAYERS_COUNT; p++)
+        if (undead_keeper(p) && world_keeper_of_player(p, &info) && info.set_up) break;
+    if (p >= PLAYERS_COUNT)
+    {
+        if (t >= 300) { rt_check("castle", false, "no Black keeper"); rt_done(); }
+        return;
+    }
+    static long start;
+    if (!start) start = t;
+    t -= start;
+    struct Thing *v[16] = {0};
+    int ne = 0, nd = 0, outer = 0, inner = 0;
+    for (int i = 0; i < 16; i++)
+    {
+        MapSlabCoord x, y;
+        if (!world_engine_slab(info.heart_x + pos[i][0]-heart_x, info.heart_y + pos[i][1]-heart_y, &x, &y)) continue;
+        MapSubtlCoord sx = slab_subtile_center(x), sy = slab_subtile_center(y);
+        v[i] = i < 8 ? get_object_at_subtile_of_model_and_owned_by(sx, sy, get_id(object_desc,"SCAVENGE_EYE"), p) :
+            get_door_for_position(sx, sy);
+        if (!thing_exists(v[i])) continue;
+        if (i < 8) ne += undead_eye(v[i]);
+        else
+        {
+            nd++;
+            if (i < 12) outer += undead_sealed(v[i]);
+            else inner += undead_sealed(v[i]);
+        }
+    }
+    if (ne != 8 || nd != 8)
+    {
+        rt_check("castle", false, "%d eyes and %d doors", ne, nd);
+        rt_done();
+        return;
+    }
+    int delay = 4*turns_per_second;
+    if (t == 0)
+    {
+        struct Dungeon *d = get_dungeon(p);
+        rt_undead_doors(p, spire ? 54 : 63);
+        if (spire)
+        {
+            struct Thing *heart = get_player_soul_container(p);
+            int pools = 0;
+            for (int y=0; y<47; y++)
+                for (int x=0; x<127; x++)
+                {
+                    MapSlabCoord sx,sy;
+                    if (world_engine_slab(info.heart_x+x-heart_x,info.heart_y+y-heart_y,&sx,&sy) &&
+                        bloody_pool_at(slab_subtile_center(sx),slab_subtile_center(sy))) pools++;
+                }
+            rt_check("sanctum",pools==106 && undead_heart_guarded(heart) && !apply_damage_to_thing(heart,100,PLAYER0),
+                "Bloody Pool slabs %d Heart shield %d",pools,undead_heart_guarded(heart));
+        }
+        game.pay_day_progress[p] = game.conf.rules[p].gameplay.pay_day_gap;
+        int red = 0, blue = 0, boss = 0, jobs = 0, near = 0, bad = 0, models = 0;
+        int minred = 100, maxred = 0, minblue = 100, maxblue = 0;
+        int training = 0, research = 0, barracks = 0, guarding = 0;
+        for (ThingIndex i = get_list_for_thing_class(TCls_Creature)->index; i; i = thing_get(i)->next_of_class)
+        {
+            struct Thing *c = thing_get(i);
+            if (c->owner != p) continue;
+            struct CreatureControl *cc = creature_control_get_from_thing(c);
+            cc->hunger_level = creature_stats_get_from_thing(c)->hunger_rate + 1;
+            const int level = cc->exp_level + 1;
+            uint16_t post = undead_post(c);
+            if (c->model == get_id(creature_desc, "VAMPIRE_LORD"))
+            {
+                boss = level;
+                continue;
+            }
+            if (!post) continue;
+            int x = (post & 127), y = (post >> 7) & 127;
+            if (spire ? (x >= 79 && x <= 125 && y >= 1 && y <= 26) : (x >= 27 && x <= 57 && y >= 23 && y <= 47))
+            {
+                blue++;
+                minblue = min(minblue,level);
+                maxblue = max(maxblue,level);
+                if (c->model != get_id(creature_desc,"VAMPIRE") || level < 6 || level > 10 || (level & 1)) bad++;
+            }
+            else
+            {
+                red++;
+                minred = min(minred,level);
+                maxred = max(maxred,level);
+                if (level < 3 || level > 5) bad++;
+                const char *const name[] = {"GHOST","SKELETON","VAMPIRE","ZOMBIE"};
+                for (int n=0;n<4;n++) if (c->model == get_id(creature_desc,name[n])) models |= 1<<n;
+            }
+            MapSlabCoord hx,hy;
+            if (world_engine_slab(info.heart_x+x-heart_x,info.heart_y+y-heart_y,&hx,&hy) &&
+                abs(subtile_slab(c->mappos.x.stl.num)-hx)<=6 && abs(subtile_slab(c->mappos.y.stl.num)-hy)<=6) near++;
+            if (cc->work_room_id)
+            {
+                struct Room *work = room_get(cc->work_room_id);
+                training += work->kind == RoK_TRAINING;
+                research += work->kind == RoK_LIBRARY;
+                barracks += work->kind == RoK_BARRACKS;
+                guarding += work->kind == RoK_GUARDPOST;
+                jobs++;
+            }
+        }
+        rt_check("posts",red==105 && blue==34 && models==15,"red %d blue %d roster %d",red,blue,models);
+        rt_check("grades",!bad && boss==7,"red %d-%d blue %d-%d Lord %d bad %d",minred,maxred,minblue,maxblue,boss,bad);
+        rt_check("duty",near>=130 && jobs>=50 && research>0 && guarding>0 && training>0 && barracks>0,"near post %d working %d train %d research %d barracks %d guard %d",
+            near,jobs,training,research,barracks,guarding);
+        int traps[4]={0};
+        uint32_t layout = 0;
+        for (ThingIndex i = get_list_for_thing_class(TCls_Trap)->index; i; i = thing_get(i)->next_of_class)
+        {
+            struct Thing *tr = thing_get(i);
+            if (tr->owner != p) continue;
+            int type = tr->model==get_id(trap_desc,"LIGHTNING") ? 0 : tr->model==get_id(trap_desc,"POISON_GAS") ? 1 :
+                tr->model==get_id(trap_desc,"WORD_OF_POWER") ? 2 : 3;
+            traps[tr->trap.num_shots ? type : 3]++;
+            int64_t wx, wy;
+            world_slab_to_world(subtile_slab(tr->mappos.x.stl.num),subtile_slab(tr->mappos.y.stl.num),&wx,&wy);
+            uint32_t cell = (uint32_t)((wy-info.heart_y+35)*85 + wx-info.heart_x+42);
+            layout += (cell*cell+1u)*(type+1u);
+        }
+        rt_check("traps",traps[0]==23 && traps[1]==23 && traps[2]==23 && !traps[3],
+            "lightning %d gas %d word %d wrong or empty %d layout %u",traps[0],traps[1],traps[2],traps[3],layout);
+        /* Isolate the objective so the Knight does not fight its Vampire guard first. */
+        struct Coord3d attack = v[6]->mappos;
+        for (ThingIndex i=get_list_for_thing_class(TCls_Creature)->index; i>0;)
+        {
+            struct Thing *guard = thing_get(i);
+            i=guard->next_of_class;
+            if (guard->owner==p && abs(guard->mappos.x.stl.num-attack.x.stl.num)<20 &&
+                abs(guard->mappos.y.stl.num-attack.y.stl.num)<20)
+            {
+                set_start_state(guard);
+                move_thing_in_map(guard, &v[1]->mappos);
+            }
+        }
+        attack.x.val += COORD_PER_STL;
+        struct Thing *attacker = create_creature(&attack, get_id(creature_desc, "KNIGHT"), rt_human());
+        rt_check("target",thing_exists(attacker) && undead_target(attacker)==v[6],
+            "Knight near Eyestalk %d",v[6]->index);
+        ward_view = v[8]->mappos;
+        ward_view.x.val -= 3 * COORD_PER_STL;
+        int lord = get_id(creature_desc, "VAMPIRE_LORD");
+        rt_check("castle", world_display_colour(p)==7 && lord>0 && d->owned_creatures_of_model[lord]==1 &&
+            !d->num_active_diggers, "owner %d lord %d owned %d diggers %d",p,lord,
+            lord>0 ? d->owned_creatures_of_model[lord]:0,d->num_active_diggers);
+        int wanted = 0, unwanted = 0;
+        for (int m=1; m<game.conf.crtr_conf.model_count; m++)
+            if (creature_will_generate_for_dungeon(d,m))
+            {
+                if (m==get_id(creature_desc,"GHOST") || m==get_id(creature_desc,"SKELETON") ||
+                    m==get_id(creature_desc,"ZOMBIE")) wanted++;
+                else if (m!=get_id(creature_desc,"VAMPIRE")) unwanted++;
+            }
+        int vampire = creature_will_generate_for_dungeon(d, get_id(creature_desc,"VAMPIRE"));
+        rt_check("pool", wanted==3 && unwanted==0 && vampire, "eligible %d Vampire %d outside pool %d",wanted,vampire,unwanted);
+        int full = 0, total = 0;
+        for (RoomIndex r=d->room_list_start[RoK_TREASURE]; r; r=room_get(r)->next_of_owner)
+        {
+            struct Room *room=room_get(r);
+            total++;
+            full += room->used_capacity && room->used_capacity==room->total_capacity;
+        }
+        rt_check("gold", full && full==total && d->total_money_owned==WORLD_GOLD_CAP,
+            "full %d/%d gold %ld",full,total,(long)d->total_money_owned);
+        int blocked=0;
+        for (int i=8;i<16;i++) blocked += !apply_damage_to_thing(v[i],20,PLAYER0);
+        rt_check("protected", blocked==8 && outer==4 && inner==4, "blocked %d",blocked);
+        apply_damage_to_thing(v[0],10,PLAYER0);
+        rt_check("hit",v[0]->health==190 && v[0]->anim_speed==256,"hp %d speed %d",v[0]->health,v[0]->anim_speed);
+    }
+    if (t == 20)
+    {
+        int guards = 0, hungry = 0, paid = 0;
+        for (ThingIndex i = get_list_for_thing_class(TCls_Creature)->index; i; i = thing_get(i)->next_of_class)
+        {
+            struct Thing *c = thing_get(i);
+            if (c->owner != p) continue;
+            const struct CreatureControl *cc = creature_control_get_from_thing(c);
+            guards++;
+            if (cc->hunger_level || cc->hunger_amount) hungry++;
+            if (cc->paydays_owed || calculate_correct_creature_pay(c)) paid++;
+        }
+        rt_check("needs",guards >= 140 && !hungry && !paid && !game.pay_day_progress[p],
+            "guards %d hunger %d wages %d payday %ld", guards,hungry,paid,(long)game.pay_day_progress[p]);
+    }
+    if (t == 145)
+    {
+        ward_view = v[4]->mappos;
+        ward_view.x.val -= 3 * COORD_PER_STL;
+    }
+    int user = builtin_server_owner_user();
+    if (user >= 0)
+    {
+        struct UserState *u = get_user_state(user);
+        reveal_map_rect(rt_human(),ward_view.x.stl.num-40,ward_view.x.stl.num+40,ward_view.y.stl.num-32,ward_view.y.stl.num+32);
+        u->dungeon_camera.x = ward_view.x.val;
+        u->dungeon_camera.y = ward_view.y.val;
+        if (t == 0)
+        {
+            u->dungeon_camera.zoom[false] = 9700;
+        }
+    }
+    if (t == turns_per_second + turns_per_second/2)
+        rt_check("flinch", v[0]->anim_speed==256 && get_anim_id_("WARD_HIT")>0, "speed %d",v[0]->anim_speed);
+    if (t == delay + 2*turns_per_second + turns_per_second/2)
+        rt_check("dying", v[0]->anim_speed==384 && get_anim_id_("WARD_DYING")>0 && outer==4,
+            "speed %d outer %d",v[0]->anim_speed,outer);
+    if (t == delay)
+    {
+        rt_check("combat",v[6]->health<200,"HP after Knight attack %d",v[6]->health);
+        rt_check("recovered",v[0]->anim_speed==128,"speed %d",v[0]->anim_speed);
+        for (int i=0;i<3;i++) apply_damage_to_thing(v[i],200,PLAYER0);
+    }
+    if (t == 2*delay)
+    {
+        rt_check("four_required",outer==4 && inner==4 && v[0]->current_frame==7 && get_anim_id_("WARD_FALL")>0,
+            "outer %d inner %d frame %d",outer,inner,v[0]->current_frame);
+        apply_damage_to_thing(v[3],200,PLAYER0);
+    }
+    if (t == 3*delay)
+    {
+        rt_check("outer",!outer && inner==4 && apply_damage_to_thing(v[8],1,PLAYER0)>0,
+            "outer %d inner %d",outer,inner);
+        for (int i=4;i<8;i++) apply_damage_to_thing(v[i],200,PLAYER0);
+    }
+    if (t >= 4*delay+30)
+    {
+        rt_check("inner",!outer && !inner && apply_damage_to_thing(v[12],1,PLAYER0)>0,
+            "outer %d inner %d",outer,inner);
+        rt_done();
+    }
+}
+
+static void rt_stronghold_server(void)
+{
+    static int64_t x[2], y[2], gx[2], gy[2], ex[2], ey[2];
+    static int n[2], tier[2], first, previous;
+    static ThingIndex sentry;
+    const GameTurn t=game.play_gameturn;
+    const PlayerNumber h=rt_human();
+    if (h<0 || t<50) return;
+    if (t==50)
+    {
+        rt_give(h,"ORC",4,3);
+        for (int f=0; f<2; f++)
+        {
+            TbBool ok=world_stronghold_test_target(f,8,8,&x[f],&y[f],&n[f],&gx[f],&gy[f],&ex[f],&ey[f],&tier[f]);
+            rt_check(f?"fortress":"outpost",ok && n[f]>= (f?31:21) && world_gen_version()>=WG_STRONGHOLDS_VERSION,
+                "family %d site (%ld,%ld) size %d tier %d", f,(long)x[f],(long)y[f],n[f],tier[f]);
+        }
+    }
+    if (t%16==2)
+        for (int f=0; f<2; f++)
+            if (n[f]) world_load_chunks_round_world(x[f]+n[f]/2,y[f]+n[f]/2,1+n[f]/32);
+    if (t!=100 && t!=140 && t!=440 && t!=500 && t!=540 && t!=556 && t!=580) return;
+    int seen=0, power=0, doors=0, reports=0, patrols[2]={0};
+    for (int f=0; f<2; f++)
+    {
+        MapSlabCoord sx,sy;
+        if (world_engine_slab(ex[f],ey[f],&sx,&sy) &&
+            thing_exists(get_door_for_position(slab_subtile_center(sx),slab_subtile_center(sy)))) doors++;
+        char info[128];
+        if (world_engine_slab(gx[f],gy[f],&sx,&sy) && world_stronghold_tooltip(sx,sy,info,sizeof(info))
+            && strstr(info,f?"Fortress":"Outpost") && strstr(info,"in reserve")) reports++;
+    }
+    const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
+    long guard=0;
+    for (ThingIndex i=list->index; i && ++guard<=THINGS_COUNT;)
+    {
+        struct Thing *th=thing_get(i);
+        if (thing_is_invalid(th)) break;
+        i=th->next_of_class;
+        if (th->owner!=PLAYER_GOOD) continue;
+        int64_t wx,wy;
+        world_slab_to_world(subtile_slab(th->mappos.x.stl.num),subtile_slab(th->mappos.y.stl.num),&wx,&wy);
+        for (int f=0; f<2; f++)
+            if (wx>=x[f] && wx<x[f]+n[f] && wy>=y[f] && wy<y[f]+n[f])
+            {
+                if (t==100)
+                {
+                    MapSlabCoord ax=subtile_slab(th->mappos.x.stl.num), ay=subtile_slab(th->mappos.y.stl.num);
+                    reveal_map_area(h,slab_subtile(ax-1,0),slab_subtile(ax+1,2),slab_subtile(ay-1,0),slab_subtile(ay+1,2));
+                }
+                patrols[f]++;
+                seen++;
+                power+=creature_control_get_from_thing(th)->exp_level+1;
+                sentry=th->index;
+            }
+    }
+    if (t==100)
+    {
+        rt_check("fog",reports==0,"%d sites reported before revealing the patrols",reports);
+        rt_check("doors",doors==2,"%d hero entrance doors",doors);
+        rt_check("patrols",patrols[0]>0 && patrols[1]>0,"outpost %d fortress %d",patrols[0],patrols[1]);
+        first=power;
+        rt_give(h,"DRAGON",8,15);
+    }
+    if (t==140)
+    {
+        rt_check("intel",reports==2,"%d sites reporting guards and reserves",reports);
+        rt_check("no_jump",power==first,"before dawn %d -> %d",first,power);
+    }
+    if (t==440)
+    {
+        rt_check("growth",power>first,"after dawn %d -> %d",first,power);
+        previous=seen;
+        if (sentry) delete_thing_structure(thing_get(sentry),0);
+    }
+    if (t==500)
+    {
+        size_t len=world_outposts_save_size();
+        uint8_t *buf=malloc(len), *check=malloc(len);
+        TbBool ok=false;
+        if (buf && check)
+        {
+            world_outposts_save(buf);
+            ok=world_outposts_load(buf,len) && world_outposts_save_size()==len;
+            if (ok) { world_outposts_save(check); ok=memcmp(buf,check,len)==0; }
+        }
+        free(buf); free(check);
+        rt_check("saved",ok,"site records restored, %lu bytes",(unsigned long)len);
+    }
+    if (t==540)
+    {
+        rt_check("casualty",seen==previous-1,"before %d, now %d",previous,seen);
+        previous=seen;
+        MapSlabCoord sx,sy;
+        if (world_engine_slab(gx[1],gy[1],&sx,&sy))
+        {
+            struct Coord3d pos;
+            pos.x.val=subtile_coord_center(slab_subtile_center(sx));
+            pos.y.val=subtile_coord_center(slab_subtile_center(sy));
+            pos.z.val=0;
+            create_creature(&pos,(ThingModel)get_id(creature_desc,"TROLL"),h);
+        }
+    }
+    if (t==556)
+    {
+        rt_check("reserve",seen>previous,"breach %d -> %d",previous,seen);
+        previous=seen;
+    }
+    if (t==580)
+    {
+        rt_check("once",seen<=previous,"after breach %d -> %d",previous,seen);
+        rt_done();
+    }
+}
+
+static void rt_stronghold_client(void)
+{
+    if (game.play_gameturn < 110) return;
+    /* The full map requests scouted pages beyond the current camera view.
+       Ask through the same packet as the map key. Guards may have moved
+       since the look at turn 100, so inspect the revealed ground itself. */
+    static int peak, looked;
+    if (game.sh_reports>peak) peak=game.sh_reports;
+    if (!looked && game.sh_reports && get_local_packet()->action==PckA_None)
+    {
+        set_players_packet_action(get_my_player(),PckA_SaveViewType,PVT_MapScreen,0,0,0);
+        looked=1;
+    }
+    for (int i=0; i<game.sh_reports && i<SH_INTEL; ++i)
+    {
+        const struct ShIntel *v=&game.sh_intel[i];
+        for (int y=-v->half; y<=v->half; ++y)
+            for (int x=-v->half; x<=v->half; ++x)
+            {
+                MapSlabCoord sx,sy;
+                if (!world_engine_slab(v->x+x,v->y+y,&sx,&sy) ||
+                    !subtile_revealed(slab_subtile_center(sx),slab_subtile_center(sy),my_player_number)) continue;
+                char text[128];
+                if (world_stronghold_tooltip(sx,sy,text,sizeof(text)))
+                {
+                    rt_check("scouting",strstr(text,"on duty")!=NULL,"%s",text);
+                    rt_done();
+                    return;
+                }
+            }
+    }
+    if (game.play_gameturn>900)
+    {
+        rt_check("scouting",false,"no scouted ground (%d reports at peak, map requested %d)",peak,looked);
+        rt_done();
+    }
+}
+
+/* Test the same approach to the altar during the last life and after it. */
+static void rt_blood_target(struct Thing *heart, TbBool open)
+{
+    struct Coord3d pos = heart->mappos;
+    pos.y.val += 2*COORD_PER_STL;
+    pos.z.val = get_floor_height_at(&pos);
+    struct Thing *c = create_creature(&pos,get_id(creature_desc,"KNIGHT"),PLAYER0);
+    if (!thing_is_creature(c)) { rt_check("attacker",false,"no Knight"); return; }
+    init_creature_level(c,4);
+    set_start_state(c);
+    TbBool seen = get_enemy_soul_container_creature_can_see(c) == heart;
+    TbBool nearby = get_nearest_enemy_object_possible_to_attack_by(c) == heart;
+    TbBool route = creature_can_get_to_dungeon_heart(c,heart->owner);
+    TbBool attack = creature_look_for_enemy_heart_combat(c);
+    struct CreatureControl *cc = creature_control_get_from_thing(c);
+    if (open)
+        rt_check("exposed",seen && nearby && route && attack && cc->combat.battle_enemy_idx == heart->index,
+            "seen %d nearby %d route %d attack %d",seen,nearby,route,attack);
+    else
+    {
+        TbBool melee = set_creature_object_combat(c,heart);
+        TbBool snipe = set_creature_object_snipe(c,heart);
+        rt_check("ignored",!seen && !nearby && !route && !attack && !melee && !snipe &&
+            !(cc->combat_flags & CmbtF_ObjctFight),
+            "seen %d nearby %d route %d attack %d melee %d snipe %d",seen,nearby,route,attack,melee,snipe);
+    }
+    kill_creature(c,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+}
+
+/* Test the real map and creature updates. Use unowned probes so neither the
+ * garrison's roster nor the player's bonuses affect the measured deltas. */
+static void rt_blood_server(void)
+{
+    static const char *const kind[] = {"VAMPIRE","VAMPIRE_LORD","KNIGHT","SKELETON","ZOMBIE","GHOST","TROLL"};
+    static const int slab[][2] = {{39,49},{37,49},{35,49},{46,49},{48,49},{50,49},{42,2}};
+    static ThingIndex probe[7], lord, last;
+    static HitPoints hp[7];
+    const long t = game.play_gameturn;
+    if (t < 60 || t > 190) return;
+    PlayerNumber p;
+    struct WorldKeeperInfo info;
+    for (p = 0; p < PLAYERS_COUNT; p++)
+        if (undead_keeper(p) && world_keeper_of_player(p,&info) && info.set_up) break;
+    if (p >= PLAYERS_COUNT)
+    {
+        rt_check("terrain",false,"castle unavailable");
+        rt_done();
+        return;
+    }
+    struct Thing *heart = get_player_soul_container(p);
+    if (t == 60)
+    {
+        int pools=0, outside=0, bad=0;
+        for (int y=0; y<85; y++)
+            for (int x=0; x<85; x++)
+            {
+                MapSlabCoord sx,sy;
+                if (!world_engine_slab(info.heart_x+x-42,info.heart_y+y-35,&sx,&sy)) continue;
+                const struct SlabMap *s = get_slabmap_block(sx,sy);
+                TbBool inside = x>=25 && x<=59 && y>=20 && y<=59;
+                TbBool blood = bloody_pool_at(slab_subtile_center(sx),slab_subtile_center(sy));
+                if (blood) pools++;
+                if (inside && s->kind == SlbT_LAVA) bad++;
+                if (s->kind == SlbT_WATER && inside != blood) bad++;
+                if (!inside && s->kind == SlbT_WATER) outside++;
+            }
+        rt_check("terrain",pools==232 && !bad && outside>=1037,"pools %d outside %d wrong %d",pools,outside,bad);
+        for (int i=0;i<7;i++)
+        {
+            MapSlabCoord x,y;
+            if (!world_engine_slab(info.heart_x+slab[i][0]-42,info.heart_y+slab[i][1]-35,&x,&y))
+            { rt_done(); return; }
+            struct Coord3d pos = {0};
+            pos.x.val = subtile_coord_center(slab_subtile_center(x));
+            pos.y.val = subtile_coord_center(slab_subtile_center(y));
+            pos.z.val = get_floor_height_at(&pos);
+            struct Thing *c = create_creature(&pos,get_id(creature_desc,kind[i]),game.neutral_player_num);
+            if (!thing_exists(c)) { rt_done(); return; }
+            init_creature_level(c,4);
+            struct CreatureControl *cc = creature_control_get_from_thing(c);
+            cc->stopped_for_hand_turns = 175;
+            c->health = cc->max_health - (i<2 ? 150 : 0);
+            probe[i]=c->index;
+            hp[i]=c->health;
+        }
+        if (!netstate_dedicated())
+            world_user_view_to(thing_get(probe[0])->mappos.x.val,thing_get(probe[0])->mappos.y.val);
+        rt_check("shield",undead_heart_guarded(heart) && !apply_damage_to_thing(heart,100,PLAYER0),
+            "Heart %d z %d size %d",heart->index,heart->mappos.z.val,heart->sprite_size);
+    }
+    /* A neutral can be recruited while standing here. Keep each probe on
+     * its test slab after the ownership change clears its previous orders. */
+    if (t>=60 && t<=165)
+    {
+        for (int n=0;n<7;n++)
+        {
+            struct Thing *c=thing_get(probe[n]);
+            if (!thing_is_creature(c)) { rt_done(); return; }
+            creature_control_get_from_thing(c)->stopped_for_hand_turns = 150;
+        }
+    }
+    if (t==60)
+    {
+        struct Thing *v=thing_get(probe[0]);
+        struct Coord3d over=v->mappos;
+        struct Coord3d moat=thing_get(probe[6])->mappos;
+        move_thing_in_map(v,&moat);
+        SpellKind fly=get_spell_kind_from_instance(CrInst_FLY);
+        apply_spell_effect_to_thing(v,fly,4,v->owner);
+        rt_check("fly",creature_under_spell_effect(v,CSAfF_Flying) && creature_instance_is_available(v,CrInst_FLY),
+            "Fly on ordinary water, spell %d",fly);
+        over.z.val+=NORMAL_FLYING_ALTITUDE;
+        move_thing_in_map(v,&over);
+    }
+    if (t==65)
+    {
+        struct Thing *v=thing_get(probe[0]);
+        SpellKind fly=get_spell_kind_from_instance(CrInst_FLY);
+        apply_spell_effect_to_thing(v,fly,4,v->owner);
+        struct Thing *knight=thing_get(probe[2]);
+        apply_spell_effect_to_thing(knight,fly,4,knight->owner);
+        rt_check("grounded",!creature_instance_is_available(v,CrInst_FLY) && !creature_instance_has_reset(v,CrInst_FLY)
+            && !creature_under_spell_effect(v,CSAfF_Flying) && !(v->movement_flags & TMvF_Flying) &&
+            get_spell_slot(v,fly)<0 && creature_under_spell_effect(knight,CSAfF_Flying),
+            "Vampire flying %d slot %ld Knight flying %d",!!(v->movement_flags & TMvF_Flying),
+            get_spell_slot(v,fly),creature_under_spell_effect(knight,CSAfF_Flying));
+        terminate_thing_spell_effect(knight,fly);
+    }
+    if (t==75 || t==85 || t==125 || t==165)
+    {
+        int bad=0;
+        for (int i=0;i<7;i++)
+        {
+            struct Thing *c=thing_get(probe[i]);
+            int n = (t-60+20)/40;
+            int diff = i<2 ? min(n*100,150) : i==2 ? -100*n : 0;
+            int streak = (c->flags & TAF_BloodyHeal) != 0;
+            if (!thing_exists(c) || c->health-hp[i]!=diff || streak != (i<2 && (n==1 || n==2)))
+            {
+                bad++;
+                SYNCLOG("Pool probe %s delta %ld expected %d streak %d water %d",kind[i],
+                    (long)(c->health-hp[i]),diff,streak,!!(c->movement_flags & TMvF_IsOnWater));
+            }
+        }
+        rt_check(t==75?"interval":t==85?"first":t==125?"cap":"full",!bad,"wrong deltas or effects %d",bad);
+        if (t==85)
+        {
+            struct Thing *vl=thing_get(probe[1]);
+            rt_check("invulnerable",!apply_damage_to_thing(vl,450,PLAYER0) && vl->health==hp[1]+100,
+                "Lord HP %ld",(long)vl->health);
+        }
+    }
+    if (t==87)
+    {
+        struct Thing *v = thing_get(probe[0]);
+        struct Thing *s = create_effect_element(&v->mappos,TngEffElm_Splash,p);
+        if (thing_exists(s))
+            SYNCLOG("Bloody pool spray: %d",!!(s->flags & TAF_BloodySplash));
+        create_effect(&v->mappos,TngEff_Drip1,p);
+    }
+    if (t==130 && !netstate_dedicated()) world_user_view_to(heart->mappos.x.val,heart->mappos.y.val);
+    if (t==153 && !netstate_dedicated())
+    {
+        struct UserState *u=get_user_state(get_my_user());
+        if (!user_state_invalid(u))
+        {
+            u->dungeon_camera.yaw[0]=(u->dungeon_camera.yaw[0]+256)&2047;
+            world_user_view_to(heart->mappos.x.val,heart->mappos.y.val);
+        }
+    }
+    if (t==166)
+    {
+        struct Thing *vl=thing_get(probe[1]);
+        struct Coord3d bank = heart->mappos;
+        bank.y.val += 2*COORD_PER_STL;
+        bank.z.val = get_thing_height_at(vl,&bank);
+        move_thing_in_map(vl,&bank);
+        rt_check("bank",apply_damage_to_thing(vl,200,PLAYER0)>0,"on land %ld HP",(long)vl->health);
+        struct Thing *v=thing_get(probe[0]);
+        move_thing_in_map(v,&bank);
+        apply_spell_effect_to_thing(v,get_spell_kind_from_instance(CrInst_FLY),4,v->owner);
+        rt_check("fly_again",creature_instance_is_available(v,CrInst_FLY) && creature_under_spell_effect(v,CSAfF_Flying),
+            "Vampire can fly on land");
+        /* Neutral probes may have joined the nearest keeper by now. */
+        for (int n=0;n<7;n++)
+            if (thing_is_creature(thing_get(probe[n])))
+                kill_creature(thing_get(probe[n]),INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+        for (ThingIndex i=get_list_for_thing_class(TCls_Creature)->index;i;)
+        {
+            struct Thing *c=thing_get(i);
+            i=c->next_of_class;
+            if (!undead_castle_vampire(c)) continue;
+            if (c->model==get_id(creature_desc,"VAMPIRE_LORD")) lord=c->index;
+            else if (!last) last=c->index;
+            else kill_creature(c,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+        }
+        if (!lord || !last) { rt_done(); return; }
+        struct Thing *c = thing_get(lord);
+        set_creature_level(c,2);
+        kill_creature(c,INVALID_THING,-1,CrDed_NoUnconscious);
+    }
+    if (t==170)
+    {
+        struct Thing *c=thing_get(lord);
+        rt_check("rebirth",thing_is_creature(c) && creature_control_get_from_thing(c)->exp_level==1 &&
+            undead_heart_guarded(heart) && !apply_damage_to_thing(heart,50,PLAYER0),"Lord slot %d",lord);
+        if (thing_is_creature(c)) kill_creature(c,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+    }
+    if (t==174)
+    {
+        struct Thing *c=thing_get(last);
+        set_creature_level(c,2);
+        kill_creature(c,INVALID_THING,-1,CrDed_NoUnconscious);
+    }
+    if (t==178)
+    {
+        struct Thing *c=thing_get(last);
+        rt_blood_target(heart,false);
+        rt_check("last",thing_is_creature(c) && creature_control_get_from_thing(c)->exp_level==1 &&
+            undead_heart_guarded(heart) && !apply_damage_to_thing(heart,50,PLAYER0),"Vampire slot %d",last);
+        if (thing_is_creature(c)) kill_creature(c,INVALID_THING,-1,CrDed_NoUnconscious);
+    }
+    if (t==184)
+    {
+        rt_blood_target(heart,true);
+        rt_check("breach",!undead_heart_guarded(heart) && apply_damage_to_thing(heart,50,PLAYER0)>0,
+            "Heart shield %d, Vampires %d Lord %d castle loaded %d",undead_heart_guarded(heart),
+            get_dungeon(p)->owned_creatures_of_model[get_id(creature_desc,"VAMPIRE")],
+            get_dungeon(p)->owned_creatures_of_model[get_id(creature_desc,"VAMPIRE_LORD")],
+            world_castle_loaded(info.index));
+        rt_done();
+    }
+}
+
+#include "world_biome_rules.inc"
+
 static const struct RtScenario rt_scenarios[] = {
+    {"ambush",rt_ambush_server,NULL,NULL},
+    {"castle",rt_castle_server,NULL,NULL},
+    {"rescue",rt_rescue_server,NULL,NULL},
+    {"objectives",rt_objectives_server,NULL,NULL},
+    {"stronghold", rt_stronghold_server, rt_stronghold_client, NULL},
+    {"blood", rt_blood_server, NULL, NULL},
+    {"undead", rt_undead_server, rt_undead_client, NULL},
+    {"gloamspire", rt_undead_server, rt_undead_client, NULL},
     {"raids", rt_raids_server, rt_raids_client, NULL},
     {"assistimp", rt_assistimp_server, NULL, NULL},
     {"migrate", rt_migrate_server, NULL, NULL},
@@ -6390,10 +8358,18 @@ static const struct RtScenario rt_scenarios[] = {
     {"pastlives", rt_pastlives_server, NULL, NULL},
     {"curve", rt_curve_server, NULL, NULL},
     {"weapon", rt_weapon_server, NULL, NULL},
+    {"cube", rt_cube_server, NULL, NULL},
+    {"cubecontrol", rt_cube_control, NULL, NULL},
+    {"cubetrap", rt_cube_trap, NULL, NULL},
+    {"cubewall", rt_cube_wall, NULL, NULL},
+    {"earthduel", rt_earth_duel, NULL, NULL},
+    {"earth", rt_earth_server, NULL, NULL},
+    {"forestelf", rt_forest_elf_server, NULL, NULL},
     {"batform", rt_batform_server, NULL, NULL},
     {"batretreat", rt_batretreat_server, NULL, NULL},
     {"batrebirth", rt_batrebirth_server, NULL, NULL},
     {"submerge", rt_submerge_server, NULL, NULL},
+    {"subhunt", rt_subhunt_server, NULL, NULL},
     {"keepsakes", rt_keepsakes_server, NULL, NULL},
     {"attune", rt_attune_server, NULL, NULL},
     {"torture", rt_torture_server, NULL, NULL},

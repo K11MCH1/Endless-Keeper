@@ -85,6 +85,7 @@
 #include "bflib_datetm.h"
 #include "gui_msgs.h"
 #include "world_splash.h"
+#include "creature_cube.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -781,8 +782,8 @@ static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const s
         lbSpriteReMapPtr = (unsigned char *)world_creature_skin_remap(held, 32);
     }
     if (!creature_model_draw_held(held, inputpos_x / pixel_size, inputpos_y / pixel_size, size))
-        RendererSubmitKeeperHandSprite(inputpos_x / pixel_size, inputpos_y / pixel_size,
-                (unsigned short)spr, 0, (unsigned short)frame, size, RendererGetDrawFlags());
+        draw_held_creature_sprite(held, inputpos_x / pixel_size, inputpos_y / pixel_size,
+                (unsigned short)spr, (unsigned char)frame, size);
     RendererSetDrawFlags(observer_watched_cursor_draw_flags());
     EngineSpriteDrawUsingAlpha = 0;
     /* the Hand closed round it (the stock hold, played once) */
@@ -967,8 +968,8 @@ void draw_power_hand(void)
                 /* Endless Keeper: a creature with a 3D model dangles as it (CREATURE_MODELS) */
                 if (!creature_model_draw_held(picktng, inputpos_x / pixel_size, inputpos_y / pixel_size,
                                               scale_ui_value(64*global_hand_scale)))
-                    RendererSubmitKeeperHandSprite(inputpos_x / pixel_size, inputpos_y / pixel_size,
-                            picktng->anim_sprite, 0, picktng->current_frame, scale_ui_value(64*global_hand_scale), RendererGetDrawFlags());
+                    draw_held_creature_sprite(picktng, inputpos_x / pixel_size, inputpos_y / pixel_size,
+                            picktng->anim_sprite, picktng->current_frame, scale_ui_value(64*global_hand_scale));
                 RendererSetDrawFlags(observer_watched_cursor_draw_flags());
                 EngineSpriteDrawUsingAlpha = 0;
             } else
@@ -1945,6 +1946,7 @@ TbBool can_drop_thing_here_as(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNu
         return false;
     if (((mapblk->flags & SlbAtFlg_Blocking) != 0) || ((mapblk->flags & SlbAtFlg_IsDoor) != 0))
         return false;
+    if (creature && forest_obstacle_at(stl_x, stl_y)) return false;
     if (creature && world_consecrate_blocks_keeper(plyr_idx, stl_x, stl_y))
         return false; /* endless: no creature dropped inside an enemy Monk's Consecrated Ground (2026-12-12) */
     struct SlabMap *slb;
@@ -2099,6 +2101,7 @@ TbBool eval_hand_rule_for_thing(struct HandRule *rule, const struct Thing *thing
 }
 
 TbBool thing_pickup_is_blocked_by_hand_rule(const struct Thing *thing_to_pick, PlayerNumber plyr_idx) {
+    if (cube_bound(thing_to_pick)) return true;
     struct Dungeon* dungeon = get_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon))
     {

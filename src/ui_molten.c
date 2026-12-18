@@ -180,6 +180,18 @@ const unsigned char *um_icon(long spr_idx, int *w, int *h)
         if (px == NULL)
             return NULL;
         ui_sprite_rgba(spr, engine_palette, px);
+        // The palette fallback is lavender. Restore blue on the arrow's light ramp.
+        if (is_custom_icon(spr_idx) && spr_idx == get_icon_id("FELF_PIERCE_ICON"))
+            for (int i = 0; i < spr->SWidth * spr->SHeight; ++i)
+            {
+                unsigned char *q = px + i * 4;
+                if (q[2] > q[1] && q[2] >= q[0])
+                {
+                    q[2] = min(255, q[2] * 6 / 5 + 9);
+                    q[0] = q[2] / 3;
+                    q[1] = q[2] * 7 / 10;
+                }
+            }
         /* the drop shadow the panel's icons carry down and to their right (their darkest pixels, (20,16,0) in the game's
            palette) is taken off */
         for (int i = 0; i < spr->SWidth * spr->SHeight; i++)

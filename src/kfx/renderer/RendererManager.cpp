@@ -615,6 +615,13 @@ void RendererAddWorldParticle(float sx, float sy, float size_px, int32_t bucket,
         world->AddParticle(sx, sy, size_px, bucket, r, g, b, a, additive != 0);
 }
 
+void RendererAddShield(const ShieldVertex *grid, int slices, int stacks, float beat, float phase)
+{
+    IWorldViewRenderer* world = active_world_renderer();
+    if (world != nullptr)
+        world->AddShield(grid,slices,stacks,beat,phase);
+}
+
 void RendererAddWorldLight(float sx, float sy, float radius_px, int32_t bucket, float radius_world, float r, float g,
                            float b, float strength)
 {

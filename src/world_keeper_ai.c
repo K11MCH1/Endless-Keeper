@@ -102,6 +102,7 @@
 #include "packets.h"
 #include "world_pentagram_hooks.h"
 #include "keeperfx.hpp"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -4216,7 +4217,7 @@ void world_keeper_ai_turn(void)
         {
             if (!kai_classic_keeper(p, &wi))
                 continue;
-        } else if (!world_keeper_of_player(p, &wi) || !wi.set_up || !wi.active || !player_exists(get_player(p)))
+        } else if (undead_keeper(p) || !world_keeper_of_player(p, &wi) || !wi.set_up || !wi.active || !player_exists(get_player(p)))
         {
             if (kai[p].used && !world_keeper_of_player(p, NULL))
                 memset(&kai[p], 0, sizeof(kai[p])); /* the slot is another keeper's now */

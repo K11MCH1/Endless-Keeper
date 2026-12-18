@@ -169,6 +169,7 @@ enum InstancePropertiesFlags {
     InstPF_UsesSwipe          = 0x0200,
     InstPF_RangedBuff         = 0x0400,
     InstPF_NeedsTarget        = 0x0800,
+    InstPF_FixedCooldown      = 0x2000, // Timed from release, regardless of attack speed.
     InstPF_ReadyFromStart     = 0x1000, // Can be used at once by a creature that has never used it: its reset time does not count from turn 0.
 };
 

@@ -14,6 +14,8 @@
 #include "kfx/renderer/opengl/GLResourceMapper.h"
 #include "kfx/renderer/RenderScale.h"
 #include "config_keeperfx.h"   // supersampling_percent, anti_aliasing_on
+#include "world_undead.h"
+#include "world_stream.h"
 #include "world_grade.h"       // world_grade_current, world_grade_heat_tiles
 #include "world_fog.h"         // world_fog_map (VOLUMETRIC_FOG)
 #include <chrono>
@@ -770,7 +772,8 @@ void GLWorldViewRenderer::EnsurePostTargets()
         m_rt_ss_w = w;
         m_rt_ss_h = h;
     }
-    const bool grade_any = (colour_grading_on != 0) || (vignette_level > 0) || (film_grain_level > 0) || (sharpen_level > 0);
+    m_rt_forest_shade = world_forest_shade();
+    const bool grade_any = (m_rt_forest_shade > 0.f) || (colour_grading_on != 0) || (vignette_level > 0) || (film_grain_level > 0) || (sharpen_level > 0);
     if (anti_aliasing_on || (bloom_level > 0) || grade_any)
     {
         if ((m_fxaa_rt_handle == kInvalidGpuResource) || (m_fxaa_gt_w != sw) || (m_fxaa_gt_h != sh))
@@ -926,7 +929,7 @@ void GLWorldViewRenderer::EnsurePostTargets()
                       (dark_wall_sides_level > 0);   /* (LAVA_SHADER and the depth effects need lava marked too) */
     if (m_heat_tiles_on)
         world_grade_heat_tiles(m_heat_tiles, (int)sizeof(m_heat_tiles));
-    m_water_tiles_on = (water_effects_level > 0) || (water_shader_level > 0);   /* (WATER_SHADER needs water marked too) */
+    m_water_tiles_on = world_mode_active() || (water_effects_level > 0) || (water_shader_level > 0);   /* (WATER_SHADER needs water marked too) */
     if ((water_shader_level > 0) && !m_water_tex_tried && (m_resource_mapper != nullptr))
     {
         m_water_tex_tried = true;
@@ -1774,6 +1777,7 @@ void GLWorldViewRenderer::ApplyGrade()
     glUniform3f(glGetUniformLocation(prog, "u_gain"), g[3], g[4], g[5]);
     glUniform1f(glGetUniformLocation(prog, "u_saturation"), g[6]);
     glUniform1f(glGetUniformLocation(prog, "u_contrast"), g[7]);
+    glUniform1f(glGetUniformLocation(prog, "u_forest_shade"), m_rt_forest_shade);
     glUniform4f(glGetUniformLocation(prog, "u_view"), vp[0], vp[1], vp[2], vp[3]);
     glUniform1f(glGetUniformLocation(prog, "u_vignette"), vignette);
     glUniform1f(glGetUniformLocation(prog, "u_grain"), grain);
@@ -2169,22 +2173,24 @@ void GLWorldViewRenderer::append_shadow_quad(const struct BucketKindCreatureShad
         return;  // shadow GL resources unavailable this run -- no fallback needed, just skip
 
     ShadowSubmission cmd;
+    cmd.canopy = sh->color_value > 0;
+    const float uv_extent = cmd.canopy ? 1.0f : (float)SpriteCells::k_page_texels;
     const struct PolyPoint* pts[4] = { &sh->vertex_first, &sh->vertex_second, &sh->vertex_third, &sh->vertex_fourth };
     for (int i = 0; i < 4; i++)
     {
         cmd.x[i] = (float)pts[i]->X;
         cmd.y[i] = (float)pts[i]->Y;
-        // U/V are TO_FIXED() content-pixel offsets (0..src_w-1 / 0..src_h-1): within the frame, in page units
+        // Canopy shadows use the unit square. Other U/V are TO_FIXED() content-pixel offsets (0..src_w-1 / 0..src_h-1): within the frame, in page units
         // (Endless Keeper: the shader adds where the frame sits in its sprite page)
-        cmd.u[i] = (float)pts[i]->U / 65536.0f / (float)SpriteCells::k_page_texels;
-        cmd.v[i] = (float)pts[i]->V / 65536.0f / (float)SpriteCells::k_page_texels;
+        cmd.u[i] = (float)pts[i]->U / 65536.0f / uv_extent;
+        cmd.v[i] = (float)pts[i]->V / 65536.0f / uv_extent;
     }
     cmd.z_ndc   = 2.0f * (float)sh->bucket_idx / (float)(BUCKETS_COUNT - 1) - 1.0f;
     // dist_sq is clamped to [16,31] by create_shadows() -- approximate linear falloff (closer = darker). 
     // Todo make configurable?
     const float dist_sq = (float)sh->vertex_first.S;
     const float t = std::min(std::max((dist_sq - 16.0f) / 15.0f, 0.0f), 1.0f);
-    cmd.darken  = 0.55f - 0.35f * t;
+    cmd.darken = cmd.canopy ? 0.0072f * sh->color_value : 0.55f - 0.35f * t;
     cmd.draw_idx = draw_idx;
     cmd.data     = data;
     cmd.src_w    = src_w;
@@ -2270,6 +2276,11 @@ void GLWorldViewRenderer::soften_shadow_quad(const ShadowSubmission& in, float s
 
 void GLWorldViewRenderer::draw_shadows_gpu()
 {
+    draw_shadow_pass(false);
+}
+
+void GLWorldViewRenderer::draw_shadow_pass(bool canopy)
+{
     if (m_rt_shadow_cmds.empty() || !m_resource_mapper)
         return;
     const GLProgram* const shadow_prog = m_resource_mapper->ResolveProgram(m_shadow_shader_handle);
@@ -2280,12 +2291,14 @@ void GLWorldViewRenderer::draw_shadows_gpu()
     std::vector<ShadowGLVertex>& s_verts = s_shadow_verts;
     s_verts.clear();
     s_verts.reserve(m_rt_shadow_cmds.size() * 6);
-    const float soft = shadow_softness();
+    const float soft = canopy ? 0.0f : shadow_softness();
 
     for (const auto& cmd : m_rt_shadow_cmds)
     {
-        const int layer = resolve_atlas_layer(cmd.draw_idx, cmd.data, cmd.src_w, cmd.src_h);
-        if (layer < 0)
+        if (cmd.canopy != canopy) continue;
+        // A negative layer selects the analytic shadow, independent of the sprite atlas.
+        const int layer = canopy ? -1 : resolve_atlas_layer(cmd.draw_idx, cmd.data, cmd.src_w, cmd.src_h);
+        if (!canopy && layer < 0)
             continue;  // atlas full/unsupported -- shadow silently dropped, matches
                        // the sprite pass's own "no CPU fallback for this beat" scope
 
@@ -2890,8 +2903,10 @@ void GLWorldViewRenderer::fill_triangle(struct WorldVertex* out, int bucket, boo
     const int32_t world_z[3] = { wz0, wz1, wz2 };
     /* (worked out once a triangle, not for each corner: the far zoom sends over a million triangles a frame) */
     const bool known_tile = (tile_local >= 0) && (tile_local < 4096);
+    const bool water = m_water_tiles_on && known_tile && m_water_tiles[tile_local];
+    const bool blood = water && variation == BLOODY_POOL_SET && world_mode_active();
     const float tile_f = (float)(tile_local + ((m_heat_tiles_on && known_tile && m_heat_tiles[tile_local]) ? 4096 : 0)
-                                            + ((m_water_tiles_on && known_tile && m_water_tiles[tile_local]) ? 8192 : 0)
+                                            + (water ? 8192 : 0) + (blood ? 1048576 : 0)
                                             + ((m_ice_tiles_on && known_tile && m_ice_tiles[tile_local]) ? 65536 : 0)
                                             + (plan_cube ? 16384 : 0) + (tri_world ? 32768 : 0)
                                             + (int)g_flags * 131072);
@@ -4062,6 +4077,8 @@ void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
     memcpy(m_rt_water_map, cmds.water_map, sizeof(m_rt_water_map));
     memcpy(m_rt_water_marks, cmds.water_marks, sizeof(m_rt_water_marks));
     m_rt_depth_world = cmds.depth_world;
+    memcpy(m_rt_forest_mist, cmds.forest_mist, sizeof(m_rt_forest_mist));
+    m_rt_forest_mist[3] = m_rt_time;
     m_rt_depth_origin[0] = cmds.depth_origin[0];
     m_rt_depth_origin[1] = cmds.depth_origin[1];
     memcpy(m_rt_vfog_data, cmds.vfog, sizeof(m_rt_vfog_data));
@@ -4073,6 +4090,32 @@ void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
 }
 
 /* Particles (game thread): six vertices, in the same NDC as the tiles, at a sprite's depth for the bucket */
+/* The translucent world pass already depth-tests against the dungeon.
+ * Submit a sphere mesh to the same pass in both GL and Vulkan. Mode 2
+ * carries the world normal, facing, heartbeat and wave phase. */
+void GLWorldViewRenderer::AddShield(const ShieldVertex *grid, int slices, int stacks, float beat, float phase)
+{
+    if (!m_world_write_cmds || m_screen_w <= 0 || m_screen_h <= 0) return;
+    auto& out = m_world_write_cmds->particle_verts;
+    const size_t needed = (size_t)slices * stacks * 60;
+    if (out.size() + needed > 4096 * 60) return;
+    out.reserve(out.size()+needed);
+    auto vertex = [&](const ShieldVertex& v) {
+        float row[10] = {2*v.x/m_screen_w-1, 1-2*v.y/m_screen_h,
+            2*(v.bucket-0.5f)/(BUCKETS_COUNT-1)-1, v.facing,phase,v.nx,v.ny,v.nz,beat,2.0f};
+        out.insert(out.end(),row,row+10);
+    };
+    for (int y=0;y<stacks;y++)
+        for (int x=0;x<slices;x++)
+        {
+            const int next=(x+1)%slices;
+            const ShieldVertex *lo=grid+y*slices, *hi=lo+slices;
+            if (lo[x].bucket<0 || hi[x].bucket<0 || lo[next].bucket<0 || hi[next].bucket<0) continue;
+            vertex(lo[x]); vertex(lo[next]); vertex(hi[x]);
+            vertex(hi[x]); vertex(lo[next]); vertex(hi[next]);
+        }
+}
+
 void GLWorldViewRenderer::AddParticle(float sx, float sy, float size_px, int32_t bucket, float r, float g, float b,
                                       float a, bool additive)
 {
@@ -4234,6 +4277,8 @@ void GLWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& li
                 l_frames = glGetUniformLocation(prog, "u_frames"), l_light = glGetUniformLocation(prog, "u_light"),
                 l_shade = glGetUniformLocation(prog, "u_shade"), l_flash = glGetUniformLocation(prog, "u_flash"),
                 l_xfw = glGetUniformLocation(prog, "u_xfw"), l_shine = glGetUniformLocation(prog, "u_shine");
+    glUniform4fv(glGetUniformLocation(prog, "u_mist[0]"), 5, m_rt_forest_mist);
+    const GLint mist_pose = glGetUniformLocation(prog, "u_mist_pose[0]");
     glUniform1i(glGetUniformLocation(prog, "u_bones"), 5);
     glUniform1i(glGetUniformLocation(prog, "u_tex"), 6);
     glDisable(GL_BLEND);
@@ -4250,6 +4295,11 @@ void GLWorldViewRenderer::draw_mesh_list(const std::vector<CreatureMeshDraw>& li
         glBindTexture(GL_TEXTURE_2D, r->bones);
         glActiveTexture(GL_TEXTURE6);
         glBindTexture(GL_TEXTURE_2D, r->tex);
+        if (m_rt_forest_mist[2] > 0.f)
+        {
+            static const float empty[6] = {};
+            glUniform3fv(mist_pose, 2, cursor ? empty : d.mist_pose);
+        }
         glUniform4fv(l_xf0, 1, d.xf);
         glUniform4fv(l_xf1, 1, d.xf + 4);
         glUniform4fv(l_xf2, 1, d.xf + 8);
@@ -4623,6 +4673,7 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                     }
                     glUniform4f(glGetUniformLocation(wprog, "u_lava_ph0"), m_rt_lava_ph[0], m_rt_lava_ph[1], m_rt_lava_ph[2], m_rt_lava_ph[3]);
                     glUniform4f(glGetUniformLocation(wprog, "u_lava_ph1"), m_rt_lava_ph[4], m_rt_lava_ph[5], m_rt_lava_ph[6], m_rt_lava_ph[7]);
+                    glUniform4fv(glGetUniformLocation(wprog, "u_mist[0]"), 5, m_rt_forest_mist);
                     glUniform1f(m_loc_time, m_rt_time);
                 }
                 atlas_bound = true;
@@ -4665,6 +4716,9 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
     ApplyDepthFx(vp_x, vp_y_gl, screen_w, screen_h, tile_verts);   /* (depth effects: after the tiles, before shadows and sprites) */
     draw_shadows_gpu();
     draw_meshes(); /* (Endless Keeper: creature models, before the sprites, which don't write depth) */
+    if (std::any_of(m_rt_shadow_cmds.begin(), m_rt_shadow_cmds.end(),
+                    [](const ShadowSubmission& s){ return s.canopy; }))
+        draw_shadow_pass(true);
     glUseProgram(world_shader_id);
     glBindVertexArray(world_geom->vao);
 
@@ -4787,6 +4841,7 @@ void GLWorldViewRenderer::DrawIsometricView()
     struct Camera *cam;
     /* the drawing cores (RENDER_THREADS, 2026-12-11): the ground's triangles are gathered in the walk and turned into
        vertices afterwards, in parts at once, in the same order (they are drawn as one batch before everything else) */
+    forest_mist_view(m_world_write_cmds->forest_mist);
     const bool gather = (render_threads_mode > 0);
     bool gathered_world = false;
     m_mt_tris.clear();
@@ -4840,6 +4895,10 @@ void GLWorldViewRenderer::DrawIsometricView()
                 break;
             case QK_CreatureShadow:
             {
+                if (item.creatureShadow->color_value > 0) {
+                    append_shadow_quad(item.creatureShadow, -1, nullptr, 0, 0);
+                    break;
+                }
                 int32_t draw_idx;
                 const unsigned char* data;
                 int src_w, src_h;

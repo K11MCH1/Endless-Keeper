@@ -41,6 +41,7 @@
 #include "local_camera.h"
 #include "world_pages.h"
 #include "world_misdeeds.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -460,6 +461,9 @@ TbBool creature_can_get_to_dungeon_heart(struct Thing *creatng, PlayerNumber ply
         SYNCDBG(18,"The %s index %d cannot get to player %d without heart",thing_model_name(creatng),(int)creatng->index,(int)plyr_idx);
         return false;
     }
+    // A protected Heart remains a valid home for its own creatures.
+    if (creatng->owner != plyr_idx && undead_heart_guarded(heartng))
+        return false;
     if (heartng->active_state == ObSt_BeingDestroyed)
     {
         SYNCDBG(18,"The %s index %d cannot get to player %d due to heart state",thing_model_name(creatng),(int)creatng->index,(int)plyr_idx);

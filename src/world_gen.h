@@ -42,7 +42,10 @@ extern "C" {
  * Frozen biome (the snow, texture pack WINTER) made Ice (WgS_Ice, the engine's ICE, slab 62: floor nobody owns that
  * creatures slide on), the land's lakes and rivers and the structures' moats alike; water of other biomes, the flooded
  * provinces too, stays water. The land is version 9's in every other way (the change is the chunk's last step). */
-#define WG_GENERATOR_LATEST 10
+/* Version 11 retains v10 terrain and changes the engine's stronghold overlay. */
+#define WG_GENERATOR_LATEST 12
+#define WG_FOREST_VERSION 12
+#define WG_STRONGHOLDS_VERSION 11
 #define WG_ICE_FROM_VERSION 10 /* the first generator version with Ice (WgS_Ice) */
 #define WG_RIVALS_FROM_VERSION 9 /* the first generator version with rival pairs (WgT_Rival) */
 #define WG_V6_BIOMES 8 /* the biomes of versions 2-6: points of the climate */
@@ -93,6 +96,7 @@ enum WgBiome {
     WgB_LavaRivers,
     WgB_FloodedRivers,
     WgB_DeadMans,
+    WgB_DarkForest,
     WgB_COUNT
 };
 

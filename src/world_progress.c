@@ -3313,6 +3313,8 @@ static struct Thing *wp_bolt_target(PlayerNumber owner, const struct Coord3d *po
         if (players_are_mutual_allies(owner, thing->owner) || thing_is_picked_up(thing) || creature_is_being_unconscious(thing) ||
             creature_is_dying(thing))
             continue;
+        if (creature_is_immune_to_spell_effect(thing, CSAfF_Electricity))
+            continue;
         TbBool skipped = false;
         for (int n = 0; n < skips; n++)
             if (skip[n] == thing)
@@ -3366,7 +3368,7 @@ void world_trap_lightning_extras(struct Thing *shotng, struct Thing *first, HitP
                     (int)traptng->owner, thing_model_name(second), (int)second->index, (int)damage, (int)traptng->trap.num_shots);
             }
             struck[count++] = second;
-            apply_damage_to_thing_and_display_health(second, damage, shotng->owner);
+            apply_spell_damage_and_display_health(second, damage, shotng->owner);
         }
     }
     if (level_extra < 2)
@@ -3389,7 +3391,7 @@ void world_trap_lightning_extras(struct Thing *shotng, struct Thing *first, HitP
                 thing_model_name(next), (int)next->index, (int)(damage / wrl_numbers()->misc[WRLN_ChainDivide]));
         }
         struck[count++] = next;
-        apply_damage_to_thing_and_display_health(next, damage / wrl_numbers()->misc[WRLN_ChainDivide], shotng->owner);
+        apply_spell_damage_and_display_health(next, damage / wrl_numbers()->misc[WRLN_ChainDivide], shotng->owner);
     }
 }
 

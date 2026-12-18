@@ -61,6 +61,8 @@
 #include "world_seasons.h"
 #include "world_watchfire.h"
 #include "world_pentagram_hooks.h"
+#include "world_outpost.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -450,6 +452,9 @@ CrAttackType creature_can_have_combat_with_object(struct Thing* fightng, struct 
     SYNCDBG(19, "Starting for %s index %d vs %s index %d", thing_model_name(fightng), (int)fightng->index, thing_model_name(enmtng), (int)enmtng->index);
     TRACE_THING(fightng);
     TRACE_THING(enmtng);
+    if (enmtng->flags & TAF_ShSealed) return AttckT_Unset;
+    if (undead_heart_guarded(enmtng))
+        return AttckT_Unset;
     TbBool can_see = false;
     if (creature_can_hear_within_distance(fightng, dist))
     {
@@ -1502,7 +1507,7 @@ short creature_door_combat(struct Thing *creatng)
         set_start_state(creatng);
         return 0;
     }
-    if (!combat_enemy_exists(creatng, doortng) || (doortng->active_state == DorSt_Open))
+    if ((doortng->flags & TAF_ShSealed) || undead_sealed(doortng) || !combat_enemy_exists(creatng, doortng) || (doortng->active_state == DorSt_Open))
     {
         check_map_explored(creatng, creatng->mappos.x.stl.num, creatng->mappos.y.stl.num);
         set_start_state(creatng);
@@ -3213,7 +3218,8 @@ short creature_object_combat(struct Thing *creatng)
         set_start_state(creatng);
         return 0;
     }
-    if (!combat_enemy_exists(creatng, objctng) || (objctng->active_state == ObSt_BeingDestroyed))
+    if ((objctng->flags & TAF_ShSealed) || undead_heart_guarded(objctng) || (undead_eye(objctng) && objctng->health <= 0) ||
+        !combat_enemy_exists(creatng, objctng) || (objctng->active_state == ObSt_BeingDestroyed))
     {
         set_start_state(creatng);
         return 0;
@@ -3416,7 +3422,9 @@ TbBool creature_look_for_enemy_object_combat(struct Thing* thing)
             return false;
         }
     }
-    objtng = check_for_object_to_fight(thing);
+    objtng = world_sh_target(thing);
+    if (thing_is_invalid(objtng)) objtng = undead_target(thing);
+    if (thing_is_invalid(objtng)) objtng = check_for_object_to_fight(thing);
     if (thing_is_invalid(objtng))
     {
         if (check_for_possible_combat_with_enemy_object_within_distance(thing, &objtng, INT32_MAX) == AttckT_Unset)
@@ -3443,7 +3451,7 @@ struct Thing *check_for_door_to_fight(struct Thing *thing)
         struct Thing* doortng = get_door_for_position(slab_subtile_center(slb_x), slab_subtile_center(slb_y));
         if (!thing_is_invalid(doortng))
         {
-            if (thing->owner != doortng->owner)
+            if (!(doortng->flags & TAF_ShSealed) && !undead_sealed(doortng) && thing->owner != doortng->owner)
             {
                 //Dropping a creature next to the door, means the player saw it. Call to Arms uses this too.
                 reveal_secret_door_to_player(doortng, thing->owner);

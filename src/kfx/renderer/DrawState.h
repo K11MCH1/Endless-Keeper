@@ -18,6 +18,10 @@ extern "C" {
 
 typedef unsigned int TbDrawFlagsMask;
 
+// World sprite commands have 32 bits. Leave the legacy 16-bit draw state untouched.
+#define KFX_SPRITE_MIRROR_IMAGE 0x10000u
+#define KFX_MIRROR_IMAGE_OPACITY_PERCENT 30
+
 typedef struct KfxDrawState {
     TbDrawFlagsMask flags;
     /** Active draw colour (palette index)*/
@@ -49,6 +53,8 @@ static inline KfxDrawState draw_state_make(TbDrawFlagsMask flags, unsigned char 
  *  ghost[screen][drawn], and TRANSPAR4 wins when both are set. */
 static inline float draw_flags_source_weight(TbDrawFlagsMask flags)
 {
+    if (flags & KFX_SPRITE_MIRROR_IMAGE)
+        return KFX_MIRROR_IMAGE_OPACITY_PERCENT / 100.0f;
     // TODO : These could be configurable
     if (flags & Lb_SPRITE_ALPHA_75) {
         return 0.75f;

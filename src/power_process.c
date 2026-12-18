@@ -30,6 +30,7 @@
 #include "dungeon_data.h"
 #include "player_utils.h"
 #include "thing_shots.h"
+#include "thing_stats.h"
 #include "thing_objects.h"
 #include "thing_physics.h"
 #include "thing_effects.h"
@@ -245,7 +246,7 @@ void process_disease(struct Thing *creatng)
     }
     if (((get_gameturn() - cctrl->disease_start_turn) % game.conf.rules[creatng->owner].magic.disease_lose_health_time) == 0)
     {
-        apply_damage_to_thing_and_display_health(creatng, game.conf.rules[creatng->owner].magic.disease_lose_percentage_health * cctrl->max_health / 100, cctrl->disease_caster_plyridx);
+        apply_spell_damage_and_display_health(creatng, game.conf.rules[creatng->owner].magic.disease_lose_percentage_health * cctrl->max_health / 100, cctrl->disease_caster_plyridx);
     }
 }
 
@@ -280,7 +281,7 @@ void update_god_lightning_ball(struct Thing *thing)
             break;
         shotst = get_shot_model_stats(thing->model);
         /* (endless: Keepsakes' electric resistance) */
-        apply_damage_to_thing_and_display_health(target, world_keepsake_resist(target, WksP_ElectricRes, shotst->damage), thing->owner);
+        apply_spell_damage_and_display_health(target, world_keepsake_resist(target, WksP_ElectricRes, shotst->damage), thing->owner);
         if (target->health < 0)
         {
             struct CreatureControl* cctrl = creature_control_get_from_thing(target);

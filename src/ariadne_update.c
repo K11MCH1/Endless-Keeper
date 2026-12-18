@@ -29,6 +29,7 @@
 
 
 #include "world_pages.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 
@@ -1705,7 +1706,7 @@ static NavColour get_navigation_colour(long stl_x, long stl_y)
     {
         return get_navigation_colour_for_door(stl_x, stl_y);
     }
-    if ((mapblk->flags & SlbAtFlg_Blocking) != 0)
+    if ((mapblk->flags & SlbAtFlg_Blocking) != 0 || forest_obstacle_at(stl_x,stl_y))
     {
         return (NAVMAP_FLOORHEIGHT_MAX << NAVMAP_FLOORHEIGHT_BIT);
     }

@@ -1,0 +1,56 @@
+/** @file world_undead.h
+ * Endless world: Black set-piece keepers and linked seals.
+ */
+#ifndef WORLD_UNDEAD_H
+#define WORLD_UNDEAD_H
+#include "bflib_basics.h"
+#include "globals.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define UD_POINTS 32
+#define UD_EYE_HP 200
+struct Thing;
+/* WorldThing.extra for an authored Black defender. Two 7-bit local slab coordinates. */
+#define UD_POST 0x8000
+#define UD_ELITE 0x4000
+#define TAF_UndeadPost 0x200000
+#define TAF_BloodySplash 0x400000
+#define TAF_BloodyHeal 0x800000
+#define TAF_HeartShield 0x1000000
+TbBool undead_heart_guarded(const struct Thing *t);
+TbBool undead_castle_vampire(const struct Thing *t);
+TbBool bloody_pool_protects(const struct Thing *t);
+TbBool bloody_pool_blocks_flight(const struct Thing *t);
+TbBool world_castle_loaded(int k);
+/* Endless texture pack 20 on water is the Bloody Pool. Like ordinary water
+ * it can be bridged and the slab keeps its original pack under the bridge. */
+#define BLOODY_POOL_SET 20
+TbBool bloody_pool_at(MapSubtlCoord x, MapSubtlCoord y);
+void bloody_pool_tick(struct Thing *t);
+TbBool water_splash_model(ThingModel model);
+int undead_guard_level(int keeper, int roll);
+uint16_t undead_post(const struct Thing *t);
+void undead_post_set(struct Thing *t, uint16_t post);
+TbBool undead_patrol(struct Thing *t);
+struct WardPoint { uint8_t x, y, group, door; };
+struct WardPlan { uint8_t count; struct WardPoint point[UD_POINTS]; };
+struct SetPieceKeeper;
+void undead_register(int k, const struct SetPieceKeeper *sk);
+void undead_bind(int k, PlayerNumber p);
+TbBool undead_keeper(PlayerNumber p);
+void undead_setup(PlayerNumber p);
+void undead_turn(void);
+RoomKind undead_room(ThingModel m);
+TbBool undead_eye(const struct Thing *t);
+TbBool undead_sealed(const struct Thing *t);
+struct Thing *undead_target(struct Thing *c);
+void undead_hit(struct Thing *t);
+size_t undead_save_size(void);
+void undead_save(uint8_t *buf);
+TbBool undead_load(const uint8_t *buf, size_t len);
+void undead_reset(void);
+#ifdef __cplusplus
+}
+#endif
+#endif

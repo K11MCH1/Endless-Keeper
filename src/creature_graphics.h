@@ -28,7 +28,7 @@ extern "C" {
 
 // note - this is temporary value; not correct
 #define CREATURE_FRAMELIST_LENGTH    982
-#define CREATURE_GRAPHICS_INSTANCES   34
+#define CREATURE_GRAPHICS_INSTANCES   35
 
 enum CreatureGraphicsInstances {
     CGI_Stand        =  0,
@@ -67,6 +67,7 @@ enum CreatureGraphicsInstances {
     CGI_CastArmed      = 31, // ...a spell cast with the weapon in the hand
     CGI_Jump           = 32, // SUBMERGE (the Sahuagin): its leap out of the water, arms spread
     CGI_Dive           = 33, // SUBMERGE: its dive into the water
+    CGI_WaterDrag      = 34, // SUBMERGE: seizing prey and pulling it under
 };
 /* Summoned weapon (SUMMONED_WEAPON, the Vampire Lord's sword; BATTLE_STANCE, the Sahuagin's spear): the creature
  * carries its weapon only while it fights. Such a creature drags with its walk and relaxes where others piss.

@@ -276,6 +276,15 @@ struct WorldResShine {
     uint32_t start;
 };
 
+/* Active strongholds for land tooltips on every client. The server keeps the rosters. */
+#define SH_INTEL 256
+struct ShIntel {
+    int32_t x, y;
+    uint8_t half, family, tier, grade, guards, waiting, fighting, growing;
+    uint8_t racks, blessing, swords, ritual, seconds, commander;
+    uint32_t bell_turn;
+};
+
 struct Game {
     LevelNumber continue_level_number;
     TbBool run_after_victory;
@@ -596,6 +605,8 @@ struct Game {
     struct WindNode wind_nodes[WIND_NODES_COUNT];
     uint16_t wind_nodes_used;
     uint16_t wind_free_head;
+    uint16_t sh_reports;
+    struct ShIntel sh_intel[SH_INTEL];
 };
 
 #pragma pack()

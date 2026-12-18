@@ -251,6 +251,7 @@ struct WorldCommandBuffers
     std::vector<CreatureMeshDraw> mesh_cmds;
     // Endless Keeper (depth effects): some tiles this frame carry their world places (the dungeon view's columns)
     bool                        depth_world = false;
+    float                       forest_mist[20] = {};
     float                       depth_origin[2] = {};   // ... measured from this subtile (modulo 4096)
     // Endless Keeper (VOLUMETRIC_FOG): world_fog_iso's floats (world_fog.h WORLD_FOG_DATA); [0] 1 when set
     float                       vfog[72] = {};
@@ -265,6 +266,7 @@ struct WorldCommandBuffers
         particle_verts.clear();
         water_map[0] = 0.0f;
         water_marks[0] = 0.0f;
+        forest_mist[2] = 0.0f;
         depth_world = false;
         water_map[10] = 0.0f;
         vfog[0] = 0.0f;

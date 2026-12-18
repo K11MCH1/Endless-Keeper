@@ -47,6 +47,8 @@
 #include "local_camera.h"
 #include "keeperfx.hpp"
 #include "world_progress.h"
+#include "world_outpost.h"
+#include "slab_data.h"
 #include "ui_safe_area.h"
 #include "world_side_panel.h"
 #include "frontmenu_ingame_tabs.h"
@@ -189,6 +191,14 @@ TbBool setup_object_tooltips(struct Coord3d *pos)
     if (!thing_is_invalid(thing))
     {
         update_gui_tooltip_target(thing);
+        const char *hint=world_sh_hint(thing);
+        if (hint)
+        {
+            if (help_tip_time>12 || ustate->work_state==PSt_CreatrQuery)
+                set_gui_tooltip_box_fmt(5,"%s",hint);
+            else ++help_tip_time;
+            return true;
+        }
         objst = get_object_model_stats(thing->model);
         if ((objst->tooltip_stridx >= 0) && (!string_idx_is_empty(objst->tooltip_stridx)))
         {
@@ -292,7 +302,10 @@ short setup_land_tooltips(struct Coord3d *pos)
   struct SlabMap* slb = get_slabmap_for_subtile(pos->x.stl.num, pos->y.stl.num);
   long skind = slb->kind;
   struct SlabConfigStats* slabst = get_slab_kind_stats(skind);
-  if (string_idx_is_empty(slabst->tooltip_stridx))
+  char stronghold[256];
+  const TbBool intel = world_stronghold_tooltip(subtile_slab(pos->x.stl.num), subtile_slab(pos->y.stl.num),
+      stronghold, sizeof(stronghold));
+  if (!intel && string_idx_is_empty(slabst->tooltip_stridx))
     return false;
   update_gui_tooltip_target((void *)(uintptr_t)skind);
   const struct UserState *ustate = get_user_state_prediction(get_displayed_user());
@@ -313,7 +326,7 @@ short setup_land_tooltips(struct Coord3d *pos)
   if (tool_tip_dbg.land_coord)
       sprintf(str_pos, "[debug - slab=%d,%d / subtile=%d,%d / coord=%d,%d]: ", (int)subtile_slab(pos->x.stl.num), (int)subtile_slab(pos->y.stl.num), (int)pos->x.stl.num, (int)pos->y.stl.num, (int)pos->x.val, (int)pos->y.val);
 
-  set_gui_tooltip_box_fmt(2, "%s%s", str_pos, get_string(slabst->tooltip_stridx));
+  set_gui_tooltip_box_fmt(2, "%s%s", str_pos, intel ? stronghold : get_string(slabst->tooltip_stridx));
   return true;
 }
 

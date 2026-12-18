@@ -33,6 +33,7 @@
 #include "creature_weapon.h"
 #include "creature_batform.h"
 #include "creature_submerge.h"
+#include "creature_cube.h"
 #include "engine_lenses.h"
 #include "engine_arrays.h"
 #include "gui_draw.h"
@@ -520,7 +521,9 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
     {
       thing->rendering_flags |= TRF_Invisible;
     } else
-    if (creature_submerge_anim(thing, &sub_gfx, &sub_speed))
+    if (cube_struggle(thing))
+        return;
+    else if (creature_submerge_anim(thing, &sub_gfx, &sub_speed))
     {
         /* under water, dragging or dragged (creature_submerge.c) */
         update_creature_anim(thing, sub_speed, sub_gfx);

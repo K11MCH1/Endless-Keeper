@@ -41,6 +41,7 @@
 #include "thing_navigate.h"
 #include "thing_physics.h"
 #include "config_creature.h"
+#include "creature_cube.h"
 #include "config_terrain.h"
 #include "config_keeperfx.h"
 #include "game_legacy.h"
@@ -56,6 +57,8 @@
 #include "keeperfx.hpp"
 #include "game_heap.h"
 #include "net_state.h"
+#include "sound_manager.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -142,6 +145,74 @@ void play_sound_if_close_to_receiver(struct Coord3d *soundpos, SoundSmplTblID sm
     }
 }
 
+/* The mixer starts a given sample only once per tick. When cubes fold
+ * together, use an unused take before repeating one. Local audio only. */
+static int gel_stride_variant(int preferred)
+{
+    static GameTurn last_turn;
+    static unsigned used;
+    const GameTurn now = get_gameturn();
+    if (last_turn != now) {
+        last_turn = now;
+        used = 0;
+    }
+    for (int i = 0; i < 4; ++i) {
+        const int variant = (preferred + i) % 4;
+        if (!(used & (1u << variant))) {
+            used |= 1u << variant;
+            return variant;
+        }
+    }
+    return preferred;
+}
+
+/* Local audio only. A separate shuffled set for each height keeps a run of
+ * footsteps varied, even when just one creature is walking. */
+enum { ForestStepCount = 4 };
+struct ForestSteps {
+    SoundSmplTblID ids[ForestStepCount];
+    int count;
+    int left;
+};
+static struct ForestSteps forest_steps[2];
+static TbBool forest_step_test;
+
+void forest_load_steps(void)
+{
+    forest_step_test = getenv("KFX_FOREST_STEPS") != NULL;
+    for (int i = 0; i < 2; ++i) {
+        struct ForestSteps *set = &forest_steps[i];
+        set->count = set->left = 0;
+        for (int v = 1; v <= ForestStepCount; ++v) {
+            char file[48];
+            snprintf(file, sizeof(file), "forest_%s_%d.wav", i ? "rustle" : "step", v);
+            SoundSmplTblID id = sound_manager_load_named_sound(file, file, 1);
+            if (id > 0) set->ids[set->count++] = id;
+        }
+        set->left = set->count;
+    }
+}
+
+static SoundSmplTblID forest_next_step(int cover, SoundSmplTblID fallback)
+{
+    struct ForestSteps *set = &forest_steps[cover - 1];
+    if (set->count == 0) return fallback;
+    if (set->count == 1) return set->ids[0];
+    int pick;
+    if (set->left == 0) {
+        /* The last draw landed at index zero. Exclude it across the boundary. */
+        set->left = set->count;
+        pick = 1 + SOUND_RANDOM(set->count - 1);
+    } else {
+        pick = SOUND_RANDOM(set->left);
+    }
+    SoundSmplTblID id = set->ids[pick];
+    --set->left;
+    set->ids[pick] = set->ids[set->left];
+    set->ids[set->left] = id;
+    return id;
+}
+
 void play_creature_footstep(struct Thing *thing, SoundVolume loudness)
 {
     struct CreatureSound* crsound = get_creature_sound(thing, CrSnd_Foot);
@@ -150,11 +221,24 @@ void play_creature_footstep(struct Thing *thing, SoundVolume loudness)
     }
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     const int smpl_variant = foot_down_sound_sample_variant[4 * cctrl->footstep_variant + cctrl->footstep_counter];
+    /* Gel makes its own sound as it folds, even over snow or water. */
+    const TbBool gel = is_gelatinous_cube(thing);
     SoundSmplTblID smpl_idx;
-    if (flag_is_set(thing->movement_flags, TMvF_IsOnSnow)) {
+    if (gel && crsound->count == 4) {
+        smpl_idx = creature_sound_unified_id(crsound, gel_stride_variant(smpl_variant));
+    } else if (!gel && flag_is_set(thing->movement_flags, TMvF_IsOnSnow)) {
         smpl_idx = snd_foot_snow + smpl_variant;
     } else {
         smpl_idx = creature_sound_unified_id(crsound, smpl_variant);
+        if (forest_steps[0].count || forest_steps[1].count || forest_step_test) {
+            int sx = coord_slab(thing->mappos.x.val), sy = coord_slab(thing->mappos.y.val);
+            int cover = forest_grass_slab(sx,sy) ? forest_cover(sx,sy) : 0;
+            SoundSmplTblID original = smpl_idx;
+            if (cover && !flag_is_set(thing->movement_flags, TMvF_IsOnWater))
+                smpl_idx = forest_next_step(cover, original);
+            if (forest_step_test && game.play_gameturn == 30)
+                SYNCLOG("FOREST step cover=%d id=%d original=%d", cover, (int)smpl_idx, (int)original);
+        }
     }
     cctrl->footstep_counter++;
     if (cctrl->footstep_counter >= 4) {
@@ -162,8 +246,10 @@ void play_creature_footstep(struct Thing *thing, SoundVolume loudness)
         cctrl->footstep_counter = 0;
     }
     const struct CreatureModelConfig* crconf = creature_stats_get(thing->model);
-    thing_play_sample(thing, smpl_idx, crconf->footstep_pitch, 0, 3, 3, 1, loudness);
-    if (flag_is_set(thing->movement_flags, TMvF_IsOnWater)) {
+    /* Keep a fold audible during combat at the usual footstep volume. */
+    thing_play_sample(thing, smpl_idx, crconf->footstep_pitch, 0, 3, 3,
+        gel ? 2 : 1, loudness);
+    if (!gel && flag_is_set(thing->movement_flags, TMvF_IsOnWater)) {
         thing_play_sample(thing, snd_foot_wet + SOUND_RANDOM(snd_foot_wet_count), 90 + SOUND_RANDOM(20), 0, 3, 3, 1, FULL_LOUDNESS);
     }
 }
@@ -176,7 +262,8 @@ void play_thing_walking(struct Thing *thing)
         MapSubtlDelta dist_y = coord_subtile(abs(cam->mappos.y.val - (MapCoordDelta)thing->mappos.y.val));
         if (dist_x <= dist_y)
           dist_x = dist_y;
-        if (dist_x >= 10) {
+        /* The fold carries to the normal 3D sound limit. */
+        if (dist_x >= 10 && !is_gelatinous_cube(thing)) {
             return;
         }
     }

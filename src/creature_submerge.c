@@ -8,7 +8,7 @@
  *     The user's rules: it can be under water, still, the surface showing bubbles popping and its shadow; it moves
  *     about under water; while under water it cannot be seen, so nothing goes after it. When a creature or hero steps
  *     on its slab it jumps up out of the water, grabs it and drags it under for 3 seconds, hurting it by its own
- *     Strength; the one dragged is seen going down through the water; then both jump out and fight. The grab is a
+ *     Strength; the one dragged is seen going down through the water; then the victim is launched out and the hunter leaps a second later. The grab is a
  *     chance: always when the other is its level or lower, 10% less for each level above its own. (A failed grab:
  *     it jumps out alone and fights.)
  *
@@ -47,6 +47,9 @@
 #include "creature_states_combt.h"
 #include "game_legacy.h"
 #include "map_data.h"
+#include "map_columns.h"
+#include <limits.h>
+#include "creature_senses.h"
 #include "net_state.h"
 #include "player_data.h"
 #include "player_instances.h"
@@ -75,8 +78,9 @@ enum SubmergePhases {
     SubPh_Dive,      /* going under */
     SubPh_Grab,      /* jumping out at the one on its slab */
     SubPh_Drag,      /* dragging it under */
-    SubPh_Leap,      /* both jump out */
+    SubPh_Leap,      /* the hunter leaps after its victim */
     SubPh_Surface,   /* the grab failed: it jumps out alone */
+    SubPh_Eject,     /* the victim is free, hunter still underwater */
 };
 
 #define SUB_DEPTH 16             /* the sinking's length (cctrl->sacrifice.animation_duration): 0 = deepest, 16 = up */
@@ -90,6 +94,9 @@ enum SubmergePhases {
 #define SUB_DRAG_SINK 16         /* turns the two take to go down */
 #define SUB_HURT_EVERY 20        /* a blow a second while dragging */
 #define SUB_LEAP_TURNS 12
+#define SUB_EJECT_DELAY 20
+#define SUB_SENSE (7 * COORD_PER_SLB)
+#define SUB_SWIM_SPEED 64
 #define SUB_QUIET_TURNS 100      /* a wild one goes under after this long without fighting */
 #define SUB_ROLL_AGAIN 200       /* the same creature is not tried again for this long after a failed grab */
 #define SUB_WANDER_SLABS 5       /* how far from where it went under it moves about */
@@ -108,6 +115,11 @@ struct SubmergeRec {
     struct Coord3d glide_from, glide_to;
     uint32_t glide_since, glide_turns, next_glide;
     uint32_t next_bubble;
+    ThingIndex target;
+    int32_t target_born;
+    uint32_t next_scan;
+    struct Coord3d chase_step;
+    struct Coord3d grab_from;
     uint32_t last_fight;         /* game turn it last fought (or was hurt) */
     ThingIndex shadow;
     ThingIndex rolled;           /* the last one its grab failed on, and when */
@@ -158,6 +170,7 @@ TbBool creature_is_submerged(const struct Thing *thing)
 
 TbBool creature_submerge_untouchable(const struct Thing *thing)
 {
+    if (thing_exists(thing) && (thing->flags & TAF_Perched)) return true;
     const struct CreatureControl *cctrl = sub_cctrl(thing);
     return (cctrl != NULL) && ((cctrl->stateblock_flags & (CCSpl_Submerged | CCSpl_Dragged)) != 0);
 }
@@ -172,12 +185,13 @@ int creature_submerge_phase(const struct Thing *thing)
 
 int creature_submerge_look(const struct Thing *thing)
 {
+    if (thing_exists(thing) && (thing->flags & TAF_Perched)) return SubLook_Hidden;
     const struct CreatureControl *cctrl = sub_cctrl(thing);
     if (cctrl == NULL)
         return SubLook_Solid;
     if (flag_is_set(cctrl->stateblock_flags, CCSpl_Submerged))
     {
-        if (cctrl->teleport_x == SubPh_Under)
+        if ((cctrl->teleport_x == SubPh_Under) || (cctrl->teleport_x == SubPh_Eject))
             return SubLook_Hidden;
         /* deep in the water: seen through it */
         return (cctrl->sacrifice.animation_counter < SUB_DEPTH / 2) ? SubLook_Faded : SubLook_Solid;
@@ -203,6 +217,12 @@ TbBool creature_submerge_anim(const struct Thing *thing, unsigned short *gfx, lo
             *speed = 256;
             return true;
         case SubPh_Drag:
+            if (game.conf.crtr_conf.creature_graphics[thing->model][CGI_WaterDrag] != ANIMATION_NONE)
+            {
+                *gfx = CGI_WaterDrag;
+                *speed = 0;
+                return true;
+            }
             *gfx = CGI_Attack;
             *speed = 128;
             return true;
@@ -237,18 +257,24 @@ static struct SubmergeRec *sub_rec(const struct Thing *thing);
 int creature_submerge_anim_frame(const struct Thing *thing, int max_frames)
 {
     const struct CreatureControl *cctrl = sub_cctrl(thing);
-    if ((cctrl == NULL) || (max_frames <= 0) || !flag_is_set(cctrl->stateblock_flags, CCSpl_Submerged)
-        || (cctrl->teleport_x != SubPh_Dive)
-        || (game.conf.crtr_conf.creature_graphics[thing->model][CGI_Dive] == ANIMATION_NONE))
+    if ((cctrl == NULL) || (max_frames <= 0) || !flag_is_set(cctrl->stateblock_flags, CCSpl_Submerged))
+        return -1;
+    const unsigned short *gfx = game.conf.crtr_conf.creature_graphics[thing->model];
+    int duration;
+    if ((cctrl->teleport_x == SubPh_Dive) && (gfx[CGI_Dive] != ANIMATION_NONE))
+        duration = SUB_DIVE_AIR;
+    else if ((cctrl->teleport_x == SubPh_Drag) && (gfx[CGI_WaterDrag] != ANIMATION_NONE))
+        duration = SUB_DRAG_SINK;
+    else
         return -1;
     const struct SubmergeRec *r = sub_rec(thing);
     if ((r == NULL) || (r->since == 0))
         return 0;
-    /* the frames through the leap, the last held while it sinks */
+    /* Hold the last frame underwater so the hands stay closed on the victim. */
     const long t = (long)(sub_turn() - r->since);
-    if (t >= SUB_DIVE_AIR)
+    if (t >= duration)
         return max_frames - 1;
-    return (int)(t * max_frames / SUB_DIVE_AIR);
+    return (int)(t * max_frames / duration);
 }
 
 static struct SubmergeRec *sub_rec(const struct Thing *thing)
@@ -331,21 +357,6 @@ static void sub_set_phase(struct Thing *thing, struct CreatureControl *cctrl, in
         r->since = sub_turn();
 }
 
-/** A splash in the colour of the water (the drips a creature walking in water throws up, world_splash.c), bigger:
- *  a few of them round it. */
-static void sub_splash(const struct Thing *thing)
-{
-    static const int ox[5] = {0, 70, -70, 40, -40}, oy[5] = {0, 40, 30, -60, -50};
-    static const ThingModel kinds[5] = {TngEff_Drip3, TngEff_Drip2, TngEff_Drip2, TngEff_Drip1, TngEff_Drip1};
-    for (int i = 0; i < 5; i++)
-    {
-        struct Coord3d pos = thing->mappos;
-        pos.x.val += ox[i];
-        pos.y.val += oy[i];
-        create_effect(&pos, kinds[i], thing->owner);
-    }
-}
-
 /* The splash sounds (the user, 2026-12-15: the dive and the leap out of the water onto prey, each "in 3 different
  * ways which will be played randomly"): sounds.cfg names of the Sahuagin mod, SAHUAGIN_DIVE and SAHUAGIN_LEAP, each
  * a run of files of which one is played at random. No such name: no sound. */
@@ -365,6 +376,34 @@ static void sub_sound(struct Thing *thing, const char *name)
     SYNCLOG("Submerge: %s %d sound %s file %d of %d", thing_model_name(thing), (int)thing->index, name, k + 1, count);
 }
 
+static ThingModel sub_effect_model(const char *name);
+
+/* Keep the spray on the surface even when the creature is airborne or cut off by the water. */
+static void sub_splash(struct Thing *thing, const char *sound, int size)
+{
+    struct Coord3d pos = thing->mappos;
+    pos.z.val = get_floor_height_at(&pos) + SUB_SURFACE_Z;
+    const ThingModel spray = sub_effect_model("EFFECTELEMENT_SAHUAGIN_SPRAY");
+    struct Thing *burst = create_effect_element(&pos, (spray > 0) ? spray : TngEffElm_Splash, thing->owner);
+    if (!thing_is_invalid(burst))
+        burst->sprite_size = size;
+    /* Low droplets continue moving after the crown collapses. */
+    const int count = (size < 220) ? 4 : 9;
+    for (int i = 0; i < count; i++)
+    {
+        struct Thing *drop = create_effect_element(&pos, TngEffElm_Waterdrop, thing->owner);
+        if (thing_is_invalid(drop))
+            break;
+        const uint32_t h = sub_hash(thing->index * 3571u + sub_turn() + i);
+        const int angle = ((i * 2048 / count) + (h & 127)) & 2047;
+        const int speed = (10 + (int)((h >> 8) % 15)) * size / 256;
+        drop->veloc_base.x.val = (speed * LbSinL(angle)) >> 16;
+        drop->veloc_base.y.val = (speed * LbCosL(angle)) >> 16;
+        drop->veloc_base.z.val = (46 + (int)((h >> 16) % 45)) * size / 256;
+    }
+    sub_sound(thing, sound);
+}
+
 TbBool creature_submerge_begin(struct Thing *thing, TbBool at_once)
 {
     struct CreatureControl *cctrl = sub_cctrl(thing);
@@ -381,7 +420,9 @@ TbBool creature_submerge_begin(struct Thing *thing, TbBool at_once)
     r->home_y = subtile_slab(thing->mappos.y.stl.num);
     r->glide_turns = 0;
     r->next_glide = sub_turn() + 60 + sub_hash(thing->index * 977u + sub_turn()) % 120;
-    r->next_bubble = sub_turn() + 4;
+    r->next_bubble = sub_turn() + 1;
+    r->target = 0;
+    r->next_scan = sub_turn();
     set_flag(cctrl->stateblock_flags, CCSpl_Submerged);
     thing->movement_flags |= TMvF_BeingSacrificed;
     sub_stop(thing);
@@ -406,6 +447,7 @@ static void sub_release(struct Thing *thing)
     struct CreatureControl *cctrl = sub_cctrl(thing);
     if (cctrl == NULL)
         return;
+    thing->flags &= ~TAF_WaterAmbush;
     clear_flag(cctrl->stateblock_flags, CCSpl_Submerged | CCSpl_Dragged);
     thing->movement_flags &= ~TMvF_BeingSacrificed;
     cctrl->sacrifice.animation_counter = 0;
@@ -488,8 +530,8 @@ static void sub_surface_signs(struct Thing *thing, struct SubmergeRec *r)
             bubble->veloc_base.y.val = 0;
             bubble->veloc_base.z.val = 0;
         }
-        /* a bubble or two a second, unevenly; a few close together now and then */
-        r->next_bubble = sub_turn() + (((h >> 14) & 3) == 0 ? 3 : 10 + ((h >> 16) % 24));
+        /* A cluster rises, pops and leaves room for the next one. */
+        r->next_bubble = sub_turn() + (17 + ((h >> 16) % 9));
     }
 }
 
@@ -649,7 +691,19 @@ static TbBool sub_prey(const struct Thing *thing, const struct Thing *prey)
     return true;
 }
 
-static struct Thing *sub_find_prey(struct Thing *thing)
+static TbBool sub_candidate(const struct Thing *thing, const struct Thing *other, const struct SubmergeRec *r)
+{
+    if (!thing_exists(other) || !thing_is_creature(other) || (other == thing))
+        return false;
+    if ((other->index == r->rolled) && ((int32_t)other->creation_turn == r->rolled_born)
+        && (sub_turn() - r->rolled_turn < SUB_ROLL_AGAIN))
+        return false;
+    /* Check the circle from the hunter's current position, including between path updates. */
+    return (get_2d_distance_squared(&thing->mappos, &other->mappos) <= SUB_SENSE * SUB_SENSE)
+        && sub_prey(thing, other);
+}
+
+static struct Thing *sub_find_prey(struct Thing *thing, const struct SubmergeRec *r)
 {
     const MapSlabCoord sx = subtile_slab(thing->mappos.x.stl.num), sy = subtile_slab(thing->mappos.y.stl.num);
     for (int dy = 0; dy < STL_PER_SLB; dy++)
@@ -665,7 +719,7 @@ static struct Thing *sub_find_prey(struct Thing *thing)
                 if (thing_is_invalid(t))
                     break;
                 i = t->next_on_mapblk;
-                if (sub_prey(thing, t))
+                if (sub_candidate(thing, t, r))
                     return t;
             }
         }
@@ -727,6 +781,139 @@ static void sub_glide(struct Thing *thing, struct SubmergeRec *r)
     }
 }
 
+/* Flood connected water only. Each visited slab remembers the first step to it.
+ * A shore target draws the hunter to the nearest accessible water, never across land. */
+static struct Coord3d sub_waypoint(const struct Thing *thing, const struct Thing *other)
+{
+    enum { radius = 8, side = 2 * radius + 1 };
+    struct Step { int dx, dy, first; } queue[side * side];
+    unsigned char seen[side][side] = {{0}};
+    const MapSlabCoord sx = subtile_slab(thing->mappos.x.stl.num), sy = subtile_slab(thing->mappos.y.stl.num);
+    int count = 1;
+    queue[0] = (struct Step){0, 0, 0};
+    seen[radius][radius] = 1;
+    int best = 0;
+    int64_t best_dist = INT64_MAX;
+    for (int at = 0; at < count; at++)
+    {
+        const struct Step here = queue[at];
+        const int64_t dx = subtile_coord_center(slab_subtile_center(sx + here.dx)) - other->mappos.x.val;
+        const int64_t dy = subtile_coord_center(slab_subtile_center(sy + here.dy)) - other->mappos.y.val;
+        const int64_t dist = dx * dx + dy * dy;
+        if (dist < best_dist)
+        {
+            best_dist = dist;
+            best = here.first;
+            if (dist < COORD_PER_SLB * COORD_PER_SLB / 4)
+                break;
+        }
+        static const int step[4][2] = {{1,0},{0,1},{-1,0},{0,-1}};
+        for (int n = 0; n < 4; n++)
+        {
+            const int x = here.dx + step[n][0], y = here.dy + step[n][1];
+            if ((x < -radius) || (x > radius) || (y < -radius) || (y > radius) || seen[x+radius][y+radius])
+                continue;
+            seen[x+radius][y+radius] = 1;
+            if (slab_coords_invalid(sx + x, sy + y) || !sub_water_slab(sx + x, sy + y))
+                continue;
+            queue[count] = (struct Step){x, y, (at == 0) ? count : here.first};
+            count++;
+        }
+    }
+    struct Coord3d pos = thing->mappos;
+    pos.x.val = subtile_coord_center(slab_subtile_center(sx + queue[best].dx));
+    pos.y.val = subtile_coord_center(slab_subtile_center(sy + queue[best].dy));
+    if (best == 0)
+    {
+        /* Approach the bank while keeping the centre of the hunter inside its water slab. */
+        const int edge = COORD_PER_SLB / 2 - 60;
+        const int x = other->mappos.x.val - pos.x.val, y = other->mappos.y.val - pos.y.val;
+        pos.x.val += (x > edge) ? edge : (x < -edge) ? -edge : x;
+        pos.y.val += (y > edge) ? edge : (y < -edge) ? -edge : y;
+    }
+    return pos;
+}
+
+static struct Thing *sub_chase(struct Thing *thing, struct SubmergeRec *r)
+{
+    struct Thing *found = sub_find_prey(thing, r);
+    if (!thing_is_invalid(found))
+        return found;
+    const uint32_t now = sub_turn();
+    struct Thing *target = thing_get(r->target);
+    if (r->target && (!sub_candidate(thing, target, r) || ((int32_t)target->creation_turn != r->target_born)))
+    {
+        r->target = 0;
+        r->next_scan = now;
+        r->next_glide = now + 30;
+    }
+    if ((int32_t)(now - r->next_scan) >= 0)
+    {
+        /* Scan for the closest eligible creature. Keep the same one on a tie. */
+        const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+        long closest = r->target ? get_2d_distance(&thing->mappos, &target->mappos) : LONG_MAX;
+        ThingIndex i = (list != NULL) ? list->index : 0;
+        for (int n = 0; (i != 0) && (n < THINGS_COUNT); n++)
+        {
+            struct Thing *enemy = thing_get(i);
+            if (thing_is_invalid(enemy))
+                break;
+            i = enemy->next_of_class;
+            if (!sub_candidate(thing, enemy, r))
+                continue;
+            const long d = get_2d_distance(&thing->mappos, &enemy->mappos);
+            if (d < closest)
+            {
+                closest = d;
+                target = enemy;
+                r->target = target->index;
+                r->target_born = (int32_t)target->creation_turn;
+            }
+        }
+        r->next_scan = now + 5;
+        if (r->target)
+        {
+            r->glide_turns = 0;
+            r->chase_step = sub_waypoint(thing, target);
+        }
+    }
+    if (!r->target)
+    {
+        if (!(thing->flags & TAF_WaterAmbush)) sub_glide(thing, r);
+        return INVALID_THING;
+    }
+    const int dx = r->chase_step.x.val - thing->mappos.x.val;
+    const int dy = r->chase_step.y.val - thing->mappos.y.val;
+    const long distance = get_2d_distance(&thing->mappos, &r->chase_step);
+    if (distance > 0)
+    {
+        struct Coord3d pos = r->chase_step;
+        if (distance > SUB_SWIM_SPEED)
+        {
+            pos.x.val = thing->mappos.x.val + dx * SUB_SWIM_SPEED / distance;
+            pos.y.val = thing->mappos.y.val + dy * SUB_SWIM_SPEED / distance;
+        }
+        pos.z.val = get_floor_height_at(&pos);
+        if (sub_water_slab(coord_slab(pos.x.val), coord_slab(pos.y.val)) && !thing_in_wall_at(thing, &pos))
+        {
+            thing->move_angle_xy = get_angle_xy_to(&thing->mappos, &pos);
+            move_thing_in_map(thing, &pos);
+        }
+        else
+            r->next_scan = now + 1;
+    }
+    /* Reaching across an open bank is possible, reaching through a corner or a door is not. */
+    const long reach = get_2d_distance(&thing->mappos, &target->mappos);
+    if (reach <= COORD_PER_STL * 2)
+    {
+        struct Coord3d eye = thing->mappos;
+        eye.z.val = max(eye.z.val, target->mappos.z.val) + COORD_PER_STL / 2;
+        if (line_of_sight_2d(&eye, &target->mappos))
+            return target;
+    }
+    return INVALID_THING;
+}
+
 /** The grab: out of the water at the one on its slab. A failed roll: it jumps out alone and fights it. */
 static void sub_ambush(struct Thing *thing, struct CreatureControl *cctrl, struct SubmergeRec *r, struct Thing *prey)
 {
@@ -740,10 +927,12 @@ static void sub_ambush(struct Thing *thing, struct CreatureControl *cctrl, struc
     pos.x.val -= (MapCoord)((48 * LbSinL(thing->move_angle_xy)) >> 16);
     pos.y.val += (MapCoord)((48 * LbCosL(thing->move_angle_xy)) >> 16);
     pos.z.val = get_floor_height_at(&pos);
-    if (!thing_in_wall_at(thing, &pos))
+    r->target_born = (int32_t)prey->creation_turn;
+    r->target = 0;
+    r->grab_from = prey->mappos;
+    if (sub_on_water(prey) && sub_water_slab(coord_slab(pos.x.val), coord_slab(pos.y.val)) && !thing_in_wall_at(thing, &pos))
         move_thing_in_map(thing, &pos);
-    sub_splash(thing);
-    sub_sound(thing, SUB_SOUND_LEAP);
+    sub_splash(thing, SUB_SOUND_LEAP, 290);
     if ((int)roll >= chance)
     {
         r->rolled = prey->index;
@@ -778,7 +967,7 @@ static struct Thing *sub_victim(const struct Thing *thing, const struct Creature
     return prey;
 }
 
-static void sub_hurt(struct Thing *thing, struct Thing *prey)
+static TbBool sub_hurt(struct Thing *thing, struct Thing *prey)
 {
     HitPoints dmg = (HitPoints)calculate_melee_damage(thing, 0);
     if (dmg < 1)
@@ -787,6 +976,23 @@ static void sub_hurt(struct Thing *thing, struct Thing *prey)
         dmg = prey->health - 1; /* (mine) the drag never kills */
     if (dmg > 0)
         apply_damage_to_thing_and_display_health(prey, dmg, thing->owner);
+    return dmg > 0;
+}
+
+/* Give the released victim a real impulse. Normal collision and gravity take over at once. */
+static void sub_eject(struct Thing *prey)
+{
+    sub_release(prey);
+    sub_splash(prey, SUB_SOUND_LEAP, 318);
+    const long room = (long)get_ceiling_height_at(&prey->mappos) - (long)prey->mappos.z.val - prey->clipbox_size_z - 8;
+    const int gravity = prey->fall_acceleration;
+    if ((room > 0) && (gravity > 0))
+    {
+        const long top = (room < 560) ? room : 560;
+        const int impulse = (int)(LbSqrL(gravity * gravity + 8 * gravity * top) - gravity) / 2;
+        prey->veloc_push_add.z.val = impulse;
+        prey->state_flags |= TF1_PushAdd;
+    }
 }
 
 static void sub_turn_creature(struct Thing *thing, struct CreatureControl *cctrl)
@@ -826,8 +1032,7 @@ static void sub_turn_creature(struct Thing *thing, struct CreatureControl *cctrl
             sub_set_depth(cctrl, SUB_DEPTH - (int)((t - SUB_DIVE_AIR) * SUB_DEPTH / (SUB_DIVE_TURNS - SUB_DIVE_AIR)));
         if (t == SUB_DIVE_AIR)
         {
-            sub_splash(thing);
-            sub_sound(thing, SUB_SOUND_DIVE);
+            sub_splash(thing, SUB_SOUND_DIVE, 278);
         }
         if (t >= SUB_DIVE_TURNS)
         {
@@ -837,18 +1042,15 @@ static void sub_turn_creature(struct Thing *thing, struct CreatureControl *cctrl
         break;
     case SubPh_Under:
     {
-        sub_glide(thing, r);
+        struct Thing *found = sub_chase(thing, r);
         sub_surface_signs(thing, r);
-        struct Thing *found = sub_find_prey(thing);
         if (!thing_is_invalid(found))
         {
-            if ((found->index == r->rolled) && ((int32_t)found->creation_turn == r->rolled_born)
-                && (now - r->rolled_turn < SUB_ROLL_AGAIN))
-                break;
             struct Thing *shadow = thing_get(r->shadow);
             if (thing_exists(shadow) && (shadow->class_id == TCls_EffectElem) && (shadow->parent_idx == thing->index))
                 shadow->health = 1;
             r->shadow = 0;
+            thing->flags &= ~TAF_WaterAmbush;
             sub_ambush(thing, cctrl, r, found);
         }
         break;
@@ -861,6 +1063,23 @@ static void sub_turn_creature(struct Thing *thing, struct CreatureControl *cctrl
             sub_set_phase(thing, cctrl, SubPh_Surface);
             break;
         }
+        /* A target on the bank is drawn into the pool, never the hunter onto dry land. */
+        if (!sub_on_water(prey))
+        {
+            struct Coord3d pos = r->grab_from;
+            const int step = (t < SUB_GRAB_TURNS) ? (int)t : SUB_GRAB_TURNS;
+            pos.x.val += (thing->mappos.x.val - pos.x.val) * step / SUB_GRAB_TURNS;
+            pos.y.val += (thing->mappos.y.val - pos.y.val) * step / SUB_GRAB_TURNS;
+            pos.z.val = get_floor_height_at(&pos);
+            if (!thing_in_wall_at(prey, &pos))
+                move_thing_in_map(prey, &pos);
+            if ((t >= SUB_GRAB_TURNS) && !sub_on_water(prey))
+            {
+                sub_release(prey);
+                sub_set_phase(thing, cctrl, SubPh_Surface);
+                break;
+            }
+        }
         if (t >= SUB_GRAB_TURNS)
             sub_set_phase(thing, cctrl, SubPh_Drag);
         break;
@@ -869,6 +1088,7 @@ static void sub_turn_creature(struct Thing *thing, struct CreatureControl *cctrl
         if (thing_is_invalid(prey))
         {
             sub_set_phase(thing, cctrl, SubPh_Leap);
+            sub_splash(thing, SUB_SOUND_LEAP, 278);
             break;
         }
         const int depth = SUB_DEPTH - (int)((t < SUB_DRAG_SINK ? t : SUB_DRAG_SINK) * SUB_DEPTH / SUB_DRAG_SINK);
@@ -876,32 +1096,44 @@ static void sub_turn_creature(struct Thing *thing, struct CreatureControl *cctrl
         struct CreatureControl *pctrl = creature_control_get_from_thing(prey);
         sub_set_depth(pctrl, depth);
         sub_stop(prey);
+        if (t >= SUB_DRAG_SINK)
+            sub_surface_signs(thing, r);
         if ((t > 0) && (t % SUB_HURT_EVERY == 0))
-            sub_hurt(thing, prey);
+        {
+            const TbBool damaged = sub_hurt(thing, prey);
+            if (damaged && (t < SUB_DRAG_TURNS))
+                sub_splash(thing, SUB_SOUND_DIVE, 183);
+        }
         if (t >= SUB_DRAG_TURNS)
         {
-            sub_set_phase(thing, cctrl, SubPh_Leap);
-            sub_splash(thing);
+            /* The last hit and the launch share one burst and one sample. */
+            sub_eject(prey);
+            sub_set_phase(thing, cctrl, SubPh_Eject);
+            r->next_bubble = now + 4;
         }
         break;
     }
+    case SubPh_Eject:
+        if (t >= SUB_EJECT_DELAY)
+        {
+            sub_set_phase(thing, cctrl, SubPh_Leap);
+            sub_splash(thing, SUB_SOUND_LEAP, 295);
+        }
+        else
+            sub_surface_signs(thing, r);
+        break;
     case SubPh_Leap:
     case SubPh_Surface:
     {
         const int depth = (int)(t * SUB_DEPTH * 2 / SUB_LEAP_TURNS);
         sub_set_depth(cctrl, depth);
-        if (!thing_is_invalid(prey) && (phase == SubPh_Leap))
-        {
-            sub_set_depth(creature_control_get_from_thing(prey), depth);
-            sub_stop(prey);
-        }
         if (t >= SUB_LEAP_TURNS)
         {
             struct Thing *enemy = thing_get(cctrl->teleport_y);
-            if (!thing_is_invalid(prey))
-                sub_release(prey);
             sub_release(thing);
-            sub_fight(thing, enemy);
+            if (thing_exists(enemy) && ((int32_t)enemy->creation_turn == r->target_born)
+                && sub_prey(thing, enemy) && (get_2d_distance(&thing->mappos, &enemy->mappos) <= SUB_SENSE))
+                sub_fight(thing, enemy);
         }
         break;
     }
@@ -938,7 +1170,7 @@ void creature_submerge_after_move(struct Thing *thing)
         const int hp = creature_submerge_phase(holder);
         const struct CreatureControl *hctrl = sub_cctrl(holder);
         const struct SubmergeRec *hr = (hctrl != NULL) ? sub_rec(holder) : NULL;
-        if ((hctrl == NULL) || (hr == NULL) || ((hp != SubPh_Grab) && (hp != SubPh_Drag) && (hp != SubPh_Leap))
+        if ((hctrl == NULL) || (hr == NULL) || ((hp != SubPh_Grab) && (hp != SubPh_Drag))
             || (hctrl->teleport_y != thing->index) || (hr->since == 0))
         {
             sub_release(thing);

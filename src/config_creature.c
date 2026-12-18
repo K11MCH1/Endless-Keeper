@@ -132,6 +132,7 @@ const struct NamedCommand creaturetype_instance_properties[] = {
   {"DISPLAY_SWIPE",        InstPF_UsesSwipe},
   {"RANGED_BUFF",          InstPF_RangedBuff},
   {"NEEDS_TARGET",         InstPF_NeedsTarget},
+  {"FIXED_COOLDOWN",       InstPF_FixedCooldown},
   {"READY_FROM_START",     InstPF_ReadyFromStart},
   {NULL,                     0},
   };
@@ -223,6 +224,7 @@ const struct NamedCommand creature_graphics_desc[] = {
   {"CASTARMED",         1+CGI_CastArmed     }, // summoned weapon / battle stance
   {"JUMP",              1+CGI_Jump          }, // submerge: the leap out of the water
   {"DIVE",              1+CGI_Dive          }, // submerge: the dive into the water
+  {"WATERDRAG",         1+CGI_WaterDrag     }, // submerge: pulling prey under
   {NULL,                                 0},
   };
 

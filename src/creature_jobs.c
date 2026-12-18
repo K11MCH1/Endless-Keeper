@@ -51,6 +51,7 @@
 #include "creature_states_lair.h"
 #include "creature_states_pray.h"
 #include "world_stream.h"
+#include "thing_creature.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -500,6 +501,8 @@ TbBool creature_find_and_perform_anger_job(struct Thing *creatng)
  */
 TbBool creature_will_reject_job(const struct Thing *creatng, CreatureJob jobpref)
 {
+    if ((jobpref & (Job_CAPTIVITY|Job_PAINFUL_TORTURE|Job_KINKY_TORTURE)) && is_earth_elemental(creatng))
+        return true;
     if (player_uses_power_obey(creatng->owner) && ((game.conf.rules[creatng->owner].gameplay.classic_bugs_flags & ClscBug_MustObeyKeepsNotDoJobs) == 0)) {
         return false;
     }

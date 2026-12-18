@@ -1,0 +1,1 @@
+REM Gloamspire - Black Undead stronghold. Ward groups in setpiece.cfg.

@@ -1948,6 +1948,8 @@ static long ariadne_creature_blocked_by_wall_at(struct Thing *thing, const struc
     mvpos.x.val = pos->x.val;
     mvpos.y.val = pos->y.val;
     mvpos.z.val = pos->z.val;
+    if (forest_blocks_step(thing, pos))
+        return true;
     mvpos.z.val = get_floor_height_under_thing_at(thing, &thing->mappos);
     thing->mappos.z.val = mvpos.z.val;
     ret = creature_cannot_move_directly_to(thing, &mvpos);

@@ -86,6 +86,7 @@ enum ShotUpdateLogics {
     ShUL_GodLightBall,
     ShUL_TrapTNT,
     ShUL_TrapLightning,
+    ShUL_ThrownRock,
 };
 
 /******************************************************************************/
@@ -101,6 +102,7 @@ struct Thing *create_shot(struct Coord3d *pos, ThingModel model, unsigned short 
 TngUpdateRet update_shot(struct Thing *thing);
 TbBool thing_is_shot(const struct Thing *thing);
 
+long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coord3d *pos);
 long get_damage_of_melee_shot(struct Thing *shotng, const struct Thing *target, TbBool NeverBlock);
 void create_relevant_effect_for_shot_hitting_thing(struct Thing *shotng, struct Thing *target);
 int weight_calculated_push_strenght(int weight, int push_strength);

@@ -1,0 +1,8 @@
+[creature_earth_elemental]
+ENG = "Earth Elemental"
+
+[elem_throw_tip]
+ENG = "Boulder Throw. Hurls a spinning boulder with the force of a melee blow. Recharges in 6 seconds."
+
+[elem_grab_tip]
+ENG = "Grab. Stone traps the enemy for 4 seconds, dealing 50 damage every 1.5 seconds. The enemy can still attack. Recharges in 20 seconds."

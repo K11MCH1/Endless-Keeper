@@ -29,18 +29,12 @@
 #include "vidmode.h"
 #include "world_grade.h"
 #include "kfx/renderer/RendererManager.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* the effect elements a creature in water throws up (effects.toml: DRIP1 22, DRIP2 29, WATERDROP 31, SPLASH 38,
- * DRIP3 40) */
-static TbBool splash_model(ThingModel model)
-{
-    return (model == 22) || (model == 29) || (model == 31) || (model == 38) || (model == 40);
-}
 
 #define SPL_LIGHTS 5        /* shade to the nearest of 0, 8, 16, 24, 32 (none) */
 #define SPL_KINDS 8         /* colours made this game (a texture set's water each); more fall back to the original */
@@ -209,9 +203,10 @@ static void make_remap(struct SplashKind *k, int level)
 
 const unsigned char *world_water_splash_remap(const struct Thing *thing, int shade)
 {
-    if ((water_shader_level == 0) || !RendererIsGPUBackend() || (thing == NULL) ||
-        (thing->class_id != TCls_EffectElem) || !splash_model(thing->model) || (engine_palette == NULL) || !fade_tables_ready)
-        return NULL;
+    if (!thing || thing->class_id != TCls_EffectElem || !water_splash_model(thing->model) ||
+        !engine_palette || !fade_tables_ready) return NULL;
+    const TbBool blood = (thing->flags & TAF_BloodySplash) != 0;
+    if (!blood && (!water_shader_level || !RendererIsGPUBackend())) return NULL;
     if (mask[1] == 0)
     {
         for (int i = 0; i < 256; i++)
@@ -224,7 +219,11 @@ const unsigned char *world_water_splash_remap(const struct Thing *thing, int sha
     int variation = (ext == 0) ? game.texture_id : (ext - 1);
     if ((variation < 0) || (variation >= TEXTURE_VARIATIONS_COUNT))
         variation = 0;
-    struct SplashKind *k = kind_for(variation);
+    /* Reserve a tint so a map with many water colours cannot exhaust the
+     * regular splash cache and turn the pool's spray pale blue. */
+    static struct SplashKind crimson = { .variation = BLOODY_POOL_SET,
+        .rc = { .hue = 356.0f, .sat_mul = 0.10f, .sat_add = 0.85f, .val_mul = 0.92f, .val_add = 0.06f } };
+    struct SplashKind *k = blood ? &crimson : kind_for(variation);
     if (k == NULL)
         return NULL;
     const int level = (shade < 0) ? (SPL_LIGHTS - 1) : ((shade + 4) / 8 < SPL_LIGHTS - 1 ? (shade + 4) / 8 : SPL_LIGHTS - 1);

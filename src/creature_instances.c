@@ -56,6 +56,7 @@
 
 #include "keeperfx.hpp"
 #include "world_colours.h"
+#include "world_stream.h"
 #include "world_progress.h"
 #include "world_circles.h"
 #include "world_wallbreak.h"
@@ -70,6 +71,9 @@
 #include "world_game_rules.h"
 #include "world_consecrate.h"
 #include "world_keepsake.h"
+#include "creature_senses.h"
+#include "world_truce.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -210,6 +214,8 @@ TbBool creature_instance_is_available(const struct Thing *thing, CrInstance inst
     TRACE_THING(thing);
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     if (creature_control_invalid(cctrl))
+        return false;
+    if (inst_id == CrInst_FLY && bloody_pool_blocks_flight(thing))
         return false;
     if (cctrl->instance_available[inst_id] && world_consecrate_blocks_instance(thing, inst_id))
         return false; /* endless: silenced by an enemy Monk's Consecrated Ground (2026-12-12) */
@@ -574,6 +580,20 @@ long instf_creature_cast_spell(struct Thing *creatng, int32_t *param)
         // If the targtng_idx is just the caster itself, we can call creature_cast_spell
         // instead of creature_cast_spell_at_thing.
         target = thing_get(cctrl->targtng_idx);
+    }
+    if (flag_is_set(spconf->spell_flags, CSAfF_RockGrab))
+    {
+        const struct InstanceInfo *info = creature_instance_info_get(cctrl->instance_id);
+        if (thing_is_invalid(target) || !thing_is_creature(target) || target->health < 0 || thing_is_picked_up(target)
+            || !players_are_enemies(creatng->owner, target->owner) || world_truce_area_spares(target, creatng->owner)
+            || creature_under_spell_effect(target, CSAfF_RockGrab) || creature_is_immune_to_spell_effect(target, CSAfF_RockGrab)
+            || get_2d_distance(&creatng->mappos, &target->mappos) > info->range_max
+            || !line_of_sight_2d(&creatng->mappos, &target->mappos))
+            return 0;
+        apply_spell_effect_to_thing(target, spl_idx, cctrl->exp_level, creatng->owner);
+        cctrl->instance_use_turn[cctrl->instance_id] = get_gameturn();
+        world_keepsake_instance_used(creatng, cctrl->instance_id);
+        return 0;
     }
     // Start cooldown after spell effect activates
     cctrl->instance_use_turn[cctrl->instance_id] = get_gameturn();
@@ -1106,6 +1126,9 @@ long instf_pretty_path(struct Thing *creatng, int32_t *param)
     struct Dungeon* dungeon = get_dungeon(creatng->owner);
     MapSlabCoord slb_x = subtile_slab(creatng->mappos.x.stl.num);
     MapSlabCoord slb_y = subtile_slab(creatng->mappos.y.stl.num);
+    // Recheck at the point of conversion, including an already queued or possessed Imp.
+    if (forest_grass_slab(slb_x,slb_y))
+        return 0;
     create_effect(&creatng->mappos, imp_spangle_effects[get_player_color_idx(creatng->owner)], creatng->owner);
     thing_play_sample(creatng, snd_spell_stars, NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
     place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(slb_x), slab_subtile_center(slb_y), creatng->owner, 1);

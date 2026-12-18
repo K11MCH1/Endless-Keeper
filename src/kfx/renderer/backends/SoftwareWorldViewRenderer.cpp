@@ -11,6 +11,7 @@
 #include "keeperfx.hpp"       // EngineSpriteDrawUsingAlpha
 #include "bflib_vidraw.h"   // LbSpriteDrawUsingScalingData, DrawAlphaSpriteUsingScalingData
 #include "kfx/renderer/SpriteScale.h"
+#include "kfx/renderer/DrawState.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -72,7 +73,7 @@ void SoftwareWorldViewRenderer::ReexecuteDeferredWorld()
 void SoftwareWorldViewRenderer::SubmitKeeperSprite(const struct SpriteScale* scale,
                                                    const unsigned char* data, int src_w, int /*src_h*/,
                                                    int32_t content_h,
-                                                   unsigned int /*draw_flags*/, const unsigned char* /*remap*/,
+                                                   unsigned int draw_flags, const unsigned char* remap,
                                                    int32_t /*sprite_id*/)
 {
     const struct TbSourceBuffer buffer = {
@@ -83,7 +84,11 @@ void SoftwareWorldViewRenderer::SubmitKeeperSprite(const struct SpriteScale* sca
     };
     LbSpriteSetScalingData(scale->frame_x, scale->frame_y, scale->frame_src_w, scale->frame_src_h,
                            scale->frame_dst_w, scale->frame_dst_h);
-    if (EngineSpriteDrawUsingAlpha)
+    // The normal scaler uses the solid path whenever a remap is present.
+    // The remap scaler can blend the tinted sprite with the dungeon underneath.
+    if ((draw_flags & KFX_SPRITE_MIRROR_IMAGE) && remap)
+        LbSpriteDrawRemapUsingScalingData(scale->content_x, scale->content_y, &buffer, remap);
+    else if (EngineSpriteDrawUsingAlpha)
         DrawAlphaSpriteUsingScalingData(scale->content_x, scale->content_y, &buffer);
     else
         LbSpriteDrawUsingScalingData(scale->content_x, scale->content_y, &buffer);

@@ -46,6 +46,7 @@
 #include "world_risen.h"
 #include "world_stream.h"
 #include "world_torture.h"
+#include "creature_cube.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -56,6 +57,10 @@
  */
 short at_kinky_torture_room(struct Thing *thing)
 {
+    if (is_earth_elemental(thing)) {
+        set_start_state(thing);
+        return 0;
+    }
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     cctrl->target_room_id = 0;
     struct Room* room = get_room_thing_is_on(thing);
@@ -88,6 +93,10 @@ short at_kinky_torture_room(struct Thing *thing)
  */
 short at_torture_room(struct Thing *thing)
 {
+    if (is_earth_elemental(thing)) {
+        set_start_state(thing);
+        return 0;
+    }
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     cctrl->target_room_id = 0;
     struct Room* room = get_room_thing_is_on(thing);
@@ -327,6 +336,7 @@ void convert_creature_to_ghost(struct Room *room, struct Thing *thing)
 
 void convert_tortured_creature_owner(struct Thing *creatng, PlayerNumber new_owner)
 {
+    if (is_gelatinous_cube(creatng) || is_earth_elemental(creatng)) return;
     output_player_message(new_owner, SMsg_TortureConverted, 0); /* mp: D36 */
     if ((creatng->owner != new_owner) && (creatng->owner != game.neutral_player_num)) {
         output_player_message(creatng->owner, SMsg_CreatureJoinedEnemy, 0);

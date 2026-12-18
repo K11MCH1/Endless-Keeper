@@ -896,7 +896,7 @@ long world_champion_speed(const struct Thing *thing, long speed)
 
 void world_champion_status_at(const struct Thing *thing, long scrpos_x, long scrpos_y, long units_per_px)
 {
-    if (!world_champion_is(thing))
+    if (!(thing->owner==PLAYER_GOOD && (thing->flags & TAF_ShCaptain)) && !world_champion_is(thing))
         return;
     if (!wch_crown_tried)
     {

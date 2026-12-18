@@ -9,6 +9,10 @@
  *     symmetrical and not, but there is always 1 entrance and the opposite end side of the entrance (or at the end
  *     of the outpost if its asymmetrical) should be a Heroes heart."
  *
+ *     From generator 11 the site determines the building (world_stronghold.c).
+ *     A persistent garrison grows at dawn. Its yard, sentries and portal
+ *     reserves share the same budget. Older worlds keep the following rules.
+ *
  *     Sizes (2026-11-08): outposts and fortresses come in five sizes, each with its own layout, picked by the best
  *     creature level of the keeper nearest it when its ground is first made: Small (levels 1-3), Moderate (4-7),
  *     Medium (8-11), Large (12-19) and Massive (20 and up). Small and Moderate ones keep the old rules: a fortress has
@@ -28,8 +32,23 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_outpost.h"
+#include "world_stronghold.h"
+#include "world_threat.h"
+#include "world_game_rules.h"
+#include "thing_doors.h"
+#include "thing_objects.h"
+#include "engine_camera.h"
+#include "power_hand.h"
+#include "map_columns.h"
+#include "custom_sprites.h"
+#include "creature_states_combt.h"
+#include "creature_instances.h"
+#include "thing_effects.h"
+#include <stddef.h>
+#include "thing_traps.h"
 
 #include <string.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
 
@@ -70,14 +89,17 @@
 extern "C" {
 #endif
 /******************************************************************************/
-#define SH_N_MAX 47             /* the largest box (Massive) */
+#define SH_N_MAX SH_SIDE
+#define SH_OLD_MAX 47
+static TbBool sh_new(void) { return world_gen_version() >= WG_STRONGHOLDS_VERSION; }
 #define LEGACY_N 21             /* the outposts before the sizes */
 #define OP_REGION 96            /* one outpost at most per 96x96 slabs (6x6 chunks) */
 #define OP_CHANCE 55            /* percent of regions with one */
 #define OP_START_DIST 70        /* slabs from the world's start at least */
 #define OP_PATH 6               /* earth dug out from an outpost's entrance */
 #define OP_MARGIN 4             /* slabs kept clear of the generator's structures */
-#define FT_REACH (SH_N_MAX / 2 + 2) /* slabs from a fortress's middle its ground can reach */
+#define SH_SHIFT 10 /* the generator's fortress radius */
+#define FT_REACH (sh_new() ? SH_SIDE / 2 + 2 + SH_SHIFT : SH_OLD_MAX / 2 + 2) /* slabs from a fortress's middle its ground can reach */
 #define SH_MAX_GATES 12
 #define SH_MAX_TRAPS 48
 #define SH_MAX_ITEMS 96
@@ -94,7 +116,7 @@ static const int sh_outpost_n[ShT_COUNT] = {19, 25, 31, 39, 47};
 static const int sh_fortress_n[ShT_COUNT] = {17, 23, 31, 39, 47};
 
 enum OpCell { OpC_Rock = 0, OpC_Wall, OpC_Floor, OpC_Lava, OpC_Causeway, OpC_Heart, OpC_Room, OpC_Door, OpC_Water, OpC_Earth,
-    OpC_Path, OpC_None, OpC_Hall };
+    OpC_Path, OpC_None, OpC_Hall, OpC_Yard, OpC_Island };
 /* OpC_None: the land's own ground (the sized strongholds' cells they don't use); OpC_Hall: a claimed hall, walled except
    over lava or water (a causeway there) */
 
@@ -106,11 +128,17 @@ struct ShItem {
 
 enum ShGateFlags { ShG_Breach = 0x01, ShG_Heart = 0x02, ShG_Decor = 0x04 };
 
+#define SH_GOALS 12
+enum ShLeader { ShL_Priest=1, ShL_Knight, ShL_Mage, ShL_Archer, ShL_Champion };
+struct ShGoal { uint8_t kind,x,y; };
 struct OpPlan {
+    struct ShGoal goal[SH_GOALS];
+    uint8_t goals, ritual, commander, bell;
     uint8_t family, tier;
     int64_t rx, ry;                    /* outposts: the region; fortresses: the generator structure's start chunk */
     int64_t x0, y0;                    /* world slab of the box's corner */
     int n;                             /* the box's side */
+    uint8_t theme, moat, bridge, walled, islands, modern;
     int fill;                          /* fortresses: the box round the middle (half side) whose cells it decides */
     uint8_t dir;                       /* the entrance's side: 0 north, 1 east, 2 south, 3 west */
     uint8_t cell[SH_N_MAX * SH_N_MAX];
@@ -133,6 +161,9 @@ struct OpPlan {
 };
 
 enum OpFlags {
+    OPF_Scouted = 0x80,
+    OPF_Bridges = 0x20,                 /* the world allowed bridges when this plan was chosen */
+    OPF_Razed = 0x40,
     OPF_Opened = 0x01,                 /* the entrance door is broken: the portals woke */
     OPF_HeartWoken = 0x02,             /* the heart's portal woke */
     OPF_Looted = 0x04,                 /* the heart fell and dropped its books */
@@ -140,7 +171,29 @@ enum OpFlags {
     OPF_Answer = 0x10,                 /* a Crusade road's alarm: its portals send their heroes unbroken (world_crusade.c) */
 };
 
+/* A guard slot is spent the first time it comes into play. Its cost stays
+ * charged after death, conversion, a gate firing or a chunk freezing. */
+#pragma pack(1)
+struct ShMission {
+    int64_t ax,ay;
+    uint32_t bell_turn;
+    uint16_t hp[SH_GOALS], elapsed;
+    uint8_t ready, runner, rang, started, invader, blessed, avatar, freed, corrupted, resolved;
+};
+struct ShDefence {
+    int32_t dawn;
+    double budget, spent;
+    uint64_t deployed;
+    uint16_t model[SH_SLOTS];
+    int8_t post[SH_SLOTS];
+    uint8_t rank[SH_SLOTS], count, grade, fixed, last_upper, growing;
+    uint8_t doors[64], traps[SH_MAX_TRAPS];
+    struct ShMission mission;
+};
+#pragma pack()
+
 struct OpState {
+    struct ShDefence defence;
     uint8_t family;
     int64_t rx, ry;
     int64_t cx, cy;                    /* the middle (world slab) */
@@ -153,6 +206,7 @@ struct OpState {
 
 static struct OpState *op_states;
 static int op_state_count, op_state_cap;
+static int sh_ntargets;
 /* a world saved before the outposts has ground explored without them: it gets none (saved: OPS is always written) */
 static TbBool op_on = true;
 
@@ -251,6 +305,8 @@ static void sh_item(struct OpPlan *p, int x, int y, uint8_t kind, uint16_t model
 
 static TbBool sh_item_at(const struct OpPlan *p, int x, int y)
 {
+    for (int i=0; i<p->goals; ++i)
+        if (p->goal[i].x==x && p->goal[i].y==y) return true;
     for (int i = 0; i < p->nitems; i++)
         if ((p->items[i].x == x) && (p->items[i].y == y))
             return true;
@@ -451,6 +507,7 @@ static void sh_decorate(struct OpPlan *p, struct OpRng *rng, int want)
         [WgB_Crystal] = {"ROCK_PILLAR", "MUSHROOM_RED"}, [WgB_Ruins] = {"GRAVE_STONE", "STATUE_HORNY"},
         [WgB_LavaOcean] = {"LAVA_PILLAR", "LAVA_ROCK"}, [WgB_FloodedOcean] = {"CATTAILS", "FERN_SMALL"},
         [WgB_LavaRivers] = {"LAVA_PILLAR", "LAVA_ROCK"}, [WgB_FloodedRivers] = {"CATTAILS", "FERN_SMALL"},
+        [WgB_DarkForest] = {"FERN_BROWN", "ROCK"},
         [WgB_DeadMans] = {"GRAVE_STONE", "ROCK"},
     };
     for (int d = 0; (d < want) && (ncand > 0) && (nm > 0); d++)
@@ -1383,6 +1440,12 @@ static void op_turn(struct OpPlan *p, int dir, TbBool mirror)
     static const int odx[4] = {0, 1, 0, -1}, ody[4] = {-1, 0, 1, 0};
     p->odx = odx[dir & 3];
     p->ody = ody[dir & 3];
+    for (int i=0; i<p->goals; ++i)
+    {
+        TURN(p->goal[i].x,p->goal[i].y,X,Y);
+        p->goal[i].x=X;
+        p->goal[i].y=Y;
+    }
     TURN(p->hx, p->hy, X, Y);
     p->hx = X;
     p->hy = Y;
@@ -1506,7 +1569,7 @@ static TbBool sh_heart_late(PlayerNumber plyr_idx, int64_t x1, int64_t y1, int64
 
 /** The best creature level of the human keeper whose heart is nearest a world slab (all of them when no heart is
  *  on the map). The box is the ground the stronghold being sized may reach (sh_heart_late). */
-static int sh_finder_level(int64_t wx, int64_t wy, int64_t bx1, int64_t by1, int64_t bx2, int64_t by2)
+int world_stronghold_finder_level(int64_t wx, int64_t wy, int64_t bx1, int64_t by1, int64_t bx2, int64_t by2)
 {
     /* test hook: KFX_WORLD_FINDERLEVEL=N decides every new stronghold as if its finder's best creature were level N */
     static int forced = -2;
@@ -1692,10 +1755,10 @@ static TbBool op_site(int64_t rx, int64_t ry, int64_t *mx0, int64_t *my0, uint64
     if (!op_region_rng(rx, ry, &rng))
         return false;
     rng.s ^= 0x53495A4553ULL; /* "SIZES": a stream of its own */
-    const int span = OP_REGION - SH_N_MAX - 2 * (OP_PATH + 2);
+    const int span = OP_REGION - SH_OLD_MAX - 2 * (OP_PATH + 2);
     *mx0 = rx * OP_REGION + OP_PATH + 2 + op_rand(&rng, span);
     *my0 = ry * OP_REGION + OP_PATH + 2 + op_rand(&rng, span);
-    const int64_t cx = *mx0 + SH_N_MAX / 2 - 8, cy = *my0 + SH_N_MAX / 2 - 8;
+    const int64_t cx = *mx0 + SH_OLD_MAX / 2 - 8, cy = *my0 + SH_OLD_MAX / 2 - 8;
     if (cx * cx + cy * cy < (int64_t)OP_START_DIST * OP_START_DIST)
         return false;
     *seed = op_mix(rng.s);
@@ -1745,6 +1808,8 @@ static TbBool sh_fortress_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
     {
         if ((op_states[k].family != ShF_Fortress) || (op_states[k].tier >= ShT_COUNT))
             continue;
+        if (sh_new() && (op_states[k].cx+37<x1 || op_states[k].cx-37>x2 ||
+            op_states[k].cy+37<y1 || op_states[k].cy-37>y2)) continue;
         const struct OpPlan *p = op_plan_of(&op_states[k]);
         if (p == NULL)
             continue;
@@ -1780,8 +1845,8 @@ static TbBool op_plan_make_sized(int64_t rx, int64_t ry, int tier, int found_lev
     p->rx = rx;
     p->ry = ry;
     p->n = sh_outpost_n[tier];
-    p->x0 = mx0 + (SH_N_MAX - p->n) / 2;
-    p->y0 = my0 + (SH_N_MAX - p->n) / 2;
+    p->x0 = mx0 + (SH_OLD_MAX - p->n) / 2;
+    p->y0 = my0 + (SH_OLD_MAX - p->n) / 2;
     struct OpRng rng = {seed ^ ((uint64_t)tier << 40)};
     /* which way it faces first: the land is read in the plan's own frame */
     const int dir = op_rand(&rng, 4);
@@ -1827,6 +1892,8 @@ static TbBool sh_outpost_built_in_box(int64_t x1, int64_t y1, int64_t x2, int64_
     {
         if ((op_states[k].family != ShF_Outpost) || (op_states[k].tier == ShT_None))
             continue;
+        if (sh_new() && (op_states[k].cx+27<x1 || op_states[k].cx-27>x2 ||
+            op_states[k].cy+27<y1 || op_states[k].cy-27>y2)) continue;
         const struct OpPlan *pl = op_plan_of(&op_states[k]);
         if (pl == NULL)
             continue;
@@ -1926,7 +1993,7 @@ static void sh_finish(struct OpPlan *p, struct OpRng *rng, int found_level)
     for (int i = 0; i < got; i++)
         sh_item(p, lx[i], ly[i], ShI_Object, (uint16_t)sh_object_model(loot[op_rand(rng, 3)]), 0, 0);
     /* guards: Small and Moderate fortresses' heroes wait inside */
-    if ((p->family == ShF_Fortress) && (tier <= ShT_Moderate))
+    if (!p->modern && (p->family == ShF_Fortress) && (tier <= ShT_Moderate))
     {
         const int count = min(12, ((tier == ShT_Small) ? 3 + op_rand(rng, 2) + lv / 8 : 5 + op_rand(rng, 3) + lv / 6));
         int names[FT_GUARD_KINDS], w[FT_GUARD_KINDS], nk = 0, wsum = 0;
@@ -1967,12 +2034,293 @@ static void sh_finish(struct OpPlan *p, struct OpRng *rng, int found_level)
 /******************************************************************************/
 /* plans: decided, cached */
 
+/* Generator 11. Architecture comes from the site. The finder pays for a
+ * garrison only, and never determines which parts of a plan are drawn. */
+static uint64_t sh_seed(const struct OpState *st)
+{
+    return op_mix(world_seed() ^ op_mix((uint64_t)st->rx) ^ op_mix((uint64_t)st->ry + 0x51275ULL)
+        ^ ((uint64_t)st->family << 61));
+}
+
+static int sh_preferred(const struct OpState *st)
+{
+    /* A test may still request a particular size through the existing hook. */
+    const char *v = getenv("KFX_WORLD_FINDERLEVEL");
+    return (v && atoi(v)>0) ? sh_tier_for_level(atoi(v)) : (int)(sh_seed(st)%ShT_COUNT);
+}
+
+/* Reserve objective slabs before rolling loot. A missing optional mod must
+ * never change the room sequence or the permanent objective indices. */
+static void sh_add_goal(struct OpPlan *p, int kind, int x, int y)
+{
+    if (kind==ShO_Bell) p->bell=1;
+    if (p->goals<SH_GOALS)
+        p->goal[p->goals++]=(struct ShGoal){kind,x,y};
+}
+
+static void sh_in_wing(struct OpPlan *p, const struct ShLayout *l, int kind, int start)
+{
+    /* Prefer clear silhouettes. Only share a neighbouring slab in a
+       crowded wing if no room in this site has a more distant vacancy. */
+    for (int separation=2; separation>=1; --separation)
+    for (int j=0; j<l->rooms; ++j)
+    {
+        const struct ShChamber *r=&l->room[(start+j)%l->rooms];
+        for (int d=0; d<=r->w+r->h; ++d)
+            for (int y=r->y-r->h; y<=r->y+r->h; ++y)
+                for (int x=r->x-r->w; x<=r->x+r->w; ++x)
+                {
+                    if (abs(x-r->x)+abs(y-r->y)!=d || sh_at(p,x,y)!=OpC_Room ||
+                        sh_gate_at(p,x,y) || sh_item_at(p,x,y)) continue;
+                    TbBool near=false;
+                    for (int i=0; i<p->goals; ++i)
+                        if (abs(p->goal[i].x-x)+abs(p->goal[i].y-y)<separation) near=true;
+                    if (near) continue;
+                    sh_add_goal(p,kind,x,y);
+                    return;
+                }
+    }
+}
+
+static void sh_objectives(struct OpPlan *p, const struct ShLayout *l, uint64_t seed)
+{
+    struct OpRng r={op_mix(seed^0x564F5753ULL)};
+    const char *test=getenv("KFX_RULETEST");
+    TbBool fixture=test && (!strcmp(test,"objectives") || !strcmp(test,"rescue"));
+    p->ritual=fixture ? p->family : op_rand(&r,100)<(p->family ? 55 : 30);
+    p->commander=fixture ? ShL_Mage : 1+op_rand(&r,5);
+    if (p->ritual) sh_add_goal(p,ShO_Altar,p->hx,p->hy);
+    int room=op_rand(&r,l->rooms);
+    sh_in_wing(p,l,ShO_Sword,room++);
+    if (p->tier>=2) sh_in_wing(p,l,ShO_Sword,room++);
+    if (!p->ritual) sh_in_wing(p,l,ShO_Altar,room++);
+    int sign=op_rand(&r,2) ? 1 : -1;
+    const int y=p->ey-2;
+    if ((fixture || op_rand(&r,4)) && sh_at(p,p->ex+2*sign,y)==OpC_Yard)
+        sh_add_goal(p,ShO_Bell,p->ex+2*sign,y);
+    if ((fixture || op_rand(&r,2)) && sh_at(p,p->ex-2*sign,y)==OpC_Yard)
+        sh_add_goal(p,ShO_Cage,p->ex-2*sign,y);
+    if (p->ngates>1 && (fixture || op_rand(&r,4))) sh_in_wing(p,l,ShO_Standard,room++);
+    int racks=fixture ? 2 : op_rand(&r,2+p->tier/2);
+    for (int i=0; i<racks; ++i) sh_in_wing(p,l,ShO_Rack,room++);
+    if (fixture || op_rand(&r,2)) sh_in_wing(p,l,ShO_Fountain,room++);
+    /* Closed side chambers only. A Cube may guard treasure or an approach
+       to a rack, but never occupies a doorway, a portal, or the main path. */
+    if ((!fixture && op_rand(&r,4)) || get_id(creature_desc,"GELATINOUS_CUBE")<=0) return;
+    const long trap=get_id(trap_desc,"GELATINOUS_CUBE_TRAP");
+    if (trap<=0 || p->ntraps>=SH_MAX_TRAPS) return;
+    for (int d=0; d<=1; d++)
+        for (int j=0; j<l->rooms; j++)
+        {
+            const struct ShChamber *a=&l->room[(room+j)%l->rooms];
+            int x=a->x,cy=a->y+d;
+            if (sh_at(p,x,cy)!=OpC_Room || sh_gate_at(p,x,cy) || sh_item_at(p,x,cy)) continue;
+            int i=p->ntraps++;
+            p->tx[i]=x;
+            p->ty[i]=cy;
+            p->tmodel[i]=trap;
+            return;
+        }
+}
+
+static TbBool sh_inner_door(const struct OpPlan *p, int x, int y)
+{
+    return p->goals && sh_at(p,x,y)==OpC_Door && abs(p->hx-x)+abs(p->hy-y)==3+p->tier/2;
+}
+
+static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, struct OpPlan *p)
+{
+    static struct ShLayout layout;
+    const int tier = st->tier;
+    const TbBool fort = st->family == ShF_Fortress;
+    struct OpRng rng = {op_mix(sh_seed(st) ^ ((uint64_t)tier << 40))};
+    if (tier >= ShT_COUNT || !sh_layout_make(&layout, fort, tier, rng.s, st->flags & OPF_Bridges))
+        return false;
+    const int n = layout.n, c = n/2;
+    memset(p, 0, sizeof(*p));
+    p->modern = 1;
+    p->family = st->family;
+    p->tier = tier;
+    p->rx = st->rx;
+    p->ry = st->ry;
+    p->n = n;
+    p->x0 = st->cx-c;
+    p->y0 = st->cy-c;
+    p->ex = c;
+    p->ey = layout.door;
+    p->hx = layout.hx;
+    p->hy = layout.hy;
+    p->theme = layout.theme;
+    p->moat = layout.moat;
+    p->walled = layout.walled;
+    p->bridge = layout.bridge;
+    p->islands = layout.islands;
+    if (fort)
+        p->fill = (int)max(max(st->cx-ref->bbox_x1,ref->bbox_x2-st->cx),max(st->cy-ref->bbox_y1,ref->bbox_y2-st->cy));
+    const int dir = op_rand(&rng,4);
+    const TbBool mirror = op_rand(&rng,2);
+    sh_read_ground(p,dir,mirror);
+    const uint8_t liquid = sh_biome_liquid(p->biome);
+    for (int y=0; y<n; y++)
+        for (int x=0; x<n; x++)
+        {
+            int kind = OpC_None;
+            switch (layout.cell[y][x])
+            {
+            case 'R': kind=OpC_Room; break;
+            case 'W': kind=OpC_Wall; break;
+            case '.': kind=OpC_Floor; break;
+            case '+': kind=OpC_Hall; break;
+            case ':': kind=OpC_Path; break;
+            case '~': kind=liquid; break;
+            case 'I': kind=OpC_Island; break;
+            case 'Y': kind=OpC_Yard; break;
+            case 'H': kind=OpC_Heart; break;
+            case 'D': kind=OpC_Door; break;
+            }
+            sh_set(p,x,y,kind);
+        }
+    sh_add_exit(p,c,0,0);
+    if (layout.cell[n-1][c]==':') sh_add_exit(p,c,n-1,2);
+    const int r = 2+tier/2;
+    sh_gate(p,p->hx,p->hy-r,ShG_Breach | ShG_Heart,
+        p->hx-r,p->hy-r,p->hx+r,p->hy+r);
+    /* Barracks, twin guard towers, monastery or treasury. Outposts instead
+       emphasise training, prison, mining or a shrine. */
+    static const uint8_t roles[2][4][5] = {
+        {{0,2,3,8,4},{5,6,3,2,5},{4,3,4,8,2},{7,1,3,7,8}},
+        {{2,0,3,4,8},{3,3,2,0,4},{7,1,7,8,3},{4,3,5,4,1}}
+    };
+    for (int i=0; i<layout.rooms; ++i)
+    {
+        const struct ShChamber *room = &layout.room[i];
+        const int x=room->x, y=room->y, w=room->w, h=room->h;
+        const uint8_t kind = op_room_kinds[roles[fort][layout.theme][room->role%5]];
+        for (int j=y-h; j<=y+h; j++)
+            for (int k=x-w; k<=x+w; k++)
+                if (sh_at(p,k,j)==OpC_Room)
+                    p->room[OPI(p,k,j)] = kind;
+        if (i % 2 == 0 || tier>=ShT_Large)
+            sh_gate(p,x,y,ShG_Breach,x-w,y-h,x+w,y+h);
+        if (kind==SlbT_TREASURE)
+            sh_item(p,x+1,y,ShI_Object,(uint16_t)sh_object_model("GOLD_CHEST"),0,0);
+    }
+    sh_objectives(p,&layout,sh_seed(st));
+    sh_fill(p,p->hx-1,p->hy-1,p->hx+1,p->hy+1,p->ritual ? OpC_Floor : OpC_Heart,0);
+    sh_finish(p,&rng,1 + 4*tier);
+    if (fort && world_progress_active() && world_progress_book_model()>0)
+    {
+        struct WgStructRef graded = *ref;
+        graded.distance = world_dist_to_nearest_start(st->cx,st->cy);
+        uint8_t kind=0;
+        world_progress_books_of(&graded,world_seed(),false,&kind);
+        int x[4], y[4];
+        const int count = sh_free_floor(p,&rng,c-2,c-2,c+2,c+2,x,y,sh_books_for(tier,op_mix(rng.s)));
+        for (int i=0; i<count; i++)
+            sh_item(p,x[i],y[i],ShI_Book,world_progress_book_model(),0,kind);
+    }
+    /* A claimed plinth keeps automatically generated room furniture
+       (training posts, pillars, flags) out of each objective's footprint. */
+    for (int i=0; i<p->goals; ++i)
+    {
+        int x=p->goal[i].x,y=p->goal[i].y;
+        if (sh_at(p,x,y)==OpC_Room) sh_set(p,x,y,OpC_Floor);
+    }
+    op_turn(p,dir,mirror);
+    sh_exits(p,p->x0,p->y0);
+    /* Never draw outside the reserved reach. The shore itself is diggable. */
+    for (int i=0; i<p->nexits; ++i) p->exlen[i] = min(p->exlen[i],2);
+    return true;
+}
+
+static void sh_allow_bridges(struct OpState *st)
+{
+    if (world_rules_item_on(world_game_rules_item_find(WgrI_Room,"BRIDGE")))
+        st->flags |= OPF_Bridges;
+}
+
+/* Reject collisions before reading terrain. Try the four neighbouring
+ * positions at this size before dropping one tier. Store the chosen centre. */
+static void sh_choose_outpost(struct OpState *st)
+{
+    int64_t mx,my;
+    uint64_t seed;
+    if (!op_site(st->rx,st->ry,&mx,&my,&seed)) return;
+    sh_allow_bridges(st);
+    const int64_t ax = mx+SH_OLD_MAX/2, ay = my+SH_OLD_MAX/2;
+    for (int t=sh_preferred(st); t>=0; --t)
+    {
+        const int half=sh_layout_size(0,t)/2, pad=half+OP_MARGIN;
+        for (int i=0; i<5; ++i)
+        {
+            int64_t x=ax, y=ay;
+            if (i)
+            {
+                const int dir=(i+(int)(seed&3))&3;
+                x+=12*sh_dx[dir];
+                y+=12*sh_dy[dir];
+            }
+            if (x<st->rx*OP_REGION+pad || x>=(st->rx+1)*OP_REGION-pad ||
+                y<st->ry*OP_REGION+pad || y>=(st->ry+1)*OP_REGION-pad) continue;
+            if ((x-8)*(x-8)+(y-8)*(y-8) < OP_START_DIST*OP_START_DIST) continue;
+            const int a=half+2;
+            if (!op_place_clear(x-a,y-a,x+a,y+a) ||
+                sh_fortress_in_box(x-a-OP_MARGIN,y-a-OP_MARGIN,x+a+OP_MARGIN,y+a+OP_MARGIN)) continue;
+            st->cx=x;
+            st->cy=y;
+            st->tier=t;
+            return;
+        }
+    }
+}
+
+static void sh_choose_fortress(struct OpState *st, const struct WgStructRef *ref)
+{
+    sh_allow_bridges(st);
+    /* In dense regions a reward cave can be just inside the proposed
+       perimeter. Try the space on the opposite side first. The entire
+       original fortress must remain inside the new plan. */
+    static const int dx[]={0,0,1,0,-1,1,1,-1,-1};
+    static const int dy[]={0,-1,0,1,0,-1,1,1,-1};
+    for (int t=sh_preferred(st); t>=0; --t)
+    for (int trial=0; trial<9; ++trial)
+    {
+        const int r=sh_layout_size(1,t)/2, a=r+2;
+        const int shift=min(SH_SHIFT,r-SH_SHIFT);
+        const int64_t x=ref->origin_x+dx[trial]*shift, y=ref->origin_y+dy[trial]*shift;
+        if (x-r>ref->bbox_x1 || x+r<ref->bbox_x2 || y-r>ref->bbox_y1 || y+r<ref->bbox_y2) continue;
+        const unsigned mask=(1u<<WgT_Keeper)|(1u<<WgT_Portal)|(1u<<WgT_Reward)|(1u<<WgT_Fortress);
+        struct WgStructRef hits[2];
+        if (wg_structures_in(world_generator(),x-a,y-a,x+a,y+a,mask,hits,2)!=1 ||
+            hits[0].id.type!=WgT_Fortress || hits[0].id.start_cx!=ref->id.start_cx ||
+            hits[0].id.start_cy!=ref->id.start_cy) continue;
+        if (world_stamps_overlap(x-a,y-a,x+a,y+a) || sh_outpost_built_in_box(x-a,y-a,x+a,y+a) ||
+            !world_land_fits(x-a,y-a,x+a,y+a,false)) continue;
+        /* Two expanded fortresses cannot share the same space. */
+        TbBool clear=true;
+        for (int i=0; i<op_state_count; ++i)
+        {
+            const struct OpState *other=&op_states[i];
+            if (other==st || other->family!=ShF_Fortress || other->tier>=ShT_COUNT) continue;
+            const int reach=a+sh_layout_size(1,other->tier)/2+2;
+            if (llabs(other->cx-x)<=reach && llabs(other->cy-y)<=reach) { clear=false; break; }
+        }
+        if (!clear) continue;
+        st->cx=x;
+        st->cy=y;
+        st->tier=t;
+        return;
+    }
+    st->tier=ShT_Legacy; /* Keep the original base if even a small plan hits protected ground. */
+}
+
 static TbBool op_plan_build(const struct OpState *st, struct OpPlan *p)
 {
     if (st->family == ShF_Outpost)
     {
         if (st->tier == ShT_Legacy)
             return op_plan_make_legacy(st->rx, st->ry, p);
+        if (sh_new()) return sh_build(st,NULL,p);
         return op_plan_make_sized(st->rx, st->ry, st->tier, st->found_level, p);
     }
     if ((st->tier >= ShT_COUNT))
@@ -1980,6 +2328,7 @@ static TbBool op_plan_build(const struct OpState *st, struct OpPlan *p)
     struct WgStructRef ref;
     if (!ft_find_ref(st->rx, st->ry, &ref))
         return false;
+    if (sh_new()) return sh_build(st,&ref,p);
     return ft_plan_make(&ref, st->tier, st->found_level, p);
 }
 
@@ -2011,10 +2360,19 @@ static TbBool op_region_reach(int64_t rx, int64_t ry, int64_t *x1, int64_t *y1, 
     uint64_t seed;
     if (!op_site(rx, ry, &mx0, &my0, &seed))
         return false;
+    if (sh_new())
+    {
+        /* Decide once, before any chunk of any candidate has been made. */
+        *x1 = rx * OP_REGION;
+        *y1 = ry * OP_REGION;
+        *x2 = *x1 + OP_REGION - 1;
+        *y2 = *y1 + OP_REGION - 1;
+        return true;
+    }
     *x1 = mx0 - OP_PATH;
     *y1 = my0 - OP_PATH;
-    *x2 = mx0 + SH_N_MAX - 1 + OP_PATH;
-    *y2 = my0 + SH_N_MAX - 1 + OP_PATH;
+    *x2 = mx0 + SH_OLD_MAX - 1 + OP_PATH;
+    *y2 = my0 + SH_OLD_MAX - 1 + OP_PATH;
     return true;
 }
 
@@ -2070,7 +2428,7 @@ static struct OpState *op_decide_outpost(int64_t rx, int64_t ry, int32_t gen_cx,
     static struct OpPlan legacy;
     int64_t x1, y1, x2, y2;
     int64_t lx1 = INT64_MAX, ly1 = INT64_MAX, lx2 = INT64_MIN, ly2 = INT64_MIN; /* the old outpost's box, when it has one */
-    if (op_plan_make_legacy(rx, ry, &legacy))
+    if (!sh_new() && op_plan_make_legacy(rx, ry, &legacy))
     {
         op_box(&legacy, &x1, &y1, &x2, &y2);
         lx1 = x1;
@@ -2103,9 +2461,14 @@ static struct OpState *op_decide_outpost(int64_t rx, int64_t ry, int32_t gen_cx,
         return st;
     }
     /* (the box: a chunk under the region's reach or its old outpost's box decides it, world_outpost_overlay) */
-    const int lv = sh_finder_level(st->cx, st->cy, min(x1, lx1), min(y1, ly1), max(x2, lx2), max(y2, ly2));
+    const int lv = world_stronghold_finder_level(st->cx, st->cy, min(x1, lx1), min(y1, ly1), max(x2, lx2), max(y2, ly2));
     st->found_level = (uint8_t)max(1, min(lv, 255));
     static struct OpPlan trial;
+    if (sh_new())
+    {
+        sh_choose_outpost(st);
+        return st;
+    }
     int tier = sh_tier_for_level(lv);
     while ((tier >= ShT_Small) && !(op_plan_make_sized(rx, ry, tier, st->found_level, &trial) && op_plan_clear(&trial)))
         tier--;
@@ -2140,8 +2503,14 @@ static struct OpState *ft_decide(const struct WgStructRef *ref, int32_t gen_cx, 
         return st;
     }
     /* (the box: a chunk within FT_REACH of the fortress's own box decides it, world_outpost_overlay) */
-    const int lv = sh_finder_level(ref->origin_x, ref->origin_y, ref->bbox_x1 - FT_REACH, ref->bbox_y1 - FT_REACH,
+    const int lv = world_stronghold_finder_level(ref->origin_x, ref->origin_y, ref->bbox_x1 - FT_REACH, ref->bbox_y1 - FT_REACH,
         ref->bbox_x2 + FT_REACH, ref->bbox_y2 + FT_REACH);
+    if (sh_new())
+    {
+        st->found_level = (uint8_t)max(1,min(lv,255));
+        sh_choose_fortress(st,ref);
+        return st;
+    }
     int tier = sh_tier_for_level(lv);
     static struct OpPlan trial;
     while ((tier > ShT_Small) && !(ft_plan_make(ref, tier, max(1, min(lv, 255)), &trial) && ft_fits(&trial)))
@@ -2223,6 +2592,7 @@ static int sh_overlay_plan(const struct OpPlan *p, int32_t cx, int32_t cy, struc
             switch (c)
             {
             case OpC_Wall: ov->kind[i] = SlbT_WALLDRAPE; ov->wall[i] = 1; break;
+            case OpC_Yard: case OpC_Island:
             case OpC_Floor: case OpC_Causeway: case OpC_Hall: ov->kind[i] = SlbT_CLAIMED; break;
             case OpC_Lava: ov->kind[i] = SlbT_LAVA; ov->heroes[i] = 0; break;
             case OpC_Water: ov->kind[i] = SlbT_WATER; ov->heroes[i] = 0; break;
@@ -2232,7 +2602,9 @@ static int sh_overlay_plan(const struct OpPlan *p, int32_t cx, int32_t cy, struc
             case OpC_Room: ov->kind[i] = p->room[OPI(p, x, y)]; break;
             case OpC_Door:
                 ov->kind[i] = SlbT_CLAIMED;
-                ov->door[i] = (uint8_t)(fortress ? ((braced > 0) ? braced : 2) : ((steel > 0) ? steel : 3));
+                if (sh_inner_door(p,x,y) && get_id(door_desc,"MIDAS")>0)
+                    ov->door[i]=(uint8_t)get_id(door_desc,"MIDAS");
+                else ov->door[i] = (uint8_t)(fortress ? ((braced > 0) ? braced : 2) : ((steel > 0) ? steel : 3));
                 break;
             default: ov->kind[i] = SlbT_ROCK; ov->heroes[i] = 0; break;
             }
@@ -2310,6 +2682,11 @@ int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov)
         for (int s = 0; (s < n) && (s < 8); s++)
         {
             const struct OpState *st = ft_decide(&refs[s], cx, cy);
+            if (st && sh_new() && st->tier < ShT_COUNT)
+            {
+                const int a = sh_layout_size(1,st->tier)/2+2;
+                if (st->cx+a<wx1 || st->cx-a>wx2 || st->cy+a<wy1 || st->cy-a>wy2) continue;
+            }
             const struct OpPlan *p = op_plan_of(st);
             if (p == NULL)
                 continue;
@@ -2318,7 +2695,7 @@ int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov)
     }
     if (!op_on)
         return decided;
-    const int64_t reach = SH_N_MAX + OP_PATH;
+    const int64_t reach = sh_new() ? 0 : SH_OLD_MAX + OP_PATH;
     for (int64_t ry = op_floor_div(wy1 - reach, OP_REGION); ry <= op_floor_div(wy2 + reach, OP_REGION); ry++)
     {
         for (int64_t rx = op_floor_div(wx1 - reach, OP_REGION); rx <= op_floor_div(wx2 + reach, OP_REGION); rx++)
@@ -2328,7 +2705,7 @@ int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov)
             TbBool may = op_region_reach(rx, ry, &bx1, &by1, &bx2, &by2) && (bx2 >= wx1) && (bx1 <= wx2) && (by2 >= wy1) &&
                 (by1 <= wy2);
             static struct OpPlan legacy;
-            if (!may && op_plan_make_legacy(rx, ry, &legacy))
+            if (!may && !sh_new() && op_plan_make_legacy(rx, ry, &legacy))
             {
                 op_box(&legacy, &bx1, &by1, &bx2, &by2);
                 may = (bx2 >= wx1) && (bx1 <= wx2) && (by2 >= wy1) && (by1 <= wy2);
@@ -2351,7 +2728,7 @@ TbBool world_outpost_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
 {
     if ((world_generator() == NULL) || !op_on)
         return false;
-    const int64_t reach = SH_N_MAX + OP_PATH;
+    const int64_t reach = sh_new() ? 0 : SH_OLD_MAX + OP_PATH;
     for (int64_t ry = op_floor_div(y1 - reach, OP_REGION); ry <= op_floor_div(y2 + reach, OP_REGION); ry++)
         for (int64_t rx = op_floor_div(x1 - reach, OP_REGION); rx <= op_floor_div(x2 + reach, OP_REGION); rx++)
         {
@@ -2462,6 +2839,9 @@ TbBool world_outpost_nearest(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, i
 void world_outposts_reset(void)
 {
     sh_late_n = 0;
+    sh_ntargets=0;
+    game.sh_reports = 0;
+    memset(game.sh_intel,0,sizeof(game.sh_intel));
     free(op_states);
     op_states = NULL;
     op_state_count = op_state_cap = 0;
@@ -2480,7 +2860,7 @@ static TbBool op_keeper_owner(PlayerNumber owner)
         (owner != game.neutral_player_num) && player_is_keeper(owner);
 }
 
-static int op_spawn_model(MapSlabCoord sx, MapSlabCoord sy, long model, int level, struct OpRng *rng)
+static int op_spawn_model(MapSlabCoord sx, MapSlabCoord sy, long model, int level, struct OpRng *rng, TbBool budgeted)
 {
     if ((model <= 0) || !creature_count_below_map_limit(0))
         return 0;
@@ -2493,7 +2873,7 @@ static int op_spawn_model(MapSlabCoord sx, MapSlabCoord sy, long model, int leve
     if (thing_is_invalid(thing))
         return 0;
     const int cap = op_level_cap();
-    level += world_coop_level_bonus_at_slab(sx, sy); /* co-op: a level higher by a party's start */
+    if (!budgeted) level += world_coop_level_bonus_at_slab(sx, sy); /* co-op: a level higher by a party's start */
     init_creature_level(thing, (CrtrExpLevel)(max(1, min(level, cap)) - 1));
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if (!creature_control_invalid(cctrl))
@@ -2502,12 +2882,12 @@ static int op_spawn_model(MapSlabCoord sx, MapSlabCoord sy, long model, int leve
         cctrl->party.original_objective = CHeroTsk_DefendRooms; /* not wild: they stay through the day; they roam */
         cctrl->party.target_plyr_idx = -1;
     }
-    return 1;
+    return budgeted ? thing->index : 1;
 }
 
 static int op_spawn(MapSlabCoord sx, MapSlabCoord sy, const char *name, int level, struct OpRng *rng)
 {
-    return op_spawn_model(sx, sy, get_id(creature_desc, name), level, rng);
+    return op_spawn_model(sx, sy, get_id(creature_desc, name), level, rng, false);
 }
 
 static const char *const op_hero_names[4] = {"BARBARIAN", "ARCHER", "MONK", "THIEF"};
@@ -2761,11 +3141,471 @@ static void ft_runtime_small(const struct OpPlan *p, struct OpState *st)
         (int)near->owner, sh_tier_names[p->tier], (long long)st->cx, (long long)st->cy);
 }
 
+static const char *const sh_titles[]={
+    "", "High Priest (+healing)", "Knight Commander (+armour)", "Archmage (spell shield)",
+    "Master Archer (+ranged damage)", "Royal Champion (guards the keep)"
+};
+
+TbBool world_stronghold_tooltip(MapSlabCoord x, MapSlabCoord y, char *text, size_t length)
+{
+    /* The screen calls this only for revealed slabs. No generator on a thin client. */
+    if (!world_mode_active() || slabmap_owner(get_slabmap_block(x,y))!=PLAYER_GOOD) return false;
+    int64_t wx,wy;
+    world_slab_to_world(x,y,&wx,&wy);
+    for (int i=0; i<game.sh_reports && i<SH_INTEL; ++i)
+    {
+        const struct ShIntel *v=&game.sh_intel[i];
+        if (llabs(wx-v->x)>v->half || llabs(wy-v->y)>v->half || v->tier>=ShT_COUNT) continue;
+        static const char *const size[]={"Small","Moderate","Medium","Large","Massive"};
+        static const char *const defence[]={"Light","Guarded","Reinforced","Heavy","Fortified","Elite"};
+        snprintf(text,length,"%s %s  |  %d on duty, %d in reserve  |  %s  |  %s",
+            size[v->tier],v->family?"Fortress":"Outpost",v->guards,v->waiting,defence[min(v->grade,5)],
+            v->fighting?"Under attack":v->growing?"Reinforcing":"On watch");
+        if (length>0)
+        {
+            size_t used=strlen(text);
+            snprintf(text+used,length-used," | %u swords | %s%s%s",v->swords,
+                v->ritual==3 ? "Defeat the Avatar" : v->ritual==2 ? "Break the summoning altar" : "Destroy the Heart",
+                v->commander ? " | " : "",sh_titles[min(v->commander,5)]);
+        }
+        return true;
+    }
+    return false;
+}
+
+/* The original objective holds the slot through freeze and thaw.
+ * The active objective remains DefendRooms. */
+static int sh_slot(const struct CreatureControl *cc)
+{
+    int id = (int)cc->party.original_objective-SH_MARK;
+    return id>=0 && id<SH_SLOTS ? id : -1;
+}
+
+/* Cost all defenders together, including those waiting behind portals.
+ * Casualties stay on the books. In particular, clearing a wing never gives
+ * another wing its budget back. */
+static double sh_cost(const struct ShDefence *d)
+{
+    ThingModel models[SH_SLOTS];
+    int levels[SH_SLOTS];
+    for (int i=0; i<d->count; i++)
+    {
+        models[i]=d->model[i];
+        levels[i]=d->rank[i];
+    }
+    return d->count ? world_threat_band_power(d->count,models,levels) : 0;
+}
+
+static int sh_gate_for(const struct OpPlan *p, int slot)
+{
+    const int patrol = (p->family ? 4 : 2) + (p->family ? 2 : 1)*p->tier;
+    const int islands = p->islands ? 2 : 0;
+    /* Always put the lookout in the yard. The next two posts, if present,
+       are the archers on the isolated slabs. */
+    if (!slot) return -1;
+    if (slot <= islands) return -2;
+    const int k = slot-islands;
+    if (k<2*patrol && !(k&1)) return -1;
+    return (k-min(patrol,(k+1)/2))%max(1,p->ngates);
+}
+
+static int sh_commander_slot(const struct OpPlan *p);
+
+static void sh_muster(const struct OpPlan *p, struct ShDefence *d, int ceiling, uint16_t spent_gates)
+{
+    /* Fill a mixture of outdoor posts and reserves. As the army grows,
+       advance the existing roster before opening the next set of slots. */
+    static const char *const roster[] = {"ARCHER","BARBARIAN","DWARFA","MONK","WIZARD","SAMURAI","KNIGHT"};
+    const int cap = (p->family ? 12 : 6) + (p->family ? 8 : 5)*p->tier;
+    const int step = d->fixed ? ceiling : max(1,ceiling*2/3);
+    while (d->count<cap)
+    {
+        int i=d->count, g=sh_gate_for(p,i);
+        if (g>=0)
+        {
+            if (!p->ngates || spent_gates==(1u<<p->ngates)-1) break;
+            for (int k=0; k<p->ngates && (spent_gates & (1u<<g)); ++k)
+                g=(g+1)%p->ngates;
+            if (spent_gates & (1u<<g)) break;
+        }
+        d->post[i]=g;
+        const int variety=min(7,3+ceiling/3);
+        const int pick = g==-2 || i==0 ? 0 : (g==0 && ceiling>=6 ? 6 : (i*3+p->theme+i/3)%variety);
+        static const int leader_model[]={0,3,6,4,0,6};
+        const int role=i==sh_commander_slot(p) ? leader_model[p->commander] :
+            (g==0 && p->goals ? (p->ritual ? 4 : 3) : pick);
+        int model=(int)get_id(creature_desc,roster[role]);
+        if (model<=0) break;
+        d->model[i]=model;
+        d->rank[i]=step;
+        d->count++;
+        double price=sh_cost(d);
+        if (i && price>d->budget)
+        {
+            d->count--;
+            break;
+        }
+        /* Every occupied site has a lookout, even before a keeper attracts
+           its first fighter. Deeper circles keep their fixed level. */
+        if (!i && !d->fixed)
+            while (price>d->budget && d->rank[i]>1) { d->rank[i]--; price=sh_cost(d); }
+        d->spent=price;
+        if (d->count>=4 && d->spent>=d->budget*0.7) break;
+    }
+    for (int round=0; round<ceiling; round++)
+    {
+        TbBool changed=false;
+        for (int i=0; i<d->count; i++)
+        {
+            if (d->rank[i]>=ceiling) continue;
+            d->rank[i]++;
+            double price=sh_cost(d);
+            if (price>d->budget) { d->rank[i]--; continue; }
+            d->spent=price;
+            changed=true;
+        }
+        if (!changed) break;
+    }
+}
+
+static void sh_dawn(const struct OpPlan *p, struct OpState *st, TbBool fighting)
+{
+    struct ShDefence *d=&st->defence;
+    const long today=world_day_number();
+    if (d->dawn==today) return;
+    if (fighting && d->dawn) { d->dawn=today; return; }
+    const PlayerNumber owner=world_nearest_start_player(st->cx,st->cy);
+    if (owner<0 || owner>=PLAYERS_COUNT || !world_player_is_human(owner)) return;
+    struct WorldArmy army;
+    world_threat_army(owner,&army);
+    const PlayerNumber mate=world_coop_partner(owner);
+    if (mate>=0 && mate<PLAYERS_COUNT && world_coop_allies(owner,mate))
+    {
+        struct WorldArmy second;
+        world_threat_army(mate,&second);
+        army.power=(army.power+second.power)*0.5;
+        army.upper=(army.upper+second.upper+1)/2;
+    }
+    static const int pct[2][5]={{20,30,40,55,70},{45,60,80,100,125}};
+    const double target=army.power*pct[p->family][p->tier]/100.0;
+    const int circle=world_circle_at_world(st->cx,st->cy);
+    d->fixed=circle>=5;
+    /* The upper quartile protects a young army with a single veteran.
+       Fixed circles still set their own ranks. */
+    const int cap=op_level_cap();
+    const int ceiling=min(cap,d->fixed ? world_circles_level_at_world(st->cx,st->cy,1,NULL) :
+        max(1,army.upper+max(0,circle-2)));
+    int days=d->dawn ? (int)min(128L,max(1L,today-d->dawn)) : 0;
+    if (!d->dawn) d->budget=target;
+    for (int day=0; day<days && d->budget<target; day++)
+        d->budget+=(target-d->budget)*0.20;
+    d->dawn=today;
+    d->growing = d->budget+1.0 < target;
+    d->last_upper=max(d->last_upper,ceiling);
+    sh_muster(p,d,d->last_upper,st->gates_done);
+    d->grade=max(d->grade,min(5,(int)d->count/5 + (int)d->rank[0]/10));
+    SYNCLOG("World: garrison at (%lld,%lld) day %ld budget %.2f target %.2f spent %.2f roster %d grade %d",
+        (long long)st->cx,(long long)st->cy,today,d->budget,target,d->spent,d->count,d->grade);
+}
+
+/* Only improve original defences that are still standing. A partly used
+ * trap, a sprung trap and a damaged door are never replenished. */
+static void sh_fortify(const struct OpPlan *p, struct ShDefence *d)
+{
+    if (!d->grade) return;
+    int index=0;
+    MapSlabCoord sx,sy;
+    for (int y=0; y<p->n; ++y)
+        for (int x=0; x<p->n; ++x)
+        {
+            if (sh_at(p,x,y)!=OpC_Door || index>=64) continue;
+            uint8_t *grade=&d->doors[index++];
+            if (*grade>=d->grade || !world_engine_slab(p->x0+x,p->y0+y,&sx,&sy)) continue;
+            struct Thing *door=get_door_for_position(slab_subtile_center(sx),slab_subtile_center(sy));
+            if (!thing_exists(door) || door->owner!=PLAYER_GOOD) continue;
+            const int base=get_door_model_stats(door->model)->health;
+            if (door->health==base+base*(*grade)/5)
+                door->health=base+base*d->grade/5;
+            *grade=d->grade;
+        }
+    for (int i=0; i<p->ntraps; ++i)
+    {
+        if (d->traps[i]>=d->grade || !world_engine_slab(p->x0+p->tx[i],p->y0+p->ty[i],&sx,&sy)) continue;
+        struct Thing *trap=get_trap_for_slab_position(sx,sy);
+        if (!thing_exists(trap) || trap->owner!=PLAYER_GOOD || trap->model!=p->tmodel[i]) continue;
+        const int base=get_trap_model_stats(trap->model)->shots;
+        if (base>1 && base<250 && trap->trap.num_shots==base+d->traps[i])
+            set_trap_shots(trap,base+d->grade);
+        d->traps[i]=d->grade;
+    }
+}
+
+static TbBool sh_post(const struct OpPlan *p, int slot, MapSlabCoord *sx, MapSlabCoord *sy)
+{
+    int wanted = sh_gate_for(p,slot)==-2 ? OpC_Island : OpC_Yard;
+    int count=0;
+    for (int j=0; j<p->n*p->n; j++) count+=p->cell[j]==wanted;
+    if (!count) return false;
+    int patrols = (p->family ? 4 : 2) + (p->family ? 2 : 1)*p->tier;
+    int k = slot && p->islands ? slot-2 : slot;
+    int at = wanted==OpC_Island ? slot-1 : (k+1)*count/(2*patrols);
+    for (int i=0; i<p->n*p->n; i++)
+        if (p->cell[i]==wanted && at--==0)
+            return world_engine_slab(p->x0+i%p->n,p->y0+i/p->n,sx,sy);
+    return false;
+}
+
+static void sh_deploy(const struct OpPlan *p, struct OpState *st, int gate, struct OpRng *rng)
+{
+    struct ShDefence *d=&st->defence;
+    for (int i=0; i<d->count; i++)
+    {
+        const uint64_t bit=UINT64_C(1)<<i;
+        const int g=d->post[i];
+        if ((d->deployed&bit) || (gate<0 ? g>=0 : g!=gate)) continue;
+        MapSlabCoord sx,sy;
+        if (g<0 ? !sh_post(p,i,&sx,&sy) :
+            !world_engine_slab(p->x0+p->gx[g],p->y0+p->gy[g],&sx,&sy)) continue;
+        struct SlabMap *slb=get_slabmap_block(sx,sy);
+        if (slabmap_block_invalid(slb) || slabmap_owner(slb)!=PLAYER_GOOD) continue;
+        if (g==0 && !p->ritual)
+            for (int j=0; j<p->goals; ++j)
+                if (p->goal[j].kind==ShO_Altar && d->mission.hp[j])
+                {
+                    MapSlabCoord ax,ay;
+                    if (world_engine_slab(p->x0+p->goal[j].x,p->y0+p->goal[j].y,&ax,&ay))
+                    {
+                        sx=ax;
+                        sy=ay;
+                    }
+                }
+        const int id=op_spawn_model(sx,sy,d->model[i],d->rank[i],rng,true);
+        if (id<=0) continue;
+        struct CreatureControl *cc=creature_control_get_from_thing(thing_get(id));
+        if (!creature_control_invalid(cc)) cc->party.original_objective=SH_MARK+i;
+        d->deployed|=bit;
+    }
+}
+
+#include "world_stronghold_mission.inc"
+
+/* Advance only occupied pages. Discovery of a corner can happen before
+ * the keep is loaded. All positions are tested individually. */
+static void sh_update(const struct OpPlan *p, struct OpState *st, struct OpRng *rng)
+{
+    if (st->flags&(OPF_Looted|OPF_Razed)) return;
+    struct ShDefence *d=&st->defence;
+    MapSlabCoord sx,sy;
+    PlayerNumber intruder=PLAYER_NONE;
+    TbBool fighting=false;
+    ThingIndex alive[SH_SLOTS]={0};
+    int live=0;
+    PlayerNumber visitor=PLAYER_NONE;
+    unsigned breached=0;
+    const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
+    int limit=list->count+1;
+    for (ThingIndex id=list->index; id && --limit>=0;)
+    {
+        struct Thing *th=thing_get(id);
+        if (thing_is_invalid(th)) break;
+        id=th->next_of_class;
+        if (th->health<=0) continue;
+        int64_t wx,wy;
+        world_slab_to_world(subtile_slab(th->mappos.x.stl.num),subtile_slab(th->mappos.y.stl.num),&wx,&wy);
+        if (th->owner==PLAYER_GOOD && d->mission.avatar &&
+            creature_control_get_from_thing(th)->party.original_objective==SH_AVATAR &&
+            llabs(wx-d->mission.ax)<=8 && llabs(wy-d->mission.ay)<=8)
+        {
+            d->mission.ax=wx;
+            d->mission.ay=wy;
+        }
+        if (!sh_contains(p,wx,wy)) continue;
+        int x=wx-p->x0, y=wy-p->y0;
+        struct CreatureControl *cc=creature_control_get_from_thing(th);
+        if (creature_control_invalid(cc)) continue;
+        if (th->owner==PLAYER_GOOD)
+        {
+            int i=sh_slot(cc);
+            if (i<0 || i>=d->count || th->model!=d->model[i] || creature_is_kept_in_custody_by_enemy_or_dying(th)) continue;
+            alive[i]=th->index;
+            live++;
+            if (cc->combat_flags) fighting=true;
+            continue;
+        }
+        if (!op_keeper_owner(th->owner) || sh_at(p,x,y)==OpC_None) continue;
+        fighting=true;
+        intruder=th->owner;
+        if (sh_at(p,x,y)==OpC_Yard || sh_at(p,x,y)==OpC_Path || sh_at(p,x,y)==OpC_Island ||
+            sh_at(p,x,y)==OpC_Lava || sh_at(p,x,y)==OpC_Water) continue;
+        visitor=th->owner;
+        for (int g=0; g<p->ngates; ++g)
+            if (x>=p->grx1[g] && y>=p->gry1[g] && x<=p->grx2[g] && y<=p->gry2[g])
+                breached|=1u<<g;
+    }
+    const int before=d->count;
+    sh_dawn(p,st,fighting);
+    if (!fighting)
+    {
+        for (int i=0; i<d->count; i++)
+        {
+            if (!alive[i]) continue;
+            struct Thing *th=thing_get(alive[i]);
+            struct CreatureControl *cc=creature_control_get_from_thing(th);
+            if (cc->exp_level+1>=d->rank[i] || cc->combat_flags || th->health<cc->max_health) continue;
+            remove_creature_score_from_owner(th);
+            set_creature_level(th,d->rank[i]-1);
+        }
+        if (game.play_gameturn%64==3 || before!=d->count) sh_fortify(p,d);
+    }
+    if (!fighting || before==0) sh_deploy(p,st,-1,rng);
+    TbBool alarm=(st->flags&OPF_Answer)!=0;
+    int leader=sh_mission(p,st,alive,rng,intruder,&alarm);
+    struct ShMission *m=&d->mission;
+    if (world_engine_slab(p->x0+p->ex,p->y0+p->ey,&sx,&sy))
+    {
+        struct Thing *door=get_door_for_position(slab_subtile_center(sx),slab_subtile_center(sy));
+        if (thing_exists(door) && door->owner==PLAYER_GOOD) st->flags|=OPF_DoorSeen;
+        else if ((st->flags&OPF_DoorSeen) && !(st->flags&OPF_Opened) && !p->bell)
+            alarm=true;
+    }
+    if ((visitor!=PLAYER_NONE || alarm) && !(st->flags&OPF_Opened))
+    {
+        st->flags|=OPF_Opened;
+        if (visitor==PLAYER_NONE) visitor=world_nearest_start_player(st->cx,st->cy);
+        if (visitor!=PLAYER_NONE)
+        {
+            if (p->family) world_crusade_fortress_disturbed(st->rx,st->ry,visitor);
+            else if (!(st->flags&OPF_Answer) && !p->bell)
+                world_crusade_outpost_alarm(st->rx,st->ry,d->last_upper);
+        }
+    }
+    /* Existing altar guards are part of the roster. They take their posts
+       when the rite begins, without granting a new wave outside the budget. */
+    if (m->started && sh_count(p,m,ShO_Altar)) breached|=1u;
+    if (alarm) breached|=1u<<(p->ngates>1 ? 1 : 0);
+    if ((st->flags&OPF_Answer) || m->rang) breached=(1u<<p->ngates)-1;
+    if ((st->flags&OPF_Opened) && !p->bell)
+        breached|=1u<<(p->ngates>1 ? 1 : 0);
+    for (int g=0; g<p->ngates; ++g)
+    {
+        const unsigned bit=1u<<g;
+        if (!(breached&bit) || (st->gates_done&bit)) continue;
+        if (!world_engine_slab(p->x0+p->gx[g],p->y0+p->gy[g],&sx,&sy)) continue;
+        sh_deploy(p,st,g,rng);
+        st->gates_done|=bit;
+    }
+    /* Keep undiscovered locations out of the shared scouting data. The
+       client also requires local vision of the slab under the pointer. */
+    if (!(st->flags&OPF_Scouted))
+    {
+        PlayerBitFlags people=pmask_none();
+        for (PlayerNumber pl=0; pl<PLAYERS_COUNT; ++pl)
+            if (world_player_is_human(pl)) pmask_add(&people,pl);
+        for (int i=0; i<d->count; ++i)
+        {
+            if (!alive[i]) continue;
+            const struct Thing *guard=thing_get(alive[i]);
+            const struct Map *tile=get_map_block_at(guard->mappos.x.stl.num,guard->mappos.y.stl.num);
+            if (!map_block_invalid(tile) && pmask_intersects(people,tile->revealed))
+            {
+                st->flags|=OPF_Scouted;
+                break;
+            }
+        }
+        if (intruder!=PLAYER_NONE || alarm) st->flags|=OPF_Scouted;
+    }
+    if ((st->flags&OPF_Scouted) && game.sh_reports<SH_INTEL)
+    {
+        int waiting=0;
+        for (int i=0; i<d->count; ++i)
+            if (!(d->deployed&(UINT64_C(1)<<i)) && d->post[i]>=0 && !(st->gates_done & (1u<<d->post[i]))) waiting++;
+        struct ShIntel *v=&game.sh_intel[game.sh_reports++];
+        v->x=st->cx; v->y=st->cy; v->half=p->n/2;
+        v->family=p->family; v->tier=p->tier; v->grade=d->grade;
+        v->guards=live; v->waiting=waiting;
+        v->fighting=fighting;
+        v->growing=d->growing;
+        v->racks=sh_count(p,m,ShO_Rack);
+        v->swords=sh_count(p,m,ShO_Sword);
+        v->commander=leader;
+        v->bell_turn=m->bell_turn;
+        v->blessing=m->blessed;
+        v->ritual=m->avatar ? 3 : !sh_count(p,m,ShO_Altar) ? 0 : p->ritual ? 2 : 1;
+        v->seconds=m->started && !m->blessed && v->ritual && !m->avatar ? (SH_CHANT-m->elapsed+19)/20 : 0;
+    }
+}
+
+/* A sentry does not chase a target off its island. Only bind a living
+ * guard on the original hero-owned slab, never a prisoner or a convert. */
+TbBool world_stronghold_holds_post(const struct Thing *th, unsigned int mark)
+{
+    if ((mark!=SH_MARK+1 && mark!=SH_MARK+2) || !world_mode_active() || !sh_new() || th->health<=0)
+        return false;
+    const MapSlabCoord sx=subtile_slab(th->mappos.x.stl.num), sy=subtile_slab(th->mappos.y.stl.num);
+    if (slabmap_owner(get_slabmap_block(sx,sy))!=PLAYER_GOOD) return false;
+    int64_t wx,wy;
+    world_slab_to_world(sx,sy,&wx,&wy);
+    for (int i=0; i<op_state_count; ++i)
+    {
+        const struct OpState *st=&op_states[i];
+        if (st->tier>=ShT_COUNT || st->flags&(OPF_Razed|OPF_Looted) ||
+            st->defence.post[mark-SH_MARK]!=-2 || llabs(wx-st->cx)>SH_SIDE/2 || llabs(wy-st->cy)>SH_SIDE/2)
+            continue;
+        const struct OpPlan *p=op_plan_of(st);
+        if (p && sh_in(p,wx-p->x0,wy-p->y0) && sh_at(p,wx-p->x0,wy-p->y0)==OpC_Island)
+            return true;
+    }
+    return false;
+}
+
+static TbBool sh_patrol(struct Thing *th, struct CreatureControl *cc, int slot)
+{
+    int64_t wx,wy;
+    world_slab_to_world(subtile_slab(th->mappos.x.stl.num),subtile_slab(th->mappos.y.stl.num),&wx,&wy);
+    for (int i=0; i<op_state_count; ++i)
+    {
+        const struct OpState *st=&op_states[i];
+        if (slot>=st->defence.count || st->tier>=ShT_COUNT || st->flags&(OPF_Razed|OPF_Looted)) continue;
+        const int r=sh_layout_size(st->family,st->tier)/2;
+        if (llabs(wx-st->cx)>r || llabs(wy-st->cy)>r) continue;
+        const struct OpPlan *p=op_plan_of(st);
+        if (!p) continue;
+        const int g=st->defence.post[slot];
+        if (slot==sh_commander_slot(p) && p->commander==ShL_Champion) return true;
+        if (st->defence.mission.runner==slot+1 && !st->defence.mission.rang &&
+            sh_count(p,&st->defence.mission,ShO_Bell)) return true;
+        if (g>=0) return false;
+        MapSlabCoord sx,sy;
+        if (!sh_post(p,slot,&sx,&sy)) return true;
+        cc->wait_to_turn=game.play_gameturn+40;
+        if (g==-2 && sx==subtile_slab(th->mappos.x.stl.num) && sy==subtile_slab(th->mappos.y.stl.num))
+            return true;
+        if (g==-1)
+        {
+            int start=THING_RANDOM(th,p->n*p->n);
+            for (int k=0; k<p->n*p->n; k++)
+            {
+                int j=(start+k)%(p->n*p->n);
+                if (p->cell[j]==OpC_Yard && world_engine_slab(p->x0+j%p->n,p->y0+j/p->n,&sx,&sy)) break;
+            }
+        }
+        struct Coord3d dest;
+        dest.x.val=subtile_coord_center(slab_subtile_center(sx));
+        dest.y.val=subtile_coord_center(slab_subtile_center(sy));
+        dest.z.val=0;
+        if (setup_person_move_to_coord(th,&dest,NavRtF_Default)) th->continue_state=CrSt_GoodDoingNothing;
+        return true;
+    }
+    return false;
+}
+
 static void op_runtime(const struct OpPlan *p, struct OpState *st)
 {
     struct OpRng rng = {op_mix(world_seed() ^ ((uint64_t)game.play_gameturn << 20) ^ (uint64_t)p->rx * 31 ^ (uint64_t)p->ry ^
         ((uint64_t)p->family << 60))};
-    if (p->tier >= ShT_Medium && p->tier < ShT_COUNT)
+    if (p->modern)
+        sh_update(p,st,&rng);
+    else if (p->tier >= ShT_Medium && p->tier < ShT_COUNT)
         sh_runtime_rooms(p, st, &rng);
     else if (p->family == ShF_Outpost)
         op_runtime_entrance(p, st, &rng);
@@ -2777,8 +3617,43 @@ static void op_runtime(const struct OpPlan *p, struct OpState *st)
 #define OP_SEEN_SIZE 4096    /* the regions of a pass, an open-addressing set */
 void world_outposts_turn(void)
 {
-    if (!world_mode_active() || ((game.play_gameturn % 8) != 3))
+    if (!world_mode_active()) return;
+    if (sh_new()) sh_rescue_turn();
+    if (game.play_gameturn%8!=3) return;
+    if (sh_new())
+    {
+        game.sh_reports=0;
+        sh_ntargets=0;
+        for (int k=0; k<op_state_count; ++k)
+        {
+            struct OpState *st=&op_states[k];
+            if (st->tier>=ShT_COUNT || st->flags&OPF_Razed) continue;
+            const int r=sh_layout_size(st->family,st->tier)/2;
+            MapSlabCoord sx,sy;
+            TbBool loaded=world_engine_slab(st->cx,st->cy,&sx,&sy);
+            for (int j=-r; !loaded && j<r+WG_CHUNK; j+=WG_CHUNK)
+                for (int i=-r; !loaded && i<r+WG_CHUNK; i+=WG_CHUNK)
+                    loaded=world_engine_slab(st->cx+min(i,r),st->cy+min(j,r),&sx,&sy);
+            if (!loaded) continue;
+            const struct OpPlan *p=op_plan_of(st);
+            if (p && st->defence.mission.resolved)
+            {
+                for (int i=0; i<p->goals; ++i)
+                    if (world_engine_slab(p->x0+p->goal[i].x,p->y0+p->goal[i].y,&sx,&sy))
+                    {
+                        struct ShMission *m=&st->defence.mission;
+                        if (p->goal[i].kind==ShO_Fountain && m->corrupted && m->hp[i])
+                        {
+                            sh_fountain(m,sx,sy,0);
+                            sh_materialise(&p->goal[i],sx,sy,m->hp[i],m->corrupted);
+                        }
+                        else sh_materialise(&p->goal[i],sx,sy,0,0);
+                    }
+            }
+            else if (p) op_runtime(p,st);
+        }
         return;
+    }
     /* the fortresses whose portal rooms may still wake, while their middle is on the map */
     for (int k = 0; k < op_state_count; k++)
     {
@@ -2844,7 +3719,7 @@ void world_outposts_turn(void)
         {
             /* an older world: its outpost was made before the sizes (and before what happened to it was saved) */
             static struct OpPlan legacy;
-            if (!op_plan_make_legacy(order_x[k], order_y[k], &legacy))
+            if (sh_new() || !op_plan_make_legacy(order_x[k], order_y[k], &legacy))
                 continue;
             int64_t x1, y1, x2, y2;
             op_box(&legacy, &x1, &y1, &x2, &y2);
@@ -2872,6 +3747,21 @@ void world_outpost_heart_destroyed(const struct Thing *heartng)
         return;
     int64_t wx, wy;
     world_slab_to_world(subtile_slab(heartng->mappos.x.stl.num), subtile_slab(heartng->mappos.y.stl.num), &wx, &wy);
+    if (sh_new())
+    {
+        for (int i=0; i<op_state_count; ++i)
+        {
+            struct OpState *site=&op_states[i];
+            if (site->tier>=ShT_COUNT || llabs(site->cx-wx)>SH_SIDE/2 || llabs(site->cy-wy)>SH_SIDE/2) continue;
+            const struct OpPlan *plan=op_plan_of(site);
+            if (plan && !plan->ritual && llabs(wx-plan->x0-plan->hx)<=1 && llabs(wy-plan->y0-plan->hy)<=1)
+            {
+                sh_win(site,plan,heartng);
+                return;
+            }
+        }
+        return;
+    }
     const int64_t rx0 = op_floor_div(wx, OP_REGION), ry0 = op_floor_div(wy, OP_REGION);
     for (int64_t ry = ry0 - 1; ry <= ry0 + 1; ry++)
         for (int64_t rx = rx0 - 1; rx <= rx0 + 1; rx++)
@@ -2904,7 +3794,19 @@ TbBool world_stronghold_hero_wanders(struct Thing *creatng)
     struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
     if (creature_control_invalid(cctrl))
         return false;
-    const unsigned char orig = cctrl->party.original_objective;
+    if (sh_new() && cctrl->party.original_objective==SH_AVATAR)
+    {
+        cctrl->party.objective=CHeroTsk_DefendRooms;
+        cctrl->wait_to_turn=game.play_gameturn+20;
+        return true;
+    }
+    if (sh_new() && sh_slot(cctrl)>=0)
+    {
+        if (sh_patrol(creatng,cctrl,sh_slot(cctrl))) return true;
+        /* Released gate guards roam with the old hero AI. */
+        cctrl->party.objective=CHeroTsk_DefendRooms;
+    }
+    const unsigned char orig = sh_slot(cctrl)>=0 && sh_new() ? CHeroTsk_DefendRooms : cctrl->party.original_objective;
     /* outposts' and fortresses' heroes (and the generator's fortress guards); not raids, not wild creatures */
     if ((orig != CHeroTsk_DefendRooms) && (orig != CHeroTsk_Default))
         return false;
@@ -2949,7 +3851,7 @@ TbBool world_stronghold_hero_wanders(struct Thing *creatng)
 static int sh_dump_plan(const struct OpPlan *p, const char *what)
 {
     static char row[SH_N_MAX + 1];
-    static const char glyph[] = {'#', 'W', '.', 'L', '=', 'H', 'R', 'D', '~', ',', ':', ' ', '+'};
+    static const char glyph[] = {'#', 'W', '.', 'L', '=', 'H', 'R', 'D', '~', ',', ':', ' ', '+', 'Y', 'I'};
     static const char land[] = {'#', '$', '$', '*', ' ', '_', '_', 'l', 'w'};
     SYNCLOG("World test: %s %s %s %dx%d at (%lld,%lld), %d portals, %d traps, %d things", what, sh_tier_names[p->tier],
         (p->family == ShF_Fortress) ? "fortress" : "outpost", p->n, p->n, (long long)p->x0, (long long)p->y0, p->ngates,
@@ -3062,7 +3964,13 @@ void world_strongholds_test_dump(void)
             {
                 if ((llabs(rx) != r) && (llabs(ry) != r))
                     continue;
-                if (op_plan_make_sized(rx, ry, tier, 1 + tier * 5, &p))
+                int64_t x,y;
+                uint64_t seed;
+                if (!op_site(rx,ry,&x,&y,&seed)) continue;
+                struct OpState sample = {.family=ShF_Outpost, .rx=rx, .ry=ry, .tier=tier,
+                    .cx=x+SH_OLD_MAX/2, .cy=y+SH_OLD_MAX/2};
+                sh_allow_bridges(&sample);
+                if (sh_new() ? sh_build(&sample,NULL,&p) : op_plan_make_sized(rx, ry, tier, 1 + tier * 5, &p))
                 {
                     problems += sh_dump_plan(&p, "dump");
                     tier++;
@@ -3072,8 +3980,14 @@ void world_strongholds_test_dump(void)
     struct WgStructRef refs[16];
     const int n = wg_structures_in(gen, -1500, -1500, 1500, 1500, 1u << WgT_Fortress, refs, 16);
     for (int t = 0; (t < ShT_COUNT) && (t < n); t++)
-        if (ft_plan_make(&refs[t], t, 1 + t * 5, &p))
+    {
+        struct OpState sample = {.family=ShF_Fortress, .rx=refs[t].id.start_cx, .ry=refs[t].id.start_cy,
+            .cx=refs[t].origin_x, .cy=refs[t].origin_y, .tier=t};
+        sh_allow_bridges(&sample);
+        if (sh_new() ? sh_build(&sample,&refs[t],&p) : ft_plan_make(&refs[t], t, 1 + t * 5, &p))
             problems += sh_dump_plan(&p, "dump");
+        else problems++;
+    }
     SYNCLOG("World test: strongholds dumped: %d problems", problems);
 }
 
@@ -3123,8 +4037,8 @@ TbBool world_stronghold_test_target(int family, int64_t wx, int64_t wy, int64_t 
         found = *p;
         *x0 = p->x0;
         *y0 = p->y0;
-        *ex = p->x0;
-        *ey = p->y0;
+        *ex = p->x0 + p->ex;
+        *ey = p->y0 + p->ey;
     }
     *n = found.n;
     *tier = found.tier;
@@ -3154,17 +4068,19 @@ struct OpSaved2 {
     uint16_t gates_done;
 };
 #pragma pack()
+#define OP_SAVE_MISSION 0x10000000u
+#define OP_SAVE_DEFENCE 0x20000000u
 #define OP_SAVE_V2 0x80000000u
 #define OP_SAVE_OUTPOSTS_OFF 0x40000000u /* a world made before the outposts: none (its fortresses still count) */
 
 size_t world_outposts_save_size(void)
 {
-    return 4 + (size_t)op_state_count * sizeof(struct OpSaved2);
+    return 4 + (size_t)op_state_count * (sizeof(struct OpSaved2) + (sh_new() ? sizeof(struct ShDefence) : 0));
 }
 
 void world_outposts_save(uint8_t *buf)
 {
-    const uint32_t n = (uint32_t)op_state_count | OP_SAVE_V2 | (op_on ? 0u : OP_SAVE_OUTPOSTS_OFF);
+    const uint32_t n = (uint32_t)op_state_count | OP_SAVE_V2 | (sh_new() ? OP_SAVE_DEFENCE | OP_SAVE_MISSION : 0u) | (op_on ? 0u : OP_SAVE_OUTPOSTS_OFF);
     memcpy(buf, &n, 4);
     buf += 4;
     for (int i = 0; i < op_state_count; i++)
@@ -3174,6 +4090,11 @@ void world_outposts_save(uint8_t *buf)
             st->gates_done};
         memcpy(buf, &s, sizeof(s));
         buf += sizeof(s);
+        if (sh_new())
+        {
+            memcpy(buf,&st->defence,sizeof(st->defence));
+            buf+=sizeof(st->defence);
+        }
     }
 }
 
@@ -3187,13 +4108,16 @@ TbBool world_outposts_load(const uint8_t *buf, size_t len)
     if (n & OP_SAVE_V2)
     {
         const TbBool on = !(n & OP_SAVE_OUTPOSTS_OFF);
-        n &= ~(OP_SAVE_V2 | OP_SAVE_OUTPOSTS_OFF);
-        if (n > (len - 4) / sizeof(struct OpSaved2))
+        const TbBool extra=(n & OP_SAVE_DEFENCE)!=0;
+        const size_t size=(n & OP_SAVE_MISSION) ? sizeof(struct ShDefence) : offsetof(struct ShDefence,mission);
+        const size_t stride=sizeof(struct OpSaved2)+(extra ? size : 0);
+        n &= ~(OP_SAVE_V2 | OP_SAVE_OUTPOSTS_OFF | OP_SAVE_DEFENCE | OP_SAVE_MISSION);
+        if (n > (len - 4) / stride)
             return false;
         for (uint32_t i = 0; i < n; i++)
         {
             struct OpSaved2 s;
-            memcpy(&s, buf + 4 + (size_t)i * sizeof(s), sizeof(s));
+            memcpy(&s, buf + 4 + (size_t)i * stride, sizeof(s));
             struct OpState *st = op_state(s.family, s.rx, s.ry, true);
             if (st == NULL)
                 return false;
@@ -3204,6 +4128,19 @@ TbBool world_outposts_load(const uint8_t *buf, size_t len)
             st->level = s.level;
             st->found_level = s.found_level;
             st->gates_done = s.gates_done;
+            if (extra)
+            {
+                memcpy(&st->defence,buf+4+(size_t)i*stride+sizeof(s),size);
+                const struct ShMission *m=&st->defence.mission;
+                if (m->runner>SH_SLOTS || m->freed>2 || m->elapsed>SH_CHANT || m->corrupted>PLAYERS_COUNT ||
+                    m->invader>=PLAYERS_COUNT || m->blessed>1 || m->resolved>1 || m->avatar>1) return false;
+                if (s.family>ShF_Fortress || st->defence.count>SH_SLOTS || st->defence.last_upper>100 ||
+                    (s.tier>=ShT_COUNT && s.tier!=ShT_None && s.tier!=ShT_Legacy)) return false;
+                for (int j=0;j<st->defence.count;j++)
+                    if (st->defence.model[j]>=CREATURE_TYPES_MAX || !st->defence.model[j] ||
+                        st->defence.post[j]<-2 || st->defence.post[j]>=SH_MAX_GATES ||
+                        !st->defence.rank[j] || st->defence.rank[j]>100) return false;
+            }
         }
         op_on = on;
         return true;

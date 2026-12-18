@@ -28,6 +28,8 @@
 #include "config.h"
 #include "game_legacy.h"
 #include "world_grade.h"
+#include "world_stream.h"
+#include "world_undead.h"
 #include "kfx/renderer/RendererManager.h"
 #include <stdlib.h>
 #include "post_inc.h"
@@ -274,6 +276,40 @@ TbBool load_texture_map_file(unsigned long tmapidx, LevelNumber lvnum, short fgr
     return true;
 }
 
+/* Blackglass water uses tmap010. Keep the original ripples and lighting,
+ * mapping each frame once into the game's dark red to rose palette ramp.
+ * Leave the rest of the page alone for bridges and replacement floors. */
+static void tint_pool_water(int set)
+{
+    unsigned char tiles[TEXTURE_BLOCKS_COUNT];
+    unsigned char ramp[256];
+    if (!engine_palette) return;
+    world_grade_water_tiles(tiles, TEXTURE_BLOCKS_COUNT);
+    for (int t = TEXTURE_BLOCKS_STAT_COUNT_A; t < TEX_B_START_POINT; t++)
+    {
+        if (!tiles[t]) continue;
+        for (int f = 0; f < TEXTURE_BLOCKS_ANIM_FRAMES; f++)
+        {
+            int id = game.texture_animation[(t-TEXTURE_BLOCKS_STAT_COUNT_A)*TEXTURE_BLOCKS_ANIM_FRAMES+f];
+            if (id >= 0 && id < TEXTURE_BLOCKS_COUNT) tiles[id] = 1;
+        }
+    }
+    for (int i = 0; i < 256; i++)
+    {
+        const unsigned char *p = &engine_palette[i*3];
+        int light = (p[0]*3 + p[1]*5 + p[2]*2) / 10;
+        ramp[i] = (unsigned char)max(97, min(104, 93 + light/2));
+    }
+    for (int t = 0; t < TEXTURE_BLOCKS_COUNT; t++)
+    {
+        if (!tiles[t] || (t >= TEXTURE_BLOCKS_STAT_COUNT_A && t < TEX_B_START_POINT)) continue;
+        unsigned char *block = block_ptrs[set*TEXTURE_BLOCKS_COUNT+t];
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++)
+                block[256*y+x] = ramp[block[256*y+x]];
+    }
+}
+
 TbBool texture_set_ensure(int set)
 {
     if ((set <= 0) || (set >= TEXTURE_VARIATIONS_COUNT) || block_set_loaded[set])
@@ -292,10 +328,13 @@ TbBool texture_set_ensure(int set)
     }
     unsigned char *mem = block_sets[set];
     memset(mem, 130, TEXTURE_SET_BYTES);
-    const TbBool found = load_letter_one_file(set - 1, 'a', mem, tex_lvnum, tex_fgroup);
-    load_letter_one_file(set - 1, 'b', mem + (TEXTURE_BLOCKS_STAT_COUNT_A * 32 * 32), tex_lvnum, tex_fgroup);
+    const TbBool pool = set == BLOODY_POOL_SET && world_mode_active();
+    const int source = pool ? 10 : set - 1;
+    const TbBool found = load_letter_one_file(source, 'a', mem, tex_lvnum, tex_fgroup);
+    load_letter_one_file(source, 'b', mem + (TEXTURE_BLOCKS_STAT_COUNT_A * 32 * 32), tex_lvnum, tex_fgroup);
     world_texture_fixups(mem, 1, TEXTURE_SET_BYTES);
     point_texture_set(set, mem);
+    if (pool) tint_pool_water(set);
     if (anim_counter >= 0)
         animate_texture_set(set, anim_counter);
     RendererTileSetChanged(set);
@@ -303,7 +342,7 @@ TbBool texture_set_ensure(int set)
     for (int f = 1; f < TEXTURE_VARIATIONS_COUNT; f++)
         in_memory += (block_set_loaded[f] != 0);
     SYNCLOG("Textures: tile set %d (tmap%03d) loaded when first drawn%s; %d of %d sets in use this level",
-            set, set - 1, found ? "" : " (its file is missing)", in_memory, TEXTURE_VARIATIONS_COUNT);
+            set, source, found ? (pool ? " (Bloody Pool)" : "") : " (its file is missing)", in_memory, TEXTURE_VARIATIONS_COUNT);
     return true;
 }
 /******************************************************************************/

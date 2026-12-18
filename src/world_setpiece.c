@@ -98,7 +98,8 @@ extern "C" {
 #endif
 /******************************************************************************/
 #define SP_MAX_SIDE 170          /* KeeperFX's largest map */
-#define SP_MAX_PIECES 128
+#define SP_CASTLE_DESIGNS 24
+#define SP_MAX_PIECES (128+SP_CASTLE_DESIGNS)
 #define SP_MAX_THINGS 4096
 #define SP_REGION 320
 #define SP_REGION_CHANCE 40
@@ -106,7 +107,7 @@ extern "C" {
 #define SP_FRINGE 5              /* the widest blending ring */
 #define SP_CLEAR 6               /* room kept round the ring (to the generator's small structures) */
 #define SP_KEEPER_CLEAR 24       /* to a generator keeper (and the rival pairs' battlefields) */
-#define SP_FORT_CLEAR 26
+#define SP_FORT_CLEAR ((world_gen_version() >= WG_STRONGHOLDS_VERSION) ? 38 : 26)
 #define SP_START_DIST 160        /* the piece's nearest slab to the world's start */
 #define SP_MAX_KEEPERS 7
 #define SP_DEFAULT_MONEY 3000
@@ -135,6 +136,10 @@ struct SpKeeper {
 };
 
 struct SpPiece {
+    struct WardPlan wards;
+    TbBool garrison;
+    int elite_x1, elite_y1, elite_x2, elite_y2;
+    ThingModel trap_cycle[3];
     char name[SETPIECE_NAME_LEN];
     char where[160];            /* the folder, for the log */
     uint32_t hash;
@@ -334,6 +339,38 @@ static void sp_parse_cfg(const char *text, const char *where, struct SpPiece *p)
             p->weight = max(0, atoi(a));
         else if (strcasecmp(word, "CHANCE") == 0)
             p->chance = max(0, min(100, atoi(a)));
+        else if (!strcasecmp(word, "GARRISON"))
+        {
+            if (sscanf(line, "%*s%d%d%d%d", &p->elite_x1, &p->elite_y1, &p->elite_x2, &p->elite_y2) == 4 &&
+                p->elite_x1 >= 0 && p->elite_y1 >= 0 && p->elite_x2 >= p->elite_x1 && p->elite_y2 >= p->elite_y1)
+                p->garrison = true;
+            else
+                WARNLOG("Invalid GARRISON rectangle in %s", where);
+        }
+        else if (!strcasecmp(word, "TRAP_CYCLE"))
+        {
+            char third[64];
+            if (sscanf(line,"%*s%63s%63s%63s",a,b,third) == 3)
+            {
+                long first = get_id(trap_desc,a), second = get_id(trap_desc,b), last = get_id(trap_desc,third);
+                if (first > 0 && second > 0 && last > 0)
+                {
+                    p->trap_cycle[0] = first;
+                    p->trap_cycle[1] = second;
+                    p->trap_cycle[2] = last;
+                }
+                else WARNLOG("Unknown trap in %s",where);
+            }
+        }
+        else if (!strcasecmp(word, "EYE") || !strcasecmp(word, "SEAL"))
+        {
+            int group, x, y;
+            if (sscanf(line, "%*s%d%d%d", &group, &x, &y) == 3 && group > 0 && group <= 255 &&
+                x >= 0 && x < 170 && y >= 0 && y < 170 && p->wards.count < UD_POINTS)
+                p->wards.point[p->wards.count++] = (struct WardPoint){x, y, group, !strcasecmp(word, "SEAL")};
+            else
+                WARNLOG("Invalid ward in %s at line %d", where, line_no);
+        }
         else if (strcasecmp(word, "CIRCLES") == 0)
         {
             p->cmin = max(1, atoi(a));
@@ -410,6 +447,12 @@ static TbBool sp_box_allowed(ThingModel model)
         if (get_id(object_desc, allowed[i]) == (long)model)
             return true;
     return false;
+}
+
+static TbBool sp_fixed_trap(ThingModel model)
+{
+    const char *name=trap_code_name(model);
+    return name && (!strcmp(name,"SAHUAGIN_TRAP") || !strcmp(name,"GELATINOUS_CUBE_TRAP"));
 }
 
 static TbBool sp_is_heart_object(ThingModel model)
@@ -1083,6 +1126,7 @@ static TbBool sp_load_folder(const char *dir, const char *folder, struct SpPiece
     free(player_of);
     /* things: owners, doors onto their slabs, the endless rules */
     int boxes = 0, books = 0, turned = 0, gens = 0, kept = 0;
+    int trap_slot = 0;
     const long braced = get_id(door_desc, "BRACED");
     for (int t = 0; t < p->nthings; t++)
     {
@@ -1109,7 +1153,15 @@ static TbBool sp_load_folder(const char *dir, const char *folder, struct SpPiece
             th.model = (uint16_t)m;
         }
         else if (th.oclass == TCls_Trap)
-            th.extra = (uint16_t)max(get_trap_model_stats(th.model)->shots, 1);
+        {
+            /* Number these before chunk clipping so a castle has just one rotation. */
+            th.extra = p->trap_cycle[0] && !sp_fixed_trap(th.model) ? trap_slot++ : max(get_trap_model_stats(th.model)->shots, 1);
+        }
+        else if (th.oclass == TCls_Creature && p->garrison && th.owner == 7 && sx < 128 && sy < 128)
+        {
+            const TbBool elite = sx >= p->elite_x1 && sx <= p->elite_x2 && sy >= p->elite_y1 && sy <= p->elite_y2;
+            th.extra = UD_POST | (elite ? UD_ELITE : 0) | (sy << 7) | sx;
+        }
         else if (th.oclass != TCls_Creature)
         {
             gens++;
@@ -1168,7 +1220,7 @@ static void sp_load_scope(const char *dir, const char *scope)
             free(names[i]);
             continue;
         }
-        if (sp_count < SP_MAX_PIECES)
+        if (sp_count < SP_MAX_PIECES-SP_CASTLE_DESIGNS)
         {
             char full[500], where[200];
             snprintf(full, sizeof(full), "%s/%s", dir, names[i]);
@@ -1191,6 +1243,9 @@ static void sp_load_scope(const char *dir, const char *scope)
     }
 }
 
+#include "world_castle.inc"
+
+static int sp_authored;
 static void sp_load_pieces(void)
 {
     if (sp_loaded)
@@ -1213,7 +1268,14 @@ static void sp_load_pieces(void)
         snprintf(odir, sizeof(odir), "%s/official", dir);
         sp_load_scope(odir, "official/");
     }
-    SYNCLOG("World: %d set pieces (%d of the player's own, %d of the creator's%s)", sp_count, own, sp_count - own,
+    sp_authored=sp_count;
+    if (world_gen_version()>=WG_FOREST_VERSION && get_id(creature_desc,"VAMPIRE_LORD")>0 &&
+        get_id(creature_desc,"ZOMBIE")>0) {
+        for (int i=0; i<SP_CASTLE_DESIGNS; i++)
+            if (castle_piece(&sp_pieces[sp_count],i)) sp_count++;
+    }
+    SYNCLOG("World: %d set pieces (%d generated, %d of the player's own, %d of the creator's%s)",
+        sp_count, sp_count-sp_authored, own, sp_authored-own,
         world_official_setpieces ? "" : ": the creator's are off in keeperfx.cfg, OFFICIAL_SET_PIECES");
 }
 
@@ -1336,6 +1398,10 @@ static int sp_pick(struct SpRng *rng, int64_t mx, int64_t my)
     struct WgWorld *gen = world_generator();
     const int biome = wg_biome_at(gen, mx, my);
     const int circle = world_circle_at_world(mx, my);
+    /* In a named near-start playtest a different castle can otherwise win
+     * the only reachable region. Ordinary worlds keep their weighted draw. */
+    const char *reveal = sp_near_switch() >= 0 ? getenv("KFX_WORLD_SETPIECEREVEAL") : NULL;
+    const char *name = reveal ? strchr(reveal, ',') : NULL;
     int total = 0;
     for (int pass = 0; pass < 2; pass++)
     {
@@ -1343,16 +1409,29 @@ static int sp_pick(struct SpRng *rng, int64_t mx, int64_t my)
         for (int i = 0; i < sp_count; i++)
         {
             const struct SpPiece *p = &sp_pieces[i];
+            if (name && name[1] && strcmp(name+1, p->name) != 0)
+                continue;
             if ((p->biomes != 0) && ((biome < 0) || (biome >= 32) || !(p->biomes & (1u << biome))))
                 continue;
+            if (sp_black(p) && (circle<2 || get_id(creature_desc,"VAMPIRE_LORD")<=0 ||
+                get_id(creature_desc,"ZOMBIE")<=0)) continue;
             if ((circle < p->cmin) || (circle > p->cmax) || (p->weight <= 0))
                 continue;
+            /* The generated family has a combined weight of four. Adding
+             * designs must not crowd every authored map out of the draw. */
+            int weight=p->weight;
+            if (i>=sp_authored && !(name && name[1])) {
+                if (i!=sp_authored) continue;
+                weight=4;
+            }
             if (pass == 0)
-                total += p->weight;
-            else if (r < p->weight)
+                total += weight;
+            else if (r < weight) {
+                if (i==sp_authored && !(name && name[1]))
+                    return i+sp_rand(rng,sp_count-sp_authored);
                 return i;
-            else
-                r -= p->weight;
+            } else
+                r -= weight;
         }
         if (total <= 0)
             return -1;
@@ -1387,6 +1466,19 @@ static struct SpState *sp_decide(int64_t rx, int64_t ry, int32_t gen_cx, int32_t
             continue;
         /* the piece's own slabs centred on the place, the whole of it (ring and room) inside the region */
         int64_t x0 = mx - (p->cx1 + p->cx2) / 2, y0 = my - (p->cy1 + p->cy2) / 2;
+        /* Named solo previews can nudge the start region's castle before normal placement checks. */
+        if ((rx == 0) && (ry == 0) && (sp_near_switch() >= 0))
+        {
+            const char *offset = getenv("KFX_WORLD_SETPIECEOFFSET");
+            const char *reveal = getenv("KFX_WORLD_SETPIECEREVEAL");
+            const char *name = reveal ? strchr(reveal, ',') : NULL;
+            int dx, dy;
+            if (offset && name && (strcmp(name + 1, p->name) == 0) && (sscanf(offset, "%d,%d", &dx, &dy) == 2))
+            {
+                x0 += dx;
+                y0 += dy;
+            }
+        }
         int64_t x1, y1, x2, y2;
         sp_extent(p, x0, y0, &x1, &y1, &x2, &y2);
         const int64_t lo_x = rx * SP_REGION + SP_CLEAR, hi_x = rx * SP_REGION + SP_REGION - 1 - SP_CLEAR;
@@ -1398,6 +1490,7 @@ static struct SpState *sp_decide(int64_t rx, int64_t ry, int32_t gen_cx, int32_t
         if (y1 < lo_y) { y0 += lo_y - y1; }
         if (y2 > hi_y) { y0 -= y2 - hi_y; }
         sp_extent(p, x0, y0, &x1, &y1, &x2, &y2);
+        if (sp_black(p) && !castle_outside_first(p,x0,y0)) continue;
         if (sp_box_made(x1, y1, x2, y2, gen_cx, gen_cy))
         {
             sp_why[SpW_Made]++;
@@ -1445,6 +1538,9 @@ static int sp_keeper_slot(struct SetPieceOverlay *ov, const struct SpPiece *p, i
     if (ov->keeper_count >= SETPIECE_CHUNK_KEEPERS)
         return -1;
     struct SetPieceKeeper *sk = &ov->keepers[ov->keeper_count];
+    sk->origin_x = x0;
+    sk->origin_y = y0;
+    sk->undead = pk->player == 7 ? &p->wards : NULL;
     sk->heart_x = hx;
     sk->heart_y = hy;
     sk->bbox_x1 = x0 + pk->bx1;
@@ -1473,6 +1569,7 @@ static int sp_overlay_state(const struct SpState *st, int32_t cx, int32_t cy, st
     const struct SpPiece *p = &sp_pieces[pi];
     const int64_t wx1 = (int64_t)cx * WG_CHUNK, wy1 = (int64_t)cy * WG_CHUNK;
     const int ew = p->w + 2 * SP_FRINGE;
+    const uint64_t castle = sp_mix(world_seed() ^ sp_mix(st->x0) ^ sp_mix(st->y0 + 73));
     int decided = 0;
     for (int j = 0; j < WG_CHUNK; j++)
         for (int i = 0; i < WG_CHUNK; i++)
@@ -1522,6 +1619,24 @@ static int sp_overlay_state(const struct SpState *st, int32_t cx, int32_t cy, st
         o->y = (int32_t)rym;
         o->extra = th->extra;
         o->gold = th->gold;
+        if (th->oclass == TCls_Trap && p->trap_cycle[0] && !sp_fixed_trap(th->model))
+        {
+            /* Rotate complete trios independently, including the old boulder positions. */
+            const uint64_t spin = sp_mix(castle + th->extra / 3);
+            o->model = p->trap_cycle[(spin % 3 + th->extra % 3) % 3];
+            o->extra = max(1, get_trap_model_stats(o->model)->shots);
+        }
+        if (th->oclass == TCls_Creature && (th->extra & UD_POST))
+        {
+            static const char *const kinds[] = {"SKELETON", "GHOST", "VAMPIRE", "ZOMBIE"};
+            struct SpRng rng = {sp_mix(castle ^ ((uint64_t)th->x << 32) ^ th->y)};
+            /* Zombies refuse research. A Library post needs a worker who accepts that duty. */
+            const int choices = p->kind[sy * p->w + sx] == SlbT_LIBRARY ? 3 : 4;
+            const int kind = (th->extra & UD_ELITE) ? 2 : sp_rand(&rng, choices);
+            long model = get_id(creature_desc, kinds[kind]);
+            if (model > 0) o->model = model;
+            o->level = sp_rand(&rng, 3); /* same -1 / 0 / +1 roll as a fortress */
+        }
     }
     return decided;
 }
@@ -2009,9 +2124,11 @@ void world_setpiece_reveal_turn(void)
         return;
     }
     int loaded = 0;
-    for (int64_t y = y1 + 8; y <= y2 + 8; y += 32)
-        for (int64_t x = x1 + 8; x <= x2 + 8; x += 32)
-            loaded += world_load_chunks_round_world(x, y, 1);
+    /* Cover both end chunks even when the span ends just short of a stride.
+     * Missing the far corner let the test castle freeze during the assault. */
+    for (int64_t y = y1; y <= y2 + 31; y += 32)
+        for (int64_t x = x1; x <= x2 + 31; x += 32)
+            loaded += world_load_chunks_round_world(min(x,x2), min(y,y2), 1);
     MapSlabCoord ex1, ey1, ex2, ey2;
     if (!world_engine_slab(x1, y1, &ex1, &ey1) || !world_engine_slab(x2, y2, &ex2, &ey2))
     {
@@ -2027,7 +2144,9 @@ void world_setpiece_reveal_turn(void)
     spr_y2 = by0 + p->cy2 + SP_FRINGE + 2;
     spr_keep = true;
     MapSlabCoord mx, my;
-    if (!netstate_dedicated() && world_engine_slab(bx0 + (p->cx1 + p->cx2) / 2, by0 + (p->cy1 + p->cy2) / 2, &mx, &my))
+    const int64_t view_x = bx0 + (p->cx1 + p->cx2) / 2;
+    const int64_t view_y = by0 + (p->cy1 + p->cy2) / 2;
+    if (!netstate_dedicated() && world_engine_slab(view_x, view_y, &mx, &my))
         world_user_view_to(subtile_coord_center(slab_subtile_center(mx)), subtile_coord_center(slab_subtile_center(my)));
     SYNCLOG("World set piece reveal: %s at world slabs (%lld,%lld)-(%lld,%lld), %.0f slabs from the heart; world slabs "
         "(%ld,%ld)-(%ld,%ld) revealed to player 0, %d chunks loaded", p->name, (long long)(bx0 + p->cx1),

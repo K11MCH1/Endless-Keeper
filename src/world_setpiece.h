@@ -17,6 +17,7 @@
 #include "bflib_basics.h"
 #include "globals.h"
 #include "world_gen.h"
+#include "world_undead.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,6 +47,8 @@ struct SetPieceThing {
 
 /** A set piece's keeper standing in the chunk (world_stream.c registers it with the world's keepers). */
 struct SetPieceKeeper {
+    const struct WardPlan *undead;
+    int64_t origin_x, origin_y;
     int64_t heart_x, heart_y;       /* world slabs */
     int64_t bbox_x1, bbox_y1, bbox_x2, bbox_y2;
     int32_t threat_radius;

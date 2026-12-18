@@ -46,6 +46,7 @@
 
 #include "world_risen.h"
 #include "world_stream.h"
+#include "creature_cube.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -100,6 +101,11 @@ short cleanup_prison(struct Thing *thing)
 
 short creature_arrived_at_prison(struct Thing *creatng)
 {
+    if (is_gelatinous_cube(creatng) || is_earth_elemental(creatng))
+    {
+        set_start_state(creatng);
+        return 0;
+    }
     TRACE_THING(creatng);
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     cctrl->target_room_id = 0;

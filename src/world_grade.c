@@ -46,6 +46,7 @@ static const struct WorldGrade biome_grade[WgB_COUNT] = {
     /* Lava rivers */                  { { 0.024f, 0.006f, -0.004f }, { 1.08f, 0.98f, 0.88f }, 1.10f, 1.12f, { 0.0f, 0.0f, 0.0f } },
     /* Flooded rivers */               { { -0.002f, 0.012f, 0.016f }, { 0.95f, 1.02f, 1.03f }, 0.93f, 1.00f, { 0.0f, 0.0f, 0.0f } },
     /* Dead Man's: sickly green */     { { 0.004f, 0.012f, 0.000f }, { 0.96f, 1.02f, 0.90f }, 0.70f, 1.10f, { 0.0f, 0.0f, 0.0f } },
+    [WgB_DarkForest] = {{0.003f,0.012f,0.009f}, {0.87f,0.98f,0.92f}, 0.88f,1.04f,{0,0,0}},
 };
 /* each biome's haze (the depth fog's colour, enum WgBiome order): dark, so the dungeon stays a dungeon */
 static const float biome_fog[WgB_COUNT][3] = {
@@ -62,6 +63,7 @@ static const float biome_fog[WgB_COUNT][3] = {
     { 0.150f, 0.050f, 0.020f },  /* Lava rivers */
     { 0.040f, 0.080f, 0.100f },  /* Flooded rivers */
     { 0.060f, 0.090f, 0.050f },  /* Dead Man's */
+    [WgB_DarkForest] = {0.035f, 0.085f, 0.072f},
 };
 /* outside endless worlds */
 static const struct WorldGrade neutral_grade = { { 0.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f }, 1.03f, 1.04f,

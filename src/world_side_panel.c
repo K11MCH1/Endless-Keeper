@@ -3953,7 +3953,7 @@ static long sp_buffs_rect[4];          /* the row on the screen (x0, y0, x1, y1)
 static unsigned long sp_buffs_drawn;   /* ... when it was last drawn (LbTimerClock) */
 static unsigned char *sp_png_read(const char *path, int *w, int *h);
 
-enum SpBuff { SpBf_Season = 0, SpBf_Debuff, SpBf_COUNT };
+enum SpBuff { SpBf_Season = 0, SpBf_Debuff, SpBf_Armoury, SpBf_Ritual, SpBf_COUNT };
 
 /** The Champion's half damage's tooltip, and the label in its icon's corner. */
 static void sp_debuff_tip(PlayerNumber me, char *tip, size_t len)
@@ -4008,7 +4008,7 @@ static const unsigned char *sp_game_sprite_px(int kind, long idx, int *w, int *h
 /** A buff's icon in the classic look: dark inside the game's octagon frame (the panel's double hex), the days left in the
  *  game's gold digits in its lower right corner (days < 0: the Champion's "-50%", red). */
 static void sp_classic_buff(struct UiCanvas *c, const struct UmStyle *stv, float x0, float y0, float box,
-    const unsigned char *px, int pw, int ph, int days)
+    const unsigned char *px, int pw, int ph, int days, const char *badge)
 {
     const float in = box * 0.09f;
     ui_fill_rrect(c, x0 + in, y0 + in, x0 + box - in, y0 + box - in, 0.0f, UIC(0, 0, 0, 215), UIC(0, 0, 0, 215), false);
@@ -4045,9 +4045,32 @@ static void sp_classic_buff(struct UiCanvas *c, const struct UmStyle *stv, float
         return;
     }
     const float dpx = box * 0.26f;
-    const float dw = ui_text_width(UiF_Head, dpx, 0.0f, "-50%") + box * 0.08f, dh = box * 0.30f;
+    if (!badge[0]) return;
+    const float dw = ui_text_width(UiF_Head, dpx, 0.0f, badge) + box * 0.08f, dh = box * 0.30f;
     ui_fill_rrect(c, x0 + box - in - dw, y0 + box - in - dh, x0 + box - in, y0 + box - in, 0.0f, UIC(0, 0, 0, 230), UIC(0, 0, 0, 230), false);
-    ui_text_box(c, UiF_Head, dpx, x0 + box - in - dw, y0 + box - in - dh, dw, dh, 1, UIC(255, 96, 80, 255), 0.0f, !stv->flat, "-50%");
+    ui_text_box(c, UiF_Head, dpx, x0 + box - in - dw, y0 + box - in - dh, dw, dh, 1, UIC(255, 96, 80, 255), 0.0f, !stv->flat, badge);
+}
+
+static const struct ShIntel *sp_stronghold(void)
+{
+    MapSlabCoord sx,sy;
+    if (get_local_view_type()!=PVT_DungeonTop || !world_view_slab(&sx,&sy)) return NULL;
+    if (getenv("KFX_SH_HUD"))
+    {
+        static struct ShIntel preview;
+        preview.racks=3;
+        preview.blessing=1;
+        return &preview;
+    }
+    int64_t x,y;
+    world_slab_to_world(sx,sy,&x,&y);
+    if (!subtile_revealed(slab_subtile_center(sx),slab_subtile_center(sy),my_player_number)) return NULL;
+    for (int i=0; i<game.sh_reports && i<SH_INTEL; ++i)
+    {
+        const struct ShIntel *v=&game.sh_intel[i];
+        if (llabs(x-v->x)<=v->half && llabs(y-v->y)<=v->half) return v;
+    }
+    return NULL;
 }
 
 static void sp_draw_season(void)
@@ -4058,7 +4081,10 @@ static void sp_draw_season(void)
     const int s = world_seasons_on() ? world_season() : -1;
     const TbBool season = (s >= 0) && (s < WSe_COUNT);
     const TbBool debuff = world_champion_debuff(me);
-    if (!season && !debuff)
+    const struct ShIntel *site=sp_stronghold();
+    int racks=site ? min(3,site->racks) : 0;
+    int ritual=site && (site->blessing || site->seconds || site->ritual==3);
+    if (!season && !debuff && !racks && !ritual)
         return;
     /* (the classic Game Menu is drawn in the game's palette screen, under these true-colour pictures: they go while it
        shows) */
@@ -4081,12 +4107,30 @@ static void sp_draw_season(void)
         if (sp_debuff_px == NULL)
             WARNLOG("Champion: champion_debuff.png not found in fxdata/ui_icons/HUD");
     }
+    static const char *const roman[]={"","I","II","III"};
+    static unsigned char *icons[2];
+    static int iw0[2], ih0[2];
+    static const char *const files[]={"ui_icons/HUD/sh_armour.png","ui_icons/HUD/sh_blessing.png"};
+    for (int j=0; j<2; j++)
+        if ((j ? ritual : racks) && !icons[j])
+            icons[j]=sp_png_read(prepare_file_path(FGrp_FxData,files[j]),&iw0[j],&ih0[j]);
+    int idx=season ? s : 0;
+    const unsigned char *images[]={sp_season_px[idx],sp_debuff_px,icons[0],icons[1]};
+    int widths[]={sp_season_w[idx],sp_debuff_w,iw0[0],iw0[1]};
+    int heights[]={sp_season_h[idx],sp_debuff_h,ih0[0],ih0[1]};
+    char timer[12]="";
+    if (ritual && site->seconds) snprintf(timer,sizeof(timer),"%us",site->seconds);
+    if (ritual && site->blessing) snprintf(timer,sizeof(timer),"+20%%");
+    if (ritual && site->ritual==3) snprintf(timer,sizeof(timer),"+2");
+    const char *badges[]={"","-50%",roman[racks],timer};
     int kinds[SpBf_COUNT];
     int n = 0;
     if (season)
         kinds[n++] = SpBf_Season;
     if (debuff)
         kinds[n++] = SpBf_Debuff;
+    if (racks) kinds[n++]=SpBf_Armoury;
+    if (ritual) kinds[n++]=SpBf_Ritual;
     /* (the modern panel: out past its glass, level with the minimap's top; the classic panel: just right of it, at the
        screen's top - the user, 2026-12-12: every window style) */
     const TbBool modern = world_side_panel_on();
@@ -4112,6 +4156,8 @@ static void sp_draw_season(void)
     char key[96];
     snprintf(key, sizeof(key), "%d %d %d %d %.4f %d %d", season ? s : -1, left, (int)debuff, (int)game.world_ch_lost[me], (double)u,
         (int)um_host_flat(), (int)at_corner);
+    size_t used=strlen(key);
+    snprintf(key+used,sizeof(key)-used," %d %s",racks,timer);
     sp_season_host.name = "season";
     sp_season_host.slot = UmSl_Note;
     if (um_host_begin(&sp_season_host, w, h, key))
@@ -4123,9 +4169,9 @@ static void sp_draw_season(void)
         for (int i = 0; (i < n) && at_corner; i++)
         {
             const float x0 = (float)m + (box + gap) * (float)i, y0 = (float)m;
-            sp_classic_buff(c, &stv, x0, y0, box, (kinds[i] == SpBf_Season) ? sp_season_px[s] : sp_debuff_px,
-                (kinds[i] == SpBf_Season) ? sp_season_w[s] : sp_debuff_w, (kinds[i] == SpBf_Season) ? sp_season_h[s] : sp_debuff_h,
-                (kinds[i] == SpBf_Season) ? left : -1);
+            int kind=kinds[i];
+            sp_classic_buff(c,&stv,x0,y0,box,images[kind],widths[kind],heights[kind],
+                kind==SpBf_Season ? left : -1,badges[kind]);
         }
         for (int i = 0; (i < n) && !at_corner; i++)
         {
@@ -4133,9 +4179,8 @@ static void sp_draw_season(void)
             if (!stv.flat)
                 ui_shadow_rrect(c, x0, y0, x0 + box, y0 + box, r, (float)m, 3.0f * u, UIC(0, 0, 0, 140));
             um_well(c, &stv, x0, y0, x0 + box, y0 + box, stv.flat ? 0.0f : r);
-            const unsigned char *px = (kinds[i] == SpBf_Season) ? sp_season_px[s] : sp_debuff_px;
-            const int pw = (kinds[i] == SpBf_Season) ? sp_season_w[s] : sp_debuff_w;
-            const int ph = (kinds[i] == SpBf_Season) ? sp_season_h[s] : sp_debuff_h;
+            const unsigned char *px=images[kinds[i]];
+            const int pw=widths[kinds[i]],ph=heights[kinds[i]];
             if (px != NULL)
             {
                 const float room = box - 8.0f * u;
@@ -4148,7 +4193,7 @@ static void sp_draw_season(void)
             if (kinds[i] == SpBf_Season)
                 snprintf(corner, sizeof(corner), "%d", left);
             else
-                snprintf(corner, sizeof(corner), "-50%%");
+                snprintf(corner, sizeof(corner), "%s",badges[kinds[i]]);
             const float dpx = 13.0f * u, dw = ui_text_width(UiF_Head, dpx, 0.0f, corner) + 8.0f * u, dh = 15.0f * u;
             ui_fill_rrect(c, x0 + box - dw, y0 + box - dh, x0 + box, y0 + box, stv.flat ? 0.0f : 5.0f * u, UIC(16, 10, 8, 220),
                 UIC(16, 10, 8, 220), false);
@@ -4187,9 +4232,20 @@ static void sp_draw_season(void)
         char tip[320];
         if (kinds[i] == SpBf_Season)
             world_season_tip(me, tip, sizeof(tip));
-        else
+        else if (kinds[i]==SpBf_Debuff)
             sp_debuff_tip(me, tip, sizeof(tip));
-        if (!world_ui_tooltip(tip, mx, my))
+        else if (kinds[i]==SpBf_Armoury)
+            snprintf(tip,sizeof(tip),"Armoury %s. Heroes here have +%d%% armour. Destroy the weapon racks to remove 10%% per rack.",roman[racks],10*racks);
+        else if (site && site->blessing)
+            snprintf(tip,sizeof(tip),"Hero Blessing. Heroes here gain 20%% damage, defence and dexterity. Destroy the ritual altar to lift the blessing.");
+        else if (site && site->ritual==3)
+            snprintf(tip,sizeof(tip),"The Avatar has arrived. Defeat it to conquer this stronghold.");
+        else if (site && site->ritual==2)
+            snprintf(tip,sizeof(tip),"Summoning in %u seconds. Break the swords and destroy the altar or face an Avatar two levels above your strongest creature.",site->seconds);
+        else
+            snprintf(tip,sizeof(tip),"Blessing in %u seconds. Destroy the altar before it empowers every hero here.",site ? site->seconds : 0);
+        const long anchor=max(mx,ix0+(long)box);
+        if (!world_ui_tooltip(tip, anchor, my))
         {
             /* (the classic look: the game's own box) */
             LbTextSetFont(winfont);

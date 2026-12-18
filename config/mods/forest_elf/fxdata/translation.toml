@@ -1,0 +1,8 @@
+[creature_forest_elf]
+ENG = "Forest Elf"
+
+[felf_pierce_tip]
+ENG = "Piercing Arrow. Hits up to four creatures in a line and vanishes on the fourth hit."
+
+[felf_mirror_tip]
+ENG = "Mirror Image. Four doubles shield the Forest Elf for six seconds. Each hit destroys one double in her place. Recharges in one minute."

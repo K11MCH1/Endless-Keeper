@@ -33,6 +33,7 @@
 #include "pre_inc.h"
 #include "world_alarm.h"
 #include "world_stream.h"
+#include "map_blocks.h"
 #include "world_gen.h"
 #include "world_caretaker.h"
 #include "world_circles.h"
@@ -722,13 +723,27 @@ int world_alarm_flags(MapCoord *x, MapCoord *y, int max_flags)
 void world_alarm_local_turn(void)
 {
     static ThingIndex heard_idx;
-    static GameTurn heard_birth;
+    static GameTurn heard_birth, heard_bell;
     if (!world_mode_active() || netstate_dedicated())
         return;
     /* (every 4th turn; a joined game, single player's on its built-in server too, at each of its turns: it takes the
        server's turns in batches, and a batch could hold none of the 4th, the horn missed: 2026-12-09, audit 03-2) */
     if (!netstate_is_client() && ((game.play_gameturn & 3) != 1)) /* mp: D75 */
         return;
+    if (heard_bell>game.play_gameturn) heard_bell=0;
+    for (int j=0; j<game.sh_reports && j<SH_INTEL; ++j)
+    {
+        const struct ShIntel *v=&game.sh_intel[j];
+        if (v->bell_turn<=heard_bell || game.play_gameturn-v->bell_turn>100) continue;
+        MapSlabCoord sx,sy;
+        if (!world_engine_slab(v->x,v->y,&sx,&sy)) continue;
+        const struct PowerConfigStats *horn=get_power_model_stats(PwrK_CALL2ARMS);
+        if (horn && subtile_revealed(slab_subtile_center(sx),slab_subtile_center(sy),my_player_number))
+        {
+            play_non_3d_sample(horn->select_sound_idx);
+            heard_bell=v->bell_turn;
+        }
+    }
     const struct StructureList *slist = get_list_for_thing_class(TCls_Object);
     const struct Thing *newest = INVALID_THING;
     uint32_t k = 0;

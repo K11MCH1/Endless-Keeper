@@ -28,6 +28,7 @@ void world_pools_first_turn(void);
 /** A human keeper's dungeon (re)starts: its pool is a fresh copy of the script's. */
 void world_pools_seat_started(PlayerNumber plyr_idx);
 
+void world_pools_release(PlayerNumber p);
 void world_pools_reset(void);
 /** Test hook KFX_POOL_TEST=1 (each turn on a server). */
 void world_pools_test(void);

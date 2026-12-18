@@ -48,6 +48,7 @@
 #include "config_magic.h"
 #include "creature_batform.h"
 #include "creature_submerge.h"
+#include "creature_cube.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
 #include "room_data.h"
@@ -65,6 +66,7 @@
 #include "world_truce.h"
 #include "world_rivals.h"
 #include "world_pentagram_hooks.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -388,7 +390,7 @@ long near_thing_pos_thing_filter_is_enemy_object_which_can_be_attacked_by_creatu
                 {
                     MapCoordDelta distance = get_2d_distance(&creatng->mappos, &objtng->mappos);
                     //Just dungeon hearts now. Todo: expand with other types of destructible objects
-                    if (thing_is_dungeon_heart(objtng) && creature_can_have_combat_with_creature(creatng, (struct Thing*)objtng, distance,1,0) && !(get_creature_model_flags(creatng) & CMF_NoEnmHeartAttack))
+                    if (!(objtng->flags & TAF_ShSealed) && !undead_heart_guarded(objtng) && thing_is_dungeon_heart(objtng) && creature_can_have_combat_with_creature(creatng, (struct Thing*)objtng, distance,1,0) && !(get_creature_model_flags(creatng) & CMF_NoEnmHeartAttack))
                     {
                         return INT32_MAX - distance;
                     }
@@ -1360,6 +1362,7 @@ void update_things(void)
     optimised_lights = 0;
     total_lights = 0;
     do_lights = game.lish.light_enabled;
+    cube_contacts();
     creature_batform_turn();        /* endless: the swarms of bats left where a creature died (creature_batform.c) */
 
     KFX_C_PLOT("Creatures", game.thing_lists[TngList_Creatures].count);
@@ -2657,6 +2660,8 @@ TbBool electricity_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, c
     MapCoord max_dist, HitPoints max_damage, PlayerNumber owner)
 {
     TbBool affected = false;
+    if (tngdst->class_id == TCls_Creature && creature_is_immune_to_spell_effect(tngdst, CSAfF_Electricity))
+        return false;
     if (!line_of_sight_3d(pos, &tngdst->mappos)) {
         max_dist /= 3;
     }
@@ -2675,7 +2680,7 @@ TbBool electricity_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, c
             HitPoints damage = get_radially_decaying_value(max_damage, max_dist / 2, max_dist / 2, distance);
             if (damage != 0)
             {
-                apply_damage_to_thing_and_display_health(tngdst, damage, owner);
+                apply_spell_damage_and_display_health(tngdst, damage, owner);
                 affected = true;
             }
         }
@@ -3987,6 +3992,9 @@ TbBool thing_is_shootable(const struct Thing *thing, PlayerNumber shot_owner, Hi
     }
     if (thing_is_object(thing))
     {
+        if ((thing->flags & TAF_ShObjective) || undead_eye(thing))
+            return thing->health>0 && (shot_owner<0 || players_are_enemies(shot_owner,thing->owner)) &&
+                (hit_targets & (HitTF_EnemySoulContainer | HitTF_EnemyDestructibleTraps));
         if (thing_is_dungeon_heart(thing))
         {
             if (shot_owner == thing->owner) {

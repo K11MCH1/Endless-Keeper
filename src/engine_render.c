@@ -20,6 +20,7 @@
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/renderer/RendererSettings.h" // g_renderer_settings.creature_outline_class_mask
 #include "kfx/renderer/SpriteScale.h"
+#include "kfx/renderer/DrawState.h"
 #include <stddef.h>
 
 #include "engine_render.h"
@@ -38,6 +39,8 @@
 #include "bflib_video.h"
 #include "bflib_vidraw.h"
 #include "config_creature.h"
+#include "config.h"
+#include <stdlib.h>
 #include "config_players.h"
 #include "config_settings.h"
 #include "config_spritecolors.h"
@@ -74,9 +77,17 @@
 #include "sprites.h"
 #include "thing_stats.h"
 #include "thing_traps.h"
+#include "creature_cube.h"
+#include "sprite_recolour.h"
+#include "thing_list.h"
 #include "vidfade.h"
 #include "vidmode.h"
 #include "world_pages.h"
+#include "world_stream.h"
+#include "forest_elf_trap.h"
+#include "world_grade.h"
+#include "net_state.h"
+#include "world_gen.h"
 
 #include "world_colours.h"
 #include "world_misdeeds.h"
@@ -95,6 +106,8 @@
 #include "world_migrate.h"
 #include "world_fill.h"
 #include "world_splash.h"
+#include "config_magic.h"
+#include "sprite_recolour.h"
 #include "world_progress.h"
 #include "world_reaper.h"
 #include "world_debug_menu.h"
@@ -104,6 +117,7 @@
 #include "game_legacy.h"
 #include "world_hand_predict.h"
 #include <math.h>
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -320,6 +334,7 @@ static const char splittypes[64] = {
 #endif
 /******************************************************************************/
 static void do_map_who(short tnglist_idx);
+static void forest_at(int x, int y);
 static void do_map_who_for_thing(struct Thing *thing);
 static void (*render_sprite_debug_fn) (struct Thing*, long scrpos_x, long scrpos_y) = NULL;
 static int render_sprite_debug_level = 0;
@@ -3151,6 +3166,16 @@ static int32_t poly_gx, poly_gy;
 double engine_ground_base_x, engine_ground_base_y;   /* this frame's ground-map base (texels, water_map_base) */
 long engine_ground_cam_slb_x, engine_ground_cam_slb_y; /* and the camera's slab */
 
+/* Shade all nine floor faces of the slab. Their ordinary projection,
+ * depth and fog keep the square on the floor when the camera turns. */
+static TbBool gel_shadow(MapSubtlCoord x, MapSubtlCoord y)
+{
+    if (!game.thing_lists[TngList_Traps].count) return false;
+    const struct Thing *trap = get_trap_for_position(slab_subtile_center(subtile_slab(x)),
+        slab_subtile_center(subtile_slab(y)));
+    return is_cube_trap(trap) && trap->trap.num_shots > 0;
+}
+
 static void poly_ground_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, TbBool on)
 {
     poly_ground = (on && (ice_shader_level > 0) && (ice_edges_level > 0)) ? 1 : 0;
@@ -4287,6 +4312,7 @@ static void create_shadows(struct Thing *thing, struct EngineCoord *ecor, struct
     if (kspr == NULL)
         return;
     kspr->bucket_idx = shadow_bckt_idx;
+    kspr->color_value = 0;
 
     kspr->vertex_first.X = ecor1.view_width;
     kspr->vertex_first.Y = ecor1.view_height;
@@ -4323,11 +4349,16 @@ static void create_shadows(struct Thing *thing, struct EngineCoord *ecor, struct
 static void add_draw_status_box(struct Thing *thing, struct EngineCoord *ecor)
 {
     struct EngineCoord coord = *ecor;
-    const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
-    struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    short offset = thing->clipbox_size_z + crconf->status_offset;
-    offset += (offset * game.conf.crtr_conf.exp.size_increase_on_exp * creature_size_exp_level(cctrl->exp_level)) / 100;
-    coord.y += offset;
+    if (thing_is_creature(thing))
+    {
+        const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+        struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
+        short offset = thing->clipbox_size_z + crconf->status_offset;
+        offset += (offset * game.conf.crtr_conf.exp.size_increase_on_exp * creature_size_exp_level(cctrl->exp_level)) / 100;
+        coord.y += offset;
+    }
+    else if (undead_eye(thing))
+        coord.y += 1024; /* the flower clears the crown of the tall eye sprite */
     rotpers(&coord, &camera_matrix);
 
     int z_val = coord.z;
@@ -4344,7 +4375,26 @@ static void add_draw_status_box(struct Thing *thing, struct EngineCoord *ecor)
     poly->z = coord.z;
 }
 
-unsigned short engine_remap_texture_blocks(long stl_x, long stl_y, unsigned short tex_id)
+static TbBool forest_tall_at_feet(const struct Thing *thing)
+{
+    if (!thing_is_creature(thing) || !RendererCreatureMeshesAvailable() || lens_mode>2 ||
+        abs(thing->mappos.z.val-thing->floor_height)>96) return false;
+    int sx=coord_slab(thing->mappos.x.val), sy=coord_slab(thing->mappos.y.val);
+    if (slab_coords_invalid(sx,sy) || (*slab_ext_ptr(get_slab_number(sx,sy))&31)!=15 ||
+        get_slabmap_block(sx,sy)->kind!=SlbT_PATH || forest_cover(sx,sy)!=2) return false;
+    return object_model_named("forest_sward_tall")!=NULL;
+}
+
+static TbBool forest_under_canopy(const struct Thing *thing)
+{
+    // Match the Troll's standing box, independent of animation frame.
+    static int troll_height=0;
+    if (troll_height==0)
+        troll_height=creature_stats_get(get_id(creature_desc,"TROLL"))->size_z;
+    return thing->clipbox_size_z<=troll_height;
+}
+
+static unsigned short remap_slab_face(long stl_x, long stl_y, unsigned short tex_id, TbBool top)
 {
     texture_scroll = (struct Coord2d){0};
     int set;
@@ -4356,8 +4406,32 @@ unsigned short engine_remap_texture_blocks(long stl_x, long stl_y, unsigned shor
         long slb_y = subtile_slab(stl_y);
         set = (*slab_ext_ptr(get_slab_number(slb_x,slb_y))) & 0x1F;
     }
+    if (set==15 && world_mode_active() && world_gen_version()>=WG_FOREST_VERSION)
+    {
+        unsigned idx=forest_noise(stl_x,stl_y)&63;
+        if (tex_id>=27 && tex_id<=31)
+        {
+            tex_id=forest_cover(subtile_slab(stl_x),subtile_slab(stl_y)) ?
+                1464+idx : 1100+(stl_x&7)+8*(stl_y&7);
+        }
+        else if (tex_id>=2 && tex_id<=13)
+        {
+            // The same dirt indices can occur on the sides and the cap.
+            // On top keep the cube's own texture in the slab's original biome pack.
+            if (top)
+                set=*slab_ext_initial_ptr(get_slab_number(subtile_slab(stl_x),subtile_slab(stl_y))) & 31;
+            else
+                tex_id=1300+idx;
+        }
+        else if (tex_id==206 || tex_id==207) tex_id=1400+idx;
+    }
     texture_set_ensure(set);   /* Endless Keeper: sets load the first time they are drawn */
     return tex_id + set * TEXTURE_BLOCKS_COUNT;
+}
+
+unsigned short engine_remap_texture_blocks(long stl_x, long stl_y, unsigned short tex_id)
+{
+    return remap_slab_face(stl_x,stl_y,tex_id,false);
 }
 
 static int32_t get_abyss_liquid_scroll(const struct CubeConfigStats *texturing)
@@ -4375,7 +4449,7 @@ static int32_t get_abyss_liquid_scroll(const struct CubeConfigStats *texturing)
 static unsigned short engine_remap_top_texture_blocks(MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned short texture)
 {
     const struct CubeConfigStats *texturing = get_display_cube_stats(game.top_cube[texture]);
-    texture = engine_remap_texture_blocks(stl_x, stl_y, texture);
+    texture = remap_slab_face(stl_x, stl_y, texture, true);
     int32_t offset = get_abyss_liquid_scroll(texturing);
     if (offset == 0) {
         return texture;
@@ -4487,6 +4561,7 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         colmn = blank_colmn;
         if (map_block_revealed(mapblk, my_player_number))
         {
+            forest_at(center_x, stl_y);
             n = get_mapwho_thing_index(mapblk);
             if (n != 0)
                 do_map_who(n);
@@ -4537,24 +4612,28 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
               {
 
                   textr_idx = engine_remap_texture_blocks(center_x, stl_y, texturing->texture_id[sideoris[0].back_texture_index]);
+                  if (textr_idx>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_idx<15*TEXTURE_BLOCKS_COUNT+1364) textr_idx=15*TEXTURE_BLOCKS_COUNT+1300+((textr_idx-15*TEXTURE_BLOCKS_COUNT-1300+17*bepos)&63);
                   do_a_trig_gourad_tr(&bec[1].cors[bepos+1], &bec[0].cors[bepos+1], &bec[0].cors[bepos],   textr_idx, normal_shade_back);
                   do_a_trig_gourad_bl(&bec[0].cors[bepos],   &bec[1].cors[bepos],   &bec[1].cors[bepos+1], textr_idx, normal_shade_back);
               }
               if ((solidmsk_bottom & height_bit) == 0)
               {
                   textr_idx = engine_remap_texture_blocks(center_x, stl_y, texturing->texture_id[sideoris[0].front_texture_index]);
+                  if (textr_idx>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_idx<15*TEXTURE_BLOCKS_COUNT+1364) textr_idx=15*TEXTURE_BLOCKS_COUNT+1300+((textr_idx-15*TEXTURE_BLOCKS_COUNT-1300+17*bepos)&63);
                   do_a_trig_gourad_tr(&fec[0].cors[fepos+1], &fec[1].cors[fepos+1], &fec[1].cors[fepos],   textr_idx, normal_shade_front);
                   do_a_trig_gourad_bl(&fec[1].cors[fepos],   &fec[0].cors[fepos],   &fec[0].cors[fepos+1], textr_idx, normal_shade_front);
               }
               if ((solidmsk_left & height_bit) == 0)
               {
                   textr_idx = engine_remap_texture_blocks(center_x, stl_y, texturing->texture_id[sideoris[0].bottom_texture_index]);
+                  if (textr_idx>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_idx<15*TEXTURE_BLOCKS_COUNT+1364) textr_idx=15*TEXTURE_BLOCKS_COUNT+1300+((textr_idx-15*TEXTURE_BLOCKS_COUNT-1300+17*bepos)&63);
                   do_a_trig_gourad_tr(&bec[0].cors[bepos+1], &fec[0].cors[fepos+1], &fec[0].cors[fepos],   textr_idx, normal_shade_left);
                   do_a_trig_gourad_bl(&fec[0].cors[fepos],   &bec[0].cors[bepos],   &bec[0].cors[bepos+1], textr_idx, normal_shade_left);
               }
               if ((solidmsk_right & height_bit) == 0)
               {
                   textr_idx = engine_remap_texture_blocks(center_x, stl_y, texturing->texture_id[sideoris[0].top_texture_index]);
+                  if (textr_idx>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_idx<15*TEXTURE_BLOCKS_COUNT+1364) textr_idx=15*TEXTURE_BLOCKS_COUNT+1300+((textr_idx-15*TEXTURE_BLOCKS_COUNT-1300+17*bepos)&63);
                   do_a_trig_gourad_tr(&fec[1].cors[fepos+1], &bec[1].cors[bepos+1], &bec[1].cors[bepos],   textr_idx, normal_shade_right);
                   do_a_trig_gourad_bl(&bec[1].cors[bepos],   &fec[1].cors[fepos],   &fec[1].cors[fepos+1], textr_idx, normal_shade_right);
               }
@@ -4574,9 +4653,10 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
             cubenum_ptr = &colmn->cubes[ecpos-1];
             texturing = get_display_cube_stats(*cubenum_ptr);
             textr_idx = engine_remap_top_texture_blocks(center_x, stl_y, texturing->texture_id[4]);
+            const int shade = ecpos == 1 && gel_shadow(center_x, stl_y) ? 0 : -1;
             poly_ground_at(center_x, stl_y, (ecpos == 1)); /* endless: ICE_SHADER edges */
-            do_a_trig_gourad_tr(&bec[0].cors[ecpos], &bec[1].cors[ecpos], &fec[1].cors[ecpos], textr_idx, -1);
-            do_a_trig_gourad_bl(&fec[1].cors[ecpos], &fec[0].cors[ecpos], &bec[0].cors[ecpos], textr_idx, -1);
+            do_a_trig_gourad_tr(&bec[0].cors[ecpos], &bec[1].cors[ecpos], &fec[1].cors[ecpos], textr_idx, shade);
+            do_a_trig_gourad_bl(&fec[1].cors[ecpos], &fec[0].cors[ecpos], &bec[0].cors[ecpos], textr_idx, shade);
             poly_ground = 0;
         } else if (!abyss) {
             textr_idx = engine_remap_top_texture_blocks(center_x, stl_y, colmn->floor_texture);
@@ -5014,6 +5094,7 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
         if (cur_cell->revealed)
         {
             long i;
+            forest_at(stl_x + xaval + xidx, stl_y);
             i = get_mapwho_thing_index(cur_mapblk);
             if (i > 0) {
               do_map_who(i);
@@ -5099,24 +5180,28 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
             if ((mask & solidmsk_back) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].back_texture_index]);
+                if (textr_id>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_id<15*TEXTURE_BLOCKS_COUNT+1364) textr_id=15*TEXTURE_BLOCKS_COUNT+1300+((textr_id-15*TEXTURE_BLOCKS_COUNT-1300+17*ncor)&63);
                 do_a_gpoly_gourad_tr(&bec[1].cors[ncor+1], &bec[0].cors[ncor+1], &bec[0].cors[ncor],   textr_id, normal_shade_back);
                 do_a_gpoly_gourad_bl(&bec[0].cors[ncor],   &bec[1].cors[ncor],   &bec[1].cors[ncor+1], textr_id, normal_shade_back);
             }
             if ((solidmsk_front & mask) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].front_texture_index]);
+                if (textr_id>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_id<15*TEXTURE_BLOCKS_COUNT+1364) textr_id=15*TEXTURE_BLOCKS_COUNT+1300+((textr_id-15*TEXTURE_BLOCKS_COUNT-1300+17*ncor)&63);
                 do_a_gpoly_gourad_tr(&fec[0].cors[ncor+1], &fec[1].cors[ncor+1], &fec[1].cors[ncor],   textr_id, normal_shade_front);
                 do_a_gpoly_gourad_bl(&fec[1].cors[ncor],   &fec[0].cors[ncor],   &fec[0].cors[ncor+1], textr_id, normal_shade_front);
             }
             if ((solidmsk_left & mask) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].bottom_texture_index]);
+                if (textr_id>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_id<15*TEXTURE_BLOCKS_COUNT+1364) textr_id=15*TEXTURE_BLOCKS_COUNT+1300+((textr_id-15*TEXTURE_BLOCKS_COUNT-1300+17*ncor)&63);
                 do_a_gpoly_gourad_tr(&bec[0].cors[ncor+1], &fec[0].cors[ncor+1], &fec[0].cors[ncor],   textr_id, normal_shade_left);
                 do_a_gpoly_gourad_bl(&fec[0].cors[ncor],   &bec[0].cors[ncor],   &bec[0].cors[ncor+1], textr_id, normal_shade_left);
             }
             if ((solidmsk_right & mask) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].top_texture_index]);
+                if (textr_id>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_id<15*TEXTURE_BLOCKS_COUNT+1364) textr_id=15*TEXTURE_BLOCKS_COUNT+1300+((textr_id-15*TEXTURE_BLOCKS_COUNT-1300+17*ncor)&63);
                 do_a_gpoly_gourad_tr(&fec[1].cors[ncor+1], &bec[1].cors[ncor+1], &bec[1].cors[ncor],   textr_id, normal_shade_right);
                 do_a_gpoly_gourad_bl(&bec[1].cors[ncor],   &fec[1].cors[ncor],   &fec[1].cors[ncor+1], textr_id, normal_shade_right);
             }
@@ -5148,9 +5233,10 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
                     struct CubeConfigStats * cubed = get_display_cube_stats(cur_colmn->cubes[ncor_raw-1]);
                     unsigned short textr_id = engine_remap_top_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[4]);
                     // Top surface in cluedo mode
+                    const int shade = ncor == 1 && gel_shadow(stl_x + xaval + xidx, stl_y) ? 0 : -1;
                     poly_ground_at(stl_x + xaval + xidx, stl_y, (ncor == 1)); /* endless: ICE_SHADER edges */
-                    do_a_gpoly_gourad_tr(&bec[0].cors[ncor], &bec[1].cors[ncor], &fec[1].cors[ncor], textr_id, -1);
-                    do_a_gpoly_gourad_bl(&fec[1].cors[ncor], &fec[0].cors[ncor], &bec[0].cors[ncor], textr_id, -1);
+                    do_a_gpoly_gourad_tr(&bec[0].cors[ncor], &bec[1].cors[ncor], &fec[1].cors[ncor], textr_id, shade);
+                    do_a_gpoly_gourad_bl(&fec[1].cors[ncor], &fec[0].cors[ncor], &bec[0].cors[ncor], textr_id, shade);
                     poly_ground = 0;
                 }
             }
@@ -5218,6 +5304,7 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
         if (cur_cell->revealed)
         {
             long i;
+            forest_at(stl_x + xaval + xidx, stl_y);
             i = get_mapwho_thing_index(cur_mapblk);
             if (i > 0) {
               do_map_who(i);
@@ -5297,24 +5384,28 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
             if ((mask & solidmsk_back) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].back_texture_index]);
+                if (textr_id>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_id<15*TEXTURE_BLOCKS_COUNT+1364) textr_id=15*TEXTURE_BLOCKS_COUNT+1300+((textr_id-15*TEXTURE_BLOCKS_COUNT-1300+17*ncor)&63);
                 do_a_gpoly_gourad_tr(&bec[1].cors[ncor+1], &bec[0].cors[ncor+1], &bec[0].cors[ncor],   textr_id, normal_shade_back);
                 do_a_gpoly_gourad_bl(&bec[0].cors[ncor],   &bec[1].cors[ncor],   &bec[1].cors[ncor+1], textr_id, normal_shade_back);
             }
             if ((solidmsk_front & mask) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].front_texture_index]);
+                if (textr_id>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_id<15*TEXTURE_BLOCKS_COUNT+1364) textr_id=15*TEXTURE_BLOCKS_COUNT+1300+((textr_id-15*TEXTURE_BLOCKS_COUNT-1300+17*ncor)&63);
                 do_a_gpoly_gourad_tr(&fec[0].cors[ncor+1], &fec[1].cors[ncor+1], &fec[1].cors[ncor],   textr_id, normal_shade_front);
                 do_a_gpoly_gourad_bl(&fec[1].cors[ncor],   &fec[0].cors[ncor],   &fec[0].cors[ncor+1], textr_id, normal_shade_front);
             }
             if ((solidmsk_left & mask) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].bottom_texture_index]);
+                if (textr_id>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_id<15*TEXTURE_BLOCKS_COUNT+1364) textr_id=15*TEXTURE_BLOCKS_COUNT+1300+((textr_id-15*TEXTURE_BLOCKS_COUNT-1300+17*ncor)&63);
                 do_a_gpoly_gourad_tr(&bec[0].cors[ncor+1], &fec[0].cors[ncor+1], &fec[0].cors[ncor],   textr_id, normal_shade_left);
                 do_a_gpoly_gourad_bl(&fec[0].cors[ncor],   &bec[0].cors[ncor],   &bec[0].cors[ncor+1], textr_id, normal_shade_left);
             }
             if ((solidmsk_right & mask) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].top_texture_index]);
+                if (textr_id>=15*TEXTURE_BLOCKS_COUNT+1300 && textr_id<15*TEXTURE_BLOCKS_COUNT+1364) textr_id=15*TEXTURE_BLOCKS_COUNT+1300+((textr_id-15*TEXTURE_BLOCKS_COUNT-1300+17*ncor)&63);
                 do_a_gpoly_gourad_tr(&fec[1].cors[ncor+1], &bec[1].cors[ncor+1], &bec[1].cors[ncor],   textr_id, normal_shade_right);
                 do_a_gpoly_gourad_bl(&bec[1].cors[ncor],   &fec[1].cors[ncor],   &fec[1].cors[ncor+1], textr_id, normal_shade_right);
             }
@@ -5338,9 +5429,10 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
                 cubed = get_display_cube_stats(*(short *)((char *)&cur_colmn->floor_texture + 2 * ncor + 1));
                 unsigned short textr_id = engine_remap_top_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[4]);
                 // Top surface on full iso mode
+                const int shade = ncor == 1 && gel_shadow(stl_x + xaval + xidx, stl_y) ? 0 : -1;
                 poly_ground_at(stl_x + xaval + xidx, stl_y, (ncor == 1)); /* endless: ICE_SHADER edges */
-                do_a_gpoly_gourad_tr(&bec[0].cors[ncor], &bec[1].cors[ncor], &fec[1].cors[ncor], textr_id, -1);
-                do_a_gpoly_gourad_bl(&fec[1].cors[ncor], &fec[0].cors[ncor], &bec[0].cors[ncor], textr_id, -1);
+                do_a_gpoly_gourad_tr(&bec[0].cors[ncor], &bec[1].cors[ncor], &fec[1].cors[ncor], textr_id, shade);
+                do_a_gpoly_gourad_bl(&fec[1].cors[ncor], &fec[0].cors[ncor], &bec[0].cors[ncor], textr_id, shade);
                 poly_ground = 0;
             } else
             if ((render_map_flags & SlbAtFlg_Valuable) != 0)
@@ -5474,6 +5566,164 @@ static void process_keeper_flame_on_sprite(struct BucketKindJontySprite* jspr, l
 }
 
 static unsigned short get_thing_shade(struct Thing* thing);
+static void submit_gel_layer(TbBool held, int x, int y, unsigned short sprite, short angle,
+    unsigned char frame, long scale)
+{
+    if (held)
+        RendererSubmitKeeperHandSprite(x,y,sprite,angle,frame,scale,RendererGetDrawFlags());
+    else
+        process_keeper_sprite(x,y,sprite,angle,frame,scale);
+}
+
+/* A second sprite follows the same deforming surface. Only the wet rim
+ * emits light. The face keeps the game's translucent sprite blend. */
+static void draw_gel_sprite(const struct Thing *t, TbBool held, int x, int y, unsigned short sprite, short angle,
+    unsigned char frame, long scale)
+{
+    if ((t->class_id != TCls_Creature && t->class_id != TCls_DeadCreature) ||
+        strcmp(creature_code_name(t->model), "GELATINOUS_CUBE") != 0)
+    {
+        submit_gel_layer(held,x,y,sprite,angle,frame,scale);
+        return;
+    }
+    static unsigned char tint[256], identity[256], mask[256];
+    static TbBool made = false;
+    if (!made)
+    {
+        static const struct SpriteRecolour jade = {169.0f, 0.64f, 0.04f, 0.96f, 0.04f};
+        for (int i = 0; i < 256; ++i)
+        {
+            tint[i] = identity[i] = i;
+            mask[i] = 1;
+        }
+        tint[0] = 17;
+        sprite_recolour_register(tint, identity, mask, &jade);
+        made = true;
+    }
+    const unsigned short flags = RendererGetDrawFlags();
+    unsigned char *previous = lbSpriteReMapPtr;
+    const int alpha = EngineSpriteDrawUsingAlpha;
+    lbSpriteReMapPtr = tint;
+    /* Software's remap path is opaque. Its regular blend uses the green source ramp. */
+    RendererSetDrawFlags(RendererIsGPUBackend() ? Lb_SPRITE_REMAP | Lb_SPRITE_TRANSPAR4 : Lb_SPRITE_TRANSPAR4);
+    submit_gel_layer(held,x,y,sprite,angle,frame,scale);
+    const char *const poses[][2] = {{"GEL_STAND","RIM_GEL_STAND"},{"GEL_AMBULATE","RIM_GEL_AMBULATE"},
+        {"GEL_HELD","RIM_GEL_HELD"},{"GEL_HIT","RIM_GEL_HIT"},{"GEL_DROPDEAD","RIM_GEL_DROPDEAD"}};
+    for (unsigned int i=0; i<sizeof(poses)/sizeof(poses[0]); ++i)
+    {
+        const int pose = get_td_animation_sprite(get_anim_id_(poses[i][0]));
+        if (sprite != (held ? pose : get_render_animation_sprite(pose))) continue;
+        const int rim = get_anim_id_(poses[i][1]);
+        if (rim <= 0) break;
+        EngineSpriteDrawUsingAlpha = 1;
+        RendererSetDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
+        const int edge = get_td_animation_sprite(rim);
+        submit_gel_layer(held,x,y,held ? edge : get_render_animation_sprite(edge),angle,frame,scale);
+        break;
+    }
+    RendererSetDrawFlags(flags);
+    lbSpriteReMapPtr = previous;
+    EngineSpriteDrawUsingAlpha = alpha;
+}
+
+void draw_held_creature_sprite(const struct Thing *thing, short x, short y, unsigned short sprite,
+    unsigned char frame, long scale)
+{
+    draw_gel_sprite(thing, true, x, y, sprite, 0, frame, scale);
+}
+
+static TbBool drawing_mirror_image = false;
+
+// The mod supplies softened versions of the combat poses with identical timing and pivots.
+static unsigned short mirror_image_sprite(unsigned short sprite)
+{
+    static const char *const poses[][2] = {
+        {"FELF_STAND", "FELF_MIST_STAND"}, {"FELF_AMBULATE", "FELF_MIST_AMBULATE"},
+        {"FELF_ATTACK", "FELF_MIST_ATTACK"}, {"FELF_CASTSPELL", "FELF_MIST_CASTSPELL"},
+        {"FELF_GOTHIT", "FELF_MIST_GOTHIT"}, {"FELF_GOTSLAPPED", "FELF_MIST_GOTSLAPPED"},
+    };
+    for (unsigned int i = 0; i < sizeof(poses) / sizeof(poses[0]); ++i)
+    {
+        if (sprite == get_render_animation_sprite(get_anim_id_(poses[i][0])))
+        {
+            const int mist = get_anim_id_(poses[i][1]);
+            if (mist > 0)
+                return get_render_animation_sprite(mist);
+        }
+    }
+    return sprite;
+}
+
+// Endless Keeper: draw the same pose in screen space, with no extra bodies in the tunnel.
+// Alternating left and right leaves the inner pair after the first two hits.
+static void draw_mirror_images(const struct Thing *thing, int x, int y, unsigned short sprite, short angle,
+    unsigned char frame, long scale)
+{
+    if (thing->class_id != TCls_Creature)
+        return;
+    const struct CreatureControl *ctrl = creature_control_get_from_thing(thing);
+    const unsigned int images = MIRROR_IMAGE_BITS(ctrl->spell_flags);
+    if (!images)
+        return;
+    static unsigned char tint[256], identity[256], mask[256], mist[256 * 256];
+    sprite = mirror_image_sprite(sprite);
+    static TbBool made = false;
+    if (!made)
+    {
+        static const struct SpriteRecolour ice = {204.0f, 0.0f, 0.42f, 0.76f, 0.24f};
+        for (int i = 0; i < 256; i++)
+        {
+            identity[i] = i;
+            mask[i] = 1;
+            const int v = max(engine_palette[i*3], max(engine_palette[i*3+1], engine_palette[i*3+2]));
+            tint[i] = 85 + min(10, (v * 11) / 64);
+        }
+        // The stock ghost table uses thirds. Build just the eleven blend rows used for the images.
+        for (int fg = 85; fg <= 95; ++fg)
+        {
+            const unsigned char *a = &engine_palette[3 * fg];
+            for (int bg = 0; bg < 256; ++bg)
+            {
+                const unsigned char *b = &engine_palette[3 * bg];
+                const int opacity = KFX_MIRROR_IMAGE_OPACITY_PERCENT;
+                unsigned char rgb[3];
+                for (int c = 0; c < 3; c++)
+                    rgb[c] = (a[c] * opacity + b[c] * (100 - opacity) + 50) / 100;
+                mist[(fg << 8) | bg] = LbPaletteFindColour(engine_palette, rgb[0], rgb[1], rgb[2]);
+            }
+        }
+        sprite_recolour_register(tint, identity, mask, &ice);
+        made = true;
+    }
+    const unsigned short flags = RendererGetDrawFlags();
+    unsigned char *remap = lbSpriteReMapPtr;
+    // Cap the width so the outstretched bow and the cloak do not move the doubles outwards.
+    const struct KeeperSprite *frame_info = keepersprite_array(sprite);
+    if (!frame_info)
+        return;
+    const int width = min(frame_info->FrameWidth, 36);
+    const int distance = max(1, (width * scale + 24) / 48);
+    unsigned char *previous_ghost = render_ghost;
+    render_ghost = mist;
+    const unsigned char pickable = thing_being_displayed_is_creature;
+    thing_being_displayed_is_creature = 0;
+    drawing_mirror_image = true;
+    lbSpriteReMapPtr = tint;
+    RendererSetDrawFlags(Lb_SPRITE_REMAP | Lb_SPRITE_TRANSPAR4);
+    for (int i = 3; i >= 0; --i)
+    {
+        if (!(images & (1u << i)))
+            continue;
+        const int at = x + ((i & 1) ? 1 : -1) * (1 + i / 2) * distance;
+        process_keeper_sprite(at, y, sprite, angle, frame, scale);
+    }
+    drawing_mirror_image = false;
+    thing_being_displayed_is_creature = pickable;
+    render_ghost = previous_ghost;
+    RendererSetDrawFlags(flags);
+    lbSpriteReMapPtr = remap;
+}
+
 /** Endless: the ally a possessed creature aims at in a World Boss fight (its support spells' target, 2026-11-30): a
  *  yellow edge round it - its sprite drawn four times a little off, all in one yellow, just before the sprite itself. */
 static void draw_support_outline(const struct Thing *thing, short x, short y, unsigned short kspr_base, short angle,
@@ -5715,8 +5965,9 @@ void draw_fastview_mapwho(struct Camera *cam, struct BucketKindJontySprite *jspr
     {
         if (is_shown || get_my_player()->id_number == thing->owner || thing->trap.revealed)
         {
+            draw_mirror_images(thing, jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, size_on_screen);
             draw_support_outline(thing, jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, size_on_screen);
-            process_keeper_sprite(jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, size_on_screen);
+            draw_gel_sprite(thing, false, jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, size_on_screen);
         }
     }
     RendererSetDrawFlags(flg_mem);
@@ -5929,6 +6180,11 @@ void fill_status_sprite_indexes(struct Thing *thing, struct CreatureControl *cct
     }
 }
 
+static void draw_seal(struct Thing *door);
+static void heart_shield(const struct Thing *heart,TbBool gpu);
+
+static void blood_heal_streaks(const struct Thing *thing, const struct Coord3d *pos, TbBool gpu);
+
 void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
 {
     struct PlayerInfo *player = get_my_player();
@@ -5937,10 +6193,55 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
     {
         return;
     }
+    if (undead_heart_guarded(thing))
+    {
+        heart_shield(thing,false);
+        return;
+    }
+    if (undead_sealed(thing))
+    {
+        draw_seal(thing);
+        return;
+    }
+    if (undead_eye(thing))
+    {
+        const int petal = min(7, 8 * thing->health / UD_EYE_HP);
+        int idx = get_player_colored_button_sprite_idx(GBS_creature_flower_health_r1, thing->owner) - petal;
+        const struct TbSprite *spr = get_button_sprite(idx);
+        const int scale = max(32, (int)(units_per_pixel_ui_base * 2 * LbLerp(0.15, 1.0, hud_scale)));
+        if (cam->view_mode == PVM_FrontView)
+            scrpos_y -= (int)(96.0 * camera_zoom / FRONTVIEW_CAMERA_ZOOM_MAX);
+        int w = max(22, (creature_status_size * spr->SWidth * scale) / 512);
+        int h = max(22, (creature_status_size * spr->SHeight * scale) / 512);
+        unsigned short saved = RendererGetDrawFlags();
+        RendererSetDrawFlags(0);
+        /* Black petals need a light edge on the dark stone floor. No level glyph. */
+        int rim = max(1, w/22);
+        LbSpriteDrawScaledOneColour(scrpos_x - w/2 - rim, scrpos_y - h - rim, spr,
+            w + 2*rim, h + 2*rim, colours[13][12][10]);
+        LbSpriteDrawScaled(scrpos_x - w/2, scrpos_y - h, spr, w, h);
+        RendererSetDrawFlags(saved);
+        return;
+    }
+
+    if (forest_tall_at_feet(thing) && players_are_enemies(player->id_number,thing->owner))
+    {
+        const struct CreatureControl *cc=creature_control_get_from_thing(thing);
+        if (!creature_control_invalid(cc))
+        {
+            if (!cc->combat_flags) return;
+        }
+    }
     if (world_boss_no_flower(thing))
         return; /* endless: a World Boss's health is the bar at the top of the screen */
     if (creature_submerge_look(thing) == SubLook_Hidden)
         return; /* endless: under water nothing shows where it is (creature_submerge.c) */
+    if ((thing->flags & TAF_BloodyHeal) && thing_is_creature(thing) &&
+        (!RendererIsGPUBackend() || cam->view_mode == PVM_FrontView))
+    {
+        const struct ThingInterpolateResult interp = interpolate_thing(thing);
+        blood_heal_streaks(thing,&interp.mappos,false);
+    }
     world_boss_support_status_at(thing, scrpos_x, scrpos_y); /* endless: an aimed ally's bar goes over its head */
 
     float scale_by_zoom;
@@ -8756,16 +9057,18 @@ static void draw_element(struct Map *map, long lightness, long stl_x, long stl_y
         *ymax = i;
         if ((mark_flags & SlbAtFlg_TaggedValuable) != 0)
         {
-          add_textruredquad_to_polypool(pos_x, i, engine_remap_texture_blocks(stl_x, stl_y, cube_config_stats->texture_id[4]), zoom, qdrant, TO_FIXED(32), 1, bckt_top);
+          add_textruredquad_to_polypool(pos_x, i, remap_slab_face(stl_x, stl_y, cube_config_stats->texture_id[4], true), zoom, qdrant, TO_FIXED(32), 1, bckt_top);
         } else
         if ((mark_flags & SlbAtFlg_Unexplored) != 0)
         {
-          add_textruredquad_to_polypool(pos_x, i, engine_remap_texture_blocks(stl_x, stl_y, cube_config_stats->texture_id[4]), zoom, qdrant, TO_FIXED(32), 0, bckt_top);
+          add_textruredquad_to_polypool(pos_x, i, remap_slab_face(stl_x, stl_y, cube_config_stats->texture_id[4], true), zoom, qdrant, TO_FIXED(32), 0, bckt_top);
         } else
         {
           textr_idx = engine_remap_top_texture_blocks(stl_x, stl_y, cube_config_stats->texture_id[4]);
+          const int divisor = tc == 1 && gel_shadow(stl_x, stl_y) ? 2 : 1;
           add_lgttextrdquad_to_polypool(pos_x, i, textr_idx, zoom, zoom, qdrant,
-              lightness_arr[0][tc], lightness_arr[1][tc], lightness_arr[2][tc], lightness_arr[3][tc], bckt_top);
+              lightness_arr[0][tc]/divisor, lightness_arr[1][tc]/divisor,
+              lightness_arr[2][tc]/divisor, lightness_arr[3][tc]/divisor, bckt_top);
         }
       }
     }
@@ -9057,7 +9360,7 @@ static void draw_keepersprite(const struct SpriteScale *sprite_scale, const stru
 
     RendererSubmitKeeperSprite(sprite_scale,
             *sprite_data_ptr, kspr->SWidth, kspr->SHeight, (int32_t)clipped_height,
-            (unsigned int)RendererGetDrawFlags(),
+            (unsigned int)RendererGetDrawFlags() | (drawing_mirror_image ? KFX_SPRITE_MIRROR_IMAGE : 0),
             (RendererGetDrawFlags() & Lb_SPRITE_REMAP) ? lbSpriteReMapPtr : NULL,
             (int32_t)kspr_idx);
     SYNCDBG(18,"Finished");
@@ -9525,6 +9828,294 @@ static TbBool creature_model_set_frames(struct Thing *thing, const struct Creatu
     return true;
 }
 
+
+static double forest_touch(int x, int y, const struct Coord3d *at, double now)
+{
+    /* Renderer-local memory of the last footfall. Never write to the creature. */
+    struct Touch { int x, y; double start; };
+    static struct Touch touched[4096];
+    struct Touch *t = &touched[(x&63)+64*(y&63)];
+    if (t->x == x && t->y == y && now >= t->start && now - t->start < 23.0 / 24.0)
+        return now - t->start;
+    for (int j=y-1; j<=y+1; ++j)
+        for (int i=x-1; i<=x+1; ++i)
+        {
+            if (i<0 || j<0 || i>=game.map_subtiles_x || j>=game.map_subtiles_y)
+                continue;
+            struct Map *blk = get_map_block_at(i,j);
+            if (!map_block_revealed(blk, my_player_number)) continue;
+            int id=get_mapwho_thing_index(blk);
+            for (int n=0; id && n<THINGS_COUNT; ++n)
+            {
+                const struct Thing *th=thing_get(id);
+                if (thing_is_invalid(th)) break;
+                id=th->next_on_mapblk;
+                if (th->class_id!=TCls_Creature || abs(th->mappos.z.val-at->z.val)>105 ||
+                    (th->mappos.x.val==th->previous_mappos.x.val && th->mappos.y.val==th->previous_mappos.y.val))
+                    continue;
+                const int dx=th->mappos.x.val-at->x.val, dy=th->mappos.y.val-at->y.val;
+                if (abs(dx)<190 && abs(dy)<190 && dx*dx+dy*dy<190*190)
+                {
+                    *t=(struct Touch){x,y,now};
+                    return 0;
+                }
+            }
+        }
+    return -1;
+}
+
+/* Capture the same camera used to build these buckets. All coordinates are
+ * in subtiles from the clearing centre, so panning never scrolls the mist. */
+int world_forest_center(long *x, long *y)
+{
+    if (!world_mode_active()) return 0;
+    const struct Camera *cam = get_local_active_camera();
+    if (!cam) return 0;
+    *x=cam->mappos.x.stl.num;
+    *y=cam->mappos.y.stl.num;
+    if (netstate_is_client()) /* mp: server */
+        return world_grade_biome_used()==WgB_DarkForest;
+    return world_biome_at_subtile(*x,*y)==WgB_DarkForest;
+}
+
+float world_forest_shade(void)
+{
+    long x, y;
+    static float shade;
+    static TbClockMSec last;
+    TbClockMSec now=LbTimerClock();
+    float target=world_forest_center(&x,&y) ? 1.f : 0.f;
+    if (!last || !world_mode_active()) shade=target;
+    else shade+=(target-shade)*(1.f-expf(-fminf(100.f,(float)(now-last))/450.f));
+    last=now;
+    return shade;
+}
+
+void forest_mist_view(float view[20])
+{
+    long cx,cy;
+    view[2]=0.f;
+    if (!world_forest_center(&cx,&cy) || lens_mode>2) return;
+    view[0]=(float)(engine_world_ox-cx)-.5f;
+    view[1]=(float)(engine_world_oy-cy)-.5f;
+    view[2]=lens_mode ? 2.f : 1.f;
+    view[4]=(map_x_pos-subtile_coord_center(cx))/256.f;
+    view[5]=(map_y_pos-subtile_coord_center(cy))/256.f;
+    view[6]=map_z_pos/256.f;
+    view[7]=(BUCKETS_COUNT-1)/16.f;
+    /* Inverse camera rotation. The engine stores east, up, north. */
+    for (int i=0;i<3;i++)
+    {
+        float k=1.f/16384.f;
+        if (i<2 && lens_mode && lens>0) k*=(float)(i ? view_height_over_2 : view_width_over_2)/lens;
+        view[8+i*4]=camera_matrix.r[i].v[0]*k;
+        view[9+i*4]=-camera_matrix.r[i].v[2]*k;
+        view[10+i*4]=camera_matrix.r[i].v[1]*k;
+    }
+}
+
+static void forest_mist_pose(struct CreatureMeshDraw *d,const struct Coord3d *at,double s,double c,double sn)
+{
+    d->mist_pose[0]=(at->x.val-engine_world_ox*256)/256.f;
+    d->mist_pose[1]=(at->y.val-engine_world_oy*256)/256.f;
+    d->mist_pose[2]=at->z.val/256.f;
+    d->mist_pose[3]=(float)(s*c/256.);
+    d->mist_pose[4]=(float)(s*sn/256.);
+    d->mist_pose[5]=(float)(s/256.);
+}
+
+static TbBool forest_mesh(const struct CreatureModel *mdl, struct Coord3d at, double s, double ang,
+    float shade, const char *clip, double time, TbBool once)
+{
+    const TbBool persp = lens_mode != 0;
+    struct CreatureMeshDraw d = {0};
+    d.model=mdl;
+    int row=0, count=0;
+    float fps=0;
+    if (!creature_model_clip(mdl,clip,&row,&count,&fps) || count<=0) return false;
+    double f=once? fmin(time*fps,count-1) : fmod(time*fps,count);
+    int frame=(int)f;
+    d.frames[0]=row+frame;
+    d.frames[1]=row+(frame+1)%count;
+    d.frames[2]=f-frame;
+    const double c = cos(ang), sn = sin(ang);
+    const double E[3][4] = {
+        { s * c,  s * sn, 0.0, (double)at.x.val - (double)map_x_pos },
+        { 0.0,    0.0,    s,   (double)at.z.val - (double)map_z_pos },
+        { -s * sn, s * c, 0.0, (double)map_y_pos - (double)at.y.val },
+    };
+    double R[3][4];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 4; j++)
+            R[i][j] = ((double)camera_matrix.r[i].v[0] * E[0][j] + (double)camera_matrix.r[i].v[1] * E[1][j] +
+                       (double)camera_matrix.r[i].v[2] * E[2][j]) / 16384.0;
+    /* the sprite's bucket, worked out as do_map_who_for_thing does */
+    struct EngineCoord ecor;
+    memset(&ecor, 0, sizeof(ecor));
+    ecor.x = at.x.val - map_x_pos;
+    ecor.y = at.z.val - map_z_pos;
+    ecor.z = map_y_pos - at.y.val;
+    rotpers(&ecor, &camera_matrix);
+    long bckt = persp ? (ecor.z - 64) / 16 : (ecor.z - 64) / 16 - 6;
+    if (bckt < 0)
+        bckt = 0;
+    if (bckt > BUCKETS_COUNT - 1)
+        bckt = BUCKETS_COUNT - 1;
+    const double ps = (pixel_size > 0) ? (double)pixel_size : 1.0;
+    if (!persp)
+    {
+        /* rotpers_parallel: x = w/2 + (x zoom >> 16), y = h/2 - (y zoom >> 16), depth = (z + cells_away << 8) / 2;
+           engine_project_point's view pixels divide by pixel_size */
+        const double zoom = (double)(camera_zoom / ((pixel_size > 0) ? pixel_size : 1));
+        for (int j = 0; j < 4; j++)
+        {
+            d.xf[j] = (float)(R[0][j] * zoom / 65536.0 / ps);
+            d.xf[4 + j] = (float)(-R[1][j] * zoom / 65536.0 / ps);
+        }
+        d.xf[3] += (float)(view_width_over_2 / ps);
+        d.xf[7] += (float)(view_height_over_2 / ps);
+        d.w[3] = 1.0f;
+        /* depth in buckets is z / 32 + const; the mesh's own spread is squeezed (x 1/20) round 0.3 in front of it */
+        for (int j = 0; j < 3; j++)
+            d.xf[8 + j] = (float)(R[2][j] / 32.0 * 0.05);
+    } else
+    {
+        /* rotpers_circular: x = w/2 + x lens / z, y = h/2 - y lens / z (z the view depth, R row 2 with object_origin
+           0 for things); the GPU clips what reaches behind the eye; a creature whose middle is that near keeps its
+           sprite */
+        if (R[2][3] < 64.0)
+            return false;
+        for (int j = 0; j < 4; j++)
+        {
+            d.xf[j] = (float)((view_width_over_2 * R[2][j] + (double)lens * R[0][j]) / ps);
+            d.xf[4 + j] = (float)((view_height_over_2 * R[2][j] - (double)lens * R[1][j]) / ps);
+            d.w[j] = (float)R[2][j];
+        }
+        /* buckets are z / 16 here; the mesh's spread squeezed as above */
+        for (int j = 0; j < 3; j++)
+            d.xf[8 + j] = (float)(R[2][j] / 16.0 * 0.05);
+    }
+    d.xf[11] = (float)bckt - 0.3f;
+    /* normals: to the camera's axes (x right, y up, z away), then screen space (y down, z toward the viewer) */
+    for (int i = 0; i < 3; i++)
+    {
+        const double sg = (i == 0) ? 1.0 : -1.0;
+        for (int j = 0; j < 3; j++)
+            d.nrm[i * 3 + j] = (float)(sg * R[i][j] / s);
+    }
+
+    forest_mist_pose(&d,&at,s,c,sn);
+    d.light[0]=-.42f; d.light[1]=-.63f; d.light[2]=.65f; d.light[3]=2;
+    d.shade=shade;
+    RendererSubmitCreatureMesh(&d);
+    return true;
+}
+
+/* Project a round patch of shade onto the ground under the overhanging
+ * branch. Keep it clear of the trunk, regardless of the pine's subtile. */
+static void forest_perch_shadow(int x, int y, int strength)
+{
+    struct Coord3d center = {0};
+    center.x.val = subtile_coord_center(slab_subtile_center(subtile_slab(x)));
+    center.y.val = subtile_coord_center(slab_subtile_center(subtile_slab(y)));
+    if (center.x.val == subtile_coord_center(x) && center.y.val == subtile_coord_center(y))
+        center.y.val += COORD_PER_STL;
+    const int z = get_floor_height_at(&center);
+    const int radius = 172;
+    int depth = INT_MAX;
+    struct EngineCoord corners[4] = {0};
+    for (int i=0; i<4; ++i) {
+        corners[i].x = center.x.val-map_x_pos+(i<2 ? -radius : radius);
+        corners[i].z = map_y_pos-center.y.val+((i==1 || i==2) ? radius : -radius);
+        corners[i].y = z-map_z_pos+4;
+        rotpers(&corners[i],&camera_matrix);
+        if (lens_mode && corners[i].z < 64) return;
+        depth = min(depth,corners[i].z);
+    }
+    int bucket;
+    struct BucketKindCreatureShadow *sh = (struct BucketKindCreatureShadow *)
+        get_bucket_item(depth,QK_CreatureShadow,sizeof(*sh),&bucket);
+    if (!sh) return;
+    sh->bucket_idx = max(0,bucket-14);
+    sh->color_value = strength; /* cast over the grass blades */
+    sh->anim_sprite = 0;
+    sh->angle = 0;
+    sh->current_frame = 0;
+    struct PolyPoint *points[] = {&sh->vertex_first,&sh->vertex_second,&sh->vertex_third,&sh->vertex_fourth};
+    for (int i=0; i<4; ++i) {
+        points[i]->X = corners[i].view_width;
+        points[i]->Y = corners[i].view_height;
+        points[i]->U = i<2 ? 0 : TO_FIXED(1);
+        points[i]->V = (i==1 || i==2) ? 0 : TO_FIXED(1);
+        points[i]->S = 16;
+    }
+}
+
+static void forest_at(int x, int y)
+{
+    if (!world_mode_active() || world_gen_version()<WG_FOREST_VERSION || slab_coords_invalid(subtile_slab(x),subtile_slab(y))) return;
+    const int sx=subtile_slab(x), sy=subtile_slab(y);
+    if ((*slab_ext_ptr(get_slab_number(sx,sy)) & 31)!=15 || get_slabmap_block(sx,sy)->kind!=SlbT_PATH ||
+        !RendererCreatureMeshesAvailable() || lens_mode>2) return;
+    static const char *const forms[][4]={
+        {"forest_short"}, {"forest_tall"},
+        {"forest_pine_high","forest_pine_bent","forest_pine","forest_pine_open"},
+        {"forest_dead","forest_dead_snag","forest_dead_lean","forest_dead_fork"},
+        {"forest_stump","forest_stump_split","forest_stump_twin","forest_stump_low"},
+        {"forest_rock","forest_rock_shale","forest_rock_scatter","forest_rock_spire"},
+        {"forest_boulder","forest_boulder_plate","forest_boulder_blade","forest_boulder_pair"}
+    };
+    static const unsigned shifts[]={0,0,16,6,5,6,4};
+    unsigned h=forest_noise(x,y);
+    int cover=forest_cover(sx,sy);
+    if (!cover) return;
+    int kind=forest_kind(x,y);
+    if (kind==2) {
+        int strength=forest_elf_shadow_strength(x,y);
+        if (strength>0 && map_block_revealed(get_map_block_at(x,y),my_player_number))
+            forest_perch_shadow(x,y,strength);
+    }
+    if (cover==1 && kind==1) kind=0;
+    // Scatter extra tufts only within grass fields.
+    if (kind>=0 && kind<2 && h%4!=0) kind=-1;
+    double now=((double)get_gameturn()+interpolate_time)/(turns_per_second>0?turns_per_second:20);
+    float light=get_subtile_lightness(&game.lish,x,y)/8192.f;
+    double brush=-1;
+    {
+        struct Coord3d root={0};
+        root.x.val=x*256+128;
+        root.y.val=y*256+128;
+        root.z.val=250;
+        if (cover==2) brush=forest_touch(x,y,&root,now);
+        const struct CreatureModel *grass=object_model_named(cover==1?"forest_sward_short":"forest_sward_tall");
+        const char *motion=brush>=0?"brush":cover==2?"wind":"stand";
+        // Bent stems part to expose their darker lower blades. The depression travels with the step.
+        float bent=brush<0 ? 1.f : (float)(1.0-0.43*pow(sin(brush*3.14159265),2)*(1.-brush)*1.62);
+        if (grass) forest_mesh(grass,root,256,(h&3)*1.570796327,
+            bent*fmin(.96,.32+.52*light)*(kind>=2?.76:1.),motion,brush>=0?brush:now+((h>>15)%100)*.04,brush>=0);
+    }
+    if (kind<0) return;
+    unsigned variation=kind<2?0:((h>>shifts[kind])&3);
+    const char *stem=forms[kind][variation];
+    const struct CreatureModel *mdl=object_model_named(stem);
+    if (!mdl) return;
+    struct Coord3d at={0};
+    at.x.val=x*256+78+((h>>8)%101);
+    at.y.val=y*256+78+((h>>16)%101);
+    at.z.val=250;
+    if (kind>=2)
+    {
+        at.x.val=kind==5 ? x*256+105+((h>>8)%46) : subtile_coord_center(x);
+        at.y.val=kind==5 ? y*256+105+((h>>16)%46) : subtile_coord_center(y);
+    }
+    if (kind!=1) brush=-1;
+    const char *clip=brush>=0?"brush":(kind==1 || (kind==2 && (h&0x30000000)))?"wind":"stand";
+    double t=brush>=0?brush:now+((h>>17)%100)*.04;
+    double angle=(h>>12)*0.00000599211245;
+    double scale=(.82+((h>>23)%40)*.01)*256;
+    forest_mesh(mdl,at,scale,angle,fmin(.95,.28+.49*light)*(kind==2?.80:1.),clip,t,brush>=0);
+}
+
 static TbBool creature_model_draw(struct Thing *thing)
 {
     if ((creature_models_on == 0) || !thing_is_creature(thing))
@@ -9595,6 +10186,7 @@ static TbBool creature_model_draw(struct Thing *thing)
     const double s = 300.0 * scale_pct / 100.0 * ((double)thing->sprite_size / base_size) / creature_model_height(mdl);
     const double ang = (double)(thing->move_angle_xy & ANGLE_MASK) * (2.0 * 3.14159265358979 / 2048.0);
     const double c = cos(ang), sn = sin(ang);
+    forest_mist_pose(&d,&tp.mappos,s,c,sn);
     const double E[3][4] = {
         { s * c,  s * sn, 0.0, (double)tp.mappos.x.val - (double)map_x_pos },
         { 0.0,    0.0,    s,   (double)tp.mappos.z.val - (double)map_z_pos },
@@ -10120,6 +10712,8 @@ void draw_jonty_mapwho(struct BucketKindJontySprite *jspr)
             wants_outline = 0;
         RendererSetCurrentSpriteContext((int)thing->owner, wants_outline);
         sprite_relief_light(thing);
+        if (thing->class_id == TCls_Shot && flag_is_set(get_shot_model_stats(thing->model)->model_flags, ShMF_PiercingArrow))
+            RendererSetCurrentSpriteGlow(0.09f, 0.48f, 1.0f, 1.0f);
         world_intimidate_sprite_glow(thing); /* endless: Intimidation's red edge (2026-12-11) */
         world_resurrect_sprite_glow(thing);  /* endless: a raised creature's white (2026-12-15) */
     }
@@ -10163,9 +10757,10 @@ void draw_jonty_mapwho(struct BucketKindJontySprite *jspr)
         default:
             if (creature_model_afterimage(thing))
                 break;
+            draw_mirror_images(thing, jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
             draw_support_outline(thing, jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
             keepersprite_drawn_as_model = creature_model_draw(thing) && !creature_model_keep_sprite_too();
-            process_keeper_sprite(jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
+            draw_gel_sprite(thing, false, jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
             keepersprite_drawn_as_model = false;
             break;
         }
@@ -10819,18 +11414,231 @@ TbBool placing_same_room_type(RoomIndex room_index)
     return true;
 }
 
+/* Only the Soul Container inside the four posts. Use the Heart's own beat
+ * rather than a timer so damage, game speed and pausing cannot desync it. */
+static void heart_shield(const struct Thing *heart,TbBool gpu)
+{
+    const float beat = min(1.0f, heart->anim_time / 2303.0f);
+    enum { slices = 32, stacks = 20 };
+    struct ShieldVertex sphere[stacks+1][slices];
+    const float radius = 534 + 26*beat;
+    const struct Camera *cam = get_local_active_camera();
+    struct Coord3d mid = heart->mappos;
+    /* The Container sprite is anchored at its foot. Compensate for the
+     * foreshortening of a vertical span in the overhead view. */
+    float up = fabsf(camera_matrix.r[1].v[1]/16384.0f);
+    mid.z.val += (int)(440 / max(0.50f,up));
+    int period = 7 * max(1,turns_per_second);
+    float phase = ((get_gameturn()%period) + interpolate_time) * (6.2831853f/period);
+    const int saved = RendererGetDrawFlags();
+    if (!gpu) RendererSetDrawFlags(Lb_SPRITE_TRANSPAR4);
+    for (int i=0; i<=stacks; i++)
+    {
+        const float angle = (i-stacks/2)*3.14159265f/stacks;
+        const float ring = cosf(angle), nz = sinf(angle);
+        for (int j=0; j<slices; j++)
+        {
+            struct ShieldVertex *v = &sphere[i][j];
+            const float az = j*6.2831853f/slices;
+            v->nx = ring*cosf(az);
+            v->ny = ring*sinf(az);
+            v->nz = nz;
+            struct Coord3d pt = mid;
+            pt.x.val += (long)(v->nx*radius);
+            pt.y.val += (long)(v->ny*radius);
+            pt.z.val += (long)(nz*radius);
+            v->facing = -(camera_matrix.r[2].v[0]*v->nx + camera_matrix.r[2].v[1]*nz
+                         - camera_matrix.r[2].v[2]*v->ny)/16384.0f;
+            v->bucket = -1;
+            if (cam && cam->view_mode == PVM_FrontView)
+            {
+                int32_t x,y,z;
+                if (!convert_world_coord_to_front_view_screen_coord(&pt,get_local_active_camera(),&x,&y,&z)) continue;
+                v->x=x/pixel_size; v->y=y/pixel_size; v->bucket=z;
+            }
+            else
+            {
+                long x,y,z;
+                if (!engine_project_point_margin(pt.x.val,pt.y.val,pt.z.val,1024,&x,&y,&z)) continue;
+                v->x=x; v->y=y; v->bucket=z;
+            }
+        }
+        if (!gpu)
+        {
+            /* The palette renderer traces the same projected parallels. */
+            const int size = max(1,units_per_pixel_ui_base/10);
+            for (int j=0;j<slices;j++)
+            {
+                const struct ShieldVertex *a=&sphere[i][j], *b=&sphere[i][(j+1)%slices];
+                if (a->bucket<0 || b->bucket<0 || a->facing < 0.0f) continue;
+                const int steps=min(512,1+(int)max(fabsf(b->x-a->x),fabsf(b->y-a->y)));
+                TbPixel c = a->facing<0.20f ?
+                    colours[4][9+(int)(beat*3)][15] : colours[1][3][10+(int)(beat*3)];
+                for (int u=0; u<steps; u+=size)
+                    LbDrawBox(a->x+(b->x-a->x)*u/steps,a->y+(b->y-a->y)*u/steps,size,size,c);
+            }
+        }
+    }
+    if (gpu) RendererAddShield(&sphere[0][0],slices,stacks,beat,phase);
+    else RendererSetDrawFlags(saved);
+}
+
+/* Stagger the strands around the creature, with a tapered tail below each
+ * bright tip. The replicated heal flag and turn give all views the same age. */
+static void blood_heal_streaks(const struct Thing *thing, const struct Coord3d *pos, TbBool gpu)
+{
+    const int rate = max(1, turns_per_second);
+    const float age = ((get_gameturn() % (rate * 2)) + interpolate_time) / rate;
+    if (age >= 1.65f) return;
+    const float height = max(515, thing->clipbox_size_z) * 1.55f;
+    const int saved = RendererGetDrawFlags();
+    struct Camera *cam = get_local_active_camera();
+    if (!gpu) RendererSetDrawFlags(Lb_SPRITE_TRANSPAR4);
+    for (int i = 0; i < 13; i++)
+    {
+        float t = (age - (i*7%13)*0.038f) / (0.88f + (i%4)*0.10f);
+        if (t <= 0 || t >= 1) continue;
+        float fade = min(1.0f, t*6) * min(1.0f, (1-t)*3);
+        float angle = 2.4f*i + thing->index + t*0.24f;
+        float radius = 181.0f + (i%3)*41 + t*28;
+        struct Coord3d tip = *pos;
+        tip.x.val += (long)(cosf(angle)*radius);
+        tip.y.val += (long)(sinf(angle)*radius);
+        tip.z.val += (long)(38 + t*(height + (i%3)*52));
+        struct Coord3d tail = tip;
+        tail.z.val -= (long)((86 + (i%4)*14)*fade);
+        long x, y, z, tx, ty, tz;
+        if (cam && cam->view_mode == PVM_FrontView)
+        {
+            int32_t a,b,c,d,e,f;
+            if (!convert_world_coord_to_front_view_screen_coord(&tip,cam,&a,&b,&c) ||
+                !convert_world_coord_to_front_view_screen_coord(&tail,cam,&d,&e,&f)) continue;
+            x=a/pixel_size; y=b/pixel_size; z=c; tx=d/pixel_size; ty=e/pixel_size;
+        }
+        else if (!engine_project_point_margin(tip.x.val,tip.y.val,tip.z.val,48,&x,&y,&z) ||
+                 !engine_project_point_margin(tail.x.val,tail.y.val,tail.z.val,48,&tx,&ty,&tz)) continue;
+        float width = max(2.25f, (float)labs(ty-y)*0.43f);
+        if (gpu)
+        {
+            for (int j = 0; j < 6; j++)
+            {
+                const float u = j*0.2f;
+                RendererAddWorldParticle(x+u*(tx-x),y+u*(ty-y),width*(1.6f-u*0.62f),max(0,z-3),
+                    1.0f,0.105f*(1-u),0.036f,fade*(1.0f-0.62f*u),j<2);
+            }
+        }
+        else if (fade > 0.13f)
+        {
+            int size = max(1,(int)(width*0.58f));
+            int steps = max(1,labs(ty-y));
+            for (int j = 0; j <= steps; j++)
+                LbDrawBox(x+(tx-x)*j/steps,y+(ty-y)*j/steps,size,1,colours[6+(int)(9*fade)-4*j/steps][1][1]);
+        }
+    }
+    if (!gpu) RendererSetDrawFlags(saved);
+}
+
+/* Closed door columns occupy five cubes including the floor. Join the two
+ * curtains just above the lintel. Face zero spans the depth of the door. */
+enum { SEAL_FLOOR = COORD_PER_STL, SEAL_TOP = 5*COORD_PER_STL + 16, SEAL_DEPTH = 158 };
+
+/* A gentle three-second pulse under the faster travelling band. */
+static float seal_pulse(void)
+{
+    const int period = 3 * max(1,turns_per_second);
+    return sinf((get_gameturn() % period + interpolate_time) * (6.2831853f / period));
+}
+
+/* Project the span of the actual door, including its depth. The luminous rim,
+ * translucent blue bands and travelling glints stay aligned as the camera turns. */
+static void draw_seal(struct Thing *door)
+{
+    struct Camera *cam = get_local_active_camera();
+    const int phase = get_gameturn() % 40;
+    const int saved = RendererGetDrawFlags();
+    const int thick = max(1, units_per_pixel_ui_base/12);
+    const int pulse = (int)roundf(seal_pulse());
+    for (int face = -1; face <= 1; face++)
+    {
+        const TbBool top = face == 0;
+        const int rows = top ? 16 : 48;
+        struct EngineCoord corners[4] = {{0}};
+        for (int i = 0; i < 4; i++)
+        {
+            struct Coord3d pt = door->mappos;
+            int u = (i & 1) ? 385 : -385;
+            int v = (top ? ((i & 2) ? 1 : -1) : face) * SEAL_DEPTH;
+            pt.x.val += door->door.orientation ? v : u;
+            pt.y.val += door->door.orientation ? u : v;
+            pt.z.val = (top || (i & 2)) ? SEAL_TOP : SEAL_FLOOR;
+            struct EngineCoord *e = &corners[i];
+            if (cam->view_mode == PVM_FrontView)
+            {
+                int32_t x, y, z;
+                if (!convert_world_coord_to_front_view_screen_coord(&pt, cam, &x, &y, &z)) goto done;
+                e->view_width = x / pixel_size;
+                e->view_height = y / pixel_size;
+            }
+            else
+            {
+                e->x = pt.x.val - map_x_pos;
+                e->z = map_y_pos - pt.y.val;
+                e->y = pt.z.val - map_z_pos;
+                rotpers(e, &camera_matrix);
+                if (lens_mode && e->z < 32) goto done;
+            }
+        }
+        for (int row = top ? 1 : 0; row <= rows - top; row++)
+        {
+            int x[2], y[2];
+            for (int i = 0; i < 2; i++)
+            {
+                x[i] = (corners[i].view_width*(rows-row) + corners[i+2].view_width*row)/rows;
+                y[i] = (corners[i].view_height*(rows-row) + corners[i+2].view_height*row)/rows;
+            }
+            int steps = min(1024, max(1, max(abs(x[1]-x[0]), abs(y[1]-y[0]))));
+            int wave = (row*40/rows + 40 - phase) % 40;
+            TbBool edge = row == 0 || row == rows;
+            RendererSetDrawFlags(Lb_SPRITE_TRANSPAR4);
+            for (int j = 0; j <= steps; j += thick)
+            {
+                int px = x[0] + j*(x[1]-x[0])/steps, py = y[0] + j*(y[1]-y[0])/steps;
+                int rim = edge || j < 2*thick || j > steps-2*thick;
+                TbPixel color = rim ? colours[4][10+pulse][14+pulse] : (wave < 3 ? colours[2][7][14] : colours[1][3][11+pulse]);
+                LbDrawBox(px, py, thick, (rim || wave < 3) ? thick*2 : thick, color);
+            }
+        }
+    }
+done:
+    RendererSetDrawFlags(saved);
+}
+
 static void do_map_who_for_thing(struct Thing *thing)
 {
+    if (thing->flags & TAF_Perched) return;
     int bckt_idx;
     struct EngineCoord ecor;
     struct NearestLights nearlgt;
 
-    const struct ThingInterpolateResult interp = interpolate_thing(thing);
+    struct ThingInterpolateResult interp = interpolate_thing(thing);
+    if (thing_is_creature(thing) && creature_is_being_dropped(thing))
+        forest_elf_drop_pose(thing, &interp.mappos);
     const int render_pos_x = interp.mappos.x.val;
     const int render_pos_y = interp.mappos.z.val;
     const int render_pos_z = interp.mappos.y.val;
     const int render_floorpos = interp.floor_height;
 
+    // Sprite sorting normally puts the whole creature in front of its own grass.
+    // Leave the field and its independent footfall animation visible over the body.
+    if (thing->draw_class==ODC_Default && forest_tall_at_feet(thing) && forest_under_canopy(thing))
+    {
+        ecor=(struct EngineCoord){0};
+        ecor.x=render_pos_x-map_x_pos;
+        ecor.z=map_y_pos-render_pos_z;
+        ecor.y=render_pos_y-map_z_pos;
+        if (thing->index!=third_person_shown_thing) add_draw_status_box(thing,&ecor);
+        return;
+    }
     switch (thing->draw_class)
     {
     case ODC_Default:
@@ -10859,6 +11667,10 @@ static void do_map_who_for_thing(struct Thing *thing)
         // Height movement, falling or going up steps. This is applied after shadows, because shadows are always drawn at the floor height.
         ecor.y = (render_pos_y - map_z_pos);
 
+        if ((thing->flags & TAF_BloodyHeal) && thing_is_creature(thing) && RendererIsGPUBackend())
+            blood_heal_streaks(thing,&interp.mappos,true);
+        if (undead_eye(thing) && thing->health > 0)
+            add_draw_status_box(thing, &ecor);
         if ((thing->class_id == TCls_Creature) && (thing->index != third_person_shown_thing))
         {
             add_draw_status_box(thing, &ecor);
@@ -10876,6 +11688,9 @@ static void do_map_who_for_thing(struct Thing *thing)
               bckt_idx = (ecor.z - 64) / 16;
             else
               bckt_idx = (ecor.z - 64) / 16 - 6;
+            /* Sort the front membrane ahead of a creature suspended above the floor. */
+            if (thing->class_id == TCls_Creature && strcmp(creature_code_name(thing->model), "GELATINOUS_CUBE") == 0)
+                bckt_idx = max(1, bckt_idx - 10);
             add_thing_sprite_to_polypool(thing, ecor.view_width, ecor.view_height, ecor.z, bckt_idx);
         }
         break;
@@ -10953,6 +11768,40 @@ static void do_map_who_for_thing(struct Thing *thing)
     thing->last_turn_drawn = get_gameturn();
 }
 
+/* Depth-tested blue veil. Share the two top edges with the curtains so
+ * additive blending does not make a double-bright seam. */
+static void seal_glow(const struct Thing *door)
+{
+    const int phase = get_gameturn() % 40;
+    const float pulse = 0.97f + 0.075f * seal_pulse();
+    for (int side = -1; side <= 1; side++)
+    {
+        const TbBool top = side == 0;
+        const int rows = top ? 4 : 13;
+        for (int row = top ? 1 : 0; row <= rows - top; row++)
+        {
+            for (int col = 0; col <= 10; col++)
+            {
+                long px, py, bucket, ax, ay, bx, by, b;
+                int u = (col-5)*77;
+                int v = top ? (2*row-rows)*SEAL_DEPTH/rows : side*SEAL_DEPTH;
+                long x = door->mappos.x.val + (door->door.orientation ? v : u);
+                long y = door->mappos.y.val + (door->door.orientation ? u : v);
+                long z = top ? SEAL_TOP : SEAL_FLOOR + row*(SEAL_TOP-SEAL_FLOOR)/rows;
+                if (!engine_project_point_margin(x, y, z, 96, &px, &py, &bucket) ||
+                    !engine_project_point_margin(x+77, y, z, 512, &ax, &ay, &b) ||
+                    !engine_project_point_margin(x, y+77, z, 512, &bx, &by, &b)) continue;
+                float span = max(2, max(labs(px-ax), labs(px-bx)));
+                TbBool rim = row == 0 || row == rows || col == 0 || col == 10;
+                TbBool wave = row == phase*rows/40;
+                float alpha = rim ? 0.54f : (wave ? 0.30f : 0.16f);
+                RendererAddWorldParticle(px, py, span * (rim ? 2.2f : 3.1f), bucket,
+                    0.035f, rim ? 0.42f : 0.23f, 1.0f, alpha * pulse, 1);
+            }
+        }
+    }
+}
+
 static void do_map_who(short tnglist_idx)
 {
     long i;
@@ -10970,6 +11819,21 @@ static void do_map_who(short tnglist_idx)
             break;
         }
         i = thing->next_on_mapblk;
+        // A door's slab draws its body. Only its field needs a separate bucket.
+        if (undead_sealed(thing) || undead_heart_guarded(thing))
+        {
+            struct EngineCoord e = {0};
+            e.x = thing->mappos.x.val - map_x_pos;
+            e.z = map_y_pos - thing->mappos.y.val;
+            e.y = 512 - map_z_pos;
+            if (RendererIsGPUBackend())
+            {
+                if (undead_heart_guarded(thing)) heart_shield(thing,true);
+                else seal_glow(thing);
+            }
+            else
+                add_draw_status_box(thing, &e);
+        }
         // Per thing code start
         /* endless: World Boss loot; the possessed creature itself in third-person Possession - but not while it is a
            swarm of bats: then there is no body to see, only the bats (creature_batform.c) */
@@ -11000,6 +11864,8 @@ static void draw_frontview_thing_on_element(struct Thing *thing, struct Map *map
     int32_t cx;
     int32_t cy;
     int32_t cz;
+    if ((undead_sealed(thing) || undead_heart_guarded(thing)) && is_free_space_in_poly_pool(1))
+        create_status_box_element(thing, 0, 0, 0, 1);
     if (((thing->rendering_flags & TRF_Invisible) != 0) || world_boss_loot_hidden(thing) || world_hand_predict_hidden(thing)
         || creature_submerge_sign_in_water(thing))
         return;
@@ -11011,7 +11877,7 @@ static void draw_frontview_thing_on_element(struct Thing *thing, struct Map *map
         {
             int size_on_screen = thing->sprite_size * (int)((((int64_t)camera_zoom << 13) / 0x10000) / pixel_size) / 0x10000;
             add_thing_sprite_to_polypool(thing, cx, cy, cy, cz - 3 - (size_on_screen >> 1));
-            if ((thing->class_id == TCls_Creature) && is_free_space_in_poly_pool(1))
+            if ((thing_is_creature(thing) || (undead_eye(thing) && thing->health > 0)) && is_free_space_in_poly_pool(1))
             {
                 create_status_box_element(thing, cx, cy, cy, 1);
             }

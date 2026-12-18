@@ -541,6 +541,7 @@ static const char *const dn_biome_heroes[WgB_COUNT][2] = {
     [WgB_FloodedOcean] = {"FAIRY", NULL},
     [WgB_LavaRivers] = {"WIZARD", NULL},
     [WgB_FloodedRivers] = {"FAIRY", NULL},
+    [WgB_DarkForest] = {"ARCHER", "WITCH"},
     [WgB_DeadMans] = {"KNIGHT", "GIANT"},
 };
 

@@ -41,6 +41,7 @@
 #include "world_seasons.h"
 #include "world_stream.h"
 #include "world_pentagram_hooks.h"
+#include "world_undead.h"
 #include "post_inc.h"
 #include <stdint.h>
 
@@ -221,6 +222,14 @@ TbBool creature_will_generate_for_dungeon(const struct Dungeon * dungeon, ThingM
         return false;
     }
 
+    if (undead_keeper(dungeon->owner))
+    {
+        RoomKind room = undead_room(crmodel);
+        if (room != RoK_NONE)
+            return get_room_slabs_count(dungeon->owner, room) > 0;
+        if (crmodel != get_id(creature_desc, "VAMPIRE"))
+            return false;
+    }
     // Enabled creatures don't need additional conditions to be met
     if (dungeon->creature_force_enabled[crmodel] > dungeon->creature_models_joined[crmodel]) {
         SYNCDBG(11, "The %s is forced for player %d", creature_code_name(crmodel),(int)dungeon->owner);
@@ -287,7 +296,9 @@ static int calculate_creature_to_generate_for_dungeon(const struct Dungeon * dun
 
             gen_count += 1;
 
-            long score = (long)crconf->entrance_score + calculate_excess_attraction_for_creature(crmodel, dungeon->owner);
+            RoomKind room = undead_keeper(dungeon->owner) ? undead_room(crmodel) : RoK_NONE;
+            long score = room != RoK_NONE ? 10 + calculate_attractive_room_quantity(room, dungeon->owner, crmodel) :
+                (long)crconf->entrance_score + calculate_excess_attraction_for_creature(crmodel, dungeon->owner);
             if (score < 1) {
                 score = 1;
             }

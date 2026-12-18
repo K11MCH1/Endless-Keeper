@@ -44,7 +44,7 @@ const char *world_next_seed_text(void);
 /** Generator versions: a world keeps the one it was made with (saved with it; older saves are version 6). */
 #define WORLD_GEN_OLDEST 6
 /** The version this build gives a new world (test hook KFX_WORLD_GENVERSION=6 or 7). */
-#define WORLD_NEW_GEN_VERSION 10 /* since 2026-12-05 (9 from 2026-11-24, 8 from 2026-11-22, 7 from 2026-11-12, 6 before) */
+#define WORLD_NEW_GEN_VERSION 12 /* Dark Forests and castles, 11 redesigned strongholds (10 from 2026-12-05, 9 from 2026-11-24, 8 from 2026-11-22, 7 from 2026-11-12, 6 before) */
 int world_new_gen_version(void);
 /** A replay or a network game's host says which version the next new world has (0: this build's). */
 void world_set_next_gen_version(int version);
@@ -64,6 +64,15 @@ TbBool world_key_split(const char *key, char *seed, size_t seed_len, char *copy)
 void world_level_start(void);
 /** Every game turn (from update()): shifts the window when needed, wakes keepers, checks hearts. */
 void world_process_turn(void);
+int forest_perch(MapSlabCoord x, MapSlabCoord y);
+unsigned forest_noise(unsigned x, unsigned y);
+struct Coord3d;
+int forest_kind(int x, int y);
+int forest_obstacle_at(int x, int y);
+TbBool forest_blocks_step(const struct Thing *thing, const struct Coord3d *pos);
+void forest_clip_move(const struct Thing *thing, struct Coord3d *next);
+int forest_cover(int sx, int sy);
+TbBool forest_grass_slab(MapSlabCoord sx, MapSlabCoord sy);
 /** A thin client's world turn (network play): only this machine's presentation (colours, test shots). */
 void world_client_turn(void);
 void world_local_turn(void);

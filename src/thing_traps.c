@@ -18,6 +18,10 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "thing_traps.h"
+#include "creature_cube.h"
+#include "creature_submerge.h"
+#include "thing_physics.h"
+#include "thing_creature.h"
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -1017,6 +1021,32 @@ TngUpdateRet update_trap(struct Thing *traptng)
         destroy_trap(traptng);
         return TUFRet_Deleted;
     }
+    /* Unearth's one-shot water marker is resolved after terrain is loaded.
+     * Never leave a visible land spawn or consume it when the map is full. */
+    if (!strcmp(trap_code_name(traptng->model),"SAHUAGIN_TRAP"))
+    {
+        int model=get_id(creature_desc,"SAHUAGIN");
+        int x=coord_slab(traptng->mappos.x.val), y=coord_slab(traptng->mappos.y.val);
+        if (model>0 && creature_submerge_model(model) && get_slabmap_block(x,y)->kind==SlbT_WATER) {
+            if (!creature_count_below_map_limit(0)) return TUFRet_Unchanged;
+            struct Coord3d pos=traptng->mappos;
+            pos.z.val=get_floor_height_at(&pos);
+            struct Thing *hunter=create_creature(&pos,model,PLAYER_GOOD);
+            if (!thing_exists(hunter)) return TUFRet_Unchanged;
+            if (creature_submerge_begin(hunter,true))
+                hunter->flags |= TAF_WaterAmbush;
+            else
+                delete_thing_structure(hunter,0);
+        }
+        delete_thing_structure(traptng,0);
+        return TUFRet_Deleted;
+    }
+    if (is_cube_trap(traptng))
+    {
+        if (!cube_spring_trap(traptng)) return TUFRet_Unchanged;
+        delete_thing_structure(traptng,0);
+        return TUFRet_Deleted;
+    }
     if (traptng->trap.wait_for_rearm == true) // Trap rearming, so either 'shooting' anim or 'recharge' anim.
     {
         int32_t anim_idx;
@@ -1128,6 +1158,8 @@ struct Thing *create_trap(struct Coord3d *pos, ThingModel trpkind, PlayerNumber 
         thing->trap.wait_for_rearm = true;
         thing->trap.rearm_turn += trapst->initial_delay;
     }
+    if (is_cube_trap(thing)) cube_arm_trap(thing);
+    if (!strcmp(trap_code_name(thing->model),"SAHUAGIN_TRAP")) thing->rendering_flags |= TRF_Invisible;
     add_thing_to_its_class_list(thing);
     place_thing_in_mapwho(thing);
     return thing;

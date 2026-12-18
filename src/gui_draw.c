@@ -36,6 +36,7 @@
 #include "frontend.h"
 #include "config_spritecolors.h"
 #include "custom_sprites.h"
+#include "sprite_recolour.h"
 #include "sprites.h"
 #include "world_stream.h"
 #include "post_inc.h"
@@ -785,6 +786,24 @@ void draw_gui_panel_sprite_left_player(long x, long y, int units_per_px, long sp
 {
     spridx = get_player_colored_icon_idx(spridx,plyr_idx);
     const struct TbSprite* spr = get_panel_sprite(spridx);
+    if (is_custom_icon(spridx) && spridx == get_icon_id("FELF_PIERCE_ICON"))
+    {
+        static unsigned char table[256], mask[256];
+        static const struct SpriteRecolour blue = {206.0f, 0.0f, 0.68f, 1.14f, 0.035f};
+        if (!table[1])
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                table[i] = i;
+                mask[i] = (i >= 85 && i <= 95);
+            }
+            // Keep this registered row distinct from generic identity remaps.
+            table[255] = 254;
+            sprite_recolour_register(table, table, mask, &blue);
+        }
+        LbSpriteDrawResizedRemap(x, y, units_per_px, spr, table);
+        return;
+    }
     LbSpriteDrawResized(x, y, units_per_px, spr);
 }
 

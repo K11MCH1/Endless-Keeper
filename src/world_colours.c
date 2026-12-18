@@ -36,16 +36,17 @@
 #include "thing_effects.h"
 #include "config_effects.h"
 #include "engine_arrays.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 /******************************************************************************/
 /* colours others get, in the order they are met; the local player is red */
-static const unsigned char display_cycle[] = {1, 2, 3, 6, 7, 8}; /* blue, green, yellow, purple, black, orange */
+static const unsigned char display_cycle[] = {1, 2, 3, 6, 8}; /* blue, green, yellow, purple, orange */
 #define DISPLAY_CYCLE_LEN ((int)(sizeof(display_cycle) / sizeof(display_cycle[0])))
 #define COLOUR_RED 0
 #define COLOUR_GREEN 2
 /* co-op (2026-11-10): the local player's allied keeper of a party is green, and nobody else is */
-static const unsigned char display_cycle_ally[] = {1, 3, 6, 7, 8};
+static const unsigned char display_cycle_ally[] = {1, 3, 6, 8};
 #define DISPLAY_CYCLE_ALLY_LEN ((int)(sizeof(display_cycle_ally) / sizeof(display_cycle_ally[0])))
 static PlayerNumber coop_ally = PLAYER_NONE;
 
@@ -103,6 +104,8 @@ void world_colours_reset(void)
 
 unsigned char world_display_colour(PlayerNumber plyr_idx)
 {
+    if (undead_keeper(plyr_idx))
+        return 7;
     if (!colours_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
         return get_player_color_idx(plyr_idx);
     if (plyr_idx == my_player_number)

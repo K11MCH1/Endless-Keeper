@@ -52,6 +52,7 @@
 #include "thing_physics.h"
 #include "thing_shots.h"
 #include "thing_stats.h"
+#include "creature_cube.h"
 #include <math.h>
 #include "world_colours.h"
 #include "net_state.h"
@@ -60,6 +61,7 @@
 #include "world_reaper.h"
 #include "world_stream.h"
 #include "world_keepsake.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -110,6 +112,38 @@ TbBool any_player_close_enough_to_see(const struct Coord3d *pos)
     return false;
 }
 
+// The grip is tied to its victim, the fracture to the impact point. Dust drifts independently.
+void earth_rock_effect(const struct Coord3d *pos, PlayerNumber owner, const struct Thing *held)
+{
+    int model = get_id(effectelem_desc, held ? "EFFECTELEMENT_EARTH_GRIP" : "EFFECTELEMENT_EARTH_SHATTER");
+    if (model <= 0)
+        return;
+    struct Thing *fx = create_effect_element(pos, model, owner);
+    if (thing_is_invalid(fx))
+        return;
+    if (held)
+    {
+        fx->parent_idx = held->index;
+        fx->shot_effect.parent_class_id = TCls_Creature;
+        fx->shot_effect.parent_model = held->model;
+    }
+    int dust = get_id(effectelem_desc, "EFFECTELEMENT_EARTH_DUST");
+    if (dust <= 0)
+        return;
+    for (int i = 0; i < (held ? 4 : 8); i++)
+    {
+        struct Thing *puff = create_effect_element(pos, dust, owner);
+        if (thing_is_invalid(puff))
+            break;
+        int angle = i * (held ? DEGREES_90 : DEGREES_45) + UNSYNC_RANDOM(100);
+        int speed = 18 + UNSYNC_RANDOM(20);
+        puff->veloc_push_add.x.val = distance_with_angle_to_coord_x(speed, angle);
+        puff->veloc_push_add.y.val = distance_with_angle_to_coord_y(speed, angle);
+        puff->veloc_push_add.z.val = 6 + UNSYNC_RANDOM(13);
+        set_flag(puff->state_flags, TF1_PushAdd);
+    }
+}
+
 struct Thing *create_effect_element(const struct Coord3d *pos, ThingModel eelmodel, PlayerNumber owner)
 {
     long i;
@@ -129,6 +163,9 @@ struct Thing *create_effect_element(const struct Coord3d *pos, ThingModel eelmod
     }
     thing->class_id = TCls_EffectElem;
     thing->model = eelmodel;
+    /* Keep the source colour even when the spray lands across the bank. */
+    if (water_splash_model(eelmodel) && bloody_pool_at(pos->x.stl.num,pos->y.stl.num))
+        thing->flags |= TAF_BloodySplash;
     thing->mappos.x.val = pos->x.val;
     thing->mappos.y.val = pos->y.val;
     thing->mappos.z.val = pos->z.val;
@@ -462,6 +499,33 @@ TngUpdateRet update_effect_element(struct Thing *elemtng)
     SYNCDBG(18,"Starting");
     TRACE_THING(elemtng);
     struct EffectElementConfigStats* eestats = get_effect_element_model_stats(elemtng->model);
+    if (elemtng->shot_effect.parent_class_id == TCls_Creature && elemtng->parent_idx != elemtng->index
+        && elemtng->model == get_id(effectelem_desc, "EFFECTELEMENT_EARTH_GRIP"))
+    {
+        const struct Thing *victim = thing_get(elemtng->parent_idx);
+        if (!thing_exists(victim) || victim->class_id != TCls_Creature || victim->model != elemtng->shot_effect.parent_model
+            || victim->creation_turn > elemtng->creation_turn || thing_is_picked_up(victim)
+            || !creature_under_spell_effect(victim, CSAfF_RockGrab))
+        {
+            delete_thing_structure(elemtng, 0);
+            return TUFRet_Deleted;
+        }
+    }
+    // Endless Keeper: the Piercing Arrow leaves a stationary strip of additive light.
+    // Hold the strip while its arrow flies. Delay the fade near the tip by up to sixteen turns.
+    if ((elemtng->anim_speed == 0) && (elemtng->parent_idx != elemtng->index)
+        && (elemtng->shot_effect.parent_class_id == TCls_Shot) && (elemtng->parent_idx > 0)
+        && elemtng->shot_effect.hit_type && flag_is_set(get_shot_model_stats(elemtng->shot_effect.parent_model)->model_flags, ShMF_PiercingArrow))
+    {
+        const struct Thing *parent = thing_get(elemtng->parent_idx);
+        if (thing_exists(parent) && parent->class_id == TCls_Shot && parent->model == elemtng->shot_effect.parent_model
+            && parent->creation_turn <= elemtng->creation_turn)
+            return TUFRet_Modified;
+        if (--elemtng->shot_effect.hit_type > 0)
+            return TUFRet_Modified;
+        elemtng->anim_speed = eestats->sprite_speed_min;
+        elemtng->parent_idx = elemtng->index;
+    }
     // Check if effect health dropped to zero; delete it, or decrease health for the next check
     HitPoints health = elemtng->health;
     if (health <= 0)
@@ -1017,6 +1081,8 @@ TbBool destroy_effect_thing(struct Thing *efftng)
 TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, const struct Coord3d *pos,
     MapCoordDelta max_dist, HitPoints max_damage, long blow_strength, struct ShotConfigStats* shotst)
 {
+    if (cube_ignores_shot(tngdst, shotst))
+        return false;
     unsigned long shot_model_flags = shotst->model_flags;
     PlayerNumber owner = tngsrc->owner;
     if (thing_is_deployed_door(tngdst))
@@ -1047,7 +1113,8 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
                         damage = creature_fire_adjust_damage(tngdst, damage);
                     damage = world_keepsake_resist_named(tngdst, shotst->code_name, damage); /* endless: Keepsakes */
                     SYNCDBG(7,"Causing %d damage to %s at distance %d",(int)damage,thing_model_name(tngdst),(int)distance);
-                    apply_damage_to_thing_and_display_health(tngdst, damage, owner);
+                    const HitPoints dealt = apply_spell_damage_and_display_health(tngdst, damage, owner);
+                    cube_spell_hit(tngdst,origtng,dealt);
                     if (flag_is_set(shotst->model_flags,ShMF_LifeDrain))
                     {
                         give_shooter_drained_health(origtng, damage / 2);
@@ -1073,7 +1140,9 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
                     {
                         spell_level = scctrl->exp_level;
                     }
+                    const HitPoints before_spell = tngdst->health;
                     apply_spell_effect_to_thing(tngdst, shotst->cast_spell_kind, spell_level, owner);
+                    cube_spell_hit(tngdst,origtng,before_spell - tngdst->health);
                     struct SpellConfig *spconf = get_spell_config(shotst->cast_spell_kind);
                     if (flag_is_set(spconf->spell_flags, CSAfF_Disease))
                     {
@@ -1097,7 +1166,12 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
                     affected = true;
                 }
             }
-            if (thing_is_dungeon_heart(tngdst))
+            if ((tngdst->flags & TAF_ShObjective) || undead_eye(tngdst))
+            {
+                HitPoints hit=get_radially_decaying_value(max_damage,max_dist/4,3*max_dist/4,distance)+1;
+                affected=apply_damage_to_thing(tngdst,hit,owner)>0;
+            }
+            else if (thing_is_dungeon_heart(tngdst))
             {
                 HitPoints damage = get_radially_decaying_value(max_damage, max_dist / 4, 3 * max_dist / 4, distance) + 1;
                 SYNCDBG(7,"Causing %d damage to %s at distance %d",(int)damage,thing_model_name(tngdst),(int)distance);
@@ -1494,7 +1568,7 @@ TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, 
                         damage = world_keepsake_resist(tngdst, WksP_GasRes, damage); /* endless: Keepsakes' gas resistance */
                         SYNCDBG(7, "Causing %d damage to %s at distance %d", (int)damage, thing_model_name(tngdst), (int)distance);
                         world_trap_gas_hit(tngsrc, tngdst, damage); /* endless: a level 5 gas trap's lasting poison */
-                        apply_damage_to_thing_and_display_health(tngdst, damage, tngsrc->owner);
+                        apply_spell_damage_and_display_health(tngdst, damage, tngsrc->owner);
                     }
                     break;
                 case AAffT_GasDamageEffect:
@@ -1505,7 +1579,7 @@ TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, 
                         damage = world_keepsake_resist(tngdst, WksP_GasRes, damage); /* endless: Keepsakes' gas resistance */
                         SYNCDBG(7, "Causing %d damage to %s at distance %d", (int)damage, thing_model_name(tngdst), (int)distance);
                         world_trap_gas_hit(tngsrc, tngdst, damage); /* endless: a level 5 gas trap's lasting poison */
-                        apply_damage_to_thing_and_display_health(tngdst, damage, tngsrc->owner);
+                        apply_spell_damage_and_display_health(tngdst, damage, tngsrc->owner);
                     }
                     spconf = get_spell_config(spell_idx);
                     if ((!creature_under_spell_effect(tngdst, spconf->spell_flags)) && (!creature_is_immune_to_spell_effect(tngdst, spconf->spell_flags)))

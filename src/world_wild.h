@@ -19,6 +19,10 @@ struct Thing;
 
 /** Once per game turn in endless levels (from world_process_turn): spawning and despawning. */
 void world_wild_turn(void);
+TbBool world_wild_cave(MapSlabCoord x, MapSlabCoord y);
+TbBool world_wild_perch(MapSlabCoord x, MapSlabCoord y);
+/* Controlled placements for the pack behaviour rule test. */
+struct Thing *world_wild_test_member(const char *name, MapSlabCoord x, MapSlabCoord y);
 
 /** Is this a wild creature? (Those aren't frozen with their chunk: they despawn when it leaves the window.) */
 TbBool world_wild_creature(const struct Thing *thing);

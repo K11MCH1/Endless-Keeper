@@ -135,8 +135,8 @@ static const char *const noise_names[N_COUNT] = {
 /* worldgen.BIOMES: name, climate point (heat, moisture, hardness, weirdness), texture pack id */
 static const char *const biome_names[WgB_COUNT] = {
     "earthen", "rocky", "volcanic", "flooded", "frozen", "sandstone", "crystal", "ruins",
-    "lava_ocean", "flooded_ocean", "lava_rivers", "flooded_rivers", "deadmans_land"};
-static const double biome_point[WG_V6_BIOMES][4] = {
+    "lava_ocean", "flooded_ocean", "lava_rivers", "flooded_rivers", "deadmans_land", "dark_forest"};
+static const double biome_point[WgB_COUNT][4] = {
     {0.00, 0.00, 0.00, 0.00},   /* earthen */
     {0.00, 0.00, 0.34, 0.00},   /* rocky */
     {0.34, -0.07, 0.09, 0.00},  /* volcanic */
@@ -145,8 +145,9 @@ static const double biome_point[WG_V6_BIOMES][4] = {
     {0.23, -0.32, -0.20, 0.00}, /* sandstone */
     {0.00, 0.00, 0.14, 0.62},   /* crystal */
     {0.00, 0.00, -0.14, -0.62}, /* ruins */
+    [WgB_DarkForest] = {0.04, 0.18, -0.20, 0.24},
 };
-static const int biome_texture[WgB_COUNT] = {1, 7, 13, 12, 3, 9, 10, 2, 13, 12, 13, 12, 1};
+static const int biome_texture[WgB_COUNT] = {1, 7, 13, 12, 3, 9, 10, 2, 13, 12, 13, 12, 1, 15};
 
 /** worldgen.BIOME_CREATURES: weight multipliers (1 when not listed) */
 struct BiomeMult {
@@ -207,8 +208,8 @@ static const struct BiomeExtra biome_extra_creatures[] = {
 
 /** worldgen.BIOME_GEMS / GEMS_DEFAULT: gem cluster chance per chunk and max extra cells (default 0.01, 1):
  *  gems are very rare and come as 1-2 slabs */
-static const double biome_gem_chance[WgB_COUNT] = {0.01, 0.01, 0.015, 0.01, 0.01, 0.01, 0.04, 0.01, 0.01, 0.01, 0.01, 0.01, 0.0};
-static const int biome_gem_extra[WgB_COUNT] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0};
+static const double biome_gem_chance[WgB_COUNT] = {0.01, 0.01, 0.015, 0.01, 0.01, 0.01, 0.04, 0.01, 0.01, 0.01, 0.01, 0.01, 0.0, 0.01};
+static const int biome_gem_extra[WgB_COUNT] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1};
 #define MAX_GEM_CELLS 2 /* 1 + the largest biome_gem_extra */
 
 /* version 7's noises (salted "v7:<name>") */
@@ -1122,7 +1123,7 @@ struct Clim7 {
 };
 
 /* each normal biome's distance band: 0 near the start, 1 in the middle distance, 2 far out (idea 6) */
-static const int band7[WG_V6_BIOMES] = {0, 0, 2, 1, 1, 0, 2, 2};
+static const int band7[WgB_COUNT] = {0, 0, 2, 1, 1, 0, 2, 2, [WgB_DarkForest] = 1};
 #define V7_BAND_PULL 0.030
 
 /** Dead Man's Land: 2% of the 3,200-slab cells hold one, 1,000-2,500 slabs across; a world whose start is in one
@@ -1192,7 +1193,11 @@ static void climate7(const struct WgWorld *w, int64_t xi, int64_t yi, struct Cli
     far = smooth7(650.0, 1100.0, c->d);
     c->base = 0;
     c->second = 1;
-    for (i = 0; i < WG_V6_BIOMES; i++) {
+    /* Compete in the same warped, multi-scale climate as other land biomes.
+     * Skip the province ids between the original land set and the forest. */
+    for (i = 0; i < WgB_COUNT; i++) {
+        if (i >= WG_V6_BIOMES && (w->version < WG_FOREST_VERSION || i != WgB_DarkForest))
+            continue;
         const double *p = biome_point[i];
         double t0 = c->heat - p[0], t1 = c->moist - p[1], t2 = c->hard - p[2], t3 = c->weird - p[3];
         double sc = t0 * t0 + t1 * t1 + t2 * t2 + t3 * t3;
@@ -1250,7 +1255,7 @@ struct Profile7 {
     double grid;       /* 1: straight corridors and square caves */
     double crust;      /* 1: a crust of rock round the lava */
 };
-static const struct Profile7 profiles7[WG_V6_BIOMES] = {
+static const struct Profile7 profiles7[WgB_COUNT] = {
     /* earthen   */ {0.00, 0.00, 1.0, 0.025, 0.40, 0, 0, 0, 0, 0},
     /* rocky     */ {-0.16, 0.08, 0.8, 0.060, 0.05, 0, 0, 0, 0, 0},
     /* volcanic  */ {-0.03, 0.02, 1.0, 0.025, 0.40, 1, 0, 0, 0, 1},
@@ -1259,6 +1264,7 @@ static const struct Profile7 profiles7[WG_V6_BIOMES] = {
     /* sandstone */ {0.20, -0.06, 1.8, 0.040, 0.20, 0, 0, 0, 0, 0},
     /* crystal   */ {0.04, 0.04, 0.7, 0.020, 0.40, 0, 0, 1, 0, 0},
     /* ruins     */ {0.04, 0.10, 1.0, 0.000, 1.00, 0, 0, 0, 1, 0},
+    [WgB_DarkForest] = {0.10, -0.52, 1.7, 0.040, 0.15, 0, 1, 0, 0, 0},
 };
 
 /** Ruins: corridors along a 13-slab grid (some of each segment) and square caves in some of its cells. */
@@ -1897,6 +1903,7 @@ static const double seam7_biome[WgB_COUNT][3] = {
     {1.00, 1.0, 0.35}, /* lava rivers */
     {1.00, 1.0, 0.35}, /* flooded rivers */
     {0.00, 0.0, 0.00}, /* Dead Man's Land: nothing */
+    {1.00, 1.0, 0.35}, /* Dark Forest */
 };
 
 /* version 7's gold: deposits drawn from a library of shapes (circles, ovals, polygons of 3 to 10 sides, stars,
@@ -2210,6 +2217,7 @@ static const int seam7_family[WgB_COUNT][5] = {
     {26, 24, 14, 20, 16}, /* lava rivers */
     {26, 24, 14, 20, 16}, /* flooded rivers */
     {30, 28, 14, 22, 6},  /* Dead Man's Land (never has gold) */
+    {30, 28, 14, 22, 6},  /* Dark Forest */
 };
 
 /** Inside the shape (radius 1, y down)? */
@@ -4118,7 +4126,7 @@ struct WgWorld *wg_world_create_version(uint64_t seed, int version)
     w->s_seam = hash2(seed, salt2("feature:", "goldseam", 8));
     for (i = 0; i < WgT_COUNT; i++)
         w->spec_salt[i] = salt2("structure:", type_names[i], strlen(type_names[i]));
-    w->version = version >= 10 ? 10 : version >= 9 ? 9 : version >= 8 ? 8 : version >= 7 ? 7 : 6;
+    w->version = version >= WG_FOREST_VERSION ? WG_FOREST_VERSION : version >= 11 ? 11 : version >= 10 ? 10 : version >= 9 ? 9 : version >= 8 ? 8 : version >= 7 ? 7 : 6;
     if (w->version >= 7)
         w->gmemo = (struct GroundMemo *)calloc(1, sizeof(struct GroundMemo)); /* NULL: it works without */
     if (w->version >= 7) {

@@ -70,6 +70,8 @@
 #include "world_expedition.h"
 #include "world_pentagram_hooks.h"
 #include "world_consecrate.h"
+#include "creature_cube.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -244,6 +246,7 @@ TbBool can_cast_spell_f(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoord s
 TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing, PowerKind pwkind)
 {
     SYNCDBG(18,"Starting for %s on %s index %d",power_code_name(pwkind),thing_model_name(thing),(int)thing->index);
+    if (pwkind == PwrK_FLIGHT && bloody_pool_blocks_flight(thing)) return false;
     // Picked up things are immune to spells
     if (thing_is_picked_up(thing)) {
         return false;
@@ -416,6 +419,8 @@ TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing,
     if (thing_is_creature(thing))
     {
         struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        if ((pwkind == PwrK_HAND || pwkind == PwrK_PICKUPCRTR || pwkind == PwrK_POSSESS || pwkind == PwrK_SLAP)
+            && cube_bound(thing)) return false;
         if (pwkind == PwrK_POSSESS) {
             if (flag_is_set(get_creature_model_flags(thing), CMF_CannotPossess)) {
                 return false;
@@ -1304,6 +1309,8 @@ static TbResult magic_use_power_imp(PowerKind power_kind, PlayerNumber plyr_idx,
     struct Coord3d pos;
     struct Dungeon *dungeon;
     struct CreatureControl* cctrl;
+    if (undead_keeper(plyr_idx))
+        return Lb_FAIL;
     struct PowerConfigStats *powerst = get_power_model_stats(power_kind);
     if (!i_can_allocate_free_control_structure()
      || !i_can_allocate_free_thing_structure(TCls_Creature)) {

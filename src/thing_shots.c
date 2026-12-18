@@ -40,6 +40,7 @@
 #include "thing_objects.h"
 #include "front_simple.h"
 #include "thing_stats.h"
+#include "creature_cube.h"
 #include "map_blocks.h"
 #include "magic_powers.h"
 #include "room_garden.h"
@@ -68,6 +69,7 @@
 #include "world_champion.h"
 #include "world_keepsake.h"
 #include "world_intimidate.h"
+#include "world_outpost.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -147,7 +149,7 @@ TbBool detonate_shot(struct Thing *shotng, TbBool destroy)
         else
         {
             damage = compute_creature_attack_spell_damage(shotst->area_damage, luck, exp_level, shotng->owner);
-            damage = damage * world_boss_damage_percent(castng) / 100; /* endless: a World Boss's blasts too (500%) */
+            damage = damage * world_boss_damage_percent(castng) / 100 * world_sh_bonus(castng,ShStat_Ranged) / 100; /* endless: a World Boss's blasts too (500%) */
         }
         if (thing_exists(castng) && (castng->class_id == TCls_Trap)) /* endless: a trap's level adds to its blast (2026-12-01) */
             damage = damage * (100 + world_trap_bonus(castng->owner, castng->model, WTB_DamagePercent)) / 100;
@@ -1175,6 +1177,13 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
         damage = creature_fire_adjust_damage(trgtng, damage);
     if (damage > 0)
     {
+        // Endless Keeper: remember a real hit before the victim can die and free its control.
+        // The same per-projectile list as Wind is streamed, saved and freed with the shot.
+        if (flag_is_set(shotst->model_flags, ShMF_PiercingArrow) && !wind_list_add(shotng, tgcctrl->index))
+        {
+            delete_thing_structure(shotng, 0);
+            return 1;
+        }
         if (shotst->hit_creature.sndsample_idx > 0)
         {
             play_creature_sound(trgtng, CrSnd_Hit, 3, 0);
@@ -1220,7 +1229,7 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
                 WARNDBG(8, "The %s index %d owner %d cannot group; invalid parent", thing_model_name(shotng), (int)shotng->index, (int)shotng->owner);
             }
         }
-        if (shotst->target_hitstop_turns != 0)
+        if (shotst->target_hitstop_turns != 0 && !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
         {
             tgcctrl->frozen_on_hit = shotst->target_hitstop_turns;
         }
@@ -1297,6 +1306,13 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
     if (((shotst->model_flags & ShMF_NoHit) != 0) || (trgtng->health < 0)) {
         return 0;
     }
+    /* Ignore weapon impacts before hit procs, knockback and experience. */
+    if (cube_ignores_shot(trgtng, shotst))
+        return 0;
+    if ((shotst->update_logic == ShUL_Lightning || shotst->update_logic == ShUL_GodLightning
+        || shotst->update_logic == ShUL_GodLightBall || shotst->update_logic == ShUL_TrapLightning)
+        && creature_is_immune_to_spell_effect(trgtng, CSAfF_Electricity))
+        return 1;
     // Two fighting creatures gives experience
     if (thing_is_creature(shooter) && thing_is_creature(trgtng))
     {
@@ -1350,7 +1366,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         }
         return 1;
     }
-    if (flag_is_set(shotst->model_flags,ShMF_StrengthBased))
+    if (shotst->update_logic != ShUL_ThrownRock && flag_is_set(shotst->model_flags,ShMF_StrengthBased))
     {
         return melee_shot_hit_creature_at(shotng, trgtng, pos);
     }
@@ -1383,9 +1399,10 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
             vice_damage = creature_fire_adjust_damage(trgtng, vice_damage);
         vice_damage = world_keepsake_resist_shot(trgtng, shotng->model, vice_damage); /* endless: Keepsakes' resistances */
         if (thing_exists(shooter)) {
-            damage_done = apply_damage_to_thing_and_display_health(trgtng, vice_damage, shooter->owner);
+            damage_done = apply_spell_damage_and_display_health(trgtng, vice_damage, shooter->owner);
+            cube_spell_hit(trgtng,shooter,damage_done);
         } else {
-            damage_done = apply_damage_to_thing_and_display_health(trgtng, vice_damage, -1);
+            damage_done = apply_spell_damage_and_display_health(trgtng, vice_damage, -1);
         }
         if (shotst->model_flags & ShMF_LifeDrain)
         {
@@ -1398,7 +1415,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         }
     }
     struct CreatureControl* cctrl = creature_control_get_from_thing(trgtng);
-    if (shotst->target_hitstop_turns != 0)
+    if (shotst->target_hitstop_turns != 0 && !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
     {
         if (cctrl->frozen_on_hit == 0) {
             cctrl->frozen_on_hit = shotst->target_hitstop_turns;
@@ -1412,7 +1429,9 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         {
             spell_level = scctrl->exp_level;
         }
+        const HitPoints before_spell = trgtng->health;
         apply_spell_effect_to_thing(trgtng, shotst->cast_spell_kind, spell_level, shotng->owner);
+        cube_spell_hit(trgtng,shooter,before_spell - trgtng->health);
         struct SpellConfig *spconf = get_spell_config(shotst->cast_spell_kind);
         if (flag_is_set(spconf->spell_flags, CSAfF_Disease))
         {
@@ -1661,6 +1680,88 @@ struct Thing *get_thing_collided_with_at_satisfying_filter(struct Thing *shotng,
     return INVALID_THING;
 }
 
+// Endless Keeper: sample the path in travel order, including stacked creatures in narrow passages.
+static HitTargetFlags piercing_target(const struct Thing *target, const struct Thing *shooter, HitTargetFlags flags, long idx)
+{
+    if (!thing_is_creature(target) || (target == shooter) || target->health < 0)
+        return 0;
+    const struct Thing *arrow = thing_get(idx);
+    if (wind_list_has(arrow, creature_control_get_from_thing(target)->index))
+        return 0;
+    return collide_filter_thing_is_shootable(target, shooter, flags, 0);
+}
+
+static void arrow_wake(struct Thing *arrow, const struct Coord3d *end, const struct ShotConfigStats *stats)
+{
+    if (stats->visual.effect_model >= 0)
+        return;
+    const struct Coord3d *start = &arrow->mappos;
+    const int n = 1 + get_chessboard_distance(start, end) / 52;
+    // Include the very last contact point, without duplicating the joins between steps.
+    for (int i = 0; i < n + (arrow->shot.wind_count >= 4); ++i)
+    {
+        struct Coord3d p = *start;
+        p.x.val += (end->x.val - start->x.val) * i / n;
+        p.y.val += (end->y.val - start->y.val) * i / n;
+        p.z.val += (end->z.val - start->z.val) * i / n;
+        struct Thing *glint = create_effect_element(&p, -stats->visual.effect_model, arrow->owner);
+        if (thing_is_invalid(glint))
+            break;
+        glint->parent_idx = arrow->index;
+        glint->shot_effect.parent_class_id = TCls_Shot;
+        glint->shot_effect.parent_model = arrow->model;
+        // The effect element does no damage. Use its hit-type byte for a staggered fade.
+        glint->shot_effect.hit_type = 1 + min(16, (int)(get_gameturn() - arrow->creation_turn) / 2);
+        glint->anim_speed = 0;
+    }
+}
+
+static TbBool piercing_move(struct Thing *arrow, struct Coord3d *end, const struct ShotConfigStats *stats)
+{
+    const HitTargetFlags targets = hit_type_to_hit_targets(arrow->shot.hit_type);
+    const struct Coord3d start = arrow->mappos;
+    const int steps = 1 + get_chessboard_distance(&start, end) / 64;
+    for (int s = 1; s <= steps; ++s)
+    {
+        struct Coord3d p = start;
+        p.x.val += (end->x.val - start.x.val) * s / steps;
+        p.y.val += (end->y.val - start.y.val) * s / steps;
+        p.z.val += (end->z.val - start.z.val) * s / steps;
+        if (thing_in_wall_at(arrow, &p))
+        {
+            *end = p;
+            break;
+        }
+        for (;;)
+        {
+            struct Thing *victim = get_thing_collided_with_at_satisfying_filter(arrow, &p, piercing_target, targets, arrow->index);
+            if (thing_is_invalid(victim))
+                break;
+            const int before = arrow->shot.wind_count;
+            const struct Coord3d last = victim->mappos;
+            shot_hit_creature_at(arrow, victim, &p);
+            if (!thing_exists(arrow))
+                return true;
+            if (arrow->shot.wind_count >= 4)
+            {
+                p.x.val = last.x.val;
+                p.y.val = last.y.val;
+                arrow_wake(arrow, &p, stats);
+                delete_thing_structure(arrow, 0);
+                return true;
+            }
+            if (arrow->shot.wind_count == before)
+            {
+                // A dodge or reflection is not a hit. Never retry it in the same step.
+                arrow_wake(arrow, end, stats);
+                return false;
+            }
+        }
+    }
+    arrow_wake(arrow, end, stats);
+    return false;
+}
+
 /**
  * Processes hitting another thing.
  *
@@ -1673,6 +1774,9 @@ struct Thing *get_thing_collided_with_at_satisfying_filter(struct Thing *shotng,
 TbBool shot_hit_something_while_moving(struct Thing *shotng, struct Coord3d *nxpos)
 {
     SYNCDBG(18,"Starting for %s index %d, hit type %d",thing_model_name(shotng),(int)shotng->index, (int)shotng->shot.hit_type);
+    const struct ShotConfigStats *stats = get_shot_model_stats(shotng->model);
+    if (flag_is_set(stats->model_flags, ShMF_PiercingArrow))
+        return piercing_move(shotng, nxpos, stats);
     struct Thing* targetng = INVALID_THING;
     HitTargetFlags hit_targets = hit_type_to_hit_targets(shotng->shot.hit_type);
     targetng = get_thing_collided_with_at_satisfying_filter(shotng, nxpos, collide_filter_thing_is_shootable, hit_targets, 0);
@@ -1781,6 +1885,52 @@ static void affect_nearby_friends_with_alarm(struct Thing *traptng)
     }
 }
 
+// Interpolate toward the launch-time aim point. The extra vertical step gives
+// z(t) = linear(t) + 4 * rise * t * (1-t), using only integer simulation math.
+static TngUpdateRet update_thrown_rock(struct Thing *rock)
+{
+    const int n = max(1, rock->shot.dexterity);
+    const int left = max(1, rock->health);
+    const struct Coord3d start = rock->mappos;
+    const struct Coord3d aim = rock->shot.originpos;
+    const int dx = (aim.x.val - start.x.val) / left;
+    const int dy = (aim.y.val - start.y.val) / left;
+    const int dz = (aim.z.val - start.z.val) / left + 4 * min(360, 24*n) * (left-1) / (n*n);
+    const int steps = 1 + max(max(abs(dx), abs(dy)), abs(dz)) / 64;
+    const HitTargetFlags targets = hit_type_to_hit_targets(THit_CrtrsOnlyNotOwn);
+    struct Coord3d pos = start;
+    for (int s = 1; s <= steps; ++s)
+    {
+        struct Coord3d p = start;
+        p.x.val += dx * s / steps;
+        p.y.val += dy * s / steps;
+        p.z.val += dz * s / steps;
+        if (thing_in_wall_at(rock, &p))
+            break;
+        pos = p;
+        struct Thing *victim = get_thing_collided_with_at_satisfying_filter(rock, &p,
+            collide_filter_thing_is_shootable, targets, 0);
+        if (!thing_is_invalid(victim) && thing_is_creature(victim) && victim->index != rock->parent_idx)
+        {
+            move_thing_in_map(rock, &pos);
+            earth_rock_effect(&pos, rock->owner, NULL);
+            if (!(get_creature_model_flags(victim) & CMF_ImmuneToBoulder))
+                shot_hit_creature_at(rock, victim, &pos);
+            if (thing_exists(rock))
+                delete_thing_structure(rock, 0);
+            return TUFRet_Deleted;
+        }
+        if (s == steps && --rock->health > 0)
+        {
+            move_thing_in_map(rock, &pos);
+            return TUFRet_Modified;
+        }
+    }
+    earth_rock_effect(&pos, rock->owner, NULL);
+    delete_thing_structure(rock, 0);
+    return TUFRet_Deleted;
+}
+
 TngUpdateRet update_shot(struct Thing *thing)
 {
     struct Thing *target;
@@ -1791,6 +1941,8 @@ TngUpdateRet update_shot(struct Thing *thing)
     TRACE_THING(thing);
     TbBool hit = false;
     struct ShotConfigStats* shotst = get_shot_model_stats(thing->model);
+    if (shotst->update_logic == ShUL_ThrownRock)
+        return update_thrown_rock(thing);
     if (shotst->shot_sound != 0)
     {
         if (!S3DEmitterIsPlayingSample(thing->snd_emitter_id, shotst->shot_sound))
@@ -1929,7 +2081,7 @@ TngUpdateRet update_shot(struct Thing *thing)
                       world_trap_lightning_extras(thing, target, shotst->damage, get_shot_model_stats(thing->model)->max_range,
                           shotst->effect_spacing, shotst->effect_id);
                       /* (endless: Keepsakes' electric resistance) */
-                      apply_damage_to_thing_and_display_health(target,
+                      apply_spell_damage_and_display_health(target,
                           world_keepsake_resist(target, WksP_ElectricRes, shotst->damage), thing->owner);
                   }
                 }

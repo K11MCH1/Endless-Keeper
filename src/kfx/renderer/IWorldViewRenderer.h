@@ -39,6 +39,7 @@ struct IRWorldShadowCmd;
 struct IRWorldLensCmd;
 struct SpriteScale;
 struct CreatureMeshDraw;
+struct ShieldVertex;
 
 /******************************************************************************/
 
@@ -129,6 +130,7 @@ public:
     /** Begin capture for one world-sprite entry (one thing) at the given
      *  depth bucket. */
     virtual void BeginWorldSpriteCapture(int32_t /*bucket_idx*/) {}
+    virtual void AddShield(const ShieldVertex*, int, int, float, float) {}
     /** Endless Keeper: one particle (RendererAddWorldParticle); GPU backends only. */
     virtual void AddParticle(float /*sx*/, float /*sy*/, float /*size_px*/, int32_t /*bucket*/, float /*r*/,
                              float /*g*/, float /*b*/, float /*a*/, bool /*additive*/) {}

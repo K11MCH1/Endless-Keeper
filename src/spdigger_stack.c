@@ -913,7 +913,7 @@ long check_place_to_pretty_excluding(struct Thing *creatng, MapSlabCoord slb_x, 
     SYNCDBG(19,"Starting");
     TRACE_THING(creatng);
     slb = get_slabmap_block(slb_x, slb_y);
-    if (slb->kind != SlbT_PATH) {
+    if (slb->kind != SlbT_PATH || forest_grass_slab(slb_x,slb_y)) {
         SYNCDBG(8,"The slab %d,%d is not a valid kind %d",(int)slb_x, (int)slb_y, (int)slb->kind);
         return 0;
     }
@@ -1590,7 +1590,7 @@ long add_to_pretty_to_imp_stack_if_need_to(MapSlabCoord slb_x, MapSlabCoord slb_
     MapSubtlCoord stl_y = slab_subtile_center(slb_y);
     SubtlCodedCoords stl_num = get_subtile_number_at_slab_center(slb_x, slb_y);
     const struct SlabMap *slb = get_slabmap_block(slb_x, slb_y);
-    if (slb->kind == SlbT_PATH)
+    if (slb->kind == SlbT_PATH && !forest_grass_slab(slb_x,slb_y))
     {
         if (subtile_revealed(stl_x, stl_y, dungeon->owner)
           && slab_by_players_land(dungeon->owner, slb_x, slb_y)

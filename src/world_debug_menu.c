@@ -367,6 +367,8 @@ void world_debug_menu_packet(NetUserId user, PlayerNumber plyr_idx, unsigned lon
                 (int)owner, (int)stl_x, (int)stl_y);
             break;
         }
+        if (forest_obstacle_at(stl_x,stl_y))
+            break;
         if (!wdb_ground_loaded(stl_x, stl_y))
         {
             SYNCLOG("Debug menu: no %s at (%d,%d): that ground isn't loaded (page %d, block %d)",
@@ -1043,7 +1045,17 @@ static void wdb_fog_test(void)
     if (at == -2)
     {
         const char *v = getenv("KFX_DEBUGMENU_FOGTEST");
-        at = (v != NULL) ? atol(v) : -1;
+        /* A played session starts with the same toggle as the debug menu. Leave it
+         * under the player's control afterwards. Only reached with cheats allowed. */
+        if (v && strcmp(v, "off") == 0 && !wdb_fog_locked())
+        {
+            world_debug_fog_off = true;
+            wdb_fog_redraw();
+            SYNCLOG("Debug menu: fog off for this play session");
+            at = -1;
+        }
+        else
+            at = (v != NULL) ? atol(v) : -1;
     }
     if ((at < 0) || (game.play_gameturn == last))
         return;
@@ -1225,6 +1237,8 @@ TbBool world_debug_menu_inputs(void)
                 SYNCLOG("Debug menu: placer click on a menu: nothing placed");
             else if (!wdb_pointed(&x, &y))
                 SYNCLOG("Debug menu: placer click off the map: nothing placed");
+            else if (forest_obstacle_at(x,y))
+                message_add(MsgType_Blank, 0, "Choose open ground beside the obstacle.");
             else if (!wdb_ground_loaded(x, y))
             {
                 /* an endless world draws ground the camera saw that isn't loaded (the camera loads none): a creature
@@ -1275,7 +1289,7 @@ void world_debug_menu_cursor_box(void)
     }
     shown = true;
     map_volume_box.visible = 1;
-    map_volume_box.color = wdb_ground_loaded(x, y) ? SLC_GREEN : SLC_RED;
+    map_volume_box.color = wdb_ground_loaded(x, y) && !forest_obstacle_at(x,y) ? SLC_GREEN : SLC_RED;
     map_volume_box.beg_x = subtile_coord(x, 0);
     map_volume_box.beg_y = subtile_coord(y, 0);
     map_volume_box.end_x = subtile_coord(x + 1, 0);
