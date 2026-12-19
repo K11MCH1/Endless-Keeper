@@ -63,6 +63,8 @@
 #include "world_side_panel.h"
 #include "world_creature_window.h"
 #include "world_game_menu.h"
+#include "gui_draw.h"
+#include "world_pngsprite.h"
 #include "thing_data.h"
 #include "thing_stats.h"
 #include "keeperfx.hpp"
@@ -172,6 +174,18 @@ TbBool world_inventory_open(void)
 TbBool world_inventory_mouse_over(void)
 {
     return iv_on && (iv_pick || iv_in(IvB_Panel)); /* (choosing a gem: the whole screen is its till it closes) */
+}
+
+TbBool world_inventory_list_at(long x, long y)
+{
+    const int *grid = iv_rect[IvB_Grid];
+    return iv_on && !iv_dd_open && !iv_asking && x >= grid[0] && x < grid[0]+grid[2] && y >= grid[1] && y < grid[1]+grid[3];
+}
+
+void world_inventory_list_scroll(int rows)
+{
+    if (iv_on && !iv_dd_open && !iv_asking)
+        iv_first = max(0, min(iv_first + rows, IV_ROWS - IV_VIS));
 }
 
 void world_inventory_show(void)
@@ -520,6 +534,12 @@ static void iv_place(void)
 #ifndef __ANDROID__
     u = min(u, (float)MyScreenHeight / 720.0f * (float)ui_scale_percent / 100.0f); /* (UI_SCALE) */
 #endif
+    if (window_style == WinStyle_Classic)
+    {
+        /* Reserve the ornate corners and keep the bottom controls inside the safe area. */
+        const float fit = min((float)vw / (IV_W + 104), (float)vh / (IV_H + 86));
+        u = min(fit, max(u, min(0.75f, fit)));
+    }
     iv_u = max(0.4f, u);
     const int pw = (int)(IV_W * iv_u + 0.5f), ph = (int)(IV_H * iv_u + 0.5f);
     iv_x = vx0 + (vw - pw) / 2;
@@ -764,7 +784,8 @@ static void iv_stars(void)
         return;
     const float gx0 = IV_GX - IV_STAR_PAD, gy0 = IV_GY - IV_STAR_PAD;
     const float gw = IV_COLS * (IV_S + IV_G) - IV_G + 2.0f * IV_STAR_PAD, gh = IV_VIS * (IV_S + IV_G) - IV_G + 2.0f * IV_STAR_PAD;
-    if (!um_host_flat())
+    /* Classic paints its tooltip on the palette layer, above the sparkles. */
+    if (window_style != WinStyle_Classic && !um_host_flat())
     {
         iv_stars_load();
         const float su = min(iv_u, 1.0f); /* (the layer's own scale: the GPU makes it the window's) */
@@ -888,6 +909,24 @@ static void iv_tooltip(int slot)
     const int n = world_keepsake_lines(g, lines, 8);
     snprintf(grade_line, sizeof(grade_line), "%s, %s", world_keepsake_grade_name(g->grade), world_keepsake_grade_colour_name(g->grade));
     snprintf(foot, sizeof(foot), "Found on day %d.", (int)g->found_day); /* (a slotted gem leaves the Inventory) */
+    if (window_style == WinStyle_Classic)
+    {
+        const int cap = max(world_window_plain_cap(), (int)(14*iv_u));
+        const int pad = cap, step = cap*17/10;
+        int w = max(world_window_plain_width(name, cap), world_window_plain_width(grade_line, cap));
+        w = max(w, world_window_plain_width(foot, cap));
+        for (int i = 0; i < n; ++i)
+            w = max(w, world_window_plain_width(lines[i], cap));
+        w = min(w + 2*pad, ui_safe_right_edge()-ui_safe_left-12);
+        const int h = (n+3)*step + 2*pad;
+        const int x = max(ui_safe_left+6, min(GetMouseX()+pad, ui_safe_right_edge()-w-6));
+        const int y = max(ui_safe_top+6, min(GetMouseY()-h/2, ui_safe_bottom_edge()-h-6));
+        world_window_tip_frame(x, y, w, h, cap);
+        for (int i = 0; i < n+3; ++i)
+            world_window_plain(x+pad, y+pad+i*step, w-2*pad, cap, 0, world_window_ink(i < 2 ? WwI_Gold : WwI_Bright),
+                i == 0 ? name : i == 1 ? grade_line : i == n+2 ? foot : lines[i-2]);
+        return;
+    }
     const float u = iv_u;
     const TbBool flat = um_host_flat();
     const struct UmStyle stv = {u, flat};
@@ -999,6 +1038,99 @@ static int iv_test_tip(int slot)
     return ivt_tip;
 }
 
+/* The same Keepsake pictures as Modern, through the game's palette sprite path. */
+void world_inventory_classic_gem(int x, int y, int size, int grade)
+{
+    static struct TbSprite gems[8];
+    static TbBool tried[8];
+    const int k = world_keepsake_grade_colour(grade) & 7;
+    struct TbSprite *spr = &gems[k];
+    if (!tried[k])
+    {
+        /* The 256px source is one pixel wider than an 8-bit sprite can store. */
+        iv_pics_load();
+        tried[k] = true;
+        if (iv_pic_px[k])
+        {
+            unsigned char *px = iv_shrink(iv_pic_px[k], iv_pic_w[k], iv_pic_h[k], 128, 128);
+            world_rgba_sprite(px, 128, 128, spr);
+            free(px);
+        }
+    }
+    if (spr->SWidth > 0 && spr->SHeight > 0)
+    {
+        const int side = max(spr->SWidth, spr->SHeight);
+        const int w = size*spr->SWidth/side, h = size*spr->SHeight/side;
+        LbSpriteDrawScaled(x+(size-w)/2, y+(size-h)/2, spr, w, h);
+    }
+}
+
+static void iv_classic_button(int b, int hot, const char *label, TbBool lit, TbBool enabled)
+{
+    const int *r = iv_rect[b];
+    world_window_classic_bar(r[0], r[1], r[2], r[3], label, lit || hot == b, enabled);
+}
+
+static void iv_classic(int hot, int cell)
+{
+#define U(v) ((int)((v)*iv_u))
+    const int w = iv_rect[IvB_Panel][2], h = iv_rect[IvB_Panel][3];
+    const int cap = max(world_window_plain_cap(), U(15));
+    const int upp = max(6, U(22));
+    const int selected = iv_selected();
+    const TbBool armed = selected > 0 && iv_asking;
+    const struct WorldKeepsakeGem *gems = iv_gems();
+    char text[128];
+    world_window_frame(iv_x, iv_y, w, h, upp);
+    world_window_display(iv_x, iv_y+U(20), w, U(28), 1, "Inventory");
+    snprintf(text, sizeof(text), "%d of %d Keepsakes", iv_n, WKS_SLOTS);
+    world_window_plain(iv_x, iv_y+U(59), w, cap, 1, world_window_ink(WwI_Bright), text);
+    world_window_display(iv_x+U(26), iv_y+U(98), U(60), U(17), 1, "Sort");
+    iv_classic_button(IvB_Sort, hot, iv_sort_label[iv_sort], iv_dd_open, true);
+    const int arrow = iv_dd_open ? GPS_rpanel_rpanel_btn_up_act : GPS_rpanel_rpanel_btn_down_act;
+    LbSpriteDrawScaled(iv_x+U(IV_SORT_X+IV_SORT_W-34), iv_y+U(IV_SORT_Y+6), get_panel_sprite(arrow+1), U(20), U(22));
+    const int side = U(IV_S), thick = max(1, U(3));
+    for (int r = 0; r < IV_VIS; ++r)
+        for (int col = 0; col < IV_COLS; ++col)
+        {
+            const int k = (iv_first+r)*IV_COLS+col;
+            const int x = iv_x+U(IV_GX+col*(IV_S+IV_G)), y = iv_y+U(IV_GY+r*(IV_S+IV_G));
+            const int slot = k < iv_n ? iv_order[k] : -1;
+            const TbBool chosen = slot >= 0 && iv_sel[slot];
+            const TbPixel edge = world_window_ink(chosen ? WwI_Gold : cell == k ? WwI_Bright : WwI_Rule);
+            LbDrawBox(x, y, side, side, edge);
+            draw_round_slab64k(x+thick, y+thick, upp, side-2*thick, side-2*thick, chosen ? ROUNDSLAB64K_LIGHT : ROUNDSLAB64K_DARKER);
+            if (slot < 0)
+                continue;
+            const struct WorldKeepsakeGem *gem = &gems[slot];
+            world_inventory_classic_gem(x+U(8), y+U(10), side-U(16), gem->grade);
+            world_window_plain(x+thick, y+U(6), side-U(10), max(7,U(13)), 2, world_window_ink(WwI_Gold), iv_roman(iv_attr_count(gem)));
+        }
+    float ty, th;
+    iv_thumb(&ty, &th);
+    const int bx = iv_x+U(IV_BAR_X);
+    LbDrawBox(bx, iv_y+U(IV_GY), U(IV_BAR_W), U(IV_GH), world_window_ink(WwI_Rule));
+    LbDrawBox(bx, iv_y+U(ty), U(IV_BAR_W), U(th), world_window_ink(hot == IvB_Bar || iv_bar_drag ? WwI_Bright : WwI_Gold));
+    if (iv_pick)
+        snprintf(text, sizeof(text), selected ? "Slot this gem permanently in slot %d?" : "Choose a gem for slot %d.", iv_pick_slot+1);
+    else if (selected)
+        snprintf(text, sizeof(text), armed ? "Destroy %d Keepsake%s for good?" : "%d Keepsake%s selected.", selected, selected == 1 ? "" : "s");
+    else
+        snprintf(text, sizeof(text), "%s", iv_n ? "Select Keepsakes or hover for details." : "Imps bring Keepsakes to your Treasury.");
+    world_window_plain(iv_x+U(18), iv_y+U(IV_HINT_Y), w-U(36), cap, 1, world_window_ink(armed || (iv_pick && selected) ? WwI_Gold : WwI_Bright), text);
+    if (!iv_pick || selected)
+        iv_classic_button(IvB_Destroy, hot, iv_pick ? "Slot" : armed ? "Confirm" : "Destroy", armed, selected > 0);
+    iv_classic_button(IvB_Close, hot, iv_pick || armed ? "Cancel" : "Close", false, true);
+    if (iv_dd_open)
+    {
+        const int *r = iv_rect[IvB_List];
+        draw_slab64k_background(r[0], r[1], r[2], r[3]);
+        for (int i = 0; i < IvS_Count; ++i)
+            iv_classic_button(IvB_Row0+i, hot, iv_sort_label[i], iv_sort == i, true);
+    }
+#undef U
+}
+
 void world_inventory_draw(void)
 {
     iv_test_open();
@@ -1031,6 +1163,13 @@ void world_inventory_draw(void)
     if (tip_slot < 0)
         hot_cell = -1;
     const int hot = iv_hot();
+    if (window_style == WinStyle_Classic)
+    {
+        iv_classic(hot, hot_cell);
+        iv_stars();
+        iv_tooltip(tip_slot);
+        return;
+    }
     const TbBool flat = um_host_flat();
     const struct UmStyle stv = {iv_u, flat};
     const int m = flat ? 0 : (int)ceilf(um_window_margin(&stv));
@@ -1104,7 +1243,7 @@ TbBool world_inventory_inputs(void)
     if ((wheel_scrolled_up || wheel_scrolled_down) && over)
     {
         if ((iv_in(IvB_Grid) || iv_in(IvB_Bar)) && !iv_dd_open)
-            iv_first = max(0, min(iv_first + (wheel_scrolled_down ? 1 : -1), IV_ROWS - IV_VIS));
+            world_inventory_list_scroll(wheel_scrolled_down ? 1 : -1);
         wheel_scrolled_up = wheel_scrolled_down = false; /* (no zoom under the panel) */
     }
     if (right_button_released && over)

@@ -23,6 +23,7 @@
 #include "thing_objects.h"
 #include "globals.h"
 #include "world_boss.h"
+#include "world_stream.h"
 #include "world_boss_roles.h"
 #include "world_siege_roles.h"
 #include "world_intimidate.h"
@@ -1921,12 +1922,31 @@ TbBool creature_would_benefit_from_healing(const struct Thing* thing)
 CrInstance get_self_spell_casting(const struct Thing *thing)
 {
     TbBool ok = false;
-    for (int i = 0; i < game.conf.crtr_conf.instances_count; i++)
+    /* Roles do not change during a single spell search. Only a support or
+       healer needs the name-based rotation lookup for each instance. */
+    const int boss = world_boss_role_of(thing);
+    const int siege = world_siege_role_of(thing);
+    const TbBool boss_rotation = boss == WBR_Support || boss == WBR_Healer;
+    const TbBool siege_rotation = siege == WSR_Support || siege == WSR_Healer;
+    const struct CreatureControl *ctrl = world_mode_active() ? creature_control_get_from_thing(thing) : NULL;
+    if (ctrl && creature_control_invalid(ctrl)) ctrl = NULL;
+    int count = game.conf.crtr_conf.instances_count;
+    const CrInstance *ids = self_spell_candidates(&count);
+    for (int n = 0; n < count; ++n)
     {
+        int i = ids ? ids[n] : n;
         struct InstanceInfo* inst_inf = creature_instance_info_get(i);
-        if (world_boss_support_skips_self(thing, i))
+        /* These source validators always require availability. A target-only
+           validator can still succeed without it. Preserve its original order. */
+        if (ctrl && i < INSTANCE_TYPES_MAX && !ctrl->instance_available[i]) {
+            const Creature_Validate_Func source = creature_instances_validate_func_list[inst_inf->validate_source_func];
+            if (source == validate_source_generic || source == validate_source_even_in_prison ||
+                (!inst_inf->validate_source_func && !inst_inf->validate_target_func))
+                continue;
+        }
+        if (boss_rotation && world_boss_support_skips_self(thing, i))
             continue; // endless: a World Boss Support's Armour, Heal and Speed go by its own rotation (2026-11-30)
-        if (world_siege_role_skips_self(thing, i))
+        if (siege_rotation && world_siege_role_skips_self(thing, i))
             continue; // endless: a Siege Support's Speed, Armour, Rebound and a Siege Healer's Heal too (2026-12-09)
         if (inst_inf->validate_source_func != 0)
         {
@@ -2082,8 +2102,12 @@ CrInstance get_best_combat_weapon_instance_to_use(const struct Thing *thing, lon
 {
     CrInstance inst_id = CrInst_NULL;
     struct InstanceInfo* inst_inf;
+    const struct CreatureControl *ctrl = world_mode_active() ? creature_control_get_from_thing(thing) : NULL;
+    if (ctrl && creature_control_invalid(ctrl)) ctrl = NULL;
     for (short i = 0; i < game.conf.crtr_conf.instances_count; i++)
     {
+        if (ctrl && i < INSTANCE_TYPES_MAX && !ctrl->instance_available[i])
+            continue;
         inst_inf = creature_instance_info_get(i);
         if (inst_inf->range_min < 0) //instance is not a combat weapon
             continue;
@@ -2114,8 +2138,12 @@ CrInstance get_best_combat_weapon_instance_to_use_versus_trap(const struct Thing
 {
     CrInstance inst_id = CrInst_NULL;
     struct InstanceInfo* inst_inf;
+    const struct CreatureControl *ctrl = world_mode_active() ? creature_control_get_from_thing(thing) : NULL;
+    if (ctrl && creature_control_invalid(ctrl)) ctrl = NULL;
     for (short i = 0; i < game.conf.crtr_conf.instances_count; i++)
     {
+        if (ctrl && i < INSTANCE_TYPES_MAX && !ctrl->instance_available[i])
+            continue;
         inst_inf = creature_instance_info_get(i);
         if (inst_inf->range_min < 0) //instance is not a combat weapon
             continue;

@@ -211,7 +211,7 @@ void recreate_rooms_from_room_slabs(struct Room *room, unsigned char gnd_slab)
           ERRORLOG("Jump to invalid item when sweeping Slabs.");
           break;
         }
-        i = get_next_slab_number_in_room(i);
+        i = slb->next_in_room;
         // Per room tile code
         slb->room_index = 0;
         // Per room tile code ends
@@ -223,6 +223,7 @@ void recreate_rooms_from_room_slabs(struct Room *room, unsigned char gnd_slab)
         }
     }
     // Create a new room for every slab
+    struct RoomRebuild run = {0};
     struct Room* proom = INVALID_ROOM;
     k = 0;
     i = room->slabs_list;
@@ -232,7 +233,7 @@ void recreate_rooms_from_room_slabs(struct Room *room, unsigned char gnd_slab)
         long slb_y = slb_num_decode_y(i);
         i = get_next_slab_number_in_room(i);
         // Per room tile code
-        struct Room* nroom = create_room(room->owner, room->kind, slab_subtile_center(slb_x), slab_subtile_center(slb_y));
+        struct Room* nroom = rebuild_room_slab(room->owner, room->kind, slab_subtile_center(slb_x), slab_subtile_center(slb_y), &run);
         if (room_is_invalid(nroom)) // In case of error, sell the whole thing
         {
             ERRORLOG("Room creation failed; selling slabs");
@@ -242,6 +243,7 @@ void recreate_rooms_from_room_slabs(struct Room *room, unsigned char gnd_slab)
             // We may have created a new room, or just added tile to the old one
             // Integrate the room only if we're not adding tiles to old room
             if ((nroom != proom) && room_exists(proom)) {
+                run.room = NULL; /* integration can run room callbacks */
                 do_room_integration(proom);
             }
         }

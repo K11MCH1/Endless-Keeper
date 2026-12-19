@@ -43,7 +43,10 @@ extern "C" {
  * creatures slide on), the land's lakes and rivers and the structures' moats alike; water of other biomes, the flooded
  * provinces too, stays water. The land is version 9's in every other way (the change is the chunk's last step). */
 /* Version 11 retains v10 terrain and changes the engine's stronghold overlay. */
-#define WG_GENERATOR_LATEST 12
+/* 13 reserves full-size strongholds on any ground. */
+#define WG_GENERATOR_LATEST 14
+#define WG_VAULT_VERSION 14
+#define WG_BLEND_VERSION 13
 #define WG_FOREST_VERSION 12
 #define WG_STRONGHOLDS_VERSION 11
 #define WG_ICE_FROM_VERSION 10 /* the first generator version with Ice (WgS_Ice) */
@@ -166,6 +169,7 @@ struct WgStructRef {
     int32_t money;                   /* keeper: starting gold */
     int32_t size;                    /* fortress */
     uint8_t moat;                    /* fortress */
+    uint32_t vault;                  /* nonzero for a regional puzzle dungeon */
     uint8_t reward;                  /* reward: WgRewardKind */
     char box[WG_NAME_LEN];           /* reward special_box: object name */
     uint8_t rooms[4];                /* keeper: WgSlab of the room to the north, east, south, west */
@@ -226,6 +230,10 @@ uint64_t wg_world_seed(const struct WgWorld *world);
 
 /** worldgen.World.generate_chunk. Returns 0, or -1 if a limit (things, structs) was exceeded. */
 int wg_generate_chunk(struct WgWorld *world, int32_t cx, int32_t cy, struct WgChunk *out);
+
+int wg_land_fits(struct WgWorld *w, int64_t x1, int64_t y1, int64_t x2, int64_t y2, int no_provinces);
+/** The reserved fortress itself may intersect its new footprint. Outposts pass NULL. */
+int wg_stronghold_clear(struct WgWorld *w, const struct WgStructRef *fort, int64_t x, int64_t y, int a, int margin);
 
 /** worldgen.World.structures_in(box, specs): structures of the types in type_mask (bit 1<<WgStructType;
  *  WgT_Start is never returned, as in Python) whose bbox overlaps the box, in Python's order. Returns how

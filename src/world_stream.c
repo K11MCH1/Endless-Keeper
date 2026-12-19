@@ -171,6 +171,8 @@
 #include "creature_weapon.h"
 #include "creature_batform.h"
 #include "creature_submerge.h"
+#include "thing_shots.h"
+#include "world_vault.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -1119,6 +1121,7 @@ static uint8_t owner_to_world(PlayerNumber plyr_idx)
 /* Chunk contents in engine terms: what a frozen record or a generated chunk holds. */
 
 enum WorldThingFlags {
+    WTF_AwaitingConversion = 0x04, /* creature only, same bit as a corpse laid to rest */
     WTF_WaterAmbush = 0x40, /* an authored Sahuagin still waiting when the chunk froze */
     WTF_Locked = 0x01,
     WTF_Lair = 0x02,       /* creature: z holds its lair's subtile relative to the chunk (x low 16 bits, y high) */
@@ -1347,13 +1350,68 @@ TbBool world_chunk_made(int32_t cx, int32_t cy)
     return world_paged && (wp_page(engine_chunk_of(cx), engine_chunk_of(cy)) != NULL);
 }
 
-/** The heroes outposts and fortresses in a freshly generated chunk: their slabs, doors, traps, portals, loot, guards
- *  and books; whatever the generator put on their cells goes. */
+/* Start with the original cave floor. Keep its occupants, books, gems and
+ * treasure out of walls, doorways, traps and mission plinths. Prefer surviving
+ * floor, then a pocket in the nearest soil or a clear part of the stronghold. */
+static void blend_outpost(struct WorldChunkData *cd, const struct OutpostOverlay *ov)
+{
+    uint8_t space[WG_CHUNK_CELLS]={0};
+    const int unit=COORD_PER_STL*STL_PER_SLB;
+    for (int i=0;i<WG_CHUNK_CELLS;i++)
+    {
+        if (ov->set[i])
+        {
+            if (ov->gallery[i]) space[i]=ShSpace_Gallery;
+            else if (ov->kind[i]==SlbT_PATH) space[i]=ShSpace_Floor;
+        }
+        else if (cd->owner[i]==WOwn_Neutral && !cd->door[i])
+        {
+            if (cd->kind[i]==SlbT_EARTH) space[i]=ShSpace_Soil;
+            else if (cd->kind[i]==SlbT_PATH || cd->kind[i]==SlbT_TREASURE || cd->kind[i]==SlbT_CLAIMED)
+                space[i]=ShSpace_Floor;
+        }
+    }
+    for (int t=0;t<cd->thing_count;t++)
+    {
+        const struct WorldThing *th=&cd->things[t];
+        const int x=th->x/unit, y=th->y/unit;
+        if (x>=0 && x<WG_CHUNK && y>=0 && y<WG_CHUNK && !ov->set[y*WG_CHUNK+x])
+            space[y*WG_CHUNK+x]=ShSpace_Blocked;
+    }
+    for (int t=0;t<cd->thing_count;t++)
+    {
+        struct WorldThing *th=&cd->things[t];
+        const int x=th->x/unit, y=th->y/unit;
+        if (th->owner!=WOwn_Neutral || x<0 || x>=WG_CHUNK || y<0 || y>=WG_CHUNK) continue;
+        const int at=y*WG_CHUNK+x;
+        if (!ov->set[at]) continue;
+        const int to=sh_relocate(space,at,false);
+        if (to<0) continue;
+        if (!ov->set[to] && cd->kind[to]==SlbT_EARTH) cd->kind[to]=SlbT_PATH;
+        th->x=(to%WG_CHUNK)*unit+unit/2;
+        th->y=(to/WG_CHUNK)*unit+unit/2;
+    }
+    for (int pass=0;pass<3;pass++)
+    {
+        const SlabKind mineral=pass==0 ? SlbT_GEMS : pass==1 ? SlbT_DENSEGOLD : SlbT_GOLD;
+        for (int i=0;i<WG_CHUNK_CELLS;i++)
+            if (ov->set[i] && cd->kind[i]==mineral)
+            {
+                const int to=sh_relocate(space,i,true);
+                if (to<0) return;
+                cd->kind[to]=mineral;
+            }
+    }
+}
+
+/** Apply the heroes' stronghold to a freshly generated chunk. */
 static void apply_outposts(int32_t cx, int32_t cy, struct WorldChunkData *cd)
 {
     static struct OutpostOverlay ov;
     if (world_outpost_overlay(cx, cy, &ov) <= 0)
         return;
+    const TbBool blend=W.gen_version>=WG_BLEND_VERSION;
+    if (blend) blend_outpost(cd,&ov);
     for (int i = 0; i < WG_CHUNK_CELLS; i++)
     {
         if (!ov.set[i])
@@ -1370,7 +1428,8 @@ static void apply_outposts(int32_t cx, int32_t cy, struct WorldChunkData *cd)
     {
         const struct WorldThing *th = &cd->things[t];
         const int sx = th->x / (COORD_PER_STL * STL_PER_SLB), sy = th->y / (COORD_PER_STL * STL_PER_SLB);
-        if ((sx >= 0) && (sx < WG_CHUNK) && (sy >= 0) && (sy < WG_CHUNK) && ov.set[sy * WG_CHUNK + sx])
+        if ((sx >= 0) && (sx < WG_CHUNK) && (sy >= 0) && (sy < WG_CHUNK) && ov.set[sy * WG_CHUNK + sx] &&
+            !(blend && th->owner==WOwn_Neutral && (ov.gallery[sy*WG_CHUNK+sx] || ov.kind[sy*WG_CHUNK+sx]==SlbT_PATH)))
             continue;
         if (kept != t)
             cd->things[kept] = *th;
@@ -1481,6 +1540,8 @@ static void apply_setpieces(int32_t cx, int32_t cy, struct WorldChunkData *cd)
     }
 }
 
+#include "world_vault.inc"
+
 /** Reward caves get a few decorations along their edges (2026-11-08): candles and lanterns round a box's shrine,
  *  barrels and lanterns in a hoard's treasury, the biome's rocks, ferns and mushrooms where creatures wait. Seeded by
  *  the world slab, so a cave across chunks gets the same either way. */
@@ -1509,6 +1570,10 @@ static void decorate_rewards(const struct WgChunk *ch, int32_t cx, int32_t cy, s
         const struct WgStructRef *ref = &ch->structs[s];
         if ((ref->id.type != WgT_Reward) || (ref->reward == WgR_None))
             continue;
+        if (ref->vault) {
+            vault_populate(cd,ref,biome_decor[ref->biome]);
+            continue;
+        }
         const SlabKind floor = (ref->reward == WgR_SpecialBox) ? SlbT_CLAIMED :
             ((ref->reward == WgR_GoldHoard) ? SlbT_TREASURE : SlbT_PATH);
         /* (2026-12-15) a gold hoard's treasury holds Keepsakes gems by its circle (the first: 70% a Grade I; the second:
@@ -2205,6 +2270,8 @@ static void place_books(const struct WgChunk *ch, int32_t cx, int32_t cy, struct
         const struct WgStructRef *ref = &ch->structs[s];
         if ((ref->id.type != WgT_Reward) && (ref->id.type != WgT_Fortress))
             continue;
+        if (ref->id.type == WgT_Fortress && W.gen_version >= WG_STRONGHOLDS_VERSION)
+            continue; /* only the selected stronghold plan places its books */
         uint8_t kind = 0;
         struct WgStructRef graded = *ref;
         graded.distance = dist_to_nearest_start(ref->origin_x, ref->origin_y);
@@ -2213,6 +2280,11 @@ static void place_books(const struct WgChunk *ch, int32_t cx, int32_t cy, struct
         for (int k = 0; k < n; k++)
         {
             int64_t bx = mx + k, by = my;
+            if (ref->vault && vault_plan(ref->vault).kind==VkLibrary) {
+                int turn=vault_plan(ref->vault).turn;
+                bx=ref->origin_x+vault_dx(turn,-4,0);
+                by=ref->origin_y+vault_dy(turn,-4,0);
+            }
             if (ref->id.type == WgT_Fortress)
             {
                 /* one slab inside the gate, toward the middle */
@@ -2255,16 +2327,7 @@ TbBool world_land_fits(int64_t x1, int64_t y1, int64_t x2, int64_t y2, TbBool no
 {
     if (!W.active || (W.gen == NULL) || (W.gen_version < 7))
         return true; /* version 6 places as it always did */
-    /* biomes only: reading the ground itself generates its chunks, seconds for a start's choice (2026-11-12) */
-    for (int64_t y = y1; y <= y2 + 7; y += 8)
-        for (int64_t x = x1; x <= x2 + 7; x += 8)
-        {
-            const int b = wg_biome_at(W.gen, min(x, x2), min(y, y2));
-            if ((b == WgB_DeadMans) || (b == WgB_LavaOcean) || (b == WgB_FloodedOcean) ||
-                (no_provinces && (b >= WG_V6_BIOMES) && b!=WgB_DarkForest))
-                return false;
-        }
-    return true;
+    return wg_land_fits(W.gen, x1, y1, x2, y2, no_provinces);
 }
 
 int world_biome_at_subtile(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
@@ -2363,6 +2426,14 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
     const int64_t gt0 = world_prof_now();
     const TbBool ahead = wga_take_full(cx, cy, &ch); /* (KFX_WORLD_GENAHEAD: made ahead) */
     gen_ahead_hit = ahead;
+    if (ahead && getenv("KFX_PERF_CHECK"))
+    {
+        static struct WgChunk reference;
+        if (wg_generate_chunk(W.gen, cx, cy, &reference) != 0 || memcmp(&reference, &ch, sizeof(ch)) != 0)
+            ERRORLOG("Worker chunk mismatch at %d,%d", (int)cx, (int)cy);
+        else
+            SYNCLOG("Worker chunk checked %d,%d", (int)cx, (int)cy);
+    }
     if (!ahead && (wg_generate_chunk(W.gen, cx, cy, &ch) != 0))
     {
         ERRORLOG("World: chunk (%d,%d) could not be generated", (int)cx, (int)cy);
@@ -2453,7 +2524,9 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
     decorate_rewards(&ch, cx, cy, cd);
     gt[4] = world_prof_now();
     apply_setpieces(cx, cy, cd); /* set pieces (world_setpiece.c): decided before the outposts, which keep off them */
+    const int64_t after_sp = world_prof_now();
     apply_outposts(cx, cy, cd);
+    const int64_t after_op = world_prof_now();
     if (!world_attract_active())
         circles_grade_chunk(cd); /* circles (world_circles.c): enemies as strong as the circle they stand in */
     {
@@ -2474,6 +2547,9 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
     }
     cm_soon_mats(cx, cy, cd); /* a new start's Welcome Mat, laid while this chunk of its ground was still to come */
     gt[5] = world_prof_now();
+    if (gt0 && gt[5] - gt[4] >= 1000000)
+        SYNCLOG("Overlay us (%d,%d) setpieces %ld outposts %ld grading %ld", (int)cx,(int)cy,
+            (long)((after_sp-gt[4])/1000),(long)((after_op-after_sp)/1000),(long)((gt[5]-after_op)/1000));
     apply_stamps(cx, cy, cd);
     gt[6] = world_prof_now();
     if ((gt0 != 0) && (gt[6] - gt0 >= 3000000))
@@ -2762,7 +2838,11 @@ static TbBool store_packed_record(int32_t cx, int32_t cy, uint8_t *z, uint32_t z
         return false;
     }
     free(s->data);
-    s->data = z;
+    /* A frozen record may live for the whole session. Keep its packed
+     * bytes without retaining the compression bound for every chunk.
+     * A failed shrink leaves the original, valid allocation intact. */
+    uint8_t *packed = zlen ? (uint8_t *)realloc(z, zlen) : NULL;
+    s->data = (packed != NULL) ? packed : z;
     s->len = zlen;
     return true;
 }
@@ -2917,13 +2997,14 @@ static TbBool thing_is_frozen_kind(const struct Thing *thing)
     case TCls_Creature:
         /* wild creatures despawn when their chunk leaves the window; one a keeper fed tonight is kept (Strays: it is
            wild until dawn, and the dawn it is next seen at makes it a stray) */
-        return !world_wild_creature(thing) || world_misdeeds_stray_fed(thing);
+        return !world_wild_creature(thing) || world_misdeeds_stray_fed(thing) ||
+            (creature_control_get_from_thing(thing)->creature_control_flags & CCFlg_AwaitingConversion);
     case TCls_Trap:
     case TCls_Door:
     case TCls_DeadCreature:
         return true;
     case TCls_Object:
-        if (thing->flags & TAF_ShObjective) return false; /* recreated from OPS */
+        if (thing->flags & (TAF_ShObjective|TAF_Vault|TAF_Eyestalk)) return false; /* OPS, VLT1, UND1 and WRD1 */
         if (thing_is_dungeon_heart(thing))
             return true; /* a slab object, but its health is kept while the chunk is frozen */
         if (thing_is_slab_object(thing))
@@ -3076,7 +3157,11 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
             if (creature_is_kept_in_prison(thing))
                 th->flags |= WTF_Prisoner;
             else if (creature_is_being_tortured(thing))
+            {
                 th->flags |= WTF_Tortured;
+                if (cctrl->creature_control_flags & CCFlg_AwaitingConversion)
+                    th->flags |= WTF_AwaitingConversion;
+            }
         }
         th->gold = (uint32_t)thing->creature.gold_carried;
         th->z = -1;
@@ -3253,6 +3338,8 @@ static void unguard_hearts(const struct HeartGuard *guards, int n)
     }
 }
 
+static TbBool cm_trace_on(void);
+
 /** Freezes a chunk of the window into the store; false when its record couldn't be stored (chunk_buf still holds it). */
 static TbBool freeze_window_chunk(int lcx, int lcy)
 {
@@ -3262,6 +3349,7 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
     cd->cy = W.origin_cy + lcy;
     const MapSlabCoord sx0 = window_chunk_slab(lcx), sy0 = window_chunk_slab(lcy);
     const MapSubtlCoord stl_x0 = sx0 * STL_PER_SLB, stl_y0 = sy0 * STL_PER_SLB;
+    const int64_t fq0 = cm_trace_on() ? get_time_tick_ns() : 0;
     KFX_C_ZONE_BEGIN(z_frz_map, "Freeze: record the map");
     /* slabs */
     for (int ly = 0; ly < WG_CHUNK; ly++)
@@ -3279,11 +3367,35 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
             SlabCodedCoords slb_num = get_slab_number(sx0 + lx, sy0 + ly);
             cd->texture[i] = (*slab_ext_ptr(slb_num));
             cd->texture_initial[i] = (*slab_ext_initial_ptr(slb_num));
-            /* dig orders (taken off the map with the slabs in clear_band, marked again when the chunk returns) */
-            SubtlCodedCoords tsk = get_subtile_number_at_slab_center(sx0 + lx, sy0 + ly);
-            for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
-                if (player_is_keeper(p) && (find_from_task_list(p, tsk) != -1))
-                    pmask_add(&cd->dig[i], p);
+        }
+    }
+    /* The same slab-centre keys as find_from_task_list, one walk per keeper. Duplicate
+       entries set the same bit. A hole or an off-centre entry cannot match a centre. */
+    static int check_orders = -1;
+    if (check_orders < 0)
+        check_orders = getenv("KFX_PERF_CHECK") != NULL;
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    {
+        if (!player_is_keeper(p))
+            continue;
+        const struct Dungeon *dungeon = get_dungeon(p);
+        const long imax = min((long)dungeon->highest_task_number, (long)MAPTASKS_COUNT);
+        for (long j = 0; j < imax; j++)
+        {
+            const SubtlCodedCoords c = dungeon->task_list[j].coords;
+            const MapSlabCoord x = subtile_slab(stl_num_decode_x(c)), y = subtile_slab(stl_num_decode_y(c));
+            if (x >= sx0 && x < sx0 + WG_CHUNK && y >= sy0 && y < sy0 + WG_CHUNK &&
+                c == get_subtile_number_at_slab_center(x, y))
+                pmask_add(&cd->dig[(y - sy0) * WG_CHUNK + x - sx0], p);
+        }
+        if (check_orders)
+        {
+            for (int i = 0; i < WG_CHUNK * WG_CHUNK; i++)
+            {
+                const SubtlCodedCoords c = get_subtile_number_at_slab_center(sx0 + i % WG_CHUNK, sy0 + i / WG_CHUNK);
+                if (!!pmask_has(cd->dig[i], p) != (find_from_task_list(p, c) != -1))
+                    ERRORLOG("Freeze dig order mismatch for player %d slab %d", (int)p, i);
+            }
         }
     }
     /* revealed flags and the map memory */
@@ -3321,12 +3433,16 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
         free(codes);
     }
     KFX_C_ZONE_END(z_frz_map);
+    const int64_t fq1 = fq0 ? get_time_tick_ns() : 0;
     KFX_C_ZONE_BEGIN(z_frz_things, "Freeze: record the things");
     /* things: everything standing in the chunk, except what is held in a hand. Hearts and creatures first (audit
        2026-11-21): a record holds WORLD_MAX_THINGS_PER_CHUNK things and the rest were lost without a word, a Heart too
        when its index came late (its keeper then never needed one again) */
+    /* Recording preserves positions and slot membership. Select once in index order,
+       then keep the three priority passes. Room deletion below still needs fresh scans. */
+    static ThingIndex local_things[THINGS_COUNT];
+    int local_count = 0;
     long dropped = 0;
-    for (int pass = 0; pass < 3; pass++)
     for (long i = 1; i < THINGS_COUNT; i++)
     {
         struct Thing *thing = thing_get(i);
@@ -3335,6 +3451,13 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
         MapSubtlCoord tx = thing->mappos.x.stl.num, ty = thing->mappos.y.stl.num;
         if ((tx < stl_x0) || (tx >= stl_x0 + CHUNK_STL) || (ty < stl_y0) || (ty >= stl_y0 + CHUNK_STL))
             continue;
+        local_things[local_count++] = (ThingIndex)i;
+    }
+    for (int pass = 0; pass < 3; pass++)
+    for (int j = 0; j < local_count; j++)
+    {
+        struct Thing *thing = thing_get(local_things[j]);
+        const MapSubtlCoord tx = thing->mappos.x.stl.num, ty = thing->mappos.y.stl.num;
         const int rank = thing_is_dungeon_heart(thing) ? 0 : (thing->class_id == TCls_Creature) ? 1 : 2;
         if (rank != pass)
             continue;
@@ -3368,6 +3491,7 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
         WARNLOG("World: chunk (%d,%d) holds more things than a record keeps (%d): %ld were not kept", (int)cd->cx, (int)cd->cy,
             (int)WORLD_MAX_THINGS_PER_CHUNK, dropped);
     KFX_C_ZONE_END(z_frz_things);
+    const int64_t fq2 = fq0 ? get_time_tick_ns() : 0;
     KFX_C_ZONE_BEGIN(z_frz_books, "Freeze: books and crates");
     /* spellbooks and workshop crates in the chunk's rooms: off the map now, out of their owners' totals (the thaw
        assimilates them again). Deleting the room slabs would move them onto room slabs outside the chunk, where they
@@ -3399,23 +3523,32 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
         delete_thing_structure(thing, 0);
     }
     KFX_C_ZONE_END(z_frz_books);
+    const int64_t fq3 = fq0 ? get_time_tick_ns() : 0;
     KFX_C_ZONE_BEGIN(z_frz_rooms, "Freeze: delete the rooms");
     /* rooms first: the engine takes their contents (treasury gold, books, boxes) out of their owners' totals; the
        room slabs next to the chunk are re-placed meanwhile, so a heart there is guarded */
     struct HeartGuard guards[HEART_GUARDS_MAX];
     const int nguards = guard_hearts(sx0 - 1, sy0 - 1, sx0 + WG_CHUNK, sy0 + WG_CHUNK, sx0, sy0, sx0 + WG_CHUNK - 1,
         sy0 + WG_CHUNK - 1, guards);
+    TbBool batch = false;
     for (int ly = 0; ly < WG_CHUNK; ly++)
     {
         for (int lx = 0; lx < WG_CHUNK; lx++)
         {
             struct SlabMap *slb = get_slabmap_block(sx0 + lx, sy0 + ly);
-            if (slb->room_index > 0)
+            if (slb->room_index > 0) {
+                if (!batch && world_paged) {
+                    light_begin_slab_batch();
+                    batch = true;
+                }
                 delete_room_slab(sx0 + lx, sy0 + ly, 0);
+            }
         }
     }
+    if (batch) light_end_slab_batch();
     unguard_hearts(guards, nguards);
     KFX_C_ZONE_END(z_frz_rooms);
+    const int64_t fq4 = fq0 ? get_time_tick_ns() : 0;
     KFX_C_ZONE_BEGIN(z_frz_remove, "Freeze: remove the things");
     for (long i = 1; i < THINGS_COUNT; i++)
     {
@@ -3430,9 +3563,15 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
         remove_thing_quietly(thing);
     }
     KFX_C_ZONE_END(z_frz_remove);
+    const int64_t fq5 = fq0 ? get_time_tick_ns() : 0;
     KFX_C_ZONE_BEGIN(z_frz_store, "Freeze: store the record");
     const TbBool record_stored = apart ? true : store_chunk_record(cd);
     KFX_C_ZONE_END(z_frz_store);
+    const int64_t fq6 = fq0 ? get_time_tick_ns() : 0;
+    if (fq0 && fq6 - fq0 >= 1000000)
+        SYNCLOG("Freeze us %ld %ld map %ld things %ld books %ld rooms %ld remove %ld store %ld",
+            (long)cd->cx, (long)cd->cy, (long)((fq1-fq0)/1000), (long)((fq2-fq1)/1000), (long)((fq3-fq2)/1000),
+            (long)((fq4-fq3)/1000), (long)((fq5-fq4)/1000), (long)((fq6-fq5)/1000));
     if (!record_stored)
     {
         ERRORLOG("World: chunk (%d,%d) could not be stored", (int)cd->cx, (int)cd->cy);
@@ -3489,6 +3628,7 @@ static void clear_band(MapSlabCoord x1, MapSlabCoord y1, MapSlabCoord x2, MapSla
     x2 = min(x2, game.map_tiles_x - 1); y2 = min(y2, game.map_tiles_y - 1);
     if ((x2 < x1) || (y2 < y1))
         return;
+    if (world_paged) light_begin_slab_batch();
     KFX_C_ZONE_BEGIN(z_clr_slabs, "Clear: rooms, dig tags, lights");
     for (MapSlabCoord y = y1; y <= y2; y++)
     {
@@ -3502,6 +3642,7 @@ static void clear_band(MapSlabCoord x1, MapSlabCoord y1, MapSlabCoord x2, MapSla
             delete_attached_lights_on_slab(x, y);
         }
     }
+    if (world_paged) light_end_slab_batch();
     untag_band_for_all_keepers(x1, y1, x2, y2);
     KFX_C_ZONE_END(z_clr_slabs);
     KFX_C_ZONE_BEGIN(z_clr_things, "Clear: things left");
@@ -3638,6 +3779,8 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             {
                 cleanup_current_thing_state(thing);
                 internal_set_thing_state(thing, prisoner ? CrSt_CreatureArrivedAtPrison : CrSt_AtTortureRoom);
+                if (!prisoner && (th->flags & WTF_AwaitingConversion))
+                    cctrl->creature_control_flags |= CCFlg_AwaitingConversion;
             }
         }
         if ((th->flags & WTF_Lair) && !creature_control_invalid(cctrl))
@@ -5262,6 +5405,25 @@ static struct CmSoon *cm_soon_find(int64_t cx, int64_t cy)
     return NULL;
 }
 
+/* Only schedule raw generation. The main thread still chooses whether and
+ * when to load each chunk, and always checks for a saved record first. */
+static void cm_request_fresh(int64_t cx, int64_t cy)
+{
+    if (wga_enabled() && !wp_page(engine_chunk_of(cx), engine_chunk_of(cy)) &&
+        !chunk_apart(cx, cy) && !table_find(&W.store, (int32_t)cx, (int32_t)cy))
+        wga_request((int32_t)cx, (int32_t)cy, true);
+}
+
+static void cm_request_square(int64_t cx, int64_t cy, int r, TbBool skip_first)
+{
+    if (!wga_enabled() || r < 0 || r > 3)
+        return;
+    for (int y = -r; y <= r; ++y)
+        for (int x = -r; x <= r; ++x)
+            if (!skip_first || x != -r || y != -r)
+                cm_request_fresh(cx + x, cy + y);
+}
+
 /** The chunk's entry, made if it has none (NULL: the list is full). */
 static struct CmSoon *cm_soon_add(int64_t cx, int64_t cy, int ring)
 {
@@ -5274,6 +5436,8 @@ static struct CmSoon *cm_soon_add(int64_t cx, int64_t cy, int ring)
     }
     if (cm_soon_n >= CM_SOON_MAX)
         return NULL;
+    /* A staged arrival has lead time before the next chunk-manager pass. */
+    cm_request_fresh(cx, cy);
     s = &cm_soon[cm_soon_n++];
     memset(s, 0, sizeof(*s));
     s->cx = cx;
@@ -5496,6 +5660,13 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
             continue;
         if (thing->owner==game.neutral_player_num && W.gen_version>=WG_STRONGHOLDS_VERSION)
             world_sh_rescue_pages(thing,cm_want_world);
+        /* A remote chamber must keep its reservation while the captor is playing. */
+        if (creature_control_get_from_thing(thing)->creature_control_flags & CCFlg_AwaitingConversion)
+        {
+            const struct Room *room = get_room_thing_is_on(thing);
+            if (room_exists(room) && owner_in_mask(room->owner, humans))
+                cm_want_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num, 1);
+        }
         if (owner_in_mask(thing->owner, humans) || world_raid_hero(thing) || world_alarm_hero(thing))
             cm_want_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num, CM_CREATURE_RADIUS);
         if (world_paged && owner_in_mask(thing->owner, humans))
@@ -5720,10 +5891,10 @@ static void gold_tick(void)
 
 static int64_t cm_rf_us[4]; /* KFX_WORLD_CMTRACE: the last refresh's navigation, ceilings, light, minimap (us) */
 /** Navigation, ceilings, static light and the minimap round a chunk that was loaded or freed. */
-static void cm_refresh_chunk(int32_t ecx, int32_t ecy)
+static void cm_refresh_span(int32_t ecx, int32_t ecy, int width)
 {
     const MapSubtlCoord x1 = (MapSubtlCoord)ecx * CHUNK_STL, y1 = (MapSubtlCoord)ecy * CHUNK_STL;
-    const MapSubtlCoord x2 = x1 + CHUNK_STL - 1, y2 = y1 + CHUNK_STL - 1;
+    const MapSubtlCoord x2 = x1 + width * CHUNK_STL - 1, y2 = y1 + CHUNK_STL - 1;
     int64_t q0 = get_time_tick_ns();
     WORLD_PROF(WPS_RfNav, nav_refresh_area(x1 - CM_MARGIN_STL, y1 - CM_MARGIN_STL, x2 + CM_MARGIN_STL, y2 + CM_MARGIN_STL));
     int64_t q1 = get_time_tick_ns();
@@ -5734,8 +5905,40 @@ static void cm_refresh_chunk(int32_t ecx, int32_t ecy)
     WORLD_PROF(WPS_RfLight, light_stat_refresh_area(x1 - CM_LIGHT_MARGIN_STL, y1 - CM_LIGHT_MARGIN_STL, x2 + CM_LIGHT_MARGIN_STL, y2 + CM_LIGHT_MARGIN_STL));
     q1 = get_time_tick_ns();
     cm_rf_us[2] = (q1 - q0) / 1000;
-    WORLD_PROF(WPS_RfPanel, panel_map_update(x1 - CM_MARGIN_STL, y1 - CM_MARGIN_STL, CHUNK_STL + 2 * CM_MARGIN_STL, CHUNK_STL + 2 * CM_MARGIN_STL));
+    WORLD_PROF(WPS_RfPanel, panel_map_update(x1 - CM_MARGIN_STL, y1 - CM_MARGIN_STL, width * CHUNK_STL + 2 * CM_MARGIN_STL, CHUNK_STL + 2 * CM_MARGIN_STL));
     cm_rf_us[3] = (get_time_tick_ns() - q1) / 1000;
+}
+
+/* Test-only: merge contiguous same-row refreshes within this turn.
+ * Triangulation order may affect paths. Keep disabled for ordinary games. */
+static struct { int enabled, x, y, width; } cm_batch;
+static void cm_flush_span(void)
+{
+    if (!cm_batch.width) return;
+    int width = cm_batch.width;
+    cm_batch.width = 0;
+    int64_t t = get_time_tick_ns();
+    cm_refresh_span(cm_batch.x, cm_batch.y, width);
+    if (getenv("KFX_WORLD_CMTRACE"))
+        SYNCLOG("CMTRACE B %d %ld nav %ld ceil %ld light %ld panel %ld", width,
+            (long)((get_time_tick_ns()-t)/1000), (long)cm_rf_us[0], (long)cm_rf_us[1],
+            (long)cm_rf_us[2], (long)cm_rf_us[3]);
+}
+static void cm_refresh_chunk(int32_t x, int32_t y)
+{
+    if (!cm_batch.enabled) {
+        cm_refresh_span(x, y, 1);
+        return;
+    }
+    if (cm_batch.width && (y != cm_batch.y || (x != cm_batch.x-1 && x != cm_batch.x+cm_batch.width)))
+        cm_flush_span();
+    if (!cm_batch.width) {
+        cm_batch.x = x;
+        cm_batch.y = y;
+    }
+    if (x < cm_batch.x) cm_batch.x = x;
+    cm_batch.width++;
+    memset(cm_rf_us, 0, sizeof(cm_rf_us));
 }
 
 /** After chunks came or went: what the window's shift rebuilt for the whole map, minus what cm_refresh_chunk did. */
@@ -5877,8 +6080,10 @@ static void cm_unload_chunk(int64_t cx, int64_t cy)
     nav_defer_begin(); /* cm_refresh_chunk refreshes the chunk's navigation after */
     const int64_t tr0 = cm_trace_on() ? get_time_tick_ns() : 0;
     WORLD_PROF(WPS_FzRecord, stored = freeze_window_chunk((int)(cx - W.origin_cx), (int)(cy - W.origin_cy)));
+    const int64_t after_record = tr0 ? get_time_tick_ns() : 0;
     const MapSlabCoord sx0 = (MapSlabCoord)ecx * WORLD_CHUNK_SLABS, sy0 = (MapSlabCoord)ecy * WORLD_CHUNK_SLABS;
     WORLD_PROF(WPS_FzClear, clear_band(sx0, sy0, sx0 + WORLD_CHUNK_SLABS - 1, sy0 + WORLD_CHUNK_SLABS - 1));
+    const int64_t after_clear = tr0 ? get_time_tick_ns() : 0;
     {
         /* the area cm_refresh_chunk triangulates (nav_refresh_area: x1 .. x2 + 1, clamped to the map) */
         const long rx1 = max((long)ecx * CHUNK_STL - CM_MARGIN_STL, 2L), ry1 = max((long)ecy * CHUNK_STL - CM_MARGIN_STL, 2L);
@@ -5886,6 +6091,7 @@ static void cm_unload_chunk(int64_t cx, int64_t cy)
         const long ry2 = min((long)ecy * CHUNK_STL + CHUNK_STL - 1 + CM_MARGIN_STL, (long)game.map_subtiles_y - 2) + 1;
         nav_defer_end(rx1, ry1, rx2, ry2);
     }
+    const int64_t after_nav = tr0 ? get_time_tick_ns() : 0;
     if (!stored)
     {
         /* out of memory: the chunk goes back as it was (its record data is still in chunk_buf) and stays loaded */
@@ -5902,6 +6108,7 @@ static void cm_unload_chunk(int64_t cx, int64_t cy)
         return;
     }
     wp_free(ecx, ecy);
+    const int64_t after_free = tr0 ? get_time_tick_ns() : 0;
     area_set(area_tot, area_room, -1);
     const int64_t tr1 = cm_trace_on() ? get_time_tick_ns() : 0;
     cm_refresh_chunk(ecx, ecy);
@@ -5909,6 +6116,10 @@ static void cm_unload_chunk(int64_t cx, int64_t cy)
         SYNCLOG("CMTRACE F %ld %ld %ld %ld nav %ld ceil %ld light %ld panel %ld", (long)cx, (long)cy, (long)((tr1 - tr0) / 1000),
             (long)((get_time_tick_ns() - tr1) / 1000), (long)cm_rf_us[0], (long)cm_rf_us[1], (long)cm_rf_us[2],
             (long)cm_rf_us[3]);
+    if (tr0 != 0 && getenv("KFX_UNLOAD_TIMING"))
+        SYNCLOG("Unload us %ld %ld record %ld clear %ld nav %ld free %ld area %ld", (long)cx, (long)cy,
+            (long)((after_record - tr0)/1000), (long)((after_clear - after_record)/1000),
+            (long)((after_nav - after_clear)/1000), (long)((after_free - after_nav)/1000), (long)((tr1 - after_free)/1000));
 }
 
 static int count_creatures_with_lairs(void)
@@ -6090,6 +6301,8 @@ static void cm_plan_pass(uint32_t now)
             cm_freeze_n++;
         }
     }
+    if (cm_freeze_n == CM_UNLOAD_BUDGET)
+        wga_yield_previews();
 }
 
 /** Test switch KFX_WORLD_CMBUDGET=<n>: a turn does at most n queued chunk loads and freezes, counted, instead of
@@ -6175,6 +6388,9 @@ static void cm_do_queued(uint32_t now, int *loaded, int *ngone)
 {
     const int64_t t0 = get_time_tick_ns();
     const int count_budget = (cm_count_budget() > 0) ? cm_count_budget() : (int)wrb_ops;
+    static int batch_test = -1;
+    if (batch_test < 0) batch_test = getenv("KFX_WORLD_BATCH") && atoi(getenv("KFX_WORLD_BATCH"));
+    cm_batch.enabled = batch_test && !network_is_active() && !replay.load_enable && cm_count_budget() > 0;
     while ((cm_load_i < cm_load_n) || (cm_freeze_i < cm_freeze_n))
     {
         if (*loaded + *ngone >= count_budget)
@@ -6199,9 +6415,30 @@ static void cm_do_queued(uint32_t now, int *loaded, int *ngone)
             struct WorldPage *pg = wp_page(engine_chunk_of(c.cx), engine_chunk_of(c.cy));
             if ((pg == NULL) || (now - pg->wanted_turn < CM_UNLOAD_TURNS))
                 continue;
+            cm_flush_span();
+            cm_batch.enabled = 0;
             update_portals(); /* portal owners are remembered when their chunk freezes */
             WORLD_PROF(WPS_CmFreeze, cm_unload_chunk(c.cx, c.cy));
             (*ngone)++;
+        }
+    }
+    cm_batch.enabled = 0;
+    cm_flush_span();
+    /* Crossing into the next row or column exposes three chunks, a
+     * diagonal exposes five and spans two passes. After serving this pass
+     * (both passes already requested), prepare each exposed edge. Skip
+     * large backlogs. This neither creates pages nor bypasses the store. */
+    if (*loaded && cm_load_i == cm_load_n && cm_last_ncand <= 2 * CM_LOAD_BUDGET && wga_enabled())
+    {
+        for (int i = 0; i < cm_load_n; ++i)
+        {
+            const int64_t x = cm_load_q[i].cx, y = cm_load_q[i].cy;
+            if (!wp_page(engine_chunk_of(x), engine_chunk_of(y)))
+                continue;
+            cm_request_fresh(x - 1, y);
+            cm_request_fresh(x + 1, y);
+            cm_request_fresh(x, y - 1);
+            cm_request_fresh(x, y + 1);
         }
     }
     if (*loaded + *ngone > 0)
@@ -6331,7 +6568,8 @@ static void world_actdump(void)
 
 static void chunk_manager_turn(void)
 {
-    if (wga_enabled() && ((game.play_gameturn % 2000) == 0))
+    if (wga_enabled() && ((game.play_gameturn % 2000) == 0 ||
+        ((game.play_gameturn % 100) == 0 && cm_trace_on())))
     {
         unsigned long rq, us, mk, dr;
         wga_stats(&rq, &us, &mk, &dr);
@@ -6394,6 +6632,8 @@ int world_load_chunks_round(MapSlabCoord slb_x, MapSlabCoord slb_y, int r)
     int loaded = 0;
     const int64_t burst_t0 = world_prof_now();
     cm_ns_data = cm_ns_fill = cm_ns_refresh = 0;
+    /* The first missing corner is needed immediately. */
+    cm_request_square(cx, cy, r, true);
     for (int dy = -r; dy <= r; dy++)
     {
         for (int dx = -r; dx <= r; dx++)
@@ -6495,9 +6735,21 @@ static struct PeekEntry *peek_get(int64_t wcx, int64_t wcy, struct WorldChunkDat
         }
         pe->valid = 1;
         (*stored)++;
-    } else if (wga_peek((int32_t)wcx, (int32_t)wcy, peek_gen.slabs, peek_gen.owners) ||
-        (wg_generate_chunk(W.gen, (int32_t)wcx, (int32_t)wcy, &peek_gen) == 0))
+    } else
     {
+        const TbBool cached = wga_peek((int32_t)wcx, (int32_t)wcy, peek_gen.slabs, peek_gen.owners);
+        if (!cached && wg_generate_chunk(W.gen, (int32_t)wcx, (int32_t)wcy, &peek_gen) != 0)
+            return pe;
+        if (cached && getenv("KFX_PERF_CHECK"))
+        {
+            static struct WgChunk reference;
+            if (wg_generate_chunk(W.gen, (int32_t)wcx, (int32_t)wcy, &reference) != 0 ||
+                memcmp(reference.slabs, peek_gen.slabs, sizeof(reference.slabs)) != 0 ||
+                memcmp(reference.owners, peek_gen.owners, sizeof(reference.owners)) != 0)
+                ERRORLOG("Worker preview mismatch at %d,%d", (int)wcx, (int)wcy);
+            else
+                SYNCLOG("Worker preview checked %d,%d", (int)wcx, (int)wcy);
+        }
         /* (KFX_WORLD_GENAHEAD: the worker's slabs and owners, the same bytes the generator gives here) */
         for (int k = 0; k < WG_CHUNK_CELLS; k++)
         {
@@ -7153,6 +7405,11 @@ void world_level_start(void)
            The chunks round the heart come now, the chunk manager loads the rest as they are wanted. */
         wp_set_paged(true);
         const int64_t hcx = floor_div(W.home_x, WORLD_CHUNK_SLABS), hcy = floor_div(W.home_y, WORLD_CHUNK_SLABS);
+        if (wga_enabled())
+            for (int y = -CM_HEART_RADIUS; y <= CM_HEART_RADIUS; y++)
+                for (int x = -CM_HEART_RADIUS; x <= CM_HEART_RADIUS; x++)
+                    if (x != -CM_HEART_RADIUS || y != -CM_HEART_RADIUS)
+                        wga_request((int32_t)hcx + x, (int32_t)hcy + y, true);
         for (int64_t cy = hcy - CM_HEART_RADIUS; cy <= hcy + CM_HEART_RADIUS; cy++)
         {
             for (int64_t cx = hcx - CM_HEART_RADIUS; cx <= hcx + CM_HEART_RADIUS; cx++)
@@ -7780,6 +8037,21 @@ static PlayerBitFlags make_seat_starts(TbBool staged)
         if ((st->plyr < 0) || (st->plyr >= PLAYERS_COUNT) || !pmask_has(made, st->plyr))
             continue;
         const int64_t hx = start.heart_x + st->dx, hy = start.heart_y + st->dy;
+        /* When several players arrive together, keep at most two 5x5
+         * windows in flight. The generator has 64 full-chunk slots. */
+        if (!staged && wga_enabled())
+        {
+            cm_request_square(floor_div(hx, WG_CHUNK), floor_div(hy, WG_CHUNK), CM_HEART_RADIUS, true);
+            for (int j = n + 1; j < W.stamp_count; ++j)
+            {
+                const struct WorldStamp *next = &W.stamps[j];
+                if (next->plyr < 0 || next->plyr >= PLAYERS_COUNT || !pmask_has(made, next->plyr))
+                    continue;
+                cm_request_square(floor_div(start.heart_x + next->dx, WG_CHUNK),
+                    floor_div(start.heart_y + next->dy, WG_CHUNK), CM_HEART_RADIUS, false);
+                break;
+            }
+        }
         int coming = 0;
         const int loaded = (staged && (start_coming_n < START_COMING_MAX)) ?
             load_start_staged((PlayerNumber)st->plyr, hx, hy, &coming) :
@@ -10371,6 +10643,11 @@ static void world_profkeepers(void)
     for (int i = 0; (i < n) && (i < want); i++)
     {
         const int64_t hx = engine_slab_x(refs[i].heart_x), hy = engine_slab_y(refs[i].heart_y);
+        /* Use the same two-window pipeline as simultaneous new starts. */
+        if (!i)
+            cm_request_square(floor_div(refs[i].heart_x, WG_CHUNK), floor_div(refs[i].heart_y, WG_CHUNK), 2, true);
+        if (i + 1 < n && i + 1 < want)
+            cm_request_square(floor_div(refs[i+1].heart_x, WG_CHUNK), floor_div(refs[i+1].heart_y, WG_CHUNK), 2, false);
         loaded += world_load_chunks_round((MapSlabCoord)hx, (MapSlabCoord)hy, 2);
         SYNCLOG("World profkeepers: keeper %d at world slab (%ld,%ld), %.0f slabs out", i + 1, (long)refs[i].heart_x,
             (long)refs[i].heart_y, refs[i].distance);
@@ -10771,9 +11048,19 @@ static void world_shots_hook(void)
                     SYNCLOG("World shots: map on %s's heart", player_code_name(best->owner));
                 }
             }
-            if ((*end=='k' || *end=='o') && (atol(sp)-40==(long)game.play_gameturn) && game.game_kind!=GKind_MultiGame)
+            if ((*end=='k' || *end=='o' || *end=='v') && (atol(sp)-40==(long)game.play_gameturn) && game.game_kind!=GKind_MultiGame)
             {
                 const struct Thing *best=(*end=='k') ? shots_nearest_other_heart() : NULL;
+                if (*end=='v')
+                {
+                    int wx,wy;
+                    MapSlabCoord x,y;
+                    if (sscanf(end+1,"%d:%d",&wx,&wy)==2 && world_engine_slab(wx,wy,&x,&y)) {
+                        static struct Thing centre;
+                        set_coords_to_slab_center(&centre.mappos,x,y);
+                        best=&centre;
+                    }
+                }
                 if (*end=='o')
                     for (int i=1; i<THINGS_COUNT; ++i)
                     {
@@ -10791,9 +11078,10 @@ static void world_shots_hook(void)
                     struct DungeonCamera pose = ustate->dungeon_camera;
                     pose.x = best->mappos.x.val;
                     pose.y = best->mappos.y.val;
+                    if (*end=='v') pose.zoom[false]=3400;
                     ustate->dungeon_camera = pose;
                     sync_local_camera_pose(get_my_user(), &pose);
-                    SYNCLOG("World shots: view on %s",thing_model_name(best));
+                    SYNCLOG("World shots: view on %s",*end=='v' ? "dungeon" : thing_model_name(best));
                 }
             }
             if (atol(sp) == (long)game.play_gameturn)
@@ -14302,6 +14590,7 @@ void world_process_turn(void)
     world_loremap_hook();
     world_progress_turn();
     undead_turn();
+    vault_turn();
     world_keeper_ai_turn(); /* the enemy keepers' brain */
     world_rivals_turn(); /* rival pairs: their war kept going, their truces */
     world_consecrate_turn(); /* Monks' Consecrated Ground: its flames, its end */
@@ -15125,6 +15414,8 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_EXPEDITION, world_expedition_save_size, world_expedition_save, world_expedition_load, world_expedition_reset},
     {WORLD_EXTRA_SPAWNPORTAL, spawn_portal_save_size, spawn_portal_save, spawn_portal_load, spawn_portal_reset_all},
     {WORLD_EXTRA_RIVALS, world_rivals_save_size, world_rivals_save, world_rivals_load, world_rivals_reset},
+    {0x31544C56u, vault_size, vault_save, vault_load, vault_reset}, /* VLT1 */
+    {0x31445257u, ward_remains_size, ward_remains_save, ward_remains_load, ward_remains_reset}, /* WRD1 */
     {0x31444E55u, undead_save_size, undead_save, undead_load, undead_reset}, /* UND1 */
     {WORLD_EXTRA_SETPIECES, world_setpieces_save_size, world_setpieces_save, world_setpieces_load, world_setpieces_reset},
     {WORLD_EXTRA_SPSCRIPTS, world_setpiece_scripts_save_size, world_setpiece_scripts_save, world_setpiece_scripts_load,

@@ -47,6 +47,7 @@
 #include "world_colours.h"
 #include "world_progress.h"
 #include "world_stream.h"
+#include "world_vault.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -867,13 +868,8 @@ void place_slab_object(SlabCodedCoords slb_num, MapSubtlCoord stl_x,MapSubtlCoor
                 ilght.intensity = sobj->model;
                 ilght.flags = 0;
                 ilght.is_dynamic = 0;
-                long lgt_id;
-                lgt_id = light_create_light(&ilght);
-                if (lgt_id != 0) {
-                    struct Light *lgt;
-                    lgt = &game.lish.lights[lgt_id];
-                    lgt->attached_slb = slb_num;
-                } else {
+                ilght.attached_slb = slb_num;
+                if (light_create_light(&ilght) == 0) {
                     WARNLOG("Cannot allocate light");
                     continue;
                 }
@@ -1061,6 +1057,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
     SlabCodedCoords place_slbnum;
     place_slbnum = get_slab_number(slb_x, slb_y);
+    if (!light_may_be_attached(place_slbnum)) return;
     MapSubtlCoord start_stl_x;
     MapSubtlCoord start_stl_y;
     MapSubtlCoord end_stl_x;
@@ -1342,6 +1339,9 @@ void place_single_slab_modify_column_near_liquid(SlabKind slbkind, MapSlabCoord 
 
 void place_single_slab_type_on_map(SlabKind slbkind, MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx)
 {
+    /* Secret earth takes the same columns and fixtures as the stone
+     * around it. Keep its real health, collision and dig flags. */
+    const SlabKind skin = (vault_dirt(slbkind) && vault_false_wall(slb_x, slb_y)) ? SlbT_ROCK : slbkind;
     int i;
     short style_set[STL_PER_SLB*STL_PER_SLB];
     short slab_number_list[STL_PER_SLB*STL_PER_SLB];
@@ -1351,7 +1351,7 @@ void place_single_slab_type_on_map(SlabKind slbkind, MapSlabCoord slb_x, MapSlab
         style_set[i] = 0;
         slab_number_list[i] = 0;
         room_pretty_list[i] = 0;
-        slab_type_list[i] = slbkind;
+        slab_type_list[i] = skin;
     }
     struct SlabConfigStats *place_slabst = get_slab_kind_stats(slbkind);
     if (place_slabst->category == SlbAtCtg_FortifiedWall) {
@@ -1362,7 +1362,7 @@ void place_single_slab_type_on_map(SlabKind slbkind, MapSlabCoord slb_x, MapSlab
 
     ColumnIndex col_idx[STL_PER_SLB*STL_PER_SLB];
     {
-        int slabset_id = get_slabset_index(slbkind, 3, 0);
+        int slabset_id = get_slabset_index(skin, 3, 0);
         struct SlabSet *sset = &game.slabset[slabset_id];
         for (i=0; i < STL_PER_SLB*STL_PER_SLB; i++)
         {
@@ -1371,11 +1371,11 @@ void place_single_slab_type_on_map(SlabKind slbkind, MapSlabCoord slb_x, MapSlab
     }
     place_single_slab_fill_style_array(slb_x, slb_y, style_set);
 
-    if (slab_kind_has_torches(slbkind))
+    if (slab_kind_has_torches(skin))
     {
-        place_single_slab_set_torch_places(slbkind, slb_x, slb_y, slab_type_list);
+        place_single_slab_set_torch_places(skin, slb_x, slb_y, slab_type_list);
     }
-    place_single_slab_prepare_column_index(slbkind, slb_x, slb_y, plyr_idx, slab_type_list, room_pretty_list, style_set, slab_number_list, col_idx);
+    place_single_slab_prepare_column_index(skin, slb_x, slb_y, plyr_idx, slab_type_list, room_pretty_list, style_set, slab_number_list, col_idx);
     if (place_slabst->category == SlbAtCtg_FortifiedWall)
     {
         place_single_slab_modify_column_near_liquid(slbkind, slb_x, slb_y, plyr_idx, slab_type_list, room_pretty_list, style_set, slab_number_list, col_idx);

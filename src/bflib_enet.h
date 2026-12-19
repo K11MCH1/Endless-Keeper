@@ -40,6 +40,8 @@ unsigned int GetPacketLoss(int id);
 unsigned int GetClientDataInTransit();
 int32_t GetResyncProgress(void);
 unsigned int GetClientPacketsLost();
+/** Cumulative UDP datagrams. Returns zero when there is no ENet host. */
+int enet_packet_totals(uint32_t *tx, uint32_t *rx);
 unsigned int GetUploadRateBytesPerSecond();
 unsigned int GetDownloadRateBytesPerSecond();
 int enet_matchmaking_host_update(void);

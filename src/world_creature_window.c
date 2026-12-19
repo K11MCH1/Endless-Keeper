@@ -78,6 +78,7 @@
 #include "ui_paint.h"
 #include "ui_molten.h"
 #include "ui_safe_area.h"
+#include "world_touch.h"
 #include "creature_instances.h"
 #include "local_possession.h"
 #include <math.h>
@@ -390,6 +391,41 @@ int world_window_plain_wrap(const char *text, int cap, int w, char lines[][WORLD
     return n;
 }
 
+/* The translucent message frame alone lets bright icons show through text. */
+void world_window_tip_frame(int x, int y, int w, int h, int cap)
+{
+    const unsigned short flags = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    const int inset = max(1, cap / 2);
+    LbDrawBox(x + inset, y, w - 2*inset, h, colours[0][0][0]);
+    LbDrawBox(x, y + inset, w, h - 2*inset, colours[0][0][0]);
+    draw_round_slab64k(x, y, max(8, cap), w, h, ROUNDSLAB64K_DARKER);
+    RendererSetDrawFlags(flags);
+}
+
+void world_window_tip(int x, int y, const char *text)
+{
+    char rows[24][WORLD_WINDOW_LINE];
+    const int sw = world_touch_tip_edge() - ui_safe_left, sh = ui_safe_bottom_edge() - ui_safe_top;
+    const int cap = max(world_window_plain_cap(), min(sh / 36, scale_ui_value(10)));
+    const int pad = max(6, cap), line = cap * 17 / 10;
+    int width = min(sw - 12, max(260, 34 * cap));
+    const int n = world_window_plain_wrap(text, cap, width - 2 * pad, rows, min(24, (sh - 2*pad - 12) / line));
+    if (n <= 0)
+        return;
+    if (n == 1)
+        width = min(width, world_window_plain_width(rows[0], cap) + 2 * pad);
+    const int height = n * line + 2 * pad;
+    x = max(ui_safe_left + 6, min(x, ui_safe_left + sw - width - 6));
+    y = max(ui_safe_top + 6, min(y + pad / 2, ui_safe_top + sh - height - 6));
+    const unsigned short flags = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    world_window_tip_frame(x, y, width, height, cap);
+    for (int i = 0; i < n; ++i)
+        world_window_plain(x + pad, y + pad + i * line, width - 2 * pad, cap, 0, world_window_ink(WwI_Bright), rows[i]);
+    RendererSetDrawFlags(flags);
+}
+
 void world_window_display(int x, int y, int w, int cap, int align, const char *text)
 {
     if (uf_on())
@@ -450,6 +486,7 @@ int world_creature_window_panel_menu(int menu)
 }
 
 /** Sets the window out on the screen as it is now: its scale, its place, and its buttons' places. */
+static void cwc_right(struct GuiMenu *gmnu, struct Thing *thing, TbBool draw);
 static void cw_place(struct GuiMenu *gmnu)
 {
     int view_x = local_state.engine_window_x, view_y = local_state.engine_window_y;
@@ -461,8 +498,20 @@ static void cw_place(struct GuiMenu *gmnu)
         view_w = MyScreenWidth;
         view_h = MyScreenHeight;
     }
+    view_w = min(view_x + view_w, ui_safe_right_edge()) - max(view_x, ui_safe_left);
+    view_h = min(view_y + view_h, ui_safe_bottom_edge()) - max(view_y, ui_safe_top);
+    view_x = max(view_x, ui_safe_left);
+    view_y = max(view_y, ui_safe_top);
+    /* A narrow playfield may leave too little room beside the HUD for three columns. */
+    if (view_w < view_h * 3 / 2)
+    {
+        view_x = ui_safe_left;
+        view_w = ui_safe_right_edge() - view_x;
+    }
     /* the menus' own scale (create_menu), or as much of it as lets the window and its ornaments into the view */
     int upp = min((int)units_per_pixel, (int)units_per_pixel_min * 16 / 10);
+    upp = max(upp, min(16, view_h * 16 / 402));
+    upp = max(upp, view_h * 16 / 520);
     upp = min(upp, view_w * 16 / (CW_W + 2 * (CW_ORN_SIDE + CW_AIR)));
     upp = min(upp, view_h * 16 / (CW_H + CW_ORN_TOP + CW_ORN_BOTTOM + 2 * CW_AIR));
     upp = max(upp, 4);
@@ -491,6 +540,9 @@ static void cw_place(struct GuiMenu *gmnu)
         gbtn->width = init->width * upp / 16;
         gbtn->height = init->height * upp / 16;
     }
+    struct Thing *thing = cw_thing();
+    if (!thing_is_invalid(thing))
+        cwc_right(gmnu, thing, false);
 }
 
 static void cwm_place(struct GuiMenu *gmnu);
@@ -689,8 +741,7 @@ static void cwc_background(struct GuiMenu *gmnu)
         world_window_display(nx + 6 * pn / 140, ny + 4 * pn / 140 + (14 * pn / 140 - cap) / 2, 104 * pn / 140, cap, 1,
             (given != NULL) ? given : cw_kind_name(thing->model));
     }
-    /* the Rap Sheet (its buttons are this menu's, placed by the sheet) */
-    world_misdeeds_window_draw(gx + U(CW_RIGHT_X), gy + U(CW_TOP), U(CW_RIGHT_W), U(CW_PART_H), upp);
+    cwc_right(gmnu, thing, true);
 #undef U
 }
 
@@ -1411,6 +1462,117 @@ struct Thing *world_creature_window_thing(void)
 }
 
 /** A tab: the Rap Sheet or Attunement. */
+void world_window_classic_bar(int x, int y, int w, int h, const char *label, TbBool lit, TbBool enabled)
+{
+    const struct TbSprite *spr = get_button_sprite(GBS_frontend_button_std_c);
+    if (!spr || !spr->SHeight || w < 8 || h < 4)
+        return;
+    const int bu = max(1, min(h * 16 / spr->SHeight, w * 16 / 76));
+    const int by = y + (h - spr->SHeight * bu / 16) / 2;
+    draw_bar64k(x, by, bu, w);
+    if (lit && enabled)
+    {
+        const int rim = 6 * bu / 16;
+        draw_lit_bar64k(x - rim, by - rim, bu, w + rim);
+    }
+    const int pad = min(w / 6, h / 2), cap = max(8, h * 14 / 25);
+    if (enabled)
+        world_window_display(x + pad, y + (h-cap)/2, w - 2*pad, cap, 1, label);
+    else
+        world_window_plain(x + pad, y + (h-cap)/2, w - 2*pad, cap, 1, world_window_ink(WwI_Dim), label);
+}
+
+/* The classic and modern layouts share the same six buttons and their actions. */
+static void cwc_right(struct GuiMenu *menu, struct Thing *thing, TbBool draw)
+{
+    cwm_tab_for(thing);
+    const int upp = cw_upp;
+#define U(v) ((v) * upp / 16)
+    const int x = menu->pos_x + U(CW_RIGHT_X), y = menu->pos_y + U(CW_TOP);
+    const int w = U(CW_RIGHT_W), h = U(CW_PART_H);
+    const int tab_h = U(24), gap = max(2, U(4));
+    const int row = U(50), first = y + U(44);
+    const int slots = world_keepsake_creature_slots(thing);
+    const struct WorldKeepsakeSet *set = world_keepsake_set_of(thing);
+    const TbBool mine = is_my_player_number(thing->owner);
+    const int picking = world_inventory_pick_slot(thing);
+    int b = -1;
+    for (int i = 0; i < ACTIVE_BUTTONS_COUNT; ++i)
+    {
+        struct GuiButton *btn = &active_buttons[i];
+        if (!(btn->flags & LbBtnF_Active) || btn->gmenu_idx != menu->number)
+            continue;
+        ++b;
+        if (b < CwmB_Tab0 || b >= CwmB_Reincarnate)
+            continue;
+        const TbBool tab = b < CwmB_Gem0;
+        const int k = b - (tab ? CwmB_Tab0 : CwmB_Gem0);
+        const int bx = x + (tab && k ? (w + gap)/2 : 0);
+        const int by = tab ? y : first + k * row;
+        const int bw = tab ? (w - gap)/2 : w;
+        const int bh = tab ? tab_h : row - gap;
+        const TbBool shown = tab || cwm_tab == CwmT_Attunement;
+        btn->pos_x = btn->scr_pos_x = shown ? bx : -4000;
+        btn->pos_y = btn->scr_pos_y = shown ? by : -4000;
+        btn->width = shown ? bw : 0;
+        btn->height = shown ? bh : 0;
+        if (!draw || !shown)
+            continue;
+        const TbBool hot = (btn->flags & LbBtnF_MouseOver) && !world_inventory_modal();
+        if (tab)
+        {
+            world_window_classic_bar(bx, by, bw, bh, k ? "Attunement" : "Rap Sheet", k == cwm_tab || hot, true);
+            continue;
+        }
+        const struct WorldKeepsakeGem *gem = set && set->gem[k].id ? &set->gem[k] : NULL;
+        const TbBool lit = picking == k || (!gem && mine && k < slots && (hot || cwm_test_hover == k));
+        draw_round_slab64k(bx, by, upp, bw, bh, lit ? 0 : ROUNDSLAB64K_DARKER);
+        const int pad = U(6);
+        if (!gem)
+        {
+            char label[64];
+            if (k >= slots)
+                snprintf(label, sizeof(label), "Opens at level %d", 5 * k);
+            else
+                snprintf(label, sizeof(label), "%s", picking == k ? "Choosing a Gem..." :
+                    mine ? "Choose a Gem" : "Empty slot");
+            const int cap = U(12);
+            world_window_plain(bx + pad, by + (bh-cap)/2, bw - 2*pad, cap, 1,
+                world_window_ink(k >= slots ? WwI_Dim : lit ? WwI_Gold : WwI_Bright), label);
+            continue;
+        }
+        world_inventory_classic_gem(bx + pad, by + pad, bh - 2*pad, gem->grade);
+        char name[96], lines[8][96];
+        world_keepsake_name(gem, name, sizeof(name));
+        const int n = world_keepsake_lines(gem, lines, 8);
+        if (gem->spell && n)
+            world_keepsake_worn_spell_text(thing, k, lines[n-1], sizeof(lines[0]));
+        const int step = (bh - gap) / (n + 1);
+        const int cap = min(max(1, step - 1), max(world_window_plain_cap(), min(U(9), step * 3 / 4)));
+        for (int j = 0; j <= n; ++j)
+            world_window_plain(bx + bh, by + gap/2 + j*step + (step-cap)/2, bw-bh-pad, cap, 0,
+                world_window_ink(j ? WwI_Bright : WwI_Gold), j ? lines[j-1] : name);
+    }
+    if (!draw)
+        return;
+    if (cwm_tab == CwmT_Sheet)
+    {
+        world_misdeeds_window_tabbed(true);
+        world_misdeeds_window_draw(x, y + tab_h + gap, w - U(18), h - tab_h - gap, upp);
+        world_misdeeds_window_tabbed(false);
+    }
+    else
+    {
+        world_misdeeds_window_hide(upp);
+        char heading[48];
+        snprintf(heading, sizeof(heading), "%d of %d gem slots open", slots, WKS_WORN_SLOTS);
+        world_window_plain(x, y + U(29), w, U(10), 1, world_window_ink(WwI_Bright), heading);
+        world_window_plain(x, y + U(245), w, max(7, U(9)), 1, world_window_ink(WwI_Gold), "Slotted gems cannot be removed.");
+        world_window_plain(x, y + U(257), w, max(7, U(8)), 1, world_window_ink(WwI_Bright), "Removal item unavailable.");
+    }
+#undef U
+}
+
 static void cwm_tab_click(struct GuiButton *gbtn)
 {
     const int t = (int)gbtn->content.lval;
@@ -1438,7 +1600,27 @@ static void cwm_gem_click(struct GuiButton *gbtn)
 void world_creature_window_drawn(struct GuiMenu *gmnu)
 {
     if (!cwm_recording)
+    {
+        if (!gmnu || world_side_hud_modern() || cwm_tab != CwmT_Sheet || world_inventory_modal())
+            return;
+        /* Draw the help cards after the sheet's buttons, at the headings still in view. */
+        const int side = cw_upp;
+        const int x = gmnu->pos_x + (CW_RIGHT_X + CW_RIGHT_W - 16) * cw_upp / 16;
+        const int bottom = gmnu->pos_y + (CW_TOP + CW_PART_H) * cw_upp / 16;
+        int next = gmnu->pos_y + (CW_TOP + 28) * cw_upp / 16;
+        for (int i = 0; i < MdHelp_Count; ++i)
+        {
+            const int cy = world_misdeeds_help_y((enum MdHelp)i);
+            if (cy <= 0 || next + side > bottom)
+                continue;
+            const int y = max(next, min(cy - side / 2, bottom - side));
+            struct GuiButton help = {.scr_pos_x = x, .scr_pos_y = y, .width = side, .height = side};
+            const TbBool hot = GetMouseX() >= x && GetMouseX() < x+side && GetMouseY() >= y && GetMouseY() < y+side;
+            world_window_classic_help(&help, cw_upp, hot, &cwm_sheet_cards[i]);
+            next = y + side;
+        }
         return;
+    }
     cwm_recording = false;
     uf_window_stop();
     struct Thing *thing = cw_thing();
@@ -1527,6 +1709,30 @@ static void cw_rebirth_help_draw(struct GuiButton *gbtn)
 
 static void cw_footer_draw(struct GuiButton *gbtn);
 
+/* KFX_WORLD_RAPMOUSE=T,attune: click both tabs and an open socket via the mouse feed. */
+void world_creature_attune_mouse_test(long t)
+{
+    if (!world_creature_window_open() || netstate_is_client() || netstate_dedicated()) /* mp: test */
+        return;
+    struct TbPoint none = {0, 0};
+    if (t % 20 == 3 && t < 80)
+        mouseControl(MActn_LBUTTONUP, &none);
+    if (t == 75)
+        SYNCLOG("Attunement test: Inventory opened %d", world_inventory_modal());
+    if (t % 20 || t > 60)
+        return;
+    for (int i = 0; i < ACTIVE_BUTTONS_COUNT; ++i)
+    {
+        const struct GuiButton *b = &active_buttons[i];
+        if (!(b->flags & LbBtnF_Active) || b->click_event != (t == 60 ? cwm_gem_click : cwm_tab_click) ||
+            b->content.lval != (t == 0 || t == 40) || !b->width)
+            continue;
+        LbMouseSetPositionInitial((b->pos_x + b->width/2) / max(1, pixel_size), (b->pos_y + b->height/2) / max(1, pixel_size));
+        mouseControl(MActn_LBUTTONDOWN, &none);
+        break;
+    }
+}
+
 /* KFX_WORLD_RAPMOUSE=T,rebirth. Exercise the actual button positions and input path in both looks. */
 void world_creature_rebirth_mouse_test(long t)
 {
@@ -1564,28 +1770,8 @@ static void cw_footer_draw(struct GuiButton *gbtn)
         return; /* (painted on the Molten canvas) */
     const TbBool rebirth = (gbtn->click_event == cw_rebirth_click);
     const char *label = rebirth ? cw_rebirth_label(cw_thing()) : "Close";
-    if (rebirth && !world_reincarnation_enabled(my_player_number, cw_thing()))
-    {
-        const int cap = max(world_window_plain_cap(), gbtn->height * 2 / 5);
-        LbDrawBox(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, colours[3][3][3]);
-        world_window_plain(gbtn->scr_pos_x, gbtn->scr_pos_y + (gbtn->height - cap) / 2, gbtn->width,
-            cap, 1, colours[10][10][10], label);
-        return;
-    }
-    const TbBool over = (gbtn->flags & LbBtnF_MouseOver) != 0;
-    const int bu = simple_button_sprite_height_units_per_px(gbtn, GBS_frontend_button_std_c, 100);
-    const int cap = gbtn->height * 15 / 26;
-    if (gbtn->width < 72 * bu / 16)
-        return; /* (smaller than the bar's own ends: nothing to draw it with) */
-    draw_bar64k(gbtn->scr_pos_x, gbtn->scr_pos_y, bu, gbtn->width);
-    if (over)
-    {
-        /* (the lit bar carries a glowing rim: it goes that rim up and to the left of the bar and is that much wider) */
-        const int rim = 6 * bu / 16;
-        draw_lit_bar64k(gbtn->scr_pos_x - rim, gbtn->scr_pos_y - rim, bu, gbtn->width + rim);
-    }
-    world_window_display(gbtn->scr_pos_x + gbtn->height / 2, gbtn->scr_pos_y + (gbtn->height - cap) / 2, gbtn->width - gbtn->height,
-        cap, 1, label);
+    world_window_classic_bar(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, label,
+        (gbtn->flags & LbBtnF_MouseOver) != 0, !rebirth || world_reincarnation_enabled(my_player_number, cw_thing()));
 }
 
 /* a button's place in the window's units (cw_place puts it there at the window's scale) */
@@ -1650,7 +1836,7 @@ static struct GuiButtonInit world_creature_window_buttons[] = {
   /* Close, on the right of the window's foot */
   {LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, cw_close_click, NULL, NULL, 0, CW_AT(CW_W - CW_EDGE - 124, CW_H - 35, 124, 26), cw_footer_draw, 0, GUIStr_Empty, 0, {.lval = 0}, 0, NULL },
   /* the right part's tabs, Rap Sheet and Attunement, and Attunement's four gem slots (2026-12-15; the Molten look
-     places them: no size in the classic window, which keeps the Rap Sheet alone) */
+     places them in Modern, cwc_right in Classic) */
   CW_SHEET(cwm_tab_click, NULL, NULL, 0),
   CW_SHEET(cwm_tab_click, NULL, NULL, 1),
   CW_SHEET(cwm_gem_click, NULL, NULL, 0),

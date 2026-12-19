@@ -308,6 +308,8 @@ static void process_event(const SDL_Event *ev)
     {
     case SDL_EVENT_KEY_DOWN:
         x = keyboard_keys_mapping(&ev->key);
+        if (x == KC_F3 && ev->key.repeat && keyboard_mods_mapping(&ev->key) == KMod_NONE)
+            break; // One shade toggle per physical press.
         if (x != KC_UNASSIGNED)
         {
             keyboardControl(KActn_KEYDOWN,x,keyboard_mods_mapping(&ev->key), ev->key.key);

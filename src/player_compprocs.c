@@ -726,6 +726,10 @@ TbBool simulate_dig_to(struct Computer2 *comp, struct Coord3d *startpos, const s
     struct Dungeon* dungeon = comp->dungeon;
     struct ComputerDig cdig;
     ToolDigResult dig_result;
+    /* The simulated route cannot load chunks. Avoid walking the edge of
+     * the current island for a target on another keeper's distant map. */
+    if (!wp_may_connect(startpos->x.stl.num, startpos->y.stl.num, endpos->x.stl.num, endpos->y.stl.num))
+        return false;
     // Setup the digging on dummy ComputerDig, to compute distance and move start position near to wall
     setup_dig_to(&cdig, *startpos, *endpos);
     while(1)

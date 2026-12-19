@@ -8,7 +8,7 @@
 #include <string.h>
 
 enum CastleTile { CtVoid, CtRock, CtFloor, CtVault, CtSchool, CtBarracks, CtGraves,
-    CtLibrary, CtLair, CtPool, CtHeart, CtGate1, CtGate2 };
+    CtLibrary, CtLair, CtPool, CtHeart, CtGate1, CtGate2, CtWater, CtWall, CtTorch };
 enum { CastleSide=126, CastleRows=4, CastleColumns=6 };
 struct CastlePoint { int x, y; };
 struct CastlePlan {
@@ -47,6 +47,9 @@ static void castle_tunnel(struct CastlePlan *p, struct CastlePoint a, struct Cas
         castle_rect(p,a.x+dx*i/n,a.y+dy*i/n,width,width,CtFloor);
 }
 
+#include "world_castle_districts.inc"
+
+/* Keep generator 12's exact RNG sequence and tile hash for SPC2 saves. */
 static void castle_layout(struct CastlePlan *p, uint32_t seed, int style)
 {
     memset(p,0,sizeof(*p));

@@ -21,9 +21,11 @@
 #include "thing_shots.h"
 #include "thing_effects.h"
 #include "world_undead.h"
+#include "world_vault.h"
 #include "replay_rewind.h"
 #include "room_entrance.h"
 #include "thing_objects.h"
+#include "light_data.h"
 #include "custom_sprites.h"
 #include "world_colours.h"
 #include <ctype.h>
@@ -73,6 +75,9 @@
 #include "world_boss.h"
 #include "world_daynight.h"
 #include "world_game_menu.h"
+#include "world_info_shade.h"
+#include "bflib_keybrd.h"
+#include "bflib_video.h"
 #include "world_gen.h"
 #include "world_outpost.h"
 #include "custom_sprites.h"
@@ -85,6 +90,7 @@
 #include "world_siege_roles.h"
 #include "local_camera.h"
 #include "world_stream.h"
+#include "world_consecrate.h"
 #include "config_strings.h"
 #include "world_game_rules.h"
 #include "world_circles.h"
@@ -111,6 +117,8 @@
 #include "room_list.h"
 #include "world_resurrect.h"
 #include "world_torture.h"
+#include "world_risen.h"
+#include "power_specials.h"
 #include "creature_states_hero.h"
 #include "room_util.h"
 #include "creature_states_lair.h"
@@ -706,6 +714,184 @@ static void rt_slab(PlayerNumber p, MapSlabCoord x, MapSlabCoord y, SlabKind kin
     set_slab_explored(p, x, y);
 }
 
+/* Drop one creature on distant claimed floor, then have a Monk cast back
+ * at the starting end. The rest of the Hand and the first pickup still work. */
+static void rt_handrange_server(void)
+{
+    const GameTurn t = game.play_gameturn;
+    static ThingIndex dropped;
+    static GameTurn born;
+    const PlayerNumber h = rt_human();
+    MapSlabCoord x, y;
+    if (t < 120 || h < 0 || !rt_heart_slab(h, &x, &y))
+        return;
+    if (!dropped)
+    {
+        x += 7;
+        const MapSlabCoord far_x = x + 960;
+        world_load_chunks_round(far_x, y, 1);
+        if (!world_slab_loaded(far_x, y))
+        {
+            rt_check("ready", false, "distant chunk unavailable");
+            rt_done();
+            return;
+        }
+        for (int i = -1; i <= 6; i++)
+            rt_slab(h, x + i, y, SlbT_CLAIMED);
+        for (int i = -1; i <= 1; i++)
+            for (int j = -1; j <= 1; j++)
+                rt_slab(h, far_x + i, y + j, SlbT_CLAIMED);
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(x));
+        pos.y.val = subtile_coord_center(slab_subtile_center(y));
+        pos.z.val = COORD_PER_STL;
+        struct Thing *monk = create_creature(&pos, get_id(creature_desc, "MONK"), PLAYER_GOOD);
+        struct Thing *enemy = create_creature(&pos, get_id(creature_desc, "FLY"), h);
+        int held = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            struct Thing *fly = create_creature(&pos, get_id(creature_desc, "FLY"), h);
+            if (thing_exists(fly) && place_thing_in_power_hand(fly, h))
+                held++;
+        }
+        const MapSubtlCoord fx = slab_subtile_center(far_x), fy = slab_subtile_center(y);
+        struct Thing *first = get_first_thing_in_power_hand(get_player(h));
+        const TbBool ready = thing_exists(monk) && thing_exists(enemy) && held == 3 && thing_exists(first) &&
+            dump_first_held_thing_on_map(h, fx, fy, true);
+        rt_check("ready", ready, "%d held before first drop to claimed ground 960 slabs away", held);
+        if (!ready)
+        {
+            rt_done();
+            return;
+        }
+        dropped = first->index;
+        born = first->creation_turn;
+        world_consecrate_combat_turn(monk, enemy);
+        rt_check("local", !can_thing_be_picked_up_by_player(enemy, h) &&
+            !can_drop_thing_here(slab_subtile_center(x + 5), fy, h, false) &&
+            can_drop_thing_here(slab_subtile_center(x + 6), fy, h, false),
+            "enemy circle blocks the centre and edge but allows the sixth slab");
+        int count = 0;
+        for (int i = 0; i < 2; i++)
+            count += dump_first_held_thing_on_map(h, fx, fy, true);
+        rt_check("drops", count == 2 && power_hand_is_empty(get_player(h)), "%d of 2 more dropped", count);
+        return;
+    }
+    if (t == born + 25)
+    {
+        struct Thing *first = thing_get(dropped);
+        if (thing_exists(first) && first->creation_turn == born)
+            use_power_hand(h, first->mappos.x.stl.num, first->mappos.y.stl.num, dropped);
+    }
+    if (t >= born + 40)
+    {
+        struct Thing *first = thing_get(dropped);
+        rt_check("pickup", thing_exists(first) && first->creation_turn == born &&
+            thing_is_in_power_hand_list(first, h), "first creature picked up again while the circle is active");
+        rt_done();
+    }
+}
+
+/* Give a level-ten raid Tunneller an open walk to the Heart. A follower
+ * must still be there when the leader reaches the next stretch of tunnel.
+ * Then interrupt the retreat route for two invasion ticks and reopen it. */
+static void rt_raidmarch_server(void)
+{
+    const GameTurn t=game.play_gameturn;
+    const PlayerNumber h=rt_human();
+    MapSlabCoord hx,hy;
+    static ThingIndex lead,escort;
+    static GameTurn born;
+    if (h<0 || t<90 || !rt_heart_slab(h,&hx,&hy)) return;
+    if (t==90)
+    {
+        for (int i=2; i<=17; ++i)
+        {
+            rt_slab(h,hx-i,hy,SlbT_CLAIMED);
+            if (i>4)
+            {
+                rt_slab(h,hx-i,hy-1,SlbT_WALLDRAPE);
+                rt_slab(h,hx-i,hy+1,SlbT_WALLDRAPE);
+            }
+        }
+        rt_slab(h,hx-18,hy,SlbT_WALLDRAPE);
+    }
+    if (t==120)
+    {
+        struct Coord3d pos=find_players_dungeon_heart(h)->mappos;
+        pos.x.val=subtile_coord_center(slab_subtile_center(hx-16));
+        pos.y.val=subtile_coord_center(slab_subtile_center(hy));
+        pos.z.val=0;
+        struct Thing *leader=create_creature(&pos,get_id(creature_desc,"TUNNELLER"),PLAYER_GOOD);
+        struct Thing *archer=create_creature(&pos,get_id(creature_desc,"ARCHER"),PLAYER_GOOD);
+        if (!thing_exists(leader) || !thing_exists(archer))
+        {
+            rt_check("ready",false,"could not create the raid party");
+            rt_done();
+            return;
+        }
+        lead=leader->index;
+        escort=archer->index;
+        born=archer->creation_turn;
+        init_creature_level(leader,9);
+        struct CreatureControl *cc=creature_control_get_from_thing(leader);
+        struct CreatureControl *ac=creature_control_get_from_thing(archer);
+        cc->party.original_objective=ac->party.original_objective=CHeroTsk_AttackEnemies;
+        cc->party.objective=ac->party.objective=CHeroTsk_AttackEnemies;
+        cc->party.target_plyr_idx=ac->party.target_plyr_idx=h;
+        add_creature_to_group(archer,leader);
+        pos.x.val=subtile_coord_center(slab_subtile_center(hx-2));
+        TbBool route=setup_person_move_to_coord(leader,&pos,NavRtF_Default);
+        leader->continue_state=CrSt_GoodDoingNothing;
+        cc->instance_use_turn[CrInst_TELEPORT]=0;
+        TbBool ready=creature_instance_is_available(leader,CrInst_TELEPORT) &&
+            creature_instance_has_reset(leader,CrInst_TELEPORT) && cc->instance_id==CrInst_NULL;
+        rt_check("ready",route && ready && creature_is_group_leader(leader),
+            "route %d, Teleport available %d, level %d",route,ready,cc->exp_level+1);
+        move_to_position(leader);
+        rt_check("on_foot",cc->instance_id!=CrInst_TELEPORT,"automatic Teleport %d",cc->instance_id==CrInst_TELEPORT);
+    }
+    if (t<121) return;
+    struct Thing *leader=thing_get(lead);
+    struct Thing *archer=thing_get(escort);
+    TbBool here=thing_exists(archer) && archer->creation_turn==born && archer->owner==PLAYER_GOOD;
+    if (t==155)
+    {
+        const double distance=thing_exists(leader) ? rt_slabs_between(leader,hx,hy) : 0;
+        rt_check("together",here && distance>8 && distance<16 && rt_slabs_between(archer,hx,hy)>8,
+            "leader %.1f slabs from Heart, escort present %d",distance,here);
+        if (!here || !thing_exists(leader))
+        {
+            rt_done();
+            return;
+        }
+        /* The invasion recorded the party's original position at turn 133.
+           Separate its Archer from that landing with a temporary rock. */
+        struct Coord3d pos=archer->mappos;
+        pos.x.val=subtile_coord_center(slab_subtile_center(hx-7));
+        pos.y.val=subtile_coord_center(slab_subtile_center(hy));
+        move_thing_in_map(archer,&pos);
+        /* Keep the keeper's Imps out of sight. Otherwise ranged combat
+           takes priority over walking back along the reopened route. */
+        rt_slab(h,hx-5,hy,SlbT_WALLDRAPE);
+        rt_slab(h,hx-10,hy,SlbT_WALLDRAPE);
+        kill_creature(leader,INVALID_THING,-1,CrDed_NoEffects | CrDed_NoUnconscious);
+        initialise_thing_state(archer,CrSt_GoodDoingNothing);
+        rt_check("retreat",world_raid_hero_retreating(archer),"the surviving escort heads home");
+    }
+    if (t==190)
+    {
+        rt_check("retry",here,"escort present after temporary obstruction %d",here);
+        rt_slab(h,hx-10,hy,SlbT_CLAIMED);
+    }
+    if (t==230)
+    {
+        rt_check("return",here && rt_slabs_between(archer,hx,hy)>7,
+            "escort moving back %.1f slabs from Heart",here ? rt_slabs_between(archer,hx,hy) : 0.0);
+        rt_done();
+    }
+}
+
 /** Equal, letter case aside. */
 static TbBool rt_same_name(const char *a, const char *b)
 {
@@ -1034,6 +1220,64 @@ static void rt_fingerprint(PlayerNumber p, char *buf, size_t n)
         (unsigned long)world_player_xp(p), (long)world_seat_day(p));
 }
 
+/* A late join to a dungeon with more torches than the old shared pool could hold.
+ * Use an unused seat, then put it back before another turn or a network update. */
+static void rt_lights_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0)
+        return;
+    struct InitLight lamp = {0};
+    lamp.radius = 6 * COORD_PER_STL;
+    lamp.intensity = 50;
+    lamp.mappos = find_players_dungeon_heart(h)->mappos;
+    static unsigned short ids[5000];
+    int n = 0;
+    while (n < 5000 && (ids[n] = light_create_light(&lamp)) != 0)
+        n++;
+    rt_check("static", n == 5000, "%d of 5000 static lights created", n);
+    struct Thing *torch = create_object(&lamp.mappos, ObjMdl_Torch, h, -1);
+    TbBool repaired = false;
+    if (thing_exists(torch))
+    {
+        if (torch->light_id != 0)
+            light_delete_light(torch->light_id);
+        torch->light_id = 0; /* as stored by a save made at the old limit */
+        restore_missing_object_lights();
+        const int idx = torch->light_id;
+        restore_missing_object_lights();
+        repaired = light_is_light_allocated(idx) && torch->light_id == idx && !(game.lish.lights[idx].flags & LgtF_Dynamic);
+        delete_thing_structure(torch, 0);
+    }
+    rt_check("restore", repaired, "missing torch light restored once");
+    /* A cursor must still work when all the cache entries are in use. */
+    lamp.is_dynamic = 1;
+    unsigned short moving[SHADOW_CACHE_COUNT];
+    int count = 0;
+    while (count < SHADOW_CACHE_COUNT && (moving[count] = light_create_light(&lamp)) != 0)
+        count++;
+    rt_check("dynamic", count > 0, "%d moving lights after the static lights", count);
+    const NetUserId user = MAX_NET_USERS - 1;
+    struct UserState *seat = get_user_state(user);
+    const struct UserState saved = *seat;
+    int cursor = 0;
+    if (seat->player_id == PLAYER_NONE && seat->cursor_light_idx == 0)
+    {
+        init_user_state(user, h);
+        cursor = seat->cursor_light_idx;
+        *seat = saved;
+    }
+    rt_check("cursor", light_is_light_allocated(cursor) && (game.lish.lights[cursor].flags & LgtF_Dynamic),
+        "new keeper cursor light %d", cursor);
+    if (cursor)
+        light_delete_light(cursor);
+    while (count > 0)
+        light_delete_light(moving[--count]);
+    while (n > 0)
+        light_delete_light(ids[--n]);
+    rt_done();
+}
+
 static void rt_save_server(void)
 {
     const PlayerNumber h = rt_human();
@@ -1319,6 +1563,43 @@ static void rt_keepers_server(void)
 }
 
 /******************************************************************************/
+/* The opening zoom disables input. Send key events after it on the playing machine. Check the height submitted for drawing,
+ * including intermediate frames in both directions, while the world keeps running. */
+static void rt_shade_client(void)
+{
+    const GameTurn turn = game.play_gameturn;
+    const int height = world_info_shade_height();
+    static int first, full;
+    static TbBool rising, falling;
+    if (turn == 100)
+    {
+        rt_check("hidden", height == 0, "initial height %d", height);
+        keyboardControl(KActn_KEYDOWN, KC_F3, KMod_NONE, 0);
+    }
+    if (turn == 101 || turn == 146)
+        keyboardControl(KActn_KEYUP, KC_F3, KMod_NONE, 0);
+    if (turn > 100 && turn < 145 && height > 0)
+    {
+        if (first == 0)
+            first = height;
+        rising |= height > first;
+    }
+    if (turn == 145)
+    {
+        full = height;
+        rt_check("slides_down", rising && full > first && full < MyScreenHeight,
+            "height %d to %d in %d pixels", first, full, MyScreenHeight);
+        keyboardControl(KActn_KEYDOWN, KC_F3, KMod_NONE, 0);
+    }
+    if (turn > 145 && height > 0 && height < full)
+        falling = true;
+    if (turn >= 165)
+    {
+        rt_check("slides_up", falling && height == 0, "height %d to %d, intermediate %d", full, height, (int)falling);
+        rt_done();
+    }
+}
+
 /* assist: the Game Menu's Computer Assist row in a single-player world can be clicked (never greyed by Online), and
    each kind's tooltip names it without "Assistant" (the user, 2026-12-09) and says what it does */
 
@@ -5890,6 +6171,203 @@ static struct Thing *rt_res_body(PlayerNumber h, const char *kind)
     return best;
 }
 
+/* A successful roll with a full army must keep its device and survive the quit autosave.
+ * Use actual room jobs and advance only the break clock, leaving custody and ownership to the game. */
+static void rt_conversion_save(void)
+{
+    const PlayerNumber h = rt_human();
+    const GameTurn t = game.play_gameturn;
+    if (h < 0 || t < 100)
+        return;
+    struct Dungeon *d = get_players_num_dungeon(h);
+    if (t == 100)
+    {
+        struct Room *west = rt_room_beside_heart(h, "TORTURE", -1);
+        struct Room *east = rt_room_beside_heart(h, "TORTURE", 1);
+        if (!room_exists(west) || !room_exists(east) || d->max_creatures_attracted != 10)
+        {
+            rt_check("devices", false, "missing chamber or wrong initial limit");
+            rt_done();
+            return;
+        }
+        game.conf.rules[h].rooms.torture_death_chance = 0;
+        for (int i = 0; i < 10 && d->num_active_creatrs < 10; i++)
+            rt_make_one(h, "ORC", 1, 0, i % 3);
+        for (int i = 0; i < 2; i++)
+        {
+            struct Room *r = i ? east : west;
+            struct Thing *c = rt_make_hero(h, i ? "ARCHER" : "KNIGHT", 1);
+            if (thing_is_invalid(c))
+                continue;
+            struct Coord3d pos = c->mappos;
+            pos.x.val = subtile_coord_center(r->central_stl_x);
+            pos.y.val = subtile_coord_center(r->central_stl_y);
+            pos.z.val = get_thing_height_at(c, &pos);
+            move_thing_in_map(c, &pos);
+            initialise_thing_state(c, CrSt_AtTortureRoom);
+        }
+        return;
+    }
+    static GameTurn ready;
+    static HitPoints hp[2];
+    struct Thing *a = rt_find_creature(PLAYER_GOOD, "KNIGHT", 1);
+    struct Thing *b = rt_find_creature(PLAYER_GOOD, "ARCHER", 1);
+    if (!ready && t < 400 && (a == NULL || b == NULL || a->active_state != CrSt_Torturing ||
+        b->active_state != CrSt_Torturing || !creature_control_get_from_thing(a)->tortured.assigned_torturer ||
+        !creature_control_get_from_thing(b)->tortured.assigned_torturer))
+        return;
+    if (!a || !b || !creature_is_being_tortured(a) || !creature_is_being_tortured(b))
+    {
+        rt_check("waits", false, "lost a captive at turn %lu, army %d/10", (unsigned long)t, (int)d->num_active_creatrs);
+        rt_done();
+        return;
+    }
+    struct CreatureControl *ac = creature_control_get_from_thing(a);
+    struct CreatureControl *bc = creature_control_get_from_thing(b);
+    if (!ready)
+    {
+        ready = t;
+        rt_check("devices", ac->tortured.assigned_torturer && bc->tortured.assigned_torturer &&
+            ac->tortured.assigned_torturer != bc->tortured.assigned_torturer && d->num_active_creatrs == 10,
+            "devices %d and %d, army %d/10", (int)ac->tortured.assigned_torturer,
+            (int)bc->tortured.assigned_torturer, (int)d->num_active_creatrs);
+        ac->tortured.accumulated_torture_points = 30000 * TORTURE_ACCUM_FAC * ROOM_EFFICIENCY_MAX;
+        process_torture_function(a);
+        hp[0] = a->health;
+        hp[1] = b->health;
+        bc->tortured.accumulated_torture_points = 30000 * TORTURE_ACCUM_FAC * ROOM_EFFICIENCY_MAX;
+        game.conf.rules[h].health.turns_per_torture_health_loss = 2;
+        const TbBool sk = world_risen_counts(h, WRis_Skeleton, 1, get_id(creature_desc, "SKELETON"));
+        const TbBool gh = world_risen_counts(h, WRis_Ghost, 1, get_id(creature_desc, "GHOST"));
+        const TbBool va = world_risen_counts(h, WRis_Vampire, 1, get_id(creature_desc, "VAMPIRE"));
+        rt_check("risen_full", !sk && !gh && !va, "Skeleton %d Ghost %d Vampire %d", sk, gh, va);
+        return;
+    }
+    if (t >= ready + 150)
+    {
+        const struct Thing *device = thing_get(ac->tortured.assigned_torturer);
+        rt_check("waits", thing_exists(device) && device->torturer.belongs_to == a->index &&
+            a->health == hp[0] && b->health == hp[1] && d->num_active_creatrs == 10 &&
+            d->lvstats.creatures_converted == 0, "Knight %ld/%ld Archer %ld/%ld, army %d/10",
+            (long)a->health, (long)hp[0], (long)b->health, (long)hp[1], (int)d->num_active_creatrs);
+        rt_done();
+    }
+}
+
+static void rt_conversion_load(void)
+{
+    if (!rt_loaded && game.play_gameturn < 600)
+        return;
+    const PlayerNumber h = PLAYER0;
+    struct Dungeon *d = get_players_num_dungeon(h);
+    struct Thing *a = rt_find_creature(PLAYER_GOOD, "KNIGHT", 1);
+    struct Thing *b = rt_find_creature(PLAYER_GOOD, "ARCHER", 1);
+    struct Thing *orc = rt_find_creature(h, "ORC", 1);
+    if (!rt_loaded || !a || !b || !orc)
+    {
+        rt_check("loaded", false, "missing save or captives");
+        rt_done();
+        return;
+    }
+    rt_check("loaded", creature_is_being_tortured(a) && creature_is_being_tortured(b) &&
+        d->num_active_creatrs == 10, "two captives after load, army %d/10", (int)d->num_active_creatrs);
+    if (!dungeon_has_room_of_role(d, RoRoF_CrPoolSpawn))
+    {
+        MapSlabCoord x, y;
+        if (rt_heart_slab(h, &x, &y))
+            place_room(h, get_id(room_desc, "ENTRANCE"), slab_subtile_center(x), slab_subtile_center(y + 4));
+    }
+    /* An old over-cap army loses no units. Even back at exactly the cap it must wait. */
+    struct Thing *extra = rt_make_one(h, "ORC", 1, 1, 0);
+    if (!thing_is_invalid(extra))
+    {
+        process_torture_function(a);
+        rt_check("over_cap", d->num_active_creatrs == 11 && a->owner == PLAYER_GOOD,
+            "army %d/10", (int)d->num_active_creatrs);
+        delete_thing_structure(extra, 0);
+    }
+    process_torture_function(a);
+    delete_thing_structure(orc, 0);
+    rt_check("portal_ready", dungeon_has_room_of_role(d, RoRoF_CrPoolSpawn), "a Portal exists before the free place is tested");
+    /* A second victim may be processed first. A new break would fail, so the original roll must be kept. */
+    game.conf.rules[h].rooms.torture_death_chance = 100;
+    process_torture_function(b);
+    rt_check("reserved", d->num_active_creatrs == 9 && !generation_available_to_dungeon(d) &&
+        !world_risen_counts(h, WRis_Ghost, 1, get_id(creature_desc, "GHOST")) && b->owner == PLAYER_GOOD,
+        "army %d/10 before the waiting Knight's turn", (int)d->num_active_creatrs);
+    process_torture_function(a);
+    rt_check("joins", a->owner == h && !creature_is_kept_in_custody(a) && d->num_active_creatrs == 10 &&
+        d->lvstats.creatures_converted == 1, "Knight owner %d, army %d/10", (int)a->owner, (int)d->num_active_creatrs);
+    game.conf.rules[h].rooms.torture_death_chance = 0;
+    d->max_creatures_attracted = world_rules_creature_cap_with(2);
+    process_torture_function(b);
+    rt_check("resumes", b->owner == h && d->num_active_creatrs == 11 && d->lvstats.creatures_converted == 2 &&
+        generation_available_to_dungeon(d) && world_risen_counts(h, WRis_Ghost, 1, get_id(creature_desc, "GHOST")),
+        "Archer owner %d, army %d/12", (int)b->owner, (int)d->num_active_creatrs);
+    struct Coord3d pos = a->mappos;
+    struct Thing *box = create_object(&pos, ObjMdl_SpecboxStealHero, h, -1);
+    if (thing_exists(box))
+    {
+        box->custom_box.box_kind = 2;
+        activate_dungeon_special(box, get_player(h));
+        if (thing_exists(box))
+            activate_dungeon_special(box, get_player(h));
+    }
+    rt_check("hero_box", d->num_active_creatrs == 12 && thing_exists(box) && world_progress_box_power(box) == 2,
+        "one free place, army %d/12, %d uses left", (int)d->num_active_creatrs,
+        thing_exists(box) ? world_progress_box_power(box) : 0);
+    rt_done();
+}
+
+/* A computer keeper has its own limit and its own reservation. Use the nearest awake
+ * keeper, with the test victim already at its device before advancing the break clock. */
+static void rt_conversion_ai(void)
+{
+    if (game.play_gameturn < 200)
+        return;
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    {
+        struct WorldKeeperInfo info;
+        if (!world_keeper_of_player(p, &info) || !info.set_up || !thing_exists(find_players_dungeon_heart(p)))
+            continue;
+        struct Room *room = find_room_of_role_with_spare_capacity(p, RoRoF_Torture, 1);
+        if (!room_exists(room))
+            room = rt_room_beside_heart(p, "TORTURE", -1);
+        if (!room_exists(room) || !room_role_matches(room->kind, RoRoF_Torture))
+            break;
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(room->central_stl_x);
+        pos.y.val = subtile_coord_center(room->central_stl_y);
+        pos.z.val = get_floor_height_at(&pos);
+        struct Thing *c = create_creature(&pos, get_id(creature_desc, "ARCHER"), PLAYER_GOOD);
+        if (!thing_exists(c) || !at_torture_room(c))
+            break;
+        struct Dungeon *d = get_players_num_dungeon(p);
+        const int count = d->num_active_creatrs;
+        d->max_creatures_attracted = count;
+        game.conf.rules[p].rooms.torture_death_chance = 0;
+        torturing(c);
+        struct CreatureControl *cc = creature_control_get_from_thing(c);
+        cc->tortured.accumulated_torture_points = 30000 * TORTURE_ACCUM_FAC * ROOM_EFFICIENCY_MAX;
+        process_torture_function(c);
+        rt_check("ai_full", c->owner == PLAYER_GOOD && creature_is_being_tortured(c) &&
+            cc->tortured.assigned_torturer != 0 && d->num_active_creatrs == count,
+            "keeper %d army %d/%d", (int)p, (int)d->num_active_creatrs, count);
+        d->max_creatures_attracted++;
+        game.conf.rules[p].rooms.torture_death_chance = 100;
+        process_torture_function(c);
+        rt_check("ai_joins", c->owner == p && d->num_active_creatrs == count + 1,
+            "keeper %d army %d/%d after a place opens", (int)p, (int)d->num_active_creatrs, count + 1);
+        rt_done();
+        return;
+    }
+    if (game.play_gameturn > 600)
+    {
+        rt_check("ai_full", false, "no computer keeper with a working Torture Chamber");
+        rt_done();
+    }
+}
+
 static void rt_torture_server(void)
 {
     const PlayerNumber h = rt_human();
@@ -7485,6 +7963,35 @@ static void rt_objectives_server(void)
     if (turn<=124 && turn%16==2)
         for (int f=0; f<2; ++f)
             if (n[f]) world_load_chunks_round_world(x[f]+n[f]/2,y[f]+n[f]/2,1+n[f]/32);
+    /* The site's invasion check is on turn 107. Give it an actual
+       intruder on that tick even when the new corridor is full of traps. */
+    if (turn==106)
+    {
+        for (int f=0; f<2; f++)
+        {
+            MapSlabCoord sx,sy;
+            if (!world_engine_slab(gx[f],gy[f],&sx,&sy)) continue;
+            struct Coord3d pos;
+            pos.x.val=subtile_coord_center(slab_subtile_center(sx));
+            pos.y.val=subtile_coord_center(slab_subtile_center(sy));
+            pos.z.val=0;
+            create_creature(&pos,get_id(creature_desc,"TROLL"),h);
+        }
+    }
+    /* Test a fresh reinforcement on the premises. The liberated prisoners
+       can wipe out the initial patrol before the blessing is cast. */
+    if (turn==920)
+    {
+        MapSlabCoord sx,sy;
+        if (world_engine_slab(gx[0],gy[0],&sx,&sy))
+        {
+            struct Coord3d pos;
+            pos.x.val=subtile_coord_center(slab_subtile_center(sx));
+            pos.y.val=subtile_coord_center(slab_subtile_center(sy));
+            pos.z.val=get_floor_height_at(&pos);
+            create_creature(&pos,get_id(creature_desc,"ARCHER"),PLAYER_GOOD);
+        }
+    }
     if (turn!=100 && turn!=124 && turn!=150 && turn!=180 && turn!=220 && turn!=920 &&
         turn!=944 && turn!=970 && turn!=1100) return;
     int fell=0,doors=0,hearts=0,swords=0,art=0,cages=0,racks=0,bells=0,standards=0,fountains=0;
@@ -7569,16 +8076,6 @@ static void rt_objectives_server(void)
         rt_check("art",art==swords && art>0,"%d swords with custom art",art);
         rt_check("sealed",doors>=2,"%d golden doors resisted damage",doors);
         rt_check("cube",cube<=0 || cubes==2,"trap kind %d hidden ambushes %d",cube,cubes);
-        for (int f=0; f<2; f++)
-        {
-            MapSlabCoord sx,sy;
-            if (!world_engine_slab(gx[f],gy[f],&sx,&sy)) continue;
-            struct Coord3d pos;
-            pos.x.val=subtile_coord_center(slab_subtile_center(sx));
-            pos.y.val=subtile_coord_center(slab_subtile_center(sy));
-            pos.z.val=0;
-            create_creature(&pos,get_id(creature_desc,"TROLL"),h);
-        }
     }
     if (turn==124)
     {
@@ -7935,7 +8432,7 @@ static void rt_undead_server(void)
 static void rt_stronghold_server(void)
 {
     static int64_t x[2], y[2], gx[2], gy[2], ex[2], ey[2];
-    static int n[2], tier[2], first, previous;
+    static int n[2], tier[2], first, previous, reserves;
     static ThingIndex sentry;
     const GameTurn t=game.play_gameturn;
     const PlayerNumber h=rt_human();
@@ -7950,10 +8447,13 @@ static void rt_stronghold_server(void)
                 "family %d site (%ld,%ld) size %d tier %d", f,(long)x[f],(long)y[f],n[f],tier[f]);
         }
     }
-    if (t%16==2)
+    /* The chunk manager can freeze a courtyard between refreshes. Count
+       both complete sites on each observation turn, including after reload. */
+    const TbBool observe=t==100 || t==140 || t==440 || t==500 || t==540 || t==556 || t==580;
+    if (t%16==2 || observe)
         for (int f=0; f<2; f++)
             if (n[f]) world_load_chunks_round_world(x[f]+n[f]/2,y[f]+n[f]/2,1+n[f]/32);
-    if (t!=100 && t!=140 && t!=440 && t!=500 && t!=540 && t!=556 && t!=580) return;
+    if (!observe) return;
     int seen=0, power=0, doors=0, reports=0, patrols[2]={0};
     for (int f=0; f<2; f++)
     {
@@ -7964,6 +8464,18 @@ static void rt_stronghold_server(void)
         if (world_engine_slab(gx[f],gy[f],&sx,&sy) && world_stronghold_tooltip(sx,sy,info,sizeof(info))
             && strstr(info,f?"Fortress":"Outpost") && strstr(info,"in reserve")) reports++;
     }
+    int waiting=0, duplicates=0;
+    GameTurn bell=0;
+    for (int i=0; i<game.sh_reports; ++i)
+    {
+        const struct ShIntel *v=&game.sh_intel[i];
+        if (v->x==x[1]+n[1]/2 && v->y==y[1]+n[1]/2)
+        {
+            waiting=v->waiting;
+            bell=v->bell_turn;
+        }
+    }
+    uint64_t deployed[2]={0};
     const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
     long guard=0;
     for (ThingIndex i=list->index; i && ++guard<=THINGS_COUNT;)
@@ -7982,6 +8494,13 @@ static void rt_stronghold_server(void)
                     MapSlabCoord ax=subtile_slab(th->mappos.x.stl.num), ay=subtile_slab(th->mappos.y.stl.num);
                     reveal_map_area(h,slab_subtile(ax-1,0),slab_subtile(ax+1,2),slab_subtile(ay-1,0),slab_subtile(ay+1,2));
                 }
+                const int slot=creature_control_get_from_thing(th)->party.original_objective-SH_MARK;
+                if (slot>=0 && slot<SH_SLOTS)
+                {
+                    const uint64_t bit=UINT64_C(1)<<slot;
+                    if (deployed[f]&bit) duplicates++;
+                    deployed[f]|=bit;
+                }
                 patrols[f]++;
                 seen++;
                 power+=creature_control_get_from_thing(th)->exp_level+1;
@@ -7990,6 +8509,60 @@ static void rt_stronghold_server(void)
     }
     if (t==100)
     {
+        if (world_gen_version()>=WG_BLEND_VERSION)
+        {
+            /* Look outwards from each actual door. Count the claimed
+               courtyard down its centre, then across its guard bays. */
+            for (int f=0; f<2; ++f)
+            {
+                const int64_t ax=ex[f]-x[f]-n[f]/2, ay=ey[f]-y[f]-n[f]/2;
+                const int dx=(ax>0)-(ax<0), dy=(ay>0)-(ay<0);
+                int depth=0,width=0;
+                for (int line=0; line<2; ++line)
+                    for (int i=1; i<=10; ++i)
+                    {
+                        const int j=line ? 2 : i, k=line ? i : 0;
+                        MapSlabCoord sx,sy;
+                        if (!world_engine_slab(ex[f]+dx*j-dy*k,ey[f]+dy*j+dx*k,&sx,&sy)) break;
+                        const struct SlabMap *slb=get_slabmap_block(sx,sy);
+                        if (slb->kind!=SlbT_CLAIMED || slabmap_owner(slb)!=PLAYER_GOOD) break;
+                        if (line) width++; else depth++;
+                    }
+                rt_check(f?"fort_yard":"post_yard",width>=2 && width<=3 && depth==width+1,
+                    "guard bay width %d, depth with throat %d",width*2+1,depth);
+            }
+        }
+        int temples=0, knights=0, suits=0, off_axis=0, seals=0;
+        const long statue=get_id(object_desc,"STATUE4"), armour=get_id(object_desc,"STATUE3");
+        for (int f=0; f<2; ++f)
+            for (int j=0; j<n[f]; ++j)
+                for (int k=0; k<n[f]; ++k)
+                {
+                    MapSlabCoord sx,sy;
+                    if (!world_engine_slab(x[f]+k,y[f]+j,&sx,&sy)) continue;
+                    const struct SlabMap *slb=get_slabmap_block(sx,sy);
+                    if (slabmap_owner(slb)!=PLAYER_GOOD) continue;
+                    if (slb->kind==SlbT_TEMPLE) temples++;
+                    struct Thing *door=get_door_for_position(slab_subtile_center(sx),slab_subtile_center(sy));
+                    if (thing_exists(door) && (door->flags & TAF_ShSealed))
+                    {
+                        ++seals;
+                        off_axis+=j!=n[f]/2 && k!=n[f]/2;
+                    }
+                    if (slb->kind==SlbT_CLAIMED && thing_exists(get_object_at_subtile_of_model_and_owned_by(
+                        slab_subtile_center(sx),slab_subtile_center(sy),f ? statue : armour,PLAYER_NEUTRAL)))
+                    {
+                        if (f) knights++;
+                        else suits++;
+                    }
+                }
+        if (world_gen_version()>=WG_BLEND_VERSION)
+            rt_check("wards",seals==2 && (world_seed()!=7 || off_axis>0),
+                "%d protected doors, %d away from both central axes",seals,off_axis);
+        /* Seed 7 has a Fortress hall. Seed 11 has halls in both sites. */
+        const uint64_t seed=world_seed();
+        rt_check("halls",temples==0 && ((seed!=7 && seed!=11) || knights>=2) && (seed!=11 || suits>=2),
+            "%d Temple slabs, %d knight statues, %d suits of armour",temples,knights,suits);
         rt_check("fog",reports==0,"%d sites reported before revealing the patrols",reports);
         rt_check("doors",doors==2,"%d hero entrance doors",doors);
         rt_check("patrols",patrols[0]>0 && patrols[1]>0,"outpost %d fortress %d",patrols[0],patrols[1]);
@@ -8037,12 +8610,17 @@ static void rt_stronghold_server(void)
     }
     if (t==556)
     {
-        rt_check("reserve",seen>previous,"breach %d -> %d",previous,seen);
+        rt_check("reserve",seen>previous && !duplicates,"breach %d -> %d, %d waiting",previous,seen,waiting);
+        reserves=waiting;
         previous=seen;
     }
     if (t==580)
     {
-        rt_check("once",seen<=previous,"after breach %d -> %d",previous,seen);
+        /* A runner can ring after the first portal responds. Only the
+           remaining reserves can join, and each roster slot appears once. */
+        const int called=bell>556 && bell<=t ? reserves-waiting : 0;
+        rt_check("once",seen<=previous+called && !duplicates,
+            "after breach %d -> %d, bell %ld, %d called, %d duplicate slots",previous,seen,(long)bell,called,duplicates);
         rt_done();
     }
 }
@@ -8320,9 +8898,11 @@ static void rt_blood_server(void)
 }
 
 #include "world_biome_rules.inc"
+#include "world_vault_rules.inc"
 
 static const struct RtScenario rt_scenarios[] = {
     {"ambush",rt_ambush_server,NULL,NULL},
+    {"vault",rt_vault_server,NULL,NULL},
     {"castle",rt_castle_server,NULL,NULL},
     {"rescue",rt_rescue_server,NULL,NULL},
     {"objectives",rt_objectives_server,NULL,NULL},
@@ -8330,8 +8910,10 @@ static const struct RtScenario rt_scenarios[] = {
     {"blood", rt_blood_server, NULL, NULL},
     {"undead", rt_undead_server, rt_undead_client, NULL},
     {"gloamspire", rt_undead_server, rt_undead_client, NULL},
+    {"raidmarch", rt_raidmarch_server, NULL, NULL},
     {"raids", rt_raids_server, rt_raids_client, NULL},
     {"assistimp", rt_assistimp_server, NULL, NULL},
+    {"handrange", rt_handrange_server, NULL, NULL},
     {"migrate", rt_migrate_server, NULL, NULL},
     {"migratenl", rt_migrate_server, NULL, NULL},
     {"siege", rt_siege_server, rt_siege_client, NULL},
@@ -8345,11 +8927,13 @@ static const struct RtScenario rt_scenarios[] = {
     {"levels", rt_levels_server, NULL, NULL},
     {"names", rt_names_server, rt_names_client, NULL},
     {"save", rt_save_server, NULL, NULL},
+    {"lights", rt_lights_server, NULL, NULL},
     {"load", rt_load_server, rt_load_client, NULL},
     {"seedA", rt_seeds_server, NULL, NULL},
     {"seedB", rt_seeds_server, NULL, NULL},
     {"bosses", rt_boss_server, NULL, NULL},
     {"keepers", rt_keepers_server, NULL, NULL},
+    {"shade", NULL, rt_shade_client, NULL},
     {"assist", NULL, rt_assist_client, NULL},
     {"owner", NULL, NULL, NULL}, /* (pause and speed: KFX_BUILTIN_TEST's own lines, read by the runner) */
     {"gamerules", rt_gamerules_server, NULL, NULL},
@@ -8372,6 +8956,9 @@ static const struct RtScenario rt_scenarios[] = {
     {"subhunt", rt_subhunt_server, NULL, NULL},
     {"keepsakes", rt_keepsakes_server, NULL, NULL},
     {"attune", rt_attune_server, NULL, NULL},
+    {"conversionA", rt_conversion_save, NULL, NULL},
+    {"conversionB", rt_conversion_load, rt_load_client, NULL},
+    {"conversionAI", rt_conversion_ai, NULL, NULL},
     {"torture", rt_torture_server, NULL, NULL},
     {"resurrect", rt_resurrect_server, NULL, NULL},
     {"bossraise", rt_bossraise_server, NULL, NULL},

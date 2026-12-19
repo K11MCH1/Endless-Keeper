@@ -482,7 +482,8 @@ bool WindowSystemSDL::CreateWindow(const char* title, int x, int y, int w, int h
     if (flags & (KFX_WF_FULLSCREEN_EXCLUSIVE | KFX_WF_FULLSCREEN_DESKTOP))
         sdl3_flags |= SDL_WINDOW_FULLSCREEN;
     if (flags & KFX_WF_BORDERLESS) sdl3_flags |= SDL_WINDOW_BORDERLESS;
-    if (flags & KFX_WF_HIDDEN)     sdl3_flags |= SDL_WINDOW_HIDDEN;
+    if ((flags & KFX_WF_HIDDEN) || SDL_getenv("KFX_TEST_HIDDEN") != nullptr)
+        sdl3_flags |= SDL_WINDOW_HIDDEN;
     if (world_attract_active())    sdl3_flags |= SDL_WINDOW_HIDDEN; // the launcher's background: no window to see
 
     if (flags & KFX_WF_VULKAN)
@@ -531,7 +532,7 @@ void WindowSystemSDL::DestroyWindow()
 
 void WindowSystemSDL::ShowWindow()
 {
-    if (world_attract_active())
+    if (world_attract_active() || SDL_getenv("KFX_TEST_HIDDEN") != nullptr)
         return;
     if (m_window != nullptr)
         SDL_ShowWindow(m_window);

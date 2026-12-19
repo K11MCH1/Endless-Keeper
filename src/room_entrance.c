@@ -40,6 +40,7 @@
 #include "world_pools.h"
 #include "world_seasons.h"
 #include "world_stream.h"
+#include "world_torture.h"
 #include "world_pentagram_hooks.h"
 #include "world_undead.h"
 #include "post_inc.h"
@@ -57,6 +58,9 @@ extern "C" {
 /******************************************************************************/
 struct Thing *create_creature_at_entrance(struct Room * room, ThingModel crkind)
 {
+    /* Direct Portal arrivals (including rival reinforcements) bypass the generation timer. */
+    if (!world_can_recruit(room->owner))
+        return INVALID_THING;
     struct Coord3d pos;
     pos.x.val = subtile_coord_center(room->central_stl_x);
     pos.y.val = subtile_coord_center(room->central_stl_y);
@@ -127,6 +131,8 @@ TbBool generation_available_to_dungeon(const struct Dungeon * dungeon)
         return false;
     if (((game.conf.rules[game.armageddon_caster_idx].magic.armageddon_count_down + game.armageddon_cast_turn) > get_gameturn()) && (game.armageddon_cast_turn > 0)) //No new creatures during armageddon
         return false;
+    if (world_mode_active())
+        return world_can_recruit(dungeon->owner);
     return ((long)dungeon->num_active_creatrs < (long)dungeon->max_creatures_attracted);
 }
 

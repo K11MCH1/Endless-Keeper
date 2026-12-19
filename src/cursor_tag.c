@@ -117,6 +117,9 @@ void tag_cursor_blocks_thing_in_hand(NetUserId user, MapSubtlCoord stl_x, MapSub
 {
     SYNCDBG(7,"Starting");
     PlayerNumber plyr_idx = get_net_user_player_number(user);
+    /* The built-in server can update a preview without a local keeper. */
+    if (plyr_idx < 0 || plyr_idx >= PLAYERS_COUNT)
+        return;
     struct UserState* ustate = get_user_state(user);
     MapSlabCoord slb_x = subtile_slab(stl_x);
     MapSlabCoord slb_y = subtile_slab(stl_y);

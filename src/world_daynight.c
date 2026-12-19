@@ -33,6 +33,7 @@
 #include "world_attract.h"
 #include "world_daynight_art.h"
 #include "world_stream.h"
+#include "world_genahead.h"
 #include "world_circles.h"
 #include "world_game_rules.h"
 #include "world_threat.h"
@@ -96,6 +97,7 @@
 #include "vidfade.h"
 #include "world_wallbreak.h"
 #include "ui_safe_area.h"
+#include "world_touch.h"
 #include "world_side_panel.h"
 #include "world_pentagram.h"
 #include "world_caretaker.h"
@@ -380,9 +382,8 @@ static void dn_make_frame(int k)
  *  stand centred (a server's world reaches four figures in two weeks) moves left, off the screen's edge, instead.
  *  (x, y): the dial's left end and its lower edge. Returns how far below y the next thing can begin: the letters and
  *  the room the 'y' hangs into. */
-static int dn_draw_day(int x, int y, int size)
+static int dn_draw_day(int x, int y, int size, int upp)
 {
-    const int upp = units_per_pixel;
     /* test hook: KFX_WORLD_DAYLABEL=12345 shows that number */
     static long shown = -2;
     if (shown == -2)
@@ -474,7 +475,7 @@ void world_daynight_draw(void)
         world_boss_draw(0, world_side_dial_draw(&dn_frame_spr[k], k), 0);
         return;
     }
-    const int upp = units_per_pixel;
+    const int upp = world_touch_dial_units(units_per_pixel);
     const int size = DAYNIGHT_RIM * upp / 16;
     const int margin = 6 * upp / 16;
     const int x = ui_safe_right_edge() - size - margin; /* (inside the safe area: rounded corners, cutouts) */
@@ -483,7 +484,7 @@ void world_daynight_draw(void)
     UIRenderer_SubmitPanelSpriteRaw(x + off, y + off, upp, &dn_frame_spr[k], 0);
     UIRenderer_SubmitPanelSpriteRaw(x, y, upp, &dn_rim_spr, 0);
     world_seasons_draw_ring(x, y, size); /* the year round the dial */
-    const int day_h = dn_draw_day(x, y + size, size);
+    const int day_h = dn_draw_day(x, y + size, size, upp);
     /* the World Boss timer, under the day's number: three units clear of it, as a button under a line is */
     world_boss_draw(x, y + size + day_h + 3 * upp / 16, size);
 }
@@ -589,6 +590,7 @@ static const char *const dn_biome_heroes[WgB_COUNT][2] = {
                                              2026-11-22; they came from 36 seconds, the first twentieth of the day) */
 /* A raider whose party's leader died: it goes home at once (the mark is saved and streamed with the creature) */
 #define DN_FLEEING_MARK CHeroTsk_DefendParty
+#define DN_HOME_RETRY 64             /* four invasion checks for a temporarily blocked return path */
 #define DN_HOME_DIST 2               /* slabs from a landing spot a raider going home leaves at */
 #define DN_RETREAT_TURNS (2 * 60 * 20) /* after this long going home, the raiders left leave wherever they are */
 
@@ -1188,14 +1190,33 @@ static TbBool dn_raider_go_home(struct Thing *thing, struct DnInvasion *inv, TbB
     pos.z.val = 0;
     if (!creature_can_navigate_to(thing, &pos, NavRtF_Default))
     {
-        /* no way back to its landing (its tunnel fell in behind it, or the way was dug or walled shut): it leaves where it
-           is now instead of standing in a dead end until the time is up (the user, 2026-11-28: heroes stuck in dead ends
-           outside the walls) */
-        if (in_update)
-            return true; /* it leaves on the invasions' turn, not inside its own update */
-        SYNCLOG("World: a raiding %s leaves where it is (no way back to its landing)", thing_model_name(thing));
-        dn_raider_leaves(thing);
-        return true;
+        /* A dead leader can turn a whole group round on the same tick.
+           Give the chunk manager time to restore the landings and paths.
+           Only the invasion turn may send a stranded party up the ceiling. */
+        if (in_update || (GameTurnDelta)(game.play_gameturn - since) < DN_HOME_RETRY)
+            return true;
+        /* The nearest landing can be across a wall. Try the other parties'
+           landings once before giving up on a route home. */
+        TbBool alternate = false;
+        for (int s = 0; s < inv->nspots; ++s)
+        {
+            MapSlabCoord sx, sy;
+            if (!world_engine_slab(inv->spot_x[s], inv->spot_y[s], &sx, &sy) || (sx == bx && sy == by))
+                continue;
+            pos.x.val = subtile_coord_center(slab_subtile_center(sx));
+            pos.y.val = subtile_coord_center(slab_subtile_center(sy));
+            if (creature_can_navigate_to(thing, &pos, NavRtF_Default))
+            {
+                alternate = true;
+                break;
+            }
+        }
+        if (!alternate)
+        {
+            SYNCLOG("World: a raiding %s leaves where it is (no way back to any landing)", thing_model_name(thing));
+            dn_raider_leaves(thing);
+            return true;
+        }
     }
     cleanup_current_thing_state(thing);
     if (setup_person_move_to_coord(thing, &pos, NavRtF_Default))
@@ -4464,6 +4485,10 @@ void world_daynight_turn(void)
     {
         for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
         {
+            /* Immutable worker previews persist across turns. Spread repeated
+             * requests over eight passes. The synchronous budget stays intact. */
+            if (wga_enabled() && ((game.play_gameturn / 4) % 8 != p % 8))
+                continue;
             struct Thing *heartng = dn_raid_target(p) ? find_players_dungeon_heart(p) : INVALID_THING;
             if (!thing_exists(heartng))
                 continue;

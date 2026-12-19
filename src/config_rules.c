@@ -19,6 +19,9 @@
 #include "kfx_memory.h"
 #include "pre_inc.h"
 #include "config_rules.h"
+#include <stddef.h>
+#include <string.h>
+#include <stdlib.h>
 #include "globals.h"
 
 #include "bflib_basics.h"
@@ -731,8 +734,25 @@ static TbBool load_rules_config_file(const char *fname, unsigned short flags)
 
     if (result)
     {
-        for (int i = 0; i < PLAYERS_MAX; i++) /* every slot: players 10-15 may be turned on */
+        /* These seven sections use the same file values for every player.
+         * File loads never run the during-level script callbacks. Only
+         * share the result when the input fields match, including overlays.
+         * Sacrifices and research have their own parsing below. */
+        const size_t common = offsetof(struct RulesConfig, sacrifices);
+        const TbBool check = getenv("KFX_PERF_CHECK") != NULL;
+        TbBool shared = true;
+        for (int i = 1; i < PLAYERS_MAX; ++i) {
+            if (memcmp(&game.conf.rules[0], &game.conf.rules[i], common)) {
+                shared = false;
+                break;
+            }
+        }
+        for (int i = 0; i < PLAYERS_MAX; i++)
         {
+            if (i && shared && !check) {
+                memcpy(&game.conf.rules[i], &game.conf.rules[0], common);
+                continue;
+            }
           parse_named_field_block(buf, len, fname, flags,"game",     rules_game_named_fields,      &rules_named_fields_set, i);
           parse_named_field_block(buf, len, fname, flags,"creatures",rules_creatures_named_fields, &rules_named_fields_set, i);
           parse_named_field_block(buf, len, fname, flags,"rooms",    rules_rooms_named_fields,     &rules_named_fields_set, i);
@@ -740,8 +760,10 @@ static TbBool load_rules_config_file(const char *fname, unsigned short flags)
           parse_named_field_block(buf, len, fname, flags,"computer", rules_computer_named_fields,  &rules_named_fields_set, i);
           parse_named_field_block(buf, len, fname, flags,"workers",  rules_workers_named_fields,   &rules_named_fields_set, i);
           parse_named_field_block(buf, len, fname, flags,"health",   rules_health_named_fields,    &rules_named_fields_set, i);
+          if (i && shared && check && memcmp(&game.conf.rules[0], &game.conf.rules[i], common))
+              ERRORLOG("Config player rules DIFFERENT for %d", i);
         }
-
+        if (check && shared) SYNCLOG("Config rule slots checked %d", PLAYERS_MAX);
 
         parse_rules_research_blocks(buf, len, fname, flags);
         parse_rules_sacrifices_blocks(buf, len, fname, flags);

@@ -385,8 +385,12 @@ TbBool startup_saved_packet_game(void)
     /* an endless world plays the seed the replay was recorded with (a New Run's random seed) */
     replay.head.world_seed[sizeof(replay.head.world_seed) - 1] = '\0';
     world_set_next_seed((replay.head.world_seed[0] != '\0') ? replay.head.world_seed : NULL);
-    world_set_next_gen_version(flag_is_set(replay.head.flags, PSHF_WorldGen9) ? (flag_is_set(replay.head.flags, PSHF_WorldGen8) ? (flag_is_set(replay.head.flags, PSHF_WorldGen7) ? 11 : 10) : 9) :
-        flag_is_set(replay.head.flags, PSHF_WorldGen8) ? (flag_is_set(replay.head.flags, PSHF_WorldGen7) ? 12 : 8) : flag_is_set(replay.head.flags, PSHF_WorldGen7) ? 7 : 6);
+    /* Older replay schemas default the new byte to zero. Preserve the
+     * eight original combinations of the packed Gen7, Gen8 and Gen9 bits. */
+    static const uint8_t legacy_generators[8] = {6, 7, 8, 12, 9, 13, 10, 11};
+    unsigned legacy = (replay.head.flags & (PSHF_WorldGen7 | PSHF_WorldGen8 | PSHF_WorldGen9)) >> 3;
+    world_set_next_gen_version(replay.head.world_generator_version ? replay.head.world_generator_version :
+        legacy_generators[legacy]);
     RendererSetDrawColour(colours[15][15][15]);
     replay.pckt_gameturn = 0;
 #if (BFDEBUG_LEVEL > 0)

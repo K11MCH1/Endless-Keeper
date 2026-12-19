@@ -1634,10 +1634,11 @@ TbBool open_new_packet_file_for_save(void)
         set_flag(replay.head.flags, PSHF_Players16);
     if (world_mode_active() && ((world_gen_version() == 7) || (world_gen_version() >= 11)))
         set_flag(replay.head.flags, PSHF_WorldGen7);
-    if (world_mode_active() && ((world_gen_version() == 8) || (world_gen_version() >= 10)))
+    if (world_mode_active() && ((world_gen_version() == 8) || (world_gen_version() >= 10 && world_gen_version() <= 12)))
         set_flag(replay.head.flags, PSHF_WorldGen8);
     if (world_mode_active() && (world_gen_version() >= 9) && (world_gen_version() != 12))
         set_flag(replay.head.flags, PSHF_WorldGen9);
+    replay.head.world_generator_version = world_mode_active() ? (uint8_t)world_gen_version() : 0;
     replay.head.players_in_use = (game.players_extended > 1) ? (uint8_t)players_in_use() : 0;
     memset(replay.head.world_seed, 0, sizeof(replay.head.world_seed));
     if (world_mode_active())

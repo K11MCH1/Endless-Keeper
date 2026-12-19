@@ -32,6 +32,8 @@ void lag_watch_menu_frame(int64_t frame_ns, int64_t draw_ns, int64_t present_ns,
  *  committed 9000 of 20000 MB" (Windows; the 32-bit game also its address space left). Parts not readable are left
  *  out; empty when none is. */
 void lag_watch_memory_text(char *out, size_t len);
+/** Process working set and private commit (Linux VmData), in KiB. Unavailable values are -1. */
+void lag_watch_memory_stats(long long *resident, long long *allocated, long long *total, long long *available);
 /** Test switch KFX_MEM_MARKS=1: the process's memory and the stream's at a mark (Option B's measurement) */
 void lag_watch_memory_mark(const char *where);
 /** True when memory is nearly gone (the computer's, Windows' commit limit, or the 32-bit game's address space), with

@@ -48,7 +48,7 @@ enum PacketSaveHeadFlags {
     PSHF_WorldGen7  = 0x08, // endless world: made with world generator version 7 (without it and WorldGen8: version 6)
     PSHF_WorldGen8  = 0x10, // endless world: made with world generator version 8
     PSHF_WorldGen9  = 0x20, // endless world: made with world generator version 9 (with WorldGen8 as well: version 10;
-                            // the byte has no bit left)
+                            // Gen7 + Gen9 alone selects 13, Gen7 + Gen8 selects 12, all three select 11)
     PSHF_Players16  = 0x40, // endless world: players 10-15 were in use (game.players_extended)
     PSHF_ChunkedWorld = 0x80, // endless world: the level ran on the chunked world, not the sliding window
 };
@@ -76,6 +76,7 @@ struct PacketSaveHead {
     char user_names[MAX_NET_USERS][20];
     char world_seed[64]; // endless world: the seed text the level played (a New Run's random seed); empty otherwise
     uint8_t players_in_use; // endless world with more than 16 players: how many; 0 otherwise (PSHF_Players16: 16)
+    uint8_t world_generator_version; // zero in older files, where three flag bits select generators 6-13
 };
 
 #pragma pack()

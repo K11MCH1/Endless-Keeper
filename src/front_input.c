@@ -111,6 +111,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_social_screen.h"
 #include "world_reaper.h"
 #include "world_debug_menu.h"
+#include "world_info_shade.h"
 #include "world_boss_roles.h"
 #include "builtin_server.h"
 #include "world_rules.h"
@@ -736,7 +737,9 @@ static void get_snap_camera_inputs(const struct Camera *cam, struct Packet *pckt
 static TbBool wheel_reserved_by_menu(void)
 {
     return menu_is_active(GMnu_RESURRECT_CREATURE) || menu_is_active(GMnu_TRANSFER_CREATURE)
-        || menu_is_active(GMnu_LOAD) || menu_is_active(GMnu_SAVE);
+        || menu_is_active(GMnu_LOAD) || menu_is_active(GMnu_SAVE)
+        || world_keeper_panel_swipe_at(GetMouseX(), GetMouseY())
+        || world_keeper_panel_bar_at(GetMouseX(), GetMouseY());
 }
 
 static TbBool cursor_entered_panning_edge(void)
@@ -3375,6 +3378,11 @@ static short get_inputs(void)
     /* Endless worlds: the chat's letters still set lbKeyOn, so the two Endless keys below wait while a chat line is
        typed (audit 2026-12-16 UI-2: "ok" in the chat possessed the Champion, a "c" turned the possession camera) */
     const TbBool chat_typing = ((get_local_user_state()->init_flags & UsrIF_NewMPMessage) != 0);
+    if (world_mode_active() && !chat_typing && view_type != PVT_MapScreen && is_key_pressed(KC_F3, KMod_NONE))
+    {
+        clear_key_pressed(KC_F3);
+        world_info_shade_toggle();
+    }
     /* Endless Keeper: C goes round Possession's views - first person, behind, farther behind (the user, 2026-11-28);
        the camera only */
     if (!chat_typing && ((view_type == PVT_CreatureContrl) || (view_type == PVT_CreaturePasngr)) && is_key_pressed(KC_C, KMod_NONE))
@@ -3400,7 +3408,7 @@ static short get_inputs(void)
         if (!inp_handled)
             inp_handled = world_reaper_inputs(); /* endless worlds: the Reaper's icon and his placing */
         if (!inp_handled)
-            inp_handled = world_touch_slap_inputs();
+            inp_handled = world_touch_inputs();
         if (!inp_handled)
             inp_handled = world_level_window_inputs(); /* endless worlds: a click on the Library's spellbook */
         if (!inp_handled)
@@ -3547,6 +3555,7 @@ short get_gui_inputs(short gameplay_on)
       right_button_released = 0;
       return true;
   }
+  world_keeper_panel_wheel();
   world_side_panel_place(); /* endless, the modern side panel: its buttons where they are drawn */
   world_classic_panel_place(); /* endless, the classic panel: its buttons in the room down to the screen's foot */
   if (world_classic_panel_mouse_over())

@@ -19,6 +19,7 @@
 #include "pre_inc.h"
 #include "world_side_panel.h"
 #include "world_game_menu.h"
+#include "world_touch.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,6 +56,7 @@
 #include "sprites.h"
 #include "thing_doors.h"
 #include "ui_molten.h"
+#include "world_classic_panel.h"
 #include "world_fill.h"
 #include "world_progress.h"
 #include "world_stream.h"
@@ -88,6 +90,7 @@
 #include "creature_instances.h"
 #include "local_possession.h"
 #include "world_misdeeds.h"
+#include "world_inventory.h"
 #include "world_creature_window.h"
 #include "world_pentagram_hooks.h"
 #include "world_pentagram.h"
@@ -148,8 +151,12 @@ long anger_get_creature_highest_anger_type_and_byte_percentage(struct Thing *cre
 #define SP_CR_ROW_STEP 35.0f
 #define SP_Q_ROWS_MAX QUERY_TAB_ROWS_MAX /* the Information tab's rows of a keeper */
 #define SP_Q_ROLES (19 + 3 * (SP_Q_ROWS_MAX - 4))
+#define SP_Q_ROWS_MIN 3
 #define SP_Q_ROW_Y 414.0f
 #define SP_Q_ROW_STEP 32.0f
+#define SP_Q_BTN_GAP 6.0f
+#define SP_Q_BTN_H 24.0f
+#define SP_Q_BTN_FOOT (SP_Q_BTN_H + 4.0f)
 
 enum SpRole {
     SpR_None = 0, SpR_Options, SpR_ZoomIn, SpR_ZoomOut, SpR_Map, SpR_Assist, SpR_Gold, SpR_Strip, SpR_Next, SpR_TrapInfo,
@@ -158,7 +165,8 @@ enum SpRole {
     SpR_Ev0 = SpR_Cell0 + SP_CELLS_MAX, /* the event buttons, .. SpR_Ev0 + 12 (EV01 the lowest) */
     SpR_Q0 = SpR_Ev0 + 13,    /* the Information tab's buttons in their list's order, .. SpR_Q0 + SP_Q_ROLES - 1 (sp_q_role) */
     SpR_C0 = SpR_Q0 + SP_Q_ROLES, /* the Creatures tab's, .. SpR_C0 + SP_CR_ROLES - 1 */
-    SpR_P0 = SpR_C0 + SP_CR_ROLES,     /* a creature's pages (taken over; queried outside endless worlds), .. SpR_P0 + 12 */
+    SpR_Pick = SpR_C0 + SP_CR_ROLES, /* the pickup order button after the last creature row */
+    SpR_P0,     /* a creature's pages (taken over; queried outside endless worlds), .. SpR_P0 + 12 */
     SpR_Count = SpR_P0 + 13
 };
 
@@ -194,6 +202,7 @@ static int sp_cell_top;                     /* the grid's first row shown (its s
 static int sp_cell_all = 4;                 /* the grid's rows in all */
 static int sp_cell_menu = -1;               /* the tab menu sp_cell_top is of (another tab: back to its top) */
 static TbBool sp_cell_narrow;               /* the grid's cells a little smaller and closer (its bar beside them) */
+static float sp_q_scale_y = 1.0f;           /* cards and keeper rows between the tabs and Query */
 static int sp_q_all = 1;                    /* the Information tab's keeper rows in all (this keeper's own the first) */
 static int sp_glass_x1 = -1;                /* the glass's right edge on the screen where it was last shown (pixels; -1 none) */
 static unsigned long sp_glass_ms;           /* when it was last shown */
@@ -253,6 +262,12 @@ static void sp_bar_set_top(int b, int top)
         query_tab_top = top;
 }
 
+static float sp_q_y(float y)
+{
+    const float top = SP_TABS_Y + SP_TAB_H;
+    return top + (y - top) * sp_q_scale_y;
+}
+
 /** The bar (panel units): beside the rows that scroll, from the first's top to the last's foot. */
 static void sp_bar_rect(int b, float *r)
 {
@@ -268,8 +283,8 @@ static void sp_bar_rect(int b, float *r)
         r[3] = (float)(sp_cell_rows - 1) * sp_cell_step() + sp_cell_size();
     } else
     {
-        r[1] = SP_Q_ROW_Y + SP_Q_ROW_STEP;
-        r[3] = (float)(sp_q_rows - 2) * SP_Q_ROW_STEP + 28.0f;
+        r[1] = sp_q_y(SP_Q_ROW_Y + SP_Q_ROW_STEP);
+        r[3] = ((float)(sp_q_rows - 2) * SP_Q_ROW_STEP + 28.0f) * sp_q_scale_y;
     }
     /* (on the screen: its rows are as many as fit above its foot, the least of them at the largest UI scales may not) */
     const float foot = ((float)MyScreenHeight - sp_oy) / sp_u - 4.0f;
@@ -451,7 +466,7 @@ static TbBool sp_q_row_of(int n, int *row, int *j)
 /** The Information tab's two buttons (query, more keepers): under the keepers' rows (548 under four) */
 static float sp_q_btn_y(void)
 {
-    return SP_Q_ROW_Y + (float)sp_q_rows * SP_Q_ROW_STEP + 6.0f;
+    return sp_q_y(SP_Q_ROW_Y + (float)sp_q_rows * SP_Q_ROW_STEP + SP_Q_BTN_GAP);
 }
 
 /** The lowest event button's top (panel units): the slide tab under it, six units above the screen's foot, at every UI
@@ -466,7 +481,7 @@ static float sp_glass_bottom(void)
     if (sp_info_menu == GMnu_CREATURE)
         return SP_CR_ROW_Y + (float)sp_cr_rows * SP_CR_ROW_STEP + SP_CR_FOOT; /* (no down arrow under the rows since the scroll bar) */
     if (sp_info_menu == GMnu_QUERY)
-        return sp_q_btn_y() + 28.0f; /* (576 under four rows) */
+        return sp_q_btn_y() + SP_Q_BTN_FOOT; /* (576 under four rows) */
     if (sp_cq_ident(sp_info_menu))
         return 576.0f;
     return ((sp_btn[SpR_Next] != NULL) && (sp_btn[SpR_Next]->flags & LbBtnF_Visible)) ? sp_next_y() + SP_NEXT_H + 8.0f :
@@ -481,6 +496,7 @@ static void sp_role_rect(int role, float *r)
     r[2] = r[3] = SP_CORNER;
     switch (role)
     {
+    case SpR_Pick: r[0] = SP_COL_X; r[1] = 288.0f; r[2] = 32.0f; r[3] = 28.0f; return;
     case SpR_Map: r[0] = lo; r[1] = lo; return;
     case SpR_Options: r[0] = hi; r[1] = lo; return;
     case SpR_ZoomOut: r[0] = lo; r[1] = hi; return;
@@ -522,21 +538,26 @@ static void sp_role_rect(int role, float *r)
             /* creatures, rooms, the ally sign between them */
             static const float cols[3][4] = {{117.5f, 0.0f, 72.0f, 28.0f}, {17.5f, 0.0f, 70.0f, 28.0f}, {91.5f, 3.0f, 22.0f, 22.0f}};
             r[0] = cols[j][0];
-            r[1] = SP_Q_ROW_Y + (float)row * SP_Q_ROW_STEP + cols[j][1];
+            r[1] = sp_q_y(SP_Q_ROW_Y + (float)row * SP_Q_ROW_STEP + cols[j][1]);
             r[2] = cols[j][2];
-            r[3] = cols[j][3];
+            r[3] = cols[j][3] * sp_q_scale_y;
             if ((j == 0) && sp_bar_up[SpB_Q])
                 r[2] = 66.0f; /* (the keepers' scroll bar beside it) */
             return;
         }
         static const float q[7][4] = {
-            {105.5f, 0.0f, 84.0f, 24.0f}, {17.5f, 0.0f, 84.0f, 24.0f},         /* query a creature, more keepers (sp_q_btn_y) */
+            {105.5f, 0.0f, 84.0f, SP_Q_BTN_H}, {17.5f, 0.0f, 84.0f, SP_Q_BTN_H},         /* query a creature, more keepers (sp_q_btn_y) */
             {17.5f, 288.0f, 84.0f, 28.0f}, {105.5f, 288.0f, 84.0f, 28.0f},     /* imprison, flee */
             {17.5f, 324.0f, 172.0f, 36.0f},                                    /* payday */
             {17.5f, 368.0f, 84.0f, 36.0f}, {105.5f, 368.0f, 84.0f, 36.0f}};    /* research, workshop */
         memcpy(r, q[n], sizeof(q[0]));
         if (n <= 1)
             r[1] = sp_q_btn_y();
+        else
+        {
+            r[1] = sp_q_y(r[1]);
+            r[3] *= sp_q_scale_y;
+        }
         return;
     }
     if ((role >= SpR_C0) && (role < SpR_C0 + SP_CR_ROLES))
@@ -773,7 +794,7 @@ static struct GuiButtonInit *sp_merge_own[3]; /* each first page's own list: its
 
 void world_side_tabs_merge(int page1_menu)
 {
-    /* (both looks since 2026-12-16: the classic panel shows the merged rows while they all fit, world_classic_panel.c) */
+    /* (both looks since 2026-12-16: the classic panel scrolls the merged rows in world_classic_panel.c) */
     struct GuiMenu *m1, *m2;
     int t;
     switch (page1_menu)
@@ -858,7 +879,12 @@ static void sp_rows_fit(void)
     /* the Information tab's keeper rows likewise, its Query button under them: 3 at least (the user, 2026-12-11: "That
        page should stop adjusting once 3 keeper info are the only ones visible and the Query button below it. If there
        are more keepers, a scroll bar should appear."); its page button goes, the bar instead */
-    sp_q_rows = max(3, min(SP_Q_ROWS_MAX, (int)floorf((room - (SP_Q_ROW_Y + 34.0f)) / SP_Q_ROW_STEP)));
+    sp_q_rows = max(SP_Q_ROWS_MIN, min(SP_Q_ROWS_MAX, (int)floorf((room - (SP_Q_ROW_Y + SP_Q_BTN_GAP + SP_Q_BTN_FOOT)) / SP_Q_ROW_STEP)));
+    /* At large UI scales keep Query full height and fit the three rows and cards above it. Use the same
+       geometry for drawing, button hit tests and the scrollbar, including touch swipes. */
+    const float top = SP_TABS_Y + SP_TAB_H;
+    const float query_y = SP_Q_ROW_Y + SP_Q_ROWS_MIN * SP_Q_ROW_STEP + SP_Q_BTN_GAP;
+    sp_q_scale_y = min(1.0f, (room - top - SP_Q_BTN_FOOT) / (query_y - top));
     query_tab_rows = sp_q_rows;
     for (int r = sp_q_rows; r < SP_Q_ROWS_MAX; r++)
         for (int j = 0; j < 3; j++)
@@ -936,6 +962,9 @@ TbBool world_side_panel_mouse_over(void)
 
 TbBool world_side_panel_over(long mx, long my)
 {
+    /* Android's gesture recognizer checks this before starting a camera pan or a hand stroke. */
+    if (world_touch_over(mx, my))
+        return true;
     if (!sp_placed || (sp_glass_x1 <= 0) || !local_state.show_gui)
         return false;
     if ((unsigned long)LbTimerClock() - sp_glass_ms > 250) /* (not shown lately: another view) */
@@ -969,12 +998,33 @@ static int sp_list_kind_at(long x, long y, TbBool with_bar)
 
 TbBool world_side_panel_list_at(long x, long y)
 {
+    if (world_inventory_open())
+        return world_inventory_list_at(x, y);
+    if (world_creature_window_open())
+        return world_misdeeds_list_at(x, y);
+    if (window_style == WinStyle_Classic)
+        return world_classic_panel_list_at(x, y);
     return (sp_list_kind_at(x, y, false) >= 0);
 }
 
 /** The list shown (the Creatures tab's, the Information tab's keepers or a grid) scrolled by rows: a touch's swipe. */
 void world_side_panel_list_scroll(int rows)
 {
+    if (world_inventory_open())
+    {
+        world_inventory_list_scroll(rows);
+        return;
+    }
+    if (world_creature_window_open())
+    {
+        world_misdeeds_list_scroll(rows);
+        return;
+    }
+    if (window_style == WinStyle_Classic)
+    {
+        world_classic_panel_list_scroll(rows);
+        return;
+    }
     const int b = (sp_info_menu == GMnu_CREATURE) ? SpB_Cr : (sp_info_menu == GMnu_QUERY) ? SpB_Q : (sp_tab_menu >= 0) ? SpB_Cell : -1;
     if (b < 0)
         return;
@@ -1126,7 +1176,7 @@ void world_side_panel_place(void)
             if (gmnu->buttons[n].gbtype == -1)
                 break;
             const int role = main ? sp_main_role(&gmnu->buttons[n]) : (gmnu->ident == GMnu_QUERY) ? ((n < SP_Q_ROLES) ? SpR_Q0 + n : SpR_None) :
-                (gmnu->ident == GMnu_CREATURE) ? ((n < SP_CR_ROLES) ? SpR_C0 + n : SpR_None) :
+                (gmnu->ident == GMnu_CREATURE) ? ((n <= SP_CR_ROLES) ? SpR_C0 + n : SpR_None) :
                 sp_cq_ident(gmnu->ident) ? ((n < 13) ? SpR_P0 + n : SpR_None) : sp_tab_role(&gmnu->buttons[n]);
             n++;
             if (role == SpR_None)
@@ -2288,7 +2338,7 @@ static const float sp_icon_down[] = {12.0f, 18.0f, 21.0f, 9.0f, 17.6f, 5.6f, 12.
 static const int sp_icon_chev_n[] = {6};
 
 /** A picture inside a frame `inset` pixels deep (the activity signs): its shadow off, cropped. Cached by sprite. */
-static const unsigned char *sp_inner_pic(long spr, int inset, int *w, int *h)
+static const unsigned char *sp_inner_pic(long spr, int *w, int *h)
 {
     static unsigned char *px_of[1024];
     static short w_of[1024], h_of[1024];
@@ -2299,57 +2349,13 @@ static const unsigned char *sp_inner_pic(long spr, int inset, int *w, int *h)
     {
         tried[spr] = true;
         int ow = 0, oh = 0;
-        unsigned char *ov = world_ui_icon_override(2, spr, &ow, &oh);
-        if (ov != NULL)
-        {
-            px_of[spr] = ov; w_of[spr] = (short)ow; h_of[spr] = (short)oh;
-            *w = ow; *h = oh;
-            return ov;
-        }
-        /* (cut as the small buttons are: the frame flooded off from the edge; a fixed inset cut the pictures' tops and
-           feet off, the user 2026-11-26) */
-        (void)inset;
-        return sp_framed_pic(spr, w, h);
-        int pw = 0, ph = 0;
-        unsigned char *px = sp_sprite(spr, &pw, &ph);
-        unsigned char *m = (px != NULL) ? (unsigned char *)calloc((size_t)pw * ph, 1) : NULL;
-        if (m != NULL)
-        {
-            for (int y = inset; y < ph - inset; y++)
-                for (int x = inset; x < pw - inset; x++)
-                {
-                    const unsigned char *q = px + ((size_t)y * pw + x) * 4;
-                    m[y * pw + x] = (q[3] != 0) && (q[0] * 3 + q[1] * 6 + q[2] >= 200);
-                }
-            sp_keep_groups(m, pw, ph, 3);
-            int x0 = pw, y0 = ph, x1 = -1, y1 = -1;
-            for (int y = 0; y < ph; y++)
-                for (int x = 0; x < pw; x++)
-                {
-                    if (!m[y * pw + x])
-                    {
-                        px[(y * pw + x) * 4 + 3] = 0;
-                        continue;
-                    }
-                    x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y);
-                }
-            if (x1 >= x0)
-            {
-                const int cw = x1 - x0 + 1, ch = y1 - y0 + 1;
-                unsigned char *o = (unsigned char *)malloc((size_t)cw * ch * 4);
-                if (o != NULL)
-                {
-                    for (int y = 0; y < ch; y++)
-                        memcpy(o + (size_t)y * cw * 4, px + ((size_t)(y + y0) * pw + x0) * 4, (size_t)cw * 4);
-                    px_of[spr] = o;
-                    w_of[spr] = (short)cw;
-                    h_of[spr] = (short)ch;
-                }
-            }
-        }
-        free(m);
-        free(px);
+        px_of[spr] = world_ui_icon_override(2, spr, &ow, &oh);
+        w_of[spr] = (short)ow;
+        h_of[spr] = (short)oh;
     }
+    /* A missing override stays missing on repaint. The game's picture has its own cache. */
+    if (px_of[spr] == NULL)
+        return sp_framed_pic(spr, w, h);
     *w = w_of[spr];
     *h = h_of[spr];
     return px_of[spr];
@@ -2385,7 +2391,8 @@ static void sp_bar_card(struct UiCanvas *c, const struct UmStyle *st, int role, 
             UM_TEXT, 0.0f, !st->flat, label);
     if (value != NULL)
         ui_text_box(c, UiF_Num, S(13.0f), tx, y0 + S(3.0f), tr - tx, S(16.0f), 2, UM_GOLD, 0.0f, !st->flat, value);
-    um_bar(c, st, tx, y1 - S(11.0f), tr, y1 - S(7.0f), frac);
+    const float bar_bottom = y1 - S(7.0f) * sp_q_scale_y;
+    um_bar(c, st, tx, bar_bottom - S(4.0f), tr, bar_bottom, frac);
 }
 
 struct SpQuery {
@@ -2602,6 +2609,20 @@ static void sp_paint_creatures(struct UiCanvas *c, const struct UmStyle *st, con
 {
     const float u = st->u;
     float x0, y0, x1, y1;
+    /* The arrow is drawn with the label so it also works in fonts without Unicode arrows. */
+    sp_rect_px(SpR_Pick, &x0, &y0, &x1, &y1);
+    const int order = local_state.creature_pickup_order;
+    const TbBool normal = order == CrPick_Normal;
+    const int state = sp_down(SpR_Pick) ? UmS_Down : sp_hot(SpR_Pick) ? UmS_Hot : normal ? UmS_Normal : UmS_Armed;
+    um_button(c, st, x0, y0, x1, y1, UmB_Normal, state, 1.0f, "");
+    const UiColour ink = normal ? UM_TEXT : UM_GOLD_HI;
+    ui_text_box(c, UiF_Body, S(12.0f), x0 + S(2.0f), y0, S(17.0f), y1 - y0, 1, ink, 0.0f, !st->flat, "Lv");
+    const float cx = x0 + S(23.0f), cy = (y0 + y1) * 0.5f;
+    const float offset = normal ? S(4.0f) : 0.0f;
+    if (order != CrPick_Lowest)
+        sp_shape(c, sp_icon_up, sp_icon_chev_n, 1, cx, cy - offset, S(12.0f), ink);
+    if (order != CrPick_Highest)
+        sp_shape(c, sp_icon_down, sp_icon_chev_n, 1, cx, cy + offset, S(12.0f), ink);
     static const long heads[3] = {GPS_rpanel_tab_crtr_wandr_std, GPS_rpanel_tab_crtr_work_std, GPS_rpanel_tab_crtr_fight_std};
     for (int j = 0; j < 3; j++)
     {
@@ -2611,7 +2632,7 @@ static void sp_paint_creatures(struct UiCanvas *c, const struct UmStyle *st, con
         if (hot)
             ui_stroke_rrect(c, x0, y0, x1, y1, S(12.0f), 1.0f, UIC(255, 214, 150, 130));
         int iw = 0, ih = 0;
-        const unsigned char *pic = sp_inner_pic(heads[j] - (sp_down(SpR_C0 + j) ? 1 : 0), 5, &iw, &ih);
+        const unsigned char *pic = sp_inner_pic(heads[j] - (sp_down(SpR_C0 + j) ? 1 : 0), &iw, &ih);
         sp_picture(c, pic, iw, ih, x0, y0, x1, y1, 0.78f, hot ? 1.15f : 1.0f);
     }
     sp_paint_bar(c, st, SpB_Cr); /* (the scroll bar instead of the arrows) */
@@ -3888,6 +3909,10 @@ void world_side_panel_draw(void)
     {
         sp_creatures_of(rows);
         sp_rows_now = rows;
+        float pick[4];
+        sp_role_rect(SpR_Pick, pick);
+        um_part(parts, &np, u, 0.0f, pick[0] + offx, pick[1] + offy, pick[2], pick[3], 12.0f,
+            um_hash("pickup %d %d %d", (int)local_state.creature_pickup_order, (int)sp_hot(SpR_Pick), (int)sp_down(SpR_Pick)));
         for (int n = 0; n < 5 + 4 * sp_cr_rows; n++)
         {
             float r[4];
@@ -4247,10 +4272,7 @@ static void sp_draw_season(void)
         const long anchor=max(mx,ix0+(long)box);
         if (!world_ui_tooltip(tip, anchor, my))
         {
-            /* (the classic look: the game's own box) */
-            LbTextSetFont(winfont);
-            draw_tooltip_at(mx, my + scale_ui_value(86), tip);
-            LbTextSetWindow(0, 0, MyScreenWidth / pixel_size, MyScreenHeight / pixel_size);
+            world_window_tip(ix0, sp_buffs_rect[3], tip);
         }
     }
 }
@@ -4508,8 +4530,15 @@ static struct UmHost sp_tip_host;
 
 TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y)
 {
-    if (!world_side_hud_modern() || (text == NULL))
+    if (text == NULL)
         return false;
+    if (!world_side_hud_modern())
+    {
+        if (world_touch_tip_edge() == ui_safe_right_edge())
+            return false;
+        world_window_tip(GetMouseX() + 12, GetMouseY() + 12, text);
+        return true;
+    }
     if (text[0] == '\0')
         return true;
     const float u = sp_hud_u();
@@ -4556,7 +4585,7 @@ TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y)
     const int m = flat ? 0 : (int)ceilf(10.0f * u);
     /* where the game puts its box: up and to the right of the pointer, inside the safe area */
     int x = (int)pos_x + (int)(18.0f * u), y = (int)pos_y - th - (int)(18.0f * u);
-    x = max(ui_safe_left + 4, min(x, ui_safe_right_edge() - tw - 4));
+    x = max(ui_safe_left + 4, min(x, world_touch_tip_edge() - tw - 4));
     y = max(ui_safe_top + 4, min(y, ui_safe_bottom_edge() - th - 4));
     char key[600];
     snprintf(key, sizeof(key), "%s|%.4f %d", clean, (double)u, (int)flat);
@@ -5398,7 +5427,7 @@ static void sp_dump_icon(const char *folder, const char *name, long spr, int kin
     switch (kind)
     {
     case 1: px = sp_framed_pic(spr, &w, &h); break;
-    case 2: px = sp_inner_pic(spr, 5, &w, &h); break;
+    case 2: px = sp_inner_pic(spr, &w, &h); break;
     case 3: px = sp_ev_pic(spr, &w, &h); break;
     case 4: px = sp_menu_icon(spr, false, &w, &h); break;
     case 5: px = sp_menu_icon(spr, true, &w, &h); break;

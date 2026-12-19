@@ -29,6 +29,7 @@
 #include "world_colours.h"
 #include "config_keeperfx.h"   // dynamic_light_level
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 #include "sprite_recolour.h"
@@ -905,6 +906,9 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
     w.SetTexture("u_lightmap", lightmap);
     w.SetTexture("u_fade_table", vk()->TextureImage(m_fade_tex_handle));
     w.SetTexture("u_palette", vk()->TextureImage(m_palette_tex_handle));
+    // One allocation per view. Both ring slices and overflow buffers live until
+    // this frame slot retires. A pass restart only needs to rebind the slice.
+    VkRingSlice tiles;
     bool tiles_bound = false;
     for (const auto& cmd : m_rt_draw_cmds)
     {
@@ -973,11 +977,14 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
             if (!tiles_bound)
             {
                 // the frame's vertices once, then every batch draws a range of them
-                VkRingSlice s = core.RingAlloc(tile_verts.size() * sizeof(WorldVertex), 16);
-                if (s.ptr == nullptr)
-                    return;
-                memcpy(s.ptr, tile_verts.data(), tile_verts.size() * sizeof(WorldVertex));
-                vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &s.buffer, &s.offset);
+                if (!tiles.ptr)
+                {
+                    tiles = core.RingAlloc(tile_verts.size() * sizeof(WorldVertex), 16);
+                    if (!tiles.ptr)
+                        return;
+                    memcpy(tiles.ptr, tile_verts.data(), tile_verts.size() * sizeof(WorldVertex));
+                }
+                vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &tiles.buffer, &tiles.offset);
                 tiles_bound = true;
             }
             vkCmdDraw(core.Cmd(), (uint32_t)cmd.vert_count, 1, (uint32_t)cmd.vert_start, 0);
@@ -999,7 +1006,7 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
         }
     }
 
-    ApplyDepthFx(vp_x, vp_y_gl, screen_w, screen_h, tile_verts);   /* (depth effects: after the tiles, before shadows and sprites) */
+    apply_depth_with_tiles(vp_x, vp_y_gl, screen_w, screen_h, tile_verts, tiles);   /* (depth effects: after the tiles, before shadows and sprites) */
     draw_shadows_gpu();
     draw_meshes(); /* (Endless Keeper: creature models, before the sprites, which don't write depth) */
 
@@ -1385,6 +1392,7 @@ void VkWorldViewRenderer::ApplyBloom()
     p.SetTexture("u_scene", copy);
     p.SetTexture("u_bloom", up[0]);
     p.Set1f("u_strength", bloom_strength(m_rt_bloom));
+    p.Set1f("u_dynamic_lighting", (m_rt_light > 0) ? 1.0f : 0.0f);
     pass(p, m_vk->l_bloom_comp, nullptr);
     core.SetViewport(0.0f, 0.0f, (float)m_full_screen_w, (float)m_full_screen_h);
 }
@@ -1579,6 +1587,12 @@ bool VkWorldViewRenderer::BeginDepthFx(bool wanted, bool supersampled)
 void VkWorldViewRenderer::ApplyDepthFx(int vp_x, int vp_y_gl, int screen_w, int screen_h,
                                        const std::vector<WorldVertex>& tile_verts)
 {
+    apply_depth_with_tiles(vp_x, vp_y_gl, screen_w, screen_h, tile_verts, {});
+}
+
+void VkWorldViewRenderer::apply_depth_with_tiles(int vp_x, int vp_y_gl, int screen_w, int screen_h,
+                                                 const std::vector<WorldVertex>& tile_verts, VkRingSlice tiles)
+{
     if (!m_rt_dfx)
         return;
     m_rt_dfx = false;
@@ -1611,11 +1625,26 @@ void VkWorldViewRenderer::ApplyDepthFx(int vp_x, int vp_y_gl, int screen_w, int 
         st.layout_id = m_vk->l_gbuf;
         if (g.Bind(st))
         {
-            VkRingSlice s = core.RingAlloc(tile_verts.size() * sizeof(WorldVertex), 16);
-            if (s.ptr != nullptr)
+            const size_t bytes = tile_verts.size() * sizeof(WorldVertex);
+            if (!tiles.ptr)
             {
-                memcpy(s.ptr, tile_verts.data(), tile_verts.size() * sizeof(WorldVertex));
-                vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &s.buffer, &s.offset);
+                tiles = core.RingAlloc(bytes, 16);
+                if (tiles.ptr)
+                    memcpy(tiles.ptr, tile_verts.data(), bytes);
+            }
+            else
+            {
+                static const bool trace = getenv("KFX_RENDER_POOLLOG") != nullptr;
+                static size_t peak = 0;
+                if (trace && bytes > peak + peak / 10)
+                {
+                    peak = bytes;
+                    SYNCLOG("Vulkan depth reused %lu bytes of terrain vertices", (unsigned long)bytes);
+                }
+            }
+            if (tiles.ptr)
+            {
+                vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &tiles.buffer, &tiles.offset);
                 for (const auto& cmd : m_rt_draw_cmds)
                     if ((cmd.type == DrawCmd::CMD_TILES) && (cmd.vert_count > 0) &&
                         ((size_t)(cmd.vert_start + cmd.vert_count) <= tile_verts.size()))

@@ -38,6 +38,59 @@ kfx_rewindable int32_t free_Points;
 kfx_rewindable struct Point ari_Points[POINTS_COUNT];
 /******************************************************************************/
 
+/* Endless Keeper: temporary coordinate index for paged triangulation.
+ * Rebuild from the live slots on entry. It never survives a rewind, a state
+ * transfer, or a change of level. Chains keep even coincident points. */
+#define POINT_BUCKETS 65536u
+static AridPointId point_head[POINT_BUCKETS], point_next[POINTS_COUNT];
+static TbBool point_index_active, point_index_check;
+static unsigned long point_index_lookups, point_index_mismatches;
+
+static uint32_t point_bucket(long x, long y)
+{
+    return (((uint32_t)x * 73856093u) ^ ((uint32_t)y * 19349663u)) & (POINT_BUCKETS - 1);
+}
+
+static void point_link(AridPointId id)
+{
+    uint32_t h = point_bucket(ari_Points[id].x, ari_Points[id].y);
+    point_next[id] = point_head[h];
+    point_head[h] = id;
+}
+
+static void point_unlink(AridPointId id)
+{
+    uint32_t h = point_bucket(ari_Points[id].x, ari_Points[id].y);
+    for (AridPointId *p = &point_head[h]; *p >= 0; p = &point_next[*p]) {
+        if (*p == id) {
+            *p = point_next[id];
+            return;
+        }
+    }
+}
+
+void nav_point_index_begin(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *v = getenv("KFX_NAV_INDEX");
+        enabled = !v || atoi(v) != 0;
+        point_index_check = getenv("KFX_PERF_CHECK") != NULL;
+    }
+    if (!enabled || ix_Points < 4 || ix_Points > POINTS_COUNT) return;
+    memset(point_head, 0xff, sizeof(point_head));
+    for (AridPointId i = 0; i < ix_Points; i++)
+        if (ari_Points[i].y != NAV_POINT_FREE) point_link(i);
+    point_index_active = true;
+}
+
+void nav_point_index_end(void)
+{
+    point_index_active = false;
+    if (point_index_check && point_index_lookups)
+        SYNCLOG("Point index: %lu lookups, %lu differences", point_index_lookups, point_index_mismatches);
+}
+
 static AridPointId point_new(void)
 {
     AridPointId i;
@@ -72,6 +125,7 @@ static AridPointId point_new(void)
 void point_dispose(AridPointId pt_id)
 {
     KFX_C_FREE_NAMED(&ari_Points[pt_id], "Ariadne-Points");
+    if (point_index_active) point_unlink(pt_id);
     AridPointId last_pt_id = free_Points;
     ari_Points[pt_id].y = NAV_POINT_FREE;
     free_Points = pt_id;
@@ -116,7 +170,7 @@ TbBool point_equals(AridPointId pt_idx, long pt_x, long pt_y)
     return true;
 }
 
-AridPointId allocated_point_search(long pt_x, long pt_y)
+static AridPointId point_scan(long pt_x, long pt_y)
 {
     if (pt_y == NAV_POINT_FREE) {
         return -1;
@@ -132,6 +186,25 @@ AridPointId allocated_point_search(long pt_x, long pt_y)
     return -1;
 }
 
+static AridPointId allocated_point_search(long x, long y)
+{
+    if (!point_index_active) return point_scan(x, y);
+    if (y == NAV_POINT_FREE) return -1;
+    AridPointId found = -1;
+    for (AridPointId i = point_head[point_bucket(x,y)]; i >= 0; i = point_next[i])
+        if (ari_Points[i].x == x && ari_Points[i].y == y && (found < 0 || i < found)) found = i;
+    if (point_index_check) {
+        point_index_lookups++;
+        AridPointId expected = point_scan(x,y);
+        if (expected != found) {
+            point_index_mismatches++;
+            ERRORLOG("Point index differs at %ld,%ld", x, y);
+            return expected;
+        }
+    }
+    return found;
+}
+
 AridPointId point_set_new_or_reuse(long pt_x, long pt_y)
 {
     KFX_C_ZONE_BEGIN_COLOR(ctx_search, "allocated_point_search", KFX_COLOR_PATHFINDING);
@@ -145,6 +218,7 @@ AridPointId point_set_new_or_reuse(long pt_x, long pt_y)
         return -1;
     }
     point_set(pt_idx, pt_x, pt_y);
+    if (point_index_active && pt_y != NAV_POINT_FREE) point_link(pt_idx);
     return pt_idx;
 }
 
@@ -166,6 +240,7 @@ void triangulation_initxy_points(long startx, long starty, long endx, long endy)
     ix_Points = 4;
     count_Points = 4;
     free_Points = -1;
+    if (point_index_active) nav_point_index_begin();
 }
 /******************************************************************************/
 #ifdef __cplusplus

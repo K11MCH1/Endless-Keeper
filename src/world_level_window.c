@@ -858,19 +858,10 @@ static void lwc_background(struct GuiMenu *gmnu)
 
 static void lwc_close_draw(struct GuiButton *gbtn)
 {
-    const int bu = simple_button_sprite_height_units_per_px(gbtn, GBS_frontend_button_std_c, 100);
-    const int cap = gbtn->height * 15 / 26;
-    if (gbtn->width < 72 * bu / 16)
-        return;
-    draw_bar64k(gbtn->scr_pos_x, gbtn->scr_pos_y, bu, gbtn->width);
-    if ((gbtn->flags & LbBtnF_MouseOver) != 0)
-    {
-        const int rim = 6 * bu / 16;
-        draw_lit_bar64k(gbtn->scr_pos_x - rim, gbtn->scr_pos_y - rim, bu, gbtn->width + rim);
-    }
-    world_window_display(gbtn->scr_pos_x + gbtn->height / 2, gbtn->scr_pos_y + (gbtn->height - cap) / 2,
-        gbtn->width - gbtn->height, cap, 1, (gbtn == lw_btn[LW_SWITCH]) ?
-        (world_leveling_on(my_player_number, lw_mode) ? "Upgrade On" : "Upgrade Off") : "Close");
+    const char *label = gbtn == lw_btn[LW_SWITCH] ?
+        (world_leveling_on(my_player_number, lw_mode) ? "Upgrade On" : "Upgrade Off") : "Close";
+    world_window_classic_bar(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, label,
+        (gbtn->flags & LbBtnF_MouseOver) != 0, true);
 }
 
 static void lwc_cell_draw(struct GuiButton *gbtn)

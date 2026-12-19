@@ -47,6 +47,7 @@
 #include "bflib_datetm.h"
 #include "bflib_guibtns.h"
 #include "bflib_mouse.h"
+#include "bflib_planar.h"
 #include "bflib_sprite.h"
 #include "bflib_sprfnt.h"
 #include "bflib_video.h"
@@ -78,6 +79,7 @@
 #include "vidfade.h"
 #include "observer.h"
 #include "local_camera.h"
+#include "engine_camera.h"
 #include "thing_list.h"
 #include "config_strings.h"
 #include "config_keeperfx.h"
@@ -723,14 +725,19 @@ static void kp_ch_scroll(void)
             kp_ch_bar_drag = false;
     }
     kp_ch_was_down = down;
-    if (wheel_scrolled_up || wheel_scrolled_down)
-    {
-        if (((float)mx >= l[0]) && ((float)mx < b[2]) && ((float)my >= l[1]) && ((float)my < l[3]))
-        {
-            kp_ch_first = max(0, min(kp_ch_first + (wheel_scrolled_down ? 1 : -1), span));
-            wheel_scrolled_up = wheel_scrolled_down = false;
-        }
-    }
+}
+
+/* Consume the Android wheel step on its input turn. A skipped render frame must
+   neither lose the step nor let it through to the camera. */
+void world_keeper_panel_wheel(void)
+{
+    if (!wheel_scrolled_up && !wheel_scrolled_down)
+        return;
+    const long x = GetMouseX(), y = GetMouseY();
+    if (!world_keeper_panel_swipe_at(x, y) && !world_keeper_panel_bar_at(x, y))
+        return;
+    kp_ch_first = max(0, min(kp_ch_first + (wheel_scrolled_down ? 1 : -1), kp_ch_n - KP_CH_ROWS));
+    wheel_scrolled_up = wheel_scrolled_down = false;
 }
 
 TbBool world_keeper_panel_swipe_at(long x, long y)
@@ -1765,18 +1772,7 @@ static void kpc_portrait(int x, int y, int w, ThingModel model)
 /** The game's bar (draw_bar64k), lit while the mouse is on it or it is chosen, its word on its middle. */
 static void kpc_bar(struct GuiButton *gbtn, TbBool lit, const char *word)
 {
-    const int bu = simple_button_sprite_height_units_per_px(gbtn, GBS_frontend_button_std_c, 100);
-    const int cap = gbtn->height * 15 / 26;
-    if (gbtn->width < 72 * bu / 16)
-        return;
-    draw_bar64k(gbtn->scr_pos_x, gbtn->scr_pos_y, bu, gbtn->width);
-    if (lit)
-    {
-        const int rim = 6 * bu / 16;
-        draw_lit_bar64k(gbtn->scr_pos_x - rim, gbtn->scr_pos_y - rim, bu, gbtn->width + rim);
-    }
-    world_window_display(gbtn->scr_pos_x + gbtn->height / 2, gbtn->scr_pos_y + (gbtn->height - cap) / 2,
-        gbtn->width - gbtn->height, cap, 1, word);
+    world_window_classic_bar(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, word, lit, true);
 }
 
 /** The drag: a press on the top strip (the tabs' row and the frame over it) takes hold; once the mouse has moved a few
@@ -2253,6 +2249,7 @@ void world_window_classic_help(struct GuiButton *gbtn, int upp, TbBool hot, cons
     x = max(2, min(x, sw - 2 - w));
     if (y < 2)
         y = gbtn->scr_pos_y + gbtn->height + U(6);
+    y = max(2, min(y, MyScreenHeight / pixel_size - h - 2));
     kpc_well(x, y, w, h);
     world_window_display(x + pad, y + pad, w - 2 * pad, head, 0, card->title);
     int ty = y + pad + head + U(8);
@@ -2702,10 +2699,12 @@ void world_keeper_panel_turn(void)
            panel opens on the Champion page, +10 its choice opens, +28 it closes, +90 the panel closes and the view goes to
            the Champion (its crown) */
         static long ch_at = -2;
+        static TbBool scroll_test;
         if (ch_at == -2)
         {
             const char *v = getenv("KFX_WORLD_CHAMPTEST");
             ch_at = (v != NULL) ? atol(v) : -1;
+            scroll_test = v && strstr(v, ",scroll");
         }
         const long ct = (long)game.play_gameturn;
         if ((ch_at >= 0) && !netstate_dedicated())
@@ -2721,6 +2720,21 @@ void world_keeper_panel_turn(void)
             {
                 kp_ch_choose_click(&fake);
                 SYNCLOG("Champion test: the choice %s (%d creatures)", kp_ch_open ? "opens" : "stays shut", kp_ch_n);
+            } else if (scroll_test && (ct == ch_at + 15 || ct == ch_at + 25))
+            {
+                float bar[4], list[4], top, height;
+                const struct Camera *cam = get_local_active_camera();
+                if (cam && kp_ch_px(bar, list, &top, &height))
+                {
+                    SYNCLOG("Champion scroll test: first row %d, zoom %d", kp_ch_first, (int)cam->zoom);
+                    if (ct == ch_at + 15)
+                    {
+                        struct TbPoint none = {0, 0};
+                        LbMouseSetPositionInitial((int)(list[0]+list[2]) / (2*max(1,pixel_size)),
+                            (int)(list[1]+list[3]) / (2*max(1,pixel_size)));
+                        mouseControl(MActn_WHEELMOVEDOWN, &none);
+                    }
+                }
             } else if (ct == ch_at + 28)
                 kp_ch_open = false;
             else if (ct == ch_at + 40)

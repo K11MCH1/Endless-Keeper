@@ -128,6 +128,18 @@ unsigned int RendererGetRequiredWindowFlags(RendererType type)
     }
 }
 
+static std::string s_device_name;
+
+void RendererSetDeviceName(const char *name)
+{
+    s_device_name = name ? name : "";
+}
+
+const char *RendererGetDeviceName(void)
+{
+    return s_device_name.c_str();
+}
+
 int RendererInit(RendererType type)
 {
     static int s_settings_initialised = 0;
@@ -140,6 +152,7 @@ int RendererInit(RendererType type)
         RendererShutdown();
 
     RendererType resolved = RendererResolveType(type);
+    s_device_name.clear();
     IRenderer* rend = create_renderer(resolved);
     if (rend == nullptr)
     {

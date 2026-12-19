@@ -51,9 +51,12 @@
 #include "slab_data.h"
 #include "ui_safe_area.h"
 #include "world_side_panel.h"
+#include "world_creature_window.h"
+#include "world_inventory.h"
 #include "frontmenu_ingame_tabs.h"
 #include "world_workshop.h"
 #include "world_misdeeds.h"
+#include "world_vault.h"
 #include "post_inc.h"
 #include <math.h>
 
@@ -191,7 +194,8 @@ TbBool setup_object_tooltips(struct Coord3d *pos)
     if (!thing_is_invalid(thing))
     {
         update_gui_tooltip_target(thing);
-        const char *hint=world_sh_hint(thing);
+        const char *hint=vault_hint(thing);
+        if (!hint) hint=world_sh_hint(thing);
         if (hint)
         {
             if (help_tip_time>12 || ustate->work_state==PSt_CreatrQuery)
@@ -382,6 +386,15 @@ short setup_scrolling_tooltips(struct Coord3d *mappos)
 void setup_gui_tooltip(struct GuiButton* gbtn)
 {
     long k;
+    if (gbtn->click_event == gui_cycle_creature_pickup)
+    {
+        if (settings.tooltips_on)
+        {
+            set_gui_tooltip_box_fmt(0, "Pickup order (%s). Cycle between normal, highest level first and lowest level first.", creature_pickup_label());
+            update_gui_tooltip_button(gbtn);
+        }
+        return;
+    }
     {
         /* endless (2026-12-12): the Rap Sheet's regimen, contract and party post rows explain themselves */
         static char md_tip[640];
@@ -745,6 +758,12 @@ void draw_tooltip(void)
     }
     LbTextSetFont(winfont);
     if (flag_is_set(tool_tip_box.flags,TTip_Visible)) {
+        if (!world_side_hud_modern() && world_creature_window_open())
+        {
+            if (!world_inventory_open())
+                world_window_tip(GetMouseX() + 12, GetMouseY() + 12, tool_tip_box.text);
+            return;
+        }
         draw_tooltip_at(tool_tip_box.pos_x,tool_tip_box.pos_y,tool_tip_box.text);
     }
     LbTextSetWindow(0/pixel_size, 0/pixel_size, MyScreenWidth/pixel_size, MyScreenHeight/pixel_size);

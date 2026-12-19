@@ -48,6 +48,7 @@
 #include "front_simple.h"
 #include "scrcapt.h"
 #include "vidmode.h"
+#include <stdlib.h>
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -302,6 +303,13 @@ TbBool iterate_conf_blocks(const char * buf, int32_t * pos, long buflen, const c
   }
 }
 
+/* Reject obvious mismatches before strlen and the locale-aware comparison.
+ * A high byte, empty name or possible ASCII case pair still uses the full test. */
+static inline TbBool config_initial_differs(unsigned char a, unsigned char b)
+{
+    return a && b && (a | b) < 128 && (a | 32) != (b | 32);
+}
+
 /**
  * Recognizes config command and returns its number, or negative status code.
  * The string comparison is done by case-insensitive.
@@ -335,6 +343,11 @@ int recognize_conf_command(const char *buf,int32_t *pos,long buflen,const struct
     int i = 0;
     while (commands[i].num > 0)
     {
+        if (config_initial_differs(buf[*pos], commands[i].name[0]))
+        {
+            i++;
+            continue;
+        }
         int cmdname_len = strlen(commands[i].name);
         if ((*pos)+cmdname_len > buflen) {
             i++;
@@ -880,11 +893,15 @@ int assign_conf_command_field(const char *buf,int32_t *pos,long buflen,const str
     // Checking if this line is start of a block
     if (buf[*pos] == '[')
         return ccr_endOfBlock;
+    // The first pass only records Name fields.
+    if (flag_is_set(flags,CnfLd_ListOnly) && (buflen - *pos < 4 || strnicmp(buf + *pos, "Name", 4) != 0))
+        return ccr_unrecognised;
     // Finding command number
     int i = 0;
     while (commands[i].name != NULL)
     {
-        if (flag_is_set(flags,CnfLd_ListOnly) && strcasecmp(commands[i].name,"Name") != 0)
+        if (config_initial_differs(buf[*pos], commands[i].name[0]) ||
+            (flag_is_set(flags,CnfLd_ListOnly) && strcasecmp(commands[i].name,"Name") != 0))
         {
             i++;
             continue;
@@ -984,18 +1001,9 @@ int assign_conf_command_field(const char *buf,int32_t *pos,long buflen,const str
     return ccr_unrecognised;
 }
 
-TbBool parse_named_field_block(const char *buf, long len, const char *config_textname, unsigned short flags,const char* blockname,
-                         const struct NamedField named_field[], const struct NamedFieldSet* named_fields_set, int idx)
+static TbBool parse_named_field_lines(const char *buf, long len, const char *config_textname, unsigned short flags,
+    int32_t pos, const struct NamedField named_field[], const struct NamedFieldSet *named_fields_set, int idx)
 {
-    int32_t pos = 0;
-    int k = find_conf_block(buf, &pos, len, blockname);
-    if (k < 0)
-    {
-        if ((flags & CnfLd_AcceptPartial) == 0)
-            WARNMSG("Block [%s] not found in %s file.",blockname,config_textname);
-        return false;
-    }
-
     while (pos<len)
     {
         // Finding command number in this line.
@@ -1016,6 +1024,21 @@ TbBool parse_named_field_block(const char *buf, long len, const char *config_tex
         }
     }
     return true;
+}
+
+TbBool parse_named_field_block(const char *buf, long len, const char *config_textname, unsigned short flags,const char* blockname,
+                         const struct NamedField named_field[], const struct NamedFieldSet* named_fields_set, int idx)
+{
+    int32_t pos = 0;
+    int k = find_conf_block(buf, &pos, len, blockname);
+    if (k < 0)
+    {
+        if ((flags & CnfLd_AcceptPartial) == 0)
+            WARNMSG("Block [%s] not found in %s file.",blockname,config_textname);
+        return false;
+    }
+
+    return parse_named_field_lines(buf, len, config_textname, flags, pos, named_field, named_fields_set, idx);
 }
 
 void set_defaults(const struct NamedFieldSet* named_fields_set, const char *config_textname)
@@ -1067,8 +1090,27 @@ TbBool parse_named_field_blocks(char *buf, long len, const char *config_textname
     const char * blockname = NULL;
     int blocknamelen = 0;
     const int basename_len = strlen(named_fields_set->block_basename);
+    /* The iterator already found the body. A repeated name (including
+     * a case variant) must still resolve to its first occurrence. Hash
+     * collisions simply take the old lookup. Track even skipped headers. */
+    uint32_t seen[512] = {0};
+    unsigned long line = 1;
+    const TbBool check = getenv("KFX_PERF_CHECK") != NULL;
+    int reused = 0;
+    TbBool ascii = true;
     while (iterate_conf_blocks(buf, &pos, len, &blockname, &blocknamelen))
     {
+        line += text_line_number - 1;
+        uint32_t hash = 0;
+        for (int k = 0; k < blocknamelen; k++) {
+            const unsigned char ch = blockname[k];
+            if (ch >= 128) ascii = false;
+            hash = hash * 31u + (ch | 32u);
+        }
+        const unsigned slot = (hash ^ (hash >> 14)) & 16383u;
+        const uint32_t bit = 1u << (slot & 31);
+        const TbBool first = !(seen[slot >> 5] & bit);
+        seen[slot >> 5] |= bit;
         // look for blocks starting with block_basename, followed by one or more digits
         if (blocknamelen < basename_len + 1) {
             continue;
@@ -1081,12 +1123,29 @@ TbBool parse_named_field_blocks(char *buf, long len, const char *config_textname
         } else if (i >= *named_fields_set->get_count()) {
             *named_fields_set->get_count() = i + 1;
         }
-        char blockname_null[COMMAND_WORD_LEN];
-        strncpy(blockname_null, blockname, blocknamelen);
-        blockname_null[blocknamelen] = '\0';
-
-        parse_named_field_block(buf, len, config_textname, flags, blockname_null, named_fields_set->named_fields, named_fields_set, i);
+        /* Match the end-of-buffer guard in find_conf_block. */
+        if (blocknamelen >= COMMAND_WORD_LEN) {
+            WARNMSG("Oversized block name in %s", config_textname);
+            continue;
+        }
+        const TbBool direct = ascii && first && (blockname - buf) + blocknamelen + 2 < len;
+        if (!direct || check) {
+            char name[COMMAND_WORD_LEN];
+            memcpy(name, blockname, blocknamelen);
+            name[blocknamelen] = 0;
+            if (!direct) {
+                parse_named_field_block(buf, len, config_textname, flags, name, named_fields_set->named_fields, named_fields_set, i);
+                continue;
+            }
+            int32_t ref = 0;
+            if (find_conf_block(buf, &ref, len, name) < 0 || ref != pos || text_line_number != line)
+                ERRORLOG("Config block DIFFERENT in %s for %s", config_textname, name);
+        }
+        text_line_number = line;
+        parse_named_field_lines(buf, len, config_textname, flags, pos, named_fields_set->named_fields, named_fields_set, i);
+        reused++;
     }
+    if (check && reused) SYNCLOG("Config offsets checked %d", reused);
 
     return true;
 }
@@ -1154,6 +1213,11 @@ int recognize_conf_parameter(const char *buf,int32_t *pos,long buflen,const stru
   int i = 0;
   while (commands[i].name != NULL)
   {
+      if (config_initial_differs(buf[*pos], commands[i].name[0]))
+      {
+          i++;
+          continue;
+      }
       int par_len = strlen(commands[i].name);
       if (strncasecmp(&buf[(*pos)], commands[i].name, par_len) == 0)
       {
@@ -1202,7 +1266,7 @@ long get_named_field_id(const struct NamedField *desc, const char *itmname)
     return -1;
   for (long i = 0; desc[i].name != NULL; i++)
   {
-    if (strcasecmp(desc[i].name, itmname) == 0)
+    if (!config_initial_differs(itmname[0], desc[i].name[0]) && strcasecmp(desc[i].name, itmname) == 0)
       return i;
   }
   return -1;
@@ -1220,7 +1284,7 @@ long get_id(const struct NamedCommand *desc, const char *itmname)
     return -1;
   for (long i = 0; desc[i].name != NULL; i++)
   {
-    if (strcasecmp(desc[i].name, itmname) == 0)
+    if (!config_initial_differs(itmname[0], desc[i].name[0]) && strcasecmp(desc[i].name, itmname) == 0)
       return desc[i].num;
   }
   return -1;
@@ -1238,7 +1302,7 @@ long long get_long_id(const struct LongNamedCommand* desc, const char* itmname)
         return -1;
     for (long i = 0; desc[i].name != NULL; i++)
     {
-        if (strcasecmp(desc[i].name, itmname) == 0)
+        if (!config_initial_differs(itmname[0], desc[i].name[0]) && strcasecmp(desc[i].name, itmname) == 0)
             return desc[i].num;
     }
     return -1;
@@ -1257,7 +1321,7 @@ long get_rid(const struct NamedCommand *desc, const char *itmname)
     return -1;
   for (i=0; desc[i].name != NULL; i++)
   {
-    if (strcasecmp(desc[i].name, itmname) == 0)
+    if (!config_initial_differs(itmname[0], desc[i].name[0]) && strcasecmp(desc[i].name, itmname) == 0)
       return desc[i].num;
   }
   if (strcasecmp("RANDOM", itmname) == 0)

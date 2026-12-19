@@ -64,6 +64,7 @@
 #include "world_misdeeds.h"
 #include "world_pentagram_hooks.h"
 #include "world_undead.h"
+#include "world_vault.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -122,6 +123,49 @@ struct CallToArmsGraphics call_to_arms_graphics[CALL_TO_ARMS_GRAPHICS_COUNT];
 /** Objects made since the start (a key of the cached list of hearts, thing_list.c). */
 unsigned long objects_made = 0;
 
+static void create_object_light(struct Thing *thing, const struct ObjectConfigStats *objst)
+{
+    if (objst->ilght.radius != 0)
+    {
+        struct InitLight ilight;
+        memset(&ilight, 0, sizeof(struct InitLight));
+        memcpy(&ilight.mappos, &thing->mappos, sizeof(struct Coord3d));
+        ilight.radius = objst->ilght.radius;
+        ilight.intensity = objst->ilght.intensity;
+        ilight.flags = objst->ilght.flags;
+        ilight.is_dynamic = objst->ilght.is_dynamic;
+        thing->light_id = light_create_light(&ilight);
+        if (thing->light_id == 0) {
+            SYNCDBG(8,"Cannot allocate light to %s",thing_model_name(thing));
+        }
+    } else {
+        thing->light_id = 0;
+    }
+    if (thing_is_beating_dungeon_heart(thing))
+        light_init_dungeon_heart(thing->light_id, 0, 56);
+}
+
+/* A saved zero ID used to be permanent when an object was made after the
+ * light pool ran out. Only recreate lights the object's definition requests. */
+int restore_missing_object_lights(void)
+{
+    int restored = 0;
+    for (int i = 1; i < THINGS_COUNT; i++)
+    {
+        struct Thing *thing = thing_get(i);
+        if (!thing_exists(thing) || thing->class_id != TCls_Object || thing->light_id != 0 || thing_is_picked_up(thing) ||
+            thing->model <= 0 || thing->model >= game.conf.object_conf.object_types_count)
+            continue;
+        const struct ObjectConfigStats *objst = get_object_model_stats(thing->model);
+        if (objst->ilght.radius == 0)
+            continue;
+        create_object_light(thing, objst);
+        if (thing->light_id != 0)
+            restored++;
+    }
+    return restored;
+}
+
 struct Thing *create_object(const struct Coord3d *pos, ThingModel model, unsigned short owner, long parent_idx)
 {
     objects_made++;
@@ -172,27 +216,9 @@ struct Thing *create_object(const struct Coord3d *pos, ThingModel model, unsigne
     set_flag(thing->rendering_flags, objst->transparency_flags);
 
     thing->active_state = objst->initial_state;
-    if (objst->ilght.radius != 0)
-    {
-        struct InitLight ilight;
-        memset(&ilight, 0, sizeof(struct InitLight));
-        memcpy(&ilight.mappos, &thing->mappos, sizeof(struct Coord3d));
-        ilight.radius = objst->ilght.radius;
-        ilight.intensity = objst->ilght.intensity;
-        ilight.flags = objst->ilght.flags;
-        ilight.is_dynamic = objst->ilght.is_dynamic;
-        thing->light_id = light_create_light(&ilight);
-        if (thing->light_id == 0) {
-            SYNCDBG(8,"Cannot allocate light to %s",thing_model_name(thing));
-        }
-    } else {
-        thing->light_id = 0;
-    }
+    create_object_light(thing, objst);
     if (thing_is_beating_dungeon_heart(thing))
-    {
         thing->heart.beat_direction = 1;
-        light_init_dungeon_heart(thing->light_id, 0, 56);
-    }
     switch (thing->model)
     {
       case ObjMdl_TempleSpangle: // Why it is hardcoded? And what is TempleS
@@ -301,7 +327,7 @@ TbBool thing_is_object_with_mandatory_tooltip(const struct Thing* thing)
 }
 TbBool thing_is_object_with_optional_tooltip(const struct Thing* thing)
 {
-    return (thing->flags & TAF_ShObjective) || thing_is_object_with_tooltip(thing, 1);
+    return (thing->flags & TAF_ShObjective) || vault_hint(thing) || thing_is_object_with_tooltip(thing, 1);
 }
 
 TbBool thing_is_object(const struct Thing *thing)
@@ -974,6 +1000,8 @@ TbBool temple_check_for_arachnid_join_dungeon(struct Dungeon *dungeon)
                 return false;
             }
             struct Thing* ncreatng = create_creature_at_entrance(room, crmodel);
+            if (thing_is_invalid(ncreatng))
+                return false;
             set_creature_level(ncreatng, THING_RANDOM(ncreatng, CREATURE_MAX_LEVEL));
             return true;
         }
@@ -1153,20 +1181,28 @@ void update_dungeon_heart_beat(struct Thing *heartng)
         }
         if (k > 0)
         {
-            int intensity = light_get_light_intensity(heartng->light_id) + (i * 36 / k);
-            // intensity capped to 63 to fix the first beat flickering black which is visible when SKIP_HEART_ZOOM is on
-            light_set_light_intensity(heartng->light_id, min(intensity, 63));
+            // A heart can keep beating without an allocated light.
+            if (heartng->light_id != 0)
+            {
+                int intensity = light_get_light_intensity(heartng->light_id) + (i * 36 / k);
+                // intensity capped to 63 to fix the first beat flickering black which is visible when SKIP_HEART_ZOOM is on
+                light_set_light_intensity(heartng->light_id, min(intensity, 63));
+            }
             heartng->anim_time += (i * base_heart_beat_rate / k);
             if (heartng->anim_time < 0)
             {
                 heartng->anim_time = 0;
-                light_set_light_intensity(heartng->light_id, 20);
+                if (heartng->light_id != 0) {
+                    light_set_light_intensity(heartng->light_id, 20);
+                }
                 heartng->heart.beat_direction = 1;
             }
             if (heartng->anim_time > base_heart_beat_rate - 1)
             {
                 heartng->anim_time = base_heart_beat_rate - 1;
-                light_set_light_intensity(heartng->light_id, 56);
+                if (heartng->light_id != 0) {
+                    light_set_light_intensity(heartng->light_id, 56);
+                }
                 heartng->heart.beat_direction = (unsigned char)-1;
                 if (bounce)
                 {
@@ -1554,9 +1590,6 @@ static TngUpdateRet object_update_power_sight(struct Thing *objtng)
 
     KeepPwrLevel sight_casted_power_level = dungeon->sight_casted_power_level;
     int max_time_active = powerst->strength[sight_casted_power_level];
-    int strength = min(powerst->strength[sight_casted_power_level], (MAX_SOE_RADIUS * COORD_PER_STL / 4));
-    const int sight_wider = world_power_bonus(objtng->owner, WPB_SightRadius); /* endless: its level, percent */
-
     if ( get_gameturn() - objtng->creation_turn >= max_time_active
         && get_gameturn() - dungeon->sight_casted_gameturn < max_time_active )
     {
@@ -1601,17 +1634,13 @@ static TngUpdateRet object_update_power_sight(struct Thing *objtng)
         {
             // draw 32 particles in a collapsing starburst pattern
             const int anim_time = (get_gameturn() - dungeon->sight_casted_gameturn);
-            const int anim_radius = 4 * anim_time;
-            const int close_radius = 32 * (power_sight_close_instance_time[dungeon->sight_casted_power_level] - (anim_time - max_time_active));
-            const int max_duration_radius = max_time_active / 4 * (100 + sight_wider) / 100;
-            const int strength_radius = strength / 4 * (100 + sight_wider) / 100;
-            const int radius = max(0, min(min(min(close_radius, max_duration_radius), anim_radius), strength_radius));
+            const int radius = power_sight_radius(objtng->owner, sight_casted_power_level, anim_time);
             for (int i = 0; i < 32; ++i) {
                 const int step = ((DEGREES_360) / 32);
                 const int angle = step * i;
                 struct Coord3d pos;
-                pos.x.val = objtng->mappos.x.val + ((radius * LbSinL(angle)) / 8192);
-                pos.y.val = objtng->mappos.y.val + ((radius * LbCosL(angle)) / 8192);
+                pos.x.val = objtng->mappos.x.val + ((radius * LbSinL(angle)) / 65536);
+                pos.y.val = objtng->mappos.y.val + ((radius * LbCosL(angle)) / 65536);
                 pos.z.val = 1408;
                 create_effect_element(&pos, twinkle_eff_elements[get_player_color_idx(objtng->owner)], objtng->owner);
             }
@@ -1622,15 +1651,12 @@ static TngUpdateRet object_update_power_sight(struct Thing *objtng)
     {
         // draw 32 particles in an expanding radial pattern, 4 at a time, exploring terrain as we go
         const int anim_time = (get_gameturn() - dungeon->sight_casted_gameturn);
-        const int anim_radius = 4 * anim_time;
-        const int max_duration_radius = max_time_active / 4 * (100 + sight_wider) / 100;
-        const int strength_radius = strength / 4 * (100 + sight_wider) / 100;
-        const int radius = max(0, min(min(max_duration_radius, anim_radius), strength_radius));
+        const int radius = power_sight_radius(objtng->owner, sight_casted_power_level, anim_time);
         for (int i = 0; i < 4; ++i) {
             const int step = ((DEGREES_360) / 32);
             const int angle = step * ((4 * anim_time) + i);
-            const int pos_x = objtng->mappos.x.val + ((radius * LbSinL(angle)) / 8192);
-            const int pos_y = objtng->mappos.y.val + ((radius * LbCosL(angle)) / 8192);
+            const int pos_x = objtng->mappos.x.val + ((radius * LbSinL(angle)) / 65536);
+            const int pos_y = objtng->mappos.y.val + ((radius * LbCosL(angle)) / 65536);
             struct Coord3d pos;
             pos.x.val = pos_x;
             pos.y.val = pos_y;

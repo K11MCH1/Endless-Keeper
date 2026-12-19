@@ -70,6 +70,7 @@
 
 #include "kfx/save/SaveManager.h"
 #include "world_stream.h"
+#include "world_info_shade.h"
 #include "world_hand_predict.h"
 #include "net_state.h"
 #include "world_caretaker.h"
@@ -950,6 +951,7 @@ static void keeper_gameplay_loop(void)
         frametime_end_measurement(Frametime_FullFrame);
     } // end while
     SYNCDBG(0,"Gameplay loop finished after %lu turns",(unsigned long)get_gameturn());
+    world_info_shade_reset();
 
     // Reset the game kind because we are not in a game anymore at this point
     game.game_kind = GKind_Unset;
@@ -1357,7 +1359,9 @@ TbBool user_has_heart_zoom(NetUserId user)
     if (world_attract_active())
         return false; /* (the main menu's scenery: its white fade came in as a flash on the menu, 2026-12-07; the
                          launcher's background too: the zoom fought its first battle's camera and went white, 2026-12-08) */
-    return !user_skips_heart_zoom(user) && player_has_heart(get_net_user_player_number(user));
+    /* A joining spectator has no dungeon until join_seat installs the player. */
+    const PlayerNumber seat = get_net_user_player_number(user);
+    return seat >= 0 && seat < PLAYERS_COUNT && !user_skips_heart_zoom(user) && player_has_heart(seat);
 }
 
 void game_loop(void)

@@ -1348,6 +1348,11 @@ void word_of_power_affecting_area(struct Thing *efftng, struct Thing *tngsrc, st
     }
     if (shotst->area_range <= 0)
     {
+        /* A rolling boulder entering lava borrows this effect for its
+         * splash. It has no blast. Still diagnose a broken damage spell. */
+        if (world_mode_active() && (efftng->shot_effect.parent_class_id == TCls_Shot) &&
+            (shotst->model_flags & ShMF_Boulder) && shotst->hit_lava.effect_model == efftng->model)
+            return;
         ERRORLOG("Word of power shot configuration does not include area influence.");
         return;
     }

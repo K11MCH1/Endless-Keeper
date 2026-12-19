@@ -10,9 +10,11 @@
 #include "game_merge.h"
 #include "kfx/platform/IPlatform.h"
 #include "lua_base.h"
+#include "kfx_jobs.h"
 #include "world_stream.h"
 #include "post_inc.h"
 
+#include <SDL3/SDL.h>
 #include <cstdlib>
 #include <cstring>
 
@@ -52,7 +54,16 @@ enum SaveResult Build(const Game *game_state, const IntralevelData *ilvl, const 
     }
     bt[3] = get_time_tick_ns();
     if (result == SVR_Ok)
+    {
+        /* Endless GAME records are about 126 MB. Reserve the final growth
+         * step once to avoid copying earlier buffers on a fragmented heap.
+         * The normal growable writer also handles a failed reservation. */
+        if (sizeof(Game) >= (128u << 20)) {
+            gamebuf.data = static_cast<uint8_t *>(malloc(128u << 20));
+            if (gamebuf.data) gamebuf.cap = 128u << 20;
+        }
         result = save_encode_record(&gamebuf, &save_desc_Game, game_state, SVM_Save, err);
+    }
     bt[4] = get_time_tick_ns();
     if ((result == SVR_Ok) && (getenv("KFX_SAVE_ENCCHECK") != nullptr))
     {
@@ -89,6 +100,7 @@ enum SaveResult Build(const Game *game_state, const IntralevelData *ilvl, const 
         SAVELOG("GAME chunk: %u bytes stored as %u (%s) in %.1f ms", (unsigned)gamebuf.len, (unsigned)(out->len - game_at - 20),
             (save_codec_choice() == SCC_Ksc) ? "ksc" : (save_codec_choice() == SCC_Zstd) ? "zstd" : "zlib",
             (double)(get_time_tick_ns() - game_t0) / 1e6);
+    save_buf_free(&gamebuf); /* the container now owns its own copy */
     add(SCID_Level, ilvlbuf, true);
     if (lua_len > 0)
         succeeded = succeeded && (save_chunk_add(out, SCID_Lua, 0, lua_data, lua_len, true) == 0);
@@ -178,6 +190,39 @@ RawChunk *chunk_for(RawChunks &chunks, uint32_t id)
     }
 }
 
+/* The large Zstd GAME chunk has no schema dependency. Start it while the
+ * main thread unpacks the smaller records. Publish in file order and join
+ * even on a refused save. The shared input buffer is immutable. */
+struct GameUnpack {
+    SaveChunk chunk{};
+    SaveError error{};
+    uint8_t *bytes = nullptr;
+    uint32_t size = 0;
+    SaveResult result = SVR_Ok;
+    SDL_Thread *worker = nullptr;
+    static int SDLCALL run(void *opaque) {
+        auto *job = static_cast<GameUnpack *>(opaque);
+        job->result = save_chunk_unpack(&job->chunk, &job->bytes, &job->size, &job->error);
+        return 0;
+    }
+    void start(SaveReader scan) {
+        const char *v = getenv("KFX_PARALLEL_LOAD");
+        if (!v || !atoi(v)) return;
+        SaveError ignored{};
+        while (save_reader_next(&scan, &chunk, &ignored) == SVR_Ok) {
+            if (chunk.id != SCID_Game) continue;
+            if ((chunk.flags & SCF_Zstd) && !(chunk.flags & SCF_Ksc) && chunk.raw_len >= (1u << 20))
+                worker = SDL_CreateThread(run, "save-unpack", this);
+            break;
+        }
+    }
+    void finish() {
+        if (worker) SDL_WaitThread(worker, nullptr);
+        worker = nullptr;
+    }
+    ~GameUnpack() { finish(); free(bytes); }
+};
+
 enum SaveResult read_raw_chunks(const uint8_t *filebuf, uint32_t filelen, RawChunks &chunks, SaveError *err)
 {
     SaveReader reader;
@@ -185,6 +230,8 @@ enum SaveResult read_raw_chunks(const uint8_t *filebuf, uint32_t filelen, RawChu
     if (result != SVR_Ok)
         return result;
     chunks.minor = reader.minor;
+    GameUnpack job;
+    job.start(reader);
     SaveChunk chunk;
     while ((result = save_reader_next(&reader, &chunk, err)) == SVR_Ok)
     {
@@ -193,8 +240,19 @@ enum SaveResult read_raw_chunks(const uint8_t *filebuf, uint32_t filelen, RawChu
             continue;
         uint8_t *raw = nullptr;
         /* a KSC chunk (KFX_SAVE_CODEC=ksc) is decoded with the schema, which a writer puts before it */
-        result = save_chunk_unpack_schema(&chunk, chunks.schema.present ? chunks.schema.data.get() : nullptr,
-            chunks.schema.len, &raw, &dst->len, err);
+        if (job.worker && chunk.id == SCID_Game && chunk.body == job.chunk.body) {
+            job.finish();
+            if (job.result != SVR_Ok) {
+                if (err) *err = job.error;
+                return job.result;
+            }
+            raw = job.bytes;
+            job.bytes = nullptr;
+            dst->len = job.size;
+        } else {
+            result = save_chunk_unpack_schema(&chunk, chunks.schema.present ? chunks.schema.data.get() : nullptr,
+                chunks.schema.len, &raw, &dst->len, err);
+        }
         dst->data.reset(raw);
         if (result != SVR_Ok)
             return result;
@@ -235,7 +293,7 @@ enum SaveResult Verify(IFileSystem &filesystem, const char *fname, SaveError *er
 }
 
 enum SaveResult Read(IFileSystem &filesystem, const char *fname, CatalogueEntry *centry, Game *game_state, IntralevelData *ilvl,
-    ReadResult *out, SaveError *err)
+    ReadResult *out, SaveError *err, bool parallel_clear)
 {
     memset(out, 0, sizeof(*out));
     std::vector<uint8_t> filebuf;
@@ -262,8 +320,20 @@ enum SaveResult Read(IFileSystem &filesystem, const char *fname, CatalogueEntry 
         save_decoder_init(&decoder, &file_schema, SVM_Save);
         uint32_t used;
         memset(centry, 0, sizeof(*centry));
-        // cppcheck-suppress memsetClassFloat
-        memset(game_state, 0, sizeof(*game_state));       /* conf is SVF_RUNTIME: stays zero, caller loads it fresh */
+        /* conf is SVF_RUNTIME and must also be zero before decoding. The
+         * file verifier can run off-thread and always uses the serial path. */
+        if (parallel_clear)
+        {
+            constexpr size_t block = 2u << 20;
+            kfx_parallel_for((sizeof(Game) + block - 1) / block, 1,
+                [](uint32_t first, uint32_t last, uint32_t, void *dst) {
+                    const size_t start = first * block, end = last * block;
+                    memset(static_cast<uint8_t *>(dst) + start, 0, (end < sizeof(Game) ? end : sizeof(Game)) - start);
+                }, game_state);
+        } else {
+            // cppcheck-suppress memsetClassFloat
+            memset(game_state, 0, sizeof(*game_state));
+        }
         memset(ilvl, 0, sizeof(*ilvl));
         save_decoder_set_chunk_flags(&decoder, chunks.meta.flags);
         result = save_decode_record(&decoder, &save_desc_CatalogueEntry, chunks.meta.data.get(), chunks.meta.len, &used, centry, err);

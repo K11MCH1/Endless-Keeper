@@ -20,6 +20,8 @@ void world_inventory_show(void);
 /** Closes it; the gems it showed as new are seen. */
 void world_inventory_close(void);
 TbBool world_inventory_open(void);
+TbBool world_inventory_list_at(long x, long y);
+void world_inventory_list_scroll(int rows);
 /** Escape and right-click: shuts the Sort list or Destroy's question first (true when it did). */
 TbBool world_inventory_cancel(void);
 /** Drawn after the other windows in the middle of the view (GameUI.cpp), with its tooltip. */
@@ -40,6 +42,7 @@ TbBool world_inventory_modal(void);
 int world_inventory_pick_slot(const struct Thing *creatng);
 /** A Keepsake's picture as the Inventory has it (the floor diamond in its grade's colour), `s` pixels across, its middle
  *  at (cx, cy). */
+void world_inventory_classic_gem(int x, int y, int size, int grade);
 void world_inventory_gem_picture(struct UiCanvas *c, float cx, float cy, float s, int grade);
 
 #ifdef __cplusplus

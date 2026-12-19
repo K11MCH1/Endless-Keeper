@@ -147,8 +147,8 @@ struct RendererOpenGL::Impl {
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
-        kInvalidGpuResource};
-    static_assert(UI_IMAGE_SLOTS == 27, "ui_image_tex's initialiser names every slot");
+        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource};
+    static_assert(UI_IMAGE_SLOTS == 29, "ui_image_tex's initialiser names every slot");
     int32_t           ui_image_tex_w[UI_IMAGE_SLOTS] = {}, ui_image_tex_h[UI_IMAGE_SLOTS] = {};
     const void*       ui_image_uploaded[UI_IMAGE_SLOTS] = {}; // the copy now in each texture
     uint32_t          ui_image_uploaded_gen[UI_IMAGE_SLOTS] = {}; // (and its generation: copies are reused)
@@ -398,6 +398,7 @@ void RendererOpenGL::render_thread_init()
 
     KFX_GPU_CTX_CREATE();
 
+    RendererSetDeviceName((const char*)glGetString(GL_RENDERER));
     SYNCDBG(0, "RendererOpenGL::Init: GL context current on render thread (version: %s)", (const char*)glGetString(GL_VERSION));
 
     if (GLAD_GL_KHR_debug)

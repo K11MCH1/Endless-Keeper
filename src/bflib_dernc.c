@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <string.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -422,8 +423,49 @@ long rnc_crc(void *data, unsigned long len)
   return val;
 }
 
+/* A stats load parses names and then values from the same files. Cache
+ * ordinary config bytes for that call only, including repeated size probes.
+ * RNC data retains its existing loader. No state can cross a mod change. */
+struct ConfigRead {
+    char *path;
+    void *data;
+    long len;
+};
+static __thread struct ConfigRead *reads;
+static __thread unsigned read_bytes;
+#define READ_SLOTS 1024
+void config_reads_begin(void)
+{
+    const char *v = getenv("KFX_CONFIG_READS");
+    if (!reads && v && atoi(v)) reads = calloc(READ_SLOTS, sizeof(*reads));
+}
+void config_reads_end(void)
+{
+    if (!reads) return;
+    for (int i = 0; i < READ_SLOTS; i++) {
+        free(reads[i].path);
+        free(reads[i].data);
+    }
+    free(reads);
+    reads = NULL;
+    read_bytes = 0;
+}
+
+static struct ConfigRead *config_entry(const char *path)
+{
+    if (!reads || !path) return NULL;
+    size_t len = strlen(path);
+    if (len < 4 || (strcmp(path+len-4, ".cfg") && (len < 5 || strcmp(path+len-5, ".toml")))) return NULL;
+    unsigned h = 0;
+    for (size_t i = 0; i < len; i++) h = h * 33 + (unsigned char)path[i];
+    struct ConfigRead *e = &reads[h % READ_SLOTS];
+    return !e->path || strcmp(e->path, path) == 0 ? e : NULL;
+}
+
 long LbFileLengthRnc(const char *fname)
 {
+    struct ConfigRead *entry = config_entry(fname);
+    if (entry && entry->data) return entry->len;
     long flength;
     TbFileHandle handle = LbFileOpen(fname, Lb_FILE_MODE_READ_ONLY);
     if (!handle) {
@@ -452,6 +494,15 @@ long LbFileLengthRnc(const char *fname)
         LbSyncLog("%s: file is not RNC\n", fname);
 #endif
         flength = LbFileLengthHandle(handle);
+        if (entry && flength > 0 && flength <= 1048576 && read_bytes + flength <= (8u << 20)) {
+            void *bytes = malloc(flength);
+            if (bytes && LbFileSeek(handle, 0, Lb_FILE_SEEK_BEGINNING) >= 0 &&
+                LbFileRead(handle, bytes, flength) == flength && (entry->path = strdup(fname)) != NULL) {
+                entry->data = bytes;
+                entry->len = flength;
+                read_bytes += flength;
+            } else free(bytes);
+        }
     }
     LbFileClose(handle);
     return flength;
@@ -488,6 +539,11 @@ long UnpackM1(void * buffer, ulong bufsize)
 long LbFileLoadAt(const char *fname, void *buffer)
 {
   long filelength = LbFileLengthRnc(fname);
+  struct ConfigRead *entry = config_entry(fname);
+  if (entry && entry->data) {
+      memcpy(buffer, entry->data, entry->len);
+      return entry->len;
+  }
   TbFileHandle handle = NULL;
   if (filelength!=-1)
   {

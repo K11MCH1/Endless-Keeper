@@ -23,6 +23,7 @@
  */
 /******************************************************************************/
 #include "world_gen.h"
+#include "world_vault_plan.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -2656,7 +2657,14 @@ static int seam_gold(struct WgWorld *w, int64_t x, int64_t y)
         nr->ok = 0;
         for (cy = gy - reach; cy <= gy + reach; cy++)
             for (cx = gx - reach; cx <= gx + reach; cx++)
-                nr->e[n++] = seam_get(w, cx, cy);
+            {
+                struct SeamEntry *e = seam_get(w, cx, cy);
+                /* Even the initial, conservative box cannot reach this
+                   square. Keep lookup order and tiny-cache fallback intact. */
+                if (e->w && e->x0 < (gx+1)*SEAM_CELL && e->y0 < (gy+1)*SEAM_CELL &&
+                    e->x0 + e->w > gx*SEAM_CELL && e->y0 + e->h > gy*SEAM_CELL)
+                    nr->e[n++] = e;
+            }
         if (w->seam_epoch == epoch) {
             nr->ok = 1;
             nr->n = (uint8_t)n;
@@ -3127,7 +3135,65 @@ static void room_size(int room, int *depth, int *width)
     }
 }
 
-static void build_keeper(struct Builder *b)
+/* A bent approach still lands at the centre of the room. Keeping the
+ * outer end on its original axis also keeps the portal and mine reachable. */
+static void keeper_approach(struct Builder *b, int d, int length, int bend)
+{
+    if (!bend) {
+        b_corridor(b,d,3,2+length,b->owner);
+        return;
+    }
+    const int dx=dir_x[d], dy=dir_y[d];
+    const int64_t x=b->ox+3*dx, y=b->oy+3*dy;
+    const int64_t u=x+(length-1)*dx, v=y+(length-1)*dy;
+    for (int i=0; i<length; ++i)
+        b_set(b,x+i*dx-bend*dy,y+i*dy+bend*dx,WgS_Claimed,b->owner);
+    for (int i=0; i!=bend; i+=bend<0 ? -1 : 1) {
+        b_set(b,x-i*dy,y+i*dx,WgS_Claimed,b->owner);
+        b_set(b,u-i*dy,v+i*dx,WgS_Claimed,b->owner);
+    }
+}
+
+/* Join adjacent wings outside the Heart chamber. Leave the functional room
+ * tiles intact, including the lair cells reserved for the initial residents. */
+static void keeper_link(struct Builder *b, int d, const int64_t *far)
+{
+    const int next=(d+1)%4;
+    for (int k=0; k<2; ++k) {
+        const int a=k ? next : d, v=k ? d : next;
+        const int64_t x=b->ox+dir_x[a]*(far[a]-2), y=b->oy+dir_y[a]*(far[a]-2);
+        for (int i=1; i<=far[v]-2; ++i) {
+            const int64_t px=x+i*dir_x[v], py=y+i*dir_y[v];
+            if (!b_is_set(b,px,py)) b_set(b,px,py,WgS_Claimed,b->owner);
+        }
+    }
+}
+
+/* Four room nodes plus the Heart. Bits 0..3 are radial passages, 4..7
+ * link consecutive wings. Pick a spanning tree and optional shortcuts.
+ * A far wing can now be entered through its neighbours alone. */
+static unsigned keeper_routes(struct Rng *routes)
+{
+    unsigned reached=0,links=0;
+    while (reached!=15)
+    {
+        int choices[8],count=0;
+        for (int i=0;i<4;i++)
+        {
+            if (!(reached&(1u<<i))) choices[count++]=i;
+            if (((reached>>i)^(reached>>((i+1)%4)))&1) choices[count++]=i+4;
+        }
+        int edge=choices[rng_randint(routes,0,count-1)];
+        links|=1u<<edge;
+        reached|=1u<<(edge%4);
+        if (edge>=4) reached|=1u<<((edge+1)%4);
+    }
+    for (int i=0;i<8;i++)
+        if (rng_randint(routes,0,4)==0) links|=1u<<i;
+    return links;
+}
+
+static void build_keeper(struct Builder *b, int version)
 {
     static const int64_t imp_spots[6][2] = {{-2, -2}, {2, -2}, {-2, 2}, {2, 2}, {0, -2}, {0, 2}};
     struct Rng *rng = &b->rng;
@@ -3140,6 +3206,10 @@ static void build_keeper(struct Builder *b)
     const char *pool_names[16];
     int pool_w[16], npool, nlair = 0, k, i;
 
+    /* A separate roll preserves the choice of rooms and the starting army. */
+    const int organic=version>=WG_BLEND_VERSION;
+    struct Rng routes={hash2(b->seed,0x57415244ULL)};
+    const unsigned links=organic ? keeper_routes(&routes) : 15;
     b_heart_room(b, me);
     rooms[0] = WgS_Lair;
     rooms[1] = WgS_Hatchery;
@@ -3149,7 +3219,12 @@ static void build_keeper(struct Builder *b)
     for (k = 0; k < 4; k++) {
         int d = dirs[k], room = rooms[k], depth, width;
         int64_t length = rng_randint(rng, 3, 4), start;
-        b_corridor(b, d, 3, 2 + length, me);
+        if (organic) length+=rng_randint(&routes,0,6);
+        if (links&(1u<<d))
+        {
+            const int turn=organic ? (int)rng_randint(&routes,-2,2) : 0;
+            keeper_approach(b,d,(int)length,turn);
+        }
         room_size(room, &depth, &width);
         if (room == WgS_Lair && b->distance > 400)
             width = 5;
@@ -3162,6 +3237,8 @@ static void build_keeper(struct Builder *b)
         arm_room[d] = room;
         arm_far[d] = start + depth;
     }
+    for (int d=0;d<4;d++)
+        if (links&(16u<<d)) keeper_link(b,d,arm_far);
     for (k = 0; k < 4; k++)
         if (arm_room[dirs[k]] != WgS_Lair)
             others[nothers++] = dirs[k];
@@ -3678,6 +3755,8 @@ static void build_portal(struct Builder *b)
     b->lay->ref.portal_y = oy;
 }
 
+#include "world_vault_gen.inc"
+
 static void build_reward(struct Builder *b)
 {
     static const int kind_w[3] = {3, 3, 4};
@@ -3783,11 +3862,18 @@ static void make_cand(const struct WgWorld *w, struct Cand *c, int type, int64_t
         c->seed = hash2(w->seed, w->spec_salt[type]);
     else
         c->seed = hash5(w->seed, w->spec_salt[type], (uint64_t)ccx, (uint64_t)ccy, 1);
+    /* Spacing leaves at least 17 slabs between two reward origins. */
+    if (type==WgT_Reward && w->version>=WG_VAULT_VERSION && distance>=80 && c->seed%100<32) {
+        c->x1=ox-VaultRadius;
+        c->x2=ox+VaultRadius;
+        c->y1=oy-VaultRadius;
+        c->y2=oy+VaultRadius;
+    }
 }
 
-static struct Layout *build_layout(const struct Cand *c)
+static struct Layout *build_layout(const struct Cand *c, int version)
 {
-    int side = 2 * specs[c->type].radius + 1;
+    int side = (int)(c->x2-c->x1+1);
     size_t ncells = (size_t)side * (size_t)side;
     size_t bytes = sizeof(struct Layout) + 3 * ncells;
     struct Layout *L = (struct Layout *)malloc(bytes);
@@ -3828,11 +3914,25 @@ static struct Layout *build_layout(const struct Cand *c)
     b.biome = c->biome;
     switch (c->type) {
     case WgT_Start: b.owner = WgO_Player; build_start(&b); break;
-    case WgT_Keeper: b.owner = WgO_Keeper; build_keeper(&b); break;
-    case WgT_Fortress: b.owner = WgO_Heroes; build_fortress(&b); break;
+    case WgT_Keeper: b.owner = WgO_Keeper; build_keeper(&b,version); break;
+    case WgT_Fortress:
+        /* Since v11 this is a reservation only. A rejected plan leaves natural
+         * ground, with no square base, guards, loot or gate underneath it. */
+        if (version >= WG_STRONGHOLDS_VERSION) {
+            L->ref.gate_x = b.ox;
+            L->ref.gate_y = b.oy;
+        } else {
+            b.owner = WgO_Heroes;
+            build_fortress(&b);
+        }
+        break;
     case WgT_Portal: b.owner = WgO_Neutral; build_portal(&b); break;
     case WgT_Rival: b.owner = WgO_Keeper; build_rival(&b); break;
-    default: b.owner = WgO_Neutral; build_reward(&b); break;
+    default:
+        b.owner = WgO_Neutral;
+        if (side==2*VaultRadius+1) build_vault(&b);
+        else build_reward(&b);
+        break;
     }
     return L;
 }
@@ -3880,6 +3980,10 @@ static int blocked(struct WgWorld *w, const struct Cand *c)
     for (t = WgT_Keeper; t < WgT_COUNT; t++)
         if (specs[t].priority > specs[c->type].priority)
             mask |= 1u << t;
+    /* A v13 fortress is only a proposed location. Portals and caves are
+     * placed independently. The actual plan moves for portals and incorporates caves. */
+    if (w->version >= WG_BLEND_VERSION && (c->type == WgT_Portal || c->type == WgT_Reward))
+        mask &= ~(1u << WgT_Fortress);
     if (mask == 0)
         return 0;
     return structs_in(w, c->x1 - m, c->y1 - m, c->x2 + m, c->y2 + m, mask, NULL, 0, 1) > 0;
@@ -3914,7 +4018,8 @@ static double chance_bound(const struct WgWorld *w, int type)
 }
 
 /** World.candidate: the structure start of one region, if any. */
-static int candidate(struct WgWorld *w, int type, int64_t rx, int64_t ry, struct Cand *out)
+static int candidate(struct WgWorld *w, int type, int64_t rx, int64_t ry, struct Cand *out,
+                     int64_t bx1, int64_t by1, int64_t bx2, int64_t by2)
 {
     const struct Spec *sp = spec_of(w, type);
     uint32_t i = key_hash(type, rx, ry) & (CAND_CAP - 1);
@@ -3939,13 +4044,23 @@ static int candidate(struct WgWorld *w, int type, int64_t rx, int64_t ry, struct
     span = sp->spacing - sp->separation;
     ccx = rx * sp->spacing + rng_randint(&rng, 0, span - 1);
     ccy = ry * sp->spacing + rng_randint(&rng, 0, span - 1);
+    /* Every retry rolls an origin inside this one chunk. If even the union
+       of all possible boxes misses, skip terrain and recursive placement
+       checks. Do not cache a miss specific to this query. */
+    const int64_t x = ccx * WG_CHUNK, y = ccy * WG_CHUNK;
+    const int radius = specs[type].radius;
+    if (!overlap(x - radius, y - radius, x + WG_CHUNK - 1 + radius, y + WG_CHUNK - 1 + radius,
+                 bx1, by1, bx2, by2))
+        return 0;
     roll = rng_random(&rng);
     ox = ccx * WG_CHUNK + rng_randint(&rng, 4, 11);
     oy = ccy * WG_CHUNK + rng_randint(&rng, 4, 11);
     memset(&c, 0, sizeof c);
     in_range = ccx >= WG_I32_MIN && ccx <= WG_I32_MAX && ccy >= WG_I32_MIN && ccy <= WG_I32_MAX;
     chance = sp->chance;
-    if (in_range && roll < chance_bound(w, type)) {
+    /* A stronghold carves its own approach. Do not reroll its anchor for rock,
+     * water, lava or a biome boundary. Other structures retain their terrain rules. */
+    if (in_range && roll < chance_bound(w, type) && !(type == WgT_Fortress && w->version >= WG_BLEND_VERSION)) {
         /* never inside impenetrable rock or sealed off by it: other places in the same chunk, else no structure */
         int tries = 1;
         rock = !reachable(w, ox, oy) || (w->version >= 7 && !fits7(w, type, ox, oy));
@@ -4007,6 +4122,7 @@ static int structs_in(struct WgWorld *w, int64_t bx1, int64_t by1, int64_t bx2, 
     for (t = WgT_Keeper; t < WgT_COUNT; t++) {
         const struct Spec *sp = spec_of(w, t);
         int64_t reach = sp->radius, rx, ry, r1x, r1y, r2x, r2y;
+        if (t==WgT_Reward && w->version>=WG_VAULT_VERSION) reach=VaultRadius;
         if (!(mask & (1u << t)))
             continue;
         if (t == WgT_Rival && w->version < WG_RIVALS_FROM_VERSION)
@@ -4018,7 +4134,8 @@ static int structs_in(struct WgWorld *w, int64_t bx1, int64_t by1, int64_t bx2, 
         for (rx = r1x; rx <= r2x; rx++)
             for (ry = r1y; ry <= r2y; ry++) {
                 struct Cand c;
-                if (candidate(w, t, rx, ry, &c) && overlap(c.x1, c.y1, c.x2, c.y2, bx1, by1, bx2, by2)) {
+                if (candidate(w, t, rx, ry, &c, bx1, by1, bx2, by2) &&
+                    overlap(c.x1, c.y1, c.x2, c.y2, bx1, by1, bx2, by2)) {
                     if (any_only)
                         return 1;
                     if (n < max)
@@ -4044,7 +4161,7 @@ static struct Layout *get_layout(struct WgWorld *w, const struct Cand *c, int *t
             return L;
         i = (i + 1) & (LAY_CAP - 1);
     }
-    L = build_layout(c);
+    L = build_layout(c, w->version);
     if (L == NULL)
         return NULL;
     if (w->lay_count < LAY_MAX_FILL) {
@@ -4126,7 +4243,8 @@ struct WgWorld *wg_world_create_version(uint64_t seed, int version)
     w->s_seam = hash2(seed, salt2("feature:", "goldseam", 8));
     for (i = 0; i < WgT_COUNT; i++)
         w->spec_salt[i] = salt2("structure:", type_names[i], strlen(type_names[i]));
-    w->version = version >= WG_FOREST_VERSION ? WG_FOREST_VERSION : version >= 11 ? 11 : version >= 10 ? 10 : version >= 9 ? 9 : version >= 8 ? 8 : version >= 7 ? 7 : 6;
+    w->version = version < WG_GENERATOR_VERSION ? WG_GENERATOR_VERSION :
+        (version > WG_GENERATOR_LATEST ? WG_GENERATOR_LATEST : version);
     if (w->version >= 7)
         w->gmemo = (struct GroundMemo *)calloc(1, sizeof(struct GroundMemo)); /* NULL: it works without */
     if (w->version >= 7) {
@@ -4146,7 +4264,7 @@ struct WgWorld *wg_world_create_version(uint64_t seed, int version)
         }
     }
     make_cand(w, &w->start, WgT_Start, 0, 0, START_X, START_Y, hypot_int(0, 0), biome_at_v(w, START_X, START_Y));
-    w->start_layout = build_layout(&w->start);
+    w->start_layout = build_layout(&w->start, w->version);
     if (w->start_layout == NULL) {
         wg_world_destroy(w);
         return NULL;
@@ -4332,9 +4450,23 @@ int wg_generate_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk 
     }
     out->struct_count = nout;
     /* version 10: the snow's water is ice (the land's and the structures' alike) */
-    if (w->version >= WG_ICE_FROM_VERSION)
+    if (w->version >= WG_ICE_FROM_VERSION) {
+        /* Byte masks only. Leave floating-point climate evaluation untouched. */
+#if (defined(__SSE2__) || defined(__ARM_NEON)) && defined(__GNUC__) && !defined(WG_SCALAR)
+        typedef uint8_t Row __attribute__((vector_size(16)));
+        for (i = 0; i < WG_CHUNK_CELLS; i += 16) {
+            Row land, biome;
+            memcpy(&land, out->slabs+i, sizeof(land));
+            memcpy(&biome, out->biomes+i, sizeof(biome));
+            Row freeze = (land == WgS_Water) & (biome == WgB_Frozen);
+            land ^= freeze & (WgS_Water ^ WgS_Ice);
+            memcpy(out->slabs+i, &land, sizeof(land));
+        }
+#else
         for (i = 0; i < WG_CHUNK_CELLS; i++)
             out->slabs[i] = (uint8_t)frozen_ground(out->slabs[i], out->biomes[i]);
+#endif
+    }
     /* space round the start dungeon, whatever put it there: no gold or dense gold within START_GOLD_FREE and no
      * dirt path within START_PATH_FREE (both become earth) */
     if (overlap(cx0, cy0, cx0 + WG_CHUNK - 1, cy0 + WG_CHUNK - 1, START_X - START_PATH_FREE, START_Y - START_PATH_FREE,
@@ -4407,6 +4539,45 @@ int wg_structures_in(struct WgWorld *w, int64_t x1, int64_t y1, int64_t x2, int6
     }
     free(buf);
     return n + pairs; /* (pairs past max are counted as one: more than max either way) */
+}
+
+int wg_land_fits(struct WgWorld *w, int64_t x1, int64_t y1, int64_t x2, int64_t y2, int no_provinces)
+{
+    /* biomes only: reading the ground itself generates its chunks, seconds for a start's choice (2026-11-12) */
+    for (int64_t y = y1; y <= y2 + 7; y += 8)
+        for (int64_t x = x1; x <= x2 + 7; x += 8)
+        {
+            const int b = wg_biome_at(w, min64(x, x2), min64(y, y2));
+            if ((b == WgB_DeadMans) || (b == WgB_LavaOcean) || (b == WgB_FloodedOcean) ||
+                (no_provinces && (b >= WG_V6_BIOMES) && b!=WgB_DarkForest))
+                return 0;
+        }
+    return 1;
+}
+
+int wg_stronghold_clear(struct WgWorld *w, const struct WgStructRef *fort, int64_t x, int64_t y, int a, int margin)
+{
+    struct WgStructRef hits[2];
+    const int blend = w->version >= WG_BLEND_VERSION;
+    const unsigned mask = (1u << WgT_Keeper) | (1u << WgT_Fortress) | (1u << WgT_Portal) |
+        (blend ? 0 : (1u << WgT_Reward));
+    const int r = a + margin;
+    /* wg_structures_in omits the original player start. Protect its portal too. */
+    if (blend && overlap(x-r,y-r,x+r,y+r,w->start.x1,w->start.y1,w->start.x2,w->start.y2))
+        return 0;
+    const int n = wg_structures_in(w, x-r, y-r, x+r, y+r, mask, hits, 2);
+    if (fort == NULL ? n != 0 : (n != 1 || !same_id(&hits[0].id, &fort->id)))
+        return 0;
+    /* Ordinary caves still blend. A puzzle needs its switch and partition intact. */
+    if (blend) {
+        if (w->version<WG_VAULT_VERSION) return 1;
+        struct WgStructRef caves[16];
+        int count=wg_structures_in(w,x-r,y-r,x+r,y+r,1u<<WgT_Reward,caves,16);
+        if (count>16) return 0;
+        for (int i=0;i<count;i++) if (caves[i].vault) return 0;
+        return 1;
+    }
+    return wg_land_fits(w, x-a, y-a, x+a, y+a, 0);
 }
 
 unsigned wg_structure_memory_epoch(const struct WgWorld *w)

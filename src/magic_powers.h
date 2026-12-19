@@ -84,6 +84,9 @@ TbResult magic_use_power_on_subtile(PlayerNumber plyr_idx, PowerKind spl_idx,
 TbResult magic_use_power_on_level(PlayerNumber plyr_idx, PowerKind spl_idx, KeepPwrLevel power_level, unsigned long mod_flags);
 
 void slap_creature(struct PlayerInfo *player, struct Thing *thing);
+void turn_off_power_sight_of_evil(PlayerNumber plyr_idx);
+int power_sight_radius(PlayerNumber owner, KeepPwrLevel level, int age);
+TbBool power_sight_explored(MapSubtlCoord x,MapSubtlCoord y,PlayerNumber p);
 void update_power_sight_explored(struct PlayerInfo *player);
 TbBool update_creature_influenced_by_call_to_arms_at_pos(struct Thing *creatng, const struct Coord3d *cta_pos);
 /******************************************************************************/

@@ -164,6 +164,7 @@ extern const struct NamedCommand object_update_functions_desc[];
 /******************************************************************************/
 extern unsigned long objects_made;
 struct Thing *create_object(const struct Coord3d *pos, ThingModel model, unsigned short owner, long parent_idx);
+int restore_missing_object_lights(void);
 void destroy_object(struct Thing *thing);
 TngUpdateRet update_object(struct Thing *thing);
 TbBool thing_is_object(const struct Thing *thing);

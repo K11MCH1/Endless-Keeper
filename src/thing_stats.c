@@ -1345,6 +1345,7 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
     if (undead_sealed(thing) || undead_heart_guarded(thing) || bloody_pool_protects(thing) ||
         (undead_eye(thing) && thing->health <= 0))
         return 0;
+    if ((thing->flags&TAF_Vault) && !undead_eye(thing)) return 0;
     if (thing->flags & (TAF_ShSealed|TAF_Perched)) return 0;
     if (thing->flags & TAF_ShObjective) return world_sh_damage(thing,dmg);
     if (source==DamageSpell && thing->class_id==TCls_Creature)

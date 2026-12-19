@@ -108,6 +108,14 @@ static bool zero_read_on(void)
 static bool mem_all_zero(const uint8_t *p, size_t n)
 {
     size_t i = 0;
+    for (; i + 32 <= n; i += 32)
+    {
+        uint64_t a, b, c, d;
+        memcpy(&a, p + i, 8); memcpy(&b, p + i + 8, 8);
+        memcpy(&c, p + i + 16, 8); memcpy(&d, p + i + 24, 8);
+        if ((a | b | c | d) != 0)
+            return false;
+    }
     for (; i + 8 <= n; i += 8)
     {
         uint64_t v;

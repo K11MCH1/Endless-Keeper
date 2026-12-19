@@ -99,6 +99,9 @@ short at_torture_room(struct Thing *thing)
     }
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     cctrl->target_room_id = 0;
+    /* A thawed captive must first regain a place in its chamber. */
+    const TbBool waiting = (cctrl->creature_control_flags & CCFlg_AwaitingConversion) != 0;
+    cctrl->creature_control_flags &= ~CCFlg_AwaitingConversion;
     struct Room* room = get_room_thing_is_on(thing);
     if (!room_initially_valid_as_type_for_thing(room, get_room_role_for_job(Job_PAINFUL_TORTURE), thing))
     {
@@ -114,6 +117,8 @@ short at_torture_room(struct Thing *thing)
     }
     add_creature_to_torture_room(thing, room);
     cctrl->creature_control_flags |= CCFlg_NoCompControl;
+    if (waiting && !world_torture_pending(room->owner))
+        cctrl->creature_control_flags |= CCFlg_AwaitingConversion;
     cctrl->tortured.assigned_torturer = 0;
     cctrl->turns_at_job = get_gameturn();
     cctrl->tortured.state_start_turn = get_gameturn();
@@ -138,7 +143,7 @@ short cleanup_torturing(struct Thing *creatng)
     }
     // If the creature has flight ability, return it to flying state
     restore_creature_flight_flag(creatng);
-    cctrl->creature_control_flags &= ~CCFlg_NoCompControl;
+    cctrl->creature_control_flags &= ~(CCFlg_NoCompControl | CCFlg_AwaitingConversion);
     remove_creature_from_torture_room(creatng);
     state_cleanup_in_room(creatng);
     return 1;
@@ -616,6 +621,25 @@ CrCheckRet process_torture_function(struct Thing *creatng)
     }
     struct CreatureModelConfig *crconf = creature_stats_get_from_thing(creatng);
     struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
+    if (world_mode_active() && room->owner != creatng->owner)
+    {
+        /* Keep the job and device. No new damage, death roll or conversion roll while waiting. */
+        if (cctrl->creature_control_flags & CCFlg_AwaitingConversion)
+        {
+            if (world_army_has_space(room->owner))
+            {
+                convert_tortured_creature_owner(creatng, room->owner);
+                return CrCkRet_Continue;
+            }
+            cctrl->turns_at_job = get_gameturn();
+            return CrCkRet_Available;
+        }
+        if (world_torture_pending(room->owner))
+        {
+            cctrl->turns_at_job = get_gameturn();
+            return CrCkRet_Available;
+        }
+    }
     anger_apply_anger_to_creature(creatng, crconf->annoy_in_torture, AngR_Other, 1);
     if ((long)get_gameturn() >= cctrl->turns_at_job + game.conf.rules[room->owner].health.turns_per_torture_health_loss)
     {
@@ -660,6 +684,12 @@ CrCheckRet process_torture_function(struct Thing *creatng)
                    rooms */
                 if (world_torture_converts(creatng, room->owner))
                 {
+                    if (!creature_kind_is_for_dungeon_diggers_list(room->owner, creatng->model) &&
+                        !world_army_has_space(room->owner))
+                    {
+                        world_torture_wait(creatng, room->owner);
+                        return CrCkRet_Available;
+                    }
                     convert_tortured_creature_owner(creatng, room->owner);
                     return CrCkRet_Continue;
                 }

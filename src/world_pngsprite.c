@@ -144,6 +144,13 @@ static TbBool wps_frame(const unsigned char *px, int stride, int w, int h, int l
     return true;
 }
 
+TbBool world_rgba_sprite(const unsigned char *pixels, int w, int h, struct TbSprite *spr)
+{
+    if (!pixels || !engine_palette || w <= 0 || h <= 0 || w > 255 || h > 255)
+        return false;
+    return wps_frame(pixels, w, w, h, 128, 255, spr);
+}
+
 TbBool world_png_sprite(const char *fxrel, struct TbSprite *spr)
 {
     memset(spr, 0, sizeof(*spr));
@@ -153,7 +160,7 @@ TbBool world_png_sprite(const char *fxrel, struct TbSprite *spr)
     unsigned char *px = wps_read(prepare_file_path(FGrp_FxData, fxrel), &w, &h);
     if (px == NULL)
         return false;
-    const TbBool ok = wps_frame(px, w, w, h, 128, 255, spr);
+    const TbBool ok = world_rgba_sprite(px, w, h, spr);
     free(px);
     return ok;
 }

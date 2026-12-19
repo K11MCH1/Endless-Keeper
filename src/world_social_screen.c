@@ -1078,6 +1078,16 @@ static void ss_paint_requests(struct UiCanvas *c, const struct UmStyle *st, floa
 #define SSC_TIP_MS 250UL
 static const char *const ssc_heads[SS_COLS] = {"", "Name", "Level", "Creatures", "Rooms", "Spells", "Traps", "Time Played",
     "Last Online", "Ping"};
+static const char *ssc_heading(int col)
+{
+    if (MyScreenWidth < 900)
+    {
+        if (col == SsC_Played) return "Played";
+        if (col == SsC_Creatures) return "Units";
+        if (col == SsC_Level) return "Lv";
+    }
+    return ssc_heads[col];
+}
 #define SSC_ROW_TIP_MS 700UL
 
 static struct {
@@ -1197,7 +1207,7 @@ static void ssc_layout(void)
         else if (c == SsC_Face)
             need[c] = ss.row_h - 8.0f * u + 16.0f * u;
         else
-            need[c] = fmaxf(fixed[c] * u, (float)max(world_window_plain_width(ssc_heads[c], hcap),
+            need[c] = fmaxf(fixed[c] * u, (float)max(world_window_plain_width(ssc_heading(c), hcap),
                 world_window_plain_width(sample[c], vcap)) + ((c == SsC_Last) ? SS_LAST_PAD : 12.0f) * u + 8.0f * u);
         sum += need[c];
     }
@@ -1249,28 +1259,10 @@ static void ssc_layout(void)
 }
 
 /** A button: the side panel's gold bar, lit under the pointer, its word in the game's capitals (off: dim plain). */
-static void ssc_button(const float *rf, int mx, int my, TbBool off, TbBool modal, int cap, const char *label)
+static void ssc_button(const float *rf, int mx, int my, TbBool off, TbBool modal, const char *label)
 {
-    const int x = (int)rf[0], y = (int)rf[1], w = (int)(rf[2] - rf[0]), h = (int)(rf[3] - rf[1]);
-    if (w <= 0)
-        return;
-    const struct TbSprite *spr = get_button_sprite(GBS_frontend_button_std_c);
-    if ((spr == NULL) || (spr->SHeight == 0))
-        return;
-    const int bu = max(1, h * 16 / spr->SHeight);
-    draw_bar64k(x, y, bu, max(w, 72 * bu / 16));
-    const TbBool hot = !off && !modal && ss_in(rf, mx, my);
-    if (hot)
-    {
-        const int rim = 6 * bu / 16;
-        draw_lit_bar64k(x - rim, y - rim, bu, max(w, 72 * bu / 16) + rim);
-    }
-    const int d = (hot && lbDisplay.MLeftButton) ? max(1, (int)ss.u) : 0;
-    if (off)
-        world_window_plain(x + h / 2, y + (h - world_window_plain_cap()) / 2, w - h, world_window_plain_cap(), 1,
-            world_window_ink(WwI_Dim), label);
-    else
-        world_window_display(x + h / 2, y + (h - cap) / 2 + d, w - h, cap, 1, label);
+    world_window_classic_bar((int)rf[0], (int)rf[1], (int)(rf[2]-rf[0]), (int)(rf[3]-rf[1]), label,
+        !modal && ss_in(rf, mx, my), !off);
 }
 
 /** A thin rule round a box. */
@@ -1538,7 +1530,7 @@ static void ssc_draw_requests(int mx, int my)
     LbDrawBox(x0 + (int)(20.0f * u), y0 + (int)(56.0f * u), x1 - x0 - (int)(40.0f * u), max(1, (int)(u * 1.4f + 0.5f)),
         world_window_ink(WwI_Rule));
     TbBool any = false;
-    const int cap = ssc_plain(15.0f), bcap = max(max(4, (int)(38.0f * u * 0.42f)), min(world_window_plain_cap() + 2, (int)(38.0f * u * 0.55f)));
+    const int cap = ssc_plain(15.0f);
     for (int i = 0; i < SS_REQ_ROWS; i++)
     {
         const PlayerNumber q = ss.req_seat[i];
@@ -1551,11 +1543,11 @@ static void ssc_draw_requests(int mx, int my)
         const int nw = (int)ss.req_btn[i][0][0] - x0 - (int)(34.0f * u);
         world_window_plain(x0 + (int)(22.0f * u), ry + (rh - cap) / 2, nw, cap, 0, world_window_ink(WwI_Bright), name);
         for (int b = 0; b < 2; b++)
-            ssc_button(ss.req_btn[i][b], mx, my, false, false, bcap, b ? "Accept" : "Refuse");
+            ssc_button(ss.req_btn[i][b], mx, my, false, false, b ? "Accept" : "Refuse");
     }
     if (!any)
         world_window_plain(x0, y0 + (int)(76.0f * u), x1 - x0, cap, 1, world_window_ink(WwI_Dim), "No Friend Requests.");
-    ssc_button(ss.req_close, mx, my, false, false, max(4, (int)((ss.req_close[3] - ss.req_close[1]) * 0.42f)), "Close");
+    ssc_button(ss.req_close, mx, my, false, false, "Close");
     (void)y1;
 }
 
@@ -1693,11 +1685,11 @@ static void ssc_draw(void)
         {
             const int cx = (int)ss.col_x[col], cw = (int)(ss.col_x[col + 1] - ss.col_x[col]);
             if (col == SsC_Name)
-                world_window_plain(cx + (int)(10.0f * u), hy, cw - (int)(10.0f * u), hcap, 0, world_window_ink(WwI_Gold), ssc_heads[col]);
+                world_window_plain(cx + (int)(10.0f * u), hy, cw - (int)(10.0f * u), hcap, 0, world_window_ink(WwI_Gold), ssc_heading(col));
             else if (col == SsC_Last)
-                world_window_plain(cx, hy, cw - (int)(SS_LAST_PAD * u), hcap, 2, world_window_ink(WwI_Gold), ssc_heads[col]);
+                world_window_plain(cx, hy, cw - (int)(SS_LAST_PAD * u), hcap, 2, world_window_ink(WwI_Gold), ssc_heading(col));
             else
-                world_window_plain(cx + (int)(2.0f * u), hy, cw - (int)(4.0f * u), hcap, 1, world_window_ink(WwI_Gold), ssc_heads[col]);
+                world_window_plain(cx + (int)(2.0f * u), hy, cw - (int)(4.0f * u), hcap, 1, world_window_ink(WwI_Gold), ssc_heading(col));
         }
     }
     /* the rows' well */
@@ -1723,10 +1715,10 @@ static void ssc_draw(void)
     {
         char req[32];
         ssc_req_label(req, sizeof(req));
-        ssc_button(ss.back, mx, my, false, modal, ssc.cap, ss.compact ? "Profile" : "Return to Profile");
+        ssc_button(ss.back, mx, my, false, modal, ss.compact ? "Profile" : "Return to Profile");
         ssc_draw_toggle(mx, my, modal);
-        ssc_button(ss.req, mx, my, false, modal, ssc.cap, req);
-        ssc_button(ss.close, mx, my, false, modal, ssc.cap, "Close");
+        ssc_button(ss.req, mx, my, false, modal, req);
+        ssc_button(ss.close, mx, my, false, modal, "Close");
     }
     if (ss.menu_open)
         ssc_draw_menu(mx, my, now);

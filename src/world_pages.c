@@ -336,6 +336,24 @@ TbBool wp_island_bounds(MapSlabCoord slb_x, MapSlabCoord slb_y, MapSlabCoord *x1
     return true;
 }
 
+TbBool wp_may_connect(MapSubtlCoord ax, MapSubtlCoord ay, MapSubtlCoord bx, MapSubtlCoord by)
+{
+    if (!world_paged)
+        return true;
+    struct WorldPage *start = wp_page_of_subtile(ax, ay);
+    const struct WorldPage *end = wp_page_of_subtile(bx, by);
+    if ((start == NULL) || (end == NULL))
+        return false;
+    if ((start == end) || !wp_queue_room())
+        return true;
+    /* A bounding box can contain another, disconnected island. Check
+     * the actual flood mark. The next search sees any pages loaded since. */
+    const uint32_t mark = wp_new_mark();
+    int32_t x1, y1, x2, y2;
+    wp_island_flood(start, mark, &x1, &y1, &x2, &y2);
+    return end->island_mark == mark;
+}
+
 static int wp_box_cmp(const void *a, const void *b)
 {
     const struct WpBox *ba = (const struct WpBox *)a, *bb = (const struct WpBox *)b;

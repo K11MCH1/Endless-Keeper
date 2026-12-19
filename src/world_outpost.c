@@ -55,6 +55,7 @@
 #include "world_stream.h"
 #include "world_setpiece.h"
 #include "world_gen.h"
+#include "world_genahead.h"
 #include "world_wild.h"
 #include "world_progress.h"
 #include "world_daynight.h"
@@ -90,17 +91,9 @@ extern "C" {
 #endif
 /******************************************************************************/
 #define SH_N_MAX SH_SIDE
-#define SH_OLD_MAX 47
 static TbBool sh_new(void) { return world_gen_version() >= WG_STRONGHOLDS_VERSION; }
 #define LEGACY_N 21             /* the outposts before the sizes */
-#define OP_REGION 96            /* one outpost at most per 96x96 slabs (6x6 chunks) */
-#define OP_CHANCE 55            /* percent of regions with one */
-#define OP_START_DIST 70        /* slabs from the world's start at least */
-#define OP_PATH 6               /* earth dug out from an outpost's entrance */
-#define OP_MARGIN 4             /* slabs kept clear of the generator's structures */
-#define SH_SHIFT 10 /* the generator's fortress radius */
-#define FT_REACH (sh_new() ? SH_SIDE / 2 + 2 + SH_SHIFT : SH_OLD_MAX / 2 + 2) /* slabs from a fortress's middle its ground can reach */
-#define SH_MAX_GATES 12
+#define FT_REACH (sh_new() ? SH_REACH : SH_OLD_MAX / 2 + 2) /* slabs from a fortress's middle its ground can reach */
 #define SH_MAX_TRAPS 48
 #define SH_MAX_ITEMS 96
 #define OP_CACHE 256 /* direct-mapped by region */
@@ -109,8 +102,6 @@ static TbBool sh_new(void) { return world_gen_version() >= WG_STRONGHOLDS_VERSIO
 #define SH_WANDER_MIN 6         /* slabs a roaming hero walks at least */
 #define SH_WANDER_MAX 28        /* and at most */
 
-enum ShFamily { ShF_Outpost = 0, ShF_Fortress = 1 };
-enum ShTier { ShT_Small = 0, ShT_Moderate, ShT_Medium, ShT_Large, ShT_Massive, ShT_COUNT, ShT_Legacy = 6, ShT_None = 7 };
 static const char *const sh_tier_names[8] = {"small", "moderate", "medium", "large", "massive", "?", "legacy", "none"};
 static const int sh_outpost_n[ShT_COUNT] = {19, 25, 31, 39, 47};
 static const int sh_fortress_n[ShT_COUNT] = {17, 23, 31, 39, 47};
@@ -128,10 +119,8 @@ struct ShItem {
 
 enum ShGateFlags { ShG_Breach = 0x01, ShG_Heart = 0x02, ShG_Decor = 0x04 };
 
-#define SH_GOALS 12
-enum ShLeader { ShL_Priest=1, ShL_Knight, ShL_Mage, ShL_Archer, ShL_Champion };
-struct ShGoal { uint8_t kind,x,y; };
 struct OpPlan {
+    struct ShApproach approach;
     struct ShGoal goal[SH_GOALS];
     uint8_t goals, ritual, commander, bell;
     uint8_t family, tier;
@@ -219,24 +208,6 @@ static struct {
 } op_cache[OP_CACHE];
 
 /******************************************************************************/
-struct OpRng {
-    uint64_t s;
-};
-
-static uint64_t op_mix(uint64_t x)
-{
-    x += 0x9E3779B97F4A7C15ULL;
-    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
-    return x ^ (x >> 31);
-}
-
-static int op_rand(struct OpRng *r, int n)
-{
-    r->s = op_mix(r->s);
-    return (n > 0) ? (int)(r->s % (uint64_t)n) : 0;
-}
-
 static int64_t op_floor_div(int64_t a, int64_t b)
 {
     int64_t q = a / b;
@@ -329,9 +300,10 @@ static TbBool sh_trap_at(const struct OpPlan *p, int x, int y)
     return false;
 }
 
-/* hero rooms */
+/* Role 7 is a Hall of Champions. Keep its footprint as OpC_Room for the
+ * objective planner, but stamp hero-owned paving without a functional room. */
 static const uint8_t op_room_kinds[] = {SlbT_TRAINING, SlbT_LIBRARY, SlbT_BARRACKS, SlbT_GUARDPOST, SlbT_TREASURE,
-    SlbT_PRISON, SlbT_TORTURE, SlbT_TEMPLE, SlbT_LAIR};
+    SlbT_PRISON, SlbT_TORTURE, SlbT_CLAIMED, SlbT_LAIR};
 #define OP_ROOM_KINDS ((int)(sizeof(op_room_kinds) / sizeof(op_room_kinds[0])))
 
 static long sh_object_model(const char *name)
@@ -1378,7 +1350,14 @@ static void sh_exits(struct OpPlan *p, int64_t wx0, int64_t wy0)
     for (int e = 0; e < p->nexits; e++)
     {
         int len = 0;
-        for (int k = 1; k <= 24; k++)
+        /* Modern plans reserve only two slabs outside the footprint.
+         * The front approach owns the entire first exit from v13. */
+        if (p->modern && !e && world_gen_version() >= WG_BLEND_VERSION) {
+            p->exlen[e] = 0;
+            continue;
+        }
+        const int limit = p->modern ? 2 : 24;
+        for (int k = 1; k <= limit; k++)
         {
             const int64_t x = wx0 + p->exx[e] + (int64_t)sh_dx[p->exdir[e] & 3] * k;
             const int64_t y = wy0 + p->exy[e] + (int64_t)sh_dy[p->exdir[e] & 3] * k;
@@ -1393,26 +1372,65 @@ static void sh_exits(struct OpPlan *p, int64_t wx0, int64_t wy0)
 /******************************************************************************/
 /* turning */
 
-static void op_rot(int n, int dir, int x, int y, int *rx, int *ry)
+static TbBool sh_champions_floor(const struct OpPlan *p, int x, int y)
 {
-    switch (dir & 3)
-    {
-    case 1: *rx = n - 1 - y; *ry = x; break;
-    case 2: *rx = n - 1 - x; *ry = n - 1 - y; break;
-    case 3: *rx = y; *ry = n - 1 - x; break;
-    default: *rx = x; *ry = y; break;
-    }
+    return sh_at(p,x,y)==OpC_Room && p->room[OPI(p,x,y)]==SlbT_CLAIMED;
+}
+
+/* Look down the aisle from each door. Keep a matched pair on the outermost
+ * available slabs of each display row, even in diamond and cross-shaped wings.
+ * This pass runs after the objectives, traps and books, without consuming RNG. */
+static void sh_champions_halls(struct OpPlan *p)
+{
+    for (int y=0; y<p->n; ++y)
+        for (int x=0; x<p->n; ++x)
+        {
+            if (sh_at(p,x,y)!=OpC_Door) continue;
+            for (int d=0; d<4; ++d)
+            {
+                const int dx=sh_dx[d], dy=sh_dy[d];
+                int rows[SH_N_MAX], widths[SH_N_MAX], count=0;
+                int u=x+dx, v=y+dy;
+                for (int i=1; sh_champions_floor(p,u,v); ++i,u+=dx,v+=dy)
+                {
+                    int w=0;
+                    while (sh_champions_floor(p,u+dy*(w+1),v-dx*(w+1)) &&
+                           sh_champions_floor(p,u-dy*(w+1),v+dx*(w+1))) ++w;
+                    if (!w) continue;
+                    const int ax=u+dy*w, ay=v-dx*w, bx=u-dy*w, by=v+dx*w;
+                    if (sh_item_at(p,ax,ay) || sh_item_at(p,bx,by) ||
+                        sh_gate_at(p,ax,ay) || sh_gate_at(p,bx,by) ||
+                        sh_trap_at(p,ax,ay) || sh_trap_at(p,bx,by)) continue;
+                    rows[count]=i;
+                    widths[count++]=w;
+                }
+                /* The inner ward can have doors at both ends. */
+                if (!count || (sh_at(p,u,v)==OpC_Door && (dy<0 || dx<0))) continue;
+                const char *models[] = {p->family==ShF_Fortress ? "STATUE4" : "STATUE3", "LANTERN_PST", "BANNER"};
+                const int display[]={count-1,0,count/2};
+                for (int j=0; j<3 && p->nitems+2<=SH_MAX_ITEMS; ++j)
+                {
+                    const int k=display[j], w=widths[k];
+                    if (j==1 && rows[count-1]-rows[0]<2) continue;
+                    if (j==2 && (rows[k]-rows[0]<2 || rows[count-1]-rows[k]<2)) continue;
+                    const long model=sh_object_model(models[j]);
+                    for (int side=-1; side<=1; side+=2)
+                        sh_item(p,x+dx*rows[k]+side*dy*w,y+dy*rows[k]-side*dx*w,ShI_Object,model,0,0);
+                }
+            }
+        }
 }
 
 /** Turns a canonical plan so its entrance faces dir; mirrors it left to right first if asked. */
 static void op_turn(struct OpPlan *p, int dir, TbBool mirror)
 {
+    sh_champions_halls(p);
     static uint8_t cell[SH_N_MAX * SH_N_MAX], room[SH_N_MAX * SH_N_MAX], ground[SH_N_MAX * SH_N_MAX];
     const int n = p->n;
     memcpy(cell, p->cell, sizeof(cell));
     memcpy(room, p->room, sizeof(room));
     memcpy(ground, p->ground, sizeof(ground));
-#define TURN(xx, yy, ox, oy) do { int mx_ = mirror ? n - 1 - (xx) : (xx); op_rot(n, dir, mx_, (yy), &(ox), &(oy)); } while (0)
+#define TURN(xx, yy, ox, oy) do { int mx_ = mirror ? n - 1 - (xx) : (xx); sh_rotate(n, dir, mx_, (yy), &(ox), &(oy)); } while (0)
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++)
         {
@@ -1653,8 +1671,7 @@ static TbBool op_region_rng(int64_t rx, int64_t ry, struct OpRng *rng)
     struct WgWorld *gen = world_generator();
     if (gen == NULL)
         return false;
-    rng->s = wg_world_seed(gen) ^ op_mix((uint64_t)rx * 0x51ED27F1ULL) ^ op_mix((uint64_t)ry * 0x2545F491ULL + 0x4F555450ULL);
-    const TbBool chance = (op_rand(rng, 100) < OP_CHANCE);
+    const TbBool chance = sh_region_rng(wg_world_seed(gen),rx,ry,rng);
     return chance || world_crusade_forced(rx, ry); /* a Crusade road founds one here (same stream, same site) */
 }
 
@@ -1665,6 +1682,11 @@ static void op_box(const struct OpPlan *p, int64_t *x1, int64_t *y1, int64_t *x2
     *y1 = p->y0;
     *x2 = p->x0 + p->n - 1;
     *y2 = p->y0 + p->n - 1;
+    if (p->modern && world_gen_version()>=WG_BLEND_VERSION)
+    {
+        *x1-=2; *y1-=2; *x2+=2; *y2+=2;
+        return;
+    }
     if (p->tier == ShT_Legacy)
     {
         const int64_t px = p->x0 + p->ex + (int64_t)p->odx * OP_PATH, py = p->y0 + p->ey + (int64_t)p->ody * OP_PATH;
@@ -1687,18 +1709,30 @@ static void op_box(const struct OpPlan *p, int64_t *x1, int64_t *y1, int64_t *x2
 }
 
 /** The land under a plan, read in its own frame (before it's turned): ground[] of the canonical cells. */
-static void sh_read_ground(struct OpPlan *p, int dir, TbBool mirror)
+static void sh_read_ground(struct OpPlan *p, int dir, TbBool mirror, const uint8_t *terrain, int ready)
 {
     struct WgWorld *gen = world_generator();
     const int n = p->n;
+    const TbBool check = ready && getenv("KFX_PERF_CHECK") != NULL;
+    int diffs = 0;
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++)
         {
             const int mx = mirror ? n - 1 - x : x;
             int X, Y;
-            op_rot(n, dir, mx, y, &X, &Y);
-            p->ground[OPI(p, x, y)] = (uint8_t)((gen != NULL) ? wg_terrain_at(gen, p->x0 + X, p->y0 + Y) : WgS_Rock);
+            sh_rotate(n, dir, mx, y, &X, &Y);
+            uint8_t g = Y < ready ? terrain[Y*n+X] : WgS_Rock;
+            if (gen && (Y >= ready || check)) {
+                const int original = wg_terrain_at(gen, p->x0 + X, p->y0 + Y);
+                if (Y < ready && g != original) diffs++;
+                g = (uint8_t)original;
+            }
+            p->ground[OPI(p, x, y)] = g;
         }
+    if (diffs) ERRORLOG("Stronghold ground differs in %d cells", diffs);
+    if (check || (p->modern && world_prof_now()))
+        SYNCLOG("Stronghold ground (%lld,%lld) %d of %d rows ready, %d checked", (long long)p->x0,
+            (long long)p->y0, ready, n, check ? ready*n : 0);
     p->biome = (uint8_t)((gen != NULL) ? wg_biome_at(gen, p->x0 + n / 2, p->y0 + n / 2) : WgB_Earthen);
 }
 
@@ -1754,15 +1788,7 @@ static TbBool op_site(int64_t rx, int64_t ry, int64_t *mx0, int64_t *my0, uint64
     struct OpRng rng;
     if (!op_region_rng(rx, ry, &rng))
         return false;
-    rng.s ^= 0x53495A4553ULL; /* "SIZES": a stream of its own */
-    const int span = OP_REGION - SH_OLD_MAX - 2 * (OP_PATH + 2);
-    *mx0 = rx * OP_REGION + OP_PATH + 2 + op_rand(&rng, span);
-    *my0 = ry * OP_REGION + OP_PATH + 2 + op_rand(&rng, span);
-    const int64_t cx = *mx0 + SH_OLD_MAX / 2 - 8, cy = *my0 + SH_OLD_MAX / 2 - 8;
-    if (cx * cx + cy * cy < (int64_t)OP_START_DIST * OP_START_DIST)
-        return false;
-    *seed = op_mix(rng.s);
-    return true;
+    return sh_outpost_origin(&rng,rx,ry,mx0,my0,seed);
 }
 
 /** The world box a plan really builds on (its cells other than the land's own, and its ways out); the old outposts:
@@ -1770,7 +1796,7 @@ static TbBool op_site(int64_t rx, int64_t ry, int64_t *mx0, int64_t *my0, uint64
 static void sh_plan_extent(const struct OpPlan *p, int64_t *x1, int64_t *y1, int64_t *x2, int64_t *y2)
 {
     op_box(p, x1, y1, x2, y2);
-    if (p->tier >= ShT_COUNT)
+    if (p->tier >= ShT_COUNT || (p->modern && world_gen_version()>=WG_BLEND_VERSION))
         return;
     int mnx = p->n, mny = p->n, mxx = -1, mxy = -1;
     for (int y = 0; y < p->n; y++)
@@ -1851,7 +1877,7 @@ static TbBool op_plan_make_sized(int64_t rx, int64_t ry, int tier, int found_lev
     /* which way it faces first: the land is read in the plan's own frame */
     const int dir = op_rand(&rng, 4);
     const TbBool mirror = (op_rand(&rng, 2) != 0);
-    sh_read_ground(p, dir, mirror);
+    sh_read_ground(p, dir, mirror, NULL, 0);
     memset(p->cell, OpC_None, sizeof(p->cell));
     sh_gen_outpost(&rng, p);
     sh_walls_blend(p, &rng);
@@ -1944,7 +1970,7 @@ static TbBool ft_plan_make(const struct WgStructRef *ref, int tier, int found_le
         op_mix((uint64_t)ref->id.start_cy * 0x94D049BBULL + 0x46525453ULL) ^ ((uint64_t)tier << 40))};
     const int dir = op_rand(&rng, 4);
     const TbBool mirror = (op_rand(&rng, 2) != 0);
-    sh_read_ground(p, dir, mirror);
+    sh_read_ground(p, dir, mirror, NULL, 0);
     memset(p->cell, OpC_None, sizeof(p->cell));
     sh_gen_fortress(&rng, p);
     sh_walls_blend(p, &rng);
@@ -2038,8 +2064,14 @@ static void sh_finish(struct OpPlan *p, struct OpRng *rng, int found_level)
  * garrison only, and never determines which parts of a plan are drawn. */
 static uint64_t sh_seed(const struct OpState *st)
 {
-    return op_mix(world_seed() ^ op_mix((uint64_t)st->rx) ^ op_mix((uint64_t)st->ry + 0x51275ULL)
-        ^ ((uint64_t)st->family << 61));
+    return sh_site_seed(world_seed(),st->family,st->rx,st->ry);
+}
+
+static struct WgaSite sh_site_inputs(const struct OpState *st)
+{
+    const struct WgaSite site = {st->cx, st->cy, world_seed(), sh_seed(st), st->family == ShF_Fortress,
+        st->tier, st->flags & OPF_Bridges, world_gen_version()};
+    return site;
 }
 
 static int sh_preferred(const struct OpState *st)
@@ -2049,64 +2081,24 @@ static int sh_preferred(const struct OpState *st)
     return (v && atoi(v)>0) ? sh_tier_for_level(atoi(v)) : (int)(sh_seed(st)%ShT_COUNT);
 }
 
-/* Reserve objective slabs before rolling loot. A missing optional mod must
- * never change the room sequence or the permanent objective indices. */
-static void sh_add_goal(struct OpPlan *p, int kind, int x, int y)
-{
-    if (kind==ShO_Bell) p->bell=1;
-    if (p->goals<SH_GOALS)
-        p->goal[p->goals++]=(struct ShGoal){kind,x,y};
-}
-
-static void sh_in_wing(struct OpPlan *p, const struct ShLayout *l, int kind, int start)
-{
-    /* Prefer clear silhouettes. Only share a neighbouring slab in a
-       crowded wing if no room in this site has a more distant vacancy. */
-    for (int separation=2; separation>=1; --separation)
-    for (int j=0; j<l->rooms; ++j)
-    {
-        const struct ShChamber *r=&l->room[(start+j)%l->rooms];
-        for (int d=0; d<=r->w+r->h; ++d)
-            for (int y=r->y-r->h; y<=r->y+r->h; ++y)
-                for (int x=r->x-r->w; x<=r->x+r->w; ++x)
-                {
-                    if (abs(x-r->x)+abs(y-r->y)!=d || sh_at(p,x,y)!=OpC_Room ||
-                        sh_gate_at(p,x,y) || sh_item_at(p,x,y)) continue;
-                    TbBool near=false;
-                    for (int i=0; i<p->goals; ++i)
-                        if (abs(p->goal[i].x-x)+abs(p->goal[i].y-y)<separation) near=true;
-                    if (near) continue;
-                    sh_add_goal(p,kind,x,y);
-                    return;
-                }
-    }
-}
-
 static void sh_objectives(struct OpPlan *p, const struct ShLayout *l, uint64_t seed)
 {
-    struct OpRng r={op_mix(seed^0x564F5753ULL)};
     const char *test=getenv("KFX_RULETEST");
     TbBool fixture=test && (!strcmp(test,"objectives") || !strcmp(test,"rescue"));
-    p->ritual=fixture ? p->family : op_rand(&r,100)<(p->family ? 55 : 30);
-    p->commander=fixture ? ShL_Mage : 1+op_rand(&r,5);
-    if (p->ritual) sh_add_goal(p,ShO_Altar,p->hx,p->hy);
-    int room=op_rand(&r,l->rooms);
-    sh_in_wing(p,l,ShO_Sword,room++);
-    if (p->tier>=2) sh_in_wing(p,l,ShO_Sword,room++);
-    if (!p->ritual) sh_in_wing(p,l,ShO_Altar,room++);
-    int sign=op_rand(&r,2) ? 1 : -1;
-    const int y=p->ey-2;
-    if ((fixture || op_rand(&r,4)) && sh_at(p,p->ex+2*sign,y)==OpC_Yard)
-        sh_add_goal(p,ShO_Bell,p->ex+2*sign,y);
-    if ((fixture || op_rand(&r,2)) && sh_at(p,p->ex-2*sign,y)==OpC_Yard)
-        sh_add_goal(p,ShO_Cage,p->ex-2*sign,y);
-    if (p->ngates>1 && (fixture || op_rand(&r,4))) sh_in_wing(p,l,ShO_Standard,room++);
-    int racks=fixture ? 2 : op_rand(&r,2+p->tier/2);
-    for (int i=0; i<racks; ++i) sh_in_wing(p,l,ShO_Rack,room++);
-    if (fixture || op_rand(&r,2)) sh_in_wing(p,l,ShO_Fountain,room++);
+    uint8_t reserved[SH_SIDE][SH_SIDE]={{0}};
+    for (int i=0;i<p->ngates;i++) reserved[p->gy[i]][p->gx[i]]=1;
+    for (int i=0;i<p->nitems;i++) reserved[p->items[i].y][p->items[i].x]=1;
+    struct ShObjectives plan;
+    sh_plan_objectives(&plan,l,seed,fixture,reserved);
+    memcpy(p->goal,plan.goal,sizeof(p->goal));
+    p->goals=plan.goals;
+    p->ritual=plan.ritual;
+    p->commander=plan.commander;
+    p->bell=plan.bell;
+    const int room=plan.first_room;
     /* Closed side chambers only. A Cube may guard treasure or an approach
        to a rack, but never occupies a doorway, a portal, or the main path. */
-    if ((!fixture && op_rand(&r,4)) || get_id(creature_desc,"GELATINOUS_CUBE")<=0) return;
+    if (!plan.cube || get_id(creature_desc,"GELATINOUS_CUBE")<=0) return;
     const long trap=get_id(trap_desc,"GELATINOUS_CUBE_TRAP");
     if (trap<=0 || p->ntraps>=SH_MAX_TRAPS) return;
     for (int d=0; d<=1; d++)
@@ -2133,10 +2125,11 @@ static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, 
     static struct ShLayout layout;
     const int tier = st->tier;
     const TbBool fort = st->family == ShF_Fortress;
-    struct OpRng rng = {op_mix(sh_seed(st) ^ ((uint64_t)tier << 40))};
-    if (tier >= ShT_COUNT || !sh_layout_make(&layout, fort, tier, rng.s, st->flags & OPF_Bridges))
-        return false;
-    const int n = layout.n, c = n/2;
+    struct OpRng rng;
+    int dir, mirror;
+    if (tier<0 || tier>=ShT_COUNT) return false;
+    sh_orientation(tier,sh_seed(st),&dir,&mirror,&rng);
+    const int n=sh_layout_size(fort,tier), c=n/2;
     memset(p, 0, sizeof(*p));
     p->modern = 1;
     p->family = st->family;
@@ -2147,6 +2140,31 @@ static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, 
     p->x0 = st->cx-c;
     p->y0 = st->cy-c;
     p->ex = c;
+    const struct WgaSite site = sh_site_inputs(st);
+    uint8_t terrain[SH_SIDE * SH_SIDE];
+    TbBool prepared = false;
+    const int rows = world_generator() ? wga_take_ground(&site, terrain, &layout, &p->approach, &prepared) : 0;
+    sh_read_ground(p, dir, mirror, terrain, rows);
+    const TbBool verify = prepared && getenv("KFX_PERF_CHECK") != NULL;
+    if (!prepared || verify) {
+        struct ShLayout reference;
+        struct ShApproach approach = {0};
+        const struct ShLand land = {site.world, st->cx, st->cy, p->biome, p->ground};
+        if (!sh_land_layout(&reference, fort, tier, site.seed, site.bridges, site.version, &land)) {
+            if (verify) ERRORLOG("Stronghold layout validity differs");
+            return false;
+        }
+        if (site.version >= WG_BLEND_VERSION)
+            sh_approach(&approach, world_generator(), wg_terrain_at, st->cx, st->cy, n, dir, p->biome);
+        if (verify && (memcmp(&layout, &reference, sizeof(layout)) ||
+            memcmp(&p->approach, &approach, sizeof(approach))))
+            ERRORLOG("Stronghold layout or approach differs");
+        layout = reference;
+        p->approach = approach;
+    }
+    if (verify || world_prof_now())
+        SYNCLOG("Stronghold layout (%lld,%lld) prepared %d checked %d", (long long)st->cx,
+            (long long)st->cy, (int)prepared, (int)verify);
     p->ey = layout.door;
     p->hx = layout.hx;
     p->hy = layout.hy;
@@ -2155,18 +2173,18 @@ static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, 
     p->walled = layout.walled;
     p->bridge = layout.bridge;
     p->islands = layout.islands;
-    if (fort)
-        p->fill = (int)max(max(st->cx-ref->bbox_x1,ref->bbox_x2-st->cx),max(st->cy-ref->bbox_y1,ref->bbox_y2-st->cy));
-    const int dir = op_rand(&rng,4);
-    const TbBool mirror = op_rand(&rng,2);
-    sh_read_ground(p,dir,mirror);
-    const uint8_t liquid = sh_biome_liquid(p->biome);
+    uint8_t liquid = sh_biome_liquid(p->biome);
+    if (world_gen_version()>=WG_BLEND_VERSION)
+    {
+        liquid = p->approach.liquid==WgS_Lava ? OpC_Lava : OpC_Water;
+    }
     for (int y=0; y<n; y++)
         for (int x=0; x<n; x++)
         {
             int kind = OpC_None;
             switch (layout.cell[y][x])
             {
+            case 'E': kind=OpC_Earth; break;
             case 'R': kind=OpC_Room; break;
             case 'W': kind=OpC_Wall; break;
             case '.': kind=OpC_Floor; break;
@@ -2185,17 +2203,11 @@ static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, 
     const int r = 2+tier/2;
     sh_gate(p,p->hx,p->hy-r,ShG_Breach | ShG_Heart,
         p->hx-r,p->hy-r,p->hx+r,p->hy+r);
-    /* Barracks, twin guard towers, monastery or treasury. Outposts instead
-       emphasise training, prison, mining or a shrine. */
-    static const uint8_t roles[2][4][5] = {
-        {{0,2,3,8,4},{5,6,3,2,5},{4,3,4,8,2},{7,1,3,7,8}},
-        {{2,0,3,4,8},{3,3,2,0,4},{7,1,7,8,3},{4,3,5,4,1}}
-    };
     for (int i=0; i<layout.rooms; ++i)
     {
         const struct ShChamber *room = &layout.room[i];
         const int x=room->x, y=room->y, w=room->w, h=room->h;
-        const uint8_t kind = op_room_kinds[roles[fort][layout.theme][room->role%5]];
+        const uint8_t kind = op_room_kinds[sh_room_role(&layout,i)];
         for (int j=y-h; j<=y+h; j++)
             for (int k=x-w; k<=x+w; k++)
                 if (sh_at(p,k,j)==OpC_Room)
@@ -2206,6 +2218,11 @@ static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, 
             sh_item(p,x+1,y,ShI_Object,(uint16_t)sh_object_model("GOLD_CHEST"),0,0);
     }
     sh_objectives(p,&layout,sh_seed(st));
+    /* Dress the far side of the final chamber. Keep every object away
+       from its gate, ritual, portal and the Heart's nine slabs. */
+    if (layout.features&ShF_Sanctuary)
+        for (int side=-1;side<=1;side+=2)
+            sh_item(p,p->hx+side*r,p->hy+r,ShI_Object,sh_object_model("BANNER"),0,0);
     sh_fill(p,p->hx-1,p->hy-1,p->hx+1,p->hy+1,p->ritual ? OpC_Floor : OpC_Heart,0);
     sh_finish(p,&rng,1 + 4*tier);
     if (fort && world_progress_active() && world_progress_book_model()>0)
@@ -2215,21 +2232,28 @@ static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, 
         uint8_t kind=0;
         world_progress_books_of(&graded,world_seed(),false,&kind);
         int x[4], y[4];
-        const int count = sh_free_floor(p,&rng,c-2,c-2,c+2,c+2,x,y,sh_books_for(tier,op_mix(rng.s)));
+        const int count = sh_free_floor(p,&rng,p->hx-2,p->hy-2,p->hx+2,p->hy+2,x,y,sh_books_for(tier,op_mix(rng.s)));
         for (int i=0; i<count; i++)
             sh_item(p,x[i],y[i],ShI_Book,world_progress_book_model(),0,kind);
     }
+    for (int y=layout.yard-1; y<layout.door; ++y)
+        for (int x=c-layout.half; x<=c+layout.half; ++x)
+        {
+            const char *prop=sh_yard_prop(&layout,x,y);
+            if (prop && !sh_item_at(p,x,y)) sh_item(p,x,y,ShI_Object,sh_object_model(prop),0,0);
+        }
     /* A claimed plinth keeps automatically generated room furniture
        (training posts, pillars, flags) out of each objective's footprint. */
     for (int i=0; i<p->goals; ++i)
     {
         int x=p->goal[i].x,y=p->goal[i].y;
-        if (sh_at(p,x,y)==OpC_Room) sh_set(p,x,y,OpC_Floor);
+        if (sh_at(p,x,y)==OpC_Room && !sh_champions_floor(p,x,y)) sh_set(p,x,y,OpC_Floor);
     }
     op_turn(p,dir,mirror);
     sh_exits(p,p->x0,p->y0);
     /* Never draw outside the reserved reach. The shore itself is diggable. */
     for (int i=0; i<p->nexits; ++i) p->exlen[i] = min(p->exlen[i],2);
+    if (world_gen_version()>=WG_BLEND_VERSION) p->exlen[0]=0; /* the approach owns the front */
     return true;
 }
 
@@ -2239,79 +2263,46 @@ static void sh_allow_bridges(struct OpState *st)
         st->flags |= OPF_Bridges;
 }
 
-/* Reject collisions before reading terrain. Try the four neighbouring
- * positions at this size before dropping one tier. Store the chosen centre. */
-static void sh_choose_outpost(struct OpState *st)
+static int sh_clear_site(void *ctx, const struct WgStructRef *fort, int64_t x, int64_t y, int a)
 {
-    int64_t mx,my;
-    uint64_t seed;
-    if (!op_site(st->rx,st->ry,&mx,&my,&seed)) return;
-    sh_allow_bridges(st);
-    const int64_t ax = mx+SH_OLD_MAX/2, ay = my+SH_OLD_MAX/2;
-    for (int t=sh_preferred(st); t>=0; --t)
+    const int margin = fort || world_gen_version()>=WG_BLEND_VERSION ? 0 : OP_MARGIN;
+    const int r = a + margin;
+    if (!wg_stronghold_clear(world_generator(),fort,x,y,a,margin) || world_stamps_overlap(x-r,y-r,x+r,y+r))
+        return false;
+    if (!fort)
+        return !world_setpiece_in_box(x-r,y-r,x+r,y+r) && !sh_fortress_in_box(x-r,y-r,x+r,y+r);
+    if (sh_outpost_built_in_box(x-a,y-a,x+a,y+a))
+        return false;
+    for (int i=0; i<op_state_count; ++i)
     {
-        const int half=sh_layout_size(0,t)/2, pad=half+OP_MARGIN;
-        for (int i=0; i<5; ++i)
-        {
-            int64_t x=ax, y=ay;
-            if (i)
-            {
-                const int dir=(i+(int)(seed&3))&3;
-                x+=12*sh_dx[dir];
-                y+=12*sh_dy[dir];
-            }
-            if (x<st->rx*OP_REGION+pad || x>=(st->rx+1)*OP_REGION-pad ||
-                y<st->ry*OP_REGION+pad || y>=(st->ry+1)*OP_REGION-pad) continue;
-            if ((x-8)*(x-8)+(y-8)*(y-8) < OP_START_DIST*OP_START_DIST) continue;
-            const int a=half+2;
-            if (!op_place_clear(x-a,y-a,x+a,y+a) ||
-                sh_fortress_in_box(x-a-OP_MARGIN,y-a-OP_MARGIN,x+a+OP_MARGIN,y+a+OP_MARGIN)) continue;
-            st->cx=x;
-            st->cy=y;
-            st->tier=t;
-            return;
-        }
+        const struct OpState *other=&op_states[i];
+        if (other==ctx || other->family!=ShF_Fortress || other->tier>=ShT_COUNT) continue;
+        const int reach=a+sh_layout_size(1,other->tier)/2+2;
+        if (llabs(other->cx-x)<=reach && llabs(other->cy-y)<=reach) return false;
     }
+    return true;
 }
 
-static void sh_choose_fortress(struct OpState *st, const struct WgStructRef *ref)
+static void sh_choose_site(struct OpState *st, const struct WgStructRef *ref)
 {
+    struct ShSite site;
+    int64_t mx,my;
+    uint64_t seed;
     sh_allow_bridges(st);
-    /* In dense regions a reward cave can be just inside the proposed
-       perimeter. Try the space on the opposite side first. The entire
-       original fortress must remain inside the new plan. */
-    static const int dx[]={0,0,1,0,-1,1,1,-1,-1};
-    static const int dy[]={0,-1,0,1,0,-1,1,1,-1};
-    for (int t=sh_preferred(st); t>=0; --t)
-    for (int trial=0; trial<9; ++trial)
+    const int tier = sh_preferred(st);
+    const int fits = ref ? sh_select_fortress(&site,ref,tier,world_gen_version(),sh_clear_site,st) :
+        (op_site(st->rx,st->ry,&mx,&my,&seed) &&
+         sh_select_outpost(&site,st->rx,st->ry,mx,my,seed,tier,world_gen_version(),sh_clear_site,st));
+    if (!fits)
     {
-        const int r=sh_layout_size(1,t)/2, a=r+2;
-        const int shift=min(SH_SHIFT,r-SH_SHIFT);
-        const int64_t x=ref->origin_x+dx[trial]*shift, y=ref->origin_y+dy[trial]*shift;
-        if (x-r>ref->bbox_x1 || x+r<ref->bbox_x2 || y-r>ref->bbox_y1 || y+r<ref->bbox_y2) continue;
-        const unsigned mask=(1u<<WgT_Keeper)|(1u<<WgT_Portal)|(1u<<WgT_Reward)|(1u<<WgT_Fortress);
-        struct WgStructRef hits[2];
-        if (wg_structures_in(world_generator(),x-a,y-a,x+a,y+a,mask,hits,2)!=1 ||
-            hits[0].id.type!=WgT_Fortress || hits[0].id.start_cx!=ref->id.start_cx ||
-            hits[0].id.start_cy!=ref->id.start_cy) continue;
-        if (world_stamps_overlap(x-a,y-a,x+a,y+a) || sh_outpost_built_in_box(x-a,y-a,x+a,y+a) ||
-            !world_land_fits(x-a,y-a,x+a,y+a,false)) continue;
-        /* Two expanded fortresses cannot share the same space. */
-        TbBool clear=true;
-        for (int i=0; i<op_state_count; ++i)
-        {
-            const struct OpState *other=&op_states[i];
-            if (other==st || other->family!=ShF_Fortress || other->tier>=ShT_COUNT) continue;
-            const int reach=a+sh_layout_size(1,other->tier)/2+2;
-            if (llabs(other->cx-x)<=reach && llabs(other->cy-y)<=reach) { clear=false; break; }
-        }
-        if (!clear) continue;
-        st->cx=x;
-        st->cy=y;
-        st->tier=t;
+        st->tier = ShT_None;
         return;
     }
-    st->tier=ShT_Legacy; /* Keep the original base if even a small plan hits protected ground. */
+    st->cx = site.cx;
+    st->cy = site.cy;
+    st->tier = site.tier;
+    const struct WgaSite inputs = sh_site_inputs(st);
+    wga_request_ground(&inputs);
 }
 
 static TbBool op_plan_build(const struct OpState *st, struct OpPlan *p)
@@ -2405,7 +2396,7 @@ TbBool world_outpost_fortress_get(int n, int32_t *id_cx, int32_t *id_cy, int64_t
     for (int i = 0; i < op_state_count; i++)
     {
         const struct OpState *st = &op_states[i];
-        if (st->family != ShF_Fortress)
+        if (st->family != ShF_Fortress || st->tier == ShT_None)
             continue;
         if (k++ != n)
             continue;
@@ -2466,7 +2457,7 @@ static struct OpState *op_decide_outpost(int64_t rx, int64_t ry, int32_t gen_cx,
     static struct OpPlan trial;
     if (sh_new())
     {
-        sh_choose_outpost(st);
+        sh_choose_site(st,NULL);
         return st;
     }
     int tier = sh_tier_for_level(lv);
@@ -2499,7 +2490,7 @@ static struct OpState *ft_decide(const struct WgStructRef *ref, int32_t gen_cx, 
     const int64_t r = max((int64_t)FT_REACH, (int64_t)max(ref->origin_x - ref->bbox_x1, ref->bbox_x2 - ref->origin_x));
     if (sh_box_made(ref->origin_x - r, ref->origin_y - r, ref->origin_x + r, ref->origin_y + r, gen_cx, gen_cy))
     {
-        st->tier = ShT_Legacy; /* the generator's fortress is there already */
+        st->tier = sh_new() ? ShT_None : ShT_Legacy; /* never stamp over made ground */
         return st;
     }
     /* (the box: a chunk within FT_REACH of the fortress's own box decides it, world_outpost_overlay) */
@@ -2508,7 +2499,7 @@ static struct OpState *ft_decide(const struct WgStructRef *ref, int32_t gen_cx, 
     if (sh_new())
     {
         st->found_level = (uint8_t)max(1,min(lv,255));
-        sh_choose_fortress(st,ref);
+        sh_choose_site(st,ref);
         return st;
     }
     int tier = sh_tier_for_level(lv);
@@ -2565,7 +2556,7 @@ static int sh_overlay_plan(const struct OpPlan *p, int32_t cx, int32_t cy, struc
         {
             const int x = (int)(gx - p->x0), y = (int)(gy - p->y0);
             uint8_t c = sh_in(p, x, y) ? p->cell[OPI(p, x, y)] : (sized ? OpC_None : OpC_Earth);
-            const TbBool in_old = fortress && (llabs(gx - mcx) <= p->fill) && (llabs(gy - mcy) <= p->fill);
+            const TbBool in_old = fortress && !p->modern && (llabs(gx - mcx) <= p->fill) && (llabs(gy - mcy) <= p->fill);
             if (c == OpC_None)
             {
                 if (!in_old)
@@ -2587,6 +2578,9 @@ static int sh_overlay_plan(const struct OpPlan *p, int32_t cx, int32_t cy, struc
             const int i = (int)((gy - wy1) * WG_CHUNK + (gx - wx1));
             ov->set[i] = 1;
             ov->heroes[i] = 1;
+            if (p->modern && (c==OpC_Yard || c==OpC_Hall || c==OpC_Floor) &&
+                !sh_item_at(p,x,y) && !sh_gate_at(p,x,y) && !sh_trap_at(p,x,y))
+                ov->gallery[i]=1;
             ov->wall[i] = 0;
             ov->door[i] = 0;
             switch (c)
@@ -2610,6 +2604,16 @@ static int sh_overlay_plan(const struct OpPlan *p, int32_t cx, int32_t cy, struc
             }
             decided++;
         }
+    for (int k=0; k<p->approach.count; ++k)
+    {
+        const int64_t gx=mcx+p->approach.x[k], gy=mcy+p->approach.y[k];
+        if (gx<wx1 || gx>wx2 || gy<wy1 || gy>wy2) continue;
+        const int i=(int)((gy-wy1)*WG_CHUNK+gx-wx1);
+        ov->set[i]=1;
+        ov->kind[i]=SlbT_PATH;
+        ov->heroes[i]=ov->wall[i]=ov->door[i]=0;
+        ++decided;
+    }
     /* the sized ones' ways out: the rock beyond the box's edge dug to earth, to the nearest ground a keeper can reach */
     for (int e = 0; sized && (e < p->nexits); e++)
     {
@@ -2674,6 +2678,7 @@ int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov)
     const int64_t wx1 = (int64_t)cx * WG_CHUNK, wy1 = (int64_t)cy * WG_CHUNK;
     const int64_t wx2 = wx1 + WG_CHUNK - 1, wy2 = wy1 + WG_CHUNK - 1;
     int decided = 0;
+    int64_t profile_start = world_prof_now();
     /* the fortresses first: an outpost never overlaps one (the fortress keeps a smaller size) */
     {
         struct WgStructRef refs[8];
@@ -2687,12 +2692,21 @@ int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov)
                 const int a = sh_layout_size(1,st->tier)/2+2;
                 if (st->cx+a<wx1 || st->cx-a>wx2 || st->cy+a<wy1 || st->cy-a>wy2) continue;
             }
+            const int64_t plan_start = world_prof_now();
             const struct OpPlan *p = op_plan_of(st);
             if (p == NULL)
                 continue;
+            const int64_t place_start = world_prof_now();
             decided += sh_overlay_plan(p, cx, cy, ov);
+            if (plan_start) {
+                const int64_t end = world_prof_now();
+                if (end - plan_start >= 100000)
+                    SYNCLOG("Fort us (%d,%d) plan %ld place %ld", cx, cy, (long)((place_start-plan_start)/1000),
+                        (long)((end-place_start)/1000));
+            }
         }
     }
+    int64_t profile_fort = world_prof_now();
     if (!op_on)
         return decided;
     const int64_t reach = sh_new() ? 0 : SH_OLD_MAX + OP_PATH;
@@ -2712,7 +2726,19 @@ int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov)
             }
             if (!may)
                 continue;
-            const struct OpPlan *p = op_plan_of(op_decide_outpost(rx, ry, cx, cy));
+            const struct OpState *site = op_decide_outpost(rx, ry, cx, cy);
+            /* Modern op_box is exactly this square including both approach
+               slabs. Keep the site decision at the original discovery turn. */
+            if (site && site->tier < ShT_COUNT && world_gen_version() >= WG_BLEND_VERSION) {
+                const int a = sh_layout_size(0,site->tier)/2+2;
+                if (site->cx+a<wx1 || site->cx-a>wx2 || site->cy+a<wy1 || site->cy-a>wy2) continue;
+            }
+            const int64_t profile_site = world_prof_now();
+            const struct OpPlan *p = op_plan_of(site);
+            const int64_t profile_end = world_prof_now();
+            if (profile_start && profile_end-profile_start>=1000000)
+                SYNCLOG("Op profile (%d,%d) fort %ld decide %ld plan %ld",cx,cy,(long)((profile_fort-profile_start)/1000),
+                    (long)((profile_site-profile_fort)/1000),(long)((profile_end-profile_site)/1000));
             if (p == NULL)
                 continue;
             op_box(p, &bx1, &by1, &bx2, &by2);
@@ -2782,13 +2808,37 @@ void world_outpost_survey(int64_t range)
 static TbBool op_nearest_unlooted; /* (world_outpost_nearest_unbeaten) */
 static int op_nearest_flags;
 
+/* The modern plan is centred on the already decided site. Keep the
+ * original scan order for ties and for the exhaustive reference check.
+ * Store indices, since deciding a later site can grow op_states. */
+static int nearest_plan_index(int64_t wx, int64_t wy, const int *sites, int count, TbBool exhaustive)
+{
+    int best = -1;
+    int64_t best_d = 0;
+    for (int k = 0; k < count; ++k) {
+        const struct OpState *st = &op_states[sites[k]];
+        int64_t dx = st->cx - wx, dy = st->cy - wy;
+        if (exhaustive) {
+            const struct OpPlan *p = op_plan_of(st);
+            if (!p) continue;
+            dx = p->x0 + p->n / 2 - wx;
+            dy = p->y0 + p->n / 2 - wy;
+        }
+        const int64_t d = dx*dx + dy*dy;
+        if (best < 0 || d < best_d) {
+            best = sites[k];
+            best_d = d;
+        }
+    }
+    return best;
+}
+
 TbBool world_outpost_nearest(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, int64_t *ex, int64_t *ey, int *odx,
     int *ody, int64_t *hx, int64_t *hy, int64_t *gx, int64_t *gy)
 {
-    static struct OpPlan found; /* a copy: the cache moves on while the regions are looked at */
+    int sites[7 * 7], count = 0;
+    TbBool exhaustive = !sh_new();
     op_nearest_flags = 0;
-    const struct OpPlan *best = NULL;
-    int64_t best_d = 0;
     const int64_t rx0 = op_floor_div(wx, OP_REGION), ry0 = op_floor_div(wy, OP_REGION);
     for (int64_t ry = ry0 - 3; ry <= ry0 + 3; ry++)
         for (int64_t rx = rx0 - 3; rx <= rx0 + 3; rx++)
@@ -2803,20 +2853,24 @@ TbBool world_outpost_nearest(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, i
             }
             if (op_nearest_unlooted && (st != NULL) && ((st->flags & OPF_Looted) != 0))
                 continue;
-            const struct OpPlan *p = op_plan_of(st);
-            if (p == NULL)
-                continue;
-            const int64_t dx = p->x0 + p->n / 2 - wx, dy = p->y0 + p->n / 2 - wy;
-            if ((best == NULL) || (dx * dx + dy * dy < best_d))
-            {
-                op_nearest_flags = (st != NULL) ? st->flags : 0;
-                found = *p;
-                best = &found;
-                best_d = dx * dx + dy * dy;
-            }
+            if (!st || st->tier == ShT_None) continue;
+            if (st->tier >= ShT_COUNT) exhaustive = true;
+            sites[count++] = (int)(st - op_states);
         }
-    if (best == NULL)
-        return false;
+    if (!count) return false;
+    int index = nearest_plan_index(wx, wy, sites, count, exhaustive);
+    const struct OpPlan *best = index >= 0 ? op_plan_of(&op_states[index]) : NULL;
+    /* A failed plan must not hide a farther valid site. The exhaustive
+     * walk can evict the winner, so reacquire it after that walk. */
+    if (!exhaustive && (!best || getenv("KFX_PERF_CHECK"))) {
+        const int ref = nearest_plan_index(wx, wy, sites, count, true);
+        if (best && index != ref) ERRORLOG("Nearest outpost DIFFERENT %d vs %d", index, ref);
+        if (best) SYNCLOG("Nearest outpost checked %d sites", count);
+        index = ref;
+        best = index >= 0 ? op_plan_of(&op_states[index]) : NULL;
+    }
+    if (!best) return false;
+    op_nearest_flags = op_states[index].flags;
     *x0 = best->x0;
     *y0 = best->y0;
     *ex = best->x0 + best->ex;
@@ -3340,17 +3394,22 @@ static void sh_fortify(const struct OpPlan *p, struct ShDefence *d)
     }
 }
 
+static TbBool sh_post_available(const struct OpPlan *p, int i, int wanted)
+{
+    return p->cell[i]==wanted && (world_gen_version()<WG_BLEND_VERSION || !sh_item_at(p,i%p->n,i/p->n));
+}
+
 static TbBool sh_post(const struct OpPlan *p, int slot, MapSlabCoord *sx, MapSlabCoord *sy)
 {
     int wanted = sh_gate_for(p,slot)==-2 ? OpC_Island : OpC_Yard;
     int count=0;
-    for (int j=0; j<p->n*p->n; j++) count+=p->cell[j]==wanted;
+    for (int j=0; j<p->n*p->n; j++) count+=sh_post_available(p,j,wanted);
     if (!count) return false;
     int patrols = (p->family ? 4 : 2) + (p->family ? 2 : 1)*p->tier;
     int k = slot && p->islands ? slot-2 : slot;
     int at = wanted==OpC_Island ? slot-1 : (k+1)*count/(2*patrols);
     for (int i=0; i<p->n*p->n; i++)
-        if (p->cell[i]==wanted && at--==0)
+        if (sh_post_available(p,i,wanted) && at--==0)
             return world_engine_slab(p->x0+i%p->n,p->y0+i/p->n,sx,sy);
     return false;
 }
@@ -3586,7 +3645,7 @@ static TbBool sh_patrol(struct Thing *th, struct CreatureControl *cc, int slot)
             for (int k=0; k<p->n*p->n; k++)
             {
                 int j=(start+k)%(p->n*p->n);
-                if (p->cell[j]==OpC_Yard && world_engine_slab(p->x0+j%p->n,p->y0+j/p->n,&sx,&sy)) break;
+                if (sh_post_available(p,j,OpC_Yard) && world_engine_slab(p->x0+j%p->n,p->y0+j/p->n,&sx,&sy)) break;
             }
         }
         struct Coord3d dest;

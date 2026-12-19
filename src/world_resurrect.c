@@ -113,7 +113,7 @@ static TbBool wres_on(void)
 
 static TbBool wres_runs_world(void)
 {
-    return wres_on() && !netstate_is_client();
+    return wres_on() && !netstate_is_client(); /* mp: server */
 }
 
 void world_resurrect_reset(void)

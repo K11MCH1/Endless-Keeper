@@ -1145,7 +1145,7 @@ static void sub_turn_creature(struct Thing *thing, struct CreatureControl *cctrl
 
 void creature_submerge_after_move(struct Thing *thing)
 {
-    if (netstate_is_client())
+    if (netstate_is_client()) /* mp: server */
         return;
     struct CreatureControl *cctrl = sub_cctrl(thing);
     if (cctrl == NULL)

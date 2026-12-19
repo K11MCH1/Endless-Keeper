@@ -95,6 +95,7 @@ extern "C" {
 
 static unsigned long edgelen_initialised;
 static uint32_t RadiusEdgeFit[EDGEOR_COUNT][EDGEFIT_LEN];
+static uint8_t route_edges[EDGEOR_COUNT][EDGEFIT_LEN];
 static NavRules nav_rulesA2B;
 static struct WayPoints wayPoints;
 static uint32_t *EdgeFit;
@@ -354,17 +355,17 @@ static TbBool navigation_triangle_reachable(int32_t first_triangle, int32_t seco
     store_current_tag(first_triangle);
     tree_val[0] = first_triangle;
     for (uint32_t head = 0, tail = 1; head < tail; head++) {
-        int32_t triangle = tree_val[head];
+        const struct Triangle *triangle = &Triangles[tree_val[head]];
         for (int32_t edge = 0; edge < 3; edge++) {
-            int32_t next = Triangles[triangle].tags[edge];
-            if (next < 0 || is_current_tag(next)) {
+            int32_t next = triangle->tags[edge];
+            if ((uint32_t)next >= TRIANLGLES_COUNT || is_current_tag(next)) {
                 continue;
             }
-            NavColour next_alt = get_triangle_tree_alt(next);
+            const NavColour next_alt = Triangles[next].tree_alt;
             if ((next_alt & NAVMAP_FLOORHEIGHT_MASK) == NAVMAP_FLOORHEIGHT_MAX) {
                 continue;
             }
-            if (!navigation_rule_normal(get_triangle_tree_alt(triangle), next_alt)) {
+            if (!navigation_rule_normal(triangle->tree_alt, next_alt)) {
                 continue;
             }
             if (next == second_triangle) {
@@ -1497,27 +1498,36 @@ void nearest_search_f(long sizexy, long srcx, long srcy, long dstx, long dsty, i
     set_nearpoint(seltri_id, selcor_id, dstx, dsty, px, py);
 }
 
+/* Callers already checked the neighbour index. Cost saturates below
+ * 4096 squared, so only small deltas need multiplication. Unsigned
+ * subtraction and squaring also represent negative deltas modulo 2^32. */
 static long cost_to_start(long tri_idx)
 {
-    long long len_x;
-    long long len_y;
-    long long mincost;
-    long long newcost;
-    struct Point *pt;
-    struct Triangle *tri;
-    long i;
-    mincost = 16777215;
-    tri = get_triangle(tri_idx);
-    for (i=0; i < 3; i++)
-    {
-        pt = point_get(tri->points[i]);
-        len_x = ((tree_Ax8 >> 8) - (long)(pt->x));
-        len_y = ((tree_Ay8 >> 8) - (long)(pt->y));
-        newcost = len_x*len_x+len_y*len_y;
-        if (newcost < mincost)
-            mincost = newcost;
+    const struct Triangle *tri = &Triangles[tri_idx];
+    const uint32_t x = (uint32_t)(tree_Ax8 >> 8), y = (uint32_t)(tree_Ay8 >> 8);
+    uint32_t best = 16777215;
+    for (int i = 0; i < 3; ++i) {
+        const struct Point *pt = point_get(tri->points[i]);
+        const uint32_t dx = x - (uint32_t)pt->x, dy = y - (uint32_t)pt->y;
+        if (((dx + 4096u) | (dy + 4096u)) >= 8192u) continue;
+        const uint32_t cost = dx*dx + dy*dy;
+        if (cost < best) best = cost;
     }
-    return mincost;
+    static int check_cost = -1;
+    if (check_cost < 0) check_cost = getenv("KFX_PERF_CHECK") != NULL;
+    if (check_cost) {
+        uint64_t ref = 16777215;
+        for (int i = 0; i < 3; ++i) {
+            const struct Point *pt = point_get(tri->points[i]);
+            const int64_t dx = (int64_t)(tree_Ax8 >> 8) - pt->x, dy = (int64_t)(tree_Ay8 >> 8) - pt->y;
+            const uint64_t cost = (uint64_t)(dx*dx) + (uint64_t)(dy*dy);
+            if (cost < ref) ref = cost;
+        }
+        if (best != ref) ERRORLOG("Route cost DIFFERENT at %ld", tri_idx);
+        static unsigned checks;
+        if (++checks && !(checks & (checks-1))) SYNCLOG("Route costs checked %u", checks);
+    }
+    return best;
 }
 
 /**
@@ -1595,28 +1605,28 @@ static TbBool triangle_check_and_add_navitree_fwd(long ttri)
         ERRORLOG("invalid triangle received, no %d",(int)ttri);
         return false;
     }
-    long n;
-    long nskipped;
-    n = 0;
-    nskipped = 0;
-    long i;
-    long k;
-    for (i = 0; i < 3; i++)
+    /* Read the three fit decisions once per triangle. The original
+     * checked lookup remains authoritative for other radius states. */
+    const int radius = EdgeFit == RadiusEdgeFit[1] ? 1 : EdgeFit == RadiusEdgeFit[2] ? 2 : 0;
+    const unsigned mask = radius && edgelen_initialised == 1 ?
+        route_edges[radius][get_triangle_edgelen(ttri)] : 0;
+    long nskipped = 0;
+    for (int i = 0; i < 3; i++)
     {
-        k = tri->tags[i];
-        if (!is_current_tag(k))
+        const long k = tri->tags[i];
+        if ((unsigned long)k < TRIANLGLES_COUNT && !is_current_tag(k))
         {
-            if ( fits_thro(ttri, n) )
+            if (radius && edgelen_initialised == 1 ? (mask & (1u << i)) : fits_thro(ttri, i))
             {
                 NavColour ttri_alt;
                 NavColour k_alt;
-                ttri_alt = get_triangle_tree_alt(ttri);
-                k_alt = get_triangle_tree_alt(k);
+                ttri_alt = tri->tree_alt;
+                k_alt = Triangles[k].tree_alt;
                 if ((ttri_alt != NAV_COL_UNSET) && (k_alt != NAV_COL_UNSET))
                 {
                     long mvcost;
                     long navrule;
-                    navrule = nav_rulesA2B(k_alt, ttri_alt);
+                    navrule = navigation_rule_normal(k_alt, ttri_alt);
                     if (navrule)
                     {
                         mvcost = cost_to_start(k);
@@ -1628,7 +1638,6 @@ static TbBool triangle_check_and_add_navitree_fwd(long ttri)
                 }
             }
         }
-        n++;
     }
     if (nskipped != 0) {
         NAVIDBG(6,"navigate heap full, %ld points ignored",nskipped);
@@ -1652,17 +1661,17 @@ static TbBool triangle_check_and_add_navitree_bak(long ttri)
     for (i = 0; i < 3; i++)
     {
         k = tri->tags[i];
-        if (!is_current_tag(k))
+        if ((unsigned long)k < TRIANLGLES_COUNT && !is_current_tag(k))
         {
             NavColour ttri_alt;
             NavColour k_alt;
-            ttri_alt = get_triangle_tree_alt(ttri);
-            k_alt = get_triangle_tree_alt(k);
+            ttri_alt = tri->tree_alt;
+            k_alt = Triangles[k].tree_alt;
             if ((ttri_alt != NAV_COL_UNSET) && (k_alt != NAV_COL_UNSET))
             {
                 long mvcost;
                 long navrule;
-                navrule = nav_rulesA2B(ttri_alt, k_alt);
+                navrule = navigation_rule_normal(ttri_alt, k_alt);
                 if (navrule)
                 {
                     mvcost = cost_to_start(k);
@@ -1920,6 +1929,12 @@ static void edgelen_init(void)
         EdgeFit[i] = ((i & 0x3F) == 0x3F);
     }
     // Reset pointer
+    for (int radius = 1; radius <= 2; ++radius) {
+        for (int bits = 0; bits < EDGEFIT_LEN; ++bits) {
+            route_edges[radius][bits] = RadiusEdgeFit[radius][bits | 60] |
+                (RadiusEdgeFit[radius][bits | 51] << 1) | (RadiusEdgeFit[radius][bits | 15] << 2);
+        }
+    }
     EdgeFit = RadiusEdgeFit[1];
 }
 

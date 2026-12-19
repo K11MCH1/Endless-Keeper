@@ -1,4 +1,4 @@
-/* Endless Keeper: Android's slap toggle. Only the normal slap packet leaves this machine. */
+/* Endless Keeper: Android's dungeon view shortcuts. */
 #include "pre_inc.h"
 #include "world_touch.h"
 #include <stdlib.h>
@@ -14,6 +14,17 @@
 #include "gui_parchment.h"
 #include "vidmode.h"
 #include "config_magic.h"
+#include <string.h>
+#include "config.h"
+#include "config_keeperfx.h"
+#include "config_objects.h"
+#include "engine_render.h"
+#include "front_simple.h"
+#include "frontmenu_ingame_tabs.h"
+#include "room_data.h"
+#include "thing_objects.h"
+#include "world_champion.h"
+#include "world_side_panel.h"
 #include "ui_safe_area.h"
 #include "ui_molten.h"
 #include "world_stream.h"
@@ -33,69 +44,185 @@ TbBool world_touch_enabled(void)
 #endif
 }
 
+enum TouchAction { Touch_Slap, Touch_Heart, Touch_Champion, Touch_Count };
 static TbBool armed;
-static int cx, cy, radius;
+static int cx, radius, cy[Touch_Count];
+
+static int touch_radius(void)
+{
+    const int height = ui_safe_bottom_edge() - ui_safe_top;
+    return min(max(23, height / 20), height / 12);
+}
+
+/* Event boxes can stay open while settings change. Leave their buttons clear even if the
+   player switches these shortcuts on after opening the box. */
+int world_touch_column_width(void)
+{
+    return world_touch_enabled() ? 2 * (touch_radius() * 6 / 5) : 0;
+}
+
+int world_touch_dial_units(int units)
+{
+    if (!world_touch_enabled() || !(show_slap_button || show_go_to_heart_button || show_possess_champion_button))
+        return units;
+    /* The Classic dial, day label and boss timer must fit above the first button. */
+    return min(units, max(1, (ui_safe_bottom_edge() - ui_safe_top) / 18));
+}
+
+int world_touch_tip_edge(void)
+{
+    return radius > 0 && get_local_view_type() == PVT_DungeonTop ? cx - radius : ui_safe_right_edge();
+}
 
 TbBool world_touch_slap_active(void)
 {
-    return armed && radius > 0 && get_local_view_type() == PVT_DungeonTop;
+    return armed && show_slap_button && cy[Touch_Slap] && get_local_view_type() == PVT_DungeonTop;
 }
 
-TbBool world_touch_slap_inputs(void)
+static int touch_action(long x, long y)
 {
-    if (!radius)
+    if (!radius || get_local_view_type() != PVT_DungeonTop || get_local_map_fade() != PVT_None ||
+        world_game_menu_open() || a_menu_window_is_active())
+        return -1;
+    const long dx = x - cx;
+    if (dx < -radius || dx > radius)
+        return -1;
+    for (int i = 0; i < Touch_Count; i++)
+    {
+        const long dy = y - cy[i];
+        if (cy[i] && dy >= -radius && dy <= radius && dx * dx + dy * dy <= radius * radius)
+            return i;
+    }
+    return -1;
+}
+
+TbBool world_touch_over(long x, long y)
+{
+    return touch_action(x, y) >= 0;
+}
+
+TbBool world_touch_inputs(void)
+{
+    const int action = touch_action(GetMouseX(), GetMouseY());
+    if (action < 0)
         return false;
-    const int dx = GetMouseX() - cx, dy = GetMouseY() - cy;
-    if (dx * dx + dy * dy > radius * radius)
-        return false;
-    /* The bridge synthesizes the press when the finger lifts. Consume both edges
-       now so a delayed release cannot reach the dungeon. */
+    /* The bridge can send both edges in one turn, or hold the press for another frame. */
     if (left_button_clicked)
-        armed = !armed;
+    {
+        switch (action)
+        {
+        case Touch_Slap:
+            armed = !armed;
+            break;
+        case Touch_Heart:
+            go_to_my_next_room_of_type(RoK_DUNGHEART);
+            break;
+        case Touch_Champion:
+            world_champion_possess_key();
+            break;
+        }
+    }
     left_button_clicked = left_button_held = left_button_released = 0;
     return true;
 }
 
-void world_touch_slap_draw(TbBool unobstructed)
+/* Use a still of the actual Soul Container, including a replacement animation from a mod. */
+static unsigned char *touch_heart(int *w, int *h)
 {
-    static struct UmHost host = {.name = "slap", .slot = UmSl_AllyBar, .gen = 0x53000000}; /* never in possession */
+    const unsigned short anim = get_object_model_stats(ObjMdl_SoulCountainer)->sprite_anim_idx;
+    const unsigned char *data;
+    int32_t idx;
+    if (!resolve_keepersprite_draw_data(anim, 0, 0, &idx, &data, w, h, NULL) || *w <= 0 || *h <= 0)
+        return NULL;
+    const struct TbSprite sprite = {.Data = (TbSpriteData)data, .SWidth = *w, .SHeight = *h};
+    unsigned char *px = calloc((size_t)*w * *h, 4);
+    if (px)
+        ui_sprite_rgba(&sprite, engine_palette, px);
+    return px;
+}
+
+static void touch_icon(struct UiCanvas *c, int action, int slap, int x, int y)
+{
+    if (action == Touch_Slap)
+    {
+        um_icon_draw(c, slap, x - radius, y - radius, x + radius, y + radius, 0.76f, armed ? 1.45f : 1.15f);
+        return;
+    }
+    static unsigned char *pixels[Touch_Count];
+    static int widths[Touch_Count], heights[Touch_Count];
+    if (!pixels[action])
+    {
+        int *w = &widths[action], *h = &heights[action];
+        pixels[action] = action == Touch_Heart ? touch_heart(w, h) :
+            world_png_rgba_read(prepare_file_path(FGrp_FxData, "ui_icons/HUD/champion_crown.png"), w, h);
+    }
+    const int w = widths[action], h = heights[action];
+    if (!pixels[action] || w <= 0 || h <= 0)
+        return;
+    const float scale = (action == Touch_Heart ? 1.50f : 1.36f) * radius / max(w, h);
+    const int dw = max(1, (int)(w * scale + 0.5f)), dh = max(1, (int)(h * scale + 0.5f));
+    ui_image_gain(c, x - dw / 2, y - dh / 2, dw, dh, pixels[action], w, h, 1.1f);
+}
+
+void world_touch_draw(TbBool unobstructed)
+{
+    /* A single canvas keeps the entire column in the existing Slap texture slot. */
+    static struct UmHost host = {.name = "touch", .slot = UmSl_AllyBar, .gen = 0x53000000};
     static GameTurn last_turn;
-    radius = 0;
     if (!world_touch_enabled())
         return;
+    radius = 0;
+    memset(cy, 0, sizeof(cy));
     const TbBool playing = world_mode_active() && !world_attract_active() && !observer_is_active();
-    if (!playing || get_gameturn() < last_turn)
+    if (!playing || get_gameturn() < last_turn || !show_slap_button)
         armed = false;
     last_turn = get_gameturn();
-    if (!playing || !unobstructed ||
+    if (!playing || !unobstructed || !local_state.show_gui ||
         get_local_view_type() != PVT_DungeonTop || get_local_map_fade() != PVT_None ||
         a_menu_window_is_active() || world_game_menu_open() || get_local_user_state_prediction()->work_state != PSt_CtrlDungeon)
         return;
+
+    const TbBool show[Touch_Count] = {show_slap_button, show_go_to_heart_button, show_possess_champion_button};
+    const int count = show[Touch_Slap] + show[Touch_Heart] + show[Touch_Champion];
     const int height = ui_safe_bottom_edge() - ui_safe_top;
-    radius = max(23, height / 20);
-    const int half = radius * 6 / 5;
+    if (!count || height < 12)
+        return;
+    radius = touch_radius();
+    const int half = radius * 6 / 5, step = 2 * half;
     cx = ui_safe_right_edge() - half;
-    cy = ui_safe_top + height / 2;
-    const int sprite = get_power_model_stats(PwrK_SLAP)->bigsym_sprite_idx;
-    char key[48];
-    snprintf(key, sizeof(key), "%d %d %d", half, (int)armed, sprite);
-    if (um_host_begin(&host, 2 * half, 2 * half, key))
+    const int top = ui_safe_top + height / 2 - half;
+    int row = 0;
+    for (int i = 0; i < Touch_Count; i++)
+        if (show[i])
+            cy[i] = top + half + step * row++;
+
+    const int slap = get_power_model_stats(PwrK_SLAP)->bigsym_sprite_idx;
+    char key[64];
+    snprintf(key, sizeof(key), "%d %d %d %d%d%d", radius, (int)armed, slap, show[0], show[1], show[2]);
+    if (um_host_begin(&host, step, step * count, key))
     {
         const unsigned long start = LbTimerClock();
         struct UiCanvas *c = &host.canvas;
-        const float u = half / 60.0f, a = half - radius, b = half + radius;
-        if (armed && !um_host_flat())
-            ui_glow_rrect(c, a,a,b,b, radius, 10*u, UIC(255,126,20,210));
-        /* The game's Slap power icon, including any custom spell artwork. */
-        ui_fill_rrect(c, a, a, b, b, radius, armed ? UIC(255,205,83,255) : UIC(186,137,62,255),
-            armed ? UIC(255,96,12,255) : UIC(80,45,18,255), false);
-        const float inset = (armed ? 6 : 3) * u;
-        ui_fill_rrect(c, a + inset, a + inset, b - inset, b - inset, radius - inset,
-            armed ? UIC(150,45,6,255) : UIC(41,22,14,255), UIC(12,6,3,255), false);
-        if (armed)
-            ui_stroke_rrect(c, a, a, b, b, radius, 2*u, UM_LIGHT);
-        um_icon_draw(c, sprite, a, a, b, b, 0.76f, armed ? 1.45f : 1.15f);
+        const float u = half / 60.0f;
+        for (int i = 0; i < Touch_Count; i++)
+        {
+            if (!show[i])
+                continue;
+            const int y = cy[i] - top;
+            const float l = half - radius, r = half + radius, t = y - radius, b = y + radius;
+            const TbBool lit = i == Touch_Slap && armed;
+            if (lit && !um_host_flat())
+                ui_glow_rrect(c, l, t, r, b, radius, 10*u, UIC(255,126,20,210));
+            ui_fill_rrect(c, l, t, r, b, radius, lit ? UIC(255,205,83,255) : UIC(186,137,62,255),
+                lit ? UIC(255,96,12,255) : UIC(80,45,18,255), false);
+            const float inset = (lit ? 6 : 3) * u;
+            ui_fill_rrect(c, l + inset, t + inset, r - inset, b - inset, radius - inset,
+                lit ? UIC(150,45,6,255) : UIC(41,22,14,255), UIC(12,6,3,255), false);
+            if (lit)
+                ui_stroke_rrect(c, l, t, r, b, radius, 2*u, UM_LIGHT);
+            touch_icon(c, i, slap, half, y);
+        }
         um_host_painted(&host, start);
     }
-    um_host_show(&host, cx - half, cy - half);
+    um_host_show(&host, cx - half, top);
 }

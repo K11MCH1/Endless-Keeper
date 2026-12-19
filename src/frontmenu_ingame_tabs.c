@@ -41,6 +41,7 @@
 #include "thing_traps.h"
 #include "thing_doors.h"
 #include "creature_control.h"
+#include "thing_creature.h"
 #include "creature_graphics.h"
 #include "creature_states.h"
 #include "creature_states_rsrch.h"
@@ -88,6 +89,8 @@
 #include "world_fill.h"
 #include "ui_safe_area.h"
 #include "world_side_panel.h"
+#include "world_classic_panel.h"
+#include "world_creature_window.h"
 #include "world_workshop.h"
 #include "post_inc.h"
 #include "room_workshop.h"
@@ -115,7 +118,7 @@ const short pixels_needed[] = {
 int32_t activity_list[4 * CREATURE_TAB_ROWS_MAX];
 int creature_tab_rows = 6; /* (endless: the modern side panel sets it each frame, world_side_panel.c sp_rows_fit) */
 int query_tab_rows = 4; /* (endless: the Information tab's keeper rows, likewise) */
-int query_tab_top = 0; /* (endless: those rows after this keeper's own scrolled by the modern side panel's bar) */
+int query_tab_top = 0; /* (endless: both panels scroll the rows after this keeper's own) */
 char gui_room_type_highlighted;
 char gui_door_type_highlighted;
 char gui_trap_type_highlighted;
@@ -774,42 +777,30 @@ void gui_go_to_next_spell(struct GuiButton *gbtn)
     gui_choose_spell(gbtn);
 }
 
-/** Endless worlds: a room's or spell's level on its panel icon, top right: the next level dimmed (to research), or
- *  the last level reached bright. In the game's own gold digits, the gold counter's, as large as the icon allows (the
- *  user, 2026-12-16: "The level count on icons are unreadable. Fix this." - a thin white font over busy icons): their
- *  dark outline reads over any icon. */
+/** Classic mastery marks leave the middle clear and show the next level dimmed. */
 static void draw_level_badge(struct GuiButton *gbtn, int number, TbBool reached)
 {
-    const struct TbSprite *d0 = get_button_sprite(GBS_fontchars_number_dig0);
-    if ((d0 == NULL) || (d0->SHeight <= 0) || (number <= 0))
+    if (number <= 0)
         return;
-    /* (placed on the icon as drawn: its frame is 128% of the button's height from its top left, as draw_mastery_bar) */
-    const struct TbSprite *frame = get_panel_sprite(GPS_rpanel_frame_portrt_empty);
-    const int fupp = simple_gui_panel_sprite_height_units_per_px(gbtn, GPS_rpanel_frame_portrt_empty, 128);
-    const int fw = (frame->SWidth > 0) ? frame->SWidth * fupp / 16 : gbtn->width;
-    const int fh = (frame->SHeight > 0) ? frame->SHeight * fupp / 16 : gbtn->height;
-    const int ndigits = (number >= 100) ? 3 : (number >= 10) ? 2 : 1;
-    /* (a digit 42% of the frame's height; two digits never wider than 70% of it) */
-    int upp = max(1, fh * 42 / 100 * 16 / d0->SHeight);
-    const int step_num = 7, step_den = 8; /* (the digits close up a little: their outlines touch) */
-    while ((upp > 1) && ((d0->SWidth * upp / 16) * (ndigits - 1) * step_num / step_den + d0->SWidth * upp / 16 > fw * 70 / 100))
-        upp--;
-    const int dw = d0->SWidth * upp / 16;
-    const int step = max(1, dw * step_num / step_den);
-    int x = gbtn->scr_pos_x + fw - fw / 8 - dw; /* (the last digit's left) */
-    const int y = gbtn->scr_pos_y + fh / 9;
-    unsigned short flg_mem = RendererGetDrawFlags();
+    static const struct { int value; const char *digits; } marks[] = {
+        {100,"C"}, {90,"XC"}, {50,"L"}, {40,"XL"}, {10,"X"}, {9,"IX"}, {5,"V"}, {4,"IV"}, {1,"I"}
+    };
+    char text[20] = "";
+    int n = 0;
+    for (unsigned i = 0; i < sizeof(marks)/sizeof(marks[0]); ++i)
+        while (number >= marks[i].value && n < (int)sizeof(text) - 2)
+        {
+            number -= marks[i].value;
+            n += snprintf(text+n, sizeof(text)-n, "%s", marks[i].digits);
+        }
+    const int cap = max(7, gbtn->height / 4);
+    const int w = min(gbtn->width * 4 / 5, world_window_plain_width(text, cap));
+    const int x = gbtn->pos_x + gbtn->width - w - 2, y = gbtn->pos_y + 2;
+    const unsigned short flags = RendererGetDrawFlags();
     RendererSetDrawFlags(0);
-    for (int rem = number; rem > 0; rem /= 10)
-    {
-        const struct TbSprite *spr = get_button_sprite(GBS_fontchars_number_dig0 + (rem % 10));
-        if (reached)
-            LbSpriteDrawResized(x, y, upp, spr);
-        else
-            LbSpriteDrawResizedRemap(x, y, upp, spr, &pixmap.fade_tables[20 * 256]); /* (62% bright: still read) */
-        x -= step;
-    }
-    RendererSetDrawFlags(flg_mem);
+    LbDrawBox(x-1, y-1, w+2, cap+2, colours[2][1][0]);
+    world_window_plain(x, y, w, cap, 1, reached ? colours[15][14][8] : colours[10][7][3], text);
+    RendererSetDrawFlags(flags);
 }
 
 /** Endless worlds, Amenity Mastery: the bar of a room (class 0), spell (1) or trap (2) along the foot of its icon: how far its
@@ -1681,6 +1672,113 @@ void gui_creature_query_background2(struct GuiMenu *gmnu)
     }
 }
 
+/* Endless Keeper: keep the choice across tab switches. clear_players resets local_state on level exit. */
+void gui_cycle_creature_pickup(struct GuiButton *gbtn)
+{
+    if (local_state.creature_pickup_order == CrPick_Lowest)
+        local_state.creature_pickup_order = CrPick_Normal;
+    else
+        local_state.creature_pickup_order++;
+}
+
+const char *creature_pickup_label(void)
+{
+    switch (local_state.creature_pickup_order)
+    {
+    case CrPick_Highest: return "Highest";
+    case CrPick_Lowest:  return "Lowest";
+    default:             return "Normal";
+    }
+}
+
+/* Classic's narrow stone key, with a pixel-cut Lv and one or both chevrons.
+ * Keep each mode's sprite alive for the renderer. The inset uses the panel's
+ * copper and gold palette ramps, lit from the upper left. */
+static const struct TbSprite *creature_pickup_icon(int order)
+{
+    enum { W = 22, H = 24, Rim = 4 };
+    static struct TbSprite icons[CrPick_Lowest + 1];
+    static unsigned char rows[CrPick_Lowest + 1][H][W + 2];
+    static const char letters[][W - 2 * Rim + 1] = {
+        ".+++..........",
+        ".+o-S.........",
+        ".+o-S..++..++.",
+        ".+o-S..+oS.o-S",
+        ".+o-S..-oS.o-S",
+        ".+o-S...+oo-S.",
+        ".+o+++S.-oo-S.",
+        ".-ooooS..--S..",
+        "..SSSSS...S...",
+    };
+    static const char arrow[][W - 2 * Rim + 1] = {
+        "......AA......",
+        ".....AAAA.....",
+        "....AAHHAA....",
+        "...AAHSSHAA...",
+        "..AAHS..SHAA..",
+        "..HHS....SHH..",
+    };
+    if (order < CrPick_Normal || order > CrPick_Lowest)
+        order = CrPick_Normal;
+    struct TbSprite *icon = &icons[order];
+    if (icon->Data != NULL)
+        return icon;
+
+    const struct TbSprite *frame = get_panel_sprite(GPS_rpanel_rpanel_btn_up_std);
+    const int fw = frame->SWidth, fh = frame->SHeight;
+    if (!frame->Data || fw < 1 || fh < 1 || fw > W || fh > H)
+        return frame;
+    unsigned char stone[H][W];
+    LbSpriteDecode(&stone[0][0], W, frame->Data, fw, fh);
+    const int text_y = order == CrPick_Highest ? 7 : order == CrPick_Lowest ? 1 : 4;
+    const int arrow_h = order == CrPick_Normal ? 4 : 6;
+    for (int y = 0; y < H; ++y)
+    {
+        /* One opaque span per row in the game's sprite format. */
+        unsigned char *row = rows[order][y];
+        row[0] = W;
+        for (int x = 0; x < W; ++x)
+            row[x + 1] = stone[y * fh / H][x * fw / W];
+        if (y < Rim || y >= H - Rim)
+            continue;
+        const int iy = y - Rim;
+        const char *line = NULL;
+        if (iy < arrow_h && order != CrPick_Lowest)
+            line = arrow[iy];
+        else if (15 - iy < arrow_h && order != CrPick_Highest)
+            line = arrow[15 - iy];
+        else if (iy >= text_y && iy < text_y + 9)
+            line = letters[iy - text_y];
+        for (int x = Rim; x < W - Rim; ++x)
+        {
+            const char p = line ? line[x - Rim] : '.';
+            switch (p)
+            {
+            case 'A': row[x + 1] = order == CrPick_Normal ? 76 : 143; break;
+            case 'H': row[x + 1] = order == CrPick_Normal ? 70 : 136; break;
+            case '+': row[x + 1] = 79; break;
+            case 'o': row[x + 1] = 72; break;
+            case '-': row[x + 1] = 68; break;
+            case 'S': row[x + 1] = 1; break;
+            default:  row[x + 1] = 3; break;
+            }
+        }
+    }
+    icon->SWidth = W;
+    icon->SHeight = H;
+    icon->Data = &rows[order][0][0];
+    return icon;
+}
+
+void gui_draw_creature_pickup(struct GuiButton *gbtn)
+{
+    const struct TbSprite *icon = creature_pickup_icon(local_state.creature_pickup_order);
+    if (gbtn->button_state_left_pressed)
+        LbSpriteDrawScaledRemap(gbtn->scr_pos_x, gbtn->scr_pos_y, icon, gbtn->width, gbtn->height, &pixmap.fade_tables[44 * 256]);
+    else
+        LbSpriteDrawScaled(gbtn->scr_pos_x, gbtn->scr_pos_y, icon, gbtn->width, gbtn->height);
+}
+
 unsigned short get_creature_pick_flags(TbBool pick_up)
 {
     unsigned short pick_flags = pick_up ? TPF_PickableCheck : 0;
@@ -1691,6 +1789,13 @@ unsigned short get_creature_pick_flags(TbBool pick_up)
     if (lbKeyOn[KC_LSHIFT] || lbKeyOn[KC_RSHIFT])
     {
         pick_flags |= TPF_OrderedPick | TPF_ReverseOrder;
+    }
+    /* A held modifier overrides the button for this pick. Right-click camera cycling keeps its own order. */
+    if (pick_up && !(pick_flags & TPF_OrderedPick) && local_state.creature_pickup_order != CrPick_Normal)
+    {
+        pick_flags |= TPF_OrderedPick;
+        if (local_state.creature_pickup_order == CrPick_Lowest)
+            pick_flags |= TPF_ReverseOrder;
     }
     return pick_flags;
 }
@@ -2460,8 +2565,14 @@ static unsigned char count_current_players_count()
 
 void maintain_player_page2(struct GuiButton *gbtn)
 {
+    if (world_classic_panel_on())
+    {
+        info_page = 0;
+        gbtn->flags &= ~(LbBtnF_Visible | LbBtnF_Enabled);
+        return;
+    }
     unsigned char current_players_count = count_current_players_count();
-    /* endless (2026-12-11): the modern side panel scrolls its keepers by a bar and has no pages; the classic one pages */
+    /* endless (2026-12-11): both side panels scroll the keeper rows */
     if (world_side_panel_on())
         info_page = 0;
     else
@@ -2482,7 +2593,7 @@ void maintain_player_page2(struct GuiButton *gbtn)
 
 void maintain_query_button(struct GuiButton *gbtn)
 {
-    if (world_side_panel_on())
+    if (world_side_panel_on() || world_classic_panel_on())
         return; /* endless, the modern side panel: it places the button itself each frame (moved back here to the
                    classic panel's place, the button was drawn in one spot and answered the pointer in another:
                    only the left part of it lit up under the pointer, 2026-12-01) */
@@ -3218,6 +3329,11 @@ void gui_query_next_creature_of_owner(struct GuiButton *gbtn)
 
 void maintain_spell_next_page_button(struct GuiButton *gbtn)
 {
+    if (world_classic_panel_on() && !menu_is_active(GMnu_SPELL2))
+    {
+        gbtn->flags &= ~(LbBtnF_Visible | LbBtnF_Enabled);
+        return;
+    }
     if (menu_is_active(GMnu_SPELL2))
     {
         gbtn->flags |= (LbBtnF_Visible | LbBtnF_Enabled);
@@ -3237,6 +3353,11 @@ void maintain_spell_next_page_button(struct GuiButton *gbtn)
 
 void maintain_room_next_page_button(struct GuiButton *gbtn)
 {
+    if (world_classic_panel_on() && !menu_is_active(GMnu_ROOM2))
+    {
+        gbtn->flags &= ~(LbBtnF_Visible | LbBtnF_Enabled);
+        return;
+    }
     if (menu_is_active(GMnu_ROOM2))
     {
         gbtn->flags |= (LbBtnF_Visible | LbBtnF_Enabled);
@@ -3259,6 +3380,11 @@ void maintain_room_next_page_button(struct GuiButton *gbtn)
 
 void maintain_trap_next_page_button(struct GuiButton *gbtn)
 {
+    if (world_classic_panel_on() && !menu_is_active(GMnu_TRAP2))
+    {
+        gbtn->flags &= ~(LbBtnF_Visible | LbBtnF_Enabled);
+        return;
+    }
     if (menu_is_active(GMnu_TRAP2))
     {
         gbtn->flags |= (LbBtnF_Visible | LbBtnF_Enabled);

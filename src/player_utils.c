@@ -1060,19 +1060,22 @@ void init_user_state(NetUserId user, PlayerNumber player_id)
     ustate->player_id = player_id;
     ustate->teleport_destination = 19;
     ustate->battleid = 1;
-    if (netstate_is_client()) /* mp: D27 */
-        return; /* a thin client taking its seat: the server made this user's cursor light, and its state brings it */
+    init_user_cursor_light(user);
+}
+
+void init_user_cursor_light(NetUserId user)
+{
+    struct UserState *ustate = get_user_state(user);
+    if (netstate_is_client() || user_state_invalid(ustate) || ustate->cursor_light_idx != 0) /* mp: D27 */
+        return; /* a thin client receives the server's light (mp: D27) */
     struct InitLight ilght;
     memset(&ilght, 0, sizeof(struct InitLight));
     ilght.radius = 2560;
     ilght.intensity = 48;
     ilght.flags = 5;
     ilght.is_dynamic = 1;
-    unsigned short idx = light_create_light(&ilght);
-    ustate->cursor_light_idx = idx;
-    if (idx != 0) {
-        light_set_light_never_cache(idx);
-    } else {
+    ustate->cursor_light_idx = (short)light_create_cursor_light(&ilght);
+    if (ustate->cursor_light_idx == 0) {
         WARNLOG("Cannot allocate cursor light to user %d.",(int)user);
     }
 }

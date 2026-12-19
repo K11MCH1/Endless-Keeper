@@ -39,6 +39,7 @@ void world_creature_window_turn(void);
 struct Thing;
 struct Thing *world_creature_window_thing(void);
 void world_creature_rebirth_mouse_test(long t);
+void world_creature_attune_mouse_test(long t);
 void world_creature_help_mouse_test(int topic);
 /** The pencil by a creature's name (renaming) on a Molten canvas. */
 struct UiCanvas;
@@ -57,6 +58,11 @@ void world_window_plain(int x, int y, int w, int cap, int align, unsigned char c
 int world_window_plain_width(const char *text, int cap);
 /** The plain font's own capitals, in pixels: smaller than this its letters lose rows and columns. */
 int world_window_plain_cap(void);
+/** A Classic button with a fitted label and the game's lit border. */
+void world_window_classic_bar(int x, int y, int w, int h, const char *label, TbBool lit, TbBool enabled);
+/** Wrapped classic message anchored just below a control in screen coordinates. */
+void world_window_tip_frame(int x, int y, int w, int h, int cap);
+void world_window_tip(int x, int y, const char *text);
 /** Splits text at its spaces into lines no wider than w: fills `lines`, returns how many (at most `max`; what is
  *  left over stays in the last, which is then drawn smaller). */
 int world_window_plain_wrap(const char *text, int cap, int w, char lines[][WORLD_WINDOW_LINE], int max);

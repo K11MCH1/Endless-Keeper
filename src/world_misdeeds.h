@@ -214,6 +214,8 @@ int world_misdeeds_help_y(enum MdHelp topic);
 /** The Attunement tab is shown instead of the sheet: the sheet's buttons hide (as before the sheet is drawn). */
 void world_misdeeds_window_hide(int upp);
 /** The bar the window's sheet scrolls with, where it is higher than its room (and the mouse wheel). */
+TbBool world_misdeeds_list_at(long x, long y);
+void world_misdeeds_list_scroll(int rows);
 void world_misdeeds_scroll_maintain(struct GuiButton *gbtn);
 void world_misdeeds_scroll_draw(struct GuiButton *gbtn);
 void world_misdeeds_scroll_click(struct GuiButton *gbtn);

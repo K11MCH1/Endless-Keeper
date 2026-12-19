@@ -23,8 +23,8 @@ enum WorldRisenKind {
 };
 
 /** An endless world's event of that kind for the keeper (a corpse rotted, a prisoner or tortured creature died): kept for
- *  a world day and its night. True when one of that kind (model) rises now: the keeper has fewer than 4 and the events
- *  kept reach (the ones it has + 1) x base_needed, which are used up. */
+ *  a world day and its night. A rise spends (owned + 1) x base_needed events only when both the kind's limit
+ *  and the keeper's army limit allow it, leaving the waiting convert its place. */
 TbBool world_risen_counts(PlayerNumber plyr_idx, int kind, int base_needed, ThingModel model);
 /** Looked at only (nothing changes): the events of that kind kept now for the keeper and how many of that kind (model)
  *  it owns. The next one rises at (owned + 1) x base_needed events, none at world_risen_cap() owned. */

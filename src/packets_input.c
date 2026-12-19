@@ -52,6 +52,7 @@
 #include "world_pages.h"
 #include "world_creature_window.h"
 #include "world_workshop.h"
+#include "world_vault.h"
 #include "post_inc.h"
 
 extern TbBool process_dungeon_control_packet_spell_overcharge(NetUserId user);
@@ -377,7 +378,12 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
         if (ustate->cursor_button_down != 0)
         {
             TbBool direct_control_target = !thing_target_action && (ustate->thing_under_hand != 0) && (ustate->input_crtr_control != 0);
-            if (direct_control_target && (dungeon->things_in_hand[0] != ustate->thing_under_hand)) {
+            if (!thing_target_action && !direct_control_target && !ustate->input_crtr_query &&
+                (pckt->control_flags&PCtr_MapCoordsValid) && power_hand_is_empty(player) &&
+                (ustate->primary_cursor_state==CSt_PowerHand || ustate->primary_cursor_state==CSt_PickAxe) &&
+                vault_shelf(plyr_idx,stl_x,stl_y))
+                unset_packet_control(pckt, PCtr_LBtnRelease);
+            else if (direct_control_target && (dungeon->things_in_hand[0] != ustate->thing_under_hand)) {
                 thing = get_creature_near_for_controlling(player->id_number, x, y);
                 if (!thing_is_invalid(thing))
                 {

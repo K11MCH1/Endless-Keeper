@@ -83,6 +83,8 @@
 #include "vidfade.h"
 #include "vidmode.h"
 #include "world_pages.h"
+#include "observer.h"
+#include "map_data.h"
 #include "world_stream.h"
 #include "forest_elf_trap.h"
 #include "world_grade.h"
@@ -118,6 +120,10 @@
 #include "world_hand_predict.h"
 #include <math.h>
 #include "world_undead.h"
+#include "world_vault.h"
+#include "ui_molten.h"
+#include "magic_powers.h"
+#include "dungeon_data.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -893,12 +899,21 @@ static long erc_lo[ERC_ROWS], erc_hi[ERC_ROWS];
 static long erc_base_x;
 static struct EngineCell erc_spare[8]; /* a subtile outside the kept rows' width */
 static int erc_spare_next;
+static PlayerBitFlags erc_vision;
+static TbBool erc_use_vision;
+static int erc_check = -1;
 
 static void erc_fill(struct EngineCell *c, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
-    struct Map *blk = get_map_block_at(stl_x, stl_y);
+    /* A page covers whole slabs. Resolve it once for the block, texture and door.
+       Keep the ordinary accessors for flat levels and coordinates past the map. */
+    const TbBool paged = world_paged && stl_x >= 0 && stl_y >= 0 &&
+        stl_x < WP_PAGED_TILES * STL_PER_SLB && stl_y < WP_PAGED_TILES * STL_PER_SLB;
+    struct WorldPage *pg = paged ? wp_page_of_subtile(stl_x, stl_y) : NULL;
+    struct Map *blk = paged ? (pg ? &pg->map[wp_stl_index(stl_x, stl_y)] : INVALID_MAP_BLOCK)
+                            : get_map_block_at(stl_x, stl_y);
     c->blk = blk;
-    if (map_block_revealed(blk, my_player_number))
+    if (erc_use_vision ? map_block_revealed_to_players(blk, erc_vision) : map_block_revealed(blk, my_player_number))
     {
         c->revealed = 1;
         c->col = get_map_column(blk);
@@ -911,10 +926,23 @@ static void erc_fill(struct EngineCell *c, MapSubtlCoord stl_x, MapSubtlCoord st
         c->abyss = 0;
         c->ao_bits = erc_ao_expand[0xff];
     }
-    c->tex_set = (*slab_ext_ptr(get_slab_number(subtile_slab(stl_x), subtile_slab(stl_y)))) & 0x1F;
+    const MapSlabCoord sx = subtile_slab(stl_x), sy = subtile_slab(stl_y);
+    if (paged)
+    {
+        const int i = wp_slb_index(sx, sy);
+        c->tex_set = pg ? pg->ext[i] & 0x1F : 0;
+        c->is_door = pg && slab_kind_is_door(pg->slab[i].kind);
+    }
+    if (!paged || erc_check)
     {
         const struct SlabMap *slb = get_slabmap_for_subtile(stl_x, stl_y);
-        c->is_door = (!slabmap_block_invalid(slb) && slab_kind_is_door(slb->kind)) ? 1 : 0;
+        const int tex = *slab_ext_ptr(get_slab_number(sx, sy)) & 0x1F;
+        const int door = !slabmap_block_invalid(slb) && slab_kind_is_door(slb->kind);
+        if (paged && (c->tex_set != tex || c->is_door != door || blk != get_map_block_at(stl_x, stl_y) ||
+                      c->revealed != !!map_block_revealed(blk, my_player_number)))
+            ERRORLOG("Render cell mismatch at %ld,%ld", (long)stl_x, (long)stl_y);
+        c->tex_set = tex;
+        c->is_door = door;
     }
 }
 
@@ -931,6 +959,12 @@ static void erc_frame_begin(long xcell)
             erc_ao_expand[m] = e;
         }
     erc_active = true;
+    if (erc_check < 0)
+        erc_check = getenv("KFX_PERF_CHECK") != NULL;
+    erc_use_vision = world_paged && !local_observer_rendering && !world_debug_fog_off &&
+        my_player_number < PLAYERS_COUNT;
+    if (erc_use_vision)
+        erc_vision = get_player_vision_mask(my_player_number);
     erc_base_x = xcell - ERC_WIDTH / 2;
     engine_ao_level = ambient_occlusion_level;
     erc_ao_row = LONG_MIN;
@@ -984,24 +1018,37 @@ static inline const struct EngineCell *erc_get(MapSubtlCoord stl_x, MapSubtlCoor
    m0..m3 are the four touching columns' solid masks as the engine read them; (stl_x, stl_y) is the column right of and
    above the corner, as in the fill_in_points loops. */
 /* a column's four rows round a corner (rows y-1..y+2): all four, and the outer two, as nibble counts */
-static void erc_ao_column(long cx, MapSubtlCoord stl_y)
+struct CornerRows {
+    const struct EngineCell *row[4];
+    long first;
+};
+
+static void erc_ao_column(long cx, MapSubtlCoord stl_y, const struct CornerRows *span)
 {
+    if (span)
+    {
+        const long i = cx - span->first;
+        const uint32_t outer = span->row[0][i].ao_bits + span->row[3][i].ao_bits;
+        erc_ao_out[cx & 3] = outer;
+        erc_ao_all[cx & 3] = outer + span->row[1][i].ao_bits + span->row[2][i].ao_bits;
+        return;
+    }
     const uint32_t a = erc_get(cx, stl_y - 1)->ao_bits, d = erc_get(cx, stl_y + 2)->ao_bits;
     erc_ao_out[cx & 3] = a + d;
     erc_ao_all[cx & 3] = a + d + erc_get(cx, stl_y)->ao_bits + erc_get(cx, stl_y + 1)->ao_bits;
 }
 
 static void engine_ao_corner(MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned long m0, unsigned long m1,
-    unsigned long m2, unsigned long m3, unsigned short *mul)
+    unsigned long m2, unsigned long m3, unsigned short *mul, const struct CornerRows *span)
 {
     static const short ao_step[4] = {0, 13, 20, 28}; /* darkening per 1/20 cube of hollow, in 1/(256*20) */
     /* the twelve round the four: each level's count, a nibble a level (at most 12), added in one go */
     if ((stl_y != erc_ao_row) || (stl_x != erc_ao_col + 1))
     {
         for (long cx = stl_x - 2; cx <= stl_x; cx++)
-            erc_ao_column(cx, stl_y);
+            erc_ao_column(cx, stl_y, span);
     }
-    erc_ao_column(stl_x + 1, stl_y);
+    erc_ao_column(stl_x + 1, stl_y, span);
     erc_ao_row = stl_y;
     erc_ao_col = stl_x;
     const uint32_t ring = erc_ao_all[(stl_x - 2) & 3] + erc_ao_all[(stl_x + 1) & 3]
@@ -1249,7 +1296,7 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
         ao_prev1 = mask_yp;
         unsigned short ao_mul[COLUMN_STACK_HEIGHT + 1];
         if ((engine_ao_level > 0) && (engine_ao_level <= 3))
-            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul);
+            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul, NULL);
         int lightness;
         lightness = 0;
         if ((fulmask_or & 0x10000) == 0)
@@ -1497,7 +1544,7 @@ static void fill_in_points_cluedo(struct Camera *cam, long bstl_x, long bstl_y, 
         ao_prev1 = mask_yp;
         unsigned short ao_mul[COLUMN_STACK_HEIGHT + 1];
         if ((engine_ao_level > 0) && (engine_ao_level <= 3))
-            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul);
+            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul, NULL);
         int lightness;
         lightness = 0;
         if ((fulmask_or & 0x10000) == 0)
@@ -1707,6 +1754,22 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
     int wib_y;
     int wib_v;
     wib_y = (stl_y + 1) & 3;
+    /* The four AO rows occupy distinct cache slots. Fill the span once,
+     * including the two left neighbours and one right neighbour. */
+    struct CornerRows corners;
+    const struct CornerRows *span = NULL;
+    const long last = bstl_x + mmax + 1;
+    if (world_paged && engine_ao_level > 0 && engine_ao_level <= 3 &&
+        stl_x - 2 >= erc_base_x && last < erc_base_x + ERC_WIDTH)
+    {
+        corners.first = stl_x - 2;
+        for (int r = 0; r < 4; r++)
+        {
+            corners.row[r] = erc_get(corners.first, stl_y + r - 1);
+            erc_get(last, stl_y + r - 1);
+        }
+        span = &corners;
+    }
     int idxx;
     for (idxx=mmax-mmin+1; idxx > 0; idxx--)
     {
@@ -1714,14 +1777,14 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
         unsigned long mask_yp;
         mask_cur = mask_unrev;
         mask_yp = mask_unrev;
-        ercc = erc_get(stl_x, stl_y+1); mapblk = ercc->blk;
+        ercc = span ? span->row[2] + (stl_x - span->first) : erc_get(stl_x, stl_y+1); mapblk = ercc->blk;
         wib_v = get_mapblk_wibble_value(mapblk);
         if (ercc->revealed) {
             col = (struct Column *)ercc->col;
             mask_cur = col->solidmask;
             abyss_mask |= ercc->abyss << 3;
         }
-        ercc = erc_get(stl_x, stl_y); mapblk = ercc->blk;
+        ercc = span ? span->row[1] + (stl_x - span->first) : erc_get(stl_x, stl_y); mapblk = ercc->blk;
         if (ercc->revealed) {
             col = (struct Column *)ercc->col;
             mask_yp = col->solidmask;
@@ -1753,7 +1816,7 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
         ao_prev1 = mask_yp;
         unsigned short ao_mul[COLUMN_STACK_HEIGHT + 1];
         if ((engine_ao_level > 0) && (engine_ao_level <= 3))
-            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul);
+            engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul, span);
         int lightness;
         lightness = 0;
         if ((fulmask_or & 0x10000) == 0)
@@ -4521,6 +4584,9 @@ static void engine_poly_world_set(struct BucketKindPolygonStandard *poly, const 
     }
 }
 
+static TbBool project_unclipped(struct Coord3d *pos, int32_t *x, int32_t *y);
+#include "world_vault_render.inc"
+
 static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, long plane_start, long plane_end)
 {
     struct Column *blank_colmn;
@@ -4598,6 +4664,17 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         if (map_block_revealed(sib_mapblk, my_player_number)) {
             sib_colmn = get_map_column(sib_mapblk);
             solidmsk_right = sib_colmn->solidmask;
+        }
+        struct EngineCol copy[4], *original_b=bec,*original_f=fec;
+        if (vv_moving && colmn!=blank_colmn)
+        {
+            float lift=vault_raise(center_x,stl_y);
+            if (lift>0) {
+                int top=floor_height_table[solidmsk_center];
+                vault_displace(copy,bec,top,lift);
+                vault_displace(copy+2,fec,top,lift);
+                bec=copy; fec=copy+2;
+            }
         }
         bepos = 0;
         fepos = 0;
@@ -4687,8 +4764,8 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
             do_a_trig_gourad_tr(&fec[0].cors[ecpos], &fec[1].cors[ecpos], &bec[1].cors[ecpos], textr_idx, -1);
             do_a_trig_gourad_bl(&bec[1].cors[ecpos], &bec[0].cors[ecpos], &fec[0].cors[ecpos], textr_idx, -1);
         }
-        bec++;
-        fec++;
+        bec=original_b+1;
+        fec=original_f+1;
         center_x++;
         center_block_idx++;
     }
@@ -5048,6 +5125,41 @@ static void draw_plan_door_cubes(MapSubtlCoord stl_x, MapSubtlCoord stl_y, const
     }
 }
 
+/* Project the course heights from the cap. The engine skips hidden
+ * corners inside a wall, including those of the floor we now expose. */
+static void vault_raise_column(struct EngineCol copy[4],const struct EngineCol *back,const struct EngineCol *front,
+    int top,float lift,const struct Column *col,int x,int y)
+{
+    memcpy(copy,back,2*sizeof(*copy));
+    memcpy(copy+2,front,2*sizeof(*copy));
+    if (top<2 || top>COLUMN_STACK_HEIGHT) return;
+    float height=lift*(top-1);
+    float dh=(-(camera_zoom/pixel_size*camera_matrix.r[1].v[1])>>14)/256.0f;
+    int dz=camera_matrix.r[2].v[1]>>7;
+    struct EngineCoord ground[4];
+    for (int k=0;k<4;k++)
+    {
+        struct EngineCoord cap=copy[k].cors[top];
+        for (int j=0;j<=top;j++)
+        {
+            struct EngineCoord e=cap;
+            float d=(j==0 ? 1.0f : j+height)-top;
+            e.view_height+=(long)(d*dh);
+            e.render_distance+=(long)(d*COORD_PER_STL);
+            e.z=max(0,min(Z_DRAW_DISTANCE_MAX,e.z+(long)(d*dz)));
+            e.clip_flags&=~0x60;
+            if (e.view_height<0) e.clip_flags|=0x20;
+            if (e.view_height>=vec_window_height) e.clip_flags|=0x40;
+            if (j==0) ground[k]=e;
+            else copy[k].cors[j]=e;
+        }
+    }
+    const struct CubeConfigStats *base=get_display_cube_stats(col->cubes[0]);
+    int texture=engine_remap_top_texture_blocks(x,y,base->texture_id[4]);
+    do_a_gpoly_gourad_tr(ground,ground+1,ground+3,texture,0);
+    do_a_gpoly_gourad_bl(ground+3,ground+2,ground,texture,0);
+}
+
 static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long plane_start, long plane_end)
 {
     const struct EngineCell *ercc; /* (the frame's cache of the map, engine_cell) */
@@ -5165,6 +5277,16 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
         struct EngineCol *fec;
         bec = &back_ec[xaval + MINMAX_ALMOST_HALF + xidx];
         fec = &front_ec[xaval + MINMAX_ALMOST_HALF + xidx];
+        struct EngineCol copy[4];
+        if (vv_moving && cur_colmn!=unrev_colmn)
+        {
+            float lift=vault_raise(stl_x+xaval+xidx,stl_y);
+            if (lift>0) {
+                int top=floor_height_table[solidmsk_cur];
+                vault_raise_column(copy,bec,fec,top,lift,cur_colmn,stl_x+xaval+xidx,stl_y);
+                bec=copy; fec=copy+2;
+            }
+        }
         unsigned short mask;
         int ncor;
         const unsigned short faced = solidmsk_cur & ~(solidmsk_back & solidmsk_front & solidmsk_left & solidmsk_right); /* (the levels with a face) */
@@ -5266,7 +5388,6 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
 
 static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long plane_start, long plane_end)
 {
-    const struct EngineCell *ercc; /* (the frame's cache of the map, engine_cell) */
     if ((stl_y < 1) || (stl_y > game.map_subtiles_y - 1)) {
         return;
     }
@@ -5293,11 +5414,33 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
     const struct Column *unrev_colmn;
     unrev_colmn = get_column(game.unrevealed_column_idx);
     engine_poly_world = 1;   /* (depth effects: these polygons carry their corners' places) */
+    /* Four cache rows are resident. Fill the ends of each required span
+     * once so the inner loop can read its neighbours by offset. */
+    const long first = stl_x + xaval;
+    const TbBool rows = world_paged && xdelta > 0 && first - 1 >= erc_base_x &&
+        first + xdelta < erc_base_x + ERC_WIDTH;
+    const struct EngineCell *mid = NULL, *above = NULL, *below = NULL;
+    if (rows)
+    {
+        mid = erc_get(first - 1, stl_y) + 1;
+        erc_get(first + xdelta, stl_y);
+        above = erc_get(first, stl_y - 1);
+        erc_get(first + xdelta - 1, stl_y - 1);
+        below = erc_get(first, stl_y + 1);
+        erc_get(first + xdelta - 1, stl_y + 1);
+    }
+    /* A thin client must always substitute its own dig marks. */
+    const TbBool plain_flags = rows && !netstate_is_client() && !dig_prediction_count(); /* mp: D30 */
+    int fog_top = -1;
     for (xidx=0; xidx < xdelta; xidx++)
     {
-        struct Map *cur_mapblk;
-        const struct EngineCell *cur_cell = erc_get(stl_x + xaval + xidx, stl_y); cur_mapblk = cur_cell->blk;
-        unsigned char render_map_flags = get_dig_prediction_render_flags(stl_x + xaval + xidx, stl_y, cur_mapblk->flags);
+        const long x = first + xidx;
+        const struct EngineCell *cur_cell = rows ? mid + xidx : erc_get(x, stl_y);
+        struct Map *cur_mapblk = cur_cell->blk;
+        unsigned char render_map_flags = plain_flags ? cur_mapblk->flags :
+            get_dig_prediction_render_flags(x, stl_y, cur_mapblk->flags);
+        if (erc_check && plain_flags && render_map_flags != get_dig_prediction_render_flags(x, stl_y, cur_mapblk->flags))
+            ERRORLOG("Dig flags DIFFERENT at %ld,%ld", x, stl_y);
         // Get column to be drawn
         const struct Column *cur_colmn;
         cur_colmn = unrev_colmn;
@@ -5313,42 +5456,20 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
             if (cur_cell->is_door)
                 cur_colmn = world_plan_door_shown_column(stl_x + xaval + xidx, stl_y, (struct Column *)cur_colmn); /* endless: a door plan */
         }
-        // Get solidmasks of sibling columns
-        unsigned short solidmsk_cur;
-        unsigned short solidmsk_back;
-        unsigned short solidmsk_front;
-        unsigned short solidmsk_left;
-        unsigned short solidmsk_right;
-        solidmsk_cur = cur_colmn->solidmask;
-        solidmsk_back = unrev_colmn->solidmask;
-        solidmsk_right = unrev_colmn->solidmask;
-        solidmsk_front = unrev_colmn->solidmask;
-        solidmsk_left = unrev_colmn->solidmask;
-        struct Map *sib_mapblk; (void)sib_mapblk; /* (the cache answers for it) */
-        ercc = erc_get(stl_x + xaval + xidx, stl_y - 1); sib_mapblk = ercc->blk;
-        if (ercc->revealed) {
-            struct Column *colmn;
-            colmn = (struct Column *)ercc->col;
-            solidmsk_back = colmn->solidmask;
-        }
-        ercc = erc_get(stl_x + xaval + xidx, stl_y + 1); sib_mapblk = ercc->blk;
-        if (ercc->revealed) {
-            struct Column *colmn;
-            colmn = (struct Column *)ercc->col;
-            solidmsk_front = colmn->solidmask;
-        }
-        ercc = erc_get(stl_x + xaval + xidx - 1, stl_y); sib_mapblk = ercc->blk;
-        if (ercc->revealed) {
-            struct Column *colmn;
-            colmn = (struct Column *)ercc->col;
-            solidmsk_left = colmn->solidmask;
-        }
-        ercc = erc_get(stl_x + xaval + xidx + 1, stl_y); sib_mapblk = ercc->blk;
-        if (ercc->revealed) {
-            struct Column *colmn;
-            colmn = (struct Column *)ercc->col;
-            solidmsk_right = colmn->solidmask;
-        }
+        const struct EngineCell *up = rows ? above + xidx : erc_get(x, stl_y - 1);
+        const struct EngineCell *down = rows ? below + xidx : erc_get(x, stl_y + 1);
+        const struct EngineCell *left = rows ? cur_cell - 1 : erc_get(x - 1, stl_y);
+        const struct EngineCell *right = rows ? cur_cell + 1 : erc_get(x + 1, stl_y);
+        if (erc_check && rows && (cur_cell != erc_get(x, stl_y) || up != erc_get(x, stl_y - 1) ||
+            down != erc_get(x, stl_y + 1) || left != erc_get(x - 1, stl_y) || right != erc_get(x + 1, stl_y)))
+            ERRORLOG("Terrain row DIFFERENT at %ld,%ld", x, stl_y);
+        const unsigned short fog = unrev_colmn->solidmask;
+        unsigned short solidmsk_cur = cur_colmn->solidmask;
+        unsigned short solidmsk_back = up->revealed ? up->col->solidmask : fog;
+        unsigned short solidmsk_front = down->revealed ? down->col->solidmask : fog;
+        unsigned short solidmsk_left = left->revealed ? left->col->solidmask : fog;
+        unsigned short solidmsk_right = right->revealed ? right->col->solidmask : fog;
+        const TbBool pit = !rows || up->abyss || down->abyss || left->abyss || right->abyss;
         if ( xaclip || xbclip || (stl_y <= 1) || (stl_y >= game.map_subtiles_y - 1))
         {
             if (xaclip && (xidx == 0)) {
@@ -5369,6 +5490,16 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
         struct EngineCol *fec;
         bec = &back_ec[xaval + MINMAX_ALMOST_HALF + xidx];
         fec = &front_ec[xaval + MINMAX_ALMOST_HALF + xidx];
+        struct EngineCol copy[4];
+        if (vv_moving && cur_colmn!=unrev_colmn)
+        {
+            float lift=vault_raise(stl_x+xaval+xidx,stl_y);
+            if (lift>0) {
+                int top=floor_height_table[solidmsk_cur];
+                vault_raise_column(copy,bec,fec,top,lift,cur_colmn,stl_x+xaval+xidx,stl_y);
+                bec=copy; fec=copy+2;
+            }
+        }
         unsigned short mask;
         int ncor;
         const unsigned short faced = solidmsk_cur & ~(solidmsk_back & solidmsk_front & solidmsk_left & solidmsk_right); /* (the levels with a face) */
@@ -5410,7 +5541,8 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
                 do_a_gpoly_gourad_bl(&bec[1].cors[ncor],   &fec[1].cors[ncor],   &fec[1].cors[ncor+1], textr_id, normal_shade_right);
             }
         }
-        draw_abyss(cur_colmn, cur_mapblk, bec, fec, stl_x + xaval + xidx, stl_y);
+        if (pit)
+            draw_abyss(cur_colmn, cur_mapblk, bec, fec, x, stl_y);
         if ((cur_colmn != unrev_colmn) && cur_cell->is_door) /* (an open door's blocks lose the door flag: the slab tells) */
             draw_plan_door_cubes(stl_x + xaval + xidx, stl_y, cur_colmn, bec, fec, false); /* endless: a door plan */
 
@@ -5425,9 +5557,27 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
             }
             else if ((render_map_flags & (SlbAtFlg_TaggedValuable|SlbAtFlg_Unexplored)) == 0)
             {
-                struct CubeConfigStats * cubed;
-                cubed = get_display_cube_stats(*(short *)((char *)&cur_colmn->floor_texture + 2 * ncor + 1));
-                unsigned short textr_id = engine_remap_top_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[4]);
+                /* The default fog cap is constant over this row. A custom
+                 * texture pack or scrolling liquid still needs the full lookup. */
+                unsigned short textr_id;
+                const TbBool plain_fog = rows && !cur_cell->revealed && !cur_cell->tex_set;
+                if (plain_fog && fog_top >= 0 && !erc_check)
+                {
+                    texture_scroll = (struct Coord2d){0};
+                    textr_id = fog_top;
+                }
+                else
+                {
+                    const struct CubeConfigStats *cubed = get_display_cube_stats(*(short *)((char *)&cur_colmn->floor_texture + 2 * ncor + 1));
+                    textr_id = engine_remap_top_texture_blocks(x, stl_y, cubed->texture_id[4]);
+                    if (plain_fog)
+                    {
+                        if (fog_top >= 0 && (fog_top != textr_id || texture_scroll.x.val || texture_scroll.y.val))
+                            ERRORLOG("Fog texture DIFFERENT at %ld,%ld", x, stl_y);
+                        if (!get_abyss_liquid_scroll(get_display_cube_stats(game.top_cube[cubed->texture_id[4]])))
+                            fog_top = textr_id;
+                    }
+                }
                 // Top surface on full iso mode
                 const int shade = ncor == 1 && gel_shadow(stl_x + xaval + xidx, stl_y) ? 0 : -1;
                 poly_ground_at(stl_x + xaval + xidx, stl_y, (ncor == 1)); /* endless: ICE_SHADER edges */
@@ -8199,6 +8349,7 @@ void draw_view(struct Camera *cam, unsigned char a2)
 
     xcell = (x >> 8);
     erc_frame_begin(xcell);
+    vault_frame();
     aposc = -(x & 0xFF);
     bposc = (cells_away << 8) + (y & 0xFF);
     ycell = (y >> 8) - (cells_away+1);
@@ -8260,6 +8411,7 @@ void draw_view(struct Camera *cam, unsigned char a2)
 
     const int64_t submit_start_ns = get_time_tick_ns();
     WorldViewRenderer_DrawIsometricView();
+    vault_wires();
     {
         /* test switch KFX_RENDER_POOLLOG: the view's cost, averaged over 60 frames: the ground's cells built
            (draw_view_map_plane) and the draw list handed to the renderer */
@@ -8647,25 +8799,29 @@ TbBool map_to_screen_in_front(const struct Coord3d *pos, int32_t *screen_x, int3
     return true;
 }
 
-TbBool map_to_screen(struct Coord3d *pos, int32_t *screen_x, int32_t *screen_y)
+/* The Sight ellipse can extend off screen even when the doorway is visible. */
+static TbBool project_unclipped(struct Coord3d *pos, int32_t *x, int32_t *y)
 {
     struct Camera *cam = get_local_active_camera();
-    int32_t x;
-    int32_t y;
     if (cam->view_mode == PVM_FrontView) {
         int32_t z;
-        if (!convert_world_coord_to_front_view_screen_coord(pos, cam, &x, &y, &z)) {
-            return false;
-        }
+        return convert_world_coord_to_front_view_screen_coord(pos, cam, x, y, &z);
     } else {
         struct EngineCoord coord = {0};
         coord.x = pos->x.val - map_x_pos;
         coord.y = pos->z.val - map_z_pos;
         coord.z = map_y_pos - pos->y.val;
         rotpers(&coord, &camera_matrix);
-        x = coord.view_width * pixel_size;
-        y = coord.view_height * pixel_size;
+        *x = coord.view_width * pixel_size;
+        *y = coord.view_height * pixel_size;
+        return true;
     }
+}
+
+TbBool map_to_screen(struct Coord3d *pos, int32_t *screen_x, int32_t *screen_y)
+{
+    int32_t x, y;
+    if (!project_unclipped(pos, &x, &y)) return false;
     *screen_x = local_state.engine_window_x + x;
     *screen_y = local_state.engine_window_y + y;
     return x >= 0 && y >= 0 && x < local_state.engine_window_width && y < local_state.engine_window_height;
@@ -12004,6 +12160,7 @@ void draw_frontview_engine(struct Camera *cam)
     pointer_x = (GetMouseX() - local_state.engine_window_x) / pixel_size;
     pointer_y = (GetMouseY() - local_state.engine_window_y) / pixel_size;
     LbScreenStoreGraphicsWindow(&grwnd);
+    vault_frame();
     store_engine_window(&ewnd,pixel_size);
     LbScreenSetGraphicsWindow(ewnd.x, ewnd.y, ewnd.width, ewnd.height);
     WorldViewRenderer_BeginWorldPass(ewnd.width, ewnd.height, ewnd.x, ewnd.y);
@@ -12099,7 +12256,9 @@ void draw_frontview_engine(struct Camera *cam)
             {
                 if (get_mapblk_column_index(mapblk) > 0)
                 {
-                    draw_element(mapblk, get_subtile_lightness(&game.lish,stl_x,stl_y), stl_x, stl_y, pos_x, pos_y, zoom, qdrant, &i);
+                    long rise=vv_moving && map_block_revealed(mapblk,my_player_number) ?
+                        (long)(vault_raise(stl_x,stl_y)*zoom*2) : 0;
+                    draw_element(mapblk, get_subtile_lightness(&game.lish,stl_x,stl_y), stl_x, stl_y, pos_x, pos_y-rise, zoom, qdrant, &i);
                 }
                 if ( subtile_revealed(stl_x, stl_y, player->id_number) )
                 {
@@ -12115,6 +12274,7 @@ void draw_frontview_engine(struct Camera *cam)
 
     water_map_frame(cam);   /* Endless Keeper: the water's glints stay on the water (WATER_EFFECTS) */
     WorldViewRenderer_DrawFrontView(cam);
+    vault_wires();
     LbScreenLoadGraphicsWindow(&grwnd);
     cam->zoom = zoom_mem;//TODO [zoom] remove when all cam->zoom will be changed to camera_zoom
     SYNCDBG(9,"Finished");

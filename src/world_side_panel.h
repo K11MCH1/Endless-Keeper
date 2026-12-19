@@ -19,6 +19,10 @@ extern "C" {
 
 struct GuiButton;
 
+/* Minimum height in menu units. The modern panel needs 507 panel units for its compact Information
+   tab and the full event column beside it (13 steps of 36, the 30-unit slide tab and 9 for margins). */
+#define WORLD_SIDE_PANEL_MIN_HEIGHT 338
+
 /** Whether the modern side panel is in use (endless world, modern style, the game's panel up). */
 TbBool world_side_panel_on(void);
 /** Moves the game's panel buttons to the modern layout (before the GUI's input and its drawing, each frame). */

@@ -16,6 +16,7 @@
 
 #include "bflib_basics.h"
 #include "globals.h"
+#include "world_stronghold.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,7 +29,6 @@ int world_stronghold_finder_level(int64_t wx, int64_t wy, int64_t bx1, int64_t b
 #define SH_LEAVE 0xb2u
 #define SH_FREED 0xb0
 #define SH_AVATAR 0xb1
-enum ShKind { ShO_Sword, ShO_Standard, ShO_Bell, ShO_Fountain, ShO_Rack, ShO_Cage, ShO_Altar, ShO_COUNT };
 TbBool world_sh_freed(const struct Thing *t);
 void world_sh_rescue_pages(const struct Thing *t, void (*want)(int64_t,int64_t,int));
 void world_sh_death(const struct Thing *t);
@@ -57,6 +57,7 @@ struct OutpostOverlayThing {
     uint16_t extra;          /* hero gate number, trap shots, a book's kind, a creature's hero objective */
 };
 struct OutpostOverlay {
+    uint8_t gallery[256];    /* walkable, away from objectives, doors and sentry islands */
     uint8_t set[256];        /* 1: the outpost decides this cell */
     uint8_t kind[256];       /* engine slab kind */
     uint8_t heroes[256];     /* owned by the heroes */

@@ -635,10 +635,23 @@ void ui_sprite_rgba(const struct TbSprite *spr, const unsigned char *pal6, unsig
 /******************************************************************************/
 /* Fonts */
 
+struct UiAdvance {
+    uint32_t cp;
+    int glyph, advance;
+};
+
+struct UiKern {
+    uint32_t left, right;
+    int advance;
+};
+
 struct UiFace {
     stbtt_fontinfo info;
     unsigned char *data;
     int state;          /* 0: not tried, 1: loaded, -1: none */
+    /* Font units only. Size, tracking, bold and rounding still apply per draw. */
+    struct UiAdvance advances[256];
+    struct UiKern pairs[1024];
     float cap_units;    /* the capitals' height in font units */
     float bold;         /* letters made this much of their size wider (a face with no bold of its own) */
 };
@@ -984,6 +997,33 @@ static void bitmap_text(struct UiCanvas *c, float px, float x, float baseline, U
     }
 }
 
+/* Like the bitmap cache, these entries belong to the drawing thread. A collision
+   replaces one entry. Codepoint zero terminates the input and never needs a slot. */
+static struct UiAdvance face_advance(struct UiFace *face, uint32_t cp)
+{
+    struct UiAdvance *a = &face->advances[cp & 255];
+    if (a->cp != cp || cp == 0)
+    {
+        int lsb;
+        a->cp = cp;
+        a->glyph = stbtt_FindGlyphIndex(&face->info, (int)cp);
+        stbtt_GetGlyphHMetrics(&face->info, a->glyph, &a->advance, &lsb);
+    }
+    return *a;
+}
+
+static int face_kern(struct UiFace *face, uint32_t left, uint32_t right)
+{
+    struct UiKern *k = &face->pairs[(left * 131u + right) & 1023];
+    if (k->left != left || k->right != right)
+    {
+        k->left = left;
+        k->right = right;
+        k->advance = stbtt_GetCodepointKernAdvance(&face->info, (int)left, (int)right);
+    }
+    return k->advance;
+}
+
 float ui_text_width(int font, float px, float spacing, const char *text)
 {
     struct UiFace *face = face_get(font);
@@ -999,10 +1039,8 @@ float ui_text_width(int font, float px, float spacing, const char *text)
     {
         const uint32_t cp = next_cp(&text);
         if (prev != 0)
-            w += (float)stbtt_GetCodepointKernAdvance(&face->info, (int)prev, (int)cp) * scale;
-        int adv = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&face->info, (int)cp, &adv, &lsb);
-        w += (float)adv * scale + spacing + face->bold * px;
+            w += (float)face_kern(face, prev, cp) * scale;
+        w += (float)face_advance(face, cp).advance * scale + spacing + face->bold * px;
         prev = cp;
         n++;
     }
@@ -1037,10 +1075,14 @@ static void text_pass(struct UiCanvas *c, struct UiFace *face, int font, float p
     while (*text)
     {
         uint32_t cp = next_cp(&text);
-        if (stbtt_FindGlyphIndex(&face->info, (int)cp) == 0)
+        struct UiAdvance metric = face_advance(face, cp);
+        if (metric.glyph == 0)
+        {
             cp = '?';
+            metric = face_advance(face, cp);
+        }
         if (prev != 0)
-            pen += (float)stbtt_GetCodepointKernAdvance(&face->info, (int)prev, (int)cp) * scale;
+            pen += (float)face_kern(face, prev, cp) * scale;
         const int ix = (int)floorf(pen);
         const int shift = (int)((pen - (float)ix) * 4.0f) & 3;
         const struct UiGlyph *g = glyph_get(face, font, cp, px_q, shift);
@@ -1061,9 +1103,7 @@ static void text_pass(struct UiCanvas *c, struct UiFace *face, int font, float p
                 }
             }
         }
-        int adv = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&face->info, (int)cp, &adv, &lsb);
-        pen += (float)adv * scale + spacing + face->bold * px;
+        pen += (float)metric.advance * scale + spacing + face->bold * px;
         prev = cp;
     }
 }

@@ -1243,9 +1243,8 @@ static void sp_load_scope(const char *dir, const char *scope)
     }
 }
 
-#include "world_castle.inc"
-
 static int sp_authored;
+#include "world_castle.inc"
 static void sp_load_pieces(void)
 {
     if (sp_loaded)
@@ -1272,7 +1271,9 @@ static void sp_load_pieces(void)
     if (world_gen_version()>=WG_FOREST_VERSION && get_id(creature_desc,"VAMPIRE_LORD")>0 &&
         get_id(creature_desc,"ZOMBIE")>0) {
         for (int i=0; i<SP_CASTLE_DESIGNS; i++)
-            if (castle_piece(&sp_pieces[sp_count],i)) sp_count++;
+            if (world_gen_version()>=WG_BLEND_VERSION)
+                castle_key(&sp_pieces[sp_count++],i);
+            else if (castle_piece(&sp_pieces[sp_count],i,0,0)) sp_count++;
     }
     SYNCLOG("World: %d set pieces (%d generated, %d of the player's own, %d of the creator's%s)",
         sp_count, sp_count-sp_authored, own, sp_authored-own,
@@ -1319,6 +1320,7 @@ void world_setpieces_reset(void)
     free(sp_states);
     sp_states = NULL;
     sp_state_count = sp_state_cap = 0;
+    castle_forget();
     sp_loaded = false; /* read again (a file may have come) */
 }
 
@@ -1428,7 +1430,8 @@ static int sp_pick(struct SpRng *rng, int64_t mx, int64_t my)
                 total += weight;
             else if (r < weight) {
                 if (i==sp_authored && !(name && name[1]))
-                    return i+sp_rand(rng,sp_count-sp_authored);
+                    return i+(world_gen_version()>=WG_BLEND_VERSION ? castle_choice(rng,mx,my,biome) :
+                        sp_rand(rng,sp_count-sp_authored));
                 return i;
             } else
                 r -= weight;
@@ -1461,7 +1464,8 @@ static struct SpState *sp_decide(int64_t rx, int64_t ry, int32_t gen_cx, int32_t
         const int roll = sp_rand(&rng, 100);
         if (pi < 0)
             continue;
-        const struct SpPiece *p = &sp_pieces[pi];
+        const struct SpPiece *p = sp_site(pi,rx,ry);
+        if (!p) continue;
         if (roll >= p->chance)
             continue;
         /* the piece's own slabs centred on the place, the whole of it (ring and room) inside the region */
@@ -1566,7 +1570,8 @@ static int sp_overlay_state(const struct SpState *st, int32_t cx, int32_t cy, st
     const int pi = sp_find(st->piece);
     if (pi < 0)
         return 0;
-    const struct SpPiece *p = &sp_pieces[pi];
+    const struct SpPiece *p = sp_site(pi,st->rx,st->ry);
+    if (!p) return 0;
     const int64_t wx1 = (int64_t)cx * WG_CHUNK, wy1 = (int64_t)cy * WG_CHUNK;
     const int ew = p->w + 2 * SP_FRINGE;
     const uint64_t castle = sp_mix(world_seed() ^ sp_mix(st->x0) ^ sp_mix(st->y0 + 73));
@@ -1685,7 +1690,9 @@ TbBool world_setpiece_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
             if (pi < 0)
                 continue;
             int64_t bx1, by1, bx2, by2;
-            sp_extent(&sp_pieces[pi], st->x0, st->y0, &bx1, &by1, &bx2, &by2);
+            const struct SpPiece *p=sp_site(pi,st->rx,st->ry);
+            if (!p) continue;
+            sp_extent(p, st->x0, st->y0, &bx1, &by1, &bx2, &by2);
             if ((bx1 <= x2) && (x1 <= bx2) && (by1 <= y2) && (y1 <= by2))
                 return true;
         }
@@ -1854,7 +1861,7 @@ void world_setpiece_survey(int64_t range)
  *  that name if one is given, out to 8 regions). T: its chunks load; the slabs and things on its own slabs are logged
  *  next to the piece's own counts, and how many of the land's slabs round it the ring turned to earth. T+700 (its
  *  chunks have frozen before then): they load again and are logged again. */
-static int64_t spt_x0, spt_y0;
+static int64_t spt_x0, spt_y0, spt_rx, spt_ry;
 static int spt_piece = -1;
 
 /** The engine slab of the piece's corner, found from the middle of its own slabs (the corner is the land's own ground
@@ -1874,7 +1881,8 @@ static void spt_scan(const char *when)
 {
     if ((spt_piece < 0) || (spt_piece >= sp_count))
         return;
-    const struct SpPiece *p = &sp_pieces[spt_piece];
+    const struct SpPiece *p=sp_site(spt_piece,spt_rx,spt_ry);
+    if (!p) return;
     int same = 0, differ = 0, unloaded = 0, owned = 0, cols = 0, colsame = 0;
     for (int v = 0; v < p->h; v++)
         for (int u = 0; u < p->w; u++)
@@ -2003,7 +2011,8 @@ void world_setpiece_test_turn(void)
         return;
     if (t == 700)
     {
-        const struct SpPiece *p = &sp_pieces[spt_piece];
+        const struct SpPiece *p=sp_site(spt_piece,spt_rx,spt_ry);
+        if (!p) return;
         world_load_chunks_round_world(spt_x0 + (p->cx1 + p->cx2) / 2, spt_y0 + (p->cy1 + p->cy2) / 2,
             1 + max(p->cx2 - p->cx1, p->cy2 - p->cy1) / (2 * WG_CHUNK));
         spt_scan("after its chunks froze and came back");
@@ -2024,13 +2033,17 @@ void world_setpiece_test_turn(void)
                 const int pi = sp_find(st->piece);
                 if ((pi < 0) || ((want[0] != 0) && (strcmp(want, sp_pieces[pi].name) != 0)))
                     continue;
-                const int64_t mx = st->x0 + sp_pieces[pi].w / 2, my = st->y0 + sp_pieces[pi].h / 2;
+                const struct SpPiece *site=sp_site(pi,st->rx,st->ry);
+                if (!site) continue;
+                const int64_t mx=st->x0+site->w/2, my=st->y0+site->h/2;
                 const int64_t d = mx * mx + my * my;
                 if ((best_d < 0) || (d < best_d))
                 {
                     best_d = d;
                     spt_x0 = st->x0;
                     spt_y0 = st->y0;
+                    spt_rx = st->rx;
+                    spt_ry = st->ry;
                     spt_piece = pi;
                 }
             }
@@ -2043,9 +2056,12 @@ void world_setpiece_test_turn(void)
         base = -1;
         return;
     }
-    const struct SpPiece *p = &sp_pieces[spt_piece];
+    const struct SpPiece *p=sp_site(spt_piece,spt_rx,spt_ry);
+    if (!p) return;
     const int n = world_load_chunks_round_world(spt_x0 + (p->cx1 + p->cx2) / 2, spt_y0 + (p->cy1 + p->cy2) / 2,
         1 + max(p->cx2 - p->cx1, p->cy2 - p->cy1) / (2 * WG_CHUNK));
+    p=sp_site(spt_piece,spt_rx,spt_ry);
+    if (!p) return;
     SYNCLOG("World test: set piece %s at world slab (%lld,%lld): %d chunks loaded", p->name, (long long)spt_x0,
         (long long)spt_y0, n);
     spt_scan("as found");
@@ -2082,7 +2098,7 @@ void world_setpiece_reveal_turn(void)
     if ((at < 0) || ((long)game.play_gameturn != at) || !sp_active())
         return;
     sp_load_pieces();
-    int64_t best_d = -1, bx0 = 0, by0 = 0;
+    int64_t best_d = -1, bx0 = 0, by0 = 0, brx = 0, bry = 0;
     int best = -1;
     for (int r = 0; (r <= 4) && (best_d < 0); r++)
         for (int ry = -r; ry <= r; ry++)
@@ -2096,13 +2112,17 @@ void world_setpiece_reveal_turn(void)
                 const int pi = sp_find(st->piece);
                 if ((pi < 0) || ((want[0] != 0) && (strcmp(want, sp_pieces[pi].name) != 0)))
                     continue;
-                const int64_t mx = st->x0 + sp_pieces[pi].w / 2, my = st->y0 + sp_pieces[pi].h / 2;
+                const struct SpPiece *site=sp_site(pi,st->rx,st->ry);
+                if (!site) continue;
+                const int64_t mx=st->x0+site->w/2, my=st->y0+site->h/2;
                 const int64_t d = mx * mx + my * my;
                 if ((best_d < 0) || (d < best_d))
                 {
                     best_d = d;
                     bx0 = st->x0;
                     by0 = st->y0;
+                    brx = st->rx;
+                    bry = st->ry;
                     best = pi;
                 }
             }
@@ -2112,7 +2132,8 @@ void world_setpiece_reveal_turn(void)
         SYNCLOG("World set piece reveal: no %s near the start, or no heart", (want[0] != 0) ? want : "piece");
         return;
     }
-    const struct SpPiece *p = &sp_pieces[best];
+    const struct SpPiece *p=sp_site(best,brx,bry);
+    if (!p) return;
     int64_t sx, sy;
     world_slab_to_world(subtile_slab(heart->mappos.x.stl.num), subtile_slab(heart->mappos.y.stl.num), &sx, &sy);
     const int64_t x1 = min(bx0 + p->cx1, sx - 10) - SP_FRINGE - 2, y1 = min(by0 + p->cy1, sy - 10) - SP_FRINGE - 2;
@@ -2138,6 +2159,9 @@ void world_setpiece_reveal_turn(void)
     reveal_map_area(PLAYER0, slab_subtile(ex1, 0), slab_subtile(ex2, 2), slab_subtile(ey1, 0), slab_subtile(ey2, 2));
     panel_map_update(slab_subtile(ex1, 0), slab_subtile(ey1, 0), slab_subtile(ex2 - ex1 + 1, 0),
         slab_subtile(ey2 - ey1 + 1, 0));
+    /* Loading distant chunks may have reused the regional plan cache. */
+    p=sp_site(best,brx,bry);
+    if (!p) return;
     spr_x1 = bx0 + p->cx1 - SP_FRINGE - 2;
     spr_y1 = by0 + p->cy1 - SP_FRINGE - 2;
     spr_x2 = bx0 + p->cx2 + SP_FRINGE + 2;

@@ -143,7 +143,7 @@ enum SaveResult Verify(IFileSystem &filesystem, const char *fname, SaveError *er
 /** Decodes META into *centry and GAME/ILVL into g/ilvl (both zeroed first). conf is not part of GAME, so
  *  g->conf comes back zeroed. */
 enum SaveResult Read(IFileSystem &filesystem, const char *fname, CatalogueEntry *centry, Game *game_state, IntralevelData *ilvl,
-    ReadResult *out, SaveError *err);
+    ReadResult *out, SaveError *err, bool parallel_clear = false);
 void FreeReadResult(ReadResult *out);
 
 /** Maps a codec result to what the menus need to know: can this build load the file. */

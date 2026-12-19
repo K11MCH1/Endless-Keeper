@@ -10,9 +10,9 @@
  *       - the event buttons hang from the screen's foot (their column ends as far above it as it ended above the
  *         panel's foot);
  *       - the Creatures tab shows as many rows as fit (6 at least), its down arrow under the last; the Information tab
- *         its keeper rows likewise (4 at least), its Query and More buttons under them;
- *       - the Rooms, Research and Workshop tabs show their second page's kinds after the first's while all of them fit
- *         (world_side_tabs_merge puts them in the first page's list), the page button gone; else the game's two pages.
+ *         its keeper rows likewise (4 at least), its Query button and scroll arrows under them;
+ *       - the Rooms, Research and Workshop tabs show their second page's kinds after the first's in a scrollable grid
+ *         (world_side_tabs_merge puts them in the first page's list).
  *     A button the panel doesn't show is put off the screen (drawn out of sight, never under the pointer).
  */
 /******************************************************************************/
@@ -30,6 +30,7 @@
 #include "config_keeperfx.h"
 #include "config_magic.h"
 #include "config_terrain.h"
+#include "config_trapdoor.h"
 #include "local_camera.h"
 #include "front_input.h"
 #include "kjm_input.h"
@@ -49,6 +50,7 @@
 #include "room_data.h"
 #include "magic_powers.h"
 #include "scrcapt.h"
+#include "sprites.h"
 #include "thing_creature.h"
 #include "thing_data.h"
 #include "thing_navigate.h"
@@ -65,7 +67,7 @@
 #define CP_CELL_FRAME 46    /* a cell's frame as drawn (128% of its 36) */
 #define CP_CR_ARROW_Y 364   /* the Creatures tab's down arrow under its sixth row */
 #define CP_CR_STEP 24
-#define CP_Q_BTN_Y 374      /* the Information tab's Query and More buttons under its fourth keeper row */
+#define CP_Q_BTN_Y 374      /* the Information tab's Query button and arrows under its fourth keeper row */
 #define CP_Q_STEP 24
 #define CP_FOOT_AIR 4       /* kept clear above the screen's foot */
 
@@ -151,46 +153,90 @@ static void cp_main_btn(struct GuiMenu *gmnu, struct GuiButton *gbtn, const stru
         cp_put(gbtn, gmnu, init, extra);
 }
 
-/* the grids: the merged rows' foot, then each cell shown or away */
-struct CpGrid {
-    int rows_all;
-    TbBool all_fit;
+/* One scroll position per tab. The Query list pins the local keeper, as Creatures pins the Imp. */
+struct CpList {
+    int top, rows, last;
 };
+static struct CpList cp_lists[4];
 
-static void cp_grid_count(struct GuiMenu *gmnu, struct GuiButton *gbtn, const struct GuiButtonInit *init, int n, void *data)
+static struct CpList *cp_list(MenuID menu)
 {
-    (void)gmnu, (void)gbtn, (void)n;
-    struct CpGrid *g = (struct CpGrid *)data;
-    if (cp_is_cell(init))
-        g->rows_all = max(g->rows_all, cp_cell_row(init) + 1);
+    switch (menu)
+    {
+    case GMnu_ROOM: return &cp_lists[0];
+    case GMnu_SPELL: return &cp_lists[1];
+    case GMnu_TRAP: return &cp_lists[2];
+    case GMnu_QUERY: return &cp_lists[3];
+    default: return NULL;
+    }
+}
+
+static void cp_scroll(struct CpList *list, int delta)
+{
+    list->top = max(0, min(list->last, list->top + delta));
+    if (list == cp_list(GMnu_QUERY))
+        query_tab_top = list->top;
+}
+
+static int cp_direction(const struct GuiButton *gbtn)
+{
+    return gbtn->sprite_idx == GPS_rpanel_rpanel_btn_up_act ? -1 : 1;
+}
+
+void world_classic_scroll_click(struct GuiButton *gbtn)
+{
+    struct CpList *list = cp_list(get_active_menu(gbtn->gmenu_idx)->ident);
+    if (list && world_classic_panel_on())
+        cp_scroll(list, cp_direction(gbtn));
+}
+
+void world_classic_scroll_maintain(struct GuiButton *gbtn)
+{
+    const struct CpList *list = cp_list(get_active_menu(gbtn->gmenu_idx)->ident);
+    gbtn->flags &= ~(LbBtnF_Visible | LbBtnF_Enabled);
+    if (!world_classic_panel_on() || !list || !list->last)
+        return;
+    gbtn->flags |= LbBtnF_Visible;
+    if (cp_direction(gbtn) < 0 ? list->top > 0 : list->top < list->last)
+        gbtn->flags |= LbBtnF_Enabled;
+}
+
+static void cp_arrow(struct GuiMenu *menu, struct GuiButton *gbtn, int x, int y)
+{
+    if (!cp_list(menu->ident)->last)
+    {
+        cp_away(gbtn);
+        return;
+    }
+    x += cp_direction(gbtn) > 0 ? 22 : 0;
+    gbtn->pos_x = gbtn->scr_pos_x = menu->pos_x + (x * cp_upp + 8) / 16;
+    gbtn->pos_y = gbtn->scr_pos_y = menu->pos_y + (y * cp_upp + 8) / 16;
 }
 
 static void cp_grid_btn(struct GuiMenu *gmnu, struct GuiButton *gbtn, const struct GuiButtonInit *init, int n, void *data)
 {
     (void)n;
-    const struct CpGrid *g = (const struct CpGrid *)data;
-    if (cp_is_cell(init))
+    const struct CpList *list = (const struct CpList *)data;
+    if (init->click_event == world_classic_scroll_click)
+        cp_arrow(gmnu, gbtn, 47, CP_CELL_Y + list->rows * CP_CELL_STEP + 6);
+    else if (cp_is_cell(init))
     {
-        if ((cp_cell_row(init) >= 4) && !g->all_fit)
+        const int row = cp_cell_row(init) - list->top;
+        if (row < 0 || row >= list->rows)
             cp_away(gbtn);
         else
-            cp_put(gbtn, gmnu, init, 0);
-        return;
+            cp_put(gbtn, gmnu, init, -list->top * CP_CELL_STEP);
     }
-    if ((init->scr_pos_x == 78) && (init->scr_pos_y == 188) && (init->width == 52)) /* (the page button) */
-    {
-        if (g->all_fit && (g->rows_all > 4))
-            cp_away(gbtn);
-        else
-            cp_put(gbtn, gmnu, init, 0);
-    }
+    else if (init->scr_pos_x == 78 && init->scr_pos_y == 188 && init->width == 52)
+        cp_away(gbtn);
 }
 
 /* the Creatures tab */
 static void cp_creature_btn(struct GuiMenu *gmnu, struct GuiButton *gbtn, const struct GuiButtonInit *init, int n, void *data)
 {
     const int arrow_row = *(const int *)data;
-    if (n == 4) /* (the down arrow: under the last row shown, where the sixth's foot was at least) */
+    /* Both scroll arrows sit together under the last visible row. */
+    if (n == 3 || n == 4)
     {
         cp_put(gbtn, gmnu, init, CP_CR_STEP * (arrow_row - 6));
         return;
@@ -207,15 +253,22 @@ static void cp_creature_btn(struct GuiMenu *gmnu, struct GuiButton *gbtn, const 
 static void cp_query_btn(struct GuiMenu *gmnu, struct GuiButton *gbtn, const struct GuiButtonInit *init, int n, void *data)
 {
     const int under_row = *(const int *)data;
-    if (n <= 1) /* (Query and More: under the last keeper row shown) */
+    const int footer = CP_Q_BTN_Y + CP_Q_STEP * (under_row - 4);
+    if (init->click_event == world_classic_scroll_click)
     {
-        const int x = gbtn->scr_pos_x, px = gbtn->pos_x; /* (their x is maintain_query_button's) */
-        cp_put(gbtn, gmnu, init, CP_Q_STEP * (under_row - 4));
-        if (x > -4000)
-        {
-            gbtn->scr_pos_x = x;
-            gbtn->pos_x = px;
-        }
+        cp_arrow(gmnu, gbtn, 16, footer - 2);
+        return;
+    }
+    if (n == 1)
+    {
+        cp_away(gbtn);
+        return;
+    }
+    if (n == 0)
+    {
+        cp_put(gbtn, gmnu, init, footer - CP_Q_BTN_Y);
+        const int x = cp_list(GMnu_QUERY)->last ? 74 : 44;
+        gbtn->pos_x = gbtn->scr_pos_x = gmnu->pos_x + (x * cp_upp + 8) / 16;
         return;
     }
     if (n < 7)
@@ -249,21 +302,79 @@ void world_classic_panel_place(void)
             continue;
         if (cp_grid_menu(gmnu->ident))
         {
-            struct CpGrid g = {0, false};
-            cp_each(gmnu, cp_grid_count, &g);
-            g.all_fit = (CP_CELL_Y + CP_CELL_STEP * (g.rows_all - 1) + CP_CELL_FRAME + CP_FOOT_AIR <= room);
-            cp_each(gmnu, cp_grid_btn, &g);
+            int total = 0;
+            for (const struct GuiButtonInit *b = gmnu->buttons; b->gbtype != -1; ++b)
+                if (cp_is_cell(b))
+                    total = max(total, cp_cell_row(b) + 1);
+            struct CpList *list = cp_list(gmnu->ident);
+            const int space = room - CP_CELL_Y - (CP_CELL_FRAME - CP_CELL_STEP);
+            list->rows = total <= space / CP_CELL_STEP ? total : max(1, (space - 24 - CP_FOOT_AIR) / CP_CELL_STEP);
+            list->last = max(0, total - list->rows);
+            cp_scroll(list, 0);
+            cp_each(gmnu, cp_grid_btn, list);
         } else if (gmnu->ident == GMnu_CREATURE)
         {
             const int arrow_row = max(6, min(cp_cr_rows, (int)no_of_breeds_owned));
             cp_each(gmnu, cp_creature_btn, (void *)&arrow_row);
         } else if (gmnu->ident == GMnu_QUERY)
         {
-            const int under_row = max(4, min(cp_q_rows, world_info_panel_keepers()));
+            struct CpList *list = cp_list(GMnu_QUERY);
+            const int keepers = world_info_panel_keepers();
+            list->rows = cp_q_rows;
+            list->last = max(0, keepers - cp_q_rows);
+            cp_scroll(list, 0);
+            const int under_row = max(4, min(cp_q_rows, keepers));
             cp_each(gmnu, cp_query_btn, (void *)&under_row);
         }
     }
+    if ((wheel_scrolled_up || wheel_scrolled_down) && !menu_is_active(GMnu_CREATURE) &&
+        world_classic_panel_list_at(GetMouseX(), GetMouseY()))
+    {
+        world_classic_panel_list_scroll(wheel_scrolled_down ? 1 : -1);
+        wheel_scrolled_up = wheel_scrolled_down = false;
+    }
     cp_test_tick();
+}
+
+static const struct GuiMenu *cp_scrollable(void)
+{
+    if (!world_classic_panel_on() || !local_state.show_gui || get_local_view_type() != PVT_DungeonTop ||
+        a_menu_window_is_active())
+        return NULL;
+    for (int k = 0; k < ACTIVE_MENUS_COUNT; ++k)
+    {
+        const struct GuiMenu *m = &active_menus[k];
+        if (!m->is_turned_on || m->visual_state != 2)
+            continue;
+        const struct CpList *list = cp_list(m->ident);
+        if ((list && list->last) || (m->ident == GMnu_CREATURE && no_of_breeds_owned > cp_cr_rows))
+            return m;
+    }
+    return NULL;
+}
+
+TbBool world_classic_panel_list_at(long x, long y)
+{
+    const struct GuiMenu *m = cp_scrollable();
+    if (!m || x < m->pos_x || x >= m->pos_x + m->width)
+        return false;
+    const struct CpList *list = cp_list(m->ident);
+    const TbBool grid = cp_grid_menu(m->ident);
+    const int first = grid ? CP_CELL_Y + 4 : list ? m->buttons[7].pos_y : m->buttons[5].pos_y;
+    const int end = first + (list ? list->rows : cp_cr_rows) * (grid ? CP_CELL_STEP : CP_CR_STEP);
+    return y >= m->pos_y + (first * cp_upp + 8) / 16 && y < m->pos_y + (end * cp_upp + 8) / 16;
+}
+
+void world_classic_panel_list_scroll(int rows)
+{
+    const struct GuiMenu *m = cp_scrollable();
+    if (!m)
+        return;
+    struct CpList *list = cp_list(m->ident);
+    if (list)
+        cp_scroll(list, rows);
+    else
+        top_of_breed_list = (char)max(0, min((int)no_of_breeds_owned - cp_cr_rows, top_of_breed_list + rows));
 }
 
 TbBool world_classic_panel_mouse_over(void)
@@ -321,9 +432,9 @@ static void cp_test_tick(void)
     if (mode < 0)
     {
         const char *v = getenv("KFX_CLASSIC_TEST");
-        mode = ((v != NULL) && (v[0] == 'L')) ? 1 : 0;
+        mode = !v ? 0 : v[0] == 'S' ? 2 : v[0] == 'L' ? 1 : 0;
     }
-    if (mode != 1)
+    if (!mode)
         return;
     static GameTurn last = 0;
     const GameTurn t = game.play_gameturn;
@@ -336,6 +447,11 @@ static void cp_test_tick(void)
         make_available_all_researchable_rooms(my_player_number);
         make_all_powers_researchable(my_player_number);
         make_available_all_researchable_powers(my_player_number);
+        if (mode == 2)
+        {
+            make_available_all_traps(my_player_number);
+            make_available_all_doors(my_player_number);
+        }
         int made = 0, events = 0;
         const struct Thing *heart = get_player_soul_container(my_player_number);
         for (ThingModel cm = 1; thing_exists(heart) && (cm < game.conf.crtr_conf.model_count); cm++)
@@ -380,6 +496,21 @@ static void cp_test_tick(void)
             cp_test_log(names[i]);
             char fname[64];
             snprintf(fname, sizeof(fname), "scrshots/classic_%s.png", names[i]);
+            take_screenshot(fname);
+        }
+        if (mode == 2 && t == at + 30)
+        {
+            const struct GuiMenu *m = cp_scrollable();
+            if (m && world_classic_panel_list_at(m->pos_x + m->width / 2, m->pos_y + 310 * cp_upp / 16))
+                world_classic_panel_list_scroll(1000);
+        }
+        if (mode == 2 && t == at + 40)
+        {
+            const struct CpList *list = cp_list(tabs[i]);
+            SYNCLOG("Classic scroll test: %s at %d of %d", names[i], list ? list->top : top_of_breed_list,
+                list ? list->last : max(0, (int)no_of_breeds_owned - cp_cr_rows));
+            char fname[64];
+            snprintf(fname, sizeof(fname), "scrshots/classic_%s_end.png", names[i]);
             take_screenshot(fname);
         }
     }

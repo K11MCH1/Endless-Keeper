@@ -148,6 +148,50 @@ static int ceiling_calculate_height_from_nearest_walls(int result, int number_of
     return result;
 }
 
+/* Retain one row of unexpanded column heights. A corner takes the first
+ * solid height in current, left, above, diagonal order. Even an unloaded
+ * neighbour must use the normal invalid block when a loaded corner reads it. */
+static void fill_paged_ceiling_box(signed char *box, int x0, int y0, int bw, int bh, TbBool check)
+{
+    signed char *above = box + (size_t)bw * bh;
+    for (int y = -1; y < bh; ++y)
+    {
+        int left = -1, diagonal = -1;
+        for (int x = -1; x < bw; ++x)
+        {
+            int bx = x0 + x, by = y0 + y;
+            struct Map *block = (bx < 0 || by < 0) ? NULL : get_map_block_at(bx, by);
+            int raw = -1;
+            if (block != NULL)
+            {
+                struct Column *col = get_map_column(block);
+                if (col->bitfields & CLF_CEILING_MASK)
+                    raw = find_column_height_including_lintels(col);
+                else if (block->flags & SlbAtFlg_Blocking)
+                    raw = col->bitfields >> 4;
+            }
+            int up = y < 0 ? -1 : above[x + 1];
+            if (x >= 0 && y >= 0)
+            {
+                int h = raw >= 0 ? raw : left >= 0 ? left : up >= 0 ? up : diagonal;
+                if (block == INVALID_MAP_BLOCK)
+                    h = -1;
+                if (check)
+                {
+                    int ref = wp_page_of_subtile(bx, by) == NULL ? -1 :
+                        ceiling_block_is_solid_including_corners_return_height(get_subtile_number(bx, by), bx, by);
+                    if (h != ref)
+                        ERRORLOG("Ceiling corner DIFFERENT at %d,%d: %d / %d", bx, by, h, ref);
+                }
+                box[y * bw + x] = h;
+            }
+            above[x + 1] = raw;
+            diagonal = up;
+            left = raw;
+        }
+    }
+}
+
 void ceiling_partially_recompute_heights(MapSubtlCoord sx, MapSubtlCoord sy, MapSubtlCoord ex, MapSubtlCoord ey)
 {
     int ceiling_height;
@@ -201,17 +245,28 @@ void ceiling_partially_recompute_heights(MapSubtlCoord sx, MapSubtlCoord sy, Map
            cost most of a chunk load. */
         const MapSubtlCoord bw = solid_check_end_stl_x - solid_check_start_stl_x;
         const MapSubtlCoord bh = solid_check_end_stl_y - solid_check_start_stl_y;
-        signed char *box = (signed char *)malloc((size_t)bw * (size_t)bh);
+        signed char *box = (signed char *)malloc((size_t)bw * bh + bw + 1);
         if (box != NULL)
         {
-            for (MapSubtlCoord y = 0; y < bh; y++)
-                for (MapSubtlCoord x = 0; x < bw; x++)
-                {
-                    MapSubtlCoord bx = solid_check_start_stl_x + x, by = solid_check_start_stl_y + y;
-                    /* a chunk that isn't loaded reads -1 (no ceiling), as its cache cell does */
-                    box[y * bw + x] = (wp_page_of_subtile(bx, by) == NULL) ? (signed char)-1 :
-                        (signed char)ceiling_block_is_solid_including_corners_return_height(get_subtile_number(bx, by), bx, by);
-                }
+            static int check = -1;
+            if (check < 0)
+                check = getenv("KFX_PERF_CHECK") != NULL;
+            fill_paged_ceiling_box(box, solid_check_start_stl_x, solid_check_start_stl_y, bw, bh, check);
+
+            /* Prove every step fits for the entire rectangle once. Clipped
+             * boxes at the map boundary keep the original checked search. */
+            int offsets[SPIRAL_STEPS_COUNT];
+            TbBool interior = solid_check_end_stl_x <= game.map_subtiles_x &&
+                solid_check_end_stl_y <= game.map_subtiles_y && game.ceiling_search_dist <= SPIRAL_STEPS_COUNT;
+            for (unsigned k = 0; interior && k < game.ceiling_search_dist; ++k)
+            {
+                int dx = spiral_step[k].h, dy = spiral_step[k].v;
+                interior = computation_start_stl_x + dx >= solid_check_start_stl_x &&
+                    computation_start_stl_y + dy >= solid_check_start_stl_y &&
+                    computation_end_stl_x + dx <= solid_check_end_stl_x &&
+                    computation_end_stl_y + dy <= solid_check_end_stl_y;
+                offsets[k] = dy * bw + dx;
+            }
             /* Streaming study 2026-11-28 (on by default, KFX_WORLD_CEILSKIP=0 turns it off): subtiles of chunks that aren't loaded are
                skipped. Their result went to the one scratch block every unloaded subtile shares, after the longest
                search (nothing round them has a ceiling): 80% of a freeze's ceiling time. Only the last of them in
@@ -240,8 +295,23 @@ void ceiling_partially_recompute_heights(MapSubtlCoord sx, MapSubtlCoord sy, Map
                 {
                     if (skip_unloaded && ((cx != last_ux) || (cy != last_uy)) && (wp_page_of_subtile(cx, cy) == NULL))
                         continue;
-                    int height = box[(cy - solid_check_start_stl_y) * bw + (cx - solid_check_start_stl_x)];
-                    if (height <= -1)
+                    const signed char *cell = &box[(cy - solid_check_start_stl_y) * bw + (cx - solid_check_start_stl_x)];
+                    int height = *cell;
+                    if (*cell < 0 && interior)
+                    {
+                        height = game.ceiling_height_max;
+                        for (unsigned k = 0; k < game.ceiling_search_dist; ++k)
+                        {
+                            int found = cell[offsets[k]];
+                            if (found >= 0)
+                            {
+                                height = ceiling_calculate_height_from_nearest_walls(found,
+                                    chessboard_distance(cx, cy, cx + spiral_step[k].h, cy + spiral_step[k].v));
+                                break;
+                            }
+                        }
+                    }
+                    if (*cell < 0 && (!interior || check))
                     {
                         int found = -1;
                         unsigned int steps = 0;
@@ -263,7 +333,10 @@ void ceiling_partially_recompute_heights(MapSubtlCoord sx, MapSubtlCoord sy, Map
                                 break;
                             }
                         }
-                        height = is_near ? ceiling_calculate_height_from_nearest_walls(found, steps) : game.ceiling_height_max;
+                        int ref = is_near ? ceiling_calculate_height_from_nearest_walls(found, steps) : game.ceiling_height_max;
+                        if (interior && height != ref)
+                            ERRORLOG("Ceiling spiral DIFFERENT at %d,%d: %d / %d", (int)cx, (int)cy, height, ref);
+                        height = ref;
                     }
                     get_map_block_at_pos(get_subtile_number(cx, cy))->filled_subtiles = height;
                 }

@@ -95,12 +95,53 @@ static void rt_ambush_server(void)
     }
 }
 
+/* Inspect the loaded slabs rather than the proposed texture array. Only
+ * inspect the Black keeper and the Bloody Pool around its Heart. */
+static void rt_castle_materials(PlayerNumber owner,const struct WorldKeeperInfo *info)
+{
+    int rooms=0,halls=0,inner=0,heart=0,pool=0,wrong=0;
+    for (int j=-125;j<=125;j++)
+        for (int i=-125;i<=125;i++)
+        {
+            MapSlabCoord x,y;
+            if (!world_engine_slab(info->heart_x+i,info->heart_y+j,&x,&y)) continue;
+            const struct SlabMap *s=get_slabmap_block(x,y);
+            const int tex=*slab_ext_ptr(get_slab_number(x,y));
+            if (s->kind==SlbT_WATER && abs(i)<=5 && abs(j)<=5)
+            {
+                pool+=tex==BLOODY_POOL_SET;
+                wrong+=tex!=BLOODY_POOL_SET;
+            }
+            if (slabmap_owner(s)!=owner) continue;
+            if (s->kind==SlbT_DUNGHEART) { ++heart; wrong+=tex!=13; }
+            else if (s->kind==SlbT_CLAIMED)
+            {
+                halls+=tex==11;
+                inner+=tex==13;
+                wrong+=tex!=11 && tex!=13;
+            }
+            else if (s->kind==SlbT_TREASURE || s->kind==SlbT_BARRACKS || s->kind==SlbT_TRAINING ||
+                     s->kind==SlbT_GRAVEYARD || s->kind==SlbT_LIBRARY || s->kind==SlbT_LAIR)
+            {
+                ++rooms;
+                wrong+=tex!=5;
+            }
+            else if (s->kind==SlbT_WALLDRAPE) wrong+=tex!=13;
+            else if (s->kind==SlbT_WALLTORCH) wrong+=tex!=5;
+            else wrong+=tex==BLOODY_POOL_SET;
+        }
+    rt_check("materials",rooms && halls && inner && heart==9 && pool && !wrong,
+        "rooms %d, outer %d, inner %d, Heart %d, blood %d, wrong pack %d",rooms,halls,inner,heart,pool,wrong);
+}
+
 static void rt_castle_server(void)
 {
     const int t=game.play_gameturn-205;
     if (t<0) return;
     const int delay=3*turns_per_second+5;
-    if (t!=0 && t!=delay && t!=2*delay && t!=3*delay) return;
+    static int ttl;
+    if (t!=0 && t!=delay && t!=2*delay && t!=3*delay && t!=ttl && t!=ttl+1 &&
+        t!=ttl+2*delay+1 && t!=ttl+2*delay+10) return;
     PlayerNumber p;
     struct WorldKeeperInfo info;
     for (p=0; p<PLAYERS_COUNT; p++)
@@ -125,6 +166,21 @@ static void rt_castle_server(void)
             sealed+=undead_sealed(a);
         }
     }
+    if (!t) ttl=game.conf.rules[p].creature.body_remains_for;
+    if (t>=ttl && t>3*delay) {
+        if (t==ttl)
+            rt_check("fallen",count==8 && eyes[0] && eyes[0]->current_frame==7 && !eyes[0]->health &&
+                !eyes[0]->clipbox_size_xy,"last corpse turn %d, %d fallen eyes",ttl,count);
+        else if (t==ttl+1)
+            rt_check("decayed",count==5 && !eyes[0] && !eyes[1] && !eyes[2] && !sealed,
+                "%d eyes after the first three expired, %d seals",count,sealed);
+        else {
+            rt_check(t==ttl+2*delay+1 ? "gone" : "no_respawn",!count && !sealed,
+                "%d eyes and %d seals remain",count,sealed);
+            if (t==ttl+2*delay+10) rt_done();
+        }
+        return;
+    }
     for (int i=0; i<8; i++)
         if (!eyes[i]) {
             rt_check("loaded",false,"missing eye %d of %d",i,count);
@@ -132,6 +188,7 @@ static void rt_castle_server(void)
             return;
         }
     if (!t) {
+        if (world_gen_version()>=WG_BLEND_VERSION) rt_castle_materials(p,&info);
         struct Thing *heart=find_players_dungeon_heart(p);
         int lord=get_id(creature_desc,"VAMPIRE_LORD");
         rt_check("castle",doors==8 && sealed==8 && world_circle_at_world(info.heart_x,info.heart_y)>=2 &&
@@ -148,6 +205,6 @@ static void rt_castle_server(void)
     } else {
         rt_check("breach",!sealed && undead_heart_guarded(find_players_dungeon_heart(p)),
             "%d sealed, vampires still protect the Heart",sealed);
-        rt_done();
+        if (ttl<=3*delay) rt_done();
     }
 }

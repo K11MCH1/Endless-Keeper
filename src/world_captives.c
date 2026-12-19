@@ -74,6 +74,7 @@
 #include "world_progress.h"
 #include "world_risen.h"
 #include "world_stream.h"
+#include "world_torture.h"
 #include "world_threat.h"
 #include "creature_states_prisn.h"
 #include "player_instances.h"
@@ -441,7 +442,10 @@ void world_captives_think(struct Computer2 *comp, PlayerNumber p, TbBool threate
     k.prison_kind = wc_kind_of_role(dungeon, RoRoF_Prison);
     k.grave_kind = wc_kind_of_role(dungeon, RoRoF_DeadStorage);
     k.tau = threatened ? WC_THREAT_TAU : (double)max(2000L, world_day_turns() / 2);
-    k.below_limit = creature_count_below_map_limit(0);
+    /* A waiting convert already has the next place. Leave the devices and the Heal budget alone. */
+    if (world_torture_pending(p))
+        return;
+    k.below_limit = creature_count_below_map_limit(0) && world_army_has_space(p);
     k.cap = world_risen_cap();
     k.bodies = max(1, (int)game.conf.rules[p].rooms.bodies_for_vampire - world_room_bonus(p, WRB_GraveyardCorpses));
     if (k.grave_kind > 0)

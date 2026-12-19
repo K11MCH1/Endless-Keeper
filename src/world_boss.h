@@ -59,6 +59,7 @@ TbBool world_boss_player_away(PlayerNumber plyr_idx);
 TbBool world_boss_keeper_defeated(PlayerNumber plyr_idx);
 /** The mouse is over the classic join window's Players list (drawn beside the window). */
 TbBool world_boss_panel_mouse_over(void);
+int world_boss_classic_place(struct GuiMenu *menu, int upp);
 TbBool world_boss_overlay_mouse_over(void);
 /** Touch: the World Boss picker's scroll bar at the point: a finger there drags it. */
 TbBool world_boss_bar_at(long x, long y);

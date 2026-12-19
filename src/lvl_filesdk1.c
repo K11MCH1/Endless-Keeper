@@ -1258,14 +1258,14 @@ static TbBool load_static_light_file(unsigned long lv_num)
         total = (fsize-4)/sizeof(struct LegacyInitLight);
         WARNMSG("Bad amount of static lights in LGT file; corrected to %ld.",total);
     }
-    if (total >= LIGHTS_COUNT)
+    if (total >= CLASSIC_LIGHTS_COUNT)
     {
-        WARNMSG("Only %d static lights supported, LGT file has %ld.",LIGHTS_COUNT,total);
-        total = LIGHTS_COUNT-1;
+        WARNMSG("Only %d static lights supported, LGT file has %ld.",CLASSIC_LIGHTS_COUNT,total);
+        total = CLASSIC_LIGHTS_COUNT-1;
     } else
-    if (total >= LIGHTS_COUNT/2)
+    if (total >= CLASSIC_LIGHTS_COUNT/2)
     {
-        WARNMSG("More than %ld%% of light slots used by static lights.",100*total/LIGHTS_COUNT);
+        WARNMSG("More than %ld%% of light slots used by static lights.",100*total/CLASSIC_LIGHTS_COUNT);
     }
     // Create the lights
     for (long k = 0; k < total; k++)
@@ -1295,11 +1295,11 @@ static TbBool load_static_light_file(unsigned long lv_num)
 static TbBool load_lgtfx_file(unsigned long lv_num)
 {
     TbBool ret = load_kfx_toml_file(lv_num, "lgtfx", "LGTFX",
-                             "light", "LightsCount", "light%d", LIGHTS_COUNT - 1,
+                             "light", "LightsCount", "light%d", CLASSIC_LIGHTS_COUNT - 1,
                              &light_create_light_adv) >= 0;
-    if (light_count_lights() > LIGHTS_COUNT / 2)
+    if (light_count_lights() > CLASSIC_LIGHTS_COUNT / 2)
     {
-        WARNMSG("More than %d%% of light slots used by static lights.", 100*light_count_lights()/LIGHTS_COUNT);
+        WARNMSG("More than %d%% of light slots used by static lights.", 100*light_count_lights()/CLASSIC_LIGHTS_COUNT);
     }
     return ret;
 }

@@ -43,6 +43,7 @@
 #include "gui_soundmsgs.h"
 #include "game_legacy.h"
 #include "world_progress.h"
+#include "world_stream.h"
 #include "world_misdeeds.h"
 #include "world_caretaker.h"
 #include "world_pentagram_hooks.h"
@@ -213,9 +214,8 @@ void setup_move_to_new_training_position(struct Thing *thing, struct Room *room,
  *
  * @param creatng The creature who wish to train with training post.
  */
-void setup_training_search_for_post(struct Thing *creatng)
+static void setup_training_search_for_post(struct Thing *creatng, struct Room *room)
 {
-    struct Room* room = get_room_thing_is_on(creatng);
     // Let's start from a random slab
     long slb_x = -1;
     long slb_y = -1;
@@ -315,7 +315,7 @@ void process_creature_in_training_room(struct Thing *thing, struct Room *room)
         if (cctrl->training.search_timeout < 1)
         {
             SYNCDBG(6,"Search timeout - selecting post nearest to (%d,%d)",(int)thing->mappos.x.stl.num, (int)thing->mappos.y.stl.num);
-            setup_training_search_for_post(thing);
+            setup_training_search_for_post(thing, room);
             cctrl->training.search_timeout = 100;
             break;
         }
@@ -339,6 +339,12 @@ void process_creature_in_training_room(struct Thing *thing, struct Room *room)
         } else
         if (i == -1)
         {
+            /* Retry a blocked route within the remaining search budget. */
+            if (world_mode_active() && room_exists(room) && cctrl->training.search_timeout > 0)
+            {
+                setup_move_to_new_training_position(thing, room, false);
+                break;
+            }
             ERRORLOG("Cannot get to (%d,%d) in the training room",(int)cctrl->moveto_pos.x.stl.num,(int)cctrl->moveto_pos.y.stl.num);
             set_start_state(thing);
         }
@@ -577,6 +583,10 @@ CrStateRet training(struct Thing *thing)
     }
     // Check if we're in correct room
     struct Room* room = get_room_thing_is_on(thing);
+    /* A trainee may step off the edge. Keep the same destination room that
+       the job check validates for XP, partner selection and post searches. */
+    if (world_mode_active() && !room_exists(room))
+        room = get_room_at_pos(&cctrl->moveto_pos);
     if (creature_job_in_room_no_longer_possible(room, Job_TRAIN, thing))
     {
         remove_creature_from_work_room(thing);

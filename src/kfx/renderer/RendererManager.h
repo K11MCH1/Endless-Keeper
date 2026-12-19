@@ -35,6 +35,9 @@ extern "C" {
 int          RendererInit(RendererType type);
 void         RendererShutdown(void);
 RendererType RendererGetActiveType(void);
+/** The device actually chosen, recorded during backend initialisation while its context is current. */
+void RendererSetDeviceName(const char *name);
+const char *RendererGetDeviceName(void);
 /** OpenGL or Vulkan: the GPU backends draw the same picture from the same IR. */
 TbBool RendererIsGPUBackend(void);
 

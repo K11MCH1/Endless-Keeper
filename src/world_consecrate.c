@@ -147,6 +147,16 @@ static TbBool wcg_live(const struct WcgCircle *c)
     return (c->used != 0) && (game.play_gameturn >= c->start) && (game.play_gameturn < c->until);
 }
 
+/* On Windows a signed long overflows when squaring even a 61-slab
+ * separation. Reject distant points before squaring, including on diagonals. */
+static TbBool wcg_contains(const struct WcgCircle *c, MapCoord x, MapCoord y)
+{
+    const int64_t dx = (int64_t)x - c->x, dy = (int64_t)y - c->y;
+    if (dx < -WCG_RADIUS || dx > WCG_RADIUS || dy < -WCG_RADIUS || dy > WCG_RADIUS)
+        return false;
+    return dx * dx + dy * dy <= WCG_RADIUS * WCG_RADIUS;
+}
+
 /** A live circle of an enemy of plyr covering the point (map coordinates). */
 static TbBool wcg_enemy_covers(PlayerNumber plyr, long x, long y)
 {
@@ -157,8 +167,7 @@ static TbBool wcg_enemy_covers(PlayerNumber plyr, long x, long y)
         const struct WcgCircle *c = &wcg_circle[i];
         if (!wcg_live(c) || !players_are_enemies(c->owner, plyr))
             continue;
-        const long dx = x - c->x, dy = y - c->y;
-        if (dx * dx + dy * dy <= (long)WCG_RADIUS * WCG_RADIUS)
+        if (wcg_contains(c, x, y))
             return true;
     }
     return false;
@@ -202,7 +211,7 @@ TbBool world_consecrate_blocks_thing(PlayerNumber plyr_idx, const struct Thing *
 
 static TbBool wcg_runs_world(void)
 {
-    return wcg_on() && !netstate_is_client();
+    return wcg_on() && !netstate_is_client(); /* mp: server */
 }
 
 /** A live circle of this side (or an ally's) that the Monk stands in: it must step out to cast another. */
@@ -215,8 +224,7 @@ static TbBool wcg_friend_covers(const struct Thing *monk)
             continue;
         if ((c->owner != monk->owner) && !players_are_mutual_allies(c->owner, monk->owner))
             continue;
-        const long dx = monk->mappos.x.val - c->x, dy = monk->mappos.y.val - c->y;
-        if (dx * dx + dy * dy <= (long)WCG_RADIUS * WCG_RADIUS)
+        if (wcg_contains(c, monk->mappos.x.val, monk->mappos.y.val))
             return true;
     }
     return false;

@@ -145,6 +145,9 @@ extern Creature_Target_Search_Func creature_instances_search_targets_func_list[]
 /** Returns creature instance info structure for given instance index. */
 #define creature_instance_info_get(inst_idx) creature_instance_info_get_f(inst_idx,__func__)
 struct InstanceInfo *creature_instance_info_get_f(CrInstance inst_idx,const char *func_name);
+void begin_creature_spell_scan(void);
+void end_creature_spell_scan(void);
+const CrInstance *self_spell_candidates(int *count);
 void process_creature_instance(struct Thing *thing);
 void delay_instances_on_drop(struct Thing *thing);
 TbBool process_creature_self_spell_casting(struct Thing* thing);

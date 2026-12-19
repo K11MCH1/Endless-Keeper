@@ -986,6 +986,14 @@ void main()
         float red = 0.72 * light / (1.0 + 0.23*light);
         fragColor.rgb = red * vec3(1.0,0.075,0.105) + gleam * vec3(0.10,0.06,0.035);
     }
+    // Dynamic lighting permits shades up to 1.6. Roll off the bright end before the
+    // first colour target clips it. Scale RGB together to keep the texture's hue.
+    if (u_shade_max > 1.0)
+    {
+        float peak = max(fragColor.r, max(fragColor.g, fragColor.b));
+        if (peak > 0.5)
+            fragColor.rgb *= (1.0 - 0.25 / peak) / peak;
+    }
     if (v_plan > 0.5)
     {
         // a door plan's pale blue ghost, as an unarmed trap reads over the floor (the user, 2026-12-03)
@@ -2114,6 +2122,7 @@ void main()
 constexpr const char* POST_BLOOM_COMPOSITE_FRAGMENT_SHADER = POST_FRAGMENT_COMMON R"glsl(
 uniform sampler2D u_scene;
 uniform sampler2D u_bloom;
+uniform float u_dynamic_lighting;
 uniform vec2 u_dst_size;
 uniform float u_strength;
 void main()
@@ -2121,6 +2130,12 @@ void main()
     vec2 dp = floor(v_uv * u_dst_size) + 0.5;
     vec3 c = post_px(u_scene, ivec2(dp));
     vec3 g = post_bilinear(u_bloom, dp / u_dst_size * vec2(textureSize(u_bloom, 0)));
+    // Keep the halo over dark surroundings, but leave detail in the lit surface.
+    if (u_dynamic_lighting > 0.5)
+    {
+        float peak = max(c.r, max(c.g, c.b));
+        g *= (1.0 - peak) * (1.0 - 0.5 * peak);
+    }
     fragColor = vec4(c + g * u_strength, 1.0);
 }
 )glsl";
@@ -2164,7 +2179,12 @@ void main()
     vec4 s = texelFetch(u_scene, clamp(p, ivec2(0), textureSize(u_scene, 0) - 1), 0);
     vec3 l = min(post_px(u_light, p), vec3(3.0));
     vec3 c = s.rgb * (vec3(1.0) + l) / (1.0 + post_luma(l) * u_keep);
-    fragColor = vec4(c, s.a);
+    // A stack of lights may use up to half the remaining headroom. Keep the
+    // tint's darker channels and scale the added light by one common factor.
+    vec3 extra = max(c - s.rgb, vec3(0.0));
+    float lift = max(extra.r, max(extra.g, extra.b));
+    float room = max(1.0 - max(s.r, max(s.g, s.b)), 0.0);
+    fragColor = vec4(min(c, s.rgb) + extra * (room / max(room + 2.0 * lift, 1e-6)), s.a);
 }
 )glsl";
 

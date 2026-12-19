@@ -51,6 +51,8 @@ extern int32_t free_Points;
 /******************************************************************************/
 #define INVALID_POINT (&ari_Points[0])
 /******************************************************************************/
+void nav_point_index_begin(void);
+void nav_point_index_end(void);
 void point_dispose(AridPointId pt_id);
 TbBool point_set(AridPointId pt_id, long x, long y);
 struct Point *point_get(AridPointId pt_id);

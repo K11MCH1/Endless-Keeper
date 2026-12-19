@@ -83,6 +83,7 @@ enum CreatureControlFlags {
     CCFlg_MoveY         = 0x80,
     CCFlg_MoveZ         = 0x100,
     CCFlg_Reincarnate   = 0x200, /* Endless: marked in Query, saved and streamed with this creature */
+    CCFlg_AwaitingConversion = 0x400, /* Endless: won the roll, still on the torture device */
 };
 
 /* The creature will not move if any of these flags are set. */

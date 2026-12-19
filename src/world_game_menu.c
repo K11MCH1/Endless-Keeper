@@ -94,6 +94,7 @@
 #include "world_menu.h"
 #include "world_online.h"
 #include "world_side_panel.h"
+#include "world_touch.h"
 #include "world_stream.h"
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/save/SaveManager.h"
@@ -128,6 +129,7 @@ struct GmOpt {
     const struct GmChoice *ch; /* a toggle's [0] off and [1] on; a choice's choices */
     unsigned char nch;
     unsigned char link; /* GmK_Link: the page it opens */
+    TbBool touch_only;
     const char *tip;
 };
 
@@ -330,6 +332,17 @@ static const struct GmOpt gm_opts[] = {
         .key = "VIRTUE_NOTICES", .def = "TEXT", .ch = GM_CH(gm_virtue),
         .tip = "How you hear of your creatures' virtues, vices, sins, Unfinished Business and Bad Blood. In a network game "
             "the host's choice counts."},
+
+    {.page = GmP_Game, .kind = GmK_Head, .touch_only = true, .label = "Touch Settings"},
+    {.page = GmP_Game, .kind = GmK_Toggle, .touch_only = true, .store = GmS_Cfg, .when = GmW_Live,
+        .label = "Show Slap button", .key = "SHOW_SLAP_BUTTON", .def = "TRUE", .ch = GM_CH(gm_bool),
+        .tip = "Tap the hand to turn Slap mode on or off. In Slap mode, tap a creature to slap it."},
+    {.page = GmP_Game, .kind = GmK_Toggle, .touch_only = true, .store = GmS_Cfg, .when = GmW_Live,
+        .label = "Show Go To Heart button", .key = "SHOW_GO_TO_HEART_BUTTON", .def = "TRUE", .ch = GM_CH(gm_bool),
+        .tip = "Tap the Heart to move the camera to your Dungeon Heart."},
+    {.page = GmP_Game, .kind = GmK_Toggle, .touch_only = true, .store = GmS_Cfg, .when = GmW_Live,
+        .label = "Show Possess Champion button", .key = "SHOW_POSSESS_CHAMPION_BUTTON", .def = "TRUE", .ch = GM_CH(gm_bool),
+        .tip = "Tap the crown to possess your Champion. You can name a Champion in your Keeper panel."},
 
     /* ---- Video ---- */
     {.page = GmP_Video, .kind = GmK_Head, .label = "Graphics"},
@@ -945,6 +958,8 @@ static void gm_values_load(void)
     for (int i = 0; i < GM_OPTS; i++)
     {
         const struct GmOpt *o = &gm_opts[i];
+        if (o->touch_only && !world_touch_enabled())
+            continue;
         gm.dirty[i] = false;
         gm.val[i][0] = '\0';
         if (((o->store == GmS_Cfg) || (o->store == GmS_Launcher)) && (o->key != NULL))
@@ -1533,7 +1548,7 @@ static void gm_rows_build(void)
     for (int i = 0; (i < GM_OPTS) && (gm.nrows < GM_ROWS); i++)
     {
         const struct GmOpt *o = &gm_opts[i];
-        if (o->page != gm.page)
+        if ((o->page != gm.page) || (o->touch_only && !world_touch_enabled()))
             continue;
         gm.rows[gm.nrows].opt = (short)i;
         gm.rows[gm.nrows].key = -1;
@@ -1556,6 +1571,9 @@ static void gm_layout(void)
     const float SW = gm.safe.x1 - gm.safe.x0, SH = gm.safe.y1 - gm.safe.y0;
     const float scale = (ui_scale_percent > 0) ? (float)ui_scale_percent / 100.0f : 1.0f;
     float u = fmaxf(0.5f, fminf(SW / 1920.0f, SH / 1080.0f) * scale);
+    /* Keep a readable floor on phones. The page limits below still reserve the footer. */
+    if (!gm.front && gm_classic())
+        u = fmaxf(u, fminf(SH / 780.0f, SW / 960.0f));
     if (gm.front && gm_classic())
     {
         /* (the classic main menu's Options at the frontend's own scale: its buttons as tall as its menus' plaques,
@@ -1655,7 +1673,8 @@ static void gm_layout(void)
         gm.nrows = 0;
         return;
     }
-    const float margin = 24.0f * u, pad = 22.0f * u, title = 74.0f * u, foot = 82.0f * u;
+    const float margin = (!gm.front && gm_classic() ? 46.0f : 24.0f) * u;
+    const float pad = 22.0f * u, title = 74.0f * u, foot = 82.0f * u;
     float w = fminf(700.0f * u, SW - 2.0f * margin);
     gm.compact = (SW < 1000.0f * u);
     if (gm.compact)
@@ -1741,7 +1760,7 @@ static void gm_layout(void)
         switch (o->kind)
         {
         case GmK_Toggle:
-            gm_hit_add(k.c.x0, k.c.y0, k.c.x1, k.c.y1, GmH_Value, row->opt, 0);
+            gm_hit_add(o->touch_only ? R.x0 : k.c.x0, k.c.y0, k.c.x1, k.c.y1, GmH_Value, row->opt, 0);
             break;
         case GmK_Choice:
             gm_hit_add(k.mid.x0, k.mid.y0, k.mid.x1, k.mid.y1, GmH_Value, row->opt, 0);
@@ -2911,7 +2930,7 @@ void cgf_text(int font, float x, float y, float w, float h, int align, float px,
 /** The plain capitals for a line px high (the modern look's sizes: TrueType ems). */
 static int cg_cap(float px)
 {
-    return max(world_window_plain_cap(), (int)(px * 0.62f + 0.5f));
+    return max(world_window_plain_cap(), (int)(px * 0.76f + 0.5f));
 }
 
 /** Text to be read, on the middle of (x, y, w, h): in a game the plain font in one colour; in the frontend its fonts. */
@@ -2948,7 +2967,7 @@ static void cg_display(float x, float y, float w, float h, int align, float px, 
         cgf_text(lit ? 2 : 1, x, y, w, h, align, px * 1.25f, text);
         return;
     }
-    const int cap = max(4, (int)(px * 0.62f + 0.5f));
+    const int cap = max(8, (int)(px * 0.78f + 0.5f));
     world_window_display((int)x, (int)(y + (h - (float)cap) * 0.5f), (int)w, cap, align, text);
 }
 
@@ -2959,7 +2978,7 @@ static float cg_display_w(float px, const char *text)
         const int upp = cgf_font(1, px * 1.25f, 0.0f, NULL);
         return (upp > 0) ? (float)LbTextStringWidthM(text, upp) : 0.0f;
     }
-    return (float)world_window_display_width(text, max(4, (int)(px * 0.62f + 0.5f)));
+    return (float)world_window_display_width(text, max(8, (int)(px * 0.78f + 0.5f)));
 }
 
 /** Splits text at its spaces into lines no wider than w (the last takes what is left). */
@@ -3152,7 +3171,7 @@ static void cg_button(const struct GmR *r, int state, TbBool off, int align, con
         draw_lit_bar64k(x - rim, y - rim, bu, w + rim);
     }
     const float d = (state == UmS_Down) ? fmaxf(1.0f, gm.u) : 0.0f;
-    cg_display(r->x0 + H * 0.55f, r->y0 + d, (r->x1 - r->x0) - H * 1.1f, H, align, H * 0.62f, false, label);
+    cg_display(r->x0 + H * 0.55f, r->y0 + d, (r->x1 - r->x0) - H * 1.1f, H, align, H * 0.67f, false, label);
 }
 
 /** The frontend's scroll box (its textured area and thin rim) over (x0, y0, x1, y1): a row of corner, middles and corner
@@ -3608,7 +3627,9 @@ static void gm_classic_row(int r, int mx, int my)
     /* the name, and its mark */
     const TbBool tagged = (o->when != GmW_Live);
     const float tagw = tagged ? cg_tag(0.0f, 0.0f, 1.0f, o->when, false, false) : 0.0f;
-    const float lx = R.x0 + 14.0f * u, lmax = fmaxf(10.0f, k.c.x0 - lx - 10.0f * u - (tagged ? tagw + 10.0f * u : 0.0f));
+    const float lx = R.x0 + 14.0f * u;
+    const float label_end = o->touch_only ? k.sw.x0 - 60.0f * u : k.c.x0;
+    const float lmax = fmaxf(10.0f, label_end - lx - 10.0f * u - (tagged ? tagw + 10.0f * u : 0.0f));
     cg_text(lx, R.y0, lmax, rh, 0, (off != NULL) ? CgI_Dim : hot_row ? CgI_Hot : CgI_Bright, 19.0f * u, o->label);
     if (tagged)
         cg_tag(lx + fminf(lmax, cg_text_w(CgI_Bright, 19.0f * u, o->label)) + 10.0f * u, R.y0, R.y1, o->when, gm_pending(i), true);
@@ -3837,7 +3858,7 @@ static void gm_classic_tip(void)
     cg_front = gm.front;
     const float u = gm.u, pad = 18.0f * u;
     const float SW = gm.safe.x1 - gm.safe.x0;
-    const float tw = fminf(460.0f * u, SW - 24.0f * u), iw = tw - 2.0f * pad;
+    const float tw = fminf((gm.button_page ? 364.0f : 460.0f) * u, SW - 24.0f * u), iw = tw - 2.0f * pad;
     /* the lines, wrapped */
     enum { CG_TIP_ROWS = 48 };
     static char rows[CG_TIP_ROWS][WORLD_WINDOW_LINE];
@@ -4846,6 +4867,8 @@ static int gm_opt_by_key(const char *key, size_t n)
 {
     for (int i = 0; i < GM_OPTS; i++)
     {
+        if (gm_opts[i].touch_only && !world_touch_enabled())
+            continue;
         const char *k = (gm_opts[i].key != NULL) ? gm_opts[i].key : gm_opts[i].label;
         if ((strlen(k) == n) && (strncmp(k, key, n) == 0))
             return i;
@@ -4974,6 +4997,8 @@ static TbBool gm_sweep_tick(void)
         const int i = gm_sweep.i++;
         const struct GmOpt *o = &gm_opts[i];
         if ((o->kind != GmK_Toggle) && (o->kind != GmK_Choice) && (o->kind != GmK_Slider) && (o->kind != GmK_Number))
+            continue;
+        if (o->touch_only && !world_touch_enabled())
             continue;
         if ((gm_sweep.page != 0) && (o->page != gm_sweep.page))
             continue;

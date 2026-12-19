@@ -155,8 +155,16 @@ int save_chunk_add(struct SaveBuffer *buffer, uint32_t id, uint32_t flags, const
     if (compress && (raw_len > 0) && ((compress == SAVE_PACK_ZSTD) || (save_codec_choice() != SCC_Zlib)))
     {
         const size_t cap = (size_t)raw_len + (raw_len >> 8) + 64; /* >= ZSTD_COMPRESSBOUND (not the macro: always-false test for a u32 on 64-bit) */
-        zpacked.reset(static_cast<uint8_t *>(malloc(cap)));
-        const size_t zl = zpacked ? ZSTD_compress(zpacked.get(), cap, raw, raw_len, 1) : (size_t)-1;
+        /* Sparse GAME records usually fit well under 4 MiB. Retry with
+         * the full bound for a busy world or incompressible payload. */
+        const size_t first = (id == SCID_Game && cap > (4u << 20)) ? (4u << 20) : cap;
+        zpacked.reset(static_cast<uint8_t *>(malloc(first)));
+        size_t zl = zpacked ? ZSTD_compress(zpacked.get(), first, raw, raw_len, 1) : (size_t)-1;
+        if (first < cap && (!zpacked || ZSTD_isError(zl))) {
+            zpacked.reset();
+            zpacked.reset(static_cast<uint8_t *>(malloc(cap)));
+            zl = zpacked ? ZSTD_compress(zpacked.get(), cap, raw, raw_len, 1) : (size_t)-1;
+        }
         if (zpacked && !ZSTD_isError(zl) && (zl < raw_len))
         {
             body = zpacked.get();

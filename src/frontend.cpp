@@ -111,6 +111,7 @@
 #include "world_boss.h"
 #include "world_keeper_panel.h"
 #include "world_side_panel.h"
+#include "world_classic_panel.h"
 #include "world_level_window.h"
 #include "ui_front.h"
 #include "front_main.h"
@@ -118,6 +119,7 @@
 #include "front_scenery.h"
 #include "ui_paint.h"
 #include "ui_safe_area.h"
+#include "world_touch.h"
 #include "world_social.h"
 #include "world_rules.h"
 #include "world_game_menu.h"
@@ -1603,6 +1605,14 @@ void draw_scrolling_text_at(long pos_x, long pos_y, long width, long height, str
   {
       tx_units_per_px = scale_ui_value_lofi(16);
   }
+  // The objective box can shrink to make room for the Android shortcuts. Keep three lines legible.
+  int scroll_units = units_per_pixel;
+  if (world_touch_enabled() && scrollwnd == &game.evntbox_scroll_window)
+  {
+      const long line = max(1L, (long)LbTextLineHeight());
+      tx_units_per_px = min((long)tx_units_per_px, max(1L, height * 16 / (3 * line)));
+      scroll_units = min(scroll_units, tx_units_per_px);
+  }
   if (text_height == 0)
   {
       text_height = text_string_height(tx_units_per_px, text);
@@ -1621,10 +1631,10 @@ void draw_scrolling_text_at(long pos_x, long pos_y, long width, long height, str
     switch ( scrollwnd->action )
     {
     case 1:
-      scrollwnd->start_y += 12*units_per_pixel/16;
+      scrollwnd->start_y += max(1, 12*scroll_units/16);
       break;
     case 2:
-      scrollwnd->start_y -= 12*units_per_pixel/16;
+      scrollwnd->start_y -= max(1, 12*scroll_units/16);
       break;
     case 3:
       scrollwnd->start_y += area_height;
@@ -2471,11 +2481,30 @@ MenuNumber create_menu(struct GuiMenu *gmnu)
     // Decrease scale factor if for some reason resulting size would exceed screen (wierd aspec ratio support)
     if (gmnu->width * units_per_px > RendererPhysicalWidth() * 16)
         units_per_px = RendererPhysicalWidth() * 16 / gmnu->width;
-    /* (Endless Keeper: a UI_SCALE over 100 lets the modern side panel grow past the screen's height - its own layout is
-     *  shorter than the old panel's 400 and the player chose the size; the user, 2026-11-26) */
+    /* Endless Keeper: the modern panel can grow beyond the classic layout, but must still fit three keeper
+       rows and Query. Keep the same minimap and tab positions when switching between tabs. */
     const TbBool scaled_side_panel = (amnu->ident == GMnu_MAIN) && (ui_scale_percent > 100) && world_side_hud_modern();
-    if ((gmnu->height * units_per_px > RendererPhysicalHeight() * 16) && !scaled_side_panel)
-        units_per_px = RendererPhysicalHeight() * 16 / gmnu->height;
+    const int layout_height = scaled_side_panel ? WORLD_SIDE_PANEL_MIN_HEIGHT : gmnu->height;
+    if (layout_height * units_per_px > RendererPhysicalHeight() * 16)
+        units_per_px = RendererPhysicalHeight() * 16 / layout_height;
+    /* Classic: a large objective box can cover the Creatures tab's scroll arrows.
+       Reserve the panel and event column before sizing the box and its buttons. */
+    const bool event_box = (gmnu->ident == GMnu_TEXT_INFO) || (gmnu->ident == GMnu_BATTLE) ||
+        (gmnu->ident == GMnu_DUNGEON_SPECIAL);
+    const int touch_width = event_box ? world_touch_column_width() : 0;
+    const int box_right = ui_safe_right_edge() - touch_width;
+    if (gmnu->ident == GMnu_TEXT_INFO && world_classic_panel_on())
+    {
+        const GuiMenu *panel = get_active_menu(menu_id_to_number(GMnu_MAIN));
+        const int panel_end = panel->pos_x + (gmnu->pos_x * panel->width + panel->menu_init->width / 2) / panel->menu_init->width;
+        const int available = box_right - max((int)ui_safe_left, panel_end);
+        units_per_px = min(units_per_px, max(1, available * 16 / gmnu->width));
+    }
+    if (touch_width)
+    {
+        const int left = max(ui_safe_left, world_side_panel_box_x());
+        units_per_px = min(units_per_px, max(1, (box_right - left) * 16 / gmnu->width));
+    }
     // Setting position X
     amnu->pos_x = compute_menu_position_x(gmnu->pos_x,gmnu->width,units_per_px);
     // Setting position Y
@@ -2483,16 +2512,19 @@ MenuNumber create_menu(struct GuiMenu *gmnu)
     /* endless (2026-12-08): the message, combat and special boxes beside the event buttons at every UI scale and screen
        shape (the user: "against the informational icons, like it does with Normal scaled ui"); the game's place is in
        its width-based units, the side panel goes by the height's */
-    if ((gmnu->ident == GMnu_TEXT_INFO) || (gmnu->ident == GMnu_BATTLE) || (gmnu->ident == GMnu_DUNGEON_SPECIAL))
+    if (event_box)
     {
         const long box_x = world_side_panel_box_x();
-        if (box_x >= 0)
+        if (box_x >= 0 || touch_width)
         {
             const long box_w = (gmnu->width * units_per_px + 8) / 16;
-            amnu->pos_x = max((long)ui_safe_left, min(box_x, (long)ui_safe_right_edge() - box_w));
+            const long preferred = box_x >= 0 ? box_x : amnu->pos_x;
+            amnu->pos_x = max((long)ui_safe_left, min(preferred, (long)box_right - box_w));
         }
     }
 
+    if (gmnu->ident == GMnu_WORLD_BOSS_PICK && !world_side_hud_modern() && world_mode_active())
+        units_per_px = world_boss_classic_place(amnu, units_per_px);
     amnu->fade_time = gmnu->fade_time;
     if (amnu->fade_time < 1) {
         ERRORLOG("Fade time %d is less than 1.",(int)amnu->fade_time);
@@ -3628,7 +3660,9 @@ void draw_active_menus_buttons(void)
         /* (and the message boxes at the foot of the view are left out while it is up: their glass is put on the screen
            after everything else, over the panel) */
         if (((menu_stack[k] == GMnu_TEXT_INFO) || (menu_stack[k] == GMnu_BATTLE) || (menu_stack[k] == GMnu_DUNGEON_SPECIAL)) &&
-            (world_keeper_panel_open() || world_level_window_open())) continue;
+            (world_keeper_panel_open() || world_level_window_open() ||
+             (window_style == WinStyle_Classic && (menu_is_active(GMnu_WORLD_BOSS_PICK) ||
+                world_creature_window_open() || world_inventory_open())))) continue;
         menu_num = menu_id_to_number(menu_stack[k]);
         if (menu_num < 0) continue;
         gmnu = &active_menus[menu_num];

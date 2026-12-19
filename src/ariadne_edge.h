@@ -21,7 +21,9 @@
 
 #include "globals.h"
 
-#define EDGE_POINTS_COUNT 200
+/* Local scratch used while unlocking a triangulated border. The limit
+ * covers one point per subtile around a paged navigation tile. */
+#define EDGE_POINTS_COUNT 2048
 
 #ifdef __cplusplus
 extern "C" {

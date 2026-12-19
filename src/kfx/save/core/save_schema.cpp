@@ -142,23 +142,38 @@ bool save_field_included(const struct SaveFieldDesc *field, enum SaveMode mode)
     return (flags & ((mode == SVM_Save) ? SVF_SAVE : SVF_SYNC)) != 0;
 }
 
-void save_copy_runtime(const struct SaveStructDesc *desc, void *dst, const void *src)
+static bool copy_runtime_fields(const struct SaveStructDesc *desc, void *dst, const void *src)
 {
+    bool copied = false;
     for (uint32_t field_index = 0; field_index < desc->field_count; field_index++)
     {
         const struct SaveFieldDesc *field = &desc->fields[field_index];
         if (field->flags & SVF_RUNTIME)
         {
+            copied = true;
             memcpy(static_cast<uint8_t *>(dst) + field->offset, static_cast<const uint8_t *>(src) + field->offset, field->mem_size);
         } else if ((field->stored_type == SV_STRUCT) && (field->sub != nullptr))
         {
             const uint32_t count = save_field_count(field);
             const uint32_t elem = field->mem_size / count;
             for (uint32_t k = 0; k < count; k++)
-                save_copy_runtime(field->sub, static_cast<uint8_t *>(dst) + field->offset + (static_cast<size_t>(k) * elem),
-                    static_cast<const uint8_t *>(src) + field->offset + (static_cast<size_t>(k) * elem));
+            {
+                // All elements share a descriptor. If the first has no runtime fields,
+                // even in nested arrays, there is nothing to copy in the rest.
+                const size_t offset = field->offset + static_cast<size_t>(k) * elem;
+                if (!copy_runtime_fields(field->sub, static_cast<uint8_t *>(dst) + offset,
+                        static_cast<const uint8_t *>(src) + offset))
+                    break;
+                copied = true;
+            }
         }
     }
+    return copied;
+}
+
+void save_copy_runtime(const struct SaveStructDesc *desc, void *dst, const void *src)
+{
+    copy_runtime_fields(desc, dst, src);
 }
 
 /******************************************************************************/

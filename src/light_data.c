@@ -38,6 +38,7 @@
 #include "value_util.h"
 
 #include "world_pages.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -58,9 +59,14 @@ kfx_rewindable static long light_updated_stat_lights;
 kfx_rewindable static long light_out_of_date_stat_lights;
 /******************************************************************************/
 
-struct Light *light_allocate_light(void)
+/* The fixed save array grows by zero extension on load. In an Endless world
+ * leave space for every usable shadow cache plus one uncached cursor per seat.
+ * Keep first-free order so existing light IDs and classic allocation stay stable. */
+static struct Light *light_allocate_light(TbBool dynamic)
 {
-    for (long i = 1; i < LIGHTS_COUNT; i++)
+    const int reserve = (SHADOW_CACHE_COUNT - 1) + MAX_NET_USERS;
+    const int limit = !world_mode_active() ? CLASSIC_LIGHTS_COUNT : (dynamic ? LIGHTS_COUNT : LIGHTS_COUNT - reserve);
+    for (int i = 1; i < limit; i++)
     {
         struct Light* lgt = &game.lish.lights[i];
         if ((lgt->flags & LgtF_Allocated) == 0)
@@ -137,6 +143,58 @@ void light_shadow_cache_free(struct ShadowCache *shdc)
     memset(shdc, 0, sizeof(struct ShadowCache));
 }
 
+/* Conservative membership for a short batch of slab replacements. Fold
+ * both coordinates (the paged map stride is a power of two). Collisions
+ * and removals only cost a normal scan. Insertions must mark immediately. */
+static uint32_t light_slab_bits[2048];
+static TbBool light_batch_active;
+static int light_batch_check = -1;
+
+static unsigned light_slab_key(SlabCodedCoords slab)
+{
+    return (unsigned)(slab ^ (slab >> 16) ^ ((uint64_t)slab >> 32)) & 65535u;
+}
+
+static void light_mark_slab(SlabCodedCoords slab)
+{
+    const unsigned key = light_slab_key(slab);
+    light_slab_bits[key >> 5] |= 1u << (key & 31);
+}
+
+void light_begin_slab_batch(void)
+{
+    light_batch_active = false;
+    if (light_batch_check < 0)
+        light_batch_check = getenv("KFX_PERF_CHECK") != NULL;
+    memset(light_slab_bits, 0, sizeof(light_slab_bits));
+    int count = 0;
+    for (long id = game.thing_lists[TngList_StaticLights].index; id > 0; id = game.lish.lights[id].next_in_list) {
+        if (id >= LIGHTS_COUNT || ++count > LIGHTS_COUNT) return;
+        light_mark_slab(game.lish.lights[id].attached_slb);
+    }
+    light_batch_active = true;
+}
+
+void light_end_slab_batch(void)
+{
+    light_batch_active = false;
+}
+
+TbBool light_may_be_attached(SlabCodedCoords slab)
+{
+    if (!light_batch_active) return true;
+    const unsigned key = light_slab_key(slab);
+    if (light_slab_bits[key >> 5] & (1u << (key & 31))) return true;
+    if (light_batch_check) {
+        for (long id = game.thing_lists[TngList_StaticLights].index; id > 0; id = game.lish.lights[id].next_in_list)
+            if (game.lish.lights[id].attached_slb == slab) {
+                ERRORLOG("Clear light DIFFERENT on slab %llu", (unsigned long long)slab);
+                return true;
+            }
+    }
+    return false;
+}
+
 TbBool light_add_light_to_list(struct Light *lgt, struct StructureList *list)
 {
   if (flag_is_set(lgt->flags2,LgtF2_InList))
@@ -148,26 +206,34 @@ TbBool light_add_light_to_list(struct Light *lgt, struct StructureList *list)
   set_flag(lgt->flags2,LgtF2_InList);
   lgt->next_in_list = list->index;
   list->index = lgt->index;
+  if (light_batch_active && list == &game.thing_lists[TngList_StaticLights])
+      light_mark_slab(lgt->attached_slb);
   return true;
 }
 
-long light_create_light(struct InitLight *ilght)
+static long light_create_internal(struct InitLight *ilght, TbBool uncached)
 {
-    struct Light* lgt = light_allocate_light();
+    struct Light* lgt = light_allocate_light(ilght->is_dynamic);
     if (light_is_invalid(lgt)) {
         return 0;
     }
+    lgt->attached_slb = ilght->attached_slb;
     if (ilght->is_dynamic)
     {
-        struct ShadowCache* shdc = light_allocate_shadow_cache();
-        if (light_shadow_cache_invalid(shdc))
+        if (uncached)
+            lgt->flags |= LgtF_NeverCached;
+        else
         {
-            ERRORDBG(11,"Cannot allocate cache for dynamic light");
-            light_free_light(lgt);
-            return 0;
+            struct ShadowCache* shdc = light_allocate_shadow_cache();
+            if (light_shadow_cache_invalid(shdc))
+            {
+                ERRORDBG(11,"Cannot allocate cache for dynamic light");
+                light_free_light(lgt);
+                return 0;
+            }
+            lgt->shadow_index = light_shadow_cache_index(shdc);
         }
         light_total_dynamic_lights++;
-        lgt->shadow_index = light_shadow_cache_index(shdc);
         light_add_light_to_list(lgt, &game.thing_lists[TngList_DynamLights]);
     } else
     {
@@ -187,17 +253,33 @@ long light_create_light(struct InitLight *ilght)
     lgt->last_turn_moved = 0;
 
     set_flag_value(lgt->flags, LgtF_Dynamic, ilght->is_dynamic);
-    lgt->attached_slb = ilght->attached_slb;
     return lgt->index;
+}
+
+long light_create_light(struct InitLight *ilght)
+{
+    return light_create_internal(ilght, false);
+}
+
+long light_create_cursor_light(struct InitLight *ilght)
+{
+    /* Cursor lights always use the uncached renderer. Keep the classic
+     * shadow slot on normal maps to preserve their allocation order. */
+    const long idx = light_create_internal(ilght, world_mode_active());
+    if (idx != 0)
+        light_set_light_never_cache(idx);
+    return idx;
 }
 
 TbBool light_create_light_adv(VALUE *init_data)
 {
-    struct Light* lgt = light_allocate_light();
+    const TbBool dynamic = value_coerce_bool(value_dict_get(init_data, "Dynamic"));
+    struct Light* lgt = light_allocate_light(dynamic);
     if (light_is_invalid(lgt)) {
         return false;
     }
-    if (value_coerce_bool(value_dict_get(init_data, "Dynamic")))
+    lgt->attached_slb = value_uint32(value_dict_get(init_data, "ParentTile"));
+    if (dynamic)
     {
         struct ShadowCache* shdc = light_allocate_shadow_cache();
         if (light_shadow_cache_invalid(shdc))
@@ -225,7 +307,6 @@ TbBool light_create_light_adv(VALUE *init_data)
     lgt->mappos.z.val = value_read_stl_coord(value_dict_get(init_data, "SubtileZ"));
     lgt->radius = value_read_stl_coord(value_dict_get(init_data, "LightRange"));;
     lgt->intensity = value_uint32(value_dict_get(init_data, "LightIntensity"));
-    lgt->attached_slb = value_uint32(value_dict_get(init_data, "ParentTile"));
     lgt->reset_interpolation = true;
     lgt->last_turn_moved = 0;
 
@@ -280,6 +361,7 @@ TbBool lights_stats_debug_dump(void)
     }
     long lgh_sttc = 0;
     long lgh_dynm = 0;
+    long uncached = 0;
     for (i=0; i < LIGHTS_COUNT; i++)
     {
         struct Light* lgt = &game.lish.lights[i];
@@ -290,7 +372,9 @@ TbBool lights_stats_debug_dump(void)
                 lgh_dynm++;
             else
                 lgh_sttc++;
-            if ( (lgt->shadow_index > 0) && (lgt->shadow_index < SHADOW_CACHE_COUNT) )
+            if ((lgt->shadow_index == 0) && (lgt->flags & LgtF_NeverCached) && (lgt->flags & LgtF_Dynamic))
+                uncached++;
+            else if ( (lgt->shadow_index > 0) && (lgt->shadow_index < SHADOW_CACHE_COUNT) )
             {
                 if (shadowcs[lgt->shadow_index] == -1) {
                     shadowcs[lgt->shadow_index] = i;
@@ -360,7 +444,7 @@ TbBool lights_stats_debug_dump(void)
         }
     }
     SYNCLOG("Lights: %ld free, %ld used; %ld static, %ld dynamic; for things:%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld",lgh_free,lgh_used,lgh_sttc,lgh_dynm,lgh_things[1],lgh_things[2],lgh_things[3],lgh_things[4],lgh_things[5],lgh_things[6],lgh_things[7],lgh_things[8],lgh_things[9],lgh_things[10],lgh_things[11],lgh_things[12],lgh_things[13]);
-    if ((shdc_used != shdc_linked) || (shdc_used != lgh_dynm))
+    if ((shdc_used != shdc_linked) || (shdc_used + uncached != lgh_dynm))
     {
         WARNLOG("Amount of shadow cache mismatches: %ld free, %ld used, %ld linked to lights, %ld dyn. lights.",
           shdc_free,shdc_used,shdc_linked,light_total_dynamic_lights);
@@ -503,12 +587,17 @@ void light_remove_light_from_list(struct Light *lgt, struct StructureList *list)
   }
 }
 
-void light_signal_stat_light_update_in_area(long x1, long y1, long x2, long y2)
+/* Area invalidation runs repeatedly during terrain changes. Walk just the
+ * active list in Endless worlds. A light switched on again marks itself dirty. */
+static void mark_static_lights(long x1, long y1, long x2, long y2, TbBool clear_always)
 {
   int i = 0;
-  struct Light *lgt = &game.lish.lights[1];
-  do
+  const TbBool endless = world_mode_active();
+  const int limit = endless ? LIGHTS_COUNT : CLASSIC_LIGHTS_COUNT;
+  int id = endless ? (int)game.thing_lists[TngList_StaticLights].index : 1;
+  for (int left = limit; id > 0 && id < limit && left > 0; --left)
   {
+    struct Light *lgt = &game.lish.lights[id];
     if ( lgt->flags & LgtF_Allocated )
     {
       if ( !(lgt->flags & LgtF_Dynamic) )
@@ -525,18 +614,25 @@ void light_signal_stat_light_update_in_area(long x1, long y1, long x2, long y2)
         }
       }
     }
-    lgt++;
+    id = endless ? lgt->next_in_list : id + 1;
   }
-  while ( lgt < (struct Light *)game.lish.shadow_cache );
-  if ( i )
+  if (clear_always || i)
     light_stat_light_map_clear_area(x1, y1, x2, y2);
+}
+
+void light_signal_stat_light_update_in_area(long x1, long y1, long x2, long y2)
+{
+    mark_static_lights(x1, y1, x2, y2, false);
 }
 
 void light_signal_update_in_area(long sx, long sy, long ex, long ey)
 {
-  struct Light *lgt = &game.lish.lights[1];
-  do
+  const TbBool endless = world_mode_active();
+  const int limit = endless ? LIGHTS_COUNT : CLASSIC_LIGHTS_COUNT;
+  int id = endless ? (int)game.thing_lists[TngList_DynamLights].index : 1;
+  for (int left = limit; id > 0 && id < limit && left > 0; --left)
   {
+    struct Light *lgt = &game.lish.lights[id];
     if ( lgt->flags & LgtF_Allocated )
     {
       if ( lgt->flags & LgtF_Dynamic )
@@ -548,9 +644,8 @@ void light_signal_update_in_area(long sx, long sy, long ex, long ey)
           lgt->flags |= LgtF_NeedUpdate;
       }
     }
-    lgt++;
+    id = endless ? lgt->next_in_list : id + 1;
   }
-  while ( lgt < (struct Light *)game.lish.shadow_cache );
   light_signal_stat_light_update_in_area(sx, sy, ex, ey);
 }
 
@@ -1476,43 +1571,24 @@ void light_initialise(void)
 
 static void light_stat_light_map_clear_area(MapSubtlCoord start_stl_x, MapSubtlCoord start_stl_y, MapSubtlCoord end_stl_x, MapSubtlCoord end_stl_y)
 {
-  MapSubtlCoord stl_x,stl_y_min_1,stl_x_min_1,stl_y;
-  unsigned short *light_map;
-  if ( end_stl_y >= start_stl_y )
-  {
-    for (stl_y = start_stl_y; stl_y <= end_stl_y; stl_y++)
+    if (end_stl_x < start_stl_x)
+        return;
+    const unsigned short ambient = game.lish.global_ambient_light << 8;
+    for (MapSubtlCoord y = start_stl_y; y <= end_stl_y; ++y)
     {
-      if ( end_stl_x >= start_stl_x )
-      {
-        stl_y_min_1 = stl_y - 1;
-        if ( stl_y - 1 <= 0 )
+        const MapSubtlCoord above = max(y - 1, 0);
+        const MapSubtlCoord left = max(start_stl_x - 1, 0);
+        /* Each corner shares two of its four columns with the next one. */
+        TbBool prev = !column_invalid(get_map_column(get_map_block_at(left, y)))
+                   && !column_invalid(get_map_column(get_map_block_at(left, above)));
+        for (MapSubtlCoord x = start_stl_x; x <= end_stl_x; ++x)
         {
-          stl_y_min_1 = 0;
+            const TbBool here = !column_invalid(get_map_column(get_map_block_at(x, y)))
+                             && !column_invalid(get_map_column(get_map_block_at(x, above)));
+            *stat_light_cell(get_subtile_number(x, y)) = (prev && here) ? ambient : 0;
+            prev = here;
         }
-        for (stl_x = start_stl_x; stl_x <= end_stl_x; stl_x++)
-        {
-          light_map = stat_light_cell(get_subtile_number(stl_x,stl_y));
-          stl_x_min_1 = stl_x - 1;
-          if ( stl_x_min_1 < 0 )
-          {
-            stl_x_min_1 = 0;
-          }
-          struct Column *Col1 = get_map_column(get_map_block_at(stl_x,      stl_y));
-          struct Column *Col2 = get_map_column(get_map_block_at(stl_x,      stl_y_min_1));
-          struct Column *Col3 = get_map_column(get_map_block_at(stl_x_min_1,stl_y));
-          struct Column *Col4 = get_map_column(get_map_block_at(stl_x_min_1,stl_y_min_1));
-          if ( (!column_invalid(Col1)) && (!column_invalid(Col2)) && (!column_invalid(Col3)) && (!column_invalid(Col4)) )
-          {
-            *light_map = game.lish.global_ambient_light << 8;
-          }
-          else
-          {
-            *light_map = 0;
-          }
-        }
-      }
     }
-  }
 }
 
 void light_stat_refresh() {
@@ -1526,8 +1602,7 @@ void light_stat_refresh() {
         {
             const MapSubtlCoord x1 = boxes[i].x1 * STL_PER_SLB, y1 = boxes[i].y1 * STL_PER_SLB;
             const MapSubtlCoord x2 = boxes[i].x2 * STL_PER_SLB + STL_PER_SLB - 1, y2 = boxes[i].y2 * STL_PER_SLB + STL_PER_SLB - 1;
-            light_stat_light_map_clear_area(x1, y1, x2, y2);
-            light_signal_stat_light_update_in_area(x1, y1, x2, y2);
+            mark_static_lights(x1, y1, x2, y2, true);
         }
         return;
     }
@@ -1544,8 +1619,7 @@ void light_stat_refresh_area(MapSubtlCoord x1, MapSubtlCoord y1, MapSubtlCoord x
     x2 = min(x2, game.map_subtiles_x); y2 = min(y2, game.map_subtiles_y);
     if ((x2 < x1) || (y2 < y1))
         return;
-    light_stat_light_map_clear_area(x1, y1, x2, y2);
-    light_signal_stat_light_update_in_area(x1, y1, x2, y2);
+    mark_static_lights(x1, y1, x2, y2, true);
 }
 
 /** Rebuilds what a save doesn't carry: the lighting tables, the shadow cache slots the saved lights use, and the

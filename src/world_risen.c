@@ -33,6 +33,7 @@
 #include "config_creature.h"
 #include "world_daynight.h"
 #include "world_stream.h"
+#include "world_torture.h"
 #include "world_game_rules.h"
 #include "post_inc.h"
 
@@ -91,6 +92,9 @@ TbBool world_risen_counts(PlayerNumber p, int kind, int base_needed, ThingModel 
             wris_names[kind], owned);
         return false;
     }
+    /* Keep qualifying deaths on the normal one-day clock until there is room. */
+    if (!world_can_recruit(p))
+        return false;
     wris_drop_oldest(p, kind, needed);
     SYNCLOG("World risen: player %d: a %s rises (its %d%s; %d used up)", (int)p, wris_names[kind], owned + 1,
         (owned == 0) ? "st" : (owned == 1) ? "nd" : (owned == 2) ? "rd" : "th", needed);

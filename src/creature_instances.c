@@ -626,6 +626,43 @@ TbBool process_creature_self_spell_casting(struct Thing* creatng)
     return true;
 }
 
+/* Config is fixed during the creature walks. Rebuild in instance order each
+ * turn so saves, scripts and rule changes between walks need no invalidation.
+ * Never cache creature state or the outcome of a validator. */
+static CrInstance self_ids[INSTANCE_TYPES_MAX], ranged_ids[INSTANCE_TYPES_MAX];
+static int self_count, ranged_count, scan_size = -1;
+
+void begin_creature_spell_scan(void)
+{
+    int count = game.conf.crtr_conf.instances_count;
+    if (count > INSTANCE_TYPES_MAX)
+        return;
+    self_count = ranged_count = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const struct InstanceInfo *info = &game.conf.magic_conf.instance_info[i];
+        if (info->validate_source_func || info->validate_target_func ||
+            (info->instance_property_flags & InstPF_SelfBuff))
+            self_ids[self_count++] = i;
+        if (i && (info->instance_property_flags & InstPF_RangedBuff))
+            ranged_ids[ranged_count++] = i;
+    }
+    scan_size = count;
+}
+
+void end_creature_spell_scan(void)
+{
+    scan_size = -1;
+}
+
+const CrInstance *self_spell_candidates(int *count)
+{
+    if (scan_size != game.conf.crtr_conf.instances_count)
+        return NULL;
+    *count = self_count;
+    return self_ids;
+}
+
 /**
  * @brief Check whether the given creature is suitable to cast ranged buff spell.
  * This function is used for both combat and non-combat situations.
@@ -638,9 +675,11 @@ CrInstance process_creature_ranged_buff_spell_casting(struct Thing* creatng)
     TRACE_THING(creatng);
     SYNCDBG(8,"Processing %s(%d), act.st: %s, con.st: %s", thing_model_name(creatng), creatng->index,
         creature_state_code_name(creatng->active_state), creature_state_code_name(creatng->continue_state));
-    CrInstance i = CrInst_NULL + 1;
-    for(; i < game.conf.crtr_conf.instances_count; i++ )
+    const TbBool indexed = scan_size == game.conf.crtr_conf.instances_count;
+    const int end = indexed ? ranged_count : game.conf.crtr_conf.instances_count;
+    for (int n = indexed ? 0 : CrInst_NULL + 1; n < end; ++n)
     {
+        CrInstance i = indexed ? ranged_ids[n] : n;
         const struct InstanceInfo* inst_inf = creature_instance_info_get(i);
         if(creature_instance_info_invalid(inst_inf) || (inst_inf->instance_property_flags & InstPF_RangedBuff) == 0)
         {
@@ -679,13 +718,13 @@ CrInstance process_creature_ranged_buff_spell_casting(struct Thing* creatng)
             // Apply the spell instance to the first one since we have no group buff yet.
             set_creature_instance(creatng, i, target->index, NULL);
             free(targets);
-            break; // No need to check the next spell instance.
+            return i;
 
         }
         free(targets);
     }
 
-    return (i < game.conf.crtr_conf.instances_count) ? i : CrInst_NULL;
+    return CrInst_NULL;
 }
 
 long instf_dig(struct Thing *creatng, int32_t *param)

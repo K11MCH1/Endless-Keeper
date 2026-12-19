@@ -135,6 +135,9 @@ extern unsigned char window_style;
 #define UI_SCALE_PERCENT_MIN 50
 #define UI_SCALE_PERCENT_MAX 300
 extern unsigned short ui_scale_percent;
+extern TbBool show_slap_button;
+extern TbBool show_go_to_heart_button;
+extern TbBool show_possess_champion_button;
 /** Endless Keeper: the 3D view's anti-aliasing and supersampling (the user, 2026-12-02; the launcher's Graphics page),
  *  OpenGL and Vulkan only. ANTI_ALIASING=ON smooths its edges with FXAA before the UI is drawn over it; SUPERSAMPLING=150
  *  or 200 draws it at that percent of the screen's size and scales it down (sharper distant ground, no shimmer);

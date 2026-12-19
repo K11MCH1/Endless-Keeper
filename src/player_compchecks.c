@@ -46,6 +46,7 @@
 #include "cursor_tag.h"
 #include "gui_msgs.h"
 #include "world_stream.h"
+#include "world_pages.h"
 #include "world_workshop.h"
 #include "player_utils.h"
 #include "post_inc.h"
@@ -1204,7 +1205,10 @@ long computer_check_neutral_places(struct Computer2 *comp, struct ComputerCheck 
         {
             MapSubtlDelta dx = abs((int)room->central_stl_x - (MapSubtlDelta)place->x.stl.num);
             MapSubtlDelta dy = abs((int)room->central_stl_y - (MapSubtlDelta)place->y.stl.num);
-            if (near_dist > dx+dy)
+            /* The neutral list includes portals visible to other keepers.
+             * Leave disconnected targets in the list for a later check. */
+            if ((near_dist > dx+dy) && wp_may_connect(room->central_stl_x, room->central_stl_y,
+                    place->x.stl.num, place->y.stl.num))
             {
                 near_room = room;
                 near_pos = place;

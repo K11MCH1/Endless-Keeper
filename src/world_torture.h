@@ -17,6 +17,13 @@ extern "C" {
 
 struct Thing;
 
+/** A success held in a Torture Chamber reserves the next free army place. */
+TbBool world_torture_pending(PlayerNumber p);
+void world_torture_wait(struct Thing *victim, PlayerNumber p);
+TbBool world_army_has_space(PlayerNumber p);
+/** Other recruits may use only places left after that reservation. */
+TbBool world_can_recruit(PlayerNumber p);
+
 /** The chance (0-100) a broken victim converts to the torturing keeper: 100 at the keeper's level or below, 10 less for
  *  each level the victim has over it. */
 int world_torture_convert_chance(const struct Thing *creatng, PlayerNumber torturer);

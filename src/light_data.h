@@ -23,7 +23,9 @@
 #include "bflib_basics.h"
 
 #define LIGHT_MAX_RANGE       256 // Large enough to cover the whole map
-#define LIGHTS_COUNT         2048
+#define CLASSIC_LIGHTS_COUNT 2048
+// UserState.cursor_light_idx is signed 16-bit. Zero is the missing-light sentinel.
+#define LIGHTS_COUNT         32768
 
 #ifdef __cplusplus
 extern "C" {
@@ -115,12 +117,17 @@ void update_light_render_area(void);
  *  made far from every camera, as an endless world's boss arena, otherwise goes out to its players unlit). */
 void light_render_area_now(MapSubtlCoord startx, MapSubtlCoord starty, MapSubtlCoord endx, MapSubtlCoord endy);
 void light_delete_light(long idx);
+/* Game-thread scope around a batch of slab replacements. */
+void light_begin_slab_batch(void);
+void light_end_slab_batch(void);
+TbBool light_may_be_attached(SlabCodedCoords slab);
 void light_initialise(void);
 void light_turn_light_off(long num);
 void light_turn_light_on(long num);
 unsigned char light_get_light_intensity(long idx);
 void light_set_light_intensity(long idx, unsigned char intensity);
 long light_create_light(struct InitLight *ilght);
+long light_create_cursor_light(struct InitLight *ilght);
 TbBool light_create_light_adv(VALUE *init_data);
 void light_set_light_never_cache(long lgt_id);
 TbBool light_is_invalid(const struct Light *lgt);

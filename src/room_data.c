@@ -61,6 +61,7 @@
 #include "world_migrate.h"
 #include "world_stream.h"
 #include "world_keepsake.h"
+#include "world_pages.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -645,32 +646,44 @@ void update_room_total_capacity(struct Room *room)
  * @param room
  * @note was named count_room_slabs()
  */
-void recount_and_reassociate_room_slabs(struct Room *room)
+static TbBool reassociate_room_slabs(struct Room *room, struct RoomRebuild *run)
 {
-    long n = 0;
-    unsigned long k = 0;
+    uint64_t tot_x = 0, tot_y = 0;
+    unsigned long count = 0;
     SlabCodedCoords i = room->slabs_list;
     while (i > 0)
     {
-        struct SlabMap* slb = get_slabmap_direct(i);
+        struct SlabMap *slb = get_slabmap_direct(i);
         if (slabmap_block_invalid(slb))
         {
             ERRORLOG("Jump to invalid item when sweeping Slabs.");
             break;
         }
-        i = get_next_slab_number_in_room(i);
-        // Per room tile code
-        n++;
+        if (run) {
+            tot_x += slb_num_decode_x(i);
+            tot_y += slb_num_decode_y(i);
+        }
+        i = slb->next_in_room;
         slb->room_index = room->index;
-        // Per room tile code ends
-        k++;
-        if (k >= (int64_t)game.map_tiles_x * game.map_tiles_y)
+        if (++count >= (int64_t)game.map_tiles_x * game.map_tiles_y)
         {
             ERRORLOG("Room slabs list length exceeded when sweeping");
             break;
         }
     }
-    room->slabs_count = n;
+    room->slabs_count = count;
+    if (!run || i || !count || count != room->slabs_count) return false;
+    run->room = room;
+    run->head = room->slabs_list;
+    run->count = count;
+    run->x = tot_x;
+    run->y = tot_y;
+    return true;
+}
+
+void recount_and_reassociate_room_slabs(struct Room *room)
+{
+    reassociate_room_slabs(room, NULL);
 }
 
 /** Returns coordinates of slab at mass centre of given room.
@@ -723,11 +736,8 @@ void get_room_mass_centre_coords(int32_t *mass_x, int32_t *mass_y, const struct 
 }
 
 
-void update_room_central_tile_position(struct Room *room)
+static void place_room_centre(struct Room *room, int32_t mass_x, int32_t mass_y)
 {
-    int32_t mass_x;
-    int32_t mass_y;
-    get_room_mass_centre_coords(&mass_x, &mass_y, room);
     for (long i = 0; i < 16 * 16; i++)
     {
         struct MapOffset* sstep = &spiral_step[i];
@@ -746,6 +756,59 @@ void update_room_central_tile_position(struct Room *room)
     room->central_stl_x = mass_x;
     room->central_stl_y = mass_y;
     WARNLOG("Cannot find position in %s index %d to place an ensign.",room_code_name(room->kind),(int)room->index);
+}
+
+void update_room_central_tile_position(struct Room *room)
+{
+    int32_t x, y;
+    get_room_mass_centre_coords(&x, &y, room);
+    place_room_centre(room, x, y);
+}
+
+/* A room being split is rebuilt one slab at a time. Accumulate its
+ * centre during reassociation, preserving every intermediate placement. */
+static void recount_and_centre_room(struct Room *room, struct RoomRebuild *run,
+    MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+{
+    if (!world_paged) {
+        recount_and_reassociate_room_slabs(room);
+        update_room_central_tile_position(room);
+        return;
+    }
+    struct RoomRebuild single = {0};
+    if (!run) run = &single;
+    /* add_slab_to_room_tiles_list already wrote the new owner index.
+     * A merge or a component change requires a fresh walk. */
+    const MapSlabCoord sx = subtile_slab(stl_x), sy = subtile_slab(stl_y);
+    const TbBool appended = run->room == room && run->head == room->slabs_list &&
+        run->count + 1 == room->slabs_count && room->slabs_list_tail == get_slab_number(sx, sy);
+    if (appended) {
+        run->x += sx;
+        run->y += sy;
+        ++run->count;
+    } else if (!reassociate_room_slabs(room, run)) {
+        run->room = NULL;
+        update_room_central_tile_position(room);
+        return;
+    }
+    const int32_t x = run->x / run->count, y = run->y / run->count;
+    static int check = -1;
+    if (check < 0) check = getenv("KFX_PERF_CHECK") != NULL;
+    if (check) {
+        int32_t rx, ry;
+        get_room_mass_centre_coords(&rx, &ry, room);
+        if (x != rx || y != ry) ERRORLOG("Room centre DIFFERENT for room %d", (int)room->index);
+        if (appended) {
+            struct RoomRebuild ref = {0};
+            if (!reassociate_room_slabs(room, &ref) || ref.x != run->x || ref.y != run->y || ref.count != run->count)
+                ERRORLOG("Room append DIFFERENT for room %d", (int)room->index);
+            static unsigned appends;
+            if (++appends && !(appends & (appends-1))) SYNCLOG("Room appends checked %u", appends);
+        }
+        static unsigned checks;
+        if (++checks && !(checks & (checks-1))) SYNCLOG("Room centres checked %u", checks);
+    }
+    place_room_centre(room, x, y);
 }
 
 void add_room_to_global_list(struct Room *room)
@@ -984,22 +1047,27 @@ struct Room *prepare_new_room(PlayerNumber owner, RoomKind rkind, MapSubtlCoord 
 
 struct Room *create_room(PlayerNumber owner, RoomKind rkind, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 {
+    return rebuild_room_slab(owner, rkind, stl_x, stl_y, NULL);
+}
+
+struct Room *rebuild_room_slab(PlayerNumber owner, RoomKind rkind, MapSubtlCoord stl_x, MapSubtlCoord stl_y,
+    struct RoomRebuild *run)
+{
     SYNCDBG(7,"Starting to make %s (%d) at (%d,%d)",room_code_name(rkind), rkind,(int)stl_x,(int)stl_y);
     // Try linking the new room slab to existing room
     struct Room* room = link_adjacent_rooms_of_type(owner, stl_x, stl_y, rkind);
     if (room_is_invalid(room))
     {
+        if (run) run->room = NULL;
         room = prepare_new_room(owner, rkind, stl_x, stl_y);
         if (room_is_invalid(room)) {
             return INVALID_ROOM;
         }
-        recount_and_reassociate_room_slabs(room);
-        update_room_central_tile_position(room);
+        recount_and_centre_room(room, run, stl_x, stl_y);
         create_room_flag(room);
     } else
     {
-        recount_and_reassociate_room_slabs(room);
-        update_room_central_tile_position(room);
+        recount_and_centre_room(room, run, stl_x, stl_y);
     }
     SYNCDBG(7,"Done");
     return room;

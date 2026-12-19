@@ -29,6 +29,7 @@
 
 
 #include "world_pages.h"
+#include "map_columns.h"
 #include "world_stream.h"
 #include "post_inc.h"
 
@@ -52,6 +53,7 @@ static long nav_frame_stride = 0; /* 0: game.navigation_map_size_x */
 #define NAV_COL_BLOCKED ((NavColour)(NAVMAP_FLOORHEIGHT_MAX << NAVMAP_FLOORHEIGHT_BIT))
 /** Paged triangulation works in tiles of at most this many subtiles (fringe_y holds MAX_SUBTILES_Y). */
 #define NAV_PAGED_TILE (8 * WP_CHUNK_STL)
+_Static_assert(EDGE_POINTS_COUNT >= 4 * NAV_PAGED_TILE, "navigation tile perimeter exceeds border scratch");
 
 
 static TbBool tri_initialised;
@@ -1713,6 +1715,39 @@ static NavColour get_navigation_colour(long stl_x, long stl_y)
     return get_navigation_colour_for_cube(stl_x, stl_y);
 }
 
+/* Only valid during one read-only pass. Identical column indices share a
+ * floor and top cube. Doors and trees depend on the position and owner. */
+static NavColour nav_cube[COLUMNS_COUNT];
+static uint32_t nav_stamp[COLUMNS_COUNT], nav_epoch;
+static int nav_check = -1;
+static void nav_pass_begin(void)
+{
+    if (nav_check < 0) nav_check = getenv("KFX_PERF_CHECK") != NULL;
+    if (++nav_epoch == 0) {
+        memset(nav_stamp, 0, sizeof(nav_stamp));
+        nav_epoch = 1;
+    }
+}
+
+static NavColour nav_page_colour(struct WorldPage *pg, int i, long x, long y)
+{
+    const struct Map *map = &pg->map[i];
+    if (map->flags & SlbAtFlg_IsDoor)
+        return get_navigation_colour_for_door(x, y);
+    if ((map->flags & SlbAtFlg_Blocking) || forest_obstacle_at(x, y))
+        return NAV_COL_BLOCKED;
+    long col = get_mapblk_column_index(map);
+    if (col <= 0 || col >= COLUMNS_COUNT)
+        return get_navigation_colour_for_cube(x, y);
+    if (nav_stamp[col] != nav_epoch) {
+        nav_cube[col] = get_navigation_colour_for_cube(x, y);
+        nav_stamp[col] = nav_epoch;
+    }
+    if (nav_check && nav_cube[col] != get_navigation_colour(x, y))
+        ERRORLOG("Navigation colour differs at %ld,%ld", x, y);
+    return nav_cube[col];
+}
+
 /** A subtile's stored navigation colour: game.navigation_map, or its chunk page in paged mode (a chunk that isn't
  *  loaded gives a scratch cell holding the blocked colour). */
 static NavColour *navmap_cell(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
@@ -1739,6 +1774,7 @@ NavColour navmap_colour_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 static TbBool nav_triangulate_paged(long start_x, long start_y, long end_x, long end_y)
 {
     TbBool ok = true;
+    nav_point_index_begin();
     for (long ty = start_y; ty < end_y; ty += NAV_PAGED_TILE)
     {
         for (long tx = start_x; tx < end_x; tx += NAV_PAGED_TILE)
@@ -1746,11 +1782,24 @@ static TbBool nav_triangulate_paged(long start_x, long start_y, long end_x, long
             long sx = tx, sy = ty, ex = min(tx + NAV_PAGED_TILE, end_x), ey = min(ty + NAV_PAGED_TILE, end_y);
             long bx0 = sx - 2, by0 = sy - 2, w = (ex + 2) - bx0 + 1, h = (ey + 2) - by0 + 1;
             NavColour *buf = (NavColour *)malloc(sizeof(NavColour) * w * h);
-            if (buf == NULL)
+            if (buf == NULL) {
+                nav_point_index_end();
                 return false;
-            for (long y = 0; y < h; y++)
-                for (long x = 0; x < w; x++)
-                    buf[y * w + x] = *navmap_cell(bx0 + x, by0 + y);
+            }
+            /* Copy spans, including blocked margins outside loaded pages. */
+            for (long y = 0; y < h; y++) {
+                for (long x = 0; x < w;) {
+                    long px = bx0 + x, py = by0 + y;
+                    long n = min(w - x, px < 0 ? -px : WP_CHUNK_STL - px % WP_CHUNK_STL);
+                    const struct WorldPage *pg = wp_page_of_subtile(px, py);
+                    NavColour *dst = &buf[y * w + x];
+                    if (pg)
+                        memcpy(dst, &pg->nav[wp_stl_index(px, py)], n * sizeof(*dst));
+                    else
+                        for (long k = 0; k < n; k++) dst[k] = NAV_COL_BLOCKED;
+                    x += n;
+                }
+            }
             nav_frame_x0 = bx0;
             nav_frame_y0 = by0;
             nav_frame_stride = w;
@@ -1762,6 +1811,7 @@ static TbBool nav_triangulate_paged(long start_x, long start_y, long end_x, long
             free(buf);
         }
     }
+    nav_point_index_end();
     return ok;
 }
 
@@ -1769,10 +1819,11 @@ static void init_navigation_map(void)
 {
     if (world_paged)
     {
+        nav_pass_begin();
         for (struct WorldPage *pg = wp_first(); pg != NULL; pg = pg->next)
             for (int ly = 0; ly < WP_CHUNK_STL; ly++)
                 for (int lx = 0; lx < WP_CHUNK_STL; lx++)
-                    pg->nav[ly * WP_CHUNK_STL + lx] = get_navigation_colour(pg->cx * WP_CHUNK_STL + lx, pg->cy * WP_CHUNK_STL + ly);
+                    pg->nav[ly * WP_CHUNK_STL + lx] = nav_page_colour(pg, ly * WP_CHUNK_STL + lx, pg->cx * WP_CHUNK_STL + lx, pg->cy * WP_CHUNK_STL + ly);
         nav_map_initialised = 1;
         return;
     }
@@ -1995,10 +2046,19 @@ void nav_refresh_area(MapSubtlCoord x1, MapSubtlCoord y1, MapSubtlCoord x2, MapS
     x2 = min(x2, game.map_subtiles_x - 2); y2 = min(y2, game.map_subtiles_y - 2);
     if ((x2 < x1) || (y2 < y1))
         return;
-    for (MapSubtlCoord y = y1; y <= y2; y++)
-        for (MapSubtlCoord x = x1; x <= x2; x++)
-            if (wp_page_of_subtile(x, y) != NULL)
-                *navmap_cell(x, y) = get_navigation_colour(x, y);
+    nav_pass_begin();
+    for (MapSubtlCoord y = y1; y <= y2; y++) {
+        for (MapSubtlCoord x = x1; x <= x2;) {
+            struct WorldPage *pg = wp_page_of_subtile(x, y);
+            long n = min(x2 - x + 1, WP_CHUNK_STL - x % WP_CHUNK_STL);
+            if (pg) {
+                int i = wp_stl_index(x, y);
+                for (int k = 0; k < n; k++)
+                    pg->nav[i+k] = nav_page_colour(pg, i+k, x+k, y);
+            }
+            x += n;
+        }
+    }
     game.map_changed_for_navigation = 1;
     nav_triangulate_paged(x1, y1, x2 + 1, y2 + 1); /* end exclusive, as in rebuild_navigation */
 }

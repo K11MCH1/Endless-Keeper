@@ -50,6 +50,14 @@ enum IngameButtonGroupIDs {
  *  up to CREATURE_TAB_ROWS_MAX (2026-12-08; 36 covers UI scale 50% on a 4:3 or 5:4 screen) */
 #define CREATURE_TAB_ROWS_MAX 36
 extern int creature_tab_rows;
+enum CreaturePickupOrder {
+    CrPick_Normal = 0,
+    CrPick_Highest,
+    CrPick_Lowest,
+};
+void gui_cycle_creature_pickup(struct GuiButton *gbtn);
+void gui_draw_creature_pickup(struct GuiButton *gbtn);
+const char *creature_pickup_label(void);
 /** The Information tab's rows of a keeper (this keeper's own first): the classic panel shows 4; the modern side panel as
  *  many as it has room for, up to QUERY_TAB_ROWS_MAX (2026-12-08) */
 #define QUERY_TAB_ROWS_MAX 36

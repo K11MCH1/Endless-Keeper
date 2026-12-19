@@ -94,6 +94,7 @@
 #include "world_progress.h"
 #include "creature_states_train.h"
 #include "world_creature_window.h"
+#include "world_side_panel.h"
 #include "world_defectors.h"
 #include "config_keeperfx.h"
 #include "world_pentagram_hooks.h"
@@ -2833,7 +2834,7 @@ static void md_tell(PlayerNumber plyr_idx, const char *text);
  *  at 0, 0), else the message at the top of the screen. */
 static void md_notice(PlayerNumber plyr_idx, MapCoord x, MapCoord y, const char *text)
 {
-    if (!game.world_virtue_event || netstate_is_client() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) ||
+    if (!game.world_virtue_event || netstate_is_client() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || /* mp: server */
         !world_player_is_human(plyr_idx))
     {
         md_tell(plyr_idx, text);
@@ -3383,8 +3384,8 @@ void world_misdeeds_portal_level(PlayerNumber plyr_idx, int *level, int *have, i
 {
     const TbBool seat = (plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX);
     /* (a joined game: from struct Game, which it gets whatever its platform) */
-    const int renown = !seat ? 0 : netstate_is_client() ? (int)game.world_md_renown[plyr_idx] : md_renown[plyr_idx];
-    const int best = !seat ? 1 : netstate_is_client() ? (int)game.world_md_best_level[plyr_idx] : md_best_level[plyr_idx];
+    const int renown = !seat ? 0 : netstate_is_client() ? (int)game.world_md_renown[plyr_idx] : md_renown[plyr_idx]; /* mp: server */
+    const int best = !seat ? 1 : netstate_is_client() ? (int)game.world_md_best_level[plyr_idx] : md_best_level[plyr_idx]; /* mp: server */
     const int r = max(renown, 0);
     *level = 1 + r / MD_RENOWN_PER_LEVEL;
     *have = r % MD_RENOWN_PER_LEVEL;
@@ -4263,6 +4264,7 @@ static int md_sheet_over = 0;     /* how much higher than its room it is (0: it 
 static int md_sheet_page = 0;     /* a page: its room, less two lines */
 static int md_sheet_step = 1;     /* a line */
 static ThingIndex md_sheet_thing = 0; /* whose sheet it is: another creature's begins at its top */
+static int md_scroll_left;
 static int md_scroll_box[4];      /* the bar's place (w 0: none) */
 
 /** A stone button of the window: the game's stone, darker until the mouse is on it, in a frame (gold then). The
@@ -4748,7 +4750,8 @@ void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
         md_sheet_scroll = 0;
     }
     /* the body's letters are never smaller than the plain font itself: the smallest size the body may have */
-    const int least = (MW_FULL * world_window_plain_cap() * 64 + MW_CAP4 * upp - 1) / max(MW_CAP4 * upp, 1);
+    const int min_cap = md_tabbed && !world_side_hud_modern() ? max(world_window_plain_cap(), 8 * upp / 16) : world_window_plain_cap();
+    const int least = (MW_FULL * min_cap * 64 + MW_CAP4 * upp - 1) / max(MW_CAP4 * upp, 1);
     if (rec == NULL)
     {
         sh->draw = true;
@@ -4801,6 +4804,7 @@ void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
         md_sheet_over = max(md_sheet_run(sh, y, thing, rec) - y - h, 0);
         if (md_sheet_over > 0)
         {
+            md_scroll_left = x;
             md_scroll_box[0] = x + w - bar_w;
             md_scroll_box[1] = y;
             md_scroll_box[2] = bar_w;
@@ -4822,6 +4826,18 @@ static void md_place_button(struct GuiButton *gbtn, const int *box);
 static void md_scroll_by(int pixels)
 {
     md_sheet_scroll = max(0, min(md_sheet_scroll + pixels, md_sheet_over));
+}
+
+TbBool world_misdeeds_list_at(long x, long y)
+{
+    return md_scroll_box[2] > 0 && x >= md_scroll_left && x < md_scroll_box[0] &&
+        y >= md_scroll_box[1] && y < md_scroll_box[1] + md_scroll_box[3];
+}
+
+void world_misdeeds_list_scroll(int rows)
+{
+    if (md_scroll_box[2] > 0)
+        md_scroll_by(rows * md_sheet_step);
 }
 
 /** The thumb's place in the bar: its top (from the bar's top) and its height. */
@@ -7985,7 +8001,7 @@ static void md_scrolltest_hook(void)
  *  creature is signed on. */
 static void md_rapmouse_hook(void)
 {
-    static TbBool rebirth, help;
+    static TbBool rebirth, help, attune;
     static long base = -2;
     if (base == -2)
     {
@@ -7993,12 +8009,18 @@ static void md_rapmouse_hook(void)
         base = (v != NULL) ? atol(v) : -1;
         rebirth = (v != NULL) && (strstr(v, ",rebirth") != NULL);
         help = (v != NULL) && (strstr(v, ",help") != NULL);
+        attune = (v != NULL) && (strstr(v, ",attune") != NULL);
     }
     if (base < 0)
         return;
     const long t = (long)game.play_gameturn - base;
     if ((t < 0) || (t > 100))
         return;
+    if (attune)
+    {
+        world_creature_attune_mouse_test(t);
+        return;
+    }
     if (help)
     {
         if ((t % 20 == 0) && (t / 20 < MdHelp_Count))
@@ -8389,7 +8411,7 @@ static void md_pl_turn(void);
 
 void world_misdeeds_turn(void)
 {
-    if (world_mode_active() && !netstate_is_client())
+    if (world_mode_active() && !netstate_is_client()) /* mp: server */
     {
         /* (the Portal Level as the players' games show it: struct Game, whatever their platform) */
         for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)

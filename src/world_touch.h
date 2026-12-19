@@ -6,8 +6,12 @@
 extern "C" {
 #endif
 TbBool world_touch_enabled(void);
-void world_touch_slap_draw(TbBool unobstructed);
-TbBool world_touch_slap_inputs(void);
+int world_touch_column_width(void);
+int world_touch_dial_units(int units);
+int world_touch_tip_edge(void);
+void world_touch_draw(TbBool unobstructed);
+TbBool world_touch_inputs(void);
+TbBool world_touch_over(long x, long y);
 TbBool world_touch_slap_active(void);
 #ifdef __cplusplus
 }

@@ -160,7 +160,9 @@
 #include "config_crtrstates.h"
 #include "world_curtain.h"
 #include "ui_safe_area.h"
+#include "world_touch.h"
 #include "world_side_panel.h"
+#include "world_creature_window.h"
 #include "ui_paint.h"
 #include "ui_molten.h"
 #include "config_keeperfx.h"
@@ -1496,7 +1498,7 @@ int world_boss_tank_limit(int creatures)
 
 void world_boss_on_damage(const struct Thing *victim, HitPoints dmg, PlayerNumber from)
 {
-    if ((dmg <= 0) || !world_mode_active() || (game.world_boss_phase != WBP_Fight) || netstate_is_client() ||
+    if ((dmg <= 0) || !world_mode_active() || (game.world_boss_phase != WBP_Fight) || netstate_is_client() || /* mp: server */
         !thing_is_creature(victim))
         return;
     if ((wb_boss_idx > 0) && (victim->index == wb_boss_idx))
@@ -1539,7 +1541,7 @@ void world_boss_on_damage(const struct Thing *victim, HitPoints dmg, PlayerNumbe
 
 void world_boss_note_support(PlayerNumber plyr_idx, long healed)
 {
-    if ((plyr_idx >= PLAYERS_MAX) || (game.world_boss_phase != WBP_Fight) || netstate_is_client())
+    if ((plyr_idx >= PLAYERS_MAX) || (game.world_boss_phase != WBP_Fight) || netstate_is_client()) /* mp: server */
         return;
     if (healed > 0)
         wb_perf_heal[plyr_idx] += healed;
@@ -3568,11 +3570,20 @@ static void wb_clock(char *out, size_t size, long turns)
         snprintf(out, size, "%ld:%02ld", s / 60, s % 60);
 }
 
+enum { WbcPickW = 352, WbcPickH = 358, WbcRosterW = 248, WbcGap = 58, WbcLeft = 36, WbcRight = 22 };
+
+/* The picker may be scaled down to leave room for the roster. */
+static int wbc_unit(void)
+{
+    const int num = menu_id_to_number(GMnu_WORLD_BOSS_PICK);
+    return num < 0 ? 1 : max(1, (get_active_menu(num)->width + WbcPickW/2) / WbcPickW);
+}
+
 /** A box in the game's own UI stone (the texture behind the in-game menus), darkened by half when dim, in a thin
  *  frame of the given colour. */
 static void wb_stone_box(int x, int y, int w, int h, TbPixel frame, TbBool dim)
 {
-    const int u = max(1, units_per_pixel / 16);
+    const int u = wbc_unit();
     draw_slab64k_background(x, y, w, h);
     if (dim)
     {
@@ -3978,7 +3989,7 @@ void world_boss_draw(int x, int y, int w)
        screen, so the button stands out from that edge like a tab. Lit, as the game's buttons are, while the mouse is
        on it and it can be clicked. */
     (void)x;
-    const int upp = units_per_pixel;
+    const int upp = world_touch_dial_units(units_per_pixel);
     const int bh = 16 * upp / 16;
     const struct TbSprite *body = get_button_sprite(GBS_frontend_button_std_c);
     const int bu = ((body != NULL) && (body->SHeight > 0)) ? max((bh * 16 + body->SHeight / 2) / body->SHeight, 1) : 16;
@@ -4240,8 +4251,8 @@ static void wb_flat_button(struct GuiButton *gbtn)
         return; /* (the Molten window paints its buttons itself: wbm_paint) */
     const TbBool over = (gbtn->flags & LbBtnF_MouseOver) != 0;
     const int row = (int)gbtn->content.lval;
-    const int u = max(1, units_per_pixel / 16);
-    const int px = gbtn->height * 5 / 12;
+    const int u = wbc_unit();
+    const int px = max(8, gbtn->height / 2);
     if (row == 103)
     {
         wb_hover_row = -1; /* (the title is drawn first: the rows below say which one the mouse is over) */
@@ -4272,7 +4283,6 @@ static void wb_flat_button(struct GuiButton *gbtn)
     if ((row == 100) || (row == 101) || (row == 105))
     {
         /* the game's own button bar (as the in-game Options menu's buttons), lit while the mouse is on it */
-        const int bu = simple_button_sprite_height_units_per_px(gbtn, GBS_frontend_button_std_c, 100);
         const int ticked = wb_ticked();
         const TbBool ready = wb_i_am_ready();
         /* Ready is greyed out, and does nothing, while nothing is ticked; a keeper who is ready has its team (the
@@ -4282,32 +4292,8 @@ static void wb_flat_button(struct GuiButton *gbtn)
         const char *text = (row == 100) ? wb_fight_text : (row == 101) ? (ready ? wb_close_text : wb_cancel_text) :
             ((ticked > 0) && (ticked >= min(wb_team_limit(), wb_list_n))) ? "Select none" :
             (wb_team_limit() >= WB_TEAM_MAX) ? "Select all" : wb_select_best_text();
-        char fit[32];
-        const int tw = gbtn->width - 6 * u;
-        draw_bar64k(gbtn->scr_pos_x, gbtn->scr_pos_y, bu, gbtn->width);
-        if (dull)
-        {
-            /* greyed out: the button as it is, bar and lettering, under one dark veil; no light under the mouse.
-               (Grey lettering on a bar darkened twice came out lilac in the game's palette: "This looks ugly".) */
-            wb_text(gbtn->scr_pos_x + 3 * u, wb_text_y(gbtn->scr_pos_y, gbtn->height, px), tw, px, 1,
-                wb_fit(text, tw, px, fit, sizeof(fit)));
-            RendererAddDrawFlags(Lb_SPRITE_TRANSPAR4);
-            LbDrawBox(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, colours[0][0][0]);
-            RendererClearDrawFlags(Lb_SPRITE_TRANSPAR4);
-            return;
-        }
-        if (over || ((row == 100) && ready))
-        {
-            /* (Ready stays lit while this keeper is ready: "stays highlighted when clicked") */
-            /* the lit bar is the bar with a glowing rim round it: it goes that rim up and to the left of the bar and
-               is that much wider, as the game's own buttons have it (draw_load_button), at this bar's own scale.
-               (It was drawn at the bar's own place, and sat down and to the right of it: "the highlight effect does
-               not match with the button".) */
-            const int rim = 6 * bu / 16;
-            draw_lit_bar64k(gbtn->scr_pos_x - rim, gbtn->scr_pos_y - rim, bu, gbtn->width + rim);
-        }
-        wb_text(gbtn->scr_pos_x + 3 * u, wb_text_y(gbtn->scr_pos_y, gbtn->height, px), tw, px, 1,
-            wb_fit(text, tw, px, fit, sizeof(fit)));
+        world_window_classic_bar(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, text,
+            over || (row == 100 && ready), !dull);
         return;
     }
     /* a creature row: the stone, bright with a gold edge when ticked, darker when not */
@@ -4343,10 +4329,10 @@ static void wb_flat_button(struct GuiButton *gbtn)
             draw_gui_panel_sprite_left(gbtn->scr_pos_x + 3 * u, gbtn->scr_pos_y + gbtn->height / 2 - sh * 68 / 100, iu, spr_idx);
         }
     }
-    const int tx = gbtn->scr_pos_x + max(icon_w, gbtn->height - 8 * u) + 8 * u;
+    const int tx = gbtn->scr_pos_x + max(icon_w, gbtn->height - 8 * u) + 12 * u;
     char lv[24];
-    snprintf(lv, sizeof(lv), "level %d", (int)wb_list_level[e]);
-    const int lw = gbtn->width / 4;
+    snprintf(lv, sizeof(lv), "Lv %d", (int)wb_list_level[e]);
+    const int lw = gbtn->width / 5;
     const int lx = gbtn->scr_pos_x + gbtn->width * WB_CHIP_X / WB_ROW_W - 4 * u - lw; /* (the level, left of the chip) */
     char fit[64];
     const int name_w = lx - tx - 4 * u; /* (clear of the level) */
@@ -4354,7 +4340,7 @@ static void wb_flat_button(struct GuiButton *gbtn)
     const char *given = here ? world_misdeeds_shown_name(thing) : NULL;
     const char *name = !here ? "(gone)" : (given != NULL) ? given : wb_kind_name(thing->model);
     wb_text(tx, wb_text_y(gbtn->scr_pos_y, gbtn->height, px), name_w, px, 0, wb_fit(name, name_w, px, fit, sizeof(fit)));
-    wb_text(lx, wb_text_y(gbtn->scr_pos_y, gbtn->height, px), lw, px, 2, wb_fit(lv, lw, px, fit, sizeof(fit)));
+    world_window_display(lx, gbtn->scr_pos_y + (gbtn->height - px)/2, lw, px, 2, lv);
 }
 
 /* The bar at the list's right: an arrow at each end (a row up, a row down) and between them a thumb that shows where
@@ -4383,7 +4369,7 @@ static void wb_scroll_draw(struct GuiButton *gbtn)
 {
     if ((wb_list_n <= WB_ROWS) || world_side_hud_modern())
         return;
-    const int u = max(1, units_per_pixel / 16);
+    const int u = wbc_unit();
     const TbBool over = (gbtn->flags & LbBtnF_MouseOver) != 0;
     wb_stone_box(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, colours[4][3][2], true);
     int top, height;
@@ -4500,7 +4486,7 @@ static void wb_role_chip_draw(struct GuiButton *gbtn)
     const int e = wb_row_entry(row);
     if (e < 0)
         return;
-    const int u = max(1, units_per_pixel / 16);
+    const int u = wbc_unit();
     const int x = gbtn->scr_pos_x, y = gbtn->scr_pos_y, w = gbtn->width, h = gbtn->height;
     const TbBool lit = (((gbtn->flags & LbBtnF_MouseOver) != 0) && !wb_role_mouse_in_menu()) || (wb_role_open == row);
     wb_stone_box(x, y, w, h, lit ? colours[9][6][2] : colours[4][3][2], !lit);
@@ -4569,7 +4555,7 @@ static void wb_role_menu_maintain(struct GuiButton *gbtn)
         wb_role_open = -1;
         return;
     }
-    const int u = max(1, units_per_pixel / 16);
+    const int u = wbc_unit();
     const int eh = chip->height + 2 * u;
     wb_dd_pad = 4 * u;
     const int w = chip->width * 140 / WB_CHIP_W, h = (WBR_COUNT - 1) * eh + 2 * wb_dd_pad; /* (140 of the window's units) */
@@ -4592,10 +4578,10 @@ static void wb_role_menu_draw(struct GuiButton *gbtn)
     const int e = wb_row_entry(wb_role_open);
     if ((e < 0) || ((gbtn->flags & LbBtnF_Enabled) == 0) || (gbtn->width <= 0) || world_side_hud_modern())
         return;
-    const int u = max(1, units_per_pixel / 16);
+    const int u = wbc_unit();
     const int x = gbtn->scr_pos_x, y = gbtn->scr_pos_y, w = gbtn->width, h = gbtn->height;
     wb_stone_box(x, y, w, h, colours[4][3][2], true);                    /* (as the tooltip: solid stone ...) */
-    draw_round_slab64k(x, y, units_per_pixel, w, h, ROUNDSLAB64K_DARK); /* (... in the game's message frame) */
+    draw_round_slab64k(x, y, u * 16, w, h, ROUNDSLAB64K_DARK); /* (... in the game's message frame) */
     const int eh = (h - 2 * wb_dd_pad) / (WBR_COUNT - 1);
     const int hot = wb_role_entry_under_mouse();
     for (int i = 0; i < WBR_COUNT - 1; i++)
@@ -4690,7 +4676,7 @@ static void wb_tip_draw(struct GuiButton *gbtn)
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if (creature_control_invalid(cctrl))
         return;
-    const int u = max(1, units_per_pixel / 16);
+    const int u = wbc_unit();
     const int px = 10 * u, line = 2 * px + 2 * u;
     /* the lines of this page */
     char lines[8][64];
@@ -4733,7 +4719,7 @@ static void wb_tip_draw(struct GuiButton *gbtn)
     if (y + h > MyScreenHeight)
         y = max((int)GetMouseY() - h - 6 * u, 0); /* no room below: above the cursor */
     wb_stone_box(x, y, w, h, colours[4][3][2], true);                    /* solid stone, darkened for the text ... */
-    draw_round_slab64k(x, y, units_per_pixel, w, h, ROUNDSLAB64K_DARK); /* ... in the game's own message frame */
+    draw_round_slab64k(x, y, u * 16, w, h, ROUNDSLAB64K_DARK); /* ... in the game's own message frame */
     for (int i = 0; i < n; i++)
     {
         char fit[64];
@@ -5171,6 +5157,8 @@ static const int wbm_pl_role[5] = {WBR_Tank, WBR_Close, WBR_Ranged, WBR_Support,
 /* where the Players list was drawn this frame: the screen point of the window's design origin and its scale (the Molten
    window's, or the classic window's panel beside it) */
 static float wb_pl_sx, wb_pl_sy, wb_pl_u = 1.0f;
+/* Give the full Ready label space in the wider Classic font. */
+static const float wbc_pl_col[9] = {0, 98, 140, 170, 200, 230, 260, 290, WBM_PL_IW};
 static const char *const wb_pl_heads[8] = {"Player", "Creatures selected", "Tanks", "Close Combat", "Ranged Combat", "Support",
     "Healers", "Ready"};
 
@@ -5182,8 +5170,9 @@ static int wbm_pl_head_hot(void)
     const float mx = ((float)GetMouseX() - wb_pl_sx) / wb_pl_u, my = ((float)GetMouseY() - wb_pl_sy) / wb_pl_u;
     if ((my < WBM_PL_HEAD_Y) || (my >= WBM_PL_HEAD_Y + 26.0f))
         return -1;
+    const float *columns = world_side_hud_modern() ? wbm_pl_col : wbc_pl_col;
     for (int k = 0; k < 8; k++)
-        if ((mx >= WBM_PL_X + wbm_pl_col[k]) && (mx < WBM_PL_X + wbm_pl_col[k + 1]))
+        if ((mx >= WBM_PL_X + columns[k]) && (mx < WBM_PL_X + columns[k + 1]))
             return k;
     return -1;
 }
@@ -5584,63 +5573,84 @@ static void wbm_tip(char lines[][64], int n)
     um_host_show(&wbm_tip_host, x - m, y - m);
 }
 
-/** The classic window's Players list (2026-12-12, the user: "Players list: shows only with the Molten window style. fix
- *  this for the other style"): a panel of its own beside the window, right of it where the screen has room (else left),
- *  as tall as the window; the same list as the Molten window's. */
-static struct UmHost wbc_pl_host;
-static void wbc_paint_players(const struct GuiMenu *gmnu)
+/* Fit the picker and its roster together before create_button scales the hit targets.
+   On narrow screens the pair can cover the HUD, but neither window covers the other. */
+int world_boss_classic_place(struct GuiMenu *menu, int upp)
 {
-    const float PW = WBM_PL_IW + 24.0f, PH = 304.0f;
-    /* beside the window, clear of its ornate frame: the side with more room; smaller when neither side has enough */
-    const int orn = scale_ui_value(34); /* (the frame's corners stand out past the menu) */
-    const int room_r = (int)MyScreenWidth - (gmnu->pos_x + gmnu->width + orn), room_l = gmnu->pos_x - orn;
-    const TbBool right = (room_r >= room_l);
-    const int room = max(80, right ? room_r : room_l);
-    float u = (float)gmnu->height / PH;
-    u = max(0.4f, min(u, (float)room / PW));
-    const TbBool flat = um_host_flat();
-    const struct UmStyle stv = {u, flat};
-    const struct UmStyle *st = &stv;
-    const int m = flat ? 0 : (int)ceilf(um_window_margin(st) * 0.6f);
-    const int pw = (int)(PW * u + 0.5f), ph = (int)(PH * u + 0.5f);
-    int x = right ? (gmnu->pos_x + gmnu->width + orn) : (gmnu->pos_x - orn - pw);
-    x = max(0, min(x, (int)MyScreenWidth - pw));
-    const int y = max(0, min((int)gmnu->pos_y, (int)MyScreenHeight - ph));
-    const float ox = (float)m + 12.0f * u - WBM_PL_X * u, oy = (float)m - 50.0f * u;
-    wb_pl_sx = (float)(x - m) + ox;
-    wb_pl_sy = (float)(y - m) + oy;
+    const int sw = ui_safe_right_edge() - ui_safe_left, sh = ui_safe_bottom_edge() - ui_safe_top;
+    const int width = WbcLeft + WbcPickW + WbcGap + WbcRosterW + WbcRight;
+    upp = max(upp, sh * 16 / 520);
+    upp = max(1, min(upp, min(sw*16 / width, sh*16 / (WbcPickH+48))));
+    const int spare = max(0, sw - width * upp / 16);
+    const int left = min(spare, max(0, (int)local_state.engine_window_x - ui_safe_left));
+    menu->pos_x = ui_safe_left + left + (spare-left)/2 + WbcLeft*upp/16;
+    menu->pos_y = ui_safe_top + (sh - (WbcPickH+16)*upp/16)/2;
+    return upp;
+}
+
+static void wbc_paint_players(const struct GuiMenu *menu)
+{
+    const int upp = (menu->height*16 + WbcPickH/2)/WbcPickH;
+    const int x = menu->pos_x + menu->width + WbcGap*upp/16;
+    const int y = menu->pos_y, pw = WbcRosterW*upp/16;
+    const float u = (float)pw / (WBM_PL_IW + 24.0f);
+    const int ph = (int)(304*u);
+    world_window_frame(x, y, pw, ph, max(1, upp/2));
+    wb_pl_sx = x + (12.0f - WBM_PL_X)*u;
+    wb_pl_sy = y - 50.0f*u;
     wb_pl_u = u;
     const int hot = wbm_pl_head_hot();
-    char key[600];
-    int kn = snprintf(key, sizeof(key), "cpl %.4f %d %d %d|", (double)u, pw, ph, hot);
-    for (PlayerNumber p = 0; (p < PLAYERS_MAX) && (kn > 0) && (kn < (int)sizeof(key) - 48); p++)
-        if ((game.world_boss_lobby[p] != 0) || (game.world_boss_joined[p] != 0))
-            kn += snprintf(key + kn, sizeof(key) - kn, "%d:%d:%d:%d%d%d%d%d|", (int)p, (int)game.world_boss_lobby[p],
-                (int)game.world_boss_joined[p], (int)game.world_boss_lobby_roles[p][WBR_Tank],
-                (int)game.world_boss_lobby_roles[p][WBR_Close], (int)game.world_boss_lobby_roles[p][WBR_Ranged],
-                (int)game.world_boss_lobby_roles[p][WBR_Support], (int)game.world_boss_lobby_roles[p][WBR_Healer]);
-    wbc_pl_host.name = "boss_players_classic";
-    wbc_pl_host.slot = UmSl_BossWindow;
-    if (um_host_begin(&wbc_pl_host, pw + 2 * m, ph + 2 * m, key))
+    int count = 0;
+    for (int p = 0; p < PLAYERS_MAX; ++p)
+        count += game.world_boss_lobby[p] || game.world_boss_joined[p];
+    char text[64];
+    snprintf(text, sizeof(text), "Players %d of %d", count, WB_PLAYERS_LIMIT);
+    world_window_display(x, y+(int)(13*u), pw, max(9,(int)(20*u)), 1, text);
+    const int cap = max(7, (int)(14*u)), left = x+(int)(12*u);
+    const int top = y + (int)((WBM_PL_HEAD_Y-50)*u);
+    wb_stone_box(left, top, (int)(WBM_PL_IW*u), (int)(30*u), world_window_ink(WwI_Rule), true);
+    for (int col = 0; col < 8; ++col)
     {
-        const unsigned long t0 = (unsigned long)LbTimerClock();
-        struct UiCanvas *c = &wbc_pl_host.canvas;
-        ui_canvas_clear(c);
-        um_window(c, st, (float)m, (float)m, (float)(m + pw), (float)(m + ph));
-        wbm_paint_players(c, st, ox, oy, u, flat, hot);
-        um_host_painted(&wbc_pl_host, t0);
+        const int cx = left + (int)(wbc_pl_col[col]*u);
+        const int width = (int)((wbc_pl_col[col+1]-wbc_pl_col[col])*u);
+        if (col >= 2 && col < 7)
+        {
+            const int side = (int)((col == hot ? 30 : 28)*u);
+            wb_role_icon_classic(cx+(width-side)/2, top+((int)(30*u)-side)/2, side, wbm_pl_role[col-2]);
+        }
+        else
+            world_window_plain(cx+1, top+((int)(30*u)-cap)/2, width-2, cap, 1,
+                world_window_ink(col == hot ? WwI_Bright : WwI_Gold), col == 1 ? "Sel." : wb_pl_heads[col]);
     }
-    um_host_show(&wbc_pl_host, x - m, y - m);
+    int row = 0;
+    for (int p = 0; p < PLAYERS_MAX && row < WB_PLAYERS_LIMIT; ++p)
+    {
+        if (!game.world_boss_lobby[p] && !game.world_boss_joined[p])
+            continue;
+        const int ry = y+(int)((WBM_PL_ROW_Y-50 + row*WBM_PL_PITCH)*u);
+        const int rh = (int)(WBM_PL_ROW_H*u);
+        wb_stone_box(left, ry, (int)(WBM_PL_IW*u), rh, world_window_ink(p == my_player_number ? WwI_Gold : WwI_Rule), true);
+        for (int col = 0; col < 8; ++col)
+        {
+            const int cx = left + (int)(wbc_pl_col[col]*u);
+            const int width = (int)((wbc_pl_col[col+1]-wbc_pl_col[col])*u);
+            if (col == 0)
+                snprintf(text, sizeof(text), "%s", wbm_player_name(p));
+            else if (col == 7)
+                snprintf(text, sizeof(text), "%s", game.world_boss_joined[p] ? "Yes" : "-");
+            else
+                snprintf(text, sizeof(text), "%d", col == 1 ? game.world_boss_lobby[p] : game.world_boss_lobby_roles[p][wbm_pl_role[col-2]]);
+            world_window_plain(cx+2, ry+(rh-cap)/2, width-4, cap, 1,
+                world_window_ink(col == 7 && game.world_boss_joined[p] ? WwI_Green : WwI_Bright), text);
+        }
+        ++row;
+    }
+    if (!row)
+        world_window_plain(left, y+(int)(100*u), (int)(WBM_PL_IW*u), cap, 1, world_window_ink(WwI_Bright), "Tick creatures to join the list");
     wbc_pl_rect[0] = x; wbc_pl_rect[1] = y; wbc_pl_rect[2] = pw; wbc_pl_rect[3] = ph;
     wbc_pl_drawn = (unsigned long)LbTimerClock();
-    if ((hot >= 0) && (hot < 8) && !world_ui_tooltip(wb_pl_heads[hot], GetMouseX(), GetMouseY()))
-    {
-        LbTextSetFont(winfont); /* (the classic look: the game's own box) */
-        char tipbuf[256];
-        snprintf(tipbuf, sizeof(tipbuf), "%s", wb_pl_heads[hot]);
-        draw_tooltip_at(GetMouseX(), GetMouseY() + scale_ui_value(86), tipbuf);
-        LbTextSetWindow(0, 0, MyScreenWidth / pixel_size, MyScreenHeight / pixel_size);
-    }
+    if (hot >= 0)
+        world_window_tip(GetMouseX(), top + (int)(30*u), wb_pl_heads[hot]);
 }
 
 static void wb_pick_background(struct GuiMenu *gmnu)
@@ -5651,7 +5661,7 @@ static void wb_pick_background(struct GuiMenu *gmnu)
         wbm_paint(gmnu); /* (the Molten look) */
         return;
     }
-    draw_ornate_slab64k(gmnu->pos_x, gmnu->pos_y, units_per_pixel, gmnu->width, gmnu->height); /* (as the in-game menus) */
+    world_window_frame(gmnu->pos_x, gmnu->pos_y, gmnu->width, gmnu->height, max(1, (gmnu->height*16+WbcPickH/2)/WbcPickH));
     if (world_mode_active())
         wbc_paint_players(gmnu);
 }

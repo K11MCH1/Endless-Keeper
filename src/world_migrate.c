@@ -94,6 +94,7 @@
 #include "cursor_tag.h"
 #include "kfx/renderer/RendererManager.h"
 #include "world_stream.h"
+#include "world_pages.h"
 #include "observer.h"
 #include "local_camera.h"
 #include "bflib_planar.h"
@@ -275,61 +276,69 @@ static void wm_path_clear(PlayerNumber p)
     wm_path_at[p] = 0;
 }
 
-/** Finds the Heart's way from (sx,sy) to (tx,ty), engine slabs, over slabs it can be carried over (breadth first, the
- *  four sides), inside a box round the two with WM_PATH_MARGIN slabs to spare (an endless map's engine coordinates
- *  are far larger than any search could cover). False when there is none. Strict: no raised slab on the way
- *  (wm_slab_raised) but the one it starts on (a Soul Container set down on a Portal is carried straight off it). */
-#define WM_PATH_MARGIN 48
-#define WM_PATH_BOX 1024
+/** Use one search cell per loaded slab. A wide detour or a long, narrow tunnel
+ *  may cross many chunks without needing the entire rectangle between them. */
+static int32_t wm_cell(MapSlabCoord x, MapSlabCoord y)
+{
+    if (x < 0 || y < 0 || x >= game.map_tiles_x || y >= game.map_tiles_y)
+        return -1;
+    return world_paged ? wp_slab_cell(x, y) : y * game.map_tiles_x + x;
+}
+
+static void wm_cell_xy(int32_t cell, MapSlabCoord *x, MapSlabCoord *y)
+{
+    *x = world_paged ? wp_cell_slab_x(cell) : cell % game.map_tiles_x;
+    *y = world_paged ? wp_cell_slab_y(cell) : cell / game.map_tiles_x;
+}
+
+/** Breadth first, four sides. Strict avoids raised slabs except at the start
+ *  so a Soul Container already set down on a Portal can still leave it. */
 static TbBool wm_find_path_by(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, MapSlabCoord tx, MapSlabCoord ty,
     TbBool strict)
 {
     wm_path_clear(p);
-    const long x0 = max(0L, (long)min(sx, tx) - WM_PATH_MARGIN), y0 = max(0L, (long)min(sy, ty) - WM_PATH_MARGIN);
-    const long x1 = min((long)game.map_tiles_x - 1, (long)max(sx, tx) + WM_PATH_MARGIN);
-    const long y1 = min((long)game.map_tiles_y - 1, (long)max(sy, ty) + WM_PATH_MARGIN);
-    const long w = x1 - x0 + 1, h = y1 - y0 + 1;
-    if ((sx < x0) || (sy < y0) || (tx < x0) || (ty < y0) || (sx > x1) || (sy > y1) || (tx > x1) || (ty > y1) ||
-        (w > WM_PATH_BOX) || (h > WM_PATH_BOX))
+    const int64_t cells = world_paged ? (int64_t)wp_cells_begin() * WP_CHUNK_SLAB_CELLS
+                                     : (int64_t)game.map_tiles_x * game.map_tiles_y;
+    if (cells <= 0 || cells > INT32_MAX || (uint64_t)cells > SIZE_MAX / sizeof(int32_t))
         return false;
-    int32_t *from = (int32_t *)malloc((size_t)w * h * sizeof(int32_t));
-    int32_t *queue = (int32_t *)malloc((size_t)w * h * sizeof(int32_t));
+    const int32_t start = wm_cell(sx, sy), goal = wm_cell(tx, ty);
+    if (start < 0 || goal < 0)
+        return false;
+    /* Store parent + 1 so zero-filled cells are unvisited. */
+    int32_t *from = (int32_t *)calloc((size_t)cells, sizeof(int32_t));
+    int32_t *queue = (int32_t *)malloc((size_t)cells * sizeof(int32_t));
     if ((from == NULL) || (queue == NULL))
     {
         free(from);
         free(queue);
         return false;
     }
-    for (long i = 0; i < w * h; i++)
-        from[i] = -1;
-    long head = 0, tail = 0;
-    const int32_t start = (int32_t)((sy - y0) * w + (sx - x0)), goal = (int32_t)((ty - y0) * w + (tx - x0));
-    from[start] = start;
+    int32_t head = 0, tail = 0;
+    from[start] = start + 1;
     queue[tail++] = start;
     static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
-    while ((head < tail) && (from[goal] < 0))
+    while ((head < tail) && !from[goal])
     {
         const int32_t c = queue[head++];
-        const long cx = c % w, cy = c / w;
+        MapSlabCoord cx, cy;
+        wm_cell_xy(c, &cx, &cy);
         for (int d = 0; d < 4; d++)
         {
-            const long nx = cx + dx[d], ny = cy + dy[d];
-            if ((nx < 0) || (ny < 0) || (nx >= w) || (ny >= h))
+            const MapSlabCoord nx = cx + dx[d], ny = cy + dy[d];
+            const int32_t n = wm_cell(nx, ny);
+            if (n < 0 || from[n] || !wm_passable(p, nx, ny))
                 continue;
-            const int32_t n = (int32_t)(ny * w + nx);
-            if ((from[n] >= 0) || !wm_passable(p, x0 + nx, y0 + ny))
+            if (strict && wm_slab_raised(p, nx, ny))
                 continue;
-            if (strict && wm_slab_raised(p, x0 + nx, y0 + ny))
-                continue;
-            from[n] = c;
+            from[n] = c + 1;
             queue[tail++] = n;
         }
     }
-    TbBool found = (from[goal] >= 0);
+    TbBool found = (from[goal] != 0);
     if (found)
     {
         int len = 0;
-        for (int32_t c = goal; c != start; c = from[c])
+        for (int32_t c = goal; c != start; c = from[c] - 1)
             len++;
         if (len > WM_PATH_MAX)
             found = false;
@@ -341,10 +350,12 @@ static TbBool wm_find_path_by(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, 
             else
             {
                 int k = len;
-                for (int32_t c = goal; c != start; c = from[c])
+                for (int32_t c = goal; c != start; c = from[c] - 1)
                 {
                     k--;
-                    world_slab_to_world(x0 + c % w, y0 + c / w, &wm_path[p][2 * k], &wm_path[p][2 * k + 1]);
+                    MapSlabCoord x, y;
+                    wm_cell_xy(c, &x, &y);
+                    world_slab_to_world(x, y, &wm_path[p][2 * k], &wm_path[p][2 * k + 1]);
                 }
                 wm_path_len[p] = len;
                 wm_path_at[p] = 0;
@@ -822,6 +833,7 @@ static void wm_start(PlayerNumber p, MapSlabCoord tx, MapSlabCoord ty)
         return;
     }
     const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num), hy = subtile_slab(heart->mappos.y.stl.num);
+    SYNCLOG("World: migration route request player %d (%d,%d) to (%d,%d)", (int)p, (int)hx, (int)hy, (int)tx, (int)ty);
     if (!wm_find_path(p, hx, hy, tx, ty))
     {
         tell_keeper(p, "The Imps can't carry the Soul Container there: no way through.");
@@ -1125,7 +1137,7 @@ static void wm_new_home_rooms(PlayerNumber p, const struct Thing *heart, MapSlab
         return;
     }
     long room_left = (long)lair->total_capacity - (long)lair->used_capacity;
-    int moved = 0, full = 0;
+    int moved = 0, full = 0, deferred = 0;
     long i = dungeon->creatr_list_start;
     unsigned long guard = 0;
     while ((i != 0) && (guard++ < CREATURES_COUNT))
@@ -1153,6 +1165,16 @@ static void wm_new_home_rooms(PlayerNumber p, const struct Thing *heart, MapSlab
             full++;
             continue;
         }
+        /* An escort can still be on the other side of a wall. Check for
+         * a route before interrupting it and trying every bed in a large
+         * Lair. It can choose a bed normally once it can reach the room. */
+        struct Coord3d entry = {0};
+        if (!find_first_valid_position_for_thing_anywhere_in_room(thing, lair, &entry) ||
+            !creature_can_navigate_to(thing, &entry, NavRtF_Default))
+        {
+            deferred++;
+            continue;
+        }
         cleanup_current_thing_state(thing);
         remove_creature_lair(thing);
         if (setup_head_for_random_unused_lair_subtile(thing, lair))
@@ -1163,6 +1185,8 @@ static void wm_new_home_rooms(PlayerNumber p, const struct Thing *heart, MapSlab
         } else
             set_start_state(thing); /* (it finds a lair of its own later) */
     }
+    if (deferred > 0)
+        SYNCLOG("World: migration of player %d: %d escorts could not yet reach the new Lair", (int)p, deferred);
     const int dropped = wm_far_lairs(p, heart);
     SYNCLOG("World: migration of player %d: the main portal is the one at subtile (%d,%d); %d of its escort make their lairs "
         "in the Lair at subtile (%d,%d)%s; %d lairs in old rooms given up", (int)p, room_is_invalid(portal) ? -1 :
@@ -1238,8 +1262,7 @@ static void wm_turn_one(PlayerNumber p)
     if (!wm_goal(p, &gx, &gy))
         return; /* (its goal is not in the loaded window now: wait) */
     /* the way: found again when there is none (a load, a shift) or now and then (walls dug, doors built) */
-    /* after a failed search, the next one waits 50 turns (audit 2026-11-21: a blocked way was searched again every turn,
-       up to 1024x1024 slabs each time) */
+    /* after a failed search, the next one waits 50 turns (audit 2026-11-21: a blocked way was searched again every turn) */
     static GameTurn failed_at[PLAYERS_MAX];
     const TbBool wait_after_fail = (failed_at[p] != 0) && (game.play_gameturn >= failed_at[p]) &&
         (game.play_gameturn - failed_at[p] < 50);
@@ -1491,6 +1514,16 @@ void world_migrate_turn(void)
     if (!simulating())
         return;
     wm_test_turn();
+    static long when = -2, keeper, x, y;
+    if (when == -2)
+    {
+        const char *v = getenv("KFX_WORLD_MIGRATEAT");
+        if (!v || sscanf(v, "%ld,%ld,%ld,%ld", &when, &keeper, &x, &y) != 4)
+            when = -1;
+    }
+    if (when >= 0 && (long)game.play_gameturn == when && keeper >= 0 && keeper < PLAYERS_COUNT &&
+        x >= 0 && x < game.map_tiles_x && y >= 0 && y < game.map_tiles_y)
+        wm_start((PlayerNumber)keeper, x, y);
     for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
     {
         if (wm[p].state != WMig_None)

@@ -290,11 +290,17 @@ static void draw_round_slab_sprite(long pos_x, long pos_y, int units_per_px, con
 void draw_round_slab64k_remap(int32_t pos_x, int32_t pos_y, int units_per_px, int32_t width, int32_t height, int32_t style_type, const unsigned char *cmap, TbPixel fill_colour)
 {
     unsigned short drwflags_mem = RendererGetDrawFlags();
-    int32_t fill_inset = scale_ui_value_lofi(4);
+    /* A window can fit at a smaller scale than the HUD. Keep both corners inside
+       its rectangle, even for the small wells used for Inventory and Attunement. */
+    const int requested = (units_per_px > 0 && !cmap) ? min((int)units_per_pixel_ui, units_per_px) : (int)units_per_pixel_ui;
+    const int scale = max(1, min(requested * (RendererScreenHeight() < 400 ? 2 : 1),
+        min(width * 16 / 68, height * 16 / 56)));
+#define SLAB(v) max(1, ((v)*scale + 8) / 16)
+    int32_t fill_inset = SLAB(4);
     /* Keep the fill out of the rounded outer edge, but cover the transparent
        interior of the larger corner and button sprites. */
-    int32_t corner_width = scale_ui_value_lofi(12);
-    int32_t corner_height = scale_ui_value_lofi(12);
+    int32_t corner_width = SLAB(12);
+    int32_t corner_height = SLAB(12);
     RendererClearDrawFlags(Lb_SPRITE_OUTLINE);  
     TbDrawFlagsMask fill_flags = Lb_SPRITE_TRANSPAR8;
     if (style_type == ROUNDSLAB64K_LIGHT) {
@@ -310,30 +316,30 @@ void draw_round_slab64k_remap(int32_t pos_x, int32_t pos_y, int units_per_px, in
     int x;
     int y;
     const struct TbSprite* spr = get_panel_sprite(GPS_message_frame_thin_hex_ct);
-    int ps_units_per_spr = scale_ui_value_lofi(416)/spr->SWidth;
+    int ps_units_per_spr = SLAB(416)/spr->SWidth;
     int32_t i;
-    for (i = 0; i < width - scale_ui_value_lofi(68); i += scale_ui_value_lofi(26))
+    for (i = 0; i < width - SLAB(68); i += SLAB(26))
     {
-        x = pos_x + i + scale_ui_value_lofi(34);
+        x = pos_x + i + SLAB(34);
         y = pos_y;
         spr = get_panel_sprite(GPS_message_frame_thin_hex_ct);
         draw_round_slab_sprite(x, y, ps_units_per_spr, spr, cmap);
-        y += height - scale_ui_value_lofi(4);
+        y += height - SLAB(4);
         spr = get_panel_sprite(GPS_message_frame_thin_hex_cb);
         draw_round_slab_sprite(x, y, ps_units_per_spr, spr, cmap);
     }
-    for (i = 0; i < height - scale_ui_value_lofi(56); i += scale_ui_value_lofi(20))
+    for (i = 0; i < height - SLAB(56); i += SLAB(20))
     {
         x = pos_x;
-        y = pos_y + i + scale_ui_value_lofi(28);
+        y = pos_y + i + SLAB(28);
         spr = get_panel_sprite(GPS_message_frame_thin_hex_cr);
         draw_round_slab_sprite(x, y, ps_units_per_spr, spr, cmap);
-        x += width - scale_ui_value_lofi(4);
+        x += width - SLAB(4);
         spr = get_panel_sprite(GPS_message_frame_thin_hex_cl);
         draw_round_slab_sprite(x, y, ps_units_per_spr, spr, cmap);
     }
-    x = pos_x + width - scale_ui_value_lofi(34);
-    y = pos_y + height - scale_ui_value_lofi(28);
+    x = pos_x + width - SLAB(34);
+    y = pos_y + height - SLAB(28);
     spr = get_panel_sprite(GPS_message_frame_thin_hex_tl);
     draw_round_slab_sprite(pos_x, pos_y, ps_units_per_spr, spr, cmap);
     spr = get_panel_sprite(GPS_message_frame_thin_hex_tr);
@@ -342,6 +348,7 @@ void draw_round_slab64k_remap(int32_t pos_x, int32_t pos_y, int units_per_px, in
     draw_round_slab_sprite(pos_x, y, ps_units_per_spr, spr, cmap);
     spr = get_panel_sprite(GPS_message_frame_thin_hex_br);
     draw_round_slab_sprite(x, y, ps_units_per_spr, spr, cmap);
+#undef SLAB
     RendererSetDrawFlags(drwflags_mem);
 }
 

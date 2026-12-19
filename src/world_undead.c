@@ -4,6 +4,7 @@
 #include "pre_inc.h"
 #include "world_undead.h"
 #include <string.h>
+#include <stdlib.h>
 #include "game_legacy.h"
 #include "keeperfx.hpp"
 #include "config_creature.h"
@@ -38,6 +39,8 @@
 #include "world_progress.h"
 #include "world_setpiece.h"
 #include "world_stream.h"
+#include "world_gen.h"
+#include "world_vault.h"
 #include "post_inc.h"
 
 /* UND1 is indexed by the persistent world keeper, never by a reusable player/thing slot.
@@ -54,8 +57,13 @@ struct Castle {
 static struct Castle castles[256];
 static int slots[PLAYERS_MAX]; /* keeper index + 1 */
 kfx_rewindable static uint8_t black[PLAYERS_MAX];
-static ThingIndex targets[PLAYERS_MAX * UD_POINTS];
+static ThingIndex targets[THINGS_COUNT];
 static int ntargets;
+
+void undead_track_ward(const struct Thing *t)
+{
+    if (ntargets<THINGS_COUNT) targets[ntargets++]=t->index;
+}
 
 void undead_reset(void)
 {
@@ -315,9 +323,115 @@ static void treasury(struct Dungeon *d)
 }
 static int tps(void) { return max(1, (int)turns_per_second); }
 
+/* Only unexpired remains need a clock. Keep it separate from the permanent
+ * zero HP in UND1 and VLT1, so a page thaw cannot revive a fallen ward.
+ * Bind to the world location, never a temporary keeper or Thing slot. */
+struct WardRemains {
+    int64_t x, y;
+    uint32_t fell;
+    uint16_t lifetime;
+};
+static struct WardRemains *remains;
+static size_t remains_count, remains_capacity;
+
+void ward_remains_reset(void)
+{
+    free(remains);
+    remains = NULL;
+    remains_capacity = remains_count = 0;
+}
+
+int ward_remains_age(int64_t x, int64_t y)
+{
+    for (size_t i = 0; i < remains_count; ++i)
+        if (remains[i].x == x && remains[i].y == y)
+            return (int)((uint32_t)get_gameturn() - remains[i].fell);
+    return -1;
+}
+
+static void ward_fell(const struct Thing *t)
+{
+    if (remains_count == remains_capacity) {
+        size_t n = remains_capacity ? 2 * remains_capacity : 16;
+        struct WardRemains *buf = realloc(remains, n * sizeof(*remains));
+        if (!buf) return;
+        remains = buf;
+        remains_capacity = n;
+    }
+    struct WardRemains *r = &remains[remains_count++];
+    world_slab_to_world(subtile_slab(t->mappos.x.stl.num), subtile_slab(t->mappos.y.stl.num), &r->x, &r->y);
+    r->fell = get_gameturn();
+    r->lifetime = game.conf.rules[t->owner].creature.body_remains_for;
+}
+
+static void ward_remains_turn(void)
+{
+    for (size_t i = remains_count; i-- > 0; ) {
+        const struct WardRemains *r = &remains[i];
+        /* Same strict age comparison as a corpse on the dungeon floor. */
+        if ((uint32_t)(get_gameturn() - r->fell) <= r->lifetime) continue;
+        MapSlabCoord x, y;
+        if (world_engine_slab(r->x, r->y, &x, &y)) {
+            struct Map *block = get_map_block_at(slab_subtile_center(x), slab_subtile_center(y));
+            int guard = 0;
+            for (ThingIndex n = get_mapwho_thing_index(block); n && ++guard <= THINGS_COUNT; ) {
+                struct Thing *t = thing_get(n);
+                if (!thing_exists(t)) break;
+                n = t->next_on_mapblk;
+                if (undead_eye(t) && !t->health) delete_thing_structure(t, 0);
+            }
+        }
+        remains[i] = remains[--remains_count];
+    }
+}
+
+enum { WardRecordSize = 22 };
+size_t ward_remains_size(void) { return WardRecordSize * remains_count; }
+
+void ward_remains_save(uint8_t *buf)
+{
+    for (size_t i = 0; i < remains_count; ++i, buf += WardRecordSize) {
+        const struct WardRemains *r = &remains[i];
+        memcpy(buf, &r->x, 8);
+        memcpy(buf + 8, &r->y, 8);
+        memcpy(buf + 16, &r->fell, 4);
+        memcpy(buf + 20, &r->lifetime, 2);
+    }
+}
+
+TbBool ward_remains_load(const uint8_t *buf, size_t len)
+{
+    if (len % WardRecordSize) return false;
+    size_t n = len / WardRecordSize;
+    struct WardRemains *list = n ? calloc(n, sizeof(*list)) : NULL;
+    if (n && !list) return false;
+    for (size_t i = 0; i < n; ++i, buf += WardRecordSize) {
+        struct WardRemains *r = &list[i];
+        memcpy(&r->x, buf, 8);
+        memcpy(&r->y, buf + 8, 8);
+        memcpy(&r->fell, buf + 16, 4);
+        memcpy(&r->lifetime, buf + 20, 2);
+        if (r->x < (int64_t)INT32_MIN * WG_CHUNK || r->x > (int64_t)INT32_MAX * WG_CHUNK ||
+            r->y < (int64_t)INT32_MIN * WG_CHUNK || r->y > (int64_t)INT32_MAX * WG_CHUNK) {
+            free(list);
+            return false;
+        }
+    }
+    ward_remains_reset();
+    remains = list;
+    remains_count = remains_capacity = n;
+    return true;
+}
+
 void undead_hit(struct Thing *t)
 {
     t->health = max(t->health, 0); /* keep the body in the object list through its death */
+    if (!t->health) {
+        t->solid_size_xy = t->clipbox_size_xy = 0;
+        t->solid_size_z = t->clipbox_size_z = 0;
+        ward_fell(t);
+    }
+    if (t->flags&TAF_Vault) { vault_ward_hit(t); return; }
     if (t->owner >= PLAYERS_MAX || !slots[t->owner]) return;
     struct Castle *a = &castles[slots[t->owner]-1];
     int i = t->valuable.unusedparam;
@@ -349,7 +463,7 @@ static void eye_turn(struct Castle *a, int i, PlayerNumber p, MapSubtlCoord x, M
     int age = a->elapsed[i];
     if (t->health)
     {
-        targets[ntargets++] = t->index;
+        undead_track_ward(t);
         if (age && t->anim_speed != 256)
         {
             int anim = get_anim_id_("WARD_HIT");
@@ -407,7 +521,12 @@ static void wards(struct Castle *a, PlayerNumber p)
         if (!world_engine_slab(a->x+q->x, a->y+q->y, &sx, &sy)) continue;
         MapSubtlCoord x = slab_subtile_center(sx), y = slab_subtile_center(sy);
         if (!q->door)
-            eye_turn(a, i, p, x, y);
+        {
+            if (a->hp[i] || ward_remains_age(a->x+q->x, a->y+q->y) >= 0)
+                eye_turn(a, i, p, x, y);
+            else if (a->elapsed[i] < 3*tps())
+                ++a->elapsed[i]; /* a short corpse lifetime must not change shield timing */
+        }
         else
         {
             struct Thing *t = get_door_for_position(x, y);
@@ -437,6 +556,7 @@ static void heart_ward(struct Castle *a, PlayerNumber p, const struct Dungeon *d
 
 void undead_turn(void)
 {
+    ward_remains_turn();
     ntargets = 0;
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
     {

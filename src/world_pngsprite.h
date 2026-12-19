@@ -19,6 +19,8 @@ extern "C" {
  *  pixels less than half covered left clear; the picture keeps its size (not cropped). False: no such picture. The
  *  sprite's data is kept for the game's run. */
 TbBool world_png_sprite(const char *fxrel, struct TbSprite *spr);
+/** A decoded RGBA picture converted to the same palette format. */
+TbBool world_rgba_sprite(const unsigned char *pixels, int w, int h, struct TbSprite *spr);
 /** Row-major animation. Partial coverage goes in a separate translucent sprite for each frame. */
 TbBool world_png_animation(const char *fxrel, int cols, int rows, struct TbSprite *solid, struct TbSprite *glow);
 

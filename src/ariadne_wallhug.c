@@ -37,6 +37,7 @@
 #include "creature_states.h"
 #include "config_creature.h"
 #include "game_legacy.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1652,7 +1653,10 @@ long get_next_position_and_angle_required_to_tunnel_creature_to(struct Thing *cr
     {
     case NavS_WallhugInProgress:
         dist_to_next = get_chessboard_distance(&creatng->mappos, &navi->pos_next);
-        if (dist_to_next >= navi->distance_to_next_pos) {
+        /* Endless: retry the collision check from here after a stalled push.
+         * A push already within reach should finish normally below. */
+        if (dist_to_next >= navi->distance_to_next_pos ||
+            (navi->push_counter >= 32 && dist_to_next > 16 && world_mode_active())) {
             navi->push_counter = 0;
         }
         if (navi->push_counter == 0)
@@ -1725,7 +1729,7 @@ long get_next_position_and_angle_required_to_tunnel_creature_to(struct Thing *cr
         if (navi->push_counter > 0)
         {
             navi->push_counter++;
-            if (navi->push_counter > 32) {
+            if (navi->push_counter > 32 && !world_mode_active()) {
                 ERRORLOG("I've been pushing for a very long time now...");
             }
             if (get_chessboard_distance(&creatng->mappos, &navi->pos_next) <= 16)

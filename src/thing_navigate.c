@@ -40,6 +40,8 @@
 #include "player_data.h"
 #include "local_camera.h"
 #include "world_pages.h"
+#include "world_alarm.h"
+#include "world_daynight.h"
 #include "world_misdeeds.h"
 #include "world_undead.h"
 #include "post_inc.h"
@@ -623,6 +625,12 @@ TbBool creature_move_to_using_teleport(struct Thing *thing, struct Coord3d *pos,
      && creature_instance_has_reset(thing, CrInst_TELEPORT)
      && (cctrl->instance_id == CrInst_NULL))
     {
+        /* Endless parties need their digger to walk the last leg too.
+           Once a route opens, the normal hero AI can target the Heart
+           directly. Automatic Teleport would strand the whole escort. */
+        if ((world_raid_hero(thing) || world_alarm_hero(thing)) &&
+            (thing->model == get_players_special_digger_model(thing->owner)))
+            return false;
         // Creature can only be teleported to a revealed location
         short destination_valid = true;
         if (!is_hero_thing(thing) && !is_neutral_thing(thing)) {

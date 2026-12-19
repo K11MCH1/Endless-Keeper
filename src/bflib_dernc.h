@@ -53,6 +53,8 @@ extern "C" {
 #define RNC_HEADER_LEN 18
 
 /******************************************************************************/
+void config_reads_begin(void);
+void config_reads_end(void);
 long LbFileLengthRnc(const char *fname);
 long LbFileLoadAt(const char *fname, void *buffer);
 long LbFileSaveAt(const char *fname, const void *buffer,unsigned long len);

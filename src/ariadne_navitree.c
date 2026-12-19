@@ -36,9 +36,9 @@
 extern "C" {
 #endif
 /******************************************************************************/
-unsigned char Tags[TREEITEMS_COUNT];
+uint16_t Tags[TREEITEMS_COUNT];
 long tree_dad[TREEITEMS_COUNT];
-unsigned char tag_current = 0;
+uint16_t tag_current = 0;
 long ix_delaunay = 0;
 long delaunay_stack[DELAUNAY_COUNT];
 long tree_val[TREEVALS_COUNT];
@@ -80,8 +80,8 @@ void navitree_reset(void)
 
 void tags_init(void)
 {
-    //Note that tag_current is a tag value, not tag index
-    if (tag_current >= 255)
+    /* Reuse all nonzero generations before clearing the 400k visits. */
+    if (tag_current == UINT16_MAX)
     {
         memset(Tags, 0, sizeof(Tags));
         tag_current = 0;
@@ -117,16 +117,6 @@ long update_border_tags(long tag_id, int32_t *border_pt, long border_len)
 long border_tags_to_current(int32_t *border_pt, long border_len)
 {
     return update_border_tags(tag_current, border_pt, border_len);
-}
-
-TbBool is_current_tag(long tag_id)
-{
-    return (tag_current == Tags[tag_id]);
-}
-
-void store_current_tag(long tag_id)
-{
-    Tags[tag_id] = tag_current;
 }
 
 TbBool navitree_add(long itm_pos, long itm_dat, long mvcost)

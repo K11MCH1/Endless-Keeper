@@ -22,6 +22,7 @@
 #include "pre_inc.h"
 #include "world_defectors.h"
 #include "world_stream.h"
+#include "world_torture.h"
 #include "world_caretaker.h"
 #include "world_daynight.h"
 #include "world_misdeeds.h"
@@ -157,7 +158,7 @@ TbBool world_defectors_leaving(struct Thing *creatng)
             continue;
         if (!thing_exists(find_players_dungeon_heart(q)))
             continue;
-        if (dungeon->num_active_creatrs >= dungeon->max_creatures_attracted)
+        if (!world_can_recruit(q))
             continue; /* at its creature limit */
         if (room_is_invalid(pick_random_room_of_role(q, RoRoF_CrPoolSpawn)))
             continue; /* no portal to come out of */

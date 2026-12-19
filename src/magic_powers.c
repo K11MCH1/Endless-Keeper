@@ -72,6 +72,7 @@
 #include "world_consecrate.h"
 #include "creature_cube.h"
 #include "world_undead.h"
+#include "world_vault.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -247,6 +248,8 @@ TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing,
 {
     SYNCDBG(18,"Starting for %s on %s index %d",power_code_name(pwkind),thing_model_name(thing),(int)thing->index);
     if (pwkind == PwrK_FLIGHT && bloody_pool_blocks_flight(thing)) return false;
+    if (pwkind==PwrK_SLAP && vault_object(thing,VoStatue))
+        return map_block_revealed(get_map_block_at(thing->mappos.x.stl.num,thing->mappos.y.stl.num),plyr_idx);
     // Picked up things are immune to spells
     if (thing_is_picked_up(thing)) {
         return false;
@@ -652,6 +655,21 @@ void update_power_sight_explored(struct PlayerInfo *player)
 
 }
 
+/* World-coordinate radius shared by the red Sight particles and the
+ * passage outline. Explored subtiles alone persist during closure. */
+int power_sight_radius(PlayerNumber owner, KeepPwrLevel level, int age)
+{
+    const int duration = get_power_model_stats(PwrK_SIGHT)->strength[level];
+    const int strength = min(duration, MAX_SOE_RADIUS * COORD_PER_STL / 4);
+    const int limit = strength / 4 * (100 + world_power_bonus(owner, WPB_SightRadius)) / 100;
+    int radius = min(limit, 4 * age);
+    if (age >= duration) {
+        int closing = 32 * (power_sight_close_instance_time[level] - (age - duration));
+        radius = min(radius, closing);
+    }
+    return 8 * max(0, radius);
+}
+
 TbBool power_sight_explored(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumber plyr_idx)
 {
     struct Dungeon *dungeon;
@@ -755,6 +773,9 @@ TbBool can_cast_power_at_xy(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoo
     }
     PlayerNumber slb_owner;
     slb_owner = slabmap_owner(slb);
+    /* A revealed cold brazier accepts a strike after the normal cooldown.
+     * On neutral ground this only ignites the fuel. */
+    if (pwkind==PwrK_LIGHTNING && slb->kind==SlbT_PATH && vault_cold_at(stl_x,stl_y)) return true;
     TbBool subtile_is_liquid_or_path = ( (subtile_is_liquid(stl_x, stl_y)) || (subtile_is_unclaimed_path(stl_x, stl_y)) );
     if ( ((mapblk->flags & SlbAtFlg_Blocking) != 0) && (!subtile_is_liquid_or_path) )
     {
@@ -1520,11 +1541,12 @@ static TbResult magic_use_power_lightning(PowerKind power_kind, PlayerNumber ply
         }
     }
     // And cast it
+    TbBool ignition_only=vault_bolt(stl_x,stl_y) && get_slabmap_for_subtile(stl_x,stl_y)->kind==SlbT_PATH;
     shtng = create_shot(&pos, ShM_GodLightning, plyr_idx);
     if (!thing_is_invalid(shtng))
     {
         shtng->mappos.z.val = get_thing_height_at(shtng, &shtng->mappos) + COORD_PER_STL/2;
-        shtng->shot.hit_type = THit_CrtrsOnly;
+        shtng->shot.hit_type = ignition_only ? THit_None : THit_CrtrsOnly;
         shtng->shot.shot_level = power_level;
     }
     powerst = get_power_model_stats(power_kind);
@@ -1548,7 +1570,7 @@ static TbResult magic_use_power_lightning(PowerKind power_kind, PlayerNumber ply
         obtng->lightning.power_level = power_level;
         obtng->rendering_flags |= TRF_Invisible;
     }
-    i = electricity_affecting_area(&pos, plyr_idx, range, max_damage);
+    i = ignition_only ? 0 : electricity_affecting_area(&pos, plyr_idx, range, max_damage);
     SYNCDBG(9,"Affected %ld targets within range %ld, damage %ld",i,range,max_damage);
     if (!thing_is_invalid(shtng))
     {

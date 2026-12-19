@@ -175,7 +175,7 @@ TbBool world_intimidate_kind(const struct Thing *thing)
 
 static TbBool win_runs_world(void)
 {
-    return world_mode_active() && !netstate_is_client();
+    return world_mode_active() && !netstate_is_client(); /* mp: server */
 }
 
 /** A creature that can still hold others, or be held. */

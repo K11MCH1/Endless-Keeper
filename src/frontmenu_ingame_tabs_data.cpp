@@ -27,6 +27,7 @@
 #include "bflib_vidraw.h"
 
 #include "gui_frontbtns.h"
+#include "world_classic_panel.h"
 #include "gui_draw.h"
 #include "frontend.h"
 #include "frontmenu_saves.h"
@@ -159,6 +160,10 @@ struct GuiButtonInit main_menu_buttons[] = {
   {              -1,    BID_DEFAULT, 0, 0,                 NULL,           NULL,  NULL,               0,   0,   0,   0,   0,  0,  0, NULL,                              0,   0,                        0,       {0},            0, NULL },
 };
 
+/* Placed below overflowing Classic lists. Off-screen until the layout runs. */
+#define CLASSIC_ARROW(sprite) {LbBtnT_HoldableBtn, BID_DEFAULT, 0, 0, world_classic_scroll_click, world_classic_scroll_click, NULL, 0, -4000, -4000, -4000, -4000, 22, 24, gui_area_new_normal_button, sprite, GUIStr_Empty, NULL, {0}, 0, world_classic_scroll_maintain }
+#define CLASSIC_ARROWS CLASSIC_ARROW(GPS_rpanel_rpanel_btn_up_act), CLASSIC_ARROW(GPS_rpanel_rpanel_btn_down_act)
+
 struct GuiButtonInit room_menu_buttons[] = {
   {LbBtnT_NormalBtn,  BID_ROOM_TD01, 0, 0, gui_choose_room,gui_go_to_next_room,gui_over_room_button,0, 2,238,  6, 242, 32, 36, gui_area_room_button, GPS_room_treasury_std_s, CpgStr_RoomDesc1+0,  0,       {2},               0, maintain_room },
   {LbBtnT_NormalBtn,  BID_ROOM_TD03, 0, 0, gui_choose_room,gui_go_to_next_room,gui_over_room_button,0,34,238, 38, 242, 32, 36, gui_area_room_button, GPS_room_lair_std_s, CpgStr_RoomDesc1+10, 0,      {14},               0, maintain_room },
@@ -178,6 +183,7 @@ struct GuiButtonInit room_menu_buttons[] = {
   {LbBtnT_NormalBtn,  BID_ROOM_TD16, 0, 0, gui_remove_area_for_rooms,NULL,NULL,                 0,  98, 352, 102, 356, 32, 36, gui_area_new_no_anim_button, GPS_rpanel_frame_portrt_sell, GUIStr_SellRoomDesc, 0,       {0},               0, NULL },
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, NULL,               NULL,        NULL,               0,   8, 210,   8, 194,126, 44, gui_area_big_room_button,          0, GUIStr_Empty,        0,       {0},               0, maintain_big_room },
   {LbBtnT_NormalBtn,  BID_ROOM_NXPG, 0, 1, gui_set_page,       NULL,        NULL,               0,  78, 188,  78, 188, 52, 20, gui_area_new_normal_button, GPS_rpanel_rpanel_btn_nxpage_act, GUIStr_Empty,&room_menu2,{GMnu_ROOM2},    0, maintain_room_next_page_button },
+  CLASSIC_ARROWS,
   {              -1,    BID_DEFAULT, 0, 0, NULL,               NULL,        NULL,               0,   0,   0,   0,   0,  0,  0, NULL,                              0,   0,                 0,       {0},               0, NULL },
 };
 
@@ -222,6 +228,7 @@ struct GuiButtonInit spell_menu_buttons[] = {
   {LbBtnT_NormalBtn, BID_POWER_TD12, 0, 0, gui_choose_spell,gui_go_to_next_spell,NULL,          0,  98, 352, 102, 356, 32, 36, gui_area_spell_button, GPS_keepower_dstwall_std_s, CpgStr_PowerDesc1+13, 0,      {16},               0, maintain_spell },
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, NULL,               NULL,        NULL,               0,   8, 210,   8, 194,126, 44, gui_area_big_spell_button,         0, GUIStr_Empty,         0,       {0},               0, maintain_big_spell },
   {LbBtnT_NormalBtn, BID_POWER_NXPG, 0, 1, gui_set_page,       NULL,        NULL,               0,  78, 188,  78, 188, 52, 20, gui_area_new_normal_button, GPS_rpanel_rpanel_btn_nxpage_act, GUIStr_Empty,&spell_menu2,{GMnu_SPELL2},    0, maintain_spell_next_page_button },
+  CLASSIC_ARROWS,
   {              -1,    BID_DEFAULT, 0, 0, NULL,               NULL,        NULL,               0,   0,   0,   0,   0,  0,  0, NULL,                              0,   0,                  0,       {0},               0, NULL },
 };
 
@@ -288,6 +295,7 @@ struct GuiButtonInit trap_menu_buttons[] = {
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, NULL,                      NULL, NULL, 0,   8, 210,   8, 194,126, 44, gui_area_big_trap_button,          0, GUIStr_Empty,                            0,       {0},               0, maintain_big_trap },
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, NULL,                      NULL, NULL, 0, 110, 215, 110, 216, 16, 20, gui_area_trap_build_info_button,   0, GUIStr_Empty,                            0,       {0},               0, maintain_buildable_info },
   {LbBtnT_NormalBtn, BID_MNFCT_NXPG, 0, 1, gui_set_page,                      NULL, NULL, 0,  78, 188,  78, 188, 52, 20, gui_area_new_normal_button, GPS_rpanel_rpanel_btn_nxpage_act, GUIStr_Empty,&trap_menu2, {GMnu_TRAP2},              0, maintain_trap_next_page_button },
+  CLASSIC_ARROWS,
   {              -1,    BID_DEFAULT, 0, 0, NULL,                      NULL, NULL, 0,   0,   0,   0,   0,  0,  0, NULL,                              0,   0,                                     0,       {0},               0, NULL },
 };
 
@@ -318,8 +326,8 @@ struct GuiButtonInit creature_menu_buttons[] = {
   {LbBtnT_NormalBtn,BID_CRTR_NXWNDR, 0, 0, pick_up_next_wanderer,gui_go_to_next_wanderer    ,NULL,  0,  26, 192,  26, 192, 36, 24, gui_area_new_normal_button, GPS_rpanel_tab_crtr_wandr_act, GUIStr_CreatureIdleDesc,       0,       {0},            0, NULL },
   {LbBtnT_NormalBtn,BID_CRTR_NXWRKR, 0, 0, pick_up_next_worker,gui_go_to_next_worker        ,NULL,  0,  62, 192,  62, 192, 36, 24, gui_area_new_normal_button, GPS_rpanel_tab_crtr_work_act, GUIStr_CreatureWorkingDesc,    0,       {0},            0, NULL },
   {LbBtnT_NormalBtn,BID_CRTR_NXFIGT, 0, 0, pick_up_next_fighter,gui_go_to_next_fighter      ,NULL,  0,  98, 192,  98, 192, 36, 24, gui_area_new_normal_button, GPS_rpanel_tab_crtr_fight_act, GUIStr_CreatureFightingDesc,   0,       {0},            0, NULL },
-  {LbBtnT_HoldableBtn,  BID_DEFAULT, 0, 0, gui_scroll_activity_up,gui_scroll_activity_up    ,NULL,  0,   4, 192,   4, 192, 22, 24, gui_area_new_normal_button, GPS_rpanel_rpanel_btn_up_act, GUIStr_Empty,                  0,       {0},            0, maintain_activity_up },
-  {LbBtnT_HoldableBtn,  BID_DEFAULT, 0, 0, gui_scroll_activity_down,gui_scroll_activity_down,NULL,  0,   4, 364,   4, 364, 22, 24, gui_area_new_normal_button, GPS_rpanel_rpanel_btn_down_act, GUIStr_Empty,                  0,       {0},            0, maintain_activity_down },
+  {LbBtnT_HoldableBtn,  BID_DEFAULT, 0, 0, gui_scroll_activity_up,gui_scroll_activity_up    ,NULL,  0,  47, 364,  47, 364, 22, 24, gui_area_new_normal_button, GPS_rpanel_rpanel_btn_up_act, GUIStr_Empty,                  0,       {0},            0, maintain_activity_up },
+  {LbBtnT_HoldableBtn,  BID_DEFAULT, 0, 0, gui_scroll_activity_down,gui_scroll_activity_down,NULL,  0,  69, 364,  69, 364, 22, 24, gui_area_new_normal_button, GPS_rpanel_rpanel_btn_down_act, GUIStr_Empty,                  0,       {0},            0, maintain_activity_down },
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, pick_up_next_creature,gui_go_to_next_creature,gui_over_creature_button,  0,   0, 196,   0, 218, 22, 22, gui_area_creatrmodel_button,            0, GUIStr_PickCreatrMostExpDesc,  0,       {0},            0, maintain_activity_pic },
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, pick_up_creature_doing_activity,gui_go_to_next_creature_activity,NULL,0,26,220,26,220,32,20,gui_area_anger_button, GPS_rpanel_tab_crtr_annoy_lv00, GUIStr_PickCreatrIdleDesc,     0,{.lptr = &activity_list[0+0]},0,maintain_activity_row },
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, pick_up_creature_doing_activity,gui_go_to_next_creature_activity,NULL,0,62,220,62,220,32,20,gui_area_anger_button, GPS_rpanel_tab_crtr_annoy_lv00, GUIStr_PickCreatrWorkingDesc,  0,{.lptr = &activity_list[0+1]},0,maintain_activity_row },
@@ -466,6 +474,7 @@ struct GuiButtonInit creature_menu_buttons[] = {
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, pick_up_creature_doing_activity,gui_go_to_next_creature_activity,NULL,35,26,1060,26,1060,32,20,gui_area_anger_button, GPS_rpanel_tab_crtr_annoy_lv00, GUIStr_PickCreatrIdleDesc,     0,{.lptr = &activity_list[140]},0,maintain_activity_row },
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, pick_up_creature_doing_activity,gui_go_to_next_creature_activity,NULL,35,62,1060,62,1060,32,20,gui_area_anger_button, GPS_rpanel_tab_crtr_annoy_lv00, GUIStr_PickCreatrWorkingDesc,  0,{.lptr = &activity_list[141]},0,maintain_activity_row },
   {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, pick_up_creature_doing_activity,gui_go_to_next_creature_activity,NULL,35,98,1060,98,1060,32,20,gui_area_anger_button, GPS_rpanel_tab_crtr_annoy_lv00, GUIStr_PickCreatrFightingDesc, 0,{.lptr = &activity_list[142]},0,maintain_activity_row },
+  {LbBtnT_NormalBtn,    BID_DEFAULT, 0, 0, gui_cycle_creature_pickup,NULL,NULL,0,4,192,4,192,22,24,gui_draw_creature_pickup, 0, GUIStr_Empty, 0, {0}, 0, NULL },
   {              -1,    BID_DEFAULT, 0, 0,                            NULL,                            NULL,NULL,0, 0,  0, 0,  0, 0, 0,                 NULL,                              0,                             0, 0,       {0},            0, NULL },
 };
 
@@ -586,8 +595,11 @@ struct GuiButtonInit query_menu_buttons[] = {
   {LbBtnT_NormalBtn,    BID_DUNGEON_INFO, 0, 0, NULL,            NULL, NULL, 0,  74, 1114,  74, 1114, 60, 24, gui_area_player_creature_info, GPS_plyrsym_symbol_player_red_std_a,   GUIStr_NumberOfCreaturesDesc,0,       {35},            0, maintain_player_info_button },
   {LbBtnT_NormalBtn,    BID_DUNGEON_INFO, 0, 0, NULL,            NULL, NULL, 0,   4, 1114,   4, 1114, 60, 24, gui_area_player_room_info,     GPS_plyrsym_symbol_room_red_std_a,     GUIStr_NumberOfRoomsDesc,    0,       {35},            0, maintain_player_info_button },
   {LbBtnT_NormalBtn,    BID_DEFAULT,      0, 0, gui_toggle_ally, NULL, NULL, 0,  62, 1114,  62, 1114, 14, 22, gui_area_ally,                 0,                                     GUIStr_AllyWithPlayer,       0,       {35},            0, maintain_ally },
+  CLASSIC_ARROWS,
   {              -1,    BID_DEFAULT,      0, 0, NULL,            NULL, NULL, 0,   0,   0,   0,   0,  0,  0, NULL,                          0,                                     0,                           0,       {0},            0, NULL },
-};    
+};
+#undef CLASSIC_ARROWS
+#undef CLASSIC_ARROW
 
 struct GuiButtonInit event_menu_buttons[] = {
   {              -1,    BID_DEFAULT, 0, 0, NULL,               NULL,        NULL,               0,   0,   0,   0,   0,  0,  0, NULL,                              0,   0,                         0,       {0},            0, NULL },

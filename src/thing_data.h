@@ -367,6 +367,7 @@ enum ThingAddFlags //named this way because they were part of the ThingAdd struc
     TAF_ROTATED_MASK = 0x070000,
     TAF_Perched = 0x02000000,
     TAF_WaterAmbush = 0x04000000,
+    TAF_Vault = 0x08000000, /* streamed special dungeon prop */
     TAF_ShObjective = 0x10000000,
     TAF_ShSealed = 0x20000000,
     TAF_ShCaptain = 0x40000000,

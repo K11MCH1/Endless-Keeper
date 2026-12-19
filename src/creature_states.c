@@ -3736,6 +3736,14 @@ short move_backwards_to_position(struct Thing *creatng)
     }
     if (move_result == -1)
     {
+        /* Combat can close the route between choosing a retreat and
+         * moving. Let the combat state choose a fresh step next turn. */
+        if (world_mode_active() && creatng->continue_state == CrSt_CreatureInCombat)
+        {
+            internal_set_thing_state(creatng, CrSt_CreatureInCombat);
+            creatng->continue_state = CrSt_Unused;
+            return 0;
+        }
         ERRORLOG("Bad place (%d,%d) to move %s backwards to.",
             (int)cctrl->moveto_pos.x.val,(int)cctrl->moveto_pos.y.val,thing_model_name(creatng));
         set_start_state(creatng);

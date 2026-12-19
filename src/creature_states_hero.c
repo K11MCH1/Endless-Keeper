@@ -53,6 +53,7 @@
 #include "world_outpost.h"
 #include "world_siegecamp.h"
 #include "world_undead.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1519,6 +1520,23 @@ short tunneller_doing_nothing(struct Thing *creatng)
     return 1;
 }
 
+/* The wall hugger can place the next waypoint a fixed distance ahead
+ * every turn. Count only consecutive stationary turns, never a walk or dig. */
+struct TunnelSample {
+    GameTurn turn;
+    MapCoord x, y;
+};
+
+static TbBool tunnel_still_blocked(struct TunnelSample *last, GameTurn now,
+    MapCoord x, MapCoord y, TbBool digging)
+{
+    const TbBool blocked = !digging && now - last->turn == 1 && last->x == x && last->y == y;
+    last->turn = now;
+    last->x = x;
+    last->y = y;
+    return blocked;
+}
+
 long creature_tunnel_to(struct Thing *creatng, struct Coord3d *pos, short speed)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
@@ -1596,7 +1614,12 @@ long creature_tunnel_to(struct Thing *creatng, struct Coord3d *pos, short speed)
         olddist[creatng->ccontrol_idx] = 0;
         identical[creatng->ccontrol_idx] = 0;
     }
-    if (olddist[creatng->ccontrol_idx] == dist)
+    const TbBool endless = world_mode_active();
+    static struct TunnelSample samples[CREATURES_COUNT];
+    const TbBool stalled = !endless || tunnel_still_blocked(&samples[creatng->ccontrol_idx],
+        get_gameturn(), creatng->mappos.x.val, creatng->mappos.y.val,
+        tnlret == 2 || cctrl->instance_id != CrInst_NULL);
+    if (stalled && olddist[creatng->ccontrol_idx] == dist)
     {
         identical[creatng->ccontrol_idx] += 1;
     }
@@ -1617,6 +1640,14 @@ long creature_tunnel_to(struct Thing *creatng, struct Coord3d *pos, short speed)
                 (int)creatng->index, (int)dist);
             return 0;
         }
+    }
+    /* Try the current objective again from this position before the
+     * existing last-resort sidestep. Keep counting if the reset fails. */
+    if (endless && identical[creatng->ccontrol_idx] == 60)
+    {
+        initialise_wallhugging_path_from_to(&cctrl->navi, &creatng->mappos, pos);
+        creature_set_speed(creatng, 0);
+        return 0;
     }
     if ( identical[creatng->ccontrol_idx] >= 150)
     {

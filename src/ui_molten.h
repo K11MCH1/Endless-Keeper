@@ -83,9 +83,11 @@ enum UmSlot {
     UmSl_SideGlass = 12, UmSl_Side = 13, UmSl_Gold = 14, UmSl_Events = 15, UmSl_Dial = 16, UmSl_Boss = 17,
     UmSl_BossBar = 18, UmSl_AllyBar = 19, /* (the ally aimed at in possession at a World Boss fight: 2026-11-30) */
     UmSl_Note = 20, /* (the "F" note at the top of the view in that possession) */
-    UmSl_GameMenu = 21, UmSl_GameMenuTip = 22, /* (the Game Menu and its tooltip, 2026-12-08: over every other window) */
-    UmSl_Debug = 23, UmSl_DebugTag = 24, /* (a debug build's debug menu and its button: over everything, UI_IMAGE_TOP) */
-    UmSl_Loading = 25 /* (the loading picture in true colour, 2026-12-09: world_curtain.c; over everything) */
+    UmSl_Vault = 21, /* projected Sight of Evil wires below the HUD */
+    UmSl_GameMenu = 22, UmSl_GameMenuTip = 23, /* (the Game Menu and its tooltip, 2026-12-08: over every other window) */
+    UmSl_Debug = 24, UmSl_DebugTag = 25, /* (a debug build's debug menu and its button: over everything, UI_IMAGE_TOP) */
+    UmSl_InfoShade = 26,
+    UmSl_Loading = 27 /* (the loading picture in true colour, 2026-12-09: world_curtain.c; over everything) */
 };
 
 /** A part of a window: where it is on its canvas (pixels, with room for its glow or shadow) and a hash of what it

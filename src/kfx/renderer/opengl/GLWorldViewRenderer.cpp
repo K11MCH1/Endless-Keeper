@@ -1301,6 +1301,7 @@ void GLWorldViewRenderer::ApplyBloom()
     glUniform1i(glGetUniformLocation(pc, "u_scene"), 0);
     glUniform1i(glGetUniformLocation(pc, "u_bloom"), 1);
     glUniform1f(glGetUniformLocation(pc, "u_strength"), bloom_strength(m_rt_bloom));
+    glUniform1f(glGetUniformLocation(pc, "u_dynamic_lighting"), (m_rt_light > 0) ? 1.0f : 0.0f);
     pass(pc, nullptr, copy->color_attachments[0], up[0]->color_attachments[0]);
     glUseProgram(0);
     glBindVertexArray(0);

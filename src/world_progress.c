@@ -4177,13 +4177,13 @@ TbBool world_record_kind_seen(PlayerNumber p, ThingModel model)
     if ((p < 0) || (p >= PLAYERS_MAX) || (model <= 0) || (model >= CREATURE_TYPES_MAX))
         return false;
     /* (a joined game: from struct Game, which it gets whatever its platform) */
-    const uint8_t *kinds = netstate_is_client() ? game.world_rec_kinds[p] : wrec_kinds[p];
+    const uint8_t *kinds = netstate_is_client() ? game.world_rec_kinds[p] : wrec_kinds[p]; /* mp: server */
     return (kinds[model / 8] & (1u << (model % 8))) != 0;
 }
 
 static void wrec_kinds_turn(void)
 {
-    if (world_mode_active() && !netstate_is_client())
+    if (world_mode_active() && !netstate_is_client()) /* mp: server */
         memcpy(game.world_rec_kinds, wrec_kinds, sizeof(game.world_rec_kinds)); /* (for the players' games) */
     if (!world_mode_active() || netstate_is_client() || ((game.play_gameturn % 64) != 21)) /* mp: server */
         return;

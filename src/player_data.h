@@ -370,6 +370,7 @@ extern struct LocalState {
     uint32_t time_delta;
     TbBool show_gui;
     TbBool show_panel;
+    unsigned char creature_pickup_order; /**< CreaturePickupOrder, local to this level. */
     TbBool rewinding;
     char mp_message_text[PLAYER_MP_MESSAGE_LEN];
     char mp_message_text_last[PLAYER_MP_MESSAGE_LEN];

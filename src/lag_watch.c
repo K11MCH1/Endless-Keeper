@@ -93,17 +93,20 @@ static long long lw_proc_kb(const char *fname, const char *key)
 
 /** The memory now, in kB (-1: not readable here). */
 struct LwMem {
-    long long game_kb, free_kb, total_kb, swap_kb, commit_kb, limit_kb, space_kb, space_total_kb;
+    long long game_kb, private_kb, free_kb, total_kb, swap_kb, commit_kb, limit_kb, space_kb, space_total_kb;
 };
 
 static void lw_read(struct LwMem *m)
 {
-    m->game_kb = m->free_kb = m->total_kb = m->swap_kb = m->commit_kb = m->limit_kb = m->space_kb = m->space_total_kb = -1;
+    m->game_kb = m->private_kb = m->free_kb = m->total_kb = m->swap_kb = m->commit_kb = m->limit_kb = m->space_kb = m->space_total_kb = -1;
 #if defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS pmc;
+    PROCESS_MEMORY_COUNTERS_EX pmc;
     memset(&pmc, 0, sizeof(pmc));
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+    if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc)))
+    {
         m->game_kb = (long long)(pmc.WorkingSetSize / 1024);
+        m->private_kb = (long long)(pmc.PrivateUsage / 1024);
+    }
     MEMORYSTATUSEX ms;
     memset(&ms, 0, sizeof(ms));
     ms.dwLength = sizeof(ms);
@@ -125,6 +128,7 @@ static void lw_read(struct LwMem *m)
     }
 #else
     m->game_kb = lw_proc_kb("/proc/self/status", "VmRSS");
+    m->private_kb = lw_proc_kb("/proc/self/status", "VmData");
     m->free_kb = lw_proc_kb("/proc/meminfo", "MemAvailable");
     m->total_kb = lw_proc_kb("/proc/meminfo", "MemTotal");
     const long long swap_total = lw_proc_kb("/proc/meminfo", "SwapTotal");
@@ -134,6 +138,16 @@ static void lw_read(struct LwMem *m)
 #endif
 }
 
+void lag_watch_memory_stats(long long *resident, long long *allocated, long long *total, long long *available)
+{
+    struct LwMem m;
+    lw_read(&m);
+    *resident = m.game_kb;
+    *allocated = m.private_kb;
+    *total = m.total_kb;
+    *available = m.free_kb;
+}
+
 void lag_watch_memory_mark(const char *where)
 {
     static int on = -1;
@@ -141,22 +155,11 @@ void lag_watch_memory_mark(const char *where)
         on = (getenv("KFX_MEM_MARKS") != NULL) ? 1 : 0;
     if (!on)
         return;
-    long long ws_kb = -1, priv_kb = -1;
-#if defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS_EX pmc;
-    memset(&pmc, 0, sizeof(pmc));
-    if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc)))
-    {
-        ws_kb = (long long)(pmc.WorkingSetSize / 1024);
-        priv_kb = (long long)(pmc.PrivateUsage / 1024);
-    }
-#else
-    ws_kb = lw_proc_kb("/proc/self/status", "VmRSS");
-    priv_kb = lw_proc_kb("/proc/self/status", "VmData");
-#endif
+    struct LwMem m;
+    lw_read(&m);
     char stream[400];
     netstate_memory_text(stream, sizeof(stream));
-    SYNCLOG("Memory (%s): working set %lld MB, private %lld MB; %s", where, ws_kb / 1024, priv_kb / 1024, stream);
+    SYNCLOG("Memory (%s): working set %lld MB, private %lld MB; %s", where, m.game_kb / 1024, m.private_kb / 1024, stream);
 }
 
 void lag_watch_memory_text(char *out, size_t len)

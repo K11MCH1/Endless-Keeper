@@ -8,8 +8,7 @@
  *     is placed too high and not at the bottom like it should be."): the panel art already reaches the screen's foot
  *     (draw_panel_art_to_bottom); its buttons now use that room. The event buttons hang from the screen's foot, the
  *     Creatures tab's and the Information tab's rows go on down it (their arrows and buttons under the last row), and
- *     the Rooms, Research and Workshop tabs show their second page's kinds after the first's while all of them fit (else
- *     their page button, as the game had it).
+ *     the Rooms, Research and Workshop tabs show their second page's kinds after the first's as a single scrollable grid.
  */
 /******************************************************************************/
 #ifndef WORLD_CLASSIC_PANEL_H
@@ -29,6 +28,12 @@ void world_classic_panel_place(void);
 /** The pointer on the panel art under the panel's menu (the art runs to the screen's foot; the world view goes on under
  *  it): the GUI's, so a click there tags nothing behind it. */
 TbBool world_classic_panel_mouse_over(void);
+struct GuiButton;
+void world_classic_scroll_click(struct GuiButton *gbtn);
+void world_classic_scroll_maintain(struct GuiButton *gbtn);
+/** Android swipes on the active grid, Keeper list or Creatures list. Positive rows move down the list. */
+TbBool world_classic_panel_list_at(long x, long y);
+void world_classic_panel_list_scroll(int rows);
 /** The panel's units per pixel (x16), as the game made its menu; 16 when it is not up. */
 int world_classic_panel_upp(void);
 

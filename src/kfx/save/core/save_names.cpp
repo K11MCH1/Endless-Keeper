@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "kfx/save/core/save_bytes.h"
@@ -226,28 +227,52 @@ static enum SaveResult check_index(const ParsedNames &parsed_names, const struct
     return SVR_Ok;
 }
 
-static enum SaveResult check_struct(const struct SaveStructDesc *desc, const uint8_t *base,
+/* Only these fields can refer to a config name. Follow the compiled schema
+   in its original order, including every element of arrays with named children.
+   Dynamic domains still depend on each individual thing or dungeon. */
+struct NameField {
+    const SaveFieldDesc *field;
+    uint32_t count;
+    std::vector<NameField> children;
+};
+
+static std::vector<NameField> name_fields(const SaveStructDesc *desc)
+{
+    std::vector<NameField> fields;
+    for (uint32_t i = 0; i < desc->field_count; ++i)
+    {
+        const SaveFieldDesc *field = &desc->fields[i];
+        if (!save_field_included(field, SVM_Save) || field->stored_type == SV_UNION)
+            continue;
+        if (field->stored_type == SV_STRUCT)
+        {
+            auto children = name_fields(field->sub);
+            if (!children.empty())
+                fields.push_back({field, save_field_count(field), std::move(children)});
+        }
+        else if (field->name_domain != SND_None)
+            fields.push_back({field, save_field_count(field), {}});
+    }
+    return fields;
+}
+
+static enum SaveResult check_struct(const std::vector<NameField> &fields, const uint8_t *base,
     const ParsedNames &parsed_names, const struct Game *game_state, struct SaveError *err)
 {
-    for (uint32_t field_index = 0; field_index < desc->field_count; field_index++)
+    for (const NameField &entry : fields)
     {
-        const struct SaveFieldDesc *field = &desc->fields[field_index];
-        if (!save_field_included(field, SVM_Save))
-            continue;
-        const uint32_t count = save_field_count(field);
-        const uint32_t elem = field->mem_size / count;
-        for (uint32_t index = 0; index < count; index++)
+        const SaveFieldDesc *field = entry.field;
+        const uint32_t elem = field->mem_size / entry.count;
+        for (uint32_t index = 0; index < entry.count; index++)
         {
             const uint8_t *bytes = base + field->offset + (static_cast<size_t>(index) * elem);
             if (field->stored_type == SV_STRUCT)
             {
-                const enum SaveResult result = check_struct(field->sub, bytes, parsed_names, game_state, err);
+                const enum SaveResult result = check_struct(entry.children, bytes, parsed_names, game_state, err);
                 if (result != SVR_Ok)
                     return result;
                 continue;
             }
-            if ((field->stored_type == SV_UNION) || (field->name_domain == SND_None))
-                continue;
             uint16_t domain = field->name_domain;
             if (domain == SND_ByThingClass)
                 domain = resolve_thing_model_domain(base[offsetof(struct Thing, class_id)]);
@@ -274,5 +299,6 @@ enum SaveResult save_names_check(const uint8_t *nams_data, uint32_t nams_len,
     const enum SaveResult result = parse_nams(nams_data, nams_len, parsed_names, err);
     if (result != SVR_Ok)
         return result;
-    return check_struct(&save_desc_Game, reinterpret_cast<const uint8_t *>(game_state), parsed_names, game_state, err);
+    static const auto fields = name_fields(&save_desc_Game);
+    return check_struct(fields, reinterpret_cast<const uint8_t *>(game_state), parsed_names, game_state, err);
 }

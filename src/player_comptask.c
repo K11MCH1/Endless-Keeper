@@ -440,13 +440,22 @@ TbResult game_action(PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel
     return Lb_OK;
 }
 
+/* Several successful actions can belong to one computer check (for
+ * example placing an area of room tiles). The unsigned budget is the
+ * number of checks still allowed this turn, not a count of tiles. */
+static void computer_spend_action(struct Computer2 *comp)
+{
+    if (comp->tasks_did || !world_mode_active())
+        --comp->tasks_did;
+}
+
 TbResult try_game_action(struct Computer2 *comp, PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel power_level,
     MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned short param1, unsigned short param2)
 {
     TbResult result;
     result = game_action(plyr_idx, gaction, power_level, stl_x, stl_y, param1, param2);
     if (result > Lb_OK) {
-        comp->tasks_did--;
+        computer_spend_action(comp);
     }
     SYNCDBG(19,"Returning %d",(int)result);
     return result;
@@ -849,7 +858,7 @@ short computer_dump_held_things_on_map(struct Computer2 *comp, struct Thing *dro
         drop_held_thing_on_ground(comp->dungeon, droptng, &locpos);
     }
     comp->held_thing_idx = 0;
-    comp->tasks_did--;
+    computer_spend_action(comp);
     return 1;
 }
 
@@ -874,7 +883,7 @@ long computer_place_thing_in_power_hand(struct Computer2 *comp, struct Thing *th
     }
     computer_pick_thing_by_hand(comp, thing);
     comp->held_thing_idx = thing->index;
-    comp->tasks_did--;
+    computer_spend_action(comp);
     return 1;
 }
 
@@ -3072,7 +3081,7 @@ long task_move_creature_to_room(struct Computer2 *comp, struct ComputerTask *cta
     dungeon = comp->dungeon;
     room = room_get(ctask->move_to_room.room_idx1);
     thing = thing_get(comp->held_thing_idx);
-    if (thing_exists(thing)) // We have no unit in hand
+    if (thing_exists(thing))
     {
         // 2nd phase - we have specific creature and specific room index, and creature is picked up already
         SYNCDBG(9,"Starting player %d drop",(int)dungeon->owner);
@@ -3091,15 +3100,24 @@ long task_move_creature_to_room(struct Computer2 *comp, struct ComputerTask *cta
                 if (!creature_job_player_check_func_list[jobcfg->func_plyr_check_idx](thing, dungeon->owner, jobpref))
                 {
                     SYNCDBG(13, "Cannot assign %s for %s index %d owner %d; check callback failed", creature_job_code_name(jobpref), thing_model_name(thing), (int)thing->index, (int)thing->owner);
+                    /* The job changed after pickup. No room position was
+                     * calculated on this path. Return near the heart. */
+                    pos = dungeon->essential_pos;
                     if (computer_dump_held_things_on_map(comp, thing, &pos, CrSt_Unused) > 0)
                     {
                         return CTaskRet_Unk2;
                     }
-                } else
-                if (get_drop_position_for_creature_job_in_room(&pos, room, jobpref, thing))
+                }
+                else
                 {
-                    if (computer_dump_held_things_on_map(comp, thing, &pos, CrSt_Unused) > 0) {
-                        return CTaskRet_Unk2;
+                    /* A random position can land on a post or a blocked
+                     * tile. Retry once using the same job's area rules. */
+                    const int attempts = world_mode_active() ? 2 : 1;
+                    for (int attempt = 0; attempt < attempts; ++attempt)
+                    {
+                        if (get_drop_position_for_creature_job_in_room(&pos, room, jobpref, thing) &&
+                            computer_dump_held_things_on_map(comp, thing, &pos, CrSt_Unused) > 0)
+                            return CTaskRet_Unk2;
                     }
                 }
                 ERRORLOG("Could not find valid position in %s %s for %s to be dropped", player_code_name(dungeon->owner), room_code_name(room->kind), thing_model_name(thing));
@@ -3144,6 +3162,21 @@ long task_move_creature_to_room(struct Computer2 *comp, struct ComputerTask *cta
       return CTaskRet_Unk0;
 }
 
+/* Use the same safe ground and keeper room restrictions as the drop
+ * before interrupting a creature's job. Check again on the drop turn. */
+static TbBool computer_pick_up_for_move(struct Computer2 *comp, struct Thing *thing,
+    struct Coord3d *target, CrtrStateId target_state)
+{
+    if (world_mode_active() && thing_is_creature(thing) && target_state != CrSt_CreatureSacrifice)
+    {
+        if (!computer_find_safe_non_solid_block(comp, target))
+            return false;
+        if (thing->owner == comp->dungeon->owner)
+            world_keeper_ai_drop_spot(comp->dungeon->owner, target);
+    }
+    return computer_place_thing_in_power_hand(comp, thing, target);
+}
+
 long task_move_creature_to_pos(struct Computer2 *comp, struct ComputerTask *ctask)
 {
     struct Dungeon *dungeon;
@@ -3177,7 +3210,7 @@ long task_move_creature_to_pos(struct Computer2 *comp, struct ComputerTask *ctas
     thing = thing_get(ctask->move_to_pos.target_thing_idx);
     if (can_thing_be_picked_up_by_player(thing, dungeon->owner))
     {
-        if (computer_place_thing_in_power_hand(comp, thing, &ctask->move_to_pos.target_pos)) {
+        if (computer_pick_up_for_move(comp, thing, &ctask->move_to_pos.target_pos, ctask->move_to_pos.target_state)) {
             SYNCDBG(9,"Player %d picked %s index %d to move to (%d,%d)",(int)comp->dungeon->owner,thing_model_name(thing),(int)thing->index,
                 (int)ctask->move_to_pos.target_pos.x.stl.num, (int)ctask->move_to_pos.target_pos.y.stl.num);
             return CTaskRet_Unk2;
@@ -3305,7 +3338,7 @@ long task_move_creatures_to_defend(struct Computer2 *comp, struct ComputerTask *
     thing = find_creature_for_defend_pickup(comp);
     if (!thing_is_invalid(thing))
     {
-        if (!computer_place_thing_in_power_hand(comp, thing, &ctask->move_to_defend.target_pos) )
+        if (!computer_pick_up_for_move(comp, thing, &ctask->move_to_defend.target_pos, ctask->move_to_defend.target_state))
         {
             remove_task(comp, ctask);
             return CTaskRet_Unk0;
@@ -3480,6 +3513,15 @@ long task_dig_to_neutral(struct Computer2 *comp, struct ComputerTask *ctask)
     }
 }
 
+/* A queued spell may outlive its creature. A corpse can still occupy
+ * the slot and a newly allocated occupant can have a valid control. */
+static TbBool computer_spell_target_expired(const struct ComputerTask *ctask, const struct Thing *target)
+{
+    return !thing_exists(target) || !thing_is_creature(target) ||
+        target->creation_turn > ctask->created_turn ||
+        !creature_control_exists(creature_control_get_from_thing(target));
+}
+
 long task_magic_speed_up(struct Computer2 *comp, struct ComputerTask *ctask)
 {
     struct Dungeon *dungeon;
@@ -3488,7 +3530,8 @@ long task_magic_speed_up(struct Computer2 *comp, struct ComputerTask *ctask)
     SYNCDBG(9,"Starting");
     dungeon = comp->dungeon;
     creatng = thing_get(ctask->attack_magic.target_thing_idx);
-    if (!thing_exists(creatng))
+    if (world_mode_active() ? (computer_spell_target_expired(ctask, creatng) || creatng->owner != dungeon->owner)
+                            : !thing_exists(creatng))
     {
         remove_task(comp, ctask);
         return CTaskRet_Unk4;
@@ -3612,6 +3655,11 @@ long task_attack_magic(struct Computer2 *comp, struct ComputerTask *ctask)
     SYNCDBG(9,"Starting");
     dungeon = comp->dungeon;
     thing = thing_get(ctask->attack_magic.target_thing_idx);
+    if (world_mode_active() && (computer_spell_target_expired(ctask, thing) || thing->owner == dungeon->owner))
+    {
+        remove_task(comp, ctask);
+        return CTaskRet_Unk1;
+    }
     if (!thing_exists(thing)) {
         return CTaskRet_Unk1;
     }

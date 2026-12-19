@@ -51,6 +51,7 @@
 #include "creature_states_lair.h"
 #include "creature_states_pray.h"
 #include "world_stream.h"
+#include "world_torture.h"
 #include "thing_creature.h"
 #include "post_inc.h"
 
@@ -375,7 +376,7 @@ TbBool attempt_anger_job_join_enemy(struct Thing *creatng)
         if ((n == game.neutral_player_num) || (n == creatng->owner))
             continue;
         struct PlayerInfo* player = get_player(n);
-        if (!is_active_keeper(player))
+        if (!is_active_keeper(player) || !world_can_recruit(n))
             continue;
         struct Thing* heartng = get_player_soul_container(n);
         if (thing_exists(heartng) && (heartng->active_state != 3))
@@ -635,7 +636,6 @@ TbBool get_drop_position_for_creature_job_in_room(struct Coord3d *pos, const str
     case JoKF_AssignOnAreaCenter:
         SYNCDBG(9,"Job %s requires dropping at %s center",creature_job_code_name(jobpref),room_code_name(room->kind));
         result = find_random_position_at_area_of_room(pos, room, RoArC_CENTER, thing);
-        result = true;
         break;
     case (JoKF_AssignOnAreaBorder|JoKF_AssignOnAreaCenter):
         SYNCDBG(9,"Job %s has no %s area preference",creature_job_code_name(jobpref),room_code_name(room->kind));

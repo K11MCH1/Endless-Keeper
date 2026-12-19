@@ -59,6 +59,8 @@ protected:
     void draw_shadows_gpu() override;
 
 private:
+    void apply_depth_with_tiles(int vp_x, int vp_y_gl, int screen_w, int screen_h,
+                                const std::vector<WorldVertex>& tile_verts, VkRingSlice tiles);
     VkResourceMapper* vk() const { return static_cast<VkResourceMapper*>(m_resource_mapper); }
     struct Impl;
     Impl* m_vk = nullptr;

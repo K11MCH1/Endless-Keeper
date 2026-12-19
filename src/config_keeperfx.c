@@ -85,6 +85,9 @@ TbBool simple_far_view = false; /* SIMPLE_FAR_VIEW */
 unsigned char viewport_mode = VpMode_Original;
 unsigned char window_style = WinStyle_Modern;
 unsigned short ui_scale_percent = 100;
+TbBool show_slap_button = true;
+TbBool show_go_to_heart_button = true;
+TbBool show_possess_champion_button = true;
 unsigned char anti_aliasing_on = 0;
 unsigned short supersampling_percent = 100;
 unsigned char bloom_level = 0;
@@ -274,6 +277,9 @@ const struct NamedCommand conf_commands[] = {
   {"FULL_MAP_MAX_ZOOM"             , 142},
   {"SIMPLE_FAR_VIEW"               , 143},
   {"RENDER_THREADS"                , 144},
+  {"SHOW_SLAP_BUTTON"              , 145},
+  {"SHOW_GO_TO_HEART_BUTTON"       , 146},
+  {"SHOW_POSSESS_CHAMPION_BUTTON"  , 147},
   {"SHARPEN"                       , 80},
   {"SPRITE_UPSCALING"              , 81},
   {"CREATURE_MODELS"               , 82},
@@ -1561,6 +1567,19 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
               break;
           }
           world_virtue_notice_event = (i == 2);
+          break;
+      case 145: // SHOW_SLAP_BUTTON
+      case 146: // SHOW_GO_TO_HEART_BUTTON
+      case 147: // SHOW_POSSESS_CHAMPION_BUTTON
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+          else if (cmd_num == 145)
+              show_slap_button = (i == 1);
+          else if (cmd_num == 146)
+              show_go_to_heart_button = (i == 1);
+          else
+              show_possess_champion_button = (i == 1);
           break;
       case 143: // SIMPLE_FAR_VIEW: ON or OFF (zoomed out past 100, what lies beyond the old farthest view is drawn a
                 // slab to a cell: much less to draw; engine_render.c, 2026-12-11)

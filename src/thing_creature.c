@@ -119,6 +119,7 @@
 #include "world_progress.h"
 #include "world_daynight.h"
 #include "world_stream.h"
+#include "world_torture.h"
 #include "world_outpost.h"
 #include "world_misdeeds.h"
 #include "world_champion.h"
@@ -133,6 +134,7 @@
 #include "world_boss_roles.h"
 #include "world_keepsake.h"
 #include "world_undead.h"
+#include "world_vault.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -4064,6 +4066,7 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
         shotng = create_thing(&pos2, TCls_Shot, shot_model, firing->owner, -1);
         if (thing_is_invalid(shotng))
           return;
+        vault_fire(firing,shot_model,&pos1,&pos2);
         draw_lightning(&pos1, &pos2, shotst->effect_spacing, shotst->effect_id);
         shotng->health = shotst->health;
         shotng->shot.damage = damage;
@@ -4076,6 +4079,7 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
         if (thing_is_invalid(shotng))
           return;
 
+        vault_fire(firing,shot_model,&pos1,&pos2);
         draw_flame_breath(&pos1, &pos2, shotst->effect_spacing, shotst->effect_amount,shotst->effect_id, shotng->index);
         shotng->health = shotst->health;
         shotng->shot.damage = damage;
@@ -7131,6 +7135,9 @@ int claim_neutral_creatures_in_sight(struct Thing *creatng, int can_see_slabs)
                     || (get_room_creature_works_in(thing)->owner == creatng->owner && !creature_is_kept_in_custody(creatng))
                     || !(creature_is_kept_in_custody(thing) || creature_is_kept_in_custody(creatng)))
                 {
+                    if (world_mode_active() && !creature_kind_is_for_dungeon_diggers_list(creatng->owner, thing->model) &&
+                        !world_can_recruit(creatng->owner))
+                        return n;
                     change_creature_owner(thing, creatng->owner);
                     mark_creature_joined_dungeon(thing);
                     output_player_message(thing->owner, SMsg_CreaturesJoinedYou, MESSAGE_DURATION_CRTR_JOINED);
@@ -7163,6 +7170,9 @@ TbBool change_creature_owner_if_near_dungeon_heart(struct Thing *creatng)
             struct Thing* heartng = get_player_soul_container(plyr_idx);
             if (thing_exists(heartng) && (get_chessboard_distance(&creatng->mappos, &heartng->mappos) < subtile_coord(6,0)))
             {
+                if (world_mode_active() && !creature_kind_is_for_dungeon_diggers_list(plyr_idx, creatng->model) &&
+                    !world_can_recruit(plyr_idx))
+                    continue;
                 change_creature_owner(creatng, plyr_idx);
                 mark_creature_joined_dungeon(creatng);
                 return true;

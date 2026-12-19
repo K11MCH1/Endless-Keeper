@@ -7,6 +7,7 @@
 #include <chrono>
 #include <string>
 #include "game_saves.h"
+#include "kernel_memtracker.h"
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -52,6 +53,9 @@
 #include "world_pages.h"
 #include "user_prefs.h"
 #include "light_data.h"
+#include "net_state.h"
+#include "player_utils.h"
+#include "thing_objects.h"
 #include "map_ceiling.h"
 #include "map_columns.h"
 #include "map_data.h"
@@ -134,6 +138,7 @@ struct CopyBlocks {
     uint8_t *dst;
     const uint8_t *src;
     size_t len;
+    bool zeroed = false;
 };
 
 void copy_blocks_job(uint32_t start, uint32_t end, uint32_t, void *args)
@@ -141,13 +146,27 @@ void copy_blocks_job(uint32_t start, uint32_t end, uint32_t, void *args)
     const CopyBlocks *blocks = static_cast<const CopyBlocks *>(args);
     const size_t from = static_cast<size_t>(start) * COPY_BLOCK;
     const size_t to = std::min(static_cast<size_t>(end) * COPY_BLOCK, blocks->len);
-    if (from < to)
+    if (from >= to)
+        return;
+    if (!blocks->zeroed)
+    {
         memcpy(blocks->dst + from, blocks->src + from, to - from);
+        return;
+    }
+    /* A new snapshot starts as demand-zero memory. Leave empty pages
+     * untouched. Loading into the live game still copies zeros too. */
+    static const uint8_t zero[4096] = {};
+    for (size_t at = from; at < to; at += sizeof(zero))
+    {
+        const size_t n = std::min(sizeof(zero), to - at);
+        if (memcmp(blocks->src + at, zero, n) != 0)
+            memcpy(blocks->dst + at, blocks->src + at, n);
+    }
 }
 
 void background_save_free(BackgroundSave &save)
 {
-    free(save.game_copy);
+    kernel_zero_pages_free(save.game_copy, sizeof(Game));
     free(save.ilvl_copy);
     free(save.lua_data);
     free(save.world_data);
@@ -178,6 +197,8 @@ int background_save_thread(void *)
         snprintf(save.error, sizeof(save.error), "can't build the save: out of memory");
         ok = false;
     }
+    /* The container owns its bytes now, even if writing or polling stalls. */
+    background_save_free(save);
     const int64_t t1 = get_time_tick_ns();
     if (ok && (save.filesystem->WriteAll(save.fname.c_str(), out.data, out.len) != FsStatus::Ok))
     {
@@ -210,7 +231,7 @@ bool SaveManager::SaveInBackground(int slot)
     light_export_system_state(&game.lightst);
     size_t lua_len = 0;
     save.lua_data = lua_get_serialised_data(&lua_len);
-    save.game_copy = static_cast<Game *>(malloc(sizeof(Game)));
+    save.game_copy = static_cast<Game *>(kernel_zero_pages_alloc(sizeof(Game)));
     save.ilvl_copy = static_cast<IntralevelData *>(malloc(sizeof(IntralevelData)));
     if ((save.lua_data == nullptr) || (lua_len > INT32_MAX) || (save.game_copy == nullptr) || (save.ilvl_copy == nullptr))
     {
@@ -219,8 +240,18 @@ bool SaveManager::SaveInBackground(int slot)
     }
     const int64_t t1 = get_time_tick_ns();
     /* (the game is 138 MB: copied in blocks on the job threads, a third of the time one thread takes) */
-    CopyBlocks blocks = { reinterpret_cast<uint8_t *>(save.game_copy), reinterpret_cast<const uint8_t *>(&game), sizeof(Game) };
+    CopyBlocks blocks = { reinterpret_cast<uint8_t *>(save.game_copy), reinterpret_cast<const uint8_t *>(&game), sizeof(Game), true };
     kfx_parallel_for(static_cast<uint32_t>((sizeof(Game) + COPY_BLOCK - 1) / COPY_BLOCK), 1, copy_blocks_job, &blocks);
+    if (getenv("KFX_SAVE_ENCCHECK"))
+    {
+        if (memcmp(save.game_copy, &game, sizeof(Game)) != 0)
+        {
+            SAVEERR("snapshot check: DIFFERENT");
+            background_save_free(save);
+            return false;
+        }
+        SAVELOG("snapshot check: identical");
+    }
     memcpy(save.ilvl_copy, &intralvl, sizeof(IntralevelData));
     const int64_t t2 = get_time_tick_ns();
     save.has_world = world_mode_active();
@@ -419,7 +450,10 @@ static enum SaveCheckResult read_game_kfxs(const char *fname, struct LoadedSave 
         loaded_save->Release();
         return SvChk_Missing;
     }
-    enum SaveResult result = savegame::Read(Fs(), fname, &loaded_save->centry, loaded_save->game.get(), loaded_save->ilvl.get(), &loaded_save->read_result, &err);
+    /* Only the main-thread load can use the shared job pool. */
+    const char *parallel = getenv("KFX_PARALLEL_LOAD");
+    enum SaveResult result = savegame::Read(Fs(), fname, &loaded_save->centry, loaded_save->game.get(),
+        loaded_save->ilvl.get(), &loaded_save->read_result, &err, parallel && atoi(parallel));
     if (result != SVR_Ok)
     {
         SAVEWARN("can't read \"%s\": %s", fname, err.message);
@@ -480,7 +514,13 @@ static TbBool apply_game_kfxs(const char *fname, struct LoadedSave *loaded_save,
     load_steps.Mark("config baseline");
     // The save replaces the game; the config just loaded and the process's own fields (timing, seeds, ...) stay.
     save_copy_runtime(&save_desc_Game, loaded_save->game.get(), &game);
-    memcpy(&game, loaded_save->game.get(), sizeof(game));
+    const char *parallel = getenv("KFX_PARALLEL_LOAD");
+    if (parallel && atoi(parallel))
+    {
+        CopyBlocks blocks = { reinterpret_cast<uint8_t *>(&game), reinterpret_cast<const uint8_t *>(loaded_save->game.get()), sizeof(Game) };
+        kfx_parallel_for(static_cast<uint32_t>((sizeof(Game) + COPY_BLOCK - 1) / COPY_BLOCK), 1, copy_blocks_job, &blocks);
+    } else
+        memcpy(&game, loaded_save->game.get(), sizeof(game));
     memcpy(&intralvl, loaded_save->ilvl.get(), sizeof(intralvl));
     // Apply the save's config changes on top of the fresh config.
     if (save_config_overlay_apply(read_result->conf_data, read_result->conf_len, &game.conf, &err) != SVR_Ok)
@@ -639,6 +679,16 @@ enum SaveLoadOutcome SaveManager::Load(int slot_num, enum SaveCheckResult *why)
     load_steps.Mark("tile lists");
     light_import_system_state(&game.lightst);
     light_rebuild_after_load();
+    // Existing shadow slots must be marked in use before we allocate missing lights.
+    if (world_mode_active() && !netstate_is_client())
+    {
+        for (NetUserId u = 0; u < MAX_NET_USERS; ++u)
+            if (game.user_states[u].player_id != PLAYER_NONE && !game.user_states[u].cursor_light_idx)
+                init_user_cursor_light(u);
+        const int restored = restore_missing_object_lights();
+        if (restored > 0)
+            SYNCLOG("World: restored %d missing object lights on load (%d lights in use)", restored, light_count_lights());
+    }
     load_steps.Mark("lights");
     // Victory state
     if (player->victory_state != VicS_Undecided)

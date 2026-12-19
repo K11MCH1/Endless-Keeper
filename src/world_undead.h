@@ -46,6 +46,11 @@ TbBool undead_eye(const struct Thing *t);
 TbBool undead_sealed(const struct Thing *t);
 struct Thing *undead_target(struct Thing *c);
 void undead_hit(struct Thing *t);
+int ward_remains_age(int64_t x, int64_t y); /* turns since destruction, -1 if absent */
+size_t ward_remains_size(void);
+void ward_remains_save(uint8_t *buf);
+TbBool ward_remains_load(const uint8_t *buf, size_t len);
+void ward_remains_reset(void);
 size_t undead_save_size(void);
 void undead_save(uint8_t *buf);
 TbBool undead_load(const uint8_t *buf, size_t len);

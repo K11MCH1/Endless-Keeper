@@ -121,6 +121,11 @@ MapSlabCoord wp_cell_slab_y(int32_t cell);
 TbBool wp_island_bounds(MapSlabCoord slb_x, MapSlabCoord slb_y, MapSlabCoord *x1, MapSlabCoord *y1, MapSlabCoord *x2,
     MapSlabCoord *y2);
 
+/** Can a route between these subtiles stay on one island of loaded chunks?
+ *  Allows diagonals and leaves terrain checks to the caller. Returns true
+ *  on a flat map or when the flood queue is unavailable. */
+TbBool wp_may_connect(MapSubtlCoord ax, MapSubtlCoord ay, MapSubtlCoord bx, MapSubtlCoord by);
+
 /** Position of a loaded slab among all loaded slabs in row-major order (0 .. wp_cells_begin() * 256 - 1), or -1
  *  when its chunk isn't loaded; and back. */
 int64_t wp_rowmajor_ordinal(MapSlabCoord slb_x, MapSlabCoord slb_y);

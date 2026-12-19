@@ -51,6 +51,7 @@
 #include "creature_cube.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
+#include "creature_instances.h"
 #include "room_data.h"
 #include "player_instances.h"
 #include "engine_camera.h"
@@ -1370,8 +1371,11 @@ void update_things(void)
 
     int64_t wp_t0 = world_prof_now();
     KFX_C_ZONE_BEGIN(ctx_creatures, "update_things: Creatures");
+    if (world_mode_active())
+        begin_creature_spell_scan();
     update_things_in_list(&game.thing_lists[TngList_Creatures]);
     update_creatures_not_in_list();
+    end_creature_spell_scan();
     KFX_C_ZONE_END(ctx_creatures);
     world_prof_sum(WPS_TCreatures, wp_t0);
 
@@ -2248,9 +2252,13 @@ struct Thing* get_nearest_enemy_object_possible_to_attack_by(struct Thing* creat
 #define NEAR_CELL_SHIFT 13 /* cells of 8192 (32 subtiles) */
 #define NEAR_SLACK 2048    /* half of two things' sizes, and more than a turn's movement */
 #define NEAR_CELLS_MAX 64
+/* Bucket links point into class-list order. Cell hits set bits in that
+ * order, so even a crowded fight needs neither a grid sort nor a candidate
+ * insertion sort. Always compare full coordinates after hashing. */
+#define NEAR_BUCKETS 1024
 struct NearEntry {
-    int64_t cell;
-    uint32_t ord;
+    int32_t cx, cy;
+    int next;
     ThingIndex idx;
 };
 struct NearGrid {
@@ -2260,24 +2268,15 @@ struct NearGrid {
     GameTurn turn;
     long head, count;
     TbBool made, ok;
+    int buckets[NEAR_BUCKETS];
 };
-static struct NearGrid near_grids[2] = {{TCls_Creature, NULL, 0, 0, 0, 0, 0, false, false},
-    {TCls_Trap, NULL, 0, 0, 0, 0, 0, false, false}};
+static struct NearGrid near_grids[2] = {{.class_id = TCls_Creature}, {.class_id = TCls_Trap}};
 static ThingIndex near_cand_idx[THINGS_COUNT];
-static uint32_t near_cand_ord[THINGS_COUNT];
 static uint32_t near_checks, near_differ;
 
-static int64_t near_cell(int32_t cx, int32_t cy)
+static unsigned near_bucket(int32_t cx, int32_t cy)
 {
-    return (int64_t)(((uint64_t)(uint32_t)cy << 32) | (uint32_t)cx);
-}
-
-static int near_cmp(const void *a, const void *b)
-{
-    const struct NearEntry *x = (const struct NearEntry *)a, *y = (const struct NearEntry *)b;
-    if (x->cell != y->cell)
-        return (x->cell < y->cell) ? -1 : 1;
-    return (x->ord < y->ord) ? -1 : (x->ord > y->ord);
+    return ((uint32_t)cx * 73856093u ^ (uint32_t)cy * 19349663u) & (NEAR_BUCKETS - 1);
 }
 
 static TbBool near_grid_ready(struct NearGrid *g)
@@ -2302,21 +2301,21 @@ static TbBool near_grid_ready(struct NearGrid *g)
         g->e = e;
         g->cap = cap;
     }
-    uint32_t ord = 0;
+    memset(g->buckets, 0, sizeof(g->buckets));
     for (long i = slist->index; i != 0;)
     {
         struct Thing *t = thing_get(i);
-        if (thing_is_invalid(t) || (g->n >= g->cap))
+        if (thing_is_invalid(t) || g->n >= g->cap || g->n >= THINGS_COUNT || g->n >= g->count)
             return false;
         i = t->next_of_class;
-        g->e[g->n].cell = near_cell(t->mappos.x.val >> NEAR_CELL_SHIFT, t->mappos.y.val >> NEAR_CELL_SHIFT);
-        g->e[g->n].ord = ord++;
-        g->e[g->n].idx = t->index;
-        g->n++;
-        if (ord > slist->count)
-            return false; /* the list loops: the whole-list walk reports it */
+        struct NearEntry *e = &g->e[g->n];
+        e->cx = t->mappos.x.val >> NEAR_CELL_SHIFT;
+        e->cy = t->mappos.y.val >> NEAR_CELL_SHIFT;
+        e->idx = t->index;
+        const unsigned bucket = near_bucket(e->cx, e->cy);
+        e->next = g->buckets[bucket];
+        g->buckets[bucket] = ++g->n; /* one-based links */
     }
-    qsort(g->e, (size_t)g->n, sizeof(struct NearEntry), near_cmp);
     g->ok = true;
     return true;
 }
@@ -2333,35 +2332,36 @@ static struct Thing *near_scan(struct NearGrid *g, Thing_Maximizer_Filter filter
     const int32_t y0 = (searcher->mappos.y.val - d) >> NEAR_CELL_SHIFT, y1 = (searcher->mappos.y.val + d) >> NEAR_CELL_SHIFT;
     if ((int64_t)(x1 - x0 + 1) * (y1 - y0 + 1) > NEAR_CELLS_MAX)
         return NULL;
-    int nc = 0;
+    static uint32_t hits[(THINGS_COUNT + 31) / 32];
+    const int words = (g->n + 31) / 32;
+    memset(hits, 0, words * sizeof(*hits));
     for (int32_t cy = y0; cy <= y1; cy++)
-    {
         for (int32_t cx = x0; cx <= x1; cx++)
-        {
-            const int64_t key = near_cell(cx, cy);
-            int lo = 0, hi = g->n;
-            while (lo < hi)
-            {
-                const int mid = (lo + hi) / 2;
-                if (g->e[mid].cell < key)
-                    lo = mid + 1;
-                else
-                    hi = mid;
+            for (int link = g->buckets[near_bucket(cx, cy)]; link; ) {
+                const int k = link - 1;
+                const struct NearEntry *e = &g->e[k];
+                if (e->cx == cx && e->cy == cy)
+                    hits[k >> 5] |= 1u << (k & 31);
+                link = e->next;
             }
-            for (int k = lo; (k < g->n) && (g->e[k].cell == key); k++)
-            {
-                /* in list order: insertion by order (a handful each) */
-                int at = nc++;
-                while ((at > 0) && (near_cand_ord[at - 1] > g->e[k].ord))
-                {
-                    near_cand_ord[at] = near_cand_ord[at - 1];
-                    near_cand_idx[at] = near_cand_idx[at - 1];
-                    at--;
-                }
-                near_cand_ord[at] = g->e[k].ord;
-                near_cand_idx[at] = g->e[k].idx;
-            }
+    int nc = 0;
+    for (int w = 0; w < words; ++w)
+        for (uint32_t bits = hits[w]; bits; bits &= bits - 1)
+            near_cand_idx[nc++] = g->e[w * 32 + __builtin_ctz(bits)].idx;
+    static int check_order = -1;
+    if (check_order < 0) check_order = getenv("KFX_PERF_CHECK") != NULL;
+    if (check_order) {
+        int ref = 0;
+        for (int k = 0; k < g->n; ++k) {
+            const struct NearEntry *e = &g->e[k];
+            if (e->cx < x0 || e->cx > x1 || e->cy < y0 || e->cy > y1) continue;
+            if (ref >= nc || near_cand_idx[ref] != e->idx)
+                ERRORLOG("Near candidate order DIFFERENT at %d", ref);
+            ++ref;
         }
+        if (ref != nc) ERRORLOG("Near candidate count DIFFERENT");
+        static unsigned checks;
+        if (++checks && !(checks & (checks-1))) SYNCLOG("Near candidate orders checked %u", checks);
     }
     /* as get_nth_thing_of_class_with_filter with tngindex 0 */
     creature_hostility_memo_begin_scan();

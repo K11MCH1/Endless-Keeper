@@ -1510,6 +1510,13 @@ unsigned int GetClientDataInTransit() {
     return result;
 }
 
+int enet_packet_totals(uint32_t *tx, uint32_t *rx)
+{
+    *tx = host ? host->totalSentPackets : 0;
+    *rx = host ? host->totalReceivedPackets : 0;
+    return host != nullptr;
+}
+
 unsigned int GetClientPacketsLost() {
     if (IsPeerConnected(client_peer)) {
         return static_cast<unsigned int>(client_peer->packetsLost);

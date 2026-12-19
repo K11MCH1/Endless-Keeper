@@ -87,6 +87,7 @@
 #include "world_attract.h"
 #include "possession_view.h"
 #include "world_game_menu.h"
+#include "world_info_shade.h"
 #include "scrcapt.h"
 #include "bflib_datetm.h"
 #include "world_loading.h"
@@ -1104,6 +1105,10 @@ void redraw_display(void)
         draw_tooltip();
         RendererEndOverlayCapture(OVERLAY_CAPTURE_TOOLTIP);
     }
+    /* The software renderer paints immediately, so tooltips must already be down. */
+    if (pointer_shown && map_fade == PVT_None && view_type != PVT_MapScreen &&
+        !(get_local_user_state()->init_flags & UsrIF_NewMPMessage))
+        world_info_shade_draw();
     if (pointer_shown)
         observer_draw_faded_cursor();
   //show_onscreen_msg(8, "Physical(%d,%d) Graphics(%d,%d) Lens(%d,%d)", (int)RendererPhysicalWidth(), (int)lbDisplay.PhysicalScreenHeight, (int)RendererScreenHeight(), (int)RendererScreenWidth(), (int)eye_lens_width, (int)eye_lens_height);

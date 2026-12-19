@@ -1242,14 +1242,14 @@ static void skips_setup(void)
     }
 }
 
-static TbBool page_skipped(size_t off, size_t n)
+static size_t skipped_end(size_t off, size_t n)
 {
     for (int i = 0; i < skip_count; i++)
     {
         if ((off >= skips[i].off) && (off + n <= skips[i].off + skips[i].len))
-            return true;
+            return skips[i].off + skips[i].len;
     }
-    return false;
+    return 0;
 }
 
 /** Are all elements of an array (things, creature controls) on this page unused, now and as the clients have them? */
@@ -1279,12 +1279,12 @@ static void diff_region(int r)
     for (size_t off = 0; off < rd->len; off += NS_PAGE)
     {
         const size_t n = (off + NS_PAGE <= rd->len) ? NS_PAGE : rd->len - off;
+        if (r == NsR_Game && skipped_end(off, n))
+            continue;
         if (shadow_page_zero_same(r, off, n))
             continue; /* (zeros, and zeros on its clients: nothing to send) */
         if (r == NsR_Game)
         {
-            if (page_skipped(off, n))
-                continue;
             /* a page that holds the first or last bytes of the things: those bytes go per client */
             const size_t t1 = offsetof(struct Game, things_data), t2 = t1 + sizeof(game.things_data);
             if ((off < t2) && (off + n > t1))
@@ -1363,8 +1363,6 @@ static void diff_region_page_w(struct NsPiece *pc, int r, size_t off)
         return; /* (zeros, and zeros on its clients: nothing to send) */
     if (r == NsR_Game)
     {
-        if (page_skipped(off, n))
-            return;
         const size_t t1 = offsetof(struct Game, things_data), t2 = t1 + sizeof(game.things_data);
         if ((off < t2) && (off + n > t1))
         {
@@ -1446,6 +1444,20 @@ static void diff_regions_parallel(void)
             continue;
         for (size_t off = 0; off < regions[r].len; off += NS_PAGE)
         {
+            /* Exclude whole pages before scheduling or reading them. The
+             * two boundary pages can also carry shared fields, so keep
+             * those unless the entire remaining page is excluded. */
+            if (r == NsR_Game)
+            {
+                const size_t n = min((size_t)NS_PAGE, regions[r].len - off);
+                const size_t end = skipped_end(off, n);
+                if (end)
+                {
+                    if (n == NS_PAGE)
+                        off = (end / NS_PAGE - 1) * NS_PAGE;
+                    continue;
+                }
+            }
             if (mem_entry_count >= mem_entry_cap)
             {
                 const uint32_t cap = (mem_entry_cap == 0) ? 16384 : mem_entry_cap * 2;

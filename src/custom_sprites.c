@@ -45,6 +45,9 @@
 #include "world_reaper.h"
 #include "world_social.h"
 #include "bflib_datetm.h"
+#define XXH_INLINE_ALL
+#include "../deps/xxhash/xxhash.h"
+#include <SDL3/SDL.h>
 #include "post_inc.h"
 #include "bflib_sprite.h"
 
@@ -59,6 +62,8 @@
 #define MAX_COLOR_VALUE 64
 static uint8_t * rgb_to_pal_table = NULL;
 static int32_t next_free_sprite = 0;
+static uint64_t frame_digest;
+static int frame_check = -1;
 static short next_free_icon = 0;
 
 struct TbSpriteSheet * gui_panel_sprites = NULL;
@@ -139,7 +144,7 @@ enum CustomLoadFlags {
 static unsigned char big_scratch_data[1024*1024*16] = {0};
 unsigned char *big_scratch = big_scratch_data;
 
-static void compress_raw(struct TbHugeSprite *sprite, unsigned char *src_buf, int x, int y, int w, int h, const uint8_t *conversion_table);
+static size_t compress_raw(struct TbHugeSprite *sprite, unsigned char *src_buf, int x, int y, int w, int h, const uint8_t *conversion_table);
 static uint8_t *create_rgb_to_pal_table(const uint8_t *palette);
 struct SheetLoadContext
 {
@@ -591,7 +596,7 @@ static uint64_t sprites_tables_digest(void)
 static uint64_t sc_last_key;
 static int sc_last_sprites = -1, sc_last_added = -1, sc_last_icons = -1;
 
-static void init_custom_sprites_load(LevelNumber lvnum);
+static void init_custom_sprites_load(LevelNumber lvnum, const TbBigChecksum *sums);
 void init_custom_sprites(LevelNumber lvnum)
 {
     static int cache = -1;
@@ -612,7 +617,7 @@ void init_custom_sprites(LevelNumber lvnum)
         JUSTLOG("Custom sprites: the same files as loaded: kept (tables %016llx)", (unsigned long long)sprites_tables_digest());
         return;
     }
-    init_custom_sprites_load(lvnum);
+    init_custom_sprites_load(lvnum, (cache || timing) ? sums : NULL);
     sc_last_key = key;
     sc_last_sprites = next_free_sprite;
     sc_last_added = num_added_sprite;
@@ -621,7 +626,7 @@ void init_custom_sprites(LevelNumber lvnum)
         JUSTLOG("Custom sprites: loaded (tables %016llx)", (unsigned long long)sprites_tables_digest());
 }
 
-static void init_custom_sprites_load(LevelNumber lvnum)
+static void init_custom_sprites_load(LevelNumber lvnum, const TbBigChecksum *sums)
 {
     SYNCDBG(8, "Starting");
     free_spritesheet(&custom_sprites);
@@ -706,7 +711,7 @@ static void init_custom_sprites_load(LevelNumber lvnum)
             }
             /* test switch KFX_SPRITE_TIMING (streaming study, 2026-11-28): what each zip's checksum and load cost */
             const int64_t st0 = (getenv("KFX_SPRITE_TIMING") != NULL) ? get_time_tick_ns() : 0;
-            required_sprite_zip_checksums[i] = calculate_file_checksum(full_path);
+            required_sprite_zip_checksums[i] = sums ? sums[i] : calculate_file_checksum(full_path);
             const int64_t st1 = (st0 != 0) ? get_time_tick_ns() : 0;
             int add_flag = load_file_sprites(full_path, NULL, normal_load_flags);
             if (st0 != 0)
@@ -1176,8 +1181,11 @@ static int read_png_to_sheet(unzFile zip, const char *path, const char *subpath,
 
 #pragma clang diagnostic push
 #pragma ide diagnostic ignored "bugprone-branch-clone"
+static void load_rgb_to_pal_table(void);
+#include "sprite_frames.inc"
+
 static int read_png_data(unzFile zip, const char *path, struct SpriteContext *context, const char *subpath,
-                         int is_fp, VALUE *def, VALUE *itm)
+                         int is_fp, VALUE *def, VALUE *itm, struct FrameJob *ready)
 {
     struct TbHugeSprite *sprite = &context->sprite;
     size_t out_size;
@@ -1185,55 +1193,60 @@ static int read_png_data(unzFile zip, const char *path, struct SpriteContext *co
     sprite->SWidth = 0;
 
     spng_ctx *ctx = NULL;
-    ctx = spng_ctx_new(0);
-    spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);
-
-    size_t limit = 1024 * 1024 * 2;
-    spng_set_chunk_limits(ctx, limit, limit);
-
-    spng_set_png_stream(ctx, zip_read_fn, (void *) zip);
-    struct spng_ihdr ihdr;
-    int r = spng_get_ihdr(ctx, &ihdr);
-
-    if (r)
-    {
-        ERRORLOG("spng_get_ihdr() error: %s", spng_strerror(r));
-        spng_ctx_free(ctx);
-        return 0;
-    }
-
-    if (ihdr.bit_depth != 8)
-    {
-        ERRORLOG("Wrong spec: %s/%s should be 8bit truecolor or indexed .png", path, subpath);
-        spng_ctx_free(ctx);
-        return 0;
-    }
-    struct spng_plte plte = {0};
-    r = spng_get_plte(ctx, &plte);
-    // TODO: should we check palette?
-
-    sprite->SWidth = ihdr.width;
-    sprite->SHeight = ihdr.height;
-
-    int fmt = SPNG_FMT_RGBA8; // for indexed should be SPNG_FMT_PNG
-
-    r = spng_decoded_image_size(ctx, fmt, &out_size);
-    if (r != 0 || limit < out_size) // Image is too big or unsupported.
-    {
-        ERRORLOG("Unable to decode %s error: %s", path, spng_strerror(r));
-        spng_ctx_free(ctx);
-        return 0;
-    }
-
     unsigned char *dst_buf = big_scratch;
-    if (spng_decode_image(ctx, dst_buf, out_size, fmt, SPNG_DECODE_TRNS))
-    {
-        ERRORLOG("Unable to decode %s/%s", path, subpath);
-        spng_ctx_free(ctx);
-        return 0;
-    }
+    if (ready) {
+        sprite->SWidth = ready->w;
+        sprite->SHeight = ready->h;
+    } else {
+        ctx = spng_ctx_new(0);
+        spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);
 
-    // This should be enough except rare cases like transparent checkerboard
+        size_t limit = 1024 * 1024 * 2;
+        spng_set_chunk_limits(ctx, limit, limit);
+
+        spng_set_png_stream(ctx, zip_read_fn, (void *) zip);
+        struct spng_ihdr ihdr;
+        int r = spng_get_ihdr(ctx, &ihdr);
+
+        if (r)
+        {
+            ERRORLOG("spng_get_ihdr() error: %s", spng_strerror(r));
+            spng_ctx_free(ctx);
+            return 0;
+        }
+
+        if (ihdr.bit_depth != 8)
+        {
+            ERRORLOG("Wrong spec: %s/%s should be 8bit truecolor or indexed .png", path, subpath);
+            spng_ctx_free(ctx);
+            return 0;
+        }
+        struct spng_plte plte = {0};
+        r = spng_get_plte(ctx, &plte);
+        // TODO: should we check palette?
+
+        sprite->SWidth = ihdr.width;
+        sprite->SHeight = ihdr.height;
+
+        int fmt = SPNG_FMT_RGBA8; // for indexed should be SPNG_FMT_PNG
+
+        r = spng_decoded_image_size(ctx, fmt, &out_size);
+        if (r != 0 || limit < out_size) // Image is too big or unsupported.
+        {
+            ERRORLOG("Unable to decode %s error: %s", path, spng_strerror(r));
+            spng_ctx_free(ctx);
+            return 0;
+        }
+
+        if (spng_decode_image(ctx, dst_buf, out_size, fmt, SPNG_DECODE_TRNS))
+        {
+            ERRORLOG("Unable to decode %s/%s", path, subpath);
+            spng_ctx_free(ctx);
+            return 0;
+        }
+
+        spng_ctx_free(ctx);
+    }
     int dst_w = (int) context->sprite.SWidth;
     int dst_h = (int) context->sprite.SHeight;
 
@@ -1248,16 +1261,30 @@ static int read_png_data(unzFile zip, const char *path, struct SpriteContext *co
         ERRORLOG("Too many custom sprites allocated");
         return 0;
     }
-    int32_t sprite_idx = next_free_sprite;
-    next_free_sprite++;
+    size_t sz = (size_t)(2 * dst_w + 1) * dst_h;
+    sprite->Data = ready ? ready->pixels : malloc(sz);
+    if (!sprite->Data) return 0;
+    if (ready) ready->pixels = NULL; /* ownership moves to keepersprite_add */
+    else {
+        sz = compress_raw(sprite, dst_buf, context->x, context->y, dst_w, dst_h, NULL);
+        if (!sz) {
+            free(sprite->Data);
+            sprite->Data = NULL;
+            return 0;
+        }
+        unsigned char *packed = realloc(sprite->Data, sz);
+        if (packed) sprite->Data = packed;
+    }
+    if (frame_check > 0) {
+        if (next_free_sprite == 0) frame_digest = 0;
+        frame_digest = XXH64(sprite->Data, ready ? ready->len : sz, frame_digest);
+    }
+    int32_t sprite_idx = next_free_sprite++;
+    keepersprite_add[sprite_idx] = sprite->Data;
     if (*context->id_ptr == 0) // First sprite for current view (FP/TD)
         *context->id_ptr = sprite_idx + KEEPERSPRITE_ADD_OFFSET;
     (*context->id_sz_ptr)++; // Add new sprite for current view (FP/TD)
 
-    size_t sz = (dst_w + 2) * (dst_h + 3);
-    keepersprite_add[sprite_idx] = malloc(sz);
-    context->sprite.Data = keepersprite_add[sprite_idx];
-    compress_raw(&context->sprite, dst_buf, context->x, context->y, dst_w, dst_h, NULL);
     struct KeeperSprite *ksprite = &creature_table_add[sprite_idx];
 
     if (context->ksp_first == NULL)
@@ -1307,8 +1334,6 @@ static int read_png_data(unzFile zip, const char *path, struct SpriteContext *co
     READ_WITH_DEFAULT(frame_flags, "frame_flags", "fp_frame_flags", "td_frame_flags", 0, value_uint32)
 
 #undef READ_WITH_DEFAULT
-
-    spng_ctx_free(ctx);
     return 1;
 }
 #pragma clang diagnostic pop
@@ -1422,10 +1447,14 @@ static void load_rgb_to_pal_table()
         return;
     }
     // populate table
-    rgb_to_pal_table = create_rgb_to_pal_table(palette);
+    uint8_t *table = create_rgb_to_pal_table(palette);
+    if (table) {
+        free(rgb_to_pal_table);
+        rgb_to_pal_table = table;
+    }
 }
 
-static void compress_raw(struct TbHugeSprite *sprite, unsigned char *inp_buf, int x, int y, int w, int h, const uint8_t *conversion_table)
+static size_t compress_raw(struct TbHugeSprite *sprite, unsigned char *inp_buf, int x, int y, int w, int h, const uint8_t *conversion_table)
 {
     #define TEST_TRANSP(x) ((x & 0xFF000000u) < 0x40000000u)
     if (conversion_table == NULL)
@@ -1435,7 +1464,7 @@ static void compress_raw(struct TbHugeSprite *sprite, unsigned char *inp_buf, in
     }
     if (conversion_table == NULL)
     {
-        return;
+        return 0;
     }
     unsigned char *buf = sprite->Data;
     uint32_t *src_buf = (uint32_t *) inp_buf;
@@ -1497,6 +1526,7 @@ static void compress_raw(struct TbHugeSprite *sprite, unsigned char *inp_buf, in
         src_buf += tail;
     }
     #undef TEST_TRANSP
+    return (size_t)(buf - sprite->Data);
 }
 
 #if BFDEBUG_LEVEL > 0
@@ -1611,6 +1641,11 @@ collect_sprites(const char *path, unzFile zip, const char *blender_scene, struct
                     WARNLOG("Invalid sprite file record in '%s/sprites.json'", path);
                     return 1;
                 }
+                if (frames.next < frames.n && frames.jobs[frames.next].name == name) {
+                    if (!read_png_data(zip, path, context, name, is_fp, node, itm, &frames.jobs[frames.next++]))
+                        return 1;
+                    continue;
+                }
                 if (fastUnzLocateFile(zip, name, 0))
                 {
                     WARNLOG("Png '%s' not found in '%s'", name, path);
@@ -1631,7 +1666,7 @@ collect_sprites(const char *path, unzFile zip, const char *blender_scene, struct
                 fprintf(stderr, "F:%s/%s\n", path, name);
                 fprintf(stderr, "A:%u\n", (unsigned)SDL_GetTicks());
 #endif
-                if (!read_png_data(zip, path, context, name, is_fp, node, itm))
+                if (!read_png_data(zip, path, context, name, is_fp, node, itm, NULL))
                 {
                     // Reverting possible changes
                     *context->id_ptr = store_p;
@@ -2967,6 +3002,8 @@ static TbBool process_icon(const char *path, unzFile zip, VALUE *root)
 
 static TbBool process_sprite(const char *path, unzFile zip, VALUE *root)
 {
+    if (frame_check < 0) frame_check = getenv("KFX_PERF_CHECK") != NULL;
+    frames_begin(path, zip, root);
     TbBool ret_ok = true;
     for (int i = 0; i < value_array_size(root); i++)
     {
@@ -2978,6 +3015,8 @@ static TbBool process_sprite(const char *path, unzFile zip, VALUE *root)
         }
     }
 
+    if (frame_check) JUSTLOG("Frame check: %d %016llx", next_free_sprite, (unsigned long long)frame_digest);
+    frames_end();
     qsort(added_sprites, num_added_sprite, sizeof(added_sprites[0]), &cmp_named_command);
     return ret_ok;
 }

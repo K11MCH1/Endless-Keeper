@@ -2287,30 +2287,7 @@ static void wpc_thumb(int *t0, int *t1, int *ty, int *len)
 static void wpc_button(int b, int mx, int my, TbBool off, const char *label)
 {
     const int *r = wpc.btn[b];
-    if (r[2] <= r[0])
-        return;
-    const struct TbSprite *spr = get_button_sprite(GBS_frontend_button_std_c);
-    if ((spr == NULL) || (spr->SHeight == 0))
-        return;
-    const int x = r[0], y = r[1], w = r[2] - r[0], h = r[3] - r[1];
-    const int bu = max(1, h * 16 / spr->SHeight);
-    if (w < 72 * bu / 16)
-        return;
-    draw_bar64k(x, y, bu, w);
-    const TbBool hot = !off && wpc_in(r, mx, my);
-    if (hot)
-    {
-        const int rim = 6 * bu / 16;
-        draw_lit_bar64k(x - rim, y - rim, bu, w + rim);
-    }
-    /* (never under the body text's size while the bar can hold it: small screens) */
-    const int cap = max(max(4, (int)(h * 0.42f)), min(world_window_plain_cap() + 2, (int)(h * 0.55f)));
-    const int d = (hot && lbDisplay.MLeftButton) ? max(1, (int)wpc.u) : 0;
-    if (off)
-        world_window_plain(x + h / 2, y + (h - world_window_plain_cap()) / 2, w - h, world_window_plain_cap(), 1,
-            world_window_ink(WwI_Dim), label);
-    else
-        world_window_display(x + h / 2, y + (h - cap) / 2 + d, w - h, cap, 1, label);
+    world_window_classic_bar(r[0], r[1], r[2]-r[0], r[3]-r[1], label, wpc_in(r, mx, my), !off);
 }
 
 /** The level bar: the side panel's long bar, lit to the share of the level done, the words on it. */

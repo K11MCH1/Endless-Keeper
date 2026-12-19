@@ -18,10 +18,13 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "dungeon_stats.h"
+#include "bflib_dernc.h"
 #include "globals.h"
 #include "bflib_basics.h"
 
 #include "config.h"
+#include "bflib_datetm.h"
+#include <stdlib.h>
 #include "config_creature.h"
 #include "config_keeperfx.h"
 #include "config_crtrstates.h"
@@ -48,12 +51,15 @@ TbBool load_stats_files(void)
     SYNCDBG(8, "Starting");
     TbBool result = true;
 
+    const int64_t t0 = getenv("KFX_CONFIG_TIMING") ? get_time_tick_ns() : 0;
+    config_reads_begin();
     clear_research_for_all_players();
     init_all_creature_model_stats();
     init_creature_model_graphics();
 
     load_config(&keeper_translation_file_data, CnfLd_Standard);
 
+    const int64_t t1 = t0 ? get_time_tick_ns() : 0;
     //first preload some configs which contain names that are used in other cfgs in ListOnly mode
     load_config(&keeper_creaturetp_file_data,   CnfLd_ListOnly);
     load_config(&keeper_terrain_file_data,      CnfLd_ListOnly);
@@ -65,10 +71,12 @@ TbBool load_stats_files(void)
     load_config(&creature_states_file_data,     CnfLd_ListOnly);
     load_config(&keeper_playerstates_file_data, CnfLd_ListOnly);
 
+    const int64_t t2 = t0 ? get_time_tick_ns() : 0;
     // Load sounds before full config passes so that named sounds are available
     // when fields like AmbienceSound, PlaceSound, TriggerSound are parsed.
     load_sounds_config();
 
+    const int64_t t3 = t0 ? get_time_tick_ns() : 0;
     //then load everything for real
     load_config(&keeper_terrain_file_data,      CnfLd_Standard|CnfLd_PreListed);
     load_config(&keeper_objects_file_data,      CnfLd_Standard|CnfLd_PreListed);
@@ -78,6 +86,7 @@ TbBool load_stats_files(void)
     load_config(&keeper_magic_file_data,        CnfLd_Standard|CnfLd_PreListed);
     load_config(&keeper_creaturetp_file_data,   CnfLd_Standard|CnfLd_PreListed);
     load_config(&creature_states_file_data,     CnfLd_Standard|CnfLd_PreListed);
+    const int64_t t4 = t0 ? get_time_tick_ns() : 0;
     load_config(&keeper_rules_file_data,        CnfLd_Standard);
     load_config(&keeper_textureanim_file_data,  CnfLd_Standard);
     load_config(&keeper_powerhands_file_data,   CnfLd_Standard);
@@ -85,14 +94,21 @@ TbBool load_stats_files(void)
     load_config(&keeper_cubes_file_data,        CnfLd_Standard);
     load_config(&keeper_playerstates_file_data, CnfLd_Standard|CnfLd_PreListed);
     load_config(&keeper_keepcomp_file_data,     CnfLd_Standard);
+    const int64_t t5 = t0 ? get_time_tick_ns() : 0;
     load_config(&keeper_slabset_file_data,      CnfLd_Standard);
     load_config(&keeper_columns_file_data,      CnfLd_Standard);
 
+    const int64_t t6 = t0 ? get_time_tick_ns() : 0;
     for (int i = 1; i < game.conf.crtr_conf.model_count; i++)
     {
         if (!load_default_creaturemodel_config(i,0))
             result = false;
     }
+    config_reads_end();
+    if (t0)
+        JUSTLOG("Config timings us: setup %ld lists %ld sounds %ld tables %ld rules %ld terrain %ld models %ld",
+            (long)((t1-t0)/1000), (long)((t2-t1)/1000), (long)((t3-t2)/1000), (long)((t4-t3)/1000),
+            (long)((t5-t4)/1000), (long)((t6-t5)/1000), (long)((get_time_tick_ns()-t6)/1000));
     SYNCDBG(3,"Finished");
     return result;
 }

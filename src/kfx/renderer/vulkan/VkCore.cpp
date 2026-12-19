@@ -12,6 +12,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "kfx/renderer/vulkan/VkCore.h"
+#include "kfx/renderer/RendererManager.h"
 #include "bflib_basics.h"
 #include "globals.h"
 #include <SDL3/SDL.h>
@@ -489,6 +490,7 @@ bool VkCore::Init(SDL_Window* window, bool want_present, std::string& reason)
     icbai.commandBufferCount = 1;
     vkAllocateCommandBuffers(device, &icbai, &m_init_cmd);
 
+    RendererSetDeviceName(props.deviceName);
     SYNCLOG("Vulkan: device '%s', API %u.%u.%u, driver 0x%x, depth format %d", props.deviceName,
             VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
             VK_API_VERSION_PATCH(props.apiVersion), props.driverVersion, (int)depth_format);

@@ -70,6 +70,7 @@
 #include "world_keepsake.h"
 #include "world_intimidate.h"
 #include "world_outpost.h"
+#include "world_vault.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1794,6 +1795,8 @@ TngUpdateRet move_shot(struct Thing *shotng)
 
     struct Coord3d pos;
     TbBool move_allowed = get_thing_next_position(&pos, shotng);
+    if (shotng->model==ShM_Fireball || shotng->model==ShM_Firebomb)
+        vault_fire(thing_get(shotng->parent_idx),shotng->model,&shotng->mappos,&pos);
     struct ShotConfigStats* shotst = get_shot_model_stats(shotng->model);
     if (!(shotst->model_flags & ShMF_NoHit))
     {

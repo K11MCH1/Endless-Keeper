@@ -36,11 +36,90 @@
 #include "thing_navigate.h"
 #include "thing_stats.h"
 #include "world_progress.h"
+#include "config_terrain.h"
+#include "dungeon_data.h"
+#include "world_game_rules.h"
+#include "world_misdeeds.h"
+#include "world_stream.h"
+#include <stdio.h>
 #include "post_inc.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Look only at occupied torture rooms. The flag belongs to the captive, so normal job
+ * cleanup cancels the reservation and a save needs no new table of thing indices. */
+TbBool world_torture_pending(PlayerNumber p)
+{
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    if (dungeon_invalid(d))
+        return false;
+    for (RoomKind kind = 1; kind < game.conf.slab_conf.room_types_count; kind++)
+    {
+        if (!d->room_list_start[kind] || !room_role_matches(kind, RoRoF_Torture))
+            continue;
+        int rooms = 0;
+        for (RoomIndex ri = d->room_list_start[kind]; ri && rooms++ < ROOMS_COUNT;)
+        {
+            const struct Room *room = room_get(ri);
+            if (!room_exists(room) || room->owner != p)
+                break;
+            ri = room->next_of_owner;
+            int workers = 0;
+            for (ThingIndex i = room->creatures_list; i && workers++ < CREATURES_COUNT;)
+            {
+                const struct Thing *t = thing_get(i);
+                const struct CreatureControl *cc = creature_control_get_from_thing(t);
+                if (creature_control_invalid(cc))
+                    break;
+                if (cc->creature_control_flags & CCFlg_AwaitingConversion)
+                    return true;
+                i = cc->next_in_room;
+            }
+        }
+    }
+    return false;
+}
+
+static int army_limit(const struct Dungeon *d)
+{
+    /* Older saves can carry an attraction limit above the world's maximum. */
+    return min(d->max_creatures_attracted, world_rules_creature_cap());
+}
+
+TbBool world_army_has_space(PlayerNumber p)
+{
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    return !dungeon_invalid(d) && d->num_active_creatrs < army_limit(d);
+}
+
+TbBool world_can_recruit(PlayerNumber p)
+{
+    if (!world_mode_active())
+        return true;
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    if (dungeon_invalid(d))
+        return false;
+    const int free_slots = army_limit(d) - (int)d->num_active_creatrs;
+    return free_slots > 1 || (free_slots == 1 && !world_torture_pending(p));
+}
+
+void world_torture_wait(struct Thing *victim, PlayerNumber p)
+{
+    struct CreatureControl *cc = creature_control_get_from_thing(victim);
+    cc->creature_control_flags |= CCFlg_AwaitingConversion;
+    if (!world_player_is_human(p))
+        return;
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    const int cap = army_limit(d);
+    char msg[192];
+    const char *action = (cap < world_rules_creature_cap() && world_rules_creatures_per_portal() > 0) ?
+        "Claim another Portal or dismiss a creature." : "Dismiss a creature to make room.";
+    snprintf(msg, sizeof(msg), "Dungeon full (%d/%d). Level %d %s awaits a place in your army. %s",
+        (int)d->num_active_creatrs, cap, (int)cc->exp_level + 1, world_misdeeds_kind_name(victim->model), action);
+    world_misdeeds_tell(p, msg);
+}
 
 int world_torture_convert_chance(const struct Thing *creatng, PlayerNumber torturer)
 {

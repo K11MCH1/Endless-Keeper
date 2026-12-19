@@ -48,6 +48,9 @@
 #include "keeperfx.hpp"
 #include "world_pages.h"
 #include "world_progress.h"
+#include "world_torture.h"
+#include "world_stream.h"
+#include "world_misdeeds.h"
 #include "world_boss.h"
 #include "post_inc.h"
 
@@ -286,7 +289,8 @@ TbBool steal_hero(struct PlayerInfo *player, struct Coord3d *pos)
             }
             tng_idx = cctrl->players_next_creature_idx;
             // Thing list loop body.
-            if (!flag_is_set(get_creature_model_flags(thing), CMF_NoStealHero)) {
+            if (!flag_is_set(get_creature_model_flags(thing), CMF_NoStealHero) &&
+                !(cctrl->creature_control_flags & CCFlg_AwaitingConversion)) {
                 herotng = thing;
             }
             // If we've reached requested hero number, return either current hero on previously selected one.
@@ -295,6 +299,8 @@ TbBool steal_hero(struct PlayerInfo *player, struct Coord3d *pos)
             }
             heronum--;
             if (tng_idx == 0) {
+                if (world_mode_active() && thing_is_invalid(herotng))
+                    break; /* every candidate is protected or already waiting */
                 tng_idx = herodngn->creatr_list_start;
             }
             // Thing list loop body ends.
@@ -663,14 +669,27 @@ void activate_dungeon_special(struct Thing *cratetng, struct PlayerInfo *player)
         {
             /* endless worlds: a box fused in the Library steals a hero for each time it works */
             int stolen = 0;
-            for (int n = world_progress_box_power(cratetng); n > 0; n--)
+            const int uses = world_progress_box_power(cratetng);
+            for (int n = uses; n > 0; n--)
+            {
+                if (!world_can_recruit(player->id_number))
+                {
+                    world_misdeeds_tell(player->id_number, "No room for another hero. Unused charges saved.");
+                    break;
+                }
                 if (steal_hero(player, &cratetng->mappos))
                     stolen++;
+            }
             if (stolen > 0)
             {
-                remove_events_thing_is_attached_to(cratetng);
                 used = 1;
-                destroy_object(cratetng);
+                if (!world_mode_active() || stolen == uses)
+                {
+                    remove_events_thing_is_attached_to(cratetng);
+                    destroy_object(cratetng);
+                }
+                else /* A fused box keeps every charge that did not fit. */
+                    cratetng->custom_box.box_kind = (unsigned char)(uses - stolen - 1);
             }
             break;
         }
