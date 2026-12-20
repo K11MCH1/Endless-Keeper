@@ -359,6 +359,10 @@ void wind_list_free(struct Thing *shotng);
  */
 #define TRACE_THING(thing)
 
+/* Shots and their effects can outlive their caster. Keep their origin even
+ * after the parent index expires, so traps using the same model stay separate. */
+#define TAF_CreatureSpell 0x80000000u
+
 enum ThingAddFlags //named this way because they were part of the ThingAdd structure
 {
     TAF_Eyestalk = 0x080000,

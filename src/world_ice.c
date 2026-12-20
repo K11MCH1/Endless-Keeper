@@ -109,7 +109,7 @@ static const char *const ice_heavy_names[] = {"BILE_DEMON", "DRAGON", "GIANT", "
 static long ice_heavy_models[ICE_HEAVY_COUNT];
 static TbBool ice_heavy_read = false;
 
-static TbBool ice_creature_is_heavy(const struct Thing *thing)
+TbBool world_creature_is_heavy(const struct Thing *thing)
 {
     if (!ice_heavy_read)
     {
@@ -135,7 +135,7 @@ static int ice_grip(const struct Thing *thing)
     if (ice_grip_pct == 0)
         return ICE_GRIP_ONE; /* full grip: no sliding */
     int g = thing->inertia_floor * 4 * ice_grip_pct / 100; /* InertiaFloor is out of 256 */
-    if (ice_creature_is_heavy(thing))
+    if (world_creature_is_heavy(thing))
         g = g * ICE_HEAVY_PCT / 100;
     if (flag_is_set(thing->alloc_flags, TAlF_IsControlled))
     {
@@ -272,7 +272,7 @@ static void ice_traction(const struct Thing *thing, struct CreatureControl *cctr
         ref = v;
     int pct = ice_grip_pct; /* KFX_ICE_GRIP scales it like the grip (10 = as made) */
     int64_t a = ref * ICE_TRACTION / ICE_GRIP_ONE * pct / 10;
-    if (ice_creature_is_heavy(thing))
+    if (world_creature_is_heavy(thing))
         a = a * ICE_HEAVY_PCT / 100;
     if (a < ICE_FRAC)
         a = ICE_FRAC; /* at least one map unit a turn, so it comes to rest */

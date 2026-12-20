@@ -1,0 +1,14 @@
+data/bluepal.dat
+data/bluepall.dat
+data/dogpal.pal
+data/hitpall.dat
+data/lightng.pal
+data/redpal.col
+data/redpall.dat
+data/slab0-0.dat
+data/slab0-1.dat
+data/vampal.pal
+data/whitepal.col
+sound/atmos1.sbk
+sound/atmos2.sbk
+sound/bullfrog.sbk

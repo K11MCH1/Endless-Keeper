@@ -41,6 +41,7 @@
 #include "world_stream.h"
 #include "world_gen.h"
 #include "world_vault.h"
+#include "world_boss.h"
 #include "post_inc.h"
 
 /* UND1 is indexed by the persistent world keeper, never by a reusable player/thing slot.
@@ -51,7 +52,7 @@ struct Castle {
     uint8_t present, lord;
     uint8_t hp[UD_POINTS];
     uint8_t found_level; /* formerly reserved in UND1 */
-    uint16_t elapsed[UD_POINTS];
+    uint16_t reserved[UD_POINTS]; /* former shield timers, preserve the UND1 layout */
     uint32_t heart_open; /* permanently released, formerly zero padding in UND1 */
 };
 static struct Castle castles[256];
@@ -423,21 +424,49 @@ TbBool ward_remains_load(const uint8_t *buf, size_t len)
     return true;
 }
 
+/* Keep the group test independent of corpse age and of which rooms are loaded. */
+static void castle_seals(const struct Castle *a, PlayerNumber p)
+{
+    TbBool alive[256] = {false};
+    for (int i=0; i<a->plan.count; ++i)
+    {
+        const struct WardPoint *q=&a->plan.point[i];
+        if (!q->door && a->hp[i]) alive[q->group]=true;
+    }
+    for (int i=0; i<a->plan.count; ++i)
+    {
+        const struct WardPoint *q=&a->plan.point[i];
+        MapSlabCoord sx,sy;
+        if (!q->door || !world_engine_slab(a->x+q->x,a->y+q->y,&sx,&sy)) continue;
+        struct Thing *door=get_door_for_position(slab_subtile_center(sx),slab_subtile_center(sy));
+        if (!thing_exists(door) || door->owner!=p) continue;
+        if (alive[q->group]) door->flags |= TAF_Sealed;
+        else door->flags &= ~TAF_Sealed;
+    }
+}
+
 void undead_hit(struct Thing *t)
 {
     t->health = max(t->health, 0); /* keep the body in the object list through its death */
     if (!t->health) {
         t->solid_size_xy = t->clipbox_size_xy = 0;
         t->solid_size_z = t->clipbox_size_z = 0;
-        ward_fell(t);
+        /* Only persistent sites need a record for a frozen world page.
+         * Arena positions are reused by later expeditions. */
+        if (world_apart_thing(t)) world_boss_eye_fell(t);
+        else ward_fell(t);
     }
     if (t->flags&TAF_Vault) { vault_ward_hit(t); return; }
-    if (t->owner >= PLAYERS_MAX || !slots[t->owner]) return;
-    struct Castle *a = &castles[slots[t->owner]-1];
-    int i = t->valuable.unusedparam;
-    if (i < 0 || i >= a->plan.count) return;
-    a->hp[i] = t->health;
-    a->elapsed[i] = t->health ? 2*tps() : 0;
+    if (!world_apart_thing(t) && t->owner < PLAYERS_MAX && slots[t->owner])
+    {
+        struct Castle *a = &castles[slots[t->owner]-1];
+        int i = t->valuable.unusedparam;
+        if (i >= 0 && i < a->plan.count)
+        {
+            a->hp[i] = t->health;
+            if (!t->health) castle_seals(a,t->owner);
+        }
+    }
     int anim = get_anim_id_(t->health ? "WARD_HIT" : "WARD_DYING");
     set_thing_animation(t, anim > 0 ? anim : 130, t->health ? 256 : 384);
 }
@@ -454,22 +483,51 @@ static void eye_turn(struct Castle *a, int i, PlayerNumber p, MapSubtlCoord x, M
         pos.z.val = get_floor_height_at(&pos);
         t = create_object(&pos, model, p, -1);
         if (thing_is_invalid(t)) return;
+        if (!a->hp[i])
+        {
+            const struct WardPoint *q = &a->plan.point[i];
+            const int age = ward_remains_age(a->x+q->x,a->y+q->y);
+            t->last_turn_damaged = get_gameturn()+1-max(0,age);
+        }
     }
     t->flags |= TAF_Eyestalk;
     t->valuable.unusedparam = i;
     t->health = a->hp[i];
     t->solid_size_xy = t->clipbox_size_xy = t->health ? 176 : 0;
     t->solid_size_z = t->clipbox_size_z = t->health ? 384 : 0;
-    int age = a->elapsed[i];
+    if (t->health)
+        undead_track_ward(t);
+}
+
+/* Use the same eight damage frames as a creature health flower. */
+int undead_eye_petals(const struct Thing *t)
+{
+    /* The arena carries its own maximum. Castle plan indices and vault
+     * prop types occupy the same slot and are below the stock 200 HP. */
+    const int full=max(UD_EYE_HP, t->valuable.unusedparam);
+    return min(7, 8*max(0,t->health)/full);
+}
+
+/* The Eyestalk owns the whole sequence, even after its room ceases to be
+ * the current objective. Use the same strict age comparison as corpses. */
+TbBool undead_eye_update(struct Thing *t)
+{
+    if (!t->last_turn_damaged && !t->health)
+        t->last_turn_damaged=get_gameturn()+1;
+    const uint32_t elapsed=(uint32_t)(get_gameturn()+1-t->last_turn_damaged);
+    if (!t->health && elapsed > game.conf.rules[t->owner].creature.body_remains_for)
+    {
+        delete_thing_structure(t,0);
+        return false;
+    }
+    const int age = t->health ? (t->last_turn_damaged && elapsed < 2u*tps()) : (int)elapsed;
     if (t->health)
     {
-        undead_track_ward(t);
         if (age && t->anim_speed != 256)
         {
             int anim = get_anim_id_("WARD_HIT");
             if (anim > 0) set_thing_animation(t, anim, 256);
         }
-        if (age) --a->elapsed[i];
         if (!age && t->anim_speed != 128)
             set_thing_animation(t, 130, 128);
         t->anim_speed = age ? 256 : 128;
@@ -486,14 +544,12 @@ static void eye_turn(struct Castle *a, int i, PlayerNumber p, MapSubtlCoord x, M
         {
             struct Coord3d pos = t->mappos;
             pos.z.val += 288;
-            create_effect(&pos, TngEff_Blood4, p);
+            create_effect(&pos, TngEff_Blood4, t->owner);
         }
-        ++a->elapsed[i];
     }
     else
     {
         int frame = min(7, (age - 3*tps()) * 16 / tps());
-        if (frame < 7) ++a->elapsed[i];
         if (t->anim_speed || t->max_frames != 8)
         {
             int id = get_anim_id_("WARD_FALL");
@@ -503,37 +559,19 @@ static void eye_turn(struct Castle *a, int i, PlayerNumber p, MapSubtlCoord x, M
         t->current_frame = frame;
         t->anim_time = frame * 256;
     }
+    return true;
 }
 
 static void wards(struct Castle *a, PlayerNumber p)
 {
-    TbBool alive[256] = {false};
-    for (int i = 0; i < a->plan.count; i++)
-    {
-        const struct WardPoint *q = &a->plan.point[i];
-        if (!q->door && (a->hp[i] || a->elapsed[i] < 3*tps()))
-            alive[q->group] = true;
-    }
+    castle_seals(a,p);
     for (int i = 0; i < a->plan.count; i++)
     {
         const struct WardPoint *q = &a->plan.point[i];
         MapSlabCoord sx, sy;
-        if (!world_engine_slab(a->x+q->x, a->y+q->y, &sx, &sy)) continue;
-        MapSubtlCoord x = slab_subtile_center(sx), y = slab_subtile_center(sy);
-        if (!q->door)
-        {
-            if (a->hp[i] || ward_remains_age(a->x+q->x, a->y+q->y) >= 0)
-                eye_turn(a, i, p, x, y);
-            else if (a->elapsed[i] < 3*tps())
-                ++a->elapsed[i]; /* a short corpse lifetime must not change shield timing */
-        }
-        else
-        {
-            struct Thing *t = get_door_for_position(x, y);
-            if (thing_is_invalid(t) || t->owner != p) continue;
-            if (alive[q->group]) t->flags |= TAF_Sealed;
-            else t->flags &= ~TAF_Sealed;
-        }
+        if (q->door || !world_engine_slab(a->x+q->x, a->y+q->y, &sx, &sy)) continue;
+        if (a->hp[i] || ward_remains_age(a->x+q->x, a->y+q->y) >= 0)
+            eye_turn(a, i, p, slab_subtile_center(sx), slab_subtile_center(sy));
     }
 }
 

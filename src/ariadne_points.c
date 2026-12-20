@@ -175,7 +175,10 @@ static AridPointId point_scan(long pt_x, long pt_y)
     if (pt_y == NAV_POINT_FREE) {
         return -1;
     }
-    for (AridPointId pt_idx = 0; pt_idx < POINTS_COUNT; pt_idx++)
+    /* Skip the unused tail, but retain the array bound even if an invalid
+     * high-water mark disabled the coordinate index. */
+    const AridPointId end = (ix_Points < POINTS_COUNT) ? ix_Points : POINTS_COUNT;
+    for (AridPointId pt_idx = 0; pt_idx < end; pt_idx++)
     {
         long tip_x = ari_Points[pt_idx].x;
         long tip_y = ari_Points[pt_idx].y;

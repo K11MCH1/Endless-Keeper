@@ -91,8 +91,6 @@ TbBool world_side_minimap_away(void);
 /** The day's dial at the top right in a gold ring, the year's days round it, "Day N" (or "Night N") under it: `disc`
  *  is the dial's picture as the game turns it. Gives the y under it (for the World Boss strip). */
 int world_side_dial_draw(const struct TbSprite *disc, int frame);
-/** The World Boss strip under the dial: square and against the screen's right edge, `left` dim, `right` in ember.
- *  Gives its box (x, y, w, h) for its button. */
 struct GuiMenu;
 /** A menu with the game's ornate frame (Options, Quit, Graphics, Sound, the assistant, Load, Save) in the modern look:
  *  true when drawn here (gui_pretty_background draws nothing more). */
@@ -116,7 +114,8 @@ const unsigned char *world_ui_menu_icon(long spr, int *w, int *h);
 TbBool world_ui_paused(const char *text, int x, int y, int w, int h, TbBool hot);
 /** The pointer's tooltip in the modern look (gui_tooltips.c): true when shown here (the game draws nothing more). */
 TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y);
-void world_side_boss_strip(int y, const char *left, const char *right, TbBool clickable, TbBool hover, int *box);
+/** The sliding World Boss panel. box[4] is the width of the crowned handle. */
+void world_side_boss_strip(int y, const char *const *names, const char status[][32], int rows, int enabled, float open, int *box);
 /** A PNG file as straight RGBA, cropped to what is drawn (malloc'd: the caller frees it). NULL: none. */
 unsigned char *world_png_rgba_read(const char *path, int *w, int *h);
 

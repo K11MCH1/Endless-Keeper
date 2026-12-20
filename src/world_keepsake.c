@@ -73,6 +73,7 @@
 #include "packets.h"
 #include "game_legacy.h"
 #include "world_circles.h"
+#include "world_boss.h"
 #include "world_daynight.h"
 #include "world_intimidate.h"
 #include "world_stream.h"
@@ -507,11 +508,22 @@ TbBool world_keepsake_delivered(struct Thing *creatng, struct Thing *gem, struct
     const PlayerNumber p = room->owner;
     if ((grade <= 0) || !wks_player_ok(p) || !room_role_matches(room->kind, RoRoF_GoldStorage))
         return false;
+    (void)creatng;
+    return world_keepsake_take(p, gem);
+}
+
+TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem)
+{
+    if (!world_mode_active() || !wks_player_ok(p) || !thing_exists(gem) || netstate_is_client()) /* mp: server */
+        return false;
+    const int grade = world_keepsake_gem_grade(gem);
+    if (grade <= 0)
+        return false;
     const uint64_t seed = world_seed() ^ ((uint64_t)p << 56) ^ ((uint64_t)game.world_keepsake_found[p] << 24) ^
         (uint64_t)game.play_gameturn ^ ((uint64_t)gem->index << 40);
     if (!world_keepsake_add(p, grade, seed))
     {
-        SYNCLOG("Keepsakes: keeper %d's Inventory is full: the %s gem stays on the Treasury's floor", (int)p,
+        SYNCLOG("Keepsakes: keeper %d's Inventory is full: the %s gem stays on the ground", (int)p,
             grade_colour_names[grade]);
         return false;
     }
@@ -519,7 +531,6 @@ TbBool world_keepsake_delivered(struct Thing *creatng, struct Thing *gem, struct
     delete_thing_structure(gem, 0);
     create_effect(&pos, TngEff_ResearchComplete, p);
     wks_notice(p, WKS_EVENT_FOUND);
-    (void)creatng;
     return true;
 }
 
@@ -1433,7 +1444,7 @@ void world_keepsake_melee_hit(struct Thing *shooter, struct Thing *trgtng, long 
     const int knock = world_keepsake_passive(shooter, WksP_Knockback);
     const int rupture = world_keepsake_passive(shooter, WksP_Rupture);
     const TbBool lucky = ((knock > 0) || (rupture > 0)) && wks_was_lucky(shooter);
-    if ((knock > 0) && lucky && (trgtng->class_id == TCls_Creature) && (trgtng->health > 0))
+    if ((knock > 0) && lucky && !world_boss_is_active(trgtng) && (trgtng->class_id == TCls_Creature) && (trgtng->health > 0))
     {
         /* as the World Boss's Cleave throws back (world_boss.c wb_throw_back: five thirds of the sliding's push) */
         const long dist = (long)knock * STL_PER_SLB * COORD_PER_STL;
@@ -1507,12 +1518,8 @@ long world_keepsake_shot_damage(const struct Thing *firing, long shot_model, lon
             damage = WKS_GEM_FIREBALL_DAMAGE;
     }
     const int power = world_keepsake_passive(firing, WksP_SpellPower);
-    if ((power > 0) && (damage > 0))
-    {
-        const struct ShotConfigStats *shotst = get_shot_model_stats((ThingModel)shot_model);
-        if ((shotst != NULL) && ((shotst->model_flags & ShMF_StrengthBased) == 0) && (strstr(shotst->code_name, "ARROW") == NULL))
-            damage += max(1L, damage * power / 100); /* (a spell: not a blow, not an arrow) */
-    }
+    if (power > 0 && damage > 0 && world_is_spell_shot((ThingModel)shot_model))
+        damage += max(1L, damage * power / 100);
     return damage;
 }
 

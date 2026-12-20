@@ -92,7 +92,7 @@ void world_pentagram_heart_destroyed(PlayerNumber by, const struct Thing *heartn
 void world_pentagram_portal_captured(PlayerNumber plyr_idx, int biome);            /* first in a biome: XP, Scout's Reward */
 void world_pentagram_fortress_razed(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y); /* XP, Crusade's End */
 void world_pentagram_raid_over(PlayerNumber plyr_idx, int made, int killed, double raid_power, double army_power);
-void world_pentagram_boss_won(PlayerNumber plyr_idx, int grade);                    /* XP, Boss Slayer's book */
+void world_pentagram_boss_won(PlayerNumber plyr_idx, int circle);                    /* XP, Boss Slayer's book */
 void world_pentagram_level_gained(PlayerNumber plyr_idx);                           /* a room, spell or trap level */
 TbBool world_pentagram_crusade_spared(PlayerNumber plyr_idx);                       /* Crusade's End */
 

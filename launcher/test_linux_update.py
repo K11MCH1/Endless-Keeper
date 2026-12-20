@@ -53,6 +53,79 @@ class LinuxUpdate(unittest.TestCase):
         self.assertTrue((self.game / "ek-launcher").stat().st_mode & 0o111)
         self.assertTrue((self.game / "lib/libtest.so").is_file())
 
+    def test_first_install_includes_defaults(self):
+        (self.game / "keeperfx.cfg").unlink()
+        self.apply(self.archive("keeperfx.cfg"))
+        self.assertEqual((self.game / "keeperfx.cfg").read_text(), "new")
+
+    def test_bootstrap_preserves_setup_on_older_archive(self):
+        (self.game / "endlesskeeper").unlink()
+        (self.game / "ek-launcher").write_text("setup")
+        (self.game / "ek-launcher-data").mkdir()
+        (self.game / "ek-launcher-data/linux-originals.txt").touch()
+        helper = self.game / "ek-launcher-data/update_linux.py"
+        helper.write_text("setup")
+        self.apply(self.archive("ek-launcher", "ek-launcher-data/update_linux.py"))
+        self.assertEqual((self.game / "endlesskeeper").read_text(), "new")
+        self.assertEqual((self.game / "ek-launcher").read_text(), "setup")
+        self.assertEqual(helper.read_text(), "setup")
+
+    def originals(self):
+        source = self.game / "Dungeon Keeper"
+        for name in updater.ORIGINALS.read_text().splitlines():
+            file = source / name.upper()
+            file.parent.mkdir(exist_ok=True, parents=True)
+            file.write_text(name)
+        (source / "KEEPER02.OGG").write_text("track")
+        return source
+
+    def test_setup(self):
+        def extract(work, root):
+            for name in ("sound/sound.dat", "data/loading64.pal", "ldata/front.pal", "fxdata/creature.cfg",
+                         "save/world", "keeperfx.cfg", "keeperfx.exe", "keeperfx-launcher-qt.exe"):
+                file = root / name
+                file.parent.mkdir(exist_ok=True)
+                file.write_text("base")
+
+        source = self.originals()
+        (self.game / "sound").mkdir()
+        (self.game / "sound/sound.dat").touch()
+        (self.game / "fxdata").mkdir()
+        (self.game / "fxdata/creature.cfg").write_text("patch")
+        with patch.object(updater, "extract_base", side_effect=extract), patch.object(updater.signal, "signal"):
+            updater.setup(self.game, source, True)
+        for name in updater.ORIGINALS.read_text().splitlines():
+            self.assertEqual((self.game / name).read_text(), name)
+            self.assertEqual((source / name.upper()).read_text(), name)
+        for name in ("sound/sound.dat", "data/loading64.pal", "ldata/front.pal"):
+            self.assertEqual((self.game / name).read_text(), "base")
+        self.assertEqual((self.game / "music/keeper02.ogg").read_text(), "track")
+        self.assertEqual((self.game / "fxdata/creature.cfg").read_text(), "patch")
+        for name in ("save/world", "keeperfx.cfg", "endlesskeeper-launcher.cfg", "endlesskeeper"):
+            self.assertEqual((self.game / name).read_text(), "old")
+        self.assertFalse(any(self.game.glob("*.exe")))
+
+    def test_no_download_for_incomplete_source(self):
+        with patch.object(updater, "request") as request, self.assertRaisesRegex(ValueError, "bluepal.dat"):
+            updater.setup(self.game, self.game, True)
+        request.assert_not_called()
+        self.assertFalse(list(self.game.glob(".ek-update-*")))
+
+    def test_import_only(self):
+        with patch.object(updater, "request") as request, patch.object(updater.signal, "signal"):
+            updater.setup(self.game, self.originals(), False)
+        request.assert_not_called()
+        self.assertTrue((self.game / "sound/atmos1.sbk").exists())
+
+    def test_base_digest_before_extraction(self):
+        response = io.BytesIO(b"wrong file")
+        response.headers = {}
+        with patch.object(updater, "request", return_value=response), patch.object(updater.shutil, "which", return_value="/usr/bin/7z"), \
+             patch.object(updater.subprocess, "Popen") as process, self.assertRaisesRegex(ValueError, "checksum"):
+            updater.setup(self.game, self.originals(), True)
+        process.assert_not_called()
+        self.assertFalse((self.game / "data").exists())
+
     def test_corrupt(self):
         with self.assertRaisesRegex(ValueError, "checksum"):
             self.apply(self.archive(), digest="sha256:" + "0" * 64)

@@ -6,7 +6,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include "net.h"
+#include "linux.h"
 #endif
 #include <algorithm>
 #include <atomic>
@@ -83,7 +83,7 @@ bool load_samples(const std::wstring &game_dir)
 #ifdef _WIN32
     std::ifstream f((game_dir + L"\\sound\\sound.dat").c_str(), std::ios::binary);
 #else
-    std::ifstream f(narrow(game_dir) + "/sound/sound.dat", std::ios::binary);
+    std::ifstream f(linux_launcher::data_path(narrow(game_dir), "sound/sound.dat"), std::ios::binary);
 #endif
     if (!f)
         return false;
@@ -116,12 +116,19 @@ bool load_samples(const std::wstring &game_dir)
 
 void work(std::wstring game_dir)
 {
-    if (!load_samples(game_dir) || g_stop)
+    if (!load_samples(game_dir))
+    {
+        engine_view_note("Heartbeat: could not read samples 150 and 151 from sound/sound.dat");
         return;
+    }
+    if (g_stop) return;
     SDL_AudioStream *s = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &g_samples[0].spec, nullptr, nullptr);
-    if (s == nullptr)
+    if (!s || !SDL_ResumeAudioStreamDevice(s))
+    {
+        engine_view_note((std::string("Heartbeat: ") + SDL_GetError()).c_str());
+        if (s) SDL_DestroyAudioStream(s);
         return;
-    SDL_ResumeAudioStreamDevice(s);
+    }
     g_stream = s;
 }
 
@@ -159,7 +166,10 @@ void heart_sound_start(const std::wstring &game_dir)
         return;
     g_audio_up = true;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
+    {
+        engine_view_note((std::string("Heartbeat: ") + SDL_GetError()).c_str());
         return;
+    }
     g_worker = std::thread(work, game_dir);
 }
 

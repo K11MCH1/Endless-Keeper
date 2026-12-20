@@ -41,6 +41,7 @@
 #include "local_camera.h"
 #include "world_pages.h"
 #include "world_alarm.h"
+#include "world_boss.h"
 #include "world_daynight.h"
 #include "world_misdeeds.h"
 #include "world_undead.h"
@@ -625,6 +626,9 @@ TbBool creature_move_to_using_teleport(struct Thing *thing, struct Coord3d *pos,
      && creature_instance_has_reset(thing, CrInst_TELEPORT)
      && (cctrl->instance_id == CrInst_NULL))
     {
+        /* The released gate is still solid. Walk up to it to fight. */
+        if (world_boss_breaching(thing))
+            return false;
         /* Endless parties need their digger to walk the last leg too.
            Once a route opens, the normal hero AI can target the Heart
            directly. Automatic Teleport would strand the whole escort. */

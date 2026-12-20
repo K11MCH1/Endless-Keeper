@@ -4,7 +4,7 @@
 /** @file world_consecrate.h
  *     Endless worlds: Consecrated Ground, the Monk's silence circle (the user, 2026-12-12).
  * @par Comment:
- *     A Monk in a fight casts a 5 slab circle for 10 seconds (30 seconds' cooldown): enemy creatures inside can't cast
+ *     A Monk in a fight casts a circle four slabs across for 10 seconds (30 seconds' cooldown): enemy creatures inside can't cast
  *     spells and wear the "silenced" mark; an enemy keeper can't cast powers, drop, pick up or slap there. One circle
  *     per place: a Monk must stand outside its side's live circle to cast, and Monks held back queue. Room-edge flames
  *     of the side's colour go round its edge clockwise. Hooks: creature_states_combt.c (casting), creature_instances.c

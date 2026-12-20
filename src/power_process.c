@@ -423,7 +423,7 @@ void store_backup_explored_flags_for_power_sight(struct PlayerInfo *player, stru
                 struct Map* mapblk = get_map_block_at(stl_x, stl_y);
                 if (!map_block_invalid(mapblk))
                 {
-                    if (pmask_has(mapblk->revealed, player->id_number))
+                    if (pmask_has(map_visibility(mapblk), player->id_number))
                         backup_explored[player->id_number][soe_y][soe_x] |= 0x01;
                     if ((mapblk->flags & SlbAtFlg_Unexplored) != 0)
                         backup_explored[player->id_number][soe_y][soe_x] |= 0x02;
@@ -489,7 +489,6 @@ void update_vertical_explored_flags_for_power_sight(struct PlayerInfo *player, s
                             struct SlabConfigStats* slabst = get_slab_stats(slb);
                             if ( !slabst->is_diggable )
                                 mapblk->flags &= ~(SlbAtFlg_TaggedValuable|SlbAtFlg_Unexplored);
-                            mapblk++;
                         }
                         stl_x += delta;
                     }

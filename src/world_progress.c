@@ -7,6 +7,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_progress.h"
+#include "world_assist.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -116,43 +117,43 @@ static const struct WprItem wpr_items[] = {
     {"WORKSHOP", "Workshop", WprK_Room, 1, WgB_Rocky},
     {"BRIDGE", "Bridge", WprK_Room, 1, WgB_Flooded},
     {"POWER_SIGHT", "Sight of Evil", WprK_Power, 1, WgB_Crystal},
-    {"POWER_SPEED", "Speed Monster", WprK_Power, 1, WgB_Sandstone},
-    {"GUARD_POST", "Guard Post", WprK_Room, 2, WgB_Earthen},
+    {"POWER_SPEED", "Speed Monster", WprK_Power, 2, WgB_Sandstone},
+    {"GUARD_POST", "Guard Post", WprK_Room, 1, WgB_Earthen},
     {"BARRACKS", "Barracks", WprK_Room, 2, WgB_Sandstone},
-    {"WOOD", "Wooden Door", WprK_Door, 2, WgB_Earthen},
-    {"ALARM", "Alarm Trap", WprK_Trap, 2, WgB_Rocky},
-    {"POISON_GAS", "Poison Gas Trap", WprK_Trap, 2, WgB_Flooded},
+    {"WOOD", "Wooden Door", WprK_Door, 1, WgB_Earthen},
+    {"ALARM", "Alarm Trap", WprK_Trap, 1, WgB_Rocky},
+    {"POISON_GAS", "Poison Gas Trap", WprK_Trap, 1, WgB_Flooded},
     {"POWER_OBEY", "Must Obey", WprK_Power, 2, WgB_Sandstone},
-    {"POWER_CALL_TO_ARMS", "Call to Arms", WprK_Power, 2, WgB_Earthen},
-    {"POWER_TUNNELLER", "Tunneller", WprK_Power, 2, WgB_Rocky},
-    {"PRISON", "Prison", WprK_Room, 3, WgB_Frozen},
+    {"POWER_CALL_TO_ARMS", "Call to Arms", WprK_Power, 1, WgB_Earthen},
+    {"POWER_TUNNELLER", "Create Tunneller", WprK_Power, 4, WgB_Rocky},
+    {"PRISON", "Prison", WprK_Room, 2, WgB_Frozen},
     {"TORTURE", "Torture Chamber", WprK_Room, 3, WgB_Volcanic},
-    {"BRACED", "Braced Door", WprK_Door, 3, WgB_Rocky},
-    {"LIGHTNING", "Lightning Trap", WprK_Trap, 3, WgB_Crystal},
-    {"POWER_HEAL_CREATURE", "Heal", WprK_Power, 3, WgB_Ruins},
+    {"BRACED", "Braced Door", WprK_Door, 2, WgB_Rocky},
+    {"LIGHTNING", "Lightning Trap", WprK_Trap, 2, WgB_Crystal},
+    {"POWER_HEAL_CREATURE", "Heal", WprK_Power, 2, WgB_Ruins},
     {"POWER_CONCEAL", "Conceal Monster", WprK_Power, 3, WgB_Frozen},
     {"POWER_HOLD_AUDIENCE", "Hold Audience", WprK_Power, 3, WgB_Ruins},
-    {"POWER_SLOW", "Slow", WprK_Power, 3, WgB_Flooded},
-    {"POWER_FLIGHT", "Flight", WprK_Power, 3, WgB_Volcanic},
+    {"POWER_SLOW", "Slow", WprK_Power, 5, WgB_Flooded},
+    {"POWER_FLIGHT", "Flight", WprK_Power, 5, WgB_Volcanic},
     {"POWER_VISION", "Vision", WprK_Power, 3, WgB_Crystal},
-    {"POWER_FREEZE", "Freeze", WprK_Power, 3, WgB_Frozen},
+    {"POWER_FREEZE", "Freeze", WprK_Power, 5, WgB_Frozen},
     {"TEMPLE", "Temple", WprK_Room, 4, WgB_Flooded},
     {"GRAVEYARD", "Graveyard", WprK_Room, 4, WgB_Frozen},
     {"SCAVENGER", "Scavenger Room", WprK_Room, 4, WgB_Volcanic},
-    {"STEEL", "Steel Door", WprK_Door, 4, WgB_Rocky},
-    {"BOULDER", "Boulder Trap", WprK_Trap, 4, WgB_Rocky},
-    {"LAVA", "Lava Trap", WprK_Trap, 4, WgB_Volcanic},
-    {"SENTRY", "Sentry Trap", WprK_Trap, 4, WgB_Sandstone},
-    {"POWER_LIGHTNING", "Lightning Strike", WprK_Power, 4, WgB_Crystal},
-    {"POWER_PROTECT", "Protect Monster", WprK_Power, 4, WgB_Ruins},
+    {"STEEL", "Iron Door", WprK_Door, 3, WgB_Rocky},
+    {"BOULDER", "Boulder Trap", WprK_Trap, 3, WgB_Rocky},
+    {"LAVA", "Lava Trap", WprK_Trap, 2, WgB_Volcanic},
+    {"SENTRY", "Sentry Trap", WprK_Trap, 5, WgB_Sandstone},
+    {"POWER_LIGHTNING", "Lightning Strike", WprK_Power, 3, WgB_Crystal},
+    {"POWER_PROTECT", "Protect Monster", WprK_Power, 3, WgB_Ruins},
     {"POWER_REBOUND", "Rebound", WprK_Power, 4, WgB_Crystal},
     {"POWER_CAVE_IN", "Cave-In", WprK_Power, 4, WgB_Rocky},
     {"POWER_TIME_BOMB", "Time Bomb", WprK_Power, 4, WgB_Volcanic},
     {"MAGIC", "Magic Door", WprK_Door, 5, WgB_Crystal},
     {"SECRET", "Secret Door", WprK_Door, 5, WgB_Ruins},
     {"MIDAS", "Midas Door", WprK_Door, 5, WgB_Sandstone},
-    {"WORD_OF_POWER", "Word of Power Trap", WprK_Trap, 5, WgB_Ruins},
-    {"TNT", "TNT", WprK_Trap, 5, WgB_Volcanic},
+    {"WORD_OF_POWER", "Word of Power Trap", WprK_Trap, 4, WgB_Ruins},
+    {"TNT", "Demolition Trap", WprK_Trap, 5, WgB_Volcanic},
     {"BALLISTA", "Ballista", WprK_Trap, 5, WgB_Sandstone},
     {"POWER_CHICKEN", "Chicken", WprK_Power, 5, WgB_Earthen},
     {"POWER_DISEASE", "Disease", WprK_Power, 5, WgB_Flooded},
@@ -161,6 +162,7 @@ static const struct WprItem wpr_items[] = {
 };
 #define WPR_ITEMS ((int)(sizeof(wpr_items) / sizeof(wpr_items[0])))
 #define WPR_LIBRARY 0
+#define WPR_WORKSHOP 2
 #define WPR_PRISON 14
 #define WPR_TORTURE 15
 #define WPR_ARMAGEDDON (WPR_ITEMS - 1)
@@ -195,10 +197,8 @@ static TbBool wpr_item_endless_off(int i)
 {
     return (i == WPR_ARMAGEDDON) || ((i >= 0) && (i < WPR_ITEMS) && ((strcmp(wpr_items[i].name, "POWER_DESTROY_WALLS") == 0) ||
         (strcmp(wpr_items[i].name, "POWER_DISEASE") == 0) || /* Disease: off since 2026-11-09 */
-        (strcmp(wpr_items[i].name, "POWER_TIME_BOMB") == 0) || /* Time Bomb and Tunneller: off since 2026-11-26 (the user) */
-        (strcmp(wpr_items[i].name, "POWER_TUNNELLER") == 0) ||
-        (strcmp(wpr_items[i].name, "POWER_FREEZE") == 0) || (strcmp(wpr_items[i].name, "POWER_SLOW") == 0) || /* off since */
-        (strcmp(wpr_items[i].name, "POWER_FLIGHT") == 0) || (strcmp(wpr_items[i].name, "POWER_VISION") == 0) || /* 2026-11-26 too */
+        (strcmp(wpr_items[i].name, "POWER_TIME_BOMB") == 0) ||
+        (strcmp(wpr_items[i].name, "POWER_VISION") == 0) ||
         (strcmp(wpr_items[i].name, "SCAVENGER") == 0))); /* the Scavenger Room: off since 2026-11-12 */
 }
 
@@ -214,8 +214,7 @@ struct WprPlayer {
     uint8_t offer_count;
     uint8_t offer_items[3];
     uint16_t offer_things[3];   /* the lore books on the map */
-    uint8_t kind_w[4];          /* the book kinds' chances (rooms, spells, traps and doors, duplicates); all 0: the start */
-    uint8_t kind_streak;        /* rooms, spells, traps or doors learnt one after another (no duplicate between) */
+    uint8_t raid_circle;        /* the Circle that set this raid's difficulty */
 };
 
 static int wpr_requested;
@@ -227,7 +226,8 @@ static int wpr_ids[WPR_ITEMS];  /* the item's room, power, trap or door kind (<=
 static ThingModel book_model, lore_model;
 
 #define WPR_SAVE_MAGIC 0x31475250u /* "PRG1" */
-#define WPR_SAVE_VERSION 7 /* 7: levels by work (2026-11-22): the allowed levels' bytes hold the bars' top bits, the entry
+#define WPR_SAVE_VERSION 8 /* 8: raid Circle in the retired kind weights */
+/* 7: levels by work (2026-11-22): the allowed levels' bytes hold the bars' top bits, the entry
                               researched now is the chosen one; */ /* 2: the seats that had the kit, after the players (16 bits); 3: as a player set (u8 words, the
                               words); 4: then the room levels (count, then per player 4 levels, 4 allowed, the room
                               researched now, the turn its level began waiting); 5: rooms and spells (players, entries,
@@ -237,9 +237,7 @@ static ThingModel book_model, lore_model;
 #define WPR_TRAINING 1
 /* Amenity Mastery (2026-11-11): the keeper's rooms, spells and traps with levels. Entries 0-3 rooms, 4-10 spells
  * (keeper powers), 11-16 more rooms, 17-20 traps, 21 the Alarm Trap and 22-26 the doors (2026-12-01, the Workshop's
- * leveling window). The order is saved: only append. A duplicate book no longer allows the next level outright: it
- * gives its entry XP, more the deeper it was found, and a level is allowed when the entry's bar is full; the Library
- * then researches it (the Workshop builds a trap's or a door's). */
+ * leveling window). The order is saved: only append. Duplicate lore adds progress to the matching entry. */
 #define WRL_ROOMS 27
 #define WRL_ENC_ROOMS 21 /* the entries Amenity Mastery's encoded table has (struct WrlNumbers), and lore books */
 #define WRL_FIRST_POWER 4
@@ -333,7 +331,7 @@ static const struct WrlNumbers *wrl_numbers(void)
 #define wrl_need (wrl_numbers()->need)
 /* Levels by work (the user, 2026-11-22): the Library's work fills the bar of the room or spell the keeper chose (the
    Library's spellbook window, world_level_window.c), the Workshop's the bar of the trap it makes, by time (wrl_need_of);
-   duplicate books give no levels any more. The Training Room has 20 levels: each opens 5 more creature levels (5 x its
+   duplicate lore adds to the same bar. The Training Room has 20 levels: each opens 5 more creature levels (5 x its
    level, up to 100). */
 #define WRL_TRAINING_ENTRY 3
 #define WRL_TRAINING_TOP 20
@@ -345,10 +343,14 @@ static const struct WrlNumbers *wrl_numbers(void)
                                                      that it reaches thin clients with the levels) */
 static uint8_t wpr_offer_circle[PLAYERS_MAX];     /* the circle of the book whose lore books are on offer */
 
-/** The lore book kind of an entry's level-up. Kinds are a byte shared with the research books (136-175), the outpost
- *  book (180) and the items' lore books (200-246): entries 0-11 have 184-195, 12-15 have 196-199, 16-23 have 128-135. */
+/* Save-compatible IDs. Later Workshop entries take the six unused slots after item lore. */
+#define WPR_EXTRA_LORE 247
+typedef char wpr_lore_fits[(WORLD_LORE_KIND_FIRST + WPR_ITEMS <= WPR_EXTRA_LORE &&
+    WPR_EXTRA_LORE + WRL_ROOMS - WRL_ENC_ROOMS <= CUSTOM_BOX_COUNT) ? 1 : -1];
 static int wrl_kind(int r)
 {
+    if (r >= WRL_ENC_ROOMS)
+        return WPR_EXTRA_LORE + r - WRL_ENC_ROOMS;
     return (r < 12) ? (WORLD_LEVELUP_KIND_FIRST + r) : (r < 16) ? (196 + r - 12) : (128 + r - 16);
 }
 
@@ -361,6 +363,8 @@ static int wrl_of_levelup_kind(int kind)
         r = 12 + kind - 196;
     else if ((kind >= 128) && (kind < 136))
         r = 16 + kind - 128;
+    else if (kind >= WPR_EXTRA_LORE && kind < WPR_EXTRA_LORE + WRL_ROOMS - WRL_ENC_ROOMS)
+        return WRL_ENC_ROOMS + kind - WPR_EXTRA_LORE;
     return ((r >= 0) && (r < WRL_ENC_ROOMS)) ? r : -1;
 }
 static int circle_of_pos(const struct Coord3d *pos);
@@ -410,7 +414,7 @@ void world_progress_request(int mode)
 }
 
 static void hell_hound_entrance(void);
-static TbBool wpr_hound_check; /* (defined with relock_hell_hounds) */
+static TbBool wpr_restore_creatures;
 static TbBool wpr_trap_check; /* (defined with repair_trap_looks) */
 void world_progress_level_start(void)
 {
@@ -423,12 +427,12 @@ void world_progress_level_start(void)
     world_amenity_reset();
     resolve_ids();
     if (world_mode_active())
-        hell_hound_entrance(); /* before the kit locks the portals' biome creatures */
+        hell_hound_entrance();
     wpr_mode = wpr_requested;
     wpr_requested = 0;
     wpr_kit_given = false;
     wpr_kit_players = pmask_none();
-    wpr_hound_check = true;
+    wpr_restore_creatures = true;
     wpr_trap_check = true;
     if ((wpr_mode > 0) && (book_model <= 0))
     {
@@ -486,16 +490,36 @@ uint8_t world_progress_book_kind(int grade, int biome)
 {
     grade = max(1, min(grade, 5));
     biome = world_biome_parent(biome); /* 8 biomes per grade: version 7's provinces are their parent biome's books */
-    return (uint8_t)(128 + 8 * grade + biome);
+    return (uint8_t)(128 + 8 * grade + max(0, min(7, biome)));
 }
 
-int world_progress_grade_at(double slabs)
+/* Rows are per roll. The cover and each of the two choices use independent rolls. */
+static const uint8_t book_odds[9][5] = {
+    {94,  5,  1,  0,  0},
+    {84, 10,  5,  1,  0},
+    {70, 15, 10,  5,  0},
+    {40, 30, 20, 10,  0},
+    {10, 50, 25, 15,  0},
+    { 0, 40, 35, 25,  0},
+    { 0, 24, 45, 30,  1},
+    { 0,  0, 60, 30, 10},
+    { 0,  0, 30, 50, 20},
+};
+
+static int book_grade(int circle, unsigned available, uint64_t roll)
 {
-    if (slabs < 160) return 1;
-    if (slabs < 260) return 2;
-    if (slabs < 400) return 3;
-    if (slabs < 550) return 4;
-    return 5;
+    const uint8_t *row = book_odds[max(1, min(9, circle)) - 1];
+    int total = 0;
+    for (int k = 0; k < 5; k++)
+        if (available & (1u << k))
+            total += row[k];
+    if (!total)
+        return 0;
+    int pick = (int)(roll % (uint64_t)total);
+    for (int k = 0; k < 5; k++)
+        if ((available & (1u << k)) && (pick -= row[k]) < 0)
+            return k + 1;
+    return 0;
 }
 
 /******************************************************************************/
@@ -512,8 +536,7 @@ static TbBool kit_power(const char *name)
         (strcmp(name, "POWER_EXPEDITION") == 0); /* the Expedition spell from the start (world_expedition.c) */
 }
 
-static void lock_portal_creatures(PlayerNumber plyr_idx);
-static void hell_hound_entrance(void);
+static void update_portal_creatures(PlayerNumber p, TbBool init);
 
 /** The world's Game Rules (2026-12-10, the Rooms, Spells, Doors & Traps page): what a human keeper starts with beyond the
  *  kit - an item switched off is locked (the kit's too), Unlocked is had from the start, Researched opens its research
@@ -527,6 +550,8 @@ static void apply_rule_items(PlayerNumber plyr_idx)
     for (int k = 0; k < world_game_rules_item_count(); k++)
     {
         const struct WgrItemInfo *it = world_game_rules_item_info(k);
+        if (it->kind == WgrI_Creature)
+            continue;
         const struct NamedCommand *desc = (it->kind == WgrI_Room) ? room_desc : (it->kind == WgrI_Spell) ? power_desc :
             (it->kind == WgrI_Trap) ? trap_desc : door_desc;
         const long id = get_id(desc, it->name);
@@ -588,11 +613,7 @@ static void apply_kit(PlayerNumber plyr_idx)
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon))
         return;
-    /* The Hell Hound's entrance first. The portal creatures are locked only when no room holds them back, and the
-       Hell Hound still asked for a Scavenger Room when the kit was given (its Lair rule came two turns later, with
-       ban_powers): it was left out of the lock, and then came from any portal to a Lair of 9 (2026-11-12 to 11-14). */
-    hell_hound_entrance();
-    lock_portal_creatures(plyr_idx);
+    update_portal_creatures(plyr_idx, true);
     int rooms = 0, powers = 0;
     for (int i = 0; room_desc[i].name != NULL; i++)
     {
@@ -632,7 +653,7 @@ static void set_tooltips(void)
         for (int b = 0; b < WG_V6_BIOMES; b++) /* the kinds' own biomes (the provinces share their parents') */
         {
             snprintf(game.box_tooltip[world_progress_book_kind(g, b)], MESSAGE_TEXT_LEN,
-                "Research book (grade %d, %s): carry it onto your ground and click it to learn something new", g,
+                "Research book (grade %d, %s). Click on your ground to reveal its choices.", g,
                 wg_biome_name(b));
         }
     }
@@ -641,15 +662,12 @@ static void set_tooltips(void)
         snprintf(game.box_tooltip[WORLD_LORE_KIND_FIRST + i], MESSAGE_TEXT_LEN, "Lore book: click to learn the %s",
             wpr_items[i].label);
     }
-    for (int r = 0; r < WRL_ENC_ROOMS; r++) /* (the doors and the Alarm Trap have no lore books: kinds 136+ are research books) */
-    {
+    for (int r = 0; r < WRL_ROOMS; r++)
         snprintf(game.box_tooltip[wrl_kind(r)], MESSAGE_TEXT_LEN,
-            "Lore book: click to add to your mastery of the %s%s (a full bar lets your %s)", wrl_labels[r],
-            WRL_IS_POWER(r) ? " spell" : "", WRL_IS_TRAP(r) ? "Workshop build its next level" :
-            "Library research its next level");
-    }
-    snprintf(game.box_tooltip[WORLD_OUTPOST_BOOK_KIND], MESSAGE_TEXT_LEN,
-        "Heroes' spellbook: imps take it to your Library, where it opens something new to research");
+            "Upgrade the %s. Adds progress towards its next %s level.", wrl_labels[r],
+            r >= WRL_FIRST_TRAP ? "Workshop" : "Library");
+    for (int k = WORLD_HERO_BOOK_FIRST; k <= WORLD_OUTPOST_BOOK_KIND; k++)
+        snprintf(game.box_tooltip[k], MESSAGE_TEXT_LEN, "Heroes' spellbook. Click on your ground to reveal its choices.");
 }
 
 void world_progress_first_turn(void)
@@ -682,86 +700,61 @@ void world_progress_new_player(PlayerNumber plyr_idx)
 }
 
 /******************************************************************************/
-/* creatures (2026-11-07): the ones a room locks wait for that room (stock attraction wants it built); the
-   others come with portals: owning one unlocks the creatures of its biome, where the campaign has them.
-   Flies, Beetles and Spiders (the user, 2026-11-15) come from any portal: no biome holds them back, only the rooms
-   their entrance asks for (none, a Lair of 1, a Hatchery and a Lair of 9) - wpr_free_creatures */
-#define WPR_BIOME(b) (1u << (b))
-static const char *const wpr_free_creatures[] = {"FLY", "BUG", "SPIDER"};
-#define WPR_FREE_CREATURES ((int)(sizeof(wpr_free_creatures) / sizeof(wpr_free_creatures[0])))
-static const struct { const char *name; uint32_t biomes; } wpr_portal_creatures[] = {
-    {"BILE_DEMON", WPR_BIOME(WgB_Rocky) | WPR_BIOME(WgB_Volcanic) | WPR_BIOME(WgB_Ruins)},
-    {"DRAGON",     WPR_BIOME(WgB_Volcanic) | WPR_BIOME(WgB_Crystal) | WPR_BIOME(WgB_Sandstone)},
-    {"HELL_HOUND", WPR_BIOME(WgB_Volcanic)}, /* 2026-11-12: with a Lair of 9, not a Scavenger Room */
+/* Portal attraction still checks the creature's rooms and pool. These two
+ * permissions are permanent until a new dungeon resets its breached Circle. */
+static const struct { const char *name; int circle; } wpr_portal_creatures[] = {
+    {"BILE_DEMON", 2}, {"DRAGON", 3}
 };
 #define WPR_PORTAL_CREATURES ((int)(sizeof(wpr_portal_creatures) / sizeof(wpr_portal_creatures[0])))
 
-/** Does a room outside the starting kit stand in the creature's way (its entrance needs it)? */
-static TbBool creature_room_locked(ThingModel model)
-{
-    const struct CreatureModelConfig *crconf = creature_stats_get(model);
-    for (int i = 0; i < ENTRANCE_ROOMS_COUNT; i++)
-    {
-        const RoomKind rk = crconf->entrance_rooms[i];
-        if ((rk == RoK_NONE) || (crconf->entrance_slabs_req[i] <= 0))
-            continue;
-        const char *name = get_conf_parameter_text(room_desc, rk);
-        if ((name == NULL) || !kit_room(name))
-            return true;
-    }
-    return false;
-}
-
-/** The portal creature's model, or 0 when this game has none or a room locks it. */
 static ThingModel portal_creature_model(int k)
 {
     const long model = get_id(creature_desc, wpr_portal_creatures[k].name);
-    if ((model <= 0) || (model >= game.conf.crtr_conf.model_count) || creature_room_locked((ThingModel)model))
-        return 0;
-    return (ThingModel)model;
+    return model > 0 && model < game.conf.crtr_conf.model_count ? (ThingModel)model : 0;
 }
 
-static void lock_portal_creatures(PlayerNumber plyr_idx)
+static void update_portal_creatures(PlayerNumber p, TbBool init)
 {
-    struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
-    if (dungeon_invalid(dungeon))
+    struct Dungeon *d = get_players_num_dungeon(p);
+    if (dungeon_invalid(d))
         return;
-    int locked = 0;
-    for (int k = 0; k < WPR_PORTAL_CREATURES; k++)
+    if (init)
     {
-        const ThingModel model = portal_creature_model(k);
-        if ((model > 0) && dungeon->creature_allowed[model])
+        /* Reapply the portal pool on creation and load. This also clears old biome locks.
+         * Only the two Circle permissions below can change during play. */
+        for (int k = 0; k < world_game_rules_item_count(); k++)
         {
-            dungeon->creature_allowed[model] = 0;
-            locked++;
+            const struct WgrItemInfo *it = world_game_rules_item_info(k);
+            if (it->kind != WgrI_Creature)
+                continue;
+            const long model = get_id(creature_desc, it->name);
+            if (model > 0 && model < game.conf.crtr_conf.model_count)
+                d->creature_allowed[model] = world_rules_item_on(k);
         }
     }
-    SYNCLOG("World progress: player %d's portals bring creatures by biome (%d locked until then)", (int)plyr_idx, locked);
-}
-
-void world_progress_portal_owned(PlayerNumber plyr_idx, int biome)
-{
-    if (!world_progress_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || !world_player_is_human(plyr_idx) ||
-        (biome < 0) || (biome >= WgB_COUNT))
-        return;
-    struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
-    if (dungeon_invalid(dungeon))
-        return;
+    const int circle = world_circles_breached(p);
     for (int k = 0; k < WPR_PORTAL_CREATURES; k++)
     {
-        if ((wpr_portal_creatures[k].biomes & WPR_BIOME(world_biome_parent(biome))) == 0) /* a province: its parent's */
-            continue;
         const ThingModel model = portal_creature_model(k);
-        if ((model > 0) && !dungeon->creature_allowed[model])
+        if (model > 0)
         {
-            dungeon->creature_allowed[model] = 1;
-            SYNCLOG("World progress: player %d's portal in %s brings %s", (int)plyr_idx, wg_biome_name(biome),
-                wpr_portal_creatures[k].name);
+            const int rule = world_game_rules_item_find(WgrI_Creature, wpr_portal_creatures[k].name);
+            d->creature_allowed[model] = world_rules_item_on(rule) &&
+                (circle >= wpr_portal_creatures[k].circle || world_rules_item_how(rule) == WgrH_Unlocked);
         }
     }
 }
 
-/******************************************************************************/
+TbBool world_progress_growth_waits(const struct Thing *thing)
+{
+    if (!world_progress_active() || !world_player_is_human(thing->owner) ||
+        world_circles_breached(thing->owner) >= wpr_portal_creatures[1].circle)
+        return false;
+    const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
+    return crconf->grow_up > 0 && crconf->grow_up == portal_creature_model(1) &&
+        creature_control_get_from_thing(thing)->exp_level + 1 >= creature_levels_count(thing);
+}
+
 /* books in the world */
 int world_progress_books_of(const struct WgStructRef *ref, uint64_t world_seed, TbBool guaranteed, uint8_t *box_kind)
 {
@@ -781,8 +774,8 @@ int world_progress_books_of(const struct WgStructRef *ref, uint64_t world_seed, 
     {
         count = ((ref->distance >= 260.0) || (ref->biome == WgB_Ruins)) ? 2 : 1;
     }
-    const int grade = guaranteed ? 1 : world_progress_grade_at(ref->distance);
-    *box_kind = world_progress_book_kind(grade, ref->biome);
+    /* A structure gets a seeded default. Individual positions are resolved on first thaw. */
+    *box_kind = world_progress_book_kind(book_grade(world_circle_of_distance(ref->distance), 31, wpr_mix(h)), ref->biome);
     return count;
 }
 
@@ -798,7 +791,7 @@ static struct Thing *make_book(ThingModel model, const struct Coord3d *pos, Play
     return thing;
 }
 
-void world_progress_drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int grade, int biome, int count)
+static void drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int circle, int biome, int count, int forced_grade)
 {
     if (!world_progress_active())
         return;
@@ -810,15 +803,24 @@ void world_progress_drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int gra
         pos.y.val = subtile_coord_center(stl_y + dy[i % 5]);
         pos.z.val = 0;
         pos.z.val = get_floor_height_at(&pos);
+        const uint64_t roll = wpr_mix(world_seed() ^ ((uint64_t)game.play_gameturn << 32) ^
+            ((uint64_t)(uint32_t)stl_x << 16) ^ (uint32_t)stl_y ^ wpr_mix(i));
+        const int grade = forced_grade ? forced_grade : book_grade(circle, 31, roll);
         struct Thing *book = make_book(book_model, &pos, game.neutral_player_num, world_progress_book_kind(grade, biome));
         if (thing_is_invalid(book))
             continue;
+        book->custom_box.box_circle = (uint8_t)circle;
         SYNCLOG("World progress: a grade %d research book (%s) at subtile (%d,%d)", grade, wg_biome_name(biome),
             (int)(stl_x + dx[i % 5]), (int)(stl_y + dy[i % 5]));
     }
 }
 
-void world_progress_raid(PlayerNumber plyr_idx, long day, int raid_idx, uint64_t world_seed)
+void world_progress_drop_books(MapSubtlCoord x, MapSubtlCoord y, int circle, int biome, int count)
+{
+    drop_books(x, y, max(1, min(9, circle)), biome, count, 0);
+}
+
+void world_progress_raid(PlayerNumber plyr_idx, long day, int raid_idx, int circle)
 {
     /* every raid carries a book (the user, 2026-11-20: raids bring fewer heroes now; it was the first raid of each
        day only, from day 1 - 2026-11-11 - and before that from day 2, one time in two) */
@@ -826,6 +828,7 @@ void world_progress_raid(PlayerNumber plyr_idx, long day, int raid_idx, uint64_t
     if (!world_progress_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
         return;
     wpr_players[plyr_idx].raid_pending++;
+    wpr_players[plyr_idx].raid_circle = (uint8_t)circle;
     SYNCLOG("World progress: day %ld's raid %d on player %d carries a research book", day, raid_idx + 1, (int)plyr_idx);
 }
 
@@ -848,9 +851,9 @@ void world_progress_creature_died(struct Thing *creatng)
     if ((target < 0) || (target >= PLAYERS_COUNT) || (wpr_players[target].raid_pending == 0))
         return;
     wpr_players[target].raid_pending--;
-    const long day = world_seat_day(target); /* the dungeon's own days (2026-11-12), not the world's */
-    const int grade = min(4, 1 + (int)((max(day, 1L) - 1) / 6));
-    world_progress_drop_books(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num, grade,
+    const int circle = wpr_players[target].raid_circle;
+    world_progress_drop_books(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num,
+        circle ? circle : world_circles_breached(target),
         world_biome_at_subtile(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num), 1);
 }
 
@@ -1036,10 +1039,12 @@ const unsigned char *world_book_draw_remap(const struct Thing *thing, int shade)
     {
         const int it = kind - WORLD_LORE_KIND_FIRST;
         grade = ((it >= 0) && (it < WPR_ITEMS)) ? wpr_items[it].tier : 0;
-    } else if ((kind >= WORLD_BOOK_KIND_FIRST) && (kind < WORLD_OUTPOST_BOOK_KIND))
+    } else if (kind >= WORLD_HERO_BOOK_FIRST && kind <= WORLD_OUTPOST_BOOK_KIND)
+        grade = kind - WORLD_HERO_BOOK_FIRST + 1;
+    else if ((kind >= WORLD_BOOK_KIND_FIRST) && (kind < WORLD_HERO_BOOK_FIRST))
         grade = (kind - 128) / 8;
     if (grade <= 0)
-        return NULL; /* (a heroes' spellbook keeps the ordinary look) */
+        return NULL;
     grade = min(grade, 5);
     wbc_build();
     if (!wbc_ready)
@@ -1435,6 +1440,7 @@ static int wrl_paid_level_speed(PlayerNumber p, int where)
     if (wrl_fast_kinds[0] == 0)
         wrl_resolve_workers();
     const long every = max(1L, (long)game.conf.rules[p].rooms.train_cost_frequency / 4);
+    const long reserve = world_assist_study_reserve(p,where);
     const CrtrStateId want = (where == 0) ? CrSt_Researching : CrSt_Manufacturing;
     for (ThingIndex i = dungeon->creatr_list_start, guard = 0; (i > 0) && (guard < CREATURES_COUNT); guard++)
     {
@@ -1446,7 +1452,7 @@ static int wrl_paid_level_speed(PlayerNumber p, int where)
         if (get_creature_state_besides_interruptions(t) != want)
             continue;
         const GoldAmount fee = calculate_correct_creature_training_cost(t);
-        if ((fee > 0) && (dungeon->total_money_owned < fee))
+        if ((fee > 0) && (dungeon->total_money_owned - fee < reserve))
             continue; /* (not paid: this worker's time levels nothing) */
         if ((fee > 0) && ((((long)(game.play_gameturn / 4)) + (long)t->index) % every == 0))
         {
@@ -1657,6 +1663,7 @@ void world_level_focus_packet(PlayerNumber p, int r)
     if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (r < 0) || (r >= WRL_ROOMS) ||
         !wrl_owned(p, r))
         return;
+    world_assist_pin(p, wrl_workshop_entry(r), r, wrl_level(p, r));
     if (wrl_workshop_entry(r))
     {
         /* the Workshop's leveling window (2026-12-01) */
@@ -2060,7 +2067,7 @@ static int circle_of_pos(const struct Coord3d *pos)
 /** The circle a book was found in: stamped when it is made or first comes out of a frozen chunk. */
 static int book_circle(struct Thing *thing)
 {
-    if (thing->custom_box.box_circle == 0)
+    if (thing->custom_box.box_circle == 0 || thing->custom_box.box_circle > 9)
         thing->custom_box.box_circle = (unsigned char)circle_of_pos(&thing->mappos);
     return thing->custom_box.box_circle;
 }
@@ -2068,8 +2075,17 @@ static int book_circle(struct Thing *thing)
 void world_progress_book_thawed(struct Thing *thing)
 {
     if (thing_exists(thing) && (thing->class_id == TCls_Object) && (book_model > 0) && (thing->model == book_model) &&
-        (thing->custom_box.box_circle == 0))
-        book_circle(thing);
+        (thing->custom_box.box_circle == 0 || thing->custom_box.box_circle > 9))
+    {
+        const int circle = book_circle(thing);
+        /* Generated caves, fortresses and converted set-piece spellbooks.
+         * Roll each cover at its world position only on the first thaw. */
+        int64_t x, y;
+        world_slab_to_world(subtile_slab(thing->mappos.x.stl.num), subtile_slab(thing->mappos.y.stl.num), &x, &y);
+        const int grade = book_grade(circle, 31, wpr_mix(world_seed() ^ wpr_mix((uint64_t)x) ^ (uint64_t)y));
+        thing->custom_box.box_kind = world_progress_book_kind(grade,
+            world_biome_at_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num));
+    }
 }
 
 /** The Workshop's part: a trap whose bar is full is built to its next level there, before the next crate. Returns
@@ -2197,31 +2213,86 @@ TbBool world_room_level_sacrifice(PlayerNumber p)
     return false;
 }
 
-static int open_set(PlayerNumber plyr_idx, int grade, int *out)
+/* One entry per item. Pending research never competes with discoveries.
+ * Existing Workshop unlocks count as owned as soon as they are manufacturable. */
+static int book_option(PlayerNumber p, int i)
 {
-    const struct WprPlayer *wp = &wpr_players[plyr_idx];
-    const int known = __builtin_popcountll(wp->unlocked);
+    if (!item_usable(i) || i == WPR_LIBRARY || i == WPR_TRAINING || wpr_item_off_for(i, p))
+        return -1;
+    const int kind = wpr_items[i].kind;
+    if (kind == WprK_Power && !library_buildable(p))
+        return -1;
+    if ((kind == WprK_Trap || kind == WprK_Door) && !item_had(p, WPR_WORKSHOP))
+        return -1;
+    if (i == WPR_TORTURE && !item_known(p, WPR_PRISON))
+        return -1;
+    if (!item_known(p, i) && !(wpr_players[p].unlocked & ((uint64_t)1 << i)))
+        return i;
+    const int r = wrl_of_item(i);
+    if (r < 0 || r == WRL_LAVA_ENTRY || !wrl_owned(p, r) || wrl_level(p, r) >= wrl_top_of(r))
+        return -1;
+    return WRL_ITEM(r);
+}
+
+static int option_item(int option)
+{
+    if (option < 0 || option >= WPR_OPTIONS)
+        return -1;
+    return option < WPR_ITEMS ? option : wrl_items[option - WPR_ITEMS];
+}
+
+static int option_kind(int option)
+{
+    return option >= WPR_ITEMS ? wrl_kind(option - WPR_ITEMS) : WORLD_LORE_KIND_FIRST + option;
+}
+
+/* Draw the colour first. Removing an empty colour redistributes only its
+ * weight, and a colour with zero weight stays unavailable. Distinct choices
+ * may be from any categories. A discovery has twice an upgrade's weight. */
+static int choose_options(PlayerNumber p, int circle, uint64_t roll, int *opt)
+{
+    struct { int option, tier, weight; } pool[WPR_ITEMS];
     int n = 0;
     for (int i = 0; i < WPR_ITEMS; i++)
     {
-        if (!item_usable(i) || (wp->unlocked & ((uint64_t)1 << i)))
+        const int option = book_option(p, i);
+        if (option < 0)
             continue;
-        if (wpr_item_disabled(i))
-            continue; /* Destroy Walls and Armageddon stay off */
-        if (item_known(plyr_idx, i))
-            continue; /* had already (researched, captured), or its research ("?") is open: not worth a book */
-        if (i == WPR_ARMAGEDDON)
-        {
-            if ((grade < 5) || (known < 40))
-                continue;
-        }
-        /* any tier (the user, 2026-11-22: "The Spellbook system was never supposed to grant Players Rooms, Spells and
-           Traps in order"): a keeper may get a Prison or Lightning Strike early */
-        if ((i == WPR_TORTURE) && !(wp->unlocked & ((uint64_t)1 << WPR_PRISON)) && !item_known(plyr_idx, WPR_PRISON))
-            continue; /* the Prison first, from a book or the Library (audit 2026-11-09) */
-        out[n++] = i;
+        pool[n].option = option;
+        pool[n].tier = wpr_items[i].tier;
+        pool[n].weight = option < WPR_ITEMS ? 2 : 1;
+        n++;
     }
-    return n; /* (no duplicates: levels come from the Library's and the Workshop's work, 2026-11-22) */
+    int count = 0;
+    while (count < 2 && n > 0)
+    {
+        unsigned available = 0;
+        for (int k = 0; k < n; k++)
+            available |= 1u << (pool[k].tier - 1);
+        roll = wpr_mix(roll + 1);
+        const int grade = book_grade(circle, available, roll);
+        if (!grade)
+            break;
+        int total = 0;
+        for (int k = 0; k < n; k++)
+            if (pool[k].tier == grade)
+                total += pool[k].weight;
+        roll = wpr_mix(roll + 1);
+        int pick = (int)(roll % (uint64_t)total);
+        for (int k = 0; k < n; k++)
+        {
+            if (pool[k].tier != grade)
+                continue;
+            pick -= pool[k].weight;
+            if (pick < 0)
+            {
+                opt[count++] = pool[k].option;
+                pool[k] = pool[--n];
+                break;
+            }
+        }
+    }
+    return count;
 }
 
 /** A book's chosen item after the Library and Training Room (the user, 2026-11-22): not learnt outright, its research
@@ -2234,14 +2305,22 @@ static void research_item(PlayerNumber plyr_idx, int i, const struct Coord3d *wh
         ((wpr_items[i].kind == WprK_Trap) || (wpr_items[i].kind == WprK_Door)) ? "the Workshop makes the first" : "the Library researches it");
 }
 
-/** A book's chosen item: its research opened, or a room the keeper has raised a level. */
-static void take_option(PlayerNumber plyr_idx, int i, const struct Coord3d *where, int circle)
+/* Duplicate lore is applied to the named entry, regardless of current focus. */
+static TbBool take_option(PlayerNumber p, int option, const struct Coord3d *where)
 {
-    (void)circle;
-    if (i >= WPR_ITEMS)
-        SYNCLOG("World progress: player %d's %s level-up book: levels come from work now", (int)plyr_idx, opt_label(i));
+    const int i = option_item(option);
+    if (i < 0 || book_option(p, i) != option)
+        return false;
+    if (option < WPR_ITEMS)
+        research_item(p, i, where);
     else
-        research_item(plyr_idx, i, where);
+    {
+        const int r = option - WPR_ITEMS;
+        const long need = wrl_need_of(p, r, wrl_level(p, r) + 1);
+        wrl_add_xp(p, r, (long)(((int64_t)need * wpr_items[i].tier + 19) / 20));
+        create_effect(where, TngEff_ResearchComplete, p);
+    }
+    return true;
 }
 
 static void unlock_item(PlayerNumber plyr_idx, int i, const struct Coord3d *where)
@@ -2288,73 +2367,11 @@ void world_progress_drop_outpost_book(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
     pos.y.val = subtile_coord_center(stl_y);
     pos.z.val = 0;
     pos.z.val = get_floor_height_at(&pos);
-    struct Thing *book = make_book(book_model, &pos, game.neutral_player_num, WORLD_OUTPOST_BOOK_KIND);
-    if (!thing_is_invalid(book))
-        SYNCLOG("World progress: a heroes' spellbook (%d) lies at subtile (%d,%d)", (int)book->index, (int)stl_x, (int)stl_y);
-}
-
-void world_progress_book_shelved(struct Thing *thing, struct Room *room)
-{
-    if (!world_progress_active() || !thing_exists(thing) || (thing->class_id != TCls_Object) || (thing->model != book_model) ||
-        (thing->custom_box.box_kind != WORLD_OUTPOST_BOOK_KIND) || room_is_invalid(room))
-        return;
-    const PlayerNumber plyr_idx = room->owner;
-    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || !world_player_is_human(plyr_idx))
-        return;
-    struct Coord3d pos = thing->mappos;
-    const uint64_t roll = wpr_mix(world_seed() ^ ((uint64_t)plyr_idx << 56) ^ ((uint64_t)thing->index << 32) ^
-        (uint64_t)(uint32_t)thing->creation_turn ^ 0x4F504249ULL);
-    book_circle(thing); /* (stamped; what a duplicate was worth, before 2026-11-22) */
-    destroy_book(thing);
-    if (item_usable(WPR_LIBRARY) && !library_buildable(plyr_idx))
-    {
-        unlock_item(plyr_idx, WPR_LIBRARY, &pos);
-        return;
-    }
-    if (item_usable(WPR_TRAINING) && !item_known(plyr_idx, WPR_TRAINING))
-    {
-        /* the Training Room comes right after the Library (2026-11-09) */
-        create_effect(&pos, TngEff_ResearchComplete, plyr_idx);
-        open_item_research(plyr_idx, WPR_TRAINING);
-        SYNCLOG("World progress: player %d's heroes' spellbook opens the Training Room's research", (int)plyr_idx);
-        return;
-    }
-    /* a random room, power, trap or door the keeper doesn't know yet, or a level one they have can still reach (the
-       Lair, the Hatchery and Create Imp too). Known items at their top level aren't rolled: late in a run nearly
-       every book was wasted, silently (audit 2026-11-09) */
-    int pool[WPR_OPTIONS], n = 0;
-    for (int i = 0; i < WPR_ITEMS; i++)
-    {
-        if (!item_usable(i) || wpr_item_disabled(i))
-            continue;
-        const int wr = wrl_of_item(i);
-        if (!((wr >= 0) && wrl_owned(plyr_idx, wr)) && !item_known(plyr_idx, i))
-            pool[n++] = i; /* (no duplicates since 2026-11-22) */
-    }
-    if (n == 0)
-    {
-        SYNCLOG("World progress: player %d's heroes' spellbook has nothing left to teach: a boon", (int)plyr_idx);
-        create_effect(&pos, TngEff_ResearchComplete, plyr_idx);
-        give_boon(plyr_idx, 5, roll);
-        return;
-    }
-    const int i = pool[roll % (uint64_t)n];
-    create_effect(&pos, TngEff_ResearchComplete, plyr_idx);
-    const int wr = wrl_of_item(i);
-    if ((wr >= 0) && wrl_owned(plyr_idx, wr))
-    {
-        SYNCLOG("World progress: player %d's heroes' spellbook is the %s, theirs already", (int)plyr_idx, wrl_labels[wr]);
-        return;
-    }
-    if (i >= WPR_ITEMS)
-        return;
-    if (item_known(plyr_idx, i))
-    {
-        SYNCLOG("World progress: player %d's heroes' spellbook is the %s, known already", (int)plyr_idx, wpr_items[i].label);
-        return;
-    }
-    open_item_research(plyr_idx, i);
-    SYNCLOG("World progress: player %d's heroes' spellbook opens the %s's research", (int)plyr_idx, wpr_items[i].label);
+    const int circle = circle_of_pos(&pos);
+    const uint64_t roll = wpr_mix(world_seed() ^ ((uint64_t)game.play_gameturn << 32) ^
+        ((uint64_t)(uint32_t)stl_x << 16) ^ (uint32_t)stl_y);
+    make_book(book_model, &pos, game.neutral_player_num,
+        (uint8_t)(WORLD_HERO_BOOK_FIRST + book_grade(circle, 31, roll) - 1));
 }
 
 /** Boxes that stack in a Library: Increase Level and Steal Hero. */
@@ -2439,160 +2456,6 @@ static void give_boon(PlayerNumber plyr_idx, int grade, uint64_t roll)
     }
 }
 
-/* A book's kind (the user, 2026-11-15): drawn first, by chance, then the book's choices are all of that kind. Rooms,
-   spells (keeper powers), traps (with doors: both are the Workshop's), duplicates; spells only once the keeper has the
-   Library, traps and doors only once it has the Workshop. A kind with nothing left to teach gives its chance to the
-   others. */
-enum WprBookKind { WBK_Room, WBK_Spell, WBK_Trap, WBK_Duplicate, WBK_COUNT };
-/* The kinds' chances move (the user, 2026-11-20): they start at these; learning a room, spell or trap/door (after the
-   Library and Training Room) takes WBK_STEP from its own kind and gives half each to the other two, and each one learnt
-   in a row (no duplicate between) adds WBK_DUP_STEP times the row's length to the duplicates; a duplicate learnt sets
-   the duplicates back to their start and ends the row, the rest gaining what they lose. No kind below WBK_MIN; the
-   four always add up to 100. */
-static const int wbk_chance[WBK_COUNT] = {40, 30, 20, 10};
-#define WBK_STEP 6
-#define WBK_DUP_STEP 2
-#define WBK_MIN 5
-static const char *const wbk_names[WBK_COUNT] = {"rooms", "spells", "traps and doors", "duplicates"};
-#define WPR_WORKSHOP 2
-
-static void wbk_defaults(struct WprPlayer *wp)
-{
-    if ((wp->kind_w[0] | wp->kind_w[1] | wp->kind_w[2] | wp->kind_w[3]) != 0)
-        return;
-    for (int b = 0; b < WBK_COUNT; b++)
-        wp->kind_w[b] = (uint8_t)wbk_chance[b];
-}
-
-/** Floors at WBK_MIN, then scales to 100 (the rounding's rest to the largest). */
-static void wbk_normalize(int *w)
-{
-    for (int b = 0; b < WBK_COUNT; b++)
-        w[b] = max(w[b], WBK_MIN);
-    int sum = 0;
-    for (int b = 0; b < WBK_COUNT; b++)
-        sum += w[b];
-    int out = 0, big = 0;
-    for (int b = 0; b < WBK_COUNT; b++)
-    {
-        w[b] = max(WBK_MIN, (w[b] * 100 + sum / 2) / sum);
-        out += w[b];
-        if (w[b] > w[big])
-            big = b;
-    }
-    w[big] += 100 - out;
-}
-
-static int wbk_of(int i);
-
-/** A book taught item i (chosen from its lore books, or at once): the kinds' chances move. */
-static void wbk_learned(PlayerNumber plyr_idx, int i)
-{
-    struct WprPlayer *wp = &wpr_players[plyr_idx];
-    wbk_defaults(wp);
-    int w[WBK_COUNT];
-    for (int b = 0; b < WBK_COUNT; b++)
-        w[b] = wp->kind_w[b];
-    const int k = wbk_of(i);
-    if (k == WBK_Duplicate)
-    {
-        wp->kind_streak = 0;
-        w[WBK_Duplicate] = wbk_chance[WBK_Duplicate];
-    } else
-    {
-        w[k] -= WBK_STEP;
-        for (int b = 0; b < WBK_Duplicate; b++)
-            if (b != k)
-                w[b] += WBK_STEP / 2;
-        if (wp->kind_streak < 255)
-            wp->kind_streak++;
-        w[WBK_Duplicate] += WBK_DUP_STEP * wp->kind_streak;
-    }
-    wbk_normalize(w);
-    for (int b = 0; b < WBK_COUNT; b++)
-        wp->kind_w[b] = (uint8_t)w[b];
-    SYNCLOG("World progress: player %d learnt %s from a book: the kinds' chances now rooms %d, spells %d, traps and doors %d, "
-        "duplicates %d (%d in a row)", (int)plyr_idx, opt_label(i), w[0], w[1], w[2], w[3], (int)wp->kind_streak);
-}
-
-static int wbk_of(int i)
-{
-    if (i >= WPR_ITEMS)
-        return WBK_Duplicate;
-    switch (wpr_items[i].kind)
-    {
-    case WprK_Power: return WBK_Spell;
-    case WprK_Trap:
-    case WprK_Door: return WBK_Trap;
-    default: return WBK_Room;
-    }
-}
-
-/** Keeps only the open items of one kind, drawn by wbk_chance among the kinds the keeper may get; returns how many
- *  are left (0: no kind it may get has anything). */
-static int book_kind_filter(PlayerNumber plyr_idx, int *open, int n, uint64_t roll)
-{
-    struct WprPlayer *wp = &wpr_players[plyr_idx];
-    wbk_defaults(wp);
-    const TbBool library = (wp->unlocked & ((uint64_t)1 << WPR_LIBRARY)) || item_had(plyr_idx, WPR_LIBRARY);
-    const TbBool workshop = (wp->unlocked & ((uint64_t)1 << WPR_WORKSHOP)) || item_had(plyr_idx, WPR_WORKSHOP);
-    int count[WBK_COUNT] = {0};
-    for (int k = 0; k < n; k++)
-        count[wbk_of(open[k])]++;
-    if (!library)
-        count[WBK_Spell] = 0;
-    if (!workshop)
-        count[WBK_Trap] = 0;
-    int total = 0;
-    for (int b = 0; b < WBK_COUNT; b++)
-        total += (count[b] > 0) ? wp->kind_w[b] : 0;
-    if (total <= 0)
-        return 0;
-    int pick = (int)(wpr_mix(roll ^ 0x4B494E44ULL) % (uint64_t)total), kind = 0;
-    for (int b = 0; b < WBK_COUNT; b++)
-    {
-        if (count[b] <= 0)
-            continue;
-        kind = b;
-        if (pick < wp->kind_w[b])
-            break;
-        pick -= wp->kind_w[b];
-    }
-    int m = 0;
-    for (int k = 0; k < n; k++)
-        if (wbk_of(open[k]) == kind)
-            open[m++] = open[k];
-    SYNCLOG("World progress: player %d's book is of %s (%d of them open; library %d, workshop %d; chances %d/%d/%d/%d)",
-        (int)plyr_idx, wbk_names[kind], m, (int)library, (int)workshop, wp->kind_w[0], wp->kind_w[1], wp->kind_w[2], wp->kind_w[3]);
-    return m;
-}
-
-/** A book's choices (the user, 2026-11-22): two of its kind, drawn at random, any tier. */
-#define WPR_CHOICES 2
-static int choose_options(const int *open, int n, int biome, uint64_t roll, int *opt)
-{
-    (void)biome;
-    int count = 0;
-    while ((count < WPR_CHOICES) && (count < n))
-    {
-        roll = wpr_mix(roll + (uint64_t)count + 1);
-        int cand[WPR_OPTIONS];
-        int m = 0;
-        for (int k = 0; k < n; k++)
-        {
-            TbBool taken = false;
-            for (int c = 0; c < count; c++)
-                taken = taken || (opt[c] == open[k]);
-            if (!taken)
-                cand[m++] = open[k];
-        }
-        if (m == 0)
-            break;
-        opt[count++] = cand[roll % (uint64_t)m];
-    }
-    return count;
-}
-
 static void destroy_book(struct Thing *thing)
 {
     /* an Imp carrying it to the Library lets go first (2026-12-01: picking a lore book destroyed the other offered one
@@ -2620,6 +2483,42 @@ static void destroy_book(struct Thing *thing)
     destroy_object(thing);
 }
 
+/* A saved slot can be reused. Check its model and payload before accepting
+ * a choice or removing its sibling. An Imp can be carrying the other book. */
+static struct Thing *offer_thing(const struct WprPlayer *wp, int j)
+{
+    const int option = wp->offer_items[j];
+    struct Thing *t = thing_get(wp->offer_things[j]);
+    if (option >= WPR_OPTIONS || !thing_exists(t) || t->class_id != TCls_Object ||
+        t->model != lore_model || t->custom_box.box_kind != option_kind(option))
+        return INVALID_THING;
+    return t;
+}
+
+int world_assist_offers(PlayerNumber p, struct AssistBook *books)
+{
+    const struct WprPlayer *wp = &wpr_players[p];
+    int count = 0;
+    for (int j = 0; j < wp->offer_count; ++j)
+    {
+        const int option = wp->offer_items[j];
+        const int i = option_item(option);
+        struct Thing *t = offer_thing(wp, j);
+        if (i < 0 || !thing_exists(t) || t->owner != p || book_option(p, i) != option)
+            continue;
+        books[count++] = (struct AssistBook){t, opt_label(option),
+            wpr_items[i].kind == WprK_Trap || wpr_items[i].kind == WprK_Door, option >= WPR_ITEMS};
+    }
+    return count;
+}
+
+TbBool world_assist_research_book(PlayerNumber p, const struct Thing *t)
+{
+    (void)p;
+    return world_progress_active() && world_progress_is_book(t) && t->model == book_model &&
+        t->custom_box.box_kind >= WORLD_BOOK_KIND_FIRST && t->custom_box.box_kind <= WORLD_OUTPOST_BOOK_KIND;
+}
+
 TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
 {
     if ((wpr_mode <= 0) || !thing_exists(thing) || (thing->class_id != TCls_Object) || (book_model <= 0) ||
@@ -2638,125 +2537,91 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
         return true; /* (lore offers are a human's) */
     struct WprPlayer *wp = &wpr_players[plyr_idx];
     struct Coord3d pos = thing->mappos;
-    if ((kind == WORLD_OUTPOST_BOOK_KIND) && computer && library_buildable(plyr_idx))
-    {
-        /* a computer keeper's outpost book with a Library: read like any book */
-    } else
-    if (kind == WORLD_OUTPOST_BOOK_KIND)
-    {
-        /* the first one teaches the Library (there is none to take it to); after that the imps take them there */
-        if (item_usable(WPR_LIBRARY) && !library_buildable(plyr_idx))
-        {
-            destroy_book(thing);
-            unlock_item(plyr_idx, WPR_LIBRARY, &pos);
-        }
-        return true;
-    }
     if (is_lore)
     {
-        TbBool offered = false;
-        for (int c = 0; c < wp->offer_count; c++)
-            offered = offered || (wp->offer_things[c] == thing->index);
-        if (!offered)
+        int choice = -1;
+        for (int j = 0; j < wp->offer_count; j++)
+            if (offer_thing(wp, j) == thing)
+                choice = j;
+        if (choice < 0)
+            return true;
+        const TbBool taken = take_option(plyr_idx, wp->offer_items[choice], &pos);
+        if (!taken)
         {
-            SYNCLOG("World progress: player %d's click on lore book %d: not their offer, nothing learnt", (int)plyr_idx,
-                (int)thing->index);
+            /* An upgrade may have finished while the choice was open. */
+            destroy_book(thing);
+            wp->offer_things[choice] = 0;
             return true;
         }
-        const int item = is_levelup ? WRL_ITEM(wrl_of_levelup_kind(kind)) : (kind - WORLD_LORE_KIND_FIRST);
-        if ((item >= WPR_ITEMS) && (item < WPR_OPTIONS))
+        for (int j = 0; j < wp->offer_count; j++)
         {
-            SYNCLOG("World progress: player %d's %s level-up book: levels come from work now", (int)plyr_idx,
-                opt_label(item));
-        } else
-        if (item_usable(item) && !wpr_item_disabled(item) && !(wp->unlocked & ((uint64_t)1 << item)) && !item_known(plyr_idx, item))
-        {
-            research_item(plyr_idx, item, &pos);
-            wbk_learned(plyr_idx, item);
-        }
-        for (int c = 0; c < wp->offer_count; c++)
-        {
-            struct Thing *other = thing_get(wp->offer_things[c]);
-            if ((other != thing) && thing_exists(other) && (other->class_id == TCls_Object) && (other->model == lore_model))
+            struct Thing *other = offer_thing(wp, j);
+            if (thing_exists(other))
                 destroy_book(other);
         }
         wp->offer_count = 0;
-        destroy_book(thing);
         return true;
     }
-    if (wp->offer_count > 0)
+    TbBool pending = false;
+    for (int j = 0; j < wp->offer_count; j++)
     {
-        /* an offer is open while its lore books are on the map: this book waits */
-        TbBool open = false;
-        for (int c = 0; c < wp->offer_count; c++)
-        {
-            const struct Thing *lore = thing_get(wp->offer_things[c]);
-            open = open || (thing_exists(lore) && (lore->class_id == TCls_Object) && (lore->model == lore_model));
-        }
-        if (open)
-            return true;
-        wp->offer_count = 0;
+        struct Thing *other = offer_thing(wp, j);
+        if (!thing_exists(other))
+            continue;
+        const int i = option_item(wp->offer_items[j]);
+        if (i >= 0 && book_option(plyr_idx, i) == wp->offer_items[j])
+            pending = true;
+        else
+            destroy_book(other);
     }
-    const int grade = max(1, min((kind - 128) / 8, 5));
-    const int biome = (kind - 128) % 8;
-    const int circle = book_circle(thing); /* where it was found: what a duplicate in it is worth */
+    if (pending)
+        return true;
+    wp->offer_count = 0;
+    const int grade = (kind >= WORLD_HERO_BOOK_FIRST && kind <= WORLD_OUTPOST_BOOK_KIND) ?
+        kind - WORLD_HERO_BOOK_FIRST + 1 : max(1, min((kind - 128) / 8, 5));
+    const int circle = book_circle(thing);
     wp->books_read++;
     wp->best_grade = (uint8_t)max((int)wp->best_grade, grade);
     const uint64_t roll = wpr_mix(world_seed() ^ ((uint64_t)plyr_idx << 56) ^ ((uint64_t)wp->books_read << 24) ^ 0x424F4F4BULL);
-    int open[WPR_OPTIONS];
-    const int n = open_set(plyr_idx, grade, open);
-    SYNCLOG("World progress: player %d reads a grade %d book (%s), %d things it could teach", (int)plyr_idx, grade,
-        wg_biome_name(biome), n);
     destroy_book(thing);
-    if (n == 0)
+    for (int i = WPR_LIBRARY; i <= WPR_TRAINING; i++)
+    {
+        if (item_usable(i) && !wpr_item_off_for(i, plyr_idx) && !item_known(plyr_idx, i))
+        {
+            unlock_item(plyr_idx, i, &pos);
+            return true;
+        }
+    }
+    int opt[2] = {0};
+    const int k = choose_options(plyr_idx, circle, roll, opt);
+    if (!k)
     {
         give_boon(plyr_idx, grade, roll);
         return true;
     }
-    if (item_usable(WPR_LIBRARY) && !(wp->unlocked & ((uint64_t)1 << WPR_LIBRARY)))
-    {
-        /* the first book teaches the Library */
-        unlock_item(plyr_idx, WPR_LIBRARY, &pos);
-        return true;
-    }
-    if (item_usable(WPR_TRAINING) && !(wp->unlocked & ((uint64_t)1 << WPR_TRAINING)) && !item_had(plyr_idx, WPR_TRAINING))
-    {
-        /* and the second the Training Room (2026-11-09) */
-        unlock_item(plyr_idx, WPR_TRAINING, &pos);
-        return true;
-    }
-    const int nk = book_kind_filter(plyr_idx, open, n, roll);
-    if (nk == 0)
-    {
-        give_boon(plyr_idx, grade, roll); /* nothing of a kind it may get yet */
-        return true;
-    }
-    int opt[3] = {0};
-    const int k = choose_options(open, nk, biome, roll, opt);
     static int automatic = -1;
     if (automatic < 0)
         automatic = ((getenv("KFX_WORLD_PROGRESS") != NULL) && (strcmp(getenv("KFX_WORLD_PROGRESS"), "auto") == 0)) ? 1 : 0;
-    if ((wpr_mode == 2) || automatic || (k == 1) || (lore_model <= 0) || computer)
+    if ((wpr_mode == 2) || automatic || (k == 1) || (lore_model == book_model) || computer)
     {
         if (computer)
             SYNCLOG("World progress: computer keeper %d learns %s from a grade %d book", (int)plyr_idx, opt_label(opt[0]), grade);
-        take_option(plyr_idx, opt[0], &pos, circle);
-        wbk_learned(plyr_idx, opt[0]);
+        take_option(plyr_idx, opt[0], &pos);
         return true;
     }
     wpr_offer_circle[plyr_idx] = (uint8_t)circle;
     /* the offer: lore books beside where the book lay, on the reader's ground */
     const MapSubtlCoord sx = pos.x.stl.num, sy = pos.y.stl.num;
-    static const int ox[] = {-1, 1, 0}, oy[] = {0, 0, 1};
+    static const int ox[] = {-1, 1};
     wp->offer_count = 0;
     for (int c = 0; c < k; c++)
     {
         struct Coord3d lp;
         lp.x.val = subtile_coord_center(sx + ox[c]);
-        lp.y.val = subtile_coord_center(sy + oy[c]);
+        lp.y.val = subtile_coord_center(sy);
         lp.z.val = 0;
         lp.z.val = get_floor_height_at(&lp);
-        const int lore_kind = (opt[c] >= WPR_ITEMS) ? wrl_kind(opt[c] - WPR_ITEMS) : (WORLD_LORE_KIND_FIRST + opt[c]);
+        const int lore_kind = option_kind(opt[c]);
         struct Thing *lore = make_book(lore_model, &lp, plyr_idx, (uint8_t)lore_kind);
         if (thing_is_invalid(lore))
             continue;
@@ -2765,13 +2630,9 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
         wp->offer_things[wp->offer_count] = lore->index;
         wp->offer_count++;
     }
-    SYNCLOG("World progress: player %d is offered %s%s%s%s%s", (int)plyr_idx, opt_label(opt[0]),
-        (k > 1) ? ", " : "", (k > 1) ? opt_label(opt[1]) : "", (k > 2) ? ", " : "", (k > 2) ? opt_label(opt[2]) : "");
+    SYNCLOG("World progress: player %d is offered %s and %s", (int)plyr_idx, opt_label(opt[0]), opt_label(opt[1]));
     if (wp->offer_count == 0)
-    {
-        take_option(plyr_idx, opt[0], &pos, circle);
-        wbk_learned(plyr_idx, opt[0]);
-    }
+        take_option(plyr_idx, opt[0], &pos);
     return true;
 }
 
@@ -2808,8 +2669,8 @@ static void test_books(void)
         for (int i = 0; i < want; i++)
         {
             /* (grade 0: grades 1 to 5 in turn, to see their colours side by side) */
-            world_progress_drop_books(heart->mappos.x.stl.num + 3 + (i % 5), heart->mappos.y.stl.num + 3 + (i / 5),
-                (grade > 0) ? grade : 1 + (i % 5), i % WgB_COUNT, 1);
+            drop_books(heart->mappos.x.stl.num + 3 + (i % 5), heart->mappos.y.stl.num + 3 + (i / 5),
+                circle_of_pos(&heart->mappos), i % WgB_COUNT, 1, (grade > 0) ? grade : 1 + (i % 5));
         }
     }
 }
@@ -2847,8 +2708,8 @@ static void test_keeper_books(void)
         if (!thing_exists(heart))
             continue;
         for (int i = 0; i < want; i++)
-            world_progress_drop_books(heart->mappos.x.stl.num + 3 + (i % 3), heart->mappos.y.stl.num + 3 + (i / 3), grade,
-                i % WgB_COUNT, 1);
+            drop_books(heart->mappos.x.stl.num + 3 + (i % 3), heart->mappos.y.stl.num + 3 + (i / 3), circle_of_pos(&heart->mappos),
+                i % WgB_COUNT, 1, grade);
         SYNCLOG("World progress: test switch KFX_WORLD_KEEPERBOOKS: %d grade %d books beside computer keeper %d's heart", want,
             grade, (int)p);
     }
@@ -3081,9 +2942,7 @@ static void test_room_levels(void)
     }
 }
 
-/** Hell Hounds were drawn only by a Scavenger Room, which is off in endless worlds (2026-11-12): they come to a Lair
- *  of 9 slabs instead, once the keeper owns a portal in volcanic ground (they are one of the portals' biome
- *  creatures). The level's config is this machine's, read again with each level: set on every machine. */
+/** Replace the disabled Scavenger Room with a Lair and Guard Post on every machine. */
 static void hell_hound_entrance(void)
 {
     /* and the world's creature cap (2026-11-12): MapCreatureLimit (1000) stopped portals, Create Imp, wild packs and
@@ -3096,10 +2955,12 @@ static void hell_hound_entrance(void)
     }
     const long model = get_id(creature_desc, "HELL_HOUND");
     const long lair = get_id(room_desc, "LAIR");
-    if ((model <= 0) || (lair <= 0) || (model >= game.conf.crtr_conf.model_count))
+    const long guard = get_id(room_desc, "GUARD_POST");
+    if ((model <= 0) || (lair <= 0) || (guard <= 0) || (model >= game.conf.crtr_conf.model_count))
         return;
     struct CreatureModelConfig *crconf = creature_stats_get((ThingModel)model);
-    if ((crconf->entrance_rooms[0] == (RoomKind)lair) && (crconf->entrance_slabs_req[0] == 9))
+    if ((crconf->entrance_rooms[0] == (RoomKind)lair) && (crconf->entrance_slabs_req[0] == 9) &&
+        crconf->entrance_rooms[1] == (RoomKind)guard && crconf->entrance_slabs_req[1] == 1)
         return;
     for (int k = 0; k < ENTRANCE_ROOMS_COUNT; k++)
     {
@@ -3108,7 +2969,8 @@ static void hell_hound_entrance(void)
     }
     crconf->entrance_rooms[0] = (RoomKind)lair;
     crconf->entrance_slabs_req[0] = 9;
-    SYNCLOG("World progress: Hell Hounds come to a Lair of 9 slabs (no Scavenger Room in endless worlds)");
+    crconf->entrance_rooms[1] = (RoomKind)guard;
+    crconf->entrance_slabs_req[1] = 1;
 }
 
 /** Set pieces (world_setpiece.c, 2026-11-25): a map's spellbooks and rooms of what stays off are left out. By name,
@@ -3131,10 +2993,7 @@ TbBool world_progress_room_banned(RoomKind rkind)
     return wpr_banned(WprK_Room, room_desc, (long)rkind);
 }
 
-/** Destroy Walls, Armageddon, Disease, Time Bomb, Tunneller, Freeze, Slow, Flight and Vision stay off in endless worlds for
- *  every keeper, AI ones too, and so do their spellbooks: neither
- *  researchable nor usable. */
-static void hell_hound_entrance(void);
+/** Enforce the disabled item list on existing dungeons and physical spellbooks. */
 static void ban_powers(void)
 {
     hell_hound_entrance();
@@ -3465,55 +3324,6 @@ static void test_traps(void)
     }
 }
 
-/** Worlds begun before the fix above have Hell Hounds allowed for keepers who own no portal in volcanic ground: they
- *  are locked again (the Hell Hounds a keeper has stay). Looked at once after each start or load of a world, when the
- *  world's portals are known. A keeper who once owned such a portal and lost it to another keeper is locked too:
- *  the save doesn't say who owned what before. */
-static TbBool wpr_hound_check = true;
-static void relock_hell_hounds(void)
-{
-    const long model = get_id(creature_desc, "HELL_HOUND");
-    if ((model <= 0) || (model >= game.conf.crtr_conf.model_count) || creature_room_locked((ThingModel)model))
-        return;
-    uint32_t biomes = 0;
-    for (int k = 0; k < WPR_PORTAL_CREATURES; k++)
-        if (strcmp(wpr_portal_creatures[k].name, "HELL_HOUND") == 0)
-            biomes = wpr_portal_creatures[k].biomes;
-    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
-    {
-        if (!pmask_has(wpr_kit_players, p) || !world_player_is_human(p) || !player_exists(get_player(p)))
-            continue;
-        struct Dungeon *dungeon = get_players_num_dungeon(p);
-        if (dungeon_invalid(dungeon) || !dungeon->creature_allowed[model] || world_player_owns_portal_in(p, biomes))
-            continue;
-        dungeon->creature_allowed[model] = 0;
-        SYNCLOG("World progress: player %d's Hell Hounds wait for a portal in volcanic ground again (they had been left out of the lock)", (int)p);
-    }
-}
-
-
-/** Worlds begun before 2026-11-15 locked Flies, Beetles and Spiders until a portal of their biomes: they are allowed
- *  again for every keeper who got the kit (wpr_free_creatures). Once after each start or load, with the Hell Hounds. */
-static void unlock_free_creatures(void)
-{
-    for (int k = 0; k < WPR_FREE_CREATURES; k++)
-    {
-        const long model = get_id(creature_desc, wpr_free_creatures[k]);
-        if ((model <= 0) || (model >= game.conf.crtr_conf.model_count))
-            continue;
-        for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
-        {
-            if (!pmask_has(wpr_kit_players, p) || !world_player_is_human(p) || !player_exists(get_player(p)))
-                continue;
-            struct Dungeon *dungeon = get_players_num_dungeon(p);
-            if (dungeon_invalid(dungeon) || dungeon->creature_allowed[model])
-                continue;
-            dungeon->creature_allowed[model] = 1;
-            SYNCLOG("World progress: player %d's portals bring %s in any biome now", (int)p, wpr_free_creatures[k]);
-        }
-    }
-}
-
 /** Until 2026-11-15 the world gave a trap it brought back its charges without the look of an armed trap, so the
  *  outposts' traps (and a keeper's own, once its ground had been put away and brought back) were drawn see-through,
  *  as empty traps are. New ones are right from the start (world_stream.c); the ones a save still holds are put right
@@ -3795,12 +3605,13 @@ void world_progress_turn(void)
             wpr_trap_check = false;
             repair_trap_looks();
         }
-        if (wpr_hound_check && world_progress_active())
-        {
-            wpr_hound_check = false;
-            relock_hell_hounds();
-            unlock_free_creatures();
-        }
+    }
+    if (world_progress_active() && (wpr_restore_creatures || game.play_gameturn % 8 == 0))
+    {
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+            if (pmask_has(wpr_kit_players, p) && world_player_is_human(p))
+                update_portal_creatures(p, wpr_restore_creatures);
+        wpr_restore_creatures = false;
     }
     wp_poison_turn();
     test_traps();
@@ -3894,12 +3705,13 @@ void world_progress_save(uint8_t *buf)
         *buf++ = game.world_room_researching[p];
         memcpy(buf, &wpr_players[p].lvl_pending_since, 4); buf += 4;
     }
-    /* version 6: the book kinds' chances and row */
+    /* Keep the old five-byte stride. The category weights are retired. */
     *buf++ = (uint8_t)PLAYERS_COUNT;
     for (int p = 0; p < PLAYERS_COUNT; p++)
     {
-        memcpy(buf, wpr_players[p].kind_w, 4); buf += 4;
-        *buf++ = wpr_players[p].kind_streak;
+        *buf++ = wpr_players[p].raid_circle;
+        memset(buf, 0, 4);
+        buf += 4;
     }
 }
 
@@ -3920,7 +3732,7 @@ TbBool world_progress_load(const uint8_t *buf, size_t len)
         return false;
     const int mode = buf[8], count = buf[9];
     wpr_kit_given = true; /* a loaded run had its kit long ago */
-    wpr_hound_check = true; /* (see relock_hell_hounds) */
+    wpr_restore_creatures = true;
     wpr_trap_check = true; /* (see repair_trap_looks) */
     wpr_kit_players = pmask_none();
     if (len < 10 + (size_t)count * sizeof(struct WprSaved))
@@ -3969,12 +3781,11 @@ TbBool world_progress_load(const uint8_t *buf, size_t len)
             }
             const uint8_t *kw = lv + 2 + (size_t)lv[0] * stride;
             const size_t kw_len = lv_len - (2 + (size_t)lv[0] * stride);
-            if ((version >= 6) && (kw_len >= 1) && (kw_len >= 1 + (size_t)kw[0] * 5))
+            if ((version >= 8) && (kw_len >= 1) && (kw_len >= 1 + (size_t)kw[0] * 5))
             {
                 for (int pl = 0; (pl < kw[0]) && (pl < PLAYERS_COUNT); pl++)
                 {
-                    memcpy(wpr_players[pl].kind_w, kw + 1 + (size_t)pl * 5, 4);
-                    wpr_players[pl].kind_streak = kw[1 + (size_t)pl * 5 + 4];
+                    wpr_players[pl].raid_circle = kw[1 + (size_t)pl * 5];
                 }
             }
         } else
@@ -4380,6 +4191,7 @@ void world_progress_seat_reset(PlayerNumber plyr_idx, TbBool keep_record)
     wpr_offer_circle[plyr_idx] = 0;
     world_migrate_seat_reset(plyr_idx); /* no migration going on, and no moved Heart */
     world_fill_seat_reset(plyr_idx); /* and no Fill room marks */
+    world_assist_forget(plyr_idx);
     world_expedition_seat_reset(plyr_idx); /* its expeditions' Imps back, and no question marks */
     world_spawn_portal_reset(plyr_idx); /* its first portal is chosen again */
     pmask_del(&wpr_kit_players, plyr_idx); /* the kit is given again when it starts */
@@ -4568,7 +4380,7 @@ void world_progress_present(void)
     const TbBool news = (wpl_watch >= WPL_WATCH_TURNS);
     if (!news)
         wpl_watch++;
-    /* creatures that come to this machine's keeper now (a portal of their biome) */
+    /* Newly breached Circle permissions arrive with the dungeon. */
     struct Dungeon *mine = (my_player_number < PLAYERS_COUNT) ? get_players_num_dungeon(my_player_number) : INVALID_DUNGEON;
     if (!dungeon_invalid(mine))
     {
@@ -4585,7 +4397,7 @@ void world_progress_present(void)
             }
             crtr_seen[model] = now;
         }
-        /* research opened (a heroes' spellbook) */
+        /* Research opened by lore. */
         for (int i = 0; i < WPR_ITEMS; i++)
         {
             const uint8_t open = item_research_open(mine, i) ? 1 : 0;

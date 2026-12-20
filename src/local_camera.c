@@ -1093,6 +1093,12 @@ static void interpolate_camera_deviations(void)
         total_deviation_x += UNSYNC_RANDOM(80) - 40;
         total_deviation_y += UNSYNC_RANDOM(80) - 40;
     }
+    const int tremble = world_boss_tremble(&local_state.camera.current[CamIV_Isometric].mappos);
+    if (tremble > 0)
+    {
+        total_deviation_x += (int)UNSYNC_RANDOM(tremble * 2 + 1) - tremble;
+        total_deviation_y += (int)UNSYNC_RANDOM(tremble * 2 + 1) - tremble;
+    }
     if (total_deviation_x == 0 && total_deviation_y == 0) {
         return;
     }

@@ -43,6 +43,8 @@ void undead_setup(PlayerNumber p);
 void undead_turn(void);
 RoomKind undead_room(ThingModel m);
 TbBool undead_eye(const struct Thing *t);
+TbBool undead_eye_update(struct Thing *t);
+int undead_eye_petals(const struct Thing *t);
 TbBool undead_sealed(const struct Thing *t);
 struct Thing *undead_target(struct Thing *c);
 void undead_hit(struct Thing *t);

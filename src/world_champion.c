@@ -685,6 +685,7 @@ TbBool world_champion_felled(struct Thing *creatng, struct Thing *killertng)
     {
         pos.z.val = get_floor_height_at(&pos);
         move_thing_in_map(creatng, &pos);
+        reset_interpolation_of_thing(creatng);
     }
     wch[p].out_until = game.play_gameturn + (GameTurn)day;
     wch[p].felled++;

@@ -2084,7 +2084,7 @@ static int sh_preferred(const struct OpState *st)
 static void sh_objectives(struct OpPlan *p, const struct ShLayout *l, uint64_t seed)
 {
     const char *test=getenv("KFX_RULETEST");
-    TbBool fixture=test && (!strcmp(test,"objectives") || !strcmp(test,"rescue"));
+    TbBool fixture=test && (!strcmp(test,"objectives") || !strcmp(test,"rescue") || !strcmp(test,"assistrescue"));
     uint8_t reserved[SH_SIDE][SH_SIDE]={{0}};
     for (int i=0;i<p->ngates;i++) reserved[p->gy[i]][p->gx[i]]=1;
     for (int i=0;i<p->nitems;i++) reserved[p->items[i].y][p->items[i].x]=1;
@@ -3565,7 +3565,7 @@ static void sh_update(const struct OpPlan *p, struct OpState *st, struct OpRng *
             if (!alive[i]) continue;
             const struct Thing *guard=thing_get(alive[i]);
             const struct Map *tile=get_map_block_at(guard->mappos.x.stl.num,guard->mappos.y.stl.num);
-            if (!map_block_invalid(tile) && pmask_intersects(people,tile->revealed))
+            if (!map_block_invalid(tile) && map_block_revealed_to_players(tile, people))
             {
                 st->flags|=OPF_Scouted;
                 break;
@@ -4050,6 +4050,14 @@ void world_strongholds_test_dump(void)
     SYNCLOG("World test: strongholds dumped: %d problems", problems);
 }
 
+TbBool world_stronghold_test_cleared(int64_t cx, int64_t cy)
+{
+    for (int i=0; i<op_state_count; i++)
+        if (op_states[i].cx==cx && op_states[i].cy==cy && op_states[i].defence.mission.resolved)
+            return true;
+    return false;
+}
+
 TbBool world_stronghold_test_target(int family, int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, int *n, int64_t *gx,
     int64_t *gy, int64_t *ex, int64_t *ey, int *tier)
 {
@@ -4075,7 +4083,11 @@ TbBool world_stronghold_test_target(int family, int64_t wx, int64_t wy, int64_t 
     } else
     {
         struct WgStructRef refs[16];
-        const int nr = wg_structures_in(world_generator(), wx - 1500, wy - 1500, wx + 1500, wy + 1500, 1u << WgT_Fortress,
+        /* Use a local search for the assistant scenario. A world-wide
+         * query can fill all 16 slots before reaching the player's area. */
+        const char *scenario = getenv("KFX_RULETEST");
+        const int radius = scenario && !strcmp(scenario,"assistfort") ? 330 : 1500;
+        const int nr = wg_structures_in(world_generator(), wx - radius, wy - radius, wx + radius, wy + radius, 1u << WgT_Fortress,
             refs, 16);
         int best = -1;
         int64_t best_d = 0;

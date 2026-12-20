@@ -38,6 +38,7 @@
 #include "game_legacy.h"
 #include "api.h"
 #include "world_progress.h"
+#include "world_stream.h"
 #include "world_caretaker.h"
 #include "world_keeper_ai.h"
 #include "post_inc.h"
@@ -486,6 +487,9 @@ void update_research(void)
 
 void research_found_room(PlayerNumber plyr_idx, RoomKind rkind)
 {
+    /* Endless keepers can use captured rooms, but only progression and world rules grant the plans. */
+    if (world_progress_active() && world_player_is_human(plyr_idx))
+        return;
     struct Dungeon* dungeon = get_dungeon(plyr_idx);
      // Player got room to build instantly
     if ((dungeon->room_resrchable[rkind] == 2)

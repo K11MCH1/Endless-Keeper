@@ -78,7 +78,7 @@ struct WrsRow {
 #define WRS_TYPE_NUM 100   /* ws.typing: a number rule's box (2026-12-16: the creature cap, its portals'), this + which */
 
 static const char *const wrs_rules_tabs[3] = {"General", "World", "Creatures"};
-static const char *const wrs_item_tabs[4] = {"Rooms", "Spells", "Doors", "Traps"};
+static const char *const wrs_item_tabs[WgrI_Count] = {"Rooms", "Spells", "Doors", "Traps", "Creatures"};
 static const char *const wrs_hows[WRS_HOWS] = {"Endless default", "Unlocked", "Researched"};
 static const char *const wrs_risen_names[WGR_RISEN] = {"Vampires", "Skeletons", "Ghosts"};
 
@@ -86,7 +86,7 @@ static struct {
     TbBool open;
     int page;
     int tab[2];
-    int first[2][4];
+    int first[2][WgrI_Count];
     float u;
     struct WrsR safe, win, tabs, cols, list, bar, reset, done;
     struct WrsR tab_r[4];
@@ -136,6 +136,27 @@ static void rule_set(int r, int c)
         SYNCLOG("Game Rules: %s: %s", world_game_rules_info(r)->label, world_game_rules_info(r)->ch[rule_get(r)]);
 }
 
+/* The creature list shares the item controls but has its own link and no tab strip. */
+static TbBool wrs_creatures(void)
+{
+    return ws.page == WrsP_Items && ws.tab[1] == WgrI_Creature;
+}
+
+static const char *wrs_panel_title(int kind)
+{
+    return (kind == WgrI_Creature) ? "Creatures availability" : "Rooms, Spells, Doors & Traps";
+}
+
+static int wrs_how_count(void)
+{
+    return wrs_creatures() ? 2 : WRS_HOWS;
+}
+
+static const char *wrs_how_label(int how)
+{
+    return (wrs_creatures() && how == WgrH_Endless) ? "Endless Default" : wrs_hows[how];
+}
+
 static TbBool item_on(int k)
 {
     return world_game_rules_item_on_in(dr(), k);
@@ -159,10 +180,10 @@ static int item_how(int k)
 
 static void item_set_how(int k, int how)
 {
-    if ((k < 0) || (k >= WGR_ITEMS) || (how < 0) || (how >= WRS_HOWS))
+    if ((k < 0) || (k >= world_game_rules_item_count()) || (how < 0) || (how >= wrs_how_count()))
         return;
     dr()->item[k] = (uint8_t)((dr()->item[k] & 3u) | ((unsigned)how << 2));
-    SYNCLOG("Game Rules: %s: %s", world_game_rules_item_info(k)->label, wrs_hows[how]);
+    SYNCLOG("Game Rules: %s: %s", world_game_rules_item_info(k)->label, wrs_how_label(how));
 }
 
 static TbBool risen_limited(int kind)
@@ -249,7 +270,7 @@ static const struct WrsHit *wrs_hit_at(float x, float y)
 
 static int *wrs_first(void)
 {
-    return &ws.first[ws.page][ws.tab[ws.page] & 3];
+    return &ws.first[ws.page][ws.tab[ws.page]];
 }
 
 static void wrs_rows_build(void)
@@ -265,11 +286,12 @@ static void wrs_rows_build(void)
             if (world_game_rules_info(i)->tab == tab)
                 WRS_ROW(WR_Rule, i, 56.0f);
         if (tab == WgrT_General)
-            WRS_ROW(WR_Link, 0, 66.0f);
+            WRS_ROW(WR_Link, WgrI_Room, 66.0f);
         if (tab == WgrT_Creatures)
         {
             for (int k = 0; k < WGR_NUMBERS; k++)
                 WRS_ROW(WR_Number, k, 52.0f);
+            WRS_ROW(WR_Link, WgrI_Creature, 66.0f);
             WRS_ROW(WR_Head, 0, 50.0f);
             for (int k = 0; k < WGR_RISEN; k++)
                 WRS_ROW(WR_Risen, k, 52.0f);
@@ -335,15 +357,16 @@ static void wrs_layout(void)
     u = fminf(u, fmaxf(0.5f, SW / 560.0f));
     ws.u = u;
     ws.nhit = 0;
-    const float margin = 24.0f * u, pad = 22.0f * u, title = 70.0f * u, tabs_h = 42.0f * u, foot = 82.0f * u;
+    const float margin = 24.0f * u, pad = 22.0f * u, title = 70.0f * u, foot = 82.0f * u;
+    const float tabs_h = wrs_creatures() ? 0.0f : 42.0f * u;
     const float w = fminf(800.0f * u, SW - 2.0f * margin);
-    const float max_h = ((ws.page == WrsP_Items) ? 1000.0f : 680.0f) * u;
+    const float max_h = ((ws.page == WrsP_Items) ? 1000.0f : (ws.tab[0] == WgrT_Creatures) ? 720.0f : 680.0f) * u;
     const float inset = classic ? fmaxf(margin, (SH - max_h) * 0.5f) : margin;
     ws.win = wrs_rect(floorf(ws.safe.x0 + (SW - w) * 0.5f), floorf(ws.safe.y0 + inset), 0.0f, floorf(ws.safe.y1 - inset));
     ws.win.x1 = ws.win.x0 + floorf(w);
     /* the tabs, at the top */
-    ws.ntabs = (ws.page == WrsP_Rules) ? 3 : 4;
-    const float tw = fminf(180.0f * u, (w - 2.0f * pad - (float)(ws.ntabs - 1) * 8.0f * u) / (float)ws.ntabs);
+    ws.ntabs = (ws.page == WrsP_Rules) ? 3 : wrs_creatures() ? 0 : 4;
+    const float tw = fminf(180.0f * u, (w - 2.0f * pad - (float)(ws.ntabs - 1) * 8.0f * u) / (float)max(1, ws.ntabs));
     const float tx0 = ws.win.x0 + (w - ((float)ws.ntabs * tw + (float)(ws.ntabs - 1) * 8.0f * u)) * 0.5f;
     ws.tabs = wrs_rect(ws.win.x0 + pad, ws.win.y0 + title + 6.0f * u, ws.win.x1 - pad, ws.win.y0 + title + 6.0f * u + tabs_h);
     for (int t = 0; t < ws.ntabs; t++)
@@ -437,12 +460,12 @@ static void wrs_layout(void)
     {
         struct WrsCtl k;
         wrs_ctl(&ws.rows[ws.drop_row], ws.row_r[ws.drop_row], &k);
-        const float eh = 38.0f * u, lh2 = eh * (float)WRS_HOWS + 8.0f * u;
+        const float eh = 38.0f * u, lh2 = eh * (float)wrs_how_count() + 8.0f * u;
         float y0 = k.drop.y1 + 4.0f * u;
-        if (y0 + lh2 > ws.win.y1 - 8.0f * u)
+        if (y0 + lh2 > ws.list.y1)
             y0 = k.drop.y0 - 4.0f * u - lh2;
         ws.drop_r = wrs_rect(k.drop.x0, y0, k.drop.x1, y0 + lh2);
-        for (int e = 0; e < WRS_HOWS; e++)
+        for (int e = 0; e < wrs_how_count(); e++)
         {
             ws.drop_e[e] = wrs_rect(k.drop.x0 + 4.0f * u, y0 + 4.0f * u + (float)e * eh, k.drop.x1 - 4.0f * u,
                 y0 + 4.0f * u + (float)(e + 1) * eh);
@@ -616,7 +639,7 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
     {
         const int s = wrs_state(WH_Link, r, 0, mx, my);
         um_button(c, st, R.x0 + 4.0f * u, R.y0 + 10.0f * u, R.x1 - 4.0f * u, R.y1 - 10.0f * u, UmB_Normal, s, 19.0f * u,
-            "Rooms, Spells, Doors & Traps");
+            wrs_panel_title(row->id));
         break;
     }
     case WR_Head:
@@ -707,8 +730,8 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
         if ((s == UmS_Hot) || (s == UmS_Down) || (ws.drop_row == r))
             ui_stroke_rrect(c, k.drop.x0, k.drop.y0, k.drop.x1, k.drop.y1, flat ? 0.0f : 7.0f * u, 1.0f, UIC(255, 214, 150, 130));
         const float dh = k.drop.y1 - k.drop.y0, aw = 26.0f * u, tw = k.drop.x1 - k.drop.x0 - aw - 14.0f * u;
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, tw, wrs_hows[how]), k.drop.x0 + 12.0f * u, k.drop.y0, tw,
-            dh, 0, !on ? UIC(110, 92, 64, 255) : (how != WgrH_Endless) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !flat, wrs_hows[how]);
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, tw, wrs_how_label(how)), k.drop.x0 + 12.0f * u, k.drop.y0, tw,
+            dh, 0, !on ? UIC(110, 92, 64, 255) : (how != WgrH_Endless) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !flat, wrs_how_label(how));
         wrs_down_arrow(c, k.drop.x1 - aw * 0.5f - 4.0f * u, (k.drop.y0 + k.drop.y1) * 0.5f, 5.0f * u,
             on ? ((s != UmS_Normal) ? UM_GOLD_HI : UM_GOLD) : UIC(110, 92, 64, 255));
         break;
@@ -730,7 +753,7 @@ static void wrs_paint_drop(struct UiCanvas *c, const struct UmStyle *st, float o
     ui_fill_rrect(c, d.x0, d.y0, d.x1, d.y1, rad, UIC(40, 26, 20, 255), UIC(22, 14, 11, 255), false);
     ui_stroke_rrect(c, d.x0, d.y0, d.x1, d.y1, rad, fmaxf(1.0f, 1.0f * u), UIC(255, 214, 150, 120));
     const int k = ws.rows[ws.drop_row].id, cur = item_how(k);
-    for (int e = 0; e < WRS_HOWS; e++)
+    for (int e = 0; e < wrs_how_count(); e++)
     {
         const struct WrsR r = wrs_rect(ws.drop_e[e].x0 - ox, ws.drop_e[e].y0 - oy, ws.drop_e[e].x1 - ox, ws.drop_e[e].y1 - oy);
         const int s = wrs_state(WH_DropItem, ws.drop_row, e, mx, my);
@@ -739,8 +762,8 @@ static void wrs_paint_drop(struct UiCanvas *c, const struct UmStyle *st, float o
         if (e == cur)
             ui_fill_rrect(c, r.x0 + 8.0f * u, (r.y0 + r.y1) * 0.5f - 3.0f * u, r.x0 + 14.0f * u, (r.y0 + r.y1) * 0.5f + 3.0f * u,
                 st->flat ? 0.0f : 3.0f * u, UM_GOLD_HI, UM_GOLD_HI, false);
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, r.x1 - r.x0 - 30.0f * u, wrs_hows[e]), r.x0 + 22.0f * u,
-            r.y0, r.x1 - r.x0 - 30.0f * u, r.y1 - r.y0, 0, (e == cur) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !st->flat, wrs_hows[e]);
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, r.x1 - r.x0 - 30.0f * u, wrs_how_label(e)), r.x0 + 22.0f * u,
+            r.y0, r.x1 - r.x0 - 30.0f * u, r.y1 - r.y0, 0, (e == cur) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !st->flat, wrs_how_label(e));
     }
 }
 
@@ -813,7 +836,7 @@ static void wrs_classic_row(int r, int mx, int my)
     }
     case WR_Link:
         wrs_classic_button(wrs_rect(R.x0 + 4.0f * u, R.y0 + 10.0f * u, R.x1 - 4.0f * u, R.y1 - 10.0f * u),
-            wrs_state(WH_Link, r, 0, mx, my), "Rooms, Spells, Doors & Traps");
+            wrs_state(WH_Link, r, 0, mx, my), wrs_panel_title(row->id));
         break;
     case WR_Head:
         wrs_classic_text(R, 2, 0, "Risen Limit");
@@ -849,7 +872,7 @@ static void wrs_classic_row(int r, int mx, int my)
         const TbBool hot = (ws.drop_row == r) || (on && state != UmS_Normal);
         cgf_well(k.drop.x0, k.drop.y0, k.drop.x1, k.drop.y1, hot, u);
         k.drop.x1 -= 30.0f * u;
-        wrs_classic_text(k.drop, !on ? 3 : hot ? 2 : 1, 0, wrs_hows[item_how(id)]);
+        wrs_classic_text(k.drop, !on ? 3 : hot ? 2 : 1, 0, wrs_how_label(item_how(id)));
         LbSpriteDrawScaled((int)k.drop.x1, (int)(k.drop.y0 + 10.0f * u),
             get_frontend_sprite(GFS_scrollbar_btmarrow_std + hot), (int)(24.0f * u), (int)(14.0f * u));
         break;
@@ -864,7 +887,7 @@ static void wrs_classic(int mx, int my)
     const float mid = (ws.win.x0 + ws.win.x1) * 0.5f;
     const float half = fminf(mid - ws.win.x0, (items ? 320.0f : 190.0f) * u);
     cgf_button(mid - half, ws.win.y0 + 4.0f * u, mid + half, ws.win.y0 + 66.0f * u, UmS_Normal, 42.0f * u,
-        items ? "Rooms, Spells, Doors & Traps" : "Game Rules");
+        items ? wrs_panel_title(ws.tab[1]) : "Game Rules");
     cgf_box(ws.win.x0, ws.win.y0 + 70.0f * u, ws.win.x1, ws.win.y1, u);
     for (int i = 0; i < ws.ntabs; i++)
     {
@@ -901,12 +924,12 @@ static void wrs_classic(int mx, int my)
     {
         cgf_well(ws.drop_r.x0, ws.drop_r.y0, ws.drop_r.x1, ws.drop_r.y1, true, u);
         const int current = item_how(ws.rows[ws.drop_row].id);
-        for (int i = 0; i < WRS_HOWS; i++)
+        for (int i = 0; i < wrs_how_count(); i++)
         {
             const struct WrsR e = ws.drop_e[i];
             if (wrs_state(WH_DropItem, ws.drop_row, i, mx, my) != UmS_Normal)
                 cgf_well(e.x0, e.y0, e.x1, e.y1, true, u);
-            wrs_classic_text(e, i == current ? 2 : 1, 0, wrs_hows[i]);
+            wrs_classic_text(e, i == current ? 2 : 1, 0, wrs_how_label(i));
         }
     }
 }
@@ -939,7 +962,7 @@ static void wrs_paint(int mx, int my)
         const float u = ws.u;
         ui_canvas_clear(c);
         um_window(c, &st, ws.win.x0 - ox, ws.win.y0 - oy, ws.win.x1 - ox, ws.win.y1 - oy);
-        const char *t = (ws.page == WrsP_Rules) ? "Game Rules" : "Rooms, Spells, Doors & Traps";
+        const char *t = (ws.page == WrsP_Rules) ? "Game Rules" : wrs_panel_title(ws.tab[1]);
         const float w = ws.win.x1 - ws.win.x0;
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 30.0f * u, 0.8f * u, w - 48.0f * u, t), ws.win.x0 - ox + 24.0f * u,
             ws.win.y0 - oy + 14.0f * u, w - 48.0f * u, 44.0f * u, 1, UM_BRIGHT, 0.8f * u, !st.flat, t);
@@ -1062,7 +1085,13 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
             return true;
         }
         case WR_Link:
-            snprintf(head, hn, "Rooms, Spells, Doors & Traps");
+            snprintf(head, hn, "%s", wrs_panel_title(row->id));
+            if (row->id == WgrI_Creature)
+            {
+                snprintf(body, bn, "Choose which creatures can enter through your portals and whether they need a "
+                    "particular Circle. You still need to build the rooms that attract them.");
+                return true;
+            }
             snprintf(body, bn, "Which rooms, spells, doors and traps your keeper can have in this world, and how each "
                 "comes: from the research books as usual, from the start, or ready to research from the start. Those "
                 "Endless Keeper switches off can be switched on there.");
@@ -1080,6 +1109,13 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
         case WR_Item:
         {
             const struct WgrItemInfo *it = world_game_rules_item_info(row->id);
+            if (it->kind == WgrI_Creature)
+            {
+                snprintf(head, hn, "%s", it->label);
+                snprintf(body, bn, "Switch off to prevent portal arrivals. Endless Default requires Circle 2 for "
+                    "Bile Demons and Circle 3 for Dragons. Unlocked skips those limits. Build the usual rooms either way.");
+                return true;
+            }
             const char *what = (it->kind == WgrI_Room) ? "room" : (it->kind == WgrI_Spell) ? "spell" :
                 (it->kind == WgrI_Door) ? "door" : "trap";
             const char *res = ((it->kind == WgrI_Room) || (it->kind == WgrI_Spell)) ? "your Library can research it" :
@@ -1100,7 +1136,7 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
         {
             static const char *const t[3] = {"Gold, your EXP, and the rooms, spells, doors and traps you can have.",
                 "Days and nights, raids, Sieges, wild creatures, World Bosses, seasons, walls and Alarm Bells.",
-                "Hunger, Training and the Risen."};
+                "Hunger, Training, creature limits and portal arrivals."};
             snprintf(head, hn, "%s", wrs_rules_tabs[ws.tip_id % 3]);
             snprintf(body, bn, "%s", t[ws.tip_id % 3]);
         } else
@@ -1113,7 +1149,7 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
     case 3:
         snprintf(head, hn, "Reset");
         snprintf(body, bn, "Puts the %s tab back to Endless Keeper's own rules.", (ws.page == WrsP_Rules) ?
-            wrs_rules_tabs[ws.tab[0] % 3] : wrs_item_tabs[ws.tab[1] & 3]);
+            wrs_rules_tabs[ws.tab[0] % 3] : wrs_item_tabs[ws.tab[1]]);
         return true;
     case 4:
         snprintf(head, hn, "%s", (ws.page == WrsP_Rules) ? "Done" : "Back");
@@ -1273,13 +1309,13 @@ static void wrs_go(int page, int tab)
     wrs_typing_done(true);
     wrs_reset_input();
     ws.page = page;
-    ws.tab[page] = tab;
+    ws.tab[page] = (tab >= 0 && tab < (page == WrsP_Rules ? 3 : WgrI_Count)) ? tab : 0;
 }
 
 static void wrs_back(void)
 {
     if (ws.page == WrsP_Items)
-        wrs_go(WrsP_Rules, WgrT_General);
+        wrs_go(WrsP_Rules, wrs_creatures() ? WgrT_Creatures : WgrT_General);
     else
         world_rules_screen_close();
 }
@@ -1355,7 +1391,8 @@ static void wrs_click(const struct WrsHit *h)
         }
         break;
     case WH_Link:
-        wrs_go(WrsP_Items, 0);
+        if (row != NULL)
+            wrs_go(WrsP_Items, row->id);
         break;
     case WH_Switch:
         if ((row != NULL) && (row->kind == WR_Item))
@@ -1672,13 +1709,13 @@ void world_rules_screen_test_tick(void)
         break;
     case 'c':
     {
-        /* c<row>: the row's switch flipped (a rule's toggle or choice: the next choice; the Risen: limited or not; an
+        /* c<row>: open a link or flip the row's switch (a rule's toggle or choice: the next choice; the Risen: limited or not; an
            item: available or not), whether or not the row is in view */
         const int r = atoi(a);
         if ((r < 0) || (r >= ws.nrows))
             break;
         struct WrsHit h = {{0, 0, 0, 0}, WH_None, (short)r, 0};
-        h.kind = (ws.rows[r].kind == WR_Rule) ? WH_Value : WH_Switch;
+        h.kind = (ws.rows[r].kind == WR_Rule) ? WH_Value : (ws.rows[r].kind == WR_Link) ? WH_Link : WH_Switch;
         if ((ws.rows[r].kind == WR_Rule) && (world_game_rules_info(ws.rows[r].id)->kind == WgrK_Slider))
             rule_set(ws.rows[r].id, rule_get(ws.rows[r].id) + 1);
         else

@@ -50,6 +50,9 @@ TbBool world_siegecamp_hero_idle(struct Thing *creatng);
 void world_siegecamps_turn(void);
 /** How many camps there are round this keeper's dungeon (-1: every keeper's). */
 int world_siegecamp_count(PlayerNumber plyr_idx);
+/** The entrance must be on a loaded page the Keeper has explored.
+ * The camp's box, occupation and route to the Heart are not reported. */
+TbBool world_siegecamp_seen_gate(PlayerNumber p, int n, MapSlabCoord *x, MapSlabCoord *y);
 /** Test support: camp n of this keeper (n from 0): its box (engine slabs, loaded or not), its way in, open or not. */
 TbBool world_siegecamp_get(PlayerNumber plyr_idx, int n, MapSlabCoord *x1, MapSlabCoord *y1, MapSlabCoord *x2,
     MapSlabCoord *y2, MapSlabCoord *ex, MapSlabCoord *ey, TbBool *open);

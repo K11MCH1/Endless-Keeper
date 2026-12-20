@@ -312,7 +312,8 @@ void world_colours_turn(void)
                     if ((o < 0) || (o >= PLAYERS_COUNT) || !pmask_has(pmask_andnot(open, found), o))
                         continue;
                     const int sx = i % WP_CHUNK_SLABS, sy = i / WP_CHUNK_SLABS;
-                    if (pmask_has(pg->map[(sy * STL_PER_SLB + 1) * WP_CHUNK_STL + sx * STL_PER_SLB + 1].revealed, mine))
+                    int centre = (sy * STL_PER_SLB + 1) * WP_CHUNK_STL + sx * STL_PER_SLB + 1;
+                    if (pmask_has(wp_visibility(pg, centre), mine))
                         pmask_add(&found, o);
                 }
             }

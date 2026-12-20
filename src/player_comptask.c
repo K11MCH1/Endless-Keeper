@@ -22,6 +22,10 @@
 #include "player_computer.h"
 #include "world_stream.h"
 #include "world_keeper_ai.h"
+#include "world_assist.h"
+#include "world_champion.h"
+#include "world_pentagram_hooks.h"
+#include "thing_creature.h"
 
 #include <limits.h>
 #include <string.h>
@@ -312,6 +316,27 @@ TbResult game_action(PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel
     if (dungeon_invalid(dungeon)) {
       return Lb_FAIL;
     }
+    /* An event can queue a spell long before the Hand or the gold is
+     * free. Check its actual level and price again on the casting turn.
+     * The Hand, a defensive rally, and emergency Imps keep their rules. */
+    static const PowerKind assist_spells[] = {
+        [GA_UsePwrSight]=PwrK_SIGHT, [GA_UsePwrObey]=PwrK_OBEY,
+        [GA_UsePwrHealCrtr]=PwrK_HEALCRTR, [GA_UsePwrCaveIn]=PwrK_CAVEIN,
+        [GA_UsePwrLightning]=PwrK_LIGHTNING, [GA_UsePwrSpeedUp]=PwrK_SPEEDCRTR,
+        [GA_UsePwrArmour]=PwrK_PROTECT, [GA_UsePwrRebound]=PwrK_REBOUND,
+        [GA_UsePwrConceal]=PwrK_CONCEAL, [GA_UsePwrFlight]=PwrK_FLIGHT,
+        [GA_UsePwrVision]=PwrK_VISION, [GA_UsePwrHoldAudnc]=PwrK_HOLDAUDNC,
+        [GA_UsePwrDisease]=PwrK_DISEASE, [GA_UsePwrChicken]=PwrK_CHICKEN,
+        [GA_UsePwrFreeze]=PwrK_FREEZE, [GA_UsePwrSlow]=PwrK_SLOW,
+    };
+    if (gaction < sizeof(assist_spells)/sizeof(assist_spells[0]) && assist_spells[gaction] &&
+        world_keeper_ai_is_assistant(plyr_idx))
+    {
+        if ((unsigned)power_level > POWER_MAX_LEVEL) return Lb_FAIL;
+        const long price=compute_power_price(plyr_idx,assist_spells[gaction],power_level);
+        if (price>0 && dungeon->total_money_owned-price<world_assist_reserve(plyr_idx,0))
+            return Lb_FAIL;
+    }
     switch (gaction)
     {
     case GA_Unk01:
@@ -325,6 +350,9 @@ TbResult game_action(PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel
             return Lb_FAIL;
         return Lb_SUCCESS;
     case GA_UseMkDigger:
+        if (world_keeper_ai_is_assistant(plyr_idx) && dungeon->num_active_diggers>=4 &&
+            dungeon->total_money_owned-compute_power_price(plyr_idx,PwrK_MKDIGGER,power_level) <
+            world_assist_reserve(plyr_idx,0)) return Lb_FAIL;
         return magic_use_available_power_on_subtile(plyr_idx, PwrK_MKDIGGER, power_level, stl_x, stl_y, PwCast_Unrevealed, PwMod_Default);
     case GA_UsePwrSight:
         return magic_use_available_power_on_subtile(plyr_idx, PwrK_SIGHT, power_level, stl_x, stl_y, PwCast_Unrevealed, PwMod_Default);
@@ -366,6 +394,13 @@ TbResult game_action(PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel
     }
     case GA_Unk15:
     case GA_PlaceRoom:
+        /* Expanding a room from a check bypasses task_place_room. */
+        if (world_keeper_ai_is_assistant(plyr_idx))
+        {
+            if (param2<=0 || param2>=game.conf.slab_conf.room_types_count) return Lb_FAIL;
+            const long cost=world_pentagram_room_cost(plyr_idx,param2,get_room_kind_stats(param2)->cost);
+            if (dungeon->total_money_owned-cost < world_assist_reserve(plyr_idx,param2)) return Lb_FAIL;
+        }
         room = player_build_room_at(stl_x, stl_y, plyr_idx, param2, 1);
         if (room_is_invalid(room))
             break;
@@ -380,12 +415,16 @@ TbResult game_action(PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel
         return Lb_SUCCESS;
     }
     case GA_PlaceTrap:
-        if (!player_place_trap_at(stl_x, stl_y, plyr_idx, param1))
+        if (!world_assist_can_place(plyr_idx,TCls_Trap,param1) ||
+            !player_place_trap_at(stl_x, stl_y, plyr_idx, param1))
             break;
+        world_assist_order_placed(plyr_idx);
         return Lb_SUCCESS;
     case GA_PlaceDoor: {
+        if (!world_assist_can_place(plyr_idx,TCls_Door,param1)) return Lb_FAIL;
         k = tag_cursor_blocks_place_door(plyr_idx, -1, stl_x, stl_y);
         if (packet_place_door(stl_x, stl_y, plyr_idx, param1, k)) {
+            world_assist_order_placed(plyr_idx);
             return Lb_SUCCESS;
         } else {
             return Lb_FAIL;
@@ -864,6 +903,8 @@ short computer_dump_held_things_on_map(struct Computer2 *comp, struct Thing *dro
 
 long computer_place_thing_in_power_hand(struct Computer2 *comp, struct Thing *thing, struct Coord3d *pos)
 {
+    if (thing_is_creature(thing) && world_keeper_ai_is_assistant(comp->dungeon->owner) && world_assist_locked(thing))
+        return 0;
     SYNCDBG(9,"Player %d picks %s index %d",(int)comp->dungeon->owner,thing_model_name(thing),(int)thing->index);
     if (!can_thing_be_picked_up_by_player(thing, comp->dungeon->owner)) {
         ERRORLOG("Computer tries to pick up %s index %d which is not pickable", thing_model_name(thing),(int)thing->index);
@@ -993,6 +1034,8 @@ CreatureJob get_job_to_place_creature_in_room(const struct Computer2 *comp, cons
         mvto = &move_to_best_job[k];
         if (world_mode_active() && (mvto->job_kind == Job_BARRACK))
             continue; /* endless (the user, 2026-12-01): no creature is put in the Barracks */
+        if (mvto->job_kind==Job_TRAIN && world_keeper_ai_is_assistant(dungeon->owner) &&
+            thing->owner==dungeon->owner && !world_assist_can_train(thing)) continue;
         if (!creature_can_do_job_for_player(thing, dungeon->owner, mvto->job_kind, JobChk_None)) {
             continue;
         }
@@ -1033,6 +1076,12 @@ CreatureJob get_job_to_place_creature_in_room(const struct Computer2 *comp, cons
     return chosen_job;
 }
 
+static long assist_room_candidate(const struct Thing *thing, MaxTngFilterParam param, long maximizer)
+{
+    if (world_assist_locked(thing) || world_assist_on_duty(thing)) return -1;
+    return player_list_creature_filter_needs_to_be_placed_in_room_for_job(thing,param,maximizer);
+}
+
 CreatureJob find_creature_to_be_placed_in_room_for_job(struct Computer2 *comp, struct Room **roomp, struct Thing ** creatngp)
 {
     Thing_Maximizer_Filter filter;
@@ -1048,7 +1097,8 @@ CreatureJob find_creature_to_be_placed_in_room_for_job(struct Computer2 *comp, s
     SYNCDBG(9,"Starting for player %d",(int)dungeon->owner);
     param.primary_pointer = (void *)comp;
     param.secondary_number = Job_NULL; // Our filter function will update that
-    filter = player_list_creature_filter_needs_to_be_placed_in_room_for_job;
+    filter = world_keeper_ai_is_assistant(dungeon->owner) ? assist_room_candidate :
+        player_list_creature_filter_needs_to_be_placed_in_room_for_job;
     thing = get_player_list_random_creature_with_filter(dungeon->creatr_list_start, filter, &param, dungeon->owner);
     if (thing_is_invalid(thing)) {
         return Job_NULL;
@@ -1312,7 +1362,10 @@ static long wrt_place_room(struct Computer2 *comp, struct ComputerTask *ctask, R
         }
         const MapSubtlCoord sx = slab_subtile_center(cx[i]), sy = slab_subtile_center(cy[i]);
         if (player_can_sell_trap_on_slab(plyr_idx, cx[i], cy[i]))
+        {
+            if (world_keeper_ai_is_assistant(plyr_idx)) continue;
             try_game_action(comp, plyr_idx, GA_SellTrap, 0, sx, sy, 1, 0);
+        }
         if (can_build_room_at_slab(plyr_idx, rkind, cx[i], cy[i]))
         {
             if (try_game_action(comp, plyr_idx, GA_PlaceRoom, 0, sx, sy, 1, rkind) > Lb_OK)
@@ -1405,10 +1458,14 @@ long task_check_room_dug(struct Computer2 *comp, struct ComputerTask *ctask)
     SYNCDBG(9,"Starting");
     const long ti = (long)(ctask - &game.computer_task[0]);
     const TbBool world = world_mode_active() && (ti >= 0) && (ti < COMPUTER_TASKS_COUNT);
+    const RoomKind kind = ctask->create_room.kind;
+    const PlayerNumber owner = comp->dungeon->owner;
+    const TbBool first_facility = world && (kind == RoK_LIBRARY || kind == RoK_TRAINING || kind == RoK_WORKSHOP) &&
+        world_keeper_ai_is_assistant(owner) && !comp->dungeon->room_list_start[kind];
     if (world && (get_gameturn() - ctask->created_turn > COMPUTER_DIG_ROOM_TIMEOUT))
     {
         /* (a world: its marks back and more time, then the room on what is ready: never dug ground left empty) */
-        if (wrt_retries[ti] < WRT_RETRIES)
+        if (!first_facility && wrt_retries[ti] < WRT_RETRIES)
         {
             wrt_retries[ti]++;
             ctask->created_turn = get_gameturn();
@@ -1417,9 +1474,9 @@ long task_check_room_dug(struct Computer2 *comp, struct ComputerTask *ctask)
                 (int)comp->dungeon->owner, room_code_name(ctask->create_room.kind), marked, (int)wrt_retries[ti], WRT_RETRIES);
             return CTaskRet_Unk0;
         }
+        SYNCLOG("Room trace: player %d's %s isn't dug after %d waits: placed on what is ready", (int)owner,
+            room_code_name(kind), (int)wrt_retries[ti]);
         wrt_retries[ti] = 0;
-        SYNCLOG("Room trace: player %d's %s isn't dug after %d waits: placed on what is ready", (int)comp->dungeon->owner,
-            room_code_name(ctask->create_room.kind), WRT_RETRIES);
         ctask->ttype = CTT_PlaceRoom;
         setup_computer_dig_room(&ctask->dig, &ctask->new_room_pos, ctask->create_room.area);
         ctask->dig.room.slabs_processed = WRT_IDLE_MAX; /* (no waiting for the rest) */
@@ -1437,6 +1494,16 @@ long task_check_room_dug(struct Computer2 *comp, struct ComputerTask *ctask)
         ctask->create_room.kind, ctask->create_room.area, &waiting_slabs, &wrong_slabs);
     if (world && (waiting_slabs > 0) && ((get_gameturn() - ctask->created_turn) % WRT_REMARK == WRT_REMARK - 1))
         wrt_remark(comp, ctask); /* (marks the keeper brain took off) */
+    /* One unreachable slab used to stall a first Library for four timeouts.
+     * After a minute let the row builder open the usable half of the site.
+     * It keeps checking and adding the remaining slabs while the room works. */
+    if (first_facility && waiting_slabs > 0 && get_gameturn() - ctask->created_turn >= 20*60 &&
+        (waiting_slabs + wrong_slabs)*2 <= ctask->create_room.area)
+    {
+        SYNCLOG("Assist player %d starts %s with %d of %d slabs ready", (int)owner, room_code_name(kind),
+            (int)(ctask->create_room.area - waiting_slabs - wrong_slabs), (int)ctask->create_room.area);
+        waiting_slabs = 0;
+    }
     if (world && (wrong_slabs > 0) && (wrong_slabs < ctask->create_room.area))
         wrong_slabs = 0; /* (a world: a slab that can't take the room is left out, the rest built) */
     if (wrong_slabs > 0) {
@@ -1494,8 +1561,23 @@ long task_place_room(struct Computer2 *comp, struct ComputerTask *ctask)
     struct Dungeon *dungeon = comp->dungeon;
     RoomKind rkind = ctask->create_room.kind;
     struct RoomConfigStats *roomst = get_room_kind_stats(rkind);
-    // If we don't have money for the room - don't even try
-    if (roomst->cost + 1000 >= dungeon->total_money_owned)
+    if (world_keeper_ai_is_assistant(dungeon->owner))
+    {
+        const long cost = world_pentagram_room_cost(dungeon->owner, rkind, roomst->cost);
+        if (dungeon->total_money_owned - cost < world_assist_reserve(dungeon->owner, rkind))
+        {
+            /* Pause a partly finished room for the miners. If they
+             * cannot fund it, release the process for other work. */
+            if (ctask->dig.room.slabs_processed++ < WRT_IDLE_MAX)
+                return CTaskRet_Unk0;
+            if (world_keeper_ai_trace())
+                SYNCLOG("Assist player %d defers %s for payroll, %ld gold left",
+                    (int)dungeon->owner, room_code_name(rkind), (long)dungeon->total_money_owned);
+            shut_down_task_process(comp, ctask);
+            return CTaskRet_Unk1;
+        }
+    }
+    else if (roomst->cost + 1000 >= dungeon->total_money_owned)
     {
         // Prefer leaving some gold, unless a flag is forcing us to build
         if (!flag_is_set(roomst->flags, RoCFlg_BuildTillBroke) || (roomst->cost >= dungeon->total_money_owned)) {
@@ -2767,6 +2849,17 @@ long task_magic_call_to_arms(struct Computer2 *comp, struct ComputerTask *ctask)
     SYNCDBG(9,"Starting");
     struct Dungeon *dungeon;
     dungeon = comp->dungeon;
+    if (world_assist_holds_reserve(dungeon->owner,&ctask->magic_cta.target_pos))
+    {
+        /* A new warning can invalidate a queued order. Do not cancel
+         * a rally that the player has placed somewhere else. */
+        if (dungeon->cta_start_turn>0 && dungeon->cta_start_turn>=ctask->created_turn &&
+            dungeon->cta_stl_x==ctask->magic_cta.target_pos.x.stl.num &&
+            dungeon->cta_stl_y==ctask->magic_cta.target_pos.y.stl.num)
+            try_game_action(comp,dungeon->owner,GA_StopPwrCall2Arms,5,0,0,0,0);
+        remove_task(comp,ctask);
+        return CTaskRet_Unk0;
+    }
     switch (ctask->task_state)
     {
     case 0:
@@ -3194,6 +3287,19 @@ long task_move_creature_to_pos(struct Computer2 *comp, struct ComputerTask *ctas
                     remove_task(comp, ctask);
                     return CTaskRet_Unk2;
                 }
+                /* The front can change between pickup and drop. Return an
+                 * assistant's stranded Imp to a legal spot near the Heart. */
+                if (world_keeper_ai_is_assistant(dungeon->owner) && thing->owner == dungeon->owner &&
+                    thing_is_creature_digger(thing))
+                {
+                    struct Coord3d home = dungeon->essential_pos;
+                    if (computer_dump_held_things_on_map(comp, thing, &home, CrSt_ImpDoingNothing))
+                    {
+                        SYNCLOG("Assist player %d returns Imp %d home after its drop site closed", (int)dungeon->owner, (int)thing->index);
+                        remove_task(comp, ctask);
+                        return CTaskRet_Unk2;
+                    }
+                }
                 ERRORLOG("Could not dump player %d %s into (%d,%d)",(int)dungeon->owner,
                     thing_model_name(thing),(int)ctask->move_to_pos.target_pos.x.stl.num,(int)ctask->move_to_pos.target_pos.y.stl.num);
             } else
@@ -3210,6 +3316,13 @@ long task_move_creature_to_pos(struct Computer2 *comp, struct ComputerTask *ctas
     thing = thing_get(ctask->move_to_pos.target_thing_idx);
     if (can_thing_be_picked_up_by_player(thing, dungeon->owner))
     {
+        /* The stock pickup also accepts a Portal. A creature drop cannot. */
+        if (world_keeper_ai_is_assistant(dungeon->owner) && thing->owner == dungeon->owner &&
+            thing_is_creature_digger(thing) && !computer_find_safe_non_solid_block(comp, &ctask->move_to_pos.target_pos))
+        {
+            remove_task(comp, ctask);
+            return CTaskRet_Unk0;
+        }
         if (computer_pick_up_for_move(comp, thing, &ctask->move_to_pos.target_pos, ctask->move_to_pos.target_state)) {
             SYNCDBG(9,"Player %d picked %s index %d to move to (%d,%d)",(int)comp->dungeon->owner,thing_model_name(thing),(int)thing->index,
                 (int)ctask->move_to_pos.target_pos.x.stl.num, (int)ctask->move_to_pos.target_pos.y.stl.num);
@@ -3244,6 +3357,10 @@ struct Thing *find_creature_for_defend_pickup(struct Computer2 *comp)
         }
         cctrl = creature_control_get_from_thing(thing);
         i = cctrl->players_next_creature_idx;
+        if (world_keeper_ai_is_assistant(dungeon->owner) &&
+            ((thing->alloc_flags & TAlF_IsControlled) || world_assist_locked(thing) || world_champion_is(thing) ||
+                get_creature_health_permil(thing)<500))
+            continue; /* don't send a rescued fighter straight back into combat */
         // Per creature code
         if (can_thing_be_picked_up_by_player(thing, dungeon->owner))
         {
@@ -3323,6 +3440,13 @@ long task_move_creatures_to_defend(struct Computer2 *comp, struct ComputerTask *
         }
         computer_force_dump_held_things_on_map(comp, &dungeon->essential_pos);
         remove_task(comp, ctask);
+        return CTaskRet_Unk0;
+    }
+    /* Never strand a creature in the hand. Check the next pickup
+     * only after the preceding one has landed. */
+    if (world_assist_holds_reserve(dungeon->owner,&ctask->move_to_defend.target_pos))
+    {
+        remove_task(comp,ctask);
         return CTaskRet_Unk0;
     }
     if (get_gameturn() - ctask->lastrun_turn < ctask->delay) {
@@ -3995,6 +4119,12 @@ TbBool create_task_move_creature_to_subtile(struct Computer2 *comp, const struct
 
 TbBool create_task_move_creature_to_pos(struct Computer2 *comp, const struct Thing *thing, const struct Coord3d pos, CrtrStateId dst_state)
 {
+    /* The stock hand can assign a dig directly, bypassing the Imp
+     * stack. Do not send an evacuated Imp straight back into a raid. */
+    if ((dst_state==CrSt_ImpImprovesDungeon || dst_state==CrSt_ImpDigsDirt || dst_state==CrSt_ImpMinesGold) &&
+        world_keeper_ai_is_assistant(comp->dungeon->owner) &&
+        !world_keeper_ai_imp_job_ok(comp->dungeon->owner,pos.x.stl.num,pos.y.stl.num,DigTsk_DigOrMine))
+        return false;
     struct ComputerTask *ctask;
     SYNCDBG(7,"Starting");
     ctask = get_free_task(comp, 0);
@@ -4054,6 +4184,7 @@ TbBool create_task_move_creature_to_pos(struct Computer2 *comp, const struct Thi
 
 TbBool create_task_move_creatures_to_defend(struct Computer2 *comp, struct Coord3d *pos, long repeat_num, unsigned long evflags)
 {
+    if (world_assist_holds_reserve(comp->dungeon->owner, pos)) return false;
     if (world_keeper_ai_assist_holds_back(comp->dungeon->owner, false))
         return false; /* endless: a player's Defensive assistant (world_keeper_ai.c, 2026-12-01) */
     if (!world_keeper_ai_defend_spot(comp->dungeon->owner, pos))
@@ -4071,7 +4202,10 @@ TbBool create_task_move_creatures_to_defend(struct Computer2 *comp, struct Coord
     ctask->move_to_defend.target_pos.x.val = pos->x.val;
     ctask->move_to_defend.target_pos.y.val = pos->y.val;
     ctask->move_to_defend.target_pos.z.val = pos->z.val;
-    ctask->move_to_defend.repeat_num = repeat_num;
+    /* The stock task decrements before selecting its first defender.
+     * A request for the last fit fighter must still attempt a pickup. */
+    const TbBool assist=world_keeper_ai_is_assistant(comp->dungeon->owner);
+    ctask->move_to_defend.repeat_num = repeat_num + (assist && repeat_num>0 && repeat_num<INT32_MAX);
     ctask->move_to_defend.evflags = evflags;
     ctask->created_turn = get_gameturn();
     ctask->lastrun_turn = get_gameturn();
@@ -4130,6 +4264,7 @@ TbBool create_task_pickup_for_attack(struct Computer2 *comp, struct Coord3d *pos
 
 TbBool create_task_magic_battle_call_to_arms(struct Computer2 *comp, struct Coord3d *pos, long cta_duration, long repeat_num)
 {
+    if (world_assist_holds_reserve(comp->dungeon->owner, pos)) return false;
     if (world_keeper_ai_assist_holds_back(comp->dungeon->owner, true))
         return false; /* endless: a player's Defensive assistant (world_keeper_ai.c, 2026-12-01) */
     struct ComputerTask *ctask;
@@ -4157,6 +4292,7 @@ TbBool create_task_magic_battle_call_to_arms(struct Computer2 *comp, struct Coor
 
 TbBool create_task_magic_support_call_to_arms(struct Computer2 *comp, struct Coord3d *pos, long cta_duration, long repeat_num)
 {
+    if (world_assist_holds_reserve(comp->dungeon->owner, pos)) return false;
     if (world_keeper_ai_assist_holds_back(comp->dungeon->owner, true))
         return false; /* endless: a player's Defensive assistant (world_keeper_ai.c, 2026-12-01) */
     struct ComputerTask *ctask;
@@ -4459,6 +4595,23 @@ long process_tasks(struct Computer2 *comp)
             n = ctask->ttype;
             if ((n > 0) && (n < sizeof(task_function)/sizeof(task_function[0])))
             {
+                /* A battle event can enqueue a group drop between a
+                 * rescue pickup and its landing. Only the order carrying
+                 * this creature may choose where the Hand releases it. */
+                if (comp->held_thing_idx && (n==CTT_MoveCreaturesToDefend || n==CTT_MoveCreatureToRoom ||
+                    n==CTT_PickupForAttack || n==CTT_MoveGoldToTreasury) &&
+                    world_keeper_ai_is_assistant(comp->dungeon->owner))
+                {
+                    const struct ComputerTask *carry=get_task_in_progress(comp,CTT_MoveCreatureToPos);
+                    if (carry && carry->move_to_pos.target_thing_idx==comp->held_thing_idx)
+                    {
+                        if (world_keeper_ai_trace())
+                            SYNCLOG("Assist player %d delays %s until the Hand releases creature %d",
+                                (int)comp->dungeon->owner,computer_task_code_name(n),(int)comp->held_thing_idx);
+                        if (++k>COMPUTER_TASKS_COUNT) break;
+                        continue;
+                    }
+                }
                 SYNCDBG(12,"Task %s",computer_task_code_name(n));
                 task_function[n].func(comp, ctask);
                 ndone++;

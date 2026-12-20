@@ -80,7 +80,7 @@ struct Map *get_map_block_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
       return INVALID_MAP_BLOCK;
   if ((stl_y < 0) || (stl_y > game.map_subtiles_y))
       return INVALID_MAP_BLOCK;
-  return &game.map[get_subtile_number(stl_x,stl_y)];
+  return &game.map[get_subtile_number(stl_x,stl_y)].block;
 }
 
 struct Map *get_map_block_at_pos(SubtlCodedCoords stl_num)
@@ -89,7 +89,7 @@ struct Map *get_map_block_at_pos(SubtlCodedCoords stl_num)
       return get_map_block_at(stl_num_decode_x(stl_num), stl_num_decode_y(stl_num));
   if ((stl_num < 0) || (stl_num > get_subtile_number(game.map_subtiles_x,game.map_subtiles_y)))
       return INVALID_MAP_BLOCK;
-  return &game.map[stl_num];
+  return &game.map[stl_num].block;
 }
 
 TbBool map_block_invalid(const struct Map *map)
@@ -100,7 +100,7 @@ TbBool map_block_invalid(const struct Map *map)
     return true;
   if (world_paged)
     return false; /* page blocks can be anywhere in memory */
-  return (map < &game.map[0]);
+  return ((uintptr_t)map < (uintptr_t)&game.map[0]);
 }
 
 long get_ceiling_height(const struct Coord3d *pos)
@@ -108,7 +108,7 @@ long get_ceiling_height(const struct Coord3d *pos)
     if (world_paged)
         return get_map_block_at(pos->x.stl.num, pos->y.stl.num)->filled_subtiles * COORD_PER_STL;
     SubtlCodedCoords i = get_subtile_number(pos->x.stl.num, pos->y.stl.num);
-    return game.map[i].filled_subtiles * COORD_PER_STL;
+    return game.map[i].block.filled_subtiles * COORD_PER_STL;
 }
 
 ThingIndex get_mapwho_thing_index(const struct Map *mapblk)
@@ -194,14 +194,65 @@ TbBool subtile_revealed_directly(MapSubtlCoord stl_x, MapSubtlCoord stl_y, Playe
     return map_block_revealed_directly(mapblk, plyr_idx);
 }
 
+PlayerBitFlags map_visibility(const struct Map *mapblk)
+{
+    if (map_block_invalid(mapblk))
+        return pmask_none();
+    if (world_paged)
+    {
+        const struct WorldPage *pg = wp_map_owner(mapblk);
+        return pg ? wp_visibility(pg, (int)(mapblk - pg->map)) : pmask_none();
+    }
+    const struct MapRecord *record = (const struct MapRecord *)mapblk;
+    PlayerBitFlags mask = pmask_from_u32(mapblk->revealed);
+    memcpy(&mask.w[1], record->revealed_hi, sizeof(record->revealed_hi));
+    return mask;
+}
+
+void set_map_visibility(struct Map *mapblk, PlayerBitFlags mask)
+{
+    if (map_block_invalid(mapblk))
+        return;
+    struct MapRecord record;
+    record.block = *mapblk;
+    record.block.revealed = mask.w[0];
+    memcpy(record.revealed_hi, &mask.w[1], sizeof(record.revealed_hi));
+    if (world_paged)
+    {
+        struct WorldPage *pg = wp_map_owner(mapblk);
+        if (pg != NULL)
+            wp_set_map_record(pg, (int)(mapblk - pg->map), &record);
+    }
+    else
+        *(struct MapRecord *)mapblk = record;
+}
+
+static void change_visibility(struct Map *mapblk, PlayerNumber plyr_idx, TbBool reveal)
+{
+    if (map_block_invalid(mapblk) || plyr_idx < 0)
+        return;
+    if (plyr_idx < 32)
+    {
+        uint32_t bit = 1u << plyr_idx;
+        mapblk->revealed = reveal ? mapblk->revealed | bit : mapblk->revealed & ~bit;
+        return;
+    }
+    PlayerBitFlags mask = map_visibility(mapblk);
+    if (pmask_has(mask, plyr_idx) != reveal)
+    {
+        pmask_put(&mask, plyr_idx, reveal);
+        set_map_visibility(mapblk, mask);
+    }
+}
+
 void reveal_map_block(struct Map *mapblk, PlayerNumber plyr_idx)
 {
-    pmask_add(&mapblk->revealed, plyr_idx);
+    change_visibility(mapblk, plyr_idx, true);
 }
 
 void conceal_map_block(struct Map *mapblk, PlayerNumber plyr_idx)
 {
-    pmask_del(&mapblk->revealed, plyr_idx);
+    change_visibility(mapblk, plyr_idx, false);
 }
 
 TbBool slabs_reveal_slab_and_corners(MapSlabCoord slab_x, MapSlabCoord slab_y, MaxCoordFilterParam param)
@@ -347,7 +398,12 @@ TbBool map_block_revealed_to_players(const struct Map *mapblk, PlayerBitFlags pl
     if (map_block_invalid(mapblk)) {
         return false;
     }
-    return pmask_intersects(mapblk->revealed, players);
+    if (mapblk->revealed & players.w[0])
+        return true;
+    for (int j = 1; j < PLAYER_MASK_WORDS; j++)
+        if (players.w[j])
+            return pmask_intersects(map_visibility(mapblk), players);
+    return false;
 }
 
 TbBool map_block_revealed_directly(const struct Map* mapblk, PlayerNumber plyr_idx)
@@ -357,7 +413,9 @@ TbBool map_block_revealed_directly(const struct Map* mapblk, PlayerNumber plyr_i
     if (local_observer_rendering) {
         return map_block_revealed_to_players(mapblk, local_observer_player.allied_players);
     }
-    return pmask_has(mapblk->revealed, plyr_idx);
+    if ((unsigned)plyr_idx < 32)
+        return (mapblk->revealed >> plyr_idx) & 1u;
+    return pmask_has(map_visibility(mapblk), plyr_idx);
 }
 
 
@@ -582,7 +640,7 @@ void clear_mapwho(void)
     {
         for (MapSubtlCoord x = 0; x < (game.map_subtiles_x + 1); x++)
         {
-            struct Map* mapblk = &game.map[get_subtile_number(x, y)];
+            struct Map* mapblk = &game.map[get_subtile_number(x, y)].block;
             mapblk->mapwho = 0;
         }
   }
@@ -594,7 +652,7 @@ void clear_mapmap(void)
     {
         for (struct WorldPage *pg = wp_first(); pg != NULL; pg = pg->next)
         {
-            memset(pg->map, 0, sizeof(pg->map));
+            wp_clear_map(pg);
             memset(pg->nav, 0, sizeof(pg->nav));
             memset(pg->lightness, 0, sizeof(pg->lightness));
         }
@@ -604,10 +662,9 @@ void clear_mapmap(void)
     {
         for (unsigned long x = 0; x < (game.map_subtiles_x + 1); x++)
         {
-            struct Map* mapblk = get_map_block_at(x, y);
-            NavColour* flg = &game.navigation_map[get_subtile_number(x, y)];
-            memset(mapblk, 0, sizeof(struct Map));
-            *flg = 0;
+            SubtlCodedCoords i = get_subtile_number(x, y);
+            memset(&game.map[i], 0, sizeof(game.map[i]));
+            game.navigation_map[i] = 0;
         }
     }
     clear_subtiles_lightness(&game.lish);

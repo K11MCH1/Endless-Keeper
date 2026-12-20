@@ -4851,7 +4851,7 @@ long mapwho_repair_after_load(void)
     } else
     {
         for (size_t c = 0; c < sizeof(game.map) / sizeof(game.map[0]); c++)
-            game.map[c].mapwho = 0;
+            game.map[c].block.mapwho = 0;
     }
     long linked = 0;
     for (ThingIndex i = THINGS_COUNT - 1; i > 0; i--)

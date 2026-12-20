@@ -44,6 +44,7 @@
 #include "config_effects.h"
 #include "creature_control.h"
 #include "magic_powers.h"
+#include "power_specials.h"
 #include "creature_jobs.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
@@ -65,6 +66,8 @@
 #include "bflib_planar.h"
 #include "slab_data.h"
 #include "thing_creature.h"
+#include "thing_corpses.h"
+#include "world_fill.h"
 #include "thing_data.h"
 #include "thing_list.h"
 #include "thing_doors.h"
@@ -73,6 +76,7 @@
 #include "map_columns.h"
 #include "builtin_server.h"
 #include "world_boss.h"
+#include "world_consecrate.h"
 #include "world_daynight.h"
 #include "world_game_menu.h"
 #include "world_info_shade.h"
@@ -84,9 +88,17 @@
 #include "world_grade.h"
 #include "world_misdeeds.h"
 #include "world_champion.h"
+#include "world_ice.h"
+#include "tasks_list.h"
+#include "world_assist.h"
+#include "world_keeper_ai.h"
+#include "world_pentagram_hooks.h"
+#include "world_expedition.h"
+#include "world_pages.h"
 #include "world_pentagram.h"
 #include "world_progress.h"
 #include "world_siegecamp.h"
+#include "world_alarm.h"
 #include "world_siege_roles.h"
 #include "local_camera.h"
 #include "world_stream.h"
@@ -714,6 +726,108 @@ static void rt_slab(PlayerNumber p, MapSlabCoord x, MapSlabCoord y, SlabKind kin
     set_slab_explored(p, x, y);
 }
 
+/* Cast Fill down a one-slab tunnel, both over a pile of bodies and just
+ * before another body lands. Check the floor and the actual bodies afterwards. */
+static void rt_fillcorpses_server(void)
+{
+    static ThingIndex bodies[3];
+    const GameTurn t = game.play_gameturn;
+    const PlayerNumber p = rt_human();
+    MapSlabCoord x, y;
+    if (p < 0 || (t != 120 && t != 155 && t != 170) || !rt_heart_slab(p, &x, &y))
+        return;
+    x += 7;
+    y += 6;
+    struct Coord3d pos;
+    pos.x.val = subtile_coord_center(slab_subtile_center(x));
+    pos.y.val = subtile_coord_center(slab_subtile_center(y));
+    pos.z.val = 0;
+    const ThingModel orc = get_id(creature_desc, "ORC");
+    if (t == 120)
+    {
+        for (int dx = -1; dx <= 5; dx++)
+        {
+            rt_slab(p, x + dx, y, SlbT_CLAIMED);
+            for (int dy = -1; dy <= 1; dy += 2)
+                place_slab_type_on_map(SlbT_EARTH, slab_subtile_center(x + dx), slab_subtile_center(y + dy),
+                    game.neutral_player_num, 0);
+        }
+        const RoomKind kind = world_fill_room_kind();
+        bodies[0] = create_dead_creature(&pos, orc, DCrSt_Dead, p, 0)->index;
+        bodies[1] = create_dead_creature(&pos, orc, DCrSt_Dead, PLAYER_GOOD, 0)->index;
+        const TbBool preview = can_build_room_at_slab_fast(p, kind, x, y);
+        const TbBool cast = world_fill_place(-1, p, x, y);
+        rt_check("cast", bodies[0] && bodies[1] && preview && cast, "preview %d, cast %d over two corpses", preview, cast);
+        rt_check("empty", world_fill_place(-1, p, x + 2, y), "cast on open floor");
+        pos.x.val += 4 * STL_PER_SLB * COORD_PER_STL;
+        struct Thing *c = create_creature(&pos, orc, p);
+        const TbBool live = thing_exists(c) && !world_fill_can_mark(p, x + 4, y);
+        if (thing_exists(c))
+            make_creature_unconscious(c);
+        rt_check("living", live && creature_is_being_unconscious(c) && !world_fill_place(-1, p, x + 4, y),
+            "living and unconscious creatures still prevent Fill");
+    }
+    if (t == 155)
+    {
+        pos.x.val += (2 * STL_PER_SLB + 1) * COORD_PER_STL;
+        bodies[2] = create_dead_creature(&pos, orc, DCrSt_Dead, PLAYER_GOOD, 0)->index;
+    }
+    if (t == 170)
+    {
+        const int first = get_slabmap_block(x, y)->kind;
+        const int late = get_slabmap_block(x + 2, y)->kind;
+        rt_check("earth", first == SlbT_EARTH && late == SlbT_EARTH &&
+            !world_fill_marked_by(p, x, y) && !world_fill_marked_by(p, x + 2, y),
+            "pile slab %d, late corpse slab %d, earth %d", first, late, SlbT_EARTH);
+        int moved = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            const struct Thing *body = thing_get(bodies[i]);
+            if (thing_exists(body) && body->class_id == TCls_DeadCreature &&
+                body->creation_turn == (i < 2 ? 120 : 155) &&
+                get_slabmap_for_subtile(body->mappos.x.stl.num, body->mappos.y.stl.num)->kind == SlbT_CLAIMED &&
+                subtile_slab(body->mappos.x.stl.num) != (i < 2 ? x : x + 2))
+                moved++;
+        }
+        rt_check("clear", moved == 3, "%d of 3 bodies moved to open floor", moved);
+        rt_done();
+    }
+}
+
+/* Reproduce the closed corner reached by an incoming raid in a long
+ * game. The diagonal block has an open far face across two dirt walls.
+ * A tunneller must first work on one of the adjacent faces. */
+static void rt_raid_corner(PlayerNumber h,MapSlabCoord x,MapSlabCoord y)
+{
+    for (int j=-2;j<=2;++j)
+        for (int i=-2;i<=2;++i)
+        {
+            const int open=(!i && (j==0 || j==1)) || (i==1 && (j==1 || j==2));
+            const SlabKind kind=i==-2 ? SlbT_CLAIMED : open ? SlbT_PATH : SlbT_EARTH;
+            place_slab_type_on_map(kind,slab_subtile_center(x+i),slab_subtile_center(y+j),
+                i==-2 ? h : game.neutral_player_num,0);
+        }
+    struct Coord3d start={0};
+    start.x.val=x*COORD_PER_SLB+112;
+    start.y.val=y*COORD_PER_SLB+136;
+    start.z.val=get_floor_height_at(&start);
+    struct Thing *u=create_creature(&start,get_id(creature_desc,"TUNNELLER"),PLAYER_GOOD);
+    if (!thing_exists(u)) { rt_check("face",false,"no digger"); return; }
+    struct CreatureControl *cc=creature_control_get_from_thing(u);
+    cc->max_speed=48;
+    struct Coord3d end=start;
+    end.x.val=subtile_coord_center(slab_subtile_center(x-4));
+    end.y.val=subtile_coord_center(slab_subtile_center(y-11));
+    creature_tunnel_to(u,&end,48);
+    const int dx=subtile_slab(stl_num_decode_x(cc->navi.first_colliding_block))-x;
+    const int dy=subtile_slab(stl_num_decode_y(cc->navi.first_colliding_block))-y;
+    const int length=get_2d_distance(&start,&cc->navi.pos_next);
+    rt_check("face",((dx==-1 && !dy) || (dy==-1 && !dx)) && length<=COORD_PER_SLB &&
+        !get_2d_distance(&start,&u->mappos) && cc->navi.navstate==NavS_WallhugDirectionCheck,
+        "first contact %d,%d slabs, approach %d units, state %d",dx,dy,length,(int)cc->navi.navstate);
+    world_remove_thing_quietly(u);
+}
+
 /* Drop one creature on distant claimed floor, then have a Monk cast back
  * at the starting end. The rest of the Hand and the first pickup still work. */
 static void rt_handrange_server(void)
@@ -865,6 +979,23 @@ static void rt_raidmarch_server(void)
             rt_done();
             return;
         }
+        /* A shove at a corner left the next wall-following step 1,112
+         * units behind a real raider. The destination stays the same.
+         * A new step must be local, ahead and leave the leader in place. */
+        struct CreatureControl *cc=creature_control_get_from_thing(leader);
+        const struct Coord3d here_now=leader->mappos;
+        struct Coord3d gate=here_now;
+        gate.x.val=subtile_coord_center(slab_subtile_center(hx-2));
+        cc->navi.pos_final=gate;
+        cc->navi.navstate=NavS_WallhugDirectionCheck;
+        cc->navi.pos_next=here_now;
+        cc->navi.pos_next.x.val-=1112;
+        creature_tunnel_to(leader,&gate,cc->max_speed);
+        const int leg=get_2d_distance(&leader->mappos,&cc->navi.pos_next);
+        rt_check("corner",leg>0 && leg<=3*COORD_PER_STL && cc->navi.pos_next.x.val>here_now.x.val &&
+            !get_2d_distance(&here_now,&leader->mappos) && cc->navi.pos_final.x.val==gate.x.val,
+            "next step %d units, forward %d, leader displaced %d",leg,cc->navi.pos_next.x.val>here_now.x.val,
+            (int)get_2d_distance(&here_now,&leader->mappos));
         /* The invasion recorded the party's original position at turn 133.
            Separate its Archer from that landing with a temporary rock. */
         struct Coord3d pos=archer->mappos;
@@ -886,6 +1017,7 @@ static void rt_raidmarch_server(void)
     }
     if (t==230)
     {
+        rt_raid_corner(h,hx+13,hy+8);
         rt_check("return",here && rt_slabs_between(archer,hx,hy)>7,
             "escort moving back %.1f slabs from Heart",here ? rt_slabs_between(archer,hx,hy) : 0.0);
         rt_done();
@@ -1487,6 +1619,42 @@ static int rt_ground_round(PlayerNumber p, int reach)
     return n;
 }
 
+/* Use the same caster model for every faction. Check actual launched shots,
+ * including a fixed-damage spell and a weapon that must keep its damage. */
+static void rt_spell_damage(PlayerNumber owner, int divisor, const char *check)
+{
+    const struct Thing *heart = find_players_dungeon_heart(rt_human());
+    if (!thing_exists(heart)) { rt_check(check, false, "missing heart"); return; }
+    struct Coord3d pos = heart->mappos;
+    pos.x.val += 3 * COORD_PER_STL;
+    struct Thing *caster = create_creature(&pos, get_id(creature_desc, "SORCEROR"), owner);
+    if (!thing_exists(caster)) { rt_check(check, false, "missing caster"); return; }
+    struct CreatureModelConfig *cfg = creature_stats_get(caster->model);
+    const int luck = cfg->luck;
+    cfg->luck = 0;
+    const ThingModel models[] = {ShM_Fireball, ShM_Fireball, ShM_Arrow};
+    int hits[3] = {-1,-1,-1};
+    const int normal = calculate_shot_damage(caster, ShM_Fireball);
+    for (int i = 0; i < 3; ++i)
+    {
+        struct ShotConfigStats *stats = get_shot_model_stats(models[i]);
+        const struct ShotConfigStats saved = *stats;
+        if (i > 0) { stats->model_flags |= ShMF_FixedDamage; stats->damage = 100; }
+        thing_fire_shot(caster, INVALID_THING, models[i], 0, THit_CrtrsOnlyNotOwn);
+        *stats = saved;
+        struct Thing *shot = thing_get(get_list_for_thing_class(TCls_Shot)->index);
+        if (thing_exists(shot) && shot->parent_idx == caster->index && shot->model == models[i])
+        {
+            hits[i] = shot->shot.damage;
+            delete_thing_structure(shot, 0);
+        }
+    }
+    cfg->luck = luck;
+    delete_thing_structure(caster, 0);
+    rt_check(check, normal > 0 && hits[0] == normal/divisor && hits[1] == 100/divisor && hits[2] == 100,
+        "owner %d Fireball %d of %d, fixed %d of 100, arrow %d of 100", owner, hits[0], normal, hits[1], hits[2]);
+}
+
 static void rt_keepers_server(void)
 {
     const PlayerNumber h = rt_human();
@@ -1503,6 +1671,7 @@ static void rt_keepers_server(void)
             if ((q == h) || world_player_is_human(q) || !world_keeper_of_player(q, &info) || !info.set_up ||
                 !thing_exists(find_players_dungeon_heart(q)))
                 continue;
+            rt_spell_damage(q, 2, "rival_magic");
             rkp.p = q;
             rkp.found = t;
             rkp.creatures0 = rt_creatures(q, NULL, NULL);
@@ -2943,9 +3112,9 @@ static void rt_gamerules_server(void)
         const TbBool sight_had = (sight > 0) && (dungeon->magic_level[sight] > 0);
         const long scav = get_id(room_desc, "SCAVENGER");
         rt_check("items", rooms && !wb && !wr && !tb && tr && lb && sight_had && !world_progress_room_banned((RoomKind)scav) &&
-            !world_progress_power_banned((PowerKind)tunn) && world_progress_power_banned((PowerKind)get_id(power_desc, "POWER_ARMAGEDDON")),
+            world_progress_power_banned((PowerKind)tunn) && world_progress_power_banned((PowerKind)get_id(power_desc, "POWER_ARMAGEDDON")),
             "Workshop %d/%d (off), Training %d/%d (researchable), Library %d/%d (unlocked), Sight of Evil %d (unlocked), the "
-            "Scavenger Room banned %d (switched on), Tunneller banned %d (switched on), Armageddon banned %d",
+            "Scavenger Room banned %d (switched on), Tunneller banned %d (switched off), Armageddon banned %d",
             wb, wr, tb, tr, lb, lr, (int)sight_had, (int)world_progress_room_banned((RoomKind)scav),
             (int)world_progress_power_banned((PowerKind)tunn),
             (int)world_progress_power_banned((PowerKind)get_id(power_desc, "POWER_ARMAGEDDON")));
@@ -4235,11 +4404,11 @@ static void rt_earth_server(void)
         if (creature_under_spell_effect(foe, CSAfF_RockGrab) && creature_control_get_from_thing(foe)->instance_use_turn[arrow])
             shot = true;
         process_thing_spell_effects(foe);
-        ticks &= hp - foe->health == (turn/30)*50;
+        ticks &= hp - foe->health == (turn/30)*25;
     }
     rt_check("hold", held == 80 && !creature_under_spell_effect(foe, CSAfF_RockGrab) && shot,
         "pinned %d, fired while pinned %d", held, shot);
-    rt_check("ticks", ticks, "health %d to %d, expected 50 on turns 30 and 60", hp, foe->health);
+    rt_check("ticks", ticks, "health %d to %d, expected 25 on turns 30 and 60", hp, foe->health);
     *sp = old_sp;
     *sh = old_sh;
     *b = old_b;
@@ -7830,6 +7999,166 @@ static struct {
     GameTurn first_off;
 } rai;
 
+/* Start a discovered expedition with real rooms and creatures, keep half
+ * the dungeon home, then trigger a breach during deployment. */
+static void rt_assistfield_server(void)
+{
+    const PlayerNumber h = rt_human();
+    MapSlabCoord x, y;
+    if (h < 0 || !rt_heart_slab(h,&x,&y)) return;
+    const GameTurn t = game.play_gameturn;
+    struct Dungeon *d = get_players_num_dungeon(h);
+    static int away, peak, here, pinned;
+    static ThingIndex lock;
+    if (t == 200)
+    {
+        player_add_offmap_gold(h,50000);
+        for (int i = 0; i < 9; ++i)
+        {
+            struct Thing *c = rt_make_one(h,"ORC",8,i%3-1,i/3+2);
+            if (i == 0 && !thing_is_invalid(c)) lock = c->index;
+        }
+        char line[64];
+        snprintf(line,sizeof(line),"lock creature %d",lock);
+        world_assist_command(-1,h,line);
+        world_assist_command(-1,h,"books manual");
+        set_autopilot_type(h,1);
+        if (!(d->computer_enabled & 1)) toggle_computer_player(h);
+    }
+    if (t == 350)
+    {
+        rt_check("wait",!is_room_available(h,RoK_LIBRARY),"Library while books are manual %d",is_room_available(h,RoK_LIBRARY));
+        world_assist_command(-1,h,"books auto");
+    }
+    if (t == 600)
+    {
+        rt_check("books",is_room_available(h,RoK_LIBRARY) && is_room_available(h,RoK_TRAINING),
+            "Library %d Training %d",is_room_available(h,RoK_LIBRARY),is_room_available(h,RoK_TRAINING));
+        struct WorldLevelEntry entries[16];
+        const int n = world_level_entries(h,0,entries,16);
+        for (int j = 0; j < n; ++j)
+            if (entries[j].owned && entries[j].kind == RoK_LAIR)
+            {
+                world_level_focus_packet(h,entries[j].entry);
+                pinned = entries[j].entry+1;
+            }
+        for (int k = 16; k <= 24; ++k)
+            if (!get_slabmap_block(x+k,y)->room_index) rt_slab(h,x+k,y,SlbT_CLAIMED);
+        rt_slab(PLAYER_GOOD,x+25,y,SlbT_CLAIMED);
+        place_room(PLAYER_GOOD,RoK_LAIR,slab_subtile_center(x+25),slab_subtile_center(y));
+        reveal_map_area(h,slab_subtile(x+16,0),slab_subtile(x+26,2),slab_subtile(y-1,0),slab_subtile(y+1,2));
+    }
+    if (t >= 600 && t%10 == 0)
+    {
+        int guard = 0;
+        here = away = 0;
+        for (ThingIndex i = d->creatr_list_start; i && guard++ < CREATURES_COUNT;)
+        {
+            const struct Thing *u = thing_get(i);
+            const struct CreatureControl *c = creature_control_get_from_thing(u);
+            if (thing_is_invalid(u) || creature_control_invalid(c)) break;
+            i = c->players_next_creature_idx;
+            if (thing_is_picked_up(u) || thing_is_creature_digger(u)) continue;
+            if (subtile_slab(u->mappos.x.stl.num) >= x+16) away++;
+            else here++;
+        }
+        if (t < 1250) peak = max(peak,away);
+    }
+    if (t == 1250)
+    {
+        rt_check("deployment",peak > 0 && peak <= 6 && here >= 3,"peak %d away, %d home",peak,here);
+        rt_check("locked",lock && world_assist_locked(thing_get(lock)) &&
+            subtile_slab(thing_get(lock)->mappos.x.stl.num) < x+16,"protected Orc %d",lock);
+        rt_check("pinned",pinned && game.world_room_researching[h] == pinned,"chosen %d current %d",pinned,game.world_room_researching[h]);
+        d->times_broken_into++;
+    }
+    if (t == 2050)
+    {
+        rt_check("recall",peak && away < peak,"peak %d away, %d after breach",peak,away);
+        rt_done();
+    }
+}
+
+/* Observe real automatic actions, including two preset changes. */
+static void rt_assistplan_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0) return;
+    const GameTurn t = game.play_gameturn;
+    static int spent, gem = -1;
+    static ThingIndex orc;
+    static uint32_t initial;
+    struct Dungeon *d = get_players_num_dungeon(h);
+    if (t == 200)
+    {
+        struct Thing *a = rt_make_one(h,"ORC",12,2,3);
+        if (!thing_is_invalid(a)) orc = a->index;
+        world_set_player_xp(h,world_pentagram_level_xp(8));
+        spent = world_pentagram_spent(h);
+        gem = rt_att_gem(h,WksS_Health,100,WksP_Displacement,15,0);
+        if (gem >= 0) initial = game.world_keepsakes[h][gem].id;
+        set_autopilot_type(h,1);
+        if (!(d->computer_enabled & 1)) toggle_computer_player(h);
+    }
+    if (t == 500)
+    {
+        rt_check("safe_default",orc && initial && world_pentagram_spent(h) == spent &&
+            !world_champion_named(h) && game.world_keepsakes[h][gem].id == initial,
+            "spent %d, Champion %d, inventory slot %d",world_pentagram_spent(h)-spent,world_champion_named(h),gem);
+        char lock[64];
+        snprintf(lock,sizeof(lock),"lock gem %d",gem+1);
+        world_assist_command(-1,h,lock);
+        world_assist_command(-1,h,"points auto");
+        world_assist_command(-1,h,"champion auto");
+        world_assist_command(-1,h,"gems auto");
+        set_autopilot_type(h,2);
+    }
+    if (t == 850)
+    {
+        rt_check("automatic",world_pentagram_spent(h) > spent && world_champion_named(h),
+            "spent %d, Champion %d",world_pentagram_spent(h)-spent,world_champion_named(h));
+        rt_check("gem_lock",initial && game.world_keepsakes[h][gem].id == initial,"protected slot %d",gem);
+        char unlock[64];
+        snprintf(unlock,sizeof(unlock),"unlock gem %d",gem+1);
+        world_assist_command(-1,h,unlock);
+        world_assist_command(-1,h,"points manual");
+        spent = world_pentagram_spent(h);
+        world_set_player_xp(h,world_pentagram_level_xp(12));
+        set_autopilot_type(h,4);
+    }
+    if (t == 1200)
+    {
+        rt_check("equipped",initial && !game.world_keepsakes[h][gem].id && orc &&
+            world_keepsake_set_of(thing_get(orc)) != NULL,"released slot %d, Orc %d",gem,orc);
+        rt_check("manual",world_pentagram_spent(h) == spent && world_pentagram_free(h) > 0,
+            "Move Only kept %d free points",world_pentagram_free(h));
+        set_autopilot_type(h,3);
+    }
+    if (t == 1500)
+    {
+        const size_t size = world_assist_size();
+        uint8_t *copy = size ? malloc(size) : NULL;
+        TbBool ok = false;
+        if (copy)
+        {
+            world_assist_save(copy);
+            world_assist_reset();
+            ok = world_assist_load(copy,size);
+            free(copy);
+        }
+        rt_check("saved",ok && world_assist_size() == size,"assistant extra %lu bytes",(unsigned long)size);
+    }
+    if (t == 2500)
+    {
+        int risk = 0;
+        const long eta = world_assist_deadline(h,0,&risk);
+        rt_check("forecast",risk == 3 && eta > 0 && eta < 2400 && world_siege_dial(h) == 1,
+            "Siege dial %d, risk %d, ETA %ld turns",world_siege_dial(h),risk,eta);
+        rt_check("retained",world_pentagram_spent(h) == spent,"saved policy spent %d extra",world_pentagram_spent(h)-spent);
+        rt_done();
+    }
+}
+
 static void rt_assistimp_server(void)
 {
     const PlayerNumber h = rt_human();
@@ -8236,6 +8565,12 @@ static void rt_undead_server(void)
     {
         struct Dungeon *d = get_dungeon(p);
         rt_undead_doors(p, spire ? 54 : 63);
+        if (!spire)
+        {
+            rt_spell_damage(rt_human(), 2, "keeper_magic");
+            rt_spell_damage(PLAYER_GOOD, 1, "hero_magic");
+            rt_spell_damage(p, 1, "undead_magic");
+        }
         if (spire)
         {
             struct Thing *heart = get_player_soul_container(p);
@@ -8414,6 +8749,14 @@ static void rt_undead_server(void)
         rt_check("four_required",outer==4 && inner==4 && v[0]->current_frame==7 && get_anim_id_("WARD_FALL")>0,
             "outer %d inner %d frame %d",outer,inner,v[0]->current_frame);
         apply_damage_to_thing(v[3],200,PLAYER0);
+        int clear=0, protected=0;
+        for (int i=8;i<12;++i)
+        {
+            clear+=!undead_sealed(v[i]) && v[i]->health>0;
+            protected+=undead_sealed(v[i+4]);
+        }
+        rt_check("instant",clear==4 && protected==4 && !v[3]->health && v[3]->anim_speed==384,
+            "on lethal hit %d doors unsealed, %d still protected",clear,protected);
     }
     if (t == 3*delay)
     {
@@ -8897,8 +9240,434 @@ static void rt_blood_server(void)
     }
 }
 
+/* Let the totem finish its normal growth animation at each level. */
+static void rt_lairsize_server(void)
+{
+    static ThingIndex orc;
+    static int size_at_ten;
+    const GameTurn t = game.play_gameturn;
+    if (t == 100) {
+        const PlayerNumber h = rt_human();
+        if (h < 0) { rt_check("ready", false, "no keeper"); rt_done(); return; }
+        struct Room *room = rt_room_beside_heart(h, "LAIR", 1);
+        struct Thing *c = rt_make_one(h, "ORC", 9, 1, 0);
+        if (room_is_invalid(room) || !thing_exists(c)) {
+            rt_check("ready", false, "missing Lair or Orc");
+            rt_done();
+            return;
+        }
+        struct Coord3d pos = c->mappos;
+        pos.x.val = subtile_coord_center(room->central_stl_x);
+        pos.y.val = subtile_coord_center(room->central_stl_y);
+        pos.z.val = get_floor_height_at(&pos);
+        const TbBool placed = creature_place_lair_totem(c, room, &pos);
+        rt_check("ready", placed, "placed Orc lair %d", (int)placed);
+        if (!placed) { rt_done(); return; }
+        orc = c->index;
+    }
+    if (t != 140 && t != 180 && t != 220 && t != 260) return;
+    struct Thing *c = thing_get(orc);
+    if (!thing_is_creature(c)) { rt_check("owner", false, "lost Orc"); rt_done(); return; }
+    const struct CreatureControl *cc = creature_control_get_from_thing(c);
+    struct Thing *bed = thing_get(cc->lairtng_idx);
+    if (!thing_exists(bed) || bed->lair.belongs_to != orc) {
+        rt_check("bed", false, "lost lair");
+        rt_done();
+        return;
+    }
+    const int size = bed->sprite_size;
+    const int level = cc->exp_level + 1;
+    if (t == 140) {
+        size_at_ten = game.conf.crtr_conf.sprite_size + game.conf.crtr_conf.sprite_size * 9
+            * game.conf.crtr_conf.exp.size_increase_on_exp / 100;
+        rt_check("growing", level == 9 && size < size_at_ten, "level %d size %d", level, size);
+        set_creature_level(c, 9);
+    } else if (t == 180) {
+        rt_check("ten", level == 10 && size == size_at_ten, "level %d size %d", level, size);
+        set_creature_level(c, 10);
+    } else if (t == 220) {
+        rt_check("eleven", level == 11 && size == size_at_ten, "level %d size %d expected %d", level, size, size_at_ten);
+        set_creature_level(c, 99);
+        /* Reproduce an oversized totem restored from an older save. */
+        bed->lair.cssize = bed->lair.spr_size = size_at_ten + 128;
+    } else {
+        rt_check("restored", level == 100 && size == size_at_ten && bed->lair.spr_size == size_at_ten,
+            "level %d size %d expected %d", level, size, size_at_ten);
+        rt_done();
+    }
+}
+
 #include "world_biome_rules.inc"
 #include "world_vault_rules.inc"
+#include "world_assist_rules.inc"
+
+/* Exercise the actual objects, choice handler and the two upgrade windows. */
+static int rt_draw_book(PlayerNumber p, int sx, int sy, int circle, struct AssistBook *offers)
+{
+    world_progress_drop_books(sx, sy, circle, 0, 1);
+    struct Thing *book = rt_assist_book(sx, sy);
+    if (!thing_exists(book) || book->custom_box.box_circle != circle)
+        return -1;
+    activate_dungeon_special(book, get_player(p));
+    return world_assist_offers(p, offers);
+}
+
+static void rt_book_room(PlayerNumber p, int x, int y, RoomKind kind, int side)
+{
+    for (int i = 0; i < side; i++)
+        for (int j = 0; j < side; j++)
+        {
+            rt_slab(p, x + i, y + j, SlbT_CLAIMED);
+            place_room(p, kind, slab_subtile_center(x + i), slab_subtile_center(y + j));
+        }
+}
+
+/* Give the human two Portals before the first meeting. After two days asleep
+ * an ordinary keeper still needs to take the second Portal to recruit past ten. */
+static void rt_keepercap_server(void)
+{
+    static PlayerNumber enemy = -1;
+    const GameTurn t = game.play_gameturn;
+    const PlayerNumber h = rt_human();
+    MapSlabCoord x, y;
+    if (h < 0 || !rt_heart_slab(h, &x, &y))
+        return;
+    if (t == 60)
+    {
+        rt_book_room(h, x + 5, y + 5, RoK_ENTRANCE, 1);
+        rt_book_room(h, x - 5, y - 5, RoK_ENTRANCE, 1);
+    }
+    if (t == 101 || t == 220)
+    {
+        /* Seed 92's fourth dungeon rolls eleven fighters. Check before and after wake-up. */
+        int seen = 0, largest = 0, wrong = 0, highest = 0;
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+        {
+            struct WorldKeeperInfo info;
+            if (!world_keeper_of_player(p, &info) || !info.set_up || (t == 220 && !info.active) ||
+                undead_keeper(p) || world_keeper_rival(p, NULL))
+                continue;
+            if (t == 220 && enemy < 0)
+                enemy = p;
+            seen++;
+            const int army = rt_fighters(p, NULL);
+            const int cap = rt_cap(p);
+            largest = max(largest, army);
+            highest = max(highest, cap);
+            if (cap != 10 || army > cap)
+                wrong++;
+        }
+        rt_check(t == 101 ? "start" : "wake", seen > 0 && !wrong && largest == 10 && rt_cap(h) == 12,
+            "%d ordinary keepers, largest army %d, highest limit %d, human limit %d", seen, largest, highest, rt_cap(h));
+        if (t == 101)
+            return;
+        if (enemy < 0) { rt_done(); return; }
+        struct Room *portal = subtile_room_get(slab_subtile_center(x + 5), slab_subtile_center(y + 5));
+        if (room_exists(portal))
+            take_over_room(portal, enemy);
+    }
+    if (t == 252 && enemy >= 0)
+    {
+        struct Dungeon *d = get_players_num_dungeon(enemy);
+        rt_give(enemy, "ORC", 11 - (int)d->num_active_creatrs, 1);
+        rt_check("capture", rt_cap(enemy) == 12 && rt_cap(h) == 10 && d->num_active_creatrs == 11 &&
+            generation_available_to_dungeon(d), "keeper %d has %d/%d, human limit %d", (int)enemy,
+            (int)d->num_active_creatrs, rt_cap(enemy), rt_cap(h));
+        struct Room *portal = subtile_room_get(slab_subtile_center(x + 5), slab_subtile_center(y + 5));
+        if (room_exists(portal))
+            take_over_room(portal, h);
+    }
+    if (t == 284 && enemy >= 0)
+    {
+        const struct Dungeon *d = get_players_num_dungeon(enemy);
+        rt_check("loss", rt_cap(enemy) == 10 && rt_cap(h) == 12 && d->num_active_creatrs == 11 &&
+            !generation_available_to_dungeon(d), "keeper %d has %d/%d, human limit %d", (int)enemy,
+            (int)d->num_active_creatrs, rt_cap(enemy), rt_cap(h));
+        rt_done();
+    }
+}
+
+/* Claiming a room gives the player its slabs, never its construction or research rights. */
+static void rt_claimrooms_server(void)
+{
+    const PlayerNumber p = rt_human();
+    MapSlabCoord x, y;
+    if (p < 0 || game.play_gameturn < 220 || !rt_heart_slab(p, &x, &y))
+        return;
+    struct Dungeon *d = get_players_num_dungeon(p);
+    struct Thing *imp = rt_make_one(p, "IMP", 1, 2, 3);
+    const ThingModel hound = get_id(creature_desc, "HELL_HOUND");
+    const int sx = slab_subtile_center(x), sy = slab_subtile_center(y - 5);
+    rt_book_room(p, x + 4, y + 3, RoK_LAIR, 3); /* the Hell Hound also needs nine Lair slabs */
+    rt_book_room(PLAYER_GOOD, x, y - 5, RoK_GUARDPOST, 1);
+    struct Room *post = subtile_room_get(sx, sy);
+    const TbBool locked = !is_room_obtainable(p, RoK_GUARDPOST) && !creature_will_generate_for_dungeon(d, hound);
+    const TbBool taken = !thing_is_invalid(imp) && room_exists(post) && post->owner == PLAYER_GOOD && claim_enemy_room(post, imp);
+    rt_check("usable", locked && taken && get_room_slabs_count(p, RoK_GUARDPOST) == 1 &&
+        creature_will_generate_for_dungeon(d, hound), "locked %d taken %d Hell Hound %d", locked, taken,
+        creature_will_generate_for_dungeon(d, hound));
+    rt_slab(p, x + 1, y - 5, SlbT_CLAIMED);
+    struct Room *extra = player_build_room_at(slab_subtile_center(x + 1), sy, p, RoK_GUARDPOST, 1);
+    rt_check("no_expansion", taken && room_is_invalid(extra) && !is_room_available(p, RoK_GUARDPOST) &&
+        get_room_slabs_count(p, RoK_GUARDPOST) == 1, "buildable %d slabs %ld", is_room_available(p, RoK_GUARDPOST),
+        get_room_slabs_count(p, RoK_GUARDPOST));
+    rt_check("no_discovery", taken && !is_room_obtainable(p, RoK_GUARDPOST), "Guard Post flags %d research %d",
+        d->room_buildable[RoK_GUARDPOST], d->room_resrchable[RoK_GUARDPOST]);
+
+    /* Stock discovery modes can grant construction immediately (3) or open research (4). */
+    set_room_available(p, RoK_PRISON, 3, 0);
+    rt_book_room(PLAYER_GOOD, x + 5, y, RoK_PRISON, 1);
+    struct Room *prison = subtile_room_get(slab_subtile_center(x + 5), slab_subtile_center(y));
+    const TbBool claimed = !thing_is_invalid(imp) && room_exists(prison) && claim_enemy_room(prison, imp);
+    rt_check("no_unlock", claimed && get_room_slabs_count(p, RoK_PRISON) == 1 && !is_room_available(p, RoK_PRISON) &&
+        d->room_resrchable[RoK_PRISON] == 3, "Prison flags %d research %d", d->room_buildable[RoK_PRISON], d->room_resrchable[RoK_PRISON]);
+
+    set_room_available(p, RoK_WORKSHOP, 4, 0);
+    struct Room *shop = place_room(game.neutral_player_num, RoK_WORKSHOP, slab_subtile_center(x - 5), slab_subtile_center(y));
+    const TbBool found = !thing_is_invalid(imp) && room_exists(shop) && claim_room(shop, imp);
+    rt_check("no_research", found && get_room_slabs_count(p, RoK_WORKSHOP) == 1 && !d->room_buildable[RoK_WORKSHOP] &&
+        d->room_resrchable[RoK_WORKSHOP] == 4, "Workshop flags %d research %d",
+        d->room_buildable[RoK_WORKSHOP], d->room_resrchable[RoK_WORKSHOP]);
+
+    rt_book_room(PLAYER_GOOD, x, y + 5, RoK_BARRACKS, 1);
+    struct Room *barracks = subtile_room_get(sx, slab_subtile_center(y + 5));
+    const TbBool transferred = room_exists(barracks) && take_over_room(barracks, p);
+    rt_check("transfer", transferred && get_room_slabs_count(p, RoK_BARRACKS) == 1 && !is_room_obtainable(p, RoK_BARRACKS),
+        "Barracks flags %d research %d", d->room_buildable[RoK_BARRACKS], d->room_resrchable[RoK_BARRACKS]);
+    rt_done();
+}
+
+static void rt_book_circle(PlayerNumber p, int circle)
+{
+    uint8_t state[1 + PLAYERS_MAX];
+    world_circles_save(state);
+    state[1 + p] = (uint8_t)circle;
+    world_circles_load(state, sizeof(state));
+}
+
+/* Two eligible rewards per colour. The other pending, finished and
+ * non-upgradeable items must stay out of both slots. */
+static void rt_book_colours(PlayerNumber p, int sx, int sy)
+{
+    static const char *const powers[] = {"POWER_SPEED", "POWER_HEAL_CREATURE", "POWER_PROTECT", "POWER_LIGHTNING",
+        "POWER_REBOUND", "POWER_TUNNELLER", "POWER_FREEZE", "POWER_FLIGHT"};
+    static const char *const labels[] = {"Workshop", "Wooden Door", "Speed Monster", "Heal", "Protect Monster",
+        "Lightning Strike", "Rebound", "Create Tunneller", "Freeze", "Flight"};
+    const int masks[] = {7, 15, 15, 15, 15, 14, 30, 28, 28};
+    struct Dungeon *d = get_players_num_dungeon(p);
+    int ids[8], wrong = 0, mixed = 0, seen = 0;
+    for (int j = 0; j < 8; j++)
+    {
+        ids[j] = get_id(power_desc, powers[j]);
+        if (ids[j] <= 0)
+        {
+            rt_check("colours", false, "missing %s", powers[j]);
+            return;
+        }
+    }
+    for (int circle = 1; circle <= 9; circle++)
+    {
+        for (int trial = 0; trial < 20; trial++)
+        {
+            struct AssistBook offers[3];
+            memset(game.world_room_xp[p], 0, sizeof(game.world_room_xp[p]));
+            memset(game.world_room_allowed[p], 0, sizeof(game.world_room_allowed[p]));
+            for (int j = 0; j < 8; j++)
+                d->magic_resrchable[ids[j]] = 0;
+            const int n = rt_draw_book(p, sx, sy, circle, offers);
+            if (n != 2 || !strcmp(offers[0].label, offers[1].label))
+            {
+                rt_check("colours", false, "Circle %d, %d choices", circle, n);
+                return;
+            }
+            int mask = 0;
+            for (int k = 0; k < 2; k++)
+            {
+                int j = 0;
+                while (j < 10 && strcmp(offers[k].label, labels[j]))
+                    j++;
+                mask |= 1 << (j / 2);
+                wrong += (j >= 10 || offers[k].upgrade != (j < 2));
+            }
+            seen |= mask;
+            wrong += (mask & ~masks[circle - 1]) != 0;
+            mixed += (mask & (mask - 1)) != 0;
+            activate_dungeon_special(offers[0].thing, get_player(p));
+        }
+    }
+    rt_check("colours", !wrong && mixed > 0 && seen == 31, "180 pairs, %d mixed, %d errors, colours %d", mixed, wrong, seen);
+}
+
+static void rt_book_upgrades(PlayerNumber p, int sx, int sy)
+{
+    struct Dungeon *d = get_players_num_dungeon(p);
+    struct AssistBook offers[3];
+    struct WorldLevelEntry entries[16];
+    /* Leave the Workshop and Wooden Door as the only unfinished items. */
+    memset(d->room_resrchable, 1, sizeof(d->room_resrchable));
+    memset(d->magic_resrchable, 1, sizeof(d->magic_resrchable));
+    d->room_buildable[RoK_WORKSHOP] = 1;
+    for (int k = 1; k < TRAPDOOR_TYPES_MAX; k++)
+    {
+        d->mnfct_info.trap_build_flags[k] |= MnfBldF_Manufacturable;
+        d->mnfct_info.door_build_flags[k] |= MnfBldF_Manufacturable;
+    }
+    int room = -1, door = -1;
+    for (int page = 0; page < 4; page++)
+    {
+        const int n = world_level_entries(p, page, entries, 16);
+        for (int k = 0; k < n; k++)
+        {
+            const struct WorldLevelEntry *e = &entries[k];
+            if (page == 0 && e->kind == RoK_WORKSHOP)
+                room = e->entry;
+            else if (page == 3 && !strcmp(e->label, "Wooden Door"))
+                door = e->entry;
+            else
+                game.world_room_level[p][e->entry] = e->top;
+        }
+    }
+    int n = rt_draw_book(p, sx, sy, 9, offers);
+    rt_check("cutoff", n == 0 && !thing_exists(rt_assist_book(sx, sy)), "Circle 9 when only White remains: %d choices", n);
+    n = rt_draw_book(p, sx, sy, 1, offers);
+    const size_t len = world_progress_save_size();
+    uint8_t *buf = malloc(len);
+    TbBool restored = false;
+    if (buf && len && n == 2)
+    {
+        world_progress_save(buf);
+        restored = world_progress_load(buf, len) && world_assist_offers(p, offers) == 2;
+    }
+    free(buf);
+    rt_check("saved", restored, "two choices after loading progression %d", restored);
+    for (int page = 0; page <= 3; page += 3)
+    {
+        if (page)
+            n = rt_draw_book(p, sx, sy, 1, offers);
+        int k = 0;
+        while (k < n && strcmp(offers[k].label, page ? "Wooden Door" : "Workshop"))
+            k++;
+        const TbBool found = k < n && offers[k].upgrade;
+        if (found)
+            activate_dungeon_special(offers[k].thing, get_player(p));
+        int total = world_level_entries(p, page, entries, 16);
+        int progress = 0;
+        for (k = 0; k < total; k++)
+            if (entries[k].entry == (page ? door : room))
+                progress = entries[k].bar > 0 && entries[k].bar == (entries[k].need + 19) / 20;
+        rt_check(page ? "door" : "workshop", found && progress, "upgrade present %d, correct progress %d", found, progress);
+    }
+    rt_book_colours(p, sx, sy);
+}
+
+/* Create World switches Hell Hounds off and unlocks both Circle-gated creatures. */
+static void rt_creatureavail_server(void)
+{
+    const PlayerNumber p = rt_human();
+    MapSlabCoord x, y;
+    if (p < 0 || game.play_gameturn < 220 || !rt_heart_slab(p, &x, &y))
+        return;
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    const ThingModel bile = get_id(creature_desc, "BILE_DEMON"), dragon = get_id(creature_desc, "DRAGON");
+    const ThingModel hound = get_id(creature_desc, "HELL_HOUND");
+    const TbBool early_bile = creature_will_generate_for_dungeon(d, bile);
+    const TbBool early_dragon = creature_will_generate_for_dungeon(d, dragon);
+    rt_check("need_rooms", !early_bile && !early_dragon, "before building rooms: Bile Demon %d Dragon %d", early_bile, early_dragon);
+    rt_book_room(p, x + 5, y - 2, RoK_LAIR, 5);
+    rt_book_room(p, x - 9, y - 2, RoK_GARDEN, 5);
+    rt_book_room(p, x - 2, y + 5, RoK_TREASURE, 5);
+    rt_book_room(p, x, y - 5, RoK_GUARDPOST, 1);
+    const TbBool allow_bile = creature_will_generate_for_dungeon(d, bile);
+    const TbBool allow_dragon = creature_will_generate_for_dungeon(d, dragon);
+    rt_check("skip_circles", world_circles_breached(p) < 2 && allow_bile && allow_dragon,
+        "Circle %d Bile Demon %d Dragon %d", world_circles_breached(p), allow_bile, allow_dragon);
+    rt_check("disabled", !creature_will_generate_for_dungeon(d, hound), "Hell Hound with Guard Post %d",
+        creature_will_generate_for_dungeon(d, hound));
+    uint8_t buf[1 + sizeof(struct WorldGameRules)];
+    world_game_rules_save(buf);
+    world_game_rules_reset();
+    const TbBool loaded = world_game_rules_load(buf, sizeof(buf));
+    rt_check("persisted", loaded && world_game_rules_save_size() == 93 &&
+        !world_rules_item_on(world_game_rules_item_find(WgrI_Creature, "HELL_HOUND")) &&
+        world_rules_item_how(world_game_rules_item_find(WgrI_Creature, "DRAGON")) == WgrH_Unlocked,
+        "loaded %d, %u bytes", loaded, (unsigned)world_game_rules_save_size());
+    rt_done();
+}
+
+static void rt_circlebooks_server(void)
+{
+    const PlayerNumber p = rt_human();
+    MapSlabCoord x, y;
+    const long t = game.play_gameturn;
+    if (p < 0 || t < 220 || !rt_heart_slab(p, &x, &y))
+        return;
+    struct Dungeon *d = get_players_num_dungeon(p);
+    const ThingModel bile = get_id(creature_desc, "BILE_DEMON"), dragon = get_id(creature_desc, "DRAGON");
+    static ThingIndex spawn;
+    if (t == 240)
+    {
+        rt_check("second", creature_will_generate_for_dungeon(d, bile) && !creature_will_generate_for_dungeon(d, dragon),
+            "Bile Demon %d Dragon %d", creature_will_generate_for_dungeon(d, bile), creature_will_generate_for_dungeon(d, dragon));
+        struct Coord3d pos = find_players_dungeon_heart(p)->mappos;
+        struct Thing *c = create_creature(&pos, get_id(creature_desc, "DEMONSPAWN"), p);
+        if (thing_exists(c))
+        {
+            spawn = c->index;
+            set_creature_level(c, creature_levels_count(c) - 1);
+            struct CreatureControl *cc = creature_control_get_from_thing(c);
+            cc->exp_level_up = true;
+            const int held = update_creature_levels(c) == 0 && cc->exp_level_up;
+            rt_check("wait", held, "evolution waiting %d", held);
+        }
+        rt_book_circle(p, 3);
+    }
+    if (t == 260)
+    {
+        rt_check("third", creature_will_generate_for_dungeon(d, dragon), "Dragon allowed %d", d->creature_allowed[dragon]);
+        rt_check("evolution", d->owned_creatures_of_model[dragon] > 0, "Demon Spawn %d, Dragons %d", (int)spawn, d->owned_creatures_of_model[dragon]);
+        rt_done();
+    }
+    if (t != 220)
+        return;
+    const int sx = slab_subtile_center(x + 1), sy = slab_subtile_center(y);
+    struct AssistBook offers[3];
+    for (int k = 0; k < 3; k++)
+    {
+        world_progress_drop_outpost_book(sx, sy);
+        struct Thing *book = rt_assist_book(sx, sy);
+        if (thing_exists(book))
+            activate_dungeon_special(book, get_player(p));
+    }
+    rt_check("start", is_room_available(p, RoK_LIBRARY) && is_room_available(p, RoK_TRAINING),
+        "Library %d Training %d", is_room_available(p, RoK_LIBRARY), is_room_available(p, RoK_TRAINING));
+    const int count = world_assist_offers(p, offers);
+    rt_check("outpost", count == 2 && strcmp(offers[0].label, offers[1].label) != 0, "choices %d", count);
+    if (count)
+        activate_dungeon_special(offers[0].thing, get_player(p));
+    static const char *const spells[] = {"POWER_FREEZE", "POWER_FLIGHT", "POWER_SLOW", "POWER_TUNNELLER"};
+    int enabled = 0;
+    for (int k = 0; k < 4; k++)
+    {
+        const int id = get_id(power_desc, spells[k]);
+        enabled += id > 0 && !world_progress_power_banned(id);
+    }
+    rt_check("defaults", enabled == 4 && world_progress_room_banned(RoK_SCAVENGER),
+        "spells enabled %d Scavenger disabled %d", enabled, world_progress_room_banned(RoK_SCAVENGER));
+    rt_book_room(p, x + 5, y - 2, RoK_LAIR, 5);
+    rt_book_room(p, x - 9, y - 2, RoK_GARDEN, 5);
+    rt_book_room(p, x - 2, y + 5, RoK_TREASURE, 5);
+    const ThingModel hound = get_id(creature_desc, "HELL_HOUND");
+    const int before = creature_will_generate_for_dungeon(d, hound);
+    rt_book_room(p, x, y - 5, RoK_GUARDPOST, 1);
+    rt_check("hound", !before && creature_will_generate_for_dungeon(d, hound),
+        "before Guard Post %d after %d", before, creature_will_generate_for_dungeon(d, hound));
+    rt_check("first", !creature_will_generate_for_dungeon(d, bile) && !creature_will_generate_for_dungeon(d, dragon),
+        "Bile Demon %d Dragon %d", creature_will_generate_for_dungeon(d, bile), creature_will_generate_for_dungeon(d, dragon));
+    rt_book_upgrades(p, sx, sy);
+    rt_book_circle(p, 2);
+}
+
+#include "world_boss_rules.inc"
 
 static const struct RtScenario rt_scenarios[] = {
     {"ambush",rt_ambush_server,NULL,NULL},
@@ -8912,7 +9681,55 @@ static const struct RtScenario rt_scenarios[] = {
     {"gloamspire", rt_undead_server, rt_undead_client, NULL},
     {"raidmarch", rt_raidmarch_server, NULL, NULL},
     {"raids", rt_raids_server, rt_raids_client, NULL},
+    {"assistweb",rt_assistweb_server,NULL,NULL},
+    {"assistswarm",rt_assistswarm_server,NULL,NULL},
+    {"assistclaims",rt_assistclaims_server,NULL,NULL},
+    {"creatureavail",rt_creatureavail_server,NULL,NULL},
+    {"claimrooms",rt_claimrooms_server,NULL,NULL},
+    {"circlebooks",rt_circlebooks_server,NULL,NULL},
+    {"assistbooks",rt_assistbooks_server,NULL,NULL},
+    {"assistfork",rt_assistfork_server,NULL,NULL},
+    {"assistblind",rt_assistfork_server,NULL,NULL},
+    {"assistsight",rt_assistsight_server,NULL,NULL},
+    {"assiststudy",rt_assiststudy_server,NULL,NULL},
+    {"assistcamp",rt_assistcamp_server,NULL,NULL},
+    {"assistsally",rt_assistcamp_server,NULL,NULL},
+    {"assistraid",rt_assistraid_server,NULL,NULL},
+    {"assistline",rt_assistline_server,NULL,NULL},
+    {"assistbell",rt_assistbell_server,NULL,NULL},
+    {"assistevac",rt_assistevac_server,NULL,NULL},
+    {"assistedge",rt_assistedge_server,NULL,NULL},
+    {"assistrelief",rt_assistrelief_server,NULL,NULL},
+    {"assistwatch",rt_assistwatch_server,NULL,NULL},
+    {"assiststream",rt_assiststream_server,NULL,NULL},
+    {"assistreach",rt_assistreach_server,NULL,NULL},
+    {"assistswitch",rt_assistswitch_server,NULL,NULL},
+    {"assistbend",rt_assistbend_server,NULL,NULL},
+    {"assiststore",rt_assiststore_server,NULL,NULL},
+    {"assistgems",rt_assistgems_server,NULL,NULL},
+    {"assisthaul",rt_assisthaul_server,NULL,NULL},
+    {"assistmine",rt_assistmine_server,NULL,NULL},
+    {"assistincome",rt_assistincome_server,NULL,NULL},
+    {"assistrescue",rt_assault_server,NULL,NULL},
+    {"assistflank",rt_assault_server,NULL,NULL},
+    {"assistvoyage",rt_assistvoyage_server,NULL,NULL},
+    {"assistvault",rt_assistvault_server,NULL,NULL},
+    {"assistcastle",rt_assistcastle_server,NULL,NULL},
+    {"assistpool",rt_assistcastle_server,NULL,NULL},
+    {"assistboulder",rt_assault_server,NULL,NULL},
+    {"assistbreach",rt_assault_server,NULL,NULL},
+    {"assistpay",rt_assault_server,NULL,NULL},
+    {"assistpost",rt_assault_server,NULL,NULL},
+    {"assistfort",rt_assault_server,NULL,NULL},
+    {"assistfield", rt_assistfield_server, NULL, NULL},
+    {"assistrest",rt_assistrest_server,NULL,NULL},
+    {"assiststand",rt_assiststand_server,NULL,NULL},
+    {"assistcrown",rt_assiststand_server,NULL,NULL},
+    {"assisttriage",rt_assisttriage_server,NULL,NULL},
+    {"assistguard",rt_assistguard_server,NULL,NULL},
+    {"assistplan", rt_assistplan_server, NULL, NULL},
     {"assistimp", rt_assistimp_server, NULL, NULL},
+    {"lairsize", rt_lairsize_server, NULL, NULL},
     {"handrange", rt_handrange_server, NULL, NULL},
     {"migrate", rt_migrate_server, NULL, NULL},
     {"migratenl", rt_migrate_server, NULL, NULL},
@@ -8932,6 +9749,10 @@ static const struct RtScenario rt_scenarios[] = {
     {"seedA", rt_seeds_server, NULL, NULL},
     {"seedB", rt_seeds_server, NULL, NULL},
     {"bosses", rt_boss_server, NULL, NULL},
+    {"lord", rt_encounter, NULL, NULL},
+    {"quake", rt_encounter, NULL, NULL},
+    {"quakehigh", rt_encounter, NULL, NULL},
+    {"abyss", rt_abyss, NULL, NULL},
     {"keepers", rt_keepers_server, NULL, NULL},
     {"shade", NULL, rt_shade_client, NULL},
     {"assist", NULL, rt_assist_client, NULL},
@@ -8965,7 +9786,9 @@ static const struct RtScenario rt_scenarios[] = {
     {"tunnelfall", rt_tunnelfall_server, NULL, NULL},
     {"growup", rt_growup_server, NULL, NULL},
     {"animlist", rt_animlist_server, NULL, NULL},
+    {"fillcorpses", rt_fillcorpses_server, NULL, NULL},
     {"impreach", rt_impreach_server, NULL, NULL},
+    {"keepercap", rt_keepercap_server, NULL, NULL},
     {"capcircle", rt_capcircle_server, NULL, NULL},
     {"siege9", rt_siege9_server, NULL, NULL},
     {"lockA", rt_lock_save_server, NULL, NULL},

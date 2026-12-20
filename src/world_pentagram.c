@@ -9,6 +9,7 @@
 #include "pre_inc.h"
 #include "world_pentagram.h"
 #include "world_pentagram_data.h"
+#include "world_assist.h"
 
 #include <math.h>
 #include <string.h>
@@ -371,7 +372,43 @@ static TbBool wpg_ai_wants(PlayerNumber plyr_idx, int node, int t, const int8_t 
     return true;
 }
 
-int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoci, uint32_t seed)
+/* Human presets have uses for the expedition and warning skills that
+ * a standalone computer Keeper skips. Choose one side of each keystone
+ * pair deliberately. A group that the player has already picked is final. */
+static TbBool wpg_assist_key(const struct WpgNode *n,int build,int preferred)
+{
+    const TbBool attack=build==KaiA_Aggressive;
+    const TbBool defend=build==KaiA_Defensive;
+    const TbBool build_rooms=build==KaiA_Build;
+    const int key[WPG_GATES]={
+        build_rooms || defend || preferred==WFX_ACADEMY ? WFX_ACADEMY : WFX_LEGION, WFX_DREAD_LORD, WFX_OVERCHANNEL,
+        WFX_BLOODING, attack ? WFX_PILLAGER : WFX_CRUSADES_END,
+        build==KaiA_Move ? WFX_BLOOD_BANNER : WFX_SHIELD_WALL, WFX_OWN_GROUND_TAKEN_PCT,
+        defend || build_rooms || preferred==WFX_FORTIFIER ? WFX_FORTIFIER : WFX_KILLING_FLOOR,
+        attack ? WFX_GRAND_EXPEDITION : WFX_NOMAD, WFX_GILDED_HALLS,
+        WFX_IRON_CROWN, WFX_MIND_SHACKLE, defend ? WFX_MOON_WARD : WFX_ECLIPSE,
+        WFX_APEX, WFX_VANGUARD_RUIN, WFX_GARRISON, WFX_LIVING_FORTRESS,
+        WFX_SAPPERS, attack ? WFX_PROSPECTING_PARTY : WFX_GOLD_RUSH, WFX_PATRON
+    };
+    return n->group<WPG_GATES && n->fx[0]==key[n->group];
+}
+
+static TbBool wpg_assist_wants(PlayerNumber p,int node,int t,const int8_t *foci,int nfoci,int build,int preferred)
+{
+    if (wpg_ai_done(p,node)) return false;
+    const struct WpgNode *n=&wpg_nodes[node];
+    if (n->kind==WpgK_Key && (!wpg_gate_open(p,n) || !wpg_assist_key(n,build,preferred))) return false;
+    if (t>nfoci) return true;
+    if (t>0) return wpg_ai_in_focus(node,foci[t-1]);
+    if (preferred<0) return false;
+    /* Build up the prerequisite Focus before the key becomes legal. */
+    const int gate=preferred==WFX_FORTIFIER ? 7 : preferred==WFX_ACADEMY ? 0 : -1;
+    if (gate>=0 && world_pentagram_group_pick(p,gate)<0 && world_pentagram_focus_points(p,gate)<WPG_GATE_POINTS)
+        return n->focus==gate;
+    return n->fx[0]==preferred || n->fx[1]==preferred;
+}
+
+static int wpg_plan(PlayerNumber plyr_idx, const int8_t *foci, int nfoci, uint32_t seed, int build, int preferred, const char **advice)
 {
     if (!world_mode_active() || (world_pentagram_state(plyr_idx) == NULL) || (foci == NULL) || (nfoci < 0))
         return 0;
@@ -388,7 +425,9 @@ int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoc
             TbBool any = false;
             for (int n = 0; n < WPG_NODES; n++)
             {
-                d[n] = wpg_ai_wants(plyr_idx, n, t, foci, nfoci) ? 1 : big;
+                const TbBool want = advice ? wpg_assist_wants(plyr_idx,n,t,foci,nfoci,build,preferred) :
+                    wpg_ai_wants(plyr_idx,n,t,foci,nfoci);
+                d[n] = want ? 1 : big;
                 any |= (d[n] == 1);
             }
             if (!any)
@@ -419,6 +458,8 @@ int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoc
             {
                 if ((d[n] >= big) || !world_pentagram_can_learn(plyr_idx, n) || (n == WPG_HEART_NODE))
                     continue;
+                if (advice && wpg_nodes[n].kind==WpgK_Key && !wpg_assist_key(&wpg_nodes[n],build,preferred))
+                    continue;
                 uint32_t h = (seed ^ ((uint32_t)n * 0x9E3779B1u)) * 0x85EBCA6Bu;
                 h ^= h >> 13;
                 if ((pick < 0) || (d[n] < d[pick]) || ((d[n] == d[pick]) && (h < best_h)))
@@ -428,8 +469,15 @@ int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoc
                 }
             }
         }
+        if (pick < 0 && advice && world_pentagram_can_learn(plyr_idx,WPG_HEART_NODE))
+            pick = WPG_HEART_NODE;
         if (pick < 0)
             break; /* nothing of use left to learn now (a keystone's gate shut, or the web learnt) */
+        if (advice)
+        {
+            *advice = wpg_nodes[pick].name;
+            return pick + 1;
+        }
         const uint8_t b = (uint8_t)pick;
         const int before = world_pentagram_spent(plyr_idx);
         world_pentagram_packet_learn(plyr_idx, &b, 1);
@@ -439,6 +487,21 @@ int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoc
     }
     return spent;
 }
+
+int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoci, uint32_t seed)
+{
+    return wpg_plan(plyr_idx, foci, nfoci, seed, -1, -1, NULL);
+}
+
+/* Share the enemy path search, but only return the next legal step. */
+int world_pentagram_assist(PlayerNumber p, int build, int preferred, const char **name)
+{
+    static const int8_t paths[][3] = {{5,4,8}, {6,7,2}, {0,9,8}, {5,2,1}};
+    if (build < 0 || build >= 4 || !name)
+        return -1;
+    return wpg_plan(p, paths[build], 3, 0, build, preferred, name) - 1;
+}
+
 
 /** Up to count free points spent anywhere in the web, at random (an enemy keeper's bonus levels, the user, 2026-12-11:
  *  "Uses the extra points into its Skill Tree, randomly"); nodes of no use to a computer keeper are left out. */

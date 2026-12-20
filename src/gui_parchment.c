@@ -941,8 +941,8 @@ void draw_overhead_map(const struct TbRect *map_area, long block_size, PlayerNum
     const struct SlabMap* slb = get_slabmap_block(0, 0);
     unsigned char* dstrow = omap_scratch;
     for (MapSlabCoord slb_y = 0; slb_y < parchment_tiles_y(); slb_y++, dstrow += block_stride) {
-        const struct Map* mapblk = get_map_block_at(slab_subtile_center(0), slab_subtile_center(slb_y));
-        for (MapSlabCoord slb_x = 0; slb_x < parchment_tiles_x(); slb_x++, slb++, mapblk += STL_PER_SLB) {
+        for (MapSlabCoord slb_x = 0; slb_x < parchment_tiles_x(); slb_x++, slb++) {
+            const struct Map* mapblk = get_map_block_at(slab_subtile_center(slb_x), slab_subtile_center(slb_y));
             styles[slb_x] = get_overhead_mapblock_style(mapblk, slb, slb_x, slb_y, plyr_idx, gui_frame, neutral_colour, NULL);
         }
         draw_overhead_style_row(dstrow, map_w, styles, parchment_tiles_x(), block_size);

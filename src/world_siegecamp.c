@@ -728,6 +728,17 @@ int world_siegecamp_count(PlayerNumber plyr_idx)
     return n;
 }
 
+TbBool world_siegecamp_seen_gate(PlayerNumber p,int n,MapSlabCoord *x,MapSlabCoord *y)
+{
+    MapSlabCoord x1,y1,x2,y2,ex,ey;
+    TbBool open;
+    if (!world_siegecamp_get(p,n,&x1,&y1,&x2,&y2,&ex,&ey,&open) || !world_slab_loaded(ex,ey) ||
+        !subtile_revealed(slab_subtile_center(ex),slab_subtile_center(ey),p)) return false;
+    *x=ex;
+    *y=ey;
+    return true;
+}
+
 TbBool world_siegecamp_get(PlayerNumber plyr_idx, int n, MapSlabCoord *x1, MapSlabCoord *y1, MapSlabCoord *x2,
     MapSlabCoord *y2, MapSlabCoord *ex, MapSlabCoord *ey, TbBool *open)
 {

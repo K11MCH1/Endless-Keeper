@@ -95,6 +95,7 @@ void world_pentagram_seat_reset(PlayerNumber plyr_idx, TbBool keep_record);
 /** A computer keeper spends its free points (2026-12-01): Swarm first, then the Foci in `foci` (best first), then the
  *  rest, each point on the learnable node nearest what it wants; `seed` tells keepers of one personality apart.
  *  Returns the points spent. */
+int world_pentagram_assist(PlayerNumber p, int build, int preferred, const char **name);
 int world_pentagram_ai_spend(PlayerNumber plyr_idx, const int8_t *foci, int nfoci, uint32_t seed);
 /** Up to count free points spent anywhere in the web, at random (an enemy keeper's bonus levels); how many were. */
 int world_pentagram_ai_spend_random(PlayerNumber plyr_idx, int count, uint32_t seed);

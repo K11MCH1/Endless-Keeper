@@ -103,13 +103,16 @@ SAVE_STRUCT(LightsShadows, struct LightsShadows,
     SAVE_DERIVED(struct LightsShadows, subtile_lightness, "clear_subtiles_lightness + light rendering"),
 );
 
-SAVE_STRUCT(Map, struct Map,
+/* The block is the prefix of each record, so these offsets and field names
+ * match the original inline PlayerBitFlags, including its revealed_hi array. */
+SAVE_STRUCT(Map, struct MapRecord,
     SAVE_FIELD(struct Map, flags, SV_U8),
     SAVE_FIELD(struct Map, filled_subtiles, SV_U8),
     SAVE_FIELD(struct Map, wibble_value, SV_U8),
     SAVE_FIELD(struct Map, col_idx, SV_I16),
     SAVE_FIELD(struct Map, mapwho, SV_U16),
-    SAVE_PLAYER_MASK(struct Map, revealed),
+    SAVE_FIELD(struct Map, revealed, SV_U32),
+    SAVE_ARRAY(struct MapRecord, revealed_hi, SV_U32),
 );
 
 SAVE_STRUCT(Room, struct Room,

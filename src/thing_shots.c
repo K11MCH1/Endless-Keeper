@@ -151,6 +151,8 @@ TbBool detonate_shot(struct Thing *shotng, TbBool destroy)
         {
             damage = compute_creature_attack_spell_damage(shotst->area_damage, luck, exp_level, shotng->owner);
             damage = damage * world_boss_damage_percent(castng) / 100 * world_sh_bonus(castng,ShStat_Ranged) / 100; /* endless: a World Boss's blasts too (500%) */
+            if (shotng->flags & TAF_CreatureSpell)
+                damage = world_keeper_spell_damage(shotng->owner, damage);
         }
         if (thing_exists(castng) && (castng->class_id == TCls_Trap)) /* endless: a trap's level adds to its blast (2026-12-01) */
             damage = damage * (100 + world_trap_bonus(castng->owner, castng->model, WTB_DamagePercent)) / 100;
@@ -1230,7 +1232,8 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
                 WARNDBG(8, "The %s index %d owner %d cannot group; invalid parent", thing_model_name(shotng), (int)shotng->index, (int)shotng->owner);
             }
         }
-        if (shotst->target_hitstop_turns != 0 && !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
+        if (shotst->target_hitstop_turns != 0 && !world_boss_is_active(trgtng) &&
+            !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
         {
             tgcctrl->frozen_on_hit = shotst->target_hitstop_turns;
         }
@@ -1243,7 +1246,7 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
             int weight = compute_creature_weight(trgtng);
             adjusted_throw_strength = weight_calculated_push_strenght(weight, throw_strength);
         }
-        if (shotst->push_on_hit || creature_is_being_unconscious(trgtng))
+        if (!world_boss_is_active(trgtng) && (shotst->push_on_hit || creature_is_being_unconscious(trgtng)))
         {
             if (creature_is_being_unconscious(trgtng))
             {
@@ -1416,7 +1419,8 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         }
     }
     struct CreatureControl* cctrl = creature_control_get_from_thing(trgtng);
-    if (shotst->target_hitstop_turns != 0 && !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
+    if (shotst->target_hitstop_turns != 0 && !world_boss_is_active(trgtng) &&
+        !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
     {
         if (cctrl->frozen_on_hit == 0) {
             cctrl->frozen_on_hit = shotst->target_hitstop_turns;
@@ -1459,7 +1463,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         adjusted_push_strength = weight_calculated_push_strenght(weight, push_strength);
     }
 
-    if (push_strength != 0 )
+    if (push_strength != 0 && !world_boss_is_active(trgtng))
     {
         i = adjusted_push_strength * shotng->velocity.x.val;
         trgtng->veloc_push_add.x.val += i / 16;
@@ -1795,6 +1799,13 @@ TngUpdateRet move_shot(struct Thing *shotng)
 
     struct Coord3d pos;
     TbBool move_allowed = get_thing_next_position(&pos, shotng);
+    if (world_boss_seal_at(&pos))
+    {
+        /* Absorb before hit scripts, blast splash or penetration. */
+        create_effect(&shotng->mappos,TngEff_RoomSparkeMedium,shotng->owner);
+        delete_thing_structure(shotng,0);
+        return TUFRet_Deleted;
+    }
     if (shotng->model==ShM_Fireball || shotng->model==ShM_Firebomb)
         vault_fire(thing_get(shotng->parent_idx),shotng->model,&shotng->mappos,&pos);
     struct ShotConfigStats* shotst = get_shot_model_stats(shotng->model);

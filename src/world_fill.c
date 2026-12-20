@@ -5,8 +5,8 @@
  *     Endless worlds: the Fill room (Imps fill marked floor with earth) - since 2026-11-22 a cave-in fill.
  * @par Purpose:
  *     The user, 2026-11-22: the Fill room becomes a spell-like ability with the Cave-In icon. Its button and highlight are
- *     the Fill room's, but only the keeper's own claimed floor with nothing on it (no creature, enemy, body, object, trap,
- *     room) can be chosen: anything else is red. Each slab placed costs 50 gold (terrain.cfg) and fills at once: the
+ *     the Fill room's. Creatures, objects, traps, doors and rooms block it. Since 2026-12-20, corpses move aside
+ *     when the earth forms. Each slab placed costs 50 gold (terrain.cfg) and fills at once: the
  *     Cave-In spell's falling rocks, dust, quake and sound on that slab, and dirt rising from the floor (SLAB50's four
  *     heights, one cube more each step), then earth. Such a fill is a mark with "cave" set (struct Game world_fill[]: a
  *     thin client sees it; saved in FIL1, owner + 0x100); the Imps leave it alone. Imp marks of older saves are still
@@ -194,6 +194,7 @@ TbBool world_fill_is_kind(RoomKind rkind)
 
 enum WfThings {
     WfT_All = 0,       /* a creature, a body, an object, a trap or a door */
+    WfT_Cave,          /* the spell allows corpses, legacy Imp work still waits for them */
     WfT_Creatures,     /* a creature */
     WfT_NotCreatures,  /* the rest (a mark may be placed under creatures: the user, 2026-11-19) */
 };
@@ -233,6 +234,9 @@ static TbBool wf_slab_has_things(MapSlabCoord x, MapSlabCoord y, int what)
                         return true;
                     break;
                 case TCls_DeadCreature:
+                    if (!creatures_only && what != WfT_Cave)
+                        return true;
+                    break;
                 case TCls_Trap:
                 case TCls_Door:
                     if (!creatures_only)
@@ -260,7 +264,7 @@ static TbBool wf_floor_for(PlayerNumber plyr_idx, MapSlabCoord x, MapSlabCoord y
 
 TbBool world_fill_can_mark(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
-    /* the cave-in fill (2026-11-22): the keeper's own claimed floor only, with nothing on it (red otherwise) */
+    /* Claimed floor, plus any extra reach from the Pentagram. */
     const struct SlabMap *slb = get_slabmap_block(slb_x, slb_y);
     if (slabmap_block_invalid(slb) || (slb->room_index > 0))
         return false;
@@ -283,7 +287,7 @@ TbBool world_fill_can_mark(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoo
     }
     if (wf_find(slb_x, slb_y) >= 0)
         return false;
-    return !wf_slab_has_things(slb_x, slb_y, WfT_All);
+    return !wf_slab_has_things(slb_x, slb_y, WfT_Cave);
 }
 
 TbBool world_fill_marked_by(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y)
@@ -1208,7 +1212,8 @@ void world_fill_register_icons(void)
 static void wf_test_turn(void);
 
 /** Sends the creatures off a slab that is filling (the Cave-In spell's way out); true when none is left on it that
- *  cannot go (held, possessed, in custody). Bodies, objects and traps on it are counted in *others. */
+ *  cannot go (held, possessed, in custody). Leave corpses for remove_unwanted_things_from_wall_slab
+ *  when the earth forms, including bodies that arrived after casting. */
 static TbBool wf_cave_clear(MapSlabCoord x, MapSlabCoord y, int *others)
 {
     TbBool clear = true;
@@ -1240,7 +1245,7 @@ static TbBool wf_cave_clear(MapSlabCoord x, MapSlabCoord y, int *others)
                     }
                 } else if ((thing->class_id == TCls_Object) && !(get_object_model_stats(thing->model)->model_flags & OMF_DestroyedOnRoomPlace))
                     (*others)++;
-                else if ((thing->class_id == TCls_DeadCreature) || (thing->class_id == TCls_Trap) || (thing->class_id == TCls_Door))
+                else if ((thing->class_id == TCls_Trap) || (thing->class_id == TCls_Door))
                     (*others)++;
             }
         }
@@ -1599,7 +1604,7 @@ static void wft_mark(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
         const struct SlabMap *slb = get_slabmap_block(x, y);
         SYNCLOG("World: FILLTEST: engine slab (%d,%d) could not be marked (kind %d owner %d room %d revealed %d things %d)",
             (int)x, (int)y, (int)slb->kind, (int)slabmap_owner(slb), (int)slb->room_index,
-            (int)subtile_revealed(slab_subtile_center(x), slab_subtile_center(y), p), (int)wf_slab_has_things(x, y, WfT_All));
+            (int)subtile_revealed(slab_subtile_center(x), slab_subtile_center(y), p), (int)wf_slab_has_things(x, y, WfT_Cave));
     }
 }
 

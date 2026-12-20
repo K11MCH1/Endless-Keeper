@@ -114,6 +114,7 @@ unsigned long world_keepsake_storage_role(const struct Thing *thing);
 /** The keeper's Inventory has a free slot for another gem (counting gems its Imps carry now). */
 TbBool world_keepsake_wanted(PlayerNumber plyr_idx);
 /** An Imp put a gem down in its keeper's Treasury: into the Inventory (true: the gem object is gone). */
+TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem);
 TbBool world_keepsake_delivered(struct Thing *creatng, struct Thing *gem, struct Room *room);
 /** A room changed hands (claim_enemy_room, take_over_room): the last Treasury of a keeper taken by another keeper
  *  takes every gem of its Inventory along (the gems its creatures wear stay on them). */

@@ -4,16 +4,11 @@
 /** @file world_boss.h
  *     Endless world: World Bosses (2026-11-13; the user's own idea).
  * @par Purpose:
- *     A World Boss can be fought 24 hours of game time after the last one was beaten. A timer under the dial counts
- *     down to it; when the fight is ready a button lets each keeper pick up to five of their creatures (ten keepers
- *     at most). At
- *     the start of the round they are taken, behind the game's loading screen, to an arena in a world apart (a
- *     sealed room in an empty corner of the world plane where nothing else is; world_stream.h), where a creature of
- *     the game three and a half times its size comes to meet them, with an enormous amount of health.
- *     There is no Hand there: spells only. The boss draws the creatures to it as a Dungeon Heart does, and none can
- *     leave. Creatures that die are gone. A keeper whose creatures have all fallen goes home; when the boss falls, 30
- *     seconds later everyone goes home, and each player's loot (gold and books) waits in the room of their Dungeon
- *     Heart. A fight that is lost can be fought again at once: the timer runs again only when the boss is beaten.
+ *     The right-edge drawer lists encounters for breached Circles. A shared real-time timer starts when
+ *     the world begins and restarts after victory. Defeat allows another attempt immediately.
+ *     Players send their selected teams to a separate courtyard. During combat the Hand is restricted.
+ *     Each winning keeper can take personal rewards from the north wall and gems scattered by the boss.
+ *     Uncollected rewards follow the team home to the Heart.
  */
 /******************************************************************************/
 #ifndef DK_WORLD_BOSS_H
@@ -23,11 +18,28 @@
 #include "globals.h"
 
 struct Thing;
+struct CreatureModelConfig;
+struct Coord3d;
 struct GuiMenu;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+const struct CreatureModelConfig *world_boss_combat_stats(const struct Thing *thing);
+int world_boss_wolf_anim(const struct Thing *t,int seq);
+TbBool world_boss_escape(struct Thing *t);
+TbBool world_boss_breaching(const struct Thing *thing);
+void world_boss_eye_fell(const struct Thing *eye);
+TbBool world_boss_seal_at(const struct Coord3d *at);
+GameTurn world_boss_mist(struct Coord3d *from,struct Coord3d *to);
+TbBool world_boss_cast_animation(struct Thing *thing);
+/* Radius in slabs and elapsed turns of the current ground fracture. */
+int world_boss_fracture(struct Coord3d *origin, int *age);
+int world_boss_tremble(const struct Coord3d *camera);
+void world_boss_stone_turn(struct Thing *e);
+/** Replace the walk step during a Quakemaster throw. Normal collision still applies. */
+TbBool world_boss_push_step(const struct Thing *thing, int32_t *vx, int32_t *vy);
 
 enum WorldBossPhase {
     WBP_Waiting = 0,     /* counting down to the next fight */
@@ -120,10 +132,9 @@ long world_boss_hit_percent(const struct Thing *shotng);
 /** The turns one of a creature's abilities takes to come back: a World Boss's take twice as long (anything else:
  *  the turns given). */
 long world_boss_reset_turns(const struct Thing *thing, int inst_idx, long turns);
-/** Is this the World Boss in its fight? It carries no health flower: its health is the bar at the top of the screen
- *  (the user, 2026-11-14: "Remove the flower health from the Avatar and design a health bar that appears at the top
- *  of the screen like Soulslike games such as Elden Ring do"). */
-TbBool world_boss_no_flower(const struct Thing *thing);
+/* True only for the active boss itself, on the server and thin clients.
+ * Portal creatures can share its model, team and position. */
+TbBool world_boss_is_active(const struct Thing *thing);
 /** The size a World Boss's body is drawn at when it falls: its death and its corpse are as big as it was alive (the
  *  user, 2026-11-14). 0: not a World Boss in its fight, and the body has the game's own size. */
 long world_boss_corpse_size(const struct Thing *thing);

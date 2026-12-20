@@ -22,7 +22,9 @@
 #include "bflib_basics.h"
 #include "globals.h"
 
-#define POINTS_COUNT 120000 /* 30000 before: the loaded ground of many dungeons */
+/* An interior point adds two triangles to the initial rectangle. Match the
+ * existing 400,000-triangle pool, including space for a full rebuild. */
+#define POINTS_COUNT 200000
 
 #ifdef __cplusplus
 extern "C" {

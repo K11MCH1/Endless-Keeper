@@ -44,6 +44,13 @@ static const char * const required_sprite_zips[] = {
 
 #define REQUIRED_SPRITE_ZIP_COUNT (sizeof(required_sprite_zips) / sizeof(required_sprite_zips[0]))
 
+/* Optional private neutral ramp on a custom animation. Slots 200..211 are local to that animation. */
+enum { SILVER_FIRST = 200, SILVER_COUNT = 12, NIGHT_COUNT = 40 };
+struct NightInk { unsigned char index, fallback, r, g, b; };
+extern const struct NightInk night_inks[NIGHT_COUNT];
+TbBool custom_sprite_uses_night(int32_t sprite);
+extern const unsigned char sprite_silver_levels[SILVER_COUNT];
+TbBool custom_sprite_uses_silver(int32_t sprite);
 void init_custom_sprites(LevelNumber level_no);
 void init_custom_campaign_sprites(const char *dir_path, const char *dir_desc);
 void show_ignored_fxdata_zip_messages(void);

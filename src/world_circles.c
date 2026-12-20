@@ -814,7 +814,7 @@ void world_circles_turn(void)
 }
 
 /** The circles the keeper at this machine has breached. */
-static int wc_local_breached(void)
+int world_circles_local_breached(void)
 {
     if (netstate_is_client()) /* mp: server */
         return max(1, wc_client_breached);
@@ -824,7 +824,7 @@ static int wc_local_breached(void)
 const char *world_circles_map_name(int circle)
 {
     static char names[WC_CIRCLES + 1][WC_TEXT_MAX];
-    if ((circle < 1) || (circle > WC_CIRCLES) || (circle > wc_local_breached()))
+    if ((circle < 1) || (circle > WC_CIRCLES) || (circle > world_circles_local_breached()))
         return NULL;
     return wc_text(0, circle, names[circle]);
 }
@@ -1021,7 +1021,7 @@ static void wc_pre_make_next(void)
 {
     if (wc_pre_thread != NULL)
         return;
-    const int next = wc_local_breached() + 1;
+    const int next = world_circles_local_breached() + 1;
     if ((next > WC_CIRCLES) || (engine_palette == NULL) || !ttf_available()) /* (ttf_available loads the font here) */
         return;
     int name_units, line_units, name_h, line_h;

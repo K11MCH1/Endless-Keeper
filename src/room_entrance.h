@@ -35,6 +35,7 @@ extern "C" {
 #pragma pack()
 /******************************************************************************/
 TbBool generation_due_for_dungeon(struct Dungeon * dungeon);
+TbBool generation_available_to_dungeon(const struct Dungeon * dungeon);
 
 TbBool generation_available_to_dungeon(const struct Dungeon *dungeon);
 void process_entrance_generation(void);

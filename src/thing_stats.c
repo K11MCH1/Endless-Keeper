@@ -18,6 +18,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 
+#include <string.h>
 #include "bflib_basics.h"
 #include "bflib_math.h"
 #include "bflib_joyst.h"
@@ -43,6 +44,7 @@
 #include "thing_list.h"
 #include "thing_physics.h"
 #include "thing_stats.h"
+#include "thing_shots.h"
 #include "vidfade.h"
 #include "lua_triggers.h"
 
@@ -678,6 +680,25 @@ long compute_creature_attack_melee_damage(long base_param, long luck, CrtrExpLev
     return max_param;
 }
 
+/* Same classification for the Spell Power gem and the Keeper damage trial. */
+TbBool world_is_spell_shot(ThingModel model)
+{
+    const struct ShotConfigStats *shot = get_shot_model_stats(model);
+    return model != ShM_Dig && shot && !(shot->model_flags & ShMF_StrengthBased)
+        && !strstr(shot->code_name, "ARROW");
+}
+
+/* Endless balance trial. Apply once per damage component after its caster
+ * bonuses. The underlying curve is shared with traps and healing. */
+#define KEEPER_CREATURE_SPELL_PERCENT 50
+long world_keeper_spell_damage(PlayerNumber owner, long damage)
+{
+    if (damage <= 0 || !world_mode_active() || undead_keeper(owner)
+        || !(world_player_is_human(owner) || world_player_is_keeper(owner)))
+        return damage;
+    return max(1L, (long)((int64_t)damage * KEEPER_CREATURE_SPELL_PERCENT / 100));
+}
+
 /**
  * Computes damage of an attack shot, taking luck and creature level into account.
  * @param base_param Base damage.
@@ -852,7 +873,7 @@ long calculate_correct_creature_strength(const struct Thing *thing)
 {
     struct Dungeon* dungeon;
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
     long max_param = compute_creature_max_strength(crconf->strength, cctrl->exp_level);
     // Apply modifier.
     if (!is_neutral_thing(thing))
@@ -869,7 +890,7 @@ long calculate_correct_creature_armour(const struct Thing *thing)
 {
     struct Dungeon* dungeon;
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
     long max_param = compute_creature_max_armour(crconf->armour, cctrl->exp_level);
     max_param = max_param * world_boss_armour_percent(thing) / 100; /* endless: a World Boss's armour */
     max_param = max_param * world_champion_armour_percent(thing) / 100; /* endless: the Keeper's Champion */
@@ -906,7 +927,7 @@ long calculate_correct_creature_armour(const struct Thing *thing)
 long calculate_correct_creature_defense(const struct Thing *thing)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
     long max_param = compute_creature_max_defense(crconf->defense, cctrl->exp_level);
     max_param = max_param * world_sh_bonus(thing,ShStat_Defence) / 100;
     // TODO: Add a dungeon modifier.
@@ -917,7 +938,7 @@ long calculate_correct_creature_defense(const struct Thing *thing)
 long calculate_correct_creature_dexterity(const struct Thing *thing)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
     long max_param = compute_creature_max_dexterity(crconf->dexterity, cctrl->exp_level);
     max_param = max_param * world_sh_bonus(thing,ShStat_Dexterity) / 100;
     // TODO: Add a dungeon modifier.
@@ -928,7 +949,7 @@ long calculate_correct_creature_dexterity(const struct Thing *thing)
 long calculate_correct_creature_maxspeed(const struct Thing *thing)
 {
     struct Dungeon* dungeon;
-    struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
     long speed = crconf->base_speed;
     if ((creature_affected_by_slap(thing)) || (creature_under_spell_effect(thing, CSAfF_Timebomb)))
         speed *= 2;
@@ -1371,6 +1392,8 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
             thing->health = -1;
         world_misdeeds_on_damage(thing, cdamage, dealing_plyr_idx); /* endless: Misdeeds */
         world_boss_on_damage(thing, cdamage, dealing_plyr_idx); /* endless: the World Boss's Battle Report */
+        if (thing->health <= 0 && world_boss_escape(thing))
+            break;
         if (thing->health < 0)
         {
             struct CreatureControl* cctrl = creature_control_get_from_thing(thing);

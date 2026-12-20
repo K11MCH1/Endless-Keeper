@@ -43,6 +43,7 @@
 #include "engine_render.h"
 #include "player_instances.h"
 #include "world_colours.h"
+#include "world_boss.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -393,7 +394,9 @@ void set_creature_model_graphics(long crmodel, unsigned short seq_idx, unsigned 
 
 int32_t get_creature_anim(struct Thing *thing, unsigned short seq_idx)
 {
-    int32_t idx =get_creature_model_graphics(thing->model, seq_idx);
+    int32_t idx = world_boss_wolf_anim(thing,seq_idx);
+    if (idx <= 0)
+        idx = get_creature_model_graphics(thing->model,seq_idx);
     return get_td_animation_sprite(idx);
 }
 
@@ -521,7 +524,9 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
     {
       thing->rendering_flags |= TRF_Invisible;
     } else
-    if (cube_struggle(thing))
+    if (world_boss_cast_animation(thing))
+        return;
+    else if (cube_struggle(thing))
         return;
     else if (creature_submerge_anim(thing, &sub_gfx, &sub_speed))
     {
@@ -671,7 +676,8 @@ void update_creature_graphic_tint(struct Thing *thing)
     {
         untint_thing(thing);
     } else
-    if (((get_gameturn() % 3) == 0) || is_hero_thing(thing))
+    if (((get_gameturn() % 3) == 0) || is_hero_thing(thing) ||
+        (world_boss_is_active(thing) && thing->model==get_id(creature_desc,"VAMPIRE_LORD")))
     {
         untint_thing(thing);
     } else

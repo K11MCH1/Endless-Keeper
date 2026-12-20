@@ -10,7 +10,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fcntl.h>
+#include <fstream>
 #include <locale>
+#include <mutex>
 #include <poll.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -196,6 +198,165 @@ static bool run_helper(std::vector<std::string> args, std::string &text, std::st
     else if (why.empty()) why = "The Linux update helper failed. Check Python 3 and ek-launcher-data.";
     return false;
 }
+
+namespace linux_launcher {
+// Linux filesystems are case-sensitive. Match the engine's handling of CD
+// assets (DATA/BLUEPAL.DAT, Sound/Sound.dat, etc.), preferring exact names.
+std::string data_path(const std::string &dir, const std::string &relative)
+{
+    fs::path path(dir);
+    std::error_code ec;
+    for (const auto &part : fs::path(relative))
+    {
+        auto next = path / part;
+        if (!fs::exists(next, ec))
+        {
+            fs::directory_iterator it(path, ec), end;
+            for (; !ec && it != end; it.increment(ec))
+                if (!strcasecmp(it->path().filename().c_str(), part.c_str()))
+                {
+                    next = it->path();
+                    break;
+                }
+        }
+        path = next;
+    }
+    return path.string();
+}
+
+static bool present(const std::string &dir, const std::string &name)
+{
+    std::error_code ec;
+    const auto path = data_path(dir, name);
+    return fs::is_regular_file(path, ec) && fs::file_size(path, ec) > 0 && !ec && !access(path.c_str(), R_OK);
+}
+
+static bool need_originals, need_base;
+static std::string setup_error;
+
+bool check_data(const std::string &dir)
+{
+    need_base = !present(dir, "sound/sound.dat") || !present(dir, "ldata/front.pal") || !present(dir, "data/loading64.pal");
+    std::ifstream list(resources + "/ek-launcher-data/linux-originals.txt");
+    need_originals = false;
+    std::string name;
+    if (!list)
+    {
+        setup_error = "Missing ek-launcher-data/linux-originals.txt. Unpack the complete Linux archive.";
+        return false;
+    }
+    while (std::getline(list, name))
+        if (!present(dir, name)) need_originals = true;
+    return !need_base && !need_originals;
+}
+
+static std::mutex setup_mutex;
+static bool browsing, installing, completed;
+static char source[4096];
+static std::string stage;
+static float progress;
+static std::atomic<bool> cancel_setup;
+
+static void SDLCALL folder_chosen(void *, const char *const *files, int)
+{
+    std::lock_guard lock(setup_mutex);
+    browsing = false;
+    if (!files) setup_error = "Cannot open the folder picker. Paste the folder path instead.";
+    else if (*files) SDL_strlcpy(source, *files, sizeof(source));
+}
+
+// Called in the shared launcher's main window. Only start sound and the live
+// background once the new files have been checked on the UI thread.
+bool setup_window(SDL_Window *window, const std::string &dir, float w, float h, float scale, bool &show)
+{
+    constexpr auto title = "Set up Endless Keeper";
+    if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
+    ImGui::SetNextWindowPos({w * 0.5f, h * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::SetNextWindowSize({std::min(w - 40 * scale, 550 * scale), 0});
+    ImGui::SetNextWindowSizeConstraints({0, 0}, {w, h - 24 * scale});
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize))
+        return false;
+    std::unique_lock lock(setup_mutex);
+    bool ready = false;
+    if (completed)
+    {
+        completed = false;
+        ready = check_data(dir);
+        if (!ready && setup_error.empty()) setup_error = "Some game files are still missing or unreadable. Check the folder permissions.";
+    }
+    if (ready)
+    {
+        show = false;
+        ImGui::CloseCurrentPopup();
+    }
+    else if (installing)
+    {
+        ImGui::Text("%s...", stage.c_str());
+        ImGui::ProgressBar(progress, {-1, 0}, stage == "Downloading" ? nullptr : "");
+        if (stage == "Downloading" && ImGui::Button("Cancel")) cancel_setup = true;
+    }
+    else
+    {
+        if (need_originals)
+        {
+            ImGui::TextWrapped("Choose your Dungeon Keeper or KeeperFX folder. It should contain DATA and SOUND. Setup copies the original files and any music into this game folder.");
+            ImGui::Spacing();
+            ImGui::BeginDisabled(browsing);
+            ImGui::SetNextItemWidth(-110 * scale);
+            ImGui::InputTextWithHint("##source", "Dungeon Keeper folder", source, sizeof(source));
+            ImGui::SameLine();
+            if (ImGui::Button("Browse...", {100 * scale, 0}))
+            {
+                browsing = true;
+                lock.unlock(); // SDL may deliver the result synchronously
+                SDL_ShowOpenFolderDialog(folder_chosen, nullptr, window, nullptr, false);
+                lock.lock();
+            }
+            ImGui::EndDisabled();
+            ImGui::Spacing();
+        }
+        if (need_base)
+            ImGui::TextWrapped("Setup will download and verify the KeeperFX base game (about 360 MB). Your saves and settings will stay in place.");
+        if (!setup_error.empty())
+        {
+            ImGui::Spacing();
+            ImGui::TextWrapped("%s", setup_error.c_str());
+        }
+        ImGui::Spacing();
+        ImGui::BeginDisabled(browsing || (need_originals && !source[0]));
+        if (ImGui::Button("Install", {135 * scale, 0}))
+        {
+            setup_error.clear();
+            installing = true;
+            cancel_setup = false;
+            stage = "Checking files";
+            progress = 0;
+            launch_worker([dir, folder = std::string(source), base = need_base] {
+                std::string result, error;
+                bool ok = run_helper({"setup", folder, base ? "base" : "originals", dir}, result, error,
+                    [](const char *what, float amount) {
+                        std::lock_guard guard(setup_mutex);
+                        stage = what;
+                        progress = amount;
+                    }, &cancel_setup);
+                std::lock_guard guard(setup_mutex);
+                installing = false;
+                completed = ok;
+                setup_error = error;
+            });
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Later", {110 * scale, 0}))
+        {
+            show = false;
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndPopup();
+    return ready;
+}
+} // namespace linux_launcher
 
 bool http_get(const std::string &url, std::string &out, std::string &why)
 {

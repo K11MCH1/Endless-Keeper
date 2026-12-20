@@ -288,6 +288,8 @@ uniform vec4       u_lava_ph0;         // the lava's clock, each term already wr
 uniform vec4       u_lava_ph1;
 uniform float      u_ice;              // ICE_SHADER: 0 the tiles, 1 ice drawn here (ice_look)
 uniform sampler2DArray u_ice_tex;      // ICE_SHADER: 4 RGBA layers (unit 8): colour+height, normal+rough+occl., x2 blurred
+uniform sampler2D u_crust;  // fractured clay relief: cavity, lip, reserved, distance
+uniform vec4 u_break;       // radius, propagation, reserved, fade
 uniform sampler2DArray u_ground_mask;  // ICE_SHADER edges: ice (r), snow (g) slabs round the camera, 256 x 256 wrapping (unit 9)
 uniform vec4       u_ground;           // x 1: the mask is there; y, z: texels added to q for it; w 1: KFX_GROUND_DEBUG
 uniform vec2       u_snow_src;         // a snow top's atlas layer and tile (x < 0: none seen)
@@ -702,7 +704,8 @@ void main()
     // This directly maps to fade table rows: 0.0 = row 0 (black),
     // 1.0 = row 32 (full brightness).  Used as-is for palette LUT modes.
     float raw_shade;
-    if (u_lighting_mode == 0) {
+    bool broken = (v_gflags == 6.0);
+    if (u_lighting_mode == 0 || broken) {
         raw_shade = mix(v_shade, 1.0, u_fullbright);
     } else {
         vec2 lm_uv  = v_stl / vec2(511.0, 511.0);
@@ -857,7 +860,19 @@ void main()
     // blending with its adjacent different kind slabs. Snow would need this too"): floors beside ice and snow take
     // them in a ragged edge (noise on the ground), with a thin veil of frost or powder beyond, so the slabs' straight
     // sides are not seen. Ice and snow only spread outward: their own tiles stay whole; ice goes over snow.
-    bool gnd = (v_gflags > 0.5);
+    // The fault is a property of the original dirt, before any sprites.
+    // Local coordinates arrive in map units, eight per texture pixel.
+    if (broken && u_break.x > 0.0)
+    {
+        vec2 local = v_stl + floor(v_uv)*8.0 + 4.0;
+        vec2 uv = local/(2.0*u_break.x) + 0.5;
+        vec4 clay = texture(u_crust,uv);
+        float f = u_break.w * smoothstep(0.0,0.085,u_break.y-clay.a);
+        vec3 soil = fragColor.rgb;
+        vec3 torn = soil*(1.0-0.91*clay.r) + (soil*0.74+vec3(0.22,0.12,0.042))*clay.g;
+        fragColor.rgb = mix(soil,torn,f);
+    }
+    bool gnd = (v_gflags > 0.5 && !broken);
     if ((u_ice > 0.5) && (gnd || (u_water_mapped > 0.5) || (v_known > 0.5)))
     {
         vec2 q;

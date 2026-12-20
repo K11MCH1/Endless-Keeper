@@ -42,6 +42,7 @@
 #include "map_utils.h"
 #include "map_data.h"
 #include "world_captives.h"
+#include "world_assist.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -578,6 +579,7 @@ long computer_event_attack_door(struct Computer2* comp, struct ComputerEvent* ce
         return CTaskRet_Unk0;
     }
 
+    if (world_assist_holds_reserve(comp->dungeon->owner, &freepos)) return CTaskRet_Unk0;
     int32_t creatrs_def = count_creatures_for_defend_pickup(comp);
     if (creatrs_def < cevent->primary_parameter)
     {

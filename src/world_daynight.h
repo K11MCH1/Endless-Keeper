@@ -89,6 +89,8 @@ void world_raids_player_retreat(PlayerNumber plyr_idx);
 void world_raids_forget_player(PlayerNumber plyr_idx);
 /** The Siege (every 10 days of a dungeon's own, 2026-12-09): what the dial shows a keeper - 1 the day before a Siege
  *  (its day flashes red and white), 2 a Siege's day (red and bold), 0 neither. Streamed to the players' own games. */
+long world_assist_deadline(PlayerNumber p, GameTurn last_raid, int *risk);
+double world_raid_budget(PlayerNumber p);
 int world_siege_dial(PlayerNumber plyr_idx);
 struct Event;
 /** The Siege's notice (an information event the day before): its words. False: not that notice. */

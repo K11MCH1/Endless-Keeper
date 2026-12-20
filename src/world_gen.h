@@ -195,6 +195,7 @@ struct WgThing {
     struct WgStructId keeper;        /* when owner == WgO_Keeper */
     double x, y;                     /* world subtiles (slab = floor(x / 3)) */
     uint8_t level;                   /* creatures: 1..10; objects: 0 */
+    uint8_t starting_fighter;        /* 1-based in an ordinary keeper's whole layout, 0 for all other things */
     uint8_t has_gate;                /* HERO_GATE: gate = its fortress */
     struct WgStructId gate;
 };

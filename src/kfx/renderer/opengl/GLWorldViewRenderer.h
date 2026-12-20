@@ -611,6 +611,8 @@ protected:
     static float bloom_strength(int level);
     GpuResourceHandle m_post_grade_handle = kInvalidGpuResource;
     float m_rt_forest_mist[20] = {};
+    float m_rt_fracture[4] = {};
+    GpuResourceHandle m_fracture_handle = kInvalidGpuResource;
     float m_rt_forest_shade = 0.f;
     bool m_rt_grade_on = false;             // RT: colour grading this frame
     float m_rt_grade[8] = {};               // RT: lift rgb, gain rgb, saturation, contrast (world_grade_current)

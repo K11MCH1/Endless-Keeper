@@ -64,6 +64,136 @@ struct WorldPage *wp_page(int32_t cx, int32_t cy)
     return pg;
 }
 
+/* Map accessors that only have a block pointer need its owner for players 32+.
+ * Index the start of each page's map. A block lives in that address bucket or
+ * the next one, regardless of heap alignment. Readers never mutate the index. */
+#define WP_MAP_BUCKETS 4096
+#define WP_MAP_SHIFT 15
+_Static_assert(sizeof(((struct WorldPage *)0)->map) <= (1u << WP_MAP_SHIFT), "page map spans too many buckets");
+_Static_assert(sizeof(struct MapRecord) == 7 + sizeof(PlayerBitFlags), "map record layout changed");
+static struct WorldPage *wp_maps[WP_MAP_BUCKETS];
+
+static size_t map_bucket(const struct Map *block)
+{
+    return ((uintptr_t)block >> WP_MAP_SHIFT) % WP_MAP_BUCKETS;
+}
+
+struct WorldPage *wp_map_owner(const struct Map *block)
+{
+    const size_t bucket = map_bucket(block);
+    for (size_t k = 0; k < 2; k++)
+    {
+        for (struct WorldPage *pg = wp_maps[(bucket - k) % WP_MAP_BUCKETS]; pg != NULL; pg = pg->map_next)
+            if ((uintptr_t)block - (uintptr_t)pg->map < sizeof(pg->map))
+                return pg;
+    }
+    return NULL;
+}
+
+static void free_visibility(struct WorldPage *pg)
+{
+    for (int j = 0; j < PLAYER_MASK_WORDS - 1; j++)
+    {
+        free(pg->visibility[j]);
+        pg->visibility[j] = NULL;
+    }
+}
+
+void wp_clear_map(struct WorldPage *pg)
+{
+    free_visibility(pg);
+    memset(pg->map, 0, sizeof(pg->map));
+}
+
+/* Releasing a Keeper slot visits every page. Skip whole planes the Keeper never used. */
+void wp_forget_player(struct WorldPage *pg, PlayerNumber player)
+{
+    if ((unsigned)player >= PLAYER_MASK_WORDS * 32)
+        return;
+    uint32_t keep = ~(1u << (player & 31));
+    if (player < 32)
+    {
+        for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
+            pg->map[i].revealed &= keep;
+        return;
+    }
+    int j = (player >> 5) - 1;
+    struct VisibilityPlane *plane = pg->visibility[j];
+    if (!plane)
+        return;
+    plane->used = 0;
+    for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
+    {
+        plane->words[i] &= keep;
+        plane->used += plane->words[i] != 0;
+    }
+    if (!plane->used)
+    {
+        free(plane);
+        pg->visibility[j] = NULL;
+    }
+}
+
+TbBool wp_set_map_record(struct WorldPage *pg, int i, const struct MapRecord *record)
+{
+    /* Reserve first. A failed allocation must leave the old tile intact. */
+    for (int j = 0; j < PLAYER_MASK_WORDS - 1; j++)
+    {
+        if (record->revealed_hi[j] && !pg->visibility[j])
+        {
+            pg->visibility[j] = calloc(1, sizeof(struct VisibilityPlane));
+            if (!pg->visibility[j])
+            {
+                for (int k = 0; k < j; k++)
+                    if (pg->visibility[k] && !pg->visibility[k]->used)
+                    {
+                        free(pg->visibility[k]);
+                        pg->visibility[k] = NULL;
+                    }
+                ERRORLOG("World pages: out of memory for visibility in chunk (%d,%d)", (int)pg->cx, (int)pg->cy);
+                return false;
+            }
+        }
+    }
+    pg->map[i] = record->block;
+    for (int j = 0; j < PLAYER_MASK_WORDS - 1; j++)
+    {
+        struct VisibilityPlane *plane = pg->visibility[j];
+        if (plane == NULL)
+            continue;
+        uint32_t word = record->revealed_hi[j];
+        plane->used += (word != 0) - (plane->words[i] != 0);
+        plane->words[i] = word;
+        if (!plane->used)
+        {
+            free(plane);
+            pg->visibility[j] = NULL;
+        }
+    }
+    return true;
+}
+
+void wp_export_map(const struct WorldPage *pg, void *bytes)
+{
+    for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
+    {
+        struct MapRecord record = wp_map_record(pg, i);
+        memcpy((uint8_t *)bytes + i * sizeof(record), &record, sizeof(record));
+    }
+}
+
+TbBool wp_import_map(struct WorldPage *pg, const void *bytes)
+{
+    for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
+    {
+        struct MapRecord record;
+        memcpy(&record, (const uint8_t *)bytes + i * sizeof(record), sizeof(record));
+        if (!wp_set_map_record(pg, i, &record))
+            return false;
+    }
+    return true;
+}
+
 struct WorldPage *wp_create(int32_t cx, int32_t cy)
 {
     struct WorldPage **slot = wp_slot(cx, cy, true);
@@ -79,6 +209,9 @@ struct WorldPage *wp_create(int32_t cx, int32_t cy)
         }
         pg->cx = cx;
         pg->cy = cy;
+        size_t bucket = map_bucket(pg->map);
+        pg->map_next = wp_maps[bucket];
+        wp_maps[bucket] = pg;
         pg->next = wp_list;
         wp_list = pg;
         wp_loaded++;
@@ -111,6 +244,11 @@ void wp_free(int32_t cx, int32_t cy)
     wp_cells_valid = false;
     if (wp_last == pg)
         wp_last = NULL;
+    struct WorldPage **link = &wp_maps[map_bucket(pg->map)];
+    while (*link != pg)
+        link = &(*link)->map_next;
+    *link = pg->map_next;
+    free_visibility(pg);
     free(pg);
 }
 

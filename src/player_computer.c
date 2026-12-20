@@ -48,6 +48,9 @@
 #include "thing_traps.h"
 
 #include "world_stream.h"
+#include "world_keeper_ai.h"
+#include "world_assist.h"
+#include "map_data.h"
 #include "world_workshop.h"
 #include "gui_soundmsgs.h"
 #include "net_state.h"
@@ -123,6 +126,8 @@ int32_t get_random_skirmish_computer_model(void)
 
 long set_autopilot_type(PlayerNumber plyr_idx, long aptype)
 {
+    if (world_assist_mode(plyr_idx)>=0)
+        world_assist_stand_down(plyr_idx);
     setup_a_computer_player(plyr_idx, get_computer_assist_model(aptype));
     return 1;
 }
@@ -378,6 +383,9 @@ long computer_finds_nearest_room_to_gold(struct Computer2 *comp, struct Coord3d 
     {
         struct GoldLookup* gldlook = get_gold_lookup(i);
         if ((gldlook->flags & 0x01) == 0)
+            continue;
+        if (world_keeper_ai_is_assistant(dungeon->owner) &&
+            !subtile_revealed(gldlook->stl_x,gldlook->stl_y,dungeon->owner))
             continue;
         SYNCDBG(18,"Valid vein at (%d,%d)",(int)gldlook->stl_x,(int)gldlook->stl_y);
         if ((gldlook->player_interested[dungeon->owner] & 0x03) != 0)
@@ -741,6 +749,8 @@ long get_nth_of_trap_kinds_with_amount_at_least(struct Dungeon *dungeon, long ba
  */
 long computer_choose_best_trap_kind_to_place(struct Dungeon *dungeon, long allow_last, ThingModel kind_preselect)
 {
+    if (world_keeper_ai_is_assistant(dungeon->owner) && world_workshop_rules(dungeon->owner))
+        return world_assist_pick_trap(dungeon->owner);
     // If there are multiple buildable traps of preselected kind
     if ((kind_preselect > 0) && (buildable_traps_amount(dungeon, kind_preselect) >= 2))
         return kind_preselect;
@@ -849,6 +859,8 @@ TbBool computer_get_trap_place_location_and_update_locations(struct Computer2 *c
 
 long computer_check_for_place_trap(struct Computer2 *comp, struct ComputerCheck * check)
 {
+    if (world_assist_mode(comp->dungeon->owner) == KaiA_Move)
+        return CTaskRet_Unk4;
     SYNCDBG(8,"Starting");
     struct Dungeon* dungeon = comp->dungeon;
     if (dungeon_invalid(dungeon) || !player_has_heart_or_needs_none(dungeon->owner)) {
@@ -1202,9 +1214,15 @@ TbBool computer_able_to_use_power(struct Computer2 *comp, PowerKind pwkind, Keep
         return false;
     }
     if (power_level >= MAGIC_OVERCHARGE_LEVELS)
+    {
+        if (world_keeper_ai_is_assistant(dungeon->owner)) return false;
         power_level = MAGIC_OVERCHARGE_LEVELS;
+    }
     GoldAmount money = get_computer_money_less_cost(comp);
     GoldAmount price = compute_power_price(dungeon->owner, pwkind, power_level);
+    if (price > 0 && pwkind != PwrK_MKDIGGER && pwkind != PwrK_CALL2ARMS &&
+        world_keeper_ai_is_assistant(dungeon->owner))
+        money = min(money, dungeon->total_money_owned - world_assist_reserve(dungeon->owner, 0));
     if ((price > 0) && (amount * price > money)) {
         return false;
     }

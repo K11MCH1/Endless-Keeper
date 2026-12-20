@@ -1955,7 +1955,6 @@ TbBool front_main_background(void)
 void front_main_draw(void)
 {
     fm_draws++;
-    world_rules_screen_test_tick(); /* (KFX_RULES_SCREEN: Create World's Game Rules) */
     const int page = fm_page_of(frontend_menu_state);
     if (page != FmP_None)
     {

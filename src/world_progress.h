@@ -6,9 +6,9 @@
  * @par Purpose:
  *     A human keeper starts with the Treasury, Lair and Hatchery, Summon Imp and Possession (the engine adds Hand and
  *     Slap). Everything else is learnt from research books found in reward caves and hero fortresses, dropped by
- *     destroyed keepers and carried by raid parties. A book's grade (1-5) follows how far from the start it was found.
- *     Clicking a book on your own ground offers up to three lore books, each naming one thing to learn; click one.
- *     The first book always teaches the Library. When nothing is left that a book can teach, it gives a boon.
+ *     destroyed keepers and carried by raid parties. Each book keeps its source Circle.
+ *     Library and Training Room come first. The next books roll two distinct lore choices, each a new
+ *     research opportunity or progress towards a specific upgrade. Exhausted pools give a boon.
  * @par Turned on by:
  *     ENDLESS_PROGRESSION(1) in the level script (2: books teach their first option at once), for new runs. A save
  *     without the progression section plays as before.
@@ -31,10 +31,11 @@ struct WgStructRef;
 
 #define WORLD_BOOK_KIND_FIRST 136   /* 128 + 8 * grade + biome: grades 1-5, biomes 0-7 */
 #define WORLD_LORE_KIND_FIRST 200   /* 200 + item */
+#define WORLD_HERO_BOOK_FIRST 176   /* five outpost cover colours */
 #define WORLD_OUTPOST_BOOK_KIND 180 /* a heroes' spellbook, from an outpost's heart */
 #define WORLD_LEVELUP_KIND_FIRST 184 /* 184 + entry: a lore book that raises a room's or a spell's level (to 195) */
 
-/** ENDLESS_PROGRESSION(mode): mode 1 draft (choose 1 of 3), 2 automatic. For the level being loaded. */
+/** ENDLESS_PROGRESSION(mode): mode 1 draft (choose 1 of 2), 2 automatic. For the level being loaded. */
 void world_progress_request(int mode);
 void world_progress_level_start(void);
 void world_progress_level_end(void);
@@ -60,7 +61,7 @@ void world_progress_client_turn(void);
 
 /** Placement in a fresh chunk: how many books a structure holds (0-2) and their kind. Seeded by the world seed and
  *  the structure, so a seed always places the same books. `guaranteed`: one of the two reward caves nearest the
- *  start (always a grade-1 book). */
+ *  start (always one book). */
 int world_progress_books_of(const struct WgStructRef *ref, uint64_t world_seed, TbBool guaranteed, uint8_t *box_kind);
 /** The object model of a research book (0 when the map pack doesn't have it). */
 ThingModel world_progress_book_model(void);
@@ -81,24 +82,18 @@ TbBool world_progress_room_banned(RoomKind rkind);
 const unsigned char *world_book_draw_remap(const struct Thing *thing, int shade);
 /** A research book's kind for a grade and biome. */
 uint8_t world_progress_book_kind(int grade, int biome);
-/** The grade of a book found that far from the start. */
-int world_progress_grade_at(double slabs_from_start);
-
 /** A special box was clicked: reads it when it is a research or lore book (true: handled). */
 TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player);
 /** Books dropped on the map (a destroyed keeper's grimoires). */
-void world_progress_drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int grade, int biome, int count);
+void world_progress_drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int circle, int biome, int count);
 /** A heroes outpost's heart fell: its spellbook lies there. */
 void world_progress_drop_outpost_book(MapSubtlCoord stl_x, MapSubtlCoord stl_y);
 struct Room;
-/** An imp put a special box into its keeper's Library: a heroes' spellbook opens a research there. */
-void world_progress_book_shelved(struct Thing *thing, struct Room *room);
 /** Endless worlds: an Increase Level or Steal Hero box an imp puts in a Library fuses with one of the same kind
  *  there (up to WORLD_BOX_MAX_UPGRADES upgrades, then a second box starts). */
 #define WORLD_BOX_MAX_UPGRADES 10
 
-/** Room levels: a book that would give a room the keeper already has goes towards that room's next level; the
- *  Library then researches the level, next in line. What a level gives is one of these. */
+/** Levels earned by work and duplicate lore. */
 enum WorldRoomBonus {
     WRB_LairHeal = 0,
     WRB_HatcheryHunger,
@@ -243,8 +238,8 @@ TbBool world_room_level_research_bar(PlayerNumber plyr_idx, int *required, int *
 void world_progress_box_shelved(struct Thing *thing, struct Room *room);
 /** How many times a box works: 1 + its upgrades (endless worlds' Increase Level and Steal Hero boxes), else 1. */
 int world_progress_box_power(const struct Thing *thing);
-/** A day raid came for a player: the first raid of every day carries a book (2026-11-11). */
-void world_progress_raid(PlayerNumber plyr_idx, long day, int raid_idx, uint64_t world_seed);
+/** A raid or Siege carries a book with the Circle that determined its difficulty. */
+void world_progress_raid(PlayerNumber plyr_idx, long day, int raid_idx, int circle);
 /** A raid on a player is over (its heroes dead or gone): a book it still carried is gone with it. */
 void world_progress_raid_over(PlayerNumber plyr_idx);
 /** A creature died: a raid hero drops its party's book. */
@@ -266,8 +261,8 @@ void world_set_player_xp(PlayerNumber plyr_idx, uint32_t xp);
 int world_player_level(PlayerNumber plyr_idx);
 /** Every machine's turn (presentation): level-ups and creatures unlocked are announced. */
 void world_progress_present(void);
-/** A human keeper owns a portal in this biome (every portal update): its creatures come to that keeper, for good. */
-void world_progress_portal_owned(PlayerNumber plyr_idx, int biome);
+/** Hold an earned Demon Spawn evolution until the Dragon gate opens. */
+TbBool world_progress_growth_waits(const struct Thing *thing);
 /** A new world, a load, the end: no XP, nothing seen yet. */
 void world_levels_reset(void);
 /* A player's record kept with the world: struct WorldPlayerStats (world_keeper_record.h, in struct Game). */

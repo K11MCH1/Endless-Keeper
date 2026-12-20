@@ -235,6 +235,7 @@ bool GLWorldViewRenderer::init_gl_resources()
     glUniform1i(glGetUniformLocation(world_shader_id, "u_tile_depth"), 4); // GL_TEXTURE4 (RELIEF)
     glUniform1i(glGetUniformLocation(world_shader_id, "u_water_tex"), 7);  // GL_TEXTURE7 (WATER_SHADER)
     glUniform1i(glGetUniformLocation(world_shader_id, "u_ice_tex"), 8);    // GL_TEXTURE8 (ICE_SHADER)
+    glUniform1i(glGetUniformLocation(world_shader_id, "u_crust"), 10);
     glUniform1i(glGetUniformLocation(world_shader_id, "u_ground_mask"), 9); // GL_TEXTURE9 (ICE_SHADER edges)
     glUniform1f(glGetUniformLocation(world_shader_id, "u_relief"), 0.0f);
     glUseProgram(0);
@@ -2876,7 +2877,15 @@ void GLWorldViewRenderer::fill_triangle(struct WorldVertex* out, int bucket, boo
        slab is ice (2) or snow (4): the ground on a_stl (the lightmap's, unused in the software-accurate lighting), the
        flags on the tile's bits 131072 (a ground top), 262144 (ice), 524288 (snow); aWorldPos is the depth effects' */
     float g_x = 0.0f, g_y = 0.0f, g_flags = 0.0f;
-    if (ground && (tile_local >= 0) && (g_renderer_settings.lighting_mode == RENDERER_LIGHTING_SOFTWARE))
+    // Floor material only. Use local coordinates to keep the fractional
+    // texels at the distant arena. Six is unused by ice (1, 3 or 5).
+    if (ground == WB_BROKEN_FLOOR)
+    {
+        g_x = (float)gx;
+        g_y = (float)gy;
+        g_flags = 6.f;
+    }
+    else if (ground && (tile_local >= 0) && (g_renderer_settings.lighting_mode == RENDERER_LIGHTING_SOFTWARE))
     {
         g_x = (float)((double)gx * 32.0 - engine_ground_base_x);
         g_y = (float)((double)gy * 32.0 - engine_ground_base_y);
@@ -4079,6 +4088,7 @@ void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
     memcpy(m_rt_water_marks, cmds.water_marks, sizeof(m_rt_water_marks));
     m_rt_depth_world = cmds.depth_world;
     memcpy(m_rt_forest_mist, cmds.forest_mist, sizeof(m_rt_forest_mist));
+    memcpy(m_rt_fracture, cmds.fracture, sizeof(m_rt_fracture));
     m_rt_forest_mist[3] = m_rt_time;
     m_rt_depth_origin[0] = cmds.depth_origin[0];
     m_rt_depth_origin[1] = cmds.depth_origin[1];
@@ -4674,6 +4684,15 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                     }
                     glUniform4f(glGetUniformLocation(wprog, "u_lava_ph0"), m_rt_lava_ph[0], m_rt_lava_ph[1], m_rt_lava_ph[2], m_rt_lava_ph[3]);
                     glUniform4f(glGetUniformLocation(wprog, "u_lava_ph1"), m_rt_lava_ph[4], m_rt_lava_ph[5], m_rt_lava_ph[6], m_rt_lava_ph[7]);
+                    if (m_rt_fracture[0] > 0.f)
+                    {
+                        const GLTexture* crust = m_resource_mapper && m_fracture_handle != kInvalidGpuResource ?
+                            m_resource_mapper->ResolveTexture(m_fracture_handle) : nullptr;
+                        glActiveTexture(GL_TEXTURE10);
+                        glBindTexture(GL_TEXTURE_2D,crust ? crust->id : 0);
+                        glActiveTexture(GL_TEXTURE0);
+                        glUniform4fv(glGetUniformLocation(wprog,"u_break"),1,m_rt_fracture);
+                    }
                     glUniform4fv(glGetUniformLocation(wprog, "u_mist[0]"), 5, m_rt_forest_mist);
                     glUniform1f(m_loc_time, m_rt_time);
                 }
@@ -4843,6 +4862,17 @@ void GLWorldViewRenderer::DrawIsometricView()
     /* the drawing cores (RENDER_THREADS, 2026-12-11): the ground's triangles are gathered in the walk and turned into
        vertices afterwards, in parts at once, in the same order (they are drawn as one batch before everything else) */
     forest_mist_view(m_world_write_cmds->forest_mist);
+    const unsigned char* crust = wb_floor_mask(m_world_write_cmds->fracture);
+    if (crust && m_resource_mapper && m_fracture_handle == kInvalidGpuResource)
+    {
+        GpuTextureDesc desc;
+        desc.width = desc.height = WB_FLOOR_MAP_SIZE;
+        desc.format = GpuTextureFormat::RGBA8;
+        desc.min_filter = desc.mag_filter = GpuTextureFilter::Linear;
+        desc.debug_name = "fractured_clay";
+        desc.initial_pixels.assign(crust,crust + WB_FLOOR_MAP_SIZE*WB_FLOOR_MAP_SIZE*4);
+        m_fracture_handle = m_resource_mapper->RequestCreateTexture(desc);
+    }
     const bool gather = (render_threads_mode > 0);
     bool gathered_world = false;
     m_mt_tris.clear();

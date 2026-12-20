@@ -650,12 +650,12 @@ static GameTurnDelta dn_siege_time(long day)
     return dn_light(day) / 20;
 }
 
-static GameTurnDelta dn_raid_time_for(long day, int i, int n, PlayerNumber plyr_idx)
+static GameTurnDelta dn_raid_window(long day, int i, int n, long age, GameTurnDelta *width)
 {
     const GameTurnDelta edge = dn_light(day) / 20;
     GameTurnDelta start = edge, end = dn_light(day) - dn_night_clear(day); /* (it was the last twentieth: 36 seconds) */
     int slots = n, j = i; /* raid i is in slot j of the part of the day it comes in */
-    if (world_seat_day(plyr_idx) <= 1)
+    if (age <= 1)
     {
         const GameTurnDelta midday = dn_light(day) / 2;
         if ((i == 0) || (n < 2))
@@ -687,10 +687,18 @@ static GameTurnDelta dn_raid_time_for(long day, int i, int n, PlayerNumber plyr_
     GameTurnDelta slot = (span - gap * (slots - 1)) / slots;
     if (slot < 1)
         slot = 1;
+    *width = slot;
+    return start + (gap + slot) * j;
+}
+
+static GameTurnDelta dn_raid_time_for(long day, int i, int n, PlayerNumber plyr_idx)
+{
+    GameTurnDelta slot;
+    const GameTurnDelta first = dn_raid_window(day, i, n, world_seat_day(plyr_idx), &slot);
     uint64_t h = dn_mix(world_seed() ^ dn_mix((uint64_t)day * 0x632BE59BD9B4E019ULL + (uint64_t)i));
     if (plyr_idx != PLAYER0)
         h = dn_mix(h ^ dn_player_salt(plyr_idx));
-    return start + (gap + slot) * j + (GameTurnDelta)(h % (uint64_t)slot);
+    return first + (GameTurnDelta)(h % (uint64_t)slot);
 }
 
 /** The slabs the landing search reads: a box of engine slabs (world_read_slab_box), loaded or not. */
@@ -2691,6 +2699,13 @@ static void dn_budget(PlayerNumber plyr_idx, struct DnBudget *b)
     b->budget = budget;
 }
 
+double world_raid_budget(PlayerNumber p)
+{
+    struct DnBudget b;
+    dn_budget(p, &b);
+    return b.budget;
+}
+
 static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
 {
     if (world_safe_day())
@@ -2988,7 +3003,7 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
         th->killed = 0;
     }
     if (world_player_is_human(plyr_idx))
-        world_progress_raid(plyr_idx, day, idx, world_seed()); /* its book: only for a raid that came (audit 2026-11-09); a
+        world_progress_raid(plyr_idx, day, idx, bud.circle); /* its book: only for a raid that came (audit 2026-11-09); a
                                                                    computer keeper's raid carries none */
     inv.active = 1;
     inv.day = (int32_t)day;
@@ -3100,6 +3115,67 @@ int world_siege_dial(PlayerNumber plyr_idx)
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || !world_mode_active() || world_attract_active())
         return 0;
     return dn_siege_mark[plyr_idx];
+}
+
+/* Public timing only. The exact roll and whether an optional raid will
+ * happen are never consulted. A window already answered can be skipped. */
+long world_assist_deadline(PlayerNumber p, GameTurn last_raid, int *risk)
+{
+    long day;
+    GameTurnDelta elapsed;
+    dn_time(game.play_gameturn, &day, &elapsed);
+    *risk = 0;
+    const int dial = world_siege_dial(p);
+    const long cycle = dn_day_turns + dn_night_turns;
+    for (int ahead = 0; ahead <= 1; ++ahead)
+    {
+        const long d = day + ahead, offset = ahead * cycle - elapsed;
+        if (dn_safe_day_at(d) || world_pentagram_rest_on(p, d))
+            continue;
+        if (dial == 2 - ahead)
+        {
+            if (!ahead && dn_siege_day[p] == -day)
+                continue; /* launched, current fighting is assessed separately */
+            *risk = 3;
+            return max(0L, offset + dn_siege_time(d));
+        }
+        if (dn_raid_chance <= 0)
+            continue;
+        const long age = world_seat_day(p) + ahead;
+        const int n = dn_raids_on_day(age) + world_season_extra_raids(p);
+        int forecast = -1;
+        const struct WorldPentagram *s = world_pentagram_state(p);
+        /* Remember last night's published count until today's dusk. */
+        if ((!ahead || elapsed >= dn_light(day)) && s && world_pentagram_fx(p,WFX_OMEN)>0 &&
+            (s->omen >> 8)==(d & 255) && (s->omen & 255))
+            forecast = (s->omen & 255) - 1;
+        if (forecast == 0)
+            continue;
+        long earliest = LONG_MAX;
+        for (int i = 0; i < n; ++i)
+        {
+            if (i && forecast == 1)
+                continue;
+            GameTurnDelta width;
+            const long start = offset + dn_raid_window(d, i, n, age, &width);
+            if (start + width <= 0 || (start <= 0 && last_raid &&
+                (long)(game.play_gameturn - last_raid) <= -start))
+                continue;
+            /* The first morning's optional window runs right up to
+             * midday. Its open-ended watch must not hide the final
+             * twenty seconds before the guaranteed afternoon window. */
+            if (age<=1 && i && *risk==2 && earliest>0 && earliest<=20*20)
+                continue;
+            if (start < earliest)
+            {
+                earliest = start;
+                *risk = (i == 0 || dn_raid_chance >= 100 || forecast == n) ? 2 : 1;
+            }
+        }
+        if (*risk)
+            return max(0L, earliest);
+    }
+    return LONG_MAX;
 }
 
 TbBool world_siege_event_text(const struct Event *event, char *out, size_t len)
@@ -3549,7 +3625,7 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
         th->killed = 0;
     }
     if (world_player_is_human(plyr_idx))
-        world_progress_raid(plyr_idx, day, 0, world_seed()); /* its book, as the day's first raid's */
+        world_progress_raid(plyr_idx, day, 0, bud.circle); /* its book, as the day's first raid's */
     inv.active = 1;
     inv.siege = 1;
     inv.day = (int32_t)day;

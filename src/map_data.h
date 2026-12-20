@@ -43,7 +43,14 @@ struct Map {
       unsigned char wibble_value;
       ColumnIndex col_idx;
       ThingIndex mapwho;
-      PlayerBitFlags revealed;
+      uint32_t revealed; // players 0-31, always resident
+};
+
+/* Flat maps, save records and network pages retain the complete, contiguous mask.
+ * A paged map stores the same upper words separately, only where needed. */
+struct MapRecord {
+    struct Map block;
+    uint32_t revealed_hi[PLAYER_MASK_WORDS - 1];
 };
 
 #define INVALID_MAP_BLOCK (&bad_map_block)
@@ -84,6 +91,8 @@ void reveal_map_subtile(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumber p
 TbBool subtile_revealed(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumber plyr_idx);
 TbBool subtile_revealed_directly(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumber plyr_idx);
 #define thing_revealed(thing, plyr_idx) subtile_revealed(thing->mappos.x.stl.num, thing->mappos.y.stl.num, plyr_idx)
+PlayerBitFlags map_visibility(const struct Map *mapblk);
+void set_map_visibility(struct Map *mapblk, PlayerBitFlags mask);
 void reveal_map_block(struct Map *mapblk, PlayerNumber plyr_idx);
 void conceal_map_block(struct Map *mapblk, PlayerNumber plyr_idx);
 TbBool slabs_reveal_slab_and_corners(MapSlabCoord slab_x, MapSlabCoord slab_y, MaxCoordFilterParam param);

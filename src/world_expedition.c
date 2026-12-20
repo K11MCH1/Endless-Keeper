@@ -64,6 +64,7 @@
 #include "thing_data.h"
 #include "thing_effects.h"
 #include "thing_list.h"
+#include "thing_navigate.h"
 #include "thing_objects.h"
 #include "thing_stats.h"
 #include "vidmode.h"
@@ -274,7 +275,10 @@ static void wex_send_imp(struct Thing *thing, PlayerNumber p)
     TbBool found;
     wex_heart_pos(p, &pos, &found);
     if (found)
+    {
         thing->mappos = pos;
+        reset_interpolation_of_thing(thing);
+    }
 }
 
 static void wex_return_imp(PlayerNumber p, ThingIndex idx, int32_t made, int k)
@@ -291,8 +295,16 @@ static void wex_return_imp(PlayerNumber p, ThingIndex idx, int32_t made, int k)
     pos.x.val += ox[k % WEX_IMPS_MAX];
     pos.y.val += oy[k % WEX_IMPS_MAX];
     pos.z.val = get_floor_height_at(&pos);
+    /* An Imp can be moved by another system during its absence.
+     * Unlink it at the old position before changing coordinates, even
+     * on a forced return between expedition updates. */
+    remove_thing_from_mapwho(thing);
     thing->mappos = pos;
     remove_thing_from_creature_controlled_limbo(thing);
+    /* The return is a teleport. Never interpolate from the distant
+     * work site where the Imp was last visible before the survey. */
+    thing->floor_height = pos.z.val;
+    reset_interpolation_of_thing(thing);
     set_start_state(thing);
     create_effect(&thing->mappos, ball_puff_effects[get_player_color_idx(p)], p);
 }
@@ -965,15 +977,18 @@ void world_expedition_turn(void)
             for (int k = 0; k < wex_imps(e); k++)
             {
                 struct Thing *thing = thing_get(e->imp[k]);
-                if ((e->imp[k] > 0) && thing_exists(thing) && ((int32_t)thing->creation_turn == e->imp_made[k]) &&
-                    (thing->active_state != CrSt_ImpOnExpedition))
+                if (e->imp[k] <= 0 || !thing_exists(thing) || (thing->class_id != TCls_Creature) ||
+                    thing->owner != p || (int32_t)thing->creation_turn != e->imp_made[k]) continue;
+                if (thing->active_state != CrSt_ImpOnExpedition)
                 {
                     SYNCLOG("World: expedition: Imp %d was set to state %d while away, held again", (int)thing->index,
                         (int)thing->active_state);
                     internal_set_thing_state(thing, CrSt_ImpOnExpedition);
-                    if ((thing->state_flags & TF1_InCtrldLimbo) == 0)
-                        place_thing_in_creature_controlled_limbo(thing);
                 }
+                /* The state can still be correct when a move relinks
+                 * the invisible Imp into a subtile's list. */
+                if (!(thing->state_flags & TF1_InCtrldLimbo) || (thing->alloc_flags & TAlF_IsInMapWho))
+                    place_thing_in_creature_controlled_limbo(thing);
             }
             if ((GameTurnDelta)(game.play_gameturn - (GameTurn)e->start_turn) >= e->walk_turns)
             {

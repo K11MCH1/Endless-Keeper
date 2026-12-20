@@ -64,6 +64,68 @@ static uint8_t * rgb_to_pal_table = NULL;
 static int32_t next_free_sprite = 0;
 static uint64_t frame_digest;
 static int frame_check = -1;
+enum SpriteTint { Tint_None, Tint_Silver, Tint_Night };
+static unsigned char sprite_tint[KEEPERSPRITE_ADD_NUM];
+const struct NightInk night_inks[NIGHT_COUNT] = {
+    {89, 253, 16, 16, 24},
+    {90, 2, 25, 25, 34},
+    {91, 81, 36, 37, 48},
+    {92, 82, 49, 50, 64},
+    {93, 84, 64, 66, 81},
+    {94, 86, 80, 84, 97},
+    {95, 87, 102, 106, 121},
+    {104, 83, 50, 38, 56},
+    {105, 86, 68, 56, 86},
+    {106, 88, 89, 78, 115},
+    {107, 89, 112, 100, 142},
+    {108, 91, 131, 121, 171},
+    {109, 92, 158, 149, 197},
+    {110, 94, 185, 179, 223},
+    {111, 204, 212, 207, 245},
+    {132, 96, 33, 19, 24},
+    {133, 97, 48, 30, 34},
+    {134, 98, 64, 39, 42},
+    {135, 83, 76, 48, 50},
+    {136, 85, 93, 57, 58},
+    {137, 86, 109, 69, 69},
+    {138, 87, 127, 81, 80},
+    {139, 88, 146, 94, 89},
+    {140, 89, 161, 108, 100},
+    {141, 90, 184, 130, 120},
+    {142, 217, 203, 154, 139},
+    {143, 218, 227, 181, 164},
+    {208, 90, 24, 103, 132},
+    {209, 92, 48, 151, 175},
+    {210, 94, 80, 197, 220},
+    {211, 205, 132, 235, 249},
+    {227, 31, 212, 250, 255},
+    /* Abyss Wolf. Blood, eyes and the silver tips of the coat. */
+    {160, 99, 99, 5, 14},
+    {161, 101, 156, 7, 14},
+    {162, 132, 210, 12, 18},
+    {163, 133, 255, 24, 13},
+    {164, 76, 255, 83, 42},
+    {165, 88, 126, 132, 145},
+    {166, 90, 153, 159, 172},
+    {167, 92, 186, 193, 206},
+};
+const unsigned char sprite_silver_levels[SILVER_COUNT] = {
+    59, 75, 94, 114, 130, 144, 154, 164, 173, 182, 191, 199
+};
+
+TbBool custom_sprite_uses_silver(int32_t sprite)
+{
+    if (sprite < KEEPERSPRITE_ADD_OFFSET || sprite >= KEEPERSPRITE_ADD_OFFSET + next_free_sprite)
+        return false;
+    return sprite_tint[sprite - KEEPERSPRITE_ADD_OFFSET] == Tint_Silver;
+}
+
+TbBool custom_sprite_uses_night(int32_t sprite)
+{
+    if (sprite < KEEPERSPRITE_ADD_OFFSET || sprite >= KEEPERSPRITE_ADD_OFFSET + next_free_sprite)
+        return false;
+    return sprite_tint[sprite - KEEPERSPRITE_ADD_OFFSET] == Tint_Night;
+}
 static short next_free_icon = 0;
 
 struct TbSpriteSheet * gui_panel_sprites = NULL;
@@ -685,6 +747,7 @@ static void init_custom_sprites_load(LevelNumber lvnum, const TbBigChecksum *sum
     memset(td_to_fp_sprite_add, 0, sizeof(td_to_fp_sprite_add));
     memset(fp_to_td_sprite_add, 0, sizeof(fp_to_td_sprite_add));
     next_free_sprite = 0;
+    memset(sprite_tint, 0, sizeof(sprite_tint));
 
     if (world_attract_active() && (lvnum <= 0) && !is_campaign_loaded())
     {
@@ -1184,6 +1247,48 @@ static int read_png_to_sheet(unzFile zip, const char *path, const char *subpath,
 static void load_rgb_to_pal_table(void);
 #include "sprite_frames.inc"
 
+/* Preserve specific RGB levels for the marked sprite only. Keep the standard RGB lookup
+ * for every other colour, including the robe, the skin and any composite props. */
+static const uint8_t *night_conversion(void)
+{
+    static uint8_t table[MAX_COLOR_VALUE * MAX_COLOR_VALUE * MAX_COLOR_VALUE];
+    static TbBool ready;
+    if (!ready)
+    {
+        load_rgb_to_pal_table();
+        if (!rgb_to_pal_table)
+            return NULL;
+        memcpy(table, rgb_to_pal_table, sizeof(table));
+        for (int i = 0; i < NIGHT_COUNT; i++)
+        {
+            const struct NightInk *ink = &night_inks[i];
+            table[(ink->r >> 2) | ((ink->g >> 2) << 6) | ((ink->b >> 2) << 12)] = ink->index;
+        }
+        ready = true;
+    }
+    return table;
+}
+
+static const uint8_t *silver_conversion(void)
+{
+    static uint8_t table[MAX_COLOR_VALUE * MAX_COLOR_VALUE * MAX_COLOR_VALUE];
+    static TbBool ready;
+    if (!ready)
+    {
+        load_rgb_to_pal_table();
+        if (!rgb_to_pal_table)
+            return NULL;
+        memcpy(table, rgb_to_pal_table, sizeof(table));
+        for (int i = 0; i < SILVER_COUNT; i++)
+        {
+            const unsigned int v = sprite_silver_levels[i] >> 2;
+            table[v | (v << 6) | (v << 12)] = SILVER_FIRST + i;
+        }
+        ready = true;
+    }
+    return table;
+}
+
 static int read_png_data(unzFile zip, const char *path, struct SpriteContext *context, const char *subpath,
                          int is_fp, VALUE *def, VALUE *itm, struct FrameJob *ready)
 {
@@ -1262,11 +1367,23 @@ static int read_png_data(unzFile zip, const char *path, struct SpriteContext *co
         return 0;
     }
     size_t sz = (size_t)(2 * dst_w + 1) * dst_h;
+    const uint8_t *conversion = NULL;
+    sprite_tint[next_free_sprite] = Tint_None;
+    if (value_bool(value_dict_get(def, "night_ramp")) > 0)
+    {
+        sprite_tint[next_free_sprite] = Tint_Night;
+        conversion = night_conversion();
+    }
+    else if (value_bool(value_dict_get(def, "silver_ramp")) > 0)
+    {
+        sprite_tint[next_free_sprite] = Tint_Silver;
+        conversion = silver_conversion();
+    }
     sprite->Data = ready ? ready->pixels : malloc(sz);
     if (!sprite->Data) return 0;
     if (ready) ready->pixels = NULL; /* ownership moves to keepersprite_add */
     else {
-        sz = compress_raw(sprite, dst_buf, context->x, context->y, dst_w, dst_h, NULL);
+        sz = compress_raw(sprite, dst_buf, context->x, context->y, dst_w, dst_h, conversion);
         if (!sz) {
             free(sprite->Data);
             sprite->Data = NULL;

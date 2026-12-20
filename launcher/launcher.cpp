@@ -19,6 +19,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <iterator>
+#include <sys/wait.h>
 #endif
 #include <algorithm>
 #include <atomic>
@@ -311,6 +312,7 @@ static SDL_Texture *g_header = nullptr;
 static int g_header_w = 0, g_header_h = 0;
 static float S = 1.0f;              /* the interface's scale */
 static bool g_battle = false;
+static bool g_data_ready = true;
 static bool opt_no_update = false, opt_no_battle = false, opt_play = false;
 #ifdef _WIN32
 static bool opt_32bit = false;
@@ -331,6 +333,8 @@ static std::string g_message;       /* a box with one line and OK */
 static HANDLE g_game_process = nullptr;
 #else
 static pid_t g_game_process = 0;
+static bool g_missing_game, g_show_setup;
+static std::filesystem::file_time_type g_previous_log;
 #endif
 /* test hook EKL_TEST="shot=<file.bmp>;after=<seconds>;settings=<tab>;size=<w>x<h>": the window as drawn, saved after that
    long (then the launcher closes), with Settings open on that tab */
@@ -900,7 +904,19 @@ static void play()
     engine_view_note(("Play: started " + narrow(cmd)).c_str());
 #else
     if (g_game_process) return;
+    if (g_missing_game)
+    {
+        g_message = "The Linux game is missing. Use Check for Update to install it, or unpack the complete Linux archive here.";
+        return;
+    }
+    if (!g_data_ready)
+    {
+        g_show_setup = true;
+        return;
+    }
     engine_view_pause();
+    std::error_code ec;
+    g_previous_log = std::filesystem::last_write_time("keeperfx.log", ec);
     g_game_process = linux_launcher::play(game_exe(), game_arguments(), g_message);
     if (!g_game_process)
     {
@@ -921,6 +937,9 @@ static bool t_check = false;    /* test hook "check=1": Check for Update presses
 
 static std::vector<int> installed_version()
 {
+#ifndef _WIN32
+    if (g_missing_game) return {}; // A standalone launcher can install its own release too.
+#endif
     return version_numbers(t_version.empty() ? GAME_VERSION : t_version);
 }
 
@@ -1871,6 +1890,19 @@ static void progress_bar(float fraction)
 
 static void message_boxes(float w, float h)
 {
+#ifndef _WIN32
+    if (g_show_setup)
+    {
+        if (linux_launcher::setup_window(g_window, narrow(g_game_dir), w, h, S, g_show_setup))
+        {
+            g_data_ready = true;
+            heart_sound_start(g_game_dir);
+            g_battle = !opt_no_battle && engine_view_start(game_exe(), g_game_dir);
+            if (g_battle) engine_view_attach(g_renderer);
+        }
+        return;
+    }
+#endif
     UpdateState up;
     std::string why, stage;
     float fraction;
@@ -2020,13 +2052,24 @@ static void message_boxes(float w, float h)
             ImGui::PushStyleColor(ImGuiCol_Text, C_GOLD_HI);
             ImGui::TextWrapped("%s", plain(newest.title).c_str());
             ImGui::PopStyleColor();
-            ImGui::Text("%s %s", T("Current version:"), GAME_TITLE);
-            ImGui::Text("%s %s", T("New version:"), plain(newest.title).c_str());
-            ImGui::Dummy(ImVec2(0, 4 * S));
-            ImGui::TextWrapped("%s", T("A new version is available. Do you want to update now?")); /* (the user, 2026-11-22) */
+            const char *action = T("Update");
+#ifndef _WIN32
+            if (g_missing_game)
+            {
+                action = "Install";
+                ImGui::TextWrapped("The Linux game is missing. Download and install this release in the selected game folder?");
+            }
+            else
+#endif
+            {
+                ImGui::Text("%s %s", T("Current version:"), GAME_TITLE);
+                ImGui::Text("%s %s", T("New version:"), plain(newest.title).c_str());
+                ImGui::Dummy(ImVec2(0, 4 * S));
+                ImGui::TextWrapped("%s", T("A new version is available. Do you want to update now?")); /* (the user, 2026-11-22) */
+            }
             ImGui::Dummy(ImVec2(0, 6 * S));
             const ImVec2 base = ImGui::GetCursorScreenPos();
-            if (button("yes", T("Update"), base, ImVec2(bw, 36 * S), true, 19 * S) || t_update)
+            if (button("yes", action, base, ImVec2(bw, 36 * S), true, 19 * S) || t_update)
             {
                 t_update = false;
                 start_update(newest);
@@ -2370,6 +2413,10 @@ int main(int argc_in, char **argv_in)
     start_mark("main");
     g_cfg.load(g_game_dir + L"/keeperfx.cfg");
     g_lcfg.load(g_game_dir + L"/endlesskeeper-launcher.cfg");
+    g_missing_game = access("endlesskeeper", F_OK) != 0 || access("levels/endless/map00001.slb", F_OK) != 0;
+    g_data_ready = !g_missing_game && linux_launcher::check_data(narrow(g_game_dir));
+    g_show_setup = !g_missing_game && !g_data_ready;
+    if (!g_data_ready) opt_play = false; // first run needs interactive setup
 #endif
     if (g_lcfg.find("LAUNCHER_LANGUAGE") < 0)
     {
@@ -2402,7 +2449,7 @@ int main(int argc_in, char **argv_in)
     }
     engine_view_set_dir(g_game_dir);
     /* the background's game first: its load is most of the wait for the window, and needs nothing of the launcher's */
-    const bool battle_started = !opt_no_battle && engine_view_start(game_exe(), g_game_dir);
+    const bool battle_started = g_data_ready && !opt_no_battle && engine_view_start(game_exe(), g_game_dir);
     if (!SDL_Init(SDL_INIT_VIDEO))
     {
         engine_view_shutdown();
@@ -2594,6 +2641,25 @@ int main(int argc_in, char **argv_in)
             if (linux_launcher::finished(g_game_process, status))
             {
                 g_game_process = 0;
+                // Some engine startup failures return success, including missing palettes.
+                std::error_code ec;
+                bool failed = !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+                if (std::filesystem::last_write_time("keeperfx.log", ec) != g_previous_log && !ec)
+                {
+                    std::ifstream log("keeperfx.log", std::ios::ate);
+                    if (log.tellg() > 4096) log.seekg(-4096, std::ios::end);
+                    else log.seekg(0);
+                    std::string line;
+                    while (std::getline(log, line))
+                        if (line.find("Setting up game failed") != std::string::npos ||
+                            line.find("files which have to be copied from original DK") != std::string::npos)
+                            failed = true;
+                }
+                if (failed)
+                {
+                    g_message = "Endless Keeper closed during startup or exited unexpectedly. Check keeperfx.log in the game folder.";
+                    engine_view_note(("Play: game ended with wait status " + std::to_string(status)).c_str());
+                }
 #endif
                 engine_view_note("Play: the game has closed; the launcher is back");
                 g_cfg.load(g_cfg.path);
@@ -2707,7 +2773,7 @@ int main(int argc_in, char **argv_in)
         }
         SDL_RenderPresent(g_renderer);
         static int frames_shown = 0;
-        if (++frames_shown == 2)
+        if (++frames_shown == 2 && g_data_ready)
         {
             /* the sound device once the window has its first pictures: its start (~tens of ms) never holds the window */
             const Uint64 at = SDL_GetPerformanceCounter();

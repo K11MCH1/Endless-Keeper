@@ -764,15 +764,13 @@ void world_pentagram_fortress_razed(PlayerNumber plyr_idx, MapSlabCoord slb_x, M
     world_pentagram_xp(plyr_idx, WpgXp_Fortress, WPG_XP_FORTRESS, 0, PLAYER_GOOD, slb_x, slb_y);
     if (FX(plyr_idx, WFX_CRUSADES_END) <= 0)
         return;
-    /* Crusade's End: a research book in the keeper's Storage, its grade by the fortress's place (deeper circles hold the
-       bigger fortresses: grade 1 in the first two, 5 from the ninth) */
+    /* Retain the fortress Circle even when delivered directly to Storage. */
     const int circle = max(1, min(9, world_circle_at_engine_slab(slb_x, slb_y)));
-    const int grade = min(5, 1 + (circle - 1) / 2);
     struct Thing *heartng = get_player_soul_container(plyr_idx);
     if (!thing_exists(heartng))
         return;
     const MapSubtlCoord bx = heartng->mappos.x.stl.num + 3, by = heartng->mappos.y.stl.num + 3;
-    world_progress_drop_books(bx, by, grade, -1, 1);
+    world_progress_drop_books(bx, by, circle, -1, 1);
     const ThingModel book = world_progress_book_model();
     const struct StructureList *olist = get_list_for_thing_class(TCls_Object);
     long guard = 0;
@@ -789,8 +787,7 @@ void world_pentagram_fortress_razed(PlayerNumber plyr_idx, MapSlabCoord slb_x, M
             break;
         }
     }
-    SYNCLOG("World: Crusade's End: player %d razed a fortress (circle %d): a grade %d book for its Storage", (int)plyr_idx,
-        circle, grade);
+    SYNCLOG("World: Crusade's End: player %d razed a fortress (circle %d): a book for its Storage", (int)plyr_idx, circle);
 }
 
 TbBool world_pentagram_crusade_spared(PlayerNumber plyr_idx)
@@ -812,7 +809,7 @@ void world_pentagram_raid_over(PlayerNumber plyr_idx, int made, int killed, doub
         thing_exists(heartng) ? subtile_slab(heartng->mappos.y.stl.num) : -1);
 }
 
-void world_pentagram_boss_won(PlayerNumber plyr_idx, int grade)
+void world_pentagram_boss_won(PlayerNumber plyr_idx, int circle)
 {
     if (!wpw_keeper(plyr_idx))
         return;
@@ -824,7 +821,7 @@ void world_pentagram_boss_won(PlayerNumber plyr_idx, int grade)
     if (!thing_exists(heartng))
         return;
     const MapSubtlCoord bx = heartng->mappos.x.stl.num + 3, by = heartng->mappos.y.stl.num - 3;
-    world_progress_drop_books(bx, by, grade, -1, 1);
+    world_progress_drop_books(bx, by, circle, -1, 1);
     const ThingModel book = world_progress_book_model();
     const struct StructureList *olist = get_list_for_thing_class(TCls_Object);
     long guard = 0;
@@ -841,7 +838,7 @@ void world_pentagram_boss_won(PlayerNumber plyr_idx, int grade)
             break;
         }
     }
-    SYNCLOG("World: Boss Slayer: player %d gets one more book (grade %d)", (int)plyr_idx, grade);
+    SYNCLOG("World: Boss Slayer: player %d gets one more book (Circle %d)", (int)plyr_idx, circle);
 }
 
 void world_pentagram_level_gained(PlayerNumber plyr_idx)

@@ -536,7 +536,7 @@ static void move_grid(void *data, size_t elem, long stride, long rows, long dx, 
 static void move_map_arrays(const struct WorldShiftCtx *ctx)
 {
     const long sdx = ctx->dslb_x * STL_PER_SLB, sdy = ctx->dslb_y * STL_PER_SLB;
-    move_grid(game.map, sizeof(struct Map), game.map_subtiles_x + 1, game.map_subtiles_y + 1, sdx, sdy);
+    move_grid(game.map, sizeof(game.map[0]), game.map_subtiles_x + 1, game.map_subtiles_y + 1, sdx, sdy);
     move_grid(game.navigation_map, sizeof(game.navigation_map[0]), game.map_subtiles_x + 1, game.map_subtiles_y + 1, sdx, sdy);
     move_grid(game.slabmap, sizeof(struct SlabMap), game.map_tiles_x, game.map_tiles_y, ctx->dslb_x, ctx->dslb_y);
     move_grid(game.slab_ext_data, sizeof(game.slab_ext_data[0]), game.map_tiles_x, game.map_tiles_y, ctx->dslb_x, ctx->dslb_y);

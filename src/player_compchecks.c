@@ -620,6 +620,8 @@ struct Room *get_hated_room_for_quick_attack(struct Computer2 *comp)
  */
 long computer_check_for_quick_attack(struct Computer2 *comp, struct ComputerCheck * check)
 {
+    if (world_keeper_ai_is_assistant(comp->dungeon->owner))
+        return CTaskRet_Unk4; /* the assistant's one visible objective, including its recall deadline */
     SYNCDBG(8,"Starting");
     struct Dungeon* dungeon = comp->dungeon;
     long attack_percentage = check->primary_parameter;
@@ -1019,6 +1021,8 @@ long computer_check_slap_imps(struct Computer2 *comp, struct ComputerCheck * che
 
 long computer_check_enemy_entrances(struct Computer2 *comp, struct ComputerCheck * check)
 {
+    if (world_keeper_ai_is_assistant(comp->dungeon->owner))
+        return CTaskRet_Unk4; /* the assistant's one visible objective, including its recall deadline */
     SYNCDBG(8,"Starting");
     long result = CTaskRet_Unk4;
     for (PlayerNumber plyr_idx = 0; plyr_idx < PLAYERS_COUNT; plyr_idx++)
@@ -1184,6 +1188,8 @@ long computer_check_for_place_door(struct Computer2 *comp, struct ComputerCheck 
 
 long computer_check_neutral_places(struct Computer2 *comp, struct ComputerCheck * check)
 {
+    if (world_keeper_ai_is_assistant(comp->dungeon->owner))
+        return CTaskRet_Unk4; /* the assistant's one visible objective, including its recall deadline */
     SYNCDBG(8,"Starting");
     struct Dungeon* dungeon = comp->dungeon;
     if (dungeon_invalid(dungeon) || !player_has_heart_or_needs_none(dungeon->owner)) {

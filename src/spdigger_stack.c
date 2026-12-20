@@ -21,6 +21,7 @@
 
 #include "globals.h"
 #include "world_keeper_ai.h"
+#include "world_assist.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -2762,6 +2763,8 @@ long check_out_uncrowded_reinforce_position(struct Thing *thing, SubtlCodedCoord
         MapSubtlCoord stl_y;
         stl_x = basestl_x + 2 * (long)small_around[idx].delta_x;
         stl_y = basestl_y + 2 * (long)small_around[idx].delta_y;
+        if (world_keeper_ai_is_assistant(thing->owner) &&
+            !world_keeper_ai_imp_job_ok(thing->owner,stl_x,stl_y,DigTsk_ReinforceWall)) continue;
         if (slab_is_players_land(thing->owner, subtile_slab(stl_x), subtile_slab(stl_y)) &&
             !world_fill_keep_out(thing->owner, subtile_slab(stl_x), subtile_slab(stl_y))) /* endless worlds: the Fill room */
         {
@@ -2862,6 +2865,9 @@ long check_place_to_dig_and_get_position(struct Thing *thing, SubtlCodedCoords s
     place_y = stl_num_decode_y(stl_num);
     if (!block_has_diggable_side(subtile_slab(place_x), subtile_slab(place_y)))
         return 0;
+    /* A local follow-up job can bypass the Imp stack after a death. */
+    const TbBool assistant=world_keeper_ai_is_assistant(thing->owner);
+    if (assistant && !world_keeper_ai_imp_job_ok(thing->owner,place_x,place_y,DigTsk_DigOrMine)) return 0;
     if (world_gold_capped(thing->owner))
     {
         /* endless worlds: a keeper at the gold cap mines no gold or gems (the user, 2026-12-05) */
@@ -2880,6 +2886,9 @@ long check_place_to_dig_and_get_position(struct Thing *thing, SubtlCodedCoords s
       int idx1 = sorted_sides[i];
       base_x = place_x + 2 * (long)small_around[idx1].delta_x;
       base_y = place_y + 2 * (long)small_around[idx1].delta_y;
+      if (assistant && (!world_keeper_ai_imp_job_ok(thing->owner,base_x,base_y,DigTsk_DigOrMine) ||
+          (place_slb->kind==SlbT_GEMS && !world_assist_gem_side(thing->owner,
+           subtile_slab(place_x),subtile_slab(place_y),subtile_slab(base_x),subtile_slab(base_y))))) continue;
       if (valid_dig_position(thing->owner, base_x, base_y))
       {
           for (k = 0; k < sizeof(dig_pos)/sizeof(dig_pos[0]); k++)
@@ -3097,6 +3106,8 @@ long check_place_to_reinforce(struct Thing *creatng, MapSlabCoord slb_x, MapSlab
         SYNCDBG(8,"The slab %d,%d is not by players land",(int)slb_x, (int)slb_y);
         return 0;
     }
+    if (world_keeper_ai_is_assistant(creatng->owner) && !world_keeper_ai_imp_job_ok(creatng->owner,
+        slab_subtile_center(slb_x),slab_subtile_center(slb_y),DigTsk_ReinforceWall)) return 0;
     SubtlCodedCoords task_pos;
     long task_idx;
     task_pos = get_subtile_number_at_slab_center(slb_x, slb_y);
@@ -3969,6 +3980,8 @@ static TbBool check_out_imp_stack__impl(struct Thing *creatng)
         ERRORLOG("Digger tasks length %d out of range",(int)dungeon->digger_stack_length);
         dungeon->digger_stack_length = DIGGER_TASK_MAX_COUNT;
     }
+    /* A raid can cross a queued job between work-list updates. */
+    const TbBool assistant=world_keeper_ai_is_assistant(creatng->owner);
     while (cctrl->digger.task_stack_pos < dungeon->digger_stack_length)
     {
         dstack = &dungeon->digger_stack[cctrl->digger.task_stack_pos];
@@ -3976,6 +3989,8 @@ static TbBool check_out_imp_stack__impl(struct Thing *creatng)
         cctrl->digger.task_stack_pos++;
         SpDiggerTaskType task_type;
         task_type = dstack->task_type;
+        if (assistant && !world_keeper_ai_imp_job_ok(creatng->owner,stl_num_decode_x(dstack->stl_num),
+            stl_num_decode_y(dstack->stl_num),task_type)) continue;
         switch (task_type)
         {
         case DigTsk_ImproveDungeon:

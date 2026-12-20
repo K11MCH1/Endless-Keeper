@@ -20,7 +20,7 @@ extern "C" {
 struct Thing;
 
 #define WGR_RULES 16
-#define WGR_ITEMS 64
+#define WGR_ITEMS 66 /* includes the former two spare bytes. Keep number[] at byte 88. */
 #define WGR_RISEN 3
 #define WGR_RISEN_DEFAULT 4
 #define WGR_RISEN_MAX 99
@@ -44,7 +44,6 @@ struct WorldGameRules {
     uint8_t risen_free[WGR_RISEN];  /* 1: that kind has no limit (Vampires, Skeletons, Ghosts) */
     int8_t risen_cap[WGR_RISEN];    /* the limit, as steps from WGR_RISEN_DEFAULT */
     uint8_t item[WGR_ITEMS];        /* bits 0-1: availability (WgrA_*), bits 2-3: how it comes (WgrH_*) */
-    uint8_t spare[2];
     int16_t number[WGR_NUMBERS];    /* the creature cap and its portals' (enum WgrNumber), as steps from their defaults
                                        (2026-12-16; a world saved before them reads 0s: the defaults) */
 };
@@ -60,7 +59,7 @@ enum WgrTab { WgrT_General = 0, WgrT_World, WgrT_Creatures };
 enum WgrKind { WgrK_Choice = 0, WgrK_Toggle, WgrK_Slider };
 enum WgrAvail { WgrA_Endless = 0, WgrA_On, WgrA_Off };
 enum WgrHow { WgrH_Endless = 0, WgrH_Unlocked, WgrH_Researched };
-enum WgrItemKind { WgrI_Room = 0, WgrI_Spell, WgrI_Door, WgrI_Trap };
+enum WgrItemKind { WgrI_Room = 0, WgrI_Spell, WgrI_Door, WgrI_Trap, WgrI_Creature, WgrI_Count };
 
 struct WgrRuleInfo {
     uint8_t tab, kind, nch, def;

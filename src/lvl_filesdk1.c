@@ -729,7 +729,7 @@ TbBool load_map_data_file(LevelNumber lv_num)
             *wptr = 32;
             mapblk->mapwho = 0;
             mapblk->filled_subtiles = 0;
-            mapblk->revealed = pmask_none();
+            set_map_visibility(mapblk, pmask_none());
         }
     }
     return true;
@@ -1435,7 +1435,7 @@ static void blocks_as_rock(void)
             mapblk->col_idx = -rock;
             mapblk->mapwho = 0;
             mapblk->filled_subtiles = 0;
-            mapblk->revealed = pmask_none();
+            set_map_visibility(mapblk, pmask_none());
         }
     }
 }

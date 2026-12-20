@@ -498,6 +498,7 @@ TngUpdateRet update_effect_element(struct Thing *elemtng)
     long i;
     SYNCDBG(18,"Starting");
     TRACE_THING(elemtng);
+    world_boss_stone_turn(elemtng);
     struct EffectElementConfigStats* eestats = get_effect_element_model_stats(elemtng->model);
     if (elemtng->shot_effect.parent_class_id == TCls_Creature && elemtng->parent_idx != elemtng->index
         && elemtng->model == get_id(effectelem_desc, "EFFECTELEMENT_EARTH_GRIP"))
@@ -1031,6 +1032,9 @@ struct Thing *create_used_effect_or_element(const struct Coord3d *pos, EffectOrE
         struct Thing* parent = get_parent_thing(efftng);
         efftng->shot_effect.parent_class_id = parent->class_id;
         efftng->shot_effect.parent_model = parent->model;
+        if (thing_is_effect(efftng) && world_mode_active() && (thing_is_creature(parent)
+            || (thing_is_shot(parent) && (parent->flags & TAF_CreatureSpell))))
+            efftng->flags |= TAF_CreatureSpell;
     }
     return efftng;
 }
@@ -1181,7 +1185,7 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
                 event_create_event_or_update_nearby_existing_event(tngdst->mappos.x.val, tngdst->mappos.y.val,EvKind_HeartAttacked, tngdst->owner, 0);
                 output_player_message(tngdst->owner, SMsg_HeartUnderAttack, 400); /* mp: D36 */
                 player_ui_rumble(tngdst->owner); /* the pad (local_ui.c) */
-            } else // Explosions move creatures and other things
+            } else if (!world_boss_is_active(tngdst)) // Explosions move creatures and other things
             {
                 int adjusted_blow_strength = blow_strength;
                 if (game.conf.rules[tngdst->owner].magic.weight_calculate_push > 0)
@@ -1395,6 +1399,8 @@ void word_of_power_affecting_area(struct Thing *efftng, struct Thing *tngsrc, st
     /* endless: a World Boss's Word of Power throws back and harms nobody (the user, 2026-11-29: "The Boss's Word of Power
        was never supposed to damage anyone. Just knock them back.") */
     HitPoints area_damage = world_boss_takes_all(tngsrc) ? 0 : shotst->area_damage;
+    if (efftng->flags & TAF_CreatureSpell)
+        area_damage = world_keeper_spell_damage(efftng->owner, area_damage);
     if (thing_is_deployed_trap(tngsrc)) /* endless: the Word of Power Trap's level (the Workshop's levels, 2026-12-01) */
         area_damage = area_damage * (100 + world_trap_bonus(tngsrc->owner, tngsrc->model, WTB_DamagePercent)) / 100;
     for (long stl_y = stl_ymin; stl_y <= stl_ymax; stl_y++)
@@ -1570,6 +1576,8 @@ TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, 
                     {
                         HitPoints damage;
                         damage = get_radially_decaying_value(max_damage, max_dist / 4, 3 * max_dist / 4, distance) + 1;
+                        if (tngsrc->flags & TAF_CreatureSpell)
+                            damage = world_keeper_spell_damage(tngsrc->owner, damage);
                         damage = world_keepsake_resist(tngdst, WksP_GasRes, damage); /* endless: Keepsakes' gas resistance */
                         SYNCDBG(7, "Causing %d damage to %s at distance %d", (int)damage, thing_model_name(tngdst), (int)distance);
                         world_trap_gas_hit(tngsrc, tngdst, damage); /* endless: a level 5 gas trap's lasting poison */
@@ -1581,6 +1589,8 @@ TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, 
                     {
                         HitPoints damage;
                         damage = get_radially_decaying_value(max_damage, 3 * max_dist / 4, max_dist / 4, distance) + 1;
+                        if (tngsrc->flags & TAF_CreatureSpell)
+                            damage = world_keeper_spell_damage(tngsrc->owner, damage);
                         damage = world_keepsake_resist(tngdst, WksP_GasRes, damage); /* endless: Keepsakes' gas resistance */
                         SYNCDBG(7, "Causing %d damage to %s at distance %d", (int)damage, thing_model_name(tngdst), (int)distance);
                         world_trap_gas_hit(tngsrc, tngdst, damage); /* endless: a level 5 gas trap's lasting poison */

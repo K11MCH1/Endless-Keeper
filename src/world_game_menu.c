@@ -67,6 +67,7 @@
 #include "keeperfx.hpp"
 #include "kjm_input.h"
 #include "local_camera.h"
+#include "net_exchange_common.h"
 #include "net_game.h"
 #include "net_state.h"
 #include "observer.h"
@@ -95,6 +96,7 @@
 #include "world_online.h"
 #include "world_side_panel.h"
 #include "world_touch.h"
+#include "world_assist.h"
 #include "world_stream.h"
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/save/SaveManager.h"
@@ -106,12 +108,15 @@
 /* The options */
 
 enum GmPage { GmP_None = 0, GmP_Menu, GmP_Options, GmP_Game, GmP_Video, GmP_Advanced, GmP_Sound, GmP_Input, GmP_Keys,
-    GmP_SaveGame, GmP_LoadGame, GmP_Count };
+    GmP_SaveGame, GmP_LoadGame, GmP_Assist, GmP_Count };
 enum GmKind { GmK_Head = 0, GmK_Note, GmK_Toggle, GmK_Choice, GmK_Slider, GmK_Number, GmK_Link };
 enum GmStore { GmS_Cfg = CfgF_Main, GmS_Launcher = CfgF_Launcher, GmS_Special };
 enum GmWhen { GmW_Live = 0, GmW_Restart, GmW_World, GmW_Launcher };
 enum GmSpecial { GmX_None = 0, GmX_Shadows, GmX_ViewDistance, GmX_ViewType, GmX_WallHeight, GmX_Gamma, GmX_DisplayRes,
-    GmX_Resolution, GmX_FpsAuto, GmX_FpsMax, GmX_SoundFx, GmX_Voice, GmX_Music, GmX_PossSens, GmX_Invert };
+    GmX_Resolution, GmX_FpsAuto, GmX_FpsMax, GmX_SoundFx, GmX_Voice, GmX_Music, GmX_PossSens, GmX_Invert,
+    GmX_AssistPoints, GmX_AssistChampion, GmX_AssistGuard, GmX_AssistLibrary, GmX_AssistWorkshop,
+    GmX_AssistGems, GmX_AssistBooks, GmX_AssistPuzzles, GmX_AssistBuild, GmX_AssistTask, GmX_AssistWindow, GmX_AssistAdvice,
+    GmX_AssistApply };
 
 struct GmChoice {
     const char *value;  /* as the file writes it */
@@ -273,7 +278,40 @@ static const struct GmChoice gm_possview[] = {
 #define ADV(L_, K_, T_) {.page = GmP_Advanced, .kind = GmK_Choice, .store = GmS_Cfg, .when = GmW_Live, .label = L_, \
     .key = K_, .def = "OFF", .ch = LEVEL, .tip = T_}
 
+static const struct GmChoice gm_permission[] = {
+    {"DEFAULT","Preset","Follow the selected Computer Assist mode."},
+    {"MANUAL","Manual","You make this decision."},
+    {"RECOMMEND","Recommend","Receive advice and make the decision yourself."},
+    {"AUTO","Auto","Let the assistant act on your behalf."},
+};
+static const struct GmChoice gm_build_paths[] = {
+    {"FIRST","First preset","Use the first active preset that considers points."},
+    {"AGGRESSIVE","Aggressive",NULL},{"DEFENSIVE","Defensive",NULL},
+    {"CONSTRUCTION","Construction",NULL},{"MOVE","Move Only",NULL},
+};
+#define GM_PERMISSION(S,L,T) {.page=GmP_Assist,.kind=GmK_Choice,.store=GmS_Special,.special=S,.label=L,.ch=GM_CH(gm_permission),.tip=T}
+
 static const struct GmOpt gm_opts[] = {
+    {.page=GmP_Assist,.kind=GmK_Head,.label="Current plan"},
+    {.page=GmP_Assist,.kind=GmK_Note,.special=GmX_AssistTask,.label="Keeper status"},
+    {.page=GmP_Assist,.kind=GmK_Note,.special=GmX_AssistWindow,.label="Attack window"},
+    {.page=GmP_Assist,.kind=GmK_Note,.special=GmX_AssistAdvice,.label="Advice"},
+    {.page=GmP_Assist,.kind=GmK_Head,.label="Keeper permissions"},
+    {.page=GmP_Assist,.kind=GmK_Note,.label="Choose Apply to save. Back discards edits."},
+    {.page=GmP_Assist,.kind=GmK_Note,.label="Auto can spend points and slot gems permanently."},
+    GM_PERMISSION(GmX_AssistPoints,"Player points","Spend available Pentagram points along the chosen path. Existing points are kept."),
+    {.page=GmP_Assist,.kind=GmK_Choice,.store=GmS_Special,.special=GmX_AssistBuild,.label="Pentagram path",
+        .ch=GM_CH(gm_build_paths),.tip="This path guides future points across preset changes. Existing upgrades stay in place."},
+    GM_PERMISSION(GmX_AssistChampion,"Champion","Auto appoints your first Champion. The real-week restriction applies. Replacements are yours."),
+    GM_PERMISSION(GmX_AssistGuard,"Champion care","Support the Champion in battle and bring them back to recover when wounded."),
+    GM_PERMISSION(GmX_AssistLibrary,"Library upgrades","Choose the next room or spell level. A manual selection stays pinned through that level."),
+    GM_PERMISSION(GmX_AssistWorkshop,"Workshop upgrades","Choose the next trap or door upgrade. Both upgrade switches still apply."),
+    GM_PERMISSION(GmX_AssistGems,"Creature gems","Auto permanently slots suitable gems. Protect favourites with !assist lock before you enable it."),
+    GM_PERMISSION(GmX_AssistBooks,"Spellbooks","Read reachable research books, choose rewards and inspect revealed Library shelves. Open offers remain yours."),
+    GM_PERMISSION(GmX_AssistPuzzles,"Cave puzzles","Use visible clues and solve cave puzzles. Library shelves also need Spellbooks set to Auto."),
+    {.page=GmP_Assist,.kind=GmK_Link,.special=GmX_AssistApply,.label="Apply changes",.link=GmP_Assist,
+        .tip="Save this Keeper's choices or refresh the current plan."},
+    {.page=GmP_Assist,.kind=GmK_Note,.label="Use !assist help in chat to manage locks."},
     /* ---- Game ---- */
     {.page = GmP_Game, .kind = GmK_Head, .label = "Game"},
     {.page = GmP_Game, .kind = GmK_Choice, .store = GmS_Cfg, .when = GmW_Restart, .label = "Language", .key = "LANGUAGE",
@@ -569,6 +607,7 @@ static const char *gm_page_title(int page)
     case GmP_Input: return "Mouse & Keyboard";
     case GmP_Keys: return "Define Keys";
     case GmP_SaveGame: return "Save Game";
+    case GmP_Assist: return "Computer Assist";
     case GmP_LoadGame: return "Load Game";
     default: return "";
     }
@@ -580,7 +619,7 @@ static int gm_page_parent(int page, TbBool front)
     {
     case GmP_Advanced: return GmP_Video;
     case GmP_Keys: return GmP_Input;
-    case GmP_Game: case GmP_Video: case GmP_Sound: case GmP_Input: return GmP_Options;
+    case GmP_Game: case GmP_Video: case GmP_Sound: case GmP_Input: case GmP_Assist: return GmP_Options;
     case GmP_Options: return front ? GmP_None : GmP_Menu;
     case GmP_SaveGame: case GmP_LoadGame: return GmP_Menu;
     default: return GmP_None;
@@ -602,7 +641,7 @@ struct GmR {
 enum GmHitKind { GmH_None = 0, GmH_Button, GmH_Row, GmH_Left, GmH_Right, GmH_Value, GmH_Track, GmH_Box, GmH_Link,
     GmH_Key, GmH_Back, GmH_Bar, GmH_Assist, GmH_Slot };
 enum GmButton { GmB_None = 0, GmB_Resume, GmB_Options, GmB_QuitMenu, GmB_QuitDesktop, GmB_Online, GmB_Game, GmB_Video,
-    GmB_Sound, GmB_Input, GmB_Back, GmB_SaveGame, GmB_LoadGame, GmB_PassToggle, GmB_PassField };
+    GmB_Sound, GmB_Input, GmB_Back, GmB_SaveGame, GmB_LoadGame, GmB_PassToggle, GmB_PassField, GmB_Assist };
 struct GmHit {
     struct GmR r;
     unsigned char kind;
@@ -704,6 +743,9 @@ static TbBool gm_in_game(void)
 {
     return !gm.front && !netstate_dedicated();
 }
+
+static const char *gm_assist_off(void);
+#include "world_assist_menu.inc"
 
 /** A packet for this machine's user at the next turn (one a turn: the local packet holds one action). */
 static void gm_queue(unsigned short action, long p1, long p2)
@@ -1020,6 +1062,8 @@ static int gm_special_get(int sp)
 static int gm_get(int i)
 {
     const struct GmOpt *o = &gm_opts[i];
+    if (o->special>=GmX_AssistPoints && o->special<=GmX_AssistBuild)
+        return gm_plan.selection[o->special-GmX_AssistPoints];
     if (o->store == GmS_Special)
         return gm_special_get(o->special);
     if ((o->kind == GmK_Toggle) || (o->kind == GmK_Choice))
@@ -1161,6 +1205,15 @@ static void gm_set_index(int i, int idx, TbBool final)
     const struct GmOpt *o = &gm_opts[i];
     if (o->store == GmS_Special)
     {
+        if (o->special>=GmX_AssistPoints && o->special<=GmX_AssistBuild)
+        {
+            if (gm_plan.ready && idx>=0 && idx<o->nch)
+            {
+                gm_plan.selection[o->special-GmX_AssistPoints]=idx;
+                gm_plan.dirty=true;
+            }
+            return;
+        }
         gm_special_set(o->special, idx, final);
         SYNCLOG("Options: %s = %d", o->label, idx);
         return;
@@ -1209,6 +1262,8 @@ static void gm_flush(void)
 static const char *gm_off_reason(int i)
 {
     const struct GmOpt *o = &gm_opts[i];
+    if (o->page==GmP_Assist && o->kind==GmK_Choice && !gm_plan.ready)
+        return "Waiting for this Keeper's current permissions.";
     if ((o->special == GmX_DisplayRes) && !gm_in_game())
         return "In a game only: it switches the game's screen modes.";
     if ((o->special == GmX_WallHeight) && gm_in_game() && (get_local_view_type() == PVT_DungeonTop) &&
@@ -1230,6 +1285,13 @@ static const char *gm_value_text(int i, char *buf, size_t len)
 {
     const struct GmOpt *o = &gm_opts[i];
     const int v = gm_get(i);
+    if (o->page==GmP_Assist && !gm_plan.ready) return "...";
+    if (o->special>=GmX_AssistPoints && o->special<GmX_AssistBuild && !v && gm_plan.mode>=0)
+    {
+        const int policy=world_assist_default(gm_plan.mode,o->special-GmX_AssistPoints);
+        snprintf(buf,len,"Preset (%s)",policy==2 ? "Advice" : gm_permission[policy].label);
+        return buf;
+    }
     switch (o->special)
     {
     case GmX_DisplayRes:
@@ -1391,6 +1453,8 @@ static void gm_buttons(void)
         gm.btn[gm.nbtn++] = GmB_Video;
         gm.btn[gm.nbtn++] = GmB_Sound;
         gm.btn[gm.nbtn++] = GmB_Input;
+        if (gm_in_game() && world_mode_active() && !gm_assist_off())
+            gm.btn[gm.nbtn++] = GmB_Assist;
         gm.btn[gm.nbtn++] = GmB_Back;
     }
 }
@@ -1408,6 +1472,7 @@ static const char *gm_button_label(int b)
     case GmB_Game: return "Game";
     case GmB_Video: return "Video";
     case GmB_Sound: return "Sound";
+    case GmB_Assist: return "Computer Assist";
     case GmB_Input: return "Mouse & Keyboard";
     case GmB_Back: return "Back";
     case GmB_SaveGame: return "Save Game";
@@ -1983,14 +2048,14 @@ static void gm_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, fl
     }
     if (o->kind == GmK_Note)
     {
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 15.0f * u, 0.0f, rw - 8.0f * u, o->label), R.x0 + 4.0f * u, R.y0,
-            rw - 8.0f * u, rh, 0, UM_DIM, 0.0f, false, o->label);
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 15.0f * u, 0.0f, rw - 8.0f * u, gm_assist_text(o)), R.x0 + 4.0f * u, R.y0,
+            rw - 8.0f * u, rh, 0, UM_DIM, 0.0f, false, gm_assist_text(o));
         return;
     }
     if (o->kind == GmK_Link)
     {
         const int s = gm_hit_state(GmH_Link, i, o->link, mx, my);
-        um_button(c, st, R.x0 + 4.0f * u, R.y0 + 8.0f * u, R.x1 - 4.0f * u, R.y1 - 8.0f * u, UmB_Normal, s, 19.0f * u, o->label);
+        um_button(c, st, R.x0 + 4.0f * u, R.y0 + 8.0f * u, R.x1 - 4.0f * u, R.y1 - 8.0f * u, UmB_Normal, s, 19.0f * u, gm_assist_text(o));
         return;
     }
     const char *off = gm_off_reason(i);
@@ -2393,7 +2458,7 @@ static void gm_paint(int mx, int my)
             {
                 const int i = row->opt;
                 const struct GmOpt *o = &gm_opts[i];
-                const char *v = ((o->kind == GmK_Head) || (o->kind == GmK_Note) || (o->kind == GmK_Link)) ? "" :
+                const char *v = ((o->kind == GmK_Head) || (o->kind == GmK_Note) || (o->kind == GmK_Link)) ? gm_assist_text(o) :
                     gm_value_text(i, vb, sizeof(vb));
                 int states = 0;
                 for (int t = GmH_Row; t <= GmH_Link; t++)
@@ -2521,6 +2586,7 @@ static const char *gm_button_tip(int b)
     case GmB_Game: return "Language, the game's speed, replays, and the worlds' rules.";
     case GmB_Video: return "The screen, the graphics and the size of the interface. Changes show at once behind the menu.";
     case GmB_Sound: return "Volumes, music and the dungeon's sounds.";
+    case GmB_Assist: return "Review the current plan, attack forecast, progression choices and permissions.";
     case GmB_Input: return "The mouse, the cursor, Possession's controls, and the keys.";
     case GmB_Back: return gm.front ? "Back to the main menu." : "Back to the Game Menu.";
     default: return "";
@@ -2661,6 +2727,13 @@ static int gm_tip_build(struct GmTipLine *L, char (*bufs)[320])
         TL(bufs[nb], UiF_Head, 19.0f, 0.0f, UM_GOLD, false);
         TL(bufs[nb + 1], UiF_Body, 15.5f, 6.0f, UM_TEXT, false);
         nb += 2;
+        if (gm_plan.ready && gm_plan.mode==gm_tipst.id && gm_assist_slot()==gm_tipst.id && !gm_assist_off())
+        {
+            TL(gm_plan.task, UiF_Body, 15.5f, 8.0f, UM_GOLD, false);
+            TL(gm_plan.forecast, UiF_Body, 14.5f, 5.0f, UM_TEXT, false);
+            TL(gm_plan.advice, UiF_Body, 14.5f, 5.0f, UM_DIM, false);
+            return n;
+        }
         TL((gm_assist_slot() == gm_tipst.id) ? "The kind your assistant is now. Its button on the side panel turns it on and off." :
             "Click to make your assistant this kind. Its button on the side panel turns it on and off.", UiF_Body, 14.5f, 8.0f,
             UIC(214, 190, 140, 255), false);
@@ -3611,13 +3684,13 @@ static void gm_classic_row(int r, int mx, int my)
     }
     if (o->kind == GmK_Note)
     {
-        cg_text(R.x0 + 4.0f * u, R.y0, rw - 8.0f * u, rh, 0, CgI_Dim, 15.0f * u, o->label);
+        cg_text(R.x0 + 4.0f * u, R.y0, rw - 8.0f * u, rh, 0, CgI_Dim, 15.0f * u, gm_assist_text(o));
         return;
     }
     if (o->kind == GmK_Link)
     {
         const struct GmR b = {R.x0 + 4.0f * u, R.y0 + 8.0f * u, R.x1 - 4.0f * u, R.y1 - 8.0f * u};
-        cg_button(&b, gm_hit_state(GmH_Link, i, o->link, mx, my), false, 1, o->label);
+        cg_button(&b, gm_hit_state(GmH_Link, i, o->link, mx, my), false, 1, gm_assist_text(o));
         return;
     }
     const char *off = gm_off_reason(i);
@@ -4066,6 +4139,7 @@ static void gm_go(int page)
     gm_flush();
     gm_reset_input();
     gm.page = page;
+    if (page==GmP_Assist || (page==GmP_Menu && get_active_computer_assist_slot()>=0)) gm_assist_exchange(false);
     SYNCLOG("Game Menu: %s", gm_page_title(page));
 }
 
@@ -4140,6 +4214,7 @@ static void gm_button(int b)
     case GmB_Game: gm_go(GmP_Game); break;
     case GmB_Video: gm_go(GmP_Video); break;
     case GmB_Sound: gm_go(GmP_Sound); break;
+    case GmB_Assist: gm_go(GmP_Assist); break;
     case GmB_Input: gm_go(GmP_Input); break;
     case GmB_Back: gm_back(); break;
     case GmB_SaveGame:
@@ -4410,7 +4485,8 @@ static void gm_click(const struct GmHit *h)
         lbInkey = KC_UNASSIGNED;
         break;
     case GmH_Link:
-        gm_go(h->arg);
+        if (gm.page==GmP_Assist && h->arg==GmP_Assist) gm_assist_exchange(true);
+        else gm_go(h->arg);
         break;
     case GmH_Slot:
         if (gm.page == GmP_SaveGame)
@@ -4636,6 +4712,8 @@ void world_game_menu_show(void)
     gm_reset_input();
     gm.page = GmP_Menu;
     gm_pause.check_at = 0;
+    gm_plan.ready=false;
+    if (world_mode_active() && get_active_computer_assist_slot()>=0) gm_assist_exchange(false);
     if (gm.unpause_due)
     {
         gm.unpause_due = false; /* (opened again before the pause's end went: it is still the menu's pause) */
@@ -5085,6 +5163,13 @@ static void gm_test(TbBool ingame)
             gm_button(gm.btn[n]);
         break;
     }
+    case 'u':
+        /* Park the test pointer clear of the rows before a screenshot. */
+        LbMouseSetPositionInitial(3, 3);
+        break;
+    case 'y':
+        if (gm.page==GmP_Assist) gm_assist_exchange(true);
+        break;
     case 's':
         gm_test_set(a);
         break;

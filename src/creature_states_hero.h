@@ -59,6 +59,7 @@ short good_returns_to_start(struct Thing *thing);
 short good_wait_in_exit_door(struct Thing *thing);
 short creature_hero_entering(struct Thing *thing);
 short tunneller_doing_nothing(struct Thing *creatng);
+long creature_tunnel_to(struct Thing *creatng, struct Coord3d *pos, short speed);
 short tunnelling(struct Thing *creatng);
 short good_arrived_at_attack_dungeon_heart(struct Thing* thing);
 short good_arrived_at_combat(struct Thing* thing);

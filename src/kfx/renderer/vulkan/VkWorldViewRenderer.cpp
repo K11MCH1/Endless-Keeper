@@ -904,6 +904,9 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
 
     VkProgram& w = v.world;
     w.SetTexture("u_lightmap", lightmap);
+    VkImageObj* crust = (m_fracture_handle != kInvalidGpuResource) ? vk()->TextureImage(m_fracture_handle) : nullptr;
+    w.SetTexture("u_crust",crust,core.GetSampler(true,false));
+    w.Set4f(w.Uniform("u_break"),m_rt_fracture[0],m_rt_fracture[1],m_rt_fracture[2],m_rt_fracture[3]);
     w.SetTexture("u_fade_table", vk()->TextureImage(m_fade_tex_handle));
     w.SetTexture("u_palette", vk()->TextureImage(m_palette_tex_handle));
     // One allocation per view. Both ring slices and overflow buffers live until

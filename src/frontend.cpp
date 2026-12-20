@@ -3836,6 +3836,9 @@ short frontend_draw(void)
         return 0;
     }
 
+    /* KFX_RULES_SCREEN changes menus. Classic fades end the software frame, so step before locking it. */
+    if (frontend_menu_state == FeSt_MAIN_MENU || frontend_menu_state == FeSt_SP_CREATE)
+        world_rules_screen_test_tick();
     if (!RendererBeginFrame())
         return 2;
 

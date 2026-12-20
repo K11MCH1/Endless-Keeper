@@ -47,6 +47,7 @@
 #include "net_secure.h"
 #include "server_roles.h"
 #include "world_sword.h"
+#include "world_assist.h"
 #include "builtin_server.h"
 #include "post_inc.h"
 
@@ -1128,6 +1129,7 @@ static char pc_prefix = '!';
  *  with what it takes, to them only. Lines stay under the chat box's 160 characters. */
 static void player_help(int user)
 {
+    server_admin_notice(user, "!assist help - Computer Assist settings and advice");
     if (!server_roles_setting("ingame"))
     {
         server_admin_notice(user, "In-game commands are off on this server.");
@@ -1201,6 +1203,7 @@ TbBool server_admin_world_command(int user, const char *text)
     word[wl] = '\0';
     if ((strcasecmp(word, "help") == 0) || (strcmp(word, "?") == 0) || (strcasecmp(word, "commands") == 0))
     {
+        server_admin_notice(user, "!assist help - Computer Assist settings and advice");
         server_admin_notice(user, "Your commands: !delete dungeon (it asks first),");
         server_admin_notice(user, "!sword <name> (a player leads the raids on your dungeon; !sword shows who), !help.");
         if (builtin_server_child() && (user == builtin_server_owner_user()))
@@ -1210,6 +1213,11 @@ TbBool server_admin_world_command(int user, const char *text)
     if (strcasecmp(word, "delete") == 0)
     {
         server_admin_notice(user, "Type !delete dungeon in an up-to-date game: it asks you first, then deletes the dungeon you play.");
+        return true;
+    }
+    if (strcasecmp(word, "assist") == 0)
+    {
+        world_assist_command(user, get_user_state(user)->player_id, text + wl);
         return true;
     }
     if (strcasecmp(word, "sword") == 0)
@@ -1248,6 +1256,12 @@ TbBool server_admin_player_command_as(int user, const char *text, char prefix)
            request as a packet; a line that comes here was typed in a game without that box */
         if ((user > SERVER_ID) && (user < MAX_NET_USERS))
             server_admin_notice(user, "Type !delete dungeon in an up-to-date game: it asks you first, then deletes the dungeon you play.");
+        return true;
+    }
+    if (strcasecmp(word, "assist") == 0 && world_mode_active())
+    {
+        if (user > SERVER_ID && user < MAX_NET_USERS)
+            world_assist_command(user, get_user_state(user)->player_id, s + wl);
         return true;
     }
     if ((strcasecmp(word, "sword") == 0) && world_mode_active())

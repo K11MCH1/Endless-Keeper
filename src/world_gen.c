@@ -4407,9 +4407,14 @@ int wg_generate_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk 
                     }
                 }
             }
+        /* Count before clipping to the chunk. A starting Lair can cross a chunk boundary. */
+        uint8_t fighters = 0;
         for (i = 0; i < L->nthings; i++) {
             const struct LThing *t = &L->things[i];
             struct WgThing *o;
+            const int fighter = !L->pair && t->owner == WgO_Keeper && t->is_creature && strcmp(t->name, "IMP") != 0;
+            if (fighter)
+                fighters++;
             if (fdiv(t->sx, WG_CHUNK) != cx || fdiv(t->sy, WG_CHUNK) != cy)
                 continue;
             if (out->thing_count >= WG_MAX_CHUNK_THINGS) {
@@ -4418,6 +4423,7 @@ int wg_generate_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk 
             }
             o = &out->things[out->thing_count++];
             o->is_creature = t->is_creature;
+            o->starting_fighter = fighter ? fighters : 0;
             strncpy(o->name, t->name, WG_NAME_LEN - 1);
             o->owner = t->owner == RIVAL_OWNER_B ? (uint8_t)WgO_Keeper : t->owner;
             if (t->owner == WgO_Keeper || t->owner == RIVAL_OWNER_B) {

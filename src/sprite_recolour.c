@@ -30,17 +30,18 @@ struct RecolourEntry {
     unsigned char src[256];
     unsigned char mask[256];
     struct SpriteRecolour rc;
+    const unsigned char *rgb;
 };
 /* append-only: an entry is written in full, then the count is raised (the render thread reads up to the count) */
 static struct RecolourEntry entries[SPRITE_RECOLOURS_MAX];
 static SDL_AtomicInt entry_count;
 
-void sprite_recolour_register(const unsigned char *remap, const unsigned char *src, const unsigned char *mask,
-    const struct SpriteRecolour *rc)
+static void register_row(const unsigned char *remap, const unsigned char *src, const unsigned char *mask,
+    const struct SpriteRecolour *rc, const unsigned char *rgb)
 {
     const int n = SDL_GetAtomicInt(&entry_count);
     for (int i = 0; i < n; i++)
-        if ((memcmp(entries[i].remap, remap, 256) == 0) && (memcmp(entries[i].src, src, 256) == 0) &&
+        if ((entries[i].rgb == rgb) && (memcmp(entries[i].remap, remap, 256) == 0) && (memcmp(entries[i].src, src, 256) == 0) &&
             (memcmp(entries[i].mask, mask, 256) == 0) && (memcmp(&entries[i].rc, rc, sizeof(*rc)) == 0))
             return; /* (the same table again) */
     if (n >= SPRITE_RECOLOURS_MAX)
@@ -55,8 +56,21 @@ void sprite_recolour_register(const unsigned char *remap, const unsigned char *s
     memcpy(entries[n].src, src, 256);
     memcpy(entries[n].mask, mask, 256);
     entries[n].rc = *rc;
+    entries[n].rgb = rgb;
     SDL_MemoryBarrierRelease();
     SDL_SetAtomicInt(&entry_count, n + 1);
+}
+
+void sprite_recolour_register(const unsigned char *remap, const unsigned char *src, const unsigned char *mask,
+    const struct SpriteRecolour *rc)
+{
+    register_row(remap, src, mask, rc, NULL);
+}
+
+void sprite_recolour_register_rgb(const unsigned char *remap, const unsigned char *levels, const unsigned char *rgb)
+{
+    static const struct SpriteRecolour neutral = {0};
+    register_row(remap, levels, levels, &neutral, rgb);
 }
 
 static const struct RecolourEntry *find_entry(const unsigned char *remap)
@@ -109,6 +123,11 @@ TbBool sprite_recolour_row_pal6(const unsigned char *remap, const unsigned char 
     {
         if (!e->mask[i])
             continue;
+        if (e->rgb)
+        {
+            memcpy(&out_rgba[4 * i], &e->rgb[3 * i], 3);
+            continue;
+        }
         const int s = e->src[i];
         recolour_rgb(&e->rc, RendererPaletteChannel8(pal6[3 * s]) / 255.0f, RendererPaletteChannel8(pal6[3 * s + 1]) / 255.0f,
             RendererPaletteChannel8(pal6[3 * s + 2]) / 255.0f, &out_rgba[4 * i]);
@@ -127,6 +146,11 @@ TbBool sprite_recolour_row_rgba(const unsigned char *remap, const unsigned char 
     {
         if (!e->mask[i])
             continue;
+        if (e->rgb)
+        {
+            memcpy(&out_rgba[4 * i], &e->rgb[3 * i], 3);
+            continue;
+        }
         const int s = e->src[i];
         recolour_rgb(&e->rc, pal_rgba[4 * s] / 255.0f, pal_rgba[4 * s + 1] / 255.0f, pal_rgba[4 * s + 2] / 255.0f,
             &out_rgba[4 * i]);

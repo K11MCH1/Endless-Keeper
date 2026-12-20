@@ -11,6 +11,7 @@
 #define _stricmp strcasecmp
 #define _strnicmp strncasecmp
 
+struct SDL_Window;
 struct ImFontAtlas;
 struct ImFont;
 namespace linux_launcher {
@@ -20,6 +21,9 @@ bool init(std::wstring &exe, std::wstring &dir);
 pid_t spawn(std::vector<std::string> args, int output = -1);
 bool finished(pid_t pid, int &status);
 pid_t play(const std::wstring &exe, const std::string &options, std::string &error);
+std::string data_path(const std::string &dir, const std::string &relative);
+bool check_data(const std::string &dir);
+bool setup_window(SDL_Window *window, const std::string &dir, float w, float h, float scale, bool &show);
 void fonts(ImFontAtlas *atlas, ImFont *&head, ImFont *&body);
 void launch_worker(std::function<void()> task);
 void stop_workers();

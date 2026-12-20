@@ -43,12 +43,19 @@ extern "C" {
 /** Engine chunks per axis. */
 #define WP_CHUNKS_PER_AXIS (WP_PAGED_TILES / WP_CHUNK_SLABS)
 
+struct VisibilityPlane {
+    int used; // number of nonzero cells
+    uint32_t words[WP_CHUNK_STL_CELLS];
+};
+
 struct WorldPage {
     int32_t cx, cy;                                 /**< engine chunk */
     struct WorldPage *next;                         /**< the list of loaded pages */
     uint32_t wanted_turn;                           /**< the chunk manager's last pass that wanted it (0: not yet) */
     PlayerBitFlags start_view;                      /**< the keepers shown its rock, gold, gems and portals since it loaded */
-    struct Map map[WP_CHUNK_STL_CELLS];             /**< as game.map */
+    struct Map map[WP_CHUNK_STL_CELLS];             /**< common part of each map record */
+    struct VisibilityPlane *visibility[PLAYER_MASK_WORDS - 1];
+    struct WorldPage *map_next;                     /**< reverse lookup for block-only visibility calls */
     NavColour nav[WP_CHUNK_STL_CELLS];              /**< as game.navigation_map */
     unsigned short stat_light[WP_CHUNK_STL_CELLS];  /**< as game.lish.stat_light_map */
     unsigned short lightness[WP_CHUNK_STL_CELLS];   /**< as game.lish.subtile_lightness */
@@ -63,6 +70,31 @@ struct WorldPage {
 
 /** True while the engine map lives in pages (a chunked endless world is being played). */
 extern TbBool world_paged;
+
+/* Upper words are zero on pages where the corresponding players have seen nothing.
+ * Save workers and the network encoder already know the page and need no lookup. */
+struct WorldPage *wp_map_owner(const struct Map *block);
+void wp_clear_map(struct WorldPage *pg);
+void wp_forget_player(struct WorldPage *pg, PlayerNumber player);
+static inline PlayerBitFlags wp_visibility(const struct WorldPage *pg, int i)
+{
+    PlayerBitFlags mask = pmask_from_u32(pg->map[i].revealed);
+    for (int j = 0; j < PLAYER_MASK_WORDS - 1; j++)
+        if (pg->visibility[j])
+            mask.w[j + 1] = pg->visibility[j]->words[i];
+    return mask;
+}
+static inline struct MapRecord wp_map_record(const struct WorldPage *pg, int i)
+{
+    struct MapRecord record;
+    record.block = pg->map[i];
+    for (int j = 0; j < PLAYER_MASK_WORDS - 1; j++)
+        record.revealed_hi[j] = pg->visibility[j] ? pg->visibility[j]->words[i] : 0;
+    return record;
+}
+TbBool wp_set_map_record(struct WorldPage *pg, int i, const struct MapRecord *record);
+void wp_export_map(const struct WorldPage *pg, void *bytes);
+TbBool wp_import_map(struct WorldPage *pg, const void *bytes);
 
 /** Turns paged mode on with an empty map of WP_PAGED_TILES slabs (sets the map size), or off (frees every page). */
 void wp_set_paged(TbBool paged);

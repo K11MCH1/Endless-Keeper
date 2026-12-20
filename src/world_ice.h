@@ -21,6 +21,9 @@ struct CreatureControl;
 /** Floor anybody may walk on that nobody owns: unclaimed path, or ice (which can never be claimed). */
 TbBool slab_kind_is_unowned_floor(SlabKind slbkind);
 
+/** Heavy models share their classification for sliding and boss impacts. */
+TbBool world_creature_is_heavy(const struct Thing *thing);
+
 /** True while the creature stands on ice with its feet on the ground (not flying, not in the air). */
 TbBool creature_on_ice(const struct Thing *thing);
 

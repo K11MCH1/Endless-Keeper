@@ -153,6 +153,7 @@
 #include "world_keeper_panel.h"
 #include "world_level_window.h"
 #include "world_keeper_ai.h"
+#include "world_assist.h"
 #include "world_aih.h"
 #include "world_layout.h"
 #include "world_rivals.h"
@@ -244,7 +245,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_RIVALS 0x31564952u    /* "RIV1": the rival pairs' truces and reinforcements (world_rivals.c) */
 #define WORLD_EXTRA_LAYOUT 0x3159414Cu   /* "LAY1": each seat's layout plan (world_layout.c) */
 #define WORLD_EXTRA_KEEPERXP 0x3150584Bu /* "KXP1": each world keeper's Pentagram XP while it holds no seat (world_keeper_ai.c) */
-#define WORLD_EXTRA_KEEPERGROW 0x3152474Bu /* "KGR1": each world keeper's growth: meeting day, grants, cap (world_keeper_ai.c) */
+#define WORLD_EXTRA_KEEPERGROW 0x3152474Bu /* "KGR1": each world keeper's growth: meeting day and grants (world_keeper_ai.c) */
 #define WORLD_EXTRA_SETPIECES 0x32435053u /* "SPC2": the set pieces decided (world_setpiece.c) */
 #define WORLD_EXTRA_SPSCRIPTS 0x31535053u /* "SPS1": the set pieces' scripts (after SPC2) */
 #define WORLD_EXTRA_SOCIAL 0x31434F53u   /* "SOC1": the Social list: players, keepers met, friends, requests (world_social.c) */
@@ -257,12 +258,8 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 static void world_extras_reset(void);
 #define WORLD_COOPSEATS_MAGIC 0x31535043u /* "CPS1": optional, after COP1 (last): co-op seats (partner token, played at) */
 #define WORLD_MAX_PORTALS 65536
-/* The player's creature limit (imps don't count, as in stock): 10 with the first portal and the world's Game Rules'
-   number more for each portal after it (2), at most the Creature Cap (50, typed up to 999; world_rules_creature_cap_with;
-   the user, 2026-12-17). (Until 2026-12-16 it was +5 a portal, at most 50: 100 keepers of 50 each fit the world's
-   creature budget, CREATURES_COUNT; a portal's creature that can't be made when the world is full just doesn't come.)
-   An enemy keeper starts at WORLD_KEEPER_START_CREATURES. */
-#define WORLD_KEEPER_START_CREATURES 25
+/* Rivals and Undead castles keep their special rules. */
+#define WORLD_SPECIAL_KEEPER_START_CREATURES 25
 /* Chunked world: how far a keeper's threat radius (at most 56 slabs from its heart) reaches beyond its box (24) */
 #define WORLD_KEEPER_REACH 40
 
@@ -2481,6 +2478,8 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
     for (int t = 0; (t < ch.thing_count) && (cd->thing_count < WORLD_MAX_THINGS_PER_CHUNK); t++)
     {
         const struct WgThing *wt = &ch.things[t];
+        if (wt->starting_fighter && wt->starting_fighter > world_rules_creature_start())
+            continue; /* Only newly generated armies. Never trim saved creatures. */
         struct WorldThing *th = &cd->things[cd->thing_count];
         memset(th, 0, sizeof(*th));
         th->oclass = wt->is_creature ? TCls_Creature : TCls_Object;
@@ -3399,14 +3398,15 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
         }
     }
     /* revealed flags and the map memory */
+    const struct WorldPage *page = world_paged ? wp_page_of_subtile(stl_x0, stl_y0) : NULL;
     TbBool any_revealed = false;
     uint16_t *codes = (uint16_t *)calloc(CHUNK_STL_CELLS, sizeof(uint16_t));
     for (int y = 0; y < CHUNK_STL; y++)
     {
         for (int x = 0; x < CHUNK_STL; x++)
         {
-            struct Map *mapblk = get_map_block_at(stl_x0 + x, stl_y0 + y);
-            cd->revealed[y * CHUNK_STL + x] = mapblk->revealed;
+            int i = y * CHUNK_STL + x;
+            cd->revealed[i] = page ? wp_visibility(page, i) : map_visibility(get_map_block_at(stl_x0 + x, stl_y0 + y));
             if (codes != NULL)
             {
                 codes[y * CHUNK_STL + x] = panel_map_code_at(stl_x0 + x, stl_y0 + y);
@@ -4459,7 +4459,8 @@ static void setup_keepers(void)
         {
             dungeon->offmap_money_owned += wk->money;
             dungeon->total_money_owned += wk->money;
-            dungeon->max_creatures_attracted = min(WORLD_KEEPER_START_CREATURES, world_rules_creature_cap());
+            dungeon->max_creatures_attracted = (undead_keeper(p) || world_keeper_rival(p, NULL))
+                ? min(WORLD_SPECIAL_KEEPER_START_CREATURES, world_rules_creature_cap()) : world_rules_creature_start();
         }
         game.conf.rules[p].gameplay.heart_required = 1;
         wk->set_up = 1;
@@ -4622,8 +4623,7 @@ static void keeper_release_slot(int k)
         pmask_del(&get_player(q)->allied_players, p);
     /* the next keeper in this slot doesn't know the ground this one had seen */
     for (struct WorldPage *pg = wp_first(); pg != NULL; pg = pg->next)
-        for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
-            pmask_del(&pg->map[i].revealed, p);
+        wp_forget_player(pg, p);
     for (int i = 0; i < W.portal_count; i++)
         if (W.portals[i].owner == p)
             W.portals[i].owner = -1; /* its frozen portals don't count for the next holder of the slot */
@@ -4650,10 +4650,9 @@ static void update_keepers(void)
             wk->state = WKSt_Destroyed;
             SYNCLOG("World: keeper@%d,%d (player %d) is destroyed", (int)wk->id.start_cx, (int)wk->id.start_cy, (int)wk->slot);
             {
-                /* its grimoires: 3 research books a grade above where it lived, at its heart */
-                const int grade = min(5, world_progress_grade_at(dist_to_nearest_start(wk->heart_x, wk->heart_y)) + 1);
+                const int circle = world_circle_at_world(wk->heart_x, wk->heart_y);
                 world_progress_drop_books(slab_subtile_center(engine_slab_x(wk->heart_x)),
-                    slab_subtile_center(engine_slab_y(wk->heart_y)), grade, wg_biome_at(W.gen, wk->heart_x, wk->heart_y), 3);
+                    slab_subtile_center(engine_slab_y(wk->heart_y)), circle, wg_biome_at(W.gen, wk->heart_x, wk->heart_y), 3);
             }
             continue;
         }
@@ -4843,13 +4842,14 @@ static struct WorldPortal *portal_add(int64_t wx, int64_t wy)
     return p;
 }
 
-/** The player's creature limit: 10, plus the Game Rules' number for each portal they own after the first, loaded or
- *  frozen; at most the Creature Cap (world_rules_creature_cap_with). */
+/** Human and ordinary computer keepers use their own Portals, loaded or frozen.
+ *  Losing one stops recruitment above the new limit. Existing armies stay intact. */
 static void update_creature_limit(void)
 {
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
     {
-        if (!world_player_is_human(p))
+        if (!world_player_is_human(p) &&
+            (!world_player_is_keeper(p) || undead_keeper(p) || world_rivals_is_rival(p)))
             continue;
         struct Dungeon *dungeon = get_players_num_dungeon(p);
         if (dungeon_invalid(dungeon))
@@ -4868,31 +4868,6 @@ static void update_creature_limit(void)
             else
                 SYNCLOG("World: player %d owns %d portals, creature limit %d", (int)p, owned, limit);
             dungeon->max_creatures_attracted = limit;
-        }
-    }
-    /* an enemy keeper (the user, 2026-12-11): at least the human's cap when they met, and a portal's worth more for each
-       portal it owns after the first (world_keeper_ai.c), at most the Creature Cap (2026-12-17: "the Max creatures that
-       Players and Enemy Keepers can have"; it was 60); never lowered here (it grows while it sleeps too); a rival pair's
-       keeper keeps its war size */
-    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
-    {
-        if (world_player_is_human(p) || !world_player_is_keeper(p) || world_rivals_is_rival(p))
-            continue;
-        const int met = world_keeper_ai_cap_base(p);
-        struct Dungeon *dungeon = get_players_num_dungeon(p);
-        if ((met <= 0) || dungeon_invalid(dungeon))
-            continue;
-        int owned = 0;
-        for (int i = 0; i < W.portal_count; i++)
-            if (W.portals[i].owner == p)
-                owned++;
-        const int floor_cap = (int)min((long)met + (long)world_rules_creatures_per_portal() * (long)max(owned - 1, 0),
-            (long)world_rules_creature_cap());
-        if ((int)dungeon->max_creatures_attracted < floor_cap)
-        {
-            SYNCLOG("World: computer keeper %d owns %d portals, creature limit %d (player's when they met: %d)", (int)p,
-                owned, floor_cap, met);
-            dungeon->max_creatures_attracted = floor_cap;
         }
     }
 }
@@ -5094,9 +5069,6 @@ static void update_portals(void)
             world_player_portal_captured(p->owner, world_biome_at_subtile(room->central_stl_x, room->central_stl_y));
         if (p->owner >= 0)
             p->last_owner = p->owner;
-        /* its biome's creatures come to its owner, for good */
-        if (p->owner >= 0)
-            world_progress_portal_owned(p->owner, world_biome_at_subtile(room->central_stl_x, room->central_stl_y));
     }
     for (int i = 0; i < W.portal_count; i++)
     {
@@ -6220,13 +6192,27 @@ static void world_lair_test(void)
 static struct CmCandidate cm_load_q[CM_LOAD_BUDGET], cm_freeze_q[CM_UNLOAD_BUDGET];
 static int cm_load_n, cm_load_i, cm_freeze_n, cm_freeze_i, cm_last_ncand;
 
-/** Room for another chunk: up to WORLD_MAX_THINGS_PER_CHUNK things, and about 100 triangles and 50 points of the
- *  navigation mesh (both fixed pools). */
+/* Loading a save rebuilds whole islands, which can take more points than
+ * refreshing the same ground one chunk at a time. Keep the last eighth of
+ * both pools available for that rebuild, digging and other terrain changes. */
+_Static_assert(TRIANLGLES_COUNT >= 2 * POINTS_COUNT, "navigation pools out of balance");
+#define CM_POINT_LIMIT (POINTS_COUNT - POINTS_COUNT / 8)
+#define CM_TRIANGLE_LIMIT (TRIANLGLES_COUNT - TRIANLGLES_COUNT / 8)
+
 static TbBool cm_room_for_more(void)
 {
     return (game.synced_free_things_count > 2 * WORLD_MAX_THINGS_PER_CHUNK) &&
-        (count_Triangles < TRIANLGLES_COUNT - 4000) && (count_Points < POINTS_COUNT - 2000) &&
+        (count_Triangles < CM_TRIANGLE_LIMIT) && (count_Points < CM_POINT_LIMIT) &&
         (game.thing_lists[TngList_Creatures].count < CREATURES_COUNT - WORLD_CREATURE_MARGIN);
+}
+
+/* An optional Expedition can briefly keep a 3x3 area in addition to
+ * ordinary traffic. Stop dispatching scouts well before the hard limit. */
+TbBool world_stream_can_scout(void)
+{
+    return W.active && cm_room_for_more() && cm_load_i>=cm_load_n &&
+        game.synced_free_things_count>10*WORLD_MAX_THINGS_PER_CHUNK &&
+        count_Triangles<TRIANLGLES_COUNT-6000 && count_Points<POINTS_COUNT-3000;
 }
 
 static void cm_plan_pass(uint32_t now)
@@ -6384,6 +6370,29 @@ static void wrb_plan_next(void)
     replay_record_world_budget((uint32_t)(game.play_gameturn + 1), (uint16_t)ops, (uint16_t)steps);
 }
 
+/* Sight of Evil can outlive the last creature on a distant page.
+ * Freezing its object leaves the dungeon pointing at a reusable Thing
+ * index. Keep only existing pages under a live eye, even if a freeze
+ * was already queued when the Keeper cast it. Never load a page here. */
+static TbBool cm_under_sight(int64_t cx, int64_t cy)
+{
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+    {
+        const struct Dungeon *d = get_dungeon(p);
+        if (dungeon_invalid(d) || !d->sight_casted_thing_idx || world_coop_seat_away(p))
+            continue;
+        const struct Thing *eye = thing_get(d->sight_casted_thing_idx);
+        if (!thing_exists(eye) || eye->class_id != TCls_Object || eye->model != ObjMdl_PowerSight || eye->owner != p)
+            continue;
+        const int64_t x = world_slab_x_of(subtile_slab(eye->mappos.x.stl.num)) - cx * WORLD_CHUNK_SLABS;
+        const int64_t y = world_slab_y_of(subtile_slab(eye->mappos.y.stl.num)) - cy * WORLD_CHUNK_SLABS;
+        const int r = (MAX_SOE_RADIUS + STL_PER_SLB - 1) / STL_PER_SLB;
+        if (x >= -r && x < WORLD_CHUNK_SLABS + r && y >= -r && y < WORLD_CHUNK_SLABS + r)
+            return true;
+    }
+    return false;
+}
+
 static void cm_do_queued(uint32_t now, int *loaded, int *ngone)
 {
     const int64_t t0 = get_time_tick_ns();
@@ -6415,6 +6424,11 @@ static void cm_do_queued(uint32_t now, int *loaded, int *ngone)
             struct WorldPage *pg = wp_page(engine_chunk_of(c.cx), engine_chunk_of(c.cy));
             if ((pg == NULL) || (now - pg->wanted_turn < CM_UNLOAD_TURNS))
                 continue;
+            if (cm_under_sight(c.cx, c.cy))
+            {
+                pg->wanted_turn = now;
+                continue;
+            }
             cm_flush_span();
             cm_batch.enabled = 0;
             update_portals(); /* portal owners are remembered when their chunk freezes */
@@ -6640,9 +6654,7 @@ int world_load_chunks_round(MapSlabCoord slb_x, MapSlabCoord slb_y, int r)
         {
             if (wp_page(engine_chunk_of(cx + dx), engine_chunk_of(cy + dy)) != NULL)
                 continue;
-            if ((game.synced_free_things_count <= 2 * WORLD_MAX_THINGS_PER_CHUNK) ||
-                (count_Triangles >= TRIANLGLES_COUNT - 4000) || (count_Points >= POINTS_COUNT - 2000) ||
-                (game.thing_lists[TngList_Creatures].count >= CREATURES_COUNT - WORLD_CREATURE_MARGIN))
+            if (!cm_room_for_more())
             {
                 WARNLOG("World: no room for more chunks (things or navigation): %d left unloaded round (%d,%d)",
                     (2 * r + 1) * (2 * r + 1) - loaded, (int)cx, (int)cy);
@@ -8489,8 +8501,7 @@ static int free_seat_loaded(PlayerNumber p, int *creatures_out)
             change_slab_owner_from_script(sx, sy, game.neutral_player_num);
             slabs++;
         }
-        for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
-            pmask_del(&pg->map[i].revealed, p);
+        wp_forget_player(pg, p);
     }
     /* what is still its own (gold, books, lights ...) */
     {
@@ -9335,8 +9346,7 @@ static TbBool seat_reset_ex(PlayerNumber p, char *why, size_t why_len, TbBool re
     int creatures = 0, traps = 0;
     seat_creatures_and_traps_go(p, &creatures, &traps);
     for (struct WorldPage *pg = wp_first(); pg != NULL; pg = pg->next)
-        for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
-            pmask_del(&pg->map[i].revealed, p);
+        wp_forget_player(pg, p);
     /* the powers it has, by level: spells researched in a Library are its books there, which go with the old ground
        (audit 2026-11-09) */
     uint16_t magic_had[POWER_TYPES_MAX];
@@ -10477,7 +10487,6 @@ static void world_b3_test(void)
     if (t == 0)
     {
         world_b3_status("before");
-        TbBool volcanic = false;
         for (int n = 0; n < 9; n++)
         {
             struct Room *best = NULL;
@@ -10501,15 +10510,9 @@ static void world_b3_test(void)
                 break;
             }
             const int biome = world_biome_at_subtile(best->central_stl_x, best->central_stl_y);
-            volcanic |= (world_biome_parent(biome) == WgB_Volcanic);
             SYNCLOG("B3 test: takes the portal at subtile (%d,%d), %ld subtiles away, %s", (int)best->central_stl_x,
                 (int)best->central_stl_y, best_d, wg_biome_name(biome));
             take_over_room(best, PLAYER0);
-        }
-        if (!volcanic)
-        {
-            SYNCLOG("B3 test: none of them is volcanic: Hell Hounds unlocked as a volcanic portal would (forced)");
-            world_progress_portal_owned(PLAYER0, WgB_Volcanic);
         }
         /* portals far away that never load (test only), so player 0 owns eight in all: 10 + 5 x 8 = 50 */
         {
@@ -10761,7 +10764,9 @@ static void world_statehash(void)
         for (const struct WorldPage *pg = wp_first(); pg != NULL; pg = pg->next)
         {
             const uint64_t key = ((uint64_t)(uint32_t)pg->cx << 32) | (uint32_t)pg->cy;
-            uint64_t h = XXH3_64bits_withSeed(pg->map, sizeof(pg->map), key);
+            static struct MapRecord records[WP_CHUNK_STL_CELLS];
+            wp_export_map(pg, records);
+            uint64_t h = XXH3_64bits_withSeed(records, sizeof(records), key);
             h = XXH3_64bits_withSeed(pg->slab, sizeof(pg->slab), h);
             h = XXH3_64bits_withSeed(pg->ext, sizeof(pg->ext), h);
             h = XXH3_64bits_withSeed(pg->ext_initial, sizeof(pg->ext_initial), h);
@@ -12464,6 +12469,65 @@ static void mapzoom_fight(const struct Coord3d *where)
     }
 }
 
+/* Offline art test. Use real instances, death and corpse processing. */
+static void world_wolf_test(void)
+{
+    static ThingIndex index;
+    static struct Coord3d home;
+    static long start = -2;
+    if (start == -2)
+    {
+        const char *v = getenv("KFX_WOLF_TEST");
+        start = v ? atol(v) : -1;
+    }
+    const long t = (long)game.play_gameturn - start;
+    if (start < 0 || t < 0 || t > 125 || netstate_is_client() || network_is_active()) /* mp: test */
+        return;
+    const long kind = get_id(creature_desc, "ABYSS_WOLF");
+    if (kind <= 0)
+        return;
+    if (t == 0)
+    {
+        const struct Thing *heart = find_players_dungeon_heart(my_player_number);
+        if (!thing_exists(heart))
+            return;
+        home = heart->mappos;
+        home.x.val -= 4 * COORD_PER_STL;
+        home.y.val -= COORD_PER_STL;
+        home.z.val = get_floor_height_at(&home);
+        struct Thing *wolf = create_creature(&home, (ThingModel)kind, my_player_number);
+        if (!thing_exists(wolf))
+            return;
+        index = wolf->index;
+        set_creature_level(wolf, 3);
+        home = wolf->mappos;
+    }
+    struct Thing *w = thing_get(index);
+    if (!thing_exists(w) || w->model != kind)
+        return;
+    if (t >= 18 && t <= 54 && w->class_id == TCls_Creature)
+    {
+        move_thing_in_map(w, &home);
+        reset_interpolation_of_thing(w);
+        w->move_angle_xy = ANGLE_EAST;
+        if (t == 20 || t == 35)
+            set_creature_instance(w, t == 20 ? CrInst_SWING_WEAPON_FIST : CrInst_SPEED, 0, 0);
+        if (t == 54)
+        {
+            w = kill_creature(w, INVALID_THING, -1, CrDed_NoUnconscious | CrDed_NoRebirth);
+            if (!thing_exists(w))
+                return;
+            index = w->index;
+        }
+    }
+    const char *pose = w->anim_sprite == get_creature_anim(w, CGI_Ambulate) ? "run" :
+        w->anim_sprite == get_creature_anim(w, CGI_Attack) ? "bite" :
+        w->anim_sprite == get_creature_anim(w, CGI_CastSpell) ? "howl" :
+        w->anim_sprite == get_creature_anim(w, CGI_Scream) ? "squirm" :
+        w->anim_sprite == get_creature_anim(w, CGI_DropDead) ? "fall" : "other";
+    SYNCLOG("Wolf test %ld %s frame %d", t, pose, (int)w->current_frame);
+}
+
 /** Test hook KFX_WORLD_FIGHTTEST=T (the machine that plays the world: single player, or a server through
  *  KFX_BUILTIN_SERVER_ENV): at turn T, three subtiles east of every human keeper's heart, three of its Trolls, and two
  *  subtiles south of them two Zombies (the zombie mod's; Archers when the kind is not loaded) and two Archers of the
@@ -13374,7 +13438,8 @@ static struct Thing *test_find_outpost_book(void)
         if (thing_is_invalid(thing))
             break;
         i = thing->next_of_class;
-        if ((thing->model == world_progress_book_model()) && (thing->custom_box.box_kind == WORLD_OUTPOST_BOOK_KIND))
+        if ((thing->model == world_progress_book_model()) && (thing->custom_box.box_kind >= WORLD_HERO_BOOK_FIRST) &&
+            (thing->custom_box.box_kind <= WORLD_OUTPOST_BOOK_KIND))
             book = thing;
     }
     return book;
@@ -13383,7 +13448,7 @@ static struct Thing *test_find_outpost_book(void)
 /** Test hook KFX_WORLD_TESTOUTPOST="T": the heroes outpost nearest the start. T: its chunks load (a slab of player 0's
  *  on its way in keeps them, as territory) and the view goes there; T+100: its entrance door breaks; T+200: a creature
  *  of player 0's stands by the heart's portal; T+300: its heart falls to player 0; T+340: the spellbook is clicked
- *  (no Library yet: it teaches the Library), and a second one is shelved (it opens a research). */
+ *  (no Library yet: it teaches the Library), and a second one teaches Training. */
 static void world_testoutpost_hook(void)
 {
     static long base = -2;
@@ -13454,20 +13519,13 @@ static void world_testoutpost_hook(void)
         if (thing_exists(book))
             world_progress_activate(book, get_player(PLAYER0));
         struct Thing *heart = get_player_soul_container(PLAYER0);
-        struct Room *room = INVALID_ROOM;
-        for (long ri = 1; ri < ROOMS_COUNT; ri++)
-        {
-            struct Room *r = room_get(ri);
-            if (room_exists(r) && (r->owner == PLAYER0))
-                room = r;
-        }
-        if (thing_exists(heart) && !room_is_invalid(room))
+        if (thing_exists(heart))
         {
             world_progress_drop_outpost_book(heart->mappos.x.stl.num + 3, heart->mappos.y.stl.num + 3);
             book = test_find_outpost_book();
-            SYNCLOG("World test: a second heroes' spellbook %s", thing_exists(book) ? "is shelved" : "is not there");
+            SYNCLOG("World test: a second heroes' spellbook %s", thing_exists(book) ? "is clicked" : "is not there");
             if (thing_exists(book))
-                world_progress_book_shelved(book, room);
+                world_progress_activate(book, get_player(PLAYER0));
         }
     }
 }
@@ -14538,6 +14596,7 @@ void world_process_turn(void)
     {
         W.rebind_hearts = false;
         bind_hearts();
+        update_creature_limit(); /* Replace legacy army limits before the next periodic Portal check. */
         /* saves from before chunks that come in were explored as at a level start: the loaded chunks get it now */
         int explored = 0;
         liqsnd_made_lava = liqsnd_made_water = 0;
@@ -14587,6 +14646,7 @@ void world_process_turn(void)
     world_mapedge_hook();
     world_mapzoom_hook();
     world_fighttest_hook();
+    world_wolf_test();
     world_loremap_hook();
     world_progress_turn();
     undead_turn();
@@ -15399,6 +15459,7 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_DEFECTORS, world_defectors_save_size, world_defectors_save, world_defectors_load, world_defectors_reset},
     {WORLD_EXTRA_CRUSADE, world_crusade_save_size, world_crusade_save, world_crusade_load, world_crusade_reset},
     {WORLD_EXTRA_ALARM, world_alarm_save_size, world_alarm_save, world_alarm_load, world_alarm_reset},
+    {0x31534157u, world_assist_size, world_assist_save, world_assist_load, world_assist_reset}, /* WAS1 */
     {WORLD_EXTRA_KEEPERAI, world_keeper_ai_save_size, world_keeper_ai_save, world_keeper_ai_load, world_keeper_ai_reset},
     {WORLD_EXTRA_KEEPERXP, world_keeper_ai_xp_save_size, world_keeper_ai_xp_save, world_keeper_ai_xp_load,
         world_keeper_ai_xp_reset},
@@ -15591,7 +15652,10 @@ static void blob_pages_job(uint32_t start, uint32_t end, uint32_t thread, void *
         struct BlobPage *b = &batch[k];
         TbBool ok = true;
         for (int i = 0; ok && (i < WP_CHUNK_STL_CELLS); i++)
-            ok = (save_encode_record(&b->records, &save_desc_Map, &b->pg->map[i], SVM_Save, &b->err) == SVR_Ok);
+        {
+            struct MapRecord record = wp_map_record(b->pg, i);
+            ok = (save_encode_record(&b->records, &save_desc_Map, &record, SVM_Save, &b->err) == SVR_Ok);
+        }
         for (int i = 0; ok && (i < WP_CHUNK_SLAB_CELLS); i++)
             ok = (save_encode_record(&b->records, &save_desc_SlabMap, &b->pg->slab[i], SVM_Save, &b->err) == SVR_Ok);
         b->ok = ok;
@@ -15994,10 +16058,10 @@ enum WorldBlobCheck world_blob_check(const unsigned char *data, uint32_t len, ch
     {
         rec_get_u32(&r);
         const uint32_t map_size = rec_get_u32(&r), slab_size = rec_get_u32(&r);
-        if ((map_size != sizeof(struct Map)) || (slab_size != sizeof(struct SlabMap)))
+        if ((map_size != sizeof(struct MapRecord)) || (slab_size != sizeof(struct SlabMap)))
             res = wbc_fail(WBC_Incompatible, why, why_len, "the world was saved by an older build: its chunk pages "
                 "hold map cells of %lu and %lu bytes, this build's are %lu and %lu", (unsigned long)map_size,
-                (unsigned long)slab_size, (unsigned long)sizeof(struct Map), (unsigned long)sizeof(struct SlabMap));
+                (unsigned long)slab_size, (unsigned long)sizeof(struct MapRecord), (unsigned long)sizeof(struct SlabMap));
     }
     if ((res == WBC_Ok) && r.bad)
         res = wbc_fail(WBC_Damaged, why, why_len, "the saved world is cut short");
@@ -16114,7 +16178,9 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
                 for (int i = 0; ok && (i < WP_CHUNK_STL_CELLS); i++)
                 {
                     uint32_t used = 0;
-                    ok = (save_decode_record(&dec, &save_desc_Map, pdata + pos, plen - pos, &used, &pg->map[i], &err) == SVR_Ok);
+                    struct MapRecord record = {0};
+                    ok = (save_decode_record(&dec, &save_desc_Map, pdata + pos, plen - pos, &used, &record, &err) == SVR_Ok)
+                        && wp_set_map_record(pg, i, &record);
                     pos += used;
                 }
                 for (int i = 0; ok && (i < WP_CHUNK_SLAB_CELLS); i++)
@@ -16139,7 +16205,7 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
     {
         rec_get_u32(&r);
         uint32_t map_size = rec_get_u32(&r), slab_size = rec_get_u32(&r), npages = rec_get_u32(&r);
-        if ((map_size != sizeof(struct Map)) || (slab_size != sizeof(struct SlabMap)) || (npages > 1000000))
+        if ((map_size != sizeof(struct MapRecord)) || (slab_size != sizeof(struct SlabMap)) || (npages > 1000000))
         {
             ERRORLOG("World: the saved chunk pages are from another build");
             ok = false;
@@ -16158,7 +16224,13 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
                     ok = false;
                     break;
                 }
-                rec_get(&r, pg->map, sizeof(pg->map));
+                size_t bytes = sizeof(struct MapRecord) * WP_CHUNK_STL_CELLS;
+                if (r.len - r.pos < bytes || !wp_import_map(pg, r.buf + r.pos))
+                {
+                    ok = false;
+                    break;
+                }
+                r.pos += bytes;
                 rec_get(&r, pg->slab, sizeof(pg->slab));
                 rec_get(&r, pg->ext, sizeof(pg->ext));
                 rec_get(&r, pg->ext_initial, sizeof(pg->ext_initial));

@@ -2,19 +2,10 @@
 /** @file world_consecrate.c
  *     Endless Keeper: Consecrated Ground, the Monk's silence circle (2026-12-12).
  * @par Purpose:
- *     The user, 2026-12-12: "Monks receive a new spell: Cast a 5 slab radius circle from its position. Within this
- *     circle, its enemies are 'silenced'. 'Silenced' creatures have this icon floating above their head ... and are not
- *     allowed to cast any Spells. The Player is also disallowed to use any Spells, drop creatures, pick-up creatures and
- *     slap creatures. This circle last for 10 seconds. Cooldown 30 seconds. This circle has a visual effect: it uses
- *     the same animated flames the edges of Rooms uses. The flames just like in the rooms, travel clockwise around the
- *     circle's edge. Visible only on the floor. The circle goes through the walls but stops there visually. The color
- *     is also the color of the team. Only 1 Monk at a time can cast this spell. If there are multiple monks, they need
- *     to be 5 slabs away to be able to cast it, to prevent stacking. But as the already cast circle expires, the other
- *     monks can cast one. There has to be a queue."
- *
- *     - A Monk (any keeper's, the heroes' too) casts it in a fight, once the enemy it fights is within 4 slabs (inside
- *       the circle it would make), off its 30 second cooldown, and only where no circle of its side (or an ally's)
- *       already covers it: a Monk must stand outside a live circle (5 slabs from its centre) to cast another. Monks
+ *     The circle is four slabs across. All World Bosses are immune,
+ *     including alternate forms. Their escorts can still be silenced.
+ *     A Monk casts when a susceptible opponent is inside the radius
+ *     and its 30 second cooldown is over. Monks
  *       held back by a live circle wait in a queue (by side, first come first served): once the circle ends, the
  *       first of them still fighting casts before any other.
  *     - Silenced: a creature inside an enemy's circle can't cast a spell (any instance that casts or shoots, but its
@@ -29,6 +20,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_consecrate.h"
+#include "world_boss.h"
 #include <math.h>
 #include <string.h>
 #include "bflib_planar.h"
@@ -59,8 +51,7 @@
 #include "kfx/renderer/RendererManager.h"
 #include "post_inc.h"
 
-#define WCG_RADIUS        (5 * STL_PER_SLB * COORD_PER_STL)   /* 5 slabs */
-#define WCG_CAST_REACH    (4 * STL_PER_SLB * COORD_PER_STL)   /* the enemy within 4: inside the circle it makes */
+#define WCG_RADIUS        (2 * STL_PER_SLB * COORD_PER_STL)  /* two slabs from the Monk */
 #define WCG_TURNS         (10 * 20)
 #define WCG_COOLDOWN      (30 * 20)
 #define WCG_CIRCLES       16
@@ -175,7 +166,9 @@ static TbBool wcg_enemy_covers(PlayerNumber plyr, long x, long y)
 
 TbBool world_consecrate_silenced(const struct Thing *thing)
 {
-    if (!thing_is_creature(thing))
+    /* Resolve the occupant separately from the ground. A portal hero
+     * standing on the very same subtile as the boss is still silenced. */
+    if (!thing_is_creature(thing) || world_boss_is_active(thing))
         return false;
     return wcg_enemy_covers(thing->owner, thing->mappos.x.val, thing->mappos.y.val);
 }
@@ -201,7 +194,7 @@ TbBool world_consecrate_blocks_keeper(PlayerNumber plyr_idx, MapSubtlCoord stl_x
 
 TbBool world_consecrate_blocks_thing(PlayerNumber plyr_idx, const struct Thing *thing)
 {
-    if (!thing_is_creature(thing))
+    if (!thing_is_creature(thing) || world_boss_is_active(thing))
         return false;
     return wcg_enemy_covers(plyr_idx, thing->mappos.x.val, thing->mappos.y.val);
 }
@@ -340,7 +333,7 @@ static void wcg_cast(struct Thing *monk, long dist)
     if (wcg_said < 200)
     {
         wcg_said++;
-        SYNCLOG("Consecrated Ground: Monk %d of player %d silences a 5 slab circle for %d turns (its enemy %ld subtiles away)",
+        SYNCLOG("Consecrated Ground: Monk %d of player %d silences a four-slab-wide circle for %d turns (its enemy %ld subtiles away)",
             (int)monk->index, (int)monk->owner, WCG_TURNS, dist / COORD_PER_STL);
     }
 }
@@ -349,10 +342,12 @@ void world_consecrate_combat_turn(struct Thing *fighter, struct Thing *enemy)
 {
     if (!wcg_runs_world() || !thing_is_creature(fighter) || !thing_is_creature(enemy))
         return;
-    if (!world_consecrate_kind(fighter) || !players_are_enemies(fighter->owner, enemy->owner))
+    /* Don't spend the Monk's cooldown on an immune target. */
+    if (!world_consecrate_kind(fighter) || world_boss_is_active(enemy) ||
+        !players_are_enemies(fighter->owner, enemy->owner))
         return;
     const long dist = get_2d_distance(&fighter->mappos, &enemy->mappos);
-    if (dist > WCG_CAST_REACH)
+    if (dist > WCG_RADIUS)
         return;
     if (wcg_may_cast(fighter))
         wcg_cast(fighter, dist);

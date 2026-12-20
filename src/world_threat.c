@@ -54,7 +54,7 @@ static int cmp_int(const void *a, const void *b)
     return *(const int *)a - *(const int *)b;
 }
 
-void world_threat_army(PlayerNumber plyr_idx, struct WorldArmy *army)
+static void measure_army(PlayerNumber plyr_idx, struct WorldArmy *army, int fixed_level)
 {
     memset(army, 0, sizeof(*army));
     army->median = army->upper = army->best = 1;
@@ -77,7 +77,7 @@ void world_threat_army(PlayerNumber plyr_idx, struct WorldArmy *army)
         if (flag_is_set(cctrl->creature_state_flags, TF2_Spectator))
             continue; /* a floating spirit (a possession view, a heart zoom's) is no fighter: one left over on a dedicated
                          server made a dungeon of Imps alone look like an army, 2026-12-09 */
-        const int lv = (int)cctrl->exp_level + 1;
+        const int lv = fixed_level ? fixed_level : (int)cctrl->exp_level + 1;
         power[n] = world_threat_power(thing->model, lv);
         level[n] = lv;
         n++;
@@ -92,6 +92,32 @@ void world_threat_army(PlayerNumber plyr_idx, struct WorldArmy *army)
     army->median = level[n / 2];
     army->upper = level[(3 * n) / 4];
     army->best = level[n - 1];
+}
+
+void world_threat_army(PlayerNumber plyr_idx, struct WorldArmy *army)
+{
+    measure_army(plyr_idx, army, 0);
+}
+
+/* Compare with this same roster at a uniform level. Re-sort at each trial
+ * because the strongest ten can change as levels change. */
+int world_threat_equivalent_level(PlayerNumber p, int floor_level, int cap)
+{
+    struct WorldArmy actual, trial;
+    world_threat_army(p, &actual);
+    if (actual.count == 0)
+        return floor_level;
+    int lo = floor_level, hi = min(cap, max(floor_level, actual.best));
+    while (lo < hi)
+    {
+        int mid = (lo + hi + 1) / 2;
+        measure_army(p, &trial, mid);
+        if (trial.power <= actual.power)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    return lo;
 }
 
 int world_threat_upper_level(PlayerNumber plyr_idx)

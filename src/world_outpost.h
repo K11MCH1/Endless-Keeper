@@ -93,6 +93,7 @@ TbBool world_stronghold_tooltip(MapSlabCoord x, MapSlabCoord y, char *text, size
 /** Test hooks: every size of both kinds as text in the log, with a check that all of it can be walked to; the
  *  outpost (family 0) or fortress (1) nearest a world slab, decided now (its box, size, a portal to break into). */
 void world_strongholds_test_dump(void);
+TbBool world_stronghold_test_cleared(int64_t cx, int64_t cy);
 TbBool world_stronghold_test_target(int family, int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, int *n, int64_t *gx,
     int64_t *gy, int64_t *ex, int64_t *ey, int *tier);
 /** The hero AI with nothing to do: an outpost's or fortress's hero walks off somewhere (true when it set off). */

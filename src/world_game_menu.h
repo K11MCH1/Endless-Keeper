@@ -18,6 +18,7 @@ extern "C" {
 TbBool world_game_menu_modern(void);
 
 /* In a game: Escape, the side panel's Options button (anything that turned on the old pause menu, GMnu_OPTIONS) */
+TbBool world_game_menu_assist_notice(const char *text);
 TbBool world_game_menu_open(void);
 /** Touch (Android, 2026-12-10): a swipe at the point (screen pixels) scrolls the page's list (not on a slider or the
  *  scroll bar, which the finger drags). */

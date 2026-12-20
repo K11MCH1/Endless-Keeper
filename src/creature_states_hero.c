@@ -52,6 +52,7 @@
 #include "world_daynight.h"
 #include "world_outpost.h"
 #include "world_siegecamp.h"
+#include "world_stream.h"
 #include "world_undead.h"
 #include "world_stream.h"
 #include "post_inc.h"
@@ -1040,6 +1041,11 @@ short good_doing_nothing(struct Thing *creatng)
         if (good_creature_setup_task_in_dungeon(creatng, target_plyr_idx)) {
             return 1;
         }
+        /* An isolated hunter may have lost its target above. If defence
+         * failed and switched to AttackEnemies, reacquire a real opponent
+         * before trying to walk to that dungeon's creatures. */
+        if (world_mode_active())
+            target_plyr_idx = cctrl->party.target_plyr_idx;
     }
     else
     {
@@ -1520,6 +1526,42 @@ short tunneller_doing_nothing(struct Thing *creatng)
     return 1;
 }
 
+/* The foot of a diagonal wall may only be open on its far side.
+ * Work on the nearer dirt face first, from the current slab. Keep
+ * the destination and the usual turn, tunnel and damage checks. */
+static TbBool tunnel_corner_face(struct Thing *creatng,struct Navigation *nav,const struct Coord3d *goal)
+{
+    if (nav->navstate!=NavS_WallhugDirectionCheck) return false;
+    const struct Coord3d *here=&creatng->mappos;
+    const MapSlabCoord x=subtile_slab(here->x.stl.num),y=subtile_slab(here->y.stl.num);
+    const int dx=subtile_slab(stl_num_decode_x(nav->first_colliding_block))-x;
+    const int dy=subtile_slab(stl_num_decode_y(nav->first_colliding_block))-y;
+    if (abs(dx)!=1 || abs(dy)!=1) return false;
+    const TbBool north_south=abs(goal->y.val-here->y.val)>abs(goal->x.val-here->x.val);
+    const int gap=thing_nav_sizexy(creatng)/2+COORD_PER_SLB/2+1;
+    for (int k=0;k<2;++k)
+    {
+        const TbBool vertical=k==0 ? north_south : !north_south;
+        const int ix=vertical ? 0 : dx,iy=vertical ? dy : 0;
+        if (!world_slab_loaded(x+ix,y+iy)) continue;
+        const struct SlabMap *s=get_slabmap_block(x+ix,y+iy);
+        if (s->kind!=SlbT_EARTH && s->kind!=SlbT_TORCHDIRT) continue;
+        const MapSubtlCoord sx=slab_subtile_center(x+ix),sy=slab_subtile_center(y+iy);
+        struct Coord3d next=*here;
+        next.x.val=subtile_coord_center(sx)-ix*gap;
+        next.y.val=subtile_coord_center(sy)-iy*gap;
+        if (subtile_slab(next.x.stl.num)!=x || subtile_slab(next.y.stl.num)!=y ||
+            get_2d_distance(here,&next)>COORD_PER_SLB) continue;
+        next.z.val=get_thing_height_at(creatng,&next);
+        if (thing_in_wall_at(creatng,&next) || !thing_can_traverse_abyss_at(creatng,next.x.stl.num,next.y.stl.num)) continue;
+        nav->first_colliding_block=get_subtile_number(sx,sy);
+        nav->pos_next=next;
+        nav->angle=get_angle_xy_to(here,&next);
+        return true;
+    }
+    return false;
+}
+
 /* The wall hugger can place the next waypoint a fixed distance ahead
  * every turn. Count only consecutive stationary turns, never a walk or dig. */
 struct TunnelSample {
@@ -1560,7 +1602,25 @@ long creature_tunnel_to(struct Thing *creatng, struct Coord3d *pos, short speed)
         pos->z.val = get_thing_height_at(creatng, pos);
         initialise_wallhugging_path_from_to(&cctrl->navi, &creatng->mappos, pos);
     }
-    long tnlret = get_next_position_and_angle_required_to_tunnel_creature_to(creatng, pos, pmask_from_u32((uint16_t)cctrl->party.tunnel_dig_direction));
+    const PlayerBitFlags dig_flags = pmask_from_u32((uint16_t)cctrl->party.tunnel_dig_direction);
+    long tnlret = get_next_position_and_angle_required_to_tunnel_creature_to(creatng, pos, dig_flags);
+    MapCoordDelta dist = get_2d_distance(&creatng->mappos, &cctrl->navi.pos_next);
+    /* A raider can be displaced at a corner while the destination stays
+     * unchanged. Replan the invalid step once from the current position
+     * before digging or abandoning the route. Keep the normal fallback
+     * if even a fresh step is out of reach. */
+    if (dist > COORD_PER_SLB && world_mode_active())
+    {
+        const MapCoordDelta stale = dist;
+        initialise_wallhugging_path_from_to(&cctrl->navi, &creatng->mappos, pos);
+        tnlret = get_next_position_and_angle_required_to_tunnel_creature_to(creatng, pos, dig_flags);
+        dist = get_2d_distance(&creatng->mappos, &cctrl->navi.pos_next);
+        if (dist > COORD_PER_SLB && tunnel_corner_face(creatng, &cctrl->navi, pos))
+            dist = get_2d_distance(&creatng->mappos, &cctrl->navi.pos_next);
+        if (dist <= COORD_PER_SLB)
+            SYNCLOG("World: Tunneller %d replanned a stale step from %d to %d units",
+                (int)creatng->index, (int)stale, (int)dist);
+    }
     if (tnlret == 2)
     {
         i = cctrl->navi.first_colliding_block;
@@ -1581,14 +1641,13 @@ long creature_tunnel_to(struct Thing *creatng, struct Coord3d *pos, short speed)
         }
         }
     }
-    MapCoordDelta dist = get_2d_distance(&creatng->mappos, &cctrl->navi.pos_next);
     if (dist <= 16)
     {
         creature_turn_to_face_angle(creatng, cctrl->navi.angle);
         creature_set_speed(creatng, 0);
         return 0;
     }
-    if (dist > 768)
+    if (dist > COORD_PER_SLB)
     {
         if (creature_choose_random_destination_on_valid_adjacent_slab(creatng))
         {

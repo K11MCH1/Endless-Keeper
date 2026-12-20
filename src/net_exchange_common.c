@@ -46,6 +46,7 @@
 #include "server_roles.h"
 #include "net_anticheat.h"
 #include "world_misdeeds.h"
+#include "world_game_menu.h"
 #include "world_sword.h"
 #include "world_progress.h"
 #include "world_pentagram.h"
@@ -217,6 +218,8 @@ static TbError handle_chat_message(NetUserId source, char *read_pos, size_t mess
             /* Option B: the built-in server saved the game, or could not (the Save this game asked for, D55) */
         } else if (builtin_server_online_notice(message)) {
             /* Option B: the built-in server went Online or offline, or moved its port (the pause menu's Online) */
+        } else if (world_game_menu_assist_notice(message)) {
+            /* The requesting Keeper only. A status reply is never chat. */
         } else if (world_sword_net_notice(message)) {
             /* endless worlds: the server puts this player into a raid's hero (world_sword.c); not chat */
         } else if (chat_box_active()) {

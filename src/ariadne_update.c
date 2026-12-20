@@ -1675,6 +1675,11 @@ static NavColour get_navigation_colour_for_door(long stl_x, long stl_y)
         return colour;
     }
 
+    /* Ordinary enemy doors are breachable waypoints. The citadel's
+     * shield occupies the entire slab until the objective opens it. */
+    if ((doortng->flags & TAF_Sealed) && world_apart_thing(doortng))
+        return NAV_COL_BLOCKED;
+
     for (PlayerNumber plyr_idx = 0; plyr_idx < PLAYERS_COUNT; plyr_idx++)
     {
         if ((players_are_mutual_allies(plyr_idx,doortng->owner) && doortng->door.is_locked) ||
@@ -1859,6 +1864,9 @@ void rebuild_navigation(void)
         for (int i = 0; i < n; i++)
             nav_triangulate_paged((long)boxes[i].x1 * STL_PER_SLB, (long)boxes[i].y1 * STL_PER_SLB,
                 (long)boxes[i].x2 * STL_PER_SLB + STL_PER_SLB, (long)boxes[i].y2 * STL_PER_SLB + STL_PER_SLB);
+        if (world_prof_now() != 0)
+            SYNCLOG("Navigation rebuilt for %d chunks: %ld/%d points, %ld/%d triangles",
+                wp_count(), (long)count_Points, POINTS_COUNT, (long)count_Triangles, TRIANLGLES_COUNT);
         nav_map_initialised = 1;
         set_nav_rule_default();
         game.map_changed_for_navigation = 1;

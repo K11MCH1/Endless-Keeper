@@ -667,6 +667,11 @@ void set_creature_combat_door_state(struct Thing *creatng, struct Thing *obthing
 
 TbBool set_creature_door_combat(struct Thing *creatng, struct Thing *obthing)
 {
+    if (undead_sealed(obthing))
+    {
+        creature_control_get_from_thing(creatng)->collided_door_subtile=0;
+        return false;
+    }
     SYNCDBG(8,"Starting");
     if (!external_set_thing_state(creatng, CrSt_CreatureDoorCombat)) {
         SYNCDBG(8,"Cannot enter door combat");
@@ -2055,6 +2060,8 @@ void process_thing_spell_damage_or_heal_effects(struct Thing *thing, SpellKind s
     // Apply damage.
     if (damage >= 0)
     {
+        if (!spconf->linked_power)
+            damage = world_keeper_spell_damage(caster_owner, damage);
         apply_spell_damage_and_display_health(thing, damage, caster_owner);
     }
     else // Or heal if damage is negative.
@@ -2093,7 +2100,8 @@ void process_thing_spell_effects(struct Thing *thing)
         {
             // Count from impact. At 20 turns/s a four-second hold deals two full ticks.
             int elapsed = spconf->duration - --cspell->duration;
-            if ((elapsed % 30 == 0) && apply_unarmoured_damage_to_creature(thing, 50, cspell->caster_owner) > 0)
+            if ((elapsed % 30 == 0) && apply_unarmoured_damage_to_creature(thing,
+                world_keeper_spell_damage(cspell->caster_owner, 50), cspell->caster_owner) > 0)
                 thing->creature.health_bar_turns = 8;
             if (cspell->duration <= 0)
                 terminate_thing_spell_effect(thing, cspell->spkind);
@@ -3049,7 +3057,8 @@ TbBool get_creature_move_position(struct Thing *thing, struct Coord3d *nxpos, Tb
         thing->veloc_base.x.val = thing->veloc_base.y.val = 0;
         velo_x = velo_y = 0;
     }
-    if (creature_gait_holds_still(thing)) {
+    else if (!(collide_with_doors && world_boss_push_step(thing,&velo_x,&velo_y)) &&
+        creature_gait_holds_still(thing)) {
         velo_y = 0;
         velo_x = 0;
     }
@@ -3060,6 +3069,8 @@ TbBool get_creature_move_position(struct Thing *thing, struct Coord3d *nxpos, Tb
     nxpos->y.val = clamp(velo_y, -MAX_VELOCITY, MAX_VELOCITY) + thing->mappos.y.val;
     nxpos->z.val = clamp(velo_z, -MAX_VELOCITY, MAX_VELOCITY) + thing->mappos.z.val;
     forest_clip_move(thing,nxpos);
+    if (world_boss_seal_at(nxpos))
+        return false;
     if (!thing_in_wall_at(thing, nxpos) || creature_can_pass_through_wall_at(thing, nxpos)) {
         return true;
     }
@@ -3073,7 +3084,7 @@ TbBool get_creature_move_position(struct Thing *thing, struct Coord3d *nxpos, Tb
     }
     slide_thing_against_wall_at(thing, nxpos, blocked_flags);
     forest_clip_move(thing,nxpos);
-    return true;
+    return !world_boss_seal_at(nxpos);
 }
 
 void update_creature_move_distance(const struct Thing *thing, struct CreatureControl *cctrl, const struct Coord3d *prevpos)
@@ -3638,6 +3649,8 @@ struct Thing *kill_creature(struct Thing *creatng, struct Thing *killertng, Play
 {
     SYNCDBG(18, "Starting");
     TRACE_THING(creatng);
+    if (!flag_is_set(flags,CrDed_NotReallyDying) && world_boss_escape(creatng))
+        return INVALID_THING;
     /* endless: a raiding party whose leader falls goes home (before the clean-up below takes it out of its group) */
     if (!flag_is_set(flags, CrDed_NotReallyDying) && thing_exists(creatng))
     {
@@ -3845,7 +3858,7 @@ void process_creature_standing_on_corpses_at(struct Thing *creatng, struct Coord
 long calculate_melee_damage(struct Thing *creatng, short damage_percent)
 {
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
-    const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
+    const struct CreatureModelConfig* crconf = world_boss_combat_stats(creatng);
     long strength = calculate_correct_creature_strength(creatng);
     /* endless: a Champion's aura near lifts its luck (+2% each, 2026-12-12); a Keepsake's Luck */
     long damage = compute_creature_attack_melee_damage(strength,
@@ -3867,7 +3880,7 @@ long calculate_melee_damage(struct Thing *creatng, short damage_percent)
 long project_melee_damage(const struct Thing *creatng)
 {
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
-    const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
+    const struct CreatureModelConfig* crconf = world_boss_combat_stats(creatng);
     long strength = calculate_correct_creature_strength(creatng);
     return project_creature_attack_melee_damage(strength, 0,
         world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, crconf->luck), 255), cctrl->exp_level, creatng);
@@ -3882,7 +3895,7 @@ long calculate_shot_damage(struct Thing *creatng, ThingModel shot_model)
 {
     const struct ShotConfigStats* shotst = get_shot_model_stats(shot_model);
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
-    const struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
+    const struct CreatureModelConfig* crconf = world_boss_combat_stats(creatng);
     return compute_creature_attack_spell_damage(shotst->damage,
         world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, crconf->luck), 255), cctrl->exp_level, creatng->owner) *
         world_boss_damage_percent(creatng) / 100 * world_sh_bonus(creatng,ShStat_Ranged) / 100; /* endless: a World Boss's spells (500%) */
@@ -4043,6 +4056,9 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
     damage = creature_pack_adjust_damage(firing, damage);
     damage = creature_frenzy_adjust_damage(firing, damage);
     damage = world_keepsake_shot_damage(firing, shot_model, damage); /* endless: a Keepsake's Fireball, Spell Power */
+    const TbBool spell = world_mode_active() && thing_is_creature(firing) && world_is_spell_shot(shot_model);
+    if (spell)
+        damage = world_keeper_spell_damage(firing->owner, damage);
     if ((shotst->model_flags & ShMF_Disarming) && thing_is_deployed_trap(target))
     {
         hit_type = THit_TrapsAll;
@@ -4112,6 +4128,8 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
             shotng->veloc_push_add.y.val += cvect.y;
             shotng->veloc_push_add.z.val += cvect.z;
             shotng->state_flags |= TF1_PushAdd;
+            if (spell)
+                shotng->flags |= TAF_CreatureSpell;
             shotng->shot.damage = damage;
             shotng->health = shotst->health;
             shotng->parent_idx = firing->index;
@@ -4164,6 +4182,8 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
     }
     if (!thing_is_invalid(shotng))
     {
+      if (spell)
+          shotng->flags |= TAF_CreatureSpell;
       damage = shotng->shot.damage;
       // Special debug code that shows amount of damage the shot will make
       if (flag_is_set(start_params.debug_flags, DFlg_ShotsDamage))
@@ -6774,8 +6794,8 @@ long update_creature_levels(struct Thing *thing)
     {
         return 0;
     }
-    if (world_creature_growth_frozen(thing))
-        return 0; /* endless: the level waits until the keeper is back */
+    if (world_creature_growth_frozen(thing) || world_progress_growth_waits(thing))
+        return 0; /* Keep the earned level pending while away or before the Dragon gate. */
     cctrl->exp_level_up = false;
     lua_on_level_up(thing);
 
@@ -6898,6 +6918,8 @@ TngUpdateRet update_creature(struct Thing *thing)
         cctrl->force_visible--;
     if (cctrl->hand_blocked_turns > 0)
         cctrl->hand_blocked_turns--;
+    if (world_boss_cast_animation(thing))
+        return TUFRet_Modified;
     if (cube_airborne(thing))
     {
         set_creature_graphic(thing);

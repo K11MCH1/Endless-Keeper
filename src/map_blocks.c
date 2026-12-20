@@ -47,6 +47,7 @@
 #include "world_colours.h"
 #include "world_progress.h"
 #include "world_stream.h"
+#include "world_assist.h"
 #include "world_vault.h"
 #include "post_inc.h"
 
@@ -248,6 +249,7 @@ TbBool untag_blocks_for_digging_in_area(MapSubtlCoord stl_x, MapSubtlCoord stl_y
         ERRORLOG("Attempt to tag (%d,%d), which is outside of map",x,y);
         return 0;
     }
+    if (world_mode_active()) world_assist_unmark(plyr_idx,subtile_slab(x),subtile_slab(y));
     if (world_dig_mark_unloaded(subtile_slab(x), subtile_slab(y), plyr_idx, false))
         return 1; /* endless: a held mark on ground not loaded let go (world_stream.c, 2026-12-02) */
     i = get_subtile_number(x+1,y+1);
@@ -326,17 +328,11 @@ void set_slab_explored_flags(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabC
     PlayerBitFlags flag = pmask_of(plyr_idx);
     struct Map *mapblk = get_map_block_at(stl_x, stl_y);
 
-    if (!pmask_equal(mapblk->revealed, flag))
+    if (!pmask_equal(map_visibility(mapblk), flag))
     {
-        get_map_block_at(stl_x,     stl_y    )->revealed = flag;
-        get_map_block_at(stl_x + 1, stl_y    )->revealed = flag;
-        get_map_block_at(stl_x + 2, stl_y    )->revealed = flag;
-        get_map_block_at(stl_x,     stl_y + 1)->revealed = flag;
-        get_map_block_at(stl_x + 1, stl_y + 1)->revealed = flag;
-        get_map_block_at(stl_x + 2, stl_y + 1)->revealed = flag;
-        get_map_block_at(stl_x,     stl_y + 2)->revealed = flag;
-        get_map_block_at(stl_x + 1, stl_y + 2)->revealed = flag;
-        get_map_block_at(stl_x + 2, stl_y + 2)->revealed = flag;
+        for (int y = 0; y < STL_PER_SLB; y++)
+            for (int x = 0; x < STL_PER_SLB; x++)
+                set_map_visibility(get_map_block_at(stl_x + x, stl_y + y), flag);
 
         panel_map_update(stl_x, stl_y, STL_PER_SLB, STL_PER_SLB);
     }

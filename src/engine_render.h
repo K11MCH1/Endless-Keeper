@@ -193,6 +193,11 @@ void draw_engine_room_flag_top(struct BucketKindRoomFlag *rflg);
 void draw_engine_number(struct BucketKindFloatingGoldText *num);
 
 // Slab/dig selection outline raster, same reason: submits through LbDrawBox().
+/* A fractured floor triangle carries impact-relative map units in gx/gy.
+ * The software and GPU paths sample the same chipped clay mask. */
+#define WB_BROKEN_FLOOR 2
+#define WB_FLOOR_MAP_SIZE 512
+const unsigned char *wb_floor_mask(float params[4]);
 void draw_clipped_line(long x1, long y1, long x2, long y2, TbPixel color);
 
 // Walk-time keeper-sprite resolution+raster for one bucket entry (isometric

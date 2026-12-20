@@ -10,31 +10,19 @@
  *       time, so it stood still while the game was paused or closed), the first a day after the world began. It runs again only when
  *       a boss has been beaten (the user, 2026-11-14): until then the event stays ready, and a lost fight puts it back
  *       to ready with the same boss, whole again. The schedule is the world's, so everyone on a server sees one timer.
- *     - Bosses: a hero-owned creature of the game, by turns the Avatar, the Horned Reaper, a Dragon and a Giant, at
- *       3.5 times its size, three levels above the best creature that the keepers who joined OWN (not the best one
- *       sent: audit 2026-11-13, a keeper who sent its weakest creatures got a weak boss and the same loot). Its
- *       health is scaled to the team it meets (the user, 2026-11-14: "Scale to the team"): three times the combined
- *       health of the creatures that came (a quarter at first; then "Triple its health"; then "Quadrupple its health
- *       again"), and never less than if three of the keepers' healthiest creature had come. Its blows land half as
- *       often as the game would have them ("Decrease its hitting chance"), a blow by hand is 72% of the creature's own
- *       ("Decrease its melee damage by 20%"), and every three seconds it casts one of its spells that is ready, the
- *       rarest first ("Allow the Avatar to use its Spells": left to the game it only ever used its sword); its Word
- *       of Power comes back in ten seconds, and only throws creatures back: it harms nobody (the user, 2026-11-29:
- *       "never supposed to damage anyone"). Blows by hand on it land half the time and half its armour counts
- *       (2026-11-29, WB_BLOWS_LAND, WB_ARMOUR_COUNTS). (It was 25 times the creature's own health, then 37.5 times: 585,000 for a level 13 Avatar, against
- *       ten test creatures that dealt 190 a second.) It strikes as that creature does, with every ability it has:
- *       each blow at nine tenths of the creature's own, each ability twice as long to come back
- *       (world_boss_reset_turns). (Three times the blow until the user's play test of 2026-11-14: "they hit too
- *       hard. Decrease damage by 70%.")
+ *     - The crowned creature opens the Circle picker. One lobby and schedule serve both fights. The Knight has
+ *       the Avatar's stats and Cleave plus Knight spells, three levels above the highest owned creature up to 20.
+ *       The Quakemaster starts at 20 and follows the strongest participating army's equivalent level. Both keep
+ *       the 350% size and party health rules. See world_boss_battle.inc for the two portal parties at each of
+ *       70%, 40% and 10%, the timed Giant attacks and their effects.
  *     - How many: up to five creatures a keeper online (imps can't go), and ten keepers an event (the user, 2026-11-14;
  *       it was four creatures at first, then any number for a day); in a single-player world as many as the player
  *       ticks (the user, 2026-11-29). The picker lists all of a keeper's creatures that
  *       may go, the best first, eight rows at a time (it scrolls), with none ticked: the player ticks the ones to
  *       send, and Join is greyed out and does nothing while none is ticked.
- *     - The round starts three minutes after the first keeper joined, or at once when every keeper who is playing has
- *       joined (so a keeper alone in a world goes to the fight the moment it clicks Join).
+ *     - The lobby counts down once all listed keepers are ready. The first keeper chooses the encounter.
  *     - The world apart (the user, 2026-11-14: "an alternative empty world that Players and their selected
- *       creatures get transported to"): a sealed 31 x 31 slab room cut out of the rock of the world apart
+ *       creatures get transported to"): a bevelled 33 x 33 slab courtyard cut out of the rock of the world apart
  *       (world_stream.h), the far corner of the world plane where the generator makes nothing and nothing is kept:
  *       no keeper's ground, no structure, no wild pack or raid can ever be in the way, and no spot has to be
  *       looked for. It is cut for each fight and kept loaded while the fight is on; when the fight is over and
@@ -43,7 +31,7 @@
  *       (the zoom works). (Before: a room 2,600 to 4,400 slabs from the world's start, clear of the keepers' starts
  *       and the generator's structures.)
  *     - The journey: when the round starts, every keeper who goes sees the game's loading screen (the red disc) for
- *       three seconds. Behind it the arena is cut and each keeper's creatures come in near a corner of their own;
+ *       three seconds. Behind it the arena is cut and the teams arrive at four positions along the south wall;
  *       at its end the boss appears and the fight begins for everyone at once. The same screen, two seconds of it,
  *       takes a keeper home: when the 30 seconds after the boss fell are up, when all its creatures have fallen, or
  *       when the fight is lost. (A keeper who did not join sees no loading screen: its game goes on.)
@@ -57,18 +45,10 @@
  *       the boss falls. Only a fight in which nothing at all is hurt for ten minutes is given up (a guard against a
  *       stuck fight).
  *     - No Hand: the Hand can't pick up anything in the arena; spells work as anywhere.
- *     - Your dungeon meanwhile: no raids come for a dungeon whose keeper is at the fight. (Pausing the whole dungeon,
- *       as the caretaker does for an away player, is left for later.)
- *     - Loot: when the boss falls, everyone who sent creatures gets gold (by the Heart: the imps take it to the
- *       Treasury), two research books and an Increase Level box, which wait in their storage (world_storage.c: the
- *       Storage Room, else the room of the Dungeon Heart) when the 30 seconds are up. Each keeper's share is measured
- *       by its own best creature when the fight began (level L): 1,000 gold for each level of the boss that keeper
- *       alone would have met (L + 3; 5,000 at least), and books of grade 1 + L / 6 (the deepest, 5, from level 24).
- *       (Audit 2026-11-13: it was 5,000 gold plus 1,000 for every fight the world had had, without end, and the
- *       deepest books for everyone, so a new keeper who sent one creature beside a strong keeper's got them too.)
- *       Gathering a drop in the arena that only its owner sees is left for later: each player's loot is their own
- *       by being delivered to them.
- *       A keeper whose creatures all fell before the boss did has gone home and gets no share.
+ *     - The caretaker holds each participating dungeon during the fight. Each winner gets a personal set
+ *       of gold, books and boxes by the north wall plus two to four gems that arc out of the fallen boss.
+ *       The encounter determines the Circle of books and gems. The Hand sends gems straight to Inventory.
+ *       Untaken rewards go to the Heart when the teams leave.
  *     - Losing: when every creature sent has died, the boss leaves and there is no loot; the event is ready again.
  *     - Survivors go back to their keeper's Dungeon Heart.
  *     - Combat roles (2026-11-30): each creature sent has a role picked in the Join window (world_boss_roles.c).
@@ -77,7 +57,13 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_boss.h"
+#include "world_undead.h"
+#include "world_vault.h"
+#include "thing_doors.h"
+#include "ariadne_update.h"
+#include "creature_batform.h"
 #include "world_champion.h"
+#include "world_ice.h"
 #include "gui_tooltips.h"
 #include "world_pastlives.h"
 #include "world_boss_roles.h"
@@ -86,10 +72,16 @@
 #include "world_resurrect.h"
 #include "world_stream.h"
 #include "world_progress.h"
+#include "world_circles.h"
+#include "world_daynight.h"
+#include "world_threat.h"
+#include "world_keepsake.h"
+#include "replay_rewind.h"
 #include "world_storage.h"
 #include "world_gen.h"
 #include "world_wild.h"
 #include <math.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,6 +98,7 @@
 #include "bflib_vidraw.h"
 #include "config_creature.h"
 #include "config_objects.h"
+#include "config_trapdoor.h"
 #include "creature_control.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
@@ -221,7 +214,6 @@
 #define WB_BOSS_ABOVE 3                         /* the boss's level above the best creature of the keepers who joined */
 #define WB_GOLD_PER_LEVEL 1000                  /* a share's gold for each level of the boss its keeper alone would meet */
 #define WB_GOLD_MIN 5000
-#define WB_GRADE_LEVELS 6                       /* a share's books: one grade deeper for every six levels of its keeper's best */
 /* The arena's middle, world slabs: set when a fight starts, kept in the game state (every machine's camera goes
    there). It is one fixed place in the world apart (world_stream.h): the far corner of the world plane where the
    generator makes nothing and nothing is kept, 80,000 slabs inside it, in the middle of a chunk (the room and its
@@ -233,7 +225,7 @@
 #define WB_ARENA_Y ((int64_t)game.world_boss_arena_y)
 #define WB_APART_X (WORLD_APART_MIN + 80000 + 8)
 #define WB_APART_Y (WORLD_APART_MIN + 80000 + 8)
-#define WB_ARENA_HALF 15                        /* the room: 31 x 31 slabs */
+#define WB_ARENA_HALF 16                        /* 33 square before clipping the corners */
 #define WB_WALL 3                               /* rock round it */
 #define WB_SIZE_PERCENT 350                     /* the boss's size */
 #define WB_TEAM_PERCENT 300                     /* the boss's health: this percent of the combined health of the creatures
@@ -247,16 +239,66 @@
                                                    missile, all turned down or up by a pace) */
 #define WB_SLOW_TIMES 2                         /* and each attack's cooldown twice as long */
 
-static const char *const wb_boss_kinds[4] = {"AVATAR", "HORNY", "DRAGON", "GIANT"};
-static const char *const wb_boss_names[4] = {"the Avatar", "the Horned Reaper", "a Dragon", "a Giant"};
+static const char *const wb_boss_kinds[] = {"KNIGHT", "GIANT", "VAMPIRE_LORD"};
+static const char *const wb_boss_names[] = {"Lord Of The Land", "The Quakemaster", "Dark Lord of The Abyss"};
+enum { WB_ABYSS = 2, WB_THRONE = 6 };
+#define WB_BLACKGLASS (game.world_boss_kind == WB_ABYSS)
+#define WB_HALF_X (WB_BLACKGLASS ? 19 : WB_ARENA_HALF)
+#define WB_HALF_Y (WB_BLACKGLASS ? 36 : WB_ARENA_HALF)
+#define WB_KIND_BITS (wb_selected == WB_ABYSS ? 0x4000u : wb_selected ? 0x8000u : 0u) /* join packet par3: the low nine bits hold the three roles */
+#define WB_SLAB (STL_PER_SLB * COORD_PER_STL)
+#define WB_GEMS 4
+struct WbGem {
+    uint16_t index;
+    int16_t dx, dy;
+    uint32_t born;
+};
+struct WbMark {
+    uint32_t born;
+    ThingIndex index;
+};
+struct WbAbyss {
+    struct WbMark targets[4], shrine;
+    uint32_t next_mist, next_wolf, wolf_until, mist_end;
+    MapSlabCoord from_x, from_y, to_x, to_y;
+    uint8_t stage, defeated;
+    uint8_t caught[PLAYERS_MAX][(WB_TEAM_MAX+7)/8];
+    /* One expiry per pick. Low two bits hold the levels to give back. */
+    uint32_t drain[PLAYERS_MAX][WB_TEAM_MAX];
+};
+struct WbBattle {
+    uint8_t waves, cast, next_cast, wave_level;
+    uint32_t begin, next, quakewave;
+    struct Coord3d origin, fall;
+    uint8_t quakewave_hit[PLAYERS_MAX][(WB_TEAM_MAX+7)/8];
+    struct WbGem gems[PLAYERS_MAX][WB_GEMS];
+    uint16_t loot[PLAYERS_MAX][WB_LOOT_N];
+    /* Optional save tail, indexed by the same picks as the damage pulses. */
+    uint32_t impact_turn;
+    uint16_t push_to[PLAYERS_MAX][WB_TEAM_MAX];
+    struct WbAbyss abyss;
+    struct WbMark extra_guardians[4]; /* appended for older Blackglass saves */
+    GameTurn blocked_since;
+    struct WbMark pursuit;
+};
+kfx_rewindable static struct WbBattle wb;
+static TbBool wb_keep_build(int x1,int y1);
+static void wb_keep_clear(void);
+static TbBool wb_keep_stage(int stage,struct Thing *boss);
+static void wb_keep_drive(struct Thing *t,int k);
+static void wb_mist_restore(PlayerNumber p,TbBool force);
+static TbBool wb_wolf(void);
+static int wb_selected; /* local picker only */
 
-/** The boss a fight brings (the index into the lists above). The user, 2026-11-30: "Remove The Horned Reaper from the
- *  World Boss Event. For now it should just be The Avatar." (It was world_boss_number % 4: Avatar, Reaper, Dragon,
- *  Giant in turn.) */
-static int wb_kind_of(uint32_t number)
+const struct CreatureModelConfig *world_boss_combat_stats(const struct Thing *thing)
 {
-    (void)number;
-    return 0;
+    if (world_boss_is_active(thing) && game.world_boss_kind == 0)
+    {
+        const long avatar = get_id(creature_desc, "AVATAR");
+        if (avatar > 0)
+            return creature_stats_get(avatar);
+    }
+    return creature_stats_get_from_thing(thing);
 }
 
 /* The server's state (saved; the phase, its end, who joined and the boss's kind and health are also in the game
@@ -431,10 +473,10 @@ static TbBool wb_engine_box(MapSlabCoord *x1, MapSlabCoord *y1, MapSlabCoord *x2
     MapSlabCoord cx, cy;
     if (!world_engine_slab(WB_ARENA_X, WB_ARENA_Y, &cx, &cy))
         return false;
-    *x1 = cx - WB_ARENA_HALF;
-    *y1 = cy - WB_ARENA_HALF;
-    *x2 = cx + WB_ARENA_HALF;
-    *y2 = cy + WB_ARENA_HALF;
+    *x1 = cx - WB_HALF_X;
+    *y1 = cy - WB_HALF_Y;
+    *x2 = cx + WB_HALF_X;
+    *y2 = cy + WB_HALF_Y;
     return true;
 }
 
@@ -467,15 +509,15 @@ static long wb_share_gold(PlayerNumber p)
     return max((long)WB_GOLD_MIN, (long)WB_GOLD_PER_LEVEL * (wb_share_level(p) + WB_BOSS_ABOVE));
 }
 
-static int wb_share_grade(PlayerNumber p)
-{
-    return min(5, 1 + wb_share_level(p) / WB_GRADE_LEVELS);
-}
-
 PlayerNumber world_boss_loot_owner(const struct Thing *thing)
 {
     if (!world_mode_active() || (game.world_boss_phase != WBP_Loot) || !thing_exists(thing) || (thing->index == 0))
         return PLAYER_NONE;
+    if (thing->class_id != TCls_Object)
+        return PLAYER_NONE;
+    if (thing->owner != game.neutral_player_num && thing->owner < PLAYERS_MAX &&
+        game.world_boss_joined[thing->owner] == 1 && world_keepsake_gem_grade(thing) && world_apart_thing(thing))
+        return thing->owner;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         for (int k = 0; k < WB_LOOT_N; k++)
             if (game.world_boss_loot[p][k] == thing->index)
@@ -494,6 +536,16 @@ TbBool world_boss_collect(struct Thing *thing, PlayerNumber plyr_idx)
     const PlayerNumber o = world_boss_loot_owner(thing);
     if ((o == PLAYER_NONE) || (o != plyr_idx))
         return false;
+    if (world_keepsake_gem_grade(thing))
+    {
+        const ThingIndex idx = thing->index;
+        if (!world_keepsake_take(o,thing))
+            return false;
+        for (int k = 0; k < WB_GEMS; k++)
+            if (wb.gems[o][k].index == idx)
+                wb.gems[o][k].index = 0;
+        return true;
+    }
     if (thing->model == world_progress_book_model())
         wb_got_books[o]++;
     else
@@ -577,6 +629,8 @@ long world_boss_reset_turns(const struct Thing *thing, int inst_idx, long turns)
        again; the user saw it stand still with creatures in front of it) */
     if ((wb_boss_idx == 0) || (thing == NULL) || (thing->index != wb_boss_idx) || !world_mode_active() ||
         (game.world_boss_phase != WBP_Fight))
+        return turns;
+    if (wb_wolf())
         return turns;
     static long wop = -2; /* Word of Power's number among the abilities */
     if (wop == -2)
@@ -676,7 +730,7 @@ unsigned long world_boss_immune_flags(const struct Thing *thing)
 TbBool world_boss_takes_all(const struct Thing *victim)
 {
     return (wb_boss_idx != 0) && (victim != NULL) && (victim->index == wb_boss_idx) && world_mode_active() &&
-        (game.world_boss_phase == WBP_Fight);
+        (game.world_boss_phase == WBP_Fight) && (!WB_BLACKGLASS || wb.abyss.stage == WB_THRONE);
 }
 
 long world_boss_release_attackers(struct Thing *victim, TbBool melee)
@@ -728,6 +782,11 @@ TbBool world_boss_truce(const struct Thing *thing1, const struct Thing *thing2)
     if (!world_mode_active() || (game.world_boss_phase < WBP_Fight) || (thing1 == NULL) || (thing2 == NULL) ||
         (thing1->owner == thing2->owner))
         return false;
+    /* Role-based combat assumes an open arena. A dormant Lord must
+     * never attract a melee chase or ranged attacks through a seal. */
+    if (WB_BLACKGLASS && wb.abyss.stage < WB_THRONE && wb_boss_idx &&
+        (thing1->index == wb_boss_idx || thing2->index == wb_boss_idx))
+        return true;
     const PlayerNumber p1 = thing1->owner, p2 = thing2->owner;
     if ((p1 < 0) || (p1 >= PLAYERS_MAX) || (p2 < 0) || (p2 >= PLAYERS_MAX) || (game.world_boss_joined[p1] != 1) ||
         (game.world_boss_joined[p2] != 1))
@@ -765,7 +824,7 @@ long world_boss_hit_percent(const struct Thing *shotng)
     return WB_HIT_PERCENT;
 }
 
-TbBool world_boss_no_flower(const struct Thing *thing)
+TbBool world_boss_is_active(const struct Thing *thing)
 {
     return world_mode_active() && (thing != NULL) && (game.world_boss_thing != 0) &&
         (thing->index == game.world_boss_thing) && (thing->class_id == TCls_Creature) &&
@@ -893,6 +952,8 @@ TbBool world_boss_thing_paused(const struct Thing *thing)
        creature dies on. The machine that runs the world decides; a joined machine is sent the result.) */
     if ((game.world_boss_phase < WBP_Fight) || (thing == NULL) || (thing->class_id != TCls_Creature) || !world_mode_active())
         return false;
+    if (WB_BLACKGLASS && thing->index == wb_boss_idx && (wb.abyss.stage < WB_THRONE || wb.abyss.defeated))
+        return true;
     wb_away_update();
     if ((wb_away_n == 0) || creature_is_dying(thing) || world_apart_thing(thing))
         return false;
@@ -919,11 +980,11 @@ static TbBool wb_view_box(MapCoord *bx1, MapCoord *by1, MapCoord *bx2, MapCoord 
     MapSlabCoord cx, cy;
     if (!world_engine_slab(WB_ARENA_X, WB_ARENA_Y, &cx, &cy) && !world_engine_slab_unloaded(WB_ARENA_X, WB_ARENA_Y, &cx, &cy))
         return false;
-    const int r = WB_ARENA_HALF - WB_VIEW_MARGIN;
-    *bx1 = subtile_coord(slab_subtile(cx - r, 0), 0);
-    *by1 = subtile_coord(slab_subtile(cy - r, 0), 0);
-    *bx2 = subtile_coord(slab_subtile(cx + r, 2), COORD_PER_STL - 1);
-    *by2 = subtile_coord(slab_subtile(cy + r, 2), COORD_PER_STL - 1);
+    const int rx = WB_HALF_X - WB_VIEW_MARGIN, ry = WB_HALF_Y - WB_VIEW_MARGIN;
+    *bx1 = subtile_coord(slab_subtile(cx - rx, 0), 0);
+    *by1 = subtile_coord(slab_subtile(cy - ry, 0), 0);
+    *bx2 = subtile_coord(slab_subtile(cx + rx, 2), COORD_PER_STL - 1);
+    *by2 = subtile_coord(slab_subtile(cy + ry, 2), COORD_PER_STL - 1);
     return true;
 }
 
@@ -991,72 +1052,107 @@ static TbBool wb_has_object(ThingModel model, MapSlabCoord sx, MapSlabCoord sy)
     return false;
 }
 
-/** The arena: rock round a room of claimed-less path, cut on the map (its chunks are loaded first). */
+static void wb_furnish(const char *name, int x, int y)
+{
+    const long model = get_id(object_desc, name);
+    if (model <= 0 || wb_has_object(model, x, y))
+        return;
+    struct Coord3d pos = {0};
+    pos.x.val = subtile_coord_center(slab_subtile_center(x));
+    pos.y.val = subtile_coord_center(slab_subtile_center(y));
+    pos.z.val = get_floor_height_at(&pos);
+    struct Thing *obj = create_object(&pos, model, PLAYER_GOOD, -1);
+    if (thing_exists(obj) && !strcmp(name, "CANDLESTCK"))
+    {
+        /* Broad static pools overlap between the six-slab rows. Keep
+         * ownership on the prop so arena teardown releases each light. */
+        struct InitLight light = {0};
+        light.mappos = pos;
+        light.mappos.z.val += COORD_PER_STL;
+        light.radius = 6 * WB_SLAB;
+        light.intensity = 48;
+        if (obj->light_id)
+            light_delete_light(obj->light_id);
+        obj->light_id = light_create_light(&light);
+    }
+}
+
+static int wb_gate_x(int side, int x1, int x2)
+{
+    return side ? x2 - 6 : x1 + 6;
+}
+
+/* Four independently bevelled corners remove at most 84 of 1089 slabs.
+ * Even the shortest diagonal leaves both gates over four slabs inside. */
 static TbBool wb_cut_arena(void)
 {
     world_load_chunks_round_world(WB_ARENA_X, WB_ARENA_Y, 2);
     MapSlabCoord x1, y1, x2, y2;
     if (!wb_engine_box(&x1, &y1, &x2, &y2))
-    {
-        ERRORLOG("World boss: the arena's ground didn't load");
         return false;
-    }
-    for (MapSlabCoord y = y1 - WB_WALL; y <= y2 + WB_WALL; y++)
-        for (MapSlabCoord x = x1 - WB_WALL; x <= x2 + WB_WALL; x++)
-        {
-            const TbBool inside = (x >= x1) && (x <= x2) && (y >= y1) && (y <= y2);
-            struct SlabMap *slb = get_slabmap_block(x, y);
-            if (slabmap_block_invalid(slb))
-                continue;
-            const SlabKind want = inside ? SlbT_PATH : SlbT_ROCK;
-            if (slb->kind == want)
-                continue;
-            place_slab_type_on_map(want, slab_subtile_center(x), slab_subtile_center(y), game.neutral_player_num, 0);
-            do_slab_efficiency_alteration(x, y);
-        }
+    const int cx = (x1+x2)/2, cy = (y1+y2)/2;
+    int cut[4];
+    for (int i = 0; i < 4; i++)
+        cut[i] = 2 + GAME_RANDOM(5);
+    const TbBool dirt = game.world_boss_kind == 1;
+    /* Rebuild decoration if the last fight ended before the pages froze. */
+    const struct StructureList *list = get_list_for_thing_class(TCls_Object);
+    for (ThingIndex i = list->index; i; )
     {
-        /* light: candlesticks along the walls and on a grid inside, temple statues in a ring round the middle (the first time) */
-        const long candle = get_id(object_desc, "CANDLESTCK"), statue = get_id(object_desc, "TEMPLE_STATUE");
-        int lights = 0;
-        for (int k = 0; k <= 30; k += 6)
-        {
-            const MapSlabCoord at[4][2] = {{x1 + k, y1}, {x1 + k, y2}, {x1, y1 + k}, {x2, y1 + k}};
-            for (int j = 0; (j < 4) && (candle > 0); j++)
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t))
+            break;
+        i = t->next_of_class;
+        if (world_apart_thing(t))
+            delete_thing_structure(t, 0);
+    }
+    wb_keep_clear();
+    if (WB_BLACKGLASS)
+    {
+        if (!wb_keep_build(x1,y1))
+            return false;
+    }
+    else
+    {
+        for (int y = y1 - WB_WALL; y <= y2 + WB_WALL; y++)
+            for (int x = x1 - WB_WALL; x <= x2 + WB_WALL; x++)
             {
-                struct Coord3d pos;
-                pos.x.val = subtile_coord_center(slab_subtile_center(at[j][0]));
-                pos.y.val = subtile_coord_center(slab_subtile_center(at[j][1]));
-                pos.z.val = get_floor_height_at(&pos);
-                if (!wb_has_object((ThingModel)candle, at[j][0], at[j][1]) &&
-                    !thing_is_invalid(create_object(&pos, (ThingModel)candle, game.neutral_player_num, -1)))
-                    lights++;
+                *slab_ext_ptr(get_slab_number(x,y)) = *slab_ext_initial_ptr(get_slab_number(x,y)) = 0;
+                const int dx = min(x-x1, x2-x), dy = min(y-y1, y2-y);
+                const int bevel = cut[(x > cx) + 2*(y > cy)];
+                const TbBool inside = dx >= 0 && dy >= 0 && dx+dy >= bevel;
+                const TbBool wall = !inside && dx >= -1 && dy >= -1 && dx+dy >= bevel-2;
+                const TbBool north = y == y1-1 && dx >= bevel;
+                SlabKind want = SlbT_ROCK;
+                if (inside)
+                    want = dirt && y >= y1+2 ? SlbT_PATH : SlbT_CLAIMED;
+                else if (north || (wall && !dirt))
+                    want = north && (abs(x-cx)%4 == 0) ? SlbT_WALLWTWINS :
+                        ((x+y)%4 == 0 ? SlbT_WALLTORCH : SlbT_WALLDRAPE);
+                const PlayerNumber owner = (want == SlbT_ROCK || want == SlbT_PATH) ? game.neutral_player_num : PLAYER_GOOD;
+                struct SlabMap *slb = get_slabmap_block(x,y);
+                if (slabmap_block_invalid(slb))
+                    return false;
+                if (slb->kind != want || slabmap_owner(slb) != owner)
+                {
+                    place_slab_type_on_map(want, slab_subtile_center(x), slab_subtile_center(y), owner, 0);
+                    do_slab_efficiency_alteration(x,y);
+                }
             }
-        }
-        /* and candlesticks on a grid inside, every 6 slabs: the middle, where the fight is, is lit too */
-        for (int gy = 3; (gy < 30) && (candle > 0); gy += 6)
-            for (int gx = 3; gx < 30; gx += 6)
-            {
-                struct Coord3d pos;
-                pos.x.val = subtile_coord_center(slab_subtile_center(x1 + gx));
-                pos.y.val = subtile_coord_center(slab_subtile_center(y1 + gy));
-                pos.z.val = get_floor_height_at(&pos);
-                if (!wb_has_object((ThingModel)candle, x1 + gx, y1 + gy) &&
-                    !thing_is_invalid(create_object(&pos, (ThingModel)candle, game.neutral_player_num, -1)))
-                    lights++;
-            }
-        const int cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
-        const int ring[4][2] = {{-5, -5}, {5, -5}, {-5, 5}, {5, 5}};
-        for (int j = 0; (j < 4) && (statue > 0); j++)
+        for (int i = 0; i < 4; i++)
         {
-            struct Coord3d pos;
-            pos.x.val = subtile_coord_center(slab_subtile_center(cx + ring[j][0]));
-            pos.y.val = subtile_coord_center(slab_subtile_center(cy + ring[j][1]));
-            pos.z.val = get_floor_height_at(&pos);
-            if (!wb_has_object((ThingModel)statue, cx + ring[j][0], cy + ring[j][1]) &&
-                !thing_is_invalid(create_object(&pos, (ThingModel)statue, game.neutral_player_num, -1)))
-                lights++;
+            const int x = (i&1) ? x2 : x1, y = (i&2) ? y2 : y1;
+            wb_furnish("ROCK_PILLAR", x + ((i&1) ? -cut[i] : cut[i]), y);
+            wb_furnish("ROCK_PILLAR", x, y + ((i&2) ? -cut[i] : cut[i]));
         }
-        SYNCLOG("World boss: %d new lights in the arena", lights);
+        for (int side = 0; side < 2; side++)
+        {
+            wb_furnish("HERO_GATE", wb_gate_x(side,x1,x2), y1+6);
+            wb_furnish("TEMPLE_STATUE", cx+(side ? 5 : -5), y1);
+        }
+        for (int y = y1+4; y <= y2-4; y += 6)
+            for (int x = x1+4; x <= x2-4; x += 6)
+                wb_furnish("CANDLESTCK", x, y);
     }
     wb_arena_cut = true;
     /* its light, now: a dedicated server works light out only round its own view, so the arena's pages would go to
@@ -1241,6 +1337,7 @@ void world_boss_raised(struct Thing *thing, ThingIndex was, GameTurn born)
         return;
     wb_picks[p][k] = thing->index;
     wb_pick_turn[p][k] = thing->creation_turn;
+    wb.push_to[p][k] = 0;
     SYNCLOG("World boss: player %d's %s raised at the fight takes its place on the team (index %d, was %d)", (int)p,
         creature_code_name(thing->model), (int)thing->index, (int)was);
 }
@@ -1413,7 +1510,7 @@ void world_boss_wop_cast(struct Thing *caster, const struct Coord3d *pos, MapCoo
 int world_boss_cleave(struct Thing *shooter, struct Thing *shotng, const struct Thing *target, struct Thing **struck,
     int max_struck)
 {
-    if (!world_boss_takes_all(shooter) || ((game.world_boss_kind % 4) != 0) || wb_plain() || (shotng == NULL))
+    if (!world_boss_takes_all(shooter) || (game.world_boss_kind != 0) || wb_plain() || (shotng == NULL))
         return 0;
     if ((long)THING_RANDOM(shotng, 100) >= WB_CLEAVE_PERCENT)
         return 0;
@@ -1475,17 +1572,17 @@ int world_boss_cleave(struct Thing *shooter, struct Thing *shotng, const struct 
     return nstruck;
 }
 
-/** A creature comes in at a corner of the arena picked at random for it (the user, 2026-11-29: "Creatures are
- *  teleporting all in the same spot. Make them teleport to random corners of the arena."; until then each keeper's
- *  team stood together at its keeper's place, wb_spot). The corner comes from the creature's own random numbers (the
- *  same on every machine and in a replay); the j-th creature at a corner stands in rows of six slabs from two slabs off
- *  the walls inwards, a creature a slab, so none comes in on top of another. */
-static void wb_move_to_corner(struct Thing *thing, int corner, int j, MapSlabCoord x1, MapSlabCoord y1, MapSlabCoord x2,
-    MapSlabCoord y2)
+/* Four squads on the south rank. Each fans out behind its leader. */
+static void wb_move_to_south(struct Thing *thing, int squad, int j, MapSlabCoord x1, MapSlabCoord x2, MapSlabCoord y2)
 {
-    const int dx = j % 6, dy = (j / 6) % 10;
-    const TbBool east = (corner == 1) || (corner == 2), south = (corner == 2) || (corner == 3);
-    wb_move_to(thing, east ? x2 - 2 - dx : x1 + 2 + dx, south ? y2 - 2 - dy : y1 + 2 + dy, j);
+    if (WB_BLACKGLASS)
+    {
+        wb_move_to(thing,x1+13+4*squad+(j%3)-1,y2-6-(j/3)%3,j);
+        return;
+    }
+    const int x = (x1+x2)/2 - 9 + 6*squad;
+    const int lane[] = {0, -1, 1};
+    wb_move_to(thing, x + lane[j%3], y2-2-j/3, j);
 }
 
 int world_boss_tank_limit(int creatures)
@@ -1503,6 +1600,7 @@ void world_boss_on_damage(const struct Thing *victim, HitPoints dmg, PlayerNumbe
         return;
     if ((wb_boss_idx > 0) && (victim->index == wb_boss_idx))
     {
+        wb.fall = victim->mappos;
         if ((from >= 0) && (from < PLAYERS_MAX) && (game.world_boss_joined[from] == 1))
             wb_perf_dmg[from] += dmg;
         return;
@@ -1817,11 +1915,29 @@ static void wb_packet_cmd(PlayerNumber p, int cmd, uint32_t par1, uint16_t par3)
     }
 }
 
+static TbBool wb_keep_installed(void)
+{
+    return get_id(creature_desc,"VAMPIRE_LORD") > 0 && get_id(creature_desc,"ZOMBIE") > 0 &&
+        get_anim_id_("WB_MORPH") > 0;
+}
+
 void world_boss_packet_join(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2, uint16_t par3)
 {
     if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
         return;
     const int at = (int)((par2 >> 16) & 0xFF), total = (int)((par2 >> 24) & 0xFF);
+    /* One arena. The first non-empty party chooses the encounter. Recheck
+     * the breach and the event on every piece, including direct Ready. */
+    const int kind = ((par3 >> 15) & 1) | ((par3 >> 13) & 2);
+    if (kind > WB_ABYSS || (kind == WB_ABYSS && !wb_keep_installed()))
+        return;
+    if ((total == 0xFF && at == WBC_LOBBY && (par1 >> 25)) || (total > 0 && total != 0xFF))
+    {
+        if (game.world_boss_phase != WBP_Open || kind >= world_circles_breached(plyr_idx) ||
+            (wb_lobby_count(PLAYER_NONE) && game.world_boss_kind != kind))
+            return;
+        game.world_boss_kind = (uint8_t)kind;
+    }
     if (total == 0xFF)
     {
         wb_packet_cmd(plyr_idx, at, par1, par3);
@@ -2109,7 +2225,7 @@ static void wb_start_fight(void)
                     wb_users_camera(p, (bx1 + bx2) / 2, (by1 + by2) / 2);
     }
     wb_boss_idx = 0;
-    game.world_boss_kind = (uint8_t)wb_kind_of(game.world_boss_number);
+    memset(&wb, 0, sizeof(wb));
     game.world_boss_health = 100;
     game.world_boss_thing = 0;
     game.world_boss_hp = 0;
@@ -2123,6 +2239,8 @@ static void wb_start_fight(void)
 
 /** The journey, behind the loading screens: the arena is cut in the world apart, and each keeper's creatures come in
  *  at its own place near a corner (wb_spot), its view with them. False: there is no arena (the round is off). */
+static void wb_price_wave(void);
+
 static TbBool wb_teams_arrive(void)
 {
     if ((game.world_boss_arena_x == 0 && game.world_boss_arena_y == 0) || !wb_cut_arena())
@@ -2130,8 +2248,9 @@ static TbBool wb_teams_arrive(void)
     MapSlabCoord x1, y1, x2, y2;
     if (!wb_engine_box(&x1, &y1, &x2, &y2))
         return false;
+    if (!WB_BLACKGLASS)
+        wb_price_wave();
     int moved = 0;
-    int at_corner[4] = {0, 0, 0, 0}; /* creatures come in at each corner so far */
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
     {
         if (game.world_boss_joined[p] != 1)
@@ -2148,7 +2267,7 @@ static TbBool wb_teams_arrive(void)
                 wb_care[p] = 1;
             }
             wb_users_camera(p, subtile_coord_center(slab_subtile_center((x1 + x2) / 2)),
-                subtile_coord_center(slab_subtile_center((y1 + y2) / 2)));
+                subtile_coord_center(slab_subtile_center(WB_BLACKGLASS ? y1+64 : (y1 + y2) / 2)));
         }
         for (int k = 0; k < (int)wb_pick_n[p]; k++)
         {
@@ -2156,16 +2275,25 @@ static TbBool wb_teams_arrive(void)
             if (!wb_pick_alive(p, k, &thing))
                 continue;
             cleanup_current_thing_state(thing);
-            const int corner = (int)THING_RANDOM(thing, 4);
-            wb_move_to_corner(thing, corner, at_corner[corner]++, x1, y1, x2, y2);
+            wb_move_to_south(thing, moved%4, moved/4, x1, x2, y2);
             set_start_state(thing);
             moved++;
         }
     }
-    SYNCLOG("World boss: %d creatures are in the arena (%d, %d, %d and %d at its four corners); the boss comes in %ld turns",
-        moved, at_corner[0], at_corner[1], at_corner[2], at_corner[3],
+    SYNCLOG("World boss: %d creatures on the south rank; the boss comes in %ld turns", moved,
         (long)max((GameTurnDelta)(game.world_boss_until - game.play_gameturn), (GameTurnDelta)0));
     return true;
+}
+
+static int wb_keeper_boss_level(int kind, PlayerNumber p, int best)
+{
+    return kind ? world_threat_equivalent_level(p,20*kind,20*(kind+1)) :
+        min(best + WB_BOSS_ABOVE,20);
+}
+
+static int64_t wb_health_measure(int64_t team_health, long top_health)
+{
+    return max(team_health,(int64_t)WB_TEAM_FLOOR * top_health);
 }
 
 /** The journey's end: the boss appears in the arena's middle, and the fight is on. False: it could not be made. */
@@ -2178,11 +2306,11 @@ static TbBool wb_boss_arrives(void)
     MapSlabCoord x1, y1, x2, y2;
     if ((players == 0) || !wb_engine_box(&x1, &y1, &x2, &y2))
         return false;
-    const int kind = wb_kind_of(game.world_boss_number);
+    const int kind = game.world_boss_kind;
     const long model = get_id(creature_desc, wb_boss_kinds[kind]);
     struct Coord3d pos;
     pos.x.val = subtile_coord_center(slab_subtile_center((x1 + x2) / 2));
-    pos.y.val = subtile_coord_center(slab_subtile_center((y1 + y2) / 2));
+    pos.y.val = subtile_coord_center(slab_subtile_center(WB_BLACKGLASS ? y1+6 : (y1 + y2) / 2));
     pos.z.val = 0;
     struct Thing *boss = (model > 0) ? create_thing_at_position_then_move_to_valid_and_add_light(&pos, TCls_Creature,
         (ThingModel)model, PLAYER_GOOD) : INVALID_THING;
@@ -2198,13 +2326,23 @@ static TbBool wb_boss_arrives(void)
 #endif
     /* test switch KFX_WORLD_BOSSWEAK=1: a level 1 boss with a hundredth of its health (to see a fight won) */
     const TbBool weak = (getenv("KFX_WORLD_BOSSWEAK") != NULL);
-    init_creature_level(boss, (CrtrExpLevel)(weak ? 0 : min(best + WB_BOSS_ABOVE, cap) - 1));
+    int level = 1;
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+        if (game.world_boss_joined[p] == 1)
+        {
+            const int player_level = wb_keeper_boss_level(kind,p,best);
+            level = max(level,player_level);
+        }
+    wb_boss_idx = game.world_boss_thing = boss->index;
+    init_creature_level(boss, (CrtrExpLevel)(weak ? 0 : min(level, cap) - 1));
+    wb.fall = boss->mappos;
+    wb.next = game.play_gameturn + 80;
     struct CreatureControl *bctrl = creature_control_get_from_thing(boss);
     /* Its health is scaled to the team it meets: WB_TEAM_PERCENT of the combined health of the creatures that came,
        so a small team and a big one have a fight of much the same length. Never less than if WB_TEAM_FLOOR of the
        keepers' healthiest creature had come: sent alone, a weakling would meet a boss of straw that one Lightning
        fells, for the same loot (the level and the loot are measured by what the keepers own for the same reason). */
-    const int64_t measure = max(team_health, (int64_t)WB_TEAM_FLOOR * top_health);
+    const int64_t measure = wb_health_measure(team_health,top_health);
     bctrl->max_health = weak ? max(1L, (long)bctrl->max_health / 100) :
         (HitPoints)max((int64_t)1, min(measure * wb_team_percent() / 100, (int64_t)INT32_MAX));
     {
@@ -2230,6 +2368,8 @@ static TbBool wb_boss_arrives(void)
             struct Thing *thing;
             creatures += wb_pick_alive(p, k, &thing) ? 1 : 0;
         }
+    if (WB_BLACKGLASS && !wb_keep_stage(0,boss))
+        return false;
     wb_travel = 0;
     wb_fight_start = game.play_gameturn;
     world_boss_roles_watch_reset();
@@ -2270,6 +2410,56 @@ static void wb_journey_turn(void)
 
 /** The boss fell: each player who joined gets a share in the arena, seen by that player only: a gold pile, two deep
  *  research books and an Increase Level box, in a row of its own along the west wall. */
+static struct Coord3d wb_radial(const struct Coord3d *from, int angle, int radius);
+static TbBool wb_floor(const struct Coord3d *at);
+static void wb_portal_heroes(TbBool dismiss);
+
+static void wb_scatter(PlayerNumber p)
+{
+    const int gems = 2 + GAME_RANDOM(3);
+    for (int k = 0; k < gems; k++)
+    {
+        struct Thing *t = world_keepsake_drop(game.world_boss_kind+1, &wb.fall, "World Boss");
+        if (!thing_exists(t))
+            continue;
+        /* The object's owner travels with it to thin clients. The
+         * server additionally tracks creation turns for the flight. */
+        t->owner = p;
+        struct WbGem *g = &wb.gems[p][k];
+        g->index = t->index;
+        g->born = t->creation_turn;
+        for (int i = 0; i < 16; i++)
+        {
+            struct Coord3d at = wb_radial(&wb.fall, GAME_RANDOM(DEGREES_360), COORD_PER_STL + GAME_RANDOM(5*COORD_PER_STL));
+            if (!wb_floor(&at))
+                continue;
+            g->dx = at.x.val - wb.fall.x.val;
+            g->dy = at.y.val - wb.fall.y.val;
+            break;
+        }
+    }
+}
+
+static void wb_flying_gems(void)
+{
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+        for (int k = 0; k < WB_GEMS; k++)
+        {
+            const struct WbGem *g = &wb.gems[p][k];
+            const int age = game.play_gameturn - g->born;
+            if (!g->index || age < 0 || age > 20)
+                continue;
+            struct Thing *t = thing_get(g->index);
+            if (!thing_exists(t) || t->creation_turn != g->born || !world_keepsake_gem_grade(t))
+                continue;
+            struct Coord3d at = wb.fall;
+            at.x.val += g->dx * age / 20;
+            at.y.val += g->dy * age / 20;
+            at.z.val = get_floor_height_at(&at) + (20-age)*(12+9*age);
+            move_thing_in_map(t,&at);
+        }
+}
+
 static void wb_drop_loot(void)
 {
     memset(game.world_boss_loot, 0, sizeof(game.world_boss_loot));
@@ -2280,16 +2470,11 @@ static void wb_drop_loot(void)
         return;
     const ThingModel book = world_progress_book_model();
     const long box_model = get_id(object_desc, "SPECBOX_INCLEV");
-    int row = 0;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
     {
         if ((game.world_boss_joined[p] != 1) || !world_player_is_human(p))
             continue; /* (a keeper whose creatures all fell has gone home: no share; nor has a computer keeper one) */
-        /* seven rows four slabs apart a column, a second column 12 slabs on (audit 2026-11-21: rows wrapped round, so
-           from the eighth keeper on a share lay a slab from another's and the book search took the other's books) */
-        const int per_col = (2 * WB_ARENA_HALF - 3 + 3) / 4;
-        const MapSlabCoord ly = y1 + 2 + (row % per_col) * 4, lx = x1 + 4 + (row / per_col) * 12;
-        row++;
+        const MapSlabCoord ly = y1+(WB_BLACKGLASS ? 6 : 1), lx = (x1+x2)/2-2;
         if (game.world_boss_defeated[p] != 0)
             continue; /* ("Players that lost all their Creatures gain nothing", 2026-12-12) */
         int n = 0;
@@ -2302,13 +2487,18 @@ static void wb_drop_loot(void)
         const int books = max(1, min(4, 1 + (3 * perf + 50) / 100));
         const int boxes = (perf >= 90) ? 2 : (perf >= 60) ? 1 : 0;
         /* (the Pentagram's Boss Slayer: half again as much gold) */
-        struct Thing *gold = drop_gold_pile((world_pentagram_fx(p, WFX_BOSS_SLAYER) > 0) ? wb_perf_gold(p) * 3 / 2 : wb_perf_gold(p), &pos);
+        /* drop_gold_pile merges piles on the same tile across keepers. */
+        const long amount = world_pentagram_fx(p, WFX_BOSS_SLAYER) > 0 ? wb_perf_gold(p) * 3 / 2 : wb_perf_gold(p);
+        struct Thing *gold = create_gold_pile(&pos, game.neutral_player_num, amount);
         if (thing_exists(gold))
             game.world_boss_loot[p][n++] = gold->index;
-        world_progress_drop_books(slab_subtile_center(lx + 2), slab_subtile_center(ly), wb_share_grade(p), -1, books);
+        /* Only take the new head of the object list. All players see
+         * their own drops at the same north-wall coordinates. */
+        const ThingIndex before = get_list_for_thing_class(TCls_Object)->index;
+        world_progress_drop_books(slab_subtile_center(lx + 2), slab_subtile_center(ly), game.world_boss_kind+1, -1, books);
         const struct StructureList *olist = get_list_for_thing_class(TCls_Object);
         long guard = 0;
-        for (ThingIndex i = olist->index; (i > 0) && (guard++ <= (long)THINGS_COUNT) && (n < 1 + books);)
+        for (ThingIndex i = olist->index; i != before && (i > 0) && (guard++ <= (long)THINGS_COUNT) && (n < 1 + books);)
         {
             struct Thing *obj = thing_get(i);
             if (thing_is_invalid(obj))
@@ -2326,8 +2516,9 @@ static void wb_drop_loot(void)
             if (thing_exists(box) && (n < WB_LOOT_N))
                 game.world_boss_loot[p][n++] = box->index;
         }
-        SYNCLOG("World boss: player %d's share lies in the arena: %d things (performance %d: %ld gold, %d books of grade %d, "
-            "%d boxes; its best creature was level %d)", (int)p, n, perf, wb_perf_gold(p), books, wb_share_grade(p), boxes,
+        wb_scatter(p);
+        SYNCLOG("World boss: player %d's share lies in the arena: %d things (performance %d: %ld gold, %d books from Circle %d, "
+            "%d boxes; its best creature was level %d)", (int)p, n, perf, wb_perf_gold(p), books, game.world_boss_kind+1, boxes,
             wb_share_level(p));
     }
 }
@@ -2336,6 +2527,8 @@ static void wb_drop_loot(void)
  *  its dungeon is its own again. Returns how many came home. */
 static int wb_send_home(PlayerNumber p)
 {
+    if (WB_BLACKGLASS)
+        wb_mist_restore(p,true);
     struct Thing *heart = find_players_dungeon_heart(p);
     if (thing_exists(heart))
     {
@@ -2391,7 +2584,7 @@ static void wb_end(TbBool won)
             const MapSubtlCoord bx = heart->mappos.x.stl.num - 3, by = heart->mappos.y.stl.num;
             const ThingModel book = world_progress_book_model();
             if (wb_got_books[p] > 0)
-                world_progress_drop_books(bx, by, wb_share_grade(p), -1, wb_got_books[p]);
+                world_progress_drop_books(bx, by, game.world_boss_kind+1, -1, wb_got_books[p]);
             int stored = 0;
             const struct StructureList *olist = get_list_for_thing_class(TCls_Object);
             long guard = 0;
@@ -2421,17 +2614,49 @@ static void wb_end(TbBool won)
         } else
             SYNCLOG("World boss: %d of player %d's creatures come home%s", home, (int)p, won ? " (no loot collected)" : "");
         if (won)
-            world_pentagram_boss_won(p, wb_share_grade(p)); /* XP; the Pentagram's Boss Slayer */
-        /* what lies uncollected is lost */
+            world_pentagram_boss_won(p, game.world_boss_kind+1); /* XP; the Pentagram's Boss Slayer */
+        /* Send unclaimed objects themselves home, preserving book rolls. */
         for (int k = 0; k < WB_LOOT_N; k++)
         {
             struct Thing *obj = thing_get(game.world_boss_loot[p][k]);
             if ((game.world_boss_loot[p][k] != 0) && thing_exists(obj) && (obj->class_id == TCls_Object) &&
                 !thing_is_picked_up(obj))
-                delete_thing_structure(obj, 0);
+            {
+                if (won && thing_exists(heart) && world_apart_thing(obj))
+                {
+                    struct Coord3d pos = heart->mappos;
+                    pos.x.val += (k%3-1)*COORD_PER_STL;
+                    pos.y.val += (2+k/3)*COORD_PER_STL;
+                    pos.z.val = get_floor_height_at(&pos);
+                    move_thing_in_map(obj,&pos);
+                    reset_interpolation_of_thing(obj);
+                }
+                else if (world_apart_thing(obj))
+                    delete_thing_structure(obj,0);
+            }
             game.world_boss_loot[p][k] = 0;
         }
+        for (int k = 0; k < WB_GEMS; k++)
+        {
+            struct WbGem *g = &wb.gems[p][k];
+            struct Thing *gem = thing_get(g->index);
+            if (g->index && thing_exists(gem) && gem->creation_turn == g->born && world_keepsake_gem_grade(gem) &&
+                thing_exists(heart))
+            {
+                struct Coord3d pos = heart->mappos;
+                pos.x.val += (k-2)*COORD_PER_STL;
+                pos.y.val -= 2*COORD_PER_STL;
+                pos.z.val = get_floor_height_at(&pos);
+                gem->owner = game.neutral_player_num;
+                move_thing_in_map(gem,&pos);
+                reset_interpolation_of_thing(gem);
+            }
+            g->index = 0;
+        }
     }
+    wb_portal_heroes(true);
+    if (WB_BLACKGLASS)
+        wb_keep_clear();
     struct Thing *boss = thing_get(wb_boss_idx);
     if ((wb_boss_idx > 0) && thing_exists(boss) && (boss->class_id == TCls_Creature) && !creature_is_dying(boss))
         world_remove_thing_quietly(boss);
@@ -2789,7 +3014,7 @@ static void wb_drive(struct Thing *thing, struct Thing *boss, int k, MapSlabCoor
         SYNCLOG("World boss: player %d's %s left the arena: it is put back", (int)thing->owner, thing_model_name(thing));
         cleanup_current_thing_state(thing);
         (void)k;
-        wb_move_to_corner(thing, (int)THING_RANDOM(thing, 4), (int)THING_RANDOM(thing, 12), x1, y1, x2, y2); /* (a corner of the arena) */
+        wb_move_to_south(thing, k%4, k/4, x1, x2, y2);
         set_start_state(thing);
         return;
     }
@@ -2801,8 +3026,23 @@ static void wb_drive(struct Thing *thing, struct Thing *boss, int k, MapSlabCoor
     if (creature_is_being_unconscious(thing) || creature_under_spell_effect(thing, CSAfF_Chicken) ||
         creature_under_spell_effect(thing, CSAfF_Freeze))
         return;
+    if (WB_BLACKGLASS && wb.abyss.stage < WB_THRONE && cctrl->combat_flags)
+    {
+        struct Thing *enemy=thing_get(cctrl->combat.battle_enemy_idx);
+        if (enemy==boss || (thing_exists(enemy) && (undead_sealed(enemy) ||
+            (undead_eye(enemy) && (!enemy->health || undead_heart_guarded(enemy))))))
+        {
+            cleanup_current_thing_state(thing);
+            set_start_state(thing);
+        }
+    }
     if ((cctrl->combat_flags != 0) || (cctrl->instance_id != CrInst_NULL))
         return; /* fighting, or in the middle of a blow or a spell */
+    if (WB_BLACKGLASS && wb.abyss.stage < WB_THRONE)
+    {
+        wb_keep_drive(thing,k);
+        return;
+    }
     if (get_chessboard_distance(&thing->mappos, &boss->mappos) < 3 * COORD_PER_STL)
         return; /* at the boss */
     if (world_boss_role_stands_off(thing, boss))
@@ -2839,6 +3079,61 @@ static void wb_boss_goes_for(struct Thing *boss, struct Thing *target)
         boss->continue_state = CrSt_GoodDoingNothing;
 }
 
+/* Ordinary hunting keeps a target several slabs away, even behind
+ * a crowd. After two seconds outside melee reach, look for a blow the
+ * boss can land now. The distance is between collision boxes, as in
+ * melee_combat_move. A ready spell or a swing always finishes first. */
+static TbBool wb_blocked_target(struct Thing *boss,struct Thing *nearest)
+{
+    const struct CreatureControl *ctrl=creature_control_get_from_thing(boss);
+    struct Thing *target=ctrl->combat_flags ? thing_get(ctrl->combat.battle_enemy_idx) : nearest;
+    if (!thing_exists(target) || !thing_is_creature(target) || target->health<=0 ||
+        (get_combat_distance(boss,target)<=284 &&
+         creature_can_see_combat_path(boss,target,get_combat_distance(boss,target))))
+    {
+        wb.pursuit.index=0;
+        return false;
+    }
+    if (wb.pursuit.index!=target->index || wb.pursuit.born!=target->creation_turn)
+    {
+        wb.pursuit=(struct WbMark){target->creation_turn,target->index};
+        wb.blocked_since=game.play_gameturn;
+        return false;
+    }
+    if (game.play_gameturn-wb.blocked_since<40 || ctrl->instance_id!=CrInst_NULL)
+        return false;
+    struct Thing *best=INVALID_THING;
+    long reach=285;
+    for (PlayerNumber p=0;p<PLAYERS_MAX;++p)
+    {
+        if (game.world_boss_joined[p]!=1)
+            continue;
+        for (int k=0;k<wb_pick_n[p];++k)
+        {
+            struct Thing *t;
+            if (!wb_pick_alive(p,k,&t) || t==target || thing_is_picked_up(t) || creature_is_being_unconscious(t))
+                continue;
+            const long gap=get_combat_distance(boss,t);
+            if (gap<reach && creature_can_see_combat_path(boss,t,gap) &&
+                creature_can_have_combat_with_creature(boss,t,gap,1,0)==AttckT_Melee)
+            {
+                best=t;
+                reach=gap;
+            }
+        }
+    }
+    if (!thing_exists(best))
+        return false;
+    wb_boss_goes_for(boss,best);
+    if (ctrl->combat.battle_enemy_idx!=best->index)
+        return false;
+    if (wb_watching())
+        SYNCLOG("World boss: switched after %lu turns out of reach, %d to %d, gap %ld",
+            (unsigned long)(game.play_gameturn-wb.blocked_since),target->index,best->index,reach);
+    wb.pursuit.index=0;
+    return true;
+}
+
 /** The creatures at the fight draw the boss as a magnet draws iron (the user, 2026-11-14: "He should walk to creatures
  *  and attack. If creatures flee a few tiles away, he targets another creature that is closer."). With nobody to
  *  fight it goes for the creature nearest to it (a hero left to itself stands about, or walks off looking for a
@@ -2848,9 +3143,10 @@ static void wb_boss_goes_for(struct Thing *boss, struct Thing *target)
 static void wb_boss_hunt(struct Thing *boss, struct Thing *nearest, MapCoordDelta nearest_dist)
 {
     struct CreatureControl *bctrl = creature_control_get_from_thing(boss);
-    if (((game.play_gameturn % 5) != 0) || creature_control_invalid(bctrl) || (bctrl->instance_id != CrInst_NULL) ||
-        creature_is_being_unconscious(boss) || thing_is_picked_up(boss) || creature_under_spell_effect(boss, CSAfF_Freeze) ||
+    if (creature_control_invalid(bctrl) || creature_is_being_unconscious(boss) || thing_is_picked_up(boss) || creature_under_spell_effect(boss, CSAfF_Freeze) ||
         creature_under_spell_effect(boss, CSAfF_Chicken))
+        return;
+    if (wb_blocked_target(boss,nearest) || game.play_gameturn%5 || bctrl->instance_id!=CrInst_NULL)
         return;
     {
         /* a Tank's Intimidation (world_intimidate.c, 2026-12-11): the boss goes for the one that roared, before the
@@ -2895,6 +3191,27 @@ static void wb_give_abilities(struct Thing *boss)
     struct CreatureControl *bctrl = creature_control_get_from_thing(boss);
     if ((crconf == NULL) || creature_control_invalid(bctrl))
         return;
+    if (WB_BLACKGLASS)
+    {
+        memset(bctrl->instance_available,0,sizeof(bctrl->instance_available));
+        if (wb_wolf())
+        {
+            const long wolf = get_id(creature_desc,"ABYSS_WOLF");
+            if (wolf > 0)
+                crconf = creature_stats_get(wolf);
+            else
+            {
+                const char *const preview[] = {"SWING_WEAPON_FIST","SPEED"};
+                for (int i = 0; i < 2; ++i)
+                {
+                    const long id = get_id(instance_desc,preview[i]);
+                    if (id > 0 && id < INSTANCE_TYPES_MAX)
+                        bctrl->instance_available[id] = true;
+                }
+                return;
+            }
+        }
+    }
     /* (the Avatar has no Heal as a boss: the user, 2026-11-29, "Remove the Heal spell from the Avatar"; it healed
        faster than a small team could hurt it) */
     const char *kind = creature_code_name(boss->model);
@@ -3104,6 +3421,9 @@ static void wb_payday_test(void)
     }
 }
 
+#include "world_boss_battle.inc"
+#include "world_boss_abyss.inc"
+
 void world_boss_turn(void)
 {
     if (!world_mode_active())
@@ -3121,8 +3441,6 @@ void world_boss_turn(void)
     wb_team_test();
     wb_payday_test();
     wb_sweep_apart();
-    if (game.world_boss_phase < WBP_Fight)
-        game.world_boss_kind = (uint8_t)wb_kind_of(game.world_boss_number); /* (the strip and window name the next one) */
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
     {
         /* the way home: the views stay at the Heart while the loading screen is up */
@@ -3251,6 +3569,27 @@ void world_boss_turn(void)
             SYNCLOG("World boss: the boss lies knocked out: it falls");
             kill_creature(boss, INVALID_THING, -1, CrDed_NoUnconscious);
         }
+        if (WB_BLACKGLASS && wb_boss_idx && thing_exists(boss) && wb.abyss.defeated)
+        {
+            wb_vampires(boss,0);
+            wb.fall = boss->mappos;
+            /* Overflow attackers have no slot on the boss. Detach them
+             * before the first book can reuse his thing index. */
+            for (PlayerNumber p=0; p<PLAYERS_MAX; ++p)
+                for (int k=0;k<wb_pick_n[p];++k)
+                {
+                    struct Thing *t;
+                    if (wb_pick_alive(p,k,&t) && creature_control_get_from_thing(t)->combat.battle_enemy_idx==boss->index)
+                    {
+                        cleanup_current_thing_state(t);
+                        set_start_state(t);
+                    }
+                }
+            if (!creature_batform_rebirth_leave(boss))
+                WARNLOG("Blackglass: bat swarm unavailable on departure");
+            wb_boss_idx = 0;
+            world_remove_thing_quietly(boss);
+        }
         const TbBool boss_alive = (wb_boss_idx > 0) && thing_exists(boss) && (boss->class_id == TCls_Creature) &&
             !creature_is_dying(boss);
         if (!boss_alive)
@@ -3276,6 +3615,11 @@ void world_boss_turn(void)
                             (int)(game.conf.crtr_conf.sprite_size * WB_SIZE_PERCENT / 100), (int)game.conf.crtr_conf.sprite_size);
                 }
             }
+            wb.cast = 0;
+            if (WB_BLACKGLASS)
+                for (PlayerNumber p=0;p<PLAYERS_MAX;++p)
+                    wb_mist_restore(p,true);
+            wb_portal_heroes(true);
             wb_rate();
             wb_drop_loot();
             wb_report_wait = true;
@@ -3312,13 +3656,35 @@ void world_boss_turn(void)
                     break;
                 }
         }
+        wb.fall = boss->mappos;
+        if (WB_BLACKGLASS)
+        {
+            if (!wb_keep_turn(boss))
+            {
+                wb_end(false);
+                return;
+            }
+        }
+        else while (wb.waves < 3 && (int64_t)boss->health*100 <= (int64_t)bctrl->max_health*(70-30*wb.waves))
+        {
+            wb.waves++;
+            wb_portal_wave();
+        }
+        wb_portal_heroes(false);
+        if (wb_quaking())
+        {
+            wb_shock_targets(true);
+            wb_quakewave_debris(game.play_gameturn - wb.quakewave);
+        }
         wb_watch_test(boss);
         wb_watch_uses(boss);
         wb_throw_watch_turn();
-        game.world_boss_health = (uint8_t)max(1L, min(100L, (long)boss->health * 100 / max(1L, (long)bctrl->max_health)));
+        game.world_boss_health = (uint8_t)max(1L, min(100L, (int64_t)boss->health * 100 / max(1L, (long)bctrl->max_health)));
         game.world_boss_thing = boss->index;
         game.world_boss_hp = (int32_t)max(0L, (long)boss->health);
         game.world_boss_hp_max = (int32_t)max(1L, (long)bctrl->max_health);
+        if (WB_BLACKGLASS && wb.abyss.stage < WB_THRONE)
+            wb_keep_status();
         if ((game.play_gameturn % 8) == 0)
         {
             boss->sprite_size = (unsigned short)(game.conf.crtr_conf.sprite_size * WB_SIZE_PERCENT / 100);
@@ -3337,7 +3703,7 @@ void world_boss_turn(void)
             {
                 SYNCLOG("World boss: the boss left the arena: it is put back");
                 cleanup_current_thing_state(boss);
-                wb_move_to(boss, (x1 + x2) / 2, (y1 + y2) / 2, 0);
+                wb_move_to(boss, (x1 + x2) / 2, WB_BLACKGLASS ? y1+6 : (y1 + y2) / 2, 0);
                 set_start_state(boss);
             }
         }
@@ -3362,6 +3728,9 @@ void world_boss_turn(void)
                 if (!creature_is_being_unconscious(thing))
                     alive++;
                 sum += (long)thing->health;
+                if (wb_quaking() &&
+                    get_creature_state_besides_interruptions(thing) == CrSt_CreatureEscapingDeath)
+                    continue;
                 if (box)
                     wb_drive(thing, boss, k, x1, y1, x2, y2);
                 world_boss_support_turn(thing, boss); /* (a Support creature helps its allies first) */
@@ -3450,25 +3819,24 @@ void world_boss_turn(void)
                     (long long)anger);
             }
         }
+        if (WB_BLACKGLASS)
+            wb_form_turn(boss);
         if (box && !thing_is_invalid(nearest))
         {
-            /* the keepers' Monks silence the boss too (2026-12-12, the user: "Monk's Consecrated Ground spell does not
-               work on the World Boss"): a Monk sent here as a Healer or Support stands back and is never in combat
-               with the boss, so the combat state never asked it to cast - asked here, the boss within its reach */
-            for (PlayerNumber mp = 0; mp < PLAYERS_MAX; mp++)
+            if ((!WB_BLACKGLASS || wb_dark_lord_turn(boss,nearest,nearest_dist)) &&
+                !wb_quakemaster_turn(boss,get_2d_distance(&boss->mappos,&nearest->mappos)))
             {
-                if (game.world_boss_joined[mp] != 1)
-                    continue;
-                for (int k = 0; k < (int)wb_pick_n[mp]; k++)
-                {
-                    struct Thing *monk;
-                    if (wb_pick_alive(mp, k, &monk) && world_consecrate_kind(monk) && !creature_is_being_unconscious(monk) &&
-                        !thing_is_picked_up(monk))
-                        world_consecrate_combat_turn(monk, boss);
-                }
+                wb_boss_hunt(boss, nearest, nearest_dist);
+                wb_boss_casts(boss);
             }
-            wb_boss_hunt(boss, nearest, nearest_dist);
-            wb_boss_casts(boss);
+        }
+        else if (wb.cast && !WB_BLACKGLASS)
+            wb_quakemaster_turn(boss, LONG_MAX); /* finish recovery even if everyone fled */
+        if (WB_BLACKGLASS)
+        {
+            for (PlayerNumber p=0;p<PLAYERS_MAX;++p)
+                wb_mist_restore(p,false);
+            wb_mist_turn();
         }
         if (sum != wb_quiet_sum)
         {
@@ -3487,6 +3855,7 @@ void world_boss_turn(void)
         break;
     }
     case WBP_Loot:
+        wb_flying_gems();
         for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         {
             /* (a Defeated keeper that leaves while the others take the loot: home at once) */
@@ -3597,13 +3966,16 @@ static void wb_stone_box(int x, int y, int w, int h, TbPixel frame, TbBool dim)
     LbDrawBox(x + w - u, y, u, h, frame);
 }
 
-static int wb_strip_box[4];             /* the timer strip on the screen (x, y, w, h); w 0: not drawn */
+static int wb_strip_box[5];             /* the timer strip on the screen (x, y, w, h); w 0: not drawn */
 
 void world_boss_strip_rect(int *r)
 {
-    memcpy(r, wb_strip_box, sizeof(wb_strip_box));
+    memcpy(r, wb_strip_box, 4*sizeof(*r));
 }
-static TbBool wb_strip_hover;           /* the mouse is over the strip while it can be clicked */
+static TbBool wb_drawer;
+static float wb_slide;
+static TbClockMSec wb_slide_time;
+static int wb_rows;
 static long wb_tapped_event = -1;       /* the event (world_boss_number) whose strip this player has tapped */
 static TbBool wb_sent;
 static GameTurn wb_sent_turn;           /* when this player's join was sent */
@@ -3652,7 +4024,7 @@ static TbBool wb_i_am_ready(void)
 static TbBool wb_strip_clickable(void);
 TbBool world_boss_strip_clickable(void)
 {
-    return wb_strip_clickable();
+    return game.world_boss_until != 0 && !observer_is_active() && !netstate_dedicated();
 }
 
 static TbBool wb_strip_clickable(void)
@@ -3674,7 +4046,6 @@ static void wbm_health_bar(const char *title, long hp, long ghost, long full);
 
 static void wb_draw_health_bar(void)
 {
-    static const char *const titles[4] = {"The Avatar", "The Horned Reaper", "The Dragon", "The Giant"};
     static long shown_event = -1;   /* the fight the trail belongs to */
     static long ghost;              /* where the pale part ends, in health */
     static long last_hp;
@@ -3707,7 +4078,7 @@ static void wb_draw_health_bar(void)
         ghost = max(hp, ghost - max(1L, (long)((int64_t)full * dt / 7000)));
     if (world_side_hud_modern())
     {
-        wbm_health_bar(titles[game.world_boss_kind % 4], hp, ghost, full); /* (the Molten look, 2026-11-29) */
+        wbm_health_bar(wb_keep_title(), hp, ghost, full); /* (the Molten look, 2026-11-29) */
         return;
     }
 
@@ -3749,7 +4120,7 @@ static void wb_draw_health_bar(void)
         LbDrawBox(bar_x, bar_y + bar_h - max(u, bar_h / 3), fill_w, max(u, bar_h / 3), red_dark);
     }
     /* its name above the bar's left end; the health it has left above its right end */
-    wb_text(bar_x, name_y, bar_w, px, 0, titles[game.world_boss_kind % 4]);
+    wb_text(bar_x, name_y, bar_w, px, 0, wb_keep_title());
     char left[24];
     snprintf(left, sizeof(left), "%ld", hp);
     wb_text(bar_x, name_y, bar_w, px, 2, left);
@@ -3873,21 +4244,12 @@ static void wb_sparkle(int bx, int by, int bw, int bh, long t)
     LbSpriteDrawResized(min(bx + bw - sw / 2, ui_safe_right_edge() - sw), cy, units, spr); /* ... and on the right edge (inside the safe area) */
 }
 
-/** Half of the game's button bar: its left end piece at (x, y), then its middle piece again and again up to the
- *  right edge of the screen, where it is cut square (no right end piece). lit: the glowing bar that goes over a
- *  button under the mouse. Returns the width of the left end piece on the screen. */
-static int wb_half_bar(int x, int y, int units, TbBool lit)
+static TbBool wb_can_select(int kind)
 {
-    const struct TbSprite *left = get_button_sprite(lit ? GBS_frontend_button_sta_l : GBS_frontend_button_std_l);
-    const struct TbSprite *mid = get_button_sprite(lit ? GBS_frontend_button_sta_c : GBS_frontend_button_std_c);
-    if ((left == NULL) || (mid == NULL) || (mid->SWidth <= 0))
-        return 0;
-    LbSpriteDrawResized(x, y, units, left);
-    const int cap = (left->SWidth * units + 8) / 16;
-    const int step = max(mid->SWidth * units / 16, 1);
-    for (int at = x + cap; at < ui_safe_right_edge(); at += step) /* (up to the safe area's edge) */
-        LbSpriteDrawResized(at, y, units, mid);
-    return cap;
+    if (kind == WB_ABYSS && !wb_keep_installed())
+        return false;
+    return wb_strip_clickable() && kind >= 0 && kind < min(3,world_circles_local_breached()) &&
+        (!wb_list_count() || game.world_boss_kind == kind);
 }
 
 static void wb_overlays_draw(void);
@@ -3907,106 +4269,42 @@ void world_boss_draw(int x, int y, int w)
     const PlayerNumber me = my_player_number;
     const uint8_t mine = ((me >= 0) && (me < PLAYERS_MAX)) ? game.world_boss_joined[me] : 0;
     const long left = (long)(GameTurnDelta)(game.world_boss_until - game.play_gameturn);
-    char clock[24], text[64];
-    wb_clock(clock, sizeof(clock), left);
-    const int kind = game.world_boss_kind % 4;
-    switch (game.world_boss_phase)
+    (void)x;
+    if (mine == 1 && game.world_boss_phase == WBP_Fight)
     {
-    case WBP_Waiting: snprintf(text, sizeof(text), "World Boss %s", clock); break;
-    case WBP_Open:
-    {
-        /* ready, with no clock, until a keeper joins; then the others have until the clock runs out */
-        /* (2026-12-12: the Players list's Ready starts it, 10 seconds after the last) */
-        if (game.world_boss_go != 0)
-            snprintf(text, sizeof(text), "World Boss starts in %ds", wb_go_seconds());
-        else if (wb_i_am_ready())
-            snprintf(text, sizeof(text), "Ready...");
-        else if (wb_list_count() >= WB_PLAYERS_LIMIT)
-            snprintf(text, sizeof(text), "World Boss full");
-        else
-            snprintf(text, sizeof(text), "World Boss ready");
-        break;
-    }
-    case WBP_Fight:
-        if (mine == 1)
-        {
-            wb_draw_health_bar(); /* at the fight: no clock; the boss's health at the top of the view */
-            return;
-        }
-        snprintf(text, sizeof(text), "World Boss fight");
-        break;
-    default:
-        if (mine == 1)
-            snprintf(text, sizeof(text), "%s falls! Home %s", (kind == 0) ? "Avatar" : (kind == 1) ? "Reaper" :
-                (kind == 2) ? "Dragon" : "Giant", clock);
-        else
-            snprintf(text, sizeof(text), "The World Boss has fallen");
-        break;
-    }
-    if (world_side_hud_modern())
-    {
-        /* the modern look (2026-11-26, the user: "World Boss Event", its right end square and against the screen's
-           edge): the event's name or state on the left, its clock or word on the right in ember */
-        char lpart[64], rpart[32];
-        snprintf(lpart, sizeof(lpart), "World Boss Event");
-        snprintf(rpart, sizeof(rpart), "%s", clock);
-        if (game.world_boss_phase == WBP_Open)
-        {
-            /* (2026-12-12: the Players list's Ready starts it, 10 seconds after the last) */
-            if (game.world_boss_go != 0)
-            {
-                snprintf(lpart, sizeof(lpart), "Starts in");
-                snprintf(rpart, sizeof(rpart), "%ds", wb_go_seconds());
-            } else
-            {
-                if (wb_i_am_ready())
-                    snprintf(lpart, sizeof(lpart), "Ready");
-                else if (wb_list_count() >= WB_PLAYERS_LIMIT)
-                    snprintf(lpart, sizeof(lpart), "World Boss full");
-                snprintf(rpart, sizeof(rpart), "%s", wb_i_am_ready() ? "..." : "Open");
-            }
-        } else if (game.world_boss_phase == WBP_Fight)
-            snprintf(rpart, sizeof(rpart), "Fight");
-        else if (game.world_boss_phase != WBP_Waiting)
-        {
-            if (mine == 1)
-                snprintf(lpart, sizeof(lpart), "%s falls! Home in", (kind == 0) ? "Avatar" : (kind == 1) ? "Reaper" :
-                    (kind == 2) ? "Dragon" : "Giant");
-            else
-            {
-                snprintf(lpart, sizeof(lpart), "The World Boss has fallen");
-                rpart[0] = '\0';
-            }
-        }
-        const TbBool clickable = wb_strip_clickable();
-        world_side_boss_strip(y, lpart, rpart, clickable, wb_strip_hover, wb_strip_box);
-        if (clickable && (wb_tapped_event != (long)game.world_boss_number))
-            wb_sparkle(wb_strip_box[0], y, wb_strip_box[2], wb_strip_box[3], (long)game.play_gameturn);
+        wb_draw_health_bar();
         return;
     }
-    /* The World Boss button (the user's design, 2026-11-14): half a button and half a square. Its left end is the
-       left end of the game's own button bar; its right end is cut square and lies against the right edge of the
-       screen, so the button stands out from that edge like a tab. Lit, as the game's buttons are, while the mouse is
-       on it and it can be clicked. */
-    (void)x;
-    const int upp = world_touch_dial_units(units_per_pixel);
-    const int bh = 16 * upp / 16;
-    const struct TbSprite *body = get_button_sprite(GBS_frontend_button_std_c);
-    const int bu = ((body != NULL) && (body->SHeight > 0)) ? max((bh * 16 + body->SHeight / 2) / body->SHeight, 1) : 16;
-    const int tw = max(w, 128 * upp / 16);
-    const int tx = ui_safe_right_edge() - tw;
-    const TbBool clickable = wb_strip_clickable();
-    wb_strip_box[0] = tx; wb_strip_box[1] = y; wb_strip_box[2] = tw; wb_strip_box[3] = bh;
-    const int cap = wb_half_bar(tx, y, bu, false);
-    if (clickable && wb_strip_hover)
-        wb_half_bar(tx - 6 * bu / 16, y - 6 * bu / 16, bu, true);
-    /* the lettering on the middle of the button's flat part, across and up and down */
-    const int px = 6 * upp / 16;
-    wb_text(tx + cap / 2, wb_text_y(y, bh, px), tw - cap / 2 - 2 * upp / 16, px, 1, text);
-    /* from the moment the countdown reaches 0 (the event opens) until this player taps the button: a small sparkle at
-       its ends, kept off the text so it stays readable */
-    if (clickable && (wb_tapped_event != (long)game.world_boss_number))
-        wb_sparkle(tx, y, tw, bh, (long)game.play_gameturn);
+    const TbClockMSec now = LbTimerClock();
+    const float step = min(1.f,(float)(now-wb_slide_time)/260.f);
+    wb_slide_time = now;
+    wb_slide = wb_drawer ? min(1.f,wb_slide+step) : max(0.f,wb_slide-step);
+    const float open = wb_slide*wb_slide*(3.f-2.f*wb_slide);
+    char status[3][32] = {{0}};
+    wb_rows = min(3,world_circles_local_breached());
+    int enabled = 0;
+    for (int k = 0; k < wb_rows; k++)
+    {
+        if (wb_can_select(k))
+            enabled |= 1<<k;
+        if (k==WB_ABYSS && !wb_keep_installed())
+            strcpy(status[k],"Missing");
+        else if (game.world_boss_phase == WBP_Waiting)
+            wb_clock(status[k],sizeof(status[k]),left);
+        else if (wb_list_count() && k != game.world_boss_kind)
+            strcpy(status[k],"Busy");
+        else if (game.world_boss_phase == WBP_Fight)
+            strcpy(status[k],"Fighting");
+        else if (game.world_boss_phase == WBP_Loot)
+            wb_clock(status[k],sizeof(status[k]),left);
+        else if (game.world_boss_go)
+            snprintf(status[k],sizeof(status[k]),"%ds",wb_go_seconds());
+        else
+            strcpy(status[k],wb_i_am_ready() ? "Ready" : wb_list_count() >= WB_PLAYERS_LIMIT ? "Full" : "Open");
+    }
+    world_side_boss_strip(y,wb_boss_names,status,wb_rows,enabled,open,wb_strip_box);
+    if (wb_strip_box[2] && enabled && !wb_drawer && wb_tapped_event != (long)game.world_boss_number)
+        wb_sparkle(wb_strip_box[0],y,wb_strip_box[4],wb_strip_box[4]/3,(long)game.play_gameturn);
 }
 
 /* The join window: every creature of this machine's keeper that may go (not imps), the best first. Eight rows show at
@@ -4025,7 +4323,7 @@ static struct GuiButton *wb_dd_btn;    /* the drop-down's button: its place on t
 static int wb_dd_pad;                  /* its edge above the first entry and below the last, pixels */
 static int wb_list_n;                  /* creatures listed */
 static int wb_scroll;                  /* the list's entry in the top row */
-static char wb_title[] = "World Boss Event";
+#define wb_title (wb_boss_names[wb_selected])
 static char wb_fight_text[16] = "Ready"; /* ("Unready" while ready: 2026-12-12) */
 static char wb_cancel_text[] = "Cancel";
 static char wb_close_text[] = "Close";
@@ -4834,7 +5132,7 @@ static void wb_pump_join(void)
                 return;
             /* (2026-12-12: Unready keeps the keeper in the Players list, not ready, with what is ticked) */
             set_players_packet_action(get_my_player(), PckA_WorldBossJoin, wb_lobby_word(),
-                ((uint32_t)WBC_LOBBY << 16) | (0xFFu << 24), 0, 0);
+                ((uint32_t)WBC_LOBBY << 16) | (0xFFu << 24), WB_KIND_BITS, 0);
             wb_leave_sent = true;
             wb_leave_turn = game.play_gameturn;
             return;
@@ -4872,7 +5170,7 @@ static void wb_pump_join(void)
         return;
     const int at = wb_queue_pos;
     ThingIndex t[3] = {0, 0, 0};
-    uint16_t roles = 0;
+    uint16_t roles = WB_KIND_BITS;
     for (int k = 0; (k < 3) && (at + k < wb_queue_n); k++)
     {
         t[k] = wb_queue[at + k];
@@ -4921,8 +5219,21 @@ static void wb_cancel_click(struct GuiButton *gbtn)
 
 static void wb_join_click(struct GuiButton *gbtn)
 {
-    (void)gbtn;
-    if (!wb_strip_clickable())
+    if (gbtn != NULL)
+    {
+        if (GetMouseX() < wb_strip_box[0]+wb_strip_box[4])
+        {
+            wb_drawer = !wb_drawer;
+            wb_slide_time = LbTimerClock();
+            return;
+        }
+        const int row = (GetMouseY()-wb_strip_box[1])*wb_rows/max(1,wb_strip_box[3]);
+        if (!wb_drawer || !wb_can_select(row))
+            return;
+        wb_selected = row;
+        wb_drawer = false;
+    }
+    if (!wb_can_select(wb_selected))
         return;
     wb_tapped_event = (long)game.world_boss_number; /* the sparkle stops */
     if (menu_is_active(GMnu_WORLD_BOSS_PICK))
@@ -4974,7 +5285,6 @@ static void wb_strip_maintain(struct GuiButton *gbtn)
         gbtn->pos_x = -4000;
         gbtn->flags &= ~(LbBtnF_Visible | LbBtnF_Enabled);
     }
-    wb_strip_hover = ((gbtn->flags & LbBtnF_MouseOver) != 0);
     {
         /* test switch KFX_WORLD_BOSSCLICK=1: once for each event, says whether a mouse at the strip's middle is over
            its button (the test the game's input makes), since an unattended run has no mouse to click with */
@@ -5265,6 +5575,8 @@ static void wbm_paint_players(struct UiCanvas *c, const struct UmStyle *st, floa
     #undef PS
 }
 
+#include "world_boss_difficulty.inc"
+
 static void wbm_paint(struct GuiMenu *gmnu)
 {
     struct GuiButton *btn[WBM_BTNS];
@@ -5309,9 +5621,10 @@ static void wbm_paint(struct GuiMenu *gmnu)
     wb_pl_sy = (float)wbm_y;
     wb_pl_u = u;
     const int pl_hot = wbm_pl_head_hot();
+    const struct WbDifficulty rating = wb_difficulty();
     /* all that the window shows, for its key */
     char key[1200];
-    int kn = snprintf(key, sizeof(key), "%.4f %d %d|%s|%s|%s|%d%d%d%d%d%d%d %d %d|", (double)u, pw, ph, count, select_text, ready_text,
+    int kn = snprintf(key, sizeof(key), "%d %.4f %d %d|%s|%s|%s|%d%d%d%d%d%d%d %d %d|", wb_selected, (double)u, pw, ph, count, select_text, ready_text,
         (int)ready, (int)dull_ready, (int)dull_select, (int)wbm_hot(btn[100]), (int)wbm_hot(btn[101]), (int)wbm_hot(btn[105]),
         (int)wbm_hot(btn[106]), wb_scroll, wb_list_n);
     for (int r = 0; (r < WB_ROWS) && (kn > 0) && (kn < (int)sizeof(key) - 64); r++)
@@ -5336,6 +5649,8 @@ static void wbm_paint(struct GuiMenu *gmnu)
                 (int)game.world_boss_lobby_roles[p][WBR_Healer], (int)game.world_boss_joined[p], (unsigned)um_hash("%s", wbm_player_name(p)));
     if ((kn > 0) && (kn < (int)sizeof(key) - 16))
         kn += snprintf(key + kn, sizeof(key) - (size_t)kn, "|h%d", pl_hot);
+    if (kn > 0 && kn < (int)sizeof(key)-80)
+        snprintf(key+kn,sizeof(key)-(size_t)kn,"|%d %s",rating.mark,rating.detail);
     wbm_host.name = "boss_window";
     wbm_host.slot = UmSl_BossWindow;
     if (um_host_begin(&wbm_host, pw + 2 * m, ph + 2 * m, key))
@@ -5444,6 +5759,7 @@ static void wbm_paint(struct GuiMenu *gmnu)
         }
         /* the Players list, right of the creatures (2026-12-12) */
         wbm_paint_players(c, st, (float)m, (float)m, u, flat, pl_hot);
+        wbm_difficulty(c,st,WX(WBM_PL_X),WX(354.0f),u,&rating);
         /* how many keepers are ready, or the start's countdown, above Ready; Ready (Unready) and Cancel (Close) */
         wbm_rect(108, &r);
         if (game.world_boss_go != 0)
@@ -5594,7 +5910,7 @@ static void wbc_paint_players(const struct GuiMenu *menu)
     const int x = menu->pos_x + menu->width + WbcGap*upp/16;
     const int y = menu->pos_y, pw = WbcRosterW*upp/16;
     const float u = (float)pw / (WBM_PL_IW + 24.0f);
-    const int ph = (int)(304*u);
+    const int ph = (int)(398*u);
     world_window_frame(x, y, pw, ph, max(1, upp/2));
     wb_pl_sx = x + (12.0f - WBM_PL_X)*u;
     wb_pl_sy = y - 50.0f*u;
@@ -5647,6 +5963,8 @@ static void wbc_paint_players(const struct GuiMenu *menu)
     }
     if (!row)
         world_window_plain(left, y+(int)(100*u), (int)(WBM_PL_IW*u), cap, 1, world_window_ink(WwI_Bright), "Tick creatures to join the list");
+    const struct WbDifficulty rating = wb_difficulty();
+    wbc_difficulty(left,y+(int)(300*u),u,&rating);
     wbc_pl_rect[0] = x; wbc_pl_rect[1] = y; wbc_pl_rect[2] = pw; wbc_pl_rect[3] = ph;
     wbc_pl_drawn = (unsigned long)LbTimerClock();
     if (hot >= 0)
@@ -5749,6 +6067,7 @@ static void wb_test_join(void)
     const char *again = getenv("KFX_WORLD_BOSSAGAIN"); /* =<n>: after a lost fight the test joins again, n times */
     if (joins > ((again != NULL) ? atoi(again) : 0))
         return;
+    wb_selected = getenv("KFX_WORLD_BOSSTHIRD") ? WB_ABYSS : getenv("KFX_WORLD_BOSSSECOND") != NULL;
     wb_fill_rows();
     if (wb_list_n == 0)
         return;
@@ -5776,7 +6095,7 @@ static struct GuiButton *wb_test_button(char what, int row)
         struct GuiButton *gbtn = &active_buttons[i];
         if ((gbtn->flags & LbBtnF_Active) == 0)
             continue;
-        if (what == 'S')
+        if (what == 'S' || what == 'L' || what == 'Q' || what == 'V')
         {
             if (gbtn->maintain_call == wb_strip_maintain)
                 return gbtn;
@@ -5862,8 +6181,14 @@ static void wb_mouse_test(void)
             SYNCLOG("World boss mouse test: step %c%d: %s", what, max(row, 0), (what == 'W') ? "wait" : "no such button on screen");
             return;
         }
-        const int x = gbtn->pos_x + gbtn->width / 2;
+        int x = gbtn->pos_x + gbtn->width / 2;
         int y = gbtn->pos_y + gbtn->height / 2;
+        if (what == 'R') /* hit the name, clear of the role drop-down */
+            x = gbtn->pos_x + gbtn->width/4;
+        if (what == 'S')
+            x = gbtn->pos_x + wb_strip_box[4]/2;
+        if ((what == 'L' || what == 'Q' || what == 'V') && wb_rows)
+            y = gbtn->pos_y + gbtn->height*(what == 'L' ? 1 : what == 'Q' ? 3 : 5)/(2*wb_rows);
         if (what == 'U')
             y = gbtn->pos_y + gbtn->width / 2;
         else if (what == 'D')
@@ -6032,15 +6357,13 @@ void world_boss_local_turn(void)
     const uint8_t mine = ((me >= 0) && (me < PLAYERS_MAX)) ? game.world_boss_joined[me] : 0;
     const uint8_t phase = game.world_boss_phase;
     const TbBool at_fight = (phase >= WBP_Fight) && (mine == 1); /* in the arena, until this keeper goes home */
-    /* the timer strip is a button while players may join and this one hasn't */
-    const TbBool want_bar = wb_strip_clickable();
-    if (!want_bar)
-        wb_strip_hover = false;
+    /* Keep the return timer accessible while collecting rewards. */
+    const TbBool want_bar = world_boss_strip_clickable() && !(at_fight && phase == WBP_Fight);
     if (want_bar && !menu_is_active(GMnu_WORLD_BOSS_BAR))
         turn_on_menu(GMnu_WORLD_BOSS_BAR);
     else if (!want_bar && menu_is_active(GMnu_WORLD_BOSS_BAR))
         turn_off_menu(GMnu_WORLD_BOSS_BAR);
-    if ((phase != WBP_Open) && menu_is_active(GMnu_WORLD_BOSS_PICK))
+    if ((phase != WBP_Open || (wb_list_count() && game.world_boss_kind != wb_selected)) && menu_is_active(GMnu_WORLD_BOSS_PICK))
         turn_off_menu(GMnu_WORLD_BOSS_PICK);
     if (phase != WBP_Open)
     {
@@ -6079,7 +6402,7 @@ void world_boss_local_turn(void)
         MapSlabCoord cx, cy;
         if (world_engine_slab(WB_ARENA_X, WB_ARENA_Y, &cx, &cy) || world_engine_slab_unloaded(WB_ARENA_X, WB_ARENA_Y, &cx, &cy))
         {
-            world_local_camera_to(subtile_coord_center(slab_subtile_center(cx)), subtile_coord_center(slab_subtile_center(cy)));
+            world_local_camera_to(subtile_coord_center(slab_subtile_center(cx)), subtile_coord_center(slab_subtile_center(cy+(WB_BLACKGLASS ? 28 : 0))));
             camera_away = true;
             camera_settled = false;
         }
@@ -6091,7 +6414,9 @@ void world_boss_local_turn(void)
         MapSlabCoord cx, cy;
         if (world_engine_slab(WB_ARENA_X, WB_ARENA_Y, &cx, &cy))
         {
-            world_local_camera_to(subtile_coord_center(slab_subtile_center(cx)), subtile_coord_center(slab_subtile_center(cy)));
+            /* The page becoming available used to undo the arrival view. */
+            world_local_camera_to(subtile_coord_center(slab_subtile_center(cx)),
+                subtile_coord_center(slab_subtile_center(cy+(WB_BLACKGLASS ? 28 : 0))));
             camera_settled = true;
             {
                 /* test switch KFX_WORLD_BOSSZOOM="zoom,dx,dy" (zoom 520 far to 12000 near; dx, dy slabs from the
@@ -6105,7 +6430,7 @@ void world_boss_local_turn(void)
                     struct DungeonCamera pose = ustate->dungeon_camera;
                     pose.zoom[false] = (int32_t)zoom;
                     pose.x += dx * STL_PER_SLB * COORD_PER_STL;
-                    pose.y += dy * STL_PER_SLB * COORD_PER_STL;
+                    pose.y += (dy-(WB_BLACKGLASS ? 28 : 0)) * STL_PER_SLB * COORD_PER_STL;
                     ustate->dungeon_camera = pose;
                     sync_local_camera_pose(get_my_user(), &pose);
                     SYNCLOG("World boss test: this machine's view zooms to %ld, %d slabs east and %d south of the middle", zoom, dx, dy);
@@ -6115,8 +6440,8 @@ void world_boss_local_turn(void)
             if (getenv("KFX_WORLD_BOSSLIGHT") != NULL)
             {
                 light_stat_refresh();
-                panel_map_update(slab_subtile(cx - WB_ARENA_HALF - WB_WALL, 0), slab_subtile(cy - WB_ARENA_HALF - WB_WALL, 0),
-                    (2 * (WB_ARENA_HALF + WB_WALL) + 1) * STL_PER_SLB, (2 * (WB_ARENA_HALF + WB_WALL) + 1) * STL_PER_SLB);
+                panel_map_update(slab_subtile(cx - WB_HALF_X - WB_WALL, 0), slab_subtile(cy - WB_HALF_Y - WB_WALL, 0),
+                    (2 * (WB_HALF_X + WB_WALL) + 1) * STL_PER_SLB, (2 * (WB_HALF_Y + WB_WALL) + 1) * STL_PER_SLB);
                 SYNCLOG("World boss test: lights and map refreshed");
             }
         }
@@ -6158,7 +6483,7 @@ void world_boss_local_turn(void)
     {
         /* test log (with the join or the watch switch): does this machine have the arena's ground and the boss, and
            is its view inside the arena? */
-        MapSlabCoord ax, ay;
+        MapSlabCoord ax = 0, ay = 0;
         const TbBool page = world_engine_slab(WB_ARENA_X, WB_ARENA_Y, &ax, &ay);
         const struct UserState *ustate = get_user_state(get_my_user());
         int crs = 0;
@@ -6243,6 +6568,10 @@ void world_boss_reset(void)
     game.world_boss_until = 0;
     game.world_boss_number = 0;
     game.world_boss_kind = 0;
+    wb_selected = 0;
+    wb_drawer = false;
+    wb_slide = 0;
+    memset(&wb, 0, sizeof(wb));
     game.world_boss_health = 0;
     game.world_boss_thing = 0;
     game.world_boss_hp = 0;
@@ -6265,7 +6594,7 @@ size_t world_boss_save_size(void)
     size_t n = sizeof(struct WbSaved);
     for (int p = 0; p < PLAYERS_MAX; p++)
         n += (sizeof(uint16_t) + sizeof(uint8_t)) * min((size_t)wb_pick_n[p], (size_t)WB_TEAM_MAX); /* (index and role) */
-    return n + sizeof(int64_t); /* (and the real-time end of the countdown: 2026-11-28; older games don't read it) */
+    return n + sizeof(int64_t) + sizeof(wb); /* (and the real-time end of the countdown: 2026-11-28; older games don't read it) */
 }
 
 void world_boss_save(uint8_t *buf)
@@ -6308,6 +6637,10 @@ void world_boss_save(uint8_t *buf)
     for (int p = 0; p < PLAYERS_MAX; p++)
         for (int k = 0; k < (int)s.pick_n[p]; k++)
             *at++ = wb_pick_role[p][k];
+    /* Optional BOS1 tail. Keep all seven ordinary drops, plus flying gems. */
+    struct WbBattle state = wb;
+    memcpy(state.loot, game.world_boss_loot, sizeof(state.loot));
+    memcpy(at, &state, sizeof(state));
 }
 
 TbBool world_boss_load(const uint8_t *buf, size_t len)
@@ -6327,7 +6660,7 @@ TbBool world_boss_load(const uint8_t *buf, size_t len)
     if (len < sizeof(s) + teams * sizeof(uint16_t))
         return false;
     game.world_boss_phase = (s.phase <= WBP_Loot) ? s.phase : WBP_Waiting;
-    game.world_boss_kind = s.kind;
+    game.world_boss_kind = s.kind <= WB_ABYSS ? s.kind : 0;
     game.world_boss_health = s.health;
     wb_arena_cut = ((s.arena_cut & 1) != 0);
     wb_travel = (uint8_t)((s.arena_cut >> 1) & 3);
@@ -6378,6 +6711,19 @@ TbBool world_boss_load(const uint8_t *buf, size_t len)
             for (int p = 0; p < PLAYERS_MAX; p++)
                 for (int k = 0; k < (int)s.pick_n[p]; k++)
                     wb_pick_role[p][k] = (uint8_t)world_boss_role_valid(*at++);
+    }
+    const size_t battle_base = offsetof(struct WbBattle, impact_turn);
+    if (len >= (size_t)(at - buf) + battle_base)
+    {
+        const size_t available = len - (size_t)(at - buf);
+        const size_t before_keep = offsetof(struct WbBattle, abyss);
+        const size_t before_guards = offsetof(struct WbBattle, extra_guardians);
+        const size_t before_pursuit = offsetof(struct WbBattle, blocked_since);
+        const size_t saved = available >= sizeof(wb) ? sizeof(wb) : available >= before_pursuit ? before_pursuit :
+            available >= before_guards ? before_guards :
+            available >= before_keep ? before_keep : battle_base;
+        memcpy(&wb,at,saved);
+        memcpy(game.world_boss_loot, wb.loot, sizeof(wb.loot));
     }
     if (teams > 0)
     {
@@ -6451,7 +6797,7 @@ static TbBool wb_send_cmd(int cmd, uint32_t par1)
 {
     if (get_players_packet_action(get_my_player()) != PckA_None)
         return false;
-    set_players_packet_action(get_my_player(), PckA_WorldBossJoin, par1, ((uint32_t)cmd << 16) | (0xFFu << 24), 0, 0);
+    set_players_packet_action(get_my_player(), PckA_WorldBossJoin, par1, ((uint32_t)cmd << 16) | (0xFFu << 24), WB_KIND_BITS, 0);
     wb_cmd_turn = game.play_gameturn;
     return true;
 }

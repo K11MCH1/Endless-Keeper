@@ -13,8 +13,8 @@ struct Thing;
 /** The remap to draw `thing` with when it is a water splash or drip and WATER_SHADER is on (OpenGL or Vulkan): the
  *  water's colour, shaded to `shade` (0-32, 32 or less than 0: none); NULL otherwise. Game thread. */
 const unsigned char *world_water_splash_remap(const struct Thing *thing, int shade);
-/* The Sahuagin's skin in blue-grey (2026-12-15): its sprite's greens recoloured, the shading kept; NULL for any other
- * thing. shade: 0-32 (32 unshaded). */
+/* Sahuagin skin or a custom sprite's silver or night ramp, including held, dead and afterimage frames.
+ * Other sprites return NULL. Shade 0-32 (32 unshaded). */
 const unsigned char *world_creature_skin_remap(const struct Thing *thing, int shade);
 #ifdef __cplusplus
 }

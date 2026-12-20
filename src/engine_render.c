@@ -417,24 +417,29 @@ struct ThingInterpolateResult interpolate_thing(struct Thing *thing)
 {
     struct ThingInterpolateResult result;
 
-    if (get_gameturn() - thing->creation_turn <= 1)
+    const TbBool fresh = get_gameturn() - thing->creation_turn <= 1;
+    /* mp: server */
+    if (fresh && !netstate_is_client())
     {
         // Set initial interp position when Thing has just been created
         thing->previous_mappos = thing->mappos;
         thing->previous_floor_height = thing->floor_height;
     }
 
-    // Interpolate position every frame
-    result.mappos.x.val = interpolate_coord_synced(thing->previous_mappos.x.val, thing->mappos.x.val);
-    result.mappos.y.val = interpolate_coord_synced(thing->previous_mappos.y.val, thing->mappos.y.val);
-    result.mappos.z.val = interpolate_synced(thing->previous_mappos.z.val, thing->mappos.z.val);
-    result.floor_height = interpolate_synced(thing->previous_floor_height, thing->floor_height);
+    /* A client receives only the bytes that changed. Initialising a new
+     * particle in the replicated slot corrupts the next reuse of that slot
+     * across distant chunks. Draw it at its current position locally. */
+    const struct Coord3d *prev = fresh ? &thing->mappos : &thing->previous_mappos;
+    result.mappos.x.val = interpolate_coord_synced(prev->x.val, thing->mappos.x.val);
+    result.mappos.y.val = interpolate_coord_synced(prev->y.val, thing->mappos.y.val);
+    result.mappos.z.val = interpolate_synced(prev->z.val, thing->mappos.z.val);
+    result.floor_height = fresh ? thing->floor_height : interpolate_synced(thing->previous_floor_height, thing->floor_height);
 
     // Cancel interpolation if distance to interpolate is too far. This is a
     // catch-all to solve any remaining interpolation bugs.
-    if ((abs(thing->previous_mappos.x.val - thing->mappos.x.val) >= 10000) ||
-        (abs(thing->previous_mappos.y.val - thing->mappos.y.val) >= 10000) ||
-        (abs(thing->previous_mappos.z.val - thing->mappos.z.val) >= 10000))
+    if ((abs(prev->x.val - thing->mappos.x.val) >= 10000) ||
+        (abs(prev->y.val - thing->mappos.y.val) >= 10000) ||
+        (abs(prev->z.val - thing->mappos.z.val) >= 10000))
     {
         ERRORLOG("The %s index %d owned by player %d moved an unrealistic distance((%d,%d,%d) to (%d,%d,%d)), refusing interpolation.",
                  thing_model_name(thing), (int)thing->index, (int)thing->owner,
@@ -3239,11 +3244,15 @@ static TbBool gel_shadow(MapSubtlCoord x, MapSubtlCoord y)
     return is_cube_trap(trap) && trap->trap.num_shots > 0;
 }
 
+#include "world_boss_floor.inc"
+
 static void poly_ground_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, TbBool on)
 {
     poly_ground = (on && (ice_shader_level > 0) && (ice_edges_level > 0)) ? 1 : 0;
     poly_gx = stl_x;
     poly_gy = stl_y;
+    if (on && wb_ground.radius)
+        wb_floor_tile(stl_x,stl_y);
 }
 
 static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct EngineCoord *engine_coordinate_2, struct EngineCoord *engine_coordinate_3, short textr_idx, long argument5)
@@ -4586,7 +4595,6 @@ static void engine_poly_world_set(struct BucketKindPolygonStandard *poly, const 
 
 static TbBool project_unclipped(struct Coord3d *pos, int32_t *x, int32_t *y);
 #include "world_vault_render.inc"
-
 static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, long plane_start, long plane_end)
 {
     struct Column *blank_colmn;
@@ -6052,7 +6060,7 @@ void draw_fastview_mapwho(struct Camera *cam, struct BucketKindJontySprite *jspr
             RendererAddDrawFlags(Lb_SPRITE_REMAP);
             lbSpriteReMapPtr = white_pal;
         } else {
-            if (thing->last_turn_damaged == get_gameturn())
+            if (wb_hit_flash(thing))
             {
                 RendererAddDrawFlags(Lb_SPRITE_REMAP);
                 lbSpriteReMapPtr = red_pal;
@@ -6355,7 +6363,7 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
     }
     if (undead_eye(thing))
     {
-        const int petal = min(7, 8 * thing->health / UD_EYE_HP);
+        const int petal = undead_eye_petals(thing);
         int idx = get_player_colored_button_sprite_idx(GBS_creature_flower_health_r1, thing->owner) - petal;
         const struct TbSprite *spr = get_button_sprite(idx);
         const int scale = max(32, (int)(units_per_pixel_ui_base * 2 * LbLerp(0.15, 1.0, hud_scale)));
@@ -6382,7 +6390,7 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
             if (!cc->combat_flags) return;
         }
     }
-    if (world_boss_no_flower(thing))
+    if (world_boss_is_active(thing))
         return; /* endless: a World Boss's health is the bar at the top of the screen */
     if (creature_submerge_look(thing) == SubLook_Hidden)
         return; /* endless: under water nothing shows where it is (creature_submerge.c) */
@@ -7005,6 +7013,8 @@ static void draw_subdivided_near_polygon(struct BucketKindPolygonNearFP *polygon
     struct PolyPoint point_k;
     struct PolyPoint point_l;
     vec_map = block_ptrs[polygon_data->block & 0x7FFF]; /* (0x8000: a door plan's see-through cube, endless) */
+    if (polygon_data->ground == WB_BROKEN_FLOOR)
+        vec_map = wb_floor_texture(vec_map,polygon_data->gx,polygon_data->gy);
     switch (polygon_data->subtype)
     {
     case 0:
@@ -7793,6 +7803,8 @@ void display_drawlist(void) // Draws isometric and 1st person view. Not frontvie
             case QK_PolygonStandard: // All textured polygons for isometric and 'far' textures in 1st person view
                 vec_mode = VM_QuadTextured;
                 vec_map = block_ptrs[item.polygonStandard->block & 0x7FFF]; /* (0x8000: a door plan's see-through cube) */
+                if (item.polygonStandard->ground == WB_BROKEN_FLOOR)
+                    vec_map = wb_floor_texture(vec_map,item.polygonStandard->gx,item.polygonStandard->gy);
                 draw_gpoly(&item.polygonStandard->vertex_first, &item.polygonStandard->vertex_second, &item.polygonStandard->vertex_third);
                 break;
             case QK_PolygonNearFP: // 'Near' textured polygons (closer to camera) in 1st person view
@@ -8357,6 +8369,7 @@ void draw_view(struct Camera *cam, unsigned char a2)
     fiddle_gamut(xcell, ycell + (cells_away+1));
 
     const int64_t plane_start_ns = get_time_tick_ns();
+    wb_floor_begin();
     draw_view_map_plane(cam, aposc, bposc, xcell, ycell);
     erc_active = false;
     const int64_t plane_ns = get_time_tick_ns() - plane_start_ns;
@@ -10435,7 +10448,7 @@ static TbBool creature_model_draw(struct Thing *thing)
         d.flash[0] = d.flash[1] = d.flash[2] = 1.0f;
         d.flash[3] = 0.5f;
     } else
-    if (thing->last_turn_damaged == get_gameturn())
+    if (wb_hit_flash(thing))
     {
         d.flash[0] = 1.0f;
         d.flash[1] = d.flash[2] = 0.1f;
@@ -10849,7 +10862,7 @@ void draw_jonty_mapwho(struct BucketKindJontySprite *jspr)
               }
           }
         } else {
-            if (thing->last_turn_damaged == get_gameturn())
+            if (wb_hit_flash(thing))
             {
                 RendererAddDrawFlags(Lb_SPRITE_REMAP);
                 lbSpriteReMapPtr = red_pal;

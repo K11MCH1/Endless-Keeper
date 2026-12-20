@@ -51,6 +51,7 @@ int world_circles_welcome_level(PlayerNumber plyr_idx);
 /** A keeper's imp dug a slab out: past the line of a circle it hasn't breached, the keeper is told. */
 void world_circles_dug(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y);
 /** The highest circle a keeper has breached (1..9). */
+int world_circles_local_breached(void);
 int world_circles_breached(PlayerNumber plyr_idx);
 /** A keeper gets a new start: it has breached the first circle only. */
 void world_circles_player_reset(PlayerNumber plyr_idx);

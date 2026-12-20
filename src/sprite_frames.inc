@@ -157,6 +157,9 @@ static TbBool frames_list(VALUE *root)
     int cap = 0;
     for (int i = 0; i < value_array_size(root); i++) {
         VALUE *node = value_array_get(root, i);
+        /* The regular loader applies per-animation colours before packing. */
+        if (value_bool(value_dict_get(node, "night_ramp")) > 0 ||
+            value_bool(value_dict_get(node, "silver_ramp")) > 0) return false;
         if (value_type(value_dict_get(node, "blender_scene")) == VALUE_STRING) return false;
         int views = value_bool(value_dict_get(node, "rotatable")) > 0 ? 5 : 1;
         for (int fp = 0; fp < 2; fp++) {

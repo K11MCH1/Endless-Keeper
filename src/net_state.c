@@ -549,7 +549,7 @@ TbBool netstate_is_client(void)
 
 /******************************************************************************/
 /* the page payload: the parts of a chunk page that are game state */
-#define NS_PG_MAP (sizeof(struct Map) * WP_CHUNK_STL_CELLS)
+#define NS_PG_MAP (sizeof(struct MapRecord) * WP_CHUNK_STL_CELLS)
 #define NS_PG_STAT (sizeof(unsigned short) * WP_CHUNK_STL_CELLS)
 #define NS_PG_LIGHT (sizeof(unsigned short) * WP_CHUNK_STL_CELLS)
 #define NS_PG_SLAB (sizeof(struct SlabMap) * WP_CHUNK_SLAB_CELLS)
@@ -558,7 +558,7 @@ TbBool netstate_is_client(void)
 
 static void page_gather(const struct WorldPage *pg, uint8_t *out)
 {
-    memcpy(out, pg->map, NS_PG_MAP); out += NS_PG_MAP;
+    wp_export_map(pg, out); out += NS_PG_MAP;
     memcpy(out, pg->stat_light, NS_PG_STAT); out += NS_PG_STAT;
     memcpy(out, pg->lightness, NS_PG_LIGHT); out += NS_PG_LIGHT;
     memcpy(out, pg->slab, NS_PG_SLAB); out += NS_PG_SLAB;
@@ -566,14 +566,17 @@ static void page_gather(const struct WorldPage *pg, uint8_t *out)
     memcpy(out, pg->ext_initial, NS_PG_EXT);
 }
 
-static void page_scatter(struct WorldPage *pg, const uint8_t *in)
+static TbBool page_scatter(struct WorldPage *pg, const uint8_t *in)
 {
-    memcpy(pg->map, in, NS_PG_MAP); in += NS_PG_MAP;
+    if (!wp_import_map(pg, in))
+        return false;
+    in += NS_PG_MAP;
     memcpy(pg->stat_light, in, NS_PG_STAT); in += NS_PG_STAT;
     memcpy(pg->lightness, in, NS_PG_LIGHT); in += NS_PG_LIGHT;
     memcpy(pg->slab, in, NS_PG_SLAB); in += NS_PG_SLAB;
     memcpy(pg->ext, in, NS_PG_EXT); in += NS_PG_EXT;
     memcpy(pg->ext_initial, in, NS_PG_EXT);
+    return true;
 }
 
 /******************************************************************************/
@@ -1506,10 +1509,19 @@ static uint8_t page_tmp[NS_PG_SIZE];
  *  the shadow takes the live ones first. */
 static TbBool page_unchanged(const struct WorldPage *pg, uint8_t *sh)
 {
-    struct Map *smap = (struct Map *)sh;
+    struct MapRecord *smap = (struct MapRecord *)sh;
+    TbBool same = true;
     for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
-        smap[i].mapwho = pg->map[i].mapwho;
-    if (memcmp(sh, pg->map, NS_PG_MAP) != 0) return false;
+    {
+        smap[i].block.mapwho = pg->map[i].mapwho;
+        if (!same)
+            continue; // still update every chain head before taking the delta
+        same = memcmp(&smap[i].block, &pg->map[i], sizeof(struct Map)) == 0;
+        for (int j = 0; j < PLAYER_MASK_WORDS - 1; j++)
+            if (smap[i].revealed_hi[j] != (pg->visibility[j] ? pg->visibility[j]->words[i] : 0))
+                same = false;
+    }
+    if (!same) return false;
     sh += NS_PG_MAP;
     if (memcmp(sh, pg->stat_light, NS_PG_STAT) != 0) return false;
     sh += NS_PG_STAT;
@@ -2352,15 +2364,11 @@ static TbBool fog_filter_on(void)
 static PlayerBitFlags fog_players_of_chunk(int32_t cx, int32_t cy)
 {
     PlayerBitFlags players = pmask_none();
-    for (int sy = 1; sy < WP_CHUNK_STL; sy += STL_PER_SLB)
-    {
-        for (int sx = 1; sx < WP_CHUNK_STL; sx += STL_PER_SLB)
-        {
-            const struct Map *mapblk = get_map_block_at(cx * WP_CHUNK_STL + sx, cy * WP_CHUNK_STL + sy);
-            if (!map_block_invalid(mapblk))
-                players = pmask_or(players, mapblk->revealed);
-        }
-    }
+    const struct WorldPage *pg = wp_page(cx, cy);
+    if (pg != NULL)
+        for (int sy = 1; sy < WP_CHUNK_STL; sy += STL_PER_SLB)
+            for (int sx = 1; sx < WP_CHUNK_STL; sx += STL_PER_SLB)
+                players = pmask_or(players, wp_visibility(pg, sy * WP_CHUNK_STL + sx));
     return players;
 }
 
@@ -4815,11 +4823,11 @@ static TbBool layout_warned = false;
 static struct WorldPage *cache_pg;
 static uint8_t cache_buf[NS_PG_SIZE];
 
-static void cache_flush(void)
+static TbBool cache_flush(void)
 {
-    if (cache_pg != NULL)
-        page_scatter(cache_pg, cache_buf);
+    TbBool ok = cache_pg == NULL || page_scatter(cache_pg, cache_buf);
     cache_pg = NULL;
+    return ok;
 }
 
 /** After the state changed under the client: its own indexes into the state are rebuilt. */
@@ -4836,7 +4844,7 @@ static void client_rebuild_local(void)
     } else
     {
         for (size_t i = 0; i < sizeof(game.map) / sizeof(game.map[0]); i++)
-            game.map[i].mapwho = 0;
+            game.map[i].block.mapwho = 0;
     }
     /* the thing lists: from the things this client has (the server sends only those near it) */
     static uint8_t in_list[THINGS_COUNT];
@@ -5151,11 +5159,11 @@ static void client_apply(const uint8_t *data, size_t len)
                 r.bad = true;
                 break;
             }
-            cache_flush();
+            r.bad |= !cache_flush();
             struct WorldPage *pg = world_paged ? wp_create(cx, cy) : NULL;
             if (pg != NULL)
             {
-                page_scatter(pg, r.p);
+                r.bad |= !page_scatter(pg, r.p);
                 pg->wanted_turn = keyframe_pass; /* marks pages named by this keyframe */
                 touch_page(cx, cy);
             }
@@ -5183,7 +5191,7 @@ static void client_apply(const uint8_t *data, size_t len)
             }
             if (cache_pg != pg)
             {
-                cache_flush();
+                r.bad |= !cache_flush();
                 page_gather(pg, cache_buf);
                 cache_pg = pg;
             }
@@ -5197,7 +5205,7 @@ static void client_apply(const uint8_t *data, size_t len)
             int32_t cx, cy;
             rd_get(&r, &cx, 4);
             rd_get(&r, &cy, 4);
-            cache_flush();
+            r.bad |= !cache_flush();
             if (!r.bad && world_paged)
             {
                 const struct WorldPage *gone = wp_page_of_subtile((MapSubtlCoord)cx * WP_CHUNK_STL, (MapSubtlCoord)cy * WP_CHUNK_STL);
@@ -5209,7 +5217,7 @@ static void client_apply(const uint8_t *data, size_t len)
         }
         case NsK_PageSetEnd:
         {
-            cache_flush();
+            r.bad |= !cache_flush();
             if (!world_paged)
                 break;
             /* the keyframe named every page the server has: the others go */
@@ -5247,7 +5255,7 @@ static void client_apply(const uint8_t *data, size_t len)
         if (r.bad)
             break;
     }
-    cache_flush();
+    r.bad |= !cache_flush();
     if (r.bad)
     {
         WARNLOG("Thin client: a broken record at turn %lu; asking for a keyframe", (unsigned long)h.turn);

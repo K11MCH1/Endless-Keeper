@@ -286,6 +286,7 @@ TbBool world_engine_slab_unloaded(int64_t wx, int64_t wy, MapSlabCoord *ex, MapS
 int world_loaded_chunks(int32_t *wcx, int32_t *wcy, int max);
 /** How many chunks are loaded now; how many the world keeps (explored). */
 int world_loaded_chunk_count(void);
+TbBool world_stream_can_scout(void);
 long world_stored_chunk_count(void);
 
 /** Development timer (KFX_WORLD_PROFILE=1, any level): world_prof_now() is 0 when it is off; world_prof_add adds

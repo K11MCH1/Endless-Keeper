@@ -821,15 +821,20 @@ void light_delete_light(long idx)
         struct ShadowCache* shdc = &game.lish.shadow_cache[lgt->shadow_index];
         light_shadow_cache_free(shdc);
     }
+    /* The Game Menu can leave a cursor switched off at disconnect.
+     * Turning it off already removed it from the active list. */
+    const TbBool linked = flag_is_set(lgt->flags2, LgtF2_InList) || !world_mode_active();
     if ((lgt->flags & LgtF_Dynamic) != 0)
     {
         light_total_dynamic_lights--;
-        light_remove_light_from_list(lgt, &game.thing_lists[TngList_DynamLights]);
+        if (linked)
+            light_remove_light_from_list(lgt, &game.thing_lists[TngList_DynamLights]);
     } else
     {
         light_total_stat_lights--;
         light_signal_stat_light_update_in_own_radius(lgt);
-        light_remove_light_from_list(lgt, &game.thing_lists[TngList_StaticLights]);
+        if (linked)
+            light_remove_light_from_list(lgt, &game.thing_lists[TngList_StaticLights]);
     }
     light_free_light(lgt);
 }

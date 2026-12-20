@@ -157,6 +157,7 @@
 #include "net_state.h"
 #include "world_attract.h"
 #include "world_stream.h"
+#include "world_assist.h"
 #include "world_game_rules.h"
 #include "world_menu.h"
 #include "world_game_menu.h"
@@ -896,6 +897,13 @@ TbBool toggle_computer_player(PlayerNumber plyr_idx)
         dungeon->computer_enabled |= 0x01;
     } else
     {
+        /* mp: server */
+        if (world_assist_mode(plyr_idx) >= 0 && !netstate_is_client())
+        {
+            world_assist_stand_down(plyr_idx);
+            /* Cancel the process that was waiting on the old task. */
+            setup_a_computer_player(plyr_idx,get_computer_player(plyr_idx)->model);
+        }
         dungeon->computer_enabled &= ~0x01;
     }
     struct Computer2 *comp;

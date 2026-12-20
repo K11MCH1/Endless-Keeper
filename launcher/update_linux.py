@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -18,6 +19,10 @@ REPO = "K11MCH1/Endless-Keeper"
 RELEASES = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download/"
 PIECES = Path("levels/endless_cfgs/setpieces/official")
+# Same pinned base and original assets as the Windows installer.
+BASE_URL = "https://github.com/dkfans/keeperfx/releases/download/v1.4.0/keeperfx_1_4_0_complete.7z"
+BASE_DIGEST = "sha256:82d9d5634e8ea6cabb8f62fbd4830b758919893863cd313517af256a3040a279"
+ORIGINALS = Path(__file__).with_name("linux-originals.txt")
 CHUNK = 512 * 1024
 
 
@@ -36,6 +41,10 @@ def request(url):
 def fetch(url, digest, archive):
     if not url.startswith(DOWNLOAD) or not re.fullmatch(r"sha256:[a-fA-F0-9]{64}", digest):
         raise ValueError("Missing trusted release URL or SHA-256 digest")
+    download_verified(url, digest, archive)
+
+
+def download_verified(url, digest, archive):
     sha = hashlib.sha256()
     print("Downloading 0")
     with request(url) as src, archive.open("xb") as dst:
@@ -132,14 +141,118 @@ def piece_count(folder):
     return sum((d / "setpiece.cfg").is_file() for d in folder.iterdir() if d.is_dir())
 
 
+def find_file(root, rel):
+    # CD and digital editions may use upper-case names on a case-sensitive disk.
+    for part in rel.parts:
+        if not root.is_dir():
+            return None
+        exact = root / part
+        if exact.exists():
+            root = exact
+        else:
+            root = next((p for p in root.iterdir() if p.name.lower() == part.lower()), None)
+            if root is None:
+                return None
+    return root if root.is_file() and root.stat().st_size else None
+
+
+def extract_base(work, root):
+    archive = work / "base.7z"
+    for tool, args in (("7zz", ["x", "-y"]), ("7z", ["x", "-y"]),
+                       ("bsdtar", ["-xf"]), ("cmake", ["-E", "tar", "xf"])):
+        exe = shutil.which(tool, path="/usr/bin:/bin")
+        if exe:
+            break
+    else:
+        raise ValueError("Install 7-Zip (7zz or 7z) or bsdtar to unpack KeeperFX, then try again.")
+    download_verified(BASE_URL, BASE_DIGEST, archive)
+    print("Unpacking 0")
+    # Only this exact, hash-verified archive goes to the external extractor.
+    with subprocess.Popen([exe, *args, archive], cwd=root, stdout=subprocess.DEVNULL) as proc:
+        try:
+            if proc.wait():
+                raise ValueError("Could not unpack KeeperFX. Check free space and your 7-Zip installation.")
+        except BaseException:
+            proc.kill()
+            raise
+    if not (root / "sound/sound.dat").is_file():
+        raise ValueError("KeeperFX sound files were not extracted")
+
+
+def setup_files(game, work, root, folder, need_base):
+    source = Path(folder).expanduser() if folder else game
+    if not source.is_dir():
+        raise ValueError("Choose the folder containing Dungeon Keeper's DATA and SOUND folders.")
+    imports = {}
+    for name in ORIGINALS.read_text().splitlines():
+        rel = relative(name)
+        if not find_file(game, rel):
+            original = find_file(source, rel)
+            if not original:
+                raise ValueError(f"Missing {name}. Choose a Dungeon Keeper or KeeperFX folder containing DATA and SOUND.")
+            imports[rel] = original
+    for i in range(2, 8):
+        name = Path(f"keeper{i:02}.ogg")
+        rel = Path("music") / name
+        track = find_file(source, name) or find_file(source, rel)
+        if track and not find_file(game, rel):
+            imports[rel] = track
+    # Validate the player's files before starting a large download. The Linux
+    # archive is already overlaid, so fill gaps only and leave its newer data intact.
+    if need_base:
+        extract_base(work, root)
+    for rel, original in imports.items():
+        dest = root / rel
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copyfile(original, dest)
+    files = []
+    for directory in ("campgns", "creatrs", "data", "fxdata", "ldata", "levels", "mods", "multiplayer", "music", "sound"):
+        for file in (root / directory).rglob("*"):
+            rel = file.relative_to(root)
+            dest = game / rel
+            if not file.is_file() or dest.is_symlink():
+                continue
+            # An empty original or sound bank failed preflight. Repair that
+            # placeholder, but never overwrite existing patch data or saves.
+            repair = rel in imports or rel.as_posix() in {"sound/sound.dat", "ldata/front.pal", "data/loading64.pal"}
+            if not dest.exists() or (repair and dest.is_file() and not dest.stat().st_size):
+                files.append((file, rel))
+    return files
+
+
+@contextlib.contextmanager
+def transaction(game):
+    work = Path(tempfile.mkdtemp(dir=game, prefix=".ek-update-"))
+    try:
+        files = []
+        yield work, files
+        # Do not interrupt the swap or rollback, including on launcher exit.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("Installing 1")
+        replace_files(game, work, files)
+    finally:
+        # Preserve recovery files if rollback itself failed.
+        backup = work / "backup"
+        if backup.exists() and any(p.is_file() or p.is_symlink() for p in backup.rglob("*")):
+            print("error Recovery files kept in", work)
+        else:
+            shutil.rmtree(work)
+
+
+def setup(game, source, need_base):
+    with transaction(game) as (work, files):
+        root = work / "files"
+        root.mkdir()
+        files.extend(setup_files(game, work, root, source, need_base))
+
+
 def install(game, url, digest, pieces):
     official = game / PIECES
     stamp = official / "release.sha256"
     if pieces and digest and stamp.is_file() and stamp.read_text().strip() == digest:
         print("result", piece_count(official), "current")
         return
-    work = Path(tempfile.mkdtemp(dir=game, prefix=".ek-update-"))
-    try:
+    with transaction(game) as (work, files):
         archive = work / "archive"
         root = work / "files"
         root.mkdir()
@@ -154,34 +267,30 @@ def install(game, url, digest, pieces):
             if not count:
                 raise ValueError("No set pieces in the download")
             (root / "release.sha256").write_text(digest)
-            files = [(root, PIECES)]
+            files.append((root, PIECES))
         else:
             if not (root / "endlesskeeper").is_file() or not os.access(root / "endlesskeeper", os.X_OK):
                 raise ValueError("Missing Linux game executable")
-            files = []
+            # Bootstrapping from a release predating Linux setup must not
+            # replace the launcher before it can import the player's files.
+            data = Path("ek-launcher-data/linux-originals.txt")
+            keep_setup = (game / data).is_file() and not (root / data).is_file() and not (game / "endlesskeeper").exists()
             for file in root.rglob("*"):
                 if file.is_dir():
                     continue
                 rel = file.relative_to(root)
+                if keep_setup and rel.parts[0] in {"ek-launcher", "ek-launcher-data", "ek-header.png"}:
+                    continue
                 if rel.parts[0].lower() == "save" or rel.name.lower() in {
-                    "endlesskeeper-launcher.cfg", "ek-launcher.cfg", "endless-keeper.ini", "keeperfx.cfg"
+                    "endlesskeeper-launcher.cfg", "ek-launcher.cfg", "endless-keeper.ini"
                 }:
+                    continue
+                if rel.name.lower() == "keeperfx.cfg" and ((game / rel).exists() or (game / rel).is_symlink()):
                     continue
                 if rel.is_relative_to(PIECES):
                     continue
                 files.append((file, rel))
-        # Do not interrupt the swap or rollback, including on launcher exit.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        print("Installing 1")
-        replace_files(game, work, files)
-        print("result", count)
-    finally:
-        # Preserve recovery files if rollback itself failed.
-        backup = work / "backup"
-        if backup.exists() and any(p.is_file() or p.is_symlink() for p in backup.rglob("*")):
-            print("error Recovery files kept in", work)
-        else:
-            shutil.rmtree(work)
+    print("result", count)
 
 
 def cancelled(*_):
@@ -197,15 +306,18 @@ def main(args):
                 raise ValueError("Release list too large")
             sys.stdout.buffer.write(data)
         return
-    mode, url, digest, folder = args
-    if mode not in ("game", "pieces"):
+    mode, first, second, folder = args
+    if mode not in ("game", "pieces", "setup"):
         raise ValueError("Unknown update action")
     game = Path(folder).resolve(strict=True)
     with contextlib.ExitStack() as stack:
         lock = os.open(game, os.O_RDONLY | os.O_DIRECTORY)
         stack.callback(os.close, lock)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        install(game, url, digest, mode == "pieces")
+        if mode == "setup":
+            setup(game, first, second == "base")
+        else:
+            install(game, first, second, mode == "pieces")
 
 
 if __name__ == "__main__":

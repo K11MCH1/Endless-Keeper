@@ -89,6 +89,7 @@
 
 #include <math.h>
 #include "world_stream.h"
+#include "world_assist.h"
 #include "net_state.h"
 #include "chat_box.h"
 #include "world_menu.h"
@@ -455,6 +456,26 @@ float get_game_key_axis_value(long key_id, TbBool ignore_mods)
     return cbtn_axis_value(get_game_key_controller_buttons(key_id));
 }
 
+/* A local game without a built-in server has no network peer to
+ * receive its own private commands. A host's line stays private too. */
+static void local_assist_reply(int plyr_idx, const char *text)
+{
+    if (world_game_menu_assist_notice(text)) return;
+    world_client_test_notice(text);
+    if (chat_box_active()) chat_box_add(-1,text);
+    else message_add(MsgType_Local,plyr_idx,text);
+}
+
+static TbBool local_assist_command(const char *text)
+{
+    /* mp: server */
+    if (text[0]!=cmd_char || strncasecmp(text+1,"assist",6) ||
+        (text[7] && text[7]!=' ' && text[7]!='\t') || !world_mode_active() ||
+        netstate_is_client() || observer_is_active()) return false;
+    world_assist_command_to(my_player_number,my_player_number,text+7,local_assist_reply);
+    return true;
+}
+
 /**
  *  Reacts on a keystoke by sending text message packets.
  */
@@ -480,7 +501,9 @@ static short get_players_message_inputs(void)
         if (text[0] != '\0') {
             memcpy(local_state.mp_message_text_last, text, PLAYER_MP_MESSAGE_LEN);
         }
-        if (!replay.load_enable && world_watchfire_command(text, cursor_x, cursor_y)) {
+        if (!replay.load_enable && local_assist_command(text)) {
+            /* Local permissions and replies never enter shared chat. */
+        } else if (!replay.load_enable && world_watchfire_command(text, cursor_x, cursor_y)) {
             /* endless worlds: "!watchfire" sets a watchfire down at the cursor; the line isn't sent */
         } else if (!replay.load_enable && world_delete_command(text)) {
             /* party dungeons: "!delete dungeon" asks first, in a box here; the line isn't sent */

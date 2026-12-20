@@ -93,7 +93,7 @@ static const struct WgrRuleInfo wgr_info[WgrR_Count] = {
         WGR_SLIDER_X},
 };
 
-/* The rooms, spells, doors and traps of the Rooms, Spells, Doors & Traps page. The order is saved: only append. */
+/* Availability and Options for both Create World panels. The order is saved: only append. */
 static const struct WgrItemInfo wgr_items[] = {
     {WgrI_Room, 1, 0, "TREASURE", "Treasury"},
     {WgrI_Room, 1, 0, "LAIR", "Lair"},
@@ -116,14 +116,14 @@ static const struct WgrItemInfo wgr_items[] = {
     {WgrI_Spell, 0, 0, "POWER_SPEED", "Speed Monster"},
     {WgrI_Spell, 0, 0, "POWER_OBEY", "Must Obey"},
     {WgrI_Spell, 0, 0, "POWER_CALL_TO_ARMS", "Call to Arms"},
-    {WgrI_Spell, 0, 1, "POWER_TUNNELLER", "Tunneller"},
+    {WgrI_Spell, 0, 0, "POWER_TUNNELLER", "Create Tunneller"},
     {WgrI_Spell, 0, 0, "POWER_HEAL_CREATURE", "Heal"},
     {WgrI_Spell, 0, 0, "POWER_CONCEAL", "Conceal Monster"},
     {WgrI_Spell, 0, 0, "POWER_HOLD_AUDIENCE", "Hold Audience"},
-    {WgrI_Spell, 0, 1, "POWER_SLOW", "Slow"},
-    {WgrI_Spell, 0, 1, "POWER_FLIGHT", "Flight"},
+    {WgrI_Spell, 0, 0, "POWER_SLOW", "Slow"},
+    {WgrI_Spell, 0, 0, "POWER_FLIGHT", "Flight"},
     {WgrI_Spell, 0, 1, "POWER_VISION", "Vision"},
-    {WgrI_Spell, 0, 1, "POWER_FREEZE", "Freeze"},
+    {WgrI_Spell, 0, 0, "POWER_FREEZE", "Freeze"},
     {WgrI_Spell, 0, 0, "POWER_LIGHTNING", "Lightning Strike"},
     {WgrI_Spell, 0, 0, "POWER_PROTECT", "Protect Monster"},
     {WgrI_Spell, 0, 0, "POWER_REBOUND", "Rebound"},
@@ -135,7 +135,7 @@ static const struct WgrItemInfo wgr_items[] = {
     {WgrI_Spell, 0, 1, "POWER_ARMAGEDDON", "Armageddon"},
     {WgrI_Door, 0, 0, "WOOD", "Wooden Door"},
     {WgrI_Door, 0, 0, "BRACED", "Braced Door"},
-    {WgrI_Door, 0, 0, "STEEL", "Steel Door"},
+    {WgrI_Door, 0, 0, "STEEL", "Iron Door"},
     {WgrI_Door, 0, 0, "MAGIC", "Magic Door"},
     {WgrI_Door, 0, 0, "SECRET", "Secret Door"},
     {WgrI_Door, 0, 0, "MIDAS", "Midas Door"},
@@ -146,8 +146,22 @@ static const struct WgrItemInfo wgr_items[] = {
     {WgrI_Trap, 0, 0, "LAVA", "Lava Trap"},
     {WgrI_Trap, 0, 0, "SENTRY", "Sentry Trap"},
     {WgrI_Trap, 0, 0, "WORD_OF_POWER", "Word of Power Trap"},
-    {WgrI_Trap, 0, 0, "TNT", "TNT"},
+    {WgrI_Trap, 0, 0, "TNT", "Demolition Trap"},
     {WgrI_Trap, 0, 0, "BALLISTA", "Ballista"},
+    /* The Endless portal pool, in map script order. */
+    {WgrI_Creature, 0, 0, "FLY", "Fly"},
+    {WgrI_Creature, 0, 0, "BUG", "Beetle"},
+    {WgrI_Creature, 0, 0, "SPIDER", "Spider"},
+    {WgrI_Creature, 0, 0, "DEMONSPAWN", "Demon Spawn"},
+    {WgrI_Creature, 0, 0, "TROLL", "Troll"},
+    {WgrI_Creature, 0, 0, "ORC", "Orc"},
+    {WgrI_Creature, 0, 0, "SORCEROR", "Warlock"},
+    {WgrI_Creature, 0, 0, "HELL_HOUND", "Hell Hound"},
+    {WgrI_Creature, 0, 0, "DARK_MISTRESS", "Dark Mistress"},
+    {WgrI_Creature, 0, 0, "BILE_DEMON", "Bile Demon"},
+    {WgrI_Creature, 0, 0, "TENTACLE", "Tentacle"},
+    {WgrI_Creature, 0, 0, "VAMPIRE", "Vampire"},
+    {WgrI_Creature, 0, 0, "DRAGON", "Dragon"},
 };
 #define WGR_ITEMS_USED ((int)(sizeof(wgr_items) / sizeof(wgr_items[0])))
 typedef char wgr_items_fit[(WGR_ITEMS_USED <= WGR_ITEMS) ? 1 : -1];
@@ -231,10 +245,11 @@ TbBool world_game_rules_item_on_in(const struct WorldGameRules *r, int k)
 
 int world_game_rules_item_how_in(const struct WorldGameRules *r, int k)
 {
-    if ((r == NULL) || (k < 0) || (k >= WGR_ITEMS))
+    if ((r == NULL) || (k < 0) || (k >= WGR_ITEMS_USED))
         return WgrH_Endless;
     const int h = (r->item[k] >> 2) & 3;
-    return (h > WgrH_Researched) ? WgrH_Endless : h;
+    const int last = (wgr_items[k].kind == WgrI_Creature) ? WgrH_Unlocked : WgrH_Researched;
+    return (h > last) ? WgrH_Endless : h;
 }
 
 int world_game_rules_risen_cap_in(const struct WorldGameRules *r, int kind)

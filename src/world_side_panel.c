@@ -4464,63 +4464,70 @@ int world_side_dial_draw(const struct TbSprite *disc, int frame)
     return top + (int)floorf((has_omen ? 134.0f : 116.0f) * u + 0.5f); /* (air between the day and the strip: the user) */
 }
 
-void world_side_boss_strip(int y, const char *left, const char *right, TbBool clickable, TbBool hover, int *box)
+void world_side_boss_strip(int y, const char *const *names, const char status[][32], int rows, int enabled, float open, int *box)
 {
     const float hu = sp_hud_u();
-    const float u = hu * 0.8f; /* (80% of the side panel's size, its words and sparkles too: the user, 2026-12-01) */
-    const TbBool flat = um_host_flat();
-    const int edge = (int)MyScreenWidth; /* (against the screen's very edge: the user; its words inside the safe area) */
-    const float inset = (float)max(0, edge - ui_safe_right_edge());
-    const int sw = (int)floorf(206.0f * u + inset + 0.5f), sh = (int)floorf(30.0f * u + 0.5f);
-    const int m = flat ? 0 : (int)ceilf(14.0f * u);
-    const int x0 = edge - sw - m, y0 = max(0, y - m);
-    const int w = edge - x0, h = y + sh + m - y0;
-    const int slid = sp_right_slide(hu); /* (TAB: off to the right, with the dial) */
-    if (sp_right_away())
-    {
-        box[2] = 0; /* (slid away and still: not painted, and its button goes) */
+    const float u = max(.72f, min(hu, (float)MyScreenWidth/480.0f));
+    const int edge = ui_safe_right_edge();
+    const int handle = (int)(46*u+.5f), row = (int)(42*u+.5f);
+    const int panel = (int)(254*u+.5f);
+    const int w = handle+panel, h = rows*row;
+    const int slid = world_side_hud_modern() ? sp_right_slide(hu) : 0;
+    if (world_side_hud_modern() && sp_right_away())
         return;
-    }
-    box[0] = edge - sw + slid;
+    const int x = edge-handle-(int)(panel*open+.5f)+slid;
+    y = min(y, (int)MyScreenHeight-h);
+    box[0] = x;
     box[1] = y;
-    box[2] = sw;
-    box[3] = sh;
-    const TbBool lit = clickable && hover;
-    char key[192];
-    snprintf(key, sizeof(key), "%s|%s|%d %.4f %d %d", left, right, (int)lit, (double)u, w, (int)flat);
+    box[2] = max(0, edge-x);
+    box[3] = h;
+    box[4] = handle;
+    const int mx = GetMouseX()-x, my = GetMouseY()-y;
+    int hot = -2;
+    if (mx >= 0 && mx < w && my >= 0 && my < h)
+        hot = mx < handle ? -1 : my/row;
+    char key[160];
+    snprintf(key,sizeof(key),"%d %d %d %d %d %s %s %s",w,h,hot,enabled,(int)um_host_flat(),status[0],status[1],rows > 2 ? status[2] : "");
     sp_boss_host.name = "side_boss";
     sp_boss_host.slot = UmSl_Boss;
-    if (um_host_begin(&sp_boss_host, w, h, key))
+    if (um_host_begin(&sp_boss_host,w,h,key))
     {
-        const unsigned long t0 = (unsigned long)LbTimerClock();
+        const unsigned long start = LbTimerClock();
         struct UiCanvas *c = &sp_boss_host.canvas;
-        const float bx0 = (float)(edge - sw - x0), by0 = (float)(y - y0), by1 = by0 + (float)sh; /* (its home place: the picture is what slides, not the box in it) */
-        const float r = (float)sh * 0.5f;
-        /* rounded on its left; on its right square and against the screen's edge (the canvas ends there: the box goes
-           on past it, so its right corners are cut off) */
-        const float bx1 = (float)w + r + 2.0f;
-        if (flat)
+        const int cy = h/2;
+        ui_fill_rrect(c,0,0,w+10,h,8*u,UIC(49,26,18,239),UIC(12,7,6,245),false);
+        ui_fill_rrect(c,1,1,handle,h-1,7*u,hot == -1 ? UIC(151,53,19,255) : UIC(92,37,21,245),UIC(24,9,8,250),false);
+        ui_stroke_rrect(c,.5f,.5f,w+10,h-.5f,8*u,max(1.f,u),hot == -1 ? UM_GOLD_HI : UIC(183,122,66,230));
+        /* The World Boss artwork already includes its crown. */
+        static unsigned char *boss_icon;
+        static int boss_w, boss_h;
+        if (!boss_icon)
+            boss_icon = sp_png_read(prepare_file_path(FGrp_FxData, "ui_icons/HUD/world_boss_icon.png"), &boss_w, &boss_h);
+        int iw = boss_w, ih = boss_h;
+        const unsigned char *icon = boss_icon ? boss_icon : sp_cut(4, &iw, &ih);
+        if (icon && iw > 0 && ih > 0)
         {
-            ui_fill_rrect(c, bx0, by0, bx1, by1, 0.0f, UIC(22, 15, 12, 255), UIC(22, 15, 12, 255), false);
-            ui_stroke_rrect(c, bx0, by0, bx1, by1, 0.0f, 1.0f, lit ? UM_GOLD_HI : UIC(104, 78, 36, 255));
-        } else
-        {
-            ui_shadow_rrect(c, bx0, by0, bx1, by1, r, (float)m, 4.0f * u, UIC(0, 0, 0, 150));
-            if (lit)
-                ui_glow_rrect(c, bx0, by0, bx1, by1, r, 10.0f * u, UIC(255, 120, 40, 70));
-            ui_fill_rrect(c, bx0, by0, bx1, by1, r, UIC(30, 18, 14, 220), UIC(10, 7, 6, 235), false);
-            ui_fill_rrect(c, bx0 + 1.0f, by0 + 1.0f, bx1, by0 + (float)sh * 0.5f, r, UIC(255, 190, 130, 22), UIC(255, 190, 130, 0), false);
-            ui_stroke_rrect(c, bx0, by0, bx1, by1, r, 1.0f, lit ? UIC(255, 214, 150, 150) : UIC(255, 214, 170, 44));
+            const float scale = min(34.f*u/iw, 34.f*u/ih);
+            const int width = max(1, (int)(iw*scale+.5f)), height = max(1, (int)(ih*scale+.5f));
+            ui_image_gain(c, (handle-width)/2, cy-height/2, width, height, icon, iw, ih, hot == -1 ? 1.2f : 1.f);
         }
-        const float pad = 14.0f * u;
-        const float tw = (float)w - bx0 - 2.0f * pad - inset;
-        const float rw = ui_text_width(UiF_Num, 16.0f * u, 0.0f, right);
-        const float lpx = ui_text_fit(UiF_Body, 12.0f * u, 0.0f, tw - rw - 8.0f * u, left);
-        ui_text_box(c, UiF_Body, lpx, bx0 + pad, by0, tw, (float)sh, 0, lit ? UM_SOFT : UM_DIM, 0.0f, !flat, left);
-        ui_text_box(c, UiF_Num, 16.0f * u, bx0 + pad, by0, tw, (float)sh, 2, UM_EMBER, 0.0f, !flat, right);
-        um_host_painted(&sp_boss_host, t0);
+        for (int k = 0; k < rows; k++)
+        {
+            const int y0 = row*k;
+            const TbBool live = (enabled & (1<<k)) != 0;
+            const TbBool lit = live && hot == k;
+            ui_fill_rrect(c,handle+u,y0+2*u,w+2,y0+row-2*u,3*u,
+                lit ? UIC(125,47,20,246) : UIC(52,31,22,220), UIC(19,11,9,218),false);
+            ui_stroke_rrect(c,handle+u,y0+2*u,w+2,y0+row-2*u,3*u,1,lit ? UM_GOLD_HI : UIC(157,107,62,130));
+            const float left = handle+12*u;
+            const float px = ui_text_fit(UiF_Head,16*u,0,151*u,names[k]);
+            ui_text_box(c,UiF_Head,px,left,y0,151*u,row,0,live ? UM_GOLD_HI : UM_DIM,0,true,names[k]);
+            const float rp = ui_text_fit(UiF_Num,14*u,0,72*u,status[k]);
+            ui_text_box(c,UiF_Num,rp,w-84*u,y0,72*u,row,2,live ? UM_EMBER : UM_SOFT,0,true,status[k]);
+        }
+        um_host_painted(&sp_boss_host,start);
     }
-    um_host_show(&sp_boss_host, x0 + slid, y0);
+    um_host_show(&sp_boss_host,x,y);
 }
 
 /******************************************************************************/

@@ -73,6 +73,7 @@
 #include "world_misdeeds.h"
 #include "world_attract.h"
 #include "world_boss.h"
+#include "world_keepsake.h"
 #include "world_hand.h"
 #include "world_migrate.h"
 #include "world_rivals.h"
@@ -265,6 +266,16 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
     // Some things can be picked not to be placed in hand, but for direct use
     if (thing_is_object(thing))
     {
+        if (world_mode_active() && world_keepsake_gem_grade(thing) > 0)
+        {
+            if (thing_is_dragged_or_pulled(thing) || thing_is_picked_up(thing) || world_boss_blocks_pickup(thing, plyr_idx))
+                return false;
+            return world_boss_loot_owner(thing) == plyr_idx ||
+                (subtile_revealed(thing->mappos.x.stl.num, thing->mappos.y.stl.num, plyr_idx) &&
+                 (is_neutral_thing(thing) || thing->owner == plyr_idx));
+        }
+        if (world_mode_active() && world_boss_loot_owner(thing) != PLAYER_NONE)
+            return world_boss_loot_owner(thing) == plyr_idx;
         if (object_is_pickable_by_hand_for_use(thing, plyr_idx))
             return true;
         if (object_is_pickable_by_hand_to_hold_by_player(thing, plyr_idx))
@@ -272,8 +283,6 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
         /* endless worlds (2026-11-10): a spellbook or a special box is picked up, or used, only where it lies on the
            player's own ground (claimed floor or a room). The hand's power would take the player's own ones wherever
            the player sees them: an ally's dungeon too, now that a party's allies see what each other sees. */
-        if (world_mode_active() && (world_boss_loot_owner(thing) != PLAYER_NONE))
-            return (world_boss_loot_owner(thing) == plyr_idx); /* a World Boss's loot: its own player's only */
         if (world_mode_active() && (thing_is_spellbook(thing) || thing_is_special_box(thing)))
             return false;
     }
@@ -1857,9 +1866,22 @@ TbResult use_power_hand(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoor
     {
         return Lb_FAIL;
     }
+    /* Hero-coloured courtyard slabs reject the normal gold power.
+     * A private arena pile is already validated by the Hand above. */
+    if (world_mode_active() && world_boss_loot_owner(thing) == plyr_idx && object_is_gold_pile(thing))
+        return world_boss_take_gold(thing, plyr_idx) ? Lb_SUCCESS : Lb_FAIL;
+    if (world_mode_active() && world_keepsake_gem_grade(thing) > 0)
+    {
+        if (!is_power_available(plyr_idx, PwrK_HAND))
+            return Lb_FAIL;
+        if (world_boss_loot_owner(thing) == plyr_idx)
+            return world_boss_collect(thing, plyr_idx) ? Lb_SUCCESS : Lb_FAIL;
+        return world_keepsake_take(plyr_idx, thing) ? Lb_SUCCESS : Lb_FAIL;
+    }
     if (thing_is_special_box(thing))
     {
         activate_dungeon_special(thing, player);
+
         return Lb_OK;
     }
     if (!is_power_available(plyr_idx, PwrK_HAND)) {

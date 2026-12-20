@@ -3085,6 +3085,10 @@ short creature_in_combat(struct Thing *creatng)
         set_start_state(creatng);
         return 0;
     }
+    /* A crowd can trigger a combat re-evaluation on every turn. Let a
+     * live boss finish its action before changing weapon or opponent. */
+    if (cctrl->instance_id!=CrInst_NULL && world_boss_is_active(creatng))
+        return 1;
     {
         /* endless: Intimidation - a Tank's roar, and a held creature turns on the one that roared (2026-12-11) */
         const int turned = world_intimidate_combat_turn(creatng, enmtng);

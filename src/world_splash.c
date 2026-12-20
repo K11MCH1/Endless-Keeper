@@ -21,6 +21,7 @@
 #include "map_data.h"
 #include "slab_data.h"
 #include "sprite_recolour.h"
+#include "custom_sprites.h"
 #include "thing_data.h"
 #include "thing_list.h"
 #include "creature_submerge.h"
@@ -325,10 +326,63 @@ static TbBool skin_afterimage(const struct Thing *thing)
     return false;
 }
 
+/* The Hags use sprite-local neutral and night colours. Use the regular fade for
+ * the rest of the sprite and pearl shades as the indexed software fallback. */
+static const unsigned char *hag_remap(int shade, TbBool night)
+{
+    static const unsigned char pearl[SILVER_COUNT] = {85,86,87,88,89,90,91,92,92,204,204,205};
+    static unsigned char tables[2][33][256];
+    static unsigned char colours[2][33][3 * 256];
+    static TbBool made[2][33];
+    const int light = (shade < 0 || shade > 32) ? 32 : shade;
+    const int kind = night ? 1 : 0;
+    unsigned char *row = tables[kind][light];
+    unsigned char *rgb = colours[kind][light];
+    if (!made[kind][light])
+    {
+        unsigned char levels[256] = {0};
+        for (int i = 0; i < 256; i++)
+        {
+            int base = i;
+            if (!night && i >= SILVER_FIRST && i < SILVER_FIRST + SILVER_COUNT)
+            {
+                const int k = i - SILVER_FIRST;
+                base = pearl[k];
+                const int value = (sprite_silver_levels[k] * light + 16) / 32;
+                levels[i] = 1;
+                memset(rgb + 3 * i, value, 3);
+            }
+            row[i] = light == 32 ? (unsigned char)base : pixmap.fade_tables[256 * light + base];
+        }
+        /* The transparent entry distinguishes each row from an ordinary fade. */
+        if (night)
+        {
+            for (int i = 0; i < NIGHT_COUNT; i++)
+            {
+                const struct NightInk *ink = &night_inks[i];
+                const int k = ink->index;
+                row[k] = light == 32 ? ink->fallback : pixmap.fade_tables[256 * light + ink->fallback];
+                levels[k] = 1;
+                rgb[3 * k] = (ink->r * light + 16) / 32;
+                rgb[3 * k + 1] = (ink->g * light + 16) / 32;
+                rgb[3 * k + 2] = (ink->b * light + 16) / 32;
+            }
+        }
+        row[0] = (unsigned char)((night ? 0x70 : 0xB0) + light);
+        sprite_recolour_register_rgb(row, levels, rgb);
+        made[kind][light] = true;
+    }
+    return row;
+}
+
 const unsigned char *world_creature_skin_remap(const struct Thing *thing, int shade)
 {
     if ((thing == NULL) || (engine_palette == NULL) || !fade_tables_ready)
         return NULL;
+    if (custom_sprite_uses_silver(thing->anim_sprite))
+        return hag_remap(shade, false);
+    if (custom_sprite_uses_night(thing->anim_sprite))
+        return hag_remap(shade, true);
     if (thing->class_id == TCls_EffectElem)
     {
         if (!skin_afterimage(thing))

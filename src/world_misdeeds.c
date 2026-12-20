@@ -1195,6 +1195,14 @@ static struct Thing *md_near_find(const struct MdNear *list, const struct Thing 
         if ((abs(coord_slab(other->mappos.x.val) - coord_slab(thing->mappos.x.val)) <= slabs) &&
             (abs(coord_slab(other->mappos.y.val) - coord_slab(thing->mappos.y.val)) <= slabs) && (list[i].rank > found_rank))
         {
+            /* Endless world: a freed slot can be reused before the next sample, even on
+             * the same turn. Never pass a former guard's share of damage to its replacement. */
+            if ((uint32_t)other->creation_turn > list[i].turn)
+                continue;
+            const struct MdRec *rec = md_peek(other);
+            const int vice = (list == md_terr) ? MdV_Territorial : MdV_Shortcut;
+            if ((rec == NULL) || (md_vice_rank(rec, vice) != list[i].rank))
+                continue;
             found = other;
             found_rank = list[i].rank;
         }

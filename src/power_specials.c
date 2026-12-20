@@ -618,8 +618,14 @@ void make_unsafe(PlayerNumber plyr_idx)
 void activate_dungeon_special(struct Thing *cratetng, struct PlayerInfo *player)
 {
     SYNCDBG(6,"Starting");
-    if (world_boss_collect(cratetng, player->id_number))
-        return; /* endless worlds: a World Boss's loot, collected for the storage at home */
+    /* Only the recipient can activate a private drop. Never fall through
+     * to ordinary activation for another keeper's book or level box. */
+    if (world_boss_loot_owner(cratetng) != PLAYER_NONE)
+    {
+        if (thing_is_special_box(cratetng))
+            world_boss_collect(cratetng, player->id_number);
+        return;
+    }
     if (world_progress_activate(cratetng, player))
         return; /* endless worlds: a research or lore book */
     struct Coord3d pos;

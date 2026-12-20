@@ -1549,7 +1549,8 @@ static TngUpdateRet object_update_object_scale(struct Thing *objtng)
     int spr_size;
     unsigned char start_frame = objtng->current_frame;
     if (objtng->lair.belongs_to) {
-        spr_size = game.conf.crtr_conf.sprite_size + (game.conf.crtr_conf.sprite_size * cctrl->exp_level * game.conf.crtr_conf.exp.size_increase_on_exp) / 100;
+        const int level = creature_size_exp_level(cctrl->exp_level);
+        spr_size = game.conf.crtr_conf.sprite_size + (game.conf.crtr_conf.sprite_size * level * game.conf.crtr_conf.exp.size_increase_on_exp) / 100;
         spr_size = world_misdeeds_lair_size(creatng, spr_size); /* endless: Contracts (Bed and Board) */
     } else {
         spr_size = objst->sprite_size_max;
@@ -1799,6 +1800,8 @@ TngUpdateRet move_object(struct Thing *thing)
 
 TngUpdateRet update_object(struct Thing *thing)
 {
+    if (undead_eye(thing) && !(thing->flags & TAF_Vault) && !undead_eye_update(thing))
+        return TUFRet_Deleted;
     SYNCDBG(18,"Starting for %s",thing_model_name(thing));
     TRACE_THING(thing);
 

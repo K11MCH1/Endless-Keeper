@@ -453,6 +453,8 @@ TbBool there_is_virgin_entrance_for_computer(const struct Computer2 *comp)
 
 long computer_check_dig_to_entrance(struct Computer2 *comp, struct ComputerProcess *cproc)
 {
+    if (world_keeper_ai_is_assistant(comp->dungeon->owner))
+        return CProcRet_Wait; /* no global entrance counts or a competing portal route */
     SYNCDBG(18,"Starting");
     struct Dungeon* dungeon = comp->dungeon;
     int neutral_entrances = count_entrances(comp, game.neutral_player_num);
@@ -487,6 +489,12 @@ long computer_check_dig_to_entrance(struct Computer2 *comp, struct ComputerProce
 
 long computer_finds_nearest_entrance2(struct Computer2 *comp, struct Coord3d *startpos, struct Room **retroom, short from_plyr_idx)
 {
+    /* The human assistant plans a single route using only discovered portals. */
+    if (world_keeper_ai_is_assistant(comp->dungeon->owner))
+    {
+        *retroom = NULL;
+        return 0;
+    }
     struct Dungeon* dungeon = comp->dungeon;
     if (from_plyr_idx < 0)
         from_plyr_idx = game.neutral_player_num;
@@ -920,6 +928,10 @@ long computer_setup_dig_to_gold(struct Computer2 *comp, struct ComputerProcess *
  */
 long computer_check_dig_to_gold(struct Computer2 *comp, struct ComputerProcess *cproc)
 {
+    /* DigToGold keeps walking its entire vein even after a raid or
+     * page freeze. The world planner pays for each short approach. */
+    if (world_keeper_ai_is_assistant(comp->dungeon->owner))
+        return CProcRet_Wait;
     // If we have treasure room
     if (!dungeon_has_room_of_role(comp->dungeon, RoRoF_GoldStorage))
     {
@@ -944,6 +956,8 @@ long computer_check_dig_to_gold(struct Computer2 *comp, struct ComputerProcess *
 
 long computer_check_sight_of_evil(struct Computer2 *comp, struct ComputerProcess *cproc)
 {
+    if (world_keeper_ai_is_assistant(comp->dungeon->owner))
+        return CProcRet_Wait; /* let the planner choose a clue and protect the payroll */
     struct Dungeon* dungeon = comp->dungeon;
     if (cproc->process_configuration_value_4 >= get_gameturn()) {
         return CProcRet_Wait;
