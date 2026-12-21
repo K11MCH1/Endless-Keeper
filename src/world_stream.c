@@ -26,6 +26,7 @@
 #include "world_ruletest.h"
 #include "world_circles.h"
 #include "world_misdeeds.h"
+#include "world_torture.h"
 #include "world_champion.h"
 
 #include <string.h>
@@ -354,6 +355,7 @@ struct WorldState {
     int64_t home_x, home_y;            /* world slab of the player's heart */
     struct WorldPortal *portals;
     int portal_count, portal_cap;
+    GameTurn neutral_notice[PLAYERS_MAX]; /* per Keeper for this session only, zero until warned */
     TbBool rebind_hearts;              /* set after loading a save: bind_hearts on the next turn */
     struct WorldLairWait lair_waits[WORLD_LAIR_WAITS_MAX]; /* not saved: a save drops lairs still waiting */
     GameTurn keeper_last_near[WORLD_MAX_KEEPERS]; /* last turn a human was near an awake keeper (not saved) */
@@ -4120,6 +4122,70 @@ static void liqsnd_loaded_chunk(int32_t wcx, int32_t wcy, MapSlabCoord sx0, MapS
         liqsnd_chunk_kind(wcx, wcy, sx0, sy0, SlbT_WATER, LIQSND_WATER_CELL, liqsnd_water_model, LIQSND_WATER_RANGE, true);
 }
 
+/* Forest grass cannot be claimed. Connect cave mouths, chunk crossings and
+ * loot to one another on existing path slabs. Every crossing is an endpoint
+ * on both pages, so even frozen neighbours need no lookahead. Use the same
+ * terrain pass on old chunks before navigation and the client pages are built. */
+static void forest_paths(struct WorldChunkData *cd, MapSlabCoord sx0, MapSlabCoord sy0)
+{
+    const int forest = wg_biome_texture(WgB_DarkForest);
+    if (world_gen_version() < WG_FOREST_VERSION || !memchr(cd->texture,forest,WG_CHUNK_CELLS))
+        return;
+    const int step[] = {-1,1,-WG_CHUNK,WG_CHUNK};
+    uint8_t end[WG_CHUNK_CELLS] = {0}, trail[WG_CHUNK_CELLS] = {0};
+    for (int i=0; i<WG_CHUNK_CELLS; ++i)
+    {
+        if (cd->kind[i]!=SlbT_PATH) continue;
+        if (i%WG_CHUNK==0 || i%WG_CHUNK==WG_CHUNK-1 || i<WG_CHUNK || i>=WG_CHUNK_CELLS-WG_CHUNK ||
+            (cd->texture[i]==forest && !forest_cover(sx0+i%WG_CHUNK,sy0+i/WG_CHUNK)))
+            end[i]=1;
+        else for (int d=0; d<4; ++d)
+        {
+            int j=i+step[d];
+            if (cd->kind[j]!=SlbT_PATH && cd->kind[j]!=SlbT_ROCK &&
+                cd->kind[j]!=SlbT_LAVA && cd->kind[j]!=SlbT_WATER)
+                end[i]=1;
+        }
+    }
+    for (int t=0; t<cd->thing_count; ++t)
+    {
+        const struct WorldThing *th=&cd->things[t];
+        const int x=th->x/(COORD_PER_STL*STL_PER_SLB), y=th->y/(COORD_PER_STL*STL_PER_SLB);
+        if (th->oclass==TCls_Object && x>=0 && y>=0 && x<WG_CHUNK && y<WG_CHUNK)
+            end[y*WG_CHUNK+x]=1;
+    }
+    /* Grow each connected trail by the shortest branch to its next endpoint.
+     * Leave the interiors wooded and never cut through a wall or a puzzle. */
+    for (int start=0; start<WG_CHUNK_CELLS; ++start)
+    {
+        if (!end[start] || trail[start] || cd->kind[start]!=SlbT_PATH) continue;
+        int parent[WG_CHUNK_CELLS]={0}, queue[WG_CHUNK_CELLS];
+        int tail=0, join=start;
+        queue[tail++]=start;
+        parent[start]=start+1;
+        for (int head=0; head<tail; ++head)
+        {
+            const int i=queue[head];
+            if (trail[i]) { join=i; break; }
+            for (int d=0; d<4; ++d)
+            {
+                const int j=i+step[d];
+                if (j<0 || j>=WG_CHUNK_CELLS || abs(i%WG_CHUNK-j%WG_CHUNK)>1 ||
+                    parent[j] || cd->kind[j]!=SlbT_PATH) continue;
+                parent[j]=i+1;
+                queue[tail++]=j;
+            }
+        }
+        for (int i=join; ; i=parent[i]-1)
+        {
+            trail[i]=1;
+            if (cd->texture[i]==forest)
+                cd->texture[i]=cd->texture_initial[i]=wg_biome_texture(WgB_Earthen);
+            if (i==start) break;
+        }
+    }
+}
+
 /** Writes chunks into the window. The band's columns must have been released (clear_band). */
 static void fill_chunks(struct FillChunk *list, int count)
 {
@@ -4128,6 +4194,7 @@ static void fill_chunks(struct FillChunk *list, int count)
     {
         struct WorldChunkData *cd = list[c].cd;
         MapSlabCoord sx0 = window_chunk_slab(list[c].lcx), sy0 = window_chunk_slab(list[c].lcy);
+        forest_paths(cd,sx0,sy0);
         for (int i = 0; i < WG_CHUNK_CELLS; i++)
         {
             struct SlabMap *slb = get_slabmap_block(sx0 + i % WG_CHUNK, sy0 + i / WG_CHUNK);
@@ -4842,6 +4909,30 @@ static struct WorldPortal *portal_add(int64_t wx, int64_t wy)
     return p;
 }
 
+TbBool world_can_recruit_neutral(PlayerNumber p, const struct Thing *neutral)
+{
+    if (!world_mode_active() || creature_kind_is_for_dungeon_diggers_list(p, neutral->model) || world_can_recruit(p))
+        return true;
+    if (p < 0 || p >= PLAYERS_MAX || W.neutral_notice[p] || !world_player_is_human(p))
+        return false;
+
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    if (dungeon_invalid(d))
+        return false;
+    /* One HUD line covers the whole group, including other scouts and Heart checks. */
+    W.neutral_notice[p] = max(1, game.play_gameturn);
+    char msg[sizeof(game.messages[0].text)];
+    if (world_army_has_space(p))
+        world_misdeeds_tell(p, "Last slot reserved for a captive. Neutrals need another.");
+    else
+    {
+        snprintf(msg, sizeof(msg), "Dungeon full (%d/%d). Make room for neutral creatures.",
+            (int)d->num_active_creatrs, (int)min(d->max_creatures_attracted, world_rules_creature_cap()));
+        world_misdeeds_tell(p, msg);
+    }
+    return false;
+}
+
 /** Human and ordinary computer keepers use their own Portals, loaded or frozen.
  *  Losing one stops recruitment above the new limit. Existing armies stay intact. */
 static void update_creature_limit(void)
@@ -4869,6 +4960,10 @@ static void update_creature_limit(void)
                 SYNCLOG("World: player %d owns %d portals, creature limit %d", (int)p, owned, limit);
             dungeon->max_creatures_attracted = limit;
         }
+        /* Losing sight of a neutral never rearms the notice. Require a free
+         * slot and a cooldown so rapid changes at the cap stay quiet too. */
+        if (W.neutral_notice[p] && game.play_gameturn >= W.neutral_notice[p] + 20 * 20 && world_can_recruit(p))
+            W.neutral_notice[p] = 0;
     }
 }
 
@@ -15335,6 +15430,17 @@ static TbBool wdm_diggable(MapSlabCoord x, MapSlabCoord y)
         return true;
     const struct SlabConfigStats *st = get_slab_stats(slb);
     return (st != NULL) && st->is_diggable;
+}
+
+TbBool world_check_dig_task(PlayerNumber p, MapSubtlCoord x, MapSubtlCoord y)
+{
+    if (!world_mode_active() || wdm_diggable(subtile_slab(x), subtile_slab(y)))
+        return true;
+    /* An order across fog can be recorded as MineGems even on a Portal. Keep
+     * blind marks opaque until discovery, but never send an Imp to work one. */
+    if (subtile_revealed(x, y, p))
+        untag_blocks_for_digging_in_area(x, y, p);
+    return false;
 }
 
 static void wdm_chunk_loaded(int32_t ecx, int32_t ecy)

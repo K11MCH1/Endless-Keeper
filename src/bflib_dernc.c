@@ -474,8 +474,9 @@ long LbFileLengthRnc(const char *fname)
 #if (BFDEBUG_LEVEL > 19)
     LbSyncLog("%s: file opened\n", fname);
 #endif
-    rnc_header header;
-    if (LbFileRead(handle, &header, sizeof(header)) == -1)
+    rnc_header header = {0};
+    const int header_bytes = LbFileRead(handle, &header, sizeof(header));
+    if (header_bytes <= 0)
     {
 #if (BFDEBUG_LEVEL > 19)
         LbSyncLog("%s: cannot read even %d bytes\n", fname, sizeof(header));
@@ -488,6 +489,13 @@ long LbFileLengthRnc(const char *fname)
 #if (BFDEBUG_LEVEL > 19)
         LbSyncLog("%s: file size from RNC header: %u bytes\n", fname, header.packed_size);
 #endif
+        // A truncated archive can still advertise the full unpacked palette size.
+        const long disk_size = LbFileLengthHandle(handle);
+        if (header_bytes != RNC_HEADER_LEN || disk_size < RNC_HEADER_LEN ||
+            ntohl(header.packed_size) > (unsigned long)(disk_size - RNC_HEADER_LEN)) {
+            LbFileClose(handle);
+            return -1;
+        }
         flength = ntohl(header.unpacked_size);
     } else {
 #if (BFDEBUG_LEVEL > 19)

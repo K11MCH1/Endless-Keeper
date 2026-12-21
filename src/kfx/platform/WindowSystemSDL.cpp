@@ -13,6 +13,7 @@
 #include "kfx/platform/GLContextSDL.h"
 #include "bflib_basics.h"
 #include "bflib_video.h"
+#include "net_state.h"
 #include <SDL3/SDL.h>
 #include <SDL3_image/SDL_image.h>
 #include "post_inc.h"
@@ -65,9 +66,28 @@ bool WindowSystemSDL::IsAppActive() const { return m_appActive; }
 void WindowSystemSDL::OnFocusGained()     { m_appActive = true;  ApplyOsCursorPolicy(); }
 void WindowSystemSDL::OnFocusLost()       { m_appActive = false; ApplyOsCursorPolicy(); }
 
+// Input starts after SDL video, before the first window. Background processes
+// must leave controllers, Steam and the desktop cursor alone.
+bool WindowSystemSDL::UsesLocalInput() const
+{
+    static const bool hiddenTest = SDL_getenv("KFX_TEST_HIDDEN") != nullptr;
+    const char* driver = SDL_GetCurrentVideoDriver();
+    return driver && !hiddenTest && !world_attract_active() && !netstate_dedicated() &&
+           SDL_strcmp(driver, "dummy") != 0 && SDL_strcmp(driver, "offscreen") != 0;
+}
+
+bool WindowSystemSDL::CanControlCursor() const
+{
+    if (!m_window || !m_appActive || !HasOSCursor())
+        return false;
+    // Focus events may still be waiting in the queue when the display changes.
+    const auto flags = SDL_GetWindowFlags(m_window);
+    return (flags & (SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == SDL_WINDOW_INPUT_FOCUS;
+}
+
 void WindowSystemSDL::ApplyOsCursorPolicy()
 {
-    if (!m_window)
+    if (!m_window || !HasOSCursor())
         return;
     const bool focused = (SDL_GetWindowFlags(m_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
     if (focused)
@@ -78,11 +98,8 @@ void WindowSystemSDL::ApplyOsCursorPolicy()
 
 void WindowSystemSDL::SetCursorGrab(bool grab)
 {
-    if (!m_window)
-        return;
-    // The launcher's background is a game without a window to see: it never takes hold of the player's mouse
-    // or moves it (it did, each time it set its screen up: the pointer jumped while the launcher opened).
-    if (world_attract_active())
+    // Allow an existing grab to be released, but only take it in the foreground.
+    if (grab ? !CanControlCursor() : (!m_window || !HasOSCursor()))
         return;
     if (m_useRelativeMouse) {
         // deltas straight from the OS.
@@ -99,7 +116,7 @@ void WindowSystemSDL::SetCursorGrab(bool grab)
 
 void WindowSystemSDL::SetUseRelativeMouse(bool relative)
 {
-    if (relative == m_useRelativeMouse)
+    if (relative == m_useRelativeMouse || !HasOSCursor())
         return;
 
     if (m_window)
@@ -114,6 +131,8 @@ void WindowSystemSDL::SetUseRelativeMouse(bool relative)
 
 void WindowSystemSDL::SetCursorVisible(bool visible)
 {
+    if (!HasOSCursor())
+        return;
     if (visible)
         SDL_ShowCursor();
     else
@@ -122,10 +141,8 @@ void WindowSystemSDL::SetCursorVisible(bool visible)
 
 void WindowSystemSDL::WarpCursor(int x, int y)
 {
-    if (!m_window)
+    if (!CanControlCursor())
         return;
-    if (world_attract_active())
-        return; // (see SetCursorGrab)
     int px = 0, py = 0, pw = 0, ph = 0;
     GetPresentRect(&px, &py, &pw, &ph);
     float ux = 1.0f, uy = 1.0f;
@@ -143,10 +160,8 @@ void WindowSystemSDL::WarpCursor(int x, int y)
 
 void WindowSystemSDL::RecenterCursor()
 {
-    if (!m_window)
+    if (!CanControlCursor())
         return;
-    if (world_attract_active())
-        return; // (see SetCursorGrab)
     int w = 0, h = 0;
     SDL_GetWindowSize(m_window, &w, &h);
     SDL_WarpMouseInWindow(m_window, w / 2.0f, h / 2.0f);
@@ -154,10 +169,8 @@ void WindowSystemSDL::RecenterCursor()
 
 bool WindowSystemSDL::GetCursorPosition(int* out_x, int* out_y) const
 {
-    if (!m_window)
+    if (!m_window || !HasOSCursor())
         return false;
-    if (world_attract_active())
-        return false; // the launcher's background has no pointer: the real one over its unseen window is not its own
     float wx = 0.0f, wy = 0.0f;
     SDL_GetMouseState(&wx, &wy);
     int px = 0, py = 0, pw = 0, ph = 0;
@@ -194,10 +207,8 @@ void WindowSystemSDL::GetCursorScale(float* out_sx, float* out_sy) const
 
 bool WindowSystemSDL::IsCursorInWindow() const
 {
-    if (!m_window)
+    if (!m_window || !HasOSCursor())
         return false;
-    if (world_attract_active())
-        return false; // (see GetCursorPosition)
     float gx = 0.0f, gy = 0.0f;
     SDL_GetGlobalMouseState(&gx, &gy);
     int wx = 0, wy = 0, ww = 0, wh = 0;

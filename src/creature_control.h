@@ -235,7 +235,10 @@ struct CreatureControl {
       unsigned char original_objective;
       PlayerNumber target_plyr_idx;
       PlayerBitFlags player_broken_into_flags;
-      int32_t tunnel_steps_counter;
+      union {
+          int32_t tunnel_steps_counter;
+          uint32_t wild_pack; /* Endless: wild creatures never use hero tunnelling. Same saved slot. */
+      };
       unsigned char tunnel_dig_direction;
       SubtlCodedCoords member_pos_stl[5];
   } party;

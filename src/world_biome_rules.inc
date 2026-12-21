@@ -1,5 +1,40 @@
 /* Endless world generator 12. Probe the player-visible states of real
  * creatures, including a map-authored water trap and a roaming pack. */
+static int rt_ground_gems(TbBool stranded)
+{
+    int n=0;
+    const struct StructureList *list=get_list_for_thing_class(TCls_Object);
+    for (ThingIndex i=list->index; i; i=thing_get(i)->next_of_class)
+    {
+        struct Thing *gem=thing_get(i);
+        if (world_keepsake_gem_grade(gem)>0 && (!stranded ||
+            forest_grass_slab(subtile_slab(gem->mappos.x.stl.num),subtile_slab(gem->mappos.y.stl.num))))
+            ++n;
+    }
+    return n;
+}
+
+static void rt_pack_loot(MapSlabCoord x, MapSlabCoord y)
+{
+    int early=0, drops=0, pairs=0, stranded=rt_ground_gems(true);
+    for (int i=0; i<16; ++i)
+    {
+        uint32_t pack=0;
+        struct Thing *a=world_wild_test_member("BUG",x,y,&pack);
+        struct Thing *b=world_wild_test_member("BUG",x+1,y,&pack);
+        if (!thing_exists(a) || !thing_exists(b)) break;
+        int before=rt_ground_gems(false);
+        kill_creature(a,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+        int mid=rt_ground_gems(false);
+        early+=mid-before;
+        kill_creature(b,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+        drops+=rt_ground_gems(false)-mid;
+        ++pairs;
+    }
+    rt_check("pack_loot",pairs==16 && !early && drops>0 && drops<16 && rt_ground_gems(true)==stranded,
+        "%d pairs, %d early gems, %d final gems",pairs,early,drops);
+}
+
 static void rt_ambush_server(void)
 {
     const int turn=game.play_gameturn-120;
@@ -12,7 +47,7 @@ static void rt_ambush_server(void)
         /* Natural, untouched pages in seed 7, separate from the controlled
          * encounter below. Inspect real terrain after the overlays ran. */
         const int ax[]={488,-312}, ay[]={456,376};
-        int pines=0, wet=0, caves=0, wrong=0;
+        int pines=0, wet=0, caves=0, wrong=0, approaches=0, blocked=0;
         for (int i=0; i<2; ++i) {
             world_load_chunks_round_world(ax[i],ay[i],1);
             for (int dy=-8; dy<8; dy++)
@@ -21,6 +56,16 @@ static void rt_ambush_server(void)
                     if (!world_engine_slab(ax[i]+dx,ay[i]+dy,&u,&v)) continue;
                     if (world_biome_at_engine_slab(u,v)==WgB_DarkForest) {
                         pines+=world_wild_perch(u,v);
+                        if (get_slabmap_block(u,v)->kind==SlbT_PATH &&
+                            (dx==-8 || dx==7 || dy==-8 || dy==7 ||
+                            get_slabmap_block(u-1,v)->kind==SlbT_EARTH ||
+                            get_slabmap_block(u+1,v)->kind==SlbT_EARTH ||
+                            get_slabmap_block(u,v-1)->kind==SlbT_EARTH ||
+                            get_slabmap_block(u,v+1)->kind==SlbT_EARTH))
+                        {
+                            approaches++;
+                            blocked+=forest_grass_slab(u,v);
+                        }
                         wet+=get_slabmap_block(u,v)->kind==SlbT_WATER;
                         wrong+=world_wild_cave(u,v);
                     } else if (world_wild_cave(u,v)) {
@@ -29,6 +74,7 @@ static void rt_ambush_server(void)
                     }
                 }
         }
+        rt_check("paths",approaches>0 && !blocked,"%d forest entrances, %d grassy",approaches,blocked);
         rt_check("habitats",pines>0 && wet>0 && caves>0 && !wrong,
             "natural pines %d forest water %d cave slabs %d invalid %d",pines,wet,caves,wrong);
         if (!rt_heart_slab(h,&x,&y)) return;
@@ -47,9 +93,11 @@ static void rt_ambush_server(void)
             for (int i=-2; i<=10; i++)
                 rt_slab(n,x+i,y+j,i>=5 ? SlbT_WATER : SlbT_PATH);
         *slab_ext_ptr(get_slab_number(x,y))=wg_biome_texture(WgB_DarkForest);
-        struct Thing *a=world_wild_test_member("FOREST_ELF",x,y);
-        struct Thing *b=world_wild_test_member("SAHUAGIN",x+6,y);
-        struct Thing *c=world_wild_test_member("EARTH_ELEMENTAL",x+3,y);
+        rt_pack_loot(x-1,y);
+        uint32_t pack=0;
+        struct Thing *a=world_wild_test_member("FOREST_ELF",x,y,&pack);
+        struct Thing *b=world_wild_test_member("SAHUAGIN",x+6,y,&(uint32_t){0});
+        struct Thing *c=world_wild_test_member("EARTH_ELEMENTAL",x+3,y,&(uint32_t){0});
         int k=get_id(trap_desc,"SAHUAGIN_TRAP");
         if (!thing_exists(a) || !thing_exists(b) || !thing_exists(c) || k<=0) {
             rt_check("packs",false,"Missing creature or water trap config, trap %d",k);
@@ -188,6 +236,17 @@ static void rt_castle_server(void)
             return;
         }
     if (!t) {
+        int64_t mark_x=0,mark_y=0;
+        int same=0;
+        if (world_setpiece_mark(info.heart_x,info.heart_y,&mark_x,&mark_y))
+            for (int i=0; i<8; ++i)
+            {
+                int64_t x,y,tx,ty;
+                world_slab_to_world(subtile_slab(eyes[i]->mappos.x.stl.num),
+                    subtile_slab(eyes[i]->mappos.y.stl.num),&x,&y);
+                same+=world_setpiece_mark(x,y,&tx,&ty) && tx==mark_x && ty==mark_y;
+            }
+        rt_check("castle_mark",same==8,"%d ward locations share the Heart's Expedition marker",same);
         if (world_gen_version()>=WG_BLEND_VERSION) rt_castle_materials(p,&info);
         struct Thing *heart=find_players_dungeon_heart(p);
         int lord=get_id(creature_desc,"VAMPIRE_LORD");

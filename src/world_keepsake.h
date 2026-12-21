@@ -85,7 +85,7 @@ int world_keepsake_spell_casts(int spell);
 
 /* Drops (the world's machine) */
 /** Where a drop comes from. */
-enum WksSource { WksSrc_Raid = 0, WksSrc_HeroHeart, WksSrc_Cave, WksSrc_KeeperHeart, WksSrc_Count };
+enum WksSource { WksSrc_Raid = 0, WksSrc_HeroHeart, WksSrc_Cave, WksSrc_KeeperHeart, WksSrc_Wild, WksSrc_Count };
 /** The grades a drop from that source gives in that circle, rolled from the seed (the user's tables: the first circle
  *  Grade I only, the second Grade I and II; the circles beyond the second's until their grades are made). Fills
  *  grades, returns how many (at most 2). */

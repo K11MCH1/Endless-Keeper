@@ -13,6 +13,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include <time.h>
+#include <string>
 
 #include "platform.h"
 #include "kfx/platform/PlatformManager.h"
@@ -441,10 +442,6 @@ short setup_game(void)
   if (result == 1)
   {
       draw_clear_screen();
-      if (wait_for_installation_files())
-      {
-          //result = -1; // Helps with better warning message later
-      }
       if (!start_params.no_intro)
       {
          if (flag_is_set(start_params.startup_flags, SFlg_EA))
@@ -2408,6 +2405,43 @@ static short reset_game(void)
     return 1;
 }
 
+// Check the same files as initial_setup, before the window, audio and menu scenery start.
+// The original palettes can be RNC compressed. Their unpacked size is what matters.
+static bool check_startup_files()
+{
+    std::string failed;
+    for (const auto *file = game_load_files; file->Start != nullptr; ++file)
+    {
+        const char *name = file->FName;
+        if (*name == '*') // memory allocation only
+            continue;
+        if (*name == '!')
+            ++name;
+        const long size = LbFileLengthRnc(name);
+        if (size <= 0 || (unsigned long)size < file->SLength)
+        {
+            failed += "\n  ";
+            failed += name;
+        }
+    }
+    if (failed.empty())
+        return true;
+
+    const std::string message = "Endless Keeper could not read the following required files.\n" + failed +
+        "\n\nCheck that the files are present and readable in the game folder.\n"
+#ifdef _WIN32
+        "Run the full Endless Keeper installer again and select your\n"
+#else
+        "Run Endless Keeper setup again and select your\n"
+#endif
+        "original Dungeon Keeper folder or a working KeeperFX installation.";
+    if (LbErrorDialogEnabled())
+        error_dialog(__func__, 2, message.c_str());
+    else
+        ERRORLOG("%s", message.c_str());
+    return false;
+}
+
 int LbBullfrogMain(unsigned short argc, char *argv[])
 {
     short retval;
@@ -2434,6 +2468,12 @@ int LbBullfrogMain(unsigned short argc, char *argv[])
     {
         LbErrorLogClose();
         return 0;
+    }
+
+    if (!check_startup_files())
+    {
+        LbErrorLogClose();
+        return 1;
     }
 
     retval = true;
@@ -2541,11 +2581,6 @@ int LbBullfrogMain(unsigned short argc, char *argv[])
     {
         static const char *msg_text="Setting up game failed.\n";
         error_dialog_fatal(__func__, 2, msg_text);
-    } else
-    if (retval == -1)
-    {
-        static const char* msg_text = " Game files which have to be copied from original DK are not present.\n\n";
-        error_dialog_fatal(__func__, 2, msg_text);
     }
     else
     {
@@ -2563,7 +2598,8 @@ int kfxmain(int argc, char *argv[])
   if (ek_handover_to_launcher(argc))
       return 0;
   try {
-  LbBullfrogMain(argc, argv);
+  if (LbBullfrogMain(argc, argv) != 0)
+      return 1;
   } catch (...)
   {
       error_dialog(__func__, 1, "Exception raised!");

@@ -47,7 +47,7 @@ struct TbLoadFiles {
 struct TbLoadFilesV2 {
     char FName[DISKPATH_SIZE];
     unsigned char **Start;
-    unsigned long SLength; // Actual size of data in memory
+    unsigned long SLength; // Allocation size for * entries, minimum unpacked size for startup files
     LoadFilesGetSizeFunc GetSizeFunc;
     LoadFilesUnpackFunc UnpackFunc;
 };

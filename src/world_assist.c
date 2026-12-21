@@ -1266,7 +1266,7 @@ static void advance(struct Situation *b)
      * briefly through a stack rebuild or a recall. A cap increase must
      * be filled and earn its own backlog before requesting another. */
     const int cap=world_pentagram_imp_cap(p,world_imp_cap_base(p));
-    const TbBool full=b->mode!=KaiA_Move && world_imp_count(p)>=cap;
+    const TbBool full=world_imp_count(p)>=cap;
     if (full && b->d->digger_stack_length>=(unsigned)min(2*cap,DIGGER_TASK_MAX_COUNT/2))
     {
         s->busy_cap=cap;

@@ -84,6 +84,7 @@
 #include "bflib_video.h"
 #include "world_gen.h"
 #include "world_outpost.h"
+#include "world_setpiece.h"
 #include "custom_sprites.h"
 #include "world_grade.h"
 #include "world_misdeeds.h"
@@ -5323,6 +5324,25 @@ static void rt_keepsakes_server(void)
             rt_ks_packet(h, (uint64_t)1 << last, WksPk_Destroy);
         rt_check("destroy", (last >= 0) && (world_keepsake_count(h) == n_before - 1) && (game.world_keepsakes[h][last].id == 0),
             "Destroy on slot %d: %d gems from %d", last, world_keepsake_count(h), n_before);
+        MapSlabCoord gx,gy;
+        if (rt_heart_slab(h,&gx,&gy))
+        {
+            gx+=8;
+            rt_slab(game.neutral_player_num,gx,gy,SlbT_PATH);
+            set_slab_explored(h,gx,gy);
+            struct Coord3d at=find_players_dungeon_heart(h)->mappos;
+            at.x.val=subtile_coord_center(slab_subtile_center(gx));
+            at.y.val=subtile_coord_center(slab_subtile_center(gy));
+            struct Thing *item=world_keepsake_drop(1,&at,"claim test");
+            int before=world_keepsake_count(h);
+            int blocked=thing_exists(item) && !can_thing_be_picked_up_by_player(item,h) &&
+                !thing_can_be_picked_to_place_in_player_room_of_role(item,h,RoRoF_GoldStorage,TngFRPickF_Default) &&
+                use_power_hand(h,at.x.stl.num,at.y.stl.num,item->index)==Lb_FAIL && world_keepsake_count(h)==before;
+            rt_slab(h,gx,gy,SlbT_CLAIMED);
+            int taken=thing_exists(item) && use_power_hand(h,at.x.stl.num,at.y.stl.num,item->index)==Lb_SUCCESS;
+            rt_check("claim",blocked && taken && world_keepsake_count(h)==before+1,
+                "unclaimed blocked %d, claimed taken %d",blocked,taken);
+        }
         /* a gem on the keeper's ground: an Imp carries it to a Treasury, into the Inventory */
         rt_room_beside_heart(h, "TREASURE", 1);
         rt_make_one(h, "IMP", 1, -2, -3);
@@ -5551,6 +5571,11 @@ static TbBool rt_att_near(int got, int want)
 static void rt_att_drops(void)
 {
     int r[4], h[4], c[4], k[4];
+    rt_att_drop_rates(WksSrc_Wild,1,r);
+    rt_att_drop_rates(WksSrc_Wild,2,h);
+    rt_check("pack_odds",!r[0] && !r[2] && rt_att_near(r[1],560) &&
+        rt_att_near(h[0],560) && rt_att_near(h[1],320) && rt_att_near(h[2],179),
+        "per mille, first I %d, second II %d I %d both %d",r[1],h[0],h[1],h[2]);
     /* the first circle: Grade I only - raids and caves 70%; hero hearts one and 50% a second; keepers 70%, then 50% */
     rt_att_drop_rates(WksSrc_Raid, 1, r);
     rt_att_drop_rates(WksSrc_HeroHeart, 1, h);
@@ -7350,6 +7375,130 @@ static void rt_ir_slab(PlayerNumber owner, PlayerNumber seer, MapSlabCoord x, Ma
     set_slab_explored(seer, x, y);
 }
 
+/* A blind dig order followed by direct reveal (without the normal exploration cleanup).
+ * Also exercise a stale task already assigned to an Imp at the moment of the stroke. */
+static void rt_portaldig_server(void)
+{
+    const PlayerNumber h = rt_human();
+    MapSlabCoord x, y;
+    if (h < 0 || game.play_gameturn != 160 || !rt_heart_slab(h, &x, &y))
+        return;
+    struct Thing *imp = rt_make_one(h, "IMP", 1, 0, 3);
+    if (!thing_exists(imp))
+    {
+        rt_check("blind", false, "missing Imp");
+        rt_done();
+        return;
+    }
+    x += 6;
+    const MapSubtlCoord sx = slab_subtile_center(x), sy = slab_subtile_center(y);
+    const SubtlCodedCoords target = get_subtile_number(sx, sy);
+    rt_slab(h, x - 1, y, SlbT_CLAIMED);
+    place_slab_type_on_map(SlbT_ENTRANCE, sx, sy, game.neutral_player_num, 0);
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            conceal_map_block(get_map_block_at(sx + dx, sy + dy), h);
+    const TbBool blind = tag_blocks_for_digging_in_area(sx, sy, h);
+    rt_check("blind", blind && !subtile_revealed(sx, sy, h), "blind mark %d", blind);
+    set_slab_explored(h, x, y);
+    rt_check("reveal", find_from_task_list(h, target) < 0, "task after direct reveal %ld", find_from_task_list(h, target));
+    if (find_from_task_list(h, target) < 0)
+        add_task_list_entry(h, SDDigTask_MineGems, target);
+    struct Dungeon *d = get_dungeon(h);
+    d->digger_stack_update_turn = 0;
+    imp_stack_update(imp);
+    TbBool queued = false;
+    for (int i = 0; i < d->digger_stack_length; i++)
+        if (d->digger_stack[i].task_type == DigTsk_DigOrMine && d->digger_stack[i].stl_num == target)
+            queued = true;
+    rt_check("portal_clear", !queued && find_from_task_list(h, target) < 0 && !tag_blocks_for_digging_in_area(sx, sy, h),
+        "queued %d, task %ld", queued, find_from_task_list(h, target));
+    if (find_from_task_list(h, target) < 0)
+        add_task_list_entry(h, SDDigTask_MineGems, target);
+    struct CreatureControl *cc = creature_control_get_from_thing(imp);
+    cc->digger_task_stl = target;
+    struct InstanceInfo *dig = creature_instance_info_get(CrInst_DIG);
+    creature_instances_func_list[dig->func_idx](imp, dig->func_params);
+    rt_check("stale", find_from_task_list(h, target) < 0 && get_slabmap_block(x, y)->kind == SlbT_ENTRANCE,
+        "after stroke task %ld", find_from_task_list(h, target));
+    rt_ir_slab(game.neutral_player_num, h, x - 2, y, SlbT_GEMS);
+    rt_ir_slab(game.neutral_player_num, h, x - 1, y + 1, SlbT_EARTH);
+    rt_check("diggable", tag_blocks_for_digging_in_area(sx - 6, sy, h) && tag_blocks_for_digging_in_area(sx - 3, sy + 3, h)
+        && find_dig_from_task_list(h, get_subtile_number(sx - 6, sy)) >= 0
+        && find_dig_from_task_list(h, get_subtile_number(sx - 3, sy + 3)) >= 0, "real gems and earth");
+    rt_done();
+}
+
+/* Separate the scout and recruit from all other explorers. Neither can cross a slab boundary. */
+static void rt_neutral_server(void)
+{
+    static ThingIndex recruit, spare, hidden;
+    static struct Coord3d meeting;
+    const PlayerNumber h = rt_human();
+    MapSlabCoord x, y;
+    const GameTurn t = game.play_gameturn;
+    if (h < 0 || t < 100 || !rt_heart_slab(h, &x, &y))
+        return;
+    struct Dungeon *d = get_dungeon(h);
+    if (t == 100)
+    {
+        x += 15;
+        const PlayerNumber neutral = game.neutral_player_num;
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 3; dx++)
+                rt_ir_slab(neutral, h, x + dx, y + dy, dy == 0 && (dx == 0 || dx == 2) ? SlbT_PATH : SlbT_ROCK);
+        struct Thing *last = INVALID_THING;
+        for (int i = 0; i < 10 && d->num_active_creatrs < 10; i++)
+            last = rt_make_one(h, "ORC", 1, 0, i % 3);
+        struct Thing *scout = rt_make_one(h, "IMP", 1, 45, 0);
+        if (!thing_exists(scout))
+        {
+            rt_check("full", false, "missing scout");
+            rt_done();
+            return;
+        }
+        struct Coord3d pos = scout->mappos;
+        pos.x.val += COORD_PER_STL;
+        struct Thing *worker = create_creature(&pos, get_id(creature_desc, "IMP"), neutral);
+        pos.x.val -= 2 * COORD_PER_STL;
+        struct Thing *orc = create_creature(&pos, get_id(creature_desc, "ORC"), neutral);
+        pos.x.val += 7 * COORD_PER_STL;
+        struct Thing *other = create_creature(&pos, get_id(creature_desc, "TROLL"), neutral);
+        if (!thing_exists(last) || !thing_exists(orc) || !thing_exists(worker) || !thing_exists(other))
+        {
+            rt_check("full", false, "missing creature");
+            rt_done();
+            return;
+        }
+        spare = last->index;
+        recruit = orc->index;
+        meeting = orc->mappos;
+        hidden = other->index;
+        check_map_explored(scout, scout->mappos.x.stl.num, scout->mappos.y.stl.num);
+        rt_check("full", orc->owner == neutral && d->num_active_creatrs == 10, "owner %d army %d", orc->owner, d->num_active_creatrs);
+        rt_check("worker", worker->owner == h, "Imp owner %d", worker->owner);
+    }
+    /* Two scouts see the same Orc for over 20 seconds. Break contact for
+     * another 22 seconds, then meet again with the same full army. */
+    if (t == 540)
+        rt_res_put(thing_get(recruit), &thing_get(hidden)->mappos);
+    if (t == 980)
+        rt_res_put(thing_get(recruit), &meeting);
+    if (t == 1020)
+    {
+        rt_check("still_full", thing_get(recruit)->owner == game.neutral_player_num && d->num_active_creatrs == 10,
+            "owner %d army %d", thing_get(recruit)->owner, d->num_active_creatrs);
+        world_remove_thing_quietly(thing_get(spare));
+    }
+    if (t == 1050)
+    {
+        rt_check("retry", thing_get(recruit)->owner == h && d->num_active_creatrs == 10, "owner %d army %d",
+            thing_get(recruit)->owner, d->num_active_creatrs);
+        rt_check("wall", thing_get(hidden)->owner == game.neutral_player_num, "other owner %d", thing_get(hidden)->owner);
+        rt_done();
+    }
+}
+
 static int rt_ir_reinforced(void)
 {
     int n = 0;
@@ -8793,6 +8942,26 @@ static void rt_stronghold_server(void)
     /* The chunk manager can freeze a courtyard between refreshes. Count
        both complete sites on each observation turn, including after reload. */
     const TbBool observe=t==100 || t==140 || t==440 || t==500 || t==540 || t==556 || t==580;
+    if (t==96)
+    {
+        for (int f=0; f<2; ++f)
+        {
+            int cx=x[f]+n[f]/2, cy=y[f]+n[f]/2;
+            world_load_chunks_round_world(cx,cy,1+n[f]/32);
+            struct WorldExpedition *e=&game.world_expedition[h][0];
+            *e=(struct WorldExpedition){.used=1,.from_x=cx,.from_y=cy,.to_x=cx,.to_y=cy,.start_turn=t,.walk_turns=10};
+            world_expedition_turn();
+            world_expedition_turn();
+            memset(e,0,sizeof(*e));
+            int marks=0;
+            for (int i=0;i<WORLD_EXPEDITION_MARKS;++i)
+            {
+                const struct WorldExpeditionMark *m=&game.world_expedition_mark[h][i];
+                marks+=m->used && abs(m->x-cx)<=n[f]/2 && abs(m->y-cy)<=n[f]/2;
+            }
+            rt_check(f?"fort_mark":"post_mark",marks==1,"site %d, %d marks after two scans",f,marks);
+        }
+    }
     if (t%16==2 || observe)
         for (int f=0; f<2; f++)
             if (n[f]) world_load_chunks_round_world(x[f]+n[f]/2,y[f]+n[f]/2,1+n[f]/32);
@@ -9750,6 +9919,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"seedB", rt_seeds_server, NULL, NULL},
     {"bosses", rt_boss_server, NULL, NULL},
     {"lord", rt_encounter, NULL, NULL},
+    {"lordhigh", rt_lord_high, NULL, NULL},
     {"quake", rt_encounter, NULL, NULL},
     {"quakehigh", rt_encounter, NULL, NULL},
     {"abyss", rt_abyss, NULL, NULL},
@@ -9777,6 +9947,8 @@ static const struct RtScenario rt_scenarios[] = {
     {"subhunt", rt_subhunt_server, NULL, NULL},
     {"keepsakes", rt_keepsakes_server, NULL, NULL},
     {"attune", rt_attune_server, NULL, NULL},
+    {"portaldig", rt_portaldig_server, NULL, NULL},
+    {"neutral", rt_neutral_server, NULL, NULL},
     {"conversionA", rt_conversion_save, NULL, NULL},
     {"conversionB", rt_conversion_load, rt_load_client, NULL},
     {"conversionAI", rt_conversion_ai, NULL, NULL},

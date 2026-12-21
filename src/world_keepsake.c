@@ -693,9 +693,10 @@ int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[
         /* the first circle: Grade I only */
         switch (source)
         {
+        case WksSrc_Wild:
         case WksSrc_Raid:
         case WksSrc_Cave:
-            if (wks_roll(&h, 100) < 70)
+            if (wks_roll(&h, 100) < (source == WksSrc_Wild ? 56 : 70))
                 grades[n++] = 1;
             break;
         case WksSrc_HeroHeart:
@@ -717,10 +718,11 @@ int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[
     /* the second circle (and beyond, until their grades are made): Grade I and II */
     switch (source)
     {
+    case WksSrc_Wild:
     case WksSrc_Raid:
-        if (wks_roll(&h, 100) < 70)
+        if (wks_roll(&h, 100) < (source == WksSrc_Wild ? 56 : 70))
             grades[n++] = 2;
-        if (wks_roll(&h, 100) < 40)
+        if (wks_roll(&h, 100) < (source == WksSrc_Wild ? 32 : 40))
             grades[n++] = 1;
         break;
     case WksSrc_Cave:

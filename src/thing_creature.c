@@ -24,6 +24,7 @@
 #include "thing_creature.h"
 #include "globals.h"
 #include "world_keeper_ai.h"
+#include "world_wild.h"
 
 #include "bflib_math.h"
 #include "bflib_filelst.h"
@@ -119,7 +120,6 @@
 #include "world_progress.h"
 #include "world_daynight.h"
 #include "world_stream.h"
-#include "world_torture.h"
 #include "world_outpost.h"
 #include "world_misdeeds.h"
 #include "world_champion.h"
@@ -3523,7 +3523,10 @@ struct Thing* cause_creature_death(struct Thing *thing, CrDeathFlags flags)
     if (!flag_is_set(flags, CrDed_NotReallyDying))
         world_misdeeds_dying(thing); /* endless: Unfinished Business, Bad Blood */
     if (!flag_is_set(flags, CrDed_NotReallyDying))
+    {
         world_progress_creature_died(thing); /* endless: a raid's book (not for a raider leaving or a freeze) */
+        world_wild_died(thing);
+    }
     // Beyond this point, the creature thing is bound to be deleted
     if ((!flag_is_set(flags,CrDed_NotReallyDying)) || (flag_is_set(game.conf.rules[thing->owner].gameplay.classic_bugs_flags,ClscBug_ResurrectRemoved)))
     {
@@ -6992,6 +6995,12 @@ TngUpdateRet update_creature(struct Thing *thing)
     cube_resist_motion(thing);
     move_creature(thing);
     cube_carry(thing);
+    /* Exploration runs before a slab crossing. Retry from the actual position
+     * even when the scout stays put and a neutral approaches or a slot opens. */
+    if (game.nodungeon_creatr_list_start && world_mode_active() && (get_gameturn() + thing->index) % 20 == 0 &&
+        player_is_keeper(thing->owner) && !cctrl->stateblock_flags && !thing_is_picked_up(thing) &&
+        !thing_is_dragged_or_pulled(thing) && !creature_is_being_unconscious(thing) && !creature_is_being_dropped(thing))
+        claim_neutral_creatures_in_sight(thing, get_explore_sight_distance_in_slabs(thing));
     if (sliding)
         creature_ice_after_move(thing, cctrl, &ice_prevpos);
     creature_submerge_after_move(thing); /* endless: the Sahuagin under water and what it drags (creature_submerge.c) */
@@ -7130,6 +7139,9 @@ TbBool creature_can_see_invisible(const struct Thing *thing)
 
 int claim_neutral_creatures_in_sight(struct Thing *creatng, int can_see_slabs)
 {
+    if (!game.nodungeon_creatr_list_start || can_see_slabs <= 0 || player_cannot_win(creatng->owner) ||
+        flag_is_set(get_creature_model_flags(creatng), CMF_IsSpectator) || player_is_roaming(creatng->owner))
+        return 0;
     MapSlabCoord slb_x = subtile_slab(creatng->mappos.x.stl.num);
     MapSlabCoord slb_y = subtile_slab(creatng->mappos.y.stl.num);
     long n = 0;
@@ -7145,9 +7157,11 @@ int claim_neutral_creatures_in_sight(struct Thing *creatng, int can_see_slabs)
         int dy = abs(slb_y - subtile_slab(thing->mappos.y.stl.num));
         if ((dx <= can_see_slabs) && (dy <= can_see_slabs))
         {
-            if (is_neutral_thing(thing) && !world_sh_freed(thing) && !world_misdeeds_stray_kept(thing) && creature_can_see_thing(thing,creatng)) /* endless: Strays */
+            if (is_neutral_thing(thing) && !world_sh_freed(thing) && !world_misdeeds_stray_kept(thing) &&
+                creature_can_see_thing(thing,creatng))
             {
-                if (creature_is_leaving_and_cannot_be_stopped(thing) || creature_is_leaving_and_cannot_be_stopped(creatng))
+                const TbBool leaving = creature_is_leaving_and_cannot_be_stopped(thing);
+                if (creature_is_leaving_and_cannot_be_stopped(creatng) || (leaving && !world_mode_active()))
                     return false;
 
                 // Unless the relevant classic bug is enabled,
@@ -7157,13 +7171,13 @@ int claim_neutral_creatures_in_sight(struct Thing *creatng, int can_see_slabs)
                     || (get_room_creature_works_in(thing)->owner == creatng->owner && !creature_is_kept_in_custody(creatng))
                     || !(creature_is_kept_in_custody(thing) || creature_is_kept_in_custody(creatng)))
                 {
-                    if (world_mode_active() && !creature_kind_is_for_dungeon_diggers_list(creatng->owner, thing->model) &&
-                        !world_can_recruit(creatng->owner))
-                        return n;
-                    change_creature_owner(thing, creatng->owner);
-                    mark_creature_joined_dungeon(thing);
-                    output_player_message(thing->owner, SMsg_CreaturesJoinedYou, MESSAGE_DURATION_CRTR_JOINED);
-                    n++;
+                    if (!leaving && world_can_recruit_neutral(creatng->owner, thing))
+                    {
+                        change_creature_owner(thing, creatng->owner);
+                        mark_creature_joined_dungeon(thing);
+                        output_player_message(thing->owner, SMsg_CreaturesJoinedYou, MESSAGE_DURATION_CRTR_JOINED);
+                        n++;
+                    }
                 }
             }
         }
@@ -7192,8 +7206,7 @@ TbBool change_creature_owner_if_near_dungeon_heart(struct Thing *creatng)
             struct Thing* heartng = get_player_soul_container(plyr_idx);
             if (thing_exists(heartng) && (get_chessboard_distance(&creatng->mappos, &heartng->mappos) < subtile_coord(6,0)))
             {
-                if (world_mode_active() && !creature_kind_is_for_dungeon_diggers_list(plyr_idx, creatng->model) &&
-                    !world_can_recruit(plyr_idx))
+                if (!world_can_recruit_neutral(plyr_idx, creatng))
                     continue;
                 change_creature_owner(creatng, plyr_idx);
                 mark_creature_joined_dungeon(creatng);

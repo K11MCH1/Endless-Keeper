@@ -69,6 +69,8 @@
 #include "world_ruletest.h"
 #include "world_threat.h"
 #include "world_circles.h"
+#include "world_keepsake.h"
+#include "net_state.h"
 #include "world_misdeeds.h"
 #include "net_game.h"
 #include "creature_states.h"
@@ -286,7 +288,76 @@ int world_keeper_top_level(PlayerNumber plyr_idx)
     return (top > 0) ? top : 1;
 }
 
-static struct Thing *wild_spawn(struct WildRng *rng, ThingModel model, MapSlabCoord x, MapSlabCoord y, int level)
+/* A pack can die among trees or in water. Look for the nearest dirt path
+ * through that same patch, without throwing the gem over walls or rock. */
+static struct Coord3d wild_loot_floor(struct Coord3d pos)
+{
+    const MapSlabCoord sx=subtile_slab(pos.x.stl.num), sy=subtile_slab(pos.y.stl.num);
+    if (!forest_grass_slab(sx,sy) && wild_ground_at(sx,sy)!=WiG_Water)
+        return pos;
+    enum { R=WG_CHUNK, Side=2*R+1 };
+    uint8_t seen[Side*Side]={0};
+    int queue[Side*Side], tail=0;
+    const int step[]={-1,1,-Side,Side};
+    int start=R*Side+R;
+    queue[tail++]=start;
+    seen[start]=1;
+    for (int head=0; head<tail; ++head)
+    {
+        int i=queue[head];
+        for (int d=0; d<4; ++d)
+        {
+            const int j=i+step[d];
+            if (j<0 || j>=Side*Side || abs(i%Side-j%Side)>1 || seen[j]) continue;
+            seen[j]=1;
+            const MapSlabCoord x=sx+j%Side-R, y=sy+j/Side-R;
+            const int ground=wild_ground_at(x,y);
+            if (ground==WiG_Path && !forest_grass_slab(x,y))
+            {
+                pos.x.val=subtile_coord_center(slab_subtile_center(x));
+                pos.y.val=subtile_coord_center(slab_subtile_center(y));
+                return pos;
+            }
+            if (ground==WiG_Path || ground==WiG_Water) queue[tail++]=j;
+        }
+    }
+    return pos;
+}
+
+/* A pack is born on one turn. Its first member's index distinguishes packs
+ * born together even when their hunting groups break up. Keep the spawn
+ * circle with the pack if the chase crosses a boundary. */
+void world_wild_died(const struct Thing *thing)
+{
+    if (!world_wild_creature(thing) || netstate_is_client()) /* mp: server */
+        return;
+    const uint32_t pack = creature_control_get_from_thing(thing)->party.wild_pack;
+    if (!pack)
+        return;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = list->index; i && guard++ <= (long)list->count;)
+    {
+        const struct Thing *other = thing_get(i);
+        if (thing_is_invalid(other))
+            return;
+        if (other != thing && other->creation_turn == thing->creation_turn && world_wild_creature(other) &&
+            creature_control_get_from_thing(other)->party.wild_pack == pack)
+            return;
+        i = other->next_of_class;
+    }
+    int grades[2];
+    const uint64_t seed = world_seed() ^ ((uint64_t)pack << 32) ^ (uint32_t)thing->creation_turn;
+    const int n = world_keepsake_drop_table(WksSrc_Wild, pack >> 24, seed, grades);
+    if (n == 0)
+        return;
+    const struct Coord3d at = wild_loot_floor(thing->mappos);
+    for (int k = 0; k < n; ++k)
+        world_keepsake_drop(grades[k], &at, "a beaten wild pack");
+}
+
+static struct Thing *wild_spawn(struct WildRng *rng, ThingModel model, MapSlabCoord x, MapSlabCoord y, int level,
+    uint32_t *pack)
 {
     if (!creature_count_below_map_limit(0))
         return INVALID_THING;
@@ -305,6 +376,9 @@ static struct Thing *wild_spawn(struct WildRng *rng, ThingModel model, MapSlabCo
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     cctrl->party.objective = CHeroTsk_DefendSpawn;
     cctrl->party.original_objective = CHeroTsk_DefendSpawn; /* marks wild creatures */
+    if (!*pack)
+        *pack = ((uint32_t)world_keepsake_circle_at(&pos) << 24) | thing->index;
+    cctrl->party.wild_pack = *pack;
     cctrl->party.target_plyr_idx = -1;
     thing->creature.gold_carried = WILD_GOLD_PER_LEVEL * level; /* dropped when it dies (2026-11-11) */
     world_ruletest_wild_spawned(thing); /* (test switch KFX_RULETEST: the packs' rules are checked from outside) */
@@ -487,12 +561,12 @@ static TbBool wild_ambush(struct Thing *thing, struct WildRng *rng, TbBool fores
     return true;
 }
 
-struct Thing *world_wild_test_member(const char *name, MapSlabCoord x, MapSlabCoord y)
+struct Thing *world_wild_test_member(const char *name, MapSlabCoord x, MapSlabCoord y, uint32_t *pack)
 {
     struct WildRng rng={7};
     int m=get_id(creature_desc,name);
     if (m<=0 || !world_ruletest_on()) return INVALID_THING;
-    struct Thing *t=wild_spawn(&rng,m,x,y,2);
+    struct Thing *t=wild_spawn(&rng,m,x,y,2,pack);
     if (thing_exists(t)) wild_ambush(t,&rng,!strcmp(name,"FOREST_ELF"),!strcmp(name,"SAHUAGIN"));
     return t;
 }
@@ -604,6 +678,7 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
     int made = 0;
     double spent = 0.0;
     TbBool spent_out = false;
+    uint32_t loot_pack = 0;
     struct Thing *members[16];
     for (int m = 0; (m < group) && (counts[ground] < wild_caps[ground]) && !spent_out; m++)
     {
@@ -632,7 +707,7 @@ static int wild_pack(struct WildRng *rng, const struct WildPlayer *pl, int *coun
                 spent_out = true; /* the budget is spent: the pack is complete */
                 break;
             }
-            struct Thing *thing = wild_spawn(rng, (ThingModel)model, x, y, lv);
+            struct Thing *thing = wild_spawn(rng, (ThingModel)model, x, y, lv, &loot_pack);
             if (!thing_is_invalid(thing))
             {
                 if (!wild_ambush(thing,rng,forest,trap)) {
@@ -1807,6 +1882,7 @@ static void wild_roaming_beetles(struct WildRng *rng, struct Thing **members, in
     if (beetle <= 0)
         return;
     const int beetles = (n >= 4) ? 2 : 1;
+    uint32_t loot_pack = creature_control_get_from_thing(members[0])->party.wild_pack;
     struct Thing *bt[2] = {INVALID_THING, INVALID_THING};
     int made = 0;
     double spent = 0.0;
@@ -1817,7 +1893,7 @@ static void wild_roaming_beetles(struct WildRng *rng, struct Thing **members, in
             lv = low;
         if (!wild_affords(left, spent, (ThingModel)beetle, lv))
             break; /* the threat budget is spent */
-        struct Thing *thing = wild_spawn(rng, (ThingModel)beetle, x, y, lv);
+        struct Thing *thing = wild_spawn(rng, (ThingModel)beetle, x, y, lv, &loot_pack);
         if (thing_is_invalid(thing))
             continue;
         spent += world_threat_power((ThingModel)beetle, lv);
@@ -1960,6 +2036,7 @@ static int wild_burrow(struct WildRng *rng, const struct WildPlayer *pl, int a, 
     const int beetles = (size >= 4) ? 2 : 1; /* the Beetles are part of the pack, not on top of it */
     const uint32_t pack = ++wild_pack_serial;
     struct Thing *leader = INVALID_THING;
+    uint32_t loot_pack = 0;
     int made = 0;
     double spent = 0.0;
     for (int m = 0; m < size + (fire_pushed ? 1 : 0); m++)
@@ -1970,7 +2047,7 @@ static int wild_burrow(struct WildRng *rng, const struct WildPlayer *pl, int a, 
             lv = low;
         if (!wild_affords(budget, spent, mmodel, lv))
             break; /* the budget is spent: the pack is complete */
-        struct Thing *thing = wild_spawn(rng, mmodel, sx[m % ns], sy[m % ns], lv);
+        struct Thing *thing = wild_spawn(rng, mmodel, sx[m % ns], sy[m % ns], lv, &loot_pack);
         if (thing_is_invalid(thing))
             continue;
         spent += world_threat_power(mmodel, lv);

@@ -72,6 +72,8 @@ struct OutpostOverlay {
 int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov);
 /** Is there an outpost (or its way in) in this box of world slabs? */
 TbBool world_outpost_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2);
+/** Shared Expedition marker for all finds inside one site. */
+TbBool world_outpost_mark(int64_t wx, int64_t wy, int64_t *mx, int64_t *my);
 /** A new start's heart counts as not yet there when a stronghold that may reach either of two boxes of world slabs
  *  (x1, y1, x2, y2: the ground that used to be made before the heart's own chunk) is sized; until the turn given,
  *  or world_outpost_heart_here. */

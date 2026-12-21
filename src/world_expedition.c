@@ -70,6 +70,8 @@
 #include "vidmode.h"
 #include "world_colours.h"
 #include "world_stream.h"
+#include "world_outpost.h"
+#include "world_setpiece.h"
 #include "world_progress.h"
 #include "world_expedition_icons.h"
 #include "vidfade.h"
@@ -499,6 +501,35 @@ struct WexScan {
     double x, y; /* the leading dot (world slabs) */
 };
 
+static TbBool wex_site(int64_t wx, int64_t wy, int64_t *mx, int64_t *my)
+{
+    return world_outpost_mark(wx,wy,mx,my) || world_setpiece_mark(wx,wy,mx,my);
+}
+
+/* EXP1 predates site markers. Reconcile once after the world has also
+ * loaded its strongholds and set pieces. This earns no extra finds. */
+static TbBool wex_loaded_marks;
+
+static void wex_merge_marks(PlayerNumber p)
+{
+    struct WorldExpeditionMark *m = WEX_MARKS(p);
+    for (int i=0; i<WORLD_EXPEDITION_MARKS; ++i)
+    {
+        int64_t x,y;
+        if (!m[i].used || !wex_site(m[i].x,m[i].y,&x,&y))
+            continue;
+        m[i].x=x;
+        m[i].y=y;
+        m[i].kind=WExF_Structure;
+        for (int j=0; j<i; ++j)
+            if (m[j].used && m[j].x==x && m[j].y==y)
+            {
+                memset(&m[i],0,sizeof(m[i]));
+                break;
+            }
+    }
+}
+
 /** true: a new mark (not one already near) */
 static TbBool wex_add_mark(PlayerNumber p, int64_t wx, int64_t wy, int kind)
 {
@@ -536,6 +567,8 @@ static void wex_found(const struct WexScan *scans, int nscans, MapSubtlCoord stl
 {
     int64_t wx, wy;
     wex_world_of_subtile(stl_x, stl_y, &wx, &wy);
+    int64_t mx = wx, my = wy;
+    TbBool checked = false, site = false;
     for (int s = 0; s < nscans; s++)
     {
         const PlayerNumber p = scans[s].p;
@@ -549,7 +582,18 @@ static void wex_found(const struct WexScan *scans, int nscans, MapSubtlCoord stl
             continue;
         if (subtile_revealed(stl_x, stl_y, p))
             continue;
-        if (!wex_add_mark(p, wx, wy, kind))
+        /* Keep detection range tied to the actual room, gate or item.
+         * Use the site for the mark and the find count, across all scans. */
+        if (!checked)
+        {
+            site = wex_site(wx,wy,&mx,&my);
+            checked = true;
+        }
+        MapSlabCoord sx, sy;
+        if (site && world_engine_slab(mx,my,&sx,&sy) &&
+            subtile_revealed(slab_subtile_center(sx),slab_subtile_center(sy),p))
+            continue;
+        if (!wex_add_mark(p, mx, my, site ? WExF_Structure : kind))
             continue;
         struct WorldExpedition *e = &WEX_TAB(p)[scans[s].e];
         if (!e->used)
@@ -560,7 +604,8 @@ static void wex_found(const struct WexScan *scans, int nscans, MapSubtlCoord stl
          * take one spellbook or special box home (never an Increase Level box) */
         if (world_pentagram_fx(p, WFX_GRAND_EXPEDITION) > 0)
         {
-            const MapSlabCoord sx = subtile_slab(stl_x), sy = subtile_slab(stl_y);
+            sx = subtile_slab(stl_x);
+            sy = subtile_slab(stl_y);
             reveal_map_area(p, slab_subtile(sx - 5, 0), slab_subtile(sx + 5, 2), slab_subtile(sy - 5, 0), slab_subtile(sy + 5, 2));
             /* (never one an Imp drags - its drag link would point at nothing - nor one in a room: a Library's book is in its
                keeper's research and the room's storage count, which a plain delete leaves wrong: audit 2026-11-28) */
@@ -947,7 +992,8 @@ static void wex_keen_eyes(PlayerNumber p)
             continue;
         int64_t wx, wy;
         wex_world_of_subtile(room->central_stl_x, room->central_stl_y, &wx, &wy);
-        wex_add_mark(p, wx, wy, WExF_Portal);
+        const TbBool site = wex_site(wx,wy,&wx,&wy);
+        wex_add_mark(p, wx, wy, site ? WExF_Structure : WExF_Portal);
     }
 }
 
@@ -955,6 +1001,12 @@ void world_expedition_turn(void)
 {
     if (!wex_runs())
         return;
+    if (wex_loaded_marks)
+    {
+        for (PlayerNumber p=0; wex_player_ok(p); ++p)
+            wex_merge_marks(p);
+        wex_loaded_marks=false;
+    }
     wext_turn();
     struct WexScan scans[PLAYERS_MAX * WORLD_EXPEDITIONS_MAX];
     int nscans = 0;
@@ -1246,6 +1298,7 @@ TbBool world_expedition_load(const uint8_t *buf, size_t len)
     if ((ne > (len - 8) / 64) || (nm > (len - 8 - (size_t)ne * 64) / 16))
         return false;
     world_expedition_reset();
+    wex_loaded_marks = nm > 0;
     const uint8_t *at = buf + 8;
     for (uint32_t k = 0; k < ne; k++, at += 64)
     {
@@ -1290,6 +1343,7 @@ TbBool world_expedition_load(const uint8_t *buf, size_t len)
 
 void world_expedition_reset(void)
 {
+    wex_loaded_marks=false;
     memset(game.world_expedition, 0, sizeof(game.world_expedition));
     memset(game.world_expedition_mark, 0, sizeof(game.world_expedition_mark));
 }

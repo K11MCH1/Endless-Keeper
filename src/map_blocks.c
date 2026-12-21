@@ -47,6 +47,7 @@
 #include "world_colours.h"
 #include "world_progress.h"
 #include "world_stream.h"
+#include "net_state.h"
 #include "world_assist.h"
 #include "world_vault.h"
 #include "post_inc.h"
@@ -316,6 +317,11 @@ TbBool set_slab_explored(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord
     reveal_map_subtile(slab_subtile(slb_x,0), slab_subtile(slb_y,2), plyr_idx);
     reveal_map_subtile(slab_subtile(slb_x,1), slab_subtile(slb_y,2), plyr_idx);
     reveal_map_subtile(slab_subtile(slb_x,2), slab_subtile(slb_y,2), plyr_idx);
+    /* A direct reveal can bypass clear_slab_dig. Clear blind Portal marks
+     * for everyone who can now see it, including allies with shared vision. */
+    if (world_mode_active() && get_slabmap_block(slb_x, slb_y)->kind == SlbT_ENTRANCE &&
+        !netstate_is_client()) /* mp: server */
+        all_players_untag_blocks_for_digging_in_area(slb_x, slb_y);
     panel_map_update(slab_subtile(slb_x,0), slab_subtile(slb_y,0), STL_PER_SLB, STL_PER_SLB);
     return true;
 }
@@ -2440,10 +2446,7 @@ void check_map_explored(struct Thing *creatng, MapSubtlCoord stl_x, MapSubtlCoor
     {
         clear_dig_and_set_explored_can_see_x(slb_x, slb_y, creatng->owner, can_see_slabs);
         clear_dig_and_set_explored_can_see_y(slb_x, slb_y, creatng->owner, can_see_slabs);
-        if (!player_cannot_win(creatng->owner) && (!flag_is_set(get_creature_model_flags(creatng),CMF_IsSpectator)) && (!player_is_roaming(creatng->owner)))
-        {
-            claim_neutral_creatures_in_sight(creatng, can_see_slabs);
-        }
+        claim_neutral_creatures_in_sight(creatng, can_see_slabs);
     }
     clear_slab_dig(slb_x, slb_y, creatng->owner);
     set_slab_explored(creatng->owner, slb_x, slb_y);

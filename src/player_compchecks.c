@@ -24,6 +24,8 @@
 
 #include "globals.h"
 #include "world_keeper_ai.h"
+#include "world_progress.h"
+#include "world_pentagram.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -420,6 +422,11 @@ long computer_check_no_imps(struct Computer2 *comp, struct ComputerCheck * check
         SYNCDBG(7, "Computer player %d can't create imps due to map limit", (int)dungeon->owner);
         return CTaskRet_Unk4;
     }
+    /* Endless: the spell counts even unavailable Imps. Check before announcing
+     * a cast or sending a cap refusal to a human using Move Only. */
+    if (world_mode_active() && world_imp_count(dungeon->owner) >=
+        world_pentagram_imp_cap(dungeon->owner, world_imp_cap_base(dungeon->owner)))
+        return CTaskRet_Unk4;
     long controlled_diggers = dungeon->num_active_diggers - count_player_diggers_not_counting_to_total(dungeon->owner);
     int preferred_imps;
     int minimal_imps;

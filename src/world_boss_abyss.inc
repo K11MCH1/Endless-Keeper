@@ -676,7 +676,10 @@ static void wb_form_turn(struct Thing *boss)
         wb.cast=0;
         a->wolf_until=now+30*20;
         wb_give_abilities(boss);
-        SYNCLOG("Blackglass: Abyss Wolf at turn %lu",(unsigned long)now);
+        const SoundSmplTblID howl = sound_manager_get_id("ABYSS_WOLF_HOWL");
+        if (howl > 0)
+            thing_play_sample(boss, howl, NORMAL_PITCH, 0, 3, 0, 4, FULL_LOUDNESS);
+        SYNCLOG("Blackglass: Abyss Wolf at turn %lu, howl sample %d",(unsigned long)now,(int)howl);
     }
     if (wb_wolf())
     {

@@ -83,7 +83,7 @@ extern "C" void   PauseRedbookTrack(void)             { GetPlatform()->PauseRedb
 extern "C" void   ResumeRedbookTrack(void)            { GetPlatform()->ResumeRedbookTrack(); }
 extern "C" void   StopRedbookTrack(void)              { GetPlatform()->StopRedbookTrack(); }
 
-extern "C" int  steam_api_init(void)     { return GetPlatform()->InitSteam(); }
+extern "C" int  steam_api_init(void)     { return GetSDLWindowSystem()->UsesLocalInput() ? GetPlatform()->InitSteam() : -1; }
 extern "C" void steam_api_shutdown(void) { GetPlatform()->ShutdownSteam(); }
 
 /******************************************************************************/

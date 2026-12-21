@@ -122,6 +122,53 @@ static void rt_boss_pursuit(struct Thing *boss,PlayerNumber p,int age)
         set_creature_in_combat_to_the_death(boss,farther,AttckT_Melee);
 }
 
+/* A full level-25 roster. Cross all three thresholds before the armies
+ * meet and inspect the actual creatures from both gates. */
+static void rt_lord_high(void)
+{
+    const PlayerNumber p = rt_human();
+    if (p < 0)
+        return;
+    if (game.play_gameturn == 50)
+    {
+        for (int i=0; i<5; ++i)
+            rt_give(p,"ORC",5,25);
+        rt_give(p,"DARK_MISTRESS",5,25);
+    }
+    if (game.world_boss_phase != WBP_Fight || !game.world_boss_thing)
+        return;
+    struct Thing *boss = thing_get(game.world_boss_thing);
+    if (!thing_exists(boss))
+        return;
+    int fighters=0, heroes=0, wrong=0, highest=0;
+    for (ThingIndex i=get_list_for_thing_class(TCls_Creature)->index; i; )
+    {
+        struct Thing *c=thing_get(i);
+        i=c->next_of_class;
+        if (c==boss || !world_apart_thing(c))
+            continue;
+        const int level=creature_control_get_from_thing(c)->exp_level+1;
+        if (c->owner==p && level==25)
+            fighters++;
+        if (c->owner==PLAYER_GOOD)
+        {
+            heroes++;
+            /* Thieves keep their own lower growth limit. */
+            wrong += level != min(20,creature_levels_count(c));
+            highest=max(highest,level);
+        }
+    }
+    if (!heroes)
+    {
+        boss->health=creature_control_get_from_thing(boss)->max_health/12;
+        return;
+    }
+    const int leader=creature_control_get_from_thing(boss)->exp_level+1;
+    rt_check("levels",fighters==30 && leader==20 && heroes==30 && !wrong && highest==20,
+        "%d level-25 fighters, boss %d, %d heroes up to level %d, %d wrong",fighters,leader,heroes,highest,wrong);
+    rt_done();
+}
+
 static void rt_encounter(void)
 {
     static GameTurn start, loot;

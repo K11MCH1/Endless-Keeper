@@ -14,7 +14,8 @@ public:
     void OnFocusGained() override;
     void OnFocusLost() override;
 
-    bool HasOSCursor() const override { return true; }
+    bool UsesLocalInput() const;
+    bool HasOSCursor() const override { return UsesLocalInput(); }
     void SetCursorGrab(bool grab) override;
     void SetUseRelativeMouse(bool relative) override;
     void SetCursorVisible(bool visible) override;
@@ -59,6 +60,7 @@ public:
     void HandleWindowEvent(const union SDL_Event* ev);
 
 private:
+    bool CanControlCursor() const;
     void ApplyOsCursorPolicy();
     void KeepFullscreenComposited();
     void GetVisibleArea(int* out_x, int* out_y, int* out_w, int* out_h) const;

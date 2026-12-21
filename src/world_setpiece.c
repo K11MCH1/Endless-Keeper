@@ -1674,6 +1674,23 @@ int world_setpiece_overlay(int32_t cx, int32_t cy, struct SetPieceOverlay *ov)
     return decided;
 }
 
+TbBool world_setpiece_mark(int64_t wx, int64_t wy, int64_t *mx, int64_t *my)
+{
+    /* Look up an existing site only. Scouting must never roll a new piece. */
+    const struct SpState *st = sp_state(sp_floor_div(wx,SP_REGION), sp_floor_div(wy,SP_REGION), false);
+    if (!st || !st->piece)
+        return false;
+    const struct SpPiece *p = sp_site(sp_find(st->piece),st->rx,st->ry);
+    if (!p || !sp_black(p))
+        return false;
+    const int x = wx-st->x0, y = wy-st->y0;
+    if (x < 0 || y < 0 || x >= p->w || y >= p->h || !p->mask[y*p->w+x])
+        return false;
+    *mx = st->x0 + (p->cx1+p->cx2)/2;
+    *my = st->y0 + (p->cy1+p->cy2)/2;
+    return true;
+}
+
 TbBool world_setpiece_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
 {
     if (!sp_active())

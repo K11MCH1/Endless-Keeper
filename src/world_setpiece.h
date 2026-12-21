@@ -75,6 +75,8 @@ struct SetPieceOverlay {
 int world_setpiece_overlay(int32_t cx, int32_t cy, struct SetPieceOverlay *ov);
 /** Is a set piece (decided now if its region wasn't yet) in this box of world slabs? Always false in older worlds. */
 TbBool world_setpiece_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2);
+/** Shared Expedition marker for all finds inside one site. */
+TbBool world_setpiece_mark(int64_t wx, int64_t wy, int64_t *mx, int64_t *my);
 /** After slabs were put on the engine map (chunks loaded): the pieces' own columns go back on those in this box of
  *  engine slabs that are still as the piece made them. */
 void world_setpiece_columns_box(MapSlabCoord ex1, MapSlabCoord ey1, MapSlabCoord ex2, MapSlabCoord ey2);

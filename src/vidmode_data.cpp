@@ -100,12 +100,12 @@ struct TbLoadFilesV2 game_load_files[] = {
 #else
     {"data/creature.tab",(unsigned char**)&creature_table,                                               0, &creature_table_load_get_size, &creature_table_load_unpack},
 #endif
-    {"data/palette.dat", &engine_palette,                                                                  0, nullptr, nullptr},
-    {"data/bluepal.dat", &blue_palette,                                                                    0, nullptr, nullptr},
-    {"data/redpall.dat", &red_palette,                                                                     0, nullptr, nullptr},
-    {"data/lightng.pal", &lightning_palette,                                                               0, nullptr, nullptr},
-    {"data/dogpal.pal",  &dog_palette,                                                                     0, nullptr, nullptr},
-    {"data/vampal.pal",  &vampire_palette,                                                                 0, nullptr, nullptr},
+    {"data/palette.dat", &engine_palette,                                                       PALETTE_SIZE, nullptr, nullptr},
+    {"data/bluepal.dat", &blue_palette,                                                         PALETTE_SIZE, nullptr, nullptr},
+    {"data/redpall.dat", &red_palette,                                                          PALETTE_SIZE, nullptr, nullptr},
+    {"data/lightng.pal", &lightning_palette,                                                    PALETTE_SIZE, nullptr, nullptr},
+    {"data/dogpal.pal",  &dog_palette,                                                          PALETTE_SIZE, nullptr, nullptr},
+    {"data/vampal.pal",  &vampire_palette,                                                      PALETTE_SIZE, nullptr, nullptr},
     {"",                 NULL,                                                                             0, nullptr, nullptr},
 };
 

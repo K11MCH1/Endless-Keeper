@@ -65,7 +65,7 @@ static struct WbDifficulty wb_difficulty(void)
             wave_power = world_threat_band_power(7,group,guards);
         }
         else
-            wave = wb_wave_strength(kind,world_raid_budget(p),&wave_power);
+            wave = wb_wave_strength(kind,world_raid_budget(p),level,&wave_power);
     }
     const double team = world_threat_band_power(count,models,levels);
     const int model = get_id(creature_desc,kind ? wb_boss_kinds[kind] : "AVATAR");

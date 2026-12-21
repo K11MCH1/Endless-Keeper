@@ -270,8 +270,11 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
         {
             if (thing_is_dragged_or_pulled(thing) || thing_is_picked_up(thing) || world_boss_blocks_pickup(thing, plyr_idx))
                 return false;
+            /* Private arena prizes have no claimable ground. Ordinary gems
+             * need the keeper's land even when the gem itself is neutral. */
             return world_boss_loot_owner(thing) == plyr_idx ||
-                (subtile_revealed(thing->mappos.x.stl.num, thing->mappos.y.stl.num, plyr_idx) &&
+                (slabmap_owner(get_slabmap_thing_is_on(thing)) == plyr_idx &&
+                 subtile_revealed(thing->mappos.x.stl.num, thing->mappos.y.stl.num, plyr_idx) &&
                  (is_neutral_thing(thing) || thing->owner == plyr_idx));
         }
         if (world_mode_active() && world_boss_loot_owner(thing) != PLAYER_NONE)

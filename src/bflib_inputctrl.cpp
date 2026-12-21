@@ -39,7 +39,6 @@
 #include "keeperfx.hpp"
 #include <SDL3/SDL.h>
 #include "kfx/renderer/RendererManager.h" // RendererPhysicalWidth
-#include "world_attract.h"
 #include "builtin_server.h"
 #include "ui_safe_area.h"
 #include "post_inc.h"
@@ -227,9 +226,7 @@ void init_inputcontrol(void)
     keymap_sdl_to_bf.insert(pair<int, TbKeyCode>(SDLK_POWER, KC_POWER));
     keymap_sdl_to_bf.insert(pair<int, TbKeyCode>(SDLK_UNDO, KC_UNASSIGNED));
 
-    /* Endless Keeper: the launcher's hidden background takes no input: no gamepads (looking for them and reading their
-       table of mappings is a tenth of a second of its start) */
-    if (!world_attract_active())
+    if (GetSDLWindowSystem()->UsesLocalInput())
         init_controller_input();
     LbStopTextInput();
 }
@@ -603,45 +600,37 @@ TbBool LbIsMouseActive(void)
 void LbMouseCheckPosition(TbBool grab_state_changed)
 {
     if (!GetSDLWindowSystem()->IsAppActive())
+        return; // The desktop cursor now belongs to another application.
+    if (lbMouseGrabbed)
     {
-        if (IsMouseInsideWindow())
+        if (grab_state_changed || firstTimeMouseInit) // if start grab, move cursor appropriately
         {
-            LbMoveHostCursorToGameCursor(); // release host mouse
+            firstTimeMouseInit = false;
+            if (IsMouseInsideWindow())
+            {
+                LbMoveGameCursorToHostCursor();
+            }
+            else
+            {
+                LbMouseSetPosition(RendererPhysicalWidth()/2, lbDisplay.PhysicalScreenHeight/2);
+            }
         }
     }
-    else // app has focus
+    else
     {
-        if (lbMouseGrabbed)
+        if (firstTimeMouseInit) // if start no-grab, move cursor appropriately
         {
-            if (grab_state_changed || firstTimeMouseInit) // if start grab, move cursor appropriately
+            firstTimeMouseInit = false;
+            if (IsMouseInsideWindow())
             {
-                firstTimeMouseInit = false;
-                if (IsMouseInsideWindow())
-                {
-                    LbMoveGameCursorToHostCursor();
-                }
-                else
-                {
-                    LbMouseSetPosition(RendererPhysicalWidth()/2, lbDisplay.PhysicalScreenHeight/2);
-                }
+                LbMoveGameCursorToHostCursor();
             }
         }
-        else
+        else if (grab_state_changed) // if release grab, move cursor appropriately
         {
-            if (firstTimeMouseInit) // if start no-grab, move cursor appropriately
+            if (IsMouseInsideWindow())
             {
-                firstTimeMouseInit = false;
-                if (IsMouseInsideWindow() && GetSDLWindowSystem()->IsAppActive())
-                {
-                    LbMoveGameCursorToHostCursor();
-                }
-            }
-            else if (grab_state_changed) // if release grab, move cursor appropriately
-            {
-                if (IsMouseInsideWindow() && GetSDLWindowSystem()->IsAppActive())
-                {
-                    LbMoveHostCursorToGameCursor();
-                }
+                LbMoveHostCursorToGameCursor();
             }
         }
     }
@@ -749,8 +738,6 @@ void LbGrabMouseCheck(long grab_event)
                 }
                 break;
             case MG_InitMouse:
-                    grab_cursor = true;
-                break;
             case MG_OnFocusGained:
                 grab_cursor = lbMouseGrab;
                 if (paused && unlock_cursor_when_game_paused())

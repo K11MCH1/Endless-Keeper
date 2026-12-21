@@ -113,7 +113,6 @@ struct RawBitmap bitmaps_320[] = {
 
 #endif
 struct ActiveBitmap astd_bmp;
-struct ActiveBitmap nocd_bmp;
 unsigned char *engine_palette;
 unsigned char *scratch;
 /******************************************************************************/
@@ -424,63 +423,6 @@ TbBool load_loading_picture(unsigned char **raw, unsigned char **pal, int *width
     *width = bmp.width;
     *height = bmp.height;
     return true;
-}
-
-TbBool wait_for_installation_files(void)
-{
-  char ffullpath[2048];
-  TbBool was_locked = RendererIsFrameOpen();
-  prepare_file_path_buf(ffullpath, sizeof(ffullpath), FGrp_StdData, "bluepal.dat");
-  if ( LbFileExists(ffullpath) )
-    return true;
-  if ( was_locked )
-    RendererEndFrame();
-  SYNCMSG("Installation file not found, waiting");
-  if (!init_bitmap_screen(&nocd_bmp,RBmp_WaitNoCD))
-  {
-      ERRORLOG("Unable to display CD wait splash");
-      return false;
-  }
-  draw_bitmap_screen(&nocd_bmp);
-  unsigned long counter = 0;
-  while ( !exit_keeper )
-  {
-      if ( LbFileExists(ffullpath) )
-        break;
-      for (unsigned int i = 0; i < 10; i++)
-      {
-        redraw_bitmap_screen(&nocd_bmp);
-        do
-        {
-            if (!poll_inputs())
-                exit_keeper = 1;
-            if ((exit_keeper) || (quit_game))
-              break;
-        } while (!LbIsActive());
-        if (is_key_pressed(KC_Q,KMod_DONTCARE) || is_key_pressed(KC_X,KMod_DONTCARE) || is_key_pressed(KC_ESCAPE, KMod_DONTCARE))
-        {
-          ERRORLOG("User requested quit, giving up");
-          clear_key_pressed(KC_Q);
-          clear_key_pressed(KC_X);
-          clear_key_pressed(KC_ESCAPE);
-          exit_keeper = 1;
-          break;
-        }
-        LbSleepFor(100);
-      }
-      // One 'counter' cycle lasts approx. 1 second.
-      counter++;
-      if (counter > 5)
-      {
-          ERRORLOG("Wait time too long, giving up");
-          exit_keeper = 1;
-      }
-  }
-  SYNCMSG("Finished waiting for installation after %lu seconds",counter);
-  free_bitmap_screen(&nocd_bmp);
-  if ( was_locked )
-    RendererBeginFrame();
-  return (!exit_keeper);
 }
 
 /******************************************************************************/

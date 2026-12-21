@@ -1397,6 +1397,17 @@ static void rt_assistswarm_server(void)
     world_assist_panel(p,NULL,panel,sizeof(panel));
     rt_check("advice",world_imp_count(p)==13 && !world_pentagram_spent(p) && strstr(panel,"Swarm"),
         "Imps %d, points spent %d, recommends Swarm %d",world_imp_count(p),world_pentagram_spent(p),strstr(panel,"Swarm")!=NULL);
+    /* Force demand beyond every cap, as when several Gem faces are marked. */
+    struct ComputerCheck demand={.primary_parameter=60,.secondary_parameter=60};
+    set_autopilot_type(p,KaiA_Move+1);
+    if (!(d->computer_enabled&1)) toggle_computer_player(p);
+    world_assist_command(-1,p,"points recommend");
+    d->digger_stack_length=32;
+    world_assist_plan(p,KaiA_Move,get_computer_player(p),&heart,NULL);
+    world_assist_panel(p,NULL,panel,sizeof(panel));
+    rt_check("move_swarm",!world_pentagram_spent(p) && strstr(panel,"Swarm"),
+        "Move Only recommends Swarm %d",strstr(panel,"Swarm")!=NULL);
+    int skipped=computer_check_func_list[4](get_computer_player(p),&demand)==CTaskRet_Unk4;
     world_assist_command(-1,p,"points auto");
     const int limit[]={15,19,25};
     const char *const check[]={"first","second","third"};
@@ -1412,7 +1423,9 @@ static void rt_assistswarm_server(void)
             if (game_action(p,GA_UseMkDigger,0,heart.x.stl.num,heart.y.stl.num,1,1)!=Lb_SUCCESS) break;
         rt_check(check[rank],cap==limit[rank] && world_imp_count(p)==cap && world_pentagram_spent(p)==rank+1,
             "%d spent, cap %d, Imps %d to %d",world_pentagram_spent(p),cap,before,world_imp_count(p));
+        skipped+=computer_check_func_list[4](get_computer_player(p),&demand)==CTaskRet_Unk4;
     }
+    rt_check("cap",skipped==4,"skipped Create Imp at %d of 4 caps",skipped);
     d->digger_stack_length=queue;
     rt_done();
 }

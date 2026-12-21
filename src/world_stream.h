@@ -207,6 +207,8 @@ TbBool world_human_heart_loaded(PlayerNumber plyr_idx);
 /** A human player of the endless world: PLAYER0, or (network games) another user's player; not a world keeper,
  *  heroes or neutral. */
 TbBool world_player_is_human(PlayerNumber plyr_idx);
+/** Check a neutral recruit and notify a blocked Keeper once while full. */
+TbBool world_can_recruit_neutral(PlayerNumber p, const struct Thing *neutral);
 /** Who holds a player slot: a world keeper (1000 + its index; slots are reused) or the player number itself. */
 int32_t world_player_identity(PlayerNumber plyr_idx);
 /** Is this player number held by a world keeper (not a seat)? */
@@ -242,6 +244,8 @@ TbBool world_engine_slab(int64_t wx, int64_t wy, MapSlabCoord *ex, MapSlabCoord 
 TbBool world_slab_loaded(MapSlabCoord slb_x, MapSlabCoord slb_y);
 TbBool world_dig_mark_unloaded(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx, TbBool add);
 TbBool world_dig_mark_held(MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx);
+/** Check a queued Imp job against the current terrain. Cancel a bad mark once visible. */
+TbBool world_check_dig_task(PlayerNumber p, MapSubtlCoord x, MapSubtlCoord y);
 /** A computer keeper of the world (world_keeper_ai.c): its record, by its player slot. */
 struct WorldKeeperInfo {
     int index;

@@ -156,12 +156,7 @@ void LbErrorParachuteQuiet(TbBool quiet)
     crash_quiet = quiet;
 }
 
-#if defined(_WIN32)
-static char crash_dump_path[MAX_PATH];
-static char crash_log_path[MAX_PATH];
-static char crash_log_source[MAX_PATH]; /* the log this run writes (-log, or keeperfx.log) */
-
-static TbBool crash_box_wanted(void)
+TbBool LbErrorDialogEnabled(void)
 {
     if (crash_quiet || (getenv("KFX_CRASH_QUIET") != NULL))
         return false;
@@ -170,6 +165,11 @@ static TbBool crash_box_wanted(void)
         drv = getenv("SDL_VIDEODRIVER");
     return !((drv != NULL) && (strcmp(drv, "dummy") == 0));
 }
+
+#if defined(_WIN32)
+static char crash_dump_path[MAX_PATH];
+static char crash_log_path[MAX_PATH];
+static char crash_log_source[MAX_PATH]; /* the log this run writes (-log, or keeperfx.log) */
 
 /** Where the fault was: "igxe2hpgicd64.dll+0xbba37", or the address alone. */
 static void crash_where(const void *addr, char *out, size_t len, TbBool *in_driver)
@@ -252,7 +252,7 @@ static void crash_tell_user(const char *what, const void *addr)
 {
     if ((crash_log_path[0] != '\0') && ((crash_log_source[0] == '\0') || !CopyFileA(crash_log_source, crash_log_path, FALSE)))
         crash_log_path[0] = '\0';
-    if (!crash_box_wanted())
+    if (!LbErrorDialogEnabled())
         return;
     char where[MAX_PATH + 32];
     TbBool in_driver = false;

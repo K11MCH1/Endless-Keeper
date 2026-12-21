@@ -24,6 +24,7 @@
 
 #include "spdigger_stack.h"
 #include "map_data.h"
+#include "world_stream.h"
 #include "dungeon_data.h"
 #include "post_inc.h"
 
@@ -137,7 +138,12 @@ long find_dig_from_task_list(PlayerNumber plyr_idx, SubtlCodedCoords srch_tsk)
     {
         struct MapTask* mtask = &dungeon->task_list[i];
         if (mtask->coords == srch_tsk)
+        {
+            /* Local jobs and strokes already in progress bypass the next stack rebuild. */
+            if (!world_check_dig_task(plyr_idx, stl_num_decode_x(srch_tsk), stl_num_decode_y(srch_tsk)))
+                return -1;
             return i;
+        }
     }
     return -1;
 }

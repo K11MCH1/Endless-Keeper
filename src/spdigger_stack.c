@@ -1521,6 +1521,8 @@ static int add_dig_tasks_to_imp_stack(struct Thing *anchor_imp, struct Dungeon *
             if ((filter == DigTaskStack_Gems) && !subtile_revealed(task_stl_x, task_stl_y, dungeon->owner)) {
                 continue;
             }
+            if (!world_check_dig_task(dungeon->owner, task_stl_x, task_stl_y))
+                continue;
             slab = get_slabmap_for_subtile(task_stl_x, task_stl_y);
             if (slab_kind_is_indestructible(slab->kind) != (filter == DigTaskStack_Gems)) {
                 continue;
@@ -2028,7 +2030,8 @@ TbBool thing_can_be_picked_to_place_in_player_room_of_role(const struct Thing* t
         if (world_keepsake_gem_grade(thing) > 0)
         {
             /* endless: a Keepsakes gem goes to a Treasury, while the keeper's Inventory has room (world_keepsake.c) */
-            if (!world_keepsake_room_item(thing, rrole) || !world_keepsake_wanted(plyr_idx)) {
+            if (slabmap_owner(get_slabmap_thing_is_on(thing)) != plyr_idx ||
+                !world_keepsake_room_item(thing, rrole) || !world_keepsake_wanted(plyr_idx)) {
                 return false;
             }
         } else
@@ -2863,7 +2866,8 @@ long check_place_to_dig_and_get_position(struct Thing *thing, SubtlCodedCoords s
     SYNCDBG(18,"Starting");
     place_x = stl_num_decode_x(stl_num);
     place_y = stl_num_decode_y(stl_num);
-    if (!block_has_diggable_side(subtile_slab(place_x), subtile_slab(place_y)))
+    if (!world_check_dig_task(thing->owner, place_x, place_y) ||
+        !block_has_diggable_side(subtile_slab(place_x), subtile_slab(place_y)))
         return 0;
     /* A local follow-up job can bypass the Imp stack after a death. */
     const TbBool assistant=world_keeper_ai_is_assistant(thing->owner);

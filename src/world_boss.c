@@ -114,6 +114,7 @@
 #include "gui_soundmsgs.h"
 #include "config_magic.h"
 #include "sounds.h"
+#include "sound_manager.h"
 #include "local_camera.h"
 #include "map_blocks.h"
 #include "map_data.h"
@@ -2239,8 +2240,6 @@ static void wb_start_fight(void)
 
 /** The journey, behind the loading screens: the arena is cut in the world apart, and each keeper's creatures come in
  *  at its own place near a corner (wb_spot), its view with them. False: there is no arena (the round is off). */
-static void wb_price_wave(void);
-
 static TbBool wb_teams_arrive(void)
 {
     if ((game.world_boss_arena_x == 0 && game.world_boss_arena_y == 0) || !wb_cut_arena())
@@ -2248,8 +2247,6 @@ static TbBool wb_teams_arrive(void)
     MapSlabCoord x1, y1, x2, y2;
     if (!wb_engine_box(&x1, &y1, &x2, &y2))
         return false;
-    if (!WB_BLACKGLASS)
-        wb_price_wave();
     int moved = 0;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
     {
@@ -2284,6 +2281,8 @@ static TbBool wb_teams_arrive(void)
         (long)max((GameTurnDelta)(game.world_boss_until - game.play_gameturn), (GameTurnDelta)0));
     return true;
 }
+
+static void wb_price_wave(int boss_level);
 
 static int wb_keeper_boss_level(int kind, PlayerNumber p, int best)
 {
@@ -2338,6 +2337,8 @@ static TbBool wb_boss_arrives(void)
     wb.fall = boss->mappos;
     wb.next = game.play_gameturn + 80;
     struct CreatureControl *bctrl = creature_control_get_from_thing(boss);
+    if (!WB_BLACKGLASS)
+        wb_price_wave(bctrl->exp_level + 1);
     /* Its health is scaled to the team it meets: WB_TEAM_PERCENT of the combined health of the creatures that came,
        so a small team and a big one have a fight of much the same length. Never less than if WB_TEAM_FLOOR of the
        keepers' healthiest creature had come: sent alone, a weakling would meet a boss of straw that one Lightning
@@ -3668,7 +3669,7 @@ void world_boss_turn(void)
         else while (wb.waves < 3 && (int64_t)boss->health*100 <= (int64_t)bctrl->max_health*(70-30*wb.waves))
         {
             wb.waves++;
-            wb_portal_wave();
+            wb_portal_wave(bctrl->exp_level + 1);
         }
         wb_portal_heroes(false);
         if (wb_quaking())
@@ -6072,6 +6073,8 @@ static void wb_test_join(void)
     if (wb_list_n == 0)
         return;
     joins++;
+    const struct WbDifficulty preview = wb_difficulty();
+    SYNCLOG("World boss test: preview %s",preview.detail);
     const char *v = getenv("KFX_WORLD_BOSSJOIN");
     const int best = min((strcmp(v, "all") == 0) ? wb_list_n : (atoi(v) >= 2) ? atoi(v) : 4, wb_team_limit());
     for (int k = 0; k < wb_list_n; k++)

@@ -32,6 +32,8 @@ void LbErrorParachuteInstall(void);
 void LbErrorParachuteUpdate(void);
 /** No crash box for this run (a dedicated server, the launcher's background): the crash report is still written. */
 void LbErrorParachuteQuiet(TbBool quiet);
+/** False for hidden processes and unattended runs. */
+TbBool LbErrorDialogEnabled(void);
 /******************************************************************************/
 #ifdef __cplusplus
 }

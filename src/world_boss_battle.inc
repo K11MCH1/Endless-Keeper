@@ -29,8 +29,9 @@ static int wb_wave_roster(int kind, ThingModel *models)
     return count;
 }
 
-/* The picker and the encounter price the same fixed party. */
-static int wb_wave_strength(int kind, double budget, double *power)
+/* The whole dungeon's raid budget can buy levels far above the boss.
+ * Stop at its level so the picker also uses the capped party's power. */
+static int wb_wave_strength(int kind, double budget, int boss_level, double *power)
 {
     ThingModel models[10];
     int levels[10];
@@ -38,7 +39,7 @@ static int wb_wave_strength(int kind, double budget, double *power)
     int level = 0;
     if (!count)
         return 0;
-    for (int trial = 1; trial <= CREATURE_MAX_LEVEL_LIMIT; trial++)
+    for (int trial = 1; trial <= boss_level; trial++)
     {
         for (int k = 0; k < 2*count; k++)
             levels[k] = trial;
@@ -52,16 +53,16 @@ static int wb_wave_strength(int kind, double budget, double *power)
     return level;
 }
 
-static void wb_price_wave(void)
+static void wb_price_wave(int boss_level)
 {
     double budget = 0;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         if (game.world_boss_joined[p] == 1)
             budget += world_raid_budget(p);
-    wb.wave_level = wb_wave_strength(game.world_boss_kind,budget,NULL);
+    wb.wave_level = wb_wave_strength(game.world_boss_kind,budget,boss_level,NULL);
 }
 
-static void wb_portal_wave(void)
+static void wb_portal_wave(int boss_level)
 {
     MapSlabCoord x1, y1, x2, y2;
     if (!wb_engine_box(&x1, &y1, &x2, &y2))
@@ -69,7 +70,9 @@ static void wb_portal_wave(void)
     ThingModel models[10];
     const int count = wb_wave_roster(game.world_boss_kind,models);
     if (!wb.wave_level)
-        wb_price_wave(); /* a save predating the portal parties */
+        wb_price_wave(boss_level); /* a save predating the portal parties */
+    else if (wb.wave_level > boss_level)
+        wb.wave_level = boss_level; /* an in-progress fight saved before the cap */
     int made = 0;
     for (int k = 0; k < 2*count; k++)
     {

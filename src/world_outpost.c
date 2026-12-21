@@ -2750,6 +2750,28 @@ int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov)
     return decided;
 }
 
+TbBool world_outpost_mark(int64_t wx, int64_t wy, int64_t *mx, int64_t *my)
+{
+    if (!op_on)
+        return false;
+    for (int i = 0; i < op_state_count; ++i)
+    {
+        const struct OpState *st = &op_states[i];
+        if (st->tier == ShT_None || llabs(wx-st->cx) > SH_SIDE/2 || llabs(wy-st->cy) > SH_SIDE/2)
+            continue;
+        const struct OpPlan *p = op_plan_of(st);
+        if (!p)
+            continue;
+        const int x = wx-p->x0, y = wy-p->y0;
+        if (!sh_in(p,x,y) || sh_at(p,x,y) == OpC_None)
+            continue;
+        *mx = p->x0 + p->n/2;
+        *my = p->y0 + p->n/2;
+        return true;
+    }
+    return false;
+}
+
 TbBool world_outpost_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
 {
     if ((world_generator() == NULL) || !op_on)
