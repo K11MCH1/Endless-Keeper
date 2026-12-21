@@ -104,6 +104,7 @@
 #include "world_dynlight.h"
 #include "world_fog.h"
 #include "world_boss.h"
+#include "config_effects.h"
 #include "world_boss_roles.h"
 #include "world_migrate.h"
 #include "world_fill.h"

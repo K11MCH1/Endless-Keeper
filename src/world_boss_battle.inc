@@ -212,10 +212,24 @@ static void wb_eruption(const struct Coord3d *at, TbBool dent, int direction)
         }
 }
 
+#include "world_shatter.inc"
+
 /* Ease each stone up and back into the floor. */
 void world_boss_stone_turn(struct Thing *e)
 {
-    if (e->model != TngEffElm_TinyRock || e->anim_speed || !world_mode_active() || !world_apart_thing(e))
+    if (e->anim_speed)
+        return;
+    if (e->model != TngEffElm_TinyRock)
+    {
+        const char *name = get_effect_element_model_stats(e->model)->code_name;
+        const int age = game.play_gameturn - e->creation_turn;
+        if (!strcmp(name,"EFFECTELEMENT_SHATTER_FISSURE"))
+            shatter_row(e,age);
+        else if (!strcmp(name,"EFFECTELEMENT_SHATTER_SPIRE"))
+            shatter_spire(e,age);
+        return;
+    }
+    if (!world_mode_active() || !world_apart_thing(e))
         return;
     if (e->anim_sprite != get_anim_id_("WB_SPIRE"))
         return;
@@ -290,11 +304,12 @@ int world_boss_tremble(const struct Coord3d *camera)
 {
     struct Coord3d at;
     int age;
+    const int slam = shatter_tremble(camera);
     if (!camera || !wb_me_at_fight() || world_boss_fracture(&at,&age) != WB_QUAKEWAVE_RADIUS ||
         age >= WB_QUAKEWAVE_DURATION || get_2d_distance(camera,&at) > WB_QUAKEWAVE_RADIUS*WB_SLAB)
-        return 0;
+        return slam;
     /* Heavy landing, sustained rumble, then release over the last 0.3s. */
-    return (46 + max(0, 36-age*4)) * min(6, WB_QUAKEWAVE_DURATION-age) / 6;
+    return max(slam,(46 + max(0, 36-age*4)) * min(6, WB_QUAKEWAVE_DURATION-age) / 6);
 }
 
 static TbBool wb_quaking(void)

@@ -1343,7 +1343,7 @@ HitPoints collide_door_and_boulder(struct Thing* doortng, struct Thing* boulder)
     return doortng->health;
 }
 
-enum DamageSource { DamageOrdinary, DamageSpell, DamageAcid };
+enum DamageSource { DamageOrdinary, DamageSpell, DamageAcid, DamageFixedSpell };
 
 /**
  * Applies given damage points to a thing.
@@ -1373,7 +1373,7 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
         dmg=(HitPoints)((int64_t)dmg*world_sh_bonus(thing,ShStat_Magic)/100);
     /* Unclassified damage (including slap, cleave and terrain) cannot
      * affect a cube. Reject it before hit callbacks and damage reports. */
-    if (source != DamageSpell && is_gelatinous_cube(thing))
+    if (source != DamageSpell && source != DamageFixedSpell && is_gelatinous_cube(thing))
         return 0;
     if (world_truce_no_harm(thing, dmg, dealing_plyr_idx))
         return 0; /* endless: keepers who are allied or truced cannot hurt each other's creatures (friendly fire off) */
@@ -1386,7 +1386,7 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
     switch (thing->class_id)
     {
     case TCls_Creature:
-        cdamage = apply_damage_to_creature(thing, dmg, source == DamageAcid);
+        cdamage = apply_damage_to_creature(thing, dmg, source == DamageAcid || source == DamageFixedSpell);
         /* A cube dies at exactly zero. The engine reserves negative HP for death. */
         if (cdamage > 0 && thing->health == 0 && is_gelatinous_cube(thing))
             thing->health = -1;
@@ -1430,6 +1430,12 @@ HitPoints apply_spell_damage_and_display_health(struct Thing *thing, HitPoints d
     if (dealt > 0)
         thing->creature.health_bar_turns = 8;
     return dealt;
+}
+
+/* Boulder Throw and Shatter deal fixed spell hits, independent of armour and spell bonuses. */
+HitPoints apply_fixed_spell_damage(struct Thing *thing, HitPoints dmg, PlayerNumber owner)
+{
+    return damage_thing(thing,dmg,owner,DamageFixedSpell);
 }
 
 /* Internal acid bypasses armour, keeping immunities, truces and damage reporting. */

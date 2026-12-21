@@ -524,7 +524,7 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
     {
       thing->rendering_flags |= TRF_Invisible;
     } else
-    if (world_boss_cast_animation(thing))
+    if (world_boss_cast_animation(thing) || (cctrl->instance_id && earth_shatter_animation(thing)))
         return;
     else if (cube_struggle(thing))
         return;
@@ -676,7 +676,7 @@ void update_creature_graphic_tint(struct Thing *thing)
     {
         untint_thing(thing);
     } else
-    if (((get_gameturn() % 3) == 0) || is_hero_thing(thing) ||
+    if (((get_gameturn() % 3) == 0) || is_hero_thing(thing) || is_earth_elemental(thing) ||
         (world_boss_is_active(thing) && thing->model==get_id(creature_desc,"VAMPIRE_LORD")))
     {
         untint_thing(thing);

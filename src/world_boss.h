@@ -38,6 +38,12 @@ TbBool world_boss_cast_animation(struct Thing *thing);
 int world_boss_fracture(struct Coord3d *origin, int *age);
 int world_boss_tremble(const struct Coord3d *camera);
 void world_boss_stone_turn(struct Thing *e);
+/* Keep the five waves in sync with the held slam regardless of range. */
+enum { SHATTER_SLABS = 3, SHATTER_ROWS = 5, SHATTER_TRAVEL = 2 * SHATTER_ROWS,
+       SHATTER_PEAK = SHATTER_TRAVEL + 4, SHATTER_FADE = 42 };
+TbBool earth_shatter_in_range(const struct Thing *caster);
+long earth_shatter(struct Thing *caster, int32_t *params);
+TbBool earth_shatter_animation(struct Thing *caster);
 /** Replace the walk step during a Quakemaster throw. Normal collision still applies. */
 TbBool world_boss_push_step(const struct Thing *thing, int32_t *vx, int32_t *vy);
 

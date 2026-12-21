@@ -168,6 +168,7 @@ CrInstance creature_instance_get_available_id_for_pos(struct Thing *thing, int r
 
 TbBool instance_draws_possession_swipe(CrInstance inum);
 TbBool instance_action_starts_cooldown(CrInstance inum);
+TbBool combat_debuff_can_target(const struct Thing *caster, const struct Thing *target, const struct InstanceInfo *info);
 ThingModel get_instance_shot_model(CrInstance inum);
 
 void delay_teleport(struct Thing *creatng);

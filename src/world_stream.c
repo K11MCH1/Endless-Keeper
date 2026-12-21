@@ -8202,7 +8202,7 @@ static void world_spread_abilities(void)
     {
         struct CreatureModelConfig *crconf = creature_stats_get(model);
         if (model == get_id(creature_desc,"EARTH_ELEMENTAL"))
-            continue; /* Boulder Throw at 3 and Grab at 6 in extended-level worlds too. */
+            continue; /* Keep Boulder Throw at 3, Grab at 6 and Shatter at 10 in extended worlds. */
         if (model == imp)
         {
             /* the Imp's abilities keep their stock levels; a world saved before has the moved ones in its config

@@ -229,7 +229,7 @@ void play_creature_footstep(struct Thing *thing, SoundVolume loudness)
     } else if (!gel && flag_is_set(thing->movement_flags, TMvF_IsOnSnow)) {
         smpl_idx = snd_foot_snow + smpl_variant;
     } else {
-        smpl_idx = creature_sound_unified_id(crsound, smpl_variant);
+        smpl_idx = creature_sound_unified_id(crsound, smpl_variant % max(1, crsound->count));
         if (forest_steps[0].count || forest_steps[1].count || forest_step_test) {
             int sx = coord_slab(thing->mappos.x.val), sy = coord_slab(thing->mappos.y.val);
             int cover = forest_grass_slab(sx,sy) ? forest_cover(sx,sy) : 0;

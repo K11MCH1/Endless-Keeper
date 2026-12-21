@@ -138,6 +138,7 @@
 #include "thing_traps.h"
 #include "creature_states_combt.h"
 #include "config_effects.h"
+#include "sound_manager.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -4293,6 +4294,234 @@ static void rt_earth_duel(void)
         rt_done();
 }
 
+/* Opposing Elementals have a clear route, ranged openers and immunity to Grab.
+ * Start the fight but let combat AI choose every action and movement. */
+static void rt_earth_mirror(void)
+{
+    static ThingIndex pair[2];
+    static int throws, fists, grabs, closest = INT_MAX;
+    static HitPoints previous, slam_hit;
+    static int rock_damage;
+    static int dodge;
+    const int t = game.play_gameturn;
+    const PlayerNumber h = rt_human();
+    if (t < 120 || h < 0)
+        return;
+    const int model = get_id(creature_desc,"EARTH_ELEMENTAL");
+    const int lob = get_id(instance_desc,"BOULDER_THROW");
+    const int grab = get_id(instance_desc,"GRAB");
+    if (!pair[0])
+    {
+        MapSlabCoord x,y;
+        if (model<=0 || lob<=0 || grab<=0 || !rt_heart_slab(h,&x,&y))
+        {
+            rt_check("approach",false,"missing Earth Elemental or dungeon");
+            rt_done();
+            return;
+        }
+        for (int dx=-3; dx<=3; ++dx)
+            for (int dy=2; dy<=6; ++dy)
+                rt_slab(h,x+dx,y+dy,SlbT_CLAIMED);
+        struct Coord3d pos = {0};
+        pos.x.val = subtile_coord_center(slab_subtile_center(x)-5);
+        pos.y.val = subtile_coord_center(slab_subtile_center(y+4));
+        pos.z.val = get_floor_height_at(&pos);
+        struct Thing *a = create_creature(&pos,model,h);
+        pos.x.val += 11 * COORD_PER_STL;
+        struct Thing *b = create_creature(&pos,model,PLAYER_GOOD);
+        if (!thing_is_creature(a) || !thing_is_creature(b))
+        {
+            rt_check("approach",false,"failed to spawn opponents");
+            rt_done();
+            return;
+        }
+        pair[0] = a->index;
+        pair[1] = b->index;
+        init_creature_level(a,29);
+        init_creature_level(b,29);
+        /* A normal hit on this target would always be dodged. */
+        int gem = rt_att_gem(h,WksS_Armour,25,WksP_Displacement,100,0);
+        if (gem >= 0 && world_keepsake_slot(h,gem,a,0,"the rule test"))
+            dodge = world_keepsake_passive(a,WksP_Displacement);
+        previous = a->health;
+        a->move_angle_xy = DEGREES_90;
+        b->move_angle_xy = DEGREES_270;
+        set_creature_in_combat_to_the_death(a,b,AttckT_Melee);
+        set_creature_in_combat_to_the_death(b,a,AttckT_Melee);
+        if (getenv("KFX_WORLD_SHOTS"))
+            world_user_view_to(subtile_coord_center(slab_subtile_center(x)),pos.y.val);
+    }
+    struct Thing *a = thing_get(pair[0]);
+    struct Thing *b = thing_get(pair[1]);
+    if (thing_is_creature(a) && thing_is_creature(b))
+    {
+        const int dist = get_combat_distance(a,b);
+        closest = min(closest,dist);
+        const HitPoints loss = previous - a->health;
+        if (loss > 0 && loss < 1500) rock_damage += loss;
+        if (loss == 1500) slam_hit = loss;
+        previous = a->health;
+        for (int k=0; k<2; ++k)
+        {
+            const struct CreatureControl *cc = creature_control_get_from_thing(thing_get(pair[k]));
+            if (cc->instance_use_turn[lob])
+                throws |= 1<<k;
+            if (cc->instance_id==grab)
+                grabs++;
+            if (cc->instance_use_turn[CrInst_SWING_WEAPON_FIST])
+                fists |= 1<<k;
+        }
+        if (t < 275 && fists != 3)
+            return;
+    }
+    rt_check("impact",dodge==100 && rock_damage==0 && slam_hit==1500,
+        "Displacement %d%%, projectile damage %d, Shatter %d",dodge,rock_damage,slam_hit);
+    rt_check("opener",throws==3 && grabs==0,"boulder mask %d, turns attempting immune Grab %d",throws,grabs);
+    rt_check("approach",closest<=284 && fists==3,"closest combat distance %d, fist mask %d",closest,fists);
+    rt_done();
+}
+
+/* One real, unaccelerated casting animation. The stationary test targets
+ * bracket both edges of the arc, the range limit and the caster's back. */
+static void rt_shatter(void)
+{
+    static ThingIndex indices[8];
+    static HitPoints hp[8];
+    static int raised, planted, shook, peak, spires, furthest;
+    const int t = game.play_gameturn;
+    PlayerNumber p = rt_human();
+    MapSlabCoord x,y;
+    if (t < 120 || p < 0 || !rt_heart_slab(p,&x,&y))
+        return;
+    const int slam = get_id(instance_desc,"SHATTER");
+    const int earth = get_id(creature_desc,"EARTH_ELEMENTAL");
+    if (slam <= 0 || earth <= 0)
+    {
+        rt_check("unlock",false,"Shatter or Earth Elemental missing");
+        rt_done();
+        return;
+    }
+    if (!indices[0])
+    {
+        for (int dx=-4; dx<=4; ++dx)
+            for (int dy=2; dy<=6; ++dy)
+                rt_slab(p,x+dx,y+dy,SlbT_CLAIMED);
+        for (int dx=-2; dx<=2; dx+=2)
+        {
+            struct InitLight lamp = {0};
+            lamp.radius = 7 * COORD_PER_STL;
+            lamp.intensity = 45;
+            lamp.mappos.x.val = subtile_coord_center(slab_subtile_center(x+dx));
+            lamp.mappos.y.val = subtile_coord_center(slab_subtile_center(y+4));
+            lamp.mappos.z.val = 3 * COORD_PER_STL;
+            light_create_light(&lamp);
+        }
+        if (getenv("KFX_WORLD_SHOTS"))
+            world_user_view_to(subtile_coord_center(slab_subtile_center(x)),subtile_coord_center(slab_subtile_center(y+4)));
+        PlayerNumber ally;
+        for (ally = 0; ally < PLAYERS_COUNT; ++ally)
+            if (ally != p && is_active_keeper(get_player(ally)) && thing_exists(find_players_dungeon_heart(ally)))
+                break;
+        if (ally == PLAYERS_COUNT || !set_ally_with_player(p,ally,true) || !set_ally_with_player(ally,p,true))
+        {
+            rt_check("cone",false,"need a second keeper for the allied target");
+            rt_done();
+            return;
+        }
+        const int offset[][2]={{0,0},{4,0},{7,-3},{9,0},{10,2},{-3,0},{4,5},{7,3}};
+        for (int k=0; k<8; ++k)
+        {
+            struct Coord3d at = {0};
+            at.x.val = subtile_coord_center(slab_subtile_center(x-2)+offset[k][0]);
+            at.y.val = subtile_coord_center(slab_subtile_center(y+4)+offset[k][1]);
+            at.z.val = get_floor_height_at(&at);
+            const PlayerNumber owner = (k==0 || k==2) ? p : (k==7 ? ally : PLAYER_GOOD);
+            struct Thing *c = create_creature(&at,k ? get_id(creature_desc,"GIANT") : earth,owner);
+            if (!thing_is_creature(c))
+            {
+                rt_check("spawn",false,"actor %d",k);
+                rt_done();
+                return;
+            }
+            indices[k]=c->index;
+            if (k)
+                creature_control_get_from_thing(c)->stopped_for_hand_turns = 70;
+            else
+            {
+                init_creature_level(c,8);
+                const TbBool locked = !creature_instance_is_available(c,slam);
+                init_creature_level(c,9);
+                rt_check("unlock",locked && creature_instance_is_available(c,slam),"level 9 locked %d, level 10 learned %d",
+                    locked,creature_instance_is_available(c,slam));
+            }
+            /* Keep the targets alive so we can measure the full hit. */
+            init_creature_level(c,29);
+            hp[k] = c->health;
+        }
+        struct Thing *actor = thing_get(indices[0]);
+        actor->move_angle_xy = DEGREES_90;
+        const int portrait = get_icon_id("ELEM_PORTRAIT");
+        const int icon = get_icon_id("ELEM_ICON");
+        const struct CreatureSound *step = get_creature_sound(actor,CrSnd_Foot);
+        const struct CreatureSound *hit = get_creature_sound(actor,CrSnd_Hit);
+        const struct CreatureSound *die = get_creature_sound(actor,CrSnd_Die);
+        rt_check("art",portrait>0 && icon>0 && portrait!=icon &&
+            get_creature_model_graphics(earth,CGI_QuerySymbol)==portrait &&
+            get_creature_model_graphics(earth,CGI_HandSymbol)==icon &&
+            step->index<0 && hit->index<0 && die->index<0 && sound_manager_get_id("EARTH_SMASH")>0,
+            "portrait %d hand %d samples %d %d %d %d",portrait,icon,step->index,hit->index,die->index,sound_manager_get_id("EARTH_SMASH"));
+        const int chosen=get_best_melee_offensive_weapon(actor,100);
+        const int reach = 3 * COORD_PER_SLB;
+        rt_check("choice",chosen==slam && get_best_ranged_offensive_weapon(actor,reach)==slam &&
+            get_best_ranged_offensive_weapon(actor,reach+1)!=slam &&
+            creature_instance_is_available(actor,get_id(instance_desc,"BOULDER_THROW")) &&
+            creature_instance_is_available(actor,get_id(instance_desc,"GRAB")), "level 30, weapon %d vs %d",chosen,slam);
+        set_creature_in_combat_to_the_death(actor,thing_get(indices[1]),AttckT_Ranged);
+        set_creature_instance(actor,slam,indices[1],NULL);
+    }
+    struct Thing *actor = thing_get(indices[0]);
+    const struct CreatureControl *cc = creature_control_get_from_thing(actor);
+    if (cc->instance_id == slam && cc->inst_turn > 0)
+    {
+        shook += world_boss_tremble(&actor->mappos)>0;
+        if (actor->anim_sprite == get_anim_id_("ELEM_SLAM") && keepersprite_rotable(actor->anim_sprite) && actor->max_frames == 12)
+        {
+            raised += actor->current_frame==5;
+            planted += actor->current_frame==8;
+        }
+    }
+    int count=0;
+    const int anim = get_anim_id_("WB_SPIRE");
+    for (ThingIndex i=get_list_for_thing_class(TCls_EffectElem)->index; i; )
+    {
+        const struct Thing *e=thing_get(i);
+        i=e->next_of_class;
+        if (e->anim_sprite==anim)
+        {
+            count++;
+            furthest=max(furthest,get_2d_distance(&actor->mappos,&e->mappos));
+            peak=max(peak,(int)e->sprite_size);
+        }
+    }
+    spires=max(spires,count);
+    if (t < 156)
+        return;
+    int loss[8];
+    for (int k=0; k<8; k++)
+        loss[k]=hp[k]-thing_get(indices[k])->health;
+    rt_check("cone",!loss[0] && loss[1]==1500 && !loss[2] && loss[3]==1500 && !loss[4] && !loss[5] && !loss[6] && !loss[7] &&
+        players_are_mutual_allies(p,thing_get(indices[7])->owner),
+        "caster %d enemy %d own %d edge %d outside %d rear %d side %d ally %d",
+        loss[0],loss[1],loss[2],loss[3],loss[4],loss[5],loss[6],loss[7]);
+    rt_check("animation",raised && planted>=15 && shook>=35,"raised %d planted %d shaking %d turns",raised,planted,shook);
+    rt_check("rocks",spires==15 && peak>=1100 && furthest>2*COORD_PER_SLB && furthest<=3*COORD_PER_SLB,
+        "spires %d peak %d furthest %d",spires,peak,furthest);
+    const GameTurn impact = cc->instance_use_turn[slam];
+    rt_check("cooldown",impact && !creature_instance_has_reset_at(actor,cc,slam,impact+399) &&
+        creature_instance_has_reset_at(actor,cc,slam,impact+400),"impact turn %ld",(long)impact);
+    rt_done();
+}
+
 static void rt_earth_server(void)
 {
     const PlayerNumber h = rt_human();
@@ -4335,6 +4564,8 @@ static void rt_earth_server(void)
     if (!mod) // Exercise the same mechanics on stock data without requiring the art.
     {
         sh->update_logic = ShUL_ThrownRock;
+        sh->model_flags |= ShMF_FixedDamage;
+        sh->damage = 180;
         sh->speed = 155;
         sp->spell_flags = CSAfF_RockGrab;
         sp->duration = 80;
@@ -4365,20 +4596,48 @@ static void rt_earth_server(void)
         && creature_is_immune_to_spell_effect(unit, CSAfF_RockGrab) && !world_keepsake_resist(unit, WksP_ElectricRes, 70),
         "mask %lx", (unsigned long)cfg->immunity_flags);
     struct CreatureControl *cc = creature_control_get_from_thing(unit);
-    clear_creature_instance(unit);
-    set_creature_instance(unit, lob, foe->index, NULL);
-    for (int i = 0; i < 20 && !cc->instance_use_turn[lob]; i++)
-        process_creature_instance(unit);
-    struct Thing *projectile = thing_get(get_list_for_thing_class(TCls_Shot)->index);
-    const HitPoints initial = foe->health;
-    int rise = 0, frames = 0;
-    if (thing_exists(projectile) && projectile->model == rock && projectile->parent_idx == unit->index)
+    /* Test a real hit with poor offensive stats against heavy armour, then
+     * repeat the throw with the target stepping out of the flight path. */
+    struct CreatureModelConfig *guard = creature_stats_get_from_thing(foe);
+    const int strength = cfg->strength, dexterity = cfg->dexterity, luck = cfg->luck;
+    const int armour = guard->armour, defense = guard->defense;
+    cfg->strength = cfg->dexterity = cfg->luck = 1;
+    guard->armour = guard->defense = 250;
+    for (int sidestep = 0; sidestep < 2; ++sidestep)
     {
-        int z = projectile->mappos.z.val;
-        while (frames++ < 25 && update_shot(projectile) != TUFRet_Deleted)
-            rise = max(rise, projectile->mappos.z.val - z);
+        clear_creature_instance(unit);
+        cc->instance_use_turn[lob] = 0;
+        set_creature_instance(unit, lob, foe->index, NULL);
+        for (int i = 0; i < 20 && !cc->instance_use_turn[lob]; i++)
+            process_creature_instance(unit);
+        struct Thing *projectile = thing_get(get_list_for_thing_class(TCls_Shot)->index);
+        const HitPoints initial = foe->health;
+        int rise = 0, frames = 0;
+        if (thing_exists(projectile) && projectile->model == rock && projectile->parent_idx == unit->index)
+        {
+            int z = projectile->mappos.z.val;
+            while (frames++ < 25 && update_shot(projectile) != TUFRet_Deleted)
+            {
+                rise = max(rise, projectile->mappos.z.val - z);
+                if (sidestep && frames==2)
+                {
+                    struct Coord3d moved = foe->mappos;
+                    moved.y.val += 2 * COORD_PER_STL;
+                    move_thing_in_map(foe,&moved);
+                }
+            }
+        }
+        const int damage = initial - foe->health;
+        rt_check(sidestep ? "sidestep" : "arc", rise > 0 && frames > 3 &&
+            damage == (sidestep ? 0 : 180),
+            "rise %d, frames %d, damage %d",rise,frames,damage);
     }
-    rt_check("arc", rise > 0 && frames > 3 && initial > foe->health, "rise %d, frames %d, damage %d", rise, frames, initial-foe->health);
+    cfg->strength = strength;
+    cfg->dexterity = dexterity;
+    cfg->luck = luck;
+    guard->armour = armour;
+    guard->defense = defense;
+    move_thing_in_map(foe,&pos);
     clear_creature_instance(unit);
     set_creature_instance(unit, grab, foe->index, NULL);
     for (int i = 0; i < 20 && !cc->instance_use_turn[grab]; i++)
@@ -9938,7 +10197,9 @@ static const struct RtScenario rt_scenarios[] = {
     {"cubetrap", rt_cube_trap, NULL, NULL},
     {"cubewall", rt_cube_wall, NULL, NULL},
     {"earthduel", rt_earth_duel, NULL, NULL},
+    {"earthmirror", rt_earth_mirror, NULL, NULL},
     {"earth", rt_earth_server, NULL, NULL},
+    {"shatter", rt_shatter, NULL, NULL},
     {"forestelf", rt_forest_elf_server, NULL, NULL},
     {"batform", rt_batform_server, NULL, NULL},
     {"batretreat", rt_batretreat_server, NULL, NULL},

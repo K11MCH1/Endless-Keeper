@@ -4,6 +4,11 @@
 static struct {
     struct Coord3d center;
     int radius;
+    /* Shatters may overlap one another. Keep the local origins separately
+     * and reuse the same fractured-clay material on each affected tile. */
+    struct { struct Coord3d center; int angle, reach; } fan[32];
+    int fans;
+    TbBool boss;
     float params[4]; /* radius in map units, exposed radius, reserved, opacity */
 } wb_ground;
 
@@ -22,8 +27,43 @@ static void wb_floor_begin(void)
     wb_ground.params[0] = wb_ground.radius = 0;
     int age;
     const int slabs = world_boss_fracture(&wb_ground.center,&age);
+    wb_ground.boss = slabs > 0;
+    wb_ground.fans = 0;
+    const int mark = get_id(effectelem_desc,"EFFECTELEMENT_SHATTER_FISSURE");
+    int tail_age = SHATTER_FADE;
+    if (mark > 0)
+    {
+        long guard = 0;
+        for (ThingIndex i=get_list_for_thing_class(TCls_EffectElem)->index;
+            i && ++guard <= THINGS_COUNT && wb_ground.fans < (int)(sizeof(wb_ground.fan)/sizeof(wb_ground.fan[0])); )
+        {
+            const struct Thing *e = thing_get(i);
+            if (thing_is_invalid(e))
+                break;
+            i = e->next_of_class;
+            if (e->model != mark)
+                continue;
+            const int elapsed = game.play_gameturn - e->creation_turn;
+            if (elapsed < 0 || elapsed >= SHATTER_FADE)
+                continue;
+            const int k = wb_ground.fans++;
+            wb_ground.fan[k].center = e->mappos;
+            wb_ground.fan[k].angle = e->move_angle_xy;
+            wb_ground.fan[k].reach = min(SHATTER_TRAVEL,elapsed+1)*SHATTER_SLABS*COORD_PER_SLB/SHATTER_TRAVEL;
+            tail_age = min(tail_age,elapsed);
+        }
+    }
     if (!slabs)
+    {
+        if (wb_ground.fans)
+        {
+            wb_ground.radius = SHATTER_SLABS * COORD_PER_SLB;
+            wb_ground.params[0] = (float)wb_ground.radius;
+            wb_ground.params[1] = 1.1f;
+            wb_ground.params[3] = min(1.f,(SHATTER_FADE-tail_age)/12.f);
+        }
         return;
+    }
     wb_ground.radius = slabs*COORD_PER_SLB;
     wb_ground.params[0] = (float)wb_ground.radius;
     const float turns = (slabs == 2) ? 24.f : 10.f;
@@ -34,14 +74,36 @@ static void wb_floor_begin(void)
 
 static void wb_floor_tile(MapSubtlCoord x, MapSubtlCoord y)
 {
-    const int dx = subtile_coord(x,0) - wb_ground.center.x.val;
-    const int dy = subtile_coord(y,0) - wb_ground.center.y.val;
+    int dx = subtile_coord(x,0) - wb_ground.center.x.val;
+    int dy = subtile_coord(y,0) - wb_ground.center.y.val;
     const int r = wb_ground.radius;
-    if (dx > r || dy > r || dx < -r-COORD_PER_STL || dy < -r-COORD_PER_STL)
-        return;
-    const struct SlabMap *sl = get_slabmap_block(subtile_slab(x),subtile_slab(y));
-    if (slabmap_block_invalid(sl) || (sl->kind != SlbT_PATH && sl->kind != SlbT_CLAIMED))
-        return;
+    if (wb_ground.boss && dx <= r && dy <= r && dx >= -r-COORD_PER_STL && dy >= -r-COORD_PER_STL)
+    {
+        const struct SlabMap *sl = get_slabmap_block(subtile_slab(x),subtile_slab(y));
+        if (slabmap_block_invalid(sl) || (sl->kind != SlbT_PATH && sl->kind != SlbT_CLAIMED))
+            return;
+    }
+    else
+    {
+        int k;
+        struct Coord3d tile = {0};
+        tile.x.val = subtile_coord_center(x);
+        tile.y.val = subtile_coord_center(y);
+        for (k=0; k<wb_ground.fans; k++)
+        {
+            const struct Coord3d *from = &wb_ground.fan[k].center;
+            const int reach = wb_ground.fan[k].reach;
+            if (get_chessboard_distance(from,&tile)>reach ||
+                get_2d_distance_squared(from,&tile)>reach*reach ||
+                get_angle_difference(wb_ground.fan[k].angle,get_angle_xy_to(from,&tile))>DEGREES_30)
+                continue;
+            dx = subtile_coord(x,0)-from->x.val;
+            dy = subtile_coord(y,0)-from->y.val;
+            break;
+        }
+        if (k == wb_ground.fans)
+            return;
+    }
     poly_ground = WB_BROKEN_FLOOR;
     poly_gx = dx;
     poly_gy = dy;

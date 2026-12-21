@@ -242,7 +242,9 @@ CrInstance world_boss_role_weapon(const struct Thing *fighter, long dist)
             continue;
         const struct InstanceInfo *inf = creature_instance_info_get(i);
         if (creature_instance_has_reset(fighter, i) && (inf->range_min <= dist) &&
-            (world_misdeeds_inst_range(fighter, i, inf->range_max) >= dist))
+            (creature_instances_func_list[inf->func_idx] == earth_shatter
+                ? (dist <= inf->range_max && earth_shatter_in_range(fighter))
+                : world_misdeeds_inst_range(fighter, i, inf->range_max) >= dist))
             return i;
         if (waiting == CrInst_NULL)
             waiting = -i;

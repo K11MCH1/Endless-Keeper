@@ -150,6 +150,7 @@ void apply_health_to_thing_and_display_health(struct Thing *thing, HitPoints amo
 HitPoints apply_damage_to_thing(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx);
 HitPoints apply_spell_damage_and_display_health(struct Thing *thing, HitPoints dmg, PlayerNumber owner);
 HitPoints apply_acid_damage(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx);
+HitPoints apply_fixed_spell_damage(struct Thing *thing, HitPoints dmg, PlayerNumber owner);
 HitPoints apply_unarmoured_damage_to_creature(struct Thing *thing, HitPoints dmg, PlayerNumber dealing_plyr_idx);
 HitPoints get_thing_max_health(const struct Thing *thing);
 /******************************************************************************/

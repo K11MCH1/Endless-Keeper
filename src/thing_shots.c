@@ -1395,19 +1395,25 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
     if (shotng->shot.damage != 0)
     {
         HitPoints damage_done;
-        HitPoints vice_damage = world_misdeeds_adjust_damage(trgtng, shooter, shotng->shot.damage); /* endless: the vices */
-        vice_damage = world_misdeeds_shot_damage(shotng, shooter, trgtng, vice_damage); /* endless: Lessons, Breeds */
-        vice_damage = world_pentagram_adjust_damage(trgtng, shooter, vice_damage); /* endless: the Pentagram */
-        vice_damage = world_champion_adjust_damage(trgtng, shooter, vice_damage); /* endless: the Keeper's Champion */
-        if (flag_is_set(shotst->model_flags, ShMF_Fire))
-            vice_damage = creature_fire_adjust_damage(trgtng, vice_damage);
-        vice_damage = world_keepsake_resist_shot(trgtng, shotng->model, vice_damage); /* endless: Keepsakes' resistances */
-        if (thing_exists(shooter)) {
-            damage_done = apply_spell_damage_and_display_health(trgtng, vice_damage, shooter->owner);
-            cube_spell_hit(trgtng,shooter,damage_done);
-        } else {
-            damage_done = apply_spell_damage_and_display_health(trgtng, vice_damage, -1);
+        if (shotst->update_logic == ShUL_ThrownRock && (shotst->model_flags & ShMF_FixedDamage))
+        {
+            damage_done = apply_fixed_spell_damage(trgtng, shotng->shot.damage, shotng->owner);
+            if (damage_done > 0)
+                trgtng->creature.health_bar_turns = 8;
         }
+        else
+        {
+            HitPoints vice_damage = world_misdeeds_adjust_damage(trgtng, shooter, shotng->shot.damage); /* endless: the vices */
+            vice_damage = world_misdeeds_shot_damage(shotng, shooter, trgtng, vice_damage); /* endless: Lessons, Breeds */
+            vice_damage = world_pentagram_adjust_damage(trgtng, shooter, vice_damage); /* endless: the Pentagram */
+            vice_damage = world_champion_adjust_damage(trgtng, shooter, vice_damage); /* endless: the Keeper's Champion */
+            if (flag_is_set(shotst->model_flags, ShMF_Fire))
+                vice_damage = creature_fire_adjust_damage(trgtng, vice_damage);
+            vice_damage = world_keepsake_resist_shot(trgtng, shotng->model, vice_damage); /* endless: Keepsakes' resistances */
+            damage_done = apply_spell_damage_and_display_health(trgtng, vice_damage, thing_exists(shooter) ? shooter->owner : -1);
+        }
+        if (thing_exists(shooter))
+            cube_spell_hit(trgtng, shooter, damage_done);
         if (shotst->model_flags & ShMF_LifeDrain)
         {
             give_shooter_drained_health(shooter, damage_done / 2);

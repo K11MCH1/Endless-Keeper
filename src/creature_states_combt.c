@@ -2100,12 +2100,25 @@ void reset_postal_instance_cache()
  */
 CrInstance get_best_combat_weapon_instance_to_use(const struct Thing *thing, long dist, int atktype)
 {
+    /* The always-ready fist otherwise wins at close range. Never spend Shatter on a door. */
+    CrInstance slam = CrInst_NULL;
+    if (!(atktype & InstPF_Destructive) && is_earth_elemental(thing))
+    {
+        slam = get_id(instance_desc, "SHATTER");
+        if (slam > 0 && creature_instance_is_available(thing, slam) &&
+            dist <= creature_instance_info_get(slam)->range_max && creature_instance_has_reset(thing, slam) &&
+            earth_shatter_in_range(thing))
+            return slam;
+    }
     CrInstance inst_id = CrInst_NULL;
     struct InstanceInfo* inst_inf;
     const struct CreatureControl *ctrl = world_mode_active() ? creature_control_get_from_thing(thing) : NULL;
     if (ctrl && creature_control_invalid(ctrl)) ctrl = NULL;
     for (short i = 0; i < game.conf.crtr_conf.instances_count; i++)
     {
+        /* Range bonuses for projectiles cannot extend the ground cone. */
+        if (slam > 0 && i == slam)
+            continue;
         if (ctrl && i < INSTANCE_TYPES_MAX && !ctrl->instance_available[i])
             continue;
         inst_inf = creature_instance_info_get(i);
@@ -2122,6 +2135,12 @@ CrInstance get_best_combat_weapon_instance_to_use(const struct Thing *thing, lon
                 if (creature_instance_has_reset(thing, i))
                 {
                     if ((inst_inf->range_min <= dist) && (world_misdeeds_inst_range(thing, i, inst_inf->range_max) >= dist)) { /* endless: Lessons */
+                        if (inst_inf->instance_property_flags & InstPF_RangedDebuff)
+                        {
+                            const struct CreatureControl *cc = creature_control_get_from_thing(thing);
+                            if (!combat_debuff_can_target(thing, thing_get(cc->combat.battle_enemy_idx), inst_inf))
+                                continue;
+                        }
                         return i;
                     }
                 }
@@ -3087,7 +3106,8 @@ short creature_in_combat(struct Thing *creatng)
     }
     /* A crowd can trigger a combat re-evaluation on every turn. Let a
      * live boss finish its action before changing weapon or opponent. */
-    if (cctrl->instance_id!=CrInst_NULL && world_boss_is_active(creatng))
+    if (cctrl->instance_id!=CrInst_NULL && (world_boss_is_active(creatng) ||
+        creature_instances_func_list[creature_instance_info_get(cctrl->instance_id)->func_idx] == earth_shatter))
         return 1;
     {
         /* endless: Intimidation - a Tank's roar, and a held creature turns on the one that roared (2026-12-11) */

@@ -67,6 +67,7 @@
 #include "world_daynight.h"
 #include "world_pentagram_hooks.h"
 #include "world_boss_roles.h"
+#include "world_boss.h"
 #include "world_siege_roles.h"
 #include "world_game_rules.h"
 #include "world_consecrate.h"
@@ -112,6 +113,7 @@ const struct NamedCommand creature_instances_func_type[] = {
   {"creature_tortured",        12},
   {"creature_tunnel",          13},
   {"none",                     14},
+  {"creature_shatter",         15},
   {NULL,                       0},
 };
 
@@ -131,6 +133,7 @@ Creature_Instf_Func creature_instances_func_list[] = {
   instf_tortured,
   instf_tunnel,
   NULL,
+  earth_shatter,
   NULL,
 };
 
@@ -308,7 +311,7 @@ TbBool instance_action_starts_cooldown(CrInstance inum)
 {
     struct InstanceInfo* inst_inf = creature_instance_info_get(inum);
     const Creature_Instf_Func func = creature_instances_func_list[inst_inf->func_idx];
-    return (func == instf_creature_fire_shot) || (func == instf_creature_cast_spell);
+    return (func == instf_creature_fire_shot) || (func == instf_creature_cast_spell) || (func == earth_shatter);
 }
 
 ThingModel get_instance_shot_model(CrInstance inum)
@@ -564,6 +567,25 @@ long instf_creature_fire_shot(struct Thing *creatng, int32_t *param)
     return 0;
 }
 
+/* Check Grab before starting its animation and again on release. A failed cast
+ * spends no cooldown, so repeatedly choosing it can prevent a melee approach. */
+static TbBool rock_grab_can_target(const struct Thing *caster, const struct Thing *target, long range)
+{
+    return !thing_is_invalid(target) && thing_is_creature(target) && target->health >= 0 && !thing_is_picked_up(target)
+        && players_are_enemies(caster->owner, target->owner) && !world_truce_area_spares(target, caster->owner)
+        && !creature_under_spell_effect(target, CSAfF_RockGrab) && !creature_is_immune_to_spell_effect(target, CSAfF_RockGrab)
+        && get_2d_distance(&caster->mappos, &target->mappos) <= range
+        && line_of_sight_2d(&caster->mappos, &target->mappos);
+}
+
+TbBool combat_debuff_can_target(const struct Thing *caster, const struct Thing *target, const struct InstanceInfo *info)
+{
+    if (creature_instances_func_list[info->func_idx] != instf_creature_cast_spell)
+        return true;
+    const struct SpellConfig *spell = get_spell_config(info->func_params[0]);
+    return !flag_is_set(spell->spell_flags, CSAfF_RockGrab) || rock_grab_can_target(caster, target, info->range_max);
+}
+
 long instf_creature_cast_spell(struct Thing *creatng, int32_t *param)
 {
     TRACE_THING(creatng);
@@ -584,11 +606,7 @@ long instf_creature_cast_spell(struct Thing *creatng, int32_t *param)
     if (flag_is_set(spconf->spell_flags, CSAfF_RockGrab))
     {
         const struct InstanceInfo *info = creature_instance_info_get(cctrl->instance_id);
-        if (thing_is_invalid(target) || !thing_is_creature(target) || target->health < 0 || thing_is_picked_up(target)
-            || !players_are_enemies(creatng->owner, target->owner) || world_truce_area_spares(target, creatng->owner)
-            || creature_under_spell_effect(target, CSAfF_RockGrab) || creature_is_immune_to_spell_effect(target, CSAfF_RockGrab)
-            || get_2d_distance(&creatng->mappos, &target->mappos) > info->range_max
-            || !line_of_sight_2d(&creatng->mappos, &target->mappos))
+        if (!rock_grab_can_target(creatng, target, info->range_max))
             return 0;
         apply_spell_effect_to_thing(target, spl_idx, cctrl->exp_level, creatng->owner);
         cctrl->instance_use_turn[cctrl->instance_id] = get_gameturn();

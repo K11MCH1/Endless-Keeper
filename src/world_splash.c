@@ -25,6 +25,7 @@
 #include "thing_data.h"
 #include "thing_list.h"
 #include "creature_submerge.h"
+#include "thing_creature.h"
 #include "engine_arrays.h"
 #include "creature_graphics.h"
 #include "vidmode.h"
@@ -375,10 +376,57 @@ static const unsigned char *hag_remap(int shade, TbBool night)
     return row;
 }
 
+/* Keep the rock facets in the dirt ramp under changing dungeon light.
+ * Quantize to warm shades in software and preserve RGB on GPU renderers.
+ * Legacy stone sprites used lavender indices in place of the soil colours. */
+static const unsigned char *earth_remap(int shade)
+{
+    static const unsigned char soil[] = {2,81,82,83,84,152,155,157,158,159,123,124,125,126,216,217,218,203,28};
+    static const unsigned char legacy[] = {86,87,88,89,90,91,92,93,94,95,204,205,206,207,208,209,210,211};
+    static unsigned char tables[33][256], colours[33][3*256];
+    static TbBool made[33];
+    const int light = shade<0 ? 32 : min(shade,32);
+    unsigned char *row = tables[light];
+    if (!made[light])
+    {
+        unsigned char levels[256] = {0};
+        unsigned char *rgb = colours[light];
+        for (int i=0; i<256; i++)
+            row[i] = light == 32 ? i : pixmap.fade_tables[256*light+i];
+        for (int k=0; k<(int)sizeof(soil); k++)
+        {
+            const int ix = soil[k];
+            const int value = (engine_palette[3*ix] * (light+2) + 17)/34;
+            int best = 0;
+            for (int j=1; j<(int)sizeof(soil); j++)
+                if (abs(engine_palette[3*soil[j]]-value)<abs(engine_palette[3*soil[best]]-value))
+                    best = j;
+            row[ix] = light == 32 ? ix : soil[best];
+            levels[ix] = 1;
+            for (int c=0; c<3; c++)
+                rgb[3*ix+c] = (engine_palette[3*ix+c]*4*(light+2)+17)/34;
+            if (k > 0)
+            {
+                const int old = legacy[k-1];
+                levels[old] = 1;
+                row[old] = row[ix];
+                memcpy(rgb+3*old,rgb+3*ix,3);
+            }
+        }
+        row[0] = 0x40 + light;
+        sprite_recolour_register_rgb(row,levels,rgb);
+        made[light] = true;
+    }
+    return row;
+}
+
 const unsigned char *world_creature_skin_remap(const struct Thing *thing, int shade)
 {
     if ((thing == NULL) || (engine_palette == NULL) || !fade_tables_ready)
         return NULL;
+    if ((thing->class_id == TCls_Creature || thing->class_id == TCls_DeadCreature) &&
+        !strcmp(creature_code_name(thing->model),"EARTH_ELEMENTAL"))
+        return earth_remap(shade);
     if (custom_sprite_uses_silver(thing->anim_sprite))
         return hag_remap(shade, false);
     if (custom_sprite_uses_night(thing->anim_sprite))

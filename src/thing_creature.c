@@ -4056,12 +4056,16 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
             damage = calculate_shot_damage(firing, shot_model);
         }
     }
-    damage = creature_pack_adjust_damage(firing, damage);
-    damage = creature_frenzy_adjust_damage(firing, damage);
-    damage = world_keepsake_shot_damage(firing, shot_model, damage); /* endless: a Keepsake's Fireball, Spell Power */
     const TbBool spell = world_mode_active() && thing_is_creature(firing) && world_is_spell_shot(shot_model);
-    if (spell)
-        damage = world_keeper_spell_damage(firing->owner, damage);
+    /* Boulder Throw carries its configured damage unchanged all the way to impact. */
+    if (shotst->update_logic != ShUL_ThrownRock || !(shotst->model_flags & ShMF_FixedDamage))
+    {
+        damage = creature_pack_adjust_damage(firing, damage);
+        damage = creature_frenzy_adjust_damage(firing, damage);
+        damage = world_keepsake_shot_damage(firing, shot_model, damage); /* endless: a Keepsake's Fireball, Spell Power */
+        if (spell)
+            damage = world_keeper_spell_damage(firing->owner, damage);
+    }
     if ((shotst->model_flags & ShMF_Disarming) && thing_is_deployed_trap(target))
     {
         hit_type = THit_TrapsAll;
@@ -4532,6 +4536,13 @@ void get_creature_instance_times(const struct Thing *thing, long inst_idx, int32
     {
         itime = inst_inf->time;
         aitime = inst_inf->action_time;
+    }
+    /* Keep the windup, travelling rocks and recovery on one timeline, even under Haste. */
+    if (creature_instances_func_list[inst_inf->func_idx] == earth_shatter)
+    {
+        *ritime = itime;
+        *raitime = aitime;
+        return;
     }
     if (creature_under_spell_effect(thing, CSAfF_Slow))
     {
@@ -7450,7 +7461,7 @@ void controlled_creature_pick_thing_up(struct Thing *creatng, struct Thing *pick
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     cctrl->pickup_object_id = picktng->index;
     struct CreatureSound* crsound = get_creature_sound(creatng, CrSnd_Hit);
-    thing_play_sample(creatng, creature_sound_unified_id(crsound, 1), (SoundPitch)(90 * creature_voice_pitch(creatng, CrSnd_Hit) / NORMAL_PITCH), 0, 3, 0, 2, FULL_LOUDNESS * 5/4);
+    thing_play_sample(creatng, creature_sound_unified_id(crsound, crsound->count > 1 ? 1 : 0), (SoundPitch)(90 * creature_voice_pitch(creatng, CrSnd_Hit) / NORMAL_PITCH), 0, 3, 0, 2, FULL_LOUDNESS * 5/4);
     display_controlled_pick_up_thing_name(picktng, (GUI_MESSAGES_DELAY >> 4), plyr_idx);
 }
 /**
