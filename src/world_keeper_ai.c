@@ -112,6 +112,7 @@
 #include "world_pentagram_hooks.h"
 #include "keeperfx.hpp"
 #include "world_undead.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -4936,6 +4937,21 @@ static void kai_assist_think(PlayerNumber p, int mode)
                 break;
             if (cproc->func_check != cpfl_computer_check_any_room)
                 continue;
+            /* The human assistant has its own process list. Give its
+             * Hatchery plan to the pool until living quarters unlock. */
+            if (world_undead_player(p) && cproc != on)
+            {
+                struct ComputerProcess *plan = &comp->processes[i];
+                /* Recruitment starts in the Graveyard. Give its first
+                 * build the same precedence as early living quarters. */
+                if (plan->process_configuration_value_4==RoK_GRAVEYARD &&
+                    !dungeon->room_list_start[RoK_GRAVEYARD] && (dungeon->room_buildable[RoK_GRAVEYARD]&1))
+                    plan->priority=max(plan->priority,100);
+                if (plan->process_configuration_value_4 == RoK_GARDEN || plan->process_configuration_value_4 == RoK_BLOODY_POOL)
+                    plan->process_configuration_value_4 = (dungeon->room_buildable[RoK_BLOODY_POOL]&1) &&
+                        (!dungeon->room_list_start[RoK_BLOODY_POOL] || !(dungeon->room_buildable[RoK_GARDEN]&1)) ?
+                        RoK_BLOODY_POOL : RoK_GARDEN;
+            }
             const RoomKind rk = (RoomKind)cproc->process_configuration_value_4;
             if ((rk <= 0) || (rk >= game.conf.slab_conf.room_types_count) || ((dungeon->room_buildable[rk] & 1) == 0) ||
                 !dungeon->room_resrchable[rk] || (get_room_slabs_count(p, rk) > 0))

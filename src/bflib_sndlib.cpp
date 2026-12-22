@@ -2,6 +2,7 @@
 #include "config_keeperfx.h"
 #include "cdrom.h"
 #include "bflib_sndlib.h"
+#include "sound_manager.h"
 #include "bflib_datetm.h"
 #include "game_legacy.h"
 #include "bflib_sound.h"
@@ -64,6 +65,12 @@ MIX_Track* g_music_track = nullptr;
 MIX_Audio* g_music_audio = nullptr;
 MIX_Track* g_speech_track = nullptr;
 
+// Lower both the OpenAL effects and the SDL music and speech tracks.
+SoundSmplTblID g_dialogue = 0;
+constexpr float background_gain = 0.20f;
+float dialogue_gain = 1.0f;
+float fade_from = 1.0f;
+Uint64 fade_start = 0;
 bool g_bb_king_mode = false;
 
 enum source_flags {
@@ -130,6 +137,7 @@ public:
 	SoundEmitterID emit_id = 0;
 	SoundSmplTblID smptbl_id = 0;
 	int flags = 0;
+	float requested_gain = 0.0f;
 	SoundVolume base_gain = 0; // requested (un-ducked) volume; used to recompute duck-scaled gain
 
 	openal_source() {
@@ -167,20 +175,23 @@ public:
 		}
 	}
 
-	void gain(SoundVolume volume) {
-		alSourcef(id, AL_GAIN, float(volume) / FULL_LOUDNESS);
+	void refresh_gain(SoundSmplTblID sample) {
+		const float mix = g_dialogue && g_dialogue == sample ? 1.0f : dialogue_gain;
+		alSourcef(id, AL_GAIN, requested_gain * mix);
 		const auto errcode = alGetError();
 		if (errcode != AL_NO_ERROR) {
 			throw openal_error("Cannot set volume", errcode);
 		}
 	}
 
+	void gain(SoundVolume volume, SoundSmplTblID sample) {
+		requested_gain = float(volume) / FULL_LOUDNESS;
+		refresh_gain(sample);
+	}
+
 	void gain_scaled(SoundVolume volume, float scale) {
-		alSourcef(id, AL_GAIN, (float(volume) / FULL_LOUDNESS) * scale);
-		const auto errcode = alGetError();
-		if (errcode != AL_NO_ERROR) {
-			throw openal_error("Cannot set volume", errcode);
-		}
+		requested_gain = (float(volume) / FULL_LOUDNESS) * scale;
+		refresh_gain(smptbl_id);
 	}
 
 	void pitch(SoundPitch pitch) {
@@ -228,6 +239,7 @@ public:
 	, mss_id(std::exchange(other.mss_id, 0))
 	, emit_id(std::exchange(other.emit_id, 0))
 	, smptbl_id(std::exchange(other.smptbl_id, 0))
+	, requested_gain(other.requested_gain)
 	, base_gain(std::exchange(other.base_gain, 0)){}
 
 	inline openal_source & operator=(openal_source && other) {
@@ -235,6 +247,7 @@ public:
 		mss_id = std::exchange(other.mss_id, 0);
 		emit_id = std::exchange(other.emit_id, 0);
 		smptbl_id = std::exchange(other.smptbl_id, 0);
+		requested_gain = other.requested_gain;
 		base_gain = std::exchange(other.base_gain, 0);
 		return *this;
 	}
@@ -512,6 +525,47 @@ static void apply_duck_gain(SoundSmplTblID smptbl_id) {
 	}
 }
 
+static void apply_dialogue_gain(float gain) {
+	dialogue_gain = gain;
+	if (g_mixer) MIX_SetMixerGain(g_mixer, gain);
+	for (auto &source : g_sources) {
+		if (!source.emit_id) continue;
+		try {
+			source.refresh_gain(source.smptbl_id);
+		} catch (const std::exception &e) {
+			ERRORLOG("%s", e.what());
+		}
+	}
+}
+
+// Use playback time even when the game runs at a different speed. Start a
+// reversal at the current gain so replaying a line never jumps the mix.
+static void dialogue_mix(SoundSmplTblID sample) {
+	if (sample == g_dialogue) return;
+	g_dialogue = sample;
+	fade_from = dialogue_gain;
+	fade_start = SDL_GetTicks();
+	if (sample) apply_dialogue_gain(dialogue_gain); // exempt the new voice immediately
+}
+
+static void update_dialogue_mix() {
+	const float target = g_dialogue ? background_gain : 1.0f;
+	if (dialogue_gain == target) return;
+	const Uint64 duration = g_dialogue ? 350 : 900;
+	const Uint64 elapsed = SDL_GetTicks() - fade_start;
+	if (elapsed >= duration) {
+		apply_dialogue_gain(target);
+		return;
+	}
+	const float t = float(elapsed) / duration;
+	apply_dialogue_gain(fade_from + (target - fade_from) * t * t * (3.0f - 2.0f * t));
+}
+
+static void check_dialogue_start(SoundSmplTblID sample) {
+	if (sample >= g_custom_offset && sample == sound_manager_get_id("ABYSS_LORD_INTRO"))
+		dialogue_mix(sample);
+}
+
 void load_sound_banks() {
 	char snd_fname[2048];
 	prepare_file_path_buf(snd_fname, sizeof(snd_fname), FGrp_LrgSound, "sound.dat");
@@ -747,6 +801,8 @@ extern "C" void FreeAudio() {
 
 	// Clear OpenAL sources and buffers while context is still current
 	g_sources.clear();
+	g_dialogue = 0;
+	dialogue_gain = 1.0f;
 	g_banks[0].clear();
 	g_banks[1].clear();
 	g_custom_bank.clear();  // Clear custom sounds when cleaning up audio
@@ -1095,6 +1151,7 @@ extern "C" TbBool GetSoundInstalled() {
 // the frontend/main menu, this should probably be buffer based and not tick based..
 extern "C" void MonitorStreamedSoundTrack() {
 	++g_audio_tick_counter;
+	bool speaking = false;
 	for (auto & source : g_sources) {
 		try {
 			if (source.emit_id > 0 && !source.is_playing()) {
@@ -1106,11 +1163,15 @@ extern "C" void MonitorStreamedSoundTrack() {
 				if (get_stack_policy(finished_smptbl_id).mode == SStack_Duck) {
 					apply_duck_gain(finished_smptbl_id);
 				}
+			} else if (source.emit_id && source.smptbl_id == g_dialogue) {
+				speaking = true;
 			}
 		} catch (const std::exception & e) {
 			ERRORLOG("%s", e.what());
 		}
 	}
+	if (g_dialogue && !speaking) dialogue_mix(0);
+	update_dialogue_mix();
 }
 
 extern "C" void * GetSoundDriver() {
@@ -1120,6 +1181,7 @@ extern "C" void * GetSoundDriver() {
 }
 
 extern "C" void StopAllSamples() {
+	dialogue_mix(0);
 	for (auto & source : g_sources) {
 		try {
 			source.stop();
@@ -1205,7 +1267,7 @@ extern "C" void SetSampleVolume(SoundEmitterID emit_id, SoundSmplTblID smptbl_id
 	for (auto & source : g_sources) {
 		if (source.emit_id == emit_id && source.smptbl_id == smptbl_id) {
 			try {
-				source.gain(volume);
+				source.gain(volume, smptbl_id);
 			} catch (const std::exception & e) {
 				ERRORLOG("%s", e.what());
 			}
@@ -1304,11 +1366,12 @@ extern "C" SoundMilesID play_sample(
 				if (source.emit_id == emit_id && source.smptbl_id == smptbl_id) {
 					source.stop();
 					source.base_gain = volume;
-					source.gain(volume);
+					source.gain(volume, smptbl_id);
 					source.pan(pan);
 					source.repeat(repeats == -1);
 					source.pitch(pitch);
 					source.play(*buf);
+					check_dialogue_start(smptbl_id);
 					if (has_explicit_stack_policy && stack_policy.mode == SStack_Duck) {
 						// This source may be part of a Duck-mode group with other concurrently
 						// playing instances (from other emitters) — rescale it (and them) back
@@ -1346,7 +1409,7 @@ extern "C" SoundMilesID play_sample(
 		for (auto & source : g_sources) {
 			if (source.emit_id == 0) {
 				source.base_gain = volume;
-				source.gain(volume);
+				source.gain(volume, smptbl_id);
 				source.pan(pan);
 				source.repeat(repeats == -1);
 				if (g_bb_king_mode) {
@@ -1364,6 +1427,7 @@ extern "C" SoundMilesID play_sample(
 				source.play(*buf);
 				source.emit_id = emit_id;
 				source.smptbl_id = smptbl_id;
+				check_dialogue_start(smptbl_id);
 				if (has_explicit_stack_policy && stack_policy.mode == SStack_Duck) {
 					apply_duck_gain(smptbl_id);
 				}

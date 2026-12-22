@@ -1,0 +1,8 @@
+[creature_will_o_wisp]
+ENG = "Will-O-Wisp"
+
+[wisp_shock_tip]
+ENG = "Shock. Strikes one enemy within a slab with a thin arc of electricity. Damage scales with Strength."
+
+[wisp_bolt_tip]
+ENG = "Lightning Bolt. Travels five slabs, bouncing off walls and striking each enemy in its path once."

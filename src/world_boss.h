@@ -32,7 +32,10 @@ TbBool world_boss_escape(struct Thing *t);
 TbBool world_boss_breaching(const struct Thing *thing);
 void world_boss_eye_fell(const struct Thing *eye);
 TbBool world_boss_seal_at(const struct Coord3d *at);
-GameTurn world_boss_mist(struct Coord3d *from,struct Coord3d *to);
+GameTurn world_boss_mist(struct Coord3d *from,struct Coord3d *to,int *width,int *height);
+TbBool world_boss_throne_at(int x, int y);
+TbBool world_boss_throne_blocks(const struct Thing *thing, const struct Coord3d *pos);
+TbBool world_boss_is_throne(const struct Thing *thing);
 TbBool world_boss_cast_animation(struct Thing *thing);
 /* Radius in slabs and elapsed turns of the current ground fracture. */
 int world_boss_fracture(struct Coord3d *origin, int *age);
@@ -57,7 +60,7 @@ enum WorldBossPhase {
 /** The simulation's turn of an endless world. */
 void world_boss_turn(void);
 /** A replay being played back: the recording's real-time countdown came due on this turn (replay.c, LTK_WorldBossDue). */
-void world_boss_replay_due(uint32_t turn);
+void world_boss_replay_due(uint32_t turn, int kind);
 /** The debug menu (cheats on): the countdown ends now (the fight opens to join at the next turn). */
 void world_boss_debug_now(void);
 /** A piece of a player's join request (the packet): three of their creatures' thing indexes, the piece's place in the
@@ -73,6 +76,7 @@ void world_boss_raised(struct Thing *thing, ThingIndex was, GameTurn born);
 TbBool world_boss_on_team(const struct Thing *thing);
 /** Is this player's dungeon away at a fight (no raids come for it meanwhile)? */
 TbBool world_boss_player_away(PlayerNumber plyr_idx);
+TbBool world_boss_local_away(void);
 /** A keeper whose creatures at the World Boss have all fallen (on its Defeated prompt, or spectating): no powers. */
 TbBool world_boss_keeper_defeated(PlayerNumber plyr_idx);
 /** The mouse is over the classic join window's Players list (drawn beside the window). */
@@ -141,6 +145,8 @@ long world_boss_reset_turns(const struct Thing *thing, int inst_idx, long turns)
 /* True only for the active boss itself, on the server and thin clients.
  * Portal creatures can share its model, team and position. */
 TbBool world_boss_is_active(const struct Thing *thing);
+/* Hit reactions only. Reinforcements do not inherit the boss's spell immunities. */
+TbBool world_boss_resists_flinch(const struct Thing *thing);
 /** The size a World Boss's body is drawn at when it falls: its death and its corpse are as big as it was alive (the
  *  user, 2026-11-14). 0: not a World Boss in its fight, and the body has the game's own size. */
 long world_boss_corpse_size(const struct Thing *thing);
@@ -186,6 +192,8 @@ size_t world_boss_save_size(void);
 void world_boss_save(uint8_t *buf);
 TbBool world_boss_load(const uint8_t *buf, size_t len);
 
+/** Final creature deaths during the fight, including those later raised. */
+void world_boss_note_death(const struct Thing *thing);
 /** apply_damage_to_thing: harm done at a World Boss fight, counted for the Battle Report (the world's machine). */
 void world_boss_on_damage(const struct Thing *victim, HitPoints dmg, PlayerNumber from);
 /** The World Boss's screens over the view: the Battle Report, Defeated. A click taken by them: true. */

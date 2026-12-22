@@ -1,6 +1,6 @@
 /******************************************************************************/
 /** @file world_consecrate.c
- *     Endless Keeper: Consecrated Ground, the Monk's silence circle (2026-12-12).
+ *     Endless Keeper: Consecrated Ground, the Monk and Ghost silence circle (2026-12-12).
  * @par Purpose:
  *     The circle is four slabs across. All World Bosses are immune,
  *     including alternate forms. Their escorts can still be silenced.
@@ -29,6 +29,7 @@
 #include "config_creature.h"
 #include "creature_control.h"
 #include "creature_instances.h"
+#include "creature_shadow.h"
 #include "creature_states.h"
 #include "custom_sprites.h"
 #include "engine_render.h"
@@ -47,6 +48,7 @@
 #include "thing_effects.h"
 #include "thing_physics.h"
 #include "thing_shots.h"
+#include "config_magic.h"
 #include "world_stream.h"
 #include "kfx/renderer/RendererManager.h"
 #include "post_inc.h"
@@ -83,7 +85,7 @@ struct WcgQueue {
 kfx_rewindable static struct WcgCircle wcg_circle[WCG_CIRCLES];
 static struct WcgCaster wcg_caster[THINGS_COUNT];
 static struct WcgQueue wcg_queue[PLAYERS_MAX];
-static signed char wcg_kind_of[256];   /* by creature model: 0 not looked at, 1 a Monk, 2 not */
+static signed char wcg_kind_of[256];   /* by creature model: 0 not looked at, 1 a Monk, 2 other, 3 a Ghost */
 static int wcg_casts = 0;
 static int wcg_said = 0;
 static GameTurn wcg_last_turn = 0;
@@ -92,6 +94,7 @@ static TbBool wcg_test_anywhere = false;
 
 void world_consecrate_reset(void)
 {
+    memset(wcg_kind_of, 0, sizeof(wcg_kind_of));
     memset(wcg_circle, 0, sizeof(wcg_circle));
     memset(wcg_caster, 0, sizeof(wcg_caster));
     memset(wcg_queue, 0, sizeof(wcg_queue));
@@ -120,7 +123,7 @@ static TbBool wcg_on(void)
     return world_mode_active() || wcg_test_anywhere;
 }
 
-TbBool world_consecrate_kind(const struct Thing *thing)
+static int wcg_kind(const struct Thing *thing)
 {
     if (!thing_is_creature(thing))
         return false;
@@ -128,9 +131,23 @@ TbBool world_consecrate_kind(const struct Thing *thing)
     if (wcg_kind_of[m] == 0)
     {
         const char *name = creature_code_name(thing->model);
-        wcg_kind_of[m] = ((name != NULL) && (strcasecmp(name, "MONK") == 0)) ? 1 : 2;
+        wcg_kind_of[m] = name && !strcasecmp(name, "MONK") ? 1 :
+            name && !strcasecmp(name, "GHOST") ? 3 : 2;
     }
-    return wcg_kind_of[m] == 1;
+    return wcg_kind_of[m];
+}
+
+TbBool world_consecrate_kind(const struct Thing *thing)
+{
+    return wcg_kind(thing) == 1;
+}
+
+/* Resurrection still uses the Monk-only predicate above. */
+static TbBool wcg_can_consecrate(const struct Thing *t)
+{
+    const int kind = wcg_kind(t);
+    return kind == 1 || (kind == 3 &&
+        creature_control_get_from_thing(t)->exp_level >= 1);
 }
 
 static TbBool wcg_live(const struct WcgCircle *c)
@@ -180,10 +197,12 @@ TbBool world_consecrate_blocks_instance(const struct Thing *thing, CrInstance in
     if (!instance_action_starts_cooldown(inst_id))
         return false;   /* (digging, eating, a job's instances) */
     const struct InstanceInfo *inst_inf = creature_instance_info_get(inst_id);
+    if (creature_instances_func_list[inst_inf->func_idx] == shadow_vanish) return true;
     if ((inst_inf->instance_property_flags & (InstPF_MeleeAttack | InstPF_UsesSwipe)) != 0)
         return false;   /* (its blows) */
-    if (get_instance_shot_model(inst_id) == ShM_Arrow)
-        return false;   /* (a plain arrow is a weapon, not a spell) */
+    const ThingModel shot = get_instance_shot_model(inst_id);
+    if (shot == ShM_Arrow || (shot > 0 && get_shot_model_stats(shot)->update_logic == ShUL_ThrownRock))
+        return false;   /* Physical projectiles still work in silence. */
     return true;
 }
 
@@ -257,7 +276,7 @@ static void wcg_queue_tidy(struct WcgQueue *q)
 /** Whether the Monk may cast now, joining its side's queue if a live circle holds it back. */
 static TbBool wcg_may_cast(struct Thing *monk)
 {
-    if (!world_consecrate_kind(monk) || ((monk->alloc_flags & TAlF_IsControlled) != 0))
+    if ((monk->alloc_flags & TAlF_IsControlled) != 0)
         return false;
     if (monk->owner >= PLAYERS_MAX)
         return false;
@@ -333,8 +352,8 @@ static void wcg_cast(struct Thing *monk, long dist)
     if (wcg_said < 200)
     {
         wcg_said++;
-        SYNCLOG("Consecrated Ground: Monk %d of player %d silences a four-slab-wide circle for %d turns (its enemy %ld subtiles away)",
-            (int)monk->index, (int)monk->owner, WCG_TURNS, dist / COORD_PER_STL);
+        SYNCLOG("Consecrated Ground: %s %d of player %d silences a four-slab-wide circle for %d turns (its enemy %ld subtiles away)",
+            creature_code_name(monk->model), (int)monk->index, (int)monk->owner, WCG_TURNS, dist / COORD_PER_STL);
     }
 }
 
@@ -343,7 +362,7 @@ void world_consecrate_combat_turn(struct Thing *fighter, struct Thing *enemy)
     if (!wcg_runs_world() || !thing_is_creature(fighter) || !thing_is_creature(enemy))
         return;
     /* Don't spend the Monk's cooldown on an immune target. */
-    if (!world_consecrate_kind(fighter) || world_boss_is_active(enemy) ||
+    if (!wcg_can_consecrate(fighter) || world_boss_is_active(enemy) ||
         !players_are_enemies(fighter->owner, enemy->owner))
         return;
     const long dist = get_2d_distance(&fighter->mappos, &enemy->mappos);

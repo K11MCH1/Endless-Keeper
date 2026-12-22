@@ -241,8 +241,8 @@
 #define WB_SLOW_TIMES 2                         /* and each attack's cooldown twice as long */
 
 static const char *const wb_boss_kinds[] = {"KNIGHT", "GIANT", "VAMPIRE_LORD"};
-static const char *const wb_boss_names[] = {"Lord Of The Land", "The Quakemaster", "Dark Lord of The Abyss"};
-enum { WB_ABYSS = 2, WB_THRONE = 6 };
+static const char *const wb_boss_names[WORLD_BOSS_COUNT] = {"Lord Of The Land", "The Quakemaster", "Dark Lord of The Abyss"};
+enum { WB_ABYSS = 2, WB_THRONE = 6, WB_ROOM_CAPACITY = 20 };
 #define WB_BLACKGLASS (game.world_boss_kind == WB_ABYSS)
 #define WB_HALF_X (WB_BLACKGLASS ? 19 : WB_ARENA_HALF)
 #define WB_HALF_Y (WB_BLACKGLASS ? 36 : WB_ARENA_HALF)
@@ -263,9 +263,13 @@ struct WbAbyss {
     uint32_t next_mist, next_wolf, wolf_until, mist_end;
     MapSlabCoord from_x, from_y, to_x, to_y;
     uint8_t stage, defeated;
-    uint8_t caught[PLAYERS_MAX][(WB_TEAM_MAX+7)/8];
+    uint8_t reserved_caught[PLAYERS_MAX][(WB_TEAM_MAX+7)/8]; /* preserve old battle saves */
     /* One expiry per pick. Low two bits hold the levels to give back. */
     uint32_t drain[PLAYERS_MAX][WB_TEAM_MAX];
+};
+struct WbRoom {
+    struct WbMark guards[WB_ROOM_CAPACITY];
+    int count;
 };
 struct WbBattle {
     uint8_t waves, cast, next_cast, wave_level;
@@ -281,8 +285,15 @@ struct WbBattle {
     struct WbMark extra_guardians[4]; /* appended for older Blackglass saves */
     GameTurn blocked_since;
     struct WbMark pursuit;
+    struct WbRoom rooms[WB_THRONE+1]; /* optional save tail for the standing garrison */
+    struct WbMark chair;
+    uint8_t seated, entered, mist_width, mist_height;
 };
 kfx_rewindable static struct WbBattle wb;
+static TbBool wb_lord_waiting(void)
+{
+    return WB_BLACKGLASS && (wb.abyss.stage < WB_THRONE || wb.seated);
+}
 static TbBool wb_keep_build(int x1,int y1);
 static void wb_keep_clear(void);
 static TbBool wb_keep_stage(int stage,struct Thing *boss);
@@ -392,81 +403,89 @@ static long wb_every_turns(void)
     return max(1L, WB_EVERY_DEFAULT / 100 * world_rules_boss_pct());
 }
 
-/** The countdown to the next fight runs in real time (the user, 2026-11-28: "it should be real time"): its end is a
- *  moment of the computer's clock (seconds since 1970, UTC) on the machine that runs the world, saved with it, so the
- *  time also passes while the game is paused or closed. The turns the rest of the event counts in (world_boss_until,
- *  which every machine's timer shows) are set from it every turn while the event waits. 0: none yet (taken from the
- *  turns left at the next turn). */
-static int64_t wb_due_utc;
-/* The clock is no input a replay has (audit 2026-11-28: a recording at 8x opened the fight at turn 4,684 by the clock,
-   its playback at turn 600 by game time): the turn the countdown came due on is decided a turn ahead and goes into the
-   replay (LTK_WorldBossDue); a replay played back opens the fight on that turn and never by its own clock or game time.
-   0: not due yet. */
-static GameTurn wb_due_turn;
+/* Per-encounter UTC deadlines survive time offline. Zero has never been
+ * unlocked and -1 stays open until this particular encounter is won.
+ * Only the shared arena uses world_boss_until during travel/fight/loot. */
+static int64_t wb_due_utc[WORLD_BOSS_COUNT];
+static GameTurn wb_due_turn[WORLD_BOSS_COUNT];
+static int64_t wb_legacy_due;
 
-/** From a replay being played back (replay.c): the recording's countdown came due on this turn. */
-void world_boss_replay_due(uint32_t turn)
+static void wb_reset_clocks(void)
 {
-    wb_due_turn = (GameTurn)turn;
+    memset(wb_due_utc,0,sizeof(wb_due_utc));
+    memset(wb_due_turn,0,sizeof(wb_due_turn));
+    memset(game.world_boss_cooldown,0,sizeof(game.world_boss_cooldown));
+    wb_legacy_due=0;
+}
+
+static int wb_unlocked(void)
+{
+    int n=1;
+    for (PlayerNumber p=0;p<PLAYERS_MAX;++p)
+        n=max(n,world_circles_breached(p));
+    return min(n,WORLD_BOSS_COUNT);
+}
+
+void world_boss_replay_due(uint32_t turn, int kind)
+{
+    /* Old recordings opened every unlocked encounter together. */
+    for (int k=0;k<WORLD_BOSS_COUNT;++k)
+        if (kind==k || kind<0) wb_due_turn[k]=turn;
 }
 
 void world_boss_debug_now(void)
 {
-    if (game.world_boss_phase != WBP_Waiting)
-        return;
-    wb_due_utc = (int64_t)time(NULL) - 1; /* (the next turn finds it due and records it for a replay) */
+    if (game.world_boss_phase>=WBP_Fight) return;
+    for (int k=0;k<wb_unlocked();++k)
+        if (wb_due_utc[k]!=-1) wb_due_utc[k]=1;
     SYNCLOG("World boss: started now from the debug menu");
 }
 
 static void wb_real_time_countdown(void)
 {
+    static long now_s=-2;
+    static TbBool instant_unlock;
+    static int64_t first;
+    const int64_t now=replay.load_enable ? 0 : (int64_t)time(NULL);
+    if (now_s==-2)
     {
-        /* test switch KFX_WORLD_BOSSNOW=s (2026-12-12): s seconds after the world began here the fight is due (a loaded
-           world whose next fight is a day away) */
-        static long now_s = -2;
-        static int64_t first;
-        if (now_s == -2)
+        const char *v=getenv("KFX_WORLD_BOSSNOW");
+        now_s=v ? atol(v) : -1;
+        instant_unlock=now_s==0; /* test sessions can breach more circles after turn one */
+        first=now;
+    }
+    if (now_s>=0 && !replay.load_enable && game.world_boss_phase==WBP_Waiting && now-first>=now_s)
+    {
+        now_s=-1;
+        world_boss_debug_now();
+    }
+    const int unlocked=wb_unlocked();
+    uint32_t soonest=0x3fffffff;
+    for (int k=0;k<WORLD_BOSS_COUNT;++k)
+    {
+        int64_t *due=&wb_due_utc[k];
+        if (!*due && k<unlocked)
+            *due=wb_legacy_due ? wb_legacy_due : instant_unlock ? 1 : now+max(1L,wb_every_turns()/20);
+        if (*due>0 && !wb_due_turn[k] && !replay.load_enable && now>=*due)
         {
-            const char *v = getenv("KFX_WORLD_BOSSNOW");
-            now_s = (v != NULL) ? atol(v) : -1;
-            first = (int64_t)time(NULL);
+            wb_due_turn[k]=game.play_gameturn+1;
+            if (!wb_due_turn[k]) wb_due_turn[k]=1;
+            replay_record_world_boss_due(wb_due_turn[k],k);
         }
-        if ((now_s >= 0) && !replay.load_enable && (game.world_boss_phase == WBP_Waiting) &&
-            ((int64_t)time(NULL) - first >= now_s))
+        if (wb_due_turn[k] && (GameTurnDelta)(game.play_gameturn-wb_due_turn[k])>=0)
         {
-            now_s = -1;
-            wb_due_turn = 0;
-            wb_due_utc = (int64_t)time(NULL) - 1;
-            SYNCLOG("World boss test: the fight is due now");
+            wb_due_turn[k]=0;
+            *due=-1;
+            SYNCLOG("World boss: %s is ready",wb_boss_names[k]);
         }
+        const uint32_t left=*due<0 ? 0 : !*due || replay.load_enable ? 0x3fffffff :
+            (uint32_t)max((int64_t)1,min((int64_t)0x3fffffff,(*due-now)*20));
+        game.world_boss_cooldown[k]=left;
+        if (k<unlocked) soonest=min(soonest,left);
     }
-    if (replay.load_enable)
-    {
-        /* (an older replay has no such turn: its fight does not come) */
-        game.world_boss_until = (wb_due_turn != 0) ? wb_due_turn : game.play_gameturn + (GameTurn)0x3fffffff;
-        return;
-    }
-    if (wb_due_turn != 0)
-    {
-        game.world_boss_until = wb_due_turn; /* (due: it opens on that turn) */
-        return;
-    }
-    const int64_t now = (int64_t)time(NULL);
-    if (wb_due_utc == 0) /* a new countdown, or a world saved before: the time it had left, from now */
-        wb_due_utc = now + (int64_t)max((GameTurnDelta)0, (GameTurnDelta)(game.world_boss_until - game.play_gameturn)) / 20;
-    const int64_t left = max((int64_t)0, wb_due_utc - now);
-    if (left > 0)
-    {
-        game.world_boss_until = game.play_gameturn + (GameTurn)min(left * 20, (int64_t)0x3fffffff);
-        if (game.world_boss_until == 0)
-            game.world_boss_until = 1;
-        return;
-    }
-    wb_due_turn = game.play_gameturn + 1;
-    if (wb_due_turn == 0)
-        wb_due_turn = 1;
-    game.world_boss_until = wb_due_turn;
-    replay_record_world_boss_due((uint32_t)wb_due_turn);
+    wb_legacy_due=0;
+    if (game.world_boss_phase==WBP_Waiting)
+        game.world_boss_until=game.play_gameturn+soonest;
 }
 
 static TbBool wb_engine_box(MapSlabCoord *x1, MapSlabCoord *y1, MapSlabCoord *x2, MapSlabCoord *y2)
@@ -532,6 +551,14 @@ TbBool world_boss_loot_hidden(const struct Thing *thing)
     return (o != PLAYER_NONE) && (o != my_player_number);
 }
 
+/* Match the Gem pickup at the reward's original floor position. */
+static void wb_finish_pickup(struct Thing *thing, PlayerNumber owner)
+{
+    struct Coord3d pos=thing->mappos;
+    delete_thing_structure(thing,0);
+    create_effect(&pos,TngEff_ResearchComplete,owner);
+}
+
 TbBool world_boss_collect(struct Thing *thing, PlayerNumber plyr_idx)
 {
     const PlayerNumber o = world_boss_loot_owner(thing);
@@ -555,7 +582,7 @@ TbBool world_boss_collect(struct Thing *thing, PlayerNumber plyr_idx)
         if (game.world_boss_loot[o][k] == thing->index)
             game.world_boss_loot[o][k] = 0;
     SYNCLOG("World boss: player %d collects a %s", (int)o, thing_model_name(thing));
-    delete_thing_structure(thing, 0);
+    wb_finish_pickup(thing, o);
     return true;
 }
 
@@ -584,7 +611,7 @@ TbBool world_boss_take_gold(struct Thing *thing, PlayerNumber plyr_idx)
     const struct Dungeon *dungeon = get_players_num_dungeon(o);
     SYNCLOG("World boss: player %d takes its %ld gold: straight to its gold, now %ld", (int)o, gold,
         dungeon_invalid(dungeon) ? -1L : (long)dungeon->total_money_owned);
-    delete_thing_structure(thing, 0);
+    wb_finish_pickup(thing, o);
     return true;
 }
 
@@ -731,7 +758,7 @@ unsigned long world_boss_immune_flags(const struct Thing *thing)
 TbBool world_boss_takes_all(const struct Thing *victim)
 {
     return (wb_boss_idx != 0) && (victim != NULL) && (victim->index == wb_boss_idx) && world_mode_active() &&
-        (game.world_boss_phase == WBP_Fight) && (!WB_BLACKGLASS || wb.abyss.stage == WB_THRONE);
+        (game.world_boss_phase == WBP_Fight) && !wb_lord_waiting();
 }
 
 long world_boss_release_attackers(struct Thing *victim, TbBool melee)
@@ -785,7 +812,7 @@ TbBool world_boss_truce(const struct Thing *thing1, const struct Thing *thing2)
         return false;
     /* Role-based combat assumes an open arena. A dormant Lord must
      * never attract a melee chase or ranged attacks through a seal. */
-    if (WB_BLACKGLASS && wb.abyss.stage < WB_THRONE && wb_boss_idx &&
+    if (wb_lord_waiting() && wb_boss_idx &&
         (thing1->index == wb_boss_idx || thing2->index == wb_boss_idx))
         return true;
     const PlayerNumber p1 = thing1->owner, p2 = thing2->owner;
@@ -830,6 +857,12 @@ TbBool world_boss_is_active(const struct Thing *thing)
     return world_mode_active() && (thing != NULL) && (game.world_boss_thing != 0) &&
         (thing->index == game.world_boss_thing) && (thing->class_id == TCls_Creature) &&
         (game.world_boss_phase == WBP_Fight);
+}
+
+TbBool world_boss_resists_flinch(const struct Thing *thing)
+{
+    return world_boss_is_active(thing) || (game.world_boss_phase == WBP_Fight && thing != NULL &&
+        thing->class_id == TCls_Creature && thing->owner == PLAYER_GOOD && world_mode_active() && world_apart_thing(thing));
 }
 
 static int wbc_pl_rect[4];
@@ -953,8 +986,20 @@ TbBool world_boss_thing_paused(const struct Thing *thing)
        creature dies on. The machine that runs the world decides; a joined machine is sent the result.) */
     if ((game.world_boss_phase < WBP_Fight) || (thing == NULL) || (thing->class_id != TCls_Creature) || !world_mode_active())
         return false;
-    if (WB_BLACKGLASS && thing->index == wb_boss_idx && (wb.abyss.stage < WB_THRONE || wb.abyss.defeated))
+    if (WB_BLACKGLASS && thing->index == wb_boss_idx && (wb_lord_waiting() || wb.abyss.defeated))
         return true;
+    /* Keep the garrison in its rooms until a breach. A flying defender
+     * must not engage through a gate or leave its room by Teleport. */
+    if (WB_BLACKGLASS && thing->owner == PLAYER_GOOD && world_apart_thing(thing))
+    {
+        for (int stage=wb.abyss.stage+1; stage<=WB_THRONE; ++stage)
+        {
+            const struct WbRoom *room=&wb.rooms[stage];
+            for (int i=0; i<room->count && i<WB_ROOM_CAPACITY; ++i)
+                if (room->guards[i].index==thing->index && room->guards[i].born==thing->creation_turn)
+                    return true;
+        }
+    }
     wb_away_update();
     if ((wb_away_n == 0) || creature_is_dying(thing) || world_apart_thing(thing))
         return false;
@@ -1227,9 +1272,22 @@ static TbBool wb_pick_alive(PlayerNumber p, int k, struct Thing **out)
 /* The first seconds after the boss falls the creatures sent celebrate where they stand (the user, 2026-11-30: "when the
    fight is won, make the creatures play their "celebration" animation for 6 seconds"), then they wander */
 #define WB_CELEBRATE_TURNS (6 * 20)
+#define WB_CLEARED_TURNS (3 * 20)
+#define WB_ABYSS_END_TURNS (BATFORM_SCATTER_TURNS + 2 * 20 + WB_CLEARED_TURNS)
+static uint8_t wb_cheers[PLAYERS_MAX][WB_TEAM_MAX];
+
+/* Before the report, the replicated deadline includes the presentation
+ * plus the full loot period. The report then holds the loot clock at 30s. */
+static int wb_before_report(void)
+{
+    if (!WB_BLACKGLASS || game.world_boss_phase != WBP_Loot)
+        return 0;
+    return max(0, (GameTurnDelta)(game.world_boss_until - game.play_gameturn) - WB_LOOT_TURNS);
+}
 
 static TbBool wb_celebrating(void)
 {
+    if (WB_BLACKGLASS) return wb_before_report() > WB_CLEARED_TURNS;
     /* (worked out from the loot's countdown, which is saved: the same on every machine and after a load) */
     return (game.world_boss_phase == WBP_Loot) &&
         ((GameTurnDelta)(game.world_boss_until - game.play_gameturn) > (GameTurnDelta)(WB_LOOT_TURNS - WB_CELEBRATE_TURNS));
@@ -1258,6 +1316,8 @@ static void wb_celebrate_turn(void)
             struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
             if (creature_control_invalid(cctrl))
                 continue;
+            if (WB_BLACKGLASS && wb_cheers[p][k] >= 3)
+                continue;
             /* its happy voice, as the game's own celebrating creature has (creature_states_mood.c; the user, 2026-12-01:
                "the creatures celebrating ... aren't playing their happiness audio"); thin clients hear it through the
                sample's own forwarding */
@@ -1283,6 +1343,8 @@ static void wb_celebrate_turn(void)
                 creature_set_speed(thing, 0);
             }
             set_creature_instance(thing, CrInst_CELEBRATE_SHORT, 0, 0);
+            if (WB_BLACKGLASS && cctrl->instance_id == CrInst_CELEBRATE_SHORT)
+                ++wb_cheers[p][k];
             n++;
         }
     }
@@ -1323,6 +1385,15 @@ static int wb_pick_of(PlayerNumber p, ThingIndex was, GameTurn born)
         if ((wb_picks[p][k] == was) && ((wb_pick_turn[p][k] == 0) || (wb_pick_turn[p][k] == born)))
             return k;
     return -1;
+}
+
+void world_boss_note_death(const struct Thing *thing)
+{
+    if (game.world_boss_phase != WBP_Fight || netstate_is_client()) /* mp: server */
+        return;
+    const PlayerNumber p = thing->owner;
+    if (wb_pick_of(p, thing->index, thing->creation_turn) >= 0 && game.world_boss_rep_deaths[p] < UINT16_MAX)
+        ++game.world_boss_rep_deaths[p];
 }
 
 TbBool world_boss_may_raise(PlayerNumber plyr_idx, ThingIndex was, GameTurn born)
@@ -1592,7 +1663,7 @@ int world_boss_tank_limit(int creatures)
 }
 
 /******************************************************************************/
-/* The Battle Report (2026-12-12): "Damage Dealt, Assisted, Healed, Rating" and a grade F E D C B A S */
+/* The Battle Report (2026-12-12): "Damage Dealt, Assisted, Healed, Deaths, Rating" and a grade F E D C B A S */
 
 void world_boss_on_damage(const struct Thing *victim, HitPoints dmg, PlayerNumber from)
 {
@@ -1698,7 +1769,7 @@ static long wb_perf_gold(PlayerNumber p)
 }
 
 /** At the boss's fall: each keeper's performance, 0-100: its share of the work (harm, help and healing added up) against
- *  the keepers' average, 70 at the average or above, and the part of its team still standing, 30; a keeper whose
+ *  the keepers' average, 70 at the average or above, and 30 reduced in proportion to deaths, including revived casualties; a keeper whose
  *  creatures all fell has none. Grades: S 90, A 80, B 70, C 60, D 45, E 30, F below. */
 static char wb_grade_letter(int perf)
 {
@@ -1724,7 +1795,9 @@ static void wb_rate(void)
         const int64_t mine = wb_perf_dmg[p] + wb_perf_assist[p] + wb_perf_heal[p];
         const int64_t share = (avg > 0) ? min((int64_t)1000, mine * 1000 / avg) : 1000;
         const int alive = wb_alive_count(p);
-        int perf = (int)(share * 70 / 1000) + ((wb_sent_n[p] > 0) ? alive * 30 / (int)wb_sent_n[p] : 0);
+        const int deaths = game.world_boss_rep_deaths[p];
+        const int survival = max(0, (int)wb_sent_n[p] - deaths) * 30 / wb_sent_n[p];
+        int perf = (int)(share * 70 / 1000) + survival;
         if (game.world_boss_defeated[p] != 0)
             perf = 0;
         perf = max(0, min(perf, 100));
@@ -1734,9 +1807,9 @@ static void wb_rate(void)
         game.world_boss_rep_heal[p] = (int32_t)min(wb_perf_heal[p], (int64_t)INT32_MAX);
         game.world_boss_rep_grade[p] = (uint8_t)(perf + 1); /* (the rating 0-100, and 1 more: 0 is none) */
         game.world_boss_rep_closed[p] = (world_player_is_human(p) && (game.world_boss_defeated[p] == 0)) ? 0 : 1;
-        SYNCLOG("World boss: player %d's Battle Report: harm %lld, help %lld, healing %lld; %d of %d creatures standing; "
+        SYNCLOG("World boss: player %d's Battle Report: harm %lld, help %lld, healing %lld; %d of %d creatures standing; %d deaths; "
             "performance %d, grade %c", (int)p, (long long)wb_perf_dmg[p], (long long)wb_perf_assist[p],
-            (long long)wb_perf_heal[p], alive, (int)wb_sent_n[p], perf, wb_grade_letter(perf));
+            (long long)wb_perf_heal[p], alive, (int)wb_sent_n[p], deaths, perf, wb_grade_letter(perf));
     }
 }
 
@@ -1898,7 +1971,7 @@ static void wb_packet_cmd(PlayerNumber p, int cmd, uint32_t par1, uint16_t par3)
         return;
     }
     case WBC_REPORT_OK:
-        game.world_boss_rep_closed[p] = 1;
+        if (!wb_before_report()) game.world_boss_rep_closed[p] = 1;
         return;
     case WBC_HOME:
         if ((game.world_boss_defeated[p] == 1) || (game.world_boss_defeated[p] == 3))
@@ -1934,7 +2007,7 @@ void world_boss_packet_join(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2,
         return;
     if ((total == 0xFF && at == WBC_LOBBY && (par1 >> 25)) || (total > 0 && total != 0xFF))
     {
-        if (game.world_boss_phase != WBP_Open || kind >= world_circles_breached(plyr_idx) ||
+        if (game.world_boss_phase != WBP_Open || game.world_boss_cooldown[kind] || kind >= world_circles_breached(plyr_idx) ||
             (wb_lobby_count(PLAYER_NONE) && game.world_boss_kind != kind))
             return;
         game.world_boss_kind = (uint8_t)kind;
@@ -2210,6 +2283,7 @@ static void wb_start_fight(void)
     memset(wb_perf_dmg, 0, sizeof(wb_perf_dmg));
     memset(wb_perf_assist, 0, sizeof(wb_perf_assist));
     memset(wb_perf_heal, 0, sizeof(wb_perf_heal));
+    memset(game.world_boss_rep_deaths, 0, sizeof(game.world_boss_rep_deaths));
     memset(wb_perf, 0, sizeof(wb_perf));
     memset(game.world_boss_defeated, 0, sizeof(game.world_boss_defeated));
     memset(game.world_boss_rep_grade, 0, sizeof(game.world_boss_rep_grade));
@@ -2254,8 +2328,15 @@ static TbBool wb_teams_arrive(void)
             continue;
         if (world_player_is_human(p)) /* (a computer keeper, test switch KFX_WORLD_BOSSKEEPERS, only sends creatures) */
         {
-            reveal_map_area(p, slab_subtile(x1 - 1, 0), slab_subtile(x2 + 1, 2), slab_subtile(y1 - 1, 0),
-                slab_subtile(y2 + 1, 2));
+            if (WB_BLACKGLASS)
+            {
+                /* The arena page is reused. Clear the previous expedition's sight. */
+                conceal_map_area(p, slab_subtile(x1-1,0), slab_subtile(x2+1,2),
+                    slab_subtile(y1-1,0), slab_subtile(y2+1,2), true);
+            }
+            else
+                reveal_map_area(p, slab_subtile(x1 - 1, 0), slab_subtile(x2 + 1, 2), slab_subtile(y1 - 1, 0),
+                    slab_subtile(y2 + 1, 2));
             /* the home dungeon is held as an away player's is: no training, research or experience, no alarms, the
                dread held (world_caretaker_hold; no computer takes the seat: the keeper casts spells in the arena) */
             if (!world_caretaker_active(p))
@@ -2273,6 +2354,8 @@ static TbBool wb_teams_arrive(void)
                 continue;
             cleanup_current_thing_state(thing);
             wb_move_to_south(thing, moved%4, moved/4, x1, x2, y2);
+            if (WB_BLACKGLASS)
+                check_map_explored(thing, thing->mappos.x.stl.num, thing->mappos.y.stl.num);
             set_start_state(thing);
             moved++;
         }
@@ -2309,7 +2392,7 @@ static TbBool wb_boss_arrives(void)
     const long model = get_id(creature_desc, wb_boss_kinds[kind]);
     struct Coord3d pos;
     pos.x.val = subtile_coord_center(slab_subtile_center((x1 + x2) / 2));
-    pos.y.val = subtile_coord_center(slab_subtile_center(WB_BLACKGLASS ? y1+6 : (y1 + y2) / 2));
+    pos.y.val = subtile_coord_center(slab_subtile_center(WB_BLACKGLASS ? y1+2 : (y1 + y2) / 2));
     pos.z.val = 0;
     struct Thing *boss = (model > 0) ? create_thing_at_position_then_move_to_valid_and_add_light(&pos, TCls_Creature,
         (ThingModel)model, PLAYER_GOOD) : INVALID_THING;
@@ -2369,8 +2452,14 @@ static TbBool wb_boss_arrives(void)
             struct Thing *thing;
             creatures += wb_pick_alive(p, k, &thing) ? 1 : 0;
         }
-    if (WB_BLACKGLASS && !wb_keep_stage(0,boss))
-        return false;
+    if (WB_BLACKGLASS)
+    {
+        wb.seated=true;
+        /* VLORD_SLEEP already includes the occupied throne. */
+        set_thing_draw(boss,get_anim_id_("VLORD_SLEEP"),256,-1,-1,0,ODC_Default);
+        if (!wb_keep_stage(0,boss))
+            return false;
+    }
     wb_travel = 0;
     wb_fight_start = game.play_gameturn;
     world_boss_roles_watch_reset();
@@ -2681,11 +2770,12 @@ static void wb_end(TbBool won)
     {
         game.world_boss_number++;
         game.world_boss_phase = WBP_Waiting;
-        game.world_boss_until = game.play_gameturn + (GameTurn)wb_every_turns();
-        wb_due_utc = 0; /* (the real-time end: from these turns, at the next turn) */
-        wb_due_turn = 0;
-        SYNCLOG("World boss: the countdown to fight %lu begins: %ld turns", (unsigned long)game.world_boss_number + 1,
-            wb_every_turns());
+        const int k=game.world_boss_kind;
+        game.world_boss_cooldown[k]=wb_every_turns();
+        wb_due_utc[k]=(replay.load_enable ? 0 : (int64_t)time(NULL))+max(1L,wb_every_turns()/20);
+        wb_due_turn[k]=0;
+        game.world_boss_until=game.play_gameturn+game.world_boss_cooldown[k];
+        SYNCLOG("World boss: %s cooldown begins: %ld turns",wb_boss_names[k],wb_every_turns());
     } else
     {
         game.world_boss_phase = WBP_Open;
@@ -3027,7 +3117,7 @@ static void wb_drive(struct Thing *thing, struct Thing *boss, int k, MapSlabCoor
     if (creature_is_being_unconscious(thing) || creature_under_spell_effect(thing, CSAfF_Chicken) ||
         creature_under_spell_effect(thing, CSAfF_Freeze))
         return;
-    if (WB_BLACKGLASS && wb.abyss.stage < WB_THRONE && cctrl->combat_flags)
+    if (wb_lord_waiting() && cctrl->combat_flags)
     {
         struct Thing *enemy=thing_get(cctrl->combat.battle_enemy_idx);
         if (enemy==boss || (thing_exists(enemy) && (undead_sealed(enemy) ||
@@ -3039,7 +3129,7 @@ static void wb_drive(struct Thing *thing, struct Thing *boss, int k, MapSlabCoor
     }
     if ((cctrl->combat_flags != 0) || (cctrl->instance_id != CrInst_NULL))
         return; /* fighting, or in the middle of a blow or a spell */
-    if (WB_BLACKGLASS && wb.abyss.stage < WB_THRONE)
+    if (wb_lord_waiting())
     {
         wb_keep_drive(thing,k);
         return;
@@ -3434,8 +3524,7 @@ void world_boss_turn(void)
     {
         /* the world's Game Rules: no World Boss (2026-12-10); no countdown, no strip under the dial */
         game.world_boss_until = 0;
-        wb_due_utc = 0;
-        wb_due_turn = 0;
+        wb_reset_clocks();
         return;
     }
     wb_knock_test();
@@ -3455,10 +3544,7 @@ void world_boss_turn(void)
         }
         wb_users_camera(p, heart->mappos.x.val, heart->mappos.y.val);
     }
-    if (game.world_boss_until == 0)
-        game.world_boss_until = game.play_gameturn + (GameTurn)wb_every_turns(); /* a new world (or one saved before) */
-    if (game.world_boss_phase == WBP_Waiting)
-        wb_real_time_countdown();
+    wb_real_time_countdown();
     const TbBool due = ((GameTurnDelta)(game.play_gameturn - game.world_boss_until) >= 0);
     switch (game.world_boss_phase)
     {
@@ -3467,8 +3553,6 @@ void world_boss_turn(void)
         {
             /* ready, and it stays ready until a fight is won: no clock runs until a keeper joins */
             game.world_boss_phase = WBP_Open;
-            wb_due_utc = 0;
-            wb_due_turn = 0;
             game.world_boss_until = game.play_gameturn;
             memset(game.world_boss_joined, 0, sizeof(game.world_boss_joined));
             memset(wb_pick_n, 0, sizeof(wb_pick_n));
@@ -3572,7 +3656,7 @@ void world_boss_turn(void)
         }
         if (WB_BLACKGLASS && wb_boss_idx && thing_exists(boss) && wb.abyss.defeated)
         {
-            wb_vampires(boss,0);
+            wb_abyss_wave(boss,0);
             wb.fall = boss->mappos;
             /* Overflow attackers have no slot on the boss. Detach them
              * before the first book can reuse his thing index. */
@@ -3586,7 +3670,7 @@ void world_boss_turn(void)
                         set_start_state(t);
                     }
                 }
-            if (!creature_batform_rebirth_leave(boss))
+            if (!creature_batform_boss_leave(boss))
                 WARNLOG("Blackglass: bat swarm unavailable on departure");
             wb_boss_idx = 0;
             world_remove_thing_quietly(boss);
@@ -3624,13 +3708,14 @@ void world_boss_turn(void)
             wb_rate();
             wb_drop_loot();
             wb_report_wait = true;
-            wb_report_since = game.play_gameturn;
+            memset(wb_cheers,0,sizeof(wb_cheers));
+            wb_report_since = game.play_gameturn + (WB_BLACKGLASS ? WB_ABYSS_END_TURNS : 0);
             server_admin_log("world", "The World Boss has fallen");
             game.world_boss_health = 0;
             game.world_boss_thing = 0;
             game.world_boss_hp = 0;
             game.world_boss_phase = WBP_Loot;
-            game.world_boss_until = game.play_gameturn + WB_LOOT_TURNS;
+            game.world_boss_until = wb_report_since + WB_LOOT_TURNS;
             break;
         }
         struct CreatureControl *bctrl = creature_control_get_from_thing(boss);
@@ -3684,7 +3769,7 @@ void world_boss_turn(void)
         game.world_boss_thing = boss->index;
         game.world_boss_hp = (int32_t)max(0L, (long)boss->health);
         game.world_boss_hp_max = (int32_t)max(1L, (long)bctrl->max_health);
-        if (WB_BLACKGLASS && wb.abyss.stage < WB_THRONE)
+        if (wb_lord_waiting())
             wb_keep_status();
         if ((game.play_gameturn % 8) == 0)
         {
@@ -3704,7 +3789,7 @@ void world_boss_turn(void)
             {
                 SYNCLOG("World boss: the boss left the arena: it is put back");
                 cleanup_current_thing_state(boss);
-                wb_move_to(boss, (x1 + x2) / 2, WB_BLACKGLASS ? y1+6 : (y1 + y2) / 2, 0);
+                wb_move_to(boss, (x1 + x2) / 2, WB_BLACKGLASS ? y1+2 : (y1 + y2) / 2, 0);
                 set_start_state(boss);
             }
         }
@@ -3822,7 +3907,7 @@ void world_boss_turn(void)
         }
         if (WB_BLACKGLASS)
             wb_form_turn(boss);
-        if (box && !thing_is_invalid(nearest))
+        if (!wb_lord_waiting() && box && !thing_is_invalid(nearest))
         {
             if ((!WB_BLACKGLASS || wb_dark_lord_turn(boss,nearest,nearest_dist)) &&
                 !wb_quakemaster_turn(boss,get_2d_distance(&boss->mappos,&nearest->mappos)))
@@ -3870,6 +3955,7 @@ void world_boss_turn(void)
         }
         wb_bound_cameras();
         wb_celebrate_turn();
+        if (wb_before_report()) break;
         if (wb_report_wait)
         {
             /* "After the Performance panel closed. The usual countdown to leave the area starts." (2026-12-12): the 30
@@ -4249,7 +4335,7 @@ static TbBool wb_can_select(int kind)
 {
     if (kind == WB_ABYSS && !wb_keep_installed())
         return false;
-    return wb_strip_clickable() && kind >= 0 && kind < min(3,world_circles_local_breached()) &&
+    return wb_strip_clickable() && kind >= 0 && kind < min(WORLD_BOSS_COUNT,world_circles_local_breached()) && !game.world_boss_cooldown[kind] &&
         (!wb_list_count() || game.world_boss_kind == kind);
 }
 
@@ -4260,7 +4346,7 @@ void world_boss_draw(int x, int y, int w)
 {
     wb_overlays_draw(); /* (the Battle Report, Defeated: over the view, in possession too) */
     /* (Past Lives' panel, 2026-12-12: in the same picture slot, while the boss's windows are away) */
-    if (!wb_overlay_on() && !menu_is_active(GMnu_WORLD_BOSS_PICK))
+    if (!world_boss_local_away() && !wb_overlay_on() && !menu_is_active(GMnu_WORLD_BOSS_PICK))
         world_pastlives_draw();
     else
         world_pastlives_hide();
@@ -4281,8 +4367,8 @@ void world_boss_draw(int x, int y, int w)
     wb_slide_time = now;
     wb_slide = wb_drawer ? min(1.f,wb_slide+step) : max(0.f,wb_slide-step);
     const float open = wb_slide*wb_slide*(3.f-2.f*wb_slide);
-    char status[3][32] = {{0}};
-    wb_rows = min(3,world_circles_local_breached());
+    char status[WORLD_BOSS_COUNT][32] = {{0}};
+    wb_rows = min(WORLD_BOSS_COUNT,world_circles_local_breached());
     int enabled = 0;
     for (int k = 0; k < wb_rows; k++)
     {
@@ -4290,14 +4376,14 @@ void world_boss_draw(int x, int y, int w)
             enabled |= 1<<k;
         if (k==WB_ABYSS && !wb_keep_installed())
             strcpy(status[k],"Missing");
-        else if (game.world_boss_phase == WBP_Waiting)
-            wb_clock(status[k],sizeof(status[k]),left);
-        else if (wb_list_count() && k != game.world_boss_kind)
+        else if (game.world_boss_cooldown[k])
+            wb_clock(status[k],sizeof(status[k]),game.world_boss_cooldown[k]);
+        else if ((wb_list_count() || game.world_boss_phase>=WBP_Fight) && k != game.world_boss_kind)
             strcpy(status[k],"Busy");
         else if (game.world_boss_phase == WBP_Fight)
             strcpy(status[k],"Fighting");
         else if (game.world_boss_phase == WBP_Loot)
-            wb_clock(status[k],sizeof(status[k]),left);
+            wb_clock(status[k],sizeof(status[k]),min(left,WB_LOOT_TURNS));
         else if (game.world_boss_go)
             snprintf(status[k],sizeof(status[k]),"%ds",wb_go_seconds());
         else
@@ -6043,7 +6129,7 @@ static void wb_test_join(void)
         (my_player_number < PLAYERS_MAX))
     {
         /* the test also collects its share, as a click of the Hand on a book or a box does (the packet) */
-        for (int k = 0; k < 4; k++)
+        for (int k = 0; k < WB_LOOT_N; k++)
         {
             struct Thing *obj = thing_get(game.world_boss_loot[my_player_number][k]);
             if ((game.world_boss_loot[my_player_number][k] == 0) || !thing_exists(obj))
@@ -6069,6 +6155,7 @@ static void wb_test_join(void)
     if (joins > ((again != NULL) ? atoi(again) : 0))
         return;
     wb_selected = getenv("KFX_WORLD_BOSSTHIRD") ? WB_ABYSS : getenv("KFX_WORLD_BOSSSECOND") != NULL;
+    if (game.world_boss_cooldown[wb_selected]) return;
     wb_fill_rows();
     if (wb_list_n == 0)
         return;
@@ -6351,6 +6438,13 @@ static void wb_pan_test(void)
     }
 }
 
+TbBool world_boss_local_away(void)
+{
+    return world_mode_active() && !observer_is_active() && !netstate_dedicated() && (world_boss_player_away(my_player_number) ||
+        camera_away || (wb_home_until && (GameTurnDelta)(wb_home_until-game.play_gameturn)>0 &&
+        (GameTurnDelta)(wb_home_until-game.play_gameturn)<=WB_HOME_TURNS));
+}
+
 void world_boss_local_turn(void)
 {
     if (!world_mode_active() || netstate_dedicated())
@@ -6360,6 +6454,34 @@ void world_boss_local_turn(void)
     const uint8_t mine = ((me >= 0) && (me < PLAYERS_MAX)) ? game.world_boss_joined[me] : 0;
     const uint8_t phase = game.world_boss_phase;
     const TbBool at_fight = (phase >= WBP_Fight) && (mine == 1); /* in the arena, until this keeper goes home */
+    if (at_fight && !was_at_fight)
+    {
+        silence_dungeon_messages();
+        if (getenv("KFX_WORLD_BOSSJOIN"))
+        {
+            struct GuiMenu probe = {0};
+            probe.is_turned_on=1;
+            const int ids[]={GMnu_MAIN,GMnu_EVENT,GMnu_TEXT_INFO,GMnu_BATTLE,GMnu_DUNGEON_SPECIAL};
+            int visible=0;
+            for (int i=0;i<(int)(sizeof(ids)/sizeof(ids[0]));++i)
+            {
+                probe.ident=ids[i];
+                visible+=menu_is_shown(&probe);
+            }
+            SYNCLOG("World boss test: visible dungeon menus %d, battle warning accepted %d",visible,
+                (int)output_message(SMsg_BattleDeath,0));
+        }
+    }
+    /* A lethal hit can land during the transformation howl. Stop only
+     * that voice on each listener, leaving the defeat scream playing. */
+    static TbBool heard_abyss_fight;
+    if (heard_abyss_fight && phase == WBP_Loot && Non3DEmitter > 0)
+    {
+        const SoundSmplTblID howl = sound_manager_get_id("ABYSS_WOLF_HOWL");
+        if (howl > 0)
+            S3DDeleteSampleFromEmitter(Non3DEmitter, howl);
+    }
+    heard_abyss_fight = at_fight && phase == WBP_Fight && WB_BLACKGLASS;
     /* Keep the return timer accessible while collecting rewards. */
     const TbBool want_bar = world_boss_strip_clickable() && !(at_fight && phase == WBP_Fight);
     if (want_bar && !menu_is_active(GMnu_WORLD_BOSS_BAR))
@@ -6398,7 +6520,8 @@ void world_boss_local_turn(void)
         world_curtain_hold(journey || (at_fight && camera_away && !camera_settled) || (!at_fight && camera_away));
         was_journey = journey;
     }
-    wb_taunt_turn(at_fight);
+    /* Blackglass reserves its dialogue for the throne room. */
+    wb_taunt_turn(at_fight && !WB_BLACKGLASS);
     /* the camera goes to the arena when this keeper's fight begins ... */
     if (at_fight && !was_at_fight)
     {
@@ -6451,7 +6574,7 @@ void world_boss_local_turn(void)
     }
     /* ... and home when it is over for this keeper: the 30 seconds after the boss fell are up, or all its creatures
        have fallen (the fight may go on for other keepers) */
-    if (!at_fight && was_at_fight && (phase != WBP_Waiting))
+    if (!at_fight && was_at_fight && (phase != WBP_Waiting) && !game.world_boss_rep_grade[me])
     {
         message_add_fmt(MsgType_Blank, 0, "Your creatures have fallen to the World Boss");
         SYNCLOG("World boss: this player's creatures have all fallen: its view goes home");
@@ -6542,8 +6665,7 @@ void world_boss_reset(void)
     world_intimidate_reset(); /* (Intimidation's holds and pictures were the last world's) */
     world_consecrate_reset(); /* (and Consecrated Ground's circles) */
     world_resurrect_reset(); /* (and the Monks' Resurrections: orbs, the raised's glow, the dead written down) */
-    wb_due_utc = 0;
-    wb_due_turn = 0;
+    wb_reset_clocks();
     wb_arena_cut = false;
     wb_boss_idx = 0;
     wb_travel = 0;
@@ -6597,7 +6719,7 @@ size_t world_boss_save_size(void)
     size_t n = sizeof(struct WbSaved);
     for (int p = 0; p < PLAYERS_MAX; p++)
         n += (sizeof(uint16_t) + sizeof(uint8_t)) * min((size_t)wb_pick_n[p], (size_t)WB_TEAM_MAX); /* (index and role) */
-    return n + sizeof(int64_t) + sizeof(wb); /* (and the real-time end of the countdown: 2026-11-28; older games don't read it) */
+    return n + sizeof(int64_t) + sizeof(wb) + sizeof(wb_due_utc); /* (and the real-time end of the countdown: 2026-11-28; older games don't read it) */
 }
 
 void world_boss_save(uint8_t *buf)
@@ -6634,7 +6756,7 @@ void world_boss_save(uint8_t *buf)
             memcpy(at, &idx, sizeof(idx));
             at += sizeof(idx);
         }
-    const int64_t due = (game.world_boss_phase == WBP_Waiting) ? wb_due_utc : 0;
+    const int64_t due = (game.world_boss_phase == WBP_Waiting) ? wb_due_utc[0] : 0;
     memcpy(at, &due, sizeof(due));
     at += sizeof(due);
     for (int p = 0; p < PLAYERS_MAX; p++)
@@ -6644,6 +6766,7 @@ void world_boss_save(uint8_t *buf)
     struct WbBattle state = wb;
     memcpy(state.loot, game.world_boss_loot, sizeof(state.loot));
     memcpy(at, &state, sizeof(state));
+    memcpy(at+sizeof(state),wb_due_utc,sizeof(wb_due_utc));
 }
 
 TbBool world_boss_load(const uint8_t *buf, size_t len)
@@ -6670,6 +6793,8 @@ TbBool world_boss_load(const uint8_t *buf, size_t len)
     if ((wb_travel > 2) || (s.phase != WBP_Fight))
         wb_travel = 0;
     game.world_boss_number = s.number;
+    wb_legacy_due = game.world_boss_phase==WBP_Waiting ?
+        (int64_t)time(NULL)+max(0,s.until_in)/20 : -1;
     game.world_boss_until = game.play_gameturn + (GameTurn)(GameTurnDelta)s.until_in;
     if (game.world_boss_until == 0)
         game.world_boss_until = 1;
@@ -6706,8 +6831,8 @@ TbBool world_boss_load(const uint8_t *buf, size_t len)
     {
         int64_t due;
         memcpy(&due, at, sizeof(due));
-        if (game.world_boss_phase == WBP_Waiting)
-            wb_due_utc = due;
+        if (game.world_boss_phase == WBP_Waiting && due>0)
+            wb_legacy_due = due;
         at += sizeof(due);
         /* each pick's combat role (version 0xB3 on; an older save has none: the game's own combat) */
         if ((buf[0] == WB_SAVE_VERSION) && (len >= (size_t)(at - buf) + teams))
@@ -6722,10 +6847,21 @@ TbBool world_boss_load(const uint8_t *buf, size_t len)
         const size_t before_keep = offsetof(struct WbBattle, abyss);
         const size_t before_guards = offsetof(struct WbBattle, extra_guardians);
         const size_t before_pursuit = offsetof(struct WbBattle, blocked_since);
-        const size_t saved = available >= sizeof(wb) ? sizeof(wb) : available >= before_pursuit ? before_pursuit :
+        const size_t before_rooms = offsetof(struct WbBattle, rooms);
+        const size_t before_throne = offsetof(struct WbBattle, chair);
+        const size_t saved = available >= sizeof(wb) ? sizeof(wb) : available >= before_throne ? before_throne :
+            available >= before_rooms ? before_rooms :
+            available >= before_pursuit ? before_pursuit :
             available >= before_guards ? before_guards :
             available >= before_keep ? before_keep : battle_base;
         memcpy(&wb,at,saved);
+        if (available>=sizeof(wb)+sizeof(wb_due_utc))
+        {
+            memcpy(wb_due_utc,at+sizeof(wb),sizeof(wb_due_utc));
+            wb_legacy_due=0;
+            for (int k=0;k<WORLD_BOSS_COUNT;++k)
+                game.world_boss_cooldown[k]=wb_due_utc[k]<0 ? 0 : 1;
+        }
         memcpy(game.world_boss_loot, wb.loot, sizeof(wb.loot));
     }
     if (teams > 0)
@@ -6760,7 +6896,7 @@ TbBool world_boss_bar_at(long x, long y)
         const struct GuiButton *gbtn = &active_buttons[i];
         if (((gbtn->flags & LbBtnF_Active) == 0) || (gbtn->draw_call != wb_scroll_draw) || (wb_list_n <= WB_ROWS))
             continue;
-        if (!active_menus[(unsigned char)gbtn->gmenu_idx].is_turned_on)
+        if (!menu_is_shown(&active_menus[(unsigned char)gbtn->gmenu_idx]))
             continue;
         return (x >= gbtn->scr_pos_x - 8) && (x < gbtn->scr_pos_x + gbtn->width + 8) && (y >= gbtn->scr_pos_y) &&
             (y < gbtn->scr_pos_y + gbtn->height);
@@ -6790,7 +6926,7 @@ static struct UmHost wb_ov_host;
 #define WB_REP_ROW_MS 900
 #define WB_REP_FIRST_MS 400
 #define WB_REP_COUNT_MS 700
-#define WB_REP_STAMP_MS (WB_REP_FIRST_MS + 4 * WB_REP_ROW_MS + 200)
+#define WB_REP_STAMP_MS (WB_REP_FIRST_MS + 5 * WB_REP_ROW_MS + 200)
 #define WB_REP_STAMP_LEN 420
 #define WB_DEF_IN_MS 1000   /* (2026-12-12: "a fast invisible to visible transition ... like the names for the nine circles") */
 #define WB_DEF_HOLD_MS 4000
@@ -6895,12 +7031,12 @@ static TbBool wb_ov_mouse_in(const int *r)
     return (r[2] > 0) && (mx >= r[0]) && (mx < r[0] + r[2]) && (my >= r[1]) && (my < r[1] + r[3]);
 }
 
-/** The report's first page: "Damage Dealt, Assisted, Healed, Rating", top down, each number counting up from 0; then
+/** The report's first page: "Damage Dealt, Assisted, Healed, Deaths, Rating", top down, each number counting up from 0; then
  *  the grade's stamp, big to small; then Ok. */
 static void wb_report_page1(unsigned long ms)
 {
     const PlayerNumber me = my_player_number;
-    const float PW = 440.0f, PH = 456.0f;
+    const float PW = 440.0f, PH = 508.0f;
     int vx0, vy0, vw, vh;
     const float u = wb_ov_scale(PW, PH, &vx0, &vy0, &vw, &vh);
     const TbBool flat = um_host_flat();
@@ -6911,17 +7047,17 @@ static void wb_report_page1(unsigned long ms)
     const int x = vx0 + (vw - pw) / 2, y = vy0 + (vh - ph) / 2;
     const int perf = max(0, (int)game.world_boss_rep_grade[me] - 1);
     const char g = wb_grade_letter(perf);
-    const long values[4] = {game.world_boss_rep_dmg[me], game.world_boss_rep_assist[me], game.world_boss_rep_heal[me], perf};
-    static const char *const labels[4] = {"Damage Dealt", "Assisted", "Healed", "Rating"};
+    const long values[5] = {game.world_boss_rep_dmg[me], game.world_boss_rep_assist[me], game.world_boss_rep_heal[me], game.world_boss_rep_deaths[me], perf};
+    static const char *const labels[5] = {"Damage Dealt", "Assisted", "Healed", "Deaths", "Rating"};
     const TbBool done = (ms >= (unsigned long)(WB_REP_STAMP_MS + WB_REP_STAMP_LEN));
     wb_ov_panel[0] = x; wb_ov_panel[1] = y; wb_ov_panel[2] = pw; wb_ov_panel[3] = ph;
-    wb_ov_btn[0] = x + (int)((PW * 0.5f - 75.0f) * u); wb_ov_btn[1] = y + (int)(400.0f * u);
+    wb_ov_btn[0] = x + (int)((PW * 0.5f - 75.0f) * u); wb_ov_btn[1] = y + (int)(452.0f * u);
     wb_ov_btn[2] = (int)(150.0f * u); wb_ov_btn[3] = (int)(38.0f * u);
     wb_ov_btn_live = done;
     const TbBool hot = done && wb_ov_mouse_in(wb_ov_btn);
     char key[160];
-    snprintf(key, sizeof(key), "rep1 %.4f %d %d %lu %ld %ld %ld %d %d", (double)u, pw, ph, done ? 999999UL : ms / 16UL, values[0], values[1],
-        values[2], perf, (int)hot);
+    snprintf(key, sizeof(key), "rep1 %.4f %d %d %lu %ld %ld %ld %ld %d %d", (double)u, pw, ph, done ? 999999UL : ms / 16UL, values[0], values[1],
+        values[2], values[3], perf, (int)hot);
     wb_ov_host.name = "boss_report";
     wb_ov_host.slot = UmSl_BossWindow;
     #define RX(v) ((float)m + (v) * u)
@@ -6934,7 +7070,7 @@ static void wb_report_page1(unsigned long ms)
         um_window(c, st, (float)m, (float)m, (float)(m + pw), (float)(m + ph));
         ui_text_box(c, UiF_Head, RS(26.0f), RX(20.0f), RX(16.0f), RS(PW - 40.0f), RS(36.0f), 1, UM_GOLD_HI, RS(1.6f), !flat, "BATTLE REPORT");
         um_rule(c, st, RX(22.0f), RX(60.0f), RX(PW - 22.0f));
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 5; i++)
         {
             const long at = (long)ms - (long)(WB_REP_FIRST_MS + i * WB_REP_ROW_MS);
             if (at < 0)
@@ -6947,10 +7083,7 @@ static void wb_report_page1(unsigned long ms)
             const float f = wb_ease_out((float)at / (float)WB_REP_COUNT_MS);
             const long shown = done ? values[i] : (long)((float)values[i] * f + 0.5f);
             char num[32];
-            if (i == 3)
-                snprintf(num, sizeof(num), "%ld", shown);
-            else
-                snprintf(num, sizeof(num), "%ld", shown);
+            snprintf(num, sizeof(num), "%ld", shown);
             ui_text_box(c, UiF_Num, RS(20.0f), RX(PW - 240.0f), RX(ry), RS(200.0f), RS(42.0f), 2, UIC(255, 214, 140, a), 0.0f, !flat, num);
         }
         /* the stamp: from three times its size and clear, to its place and whole */
@@ -6961,7 +7094,7 @@ static void wb_report_page1(unsigned long ms)
             const float k = f * f;
             const float scale = 3.0f - 2.0f * k;
             const int a = (int)(255.0f * min(1.0f, f * 1.6f));
-            const float cx = PW * 0.5f, cy = 340.0f, half = 40.0f * scale;
+            const float cx = PW * 0.5f, cy = 392.0f, half = 40.0f * scale;
             const float x0 = RX(cx - half), y0 = RX(cy - half), x1 = RX(cx + half), y1 = RX(cy + half);
             ui_fill_rrect(c, x0, y0, x1, y1, RS(12.0f * scale), UIC(30, 16, 10, (a * 200) / 255), UIC(14, 8, 5, (a * 220) / 255), false);
             ui_stroke_rrect(c, x0, y0, x1, y1, RS(12.0f * scale), max(1.0f, RS(3.0f * scale)), wb_grade_colour(g, a));
@@ -6969,7 +7102,7 @@ static void wb_report_page1(unsigned long ms)
             ui_text_box(c, UiF_Head, RS(58.0f * scale), x0, y0, x1 - x0, y1 - y0, 1, wb_grade_colour(g, a), 0.0f, !flat, letter);
         }
         if (done)
-            um_button(c, st, RX(PW * 0.5f - 75.0f), RX(400.0f), RX(PW * 0.5f + 75.0f), RX(438.0f), UmB_Primary,
+            um_button(c, st, RX(PW * 0.5f - 75.0f), RX(452.0f), RX(PW * 0.5f + 75.0f), RX(490.0f), UmB_Primary,
                 hot ? UmS_Hot : UmS_Normal, RS(16.0f), "Ok");
         um_host_painted(&wb_ov_host, t0);
     }
@@ -6982,7 +7115,7 @@ static void wb_report_page1(unsigned long ms)
 static void wb_report_page2(void)
 {
     const PlayerNumber me = my_player_number;
-    const float PW = 640.0f, PH = 420.0f;
+    const float PW = 710.0f, PH = 420.0f;
     int vx0, vy0, vw, vh;
     const float u = wb_ov_scale(PW, PH, &vx0, &vy0, &vw, &vh);
     const TbBool flat = um_host_flat();
@@ -7013,8 +7146,8 @@ static void wb_report_page2(void)
     for (int i = 0; (i < n) && (kn > 0) && (kn < (int)sizeof(key) - 64); i++)
     {
         const PlayerNumber p = order[i];
-        kn += snprintf(key + kn, sizeof(key) - (size_t)kn, "|%d %ld %ld %ld %d %x", (int)p, (long)game.world_boss_rep_dmg[p],
-            (long)game.world_boss_rep_assist[p], (long)game.world_boss_rep_heal[p], (int)game.world_boss_rep_grade[p],
+        kn += snprintf(key + kn, sizeof(key) - (size_t)kn, "|%d %ld %ld %ld %d %d %x", (int)p, (long)game.world_boss_rep_dmg[p],
+            (long)game.world_boss_rep_assist[p], (long)game.world_boss_rep_heal[p], (int)game.world_boss_rep_deaths[p], (int)game.world_boss_rep_grade[p],
             (unsigned)um_hash("%s", wbm_player_name(p)));
     }
     wb_ov_host.name = "boss_report";
@@ -7029,9 +7162,9 @@ static void wb_report_page2(void)
         um_window(c, st, (float)m, (float)m, (float)(m + pw), (float)(m + ph));
         ui_text_box(c, UiF_Head, RS(26.0f), RX(20.0f), RX(16.0f), RS(PW - 40.0f), RS(36.0f), 1, UM_GOLD_HI, RS(1.6f), !flat, "BATTLE REPORT");
         um_rule(c, st, RX(22.0f), RX(60.0f), RX(PW - 22.0f));
-        static const float cols[6] = {30.0f, 210.0f, 320.0f, 420.0f, 520.0f, 610.0f};
-        static const char *const heads[5] = {"Player", "Damage Dealt", "Assisted", "Healed", "Rating"};
-        for (int k = 0; k < 5; k++)
+        static const float cols[7] = {30.0f, 210.0f, 320.0f, 420.0f, 520.0f, 590.0f, 680.0f};
+        static const char *const heads[6] = {"Player", "Damage Dealt", "Assisted", "Healed", "Deaths", "Rating"};
+        for (int k = 0; k < 6; k++)
             ui_text_box(c, UiF_Body, RS(13.0f), RX(cols[k]), RX(70.0f), RS(cols[k + 1] - cols[k]), RS(26.0f), (k == 0) ? 0 : 1, UM_GOLD,
                 0.0f, !flat, heads[k]);
         for (int i = 0; (i < n) && (i < WB_PLAYERS_LIMIT + 1); i++)
@@ -7047,8 +7180,8 @@ static void wb_report_page2(void)
             const float nw = RS(cols[1] - cols[0] - 8.0f);
             ui_text_box(c, UiF_Body, RS(15.0f), RX(cols[0]), RX(ry), nw, RS(42.0f), 0, (p == me) ? UM_GOLD_HI : UM_BRIGHT, 0.0f, !flat,
                 wbm_fit(wbm_player_name(p), UiF_Body, RS(15.0f), nw, fit, sizeof(fit)));
-            const long v[3] = {game.world_boss_rep_dmg[p], game.world_boss_rep_assist[p], game.world_boss_rep_heal[p]};
-            for (int k = 0; k < 3; k++)
+            const long v[4] = {game.world_boss_rep_dmg[p], game.world_boss_rep_assist[p], game.world_boss_rep_heal[p], game.world_boss_rep_deaths[p]};
+            for (int k = 0; k < 4; k++)
             {
                 snprintf(num, sizeof(num), "%ld", v[k]);
                 ui_text_box(c, UiF_Num, RS(16.0f), RX(cols[1 + k]), RX(ry), RS(cols[2 + k] - cols[1 + k]), RS(42.0f), 1, UM_LIGHT, 0.0f,
@@ -7057,7 +7190,7 @@ static void wb_report_page2(void)
             const int perf = max(0, (int)game.world_boss_rep_grade[p] - 1);
             const char g = wb_grade_letter(perf);
             snprintf(num, sizeof(num), "%c  %d", g, perf);
-            ui_text_box(c, UiF_Head, RS(18.0f), RX(cols[4]), RX(ry), RS(cols[5] - cols[4]), RS(42.0f), 1, wb_grade_colour(g, 255), 0.0f,
+            ui_text_box(c, UiF_Head, RS(18.0f), RX(cols[5]), RX(ry), RS(cols[6] - cols[5]), RS(42.0f), 1, wb_grade_colour(g, 255), 0.0f,
                 !flat, num);
         }
         um_button(c, st, RX(PW * 0.5f - 75.0f), RX(364.0f), RX(PW * 0.5f + 75.0f), RX(402.0f), UmB_Primary, hot ? UmS_Hot : UmS_Normal,
@@ -7161,7 +7294,7 @@ static void wb_spectate_draw(void)
         /* (above the level's message box while it shows, as Past Lives' panel) */
         const MenuNumber mn = menu_id_to_number(GMnu_TEXT_INFO);
         const struct GuiMenu *bm = (mn >= 0) ? get_active_menu(mn) : NULL;
-        if ((bm != NULL) && bm->is_turned_on && (bm->pos_y > vy0 + 160) && (bm->pos_y - 8 < foot))
+        if ((bm != NULL) && menu_is_shown(bm) && (bm->pos_y > vy0 + 160) && (bm->pos_y - 8 < foot))
             foot = bm->pos_y - 8;
     }
     const int x = vx0 + (vw - pw) / 2, y = foot - ph;
@@ -7233,6 +7366,13 @@ static void wb_overlays_draw(void)
     {
         if (game.world_boss_phase != WBP_Loot)
             wb_rep_page = 0;
+        return;
+    }
+    const int remaining=wb_before_report();
+    if (remaining)
+    {
+        if (remaining<=WB_CLEARED_TURNS)
+            world_circles_draw_cleared(WB_CLEARED_TURNS-remaining,WB_CLEARED_TURNS);
         return;
     }
     if (wb_rep_event != event)

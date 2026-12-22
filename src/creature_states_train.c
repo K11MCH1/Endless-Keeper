@@ -43,6 +43,9 @@
 #include "gui_soundmsgs.h"
 #include "game_legacy.h"
 #include "world_progress.h"
+#include "world_assist.h"
+#include "creature_jobs.h"
+#include "world_keeper_ai.h"
 #include "world_stream.h"
 #include "world_misdeeds.h"
 #include "world_caretaker.h"
@@ -565,6 +568,20 @@ CrStateRet training(struct Thing *thing)
     TRACE_THING(thing);
     SYNCDBG(18,"Starting");
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
+    // A human drop supersedes the previous order. Only pause our own trainees.
+    if ((cctrl->creature_control_flags & CCFlg_AssistTraining) && world_keeper_ai_is_assistant(thing->owner) &&
+        !world_assist_locked(thing) && !world_assist_can_train(thing))
+    {
+        if (world_keeper_ai_trace()) SYNCLOG("Assist pauses training %d at %ld gold",(int)thing->index,
+            (long)get_dungeon(thing->owner)->total_money_owned);
+        /* A job assigned by a drop survives leaving the work room.
+         * Release it too, or the idle state immediately resumes it. */
+        remove_creature_from_work_room(thing);
+        if (cctrl->job_assigned==Job_TRAIN) set_creature_assigned_job(thing,Job_NULL);
+        cctrl->creature_control_flags &= ~CCFlg_AssistTraining;
+        set_start_state(thing);
+        return CrStRet_ResetOk;
+    }
     // Check if we should finish training
     if (!creature_can_be_trained(thing))
     {

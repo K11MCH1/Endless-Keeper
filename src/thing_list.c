@@ -22,6 +22,7 @@
 #include "bflib_basics.h"
 #include "bflib_math.h"
 #include "globals.h"
+#include "creature_shadow.h"
 #include "world_boss.h"
 #include "bflib_sound.h"
 #include "packets.h"
@@ -1089,6 +1090,15 @@ void update_things_in_list(struct StructureList *list)
       i = thing->next_of_class;
       // Per-thing code
       update_thing_interpolation(thing);
+      if (thing->class_id == TCls_Creature)
+      {
+          /* Expire even while in the Hand or following a leader. */
+          struct CreatureControl *cc = creature_control_get_from_thing(thing);
+          if (!creature_control_invalid(cc) && cc->vanish_target && (thing->alloc_flags & TAlF_IsInLimbo))
+              cc->vanish_target = 0;
+          if (!creature_control_invalid(cc) && cc->drain_until && (GameTurnDelta)(get_gameturn()-cc->drain_until) >= 0)
+              shadow_restore(thing);
+      }
       if ((thing->alloc_flags & TAlF_IsFollowingLeader) == 0)
       {
           if ((thing->alloc_flags & TAlF_IsInLimbo) != 0) {
@@ -3954,7 +3964,7 @@ TbBool thing_is_shootable(const struct Thing *thing, PlayerNumber shot_owner, Hi
             return false; /* endless: a truce between keepers who are not allied (friendly fire off) */
         if (creature_in_bat_form(thing))
             return false; /* endless: a swarm of bats is not hit (creature_batform.c) */
-        if (creature_submerge_untouchable(thing))
+        if (creature_submerge_untouchable(thing) || shadow_hidden(thing))
             return false; /* endless: under water, dragging or dragged (creature_submerge.c) */
         // Armour spell may prevent from hitting
         if ((hit_targets & HitTF_ArmourAffctdCreatrs) == 0) {

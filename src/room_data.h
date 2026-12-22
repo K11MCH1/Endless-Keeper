@@ -56,6 +56,7 @@ enum RoomKinds {
     RoK_BRIDGE              =  15,
     RoK_GUARDPOST           =  16,
     RoK_TYPES_COUNT         =  17,
+    RoK_BLOODY_POOL         =  18, /* 17 is Fill */
     RoK_SELL                = 255,
 };
 
@@ -175,6 +176,7 @@ struct Room *find_room_of_role_for_thing_with_used_capacity(const struct Thing *
 struct Room *find_random_room_of_role_with_used_capacity_creature_can_navigate_to(struct Thing *thing, PlayerNumber owner, RoomRole rrole, unsigned char nav_flags);
 struct Room *find_nearest_room_of_role_for_thing_with_spare_capacity(struct Thing *thing, signed char owner, RoomRole rrole, unsigned char nav_flags, long spare);
 
+TbBool bloody_fountain_fits(const struct Room *room, MapSlabCoord x, MapSlabCoord y);
 void create_room_flag(struct Room *room);
 void delete_room_flag(struct Room *room);
 struct Room *allocate_free_room_structure(void);

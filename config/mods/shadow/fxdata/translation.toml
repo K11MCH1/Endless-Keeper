@@ -1,0 +1,8 @@
+[creature_shadow]
+ENG = "Shadow"
+
+[draining_swipe_tip]
+ENG = "Draining Swipe. Slams both hands down. A hit lowers the enemy by one level for 10 seconds, to a minimum of level 1. Recharges in 12 seconds."
+
+[vanish_tip]
+ENG = "Vanish. Retreats and fades away for 3 seconds, then strikes from behind. Opportunity Attack guarantees this hit. Recharges in 20 seconds."

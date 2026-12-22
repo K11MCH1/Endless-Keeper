@@ -30,6 +30,13 @@ static inline uint64_t vk_now_ns()
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// A missed frame on the game thread alone cannot identify the wait.
+static void report_slow_vk(const char *step,uint64_t begin)
+{
+    const uint64_t ms=(vk_now_ns()-begin)/1000000;
+    if (ms>=150) WARNLOG("Vulkan %s waited %lu ms",step,(unsigned long)ms);
+}
+
 static const VkDeviceSize kRingSize = 8u * 1024u * 1024u;
 
 /******************************************************************************/
@@ -920,7 +927,9 @@ bool VkCore::BeginFrame()
 #ifdef __ANDROID__
         const uint64_t t0 = vk_now_ns();
 #endif
+        const uint64_t frameFence_start=vk_now_ns();
         VkResult r = vkWaitForFences(device, 1, &f.fence, VK_TRUE, UINT64_MAX);
+        report_slow_vk("frameFence",frameFence_start);
 #ifdef __ANDROID__
         {
             const uint64_t d = vk_now_ns() - t0;
@@ -995,7 +1004,9 @@ void VkCore::SubmitFrame()
         si.signalSemaphoreCount = 1;
         si.pSignalSemaphores = &m_swap_done[m_swap_index];
     }
+    const uint64_t submit_start=vk_now_ns();
     VkResult r = vkQueueSubmit(queue, 1, &si, f.fence);
+    report_slow_vk("submit",submit_start);
     m_in_frame = false;
     if (r != VK_SUCCESS)
     {
@@ -1019,7 +1030,9 @@ void VkCore::WaitFrameDone()
     Frame& f = m_frames[m_frame];
     if (!f.submitted)
         return;
+    const uint64_t readback_start=vk_now_ns();
     VkResult r = vkWaitForFences(device, 1, &f.fence, VK_TRUE, UINT64_MAX);
+    report_slow_vk("readback",readback_start);
     if (r == VK_ERROR_DEVICE_LOST)
     {
         ERRORLOG("Vulkan: device lost (last pass '%s')", last_pass);
@@ -1044,7 +1057,9 @@ void VkCore::Present()
 #ifdef __ANDROID__
         const uint64_t t0 = vk_now_ns();
 #endif
+        const uint64_t present_start=vk_now_ns();
         VkResult r = vkQueuePresentKHR(queue, &pi);
+        report_slow_vk("present",present_start);
 #ifdef __ANDROID__
         wait_present_ns += vk_now_ns() - t0;
 #endif
@@ -1678,7 +1693,9 @@ bool VkCore::BlitToSwapchain(VkImageObj& src, int32_t px, int32_t py, int32_t pw
 #ifdef __ANDROID__
     const uint64_t t0 = vk_now_ns();
 #endif
+    const uint64_t acquire_start=vk_now_ns();
     VkResult r = vkAcquireNextImageKHR(device, m_swapchain, 1000000000ull, f.acquired, VK_NULL_HANDLE, &index);
+    report_slow_vk("acquire",acquire_start);
 #ifdef __ANDROID__
     {
         const uint64_t d = vk_now_ns() - t0;
@@ -1691,7 +1708,9 @@ bool VkCore::BlitToSwapchain(VkImageObj& src, int32_t px, int32_t py, int32_t pw
         vkDeviceWaitIdle(device);
         if (!CreateSwapchain(drawable_w, drawable_h, vsync))
             return false;
+        const uint64_t retry_start=vk_now_ns();
         r = vkAcquireNextImageKHR(device, m_swapchain, 1000000000ull, f.acquired, VK_NULL_HANDLE, &index);
+        report_slow_vk("retry",retry_start);
     }
     if (r == VK_SUBOPTIMAL_KHR)
     {

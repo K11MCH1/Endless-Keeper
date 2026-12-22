@@ -1446,7 +1446,7 @@ void world_keepsake_melee_hit(struct Thing *shooter, struct Thing *trgtng, long 
     const int knock = world_keepsake_passive(shooter, WksP_Knockback);
     const int rupture = world_keepsake_passive(shooter, WksP_Rupture);
     const TbBool lucky = ((knock > 0) || (rupture > 0)) && wks_was_lucky(shooter);
-    if ((knock > 0) && lucky && !world_boss_is_active(trgtng) && (trgtng->class_id == TCls_Creature) && (trgtng->health > 0))
+    if ((knock > 0) && lucky && !world_boss_resists_flinch(trgtng) && (trgtng->class_id == TCls_Creature) && (trgtng->health > 0))
     {
         /* as the World Boss's Cleave throws back (world_boss.c wb_throw_back: five thirds of the sliding's push) */
         const long dist = (long)knock * STL_PER_SLB * COORD_PER_STL;

@@ -1,0 +1,10 @@
+[creature_wight]
+ENG = "Wight"
+[wight_hammer_blow]
+ENG = "Hammer Blow. A two-handed overhead strike."
+[wight_death_aura]
+ENG = "Death Aura. Gain 100 temporary HP for 24 seconds plus 3 per level. Nearby enemies lose 10 HP every 2 seconds."
+[wight_ghoul_touch]
+ENG = "Ghoul Touch. A hammer blow that paralyses its victim for 4 seconds on a hit."
+[wight_necrotic_blast]
+ENG = "Necrotic Blast. A spiralling ball of darkness deals 200 damage."

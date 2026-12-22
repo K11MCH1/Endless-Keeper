@@ -495,6 +495,8 @@ struct Game {
     /** Endless worlds (2026-12-10): the world's own Game Rules (world_game_rules.c), set each turn by the machine that runs
      *  the world; here so that a thin client's dial and windows follow the server's days. All zero: Endless Keeper's. */
     struct WorldGameRules world_game_rules;
+    struct GraveAttraction grave_attraction[PLAYERS_MAX][Ur_Count];
+    uint8_t grave_deferred[PLAYERS_MAX]; /* transient, one generation cycle */
     /* Misdeeds: the records live on the server. For each player, the record of the creature their query panel shows
        (0: none), copied here by the server so that a thin client's Rap Sheet has it. */
     uint16_t world_misdeed_view_thing[PLAYERS_MAX];
@@ -508,6 +510,8 @@ struct Game {
     uint8_t world_boss_kind;
     uint8_t world_boss_health;
     uint32_t world_boss_until;
+#define WORLD_BOSS_COUNT 3
+    uint32_t world_boss_cooldown[WORLD_BOSS_COUNT]; /* turns remaining per encounter, 0 ready */
     uint32_t world_boss_number;
     uint8_t world_boss_joined[PLAYERS_MAX];
     int32_t world_boss_arena_x, world_boss_arena_y; /* the arena's middle, world slabs (0,0: none yet) */
@@ -531,6 +535,7 @@ struct Game {
     int32_t world_boss_rep_dmg[PLAYERS_MAX];
     int32_t world_boss_rep_assist[PLAYERS_MAX];
     int32_t world_boss_rep_heal[PLAYERS_MAX];
+    uint16_t world_boss_rep_deaths[PLAYERS_MAX];
     uint8_t world_boss_rep_grade[PLAYERS_MAX];
     uint8_t world_boss_rep_closed[PLAYERS_MAX];
     uint8_t world_boss_defeated[PLAYERS_MAX];

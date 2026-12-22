@@ -8746,3 +8746,201 @@ Objects = []
 [slab62.CENTER]
 Columns = [1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456, 1456]
 Objects = []
+
+# Hatchery rim and depth, animated water in the recessed cells.
+[slab63]
+[slab63.S]
+Columns = [819, 819, 819, 819, 819, 819, 464, 464, 464]
+Objects = []
+
+[slab63.W]
+Columns = [464, 819, 819, 464, 819, 819, 464, 819, 819]
+Objects = []
+
+[slab63.N]
+Columns = [464, 464, 464, 819, 819, 819, 819, 819, 819]
+Objects = []
+
+[slab63.E]
+Columns = [819, 819, 464, 819, 819, 464, 819, 819, 464]
+Objects = []
+
+[slab63.SW]
+Columns = [464, 819, 470, 464, 819, 819, 464, 464, 464]
+
+[[slab63.SW_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [224, 32, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.NW]
+Columns = [464, 464, 464, 464, 819, 819, 464, 819, 470]
+
+[[slab63.NW_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [224, 224, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.NE]
+Columns = [464, 464, 464, 819, 819, 464, 470, 819, 464]
+
+[[slab63.NE_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [32, 224, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.SE]
+Columns = [470, 819, 464, 819, 819, 464, 464, 464, 464]
+
+[[slab63.SE_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [32, 32, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.ALL]
+Columns = [464, 464, 464, 464, 819, 464, 464, 464, 464]
+Objects = []
+
+[slab63.S_LAVA]
+Columns = [819, 819, 819, 819, 819, 819, 472, 472, 472]
+Objects = []
+
+[slab63.W_LAVA]
+Columns = [342, 819, 819, 342, 819, 819, 342, 819, 819]
+Objects = []
+
+[slab63.N_LAVA]
+Columns = [473, 473, 473, 819, 819, 819, 819, 819, 819]
+Objects = []
+
+[slab63.E_LAVA]
+Columns = [819, 819, 473, 819, 819, 473, 819, 819, 473]
+Objects = []
+
+[slab63.SW_LAVA]
+Columns = [472, 819, 470, 472, 819, 819, 472, 472, 472]
+
+[[slab63.SW_LAVA_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [224, 32, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.NW_LAVA]
+Columns = [474, 473, 473, 472, 819, 819, 472, 819, 470]
+
+[[slab63.NW_LAVA_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [224, 224, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.NE_LAVA]
+Columns = [473, 473, 473, 819, 819, 473, 470, 819, 473]
+
+[[slab63.NE_LAVA_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [32, 224, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.SE_LAVA]
+Columns = [470, 819, 473, 819, 819, 473, 472, 472, 474]
+
+[[slab63.SE_LAVA_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [32, 32, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.ALL_LAVA]
+Columns = [474, 473, 474, 472, 819, 473, 474, 472, 474]
+Objects = []
+
+[slab63.S_WATER]
+Columns = [819, 819, 819, 819, 819, 819, 476, 476, 476]
+Objects = []
+
+[slab63.W_WATER]
+Columns = [476, 819, 819, 476, 819, 819, 476, 819, 819]
+Objects = []
+
+[slab63.N_WATER]
+Columns = [476, 476, 476, 819, 819, 819, 819, 819, 819]
+Objects = []
+
+[slab63.E_WATER]
+Columns = [819, 819, 476, 819, 819, 476, 819, 819, 476]
+Objects = []
+
+[slab63.SW_WATER]
+Columns = [476, 819, 470, 476, 819, 819, 476, 476, 476]
+
+[[slab63.SW_WATER_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [224, 32, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.NW_WATER]
+Columns = [476, 476, 476, 476, 819, 819, 476, 819, 470]
+
+[[slab63.NW_WATER_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [224, 224, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.NE_WATER]
+Columns = [476, 476, 476, 819, 819, 476, 470, 819, 476]
+
+[[slab63.NE_WATER_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [32, 224, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.SE_WATER]
+Columns = [470, 819, 476, 819, 819, 476, 476, 476, 476]
+
+[[slab63.SE_WATER_objects]]
+IsLight = 0
+Subtile = 4
+RelativePosition = [32, 64, 800]
+ThingType = 1
+Subtype = 2
+EffectRange = 0
+
+[slab63.ALL_WATER]
+Columns = [476, 476, 476, 476, 819, 476, 476, 476, 476]
+Objects = []
+
+[slab63.CENTER]
+Columns = [819, 819, 819, 819, 819, 819, 819, 819, 819]
+Objects = []

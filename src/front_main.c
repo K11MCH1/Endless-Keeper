@@ -93,6 +93,7 @@ enum FmId {
     FmI_Discord = 81, FmI_GitHub = 93, FmI_Kofi = 94, /* the icons under Quit Game (2026-12-08) */
     FmI_Rename = 57, FmI_RenName = 58, FmI_RenOk = 59, FmI_RenNo = 60, /* Rename World (2026-12-08) */
     FmI_Version = 95, /* the version line, placed at the screen's foot (2026-12-08) */
+    FmI_Faction = 61, FmI_Keeper = 62, FmI_Undead = 63,
     FmI_Rules = 105, /* Create World's Game Rules (2026-12-10: world_rules_screen.c) */
 };
 #define FM_ROWS 8
@@ -583,12 +584,13 @@ static void fm_layout_worlds(struct FmPage *p, float b)
 }
 
 /** Create World: everything centred; what can't be chosen yet greyed. */
+static TbBool fm_faction_open;
 static void fm_layout_create(struct FmPage *p, float b)
 {
     if (world_rules_screen_is_open())
         return; /* (the Game Rules screen is over it: no page, its buttons put away) */
     const float head = 34.0f, lab = 17.0f, inh = 28.0f, bh = 28.0f, cbh = 30.0f, note = 20.0f;
-    const float ch = head + 12.0f + lab + inh + 10.0f + bh + 8.0f + bh + 12.0f + lab + bh + 8.0f + lab + inh + 10.0f + bh + 16.0f + cbh + note;
+    const float ch = head + 12.0f + lab + inh + 10.0f + bh + 8.0f + bh + 12.0f + lab + bh + 8.0f + lab + inh + 10.0f + bh + 8.0f + bh + 16.0f + cbh + note;
     struct FmBox c;
     const float u = fm_column(&c, b, 330.0f, ch);
     p->u = u * (2.0f / 3.0f);
@@ -630,8 +632,23 @@ static void fm_layout_create(struct FmPage *p, float b)
         e->off = starting;
     }
     y += (inh + 10.0f) * u;
+    e = fm_add(p, FmK_Button, FmI_Faction, c.x0, y, c.x1, y + bh*u, 14*u,
+        world_game_rules_draft()->faction == WgrF_Undead ? "Faction: Undead (Experimental)" : "Faction: Keeper");
+    if (e) e->off = starting;
+    e = fm_add(p, FmK_Arrow, 0, c.x1 - 22*u, y + 7*u, c.x1 - 8*u, y + 21*u, 0, NULL);
+    if (e) e->style = !fm_faction_open;
+    if (fm_faction_open)
+    {
+        y += (bh + 3.0f) * u;
+        fm_add(p, FmK_Button, FmI_Keeper, c.x0, y, c.x1, y + bh*u, 14*u, "Keeper");
+        y += (bh + 2.0f) * u;
+        fm_add(p, FmK_Button, FmI_Undead, c.x0, y, c.x1, y + bh*u, 14*u, "Undead");
+        /* The list covers the actions below it. They must not receive clicks. */
+        return;
+    }
+    y += (bh + 8.0f) * u;
     e = fm_add(p, FmK_Button, FmI_Rules, c.x0, y, c.x1, y + bh * u, 14.0f * u,
-        world_game_rules_is_default(world_game_rules_draft()) ? "Game Rules: Default" : "Game Rules: Custom");
+        world_game_rules_default_options(world_game_rules_draft()) ? "Game Rules: Default" : "Game Rules: Custom");
     if (e != NULL)
         e->off = starting;
     y += (bh + 16.0f) * u;
@@ -741,6 +758,7 @@ static void fm_open_create(int back)
        default when they click "Create New World" again") */
     world_rules_screen_close();
     world_game_rules_draft_reset();
+    fm_faction_open = false;
     fm_create_back = back;
     snprintf(fm_name, sizeof(fm_name), "%s", "New World");
     fm_seed[0] = '\0';
@@ -957,13 +975,26 @@ static void fm_click(struct GuiButton *gbtn)
         if (fm_scroll < fm_count - fm_vis)
             fm_scroll++;
         break;
-    case FmI_Create: fm_create(); break;
+    case FmI_Faction:
+        if (fm_input_is_mine())
+        {
+            input_button = NULL;
+            LbStopTextInput();
+        }
+        fm_faction_open = !fm_faction_open;
+        break;
+    case FmI_Keeper:
+    case FmI_Undead:
+        world_game_rules_faction(id == FmI_Undead ? WgrF_Undead : WgrF_Keeper);
+        fm_faction_open = false;
+        break;
+    case FmI_Create: fm_faction_open = false; fm_create(); break;
     case FmI_Cancel:
         world_rules_screen_close();
         world_game_rules_draft_reset();
         frontend_set_state(fm_create_back);
         break;
-    case FmI_Rules: world_rules_screen_open(); break;
+    case FmI_Rules: fm_faction_open = false; world_rules_screen_open(); break;
     case FmI_WorldList: frontend_set_state(FeSt_WORLD_LIST); break;
     case FmI_MpBack: frontend_set_state(FeSt_MAIN_MENU); break;
     case FmI_Discord:
@@ -1094,6 +1125,13 @@ static void fm_tick(void)
     } else
     if (page == FmP_Create)
     {
+        if (fm_faction_open && (lbKeyOn[KC_ESCAPE] || right_button_clicked || fm_input_is_mine()))
+        {
+            lbKeyOn[KC_ESCAPE] = right_button_clicked = 0;
+            fm_faction_open = false;
+            fm_changed();
+            return;
+        }
         if (lbKeyOn[KC_TAB] && fm_input_is_mine())
         {
             /* Tab: the other input */
@@ -1104,7 +1142,7 @@ static void fm_tick(void)
             fm_focus(next);
             fm_changed();
         } else
-        if (lbKeyOn[KC_RETURN] && !fm_input_is_mine())
+        if (lbKeyOn[KC_RETURN] && !fm_input_is_mine() && !fm_faction_open)
         {
             lbKeyOn[KC_RETURN] = 0;
             fm_create();
@@ -2039,7 +2077,8 @@ TbBool front_main_test_step(char cmd, int arg)
                 continue;
             if (k++ != arg)
                 continue;
-            SYNCLOG("Main menu test: clicking button %d (hover id %d)", arg, fm_id(b));
+            SYNCLOG("Main menu test: clicking button %d (hover id %d), hit %d", arg, fm_id(b),
+                check_if_pos_is_over_button(b, b->scr_pos_x + b->width/2, b->scr_pos_y + b->height/2));
             if (b->gbtype == LbBtnT_EditBox)
             {
                 input_button = b;
@@ -2150,6 +2189,9 @@ static struct GuiButtonInit fm_create_buttons[] = {
   FM_BTN(fm_click, 0, FmI_Rules, fm_place),
   FM_BTN(fm_click, 0, FmI_Create, fm_place),
   FM_BTN(fm_click, 0, FmI_Cancel, fm_place),
+  FM_BTN(fm_click, 0, FmI_Faction, fm_place),
+  FM_BTN(fm_click, 0, FmI_Keeper, fm_place),
+  FM_BTN(fm_click, 0, FmI_Undead, fm_place),
   FM_END,
 };
 

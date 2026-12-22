@@ -325,15 +325,15 @@ static void process_dungeons(void)
   SYNCDBG(9,"Finished");
 }
 
-/* A cube makes a body sound once per fold. Keep it out of the three
- * footstep slots so a closer walker cannot silence it along a tunnel.
- * Reuse the normal creature sweep, including cubes between strides. */
-static ThingIndex gel_walkers[CREATURES_COUNT];
-static int gel_count;
+/* Keep stone steps and Cube folds outside the three ordinary footstep
+ * slots. Reuse the normal sweep, including creatures between strides. */
+static ThingIndex stride_walkers[CREATURES_COUNT];
+static int stride_count;
 
-static void update_near_creatures_for_footsteps(int32_t *near_creatures, const struct Coord3d *srcpos, long gel_model)
+static void update_near_creatures_for_footsteps(int32_t *near_creatures, const struct Coord3d *srcpos,
+    long gel_model, long earth_model)
 {
-    gel_count = 0;
+    stride_count = 0;
     long near_distance[3];
     // Don't allow creatures which are far by over 20 subtiles
     near_distance[0] = subtile_coord(20,0);
@@ -361,10 +361,10 @@ static void update_near_creatures_for_footsteps(int32_t *near_creatures, const s
         i = thing->next_of_class;
         // Per-thing code
         thing->state_flags &= ~TF1_DoFootsteps;
-        if (gel_model > 0 && thing->model == gel_model)
+        if ((gel_model > 0 && thing->model == gel_model) || (earth_model > 0 && thing->model == earth_model))
         {
-            if (gel_count < CREATURES_COUNT)
-                gel_walkers[gel_count++] = thing->index;
+            if (stride_count < CREATURES_COUNT)
+                stride_walkers[stride_count++] = thing->index;
         }
         else if ( (!thing_is_picked_up(thing)) && (!thing_is_dragged_or_pulled(thing)) )
         {
@@ -457,18 +457,20 @@ static void update_footsteps_nearest_camera(struct Camera *cam)
     const ThingIndex head = get_list_for_thing_class(TCls_Creature)->index;
     if (timeslice == 0 || head != previous_head) {
         const long gel_model = get_id(creature_desc, "GELATINOUS_CUBE");
-        if (timeslice == 0 || gel_model > 0)
-            update_near_creatures_for_footsteps(near_creatures, &srcpos, gel_model);
+        const long earth_model = get_id(creature_desc, "EARTH_ELEMENTAL");
+        if (timeslice == 0 || gel_model > 0 || earth_model > 0)
+            update_near_creatures_for_footsteps(near_creatures, &srcpos, gel_model, earth_model);
     }
     previous_head = head;
-    for (int n = 0; n < gel_count; ++n)
+    for (int n = 0; n < stride_count; ++n)
     {
-        struct Thing *gel = thing_get(gel_walkers[n]);
-        if (!is_gelatinous_cube(gel) || thing_is_picked_up(gel) || thing_is_dragged_or_pulled(gel))
+        struct Thing *walker = thing_get(stride_walkers[n]);
+        if ((!is_gelatinous_cube(walker) && !is_earth_elemental(walker)) ||
+            thing_is_picked_up(walker) || thing_is_dragged_or_pulled(walker))
             continue;
-        if (get_chessboard_distance(&srcpos, &gel->mappos) < MaxSoundDistance) {
-            gel->state_flags |= TF1_DoFootsteps;
-            play_thing_walking(gel);
+        if (get_chessboard_distance(&srcpos, &walker->mappos) < MaxSoundDistance) {
+            walker->state_flags |= TF1_DoFootsteps;
+            play_thing_walking(walker);
         }
     }
     long i;
@@ -478,7 +480,7 @@ static void update_footsteps_nearest_camera(struct Camera *cam)
         if (near_creatures[i] == 0)
             break;
         thing = thing_get(near_creatures[i]);
-        if (thing_is_creature(thing) && !is_gelatinous_cube(thing)) {
+        if (thing_is_creature(thing) && !is_gelatinous_cube(thing) && !is_earth_elemental(thing)) {
             thing->state_flags |= TF1_DoFootsteps;
             play_thing_walking(thing);
         }

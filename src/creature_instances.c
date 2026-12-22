@@ -20,6 +20,8 @@
 #include "creature_instances.h"
 
 #include "globals.h"
+#include "creature_shadow.h"
+#include "net_state.h"
 #include "bflib_basics.h"
 #include "bflib_sound.h"
 #include "config_sounds.h"
@@ -86,6 +88,18 @@ extern "C" {
 /******************************************************************************/
 long instf_attack_room_slab(struct Thing *creatng, int32_t *param);
 long instf_creature_cast_spell(struct Thing *creatng, int32_t *param);
+static long cast_death_aura(struct Thing *caster, int32_t *param)
+{
+    struct CreatureControl *cc = creature_control_get_from_thing(caster);
+    if (!world_mode_active() || netstate_is_client()) return 0; /* mp: server */
+    cc->death_aura_cast = get_gameturn();
+    cc->false_life = 100;
+    cc->death_aura_until = get_gameturn() + (24 + 3 * (cc->exp_level + 1)) * 20;
+    cc->instance_use_turn[cc->instance_id] = get_gameturn();
+    world_keepsake_instance_used(caster,cc->instance_id);
+    return 0;
+}
+
 long instf_creature_fire_shot(struct Thing *creatng, int32_t *param);
 long instf_damage_wall(struct Thing *creatng, int32_t *param);
 long instf_destroy(struct Thing *creatng, int32_t *param);
@@ -114,6 +128,9 @@ const struct NamedCommand creature_instances_func_type[] = {
   {"creature_tunnel",          13},
   {"none",                     14},
   {"creature_shatter",         15},
+  {"draining_swipe",           16},
+  {"shadow_vanish",            17},
+  {"death_aura",               18},
   {NULL,                       0},
 };
 
@@ -134,6 +151,9 @@ Creature_Instf_Func creature_instances_func_list[] = {
   instf_tunnel,
   NULL,
   earth_shatter,
+  draining_swipe,
+  shadow_vanish,
+  cast_death_aura,
   NULL,
 };
 
@@ -218,6 +238,7 @@ TbBool creature_instance_is_available(const struct Thing *thing, CrInstance inst
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     if (creature_control_invalid(cctrl))
         return false;
+    if (cctrl->vanish_target) return false;
     if (inst_id == CrInst_FLY && bloody_pool_blocks_flight(thing))
         return false;
     if (cctrl->instance_available[inst_id] && world_consecrate_blocks_instance(thing, inst_id))
@@ -311,7 +332,8 @@ TbBool instance_action_starts_cooldown(CrInstance inum)
 {
     struct InstanceInfo* inst_inf = creature_instance_info_get(inum);
     const Creature_Instf_Func func = creature_instances_func_list[inst_inf->func_idx];
-    return (func == instf_creature_fire_shot) || (func == instf_creature_cast_spell) || (func == earth_shatter);
+    return (func == instf_creature_fire_shot) || (func == instf_creature_cast_spell) || (func == earth_shatter)
+        || (func == draining_swipe) || (func == shadow_vanish) || (func == cast_death_aura);
 }
 
 ThingModel get_instance_shot_model(CrInstance inum)
@@ -366,7 +388,7 @@ TbBool creature_has_ranged_weapon(const struct Thing *creatng)
     {
         if (cctrl->instance_available[inum] > 0)
         {
-            if (instance_is_ranged_weapon(inum))
+            if (instance_is_ranged_weapon(inum) && creature_instance_is_available(creatng, inum))
                 return true;
         }
     }
@@ -408,7 +430,7 @@ TbBool creature_has_ranged_object_weapon(const struct Thing *creatng)
     {
         if (cctrl->instance_available[inum])
         {
-            if (instance_is_ranged_weapon_vs_objects(inum))
+            if (instance_is_ranged_weapon_vs_objects(inum) && creature_instance_is_available(creatng, inum))
                 return true;
         }
     }

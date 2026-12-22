@@ -82,7 +82,7 @@ void fake_button_click(int gmbtn_idx)
         gbtn = &active_buttons[i];
         struct GuiMenu *gmnu;
         gmnu = &active_menus[(unsigned)gbtn->gmenu_idx];
-        if (((gbtn->flags & LbBtnF_Active) != 0) && (gmnu->is_turned_on != 0) && (gbtn->id_num == gmbtn_idx))
+        if (((gbtn->flags & LbBtnF_Active) != 0) && (menu_is_shown(gmnu) != 0) && (gbtn->id_num == gmbtn_idx))
         {
             if (button_accepts_left_click(gbtn)) {
                 do_button_press_actions(gbtn, &gbtn->button_state_left_pressed, gbtn->click_event);

@@ -210,6 +210,8 @@ static const struct NamedCommand shotupdatelogic_commands[] = {
     {"6",            ShUL_GodLightBall},
     {"TRAPTNT",      ShUL_TrapTNT},
     {"7",            ShUL_TrapTNT},
+    {"WISP_SHOCK",   ShUL_WispShock},
+    {"WISP_BOLT",    ShUL_WispBolt},
     {"THROWNROCK",   ShUL_ThrownRock},
     {"TRAPLIGHTNING",ShUL_TrapLightning},
     {"8",            ShUL_TrapLightning},

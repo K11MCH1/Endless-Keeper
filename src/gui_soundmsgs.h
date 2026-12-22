@@ -210,6 +210,7 @@ TbBool output_message_far_from_place(const struct Coord3d *pos, SoundSmplTblID, 
 TbBool output_player_message_far_from_thing(PlayerNumber plyr_idx, const struct Thing *thing, SoundSmplTblID msg_idx,
     long duration);
 void clear_messages(void);
+void silence_dungeon_messages(void);
 void process_messages(void);
 TbBool output_player_message(PlayerNumber plyr_idx, SoundSmplTblID msg_idx, int32_t duration);
 TbBool output_room_message(PlayerNumber, RoomKind, OutputMessageKind);

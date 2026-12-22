@@ -42,6 +42,7 @@
 #include "thing_physics.h"
 #include "config_creature.h"
 #include "creature_cube.h"
+#include "thing_creature.h"
 #include "config_terrain.h"
 #include "config_keeperfx.h"
 #include "game_legacy.h"
@@ -221,10 +222,13 @@ void play_creature_footstep(struct Thing *thing, SoundVolume loudness)
     }
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     const int smpl_variant = foot_down_sound_sample_variant[4 * cctrl->footstep_variant + cctrl->footstep_counter];
-    /* Gel makes its own sound as it folds, even over snow or water. */
+    /* Keep the distinctive stone and gel sounds on every surface. */
     const TbBool gel = is_gelatinous_cube(thing);
+    const TbBool earth = is_earth_elemental(thing);
     SoundSmplTblID smpl_idx;
-    if (gel && crsound->count == 4) {
+    if (earth) {
+        smpl_idx = creature_sound_unified_id(crsound, 0);
+    } else if (gel && crsound->count == 4) {
         smpl_idx = creature_sound_unified_id(crsound, gel_stride_variant(smpl_variant));
     } else if (!gel && flag_is_set(thing->movement_flags, TMvF_IsOnSnow)) {
         smpl_idx = snd_foot_snow + smpl_variant;
@@ -246,9 +250,11 @@ void play_creature_footstep(struct Thing *thing, SoundVolume loudness)
         cctrl->footstep_counter = 0;
     }
     const struct CreatureModelConfig* crconf = creature_stats_get(thing->model);
-    /* Keep a fold audible during combat at the usual footstep volume. */
+    /* The stone thump is mixed below the other Elemental sounds. Keep it
+     * above routine movement and below the priority 4 Shatter impact. */
+    const int priority = earth ? 3 : (gel ? 2 : 1);
     thing_play_sample(thing, smpl_idx, crconf->footstep_pitch, 0, 3, 3,
-        gel ? 2 : 1, loudness);
+        priority, earth ? FULL_LOUDNESS : loudness);
     if (!gel && flag_is_set(thing->movement_flags, TMvF_IsOnWater)) {
         thing_play_sample(thing, snd_foot_wet + SOUND_RANDOM(snd_foot_wet_count), 90 + SOUND_RANDOM(20), 0, 3, 3, 1, FULL_LOUDNESS);
     }
@@ -262,8 +268,8 @@ void play_thing_walking(struct Thing *thing)
         MapSubtlDelta dist_y = coord_subtile(abs(cam->mappos.y.val - (MapCoordDelta)thing->mappos.y.val));
         if (dist_x <= dist_y)
           dist_x = dist_y;
-        /* The fold carries to the normal 3D sound limit. */
-        if (dist_x >= 10 && !is_gelatinous_cube(thing)) {
+        /* Stone and gel carry to the normal 3D sound limit. */
+        if (dist_x >= 10 && !is_gelatinous_cube(thing) && !is_earth_elemental(thing)) {
             return;
         }
     }

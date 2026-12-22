@@ -21,6 +21,7 @@
 #include "creature_graphics.h"
 
 #include "globals.h"
+#include "creature_shadow.h"
 #include "bflib_basics.h"
 
 #include "player_data.h"
@@ -457,6 +458,11 @@ void update_creature_rendering_flags(struct Thing *thing)
             set_flag(thing->rendering_flags, crconf->transparency_flags);
         }
     }
+    if (shadow_hidden(thing))
+    {
+        thing->rendering_flags |= TRF_Invisible;
+        return;
+    }
     /* Under water: hidden; deep in the water (going under, dragging or dragged): see-through (creature_submerge.c). */
     switch (creature_submerge_look(thing))
     {
@@ -524,7 +530,7 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
     {
       thing->rendering_flags |= TRF_Invisible;
     } else
-    if (world_boss_cast_animation(thing) || (cctrl->instance_id && earth_shatter_animation(thing)))
+    if (shadow_animation(thing,cctrl) || world_boss_cast_animation(thing) || (cctrl->instance_id && earth_shatter_animation(thing)))
         return;
     else if (cube_struggle(thing))
         return;
@@ -617,7 +623,8 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
         if (!thing_touching_floor(thing))
         {
             i = (((long)cctrl->distance_to_destination) << 8) / (crconf->walking_anim_speed + 1);
-            update_creature_anim(thing, i, (weapon == WpnPh_Out) ? CGI_StandArmed : CGI_Stand);
+            if (is_shadow(thing)) update_creature_anim(thing,160,CGI_Ambulate);
+            else update_creature_anim(thing, i, (weapon == WpnPh_Out) ? CGI_StandArmed : CGI_Stand);
         } else
         if ((weapon == WpnPh_None) && (cctrl->dragtng_idx != 0) && (thing_get(cctrl->dragtng_idx)->state_flags & TF1_IsDragged1))
         {
@@ -676,7 +683,7 @@ void update_creature_graphic_tint(struct Thing *thing)
     {
         untint_thing(thing);
     } else
-    if (((get_gameturn() % 3) == 0) || is_hero_thing(thing) || is_earth_elemental(thing) ||
+    if (((get_gameturn() % 3) == 0) || is_hero_thing(thing) || is_earth_elemental(thing) || is_shadow(thing) ||
         (world_boss_is_active(thing) && thing->model==get_id(creature_desc,"VAMPIRE_LORD")))
     {
         untint_thing(thing);

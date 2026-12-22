@@ -122,9 +122,9 @@ static void wb_portal_heroes(TbBool dismiss)
                 struct Thing *pick;
                 if (!wb_pick_alive(p,j,&pick) || creature_is_being_unconscious(pick))
                     continue;
-                /* Support and healer Monks often have no combat target.
+                /* Support and healer Monks and Ghosts often have no combat target.
                  * Let nearby reinforcements trigger their circle. */
-                if (world_consecrate_kind(pick) && !thing_is_picked_up(pick))
+                if (!thing_is_picked_up(pick))
                     world_consecrate_combat_turn(pick, t);
                 if (ctrl->combat_flags || ctrl->instance_id)
                     continue;
@@ -152,7 +152,7 @@ static struct Coord3d wb_radial(const struct Coord3d *from, int angle, int radiu
 static TbBool wb_floor(const struct Coord3d *at)
 {
     const struct SlabMap *slb = get_slabmap_block(subtile_slab(at->x.stl.num), subtile_slab(at->y.stl.num));
-    return !slabmap_block_invalid(slb) && (slb->kind == SlbT_PATH || slb->kind == SlbT_CLAIMED);
+    return !world_boss_throne_at(at->x.stl.num,at->y.stl.num) && !slabmap_block_invalid(slb) && (slb->kind == SlbT_PATH || slb->kind == SlbT_CLAIMED);
 }
 
 /* A puff expands for seven poses. Chips arc higher and land under
@@ -263,6 +263,11 @@ void world_boss_stone_turn(struct Thing *e)
 
 TbBool world_boss_cast_animation(struct Thing *t)
 {
+    if (WB_BLACKGLASS && wb.abyss.defeated && world_boss_is_active(t))
+    {
+        t->rendering_flags |= TRF_Invisible;
+        return true;
+    }
     if (!wb.cast || !world_mode_active() || game.world_boss_phase != WBP_Fight ||
         t->index != game.world_boss_thing || t->health < 0 || creature_is_dying(t))
         return false;

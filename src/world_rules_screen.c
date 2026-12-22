@@ -164,7 +164,7 @@ static TbBool item_on(int k)
 
 static void item_set_on(int k, TbBool on)
 {
-    const struct WgrItemInfo *it = world_game_rules_item_info(k);
+    const struct WgrItemInfo *it = world_game_rules_item_for(dr(), k);
     if (it == NULL)
         return;
     const TbBool endless_on = !it->banned;
@@ -183,7 +183,7 @@ static void item_set_how(int k, int how)
     if ((k < 0) || (k >= world_game_rules_item_count()) || (how < 0) || (how >= wrs_how_count()))
         return;
     dr()->item[k] = (uint8_t)((dr()->item[k] & 3u) | ((unsigned)how << 2));
-    SYNCLOG("Game Rules: %s: %s", world_game_rules_item_info(k)->label, wrs_how_label(how));
+    SYNCLOG("Game Rules: %s: %s", world_game_rules_item_for(dr(), k)->label, wrs_how_label(how));
 }
 
 static TbBool risen_limited(int kind)
@@ -229,7 +229,7 @@ static void wrs_reset_tab(void)
     } else
     {
         for (int k = 0; k < world_game_rules_item_count(); k++)
-            if (world_game_rules_item_info(k)->kind == ws.tab[1])
+            if (world_game_rules_item_for(dr(), k) && world_game_rules_item_for(dr(), k)->kind == ws.tab[1])
                 r->item[k] = 0;
         SYNCLOG("Game Rules: the %s tab reset", wrs_item_tabs[ws.tab[1]]);
     }
@@ -299,7 +299,7 @@ static void wrs_rows_build(void)
     } else
     {
         for (int k = 0; k < world_game_rules_item_count(); k++)
-            if (world_game_rules_item_info(k)->kind == ws.tab[1])
+            if (world_game_rules_item_for(dr(), k) && world_game_rules_item_for(dr(), k)->kind == ws.tab[1])
                 WRS_ROW(WR_Item, k, 50.0f);
     }
 #undef WRS_ROW
@@ -709,7 +709,7 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
     }
     case WR_Item:
     {
-        const struct WgrItemInfo *it = world_game_rules_item_info(row->id);
+        const struct WgrItemInfo *it = world_game_rules_item_for(dr(), row->id);
         const TbBool on = item_on(row->id);
         const float lx1 = k.sw.x0 - 20.0f * u;
         wrs_label(c, st, R, it->banned ? lx1 - 120.0f * u : lx1, it->label, on ? UM_BRIGHT : UM_DIM);
@@ -861,7 +861,7 @@ static void wrs_classic_row(int r, int mx, int my)
     }
     case WR_Item:
     {
-        const struct WgrItemInfo *it = world_game_rules_item_info(id);
+        const struct WgrItemInfo *it = world_game_rules_item_for(dr(), id);
         const TbBool on = item_on(id);
         label.x1 = k.sw.x0 - (it->banned ? 150.0f : 12.0f) * u;
         wrs_classic_text(label, on ? font : 3, 0, it->label);
@@ -919,7 +919,7 @@ static void wrs_classic(int mx, int my)
     wrs_classic_button(ws.reset, wrs_state(WH_Reset, -1, 0, mx, my), "Reset");
     wrs_classic_button(ws.done, wrs_state(WH_Done, -1, 0, mx, my), items ? "Back" : "Done");
     wrs_classic_text(wrs_rect(ws.reset.x1, ws.reset.y0, ws.done.x0, ws.reset.y1), 1, 1,
-        world_game_rules_is_default(dr()) ? "Endless Keeper's own rules." : "This world has its own rules.");
+        world_game_rules_default_options(dr()) ? (dr()->faction == WgrF_Undead ? "Undead defaults." : "Endless Keeper's own rules.") : "This world has its own rules.");
     if (ws.drop_row >= 0)
     {
         cgf_well(ws.drop_r.x0, ws.drop_r.y0, ws.drop_r.x1, ws.drop_r.y1, true, u);
@@ -1004,11 +1004,11 @@ static void wrs_paint(int mx, int my)
             wrs_state(WH_Reset, -1, 0, mx, my), 18.0f * u, "Reset");
         um_button(c, &st, ws.done.x0 - ox, ws.done.y0 - oy, ws.done.x1 - ox, ws.done.y1 - oy, UmB_Primary,
             wrs_state(WH_Done, -1, 0, mx, my), 18.0f * u, (ws.page == WrsP_Rules) ? "Done" : "Back");
-        const char *note = world_game_rules_is_default(dr()) ? "Endless Keeper's own rules." : "This world has its own rules.";
+        const char *note = world_game_rules_default_options(dr()) ? (dr()->faction == WgrF_Undead ? "Undead defaults." : "Endless Keeper's own rules.") : "This world has its own rules.";
         const float nx0 = ws.reset.x1 + 16.0f * u, nw = ws.done.x0 - 16.0f * u - nx0;
         if (nw > 60.0f * u)
             ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 15.0f * u, 0.0f, nw, note), nx0 - ox, ws.reset.y0 - oy, nw,
-                ws.reset.y1 - ws.reset.y0, 1, world_game_rules_is_default(dr()) ? UM_DIM : UM_GOLD, 0.0f, !st.flat, note);
+                ws.reset.y1 - ws.reset.y0, 1, world_game_rules_default_options(dr()) ? UM_DIM : UM_GOLD, 0.0f, !st.flat, note);
         wrs_paint_drop(c, &st, ox, oy, mx, my);
         um_host_painted(&wrs_host, now);
     }
@@ -1088,7 +1088,9 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
             snprintf(head, hn, "%s", wrs_panel_title(row->id));
             if (row->id == WgrI_Creature)
             {
-                snprintf(body, bn, "Choose which creatures can enter through your portals and whether they need a "
+                if (dr()->faction == WgrF_Undead)
+                    snprintf(body, bn, "Choose which creatures can rise in your Graveyard. Only Will-O-Wisps and Shadows can rise without an enemy corpse.");
+                else snprintf(body, bn, "Choose which creatures can enter through your portals and whether they need a "
                     "particular Circle. You still need to build the rooms that attract them.");
                 return true;
             }
@@ -1108,10 +1110,21 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
             return true;
         case WR_Item:
         {
-            const struct WgrItemInfo *it = world_game_rules_item_info(row->id);
+            const struct WgrItemInfo *it = world_game_rules_item_for(dr(), row->id);
             if (it->kind == WgrI_Creature)
             {
                 snprintf(head, hn, "%s", it->label);
+                if (dr()->faction == WgrF_Undead)
+                {
+                    static const char *const needs[Ur_Count] = {
+                        "No corpse or additional room.", "One Treasury slab. No corpse.",
+                        "One Treasury and one Training Room slab.", "Nine Library slabs.",
+                        "One Workshop slab.", "Circle 3.", "Circle 1.", "Circle 4 and one Temple slab."
+                    };
+                    snprintf(body, bn, "Requires a Graveyard. %s %sUnlocked skips only Circle requirements.",
+                        needs[row->id - world_undead_rule(0)], row->id >= world_undead_rule(Ur_Zombie) ? "Consumes an enemy corpse. " : "");
+                    return true;
+                }
                 snprintf(body, bn, "Switch off to prevent portal arrivals. Endless Default requires Circle 2 for "
                     "Bile Demons and Circle 3 for Dragons. Unlocked skips those limits. Build the usual rooms either way.");
                 return true;
@@ -1669,7 +1682,7 @@ void world_rules_screen_test_tick(void)
     const char op = *steps;
     if ((op == 'f') && (frontend_menu_state != FeSt_MAIN_MENU))
         return;
-    if ((op != 'f') && (op != 'w') && (op != 'q') && (op != 'k') && (op != 'v') && !ws.open && (op != 'o'))
+    if ((op != 'f') && (op != 'w') && (op != 'q') && (op != 'k') && (op != 'v') && (op != 'p') && !ws.open && (op != 'o'))
         return;
     if ((op == 'o') && (frontend_menu_state != FeSt_SP_CREATE))
         return;

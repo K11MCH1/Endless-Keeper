@@ -43,6 +43,13 @@
 #include "world_torture.h"
 #include "world_pentagram_hooks.h"
 #include "world_undead.h"
+#include "world_game_rules.h"
+#include "world_progress.h"
+#include "creature_control.h"
+#include "thing_creature.h"
+#include "power_hand.h"
+#include "world_risen.h"
+#include "net_state.h"
 #include "post_inc.h"
 #include <stdint.h>
 
@@ -102,6 +109,142 @@ struct Thing *create_creature_at_entrance(struct Room * room, ThingModel crkind)
     return creatng;
 }
 
+/* Endless world: Undead recruitment shares the Portal clock and population
+ * limit, but does not draw from the script's living creature pool. */
+static int grave_recruit(ThingModel model)
+{
+    const char *name = creature_code_name(model);
+    for (int i = 0; i < Ur_Count; ++i)
+    {
+        const struct WgrItemInfo *it = world_game_rules_item_for(&game.world_game_rules, world_undead_rule(i));
+        if (it && !strcmp(name, it->name)) return i;
+    }
+    return -1;
+}
+
+/* Energy from a level 1 corpse is 10, +2 per level up to level 11.
+ * One affinity doubles that share. Each arrival adds 25% of its base
+ * price, up to four times base. Keep overflow, even while queued. */
+static int grave_cost(int i, int raised)
+{
+    static const int base[Ur_Count] = {
+        [Ur_Zombie] = 20, [Ur_Lich] = 80, [Ur_Wight] = 40,
+        [Ur_Vampire] = 100, [Ur_Skeleton] = 20, [Ur_Lord] = 200
+    };
+    return base[i] * (4 + min(raised, 12)) / 4;
+}
+
+static int grave_affinity(ThingModel model)
+{
+    static const struct { const char *name; int recruit; } kinds[] = {
+        {"ORC",Ur_Zombie}, {"BILE_DEMON",Ur_Zombie}, {"GIANT",Ur_Zombie}, {"BARBARIAN",Ur_Zombie},
+        {"ARCHER",Ur_Skeleton}, {"THIEF",Ur_Skeleton}, {"TUNNELLER",Ur_Skeleton}, {"DWARFA",Ur_Skeleton},
+        {"KNIGHT",Ur_Wight}, {"SAMURAI",Ur_Wight}, {"TROLL",Ur_Wight},
+        {"WIZARD",Ur_Lich}, {"WITCH",Ur_Lich}, {"SORCEROR",Ur_Lich}, {"TIME_MAGE",Ur_Lich}, {"DRUID",Ur_Lich},
+        {"MONK",Ur_Vampire}, {"FAIRY",Ur_Vampire}, {"DARK_MISTRESS",Ur_Vampire},
+        {"AVATAR",Ur_Lord}, {"HORNY",Ur_Lord}, {"DRAGON",Ur_Lord}
+    };
+    const char *name = creature_code_name(model);
+    for (size_t k = 0; k < sizeof(kinds)/sizeof(kinds[0]); ++k)
+        if (!strcmp(name, kinds[k].name)) return kinds[k].recruit;
+    return -1;
+}
+
+static enum GraveGate grave_gate(const struct Dungeon *d, int i, ThingModel model)
+{
+    const PlayerNumber p = d->owner;
+    if (!model || !world_rules_item_on(world_undead_rule(i))) return Gr_Disabled;
+    if (!d->creature_allowed[model]) return Gr_Circle;
+    if (!get_room_slabs_count(p, RoK_GRAVEYARD)) return Gr_Graveyard;
+    if ((i == Ur_Shadow || i == Ur_Zombie) && !get_room_slabs_count(p, RoK_TREASURE)) return Gr_Treasury;
+    if (i == Ur_Zombie && !get_room_slabs_count(p, RoK_TRAINING)) return Gr_Training;
+    if (i == Ur_Lich && get_room_slabs_count(p, RoK_LIBRARY) < 9) return Gr_Library;
+    if (i == Ur_Wight && !get_room_slabs_count(p, RoK_WORKSHOP)) return Gr_Workshop;
+    if (i == Ur_Lord && !get_room_slabs_count(p, RoK_TEMPLE)) return Gr_Temple;
+    if (i == Ur_Vampire || i == Ur_Skeleton)
+    {
+        const int limit = world_rules_risen_cap(i == Ur_Vampire ? WRis_Vampire : WRis_Skeleton);
+        if (limit >= 0 && d->owned_creatures_of_model[model] >= limit) return Gr_Limit;
+    }
+    return Gr_Open;
+}
+
+struct GraveStatus grave_status(const struct Dungeon *d, int i)
+{
+    struct GraveStatus s = { .gate = Gr_Disabled };
+    if (dungeon_invalid(d) || !world_undead_player(d->owner) || i < 0 || i >= Ur_Count) return s;
+    const struct WgrItemInfo *it = world_game_rules_item_for(&game.world_game_rules, world_undead_rule(i));
+    const long model = get_id(creature_desc, it->name);
+    if (model <= 0 || model >= game.conf.crtr_conf.model_count) return s;
+    const struct GraveAttraction *bar = &game.grave_attraction[d->owner][i];
+    s.model = model;
+    s.gate = grave_gate(d,i,model);
+    s.energy = bar->energy;
+    s.cost = grave_cost(i,bar->raised);
+    s.order = bar->order;
+    s.wage = 2 * creature_stats_get(model)->pay;
+    return s;
+}
+
+/* Queue each kind once. Blocked entries keep their place without holding
+ * up others. A second fully charged copy goes to the back. */
+static void grave_enqueue(struct GraveAttraction *bars, int i)
+{
+    if (bars[i].order || bars[i].energy < grave_cost(i,bars[i].raised)) return;
+    int tail = 0;
+    for (int k = Ur_Zombie; k < Ur_Count; ++k)
+        tail = max(tail, bars[k].order);
+    bars[i].order = tail + 1;
+}
+
+static int grave_share(PlayerNumber p,const struct Thing *corpse,int i,int affinity)
+{
+    const int value=10+2*min(10,(int)corpse->corpse.exp_level);
+    return value*(1+(i==affinity))+(i==Ur_Vampire ? world_room_bonus(p,WRB_GraveyardCorpses) : 0);
+}
+
+void grave_harvest(PlayerNumber owner, const struct Thing *corpse)
+{
+    if (!world_undead_player(owner) || netstate_is_client() || !players_are_enemies(owner, corpse->owner)) return; /* mp: server */
+    const struct Dungeon *d = get_dungeon(owner);
+    if (dungeon_invalid(d)) return;
+    const int affinity = grave_affinity(corpse->model);
+    struct GraveAttraction *bars = game.grave_attraction[owner];
+    for (int i = Ur_Zombie; i < Ur_Count; ++i)
+    {
+        if (grave_status(d,i).gate != Gr_Open) continue;
+        bars[i].energy = min(65535, bars[i].energy + grave_share(owner,corpse,i,affinity));
+        grave_enqueue(bars,i);
+    }
+}
+
+static void grave_arrived(PlayerNumber p, int i)
+{
+    if (i < Ur_Zombie || netstate_is_client()) return; /* mp: server */
+    struct GraveAttraction *bars = game.grave_attraction[p];
+    struct GraveAttraction *b = &bars[i];
+    b->energy -= grave_cost(i,b->raised);
+    if (b->raised < 12) ++b->raised;
+    for (int k = Ur_Zombie; k < Ur_Count; ++k)
+        if (bars[k].order > b->order) --bars[k].order;
+    b->order = 0;
+    grave_enqueue(bars,i);
+}
+
+static TbBool grave_eligible(const struct Dungeon *d, int i, ThingModel model)
+{
+    if (i < 0 || grave_gate(d,i,model) != Gr_Open) return false;
+    const struct GraveAttraction *b = &game.grave_attraction[d->owner][i];
+    return b->energy >= grave_cost(i,b->raised);
+}
+
+static TbBool first_wisp(const struct Dungeon *d)
+{
+    if (d->lvstats.creatures_attracted != 0 || !world_undead_player(d->owner)) return false;
+    const long model = get_id(creature_desc, "WILL_O_WISP");
+    return model > 0 && grave_eligible(d, Ur_Wisp, model);
+}
+
 TbBool generation_due_for_dungeon(struct Dungeon * dungeon)
 {
     if (!creature_count_below_map_limit(0))
@@ -112,6 +255,8 @@ TbBool generation_due_for_dungeon(struct Dungeon * dungeon)
 
     if ( (game.armageddon_cast_turn == 0) || (game.conf.rules[game.armageddon_caster_idx].magic.armageddon_count_down + game.armageddon_cast_turn > get_gameturn()) )
     {
+        if (dungeon->turns_between_entrance_generation != -1 && first_wisp(dungeon))
+            return true;
         if ( (dungeon->turns_between_entrance_generation != -1) &&
              (get_gameturn() - dungeon->last_entrance_generation_gameturn >=
               world_pentagram_portal_wait(dungeon->owner, world_misdeeds_entrance_wait(dungeon->owner, dungeon->turns_between_entrance_generation
@@ -127,7 +272,8 @@ TbBool generation_due_for_dungeon(struct Dungeon * dungeon)
 TbBool generation_available_to_dungeon(const struct Dungeon * dungeon)
 {
     SYNCDBG(9,"Starting");
-    if (!dungeon_has_room_of_role(dungeon, RoRoF_CrPoolSpawn))
+    if (world_undead_player(dungeon->owner) ? !get_room_slabs_count(dungeon->owner, RoK_GRAVEYARD) :
+        !dungeon_has_room_of_role(dungeon, RoRoF_CrPoolSpawn))
         return false;
     if (((game.conf.rules[game.armageddon_caster_idx].magic.armageddon_count_down + game.armageddon_cast_turn) > get_gameturn()) && (game.armageddon_cast_turn > 0)) //No new creatures during armageddon
         return false;
@@ -215,6 +361,8 @@ TbBool creature_will_generate_for_dungeon(const struct Dungeon * dungeon, ThingM
 {
     SYNCDBG(11, "Starting for creature model %s", creature_code_name(crmodel));
 
+    if (world_undead_player(dungeon->owner))
+        return grave_eligible(dungeon, grave_recruit(crmodel), crmodel);
     if (creature_pool_count(dungeon->owner, crmodel) <= 0) {
         SYNCDBG(11, "The %s is not in pool", creature_code_name(crmodel));
         return false;
@@ -292,18 +440,36 @@ static int calculate_creature_to_generate_for_dungeon(const struct Dungeon * dun
 
     long cum_freq = 0;
     long gen_count = 0;
+    const TbBool grave = world_undead_player(dungeon->owner);
+    if (grave && first_wisp(dungeon)) return get_id(creature_desc, "WILL_O_WISP");
+    if (grave)
+    {
+        int first = 256;
+        ThingModel next = 0;
+        for (int i = Ur_Zombie; i < Ur_Count; ++i)
+        {
+            const struct GraveStatus s = grave_status(dungeon,i);
+            if (s.gate == Gr_Open && s.order && s.order < first && s.energy >= s.cost && s.wage <= dungeon->total_money_owned)
+            {
+                first = s.order;
+                next = s.model;
+            }
+        }
+        if (next) return next;
+    }
     long crtr_freq[CREATURE_TYPES_MAX];
     crtr_freq[0] = 0;
     for (crmodel = 1; crmodel < game.conf.crtr_conf.model_count; crmodel++)
     {
-        if (creature_will_generate_for_dungeon(dungeon, crmodel))
+        if (creature_will_generate_for_dungeon(dungeon, crmodel) && (!grave ||
+            (grave_recruit(crmodel) < Ur_Zombie && 2 * creature_stats_get(crmodel)->pay <= dungeon->total_money_owned)))
         {
             struct CreatureModelConfig* crconf = creature_stats_get(crmodel);
 
             gen_count += 1;
 
             RoomKind room = undead_keeper(dungeon->owner) ? undead_room(crmodel) : RoK_NONE;
-            long score = room != RoK_NONE ? 10 + calculate_attractive_room_quantity(room, dungeon->owner, crmodel) :
+            long score = grave ? 10 : room != RoK_NONE ? 10 + calculate_attractive_room_quantity(room, dungeon->owner, crmodel) :
                 (long)crconf->entrance_score + calculate_excess_attraction_for_creature(crmodel, dungeon->owner);
             if (score < 1) {
                 score = 1;
@@ -349,8 +515,10 @@ TbBool generate_creature_at_random_entrance(struct Dungeon * dungeon, ThingModel
 {
     SYNCDBG(9,"Starting");
 
-    struct Room* room = world_spawn_portal(dungeon->owner); /* endless worlds: the keeper's first portal (world_stream.c) */
-    if (room_is_invalid(room))
+    const TbBool grave = world_undead_player(dungeon->owner);
+    if (grave && !creature_will_generate_for_dungeon(dungeon, crmodel)) return false;
+    struct Room* room = grave ? pick_random_room_of_role(dungeon->owner, RoRoF_DeadStorage) : world_spawn_portal(dungeon->owner); /* endless worlds: the keeper's first portal (world_stream.c) */
+    if (!grave && room_is_invalid(room))
         room = pick_random_room_of_role(dungeon->owner, RoRoF_CrPoolSpawn);
     if (room_is_invalid(room))
     {
@@ -361,22 +529,69 @@ TbBool generate_creature_at_random_entrance(struct Dungeon * dungeon, ThingModel
     if (thing_is_invalid(creatng)) {
         return false;
     }
-    remove_creature_from_generate_pool(crmodel, dungeon->owner);
+    if (grave)
+    {
+        grave_arrived(dungeon->owner, grave_recruit(crmodel));
+    }
+    else
+        remove_creature_from_generate_pool(crmodel, dungeon->owner);
     return true;
+}
+
+/* The final vacancy can wait for one ordinary draw. Never reserve two
+ * slots or hold back an affordable raised creature. A missing or stuck
+ * carrier cannot renew the wait on the following draw. */
+static TbBool grave_in_transit(const struct Dungeon *d)
+{
+    if (d->num_active_creatrs+1!=min(d->max_creatures_attracted,world_rules_creature_cap())) return false;
+    int guard=0;
+    for (ThingIndex n=d->digger_list_start;n && guard++<CREATURES_COUNT;)
+    {
+        const struct Thing *hand=thing_get(n);
+        const struct CreatureControl *cc=creature_control_get_from_thing(hand);
+        if (creature_control_invalid(cc)) break;
+        n=cc->players_next_creature_idx;
+        if (!cc->dragtng_idx || thing_is_picked_up(hand) || hand->health<=0) continue;
+        const struct Thing *body=thing_get(cc->dragtng_idx);
+        if (!thing_exists(body) || !thing_is_dead_creature(body) || body->corpse.laid_to_rest ||
+            !players_are_enemies(d->owner,body->owner)) continue;
+        const int affinity=grave_affinity(body->model);
+        for (int i=Ur_Zombie;i<Ur_Count;++i)
+        {
+            const struct GraveStatus s=grave_status(d,i);
+            if (s.gate==Gr_Open && !s.order && s.wage<=d->total_money_owned &&
+                s.energy+grave_share(d->owner,body,i,affinity)>=s.cost) return true;
+        }
+    }
+    return false;
 }
 
 void generate_creature_for_dungeon(struct Dungeon * dungeon)
 {
     SYNCDBG(9,"Starting");
     ThingModel crmodel = calculate_creature_to_generate_for_dungeon(dungeon);
+    if (world_undead_player(dungeon->owner))
+    {
+        const PlayerNumber p=dungeon->owner;
+        const TbBool waited=game.grave_deferred[p];
+        game.grave_deferred[p]=0;
+        if (!waited && crmodel>0 && grave_recruit(crmodel)<Ur_Zombie && !first_wisp(dungeon) &&
+            grave_in_transit(dungeon))
+        {
+            game.grave_deferred[p]=1;
+            SYNCLOG("Graveyard player %d holds the last vacancy for one delivery cycle",(int)p);
+            return;
+        }
+    }
 
     if (crmodel > 0)
     {
         struct CreatureModelConfig* crconf = creature_stats_get(crmodel);
-        long lair_space = calculate_free_lair_space(dungeon);
+        const TbBool grave = world_undead_player(dungeon->owner);
+        long lair_space = grave ? 1 : calculate_free_lair_space(dungeon);
 
         // Creature cannot enter dungeon unless player has enough gold
-        if ((long)crconf->pay > dungeon->total_money_owned)
+        if ((long)crconf->pay * (grave ? 2 : 1) > dungeon->total_money_owned && !first_wisp(dungeon))
         {
             SYNCDBG(8,"The %s will not come as player %d has less than %d gold",creature_code_name(crmodel),(int)dungeon->owner,(int)crconf->pay);
             output_player_message(dungeon->owner, SMsg_GoldLow, MESSAGE_DURATION_TREASURY);
@@ -437,7 +652,7 @@ void process_entrance_generation(void)
                 {
                     if (generation_available_to_dungeon(dungeon)) {
                         generate_creature_for_dungeon(dungeon);
-                    }
+                    } else if (world_undead_player(i)) game.grave_deferred[i]=0;
                     dungeon->last_entrance_generation_gameturn = get_gameturn();
                     dungeon->portal_scavenge_boost = 0;
                 }

@@ -41,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "world_boss.h"
+#include "world_consecrate.h"
 #include "world_misdeeds.h"
 #include "config_creature.h"
 #include "config_crtrstates.h"
@@ -130,7 +131,7 @@ static TbBool wbr_has_far_attack(const struct Thing *thing, long *reach)
     long best = 0;
     for (CrInstance i = 1; i < game.conf.crtr_conf.instances_count; i++)
     {
-        if ((cctrl->instance_available[i] <= 0) || !wbr_far_attack(i))
+        if (!wbr_far_attack(i) || !creature_instance_is_available(thing,i))
             continue;
         any = true;
         best = max(best, (long)world_misdeeds_inst_range(thing, i, creature_instance_info_get(i)->range_max));
@@ -197,7 +198,7 @@ int world_boss_role_default(const struct Thing *thing, int k)
 static TbBool wbr_stands_back(const struct Thing *fighter)
 {
     const int role = world_boss_role_of(fighter);
-    return ((role == WBR_Support) || (role == WBR_Healer)) && world_boss_fighters_left();
+    return ((role == WBR_Support) || (role == WBR_Healer)) && !world_consecrate_silenced(fighter) && world_boss_fighters_left();
 }
 
 /** The role the fighter acts on against this enemy: none unless it is on a team at the fight and the enemy is the
@@ -207,7 +208,10 @@ static int wbr_acting(const struct Thing *fighter, const struct Thing *enemy)
 {
     if ((enemy == NULL) || !world_boss_takes_all(enemy))
         return WBR_None;
-    switch (world_boss_role_of(fighter))
+    const int role=world_boss_role_of(fighter);
+    if ((role==WBR_Support || role==WBR_Healer || role==WBR_Ranged) && world_consecrate_silenced(fighter))
+        return wbr_has_far_attack(fighter,NULL) ? WBR_Ranged : WBR_Close;
+    switch (role)
     {
     case WBR_Close: case WBR_Tank: return WBR_Close;
     case WBR_Ranged: return WBR_Ranged;
@@ -447,7 +451,7 @@ void world_boss_support_turn(struct Thing *thing, const struct Thing *boss)
         (((game.play_gameturn + thing->index) % WBS_EVERY) != 0))
         return;
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
-    if (creature_control_invalid(cctrl) || (cctrl->instance_id != CrInst_NULL) || !wbs_at_fight(thing) ||
+    if (creature_control_invalid(cctrl) || (cctrl->instance_id != CrInst_NULL) || !wbs_at_fight(thing) || world_consecrate_silenced(thing) ||
         creature_under_spell_effect(thing, CSAfF_Chicken) || creature_under_spell_effect(thing, CSAfF_Freeze))
         return;
     /* (Heal first, then Armour, then Speed: the first that is ready and wanted; none, and it fights as it would) */

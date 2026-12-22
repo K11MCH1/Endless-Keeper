@@ -461,11 +461,11 @@ static struct BatSwarm *batform_swarm(const struct Thing *thing)
  * open. far 0..256: how much of its own way out each bat is (a direction and a length of BATFORM_FAR_MIN..MAX of its
  * own, for the swarm that scatters at a death and the one that gathers at a rebirth). see_through 0..2: the bats are
  * drawn solid, see-through or more so (they ease in and out of sight, never pop). */
-static void batform_place(ThingIndex *bats, const struct Coord3d *centre, long mid_z, PlayerNumber owner, ThingIndex parent,
+static void batform_place(ThingIndex *bats, int count, const struct Coord3d *centre, long mid_z, PlayerNumber owner, ThingIndex parent,
     uint32_t seed, short face, ThingModel eelmodel, int spread, int far, int see_through)
 {
     const long t = (long)game.play_gameturn;
-    for (int i = 0; i < BATFORM_BATS; i++)
+    for (int i = 0; i < count; i++)
     {
         const uint32_t h = batform_hash(seed + (uint32_t)i * 40503u);
         /* its own loop: two turnings across the floor that never line up, one up and down */
@@ -484,7 +484,7 @@ static void batform_place(ThingIndex *bats, const struct Coord3d *centre, long m
             /* its own way out: the directions are dealt round the circle, each a little off, so the swarm opens
              * to all sides; the lengths differ from bat to bat */
             const uint32_t g = batform_hash(h ^ 0x9e3779b9u);
-            const long ang = (2048L * i / BATFORM_BATS + (long)(g & 127) + (long)(seed & 2047)) & 2047;
+            const long ang = (2048L * i / count + (long)(g & 127) + (long)(seed & 2047)) & 2047;
             const long len = BATFORM_FAR_MIN + (long)((g >> 8) % (uint32_t)(BATFORM_FAR_MAX - BATFORM_FAR_MIN + 1));
             ox += ((len * (LbSinL(ang) >> 8)) >> 8) * far / 256;
             oy += ((len * (LbCosL(ang) >> 8)) >> 8) * far / 256;
@@ -538,7 +538,7 @@ static void batform_steer(struct Thing *thing, ThingModel eelmodel, int spread, 
     if (sw == NULL)
         return;
     sw->seen = game.play_gameturn;
-    batform_place(sw->bat, &thing->mappos, (long)thing->mappos.z.val + (long)thing->clipbox_size_z * 5 / 8, thing->owner,
+    batform_place(sw->bat, BATFORM_BATS, &thing->mappos, (long)thing->mappos.z.val + (long)thing->clipbox_size_z * 5 / 8, thing->owner,
         thing->index, (uint32_t)thing->index * 2654435761u + (uint32_t)sw->born, thing->move_angle_xy, eelmodel, spread, far,
         see_through);
 }
@@ -554,7 +554,8 @@ struct BatFlock {
     uint32_t start, seed;
     long mid_z;
     struct Coord3d centre;
-    ThingIndex bat[BATFORM_BATS];
+    int count;
+    ThingIndex bat[BATFORM_BOSS_BATS];
 };
 static struct BatFlock flocks[BATFORM_FLOCKS];
 
@@ -577,7 +578,7 @@ void creature_batform_turn(void)
         if ((t < 0) || (t >= BATFORM_SCATTER_TURNS))
         {
             /* over (or a game was loaded under it): the bats go at their next turn */
-            for (int i = 0; i < BATFORM_BATS; i++)
+            for (int i = 0; i < fl->count; i++)
             {
                 struct Thing *bat = thing_get(fl->bat[i]);
                 if (thing_exists(bat) && (bat->class_id == TCls_EffectElem) && (bat->model == fl->eel) && (bat->parent_idx == 0))
@@ -591,9 +592,9 @@ void creature_batform_turn(void)
         const int far = (int)(256 - left * left / 256);
         const int fade = (t >= BATFORM_SCATTER_TURNS - BATFORM_SEE_THROUGH_TURNS) ? 2
             : (t >= BATFORM_SCATTER_TURNS - 2 * BATFORM_SEE_THROUGH_TURNS) ? 1 : 0;
-        batform_place(fl->bat, &fl->centre, fl->mid_z, fl->owner, 0, fl->seed, fl->face, fl->eel,
+        batform_place(fl->bat, fl->count, &fl->centre, fl->mid_z, fl->owner, 0, fl->seed, fl->face, fl->eel,
             batform_ease(t * 256 / BATFORM_BURST_TURNS), far, fade);
-        if (t == 0)
+        if (t == 0 && fl->count == BATFORM_BATS)
         {
             /* its sound, from one of the bats (the creature itself is at its lair by now) */
             const SoundSmplTblID first = sound_manager_get_id(BATFORM_SOUND_NAME);
@@ -637,7 +638,7 @@ void creature_batform_test_spell(SpellKind spell)
     batform_test_spell = spell;
 }
 
-TbBool creature_batform_rebirth_leave(struct Thing *thing)
+static TbBool batform_scatter(struct Thing *thing, TbBool boss)
 {
     const SpellKind spell = creature_batform_own_spell(thing);
     if (spell == 0)
@@ -657,6 +658,7 @@ TbBool creature_batform_rebirth_leave(struct Thing *thing)
     creature_batform_end(thing);
     memset(fl, 0, sizeof(*fl));
     fl->active = 1;
+    fl->count = boss ? BATFORM_BOSS_BATS : BATFORM_BATS;
     fl->owner = thing->owner;
     fl->eel = (ThingModel)(-get_spell_config(spell)->aura_effect);
     fl->face = thing->move_angle_xy;
@@ -664,9 +666,23 @@ TbBool creature_batform_rebirth_leave(struct Thing *thing)
     fl->seed = batform_hash((uint32_t)thing->index * 2654435761u + (uint32_t)game.play_gameturn);
     fl->centre = thing->mappos;
     fl->mid_z = (long)thing->mappos.z.val + (long)thing->clipbox_size_z * 5 / 8;
+    /* The fight can end after this turn's flock update. Fill the space
+     * vacated by the boss immediately, even in that case. */
+    if (boss)
+        batform_place(fl->bat, fl->count, &fl->centre, fl->mid_z, fl->owner, 0, fl->seed, fl->face, fl->eel, 0, 0, 0);
     SYNCLOG("Bat form: thing %d leaves a scattering swarm at (%d,%d) for %d turns", (int)thing->index,
         (int)thing->mappos.x.stl.num, (int)thing->mappos.y.stl.num, BATFORM_SCATTER_TURNS);
     return true;
+}
+
+TbBool creature_batform_rebirth_leave(struct Thing *thing)
+{
+    return batform_scatter(thing, false);
+}
+
+TbBool creature_batform_boss_leave(struct Thing *thing)
+{
+    return batform_scatter(thing, true);
 }
 
 TbBool creature_batform_rebirth_arrive(struct Thing *thing)

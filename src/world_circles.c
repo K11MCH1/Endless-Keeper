@@ -1118,7 +1118,8 @@ static TbBool wc_draw_true_colour(int circle, const char *name, const char *line
     int name_s, int line_s)
 {
     const struct TtfRgba *a = wc_rgba_get(0, circle, name, name_h * 11 / 10);
-    const struct TtfRgba *b = wc_rgba_get(1, circle, line, line_h * 11 / 10);
+    const struct TtfRgba empty = {0};
+    const struct TtfRgba *b = line ? wc_rgba_get(1, circle, line, line_h * 11 / 10) : &empty;
     if ((a == NULL) || (b == NULL))
         return false;
     const int q0 = max(0, min(64, name_s * 64 / 1000)), q1 = max(0, min(64, line_s * 64 / 1000));
@@ -1150,6 +1151,42 @@ static TbBool wc_draw_true_colour(int circle, const char *name, const char *line
         wc_pic_gen++;
     }
     return RendererSubmitUIImage(UmSl_Front2, (MyScreenWidth - pw) / 2, top, pw, ph, wc_pic, wc_pic_gen);
+}
+
+static void wc_draw_banner(int circle, const char *name, const char *line, int name_s, int line_s)
+{
+    /* the sizes are those of the small font at 2.4 and 1.2 times; the large font is scaled to the same heights */
+    int name_units, line_units, name_h, line_h;
+    wc_banner_sizes(&name_units, &line_units, &name_h, &line_h);
+    LbTextSetWindow(0, 0, MyScreenWidth, MyScreenHeight);
+    const int y = MyScreenHeight * 7 / 100;
+    if (RendererIsGPUBackend() && wc_draw_true_colour(circle, name, line, name_h, line_h, y, name_s, line_s))
+        return;
+    const struct TtfText *name_t = wc_ttf_get(0, circle, name, name_h * 11 / 10);
+    const struct TtfText *line_t = line ? wc_ttf_get(1, circle, line, line_h * 11 / 10) : NULL;
+    if ((name_t != NULL) && (!line || line_t != NULL))
+    {
+        wc_draw_ttf(name_t, y, name_s);
+        if (line_t) wc_draw_ttf(line_t, y + (name_t->h - 2 * name_t->pad) + name_h / 10, line_s);
+        return;
+    }
+    if (wc_big_font() != NULL)
+    {
+        const int small_h = max(LbTextLineHeight(), 1);
+        LbTextSetFont(wc_font);
+        const int big_h = max(LbTextLineHeight(), 1);
+        name_units = max(name_units * small_h / big_h, 1);
+        line_units = max(line_units * small_h / big_h, 1);
+    }
+    wc_draw_text(name, y, name_units, name_s, true);
+    if (line) wc_draw_text(line, y + name_h + name_h / 8, line_units, line_s, false);
+}
+
+void world_circles_draw_cleared(int age, int duration)
+{
+    /* Separate cache key for this single-line title. Fade within its allotted time. */
+    const int strength = min(1000, min(age+1, duration-age)*1000/10);
+    wc_draw_banner(-1, "CLEARED", NULL, strength, 0);
 }
 
 void world_circles_draw(void)
@@ -1187,31 +1224,7 @@ void world_circles_draw(void)
     wc_text(1, wc_banner_circle, line);
     for (char *c = name; *c != '\0'; c++)
         *c = (char)toupper((unsigned char)*c);
-    /* the sizes are those of the small font at 2.4 and 1.2 times; the large font is scaled to the same heights */
-    int name_units, line_units, name_h, line_h;
-    wc_banner_sizes(&name_units, &line_units, &name_h, &line_h);
-    LbTextSetWindow(0, 0, MyScreenWidth, MyScreenHeight);
-    const int y = MyScreenHeight * 7 / 100;
-    if (RendererIsGPUBackend() && wc_draw_true_colour(wc_banner_circle, name, line, name_h, line_h, y, name_s, line_s))
-        return;
-    const struct TtfText *name_t = wc_ttf_get(0, wc_banner_circle, name, name_h * 11 / 10);
-    const struct TtfText *line_t = wc_ttf_get(1, wc_banner_circle, line, line_h * 11 / 10);
-    if ((name_t != NULL) && (line_t != NULL))
-    {
-        wc_draw_ttf(name_t, y, name_s);
-        wc_draw_ttf(line_t, y + (name_t->h - 2 * name_t->pad) + name_h / 10, line_s);
-        return;
-    }
-    if (wc_big_font() != NULL)
-    {
-        const int small_h = max(LbTextLineHeight(), 1);
-        LbTextSetFont(wc_font);
-        const int big_h = max(LbTextLineHeight(), 1);
-        name_units = max(name_units * small_h / big_h, 1);
-        line_units = max(line_units * small_h / big_h, 1);
-    }
-    wc_draw_text(name, y, name_units, name_s, true);
-    wc_draw_text(line, y + name_h + name_h / 8, line_units, line_s, false);
+    wc_draw_banner(wc_banner_circle,name,line,name_s,line_s);
 }
 
 /******************************************************************************/

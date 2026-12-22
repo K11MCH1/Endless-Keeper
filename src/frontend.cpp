@@ -2188,11 +2188,8 @@ void do_button_release_actions(struct GuiButton *gbtn, unsigned char *s, Gf_Btn_
   SYNCDBG(17,"Finished");
 }
 
-/**
- * Returns if the menu is toggleable. If it's not, then it is always
- * visible until it's deleted.
- */
-short is_toggleable_menu(short mnu_idx)
+/* Left panel, event buttons and their associated dialogs. */
+static TbBool dungeon_panel_menu(short mnu_idx)
 {
   switch (mnu_idx)
   {
@@ -2217,6 +2214,21 @@ short is_toggleable_menu(short mnu_idx)
   case GMnu_BATTLE:
   case GMnu_SPELL_LOST:
       return true;
+  default:
+      return false;
+  }
+}
+
+// Keep the active tab and visibility preferences intact while the keeper is away.
+TbBool menu_is_shown(const struct GuiMenu *menu)
+{
+    return menu->is_turned_on && (!dungeon_panel_menu(menu->ident) || !world_boss_local_away());
+}
+
+short is_toggleable_menu(short mnu_idx)
+{
+  switch (mnu_idx)
+  {
   case GMnu_OPTIONS:
   case GMnu_INSTANCE:
   case GMnu_QUIT:
@@ -3667,7 +3679,7 @@ void draw_active_menus_buttons(void)
         if (menu_num < 0) continue;
         gmnu = &active_menus[menu_num];
         //SYNCMSG("DRAW menu %d, fields %d, %d",menu_num,gmnu->visual_state,gmnu->is_turned_on);
-        if ((gmnu->visual_state != 0) && (gmnu->is_turned_on))
+        if ((gmnu->visual_state != 0) && menu_is_shown(gmnu))
         {
             if ((gmnu->visual_state != 2) && (gmnu->fade_time > 0))
             {
@@ -3706,7 +3718,7 @@ void spangle_button(struct GuiButton *gbtn)
 
 void draw_menu_spangle(struct GuiMenu *gmnu)
 {
-    if (gmnu->is_turned_on == 0)
+    if (!menu_is_shown(gmnu))
       return;
     for (int i = 0; i < ACTIVE_BUTTONS_COUNT; i++)
     {

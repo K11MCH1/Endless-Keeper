@@ -36,6 +36,9 @@
 #include "world_stream.h"
 #include "spdigger_stack.h"
 #include "world_keeper_ai.h"
+#include "world_game_rules.h"
+#include "room_entrance.h"
+#include "room_list.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -198,6 +201,31 @@ void world_aih_turn(void)
             (int)dungeon->digger_stack_length);
         const struct Thing *heart = get_player_soul_container(p);
         const long heart_pm = thing_exists(heart) ? (long)heart->health : 0; /* (its health points) */
+        if (world_undead_player(p))
+        {
+            char bars[600] = "";
+            for (int i = 0; i < Ur_Count; ++i)
+            {
+                const struct GraveStatus g = grave_status(dungeon,i);
+                const struct WgrItemInfo *kind = world_game_rules_item_for(&game.world_game_rules,world_undead_rule(i));
+                const size_t at = strlen(bars);
+                snprintf(bars+at,sizeof(bars)-at," %s=%d:%d/%d:%d:%d",kind->name,
+                    g.model ? (int)dungeon->owned_creatures_of_model[g.model] : 0,g.energy,g.cost,g.order,(int)g.gate);
+            }
+            int stored = 0, capacity = 0;
+            long limit = 0;
+            for (RoomIndex r = dungeon->room_list_start[RoK_GRAVEYARD]; r > 0 && limit++ < ROOMS_COUNT; )
+            {
+                const struct Room *yard = room_get(r);
+                if (room_is_invalid(yard)) break;
+                stored += yard->used_capacity;
+                capacity += yard->total_capacity;
+                r = yard->next_of_owner;
+            }
+            SYNCLOG("AIHGRAVE t=%ld p=%d army=%d/%d bodies=%d/%d decayed=%ld attracted=%ld%s",
+                (long)game.play_gameturn,(int)p,(int)dungeon->num_active_creatrs,(int)dungeon->max_creatures_attracted,
+                stored,capacity,(long)dungeon->lvstats.graveyard_bodys,(long)dungeon->lvstats.creatures_attracted,bars);
+        }
         const struct WorldPlayerStats *st = world_player_stats(p);
         SYNCLOG("AIH t=%ld p=%d on=%d model=%d imps=%d cre=%ld gold=%ld area=%ld dugfar=%lu lvl=%.2f maxlvl=%d angry=%d "
             "idle=%d work=%d fight=%d heart=%ld heroes=%lu kills=%lu hearts=%lu hearts_lost=%lu portals=%lu rooms=%s tasks=%s",

@@ -54,6 +54,7 @@
 #include "world_siegecamp.h"
 #include "world_stream.h"
 #include "world_undead.h"
+#include "world_wild.h"
 #include "world_stream.h"
 #include "post_inc.h"
 
@@ -916,7 +917,7 @@ TbBool good_creature_setup_task_in_dungeon(struct Thing *creatng, PlayerNumber t
         cctrl->party.objective = CHeroTsk_DefendRooms;
         return false;
     case CHeroTsk_DefendHeart:
-        if (good_setup_wander_to_own_heart(creatng))
+        if (!world_wild_creature(creatng) && good_setup_wander_to_own_heart(creatng))
         {
             return true;
         }

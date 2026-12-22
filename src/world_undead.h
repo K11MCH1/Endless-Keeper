@@ -39,6 +39,8 @@ struct SetPieceKeeper;
 void undead_register(int k, const struct SetPieceKeeper *sk);
 void undead_bind(int k, PlayerNumber p);
 TbBool undead_keeper(PlayerNumber p);
+TbBool undead_player_creature(const struct Thing *thing);
+ThingModel undead_digger(PlayerNumber p, ThingModel configured);
 void undead_setup(PlayerNumber p);
 void undead_turn(void);
 RoomKind undead_room(ThingModel m);

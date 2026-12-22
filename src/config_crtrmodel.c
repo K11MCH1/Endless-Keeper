@@ -1040,8 +1040,9 @@ TbBool parse_creaturemodel_attributes_blocks(long crtr_model,char *buf,long len,
       skip_conf_to_next_line(buf,&pos,len);
   }
 #undef COMMAND_TEXT
-  // If the creature is a special breed, then update an attribute in CreatureConfig struct
-  if ((crconf->model_flags & (CMF_IsSpecDigger|CMF_IsDiggingCreature)) != 0)
+  // Endless world: the Hand has digger states but must never replace the global Imp.
+  if ((crconf->model_flags & (CMF_IsSpecDigger|CMF_IsDiggingCreature)) != 0 &&
+      strcmp(crconf->name, "CRAWLING_HAND") != 0)
   {
       if ((crconf->model_flags & CMF_IsEvil) != 0) {
           game.conf.crtr_conf.special_digger_evil = crtr_model;

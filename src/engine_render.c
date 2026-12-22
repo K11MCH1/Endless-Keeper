@@ -26,6 +26,9 @@
 #include "engine_render.h"
 #include "engine_buckets.h"
 #include "globals.h"
+#include "creature_shadow.h"
+#include "thing_creature.h"
+#include "thing_corpses.h"
 
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
@@ -4479,6 +4482,13 @@ static unsigned short remap_slab_face(long stl_x, long stl_y, unsigned short tex
         long slb_y = subtile_slab(stl_y);
         set = (*slab_ext_ptr(get_slab_number(slb_x,slb_y))) & 0x1F;
     }
+    /* The nine Temple water faces retain their sacrifice logic. Draw the
+     * animated Blackglass water only on an Undead player's pool. */
+    if ((tex_id == 545 || (tex_id >= 569 && tex_id <= 577)) && bloody_pool_at(stl_x, stl_y))
+    {
+        set = BLOODY_POOL_SET;
+        tex_id = 545;
+    }
     if (set==15 && world_mode_active() && world_gen_version()>=WG_FOREST_VERSION)
     {
         unsigned idx=forest_noise(stl_x,stl_y)&63;
@@ -5734,11 +5744,125 @@ static void submit_gel_layer(TbBool held, int x, int y, unsigned short sprite, s
         process_keeper_sprite(x,y,sprite,angle,frame,scale);
 }
 
+/* Endless world: the Will-O-Wisp uses luminous masks in the dungeon, the
+ * Hand and first person. Phase comes from the same clock across pose changes. */
+static void draw_wisp(const struct Thing *t, TbBool held, int x, int y, unsigned short sprite, long scale)
+{
+    const unsigned short flags = RendererGetDrawFlags();
+    const int alpha = EngineSpriteDrawUsingAlpha;
+    const int frame = (get_gameturn() + t->index*7) % max(1,keepersprite_frames(sprite));
+    EngineSpriteDrawUsingAlpha = 1;
+    RendererSetDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
+    for (int i=0; i<3; ++i)
+        submit_gel_layer(held,x,y,sprite,0,frame,max(1L,scale*(88+i*12)/100));
+    RendererSetDrawFlags(flags);
+    EngineSpriteDrawUsingAlpha = alpha;
+}
+
+/* Project a run between its two world points, then displace intermediate
+ * knots perpendicular to its screen direction. Joins stay fixed as the arc
+ * writhes. The narrow Shock and the travelling bolt share the same brush. */
+static void draw_wisp_arc(const struct Thing *t, unsigned short sprite, long scale, TbBool bolt)
+{
+    const struct Coord3d *a = &t->mappos, *b = &t->shot.originpos;
+    long ax,ay,bx,by,bucket;
+    if (!engine_project_point_margin(a->x.val,a->y.val,a->z.val,512,&ax,&ay,&bucket) ||
+        !engine_project_point_margin(b->x.val,b->y.val,b->z.val,512,&bx,&by,&bucket))
+        return;
+    static const int fade[] = {2,5,7,6,4,2,1};
+    const int age = get_gameturn()-t->creation_turn;
+    if (age < 0 || age >= 7 || scale <= 0)
+        return;
+    const float dx = bx-ax, dy = by-ay;
+    const float length = max(1.0f,sqrtf(dx*dx+dy*dy));
+    const int knots = bolt ? 6 : 11;
+    const float wave = (bolt ? 0.17f : 0.07f)*scale;
+    const long width = max(12L,bolt ? scale : scale*3/5);
+    const int steps = clamp((int)(length*32/width),knots*2,192);
+    float offsets[12] = {0};
+    for (int j=1; j<knots; ++j)
+    {
+        const float ph = j*1.73f + j*j*.38f + t->index%37;
+        offsets[j] = wave*(0.63f*sinf(ph+age*0.71f)+0.37f*sinf(ph*2-age*1.2f));
+    }
+    const int frame = min(fade[age],(int)keepersprite_frames(sprite))-1;
+    if (frame < 0)
+        return;
+    for (int i=0; i<steps; ++i)
+    {
+        const float f = (float)i/steps;
+        const int k = i*knots/steps;
+        const float bend = (offsets[k]+(offsets[k+1]-offsets[k])*(f*knots-k))/length;
+        const int x = ax + dx*f - dy*bend, y = ay + dy*f + dx*bend;
+        process_keeper_sprite(x,y,sprite,0,frame,width);
+        if (bolt && age < 5)
+            process_keeper_sprite(x,y,sprite,0,frame,width);
+    }
+}
+
 /* A second sprite follows the same deforming surface. Only the wet rim
  * emits light. The face keeps the game's translucent sprite blend. */
 static void draw_gel_sprite(const struct Thing *t, TbBool held, int x, int y, unsigned short sprite, short angle,
     unsigned char frame, long scale)
 {
+    if (t->class_id == TCls_Creature && !strcmp(creature_code_name(t->model),"WILL_O_WISP") &&
+        sprite == (held ? get_td_animation_sprite(get_anim_id_("WISP_LIGHT")) :
+            get_render_animation_sprite(get_td_animation_sprite(get_anim_id_("WISP_LIGHT")))))
+    {
+        draw_wisp(t,held,x,y,sprite,scale);
+        return;
+    }
+    if (t->class_id == TCls_EffectElem)
+    {
+        const char *name = effect_element_code_name(t->model);
+        const TbBool bolt = !strcmp(name,"EFFECTELEMENT_WISP_BOLT");
+        if (bolt || !strcmp(name,"EFFECTELEMENT_WISP_SHOCK"))
+        {
+            draw_wisp_arc(t,sprite,scale,bolt);
+            return;
+        }
+    }
+    const TbBool dead_shadow = t->class_id == TCls_DeadCreature && strcmp(creature_code_name(t->model),"SHADOW") == 0;
+    if (dead_shadow || (t->class_id == TCls_Creature && is_shadow(t) && !creature_under_spell_effect(t,CSAfF_Chicken)))
+    {
+        int mist_frame;
+        int fog = get_anim_id_(dead_shadow ? "SHADOW_BURST" : "SHADOW_MIST");
+        if (dead_shadow)
+        {
+            /* Only the picture disappears. No shot, damage, spell cast or change
+             * to the body's resurrection window. Never replay on old remains. */
+            if (t->active_state != DCrSt_Dying) return;
+            mist_frame = (GameTurnDelta)(get_gameturn() - t->creation_turn);
+            if (mist_frame < 0) return;
+            if (mist_frame < 8)
+            {
+                const int td = get_td_animation_sprite(get_anim_id_("SHADOW_VANISH"));
+                const int pose = held ? td : get_render_animation_sprite(td);
+                if (td > 0 && keepersprite_frames(pose) >= 12)
+                    submit_gel_layer(held,x,y,pose,angle,mist_frame * 11 / 7,scale);
+            }
+            if (fog <= 0 || mist_frame >= keepersprite_frames(get_td_animation_sprite(fog))) return;
+        }
+        else
+        {
+            /* The smoke has its own clock. Never restart it on a change of pose. */
+            mist_frame = shadow_mist_frame(t);
+            if (mist_frame < 0 && !held) return;
+            submit_gel_layer(held,x,y,sprite,angle,frame,scale);
+        }
+        if (fog > 0 && mist_frame >= 0)
+        {
+            const unsigned short saved_flags = RendererGetDrawFlags();
+            const int saved_alpha = EngineSpriteDrawUsingAlpha;
+            EngineSpriteDrawUsingAlpha = 1;
+            RendererSetDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
+            int td = get_td_animation_sprite(fog);
+            submit_gel_layer(held,x,y,held ? td : get_render_animation_sprite(td),0,mist_frame,scale);
+            RendererSetDrawFlags(saved_flags);
+            EngineSpriteDrawUsingAlpha = saved_alpha;
+        }
+        return;
+    }
     if ((t->class_id != TCls_Creature && t->class_id != TCls_DeadCreature) ||
         strcmp(creature_code_name(t->model), "GELATINOUS_CUBE") != 0)
     {
@@ -6352,6 +6476,8 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
     {
         return;
     }
+    if (thing_is_creature(thing) && !RendererIsGPUBackend() && creature_control_get_from_thing(thing)->death_aura_until)
+        heart_shield(thing,false);
     if (undead_heart_guarded(thing))
     {
         heart_shield(thing,false);
@@ -7769,6 +7895,22 @@ static void draw_subdivided_near_polygon(struct BucketKindPolygonNearFP *polygon
     }
 
 }
+struct FountainBucket {
+    struct BasicQ b;
+    int x,y,size,icon;
+};
+
+static void draw_blood_fountain(const struct BasicQ *q)
+{
+    const struct FountainBucket *f = (const struct FountainBucket *)q;
+    const unsigned long flags = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    LbSpriteDrawScaled(f->x-f->size/2,f->y-f->size/2,get_panel_sprite(f->icon),f->size,f->size);
+    RendererSetDrawFlags(flags);
+}
+
+static void queue_blood_fountains(void);
+
 void display_drawlist(void) // Draws isometric and 1st person view. Not frontview.
 {
     const struct Camera *cam;
@@ -7836,6 +7978,9 @@ void display_drawlist(void) // Draws isometric and 1st person view. Not frontvie
                 break;
             case QK_FloatingGoldText: // Floating gold text when placing or selling a slab
                 draw_engine_number(item.floatingGoldText);
+                break;
+            case QK_BloodFountain:
+                draw_blood_fountain(item.b);
                 break;
             case QK_RoomFlagBottomPole: // The bottom pole part, doesn't affect the status sitting on top of the pole
                 draw_engine_room_flagpole(item.roomFlag);
@@ -8414,6 +8559,7 @@ void draw_view(struct Camera *cam, unsigned char a2)
         else
             process_isometric_map_volume_box(x, y, z, my_player_number);
     }
+    queue_blood_fountains();
     world_fill_draw_marks(x, y, z, 0, NULL, 0); /* endless worlds: the Fill room's marks */
     keepsake_float_gem_draw();            /* Endless Keeper: the Treasury's floating gem (the Keepsakes Inventory) */
     world_particles_iso(cam, cells_away); /* Endless Keeper: embers, dust, sparks (keeperfx.cfg PARTICLES) */
@@ -8552,6 +8698,9 @@ void display_fast_drawlist(struct Camera *cam) // Draws frontview only. Not isom
                 break;
             case QK_FloatingGoldText: // Floating gold text when placing or selling a slab
                 draw_engine_number(item.floatingGoldText);
+                break;
+            case QK_BloodFountain:
+                draw_blood_fountain(item.b);
                 break;
             case QK_RoomFlagBottomPole: // The bottom pole part, doesn't affect the status sitting on top of the pole
                 draw_engine_room_flagpole(item.roomFlag);
@@ -8829,6 +8978,69 @@ static TbBool project_unclipped(struct Coord3d *pos, int32_t *x, int32_t *y)
         *x = coord.view_width * pixel_size;
         *y = coord.view_height * pixel_size;
         return true;
+    }
+}
+
+/* The sculpture and its separately animated streams are exported from
+ * Blender at eight bearings. Submit in the room's depth bucket, not the HUD. */
+static void queue_blood_fountains(void)
+{
+    if (!world_mode_active()) return;
+    struct Camera *cam=get_local_active_camera();
+    for (PlayerNumber p=0; p<PLAYERS_COUNT; p++)
+    {
+        const struct Dungeon *d=get_players_num_dungeon(p);
+        if (dungeon_invalid(d)) continue;
+        int guard=0;
+        for (RoomIndex id=d->room_list_start[RoK_BLOODY_POOL]; id && guard++<ROOMS_COUNT;)
+        {
+            const struct Room *r=room_get(id);
+            if (!room_exists(r)) break;
+            id=r->next_of_owner;
+            const int cx=r->central_stl_x, cy=r->central_stl_y;
+            if (r->slabs_count<25 || !map_block_revealed(get_map_block_at(cx,cy),my_player_number) ||
+                !bloody_fountain_fits(r,subtile_slab(cx),subtile_slab(cy))) continue;
+            struct Coord3d pt;
+            pt.x.val=subtile_coord_center(cx);
+            pt.y.val=subtile_coord_center(cy);
+            pt.z.val=0;
+            if (abs(pt.x.val-cam->mappos.x.val)>32768 || abs(pt.y.val-cam->mappos.y.val)>32768) continue;
+            int32_t x,y,ax,ay,bx,by,z;
+            if (!project_unclipped(&pt,&x,&y)) continue;
+            if (cam->view_mode==PVM_FrontView)
+            {
+                if (!convert_world_coord_to_front_view_screen_coord(&pt,cam,&x,&y,&z)) continue;
+                z-=4;
+            }
+            else
+            {
+                struct EngineCoord ec={0};
+                ec.x=pt.x.val-map_x_pos; ec.y=-map_z_pos; ec.z=map_y_pos-pt.y.val;
+                rotpers(&ec,&camera_matrix);
+                if (ec.z<=0) continue;
+                z=(ec.z-64)/16-7;
+            }
+            pt.x.val+=1024;
+            if (!project_unclipped(&pt,&ax,&ay)) continue;
+            pt.x.val-=1024; pt.y.val+=1024;
+            if (!project_unclipped(&pt,&bx,&by)) continue;
+            const int size=(int)(hypot((double)ax-x,(double)bx-x)*1.86)/pixel_size;
+            if (size<4 || size>4096 || x < -size || x>local_state.engine_window_width+size ||
+                y < -size || y>local_state.engine_window_height+size || getpoly+sizeof(struct FountainBucket)>poly_pool_end) continue;
+            const int side=((int)lround(atan2((double)x-bx,(double)ax-x)*1.273239545)+8)%8;
+            char code[32];
+            snprintf(code,sizeof(code),"BLOOD_CASCADE_%d",side);
+            int icon=get_icon_id(code);
+            if (icon<=0 || get_custom_icon_frame_count(icon)<8) continue;
+            struct FountainBucket *f=(struct FountainBucket *)getpoly;
+            getpoly+=sizeof(*f);
+            z=max(0,min(BUCKETS_COUNT-1,z));
+            f->b.kind=QK_BloodFountain;
+            f->b.next=buckets[z];
+            buckets[z]=&f->b;
+            f->x=x/pixel_size; f->y=y/pixel_size-size/5; f->size=size;
+            f->icon=icon+(get_gameturn()/2)%8;
+        }
     }
 }
 
@@ -11588,16 +11800,26 @@ TbBool placing_same_room_type(RoomIndex room_index)
  * rather than a timer so damage, game speed and pausing cannot desync it. */
 static void heart_shield(const struct Thing *heart,TbBool gpu)
 {
-    const float beat = min(1.0f, heart->anim_time / 2303.0f);
+    const TbBool green = thing_is_creature(heart);
+    float beat = min(1.0f, heart->anim_time / 2303.0f);
+    if (green)
+    {
+        const struct CreatureControl *cc = creature_control_get_from_thing(heart);
+        const float age = (GameTurnDelta)(get_gameturn()-cc->death_aura_cast) + interpolate_time;
+        const float left = (GameTurnDelta)(cc->death_aura_until-get_gameturn()) - interpolate_time;
+        if (!cc->death_aura_until || left <= 0 || age <= 0) return;
+        const float u = min(1.0f,min(age,left)/10.0f);
+        beat = u*u*(3.0f-2.0f*u);
+    }
     enum { slices = 32, stacks = 20 };
     struct ShieldVertex sphere[stacks+1][slices];
-    const float radius = 534 + 26*beat;
+    const float radius = green ? 4.5f*COORD_PER_STL : 534 + 26*beat;
     const struct Camera *cam = get_local_active_camera();
     struct Coord3d mid = heart->mappos;
     /* The Container sprite is anchored at its foot. Compensate for the
      * foreshortening of a vertical span in the overhead view. */
     float up = fabsf(camera_matrix.r[1].v[1]/16384.0f);
-    mid.z.val += (int)(440 / max(0.50f,up));
+    mid.z.val += green ? heart->clipbox_size_z/2 : (int)(440 / max(0.50f,up));
     int period = 7 * max(1,turns_per_second);
     float phase = ((get_gameturn()%period) + interpolate_time) * (6.2831853f/period);
     const int saved = RendererGetDrawFlags();
@@ -11644,12 +11866,17 @@ static void heart_shield(const struct Thing *heart,TbBool gpu)
                 const int steps=min(512,1+(int)max(fabsf(b->x-a->x),fabsf(b->y-a->y)));
                 TbPixel c = a->facing<0.20f ?
                     colours[4][9+(int)(beat*3)][15] : colours[1][3][10+(int)(beat*3)];
+                if (green)
+                {
+                    if (a->facing > 0.35f || (i+j)%3) continue;
+                    c = colours[1][3+(int)(beat*4)][2];
+                }
                 for (int u=0; u<steps; u+=size)
                     LbDrawBox(a->x+(b->x-a->x)*u/steps,a->y+(b->y-a->y)*u/steps,size,size,c);
             }
         }
     }
-    if (gpu) RendererAddShield(&sphere[0][0],slices,stacks,beat,phase);
+    if (gpu) RendererAddShield(&sphere[0][0],slices,stacks,green ? -beat : beat,phase);
     else RendererSetDrawFlags(saved);
 }
 
@@ -11793,6 +12020,10 @@ static void do_map_who_for_thing(struct Thing *thing)
     struct ThingInterpolateResult interp = interpolate_thing(thing);
     if (thing_is_creature(thing) && creature_is_being_dropped(thing))
         forest_elf_drop_pose(thing, &interp.mappos);
+    /* Corpses are placed at floor height. Let the last plume hang where the Shadow hovered. */
+    if (thing->class_id == TCls_DeadCreature && thing->active_state == DCrSt_Dying &&
+        strcmp(creature_code_name(thing->model),"SHADOW") == 0)
+        interp.mappos.z.val += NORMAL_FLYING_ALTITUDE;
     const int render_pos_x = interp.mappos.x.val;
     const int render_pos_y = interp.mappos.z.val;
     const int render_pos_z = interp.mappos.y.val;
@@ -11972,6 +12203,39 @@ static void seal_glow(const struct Thing *door)
     }
 }
 
+/* Trace a short section of the actual helical flight behind the dark core. */
+static void necrotic_trail(const struct Thing *t)
+{
+    const float age = get_shot_model_stats(t->model)->health - t->health;
+    const float theta = t->move_angle_xy * (6.2831853f/2048);
+    const float vx = cosf(theta), vy = sinf(theta);
+    const float phase = age * 0.78539816f;
+    for (int j=15; j>=0; --j)
+    {
+        float dt = j*0.18f;
+        if (dt > age) continue;
+        float past = phase - dt*0.78539816f;
+        float drift = 72*(sinf(past)-sinf(phase));
+        long x=t->mappos.x.val-t->veloc_base.x.val*dt+vx*drift;
+        long y=t->mappos.y.val-t->veloc_base.y.val*dt+vy*drift;
+        long z=t->mappos.z.val-t->veloc_base.z.val*dt+72*(cosf(phase)-cosf(past));
+        long sx,sy,bucket,ax,ay,b,bx,by;
+        if (!engine_project_point_margin(x,y,z,128,&sx,&sy,&bucket) ||
+            !engine_project_point_margin(x+96,y,z,512,&ax,&ay,&b) ||
+            !engine_project_point_margin(x,y+96,z,512,&bx,&by,&b)) continue;
+        const float scale = max(2,max(labs(sx-ax),labs(sx-bx)));
+        const float q = 1-j/16.0f;
+        const float w = q*q*(3-2*q)*min(1.0f,0.22f+age*0.22f);
+        RendererAddWorldParticle(sx,sy,scale*(1.3f+2.5f*q),bucket,0.38f,0.028f,0.78f,w*0.145f,true);
+        if (!j)
+        {
+            RendererAddWorldParticle(sx,sy,scale*3.25f,bucket,0.52f,0.06f,0.98f,w*0.61f,true);
+            RendererAddWorldParticle(sx,sy,scale*2.6f,bucket,0.009f,0.002f,0.018f,w,false);
+            RendererAddWorldParticle(sx,sy,scale*1.85f,bucket,0.002f,0.0f,0.005f,w,false);
+        }
+    }
+}
+
 static void do_map_who(short tnglist_idx)
 {
     long i;
@@ -12012,6 +12276,17 @@ static void do_map_who(short tnglist_idx)
          && !world_boss_loot_hidden(thing) && !world_hand_predict_hidden(thing) && !possession_own_afterimage(thing)
          && !creature_submerge_sign_in_water(thing))
         {
+            if (RendererIsGPUBackend())
+            {
+                if (thing_is_creature(thing) && creature_control_get_from_thing(thing)->death_aura_until)
+                    heart_shield(thing,true);
+                if (thing->class_id == TCls_Shot && (thing->model == get_id(shot_desc,"SHOT_NECROTIC_BLAST") ||
+                    thing->model == get_id(shot_desc,"SHOT_NECROTIC_RAY")))
+                {
+                    necrotic_trail(thing);
+                    continue;
+                }
+            }
             do_map_who_for_thing(thing);
         }
         // Per thing code end
@@ -12287,6 +12562,7 @@ void draw_frontview_engine(struct Camera *cam)
     }
 
     water_map_frame(cam);   /* Endless Keeper: the water's glints stay on the water (WATER_EFFECTS) */
+    queue_blood_fountains();
     WorldViewRenderer_DrawFrontView(cam);
     vault_wires();
     LbScreenLoadGraphicsWindow(&grwnd);

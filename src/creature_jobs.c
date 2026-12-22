@@ -186,6 +186,7 @@ TbBool set_creature_assigned_job(struct Thing *thing, CreatureJob new_job)
         ERRORLOG("The %s index %d has invalid control",thing_model_name(thing),(int)thing->index);
         return false;
     }
+    if (new_job!=Job_NULL && new_job!=Job_TRAIN) cctrl->creature_control_flags &= ~CCFlg_AssistTraining;
     cctrl->job_assigned = new_job;
     SYNCDBG(6,"Assigned job %s for %s index %d owner %d",creature_job_code_name(new_job),thing_model_name(thing),(int)thing->index,(int)thing->owner);
     return true;

@@ -888,7 +888,13 @@ static TbBool read_long_turn_records(TbBool apply)
             if (!read_packet_bytes(&turn, sizeof(turn)))
                 return false;
             used = sizeof(turn);
-            world_boss_replay_due(turn);
+            uint8_t boss=0;
+            if (len>used)
+            {
+                if (!read_packet_bytes(&boss,1)) return false;
+                ++used;
+            }
+            world_boss_replay_due(turn,len==4 ? -1 : boss);
         }
         if ((len > used) && !skip_packet_bytes(len - used))
             return false;
@@ -1245,11 +1251,14 @@ void replay_record_world_budget(uint32_t turn, uint16_t ops, uint16_t steps)
 
 /** Endless Keeper (audit 2026-11-28): the turn the World Boss countdown came due on by this machine's clock, so a replay
  *  opens the fight on that turn (world_boss.c, wb_real_time_countdown). */
-void replay_record_world_boss_due(uint32_t turn)
+void replay_record_world_boss_due(uint32_t turn, uint8_t boss)
 {
     if (!replay.save_enable || !replay.fopened)
         return;
-    replay_write_record(LTK_WorldBossDue, &turn, sizeof(turn));
+    uint8_t data[5];
+    memcpy(data,&turn,sizeof(turn));
+    data[4]=boss;
+    replay_write_record(LTK_WorldBossDue, data, sizeof(data));
 }
 
 void replay_record_spectator_notice(const char *notice, size_t size)

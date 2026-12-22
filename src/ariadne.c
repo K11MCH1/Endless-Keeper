@@ -40,6 +40,7 @@
 #include "kfx/profiling/KfxProfilingC.h"
 #include "replay_rewind.h"
 #include "world_stream.h"
+#include "world_boss.h"
 #include "world_pages.h"
 #include <math.h>
 #include "world_ice.h"
@@ -1963,7 +1964,7 @@ static long ariadne_creature_blocked_by_wall_at(struct Thing *thing, const struc
     mvpos.x.val = pos->x.val;
     mvpos.y.val = pos->y.val;
     mvpos.z.val = pos->z.val;
-    if (forest_blocks_step(thing, pos))
+    if (forest_blocks_step(thing, pos) || world_boss_throne_blocks(thing, pos))
         return true;
     mvpos.z.val = get_floor_height_under_thing_at(thing, &thing->mappos);
     thing->mappos.z.val = mvpos.z.val;

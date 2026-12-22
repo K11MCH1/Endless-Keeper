@@ -2238,6 +2238,16 @@ void main()
         if (v_uv.x < 0.0) discard;
         vec3 n = normalize(v_color.xyz);
         float facing = clamp(v_uv.x, 0.0, 1.0);
+        // Death Aura uses negative beat to carry the strength of the green veil.
+        if (v_color.w < 0.0) {
+            float t = v_uv.y;
+            float cloud = sin(6.0*n.z + 3.0*n.x + t + 1.3*sin(4.0*n.y - t));
+            float veil = smoothstep(-0.75,1.0,cloud)*0.046;
+            float rim = pow(1.0-facing,1.8);
+            float a = (0.052 + veil + 0.086*rim)*(-v_color.w);
+            fragColor = vec4(vec3(0.046,0.365 + 0.091*rim,0.024)*a,a);
+            return;
+        }
         float pulse = 0.76 + 0.24*v_color.w;
         float rim = pow(1.0-facing, 2.4);
         float a = v_uv.y;

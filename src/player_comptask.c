@@ -895,6 +895,13 @@ short computer_dump_held_things_on_map(struct Computer2 *comp, struct Thing *dro
     } else
     {
         drop_held_thing_on_ground(comp->dungeon, droptng, &locpos);
+        if (thing_is_creature(droptng) && droptng->owner==comp->dungeon->owner &&
+            world_keeper_ai_is_assistant(droptng->owner))
+        {
+            const struct Room *dest=subtile_room_get(locpos.x.stl.num,locpos.y.stl.num);
+            if (room_exists(dest) && dest->owner==droptng->owner && dest->kind==RoK_TRAINING)
+                creature_control_get_from_thing(droptng)->creature_control_flags |= CCFlg_AssistTraining;
+        }
     }
     comp->held_thing_idx = 0;
     computer_spend_action(comp);

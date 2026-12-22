@@ -26,7 +26,7 @@ static int rt_boss_hit(struct Thing *attacker, struct Thing *victim, ThingModel 
     stats->push_on_hit=push;
     if (thing_exists(shot) && thing_is_shot(shot))
         delete_thing_structure(shot, 0);
-    if (world_boss_is_active(victim) && victim->veloc_push_add.x.val!=vx)
+    if (world_boss_resists_flinch(victim) && victim->veloc_push_add.x.val!=vx)
         return -2;
     return victim->health < hp ? creature_control_get_from_thing(victim)->frozen_on_hit : -1;
 }
@@ -67,10 +67,12 @@ static void rt_boss_immunity(PlayerNumber p, struct Thing *boss, struct Thing *r
         "casts on boss %d total %d, spell blocked on boss %d portal hero %d", wasted,total,leader,hero);
     int melee = rt_boss_hit(caster,boss,ShM_SwingSword);
     int ranged = rt_boss_hit(caster,boss,ShM_Arrow);
+    int guard_melee = rt_boss_hit(caster,reinforcement,ShM_SwingSword);
+    int guard_arrow = rt_boss_hit(caster,reinforcement,ShM_Arrow);
     int ordinary = rt_boss_hit(reinforcement,caster,ShM_Arrow);
-    rt_check("flinch", melee == 0 && ranged == 0 && ordinary > 0,
-        "hit timers after damage: sword %d arrow %d ordinary creature %d (-1 no damage, -2 recoil)",
-        melee,ranged,ordinary);
+    rt_check("flinch", melee == 0 && ranged == 0 && guard_melee == 0 && guard_arrow == 0 && ordinary > 0,
+        "hit timers after damage: sword %d arrow %d guard %d/%d ordinary creature %d (-1 no damage, -2 recoil)",
+        melee,ranged,guard_melee,guard_arrow,ordinary);
     world_remove_thing_quietly(caster);
 }
 
@@ -490,11 +492,11 @@ static void rt_keep_seal(PlayerNumber p,int cx,int cy)
         "movement blocked %d attack rejected %d shot absorbed %d HP %d -> %d",stopped,rejected,absorbed,hp,door->health);
 }
 
-static int rt_mist_cell(const struct Coord3d *pos,const struct Coord3d *origin)
+static int rt_mist_cell(const struct Coord3d *pos,const struct Coord3d *origin,int w,int h)
 {
     int x=subtile_slab(pos->x.stl.num)-subtile_slab(origin->x.stl.num);
     int y=subtile_slab(pos->y.stl.num)-subtile_slab(origin->y.stl.num);
-    return (unsigned)x<2 && (unsigned)y<2 ? x+2*y : -1;
+    return x>=0 && y>=0 && x<w && y<h ? x+w*y : -1;
 }
 
 /* Drive the real routes. The rule fixture keeps the expedition alive and
@@ -503,6 +505,8 @@ static void rt_abyss(void)
 {
     static int stages, doors_ok=1, mid, morph, wolf, wave, guards, level, leader, throne;
     static int start_x,start_y;
+    static GameTurn arrival;
+    static int hidden,waiting,early_attack;
     static GameTurn final_room,first_morph,second_morph;
     static int opened, attacked, seen_gate, decayed, overdue, teleported;
     static GameTurn fell[7];
@@ -515,7 +519,7 @@ static void rt_abyss(void)
     static TbBool lord_returned;
     static ThingIndex victim;
     static int original_level, full_hp, casts;
-    static struct { ThingIndex index; int level,hp; } base[24];
+    static struct { ThingIndex index; int level,hp,cheers; } base[24];
     static int samples;
     static struct Coord3d dest;
     static GameTurn warp;
@@ -550,14 +554,17 @@ static void rt_abyss(void)
             stage=0;
             leader=boss->index;
             start_x=subtile_slab(boss->mappos.x.stl.num);
-            start_y=subtile_slab(boss->mappos.y.stl.num);
+            start_y=subtile_slab(boss->mappos.y.stl.num)+4;
+            arrival=now;
+            hidden=!subtile_revealed(boss->mappos.x.stl.num,boss->mappos.y.stl.num,p);
             level=creature_control_get_from_thing(boss)->exp_level+1;
             rt_check("leader",boss->model==get_id(creature_desc,"VAMPIRE_LORD") && level==60,
                 "model %s level %d",thing_model_name(boss),level);
         }
         if (stages==63 && stage<0 && !final_room)
             final_room=now;
-        int vampires=0;
+        int vampires=0, skeletons=0, wave_ghosts=0;
+        static int final_pair;
         struct Thing *escort=INVALID_THING;
         if (stage==6)
         {
@@ -575,16 +582,20 @@ static void rt_abyss(void)
             if (!world_apart_thing(t) || creature_is_dying(t))
                 continue;
             struct CreatureControl *ctrl=creature_control_get_from_thing(t);
-            if (t->owner==PLAYER_GOOD && t!=boss && t->creation_turn==now && (!final_room || now==final_room))
+            if (t->owner==PLAYER_GOOD && t!=boss && t->creation_turn==now && now==arrival)
             {
                 ++defenders;
                 ghosts+=t->model==get_id(creature_desc,"GHOST");
                 zombies+=t->model==get_id(creature_desc,"ZOMBIE");
                 undead+=t->model==get_id(creature_desc,"VAMPIRE");
+                if (t->model==get_id(creature_desc,"VAMPIRE") && subtile_slab(t->mappos.y.stl.num)<start_y+5)
+                    ++guards;
             }
             if (t->owner==p)
             {
                 t->health=ctrl->max_health;
+                if (stage==7 && ctrl->combat_flags && ctrl->combat.battle_enemy_idx==boss->index)
+                    early_attack=1;
                 if (now==final_room && samples<24)
                 {
                     base[samples].index=t->index;
@@ -622,15 +633,29 @@ static void rt_abyss(void)
                             approached|=1<<j;
                 }
             }
-            else if (final_room && t->creation_turn>=final_room && t->owner==PLAYER_GOOD && t->model==get_id(creature_desc,"VAMPIRE") && ctrl->exp_level+1==level/2+3)
+            else if (final_room && (t->creation_turn>=final_room || subtile_slab(t->mappos.y.stl.num)<start_y+5) && t->owner==PLAYER_GOOD && t->model==get_id(creature_desc,"VAMPIRE") && ctrl->exp_level+1==level/2+3)
             {
                 ++vampires;
                 escort=t;
                 t->health=ctrl->max_health;
             }
+            else if (final_room && t->creation_turn==now && t->owner==PLAYER_GOOD &&
+                t->model==get_id(creature_desc,"GHOST") && ctrl->exp_level+1==level/2+3)
+                ++wave_ghosts;
+            else if (final_room && t->creation_turn>=final_room && t->owner==PLAYER_GOOD &&
+                t->model==get_id(creature_desc,"SKELETON") && t->sprite_size==game.conf.crtr_conf.sprite_size*350/200)
+                ++skeletons;
             else if ((stage==4 || stage==5) && t->sprite_size==game.conf.crtr_conf.sprite_size*350/200 &&
                 t->model==get_id(creature_desc,stage==4?"SKELETON":"ZOMBIE"))
                 mid|=1<<(stage-4);
+        }
+        if (stage==7)
+        {
+            ++waiting;
+            if (boss->anim_sprite!=get_anim_id_("VLORD_SLEEP") || !world_boss_thing_paused(boss) ||
+                subtile_slab(boss->mappos.y.stl.num)!=start_y-4)
+                early_attack=1;
+            return;
         }
         if (stage>=0 && stage<=6)
         {
@@ -723,14 +748,16 @@ static void rt_abyss(void)
             return;
         ++throne;
         struct Coord3d src, target;
-        GameTurn end=world_boss_mist(&src,&target);
+        static int w=2,h=2;
+        GameTurn end=world_boss_mist(&src,&target,&w,&h);
+        const int mask=(1<<(w*h*2))-1;
         if (end)
         {
             if (subtile_slab(target.y.stl.num)>start_y+5) distant=1;
             /* Fog particles are culled outside the player's view. Visit
              * both ends during the first cast, including remote rooms. */
             int user=builtin_server_owner_user();
-            if (user>=0 && clouds!=255)
+            if (user>=0 && clouds!=mask)
             {
                 const struct Coord3d *view=end-now>30 ? &src : &target;
                 struct UserState *u=get_user_state(user);
@@ -738,16 +765,16 @@ static void rt_abyss(void)
                 u->dungeon_camera.y=view->y.val;
             }
         }
-        if (end && now%3==0 && clouds!=255)
+        if (end && now%3==0 && clouds!=mask)
         {
             for (ThingIndex i=get_list_for_thing_class(TCls_EffectElem)->index;i;)
             {
                 struct Thing *fx=thing_get(i);
                 i=fx->next_of_class;
                 if (fx->creation_turn!=now || fx->model!=TngEffElm_EntranceMist) continue;
-                int start=rt_mist_cell(&fx->mappos,&src), finish=rt_mist_cell(&fx->mappos,&target);
+                int start=rt_mist_cell(&fx->mappos,&src,w,h), finish=rt_mist_cell(&fx->mappos,&target,w,h);
                 if (start>=0) clouds|=1<<start;
-                if (finish>=0) clouds|=16<<finish;
+                if (finish>=0) clouds|=1<<(w*h+finish);
             }
         }
         if (end==now+60 && (!casts || (casts==1 && (now>warp+1500 || !escape))))
@@ -756,19 +783,22 @@ static void rt_abyss(void)
             {
                 struct Thing *t=thing_get(i);
                 i=t->next_of_class;
-                if (t->owner!=p || !world_apart_thing(t) || creature_is_dying(t) ||
-                    rt_mist_cell(&t->mappos,&src)<0)
+                if (t->owner!=p || !world_apart_thing(t) || creature_is_dying(t))
                     continue;
                 if (casts==1 && now<=warp+1500)
                 {
-                    if (t->index==victim) continue;
+                    /* Stage a second survivor inside for the first half. A
+                     * wall can move the entire cloud off the target. */
+                    if (t->index==victim || creature_control_get_from_thing(t)->exp_level!=original_level) continue;
                     escape=t->index;
                     escape_end=end;
                     escape_level=creature_control_get_from_thing(t)->exp_level;
-                    escape_pos=src;
+                    escape_pos=target;
                     apply_spell_effect_to_thing(t,(SpellKind)get_id(spell_desc,"SPELL_FREEZE"),8,game.neutral_player_num);
                     break;
                 }
+                const int cell=rt_mist_cell(&t->mappos,&src,w,h);
+                if (casts ? cell<0 : cell>=0) continue;
                 victim=t->index;
                 dest=target;
                 warp=end;
@@ -788,27 +818,27 @@ static void rt_abyss(void)
             }
         }
         if (escape && now<escape_end)
-            move_thing_in_map(thing_get(escape),now==escape_end-30 ? &target : &escape_pos);
+            move_thing_in_map(thing_get(escape),now<escape_end-30 ? &src : &escape_pos);
         if (escape && now==escape_end)
         {
             struct Thing *t=thing_get(escape);
             rt_check("mist_escape",get_2d_distance(&t->mappos,&escape_pos)<COORD_PER_STL &&
                 creature_control_get_from_thing(t)->exp_level==escape_level,
-                "left for one turn, returned, level %d",creature_control_get_from_thing(t)->exp_level+1);
+                "left before resolution, level %d",creature_control_get_from_thing(t)->exp_level+1);
         }
         if (victim && casts==1 && now<warp)
         {
-            /* Cross all four slabs without ever leaving the cloud. */
-            int corner=(now+60-warp)/15;
+            /* Enter halfway through the spell and cross all six slabs. */
+            int corner=max(0,(int)(now+30)-(int)warp)*w*h/30;
             struct Coord3d at=src;
             dest=target;
-            at.x.val+=(corner&1)*COORD_PER_SLB;
-            at.y.val+=(corner>>1)*COORD_PER_SLB;
-            dest.x.val+=(corner&1)*COORD_PER_SLB;
-            dest.y.val+=(corner>>1)*COORD_PER_SLB;
-            move_thing_in_map(thing_get(victim),&at);
+            at.x.val+=(corner%w)*COORD_PER_SLB;
+            at.y.val+=(corner/w)*COORD_PER_SLB;
+            dest.x.val+=(corner%w)*COORD_PER_SLB;
+            dest.y.val+=(corner/w)*COORD_PER_SLB;
+            move_thing_in_map(thing_get(victim),now+30<warp ? &target : &at);
             if (now+1==warp)
-                rt_check("mist_square",clouds==255,"four fog slabs per cloud, mask %d of 255",clouds);
+                rt_check("mist_rect",w*h==6 && clouds==mask,"fog %d x %d, mask %d of %d",w,h,clouds,mask);
         }
         if (victim && (now==warp || now==warp+1200))
         {
@@ -825,19 +855,57 @@ static void rt_abyss(void)
         }
         if (victim && casts==1 && now>warp && now<warp+1200)
             move_thing_in_map(thing_get(victim),&dest);
+        /* Stage the repeat sample on clear floor. Near a pillar the six
+         * slabs may legitimately slide off the intended victim. */
+        if (victim && casts==1 && now>warp+1500 && !end && thing_exists(thing_get(victim)))
+        {
+            struct Coord3d pos={0};
+            pos.x.val=subtile_coord_center(slab_subtile_center(start_x));
+            pos.y.val=subtile_coord_center(slab_subtile_center(start_y));
+            pos.z.val=get_floor_height_at(&pos);
+            move_thing_in_map(boss,&pos);
+            move_thing_in_map(thing_get(victim),&pos);
+        }
+        if (throne==32)
+        {
+            TbBool chair=false;
+            for (ThingIndex i=get_list_for_thing_class(TCls_Object)->index;i;)
+            {
+                struct Thing *obj=thing_get(i);
+                i=obj->next_of_class;
+                if (obj->model==get_id(object_desc,"LAIR_VAMPIRE_LORD") &&
+                    subtile_slab(obj->mappos.x.stl.num)==start_x && subtile_slab(obj->mappos.y.stl.num)==start_y-4)
+                {
+                    struct Coord3d at=obj->mappos, next;
+                    at.y.val+=COORD_PER_SLB/2+128;
+                    struct Thing *probe=create_creature(&at,get_id(creature_desc,"ORC"),p);
+                    if (thing_exists(probe))
+                    {
+                        probe->movement_flags|=TMvF_GoThroughWalls;
+                        probe->velocity.y.val=-180;
+                        chair=world_boss_is_throne(obj) && obj->sprite_size==game.conf.crtr_conf.sprite_size*350/100 &&
+                            !world_boss_throne_blocks(boss,&boss->mappos) && !get_creature_move_position(probe,&next,true);
+                        world_remove_thing_quietly(probe);
+                    }
+                }
+            }
+            rt_check("throne",chair && waiting>0 && !early_attack && !world_boss_thing_paused(boss),
+                "guard turns %d, early movement or targeting %d",waiting,early_attack);
+        }
         if (throne==1)
         {
-            guards=vampires;
             rt_check("eye_hp",full_health==127,"2000 initial HP for eye mask %d of 127",full_health);
             rt_check("petals",petals==127,"eight damage frames for eye mask %d of 127",petals);
             rt_check("release",released==63,"intact gates unsealed at zero HP, mask %d of 63",released);
             rt_check("doors",opened==5 && attacked==31,"breach phases %d door combats %d",opened,attacked);
             rt_check("decay",decayed==127 && !overdue,"removed %d overdue %d, corpse rule 100 turns",decayed,overdue);
             SYNCLOG("Blackglass: Dark Mistress used Teleport on southern approach %d",teleported);
-            rt_boss_immunity(p,boss,escort);
+
             rt_check("eyestalks",dying==127 && fall==127 && approached==127 && !breached,
                 "room visits %d dying %d landed %d early crossings or seal attacks %d",approached,dying,fall,breached);
-            rt_check("garrison",defenders==48 && ghosts==12 && zombies==12 && undead==12,
+            rt_check("fog",hidden && subtile_revealed(slab_subtile_center(start_x),slab_subtile_center(start_y+32),p),
+                "throne hidden on arrival %d, explored central shrine",hidden);
+            rt_check("garrison",defenders==62 && ghosts==15 && zombies==16 && undead==15,
                 "%d defenders incl %d Ghosts %d Zombies %d Vampires",defenders,ghosts,zombies,undead);
             rt_check("route",doors_ok && mid==3 && guards==4,"stages %d doors %d mid %d guards %d",stages,doors_ok,mid,guards);
         }
@@ -856,31 +924,71 @@ static void rt_abyss(void)
              boss->anim_sprite==get_anim_id_("VLORD_CAST") || boss->anim_sprite==get_anim_id_("VLORD_CASTARMED")))
             lord_returned=true;
         HitPoints full=creature_control_get_from_thing(boss)->max_health;
-        if (wave<3 && vampires>=guards+(wave+1)*3)
+        if (wave<3 && vampires>=(wave+1)*3)
+        {
             ++wave;
-        boss->health=full*(wave<3 ? 69-wave*30 : 8)/100;
-        if (second_morph || throne>3200)
+            if (wave==1) rt_boss_immunity(p,boss,escort);
+            if (skeletons!=(wave==3 ? 2 : 0) || wave_ghosts!=(wave<3 ? 2 : 0))
+                final_pair=-1;
+            else if (wave==3 && final_pair==0)
+                final_pair=skeletons;
+        }
+        boss->health=(HitPoints)((int64_t)full*(wave<3 ? 69-wave*30 : 8)/100);
+        /* Reproduce a killing blow eleven turns into the second howl. */
+        const TbBool wolf_finish = getenv("KFX_RULETEST_ABYSS_WOLF") != NULL;
+        /* The first cast can be delayed by the guards. Measure the cooldown
+         * and the full second windup from that cast, not from room entry. */
+        const TbBool timed_out = first_morph ? now-first_morph>2600 : throne>3200;
+        if ((second_morph && (!wolf_finish || now >= second_morph + 51)) || timed_out)
         {
             rt_check("mist_dungeon",distant,"destination beyond the throne room %d",distant);
             rt_check("cooldown",second_morph && second_morph-first_morph>=2400 && second_morph-first_morph<=2520,
                 "morph interval %lu",(unsigned long)(second_morph-first_morph));
-            rt_check("wolf",lord_returned && morph>=39 && morph<=41 && wolf==600 &&
-                creature_instance_is_available(boss,get_id(instance_desc,"DRAIN")),"morph %d wolf %d",morph,wolf);
-            rt_check("waves",wave==3,"groups of three at level %d: %d",level/2+3,wave);
+            rt_check("wolf",lord_returned && morph>=39 && morph<=41 &&
+                (wolf_finish ? wolf>600 && world_boss_wolf_anim(boss,0)>0 :
+                wolf==600 && creature_instance_is_available(boss,get_id(instance_desc,"DRAIN"))),"morph %d wolf %d",morph,wolf);
+            rt_check("waves",wave==3 && final_pair==2,"Vampire trios %d, final mid-size Skeletons %d",wave,final_pair);
+            /* Leave the Wolf run flawless and lose one of 24 on the Lord run. */
+            for (int j=0; !wolf_finish && j<samples; ++j)
+            {
+                struct Thing *ally=thing_get(base[j].index);
+                if (thing_exists(ally) && thing_is_creature(ally) && ally->owner==p && ally->index!=victim)
+                {
+                    kill_creature(ally,INVALID_THING,PLAYER_GOOD,CrDed_NoUnconscious|CrDed_NoRebirth);
+                    break;
+                }
+            }
             kill_creature(boss,INVALID_THING,p,CrDed_NoUnconscious);
         }
     }
     if (!loot && game.world_boss_phase==WBP_Loot)
     {
         loot=now;
-        game.world_boss_rep_closed[p]=1;
+        const int deaths=getenv("KFX_RULETEST_ABYSS_WOLF") ? 0 : 1;
+        rt_check("report",game.world_boss_rep_deaths[p]==deaths && game.world_boss_rep_grade[p]-1==(deaths ? 98 : 100),
+            "deaths %d rating %d",game.world_boss_rep_deaths[p],game.world_boss_rep_grade[p]-1);
         if (victim)
         {
             struct CreatureControl *ctrl=creature_control_get_from_thing(thing_get(victim));
             rt_check("dispel",ctrl->exp_level==original_level && ctrl->max_health==full_hp,
                 "level %d hp %d",ctrl->exp_level+1,ctrl->max_health);
         }
-        rt_check("escape",creature_batform_flocks()>0,"scattering swarms %d",creature_batform_flocks());
+        int bats=0, bodies=0;
+        const int bat_model=-effect_or_effect_element_id("EFFECTELEMENT_VLORD_BAT");
+        for (ThingIndex i=get_list_for_thing_class(TCls_EffectElem)->index; i; )
+        {
+            const struct Thing *e=thing_get(i);
+            i=e->next_of_class;
+            bats+=e->model==bat_model && e->parent_idx==0 && e->creation_turn>=now-1;
+        }
+        for (ThingIndex i=get_list_for_thing_class(TCls_DeadCreature)->index; i; )
+        {
+            const struct Thing *body=thing_get(i);
+            i=body->next_of_class;
+            bodies+=body->model==get_id(creature_desc,"VAMPIRE_LORD") && body->owner==PLAYER_GOOD;
+        }
+        rt_check("escape",creature_batform_flocks()>0 && bats==BATFORM_BOSS_BATS && !bodies,
+            "scattered %d bats, %d Lord bodies",bats,bodies);
         int gems=0, books=0;
         for (ThingIndex i=get_list_for_thing_class(TCls_Object)->index;i;)
         {
@@ -894,10 +1002,58 @@ static void rt_abyss(void)
                 abs(subtile_slab(obj->mappos.y.stl.num)-start_y)<=1;
         }
         rt_check("loot",gems>=2 && gems<=4 && books>0,"%d gems and %d throne books",gems,books);
+        /* Take one of each non-Gem reward, leaving the rest for packet pickup. */
+        int effects=0;
+        for (int k=0;k<8;++k)
+        {
+            if (!game.world_boss_loot[p][k]) continue;
+            struct Thing *obj=thing_get(game.world_boss_loot[p][k]);
+            const int bit=object_is_gold_pile(obj) ? 1 : obj->model==world_progress_book_model() ? 2 : 4;
+            if (effects&bit) continue;
+            const struct Coord3d pos=obj->mappos;
+            const TbBool taken=bit==1 ? world_boss_take_gold(obj,p) : world_boss_collect(obj,p);
+            const struct Thing *fx=thing_get(get_list_for_thing_class(TCls_Effect)->index);
+            if (taken && thing_exists(fx) && fx->model==TngEff_ResearchComplete && fx->owner==p &&
+                fx->mappos.x.val==pos.x.val && fx->mappos.y.val==pos.y.val && fx->mappos.z.val==pos.z.val)
+                effects|=bit;
+        }
+        rt_check("pickups",effects==7,"Gem effect on gold, book, special mask %d",effects);
+    }
+    if (loot && game.world_boss_phase==WBP_Loot)
+        for (int j=0;j<samples;++j)
+        {
+            const struct Thing *t=thing_get(base[j].index);
+            if (!thing_exists(t) || !thing_is_creature(t) || t->owner!=p || creature_is_dying(t)) continue;
+            const struct CreatureControl *ctrl=creature_control_get_from_thing(t);
+            if (ctrl->instance_id==CrInst_CELEBRATE_SHORT && ctrl->inst_turn==1)
+                ++base[j].cheers;
+        }
+    if (loot && now==loot+BATFORM_SCATTER_TURNS+5*20)
+    {
+        int three=0, excess=0;
+        for (int j=0;j<samples;++j)
+        {
+            three+=base[j].cheers==3;
+            excess+=base[j].cheers>3;
+        }
+        rt_check("cheers",three==samples-game.world_boss_rep_deaths[p] && !excess,
+            "three celebrations %d of %d survivors, extra %d",three,samples-game.world_boss_rep_deaths[p],excess);
+        const int left=(GameTurnDelta)(game.world_boss_until-now);
+        rt_check("cleared",left==30*20 && !game.world_boss_rep_closed[p] && !creature_batform_flocks(),
+            "report after %lu turns, %d loot turns left",(unsigned long)(now-loot),left);
+        game.world_boss_rep_closed[p]=1;
     }
     if (loot && game.world_boss_phase<WBP_Fight)
     {
         rt_check("finished",!world_boss_player_away(p),"returned after %lu turns",(unsigned long)(now-loot));
+        const TbBool separate=!game.world_boss_cooldown[0] && !game.world_boss_cooldown[1] && game.world_boss_cooldown[2];
+        const size_t size=world_boss_save_size();
+        uint8_t *buf=size ? malloc(size) : NULL;
+        if (buf) world_boss_save(buf);
+        const TbBool restored=buf && world_boss_load(buf,size) && !game.world_boss_cooldown[0] &&
+            !game.world_boss_cooldown[1] && game.world_boss_cooldown[2];
+        free(buf);
+        rt_check("clocks",separate && restored,"only Blackglass cooling down %d, persisted %d",separate,restored);
         rt_done();
     }
 }

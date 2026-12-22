@@ -19,6 +19,7 @@
 #include "pre_inc.h"
 #include "creature_states.h"
 #include "globals.h"
+#include "creature_shadow.h"
 #include "world_imp_heal.h"
 #include "world_outpost.h"
 #include "world_boss.h"
@@ -106,6 +107,7 @@
 #include "creature_submerge.h"
 #include "creature_cube.h"
 #include "world_undead.h"
+#include <limits.h>
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -327,9 +329,12 @@ const struct NamedCommand process_func_commands[] = {
     {"creature_save_unconscious_creature",         136},
     {"imp_arrives_at_fill",                        137}, /* endless worlds: the Fill room (world_fill.c) */
     {"imp_fills",                                  138},
+    {"bathe_in_blood",                             140},
     {"imp_on_expedition",                          139}, /* endless worlds: the Expedition spell (world_expedition.c) */
     {NULL,                                           0},
 };
+
+static short bathe_in_blood(struct Thing *thing);
 
 const CreatureStateFunc1 process_func_list[] = {
     NULL,
@@ -472,6 +477,7 @@ const CreatureStateFunc1 process_func_list[] = {
     imp_arrives_at_fill,
     imp_fills,
     imp_on_expedition,
+    bathe_in_blood,
 };
 
 const struct NamedCommand cleanup_func_commands[] = {
@@ -2715,7 +2721,9 @@ void creature_drag_object(struct Thing *creatng, struct Thing *dragtng)
     cctrl->dragtng_idx = dragtng->index;
     dragtng->alloc_flags |= TAlF_IsDragged;
     dragtng->state_flags |= TF1_IsDragged1;
-    dragtng->owner = game.neutral_player_num;
+    /* A Graveyard counts hostile bodies only. Keep provenance until delivery. */
+    if (!world_undead_player(creatng->owner) || !thing_is_dead_creature(dragtng))
+        dragtng->owner = game.neutral_player_num;
     if (dragtng->light_id != 0) {
       light_turn_light_off(dragtng->light_id);
     }
@@ -3507,7 +3515,7 @@ short creature_wants_a_home(struct Thing *creatng)
     TRACE_THING(creatng);
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
-    if (crconf->lair_size <= 0) {
+    if (undead_player_creature(creatng) || crconf->lair_size <= 0) {
         set_start_state(creatng);
         return 0;
     }
@@ -4233,7 +4241,7 @@ short person_sulk_head_for_lair(struct Thing *creatng)
     }
     // For some reason we can't go to lair; either leave dungeon o reset.
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
-    if ((crconf->lair_size <= 0) || creature_affected_by_slap(creatng) || player_uses_power_obey(creatng->owner)) {
+    if (undead_player_creature(creatng) || (crconf->lair_size <= 0) || creature_affected_by_slap(creatng) || player_uses_power_obey(creatng->owner)) {
         set_start_state(creatng);
         return 0;
     }
@@ -4422,7 +4430,7 @@ TbBool process_creature_hunger(struct Thing *thing)
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     /* A castle defender has no food need. Clear any previous hunger before
      * the meal decision as well as suppressing starvation damage. */
-    if (undead_keeper(thing->owner))
+    if (undead_keeper(thing->owner) || undead_player_creature(thing))
     {
         cctrl->hunger_level = 0;
         cctrl->hunger_loss = 0;
@@ -4644,7 +4652,7 @@ TbBool creature_will_attack_creature(const struct Thing *fightng, const struct T
     TSP_ZONE_BEGIN(z_vis, "TS/WillAttack: ControlAndVisibility");
     TbBool can_fight = creature_control_exists(enmctrl) && ((enmctrl->creature_control_flags & CCFlg_NoCompControl) == 0)
         && (!creature_is_invisible(enmtng) || creature_can_see_invisible(fightng))
-        && !creature_submerge_untouchable(enmtng); /* endless: under water nothing sees it (creature_submerge.c) */
+        && !shadow_hidden(enmtng) && !creature_submerge_untouchable(enmtng); /* endless: under water nothing sees it (creature_submerge.c) */
     TSP_ZONE_END(z_vis);
     if (can_fight)
     {
@@ -4714,7 +4722,7 @@ TbBool creature_will_attack_creature_incl_til_death(const struct Thing *fightng,
     if ((creature_control_exists(enmctrl)) && ((enmctrl->creature_control_flags & CCFlg_NoCompControl) == 0))
     {
         if ((!creature_is_invisible(enmtng) || creature_can_see_invisible(fightng))
-            && !creature_submerge_untouchable(enmtng)) /* endless: under water nothing sees it (creature_submerge.c) */
+            && !shadow_hidden(enmtng) && !creature_submerge_untouchable(enmtng)) /* endless: under water nothing sees it (creature_submerge.c) */
         {
             return true;
         }
@@ -5717,6 +5725,67 @@ long process_piss_need(struct Thing *thing, const struct CreatureModelConfig *cr
     return 1;
 }
 
+/* Own-needs state, so combat and a player order can interrupt a bath.
+ * Carry only a continuation state. A room can merge or be sold en route. */
+static short bathe_in_blood(struct Thing *thing)
+{
+    struct Room *room = get_room_thing_is_on(thing);
+    struct CreatureControl *cc = creature_control_get_from_thing(thing);
+    if (!room_exists(room) || room->kind != RoK_BLOODY_POOL || room->owner != thing->owner ||
+        !undead_player_creature(thing) || thing->health >= cc->max_health ||
+        world_migrate_state(thing->owner) != WMig_None)
+    {
+        set_start_state(thing);
+        return CrStRet_ResetOk;
+    }
+    struct Coord3d pos;
+    if (person_get_somewhere_adjacent_in_room(thing,room,&pos) &&
+        setup_person_move_to_coord(thing,&pos,NavRtF_Default))
+        thing->continue_state = CrSt_BathingInBlood;
+    return CrStRet_Unchanged;
+}
+
+static TbBool seek_bloody_pool(struct Thing *t)
+{
+    if (!undead_player_creature(t) || netstate_is_client()) return false; /* mp: server */
+    if (get_creature_state_besides_interruptions(t) == CrSt_BathingInBlood) return true;
+    const struct CreatureControl *cc = creature_control_get_from_thing(t);
+    if (t->health <= 0 || t->health >= cc->max_health || cc->combat_flags ||
+        (t->alloc_flags & TAlF_IsControlled) || thing_is_picked_up(t) || creature_is_being_dropped(t) ||
+        creature_is_called_to_arms(t) || creature_is_fleeing_combat(t) ||
+        !can_change_from_state_to(t,t->active_state,CrSt_BathingInBlood)) return false;
+    struct Room *here = get_room_thing_is_on(t);
+    if (room_exists(here) && here->kind == RoK_BLOODY_POOL && here->owner == t->owner)
+        return external_set_thing_state(t,CrSt_BathingInBlood);
+    if ((get_gameturn()+t->index)%32 != 0) return false;
+    int guard = 0;
+    long best = LONG_MAX;
+    struct Coord3d target = {0};
+    for (RoomIndex id = get_dungeon(t->owner)->room_list_start[RoK_BLOODY_POOL];
+         id && guard++ < ROOMS_COUNT;)
+    {
+        struct Room *room = room_get(id);
+        if (!room_exists(room)) break;
+        id = room->next_of_owner;
+        struct Coord3d pos;
+        if (!find_first_valid_position_for_thing_anywhere_in_room(t,room,&pos)) continue;
+        const long distance = get_chessboard_distance(&t->mappos,&pos);
+        if (distance < best && creature_can_navigate_to(t,&pos,NavRtF_Default))
+        {
+            best = distance;
+            target = pos;
+        }
+    }
+    if (best == LONG_MAX || !external_set_thing_state(t,CrSt_BathingInBlood)) return false;
+    if (!setup_person_move_to_coord(t,&target,NavRtF_Default))
+    {
+        set_start_state(t);
+        return false;
+    }
+    t->continue_state = CrSt_BathingInBlood;
+    return true;
+}
+
 void process_person_moods_and_needs(struct Thing *thing)
 {
     if (is_hero_thing(thing) || is_neutral_thing(thing)) {
@@ -5736,13 +5805,14 @@ void process_person_moods_and_needs(struct Thing *thing)
         return; /* endless: at a World Boss fight no hunger, no starving, no needs (the user, 2026-11-29) */
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
+    const TbBool migrating = (world_migrate_state(thing->owner) != WMig_None);
+    if (!migrating && seek_bloody_pool(thing)) return;
     if (world_imp_heal_needs(thing))
     {
         return; /* endless worlds: a hurt Imp leaves its work to heal at its Heart (world_imp_heal.c) */
     }
     /* endless worlds: while its keeper's Soul Container is carried the creatures stay with it: they don't get hungry,
        starve or go off to eat until it is home (the user, 2026-11-28: starvation took them away from the migrating Heart) */
-    const TbBool migrating = (world_migrate_state(thing->owner) != WMig_None);
     // Now process the needs
     if (!migrating)
         process_creature_hunger(thing);

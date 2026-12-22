@@ -13,6 +13,7 @@
 #include <string.h>
 #include "bflib_datetm.h"
 #include "config_effects.h"
+#include "config_creature.h"
 #include "config_keeperfx.h"
 #include "config_magic.h"
 #include "config_objects.h"
@@ -125,7 +126,13 @@ static void colour_of_thing(const struct Thing *thing, float c[3], unsigned char
         set3(c, 1.0f, 0.6f, 0.25f);
         break;
     case TCls_Creature:
-        set3(c, 1.0f, 0.85f, 0.65f);
+        if (!strcmp(creature_code_name(thing->model), "WILL_O_WISP"))
+        {
+            set3(c, 0.17f, 0.35f, 1.0f);
+            *flicker = 1;
+        }
+        else
+            set3(c, 1.0f, 0.85f, 0.65f);
         break;
     default:
         break;

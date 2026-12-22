@@ -66,6 +66,9 @@ int creature_batform_sound_variant(int turns, int count);
 #define BATFORM_SCATTER_TURNS 38
 #define BATFORM_ARRIVE_TURNS 26
 TbBool creature_batform_rebirth_leave(struct Thing *thing);
+/* The Dark Lord vanishes into a larger flock with his own defeat sound. */
+#define BATFORM_BOSS_BATS (3 * BATFORM_BATS)
+TbBool creature_batform_boss_leave(struct Thing *thing);
 TbBool creature_batform_rebirth_arrive(struct Thing *thing);
 /* The spell of the creature's own swarm power (0: it has none). */
 SpellKind creature_batform_own_spell(const struct Thing *thing);

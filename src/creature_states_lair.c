@@ -49,6 +49,7 @@
 #include "keeperfx.hpp"
 #include "world_colours.h"
 #include "world_progress.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -69,7 +70,7 @@ extern "C" {
  */
 TbBool creature_can_do_healing_sleep(const struct Thing *creatng)
 {
-    if (is_neutral_thing(creatng)) {
+    if (undead_player_creature(creatng) || is_neutral_thing(creatng)) {
         return false;
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
@@ -128,6 +129,7 @@ TbBool creature_move_to_home_lair(struct Thing *creatng)
 
 long creature_will_sleep(struct Thing *thing)
 {
+    if (undead_player_creature(thing)) return false;
     TRACE_THING(thing);
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     struct Thing* lairtng = thing_get(cctrl->lairtng_idx);

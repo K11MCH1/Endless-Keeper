@@ -2045,6 +2045,54 @@ static void rt_assistincome_server(void)
 /* Leave the last stretch to real Imps. Use the same live third-day
  * Siege as assistwatch, but keep a low, stable balance so a pause in
  * mining cannot be caused by the Treasury filling up. */
+/* An injured party stays home while its Hands mine an exposed seam.
+ * No healing room, no raiders, no further payroll supplied. */
+static void rt_assistrecover_server(void)
+{
+    const PlayerNumber p=rt_human();
+    const GameTurn t=game.play_gameturn;
+    MapSlabCoord x,y;
+    if (p<0 || t<100 || !rt_heart_slab(p,&x,&y)) return;
+    struct Dungeon *d=get_players_num_dungeon(p);
+    static int recovering,marked,worked;
+    const int gx=x+7;
+    if (t==100)
+    {
+        rt_room_beside_heart(p,"TREASURE",-1);
+        for (int i=x+1;i<gx;++i)
+            if (!get_slabmap_block(i,y)->room_index) rt_slab(p,i,y,SlbT_CLAIMED);
+        rt_slab(game.neutral_player_num,gx,y,SlbT_GOLD);
+        reveal_map_area(p,slab_subtile(x,0),slab_subtile(gx,2),slab_subtile(y-1,0),slab_subtile(y+1,2));
+        game.map_changed_for_navigation=1;
+        rt_give(p,"SHADOW",6,1);
+        set_autopilot_type(p,KaiA_Aggressive+1);
+        if (!(d->computer_enabled&1)) toggle_computer_player(p);
+        if (d->total_money_owned>1700) take_money_from_dungeon(p,d->total_money_owned-1700,true);
+    }
+    int hurt=0;
+    for (ThingIndex i=d->creatr_list_start;i && hurt<6;)
+    {
+        struct Thing *fighter=thing_get(i);
+        const struct CreatureControl *cc=creature_control_get_from_thing(fighter);
+        if (creature_control_invalid(cc)) break;
+        i=cc->players_next_creature_idx;
+        if (fighter->model==get_id(creature_desc,"SHADOW")) { fighter->health=cc->max_health/3; ++hurt; }
+    }
+    char plan[288]={0};
+    if (hurt>=4 && world_assist_panel(p,"",plan,sizeof(plan)) && strstr(plan,"Recovering"))
+    {
+        ++recovering;
+        if (find_from_task_list_by_slab(p,gx,y)>=0) ++marked;
+        if (get_slabmap_block(gx,y)->kind!=SlbT_GOLD) ++worked;
+    }
+    if (t>=1600)
+    {
+        rt_check("crisis",recovering>300,"%d recovery turns with wounded defenders",recovering);
+        rt_check("income",marked && worked,"%d turns marked, %d after mining the seam",marked,worked);
+        rt_done();
+    }
+}
+
 static void rt_assistmine_server(void)
 {
     const PlayerNumber p=rt_human();

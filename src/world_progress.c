@@ -89,6 +89,8 @@
 #include "world_game_rules.h"
 #include "world_keepsake.h"
 #include "world_champion.h"
+#include "world_undead.h"
+#include "world_wild.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -111,7 +113,7 @@ struct WprItem {
 };
 
 /* 47 items. The order is saved (bits of the unlocked mask): only append. */
-static const struct WprItem wpr_items[] = {
+static struct WprItem wpr_items[] = {
     {"RESEARCH", "Library", WprK_Room, 1, WgB_Ruins},
     {"TRAINING", "Training Room", WprK_Room, 1, WgB_Earthen},
     {"WORKSHOP", "Workshop", WprK_Room, 1, WgB_Rocky},
@@ -384,6 +386,15 @@ static uint64_t wpr_mix(uint64_t x)
 
 static void resolve_ids(void)
 {
+    /* Keep the book bit and its drop tier stable. The Undead already own
+     * Graveyard, so this same book teaches Lair instead. */
+    for (int i = 0; i < WPR_ITEMS; ++i)
+        if (!strcmp(wpr_items[i].name, "GRAVEYARD") || !strcmp(wpr_items[i].name, "LAIR"))
+        {
+            wpr_items[i].name = world_undead_faction() ? "LAIR" : "GRAVEYARD";
+            wpr_items[i].label = world_undead_faction() ? "Lair and Hatchery" : "Graveyard";
+            break;
+        }
     for (int i = 0; i < WPR_ITEMS; i++)
     {
         const struct WprItem *it = &wpr_items[i];
@@ -524,9 +535,9 @@ static int book_grade(int circle, unsigned available, uint64_t roll)
 
 /******************************************************************************/
 /* the starting kit */
-static TbBool kit_room(const char *name)
+static TbBool kit_room(PlayerNumber p, const char *name)
 {
-    return (strcmp(name, "TREASURE") == 0) || (strcmp(name, "LAIR") == 0) || (strcmp(name, "GARDEN") == 0);
+    return (strcmp(name, "TREASURE") == 0) || (strcmp(name, world_undead_player(p) ? "GRAVEYARD" : "LAIR") == 0) || (strcmp(name, world_undead_player(p) ? "BLOODY_POOL" : "GARDEN") == 0);
 }
 
 static TbBool kit_power(const char *name)
@@ -549,8 +560,8 @@ static void apply_rule_items(PlayerNumber plyr_idx)
     int off = 0, had = 0, open = 0;
     for (int k = 0; k < world_game_rules_item_count(); k++)
     {
-        const struct WgrItemInfo *it = world_game_rules_item_info(k);
-        if (it->kind == WgrI_Creature)
+        const struct WgrItemInfo *it = world_game_rules_item_for(&game.world_game_rules,k);
+        if (!it || it->kind == WgrI_Creature)
             continue;
         const struct NamedCommand *desc = (it->kind == WgrI_Room) ? room_desc : (it->kind == WgrI_Spell) ? power_desc :
             (it->kind == WgrI_Trap) ? trap_desc : door_desc;
@@ -614,10 +625,15 @@ static void apply_kit(PlayerNumber plyr_idx)
     if (dungeon_invalid(dungeon))
         return;
     update_portal_creatures(plyr_idx, true);
+    if (world_undead_player(plyr_idx))
+    {
+        set_room_available(plyr_idx, RoK_GRAVEYARD, 1, 1);
+        set_room_available(plyr_idx, RoK_BLOODY_POOL, 1, 1);
+    }
     int rooms = 0, powers = 0;
     for (int i = 0; room_desc[i].name != NULL; i++)
     {
-        if ((room_desc[i].num <= 0) || (room_desc[i].num >= game.conf.slab_conf.room_types_count) || kit_room(room_desc[i].name))
+        if ((room_desc[i].num <= 0) || (room_desc[i].num >= game.conf.slab_conf.room_types_count) || kit_room(plyr_idx, room_desc[i].name))
             continue;
         set_room_available(plyr_idx, room_desc[i].num, 0, 0);
         rooms++;
@@ -718,6 +734,23 @@ static void update_portal_creatures(PlayerNumber p, TbBool init)
     struct Dungeon *d = get_players_num_dungeon(p);
     if (dungeon_invalid(d))
         return;
+    if (world_undead_player(p))
+    {
+        if (init)
+            memset(d->creature_allowed, 0, sizeof(d->creature_allowed));
+        const int circle = world_circles_breached(p);
+        for (int i = 0; i < Ur_Count; ++i)
+        {
+            const int rule = world_undead_rule(i);
+            const long model = get_id(creature_desc, world_game_rules_item_for(&game.world_game_rules, rule)->name);
+            /* Green books first drop in Circle 1, red in Circle 3. */
+            const int gate = world_undead_gate(i);
+            if (model > 0 && model < game.conf.crtr_conf.model_count)
+                d->creature_allowed[model] = world_rules_item_on(rule) &&
+                    (circle >= gate || world_rules_item_how(rule) == WgrH_Unlocked);
+        }
+        return;
+    }
     if (init)
     {
         /* Reapply the portal pool on creation and load. This also clears old biome locks.
@@ -1736,8 +1769,13 @@ static void wrl_effect_text(int r, int n, char *out, size_t size)
         snprintf(out, size, "%s", (num->room[WRB_BarracksMixed][rl] >= 2) ? "the Horned Reaper groups with anyone" :
             (num->room[WRB_BarracksMixed][rl] >= 1) ? "creatures that dislike each other group together" : "no change");
         break;
-    case 16: snprintf(out, size, "Vampires need %d corpse%s fewer", num->room[WRB_GraveyardCorpses][rl],
-        (num->room[WRB_GraveyardCorpses][rl] == 1) ? "" : "s"); break;
+    case 16:
+        if (world_undead_faction())
+            snprintf(out,size,"+%d Vampire energy per eligible burial",num->room[WRB_GraveyardCorpses][rl]);
+        else
+            snprintf(out,size,"Vampires need %d corpse%s fewer",num->room[WRB_GraveyardCorpses][rl],
+                (num->room[WRB_GraveyardCorpses][rl]==1) ? "" : "s");
+        break;
     case 4: snprintf(out, size, "new Imps come %d level%s higher", num->power[WPB_ImpLevels][pl],
         (num->power[WPB_ImpLevels][pl] == 1) ? "" : "s"); break;
     case 5: snprintf(out, size, "sees %d%% wider", num->power[WPB_SightRadius][pl]); break;
@@ -1984,6 +2022,8 @@ TbBool world_amenity_bar(PlayerNumber plyr_idx, int kind_class, int kind, int *x
 void world_amenity_reset(void)
 {
     memset(game.world_room_xp, 0, sizeof(game.world_room_xp));
+    memset(game.grave_attraction, 0, sizeof(game.grave_attraction));
+    memset(game.grave_deferred,0,sizeof(game.grave_deferred));
     memset(game.world_workshop_researching, 0, sizeof(game.world_workshop_researching));
     memset(game.world_level_off, 0, sizeof(game.world_level_off));
     memset(wta_caught, 0, sizeof(wta_caught));
@@ -1994,7 +2034,8 @@ size_t world_amenity_save_size(void)
 {
     if (wpr_mode <= 0)
         return 0;
-    return 2 + (size_t)PLAYERS_COUNT * (2 * WRL_ROOMS + 1) + 2 + (size_t)PLAYERS_COUNT + 2 + (size_t)PLAYERS_COUNT;
+    return 2 + (size_t)PLAYERS_COUNT * (2 * WRL_ROOMS + 1) + 2 + (size_t)PLAYERS_COUNT + 2 + (size_t)PLAYERS_COUNT
+        + (world_undead_faction() ? 3 + PLAYERS_COUNT * sizeof(game.grave_attraction[0]) : 0);
 }
 
 void world_amenity_save(uint8_t *buf)
@@ -2017,6 +2058,13 @@ void world_amenity_save(uint8_t *buf)
     *buf++ = (uint8_t)PLAYERS_COUNT;
     for (int p = 0; p < PLAYERS_COUNT; p++)
         *buf++ = (p < PLAYERS_MAX) ? game.world_level_off[p] : 0;
+    if (world_undead_faction())
+    {
+        *buf++ = 'G';
+        *buf++ = PLAYERS_COUNT;
+        *buf++ = Ur_Count;
+        memcpy(buf, game.grave_attraction, PLAYERS_COUNT * sizeof(game.grave_attraction[0]));
+    }
 }
 
 TbBool world_amenity_load(const uint8_t *buf, size_t len)
@@ -2050,6 +2098,16 @@ TbBool world_amenity_load(const uint8_t *buf, size_t len)
         {
             for (int p = 0; (p < o[1]) && (p < PLAYERS_MAX); p++)
                 game.world_level_off[p] = o[2 + p] & 3;
+            const size_t used3 = used2 + 2 + o[1];
+            const uint8_t *g = o + 2 + o[1];
+            if (len >= used3 + 3 && g[0] == 'G')
+            {
+                const size_t stride = g[2] * sizeof(struct GraveAttraction);
+                if (len < used3 + 3 + g[1] * stride)
+                    return false;
+                for (int p = 0; p < min(g[1], PLAYERS_MAX); ++p)
+                    memcpy(game.grave_attraction[p], g + 3 + p * stride, min(stride, sizeof(game.grave_attraction[0])));
+            }
         }
     }
     return true;
@@ -3441,8 +3499,13 @@ static void mirror_one(PlayerNumber c, TbBool exact)
     int rooms = 0, powers = 0, traps = 0;
     for (RoomKind r = 1; r < game.conf.slab_conf.room_types_count; r++)
     {
-        const long want_res = (hd->room_resrchable[r] || (!exact && cd->room_resrchable[r])) ? 1 : 0;
-        const long want_av = (((hd->room_buildable[r] & 1) != 0) || (!exact && ((cd->room_buildable[r] & 1) != 0))) ? 1 : 0;
+        /* An ordinary AI keeper mirrors book progress, not the faction's swapped kit. */
+        if (r == RoK_BLOODY_POOL) continue;
+        const RoomKind source = !world_undead_player(h) ? r :
+            r == RoK_GARDEN ? RoK_BLOODY_POOL :
+            r == RoK_LAIR ? RoK_GRAVEYARD : r == RoK_GRAVEYARD ? RoK_LAIR : r;
+        const long want_res = (hd->room_resrchable[source] || (!exact && cd->room_resrchable[r])) ? 1 : 0;
+        const long want_av = (((hd->room_buildable[source] & 1) != 0) || (!exact && ((cd->room_buildable[r] & 1) != 0))) ? 1 : 0;
         if ((cd->room_resrchable[r] != want_res) || ((cd->room_buildable[r] & 1) != want_av))
         {
             set_room_available(c, r, want_res, want_av);
@@ -3606,11 +3669,30 @@ void world_progress_turn(void)
             repair_trap_looks();
         }
     }
+    /* GRL1 can follow the progression block when loading an old save. */
+    if (wpr_restore_creatures && world_progress_active())
+    {
+        resolve_ids();
+        set_tooltips();
+    }
     if (world_progress_active() && (wpr_restore_creatures || game.play_gameturn % 8 == 0))
     {
         for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
             if (pmask_has(wpr_kit_players, p) && world_player_is_human(p))
+            {
                 update_portal_creatures(p, wpr_restore_creatures);
+                /* Books normally open research first. Also honour a loaded
+                 * Lair and separate Game Rules overrides for living converts. */
+                if (world_undead_player(p))
+                {
+                    struct Dungeon *d = get_players_num_dungeon(p);
+                    const int k = world_game_rules_item_find(WgrI_Room,"GARDEN");
+                    if (!dungeon_invalid(d) && (d->room_buildable[RoK_LAIR]&1) &&
+                        !(d->room_buildable[RoK_GARDEN]&1) && world_rules_item_on(k) &&
+                        world_rules_item_how(k)==WgrH_Endless)
+                        set_room_available(p,RoK_GARDEN,1,1);
+                }
+            }
         wpr_restore_creatures = false;
     }
     wp_poison_turn();
@@ -3955,7 +4037,7 @@ void world_record_kill(const struct Thing *victim, PlayerNumber killer)
 {
     if (!wrec_counts(killer) || !thing_exists(victim) || (victim->owner == killer))
         return;
-    if (victim->owner == PLAYER_GOOD)
+    if (victim->owner == PLAYER_GOOD && !world_wild_creature(victim))
         wps[killer].heroes_killed++;
     else if (!players_creatures_tolerate_each_other(killer, victim->owner))
         wps[killer].creatures_killed++;
@@ -4186,6 +4268,8 @@ void world_progress_seat_reset(PlayerNumber plyr_idx, TbBool keep_record)
     memset(game.world_room_xp[plyr_idx], 0, sizeof(game.world_room_xp[plyr_idx]));
     /* and Upgrading On/Off and the Workshop's choice (2026-12-09, audit 10-2): a keeper starting again, or the seat's
        next player, kept "Upgrading Off" and the last one's Workshop choice (cleared only at a level start or load) */
+    memset(game.grave_attraction[plyr_idx], 0, sizeof(game.grave_attraction[plyr_idx]));
+    game.grave_deferred[plyr_idx]=0;
     game.world_level_off[plyr_idx] = 0;
     game.world_workshop_researching[plyr_idx] = 0;
     wpr_offer_circle[plyr_idx] = 0;
@@ -4495,7 +4579,7 @@ TbBool world_imp_cap_refuses(PlayerNumber plyr_idx, int power_kind)
     if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
         return false;
     const struct PowerConfigStats *powerst = get_power_model_stats(power_kind);
-    if ((powerst == NULL) || (powerst->creature_model != get_players_special_digger_model(plyr_idx)))
+    if ((powerst == NULL) || (undead_digger(plyr_idx, powerst->creature_model) != get_players_special_digger_model(plyr_idx)))
         return false;
     const int imps = world_imp_count(plyr_idx);
     if (imps < world_pentagram_imp_cap(plyr_idx, world_imp_cap_base(plyr_idx))) /* (Swarm) */

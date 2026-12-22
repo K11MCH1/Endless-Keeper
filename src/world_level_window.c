@@ -99,6 +99,11 @@
 #include "world_keepsake.h"
 #include "world_inventory.h"
 #include "world_touch.h"
+#include "world_game_rules.h"
+#include "world_torture.h"
+#include "room_entrance.h"
+#include "config.h"
+#include "ui_front.h"
 #include "post_inc.h"
 
 /* The window in design units (2026-11-25, the user: "Please do the same to the Library panel": the Keeper panel's
@@ -138,6 +143,7 @@
 #define LB_LIFT 640                  /* map units over the floor it floats at */
 #define LB_BOX_ANIM 114              /* the Workshop's trap box: the game's trap crates (objects.cfg WRKBOX_*) */
 
+#define LB_GRAVE 3 /* Treasury mode 2 has its own Inventory window. */
 static int lw_mode = 0;              /* 0 the Library's window, 1 the Workshop's (2026-12-01) */
 static int lb_mode = 0;              /* the room the floating icon is over: 0 a Library (the book), 1 a Workshop (the box) */
 static float lw_u = 1.0f;            /* pixels per design unit */
@@ -194,6 +200,11 @@ static void lw_rect(int n, float *r)
         r[3] = 38.0f;
         return;
     }
+    if (lw_mode == LB_GRAVE)
+    {
+        memset(r,0,sizeof(float)*4); /* read-only, no leveling buttons */
+        return;
+    }
     if (n == LW_SWITCH)
     {
         r[0] = LW_E;
@@ -219,6 +230,12 @@ static void lw_rect(int n, float *r)
  *  (40 of its units, its icon filling 74% as here), within 34..76 units. */
 static void lw_geometry(float u)
 {
+    if (lw_mode == LB_GRAVE)
+    {
+        lw_w = 808;
+        lw_h = 500;
+        return;
+    }
     const float cell_px = 40.0f * world_side_hud_unit();
     lw_cell = max(34.0f, min(76.0f, floorf(cell_px / max(u, 0.1f) + 0.5f)));
     const float title = 2.0f * LW_E + 130.0f + 330.0f; /* (the longer title at its size, and Close) */
@@ -239,7 +256,7 @@ static void lw_place(struct GuiMenu *gmnu)
         lw_geometry(min(u, 8.0f));
         u = min(u, min((float)sw * 0.92f / LW_W, (float)sh * 0.92f / LW_H));
     }
-    lw_u = max(0.72f, u);
+    lw_u = lw_mode == LB_GRAVE ? min(max(0.72f,u),min(sw/LW_W,sh/LW_H)) : max(0.72f,u);
     lw_geometry(lw_u);
     lw_pw = (int)(LW_W * lw_u + 0.5f);
     lw_ph = (int)(LW_H * lw_u + 0.5f);
@@ -303,13 +320,13 @@ static void lw_open(int mode)
         const MenuNumber num = menu_id_to_number(GMnu_LEVEL_WINDOW);
         if (num >= 0)
         {
-            if (window_style == WinStyle_Classic)
+            if (window_style == WinStyle_Classic && lw_mode != LB_GRAVE)
                 lwc_place(get_active_menu(num));
             else
                 lw_place(get_active_menu(num));
         }
     }
-    SYNCLOG("World: the %s window opens", lw_mode ? "Workshop Upgrades" : "Library Upgrades");
+    SYNCLOG("World: the %s window opens", lw_mode == LB_GRAVE ? "Graveyard" : lw_mode ? "Workshop Upgrades" : "Library Upgrades");
 }
 
 void world_level_window_close(void)
@@ -539,8 +556,144 @@ static void lw_paint(TbBool base)
 
 static void lwc_background(struct GuiMenu *gmnu);
 
+/* The Graveyard shares the room window's modal frame, Close and right click.
+ * It is read-only. Every bar belongs to the keeper across all Graveyards. */
+static void grave_panel(struct GuiMenu *gmnu)
+{
+    static struct UmHost panel = { .name = "graveyard", .slot = UmSl_Library };
+    static const int rows[Ur_Count] = {
+        Ur_Wisp, Ur_Shadow, Ur_Zombie, Ur_Skeleton, Ur_Wight, Ur_Lich, Ur_Vampire, Ur_Lord
+    };
+    static const char *const requirements[Ur_Count] = {
+        [Ur_Wisp] = "Graveyard", [Ur_Shadow] = "Treasury",
+        [Ur_Zombie] = "Treasury + Training Room", [Ur_Skeleton] = "Circle 1",
+        [Ur_Wight] = "Workshop", [Ur_Lich] = "9 Library tiles",
+        [Ur_Vampire] = "Circle 3", [Ur_Lord] = "Circle 4 + Temple"
+    };
+    static const char *const locked[] = {
+        "", "Disabled in Game Rules", "", "Build a Graveyard", "Build a Treasury",
+        "Build a Training Room", "Build 9 Library tiles", "Build a Workshop", "Build a Temple", "Creature limit reached"
+    };
+    static const char *const affinity[Ur_Count] = {
+        [Ur_Zombie] = "Double energy from Orcs, Giants, Barbarians and Bile Demons",
+        [Ur_Skeleton] = "Double energy from Archers, Thieves, Tunnellers and Dwarves",
+        [Ur_Wight] = "Double energy from Knights, Samurai and Trolls",
+        [Ur_Lich] = "Double energy from Wizards, Witches, Warlocks, Time Mages and Druids",
+        [Ur_Vampire] = "Double energy from Monks, Fairies and Dark Mistresses",
+        [Ur_Lord] = "Double energy from Avatars, Horned Reapers and Dragons"
+    };
+    lw_place(gmnu);
+    const struct Dungeon *d = get_my_dungeon();
+    if (dungeon_invalid(d) || !world_undead_player(my_player_number)) return;
+    const float u = lw_u, m = (float)lw_margin;
+    const struct UmStyle style = {u, um_host_flat()};
+    const struct UmStyle *st = &style;
+    const int capacity = min(d->max_creatures_attracted, world_rules_creature_cap());
+    const TbBool full = !world_can_recruit(my_player_number);
+    const int close = lw_hot(1) ? (lbDisplay.MLeftButton ? UmS_Down : UmS_Hot) : UmS_Normal;
+    const float mouse_x = (GetMouseX() - lw_px) / u, mouse_y = (GetMouseY() - lw_py) / u;
+    struct GraveStatus bars[Ur_Count];
+    char info[Ur_Count][72], key[1024], army[48];
+    int hover = -1;
+    snprintf(army,sizeof(army),"Army   %d / %d",(int)d->num_active_creatrs,capacity);
+    int len = snprintf(key,sizeof(key),"%s %d %d",army,close,(int)my_player_number);
+    for (int n = 0; n < Ur_Count; ++n)
+    {
+        const int i = rows[n];
+        const float x = LW_E + 384 * (n % 2), y = 112 + 86 * (n / 2);
+        if (mouse_x >= x && mouse_x < x + 368 && mouse_y >= y && mouse_y < y + 78) hover = i;
+        const struct GraveStatus s = bars[i] = grave_status(d,i);
+        char *line = info[i];
+        const size_t size = sizeof(info[i]);
+        if (s.gate == Gr_Circle)
+            snprintf(line,size,"Reach Circle %d%s",world_undead_gate(i),i == Ur_Lord ? " and build a Temple" : "");
+        else if (s.gate != Gr_Open)
+            snprintf(line,size,"%s",locked[s.gate]);
+        else if ((!s.cost || s.order) && full)
+            snprintf(line,size,"Army full");
+        else if ((!s.cost || s.order) && d->total_money_owned < s.wage)
+            snprintf(line,size,"Needs %d gold",s.wage);
+        else if (s.order)
+            snprintf(line,size,"Ready to rise");
+        else if (world_undead_gate(i) && world_rules_item_how(world_undead_rule(i)) == WgrH_Unlocked)
+            snprintf(line,size,"%s",i == Ur_Lord ? "Temple" : "Graveyard");
+        else
+            snprintf(line,size,"%s",requirements[i]);
+        if (s.order)
+        {
+            char blocker[52];
+            snprintf(blocker,sizeof(blocker),"%.50s",line);
+            snprintf(line,size,"Queue %d   /   %s",s.order,blocker);
+        }
+        len += snprintf(key+len,sizeof(key)-len,"|%d %d %d %d %s",s.model,s.energy,s.cost,s.gate,line);
+    }
+    snprintf(key+len,sizeof(key)-len,"|%d",hover);
+    const unsigned long start = LbTimerClock();
+    if (um_host_begin(&panel,lw_pw+2*lw_margin,lw_ph+2*lw_margin,key))
+    {
+        struct UiCanvas *c = &panel.canvas;
+#define G(v) (m + (v) * u)
+#define GW_TEXT(font,sz,x,y,w,h,align,col,str) ui_text_box(c,font,ui_text_fit(font,(sz)*u,0,(w)*u,str),G(x),G(y),(w)*u,(h)*u,align,col,0,!st->flat,str)
+        um_window(c,st,m,m,m+lw_pw,m+lw_ph);
+        GW_TEXT(UiF_Head,28,LW_E,18,375,38,0,UM_BRIGHT,"Graveyard");
+        GW_TEXT(UiF_Body,17,416,18,226,38,2,full ? UM_EMBER : UM_GOLD,army);
+        float r[4];
+        lw_rect(1,r);
+        um_button(c,st,G(r[0]),G(r[1]),G(r[0]+r[2]),G(r[1]+r[3]),UmB_Normal,close,16*u,"Close");
+        um_rule(c,st,G(LW_E),G(68),G(LW_W-LW_E));
+        GW_TEXT(UiF_Head,18,LW_E,73,213,32,0,UM_GOLD_HI,"Necromantic Energy");
+        GW_TEXT(UiF_Body,16,244,73,536,32,2,UM_SOFT,"Burials charge all eligible Undead. Extra energy carries over.");
+        for (int n = 0; n < Ur_Count; ++n)
+        {
+            const int i = rows[n];
+            const struct GraveStatus s = bars[i];
+            const float x = LW_E + 384 * (n % 2), y = 112 + 86 * (n / 2);
+            const TbBool open = s.gate == Gr_Open;
+            const TbBool ready = open && s.order;
+            const char *name = world_game_rules_item_for(&game.world_game_rules,world_undead_rule(i))->label;
+            um_card(c,st,G(x),G(y),G(x+368),G(y+78));
+            um_well(c,st,G(x+10),G(y+11),G(x+66),G(y+67),7*u);
+            if (s.model)
+            {
+                const long sprite = get_creature_model_graphics(s.model,CGI_QuerySymbol);
+                const struct TbSprite *pic = sprite > 0 ? get_button_sprite_for_player(sprite,my_player_number) : NULL;
+                const unsigned char *px = pic ? uf_sprite_true(pic) : NULL;
+                if (px && pic->SWidth && pic->SHeight)
+                {
+                    const float scale = 48*u/max(pic->SWidth,pic->SHeight);
+                    const int w = max(1,(int)(pic->SWidth*scale)), h = max(1,(int)(pic->SHeight*scale));
+                    ui_image_gain(c,(int)G(x+38)-w/2,(int)G(y+39)-h/2,w,h,px,pic->SWidth,pic->SHeight,open ? 1.0f : 0.55f);
+                }
+            }
+            um_frame(c,st,G(x+10),G(y+11),G(x+66),G(y+67),7*u,hover==i || ready);
+            char amount[32];
+            if (s.cost) snprintf(amount,sizeof(amount),"%d / %d",s.energy,s.cost);
+            else snprintf(amount,sizeof(amount),"No corpse");
+            GW_TEXT(UiF_Head,19,x+79,y+6,166,25,0,open ? UM_BRIGHT : UM_SOFT,name);
+            GW_TEXT(UiF_Body,16,x+248,y+6,106,25,2,open ? UM_GOLD_HI : UM_DIM,amount);
+            if (s.cost)
+                um_bar(c,st,G(x+79),G(y+34),G(x+354),G(y+45),min(1.0f,(float)s.energy/s.cost));
+            else
+                um_rule(c,st,G(x+79),G(y+39),G(x+354));
+            GW_TEXT(UiF_Body,16,x+79,y+48,275,23,0,!open ? UM_EMBER : ready ? UM_GOLD_HI : UM_SOFT,info[i]);
+        }
+        const char *hint = hover >= Ur_Zombie ? affinity[hover] :
+            "Higher levels grant more energy. Hover over a creature to see which bodies give double.";
+        GW_TEXT(UiF_Body,16,LW_E,457,752,30,1,UM_SOFT,hint);
+#undef GW_TEXT
+#undef G
+        um_host_painted(&panel,start);
+    }
+    um_host_show(&panel,lw_px-lw_margin,lw_py-lw_margin);
+}
+
 static void lw_background(struct GuiMenu *gmnu)
 {
+    if (lw_mode == LB_GRAVE)
+    {
+        grave_panel(gmnu);
+        return;
+    }
     if (window_style == WinStyle_Classic)
     {
         lwc_background(gmnu);
@@ -608,6 +761,7 @@ static void lw_close_click(struct GuiButton *gbtn)
 
 static void lw_switch_click(struct GuiButton *gbtn)
 {
+    if (lw_mode == LB_GRAVE) return;
     (void)gbtn;
     const TbBool on = world_leveling_on(my_player_number, lw_mode);
     set_players_packet_action(get_my_player(), PckA_WorldLevelFocus, (long)(WRL_LEVEL_SWITCH + lw_mode * 2 + (on ? 0 : 1)), 0, 0, 0);
@@ -616,6 +770,7 @@ static void lw_switch_click(struct GuiButton *gbtn)
 
 static void lw_cell_click(struct GuiButton *gbtn)
 {
+    if (lw_mode == LB_GRAVE) return;
     struct WorldLevelEntry e = {0};
     if (!lw_entry_of(gbtn->content.lval, &e) || !e.owned)
         return;
@@ -975,6 +1130,7 @@ static void lwc_tooltip(void)
 /** A button's drawing: the classic look draws each; the modern one paints them all with the window. */
 static void lw_button_draw(struct GuiButton *gbtn)
 {
+    if (lw_mode == LB_GRAVE) return;
     if (window_style != WinStyle_Classic)
         return;
     if (((lw_btn[1] == gbtn) || (lw_btn[LW_SWITCH] == gbtn)) && (gbtn->content.lval == 0))
@@ -1005,7 +1161,8 @@ void world_level_window_draw_last(void)
 {
     if (!world_level_window_open())
         return;
-    if ((get_local_view_type() != PVT_DungeonTop) || world_keeper_panel_open() || menu_is_active(GMnu_CREATURE_WINDOW))
+    if ((get_local_view_type() != PVT_DungeonTop) || world_keeper_panel_open() || menu_is_active(GMnu_CREATURE_WINDOW) ||
+        (lw_mode == LB_GRAVE && (!world_undead_player(my_player_number) || !get_room_slabs_count(my_player_number,RoK_GRAVEYARD))))
     {
         world_level_window_close();
         return;
@@ -1024,10 +1181,13 @@ void world_level_window_draw_last(void)
         gmnu->draw_cb(gmnu);
     if (gmnu->visual_state == 2)
         draw_menu_buttons(gmnu);
-    if (window_style == WinStyle_Classic)
-        lwc_tooltip();
-    else
-        lw_tooltip();
+    if (lw_mode != LB_GRAVE)
+    {
+        if (window_style == WinStyle_Classic)
+            lwc_tooltip();
+        else
+            lw_tooltip();
+    }
     RendererSetDrawFlags(flg_mem);
     LbTextSetFont(font_mem);
 }
@@ -1040,6 +1200,8 @@ static int lb_mode_of(const struct Room *room)
 {
     if (room_is_invalid(room))
         return -1;
+    if (room->kind == RoK_GRAVEYARD && world_undead_player(room->owner))
+        return LB_GRAVE;
     if (room_role_matches(room->kind, RoRoF_Research))
         return 0;
     if (room_role_matches(room->kind, RoRoF_CratesManufctr))
@@ -1117,6 +1279,45 @@ TbBool world_level_float_gem(struct Coord3d *pos, int *colour, double *size, dou
     *size = lg_size;
     *light = lg_light;
     return true;
+}
+
+/* Same lift and bob as the book. Scale the user's transparent cross to
+ * the projected slab, and use the painted bounds for its hit target. */
+static void grave_cross(int sx, int sy, long scale, double ease)
+{
+    static struct UmHost icon = { .name = "graveyard_cross", .slot = UmSl_LibraryTip };
+    static unsigned char *pixels;
+    static int w, h;
+    static TbBool tried;
+    if (!tried)
+    {
+        tried = true;
+        pixels = world_png_rgba_read(prepare_file_path(FGrp_FxData,"ui_icons/HUD/graveyard_cross.png"),&w,&h);
+    }
+    const unsigned char *px = pixels;
+    if (!px) px = um_icon(get_room_kind_stats(RoK_GRAVEYARD)->medsym_sprite_idx,&w,&h);
+    if (!px || !h || !w) return;
+    /* The initial Heart zoom can put a whole slab across a quarter of the view. */
+    const int limit = max(32, MyScreenHeight / 8);
+    const int ph = max(14,min((int)(scale * 40 / 32),(int)(limit*(0.3+0.7*ease))));
+    const int pw = max(8,ph*w/h);
+    const int left = sx-pw/2, top = sy-ph;
+    const int pad = max(world_touch_enabled() ? 12 : 5,ph/10);
+    lb_x1 = left-pad; lb_x2 = left+pw+pad;
+    lb_y1 = top-pad; lb_y2 = sy+pad;
+    const int alpha = (int)(255*ease);
+    char key[24];
+    snprintf(key,sizeof(key),"cross %d",alpha);
+    if (um_host_begin(&icon,pw,ph,key))
+    {
+        const unsigned long start = LbTimerClock();
+        ui_image(&icon.canvas,0,0,pw,ph,px,w,h,0);
+        if (alpha < 255)
+            for (int k = 0; k < pw*ph*4; ++k)
+                icon.canvas.px[k] = (unsigned char)(icon.canvas.px[k]*alpha/255);
+        um_host_painted(&icon,start);
+    }
+    um_host_show(&icon,left,top);
 }
 
 void world_level_book_draw(void)
@@ -1207,6 +1408,11 @@ void world_level_book_draw(void)
         lb_x1 = lb_y1 = lb_x2 = lb_y2 = 0;
         return;
     }
+    if (lb_mode == LB_GRAVE)
+    {
+        grave_cross(sx,sy,scale,ease);
+        return;
+    }
     /* how much of it is seen, in the steps the renderers have (TRANSPAR4 a third, TRANSPAR8 two thirds, ALPHA_75 three
        quarters: kfx/renderer/DrawState.h; they went 2/3, 1/3, 3/4 before 2026-11-26) */
     TbDrawFlagsMask fade = 0;
@@ -1267,11 +1473,12 @@ TbBool world_level_window_inputs(void)
     }
     /* Android emits the click on finger-up. Take it while the moving gem is
        still under the tap, including when both edges arrive in one frame. */
-    if (lb_mode == 2 && left_button_clicked && world_touch_enabled())
+    if ((lb_mode == 2 || lb_mode == LB_GRAVE) && left_button_clicked && world_touch_enabled())
     {
         left_button_clicked = left_button_held = left_button_released = 0;
         lb_pressed = false;
-        world_inventory_show();
+        if (lb_mode == LB_GRAVE) lw_open(LB_GRAVE);
+        else world_inventory_show();
         return true;
     }
     if (left_button_clicked)
@@ -1453,8 +1660,47 @@ static void ri_test_turn(void)
     }
 }
 
+/* KFX_WORLD_GRAVETEST=T: hover an existing Graveyard, click the actual
+ * floating icon and close the panel, without changing the simulation. */
+static void grave_test_turn(void)
+{
+    static long start = -2;
+    if (start == -2)
+    {
+        const char *v = getenv("KFX_WORLD_GRAVETEST");
+        start = v ? atol(v) : -1;
+    }
+    if (start < 0 || netstate_dedicated() || !world_undead_player(my_player_number)) return;
+    const long t = (long)game.play_gameturn - start;
+    if (t == 0)
+    {
+        const struct Dungeon *d = get_my_dungeon();
+        if (!dungeon_invalid(d)) lw_test_room = d->room_list_start[RoK_GRAVEYARD];
+    }
+    if (t == 35)
+    {
+        lw_test_room = 0;
+        if (lb_mode != LB_GRAVE || !lb_shown) return;
+        const int mouse_x = (lb_x1+lb_x2)/2, mouse_y = (lb_y1+lb_y2)/2;
+        LbMouseSetPosition(mouse_x,mouse_y);
+        left_button_clicked = 1;
+        world_level_window_inputs();
+        left_button_released = 1;
+        world_level_window_inputs();
+        SYNCLOG("Graveyard test: click %d,%d opened %d",mouse_x,mouse_y,(int)world_level_window_open());
+    }
+    if (t == 50 && world_level_window_open() && lw_mode == LB_GRAVE)
+        LbMouseSetPosition(lw_px+(int)(590*lw_u),lw_py+(int)(315*lw_u));
+    if (t == 70 && world_level_window_open() && lw_mode == LB_GRAVE)
+    {
+        lw_close_click(lw_btn[1]);
+        SYNCLOG("Graveyard test: closed %d",(int)!world_level_window_open());
+    }
+}
+
 void world_level_window_turn(void)
 {
+    grave_test_turn();
     ww_test_turn();
     ri_test_turn();
     if (lw_test_at == -2)

@@ -41,6 +41,8 @@
 #include "bflib_keybrd.h"
 #include "game_legacy.h"
 #include "globals.h"
+#include "creature_shadow.h"
+#include <stddef.h>
 #include "world_genahead.h"
 #include "map_data.h"
 #include "map_blocks.h"
@@ -1133,7 +1135,9 @@ enum WorldThingFlags {
 /** What a frozen creature keeps besides its WorldThing: its mood, hunger, wages and kills (the CEX1 block). */
 #define WORLD_CREXT_MAGIC 0x31584543u  /* "CEX1": optional, after the dig flags */
 #define WORLD_CREXT_MAGIC2 0x32584543u /* "CEX2" (2026-12-15): the same with the Keepsakes a creature wears */
+#define WORLD_CREXT_MAGIC3 0x33584543u /* CEX3 adds the absolute expiry of a temporary level loss. */
 #define WORLD_CREXT_V1_BYTES 42
+#define WORLD_CREXT_V2_BYTES offsetof(struct WorldCreatureExt, drain_until)
 #pragma pack(1)
 struct WorldCreatureExt {
     uint16_t ordinal;           /* its index in the chunk's things */
@@ -1151,6 +1155,7 @@ struct WorldCreatureExt {
     uint8_t blood_type;
     uint8_t spare[3];
     uint32_t keepsakes;         /* (CEX2) its Keepsakes' set: number | key << 16 (world_keepsake.c; 0: none) */
+    GameTurn drain_until;
 };
 #pragma pack()
 
@@ -1743,7 +1748,8 @@ static void apply_stamps(int32_t cx, int32_t cy, struct WorldChunkData *cd)
                     const int64_t sx = ssx + st->dx, sy = ssy + st->dy;
                     if ((sx < ox1) || (sx > ox2) || (sy < oy1) || (sy > oy2) || !stamp_structure_cell(src->slabs[j], src->owners[j]))
                         continue;
-                    long model = get_id(wt->is_creature ? creature_desc : object_desc, wt->name);
+                    long model = get_id(wt->is_creature ? creature_desc : object_desc,
+                        (wt->is_creature && wt->owner == WgO_Player && world_undead_faction() && !strcmp(wt->name, "IMP")) ? "CRAWLING_HAND" : wt->name);
                     if (model <= 0)
                         continue;
                     const double tx = wt->x + (double)st->dx * STL_PER_SLB, ty = wt->y + (double)st->dy * STL_PER_SLB;
@@ -2485,7 +2491,8 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
         struct WorldThing *th = &cd->things[cd->thing_count];
         memset(th, 0, sizeof(*th));
         th->oclass = wt->is_creature ? TCls_Creature : TCls_Object;
-        long model = get_id(wt->is_creature ? creature_desc : object_desc, wt->name);
+        long model = get_id(wt->is_creature ? creature_desc : object_desc,
+                        (wt->is_creature && wt->owner == WgO_Player && world_undead_faction() && !strcmp(wt->name, "IMP")) ? "CRAWLING_HAND" : wt->name);
         if (model <= 0)
         {
             WARNLOG("World: unknown %s %s", wt->is_creature ? "creature" : "object", wt->name);
@@ -2814,7 +2821,7 @@ static TbBool record_pack(const struct WorldChunkData *cd, uint8_t **out, uint32
     rec_put_masks(&w, cd->dig, WG_CHUNK_CELLS, words);
     if (cd->ext_count > 0)
     {
-        rec_u32(&w, WORLD_CREXT_MAGIC2);
+        rec_u32(&w, WORLD_CREXT_MAGIC3);
         rec_u32(&w, (uint32_t)cd->ext_count);
         rec_put(&w, cd->ext, (uint32_t)(sizeof(struct WorldCreatureExt) * cd->ext_count));
     }
@@ -2927,20 +2934,22 @@ static TbBool load_chunk_record(int32_t cx, int32_t cy, struct WorldChunkData *c
     if ((magic == WORLD_REC_MAGIC_V4) || (magic == WORLD_REC_MAGIC_V3))
         rec_get_masks16(&r, cd->dig, WG_CHUNK_CELLS);
     cd->thing_count = r.bad ? 0 : (int)n;
-    if (!r.bad && (r.len - r.pos >= 8) && ((rec_peek_u32(&r) == WORLD_CREXT_MAGIC) || (rec_peek_u32(&r) == WORLD_CREXT_MAGIC2)))
+    if (!r.bad && (r.len - r.pos >= 8) && ((rec_peek_u32(&r) == WORLD_CREXT_MAGIC) || (rec_peek_u32(&r) == WORLD_CREXT_MAGIC2) ||
+        (rec_peek_u32(&r) == WORLD_CREXT_MAGIC3)))
     {
-        const TbBool v1 = (rec_get_u32(&r) == WORLD_CREXT_MAGIC);
+        const uint32_t version = rec_get_u32(&r);
         const uint32_t ne = rec_get_u32(&r);
-        const size_t each = v1 ? WORLD_CREXT_V1_BYTES : sizeof(struct WorldCreatureExt);
+        const size_t each = version == WORLD_CREXT_MAGIC ? WORLD_CREXT_V1_BYTES :
+            version == WORLD_CREXT_MAGIC2 ? WORLD_CREXT_V2_BYTES : sizeof(struct WorldCreatureExt);
         if ((ne <= WORLD_MAX_THINGS_PER_CHUNK) && (r.len - r.pos >= each * ne))
         {
-            if (v1)
+            if (version != WORLD_CREXT_MAGIC3)
             {
-                /* (a record from before the Keepsakes' sets: each creature's part as it was, no gems) */
+                /* Older records have no drain timer. CEX1 also predates Keepsakes. */
                 for (uint32_t k = 0; k < ne; k++)
                 {
                     memset(&cd->ext[k], 0, sizeof(cd->ext[k]));
-                    rec_get(&r, &cd->ext[k], WORLD_CREXT_V1_BYTES);
+                    rec_get(&r, &cd->ext[k], (uint32_t)each);
                 }
             } else
                 rec_get(&r, cd->ext, (uint32_t)(sizeof(struct WorldCreatureExt) * ne));
@@ -3147,6 +3156,7 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
                 e->kills_num_allied = cctrl->kills_num_allied;
                 e->kills_num_enemy = cctrl->kills_num_enemy;
                 e->blood_type = cctrl->blood_type;
+                e->drain_until = cctrl->drain_until;
                 {
                     const uint16_t md = world_misdeeds_freeze(thing); /* Misdeeds: its record's number */
                     e->spare[0] = (uint8_t)(md & 0xFF);
@@ -3768,6 +3778,11 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             world_misdeeds_thaw(thing, (uint16_t)(ext->spare[0] | (ext->spare[1] << 8)));
             world_siege_role_thaw(thing, ext->spare[2]);
             world_keepsake_thaw(thing, ext->keepsakes); /* the Keepsakes it wore */
+        }
+        if (ext && ext->drain_until && !creature_control_invalid(cctrl))
+        {
+            cctrl->drain_until = ext->drain_until;
+            if ((GameTurnDelta)(get_gameturn()-ext->drain_until) >= 0) shadow_restore(thing);
         }
         if ((th->flags & WTF_WaterAmbush) && creature_submerge_begin(thing,true))
             thing->flags |= TAF_WaterAmbush;
@@ -8198,12 +8213,41 @@ static void world_spread_abilities(void)
         return; /* creatures stop at level 10 here: the stock levels stay */
     int changed = 0;
     const long imp = get_id(creature_desc, "IMP");
+    const long ghost = get_id(creature_desc, "GHOST");
     for (ThingModel model = 1; model < game.conf.crtr_conf.model_count; model++)
     {
         struct CreatureModelConfig *crconf = creature_stats_get(model);
+        if (model == get_id(creature_desc,"WILL_O_WISP"))
+            continue; /* Shock, Freeze and Lightning Bolt stay at 1, 7 and 10. */
+        if (model == get_id(creature_desc,"SHADOW")) continue; /* Swipe at 3 and Vanish at 6. */
+        if (model == get_id(creature_desc,"LICH")) continue;
+        if (model == get_id(creature_desc,"WIGHT")) continue; /* 1, 3, 7 and 10 */
         if (model == get_id(creature_desc,"EARTH_ELEMENTAL"))
             continue; /* Keep Boulder Throw at 3, Grab at 6 and Shatter at 10 in extended worlds. */
-        if (model == imp)
+        if (model == ghost)
+        {
+            /* Consecration is automatic at 2. Offset the other Endless unlocks
+             * once, including on worlds saved with the previous progression. */
+            for (int i=0; i<LEARNED_INSTANCES_COUNT; ++i)
+            {
+                int level;
+                switch (crconf->learned_instance_id[i])
+                {
+                case CrInst_INVISIBILITY: level=4; break;
+                case CrInst_REBOUND: level=11; break;
+                case CrInst_WIND: level=21; break;
+                case CrInst_DRAIN: level=31; break;
+                default: continue;
+                }
+                if (crconf->learned_instance_level[i]!=level)
+                {
+                    crconf->learned_instance_level[i]=level;
+                    ++changed;
+                }
+            }
+            continue;
+        }
+        if (model == imp || model == get_id(creature_desc,"CRAWLING_HAND"))
         {
             /* the Imp's abilities keep their stock levels; a world saved before has the moved ones in its config
                overlay, which the load puts back: the stock ones (the config as loaded from files) again */
@@ -9967,6 +10011,16 @@ static void world_testzoom(void)
         return;
     struct DungeonCamera pose = ustate->dungeon_camera;
     pose.zoom[false] = (int32_t)zoom;
+    const char *test = getenv("KFX_RULETEST");
+    if (test && !strcmp(test,"bloodpool"))
+    {
+        struct Thing *heart=find_players_dungeon_heart(my_player_number);
+        if (thing_exists(heart))
+        {
+            pose.x=heart->mappos.x.val+12*COORD_PER_STL;
+            pose.y=heart->mappos.y.val;
+        }
+    }
     ustate->dungeon_camera = pose;
     sync_local_camera_pose(get_my_user(), &pose);
     SYNCLOG("World test: view zooms to %ld", zoom);

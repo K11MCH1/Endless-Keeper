@@ -220,6 +220,7 @@ static const struct WorldShiftTag shift_tags[] = {
     {"UserState", "full_slab_cursor", WSK_Keep},
     {"CreatureControl", "target_room_id", WSK_Keep}, {"CreatureControl", "party.target_plyr_idx", WSK_Keep},
     {"CreatureControl", "timebomb_target_id", WSK_Keep},
+    {"CreatureControl", "shadow_target_birth", WSK_Keep}, {"CreatureControl", "vanish_target", WSK_Keep},
     {"Ariadne", "current_waypoint", WSK_Keep}, {"Ariadne", "stored_waypoints", WSK_Keep},
     {"Ariadne", "total_waypoints", WSK_Keep}, {"Ariadne", "straight_dist_to_next_waypoint", WSK_Keep},
     {"Thing_shot", "shot.target_idx", WSK_Keep}, {"Thing_shot_lizard", "shot_lizard.target_idx", WSK_Keep},

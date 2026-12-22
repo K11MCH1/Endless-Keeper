@@ -33,6 +33,7 @@
 
 #include "keeperfx.hpp"
 #include "world_seasons.h"
+#include "room_entrance.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -61,6 +62,8 @@ TbBool add_body_to_graveyard(struct Thing *deadtng, struct Room *room)
     }
     room->used_capacity++;
     deadtng->corpse.laid_to_rest = 1;
+    /* Before the carrier transfers ownership. Reburials no longer belong to the enemy. */
+    grave_harvest(room->owner, deadtng);
     deadtng->health = game.conf.rules[room->owner].rooms.graveyard_convert_time * world_season_grave_pct(room->owner) / 100; /* endless: the Rot */
     return true;
 }

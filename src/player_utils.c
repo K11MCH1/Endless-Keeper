@@ -64,6 +64,7 @@
 #include "world_pages.h"
 #include "net_state.h"
 #include "world_workshop.h"
+#include "world_keeper_ai.h"
 #include "world_rules.h"
 #include "post_inc.h"
 
@@ -427,6 +428,8 @@ long take_money_from_dungeon_f(PlayerNumber plyr_idx, GoldAmount amount_take, Tb
         take_remain = dungeon->total_money_owned;
         amount_take = dungeon->total_money_owned;
     }
+    if (total_money<5000 && world_keeper_ai_trace() && world_keeper_ai_is_assistant(plyr_idx))
+        SYNCLOG("Assist spending p=%d source=%s fee=%ld balance=%ld",(int)plyr_idx,func_name,(long)amount_take,(long)total_money);
     GoldAmount offmap_money = dungeon->offmap_money_owned;
     if (offmap_money > 0)
     {

@@ -75,6 +75,7 @@
 #include "world_stream.h"
 #include "world_threat.h"
 #include "world_undead.h"
+#include "room_entrance.h"
 #include "world_workshop.h"
 #include "world_wild.h"
 #include "post_inc.h"
@@ -167,7 +168,7 @@ struct Status {
     long deadline, reserve;
     int risk, mode, goal, last_goal, raid_range;
     int reach, stage, routes, heading, distance, fronts, held, casualties, peak_party;
-    TbBool under_attack, camp_march, bell_warning, alarm_party;
+    TbBool under_attack, camp_march, bell_warning, alarm_party, crisis;
     int orders_left, alarms;
     uint16_t posted[Party];
     int8_t post_x[Party],post_y[Party];
@@ -597,7 +598,7 @@ struct Situation {
     int gem_route, mine_steps;
     TbBool bought, gem_running;
     double power;
-    TbBool disabled, bridge, full, urgent, local_work, raid, siege_warning, refuel, inner;
+    TbBool disabled, bridge, full, urgent, local_work, raid, siege_warning, refuel, inner, recovering;
     uint8_t castle_checked[PLAYERS_MAX];
 };
 
@@ -1394,7 +1395,21 @@ static int strength_required(const struct Site *m)
 static long payroll(const struct Dungeon *d,TbBool urgent,TbBool warned,TbBool siege)
 {
     const long pay=max(2000L,(long)d->creatures_total_pay*((urgent || warned) ? 2 : 1)+1000);
-    return pay+((warned || siege) && d->num_active_creatrs ? 1000 : 0);
+    long arrival=0;
+    if (world_undead_player(d->owner))
+    {
+        int order=Ur_Count;
+        for (int i=Ur_Zombie;i<Ur_Count;++i)
+        {
+            const struct GraveStatus s=grave_status(d,i);
+            if (s.gate==Gr_Open && s.order && s.order<order)
+            {
+                arrival=s.wage;
+                order=s.order;
+            }
+        }
+    }
+    return pay+arrival+((warned || siege) && d->num_active_creatrs ? 1000 : 0);
 }
 
 /* Respect the coming payday while laying down rooms one slab at a
@@ -1416,7 +1431,8 @@ long world_assist_reserve(PlayerNumber p,RoomKind kind)
         hold=world_raid_on(p) || (risk && time<=(risk==3 ? 4*Minute : Minute));
         reserve=payroll(d,hold,warned,risk==3);
     }
-    if (!hold && (kind==RoK_TREASURE || kind==RoK_GARDEN || kind==RoK_LAIR) &&
+    if (!hold && (kind==RoK_TREASURE || kind==RoK_GARDEN || kind==RoK_LAIR ||
+        (world_undead_player(p) && (kind==RoK_BLOODY_POOL || kind==RoK_GRAVEYARD))) &&
         get_room_slabs_count(p,kind)<4) return d->creatures_total_pay;
     return max(2000L,reserve);
 }
@@ -1573,7 +1589,7 @@ void world_assist_stand_down(PlayerNumber p)
 static TbBool local_target(const struct Situation *b, int64_t x, int64_t y)
 {
     const int64_t dx=x-b->hx, dy=y-b->hy;
-    if (b->refuel && !b->urgent && !b->raid)
+    if (b->refuel && !b->recovering && !b->urgent && !b->raid)
         return max(llabs(dx),llabs(dy))<=max(60,b->reach);
     if (max(llabs(dx),llabs(dy))>32) return false;
     if (!b->raid || !b->a->front) return true;
@@ -1618,6 +1634,7 @@ static int choose_target(struct Situation *b)
         if (b->d->total_money_owned<b->reserve && m->kind!=Ore && m->kind!=Mine &&
             m->kind!=Hoard && m->kind!=Scout && m->kind!=Portal) continue;
         if (b->local_work && (need || !local_target(b,m->x,m->y))) continue;
+        if (b->recovering && m->kind!=Mine && m->kind!=Ore && m->kind!=Hoard) continue;
         if (b->refuel && m->kind!=Ore && m->kind!=Hoard && m->kind!=Mine && range(b,m)>32) continue;
         if (need && (need > Party || b->mode != KaiA_Aggressive || b->healthy - reserve < need ||
             b->disabled || !operation_fits(b,m,need)))
@@ -1626,7 +1643,8 @@ static int choose_target(struct Situation *b)
         switch (m->kind)
         {
         case Portal:
-            priority = !b->d->num_active_creatrs && !b->d->room_list_start[RoK_ENTRANCE] ? 600 : b->full ? 195 : 96;
+            priority = !world_undead_player(b->p) && !b->d->num_active_creatrs &&
+                !b->d->room_list_start[RoK_ENTRANCE] ? 600 : b->full ? 195 : 96;
             if (m->force && m->force<=32 && b->d->room_list_start[RoK_ENTRANCE] &&
                 !world_player_owns_portal_in(b->p,1u<<(m->force-1))) priority+=55;
             if (!safe_destination(b,m)) continue;
@@ -1681,7 +1699,7 @@ static int choose_target(struct Situation *b)
         if (priority > score) { score = priority; best = i; }
     }
     if (best >= 0) return best;
-    return world_stream_can_scout() ? frontier(b,reach) : -1;
+    return !b->recovering && world_stream_can_scout() ? frontier(b,reach) : -1;
 }
 
 static void dispatch(struct Situation *b, struct AssistOrders *o)
@@ -1769,7 +1787,7 @@ static void dispatch(struct Situation *b, struct AssistOrders *o)
         b->mode==KaiA_Aggressive && !a->pressure && m->kind!=Scout;
     o->prospect = b->d->total_money_owned < b->reserve+2500 && !b->raid && !b->urgent &&
         (m->kind==Ore || m->kind==Mine || m->kind==Scout);
-    o->first = m->kind == Portal && !b->d->room_list_start[RoK_ENTRANCE];
+    o->first = m->kind == Portal && !world_undead_player(b->p) && !b->d->room_list_start[RoK_ENTRANCE];
     if (!o->first && !o->party && !a->committed) work_faces(b);
     /* A freshly assigned adjacent gold face is already connected.
      * Keep it when the next thought selects a different vein, otherwise
@@ -2605,9 +2623,11 @@ struct AssistOrders world_assist_plan(PlayerNumber p, int mode, struct Computer2
     const TbBool crisis = b.disabled || (b.hurt >= 2 && b.hurt*2 >= b.healthy);
     /* A fighter alternating between resting and battle should not
      * restart and cancel a tunnel every planning turn. */
-    if (crisis) a->recover=max(a->recover,now+Minute/4);
+    if (crisis && !s->crisis) a->recover=max(a->recover,now+Minute/4);
+    s->crisis=crisis;
     const TbBool siege = b.danger == 3;
-    const TbBool opening = !d->num_active_creatrs && !d->room_list_start[RoK_ENTRANCE] && d->num_active_diggers;
+    const TbBool opening = !d->num_active_creatrs && d->num_active_diggers &&
+        !d->room_list_start[world_undead_player(p) ? RoK_GRAVEYARD : RoK_ENTRANCE];
     /* Keep the full reserve for spending and new deployments. A party
      * making progress can finish a fight through a small fluctuation
      * while the next payroll and a safety margin are covered. */
@@ -2640,13 +2660,19 @@ struct AssistOrders world_assist_plan(PlayerNumber p, int mode, struct Computer2
         }
         SYNCLOG("Assist player %d knows %d sites",(int)p,known);
     }
-    b.refuel=o.phase==AsEstablish && d->total_money_owned<b.reserve && d->num_active_diggers;
-    b.local_work = (o.phase==AsRecover && b.disabled && !b.raid && !b.urgent && !intruder) ||
-        (o.phase==AsPrepare && !s->bell_warning && !siege && (b.danger==1 || !b.deadline)) ||
+    /* Wounds hold back the army, not the entire economy. Keep the
+     * search local and never scout or launch a party while recovering. */
+    b.recovering=o.phase==AsRecover;
+    const TbBool local_window=!s->bell_warning && !siege && (b.danger==1 || !b.deadline);
+    const TbBool safe_recovery=b.recovering && !raid && (!b.urgent || local_window) && !intruder &&
+        !b.siege_warning && !a->committed && d->num_active_diggers;
+    b.refuel=(o.phase==AsEstablish || safe_recovery) && d->total_money_owned<b.reserve && d->num_active_diggers;
+    b.local_work = safe_recovery ||
+        (o.phase==AsPrepare && local_window) ||
         b.refuel;
     const TbBool act=(o.phase==AsExpand || (b.local_work && !a->committed)) &&
         mode!=KaiA_Move && (!a->committed || (mode==KaiA_Aggressive && a->target));
-    const TbBool keep_income=mode!=KaiA_Move && o.phase!=AsDefend && !crisis && !s->bell_warning;
+    const TbBool keep_income=mode!=KaiA_Move && o.phase!=AsDefend && (!crisis || safe_recovery) && !s->bell_warning;
     const TbBool check_supply=mode!=KaiA_Move && !crisis && !intruder && !siege && !b.siege_warning &&
         !s->camp_march && !s->alarm_party && !s->bell_warning && !a->committed &&
         d->num_active_diggers>=7 && b.healthy>=4 &&
@@ -2683,6 +2709,10 @@ struct AssistOrders world_assist_plan(PlayerNumber p, int mode, struct Computer2
         (o.urgent || b.siege_warning || a->pressure || (mode == KaiA_Defensive && a->front));
     defence_line(&b,front,&o);
     s->held=max(0,b.healthy-a->committed);
+    if (world_keeper_ai_trace() && (o.phase!=s->phase || !(now%640)))
+        SYNCLOG("Assist economy p=%d hurt=%d healthy=%d disabled=%d crisis=%d recovery=%d local=%d raid=%d urgent=%d pool=%d gold=%ld reserve=%ld",
+            (int)p,b.hurt,b.healthy,b.disabled,crisis,b.recovering,b.local_work,raid,o.urgent,
+            get_room_slabs_count(p,RoK_BLOODY_POOL)>0,(long)d->total_money_owned,b.reserve);
     if (!s->valid || s->phase != o.phase || s->mode != mode || s->last_goal != s->goal)
         SYNCLOG("Assist player %d %s %s, healthy %d, risk %d, goal %s",(int)p,builds[mode],phases[o.phase],b.healthy,b.danger,goals[s->goal]);
     s->last_goal = s->goal;

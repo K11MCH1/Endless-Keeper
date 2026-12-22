@@ -344,7 +344,7 @@ static const struct GuiMenu *cp_scrollable(void)
     for (int k = 0; k < ACTIVE_MENUS_COUNT; ++k)
     {
         const struct GuiMenu *m = &active_menus[k];
-        if (!m->is_turned_on || m->visual_state != 2)
+        if (!menu_is_shown(m) || m->visual_state != 2)
             continue;
         const struct CpList *list = cp_list(m->ident);
         if ((list && list->last) || (m->ident == GMnu_CREATURE && no_of_breeds_owned > cp_cr_rows))
@@ -382,7 +382,7 @@ TbBool world_classic_panel_mouse_over(void)
     if (!world_classic_panel_on() || !local_state.show_gui || (get_local_view_type() != PVT_DungeonTop))
         return false;
     const struct GuiMenu *mm = get_active_menu(menu_id_to_number(GMnu_MAIN));
-    if (!mm->is_turned_on)
+    if (!menu_is_shown(mm))
         return false;
     const long mx = GetMouseX(), my = GetMouseY();
     return (mx >= mm->pos_x) && (mx < mm->pos_x + mm->width) && (my >= mm->pos_y + mm->height) && (my < (long)MyScreenHeight);
@@ -404,7 +404,7 @@ static void cp_test_log(const char *what)
         if (((gbtn->flags & LbBtnF_Active) == 0) || (gbtn->scr_pos_y < -1000))
             continue;
         const struct GuiMenu *gmnu = get_active_menu(gbtn->gmenu_idx);
-        if (!gmnu->is_turned_on)
+        if (!menu_is_shown(gmnu))
             continue;
         if ((gbtn->id_num >= BID_MSG_EV01) && (gbtn->id_num <= BID_MSG_EV13))
         {

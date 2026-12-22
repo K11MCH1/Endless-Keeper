@@ -3566,7 +3566,7 @@ short get_gui_inputs(short gameplay_on)
           gbtn->flags &= ~LbBtnF_MouseOver;
           gbtn->button_state_left_pressed = 0;
           gbtn->button_state_right_pressed = 0;
-          if ((gbtn->maintain_call != NULL) && get_active_menu(gbtn->gmenu_idx)->is_turned_on)
+          if ((gbtn->maintain_call != NULL) && menu_is_shown(get_active_menu(gbtn->gmenu_idx)))
               gbtn->maintain_call(gbtn);
       }
       busy_doing_gui = 1;
@@ -3623,7 +3623,7 @@ short get_gui_inputs(short gameplay_on)
       gbtn = &active_buttons[gidx];
       if ((gbtn->flags & LbBtnF_Active) == 0)
           continue;
-      if (!get_active_menu(gbtn->gmenu_idx)->is_turned_on)
+      if (!menu_is_shown(get_active_menu(gbtn->gmenu_idx)))
           continue;
       Gf_Btn_Callback callback = gbtn->maintain_call;
       if (callback != NULL)

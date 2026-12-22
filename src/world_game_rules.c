@@ -170,6 +170,54 @@ typedef char wgr_rules_fit[(WgrR_Count <= WGR_RULES) ? 1 : -1];
 #define WGR_SAVE_MAGIC_VERSION 1
 #define WGR_TEXT_PREFIX "1:"
 
+/* Creature option bytes have a faction-specific interpretation. The Keeper
+ * roster and all pre-faction games keep their original indices. */
+static const struct WgrItemInfo recruits[Ur_Count] = {
+    {WgrI_Creature, 0, 0, "WILL_O_WISP", "Will-O-Wisp"},
+    {WgrI_Creature, 0, 0, "SHADOW", "Shadow"},
+    {WgrI_Creature, 0, 0, "ZOMBIE", "Zombie"},
+    {WgrI_Creature, 0, 0, "LICH", "Lich"},
+    {WgrI_Creature, 0, 0, "WIGHT", "Wight"},
+    {WgrI_Creature, 0, 0, "VAMPIRE", "Vampire"},
+    {WgrI_Creature, 0, 0, "SKELETON", "Skeleton"},
+    {WgrI_Creature, 0, 0, "VAMPIRE_LORD", "Vampire Lord"},
+};
+int world_undead_gate(int i)
+{
+    return i == Ur_Lord ? 4 : i == Ur_Vampire ? 3 : i == Ur_Skeleton ? 1 : 0;
+}
+
+int world_undead_rule(int recruit)
+{
+    static int first = -1;
+    if (first < 0) first = world_game_rules_item_find(WgrI_Creature, "FLY");
+    return first + recruit;
+}
+
+const struct WgrItemInfo *world_game_rules_item_for(const struct WorldGameRules *r, int k)
+{
+    const struct WgrItemInfo *it = world_game_rules_item_info(k);
+    if (!it || !r || r->faction != WgrF_Undead) return it;
+    if (it->kind == WgrI_Creature)
+    {
+        /* Use the first spare faction byte so existing saves retain every option. */
+        static const struct WgrItemInfo pool = {WgrI_Room, 1, 0, "BLOODY_POOL", "Bloody Pool"};
+        int i = k - world_undead_rule(0);
+        if (i == Ur_Count) return &pool;
+        return (i >= 0 && i < Ur_Count) ? &recruits[i] : NULL;
+    }
+    static const struct WgrItemInfo garden = {WgrI_Room, 0, 0, "GARDEN", "Hatchery"};
+    if (!strcmp(it->name, garden.name)) return &garden;
+    static const struct WgrItemInfo grave = {WgrI_Room, 1, 0, "GRAVEYARD", "Graveyard"};
+    static const struct WgrItemInfo lair = {WgrI_Room, 0, 0, "LAIR", "Lair"};
+    static const struct WgrItemInfo hand = {WgrI_Spell, 1, 0, "POWER_IMP", "Create Crawling Hand"};
+    if (!strcmp(it->name, grave.name)) return &grave;
+    if (!strcmp(it->name, lair.name)) return &lair;
+    if (!strcmp(it->name, hand.name)) return &hand;
+    return it;
+}
+
+static struct WorldGameRules wgr_other;
 static struct WorldGameRules wgr_draft;  /* Create World's */
 static struct WorldGameRules wgr_next;   /* the next new world's */
 static TbBool wgr_next_set;
@@ -210,6 +258,23 @@ struct WorldGameRules *world_game_rules_draft(void)
 void world_game_rules_draft_reset(void)
 {
     memset(&wgr_draft, 0, sizeof(wgr_draft));
+    memset(&wgr_other, 0, sizeof(wgr_other));
+    wgr_other.faction = WgrF_Undead;
+}
+
+void world_game_rules_faction(int faction)
+{
+    if (faction != wgr_other.faction) return;
+    const struct WorldGameRules tmp = wgr_draft;
+    wgr_draft = wgr_other;
+    wgr_other = tmp;
+}
+
+TbBool world_game_rules_default_options(const struct WorldGameRules *r)
+{
+    struct WorldGameRules options = *r;
+    options.faction = WgrF_Keeper;
+    return world_game_rules_is_default(&options);
 }
 
 int world_game_rules_choice_of(const struct WorldGameRules *r, int rule)
@@ -399,10 +464,11 @@ static void wgr_log(const struct WorldGameRules *r)
         world_game_rules_number_in(r, WgrN_CreatureCap), WGR_CAP_START, world_game_rules_number_in(r, WgrN_PerPortal));
     for (int k = 0; k < WGR_ITEMS_USED; k++)
     {
-        if (r->item[k] == 0)
+        const struct WgrItemInfo *item = world_game_rules_item_for(r,k);
+        if (!item || r->item[k] == 0)
             continue;
         static const char *const how[3] = {"Endless default", "Unlocked", "Researched"};
-        SYNCLOG("World rules: %s %s, %s", wgr_items[k].label, world_game_rules_item_on_in(r, k) ? "available" : "not available",
+        SYNCLOG("World rules: %s %s, %s", item->label, world_game_rules_item_on_in(r, k) ? "available" : "not available",
             how[world_game_rules_item_how_in(r, k)]);
     }
 }
@@ -466,6 +532,16 @@ static const struct WorldGameRules *wgr(void)
     if (netstate_is_client()) /* mp: net */ /* (the server's rules, streamed) */
         return &game.world_game_rules;
     return &wgr_live;
+}
+
+TbBool world_undead_faction(void)
+{
+    return world_mode_active() && wgr()->faction == WgrF_Undead;
+}
+
+TbBool world_undead_player(PlayerNumber p)
+{
+    return world_undead_faction() && world_player_is_human(p);
 }
 
 int world_game_rule(int rule)

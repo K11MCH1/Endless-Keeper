@@ -61,6 +61,7 @@ void world_circles_turn(void);
 void world_circles_want_chunks(void (*want)(int64_t wx, int64_t wy, int r));
 /** The banner, drawn over the game view. */
 void world_circles_draw(void);
+void world_circles_draw_cleared(int age, int duration);
 /** A thin client: a server notice that is a circle message (not shown as chat). */
 TbBool world_circles_net_notice(const char *text);
 /** The full-screen map: a circle's name when the keeper looking has breached it, else NULL. */

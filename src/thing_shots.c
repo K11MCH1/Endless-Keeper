@@ -21,6 +21,10 @@
 #include "thing_shots.h"
 
 #include "globals.h"
+#include "engine_camera.h"
+#include "player_data.h"
+#include "creature_shadow.h"
+#include "creature_instances.h"
 #include "world_boss.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
@@ -1139,7 +1143,7 @@ int weight_calculated_push_strenght(int weight, int push_strength)
     return adjusted_push_strength;
 }
 
-long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coord3d *pos)
+static long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coord3d *pos, CrInstance source)
 {
     struct ShotConfigStats* shotst = get_shot_model_stats(shotng->model);
     long throw_strength = shotst->push_on_hit;
@@ -1148,7 +1152,8 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
         return 0;
     struct Thing* shooter = get_parent_thing(shotng);
     struct CreatureControl* tgcctrl = creature_control_get_from_thing(trgtng);
-    if (world_keepsake_dodges(trgtng, shooter))
+    const TbBool opportunity = creature_opportunity_attack(shooter,source);
+    if (!opportunity && world_keepsake_dodges(trgtng, shooter))
     {
         /* endless: a Keepsake's Displacement - the blow misses (the shot goes as after a hit) */
         if (shotst->destroy_on_first_hit)
@@ -1171,7 +1176,7 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
             apply_damage_to_thing_and_display_health(othtng, odmg, thing_is_invalid(shooter) ? -1 : shooter->owner);
         }
     }
-    long damage = get_damage_of_melee_shot(shotng, trgtng, flag_is_set(shotst->model_flags, ShMF_NeverBlock));
+    long damage = get_damage_of_melee_shot(shotng, trgtng, opportunity || flag_is_set(shotst->model_flags, ShMF_NeverBlock));
     damage = world_misdeeds_adjust_damage(trgtng, shooter, damage); /* endless: the vices */
     damage = world_misdeeds_shot_damage(shotng, shooter, trgtng, damage); /* endless: Lessons, Breeds */
     damage = world_pentagram_adjust_damage(trgtng, shooter, damage); /* endless: the Pentagram */
@@ -1201,6 +1206,8 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
         {
             give_shooter_drained_health(shooter, damage / 2);
         }
+        if (damage > 0 && source > 0 && creature_instances_func_list[creature_instance_info_get(source)->func_idx] == draining_swipe)
+            shadow_drain(trgtng);
         world_intimidate_hurt(trgtng, shooter, damage); /* endless: the hate list (Threat) */
         world_keepsake_melee_hit(shooter, trgtng, damage); /* endless: Keepsakes' Lifesteal, Knockback, Rupture, Destruction, Hate */
         if (shotst->cast_spell_kind != 0)
@@ -1232,10 +1239,12 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
                 WARNDBG(8, "The %s index %d owner %d cannot group; invalid parent", thing_model_name(shotng), (int)shotng->index, (int)shotng->owner);
             }
         }
-        if (shotst->target_hitstop_turns != 0 && !world_boss_is_active(trgtng) &&
+        if (shotst->target_hitstop_turns != 0 && !world_boss_resists_flinch(trgtng) &&
             !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
         {
             tgcctrl->frozen_on_hit = shotst->target_hitstop_turns;
+            if (damage > 0 && shotng->model == get_id(shot_desc,"SHOT_GHOUL_TOUCH"))
+                tgcctrl->ghoul_touch_until = get_gameturn() + 80;
         }
 
         adjusted_throw_strength = throw_strength;
@@ -1246,7 +1255,7 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
             int weight = compute_creature_weight(trgtng);
             adjusted_throw_strength = weight_calculated_push_strenght(weight, throw_strength);
         }
-        if (!world_boss_is_active(trgtng) && (shotst->push_on_hit || creature_is_being_unconscious(trgtng)))
+        if (!world_boss_resists_flinch(trgtng) && (shotst->push_on_hit || creature_is_being_unconscious(trgtng)))
         {
             if (creature_is_being_unconscious(trgtng))
             {
@@ -1281,6 +1290,26 @@ long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, stru
     return 1;
 }
 
+/* An ability already in contact resolves against its designated victim. Do
+ * not send a projectile through a crowd or give another swing the benefit. */
+void creature_ability_strike(struct Thing *attacker, struct Thing *target, CrInstance source)
+{
+    const ThingModel fist = get_instance_shot_model(CrInst_SWING_WEAPON_FIST);
+    const struct ShotConfigStats *stats = get_shot_model_stats(fist);
+    if (!fist || cube_ignores_shot(target,stats)) return;
+    struct Thing *shot = create_shot(&target->mappos,fist,attacker->owner);
+    if (!thing_exists(shot)) return;
+    shot->parent_idx = attacker->index;
+    shot->shot.dexterity = calculate_correct_creature_dexterity(attacker);
+    long damage = calculate_melee_damage(attacker,stats->damage);
+    damage = creature_pack_adjust_damage(attacker,damage);
+    damage = creature_frenzy_adjust_damage(attacker,damage);
+    shot->shot.damage = world_keepsake_shot_damage(attacker,fist,damage);
+    apply_shot_experience_from_hitting_creature(attacker,target,fist);
+    melee_shot_hit_creature_at(shot,target,&target->mappos,source);
+    if (!stats->destroy_on_first_hit && thing_exists(shot)) delete_thing_structure(shot,0);
+}
+
 void set_thing_acceleration_angles(struct Thing *thing, long angle_xy, long angle_yz)
 {
     thing->move_angle_xy = angle_xy;
@@ -1313,7 +1342,8 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
     /* Ignore weapon impacts before hit procs, knockback and experience. */
     if (cube_ignores_shot(trgtng, shotst))
         return 0;
-    if ((shotst->update_logic == ShUL_Lightning || shotst->update_logic == ShUL_GodLightning
+    if ((shotst->update_logic == ShUL_WispShock || shotst->update_logic == ShUL_WispBolt
+        || shotst->update_logic == ShUL_Lightning || shotst->update_logic == ShUL_GodLightning
         || shotst->update_logic == ShUL_GodLightBall || shotst->update_logic == ShUL_TrapLightning)
         && creature_is_immune_to_spell_effect(trgtng, CSAfF_Electricity))
         return 1;
@@ -1372,7 +1402,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
     }
     if (shotst->update_logic != ShUL_ThrownRock && flag_is_set(shotst->model_flags,ShMF_StrengthBased))
     {
-        return melee_shot_hit_creature_at(shotng, trgtng, pos);
+        return melee_shot_hit_creature_at(shotng, trgtng, pos, CrInst_NULL);
     }
 
     if (world_keepsake_dodges(trgtng, shooter))
@@ -1395,7 +1425,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
     if (shotng->shot.damage != 0)
     {
         HitPoints damage_done;
-        if (shotst->update_logic == ShUL_ThrownRock && (shotst->model_flags & ShMF_FixedDamage))
+        if ((shotst->model_flags & ShMF_FixedDamage) && (shotst->update_logic == ShUL_ThrownRock || shotng->model == get_id(shot_desc,"SHOT_NECROTIC_BLAST")))
         {
             damage_done = apply_fixed_spell_damage(trgtng, shotng->shot.damage, shotng->owner);
             if (damage_done > 0)
@@ -1425,7 +1455,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         }
     }
     struct CreatureControl* cctrl = creature_control_get_from_thing(trgtng);
-    if (shotst->target_hitstop_turns != 0 && !world_boss_is_active(trgtng) &&
+    if (shotst->target_hitstop_turns != 0 && !world_boss_resists_flinch(trgtng) &&
         !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
     {
         if (cctrl->frozen_on_hit == 0) {
@@ -1469,7 +1499,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         adjusted_push_strength = weight_calculated_push_strenght(weight, push_strength);
     }
 
-    if (push_strength != 0 && !world_boss_is_active(trgtng))
+    if (push_strength != 0 && !world_boss_resists_flinch(trgtng))
     {
         i = adjusted_push_strength * shotng->velocity.x.val;
         trgtng->veloc_push_add.x.val += i / 16;
@@ -1790,6 +1820,20 @@ TbBool shot_hit_something_while_moving(struct Thing *shotng, struct Coord3d *nxp
         return piercing_move(shotng, nxpos, stats);
     struct Thing* targetng = INVALID_THING;
     HitTargetFlags hit_targets = hit_type_to_hit_targets(shotng->shot.hit_type);
+    /* A swing can start inside a flying opponent and leave its hitbox on
+     * the first step. Test contact at the origin before tracing the swing. */
+    if ((shotng->model == ShM_SwingSword || shotng->model == ShM_SwingFist) && shotng->shot.target_idx > 0)
+    {
+        struct Thing *aim = thing_get(shotng->shot.target_idx);
+        if (thing_exists(aim) && thing_is_creature(aim) &&
+            (!shotng->parent_idx || aim->parent_idx != shotng->parent_idx) &&
+            thing_on_thing_at(shotng, &shotng->mappos, aim) &&
+            collide_filter_thing_is_shootable(aim, get_parent_thing(shotng), hit_targets, 0))
+        {
+            struct Coord3d contact = shotng->mappos;
+            return shot_hit_shootable_thing_at(shotng, aim, &contact);
+        }
+    }
     targetng = get_thing_collided_with_at_satisfying_filter(shotng, nxpos, collide_filter_thing_is_shootable, hit_targets, 0);
     if (thing_is_invalid(targetng)) {
         return false;
@@ -1805,6 +1849,18 @@ TngUpdateRet move_shot(struct Thing *shotng)
 
     struct Coord3d pos;
     TbBool move_allowed = get_thing_next_position(&pos, shotng);
+    if (shotng->model == get_id(shot_desc,"SHOT_NECROTIC_BLAST"))
+    {
+        // Add the difference between consecutive helix offsets to the normal
+        // step. Walls, targets and rebounds see exactly the rendered flight.
+        const int step = get_shot_model_stats(shotng->model)->health - shotng->health - 1;
+        const int phase = (step & 7) * 256;
+        const int lateral = (72 * (LbSinL(phase+256) - LbSinL(phase))) / 65536;
+        const int normal = shotng->move_angle_xy + DEGREES_90;
+        pos.x.val += distance_with_angle_to_coord_x(lateral,normal);
+        pos.y.val += distance_with_angle_to_coord_y(lateral,normal);
+        pos.z.val += (72 * (LbCosL(phase) - LbCosL(phase+256))) / 65536;
+    }
     if (world_boss_seal_at(&pos))
     {
         /* Absorb before hit scripts, blast splash or penetration. */
@@ -1951,6 +2007,140 @@ static TngUpdateRet update_thrown_rock(struct Thing *rock)
     return TUFRet_Deleted;
 }
 
+/* Endless world: a spell cast at one slab measures centres. Combat distance
+ * normally deducts both hitboxes, which lets a large opponent extend the spell. */
+TbBool wisp_shock_reaches(const struct Thing *caster, const struct Thing *target)
+{
+    const long reach = STL_PER_SLB * COORD_PER_STL;
+    return get_chessboard_distance(&caster->mappos,&target->mappos) <= reach &&
+        get_2d_distance_squared(&caster->mappos,&target->mappos) <= reach*reach;
+}
+
+/* Each stationary effect carries one straight run. The renderer makes its
+ * filaments locally, so dropping a visual never drops a hit. */
+static void wisp_arc(const struct Thing *shot, const struct Coord3d *start, const struct Coord3d *end)
+{
+    int model = -get_shot_model_stats(shot->model)->effect_id;
+    if (model <= 0)
+        return;
+    /* The bolt travels at target height. Lead its first stroke down from the
+     * flying caster's core, including when the victim is right beside it. */
+    struct Coord3d from = *start;
+    if (start->x.val == shot->shot.originpos.x.val && start->y.val == shot->shot.originpos.y.val)
+        from.z.val = shot->shot.originpos.z.val;
+    struct Thing *arc = create_effect_element(&from,model,shot->owner);
+    if (thing_exists(arc))
+        arc->shot.originpos = *end;
+}
+
+static HitTargetFlags wisp_enemy(const struct Thing *t, const struct Thing *caster, HitTargetFlags flags, long idx)
+{
+    const struct Thing *shot = thing_get(idx);
+    if (!thing_is_creature(t) || !players_are_enemies(shot->owner,t->owner) || world_boss_spares(t,shot->owner))
+        return 0;
+    if (get_shot_model_stats(shot->model)->update_logic == ShUL_WispShock &&
+        !wisp_shock_reaches(shot,t))
+        return 0;
+    return piercing_target(t,caster,flags,idx);
+}
+
+/* Resolve Shock in one turn. The bolt sweeps short steps, reflecting at
+ * walls and remembering every contact, including dodges and immunities. */
+static TngUpdateRet update_wisp_shot(struct Thing *shot, const struct ShotConfigStats *st)
+{
+    const TbBool shock = st->update_logic == ShUL_WispShock;
+    struct Thing *aim = thing_get(shot->shot.target_idx);
+    const TbBool aimed = shock && thing_exists(aim) && aim->creation_turn <= shot->creation_turn;
+    const HitTargetFlags flags = hit_type_to_hit_targets(shot->shot.hit_type);
+    struct Coord3d start = shot->mappos;
+    struct Coord3d pos = start;
+    struct ComponentVector v;
+    angles_to_vector(shot->move_angle_xy,shot->move_angle_z,st->speed,&v);
+    if (aimed)
+    {
+        if (!wisp_shock_reaches(shot,aim))
+            goto done;
+        v.x = aim->mappos.x.val-start.x.val;
+        v.y = aim->mappos.y.val-start.y.val;
+        v.z = aim->mappos.z.val+aim->clipbox_size_z/2-start.z.val;
+    }
+    const int steps = max(1,(st->speed+47)/48);
+    for (int i=1; i<=steps; ++i)
+    {
+        struct Coord3d next = pos;
+        next.x.val += v.x*i/steps - v.x*(i-1)/steps;
+        next.y.val += v.y*i/steps - v.y*(i-1)/steps;
+        next.z.val += v.z*i/steps - v.z*(i-1)/steps;
+        if (world_boss_seal_at(&next))
+            break;
+        if (thing_in_wall_at(shot,&next))
+        {
+            if (shock)
+            {
+                wisp_arc(shot,&start,&pos);
+                shot_hit_door_at(shot,&next);
+                goto done;
+            }
+            struct Coord3d side = pos;
+            side.x = next.x;
+            const TbBool block_x = thing_in_wall_at(shot,&side);
+            side = pos;
+            side.y = next.y;
+            const TbBool block_y = thing_in_wall_at(shot,&side);
+            if (!block_x && !block_y && v.z)
+                break;
+            wisp_arc(shot,&start,&pos);
+            start = pos;
+            move_thing_in_map(shot,&pos);
+            if (block_x || !block_y) v.x = -v.x;
+            if (block_y || !block_x) v.y = -v.y;
+            shot->move_angle_xy = LbArcTanAngle(v.x,v.y) & ANGLE_MASK;
+            continue;
+        }
+        pos = next;
+        if (aimed)
+        {
+            if (i < steps)
+                continue;
+            wisp_arc(shot,&start,&pos);
+            if (thing_is_creature(aim) ? wisp_enemy(aim,get_parent_thing(shot),flags,shot->index) :
+                thing_is_shootable(aim,shot->owner,flags))
+                shot_hit_shootable_thing_at(shot,aim,&pos);
+            goto done;
+        }
+        for (;;)
+        {
+            struct Thing *victim = get_thing_collided_with_at_satisfying_filter(shot,&pos,wisp_enemy,flags,shot->index);
+            if (thing_is_invalid(victim))
+                break;
+            if (shock)
+            {
+                pos = victim->mappos;
+                pos.z.val += victim->clipbox_size_z/2;
+                wisp_arc(shot,&start,&pos);
+                shot_hit_creature_at(shot,victim,&pos);
+                goto done;
+            }
+            if (!wind_list_add(shot,creature_control_get_from_thing(victim)->index))
+                goto done;
+            shot_hit_creature_at(shot,victim,&pos);
+            if (!thing_exists(shot))
+                return TUFRet_Deleted;
+        }
+        if (i == steps && !shock && --shot->health > 0)
+        {
+            wisp_arc(shot,&start,&pos);
+            move_thing_in_map(shot,&pos);
+            return TUFRet_Modified;
+        }
+    }
+    wisp_arc(shot,&start,&pos);
+done:
+    if (thing_exists(shot))
+        delete_thing_structure(shot,0);
+    return TUFRet_Deleted;
+}
+
 TngUpdateRet update_shot(struct Thing *thing)
 {
     struct Thing *target;
@@ -1961,6 +2151,8 @@ TngUpdateRet update_shot(struct Thing *thing)
     TRACE_THING(thing);
     TbBool hit = false;
     struct ShotConfigStats* shotst = get_shot_model_stats(thing->model);
+    if (shotst->update_logic == ShUL_WispShock || shotst->update_logic == ShUL_WispBolt)
+        return update_wisp_shot(thing, shotst);
     if (shotst->update_logic == ShUL_ThrownRock)
         return update_thrown_rock(thing);
     if (shotst->shot_sound != 0)

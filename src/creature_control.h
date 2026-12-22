@@ -83,6 +83,7 @@ enum CreatureControlFlags {
     CCFlg_MoveY         = 0x80,
     CCFlg_MoveZ         = 0x100,
     CCFlg_Reincarnate   = 0x200, /* Endless: marked in Query, saved and streamed with this creature */
+    CCFlg_AssistTraining = 0x800, /* Current Training Room assignment came from Computer Assist. */
     CCFlg_AwaitingConversion = 0x400, /* Endless: won the roll, still on the torture device */
 };
 
@@ -330,6 +331,10 @@ struct CreatureControl {
     uint32_t spell_flags;
     short force_visible;
     unsigned char frozen_on_hit;
+    GameTurn death_aura_cast;
+    GameTurn death_aura_until;
+    GameTurn ghoul_touch_until;
+    unsigned char false_life;
     int32_t last_piss_turn;
     unsigned char disease_caster_plyridx;
     MapSubtlCoord teleport_x;
@@ -432,6 +437,10 @@ struct CreatureControl {
      *  whose raw saved bytes keep their old 32-bit layout. */
     SubtlCodedCoords digger_working_stl;
     SubtlCodedCoords digger_task_stl;
+    GameTurn drain_until;
+    GameTurn vanish_started;
+    GameTurn shadow_target_birth;
+    ThingIndex vanish_target;
 };
 
 struct Persons {

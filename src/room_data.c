@@ -736,8 +736,44 @@ void get_room_mass_centre_coords(int32_t *mass_x, int32_t *mass_y, const struct 
 }
 
 
+TbBool bloody_fountain_fits(const struct Room *room, MapSlabCoord x, MapSlabCoord y)
+{
+    if (!room_exists(room) || room->kind != RoK_BLOODY_POOL || room->slabs_count < 25) return false;
+    for (int j=-2; j<=2; ++j)
+        for (int i=-2; i<=2; ++i)
+        {
+            const struct SlabMap *s = get_slabmap_block(x+i,y+j);
+            if (slabmap_block_invalid(s) || s->room_index != room->index) return false;
+        }
+    return true;
+}
+
 static void place_room_centre(struct Room *room, int32_t mass_x, int32_t mass_y)
 {
+    /* Re-evaluate only on a room rebuild. One fountain per connected
+     * basin, nearest its centroid. Resolve even widths in map order. */
+    if (room->kind == RoK_BLOODY_POOL && room->slabs_count >= 25)
+    {
+        int64_t best = INT64_MAX;
+        SlabCodedCoords winner = 0, s = room->slabs_list;
+        for (int n=0; s && n<room->slabs_count; ++n, s=get_next_slab_number_in_room(s))
+        {
+            const int x=slb_num_decode_x(s), y=slb_num_decode_y(s);
+            const int64_t dx=x-mass_x, dy=y-mass_y, dist=dx*dx+dy*dy;
+            if ((dist<best || (dist==best && s<winner)) && bloody_fountain_fits(room,x,y))
+            {
+                best=dist;
+                winner=s;
+                if (!dist) break;
+            }
+        }
+        if (winner)
+        {
+            room->central_stl_x=slab_subtile_center(slb_num_decode_x(winner));
+            room->central_stl_y=slab_subtile_center(slb_num_decode_y(winner));
+            return;
+        }
+    }
     for (long i = 0; i < 16 * 16; i++)
     {
         struct MapOffset* sstep = &spiral_step[i];

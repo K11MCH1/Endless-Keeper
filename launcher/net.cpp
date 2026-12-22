@@ -540,10 +540,11 @@ bool install_release(const Release &rel, const std::wstring &game_dir, const std
         if (keep_players_own(rel_path, dest))
             continue;
         fs::create_directories(dest.parent_path(), ec);
-        if (fs::equivalent(dest, self, ec) && !self_moved)
+        /* After an earlier update in this session the running image is already
+           .old. Leave it there and overwrite the inactive launcher normally. */
+        if (!self_moved && fs::equivalent(dest, self, ec) &&
+            (DeleteFileW(self_old.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND))
         {
-            /* a running program can't be written over, but it can be renamed */
-            DeleteFileW(self_old.c_str());
             if (!MoveFileExW(self.c_str(), self_old.c_str(), MOVEFILE_REPLACE_EXISTING))
             {
                 why = "the launcher could not make room for its new version";

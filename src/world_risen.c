@@ -70,6 +70,8 @@ TbBool world_risen_counts(PlayerNumber p, int kind, int base_needed, ThingModel 
 {
     if ((p < 0) || (p >= PLAYERS_MAX) || (kind < 0) || (kind >= WRis_Count))
         return false;
+    if (world_undead_player(p) && kind == WRis_Skeleton && !world_rules_item_on(world_undead_rule(Ur_Skeleton)))
+        return false;
     wris_expire(p, kind);
     if (wris_n[p][kind] >= WRIS_KEEP)
         wris_drop_oldest(p, kind, 1);

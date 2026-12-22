@@ -46,8 +46,23 @@ struct WorldGameRules {
     uint8_t item[WGR_ITEMS];        /* bits 0-1: availability (WgrA_*), bits 2-3: how it comes (WgrH_*) */
     int16_t number[WGR_NUMBERS];    /* the creature cap and its portals' (enum WgrNumber), as steps from their defaults
                                        (2026-12-16; a world saved before them reads 0s: the defaults) */
+    uint8_t faction; /* 0 in every earlier world. Creature slots refer to the selected roster. */
 };
 
+enum WorldFaction { WgrF_Keeper, WgrF_Undead };
+enum UndeadRecruit { Ur_Wisp, Ur_Shadow, Ur_Zombie, Ur_Lich, Ur_Wight, Ur_Vampire, Ur_Skeleton, Ur_Lord, Ur_Count };
+/* Four bytes per bar, replicated with the game and saved in AMX1. */
+struct GraveAttraction {
+    uint16_t energy;
+    uint8_t raised;
+    uint8_t order; /* 0 charging, 1 first in the queue */
+};
+int world_undead_gate(int recruit);
+TbBool world_undead_faction(void);
+TbBool world_undead_player(PlayerNumber p);
+int world_undead_rule(int recruit);
+void world_game_rules_faction(int faction);
+TbBool world_game_rules_default_options(const struct WorldGameRules *r);
 enum WgrNumber { WgrN_CreatureCap = 0, WgrN_PerPortal };
 
 enum WgrRule {
@@ -78,6 +93,7 @@ struct WgrItemInfo {
 
 const struct WgrRuleInfo *world_game_rules_info(int rule);
 int world_game_rules_item_count(void);
+const struct WgrItemInfo *world_game_rules_item_for(const struct WorldGameRules *r, int k);
 const struct WgrItemInfo *world_game_rules_item_info(int k);
 /** The item of that kind and config name (-1: none). */
 int world_game_rules_item_find(int kind, const char *name);

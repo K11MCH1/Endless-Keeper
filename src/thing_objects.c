@@ -62,6 +62,7 @@
 #include "world_colours.h"
 #include "world_progress.h"
 #include "world_misdeeds.h"
+#include "world_boss.h"
 #include "world_pentagram_hooks.h"
 #include "world_undead.h"
 #include "world_vault.h"
@@ -1552,6 +1553,8 @@ static TngUpdateRet object_update_object_scale(struct Thing *objtng)
         const int level = creature_size_exp_level(cctrl->exp_level);
         spr_size = game.conf.crtr_conf.sprite_size + (game.conf.crtr_conf.sprite_size * level * game.conf.crtr_conf.exp.size_increase_on_exp) / 100;
         spr_size = world_misdeeds_lair_size(creatng, spr_size); /* endless: Contracts (Bed and Board) */
+    } else if (world_boss_is_throne(objtng)) {
+        spr_size = objtng->lair.spr_size;
     } else {
         spr_size = objst->sprite_size_max;
     }

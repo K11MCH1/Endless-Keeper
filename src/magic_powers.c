@@ -900,7 +900,7 @@ GoldAmount compute_power_price(PlayerNumber plyr_idx, PowerKind pwkind, KeepPwrL
     case Cost_Digger: // Special price algorithm for "create imp" power
         dungeon = get_players_num_dungeon(plyr_idx);
         // Increase price by amount of diggers, reduce by count of sacrificed diggers. Cheaper diggers may be a negative amount.
-        if (get_players_special_digger_model(plyr_idx) == powerst->creature_model)
+        if (get_players_special_digger_model(plyr_idx) == undead_digger(plyr_idx, powerst->creature_model))
         {
             amount = (dungeon->num_active_diggers - dungeon->cheaper_diggers);
         }
@@ -1330,16 +1330,17 @@ static TbResult magic_use_power_imp(PowerKind power_kind, PlayerNumber plyr_idx,
     struct Coord3d pos;
     struct Dungeon *dungeon;
     struct CreatureControl* cctrl;
-    if (undead_keeper(plyr_idx))
-        return Lb_FAIL;
     struct PowerConfigStats *powerst = get_power_model_stats(power_kind);
+    const ThingModel worker = undead_digger(plyr_idx, powerst->creature_model);
+    if (undead_keeper(plyr_idx) && worker == powerst->creature_model)
+        return Lb_FAIL; /* The optional Hand is absent. Never give a castle a living Imp. */
     if (!i_can_allocate_free_control_structure()
      || !i_can_allocate_free_thing_structure(TCls_Creature)) {
         return Lb_FAIL;
     }
     if (!creature_count_below_map_limit(0))
     {
-        SYNCLOG("Player %d attempts to create creature %s at map creature limit", plyr_idx, creature_code_name(powerst->creature_model));
+        SYNCLOG("Player %d attempts to create creature %s at map creature limit", plyr_idx, creature_code_name(worker));
         return Lb_FAIL;
     }
     if (world_imp_cap_refuses(plyr_idx, power_kind)) /* endless: at most WORLD_MAX_IMPS Imps */
@@ -1355,7 +1356,7 @@ static TbResult magic_use_power_imp(PowerKind power_kind, PlayerNumber plyr_idx,
     pos.x.val = subtile_coord_center(stl_x);
     pos.y.val = subtile_coord_center(stl_y);
     pos.z.val = get_floor_height_at(&pos) + (heartng->clipbox_size_z >> 1);
-    thing = create_creature(&pos, powerst->creature_model, plyr_idx);
+    thing = create_creature(&pos, worker, plyr_idx);
     if (thing_is_invalid(thing))
     {
         ERRORLOG("There was place to create new creature, but creation failed");

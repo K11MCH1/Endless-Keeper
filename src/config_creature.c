@@ -45,6 +45,7 @@
 #include "custom_sprites.h"
 #include "world_workshop.h"
 #include "world_stream.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -133,6 +134,7 @@ const struct NamedCommand creaturetype_instance_properties[] = {
   {"RANGED_BUFF",          InstPF_RangedBuff},
   {"NEEDS_TARGET",         InstPF_NeedsTarget},
   {"FIXED_COOLDOWN",       InstPF_FixedCooldown},
+  {"OPPORTUNITY_ATTACK",   InstPF_OpportunityAttack},
   {"READY_FROM_START",     InstPF_ReadyFromStart},
   {NULL,                     0},
   };
@@ -2121,7 +2123,7 @@ ThingModel get_players_special_digger_model(PlayerNumber plyr_idx)
     struct PlayerInfo* player = get_player(plyr_idx);
 
     if(player->special_digger != 0)
-        return player->special_digger;
+        return undead_digger(plyr_idx, player->special_digger);
 
     ThingModel crmodel;
 
@@ -2142,7 +2144,7 @@ ThingModel get_players_special_digger_model(PlayerNumber plyr_idx)
             crmodel = game.conf.crtr_conf.special_digger_good;
         }
     }
-    return crmodel;
+    return undead_digger(plyr_idx, crmodel);
 }
 
 ThingModel get_players_spectator_model(PlayerNumber plyr_idx)

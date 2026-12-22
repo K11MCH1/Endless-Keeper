@@ -36,6 +36,7 @@
 #include "game_legacy.h"
 #include "game_merge.h"
 #include "globals.h"
+#include "creature_shadow.h"
 #include "world_boss.h"
 #include "player_data.h"
 #include "player_instances.h"
@@ -420,7 +421,7 @@ long creature_thing_exp_to_next_level(const struct Thing *thing)
 {
     const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
-    long need = creature_exp_to_next_level(crconf, cctrl->exp_level);
+    long need = creature_exp_to_next_level(crconf, cctrl->exp_level + !!cctrl->drain_until);
     if (world_mode_active() && !thing_is_creature_digger(thing))
         need = min(need * 3L, 0x7FFFFFL);
     return need;
@@ -441,7 +442,7 @@ CrtrExpLevel creature_level_cap(const struct Thing *thing)
 TbBool creature_at_level_cap(const struct Thing *thing)
 {
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
-    return (int)cctrl->exp_level + 1 >= (int)creature_level_cap(thing);
+    return (int)cctrl->exp_level + 1 + !!cctrl->drain_until >= (int)creature_level_cap(thing);
 }
 
 /** Creatures grow in size with their level up to level 10, not further. */
@@ -1015,7 +1016,8 @@ GoldAmount calculate_correct_creature_pay_base(const struct Thing *thing)
 
 GoldAmount calculate_correct_creature_pay(const struct Thing *thing)
 {
-    return world_misdeeds_pay(thing, calculate_correct_creature_pay_base(thing)); /* endless: Contracts */
+    const GoldAmount wage = world_misdeeds_pay(thing, calculate_correct_creature_pay_base(thing));
+    return undead_player_creature(thing) ? 2 * wage : wage; /* endless: Contracts */
 }
 
 GoldAmount calculate_correct_creature_training_cost(const struct Thing *thing)
@@ -1215,6 +1217,14 @@ static HitPoints apply_damage_to_creature(struct Thing *thing, HitPoints dmg, Tb
     HitPoints cdamage = (dmg * (256 - carmor)) / 256;
     if (cdamage <= 0)
       cdamage = 1;
+    // False life absorbs the final loss, after armour and other defences.
+    if (cctrl->false_life && (GameTurnDelta)(cctrl->death_aura_until - get_gameturn()) > 0)
+    {
+        const int spent = min(cdamage,cctrl->false_life);
+        cctrl->false_life -= spent;
+        cdamage -= spent;
+        if (!cdamage) return 0;
+    }
     // Apply damage to the thing.
     thing->health -= cdamage;
     thing->last_turn_damaged = get_gameturn() + 1;
@@ -1363,6 +1373,7 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
     // If it's already dead, then don't interfere.
     if (thing->health < 0)
         return 0;
+    if (shadow_hidden(thing)) return 0;
     if (undead_sealed(thing) || undead_heart_guarded(thing) || bloody_pool_protects(thing) ||
         (undead_eye(thing) && thing->health <= 0))
         return 0;

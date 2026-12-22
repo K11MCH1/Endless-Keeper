@@ -507,6 +507,44 @@ static void update_multiplayer_clock_adjust(void)
     }
 }
 
+/* When a frame remains in flight at high speed, keep servicing inputs
+ * and packets. Yield CPU to the renderer and limit how far offline play
+ * runs ahead of a frozen picture. Never gate network simulation here. */
+static int64_t test_present_until;
+static int64_t busy_since;
+static GameTurn busy_turn;
+static TbBool busy_warned;
+
+static TbBool gameplay_present_busy(void)
+{
+    const int64_t now=get_time_tick_ns();
+    const TbBool busy=now<test_present_until || !RendererCanPresent();
+    if (!busy || local_state.fast_forward<=1 || !world_mode_active())
+    {
+        if (busy_warned)
+            SYNCLOG("Fast-forward display resumed after %ld ms, %lu turns elapsed",
+                (long)((now-busy_since)/1000000),(unsigned long)(get_gameturn()-busy_turn));
+        busy_since=0;
+        busy_warned=false;
+        return busy;
+    }
+    if (!busy_since) { busy_since=now; busy_turn=get_gameturn(); }
+    const int64_t ms=(now-busy_since)/1000000;
+    if (ms>=250 && !busy_warned)
+    {
+        WARNLOG("Fast-forward display busy for %ld ms at %ldx, %lu turns since first missed frame",
+            (long)ms,(long)local_state.fast_forward,(unsigned long)(get_gameturn()-busy_turn));
+        busy_warned=true;
+    }
+    if (ms>=75 && !network_is_active() && !replay.load_enable)
+    {
+        frametime_start_measurement(Frametime_Sleep);
+        SDL_Delay(ms>=150 ? 10 : 1);
+        frametime_end_measurement(Frametime_Sleep);
+    }
+    return true;
+}
+
 // this one isn't static for now, because it's used in the network code
 // if networking had its own thread, it wouldn't need the yield that calls this function, but for now it does
 void gameplay_loop_draw()
@@ -551,7 +589,7 @@ void gameplay_loop_draw()
             last_drawn = now;
     }
 
-    const TbBool renderer_busy = do_draw && !RendererCanPresent();
+    const TbBool renderer_busy = do_draw && gameplay_present_busy();
     if ((fps_limit_current > 0 && process_frame_time < 1.0) || renderer_busy) {
         do_draw = false;
         frametime_start_measurement(Frametime_Sleep);
@@ -637,15 +675,24 @@ static int crash_test_recurse(int n)
 static void crash_and_lag_tests(void)
 {
     static long crash_at = -2, crash_kind = 0, lag_at = -1, lag_ms = 0;
+    static long busy_at=-1, busy_ms=0;
     if (crash_at == -2)
     {
         crash_at = -1;
         const char *c = getenv("KFX_CRASH_TEST");
         if (c != NULL)
             sscanf(c, "%ld,%ld", &crash_at, &crash_kind);
+        const char *b=getenv("KFX_PRESENT_BUSY_TEST");
+        if (b) sscanf(b,"%ld,%ld",&busy_at,&busy_ms);
         const char *l = getenv("KFX_LAG_TEST");
         if (l != NULL)
             sscanf(l, "%ld,%ld", &lag_at, &lag_ms);
+    }
+    if (busy_at>=0 && (long)game.play_gameturn==busy_at && busy_ms>0 && !network_is_active())
+    {
+        busy_at=-1;
+        test_present_until=get_time_tick_ns()+min(busy_ms,10000L)*1000000LL;
+        SYNCLOG("Test display busy for %ld ms",busy_ms);
     }
     if ((lag_at >= 0) && ((long)game.play_gameturn == lag_at) && (lag_ms > 0))
         LbSleepFor(lag_ms);
@@ -927,6 +974,8 @@ static void gameplay_loop_timestep()
 static void keeper_gameplay_loop(void)
 {
     SYNCDBG(5,"Starting");
+    busy_since=test_present_until=0;
+    busy_warned=false;
     PaletteSetUserPalette(get_local_user(), engine_palette);
     if ((game.operation_flags & GOF_SingleLevel) != 0) {
         initialise_eye_lenses();

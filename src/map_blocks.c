@@ -1046,7 +1046,7 @@ void place_single_slab_fill_arrays_std(MapSlabCoord slb_x, MapSlabCoord slb_y, s
                     {
                         int neigh;
                         neigh = 4 + slab_element_around_eight[(i+n)&7];
-                        slab_type_list[neigh] = slb->kind + 1;
+                        slab_type_list[neigh] = slb->kind == SlbT_BLOODY_POOL ? SlbT_GARDEN_WALL : slb->kind + 1;
                         room_pretty_list[neigh] = pretty_val;
                     }
                 }

@@ -117,6 +117,12 @@ De känner ett intensivt hat mot allt de kan se, särskilt mot dem som hånar de
 _UKR = """Спостерігач приєднався до вас. Ці великі кулясті істоти мають кілька очних відростків і одне центральне око, кожне з яких містить потужну магію.  
 Вони відчувають сильну ненавист до всього, що можуть бачити, особливо до тих, хто насміхається з їх відсутності вух."""
 
+[ENDLESS_BLOOD_NAME]
+ENG = "Bloody Pool"
+
+[ENDLESS_BLOOD_TOOLTIP]
+ENG = "Bloody Pool: Wounded Undead wander here to heal. A 5x5 pool raises a fountain."
+
 [ENDLESS_FILL_NAME]
 # Endless Keeper: name of a room (the Fill room)
 ENG = "Fill"

@@ -1305,6 +1305,7 @@ void drop_held_thing_on_ground(struct Dungeon *dungeon, struct Thing *droptng, c
             delay_instances_on_drop(droptng);
         }
         initialise_thing_state(droptng, CrSt_CreatureBeingDropped);
+        creature_control_get_from_thing(droptng)->creature_control_flags &= ~CCFlg_AssistTraining;
         stop_creature_sound(droptng, 5);
         play_player_creature_sound(dungeon->owner, droptng, CrSnd_Drop, 3, 0, true); /* D26: the keeper's own machine, online too */
         dungeon->last_creature_dropped_gameturn = get_gameturn();

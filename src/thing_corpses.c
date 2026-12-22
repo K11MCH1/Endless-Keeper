@@ -45,6 +45,7 @@
 #include "world_risen.h"
 #include "world_stream.h"
 #include "world_resurrect.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -171,6 +172,8 @@ void remove_body_from_graveyard(struct Thing *thing)
     thing->corpse.laid_to_rest = 0;
     struct Dungeon* dungeon = get_dungeon(room->owner);
     dungeon->lvstats.graveyard_bodys++;
+    if (world_undead_player(room->owner))
+        return; /* Already credited on delivery. Never raise a second Vampire. */
     /* endless: the Graveyard's level asks for a corpse or two fewer */
     const int bodies_needed = max(1, (int)game.conf.rules[dungeon->owner].rooms.bodies_for_vampire -
         world_room_bonus(dungeon->owner, WRB_GraveyardCorpses));

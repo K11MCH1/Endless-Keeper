@@ -1956,8 +1956,8 @@ short creature_drops_corpse_in_graveyard(struct Thing *creatng)
     creature_drop_dragged_object(creatng, deadtng);
     if (!world_misdeeds_body_home(deadtng, room)) /* endless: Unfinished Business brings the creature back instead */
     {
-    deadtng->owner = creatng->owner;
-    add_body_to_graveyard(deadtng, room);
+        if (add_body_to_graveyard(deadtng, room))
+            deadtng->owner = creatng->owner;
     }
     // The action of moving object is now finished
     set_start_state(creatng);

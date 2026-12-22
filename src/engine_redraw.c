@@ -84,6 +84,7 @@
 #include "world_pentagram_screen.h"
 #include "world_social_screen.h"
 #include "world_side_panel.h"
+#include "world_boss.h"
 #include "world_attract.h"
 #include "possession_view.h"
 #include "world_game_menu.h"
@@ -257,7 +258,7 @@ static void draw_creature_view_icons(struct Thing* creatng)
 
 int32_t engine_window_reserved_left(void)
 {
-    if (!local_state.show_gui)
+    if (!local_state.show_gui || world_boss_local_away())
         return 0;
     if (world_side_panel_on()) /* endless, the modern side panel: glass over the world */
         return 0;

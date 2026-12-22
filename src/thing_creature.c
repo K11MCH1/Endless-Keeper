@@ -23,6 +23,8 @@
 
 #include "thing_creature.h"
 #include "globals.h"
+#include "creature_shadow.h"
+#include "world_truce.h"
 #include "world_keeper_ai.h"
 #include "world_wild.h"
 
@@ -3069,7 +3071,7 @@ TbBool get_creature_move_position(struct Thing *thing, struct Coord3d *nxpos, Tb
     nxpos->y.val = clamp(velo_y, -MAX_VELOCITY, MAX_VELOCITY) + thing->mappos.y.val;
     nxpos->z.val = clamp(velo_z, -MAX_VELOCITY, MAX_VELOCITY) + thing->mappos.z.val;
     forest_clip_move(thing,nxpos);
-    if (world_boss_seal_at(nxpos))
+    if (world_boss_seal_at(nxpos) || world_boss_throne_blocks(thing,nxpos))
         return false;
     if (!thing_in_wall_at(thing, nxpos) || creature_can_pass_through_wall_at(thing, nxpos)) {
         return true;
@@ -3084,7 +3086,7 @@ TbBool get_creature_move_position(struct Thing *thing, struct Coord3d *nxpos, Tb
     }
     slide_thing_against_wall_at(thing, nxpos, blocked_flags);
     forest_clip_move(thing,nxpos);
-    return !world_boss_seal_at(nxpos);
+    return !world_boss_seal_at(nxpos) && !world_boss_throne_blocks(thing,nxpos);
 }
 
 void update_creature_move_distance(const struct Thing *thing, struct CreatureControl *cctrl, const struct Coord3d *prevpos)
@@ -3525,6 +3527,7 @@ struct Thing* cause_creature_death(struct Thing *thing, CrDeathFlags flags)
     if (!flag_is_set(flags, CrDed_NotReallyDying))
     {
         world_progress_creature_died(thing); /* endless: a raid's book (not for a raider leaving or a freeze) */
+        world_boss_note_death(thing);
         world_wild_died(thing);
     }
     // Beyond this point, the creature thing is bound to be deleted
@@ -3950,6 +3953,9 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
     unsigned char dexterity, max_dexterity;
 
     struct ShotConfigStats* shotst = get_shot_model_stats(shot_model);
+    const TbBool shock = shotst->update_logic == ShUL_WispShock;
+    if (shock && !thing_is_invalid(target) && !wisp_shock_reaches(firing, target))
+        return; /* Check again on release, including possession and a moving target. */
     TbBool flag1 = false;
     // Prepare source position
     struct Coord3d pos1;
@@ -4029,7 +4035,7 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
         pos2.z.val += (target->clipbox_size_z >> 1);
         // An aimed piercing shot stays at chest height as it passes beyond a close target.
         // Free aiming in possession still uses the player's actual pitch.
-        if (flag_is_set(shotst->model_flags, ShMF_PiercingArrow) && thing_is_creature(target))
+        if ((flag_is_set(shotst->model_flags, ShMF_PiercingArrow) || shotst->update_logic == ShUL_WispBolt) && thing_is_creature(target))
             pos1.z.val = pos2.z.val;
         else if (shotst->update_logic != ShUL_ThrownRock && ((shotst->model_flags & ShMF_StrengthBased) != 0) && ((shotst->model_flags & ShMF_ReboundImmune) != 0) && (target->class_id != TCls_Door))
         {
@@ -4047,7 +4053,7 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
     damage = shotst->damage;
     if (!(shotst->model_flags & ShMF_FixedDamage))
     {
-        if ((shotst->model_flags & ShMF_StrengthBased) != 0)
+        if (shock || (shotst->model_flags & ShMF_StrengthBased) != 0)
         {
             damage = calculate_melee_damage(firing,shotst->damage);
         }
@@ -4058,12 +4064,12 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
     }
     const TbBool spell = world_mode_active() && thing_is_creature(firing) && world_is_spell_shot(shot_model);
     /* Boulder Throw carries its configured damage unchanged all the way to impact. */
-    if (shotst->update_logic != ShUL_ThrownRock || !(shotst->model_flags & ShMF_FixedDamage))
+    if (!(shotst->model_flags & ShMF_FixedDamage) || (shotst->update_logic != ShUL_ThrownRock && shot_model != get_id(shot_desc,"SHOT_NECROTIC_BLAST")))
     {
         damage = creature_pack_adjust_damage(firing, damage);
         damage = creature_frenzy_adjust_damage(firing, damage);
         damage = world_keepsake_shot_damage(firing, shot_model, damage); /* endless: a Keepsake's Fireball, Spell Power */
-        if (spell)
+        if (spell && !shock) /* Shock uses a fist strike for its power but delivers an electrical spell. */
             damage = world_keeper_spell_damage(firing->owner, damage);
     }
     if ((shotst->model_flags & ShMF_Disarming) && thing_is_deployed_trap(target))
@@ -4202,6 +4208,8 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
       }
 #endif
       shotng->shot.hit_type = hit_type;
+      if (shotst->update_logic == ShUL_WispBolt)
+          shotng->shot.originpos.z.val = firing->mappos.z.val + firing->clipbox_size_z/2;
       if (!local_possession_sounded_shot(firing)) {
           play_shot_firing_sound(firing, shot_model);
       }
@@ -4285,7 +4293,7 @@ long get_creature_speed(const struct Thing *thing)
     return speed;
 }
 
-short get_creature_eye_height(const struct Thing *creatng)
+static short creature_eye_height(const struct Thing *creatng, TbBool scale_with_level)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     if (!creature_control_invalid(cctrl))
@@ -4300,9 +4308,21 @@ short get_creature_eye_height(const struct Thing *creatng)
             struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
             base_height = crconf->base_eye_height;
         }
+        if (!scale_with_level)
+            return base_height;
         return (base_height + (base_height * game.conf.crtr_conf.exp.size_increase_on_exp * cctrl->exp_level) / 100);
     }
     return 0;
+}
+
+short get_creature_base_eye_height(const struct Thing *creatng)
+{
+    return creature_eye_height(creatng, false);
+}
+
+short get_creature_eye_height(const struct Thing *creatng)
+{
+    return creature_eye_height(creatng, true);
 }
 
 static TbBool thing_is_possession_target(const struct Thing *caster, struct Thing *target, unsigned char primary_target)
@@ -4538,7 +4558,9 @@ void get_creature_instance_times(const struct Thing *thing, long inst_idx, int32
         aitime = inst_inf->action_time;
     }
     /* Keep the windup, travelling rocks and recovery on one timeline, even under Haste. */
-    if (creature_instances_func_list[inst_inf->func_idx] == earth_shatter)
+    if (creature_instances_func_list[inst_inf->func_idx] == earth_shatter ||
+        creature_instances_func_list[inst_inf->func_idx] == draining_swipe ||
+        creature_instances_func_list[inst_inf->func_idx] == shadow_vanish)
     {
         *ritime = itime;
         *raitime = aitime;
@@ -4617,6 +4639,9 @@ void set_creature_instance(struct Thing *thing, CrInstance inst_idx, long targtn
     }
     cctrl->instance_id = inst_idx;
     cctrl->targtng_idx = targtng_idx;
+    if (creature_instances_func_list[inst_inf->func_idx] == draining_swipe ||
+        creature_instances_func_list[inst_inf->func_idx] == shadow_vanish)
+        cctrl->shadow_target_birth = thing_get(targtng_idx)->creation_turn;
     cctrl->inst_turn = 0;
     cctrl->inst_total_turns = itime;
     cctrl->inst_action_turns = aitime;
@@ -5357,6 +5382,11 @@ struct Thing *create_creature(struct Coord3d *pos, ThingModel model, PlayerNumbe
     if (crconf->illuminated)
     {
         illuminate_creature(crtng);
+        if (crtng->light_id && !strcmp(creature_code_name(model), "WILL_O_WISP"))
+        {
+            game.lish.lights[crtng->light_id].radius = 4 * COORD_PER_STL;
+            light_set_light_intensity(crtng->light_id, 32);
+        }
     }
     return crtng;
 }
@@ -6326,6 +6356,9 @@ int32_t get_foot_creature_has_down(const struct Thing *thing, const struct Creat
      * possession. The recording peaks at frames 5 and 9 after this cue. */
     if (is_gelatinous_cube(thing))
         return val == 2;
+    /* Walk and drag each have ten frames. The feet plant half a cycle apart. */
+    if (is_earth_elemental(thing))
+        return val == 0 ? 1 : (val == 5 ? 2 : 0);
     if (val == 1)
         return 1;
     if (val == 4)
@@ -6926,12 +6959,56 @@ TngUpdateRet update_creature(struct Thing *thing)
     process_armageddon_influencing_creature(thing);
     KFX_C_ZONE_END(z_arma);
 
+    // Endless world. Count pulses from the cast, even when a creature moves.
+    if (cctrl->death_aura_until)
+    {
+        const GameTurnDelta left = (GameTurnDelta)(cctrl->death_aura_until - get_gameturn());
+        if (left <= 0)
+        {
+            cctrl->death_aura_until = 0;
+            cctrl->false_life = 0;
+        }
+        else if (get_gameturn() != cctrl->death_aura_cast && (get_gameturn() - cctrl->death_aura_cast) % 40 == 0 &&
+            !creature_is_being_unconscious(thing) && !thing_is_picked_up(thing))
+        {
+            const int radius = 9 * COORD_PER_STL / 2; // centre slab plus one slab on either side
+            const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+            int guard = 0;
+            for (ThingIndex id = list->index; id && ++guard <= THINGS_COUNT;)
+            {
+                struct Thing *v = thing_get(id);
+                if (thing_is_invalid(v)) break;
+                id = v->next_of_class;
+                if (v->health < 0 || thing_is_picked_up(v) || !players_are_enemies(thing->owner,v->owner)
+                    || world_truce_area_spares(v,thing->owner) || creature_is_being_unconscious(v)) continue;
+                const int64_t dx = v->mappos.x.val - thing->mappos.x.val, dy = v->mappos.y.val - thing->mappos.y.val;
+                if (dx*dx + dy*dy <= radius*radius && apply_fixed_spell_damage(v,10,thing->owner) > 0)
+                    v->creature.health_bar_turns = 8;
+            }
+        }
+    }
+    if (cctrl->ghoul_touch_until)
+    {
+        if ((GameTurnDelta)(cctrl->ghoul_touch_until - get_gameturn()) <= 0)
+            cctrl->ghoul_touch_until = 0;
+        else
+        {
+            cctrl->move_speed = 0;
+            cctrl->orthogn_speed = 0;
+            cctrl->frozen_on_hit = 1;
+            set_creature_graphic(thing);
+            process_thing_spell_effects(thing);
+            return TUFRet_Modified;
+        }
+    }
     if (cctrl->frozen_on_hit > 0)
         cctrl->frozen_on_hit--;
     if (cctrl->force_visible > 0)
         cctrl->force_visible--;
     if (cctrl->hand_blocked_turns > 0)
         cctrl->hand_blocked_turns--;
+    if (cctrl->vanish_target && shadow_turn(thing,cctrl))
+        return TUFRet_Modified;
     if (world_boss_cast_animation(thing))
         return TUFRet_Modified;
     if (cube_airborne(thing))
@@ -6947,6 +7024,7 @@ TngUpdateRet update_creature(struct Thing *thing)
         KFX_C_ZONE_BEGIN(z_inst, "Creature: instance");
         process_creature_instance(thing);
         KFX_C_ZONE_END(z_inst);
+        if (cctrl->vanish_target && shadow_turn(thing,cctrl)) return TUFRet_Modified;
     }
     if (flag_is_set(thing->state_flags, TF1_FallingIntoAbyss)) {
         process_thing_spell_effects(thing);
@@ -7139,7 +7217,7 @@ TbBool creature_is_slappable(const struct Thing *thing, PlayerNumber plyr_idx)
 TbBool creature_is_invisible(const struct Thing *thing)
 {
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
-    return (creature_under_spell_effect(thing, CSAfF_Invisibility) && (cctrl->force_visible <= 0));
+    return shadow_hidden(thing) || (creature_under_spell_effect(thing, CSAfF_Invisibility) && (cctrl->force_visible <= 0));
 }
 
 TbBool creature_can_see_invisible(const struct Thing *thing)

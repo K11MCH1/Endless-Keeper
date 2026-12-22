@@ -42,6 +42,8 @@
 #include "world_gen.h"
 #include "world_vault.h"
 #include "world_boss.h"
+#include "world_game_rules.h"
+#include "power_hand.h"
 #include "post_inc.h"
 
 /* UND1 is indexed by the persistent world keeper, never by a reusable player/thing slot.
@@ -193,11 +195,39 @@ TbBool undead_keeper(PlayerNumber p)
 {
     return p >= 0 && p < PLAYERS_MAX && black[p] && world_mode_active();
 }
+
+/* A living captive can still use the Lair after conversion. Castle
+ * garrisons keep their own rules for wages, hunger and rebirth. */
+static TbBool undead_model(ThingModel m)
+{
+    return m > 0 && (undead_room(m) != RoK_NONE || m == get_id(creature_desc,"LICH") ||
+        m == get_id(creature_desc,"CRAWLING_HAND") || m == get_id(creature_desc,"VAMPIRE") ||
+        m == get_id(creature_desc,"VAMPIRE_LORD"));
+}
+
+TbBool undead_player_creature(const struct Thing *thing)
+{
+    return world_undead_player(thing->owner) && undead_model(thing->model);
+}
+
+/* Resolve per cast or lookup. A released castle slot can belong to another faction. */
+ThingModel undead_digger(PlayerNumber p, ThingModel configured)
+{
+    if ((!undead_keeper(p) && !world_undead_player(p)) || configured != get_id(creature_desc,"IMP"))
+        return configured;
+    const int hand = get_id(creature_desc,"CRAWLING_HAND");
+    return hand > 0 ? hand : configured;
+}
+
 TbBool bloody_pool_at(MapSubtlCoord x, MapSubtlCoord y)
 {
     if (!world_mode_active()) return false;
     struct SlabMap *slb = get_slabmap_for_subtile(x,y);
-    return !slabmap_block_invalid(slb) && slb->kind == SlbT_WATER &&
+    if (slabmap_block_invalid(slb)) return false;
+    if (slb->kind == SlbT_BLOODY_POOL) return true;
+    if (slb->kind == SlbT_TEMPLE && world_undead_player(slabmap_owner(slb)))
+        return subtile_has_sacrificial_on_top(x,y);
+    return slb->kind == SlbT_WATER &&
         *slab_ext_ptr(get_slab_number(subtile_slab(x),subtile_slab(y))) == BLOODY_POOL_SET;
 }
 
@@ -241,7 +271,23 @@ void bloody_pool_tick(struct Thing *t)
 {
     if (!world_mode_active() || (get_gameturn() % (2 * max(1, turns_per_second))) != 0) return;
     t->flags &= ~TAF_BloodyHeal;
-    if (!(t->movement_flags & TMvF_IsOnWater) || t->health <= 0 ||
+    /* A built pool is a sanctuary, distinct from Blackglass water
+     * and the Temple. Hovering Wisps can bathe, too. */
+    if (get_slabmap_for_subtile(t->mappos.x.stl.num,t->mappos.y.stl.num)->kind == SlbT_BLOODY_POOL)
+    {
+        const struct Room *r = get_room_thing_is_on(t);
+        if (!room_exists(r) || r->owner != t->owner || !undead_player_creature(t) ||
+            t->health <= 0 || thing_is_picked_up(t) || creature_is_kept_in_custody(t)) return;
+        struct CreatureControl *cc = creature_control_get_from_thing(t);
+        if (t->health < cc->max_health)
+        {
+            t->health += min(100,cc->max_health - t->health);
+            t->creature.health_bar_turns = 8;
+            t->flags |= TAF_BloodyHeal;
+        }
+        return;
+    }
+    if (t->health <= 0 || (!(t->movement_flags & TMvF_IsOnWater) && !thing_touching_floor(t)) ||
         !bloody_pool_at(t->mappos.x.stl.num,t->mappos.y.stl.num)) return;
     const ThingModel m = t->model;
     if (m == get_id(creature_desc,"VAMPIRE") || m == get_id(creature_desc,"VAMPIRE_LORD"))
@@ -254,8 +300,7 @@ void bloody_pool_tick(struct Thing *t)
             t->flags |= TAF_BloodyHeal;
         }
     }
-    else if (m != get_id(creature_desc,"SKELETON") && m != get_id(creature_desc,"GHOST") &&
-             m != get_id(creature_desc,"ZOMBIE"))
+    else if (!undead_model(m))
         remove_health_from_thing_and_display_health(t,100);
 }
 
@@ -272,7 +317,9 @@ RoomKind undead_room(ThingModel m)
     if (m <= 0) return RoK_NONE;
     if (m == get_id(creature_desc, "GHOST")) return RoK_LIBRARY;
     if (m == get_id(creature_desc, "SKELETON")) return RoK_TRAINING;
-    if (m == get_id(creature_desc, "ZOMBIE")) return RoK_LAIR;
+    if (m == get_id(creature_desc, "WIGHT")) return RoK_WORKSHOP;
+    if (m == get_id(creature_desc, "WILL_O_WISP")) return RoK_LAIR;
+    if (m == get_id(creature_desc, "ZOMBIE") || m == get_id(creature_desc, "SHADOW")) return RoK_LAIR;
     return RoK_NONE;
 }
 void undead_setup(PlayerNumber p)

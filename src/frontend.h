@@ -389,6 +389,7 @@ void frontend_draw_error_text_box(struct GuiButton *gbtn);
 void frontend_close_error_box(struct GuiButton *gbtn);
 void frontend_queue_message(TextStringId msg_idx);
 short is_toggleable_menu(short mnu_idx);
+TbBool menu_is_shown(const struct GuiMenu *menu);
 
 void activate_room_build_mode(RoomKind rkind, TextStringId tooltip_id);
 void choose_spell(PowerKind pwkind, TextStringId tooltip_id);

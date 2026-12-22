@@ -22,6 +22,7 @@
 #include "config_objects.h"
 #include "thing_objects.h"
 #include "globals.h"
+#include "creature_shadow.h"
 #include "world_boss.h"
 #include "world_stream.h"
 #include "world_boss_roles.h"
@@ -1921,6 +1922,7 @@ TbBool creature_would_benefit_from_healing(const struct Thing* thing)
  */
 CrInstance get_self_spell_casting(const struct Thing *thing)
 {
+    if (world_consecrate_silenced(thing)) return CrInst_NULL;
     TbBool ok = false;
     /* Roles do not change during a single spell search. Only a support or
        healer needs the name-based rotation lookup for each instance. */
@@ -2101,6 +2103,17 @@ void reset_postal_instance_cache()
 CrInstance get_best_combat_weapon_instance_to_use(const struct Thing *thing, long dist, int atktype)
 {
     /* The always-ready fist otherwise wins at close range. Never spend Shatter on a door. */
+    if (world_mode_active() && !(atktype & InstPF_Destructive) && strcmp(creature_code_name(thing->model),"WIGHT")==0)
+    {
+        const struct CreatureControl *cc = creature_control_get_from_thing(thing);
+        const CrInstance aura = get_id(instance_desc,"DEATH_AURA");
+        const CrInstance touch = get_id(instance_desc,"GHOUL_TOUCH");
+        if (aura > 0 && dist <= 6*COORD_PER_STL && !cc->death_aura_until &&
+            creature_instance_is_available(thing,aura) && creature_instance_has_reset(thing,aura) &&
+            !world_consecrate_blocks_instance(thing,aura)) return aura;
+        if (touch > 0 && dist <= creature_instance_info_get(touch)->range_max &&
+            creature_instance_is_available(thing,touch) && creature_instance_has_reset(thing,touch)) return touch;
+    }
     CrInstance slam = CrInst_NULL;
     if (!(atktype & InstPF_Destructive) && is_earth_elemental(thing))
     {
@@ -2122,6 +2135,11 @@ CrInstance get_best_combat_weapon_instance_to_use(const struct Thing *thing, lon
         if (ctrl && i < INSTANCE_TYPES_MAX && !ctrl->instance_available[i])
             continue;
         inst_inf = creature_instance_info_get(i);
+        /* These targeted actions are selected in shadow_weapon, after
+         * checking hostility, level and the existing debuff. */
+        if (creature_instances_func_list[inst_inf->func_idx] == draining_swipe ||
+            creature_instances_func_list[inst_inf->func_idx] == shadow_vanish)
+            continue;
         if (inst_inf->range_min < 0) //instance is not a combat weapon
             continue;
 
@@ -2135,6 +2153,17 @@ CrInstance get_best_combat_weapon_instance_to_use(const struct Thing *thing, lon
                 if (creature_instance_has_reset(thing, i))
                 {
                     if ((inst_inf->range_min <= dist) && (world_misdeeds_inst_range(thing, i, inst_inf->range_max) >= dist)) { /* endless: Lessons */
+                        if (ctrl && inst_inf->instance_property_flags & InstPF_MeleeAttack &&
+                            get_shot_model_stats(get_instance_shot_model(i))->update_logic == ShUL_WispShock)
+                        {
+                            const struct Thing *enemy = thing_get(ctrl->combat.battle_enemy_idx);
+                            if (thing_exists(enemy) && !wisp_shock_reaches(thing, enemy))
+                            {
+                                /* A negative weapon keeps the attacker approaching. */
+                                if (inst_id == CrInst_NULL) inst_id = -i;
+                                continue;
+                            }
+                        }
                         if (inst_inf->instance_property_flags & InstPF_RangedDebuff)
                         {
                             const struct CreatureControl *cc = creature_control_get_from_thing(thing);
@@ -2164,6 +2193,11 @@ CrInstance get_best_combat_weapon_instance_to_use_versus_trap(const struct Thing
         if (ctrl && i < INSTANCE_TYPES_MAX && !ctrl->instance_available[i])
             continue;
         inst_inf = creature_instance_info_get(i);
+        /* These targeted actions are selected in shadow_weapon, after
+         * checking hostility, level and the existing debuff. */
+        if (creature_instances_func_list[inst_inf->func_idx] == draining_swipe ||
+            creature_instances_func_list[inst_inf->func_idx] == shadow_vanish)
+            continue;
         if (inst_inf->range_min < 0) //instance is not a combat weapon
             continue;
 
@@ -2213,6 +2247,8 @@ CrInstance get_best_ranged_offensive_weapon(const struct Thing *thing, long dist
  */
 CrInstance get_best_melee_offensive_weapon(const struct Thing *thing, long dist)
 {
+    const CrInstance special = shadow_weapon(thing,dist);
+    if (special) return special;
     int atktyp = InstPF_MeleeAttack;
     CrInstance inst_id = get_best_combat_weapon_instance_to_use(thing, dist, atktyp);
     return inst_id;
@@ -3105,8 +3141,10 @@ short creature_in_combat(struct Thing *creatng)
         return 0;
     }
     /* A crowd can trigger a combat re-evaluation on every turn. Let a
-     * live boss finish its action before changing weapon or opponent. */
-    if (cctrl->instance_id!=CrInst_NULL && (world_boss_is_active(creatng) ||
+     * defender finish its action before changing weapon or opponent. */
+    if (cctrl->instance_id!=CrInst_NULL && (world_boss_resists_flinch(creatng) ||
+        creature_instances_func_list[creature_instance_info_get(cctrl->instance_id)->func_idx] == draining_swipe ||
+        (world_mode_active() && strcmp(creature_code_name(creatng->model),"WIGHT")==0) ||
         creature_instances_func_list[creature_instance_info_get(cctrl->instance_id)->func_idx] == earth_shatter))
         return 1;
     {
@@ -3128,7 +3166,7 @@ short creature_in_combat(struct Thing *creatng)
         return 0;
     }
     CombatState combat_func;
-    CrInstance instance = process_creature_ranged_buff_spell_casting(creatng);
+    CrInstance instance = world_consecrate_silenced(creatng) ? CrInst_NULL : process_creature_ranged_buff_spell_casting(creatng);
     if (instance != CrInst_NULL)
     {
         // Return now if the creature has casted something.

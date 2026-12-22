@@ -318,7 +318,7 @@ static bool opt_no_update = false, opt_no_battle = false, opt_play = false;
 static bool opt_32bit = false;
 #endif
 
-enum UpdateState { UP_CHECKING, UP_FAILED, UP_LISTED, UP_INSTALLING, UP_INSTALL_FAILED, UP_RESTART };
+enum UpdateState { UP_CHECKING, UP_FAILED, UP_LISTED, UP_INSTALLING, UP_INSTALL_FAILED, UP_INSTALLED };
 static std::mutex g_mx;             /* guards the fields below, shared with the worker threads */
 static UpdateState g_up = UP_CHECKING;
 static std::vector<Release> g_releases;
@@ -931,7 +931,10 @@ static void play()
 /******************************************************************************/
 /* updates */
 
-static std::string t_version; /* test hook "version=1.4.0-6.1": the version the launcher takes itself for */
+/* The game on disk can be newer than this running launcher. UI thread only. */
+static std::string g_game_title = GAME_TITLE;
+static std::vector<int> g_installed_version = version_numbers(GAME_VERSION);
+static bool t_confirm_update = false; /* update=confirm also dismisses the success box */
 static bool t_update = false;   /* test hook "update=1": the update box's Update clicks itself */
 static bool t_check = false;    /* test hook "check=1": Check for Update presses itself once the first list is in */
 
@@ -940,7 +943,7 @@ static std::vector<int> installed_version()
 #ifndef _WIN32
     if (g_missing_game) return {}; // A standalone launcher can install its own release too.
 #endif
-    return version_numbers(t_version.empty() ? GAME_VERSION : t_version);
+    return g_installed_version;
 }
 
 #ifdef _WIN32
@@ -1019,7 +1022,7 @@ static void start_update(const Release &rel)
         }
         std::lock_guard<std::mutex> lock(g_mx);
         g_up_why = why;
-        g_up = ok ? UP_RESTART : UP_INSTALL_FAILED;
+        g_up = ok ? UP_INSTALLED : UP_INSTALL_FAILED;
     });
 }
 
@@ -1631,7 +1634,7 @@ static void settings_window(float w, float h)
                     open_url(url);
             };
             ImGui::Dummy(ImVec2(0, 8 * S));
-            centred(GAME_TITLE, 24 * S, C_GOLD_HI);
+            centred(g_game_title.c_str(), 24 * S, C_GOLD_HI);
             ImGui::Dummy(ImVec2(0, 4 * S));
             centred_link("repo", REPO_URL, REPO_URL);
             /* the room above the credits (110: theirs), less Endless Keeper's Discord just above them, measured as
@@ -1888,6 +1891,45 @@ static void progress_bar(float fraction)
     ImGui::Dummy(ImVec2(width, height + 10 * S));
 }
 
+#ifndef _WIN32
+static void check_linux_installation()
+{
+    g_missing_game = access("endlesskeeper", F_OK) != 0 || access("levels/endless/map00001.slb", F_OK) != 0;
+    g_data_ready = !g_missing_game && linux_launcher::check_data(narrow(g_game_dir));
+    g_show_setup = !g_missing_game && !g_data_ready;
+}
+
+static void start_linux_background()
+{
+    heart_sound_start(g_game_dir);
+    g_battle = !opt_no_battle && engine_view_start(game_exe(), g_game_dir);
+    if (g_battle) engine_view_attach(g_renderer);
+}
+#endif
+
+static void finish_update(const Release &installed)
+{
+    g_installed_version = installed.version;
+    g_game_title = plain(installed.title);
+    g_prompt_update = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mx);
+        g_up = UP_LISTED;
+    }
+#ifndef _WIN32
+    if (g_missing_game)
+    {
+        /* A standalone launcher has just installed the game for the first time.
+         * Start the background only once the original data files are ready. */
+        g_cfg.load(g_cfg.path);
+        check_linux_installation();
+        if (g_data_ready) start_linux_background();
+        return;
+    }
+#endif
+    engine_view_resume();
+}
+
 static void message_boxes(float w, float h)
 {
 #ifndef _WIN32
@@ -1896,9 +1938,7 @@ static void message_boxes(float w, float h)
         if (linux_launcher::setup_window(g_window, narrow(g_game_dir), w, h, S, g_show_setup))
         {
             g_data_ready = true;
-            heart_sound_start(g_game_dir);
-            g_battle = !opt_no_battle && engine_view_start(game_exe(), g_game_dir);
-            if (g_battle) engine_view_attach(g_renderer);
+            start_linux_background();
         }
         return;
     }
@@ -1946,7 +1986,7 @@ static void message_boxes(float w, float h)
         if (up == UP_FAILED)
             g_message = std::string(T("The release list could not be loaded.")) + " (" + why + ")";
         else if (!have_newer)
-            g_message = std::string(T("You have the newest version:")) + " " + GAME_TITLE;
+            g_message = std::string(T("You have the newest version:")) + " " + g_game_title;
     }
     if (g_prompt_update && !ImGui::IsPopupOpen(titled("Update").c_str()) && !ImGui::IsPopupOpen(titled("Settings").c_str()))
         ImGui::OpenPopup(titled("Update").c_str());
@@ -2017,35 +2057,18 @@ static void message_boxes(float w, float h)
                 engine_view_resume();
                 ImGui::CloseCurrentPopup();
             }
-        } else if (up == UP_RESTART)
+        } else if (up == UP_INSTALLED)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, C_GOLD_HI);
             ImGui::TextUnformatted(T("Update complete!"));
             ImGui::PopStyleColor();
             ImGui::TextWrapped("%s", plain(newest.title).c_str());
             ImGui::Dummy(ImVec2(0, 4 * S));
-            if (ImGui::Button(titled("OK").c_str(), ImVec2(bw, 0)))
+            if (ImGui::Button(titled("OK").c_str(), ImVec2(bw, 0)) || t_confirm_update)
             {
-#ifdef _WIN32
-                STARTUPINFOW si;
-                PROCESS_INFORMATION pi;
-                memset(&si, 0, sizeof(si));
-                si.cb = sizeof(si);
-                std::wstring cmd = L"\"" + g_self_exe + L"\"";
-                if (CreateProcessW(g_self_exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, g_game_dir.c_str(), &si, &pi))
-                {
-                    CloseHandle(pi.hThread);
-                    CloseHandle(pi.hProcess);
-                }
-#else
-                if (!linux_launcher::spawn({narrow(g_self_exe), "--game-dir", narrow(g_game_dir)}))
-                    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Endless Keeper",
-                        "Please reopen ek-launcher to finish the update.", g_window);
-#endif
-                SDL_Event quit;
-                memset(&quit, 0, sizeof(quit));
-                quit.type = SDL_EVENT_QUIT;
-                SDL_PushEvent(&quit);
+                t_confirm_update = false;
+                finish_update(newest);
+                ImGui::CloseCurrentPopup();
             }
         } else
         {
@@ -2062,7 +2085,7 @@ static void message_boxes(float w, float h)
             else
 #endif
             {
-                ImGui::Text("%s %s", T("Current version:"), GAME_TITLE);
+                ImGui::Text("%s %s", T("Current version:"), g_game_title.c_str());
                 ImGui::Text("%s %s", T("New version:"), plain(newest.title).c_str());
                 ImGui::Dummy(ImVec2(0, 4 * S));
                 ImGui::TextWrapped("%s", T("A new version is available. Do you want to update now?")); /* (the user, 2026-11-22) */
@@ -2224,7 +2247,7 @@ static void frame(float w, float h)
         std::lock_guard<std::mutex> lock(g_mx);
         up = g_up;
     }
-    const bool busy = (up == UP_INSTALLING) || (up == UP_RESTART);
+    const bool busy = (up == UP_INSTALLING) || (up == UP_INSTALLED);
     ImVec2 box_pos, box_size;
     if (narrow)
     {
@@ -2278,8 +2301,8 @@ static void frame(float w, float h)
     {
         const float fs = 15 * S;
         text_shadow(dl, fs, ImVec2(pad, h - pad * 0.5f - fs), IM_COL32(200, 186, 160, 200), engine_view_caption());
-        const ImVec2 vs = head_font()->CalcTextSizeA(fs, 4000.0f, 0.0f, GAME_TITLE);
-        text_shadow(dl, fs, ImVec2(w - pad - vs.x, h - pad * 0.5f - fs), IM_COL32(200, 186, 160, 220), GAME_TITLE);
+        const ImVec2 vs = head_font()->CalcTextSizeA(fs, 4000.0f, 0.0f, g_game_title.c_str());
+        text_shadow(dl, fs, ImVec2(w - pad - vs.x, h - pad * 0.5f - fs), IM_COL32(200, 186, 160, 220), g_game_title.c_str());
     } else
     {
         /* quieter, in the face that is read; a small light before the battle's line says the picture is live */
@@ -2295,8 +2318,8 @@ static void frame(float w, float h)
             x += 17 * S;
         }
         text_shadow(dl, fs, ImVec2(x, y), IM_COL32(214, 202, 182, 205), caption, body_font());
-        const ImVec2 vs = body_font()->CalcTextSizeA(fs, 4000.0f, 0.0f, GAME_TITLE);
-        text_shadow(dl, fs, ImVec2(w - pad - vs.x, y), IM_COL32(214, 202, 182, 190), GAME_TITLE, body_font());
+        const ImVec2 vs = body_font()->CalcTextSizeA(fs, 4000.0f, 0.0f, g_game_title.c_str());
+        text_shadow(dl, fs, ImVec2(w - pad - vs.x, y), IM_COL32(214, 202, 182, 190), g_game_title.c_str(), body_font());
         fx_group_end(dl, group, intro(0.45f, 0.6f), ImVec2(0, 0));
     }
     if (g_show_settings)
@@ -2413,9 +2436,7 @@ int main(int argc_in, char **argv_in)
     start_mark("main");
     g_cfg.load(g_game_dir + L"/keeperfx.cfg");
     g_lcfg.load(g_game_dir + L"/endlesskeeper-launcher.cfg");
-    g_missing_game = access("endlesskeeper", F_OK) != 0 || access("levels/endless/map00001.slb", F_OK) != 0;
-    g_data_ready = !g_missing_game && linux_launcher::check_data(narrow(g_game_dir));
-    g_show_setup = !g_missing_game && !g_data_ready;
+    check_linux_installation();
     if (!g_data_ready) opt_play = false; // first run needs interactive setup
 #endif
     if (g_lcfg.find("LAUNCHER_LANGUAGE") < 0)
@@ -2586,9 +2607,9 @@ int main(int argc_in, char **argv_in)
                 else if (key == "hidden") t_hidden = true;
                 else if (key == "play") t_play = (float)atof(val.c_str());
                 else if (key == "burst") t_burst = atoi(val.c_str());
-                else if (key == "version") t_version = val;
+                else if (key == "version") g_installed_version = version_numbers(val);
                 else if (key == "lang") load_language(val);
-                else if (key == "update") t_update = true;
+                else if (key == "update") { t_update = true; t_confirm_update = (val == "confirm"); }
                 else if (key == "check") t_check = true;
                 else if (key == "size") sscanf(val.c_str(), "%dx%d", &t_w, &t_h);
                 else if (key == "look") t_look = atoi(val.c_str());

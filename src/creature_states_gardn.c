@@ -38,6 +38,7 @@
 #include "power_hand.h"
 #include "room_data.h"
 #include "room_jobs.h"
+#include "world_stream.h"
 #include "room_list.h"
 #include "thing_creature.h"
 #include "thing_effects.h"
@@ -254,6 +255,13 @@ short creature_eating_at_garden(struct Thing *creatng)
     }
     if (!thing_can_be_eaten(foodtng))
     {
+        /* Another diner can claim a chicken while we walk to it. */
+        if (world_mode_active() && room->owner==creatng->owner && creature_able_to_eat(creatng))
+        {
+            cctrl->eating.foodtng_idx=0;
+            person_search_for_food_again(creatng,room);
+            return 1;
+        }
         WARNLOG("Tried to eat %s index %d which cannot be eaten now but is in %s",
             thing_model_name(foodtng),(int)foodtng->index,room_role_code_name(get_room_role_for_job(Job_TAKE_FEED)));
         set_start_state(creatng);

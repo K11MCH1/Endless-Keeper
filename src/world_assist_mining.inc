@@ -372,6 +372,7 @@ static void secure_gems(struct Situation *b,struct Computer2 *comp)
             (b->local_work && !local_target(b,m->x,m->y)) || !safe_destination(b,m)) continue;
         MapSlabCoord gx,gy;
         const TbBool known=world_engine_slab(m->x,m->y,&gx,&gy) && seen(b->p,gx,gy);
+        if (b->recovering && !known) continue;
         if (known && (get_slabmap_block(gx,gy)->kind!=SlbT_GEMS || !safe_mine(b,gx,gy))) continue;
         for (int k=0;k<4;++k)
         {

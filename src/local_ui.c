@@ -59,6 +59,7 @@
 #include "world_creature_window.h"
 #include "keeperfx.hpp"
 #include "kfx/renderer/RendererManager.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -138,6 +139,8 @@ static void ring_adopt(struct UiRingWatch *watch, NetUserId user)
 
 void local_ui_level_start(void)
 {
+    /* The first live buttons are copied before the first turn. */
+    update_room_tab_to_config();
     /* init_player did this for this machine's keeper, in the middle of the keeper's start; nothing between there and
        here reads it */
     if (player_exists(get_my_player()))
@@ -502,6 +505,12 @@ static void ring_take(struct UiRingWatch *watch, NetUserId user, TbBool mine, Tb
    the changes since the last look; the powers' also redraws the spell page) */
 static void local_tabs_take(void)
 {
+    static TbBool undead_tabs;
+    if (undead_tabs != world_undead_faction())
+    {
+        undead_tabs = world_undead_faction();
+        update_room_tab_to_config();
+    }
     if (!tabs_watch)
     {
         memcpy(tabs_seen, game.ui_tab_changes, sizeof(tabs_seen));

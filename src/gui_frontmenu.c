@@ -91,7 +91,7 @@ int point_is_over_gui_menu(long x, long y)
         struct GuiMenu* gmnu = &active_menus[idx];
         if (gmnu->visual_state != 2)
             continue;
-        if (gmnu->is_turned_on == 0)
+        if (menu_is_shown(gmnu) == 0)
             continue;
         short gx = gmnu->pos_x;
         if ((x >= gx) && (x < gx + gmnu->width))

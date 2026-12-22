@@ -246,6 +246,13 @@ void update_local_dungeon_view_mode(NetUserId user)
     local_state.camera.destination[CamIV_Isometric].view_mode = view_mode;
 }
 
+/* Keep the first-person eye below door lintels as the creature grows. The
+ * third-person pivot and simulation still use the creature's scaled height. */
+static int first_person_eye_height(const struct Thing *thing)
+{
+    return world_mode_active() ? get_creature_base_eye_height(thing) : get_creature_eye_height(thing);
+}
+
 static void update_first_person_camera(struct Camera *cam, const struct UserState *ustate, TbBool snap)
 {
     if (ustate->controlled_thing_idx <= 0) {
@@ -255,7 +262,7 @@ static void update_first_person_camera(struct Camera *cam, const struct UserStat
     if (!thing_exists(ctrltng)) {
         return;
     }
-    int eye_height = get_creature_eye_height(ctrltng);
+    const int eye_height = first_person_eye_height(ctrltng);
     update_first_person_position(cam, ctrltng, creature_control_get_from_thing(ctrltng), eye_height);
     cam->rotation_angle_x = ctrltng->move_angle_xy;
     cam->rotation_angle_y = ctrltng->move_angle_z;
@@ -699,7 +706,7 @@ static void update_local_first_person_eye(struct Thing *ctrltng)
 {
     struct Camera* cam = &local_state.camera.destination[CamIV_FirstPerson];
     struct Thing *viewtng = get_local_possession_view(ctrltng);
-    int eye_height = get_creature_eye_height(ctrltng);
+    const int eye_height = first_person_eye_height(ctrltng);
     update_first_person_position(cam, viewtng, get_local_creature_control(ctrltng), eye_height);
 
     // A replay shows the recorded look as the creature took it.
@@ -1253,7 +1260,7 @@ void record_local_possession_start(NetUserId user)
         const int32_t turns = (ustate->instance_num == PI_PsngrCtrl) ? player_instance_info[PI_PsngrCtrl].length_turns : player_instance_info[PI_DirctCtrl].length_turns;
         if (turns > 1)
             possession_zoom_reach = max(128, (far + turns - 2) / (turns - 1));
-        const MapCoord start_z = thing->mappos.z.val + get_creature_eye_height(thing) + POSSESSION_EYE_START_ABOVE;
+        const MapCoord start_z = thing->mappos.z.val + first_person_eye_height(thing) + POSSESSION_EYE_START_ABOVE;
         local_state.camera.destination[CamIV_FirstPerson].mappos.z.val = start_z;
         local_state.camera.previous[CamIV_FirstPerson].mappos.z.val = start_z;
         local_state.camera.current[CamIV_FirstPerson].mappos.z.val = start_z;

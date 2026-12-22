@@ -92,6 +92,7 @@
 #include "world_classic_panel.h"
 #include "world_creature_window.h"
 #include "world_workshop.h"
+#include "world_game_rules.h"
 #include "post_inc.h"
 #include "room_workshop.h"
 #include "world_pentagram_hooks.h"
@@ -3096,19 +3097,27 @@ void update_room_tab_to_config(void)
     for (i=0; i < game.conf.slab_conf.room_types_count; i++)
     {
         struct RoomConfigStats* roomst = get_room_kind_stats(i);
-        if (roomst->panel_tab_idx < 1)
+        int slot = roomst->panel_tab_idx;
+        if (world_undead_faction())
+        {
+            if (i == RoK_GARDEN) slot = 17; /* preserve Sell in cell 16 */
+            if (i == RoK_BLOODY_POOL) slot = get_room_kind_stats(RoK_GARDEN)->panel_tab_idx;
+            if (i == RoK_LAIR) slot = get_room_kind_stats(RoK_GRAVEYARD)->panel_tab_idx;
+            if (i == RoK_GRAVEYARD) slot = get_room_kind_stats(RoK_LAIR)->panel_tab_idx;
+        }
+        if (slot < 1)
             continue;
-        if (roomst->panel_tab_idx <= 16)
+        if (slot <= 16)
         {
-            ibtn = &room_menu.buttons[roomst->panel_tab_idx - 1];
+            ibtn = &room_menu.buttons[slot - 1];
         } else
-        if (roomst->panel_tab_idx <= 32)
+        if (slot <= 32)
         {
-            ibtn = &room_menu2.buttons[roomst->panel_tab_idx - 17];
+            ibtn = &room_menu2.buttons[slot - 17];
         }
         else
         {
-            ERRORLOG("Invalid panel_tab_idx value %d on %s", roomst->panel_tab_idx, room_code_name(i));
+            ERRORLOG("Invalid panel_tab_idx value %d on %s", slot, room_code_name(i));
         }
         ibtn->sprite_idx = roomst->medsym_sprite_idx;
         ibtn->tooltip_stridx = roomst->tooltip_stridx;

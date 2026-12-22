@@ -697,7 +697,7 @@ static void sp_animate(void)
  *  screen), and so are its clicks. */
 TbBool world_side_minimap_away(void)
 {
-    return world_side_hud_modern() && (sp_a_panel > 0.001f);
+    return world_boss_local_away() || (world_side_hud_modern() && (sp_a_panel > 0.001f));
 }
 
 /** How far the dial and the World Boss strip have slid right (TAB): both alike, as far as the wider needs to leave. */
@@ -965,7 +965,7 @@ TbBool world_side_panel_over(long mx, long my)
     /* Android's gesture recognizer checks this before starting a camera pan or a hand stroke. */
     if (world_touch_over(mx, my))
         return true;
-    if (!sp_placed || (sp_glass_x1 <= 0) || !local_state.show_gui)
+    if (world_boss_local_away() || !sp_placed || (sp_glass_x1 <= 0) || !local_state.show_gui)
         return false;
     if ((unsigned long)LbTimerClock() - sp_glass_ms > 250) /* (not shown lately: another view) */
         return false;
@@ -1159,8 +1159,8 @@ void world_side_panel_place(void)
             continue;
         const TbBool main = (gmnu->ident == GMnu_MAIN);
         const TbBool info = ((gmnu->ident == GMnu_QUERY) || (gmnu->ident == GMnu_CREATURE) || sp_cq_ident(gmnu->ident)) &&
-            gmnu->is_turned_on;
-        if (!main && !info && (!sp_tab_menu_ident(gmnu->ident) || !gmnu->is_turned_on))
+            menu_is_shown(gmnu);
+        if (!main && !info && (!sp_tab_menu_ident(gmnu->ident) || !menu_is_shown(gmnu)))
             continue;
         if (info)
             sp_info_menu = gmnu->ident;
@@ -5836,7 +5836,7 @@ TbBool world_ui_paused(const char *text, int x, int y, int w, int h, TbBool hot)
 
 TbBool world_side_tab_over(void)
 {
-    if (!world_side_panel_on() || (sp_hide_mode == 2) || (sp_a_events >= 0.999f) || (sp_u <= 0.0f))
+    if (world_boss_local_away() || !world_side_panel_on() || (sp_hide_mode == 2) || (sp_a_events >= 0.999f) || (sp_u <= 0.0f))
         return false;
     float r[4];
     sp_tab_rect(r);
@@ -6392,7 +6392,7 @@ TbBool world_side_panel_textbox_at(long x, long y)
     for (int idx = 0; idx < ACTIVE_MENUS_COUNT; idx++)
     {
         const struct GuiMenu *gmnu = &active_menus[idx];
-        if ((gmnu->visual_state != 2) || !gmnu->is_turned_on || (gmnu->ident != GMnu_TEXT_INFO))
+        if ((gmnu->visual_state != 2) || !menu_is_shown(gmnu) || (gmnu->ident != GMnu_TEXT_INFO))
             continue;
         return (x >= gmnu->pos_x) && (x < gmnu->pos_x + gmnu->width) && (y >= gmnu->pos_y) && (y < gmnu->pos_y + gmnu->height);
     }

@@ -36,8 +36,10 @@ static void assess_reach(struct Situation *b)
     const struct Dungeon *d=b->d;
     const int imps=d->num_active_diggers;
     const TbBool spare=d->total_money_owned>=2*b->reserve;
-    const TbBool established=d->room_list_start[RoK_ENTRANCE] && d->room_list_start[RoK_LAIR] &&
-        d->room_list_start[RoK_GARDEN];
+    const TbBool undead = world_undead_player(d->owner);
+    const TbBool established=d->room_list_start[RoK_ENTRANCE] &&
+        d->room_list_start[undead ? RoK_GRAVEYARD : RoK_LAIR] &&
+        d->room_list_start[undead ? RoK_BLOODY_POOL : RoK_GARDEN];
     const TbBool trained=d->room_list_start[RoK_LIBRARY] && d->room_list_start[RoK_TRAINING];
     int stage=0;
     if (spare && ((established && imps>=6) || b->fighters>=6)) stage=1;

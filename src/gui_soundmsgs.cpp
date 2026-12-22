@@ -39,6 +39,7 @@
 #include "net_state.h"
 #include "world_migrate.h"
 #include "world_boss.h"
+#include "sounds.h"
 #include "world_layout.h"
 #include "post_inc.h"
 
@@ -344,6 +345,9 @@ static std::string resolve_speech_path(const char* path, const char* lang,
  */
 extern "C" TbBool output_message(SoundSmplTblID sample_id, long duration)
 {
+	// The arena's scripted taunts are the only stock speech during an expedition.
+	if (world_boss_local_away() && (sample_id < SMsg_EnemyLordQuote || sample_id >= SMsg_EnemyLordQuote+8))
+		return false;
 	try {
 		SYNCDBG(8, "Sample ID %d, duration %ld", sample_id, duration);
 		if ((sample_id < 0) || (sample_id >= SMsg_MAX)) {
@@ -495,6 +499,7 @@ extern "C" TbBool output_message_far_from_place(
 	SoundSmplTblID sample_id,
 	long duration
 ) {
+	if (world_boss_local_away()) return false;
 	try {
 		SYNCDBG(8, "Sample ID %d, duration %ld", sample_id, duration);
 		if ((sample_id < 0) || (sample_id >= SMsg_MAX)) {
@@ -548,6 +553,15 @@ extern "C" void process_messages()
 	}
 }
 
+extern "C" void silence_dungeon_messages()
+{
+	g_message_queue.clear();
+	g_current_message = nullptr;
+	if (SpeechEmitter && S3DEmitterIsAllocated(SpeechEmitter))
+		S3DDeleteAllSamplesFromEmitter(SpeechEmitter);
+	stop_streamed_samples();
+}
+
 extern "C" void clear_messages()
 {
 	g_message_queue.clear();
@@ -558,6 +572,7 @@ extern "C" void clear_messages()
 
 extern "C" TbBool output_player_message(PlayerNumber plyr_idx, SoundSmplTblID msg_idx, int32_t duration)
 {
+	if (world_boss_player_away(plyr_idx)) return false;
 	netstate_event_player_message(plyr_idx, msg_idx, duration);
 	if (!is_my_player_number(plyr_idx)) {
 		return false;
@@ -573,6 +588,7 @@ extern "C" TbBool output_player_message(PlayerNumber plyr_idx, SoundSmplTblID ms
 extern "C" TbBool output_player_message_far_from_thing(PlayerNumber plyr_idx, const Thing * thing, SoundSmplTblID msg_idx,
 	long duration)
 {
+	if (world_boss_player_away(plyr_idx)) return false;
 	if (!thing_is_invalid(thing)) {
 		netstate_event_player_message_far(plyr_idx, msg_idx, duration, &thing->mappos);
 	}
@@ -596,11 +612,7 @@ extern "C" TbBool output_room_message(
 	if ((msg_kind == OMsg_RoomNoRoute) && world_migrate_quiet_room(plyr_idx, rkind)) {
 		return false;
 	}
-	/* (nor while the keeper is at a World Boss fight: its creatures are in the arena or paused at home; the user,
-	   2026-11-29: "Some of your minions are unable to reach their lairs" notifications and voice) */
-	if (((msg_kind == OMsg_RoomNoRoute) || (msg_kind == OMsg_RoomTooSmall)) && world_boss_player_away(plyr_idx)) {
-		return false;
-	}
+	if (world_boss_player_away(plyr_idx)) return false;
 	netstate_event_room_message(plyr_idx, rkind, msg_kind);
 	if (!is_my_player_number(plyr_idx)) {
 		return false;

@@ -34,6 +34,14 @@ extern "C" {
 
 #pragma pack()
 /******************************************************************************/
+enum GraveGate { Gr_Open, Gr_Disabled, Gr_Circle, Gr_Graveyard, Gr_Treasury, Gr_Training, Gr_Library, Gr_Workshop, Gr_Temple, Gr_Limit };
+struct GraveStatus {
+    ThingModel model;
+    enum GraveGate gate;
+    int energy, cost, order, wage;
+};
+struct GraveStatus grave_status(const struct Dungeon *d, int recruit);
+void grave_harvest(PlayerNumber owner, const struct Thing *corpse);
 TbBool generation_due_for_dungeon(struct Dungeon * dungeon);
 TbBool generation_available_to_dungeon(const struct Dungeon * dungeon);
 
