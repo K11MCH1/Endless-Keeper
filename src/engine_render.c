@@ -11796,8 +11796,7 @@ TbBool placing_same_room_type(RoomIndex room_index)
     return true;
 }
 
-/* Only the Soul Container inside the four posts. Use the Heart's own beat
- * rather than a timer so damage, game speed and pausing cannot desync it. */
+/* Use the Heart's own beat for the container, or the Wight's cast timer for mist. */
 static void heart_shield(const struct Thing *heart,TbBool gpu)
 {
     const TbBool green = thing_is_creature(heart);
@@ -11820,13 +11819,17 @@ static void heart_shield(const struct Thing *heart,TbBool gpu)
      * foreshortening of a vertical span in the overhead view. */
     float up = fabsf(camera_matrix.r[1].v[1]/16384.0f);
     mid.z.val += green ? heart->clipbox_size_z/2 : (int)(440 / max(0.50f,up));
+    /* Start the Wight's mesh at the floor, before projection. The base
+     * stays open, including when pitching the camera down from above. */
+    const float base = green ? asinf(max(-1.0f,min(1.0f,(heart->floor_height-mid.z.val)/radius))) : 0.0f;
     int period = 7 * max(1,turns_per_second);
     float phase = ((get_gameturn()%period) + interpolate_time) * (6.2831853f/period);
     const int saved = RendererGetDrawFlags();
     if (!gpu) RendererSetDrawFlags(Lb_SPRITE_TRANSPAR4);
     for (int i=0; i<=stacks; i++)
     {
-        const float angle = (i-stacks/2)*3.14159265f/stacks;
+        const float angle = green ? base + (1.57079633f-base)*i/stacks
+                                  : (i-stacks/2)*3.14159265f/stacks;
         const float ring = cosf(angle), nz = sinf(angle);
         for (int j=0; j<slices; j++)
         {
@@ -11839,6 +11842,7 @@ static void heart_shield(const struct Thing *heart,TbBool gpu)
             pt.x.val += (long)(v->nx*radius);
             pt.y.val += (long)(v->ny*radius);
             pt.z.val += (long)(nz*radius);
+            if (green && i == 0) pt.z.val = max(heart->floor_height,pt.z.val);
             v->facing = -(camera_matrix.r[2].v[0]*v->nx + camera_matrix.r[2].v[1]*nz
                          - camera_matrix.r[2].v[2]*v->ny)/16384.0f;
             v->bucket = -1;
@@ -11868,11 +11872,22 @@ static void heart_shield(const struct Thing *heart,TbBool gpu)
                     colours[4][9+(int)(beat*3)][15] : colours[1][3][10+(int)(beat*3)];
                 if (green)
                 {
-                    if (a->facing > 0.35f || (i+j)%3) continue;
-                    c = colours[1][3+(int)(beat*4)][2];
+                    /* Broken, drifting flecks on the palette backend. */
+                    float wisp = sinf(2.1f*i + 4*a->nx + phase + 2*sinf(5*a->ny-phase));
+                    if (!i || a->facing < 0.15f || wisp < 0.05f || beat < 0.1f) continue;
+                    c = colours[0][3+(int)(beat*5*wisp)][1];
                 }
                 for (int u=0; u<steps; u+=size)
-                    LbDrawBox(a->x+(b->x-a->x)*u/steps,a->y+(b->y-a->y)*u/steps,size,size,c);
+                {
+                    int dy = 0;
+                    if (green)
+                    {
+                        const int seed = (i*79+j*17+u*31)%43;
+                        if (seed > 20) continue;
+                        dy = (seed%5-2)*size;
+                    }
+                    LbDrawBox(a->x+(b->x-a->x)*u/steps,a->y+(b->y-a->y)*u/steps+dy,size,size,c);
+                }
             }
         }
     }

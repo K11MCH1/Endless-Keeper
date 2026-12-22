@@ -2229,25 +2229,49 @@ in vec2 v_uv;
 in vec4 v_color;
 in float v_add;
 out vec4 fragColor;
+// Interpolated lattice noise in local sphere space, continuous across the seam.
+float mistHash(vec3 p)
+{
+    p = fract(p*vec3(0.1031,0.1030,0.0973));
+    p += dot(p,p.yzx+33.33);
+    return fract((p.x+p.y)*p.z);
+}
+float mistNoise(vec3 p)
+{
+    vec3 b = floor(p), f = fract(p);
+    f = f*f*(3.0-2.0*f);
+    vec3 x = vec3(1,0,0), y = vec3(0,1,0), z = vec3(0,0,1);
+    return mix(mix(mix(mistHash(b),mistHash(b+x),f.x),
+                   mix(mistHash(b+y),mistHash(b+x+y),f.x),f.y),
+               mix(mix(mistHash(b+z),mistHash(b+x+z),f.x),
+                   mix(mistHash(b+y+z),mistHash(b+x+y+z),f.x),f.y),f.z);
+}
 void main()
 {
     if (v_add > 1.5)
     {
-        // A single translucent surface. Lighting the far side or drawing
-        // complete latitude bands can read as a second shield.
-        if (v_uv.x < 0.0) discard;
         vec3 n = normalize(v_color.xyz);
-        float facing = clamp(v_uv.x, 0.0, 1.0);
-        // Death Aura uses negative beat to carry the strength of the green veil.
+        // The Wight uses both sides of a floor-cut dome. Bend thin layers
+        // with a slower current and taper them away at grazing angles.
         if (v_color.w < 0.0) {
             float t = v_uv.y;
-            float cloud = sin(6.0*n.z + 3.0*n.x + t + 1.3*sin(4.0*n.y - t));
-            float veil = smoothstep(-0.75,1.0,cloud)*0.046;
-            float rim = pow(1.0-facing,1.8);
-            float a = (0.052 + veil + 0.086*rim)*(-v_color.w);
-            fragColor = vec4(vec3(0.046,0.365 + 0.091*rim,0.024)*a,a);
+            vec3 flow = vec3(cos(t),sin(t),0.42*sin(t+1.6));
+            vec3 p = n*3.1 + flow*0.67;
+            float cloud = mistNoise(p);
+            float curl = mistNoise(p*2.3-flow);
+            vec3 strands = n*vec3(5.0,5.0,19.0) + flow;
+            strands.z += 4.4*cloud + 1.9*curl;
+            float folds = 0.66*mistNoise(strands) + 0.24*mistNoise(strands*2.1)
+                        + 0.10*mistNoise(strands*4.3);
+            float density = smoothstep(0.36,0.79,folds)*smoothstep(0.17,0.78,cloud);
+            float fade = smoothstep(0.02,0.36,abs(v_uv.x));
+            float a = (-v_color.w)*fade*(0.016 + 0.33*density);
+            fragColor = vec4(vec3(0.012,0.46,0.039)*a,a);
             return;
         }
+        // The Soul Container lights only the near side of its glass.
+        if (v_uv.x < 0.0) discard;
+        float facing = clamp(v_uv.x, 0.0, 1.0);
         float pulse = 0.76 + 0.24*v_color.w;
         float rim = pow(1.0-facing, 2.4);
         float a = v_uv.y;
