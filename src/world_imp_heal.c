@@ -12,6 +12,7 @@
  */
 #include "pre_inc.h"
 #include "world_imp_heal.h"
+#include "world_undead.h"
 #include "globals.h"
 
 #include "creature_control.h"
@@ -51,7 +52,7 @@ static TbBool wih_busy_fighting(const struct Thing *thing)
     return (st == CrSt_CreatureInCombat) || (st == CrSt_CreatureCombatFlee) || creature_is_fleeing_combat(thing);
 }
 
-TbBool world_imp_heal_needs(struct Thing *thing)
+TbBool world_imp_heal_due(const struct Thing *thing)
 {
     if (!world_imp_heal_applies(thing))
         return false;
@@ -64,6 +65,13 @@ TbBool world_imp_heal_needs(struct Thing *thing)
         return false;
     if (!can_change_from_state_to(thing, thing->active_state, CrSt_CreatureGoingToSafetyForToking))
         return false;
+    return true;
+}
+
+TbBool world_imp_heal_needs(struct Thing *thing)
+{
+    if (!world_imp_heal_due(thing)) return false;
+    if (undead_player_creature(thing)) return creature_seek_bloody_pool(thing, false);
     if (!external_set_thing_state(thing, CrSt_CreatureGoingToSafetyForToking))
         return false;
     thing->continue_state = CrSt_ImpDoingNothing;
@@ -72,7 +80,7 @@ TbBool world_imp_heal_needs(struct Thing *thing)
 
 TbBool world_imp_heal_go_to_heart(struct Thing *thing)
 {
-    if (!world_imp_heal_applies(thing))
+    if (!world_imp_heal_applies(thing) || undead_player_creature(thing))
         return false;
     const struct Thing *heartng = find_players_dungeon_heart(thing->owner);
     if (!thing_exists(heartng))
@@ -95,6 +103,7 @@ TbBool world_imp_heal_on_drop(struct Thing *thing)
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if (thing->health >= cctrl->max_health)
         return false;
+    if (undead_player_creature(thing)) return creature_seek_bloody_pool(thing, true);
     const struct Thing *heartng = find_players_dungeon_heart(thing->owner);
     if (!thing_exists(heartng) || (get_chessboard_distance(&thing->mappos, &heartng->mappos) > subtile_coord(WIH_DROP_REACH, 0)))
         return false;

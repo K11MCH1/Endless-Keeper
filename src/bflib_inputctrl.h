@@ -55,6 +55,7 @@ TbBool LbIsActive(void);
 TbBool LbIsMouseActive(void);
 TbBool LbIsTextInputActive(void);
 void LbStartTextInput(void);
+void LbStartNumberInput(void);
 void LbStopTextInput(void);
 int LbGetTextInput(char *dst, int maxChars);
 void LbGrabMouseCheck(long grab_event);

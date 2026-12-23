@@ -1,0 +1,251 @@
+/* One focused field. Clipboard actions and the touch menu share the same
+ * bounds, filtering and selection. Never copy a password to the clipboard. */
+static struct {
+    char *field;
+    TbBool all, menu, secret, wait_release, holding;
+    int x, y, w, row, tx, ty;
+    uint32_t since;
+} edit;
+static struct UmHost edit_menu;
+
+TbBool ui_edit_all_selected(void) { return edit.all; }
+
+void ui_edit_end(void)
+{
+    memset(&edit,0,sizeof(edit));
+}
+
+static int edit_hover(void)
+{
+    int x=GetMouseX()-edit.x, y=GetMouseY()-edit.y;
+    return x>=0 && x<edit.w && y>=0 && y<4*edit.row ? y/edit.row : -1;
+}
+
+void ui_edit_draw(void)
+{
+    if (!edit.menu || !LbIsTextInputActive()) return;
+    int hover=edit_hover();
+    char key[32];
+    snprintf(key,sizeof(key),"%d/%d/%d",hover,edit.secret,edit.all);
+    edit_menu.name="editmenu";
+    edit_menu.slot=UmSl_Edit;
+    if (um_host_begin(&edit_menu,edit.w,4*edit.row,key))
+    {
+        struct UiCanvas *c=&edit_menu.canvas;
+        float u=edit.row/38.0f;
+        ui_fill_rrect(c,0,0,c->w,c->h,8*u,UIC(51,35,27,255),UIC(20,14,13,255),false);
+        ui_stroke_rrect(c,0,0,c->w,c->h,8*u,u,UM_GOLD_HI);
+        static const char *const names[]={"Select all","Copy","Cut","Paste"};
+        static const char *const keys[]={"Ctrl+A","Ctrl+C","Ctrl+X","Ctrl+V"};
+        for (int i=0;i<4;i++)
+        {
+            float y=i*edit.row;
+            TbBool off=edit.secret && (i==1 || i==2);
+            if (hover==i && !off) ui_fill_rrect(c,3*u,y+2*u,c->w-3*u,y+edit.row-2*u,5*u,
+                UIC(162,58,22,255),UIC(99,32,17,255),false);
+            ui_text_box(c,UiF_Body,17*u,12*u,y,c->w-24*u,edit.row,0,off?UM_DIM:UM_BRIGHT,0,false,names[i]);
+#ifndef KFX_ANDROID
+            ui_text_box(c,UiF_Body,14*u,12*u,y,c->w-24*u,edit.row,2,off?UM_DIM:UM_GOLD_HI,0,false,keys[i]);
+#endif
+        }
+        um_host_painted(&edit_menu,LbTimerClock());
+    }
+    um_host_show(&edit_menu,edit.x,edit.y);
+}
+
+static void edit_insert(char *buf,size_t cap,int flags,const char *src)
+{
+    size_t len=strlen(buf), at=len;
+    if ((flags&EditButton) && !edit.all)
+        at=min(len,(size_t)LbLocTextPosToLength(buf,input_field_pos));
+    while (src && *src)
+    {
+        Uint32 ch=SDL_StepUTF8(&src,NULL);
+        if (ch<32 || ch==127 || ch==0xfffd || ((flags&EditNumber) && (ch<'0' || ch>'9'))) continue;
+        char utf8[5];
+        size_t n=SDL_UCS4ToUTF8(ch,utf8)-utf8;
+        if (edit.all || ((flags&EditNumber) && len==1 && buf[0]=='0'))
+        {
+            if (n>=cap) continue;
+            edit.all=false;
+            buf[0]=0;
+            len=at=0;
+        }
+        if (len+n>=cap) break;
+        memmove(buf+at+n,buf+at,len-at+1);
+        memcpy(buf+at,utf8,n);
+        len+=n;
+        at+=n;
+    }
+    if (flags&EditButton)
+    {
+        char saved=buf[at];
+        buf[at]=0;
+        input_field_pos=LbLocTextStringLength(buf);
+        buf[at]=saved;
+    }
+}
+
+static void edit_consume(void)
+{
+    char junk[64];
+    LbGetTextInput(junk,sizeof(junk));
+    if (lbInkey!=KC_UNASSIGNED) clear_key_pressed(lbInkey);
+    lbInkey=KC_UNASSIGNED;
+}
+
+TbBool ui_edit_input(char *buf,size_t cap,int flags)
+{
+    if (edit.field!=buf) { ui_edit_end(); edit.field=buf; }
+    edit.secret=(flags&EditSecret)!=0;
+    TbBool show=right_button_clicked;
+#ifdef KFX_ANDROID
+    if (!lbDisplay.MLeftButton) edit.holding=false;
+    else if (left_button_clicked && !edit.menu)
+    {
+        edit.tx=GetMouseX(); edit.ty=GetMouseY();
+        edit.since=LbTimerClock(); edit.holding=true;
+    }
+    if (edit.holding && (abs(GetMouseX()-edit.tx)>14 || abs(GetMouseY()-edit.ty)>14)) edit.holding=false;
+    if (edit.holding && (uint32_t)LbTimerClock()-edit.since>480)
+    {
+        edit.holding=false;
+        show=true;
+        edit.wait_release=true;
+    }
+#endif
+    if (show)
+    {
+        right_button_clicked=right_button_released=0;
+        edit.menu=true;
+        edit.row=max(26,min(66,MyScreenHeight/19));
+        edit.w=min(MyScreenWidth,edit.row*5);
+        edit.x=max(0,min(GetMouseX(),MyScreenWidth-edit.w));
+        edit.y=max(0,min(GetMouseY(),MyScreenHeight-4*edit.row));
+        return true;
+    }
+    int action=-1;
+    if (edit.menu)
+    {
+        right_button_released=0;
+        if (lbKeyOn[KC_ESCAPE]) { clear_key_pressed(KC_ESCAPE); edit.menu=false; }
+        if (!lbDisplay.MLeftButton && (left_button_released || edit.wait_release))
+        {
+            if (!edit.wait_release) { action=edit_hover(); edit.menu=false; }
+            edit.wait_release=false;
+        }
+        left_button_clicked=left_button_released=0;
+        if (action<0) { edit_consume(); return true; }
+    }
+    if ((key_modifiers&KMod_CONTROL) || lbKeyOn[KC_LCONTROL] || lbKeyOn[KC_RCONTROL])
+    {
+        static const TbKeyCode keys[]={KC_A,KC_C,KC_X,KC_V};
+        for (int i=0;i<4;i++) if (lbInkey==keys[i] || lbKeyOn[keys[i]])
+        {
+            action=i;
+            clear_key_pressed(keys[i]);
+            break;
+        }
+    }
+    if (action>=0)
+    {
+        edit_consume();
+        if (action==0) edit.all=buf[0]!=0;
+        if ((action==1 || action==2) && !edit.secret && *buf && SDL_SetClipboardText(buf) && action==2)
+        {
+            buf[0]=0; edit.all=false;
+            if (flags&EditButton) input_field_pos=0;
+        }
+        if (action==3)
+        {
+            char *text=SDL_GetClipboardText();
+            edit_insert(buf,cap,flags,text);
+            SDL_free(text);
+        }
+        return true;
+    }
+    if (edit.all)
+    {
+        if (lbInkey==KC_BACK || lbInkey==KC_DELETE)
+        {
+            buf[0]=0; edit.all=false;
+            if (flags&EditButton) input_field_pos=0;
+            edit_consume();
+            return true;
+        }
+        if (left_button_clicked || lbInkey==KC_HOME || lbInkey==KC_END || lbInkey==KC_LEFT || lbInkey==KC_RIGHT)
+            edit.all=false;
+        else
+        {
+            char text[256];
+            if (LbGetTextInput(text,sizeof(text))>0)
+            {
+                edit_insert(buf,cap,flags,text);
+                edit_consume();
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void ui_edit_number(char *buf,size_t digits)
+{
+    char text[128];
+    if (LbGetTextInput(text,sizeof(text))>0)
+        edit_insert(buf,digits+1,EditNumber,text);
+    else if (lbInkey==KC_BACK || lbInkey==KC_DELETE)
+    {
+        size_t n=strlen(buf);
+        if (n) buf[n-1]=0;
+    }
+    else if (lbInkey!=KC_UNASSIGNED)
+    {
+        static const TbKeyCode pad[]={KC_NUMPAD0,KC_NUMPAD1,KC_NUMPAD2,KC_NUMPAD3,KC_NUMPAD4,
+                                     KC_NUMPAD5,KC_NUMPAD6,KC_NUMPAD7,KC_NUMPAD8,KC_NUMPAD9};
+        for (int i=0;i<10;i++)
+            if (lbInkey==pad[i] || lbInkey==(i ? KC_1+i-1 : KC_0))
+            {
+                char digit[2]={(char)('0'+i),0};
+                edit_insert(buf,digits+1,EditNumber,digit);
+                break;
+            }
+    }
+    edit_consume();
+}
+
+/* Rule-test client only. The dummy driver has an in-memory clipboard.
+ * Refuse to exercise clipboard mutations on a desktop or phone. */
+TbBool ui_edit_test(void)
+{
+    const char *driver=SDL_GetCurrentVideoDriver();
+    if (!driver || strcmp(driver,"dummy") || input_button || LbIsTextInputActive()) return false;
+    char seed[32]="357",number[4]="12";
+    LbStartTextInput();
+    keyboardControl(KActn_KEYDOWN,KC_C,KMod_CONTROL,0);
+    ui_edit_input(seed,sizeof(seed),EditText);
+    keyboardControl(KActn_KEYUP,KC_C,KMod_NONE,0);
+    keyboardControl(KActn_KEYDOWN,KC_X,KMod_CONTROL,0);
+    ui_edit_input(seed,sizeof(seed),EditText);
+    keyboardControl(KActn_KEYUP,KC_X,KMod_NONE,0);
+    TbBool ok=!seed[0] && SDL_HasClipboardText();
+    keyboardControl(KActn_KEYDOWN,KC_V,KMod_CONTROL,0);
+    ui_edit_input(seed,sizeof(seed),EditText);
+    keyboardControl(KActn_KEYUP,KC_V,KMod_NONE,0);
+    ok=ok && !strcmp(seed,"357");
+    LbStartNumberInput();
+    keyboardControl(KActn_KEYDOWN,KC_A,KMod_CONTROL,0);
+    ui_edit_input(number,sizeof(number),EditNumber);
+    keyboardControl(KActn_KEYUP,KC_A,KMod_NONE,0);
+    right_button_clicked=1;
+    ui_edit_input(number,sizeof(number),EditNumber);
+    ok=ok && edit.menu && edit.all && LbIsTextInputActive();
+    SDL_SetClipboardText("4q5678");
+    edit.x=GetMouseX();
+    edit.y=GetMouseY()-3*edit.row;
+    left_button_released=1;
+    ui_edit_input(number,sizeof(number),EditNumber);
+    ok=ok && !edit.menu && !strcmp(number,"456");
+    LbStopTextInput();
+    return ok;
+}

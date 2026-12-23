@@ -52,6 +52,7 @@
 #include "kjm_input.h"
 #include "net_state.h"
 #include "ui_molten.h"
+#include "ui_edit.h"
 #include "ui_safe_area.h"
 #include "world_menu.h"
 #include "frontmenu_saves.h"
@@ -1615,6 +1616,8 @@ static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const stru
         const char *shown = text;
         while ((shown[0] != '\0') && (ui_text_width(UiF_Body, e->px, 0.0f, shown) > w - 3.0f * u))
             shown++;
+        if (typing && ui_edit_all_selected())
+            ui_fill_rrect(c,x0+pad,y0+4*u,x0+pad+ui_text_width(UiF_Body,e->px,0,shown),y1-4*u,2*u,UIC(154,83,38,255),UIC(154,83,38,255),false);
         ui_text_box(c, UiF_Body, e->px, x0 + pad, y0, w, y1 - y0, 0, (state == UmS_Off) ? UM_DIM : UM_BRIGHT, 0.0f, !flat, shown);
         if (typing && (((LbTimerClock() / 530) & 1) == 0))
         {
@@ -1667,7 +1670,7 @@ static void fm_paint(const struct FmPage *p)
         const struct FmEl *e = &p->el[i];
         const int state = fm_el_state(e);
         const TbBool typing = (e->kind == FmK_Input) && fm_el_typing(e);
-        const int caret = typing ? (int)(((LbTimerClock() / 530) & 1) | ((input_field_pos & 0xff) << 1)) : -1;
+        const int caret = typing ? (int)(((LbTimerClock() / 530) & 1) | ((input_field_pos & 0xff) << 1) | (ui_edit_all_selected()<<9)) : -1;
         h = fm_hash_add(h, e, offsetof(struct FmEl, text));
         h = fm_hash_add(h, &state, sizeof(state));
         h = fm_hash_add(h, &caret, sizeof(caret));

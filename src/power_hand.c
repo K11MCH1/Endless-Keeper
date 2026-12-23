@@ -1548,15 +1548,14 @@ void draw_mini_things_in_hand(long x, long y)
         const struct TbSprite *spr = get_panel_sprite(GPS_trapdoor_bonus_box_std_s); // Use dungeon special box as reference
         ps_units_per_px = calculate_relative_upp(46, units_per_pixel_ui, spr->SHeight);
     }
-    unsigned long spr_idx = get_creature_model_graphics(get_players_special_digger_model(dungeon->owner), CGI_HandSymbol);
-    if (spr_idx > 0) {
-        i = get_panel_sprite(spr_idx)->SWidth - get_button_sprite(GBS_creature_flower_level_01)->SWidth;
-    } else {
-        i = 0;
-    }
+    unsigned long spr_idx;
+    // Hand slots use the stock Imp hand symbol's box, independent of the worker's mod art.
+    const struct TbSprite *slot = get_panel_sprite(222);
+    const int slot_w = (slot->SWidth * ps_units_per_px + 8) / 16;
+    const int slot_h = (slot->SHeight * ps_units_per_px + 8) / 16;
     long scrbase_x = x;
     long scrbase_y = y - scale_ui_value(58);
-    expshift_x = scale_ui_value(abs(i)) / 2;
+    expshift_x = (slot_w - (get_button_sprite(GBS_creature_flower_level_01)->SWidth * ps_units_per_px + 8) / 16) / 2;
     for (i = dungeon->num_things_in_hand-1; i >= 0; i--)
     {
         unsigned char ratio = (hand_capacity(my_player_number) / 2);
@@ -1586,8 +1585,16 @@ void draw_mini_things_in_hand(long x, long y)
                     shift_y = 6;
                 scrpos_x = scrbase_x + scale_ui_value(16) * icol;
                 scrpos_y = scrbase_y + scale_ui_value(18) * irow;
-                // Draw creature symbol
-                draw_gui_panel_sprite_left(scrpos_x, scrpos_y, ps_units_per_px, spr_idx);
+                // Match each custom symbol to the same baseline and preserve its aspect.
+                if (world_mode_active() && is_custom_icon(spr_idx))
+                {
+                    const struct TbSprite *icon = get_panel_sprite(spr_idx);
+                    const int w = max(1,icon->SWidth), h = max(1,icon->SHeight);
+                    int dw = min(slot_w,slot_h*w/h), dh = min(slot_h,slot_w*h/w);
+                    LbSpriteDrawScaled(scrpos_x+(slot_w-dw)/2,scrpos_y+(slot_h-dh)/2,icon,dw,dh);
+                }
+                else
+                    draw_gui_panel_sprite_left(scrpos_x, scrpos_y, ps_units_per_px, spr_idx);
                 char ownshift_y;
                 if (MyScreenHeight < 400)
                 {

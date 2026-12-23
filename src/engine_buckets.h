@@ -37,13 +37,40 @@ enum QKinds {
     QK_JontyISOSprite,
     QK_RoomFlagStatusBox,
     QK_BloodFountain,
+    QK_TileTop,
     QK_ListEnd,
 };
 
-struct BasicQ { // sizeof = 5
-  struct BasicQ *next;
+// Trial for Win64 MinGW. All items belong to the same fixed, 128 MiB
+// frame pool. Keep offsets one-based so a zeroed bucket is still empty.
+// Keep the original 8-byte record alignment, including for sprite pointers.
+#if defined(ENDLESS_COMPACT_BUCKETS) && defined(_WIN64) && defined(__GNUC__)
+#if POLY_POOL_SIZE > 0xFFFFFFFFu
+#error The frame pool no longer fits in a 32-bit link
+#endif
+typedef uint32_t BucketLink;
+struct __attribute__((aligned(8))) BasicQ {
+  BucketLink next;
   QKind kind;
 };
+static inline BucketLink bucket_link(struct BasicQ *p)
+{
+    // Only called on freshly allocated records. Null links are copied directly.
+    return 1u + (uint32_t)((unsigned char *)p - poly_pool);
+}
+static inline struct BasicQ *bucket_item(BucketLink link)
+{
+    return link ? (struct BasicQ *)(poly_pool + (link - 1u)) : NULL;
+}
+#else
+typedef struct BasicQ *BucketLink;
+struct BasicQ {
+  BucketLink next;
+  QKind kind;
+};
+static inline BucketLink bucket_link(struct BasicQ *p) { return p; }
+static inline struct BasicQ *bucket_item(BucketLink link) { return link; }
+#endif
 
 struct BucketKindPolygonStandard {
     struct BasicQ b;
@@ -58,6 +85,45 @@ struct BucketKindPolygonStandard {
     unsigned char ground;   /* Endless (ICE_SHADER edges): 1 a floor-level top (one cube high), of subtile gx, gy */
     int32_t gx, gy;
 };
+
+// Two immutable, unit-size world triangles. Store the anchor once per
+// instance. Screen projection and lighting are sampled anew every frame.
+struct TileTop {
+    struct BasicQ b;
+    uint16_t block;
+    uint8_t ground, lower;
+    int32_t gx, gy;
+    int32_t x, y, height;
+    int16_t screen[3][2];
+    uint16_t shade[3];
+};
+
+static inline void tile_top_expand(const struct TileTop *t, struct BucketKindPolygonStandard *p)
+{
+    static const uint8_t corner[2][3][2] = {
+        {{0,0},{1,0},{1,1}}, {{1,1},{0,1},{0,0}}
+    };
+    struct PolyPoint *v[3] = {&p->vertex_first, &p->vertex_second, &p->vertex_third};
+    p->b.next = t->b.next;
+    p->b.kind = QK_PolygonStandard;
+    p->block = t->block;
+    p->ground = t->ground;
+    p->gx = t->gx;
+    p->gy = t->gy;
+    p->world_known = 1;
+    for (int k = 0; k < 3; ++k)
+    {
+        const int dx = corner[t->lower][k][0], dy = corner[t->lower][k][1];
+        v[k]->X = t->screen[k][0];
+        v[k]->Y = t->screen[k][1];
+        v[k]->U = dx * 0x1FFFFF;
+        v[k]->V = dy * 0x1FFFFF;
+        v[k]->S = (long)t->shade[k] << 8;
+        p->world[k][0] = t->x + dx * COORD_PER_STL;
+        p->world[k][1] = t->y + dy * COORD_PER_STL;
+        p->world[k][2] = t->height;
+    }
+}
 
 struct BucketKindPolygonNearFP {
     struct BasicQ b;
@@ -145,7 +211,7 @@ struct BucketKindRoomFlag { // BasicQ type 17,19
     long y;
 };
 
-extern struct BasicQ *buckets[BUCKETS_COUNT];
+extern BucketLink buckets[BUCKETS_COUNT];
 
 /******************************************************************************/
 #ifdef __cplusplus

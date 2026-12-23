@@ -13,6 +13,7 @@
 #include <limits.h>
 #include <time.h>
 #include "world_stream.h"
+#include "kfx/LocalPerformance.h"
 #include "world_grade.h"
 #include "replay_rewind.h"
 #include "chat_box.h"
@@ -32,12 +33,14 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <math.h>
 #include <zlib.h>
 
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
+#include "kfx/platform/SaveTrace.h"
 #include "bflib_keybrd.h"
 #include "game_legacy.h"
 #include "globals.h"
@@ -2576,10 +2579,18 @@ struct RecWriter {
     uint8_t *buf;
     uint32_t len, cap;
     TbBool err;                        /* an allocation failed: the record is incomplete */
+    TbBool trace_growth;
+    unsigned growths;
+    int64_t growth_ns;
 };
 
-static void rec_put(struct RecWriter *w, const void *p, uint32_t n)
+static void rec_reserve(struct RecWriter *w, uint32_t n)
 {
+    if (w->err || n > UINT32_MAX / 2 - w->len)
+    {
+        w->err = true;
+        return;
+    }
     if (n == 0)
         return; /* (nothing to copy; an empty writer has no buffer yet, and memcpy must not be given NULL) */
     if (w->len + n > w->cap)
@@ -2587,7 +2598,13 @@ static void rec_put(struct RecWriter *w, const void *p, uint32_t n)
         uint32_t ncap = (w->cap == 0) ? 4096 : w->cap;
         while (w->len + n > ncap)
             ncap *= 2;
+        const int64_t started = w->trace_growth ? get_time_tick_ns() : 0;
         uint8_t *nb = (uint8_t *)realloc(w->buf, ncap);
+        if (w->trace_growth)
+        {
+            ++w->growths;
+            w->growth_ns += get_time_tick_ns() - started;
+        }
         if (nb == NULL)
         {
             w->err = true;
@@ -2596,6 +2613,13 @@ static void rec_put(struct RecWriter *w, const void *p, uint32_t n)
         w->buf = nb;
         w->cap = ncap;
     }
+}
+
+static void rec_put(struct RecWriter *w, const void *p, uint32_t n)
+{
+    if (!n) return;
+    rec_reserve(w, n);
+    if (w->err) return;
     memcpy(w->buf + w->len, p, n);
     w->len += n;
 }
@@ -7065,7 +7089,7 @@ static const char *const prof_names[WPS_COUNT] = {
     "lighting", "world", "chunks", "frame", "cm_collect", "cm_load", "cm_freeze", "cm_after", "cm_scores", "cm_gold",
     "fz_record", "fz_clear", "ld_data", "ld_fill", "rf_nav", "rf_ceil", "rf_light", "rf_panel",
     "pk_checksum", "pk_write", "pk_users",
-    "t_creatures", "t_traps", "t_shots", "t_objects", "t_effects", "t_other", "path"};
+    "t_creatures", "t_traps", "t_shots", "t_objects", "t_effects", "t_other", "path", "needs", "combat_search", "door_check"};
 static int64_t prof_sum[WPS_COUNT], prof_max[WPS_COUNT];
 static long prof_count[WPS_COUNT];
 static GameTurn prof_last_report;
@@ -7089,11 +7113,13 @@ int64_t world_prof_now(void)
 
 static int64_t prof_turn_sum[WPS_COUNT]; /* world_prof_sum: this turn's total so far */
 static TbBool prof_per_turn[WPS_COUNT];
+static unsigned prof_calls[WPS_COUNT];
 
 void world_prof_sum(int section, int64_t t0)
 {
     if ((t0 == 0) || (section < 0) || (section >= WPS_COUNT))
         return;
+    prof_calls[section]++;
     prof_turn_sum[section] += get_time_tick_ns() - t0;
     prof_per_turn[section] = true;
 }
@@ -7176,7 +7202,11 @@ void world_prof_add(int section, int64_t t0)
             per_owner[7], per_owner[8]);
         memset(prof_sum, 0, sizeof(prof_sum));
         memset(prof_max, 0, sizeof(prof_max));
+        if (prof_calls[WPS_Needs])
+            SYNCLOG("AiCalls %ld %u %u %u %u", prof_count[WPS_Turn], prof_calls[WPS_Needs],
+                prof_calls[WPS_CombatSearch], prof_calls[WPS_Doors], prof_calls[WPS_Path]);
         memset(prof_count, 0, sizeof(prof_count));
+        memset(prof_calls, 0, sizeof(prof_calls));
         prof_last_report = game.play_gameturn;
     }
 }
@@ -10780,10 +10810,19 @@ static void world_profkeepers(void)
         ((game.play_gameturn != 100) && ((again <= 0) || (game.play_gameturn != (GameTurn)again))))
         return;
     static struct WgStructRef refs[WORLD_MAX_KEEPERS];
-    const int found = wg_structures_in(W.gen, -3000, -3000, 3000, 3000, 1u << WgT_Keeper, refs, WORLD_MAX_KEEPERS);
+    const char *rank = getenv("KFX_WORLD_KEEPER_RANK");
+    const int mode = rank ? atoi(rank) : 0;
+    const int64_t t0 = get_time_tick_ns();
+    const int ranked = mode ? wg_rank_keepers(W.gen, refs, WORLD_MAX_KEEPERS, want) : -1;
+    static struct WgStructRef verify[WORLD_MAX_KEEPERS];
+    if (mode == 2 && ranked >= 0)
+        memcpy(verify, refs, sizeof(verify));
+    const TbBool original = ranked < 0 || mode == 2;
+    const int found = original ? wg_structures_in(W.gen, -3000, -3000, 3000, 3000, 1u << WgT_Keeper, refs, WORLD_MAX_KEEPERS) : ranked;
+    const int64_t t1 = get_time_tick_ns();
     const int n = min(found, WORLD_MAX_KEEPERS);
-    /* nearest first (selection by distance; ties keep the generator's order) */
-    for (int i = 0; i < n; i++)
+    /* Keep the historical comparison order. */
+    for (int i = 0; original && i < n && i < want; i++)
         for (int j = i + 1; j < n; j++)
             if (refs[j].distance < refs[i].distance)
             {
@@ -10791,19 +10830,32 @@ static void world_profkeepers(void)
                 refs[i] = refs[j];
                 refs[j] = t;
             }
+    if (mode == 2 && ranked >= 0)
+    {
+        if (ranked != found || memcmp(verify, refs, sizeof(*refs) * (size_t)min(want, n)))
+            ERRORLOG("Keeper ranking DIFFERENT");
+        else
+            SYNCLOG("Keeper ranking identical %d", min(want, n));
+    }
+    const int64_t t2 = get_time_tick_ns();
+    int64_t requests = 0;
     int loaded = 0;
     for (int i = 0; (i < n) && (i < want); i++)
     {
         const int64_t hx = engine_slab_x(refs[i].heart_x), hy = engine_slab_y(refs[i].heart_y);
+        const int64_t before_requests = get_time_tick_ns();
         /* Use the same two-window pipeline as simultaneous new starts. */
         if (!i)
             cm_request_square(floor_div(refs[i].heart_x, WG_CHUNK), floor_div(refs[i].heart_y, WG_CHUNK), 2, true);
         if (i + 1 < n && i + 1 < want)
             cm_request_square(floor_div(refs[i+1].heart_x, WG_CHUNK), floor_div(refs[i+1].heart_y, WG_CHUNK), 2, false);
+        requests += get_time_tick_ns() - before_requests;
         loaded += world_load_chunks_round((MapSlabCoord)hx, (MapSlabCoord)hy, 2);
         SYNCLOG("World profkeepers: keeper %d at world slab (%ld,%ld), %.0f slabs out", i + 1, (long)refs[i].heart_x,
             (long)refs[i].heart_y, refs[i].distance);
     }
+    SYNCLOG("KeeperCost %d %lld %lld %lld %lld", (int)(ranked >= 0), (long long)(t1-t0),
+        (long long)(t2-t1), (long long)requests, (long long)(get_time_tick_ns()-t2-requests));
     SYNCLOG("World profkeepers: %d chunks loaded for %d keepers (%d found)", loaded, min(n, want), found);
 }
 
@@ -14912,6 +14964,7 @@ void world_level_end(void)
 {
     world_autosave_finish(); /* (an autosave still being written on its own thread is this world's) */
     memset(first_objective_box_at, 0, sizeof(first_objective_box_at)); /* (this world's: 2026-12-09, audit 07-1) */
+    SaveManager_DropSnapshot();
     nav_level_end(); /* the navigation mesh was this world's: init_navigation builds the next level's */
     abilities_spread = false; /* the next world (or a load) spreads them again */
     cm_load_n = cm_load_i = cm_freeze_n = cm_freeze_i = 0; /* the chunk manager's queued work was this world's */
@@ -15796,7 +15849,94 @@ static void world_tokens_to_key(void)
 
 /* A loaded page's part of the world blob: its map blocks and slabs as save records (world_save_blob). */
 #define BLOB_PAGE_BATCH 64
+/* Cache field-walk results by their exact inputs. Each job owns one slot.
+ * No pointer to a live page survives a capture, and textures are copied fresh. */
+#define SAVE_PAGE_LIMIT 128
+struct SavedPage {
+    int32_t cx, cy;
+    struct Map map[WP_CHUNK_STL_CELLS];
+    struct SlabMap slab[WP_CHUNK_SLAB_CELLS];
+    uint32_t upper[PLAYER_MASK_WORDS-1][WP_CHUNK_STL_CELLS];
+    struct SaveBuffer encoded;
+};
+static struct SavedPage *saved_pages[SAVE_PAGE_LIMIT];
+
+/* Copy on change at the save barrier. The cache and the in-flight save
+ * each own one reference. No live page, list link or visibility pointer
+ * escapes to the writer. SaveManager joins it before the next capture or
+ * cache drop, so release and publication are serialized. */
+struct PageVersion {
+    unsigned refs;
+    uint32_t wire_len;
+    struct SavedPage page;
+    unsigned char ext[WP_CHUNK_SLAB_CELLS], initial[WP_CHUNK_SLAB_CELLS];
+};
+struct WorldPageSnapshot {
+    uint32_t offset, bytes, count;
+    struct PageVersion *versions[SAVE_PAGE_LIMIT];
+};
+static struct PageVersion *page_versions[SAVE_PAGE_LIMIT];
+// Only the publishing thread retires a version. A job can borrow at most
+// one detached object. A reader always keeps its own version alive.
+#define SAVE_SPARE_LIMIT 48
+static struct PageVersion *page_spares[SAVE_PAGE_LIMIT];
+static unsigned spare_count;
+
+static void release_version(struct PageVersion *v)
+{
+    if (v && !--v->refs)
+    {
+        save_buf_free(&v->page.encoded);
+        free(v);
+    }
+}
+
+void world_release_capture(struct WorldSaveScratch *scratch)
+{
+    struct WorldPageSnapshot *s = scratch->pages;
+    if (!s) return;
+    for (uint32_t i = 0; i < s->count; ++i)
+        release_version(s->versions[i]);
+    free(s);
+    scratch->pages = NULL;
+}
+
+void world_drop_save_pages(void)
+{
+    spare_count = 0;
+    for (int i = 0; i < SAVE_PAGE_LIMIT; ++i)
+    {
+        release_version(page_spares[i]);
+        page_spares[i] = NULL;
+        release_version(page_versions[i]);
+        page_versions[i] = NULL;
+        if (!saved_pages[i]) continue;
+        save_buf_free(&saved_pages[i]->encoded);
+        free(saved_pages[i]);
+        saved_pages[i] = NULL;
+    }
+}
+
+static const uint32_t *save_visibility_words(const struct WorldPage *pg, int i)
+{
+    static const uint32_t empty[WP_CHUNK_STL_CELLS] = {0};
+    return pg->visibility[i] ? pg->visibility[i]->words : empty;
+}
+
+static TbBool same_save_page(const struct SavedPage *prev, const struct WorldPage *pg)
+{
+    if (!prev->encoded.len || memcmp(prev->map, pg->map, sizeof(prev->map)) ||
+        memcmp(prev->slab, pg->slab, sizeof(prev->slab)))
+        return false;
+    for (int i = 0; i < PLAYER_MASK_WORDS-1; ++i)
+        if (memcmp(prev->upper[i], save_visibility_words(pg, i), sizeof(prev->upper[i])))
+            return false;
+    return true;
+}
+
 struct BlobPage {
+    struct SavedPage **slot;
+    TbBool hit;
     const struct WorldPage *pg;
     struct SaveBuffer records;
     struct SaveError err;
@@ -15810,6 +15950,22 @@ static void blob_pages_job(uint32_t start, uint32_t end, uint32_t thread, void *
     for (uint32_t k = start; k < end; k++)
     {
         struct BlobPage *b = &batch[k];
+        if (b->slot && !*b->slot)
+            *b->slot = (struct SavedPage *)calloc(1, sizeof(struct SavedPage));
+        struct SavedPage *prev = b->slot ? *b->slot : NULL;
+        if (prev)
+        {
+            b->hit = same_save_page(prev, b->pg);
+            b->records = prev->encoded;
+            memset(&prev->encoded, 0, sizeof(prev->encoded));
+            if (b->hit)
+            {
+                b->ok = true;
+                continue;
+            }
+            b->records.len = 0;
+            b->records.has_raw_bytes = false;
+        }
         TbBool ok = true;
         for (int i = 0; ok && (i < WP_CHUNK_STL_CELLS); i++)
         {
@@ -15818,11 +15974,257 @@ static void blob_pages_job(uint32_t start, uint32_t end, uint32_t thread, void *
         }
         for (int i = 0; ok && (i < WP_CHUNK_SLAB_CELLS); i++)
             ok = (save_encode_record(&b->records, &save_desc_SlabMap, &b->pg->slab[i], SVM_Save, &b->err) == SVR_Ok);
+        if (ok && prev)
+        {
+            prev->cx = b->pg->cx;
+            prev->cy = b->pg->cy;
+            memcpy(prev->map, b->pg->map, sizeof(prev->map));
+            memcpy(prev->slab, b->pg->slab, sizeof(prev->slab));
+            for (int i = 0; i < PLAYER_MASK_WORDS-1; ++i)
+                memcpy(prev->upper[i], save_visibility_words(b->pg, i), sizeof(prev->upper[i]));
+        }
         b->ok = ok;
     }
 }
 
-TbBool world_save_blob(unsigned char **data, uint32_t *len)
+// A dirty page may borrow any retired version, including one whose old
+// list position is beyond the current page count. The jobs read a fixed
+// slot list. Only its ticket counter changes before the join.
+struct SpareBatch {
+    atomic_uint next;
+    unsigned count, slot[SAVE_SPARE_LIMIT];
+};
+
+struct FreezeJob {
+    struct SpareBatch *batch;
+    const struct WorldPage *live;
+    struct PageVersion *old, *result, *spare;
+    TbBool defer;
+};
+
+static void freeze_pages_job(uint32_t start, uint32_t end, uint32_t thread, void *args)
+{
+    struct FreezeJob *jobs = (struct FreezeJob *)args;
+    for (uint32_t i = start; i < end; ++i)
+    {
+        const struct WorldPage *pg = jobs[i].live;
+        struct PageVersion *v = jobs[i].old;
+        if (v && same_save_page(&v->page, pg) && !memcmp(v->ext, pg->ext, sizeof(v->ext))
+            && !memcmp(v->initial, pg->ext_initial, sizeof(v->initial)))
+        {
+            jobs[i].result = v;
+            continue;
+        }
+        v = jobs[i].spare;
+        jobs[i].spare = NULL;
+        if (jobs[i].batch)
+        {
+            struct SpareBatch *batch = jobs[i].batch;
+            const unsigned ticket = atomic_fetch_add_explicit(&batch->next, 1, memory_order_relaxed);
+            if (ticket < batch->count) v = page_spares[batch->slot[ticket]];
+        }
+        if (!v) v = (struct PageVersion *)calloc(1, sizeof(*v));
+        if (!v) continue;
+        struct SavedPage *slot = &v->page;
+        slot->encoded.len = 0;
+        slot->encoded.has_raw_bytes = false;
+        if (jobs[i].defer)
+        {
+            slot->cx = pg->cx;
+            slot->cy = pg->cy;
+            memcpy(slot->map, pg->map, sizeof(slot->map));
+            memcpy(slot->slab, pg->slab, sizeof(slot->slab));
+            for (int j = 0; j < PLAYER_MASK_WORDS-1; ++j)
+                memcpy(slot->upper[j], save_visibility_words(pg, j), sizeof(slot->upper[j]));
+        }
+        else
+        {
+            struct BlobPage b = { .slot = &slot, .pg = pg };
+            blob_pages_job(0, 1, thread, &b);
+            if (!b.ok || b.records.cap > (128u << 10))
+            {
+                save_buf_free(&b.records);
+                free(v);
+                continue;
+            }
+            slot->encoded = b.records;
+        }
+        v->wire_len = slot->encoded.len;
+        memcpy(v->ext, pg->ext, sizeof(v->ext));
+        memcpy(v->initial, pg->ext_initial, sizeof(v->initial));
+        v->refs = 1;
+        jobs[i].result = v;
+    }
+}
+
+static uint32_t version_bytes(const struct PageVersion *v)
+{
+    return 12u + v->wire_len + sizeof(v->ext) + sizeof(v->initial);
+}
+
+static TbBool freeze_save_pages(struct WorldSaveScratch *scratch, struct RecWriter *w, int *hits)
+{
+    const int count = wp_count();
+    if (count <= 0 || count > SAVE_PAGE_LIMIT || w->err) return false;
+    const char *option = kfx_perf_option("KFX_SAVE_PAGE_WORK", "3", scratch->local_defaults);
+    const TbBool shared = option && !strcmp(option, "3");
+    const TbBool defer = shared || (option && !strcmp(option, "2"));
+    const TbBool pool = defer || (option && !strcmp(option, "1"));
+    struct SpareBatch batch;
+    atomic_init(&batch.next, 0);
+    batch.count = 0;
+    if (shared)
+        for (int i = 0; i < SAVE_PAGE_LIMIT && batch.count < SAVE_SPARE_LIMIT; ++i)
+            if (page_spares[i]) batch.slot[batch.count++] = i;
+    struct FreezeJob jobs[SAVE_PAGE_LIMIT] = {0};
+    int n = 0;
+    for (const struct WorldPage *pg = wp_first(); pg; pg = pg->next)
+    {
+        if (n >= count) return false;
+        jobs[n].live = pg;
+        // MapRecord and SlabMap have fixed wire widths. Encode the first
+        // page normally (or use its exact hit) to size the gap for this save.
+        jobs[n].defer = defer && n > 0;
+        if (shared) jobs[n].batch = &batch;
+        else if (pool) jobs[n].spare = page_spares[n];
+        for (int j = 0; j < SAVE_PAGE_LIMIT; ++j)
+        {
+            struct PageVersion *old = page_versions[j];
+            if (old && old->page.cx == pg->cx && old->page.cy == pg->cy)
+            {
+                jobs[n].old = old;
+                break;
+            }
+        }
+        ++n;
+    }
+    if (n != count) return false;
+    struct WorldPageSnapshot *s = (struct WorldPageSnapshot *)calloc(1, sizeof(*s));
+    if (!s) return false;
+    kfx_parallel_for(n, 1, freeze_pages_job, jobs);
+    unsigned recycled = 0, pending = 0;
+    if (shared)
+    {
+        const unsigned claims = atomic_load_explicit(&batch.next, memory_order_relaxed);
+        recycled = claims < batch.count ? claims : batch.count;
+        for (unsigned i = 0; i < recycled; ++i)
+            page_spares[batch.slot[i]] = NULL;
+        spare_count -= recycled;
+    }
+    for (int i = 0; !shared && pool && i < n; ++i)
+    {
+        if (page_spares[i] && !jobs[i].spare)
+        {
+            page_spares[i] = NULL;
+            --spare_count;
+            ++recycled;
+        }
+    }
+    for (int i = 0; i < n; ++i)
+    {
+        if (!jobs[i].result)
+        {
+            // Leave the last complete generation intact on a partial failure.
+            for (int j = 0; j < n; ++j)
+                if (jobs[j].result != jobs[j].old) release_version(jobs[j].result);
+            free(s);
+            return false;
+        }
+    }
+    for (int i = 0; i < n; ++i)
+    {
+        struct PageVersion *v = jobs[i].result;
+        if (v == jobs[i].old)
+        {
+            ++*hits;
+            ++v->refs;
+        }
+        if (!v->wire_len)
+        {
+            v->wire_len = jobs[0].result->page.encoded.len;
+            ++pending;
+        }
+        s->versions[s->count++] = v;
+        s->bytes += version_bytes(v);
+    }
+    for (int i = 0; i < SAVE_PAGE_LIMIT; ++i)
+    {
+        struct PageVersion *old = page_versions[i];
+        int slot = i;
+        if (shared && old && old->refs == 1 && spare_count < SAVE_SPARE_LIMIT)
+        {
+            slot = 0;
+            while (slot < SAVE_PAGE_LIMIT && page_spares[slot]) ++slot;
+        }
+        if (pool && old && old->refs == 1 && slot < SAVE_PAGE_LIMIT && !page_spares[slot] && spare_count < SAVE_SPARE_LIMIT)
+        {
+            page_spares[slot] = old;
+            ++spare_count;
+        }
+        else
+            release_version(old);
+        page_versions[i] = s->versions[i];
+        if (page_versions[i]) ++page_versions[i]->refs;
+    }
+    // Leave a hole between the header and the rest of the captured state.
+    // The worker fills it in list order before any reader sees the buffer.
+    if (w->trace_growth && pool)
+        SYNCLOG("PageWork %u %u %u", recycled, pending, spare_count);
+    scratch->pages = s;
+    s->offset = w->len;
+    rec_reserve(w, s->bytes);
+    if (!w->err) w->len += s->bytes;
+    return true;
+}
+
+// The immutable input is complete. Only this worker writes the memoized
+// encoding, which the cache cannot inspect before the join.
+static TbBool encode_frozen_page(struct PageVersion *v)
+{
+    struct SavedPage *p = &v->page;
+    struct SaveError err = {0};
+    TbBool ok = true;
+    for (int i = 0; ok && i < WP_CHUNK_STL_CELLS; ++i)
+    {
+        struct MapRecord record;
+        record.block = p->map[i];
+        for (int j = 0; j < PLAYER_MASK_WORDS-1; ++j)
+            record.revealed_hi[j] = p->upper[j][i];
+        ok = save_encode_record(&p->encoded, &save_desc_Map, &record, SVM_Save, &err) == SVR_Ok;
+    }
+    for (int i = 0; ok && i < WP_CHUNK_SLAB_CELLS; ++i)
+        ok = save_encode_record(&p->encoded, &save_desc_SlabMap, &p->slab[i], SVM_Save, &err) == SVR_Ok;
+    if (ok && p->encoded.len == v->wire_len && p->encoded.cap <= (128u << 10)) return true;
+    // Never let a partially encoded page qualify as a hit.
+    save_buf_free(&p->encoded);
+    return false;
+}
+
+TbBool world_finish_capture(struct WorldSaveScratch *scratch, unsigned char *raw, uint32_t len)
+{
+    const struct WorldPageSnapshot *s = scratch->pages;
+    if (!s) return true;
+    if (!raw || s->offset > len || s->bytes > len - s->offset) return false;
+    unsigned char *out = raw + s->offset;
+    uint32_t left = s->bytes;
+    for (uint32_t i = 0; i < s->count; ++i)
+    {
+        struct PageVersion *v = s->versions[i];
+        const struct SavedPage *p = &v->page;
+        if (!p->encoded.len && !encode_frozen_page(v)) return false;
+        if (version_bytes(v) > left) return false;
+        left -= version_bytes(v);
+        memcpy(out, &p->cx, 4); out += 4;
+        memcpy(out, &p->cy, 4); out += 4;
+        memcpy(out, &p->encoded.len, 4); out += 4;
+        memcpy(out, p->encoded.data, p->encoded.len); out += p->encoded.len;
+        memcpy(out, v->ext, sizeof(v->ext)); out += sizeof(v->ext);
+        memcpy(out, v->initial, sizeof(v->initial)); out += sizeof(v->initial);
+    }
+    return left == 0;
+}
+
+static TbBool world_collect_blob(unsigned char **data, uint32_t *len, TbBool *deferred, struct WorldSaveScratch *scratch)
 {
     *data = NULL;
     *len = 0;
@@ -15830,6 +16232,31 @@ TbBool world_save_blob(unsigned char **data, uint32_t *len)
         return false;
     struct RecWriter w;
     memset(&w, 0, sizeof(w));
+    const TbBool local_capture = deferred && !blob_for_network && !blob_resync && save_codec_choice() != SCC_Zlib;
+    w.trace_growth = local_capture && getenv("KFX_SAVE_TRACE") != NULL;
+    const uint32_t faults = w.trace_growth ? kfx_process_faults() : 0;
+    const int mode = local_capture && scratch ? scratch->mode : 0;
+    const uint32_t borrowed = mode == 2 && scratch->data ? scratch->cap : 0;
+    if (borrowed)
+    {
+        w.buf = scratch->data;
+        w.cap = borrowed;
+        scratch->data = NULL;
+        scratch->cap = 0;
+    }
+    else if (mode == 1)
+    {
+        // Compare a single fresh reservation with the growing writer.
+        const uint32_t reserve = wp_count() > 32 ? 16u << 20 : 4u << 20;
+        const int64_t started = w.trace_growth ? get_time_tick_ns() : 0;
+        w.buf = (uint8_t *)malloc(reserve);
+        if (w.buf) w.cap = reserve;
+        if (w.trace_growth)
+        {
+            ++w.growths;
+            w.growth_ns += get_time_tick_ns() - started;
+        }
+    }
     rec_u32(&w, WORLD_BLOB_MAGIC);
     rec_u32(&w, (uint32_t)W.gen_version); /* the world's own; saves from before 2026-11-12 say 6 */
     rec_put(&w, W.seed_text, sizeof(W.seed_text));
@@ -15877,7 +16304,16 @@ TbBool world_save_blob(unsigned char **data, uint32_t *len)
         /* The pages' records are made on the job threads, a batch of pages at a time, and put into the blob in the
            pages' own order: the same bytes as making them one after another, in a fraction of the time (2026-11-13:
            0.3 ms a page, 15 ms of every save with 50 chunks loaded and far more in a busy world). */
-        struct WorldPage *pg = wp_first();
+        const char *requested = deferred ? kfx_perf_option("KFX_SAVE_PAGES", "1", scratch && scratch->local_defaults) : NULL;
+        const TbBool caching = requested && atoi(requested) == 1 && !blob_for_network && !blob_resync;
+        const int64_t page_start = caching ? get_time_tick_ns() : 0;
+        int visited = 0, hits = 0;
+        const char *freeze = caching && local_capture && scratch ? kfx_perf_option("KFX_SAVE_IMMUTABLE", "1", scratch->local_defaults) : NULL;
+        const TbBool frozen = freeze && !strcmp(freeze, "1") && freeze_save_pages(scratch, &w, &hits);
+        if (frozen) visited = wp_count();
+        if (freeze && w.trace_growth)
+            SYNCLOG("FrozenPages %d %d %u", visited, hits, frozen ? scratch->pages->bytes : 0);
+        struct WorldPage *pg = frozen ? NULL : wp_first();
         while (pg != NULL)
         {
             static struct BlobPage batch[BLOB_PAGE_BATCH];
@@ -15885,6 +16321,26 @@ TbBool world_save_blob(unsigned char **data, uint32_t *len)
             for (; (pg != NULL) && (n < BLOB_PAGE_BATCH); pg = pg->next)
             {
                 memset(&batch[n], 0, sizeof(batch[n]));
+                if (caching && visited < SAVE_PAGE_LIMIT)
+                {
+                    /* Loading a new page can shift every list index. Prefer the
+                     * matching slot, then verify every input on the job thread. */
+                    int spare = -1;
+                    for (int i = visited; i < SAVE_PAGE_LIMIT; ++i)
+                    {
+                        const struct SavedPage *old = saved_pages[i];
+                        if (old && old->cx == pg->cx && old->cy == pg->cy) { spare = i; break; }
+                        if (!old && spare < 0) spare = i;
+                    }
+                    if (spare > visited)
+                    {
+                        struct SavedPage *tmp = saved_pages[visited];
+                        saved_pages[visited] = saved_pages[spare];
+                        saved_pages[spare] = tmp;
+                    }
+                    batch[n].slot = &saved_pages[visited];
+                }
+                ++visited;
                 batch[n++].pg = pg;
             }
             kfx_parallel_for((uint32_t)n, 1, blob_pages_job, batch);
@@ -15906,7 +16362,14 @@ TbBool world_save_blob(unsigned char **data, uint32_t *len)
                     rec_put(&w, bp->ext, sizeof(bp->ext));
                     rec_put(&w, bp->ext_initial, sizeof(bp->ext_initial));
                 }
-                save_buf_free(&batch[i].records);
+                if (batch[i].hit) ++hits;
+                if (batch[i].ok && batch[i].slot && *batch[i].slot && batch[i].records.cap <= (128u << 10))
+                {
+                    (*batch[i].slot)->encoded = batch[i].records;
+                    memset(&batch[i].records, 0, sizeof(batch[i].records));
+                }
+                else
+                    save_buf_free(&batch[i].records);
             }
             if (!batch_ok)
             {
@@ -15914,6 +16377,8 @@ TbBool world_save_blob(unsigned char **data, uint32_t *len)
                 return false;
             }
         }
+        if (caching && getenv("KFX_SAVE_TRACE"))
+            SYNCLOG("PageSave %d %d %lld", visited, hits, (long long)(get_time_tick_ns() - page_start));
     }
     /* lair waits and the keepers' last-near turns (they steer the game; a network resync must carry them) */
     rec_u32(&w, WORLD_EXTRA_MAGIC);
@@ -16125,6 +16590,26 @@ TbBool world_save_blob(unsigned char **data, uint32_t *len)
         free(w.buf);
         return false;
     }
+    /* A large allocation kept through GAME construction can fragment a Win32 process.
+       Defer only bounded local snapshots. Keep the normal resync and legacy paths. */
+    if (w.trace_growth)
+        SYNCLOG("WorldArena %d %u %u %u %u %lld %u", mode, borrowed, w.len, w.cap, w.growths,
+            (long long)w.growth_ns, (unsigned)(kfx_process_faults() - faults));
+    if (local_capture && w.len <= (32u << 20))
+    {
+        // The raw pointer belongs to the save until the worker has packed it.
+        if (mode == 2) scratch->cap = w.cap;
+        uint8_t *tight = mode ? NULL : (uint8_t *)realloc(w.buf, w.len);
+        *data = tight ? tight : w.buf;
+        *len = w.len;
+        *deferred = true;
+        return true;
+    }
+    if (scratch && !world_finish_capture(scratch, w.buf, w.len))
+    {
+        free(w.buf);
+        return false;
+    }
     /* (a blob for the network stays zlib: other builds read it) */
     const int64_t pack_t0 = get_time_tick_ns();
     TbBool ok = blob_for_network ? pack_zlib(w.buf, w.len, data, len) : pack(w.buf, w.len, data, len);
@@ -16133,6 +16618,30 @@ TbBool world_save_blob(unsigned char **data, uint32_t *len)
             (double)(get_time_tick_ns() - pack_t0) / 1e6,
             (long)wp_count());
     free(w.buf);
+    return ok;
+}
+
+TbBool world_save_blob(unsigned char **data, uint32_t *len)
+{
+    return world_collect_blob(data, len, NULL, NULL);
+}
+
+TbBool world_capture_save(unsigned char **data, uint32_t *len, TbBool *deferred, struct WorldSaveScratch *scratch)
+{
+    *deferred = false;
+    return world_collect_blob(data, len, deferred, scratch);
+}
+
+TbBool world_pack_capture(const unsigned char *raw, uint32_t len, unsigned char **data, uint32_t *stored)
+{
+    /* This short-lived worker must not strand a per-thread context at exit. */
+    const TbBool had_ctx = pack_cctx != NULL;
+    const TbBool ok = pack_zstd(raw, len, data, stored);
+    if (!had_ctx)
+    {
+        ZSTD_freeCCtx(pack_cctx);
+        pack_cctx = NULL;
+    }
     return ok;
 }
 

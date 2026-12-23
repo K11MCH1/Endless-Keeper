@@ -42,6 +42,7 @@ TbBool undead_keeper(PlayerNumber p);
 TbBool undead_player_creature(const struct Thing *thing);
 ThingModel undead_digger(PlayerNumber p, ThingModel configured);
 void undead_setup(PlayerNumber p);
+void restore_wisp_lights(void);
 void undead_turn(void);
 RoomKind undead_room(ThingModel m);
 TbBool undead_eye(const struct Thing *t);

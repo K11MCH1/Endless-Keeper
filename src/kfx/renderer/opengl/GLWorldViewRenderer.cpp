@@ -58,6 +58,7 @@ static bool load_water_tex_file(std::vector<uint8_t>& px, int& size, int& layers
 #include <vector>
 #include <zlib.h>
 #include "config.h"   // prepare_file_path (ICE_SHADER's textures)
+#include "kfx/renderer/RendererCosts.h"
 #include "post_inc.h"
 
 static bool load_ice_tex_file(std::vector<uint8_t>& px, int& size, int& layers);
@@ -1202,6 +1203,7 @@ void GLWorldViewRenderer::ResolveSupersample()
     ASSERT_RENDER_THREAD();
     m_rs_x = m_rs_y = 1.0f;
     if (!m_resource_mapper) return;
+    RenderCostScope measure(RcScale);
     glBindFramebuffer(GL_FRAMEBUFFER, m_resource_mapper->GetScreenFramebuffer());
     glViewport(0, 0, m_full_screen_w, m_full_screen_h);
     const GLRenderTarget* rt = m_resource_mapper->ResolveRenderTarget(m_ss_rt_handle);
@@ -1233,6 +1235,7 @@ void GLWorldViewRenderer::ApplyBloom()
     ASSERT_RENDER_THREAD();
     if ((m_rt_bloom <= 0) || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcBloom);
     const GLuint pd = ResolveShaderId(m_post_bloom_down_handle), pu = ResolveShaderId(m_post_bloom_up_handle),
                  pc = ResolveShaderId(m_post_bloom_comp_handle);
     const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
@@ -1344,6 +1347,7 @@ void GLWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
     ASSERT_RENDER_THREAD();
     if (!m_rt_heat_mask)
         return;
+    RenderCostScope measure(RcHeat);
     m_rt_heat_mask = false;
     const GLuint prog = ResolveShaderId(m_post_heat_handle);
     const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
@@ -1579,6 +1583,7 @@ void GLWorldViewRenderer::ApplyVolumetricFog(bool supersampled)
     if (!ready || (m_rt_vfog <= 0) || (m_rt_vfog_data[0] < 0.5f) || !m_resource_mapper || (m_full_screen_w <= 0) ||
         (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcVolume);
     const GLuint mprog = ResolveShaderId(m_post_vfog_handle);
     const GLuint cprog = ResolveShaderId(m_post_vfog_comp_handle);
     const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
@@ -1685,6 +1690,7 @@ void GLWorldViewRenderer::ApplyDepthFog(bool supersampled)
     ASSERT_RENDER_THREAD();
     if ((m_rt_fog <= 0) || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcFog);
     const GLuint prog = ResolveShaderId(m_post_fog_handle);
     const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
     const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fog_rt_handle);
@@ -1747,6 +1753,7 @@ void GLWorldViewRenderer::ApplyGrade()
     ASSERT_RENDER_THREAD();
     if (!grade_wanted() || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcGrade);
     const GLuint prog = ResolveShaderId(m_post_grade_handle);
     const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
     const GLRenderTarget* copy = m_resource_mapper->ResolveRenderTarget(m_fxaa_rt_handle);
@@ -1798,6 +1805,7 @@ void GLWorldViewRenderer::ApplyAntiAliasing()
     ASSERT_RENDER_THREAD();
     if (!m_rt_fxaa || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcAA);
     const GLRenderTarget* rt = m_resource_mapper->ResolveRenderTarget(m_fxaa_rt_handle);
     const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
     const GLuint prog = ResolveShaderId(m_post_fxaa_handle);
@@ -2979,6 +2987,12 @@ void GLWorldViewRenderer::mt_convert_part(int part, int parts, void* ctx)
         if (t.standard)
         {
             const struct BucketKindPolygonStandard* p = (const struct BucketKindPolygonStandard*)t.item;
+            struct BucketKindPolygonStandard top;
+            if (t.standard == 2)
+            {
+                tile_top_expand((const TileTop *)t.item, &top);
+                p = &top;
+            }
             if (p->world_known)
             {
                 const int32_t (*wp)[3] = p->world;
@@ -4067,6 +4081,7 @@ void GLWorldViewRenderer::FlipBuffers()
 
 void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
 {
+    RenderCostScope measure(RcWorld);
     ASSERT_RENDER_THREAD();
 
     m_world_pass_active = false;
@@ -4430,6 +4445,7 @@ void GLWorldViewRenderer::ApplyDynamicLight(bool supersampled)
     if ((m_rt_light <= 0) || !m_resource_mapper || (m_full_screen_w <= 0) || (m_full_screen_h <= 0) ||
         m_rt_light_verts.empty())
         return;
+    RenderCostScope measure(RcLights);
     const GLuint prog_l = ResolveShaderId(m_dyn_light_handle);
     const GLuint prog_c = ResolveShaderId(m_post_light_handle);
     const GLGeometryBuffer* quad_geom = m_resource_mapper->ResolveGeometryBuffer(m_lens_quad_geom_handle);
@@ -4881,10 +4897,28 @@ void GLWorldViewRenderer::DrawIsometricView()
     {
         m_current_bucket = (int)bucket_num;
 
-        for (item.b = buckets[bucket_num]; item.b != NULL; item.b = item.b->next)
+        for (item.b = bucket_item(buckets[bucket_num]); item.b != NULL; item.b = bucket_item(item.b->next))
         {
             switch (item.b->kind)
             {
+            case QK_TileTop:
+            {
+                if (gather)
+                {
+                    m_mt_tris.push_back(MtTri{item.b, (int)bucket_num, 2});
+                    gathered_world = true;
+                    break;
+                }
+                struct BucketKindPolygonStandard p;
+                tile_top_expand((const TileTop *)item.b, &p);
+                const int32_t (*wp)[3] = p.world;
+                m_tri_world = true;
+                append_triangle(p.block, &p.vertex_first, &p.vertex_second, &p.vertex_third, 0, 0, 0,
+                    wp[0][0], wp[0][1], wp[0][2], wp[1][0], wp[1][1], wp[1][2], wp[2][0], wp[2][1], wp[2][2],
+                    p.ground, p.gx, p.gy);
+                m_tri_world = false;
+                break;
+            }
             case QK_PolygonStandard: // All textured polygons for isometric and 'far' textures in 1st person view
                 if (gather)
                 {
@@ -4962,6 +4996,14 @@ void GLWorldViewRenderer::DrawIsometricView()
                 const float ndc_z = 2.0f * ((float)m_current_bucket - 0.5f) / (float)(BUCKETS_COUNT - 1) - 1.0f;
                 RendererSetWorldOverlayFlat(ndc_z);
                 draw_engine_number(item.floatingGoldText);
+                RendererClearWorldOverlayFlat();
+                break;
+            }
+            case QK_BloodFountain:
+            {
+                const float ndc_z = 2.0f * ((float)m_current_bucket - 0.5f) / (float)(BUCKETS_COUNT - 1) - 1.0f;
+                RendererSetWorldOverlayFlat(ndc_z);
+                draw_blood_fountain(item.b);
                 RendererClearWorldOverlayFlat();
                 break;
             }
@@ -5069,7 +5111,7 @@ void GLWorldViewRenderer::DrawFrontView(struct Camera* cam)
     {
         m_current_bucket = (int)bucket_num;
         const float ndc_z = 2.0f * ((float)m_current_bucket - 0.5f) / (float)(BUCKETS_COUNT - 1) - 1.0f;
-        for (struct BasicQ* b = buckets[bucket_num]; b != NULL; b = b->next)
+        for (struct BasicQ* b = bucket_item(buckets[bucket_num]); b != NULL; b = bucket_item(b->next))
         {
             if (b->kind == QK_TextureQuad)
                 append_frontview_quad((const struct BucketKindTexturedQuad*)b);
@@ -5093,6 +5135,12 @@ void GLWorldViewRenderer::DrawFrontView(struct Camera* cam)
                 RendererSetWorldOverlay(ndc_z);
                 draw_clipped_line(p->p.X, p->p.Y, p->p.U, p->p.V, p->p.S);
                 RendererClearWorldOverlay();
+            }
+            else if (b->kind == QK_BloodFountain)
+            {
+                RendererSetWorldOverlayFlat(ndc_z);
+                draw_blood_fountain(b);
+                RendererClearWorldOverlayFlat();
             }
             else if (b->kind == QK_CreatureStatus) // Health-flower/anger/state icon above a creature
             {

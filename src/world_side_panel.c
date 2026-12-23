@@ -741,7 +741,8 @@ static void sp_geometry(void)
     sp_ox = sp_map_cx - SP_MAP_C * sp_u;
     sp_oy = sp_map_cy - SP_MAP_C * sp_u;
     /* (slid away: the whole panel, its glass's shadow too, off the screen's left) */
-    sp_shift = -sp_ease(sp_a_panel) * (sp_ox + (SP_GLASS_X1 + 30.0f) * sp_u);
+    /* Translate the canvas, controls and hit boxes by the same whole pixels. */
+    sp_shift = (float)sp_px(-sp_ease(sp_a_panel) * (sp_ox + (SP_GLASS_X1 + 30.0f) * sp_u));
     sp_ox += sp_shift;
     sp_map_cx += sp_shift;
 }
@@ -3821,9 +3822,11 @@ void world_side_panel_draw(void)
         has_strip = true;
     }
     /* the base: the glass, the hollow, the wells; by the scale, the size and the tab */
+    /* Key the painted geometry in canvas coordinates. Sliding alone changes no pixels here. */
     char bkey[128];
-    snprintf(bkey, sizeof(bkey), "%.4f %d %d %d %d %d %d %.1f %.1f %d %d %d %d %d", (double)u, cw, ch, sp_cx0, sp_cy0, tab, sp_info_menu,
-        (double)sp_map_cx, (double)sp_map_cy, sp_cell_rows, sp_cr_rows, sp_q_rows, (int)sp_cr_bar, (int)sp_cell_narrow);
+    snprintf(bkey, sizeof(bkey), "%.4f %d %d %.3f %.3f %d %d %.3f %.3f %d %d %d %d %d", (double)u, cw, ch,
+        (double)sp_ox - sp_cx0, (double)sp_oy - sp_cy0, tab, sp_info_menu,
+        (double)sp_map_cx - sp_cx0, (double)sp_map_cy - sp_cy0, sp_cell_rows, sp_cr_rows, sp_q_rows, (int)sp_cr_bar, (int)sp_cell_narrow);
     const unsigned long t0 = (unsigned long)LbTimerClock();
     TbBool full = um_host_begin(&sp_host, cw, ch, bkey);
     if (um_host_base_begin(&sp_host, bkey))

@@ -61,7 +61,7 @@ static struct {
     struct KscmStruct s[KSCM_MAX_STRUCTS];
     int nst;
     uint8_t *esize;        /* per stream */
-    int game, map, slab, x;/* struct indices; x: first extra stream */
+    int game_type, map, slab, x;/* struct indices; x: first extra stream */
     uint64_t hash;
 } K;
 
@@ -104,7 +104,7 @@ int kscm_init(const struct KscmFrame *frame)
     K.fr = *frame;
     if ((kscm_add(&save_desc_Game) < 0) || (kscm_add(&save_desc_Map) < 0) || (kscm_add(&save_desc_SlabMap) < 0))
         return 0;
-    K.game = kscm_find(&save_desc_Game);
+    K.game_type = kscm_find(&save_desc_Game);
     K.map = kscm_find(&save_desc_Map);
     K.slab = kscm_find(&save_desc_SlabMap);
     XXH3_state_t *h = XXH3_createState();
@@ -363,8 +363,8 @@ static void ks_record(struct KCoder *c, uint8_t *rec, size_t len)
                 c->bad = 1;
                 break;
             }
-            if ((region == K.fr.region_game) && (n == K.s[K.game].size))
-                ks_walk(c, K.game, rec + o, 0);
+            if ((region == K.fr.region_game) && (n == K.s[K.game_type].size))
+                ks_walk(c, K.game_type, rec + o, 0);
             else
                 ks_move(c, other, rec + o, n);
             o += n;

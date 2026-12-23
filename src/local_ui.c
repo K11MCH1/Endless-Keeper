@@ -24,6 +24,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "local_ui.h"
+#include "world_stream.h"
 
 #include <string.h>
 #include "globals.h"
@@ -166,7 +167,7 @@ void local_ui_level_start(void)
     if (shown != mine)
         ring_adopt(&ring_shown, shown);
     memcpy(tabs_seen, game.ui_tab_changes, sizeof(tabs_seen));
-    tabs_watch = true;
+    tabs_watch = !world_mode_active(); /* rebind the live room buttons on first world snapshot */
 }
 
 /* the creature query panel for a creature asked about (query_creature): its page as it was, or the first */
@@ -506,7 +507,7 @@ static void ring_take(struct UiRingWatch *watch, NetUserId user, TbBool mine, Tb
 static void local_tabs_take(void)
 {
     static TbBool undead_tabs;
-    if (undead_tabs != world_undead_faction())
+    if ((!tabs_watch && world_mode_active()) || undead_tabs != world_undead_faction())
     {
         undead_tabs = world_undead_faction();
         update_room_tab_to_config();

@@ -28,6 +28,7 @@
 #include "kfx/renderer/ir/TextCommands.h"
 #include "kfx/renderer/ir/WorldCommands.h"
 #include "kfx/renderer/RenderThreadManager.h"
+#include "kfx/renderer/RendererCosts.h"
 #include "kfx/renderer/RendererThread.h"
 #include "kfx/renderer/RenderGraph.h"
 #include "kfx/renderer/RendererManager.h"
@@ -147,8 +148,8 @@ struct RendererOpenGL::Impl {
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
-        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource};
-    static_assert(UI_IMAGE_SLOTS == 29, "ui_image_tex's initialiser names every slot");
+        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource};
+    static_assert(UI_IMAGE_SLOTS == 30, "ui_image_tex's initialiser names every slot");
     int32_t           ui_image_tex_w[UI_IMAGE_SLOTS] = {}, ui_image_tex_h[UI_IMAGE_SLOTS] = {};
     const void*       ui_image_uploaded[UI_IMAGE_SLOTS] = {}; // the copy now in each texture
     uint32_t          ui_image_uploaded_gen[UI_IMAGE_SLOTS] = {}; // (and its generation: copies are reused)
@@ -552,6 +553,7 @@ void RendererOpenGL::render_thread_init()
 void RendererOpenGL::render_thread_work()
 {
     KFX_ZONE_COLOR("RendererOpenGL::render_thread_work", KFX_COLOR_RENDER_GPU);
+    render_cost_begin(m_impl->frames[m_impl->render_idx].sealed_frame_number);
     KFX_GPU_ZONE("GL Frame");
 
     GLFrameData& fd = m_impl->frames[m_impl->render_idx];
@@ -624,8 +626,10 @@ void RendererOpenGL::render_thread_present()
     {
         // blocks on vsync
         KFX_ZONE_COLOR("RendererOpenGL::SwapBuffers", KFX_COLOR_RENDER_GPU);
+        RenderCostScope measure(RcPresent);
         m_gl_context->SwapBuffers();
     }
+    render_cost_end();
     KFX_GPU_COLLECT();
     KFX_FRAMEMARK();
 }
@@ -753,6 +757,7 @@ void RendererOpenGL::FGDrawWorldOverlayFlatLayer()
 
 void RendererOpenGL::FGDrawGameUI()
 {
+    RenderCostScope measure(RcUI);
     GLFrameData& fd = m_impl->frames[m_impl->render_idx];
     m_impl->DrawUIImages(fd, UI_IMAGE_UNDER, UI_IMAGE_TOP); // (the pictures under the game's UI)
     m_impl->ui.DrawGameUILayerRT(fd.text_cmds, &m_impl->text);

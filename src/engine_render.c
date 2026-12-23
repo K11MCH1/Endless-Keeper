@@ -89,6 +89,7 @@
 #include "observer.h"
 #include "map_data.h"
 #include "world_stream.h"
+#include "kfx/LocalPerformance.h"
 #include "forest_elf_trap.h"
 #include "world_grade.h"
 #include "net_state.h"
@@ -124,10 +125,13 @@
 #include "world_hand_predict.h"
 #include <math.h>
 #include "world_undead.h"
+#include "world_info_shade.h"
 #include "world_vault.h"
 #include "ui_molten.h"
 #include "magic_powers.h"
 #include "dungeon_data.h"
+#include "kfx/platform/SaveTrace.h"
+#include "kfx/save/SaveManager.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -245,7 +249,7 @@ unsigned char poly_pool[POLY_POOL_SIZE];
 /* Endless Keeper (depth effects): the subtile the camera is over this frame; the corners' world places are from it */
 long engine_world_ox = 0, engine_world_oy = 0;
 unsigned char *poly_pool_end;
-struct BasicQ *buckets[BUCKETS_COUNT];
+BucketLink buckets[BUCKETS_COUNT];
 long cells_away;
 long max_i_can_see;
 const int MAX_I_CAN_SEE_OVERHEAD = (MINMAX_LENGTH/2)-2;
@@ -839,7 +843,7 @@ static struct BasicQ *get_bucket_item(int min_cor_z, enum QKinds kind, size_t si
     getpoly += size;
     kspr->next = buckets[bckt_idx];
     kspr->kind = kind;
-    buckets[bckt_idx] = (struct BasicQ *)kspr;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)kspr);
     return kspr;
 }
 
@@ -911,16 +915,24 @@ static int erc_spare_next;
 static PlayerBitFlags erc_vision;
 static TbBool erc_use_vision;
 static int erc_check = -1;
+static int skip_forest = -1;
+static int iso_defaults = -1, tile_mode;
+static int iso_rows, iso_models, iso_lights, iso_fog;
+static unsigned fog_spans, fog_caps, fog_seen, fog_hits, fog_fills;
+static int iso_retain;
+static int water_shadow, water_bubble;
+static unsigned row_cells, water_tests, shot_tests, light_tests, light_builds, light_fallbacks;
+struct ShadowRegion {
+    int x, y, count;
+    unsigned short ids[128];
+};
+static struct ShadowRegion shadow_regions[64];
+static int shot_blast, shot_ray;
+static unsigned view_cells, view_skipped, view_lists;
+static int64_t view_list_ns;
 
-static void erc_fill(struct EngineCell *c, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+static inline void erc_block(struct EngineCell *c, MapSubtlCoord stl_x, MapSubtlCoord stl_y, struct Map *blk)
 {
-    /* A page covers whole slabs. Resolve it once for the block, texture and door.
-       Keep the ordinary accessors for flat levels and coordinates past the map. */
-    const TbBool paged = world_paged && stl_x >= 0 && stl_y >= 0 &&
-        stl_x < WP_PAGED_TILES * STL_PER_SLB && stl_y < WP_PAGED_TILES * STL_PER_SLB;
-    struct WorldPage *pg = paged ? wp_page_of_subtile(stl_x, stl_y) : NULL;
-    struct Map *blk = paged ? (pg ? &pg->map[wp_stl_index(stl_x, stl_y)] : INVALID_MAP_BLOCK)
-                            : get_map_block_at(stl_x, stl_y);
     c->blk = blk;
     if (erc_use_vision ? map_block_revealed_to_players(blk, erc_vision) : map_block_revealed(blk, my_player_number))
     {
@@ -935,6 +947,16 @@ static void erc_fill(struct EngineCell *c, MapSubtlCoord stl_x, MapSubtlCoord st
         c->abyss = 0;
         c->ao_bits = erc_ao_expand[0xff];
     }
+}
+
+static void erc_fill(struct EngineCell *c, MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+{
+    const TbBool paged = world_paged && stl_x >= 0 && stl_y >= 0 &&
+        stl_x < WP_PAGED_TILES * STL_PER_SLB && stl_y < WP_PAGED_TILES * STL_PER_SLB;
+    struct WorldPage *pg = paged ? wp_page_of_subtile(stl_x, stl_y) : NULL;
+    struct Map *blk = paged ? (pg ? &pg->map[wp_stl_index(stl_x, stl_y)] : INVALID_MAP_BLOCK)
+                            : get_map_block_at(stl_x, stl_y);
+    erc_block(c, stl_x, stl_y, blk);
     const MapSlabCoord sx = subtile_slab(stl_x), sy = subtile_slab(stl_y);
     if (paged)
     {
@@ -968,6 +990,37 @@ static void erc_frame_begin(long xcell)
             erc_ao_expand[m] = e;
         }
     erc_active = true;
+    static int enabled = -1;
+    if (enabled < 0) enabled = kfx_local_performance();
+    const int defaults = enabled && world_mode_active() && !network_is_active();
+    if (iso_defaults != defaults)
+    {
+        iso_defaults = defaults;
+        const char *mode = kfx_perf_option("KFX_TILE_TEMPLATE", "1", defaults);
+        tile_mode = mode ? atoi(mode) : 0;
+        const char *r = kfx_perf_option("KFX_ISO_ROWS", "1", defaults);
+        const char *m = kfx_perf_option("KFX_ISO_MODELS", "1", defaults);
+        const char *l = kfx_perf_option("KFX_ISO_LIGHTS", "1", defaults);
+        const char *f = kfx_perf_option("KFX_ISO_FOG", "1", defaults);
+        const char *retain = getenv("KFX_ISO_RETAIN");
+        iso_retain = retain && !strcmp(retain,"1") ? 1 : retain && !strcmp(retain,"2") ? 2 : 0;
+        iso_fog = f && !strcmp(f,"1") ? 1 : f && !strcmp(f,"2") ? 2 : 0;
+        iso_rows = r ? atoi(r) : 0;
+        iso_models = m ? atoi(m) : 0;
+        iso_lights = l ? atoi(l) : 0;
+    }
+    if (iso_lights)
+        for (int k = 0; k < 64; ++k) shadow_regions[k].x = -1;
+    water_shadow = water_bubble = -1;
+    row_cells = water_tests = shot_tests = light_tests = light_builds = light_fallbacks = 0;
+    if (skip_forest < 0)
+    {
+        const char *requested = getenv("KFX_VIEW_FAST");
+        skip_forest = requested ? atoi(requested) : 0;
+    }
+    shot_blast = shot_ray = -1;
+    view_cells = view_skipped = view_lists = 0;
+    view_list_ns = 0;
     if (erc_check < 0)
         erc_check = getenv("KFX_PERF_CHECK") != NULL;
     erc_use_vision = world_paged && !local_observer_rendering && !world_debug_fog_off &&
@@ -995,6 +1048,64 @@ static const struct EngineCell *erc_get_miss(int r, long i, MapSubtlCoord stl_x,
         erc_row_y[r] = stl_y;
         erc_lo[r] = i;
         erc_hi[r] = i - 1;
+    }
+    /* A forward span has contiguous blocks up to the next page boundary.
+     * A slab can supply texture and door state for up to three of them. */
+    if (iso_rows && world_paged && i > erc_hi[r] + 1 && erc_base_x + erc_hi[r] + 1 >= 0 &&
+        stl_x < WP_PAGED_TILES * STL_PER_SLB && stl_y >= 0 && stl_y < WP_PAGED_TILES * STL_PER_SLB)
+    {
+        long x = erc_base_x + erc_hi[r] + 1;
+        struct EngineCell *dst = &erc_cells[r][erc_hi[r] + 1];
+        while (x <= stl_x)
+        {
+            struct WorldPage *pg = wp_page_of_subtile(x, stl_y);
+            int block = wp_stl_index(x, stl_y);
+            int slab = wp_slb_index(subtile_slab(x), subtile_slab(stl_y));
+            const long end = min(stl_x + 1L, x + WP_CHUNK_STL - x % WP_CHUNK_STL);
+            if (iso_fog && erc_use_vision && !pg)
+            {
+                // All missing cells on this page have the same invalid block.
+                const struct EngineCell empty = { .blk = INVALID_MAP_BLOCK, .ao_bits = erc_ao_expand[0xff] };
+                for (; x < end; ++x, ++dst)
+                {
+                    *dst = empty;
+                    if (iso_fog == 2 || erc_check || iso_rows == 2)
+                    {
+                        struct EngineCell ref;
+                        erc_fill(&ref, x, stl_y);
+                        ++fog_spans;
+                        if (ref.blk != dst->blk || ref.col || ref.revealed || ref.abyss ||
+                            ref.is_door || ref.tex_set || ref.ao_bits != dst->ao_bits)
+                            ERRORLOG("Fog span DIFFERENT");
+                    }
+                }
+                continue;
+            }
+            while (x < end)
+            {
+                const int tex = pg ? pg->ext[slab] & 31 : 0;
+                const TbBool door = pg && slab_kind_is_door(pg->slab[slab].kind);
+                const long stop = min(end, x + STL_PER_SLB - x % STL_PER_SLB);
+                for (; x < stop; ++x, ++dst, ++block)
+                {
+                    erc_block(dst, x, stl_y, pg ? &pg->map[block] : INVALID_MAP_BLOCK);
+                    dst->tex_set = tex;
+                    dst->is_door = door;
+                    if (iso_rows == 2 || erc_check)
+                    {
+                        struct EngineCell ref;
+                        erc_fill(&ref, x, stl_y);
+                        ++row_cells;
+                        if (dst->blk != ref.blk || dst->col != ref.col || dst->tex_set != ref.tex_set ||
+                            dst->ao_bits != ref.ao_bits || dst->revealed != ref.revealed ||
+                            dst->is_door != ref.is_door || dst->abyss != ref.abyss)
+                            ERRORLOG("Ground span DIFFERENT");
+                    }
+                }
+                ++slab;
+            }
+        }
+        erc_hi[r] = i;
     }
     while (erc_hi[r] < i)
     {
@@ -1776,6 +1887,19 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
         {
             corners.row[r] = erc_get(corners.first, stl_y + r - 1);
             erc_get(last, stl_y + r - 1);
+        }
+        span = &corners;
+    }
+    else if (iso_rows && world_paged && engine_ao_level == 0 && stl_x >= erc_base_x &&
+        last > stl_x && last < erc_base_x + ERC_WIDTH)
+    {
+        /* Without AO the corner pass reads two rows, one cell at a time.
+         * Populate the exact interval before the first of these reads. */
+        corners.first = stl_x;
+        for (int r = 1; r <= 2; ++r)
+        {
+            corners.row[r] = erc_get(stl_x, stl_y + r - 1);
+            erc_get(last - 1, stl_y + r - 1);
         }
         span = &corners;
     }
@@ -2744,7 +2868,7 @@ static void create_line_element(long a1, long a2, long a3, long a4, long bckt_id
     getpoly += sizeof(struct BucketKindSlabSelector);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_SlabSelector;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
     if (pixel_size > 0)
     {
         poly->p.X = a1 / pixel_size;
@@ -2777,7 +2901,7 @@ static void create_line_segment(struct EngineCoord *start, struct EngineCoord *e
     getpoly += sizeof(struct BucketKindSlabSelector);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_SlabSelector;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
     // Fill parameters
     if (pixel_size > 0)
     {
@@ -3296,7 +3420,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
                 triangle_bucket_near_1->subtype = splittypes[16 * (engine_coordinate_3->clip_flags & 3) + 4 * (engine_coordinate_1->clip_flags & 3) + (engine_coordinate_2->clip_flags & 3)];
                 triangle_bucket_near_1->b.next = buckets[divided_z];
                 triangle_bucket_near_1->b.kind = QK_PolygonNearFP;
-                buckets[divided_z] = &triangle_bucket_near_1->b;
+                buckets[divided_z] = bucket_link(&triangle_bucket_near_1->b);
                 triangle_bucket_near_1->block = textr_idx;
                 triangle_bucket_near_1->ground = poly_ground; triangle_bucket_near_1->gx = poly_gx; triangle_bucket_near_1->gy = poly_gy; /* endless: ICE_SHADER edges */
                 triangle_bucket_near_1->vertex_first.X = engine_coordinate_1->view_width;
@@ -3406,7 +3530,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
                             triangle_bucket_near_4->subtype = splittypes[16 * (engine_coordinate_3->clip_flags & 3) + 4 * (engine_coordinate_1->clip_flags & 3) + (engine_coordinate_2->clip_flags & 3)];
                             triangle_bucket_near_4->b.next = buckets[divided_z];
                             triangle_bucket_near_4->b.kind = QK_PolygonNearFP;
-                            buckets[divided_z] = &triangle_bucket_near_4->b;
+                            buckets[divided_z] = bucket_link(&triangle_bucket_near_4->b);
                             triangle_bucket_near_4->block = textr_idx;
                             triangle_bucket_near_4->ground = poly_ground; triangle_bucket_near_4->gx = poly_gx; triangle_bucket_near_4->gy = poly_gy; /* endless: ICE_SHADER edges */
                             triangle_bucket_near_1->coordinate_first.x = engine_coordinate_1->x;
@@ -3459,7 +3583,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
                         triangle_bucket_near_3->subtype = splittypes[16 * (engine_coordinate_3->clip_flags & 3) + 4 * (engine_coordinate_1->clip_flags & 3) + (engine_coordinate_2->clip_flags & 3)];
                         triangle_bucket_near_3->b.next = buckets[divided_z];
                         triangle_bucket_near_3->b.kind = QK_PolygonNearFP;
-                        buckets[divided_z] = &triangle_bucket_near_3->b;
+                        buckets[divided_z] = bucket_link(&triangle_bucket_near_3->b);
                         triangle_bucket_near_3->block = textr_idx;
                         triangle_bucket_near_3->ground = poly_ground; triangle_bucket_near_3->gx = poly_gx; triangle_bucket_near_3->gy = poly_gy; /* endless: ICE_SHADER edges */
                         triangle_bucket_near_1->coordinate_first.x = engine_coordinate_1->x;
@@ -3544,7 +3668,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
                         triangle_bucket_near_2->subtype = splittypes[16 * (engine_coordinate_3->clip_flags & 3) + 4 * (engine_coordinate_1->clip_flags & 3) + (engine_coordinate_2->clip_flags & 3)];
                         triangle_bucket_near_2->b.next = buckets[divided_z];
                         triangle_bucket_near_2->b.kind = QK_PolygonNearFP;
-                        buckets[divided_z] = &triangle_bucket_near_2->b;
+                        buckets[divided_z] = bucket_link(&triangle_bucket_near_2->b);
                         triangle_bucket_near_2->block = textr_idx;
                         triangle_bucket_near_2->ground = poly_ground; triangle_bucket_near_2->gx = poly_gx; triangle_bucket_near_2->gy = poly_gy; /* endless: ICE_SHADER edges */
                         triangle_bucket_near_1->coordinate_second.x = engine_coordinate_2->x;
@@ -3649,7 +3773,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
                 getpoly += sizeof(struct BucketKindPolygonStandard);
                 triangle_bucket_far->b.next = buckets[divided_z];
                 triangle_bucket_far->b.kind = QK_PolygonStandard;
-                buckets[divided_z] = &triangle_bucket_far->b;
+                buckets[divided_z] = bucket_link(&triangle_bucket_far->b);
 
                 triangle_bucket_far->block = textr_idx;
                 triangle_bucket_far->world_known = 0;
@@ -3772,7 +3896,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
                 triangle_bucket_near_1->subtype = splittypes[16 * (engine_coordinate_3->clip_flags & 3) + 4 * (engine_coordinate_1->clip_flags & 3) + (engine_coordinate_2->clip_flags & 3)];
                 triangle_bucket_near_1->b.next = buckets[divided_z];
                 triangle_bucket_near_1->b.kind = QK_PolygonNearFP;
-                buckets[divided_z] = &triangle_bucket_near_1->b;
+                buckets[divided_z] = bucket_link(&triangle_bucket_near_1->b);
                 triangle_bucket_near_1->block = argument4;
                 triangle_bucket_near_1->ground = poly_ground; triangle_bucket_near_1->gx = poly_gx; triangle_bucket_near_1->gy = poly_gy; /* endless: ICE_SHADER edges */
 
@@ -3883,7 +4007,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
                             triangle_bucket_near_4->subtype = splittypes[16 * (engine_coordinate_3->clip_flags & 3) + 4 * (engine_coordinate_1->clip_flags & 3) + (engine_coordinate_2->clip_flags & 3)];
                             triangle_bucket_near_4->b.next = buckets[divided_z];
                             triangle_bucket_near_4->b.kind = QK_PolygonNearFP;
-                            buckets[divided_z] = &triangle_bucket_near_4->b;
+                            buckets[divided_z] = bucket_link(&triangle_bucket_near_4->b);
                             triangle_bucket_near_4->block = argument4;
                             triangle_bucket_near_4->ground = poly_ground; triangle_bucket_near_4->gx = poly_gx; triangle_bucket_near_4->gy = poly_gy; /* endless: ICE_SHADER edges */
                             triangle_bucket_near_1->coordinate_first.x = engine_coordinate_1->x;
@@ -3936,7 +4060,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
                         triangle_bucket_near_3->subtype = splittypes[16 * (engine_coordinate_3->clip_flags & 3) + 4 * (engine_coordinate_1->clip_flags & 3) + (engine_coordinate_2->clip_flags & 3)];
                         triangle_bucket_near_3->b.next = buckets[divided_z];
                         triangle_bucket_near_3->b.kind = QK_PolygonNearFP;
-                        buckets[divided_z] = &triangle_bucket_near_3->b;
+                        buckets[divided_z] = bucket_link(&triangle_bucket_near_3->b);
                         triangle_bucket_near_3->block = argument4;
                         triangle_bucket_near_3->ground = poly_ground; triangle_bucket_near_3->gx = poly_gx; triangle_bucket_near_3->gy = poly_gy; /* endless: ICE_SHADER edges */
                         triangle_bucket_near_1->coordinate_first.x = engine_coordinate_1->x;
@@ -4021,7 +4145,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
                         triangle_bucket_near_2->subtype = splittypes[16 * (engine_coordinate_3->clip_flags & 3) + 4 * (engine_coordinate_1->clip_flags & 3) + (engine_coordinate_2->clip_flags & 3)];
                         triangle_bucket_near_2->b.next = buckets[divided_z];
                         triangle_bucket_near_2->b.kind = QK_PolygonNearFP;
-                        buckets[divided_z] = &triangle_bucket_near_2->b;
+                        buckets[divided_z] = bucket_link(&triangle_bucket_near_2->b);
                         triangle_bucket_near_2->block = argument4;
                         triangle_bucket_near_2->ground = poly_ground; triangle_bucket_near_2->gx = poly_gx; triangle_bucket_near_2->gy = poly_gy; /* endless: ICE_SHADER edges */
                         triangle_bucket_near_1->coordinate_second.x = engine_coordinate_2->x;
@@ -4126,7 +4250,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
                 getpoly += sizeof(struct BucketKindPolygonStandard);
                 triangle_bucket_far->b.next = buckets[divided_z];
                 triangle_bucket_far->b.kind = QK_PolygonStandard;
-                buckets[divided_z] = &triangle_bucket_far->b;
+                buckets[divided_z] = bucket_link(&triangle_bucket_far->b);
                 triangle_bucket_far->block = argument4;
                 triangle_bucket_far->world_known = 0;
                 triangle_bucket_far->ground = poly_ground; triangle_bucket_far->gx = poly_gx; triangle_bucket_far->gy = poly_gy; /* endless: ICE_SHADER edges */
@@ -4279,6 +4403,69 @@ static long find_closest_lights(const struct Coord3d* pos, struct NearestLights*
     return count;
 }
 
+/* Keep the original list order, including equal-distance ties. A 16x16
+ * subtile region needs only lights within the 2560-unit shadow radius of
+ * its bounds. Dense regions fall back to the original traversal. */
+static long iso_nearest_lights(const struct Coord3d *pos, struct NearestLights *out)
+{
+    if (!erc_active || !iso_lights || pos->x.val < 0 || pos->y.val < 0 || settings.video_shadows < 1)
+        return find_closest_lights(pos, out);
+    const int x = pos->x.val / 4096, y = pos->y.val / 4096;
+    struct ShadowRegion *region = &shadow_regions[(x & 7) + ((y & 7) << 3)];
+    if (region->x != x || region->y != y)
+    {
+        region->x = x;
+        region->y = y;
+        region->count = 0;
+        if (iso_lights == 2) ++light_builds;
+        const int lists[] = {TngList_StaticLights, TngList_DynamLights};
+        for (int li = 0; li < 2 && region->count >= 0; ++li)
+        {
+            long i = game.thing_lists[lists[li]].index;
+            for (unsigned n = 0; i > 0; ++n)
+            {
+                if (i >= LIGHTS_COUNT || n >= LIGHTS_COUNT) { region->count = -1; break; }
+                const struct Light *lgt = &game.lish.lights[i];
+                const int64_t dx = (int64_t)lgt->mappos.x.val - x * 4096;
+                const int64_t dy = (int64_t)lgt->mappos.y.val - y * 4096;
+                if ((lgt->flags & LgtF_Allocated) && dx > -2560 && dx < 4096 + 2560 &&
+                    dy > -2560 && dy < 4096 + 2560)
+                {
+                    if (region->count == 128) { region->count = -1; break; }
+                    region->ids[region->count++] = (unsigned short)i;
+                }
+                i = lgt->next_in_list;
+            }
+        }
+    }
+    if (region->count < 0)
+    {
+        if (iso_lights == 2) ++light_fallbacks;
+        return find_closest_lights(pos, out);
+    }
+    int32_t distances[SHADOW_SOURCES_MAX_COUNT];
+    for (int n = 0; n < SHADOW_SOURCES_MAX_COUNT; ++n) distances[n] = INT32_MAX;
+    for (int n = 0; n < region->count; ++n)
+    {
+        const struct Light *lgt = &game.lish.lights[region->ids[n]];
+        const long dist = get_chessboard_distance(pos, &lgt->mappos);
+        if (dist < 2560 && distances[settings.video_shadows-1] > dist &&
+            pos->x.val != lgt->mappos.x.val && pos->y.val != lgt->mappos.y.val)
+            add_light_to_nearest_list(out, distances, lgt, dist);
+    }
+    int count = 0;
+    while (count < SHADOW_SOURCES_MAX_COUNT && distances[count] != INT32_MAX) ++count;
+    if (iso_lights == 2)
+    {
+        struct NearestLights reference = {0};
+        ++light_tests;
+        if (find_closest_lights(pos, &reference) != count ||
+            memcmp(out->coord, reference.coord, sizeof(reference.coord[0]) * count) != 0)
+            ERRORLOG("Shadow light order DIFFERENT");
+    }
+    return count;
+}
+
 static long find_fade_S(struct EngineCoord *ecor)
 {
     if (ecor->render_distance <= fade_min) {
@@ -4422,6 +4609,12 @@ static void create_shadows(struct Thing *thing, struct EngineCoord *ecor, struct
 }
 
 // Creature status flower above head in isometric view
+static TbBool objective_flower(const struct Thing *t)
+{
+    return (t->flags & TAF_ShObjective) && t->class_id == TCls_Object && t->health > 0 &&
+           t->valuable.gold_stored > 0 && !(t->flags & TAF_ShSealed);
+}
+
 static void add_draw_status_box(struct Thing *thing, struct EngineCoord *ecor)
 {
     struct EngineCoord coord = *ecor;
@@ -4433,6 +4626,8 @@ static void add_draw_status_box(struct Thing *thing, struct EngineCoord *ecor)
         offset += (offset * game.conf.crtr_conf.exp.size_increase_on_exp * creature_size_exp_level(cctrl->exp_level)) / 100;
         coord.y += offset;
     }
+    else if (objective_flower(thing))
+        coord.y += thing->clipbox_size_z + 256;
     else if (undead_eye(thing))
         coord.y += 1024; /* the flower clears the crown of the tall eye sprite */
     rotpers(&coord, &camera_matrix);
@@ -4790,13 +4985,106 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
     }
 }
 
+// Only flat isometric tops with canonical UVs can use a tile template.
+// All culling and depth decisions remain in the existing emitters.
+static TbBool tile_top_active;
+static unsigned tile_reused, tile_errors;
+static struct TileTop tile_probe;
+
+// Experimental CPU cache of fully projected hidden caps. Visibility and
+// material selection still run each frame. Submission order is only a hint:
+// compare all inputs to the compact payload before borrowing a pair.
+enum { FOG_LIMIT = 65536 };
+struct FogPair { struct TileTop tri[2]; };
+static struct FogPair *fog_cache;
+
+void engine_drop_fog_cache(void)
+{
+    free(fog_cache);
+    fog_cache = NULL;
+}
+
+static inline TbBool fog_corner(const struct TileTop *t, int i, const struct EngineCoord *p)
+{
+    return t->screen[i][0] == p->view_width && t->screen[i][1] == p->view_height &&
+        t->shade[i] == p->shade_intensity;
+}
+
+static inline TbBool fog_match(const struct TileTop *t, int texture, const struct EngineCoord *a,
+    const struct EngineCoord *b, const struct EngineCoord *c, const struct EngineCoord *d)
+{
+    return t->b.kind == QK_TileTop && t->block == texture && t->gx == poly_gx && t->gy == poly_gy &&
+        t->x == a->x && t->y == a->y && t->height == a->render_distance &&
+        fog_corner(t,0,a) && fog_corner(t,1,b) && fog_corner(t,2,c) && fog_corner(t+1,1,d);
+}
+
+static inline int fog_depth(int a, int b, int c)
+{
+    int z = a > b ? a : b;
+    return (z > c ? z : c) / 16;
+}
+
+static inline void fog_submit(struct TileTop *t, int bucket)
+{
+    t->b.next = buckets[bucket];
+    buckets[bucket] = bucket_link(&t->b);
+}
+
+static inline TbBool tile_top_emit(struct EngineCoord *a, struct EngineCoord *b, struct EngineCoord *c,
+    int bucket, unsigned short texture, int lower)
+{
+    const struct EngineCoord *e[3] = {a,b,c};
+    for (int k = 0; k < 3; ++k)
+        if ((int16_t)e[k]->view_width != e[k]->view_width || (int16_t)e[k]->view_height != e[k]->view_height)
+            return false;
+    const struct EngineCoord *origin = lower ? c : a;
+    struct TileTop *t = tile_mode == 2 ? &tile_probe : (struct TileTop *)getpoly;
+    t->b.next = buckets[bucket];
+    t->b.kind = QK_TileTop;
+    t->block = texture;
+    t->ground = poly_ground;
+    t->gx = poly_gx;
+    t->gy = poly_gy;
+    t->lower = lower;
+    t->x = origin->x;
+    t->y = origin->y;
+    t->height = origin->render_distance;
+    for (int k = 0; k < 3; ++k)
+    {
+        t->screen[k][0] = e[k]->view_width;
+        t->screen[k][1] = e[k]->view_height;
+        t->shade[k] = e[k]->shade_intensity;
+    }
+    if (tile_mode == 2)
+        return false;
+    buckets[bucket] = bucket_link(&t->b);
+    getpoly += sizeof(*t);
+    return true;
+}
+
+static void tile_top_check(const struct BucketKindPolygonStandard *p)
+{
+    if (tile_probe.b.kind != QK_TileTop)
+        return;
+    struct BucketKindPolygonStandard x;
+    tile_top_expand(&tile_probe,&x);
+    tile_probe.b.kind = QK_ListEnd;
+    ++tile_reused;
+    if (x.gx != p->gx || x.gy != p->gy || x.ground != p->ground || x.block != p->block ||
+        x.b.next != p->b.next || x.world_known != p->world_known || memcmp(x.world,p->world,sizeof(x.world)) ||
+        memcmp(&x.vertex_first,&p->vertex_first,sizeof(struct PolyPoint)) ||
+        memcmp(&x.vertex_second,&p->vertex_second,sizeof(struct PolyPoint)) ||
+        memcmp(&x.vertex_third,&p->vertex_third,sizeof(struct PolyPoint)))
+        ++tile_errors;
+}
+
 static void do_a_gpoly_gourad_tr(struct EngineCoord *ec1, struct EngineCoord *ec2, struct EngineCoord *ec3, short textr_id, int a5)
 {
     int z;
     struct BucketKindPolygonStandard *current_polygon_bucket;
     int bucket_index;
     struct BucketKindPolygonStandard *polygon_bucket_ptr;
-    struct BasicQ *previous_bucket_item;
+    BucketLink previous_bucket_item;
     struct PolyPoint *polypoint1;
     struct PolyPoint *polypoint2;
     struct PolyPoint *polypoint3;
@@ -4817,13 +5105,15 @@ static void do_a_gpoly_gourad_tr(struct EngineCoord *ec1, struct EngineCoord *ec
         bucket_index = z / 16;
         if ( getpoly < poly_pool_end )
         {
+            if (tile_top_active && tile_top_emit(ec1,ec2,ec3,bucket_index,textr_id,0))
+                return;
             polygon_bucket_ptr = (struct BucketKindPolygonStandard *)getpoly;
             previous_bucket_item = buckets[bucket_index];
             getpoly += sizeof(struct BucketKindPolygonStandard);
             current_polygon_bucket->b.next = previous_bucket_item;
             polypoint1 = &current_polygon_bucket->vertex_first;
             current_polygon_bucket->b.kind = 0;
-            buckets[bucket_index] = &current_polygon_bucket->b;
+            buckets[bucket_index] = bucket_link(&current_polygon_bucket->b);
             current_polygon_bucket->block = textr_id;
             engine_poly_world_set(current_polygon_bucket, ec1, ec2, ec3);
             current_polygon_bucket->ground = poly_ground; current_polygon_bucket->gx = poly_gx; current_polygon_bucket->gy = poly_gy; /* endless: ICE_SHADER edges */
@@ -4853,6 +5143,8 @@ static void do_a_gpoly_gourad_tr(struct EngineCoord *ec1, struct EngineCoord *ec
             polypoint3->U = 0x1FFFFF + texture_scroll.x.val;
             polypoint3->V = 0x1FFFFF + texture_scroll.y.val;
             polypoint3->S = ec3_fieldA << 8;
+            if (tile_top_active && tile_mode == 2)
+                tile_top_check(current_polygon_bucket);
         }
     }
 }
@@ -4863,7 +5155,7 @@ static void do_a_gpoly_unlit_tr(struct EngineCoord *ec1, struct EngineCoord *ec2
     struct BucketKindPolygonStandard *current_polygon_bucket;
     int bucket_index;
     struct BucketKindPolygonStandard *polygon_bucket;
-    struct BasicQ *previous_bucket_item;
+    BucketLink previous_bucket_item;
 
     if ( (ec1->clip_flags & (uint16_t)(ec2->clip_flags & ec3->clip_flags) & 0x1F8) == 0
         && (ec3->view_width - ec2->view_width) * (ec1->view_height - ec2->view_height)
@@ -4883,7 +5175,7 @@ static void do_a_gpoly_unlit_tr(struct EngineCoord *ec1, struct EngineCoord *ec2
             getpoly += sizeof(struct BucketKindPolygonStandard);
             current_polygon_bucket->b.next = previous_bucket_item;
             current_polygon_bucket->b.kind = 0;
-            buckets[bucket_index] = &current_polygon_bucket->b;
+            buckets[bucket_index] = bucket_link(&current_polygon_bucket->b);
             current_polygon_bucket->block = textr_id;
             engine_poly_world_set(current_polygon_bucket, ec1, ec2, ec3);
             current_polygon_bucket->ground = poly_ground; current_polygon_bucket->gx = poly_gx; current_polygon_bucket->gy = poly_gy; /* endless: ICE_SHADER edges */
@@ -4911,7 +5203,7 @@ static void do_a_gpoly_unlit_bl(struct EngineCoord *ec1, struct EngineCoord *ec2
     int z;
     struct BucketKindPolygonStandard *current_polygon_bucket;
     int bucket_index;
-    struct BasicQ *next_bucket_item;
+    BucketLink next_bucket_item;
 
     if ( (ec1->clip_flags & (uint16_t)(ec2->clip_flags & ec3->clip_flags) & 0x1F8) == 0
         && (ec3->view_width - ec2->view_width) * (ec1->view_height - ec2->view_height)
@@ -4930,7 +5222,7 @@ static void do_a_gpoly_unlit_bl(struct EngineCoord *ec1, struct EngineCoord *ec2
         getpoly += sizeof(struct BucketKindPolygonStandard);
         current_polygon_bucket->b.next = next_bucket_item;
         current_polygon_bucket->b.kind = 0;
-        buckets[bucket_index] = &current_polygon_bucket->b;
+        buckets[bucket_index] = bucket_link(&current_polygon_bucket->b);
         current_polygon_bucket->block = textr_id;
         engine_poly_world_set(current_polygon_bucket, ec1, ec2, ec3);
         current_polygon_bucket->ground = poly_ground; current_polygon_bucket->gx = poly_gx; current_polygon_bucket->gy = poly_gy; /* endless: ICE_SHADER edges */
@@ -4959,7 +5251,7 @@ static void do_a_gpoly_gourad_bl(struct EngineCoord *ec1, struct EngineCoord *ec
     struct BucketKindPolygonStandard *current_polygon_bucket;
     int zdiv16;
     struct BucketKindPolygonStandard *poly_ptr;
-    struct BasicQ *previous_bucket_item;
+    BucketLink previous_bucket_item;
     int ec1_fieldA;
     int ec2_fieldA;
     int ec3_fieldA;
@@ -4980,13 +5272,15 @@ static void do_a_gpoly_gourad_bl(struct EngineCoord *ec1, struct EngineCoord *ec
         zdiv16 = z / 16;
         if ( getpoly < poly_pool_end )
         {
+            if (tile_top_active && tile_top_emit(ec1,ec2,ec3,zdiv16,textr_id,1))
+                return;
             poly_ptr = (struct BucketKindPolygonStandard *)getpoly;
             previous_bucket_item = buckets[zdiv16];
             getpoly += sizeof(struct BucketKindPolygonStandard);
             current_polygon_bucket->b.next = previous_bucket_item;
             polypoint1 = &current_polygon_bucket->vertex_first;
             current_polygon_bucket->b.kind = 0;
-            buckets[zdiv16] = &current_polygon_bucket->b;
+            buckets[zdiv16] = bucket_link(&current_polygon_bucket->b);
             current_polygon_bucket->block = textr_id;
             engine_poly_world_set(current_polygon_bucket, ec1, ec2, ec3);
             current_polygon_bucket->ground = poly_ground; current_polygon_bucket->gx = poly_gx; current_polygon_bucket->gy = poly_gy; /* endless: ICE_SHADER edges */
@@ -5016,6 +5310,8 @@ static void do_a_gpoly_gourad_bl(struct EngineCoord *ec1, struct EngineCoord *ec
             polypoint3->U = texture_scroll.x.val;
             polypoint3->V = texture_scroll.y.val;
             polypoint3->S = ec3_fieldA << 8;
+            if (tile_top_active && tile_mode == 2)
+                tile_top_check(current_polygon_bucket);
         }
     }
 }
@@ -5451,6 +5747,9 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
     /* A thin client must always substitute its own dig marks. */
     const TbBool plain_flags = rows && !netstate_is_client() && !dig_prediction_count(); /* mp: D30 */
     int fog_top = -1;
+    const int cap = floor_height_table[unrev_colmn->solidmask];
+    const TbBool uniform = iso_fog && rows && !xaclip && !xbclip && stl_y > 1 &&
+        stl_y < game.map_subtiles_y - 1 && cap > 1 && !lintel_top_height[unrev_colmn->solidmask];
     for (xidx=0; xidx < xdelta; xidx++)
     {
         const long x = first + xidx;
@@ -5460,16 +5759,104 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
             get_dig_prediction_render_flags(x, stl_y, cur_mapblk->flags);
         if (erc_check && plain_flags && render_map_flags != get_dig_prediction_render_flags(x, stl_y, cur_mapblk->flags))
             ERRORLOG("Dig flags DIFFERENT at %ld,%ld", x, stl_y);
+        // A fully hidden interior has no side faces, abyss, doors or things.
+        // Keep the original two triangles and all per-corner lighting.
+        const TbBool hidden = uniform && fog_top >= 0 && !cur_cell->revealed && !cur_cell->tex_set &&
+            !(render_map_flags & (SlbAtFlg_TaggedValuable | SlbAtFlg_Unexplored)) &&
+            !cur_cell[-1].revealed && !cur_cell[1].revealed &&
+            !above[xidx].revealed && !below[xidx].revealed;
+        if (hidden && iso_fog == 1 && !erc_check)
+        {
+            struct EngineCol *back = &back_ec[xaval + MINMAX_ALMOST_HALF + xidx];
+            struct EngineCol *front = &front_ec[xaval + MINMAX_ALMOST_HALF + xidx];
+            texture_scroll = (struct Coord2d){0};
+            poly_ground_at(x, stl_y, false);
+            tile_top_active = tile_mode > 0 && !vv_moving;
+            struct EngineCoord *a = &back[0].cors[cap], *b = &back[1].cors[cap];
+            struct EngineCoord *c = &front[1].cors[cap], *d = &front[0].cors[cap];
+            struct TileTop *out = (struct TileTop *)getpoly;
+            struct FogPair *pair = NULL;
+            if (iso_retain && tile_top_active && tile_mode == 1 && fog_seen < FOG_LIMIT &&
+                !(a->clip_flags | b->clip_flags | c->clip_flags | d->clip_flags) &&
+                poly_pool_end - getpoly >= (ptrdiff_t)sizeof(struct FogPair))
+            {
+                if (!fog_cache && !fog_seen)
+                    fog_cache = calloc(FOG_LIMIT, sizeof(*fog_cache));
+                if (fog_cache) pair = &fog_cache[fog_seen];
+                ++fog_seen;
+            }
+            const TbBool hit = pair && fog_match(pair->tri,fog_top,a,b,c,d);
+            if (hit) ++fog_hits;
+            if (hit && iso_retain == 1)
+            {
+                memcpy(out, pair->tri, sizeof(pair->tri));
+                fog_submit(out, fog_depth(a->z,b->z,c->z));
+                fog_submit(out+1, fog_depth(c->z,d->z,a->z));
+                getpoly += sizeof(pair->tri);
+            }
+            else
+            {
+                do_a_gpoly_gourad_tr(a,b,c,fog_top,-1);
+                do_a_gpoly_gourad_bl(c,d,a,fog_top,-1);
+                if (pair)
+                {
+                    const TbBool full = getpoly == (unsigned char *)out + sizeof(pair->tri) &&
+                        out[0].b.kind == QK_TileTop && out[1].b.kind == QK_TileTop;
+                    if (hit)
+                    {
+                        const int z0 = fog_depth(a->z,b->z,c->z), z1 = fog_depth(c->z,d->z,a->z);
+                        if (!full || buckets[z1] != bucket_link(&out[1].b) ||
+                            (z0 == z1 ? out[1].b.next : buckets[z0]) != bucket_link(&out[0].b))
+                            ERRORLOG("Fog buckets DIFFERENT");
+                        else for (int k = 0; k < 2; ++k)
+                        {
+                            const struct TileTop *t = &pair->tri[k];
+                            if (t->block != out[k].block || t->ground != out[k].ground ||
+                                t->gx != out[k].gx || t->gy != out[k].gy || t->lower != out[k].lower ||
+                                t->x != out[k].x || t->y != out[k].y || t->height != out[k].height ||
+                                memcmp(t->screen,out[k].screen,sizeof(t->screen)) ||
+                                memcmp(t->shade,out[k].shade,sizeof(t->shade)))
+                                ERRORLOG("Fog geometry DIFFERENT");
+                        }
+                    }
+                    else if (full)
+                    {
+                        memcpy(pair->tri,out,sizeof(pair->tri));
+                        pair->tri[0].b.next = pair->tri[1].b.next = 0;
+                        ++fog_fills;
+                    }
+                }
+            }
+            tile_top_active = false;
+            poly_ground = 0;
+            continue;
+        }
         // Get column to be drawn
         const struct Column *cur_colmn;
         cur_colmn = unrev_colmn;
         if (cur_cell->revealed)
         {
             long i;
-            forest_at(stl_x + xaval + xidx, stl_y);
+            /* forest_at rejects every texture set except 15. Reuse the exact
+             * five-bit value already resolved for this cell, even on a thin client. */
+            if (!skip_forest || !rows || cur_cell->tex_set == 15)
+                forest_at(x, stl_y);
+            else if (skip_forest == 2)
+            {
+                ++view_skipped;
+                if ((*slab_ext_ptr(get_slab_number(subtile_slab(x), subtile_slab(stl_y))) & 31) == 15)
+                    ERRORLOG("Forest cell DIFFERENT");
+            }
+            if (skip_forest == 2) ++view_cells;
             i = get_mapwho_thing_index(cur_mapblk);
             if (i > 0) {
+              const int64_t begin_list = skip_forest == 2 ? get_time_tick_ns() : 0;
               do_map_who(i);
+              if (skip_forest == 2)
+              {
+                  ++view_lists;
+                  view_list_ns += get_time_tick_ns() - begin_list;
+              }
             }
             cur_colmn = cur_cell->col;
             if (cur_cell->is_door)
@@ -5580,7 +5967,7 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
                  * texture pack or scrolling liquid still needs the full lookup. */
                 unsigned short textr_id;
                 const TbBool plain_fog = rows && !cur_cell->revealed && !cur_cell->tex_set;
-                if (plain_fog && fog_top >= 0 && !erc_check)
+                if (plain_fog && fog_top >= 0 && !erc_check && iso_fog != 2)
                 {
                     texture_scroll = (struct Coord2d){0};
                     textr_id = fog_top;
@@ -5597,11 +5984,21 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
                             fog_top = textr_id;
                     }
                 }
+                if (hidden)
+                {
+                    ++fog_caps;
+                    if (faced || pit || ncor != cap || cur_colmn != unrev_colmn || textr_id != fog_top ||
+                        texture_scroll.x.val || texture_scroll.y.val)
+                        ERRORLOG("Fog geometry DIFFERENT");
+                }
                 // Top surface on full iso mode
                 const int shade = ncor == 1 && gel_shadow(stl_x + xaval + xidx, stl_y) ? 0 : -1;
                 poly_ground_at(stl_x + xaval + xidx, stl_y, (ncor == 1)); /* endless: ICE_SHADER edges */
+                tile_top_active = tile_mode > 0 && rows && !vv_moving && shade < 0 &&
+                    texture_scroll.x.val == 0 && texture_scroll.y.val == 0;
                 do_a_gpoly_gourad_tr(&bec[0].cors[ncor], &bec[1].cors[ncor], &fec[1].cors[ncor], textr_id, shade);
                 do_a_gpoly_gourad_bl(&fec[1].cors[ncor], &fec[0].cors[ncor], &bec[0].cors[ncor], textr_id, shade);
+                tile_top_active = false;
                 poly_ground = 0;
             } else
             if ((render_map_flags & SlbAtFlg_Valuable) != 0)
@@ -6418,7 +6815,7 @@ void fill_status_sprite_indexes(struct Thing *thing, struct CreatureControl *cct
                 {
                     stati = &game.conf.crtr_conf.states[CrSt_CreatureArrivedAtGarden];
                 }
-                else if (creature_requires_healing(thing) && !world_boss_holds_needs(thing)) /* endless: no sleep or pay at a World Boss fight */
+                else if ((undead_player_creature(thing) ? creature_needs_blood_healing(thing) : creature_requires_healing(thing)) && !world_boss_holds_needs(thing)) /* endless: no sleep or pay at a World Boss fight */
                 {
                     stati = &game.conf.crtr_conf.states[CrSt_CreatureSleep];
                 }
@@ -6450,7 +6847,7 @@ void fill_status_sprite_indexes(struct Thing *thing, struct CreatureControl *cct
                     (*anger_spridx) = GBS_creature_states_hungry;
                     break;
                 case AngR_NoLair:
-                    (*anger_spridx) = GBS_creature_states_sleep;
+                    (*anger_spridx) = undead_player_creature(thing) ? GBS_creature_states_angry : GBS_creature_states_sleep;
                     break;
                 case AngR_Other:
                     (*anger_spridx) = GBS_creature_states_angry;
@@ -6488,9 +6885,10 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         draw_seal(thing);
         return;
     }
-    if (undead_eye(thing))
+    if (undead_eye(thing) || objective_flower(thing))
     {
-        const int petal = undead_eye_petals(thing);
+        const int full = thing->valuable.gold_stored;
+        const int petal = objective_flower(thing) ? min(7,8*thing->health/full) : undead_eye_petals(thing);
         int idx = get_player_colored_button_sprite_idx(GBS_creature_flower_health_r1, thing->owner) - petal;
         const struct TbSprite *spr = get_button_sprite(idx);
         const int scale = max(32, (int)(units_per_pixel_ui_base * 2 * LbLerp(0.15, 1.0, hud_scale)));
@@ -6498,6 +6896,11 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
             scrpos_y -= (int)(96.0 * camera_zoom / FRONTVIEW_CAMERA_ZOOM_MAX);
         int w = max(22, (creature_status_size * spr->SWidth * scale) / 512);
         int h = max(22, (creature_status_size * spr->SHeight * scale) / 512);
+        if (objective_flower(thing) && thing->last_turn_damaged)
+        {
+            GameTurn age = get_gameturn() - thing->last_turn_damaged;
+            if (age < 6) { w += w*(6-age)/30; h += h*(6-age)/30; }
+        }
         unsigned short saved = RendererGetDrawFlags();
         RendererSetDrawFlags(0);
         /* Black petals need a light edge on the dark stone floor. No level glyph. */
@@ -7900,7 +8303,7 @@ struct FountainBucket {
     int x,y,size,icon;
 };
 
-static void draw_blood_fountain(const struct BasicQ *q)
+void draw_blood_fountain(const struct BasicQ *q)
 {
     const struct FountainBucket *f = (const struct FountainBucket *)q;
     const unsigned long flags = RendererGetDrawFlags();
@@ -7938,11 +8341,22 @@ void display_drawlist(void) // Draws isometric and 1st person view. Not frontvie
     // The bucket list is the final step in drawing something to the screen. Visuals are added to the bucket list in previous functions.
     for (bucket_num = BUCKETS_COUNT-1; bucket_num > 0; bucket_num--)
     {
-        for (item.b = buckets[bucket_num]; item.b != NULL; item.b = item.b->next)
+        for (item.b = bucket_item(buckets[bucket_num]); item.b != NULL; item.b = bucket_item(item.b->next))
         {
             //JUSTLOG("%d",(int)item.b->kind);
             switch ( item.b->kind )
             {
+            case QK_TileTop:
+            {
+                struct BucketKindPolygonStandard p;
+                tile_top_expand((const struct TileTop *)item.b,&p);
+                vec_mode = VM_QuadTextured;
+                vec_map = block_ptrs[p.block & 0x7FFF];
+                if (p.ground == WB_BROKEN_FLOOR)
+                    vec_map = wb_floor_texture(vec_map,p.gx,p.gy);
+                draw_gpoly(&p.vertex_first,&p.vertex_second,&p.vertex_third);
+                break;
+            }
             case QK_PolygonStandard: // All textured polygons for isometric and 'far' textures in 1st person view
                 vec_mode = VM_QuadTextured;
                 vec_map = block_ptrs[item.polygonStandard->block & 0x7FFF]; /* (0x8000: a door plan's see-through cube) */
@@ -8179,7 +8593,7 @@ static void lod_tri(const struct EngineCoord *e1, const struct EngineCoord *e2, 
     const long bucket_index = z / 16;
     poly->b.next = buckets[bucket_index];
     poly->b.kind = QK_PolygonStandard;
-    buckets[bucket_index] = &poly->b;
+    buckets[bucket_index] = bucket_link(&poly->b);
     poly->block = textr_id;
     engine_poly_world_set(poly, (struct EngineCoord *)e1, (struct EngineCoord *)e2, (struct EngineCoord *)e3);
     poly->ground = 0;
@@ -8368,7 +8782,7 @@ static void draw_view_far_ring(long aposc, long bposc0, long xcell, long ycell0,
  * @param xcell
  * @param ycell
  */
-static void draw_view_map_plane(struct Camera *cam, long aposc, long bposc, long xcell, long ycell)
+static void draw_view_map_plane(struct Camera *cam, long aposc, long bposc, long xcell, long ycell, long source_zoom)
 {
     struct MinMax *mm;
     long i;
@@ -8377,8 +8791,8 @@ static void draw_view_map_plane(struct Camera *cam, long aposc, long bposc, long
         i = 0;
     mm = &minmaxs[i];
     /* SIMPLE_FAR_VIEW: past zoom 100 only the old farthest view's square round the camera is drawn in full */
-    long far_r = (simple_far_view && (lens_mode == 0) && !settings.video_cluedo_mode && (cam->zoom > 0))
-        ? (long)((int64_t)cells_away * cam->zoom / CAMERA_ZOOM_AT_100) : LONG_MAX;
+    long far_r = (simple_far_view && (lens_mode == 0) && !settings.video_cluedo_mode && (source_zoom > 0))
+        ? (long)((int64_t)cells_away * source_zoom / CAMERA_ZOOM_AT_100) : LONG_MAX;
     if (far_r < cells_away - LOD_STEP)
     {
         const long cx = xcell, cy = ycell + cells_away + 1;
@@ -8506,6 +8920,8 @@ void draw_view(struct Camera *cam, unsigned char a2)
     }
 
     xcell = (x >> 8);
+    tile_reused = tile_errors = 0;
+    fog_spans = fog_caps = fog_seen = fog_hits = fog_fills = 0;
     erc_frame_begin(xcell);
     vault_frame();
     aposc = -(x & 0xFF);
@@ -8514,11 +8930,30 @@ void draw_view(struct Camera *cam, unsigned char a2)
     find_gamut();
     fiddle_gamut(xcell, ycell + (cells_away+1));
 
+    static int trace_save = -1;
+    if (trace_save < 0) trace_save = getenv("KFX_SAVE_TRACE") != NULL;
+    const uint64_t plane_cycles = trace_save ? kfx_thread_cycles() : 0;
     const int64_t plane_start_ns = get_time_tick_ns();
     wb_floor_begin();
-    draw_view_map_plane(cam, aposc, bposc, xcell, ycell);
+    draw_view_map_plane(cam, aposc, bposc, xcell, ycell, zoom_mem);
+    if (skip_forest == 2)
+        SYNCLOG("ViewCost %u %u %u %lld", view_cells, view_skipped, view_lists, (long long)view_list_ns);
+    if (tile_mode == 2 && tile_reused)
+    {
+        SYNCLOG("Tile template compared %u mismatches %u", tile_reused, tile_errors);
+        if (tile_errors)
+            ERRORLOG("Tile template expansion differs from original");
+    }
+    if (iso_retain)
+        SYNCLOG("FogReuse %u %u %u", fog_seen, fog_hits, fog_fills);
+    if (iso_fog == 2)
+        SYNCLOG("FogCheck %u %u", fog_spans, fog_caps);
+    if (iso_rows == 2 || iso_models == 2 || iso_lights == 2)
+        SYNCLOG("IsoCheck %u %u %u %u %u %u", row_cells, water_tests, shot_tests,
+            light_tests, light_builds, light_fallbacks);
     erc_active = false;
     const int64_t plane_ns = get_time_tick_ns() - plane_start_ns;
+    const uint64_t plane_used = trace_save ? kfx_thread_cycles() - plane_cycles : 0;
     {
         /* test switch KFX_RENDER_POOLLOG=1 (2026-12-11, Max Zoom Distance 200): the most of the pool the ground took,
            logged when it grows by a tenth */
@@ -8562,6 +8997,7 @@ void draw_view(struct Camera *cam, unsigned char a2)
     queue_blood_fountains();
     world_fill_draw_marks(x, y, z, 0, NULL, 0); /* endless worlds: the Fill room's marks */
     keepsake_float_gem_draw();            /* Endless Keeper: the Treasury's floating gem (the Keepsakes Inventory) */
+    const int64_t effects_start_ns=get_time_tick_ns();
     world_particles_iso(cam, cells_away); /* Endless Keeper: embers, dust, sparks (keeperfx.cfg PARTICLES) */
     world_resurrect_iso(cam);             /* Endless Keeper: the Monks' Resurrection orbs and sparkles (2026-12-15) */
     world_intimidate_iso(cam);            /* Endless Keeper: Intimidation's red rings (2026-12-11) */
@@ -8569,8 +9005,16 @@ void draw_view(struct Camera *cam, unsigned char a2)
     world_fog_iso(cam, cells_away);       /* Endless Keeper: volumetric fog (keeperfx.cfg VOLUMETRIC_FOG) */
     water_map_frame(cam);                 /* Endless Keeper: the water's glints stay on the water (WATER_EFFECTS) */
 
+    const uint64_t submit_cycles = trace_save ? kfx_thread_cycles() : 0;
     const int64_t submit_start_ns = get_time_tick_ns();
     WorldViewRenderer_DrawIsometricView();
+    const int64_t submit_end_ns = get_time_tick_ns();
+    SaveManager_TerrainSubmitted(plane_ns + submit_end_ns - submit_start_ns);
+    if (world_mode_active()) world_info_scene(plane_ns,submit_end_ns-submit_start_ns,submit_start_ns-effects_start_ns);
+    if (trace_save)
+        SYNCLOG("BenchDraw %lld %lld %llu %lld %lld %llu", (long long)plane_start_ns, (long long)plane_ns,
+            (unsigned long long)plane_used, (long long)submit_start_ns, (long long)submit_end_ns,
+            (unsigned long long)(kfx_thread_cycles() - submit_cycles));
     vault_wires();
     {
         /* test switch KFX_RENDER_POOLLOG: the view's cost, averaged over 60 frames: the ground's cells built
@@ -8675,7 +9119,7 @@ void display_fast_drawlist(struct Camera *cam) // Draws frontview only. Not isom
 
     for (bucket_num = BUCKETS_COUNT-1; bucket_num >= 0; bucket_num--)
     {
-        for (item.b = buckets[bucket_num]; item.b != NULL; item.b = item.b->next)
+        for (item.b = bucket_item(buckets[bucket_num]); item.b != NULL; item.b = bucket_item(item.b->next))
         {
             switch (item.b->kind)
             {
@@ -9037,7 +9481,7 @@ static void queue_blood_fountains(void)
             z=max(0,min(BUCKETS_COUNT-1,z));
             f->b.kind=QK_BloodFountain;
             f->b.next=buckets[z];
-            buckets[z]=&f->b;
+            buckets[z] = bucket_link(&f->b);
             f->x=x/pixel_size; f->y=y/pixel_size-size/5; f->size=size;
             f->icon=icon+(get_gameturn()/2)%8;
         }
@@ -9113,7 +9557,7 @@ static void add_thing_sprite_to_polypool(struct Thing *thing, long scr_x, long s
     getpoly += sizeof(struct BucketKindJontySprite);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_JontySprite;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
     poly->thing = thing;
     if (pixel_size > 0)
     {
@@ -9136,7 +9580,7 @@ static void add_spinning_key_to_polypool(struct Thing *thing, long scr_x, long s
     getpoly += sizeof(struct BucketKindJontySprite);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_JontyISOSprite;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
     poly->thing = thing;
     if (pixel_size > 0)
     {
@@ -9161,7 +9605,7 @@ static void create_status_box_element(struct Thing *thing, long a2, long a3, lon
     getpoly += sizeof(struct BucketKindCreatureStatus);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_CreatureStatus;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
     poly->thing = thing;
     if (pixel_size > 0)
     {
@@ -9183,7 +9627,7 @@ static void add_textruredquad_to_polypool(long x, long y, long texture_idx, long
     getpoly += sizeof(struct BucketKindTexturedQuad);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_TextureQuad;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
 
     poly->texture_idx = texture_idx;
     poly->texture_x = x;
@@ -9211,7 +9655,7 @@ static void add_lgttextrdquad_to_polypool(long x, long y, long texture_idx, long
     getpoly += sizeof(struct BucketKindTexturedQuad);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_TextureQuad;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
 
     poly->texture_idx = texture_idx;
     poly->texture_x = x;
@@ -9239,7 +9683,7 @@ static void add_number_to_polypool(long x, long y, long number, long bckt_idx)
     getpoly += sizeof(struct BucketKindFloatingGoldText);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_FloatingGoldText;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
     if (pixel_size > 0)
     {
       poly->x = x / pixel_size;
@@ -9260,7 +9704,7 @@ static void add_room_flag_pole_to_polypool(long x, long y, long room_idx, long b
     getpoly += sizeof(struct BucketKindRoomFlag);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_RoomFlagBottomPole;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
     if (pixel_size > 0)
     {
       poly->x = x / pixel_size;
@@ -9281,7 +9725,7 @@ static void add_room_flag_top_to_polypool(long x, long y, long room_idx, long bc
     getpoly += sizeof(struct BucketKindRoomFlag);
     poly->b.next = buckets[bckt_idx];
     poly->b.kind = QK_RoomFlagStatusBox;
-    buckets[bckt_idx] = (struct BasicQ *)poly;
+    buckets[bckt_idx] = bucket_link((struct BasicQ *)poly);
     if (pixel_size > 0)
     {
       poly->x = x / pixel_size;
@@ -12073,7 +12517,7 @@ static void do_map_who_for_thing(struct Thing *thing)
             struct KeeperSprite *spr = keepersprite_array(animation_sprite);
             if ((spr != NULL) && ((spr->frame_flags & FFL_NoShadows) == 0))
             {
-                count = find_closest_lights(&thing->mappos, &nearlgt);
+                count = iso_nearest_lights(&thing->mappos, &nearlgt);
                 for (i = 0; i < count; i++)
                 {
                     create_shadows(thing, &ecor, &nearlgt.coord[i]);
@@ -12085,7 +12529,7 @@ static void do_map_who_for_thing(struct Thing *thing)
 
         if ((thing->flags & TAF_BloodyHeal) && thing_is_creature(thing) && RendererIsGPUBackend())
             blood_heal_streaks(thing,&interp.mappos,true);
-        if (undead_eye(thing) && thing->health > 0)
+        if (objective_flower(thing) || (undead_eye(thing) && thing->health > 0))
             add_draw_status_box(thing, &ecor);
         if ((thing->class_id == TCls_Creature) && (thing->index != third_person_shown_thing))
         {
@@ -12251,6 +12695,29 @@ static void necrotic_trail(const struct Thing *t)
     }
 }
 
+/* Same visibility test as creature_submerge_sign_in_water. Resolve both
+ * model names lazily, once per isometric frame, never across config loads. */
+static inline TbBool iso_water_sign(const struct Thing *thing)
+{
+    if (!erc_active || !iso_models) return creature_submerge_sign_in_water(thing);
+    if (thing->class_id != TCls_EffectElem || !water_shader_level || !RendererIsGPUBackend() || thing->model <= 0)
+        return false;
+    if (water_shadow < 0)
+    {
+        const long shadow = get_id(effectelem_desc, "EFFECTELEMENT_SAHUAGIN_SHADOW");
+        const long bubble = get_id(effectelem_desc, "EFFECTELEMENT_SAHUAGIN_BUBBLE");
+        water_shadow = shadow > 0 ? (ThingModel)shadow : 0;
+        water_bubble = bubble > 0 ? (ThingModel)bubble : 0;
+    }
+    const TbBool hidden = thing->model == water_shadow || thing->model == water_bubble;
+    if (iso_models == 2)
+    {
+        ++water_tests;
+        if (hidden != creature_submerge_sign_in_water(thing)) ERRORLOG("Water sign DIFFERENT");
+    }
+    return hidden;
+}
+
 static void do_map_who(short tnglist_idx)
 {
     long i;
@@ -12288,18 +12755,32 @@ static void do_map_who(short tnglist_idx)
            swarm of bats: then there is no body to see, only the bats (creature_batform.c) */
         if ((((thing->rendering_flags & TRF_Invisible) == 0) || ((third_person_shown_thing != 0) && (thing->index == third_person_shown_thing)
               && (creature_batform_look(thing) != BatLook_Hidden)))
-         && !world_boss_loot_hidden(thing) && !world_hand_predict_hidden(thing) && !possession_own_afterimage(thing)
-         && !creature_submerge_sign_in_water(thing))
+         && ((erc_active && iso_models && thing->class_id != TCls_Object) || !world_boss_loot_hidden(thing))
+         && !world_hand_predict_hidden(thing) && !possession_own_afterimage(thing)
+         && !iso_water_sign(thing))
         {
             if (RendererIsGPUBackend())
             {
                 if (thing_is_creature(thing) && creature_control_get_from_thing(thing)->death_aura_until)
                     heart_shield(thing,true);
-                if (thing->class_id == TCls_Shot && (thing->model == get_id(shot_desc,"SHOT_NECROTIC_BLAST") ||
-                    thing->model == get_id(shot_desc,"SHOT_NECROTIC_RAY")))
+                if (thing->class_id == TCls_Shot)
                 {
-                    necrotic_trail(thing);
-                    continue;
+                    /* Configuration can change between frames. Look up both IDs
+                     * on the first visible shot of this frame only. */
+                    if (!erc_active || (!iso_models && skip_forest <= 0) || shot_blast < 0)
+                    {
+                        shot_blast = get_id(shot_desc,"SHOT_NECROTIC_BLAST");
+                        shot_ray = get_id(shot_desc,"SHOT_NECROTIC_RAY");
+                    }
+                    if (iso_models == 2) ++shot_tests;
+                    if ((skip_forest == 2 || iso_models == 2) && (shot_blast != get_id(shot_desc,"SHOT_NECROTIC_BLAST") ||
+                        shot_ray != get_id(shot_desc,"SHOT_NECROTIC_RAY")))
+                        ERRORLOG("Shot lookup DIFFERENT");
+                    if (thing->model == shot_blast || thing->model == shot_ray)
+                    {
+                        necrotic_trail(thing);
+                        continue;
+                    }
                 }
             }
             do_map_who_for_thing(thing);
@@ -12337,7 +12818,7 @@ static void draw_frontview_thing_on_element(struct Thing *thing, struct Map *map
         {
             int size_on_screen = thing->sprite_size * (int)((((int64_t)camera_zoom << 13) / 0x10000) / pixel_size) / 0x10000;
             add_thing_sprite_to_polypool(thing, cx, cy, cy, cz - 3 - (size_on_screen >> 1));
-            if ((thing_is_creature(thing) || (undead_eye(thing) && thing->health > 0)) && is_free_space_in_poly_pool(1))
+            if ((thing_is_creature(thing) || objective_flower(thing) || (undead_eye(thing) && thing->health > 0)) && is_free_space_in_poly_pool(1))
             {
                 create_status_box_element(thing, cx, cy, cy, 1);
             }

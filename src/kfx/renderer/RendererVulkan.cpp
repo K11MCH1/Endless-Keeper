@@ -33,6 +33,7 @@
 #include "kfx/renderer/ir/TextCommands.h"
 #include "kfx/renderer/ir/WorldCommands.h"
 #include "kfx/renderer/RenderThreadManager.h"
+#include "kfx/renderer/RendererCosts.h"
 #include "kfx/renderer/RenderGraph.h"
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/profiling/KfxProfiling.h"
@@ -653,6 +654,7 @@ void RendererVulkan::render_thread_init()
 void RendererVulkan::render_thread_work()
 {
     KFX_ZONE_COLOR("RendererVulkan::render_thread_work", KFX_COLOR_RENDER_GPU);
+    render_cost_begin(m_impl->frames[m_impl->render_idx].sealed_frame_number);
     Impl& im = *m_impl;
     VkFrameData& fd = im.frames[im.render_idx];
 #ifdef KFX_ANDROID
@@ -745,6 +747,7 @@ void RendererVulkan::render_thread_present()
         KFX_ZONE_COLOR("RendererVulkan::Present", KFX_COLOR_RENDER_GPU);
         m_impl->core.Present();
     }
+    render_cost_end();
     KFX_GPU_COLLECT();
     KFX_FRAMEMARK();
 }
@@ -824,6 +827,7 @@ void RendererVulkan::FGFlushSwipeOverlay()
 
 void RendererVulkan::FGResolveWorldCapture()
 {
+    m_impl->core.MarkGpuPhase(1);
     if (m_impl->fg_lens_captured)
     {
         m_impl->core.last_pass = "lens composite";
@@ -862,6 +866,7 @@ void RendererVulkan::FGResolveWorldCapture()
 
 void RendererVulkan::FGCaptureMapFadeWorld()
 {
+    m_impl->core.MarkGpuPhase(2);
     Impl& im = *m_impl;
     if (!im.mapfade.IsCapturePendingRT())
         return;
@@ -925,6 +930,7 @@ void RendererVulkan::FGDrawWorldOverlayFlatLayer()
 
 void RendererVulkan::FGDrawGameUI()
 {
+    RenderCostScope measure(RcUI);
     m_impl->core.last_pass = "game UI";
     m_impl->DrawUIImages(m_impl->frames[m_impl->render_idx], UI_IMAGE_UNDER, UI_IMAGE_TOP); // (the pictures under the game's UI)
     m_impl->ui.DrawGameUILayerRT(m_impl->frames[m_impl->render_idx].text_cmds, &m_impl->text);

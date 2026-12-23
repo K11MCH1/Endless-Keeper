@@ -12,12 +12,14 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "kfx/renderer/vulkan/VkCore.h"
+#include "kfx/renderer/RendererCosts.h"
 #include "kfx/renderer/RendererManager.h"
 #include "bflib_basics.h"
 #include "globals.h"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include "kfx/renderer/vulkan/VkPrerotate_gen.h"
+#include "kfx/renderer/vulkan/VkTerrain_gen.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -160,6 +162,7 @@ static bool create_instance(bool validation, VkInstance& out, std::string& reaso
 struct VkPick {
     VkPhysicalDevice pd = VK_NULL_HANDLE;
     uint32_t qfi = 0;
+    uint32_t timestamp_bits = 0;
     uint32_t api = 0;
     bool core13 = false;
     std::vector<const char*> exts;
@@ -194,6 +197,7 @@ static bool device_suitable(VkInstance inst, VkPhysicalDevice pd, VkPick& out, s
         if ((qp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && SDL_Vulkan_GetPresentationSupport(inst, pd, i))
         {
             out.qfi = i;
+            out.timestamp_bits = qp[i].timestampValidBits;
             found = true;
             break;
         }
@@ -396,6 +400,7 @@ bool VkCore::Init(SDL_Window* window, bool want_present, std::string& reason)
         return false;
     phys = pick.pd;
     queue_family = pick.qfi;
+    m_timestamp_mask = pick.timestamp_bits ? UINT64_MAX >> (64 - pick.timestamp_bits) : 0;
     depth_format = pick.depth;
     depth_sampleable = format_has(pick.pd, depth_format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     device_name = pick.name;
@@ -439,6 +444,22 @@ bool VkCore::Init(SDL_Window* window, bool want_present, std::string& reason)
     dr.dynamicRendering = VK_TRUE;
     VkPhysicalDeviceFeatures2 f2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     f2.pNext = &dr;
+    m_gpu_depth = false;
+    if (env_on("KFX_VK_GPU_DEPTH"))
+    {
+        VkPhysicalDeviceFeatures features = {};
+        vkGetPhysicalDeviceFeatures(phys, &features);
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(phys, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(phys, &count, families.data());
+        if (features.multiDrawIndirect && queue_family < count &&
+            (families[queue_family].queueFlags & VK_QUEUE_COMPUTE_BIT))
+        {
+            m_gpu_depth = true;
+            f2.features.multiDrawIndirect = VK_TRUE;
+        }
+    }
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     dci.pNext = &f2;
     dci.queueCreateInfoCount = 1;
@@ -465,6 +486,14 @@ bool VkCore::Init(SDL_Window* window, bool want_present, std::string& reason)
 
     for (Frame& f : m_frames)
     {
+        if (m_timestamp_mask)
+        {
+            VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = 4;
+            if (vkCreateQueryPool(device, &qi, nullptr, &f.timestamps) != VK_SUCCESS)
+                f.timestamps = VK_NULL_HANDLE; // optional diagnostics
+        }
         VkCommandPoolCreateInfo cpci = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
         cpci.queueFamilyIndex = queue_family;
         cpci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -520,6 +549,12 @@ void VkCore::Shutdown()
         m_pending_init_garbage.clear();
         DestroySwapchain();
         DestroyRotatePipeline();
+        if (m_depth_pipeline) vkDestroyPipeline(device, m_depth_pipeline, nullptr);
+        if (m_depth_layout) vkDestroyPipelineLayout(device, m_depth_layout, nullptr);
+        if (m_depth_set) vkDestroyDescriptorSetLayout(device, m_depth_set, nullptr);
+        m_depth_pipeline = VK_NULL_HANDLE;
+        m_depth_layout = VK_NULL_HANDLE;
+        m_depth_set = VK_NULL_HANDLE;
         for (Frame& f : m_frames)
         {
             RunGarbage(f);
@@ -527,7 +562,12 @@ void VkCore::Shutdown()
             DestroyBuffer(f.rb_dev);
             for (VkDescriptorPool p : f.desc_pools) vkDestroyDescriptorPool(device, p, nullptr);
             f.desc_pools.clear();
+            DestroyBuffer(f.indirect);
+            DestroyBuffer(f.probe);
+            DestroyBuffer(f.resident);
+            DestroyBuffer(f.terrain);
             DestroyBuffer(f.ring);
+            if (f.timestamps) vkDestroyQueryPool(device, f.timestamps, nullptr);
             if (f.fence) vkDestroyFence(device, f.fence, nullptr);
             if (f.acquired) vkDestroySemaphore(device, f.acquired, nullptr);
             if (f.pool) vkDestroyCommandPool(device, f.pool, nullptr);
@@ -699,10 +739,17 @@ bool VkCore::CreateBuffer(VkBufferObj& out, VkDeviceSize size, VkBufferUsageFlag
         out = VkBufferObj();
         return false;
     }
-    vkBindBufferMemory(device, out.buffer, out.memory, 0);
+    if (vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS)
+    {
+        vkDestroyBuffer(device, out.buffer, nullptr);
+        vkFreeMemory(device, out.memory, nullptr);
+        out = VkBufferObj();
+        return false;
+    }
     out.size = size;
     out.alloc = mr.size;
     out.host = host_visible;
+    out.cached = (memprops.memoryTypes[mai.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
     (host_visible ? mem_buffers_host : mem_buffers_device) += out.alloc;
     if (host_visible && vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped) != VK_SUCCESS)
     {
@@ -916,11 +963,19 @@ void VkCore::FlushInit()
     m_init_temp.clear();
 }
 
+void VkCore::MarkGpuPhase(uint32_t index)
+{
+    Frame& f = m_frames[m_frame];
+    if (f.timestamps)
+        vkCmdWriteTimestamp(f.main_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.timestamps, index);
+}
+
 bool VkCore::BeginFrame()
 {
     if (device_lost)
         return false;
     FlushInit();
+    fence_ns = acquire_ns = submit_ns = 0;
     Frame& f = m_frames[m_frame];
     if (f.submitted)
     {
@@ -929,6 +984,8 @@ bool VkCore::BeginFrame()
 #endif
         const uint64_t frameFence_start=vk_now_ns();
         VkResult r = vkWaitForFences(device, 1, &f.fence, VK_TRUE, UINT64_MAX);
+        fence_ns = vk_now_ns() - frameFence_start;
+        render_cost_add(RcFence, fence_ns);
         report_slow_vk("frameFence",frameFence_start);
 #ifdef __ANDROID__
         {
@@ -937,9 +994,9 @@ bool VkCore::BeginFrame()
             wait_total_ns += d;
         }
 #endif
-        if (r == VK_ERROR_DEVICE_LOST)
+        if (r != VK_SUCCESS)
         {
-            ERRORLOG("Vulkan: device lost (last pass '%s')", last_pass);
+            ERRORLOG("Vulkan: frame fence failed (%d, last pass '%s')", (int)r, last_pass);
             device_lost = true;
             return false;
         }
@@ -947,6 +1004,19 @@ bool VkCore::BeginFrame()
         f.after_done.clear();
         f.after_done_wait = false;
         f.submitted = false;
+        // Reuse the slot's existing fence. Never stall to get telemetry.
+        if (f.timestamps)
+        {
+            uint64_t tick[4];
+            if (vkGetQueryPoolResults(device, f.timestamps, 0, 4, sizeof(tick), tick,
+                                      sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+            {
+                auto span = [&](int i) {
+                    return (uint64_t)(((tick[i+1] - tick[i]) & m_timestamp_mask) * (double)props.limits.timestampPeriod);
+                };
+                render_cost_gpu(span(0), span(1), span(2));
+            }
+        }
     }
     vkResetFences(device, 1, &f.fence);
     f.rb_used = false;
@@ -961,6 +1031,18 @@ bool VkCore::BeginFrame()
     for (VkDescriptorPool p : f.desc_pools)
         vkResetDescriptorPool(device, p, 0);
     f.desc_pool_cur = 0;
+    // Only touch this slot after its previous submission has retired.
+    f.terrain_used = false;
+    f.indirect_used = false;
+    if (f.terrain.buffer && ++f.terrain_small >= 60)
+    {
+        if (env_on("KFX_RENDER_POOLLOG"))
+            SYNCLOG("Vulkan terrain slot %d released after low demand", (int)m_frame);
+        DestroyBuffer(f.probe);
+        DestroyBuffer(f.resident);
+        DestroyBuffer(f.terrain);
+        f.terrain_valid = 0;
+    }
     f.ring_used = 0;
     f.upload_used = false;
 
@@ -968,6 +1050,11 @@ bool VkCore::BeginFrame()
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(f.upload_cmd, &bi);
     vkBeginCommandBuffer(f.main_cmd, &bi);
+    if (f.timestamps)
+    {
+        vkCmdResetQueryPool(f.upload_cmd, f.timestamps, 0, 4);
+        vkCmdWriteTimestamp(f.upload_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, f.timestamps, 0);
+    }
     m_in_frame = true;
     m_swap_index = UINT32_MAX;
     m_bound_color = m_bound_depth = nullptr;
@@ -985,6 +1072,7 @@ void VkCore::SubmitFrame()
     m_suspended = false;
     Frame& f = m_frames[m_frame];
     vkEndCommandBuffer(f.upload_cmd);
+    MarkGpuPhase(3);
     vkEndCommandBuffer(f.main_cmd);
     VkCommandBuffer cmds[2] = { f.upload_cmd, f.main_cmd };
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -1006,10 +1094,14 @@ void VkCore::SubmitFrame()
     }
     const uint64_t submit_start=vk_now_ns();
     VkResult r = vkQueueSubmit(queue, 1, &si, f.fence);
+    submit_ns = vk_now_ns() - submit_start;
+    render_cost_add(RcSubmit, submit_ns);
     report_slow_vk("submit",submit_start);
     m_in_frame = false;
     if (r != VK_SUCCESS)
     {
+        // No transfer was submitted. Force a full refresh on any reuse.
+        f.terrain_valid = 0;
         ERRORLOG("Vulkan: vkQueueSubmit failed (%d, last pass '%s')", (int)r, last_pass);
         if (r == VK_ERROR_DEVICE_LOST)
             device_lost = true;
@@ -1059,6 +1151,13 @@ void VkCore::Present()
 #endif
         const uint64_t present_start=vk_now_ns();
         VkResult r = vkQueuePresentKHR(queue, &pi);
+        const auto elapsed = vk_now_ns() - present_start;
+        render_cost_add(RcPresent, elapsed);
+        static const bool stages = env_on("KFX_VK_STAGES");
+        if (stages)
+            SYNCLOG("VkStages %u %llu %llu %llu %llu %d", (unsigned)m_frame,
+                (unsigned long long)fence_ns, (unsigned long long)acquire_ns,
+                (unsigned long long)submit_ns, (unsigned long long)elapsed, (int)r);
         report_slow_vk("present",present_start);
 #ifdef __ANDROID__
         wait_present_ns += vk_now_ns() - t0;
@@ -1084,6 +1183,239 @@ void VkCore::Present()
     }
     m_swap_index = UINT32_MAX;
     m_frame = (m_frame + 1) % kFramesInFlight;
+}
+
+// The depth pass reuses an already uploaded, immutable vertex buffer. Dispatch
+// between rendering scopes, once at most per slot. Keep the CPU path on failure.
+uint32_t VkCore::PrepareDepthDraws(const VkRingSlice& slice, uint32_t vertices, VkBuffer& indirect)
+{
+    Frame& f = m_frames[m_frame];
+    const uint32_t blocks = (vertices + 191u) / 192u;
+    const VkDeviceSize bytes = (VkDeviceSize)vertices * 56;
+    const VkDeviceSize required = (VkDeviceSize)blocks * sizeof(VkDrawIndirectCommand);
+    if (!m_in_frame || !m_gpu_depth || f.indirect_used || !f.terrain_used || !slice.ptr ||
+        slice.buffer != f.terrain.buffer || slice.offset || bytes != f.terrain_valid ||
+        !vertices || vertices % 3 || blocks > props.limits.maxDrawIndirectCount ||
+        blocks > props.limits.maxComputeWorkGroupCount[0] || bytes > props.limits.maxStorageBufferRange ||
+        required > props.limits.maxStorageBufferRange)
+        return 0;
+    if (!m_depth_pipeline)
+    {
+        m_gpu_depth = false; // A failed setup falls back until device recreation.
+        m_depth_set = CreateSetLayout({
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}});
+        if (!m_depth_set) return 0;
+        VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(vertices) };
+        VkPipelineLayoutCreateInfo lc = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        lc.setLayoutCount = 1;
+        lc.pSetLayouts = &m_depth_set;
+        lc.pushConstantRangeCount = 1;
+        lc.pPushConstantRanges = &push;
+        if (vkCreatePipelineLayout(device, &lc, nullptr, &m_depth_layout) != VK_SUCCESS)
+            return 0;
+        VkShaderModule module = CreateShaderModule(ek_terrain_spv, sizeof(ek_terrain_spv));
+        if (!module) return 0;
+        VkComputePipelineCreateInfo ci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.stage.module = module;
+        ci.stage.pName = "main";
+        ci.layout = m_depth_layout;
+        const VkResult result = vkCreateComputePipelines(device, pipeline_cache, 1, &ci, nullptr, &m_depth_pipeline);
+        vkDestroyShaderModule(device, module, nullptr);
+        if (result != VK_SUCCESS) return 0;
+        m_gpu_depth = true;
+    }
+    if (required > f.indirect.size)
+    {
+        DestroyBuffer(f.indirect);
+        if (!CreateBuffer(f.indirect, (required + 65535) & ~VkDeviceSize(65535),
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, false))
+            return 0;
+    }
+    VkDescriptorSet set = AllocSet(m_depth_set);
+    if (!set) return 0;
+    VkDescriptorBufferInfo buffers[2] = {{slice.buffer, 0, bytes}, {f.indirect.buffer, 0, required}};
+    VkWriteDescriptorSet writes[2] = {};
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].descriptorCount = 1;
+        writes[i].pBufferInfo = &buffers[i];
+    }
+    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_depth_pipeline);
+    vkCmdBindDescriptorSets(Cmd(), VK_PIPELINE_BIND_POINT_COMPUTE, m_depth_layout, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(Cmd(), m_depth_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(vertices), &vertices);
+    vkCmdDispatch(Cmd(), blocks, 1, 1);
+    VkMemoryBarrier ready = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    ready.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    ready.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    vkCmdPipelineBarrier(Cmd(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                         0, 1, &ready, 0, nullptr, 0, nullptr);
+    f.indirect_used = true;
+    indirect = f.indirect.buffer;
+    return blocks;
+}
+
+// First large view only. The slot fence protects both copies. Compare
+// final bytes so animation, light changes and reordered draws all invalidate
+// the correct ranges. A fresh or grown tail is always uploaded.
+VkRingSlice VkCore::UploadResident(Frame& f, const void *src, size_t size)
+{
+    const auto *input = static_cast<const uint8_t *>(src);
+    auto *dst = static_cast<uint8_t *>(f.terrain.mapped);
+    const uint64_t start = vk_now_ns();
+    VkCommandBuffer cmd = UploadCmd();
+    VkBufferCopy ranges[128];
+    unsigned count = 0, calls = 0;
+    size_t written = 0;
+    auto flush = [&]() {
+        if (count)
+        {
+            vkCmdCopyBuffer(cmd, f.terrain.buffer, f.resident.buffer, count, ranges);
+            ++calls;
+            count = 0;
+        }
+    };
+    constexpr size_t block = 4096;
+    for (size_t off = 0; off < size; off += block)
+    {
+        const size_t n = std::min(block, size - off);
+        if (off + n <= f.terrain_valid && !memcmp(input + off, dst + off, n)) continue;
+        memcpy(dst + off, input + off, n);
+        written += n;
+        if (count && ranges[count-1].srcOffset + ranges[count-1].size == off)
+            ranges[count-1].size += n;
+        else
+        {
+            if (count == 128) flush();
+            ranges[count++] = {off, off, n};
+        }
+    }
+    flush();
+    f.terrain_valid = size;
+    VkBufferMemoryBarrier b = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.buffer = f.resident.buffer;
+    b.size = size;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0, 0, nullptr, 1, &b, 0, nullptr);
+    if (f.probe.buffer)
+    {
+        if (memcmp(input, dst, size)) ERRORLOG("Resident staging DIFFERENT");
+        VkBufferCopy copy = {0, 0, size};
+        vkCmdCopyBuffer(cmd, f.resident.buffer, f.probe.buffer, 1, &copy);
+        b.buffer = f.probe.buffer;
+        b.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+            0, 0, nullptr, 1, &b, 0, nullptr);
+        const auto *readback = f.probe.mapped;
+        f.after_done.push_back([readback, dst, size]() {
+            if (memcmp(readback, dst, size)) ERRORLOG("Resident vertices DIFFERENT");
+            else SYNCLOG("ResidentCheck %u", (unsigned)size);
+        });
+    }
+    static const bool stages = env_on("KFX_VK_STAGES");
+    if (stages)
+        SYNCLOG("VkResident %u %u %u %llu", (unsigned)size, (unsigned)written, calls,
+            (unsigned long long)(vk_now_ns() - start));
+    return {dst, f.resident.buffer, 0};
+}
+
+VkRingSlice VkCore::UploadTerrain(const void *src, size_t size)
+{
+    Frame& f = m_frames[m_frame];
+    static const bool reuse = env_on("KFX_VK_DIRTY_TERRAIN");
+    static const bool resident = env_on("KFX_VK_RESIDENT");
+    const auto temporary = [&]() {
+        VkRingSlice slice = RingAlloc(size, 16);
+        if (slice.ptr && size)
+            memcpy(slice.ptr, src, size);
+        return slice;
+    };
+    // Keep ordinary views in the ring. A second view in the same submission
+    // must not overwrite vertices still referenced by the first view.
+    if (!m_in_frame || size <= kRingSize || f.terrain_used)
+        return temporary();
+
+    // Bound retained address space, particularly on 32-bit builds. Oversized
+    // views still use the exact-size temporary path, without keeping a spare.
+    constexpr VkDeviceSize step = 2u * 1024u * 1024u;
+    constexpr VkDeviceSize limit = 24 * step;
+    if (size > f.terrain.size)
+    {
+        DestroyBuffer(f.probe);
+        DestroyBuffer(f.resident);
+        DestroyBuffer(f.terrain);
+        const VkDeviceSize capacity = (size + step - 1) & ~(step - 1);
+        f.terrain_valid = 0;
+        // Transfer destination also requests cached coherent host memory in CreateBuffer.
+        VkBufferUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        if (m_gpu_depth)
+            usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (reuse || resident)
+            usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (resident)
+            usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        if (size > limit || !CreateBuffer(f.terrain, capacity, usage, true))
+            return temporary();
+        f.terrain_small = 0;
+        if (resident && !m_gpu_depth && f.terrain.cached)
+        {
+            const bool check = env_on("KFX_VK_TERRAIN_CHECK");
+            const VkBufferUsageFlags flags = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT | (check ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0);
+            if (CreateBuffer(f.resident, capacity, flags, false) && check &&
+                !CreateBuffer(f.probe, capacity, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true))
+                DestroyBuffer(f.resident);
+        }
+        if (env_on("KFX_RENDER_POOLLOG"))
+            SYNCLOG("Vulkan terrain slot %d reserved %lu bytes", (int)m_frame, (unsigned long)capacity);
+    }
+    if (size >= f.terrain.size / 2)
+        f.terrain_small = 0;
+    f.terrain_used = true;
+    if (f.resident.buffer)
+        return UploadResident(f, src, size);
+    // This slot has retired and is exclusive to this view. Never read an uncached
+    // mapping or a tail that wasn't written on its last use. No hash collisions.
+    auto *dst = static_cast<uint8_t *>(f.terrain.mapped);
+    const auto *input = static_cast<const uint8_t *>(src);
+    if (reuse && f.terrain.cached && f.terrain_valid)
+    {
+        constexpr size_t block = 4096;
+        size_t written = 0;
+        for (size_t off = 0; off < size; off += block)
+        {
+            const size_t n = std::min(block, size - off);
+            if (off + n > f.terrain_valid || memcmp(dst + off, input + off, n) != 0)
+            {
+                memcpy(dst + off, input + off, n);
+                written += n;
+            }
+        }
+        static const bool check = env_on("KFX_VK_TERRAIN_CHECK");
+        static const bool log = env_on("KFX_RENDER_POOLLOG");
+        if (check && memcmp(dst, src, size) != 0)
+        {
+            ERRORLOG("Vulkan terrain differs, restoring full slice");
+            memcpy(dst, src, size);
+        }
+        if (log)
+            SYNCLOG("Vulkan terrain refreshed %lu of %lu bytes", (unsigned long)written, (unsigned long)size);
+    }
+    else
+        memcpy(dst, src, size);
+    f.terrain_valid = size;
+    return {dst, f.terrain.buffer, 0};
 }
 
 VkRingSlice VkCore::RingAlloc(VkDeviceSize size, VkDeviceSize align)
@@ -1130,10 +1462,11 @@ VkDescriptorSet VkCore::AllocSet(VkDescriptorSetLayout layout)
             VkDescriptorPoolSize sizes[] = {
                 { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192 },
                 { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048 },
+                { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16 },
             };
             VkDescriptorPoolCreateInfo ci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
             ci.maxSets = 2048;
-            ci.poolSizeCount = 2;
+            ci.poolSizeCount = m_gpu_depth ? 3 : 2;
             ci.pPoolSizes = sizes;
             VkDescriptorPool p = VK_NULL_HANDLE;
             if (vkCreateDescriptorPool(device, &ci, nullptr, &p) != VK_SUCCESS)
@@ -1576,7 +1909,10 @@ bool VkCore::CreateSwapchain(int32_t w, int32_t h, bool vsync)
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
     if (!vsync)
     {
-        if (std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.end())
+        if (env_on("KFX_VK_PRESENT_NOW") &&
+            std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.end())
+            mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        else if (std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.end())
             mode = VK_PRESENT_MODE_MAILBOX_KHR;
         else if (std::find(modes.begin(), modes.end(), VK_PRESENT_MODE_IMMEDIATE_KHR) != modes.end())
             mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
@@ -1623,6 +1959,8 @@ bool VkCore::CreateSwapchain(int32_t w, int32_t h, bool vsync)
     m_swapchain = sc;
     uint32_t ic = 0;
     vkGetSwapchainImagesKHR(device, m_swapchain, &ic, nullptr);
+    if (env_on("KFX_VK_STAGES"))
+        SYNCLOG("VkChain %d %u %u %u", (int)mode, ic, extent.width, extent.height);
     m_swap_images.resize(ic);
     vkGetSwapchainImagesKHR(device, m_swapchain, &ic, m_swap_images.data());
     m_swap_done.resize(ic);
@@ -1695,6 +2033,8 @@ bool VkCore::BlitToSwapchain(VkImageObj& src, int32_t px, int32_t py, int32_t pw
 #endif
     const uint64_t acquire_start=vk_now_ns();
     VkResult r = vkAcquireNextImageKHR(device, m_swapchain, 1000000000ull, f.acquired, VK_NULL_HANDLE, &index);
+    acquire_ns = vk_now_ns() - acquire_start;
+    render_cost_add(RcAcquire, acquire_ns);
     report_slow_vk("acquire",acquire_start);
 #ifdef __ANDROID__
     {
@@ -1710,6 +2050,9 @@ bool VkCore::BlitToSwapchain(VkImageObj& src, int32_t px, int32_t py, int32_t pw
             return false;
         const uint64_t retry_start=vk_now_ns();
         r = vkAcquireNextImageKHR(device, m_swapchain, 1000000000ull, f.acquired, VK_NULL_HANDLE, &index);
+        const auto retry_ns = vk_now_ns() - retry_start;
+        acquire_ns += retry_ns;
+        render_cost_add(RcAcquire, retry_ns);
         report_slow_vk("retry",retry_start);
     }
     if (r == VK_SUBOPTIMAL_KHR)

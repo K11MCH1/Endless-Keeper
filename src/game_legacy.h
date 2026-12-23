@@ -616,7 +616,12 @@ struct Game {
 
 #pragma pack()
 /******************************************************************************/
+#ifdef ENDLESS_WIN_WRITE_WATCH
+extern struct Game *ek_live_game;
+#define game (*ek_live_game)
+#else
 extern struct Game game;
+#endif
 /** Heap copy of game.conf taken once per level, right after config files are
  *  loaded and fixed up and before the level script can change anything
  *  (save-format spec 5.3/13.1 P5.3): the config overlay diffs against this. */

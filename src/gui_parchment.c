@@ -22,6 +22,7 @@
 #include "kfx_memory.h"
 #include "kfx/renderer/RendererManager.h"
 #include "gui_parchment.h"
+#include "world_undead.h"
 
 #include "globals.h"
 #include "world_boss.h"
@@ -1921,6 +1922,17 @@ void draw_zoom_box_terrain(long scrtop_x, long scrtop_y, int stl_x, int stl_y, P
             {
                 if (tile_buf[dy * draw_tiles_x + dx] == 0xFFFF)
                     UIRenderer_SubmitSolidBox(scr_x, scr_y, subtile_size, subtile_size, 1);
+                else if (bloody_pool_at(stl_x+dx,stl_y+dy))
+                {
+                    // The magnifier samples unlit tops. Use the deep red of the lit pool here.
+                    UIRenderer_SubmitSolidBox(scr_x,scr_y,subtile_size,subtile_size,colours[9][0][1]);
+                    if (subtile_size >= 5)
+                    {
+                        int k = (dx*13+dy*7+(get_gameturn()/5))%5;
+                        UIRenderer_SubmitSolidBox(scr_x+subtile_size*k/7,scr_y+subtile_size*(5-k)/7,
+                            max(1,subtile_size/4),max(1,subtile_size/10),colours[12][1][1]);
+                    }
+                }
             }
         }
         KfxFree(tile_buf);

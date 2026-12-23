@@ -47,6 +47,7 @@ struct VkBufferObj {
     void*          mapped = nullptr;
     VkDeviceSize   size   = 0;
     VkDeviceSize   alloc  = 0;   // (Endless Keeper) its memory, for the video memory report
+    bool           cached = false;
     bool           host   = false;
 };
 
@@ -127,6 +128,7 @@ public:
     // ── frame ──
     /** Waits for this frame slot's previous use, resets its pools, opens its command buffers. */
     bool BeginFrame();
+    void MarkGpuPhase(uint32_t index);
     /** Ends + submits the command buffers (and presents if a swapchain image was acquired). */
     void SubmitFrame();
     /** Presents the acquired image (render thread's present step). */
@@ -137,6 +139,9 @@ public:
     void WaitFrameDone();
 
     VkRingSlice RingAlloc(VkDeviceSize size, VkDeviceSize align);
+    VkRingSlice UploadTerrain(const void *src, size_t bytes);
+    bool GpuDepthEnabled() const { return m_gpu_depth; }
+    uint32_t PrepareDepthDraws(const VkRingSlice& slice, uint32_t vertices, VkBuffer& indirect);
     VkDescriptorSet AllocSet(VkDescriptorSetLayout layout);
 
     /** Copies pixels into a sampled image (texture), done before this frame's draws. */
@@ -208,7 +213,13 @@ public:
     bool vsync_pacing = false;
 
 private:
+    bool m_gpu_depth = false;
+    VkPipeline m_depth_pipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_depth_set = VK_NULL_HANDLE;
+    VkPipelineLayout m_depth_layout = VK_NULL_HANDLE;
+    uint64_t m_timestamp_mask = 0;
     struct Frame {
+        VkQueryPool timestamps = VK_NULL_HANDLE;
         VkCommandPool   pool = VK_NULL_HANDLE;
         VkCommandBuffer upload_cmd = VK_NULL_HANDLE;
         VkCommandBuffer main_cmd = VK_NULL_HANDLE;
@@ -219,6 +230,14 @@ private:
         std::vector<VkDescriptorPool> desc_pools;
         size_t          desc_pool_cur = 0;
         VkBufferObj     ring;
+        VkBufferObj     terrain;     // first large view only, owned by this fence
+        VkBufferObj resident;  // device copy of this slot's cached staging prefix
+        VkBufferObj probe;     // optional fence-retired verification readback
+        bool terrain_used = false;
+        unsigned terrain_small = 0;
+        size_t terrain_valid = 0;
+        VkBufferObj indirect;
+        bool indirect_used = false;
         VkDeviceSize    ring_used = 0;
         std::vector<VkBufferObj> temp_buffers;
         std::vector<std::function<void()>> garbage;
@@ -227,7 +246,9 @@ private:
         VkBufferObj     rb_host, rb_dev;         // (the not-waited read-back's buffers, kept: Readback)
         bool            rb_used = false;         // (rb_host / rb_dev taken this frame)
     };
+    VkRingSlice UploadResident(Frame& f, const void *src, size_t size);
     Frame m_frames[kFramesInFlight];
+    uint64_t fence_ns = 0, acquire_ns = 0, submit_ns = 0;
     int  m_frame = 0;
     bool m_in_frame = false;
     std::vector<std::function<void()>> m_pending_init_garbage;

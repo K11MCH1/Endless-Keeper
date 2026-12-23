@@ -128,7 +128,8 @@ struct ReadResult {
 /** Encodes a full KFXS buffer (META + SCHM + NAMS + CONF + GAME + ILVL + LUA). baseline may be NULL (no
  *  level set up yet); the CONF chunk is then an empty overlay. */
 enum SaveResult Build(const Game *game_state, const IntralevelData *ilvl, const Configs *baseline,
-    const char *lua_data, uint32_t lua_len, const CatalogueEntry *centry, SaveBuffer *out, SaveError *err);
+    const char *lua_data, uint32_t lua_len, const CatalogueEntry *centry, SaveBuffer *out, SaveError *err,
+    SaveBuffer *record_cache = nullptr, SaveRecordIndex *index = nullptr);
 
 /** Builds the save from the running game and writes it. */
 bool Write(IFileSystem &filesystem, const char *fname, const CatalogueEntry *centry);

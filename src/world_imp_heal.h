@@ -15,6 +15,7 @@ struct Thing;
 /** The rule holds for this creature: a keeper's digger in an endless world whose keeper has a Heart */
 TbBool world_imp_heal_applies(const struct Thing *thing);
 /** Each turn among its needs: at half health or lower, out of combat, it leaves its work to heal (true: it went) */
+TbBool world_imp_heal_due(const struct Thing *thing);
 TbBool world_imp_heal_needs(struct Thing *thing);
 /** creature_going_to_safety_for_toking: the way to its Heart instead of a flee place (false: the stock way) */
 TbBool world_imp_heal_go_to_heart(struct Thing *thing);

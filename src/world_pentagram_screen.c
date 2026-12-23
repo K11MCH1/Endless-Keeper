@@ -19,6 +19,7 @@
 #include "world_pentagram.h"
 #include "world_pentagram_data.h"
 #include "world_pentagram_screen.h"
+#include "ui_edit.h"
 
 #include <math.h>
 #include <string.h>
@@ -359,6 +360,7 @@ void world_pentagram_screen_show(void)
 
 void world_pentagram_screen_close(void)
 {
+    if (wps.search_on) { LbStopTextInput(); wps.search_on=false; }
     if (!wps.open)
         return;
     wps.open = false;
@@ -2842,15 +2844,29 @@ TbBool world_pentagram_screen_inputs(void)
     if (lbKeyOn[KC_ESCAPE])
     {
         clear_key_pressed(KC_ESCAPE);
-        if (wps.search_on)
-            wps.search_on = false;
+        if (wps.search_on) { wps.search_on = false; LbStopTextInput(); }
         else
             world_pentagram_screen_close();
         return true;
     }
+    if (right_button_clicked && !wps.search_on && wps_in(wps_btn[WpsB_Search],mx,my))
+    {
+        wps.search_on=true;
+        LbStartTextInput();
+    }
     /* typing into Search */
     if (wps.search_on)
     {
+        if (ui_edit_input(wps.search,sizeof(wps.search),EditText)) return true;
+        char text[128];
+        if (LbGetTextInput(text,sizeof(text))>0)
+        {
+            size_t n=strlen(wps.search);
+            for (int i=0;text[i] && n+1<sizeof(wps.search);i++)
+                if (text[i]>=32 && text[i]<127) wps.search[n++]=text[i];
+            wps.search[n]=0;
+            lbInkey=0;
+        }
         if (lbInkey != 0)
         {
             const char ch = wps_key_char(lbInkey);
@@ -2950,6 +2966,7 @@ TbBool world_pentagram_screen_inputs(void)
             {
                 do_sound_menu_click();
                 wps.search_on = !wps.search_on;
+                if (wps.search_on) LbStartTextInput(); else LbStopTextInput();
             }
             else if (wps_in(wps_btn[WpsB_Reset], mx, my))
                 wps_reset_click();

@@ -50,6 +50,7 @@
 #include "config_settings.h"
 #include "keeperfx.hpp"
 #include "world_pages.h"
+#include "world_stream.h"
 #include "world_creature_window.h"
 #include "world_workshop.h"
 #include "world_vault.h"
@@ -384,14 +385,11 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
                 vault_shelf(plyr_idx,stl_x,stl_y))
                 unset_packet_control(pckt, PCtr_LBtnRelease);
             else if (direct_control_target && (dungeon->things_in_hand[0] != ustate->thing_under_hand)) {
-                thing = get_creature_near_for_controlling(player->id_number, x, y);
-                if (!thing_is_invalid(thing))
+                thing = thing_get(ustate->thing_under_hand);
+                if (!world_mode_active())
                 {
-                    ustate->thing_under_hand = thing->index;
-                }
-                else
-                {
-                    thing = thing_get(ustate->thing_under_hand);
+                    struct Thing *nearby = get_creature_near_for_controlling(player->id_number, x, y);
+                    if (!thing_is_invalid(nearby)) { thing = nearby; ustate->thing_under_hand = thing->index; }
                 }
                 set_user_work_state(user, PSt_CtrlDirect, PwrK_POSSESS);
                 if (magic_use_available_power_on_thing(plyr_idx, PwrK_POSSESS, 0, stl_x, stl_y, thing, PwMod_Default) == Lb_FAIL) {

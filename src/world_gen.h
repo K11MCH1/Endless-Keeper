@@ -240,6 +240,9 @@ int wg_stronghold_clear(struct WgWorld *w, const struct WgStructRef *fort, int64
  *  WgT_Start is never returned, as in Python) whose bbox overlaps the box, in Python's order. Returns how
  *  many were found (may exceed max; only max are written). A mask of 0 finds nothing (Python's specs=None
  *  is all four types: 0x1E). */
+/* Nearest keeper layouts in the same bounded source order as the profiler.
+ * Returns -1 if the caller must use general enumeration. */
+int wg_rank_keepers(struct WgWorld *world, struct WgStructRef *out, int cap, int want);
 int wg_structures_in(struct WgWorld *world, int64_t x1, int64_t y1, int64_t x2, int64_t y2,
                      unsigned type_mask, struct WgStructRef *out, int max);
 

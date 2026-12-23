@@ -62,9 +62,12 @@
 #include "thing_creature.h"
 #include "kfx/platform/IPlatform.h"
 #include "world_stream.h"
+#include "kfx/LocalPerformance.h"
+#include "world_undead.h"
 #include "world_rules.h"
 #include "bflib_datetm.h"
 #include "kfx_jobs.h"
+#include "kfx/platform/SaveTrace.h"
 #include "post_inc.h"
 
 #include <cstdlib>
@@ -72,12 +75,14 @@
 
 #include <algorithm>
 #include <memory>
+#include <new>
 #include <string>
 
 #include <SDL3/SDL.h>
 
 #include "kfx/save/SaveManager_Internal.h"
 #include "kfx/save/core/save_bytes.h"
+#include "kfx/save/core/save_game_probe.h"
 #include "kfx/save/core/save_config_overlay.h"
 #include "kfx/save/core/save_names.h"
 #include "kfx/save/core/schema/save_tables_decl.h"
@@ -108,7 +113,10 @@ void set_detail(char *detail, size_t detail_len, const char *text)
 namespace {
 
 struct BackgroundSave {
+    bool cache_record = false;
     SDL_Thread *thread = nullptr;
+    SDL_Semaphore *terrain = nullptr;
+    bool pending = false; // main thread only
     SDL_AtomicInt finished = {0};
     /* what the save is made of (the thread only reads these) */
     Game *game_copy = nullptr;
@@ -118,7 +126,13 @@ struct BackgroundSave {
     uint32_t lua_len = 0;
     unsigned char *world_data = nullptr;
     uint32_t world_len = 0;
+    WorldSaveScratch scratch{};
+    unsigned char *world_check = nullptr;
+    uint32_t check_len = 0;
     bool has_world = false;
+    TbBool deferred = false;
+    bool retain = false;
+    int mode = 0;
     CatalogueEntry centry = {};
     IFileSystem *filesystem = nullptr;
     std::string fname;
@@ -132,22 +146,109 @@ struct BackgroundSave {
     enum SaveBackgroundState result = SBg_None;
 } background_save;
 
+// Only the main thread can start a new save, after joining the previous worker.
+Game *retained_game = nullptr;
+#ifdef ENDLESS_WIN_WRITE_WATCH
+// Main-thread only. A partial mirror is private until the first capture.
+Game *idle_mirror = nullptr;
+size_t idle_bytes = 0;
+bool idle_allowed = false;
+#endif
+int64_t last_terrain_ns = 0;
+static void release_terrain_wait(BackgroundSave &save)
+{
+    if (save.pending)
+    {
+        save.pending = false;
+        SDL_SignalSemaphore(save.terrain);
+    }
+}
+// Owned by one background writer at a time. No main-thread access before join.
+SaveBufferOwner retained_record;
+std::unique_ptr<SaveRecordIndex> record_index;
+std::unique_ptr<SaveFrameCache> frame_cache;
+uint8_t record_changes[(sizeof(Game) + 4095) / 4096];
+/* The cold range uses OS-aligned pages. The input mirror uses offsets
+ * relative to Game. A partial intersection always takes the normal scan. */
+struct ColdRange {
+    size_t begin, end;
+    const unsigned char *written;
+};
+static bool cold_lease;
+static bool cold_dense;
+// One byte per page. Untouched pages equal the same hot zero page, even on
+// later saves. Avoid faulting in the mirror just to compare two zero pages.
+uint8_t snapshot_used[(sizeof(Game) + 4095) / 4096] = {};
+#ifdef ENDLESS_RUST_SNAPSHOT
+extern "C" size_t ek_snapshot_pages(unsigned char *dst, const unsigned char *src, size_t n, unsigned char *used);
+#endif
+
 /* The copy of the game, a block a job. */
-const size_t COPY_BLOCK = 2u << 20;
+constexpr size_t COPY_BLOCK = 2u << 20;
+constexpr size_t MIN_COPY_BLOCK = 256u << 10;
+constexpr size_t MAX_COPY_TASKS = (sizeof(Game) + MIN_COPY_BLOCK - 1) / MIN_COPY_BLOCK;
+struct CopySample {
+    int64_t enter, leave;
+    uint32_t thread, bytes;
+};
 struct CopyBlocks {
     uint8_t *dst;
     const uint8_t *src;
     size_t len;
     bool zeroed = false;
+    int mode = 0;
+    size_t *changed = nullptr;
+    uint8_t *record_changes = nullptr;
+    ColdRange cold = {};
+    size_t grain = COPY_BLOCK;
+    CopySample *samples = nullptr;
+    int64_t enqueued = 0, joined = 0;
 };
 
-void copy_blocks_job(uint32_t start, uint32_t end, uint32_t, void *args)
+void copy_blocks_job(uint32_t start, uint32_t end, uint32_t thread, void *args)
 {
     const CopyBlocks *blocks = static_cast<const CopyBlocks *>(args);
-    const size_t from = static_cast<size_t>(start) * COPY_BLOCK;
-    const size_t to = std::min(static_cast<size_t>(end) * COPY_BLOCK, blocks->len);
+    const size_t from = static_cast<size_t>(start) * blocks->grain;
+    const size_t to = std::min(static_cast<size_t>(end) * blocks->grain, blocks->len);
     if (from >= to)
         return;
+    if (blocks->mode)
+    {
+        CopySample *sample = blocks->samples ? &blocks->samples[start] : nullptr;
+        if (sample) sample->enter = get_time_tick_ns();
+        size_t changed = 0;
+#ifdef ENDLESS_RUST_SNAPSHOT
+        if (blocks->mode == 2)
+            changed = ek_snapshot_pages(blocks->dst + from, blocks->src + from, to - from, snapshot_used + from / 4096);
+        else
+#endif
+        for (size_t at = from; at < to; at += 4096)
+        {
+            const size_t n = std::min<size_t>(4096, to - at);
+            const ColdRange &cold = blocks->cold;
+            if (cold.written && at >= cold.begin && at + n <= cold.end &&
+                !cold.written[(at - cold.begin) / 4096] &&
+                !cold.written[(at + n - 1 - cold.begin) / 4096])
+                continue;
+            static const uint8_t zero[4096] = {};
+            uint8_t& used = snapshot_used[at / 4096];
+            if (memcmp(blocks->src + at, used ? blocks->dst + at : zero, n) != 0)
+            {
+                used = 1;
+                if (blocks->record_changes) blocks->record_changes[at / 4096] = 1;
+                memcpy(blocks->dst + at, blocks->src + at, n);
+                changed += n;
+            }
+        }
+        blocks->changed[start] = changed;
+        if (sample)
+        {
+            sample->thread = thread;
+            sample->bytes = static_cast<uint32_t>(to - from);
+            sample->leave = get_time_tick_ns();
+        }
+        return;
+    }
     if (!blocks->zeroed)
     {
         memcpy(blocks->dst + from, blocks->src + from, to - from);
@@ -164,12 +265,123 @@ void copy_blocks_job(uint32_t start, uint32_t end, uint32_t, void *args)
     }
 }
 
+static void copy_snapshot(CopyBlocks &blocks)
+{
+    if (blocks.samples) blocks.enqueued = get_time_tick_ns();
+    kfx_parallel_for(static_cast<uint32_t>((blocks.len + blocks.grain - 1) / blocks.grain), 1, copy_blocks_job, &blocks);
+    if (blocks.samples) blocks.joined = get_time_tick_ns();
+}
+
+static void report_copy(const CopyBlocks &blocks)
+{
+    if (!blocks.samples || !blocks.joined) return;
+    int64_t first = blocks.joined, last = 0, latest = 0, longest = 0, work = 0;
+    uint32_t tasks = 0, slow_thread = 0, bytes = 0;
+    for (size_t i = 0; i < (blocks.len + blocks.grain - 1) / blocks.grain; ++i)
+    {
+        const CopySample& s = blocks.samples[i];
+        if (!s.leave) continue;
+        ++tasks;
+        bytes += s.bytes;
+        first = std::min(first, s.enter);
+        latest = std::max(latest, s.enter);
+        if (s.leave > last) { last = s.leave; slow_thread = s.thread; }
+        work += s.leave - s.enter;
+        longest = std::max(longest, s.leave - s.enter);
+    }
+    if (tasks)
+        SAVELOG("CopyJobs %u %u %u %lld %lld %lld %lld %lld %lld %u", (unsigned)blocks.grain, tasks, bytes,
+            (long long)(first - blocks.enqueued), (long long)(latest - blocks.enqueued),
+            (long long)(last - blocks.enqueued), (long long)(blocks.joined - last),
+            (long long)longest, (long long)work, slow_thread);
+}
+
+/* Keep the active prefix and every other game field writable. A page
+ * written in the tail joins the comparison set until the mirror is dropped.
+ * This avoids trapping again on the next turn of every subsequent save. */
+static void hybrid_copy(CopyBlocks &blocks, bool reused, bool trace, bool grouped)
+{
+    constexpr size_t page = 4096;
+    constexpr size_t prefix = 1024;
+    static unsigned char written[sizeof(Game) / page];
+    const uintptr_t base = reinterpret_cast<uintptr_t>(blocks.src);
+    const size_t first = offsetof(Game, cctrl_data) + prefix * sizeof(game.cctrl_data[0]);
+    const size_t last = offsetof(Game, cctrl_data) + sizeof(game.cctrl_data);
+    const size_t begin = first + (page - (base + first) % page) % page;
+    const size_t end = last - (base + last) % page;
+    const size_t pages = end > begin ? (end - begin) / page : 0;
+    if (!reused)
+    {
+        kernel_save_watch_end();
+        cold_lease = cold_dense = false;
+    }
+    const bool tracked = cold_lease && kernel_save_watch_read(written, pages);
+    size_t touched = 0;
+    if (tracked)
+    {
+        touched = std::count(written, written + pages, 1);
+        if (touched > pages / 4)
+        {
+            kernel_save_watch_end();
+            cold_lease = false;
+            cold_dense = true;
+        }
+        else
+            blocks.cold = {begin, end, written};
+    }
+    copy_snapshot(blocks);
+    if (!tracked && !cold_dense && pages)
+        cold_lease = kernel_save_watch_begin(reinterpret_cast<uint8_t *>(&game) + begin, pages * page);
+    kernel_save_watch_group(grouped);
+    if (trace)
+        SAVELOG("HybridPages %d %u %u %d", (int)cold_lease, (unsigned)pages, (unsigned)touched, (int)(blocks.cold.written != nullptr));
+}
+
+/* The tracker works on OS pages fully inside the global game. Always copy the
+ * two partial edges, including transitions back to zero. Never arm the mirror. */
+static bool refresh_watched(CopyBlocks &blocks, bool reused, bool trace)
+{
+    constexpr size_t page = 4096;
+    static unsigned char dirty[sizeof(Game) / page];
+    const size_t begin = (page - (reinterpret_cast<uintptr_t>(blocks.src) % page)) % page;
+    const size_t pages = (sizeof(Game) - begin) / page;
+    const size_t end = begin + pages * page;
+    const bool tracked = reused && kernel_save_watch_read(dirty, pages);
+    if (!tracked)
+        return false;
+    memcpy(blocks.dst, blocks.src, begin);
+    memcpy(blocks.dst + end, blocks.src + end, blocks.len - end);
+    size_t bytes = begin + blocks.len - end;
+    for (size_t i = 0; i < pages;)
+    {
+        if (!dirty[i]) { ++i; continue; }
+        const size_t start = i++;
+        while (i < pages && dirty[i]) ++i;
+        const size_t offset = begin + start * page;
+        const size_t len = (i - start) * page;
+        memcpy(blocks.dst + offset, blocks.src + offset, len);
+        bytes += len;
+    }
+    // A later full scan must compare against every page of this mirror.
+    memset(snapshot_used, 1, sizeof(snapshot_used));
+    blocks.changed[0] = bytes;
+    if (trace)
+        SAVELOG("WatchCopy %u %u", (unsigned)pages, (unsigned)bytes);
+    return true;
+}
+
 void background_save_free(BackgroundSave &save)
 {
-    kernel_zero_pages_free(save.game_copy, sizeof(Game));
+    if (save.retain && save.game_copy && save.ok)
+        retained_game = save.game_copy;
+    else
+        kernel_zero_pages_free(save.game_copy, sizeof(Game));
     free(save.ilvl_copy);
     free(save.lua_data);
     free(save.world_data);
+    world_release_capture(&save.scratch);
+    free(save.world_check);
+    save.world_check = nullptr;
     save.game_copy = nullptr;
     save.ilvl_copy = nullptr;
     save.lua_data = nullptr;
@@ -180,14 +392,53 @@ int background_save_thread(void *)
 {
     BackgroundSave &save = background_save;
     /* (below the game's own thread: on a machine with one core free it works while the game waits for its next turn) */
-    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    const bool lowered = SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+    const bool trace = getenv("KFX_SAVE_TRACE") != nullptr;
+    const int64_t entered = trace ? get_time_tick_ns() : 0;
+    // A skipped draw, background window or renderer change cannot block
+    // a save indefinitely. Joining also releases the worker immediately.
+    if (save.terrain)
+    {
+        const bool signalled = SDL_WaitSemaphoreTimeout(save.terrain, 25);
+        if (trace) SAVELOG("TerrainWake %d %lld", (int)signalled, (long long)(get_time_tick_ns() - entered));
+    }
+    const char *delay = getenv("KFX_SAVE_STAGGER_MS");
+    const long ms = delay ? strtol(delay, nullptr, 10) : 0;
+    if (ms > 0 && ms <= 100)
+        SDL_Delay(static_cast<uint32_t>(ms));
+    const uint64_t cycles = trace ? kfx_thread_cycles() : 0;
+    const uint32_t faults = trace ? kfx_process_faults() : 0;
     const int64_t t0 = get_time_tick_ns();
     SaveBufferOwner out;
     SaveError err;
     bool ok = true;
+    if (save.deferred)
+    {
+        unsigned char *packed = nullptr;
+        uint32_t size = 0;
+        ok = world_finish_capture(&save.scratch, save.world_data, save.world_len)
+            && world_pack_capture(save.world_data, save.world_len, &packed, &size);
+        if (save.scratch.mode == 2 && save.scratch.cap && ok)
+            save.scratch.data = save.world_data;
+        else
+            free(save.world_data);
+        save.world_data = packed;
+        save.world_len = size;
+        if (!ok)
+            snprintf(save.error, sizeof(save.error), "world snapshot compression failed");
+        else if (save.world_check)
+        {
+            ok = size == save.check_len && !memcmp(packed, save.world_check, size);
+            if (!ok)
+                snprintf(save.error, sizeof(save.error), "immutable world DIFFERENT");
+            else
+                SAVELOG("immutable world identical");
+        }
+    }
     /* (the copy is not the running game, so Build leaves the endless world out: its blob, made with the copy, follows) */
-    if (savegame::Build(save.game_copy, save.ilvl_copy, save.baseline, save.lua_data, save.lua_len, &save.centry, &out,
-        &err) != SVR_Ok)
+    const bool use_cache = save.cache_record;
+    if (ok && savegame::Build(save.game_copy, save.ilvl_copy, save.baseline, save.lua_data, save.lua_len, &save.centry, &out,
+        &err, use_cache ? &retained_record : nullptr, use_cache ? record_index.get() : nullptr) != SVR_Ok)
     {
         snprintf(save.error, sizeof(save.error), "can't build the save: %s", err.message);
         ok = false;
@@ -198,6 +449,7 @@ int background_save_thread(void *)
         ok = false;
     }
     /* The container owns its bytes now, even if writing or polling stalls. */
+    save.ok = ok;
     background_save_free(save);
     const int64_t t1 = get_time_tick_ns();
     if (ok && (save.filesystem->WriteAll(save.fname.c_str(), out.data, out.len) != FsStatus::Ok))
@@ -207,6 +459,10 @@ int background_save_thread(void *)
     }
     save.build_ns = t1 - t0;
     save.write_ns = get_time_tick_ns() - t1;
+    if (trace)
+        SAVELOG("BenchWorker %lld %lld %lld %lld %llu %u %d", (long long)entered, (long long)t0,
+            (long long)t1, (long long)(t1 + save.write_ns), (unsigned long long)(kfx_thread_cycles() - cycles),
+            (unsigned)(kfx_process_faults() - faults), (int)lowered);
     save.file_len = out.len;
     save.ok = ok;
     SDL_SetAtomicInt(&save.finished, 1);
@@ -227,11 +483,46 @@ bool SaveManager::SaveInBackground(int slot)
     if (!EnsureSlot(slot))
         return false;
     const int64_t t0 = get_time_tick_ns();
+    const bool trace = getenv("KFX_SAVE_TRACE") != nullptr;
+    const uint32_t faults = trace ? kfx_process_faults() : 0;
+    const uint64_t cycles = trace ? kfx_thread_cycles() : 0;
     /* In the order a save made here takes them: the lights, the Lua state, the game, the endless world. */
     light_export_system_state(&game.lightst);
     size_t lua_len = 0;
     save.lua_data = lua_get_serialised_data(&lua_len);
-    save.game_copy = static_cast<Game *>(kernel_zero_pages_alloc(sizeof(Game)));
+    const bool defaults = kfx_local_performance() && world_mode_active() && !network_is_active();
+    const char *requested = kfx_perf_option("KFX_SAVE_INCREMENTAL", "1", defaults);
+    save.mode = requested && atoi(requested) > 0 ? 1 : 0;
+#ifdef ENDLESS_RUST_SNAPSHOT
+    if (requested && atoi(requested) == 2)
+        save.mode = 2;
+#endif
+    save.retain = save.mode != 0;
+    const bool local = save.mode == 1 && !network_is_active();
+    save.ok = false;
+    save.deferred = false;
+#ifdef ENDLESS_WIN_WRITE_WATCH
+    size_t mirror_limit = sizeof(Game);
+    if (idle_mirror)
+    {
+        if (local && !retained_game)
+        {
+            retained_game = idle_mirror;
+            mirror_limit = idle_bytes;
+            if (trace) SAVELOG("IdleUse %u %u", (unsigned)idle_bytes, (unsigned)sizeof(Game));
+        }
+        else
+            kernel_zero_pages_free(idle_mirror, sizeof(Game));
+        idle_mirror = nullptr;
+        idle_bytes = 0;
+    }
+#endif
+    const bool reused = save.retain && retained_game;
+    save.game_copy = reused ? retained_game : static_cast<Game *>(kernel_zero_pages_alloc(sizeof(Game)));
+    if (reused)
+        retained_game = nullptr;
+    else if (save.retain)
+        memset(snapshot_used, 0, sizeof(snapshot_used));
     save.ilvl_copy = static_cast<IntralevelData *>(malloc(sizeof(IntralevelData)));
     if ((save.lua_data == nullptr) || (lua_len > INT32_MAX) || (save.game_copy == nullptr) || (save.ilvl_copy == nullptr))
     {
@@ -240,8 +531,94 @@ bool SaveManager::SaveInBackground(int slot)
     }
     const int64_t t1 = get_time_tick_ns();
     /* (the game is 138 MB: copied in blocks on the job threads, a third of the time one thread takes) */
-    CopyBlocks blocks = { reinterpret_cast<uint8_t *>(save.game_copy), reinterpret_cast<const uint8_t *>(&game), sizeof(Game), true };
-    kfx_parallel_for(static_cast<uint32_t>((sizeof(Game) + COPY_BLOCK - 1) / COPY_BLOCK), 1, copy_blocks_job, &blocks);
+    size_t changed[MAX_COPY_TASKS] = {};
+    CopyBlocks blocks = { reinterpret_cast<uint8_t *>(save.game_copy), reinterpret_cast<const uint8_t *>(&game),
+        sizeof(Game), true, save.mode, changed };
+    const char *watch = getenv("KFX_SAVE_WATCH");
+    static CopySample samples[MAX_COPY_TASKS]; // single producer, joined before reuse
+    const char *grain = local ? kfx_perf_option("KFX_SAVE_JOB_KIB", "512", defaults) : nullptr;
+    if (grain && (!strcmp(grain, "256") || !strcmp(grain, "512")))
+        blocks.grain = static_cast<size_t>(atoi(grain)) << 10;
+    if (local && trace)
+    {
+        memset(samples, 0, sizeof(samples));
+        blocks.samples = samples;
+    }
+    const bool grouped = local && watch && atoi(watch) == 3;
+    const bool hybrid = grouped || (local && watch && atoi(watch) == 2);
+    const bool watching = local && watch && atoi(watch) == 1;
+    const char *spans = kfx_perf_option("KFX_SAVE_SPANS", "1", defaults);
+    const char *cache = kfx_perf_option("KFX_SAVE_RECORD_CACHE", "1", defaults);
+    save.cache_record = cache && atoi(cache) > 0;
+    if (local && !watching && spans && atoi(spans) == 1 && save.cache_record)
+    {
+        if (!record_index) record_index.reset(new (std::nothrow) SaveRecordIndex{});
+        if (record_index)
+        {
+            if (!reused) record_index->count = 0;
+            memset(record_changes, 0, sizeof(record_changes));
+            blocks.record_changes = record_changes;
+            record_index->changed = record_changes;
+            record_index->local_defaults = defaults;
+        }
+    }
+    else
+        record_index.reset();
+    // The synchronous reference writes one Zstd frame. Whole-file checks
+    // need that layout too. ENCCHECK covers the independent frames.
+    const char *compare = getenv("KFX_SAVE_BGCHECK");
+    const bool same_file = compare && atoi(compare) > 0;
+    const char *frames = record_index ? kfx_perf_option("KFX_SAVE_FRAMES", "1024", defaults && !same_file) : nullptr;
+    if (frames && (!strcmp(frames, "256") || !strcmp(frames, "1024")) && save_codec_choice() == SCC_Zstd)
+    {
+        if (!frame_cache) frame_cache.reset(new (std::nothrow) SaveFrameCache);
+        if (frame_cache)
+            frame_cache->target = static_cast<uint32_t>(atoi(frames)) << 10;
+    }
+    else
+        frame_cache.reset();
+    if (record_index) record_index->frames = frame_cache.get();
+    if (!hybrid && cold_lease)
+    {
+        kernel_save_watch_end();
+        cold_lease = false;
+    }
+#ifdef ENDLESS_WIN_WRITE_WATCH
+    const char *native = local && !hybrid && !watching ? kfx_perf_option("KFX_SAVE_NATIVE", "1", defaults) : nullptr;
+    if (native && !strcmp(native, "1"))
+    {
+        static unsigned char touched[(sizeof(Game) + 4095) / 4096];
+        const int64_t query = trace ? get_time_tick_ns() : 0;
+        const char *start = !reused ? kfx_perf_option("KFX_SAVE_START", "1", defaults) : nullptr;
+        const bool reset = start && !strcmp(start, "1") && kernel_game_watch_reset(&game, sizeof(game));
+        const int count = reset ? 0 : kernel_game_watch_read(&game, sizeof(game), touched, sizeof(touched));
+        if (trace && start) SAVELOG("FirstReset %d", (int)reset);
+        // Pages after an interrupted idle prime have never been copied.
+        // Compare them all, even if Windows saw no writes since reset.
+        if (count >= 0 && reused) blocks.cold = {0, mirror_limit, touched};
+        if (trace)
+            SAVELOG("NativePages %d %u %d %lld", count, (unsigned)sizeof(touched),
+                (int)(blocks.cold.written != nullptr), (long long)(get_time_tick_ns() - query));
+    }
+#endif
+    if (hybrid)
+    {
+        if (!cold_lease) kernel_save_watch_end();
+        hybrid_copy(blocks, reused, trace, grouped);
+    }
+    else if (!watching || !refresh_watched(blocks, reused, trace))
+        copy_snapshot(blocks);
+    if (watching)
+    {
+        const size_t offset = (4096 - (reinterpret_cast<uintptr_t>(&game) % 4096)) % 4096;
+        const int64_t mark = trace ? get_time_tick_ns() : 0;
+        const bool armed = kernel_save_watch_begin(reinterpret_cast<uint8_t *>(&game) + offset,
+            (sizeof(Game) - offset) / 4096 * 4096);
+        if (trace)
+            SAVELOG("WatchArm %d %lld", (int)armed, (long long)(get_time_tick_ns() - mark));
+    }
+    else if (!hybrid)
+        kernel_save_watch_end();
     if (getenv("KFX_SAVE_ENCCHECK"))
     {
         if (memcmp(save.game_copy, &game, sizeof(Game)) != 0)
@@ -256,7 +633,19 @@ bool SaveManager::SaveInBackground(int slot)
     const int64_t t2 = get_time_tick_ns();
     save.has_world = world_mode_active();
     save.world_len = 0;
-    if (save.has_world && !world_save_blob(&save.world_data, &save.world_len))
+    const char *async = kfx_perf_option("KFX_SAVE_PACK_WORKER", "1", defaults);
+    const char *arena = !network_is_active() ? kfx_perf_option("KFX_SAVE_ARENA", "2", defaults) : nullptr;
+    save.scratch.local_defaults = defaults;
+    save.scratch.mode = arena && !strcmp(arena, "2") ? 2 : arena && !strcmp(arena, "1") ? 1 : 0;
+    if (save.has_world && !(async && atoi(async) > 0
+            ? world_capture_save(&save.world_data, &save.world_len, &save.deferred, &save.scratch)
+            : world_save_blob(&save.world_data, &save.world_len)))
+    {
+        background_save_free(save);
+        return false;
+    }
+    if (save.deferred && save.scratch.pages && getenv("KFX_SAVE_ENCCHECK")
+        && !world_save_blob(&save.world_check, &save.check_len))
     {
         background_save_free(save);
         return false;
@@ -272,11 +661,33 @@ bool SaveManager::SaveInBackground(int slot)
     save.ok = false;
     save.error[0] = '\0';
     save.result = SBg_None;
+    const char *gate = local && save.deferred && !getenv("KFX_SAVE_STAGGER_MS")
+        ? getenv("KFX_SAVE_HANDOFF") : nullptr;
+    const bool wait = gate && (!strcmp(gate, "2") || (!strcmp(gate, "1") && last_terrain_ns >= 6000000));
+    if (wait) save.terrain = SDL_CreateSemaphore(0);
+    save.pending = save.terrain != nullptr;
+    if (gate && trace)
+        SAVELOG("TerrainGate %lld %d %d", (long long)last_terrain_ns, (int)wait, (int)save.pending);
     save.held_ns = get_time_tick_ns() - t0;
     SDL_SetAtomicInt(&save.finished, 0);
+    if ((trace || !defaults) && (save.mode || save.deferred))
+    {
+        size_t total = 0;
+        for (size_t bytes : changed)
+            total += bytes;
+        SAVELOG("snapshot mode %d reuse %d copied %u bytes deferred %d", save.mode, (int)reused, (unsigned)total, (int)save.deferred);
+    }
+    if (trace)
+        SAVELOG("BenchSnapshot %lld %lld %lld %lld %llu %u", (long long)t0, (long long)t1, (long long)t2,
+            (long long)(t0 + save.held_ns), (unsigned long long)(kfx_thread_cycles() - cycles),
+            (unsigned)(kfx_process_faults() - faults));
+    report_copy(blocks);
     save.thread = SDL_CreateThread(background_save_thread, "save", nullptr);
     if (save.thread == nullptr)
     {
+        if (save.terrain) SDL_DestroySemaphore(save.terrain);
+        save.terrain = nullptr;
+        save.pending = false;
         background_save_free(save);
         return false;
     }
@@ -288,7 +699,10 @@ void SaveManager::BackgroundWait()
     BackgroundSave &save = background_save;
     if (save.thread == nullptr)
         return;
+    release_terrain_wait(save);
     SDL_WaitThread(save.thread, nullptr);
+    if (save.terrain) SDL_DestroySemaphore(save.terrain);
+    save.terrain = nullptr;
     save.thread = nullptr;
     background_save_free(save);
     if (save.ok)
@@ -397,7 +811,7 @@ bool SaveManager::KeepUnreadableFile(const char *fname)
 
 /** A save read into scratch memory. Nothing in the running game changes until all of it has been read. */
 struct LoadedSave {
-    std::unique_ptr<Game, savebytes::FreeDeleter> game;
+    std::unique_ptr<Game, savebytes::FreeDeleter> image;
     std::unique_ptr<IntralevelData, savebytes::FreeDeleter> ilvl;
     CatalogueEntry centry = {};
     savegame::ReadResult read_result = {};
@@ -406,7 +820,7 @@ struct LoadedSave {
     void Release()
     {
         savegame::FreeReadResult(&read_result);
-        game.reset();
+        image.reset();
         ilvl.reset();
     }
 };
@@ -442,9 +856,9 @@ LoadSteps load_steps;
 static enum SaveCheckResult read_game_kfxs(const char *fname, struct LoadedSave *loaded_save)
 {
     struct SaveError err;
-    loaded_save->game.reset(static_cast<Game *>(malloc(sizeof(Game))));
+    loaded_save->image.reset(static_cast<Game *>(malloc(sizeof(Game))));
     loaded_save->ilvl.reset(static_cast<IntralevelData *>(malloc(sizeof(IntralevelData))));
-    if (!loaded_save->game || !loaded_save->ilvl)
+    if (!loaded_save->image || !loaded_save->ilvl)
     {
         SAVEWARN("out of memory reading \"%s\"", fname);
         loaded_save->Release();
@@ -452,7 +866,7 @@ static enum SaveCheckResult read_game_kfxs(const char *fname, struct LoadedSave 
     }
     /* Only the main-thread load can use the shared job pool. */
     const char *parallel = getenv("KFX_PARALLEL_LOAD");
-    enum SaveResult result = savegame::Read(Fs(), fname, &loaded_save->centry, loaded_save->game.get(),
+    enum SaveResult result = savegame::Read(Fs(), fname, &loaded_save->centry, loaded_save->image.get(),
         loaded_save->ilvl.get(), &loaded_save->read_result, &err, parallel && atoi(parallel));
     if (result != SVR_Ok)
     {
@@ -513,14 +927,14 @@ static TbBool apply_game_kfxs(const char *fname, struct LoadedSave *loaded_save,
     take_conf_baseline();
     load_steps.Mark("config baseline");
     // The save replaces the game; the config just loaded and the process's own fields (timing, seeds, ...) stay.
-    save_copy_runtime(&save_desc_Game, loaded_save->game.get(), &game);
+    save_copy_runtime(&save_desc_Game, loaded_save->image.get(), &game);
     const char *parallel = getenv("KFX_PARALLEL_LOAD");
     if (parallel && atoi(parallel))
     {
-        CopyBlocks blocks = { reinterpret_cast<uint8_t *>(&game), reinterpret_cast<const uint8_t *>(loaded_save->game.get()), sizeof(Game) };
+        CopyBlocks blocks = { reinterpret_cast<uint8_t *>(&game), reinterpret_cast<const uint8_t *>(loaded_save->image.get()), sizeof(Game) };
         kfx_parallel_for(static_cast<uint32_t>((sizeof(Game) + COPY_BLOCK - 1) / COPY_BLOCK), 1, copy_blocks_job, &blocks);
     } else
-        memcpy(&game, loaded_save->game.get(), sizeof(game));
+        memcpy(&game, loaded_save->image.get(), sizeof(game));
     memcpy(&intralvl, loaded_save->ilvl.get(), sizeof(intralvl));
     // Apply the save's config changes on top of the fresh config.
     if (save_config_overlay_apply(read_result->conf_data, read_result->conf_len, &game.conf, &err) != SVR_Ok)
@@ -685,6 +1099,7 @@ enum SaveLoadOutcome SaveManager::Load(int slot_num, enum SaveCheckResult *why)
         for (NetUserId u = 0; u < MAX_NET_USERS; ++u)
             if (game.user_states[u].player_id != PLAYER_NONE && !game.user_states[u].cursor_light_idx)
                 init_user_cursor_light(u);
+        restore_wisp_lights();
         const int restored = restore_missing_object_lights();
         if (restored > 0)
             SYNCLOG("World: restored %d missing object lights on load (%d lights in use)", restored, light_count_lights());
@@ -747,6 +1162,109 @@ int SaveManager_Save(int slot) { return GetSaveManager().Save(slot); }
 int SaveManager_SaveInBackground(int slot) { return GetSaveManager().SaveInBackground(slot); }
 enum SaveBackgroundState SaveManager_BackgroundPoll(void) { return GetSaveManager().BackgroundPoll(); }
 void SaveManager_BackgroundWait(void) { GetSaveManager().BackgroundWait(); }
+void SaveManager_TerrainSubmitted(int64_t terrain_ns)
+{
+#ifdef ENDLESS_WIN_WRITE_WATCH
+    // The gate can be polled hundreds of times for one outstanding frame.
+    // Spend at most one idle slice per terrain submission.
+    idle_allowed = idle_mirror != nullptr;
+#endif
+    last_terrain_ns = terrain_ns;
+    release_terrain_wait(background_save);
+}
+
+void SaveManager_PrimeSnapshot(void)
+{
+#ifdef ENDLESS_WIN_WRITE_WATCH
+    const bool defaults = kfx_local_performance();
+    const char *prime = kfx_perf_option("KFX_SAVE_PRIME", "2", defaults);
+    if (!prime || (strcmp(prime, "1") && strcmp(prime, "2")) || !world_mode_active() ||
+        network_is_active() || background_save.thread || retained_game || idle_mirror ||
+        record_index || retained_record.data) return;
+    const char *inc = kfx_perf_option("KFX_SAVE_INCREMENTAL", "1", defaults);
+    const char *native = kfx_perf_option("KFX_SAVE_NATIVE", "1", defaults);
+    const char *watch = getenv("KFX_SAVE_WATCH");
+    if (!inc || strcmp(inc, "1") || !native || strcmp(native, "1") || (watch && atoi(watch))) return;
+    const int64_t t0 = get_time_tick_ns();
+    Game *mirror = static_cast<Game *>(kernel_zero_pages_alloc(sizeof(Game)));
+    if (!mirror) return;
+    // Before the gameplay clock starts, with all simulation writers stopped.
+    // Prime the input mirror only. The first real save still encodes a full
+    // record, exports lights and captures the actual turn's world and Lua.
+    if (!kernel_game_watch_reset(&game, sizeof(game)))
+    {
+        kernel_zero_pages_free(mirror, sizeof(Game));
+        return;
+    }
+    const int64_t t1 = get_time_tick_ns();
+    memset(snapshot_used, 0, sizeof(snapshot_used));
+    if (!strcmp(prime, "2"))
+    {
+        idle_allowed = false;
+        idle_mirror = mirror;
+        idle_bytes = 0;
+        if (getenv("KFX_SAVE_TRACE"))
+            SAVELOG("IdleStart %lld", (long long)(get_time_tick_ns() - t0));
+        return;
+    }
+    size_t changed[MAX_COPY_TASKS] = {};
+    CopyBlocks setup = { reinterpret_cast<uint8_t *>(mirror), reinterpret_cast<const uint8_t *>(&game),
+        sizeof(Game), true, 1, changed };
+    copy_snapshot(setup);
+    retained_game = mirror;
+    if (getenv("KFX_SAVE_TRACE"))
+        SAVELOG("PrimeGame %lld %lld", (long long)(t1 - t0), (long long)(get_time_tick_ns() - t0));
+#endif
+}
+
+int SaveManager_PrimeIdle(void)
+{
+#ifdef ENDLESS_WIN_WRITE_WATCH
+    if (!idle_allowed || !idle_mirror || idle_bytes == sizeof(Game) || network_is_active()) return 0;
+    idle_allowed = false;
+    const int64_t start = get_time_tick_ns();
+    const size_t end = std::min(sizeof(Game), idle_bytes + (1u << 20));
+    const auto *src = reinterpret_cast<const uint8_t *>(&game);
+    auto *dst = reinterpret_cast<uint8_t *>(idle_mirror);
+    static const uint8_t zero[4096] = {};
+    for (size_t at = idle_bytes; at < end; at += 4096)
+    {
+        const size_t n = std::min<size_t>(4096, end - at);
+        if (memcmp(src + at, zero, n))
+        {
+            memcpy(dst + at, src + at, n);
+            snapshot_used[at / 4096] = 1;
+        }
+    }
+    idle_bytes = end;
+    if (getenv("KFX_SAVE_TRACE"))
+        SAVELOG("IdleStep %u %lld", (unsigned)end, (long long)(get_time_tick_ns() - start));
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+void SaveManager_DropSnapshot(void)
+{
+#ifdef ENDLESS_WIN_WRITE_WATCH
+    kernel_zero_pages_free(idle_mirror, sizeof(Game));
+    idle_mirror = nullptr;
+    idle_bytes = 0;
+#endif
+    last_terrain_ns = 0;
+    GetSaveManager().BackgroundWait();
+    kernel_save_watch_end();
+    cold_lease = cold_dense = false;
+    record_index.reset();
+    frame_cache.reset();
+    free(background_save.scratch.data);
+    background_save.scratch = {};
+    world_drop_save_pages();
+    save_buf_free(&retained_record);
+    kernel_zero_pages_free(retained_game, sizeof(Game));
+    retained_game = nullptr;
+}
 enum SaveLoadOutcome SaveManager_Load(int slot, enum SaveCheckResult *why) { return GetSaveManager().Load(slot, why); }
 enum SaveCheckResult SaveManager_Check(int slot, char *detail, size_t detail_len) { return GetSaveManager().Check(slot, detail, detail_len); }
 enum SaveCheckResult SaveManager_Verify(int slot, char *detail, size_t detail_len) { return GetSaveManager().Verify(slot, detail, detail_len); }

@@ -64,6 +64,11 @@
     VKF(vkFreeCommandBuffers) \
     VKF(vkBeginCommandBuffer) \
     VKF(vkEndCommandBuffer) \
+    VKF(vkCreateQueryPool) \
+    VKF(vkDestroyQueryPool) \
+    VKF(vkCmdResetQueryPool) \
+    VKF(vkCmdWriteTimestamp) \
+    VKF(vkGetQueryPoolResults) \
     VKF(vkCreateFence) \
     VKF(vkDestroyFence) \
     VKF(vkWaitForFences) \
@@ -122,6 +127,9 @@
     VKF(vkCmdSetViewport) \
     VKF(vkCmdSetScissor) \
     VKF(vkCmdSetStencilReference) \
+    VKF(vkCreateComputePipelines) \
+    VKF(vkCmdDispatch) \
+    VKF(vkCmdDrawIndirect) \
     VKF(vkCmdDraw) \
     VKF(vkCmdDrawIndexed)
 

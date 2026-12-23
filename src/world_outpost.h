@@ -30,6 +30,7 @@ int world_stronghold_finder_level(int64_t wx, int64_t wy, int64_t bx1, int64_t b
 #define SH_FREED 0xb0
 #define SH_AVATAR 0xb1
 TbBool world_sh_freed(const struct Thing *t);
+TbBool world_sh_engage(struct Thing *c, struct Thing *target);
 void world_sh_rescue_pages(const struct Thing *t, void (*want)(int64_t,int64_t,int));
 void world_sh_death(const struct Thing *t);
 long world_sh_damage(struct Thing *t, long hit);

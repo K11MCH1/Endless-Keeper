@@ -4540,6 +4540,12 @@ TbBool creature_is_hostile_towards(const struct Thing *fightng, const struct Thi
  * - Either creature is member of a group/party. */
 TbBool creature_is_hostile_to_creature(const struct Thing *fightng, const struct Thing *enmtng)
 {
+    // Only active escapees are hostile to the garrison, in both directions.
+    if ((fightng->owner == PLAYER_GOOD && world_sh_freed(enmtng) &&
+         creature_control_get_from_thing(enmtng)->party.original_objective == SH_FREED) ||
+        (enmtng->owner == PLAYER_GOOD && world_sh_freed(fightng) &&
+         creature_control_get_from_thing(fightng)->party.original_objective == SH_FREED))
+        return true;
     // Creatures cannot be hostile towards allies if influenced by CTA.
     TSP_ZONE_BEGIN(z_cta, "TS/Hostile: CallToArms");
     TbBool called_to_arms = creature_affected_by_call_to_arms(fightng) || creature_affected_by_call_to_arms(enmtng);
@@ -5307,6 +5313,8 @@ long process_creature_needs_to_heal_critical(struct Thing *creatng)
     }
     if (get_gameturn() >= cctrl->healing_sleep_check_turn)
     {
+        if (undead_player_creature(creatng))
+            return !thing_is_creature_digger(creatng) && creature_seek_bloody_pool(creatng, false);
         if (!creature_can_do_healing_sleep(creatng))
         {
             // Creature needs healing but cannot heal in lair - try toking
@@ -5645,6 +5653,8 @@ long process_creature_needs_to_heal(struct Thing *creatng, const struct Creature
         if (!creature_requires_healing(creatng)) {
             return 0;
         }
+        if (undead_player_creature(creatng))
+            return !thing_is_creature_digger(creatng) && creature_seek_bloody_pool(creatng, false);
         if (!creature_can_do_healing_sleep(creatng)) {
             if (creature_free_for_toking(creatng))
             {
@@ -5745,19 +5755,35 @@ static short bathe_in_blood(struct Thing *thing)
     return CrStRet_Unchanged;
 }
 
-static TbBool seek_bloody_pool(struct Thing *t)
+TbBool creature_needs_blood_healing(const struct Thing *t)
+{
+    const struct CreatureControl *cc = creature_control_get_from_thing(t);
+    if (world_migrate_state(t->owner) != WMig_None || t->health <= 0 || t->health >= cc->max_health ||
+        cc->combat_flags || (t->alloc_flags & TAlF_IsControlled) || thing_is_picked_up(t) ||
+        creature_is_being_dropped(t) || creature_is_kept_in_custody(t) || creature_is_fleeing_combat(t))
+        return false;
+    const TbBool bathing = get_creature_state_besides_interruptions(t) == CrSt_BathingInBlood;
+    if (thing_is_creature_digger(t))
+        return bathing ? (int64_t)t->health * 2 <= cc->max_health : world_imp_heal_due(t);
+    return (creature_requires_healing(t) ||
+            get_creature_health_permil(t) < game.conf.rules[t->owner].creature.critical_health_permil) &&
+           (bathing || creature_free_for_sleep(t, CrSt_BathingInBlood));
+}
+
+TbBool creature_seek_bloody_pool(struct Thing *t, TbBool dropped)
 {
     if (!undead_player_creature(t) || netstate_is_client()) return false; /* mp: server */
-    if (get_creature_state_besides_interruptions(t) == CrSt_BathingInBlood) return true;
-    const struct CreatureControl *cc = creature_control_get_from_thing(t);
-    if (t->health <= 0 || t->health >= cc->max_health || cc->combat_flags ||
-        (t->alloc_flags & TAlF_IsControlled) || thing_is_picked_up(t) || creature_is_being_dropped(t) ||
-        creature_is_called_to_arms(t) || creature_is_fleeing_combat(t) ||
-        !can_change_from_state_to(t,t->active_state,CrSt_BathingInBlood)) return false;
+    struct CreatureControl *cc = creature_control_get_from_thing(t);
+    if (world_migrate_state(t->owner) != WMig_None) return false;
+    if (!dropped)
+    {
+        if (!creature_needs_blood_healing(t)) return false;
+        if (!thing_is_creature_digger(t) && get_gameturn() - cc->healing_sleep_check_turn <= 128) return false;
+        if (thing_is_creature_digger(t) && get_gameturn() < cc->healing_sleep_check_turn) return false;
+    }
     struct Room *here = get_room_thing_is_on(t);
     if (room_exists(here) && here->kind == RoK_BLOODY_POOL && here->owner == t->owner)
         return external_set_thing_state(t,CrSt_BathingInBlood);
-    if ((get_gameturn()+t->index)%32 != 0) return false;
     int guard = 0;
     long best = LONG_MAX;
     struct Coord3d target = {0};
@@ -5767,15 +5793,28 @@ static TbBool seek_bloody_pool(struct Thing *t)
         struct Room *room = room_get(id);
         if (!room_exists(room)) break;
         id = room->next_of_owner;
-        struct Coord3d pos;
-        if (!find_first_valid_position_for_thing_anywhere_in_room(t,room,&pos)) continue;
-        const long distance = get_chessboard_distance(&t->mappos,&pos);
-        if (distance < best && creature_can_navigate_to(t,&pos,NavRtF_Default))
+        // A random point on the far rim makes the patient skirt the entire pool.
+        // Probe navigation only once per room, at the nearest slab centre.
+        struct Coord3d nearest = {0};
+        long distance = best;
+        SlabCodedCoords slab = room->slabs_list;
+        for (long n = 0; slab && n < room->slabs_count; n++, slab = get_next_slab_number_in_room(slab))
+        {
+            struct Coord3d pos;
+            set_coords_to_slab_center(&pos,slb_num_decode_x(slab),slb_num_decode_y(slab));
+            long dist = get_2d_distance(&t->mappos,&pos);
+            if (dist < distance) { distance = dist; nearest = pos; }
+        }
+        if (distance >= best || (dropped && distance > subtile_coord(12,0))) continue;
+        nearest.z.val = get_floor_height_at(&nearest);
+        if (creature_can_navigate_to(t,&nearest,NavRtF_Default))
         {
             best = distance;
-            target = pos;
+            target = nearest;
         }
     }
+    if (best == LONG_MAX && !dropped)
+        cc->healing_sleep_check_turn = get_gameturn() + (thing_is_creature_digger(t) ? 32 : 0);
     if (best == LONG_MAX || !external_set_thing_state(t,CrSt_BathingInBlood)) return false;
     if (!setup_person_move_to_coord(t,&target,NavRtF_Default))
     {
@@ -5806,7 +5845,8 @@ void process_person_moods_and_needs(struct Thing *thing)
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     const TbBool migrating = (world_migrate_state(thing->owner) != WMig_None);
-    if (!migrating && seek_bloody_pool(thing)) return;
+    if (!migrating && undead_player_creature(thing) &&
+        get_creature_state_besides_interruptions(thing) == CrSt_BathingInBlood) return;
     if (world_imp_heal_needs(thing))
     {
         return; /* endless worlds: a hurt Imp leaves its work to heal at its Heart (world_imp_heal.c) */

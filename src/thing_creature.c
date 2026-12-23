@@ -2744,9 +2744,13 @@ TngUpdateRet process_creature_state(struct Thing *thing)
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     unsigned long model_flags = get_creature_model_flags(thing);
 
+    static int trace_ai = -1;
+    if (trace_ai < 0) trace_ai = getenv("KFX_AI_COSTS") != NULL;
+    int64_t ai_start = trace_ai ? world_prof_now() : 0;
     KFX_C_ZONE_BEGIN_COLOR(ctx_moods, "CreatureAI: MoodsAndNeeds", KFX_COLOR_AI);
     process_person_moods_and_needs(thing);
     KFX_C_ZONE_END(ctx_moods);
+    if (ai_start) { world_prof_sum(WPS_Needs, ai_start); ai_start = world_prof_now(); }
 
     KFX_C_ZONE_BEGIN_COLOR(ctx_combat, "CreatureAI: CombatLookup", KFX_COLOR_AI);
     KFX_C_ZONE_BEGIN_COLOR(ctx_combat_gate, "CreatureAI: CombatLookup.AvailableGate", KFX_COLOR_AI);
@@ -2773,6 +2777,7 @@ TngUpdateRet process_creature_state(struct Thing *thing)
             creature_smell_hunt(thing); // no enemy in sight or earshot: follow its nose
     }
     KFX_C_ZONE_END(ctx_combat);
+    if (ai_start) { world_prof_sum(WPS_CombatSearch, ai_start); ai_start = world_prof_now(); }
 
     KFX_C_ZONE_BEGIN_COLOR(ctx_doors, "CreatureAI: DoorInteraction", KFX_COLOR_AI);
     creature_look_for_hidden_doors(thing);
@@ -2806,6 +2811,7 @@ TngUpdateRet process_creature_state(struct Thing *thing)
         }
     }
     KFX_C_ZONE_END(ctx_doors);
+    if (ai_start) world_prof_sum(WPS_Doors, ai_start);
 
     KFX_C_ZONE_BEGIN_COLOR(ctx_group, "CreatureAI: GroupLeader", KFX_COLOR_AI);
     if (creature_is_group_member(thing))
@@ -5382,11 +5388,6 @@ struct Thing *create_creature(struct Coord3d *pos, ThingModel model, PlayerNumbe
     if (crconf->illuminated)
     {
         illuminate_creature(crtng);
-        if (crtng->light_id && !strcmp(creature_code_name(model), "WILL_O_WISP"))
-        {
-            game.lish.lights[crtng->light_id].radius = 4 * COORD_PER_STL;
-            light_set_light_intensity(crtng->light_id, 32);
-        }
     }
     return crtng;
 }
@@ -7379,6 +7380,15 @@ void illuminate_creature(struct Thing *creatng)
     if (creatng->light_id == 0)
     {
         create_light_for_possession(creatng);
+    }
+    if (!creatng->light_id) return;
+    // Dropping a creature rebuilds its light here too. Keep the Wisp's glow
+    // local instead of applying the generic doubled possession radius.
+    if (!strcmp(creature_code_name(creatng->model), "WILL_O_WISP"))
+    {
+        game.lish.lights[creatng->light_id].radius = 2 * COORD_PER_STL;
+        light_set_light_intensity(creatng->light_id, 20);
+        return;
     }
     light_set_light_intensity(creatng->light_id, (light_get_light_intensity(creatng->light_id) + 20));
     struct Light* lgt = &game.lish.lights[creatng->light_id];

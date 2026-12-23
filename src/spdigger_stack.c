@@ -18,6 +18,8 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "spdigger_stack.h"
+#include "player_instances.h"
+#include "world_undead.h"
 
 #include "globals.h"
 #include "world_keeper_ai.h"
@@ -3207,6 +3209,25 @@ static long check_out_imp_has_money_for_treasure_room__impl(struct Thing *thing)
     return 0;
 }
 
+/* The shared stack can fill up before reaching a newly exposed hero border.
+ * On an idle retry check each nearby slab once, closest rings first. */
+static TbBool check_local_hero_claim(struct Thing *thing)
+{
+    const int x=subtile_slab(thing->mappos.x.stl.num), y=subtile_slab(thing->mappos.y.stl.num);
+    const TbBool assistant=world_keeper_ai_is_assistant(thing->owner);
+    for (int r=0; r<=8; ++r)
+        for (int j=-r; j<=r; ++j)
+            for (int i=-r; i<=r; i+=(abs(j)==r ? 1 : 2*r))
+            {
+                const struct SlabMap *s=get_slabmap_block(x+i,y+j);
+                if (slabmap_block_invalid(s) || slabmap_owner(s)!=PLAYER_GOOD) continue;
+                if (assistant && !world_keeper_ai_imp_job_ok(thing->owner,slab_subtile_center(x+i),
+                    slab_subtile_center(y+j),DigTsk_ConvertDungeon)) continue;
+                if (check_out_unconverted_spot(thing,x+i,y+j)) return true;
+            }
+    return false;
+}
+
 long check_out_available_imp_tasks(struct Thing *thing)
 {
     struct CreatureControl *cctrl;
@@ -3214,6 +3235,12 @@ long check_out_available_imp_tasks(struct Thing *thing)
     cctrl = creature_control_get_from_thing(thing);
     imp_stack_update(thing);
     if (check_out_imp_stack(thing)) {
+        return 1;
+    }
+    if (world_mode_active() && (get_gameturn()+thing->index)%8==0 && check_local_hero_claim(thing))
+    {
+        cctrl->digger.last_did_job=SDLstJob_ConvImprDungeon;
+        cctrl->tasks_check_turn=get_gameturn();
         return 1;
     }
     if (get_gameturn()-cctrl->tasks_check_turn > 128)
@@ -3228,6 +3255,7 @@ long check_out_available_imp_tasks(struct Thing *thing)
 
 long check_out_imp_tokes(struct Thing *thing)
 {
+    if (undead_player_creature(thing)) return 0; /* Hands recover only in a pool */
     SYNCDBG(19, "Starting");
     long i = THING_RANDOM(thing, 64);
     // small chance of changing state

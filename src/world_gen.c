@@ -3553,6 +3553,13 @@ static void rv_ref(const struct Builder *b, const struct RivalFrame *f, struct W
     r->field_width = (int32_t)f->W;
 }
 
+/* The two heart positions need only the first two draws of this layout. */
+static int64_t rival_axis(struct RivalFrame *f, struct Rng *rng)
+{
+    f->ns = (int)rng_randint(rng, 0, 1);
+    return rng_randint(rng, RIVAL_HALF_MIN, RIVAL_HALF_MAX);
+}
+
 static void build_rival(struct Builder *b)
 {
     static const int field_weights[WgF_COUNT] = {20, 20, 20, 13, 15, 12};
@@ -3566,8 +3573,7 @@ static void build_rival(struct Builder *b)
     memset(&f, 0, sizeof f);
     f.ox = ox;
     f.oy = oy;
-    f.ns = (int)rng_randint(rng, 0, 1);
-    H = rng_randint(rng, RIVAL_HALF_MIN, RIVAL_HALF_MAX);
+    H = rival_axis(&f, rng);
     f.L = H - RIVAL_FIELD_GAP;
     f.W = rng_randint(rng, 7, 10);
     f.kind = rng_weighted(rng, field_weights, WgF_COUNT);
@@ -4500,6 +4506,61 @@ int wg_generate_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk 
     out->has_keeper = (uint8_t)have_keeper;
     out->keeper = keeper;
     return err ? -1 : 0;
+}
+
+int wg_rank_keepers(struct WgWorld *w, struct WgStructRef *out, int cap, int want)
+{
+    if (!out || cap <= 0 || cap > 256 || want <= 0) return -1;
+    maintain_caches(w);
+    struct Cand *buf = (struct Cand *)malloc(sizeof(*buf) * (size_t)cap);
+    if (!buf) return -1;
+    const int found = structs_in(w, -3000, -3000, 3000, 3000,
+        (1u << WgT_Keeper) | (1u << WgT_Rival), buf, cap, 0);
+    const int n = found < cap ? found : cap;
+    /* Preserve the original cap on candidates AND on expanded references.
+     * Use a private RNG, never the generator or simulation random stream. */
+    struct Rank { double distance; int candidate; int second; } order[256];
+    int count = 0, pairs = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        if (buf[i].type == WgT_Keeper)
+        {
+            if (count < cap) order[count++] = (struct Rank){buf[i].distance, i, 0};
+            continue;
+        }
+        if (buf[i].type != WgT_Rival) { free(buf); return -1; }
+        ++pairs;
+        struct Rng rng = {0};
+        rng.s = buf[i].seed;
+        struct RivalFrame f = {0};
+        f.ox = buf[i].ox;
+        f.oy = buf[i].oy;
+        const int64_t h = rival_axis(&f, &rng);
+        for (int side = 0; side < 2 && count < cap; ++side)
+        {
+            int64_t x, y;
+            rv_xy(&f, side ? h : -h, 0, &x, &y);
+            order[count++] = (struct Rank){hypot_int(x - START_X, y - START_Y), i, side};
+        }
+    }
+    for (int i = 0; i < count && i < want; ++i)
+    {
+        for (int j = i + 1; j < count; ++j)
+            if (order[j].distance < order[i].distance)
+            {
+                struct Rank tmp = order[i];
+                order[i] = order[j];
+                order[j] = tmp;
+            }
+        int temp;
+        struct Layout *layout = get_layout(w, &buf[order[i].candidate], &temp);
+        if (!layout) { free(buf); return -1; }
+        out[i] = order[i].second ? layout->ref2 : layout->ref;
+        if (temp) free(layout);
+        if (out[i].distance != order[i].distance) { free(buf); return -1; }
+    }
+    free(buf);
+    return found + pairs;
 }
 
 int wg_structures_in(struct WgWorld *w, int64_t x1, int64_t y1, int64_t x2, int64_t y2, unsigned type_mask,

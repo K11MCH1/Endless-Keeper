@@ -215,6 +215,7 @@ typedef int64_t (*SaveUnionSelector)(const void *owner);
 /** Makes a selector available to the unions that name it. Done once, at startup, before anything is saved. A union
  *  whose selector isn't registered stores its default member. */
 int save_register_union_selector(const char *name, SaveUnionSelector selector);
+SaveUnionSelector save_find_union_selector(const char *name);
 /** The member of a union field of owner (a struct described by desc) that is in use: its index in the union, or
  *  -1 when none is. */
 enum SaveResult save_union_pick(const struct SaveStructDesc *desc, const struct SaveFieldDesc *field, const void *owner,
@@ -292,6 +293,27 @@ struct SaveDecoder {
     bool foreign_raw_bytes;
 };
 
+/* Private to a single retained GAME buffer and its matching input mirror.
+ * Keep offsets, not pointers. Variable-width records can move later fields. */
+struct SaveRecordSpan {
+    uint32_t start, size;
+    bool raw, unchanged;
+};
+struct SaveRecordIndex {
+    uint8_t local_defaults;
+    const uint8_t *changed; /* one flag per 4096 input bytes */
+    uint32_t count, length, reused, moved, shifted, normalized;
+    void (*profile)(const char *field, uint32_t bytes, uint32_t reused, uint64_t ns);
+    struct SaveRecordSpan spans[16384];
+    // The selected Thing member can depend on configuration outside this input page.
+    uint8_t thing_keys[32768];
+    uint32_t thing_group, thing_checked, thing_reused;
+    struct SaveFrameCache *frames; /* optional, owned by this background save session */
+};
+enum SaveResult save_encode_indexed(struct SaveBuffer *out, const struct SaveStructDesc *desc, const void *src,
+    struct SaveError *err, struct SaveRecordIndex *index);
+enum SaveResult save_encode_reserved(struct SaveBuffer *out, const struct SaveStructDesc *desc, const void *src,
+    enum SaveMode mode, struct SaveError *err, uint32_t *skipped);
 enum SaveResult save_encode_record(struct SaveBuffer *out, const struct SaveStructDesc *desc, const void *src,
     enum SaveMode mode, struct SaveError *err);
 /** As save_encode_record, every element walked field by field (no zero-element shortcut): for checking it. */

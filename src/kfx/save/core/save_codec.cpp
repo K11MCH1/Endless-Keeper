@@ -4,6 +4,12 @@
  */
 /******************************************************************************/
 #include "save_codec.h"
+#include "save_game_probe.h"
+#include "save_schema.h"
+#include <new>
+#include <chrono>
+
+extern "C" size_t kfx_save_zstd_zero(void *, size_t, const void *, size_t, unsigned *);
 #include "save_bytes.h"
 
 #include <array>
@@ -114,8 +120,11 @@ bool save_host_is_little_endian(void)
     return *reinterpret_cast<const uint8_t *>(&one) == 1;
 }
 
-int save_chunk_add_buffer(struct SaveBuffer *buffer, uint32_t id, uint32_t flags, const struct SaveBuffer *payload,
-    int compress)
+static int chunk_impl(SaveBuffer *buffer, uint32_t id, uint32_t flags, const void *raw, uint32_t raw_len,
+    int compress, SaveGameProbe *probe);
+
+static int add_buffer_impl(struct SaveBuffer *buffer, uint32_t id, uint32_t flags, const struct SaveBuffer *payload,
+    int compress, SaveGameProbe *probe)
 {
     if (payload->has_raw_bytes)
     {
@@ -123,7 +132,17 @@ int save_chunk_add_buffer(struct SaveBuffer *buffer, uint32_t id, uint32_t flags
         if (!save_host_is_little_endian())
             flags |= SCF_RawBigEndian;
     }
-    return save_chunk_add(buffer, id, flags, payload->data, payload->len, compress);
+    return chunk_impl(buffer, id, flags, payload->data, payload->len, compress, probe);
+}
+
+int save_chunk_add_buffer(SaveBuffer *buffer, uint32_t id, uint32_t flags, const SaveBuffer *payload, int compress)
+{
+    return add_buffer_impl(buffer, id, flags, payload, compress, nullptr);
+}
+
+int save_game_chunk(SaveBuffer *out, const SaveBuffer *gamebuf, SaveGameProbe *probe)
+{
+    return add_buffer_impl(out, SCID_Game, SCF_Required, gamebuf, true, probe);
 }
 
 static constexpr std::array<uint8_t, SAVE_MAGIC_SIZE> save_magic = { 'K', 'F', 'X', 'S', 0x00, 0xFF, 0x1A, 0x0A };
@@ -147,24 +166,151 @@ int save_file_begin(struct SaveBuffer *buffer, uint32_t kind)
 
 int save_chunk_add(struct SaveBuffer *buffer, uint32_t id, uint32_t flags, const void *raw, uint32_t raw_len, int compress)
 {
+    return chunk_impl(buffer, id, flags, raw, raw_len, compress, nullptr);
+}
+
+// Preserve one ordinary KFXS GAME chunk. Each Zstd frame decompresses
+// independently and their concatenation produces the original payload.
+// Only complete, consecutive groups proven unchanged by the input mirror
+// can refer to the previous image. Always rebuild the gaps between groups.
+static bool pack_game_frames(const uint8_t *raw, uint32_t length, SaveGameProbe& probe,
+    const void *&body, uint32_t& stored, uint32_t& crc)
+{
+    using Clock = std::chrono::steady_clock;
+    using Ns = std::chrono::nanoseconds;
+    const auto start = Clock::now();
+    const SaveRecordIndex& index = *probe.index;
+    SaveFrameCache& cache = *index.frames;
+    const auto& prev = cache.images[cache.current];
+    auto& next = cache.images[cache.current ^ 1u];
+    if (!index.count || index.count > sizeof(index.spans)/sizeof(index.spans[0]) ||
+        length != index.length || !cache.target)
+        return false;
+    if (!next.bytes) next.bytes.reset(new (std::nothrow) uint8_t[SaveFrameCache::Capacity]);
+    if (!next.bytes) return false;
+    std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> ctx(
+        probe.early ? nullptr : ZSTD_createCCtx(), ZSTD_freeCCtx);
+    if (!probe.early && !ctx) return false;
+
+    next.count = 0;
+    uint32_t pos = 0, dst = 0, old = 0, combined = 0;
+    auto emit = [&](uint32_t first, uint32_t end, uint32_t size, bool clean) {
+        if (!size) return true;
+        if (next.count == SaveFrameCache::MaxFrames || size > length - pos) return false;
+        const uint32_t left = SaveFrameCache::Capacity - dst;
+        uint32_t bytes, part_crc;
+        while (old < prev.count && prev.entries[old].end <= first) ++old;
+        const auto *hit = clean && old < prev.count ? &prev.entries[old] : nullptr;
+        if (hit && hit->first == first && hit->end == end && hit->raw == size)
+        {
+            if (hit->stored > left) return false;
+            bytes = hit->stored;
+            memcpy(next.bytes.get() + dst, prev.bytes.get() + hit->offset, bytes);
+            part_crc = hit->crc;
+            ++probe.reused_frames;
+            probe.reused_bytes += size;
+        }
+        else
+        {
+            ++probe.attempts;
+            unsigned hits = 0;
+            const size_t z = probe.early ?
+                kfx_save_zstd_zero(next.bytes.get() + dst, left, raw + pos, size, &hits) :
+                ZSTD_compressCCtx(ctx.get(), next.bytes.get() + dst, left, raw + pos, size, 1);
+            if (ZSTD_isError(z) || z > left) return false;
+            probe.hits += hits;
+            bytes = static_cast<uint32_t>(z);
+            const auto t = Clock::now();
+            part_crc = save_crc32(raw + pos, size);
+            probe.crc_ns += std::chrono::duration_cast<Ns>(Clock::now() - t).count();
+        }
+        const auto t = Clock::now();
+        combined = pos ? static_cast<uint32_t>(crc32_combine(combined, part_crc, size)) : part_crc;
+        probe.crc_ns += std::chrono::duration_cast<Ns>(Clock::now() - t).count();
+        next.entries[next.count++] = {first, end, size, dst, bytes, part_crc};
+        pos += size;
+        dst += bytes;
+        return true;
+    };
+    for (uint32_t i = 0; i < index.count; )
+    {
+        const uint32_t begin = index.spans[i].start;
+        if (begin < pos || begin > length || !emit(i, i, begin - pos, false)) return false;
+        const uint32_t first = i;
+        bool clean = true;
+        uint32_t size = 0;
+        do {
+            const auto& span = index.spans[i++];
+            if (span.size > length - pos - size) return false;
+            size += span.size;
+            clean &= span.unchanged;
+        } while (size < cache.target && i < index.count && index.spans[i].start == pos + size);
+        if (!emit(first, i, size, clean)) return false;
+    }
+    if (!emit(index.count, index.count, length - pos, false) || dst >= length) return false;
+    cache.current ^= 1u;
+    probe.frames = next.count;
+    probe.pack_ns = std::chrono::duration_cast<Ns>(Clock::now() - start).count() - probe.crc_ns;
+    body = next.bytes.get();
+    stored = dst;
+    crc = combined;
+    return true;
+}
+
+static int chunk_impl(SaveBuffer *buffer, uint32_t id, uint32_t flags, const void *raw, uint32_t raw_len,
+    int compress, SaveGameProbe *probe)
+{
+    using Clock = std::chrono::steady_clock;
+    using Ns = std::chrono::nanoseconds;
+    // Keep the writer inside the reader's limit even for highly compressible chunks.
+    if (raw_len > SAVE_MAX_RAW_LEN)
+        return -1;
     const void *body = raw;
     uint32_t stored_len = raw_len;
     std::vector<uint8_t> packed;
     savebytes::MallocBytes zpacked; /* (not a vector: resizing one zero-fills the whole bound, 124 MB for GAME, ~60 ms) */
     flags &= ~static_cast<uint32_t>(SCF_PACKED);
-    if (compress && (raw_len > 0) && ((compress == SAVE_PACK_ZSTD) || (save_codec_choice() != SCC_Zlib)))
+    uint32_t combined = 0;
+    bool segmented = false;
+    if (probe && probe->index && probe->index->frames && save_codec_choice() == SCC_Zstd)
     {
+        segmented = pack_game_frames(static_cast<const uint8_t *>(raw), raw_len, *probe, body, stored_len, combined);
+        if (!segmented)
+        {
+            // A skipped generation invalidates every old frame, even if
+            // the next save finds a perfectly unchanged input mirror.
+            auto& cache = *probe->index->frames;
+            cache.images[cache.current].count = 0;
+            probe->reused_bytes = probe->reused_frames = probe->hits = probe->attempts = 0;
+        }
+    }
+    if (segmented)
+        flags |= SCF_Zstd;
+    else if (compress && (raw_len > 0) && ((compress == SAVE_PACK_ZSTD) || (save_codec_choice() != SCC_Zlib)))
+    {
+        auto pack = [&](size_t capacity) -> size_t {
+            if (!zpacked) return (size_t)-1;
+            if (probe) {
+                ++probe->attempts;
+                if (probe->early)
+                    return kfx_save_zstd_zero(zpacked.get(), capacity, raw, raw_len, &probe->hits);
+            }
+            return ZSTD_compress(zpacked.get(), capacity, raw, raw_len, 1);
+        };
+        const auto start = probe ? Clock::now() : Clock::time_point{};
         const size_t cap = (size_t)raw_len + (raw_len >> 8) + 64; /* >= ZSTD_COMPRESSBOUND (not the macro: always-false test for a u32 on 64-bit) */
         /* Sparse GAME records usually fit well under 4 MiB. Retry with
          * the full bound for a busy world or incompressible payload. */
         const size_t first = (id == SCID_Game && cap > (4u << 20)) ? (4u << 20) : cap;
         zpacked.reset(static_cast<uint8_t *>(malloc(first)));
-        size_t zl = zpacked ? ZSTD_compress(zpacked.get(), first, raw, raw_len, 1) : (size_t)-1;
+        size_t zl = pack(first);
         if (first < cap && (!zpacked || ZSTD_isError(zl))) {
             zpacked.reset();
             zpacked.reset(static_cast<uint8_t *>(malloc(cap)));
-            zl = zpacked ? ZSTD_compress(zpacked.get(), cap, raw, raw_len, 1) : (size_t)-1;
+            zl = pack(cap);
         }
+        if (probe)
+            probe->pack_ns = std::chrono::duration_cast<Ns>(Clock::now() - start).count();
         if (zpacked && !ZSTD_isError(zl) && (zl < raw_len))
         {
             body = zpacked.get();
@@ -187,7 +333,10 @@ int save_chunk_add(struct SaveBuffer *buffer, uint32_t id, uint32_t flags, const
     failed |= save_buf_u32(buffer, flags);
     failed |= save_buf_u32(buffer, stored_len);
     failed |= save_buf_u32(buffer, raw_len);
-    failed |= save_buf_u32(buffer, save_crc32(raw, raw_len));
+    const auto crc_start = probe ? Clock::now() : Clock::time_point{};
+    failed |= save_buf_u32(buffer, segmented ? combined : save_crc32(raw, raw_len));
+    if (probe && !segmented)
+        probe->crc_ns = std::chrono::duration_cast<Ns>(Clock::now() - crc_start).count();
     failed |= save_buf_append(buffer, body, stored_len);
     return (failed != 0) ? -1 : 0;
 }
@@ -201,6 +350,8 @@ int save_chunk_add_ksc(struct SaveBuffer *buffer, uint32_t id, uint32_t flags, c
         if (!save_host_is_little_endian())
             flags |= SCF_RawBigEndian;
     }
+    if (payload->len > SAVE_MAX_RAW_LEN)
+        return -1;
     SaveBufferOwner body;
     SaveError err;
     if ((payload->len == 0) ||

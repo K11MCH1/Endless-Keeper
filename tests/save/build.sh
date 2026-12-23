@@ -45,6 +45,10 @@ compile_cxx() { $cxx -std=c++17 -O1 -g -Wall -W -Wshadow -Wno-sign-compare -Wno-
 for f in src/kfx/save/core/*.cpp; do
     compile_cxx "$f" "$work/core/$(basename "$f").o"
 done
+# Match the game's Zstd encoder (including the optional GAME path) and CRC.
+for f in src/zstd_lib.c src/libdeflate_{crc32,x86_cpu,arm_cpu}.c; do
+    compile_c "$f" "$work/core/$(basename "$f").o"
+done
 for f in src/kfx/save/core/schema/*.c; do
     compile_c "$f" "$work/core/schema_$(basename "$f").o"
 done

@@ -409,7 +409,8 @@ int32_t pinstfm_control_creature(NetUserId user, int32_t *n)
 {
     struct UserState* ustate = get_user_state(user);
     struct Thing* thing = thing_get(ustate->influenced_thing_idx);
-    if (!thing_exists(thing) || (thing->class_id == TCls_DeadCreature) || creature_is_dying(thing))
+    if (!thing_exists(thing) || (world_mode_active() && thing->creation_turn != ustate->influenced_thing_creation) ||
+        (thing->class_id == TCls_DeadCreature) || creature_is_dying(thing))
     {
         /* (the palette put back: local_ui.c) */
         ustate->influenced_thing_idx = 0;
@@ -431,6 +432,9 @@ int32_t pinstfe_direct_control_creature(NetUserId user, int32_t *n)
         if (!control_creature_as_controller(user, thing)) {
             thing = INVALID_THING;
         }
+    }
+    else if (world_mode_active()) {
+        thing = INVALID_THING;
     }
     if (!thing_exists(thing))
     {

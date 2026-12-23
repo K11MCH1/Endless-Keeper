@@ -18,6 +18,8 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "game_legacy.h"
+#include "kfx/LocalPerformance.h"
+#include "kernel_memtracker.h"
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -32,7 +34,23 @@
 extern "C" {
 #endif
 /******************************************************************************/
+#ifdef ENDLESS_WIN_WRITE_WATCH
+// Resolve the process-lifetime address once, before the first game access.
+// If the optional request fails, retain the static image and compare normally.
+static struct Game static_game;
+struct Game *ek_live_game = &static_game;
+__attribute__((constructor(101))) static void init_watched_game(void)
+{
+    const char *want = kfx_perf_option("KFX_SAVE_NATIVE", "1", kfx_local_performance());
+    if (want && !strcmp(want, "1"))
+    {
+        void *base = kernel_game_watch_alloc(sizeof(struct Game));
+        if (base) ek_live_game = (struct Game *)base;
+    }
+}
+#else
 struct Game game;
+#endif
 struct Configs *conf_baseline = NULL;
 
 void take_conf_baseline(void)

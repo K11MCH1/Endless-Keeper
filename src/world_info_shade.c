@@ -4,9 +4,11 @@
  */
 #include "pre_inc.h"
 #include "world_info_shade.h"
+#include "globals.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <SDL3/SDL.h>
 #if defined(__i386__) || defined(__x86_64__)
@@ -22,6 +24,9 @@
 #include "kfx/platform/PlatformManager.h"
 #include "kfx/renderer/RendererManager.h"
 #include "lag_watch.h"
+#include "kfx/renderer/RendererCosts.h"
+#include "bflib_keybrd.h"
+#include "kjm_input.h"
 #include "local_camera.h"
 #include "map_data.h"
 #include "ui_molten.h"
@@ -43,9 +48,39 @@
 #define MUTED UIC(192, 187, 181, 255)
 #define HAIRLINE UIC(255, 218, 164, 42)
 
+// Separate denominators: the driver can be submitting frame N while the
+// game prepares N+1. Adding the two threads would double-count elapsed time.
+enum { CostTurn, CostTerrain, CostSubmit, CostEffects, CostUI, CostOther, CostPresent,
+       CostBusy, CostCap, CostBoth, CostPoll, CostGap, CostCount };
+static const char *const game_names[CostCount] = {
+    "Game turns", "Terrain and objects", "World drawing", "Scene effects", "Game UI", "Other drawing",
+    "Present handoff", "Renderer busy", "FPS limiter", "Busy + limiter", "Input polling", "Unaccounted"
+};
+static const char *const render_names[RcCount] = {
+    "World commands", "Antialiasing", "Bloom", "Supersampling resolve", "Dynamic lighting",
+    "Heat shimmer", "Volumetric fog", "Depth fog", "Colour grading", "UI commands", "Frame fence",
+    "Image acquire", "Queue submit", "Queue present / swap", "Other render work"
+};
+
+enum { FrameSamples = 4096 };
+static struct {
+    uint64_t main[CostCount], game_ns[CostCount], peak, samples[FrameSamples];
+    uint64_t previous[CostCount], worst[CostCount], worst_frame;
+    unsigned long worst_turn;
+    struct RenderCosts render;
+    int64_t last;
+    unsigned frames, turns, displayed;
+    double mean, p50, p95, p99, per_turn;
+    uint32_t start, logged;
+    int trace;
+} costs;
+
 static struct UmHost panel;
 static struct {
     TbBool open, sampled, network, have_rate;
+    TbBool detail, held, close_pending;
+    float drop;
+    int extra;
     float slide, fps[HISTORY], alloc_rate;
     uint32_t last_frame, last_fps, last_stats, last_paint;
     uint32_t tx, rx, tx_rate, rx_rate;
@@ -54,10 +89,17 @@ static struct {
     char cpu[64];
 } shade;
 
-void world_info_shade_reset(void)
+static void reset_panel(void)
 {
     um_host_forget(&panel);
     memset(&shade, 0, sizeof(shade));
+}
+
+void world_info_shade_reset(void)
+{
+    reset_panel();
+    renderer_take_costs(&costs.render);
+    memset(&costs,0,sizeof(costs));
 }
 
 int world_info_shade_height(void)
@@ -87,7 +129,7 @@ static void cpu_name(void)
         snprintf(shade.cpu, sizeof(shade.cpu), "%d logical cores", SDL_GetNumLogicalCPUCores());
 }
 
-void world_info_shade_toggle(void)
+static void world_info_shade_toggle(void)
 {
     if (shade.slide == 0 && !shade.open)
     {
@@ -99,6 +141,194 @@ void world_info_shade_toggle(void)
             cpu_name();
     }
     shade.open = !shade.open;
+}
+
+void world_info_shade_keys(void)
+{
+    const TbBool down=lbKeyOn[KC_F3]!=0;
+    if (!shade.held && is_key_pressed(KC_F3,KMod_NONE))
+    {
+        shade.close_pending=shade.open;
+        if (!shade.open) world_info_shade_toggle();
+    }
+    if ((down || shade.held) && shade.open && is_key_pressed(KC_1,KMod_NONE))
+    {
+        clear_key_pressed(KC_1);
+        shade.detail=!shade.detail;
+        shade.close_pending=false;
+        shade.last_paint=0;
+        costs.logged=0;
+    }
+    if (!down && shade.close_pending)
+    {
+        shade.close_pending=false;
+        if (shade.open) world_info_shade_toggle();
+    }
+    shade.held=down;
+    lbKeyPressed[KC_F3]=0; // keep the physical down state for F3+1
+}
+
+int world_info_offenders_height(void) { return shade.extra; }
+
+void world_info_turn(int64_t ns)
+{
+    costs.main[CostTurn] += ns;
+    ++costs.turns;
+}
+
+void world_info_gate(int64_t ns, int busy, int capped)
+{
+    costs.main[busy ? (capped ? CostBoth : CostBusy) : CostCap] += ns;
+}
+
+void world_info_ui(int64_t ns) { costs.main[CostUI] += ns; }
+void world_info_poll(int64_t ns) { costs.main[CostPoll] += ns; }
+
+void world_info_scene(int64_t terrain,int64_t submit,int64_t effects)
+{
+    costs.main[CostTerrain]+=terrain;
+    costs.main[CostSubmit]+=submit;
+    costs.main[CostEffects]+=effects;
+}
+
+static void cost_report(const char *thread,const char *const *names,const uint64_t *ns,int count,unsigned frames)
+{
+    if (!frames) return;
+    uint64_t sum=0;
+    for (int i=0;i<count;i++) sum+=ns[i];
+    if (!sum) return;
+    char text[512]={0};
+    unsigned shown=0;
+    for (int r=0;r<count;r++)
+    {
+        int i=-1;
+        for (int j=0;j<count;j++)
+            if (!(shown&(1u<<j)) && ns[j] && (i<0 || ns[j]>ns[i])) i=j;
+        if (i<0) break;
+        shown|=1u<<i;
+        size_t n=strlen(text);
+        snprintf(text+n,sizeof(text)-n," %s %.2fms (%.1f%%)",names[i],ns[i]/1e6/frames,100.0*ns[i]/sum);
+    }
+    SYNCLOG("Performance offenders | %s wall spans per frame (%u frames) |%s",thread,frames,text);
+}
+
+static int compare_ns(const void *a, const void *b)
+{
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static double percentile(unsigned pct)
+{
+    return costs.samples[(costs.frames * pct + 99) / 100 - 1] / 1e6;
+}
+
+void world_info_frame(int64_t end, int64_t draw, int64_t present)
+{
+    static int trace_save;
+    const uint32_t now = (uint32_t)LbTimerClock();
+    if (!costs.last || end <= costs.last)
+    {
+        // The first handoff has no preceding gameplay frame. Exclude loading and menu costs.
+        costs.trace = getenv("KFX_FRAME_TIMING") != NULL;
+        trace_save = getenv("KFX_SAVE_TRACE") != NULL;
+        costs.start = now;
+        costs.last = end;
+        costs.frames = costs.turns = 0;
+        costs.peak = 0;
+        memset(costs.main, 0, sizeof(costs.main));
+        memset(costs.previous, 0, sizeof(costs.previous));
+        renderer_take_costs(&costs.render);
+        memset(&costs.render, 0, sizeof(costs.render));
+        SYNCLOG("Performance startup | first draw %.2f ms handoff %.2f ms", draw/1e6, present/1e6);
+        return;
+    }
+    const uint64_t elapsed = (uint64_t)(end - costs.last);
+    costs.last = end;
+    costs.samples[costs.frames++] = elapsed;
+    costs.main[CostOther] += draw;
+    costs.main[CostPresent] += present;
+    if (trace_save)
+    {
+        uint64_t delta[CostCount];
+        for (int i = 0; i < CostCount; ++i)
+            delta[i] = costs.main[i] - costs.previous[i];
+        SYNCLOG("BenchFrame %lu %lld %llu %lld %llu %lld %llu %llu", (unsigned long)get_gameturn(),
+            (long long)end, (unsigned long long)elapsed, (long long)draw, (unsigned long long)delta[CostUI],
+            (long long)present, (unsigned long long)delta[CostBusy], (unsigned long long)delta[CostTurn]);
+    }
+    if (elapsed > costs.peak)
+    {
+        costs.peak = elapsed;
+        costs.worst_frame = renderer_last_sealed_frame();
+        costs.worst_turn = (unsigned long)get_gameturn();
+        for (int i = 0; i < CostCount; ++i)
+            costs.worst[i] = costs.main[i] - costs.previous[i];
+    }
+    memcpy(costs.previous, costs.main, sizeof(costs.previous));
+    if (now - costs.start < 1000 && costs.frames < FrameSamples) return;
+
+    const uint64_t measured = costs.main[CostTerrain] + costs.main[CostSubmit] +
+        costs.main[CostEffects] + costs.main[CostUI];
+    const uint64_t draw_total = costs.main[CostOther];
+    costs.main[CostOther] -= min(measured, draw_total);
+    uint64_t wall = 0, known = 0;
+    for (unsigned i = 0; i < costs.frames; ++i) wall += costs.samples[i];
+    for (int i = 0; i < CostGap; ++i) known += costs.main[i];
+    // Network yields can nest a draw in a turn. Report overlaps rather than wrapping the remainder.
+    costs.main[CostGap] = wall > known ? wall - known : 0;
+    memcpy(costs.game_ns, costs.main, sizeof(costs.game_ns));
+    costs.displayed = costs.frames;
+    costs.mean = wall / 1e6 / costs.frames;
+    costs.per_turn = costs.turns ? costs.main[CostTurn] / 1e6 / costs.turns : 0;
+    qsort(costs.samples, costs.frames, sizeof(costs.samples[0]), compare_ns);
+    costs.p50 = percentile(50);
+    costs.p95 = percentile(95);
+    costs.p99 = percentile(99);
+    renderer_take_costs(&costs.render);
+    const TbBool detail = shade.open && shade.detail;
+    const uint32_t interval = detail ? 5000 : (costs.peak >= 50000000 ? 10000 : 60000);
+    if (costs.trace || !costs.logged || now - costs.logged >= interval)
+    {
+        costs.logged = now;
+        SYNCLOG("Performance offenders | %dx%d %s %u frames / %u ms peak frame %.2fms | AA %d bloom %d supersampling %d%% lighting %d fog %d particles %d",
+            MyScreenWidth,MyScreenHeight,RendererGetActiveType()==RENDERER_VULKAN ? "Vulkan" :
+            RendererGetActiveType()==RENDERER_OPENGL ? "OpenGL" : "Software",
+            costs.frames,(unsigned)(now-costs.start),costs.peak/1e6,(int)anti_aliasing_on,(int)bloom_level,
+            (int)supersampling_percent,(int)dynamic_light_level,(int)volumetric_fog_level,(int)particles_level);
+        SYNCLOG("Frame timing ms | mean %.3f p50 %.3f p95 %.3f p99 %.3f draw %.3f UI %.3f handoff %.3f busy %.3f cap %.3f both %.3f gap %.3f overlap %.3f turns %u per turn %.3f",
+            costs.mean, costs.p50, costs.p95, costs.p99, draw_total/1e6/costs.frames,
+            costs.game_ns[CostUI]/1e6/costs.frames, costs.game_ns[CostPresent]/1e6/costs.frames,
+            costs.game_ns[CostBusy]/1e6/costs.frames, costs.game_ns[CostCap]/1e6/costs.frames,
+            costs.game_ns[CostBoth]/1e6/costs.frames, costs.game_ns[CostGap]/1e6/costs.frames,
+            known > wall ? (known-wall)/1e6/costs.frames : 0, costs.turns, costs.per_turn);
+        // CostOther still holds inclusive draw in the per-frame snapshot.
+        const uint64_t *w = costs.worst;
+        const uint64_t accounted = w[CostTurn] + w[CostOther] + w[CostPresent] + w[CostBusy] +
+            w[CostCap] + w[CostBoth] + w[CostPoll];
+        SYNCLOG("Frame peak ms | frame %llu turn %lu total %.3f draw %.3f UI %.3f handoff %.3f busy %.3f cap %.3f both %.3f turns %.3f poll %.3f residual %.3f",
+            (unsigned long long)costs.worst_frame, costs.worst_turn, costs.peak/1e6, w[CostOther]/1e6,
+            w[CostUI]/1e6, w[CostPresent]/1e6, w[CostBusy]/1e6, w[CostCap]/1e6, w[CostBoth]/1e6,
+            w[CostTurn]/1e6, w[CostPoll]/1e6, ((double)costs.peak - accounted)/1e6);
+        if (costs.render.frames)
+            SYNCLOG("Worker peak ms | frame %llu total %.3f fence %.3f present %.3f",
+                (unsigned long long)costs.render.peak_frame, costs.render.peak_ns/1e6,
+                costs.render.peak_fence/1e6, costs.render.peak_present/1e6);
+        cost_report("main",game_names,costs.game_ns,CostCount,costs.frames);
+        cost_report("render submission",render_names,costs.render.ns,RcCount,costs.render.frames);
+        if (costs.render.gpu_samples)
+        {
+            const double divisor = 1e6 * costs.render.gpu_samples;
+            SYNCLOG("GPU timing ms | %u retired samples | total %.3f upload + world %.3f resolve + post %.3f overlays + output %.3f",
+                costs.render.gpu_samples, (costs.render.gpu_world + costs.render.gpu_post + costs.render.gpu_tail)/divisor,
+                costs.render.gpu_world/divisor, costs.render.gpu_post/divisor, costs.render.gpu_tail/divisor);
+        }
+    }
+    memset(costs.main, 0, sizeof(costs.main));
+    memset(costs.previous, 0, sizeof(costs.previous));
+    costs.frames = costs.turns = 0;
+    costs.peak = 0;
+    costs.start = now;
 }
 
 static void sample(uint32_t now)
@@ -282,9 +512,55 @@ static void system_specs(struct Column b)
     label(b, 140, 17, 0, IVORY, type == RENDERER_SOFTWARE ? "CPU rendering" : (*gpu ? gpu : "GPU unavailable"));
 }
 
+static void offenders(struct Column b)
+{
+    label(b,15,18,0,UM_GOLD_HI,"Performance offenders");
+    char timing[80];
+    if (costs.displayed)
+    {
+        snprintf(timing,sizeof(timing),"Frame %.2f ms    P95 %.2f    P99 %.2f", costs.mean, costs.p95, costs.p99);
+        label(b,37,14,0,IVORY,timing);
+    }
+    float y=58;
+    for (int pass=0;pass<2;pass++)
+    {
+        const uint64_t *ns=pass ? costs.render.ns : costs.game_ns;
+        const char *const *names=pass ? render_names : game_names;
+        const int count=pass ? RcCount : CostCount;
+        uint64_t total=0;
+        for (int i=0;i<count;i++) total+=ns[i];
+        if (pass && !total) continue;
+        const unsigned frames = pass ? costs.render.frames : costs.displayed;
+        if (pass && costs.render.gpu_samples)
+            snprintf(timing,sizeof(timing),"Render worker    GPU %.2f ms",
+                (costs.render.gpu_world + costs.render.gpu_post + costs.render.gpu_tail)/1e6/costs.render.gpu_samples);
+        else if (pass)
+            snprintf(timing,sizeof(timing),"Render worker");
+        else
+            snprintf(timing,sizeof(timing),"Main thread    %.2f ms / turn", costs.per_turn);
+        label(b,y,14,0,MINT,timing);
+        y+=22;
+        if (!total) { label(b,y,15,0,MUTED,"Sampling…"); break; }
+        unsigned shown=0;
+        for (int r=0;r<5;r++)
+        {
+            int best=-1;
+            for (int i=0;i<count;i++)
+                if (!(shown&(1u<<i)) && ns[i] && (best<0 || ns[i]>ns[best])) best=i;
+            if (best<0) break;
+            shown|=1u<<best;
+            char value[24];
+            snprintf(value,sizeof(value),"%.2f ms  %.0f%%",ns[best]/1e6/frames,100.0*ns[best]/total);
+            row(b,y,names[best],value);
+            y+=21;
+        }
+        y+=6;
+    }
+}
+
 static void paint(struct UiCanvas *c, float u, int columns, float left, float width, uint32_t now)
 {
-    const float w = (float)c->w, h = (float)c->h, top = (float)ui_safe_top;
+    const float w = (float)c->w, h = (float)c->h-shade.extra, top = (float)ui_safe_top;
     const float line = fmaxf(1, u);
     const float pulse = .5f + .5f * sinf(now * .003f);
     ui_fill_rrect(c, 0, 0, w, h, 0, UIC(14, 14, 21, 247), UIC(26, 21, 25, 230), false);
@@ -292,12 +568,15 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
     ui_fill_rrect(c, left, top+46*u, left+width, top+46*u+line, 0, HAIRLINE, HAIRLINE, false);
     char version[96];
     snprintf(version, sizeof(version), "Endless Keeper  %d.%d.%d-%s %s", VER_MAJOR, VER_MINOR, VER_RELEASE, ENDLESS_RELEASE, ENDLESS_STAGE);
-    ui_text_box(c, UiF_Head, 21*u, left, top, width-130*u, 46*u, 0, UM_LIGHT, 0, false, version);
+    ui_text_box(c, UiF_Head, 21*u, left, top, width-204*u, 46*u, 0, UM_LIGHT, 0, false, version);
 
     const float right = left + width, cy = top + 23*u;
-    ui_glow_rrect(c, right-115*u, cy-4*u, right-107*u, cy+4*u, 4*u, 8*u, UIC(73, 240, 203, 50 + 90*pulse));
-    ui_fill_rrect(c, right-115*u, cy-4*u, right-107*u, cy+4*u, 4*u, MINT, MINT, false);
-    ui_text_box(c, UiF_Body, 15*u, right-98*u, top, 50*u, 46*u, 0, MINT, u, false, "LIVE");
+    const float live = right-189*u;
+    ui_glow_rrect(c, live, cy-4*u, live+8*u, cy+4*u, 4*u, 8*u, UIC(73, 240, 203, 50 + 90*pulse));
+    ui_fill_rrect(c, live, cy-4*u, live+8*u, cy+4*u, 4*u, MINT, MINT, false);
+    ui_text_box(c, UiF_Body, 15*u, live+17*u, top, 50*u, 46*u, 0, MINT, u, false, "LIVE");
+    ui_stroke_rrect(c, right-112*u, cy-12*u, right-48*u, cy+12*u, 5*u, line, shade.detail ? MINT : UIC(247, 217, 163, 155));
+    ui_text_box(c, UiF_Body, 16*u, right-112*u, top, 64*u, 46*u, 1, shade.detail ? MINT : UM_LIGHT, 0, false, "F3 + 1");
     ui_stroke_rrect(c, right-38*u, cy-12*u, right, cy+12*u, 5*u, line, UIC(247, 217, 163, 155));
     ui_text_box(c, UiF_Body, 16*u, right-38*u, top, 38*u, 46*u, 1, UM_LIGHT, 0, false, "F3");
 
@@ -309,7 +588,7 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
             ui_fill_rrect(c, b.x-gap/2, b.y, b.x-gap/2+line, b.y+148*u, 0, HAIRLINE, HAIRLINE, false);
         if (i == 0) performance(b);
         if (i == 1) position(b);
-        if (i == 2) memory(b);
+        if (i == 2 && !(columns==2 && shade.extra>0)) memory(b);
         if (i == 3) system_specs(b);
     }
     if (columns == 2)
@@ -318,6 +597,21 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
     ui_fill_rrect(c, 0, h-10*u, w, h, 0, UIC(242, 116, 40, 0), UIC(239, 115, 53, 40), false);
     ui_fill_rrect(c, 0, h-2*line, w, h, 0, UIC(216, 105, 42, 195), UM_GOLD, true);
     ui_line_fade(c, w*(.32f+.06f*pulse), h-line, w*(.62f+.06f*pulse), 2*line, UM_LIGHT);
+    if (shade.extra>0)
+    {
+        // On narrow screens Memory is normally directly below Performance.
+        // Slide just that cell down and let it mask the unfolding rows.
+        const float span=pitch-gap, y=columns==2 ? top+216*u : h;
+        ui_fill_rrect(c,left-12*u,y,left+span+12*u,y+shade.extra,7*u,UIC(35,26,25,250),UIC(15,14,19,245),false);
+        struct Column b={c,left,y+6*u,span,u};
+        offenders(b);
+        if (columns==2)
+        {
+            ui_fill_rrect(c,left-12*u,y+shade.extra,left+span+12*u,c->h,0,UIC(18,16,22,255),UIC(26,21,25,255),false);
+            b.y=top+224*u+shade.extra;
+            memory(b);
+        }
+    }
 }
 
 void world_info_shade_draw(void)
@@ -343,7 +637,7 @@ void world_info_shade_draw(void)
     {
         shade.visible_height = 0;
         if (!shade.open)
-            world_info_shade_reset();
+            reset_panel();
         return;
     }
     sample(now);
@@ -352,8 +646,12 @@ void world_info_shade_draw(void)
     const float preferred = fmaxf(.8f, height / 920 * ui_scale_percent / 100);
     const int columns = width >= 1200 * fmaxf(.8f, preferred * .8f) ? 4 : 2;
     const float design_h = columns == 4 ? 224 : 390;
-    const float u = fminf(preferred, fminf(width / (columns * 300), height * .82f / design_h));
-    const int h = ui_safe_top + (int)ceilf(design_h * u);
+    const float u = fminf(preferred, fminf(width / (columns * 300), height * .96f / (design_h + (RendererIsGPUBackend() ? 342 : 204))));
+    shade.drop=fminf(1,fmaxf(0,shade.drop+(shade.detail ? 1 : -1)*dt*2));
+    const float detail_h=RendererIsGPUBackend() ? 342 : 204;
+    const int main_h=ui_safe_top+(int)ceilf(design_h*u);
+    shade.extra=(int)ceilf(shade.drop*detail_h*u);
+    const int h=main_h+shade.extra;
     if (now - shade.last_paint >= 100 || panel.canvas.w != MyScreenWidth || panel.canvas.h != h)
     {
         shade.last_paint = now;

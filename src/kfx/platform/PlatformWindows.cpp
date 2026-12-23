@@ -12,6 +12,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
+#include <psapi.h>
+#include "kfx/platform/SaveTrace.h"
 #include <shellapi.h>
 #include <stdio.h>
 #include <algorithm>
@@ -20,6 +22,18 @@
 #include <vector>
 #include "keeperfx.hpp" // is_running_under_wine (Steam), todo : maybe cleanup, meh
 #include "post_inc.h"
+
+uint64_t kfx_thread_cycles(void)
+{
+    ULONG64 cycles = 0;
+    return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? cycles : 0;
+}
+
+uint32_t kfx_process_faults(void)
+{
+    PROCESS_MEMORY_COUNTERS counters = {};
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)) ? counters.PageFaultCount : 0;
+}
 
 const char* PlatformWindows::GetOSVersion() const
 {

@@ -1222,11 +1222,20 @@ struct NsSkip {
 };
 static struct NsSkip skips[16];
 static int skip_count;
+// The region addresses and skip ranges are fixed at start. The plan contains offsets only.
+static TbBool shared_plan_ready;
+static int shared_plan = -1;
+static int local_diff_test = -1;
 #define SKIP_FIELD(field) do { if (skip_count < 16) { skips[skip_count].off = offsetof(struct Game, field); \
     skips[skip_count].len = sizeof(((struct Game *)0)->field); skip_count++; } } while (0)
 
 static void skips_setup(void)
 {
+    shared_plan_ready = false;
+    const char *mode = getenv("KFX_NET_PAGEPLAN");
+    shared_plan = mode ? atoi(mode) : 0;
+    if (getenv("KFX_TEST_LOOPBACK"))
+        SYNCLOG("Shared page plan active %d", shared_plan);
     skip_count = 0;
     SKIP_FIELD(conf);
     SKIP_FIELD(computer);
@@ -1379,6 +1388,12 @@ static void diff_region_page_w(struct NsPiece *pc, int r, size_t off)
                 sizeof(struct CreatureControl), CREATURES_COUNT, offsetof(struct CreatureControl, creature_control_flags),
                 CCFlg_Exists, sizeof(((struct CreatureControl *)0)->creature_control_flags)))
             return;
+        // Compare before walking every exclusion. Do not skip changed-to-zero pages.
+        if (shared_plan && memcmp(shadow[r] + off, rd->base + off, n) == 0)
+        {
+            pc->compared++;
+            return;
+        }
         excl_copy_page(shadow[r], rd->base, off, n);
     }
     struct MemHeadCtx c = {(uint8_t)r, (uint32_t)(off / NS_PAGE)};
@@ -1437,8 +1452,7 @@ static void diff_regions_job(uint32_t start, uint32_t end, uint32_t thread, void
     }
 }
 
-/** diff_region for every region, on the job threads; the same record and statistics. */
-static void diff_regions_parallel(void)
+static void prepare_shared_pages(void)
 {
     mem_entry_count = 0;
     for (int r = 0; r < NsR_Count; r++)
@@ -1478,6 +1492,16 @@ static void diff_regions_parallel(void)
             mem_entry_count++;
         }
     }
+    shared_plan_ready = true;
+}
+
+/** Every page still checks current bytes. Only the list of eligible offsets is reused. */
+static void diff_regions_parallel(void)
+{
+    if (!shared_plan || !shared_plan_ready)
+        prepare_shared_pages();
+    if (rec_failed)
+        return;
     pieces_reset(mem_entry_count, 16);
     kfx_parallel_for(piece_count, 1, diff_regions_job, NULL);
     for (uint32_t p = 0; p < piece_count; p++)
@@ -3762,10 +3786,41 @@ static void stream_clients(NetUserMask clients, size_t shared_end)
 }
 
 static void runs_check(size_t shared_end);
+// Exercise the real region diff on a local world without listening or sending any records.
+static void local_diff_probe(void)
+{
+    if (!world_mode_active() || network_is_active() || !regions[NsR_Game].base || kfx_job_threads() < 2)
+        return;
+    if (!server_started)
+    {
+        skips_setup();
+        if (!server_alloc())
+            return;
+        server_started = true;
+    }
+    const uint32_t before = parcheck_runs;
+    rec_begin(0);
+    const int64_t start = get_time_tick_ns();
+    if (parcheck_turn())
+        parcheck_shared();
+    else
+        diff_regions_parallel();
+    const int64_t elapsed = get_time_tick_ns() - start;
+    SYNCLOG("Local shared plan %d entries %u diff %.3f ms bytes %u checks %u mismatches %u failed %d",
+        shared_plan, (unsigned)mem_entry_count, (double)elapsed / 1e6, (unsigned)rec_len,
+        (unsigned)(parcheck_runs - before), (unsigned)parcheck_bad, (int)rec_failed);
+}
+
 void netstate_server_after_turn(void)
 {
     if (!netstate_is_server())
+    {
+        if (local_diff_test < 0)
+            local_diff_test = getenv("KFX_NET_LOCALCHECK") != NULL;
+        if (local_diff_test)
+            local_diff_probe();
         return;
+    }
     {
         /* the world list: the players seated and the seats there are; the hub, if this server runs one */
         int seated = 0;
@@ -5829,6 +5884,10 @@ void netstate_level_start(void)
 
 void netstate_level_end(void)
 {
+    shared_plan_ready = false;
+    free(mem_entry);
+    mem_entry = NULL;
+    mem_entry_count = mem_entry_cap = 0;
     for (int r = 0; r < NsR_Count; r++)
     {
         kernel_zero_pages_free(shadow[r], shadow_len[r]);

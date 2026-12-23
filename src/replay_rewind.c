@@ -194,6 +194,7 @@ static TbBool init_buffers(void)
         return true;
     if (snapshot_size == 0)
     {
+        kernel_save_watch_end(); /* first_chunk must be relative to the rewind ranges */
         kernel_tracking = kernel_memtracker_init();
         register_memtracker(&game, sizeof(game));
         register_memtracker(Triangles, sizeof(Triangles));

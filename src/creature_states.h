@@ -343,6 +343,8 @@ TbBool room_initially_valid_as_type_for_thing(const struct Room *room, RoomRole 
 TbBool room_still_valid_as_type_for_thing(const struct Room *room, RoomRole rrole, const struct Thing *thing);
 TbBool creature_job_in_room_no_longer_possible_f(const struct Room *room, CreatureJob jobpref, const struct Thing *thing, const char *func_name);
 #define creature_job_in_room_no_longer_possible(room, jobpref, thing) creature_job_in_room_no_longer_possible_f(room, jobpref, thing, __func__)
+TbBool creature_seek_bloody_pool(struct Thing *thing, TbBool dropped);
+TbBool creature_needs_blood_healing(const struct Thing *thing);
 TbBool creature_free_for_sleep(const struct Thing *thing,  CrtrStateId state);
 
 // Finding a nearby position to move during a job

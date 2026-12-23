@@ -184,6 +184,7 @@ void get_world_map_scroll(int *dir_x, int *dir_y, TbBool *fast);
 short game_is_busy_doing_gui_string_input(void);
 short get_gui_inputs(short gameplay_on);
 extern unsigned short const zoom_key_room_order[];
+TbBool input_test_possession_target(ThingIndex selected, ThingIndex other);
 TbBool check_current_gui_layer(long layer_id);
 TbBool process_cheat_heart_health_inputs(HitPoints *value, HitPoints max_health);
 TbControllerButtons get_game_key_controller_buttons(long key_id);

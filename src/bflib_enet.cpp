@@ -473,6 +473,22 @@ namespace
         if (port > 0)
             actual_port = (enet_uint16)port;
         ENetAddress address;
+        const char *local = getenv("KFX_TEST_LOOPBACK");
+        if (netstate_dedicated() && local && atoi(local) == 1 && !builtin_server_child())
+        {
+            // Test servers should fail closed if the requested local port is occupied.
+            enet_address_build_loopback(&address, ENET_ADDRESS_TYPE_IPV4);
+            address.port = actual_port;
+            host = enet_host_create(ENET_ADDRESS_TYPE_IPV4, &address, MAX_NET_CONNECTIONS, NUM_CHANNELS, 0, 0);
+            if (!host)
+                return Lb_FAIL;
+            host_is_dual_stack = 0;
+            enet_host_compress_with_range_coder(host);
+            norange_setup(host);
+            external_ipv4_port = 0;
+            LbNetLog("ENet: test server bound to 127.0.0.1 port %d\n", (int)actual_port);
+            return Lb_OK;
+        }
         if (builtin_server_child()) {
             /* single player's built-in server (Option B): this computer only - no firewall prompt, no router forward,
                nothing to find from outside; the port is the system's choice, told to the game by the ready file */

@@ -20,6 +20,7 @@
 #include "creature_states_spdig.h"
 #include "globals.h"
 #include "world_imp_heal.h"
+#include "world_undead.h"
 
 #include "bflib_sound.h"
 #include "config_sounds.h"
@@ -1479,6 +1480,7 @@ short imp_reinforces(struct Thing *thing)
 
 short creature_going_to_safety_for_toking(struct Thing *thing)
 {
+    if (undead_player_creature(thing)) { set_start_state(thing); return 0; }
     if (world_imp_heal_go_to_heart(thing))
         return 1; /* endless worlds: an Imp heals at its Heart (world_imp_heal.c) */
     struct Coord3d locpos = {};
@@ -1499,6 +1501,7 @@ short creature_going_to_safety_for_toking(struct Thing *thing)
 
 short imp_toking(struct Thing *creatng)
 {
+    if (undead_player_creature(creatng)) { set_start_state(creatng); return 0; }
     TRACE_THING(creatng);
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     if (world_imp_heal_applies(creatng) ? (creatng->health >= cctrl->max_health) /* endless: until whole */

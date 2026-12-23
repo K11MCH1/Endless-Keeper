@@ -118,6 +118,7 @@ long world_sh_damage(struct Thing *t, long hit)
             hit=min(hit,m->hp[i]);
             m->hp[i]-=hit;
             t->health=m->hp[i];
+            t->last_turn_damaged=game.play_gameturn;
             if (t->health) return hit;
             create_effect(&t->mappos,TngEff_ImpSpangleYellow,PLAYER_GOOD);
             if (a->kind==ShO_Standard) st->gates_done|=((1u<<p->ngates)-1u)&~1u;
@@ -175,7 +176,13 @@ static void sh_seals(const struct OpPlan *p, TbBool locked, TbBool protected_cor
     }
 }
 
-static struct Thing *sh_materialise(const struct ShGoal *a, MapSlabCoord sx, MapSlabCoord sy, int hp, int keeper)
+static int sh_full_health(int kind, int tier)
+{
+    static const int hp[ShO_COUNT]={320,180,160,240,210,160,450};
+    return hp[kind]+40*tier;
+}
+
+static struct Thing *sh_materialise(const struct ShGoal *a, int tier, MapSlabCoord sx, MapSlabCoord sy, int hp, int keeper)
 {
     static const char *const art[]={"SH_SWORD","SH_STANDARD","SH_BELL","SH_FOUNTAIN","SH_RACK","SH_CAGE","SH_ALTAR"};
     const long model=get_id(object_desc,"STATUE2");
@@ -204,6 +211,9 @@ static struct Thing *sh_materialise(const struct ShGoal *a, MapSlabCoord sx, Map
     }
     t->flags|=TAF_ShObjective;
     t->valuable.unusedparam=a->kind;
+    // The statue has no gold. Keep its initial HP in the replicated object payload
+    // so late joiners and thawed sites show the same fraction after damage.
+    t->valuable.gold_stored=sh_full_health(a->kind,tier);
     t->movement_flags|=TMvF_Immobile;
     t->health=hp;
     t->sprite_size=260;
@@ -360,12 +370,32 @@ static void sh_depart(struct Thing *t, struct CreatureControl *cc, const struct 
 
 /* Find the first closed door along a shortest route. Normal navigation
  * handles the open stretches. No attacks across walls or unbridged moats. */
+/* Both sides use combat instances and cooldowns. Retain existing fights. */
+TbBool world_sh_engage(struct Thing *c, struct Thing *target)
+{
+    if (!world_sh_freed(c) || !thing_is_creature(target) || target->owner!=PLAYER_GOOD) return false;
+    const long range=get_2d_distance(&c->mappos,&target->mappos);
+    if (range>8*COORD_PER_STL) return false;
+    struct CreatureControl *def=creature_control_get_from_thing(target);
+    CrAttackType attack=creature_can_have_combat_with_creature(c,target,range,1,0);
+    if (!def->combat_flags && creature_will_attack_creature(target,c))
+    {
+        CrAttackType reply=creature_can_have_combat_with_creature(target,c,range,1,0);
+        if (reply!=AttckT_Unset) set_creature_in_combat_to_the_death(target,c,reply);
+    }
+    return attack!=AttckT_Unset && creature_will_attack_creature(c,target) &&
+        set_creature_in_combat_to_the_death(c,target,attack);
+}
+
 static void sh_advance(struct Thing *c, struct Thing *target, const struct OpPlan *p)
 {
     int64_t x,y,tx,ty;
     sh_world(c,&x,&y);
     sh_world(target,&tx,&ty);
     if (!sh_contains(p,x,y) || !sh_contains(p,tx,ty)) return;
+    struct CreatureControl *ctrl=creature_control_get_from_thing(c);
+    if (ctrl->combat_flags || creature_is_being_unconscious(c) || thing_is_picked_up(c)) return;
+    if (target->class_id==TCls_Creature && world_sh_engage(c,target)) return;
     int from=OPI(p,x-p->x0,y-p->y0), to=OPI(p,tx-p->x0,ty-p->y0);
     static int prev[SH_SIDE*SH_SIDE], queue[SH_SIDE*SH_SIDE];
     memset(prev,-1,p->n*p->n*sizeof(*prev));
@@ -375,15 +405,29 @@ static void sh_advance(struct Thing *c, struct Thing *target, const struct OpPla
         for (int j=0; j<4; ++j)
         {
             int xx=queue[h]%p->n+sh_dx[j], yy=queue[h]/p->n+sh_dy[j];
+            if (!sh_in(p,xx,yy)) continue;
             int cell=sh_at(p,xx,yy);
             if (cell!=OpC_Door && cell!=OpC_Hall && cell!=OpC_Room && cell!=OpC_Floor &&
                 cell!=OpC_Yard && cell!=OpC_Path && cell!=OpC_Heart && cell!=OpC_Causeway) continue;
+            if (cell==OpC_Door)
+            {
+                MapSlabCoord dx,dy;
+                if (!world_engine_slab(p->x0+xx,p->y0+yy,&dx,&dy)) continue;
+                struct Thing *door=get_door_for_position(slab_subtile_center(dx),slab_subtile_center(dy));
+                if (thing_exists(door) && (door->flags & TAF_ShSealed)) continue;
+            }
             int k=OPI(p,xx,yy);
             if (prev[k]>=0) continue;
             prev[k]=queue[h];
             queue[n++]=k;
         }
-    if (prev[to]<0) return;
+    if (prev[to]<0)
+    {
+        // Live terrain may contain a player bridge or breach missing from the plan.
+        if (setup_person_move_close_to_position(c,target->mappos.x.stl.num,target->mappos.y.stl.num,NavRtF_Default))
+            c->continue_state=CrSt_CreatureDormant;
+        return;
+    }
     int dest=to;
     MapSlabCoord sx,sy;
     for (int k=to; k!=from; k=prev[k])
@@ -400,16 +444,17 @@ static void sh_advance(struct Thing *c, struct Thing *target, const struct OpPla
         (target->class_id==TCls_Door && dest==from))
     {
         struct CreatureControl *cc=creature_control_get_from_thing(c);
-        if (cc->instance_id!=CrInst_NULL) return;
+        if (target->class_id==TCls_Creature || cc->instance_id!=CrInst_NULL) return;
         set_start_state(c);
         set_creature_instance(c,CrInst_SWING_WEAPON_SWORD,0,NULL);
         apply_damage_to_thing(target,max(1,calculate_correct_creature_strength(c)),c->owner);
-        if (thing_exists(target) && target->class_id==TCls_Creature && target->health>0 &&
-            !creature_control_get_from_thing(target)->combat_flags)
-            apply_damage_to_thing(c,max(1,calculate_correct_creature_strength(target)),PLAYER_GOOD);
         return;
     }
-    if (world_engine_slab(p->x0+dest%p->n,p->y0+dest/p->n,&sx,&sy)) sh_walk(c,sx,sy);
+    // A route across a large site may be longer than the engine will accept.
+    // Retry progressively closer waypoints on that route, down to the next slab.
+    for (int k=dest,step=0; k!=from; k=prev[k],step++)
+        if ((step%6==0 || prev[k]==from) &&
+            world_engine_slab(p->x0+k%p->n,p->y0+k/p->n,&sx,&sy) && sh_walk(c,sx,sy)) return;
 }
 
 static void sh_rescue_turn(void)
@@ -458,26 +503,33 @@ static void sh_rescue_turn(void)
             /* A Champion blocks the last objective until defeated. */
             TbBool champion=thing_exists(best) && (best->flags & TAF_ShSealed);
             if (champion) best=INVALID_THING;
-            distance=4*COORD_PER_STL;
+            /* A nearby defender can interrupt the march. Otherwise pursue the
+             * blocking boss, then the mission target, then the nearest hero. */
+            int priority=thing_exists(best) ? 2 : 4;
+            distance=INT_MAX;
             int steps=list->count+1;
             for (ThingIndex i=list->index; i && --steps>=0;)
             {
                 struct Thing *t=thing_get(i);
                 if (thing_is_invalid(t)) break;
                 i=t->next_of_class;
-                if (t->owner!=PLAYER_GOOD || t->health<=0 || creature_is_kept_in_custody(t)) continue;
+                if (t->owner!=PLAYER_GOOD || t->health<=0 || creature_is_kept_in_custody(t) ||
+                    creature_is_being_unconscious(t) || thing_is_picked_up(t)) continue;
                 int64_t xx,yy;
                 sh_world(t,&xx,&yy);
                 if (!sh_contains(p,xx,yy)) continue;
                 int d=get_2d_distance(&c->mappos,&t->mappos);
-                if (d<distance && creature_can_navigate_to(c,&t->mappos,NavRtF_Default))
+                const TbBool boss=(champion && (t->flags & TAF_ShCaptain)) ||
+                    (m->avatar && creature_control_get_from_thing(t)->party.original_objective==SH_AVATAR);
+                int rank=boss ? 1 : 3;
+                if (d<4*COORD_PER_STL && (priority>0 || d<distance) &&
+                    creature_can_navigate_to(c,&t->mappos,NavRtF_Default)) rank=0;
+                if (rank<priority || (rank==priority && d<distance))
                 {
                     best=t;
+                    priority=rank;
                     distance=d;
                 }
-                else if (!thing_exists(best) || (distance==4*COORD_PER_STL && champion && (t->flags & TAF_ShCaptain)) ||
-                    (distance==4*COORD_PER_STL && m->avatar && creature_control_get_from_thing(t)->party.original_objective==SH_AVATAR))
-                    best=t;
             }
             if (thing_exists(best)) sh_advance(c,best,p);
             break;
@@ -554,8 +606,7 @@ static int sh_mission(const struct OpPlan *p, struct OpState *st, const ThingInd
     struct ShMission *m=&d->mission;
     if (!m->ready)
     {
-        static const int hp[]={320,180,160,240,210,160,450};
-        for (int i=0; i<p->goals; ++i) m->hp[i]=hp[p->goal[i].kind]+40*p->tier;
+        for (int i=0; i<p->goals; ++i) m->hp[i]=sh_full_health(p->goal[i].kind,p->tier);
         m->ready=1;
     }
     if (intruder!=PLAYER_NONE && !m->started)
@@ -585,7 +636,7 @@ static int sh_mission(const struct OpPlan *p, struct OpState *st, const ThingInd
         if (!world_engine_slab(p->x0+a->x,p->y0+a->y,&x,&y)) continue;
         if (a->kind==ShO_Cage && !m->hp[i]) sh_release(m,x,y,d->last_upper);
         if (a->kind==ShO_Fountain && m->hp[i]) sh_fountain(m,x,y,leader);
-        struct Thing *t=sh_materialise(a,x,y,m->hp[i],a->kind==ShO_Fountain ? m->corrupted : 0);
+        struct Thing *t=sh_materialise(a,p->tier,x,y,m->hp[i],a->kind==ShO_Fountain ? m->corrupted : 0);
         if (!thing_exists(t)) continue;
         if (a->kind==ShO_Bell && sh_ring(p,st,alive,x,y)) *alarm=true;
         if (a->kind==ShO_Altar)

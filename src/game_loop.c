@@ -58,6 +58,7 @@
 #include "scrcapt.h"
 #include "frontmenu_ingame_evnt.h"
 #include "engine_redraw.h"
+#include "engine_render.h"
 #include "bflib_crash.h"
 #include "gui_topmsg.h"
 #include "front_easter.h"
@@ -70,6 +71,7 @@
 
 #include "kfx/save/SaveManager.h"
 #include "world_stream.h"
+#include "world_menu.h"
 #include "world_info_shade.h"
 #include "world_hand_predict.h"
 #include "net_state.h"
@@ -589,15 +591,20 @@ void gameplay_loop_draw()
             last_drawn = now;
     }
 
+    const TbBool capped = fps_limit_current > 0 && process_frame_time < 1.0;
     const TbBool renderer_busy = do_draw && gameplay_present_busy();
-    if ((fps_limit_current > 0 && process_frame_time < 1.0) || renderer_busy) {
+    if (capped || renderer_busy) {
+        const int64_t gate_start = get_time_tick_ns();
         do_draw = false;
         frametime_start_measurement(Frametime_Sleep);
         const long double turns_per_millisecond = turns_per_second * multiplayer_clock_adjust * max(local_state.fast_forward, 1) / 1000.L;
         if (local_state.process_turn_time + turns_per_millisecond < 1.0) {
-            SDL_Delay(1);
+            if (!SaveManager_PrimeIdle())
+                SDL_Delay(1);
         }
         frametime_end_measurement(Frametime_Sleep);
+        if (world_mode_active())
+            world_info_gate(get_time_tick_ns() - gate_start, renderer_busy, capped);
         return;
     }
 
@@ -637,6 +644,7 @@ void gameplay_loop_draw()
         RendererPresentFrame();
         const int64_t lag_present_t1 = get_time_tick_ns();
         lag_watch_frame(lag_present_t0 - lag_draw_t0, lag_present_t1 - lag_present_t0);
+        if (world_mode_active()) world_info_frame(lag_present_t1, lag_present_t0-lag_draw_t0, lag_present_t1-lag_present_t0);
     }
     frametime_end_measurement(Frametime_Draw);
 
@@ -755,7 +763,11 @@ static void gameplay_loop_logic()
        again (it went into the next turn's input too): once a turn, as single player reads it */
     const TbBool input_held = builtin_server_direct_holds_input();
     if (!input_held)
+    {
+        const int64_t poll_start = get_time_tick_ns();
         poll_inputs();
+        if (world_mode_active()) world_info_poll(get_time_tick_ns() - poll_start);
+    }
     const TbBool rewind_held = !input_held && is_game_key_pressed(Gkey_DumpToOldPos, false, true) && !a_menu_window_is_active()
         && !flag_is_set(get_local_user_state()->init_flags, UsrIF_NewMPMessage);
     local_state.rewinding = rewind_held && replay_rewind_available();
@@ -898,7 +910,9 @@ static void gameplay_loop_logic()
         update();
     netstate_server_after_turn();
     crash_and_lag_tests();
-    lag_watch_turn(get_time_tick_ns() - lag_turn_t0, local_state.fast_forward == 0);
+    const int64_t elapsed_turn_ns=get_time_tick_ns()-lag_turn_t0;
+    lag_watch_turn(elapsed_turn_ns, local_state.fast_forward == 0);
+    if (world_mode_active()) world_info_turn(elapsed_turn_ns);
 
     frametime_end_measurement(Frametime_Logic);
 
@@ -983,6 +997,7 @@ static void keeper_gameplay_loop(void)
     SYNCDBG(0,"Entering the gameplay loop for level %d",(int)get_loaded_level_number());
     LbErrorParachuteUpdate(); // For some reasone parachute keeps changing; Remove when won't be needed anymore
 
+    SaveManager_PrimeSnapshot();
     initial_time_point();
     LbSleepExtInit();
 
@@ -999,6 +1014,11 @@ static void keeper_gameplay_loop(void)
 
         frametime_end_measurement(Frametime_FullFrame);
     } // end while
+    // A direct exit can bypass the next level's world_level_end. Join the
+    // last writer and publish its outcome while the world and filesystem live.
+    world_autosave_finish();
+    SaveManager_DropSnapshot();
+    engine_drop_fog_cache();
     SYNCDBG(0,"Gameplay loop finished after %lu turns",(unsigned long)get_gameturn());
     world_info_shade_reset();
 

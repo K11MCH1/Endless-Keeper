@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "world_debug_menu.h"
+#include "ui_edit.h"
 #include "world_attract.h"
 
 #include "bflib_basics.h"
@@ -158,6 +159,7 @@ static TbBool wdb_allowed(void)
         wdb_placing = false;
         wdb_list_open = false;
         wdb_bar_drag = false;
+        if (wdb_focus!=WC_None) LbStopTextInput();
         wdb_focus = WC_None;
     }
     if (world_debug_fog_off && (!allowed || wdb_fog_locked()))
@@ -862,6 +864,7 @@ static void wdb_commit_field(void)
         if (wdb_typed[0] != '\0')
             wdb_level = (int)max(1L, min((long)CREATURE_MAX_LEVEL_LIMIT, v));
     }
+    LbStopTextInput();
     wdb_focus = WC_None;
     wdb_typed[0] = '\0';
 }
@@ -880,31 +883,8 @@ static void wdb_typing(void)
 {
     if (wdb_focus == WC_None)
         return;
-    static const TbKeyCode digits[10] = {KC_0, KC_1, KC_2, KC_3, KC_4, KC_5, KC_6, KC_7, KC_8, KC_9};
-    static const TbKeyCode pad[10] = {KC_NUMPAD0, KC_NUMPAD1, KC_NUMPAD2, KC_NUMPAD3, KC_NUMPAD4, KC_NUMPAD5, KC_NUMPAD6,
-        KC_NUMPAD7, KC_NUMPAD8, KC_NUMPAD9};
-    const size_t cap = (wdb_focus == WC_GoldField) ? 9 : 3;
-    for (int d = 0; d < 10; d++)
-    {
-        if (is_key_pressed(digits[d], KMod_DONTCARE) || is_key_pressed(pad[d], KMod_DONTCARE))
-        {
-            clear_key_pressed(digits[d]);
-            clear_key_pressed(pad[d]);
-            const size_t n = strlen(wdb_typed);
-            if ((n < cap) && !((n == 0) && (d == 0)))
-            {
-                wdb_typed[n] = (char)('0' + d);
-                wdb_typed[n + 1] = '\0';
-            }
-        }
-    }
-    if (is_key_pressed(KC_BACK, KMod_DONTCARE))
-    {
-        clear_key_pressed(KC_BACK);
-        const size_t n = strlen(wdb_typed);
-        if (n > 0)
-            wdb_typed[n - 1] = '\0';
-    }
+    if (lbInkey!=KC_ESCAPE && lbInkey!=KC_RETURN && lbInkey!=KC_NUMPADENTER)
+        ui_edit_number(wdb_typed,wdb_focus==WC_GoldField ? 9 : 3);
     if (is_key_pressed(KC_RETURN, KMod_DONTCARE) || is_key_pressed(KC_NUMPADENTER, KMod_DONTCARE))
     {
         clear_key_pressed(KC_RETURN);
@@ -914,6 +894,7 @@ static void wdb_typing(void)
     if (is_key_pressed(KC_ESCAPE, KMod_DONTCARE))
     {
         clear_key_pressed(KC_ESCAPE);
+        if (wdb_focus!=WC_None) LbStopTextInput();
         wdb_focus = WC_None;
         wdb_typed[0] = '\0';
     }
@@ -964,6 +945,7 @@ static void wdb_click(int id)
     case WC_GoldField:
     case WC_LevelField:
         wdb_focus = id;
+        LbStartNumberInput();
         wdb_typed[0] = '\0';
         break;
     case WC_GoldGive:
@@ -1119,6 +1101,12 @@ TbBool world_debug_menu_inputs(void)
         wdb_click(WC_Tab);
         return true;
     }
+    if (right_button_clicked)
+    {
+        int field=wdb_hit(GetMouseX(),GetMouseY());
+        if (field!=wdb_focus && (field==WC_GoldField || field==WC_LevelField)) wdb_click(field);
+    }
+    if (wdb_focus!=WC_None && ui_edit_input(wdb_typed,wdb_focus==WC_GoldField ? 10 : 4,EditNumber)) return true;
     wdb_typing();
     if (wdb_focus != WC_None)
     {

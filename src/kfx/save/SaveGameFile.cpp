@@ -9,6 +9,7 @@
 #include "game_legacy.h"
 #include "game_merge.h"
 #include "kfx/platform/IPlatform.h"
+#include "kfx/platform/SaveTrace.h"
 #include "lua_base.h"
 #include "kfx_jobs.h"
 #include "world_stream.h"
@@ -19,6 +20,7 @@
 #include <cstring>
 
 #include "kfx/save/SaveManager_Internal.h"
+#include "kfx/save/core/save_game_probe.h"
 #include "kfx/save/core/save_bytes.h"
 #include "kfx/save/core/save_inspect.h"
 #include "kfx/save/core/save_migrate.h"
@@ -31,7 +33,8 @@
 namespace savegame {
 
 enum SaveResult Build(const Game *game_state, const IntralevelData *ilvl, const Configs *baseline,
-    const char *lua_data, uint32_t lua_len, const CatalogueEntry *centry, SaveBuffer *out, SaveError *err)
+    const char *lua_data, uint32_t lua_len, const CatalogueEntry *centry, SaveBuffer *out, SaveError *err,
+    SaveBuffer *record_cache, SaveRecordIndex *index)
 {
     SaveBufferOwner meta, schema_buffer, nams, conf, gamebuf, ilvlbuf;
     int64_t bt[8] = {0}; /* (singleplayer pass 2026-11-28: where building a save goes) */
@@ -52,19 +55,68 @@ enum SaveResult Build(const Game *game_state, const IntralevelData *ilvl, const 
         else if (save_buf_u32(&conf, 0) != 0) /* no level set up yet: an overlay with no entries */
             result = save_fail(err, SVR_NoMemory, "out of memory");
     }
+    const bool trace = getenv("KFX_SAVE_TRACE") != nullptr;
+    const uint32_t faults = trace ? kfx_process_faults() : 0;
+    const uint64_t cycles = trace ? kfx_thread_cycles() : 0;
     bt[3] = get_time_tick_ns();
     if (result == SVR_Ok)
     {
         /* Endless GAME records are about 126 MB. Reserve the final growth
          * step once to avoid copying earlier buffers on a fragmented heap.
          * The normal growable writer also handles a failed reservation. */
-        if (sizeof(Game) >= (128u << 20)) {
-            gamebuf.data = static_cast<uint8_t *>(malloc(128u << 20));
-            if (gamebuf.data) gamebuf.cap = 128u << 20;
+        const char *sparse = getenv("KFX_SAVE_ZERO_RUNS");
+        // Reuse canonical groups only with a matching input mirror and index.
+        // Otherwise use the allocation alone and rewrite all bytes.
+        auto encode_game = [&]() {
+            if (!index)
+                return save_encode_record(&gamebuf, &save_desc_Game, game_state, SVM_Save, err);
+            index->profile = nullptr;
+            if (trace && getenv("KFX_SAVE_FIELDS"))
+                index->profile = [](const char *name, uint32_t bytes, uint32_t reused, uint64_t ns) {
+                    if (ns >= 100000 || bytes >= 262144)
+                        SAVELOG("RecordField %s %u %u %llu", name, bytes, reused, (unsigned long long)ns);
+                };
+            const auto status = save_encode_indexed(&gamebuf, &save_desc_Game, game_state, err, index);
+            if (trace)
+            {
+                SAVELOG("RecordReuse %u %u %u %u", index->count, index->reused, index->moved, gamebuf.len);
+                if (index->local_defaults || getenv("KFX_SAVE_THINGS"))
+                    SAVELOG("ThingGroups %u %u %u", index->thing_group, index->thing_checked, index->thing_reused);
+                if (index->local_defaults || getenv("KFX_SAVE_BOOL"))
+                    SAVELOG("RecordFlags %u", index->normalized);
+                if (index->local_defaults || getenv("KFX_SAVE_SHIFT"))
+                    SAVELOG("RecordShift %u", index->shifted);
+            }
+            return status;
+        };
+        if (record_cache && record_cache->data)
+        {
+            gamebuf.data = record_cache->data;
+            gamebuf.cap = record_cache->cap;
+            *record_cache = SaveBuffer{};
+            if (trace) SAVELOG("GAME writer reusing %u bytes", (unsigned)gamebuf.cap);
+            result = encode_game();
         }
-        result = save_encode_record(&gamebuf, &save_desc_Game, game_state, SVM_Save, err);
+        else if (!record_cache && sizeof(Game) >= (128u << 20) && sparse && atoi(sparse) > 0)
+        {
+            uint32_t skipped = 0;
+            result = save_encode_reserved(&gamebuf, &save_desc_Game, game_state, SVM_Save, err, &skipped);
+            SAVELOG("GAME zero runs skipped %u bytes", (unsigned)skipped);
+        }
+        else
+        {
+            if (sizeof(Game) >= (128u << 20)) {
+                gamebuf.data = static_cast<uint8_t *>(malloc(128u << 20));
+                if (gamebuf.data) gamebuf.cap = 128u << 20;
+            }
+            if (index) index->count = 0;
+            result = encode_game();
+        }
     }
     bt[4] = get_time_tick_ns();
+    if (trace)
+        SAVELOG("BenchRecord %lld %lld %llu %u", (long long)bt[3], (long long)bt[4],
+            (unsigned long long)(kfx_thread_cycles() - cycles), (unsigned)(kfx_process_faults() - faults));
     if ((result == SVR_Ok) && (getenv("KFX_SAVE_ENCCHECK") != nullptr))
     {
         /* test switch: the GAME record built again field by field, compared byte for byte */
@@ -89,17 +141,56 @@ enum SaveResult Build(const Game *game_state, const IntralevelData *ilvl, const 
     add(SCID_Schema, schema_buffer, true);
     add(SCID_Names, nams, true);
     add(SCID_Config, conf, true);
+    const char *early = getenv("KFX_SAVE_EARLY_ZERO");
+    SaveGameProbe probe{};
+    probe.index = index;
+    probe.early = early && atoi(early) == 1 && save_codec_choice() == SCC_Zstd;
     const int64_t game_t0 = get_time_tick_ns();
     const uint32_t game_at = out->len;
     if (save_codec_choice() == SCC_Ksc)
         succeeded = succeeded && (save_chunk_add_ksc(out, SCID_Game, SCF_Required, &gamebuf, schema_buffer.data,
             schema_buffer.len, "Game") == 0); /* KFX_SAVE_CODEC=ksc (research prototype 2026-11-28) */
+    else if (trace || probe.early || (index && index->frames))
+        succeeded = succeeded && (save_game_chunk(out, &gamebuf, &probe) == 0);
     else
         add(SCID_Game, gamebuf, true);
+    if (succeeded && index && index->frames)
+    {
+        if (!probe.frames)
+            SAVELOG("GAME frame fallback to ordinary compression");
+        else if (trace)
+            SAVELOG("FrameCache %u %u %u %u", probe.frames, probe.reused_frames, probe.reused_bytes, index->frames->target);
+        if (getenv("KFX_SAVE_ENCCHECK"))
+        {
+            SaveChunk chunk{};
+            uint8_t *decoded = nullptr;
+            uint32_t length = 0;
+            SaveError check{};
+            const uint8_t *head = out->data + game_at;
+            bool same = save_chunk_head(head, out->len - game_at - SAVE_CHUNK_HEADER_SIZE, &chunk, &check) == SVR_Ok;
+            chunk.body = head + SAVE_CHUNK_HEADER_SIZE;
+            same = same && save_chunk_unpack(&chunk, &decoded, &length, &check) == SVR_Ok &&
+                length == gamebuf.len && !memcmp(decoded, gamebuf.data, length);
+            free(decoded);
+            SAVELOG("FrameCheck %s", same ? "identical" : "DIFFERENT");
+            if (!same) return save_fail(err, SVR_Damaged, "GAME frame verification failed");
+        }
+    }
+    if (succeeded && (trace || probe.early))
+        SAVELOG("BenchChunk %lld %lld %lld %lld %u %u %u", (long long)game_t0, (long long)get_time_tick_ns(),
+            (long long)probe.pack_ns, (long long)probe.crc_ns, probe.hits, probe.attempts,
+            (unsigned)(out->len - game_at - 20));
     if (succeeded)
         SAVELOG("GAME chunk: %u bytes stored as %u (%s) in %.1f ms", (unsigned)gamebuf.len, (unsigned)(out->len - game_at - 20),
             (save_codec_choice() == SCC_Ksc) ? "ksc" : (save_codec_choice() == SCC_Zstd) ? "zstd" : "zlib",
             (double)(get_time_tick_ns() - game_t0) / 1e6);
+    // Never pin a grown allocation. Release as usual on encoding or chunk failure.
+    if (succeeded && record_cache && gamebuf.cap == (128u << 20))
+    {
+        record_cache->data = gamebuf.data;
+        record_cache->cap = gamebuf.cap;
+        gamebuf.data = nullptr;
+    }
     save_buf_free(&gamebuf); /* the container now owns its own copy */
     add(SCID_Level, ilvlbuf, true);
     if (lua_len > 0)
@@ -170,7 +261,7 @@ struct RawChunk {
 };
 
 struct RawChunks {
-    RawChunk meta, schema, nams, conf, game, ilvl, lua, world;
+    RawChunk meta, schema, nams, conf, game_chunk, ilvl, lua, world;
     uint16_t minor = 0;     /* the file's schema revision */
 };
 
@@ -182,7 +273,7 @@ RawChunk *chunk_for(RawChunks &chunks, uint32_t id)
     case SCID_Schema: return &chunks.schema;
     case SCID_Names:  return &chunks.nams;
     case SCID_Config: return &chunks.conf;
-    case SCID_Game:   return &chunks.game;
+    case SCID_Game:   return &chunks.game_chunk;
     case SCID_Level:  return &chunks.ilvl;
     case SCID_Lua:    return &chunks.lua;
     case SCID_World:  return &chunks.world;
@@ -307,8 +398,8 @@ enum SaveResult Read(IFileSystem &filesystem, const char *fname, CatalogueEntry 
         return result;
     SAVELOG("read \"%s\": %u bytes, chunks unpacked in %.1f ms (GAME %s)", fname, (unsigned)filebuf.size(),
         (double)(get_time_tick_ns() - read_t0) / 1e6,
-        (chunks.game.flags & SCF_Ksc) ? "ksc" : (chunks.game.flags & SCF_Zstd) ? "zstd" : (chunks.game.flags & SCF_Zlib) ? "zlib" : "raw");
-    if (!chunks.meta.present || !chunks.schema.present || !chunks.game.present || !chunks.ilvl.present)
+        (chunks.game_chunk.flags & SCF_Ksc) ? "ksc" : (chunks.game_chunk.flags & SCF_Zstd) ? "zstd" : (chunks.game_chunk.flags & SCF_Zlib) ? "zlib" : "raw");
+    if (!chunks.meta.present || !chunks.schema.present || !chunks.game_chunk.present || !chunks.ilvl.present)
         return save_fail(err, SVR_Damaged, "the save is missing a required chunk");
 
     SaveFileSchemaOwner file_schema;
@@ -339,9 +430,9 @@ enum SaveResult Read(IFileSystem &filesystem, const char *fname, CatalogueEntry 
         result = save_decode_record(&decoder, &save_desc_CatalogueEntry, chunks.meta.data.get(), chunks.meta.len, &used, centry, err);
         if (result == SVR_Ok)
         {
-            save_decoder_set_chunk_flags(&decoder, chunks.game.flags);
+            save_decoder_set_chunk_flags(&decoder, chunks.game_chunk.flags);
             const int64_t dt0 = get_time_tick_ns();
-            result = save_decode_record(&decoder, &save_desc_Game, chunks.game.data.get(), chunks.game.len, &used, game_state, err);
+            result = save_decode_record(&decoder, &save_desc_Game, chunks.game_chunk.data.get(), chunks.game_chunk.len, &used, game_state, err);
             SAVELOG("GAME record read in %.1f ms", (double)(get_time_tick_ns() - dt0) / 1e6);
             if ((result == SVR_Ok) && (getenv("KFX_SAVE_DECCHECK") != nullptr))
             {
@@ -349,11 +440,11 @@ enum SaveResult Read(IFileSystem &filesystem, const char *fname, CatalogueEntry 
                 Game *walk = static_cast<Game *>(calloc(1, sizeof(Game)));
                 SaveDecoderOwner d2;
                 save_decoder_init(&d2, &file_schema, SVM_Save);
-                save_decoder_set_chunk_flags(&d2, chunks.game.flags);
+                save_decoder_set_chunk_flags(&d2, chunks.game_chunk.flags);
                 uint32_t used2 = 0;
                 SaveError e2;
                 const bool same = (walk != nullptr) &&
-                    (save_decode_record_walk(&d2, &save_desc_Game, chunks.game.data.get(), chunks.game.len, &used2, walk, &e2) == SVR_Ok) &&
+                    (save_decode_record_walk(&d2, &save_desc_Game, chunks.game_chunk.data.get(), chunks.game_chunk.len, &used2, walk, &e2) == SVR_Ok) &&
                     (used2 == used) && (memcmp(walk, game_state, sizeof(Game)) == 0);
                 SAVELOG("decode check: GAME record %s", same ? "identical to the field walk" : "DIFFERENT");
                 free(walk);

@@ -24,6 +24,7 @@
 #include "map_utils.h"
 #include "thing_data.h"
 #include "thing_creature.h"
+#include "light_data.h"
 #include "thing_objects.h"
 #include "thing_list.h"
 #include "thing_effects.h"
@@ -322,6 +323,24 @@ RoomKind undead_room(ThingModel m)
     if (m == get_id(creature_desc, "ZOMBIE") || m == get_id(creature_desc, "SHADOW")) return RoK_LAIR;
     return RoK_NONE;
 }
+/* Older saves can contain either the original glow or a full-sized light
+ * from a Hand drop. Leave held creatures without a light until dropped. */
+void restore_wisp_lights(void)
+{
+    const int model = get_id(creature_desc, "WILL_O_WISP");
+    if (model <= 0) return;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    int left = list->count;
+    for (ThingIndex id = list->index; id && left-- > 0;)
+    {
+        struct Thing *t = thing_get(id);
+        if (!thing_is_creature(t)) break;
+        if (t->model == model && light_is_light_allocated(t->light_id))
+            illuminate_creature(t);
+        id = t->next_of_class;
+    }
+}
+
 void undead_setup(PlayerNumber p)
 {
     struct Dungeon *d = get_dungeon(p);

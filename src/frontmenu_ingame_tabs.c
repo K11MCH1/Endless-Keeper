@@ -1939,6 +1939,10 @@ void gui_area_room_button(struct GuiButton *gbtn)
 
 void pick_up_next_creature(struct GuiButton *gbtn)
 {
+#ifdef KFX_ANDROID
+    // Portrait taps cycle the camera. The three job count buttons still pick up.
+    if (world_mode_active()) { gui_go_to_next_creature(gbtn); return; }
+#endif
     int kind;
 
     int i = gbtn->btype_value & LbBFeF_IntValueMask;
@@ -3129,7 +3133,8 @@ void update_room_tab_to_config(void)
     }
     world_side_tabs_merge(GMnu_ROOM); /* endless: the second page's kinds with the first's (the modern side panel) */
     // Update active menu
-    if (get_user_view_type(get_my_user()) == PVT_DungeonTop)
+    // During the opening Heart zoom the live menu can already exist.
+    if (world_mode_active() || get_user_view_type(get_my_user()) == PVT_DungeonTop)
     {
         if (menu_is_active(GMnu_ROOM))
         {

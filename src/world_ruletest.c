@@ -80,6 +80,8 @@
 #include "world_daynight.h"
 #include "world_game_menu.h"
 #include "world_info_shade.h"
+#include "ui_edit.h"
+#include "front_input.h"
 #include "bflib_keybrd.h"
 #include "bflib_video.h"
 #include "world_gen.h"
@@ -887,9 +889,9 @@ static void rt_handrange_server(void)
         born = first->creation_turn;
         world_consecrate_combat_turn(monk, enemy);
         rt_check("local", !can_thing_be_picked_up_by_player(enemy, h) &&
-            !can_drop_thing_here(slab_subtile_center(x + 5), fy, h, false) &&
-            can_drop_thing_here(slab_subtile_center(x + 6), fy, h, false),
-            "enemy circle blocks the centre and edge but allows the sixth slab");
+            !can_drop_thing_here(slab_subtile_center(x + 2), fy, h, false) &&
+            can_drop_thing_here(slab_subtile_center(x + 3), fy, h, false),
+            "enemy circle blocks the centre and edge but allows the third slab");
         int count = 0;
         for (int i = 0; i < 2; i++)
             count += dump_first_held_thing_on_map(h, fx, fy, true);
@@ -1758,9 +1760,15 @@ static void rt_shade_client(void)
             first = height;
         rising |= height > first;
     }
+    if (turn==122) keyboardControl(KActn_KEYDOWN,KC_F3,KMod_NONE,0);
+    if (turn==124) keyboardControl(KActn_KEYDOWN,KC_1,KMod_NONE,0);
+    if (turn==125) keyboardControl(KActn_KEYUP,KC_1,KMod_NONE,0);
+    if (turn==126) keyboardControl(KActn_KEYUP,KC_F3,KMod_NONE,0);
     if (turn == 145)
     {
         full = height;
+        rt_check("offenders",world_info_offenders_height()>0 && height>world_info_offenders_height(),
+            "F3+1 height %d of %d",world_info_offenders_height(),height);
         rt_check("slides_down", rising && full > first && full < MyScreenHeight,
             "height %d to %d in %d pixels", first, full, MyScreenHeight);
         keyboardControl(KActn_KEYDOWN, KC_F3, KMod_NONE, 0);
@@ -1772,6 +1780,13 @@ static void rt_shade_client(void)
         rt_check("slides_up", falling && height == 0, "height %d to %d, intermediate %d", full, height, (int)falling);
         rt_done();
     }
+}
+
+/* A direct solo test has no thin client to drive the key sequence. */
+static void rt_shade_solo(void)
+{
+    if (!netstate_dedicated() && !netstate_is_server())
+        rt_shade_client();
 }
 
 /* assist: the Game Menu's Computer Assist row in a single-player world can be clicked (never greyed by Online), and
@@ -4672,6 +4687,12 @@ static void rt_crawling_hand(void)
     rt_done();
 }
 
+static TbBool rt_wisp_glow(const struct Thing *w)
+{
+    return light_is_light_allocated(w->light_id) && game.lish.lights[w->light_id].radius == 2*COORD_PER_STL &&
+        light_get_light_intensity(w->light_id) == 20;
+}
+
 static void rt_wisp(void)
 {
     static ThingIndex ids[8];
@@ -4725,6 +4746,14 @@ static void rt_wisp(void)
             cfg->luck==fly->luck && undead_room(model)!=RoK_NONE && (w->movement_flags & TMvF_Flying) && w->light_id &&
             get_anim_id_("WISP_LIGHT")>0 && get_anim_id_("WISP_ARC")>0,
             "health %d strength %d speed %d light %d",cfg->health,cfg->strength,cfg->base_speed,w->light_id);
+        const TbBool spawn = rt_wisp_glow(w);
+        if (light_is_light_allocated(w->light_id))
+        {
+            game.lish.lights[w->light_id].radius = 20*COORD_PER_STL;
+            light_set_light_intensity(w->light_id,56);
+            restore_wisp_lights();
+        }
+        rt_check("glow",spawn && rt_wisp_glow(w),"spawn %d, old light corrected %d",spawn,rt_wisp_glow(w));
         TbBool levels = true;
         for (int level=1; level<=10; ++level)
         {
@@ -4786,6 +4815,9 @@ static void rt_wisp(void)
         rt_check("ai",cc->instance_use_turn[shock] && cc->instance_use_turn[bolt],
             "natural combat Shock %lu Lightning Bolt %lu", (unsigned long)cc->instance_use_turn[shock],
             (unsigned long)cc->instance_use_turn[bolt]);
+        const TbBool held = place_thing_in_power_hand(w,p) && !w->light_id;
+        const TbBool dropped = held && dump_first_held_thing_on_map(p,slab_subtile_center(x),slab_subtile_center(y+4),true);
+        rt_check("drop",dropped && rt_wisp_glow(w),"held %d dropped %d local glow %d",held,dropped,rt_wisp_glow(w));
         rt_done();
     }
 }
@@ -9419,6 +9451,8 @@ static void rt_rescue_server(void)
 static void rt_objectives_server(void)
 {
     static int64_t x[2],y[2],gx[2],gy[2];
+    static ThingIndex survivor;
+    static GameTurn released;
     static int n[2], freed, leaving, saw_avatar;
     const GameTurn turn=game.play_gameturn;
     PlayerNumber h=rt_human();
@@ -9453,6 +9487,17 @@ static void rt_objectives_server(void)
             create_creature(&pos,get_id(creature_desc,"TROLL"),h);
         }
     }
+    /* Keep one rescued ally alive for the timed blessing, Heart and exit
+     * checks. If both die fighting the garrison, their remote site can
+     * unload before the scripted attack. Leave navigation, combat, site
+     * streaming and departure to the game. The rescue scenario separately
+     * exercises a complete raid without healing the prisoners. */
+    if (survivor && turn <= 944)
+    {
+        struct Thing *ally = thing_get(survivor);
+        if (world_sh_freed(ally) && ally->creation_turn == released && ally->health > 0)
+            ally->health = creature_control_get_from_thing(ally)->max_health;
+    }
     /* Test a fresh reinforcement on the premises. The liberated prisoners
        can wipe out the initial patrol before the blessing is cast. */
     if (turn==920)
@@ -9469,6 +9514,7 @@ static void rt_objectives_server(void)
     }
     if (turn!=100 && turn!=124 && turn!=150 && turn!=180 && turn!=220 && turn!=920 &&
         turn!=944 && turn!=970 && turn!=1100) return;
+    int flowers=0;
     int fell=0,doors=0,hearts=0,swords=0,art=0,cages=0,racks=0,bells=0,standards=0,fountains=0;
     int captives=0,blessed=0,armoured=0,cubes=0,commanders=0,corrupt=0;
     const int cube=get_id(trap_desc,"GELATINOUS_CUBE_TRAP");
@@ -9493,6 +9539,11 @@ static void rt_objectives_server(void)
         {
             if (world_sh_freed(t))
             {
+                if (!f && turn == 124 && !survivor)
+                {
+                    survivor = t->index;
+                    released = t->creation_turn;
+                }
                 ++captives;
                 if (creature_control_get_from_thing(t)->party.original_objective>=SH_LEAVE) ++leaving;
             }
@@ -9520,6 +9571,12 @@ static void rt_objectives_server(void)
         {
             ++swords;
             if (t->anim_sprite==get_anim_id_("SH_SWORD")) ++art;
+            if (turn==100)
+            {
+                const int full=t->health;
+                apply_damage_to_thing(t,full/2,h);
+                if (full==t->valuable.gold_stored && t->health==full-full/2 && t->last_turn_damaged==turn) ++flowers;
+            }
         }
         racks+=kind==ShO_Rack;
         bells+=kind==ShO_Bell;
@@ -9549,6 +9606,7 @@ static void rt_objectives_server(void)
         rt_check("sites",hearts==1 && swords>=2 && cages==2 && racks==4 && bells==2 && fountains==2 && standards==2,
             "hearts %d swords %d cages %d racks %d bells %d fountains %d standards %d",hearts,swords,cages,racks,bells,fountains,standards);
         rt_check("art",art==swords && art>0,"%d swords with custom art",art);
+        rt_check("flowers",flowers==swords && flowers>0,"%d objectives retained maximum after hit",flowers);
         rt_check("sealed",doors>=2,"%d golden doors resisted damage",doors);
         rt_check("cube",cube<=0 || cubes==2,"trap kind %d hidden ambushes %d",cube,cubes);
     }
@@ -9822,16 +9880,27 @@ static void rt_undead_server(void)
         rt_check("castle", world_display_colour(p)==7 && lord>0 && d->owned_creatures_of_model[lord]==1 &&
             !d->num_active_diggers, "owner %d lord %d owned %d diggers %d",p,lord,
             lord>0 ? d->owned_creatures_of_model[lord]:0,d->num_active_diggers);
-        int wanted = 0, unwanted = 0;
-        for (int m=1; m<game.conf.crtr_conf.model_count; m++)
-            if (creature_will_generate_for_dungeon(d,m))
-            {
-                if (m==get_id(creature_desc,"GHOST") || m==get_id(creature_desc,"SKELETON") ||
-                    m==get_id(creature_desc,"ZOMBIE") || m==get_id(creature_desc,"WILL_O_WISP")) wanted++;
-                else if (m!=get_id(creature_desc,"VAMPIRE")) unwanted++;
-            }
-        int vampire = creature_will_generate_for_dungeon(d, get_id(creature_desc,"VAMPIRE"));
-        rt_check("pool", wanted==3+(get_id(creature_desc,"WILL_O_WISP")>0) && unwanted==0 && vampire, "eligible %d Vampire %d outside pool %d",wanted,vampire,unwanted);
+        /* Compare each model with the castle roster independently of undead_room().
+         * Optional creatures only count when their mod and room are present. */
+        const int wisp = get_id(creature_desc, "WILL_O_WISP");
+        const int shadow = get_id(creature_desc, "SHADOW");
+        const int wight = get_id(creature_desc, "WIGHT");
+        const TbBool have_wight = wight > 0 && get_room_slabs_count(p, RoK_WORKSHOP) > 0;
+        const int roster_size = 4 + (wisp > 0) + (shadow > 0) + have_wight;
+        int wanted = 0, unwanted = 0, missing = 0;
+        for (int m = 1; m < game.conf.crtr_conf.model_count; ++m)
+        {
+            const TbBool expected = m == get_id(creature_desc, "GHOST") ||
+                m == get_id(creature_desc, "SKELETON") || m == get_id(creature_desc, "ZOMBIE") ||
+                m == get_id(creature_desc, "VAMPIRE") || m == wisp || m == shadow ||
+                (m == wight && have_wight);
+            const TbBool eligible = creature_will_generate_for_dungeon(d, m);
+            if (expected && eligible) ++wanted;
+            if (expected && !eligible) ++missing;
+            if (!expected && eligible) ++unwanted;
+        }
+        rt_check("pool", wanted == roster_size && !missing && !unwanted,
+            "eligible %d missing %d outside pool %d", wanted, missing, unwanted);
         int full = 0, total = 0;
         for (RoomIndex r=d->room_list_start[RoK_TREASURE]; r; r=room_get(r)->next_of_owner)
         {
@@ -10728,6 +10797,143 @@ static void rt_book_upgrades(PlayerNumber p, int sx, int sy)
 
 /* Start from the actual Create World draft. Check recruitment before the
  * player claims any Portal, and then through a real delivery and spawn. */
+/* Same worker level, owner, terrain and modifiers at home and beyond the
+ * first two boundaries. Drive the real DIG stroke and read the instance time. */
+static void rt_digpace(void)
+{
+    PlayerNumber p=rt_human();
+    MapSlabCoord hx,hy;
+    if (p<0 || game.play_gameturn!=160 || !rt_heart_slab(p,&hx,&hy)) return;
+    int64_t wx,wy;
+    world_slab_to_world(hx,hy,&wx,&wy);
+    const int distances[]={8,320,820};
+    int base=0;
+    for (int k=0;k<3;k++)
+    {
+        int64_t dx=wx+distances[k];
+        MapSlabCoord x,y;
+        world_load_chunks_round_world(dx,wy,1);
+        if (!world_engine_slab(dx,wy,&x,&y)) {rt_check("loaded",false,"distance %d",distances[k]);break;}
+        for (int i=0;i<2;i++)
+        {
+            int row=y+2*i;
+            rt_ir_slab(p,p,x,row,SlbT_CLAIMED);
+            rt_ir_slab(game.neutral_player_num,p,x+1,row,SlbT_EARTH);
+            struct Thing *t=rt_make_one(p,i ? "CRAWLING_HAND" : "IMP",7,0,0);
+            if (!thing_exists(t)) {rt_check("worker",false,"worker %d",i);rt_done();return;}
+            struct Coord3d pos;
+            set_coords_to_slab_center(&pos,x,row);
+            pos.z.val=get_floor_height_at(&pos);
+            move_thing_in_map(t,&pos);
+            int32_t duration,action;
+            get_creature_instance_times(t,CrInst_DIG,&duration,&action);
+            int sx=slab_subtile_center(x+1),sy=slab_subtile_center(row);
+            tag_blocks_for_digging_in_area(sx,sy,p);
+            struct CreatureControl *cc=creature_control_get_from_thing(t);
+            cc->digger_task_stl=get_subtile_number(sx,sy);
+            struct InstanceInfo *dig=creature_instance_info_get(CrInst_DIG);
+            int hits=0;
+            while (get_slabmap_block(x+1,row)->kind==SlbT_EARTH && hits<64)
+            {
+                creature_instances_func_list[dig->func_idx](t,dig->func_params);
+                hits++;
+            }
+            int ticks=(hits-1)*duration+action;
+            apply_spell_effect_to_thing(t,get_spell_kind_from_instance(CrInst_SPEED),6,p);
+            int32_t fast,early;
+            get_creature_instance_times(t,CrInst_DIG,&fast,&early);
+            if (!base) base=ticks;
+            char key[32];
+            snprintf(key,sizeof(key),"%s%d",i?"hand":"imp",k+1);
+            rt_check(key,hits>0 && hits<64 && base==ticks && fast*2==duration && early*2==action,
+                "distance %d level %d hits %d period %d turns %d with Speed %d",
+                distances[k],cc->exp_level+1,hits,(int)duration,ticks,(int)((hits-1)*fast+early));
+            delete_thing_structure(t,false);
+        }
+    }
+    rt_done();
+}
+
+static void rt_editboxes(void)
+{
+    if (game.play_gameturn<100) return;
+    const ThingIndex first=get_list_for_thing_class(TCls_Creature)->index;
+    const ThingIndex next=first ? thing_get(first)->next_of_class : 0;
+    rt_check("possession",input_test_possession_target(first,next),"press %d release over %d",first,next);
+    rt_check("edit",ui_edit_test(),"dummy clipboard, keyboard, context selection and numeric filtering");
+    rt_done();
+}
+
+static void rt_gatehunt(void)
+{
+    static ThingIndex gate,hand;
+    static int nearest;
+    const GameTurn turn=game.play_gameturn;
+    PlayerNumber p=rt_human();
+    MapSlabCoord x,y;
+    if (p<0 || turn<90 || !rt_heart_slab(p,&x,&y)) return;
+    if (turn==90)
+    {
+        for (int i=2;i<=21;i++) rt_ir_slab(game.neutral_player_num,p,x+i,y,SlbT_PATH);
+        for (int i=2;i<=8;i++) rt_ir_slab(p,p,x-i,y,SlbT_CLAIMED);
+        rt_ir_slab(PLAYER_GOOD,p,x-9,y,SlbT_CLAIMED);
+        game.map_changed_for_navigation=1;
+    }
+    if (turn==100)
+    {
+        struct Thing *worker=rt_make_one(p,"CRAWLING_HAND",7,-21,0);
+        if (!thing_exists(worker)) {rt_check("claim",false,"worker missing");rt_done();return;}
+        hand=worker->index;
+    }
+    if (turn>=100 && turn<108 && (turn+hand)%8==0)
+    {
+        struct Thing *worker=thing_get(hand);
+        if (!thing_exists(worker)) {rt_check("claim",false,"worker lost");rt_done();return;}
+        set_start_state(worker);
+        struct Dungeon *d=get_dungeon(p);
+        struct CreatureControl *wc=creature_control_get_from_thing(worker);
+        d->digger_stack_length=0;
+        d->digger_stack_update_turn=turn;
+        check_out_available_imp_tasks(worker);
+        rt_check("claim",worker->continue_state==CrSt_ImpArrivesAtConvertDungeon,
+            "empty stack, worker %d next state %d job %d",worker->index,worker->continue_state,wc->digger.last_did_job);
+        struct Thing *hero=rt_make_one(p,"BARBARIAN",2,60,0);
+        struct Thing *ally=rt_make_one(p,"ORC",2,57,0);
+        if (!thing_exists(hero) || !thing_exists(ally)) {rt_check("march",false,"missing actors");rt_done();return;}
+        change_creature_owner(hero,PLAYER_GOOD);
+        change_creature_owner(ally,game.neutral_player_num);
+        set_start_state(hero);
+        set_start_state(ally);
+        struct CreatureControl *cc=creature_control_get_from_thing(hero);
+        cc->party.original_objective=CHeroTsk_AttackDnHeart;
+        creature_control_get_from_thing(ally)->party.original_objective=SH_FREED;
+        rt_check("hostility",creature_will_attack_creature(hero,ally) && creature_will_attack_creature(ally,hero) &&
+            !creature_will_attack_creature(ally,worker),"heroes and freed prisoners only");
+        TbBool fought=world_sh_engage(ally,hero);
+        rt_check("combat",fought && cc->combat_flags && creature_control_get_from_thing(ally)->combat_flags,
+            "hero %d prisoner %d",cc->combat_flags,creature_control_get_from_thing(ally)->combat_flags);
+        set_start_state(ally);
+        set_start_state(hero);
+        delete_thing_structure(ally,false);
+        gate=hero->index;
+        nearest=60;
+        TbBool moving=world_stronghold_hero_wanders(hero);
+        rt_check("march",moving && cc->party.target_plyr_idx==p && cc->party.objective==CHeroTsk_AttackDnHeart,
+            "keeper %d next state %d",cc->party.target_plyr_idx,hero->continue_state);
+    }
+    if (turn>100 && gate)
+    {
+        const struct Thing *hero=thing_get(gate);
+        if (thing_exists(hero) && hero->owner==PLAYER_GOOD)
+            nearest=min(nearest,get_chessboard_distance(&hero->mappos,&find_players_dungeon_heart(p)->mappos)/COORD_PER_STL);
+        if (nearest<=5 || turn>=580)
+        {
+            rt_check("reach",nearest<=5,"closest to Heart %d subtiles",nearest);
+            rt_done();
+        }
+    }
+}
+
 static void rt_blood_pool(void)
 {
     static ThingIndex patient;
@@ -10759,10 +10965,26 @@ static void rt_blood_pool(void)
         pos.z.val=0;
         rt_check("water",get_floor_height_at(&pos)==0 && bloody_pool_at(pos.x.stl.num,pos.y.stl.num) &&
             get_room_slabs_count(p,RoK_GARDEN)==0,"depth %ld, pool tiles %ld",(long)get_floor_height_at(&pos),get_room_slabs_count(p,RoK_BLOODY_POOL));
+        struct Thing *worker=rt_make_one(p,"CRAWLING_HAND",7,0,3);
+        if (thing_exists(worker))
+        {
+            struct CreatureControl *wc=creature_control_get_from_thing(worker);
+            set_start_state(worker);
+            worker->health=wc->max_health-1;
+            TbBool scratched=creature_needs_blood_healing(worker);
+            worker->health=wc->max_health/2;
+            TbBool due=creature_needs_blood_healing(worker);
+            process_person_moods_and_needs(worker);
+            rt_check("worker",!scratched && due && get_creature_state_besides_interruptions(worker)==CrSt_BathingInBlood,
+                "scratch %d half %d state %d",scratched,due,get_creature_state_besides_interruptions(worker));
+        }
         struct Thing *c=rt_make_one(p,"SHADOW",5,3,0);
         if (!thing_exists(c)) {rt_check("patient",false,"Shadow missing");rt_done();return;}
         patient=c->index;
+        c->health--;
+        TbBool scratch=creature_needs_blood_healing(c);
         c->health=max(1,c->health/4);
+        rt_check("threshold",!scratch && creature_needs_blood_healing(c),"scratch %d quarter %d",scratch,creature_needs_blood_healing(c));
         before=c->health;
         steps=0;
         ox=oy=0;
@@ -11194,6 +11416,9 @@ static const struct RtScenario rt_scenarios[] = {
     {"assistweb",rt_assistweb_server,NULL,NULL},
     {"assistswarm",rt_assistswarm_server,NULL,NULL},
     {"assistclaims",rt_assistclaims_server,NULL,NULL},
+    {"gatehunt",rt_gatehunt,NULL,NULL},
+    {"editboxes",NULL,rt_editboxes,NULL},
+    {"digpace",rt_digpace,NULL,NULL},
     {"bloodpool",rt_blood_pool,NULL,NULL},
     {"assistfees",rt_assistfees,NULL,NULL},
     {"gravehold",rt_gravehold,NULL,NULL},
@@ -11271,7 +11496,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"quakehigh", rt_encounter, NULL, NULL},
     {"abyss", rt_abyss, NULL, NULL},
     {"keepers", rt_keepers_server, NULL, NULL},
-    {"shade", NULL, rt_shade_client, NULL},
+    {"shade", rt_shade_solo, rt_shade_client, NULL},
     {"assist", NULL, rt_assist_client, NULL},
     {"owner", NULL, NULL, NULL}, /* (pause and speed: KFX_BUILTIN_TEST's own lines, read by the runner) */
     {"gamerules", rt_gamerules_server, NULL, NULL},

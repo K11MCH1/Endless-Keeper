@@ -1,0 +1,29 @@
+#version 450
+// WorldVertex is 14 floats. The depth shader uses xy * w with positive w.
+// One workgroup emits one ordered VkDrawIndirectCommand per 64 triangles.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Terrain { float vertices[]; };
+layout(std430, binding = 1) writeonly buffer Commands { uvec4 commands[]; };
+layout(push_constant) uniform Params { uint count; };
+shared uint visible;
+void main()
+{
+    uint base = gl_WorkGroupID.x * 192u;
+    uint first = base + gl_LocalInvocationIndex * 3u;
+    if (gl_LocalInvocationIndex == 0u) visible = 0u;
+    barrier();
+    if (first + 2u < count) {
+        // Reject a triangle only if all corners are beyond one clip plane.
+        uint sides = 15u;
+        for (uint i = 0; i < 3u; ++i) {
+            uint j = (first + i) * 14u;
+            float x = vertices[j], y = vertices[j + 1u];
+            sides &= (x < -1.01 ? 1u : 0u) | (x > 1.01 ? 2u : 0u)
+                   | (y < -1.01 ? 4u : 0u) | (y > 1.01 ? 8u : 0u);
+        }
+        if (sides == 0u) atomicOr(visible, 1u);
+    }
+    barrier();
+    if (gl_LocalInvocationIndex == 0u)
+        commands[gl_WorkGroupID.x] = uvec4(min(192u, count - base), visible, base, 0u);
+}

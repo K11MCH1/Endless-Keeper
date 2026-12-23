@@ -33,6 +33,7 @@
 #include <cstring>
 #include <unordered_map>
 #include "sprite_recolour.h"
+#include "kfx/renderer/RendererCosts.h"
 #include "post_inc.h"
 
 static constexpr int k_kspr_decode_dim = 512;   // (upscaled frames are twice the 255 a frame can be)
@@ -982,10 +983,9 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                 // the frame's vertices once, then every batch draws a range of them
                 if (!tiles.ptr)
                 {
-                    tiles = core.RingAlloc(tile_verts.size() * sizeof(WorldVertex), 16);
+                    tiles = core.UploadTerrain(tile_verts.data(), tile_verts.size() * sizeof(WorldVertex));
                     if (!tiles.ptr)
                         return;
-                    memcpy(tiles.ptr, tile_verts.data(), tile_verts.size() * sizeof(WorldVertex));
                 }
                 vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &tiles.buffer, &tiles.offset);
                 tiles_bound = true;
@@ -1315,6 +1315,7 @@ void VkWorldViewRenderer::ResolveSupersample()
 {
     m_rs_x = m_rs_y = 1.0f;
     if (m_vk == nullptr) return;
+    RenderCostScope measure(RcScale);
     VkCore& core = *m_vk->core;
     vk()->BindScreen();
     core.SetViewport(0.0f, 0.0f, (float)m_full_screen_w, (float)m_full_screen_h);
@@ -1338,6 +1339,7 @@ void VkWorldViewRenderer::ApplyBloom()
     if ((m_vk == nullptr) || (m_rt_bloom <= 0) || !m_vk->bloom_down.Valid() || !m_vk->bloom_up.Valid() ||
         !m_vk->bloom_comp.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcBloom);
     VkCore& core = *m_vk->core;
     VkImageObj* copy = vk()->TargetColor(m_fxaa_rt_handle);
     VkImageObj* screen = vk()->ScreenColor();
@@ -1525,6 +1527,7 @@ void VkWorldViewRenderer::ApplyHeatShimmer(bool supersampled)
 {
     if (!m_rt_heat_mask)
         return;
+    RenderCostScope measure(RcHeat);
     m_rt_heat_mask = false;
     VkCore& core = *m_vk->core;
     VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
@@ -1616,6 +1619,27 @@ void VkWorldViewRenderer::apply_depth_with_tiles(int vp_x, int vp_y_gl, int scre
     int cx = vp_x, cy = vp_y_gl, cw = screen_w, ch = screen_h;
     ek_scale_rect(m_rs_x, m_rs_y, cx, cy, cw, ch);
     core.EndPass();
+    VkBuffer indirect = VK_NULL_HANDLE;
+    uint32_t groups = 0;
+    if (core.GpuDepthEnabled() && tiles.ptr && tile_verts.size() <= UINT32_MAX)
+    {
+        static_assert(sizeof(WorldVertex) == 56 && offsetof(WorldVertex, x) == 0 && offsetof(WorldVertex, y) == 4,
+                      "update tools/vulkan/terrain.comp with the vertex layout");
+        size_t end = 0;
+        for (const auto& cmd : m_rt_draw_cmds)
+        {
+            if (cmd.type != DrawCmd::CMD_TILES || cmd.vert_count <= 0)
+                continue;
+            if ((size_t)cmd.vert_start != end || cmd.vert_count % 3 || (size_t)cmd.vert_count > tile_verts.size() - end)
+            {
+                end = 0;
+                break;
+            }
+            end += cmd.vert_count;
+        }
+        if (end == tile_verts.size())
+            groups = core.PrepareDepthDraws(tiles, (uint32_t)end, indirect);
+    }
     /* 1: the tiles again, in the same order and viewport, into the world-position target */
     static const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     core.BeginPass(gbuf, nullptr, zero, false);
@@ -1631,9 +1655,7 @@ void VkWorldViewRenderer::apply_depth_with_tiles(int vp_x, int vp_y_gl, int scre
             const size_t bytes = tile_verts.size() * sizeof(WorldVertex);
             if (!tiles.ptr)
             {
-                tiles = core.RingAlloc(bytes, 16);
-                if (tiles.ptr)
-                    memcpy(tiles.ptr, tile_verts.data(), bytes);
+                tiles = core.UploadTerrain(tile_verts.data(), bytes);
             }
             else
             {
@@ -1648,10 +1670,44 @@ void VkWorldViewRenderer::apply_depth_with_tiles(int vp_x, int vp_y_gl, int scre
             if (tiles.ptr)
             {
                 vkCmdBindVertexBuffers(core.Cmd(), 0, 1, &tiles.buffer, &tiles.offset);
-                for (const auto& cmd : m_rt_draw_cmds)
-                    if ((cmd.type == DrawCmd::CMD_TILES) && (cmd.vert_count > 0) &&
-                        ((size_t)(cmd.vert_start + cmd.vert_count) <= tile_verts.size()))
-                        vkCmdDraw(core.Cmd(), (uint32_t)cmd.vert_count, 1, (uint32_t)cmd.vert_start, 0);
+                if (groups)
+                {
+                    vkCmdDrawIndirect(core.Cmd(), indirect, 0, groups, sizeof(VkDrawIndirectCommand));
+                    static const bool trace = getenv("KFX_VK_TERRAIN_CHECK") != nullptr;
+                    if (trace)
+                        SYNCLOG("Vulkan indirect terrain groups %u", (unsigned)groups);
+                }
+                else
+                {
+                    // This pass replays tiles only, with one pipeline. Non-tile commands
+                    // do not change state here. Preserve order and primitive boundaries.
+                    static const bool batch = getenv("KFX_VK_DEPTH_BATCH") != nullptr;
+                    uint32_t first = 0, count = 0, draws = 0, ranges = 0;
+                    auto flush = [&]() {
+                        if (!count) return;
+                        vkCmdDraw(core.Cmd(), count, 1, first, 0);
+                        ++draws;
+                        count = 0;
+                    };
+                    for (const auto& cmd : m_rt_draw_cmds)
+                    {
+                        if (cmd.type != DrawCmd::CMD_TILES || cmd.vert_count <= 0 ||
+                            (size_t)cmd.vert_start > tile_verts.size() ||
+                            (size_t)cmd.vert_count > tile_verts.size() - (size_t)cmd.vert_start)
+                            continue;
+                        ++ranges;
+                        if (!batch || (count % 3) || first + count != (uint32_t)cmd.vert_start ||
+                            (uint32_t)cmd.vert_count > UINT32_MAX - count)
+                            flush();
+                        if (!count)
+                            first = (uint32_t)cmd.vert_start;
+                        count += (uint32_t)cmd.vert_count;
+                    }
+                    flush();
+                    static const bool trace_batch = getenv("KFX_VK_TERRAIN_CHECK") != nullptr;
+                    if (trace_batch && batch)
+                        SYNCLOG("Vulkan depth ranges %u draws %u", (unsigned)ranges, (unsigned)draws);
+                }
             }
         }
     }
@@ -1711,6 +1767,7 @@ void VkWorldViewRenderer::ApplyDynamicLight(bool supersampled)
     if ((m_vk == nullptr) || (m_rt_light <= 0) || m_rt_light_verts.empty() || !m_vk->dyn_light.Valid() ||
         !m_vk->post_light.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcLights);
     VkCore& core = *m_vk->core;
     if (!core.depth_sampleable)
         return;
@@ -1766,6 +1823,7 @@ void VkWorldViewRenderer::ApplyVolumetricFog(bool supersampled)
         !m_vk->vfog_comp.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0) ||
         (m_fogmap_handle == kInvalidGpuResource))
         return;
+    RenderCostScope measure(RcVolume);
     VkCore& core = *m_vk->core;
     VkImageObj* color = supersampled ? vk()->TargetColor(m_ss_rt_handle) : vk()->ScreenColor();
     VkImageObj* copy = vk()->TargetColor(m_fog_rt_handle);
@@ -1839,6 +1897,7 @@ void VkWorldViewRenderer::ApplyDepthFog(bool supersampled)
 {
     if ((m_vk == nullptr) || (m_rt_fog <= 0) || !m_vk->fog.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcFog);
     VkCore& core = *m_vk->core;
     if (!core.depth_sampleable)
         return;
@@ -1874,6 +1933,7 @@ void VkWorldViewRenderer::ApplyGrade()
 {
     if ((m_vk == nullptr) || !grade_wanted() || !m_vk->grade.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcGrade);
     VkCore& core = *m_vk->core;
     VkImageObj* copy = vk()->TargetColor(m_fxaa_rt_handle);
     VkImageObj* screen = vk()->ScreenColor();
@@ -1910,6 +1970,7 @@ void VkWorldViewRenderer::ApplyAntiAliasing()
 {
     if ((m_vk == nullptr) || !m_rt_fxaa || !m_vk->post_fxaa.Valid() || (m_full_screen_w <= 0) || (m_full_screen_h <= 0))
         return;
+    RenderCostScope measure(RcAA);
     VkCore& core = *m_vk->core;
     VkImageObj* copy = vk()->TargetColor(m_fxaa_rt_handle);
     VkImageObj* screen = vk()->ScreenColor();

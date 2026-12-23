@@ -44,6 +44,13 @@ int save_register_union_selector(const char *name, SaveUnionSelector selector)
     return 0;
 }
 
+SaveUnionSelector save_find_union_selector(const char *name)
+{
+    for (const auto &entry : selector_registry())
+        if (!strcmp(entry.name, name)) return entry.selector;
+    return nullptr;
+}
+
 enum SaveResult save_union_pick(const struct SaveStructDesc *desc, const struct SaveFieldDesc *field, const void *owner,
     int *pick, struct SaveError *err)
 {
@@ -51,11 +58,8 @@ enum SaveResult save_union_pick(const struct SaveStructDesc *desc, const struct 
     int64_t value = INT64_MIN;      /* a value no member lists */
     if (union_desc->selector != nullptr)
     {
-        const std::vector<SelectorEntry> &registry = selector_registry();
-        const auto found = std::find_if(registry.begin(), registry.end(),
-            [union_desc](const SelectorEntry &entry) { return strcmp(entry.name, union_desc->selector) == 0; });
-        if (found != registry.end())
-            value = found->selector(owner);
+        if (const auto select = save_find_union_selector(union_desc->selector))
+            value = select(owner);
     } else
     {
         const SaveFieldDesc *disc_field = nullptr;

@@ -55,6 +55,8 @@ static TbBool available;
 
 #define KMT_MIN_CHUNKSIZE 4096
 static TbBool armed;
+static TbBool save_lease;
+static volatile TbBool save_group;
 
 /******************************************************************************/
 #if defined(KMT_LINUX)
@@ -195,7 +197,7 @@ static LONG CALLBACK memtracker_exception_handler(PEXCEPTION_POINTERS info)
         return EXCEPTION_CONTINUE_SEARCH;
 
     unsigned char *const addr = (unsigned char *)er->ExceptionInformation[1];
-    for (int r = 0; r < KMT_MAX_RANGES; r++)
+    for (int r = 0; r < ranges_count; r++)
     {
         const struct KmtRange *rng = &ranges[r];
         if ((addr < rng->ptr) || (addr >= rng->ptr + rng->len))
@@ -203,6 +205,21 @@ static LONG CALLBACK memtracker_exception_handler(PEXCEPTION_POINTERS info)
         const size_t chunk = (size_t)(addr - rng->ptr) >> chunk_bitshift;
         size_t size = 1ULL << chunk_bitshift;
 
+        /* Adjacent creature slots often come to life in one turn. Mark every
+         * page we release, including untouched neighbours. Rewind and the
+         * ordinary tracker retain single-page granularity. */
+        if (save_lease && save_group)
+        {
+            const size_t first = chunk & ~(size_t)31;
+            const size_t pages = rng->len >> chunk_bitshift;
+            const size_t count = pages - first < 32 ? pages - first : 32;
+            DWORD old;
+            if (!VirtualProtect(rng->ptr + first * size, count * size, PAGE_READWRITE, &old))
+                return EXCEPTION_CONTINUE_SEARCH;
+            for (size_t j = 0; j < count; ++j)
+                win_dirty[rng->first_chunk + first + j] = 1;
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         // unprotect page and record dirtiness
         DWORD old;
         if (!VirtualProtect(rng->ptr + chunk * size, size, PAGE_READWRITE, &old))
@@ -232,8 +249,71 @@ static TbBool platform_init(void)
     return (veh_handle != NULL);
 }
 
+#ifdef ENDLESS_WIN_WRITE_WATCH
+static unsigned char *watched_game;
+static size_t watched_size;
+static void **written_addresses;
+typedef UINT (WINAPI *GameWriteWatch)(DWORD, PVOID, SIZE_T, PVOID *, ULONG_PTR *, PULONG);
+static GameWriteWatch game_write_watch;
+
+void *kernel_game_watch_alloc(size_t len)
+{
+    HMODULE module = GetModuleHandleA("kernel32.dll");
+    if (!module || watched_game || platform_page_size() != 4096 || !len) return NULL;
+    game_write_watch = (GameWriteWatch)(void *)GetProcAddress(module, "GetWriteWatch");
+    if (!game_write_watch) return NULL;
+    written_addresses = calloc((len + 4095) / 4096, sizeof(void *));
+    if (!written_addresses) return NULL;
+    watched_game = VirtualAlloc(NULL, len, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    if (!watched_game)
+    {
+        free(written_addresses);
+        written_addresses = NULL;
+        return NULL;
+    }
+    watched_size = len;
+    return watched_game;
+}
+
+TbBool kernel_game_watch_reset(void *base, size_t len)
+{
+    // The first mirror compares every page anyway. There is no need to
+    // materialize the list of every address touched during level setup.
+    if (!watched_game || base != watched_game || len != watched_size || ranges_count) return false;
+    HMODULE module = GetModuleHandleA("kernel32.dll");
+    typedef UINT (WINAPI *ResetFn)(PVOID, SIZE_T);
+    ResetFn reset = module ? (ResetFn)(void *)GetProcAddress(module, "ResetWriteWatch") : NULL;
+    return reset && !reset(base, len);
+}
+
+int kernel_game_watch_read(void *base, size_t len, unsigned char *flags, size_t pages)
+{
+    if (!watched_game || base != watched_game || len != watched_size || !flags ||
+        pages != (len + 4095) / 4096 || ranges_count) return -1;
+    ULONG_PTR count = pages;
+    ULONG unit = 0;
+    // Query and reset in one call at the simulation barrier. A failed
+    // query always forces a fresh mirror, never a partial refresh.
+    if (game_write_watch(WRITE_WATCH_FLAG_RESET, base, len, written_addresses, &count, &unit)
+        || unit != 4096 || count > pages) return -1;
+    memset(flags, 0, pages);
+    for (ULONG_PTR i = 0; i < count; ++i)
+    {
+        const uintptr_t offset = (uintptr_t)written_addresses[i] - (uintptr_t)base;
+        if (offset >= len || offset % 4096) return -1;
+        flags[offset / 4096] = 1;
+    }
+    return (int)count;
+}
+#endif
+
 static TbBool range_is_static_image(const unsigned char *ptr, size_t len)
 {
+#ifdef ENDLESS_WIN_WRITE_WATCH
+    // This one allocation has the lifetime and fixed address rewind needs.
+    const uintptr_t off = (uintptr_t)ptr - (uintptr_t)watched_game;
+    if (watched_game && off <= watched_size && len <= watched_size - off) return true;
+#endif
     const unsigned char *pos = ptr;
     while (pos < ptr + len)
     {
@@ -335,13 +415,18 @@ TbBool kernel_memtracker_add(void *ptr, size_t len)
     if (ranges_count >= KMT_MAX_RANGES)
         return false;
     kernel_memtracker_disarm();
+    if (save_lease)
+        return false;
     struct KmtRange *rng = &ranges[ranges_count];
     rng->ptr = (unsigned char *)ptr;
     rng->len = len;
     rng->first_chunk = total_chunks;
 #if defined(KMT_LINUX) || defined(KMT_WINDOWS)
     if (!platform_add_range(rng))
+    {
+        memset(rng, 0, sizeof(*rng));
         return false;
+    }
 #endif
     ranges_count++;
     total_chunks += len / size;
@@ -378,6 +463,73 @@ void kernel_memtracker_disarm(void)
     if (available && armed)
         platform_disarm();
 #endif
+}
+
+TbBool kernel_save_watch_begin(void *ptr, size_t len)
+{
+#if defined(KMT_WINDOWS)
+    if (!save_lease)
+    {
+        if (ranges_count != 0 || !kernel_memtracker_init() || kernel_memtracker_chunk_size() != 4096 ||
+            !kernel_memtracker_add(ptr, len))
+            return false;
+        save_lease = true;
+    }
+    if (ranges_count != 1 || ranges[0].ptr != ptr || ranges[0].len != len)
+        return false;
+    if (!armed)
+    {
+        kernel_memtracker_clear();
+        return armed;
+    }
+    /* The game is quiescent here. Clean pages are still read-only. Only
+     * restore protection on contiguous runs written since the last copy. */
+    for (size_t i = 0; i < total_chunks;)
+    {
+        if (!win_dirty[i]) { ++i; continue; }
+        const size_t first = i++;
+        while (i < total_chunks && win_dirty[i]) ++i;
+        DWORD old;
+        if (!VirtualProtect(ranges[0].ptr + first * 4096, (i-first) * 4096, PAGE_READONLY, &old))
+        {
+            platform_disarm();
+            return false;
+        }
+    }
+    memset((void *)win_dirty, 0, total_chunks);
+    return true;
+#else
+    (void)ptr;
+    (void)len;
+    return false;
+#endif
+}
+
+TbBool kernel_save_watch_read(unsigned char *dirty, size_t pages)
+{
+    return save_lease && ranges_count == 1 && pages == total_chunks && kernel_memtracker_collect(dirty);
+}
+
+void kernel_save_watch_group(TbBool enabled)
+{
+    save_group = save_lease && enabled;
+#if defined(KMT_WINDOWS)
+    /* The fault handler observes this flag on the very next store. Do
+     * not let an inlined caller move that store before this update. */
+    MemoryBarrier();
+#endif
+}
+
+void kernel_save_watch_end(void)
+{
+    save_group = false;
+    if (!save_lease)
+        return;
+    kernel_memtracker_disarm();
+    save_lease = false;
+    memset(ranges, 0, sizeof(ranges));
+    ranges_count = 0;
+    total_chunks = 0;
 }
 
 void *kernel_zero_pages_alloc(size_t len)

@@ -29,6 +29,14 @@ extern "C" {
 
 TbBool kernel_memtracker_init(void);
 
+/* A temporary, single-range lease for local saves. Rewind takes precedence.
+ * Snapshot calls occur on the game thread with all simulation writers stopped. */
+TbBool kernel_save_watch_begin(void *ptr, size_t len);
+TbBool kernel_save_watch_read(unsigned char *dirty, size_t pages);
+/* Local cold-tail tracking only. A whole group becomes writable on first touch. */
+void kernel_save_watch_group(TbBool enabled);
+void kernel_save_watch_end(void);
+
 // Constant, power of 2, >= 4096.
 size_t kernel_memtracker_chunk_size(void);
 
@@ -50,6 +58,12 @@ void kernel_memtracker_disarm(void);
 
 /** Zeroed memory straight from the system (2026-12-07): a page takes no physical memory until it is touched (a thin-
  *  client server's shadow of the game's state, mostly zeros). Free with kernel_zero_pages_free and the same length. */
+#ifdef ENDLESS_WIN_WRITE_WATCH
+void *kernel_game_watch_alloc(size_t len);
+/* Returns the number of touched 4 KiB pages, or -1 for a full comparison. */
+int kernel_game_watch_read(void *base, size_t len, unsigned char *flags, size_t pages);
+TbBool kernel_game_watch_reset(void *base, size_t len);
+#endif
 void *kernel_zero_pages_alloc(size_t len);
 void kernel_zero_pages_free(void *ptr, size_t len);
 

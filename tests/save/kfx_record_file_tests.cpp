@@ -17,6 +17,7 @@
 
 #include "MemoryFileSystem.h"
 #include "kfx/save/SaveManager_Internal.h"
+#include "kfx/save/core/save_game_probe.h"
 #include "kfx/save/core/schema/save_tables_decl.h"
 
 // The save manager logs through these; the tests don't need the lines.
@@ -119,12 +120,222 @@ static void test_keep_unreadable()
     expect("the folder and its saves are untouched", fs.IsDirectory("save") && !fs.Exists("save.bak") && fs.Exists("save/fx1g0001.sav"));
 }
 
+// Exercise the real chunk reader on a shifted prefix, a changed group,
+// a skipped generation and the next clean save. No decoder-side cache.
+static void test_game_frames()
+{
+    if (save_codec_choice() != SCC_Zstd) return;
+    auto cache = std::make_unique<SaveFrameCache>();
+    auto index = std::make_unique<SaveRecordIndex>();
+    index->frames = cache.get();
+    constexpr uint32_t block = 256u << 10;
+    cache->target = block;
+    std::vector<uint8_t> data(3 * block + 19, 0);
+    for (unsigned run = 0; run < 6; ++run)
+    {
+        if (run == 1) data.insert(data.begin(), 5, 0x42);
+        if (run == 2 || run == 3) data[block + 53] ^= 7;
+        const uint32_t prefix = run == 0 ? 8 : 13;
+        index->length = static_cast<uint32_t>(data.size());
+        index->count = 3;
+        for (unsigned i = 0; i < 3; ++i)
+            index->spans[i] = {prefix + i * block, block, false, run != 0 && !(i == 1 && (run == 2 || run == 3))};
+        if (run == 3) index->spans[2].start = index->length + 1; // force fallback
+        SaveGameProbe probe{};
+        probe.index = index.get();
+        probe.early = run == 5;
+        SaveBuffer input{};
+        input.data = data.data();
+        input.len = input.cap = index->length;
+        input.has_raw_bytes = true;
+        SaveBufferOwner out;
+        expect("write independent GAME", save_game_chunk(&out, &input, &probe) == 0);
+        const unsigned hits[] = {0, 3, 2, 0, 0, 3};
+        expect("reuse only clean groups", probe.reused_frames == hits[run] && probe.reused_bytes == hits[run] * block);
+        expect("invalid plan uses ordinary writer", probe.frames == (run == 3 ? 0u : 5u));
+        if (out.len < SAVE_CHUNK_HEADER_SIZE) { expect("GAME header", false); return; }
+        SaveError err{};
+        SaveChunk ch{};
+        expect("read GAME header", save_chunk_head(out.data, out.len - SAVE_CHUNK_HEADER_SIZE, &ch, &err) == SVR_Ok &&
+            ch.id == SCID_Game && (ch.flags & SCF_Zstd) && (ch.flags & SCF_RawBytes));
+        ch.body = out.data + SAVE_CHUNK_HEADER_SIZE;
+        uint8_t *decoded = nullptr;
+        uint32_t len = 0;
+        expect("identical GAME with combined CRC", save_chunk_unpack(&ch, &decoded, &len, &err) == SVR_Ok &&
+            len == data.size() && !memcmp(decoded, data.data(), len));
+        free(decoded);
+        decoded = nullptr;
+        --ch.stored_len;
+        expect("reject truncated final frame", save_chunk_unpack(&ch, &decoded, &len, &err) == SVR_Damaged);
+        free(decoded);
+    }
+}
+
+// A variable prefix grows into an indexed record. The first group is
+// damaged, later groups must survive a right shift and a later contraction.
+static void test_indexed_prefix(bool local_defaults)
+{
+    const SaveUnionMember member = {"value", nullptr, 4, false, 1, {1}};
+    const SaveUnionDesc choice = {"kind", nullptr, 1, &member};
+    const SaveFieldDesc header[] = {
+        {"kind", 0, 1, {}, SV_U8},
+        {"optional", 1, 4, {}, SV_UNION, 0, nullptr, &choice},
+    };
+    const SaveStructDesc prefix = {"Prefix", 5, 2, header};
+    const SaveFieldDesc members[] = {
+        {"x", 0, 4, {}, SV_U32}, {"y", 4, 4, {}, SV_U32},
+        {"skip", 8, 2, {}, SV_U16, SVF_RUNTIME},
+        {"active", 10, 1, {}, SV_BOOL8}, {"raw", 11, 5, {5}, SV_U8, SVF_RAW},
+    };
+    const SaveStructDesc cell = {"Cell", 16, 5, members};
+    const SaveFieldDesc fields[] = {
+        {"header", 0, 5, {}, SV_STRUCT, 0, &prefix},
+        {"cells", 4096, 131072, {8192}, SV_STRUCT, 0, &cell},
+    };
+    const SaveStructDesc root = {"Root", 4096 + 131072, 2, fields};
+    std::vector<uint8_t> src(root.size, 0);
+    for (size_t i = 4096; i < src.size(); ++i) src[i] = static_cast<uint8_t>(i % 251);
+    auto index = std::make_unique<SaveRecordIndex>();
+    index->local_defaults = local_defaults;
+    uint8_t changed[33]{};
+    index->changed = changed;
+    SaveBufferOwner out;
+    out.cap = 1u << 18;
+    out.data = static_cast<uint8_t *>(malloc(out.cap));
+    if (!out.data) { expect("allocate indexed buffer", false); return; }
+    for (int pass = 0; pass < 6; ++pass)
+    {
+        src[0] = pass == 1 || pass == 2 || pass == 4;
+        changed[0] = 1;
+        changed[20] = pass == 1;
+        if (changed[20]) src[20 * 4096 + 1] ^= 55;
+        // The last growth has no spare room. It must take the fallback.
+        if (pass == 4) out.cap = out.len;
+        out.len = 0;
+        out.has_raw_bytes = false;
+        SaveBufferOwner walk;
+        SaveError err{};
+        expect("encode changing prefix", save_encode_indexed(&out, &root, src.data(), &err, index.get()) == SVR_Ok);
+        expect("canonical prefix", save_encode_record_walk(&walk, &root, src.data(), SVM_Save, &err) == SVR_Ok);
+        expect("same bytes and raw flags", walk.len == out.len && walk.has_raw_bytes && out.has_raw_bytes &&
+            !memcmp(walk.data, out.data, walk.len));
+        const char *shift = getenv("KFX_SAVE_SHIFT");
+        if (!shift && local_defaults) shift = "1";
+        if (pass == 1 && shift && !strcmp(shift, "1") && index->count)
+            expect("reuse intact suffix around a dirty group", index->shifted && index->reused == 2 * 2048 * 14);
+        if (pass == 4) expect("no slack fallback", index->shifted == 0);
+    }
+}
+
+static void test_available_flags(bool local_defaults)
+{
+    const SaveFieldDesc flags[] = {{"available", 0, 2000, {2000}, SV_BOOL8}};
+    const SaveStructDesc creature = {"Creature", 2000, 1, flags};
+    const SaveFieldDesc field[] = {{"creature", 0, 2000, {}, SV_STRUCT, 0, &creature}};
+    const SaveStructDesc root = {"Root", 2000, 1, field};
+    std::vector<uint8_t> values(2000);
+    for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<uint8_t>(i);
+    for (unsigned cap : {16u, 2000u})
+    {
+        auto index = std::make_unique<SaveRecordIndex>();
+        index->local_defaults = local_defaults;
+        SaveBufferOwner out;
+        out.cap = cap;
+        out.data = static_cast<uint8_t *>(malloc(out.cap));
+        if (!out.data) { expect("allocate flag buffer", false); return; }
+        SaveError err{};
+        expect("encode flags", save_encode_indexed(&out, &root, values.data(), &err, index.get()) == SVR_Ok);
+        const char *bulk = getenv("KFX_SAVE_BOOL");
+        if (!bulk && local_defaults) bulk = "1";
+        const bool fast = bulk && !strcmp(bulk, "1") && cap == values.size();
+        expect("bulk flags only with space", index->normalized == (fast ? values.size() : 0));
+        bool same = out.len == values.size() && !out.has_raw_bytes;
+        for (size_t i = 0; same && i < values.size(); ++i) same = out.data[i] == (values[i] != 0);
+        expect("canonical boolean array", same);
+    }
+}
+
+// Same owner bytes, different selection from external object settings.
+static int64_t selected_member;
+static int64_t test_select(const void *owner)
+{
+    return static_cast<const uint8_t *>(owner)[0] == 99 ? 2 : selected_member;
+}
+
+static void test_thing_groups(bool local_defaults)
+{
+    const SaveUnionMember arms[] = {
+        {"short", nullptr, 1, false, 1, {1}},
+        {"long", nullptr, 2, true, 1, {2}},
+    };
+    const SaveUnionDesc choice = {nullptr, "thing_arm", 2, arms};
+    const SaveFieldDesc member[] = {{"payload", 0, 2, {}, SV_UNION, 0, nullptr, &choice}};
+    const SaveStructDesc thing = {"Thing", 256, 1, member};
+    const SaveFieldDesc tail[] = {{"data", 0, 1, {}, SV_U8}};
+    const SaveStructDesc cell = {"Cell", 256, 1, tail};
+    const SaveFieldDesc array[] = {
+        {"things_data", 0, 65536, {256}, SV_STRUCT, 0, &thing},
+        {"cells", 65536, 131072, {512}, SV_STRUCT, 0, &cell},
+    };
+    const SaveStructDesc root = {"Root", 196608, 2, array};
+    std::vector<uint8_t> input(root.size, 33);
+    auto index = std::make_unique<SaveRecordIndex>();
+    index->local_defaults = local_defaults;
+    uint8_t dirty[48]{};
+    index->changed = dirty;
+    SaveBufferOwner out;
+    out.cap = 4096;
+    out.data = static_cast<uint8_t *>(malloc(out.cap));
+    if (!out.data) { expect("allocate Thing buffer", false); return; }
+    save_register_union_selector("thing_arm", test_select);
+    const char *mode = getenv("KFX_SAVE_THINGS");
+    if (!mode && local_defaults) mode = "1";
+    const bool enabled = mode && (!strcmp(mode, "1") || !strcmp(mode, "2"));
+    int pass = 0;
+    for (int key : {1, 1, 2, 2, 2, 255, 255, -1, 1, 1, 1, 1})
+    {
+        selected_member = key;
+        dirty[0] = pass == 4 || pass >= 9;
+        if (pass == 4) input[0] ^= 17;
+        if (pass >= 9) input[0] = pass == 10 ? 33 : 99;
+        if (pass == 11) out.cap = out.len + 1; // no space for the archive
+
+        SaveError err{};
+        SaveBufferOwner walk;
+        out.len = 0;
+        out.has_raw_bytes = false;
+        expect("indexed Thing selection", save_encode_indexed(&out, &root, input.data(), &err, index.get()) == SVR_Ok);
+        expect("Thing reference", save_encode_record_walk(&walk, &root, input.data(), SVM_Save, &err) == SVR_Ok);
+        expect("Thing bytes and flags", walk.len == out.len && walk.has_raw_bytes == out.has_raw_bytes &&
+            !memcmp(walk.data, out.data, out.len));
+        if (enabled && pass == 9)
+            expect("first group grew, retain intact suffix", index->thing_reused + 2 == index->thing_checked);
+        else if (pass >= 9)
+            expect("changed length and bounded scratch", index->thing_reused < index->thing_checked || !enabled);
+        else if (!enabled || (pass != 1 && pass != 3 && pass != 4))
+            expect("invalidate changed or unrepresentable selector", !index->thing_reused);
+        else
+            expect("reuse only clean Thing groups", index->thing_checked > 1 &&
+                index->thing_reused == index->thing_checked - dirty[0]);
+        ++pass;
+    }
+}
+
 int main()
 {
+    // Exercise both standalone encoding and the local autosave defaults.
+    for (bool local : {false, true})
+    {
+        test_available_flags(local);
+        test_indexed_prefix(local);
+    }
+    test_game_frames();
     test_high_scores();
     test_continue_files();
     test_whole_files();
     test_keep_unreadable();
+    test_thing_groups(false);
+    test_thing_groups(true);
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

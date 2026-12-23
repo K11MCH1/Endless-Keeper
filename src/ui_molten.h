@@ -87,6 +87,7 @@ enum UmSlot {
     UmSl_GameMenu = 22, UmSl_GameMenuTip = 23, /* (the Game Menu and its tooltip, 2026-12-08: over every other window) */
     UmSl_Debug = 24, UmSl_DebugTag = 25, /* (a debug build's debug menu and its button: over everything, UI_IMAGE_TOP) */
     UmSl_InfoShade = 26,
+    UmSl_Edit = 28,
     UmSl_Loading = 27 /* (the loading picture in true colour, 2026-12-09: world_curtain.c; over everything) */
 };
 

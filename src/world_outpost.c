@@ -2954,8 +2954,8 @@ static int op_spawn_model(MapSlabCoord sx, MapSlabCoord sy, long model, int leve
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if (!creature_control_invalid(cctrl))
     {
-        cctrl->party.objective = CHeroTsk_DefendRooms;
-        cctrl->party.original_objective = CHeroTsk_DefendRooms; /* not wild: they stay through the day; they roam */
+        cctrl->party.objective = budgeted ? CHeroTsk_DefendRooms : CHeroTsk_AttackDnHeart;
+        cctrl->party.original_objective = cctrl->party.objective;
         cctrl->party.target_plyr_idx = -1;
     }
     return budgeted ? thing->index : 1;
@@ -3449,6 +3449,7 @@ static void sh_deploy(const struct OpPlan *p, struct OpState *st, int gate, stru
             !world_engine_slab(p->x0+p->gx[g],p->y0+p->gy[g],&sx,&sy)) continue;
         struct SlabMap *slb=get_slabmap_block(sx,sy);
         if (slabmap_block_invalid(slb) || slabmap_owner(slb)!=PLAYER_GOOD) continue;
+        TbBool portal=g>=0;
         if (g==0 && !p->ritual)
             for (int j=0; j<p->goals; ++j)
                 if (p->goal[j].kind==ShO_Altar && d->mission.hp[j])
@@ -3458,12 +3459,17 @@ static void sh_deploy(const struct OpPlan *p, struct OpState *st, int gate, stru
                     {
                         sx=ax;
                         sy=ay;
+                        portal=false; /* placed at the altar, not through a portal */
                     }
                 }
         const int id=op_spawn_model(sx,sy,d->model[i],d->rank[i],rng,true);
         if (id<=0) continue;
         struct CreatureControl *cc=creature_control_get_from_thing(thing_get(id));
-        if (!creature_control_invalid(cc)) cc->party.original_objective=SH_MARK+i;
+        if (!creature_control_invalid(cc))
+        {
+            if (portal) cc->party.objective=cc->party.original_objective=CHeroTsk_AttackDnHeart;
+            else cc->party.original_objective=SH_MARK+i;
+        }
         d->deployed|=bit;
     }
 }
@@ -3726,9 +3732,9 @@ void world_outposts_turn(void)
                         if (p->goal[i].kind==ShO_Fountain && m->corrupted && m->hp[i])
                         {
                             sh_fountain(m,sx,sy,0);
-                            sh_materialise(&p->goal[i],sx,sy,m->hp[i],m->corrupted);
+                            sh_materialise(&p->goal[i],p->tier,sx,sy,m->hp[i],m->corrupted);
                         }
-                        else sh_materialise(&p->goal[i],sx,sy,0,0);
+                        else sh_materialise(&p->goal[i],p->tier,sx,sy,0,0);
                     }
             }
             else if (p) op_runtime(p,st);
@@ -3875,6 +3881,31 @@ TbBool world_stronghold_hero_wanders(struct Thing *creatng)
     struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
     if (creature_control_invalid(cctrl))
         return false;
+    // A gate wave keeps its orders after leaving the site, losing a fight target,
+    // or thawing. Patrol slots and altar sentries never acquire these orders.
+    if (cctrl->party.original_objective==CHeroTsk_AttackDnHeart)
+    {
+        struct Thing *heart=INVALID_THING;
+        long distance=LONG_MAX;
+        for (PlayerNumber pl=0; pl<PLAYERS_COUNT; ++pl)
+        {
+            if (!world_player_is_human(pl) || !player_exists(get_player(pl)) ||
+                !players_are_enemies(creatng->owner,pl)) continue;
+            struct Thing *h=find_players_dungeon_heart(pl);
+            if (!thing_exists(h) || h->health<=0 || thing_is_picked_up(h)) continue;
+            long d=get_2d_distance(&creatng->mappos,&h->mappos);
+            if (d<distance) { distance=d; heart=h; }
+        }
+        if (!thing_exists(heart)) return false;
+        cctrl->party.target_plyr_idx=heart->owner;
+        cctrl->party.objective=CHeroTsk_AttackDnHeart;
+        if (distance<=3*COORD_PER_STL) return false; /* normal Heart combat */
+        if (setup_person_move_to_coord(creatng,&heart->mappos,NavRtF_Default))
+            creatng->continue_state=CrSt_GoodWanderToObjectCombat;
+        else
+            send_tunneller_to_point_in_dungeon(creatng,heart->owner,&heart->mappos);
+        return true;
+    }
     if (sh_new() && cctrl->party.original_objective==SH_AVATAR)
     {
         cctrl->party.objective=CHeroTsk_DefendRooms;

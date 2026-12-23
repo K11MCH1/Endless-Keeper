@@ -89,6 +89,7 @@
 #include "possession_view.h"
 #include "world_game_menu.h"
 #include "world_info_shade.h"
+#include "ui_edit.h"
 #include "scrcapt.h"
 #include "bflib_datetm.h"
 #include "world_loading.h"
@@ -572,6 +573,13 @@ void draw_overlay_compass(long base_x, long base_y)
     RendererSetDrawFlags(flg_mem);
 }
 
+static void draw_game_ui(struct PlayerInfo *player)
+{
+    const int64_t start = get_time_tick_ns();
+    GameUI_DrawFrame(player);
+    if (world_mode_active()) world_info_ui(get_time_tick_ns() - start);
+}
+
 void redraw_creature_view(void)
 {
     SYNCDBG(6,"Starting");
@@ -585,7 +593,7 @@ void redraw_creature_view(void)
       draw_possession_crosshair(); /* endless: third-person Possession's aim */
     }
     remove_explored_flags_for_viewed_power_sights(player);
-    GameUI_DrawFrame(player);
+    draw_game_ui(player);
     if (!creature_control_invalid(creature_control_get_from_thing(thing))) {
         draw_creature_view_icons(thing);
         if (!gui_box_is_not_valid(gui_cheat_box_3)) {
@@ -610,7 +618,7 @@ void redraw_isometric_view(void)
     update_explored_flags_for_viewed_power_sights(player);
     engine(player,render_cam);
     remove_explored_flags_for_viewed_power_sights(player);
-    GameUI_DrawFrame(player);
+    draw_game_ui(player);
     SYNCDBG(8,"Finished");
 }
 
@@ -622,7 +630,7 @@ void redraw_frontview(void)
     update_explored_flags_for_viewed_power_sights(player);
     draw_frontview_engine(render_cam);
      remove_explored_flags_for_viewed_power_sights(player);
-    GameUI_DrawFrame(player);
+    draw_game_ui(player);
 }
 
 int get_place_room_pointer_graphics(RoomKind rkind)
@@ -785,7 +793,7 @@ static void process_dungeon_top_pointer_graphic(NetUserId user)
                 if (can_cast_spell(player->id_number, pwkind, thing->mappos.x.stl.num, thing->mappos.y.stl.num, thing, CastChk_Default)) {
                     // The condition above makes can_cast_spell() within draw_spell_cursor() to never fail; this is intentional
                     can_cast = true;
-                } else {
+                } else if (!world_mode_active()) {
                     thing = get_creature_near_for_controlling(player->id_number, thing->mappos.x.val, thing->mappos.y.val);
                     if (!thing_is_invalid(thing)) {
                         if (can_cast_spell(player->id_number, pwkind, thing->mappos.x.stl.num, thing->mappos.y.stl.num, thing, CastChk_Default)) {
@@ -1110,6 +1118,7 @@ void redraw_display(void)
     if (pointer_shown && map_fade == PVT_None && view_type != PVT_MapScreen &&
         !(get_local_user_state()->init_flags & UsrIF_NewMPMessage))
         world_info_shade_draw();
+    ui_edit_draw();
     if (pointer_shown)
         observer_draw_faded_cursor();
   //show_onscreen_msg(8, "Physical(%d,%d) Graphics(%d,%d) Lens(%d,%d)", (int)RendererPhysicalWidth(), (int)lbDisplay.PhysicalScreenHeight, (int)RendererScreenHeight(), (int)RendererScreenWidth(), (int)eye_lens_width, (int)eye_lens_height);

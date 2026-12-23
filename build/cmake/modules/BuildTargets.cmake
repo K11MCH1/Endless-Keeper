@@ -54,6 +54,23 @@ target_compile_definitions(keeperfx_hvlog PUBLIC BFDEBUG_LEVEL=10)
 
 set(KFX_TARGETS keeperfx keeperfx_hvlog)
 
+# This changes how each translation unit addresses the live Game, never its layout.
+option(ENDLESS_WIN_WRITE_WATCH "Test native Windows Game dirty-page reporting" OFF)
+option(ENDLESS_LOCAL_PERFORMANCE "Enable local Endless save and drawing defaults on Windows" ${MINGW})
+if(ENDLESS_LOCAL_PERFORMANCE AND WIN32 AND MINGW)
+    foreach(_t IN LISTS KFX_TARGETS)
+        target_compile_definitions(${_t} PRIVATE ENDLESS_LOCAL_PERFORMANCE=1)
+    endforeach()
+endif()
+if(ENDLESS_WIN_WRITE_WATCH OR (ENDLESS_LOCAL_PERFORMANCE AND WIN32 AND MINGW))
+    if(NOT WIN32 OR NOT MINGW)
+        message(FATAL_ERROR "ENDLESS_WIN_WRITE_WATCH requires Windows MinGW")
+    endif()
+    foreach(_t IN LISTS KFX_TARGETS)
+        target_compile_definitions(${_t} PRIVATE ENDLESS_WIN_WRITE_WATCH=1)
+    endforeach()
+endif()
+
 if(WIN32)
     foreach(_t IN LISTS KFX_TARGETS)
         target_sources(${_t} PRIVATE "${CMAKE_SOURCE_DIR}/res/keeperfx_stdres.rc")
@@ -107,6 +124,43 @@ foreach(_t IN LISTS KFX_TARGETS)
         target_link_libraries(${_t} PRIVATE TracyClient)
     endif()
 endforeach()
+
+option(ENDLESS_COMPACT_BUCKETS "Use 32-bit links within the Win64 drawing pool" OFF)
+if((ENDLESS_COMPACT_BUCKETS OR ENDLESS_LOCAL_PERFORMANCE) AND WIN32 AND MINGW AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/engine_render.c"
+        "${CMAKE_SOURCE_DIR}/src/kfx/renderer/opengl/GLWorldViewRenderer.cpp"
+        "${CMAKE_SOURCE_DIR}/src/kfx/renderer/vulkan/VkWorldViewRenderer.cpp"
+        APPEND PROPERTY COMPILE_DEFINITIONS ENDLESS_COMPACT_BUCKETS=1)
+endif()
+
+# Optional page copier for the Windows experiment. Keep default builds independent of Cargo.
+option(ENDLESS_RUST_SNAPSHOT "Compile the optional Windows 7 Rust snapshot worker" OFF)
+if(ENDLESS_RUST_SNAPSHOT)
+    if(NOT WIN32 OR NOT MINGW)
+        message(FATAL_ERROR "ENDLESS_RUST_SNAPSHOT requires Windows MinGW")
+    endif()
+    find_program(EK_SNAPSHOT_CARGO cargo HINTS "$ENV{HOME}/.cargo/bin" REQUIRED)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+        set(snapshot_target i686-win7-windows-gnu)
+    else()
+        set(snapshot_target x86_64-win7-windows-gnu)
+    endif()
+    set(snapshot_dir "${CMAKE_SOURCE_DIR}/rust/ek_rust")
+    set(snapshot_lib "${CMAKE_BINARY_DIR}/rust/${snapshot_target}/release/libek_rust.a")
+    add_custom_command(OUTPUT "${snapshot_lib}"
+        COMMAND "${EK_SNAPSHOT_CARGO}" +nightly-2026-11-20 build --release --locked --offline
+            -Z build-std=std,panic_abort --manifest-path "${snapshot_dir}/Cargo.toml" --target "${snapshot_target}"
+            --target-dir "${CMAKE_BINARY_DIR}/rust" -j 1
+        DEPENDS "${snapshot_dir}/src/lib.rs" "${snapshot_dir}/Cargo.toml" "${snapshot_dir}/Cargo.lock"
+        VERBATIM)
+    add_custom_target(ek_snapshot_build DEPENDS "${snapshot_lib}")
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/kfx/save/SaveManager.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS ENDLESS_RUST_SNAPSHOT=1)
+    foreach(_t IN LISTS KFX_TARGETS)
+        add_dependencies(${_t} ek_snapshot_build)
+        target_link_libraries(${_t} PRIVATE "${snapshot_lib}" kernel32 advapi32 ntdll userenv ws2_32)
+    endforeach()
+endif()
 
 kfx_status("BUILD" "${CMAKE_CXX_COMPILER_ID} -> keeperfx, keeperfx_hvlog")
 

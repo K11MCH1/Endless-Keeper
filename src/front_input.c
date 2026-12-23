@@ -19,6 +19,10 @@
 #include "pre_inc.h"
 #include "observer.h"
 #include "front_input.h"
+#include <SDL3/SDL.h>
+#include "ui_molten.h"
+#include "ui_edit.h"
+#include "bflib_string.h"
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -2213,6 +2217,34 @@ static void set_packet_action_for_thing_under_hand(struct Packet* pckt)
 {
     struct PlayerInfo* player = get_my_player();
     const struct UserState* ustate = get_local_user_state_prediction();
+    // Bind the press, not a second nearest-creature search after the stack moves.
+    static ThingIndex pressed;
+    static TbBool tracking;
+    static int32_t born;
+    TbBool possess = ustate->work_state == PSt_CtrlDirect || ustate->work_state == PSt_FreeCtrlDirect ||
+        (ustate->work_state == PSt_CtrlDungeon && (pckt->additional_packet_values & PCAdV_CrtrContrlPressed));
+    if (world_mode_active() && possess && get_local_view_type() == PVT_DungeonTop &&
+        !(pckt->control_flags & PCtr_Gui))
+    {
+        if (left_button_clicked)
+        {
+            tracking = true;
+            pressed = local_state.local_thing_under_hand;
+            born = pressed ? thing_get(pressed)->creation_turn : 0;
+        }
+        if (left_button_released)
+        {
+            ThingIndex id = tracking ? pressed : local_state.local_thing_under_hand;
+            struct Thing *t = thing_get(id);
+            if (id && thing_exists(t) && (!tracking || t->creation_turn == born) && pckt->action == PckA_None)
+                set_packet_power_on_thing(pckt, PwrK_POSSESS, id);
+            else
+                left_button_released = 0; // lost target: do not let the server cast by location
+            tracking = false;
+            return;
+        }
+    }
+    else tracking = false;
     if ((get_local_view_type() != PVT_DungeonTop) || ((pckt->control_flags & PCtr_Gui) != 0) || (local_state.local_thing_under_hand <= 0) || (pckt->action != PckA_None) || (get_gameturn() - hand_pick_pending_turn <= game.input_lag_turns)) {
         return;
     }
@@ -2244,6 +2276,29 @@ static void set_packet_action_for_thing_under_hand(struct Packet* pckt)
             set_packet_power_on_thing(pckt, ustate->chosen_power_kind, local_state.local_thing_under_hand);
             break;
     }
+}
+
+/* Headless rule test. Build a private packet while two creatures cross
+ * under the cursor. Nothing is sent and no local control state is changed. */
+TbBool input_test_possession_target(ThingIndex selected, ThingIndex other)
+{
+    if (!selected || !other || selected==other) return false;
+    const ThingIndex saved=local_state.local_thing_under_hand;
+    const int click=left_button_clicked, release=left_button_released;
+    struct Packet test={0};
+    test.additional_packet_values=PCAdV_CrtrContrlPressed;
+    local_state.local_thing_under_hand=selected;
+    left_button_clicked=1;
+    left_button_released=0;
+    set_packet_action_for_thing_under_hand(&test);
+    local_state.local_thing_under_hand=other;
+    left_button_clicked=0;
+    left_button_released=1;
+    set_packet_action_for_thing_under_hand(&test);
+    left_button_clicked=click;
+    left_button_released=release;
+    local_state.local_thing_under_hand=saved;
+    return test.action==PckA_UsePwrOnThing && test.actn_par1==PwrK_POSSESS && test.actn_par2==selected;
 }
 
 static void get_packet_control_mouse_clicks(void)
@@ -3401,11 +3456,8 @@ static short get_inputs(void)
     /* Endless worlds: the chat's letters still set lbKeyOn, so the two Endless keys below wait while a chat line is
        typed (audit 2026-12-16 UI-2: "ok" in the chat possessed the Champion, a "c" turned the possession camera) */
     const TbBool chat_typing = ((get_local_user_state()->init_flags & UsrIF_NewMPMessage) != 0);
-    if (world_mode_active() && !chat_typing && view_type != PVT_MapScreen && is_key_pressed(KC_F3, KMod_NONE))
-    {
-        clear_key_pressed(KC_F3);
-        world_info_shade_toggle();
-    }
+    if (world_mode_active() && !chat_typing && view_type != PVT_MapScreen)
+        world_info_shade_keys();
     /* Endless Keeper: C goes round Possession's views - first person, behind, farther behind (the user, 2026-11-28);
        the camera only */
     if (!chat_typing && ((view_type == PVT_CreatureContrl) || (view_type == PVT_CreaturePasngr)) && is_key_pressed(KC_C, KMod_NONE))
@@ -3529,6 +3581,8 @@ void input(void)
     SYNCDBG(7,"Finished");
 }
 
+#include "ui_edit.inc"
+
 short get_gui_inputs(short gameplay_on)
 {
   static ActiveButtonID over_slider_button = -1;
@@ -3603,6 +3657,8 @@ short get_gui_inputs(short gameplay_on)
       }
   }
   
+  if (input_button && edit.menu)
+      return get_button_area_input(input_button,input_button->id_num);
   // click outside of edit box to end entry
   if (game_is_busy_doing_gui_string_input()
      && (left_button_clicked || right_button_clicked)
@@ -3673,6 +3729,14 @@ short get_gui_inputs(short gameplay_on)
       }
   }  // end for
 
+  if (right_button_clicked && gmbtn_idx >= 0 && active_buttons[gmbtn_idx].gbtype==LbBtnT_EditBox &&
+      (active_buttons[gmbtn_idx].flags & LbBtnF_Enabled))
+  {
+      input_button=&active_buttons[gmbtn_idx];
+      LbStartTextInput();
+      setup_input_field(input_button,NULL);
+      return get_button_area_input(input_button,input_button->id_num);
+  }
   // Reset slider button if we were not really over it
   if (over_slider_button != nx_over_slider_button)
       over_slider_button = -1;

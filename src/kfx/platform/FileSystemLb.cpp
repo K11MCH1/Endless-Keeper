@@ -6,6 +6,9 @@
 #include "pre_inc.h"
 #include "kfx/platform/FileSystemLb.h"
 #include "bflib_fileio.h"
+#include "bflib_basics.h"
+#include <chrono>
+#include <cstdlib>
 #include "post_inc.h"
 
 #include <cstdio>
@@ -83,13 +86,26 @@ FsStatus FileSystemLb::WriteAll(const char* path, const void* data, size_t len)
 {
     // Written beside the target and renamed over it, so a failed write leaves the old file alone.
     const std::string tmp = std::string(path) + ".tmp";
+    const bool trace = getenv("KFX_SAVE_IO_TRACE") != nullptr;
+    const auto now = [trace]() -> int64_t {
+        return trace ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count() : 0;
+    };
+    const auto begin = now();
     TbFileHandle fh = LbFileOpen(tmp.c_str(), Lb_FILE_MODE_NEW);
+    const auto opened = now();
     if (!fh)
         return FsStatus::Failed;
     bool ok = (len == 0) || (LbFileWrite(fh, data, (unsigned long)len) == (long)len);
+    const auto written = now();
     LbFileClose(fh);
+    const auto closed = now();
     if (ok)
         ok = ReplaceFile(tmp.c_str(), path);
+    if (trace)
+        LbJustLog("FileStages %u %lld %lld %lld %lld %d\n", (unsigned)len,
+            (long long)(opened - begin), (long long)(written - opened),
+            (long long)(closed - written), (long long)(now() - closed), (int)ok);
     if (!ok)
         LbFileDelete(tmp.c_str());
     return ok ? FsStatus::Ok : FsStatus::Failed;

@@ -123,6 +123,7 @@
 #include "world_social.h"
 #include "world_rules.h"
 #include "world_game_menu.h"
+#include "ui_edit.h"
 #include "world_rules_screen.h"
 #include "world_loading.h"
 #include "world_curtain.h"
@@ -843,6 +844,8 @@ TbBool get_button_area_input(struct GuiButton *gbtn, int modifiers)
     char *str;
     TbKeyCode key;
     str = gbtn->content.str;
+    if (ui_edit_input(str,abs(gbtn->maxval),EditButton |
+        (gbtn->gmenu_idx==menu_id_to_number(GMnu_FEPASSWORD) ? EditSecret : 0))) return true;
     key = lbInkey;
     if (key == KC_RETURN)
     {
@@ -3909,6 +3912,7 @@ short frontend_draw(void)
         uf_flush();
         world_game_menu_front_draw(); /* endless (2026-12-08): the Options (world_game_menu.c) */
         world_rules_screen_draw(); /* endless (2026-12-10): Create World's Game Rules (world_rules_screen.c) */
+        ui_edit_draw();
         ui_blit_palette = NULL;
         break;
     case FeSt_LAND_VIEW:

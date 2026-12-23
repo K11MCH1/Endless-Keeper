@@ -46,6 +46,13 @@ enum SaveBackgroundState SaveManager_BackgroundPoll(void);
 /** Waits for a save that is still being written. Its result stays for SaveManager_BackgroundPoll. Saving, loading
  *  and a new config baseline wait by themselves. */
 void SaveManager_BackgroundWait(void);
+/** Drop the optional reusable page image at level end, after joining the save worker. */
+void SaveManager_DropSnapshot(void);
+/** Local experiments. Main thread only, at level entry and after terrain submission. */
+void SaveManager_PrimeSnapshot(void);
+/** Use one otherwise sleeping main-thread interval to seed a bounded prefix. */
+int SaveManager_PrimeIdle(void);
+void SaveManager_TerrainSubmitted(int64_t terrain_ns);
 /** Loads a slot. A refused load changes nothing; see SaveLoadOutcome. *why says why it was refused. */
 enum SaveLoadOutcome SaveManager_Load(int slot, enum SaveCheckResult *why);
 /** Cheap check of a slot's file: header, chunk headers and title. detail may be NULL. */

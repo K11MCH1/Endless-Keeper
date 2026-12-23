@@ -22,6 +22,7 @@
 #include <math.h>
 #include <map>
 #include "bflib_inputctrl.h"
+#include "ui_edit.h"
 #include "bflib_basics.h"
 #include "bflib_keybrd.h"
 #include "bflib_mouse.h"
@@ -688,8 +689,20 @@ void LbStartTextInput(void)
         SDL_StartTextInput(window);
 }
 
+void LbStartNumberInput(void)
+{
+    LbStopTextInput();
+    SDL_Window *window = GetSDLWindowSystem()->GetSDLWindow();
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_NUMBER);
+    if (!SDL_StartTextInputWithProperties(window,props))
+        LbStartTextInput();
+    SDL_DestroyProperties(props);
+}
+
 void LbStopTextInput(void)
 {
+    ui_edit_end();
     SDL_Window* window = GetSDLWindowSystem()->GetSDLWindow();
     if (SDL_TextInputActive(window))
         SDL_StopTextInput(window);

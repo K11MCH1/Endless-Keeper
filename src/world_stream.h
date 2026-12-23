@@ -302,7 +302,7 @@ enum WorldProfSection {
     WPS_FzRecord, WPS_FzClear, WPS_LdData, WPS_LdFill, WPS_RfNav, WPS_RfCeil, WPS_RfLight, WPS_RfPanel,
     WPS_PkChecksum, WPS_PkWrite, WPS_PkUsers,
     /* the things of a turn by kind, and route finding: summed over a turn (world_prof_sum) */
-    WPS_TCreatures, WPS_TTraps, WPS_TShots, WPS_TObjects, WPS_TEffects, WPS_TOther, WPS_Path, WPS_COUNT
+    WPS_TCreatures, WPS_TTraps, WPS_TShots, WPS_TObjects, WPS_TEffects, WPS_TOther, WPS_Path, WPS_Needs, WPS_CombatSearch, WPS_Doors, WPS_COUNT
 };
 int64_t world_prof_now(void);
 /** Switches the timer on for the rest of the run (lag_watch.c, after a lag). */
@@ -381,6 +381,21 @@ void world_after_zoom_from_map(int user);
 
 /** Saves: the world state as one blob (malloc'd, caller frees), and loading it back. */
 TbBool world_save_blob(unsigned char **data, uint32_t *len);
+/** Detach a private snapshot for disk only. The worker receives no live game pointers. */
+void world_drop_save_pages(void);
+/* Local save only. The worker returns the raw allocation after packing.
+ * The main thread can borrow it again only after joining that worker. */
+struct WorldSaveScratch {
+    unsigned char *data;
+    uint32_t cap;
+    int mode;
+    struct WorldPageSnapshot *pages;
+    int local_defaults;
+};
+void world_release_capture(struct WorldSaveScratch *scratch);
+TbBool world_finish_capture(struct WorldSaveScratch *scratch, unsigned char *raw, uint32_t len);
+TbBool world_capture_save(unsigned char **data, uint32_t *len, TbBool *deferred, struct WorldSaveScratch *scratch);
+TbBool world_pack_capture(const unsigned char *raw, uint32_t len, unsigned char **data, uint32_t *stored);
 TbBool world_load_blob(const unsigned char *data, uint32_t len);
 /** What world_blob_check says of a saved world. */
 enum WorldBlobCheck {

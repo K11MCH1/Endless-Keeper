@@ -21,6 +21,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_rules_screen.h"
+#include "ui_edit.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -661,6 +662,9 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
         const TbBool typing = (ws.typing == WRS_TYPE_NUM + which);
         wrs_label(c, st, R, k.box.x0 - 12.0f * u, world_game_rules_number_label(which), UM_BRIGHT);
         um_well(c, st, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u);
+        if (typing && ui_edit_all_selected())
+            ui_fill_rrect(c,k.box.x0+4*u,k.box.y0+4*u,k.box.x1-4*u,k.box.y1-4*u,3*u,
+                UIC(154,83,38,255),UIC(124,65,29,255),false);
         if (typing)
             ui_stroke_rrect(c, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u, fmaxf(1.0f, 1.5f * u), UM_GOLD);
         else if (wrs_state(WH_Box, r, 0, mx, my) != UmS_Normal)
@@ -689,6 +693,9 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
         wrs_switch(c, st, &k.sw, lim, wrs_state(WH_Switch, r, 0, mx, my) != UmS_Normal);
         const TbBool typing = (ws.typing == kind);
         um_well(c, st, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u);
+        if (typing && ui_edit_all_selected())
+            ui_fill_rrect(c,k.box.x0+4*u,k.box.y0+4*u,k.box.x1-4*u,k.box.y1-4*u,3*u,
+                UIC(154,83,38,255),UIC(124,65,29,255),false);
         if (typing)
             ui_stroke_rrect(c, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u, fmaxf(1.0f, 1.5f * u), UM_GOLD);
         else if (wrs_state(WH_Box, r, 0, mx, my) != UmS_Normal)
@@ -948,6 +955,7 @@ static void wrs_paint(int mx, int my)
     h = wrs_fnv(h, sv, sizeof(sv));
     h = wrs_fnv(h, dr(), sizeof(*dr()));
     h = wrs_fnv(h, ws.typed, sizeof(ws.typed));
+    if (ws.typing>=0 && ui_edit_all_selected()) h ^= 0x80000000u;
     const struct WrsHit *hh = wrs_hit_at((float)mx, (float)my);
     const int hv[5] = {(hh != NULL) ? hh->kind : 0, (hh != NULL) ? hh->row : -2, (hh != NULL) ? hh->arg : 0,
         (int)(lbDisplay.MLeftButton != 0), ws.press.kind * 100000 + ws.press.row * 100 + ws.press.arg};
@@ -1307,6 +1315,7 @@ static void wrs_reset_input(void)
 static void wrs_typing_done(TbBool keep)
 {
     const int k = ws.typing;
+    if (k>=0) LbStopTextInput();
     ws.typing = -1;
     if (keep && (k >= WRS_TYPE_NUM) && (ws.typed[0] != '\0'))
     {
@@ -1333,19 +1342,6 @@ static void wrs_back(void)
         world_rules_screen_close();
 }
 
-static int wrs_digit(TbKeyCode k)
-{
-    static const TbKeyCode pad[10] = {KC_NUMPAD0, KC_NUMPAD1, KC_NUMPAD2, KC_NUMPAD3, KC_NUMPAD4, KC_NUMPAD5, KC_NUMPAD6,
-        KC_NUMPAD7, KC_NUMPAD8, KC_NUMPAD9};
-    if ((k >= KC_1) && (k <= KC_9))
-        return (int)(k - KC_1) + 1;
-    if (k == KC_0)
-        return 0;
-    for (int d = 0; d < 10; d++)
-        if (k == pad[d])
-            return d;
-    return -1;
-}
 
 /* endless (2026-12-10, Android): the finger's distance from the knob when it took it (as the Game Menu's gm_drag_dx) */
 static int wrs_drag_dx;
@@ -1420,6 +1416,7 @@ static void wrs_click(const struct WrsHit *h)
         if (row != NULL)
         {
             ws.typing = wrs_row_typing(row);
+            LbStartNumberInput();
             snprintf(ws.typed, sizeof(ws.typed), "%d", (row->kind == WR_Number) ?
                 world_game_rules_number_in(dr(), row->id) : risen_number(row->id));
             lbInkey = KC_UNASSIGNED;
@@ -1451,8 +1448,18 @@ TbBool world_rules_screen_input(void)
         return false;
     wrs_layout();
     const int mx = GetMouseX(), my = GetMouseY();
+    if (right_button_clicked)
+    {
+        const struct WrsHit *h=wrs_hit_at(mx,my);
+        if (h && h->kind==WH_Box && wrs_row_typing(&ws.rows[h->row])!=ws.typing)
+        {
+            wrs_typing_done(true);
+            wrs_click(h);
+        }
+    }
     if (ws.typing >= 0)
     {
+        if (ui_edit_input(ws.typed,ws.typing>=WRS_TYPE_NUM ? 4 : 3,EditNumber)) return true;
         if (lbKeyOn[KC_ESCAPE])
         {
             clear_key_pressed(KC_ESCAPE);
@@ -1466,30 +1473,7 @@ TbBool world_rules_screen_input(void)
             wrs_typing_done(true);
             return true;
         }
-        if (lbInkey != KC_UNASSIGNED)
-        {
-            const int d = wrs_digit(lbInkey);
-            const size_t n = strlen(ws.typed);
-            const size_t most = (ws.typing >= WRS_TYPE_NUM) ? 3 : 2; /* (999 at most; a Risen limit 99) */
-            if ((d >= 0) && (n < most))
-            {
-                if ((n == 1) && (ws.typed[0] == '0'))
-                    ws.typed[0] = (char)('0' + d);
-                else
-                {
-                    ws.typed[n] = (char)('0' + d);
-                    ws.typed[n + 1] = '\0';
-                }
-            } else if ((d >= 0) && (n >= most))
-            {
-                /* (full: the next digit starts it again) */
-                ws.typed[0] = (char)('0' + d);
-                ws.typed[1] = '\0';
-            } else if (((lbInkey == KC_BACK) || (lbInkey == KC_DELETE)) && (n > 0))
-                ws.typed[n - 1] = '\0';
-            clear_key_pressed(lbInkey);
-            lbInkey = KC_UNASSIGNED;
-        }
+        ui_edit_number(ws.typed,ws.typing>=WRS_TYPE_NUM ? 3 : 2);
     }
     if (lbKeyOn[KC_ESCAPE] || right_button_clicked)
     {

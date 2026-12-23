@@ -18,6 +18,9 @@
 #include "kfx/renderer/PointerPicture.h"
 #include "bflib_sprite.h"
 #include <atomic>
+#include <mutex>
+#include "kfx/renderer/RendererCosts.h"
+#include "kfx/renderer/RendererFrameCounter.h"
 #include <cstring>          // memcpy (s_last_palette_rgb8 buffering)
 #include <string>
 #include <vector>
@@ -126,6 +129,76 @@ unsigned int RendererGetRequiredWindowFlags(RendererType type)
         case RENDERER_VULKAN: return KFX_WF_VULKAN | KFX_WF_KEEP_COMPOSITED | KFX_WF_DESKTOP_FULLSCREEN_ONLY;
         default:               return 0;
     }
+}
+
+// Scope updates stay on the worker. Only the completed-frame totals are shared.
+static thread_local RenderCosts recording{};
+static thread_local uint64_t render_start;
+static std::mutex cost_mutex;
+static RenderCosts completed{};
+
+uint64_t renderer_last_sealed_frame(void)
+{
+    // Present advances the producer counter immediately after sealing the frame.
+    const uint64_t next = RendererFrameCounter_Current();
+    return next ? next - 1 : 0;
+}
+
+void render_cost_begin(uint64_t frame)
+{
+    recording = {};
+    recording.peak_frame = frame;
+    render_start = SDL_GetTicksNS();
+}
+
+void render_cost_add(RenderCost kind, uint64_t ns)
+{
+    recording.ns[kind] += ns;
+}
+
+void render_cost_gpu(uint64_t world, uint64_t post, uint64_t tail)
+{
+    recording.gpu_world = world;
+    recording.gpu_post = post;
+    recording.gpu_tail = tail;
+    recording.gpu_samples = 1;
+}
+
+void render_cost_end()
+{
+    const uint64_t elapsed = SDL_GetTicksNS() - render_start;
+    uint64_t known = 0;
+    for (uint64_t ns : recording.ns)
+        known += ns;
+    recording.ns[RcOther] = elapsed > known ? elapsed - known : 0;
+    std::lock_guard<std::mutex> lock(cost_mutex);
+    for (int i = 0; i < RcCount; ++i)
+        completed.ns[i] += recording.ns[i];
+    completed.gpu_world += recording.gpu_world;
+    completed.gpu_post += recording.gpu_post;
+    completed.gpu_tail += recording.gpu_tail;
+    completed.gpu_samples += recording.gpu_samples;
+    if (elapsed > completed.peak_ns)
+    {
+        completed.peak_ns = elapsed;
+        completed.peak_frame = recording.peak_frame;
+        completed.peak_fence = recording.ns[RcFence];
+        completed.peak_present = recording.ns[RcPresent];
+    }
+    ++completed.frames;
+}
+
+RenderCostScope::RenderCostScope(RenderCost cost) : kind(cost), start(SDL_GetTicksNS()) {}
+RenderCostScope::~RenderCostScope()
+{
+    render_cost_add(kind, SDL_GetTicksNS() - start);
+}
+
+void renderer_take_costs(RenderCosts *out)
+{
+    std::lock_guard<std::mutex> lock(cost_mutex);
+    *out = completed;
+    completed = {};
 }
 
 static std::string s_device_name;

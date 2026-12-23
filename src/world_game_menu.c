@@ -32,6 +32,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_game_menu.h"
+#include "ui_edit.h"
 #include "front_classic.h"
 
 #include <ctype.h>
@@ -2140,6 +2141,9 @@ static void gm_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, fl
         const TbBool typing = (gm.typing == i);
         const int s = gm_hit_state(GmH_Box, i, 0, mx, my);
         um_well(c, st, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u);
+        if (typing && ui_edit_all_selected())
+            ui_fill_rrect(c,k.box.x0+4*u,k.box.y0+4*u,k.box.x1-4*u,k.box.y1-4*u,3*u,
+                UIC(154,83,38,255),UIC(124,65,29,255),false);
         if (typing)
             ui_stroke_rrect(c, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u, max(1.0f, 1.5f * u), UM_GOLD);
         else if (s != UmS_Normal)
@@ -2465,7 +2469,7 @@ static void gm_paint(int mx, int my)
                     states = states * 3 + gm_hit_state(t, i, (t == GmH_Link) ? o->link : 0, mx, my);
                 h = um_hash("o %d %d %s %d %d %d %d %d %s %d %d", k, i, v, states, (int)(gm.hot_opt == i), (int)(gm.drag_opt == i),
                     (int)(gm.typing == i), (int)gm_pending(i), (gm.typing == i) ? gm.typed : "",
-                    (gm.typing == i) ? (int)((LbTimerClock() / 530) & 1) : 0, (int)(gm_off_reason(i) != NULL));
+                    (gm.typing == i) ? (int)((LbTimerClock() / 530) & 1) + 2*ui_edit_all_selected() : 0, (int)(gm_off_reason(i) != NULL));
             }
             um_part(parts, &np, 1.0f, 0.0f, R->x0 - ox, R->y0 - oy, R->x1 - R->x0, R->y1 - R->y0, 12.0f * gm.u, h);
         }
@@ -4116,6 +4120,7 @@ static void gm_reset_input(void)
     gm.was_down = (lbDisplay.MLeftButton != 0);
     gm.drag_opt = -1;
     gm.bar_drag = false;
+    if (gm.typing>=0) LbStopTextInput();
     gm.typing = -1;
     if (gm.sl_edit >= 0)
     {
@@ -4382,23 +4387,11 @@ static int gm_text_typing(char *buf, size_t size)
     return 0;
 }
 
-static int gm_digit(TbKeyCode k)
-{
-    static const TbKeyCode pad[10] = {KC_NUMPAD0, KC_NUMPAD1, KC_NUMPAD2, KC_NUMPAD3, KC_NUMPAD4, KC_NUMPAD5, KC_NUMPAD6,
-        KC_NUMPAD7, KC_NUMPAD8, KC_NUMPAD9};
-    if ((k >= KC_1) && (k <= KC_9))
-        return (int)(k - KC_1) + 1;
-    if (k == KC_0)
-        return 0;
-    for (int d = 0; d < 10; d++)
-        if (k == pad[d])
-            return d;
-    return -1;
-}
 
 static void gm_typing_done(TbBool keep)
 {
     const int i = gm.typing;
+    if (i>=0) LbStopTextInput();
     gm.typing = -1;
     if (!keep || (i < 0) || (gm.typed[0] == '\0'))
         return;
@@ -4481,6 +4474,7 @@ static void gm_click(const struct GmHit *h)
         break;
     case GmH_Box:
         gm.typing = h->opt;
+        LbStartNumberInput();
         snprintf(gm.typed, sizeof(gm.typed), "%d", gm_get(h->opt));
         lbInkey = KC_UNASSIGNED;
         break;
@@ -4528,6 +4522,20 @@ static TbBool gm_input(void)
         gm.was_down = (lbDisplay.MLeftButton != 0);
         return true;
     }
+    if (right_button_clicked && gm.sl_edit<0 && !gm.pw_edit)
+    {
+        const struct GmHit *h=gm_hit_at(mx,my);
+        if (h && ((h->kind==GmH_Box && h->opt!=gm.typing) ||
+            (h->kind==GmH_Button && h->arg==GmB_PassField) ||
+            (h->kind==GmH_Slot && gm.page==GmP_SaveGame)))
+        {
+            gm_typing_done(true);
+            gm_click(h);
+        }
+    }
+    if ((gm.sl_edit>=0 && ui_edit_input(gm.sl_text,sizeof(gm.sl_text),EditText)) ||
+        (gm.pw_edit && ui_edit_input(gm.pw_text,sizeof(gm.pw_text),EditSecret)) ||
+        (gm.typing>=0 && ui_edit_input(gm.typed,5,EditNumber))) return true;
     if (gm.sl_edit >= 0)
     {
         /* the save's name: Enter saves; Escape (Android's Back, its edge swipe) or the keyboard put away cancels */
@@ -4567,24 +4575,7 @@ static TbBool gm_input(void)
             gm_typing_done(true);
             return true;
         }
-        if (lbInkey != KC_UNASSIGNED)
-        {
-            const int d = gm_digit(lbInkey);
-            const size_t n = strlen(gm.typed);
-            if ((d >= 0) && (n < 4))
-            {
-                if ((n == 1) && (gm.typed[0] == '0'))
-                    gm.typed[0] = (char)('0' + d);
-                else
-                {
-                    gm.typed[n] = (char)('0' + d);
-                    gm.typed[n + 1] = '\0';
-                }
-            } else if (((lbInkey == KC_BACK) || (lbInkey == KC_DELETE)) && (n > 0))
-                gm.typed[n - 1] = '\0';
-            clear_key_pressed(lbInkey);
-            lbInkey = KC_UNASSIGNED;
-        }
+        ui_edit_number(gm.typed,4);
     }
     if (lbKeyOn[KC_ESCAPE])
     {
