@@ -4,6 +4,10 @@ inputs:
   target:
     description: Independent win32, win64 or linux cache
     required: true
+outputs:
+  save-key:
+    description: Primary key to save after a successful compile, empty on a hit or a read-only ref
+    value: ${{ steps.save-key.outputs.key }}
 runs:
   using: composite
   steps:
@@ -17,20 +21,28 @@ runs:
           echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
         } >> "$GITHUB_ENV"
-    # ccache validates the compiler, flags, inputs and headers on each hit.
-    # Only main populates caches. PRs can read but never need to upload them.
-    - uses: actions/cache@v4
-      if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-      with:
-        path: ${{ runner.temp }}/ek-ccache/${{ inputs.target }}
-        key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ github.sha }}
-        restore-keys: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-
+    # Resolve inputs here and save explicitly in the caller. A composite
+    # post-job hook can lose inputs.target and save the entire cache root.
     - uses: actions/cache/restore@v4
-      if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
+      id: restore
       with:
         path: ${{ runner.temp }}/ek-ccache/${{ inputs.target }}
+        key: native-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ github.sha }}
+        restore-keys: native-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-
+    # Seed the new layout from the original jobs' root archives on a cold start.
+    - uses: actions/cache/restore@v4
+      if: steps.restore.outputs.cache-matched-key == ''
+      with:
+        path: ${{ runner.temp }}/ek-ccache/
         key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ github.sha }}
         restore-keys: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-
+    - name: Select writable cache key
+      id: save-key
+      if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        KEY: ${{ steps.restore.outputs.cache-primary-key }}
+      run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
     - name: Reset restored counters for this build
       shell: bash
       env:

@@ -68,7 +68,8 @@ runs:
       with:
         path: ~/linux-build-tools-debs
         key: ${{ steps.tools.outputs.key }}
-    - uses: ./.github/actions/compiler-cache
+    - id: cache-linux
+      uses: ./.github/actions/compiler-cache
       with:
         target: linux
     - name: Downloads that retry
@@ -92,3 +93,10 @@ runs:
           echo "== $(basename "$dir")"
           CCACHE_DIR="$dir" ccache --show-stats
         done
+
+    - name: Save linux compiler cache
+      if: steps.cache-linux.outputs.save-key != ''
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/ek-ccache/linux
+        key: ${{ steps.cache-linux.outputs.save-key }}

@@ -63,11 +63,13 @@ runs:
       with:
         path: ~/build-tools-debs
         key: ${{ steps.tools.outputs.key }}
-    - uses: ./.github/actions/compiler-cache
+    - id: cache-win32
+      uses: ./.github/actions/compiler-cache
       if: inputs.part == 'all' || inputs.part == 'win32'
       with:
         target: win32
-    - uses: ./.github/actions/compiler-cache
+    - id: cache-win64
+      uses: ./.github/actions/compiler-cache
       if: inputs.part == 'all' || inputs.part == 'win64'
       with:
         target: win64
@@ -101,3 +103,17 @@ runs:
           echo "== $(basename "$dir")"
           CCACHE_DIR="$dir" ccache --show-stats
         done
+
+    - name: Save win32 compiler cache
+      if: steps.cache-win32.outputs.save-key != ''
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/ek-ccache/win32
+        key: ${{ steps.cache-win32.outputs.save-key }}
+
+    - name: Save win64 compiler cache
+      if: steps.cache-win64.outputs.save-key != ''
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/ek-ccache/win64
+        key: ${{ steps.cache-win64.outputs.save-key }}
