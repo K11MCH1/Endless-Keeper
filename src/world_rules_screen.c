@@ -20,6 +20,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_rules_screen.h"
 #include "ui_edit.h"
 
@@ -606,14 +607,14 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
         const struct WgrRuleInfo *in = world_game_rules_info(row->id);
         const int v = rule_get(row->id);
         const TbBool changed = (v != in->def);
-        wrs_label(c, st, R, k.c.x0, in->label, UM_BRIGHT);
+        wrs_label(c, st, R, k.c.x0, world_text(in->label), UM_BRIGHT);
         const UiColour vc = changed ? UM_GOLD_HI : UM_LIGHT;
         if (in->kind == WgrK_Toggle)
         {
             const int s = wrs_state(WH_Value, r, 0, mx, my);
             wrs_switch(c, st, &k.sw, v != 0, s != UmS_Normal);
             ui_text_box(c, UiF_Body, 17.0f * u, k.c.x0, k.c.y0, k.sw.x0 - 12.0f * u - k.c.x0, ch, 2, (v != 0) ? UM_GOLD_HI : UM_DIM,
-                0.0f, !flat, in->ch[v]);
+                0.0f, !flat, world_text(in->ch[v]));
         } else if (in->kind == WgrK_Choice)
         {
             const int sm = wrs_state(WH_Value, r, 0, mx, my);
@@ -624,15 +625,15 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
             wrs_arrow(c, &k.left, -1, wrs_state(WH_Left, r, 0, mx, my), flat);
             wrs_arrow(c, &k.right, 1, wrs_state(WH_Right, r, 0, mx, my), flat);
             const float mw = k.mid.x1 - k.mid.x0 - 4.0f * u;
-            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 17.0f * u, 0.0f, mw, in->ch[v]), k.mid.x0 + 2.0f * u, k.c.y0, mw, ch, 1,
-                vc, 0.0f, !flat, in->ch[v]);
+            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 17.0f * u, 0.0f, mw, world_text(in->ch[v])), k.mid.x0 + 2.0f * u, k.c.y0, mw, ch, 1,
+                vc, 0.0f, !flat, world_text(in->ch[v]));
         } else
         {
             const int s = (ws.drag_row == r) ? UmS_Down : wrs_state(WH_Track, r, 0, mx, my);
             wrs_slider(c, st, &k, in->nch, in->def, v, s);
             const float vw = k.value.x1 - k.value.x0;
-            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 17.0f * u, 0.0f, vw, in->ch[v]), k.value.x0, k.c.y0, vw, ch, 2, vc,
-                0.0f, !flat, in->ch[v]);
+            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 17.0f * u, 0.0f, vw, world_text(in->ch[v])), k.value.x0, k.c.y0, vw, ch, 2, vc,
+                0.0f, !flat, world_text(in->ch[v]));
         }
         break;
     }
@@ -640,12 +641,12 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
     {
         const int s = wrs_state(WH_Link, r, 0, mx, my);
         um_button(c, st, R.x0 + 4.0f * u, R.y0 + 10.0f * u, R.x1 - 4.0f * u, R.y1 - 10.0f * u, UmB_Normal, s, 19.0f * u,
-            wrs_panel_title(row->id));
+            world_text(wrs_panel_title(row->id)));
         break;
     }
     case WR_Head:
     {
-        const char *t = "Risen Limit";
+        const char *t = world_text("Risen Limit");
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 21.0f * u, 0.6f * u, rw - 8.0f * u, t), R.x0 + 4.0f * u, R.y0 + 12.0f * u,
             rw - 8.0f * u, R.y1 - R.y0 - 18.0f * u, 0, UM_GOLD, 0.6f * u, !flat, t);
         if (flat)
@@ -660,7 +661,7 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
         const int which = row->id;
         const int n = world_game_rules_number_in(dr(), which);
         const TbBool typing = (ws.typing == WRS_TYPE_NUM + which);
-        wrs_label(c, st, R, k.box.x0 - 12.0f * u, world_game_rules_number_label(which), UM_BRIGHT);
+        wrs_label(c, st, R, k.box.x0 - 12.0f * u, world_text(world_game_rules_number_label(which)), UM_BRIGHT);
         um_well(c, st, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u);
         if (typing && ui_edit_all_selected())
             ui_fill_rrect(c,k.box.x0+4*u,k.box.y0+4*u,k.box.x1-4*u,k.box.y1-4*u,3*u,
@@ -687,9 +688,9 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
     {
         const int kind = row->id;
         const TbBool lim = risen_limited(kind);
-        wrs_label(c, st, R, k.sw.x0 - 70.0f * u, wrs_risen_names[kind], UM_BRIGHT);
+        wrs_label(c, st, R, k.sw.x0 - 70.0f * u, world_text(wrs_risen_names[kind]), UM_BRIGHT);
         ui_text_box(c, UiF_Body, 15.0f * u, k.sw.x0 - 80.0f * u, k.c.y0, 70.0f * u, ch, 2, lim ? UM_GOLD_HI : UM_DIM, 0.0f, !flat,
-            lim ? "Limit" : "No limit");
+            lim ? world_text("Limit") : world_text("No limit"));
         wrs_switch(c, st, &k.sw, lim, wrs_state(WH_Switch, r, 0, mx, my) != UmS_Normal);
         const TbBool typing = (ws.typing == kind);
         um_well(c, st, k.box.x0, k.box.y0, k.box.x1, k.box.y1, flat ? 0.0f : 6.0f * u);
@@ -719,11 +720,11 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
         const struct WgrItemInfo *it = world_game_rules_item_for(dr(), row->id);
         const TbBool on = item_on(row->id);
         const float lx1 = k.sw.x0 - 20.0f * u;
-        wrs_label(c, st, R, it->banned ? lx1 - 120.0f * u : lx1, it->label, on ? UM_BRIGHT : UM_DIM);
+        wrs_label(c, st, R, it->banned ? lx1 - 120.0f * u : lx1, world_text(it->label), on ? UM_BRIGHT : UM_DIM);
         if (it->banned)
         {
             /* (off in Endless Keeper: the player may switch it on) */
-            const char *tag = "OFF IN ENDLESS";
+            const char *tag = world_text("OFF IN ENDLESS");
             const float px = 11.0f * u, tw = ui_text_width(UiF_Body, px, 0.6f * u, tag) + 14.0f * u, th = 19.0f * u;
             const float tx = lx1 - tw, cy = (R.y0 + R.y1) * 0.5f;
             ui_stroke_rrect(c, tx, cy - th * 0.5f, tx + tw, cy + th * 0.5f, flat ? 0.0f : th * 0.5f, fmaxf(1.0f, 1.0f * u),
@@ -737,8 +738,8 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
         if ((s == UmS_Hot) || (s == UmS_Down) || (ws.drop_row == r))
             ui_stroke_rrect(c, k.drop.x0, k.drop.y0, k.drop.x1, k.drop.y1, flat ? 0.0f : 7.0f * u, 1.0f, UIC(255, 214, 150, 130));
         const float dh = k.drop.y1 - k.drop.y0, aw = 26.0f * u, tw = k.drop.x1 - k.drop.x0 - aw - 14.0f * u;
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, tw, wrs_how_label(how)), k.drop.x0 + 12.0f * u, k.drop.y0, tw,
-            dh, 0, !on ? UIC(110, 92, 64, 255) : (how != WgrH_Endless) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !flat, wrs_how_label(how));
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, tw, world_text(wrs_how_label(how))), k.drop.x0 + 12.0f * u, k.drop.y0, tw,
+            dh, 0, !on ? UIC(110, 92, 64, 255) : (how != WgrH_Endless) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !flat, world_text(wrs_how_label(how)));
         wrs_down_arrow(c, k.drop.x1 - aw * 0.5f - 4.0f * u, (k.drop.y0 + k.drop.y1) * 0.5f, 5.0f * u,
             on ? ((s != UmS_Normal) ? UM_GOLD_HI : UM_GOLD) : UIC(110, 92, 64, 255));
         break;
@@ -769,8 +770,8 @@ static void wrs_paint_drop(struct UiCanvas *c, const struct UmStyle *st, float o
         if (e == cur)
             ui_fill_rrect(c, r.x0 + 8.0f * u, (r.y0 + r.y1) * 0.5f - 3.0f * u, r.x0 + 14.0f * u, (r.y0 + r.y1) * 0.5f + 3.0f * u,
                 st->flat ? 0.0f : 3.0f * u, UM_GOLD_HI, UM_GOLD_HI, false);
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, r.x1 - r.x0 - 30.0f * u, wrs_how_label(e)), r.x0 + 22.0f * u,
-            r.y0, r.x1 - r.x0 - 30.0f * u, r.y1 - r.y0, 0, (e == cur) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !st->flat, wrs_how_label(e));
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 16.0f * u, 0.0f, r.x1 - r.x0 - 30.0f * u, world_text(wrs_how_label(e))), r.x0 + 22.0f * u,
+            r.y0, r.x1 - r.x0 - 30.0f * u, r.y1 - r.y0, 0, (e == cur) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !st->flat, world_text(wrs_how_label(e)));
     }
 }
 
@@ -819,45 +820,45 @@ static void wrs_classic_row(int r, int mx, int my)
         const struct WgrRuleInfo *in = world_game_rules_info(id);
         const int v = rule_get(id), value = wrs_state(WH_Value, r, 0, mx, my);
         label.x1 = k.c.x0;
-        wrs_classic_text(label, font, 0, in->label);
+        wrs_classic_text(label, font, 0, world_text(in->label));
         if (in->kind == WgrK_Toggle)
         {
             wrs_classic_switch(k.sw, v != 0, value);
             k.c.x1 = k.sw.x0 - 6.0f * u;
-            wrs_classic_text(k.c, v ? 2 : 1, 2, in->ch[v]);
+            wrs_classic_text(k.c, v ? 2 : 1, 2, world_text(in->ch[v]));
         }
         else if (in->kind == WgrK_Choice)
         {
             cgf_well(k.c.x0, k.c.y0, k.c.x1, k.c.y1, value != UmS_Normal, u);
             cgf_arrow(k.left.x0, k.left.y0, k.left.x1, k.left.y1, -1, wrs_state(WH_Left, r, 0, mx, my), u);
             cgf_arrow(k.right.x0, k.right.y0, k.right.x1, k.right.y1, 1, wrs_state(WH_Right, r, 0, mx, my), u);
-            wrs_classic_text(k.mid, v != in->def ? 2 : 1, 1, in->ch[v]);
+            wrs_classic_text(k.mid, v != in->def ? 2 : 1, 1, world_text(in->ch[v]));
         }
         else
         {
             const TbBool hot = (ws.drag_row == r) || (wrs_state(WH_Track, r, 0, mx, my) != UmS_Normal);
             cgf_slider(k.track.x0, k.track.x1, (R.y0 + R.y1) * 0.5f, k.c.y1 - k.c.y0, (float)v / (float)max(1, in->nch - 1), hot, u);
-            wrs_classic_text(k.value, v != in->def ? 2 : 1, 2, in->ch[v]);
+            wrs_classic_text(k.value, v != in->def ? 2 : 1, 2, world_text(in->ch[v]));
         }
         break;
     }
     case WR_Link:
         wrs_classic_button(wrs_rect(R.x0 + 4.0f * u, R.y0 + 10.0f * u, R.x1 - 4.0f * u, R.y1 - 10.0f * u),
-            wrs_state(WH_Link, r, 0, mx, my), wrs_panel_title(row->id));
+            wrs_state(WH_Link, r, 0, mx, my), world_text(wrs_panel_title(row->id)));
         break;
     case WR_Head:
-        wrs_classic_text(R, 2, 0, "Risen Limit");
+        wrs_classic_text(R, 2, 0, world_text("Risen Limit"));
         break;
     case WR_Number:
     case WR_Risen:
     {
         const TbBool risen = (row->kind == WR_Risen), enabled = !risen || risen_limited(id);
         label.x1 = risen ? k.sw.x0 - 110.0f * u : k.box.x0;
-        wrs_classic_text(label, font, 0, risen ? wrs_risen_names[id] : world_game_rules_number_label(id));
+        wrs_classic_text(label, font, 0, risen ? world_text(wrs_risen_names[id]) : world_text(world_game_rules_number_label(id)));
         if (risen)
         {
             wrs_classic_switch(k.sw, enabled, wrs_state(WH_Switch, r, 0, mx, my));
-            wrs_classic_text(wrs_rect(label.x1, R.y0, k.sw.x0, R.y1), enabled ? 2 : 1, 2, enabled ? "Limit" : "No limit");
+            wrs_classic_text(wrs_rect(label.x1, R.y0, k.sw.x0, R.y1), enabled ? 2 : 1, 2, enabled ? world_text("Limit") : world_text("No limit"));
         }
         char number[16];
         snprintf(number, sizeof(number), "%d", risen ? risen_number(id) : world_game_rules_number_in(dr(), id));
@@ -871,15 +872,15 @@ static void wrs_classic_row(int r, int mx, int my)
         const struct WgrItemInfo *it = world_game_rules_item_for(dr(), id);
         const TbBool on = item_on(id);
         label.x1 = k.sw.x0 - (it->banned ? 150.0f : 12.0f) * u;
-        wrs_classic_text(label, on ? font : 3, 0, it->label);
+        wrs_classic_text(label, on ? font : 3, 0, world_text(it->label));
         if (it->banned)
-            wrs_classic_text(wrs_rect(label.x1, R.y0, k.sw.x0, R.y1), 1, 1, "OFF IN ENDLESS");
+            wrs_classic_text(wrs_rect(label.x1, R.y0, k.sw.x0, R.y1), 1, 1, world_text("OFF IN ENDLESS"));
         wrs_classic_switch(k.sw, on, wrs_state(WH_Switch, r, 0, mx, my));
         const int state = on ? wrs_state(WH_Drop, r, 0, mx, my) : UmS_Off;
         const TbBool hot = (ws.drop_row == r) || (on && state != UmS_Normal);
         cgf_well(k.drop.x0, k.drop.y0, k.drop.x1, k.drop.y1, hot, u);
         k.drop.x1 -= 30.0f * u;
-        wrs_classic_text(k.drop, !on ? 3 : hot ? 2 : 1, 0, wrs_how_label(item_how(id)));
+        wrs_classic_text(k.drop, !on ? 3 : hot ? 2 : 1, 0, world_text(wrs_how_label(item_how(id))));
         LbSpriteDrawScaled((int)k.drop.x1, (int)(k.drop.y0 + 10.0f * u),
             get_frontend_sprite(GFS_scrollbar_btmarrow_std + hot), (int)(24.0f * u), (int)(14.0f * u));
         break;
@@ -894,12 +895,12 @@ static void wrs_classic(int mx, int my)
     const float mid = (ws.win.x0 + ws.win.x1) * 0.5f;
     const float half = fminf(mid - ws.win.x0, (items ? 320.0f : 190.0f) * u);
     cgf_button(mid - half, ws.win.y0 + 4.0f * u, mid + half, ws.win.y0 + 66.0f * u, UmS_Normal, 42.0f * u,
-        items ? wrs_panel_title(ws.tab[1]) : "Game Rules");
+        items ? world_text(wrs_panel_title(ws.tab[1])) : world_text("Game Rules"));
     cgf_box(ws.win.x0, ws.win.y0 + 70.0f * u, ws.win.x1, ws.win.y1, u);
     for (int i = 0; i < ws.ntabs; i++)
     {
         const int state = (ws.tab[ws.page] == i) ? UmS_Down : wrs_state(WH_Tab, -1, i, mx, my);
-        wrs_classic_button(ws.tab_r[i], state, items ? wrs_item_tabs[i] : wrs_rules_tabs[i]);
+        wrs_classic_button(ws.tab_r[i], state, items ? world_text(wrs_item_tabs[i]) : world_text(wrs_rules_tabs[i]));
     }
     if (items)
     {
@@ -907,9 +908,9 @@ static void wrs_classic(int mx, int my)
         struct WrsCtl k;
         wrs_ctl(&fake, ws.cols, &k);
         const float split = (k.sw.x0 + k.sw.x1) * 0.5f - 80.0f * u;
-        wrs_classic_text(wrs_rect(ws.cols.x0, ws.cols.y0, split, ws.cols.y1), 2, 0, wrs_item_tabs[ws.tab[1]]);
-        wrs_classic_text(wrs_rect(split, ws.cols.y0, k.drop.x0, ws.cols.y1), 2, 1, "Availability");
-        wrs_classic_text(wrs_rect(k.drop.x0, ws.cols.y0, k.drop.x1, ws.cols.y1), 2, 1, "Options");
+        wrs_classic_text(wrs_rect(ws.cols.x0, ws.cols.y0, split, ws.cols.y1), 2, 0, world_text(wrs_item_tabs[ws.tab[1]]));
+        wrs_classic_text(wrs_rect(split, ws.cols.y0, k.drop.x0, ws.cols.y1), 2, 1, world_text("Availability"));
+        wrs_classic_text(wrs_rect(k.drop.x0, ws.cols.y0, k.drop.x1, ws.cols.y1), 2, 1, world_text("Options"));
     }
     for (int i = 0; i < ws.shown; i++)
         wrs_classic_row(*wrs_first() + i, mx, my);
@@ -923,10 +924,10 @@ static void wrs_classic(int mx, int my)
         LbSpriteDrawScaled((int)ws.bar.x0, (int)y, get_frontend_sprite(hot ? GFS_slider_indicator_act : GFS_slider_indicator_std),
             (int)(ws.bar.x1 - ws.bar.x0), (int)th);
     }
-    wrs_classic_button(ws.reset, wrs_state(WH_Reset, -1, 0, mx, my), "Reset");
-    wrs_classic_button(ws.done, wrs_state(WH_Done, -1, 0, mx, my), items ? "Back" : "Done");
+    wrs_classic_button(ws.reset, wrs_state(WH_Reset, -1, 0, mx, my), world_text("Reset"));
+    wrs_classic_button(ws.done, wrs_state(WH_Done, -1, 0, mx, my), items ? world_text("Back") : world_text("Done"));
     wrs_classic_text(wrs_rect(ws.reset.x1, ws.reset.y0, ws.done.x0, ws.reset.y1), 1, 1,
-        world_game_rules_default_options(dr()) ? (dr()->faction == WgrF_Undead ? "Undead defaults." : "Endless Keeper's own rules.") : "This world has its own rules.");
+        world_game_rules_default_options(dr()) ? (dr()->faction == WgrF_Undead ? world_text("Undead defaults.") : world_text("Endless Keeper's own rules.")) : world_text("This world has its own rules."));
     if (ws.drop_row >= 0)
     {
         cgf_well(ws.drop_r.x0, ws.drop_r.y0, ws.drop_r.x1, ws.drop_r.y1, true, u);
@@ -936,7 +937,7 @@ static void wrs_classic(int mx, int my)
             const struct WrsR e = ws.drop_e[i];
             if (wrs_state(WH_DropItem, ws.drop_row, i, mx, my) != UmS_Normal)
                 cgf_well(e.x0, e.y0, e.x1, e.y1, true, u);
-            wrs_classic_text(e, i == current ? 2 : 1, 0, wrs_how_label(i));
+            wrs_classic_text(e, i == current ? 2 : 1, 0, world_text(wrs_how_label(i)));
         }
     }
 }
@@ -970,7 +971,7 @@ static void wrs_paint(int mx, int my)
         const float u = ws.u;
         ui_canvas_clear(c);
         um_window(c, &st, ws.win.x0 - ox, ws.win.y0 - oy, ws.win.x1 - ox, ws.win.y1 - oy);
-        const char *t = (ws.page == WrsP_Rules) ? "Game Rules" : wrs_panel_title(ws.tab[1]);
+        const char *t = (ws.page == WrsP_Rules) ? world_text("Game Rules") : world_text(wrs_panel_title(ws.tab[1]));
         const float w = ws.win.x1 - ws.win.x0;
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 30.0f * u, 0.8f * u, w - 48.0f * u, t), ws.win.x0 - ox + 24.0f * u,
             ws.win.y0 - oy + 14.0f * u, w - 48.0f * u, 44.0f * u, 1, UM_BRIGHT, 0.8f * u, !st.flat, t);
@@ -978,7 +979,7 @@ static void wrs_paint(int mx, int my)
         for (int i = 0; i < ws.ntabs; i++)
         {
             const struct WrsR *r = &ws.tab_r[i];
-            const char *tl = (ws.page == WrsP_Rules) ? wrs_rules_tabs[i] : wrs_item_tabs[i];
+            const char *tl = (ws.page == WrsP_Rules) ? world_text(wrs_rules_tabs[i]) : world_text(wrs_item_tabs[i]);
             um_tab(c, &st, r->x0 - ox, r->y0 - oy, r->x1 - ox, r->y1 - oy, ws.tab[ws.page] == i,
                 wrs_state(WH_Tab, -1, i, mx, my) != UmS_Normal, 17.0f * u, tl);
         }
@@ -990,10 +991,10 @@ static void wrs_paint(int mx, int my)
             wrs_ctl(&fake, ws.cols, &k);
             const float cy0 = ws.cols.y0 - oy, chh = ws.cols.y1 - ws.cols.y0;
             const float sc = (k.sw.x0 + k.sw.x1) * 0.5f - ox;
-            ui_text_box(c, UiF_Head, 15.0f * u, sc - 80.0f * u, cy0, 160.0f * u, chh, 1, UM_GOLD, 0.4f * u, !st.flat, "Availability");
-            ui_text_box(c, UiF_Head, 15.0f * u, k.drop.x0 - ox, cy0, k.drop.x1 - k.drop.x0, chh, 1, UM_GOLD, 0.4f * u, !st.flat, "Options");
+            ui_text_box(c, UiF_Head, 15.0f * u, sc - 80.0f * u, cy0, 160.0f * u, chh, 1, UM_GOLD, 0.4f * u, !st.flat, world_text("Availability"));
+            ui_text_box(c, UiF_Head, 15.0f * u, k.drop.x0 - ox, cy0, k.drop.x1 - k.drop.x0, chh, 1, UM_GOLD, 0.4f * u, !st.flat, world_text("Options"));
             ui_text_box(c, UiF_Head, 15.0f * u, ws.cols.x0 - ox + 14.0f * u, cy0, 200.0f * u, chh, 0, UM_GOLD, 0.4f * u, !st.flat,
-                wrs_item_tabs[ws.tab[1]]);
+                world_text(wrs_item_tabs[ws.tab[1]]));
             um_rule(c, &st, ws.cols.x0 - ox, ws.cols.y1 - oy, ws.cols.x1 - ox);
         }
         for (int k = 0; k < ws.shown; k++)
@@ -1009,10 +1010,10 @@ static void wrs_paint(int mx, int my)
                 hot ? UM_GOLD_HI : UM_GOLD, hot ? UIC(214, 150, 70, 255) : UIC(170, 120, 56, 255), false);
         }
         um_button(c, &st, ws.reset.x0 - ox, ws.reset.y0 - oy, ws.reset.x1 - ox, ws.reset.y1 - oy, UmB_Normal,
-            wrs_state(WH_Reset, -1, 0, mx, my), 18.0f * u, "Reset");
+            wrs_state(WH_Reset, -1, 0, mx, my), 18.0f * u, world_text("Reset"));
         um_button(c, &st, ws.done.x0 - ox, ws.done.y0 - oy, ws.done.x1 - ox, ws.done.y1 - oy, UmB_Primary,
-            wrs_state(WH_Done, -1, 0, mx, my), 18.0f * u, (ws.page == WrsP_Rules) ? "Done" : "Back");
-        const char *note = world_game_rules_default_options(dr()) ? (dr()->faction == WgrF_Undead ? "Undead defaults." : "Endless Keeper's own rules.") : "This world has its own rules.";
+            wrs_state(WH_Done, -1, 0, mx, my), 18.0f * u, (ws.page == WrsP_Rules) ? world_text("Done") : world_text("Back"));
+        const char *note = world_game_rules_default_options(dr()) ? (dr()->faction == WgrF_Undead ? world_text("Undead defaults.") : world_text("Endless Keeper's own rules.")) : world_text("This world has its own rules.");
         const float nx0 = ws.reset.x1 + 16.0f * u, nw = ws.done.x0 - 16.0f * u - nx0;
         if (nw > 60.0f * u)
             ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 15.0f * u, 0.0f, nw, note), nx0 - ox, ws.reset.y0 - oy, nw,
@@ -1088,40 +1089,40 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
         case WR_Rule:
         {
             const struct WgrRuleInfo *in = world_game_rules_info(row->id);
-            snprintf(head, hn, "%s", in->label);
-            snprintf(body, bn, "%s Endless Keeper's: %s.", in->tip, in->ch[in->def]);
+            snprintf(head, hn, "%s", world_text(in->label));
+            snprintf(body, bn, world_text("%s Endless Keeper's: %s."), world_text(in->tip), world_text(in->ch[in->def]));
             return true;
         }
         case WR_Link:
-            snprintf(head, hn, "%s", wrs_panel_title(row->id));
+            snprintf(head, hn, "%s", world_text(wrs_panel_title(row->id)));
             if (row->id == WgrI_Creature)
             {
                 if (dr()->faction == WgrF_Undead)
-                    snprintf(body, bn, "Choose which creatures can rise in your Graveyard. Only Will-O-Wisps and Shadows can rise without an enemy corpse.");
-                else snprintf(body, bn, "Choose which creatures can enter through your portals and whether they need a "
-                    "particular Circle. You still need to build the rooms that attract them.");
+                    snprintf(body, bn, "%s", world_text("Choose which creatures can rise in your Graveyard. Only Will-O-Wisps and Shadows can rise without an enemy corpse."));
+                else snprintf(body, bn, "%s", world_text("Choose which creatures can enter through your portals and whether they need a "
+                    "particular Circle. You still need to build the rooms that attract them."));
                 return true;
             }
-            snprintf(body, bn, "Which rooms, spells, doors and traps your keeper can have in this world, and how each "
+            snprintf(body, bn, "%s", world_text("Which rooms, spells, doors and traps your keeper can have in this world, and how each "
                 "comes: from the research books as usual, from the start, or ready to research from the start. Those "
-                "Endless Keeper switches off can be switched on there.");
+                "Endless Keeper switches off can be switched on there."));
             return true;
         case WR_Number:
-            snprintf(head, hn, "%s", world_game_rules_number_label(row->id));
-            snprintf(body, bn, "%s Endless Keeper's: %d.", world_game_rules_number_tip(row->id),
+            snprintf(head, hn, "%s", world_text(world_game_rules_number_label(row->id)));
+            snprintf(body, bn, world_text("%s Endless Keeper's: %d."), world_text(world_game_rules_number_tip(row->id)),
                 world_game_rules_number_default(row->id));
             return true;
         case WR_Head:
         case WR_Risen:
-            snprintf(head, hn, "Risen Limit");
-            snprintf(body, bn, "%s", wrs_risen_tip);
+            snprintf(head, hn, "%s", world_text("Risen Limit"));
+            snprintf(body, bn, "%s", world_text(wrs_risen_tip));
             return true;
         case WR_Item:
         {
             const struct WgrItemInfo *it = world_game_rules_item_for(dr(), row->id);
             if (it->kind == WgrI_Creature)
             {
-                snprintf(head, hn, "%s", it->label);
+                snprintf(head, hn, "%s", world_text(it->label));
                 if (dr()->faction == WgrF_Undead)
                 {
                     static const char *const needs[Ur_Count] = {
@@ -1129,23 +1130,23 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
                         "One Treasury and one Training Room slab.", "Nine Library slabs.",
                         "One Workshop slab.", "Circle 3.", "Circle 1.", "Circle 4 and one Temple slab."
                     };
-                    snprintf(body, bn, "Requires a Graveyard. %s %sUnlocked skips only Circle requirements.",
-                        needs[row->id - world_undead_rule(0)], row->id >= world_undead_rule(Ur_Zombie) ? "Consumes an enemy corpse. " : "");
+                    snprintf(body, bn, world_text("Requires a Graveyard. %s %sUnlocked skips only Circle requirements."),
+                        world_text(needs[row->id - world_undead_rule(0)]), row->id >= world_undead_rule(Ur_Zombie) ? world_text("Consumes an enemy corpse. ") : "");
                     return true;
                 }
-                snprintf(body, bn, "Switch off to prevent portal arrivals. Endless Default requires Circle 2 for "
-                    "Bile Demons and Circle 3 for Dragons. Unlocked skips those limits. Build the usual rooms either way.");
+                snprintf(body, bn, "%s", world_text("Switch off to prevent portal arrivals. Endless Default requires Circle 2 for "
+                    "Bile Demons and Circle 3 for Dragons. Unlocked skips those limits. Build the usual rooms either way."));
                 return true;
             }
-            const char *what = (it->kind == WgrI_Room) ? "room" : (it->kind == WgrI_Spell) ? "spell" :
-                (it->kind == WgrI_Door) ? "door" : "trap";
-            const char *res = ((it->kind == WgrI_Room) || (it->kind == WgrI_Spell)) ? "your Library can research it" :
-                "your Workshop can make it";
-            snprintf(head, hn, "%s", it->label);
-            snprintf(body, bn, "Availability: whether your keeper can have this %s in this world at all (%s). Options: "
-                "Endless default - %s; Unlocked - yours from the start; Researched - %s from the start.", what,
-                it->banned ? "Endless Keeper switches it off" : (it->kit ? "Endless Keeper gives it from the start" :
-                "Endless Keeper has it"), it->kit ? "yours from the start" : "learnt from research books as usual", res);
+            const char *what = (it->kind == WgrI_Room) ? world_text("room") : (it->kind == WgrI_Spell) ? world_text("spell") :
+                (it->kind == WgrI_Door) ? world_text("door") : world_text("trap");
+            const char *res = ((it->kind == WgrI_Room) || (it->kind == WgrI_Spell)) ? world_text("your Library can research it") :
+                world_text("your Workshop can make it");
+            snprintf(head, hn, "%s", world_text(it->label));
+            snprintf(body, bn, world_text("Availability: whether your keeper can have this %s in this world at all (%s). Options: "
+                "Endless default - %s; Unlocked - yours from the start; Researched - %s from the start."), what,
+                it->banned ? world_text("Endless Keeper switches it off") : (it->kit ? world_text("Endless Keeper gives it from the start") :
+                world_text("Endless Keeper has it")), it->kit ? world_text("yours from the start") : world_text("learnt from research books as usual"), res);
             return true;
         }
         default:
@@ -1158,24 +1159,24 @@ static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
             static const char *const t[3] = {"Gold, your EXP, and the rooms, spells, doors and traps you can have.",
                 "Days and nights, raids, Sieges, wild creatures, World Bosses, seasons, walls and Alarm Bells.",
                 "Hunger, Training, creature limits and portal arrivals."};
-            snprintf(head, hn, "%s", wrs_rules_tabs[ws.tip_id % 3]);
-            snprintf(body, bn, "%s", t[ws.tip_id % 3]);
+            snprintf(head, hn, "%s", world_text(wrs_rules_tabs[ws.tip_id % 3]));
+            snprintf(body, bn, "%s", world_text(t[ws.tip_id % 3]));
         } else
         {
-            snprintf(head, hn, "%s", wrs_item_tabs[ws.tip_id & 3]);
-            snprintf(body, bn, "Every %s of the game, with its Availability and how it comes.",
-                (ws.tip_id == 0) ? "room" : (ws.tip_id == 1) ? "spell" : (ws.tip_id == 2) ? "door" : "trap");
+            snprintf(head, hn, "%s", world_text(wrs_item_tabs[ws.tip_id & 3]));
+            snprintf(body, bn, world_text("Every %s of the game, with its Availability and how it comes."),
+                (ws.tip_id == 0) ? world_text("room") : (ws.tip_id == 1) ? world_text("spell") : (ws.tip_id == 2) ? world_text("door") : world_text("trap"));
         }
         return true;
     case 3:
-        snprintf(head, hn, "Reset");
-        snprintf(body, bn, "Puts the %s tab back to Endless Keeper's own rules.", (ws.page == WrsP_Rules) ?
-            wrs_rules_tabs[ws.tab[0] % 3] : wrs_item_tabs[ws.tab[1]]);
+        snprintf(head, hn, "%s", world_text("Reset"));
+        snprintf(body, bn, world_text("Puts the %s tab back to Endless Keeper's own rules."), (ws.page == WrsP_Rules) ?
+            world_text(wrs_rules_tabs[ws.tab[0] % 3]) : world_text(wrs_item_tabs[ws.tab[1]]));
         return true;
     case 4:
-        snprintf(head, hn, "%s", (ws.page == WrsP_Rules) ? "Done" : "Back");
-        snprintf(body, bn, "%s", (ws.page == WrsP_Rules) ? "Keeps these rules for the new world and goes back to Create "
-            "World. Cancel there forgets them." : "Back to the Game Rules.");
+        snprintf(head, hn, "%s", (ws.page == WrsP_Rules) ? world_text("Done") : world_text("Back"));
+        snprintf(body, bn, "%s", (ws.page == WrsP_Rules) ? world_text("Keeps these rules for the new world and goes back to Create "
+            "World. Cancel there forgets them.") : world_text("Back to the Game Rules."));
         return true;
     default:
         return false;
@@ -1190,31 +1191,11 @@ static int wrs_wrap(TbBool classic, struct UiCanvas *c, int font, float px, floa
     const char *p = text;
     while (*p != '\0')
     {
-        size_t best = 0, j = 0;
-        for (;;)
-        {
-            size_t e = j;
-            while (p[e] == ' ')
-                e++;
-            while ((p[e] != '\0') && (p[e] != ' '))
-                e++;
-            if ((e == j) || (e >= sizeof(buf)))
-                break;
-            memcpy(buf, p, e);
-            buf[e] = '\0';
-            if ((best > 0) && (ui_text_width(font, px, 0.0f, buf) > w))
-                break;
-            best = e;
-            j = e;
-            if (p[e] == '\0')
-                break;
-        }
-        if (best == 0)
-            best = min(strlen(p), sizeof(buf) - 1);
+        const int best = ui_text_line_bytes(font, px, w, p, buf, sizeof(buf));
+        if (best <= 0)
+            break;
         if ((c != NULL) || classic)
         {
-            memcpy(buf, p, best);
-            buf[best] = '\0';
             if (classic)
                 cgf_text(font == UiF_Head ? 2 : 1, x, y + (float)lines * lh, w, lh, 0, px * 1.25f, buf);
             else
@@ -1234,7 +1215,7 @@ static void wrs_tip(void)
         return;
     if ((unsigned long)LbTimerClock() - ws.tip_since < 400UL)
         return;
-    char head[96], body[640];
+    char head[192], body[1024];
     if (!wrs_tip_text(head, sizeof(head), body, sizeof(body)))
         return;
     const float u = ws.u, pad = 16.0f * u;

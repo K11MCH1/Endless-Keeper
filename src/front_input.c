@@ -17,6 +17,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "observer.h"
 #include "front_input.h"
 #include <SDL3/SDL.h>
@@ -466,6 +467,8 @@ static void local_assist_reply(int plyr_idx, const char *text)
 {
     if (world_game_menu_assist_notice(text)) return;
     world_client_test_notice(text);
+    char buf[640];
+    text = world_game_menu_notice_text(text, buf, sizeof(buf));
     if (chat_box_active()) chat_box_add(-1,text);
     else message_add(MsgType_Local,plyr_idx,text);
 }
@@ -521,7 +524,7 @@ static short get_players_message_inputs(void)
             }
         } else if ((text[0] == '/') && network_is_active() && world_mode_active() && !netstate_is_client()) { /* mp: D3 */
             /* the host of an endless world typed a "/" command: there are no roles in a hosted world (Endless Keeper) */
-            chat_box_add(-1, "Server commands work on a dedicated server (Keeper Server), not in a hosted world.");
+            chat_box_add(-1, world_text("Server commands work on a dedicated server (Keeper Server), not in a hosted world."));
         } else {
             if (network_is_active()) {
                 send_network_chat_message_at(get_local_user(), text, cursor_x, cursor_y);
@@ -669,7 +672,7 @@ static void change_frameskip(int32_t direction)
         /* single player's built-in server, Online (2026-12-09): the world runs at the normal speed for everyone; its
            server takes no speed from its owner once shared, so this game keeps the normal speed as well */
         local_state.fast_forward = 0;
-        show_onscreen_msg(turns_per_second * 2, "%s", "Your world is online: it runs at the normal speed.");
+        show_onscreen_msg(turns_per_second * 2, "%s", world_text("Your world is online: it runs at the normal speed."));
         return;
     }
     if (direction > 0) {

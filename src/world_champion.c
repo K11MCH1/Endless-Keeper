@@ -31,6 +31,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_champion.h"
 
 #include <string.h>
@@ -937,19 +938,19 @@ void world_champion_possess_key(void)
     if ((game.world_ch_thing[me] == 0) && (game.world_ch_model[me] != 0))
     {
         SYNCLOG("Champion: K pressed while the Champion is frozen with its far ground");
-        message_add(MsgType_Blank, 0, "Your Champion is too far away: its ground isn't loaded now.");
+        message_add(MsgType_Blank, 0, world_text("Your Champion is too far away: its ground isn't loaded now."));
         return;
     }
     if (game.world_ch_thing[me] == 0)
     {
         SYNCLOG("Champion: K pressed with no Champion");
-        message_add(MsgType_Blank, 0, "You have no Champion. Name one on the Champion page of your Keeper panel.");
+        message_add(MsgType_Blank, 0, world_text("You have no Champion. Name one on the Champion page of your Keeper panel."));
         return;
     }
     if (game.world_ch_out_until[me] != 0)
     {
         SYNCLOG("Champion: K pressed while the Champion lies fallen");
-        message_add(MsgType_Blank, 0, "Your Champion lies fallen in its lair: it can't be possessed until it wakes.");
+        message_add(MsgType_Blank, 0, world_text("Your Champion lies fallen in its lair: it can't be possessed until it wakes."));
         return;
     }
     SYNCLOG("Champion: K - into the Champion (index %d)", (int)game.world_ch_thing[me]);

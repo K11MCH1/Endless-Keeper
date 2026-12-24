@@ -44,6 +44,7 @@
 #include "creature_cube.h"
 #include "thing_creature.h"
 #include "config_terrain.h"
+#include "room_data.h"
 #include "config_keeperfx.h"
 #include "game_legacy.h"
 #include "config_settings.h"
@@ -408,6 +409,15 @@ void find_nearest_rooms_for_ambient_sound(void)
                 continue;
             struct RoomConfigStats* roomst = get_room_kind_stats(room->kind);
             long k = roomst->ambient_snd_smp_id;
+            if (room->kind == RoK_BLOODY_POOL && world_mode_active())
+            {
+                // Only the actual fountain emits. Skip the surrounding pool
+                // tiles so distance and direction follow the sculpture.
+                if (stl_x != room->central_stl_x || stl_y != room->central_stl_y ||
+                    !bloody_fountain_fits(room, subtile_slab(stl_x), subtile_slab(stl_y)))
+                    continue;
+                k = get_sound_id("BLOODY_FOUNTAIN");
+            }
             if (k > 0)
             {
                 SYNCDBG(8,"Playing ambient for %s at (%d,%d)",room_code_name(room->kind),(int)stl_x,(int)stl_y);

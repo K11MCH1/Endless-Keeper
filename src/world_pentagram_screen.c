@@ -16,6 +16,8 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
+#include <SDL3/SDL_stdinc.h>
 #include "world_pentagram.h"
 #include "world_pentagram_data.h"
 #include "world_pentagram_screen.h"
@@ -78,7 +80,7 @@ static struct {
     TbBool dragging, dragged;
     int grab_mx, grab_my;
     float grab_ox, grab_oy;
-    char search[32];
+    char search[96];
     TbBool search_on;
     GameTurn reset_armed;
     SoundVolume volume_kept;
@@ -789,9 +791,10 @@ static void wps_paint_background(struct UiCanvas *c)
     {
         const int got = wps_focus_pts(f) + ((wps_group_pick(f) >= 0) ? 1 : 0);
         const float px = max(10.0f, 36.0f * s);
-        char up[32];
-        snprintf(up, sizeof(up), "%s", wpg_foci_names[f]);
-        for (char *q = up; *q; q++) *q = (char)toupper((unsigned char)*q);
+        char up[96];
+        snprintf(up, sizeof(up), "%s", world_text(wpg_foci_names[f]));
+        if (install_info.lang_id == Lang_English)
+            for (char *q = up; *q; q++) *q = (char)toupper((unsigned char)*q);
         ui_text_box(c, UiF_Head, px, SX(wpg_labels[f][0]) - 400, SY(wpg_labels[f][1]) - px, 800, px, 1,
             got ? UIC(255, 214, 140, 255) : UIC(222, 178, 88, 140), px * 0.2f, true, up);
         char num[16];
@@ -865,12 +868,8 @@ static void wps_paint_web(struct UiCanvas *c)
         TbBool found = false;
         if (wps.search[0] != 0)
         {
-            char a[64], b[32];
-            snprintf(a, sizeof(a), "%s", n->name);
-            snprintf(b, sizeof(b), "%s", wps.search);
-            for (char *q = a; *q; q++) *q = (char)tolower((unsigned char)*q);
-            for (char *q = b; *q; q++) *q = (char)tolower((unsigned char)*q);
-            found = (strstr(a, b) != NULL);
+            found = SDL_strcasestr(world_text(n->name), wps.search) != NULL ||
+                SDL_strcasestr(n->name, wps.search) != NULL;
         }
         if (has && !pend && !um_host_flat())
             ui_glow_rrect(c, cx - r, cy - r, cx + r, cy + r, r, max(2.0f, 10.0f * s), UIC(255, 140, 40, 70));
@@ -1002,39 +1001,21 @@ static void wps_paint_heart(struct UiCanvas *c)
         wps_ring(c, hx, hy, r + 15 * s, max(1.5f, 3.0f * s), UM_GOLD_HI);
 }
 
-/** The card of a node (NULL height: measured only). Returns its height. */
-/** Words laid in rows no wider than `width` (a word longer than a row stands alone); returns the rows. */
-#define WPS_WRAP_ROWS 8
+/** Measure and draw with the same UTF-8 line breaks. */
+#define WPS_WRAP_ROWS 18
 static int wps_wrap(int font, float px, float width, const char *text, char out[][200])
 {
     int n = 0;
-    char row[200] = "";
-    const char *p = text;
-    while ((*p != 0) && (n < WPS_WRAP_ROWS))
+    while (*text && n < WPS_WRAP_ROWS)
     {
-        while (*p == ' ')
-            p++;
-        if (*p == 0)
+        while (*text == ' ')
+            ++text;
+        int len = ui_text_line_bytes(font, px, width, text, out[n], 200);
+        if (len <= 0)
             break;
-        const char *e = p;
-        while ((*e != 0) && (*e != ' '))
-            e++;
-        char word[120];
-        const size_t wl = min((size_t)(e - p), sizeof(word) - 1);
-        memcpy(word, p, wl);
-        word[wl] = 0;
-        char trial[200];
-        snprintf(trial, sizeof(trial), (row[0] != 0) ? "%s %s" : "%s%s", row, word);
-        if ((row[0] != 0) && (ui_text_width(font, px, 0, trial) > width))
-        {
-            snprintf(out[n++], 200, "%s", row);
-            snprintf(row, sizeof(row), "%s", word);
-        } else
-            snprintf(row, sizeof(row), "%s", trial);
-        p = e;
+        text += len;
+        ++n;
     }
-    if ((row[0] != 0) && (n < WPS_WRAP_ROWS))
-        snprintf(out[n++], 200, "%s", row);
     return n;
 }
 
@@ -1062,12 +1043,12 @@ static float wps_paint_card(struct UiCanvas *c, int node, float x, float y, floa
     const TbBool draw = !measure;
     const TbBool reaper = (node == WPG_HEART_NODE);
     const int p = (n->kind == WpgK_Key || reaper) ? (wps_has(node) && !(reaper && world_pentagram_points(my_player_number, node) == 0) ? 1 : 0) : wps_pts(node);
-    char kind[200];
+    char kind[256];
     static const char *const kinds[5] = {"The last point", "Minor skill", "Major skill", "Focus core", "Keystone (choose one of two)"};
-    snprintf(kind, sizeof(kind), "%s  -  %s  -  %d/%d", n->where, kinds[n->kind], p, n->max);
+    snprintf(kind, sizeof(kind), "%s  -  %s  -  %d/%d", world_text(n->where), world_text(kinds[n->kind]), p, n->max);
     /* (the design notes' "Touches:" line, the game systems a skill works through, is not shown: the user, 2026-11-28) */
-    const char *why = wps_can_learn(node) ? (learn_button ? "" : "Click: learn (pending until Confirm). Right-click: take a pending point back")
-        : ((wps.pend[node] > 0) ? "Pending: Confirm to spend it" : world_pentagram_why(my_player_number, node));
+    const char *why = wps_can_learn(node) ? (learn_button ? "" : world_text("Click: learn (pending until Confirm). Right-click: take a pending point back"))
+        : ((wps.pend[node] > 0) ? world_text("Pending: Confirm to spend it") : world_pentagram_why(my_player_number, node));
     /* the height first (the same rows as drawn), then the card and its rows */
     float h = 0;
     for (int pass = 0; pass < (draw ? 2 : 1); pass++)
@@ -1080,7 +1061,7 @@ static float wps_paint_card(struct UiCanvas *c, int node, float x, float y, floa
                 ui_fill_rrect(c, x, y, x + w, y + h, 12 * u, UIC(36, 24, 19, 240), UIC(16, 11, 9, 245), false);
         }
         float yy = y + pad;
-        yy += wps_rows(c, UiF_Head, head, x + pad, yy, inner, UM_GOLD_HI, n->name, paint) + 4 * u;
+        yy += wps_rows(c, UiF_Head, head, x + pad, yy, inner, UM_GOLD_HI, world_text(n->name), paint) + 4 * u;
         yy += wps_rows(c, UiF_Body, small, x + pad, yy, inner, UM_DIM, kind, paint) + 8 * u;
         for (int k = 0; k < 3; k++)
         {
@@ -1095,7 +1076,7 @@ static float wps_paint_card(struct UiCanvas *c, int node, float x, float y, floa
                 wps_circle(c, x + pad + 5 * u, dy, 5 * u, had ? C_LIT : UIC(0, 0, 0, 0), had ? C_LIT : UIC(0, 0, 0, 0));
                 wps_ring(c, x + pad + 5 * u, dy, 5 * u, max(1.0f, 1.5f * u), col);
             }
-            yy += wps_rows(c, UiF_Body, body, text_x, yy, text_w, col, n->lines[k], paint) + 4 * u;
+            yy += wps_rows(c, UiF_Body, body, text_x, yy, text_w, col, world_text(n->lines[k]), paint) + 4 * u;
         }
         yy += 6 * u;
         if ((why != NULL) && (why[0] != 0))
@@ -1106,7 +1087,7 @@ static float wps_paint_card(struct UiCanvas *c, int node, float x, float y, floa
             {
                 const TbBool can = wps_can_learn(node);
                 um_button(c, &st, x + pad, yy + 6 * u, x + w - pad, yy + 50 * u, can ? UmB_Primary : UmB_Normal, can ? UmS_Normal : UmS_Off,
-                    20 * u, can ? "Learn - 1 point" : "Learn");
+                    20 * u, can ? world_text("Learn - 1 point") : world_text("Learn"));
             }
             yy += 54 * u;
         }
@@ -1143,7 +1124,7 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
     ui_fill_rrect(c, 0, 0, (float)c->w, top, 0, UIC(30, 18, 14, 235), UIC(10, 7, 6, 245), false);
     ui_fill_rrect(c, 0, top - 1, (float)c->w, top, 0, UIC(255, 214, 170, 40), UIC(255, 214, 170, 40), false);
     const float bh = 52 * u, by = (top - bh) / 2;
-    const char *back = wps.compact ? "< Profile" : "< Return to Profile";
+    const char *back = wps.compact ? world_text("< Profile") : world_text("< Return to Profile");
     const float bw = ui_text_width(UiF_Head, 21 * u, 0, back) + 40 * u;
     wps_set_btn(WpsB_Back, pad, by, pad + bw, by + bh);
     um_button(c, &st, pad, by, pad + bw, by + bh, UmB_Normal, wps_in(wps_btn[WpsB_Back], mx, my) ? UmS_Hot : UmS_Normal, 21 * u, back);
@@ -1151,9 +1132,9 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
     float rx = (float)c->w - pad;
     const float rb = 44 * u, ry = (top - rb) / 2;
     {
-        const float cw = ui_text_width(UiF_Head, 21 * u, 0, "Close") + 40 * u;
+        const float cw = ui_text_width(UiF_Head, 21 * u, 0, world_text("Close")) + 40 * u;
         wps_set_btn(WpsB_Close, rx - cw, by, rx, by + bh);
-        um_button(c, &st, rx - cw, by, rx, by + bh, UmB_Normal, wps_in(wps_btn[WpsB_Close], mx, my) ? UmS_Hot : UmS_Normal, 21 * u, "Close");
+        um_button(c, &st, rx - cw, by, rx, by + bh, UmB_Normal, wps_in(wps_btn[WpsB_Close], mx, my) ? UmS_Hot : UmS_Normal, 21 * u, world_text("Close"));
         rx -= cw + 16 * u;
     }
     if (!wps.compact)
@@ -1167,12 +1148,12 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
             rx -= rb + 10 * u;
         }
     }
-    char reset[64];
+    char reset[256];
     const long cost = world_pentagram_reset_cost(my_player_number);
     if ((wps.reset_armed != 0) && (game.play_gameturn - wps.reset_armed < 100))
-        snprintf(reset, sizeof(reset), "Click again: %ld gold", cost);
+        snprintf(reset, sizeof(reset), world_text("Click again: %ld gold"), cost);
     else
-        snprintf(reset, sizeof(reset), wps.compact ? "Reset" : "Reset Tree - %ld gold", cost);
+        snprintf(reset, sizeof(reset), wps.compact ? world_text("Reset") : world_text("Reset Tree - %ld gold"), cost);
     const float rw = ui_text_width(UiF_Head, 17 * u, 0, reset) + 32 * u;
     wps_set_btn(WpsB_Reset, rx - rw, ry, rx, ry + rb);
     um_button(c, &st, rx - rw, ry, rx, ry + rb, UmB_Normal, (cost <= 0) ? UmS_Off : wps_in(wps_btn[WpsB_Reset], mx, my) ? UmS_Hot : UmS_Normal, 17 * u, reset);
@@ -1181,23 +1162,27 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
     wps_set_btn(WpsB_Search, rx - sw, ry, rx, ry + rb);
     ui_fill_rrect(c, rx - sw, ry, rx, ry + rb, rb / 2, UIC(30, 18, 14, 230), UIC(10, 7, 6, 240), false);
     ui_stroke_rrect(c, rx - sw, ry, rx, ry + rb, rb / 2, 1, wps.search_on ? UM_GOLD_HI : UIC(255, 214, 170, 50));
-    char stext[48];
-    snprintf(stext, sizeof(stext), wps.search_on ? "%s_" : ((wps.search[0] != 0) ? "%s" : (wps.compact ? "?" : "Search skills...")), wps.search);
+    char stext[128];
+    snprintf(stext, sizeof(stext), wps.search_on ? "%s_" : ((wps.search[0] != 0) ? "%s" : (wps.compact ? "?" : world_text("Search skills..."))), wps.search);
     ui_text_box(c, UiF_Body, max(11.0f, 15 * u), rx - sw + 16 * u, ry, sw - 24 * u, rb, wps.compact ? 1 : 0,
         (wps.search[0] || wps.search_on) ? UM_TEXT : UM_DIM, 0, false, stext);
     rx -= sw + 10 * u;
     /* the middle: the points */
     const float mid_l = pad + bw + 16 * u, mid_r = rx - 16 * u;
-    char info[96];
+    char info[256];
     const int total = world_pentagram_total(my_player_number);
-    snprintf(info, sizeof(info), wps.compact ? "Points %d of %d - Level %d" : "Ability Points - %d of %d spent - Level %d",
+    snprintf(info, sizeof(info), wps.compact ? world_text("Points %d of %d - Level %d") : world_text("Ability Points - %d of %d spent - Level %d"),
         wps_spent(), total, world_player_level(my_player_number));
-    const float info_w = ui_text_width(UiF_Body, max(11.0f, 15 * u), 0, info);
-    const float title_w = wps.compact ? 0 : ui_text_width(UiF_Head, 15 * u, 4.5f * u, "THE PENTAGRAM") + 16 * u;
+    const float info_size = max(11.0f, 15 * u);
+    float title_w = wps.compact ? 0 : ui_text_width(UiF_Head, 15 * u, 4.5f * u, world_text("THE PENTAGRAM")) + 16 * u;
     const float disc = 58 * u;
+    if (title_w + disc + 16 * u + ui_text_width(UiF_Body, info_size, 0, info) > mid_r - mid_l)
+        title_w = 0;
+    const float info_px = ui_text_fit(UiF_Body, info_size, 0, max(1.0f, mid_r - mid_l - title_w - disc - 16 * u), info);
+    const float info_w = ui_text_width(UiF_Body, info_px, 0, info);
     float x = (mid_l + mid_r) / 2 - (title_w + disc + 16 * u + info_w) / 2;
-    if (!wps.compact)
-        ui_text(c, UiF_Head, 15 * u, x, top / 2 + 6 * u, UM_GOLD, 4.5f * u, false, "THE PENTAGRAM");
+    if (title_w > 0)
+        ui_text(c, UiF_Head, 15 * u, x, top / 2 + 6 * u, UM_GOLD, 4.5f * u, false, world_text("THE PENTAGRAM"));
     x += title_w;
     if (!st.flat)
         ui_glow_rrect(c, x, top / 2 - disc / 2, x + disc, top / 2 + disc / 2, disc / 2, 14 * u, UIC(255, 90, 24, 110));
@@ -1206,7 +1191,7 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
     snprintf(fr, sizeof(fr), "%d", wps_free());
     ui_text_box(c, UiF_Num, 30 * u, x, top / 2 - disc / 2, disc, disc, 1, UIC(255, 244, 222, 255), 0, true, fr);
     x += disc + 16 * u;
-    ui_text(c, UiF_Body, max(11.0f, 15 * u), x, top / 2 - 2 * u, UM_TEXT, 0, false, info);
+    ui_text(c, UiF_Body, info_px, x, top / 2 - 2 * u, UM_TEXT, 0, false, info);
     {
         const int lv = world_player_level(my_player_number);
         const uint32_t xp = world_player_xp(my_player_number);
@@ -1223,7 +1208,7 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
         const float fh = 12 * u + 26 * u + WPG_FOCI * row + 12 * u;
         wps_foci_r[0] = fx; wps_foci_r[1] = fy; wps_foci_r[2] = fx + fw; wps_foci_r[3] = fy + fh;
         um_card(c, &st, fx, fy, fx + fw, fy + fh);
-        ui_text(c, UiF_Head, 13 * u, fx + 18 * u, fy + 28 * u, UM_GOLD, 3 * u, false, "FOCI");
+        ui_text(c, UiF_Head, 13 * u, fx + 18 * u, fy + 28 * u, UM_GOLD, 3 * u, false, world_text("FOCI"));
         for (int f = 0; f < WPG_FOCI; f++)
         {
             const float ry0 = fy + 38 * u + f * row;
@@ -1231,7 +1216,7 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
             if (wps_in(wps_foci_rows[f], mx, my))
                 ui_fill_rrect(c, wps_foci_rows[f][0], ry0, wps_foci_rows[f][2], ry0 + row, 8 * u, UIC(255, 226, 196, 16), UIC(255, 226, 196, 16), false);
             const int got = wps_focus_pts(f) + ((wps_group_pick(f) >= 0) ? 1 : 0);
-            ui_text_box(c, UiF_Head, max(12.0f, 17 * u), fx + 18 * u, ry0, fw - 80 * u, row, 0, got ? UM_TEXT : UM_DIM, 0, false, wpg_foci_names[f]);
+            ui_text_box(c, UiF_Head, max(12.0f, 17 * u), fx + 18 * u, ry0, fw - 80 * u, row, 0, got ? UM_TEXT : UM_DIM, 0, false, world_text(wpg_foci_names[f]));
             char v[16];
             snprintf(v, sizeof(v), (wps_group_pick(f) >= 0) ? "%d *" : "%d", got);
             ui_text_box(c, UiF_Num, max(12.0f, 17 * u), fx + fw - 70 * u, ry0, 52 * u, row, 2, got ? UM_GOLD_HI : UM_DIM, 0, false, v);
@@ -1242,17 +1227,17 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
         const int wait = world_pentagram_rest_wait(my_player_number);
         if (wait >= 0)
         {
-            char rest[48];
+            char rest[256];
             const struct WorldPentagram *s = world_pentagram_state(my_player_number);
             const long today = world_day_number();
             if ((s != NULL) && (s->rest_day == (uint32_t)(today + 1)))
-                snprintf(rest, sizeof(rest), "Day of Rest: tomorrow");
+                snprintf(rest, sizeof(rest), "%s", world_text("Day of Rest: tomorrow"));
             else if ((s != NULL) && (s->rest_day == (uint32_t)today))
-                snprintf(rest, sizeof(rest), "Day of Rest: today");
+                snprintf(rest, sizeof(rest), "%s", world_text("Day of Rest: today"));
             else if (wait > 0)
-                snprintf(rest, sizeof(rest), "Day of Rest in %d day%s", wait, (wait == 1) ? "" : "s");
+                snprintf(rest, sizeof(rest), (wait == 1) ? world_text("Day of Rest in %d day") : world_text("Day of Rest in %d days"), wait);
             else
-                snprintf(rest, sizeof(rest), "Declare a Day of Rest");
+                snprintf(rest, sizeof(rest), "%s", world_text("Declare a Day of Rest"));
             const float fs = max(12.0f, 16 * u), rh = 44 * u;
             const float rsw = ui_text_width(UiF_Head, fs, 0, rest) + 32 * u;
             /* under the Foci (the compact layout: over the bottom left) */
@@ -1266,16 +1251,16 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
     /* pending points */
     if (wps_pending() > 0)
     {
-        char conf[32];
-        snprintf(conf, sizeof(conf), "Confirm %d point%s", wps_pending(), (wps_pending() == 1) ? "" : "s");
-        const float cw = ui_text_width(UiF_Head, 19 * u, 0, conf) + 44 * u, xw = ui_text_width(UiF_Head, 19 * u, 0, "Cancel") + 36 * u;
+        char conf[256];
+        snprintf(conf, sizeof(conf), (wps_pending() == 1) ? world_text("Confirm %d point") : world_text("Confirm %d points"), wps_pending());
+        const float cw = ui_text_width(UiF_Head, 19 * u, 0, conf) + 44 * u, xw = ui_text_width(UiF_Head, 19 * u, 0, world_text("Cancel")) + 36 * u;
         const float y1 = (float)c->h - pad, y0 = y1 - 50 * u, x0 = ((float)c->w - (cw + 12 * u + xw)) / 2;
         if (!(wps.compact && (wps.selected >= 0)))
         {
             wps_set_btn(WpsB_Confirm, x0, y0, x0 + cw, y1);
             um_button(c, &st, x0, y0, x0 + cw, y1, UmB_Primary, wps_in(wps_btn[WpsB_Confirm], mx, my) ? UmS_Hot : UmS_Normal, 19 * u, conf);
             wps_set_btn(WpsB_Cancel, x0 + cw + 12 * u, y0, x0 + cw + 12 * u + xw, y1);
-            um_button(c, &st, x0 + cw + 12 * u, y0, x0 + cw + 12 * u + xw, y1, UmB_Normal, wps_in(wps_btn[WpsB_Cancel], mx, my) ? UmS_Hot : UmS_Normal, 19 * u, "Cancel");
+            um_button(c, &st, x0 + cw + 12 * u, y0, x0 + cw + 12 * u + xw, y1, UmB_Normal, wps_in(wps_btn[WpsB_Cancel], mx, my) ? UmS_Hot : UmS_Normal, 19 * u, world_text("Cancel"));
         }
     }
 }
@@ -1714,6 +1699,8 @@ static void wpc_layout(void)
     wpc.p = p;
     wpc.py = floorf(p * 1.08f);
     wpc.head = fmaxf(wpc.py * 0.95f, (float)(9 + 3 + world_window_plain_cap() + 6)); /* (room for the Foci's names) */
+    if (world_window_plain_line_height(9) > 16)
+        wpc.head = fmaxf(wpc.head, 44.0f);
     wpc.gap = wpc.py * 0.45f;
     wpc.band_h = wpc.head + (float)WPC_ROWS * wpc.py;
     wpc.heart_top = wpc.py * 0.25f + 2.0f * wpc.band_h + wpc.gap + wpc.py * 0.6f;
@@ -1742,40 +1729,40 @@ static void wpc_layout(void)
     const int bh = max(26, (int)(36.0f * u)), by = wpc.wy + wh - (int)(foot_h * 0.5f) - bh / 2 - (int)(4.0f * u);
     const int cap = max(4, (int)(bh * 0.42f));
     const int bgap = (int)(12.0f * u);
-    char text[64];
+    char text[256];
     int x = wpc.vx0 + (int)(10.0f * u);
 #define WPC_PLACE(b, t, xx) do { const int w_ = world_window_display_width((t), cap) + (int)(bh * 1.3f); \
         wpc.btn[b][0] = (xx); wpc.btn[b][1] = by; wpc.btn[b][2] = (xx) + w_; wpc.btn[b][3] = by + bh; } while (0)
-    WPC_PLACE(WpcB_Profile, "Return to Profile", x);
+    WPC_PLACE(WpcB_Profile, world_text("Return to Profile"), x);
     x = wpc.btn[WpcB_Profile][2] + bgap;
     const long cost = world_pentagram_reset_cost(my_player_number);
     if ((wps.reset_armed != 0) && (game.play_gameturn - wps.reset_armed < 100))
-        snprintf(text, sizeof(text), "Click again: %ld gold", cost);
+        snprintf(text, sizeof(text), world_text("Click again: %ld gold"), cost);
     else
-        snprintf(text, sizeof(text), "Reset Tree");
+        snprintf(text, sizeof(text), "%s", world_text("Reset Tree"));
     WPC_PLACE(WpcB_Reset, text, x);
     x = wpc.btn[WpcB_Reset][2] + bgap;
     if (world_pentagram_rest_wait(my_player_number) >= 0)
     {
-        WPC_PLACE(WpcB_Rest, "Day of Rest", x);
+        WPC_PLACE(WpcB_Rest, world_text("Day of Rest"), x);
         x = wpc.btn[WpcB_Rest][2] + bgap;
     }
     {
-        const int cw = world_window_display_width("Close", cap) + (int)(bh * 1.3f);
+        const int cw = world_window_display_width(world_text("Close"), cap) + (int)(bh * 1.3f);
         const int cx = wpc.wx + ww - (int)pad - (int)(10.0f * u) - cw;
-        WPC_PLACE(WpcB_Close, "Close", cx);
+        WPC_PLACE(WpcB_Close, world_text("Close"), cx);
     }
     if (wps_pending() > 0)
     {
-        snprintf(text, sizeof(text), "Confirm %d Point%s", wps_pending(), (wps_pending() == 1) ? "" : "s");
+        snprintf(text, sizeof(text), (wps_pending() == 1) ? world_text("Confirm %d Point") : world_text("Confirm %d Points"), wps_pending());
         const int w1 = world_window_display_width(text, cap) + (int)(bh * 1.3f);
-        const int w2 = world_window_display_width("Cancel", cap) + (int)(bh * 1.3f);
+        const int w2 = world_window_display_width(world_text("Cancel"), cap) + (int)(bh * 1.3f);
         int mx0 = (wpc.wx + ww / 2) - (w1 + bgap + w2) / 2;
         mx0 = max(mx0, x);
         if (mx0 + w1 + bgap + w2 > wpc.btn[WpcB_Close][0] - bgap)
             mx0 = wpc.btn[WpcB_Close][0] - bgap - (w1 + bgap + w2);
         WPC_PLACE(WpcB_Confirm, text, mx0);
-        WPC_PLACE(WpcB_Cancel, "Cancel", mx0 + w1 + bgap);
+        WPC_PLACE(WpcB_Cancel, world_text("Cancel"), mx0 + w1 + bgap);
     }
 #undef WPC_PLACE
 }
@@ -2209,7 +2196,7 @@ static void wpc_draw_tree(int mx, int my)
     (void)mx;
     (void)my;
     /* the Foci's names over their columns (where the whole name is in the view) */
-    const int cap = max(9, (int)(wpc.py * 0.24f)); /* (readable on a small screen: the head's room grows for it) */
+    const int cap = max(world_window_plain_line_height(9) > 16 ? 16 : 9, (int)(wpc.py * 0.24f)); /* (readable on a small screen: the head's room grows for it) */
     const int pcap = max(world_window_plain_cap(), (int)(wpc.py * 0.17f));
     for (int f = 0; f < WPG_FOCI; f++)
     {
@@ -2220,9 +2207,9 @@ static void wpc_draw_tree(int mx, int my)
         if ((y0 < (float)wpc.vy0) || (y1 > (float)wpc.vy1))
             continue;
         const int got = wps_focus_pts(f) + ((wps_group_pick(f) >= 0) ? 1 : 0);
-        world_window_display(wpc.vx0 + (int)x0, (int)y0, (int)(4.9f * wpc.p), cap, 1, wpg_foci_names[f]);
+        world_window_display(wpc.vx0 + (int)x0, (int)y0, (int)(4.9f * wpc.p), cap, 1, world_text(wpg_foci_names[f]));
         char pts[32];
-        snprintf(pts, sizeof(pts), (got == 1) ? "%d point" : "%d points", got);
+        snprintf(pts, sizeof(pts), (got == 1) ? world_text("%d point") : world_text("%d points"), got);
         world_window_plain(wpc.vx0 + (int)x0, (int)y0 + cap + max(2, cap / 3), (int)(4.9f * wpc.p), pcap, 1,
             world_window_ink(got ? WwI_Bright : WwI_Dim), pts);
     }
@@ -2349,7 +2336,7 @@ static void wpc_tip(void)
         const struct WpgNode *n = &wpg_nodes[key];
         const TbBool heart = (key == WPG_HEART_NODE);
         const TbBool secret = heart && (world_pentagram_points(my_player_number, key) == 0);
-        snprintf(rows[nr], WORLD_WINDOW_LINE, "%s", secret ? "Secret Skill" : n->name);
+        snprintf(rows[nr], WORLD_WINDOW_LINE, "%s", secret ? world_text("Secret Skill") : world_text(n->name));
         head[nr] = true;
         ink[nr] = WwI_Gold;
         dot[nr] = 0;
@@ -2357,60 +2344,60 @@ static void wpc_tip(void)
         nr++;
         static const char *const kinds[5] = {"The last point", "Minor skill", "Major skill", "Focus core", "Keystone (choose one of two)"};
         const int pts = (n->kind == WpgK_Key || heart) ? ((wpc.has[key] && !secret) ? 1 : 0) : wps_pts(key);
-        char line[200];
+        char line[256];
         if (secret)
         {
-            WPC_ADD("The last point of all.", WwI_Dim, 0, false);
-            WPC_ADD(wpc.open[key] ? "Every other skill is learnt: click to learn it." : "Learn every other skill to reveal it.",
+            WPC_ADD(world_text("The last point of all."), WwI_Dim, 0, false);
+            WPC_ADD(wpc.open[key] ? world_text("Every other skill is learnt: click to learn it.") : world_text("Learn every other skill to reveal it."),
                 WwI_Gold, 0, false);
         } else
         {
-            snprintf(line, sizeof(line), "%s  -  %s  -  %d/%d", n->where, kinds[n->kind], pts, n->max);
+            snprintf(line, sizeof(line), "%s  -  %s  -  %d/%d", world_text(n->where), world_text(kinds[n->kind]), pts, n->max);
             WPC_ADD(line, WwI_Dim, 0, false);
             for (int k = 0; k < 3; k++)
             {
                 if (n->lines[k][0] == 0)
                     continue;
                 const TbBool had = (k < pts), next = (k == pts) && wpc.open[key];
-                WPC_ADD(n->lines[k], had ? WwI_Bright : next ? WwI_Gold : WwI_Dim, had ? 2 : 1, true);
+                WPC_ADD(world_text(n->lines[k]), had ? WwI_Bright : next ? WwI_Gold : WwI_Dim, had ? 2 : 1, true);
             }
-            const char *why = wps_can_learn(key) ? "Click: learn (pending until Confirm). Right-click: take a pending point back" :
-                ((wps.pend[key] > 0) ? "Pending: Confirm to spend it" : world_pentagram_why(my_player_number, key));
+            const char *why = wps_can_learn(key) ? world_text("Click: learn (pending until Confirm). Right-click: take a pending point back") :
+                ((wps.pend[key] > 0) ? world_text("Pending: Confirm to spend it") : world_pentagram_why(my_player_number, key));
             if ((why != NULL) && (why[0] != 0))
                 WPC_ADD(why, WwI_Gold, 0, false);
         }
     } else
     {
-        char line[200];
+        char line[256];
         if (btn == WpcB_Reset)
         {
-            snprintf(rows[nr], WORLD_WINDOW_LINE, "Reset Tree");
+            snprintf(rows[nr], WORLD_WINDOW_LINE, "%s", world_text("Reset Tree"));
             head[nr] = true; ink[nr] = WwI_Gold; dot[nr] = 0; indr[nr] = 0; nr++;
-            snprintf(line, sizeof(line), "Every point spent comes back, for %ld gold (500 a point). Click twice.",
+            snprintf(line, sizeof(line), world_text("Every point spent comes back, for %ld gold (500 a point). Click twice."),
                 world_pentagram_reset_cost(my_player_number));
             WPC_ADD(line, WwI_Bright, 0, false);
         } else if (btn == WpcB_Rest)
         {
             const int wait = world_pentagram_rest_wait(my_player_number);
-            snprintf(rows[nr], WORLD_WINDOW_LINE, "Day of Rest");
+            snprintf(rows[nr], WORLD_WINDOW_LINE, "%s", world_text("Day of Rest"));
             head[nr] = true; ink[nr] = WwI_Gold; dot[nr] = 0; indr[nr] = 0; nr++;
-            WPC_ADD("Declare tomorrow a safe day for you alone: no raids. Once every 5 world days.", WwI_Bright, 0, false);
+            WPC_ADD(world_text("Declare tomorrow a safe day for you alone: no raids. Once every 5 world days."), WwI_Bright, 0, false);
             if (wait > 0)
             {
-                snprintf(line, sizeof(line), "Ready in %d day%s.", wait, (wait == 1) ? "" : "s");
+                snprintf(line, sizeof(line), (wait == 1) ? world_text("Ready in %d day.") : world_text("Ready in %d days."), wait);
                 WPC_ADD(line, WwI_Gold, 0, false);
             }
         } else
         {
-            snprintf(rows[nr], WORLD_WINDOW_LINE, "Confirm");
+            snprintf(rows[nr], WORLD_WINDOW_LINE, "%s", world_text("Confirm"));
             head[nr] = true; ink[nr] = WwI_Gold; dot[nr] = 0; indr[nr] = 0; nr++;
-            WPC_ADD("Spends the pending points (the blinking ones). Until then Cancel takes them back.", WwI_Bright, 0, false);
+            WPC_ADD(world_text("Spends the pending points (the blinking ones). Until then Cancel takes them back."), WwI_Bright, 0, false);
         }
     }
 #undef WPC_ADD
     if (nr <= 0)
         return;
-    const int lh = cap * 17 / 10, hh = hcap * 19 / 10;
+    const int lh = world_window_plain_line_height(cap), hh = max(lh, hcap * 19 / 10);
     int th = 2 * pad;
     for (int k = 0; k < nr; k++)
         th += head[k] ? hh : lh;
@@ -2479,11 +2466,11 @@ static void wpc_draw(void)
     world_window_frame(wpc.wx, wpc.wy, wpc.ww, wpc.wh, wpc.fupp);
     /* the title, the points and the level */
     world_window_display(wpc.wx + (int)(24.0f * u), wpc.wy + (int)(16.0f * u), wpc.ww - (int)(48.0f * u), max(world_window_plain_cap() + 6, (int)(20.0f * u)), 1,
-        "Upgrades");
+        world_text("Upgrades"));
     {
         char info[128];
         const int total = world_pentagram_total(my_player_number), free_pts = wps_free();
-        snprintf(info, sizeof(info), "Ability Points: %d free  -  %d of %d spent", free_pts, wps_spent(), total);
+        snprintf(info, sizeof(info), world_text("Ability Points: %d free  -  %d of %d spent"), free_pts, wps_spent(), total);
         const int cap = max(world_window_plain_cap(), (int)(12.0f * u));
         world_window_plain(wpc.wx + (int)(24.0f * u), wpc.wy + (int)(46.0f * u), wpc.ww - (int)(48.0f * u), cap, 1,
             world_window_ink(free_pts > 0 ? WwI_Gold : WwI_Bright), info);
@@ -2492,7 +2479,7 @@ static void wpc_draw(void)
         const uint32_t a = world_player_level_xp(lv), b = world_player_level_xp(lv + 1);
         const float frac = (b > a) ? (float)(xp - a) / (float)(b - a) : 1.0f;
         char lvl[32];
-        snprintf(lvl, sizeof(lvl), "Level %d", lv);
+        snprintf(lvl, sizeof(lvl), world_text("Level %d"), lv);
         const int bw = (int)(240.0f * u);
         wpc_level_bar(wpc.wx + (wpc.ww - bw) / 2, wpc.wy + (int)(66.0f * u), bw, frac, lvl);
     }
@@ -2511,24 +2498,24 @@ static void wpc_draw(void)
     wpc_draw_bar(mx, my);
     /* the buttons */
     {
-        char text[64];
-        wpc_button(WpcB_Profile, mx, my, false, "Return to Profile");
+        char text[256];
+        wpc_button(WpcB_Profile, mx, my, false, world_text("Return to Profile"));
         const long cost = world_pentagram_reset_cost(my_player_number);
         if ((wps.reset_armed != 0) && (game.play_gameturn - wps.reset_armed < 100))
-            snprintf(text, sizeof(text), "Click again: %ld gold", cost);
+            snprintf(text, sizeof(text), world_text("Click again: %ld gold"), cost);
         else
-            snprintf(text, sizeof(text), "Reset Tree");
+            snprintf(text, sizeof(text), "%s", world_text("Reset Tree"));
         wpc_button(WpcB_Reset, mx, my, cost <= 0, text);
         const int wait = world_pentagram_rest_wait(my_player_number);
         if (wait >= 0)
-            wpc_button(WpcB_Rest, mx, my, wait != 0, "Day of Rest");
+            wpc_button(WpcB_Rest, mx, my, wait != 0, world_text("Day of Rest"));
         if (wps_pending() > 0)
         {
-            snprintf(text, sizeof(text), "Confirm %d Point%s", wps_pending(), (wps_pending() == 1) ? "" : "s");
+            snprintf(text, sizeof(text), (wps_pending() == 1) ? world_text("Confirm %d Point") : world_text("Confirm %d Points"), wps_pending());
             wpc_button(WpcB_Confirm, mx, my, false, text);
-            wpc_button(WpcB_Cancel, mx, my, false, "Cancel");
+            wpc_button(WpcB_Cancel, mx, my, false, world_text("Cancel"));
         }
-        wpc_button(WpcB_Close, mx, my, false, "Close");
+        wpc_button(WpcB_Close, mx, my, false, world_text("Close"));
     }
     wpc_tip();
     RendererSetDrawFlags(flg);
@@ -2861,10 +2848,8 @@ TbBool world_pentagram_screen_inputs(void)
         char text[128];
         if (LbGetTextInput(text,sizeof(text))>0)
         {
-            size_t n=strlen(wps.search);
-            for (int i=0;text[i] && n+1<sizeof(wps.search);i++)
-                if (text[i]>=32 && text[i]<127) wps.search[n++]=text[i];
-            wps.search[n]=0;
+            const size_t n = strlen(wps.search);
+            SDL_utf8strlcpy(wps.search + n, text, sizeof(wps.search) - n);
             lbInkey=0;
         }
         if (lbInkey != 0)
@@ -2872,7 +2857,11 @@ TbBool world_pentagram_screen_inputs(void)
             const char ch = wps_key_char(lbInkey);
             size_t n = strlen(wps.search);
             if ((lbInkey == KC_BACK) && (n > 0))
-                wps.search[n - 1] = 0;
+            {
+                const char *end = wps.search + n;
+                SDL_StepBackUTF8(wps.search, &end);
+                wps.search[end - wps.search] = 0;
+            }
             else if ((ch >= 32) && (ch < 127) && (n + 1 < sizeof(wps.search)))
             {
                 wps.search[n] = ch;

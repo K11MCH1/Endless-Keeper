@@ -36,6 +36,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "kfx/renderer/RendererManager.h"
 #include <math.h>
 #include <stdio.h>
@@ -277,25 +278,25 @@ static int kp_ch_wait_line(char *line, size_t len)
     if (game.world_ch_lost[me] != 0)
     {
         if (wait > 0)
-            snprintf(line, len, "An enemy took your Champion: half damage until you name a new one (in %s).", t);
+            snprintf(line, len, world_text("An enemy took your Champion: half damage until you name a new one (in %s)."), t);
         else
-            snprintf(line, len, "An enemy took your Champion: half damage until you name a new one.");
+            snprintf(line, len, "%s", world_text("An enemy took your Champion: half damage until you name a new one."));
         return 2;
     }
     if (have && (game.world_ch_out_until[me] != 0))
     {
         if (wait > 0)
-            snprintf(line, len, "Your Champion lies fallen: half damage until it wakes, or a new one in %s.", t);
+            snprintf(line, len, world_text("Your Champion lies fallen: half damage until it wakes, or a new one in %s."), t);
         else
-            snprintf(line, len, "Your Champion lies fallen: half damage until it wakes, or you name a new one.");
+            snprintf(line, len, "%s", world_text("Your Champion lies fallen: half damage until it wakes, or you name a new one."));
         return 2;
     }
     if (wait > 0)
     {
-        snprintf(line, len, "You may name a new Champion in %s.", t);
+        snprintf(line, len, world_text("You may name a new Champion in %s."), t);
         return 1;
     }
-    snprintf(line, len, have ? "You may pass the title to another creature now." : "Name your Champion.");
+    snprintf(line, len, "%s", have ? world_text("You may pass the title to another creature now.") : world_text("Name your Champion."));
     return 0;
 }
 
@@ -303,11 +304,11 @@ static void kp_ch_span(long secs, char *out, size_t len)
 {
     secs = max(secs, 0L);
     if (secs >= 86400)
-        snprintf(out, len, "%ldd %ldh %02ldm", secs / 86400, (secs / 3600) % 24, (secs / 60) % 60);
+        snprintf(out, len, world_text("%ldd %ldh %02ldm"), secs / 86400, (secs / 3600) % 24, (secs / 60) % 60);
     else if (secs >= 3600)
-        snprintf(out, len, "%ldh %02ldm", secs / 3600, (secs / 60) % 60);
+        snprintf(out, len, world_text("%ldh %02ldm"), secs / 3600, (secs / 60) % 60);
     else
-        snprintf(out, len, "%ldm %02lds", secs / 60, secs % 60);
+        snprintf(out, len, world_text("%ldm %02lds"), secs / 60, secs % 60);
 }
 
 /** Where each button is, in design units (none: zero size, so it cannot be hovered or pressed). */
@@ -545,9 +546,9 @@ static void kp_time(uint32_t turns, char *out, size_t len)
     const unsigned long tps = (unsigned long)max(turns_per_second, 1);
     const unsigned long secs = turns / tps;
     if (secs >= 3600)
-        snprintf(out, len, "%luh %02lum", secs / 3600, (secs / 60) % 60);
+        snprintf(out, len, world_text("%luh %02lum"), secs / 3600, (secs / 60) % 60);
     else
-        snprintf(out, len, "%lum %02lus", secs / 60, secs % 60);
+        snprintf(out, len, world_text("%lum %02lus"), secs / 60, secs % 60);
 }
 
 /** A number with thousands apart: 1,204. */
@@ -795,7 +796,7 @@ static void kp_stat_values(char vals[6][32])
     kp_count(ws->creatures_killed, vals[4], 32);
     char n[24];
     kp_count(ws->dug_farthest, n, sizeof(n));
-    snprintf(vals[5], 32, "%s slabs", n);
+    snprintf(vals[5], 32, world_text("%s slabs"), n);
 }
 
 /** The panel's live parts this frame (where each is and what it shows): only those that changed are painted again
@@ -903,31 +904,11 @@ static int kp_wrap(struct UiCanvas *c, int font, float px, float x, float y, flo
     const char *p = text;
     while (*p != '\0')
     {
-        size_t best = 0, j = 0;
-        for (;;)
-        {
-            size_t e = j;
-            while (p[e] == ' ')
-                e++;
-            while ((p[e] != '\0') && (p[e] != ' '))
-                e++;
-            if ((e == j) || (e >= sizeof(buf)))
-                break;
-            memcpy(buf, p, e);
-            buf[e] = '\0';
-            if ((best > 0) && (ui_text_width(font, px, 0.0f, buf) > w))
-                break;
-            best = e;
-            j = e;
-            if (p[e] == '\0')
-                break;
-        }
-        if (best == 0)
-            best = min(strlen(p), sizeof(buf) - 1);
+        const int best = ui_text_line_bytes(font, px, w, p, buf, sizeof(buf));
+        if (p[best] == '\n')
+            ++p;
         if (c != NULL)
         {
-            memcpy(buf, p, best);
-            buf[best] = '\0';
             ui_text(c, font, px, x, y + (float)lines * lh + lh * 0.74f, col, 0.0f, shadow, buf);
         }
         lines++;
@@ -998,19 +979,19 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
         um_frame(c, st, CX(L.px), CX(L.py), CX(L.px + L.ps), CX(L.py + L.ps), r, have);
     }
     {
-        char name[64], level[64], xpline[64];
+        char name[96], level[96], xpline[96];
         if (!have)
         {
-            snprintf(name, sizeof(name), "No Champion");
-            snprintf(level, sizeof(level), "Choose one of your creatures");
+            snprintf(name, sizeof(name), "%s", world_text("No Champion"));
+            snprintf(level, sizeof(level), "%s", world_text("Choose one of your creatures"));
         } else
         {
             const char *kind = kp_kind_name((ThingModel)game.world_ch_model[me]);
             snprintf(name, sizeof(name), "%s", (game.world_ch_name[me][0] != 0) ? game.world_ch_name[me] : kind);
             if (game.world_ch_bonus[me] > 0)
-                snprintf(level, sizeof(level), "Level %d  (+%d)", (int)game.world_ch_level[me], (int)game.world_ch_bonus[me]);
+                snprintf(level, sizeof(level), world_text("Level %d  (+%d)"), (int)game.world_ch_level[me], (int)game.world_ch_bonus[me]);
             else
-                snprintf(level, sizeof(level), "Level %d", (int)game.world_ch_level[me]);
+                snprintf(level, sizeof(level), world_text("Level %d"), (int)game.world_ch_level[me]);
         }
         const int align = kp_lay.wide ? 1 : 0;
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, CS(28.0f), 0.0f, CS(L.tw), name), CX(L.tx), CX(L.ty), CS(L.tw), CS(34.0f), align,
@@ -1026,19 +1007,19 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
                 char t[32];
                 kp_ch_span((long)(GameTurnDelta)(game.world_ch_out_until[me] - game.play_gameturn) / max(1L, (long)turns_per_second),
                     t, sizeof(t));
-                snprintf(xpline, sizeof(xpline), "Fallen: wakes in %s", t);
+                snprintf(xpline, sizeof(xpline), world_text("Fallen: wakes in %s"), t);
                 ui_text_box(c, UiF_Body, CS(14.0f), CX(L.tx), CX(L.ty + 86.0f), CS(L.tw), CS(18.0f), align, UIC(226, 70, 52, 255), 0.0f,
                     !st->flat, xpline);
             } else
             {
-                snprintf(xpline, sizeof(xpline), "%d%% to Level %d", (int)game.world_ch_xp[me] * 100 / 255, (int)game.world_ch_level[me] + 1);
+                snprintf(xpline, sizeof(xpline), world_text("%d%% to Level %d"), (int)game.world_ch_xp[me] * 100 / 255, (int)game.world_ch_level[me] + 1);
                 ui_text_box(c, UiF_Body, CS(14.0f), CX(L.tx), CX(L.ty + 86.0f), CS(L.tw), CS(18.0f), align, UM_SOFT, 0.0f, !st->flat,
                     xpline);
             }
         }
     }
     /* the rules */
-    um_heading(c, st, CX(L.rx), CX(L.hy), CS(20.0f), CS(15.0f), "The Keeper's Champion");
+    um_heading(c, st, CX(L.rx), CX(L.hy), CS(20.0f), CS(15.0f), world_text("The Keeper's Champion"));
     {
         static const char *const rules[5] = {
             "Your Champion wears your crown for every keeper to see. Press K to possess it, wherever it is.",
@@ -1055,7 +1036,7 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
         {
             int lines = 0;
             for (int i = 0; i < 5; i++)
-                lines += kp_wrap(NULL, UiF_Body, CS(px), 0.0f, 0.0f, CS(L.rw), CS(lh), UM_SOFT, false, rules[i]);
+                lines += kp_wrap(NULL, UiF_Body, CS(px), 0.0f, 0.0f, CS(L.rw), CS(lh), UM_SOFT, false, world_text(rules[i]));
             if ((float)lines * lh + 4.0f * gap <= L.rules_h)
                 break;
             px -= 0.75f;
@@ -1066,7 +1047,7 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
         for (int i = 0; i < 5; i++)
         {
             const int n = kp_wrap(c, UiF_Body, CS(px), CX(L.rx), CX(ry), CS(L.rw), CS(lh), (i == 3) ? UIC(240, 150, 120, 255) : UM_SOFT,
-                !st->flat, rules[i]);
+                !st->flat, world_text(rules[i]));
             ry += (float)n * lh + gap;
         }
     }
@@ -1086,8 +1067,8 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
         {
             const float cx = E + (cw + gap) * (float)i, cy = L.stats_y;
             um_card(c, st, CX(cx), CX(cy), CX(cx + cw), CX(cy + ch));
-            const float lpx = ui_text_fit(UiF_Body, CS(12.0f), CS(1.0f), CS(cw - 24.0f), labels[i]);
-            ui_text_box(c, UiF_Body, lpx, CX(cx + 12.0f), CX(cy + 12.0f), CS(cw - 24.0f), CS(18.0f), 0, UM_DIM, CS(1.0f), false, labels[i]);
+            const float lpx = ui_text_fit(UiF_Body, CS(12.0f), CS(1.0f), CS(cw - 24.0f), world_text(labels[i]));
+            ui_text_box(c, UiF_Body, lpx, CX(cx + 12.0f), CX(cy + 12.0f), CS(cw - 24.0f), CS(18.0f), 0, UM_DIM, CS(1.0f), false, world_text(labels[i]));
             ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, CS(24.0f), 0.0f, CS(cw - 24.0f), vals[i]), CX(cx + 12.0f), CX(cy + 36.0f),
                 CS(cw - 24.0f), CS(30.0f), 0, UM_BRIGHT, 0.0f, !st->flat, vals[i]);
         }
@@ -1097,15 +1078,15 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
         const float gx = E, gw = W - 2.0f * E, gy = L.gear_y, gh = 80.0f;
         um_card(c, st, CX(gx), CX(gy), CX(gx + gw), CX(gy + gh));
         const float tw = gw - 4.0f * 64.0f - 40.0f;
-        ui_text_box(c, UiF_Head, CS(17.0f), CX(gx + 18.0f), CX(gy + 12.0f), CS(tw), CS(22.0f), 0, UM_GOLD_HI, 0.0f, !st->flat, "Gear");
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, CS(13.0f), 0.0f, CS(tw), "Slots for your Champion's gear: coming later."),
-            CX(gx + 18.0f), CX(gy + 40.0f), CS(tw), CS(20.0f), 0, UM_DIM, 0.0f, !st->flat, "Slots for your Champion's gear: coming later.");
+        ui_text_box(c, UiF_Head, CS(17.0f), CX(gx + 18.0f), CX(gy + 12.0f), CS(tw), CS(22.0f), 0, UM_GOLD_HI, 0.0f, !st->flat, world_text("Gear"));
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, CS(13.0f), 0.0f, CS(tw), world_text("Slots for your Champion's gear: coming later.")),
+            CX(gx + 18.0f), CX(gy + 40.0f), CS(tw), CS(20.0f), 0, UM_DIM, 0.0f, !st->flat, world_text("Slots for your Champion's gear: coming later."));
         for (int i = 0; i < 4; i++)
             kp_ch_diamond(c, CX(gx + gw - 20.0f - 32.0f - 64.0f * (float)(3 - i)), CX(gy + gh * 0.5f), CS(28.0f), st->flat);
     }
     /* the week's wait, and the half damage while the Champion is down or taken */
     {
-        char line[128];
+        char line[256];
         const int kind = kp_ch_wait_line(line, sizeof(line));
         const UiColour col = (kind == 2) ? UIC(226, 70, 52, 255) : (kind == 1) ? UM_EMBER : UM_SOFT;
         ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, CS(14.0f), 0.0f, CS(L.rw), line), CX(L.rx), CX(L.timer_y), CS(L.rw), CS(20.0f), 0,
@@ -1113,14 +1094,14 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
     }
     /* the choice: its button, and its list over the rules */
     {
-        char text[96];
+        char text[160];
         if (have && (game.world_ch_name[me][0] != 0))
-            snprintf(text, sizeof(text), "%s, %s, level %d", game.world_ch_name[me], kp_kind_name((ThingModel)game.world_ch_model[me]),
+            snprintf(text, sizeof(text), world_text("%s, %s, level %d"), game.world_ch_name[me], kp_kind_name((ThingModel)game.world_ch_model[me]),
                 (int)game.world_ch_level[me]);
         else if (have)
-            snprintf(text, sizeof(text), "%s, level %d", kp_kind_name((ThingModel)game.world_ch_model[me]), (int)game.world_ch_level[me]);
+            snprintf(text, sizeof(text), world_text("%s, level %d"), kp_kind_name((ThingModel)game.world_ch_model[me]), (int)game.world_ch_level[me]);
         else
-            snprintf(text, sizeof(text), "Choose a creature...");
+            snprintf(text, sizeof(text), "%s", world_text("Choose a creature..."));
         const int state = (blocked != 0) ? UmS_Off : (kp_hot(KpB_ChChoose) || kp_ch_open) ? UmS_Hot : UmS_Normal;
         um_button(c, st, CX(L.dx), CX(L.dy), CX(L.dx + L.dw), CX(L.dy + 40.0f), UmB_Normal, state, CS(15.0f), "");
         ui_text_box(c, UiF_Body, CS(15.0f), CX(L.dx + 14.0f), CX(L.dy), CS(L.dw - 50.0f), CS(40.0f), 0, (blocked != 0) ? UM_DIM : UM_LIGHT,
@@ -1138,7 +1119,7 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
             UIC(24, 16, 12, 250), false);
         if (kp_ch_n == 0)
             ui_text_box(c, UiF_Body, CS(15.0f), CX(L.dx + 14.0f), CX(ly0), CS(L.dw - 28.0f), CS(34.0f), 0, UM_DIM, 0.0f, !st->flat,
-                "You have no creatures to choose from.");
+                world_text("You have no creatures to choose from."));
         for (int k = 0; k < rows; k++)
         {
             if (kp_ch_first + k >= kp_ch_n)
@@ -1158,8 +1139,8 @@ static void kp_ch_paint(struct UiCanvas *c, const struct UmStyle *st)
                 snprintf(row, sizeof(row), "%s, %s", given, kp_kind_name(thing->model));
             else
                 snprintf(row, sizeof(row), "%s", kp_kind_name(thing->model));
-            char lv[24];
-            snprintf(lv, sizeof(lv), "Level %d", creature_control_invalid(cctrl) ? 0 : (int)cctrl->exp_level + 1);
+            char lv[48];
+            snprintf(lv, sizeof(lv), world_text("Level %d"), creature_control_invalid(cctrl) ? 0 : (int)cctrl->exp_level + 1);
             const TbBool cur = (thing->index == game.world_ch_thing[me]);
             ui_text_box(c, UiF_Body, CS(15.0f), CX(rr.x + 14.0f), CX(ry0), CS(rr.w - 130.0f), CS(34.0f), 0, cur ? UM_GOLD_HI : UM_LIGHT,
                 0.0f, !st->flat, row);
@@ -1203,13 +1184,13 @@ static void kp_paint(TbBool base)
     {
         const int b = (t < 3) ? KpB_Tab0 + t : KpB_TabCh, id = (t < 3) ? t : KpT_Champion;
         const struct KpRect r = kp_rect(b);
-        um_tab(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), (id == kp_tab), kp_hot(b), S(17.0f), tabs[id]);
+        um_tab(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), (id == kp_tab), kp_hot(b), S(17.0f), world_text(tabs[id]));
     }
     if (live)
     {
         const struct KpRect r = kp_rect(KpB_Close);
         um_button(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), UmB_Normal, kp_state(KpB_Close), S(16.0f),
-            (kp_view != PLAYER_NONE) ? "Exit" : "Close");
+            (kp_view != PLAYER_NONE) ? world_text("Exit") : world_text("Close"));
     }
     if (base)
         um_rule(c, st, X(E), Y(KP_TOP), X(W - E));
@@ -1225,34 +1206,34 @@ static void kp_paint(TbBool base)
             return;
         const float mid = (KP_TOP + H) * 0.5f;
         ui_text_box(c, UiF_Head, S(30.0f), X(E), Y(mid - 44.0f), S(W - 2 * E), S(40.0f), 1, UM_BRIGHT, 0.0f, !st->flat,
-            tabs[(kp_tab >= 0) && (kp_tab < 3) ? kp_tab : 0]);
-        ui_text_box(c, UiF_Body, S(17.0f), X(E), Y(mid + 4.0f), S(W - 2 * E), S(24.0f), 1, UM_DIM, 0.0f, !st->flat, "Coming soon.");
+            world_text(tabs[(kp_tab >= 0) && (kp_tab < 3) ? kp_tab : 0]));
+        ui_text_box(c, UiF_Body, S(17.0f), X(E), Y(mid + 4.0f), S(W - 2 * E), S(24.0f), 1, UM_DIM, 0.0f, !st->flat, world_text("Coming soon."));
         return;
     }
     /* the profile: portrait, name, level and its bar */
     const struct PlayerInfo *player = get_player(me);
-    const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : "Keeper";
+    const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper");
     const int lv = world_player_level(me);
     const uint32_t xp = world_player_xp(me);
     char level[32], xpline[64], toline[64];
-    snprintf(level, sizeof(level), "Level %d", lv);
+    snprintf(level, sizeof(level), world_text("Level %d"), lv);
     float frac = 1.0f;
     {
         char a[24], b[24];
         kp_count(xp, a, sizeof(a));
         if (lv >= WORLD_PLAYER_LEVEL_MAX)
         {
-            snprintf(xpline, sizeof(xpline), "%s XP", a);
-            snprintf(toline, sizeof(toline), "Highest level");
+            snprintf(xpline, sizeof(xpline), world_text("%s XP"), a);
+            snprintf(toline, sizeof(toline), "%s", world_text("Highest level"));
         } else
         {
             const uint32_t from = world_player_level_xp(lv), to = world_player_level_xp(lv + 1);
             const uint32_t have = (xp > from) ? (xp - from) : 0, need = (to > from) ? (to - from) : 1;
             frac = (float)min(have, need) / (float)need;
             kp_count(to, b, sizeof(b));
-            snprintf(xpline, sizeof(xpline), "%s / %s XP", a, b);
+            snprintf(xpline, sizeof(xpline), world_text("%s / %s XP"), a, b);
             kp_count(need - min(have, need), a, sizeof(a));
-            snprintf(toline, sizeof(toline), "%s to Level %d", a, lv + 1);
+            snprintf(toline, sizeof(toline), world_text("%s to Level %d"), a, lv + 1);
         }
     }
     const struct KpRect pr = kp_rect(KpB_Portrait);
@@ -1304,7 +1285,7 @@ static void kp_paint(TbBool base)
         else
         {
             ui_text_box(c, UiF_Head, S(48.0f), X(pr.x), Y(pr.y + 12.0f), S(pr.w), S(pr.h * 0.55f), 1, UM_GOLD, 0.0f, !st->flat, "?");
-            ui_text_box(c, UiF_Body, S(14.0f), X(pr.x), Y(pr.y + pr.h * 0.7f), S(pr.w), S(18.0f), 1, UM_DIM, 0.0f, !st->flat, "Choose");
+            ui_text_box(c, UiF_Body, S(14.0f), X(pr.x), Y(pr.y + pr.h * 0.7f), S(pr.w), S(18.0f), 1, UM_DIM, 0.0f, !st->flat, world_text("Choose"));
         }
         um_frame(c, st, X(pr.x), Y(pr.y), X(pr.x + pr.w), Y(pr.y + pr.h), r, lit);
     }
@@ -1313,7 +1294,7 @@ static void kp_paint(TbBool base)
     const float rw = kp_lay.wide ? W - E - rx : W - 2 * E;
     if (live && (kp_view == PLAYER_NONE) && (world_migrate_state(me) != WMig_None))
         ui_text_box(c, UiF_Body, S(14.0f), X(rx), Y(ry), S(rw), S(20.0f), 2, UM_EMBER, 0.0f, !st->flat,
-            (world_migrate_state(me) == WMig_Going) ? "Migration in progress" : "Returning home");
+            (world_migrate_state(me) == WMig_Going) ? world_text("Migration in progress") : world_text("Returning home"));
     if (kp_picking)
     {
         if (base)
@@ -1324,13 +1305,13 @@ static void kp_paint(TbBool base)
                 hot = k;
         char head[96];
         if (hot >= 0)
-            snprintf(head, sizeof(head), "Choose a Portrait: %s", kp_kind_name(kp_kinds[hot]));
+            snprintf(head, sizeof(head), world_text("Choose a Portrait: %s"), kp_kind_name(kp_kinds[hot]));
         else
-            snprintf(head, sizeof(head), "Choose a Portrait");
+            snprintf(head, sizeof(head), "%s", world_text("Choose a Portrait"));
         um_heading(c, st, X(rx), Y(ry), S(20.0f), S(15.0f), head);
         if (kp_kinds_n == 0)
             ui_text_box(c, UiF_Body, S(15.0f), X(rx), Y(ry + 80.0f), S(rw), S(20.0f), 1, UM_DIM, 0.0f, !st->flat,
-                "You have no creatures to choose from.");
+                world_text("You have no creatures to choose from."));
         for (int k = 0; k < kp_kinds_n; k++)
         {
             const struct KpRect r = kp_rect(KpB_Pick0 + k);
@@ -1346,7 +1327,7 @@ static void kp_paint(TbBool base)
     } else
     {
         if (base)
-            um_heading(c, st, X(rx), Y(ry), S(20.0f), S(15.0f), "Lifetime Record");
+            um_heading(c, st, X(rx), Y(ry), S(20.0f), S(15.0f), world_text("Lifetime Record"));
         char vals[6][32];
         kp_stat_values(vals);
         static const char *labels[6] = {"TIME PLAYED", "KEEPERS DEFEATED", "HEARTS LOST", "HEROES KILLED", "CREATURES KILLED",
@@ -1358,8 +1339,8 @@ static void kp_paint(TbBool base)
             if (base)
             {
                 um_card(c, st, X(cx), Y(cy), X(cx + cw), Y(cy + ch));
-                const float lpx = ui_text_fit(UiF_Body, S(13.0f), S(1.0f), S(cw - 36.0f), labels[i]);
-                ui_text_box(c, UiF_Body, lpx, X(cx + 18.0f), Y(cy + 12.0f), S(cw - 36.0f), S(18.0f), 0, UM_DIM, S(1.0f), false, labels[i]);
+                const float lpx = ui_text_fit(UiF_Body, S(13.0f), S(1.0f), S(cw - 36.0f), world_text(labels[i]));
+                ui_text_box(c, UiF_Body, lpx, X(cx + 18.0f), Y(cy + 12.0f), S(cw - 36.0f), S(18.0f), 0, UM_DIM, S(1.0f), false, world_text(labels[i]));
                 continue;
             }
             ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(25.0f), 0.0f, S(cw - 36.0f), vals[i]), X(cx + 18.0f), Y(cy + 36.0f),
@@ -1377,11 +1358,11 @@ static void kp_paint(TbBool base)
         {
             int pl = 1, have = 0, need = 1, arrive = 1;
             world_misdeeds_portal_level(me, &pl, &have, &need, &arrive);
-            char head[32], line[64], left[48], right[48];
-            snprintf(head, sizeof(head), "Portal Level %d", pl);
-            snprintf(line, sizeof(line), "New creatures arrive at level %d", arrive);
-            snprintf(left, sizeof(left), "Renown %d / %d", have, need);
-            snprintf(right, sizeof(right), "%d to Portal Level %d", need - have, pl + 1);
+            char head[64], line[128], left[64], right[96];
+            snprintf(head, sizeof(head), world_text("Portal Level %d"), pl);
+            snprintf(line, sizeof(line), world_text("New creatures arrive at level %d"), arrive);
+            snprintf(left, sizeof(left), world_text("Renown %d / %d"), have, need);
+            snprintf(right, sizeof(right), world_text("%d to Portal Level %d"), need - have, pl + 1);
             const float ix = px + 20.0f, iw = pw - 40.0f;
             ui_text_box(c, UiF_Head, S(18.0f), X(ix), Y(py + 10.0f), S(iw), S(22.0f), 0, UM_GOLD_HI, 0.0f, !st->flat, head);
             ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(15.0f), 0.0f, S(iw * 0.6f), line), X(ix), Y(py + 10.0f), S(iw),
@@ -1411,7 +1392,7 @@ foot:
         const int mig = world_migrate_state(me);
         const struct KpRect r = kp_rect(KpB_Migrate);
         um_button(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), UmB_Primary, (mig == WMig_Returning) ? UmS_Off : kp_state(KpB_Migrate),
-            S(19.0f), (mig == WMig_None) ? "Migrate Dungeon" : ((mig == WMig_Going) ? "Cancel Migration" : "Returning Home"));
+            S(19.0f), (mig == WMig_None) ? world_text("Migrate Dungeon") : ((mig == WMig_Going) ? world_text("Cancel Migration") : world_text("Returning Home")));
         /* the "?": the Objective notification's sign on its round button, lit while hovered */
         const struct KpRect q = kp_rect(KpB_MigHelp);
         if (q.w > 0.0f)
@@ -1422,9 +1403,9 @@ foot:
         const float bw = kp_lay.wide ? 168.0f : 140.0f, bx = W - E - bw, by = H - E - 52.0f;
         char rank[16];
         snprintf(rank, sizeof(rank), "#%d", kp_rank(me));
-        const float lw = ui_text_width(UiF_Head, S(13.0f), S(2.6f), "RANK"), nw = ui_text_width(UiF_Head, S(32.0f), 0.0f, rank);
+        const float lw = ui_text_width(UiF_Head, S(13.0f), S(2.6f), world_text("RANK")), nw = ui_text_width(UiF_Head, S(32.0f), 0.0f, rank);
         const float gapw = S(12.0f), x0 = X(bx) + (S(bw) - (lw + gapw + nw)) * 0.5f;
-        ui_text_box(c, UiF_Head, S(13.0f), x0, Y(by), lw + 2.0f, S(52.0f), 0, UM_GOLD, S(2.6f), !st->flat, "RANK");
+        ui_text_box(c, UiF_Head, S(13.0f), x0, Y(by), lw + 2.0f, S(52.0f), 0, UM_GOLD, S(2.6f), !st->flat, world_text("RANK"));
         ui_text_box(c, UiF_Head, S(32.0f), x0 + lw + gapw, Y(by), nw + 2.0f, S(52.0f), 0, UM_GOLD_HI, 0.0f, !st->flat, rank);
     }
 #undef X
@@ -1444,15 +1425,15 @@ static void kp_mig_texts(struct WorldHelpCard *card)
     const size_t size = sizeof(card->lines[0]);
     /* (wm_home_fits, wm_home_lacks, wm_passable; the carry waits for free Imps, so they are no condition; after the move
        the rooms nearer the new home are its own: wm_room_far, 2026-12-16) */
-    snprintf(out[0], size, "Moves your Soul Container to a new home. The new home needs:");
-    snprintf(out[1], size, "- %d by %d slabs of your own claimed floor, with no room on it.", WORLD_MIGRATE_ROOM_SIZE,
+    snprintf(out[0], size, "%s", world_text("Moves your Soul Container to a new home. The new home needs:"));
+    snprintf(out[1], size, world_text("- %d by %d slabs of your own claimed floor, with no room on it."), WORLD_MIGRATE_ROOM_SIZE,
         WORLD_MIGRATE_ROOM_SIZE);
-    snprintf(out[2], size, "- A Portal of yours within %d slabs of it: your main Portal from then on.", WORLD_MIGRATE_NEED_REACH);
-    snprintf(out[3], size, "- A way there over open floor: no rock, earth, gold, walls or lava, and no doors but your own.");
-    snprintf(out[4], size, "After the move your creatures use only the rooms nearer the new home than the old one, within "
-        "%d slabs of it. Until it has a Lair, they wait by the Heart.", WORLD_MIGRATE_ROOM_REACH);
-    snprintf(out[5], size, "Four of your Imps carry it there. Press Migrate Dungeon, then click where the new home's middle "
-        "goes; a right click calls it off.");
+    snprintf(out[2], size, world_text("- A Portal of yours within %d slabs of it: your main Portal from then on."), WORLD_MIGRATE_NEED_REACH);
+    snprintf(out[3], size, "%s", world_text("- A way there over open floor: no rock, earth, gold, walls or lava, and no doors but your own."));
+    snprintf(out[4], size, world_text("After the move your creatures use only the rooms nearer the new home than the old one, within "
+        "%d slabs of it. Until it has a Lair, they wait by the Heart."), WORLD_MIGRATE_ROOM_REACH);
+    snprintf(out[5], size, "%s", world_text("Four of your Imps carry it there. Press Migrate Dungeon, then click where the new home's middle "
+        "goes; a right click calls it off."));
 }
 
 static struct UmHost kp_tip_host;
@@ -1479,7 +1460,7 @@ void world_window_help_tip(const struct WorldHelpCard *card, float u, float icx,
     int nl[WorldHelpLines], lines = 0;
     for (int i = 0; i < nt; i++)
     {
-        nl[i] = max(1, kp_wrap(NULL, UiF_Body, bpx, 0.0f, 0.0f, iw, row, UM_TEXT, false, card->lines[i]));
+        nl[i] = max(1, kp_wrap(NULL, UiF_Body, bpx, 0.0f, 0.0f, iw, row, UM_TEXT, false, world_text(card->lines[i])));
         lines += nl[i];
     }
     const float th = pad + 26.0f * u + 8.0f * u + (float)lines * row + gap * 2.0f + pad;
@@ -1505,7 +1486,7 @@ void world_window_help_tip(const struct WorldHelpCard *card, float u, float icx,
             ui_stroke_rrect(c, x0, y0, x1, y1, r, 1.0f, UIC(222, 178, 88, 110));
         }
         float ty = y0 + pad;
-        ui_text_box(c, UiF_Head, hpx, x0 + pad, ty, iw, 26.0f * u, 0, UM_GOLD_HI, 0.0f, !flat, card->title);
+        ui_text_box(c, UiF_Head, hpx, x0 + pad, ty, iw, 26.0f * u, 0, UM_GOLD_HI, 0.0f, !flat, world_text(card->title));
         ty += 26.0f * u + 8.0f * u;
         for (int i = 0; i < nt; i++)
         {
@@ -1513,7 +1494,7 @@ void world_window_help_tip(const struct WorldHelpCard *card, float u, float icx,
             if ((i == 1) || (i == 4))
                 ty += gap;
             const UiColour col = ((i == 0) || (i >= 4)) ? UM_GOLD : UM_TEXT;
-            kp_wrap(c, UiF_Body, bpx, x0 + pad, ty, iw, row, col, !flat, card->lines[i]);
+            kp_wrap(c, UiF_Body, bpx, x0 + pad, ty, iw, row, col, !flat, world_text(card->lines[i]));
             ty += (float)nl[i] * row;
         }
         um_host_painted(&kp_tip_host, t0);
@@ -1864,7 +1845,7 @@ static void kpc_champion(const struct GuiMenu *gmnu)
             snprintf(name, sizeof(name), "%s", (game.world_ch_name[me][0] != 0) ? game.world_ch_name[me] :
                 kp_kind_name((ThingModel)game.world_ch_model[me]));
         else
-            snprintf(name, sizeof(name), "No Champion");
+            snprintf(name, sizeof(name), "%s", world_text("No Champion"));
         world_window_display(gx + U(KPC_EDGE), gy + U(KPC_TOP + 4), U(KPC_CH_X - KPC_EDGE - 30), U(15), 0, name);
     }
     /* the portrait */
@@ -1885,38 +1866,38 @@ static void kpc_champion(const struct GuiMenu *gmnu)
         kpc_diamond(gx + U(cxb), gy + U(KPC_TOP + 26 + 20), r);
         kpc_diamond(gx + U(cxa), gy + U(KPC_TOP + 26 + 62), r);
         kpc_diamond(gx + U(cxb), gy + U(KPC_TOP + 26 + 62), r);
-        world_window_plain(gx + U(x0), gy + U(KPC_TOP + 26 + 84) - cap / 2, U(x1 - x0), cap, 1, world_window_ink(WwI_Dim), "Gear: later");
+        world_window_plain(gx + U(x0), gy + U(KPC_TOP + 26 + 84) - cap / 2, U(x1 - x0), cap, 1, world_window_ink(WwI_Dim), world_text("Gear: later"));
     }
     /* its level and bar, as the Profile's */
     {
-        char line[64];
+        char line[96];
         const int ly = gy + U(KPC_TOP + 28 + KPC_PORTRAIT + 10);
         if (!have)
-            snprintf(line, sizeof(line), "CHOOSE A CREATURE");
+            snprintf(line, sizeof(line), "%s", world_text("CHOOSE A CREATURE"));
         else if (game.world_ch_bonus[me] > 0)
-            snprintf(line, sizeof(line), "LEVEL %d (+%d)", (int)game.world_ch_level[me], (int)game.world_ch_bonus[me]);
+            snprintf(line, sizeof(line), world_text("LEVEL %d (+%d)"), (int)game.world_ch_level[me], (int)game.world_ch_bonus[me]);
         else
-            snprintf(line, sizeof(line), "LEVEL %d", (int)game.world_ch_level[me]);
+            snprintf(line, sizeof(line), world_text("LEVEL %d"), (int)game.world_ch_level[me]);
         world_window_display(gx + U(KPC_EDGE), ly, U(190), U(11), 0, line);
         if (have)
         {
             char t[48];
-            snprintf(t, sizeof(t), "%d%% to Level %d", (int)game.world_ch_xp[me] * 100 / 255, (int)game.world_ch_level[me] + 1);
+            snprintf(t, sizeof(t), world_text("%d%% to Level %d"), (int)game.world_ch_xp[me] * 100 / 255, (int)game.world_ch_level[me] + 1);
             kpc_xpbar(gx + U(KPC_EDGE), ly + U(17), U(200), (float)game.world_ch_xp[me] / 255.0f, t);
         }
         if (fallen)
         {
-            char t[32], s[64];
+            char t[32], s[96];
             kp_ch_span((long)(GameTurnDelta)(game.world_ch_out_until[me] - game.play_gameturn) / max(1L, (long)turns_per_second), t,
                 sizeof(t));
-            snprintf(s, sizeof(s), "Fallen: wakes in %s", t);
+            snprintf(s, sizeof(s), world_text("Fallen: wakes in %s"), t);
             world_window_plain(gx + U(KPC_EDGE), ly + U(42), U(200), cap, 0, world_window_ink(WwI_Gold), s);
         }
     }
     /* the right column: its heading, the record */
-    world_window_display(gx + U(KPC_CH_X), gy + U(KPC_TOP + 4), U(KPC_W - KPC_EDGE - KPC_CH_X), U(15), 2, "CHAMPION");
+    world_window_display(gx + U(KPC_CH_X), gy + U(KPC_TOP + 4), U(KPC_W - KPC_EDGE - KPC_CH_X), U(15), 2, world_text("CHAMPION"));
     {
-        char line[128], lines[3][WORLD_WINDOW_LINE];
+        char line[256], lines[3][WORLD_WINDOW_LINE];
         const int kind = kp_ch_wait_line(line, sizeof(line));
         const int n = world_window_plain_wrap(line, cap, U(KPC_CH_W), lines, 3);
         for (int i = 0; i < n; i++)
@@ -1936,7 +1917,7 @@ static void kpc_champion(const struct GuiMenu *gmnu)
         for (int r = 0; r < 4; r++)
         {
             const int ry = gy + U(KPC_CH_Y + 70 + 24 * r);
-            world_window_display(gx + U(KPC_RIGHT_X - 20), ry + U(4), U(KPC_VALUE_X - 8 - (KPC_RIGHT_X - 20)), U(9), 2, labels[r]);
+            world_window_display(gx + U(KPC_RIGHT_X - 20), ry + U(4), U(KPC_VALUE_X - 8 - (KPC_RIGHT_X - 20)), U(9), 2, world_text(labels[r]));
             kpc_well(gx + U(KPC_VALUE_X), ry, U(KPC_VALUE_W), U(17));
             world_window_plain(gx + U(KPC_VALUE_X + 4), ry + (U(17) - cap) / 2, U(KPC_VALUE_W - 8), cap, 2,
                 world_window_ink(WwI_Bright), vals[r]);
@@ -1959,7 +1940,7 @@ static void kpc_champion(const struct GuiMenu *gmnu)
         for (int i = 0; i < 3; i++)
         {
             char lines[6][WORLD_WINDOW_LINE];
-            const int n = world_window_plain_wrap(rules[i], cap, U(KPC_W - 2 * KPC_EDGE), lines, 6);
+            const int n = world_window_plain_wrap(world_text(rules[i]), cap, U(KPC_W - 2 * KPC_EDGE), lines, 6);
             for (int k = 0; (k < n) && (y + cap <= bottom); k++)
             {
                 world_window_plain(gx + U(KPC_EDGE), y, U(KPC_W - 2 * KPC_EDGE), cap, 0,
@@ -1977,7 +1958,7 @@ static void kpc_champion(const struct GuiMenu *gmnu)
         kpc_well(lx, ly, lwid, U(KPC_CH_ROW) * rows + U(2));
         if (kp_ch_n == 0)
             world_window_plain(lx + U(6), ly + (U(KPC_CH_ROW) - cap) / 2, lwid - U(12), cap, 0, world_window_ink(WwI_Dim),
-                "You have no creatures to choose from.");
+                world_text("You have no creatures to choose from."));
         const TbBool paged = (kp_ch_n > KP_CH_ROWS);
         for (int k = 0; k < rows; k++)
         {
@@ -2034,22 +2015,22 @@ static void kpc_background(struct GuiMenu *gmnu)
     }
     if (kp_tab != KpT_Profile)
     {
-        const char *what = (kp_tab == KpT_Upgrades) ? "UPGRADES" : "SOCIAL";
+        const char *what = (kp_tab == KpT_Upgrades) ? world_text("UPGRADES") : world_text("SOCIAL");
         world_window_display(gx + U(KPC_EDGE), gy + U(110), U(KPC_W - 2 * KPC_EDGE), U(18), 1, what);
         world_window_plain(gx + U(KPC_EDGE), gy + U(142), U(KPC_W - 2 * KPC_EDGE), max(U(9), world_window_plain_cap()), 1,
-            world_window_ink(WwI_Dim), "Coming soon.");
+            world_window_ink(WwI_Dim), world_text("Coming soon."));
         return;
     }
     /* the name */
     const struct PlayerInfo *player = get_player(me);
-    const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : "Keeper";
+    const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper");
     world_window_display(gx + U(KPC_EDGE), gy + U(KPC_TOP + 4), U(KPC_RIGHT_X - KPC_EDGE - 16), U(15), 0, name);
     /* the level and its bar: the XP since this level began, of what the next one needs */
     {
         const int lv = world_player_level(me);
         const uint32_t xp = world_player_xp(me);
-        char line[64];
-        snprintf(line, sizeof(line), "LEVEL %d", lv);
+        char line[96];
+        snprintf(line, sizeof(line), world_text("LEVEL %d"), lv);
         const int ly = gy + U(KPC_TOP + 28 + KPC_PORTRAIT + 10);
         world_window_display(gx + U(KPC_EDGE), ly, U(160), U(11), 0, line);
         const int bw = U(200);
@@ -2060,7 +2041,7 @@ static void kpc_background(struct GuiMenu *gmnu)
             draw_gui_panel_sprite_left(bx, by, bw * 16 / spr->SWidth, GPS_rpanel_bar_long_full);
         long lost = 0;
         if (lv >= WORLD_PLAYER_LEVEL_MAX)
-            snprintf(line, sizeof(line), "%lu XP (highest level)", (unsigned long)xp);
+            snprintf(line, sizeof(line), world_text("%lu XP (highest level)"), (unsigned long)xp);
         else
         {
             const uint32_t from = world_player_level_xp(lv), to = world_player_level_xp(lv + 1);
@@ -2082,13 +2063,13 @@ static void kpc_background(struct GuiMenu *gmnu)
     {
         int pl = 1, have = 0, need = 1, arrive = 1;
         world_misdeeds_portal_level(me, &pl, &have, &need, &arrive);
-        char line[64], t[32];
+        char line[96], t[32];
         const int py = gy + U(KPC_TOP + 28 + KPC_PORTRAIT + 10 + 50);
-        snprintf(line, sizeof(line), "PORTAL LEVEL %d", pl);
+        snprintf(line, sizeof(line), world_text("PORTAL LEVEL %d"), pl);
         world_window_display(gx + U(KPC_EDGE), py, U(190), U(11), 0, line);
         snprintf(t, sizeof(t), "%d / %d", have, max(need, 1));
         kpc_xpbar(gx + U(KPC_EDGE), py + U(17), U(200), (float)have / (float)max(need, 1), t);
-        snprintf(line, sizeof(line), "New creatures arrive at level %d", arrive);
+        snprintf(line, sizeof(line), world_text("New creatures arrive at level %d"), arrive);
         world_window_plain(gx + U(KPC_EDGE), py + U(42), U(200), max(U(9), world_window_plain_cap()), 0, world_window_ink(WwI_Dim), line);
     }
     /* "Migration in progress" over its button */
@@ -2096,12 +2077,12 @@ static void kpc_background(struct GuiMenu *gmnu)
     {
         const int cap = max(U(8), world_window_plain_cap());
         world_window_plain(gx + U(KPC_EDGE), gy + U(KPC_FOOT_Y) - cap - U(5), U(150), cap, 1, world_window_ink(WwI_Gold),
-            (world_migrate_state(me) == WMig_Going) ? "Migration in progress" : "Returning home");
+            (world_migrate_state(me) == WMig_Going) ? world_text("Migration in progress") : world_text("Returning home"));
     }
     /* the rank */
     {
-        char line[32];
-        snprintf(line, sizeof(line), "RANK #%d", kp_rank(me));
+        char line[64];
+        snprintf(line, sizeof(line), world_text("RANK #%d"), kp_rank(me));
         const int rx = gx + U(KPC_W - KPC_EDGE - 128), ry = gy + U(KPC_FOOT_Y - 6);
         kpc_well(rx, ry, U(128), U(KPC_FOOT_H + 10));
         world_window_display(rx, ry + U(9), U(128), U(18), 1, line);
@@ -2110,14 +2091,14 @@ static void kpc_background(struct GuiMenu *gmnu)
     {
         /* the choice of portrait over the statistics */
         kp_find_kinds();
-        world_window_display(gx + U(KPC_PICK_X), gy + U(KPC_TOP + 4), U(KPC_PICK_COLS * KPC_PICK_CELL), U(13), 1, "CHOOSE A PORTRAIT");
+        world_window_display(gx + U(KPC_PICK_X), gy + U(KPC_TOP + 4), U(KPC_PICK_COLS * KPC_PICK_CELL), U(13), 1, world_text("CHOOSE A PORTRAIT"));
         if (kp_kinds_n == 0)
             world_window_plain(gx + U(KPC_PICK_X), gy + U(KPC_PICK_Y + 40), U(KPC_PICK_COLS * KPC_PICK_CELL),
-                max(U(9), world_window_plain_cap()), 1, world_window_ink(WwI_Dim), "You have no creatures to choose from.");
+                max(U(9), world_window_plain_cap()), 1, world_window_ink(WwI_Dim), world_text("You have no creatures to choose from."));
         return;
     }
     /* the statistics */
-    world_window_display(gx + U(KPC_RIGHT_X), gy + U(KPC_TOP + 4), U(KPC_W - KPC_EDGE - KPC_RIGHT_X), U(15), 2, "STATS");
+    world_window_display(gx + U(KPC_RIGHT_X), gy + U(KPC_TOP + 4), U(KPC_W - KPC_EDGE - KPC_RIGHT_X), U(15), 2, world_text("STATS"));
     const struct WorldPlayerStats *st = world_player_stats(me);
     char vals[6][32];
     kp_time(st->play_turns, vals[0], sizeof(vals[0]));
@@ -2125,13 +2106,13 @@ static void kpc_background(struct GuiMenu *gmnu)
     snprintf(vals[2], sizeof(vals[2]), "%lu", (unsigned long)st->hearts_lost);
     snprintf(vals[3], sizeof(vals[3]), "%lu", (unsigned long)st->heroes_killed);
     snprintf(vals[4], sizeof(vals[4]), "%lu", (unsigned long)st->creatures_killed);
-    snprintf(vals[5], sizeof(vals[5]), "%lu slabs", (unsigned long)st->dug_farthest);
+    snprintf(vals[5], sizeof(vals[5]), world_text("%lu slabs"), (unsigned long)st->dug_farthest);
     static const char *labels[6] = {"TIME PLAYED", "KEEPERS DEFEATED", "HEARTS LOST", "HEROES KILLED", "CREATURES KILLED",
         "LONGEST DISTANCE DUG"};
     for (int r = 0; r < 6; r++)
     {
         const int ry = gy + U(KPC_TOP + 30 + 26 * r);
-        world_window_display(gx + U(KPC_RIGHT_X - 110), ry + U(4), U(KPC_VALUE_X - 8 - (KPC_RIGHT_X - 110)), U(9), 2, labels[r]);
+        world_window_display(gx + U(KPC_RIGHT_X - 110), ry + U(4), U(KPC_VALUE_X - 8 - (KPC_RIGHT_X - 110)), U(9), 2, world_text(labels[r]));
         kpc_well(gx + U(KPC_VALUE_X), ry, U(KPC_VALUE_W), U(17));
         const int cap = max(U(9), world_window_plain_cap());
         world_window_plain(gx + U(KPC_VALUE_X + 4), ry + (U(17) - cap) / 2, U(KPC_VALUE_W - 8), cap, 2,
@@ -2142,7 +2123,7 @@ static void kpc_background(struct GuiMenu *gmnu)
 
 static void kpc_close_draw(struct GuiButton *gbtn)
 {
-    kpc_bar(gbtn, (gbtn->flags & LbBtnF_MouseOver) != 0, (kp_view != PLAYER_NONE) ? "Exit" : "Close");
+    kpc_bar(gbtn, (gbtn->flags & LbBtnF_MouseOver) != 0, (kp_view != PLAYER_NONE) ? world_text("Exit") : world_text("Close"));
 }
 
 static void kpc_tab_draw(struct GuiButton *gbtn)
@@ -2151,7 +2132,7 @@ static void kpc_tab_draw(struct GuiButton *gbtn)
         return;
     static const char *names[4] = {"Profile", "Upgrades", "Social", "Champion"};
     const int t = gbtn->content.lval;
-    kpc_bar(gbtn, (t == kp_tab) || ((gbtn->flags & LbBtnF_MouseOver) != 0), names[(t >= 0) && (t < 4) ? t : 0]);
+    kpc_bar(gbtn, (t == kp_tab) || ((gbtn->flags & LbBtnF_MouseOver) != 0), world_text(names[(t >= 0) && (t < 4) ? t : 0]));
 }
 
 static void kpc_portrait_draw(struct GuiButton *gbtn)
@@ -2166,7 +2147,7 @@ static void kpc_portrait_draw(struct GuiButton *gbtn)
     else
     {
         world_window_display(x, y + w / 4, w, w / 3, 1, "?");
-        world_window_plain(x, y + w * 3 / 4, w, max(w / 9, world_window_plain_cap()), 1, world_window_ink(WwI_Dim), "Choose");
+        world_window_plain(x, y + w * 3 / 4, w, max(w / 9, world_window_plain_cap()), 1, world_window_ink(WwI_Dim), world_text("Choose"));
     }
     if (((gbtn->flags & LbBtnF_MouseOver) != 0) || kp_picking)
     {
@@ -2210,7 +2191,7 @@ static void kpc_migrate_draw(struct GuiButton *gbtn)
         return;
     const int st = world_migrate_state(my_player_number);
     kpc_bar(gbtn, ((gbtn->flags & LbBtnF_MouseOver) != 0) && (st != WMig_Returning),
-        (st == WMig_None) ? "Migrate Dungeon" : "Cancel Migration");
+        (st == WMig_None) ? world_text("Migrate Dungeon") : world_text("Cancel Migration"));
 }
 
 /** The classic look's "?" by Migrate Dungeon: the Objective notification's own button (its "?"), lit while
@@ -2240,7 +2221,7 @@ void world_window_classic_help(struct GuiButton *gbtn, int upp, TbBool hot, cons
     for (int i = 0; i < nt; i++)
     {
         first[i] = nl;
-        nl += world_window_plain_wrap(card->lines[i], cap, w - 2 * pad, &lines[nl], 24 - nl);
+        nl += world_window_plain_wrap(world_text(card->lines[i]), cap, w - 2 * pad, &lines[nl], 24 - nl);
     }
     first[nt] = nl;
     const int h = pad + head + U(8) + nl * row + 2 * U(4) + pad;
@@ -2251,7 +2232,7 @@ void world_window_classic_help(struct GuiButton *gbtn, int upp, TbBool hot, cons
         y = gbtn->scr_pos_y + gbtn->height + U(6);
     y = max(2, min(y, MyScreenHeight / pixel_size - h - 2));
     kpc_well(x, y, w, h);
-    world_window_display(x + pad, y + pad, w - 2 * pad, head, 0, card->title);
+    world_window_display(x + pad, y + pad, w - 2 * pad, head, 0, world_text(card->title));
     int ty = y + pad + head + U(8);
     for (int i = 0; i < nt; i++)
     {
@@ -2291,11 +2272,11 @@ static void kp_button_draw(struct GuiButton *gbtn)
         const TbBool blocked = (kp_ch_blocked() != 0);
         char text[64];
         if (blocked)
-            snprintf(text, sizeof(text), "Locked");
+            snprintf(text, sizeof(text), "%s", world_text("Locked"));
         else if ((me >= 0) && (me < PLAYERS_MAX) && world_champion_named(me))
-            snprintf(text, sizeof(text), "Pass the title");
+            snprintf(text, sizeof(text), "%s", world_text("Pass the title"));
         else
-            snprintf(text, sizeof(text), "Choose");
+            snprintf(text, sizeof(text), "%s", world_text("Choose"));
         kpc_bar(gbtn, !blocked && (((gbtn->flags & LbBtnF_MouseOver) != 0) || kp_ch_open), text);
     }
 }

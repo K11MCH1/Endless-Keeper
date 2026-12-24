@@ -19,6 +19,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -535,11 +536,11 @@ TbBool world_social_event_text(const struct Event *event, char *out, size_t len)
     const int kind = (int)(((uint32_t)event->target >> 8) & 0xFF);
     const PlayerNumber from = (PlayerNumber)((uint32_t)event->target & 0xFF);
     const struct PlayerInfo *player = get_player(from);
-    const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : "A player";
+    const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("A player");
     if (kind == WsN_Accepted)
-        snprintf(out, len, "%s accepted your Friend Request.", name);
+        snprintf(out, len, world_text("%s accepted your Friend Request."), name);
     else
-        snprintf(out, len, "You have received a Friend Request.");
+        snprintf(out, len, "%s", world_text("You have received a Friend Request."));
     return true;
 }
 

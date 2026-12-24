@@ -31,6 +31,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_outpost.h"
 #include "world_stronghold.h"
 #include "world_threat.h"
@@ -3234,15 +3235,16 @@ TbBool world_stronghold_tooltip(MapSlabCoord x, MapSlabCoord y, char *text, size
         if (llabs(wx-v->x)>v->half || llabs(wy-v->y)>v->half || v->tier>=ShT_COUNT) continue;
         static const char *const size[]={"Small","Moderate","Medium","Large","Massive"};
         static const char *const defence[]={"Light","Guarded","Reinforced","Heavy","Fortified","Elite"};
-        snprintf(text,length,"%s %s  |  %d on duty, %d in reserve  |  %s  |  %s",
-            size[v->tier],v->family?"Fortress":"Outpost",v->guards,v->waiting,defence[min(v->grade,5)],
-            v->fighting?"Under attack":v->growing?"Reinforcing":"On watch");
+        snprintf(text,length,world_text("%s %s  |  %d on duty, %d in reserve  |  %s  |  %s"),
+            world_text(size[v->tier]),world_text(v->family?"Fortress":"Outpost"),v->guards,v->waiting,
+            world_text(defence[min(v->grade,5)]),
+            world_text(v->fighting?"Under attack":v->growing?"Reinforcing":"On watch"));
         if (length>0)
         {
             size_t used=strlen(text);
-            snprintf(text+used,length-used," | %u swords | %s%s%s",v->swords,
-                v->ritual==3 ? "Defeat the Avatar" : v->ritual==2 ? "Break the summoning altar" : "Destroy the Heart",
-                v->commander ? " | " : "",sh_titles[min(v->commander,5)]);
+            snprintf(text+used,length-used,world_text(" | %u swords | %s%s%s"),v->swords,
+                world_text(v->ritual==3 ? "Defeat the Avatar" : v->ritual==2 ? "Break the summoning altar" : "Destroy the Heart"),
+                v->commander ? " | " : "",world_text(sh_titles[min(v->commander,5)]));
         }
         return true;
     }

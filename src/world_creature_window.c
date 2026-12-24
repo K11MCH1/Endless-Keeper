@@ -32,6 +32,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "kfx/renderer/RendererManager.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,7 +133,7 @@ void gui_area_stat_button(struct GuiButton *gbtn);
  * (world_window_plain_cap; the Rap Sheet scrolls rather than go below it). */
 
 struct CwFont { const struct TbSpriteSheet *sheet; const unsigned char *key; int cell, top, cap; };
-struct CwText { const struct TbSpriteSheet *font; int units, top, cell, cap; TbBool plain; };
+struct CwText { const struct TbSpriteSheet *font; int units, top, cell, cap; TbBool plain, unicode; };
 
 /** Where a font has its capitals: its cell's height, the first row of 'H' that is not empty, and how many it has. */
 static void cw_font_rows(const struct TbSpriteSheet *sheet, struct CwFont *out)
@@ -178,6 +179,19 @@ static void cw_font_rows(const struct TbSpriteSheet *sheet, struct CwFont *out)
     *out = f;
 }
 
+/* The plain sprite sheet can be missing letters that the heading font has.
+ * Mixing its short capitals with isolated Unifont glyphs puts accents below the
+ * line. Use a single baseline for the whole translated line, including numbers.
+ * Unifont is loaded for every language, but normally selected only for CJK. */
+static TbBool cw_use_dbc(const struct TbSpriteSheet *sheet)
+{
+    if (is_dbc_language(install_info.lang_id))
+        return dbc_initialized;
+    return install_info.lang_id != Lang_English && install_info.lang_id != Lang_Unset
+        && (sheet == font_sprites || install_info.lang_id == Lang_Czech)
+        && LbDbcCharWidthM(active_dbcfont, 'H', 16) > 0;
+}
+
 static void cw_text_of(const struct CwFont *f, int units, struct CwText *t)
 {
     t->font = f->sheet;
@@ -186,6 +200,16 @@ static void cw_text_of(const struct CwFont *f, int units, struct CwText *t)
     t->top = f->top * units / 16;
     t->cell = (f->cell * units + 15) / 16;
     t->cap = max(f->cap * units / 16, 1);
+    t->unicode = cw_use_dbc(f->sheet);
+    if (t->unicode)
+    {
+        /* The DBC renderer scales font16 in steps of eight pixels. Its baseline is
+         * four pixels below the cell top. Half-width digits need at least 16 units. */
+        t->units = max(16, min(64, (t->cap + 4) / 8 * 8));
+        t->top = t->units / 4;
+        t->cap = t->units;
+        t->cell = t->top + t->cap + 2;
+    }
 }
 
 /** The plain font and its scale for capitals `cap` pixels high (see the comment above). */
@@ -209,6 +233,14 @@ static void cw_plain_setup(int cap, struct CwText *t)
         units = 16;
     cw_text_of(&f, units, t);
     t->plain = true;
+}
+
+/** DBC uses discrete 16-pixel or larger cells even on a small screen. */
+int world_window_plain_line_height(int cap)
+{
+    struct CwText text;
+    cw_plain_setup(cap, &text);
+    return text.unicode ? max(cap * 17 / 10, text.cap + 3) : cap * 17 / 10;
 }
 
 int world_window_plain_cap(void)
@@ -249,7 +281,9 @@ static int cw_text_words(const struct CwText *t, const char *text, TbBool draw, 
         }
         char word[WORLD_WINDOW_LINE];
         size_t n = strcspn(p, " ");
-        const size_t keep = min(n, sizeof(word) - 1);
+        size_t keep = min(n, sizeof(word) - 1);
+        while (keep && ((unsigned char)p[keep] & 0xc0) == 0x80)
+            --keep;
         memcpy(word, p, keep);
         word[keep] = 0;
         if (draw)
@@ -259,7 +293,7 @@ static int cw_text_words(const struct CwText *t, const char *text, TbBool draw, 
             LbTextDrawResized(0, 0, t->units, word);
         }
         wide += LbTextStringWidthM(word, t->units);
-        p += n;
+        p += keep ? keep : n;
     }
     return wide;
 }
@@ -269,10 +303,14 @@ static int cw_text_width(const struct CwText *t, const char *text)
     if ((t->font == NULL) || (text == NULL))
         return 0;
     const struct TbSpriteSheet *font_mem = lbFontPtr;
-    LbTextUseByteCoding(false);
+    const TbBool coding = dbc_enabled;
+    const TbBool initialized = dbc_initialized;
+    dbc_initialized = t->unicode;
+    LbTextUseByteCoding(t->unicode);
     LbTextSetFont(t->font);
     const int wide = cw_text_words(t, text, false, 0, 0, 0);
-    LbTextUseByteCoding(true);
+    dbc_initialized = initialized;
+    LbTextUseByteCoding(coding);
     LbTextSetFont(font_mem); /* (the menus' own drawing takes the font as it finds it) */
     return wide;
 }
@@ -289,7 +327,10 @@ static void cw_text_draw(const struct CwText *t, int x, int y, int w, int align,
     const int tx = (align == 1) ? x + (w - wide) / 2 : (align == 2) ? x + w - wide : x;
     const int ty = y - t->top;
     const int win_h = t->cell + 4;
-    LbTextUseByteCoding(false);
+    const TbBool coding = dbc_enabled;
+    const TbBool initialized = dbc_initialized;
+    dbc_initialized = t->unicode;
+    LbTextUseByteCoding(t->unicode);
     LbTextSetFont(t->font);
     RendererClearDrawFlags(Lb_TEXT_ONE_COLOR | Lb_TEXT_HALIGN_CENTER | Lb_TEXT_HALIGN_RIGHT | Lb_TEXT_HALIGN_LEFT |
         Lb_TEXT_HALIGN_JUSTIFY);
@@ -304,7 +345,8 @@ static void cw_text_draw(const struct CwText *t, int x, int y, int w, int align,
     }
     cw_text_words(t, text, true, tx, ty, win_h);
     LbTextSetWindow(0, 0, MyScreenWidth, MyScreenHeight);
-    LbTextUseByteCoding(true);
+    dbc_initialized = initialized;
+    LbTextUseByteCoding(coding);
     LbTextSetFont(font_mem);
     RendererSetDrawColour(col_mem);
     RendererSetDrawFlags(flg_mem);
@@ -381,8 +423,23 @@ int world_window_plain_wrap(const char *text, int cap, int w, char lines[][WORLD
             if (best > 0)
                 take = best;
         }
-        if (take > WORLD_WINDOW_LINE - 1)
-            take = WORLD_WINDOW_LINE - 1;
+        if (take >= WORLD_WINDOW_LINE || (n < max_lines - 1 && cw_text_width(&t, p) > w && !memchr(p, ' ', take)))
+        {
+            /* A single CJK word may span several rows. */
+            char buf[WORLD_WINDOW_LINE];
+            size_t best = 0;
+            for (size_t i = 1; i <= take && i < sizeof(buf); ++i)
+            {
+                if (((unsigned char)p[i] & 0xc0) == 0x80)
+                    continue;
+                memcpy(buf, p, i);
+                buf[i] = 0;
+                if (best && cw_text_width(&t, buf) > w)
+                    break;
+                best = i;
+            }
+            take = best ? best : 1;
+        }
         memcpy(lines[n], p, take);
         lines[n][take] = 0;
         n++;
@@ -1014,7 +1071,7 @@ static const struct WorldHelpCard cw_rebirth_card = {
 
 static const char *cw_rebirth_label(const struct Thing *thing)
 {
-    return world_reincarnation_marked(thing) ? "Cancel Reincarnation" : "Reincarnate";
+    return world_reincarnation_marked(thing) ? world_text("Cancel Reincarnation") : world_text("Reincarnate");
 }
 
 static void cw_rebirth_click(struct GuiButton *gbtn)
@@ -1165,9 +1222,9 @@ static void cwm_attunement(struct UiCanvas *c, const struct UmStyle *st, struct 
     const TbBool modal = world_inventory_modal();
     char line[160];
     if (slots >= WKS_WORN_SLOTS)
-        snprintf(line, sizeof(line), "All %d gem slots are open.", WKS_WORN_SLOTS);
+        snprintf(line, sizeof(line), world_text("All %d gem slots are open."), WKS_WORN_SLOTS);
     else
-        snprintf(line, sizeof(line), "%d of %d gem slots open. The next opens at level %d.", slots, WKS_WORN_SLOTS, 5 * slots);
+        snprintf(line, sizeof(line), world_text("%d of %d gem slots open. The next opens at level %d."), slots, WKS_WORN_SLOTS, 5 * slots);
     ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(14.0f), 0.0f, S(CWM_RIGHT_W), line), X(CWM_RIGHT_X), Y(CWM_PAGE_Y), S(CWM_RIGHT_W),
         S(22.0f), 0, UM_SOFT, 0.0f, !st->flat, line);
     for (int k = 0; k < WKS_WORN_SLOTS; k++)
@@ -1187,8 +1244,8 @@ static void cwm_attunement(struct UiCanvas *c, const struct UmStyle *st, struct 
         const float tx = r.x + 94.0f, tw = r.w - 94.0f - 10.0f;
         if (g != NULL)
         {
-            char name[96], lines[8][96];
-            world_keepsake_name(g, name, sizeof(name));
+            char name[192], lines[8][WKS_LINE_BYTES];
+            world_keepsake_display_name(g, name, sizeof(name));
             const int n = world_keepsake_lines(g, lines, 8);
             if ((g->spell != 0) && (n > 0))
                 world_keepsake_worn_spell_text(thing, k, lines[n - 1], sizeof(lines[0])); /* (its casts left today) */
@@ -1202,20 +1259,20 @@ static void cwm_attunement(struct UiCanvas *c, const struct UmStyle *st, struct 
             continue;
         }
         if (!open)
-            snprintf(line, sizeof(line), "Opens at level %d", 5 * k);
+            snprintf(line, sizeof(line), world_text("Opens at level %d"), 5 * k);
         else if (picking == k)
-            snprintf(line, sizeof(line), "Choosing a Gem...");
+            snprintf(line, sizeof(line), "%s", world_text("Choosing a Gem..."));
         else if (lit)
-            snprintf(line, sizeof(line), "Click to slot a Gem");
+            snprintf(line, sizeof(line), "%s", world_text("Click to slot a Gem"));
         else
-            snprintf(line, sizeof(line), "Empty slot");
+            snprintf(line, sizeof(line), "%s", world_text("Empty slot"));
         ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(15.0f), 0.0f, S(tw), line), X(tx), Y(r.y), S(tw), S(r.h), 0,
             lit ? UM_GOLD_HI : UM_DIM, 0.0f, !st->flat, line);
     }
     /* the warning (the user: "Add a warning saying that Gems cannot removed after slotting. It would require a magical
        item that has not been implemented yet.") */
-    const char *w1 = "Warning: Gems cannot be removed after slotting.";
-    const char *w2 = "Removing one needs a magical item not yet in the game.";
+    const char *w1 = world_text("Warning: Gems cannot be removed after slotting.");
+    const char *w2 = world_text("Removing one needs a magical item not yet in the game.");
     ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(13.5f), 0.0f, S(CWM_RIGHT_W), w1), X(CWM_RIGHT_X), Y(CWM_ATT_WARN_Y), S(CWM_RIGHT_W),
         S(19.0f), 1, UM_EMBER, 0.0f, !st->flat, w1);
     ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(12.5f), 0.0f, S(CWM_RIGHT_W), w2), X(CWM_RIGHT_X), Y(CWM_ATT_WARN_Y + 19.0f),
@@ -1270,17 +1327,17 @@ static void cwm_paint(struct Thing *thing, int hover)
         static const char *const moods[5] = {"Very happy", "Happy", "Content", "Unhappy", "Angry"};
         um_icon_draw(c, GPS_symbols_creatr_mood_vhappy_std + pos, X(r.x + 4.0f), Y(r.y + 4.0f), X(r.x + 50.0f), Y(r.y + r.h - 4.0f), 0.9f,
             cwm_hot(CwmB_Mood) ? 1.15f : 1.0f);
-        ui_text_box(c, UiF_Body, S(13.0f), X(r.x + 52.0f), Y(r.y + 6.0f), S(r.w - 58.0f), S(18.0f), 0, UM_DIM, 0.0f, !st->flat, "Mood");
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(15.0f), 0.0f, S(r.w - 58.0f), moods[pos]), X(r.x + 52.0f), Y(r.y + 26.0f), S(r.w - 58.0f),
-            S(20.0f), 0, (pos >= 3) ? UM_EMBER : UM_TEXT, 0.0f, !st->flat, moods[pos]);
+        ui_text_box(c, UiF_Body, S(13.0f), X(r.x + 52.0f), Y(r.y + 6.0f), S(r.w - 58.0f), S(18.0f), 0, UM_DIM, 0.0f, !st->flat, world_text("Mood"));
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(15.0f), 0.0f, S(r.w - 58.0f), world_text(moods[pos])), X(r.x + 52.0f), Y(r.y + 26.0f), S(r.w - 58.0f),
+            S(20.0f), 0, (pos >= 3) ? UM_EMBER : UM_TEXT, 0.0f, !st->flat, world_text(moods[pos]));
     }
     /* the level and the way to the next */
     if (!creature_control_invalid(cctrl))
     {
         const struct CwmRect r = cwm_rect(CwmB_Level);
         um_card(c, st, RX(r));
-        char lv[24];
-        snprintf(lv, sizeof(lv), "Level %d", (int)cctrl->exp_level + 1);
+        char lv[48];
+        snprintf(lv, sizeof(lv), world_text("Level %d"), (int)cctrl->exp_level + 1);
         ui_text_box(c, UiF_Head, S(19.0f), X(r.x + 12.0f), Y(r.y + 6.0f), S(r.w - 24.0f), S(26.0f), 0, cwm_hot(CwmB_Level) ? UM_GOLD_HI : UM_GOLD,
             0.0f, !st->flat, lv);
         const long need = creature_thing_exp_to_next_level(thing) << 8;
@@ -1323,7 +1380,7 @@ static void cwm_paint(struct Thing *thing, int hover)
     /* the abilities: each its picture, its clock and its key */
     if (!creature_control_invalid(cctrl))
     {
-        ui_text_box(c, UiF_Body, S(13.0f), X(CWM_LEFT_X), Y(CWM_TOP + 202.0f), S(CWM_LEFT_W), S(14.0f), 0, UM_DIM, 0.0f, !st->flat, "Abilities");
+        ui_text_box(c, UiF_Body, S(13.0f), X(CWM_LEFT_X), Y(CWM_TOP + 202.0f), S(CWM_LEFT_W), S(14.0f), 0, UM_DIM, 0.0f, !st->flat, world_text("Abilities"));
         const struct CreatureControl *lcc = get_local_creature_control(thing);
         const GameTurn turn = get_local_creature_turn(thing);
         for (int k = 0; k < 10; k++)
@@ -1373,7 +1430,7 @@ static void cwm_paint(struct Thing *thing, int hover)
     for (int t = 0; t < 2; t++)
     {
         const struct CwmRect r = cwm_rect(CwmB_Tab0 + t);
-        um_tab(c, st, RX(r), (cwm_tab == t), cwm_hot(CwmB_Tab0 + t) && !world_inventory_modal(), S(16.0f), t ? "Attunement" : "Rap Sheet");
+        um_tab(c, st, RX(r), (cwm_tab == t), cwm_hot(CwmB_Tab0 + t) && !world_inventory_modal(), S(16.0f), t ? world_text("Attunement") : world_text("Rap Sheet"));
     }
     if (cwm_tab == CwmT_Sheet)
         uf_window_paint(c, st, cwm.px - cwm.margin, cwm.py - cwm.margin);
@@ -1399,7 +1456,7 @@ static void cwm_paint(struct Thing *thing, int hover)
     /* Close */
     {
         const struct CwmRect r = cwm_rect(CwmB_Close);
-        um_button(c, st, RX(r), UmB_Normal, cwm_hot(CwmB_Close) ? UmS_Hot : UmS_Normal, S(18.0f), "Close");
+        um_button(c, st, RX(r), UmB_Normal, cwm_hot(CwmB_Close) ? UmS_Hot : UmS_Normal, S(18.0f), world_text("Close"));
     }
 #undef RX
 #undef S
@@ -1521,7 +1578,7 @@ static void cwc_right(struct GuiMenu *menu, struct Thing *thing, TbBool draw)
         const TbBool hot = (btn->flags & LbBtnF_MouseOver) && !world_inventory_modal();
         if (tab)
         {
-            world_window_classic_bar(bx, by, bw, bh, k ? "Attunement" : "Rap Sheet", k == cwm_tab || hot, true);
+            world_window_classic_bar(bx, by, bw, bh, k ? world_text("Attunement") : world_text("Rap Sheet"), k == cwm_tab || hot, true);
             continue;
         }
         const struct WorldKeepsakeGem *gem = set && set->gem[k].id ? &set->gem[k] : NULL;
@@ -1532,18 +1589,18 @@ static void cwc_right(struct GuiMenu *menu, struct Thing *thing, TbBool draw)
         {
             char label[64];
             if (k >= slots)
-                snprintf(label, sizeof(label), "Opens at level %d", 5 * k);
+                snprintf(label, sizeof(label), world_text("Opens at level %d"), 5 * k);
             else
-                snprintf(label, sizeof(label), "%s", picking == k ? "Choosing a Gem..." :
-                    mine ? "Choose a Gem" : "Empty slot");
+                snprintf(label, sizeof(label), "%s", picking == k ? world_text("Choosing a Gem...") :
+                    mine ? world_text("Choose a Gem") : world_text("Empty slot"));
             const int cap = U(12);
             world_window_plain(bx + pad, by + (bh-cap)/2, bw - 2*pad, cap, 1,
                 world_window_ink(k >= slots ? WwI_Dim : lit ? WwI_Gold : WwI_Bright), label);
             continue;
         }
         world_inventory_classic_gem(bx + pad, by + pad, bh - 2*pad, gem->grade);
-        char name[96], lines[8][96];
-        world_keepsake_name(gem, name, sizeof(name));
+        char name[192], lines[8][WKS_LINE_BYTES];
+        world_keepsake_display_name(gem, name, sizeof(name));
         const int n = world_keepsake_lines(gem, lines, 8);
         if (gem->spell && n)
             world_keepsake_worn_spell_text(thing, k, lines[n-1], sizeof(lines[0]));
@@ -1564,11 +1621,11 @@ static void cwc_right(struct GuiMenu *menu, struct Thing *thing, TbBool draw)
     else
     {
         world_misdeeds_window_hide(upp);
-        char heading[48];
-        snprintf(heading, sizeof(heading), "%d of %d gem slots open", slots, WKS_WORN_SLOTS);
+        char heading[96];
+        snprintf(heading, sizeof(heading), world_text("%d of %d gem slots open"), slots, WKS_WORN_SLOTS);
         world_window_plain(x, y + U(29), w, U(10), 1, world_window_ink(WwI_Bright), heading);
-        world_window_plain(x, y + U(245), w, max(7, U(9)), 1, world_window_ink(WwI_Gold), "Slotted gems cannot be removed.");
-        world_window_plain(x, y + U(257), w, max(7, U(8)), 1, world_window_ink(WwI_Bright), "Removal item unavailable.");
+        world_window_plain(x, y + U(245), w, max(7, U(9)), 1, world_window_ink(WwI_Gold), world_text("Slotted gems cannot be removed."));
+        world_window_plain(x, y + U(257), w, max(7, U(8)), 1, world_window_ink(WwI_Bright), world_text("Removal item unavailable."));
     }
 #undef U
 }
@@ -1771,7 +1828,7 @@ static void cw_footer_draw(struct GuiButton *gbtn)
     if (cwm_modern())
         return; /* (painted on the Molten canvas) */
     const TbBool rebirth = (gbtn->click_event == cw_rebirth_click);
-    const char *label = rebirth ? cw_rebirth_label(cw_thing()) : "Close";
+    const char *label = rebirth ? cw_rebirth_label(cw_thing()) : world_text("Close");
     world_window_classic_bar(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, label,
         (gbtn->flags & LbBtnF_MouseOver) != 0, !rebirth || world_reincarnation_enabled(my_player_number, cw_thing()));
 }

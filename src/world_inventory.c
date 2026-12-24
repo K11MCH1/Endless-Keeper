@@ -23,6 +23,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_inventory.h"
 #include "world_touch.h"
 
@@ -293,7 +294,7 @@ void world_inventory_send_seen(void)
 /* The order */
 
 static int iv_sort_mode;
-static char iv_names[WKS_SLOTS][96];
+static char iv_names[WKS_SLOTS][192];
 
 static int iv_cmp(const void *a, const void *b)
 {
@@ -329,7 +330,7 @@ static void iv_make_order(void)
         }
         if (iv_sel[i] != gems[i].id)
             iv_sel[i] = 0; /* (another gem in that slot now: not highlighted) */
-        world_keepsake_name(&gems[i], iv_names[i], sizeof(iv_names[i]));
+        world_keepsake_display_name(&gems[i], iv_names[i], sizeof(iv_names[i]));
         iv_order[iv_n++] = i;
     }
     iv_sort_mode = iv_sort;
@@ -633,9 +634,9 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
     const float rad = flat ? 0.0f : RS(12.0f);
     if (base)
     {
-        ui_text_box(c, UiF_Head, RS(28.0f), RX(20.0f), RX(16.0f), RS(IV_W - 40.0f), RS(36.0f), 1, UM_GOLD_HI, 0.0f, !flat, "Inventory");
+        ui_text_box(c, UiF_Head, RS(28.0f), RX(20.0f), RX(16.0f), RS(IV_W - 40.0f), RS(36.0f), 1, UM_GOLD_HI, 0.0f, !flat, world_text("Inventory"));
         ui_text_box(c, UiF_Body, RS(15.0f), RX(28.0f), RX(IV_SORT_Y), RS(IV_SORT_X - 36.0f), RS(IV_SORT_H), 0, UM_SOFT, 0.0f, !flat,
-            "Sort");
+            world_text("Sort"));
         um_rule(c, st, RX(28.0f), RX(136.0f), RX(IV_W - 28.0f));
         /* the bar's track */
         ui_fill_rrect(c, RX(IV_BAR_X), RX(IV_GY), RX(IV_BAR_X + IV_BAR_W), RX(IV_GY + IV_GH), flat ? 0.0f : RS(7.0f),
@@ -647,8 +648,8 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
         return;
     const int nsel = iv_selected();
     const TbBool armed = (nsel > 0) && iv_asking;
-    char line[128];
-    snprintf(line, sizeof(line), "%d of %d Keepsakes", iv_n, WKS_SLOTS);
+    char line[256];
+    snprintf(line, sizeof(line), world_text("%d of %d Keepsakes"), iv_n, WKS_SLOTS);
     ui_text_box(c, UiF_Body, RS(15.0f), RX(20.0f), RX(54.0f), RS(IV_W - 40.0f), RS(20.0f), 1, UM_SOFT, 0.0f, !flat, line);
     /* the Sort drop-down's button: the order chosen, a small arrow */
     {
@@ -656,7 +657,7 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
         um_button(c, st, RX(IV_SORT_X), RX(IV_SORT_Y), RX(IV_SORT_X + IV_SORT_W), RX(IV_SORT_Y + IV_SORT_H), UmB_Normal, state,
             RS(15.0f), "");
         ui_text_box(c, UiF_Body, RS(15.0f), RX(IV_SORT_X + 14.0f), RX(IV_SORT_Y), RS(IV_SORT_W - 44.0f), RS(IV_SORT_H), 0, UM_LIGHT,
-            0.0f, !flat, iv_sort_label[iv_sort]);
+            0.0f, !flat, world_text(iv_sort_label[iv_sort]));
         const float ax = RX(IV_SORT_X + IV_SORT_W - 22.0f), ay = RX(IV_SORT_Y + IV_SORT_H * 0.5f);
         const float up = iv_dd_open ? -1.0f : 1.0f; /* (points up while the list is open) */
         const float xy[6] = {ax - RS(6.0f), ay - up * RS(3.0f), ax + RS(6.0f), ay - up * RS(3.0f), ax, ay + up * RS(4.0f)};
@@ -703,34 +704,34 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
     {
         /* choosing a gem for a creature's slot: Slot shows once one is highlighted, Cancel closes */
         if (nsel == 0)
-            snprintf(line, sizeof(line), (iv_n == 0) ? "No Keepsakes yet: Imps bring the ones they find to your Treasury." :
-                "Choose a Keepsake for this creature's slot %d.", iv_pick_slot + 1);
+            snprintf(line, sizeof(line), (iv_n == 0) ? world_text("No Keepsakes yet: Imps bring the ones they find to your Treasury.") :
+                world_text("Choose a Keepsake for this creature's slot %d."), iv_pick_slot + 1);
         else
-            snprintf(line, sizeof(line), "Slot it in slot %d? Gems cannot be removed after slotting.", iv_pick_slot + 1);
-        ui_text_box(c, UiF_Body, RS(14.0f), RX(20.0f), RX(IV_HINT_Y), RS(IV_W - 40.0f), RS(20.0f), 1, (nsel > 0) ? UM_EMBER : UM_DIM,
+            snprintf(line, sizeof(line), world_text("Slot it in slot %d? Gems cannot be removed after slotting."), iv_pick_slot + 1);
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, RS(14.0f), 0, RS(IV_W - 40.0f), line), RX(20.0f), RX(IV_HINT_Y), RS(IV_W - 40.0f), RS(20.0f), 1, (nsel > 0) ? UM_EMBER : UM_DIM,
             0.0f, !flat, line);
         const float cx = (nsel == 0) ? (IV_W - IV_BTN_W) * 0.5f : IV_CLOSE_X;
         if (nsel > 0)
             um_button(c, st, RX(IV_DESTROY_X), RX(IV_BTN_Y), RX(IV_DESTROY_X + IV_BTN_W), RX(IV_BTN_Y + IV_BTN_H), UmB_Primary,
-                (hot == IvB_Destroy) ? UmS_Hot : UmS_Normal, RS(17.0f), "Slot");
+                (hot == IvB_Destroy) ? UmS_Hot : UmS_Normal, RS(17.0f), world_text("Slot"));
         um_button(c, st, RX(cx), RX(IV_BTN_Y), RX(cx + IV_BTN_W), RX(IV_BTN_Y + IV_BTN_H), UmB_Normal,
-            (hot == IvB_Close) ? UmS_Hot : UmS_Normal, RS(17.0f), "Cancel");
+            (hot == IvB_Close) ? UmS_Hot : UmS_Normal, RS(17.0f), world_text("Cancel"));
     } else
     {
     if (nsel == 0)
-        snprintf(line, sizeof(line), "%s", (iv_n == 0) ? "Imps bring the Keepsakes they find to your Treasury." :
-            "Click Keepsakes to highlight them. Point at one for its description.");
+        snprintf(line, sizeof(line), "%s", (iv_n == 0) ? world_text("Imps bring the Keepsakes they find to your Treasury.") :
+            world_text("Click Keepsakes to highlight them. Point at one for its description."));
     else if (armed)
-        snprintf(line, sizeof(line), "Destroy %d Keepsake%s for good?", nsel, (nsel == 1) ? "" : "s");
+        snprintf(line, sizeof(line), (nsel == 1 ? world_text("Destroy %d Keepsake for good?") : world_text("Destroy %d Keepsakes for good?")), nsel);
     else
-        snprintf(line, sizeof(line), "%d Keepsake%s highlighted.", nsel, (nsel == 1) ? "" : "s");
-    ui_text_box(c, UiF_Body, RS(14.0f), RX(20.0f), RX(IV_HINT_Y), RS(IV_W - 40.0f), RS(20.0f), 1, armed ? UM_EMBER : UM_DIM, 0.0f,
+        snprintf(line, sizeof(line), (nsel == 1 ? world_text("%d Keepsake highlighted.") : world_text("%d Keepsakes highlighted.")), nsel);
+    ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, RS(14.0f), 0, RS(IV_W - 40.0f), line), RX(20.0f), RX(IV_HINT_Y), RS(IV_W - 40.0f), RS(20.0f), 1, armed ? UM_EMBER : UM_DIM, 0.0f,
         !flat, line);
     um_button(c, st, RX(IV_DESTROY_X), RX(IV_BTN_Y), RX(IV_DESTROY_X + IV_BTN_W), RX(IV_BTN_Y + IV_BTN_H), UmB_Danger,
         (nsel == 0) ? UmS_Off : armed ? UmS_Armed : (hot == IvB_Destroy) ? UmS_Hot : UmS_Normal, RS(17.0f),
-        armed ? "Confirm" : "Destroy");
+        armed ? world_text("Confirm") : world_text("Destroy"));
     um_button(c, st, RX(IV_CLOSE_X), RX(IV_BTN_Y), RX(IV_CLOSE_X + IV_BTN_W), RX(IV_BTN_Y + IV_BTN_H), UmB_Normal,
-        (hot == IvB_Close) ? UmS_Hot : UmS_Normal, RS(17.0f), armed ? "Cancel" : "Close");
+        (hot == IvB_Close) ? UmS_Hot : UmS_Normal, RS(17.0f), armed ? world_text("Cancel") : world_text("Close"));
     }
     /* the Sort drop-down's open list, over the rest (as the Past Lives window's) */
     if (iv_dd_open)
@@ -746,7 +747,7 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
                 ui_fill_rrect(c, RX(lx0 + 3.0f), RX(ry0 + 2.0f), RX(lx1 - 3.0f), RX(ry0 + IV_LIST_ROW - 2.0f), flat ? 0.0f : RS(6.0f),
                     UIC(96, 60, 30, 230), UIC(96, 60, 30, 230), false);
             ui_text_box(c, UiF_Body, RS(15.0f), RX(lx0 + 14.0f), RX(ry0), RS(IV_SORT_W - 28.0f), RS(IV_LIST_ROW), 0,
-                (iv_sort == k) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !flat, iv_sort_label[k]);
+                (iv_sort == k) ? UM_GOLD_HI : UM_LIGHT, 0.0f, !flat, world_text(iv_sort_label[k]));
         }
         ui_stroke_rrect(c, RX(lx0), RX(ly0), RX(lx1), RX(ly1), flat ? 0.0f : RS(8.0f), RS(1.5f), UM_GOLD);
     }
@@ -913,12 +914,16 @@ static void iv_tooltip(int slot)
     }
     if (now - iv_tip_since < IV_TIP_MS)
         return;
-    char name[96], grade_line[64], foot[96];
-    char lines[8][96];
-    world_keepsake_name(g, name, sizeof(name));
+    char name[192], grade_line[64], foot[96];
+    char lines[8][WKS_LINE_BYTES];
+    world_keepsake_display_name(g, name, sizeof(name));
     const int n = world_keepsake_lines(g, lines, 8);
-    snprintf(grade_line, sizeof(grade_line), "%s, %s", world_keepsake_grade_name(g->grade), world_keepsake_grade_colour_name(g->grade));
-    snprintf(foot, sizeof(foot), "Found on day %d.", (int)g->found_day); /* (a slotted gem leaves the Inventory) */
+    if (g->grade == WKS_GRADE_CURSED)
+        snprintf(grade_line, sizeof(grade_line), "%s, %s", world_text("Cursed"), world_text(world_keepsake_grade_colour_name(g->grade)));
+    else
+        snprintf(grade_line, sizeof(grade_line), "%s %s, %s", world_text("Grade"), iv_roman(g->grade),
+            world_text(world_keepsake_grade_colour_name(g->grade)));
+    snprintf(foot, sizeof(foot), world_text("Found on day %d."), (int)g->found_day); /* (a slotted gem leaves the Inventory) */
     if (window_style == WinStyle_Classic)
     {
         const int cap = max(world_window_plain_cap(), (int)(14*iv_u));
@@ -1090,13 +1095,13 @@ static void iv_classic(int hot, int cell)
     const int selected = iv_selected();
     const TbBool armed = selected > 0 && iv_asking;
     const struct WorldKeepsakeGem *gems = iv_gems();
-    char text[128];
+    char text[256];
     world_window_frame(iv_x, iv_y, w, h, upp);
-    world_window_display(iv_x, iv_y+U(20), w, U(28), 1, "Inventory");
-    snprintf(text, sizeof(text), "%d of %d Keepsakes", iv_n, WKS_SLOTS);
+    world_window_display(iv_x, iv_y+U(20), w, U(28), 1, world_text("Inventory"));
+    snprintf(text, sizeof(text), world_text("%d of %d Keepsakes"), iv_n, WKS_SLOTS);
     world_window_plain(iv_x, iv_y+U(59), w, cap, 1, world_window_ink(WwI_Bright), text);
-    world_window_display(iv_x+U(26), iv_y+U(98), U(60), U(17), 1, "Sort");
-    iv_classic_button(IvB_Sort, hot, iv_sort_label[iv_sort], iv_dd_open, true);
+    world_window_display(iv_x+U(26), iv_y+U(98), U(60), U(17), 1, world_text("Sort"));
+    iv_classic_button(IvB_Sort, hot, world_text(iv_sort_label[iv_sort]), iv_dd_open, true);
     const int arrow = iv_dd_open ? GPS_rpanel_rpanel_btn_up_act : GPS_rpanel_rpanel_btn_down_act;
     LbSpriteDrawScaled(iv_x+U(IV_SORT_X+IV_SORT_W-34), iv_y+U(IV_SORT_Y+6), get_panel_sprite(arrow+1), U(20), U(22));
     const int side = U(IV_S), thick = max(1, U(3));
@@ -1122,21 +1127,23 @@ static void iv_classic(int hot, int cell)
     LbDrawBox(bx, iv_y+U(IV_GY), U(IV_BAR_W), U(IV_GH), world_window_ink(WwI_Rule));
     LbDrawBox(bx, iv_y+U(ty), U(IV_BAR_W), U(th), world_window_ink(hot == IvB_Bar || iv_bar_drag ? WwI_Bright : WwI_Gold));
     if (iv_pick)
-        snprintf(text, sizeof(text), selected ? "Slot this gem permanently in slot %d?" : "Choose a gem for slot %d.", iv_pick_slot+1);
+        snprintf(text, sizeof(text), selected ? world_text("Slot this gem permanently in slot %d?") : world_text("Choose a gem for slot %d."), iv_pick_slot+1);
     else if (selected)
-        snprintf(text, sizeof(text), armed ? "Destroy %d Keepsake%s for good?" : "%d Keepsake%s selected.", selected, selected == 1 ? "" : "s");
+        snprintf(text, sizeof(text), armed
+            ? (selected == 1 ? world_text("Destroy %d Keepsake for good?") : world_text("Destroy %d Keepsakes for good?"))
+            : (selected == 1 ? world_text("%d Keepsake selected.") : world_text("%d Keepsakes selected.")), selected);
     else
-        snprintf(text, sizeof(text), "%s", iv_n ? "Select Keepsakes or hover for details." : "Imps bring Keepsakes to your Treasury.");
+        snprintf(text, sizeof(text), "%s", iv_n ? world_text("Select Keepsakes or hover for details.") : world_text("Imps bring Keepsakes to your Treasury."));
     world_window_plain(iv_x+U(18), iv_y+U(IV_HINT_Y), w-U(36), cap, 1, world_window_ink(armed || (iv_pick && selected) ? WwI_Gold : WwI_Bright), text);
     if (!iv_pick || selected)
-        iv_classic_button(IvB_Destroy, hot, iv_pick ? "Slot" : armed ? "Confirm" : "Destroy", armed, selected > 0);
-    iv_classic_button(IvB_Close, hot, iv_pick || armed ? "Cancel" : "Close", false, true);
+        iv_classic_button(IvB_Destroy, hot, iv_pick ? world_text("Slot") : armed ? world_text("Confirm") : world_text("Destroy"), armed, selected > 0);
+    iv_classic_button(IvB_Close, hot, iv_pick || armed ? world_text("Cancel") : world_text("Close"), false, true);
     if (iv_dd_open)
     {
         const int *r = iv_rect[IvB_List];
         draw_slab64k_background(r[0], r[1], r[2], r[3]);
         for (int i = 0; i < IvS_Count; ++i)
-            iv_classic_button(IvB_Row0+i, hot, iv_sort_label[i], iv_sort == i, true);
+            iv_classic_button(IvB_Row0+i, hot, world_text(iv_sort_label[i]), iv_sort == i, true);
     }
 #undef U
 }

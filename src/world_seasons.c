@@ -8,6 +8,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_seasons.h"
 
 #include <string.h>
@@ -83,24 +84,25 @@ void world_season_tip(PlayerNumber p, char *out, size_t len)
     switch (s)
     {
     case WSe_Thaw:
-        does = "Hatcheries hatch a quarter sooner. Wild packs by the water come as bigger swarms of Flies.";
+        does = world_text("Hatcheries hatch a quarter sooner. Wild packs by the water come as bigger swarms of Flies.");
         break;
     case WSe_Swelter:
-        does = harsh ? "The heroes send one more raid each day. Fire does a quarter more harm."
-                     : "Its heat spares your dungeon for now.";
+        does = harsh ? world_text("The heroes send one more raid each day. Fire does a quarter more harm.")
+                     : world_text("Its heat spares your dungeon for now.");
         break;
     case WSe_Rot:
-        does = harsh ? "Hatcheries hatch half as often. A body laid in a Graveyard rises in half the time."
-                     : "Its rot spares your dungeon for now.";
+        does = harsh ? world_text("Hatcheries hatch half as often. A body laid in a Graveyard rises in half the time.")
+                     : world_text("Its rot spares your dungeon for now.");
         break;
     case WSe_LongNight:
-        does = harsh ? "Day and night swap lengths. Wild packs are one bigger. Portals bring creatures more slowly."
-                     : "Day and night swap lengths. Wild packs are one bigger.";
+        does = harsh ? world_text("Day and night swap lengths. Wild packs are one bigger. Portals bring creatures more slowly.")
+                     : world_text("Day and night swap lengths. Wild packs are one bigger.");
         break;
     default:
         break;
     }
-    snprintf(out, len, "%s (%d day%s left). %s", world_season_name(s), left, (left == 1) ? "" : "s", does);
+    snprintf(out, len, left == 1 ? world_text("%s (%d day left). %s") : world_text("%s (%d days left). %s"),
+        world_text(world_season_name(s)), left, does);
 }
 
 int world_season_of_day(long day)
@@ -246,12 +248,14 @@ void world_seasons_turn(void)
     {
         if (last >= 0)
         {
-            char text[160];
+            char text[640];
             snprintf(text, sizeof(text), "The season turns: %s. %s", season_names[s], season_lines[s]);
             SYNCLOG("World: %s", text);
             /* every machine knows the day: each tells its own keeper (a dedicated server tells nobody) */
             if (!netstate_dedicated())
             {
+                snprintf(text, sizeof(text), world_text("The season turns: %s. %s"),
+                    world_text(season_names[s]), world_text(season_lines[s]));
                 if (chat_box_active())
                     chat_box_add(-1, text);
                 else

@@ -7,6 +7,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_colours.h"
 
 #include <string.h>
@@ -232,9 +233,9 @@ static void announce_defeat(PlayerNumber plyr_idx)
         return;
     const struct PlayerInfo *player = get_player(plyr_idx);
     if (player->player_name[0] != '\0')
-        message_add_fmt(MsgType_Player, plyr_idx, "%s was defeated!", player->player_name);
+        message_add_fmt(MsgType_Player, plyr_idx, world_text("%s was defeated!"), player->player_name);
     else
-        message_add_fmt(MsgType_Player, plyr_idx, "Keeper %d was defeated!", (int)plyr_idx + 1);
+        message_add_fmt(MsgType_Player, plyr_idx, world_text("Keeper %d was defeated!"), (int)plyr_idx + 1);
 }
 
 static void track_defeats(void)

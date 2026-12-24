@@ -15,6 +15,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_pastlives.h"
 
 #include <math.h>
@@ -221,29 +222,9 @@ static void pl_wrap_centred(struct UiCanvas *c, int font, float px, float x, flo
     const char *p = text;
     while ((*p != '\0') && (lines < 8))
     {
-        size_t best = 0, j = 0;
-        for (;;)
-        {
-            size_t e = j;
-            while (p[e] == ' ')
-                e++;
-            while ((p[e] != '\0') && (p[e] != ' '))
-                e++;
-            if ((e == j) || (e >= sizeof(buf)))
-                break;
-            memcpy(buf, p, e);
-            buf[e] = '\0';
-            if ((best > 0) && (ui_text_width(font, px, 0.0f, buf) > w))
-                break;
-            best = e;
-            j = e;
-            if (p[e] == '\0')
-                break;
-        }
-        if (best == 0)
-            best = min(strlen(p), sizeof(buf) - 1);
-        memcpy(buf, p, best);
-        buf[best] = '\0';
+        const int best = ui_text_line_bytes(font, px, w, p, buf, sizeof(buf));
+        if (best <= 0)
+            break;
         const float tw = ui_text_width(font, px, 0.0f, buf);
         ui_text(c, font, px, x + (w - tw) * 0.5f, y + (float)lines * lh + lh * 0.74f, col, 0.0f, shadow, buf);
         lines++;
@@ -360,13 +341,22 @@ void world_pastlives_draw(void)
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     const char *given = world_misdeeds_shown_name(thing);
     const char *kind = world_misdeeds_kind_name(thing->model);
-    char sub[160];
-    if ((given != NULL) && (given[0] != 0))
-        snprintf(sub, sizeof(sub), "%s, %s %s of level %d. Past lives: %d of %d.", given, (strchr("AEIOUaeiou", kind[0]) != NULL) ? "an" : "a", kind,
-            creature_control_invalid(cctrl) ? 0 : (int)cctrl->exp_level + 1, (int)game.world_pl_lives[me], PL_LIVES_MAX);
+    char sub[320], labelled[192];
+    const TbBool named = given && given[0];
+    /* English uses an article before the species. Other languages supply
+       the complete inflected caption through the format. */
+    if (install_info.lang_id == Lang_English)
+    {
+        const TbBool vowel = strchr("AEIOUaeiou", kind[0]) != NULL;
+        snprintf(labelled, sizeof(labelled), "%s %s", named ? (vowel ? "an" : "a") : (vowel ? "An" : "A"), kind);
+        kind = labelled;
+    }
+    const int level = creature_control_invalid(cctrl) ? 0 : (int)cctrl->exp_level + 1;
+    const int lives = (int)game.world_pl_lives[me];
+    if (named)
+        snprintf(sub, sizeof(sub), world_text("%s, %s of level %d. Past lives: %d of %d."), given, kind, level, lives, PL_LIVES_MAX);
     else
-        snprintf(sub, sizeof(sub), "%s %s of level %d. Past lives: %d of %d.", (strchr("AEIOUaeiou", kind[0]) != NULL) ? "An" : "A", kind,
-            creature_control_invalid(cctrl) ? 0 : (int)cctrl->exp_level + 1, (int)game.world_pl_lives[me], PL_LIVES_MAX);
+        snprintf(sub, sizeof(sub), world_text("%s of level %d. Past lives: %d of %d."), kind, level, lives, PL_LIVES_MAX);
     const int rerolls = game.world_pl_rerolls[me];
     const long price = pl_price(rerolls);
     const struct Dungeon *dungeon = get_players_num_dungeon(me);
@@ -374,19 +364,19 @@ void world_pastlives_draw(void)
     const TbBool can_reroll = !last && (rerolls < PL_REROLLS) && can_pay;
     const int sp = game.world_pl_spell[me], vc = game.world_pl_vice[me], pick = game.world_pl_pick[me];
     const TbBool ready = !last && (pick != 0) && (sp != 0) && (vc != 0);
-    char spell_text[64], vice_text[64];
+    char spell_text[160], vice_text[160];
     if (sp == 255)
-        snprintf(spell_text, sizeof(spell_text), "None to take");
+        snprintf(spell_text, sizeof(spell_text), "%s", world_text("None to take"));
     else if ((sp >= 1) && (sp <= 4) && (game.world_pl_spells[me][sp - 1] != 0))
         snprintf(spell_text, sizeof(spell_text), "%s", world_misdeeds_ability_name(game.world_pl_spells[me][sp - 1]));
     else
-        snprintf(spell_text, sizeof(spell_text), "Choose...");
+        snprintf(spell_text, sizeof(spell_text), "%s", world_text("Choose..."));
     if (vc == 255)
-        snprintf(vice_text, sizeof(vice_text), "No vices");
+        snprintf(vice_text, sizeof(vice_text), "%s", world_text("No vices"));
     else if ((vc >= 1) && (vc <= 4) && (game.world_pl_vices[me][vc - 1] != 0))
-        snprintf(vice_text, sizeof(vice_text), "%s", world_misdeeds_vice_name(game.world_pl_vices[me][vc - 1]));
+        snprintf(vice_text, sizeof(vice_text), "%s", world_text(world_misdeeds_vice_name(game.world_pl_vices[me][vc - 1])));
     else
-        snprintf(vice_text, sizeof(vice_text), "Choose...");
+        snprintf(vice_text, sizeof(vice_text), "%s", world_text("Choose..."));
     if ((pl_open == 1) && (sp == 255))
         pl_open = 0;
     if ((pl_open == 2) && (vc == 255))
@@ -431,7 +421,7 @@ void world_pastlives_draw(void)
         if ((r0[2] > 0) && (GetMouseY() >= r0[1]) && (GetMouseX() >= r0[0]) && (GetMouseX() < r0[0] + r0[2]))
             hot = -1;
     }
-    char key[512];
+    char key[768];
     snprintf(key, sizeof(key), "pl %.4f %d %d|%d %s|%d %d %d %d|%d %d %d %d|%d %d %d %d|%d %d %d|%d %d %d %ld %d|%d %d", (double)u,
         pw, ph, (int)thing->index, sub, (int)game.world_pl_cand[me][0], (int)game.world_pl_cand[me][1],
         (int)game.world_pl_cand[me][2], pick, (int)game.world_pl_spells[me][0], (int)game.world_pl_spells[me][1],
@@ -448,22 +438,22 @@ void world_pastlives_draw(void)
         struct UiCanvas *c = &pl_host.canvas;
         ui_canvas_clear(c);
         um_window(c, st, (float)m, (float)m, (float)(m + pw), (float)(m + ph));
-        ui_text_box(c, UiF_Head, RS(28.0f), RX(20.0f), RX(18.0f), RS(PW - 40.0f), RS(36.0f), 1, UM_GOLD_HI, 0.0f, !flat,
-            "Reincarnate or Sacrifice");
-        ui_text_box(c, UiF_Body, RS(15.0f), RX(20.0f), RX(58.0f), RS(PW - 40.0f), RS(20.0f), 1, UM_SOFT, 0.0f, !flat, sub);
+        ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, RS(28.0f), 0.0f, RS(PW - 40.0f), world_text("Reincarnate or Sacrifice")), RX(20.0f), RX(18.0f), RS(PW - 40.0f), RS(36.0f), 1, UM_GOLD_HI, 0.0f, !flat,
+            world_text("Reincarnate or Sacrifice"));
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, RS(15.0f), 0.0f, RS(PW - 40.0f), sub), RX(20.0f), RX(58.0f), RS(PW - 40.0f), RS(20.0f), 1, UM_SOFT, 0.0f, !flat, sub);
         um_rule(c, st, RX(24.0f), RX(88.0f), RX(PW - 24.0f));
         if (last)
         {
             pl_wrap_centred(c, UiF_Body, RS(16.0f), RX(36.0f), RX(108.0f), RS(PW - 72.0f), RS(22.0f), UM_EMBER, !flat,
-                "This creature has lived all four of its lives: it cannot be reincarnated again. Sacrifice it to the "
-                "Temple, or Cancel and the Temple throws it back out.");
+                world_text("This creature has lived all four of its lives: it cannot be reincarnated again. Sacrifice it to the "
+                "Temple, or Cancel and the Temple throws it back out."));
             um_button(c, st, RX(140.0f), RX(by), RX(290.0f), RX(by + bh), UmB_Normal, (hot == PlB_Cancel) ? UmS_Hot : UmS_Normal,
-                RS(17.0f), "Cancel");
+                RS(17.0f), world_text("Cancel"));
             um_button(c, st, RX(310.0f), RX(by), RX(460.0f), RX(by + bh), UmB_Danger, (hot == PlB_Sacrifice) ? UmS_Hot : UmS_Normal,
-                RS(17.0f), "Sacrifice");
+                RS(17.0f), world_text("Sacrifice"));
         } else
         {
-            um_heading(c, st, RX(24.0f), RX(96.0f), RS(18.0f), RS(15.0f), "Reborn as");
+            um_heading(c, st, RX(24.0f), RX(96.0f), RS(18.0f), RS(15.0f), world_text("Reborn as"));
             for (int k = 0; k < 3; k++)
             {
                 const float qx = cx0 + (cw + cgap) * (float)k;
@@ -490,34 +480,34 @@ void world_pastlives_draw(void)
             }
             /* Reroll, its price, the rerolls left */
             {
-                char price_text[48], left_text[48];
+                char price_text[48], left_text[128];
                 pl_gold(price, price_text, sizeof(price_text));
                 um_button(c, st, RX(432.0f), RX(140.0f), RX(576.0f), RX(184.0f), UmB_Primary,
-                    !can_reroll ? UmS_Off : (hot == PlB_Reroll) ? UmS_Hot : UmS_Normal, RS(17.0f), "Reroll");
+                    !can_reroll ? UmS_Off : (hot == PlB_Reroll) ? UmS_Hot : UmS_Normal, RS(17.0f), world_text("Reroll"));
                 char line[64];
                 if (rerolls >= PL_REROLLS)
-                    snprintf(line, sizeof(line), "No rerolls left");
+                    snprintf(line, sizeof(line), "%s", world_text("No rerolls left"));
                 else
-                    snprintf(line, sizeof(line), "%s gold", price_text);
-                ui_text_box(c, UiF_Head, RS(16.0f), RX(432.0f), RX(190.0f), RS(144.0f), RS(22.0f), 1,
+                    snprintf(line, sizeof(line), world_text("%s gold"), price_text);
+                ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, RS(16.0f), 0.0f, RS(144.0f), line), RX(432.0f), RX(190.0f), RS(144.0f), RS(22.0f), 1,
                     (rerolls < PL_REROLLS) && !can_pay ? UM_EMBER : UM_GOLD, 0.0f, !flat, line);
-                snprintf(left_text, sizeof(left_text), "%d of %d rerolls left", PL_REROLLS - min(rerolls, PL_REROLLS), PL_REROLLS);
-                ui_text_box(c, UiF_Body, RS(13.0f), RX(432.0f), RX(214.0f), RS(144.0f), RS(18.0f), 1, UM_DIM, 0.0f, !flat, left_text);
+                snprintf(left_text, sizeof(left_text), world_text("%d of %d rerolls left"), PL_REROLLS - min(rerolls, PL_REROLLS), PL_REROLLS);
+                ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, RS(13.0f), 0.0f, RS(144.0f), left_text), RX(432.0f), RX(214.0f), RS(144.0f), RS(18.0f), 1, UM_DIM, 0.0f, !flat, left_text);
             }
-            um_heading(c, st, RX(24.0f), RX(270.0f), RS(18.0f), RS(15.0f), "Takes along");
-            ui_text_box(c, UiF_Body, RS(14.0f), RX(24.0f), RX(294.0f), RS(ddw), RS(20.0f), 0, UM_SOFT, 0.0f, !flat, "Creature Spell");
-            ui_text_box(c, UiF_Body, RS(14.0f), RX(312.0f), RX(294.0f), RS(ddw), RS(20.0f), 0, UM_SOFT, 0.0f, !flat, "Vice");
+            um_heading(c, st, RX(24.0f), RX(270.0f), RS(18.0f), RS(15.0f), world_text("Takes along"));
+            ui_text_box(c, UiF_Body, RS(14.0f), RX(24.0f), RX(294.0f), RS(ddw), RS(20.0f), 0, UM_SOFT, 0.0f, !flat, world_text("Creature Spell"));
+            ui_text_box(c, UiF_Body, RS(14.0f), RX(312.0f), RX(294.0f), RS(ddw), RS(20.0f), 0, UM_SOFT, 0.0f, !flat, world_text("Vice"));
             pl_dropdown(c, st, RX(24.0f), RX(ddy), RX(24.0f + ddw), RX(ddy + ddh),
                 (sp == 255) ? UmS_Off : ((hot == PlB_Spell) || (pl_open == 1)) ? UmS_Hot : UmS_Normal, u, spell_text);
             pl_dropdown(c, st, RX(312.0f), RX(ddy), RX(312.0f + ddw), RX(ddy + ddh),
                 (vc == 255) ? UmS_Off : ((hot == PlB_Vice) || (pl_open == 2)) ? UmS_Hot : UmS_Normal, u, vice_text);
             um_button(c, st, RX(140.0f), RX(by), RX(290.0f), RX(by + bh), UmB_Primary,
-                !ready ? UmS_Off : (hot == PlB_Reincarnate) ? UmS_Hot : UmS_Normal, RS(17.0f), "Reincarnate");
+                !ready ? UmS_Off : (hot == PlB_Reincarnate) ? UmS_Hot : UmS_Normal, RS(17.0f), world_text("Reincarnate"));
             um_button(c, st, RX(310.0f), RX(by), RX(460.0f), RX(by + bh), UmB_Danger, (hot == PlB_Sacrifice) ? UmS_Hot : UmS_Normal,
-                RS(17.0f), "Sacrifice");
+                RS(17.0f), world_text("Sacrifice"));
             if (!ready)
                 ui_text_box(c, UiF_Body, RS(13.0f), RX(24.0f), RX(by - 26.0f), RS(PW - 48.0f), RS(18.0f), 1, UM_DIM, 0.0f, !flat,
-                    "Pick what it is reborn as, its Creature Spell and its Vice to Reincarnate.");
+                    world_text("Pick what it is reborn as, its Creature Spell and its Vice to Reincarnate."));
             /* the open list, over the rest */
             if (pl_open != 0)
             {
@@ -538,7 +528,7 @@ void world_pastlives_draw(void)
                         ui_fill_rrect(c, RX(lx + 3.0f), RX(ry0 + 2.0f), RX(lx + ddw - 3.0f), RX(ry0 + rowh - 2.0f),
                             flat ? 0.0f : RS(6.0f), UIC(96, 60, 30, 230), UIC(96, 60, 30, 230), false);
                     const char *t = (pl_open == 1) ? world_misdeeds_ability_name(game.world_pl_spells[me][k]) :
-                        world_misdeeds_vice_name(game.world_pl_vices[me][k]);
+                        world_text(world_misdeeds_vice_name(game.world_pl_vices[me][k]));
                     ui_text_box(c, UiF_Body, RS(15.0f), RX(lx + 14.0f), RX(ry0), RS(ddw - 28.0f), RS(rowh), 0,
                         row_on ? UM_GOLD_HI : UM_LIGHT, 0.0f, !flat, t);
                 }

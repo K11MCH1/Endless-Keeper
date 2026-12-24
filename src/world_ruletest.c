@@ -62,6 +62,8 @@
 #include "player_instances.h"
 #include "player_utils.h"
 #include "room_data.h"
+#include "ariadne.h"
+#include "bflib_math.h"
 #include "world_migrate.h"
 #include "bflib_planar.h"
 #include "slab_data.h"
@@ -11131,6 +11133,23 @@ static void rt_pool_view(void)
         struct Room *r = slab_room_get(x+7,y);
         rt_check("basin", room_exists(r) && bloody_fountain_fits(r,x+7,y), "complete pool");
     }
+    if (t == 93 || t == 158 || t == 190) {
+        const SoundSmplTblID loop = sound_manager_get_id("BLOODY_FOUNTAIN");
+        if (t == 93) rt_check("sample",loop>0,"fountain sound ID %d",loop);
+        if (!SoundDisabled) {
+            int playing = 0;
+            TbBool centred = false;
+            for (int i=1; i<SOUND_EMITTERS_MAX; i++) {
+                if (!S3DEmitterIsAllocated(i) || !S3DEmitterIsPlayingSample(i,loop)) continue;
+                const struct SoundEmitter *em = S3DGetSoundEmitter(i);
+                playing++;
+                centred = em->pos.val_x == (unsigned long)subtile_coord_center(slab_subtile_center(x+7)) &&
+                          em->pos.val_y == (unsigned long)subtile_coord_center(slab_subtile_center(y));
+            }
+            rt_check(t==93 ? "overhead_sound" : t==158 ? "possessed_sound" : "distant_sound",
+                t==190 ? playing==0 : playing==1 && centred, "emitters %d centred %d",playing,centred);
+        }
+    }
     if (t==81 || t==89) set_user_dungeon_view(get_my_user(),t==81,false);
     if (t>=81 && t<95)
         world_user_view_to(subtile_coord_center(slab_subtile_center(x+7)),subtile_coord_center(slab_subtile_center(y)));
@@ -11144,7 +11163,37 @@ static void rt_pool_view(void)
     if (t >= 95 && thing_is_creature(thing_get(eye))) {
         local_state.camera.third_person_chosen = true;
         local_state.camera.third_person = PossV_FirstPerson;
-        thing_get(eye)->move_angle_xy = ANGLE_EAST;
+        struct Thing *c=thing_get(eye);
+        c->move_angle_xy = (t>=150 && t<170) ? ANGLE_NORTH : ANGLE_EAST;
+        if (t>=140 && t<150) c->move_angle_xy = ANGLE_NORTHEAST;
+        c->move_angle_z = (t>=150 && t<170) ? (t<160 ? 45 : 160) : 0;
+        if (t>=140 && t<150) c->move_angle_z=110;
+        local_state.camera.first_person_look_pending = true;
+        local_state.camera.first_person_look_yaw = c->move_angle_xy;
+        local_state.camera.first_person_look_pitch = c->move_angle_z;
+        local_state.camera.first_person_look_roll = 0;
+    }
+    if (t>=140 && t<170 && thing_is_creature(thing_get(eye))) {
+        struct Thing *c=thing_get(eye);
+        if (t==140 || t==150 || t==160) {
+            struct Coord3d at=find_players_dungeon_heart(p)->mappos;
+            at.x.val+=(t==140 ? 18 : 21)*COORD_PER_STL;
+            at.y.val+=(t==150 ? 4 : 3)*COORD_PER_STL;
+            at.z.val=c->mappos.z.val;
+            move_thing_in_map(c,&at);
+        }
+        if (t==168) {
+            const int rim=subtile_coord_center(slab_subtile_center(y))+
+                BLOODY_FOUNTAIN_RADIUS+thing_nav_sizexy(c)/2;
+            struct Coord3d at=c->mappos;
+            at.y.val=rim+20;
+            move_thing_in_map(c,&at);
+            c->velocity.y.val=-128;
+            struct Coord3d next=at;
+            const TbBool moves=get_creature_move_position(c,&next,true);
+            c->velocity.y.val=0;
+            rt_check("rim",!moves || next.y.val>=rim,"possessed Wisp, clearance %d",next.y.val-rim);
+        }
     }
     if (t==170 || t==210) {
         struct Thing *c=thing_get(eye);
@@ -11228,6 +11277,71 @@ static void rt_stranded(void)
     }
     if (t==720) {
         rt_check("return",home==15,"returned or resumed work mask %d of 15",home);
+        rt_done();
+    }
+}
+
+/* Test movement and navigation separately. A creature must go around the
+ * bowl without being stranded at the lip when its direct path is blocked. */
+static void rt_pool_obstacle(void)
+{
+    const PlayerNumber p=rt_human();
+    MapSlabCoord x,y;
+    const GameTurn t=game.play_gameturn;
+    static ThingIndex walker;
+    static int closest, furthest;
+    if (p<0 || t<90 || !rt_heart_slab(p,&x,&y)) return;
+    const int cx=slab_subtile_center(x+5), cy=slab_subtile_center(y);
+    const int pool_x=subtile_coord_center(cx), pool_y=subtile_coord_center(cy);
+    if (t==90) {
+        rt_book_room(p,x+3,y-2,RoK_BLOODY_POOL,5);
+        walker=0;
+        closest=10*COORD_PER_STL;
+        furthest=0;
+    }
+    if (t==100) {
+        struct Thing *c=rt_make_one(p,"WIGHT",1,10,0);
+        if (!thing_is_creature(c)) {rt_check("route",false,"no Wight");rt_done();return;}
+        walker=c->index;
+        struct Coord3d goal=c->mappos;
+        goal.x.val=pool_x+5*COORD_PER_STL;
+        goal.y.val=pool_y;
+        const TbBool route=setup_person_move_to_coord(c,&goal,NavRtF_Default);
+        c->continue_state=CrSt_CreatureDoingNothing;
+        rt_check("route",route,"route across pool, start %d,%d",c->mappos.x.val-pool_x,c->mappos.y.val-pool_y);
+        rt_check("drop",!can_drop_thing_here_as(cx,cy,p,0,true) && can_drop_thing_here_as(cx-5,cy,p,0,true),
+            "centre blocked, water open");
+    }
+    struct Thing *c=thing_get(walker);
+    if (t>=100 && t<=240 && thing_is_creature(c)) {
+        int dx=c->mappos.x.val-pool_x, dy=c->mappos.y.val-pool_y;
+        closest=min(closest,LbSqrL(dx*dx+dy*dy));
+        furthest=max(furthest,dx);
+    }
+    if (t==240) {
+        rt_check("detour",closest>=BLOODY_FOUNTAIN_RADIUS && furthest>=4*COORD_PER_STL,
+            "nearest %d, east %d",closest,furthest);
+        // Leave the Wight where the new centre will be when the pool grows.
+        if (thing_is_creature(c)) {
+            struct Coord3d at=c->mappos;
+            at.x.val=pool_x+3*COORD_PER_STL;
+            at.y.val=pool_y;
+            move_thing_in_map(c,&at);
+        }
+        for (int i=8;i<=9;i++)
+            for (int j=-2;j<=2;j++) rt_book_room(p,x+i,y+j,RoK_BLOODY_POOL,1);
+    }
+    if (t==250) {
+        const int old=navmap_colour_at(cx,cy), now=navmap_colour_at(cx+3,cy);
+        rt_check("clear",thing_is_creature(c) && !thing_in_wall_at(c,&c->mappos),
+            "creature outside relocated fountain");
+        rt_check("shift",old!=NAVMAP_FLOORHEIGHT_MAX && now==NAVMAP_FLOORHEIGHT_MAX,
+            "old %d new %d",old,now);
+        delete_room_slab(x+6,y,0);
+    }
+    if (t==260) {
+        rt_check("remove",navmap_colour_at(cx+4,cy)!=NAVMAP_FLOORHEIGHT_MAX &&
+            can_drop_thing_here_as(cx+4,cy,p,0,true),"former basin accessible");
         rt_done();
     }
 }
@@ -11721,6 +11835,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"stranded",rt_stranded,NULL,NULL},
     {"creatureicons",rt_creature_icons,NULL,NULL},
     {"poolview",rt_pool_view,NULL,NULL},
+    {"poolobstacle", rt_pool_obstacle, NULL, NULL},
     {"bloodpool",rt_blood_pool,NULL,NULL},
     {"assistfees",rt_assistfees,NULL,NULL},
     {"gravehold",rt_gravehold,NULL,NULL},

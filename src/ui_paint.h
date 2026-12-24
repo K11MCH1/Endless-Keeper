@@ -82,6 +82,8 @@ void ui_sprite_rgba(const struct TbSprite *spr, const unsigned char *pal6, unsig
 /** True when the font has a TrueType face (else the game's small font stands in). */
 TbBool ui_font_ready(int font);
 /** A line's width at `px` (the font's em size in pixels), `spacing` pixels between letters. */
+/** Byte length of the first line. Prefer spaces, but allow breaks between complete UTF-8 characters. */
+int ui_text_line_bytes(int font, float px, float width, const char *text, char *buf, int capacity);
 float ui_text_width(int font, float px, float spacing, const char *text);
 /** The capitals' height at `px`. */
 float ui_text_cap(int font, float px);

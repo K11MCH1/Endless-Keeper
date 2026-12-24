@@ -17,6 +17,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "map_events.h"
 
 #include "globals.h"
@@ -46,6 +47,7 @@
 #include "world_daynight.h"
 #include "world_misdeeds.h"
 #include "world_keepsake.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -436,7 +438,12 @@ void activate_event_box(EventIndex evidx)
             break;
         case EvKind_Objective:
         {
-            strcpy(game.evntbox_scroll_window.text, game.evntbox_text_objective[plyr_idx]);
+            /* Translate only the Endless starter objective in the local scroll window. */
+            const char *objective = game.evntbox_text_objective[plyr_idx];
+            if (world_mode_active() && strcmp(objective, "An endless underworld. Dig as far as you like: there is no edge. "
+                "Enemy keepers lurk far away and wake when you come near. You lose if your Dungeon Heart is destroyed.") == 0)
+                objective = world_text(objective);
+            snprintf(game.evntbox_scroll_window.text, sizeof(game.evntbox_scroll_window.text), "%s", objective);
             int k;
             for (i = EVENT_BUTTONS_COUNT; i >= 0; i--)
             {

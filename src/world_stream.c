@@ -10,6 +10,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include <limits.h>
 #include <time.h>
 #include "world_stream.h"
@@ -13076,7 +13077,7 @@ static void world_open_hook(void)
         world_menu_open_on_start = false; /* Host on the Endless Mode menu */
         tried_turn = game.play_gameturn;
         if (!network_open_running_game())
-            message_add(MsgType_Blank, 0, "The world couldn't be opened to the network (is port 5556 in use?)");
+            message_add(MsgType_Blank, 0, world_text("The world couldn't be opened to the network (is port 5556 in use?)"));
         return;
     }
     if ((open_turn > 0) && (game.play_gameturn == (GameTurn)open_turn))

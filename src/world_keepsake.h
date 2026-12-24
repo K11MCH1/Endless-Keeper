@@ -73,10 +73,13 @@ int world_keepsake_gem_grade(const struct Thing *thing);
 int world_keepsake_player_colour(PlayerNumber plyr_idx);
 
 /* A gem's words */
-/** Its name, as the Inventory sorts it A - Z: "White Keepsake of Might", "Swift Blue Keepsake of Fortune". */
+/** Stable English name for logs and simulation. */
 void world_keepsake_name(const struct WorldKeepsakeGem *g, char *out, size_t len);
+/** Localized Inventory and Attunement name. */
+void world_keepsake_display_name(const struct WorldKeepsakeGem *g, char *out, size_t len);
+#define WKS_LINE_BYTES 192
 /** Its tooltip's lines (attributes); returns how many. */
-int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][96], int max);
+int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][WKS_LINE_BYTES], int max);
 /** How many attributes it gives: its stats, its passive and its spell (the Inventory's Roman numeral). */
 int world_keepsake_attr_count(const struct WorldKeepsakeGem *g);
 /** A daily spell's name ("Fireball") and its casts a day. */

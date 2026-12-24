@@ -17,6 +17,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "observer.h"
 #include "kfx/renderer/RendererManager.h"
 #include "gui_tooltips.h"
@@ -199,7 +200,7 @@ TbBool setup_object_tooltips(struct Coord3d *pos)
         if (hint)
         {
             if (help_tip_time>12 || ustate->work_state==PSt_CreatrQuery)
-                set_gui_tooltip_box_fmt(5,"%s",hint);
+                set_gui_tooltip_box_fmt(5,"%s",world_text(hint));
             else ++help_tip_time;
             return true;
         }
@@ -241,7 +242,9 @@ TbBool setup_object_tooltips(struct Coord3d *pos)
                     }
                     else
                     {
-                        set_gui_tooltip_box_fmt(5, "%s", game.box_tooltip[thing->custom_box.box_kind]);
+                        char tip[MESSAGE_TEXT_LEN];
+                        set_gui_tooltip_box_fmt(5, "%s", world_progress_book_tip(thing, tip, sizeof(tip)) ?
+                            tip : game.box_tooltip[thing->custom_box.box_kind]);
                     }
                 }
                 else
@@ -306,7 +309,7 @@ short setup_land_tooltips(struct Coord3d *pos)
   struct SlabMap* slb = get_slabmap_for_subtile(pos->x.stl.num, pos->y.stl.num);
   long skind = slb->kind;
   struct SlabConfigStats* slabst = get_slab_kind_stats(skind);
-  char stronghold[256];
+  char stronghold[TOOLTIP_MAX_LEN];
   const TbBool intel = world_stronghold_tooltip(subtile_slab(pos->x.stl.num), subtile_slab(pos->y.stl.num),
       stronghold, sizeof(stronghold));
   if (!intel && string_idx_is_empty(slabst->tooltip_stridx))
@@ -390,14 +393,14 @@ void setup_gui_tooltip(struct GuiButton* gbtn)
     {
         if (settings.tooltips_on)
         {
-            set_gui_tooltip_box_fmt(0, "Pickup order (%s). Cycle between normal, highest level first and lowest level first.", creature_pickup_label());
+            set_gui_tooltip_box_fmt(0, world_text("Pickup order (%s). Cycle between normal, highest level first and lowest level first."), world_text(creature_pickup_label()));
             update_gui_tooltip_button(gbtn);
         }
         return;
     }
     {
         /* endless (2026-12-12): the Rap Sheet's regimen, contract and party post rows explain themselves */
-        static char md_tip[640];
+        static char md_tip[TOOLTIP_MAX_LEN];
         if (world_misdeeds_button_tooltip(gbtn, md_tip, sizeof(md_tip)))
         {
             if (settings.tooltips_on)
@@ -450,7 +453,7 @@ void setup_gui_tooltip(struct GuiButton* gbtn)
     }
     else
     {
-        static char ws_tip[640];
+        static char ws_tip[TOOLTIP_MAX_LEN];
         if (world_workshop_tooltip(gbtn, text, ws_tip, sizeof(ws_tip))) /* endless: a trap's or door's price */
             set_gui_tooltip_box_fmt(0, "%s", ws_tip);
         else

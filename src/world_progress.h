@@ -67,6 +67,8 @@ int world_progress_books_of(const struct WgStructRef *ref, uint64_t world_seed, 
 ThingModel world_progress_book_model(void);
 /** Is it a research or lore book (read by a click: world_progress_activate)? */
 TbBool world_progress_is_book(const struct Thing *thing);
+/** Format a localized Endless book tooltip for the viewer, or use the game's default if false. */
+TbBool world_progress_book_tip(const struct Thing *thing, char *out, size_t size);
 /** Registers the built-in icons (custom_sprites.c, with the other built-in icons). */
 void world_progress_register_icons(void);
 /** The full map's icon for this thing when it differs from its object's MapIcon (a level-up lore book: its own icon,
@@ -180,7 +182,10 @@ struct WorldLevelEntry {
     TbBool chosen;   /* the keeper chose it */
 };
 int world_level_entries(PlayerNumber plyr_idx, int which, struct WorldLevelEntry *out, int max_entries);
-#define WORLD_LEVEL_LINE 96
+/** An English research label received in a client-side recommendation. */
+const char *world_progress_display_label(const char *label);
+const char *world_level_entry_label(const struct WorldLevelEntry *entry);
+#define WORLD_LEVEL_LINE 256
 /** What each level of an entry gives, a line each (line i is level i + 2, but for the Training Room's two lines). */
 int world_level_entry_lines(PlayerNumber plyr_idx, int entry, char (*lines)[WORLD_LEVEL_LINE], int max_lines);
 /** The creature levels a keeper's creatures may reach: 5 x the Training Room's level, up to 100. */

@@ -3106,7 +3106,11 @@ void GLWorldViewRenderer::fill_triangle(struct WorldVertex* out, int bucket, boo
         // X/Y are integer screen pixels (not 16:16 fixed-point).
         wv->x = (float)(pts[i]->X) * ndc_sx - 1.0f;
         wv->y = 1.0f - (float)(pts[i]->Y) * ndc_sy;
-        wv->z = z_ndc;
+        // Thin folds, armour and bones overlap within one 16-unit painter
+        // bucket. Keep their corner depths in the same scale as terrain.
+        wv->z = (fountain && cam_z[i] >= 32)
+            ? ((float)cam_z[i] / 8.0f - 1.0f) / (float)(BUCKETS_COUNT - 1) - 1.0f
+            : z_ndc;
         // U/V are 16:16 texel coordinates. They can run past the tile (scrolled
         // liquid); the shader wraps them within the tile like the software rasteriser.
         wv->u = (float)pts[i]->U * (1.0f / 65536.0f);
@@ -4386,7 +4390,7 @@ void GLWorldViewRenderer::DrawCursorKeeperSprites()
     m_current_sprite_z = saved_z;
 }
 
-void GLWorldViewRenderer::gpu_flush()
+void GLWorldViewRenderer::gpu_flush(bool depth_test)
 {
     if (!m_initialized || m_vert_count <= m_cmd_vert_start)
         return;
@@ -4395,6 +4399,7 @@ void GLWorldViewRenderer::gpu_flush()
     // are issued here — everything is replayed in GPURenderNow().
     DrawCmd cmd;
     cmd.type       = DrawCmd::CMD_TILES;
+    cmd.depth_test = depth_test;
     cmd.vert_start = m_cmd_vert_start;
     cmd.vert_count = m_vert_count - m_cmd_vert_start;
     m_draw_cmds.push_back(cmd);
@@ -5085,7 +5090,7 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                     m_tile_filter_applied = g_renderer_settings.tile_filter;
                 }
             }
-            glDepthFunc(GL_ALWAYS);
+            glDepthFunc(cmd.depth_test ? GL_LEQUAL : GL_ALWAYS);
             glDrawArrays(GL_TRIANGLES, cmd.vert_start, cmd.vert_count);
         }
         else if (cmd.type == DrawCmd::CMD_PRELOAD_KSPR_ATLAS)
@@ -5255,6 +5260,7 @@ void GLWorldViewRenderer::DrawIsometricView()
     const bool gather = (render_threads_mode > 0);
     bool gathered_world = false;
     m_mt_tris.clear();
+    m_fountain_tris.clear();
 
     for (long bucket_num = BUCKETS_COUNT - 1; bucket_num > 0; bucket_num--)
     {
@@ -5372,6 +5378,16 @@ void GLWorldViewRenderer::DrawIsometricView()
             }
 
             case QK_PolygonNearFP:
+                // Terrain uses painter order. Defer the perspective sculpture
+                // to one depth-tested batch so the back of a fold or rib
+                // cannot cover its front, even within one painter bucket.
+                if (item.polygonNearFP->ground >= FOUNTAIN_STONE &&
+                    item.polygonNearFP->ground <= FOUNTAIN_FLOW &&
+                    near_tri_depth(&item.polygonNearFP->coordinate_first))
+                {
+                    m_fountain_tris.push_back(MtTri{item.b, (int)bucket_num, 0});
+                    break;
+                }
                 if (gather)
                 {
                     m_mt_tris.push_back(MtTri{item.b, (int)bucket_num, 0});
@@ -5479,6 +5495,22 @@ void GLWorldViewRenderer::DrawIsometricView()
     }
 
     gpu_flush();
+    if (!m_fountain_tris.empty() && m_world_write_cmds)
+    {
+        auto& verts = m_world_write_cmds->tile_verts;
+        MtConvertJob job;
+        job.self = this;
+        job.count = m_fountain_tris.size();
+        job.tris = m_fountain_tris.data();
+        verts.resize((size_t)m_vert_count + 3 * job.count);
+        job.base = verts.data() + m_vert_count;
+        if (gather)
+            render_threads_run(render_threads_parts((long)job.count, 8000), &GLWorldViewRenderer::mt_convert_part, &job);
+        else
+            mt_convert_part(0, 1, &job);
+        m_vert_count += (int)(3 * job.count);
+        gpu_flush(true);
+    }
 
 
     {

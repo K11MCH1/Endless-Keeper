@@ -17,6 +17,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "front_main.h"
 #include "front_classic.h"
 #include "bflib_vidraw.h"
@@ -156,12 +157,12 @@ static TbClockMSec fm_click_at = 0;     /* a double click plays */
 static int fm_click_row = -1;
 static char fm_row_name[FM_ROWS][64];
 static char fm_row_detail[FM_ROWS][96];
-static char fm_confirm_text[112];
+static char fm_confirm_text[192];
 /* the Create World page */
-static char fm_name[33] = "New World";
+static char fm_name[33] = "";
 static char fm_seed[33] = "";
 static int fm_create_back = FeSt_MAIN_MENU;
-static char fm_status[128] = "";        /* a line under the buttons: what it does, why it failed */
+static char fm_status[256] = "";        /* a line under the buttons: what it does, why it failed */
 
 static void fm_click(struct GuiButton *gbtn);
 static void fm_input_done(struct GuiButton *gbtn);
@@ -264,25 +265,25 @@ static const char *fm_label(int id)
 {
     switch (id)
     {
-    case FmI_Single: return "Singleplayer";
-    case FmI_Multi: return "Multiplayer";
-    case FmI_Options: return "Options";
-    case FmI_Quit: return "Quit Game";
+    case FmI_Single: return world_text("Singleplayer");
+    case FmI_Multi: return world_text("Multiplayer");
+    case FmI_Options: return world_text("Options");
+    case FmI_Quit: return world_text("Quit Game");
     case FmI_Campaign: return get_string(GUIStr_MnuCampaign);
-    case FmI_Play: return "Play Selected World";
-    case FmI_New: return "Create New World";
-    case FmI_Delete: return "Delete";
-    case FmI_Back: return "Back";
-    case FmI_DelYes: return "Delete";
-    case FmI_DelNo: return "Cancel";
-    case FmI_Rename: return "Rename World";
-    case FmI_RenOk: return "Rename";
-    case FmI_RenNo: return "Cancel";
-    case FmI_Create: return "Create World";
-    case FmI_Cancel: return "Cancel";
-    case FmI_Rules: return "Game Rules";
-    case FmI_WorldList: return "World List";
-    case FmI_MpBack: return "Back";
+    case FmI_Play: return world_text("Play Selected World");
+    case FmI_New: return world_text("Create New World");
+    case FmI_Delete: return world_text("Delete");
+    case FmI_Back: return world_text("Back");
+    case FmI_DelYes: return world_text("Delete");
+    case FmI_DelNo: return world_text("Cancel");
+    case FmI_Rename: return world_text("Rename World");
+    case FmI_RenOk: return world_text("Rename");
+    case FmI_RenNo: return world_text("Cancel");
+    case FmI_Create: return world_text("Create World");
+    case FmI_Cancel: return world_text("Cancel");
+    case FmI_Rules: return world_text("Game Rules");
+    case FmI_WorldList: return world_text("World List");
+    case FmI_MpBack: return world_text("Back");
     default:
         return ((id > 0) && (id < FRONTEND_BUTTON_INFO_COUNT)) ? get_string(frontend_button_info[id].capstr_idx) : "";
     }
@@ -498,7 +499,7 @@ static void fm_layout_worlds(struct FmPage *p, float b)
     const float u = fm_column(&c, b, 460.0f, fixed + (float)vis * rowh);
     p->u = u * (2.0f / 3.0f);
     float y = c.y0;
-    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, "Singleplayer");
+    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, fm_label(FmI_Single));
     y += (head + g1) * u;
     const float lx0 = c.x0, lx1 = c.x1, ly0 = y, ly1 = y + (2.0f * pad + (float)vis * rowh) * u;
     fm_add(p, FmK_List, 0, lx0, ly0, lx1, ly1, 0.0f, NULL);
@@ -528,7 +529,7 @@ static void fm_layout_worlds(struct FmPage *p, float b)
         }
     }
     if (fm_count == 0)
-        fm_add(p, FmK_Note, 0, lx0, ly0, lx1, ly1, 14.0f * u, "No worlds yet: create one");
+        fm_add(p, FmK_Note, 0, lx0, ly0, lx1, ly1, 14.0f * u, world_text("No worlds yet: create one"));
     y = ly1 + g2 * u;
     const float half = (c.x1 - c.x0 - 10.0f * u) * 0.5f;
     const TbBool starting = builtin_server_starting();
@@ -538,7 +539,7 @@ static void fm_layout_worlds(struct FmPage *p, float b)
         struct FmEl *e = fm_add(p, FmK_Input, FmI_RenName, c.x0, y, c.x1, y + bh * u, 15.0f * u, fm_rename);
         if (e != NULL)
         {
-            e->text2 = "The world's new name";
+            e->text2 = world_text("The world's new name");
             e->off = starting;
         }
         y += (bh + bg) * u;
@@ -551,7 +552,7 @@ static void fm_layout_worlds(struct FmPage *p, float b)
     {
         struct FmEl *e = fm_add(p, FmK_Note, 0, c.x0, y, c.x1, y + bh * u, 14.0f * u, fm_confirm_text);
         if (e != NULL)
-            e->text2 = "It goes from this list.";
+            e->text2 = world_text("It goes from this list.");
         y += (bh + bg) * u;
         e = fm_add(p, FmK_Button, FmI_DelYes, c.x0, y, c.x0 + half, y + bh * u, 14.0f * u, fm_label(FmI_DelYes));
         if (e != NULL)
@@ -579,7 +580,7 @@ static void fm_layout_worlds(struct FmPage *p, float b)
             e->off = starting;
     }
     y += bh * u;
-    const char *status = starting ? "Starting the world..." : fm_status;
+    const char *status = starting ? world_text("Starting the world...") : fm_status;
     if (status[0] != '\0')
         fm_add(p, FmK_Note, 0, c.x0, y, c.x1, y + note * u, 13.0f * u, status);
 }
@@ -598,58 +599,58 @@ static void fm_layout_create(struct FmPage *p, float b)
     const TbBool starting = builtin_server_starting();
     float y = c.y0;
     struct FmEl *e;
-    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, "Create World");
+    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, world_text("Create World"));
     y += (head + 12.0f) * u;
-    fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, "World Name");
+    fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, world_text("World Name"));
     y += lab * u;
     e = fm_add(p, FmK_Input, FmI_Name, c.x0, y, c.x1, y + inh * u, 15.0f * u, fm_name);
     if (e != NULL)
         e->off = starting;
     y += (inh + 10.0f) * u;
-    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x1, y + bh * u, 14.0f * u, "Game Mode: Survival");
+    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x1, y + bh * u, 14.0f * u, world_text("Game Mode: Survival"));
     if (e != NULL)
         e->off = true;
     y += (bh + 8.0f) * u;
-    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x1, y + bh * u, 14.0f * u, "Difficulty: Default");
+    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x1, y + bh * u, 14.0f * u, world_text("Difficulty: Default"));
     if (e != NULL)
         e->off = true;
     y += (bh + 12.0f) * u;
-    fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, "World Settings");
+    fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, world_text("World Settings"));
     y += lab * u;
     const float wt = (c.x1 - c.x0 - 8.0f * u) * 0.62f;
-    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x0 + wt, y + bh * u, 14.0f * u, "World Type: Default");
+    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x0 + wt, y + bh * u, 14.0f * u, world_text("World Type: Default"));
     if (e != NULL)
         e->off = true;
-    e = fm_add(p, FmK_Button, 0, c.x0 + wt + 8.0f * u, y, c.x1, y + bh * u, 14.0f * u, "Customize");
+    e = fm_add(p, FmK_Button, 0, c.x0 + wt + 8.0f * u, y, c.x1, y + bh * u, 14.0f * u, world_text("Customize"));
     if (e != NULL)
         e->off = true;
     y += (bh + 8.0f) * u;
-    fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, "Seed");
+    fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, world_text("Seed"));
     y += lab * u;
     e = fm_add(p, FmK_Input, FmI_Seed, c.x0, y, c.x1, y + inh * u, 15.0f * u, fm_seed);
     if (e != NULL)
     {
-        e->text2 = "Leave blank for a random seed";
+        e->text2 = world_text("Leave blank for a random seed");
         e->off = starting;
     }
     y += (inh + 10.0f) * u;
     e = fm_add(p, FmK_Button, FmI_Faction, c.x0, y, c.x1, y + bh*u, 14*u,
-        world_game_rules_draft()->faction == WgrF_Undead ? "Faction: Undead (Experimental)" : "Faction: Keeper");
+        world_game_rules_draft()->faction == WgrF_Undead ? world_text("Faction: Undead (Experimental)") : world_text("Faction: Keeper"));
     if (e) e->off = starting;
     e = fm_add(p, FmK_Arrow, 0, c.x1 - 22*u, y + 7*u, c.x1 - 8*u, y + 21*u, 0, NULL);
     if (e) e->style = !fm_faction_open;
     if (fm_faction_open)
     {
         y += (bh + 3.0f) * u;
-        fm_add(p, FmK_Button, FmI_Keeper, c.x0, y, c.x1, y + bh*u, 14*u, "Keeper");
+        fm_add(p, FmK_Button, FmI_Keeper, c.x0, y, c.x1, y + bh*u, 14*u, world_text("Keeper"));
         y += (bh + 2.0f) * u;
-        fm_add(p, FmK_Button, FmI_Undead, c.x0, y, c.x1, y + bh*u, 14*u, "Undead");
+        fm_add(p, FmK_Button, FmI_Undead, c.x0, y, c.x1, y + bh*u, 14*u, world_text("Undead"));
         /* The list covers the actions below it. They must not receive clicks. */
         return;
     }
     y += (bh + 8.0f) * u;
     e = fm_add(p, FmK_Button, FmI_Rules, c.x0, y, c.x1, y + bh * u, 14.0f * u,
-        world_game_rules_default_options(world_game_rules_draft()) ? "Game Rules: Default" : "Game Rules: Custom");
+        world_game_rules_default_options(world_game_rules_draft()) ? world_text("Game Rules: Default") : world_text("Game Rules: Custom"));
     if (e != NULL)
         e->off = starting;
     y += (bh + 16.0f) * u;
@@ -661,7 +662,7 @@ static void fm_layout_create(struct FmPage *p, float b)
     if (e != NULL)
         e->off = starting;
     y += cbh * u;
-    const char *status = starting ? "Starting the world..." : fm_status;
+    const char *status = starting ? world_text("Starting the world...") : fm_status;
     if (status[0] != '\0')
         fm_add(p, FmK_Note, 0, c.x0, y, c.x1, y + note * u, 13.0f * u, status);
 }
@@ -677,7 +678,7 @@ static void fm_layout_multi(struct FmPage *p, float b)
     const float u = fm_column(&c, b, 280.0f, ch);
     p->u = u * (2.0f / 3.0f);
     float y = c.y0;
-    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, "Multiplayer");
+    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, fm_label(FmI_Multi));
     y += (head + 10.0f) * u;
     fm_add(p, FmK_Button, FmI_WorldList, c.x0, y, c.x1, y + bh * u, 14.0f * u, fm_label(FmI_WorldList));
     y += (bh + 18.0f) * u;
@@ -761,7 +762,7 @@ static void fm_open_create(int back)
     world_game_rules_draft_reset();
     fm_faction_open = false;
     fm_create_back = back;
-    snprintf(fm_name, sizeof(fm_name), "%s", "New World");
+    snprintf(fm_name, sizeof(fm_name), "%s", world_text("New World"));
     fm_seed[0] = '\0';
     fm_status[0] = '\0';
     frontend_set_state(FeSt_SP_CREATE);
@@ -847,7 +848,7 @@ static void fm_create(void)
     while ((n > 0) && (name[n - 1] == ' '))
         name[--n] = '\0';
     if (n == 0)
-        snprintf(name, sizeof(name), "%s", "New World");
+        snprintf(name, sizeof(name), "%s", world_text("New World"));
     char seed[16];
     fm_seed_of(fm_seed, seed, sizeof(seed));
     fm_status[0] = '\0';
@@ -857,7 +858,7 @@ static void fm_create(void)
     SYNCLOG("Main menu: creating the world \"%s\", seed %s", name, (seed[0] != '\0') ? seed : "random");
     const int state = frontend_menu_state;
     if (!world_menu_create_world(name, (seed[0] != '\0') ? seed : NULL) && (frontend_menu_state == state))
-        snprintf(fm_status, sizeof(fm_status), "%s", "The world could not start: see keeperfx.log");
+        snprintf(fm_status, sizeof(fm_status), "%s", world_text("The world could not start: see keeperfx.log"));
     fm_changed();
 }
 
@@ -909,7 +910,7 @@ static void fm_rename_apply(void)
     {
         SYNCLOG("Main menu: renaming world %d \"%s\"", fm_sel, name);
         if (!world_menu_rename_world(fm_sel, name))
-            snprintf(fm_status, sizeof(fm_status), "%s", "The world could not be renamed: see keeperfx.log");
+            snprintf(fm_status, sizeof(fm_status), "%s", world_text("The world could not be renamed: see keeperfx.log"));
         else
             fm_status[0] = '\0';
     }
@@ -935,7 +936,7 @@ static void fm_click(struct GuiButton *gbtn)
             char name[64], detail[96];
             TbBool bad = false;
             world_menu_worlds_entry(fm_sel, name, sizeof(name), detail, sizeof(detail), &bad);
-            snprintf(fm_confirm_text, sizeof(fm_confirm_text), "Delete \"%s\"?", name);
+            snprintf(fm_confirm_text, sizeof(fm_confirm_text), world_text("Delete \"%s\"?"), name);
             fm_confirm = true;
         }
         break;
@@ -943,7 +944,7 @@ static void fm_click(struct GuiButton *gbtn)
         if (fm_confirm && (fm_sel >= 0) && (fm_sel < fm_count))
         {
             if (!world_menu_delete_world(fm_sel))
-                snprintf(fm_status, sizeof(fm_status), "%s", "The world could not be deleted: see keeperfx.log");
+                snprintf(fm_status, sizeof(fm_status), "%s", world_text("The world could not be deleted: see keeperfx.log"));
             else
                 fm_status[0] = '\0';
         }
@@ -957,7 +958,7 @@ static void fm_click(struct GuiButton *gbtn)
             char name[64], detail[96];
             TbBool bad = false;
             world_menu_worlds_entry(fm_sel, name, sizeof(name), detail, sizeof(detail), &bad);
-            snprintf(fm_rename, sizeof(fm_rename), "%.32s", name);
+            SDL_utf8strlcpy(fm_rename, name, sizeof(fm_rename));
             fm_confirm = false;
             fm_renaming = true;
 #ifndef KFX_ANDROID
@@ -2208,17 +2209,17 @@ static struct GuiButtonInit fm_multi_buttons[] = {
    its title plaque, where the game's Multiplayer menu had its title and its Return to Main Menu. */
 static void fmc_draw_title(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 1, "Multiplayer", Lb_TEXT_HALIGN_CENTER);
+    frontend_draw_button(gbtn, 1, world_text("Multiplayer"), Lb_TEXT_HALIGN_CENTER);
 }
 
 static void fmc_draw_worldlist(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 1, "World List", Lb_TEXT_HALIGN_CENTER);
+    frontend_draw_button(gbtn, 1, world_text("World List"), Lb_TEXT_HALIGN_CENTER);
 }
 
 static void fmc_draw_back(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 1, "Return to Main Menu", Lb_TEXT_HALIGN_CENTER);
+    frontend_draw_button(gbtn, 1, world_text("Return to Main Menu"), Lb_TEXT_HALIGN_CENTER);
 }
 
 static struct GuiButtonInit fm_multi_classic_buttons[] = {

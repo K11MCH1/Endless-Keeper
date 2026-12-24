@@ -222,12 +222,14 @@ static TbError handle_chat_message(NetUserId source, char *read_pos, size_t mess
             /* The requesting Keeper only. A status reply is never chat. */
         } else if (world_sword_net_notice(message)) {
             /* endless worlds: the server puts this player into a raid's hero (world_sword.c); not chat */
-        } else if (chat_box_active()) {
-            world_client_test_notice(message); /* (test switch) */
-            chat_box_add(-1, message); /* the chat box (chat_box.c) */
         } else {
             world_client_test_notice(message); /* (test switch) */
-            message_add(MsgType_Blank, 0, message);
+            char buf[640];
+            const char *shown = world_mode_active() ? world_game_menu_notice_text(message, buf, sizeof(buf)) : message;
+            if (chat_box_active())
+                chat_box_add(-1, shown);
+            else
+                message_add(MsgType_Blank, 0, shown);
         }
         return Lb_OK;
     }

@@ -17,6 +17,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_side_panel.h"
 #include "world_game_menu.h"
 #include "world_touch.h"
@@ -2520,7 +2521,7 @@ static void sp_paint_query(struct UiCanvas *c, const struct UmStyle *st, const s
     char t[32];
     snprintf(t, sizeof(t), "%ld", q->pay);
     /* (the payday, research and workshop cards are not buttons: no hover outline, the user 2026-12-05) */
-    sp_bar_card(c, st, SpR_Q0 + 4, 0, "Payday", t, q->pay_frac, false);
+    sp_bar_card(c, st, SpR_Q0 + 4, 0, world_text("Payday"), t, q->pay_frac, false);
     sp_bar_card(c, st, SpR_Q0 + 5, (sp_btn[SpR_Q0 + 5] != NULL) ? sp_btn[SpR_Q0 + 5]->sprite_idx : 0, NULL, NULL, q->rsch_frac,
         false);
     sp_bar_card(c, st, SpR_Q0 + 6, (sp_btn[SpR_Q0 + 6] != NULL) ? sp_btn[SpR_Q0 + 6]->sprite_idx : 0, NULL, NULL, q->mnfct_frac,
@@ -2620,7 +2621,9 @@ static void sp_paint_creatures(struct UiCanvas *c, const struct UmStyle *st, con
     const int state = sp_down(SpR_Pick) ? UmS_Down : sp_hot(SpR_Pick) ? UmS_Hot : normal ? UmS_Normal : UmS_Armed;
     um_button(c, st, x0, y0, x1, y1, UmB_Normal, state, 1.0f, "");
     const UiColour ink = normal ? UM_TEXT : UM_GOLD_HI;
-    ui_text_box(c, UiF_Body, S(12.0f), x0 + S(2.0f), y0, S(17.0f), y1 - y0, 1, ink, 0.0f, !st->flat, "Lv");
+    const char *lv = world_text("Lv");
+    ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(12.0f), 0.0f, S(17.0f), lv),
+        x0 + S(2.0f), y0, S(17.0f), y1 - y0, 1, ink, 0.0f, !st->flat, lv);
     const float cx = x0 + S(23.0f), cy = (y0 + y1) * 0.5f;
     const float offset = normal ? S(4.0f) : 0.0f;
     if (order != CrPick_Lowest)
@@ -2838,9 +2841,12 @@ static void sp_paint_cq(struct UiCanvas *c, const struct UmStyle *st)
             static const char *const moods[5] = {"Very happy", "Happy", "Content", "Unhappy", "Angry"};
             um_icon_draw(c, GPS_symbols_creatr_mood_vhappy_std + pos, x0 + S(3.0f), y0 + S(3.0f), x0 + S(31.0f), y1 - S(3.0f), 0.9f,
                 hot ? 1.15f : 1.0f);
-            ui_text_box(c, UiF_Body, S(10.0f), x0 + S(33.0f), y0 + S(3.0f), x1 - x0 - S(37.0f), S(13.0f), 0, UM_DIM, 0.0f, !st->flat, "Mood");
-            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(12.0f), 0.0f, x1 - x0 - S(37.0f), moods[pos]), x0 + S(33.0f), y0 + S(17.0f),
-                x1 - x0 - S(37.0f), S(15.0f), 0, (pos >= 3) ? UM_EMBER : UM_TEXT, 0.0f, !st->flat, moods[pos]);
+            const char *label = world_text("Mood");
+            const char *mood = world_text(moods[pos]);
+            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(10.0f), 0.0f, x1 - x0 - S(37.0f), label),
+                x0 + S(33.0f), y0 + S(3.0f), x1 - x0 - S(37.0f), S(13.0f), 0, UM_DIM, 0.0f, !st->flat, label);
+            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(12.0f), 0.0f, x1 - x0 - S(37.0f), mood), x0 + S(33.0f), y0 + S(17.0f),
+                x1 - x0 - S(37.0f), S(15.0f), 0, (pos >= 3) ? UM_EMBER : UM_TEXT, 0.0f, !st->flat, mood);
         }
         /* the level and the way to the next */
         if ((sp_btn[SpR_P0 + 2] != NULL) && !creature_control_invalid(cctrl))
@@ -2848,8 +2854,8 @@ static void sp_paint_cq(struct UiCanvas *c, const struct UmStyle *st)
             sp_rect_px(SpR_P0 + 2, &x0, &y0, &x1, &y1);
             const TbBool hot = sp_hot(SpR_P0 + 2);
             um_card(c, st, x0, y0, x1, y1);
-            char lv[24];
-            snprintf(lv, sizeof(lv), "Level %d", (int)cctrl->exp_level + 1);
+            char lv[48];
+            snprintf(lv, sizeof(lv), world_text("Level %d"), (int)cctrl->exp_level + 1);
             ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(14.0f), 0.0f, x1 - x0 - S(16.0f), lv), x0 + S(8.0f), y0 + S(3.0f), x1 - x0 - S(16.0f),
                 S(18.0f), 0, hot ? UM_GOLD_HI : UM_GOLD, 0.0f, !st->flat, lv);
             const long need = creature_thing_exp_to_next_level(thing) << 8;
@@ -3992,20 +3998,23 @@ static void sp_debuff_tip(PlayerNumber me, char *tip, size_t len)
     if (game.world_ch_lost[me] != 0)
     {
         const long wait = world_champion_wait_seconds(me);
-        char when[48];
+        char when[112];
         if (wait <= 0)
-            snprintf(when, sizeof(when), "you may name one now");
+            snprintf(when, sizeof(when), "%s", world_text("you may name one now"));
         else if (wait >= 24L * 3600L)
-            snprintf(when, sizeof(when), "you may name one in %ld day%s", wait / (24L * 3600L), (wait / (24L * 3600L) == 1) ? "" : "s");
+        {
+            const long days = wait / (24L * 3600L);
+            snprintf(when, sizeof(when), days == 1 ? world_text("you may name one in %ld day") : world_text("you may name one in %ld days"), days);
+        }
         else
-            snprintf(when, sizeof(when), "you may name one in %ld h %ld min", wait / 3600L, (wait / 60L) % 60L);
-        snprintf(tip, len, "Champion taken: your Champion is held or was turned by the enemy. Your creatures deal half damage until "
-            "it is free again or you name a new Champion (%s).", when);
+            snprintf(when, sizeof(when), world_text("you may name one in %ld h %ld min"), wait / 3600L, (wait / 60L) % 60L);
+        snprintf(tip, len, world_text("Champion taken: your Champion is held or was turned by the enemy. Your creatures deal half damage until "
+            "it is free again or you name a new Champion (%s)."), when);
         return;
     }
     const long left = (long)(GameTurnDelta)(game.world_ch_out_until[me] - game.play_gameturn) / max(1L, (long)turns_per_second);
-    snprintf(tip, len, "Champion fallen: your Champion lies in its lair. Your creatures deal half damage until it wakes (in %ld min %ld s) "
-        "or you name a new Champion.", max(0L, left) / 60L, max(0L, left) % 60L);
+    snprintf(tip, len, world_text("Champion fallen: your Champion lies in its lair. Your creatures deal half damage until it wakes (in %ld min %ld s) "
+        "or you name a new Champion."), max(0L, left) / 60L, max(0L, left) % 60L);
 }
 
 /** A game sprite as a true-colour picture (panel sprites: kind 0; button sprites: kind 1), kept for the game's run. */
@@ -4260,21 +4269,21 @@ static void sp_draw_season(void)
         const long ix0 = sx + m + (long)((box + gap) * (float)i);
         if ((mx < ix0) || (mx >= ix0 + (long)box))
             continue;
-        char tip[320];
+        char tip[512];
         if (kinds[i] == SpBf_Season)
             world_season_tip(me, tip, sizeof(tip));
         else if (kinds[i]==SpBf_Debuff)
             sp_debuff_tip(me, tip, sizeof(tip));
         else if (kinds[i]==SpBf_Armoury)
-            snprintf(tip,sizeof(tip),"Armoury %s. Heroes here have +%d%% armour. Destroy the weapon racks to remove 10%% per rack.",roman[racks],10*racks);
+            snprintf(tip,sizeof(tip),world_text("Armoury %s. Heroes here have +%d%% armour. Destroy the weapon racks to remove 10%% per rack."),roman[racks],10*racks);
         else if (site && site->blessing)
-            snprintf(tip,sizeof(tip),"Hero Blessing. Heroes here gain 20%% damage, defence and dexterity. Destroy the ritual altar to lift the blessing.");
+            snprintf(tip,sizeof(tip),world_text("Hero Blessing. Heroes here gain %d%% damage, defence and dexterity. Destroy the ritual altar to lift the blessing."), 20);
         else if (site && site->ritual==3)
-            snprintf(tip,sizeof(tip),"The Avatar has arrived. Defeat it to conquer this stronghold.");
+            snprintf(tip,sizeof(tip),"%s",world_text("The Avatar has arrived. Defeat it to conquer this stronghold."));
         else if (site && site->ritual==2)
-            snprintf(tip,sizeof(tip),"Summoning in %u seconds. Break the swords and destroy the altar or face an Avatar two levels above your strongest creature.",site->seconds);
+            snprintf(tip,sizeof(tip),world_text("Summoning in %u seconds. Break the swords and destroy the altar or face an Avatar two levels above your strongest creature."),site->seconds);
         else
-            snprintf(tip,sizeof(tip),"Blessing in %u seconds. Destroy the altar before it empowers every hero here.",site ? site->seconds : 0);
+            snprintf(tip,sizeof(tip),world_text("Blessing in %u seconds. Destroy the altar before it empowers every hero here."),site ? site->seconds : 0);
         const long anchor=max(mx,ix0+(long)box);
         if (!world_ui_tooltip(tip, anchor, my))
         {
@@ -4395,8 +4404,8 @@ int world_side_dial_draw(const struct TbSprite *disc, int frame)
         shown = (e != NULL) ? atol(e) : -1;
     }
     char text[32];
-    snprintf(text, sizeof(text), "%s %ld", world_is_day() ? "Day" : "Night", (shown > 0) ? shown : world_day_number());
-    char omen[32];
+    snprintf(text, sizeof(text), world_is_day() ? world_text("Day %ld") : world_text("Night %ld"), (shown > 0) ? shown : world_day_number());
+    char omen[96];
     const TbBool has_omen = world_pentagram_omen_text(my_player_number, omen, sizeof(omen)); /* (the Pentagram's Omen) */
     const TbBool safe = world_safe_day();
     const long today = world_day_number();
@@ -4563,7 +4572,7 @@ TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y)
         if (*s >= 32)
             clean[n++] = (char)*s;
     clean[n] = '\0';
-    /* lines of at most `wrap` wide, broken at spaces */
+    /* Prefer word breaks, then wrap long runs at UTF-8 boundaries. */
     const float px = 13.0f * u, pad = 10.0f * u, line_h = 18.0f * u;
     const float wrap = min(300.0f * u, (float)MyScreenWidth * 0.6f);
     char lines[10][256]; /* (10: the Rap Sheet's long tooltips, 2026-12-12) */
@@ -4574,20 +4583,9 @@ TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y)
     {
         while (*p == ' ')
             p++;
-        size_t best = 0, len = strlen(p);
-        for (size_t k = 1; k <= len; k++)
-        {
-            if ((p[k] != ' ') && (p[k] != '\0'))
-                continue;
-            char tmp[256];
-            snprintf(tmp, sizeof(tmp), "%.*s", (int)min(k, sizeof(tmp) - 1), p);
-            if ((ui_text_width(UiF_Body, px, 0.0f, tmp) > wrap) && (best > 0))
-                break;
-            best = k;
-        }
-        if (best == 0)
-            best = min(len, (size_t)255);
-        snprintf(lines[nl], sizeof(lines[nl]), "%.*s", (int)min(best, (size_t)255), p);
+        const int best = ui_text_line_bytes(UiF_Body, px, wrap, p, lines[nl], sizeof(lines[nl]));
+        if (best <= 0)
+            break;
         widest = max(widest, ui_text_width(UiF_Body, px, 0.0f, lines[nl]));
         nl++;
         p += best;
@@ -5886,27 +5884,7 @@ static int sp_tb_wrap(const char *text, float px, float w, char lines[][160], in
             p++;
         if (*p == '\0')
             break;
-        char line[160];
-        int best = 0, k = 0;
-        for (;;)
-        {
-            while ((p[k] != '\0') && (p[k] != ' ') && (p[k] != '\n'))
-                k++;
-            if (k >= (int)sizeof(line))
-                break;
-            memcpy(line, p, (size_t)k);
-            line[k] = '\0';
-            if ((best > 0) && (ui_text_width(UiF_Body, px, 0.0f, line) > w))
-                break;
-            best = k;
-            if ((p[k] == '\0') || (p[k] == '\n'))
-                break;
-            k++;
-        }
-        if (best <= 0)
-            best = (int)min(strlen(p), sizeof(line) - 1);
-        memcpy(lines[n], p, (size_t)best);
-        lines[n][best] = '\0';
+        const int best = ui_text_line_bytes(UiF_Body, px, w, p, lines[n], 160);
         n++;
         p += best;
         if (*p == '\n')

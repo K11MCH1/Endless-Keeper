@@ -17,6 +17,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "net_matchmaking.h"
 #include "net_game.h"
 
@@ -1024,34 +1025,34 @@ TbBool network_thin_client_server_gone(void)
     const TbBool timed_out = netstate.users_timed_out[SERVER_ID];
     SYNCLOG("Thin client: the server is gone (%s)", timed_out ? "it stopped answering" : "it closed the connection");
     /* !delete dungeon: the server drops the player once the dungeon is gone (its words may come after the drop) */
-    const char *why = world_delete_just_asked() ? "Dungeon deleted" : server_farewell_text();
+    const char *why = world_delete_just_asked() ? world_text("Dungeon deleted") : world_notice_text(server_farewell_text());
     if ((why == NULL) && (((net_join_rejection >= NetJoin_Kicked) && (net_join_rejection <= NetJoin_WorldOffline)) ||
         (net_join_rejection == NetJoin_Full) || (net_join_rejection == NetJoin_Password)))
         why = net_join_error_text(net_join_rejection);
-    char other_release[160];
+    char other_release[384];
     if ((why == NULL) && (net_join_rejection == NetJoin_Version))
     {
-        /* (audit 2026-12-16 MP-1: a player on another release was told "The world's server has closed.") */
-        snprintf(other_release, sizeof(other_release), "This world runs another version of Endless Keeper (this game is "
-            "%s). Both need the same release.", NET_ENDLESS_TAG);
+        /* (audit 2026-12-16 MP-1: a player on another release was told world_text("The world's server has closed.")) */
+        snprintf(other_release, sizeof(other_release), world_text("This world runs another version of Endless Keeper (this game is "
+            "%s). Both need the same release."), NET_ENDLESS_TAG);
         why = other_release;
     }
-    char lost[320];
+    char lost[640];
     if ((why == NULL) && timed_out)
     {
         /* why, as ENet saw it: how long nothing came, the ping and the packet loss before */
         const char *detail = enet_server_drop_detail();
         if (detail[0] != '\0')
-            snprintf(lost, sizeof(lost), "The connection to the world's server was lost: %s.", detail);
+            snprintf(lost, sizeof(lost), world_text("The connection to the world's server was lost: %s."), detail);
         else
-            snprintf(lost, sizeof(lost), "The connection to the world's server was lost.");
+            snprintf(lost, sizeof(lost), "%s", world_text("The connection to the world's server was lost."));
         why = lost;
     }
     LbNetLog("Thin client: back to the World List: %s\n", (why != NULL) ? why : "the server closed the world");
     if (builtin_server_playing())
         builtin_server_left(why); /* single player's own world (Option B): the main menu, as single player's Quit */
     else
-        world_menu_return_to_list((why != NULL) ? why : "The world's server has closed.");
+        world_menu_return_to_list((why != NULL) ? why : world_text("The world's server has closed."));
     server_farewell_set(NULL);
     turn_off_all_menus();
     free_swipe_graphic();

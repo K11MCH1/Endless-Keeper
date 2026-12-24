@@ -18,6 +18,8 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "room_data.h"
+#include "ariadne.h"
+#include "ariadne_update.h"
 #include "globals.h"
 #include "world_misdeeds.h"
 
@@ -508,6 +510,14 @@ void count_slabs_pow2_wth_effcncy(struct Room *room)
     room->total_capacity = count;
 }
 
+/* A distant room edit can move or remove the entire fountain. Refresh
+ * both footprints even when the edited slab is nowhere near the basin. */
+static void refresh_fountain_navigation(int x, int y)
+{
+    if (nav_map_initialised && world_mode_active() && x>=2 && y>=2)
+        update_navigation_triangulation(x-2,y-2,x+2,y+2);
+}
+
 void delete_room_structure(struct Room *room)
 {
     if (room_is_invalid(room))
@@ -540,7 +550,10 @@ void delete_room_structure(struct Room *room)
                   secroom->next_of_owner = room->next_of_owner;
           }
       }
+      const TbBool pool=room->kind==RoK_BLOODY_POOL;
+      const int cx=room->central_stl_x, cy=room->central_stl_y;
       memset(room, 0, sizeof(struct Room));
+      if (pool) refresh_fountain_navigation(cx,cy);
     }
 }
 
@@ -748,7 +761,7 @@ TbBool bloody_fountain_fits(const struct Room *room, MapSlabCoord x, MapSlabCoor
     return true;
 }
 
-static void place_room_centre(struct Room *room, int32_t mass_x, int32_t mass_y)
+static void choose_room_centre(struct Room *room, int32_t mass_x, int32_t mass_y)
 {
     /* Re-evaluate only on a room rebuild. One fountain per connected
      * basin, nearest its centroid. Resolve even widths in map order. */
@@ -792,6 +805,17 @@ static void place_room_centre(struct Room *room, int32_t mass_x, int32_t mass_y)
     room->central_stl_x = mass_x;
     room->central_stl_y = mass_y;
     WARNLOG("Cannot find position in %s index %d to place an ensign.",room_code_name(room->kind),(int)room->index);
+}
+
+static void place_room_centre(struct Room *room, int32_t x, int32_t y)
+{
+    const int old_x=room->central_stl_x, old_y=room->central_stl_y;
+    choose_room_centre(room,x,y);
+    if (room->kind!=RoK_BLOODY_POOL) return;
+    if (old_x!=room->central_stl_x || old_y!=room->central_stl_y)
+        refresh_fountain_navigation(old_x,old_y);
+    if (room->slabs_count>=25)
+        refresh_fountain_navigation(room->central_stl_x,room->central_stl_y);
 }
 
 void update_room_central_tile_position(struct Room *room)

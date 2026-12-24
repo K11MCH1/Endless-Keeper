@@ -16,6 +16,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_online.h"
 
 #include <stdio.h>
@@ -100,7 +101,7 @@ void world_online_click(struct GuiButton *gbtn)
     }
     if (fallback_open())
     {
-        message_add(MsgType_Blank, 0, "The world stays online until you leave it.");
+        message_add(MsgType_Blank, 0, world_text("The world stays online until you leave it."));
         return;
     }
     if (!fallback_can_open())
@@ -113,7 +114,7 @@ void world_online_click(struct GuiButton *gbtn)
         snprintf(wnet_title, sizeof(wnet_title), "World %s", world_seed_text()); /* (a built-in server's world is listed
                                                                                     so too: not "<player>'s world") */
     if (!network_open_running_game())
-        message_add(MsgType_Blank, 0, "The world couldn't go online (is UDP port 5556 in use?).");
+        message_add(MsgType_Blank, 0, world_text("The world couldn't go online (is UDP port 5556 in use?)."));
     else
     {
             snprintf(netstate.password, sizeof(netstate.password), "%s", world_online_password_effective());
@@ -195,7 +196,7 @@ static void world_online_label_update(void)
     {
         label = fallback_open() ? "Online: On" : "Online: Off";
     }
-    snprintf(world_online_label, sizeof(world_online_label), "%s", label);
+    snprintf(world_online_label, sizeof(world_online_label), "%s", world_text(label));
 }
 
 void world_online_maintain(struct GuiButton *gbtn)

@@ -508,6 +508,11 @@ void message_add(char type, short idx, const char *text)
                     len = room;
             }
         }
+        /* Endless notices may have no spaces. Keep each UTF-8 character in one message. */
+        while (len && ((unsigned char)p[len] & 0xc0) == 0x80)
+            --len;
+        if (!len)
+            len = room; /* malformed input still makes progress */
         char piece[sizeof(game.messages[0].text)];
         memcpy(piece, p, len);
         piece[len] = '\0';

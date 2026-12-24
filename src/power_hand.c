@@ -17,6 +17,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "kfx/renderer/RendererManager.h"
 #include "power_hand.h"
 #include "net_state.h"
@@ -73,6 +74,7 @@
 #include "world_misdeeds.h"
 #include "world_attract.h"
 #include "world_boss.h"
+#include "world_undead.h"
 #include "world_keepsake.h"
 #include "world_hand.h"
 #include "world_migrate.h"
@@ -400,10 +402,14 @@ void world_far_tick(void)
     if (far)
     {
         const ThingModel model = same ? thing->model : wfar.model;
-        const char *kind = (model > 0) ? world_misdeeds_kind_name(model) : "That creature";
-        char text[128];
-        snprintf(text, sizeof(text), "%s%s is too far away to %s. Move your view closer to it first.", (model > 0) ? "Your " : "",
-            kind, (wfar.kind == 1) ? "pick up" : "possess");
+        char subject[192], text[512];
+        if (model > 0)
+            snprintf(subject, sizeof(subject), world_text("Your %s"), world_misdeeds_kind_name(model));
+        else
+            snprintf(subject, sizeof(subject), "%s", world_text("That creature"));
+        snprintf(text, sizeof(text), (wfar.kind == 1)
+            ? world_text("%s is too far away to pick up. Move your view closer to it first.")
+            : world_text("%s is too far away to possess. Move your view closer to it first."), subject);
         message_add(MsgType_Blank, 0, text);
         SYNCLOG("World: the %s asked for (index %d) is too far away to %s here", (model > 0) ? creature_code_name(model) : "creature",
             (int)wfar.idx, (wfar.kind == 1) ? "pick up" : "possess");
@@ -1982,7 +1988,7 @@ TbBool can_drop_thing_here_as(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNu
         return false;
     if (((mapblk->flags & SlbAtFlg_Blocking) != 0) || ((mapblk->flags & SlbAtFlg_IsDoor) != 0))
         return false;
-    if (creature && forest_obstacle_at(stl_x, stl_y)) return false;
+    if (creature && (forest_obstacle_at(stl_x, stl_y) || bloody_fountain_at(stl_x, stl_y))) return false;
     if (creature && world_consecrate_blocks_keeper(plyr_idx, stl_x, stl_y))
         return false; /* endless: no creature dropped inside an enemy Monk's Consecrated Ground (2026-12-12) */
     struct SlabMap *slb;

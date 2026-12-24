@@ -49,6 +49,7 @@ public:
             CMD_CLEAR_KSPR_ATLAS,
             CMD_UPDATE_ANIMATED_TILES,
         } type;
+        bool depth_test = false;  // opaque overlapping geometry after terrain
         int vert_start = 0;       // CMD_TILES
         int vert_count = 0;       // CMD_TILES
         int sprite_ir_start = 0;  // CMD_IR_KEEPER_SPRITES
@@ -287,6 +288,7 @@ protected:
                        int ground, int32_t gx, int32_t gy, int* snow_layer, int* snow_tile) const;
     static void mt_convert_part(int part, int parts, void* ctx);
     struct MtTri { const void* item; int bucket; int standard; };
+    std::vector<MtTri> m_fountain_tris;     // possession only, shared by GL and Vulkan
     std::vector<MtTri> m_mt_tris;           // the frame's ground triangles, gathered for the drawing cores
 
     // Append a front-view textured quad (2 triangles = 6 vertices) from a BucketKindTexturedQuad.
@@ -296,7 +298,7 @@ protected:
     // Record the current tile batch as a deferred draw command; advances the
     // batch start pointer. No GL calls are issued -- everything is replayed
     // in GPURenderNow().
-    void gpu_flush();
+    void gpu_flush(bool depth_test = false);
 
     /** Core GL draw pass: uploads the vertex buffer, executes the tile
      *  draw commands in order, then resets the viewport to the full

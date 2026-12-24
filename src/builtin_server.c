@@ -16,6 +16,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "builtin_server.h"
 long world_day_number(void); /* world_daynight.h: the day the dial shows (its header clashes with this file's) */
 TbBool world_is_day(void);
@@ -480,8 +481,8 @@ TbBool builtin_server_frontend_tick(void)
     {
         SDL_DestroyProcess(G.proc);
         G.proc = NULL;
-        char why[160];
-        snprintf(why, sizeof(why), "The world could not start (exit %d): see %s", code, BS_LOG_FILE);
+        char why[320];
+        snprintf(why, sizeof(why), world_text("The world could not start (exit %d): see %s"), code, BS_LOG_FILE);
         G.state = BsS_None;
         fail(why);
         return false;
@@ -506,7 +507,7 @@ TbBool builtin_server_frontend_tick(void)
     }
     if (LbTimerClock() - G.started_at > BS_START_MS)
     {
-        fail("The world took too long to start");
+        fail(world_text("The world took too long to start"));
         return false;
     }
     return true;
@@ -802,14 +803,14 @@ TbBool builtin_server_open_command(const char *text)
     if (!builtin_server_playing())
     {
         /* a game joined to someone's server: the line went to it and nothing came back */
-        message_add(MsgType_Blank, 0, "!open takes your own world online in single player: this world is its server's.");
+        message_add(MsgType_Blank, 0, world_text("!open takes your own world online in single player: this world is its server's."));
         return true;
     }
     const int state = builtin_server_online_state();
     if (state == 2)
-        message_add(MsgType_Blank, 0, "Your world is online already (the Game Menu's Online takes it offline).");
+        message_add(MsgType_Blank, 0, world_text("Your world is online already (the Game Menu's Online takes it offline)."));
     else if (state != 0)
-        message_add(MsgType_Blank, 0, "Your world's server is still answering the last Online.");
+        message_add(MsgType_Blank, 0, world_text("Your world's server is still answering the last Online."));
     else if (builtin_server_online_ask(true, world_menu_playing_name()))
         SYNCLOG("Built-in server: !open typed: its game asks it to go online");
     return true;
@@ -824,7 +825,7 @@ int builtin_server_online_state(void)
         SYNCLOG("Built-in server: no answer to going %s in %d s: as it was", (G.online == 1) ? "online" : "offline",
             BS_ONLINE_ANSWER_MS / 1000);
         G.online = (G.online == 3) ? 2 : 0;
-        message_add(MsgType_Blank, 0, "Your world's server did not answer. Online is as it was: try again.");
+        message_add(MsgType_Blank, 0, world_text("Your world's server did not answer. Online is as it was: try again."));
     }
     return G.online;
 }
@@ -841,23 +842,23 @@ TbBool builtin_server_online_notice(const char *notice)
             enet_client_server_moved((uint16_t)port);
         return true;
     }
-    char text[160];
+    char text[512];
     direct.awaiting = false; /* (the direct path ends or starts again: the next input goes at once) */
     if (notice[mark] == '1')
     {
         G.online = 2;
         const TbBool was_fast = (local_state.fast_forward != 0);
         local_state.fast_forward = 0; /* (the server runs it at the normal speed now: online_turn) */
-        snprintf(text, sizeof(text), "Your world is online: others can join it (UDP port %s).%s", notice + mark + 1,
-            was_fast ? " It runs at the normal speed." : "");
+        snprintf(text, sizeof(text), world_text("Your world is online: others can join it (UDP port %s).%s"), notice + mark + 1,
+            was_fast ? world_text(" It runs at the normal speed.") : "");
     } else if (notice[mark] == '0')
     {
         G.online = 0;
-        snprintf(text, sizeof(text), "Your world is offline.");
+        snprintf(text, sizeof(text), "%s", world_text("Your world is offline."));
     } else
     {
         G.online = (G.online == 3) ? 2 : 0;
-        snprintf(text, sizeof(text), "%s", notice + mark + 1);
+        snprintf(text, sizeof(text), "%s", world_notice_text(notice + mark + 1));
     }
     message_add(MsgType_Blank, 0, text);
     SYNCLOG("Thin client: %s", text);

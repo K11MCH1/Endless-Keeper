@@ -26,6 +26,12 @@ TbBool world_castle_loaded(int k);
 /* Endless texture pack 20 on water is the Bloody Pool. Like ordinary water
  * it can be bridged and the slab keeps its original pack under the bridge. */
 #define BLOODY_POOL_SET 20
+/* The outer rim is 2.2 model units at 224 map units per model unit. */
+#define BLOODY_FOUNTAIN_RADIUS 493
+struct Coord3d;
+TbBool bloody_fountain_at(MapSubtlCoord x, MapSubtlCoord y);
+TbBool bloody_fountain_overlaps(const struct Coord3d *pos, long radius);
+void bloody_fountain_clip_move(const struct Thing *thing, struct Coord3d *pos);
 TbBool bloody_pool_at(MapSubtlCoord x, MapSubtlCoord y);
 void bloody_pool_tick(struct Thing *t);
 TbBool water_splash_model(ThingModel model);

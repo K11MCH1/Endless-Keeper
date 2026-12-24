@@ -17,6 +17,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "ui_front.h"
 #include "kfx/renderer/RendererManager.h"
 #include "frontmenu_net.h"
@@ -80,15 +81,15 @@ const char *net_join_error_text(enum NetJoinRejection reason)
     case NetJoin_FxdataMismatch:
         return get_string(GUIStr_NetVerifyFxdataSame);
     case NetJoin_Kicked:
-        return "You were kicked.";
+        return world_text("You were kicked.");
     case NetJoin_Banned:
-        return "You were banned from this server.";
+        return world_text("You were banned from this server.");
     case NetJoin_BannedJoin:
-        return "You are banned from this server. To appeal the ban contact an Admin.";
+        return world_text("You are banned from this server. To appeal the ban contact an Admin.");
     case NetJoin_WorldOffline:
-        return "The world went offline.";
+        return world_text("The world went offline.");
     case NetJoin_Password:
-        return (net_join_password[0] != '\0') ? "Wrong password." : "This world needs a password.";
+        return (net_join_password[0] != '\0') ? world_text("Wrong password.") : world_text("This world needs a password.");
     default:
         return NULL;
     }

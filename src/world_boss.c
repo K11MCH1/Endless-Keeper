@@ -56,6 +56,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_boss.h"
 #include "world_undead.h"
 #include "world_outpost.h"
@@ -161,6 +162,7 @@
 #include "ui_paint.h"
 #include "ui_molten.h"
 #include "config_keeperfx.h"
+#include "config.h"
 #include "world_pentagram.h"
 #include "replay.h"
 #include "world_rules.h"
@@ -4006,6 +4008,11 @@ void world_boss_turn(void)
  *  one colour (colour >= 0: a greyed-out button's text). */
 static void wb_text_col(int x, int y, int w, int px, int align, const char *text, int colour)
 {
+    if (install_info.lang_id != Lang_English && install_info.lang_id != Lang_Unset)
+    {
+        world_window_plain(x, y + px * 5 / 6, w, px, align, colour >= 0 ? (TbPixel)colour : world_window_ink(WwI_Bright), text);
+        return;
+    }
     const unsigned long flg_mem = RendererGetDrawFlags();
     const struct TbSpriteSheet *font_mem = lbFontPtr;
     LbTextSetFont(winfont);
@@ -4185,7 +4192,7 @@ static void wb_draw_health_bar(void)
         ghost = max(hp, ghost - max(1L, (long)((int64_t)full * dt / 7000)));
     if (world_side_hud_modern())
     {
-        wbm_health_bar(wb_keep_title(), hp, ghost, full); /* (the Molten look, 2026-11-29) */
+        wbm_health_bar(world_text(wb_keep_title()), hp, ghost, full); /* (the Molten look, 2026-11-29) */
         return;
     }
 
@@ -4227,7 +4234,7 @@ static void wb_draw_health_bar(void)
         LbDrawBox(bar_x, bar_y + bar_h - max(u, bar_h / 3), fill_w, max(u, bar_h / 3), red_dark);
     }
     /* its name above the bar's left end; the health it has left above its right end */
-    wb_text(bar_x, name_y, bar_w, px, 0, wb_keep_title());
+    wb_text(bar_x, name_y, bar_w, px, 0, world_text(wb_keep_title()));
     char left[24];
     snprintf(left, sizeof(left), "%ld", hp);
     wb_text(bar_x, name_y, bar_w, px, 2, left);
@@ -4395,21 +4402,24 @@ void world_boss_draw(int x, int y, int w)
         if (wb_can_select(k))
             enabled |= 1<<k;
         if (k==WB_ABYSS && !wb_keep_installed())
-            strcpy(status[k],"Missing");
+            snprintf(status[k], sizeof(status[k]), "%s", world_text("Missing"));
         else if (game.world_boss_cooldown[k])
             wb_clock(status[k],sizeof(status[k]),game.world_boss_cooldown[k]);
         else if ((wb_list_count() || game.world_boss_phase>=WBP_Fight) && k != game.world_boss_kind)
-            strcpy(status[k],"Busy");
+            snprintf(status[k], sizeof(status[k]), "%s", world_text("Busy"));
         else if (game.world_boss_phase == WBP_Fight)
-            strcpy(status[k],"Fighting");
+            snprintf(status[k], sizeof(status[k]), "%s", world_text("Fighting"));
         else if (game.world_boss_phase == WBP_Loot)
             wb_clock(status[k],sizeof(status[k]),min(left,WB_LOOT_TURNS));
         else if (game.world_boss_go)
             snprintf(status[k],sizeof(status[k]),"%ds",wb_go_seconds());
         else
-            strcpy(status[k],wb_i_am_ready() ? "Ready" : wb_list_count() >= WB_PLAYERS_LIMIT ? "Full" : "Open");
+            snprintf(status[k], sizeof(status[k]), "%s", wb_i_am_ready() ? world_text("Ready") : wb_list_count() >= WB_PLAYERS_LIMIT ? world_text("Full") : world_text("Open"));
     }
-    world_side_boss_strip(y,wb_boss_names,status,wb_rows,enabled,open,wb_strip_box);
+    const char *names[WORLD_BOSS_COUNT];
+    for (int k = 0; k < WORLD_BOSS_COUNT; ++k)
+        names[k] = world_text(wb_boss_names[k]);
+    world_side_boss_strip(y,names,status,wb_rows,enabled,open,wb_strip_box);
     if (wb_strip_box[2] && enabled && !wb_drawer && wb_tapped_event != (long)game.world_boss_number)
         wb_sparkle(wb_strip_box[0],y,wb_strip_box[4],wb_strip_box[4]/3,(long)game.play_gameturn);
 }
@@ -4430,10 +4440,7 @@ static struct GuiButton *wb_dd_btn;    /* the drop-down's button: its place on t
 static int wb_dd_pad;                  /* its edge above the first entry and below the last, pixels */
 static int wb_list_n;                  /* creatures listed */
 static int wb_scroll;                  /* the list's entry in the top row */
-#define wb_title (wb_boss_names[wb_selected])
-static char wb_fight_text[16] = "Ready"; /* ("Unready" while ready: 2026-12-12) */
-static char wb_cancel_text[] = "Cancel";
-static char wb_close_text[] = "Close";
+#define wb_title world_text(wb_boss_names[wb_selected])
 
 /** A creature kind's name as players read it (Bile Demon), else its code name. */
 static const char *wb_kind_name(ThingModel model)
@@ -4462,8 +4469,8 @@ static int wb_ticked(void)
 /** "Select best <share>" */
 static const char *wb_select_best_text(void)
 {
-    static char text[32];
-    snprintf(text, sizeof(text), "Select best %d", wb_team_limit());
+    static char text[80];
+    snprintf(text, sizeof(text), world_text("Select best %d"), wb_team_limit());
     return text;
 }
 
@@ -4587,6 +4594,9 @@ static TbBool wb_role_take_click(void)
 /** A text cut to a width, as wb_text draws it at this size: whole when it fits, else its start and "...". */
 static const char *wb_fit(const char *text, int w, int px, char *buf, size_t size)
 {
+    /* The localized plain font scales to the available width without splitting UTF-8. */
+    if (install_info.lang_id != Lang_English && install_info.lang_id != Lang_Unset)
+        return text;
     LbTextSetFont(winfont);
     const int units = max(36 * px / max(LbTextLineHeight(), 1), 4);
     if (LbTextStringWidthM(text, units) <= w)
@@ -4667,11 +4677,11 @@ static void wb_flat_button(struct GuiButton *gbtn)
     if (row == 107)
     {
         /* how many are ticked, of how many listed */
-        char count[48];
+        char count[112];
         if (wb_list_n == 0)
-            snprintf(count, sizeof(count), "No creatures to send");
+            snprintf(count, sizeof(count), "%s", world_text("No creatures to send"));
         else
-            snprintf(count, sizeof(count), "%d of %d selected", wb_ticked(), min(wb_team_limit(), wb_list_n));
+            snprintf(count, sizeof(count), world_text("%d of %d selected"), wb_ticked(), min(wb_team_limit(), wb_list_n));
         wb_text(gbtn->scr_pos_x, wb_text_y(gbtn->scr_pos_y, gbtn->height, px), gbtn->width, px, 0, count);
         return;
     }
@@ -4679,9 +4689,9 @@ static void wb_flat_button(struct GuiButton *gbtn)
     {
         /* how many keepers are ready, of how many the event counts on (the user, 2026-11-14: "an indicator that shows
            how may players have Ready'd above the current buttons in the middle of the window") */
-        char ready[48];
+        char ready[112];
         const int n = wb_joined_count();
-        snprintf(ready, sizeof(ready), "Players ready: %d of %d", n, max(max((int)game.world_boss_wanted, n), 1));
+        snprintf(ready, sizeof(ready), world_text("Players ready: %d of %d"), n, max(max((int)game.world_boss_wanted, n), 1));
         wb_text(gbtn->scr_pos_x, wb_text_y(gbtn->scr_pos_y, gbtn->height, px), gbtn->width, px, 1, ready);
         return;
     }
@@ -4694,9 +4704,10 @@ static void wb_flat_button(struct GuiButton *gbtn)
            list is not changed until it is not ready any more) */
         const TbBool dull = ((row == 100) && !ready && ((ticked == 0) || wb_leaving)) ||
             ((row == 105) && ((wb_list_n == 0) || ready || wb_leaving));
-        const char *text = (row == 100) ? wb_fight_text : (row == 101) ? (ready ? wb_close_text : wb_cancel_text) :
-            ((ticked > 0) && (ticked >= min(wb_team_limit(), wb_list_n))) ? "Select none" :
-            (wb_team_limit() >= WB_TEAM_MAX) ? "Select all" : wb_select_best_text();
+        const char *text = (row == 100) ? (ready ? world_text("Unready") : world_text("Ready")) :
+            (row == 101) ? (ready ? world_text("Close") : world_text("Cancel")) :
+            ((ticked > 0) && (ticked >= min(wb_team_limit(), wb_list_n))) ? world_text("Select none") :
+            (wb_team_limit() >= WB_TEAM_MAX) ? world_text("Select all") : wb_select_best_text();
         world_window_classic_bar(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, text,
             over || (row == 100 && ready), !dull);
         return;
@@ -4735,15 +4746,15 @@ static void wb_flat_button(struct GuiButton *gbtn)
         }
     }
     const int tx = gbtn->scr_pos_x + max(icon_w, gbtn->height - 8 * u) + 12 * u;
-    char lv[24];
-    snprintf(lv, sizeof(lv), "Lv %d", (int)wb_list_level[e]);
+    char lv[48];
+    snprintf(lv, sizeof(lv), world_text("Lv %d"), (int)wb_list_level[e]);
     const int lw = gbtn->width / 5;
     const int lx = gbtn->scr_pos_x + gbtn->width * WB_CHIP_X / WB_ROW_W - 4 * u - lw; /* (the level, left of the chip) */
     char fit[64];
     const int name_w = lx - tx - 4 * u; /* (clear of the level) */
     /* the name its keeper gave it, else its kind (the row's icon shows the kind too) */
     const char *given = here ? world_misdeeds_shown_name(thing) : NULL;
-    const char *name = !here ? "(gone)" : (given != NULL) ? given : wb_kind_name(thing->model);
+    const char *name = !here ? world_text("(gone)") : (given != NULL) ? given : wb_kind_name(thing->model);
     wb_text(tx, wb_text_y(gbtn->scr_pos_y, gbtn->height, px), name_w, px, 0, wb_fit(name, name_w, px, fit, sizeof(fit)));
     world_window_display(lx, gbtn->scr_pos_y + (gbtn->height - px)/2, lw, px, 2, lv);
 }
@@ -4900,7 +4911,7 @@ static void wb_role_chip_draw(struct GuiButton *gbtn)
     const int tx = x + a + 3 * u, tw = w - a - ar - 7 * u;
     char fit[32];
     if (tw >= 4 * h) /* (the name only where it has room: the classic window's chip is the icon and the arrow) */
-        wb_text(tx, wb_text_y(y, h, px), tw, px, 0, wb_fit(world_boss_role_name(wb_list_role[e]), tw, px, fit, sizeof(fit)));
+        wb_text(tx, wb_text_y(y, h, px), tw, px, 0, wb_fit(world_text(world_boss_role_name(wb_list_role[e])), tw, px, fit, sizeof(fit)));
     wb_arrow(x + w - ar - 2 * u, y + (h - ar) / 2, ar, false, lit);
 }
 
@@ -4998,7 +5009,7 @@ static void wb_role_menu_draw(struct GuiButton *gbtn)
             wb_role_icon_classic(x + 6 * u, ey + 2 * u, a, role);
             const int tx = x + 6 * u + a + 4 * u, tw = max(x + w - 6 * u - tx, 1);
             char fit[48];
-            wb_text(tx, wb_text_y(ey, eh, px), tw, px, 0, wb_fit("Tank (1 per 10)", tw, px, fit, sizeof(fit)));
+            wb_text(tx, wb_text_y(ey, eh, px), tw, px, 0, wb_fit(world_text("Tank (1 per 10)"), tw, px, fit, sizeof(fit)));
             continue; /* (full: 1 Tank a 10 creatures) */
         }
         if ((i == hot) || (role == wb_list_role[e]))
@@ -5007,7 +5018,7 @@ static void wb_role_menu_draw(struct GuiButton *gbtn)
         wb_role_icon_classic(x + 6 * u, ey + 2 * u, a, role);
         const int tx = x + 6 * u + a + 4 * u, tw = max(x + w - 6 * u - tx, 1);
         char fit[32];
-        wb_text(tx, wb_text_y(ey, eh, px), tw, px, 0, wb_fit(world_boss_role_name(role), tw, px, fit, sizeof(fit)));
+        wb_text(tx, wb_text_y(ey, eh, px), tw, px, 0, wb_fit(world_text(world_boss_role_name(role)), tw, px, fit, sizeof(fit)));
     }
 }
 
@@ -5056,7 +5067,7 @@ static void wb_tip_maintain(struct GuiButton *gbtn)
     clear_key_pressed(KC_MOUSEWHEEL_DOWN);
 }
 
-static void wbm_tip(char lines[][64], int n);
+static void wbm_tip(char lines[][160], int n);
 
 static void wb_tip_draw(struct GuiButton *gbtn)
 {
@@ -5084,31 +5095,31 @@ static void wb_tip_draw(struct GuiButton *gbtn)
     const int u = wbc_unit();
     const int px = 10 * u, line = 2 * px + 2 * u;
     /* the lines of this page */
-    char lines[8][64];
+    char lines[8][160];
     int n = 0;
     if (wb_tip_page == 0)
     {
-        snprintf(lines[n++], 64, "Stats");
-        snprintf(lines[n++], 64, "Level %d", (int)cctrl->exp_level + 1);
-        snprintf(lines[n++], 64, "Health %ld / %ld", (long)thing->health, (long)cctrl->max_health);
-        snprintf(lines[n++], 64, "Strength %ld", calculate_correct_creature_strength(thing));
-        snprintf(lines[n++], 64, "Armour %ld", calculate_correct_creature_armour(thing));
-        snprintf(lines[n++], 64, "Defence %ld", calculate_correct_creature_defense(thing));
-        snprintf(lines[n++], 64, "Dexterity %ld", calculate_correct_creature_dexterity(thing));
-        snprintf(lines[n++], 64, "Speed %ld", calculate_correct_creature_maxspeed(thing));
+        snprintf(lines[n++], sizeof(lines[0]), "%s", world_text("Stats"));
+        snprintf(lines[n++], sizeof(lines[0]), world_text("Level %d"), (int)cctrl->exp_level + 1);
+        snprintf(lines[n++], sizeof(lines[0]), "%s %ld / %ld", world_text("Health"), (long)thing->health, (long)cctrl->max_health);
+        snprintf(lines[n++], sizeof(lines[0]), "%s %ld", world_text("Strength"), calculate_correct_creature_strength(thing));
+        snprintf(lines[n++], sizeof(lines[0]), "%s %ld", world_text("Armour"), calculate_correct_creature_armour(thing));
+        snprintf(lines[n++], sizeof(lines[0]), "%s %ld", world_text("Defence"), calculate_correct_creature_defense(thing));
+        snprintf(lines[n++], sizeof(lines[0]), "%s %ld", world_text("Dexterity"), calculate_correct_creature_dexterity(thing));
+        snprintf(lines[n++], sizeof(lines[0]), "%s %ld", world_text("Speed"), calculate_correct_creature_maxspeed(thing));
     } else
     {
-        snprintf(lines[n++], 64, "Vices");
+        snprintf(lines[n++], sizeof(lines[0]), "%s", world_text("Vices"));
         const char *names[5], *does[5];
         const int v = world_misdeeds_vices_of(thing, names, does, 3);
         if (v < 0)
-            snprintf(lines[n++], 64, "Open its Rap Sheet to see them");
+            snprintf(lines[n++], sizeof(lines[0]), "%s", world_text("Open its Rap Sheet to see them"));
         else if (v == 0)
-            snprintf(lines[n++], 64, "None");
+            snprintf(lines[n++], sizeof(lines[0]), "%s", world_text("None"));
         for (int i = 0; i < v; i++)
         {
-            snprintf(lines[n++], 64, "%s", names[i]);
-            snprintf(lines[n++], 64, "  %s", does[i]);
+            snprintf(lines[n++], sizeof(lines[0]), "%s", names[i]);
+            snprintf(lines[n++], sizeof(lines[0]), "  %s", does[i]);
         }
     }
     (void)gbtn;
@@ -5134,7 +5145,7 @@ static void wb_tip_draw(struct GuiButton *gbtn)
     char pages[24];
     snprintf(pages, sizeof(pages), "<   %d / %d   >", wb_tip_page + 1, WB_TIP_PAGES);
     wb_text(x + 8 * u, y + h - 2 * line - 3 * u, w - 16 * u, px, 1, pages);
-    wb_text(x + 8 * u, y + h - line - 3 * u, w - 16 * u, px * 4 / 5, 1, "Mouse scroll to next page");
+    wb_text(x + 8 * u, y + h - line - 3 * u, w - 16 * u, px * 4 / 5, 1, world_text("Mouse scroll to next page"));
 }
 
 static void wb_row_click(struct GuiButton *gbtn)
@@ -5536,12 +5547,18 @@ static const char *wbm_fit(const char *text, int font, float px, float w, char *
 {
     if (ui_text_width(font, px, 0.0f, text) <= w)
         return text;
-    snprintf(buf, size, "%s", text);
-    for (size_t len = strlen(buf); len > 1; len--)
+    if (size < 4)
+        return "";
+    size_t len = min(strlen(text), size - 4);
+    memcpy(buf, text, len);
+    for (;;)
     {
-        snprintf(buf + len - 1, size - (len - 1), "...");
-        if (ui_text_width(font, px, 0.0f, buf) <= w)
+        while (len && ((unsigned char)text[len] & 0xc0) == 0x80)
+            --len;
+        memcpy(buf + len, "...", 4);
+        if (!len || ui_text_width(font, px, 0.0f, buf) <= w)
             break;
+        --len;
     }
     return buf;
 }
@@ -5563,7 +5580,7 @@ static const char *wbm_player_name(PlayerNumber p)
     const struct PlayerInfo *player = get_player(p);
     if (!player_invalid(player) && (player->player_name[0] != 0))
         return player->player_name;
-    snprintf(buf[p], sizeof(buf[p]), "Keeper %d", (int)p + 1);
+    snprintf(buf[p], sizeof(buf[p]), world_text("Keeper %d"), (int)p + 1);
     return buf[p];
 }
 
@@ -5615,15 +5632,15 @@ static void wbm_paint_players(struct UiCanvas *c, const struct UmStyle *st, floa
     int n = 0;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         n += ((game.world_boss_lobby[p] != 0) || (game.world_boss_joined[p] != 0)) ? 1 : 0;
-    snprintf(text, sizeof(text), "Players %d of %d", n, WB_PLAYERS_LIMIT);
+    snprintf(text, sizeof(text), world_text("Players %d of %d"), n, WB_PLAYERS_LIMIT);
     ui_text_box(c, UiF_Body, PS(14.0f), PX(2.0f), PY(62.0f), PS(WBM_PL_IW), PS(28.0f), 0, UM_SOFT, 0.0f, !flat, text);
     um_well(c, st, PX(0.0f), PY(WBM_PL_HEAD_Y), PX(WBM_PL_IW), PY(WBM_PL_ROW_Y + WBM_PL_PITCH * (float)WB_PLAYERS_LIMIT), PS(8.0f));
     /* the header: words, the roles' icons */
     const float hy = PY(WBM_PL_HEAD_Y), hh = PS(26.0f);
     ui_text_box(c, UiF_Body, PS(12.5f), PX(wbm_pl_col[0] + 10.0f), hy, PS(wbm_pl_col[1] - wbm_pl_col[0] - 10.0f), hh, 0,
-        (hot == 0) ? UM_GOLD_HI : UM_GOLD, 0.0f, !flat, "Player");
+        (hot == 0) ? UM_GOLD_HI : UM_GOLD, 0.0f, !flat, world_text("Player"));
     ui_text_box(c, UiF_Body, PS(12.5f), PX(wbm_pl_col[1]), hy, PS(wbm_pl_col[2] - wbm_pl_col[1]), hh, 1,
-        (hot == 1) ? UM_GOLD_HI : UM_GOLD, 0.0f, !flat, "Sel.");
+        (hot == 1) ? UM_GOLD_HI : UM_GOLD, 0.0f, !flat, world_text("Sel."));
     for (int k = 0; k < 5; k++)
     {
         const long spr = world_boss_role_icon(wbm_pl_role[k]);
@@ -5632,7 +5649,7 @@ static void wbm_paint_players(struct UiCanvas *c, const struct UmStyle *st, floa
             um_icon_draw(c, spr, cx - ia * 0.5f, hy + (hh - ia) * 0.5f, cx + ia * 0.5f, hy + (hh + ia) * 0.5f, 1.0f, (hot == 2 + k) ? 1.0f : 0.8f);
     }
     ui_text_box(c, UiF_Body, PS(12.5f), PX(wbm_pl_col[7]), hy, PS(wbm_pl_col[8] - wbm_pl_col[7]), hh, 1,
-        (hot == 7) ? UM_GOLD_HI : UM_GOLD, 0.0f, !flat, "Ready");
+        (hot == 7) ? UM_GOLD_HI : UM_GOLD, 0.0f, !flat, world_text("Ready"));
     um_rule(c, st, PX(6.0f), PY(WBM_PL_HEAD_Y + 28.0f), PX(WBM_PL_IW - 6.0f));
     /* a row a keeper */
     int row = 0;
@@ -5676,7 +5693,7 @@ static void wbm_paint_players(struct UiCanvas *c, const struct UmStyle *st, floa
     }
     if (row == 0)
         ui_text_box(c, UiF_Body, PS(13.0f), PX(10.0f), PY(WBM_PL_ROW_Y), PS(WBM_PL_IW - 20.0f), PS(WBM_PL_ROW_H), 1, UM_DIM, 0.0f, !flat,
-            "Tick creatures to join the list");
+            world_text("Tick creatures to join the list"));
     #undef PX
     #undef PY
     #undef PS
@@ -5707,28 +5724,28 @@ static void wbm_paint(struct GuiMenu *gmnu)
     const TbBool ready = wb_i_am_ready();
     const TbBool dull_ready = !ready && ((ticked < need) || wb_leaving);
     const TbBool dull_select = (wb_list_n == 0) || ready || wb_leaving;
-    char count[48], ready_text[48];
+    char count[112], ready_text[160];
     if (wb_list_n == 0)
-        snprintf(count, sizeof(count), "No creatures to send");
+        snprintf(count, sizeof(count), "%s", world_text("No creatures to send"));
     else
-        snprintf(count, sizeof(count), "%d of %d selected", ticked, min(limit, wb_list_n));
-    const char *select_text = ((ticked > 0) && (ticked >= min(limit, wb_list_n))) ? "Select none" :
-        (limit >= WB_TEAM_MAX) ? "Select all" : wb_select_best_text();
+        snprintf(count, sizeof(count), world_text("%d of %d selected"), ticked, min(limit, wb_list_n));
+    const char *select_text = ((ticked > 0) && (ticked >= min(limit, wb_list_n))) ? world_text("Select none") :
+        (limit >= WB_TEAM_MAX) ? world_text("Select all") : wb_select_best_text();
     const int nready = wb_joined_count(), nlist = wb_list_count();
     if (game.world_boss_go != 0)
-        snprintf(ready_text, sizeof(ready_text), "Starting in %d", wb_go_seconds());
+        snprintf(ready_text, sizeof(ready_text), world_text("Starting in %d"), wb_go_seconds());
     else if (ready)
-        snprintf(ready_text, sizeof(ready_text), "Ready: waiting for the other players");
+        snprintf(ready_text, sizeof(ready_text), "%s", world_text("Ready: waiting for the other players"));
     else if ((ticked < need) && (wb_list_n > 0))
-        snprintf(ready_text, sizeof(ready_text), "Select %d creatures, then Ready", need);
+        snprintf(ready_text, sizeof(ready_text), world_text("Select %d creatures, then Ready"), need);
     else
-        snprintf(ready_text, sizeof(ready_text), "Players ready: %d of %d", nready, max(nlist, 1));
+        snprintf(ready_text, sizeof(ready_text), world_text("Players ready: %d of %d"), nready, max(nlist, 1));
     /* the Players list's header under the mouse (its tooltip names the column) */
     wb_pl_sx = (float)wbm_x;
     wb_pl_sy = (float)wbm_y;
     wb_pl_u = u;
     const int pl_hot = wbm_pl_head_hot();
-    const struct WbDifficulty rating = wb_difficulty();
+    const struct WbDifficulty rating = wb_difficulty(true);
     /* all that the window shows, for its key */
     char key[1200];
     int kn = snprintf(key, sizeof(key), "%d %.4f %d %d|%s|%s|%s|%d%d%d%d%d%d%d %d %d|", wb_selected, (double)u, pw, ph, count, select_text, ready_text,
@@ -5816,17 +5833,18 @@ static void wbm_paint(struct GuiMenu *gmnu)
             if (spr_idx > 0)
                 um_icon_draw(c, spr_idx, wx0 + WS(1.0f), wy0 + WS(1.0f), wx0 + ws - WS(1.0f), wy0 + ws - WS(1.0f), 1.0f, here ? 1.0f : 0.55f);
             /* its level at the right, its name (the one its keeper gave it, else its kind) between */
-            char lv[24], fit[64];
-            snprintf(lv, sizeof(lv), "Level %d", (int)wb_list_level[e]);
-            const float lpx = WS(14.0f), lw = ui_text_width(UiF_Num, lpx, 0.0f, lv);
-            ui_text_box(c, UiF_Num, lpx, x0, y0, (x1 - x0) - WS(10.0f), y1 - y0, 2, on ? UM_GOLD_HI : UM_GOLD, 0.0f, !flat, lv);
+            char lv[48], fit[64];
+            snprintf(lv, sizeof(lv), world_text("Level %d"), (int)wb_list_level[e]);
             const char *given = here ? world_misdeeds_shown_name(thing) : NULL;
-            const char *name = !here ? "(gone)" : (given != NULL) ? given : wb_kind_name(thing->model);
+            const char *name = !here ? world_text("(gone)") : (given != NULL) ? given : wb_kind_name(thing->model);
             /* its role's chip, left of the level (the drop-down opens from it): the role's icon, its name, an arrow */
             struct WbmRect cr;
             wbm_rect(WB_CHIP_LVAL + row, &cr);
             const float cx0 = WX(cr.x), cy0 = WX(cr.y), cx1 = WX(cr.x + cr.w), cy1 = WX(cr.y + cr.h);
-            (void)lw;
+            const float level_w = x1 - cx1 - WS(16.0f);
+            const float lpx = ui_text_fit(UiF_Num, WS(14.0f), 0.0f, level_w, lv);
+            ui_text_box(c, UiF_Num, lpx, cx1 + WS(6.0f), y0, level_w, y1 - y0, 2,
+                on ? UM_GOLD_HI : UM_GOLD, 0.0f, !flat, lv);
             const float nx = wx0 + ws + WS(9.0f), nw = (cx0 - WS(8.0f)) - nx;
             ui_text_box(c, UiF_Body, WS(15.0f), nx, y0, nw, y1 - y0, 0, !here ? UM_DIM : on ? UM_LIGHT : UM_BRIGHT, 0.0f, !flat,
                 wbm_fit(name, UiF_Body, WS(15.0f), nw, fit, sizeof(fit)));
@@ -5845,7 +5863,7 @@ static void wbm_paint(struct GuiMenu *gmnu)
                 const float aw = WS(10.0f), tx0 = cx0 + WS(6.0f) + ia + WS(5.0f), tw = (cx1 - WS(8.0f) - aw - WS(4.0f)) - tx0;
                 char rfit[32];
                 ui_text_box(c, UiF_Body, WS(12.5f), tx0, cy0, tw, cy1 - cy0, 0, chot ? UM_GOLD_HI : UM_LIGHT, 0.0f, !flat,
-                    wbm_fit(world_boss_role_name(role), UiF_Body, WS(12.5f), tw, rfit, sizeof(rfit)));
+                    wbm_fit(world_text(world_boss_role_name(role)), UiF_Body, WS(12.5f), tw, rfit, sizeof(rfit)));
                 wbm_arrow(c, cx1 - WS(8.0f) - aw, cy0 + ((cy1 - cy0) - aw) * 0.5f, aw, wb_role_open == row,
                     chot ? UM_GOLD_HI : UM_GOLD);
             }
@@ -5874,7 +5892,7 @@ static void wbm_paint(struct GuiMenu *gmnu)
         else
             ui_text_box(c, UiF_Body, WS(14.0f), WX(r.x), WX(r.y), WS(r.w), WS(r.h), 1, UM_SOFT, 0.0f, !flat, ready_text);
         wbm_rect(100, &r);
-        const char *ready_label = ready ? "Unready" : "Ready";
+        const char *ready_label = ready ? world_text("Unready") : world_text("Ready");
         if (dull_ready)
             um_button(c, st, WX(r.x), WX(r.y), WX(r.x + r.w), WX(r.y + r.h), UmB_Normal, UmS_Off, WS(16.0f), ready_label);
         else
@@ -5882,7 +5900,7 @@ static void wbm_paint(struct GuiMenu *gmnu)
                 ready ? UmS_Armed : wbm_hot(btn[100]) ? UmS_Hot : UmS_Normal, WS(16.0f), ready_label);
         wbm_rect(101, &r);
         um_button(c, st, WX(r.x), WX(r.y), WX(r.x + r.w), WX(r.y + r.h), UmB_Normal, wbm_hot(btn[101]) ? UmS_Hot : UmS_Normal,
-            WS(16.0f), ready ? wb_close_text : wb_cancel_text);
+            WS(16.0f), ready ? world_text("Close") : world_text("Cancel"));
         /* the role drop-down, over everything: dark glass in a gold edge, an entry a role (its icon and name), the role
            the creature has marked, the one under the mouse lit */
         const int de = wb_row_entry(wb_role_open);
@@ -5920,7 +5938,7 @@ static void wbm_paint(struct GuiMenu *gmnu)
                 char rfit[48];
                 const float tx0 = ix + ia + WS(8.0f), tw = (x1 - WS(10.0f)) - tx0;
                 ui_text_box(c, UiF_Body, WS(14.0f), tx0, ey0, tw, ey1 - ey0, 0, full ? UM_DIM : lit ? UM_GOLD_HI : mine ? UM_GOLD : UM_BRIGHT,
-                    0.0f, !flat, wbm_fit(full ? "Tank (1 per 10)" : world_boss_role_name(role), UiF_Body, WS(14.0f), tw, rfit, sizeof(rfit)));
+                    0.0f, !flat, wbm_fit(full ? world_text("Tank (1 per 10)") : world_text(world_boss_role_name(role)), UiF_Body, WS(14.0f), tw, rfit, sizeof(rfit)));
             }
         }
         um_host_painted(&wbm_host, t0);
@@ -5930,12 +5948,12 @@ static void wbm_paint(struct GuiMenu *gmnu)
     um_host_show(&wbm_host, wbm_x - m, wbm_y - m);
     /* the Players list's column under the mouse: its name */
     if ((pl_hot >= 0) && (pl_hot < 8))
-        world_ui_tooltip(wb_pl_heads[pl_hot], GetMouseX(), GetMouseY());
+        world_ui_tooltip(world_text(wb_pl_heads[pl_hot]), GetMouseX(), GetMouseY());
 }
 
 /** The tooltip of the creature under the mouse in the Molten look: the classic tooltip's lines (its heading first) on
  *  dark glass in a gold edge, below the pointer and kept on the screen. */
-static void wbm_tip(char lines[][64], int n)
+static void wbm_tip(char lines[][160], int n)
 {
     if (n <= 0)
         return;
@@ -5953,9 +5971,9 @@ static void wbm_tip(char lines[][64], int n)
     x = max(0, min(x, (int)MyScreenWidth - tw));
     if (y + th > (int)MyScreenHeight)
         y = max((int)GetMouseY() - th - (int)(6.0f * u), 0); /* no room below: above the pointer */
-    char key[700];
+    char key[1400];
     int kn = snprintf(key, sizeof(key), "%.4f %d %d|", (double)u, wb_tip_page, n);
-    for (int i = 0; (i < n) && (kn > 0) && (kn < (int)sizeof(key) - 70); i++)
+    for (int i = 0; (i < n) && (kn > 0) && (kn < (int)sizeof(key) - 162); i++)
         kn += snprintf(key + kn, sizeof(key) - (size_t)kn, "%s|", lines[i]);
     wbm_tip_host.name = "boss_tip";
     wbm_tip_host.slot = UmSl_BossTip;
@@ -5975,7 +5993,7 @@ static void wbm_tip(char lines[][64], int n)
             ui_fill_rrect(c, x0, y0, x1, y1, r, UIC(36, 22, 16, 248), UIC(16, 10, 8, 250), false);
             ui_stroke_rrect(c, x0, y0, x1, y1, r, 1.0f, UIC(222, 178, 88, 130));
         }
-        char fit[64];
+        char fit[160];
         const float iw = (float)tw - 2.0f * pad;
         ui_text_box(c, UiF_Head, 16.0f * u, x0 + pad, y0 + pad, iw, head_h, 1, UM_GOLD, 0.6f * u, !flat, lines[0]);
         for (int i = 1; i < n; i++)
@@ -5990,7 +6008,7 @@ static void wbm_tip(char lines[][64], int n)
         um_rule(c, &(struct UmStyle){u, flat}, x0 + pad, fy - 2.0f * u, x1 - pad);
         ui_text_box(c, UiF_Body, px, x0 + pad, fy, iw, foot_h * 0.5f, 1, UM_GOLD, 0.0f, !flat, pages);
         ui_text_box(c, UiF_Body, px * 0.8f, x0 + pad, fy + foot_h * 0.5f, iw, foot_h * 0.5f, 1, UM_DIM, 0.0f, !flat,
-            "Mouse scroll to next page");
+            world_text("Mouse scroll to next page"));
         um_host_painted(&wbm_tip_host, t0);
     }
     um_host_show(&wbm_tip_host, x - m, y - m);
@@ -6027,7 +6045,7 @@ static void wbc_paint_players(const struct GuiMenu *menu)
     for (int p = 0; p < PLAYERS_MAX; ++p)
         count += game.world_boss_lobby[p] || game.world_boss_joined[p];
     char text[64];
-    snprintf(text, sizeof(text), "Players %d of %d", count, WB_PLAYERS_LIMIT);
+    snprintf(text, sizeof(text), world_text("Players %d of %d"), count, WB_PLAYERS_LIMIT);
     world_window_display(x, y+(int)(13*u), pw, max(9,(int)(20*u)), 1, text);
     const int cap = max(7, (int)(14*u)), left = x+(int)(12*u);
     const int top = y + (int)((WBM_PL_HEAD_Y-50)*u);
@@ -6043,7 +6061,7 @@ static void wbc_paint_players(const struct GuiMenu *menu)
         }
         else
             world_window_plain(cx+1, top+((int)(30*u)-cap)/2, width-2, cap, 1,
-                world_window_ink(col == hot ? WwI_Bright : WwI_Gold), col == 1 ? "Sel." : wb_pl_heads[col]);
+                world_window_ink(col == hot ? WwI_Bright : WwI_Gold), col == 1 ? world_text("Sel.") : world_text(wb_pl_heads[col]));
     }
     int row = 0;
     for (int p = 0; p < PLAYERS_MAX && row < WB_PLAYERS_LIMIT; ++p)
@@ -6060,7 +6078,7 @@ static void wbc_paint_players(const struct GuiMenu *menu)
             if (col == 0)
                 snprintf(text, sizeof(text), "%s", wbm_player_name(p));
             else if (col == 7)
-                snprintf(text, sizeof(text), "%s", game.world_boss_joined[p] ? "Yes" : "-");
+                snprintf(text, sizeof(text), "%s", game.world_boss_joined[p] ? world_text("Yes") : "-");
             else
                 snprintf(text, sizeof(text), "%d", col == 1 ? game.world_boss_lobby[p] : game.world_boss_lobby_roles[p][wbm_pl_role[col-2]]);
             world_window_plain(cx+2, ry+(rh-cap)/2, width-4, cap, 1,
@@ -6069,13 +6087,13 @@ static void wbc_paint_players(const struct GuiMenu *menu)
         ++row;
     }
     if (!row)
-        world_window_plain(left, y+(int)(100*u), (int)(WBM_PL_IW*u), cap, 1, world_window_ink(WwI_Bright), "Tick creatures to join the list");
-    const struct WbDifficulty rating = wb_difficulty();
+        world_window_plain(left, y+(int)(100*u), (int)(WBM_PL_IW*u), cap, 1, world_window_ink(WwI_Bright), world_text("Tick creatures to join the list"));
+    const struct WbDifficulty rating = wb_difficulty(true);
     wbc_difficulty(left,y+(int)(300*u),u,&rating);
     wbc_pl_rect[0] = x; wbc_pl_rect[1] = y; wbc_pl_rect[2] = pw; wbc_pl_rect[3] = ph;
     wbc_pl_drawn = (unsigned long)LbTimerClock();
     if (hot >= 0)
-        world_window_tip(GetMouseX(), top + (int)(30*u), wb_pl_heads[hot]);
+        world_window_tip(GetMouseX(), top + (int)(30*u), world_text(wb_pl_heads[hot]));
 }
 
 static void wb_pick_background(struct GuiMenu *gmnu)
@@ -6180,7 +6198,7 @@ static void wb_test_join(void)
     if (wb_list_n == 0)
         return;
     joins++;
-    const struct WbDifficulty preview = wb_difficulty();
+    const struct WbDifficulty preview = wb_difficulty(false);
     SYNCLOG("World boss test: preview %s",preview.detail);
     const char *v = getenv("KFX_WORLD_BOSSJOIN");
     const int best = min((strcmp(v, "all") == 0) ? wb_list_n : (atoi(v) >= 2) ? atoi(v) : 4, wb_team_limit());
@@ -6517,7 +6535,6 @@ void world_boss_local_turn(void)
         wb_queue_n = 0;
         wb_leaving = false;
     }
-    snprintf(wb_fight_text, sizeof(wb_fight_text), "%s", wb_i_am_ready() ? "Unready" : "Ready");
     wb_pump_join();
     wb_test_join();
     wb_mouse_test();
@@ -6596,7 +6613,7 @@ void world_boss_local_turn(void)
        have fallen (the fight may go on for other keepers) */
     if (!at_fight && was_at_fight && (phase != WBP_Waiting) && !game.world_boss_rep_grade[me])
     {
-        message_add_fmt(MsgType_Blank, 0, "Your creatures have fallen to the World Boss");
+        message_add_fmt(MsgType_Blank, 0, "%s", world_text("Your creatures have fallen to the World Boss"));
         SYNCLOG("World boss: this player's creatures have all fallen: its view goes home");
     }
     {
@@ -7088,7 +7105,7 @@ static void wb_report_page1(unsigned long ms)
         struct UiCanvas *c = &wb_ov_host.canvas;
         ui_canvas_clear(c);
         um_window(c, st, (float)m, (float)m, (float)(m + pw), (float)(m + ph));
-        ui_text_box(c, UiF_Head, RS(26.0f), RX(20.0f), RX(16.0f), RS(PW - 40.0f), RS(36.0f), 1, UM_GOLD_HI, RS(1.6f), !flat, "BATTLE REPORT");
+        ui_text_box(c, UiF_Head, RS(26.0f), RX(20.0f), RX(16.0f), RS(PW - 40.0f), RS(36.0f), 1, UM_GOLD_HI, RS(1.6f), !flat, world_text("BATTLE REPORT"));
         um_rule(c, st, RX(22.0f), RX(60.0f), RX(PW - 22.0f));
         for (int i = 0; i < 5; i++)
         {
@@ -7099,7 +7116,7 @@ static void wb_report_page1(unsigned long ms)
             const int a = (int)(255.0f * in);
             const float ry = 76.0f + 52.0f * (float)i + (1.0f - in) * 14.0f;
             um_card(c, st, RX(24.0f), RX(ry), RX(PW - 24.0f), RX(ry + 42.0f));
-            ui_text_box(c, UiF_Body, RS(17.0f), RX(40.0f), RX(ry), RS(200.0f), RS(42.0f), 0, UIC(236, 220, 196, a), 0.0f, !flat, labels[i]);
+            ui_text_box(c, UiF_Body, RS(17.0f), RX(40.0f), RX(ry), RS(200.0f), RS(42.0f), 0, UIC(236, 220, 196, a), 0.0f, !flat, world_text(labels[i]));
             const float f = wb_ease_out((float)at / (float)WB_REP_COUNT_MS);
             const long shown = done ? values[i] : (long)((float)values[i] * f + 0.5f);
             char num[32];
@@ -7123,7 +7140,7 @@ static void wb_report_page1(unsigned long ms)
         }
         if (done)
             um_button(c, st, RX(PW * 0.5f - 75.0f), RX(452.0f), RX(PW * 0.5f + 75.0f), RX(490.0f), UmB_Primary,
-                hot ? UmS_Hot : UmS_Normal, RS(16.0f), "Ok");
+                hot ? UmS_Hot : UmS_Normal, RS(16.0f), world_text("Ok"));
         um_host_painted(&wb_ov_host, t0);
     }
     #undef RX
@@ -7180,13 +7197,14 @@ static void wb_report_page2(void)
         struct UiCanvas *c = &wb_ov_host.canvas;
         ui_canvas_clear(c);
         um_window(c, st, (float)m, (float)m, (float)(m + pw), (float)(m + ph));
-        ui_text_box(c, UiF_Head, RS(26.0f), RX(20.0f), RX(16.0f), RS(PW - 40.0f), RS(36.0f), 1, UM_GOLD_HI, RS(1.6f), !flat, "BATTLE REPORT");
+        ui_text_box(c, UiF_Head, RS(26.0f), RX(20.0f), RX(16.0f), RS(PW - 40.0f), RS(36.0f), 1, UM_GOLD_HI, RS(1.6f), !flat, world_text("BATTLE REPORT"));
         um_rule(c, st, RX(22.0f), RX(60.0f), RX(PW - 22.0f));
         static const float cols[7] = {30.0f, 210.0f, 320.0f, 420.0f, 520.0f, 590.0f, 680.0f};
         static const char *const heads[6] = {"Player", "Damage Dealt", "Assisted", "Healed", "Deaths", "Rating"};
         for (int k = 0; k < 6; k++)
-            ui_text_box(c, UiF_Body, RS(13.0f), RX(cols[k]), RX(70.0f), RS(cols[k + 1] - cols[k]), RS(26.0f), (k == 0) ? 0 : 1, UM_GOLD,
-                0.0f, !flat, heads[k]);
+            ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, RS(13.0f), 0, RS(cols[k + 1] - cols[k] - 4), world_text(heads[k])),
+                RX(cols[k]), RX(70.0f), RS(cols[k + 1] - cols[k]), RS(26.0f), (k == 0) ? 0 : 1, UM_GOLD,
+                0.0f, !flat, world_text(heads[k]));
         for (int i = 0; (i < n) && (i < WB_PLAYERS_LIMIT + 1); i++)
         {
             const PlayerNumber p = order[i];
@@ -7214,7 +7232,7 @@ static void wb_report_page2(void)
                 !flat, num);
         }
         um_button(c, st, RX(PW * 0.5f - 75.0f), RX(364.0f), RX(PW * 0.5f + 75.0f), RX(402.0f), UmB_Primary, hot ? UmS_Hot : UmS_Normal,
-            RS(16.0f), "Ok");
+            RS(16.0f), world_text("Ok"));
         um_host_painted(&wb_ov_host, t0);
     }
     #undef RX
@@ -7270,25 +7288,25 @@ static void wb_defeated_draw(unsigned long ms)
         {
             /* (in Impact: the user's font, fxdata/ui_impact.ttf or Windows' own; large, red, with a dark edge) */
             ui_text_box(c, UiF_Impact, RS(112.0f), RX(0.0f) + RS(3.0f), RX(0.0f) + RS(4.0f), RS(PW), RS(PH), 1,
-                UIC(0, 0, 0, (a * 200) / 255), 0.0f, false, "DEFEATED");
-            ui_text_box(c, UiF_Impact, RS(112.0f), RX(0.0f), RX(0.0f), RS(PW), RS(PH), 1, UIC(214, 30, 24, a), 0.0f, false, "DEFEATED");
+                UIC(0, 0, 0, (a * 200) / 255), 0.0f, false, world_text("DEFEATED"));
+            ui_text_box(c, UiF_Impact, RS(112.0f), RX(0.0f), RX(0.0f), RS(PW), RS(PH), 1, UIC(214, 30, 24, a), 0.0f, false, world_text("DEFEATED"));
         } else
         {
             um_window(c, st, (float)m, (float)m, (float)(m + pw), (float)(m + ph));
             ui_text_box(c, UiF_Head, RS(26.0f), RX(20.0f), RX(18.0f), RS(PW - 40.0f), RS(36.0f), 1, UIC(226, 52, 40, 255), RS(1.0f), !flat,
-                "Defeated");
+                world_text("Defeated"));
             {
                 /* (two lines: the box doesn't wrap) */
-                const char *l1 = "All your creatures have fallen. You gain nothing.", *l2 = "Watch the rest of the fight, or go home.";
+                const char *l1 = world_text("All your creatures have fallen. You gain nothing."), *l2 = world_text("Watch the rest of the fight, or go home.");
                 const float tpx = min(ui_text_fit(UiF_Body, RS(15.0f), 0.0f, RS(PW - 40.0f), l1),
                     ui_text_fit(UiF_Body, RS(15.0f), 0.0f, RS(PW - 40.0f), l2));
                 ui_text_box(c, UiF_Body, tpx, RX(20.0f), RX(58.0f), RS(PW - 40.0f), RS(24.0f), 1, UM_LIGHT, 0.0f, !flat, l1);
                 ui_text_box(c, UiF_Body, tpx, RX(20.0f), RX(82.0f), RS(PW - 40.0f), RS(24.0f), 1, UM_LIGHT, 0.0f, !flat, l2);
             }
             um_button(c, st, RX(PW * 0.5f - 190.0f), RX(122.0f), RX(PW * 0.5f - 10.0f), RX(162.0f), UmB_Normal,
-                hot ? UmS_Hot : UmS_Normal, RS(16.0f), "Spectate");
+                hot ? UmS_Hot : UmS_Normal, RS(16.0f), world_text("Spectate"));
             um_button(c, st, RX(PW * 0.5f + 10.0f), RX(122.0f), RX(PW * 0.5f + 190.0f), RX(162.0f), UmB_Primary,
-                hot2 ? UmS_Hot : UmS_Normal, RS(16.0f), "Leave");
+                hot2 ? UmS_Hot : UmS_Normal, RS(16.0f), world_text("Leave"));
         }
         um_host_painted(&wb_ov_host, t0);
     }
@@ -7331,9 +7349,9 @@ static void wb_spectate_draw(void)
         ui_canvas_clear(c);
         um_window(c, st, (float)m, (float)m, (float)(m + pw), (float)(m + ph));
 #ifdef KFX_ANDROID
-        const char *line = "Spectating - tap here to leave";
+        const char *line = world_text("Spectating - tap here to leave");
 #else
-        const char *line = "Spectating - tap Space to leave";
+        const char *line = world_text("Spectating - tap Space to leave");
 #endif
         ui_text_box(c, UiF_Body, 17.0f * u, (float)m, (float)m, (float)pw, (float)ph, 1, hot ? UM_BRIGHT : UM_LIGHT, 0.0f, !flat,
             line);

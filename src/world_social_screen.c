@@ -29,6 +29,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -217,7 +218,7 @@ static void ss_build_rows(void)
         r->human = true;
         r->seat = p;
         const struct PlayerInfo *player = get_player(p);
-        snprintf(r->name, sizeof(r->name), "%s", ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : "Keeper");
+        snprintf(r->name, sizeof(r->name), "%s", ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper"));
         r->portrait = world_player_stats(p)->portrait;
         r->level = world_player_level(p);
         r->creatures = s->creatures;
@@ -365,7 +366,7 @@ static void ss_layout(void)
     }
     ss.col_x[SS_COLS] = x;
     /* the top strip's Return; the options' switch and Requests */
-    const char *back = ss.compact ? "< Profile" : "< Return to Profile";
+    const char *back = ss.compact ? world_text("< Profile") : world_text("< Return to Profile");
     const float bh = 52.0f * u, by = (ss.top - bh) * 0.5f;
     ss.back[0] = ss.pad;
     ss.back[1] = by;
@@ -373,15 +374,15 @@ static void ss_layout(void)
     ss.back[3] = by + bh;
     /* Close, at the strip's right (the user, 2026-12-05) */
     ss.close[2] = (float)ss.sw - ss.pad;
-    ss.close[0] = ss.close[2] - (ui_text_width(UiF_Head, 21.0f * u, 0.0f, "Close") + 40.0f * u);
+    ss.close[0] = ss.close[2] - (ui_text_width(UiF_Head, 21.0f * u, 0.0f, world_text("Close")) + 40.0f * u);
     ss.close[1] = by;
     ss.close[3] = by + bh;
     const float oy = (ss.opts[1] + ss.opts[3]) * 0.5f;
     ss.toggle[0] = ss.opts[0] + 22.0f * u;
     ss.toggle[1] = oy - 15.0f * u;
-    ss.toggle[2] = ss.toggle[0] + 56.0f * u + 16.0f * u + ui_text_width(UiF_Body, 17.0f * u, 0.0f, "Accept Friend Requests");
+    ss.toggle[2] = ss.toggle[0] + 56.0f * u + 16.0f * u + ui_text_width(UiF_Body, 17.0f * u, 0.0f, world_text("Accept Friend Requests"));
     ss.toggle[3] = oy + 15.0f * u;
-    const float rw = ui_text_width(UiF_Head, 18.0f * u, 0.0f, "Requests") + 64.0f * u;
+    const float rw = ui_text_width(UiF_Head, 18.0f * u, 0.0f, world_text("Requests")) + 64.0f * u;
     ss.req[2] = ss.opts[2] - 22.0f * u;
     ss.req[0] = ss.req[2] - rw;
     ss.req[1] = oy - 22.0f * u;
@@ -432,6 +433,14 @@ static void ss_count(int v, char *out, size_t len)
         snprintf(out, len, "%d", v);
 }
 
+static void ss_summary(char *out, size_t len, int players, int keepers)
+{
+    if (install_info.lang_id == Lang_English)
+        snprintf(out, len, "%d player%s, %d keeper%s met", players, players == 1 ? "" : "s", keepers, keepers == 1 ? "" : "s");
+    else
+        snprintf(out, len, world_text("Players: %d, Keepers met: %d"), players, keepers);
+}
+
 static void ss_played(long turns, char *out, size_t len)
 {
     if (turns < 0)
@@ -441,9 +450,9 @@ static void ss_played(long turns, char *out, size_t len)
     }
     const unsigned long secs = (unsigned long)turns / (unsigned long)max(turns_per_second, 1);
     if (secs >= 3600)
-        snprintf(out, len, "%luh %02lum", secs / 3600, (secs / 60) % 60);
+        snprintf(out, len, world_text("%luh %02lum"), secs / 3600, (secs / 60) % 60);
     else
-        snprintf(out, len, "%lum", secs / 60);
+        snprintf(out, len, world_text("%lum"), secs / 60);
 }
 
 static void ss_last(const struct SsRow *r, char *out, size_t len)
@@ -456,7 +465,7 @@ static void ss_last(const struct SsRow *r, char *out, size_t len)
     }
     if (r->online > 0)
     {
-        snprintf(out, len, "Online");
+        snprintf(out, len, "%s", world_text("Online"));
         return;
     }
     if (r->last_online == 0)
@@ -466,15 +475,15 @@ static void ss_last(const struct SsRow *r, char *out, size_t len)
     }
     const unsigned long d = (now > r->last_online) ? (unsigned long)(now - r->last_online) : 0UL;
     if (d < 60)
-        snprintf(out, len, "Just now");
+        snprintf(out, len, "%s", world_text("Just now"));
     else if (d < 3600)
-        snprintf(out, len, "%lu min ago", d / 60);
+        snprintf(out, len, world_text("%lu min ago"), d / 60);
     else if (d < 86400)
-        snprintf(out, len, "%lu h ago", d / 3600);
+        snprintf(out, len, world_text("%lu h ago"), d / 3600);
     else if (d < 86400UL * 60)
-        snprintf(out, len, "%lu day%s ago", d / 86400, (d / 86400 == 1) ? "" : "s");
+        snprintf(out, len, d / 86400 == 1 ? world_text("%lu day ago") : world_text("%lu days ago"), d / 86400);
     else
-        snprintf(out, len, "%lu months ago", d / (86400UL * 30));
+        snprintf(out, len, world_text("%lu months ago"), d / (86400UL * 30));
 }
 
 /******************************************************************************/
@@ -773,15 +782,15 @@ static void ss_paint_row(struct UiCanvas *c, const struct UmStyle *st, int i, in
     /* the name, "(ai)", a friend's mark */
     {
         const float nx = ss.col_x[SsC_Name] + 10.0f * u, nw = ss.col_x[SsC_Name + 1] - nx - 10.0f * u;
-        const float tag_w = r->human ? 0.0f : ui_text_width(UiF_Body, 15.0f * u, 0.0f, " (ai)");
-        const float fr_w = r->friend_ ? ui_text_width(UiF_Head, 11.0f * u, 1.6f * u, "FRIEND") + 18.0f * u + 10.0f * u : 0.0f;
+        const float tag_w = r->human ? 0.0f : ui_text_width(UiF_Body, 15.0f * u, 0.0f, world_text(" (ai)"));
+        const float fr_w = r->friend_ ? ui_text_width(UiF_Head, 11.0f * u, 1.6f * u, world_text("FRIEND")) + 18.0f * u + 10.0f * u : 0.0f;
         const float px = ui_text_fit(UiF_Head, (ss.compact ? 17.0f : 20.0f) * u, 0.0f, max(20.0f, nw - tag_w - fr_w), r->name);
         const float w = ui_text_width(UiF_Head, px, 0.0f, r->name);
         ui_text_box(c, UiF_Head, px, nx, cy0, w + 2.0f, ch, 0, sel ? UM_LIGHT : UM_BRIGHT, 0.0f, !st->flat, r->name);
         float x = nx + w;
         if (!r->human)
         {
-            ui_text_box(c, UiF_Body, 15.0f * u, x, cy0, tag_w + 2.0f, ch, 0, UM_DIM, 0.0f, false, " (ai)");
+            ui_text_box(c, UiF_Body, 15.0f * u, x, cy0, tag_w + 2.0f, ch, 0, UM_DIM, 0.0f, false, world_text(" (ai)"));
             x += tag_w;
         }
         if (r->friend_)
@@ -789,11 +798,11 @@ static void ss_paint_row(struct UiCanvas *c, const struct UmStyle *st, int i, in
             const float tx0 = x + 10.0f * u, tx1 = x + fr_w, ty0 = cy0 + ch * 0.5f - 10.0f * u, ty1 = ty0 + 20.0f * u;
             ui_fill_rrect(c, tx0, ty0, tx1, ty1, st->flat ? 0.0f : 10.0f * u, UIC(222, 178, 88, 60), UIC(222, 178, 88, 40), false);
             ui_stroke_rrect(c, tx0, ty0, tx1, ty1, st->flat ? 0.0f : 10.0f * u, 1.0f, UM_GOLD);
-            ui_text_box(c, UiF_Head, 11.0f * u, tx0, ty0, tx1 - tx0, ty1 - ty0, 1, UM_GOLD_HI, 1.6f * u, false, "FRIEND");
+            ui_text_box(c, UiF_Head, 11.0f * u, tx0, ty0, tx1 - tx0, ty1 - ty0, 1, UM_GOLD_HI, 1.6f * u, false, world_text("FRIEND"));
         }
     }
     /* the numbers */
-    char v[32];
+    char v[64];
     const int vals[5] = {r->level, r->creatures, r->rooms, r->spells, r->traps};
     for (int n = 0; n < 5; n++)
     {
@@ -851,15 +860,15 @@ static void ss_paint_base(struct UiCanvas *c, const struct UmStyle *st)
     {
         const float cx = ss.col_x[col], cw = ss.col_x[col + 1] - cx;
         const float sp = 1.8f * u;
-        const float px = ui_text_fit(UiF_Head, 12.5f * u, sp, cw - 10.0f * u, heads[col]);
+        const float px = ui_text_fit(UiF_Head, 12.5f * u, sp, cw - 10.0f * u, world_text(heads[col]));
         ui_text_box(c, UiF_Head, px, (col == SsC_Name) ? cx + 10.0f * u : cx, hy0,
             (col == SsC_Name) ? cw - 10.0f * u : ((col == SsC_Last) ? cw - SS_LAST_PAD * u : cw), hh,
-            (col == SsC_Name) ? 0 : ((col == SsC_Last) ? 2 : 1), UM_GOLD, sp, false, heads[col]);
+            (col == SsC_Name) ? 0 : ((col == SsC_Last) ? 2 : 1), UM_GOLD, sp, false, world_text(heads[col]));
     }
     um_rule(c, st, ss.list[0], ss.list[1] - 4.0f * u, ss.card[2] - 14.0f * u);
     /* the options' words */
     ui_text_box(c, UiF_Body, 17.0f * u, ss.toggle[0] + 72.0f * u, ss.toggle[1], ss.toggle[2] - ss.toggle[0] - 72.0f * u,
-        ss.toggle[3] - ss.toggle[1], 0, UM_TEXT, 0.0f, false, "Accept Friend Requests");
+        ss.toggle[3] - ss.toggle[1], 0, UM_TEXT, 0.0f, false, world_text("Accept Friend Requests"));
 }
 
 /** The live layer: what changes (buttons' states, the rows, the bar, the switch, the title's counts). */
@@ -868,9 +877,9 @@ static void ss_paint_live(struct UiCanvas *c, const struct UmStyle *st, int mx, 
     const float u = ss.u;
     const TbBool modal = ss.menu_open || ss.req_open || world_keeper_panel_open();
     um_button(c, st, ss.back[0], ss.back[1], ss.back[2], ss.back[3], UmB_Normal,
-        (!modal && ss_in(ss.back, mx, my)) ? UmS_Hot : UmS_Normal, 21.0f * u, ss.compact ? "< Profile" : "< Return to Profile");
+        (!modal && ss_in(ss.back, mx, my)) ? UmS_Hot : UmS_Normal, 21.0f * u, ss.compact ? world_text("< Profile") : world_text("< Return to Profile"));
     um_button(c, st, ss.close[0], ss.close[1], ss.close[2], ss.close[3], UmB_Normal,
-        (!modal && ss_in(ss.close, mx, my)) ? UmS_Hot : UmS_Normal, 21.0f * u, "Close");
+        (!modal && ss_in(ss.close, mx, my)) ? UmS_Hot : UmS_Normal, 21.0f * u, world_text("Close"));
     {
         int players = 0, keepers = 0;
         for (int i = 0; i < ss.nrows; i++)
@@ -880,13 +889,12 @@ static void ss_paint_live(struct UiCanvas *c, const struct UmStyle *st, int mx, 
             else
                 keepers++;
         }
-        char sub[96];
-        snprintf(sub, sizeof(sub), "%d player%s, %d keeper%s met", players, (players == 1) ? "" : "s", keepers,
-            (keepers == 1) ? "" : "s");
+        char sub[128];
+        ss_summary(sub, sizeof(sub), players, keepers);
         const float mid_l = ss.back[2] + 16.0f * u, mid_r = ss.close[0] - 16.0f * u;
-        const float tw = ui_text_width(UiF_Head, 15.0f * u, 4.5f * u, "SOCIAL");
+        const float tw = ui_text_width(UiF_Head, 15.0f * u, 4.5f * u, world_text("SOCIAL"));
         if (!ss.compact)
-            ui_text(c, UiF_Head, 15.0f * u, (mid_l + mid_r - tw) * 0.5f, ss.top * 0.5f - 2.0f * u, UM_GOLD, 4.5f * u, false, "SOCIAL");
+            ui_text(c, UiF_Head, 15.0f * u, (mid_l + mid_r - tw) * 0.5f, ss.top * 0.5f - 2.0f * u, UM_GOLD, 4.5f * u, false, world_text("SOCIAL"));
         ui_text_box(c, UiF_Body, 15.0f * u, mid_l, ss.top * 0.5f + (ss.compact ? -10.0f : 6.0f) * u, mid_r - mid_l, 22.0f * u, 1,
             UM_DIM, 0.0f, false, sub);
     }
@@ -901,7 +909,7 @@ static void ss_paint_live(struct UiCanvas *c, const struct UmStyle *st, int mx, 
     }
     if (ss.nrows == 0)
         ui_text_box(c, UiF_Body, 17.0f * u, ss.list[0], ss.list[1] + 30.0f * u, ss.list[2] - ss.list[0], 30.0f * u, 1, UM_DIM, 0.0f,
-            false, "No keepers met yet. Explore the world to meet them.");
+            false, world_text("No keepers met yet. Explore the world to meet them."));
     /* the bar */
     {
         const float x0 = ss.bar[0], x1 = ss.bar[2], a = x1 - x0;
@@ -940,7 +948,7 @@ static void ss_paint_live(struct UiCanvas *c, const struct UmStyle *st, int mx, 
     {
         const int n = ss_requests(NULL, 0);
         um_button(c, st, ss.req[0], ss.req[1], ss.req[2], ss.req[3], UmB_Normal,
-            (!modal && ss_in(ss.req, mx, my)) ? UmS_Hot : UmS_Normal, 18.0f * u, "Requests");
+            (!modal && ss_in(ss.req, mx, my)) ? UmS_Hot : UmS_Normal, 18.0f * u, world_text("Requests"));
         if (n > 0)
         {
             char t[8];
@@ -1009,8 +1017,8 @@ static void ss_paint_menu(struct UiCanvas *c, const struct UmStyle *st, float ox
     const struct SsRow *r = ss_row_by_key(ss.menu_key);
     const TbBool fake = (r != NULL) && r->fake;
     TbBool fr_on = false;
-    const char *fr = ss_friend_label(&fr_on);
-    const char *labels[SS_MENU_ITEMS] = {"Send Message", fr, "Profile"};
+    const char *fr = world_text(ss_friend_label(&fr_on));
+    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Profile")};
     const TbBool on[SS_MENU_ITEMS] = {human || fake, (human && fr_on) || fake, human};
     for (int i = 0; i < SS_MENU_ITEMS; i++)
     {
@@ -1030,8 +1038,8 @@ static void ss_paint_menu(struct UiCanvas *c, const struct UmStyle *st, float ox
         const unsigned al = (unsigned)(255.0f * a);
         const UiColour col = ss.note_good ? UIC(150, 236, 160, 255) : UIC(255, 170, 120, 255);
         ui_canvas_clip(c, (int)(ss.menu_r[0] - ox), (int)(y0 - oy), (int)(ss.menu_r[2] - ox), (int)(y0 + h - oy) + 1);
-        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 14.5f * u, 0.0f, ir[2] - ir[0] - 20.0f * u, ss.note), ir[0] - ox + 14.0f * u,
-            y0 - oy + 2.0f * u, ir[2] - ir[0] - 20.0f * u, 30.0f * u, 0, (col & 0x00FFFFFFu) | (al << 24), 0.0f, false, ss.note);
+        ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 14.5f * u, 0.0f, ir[2] - ir[0] - 20.0f * u, world_text(ss.note)), ir[0] - ox + 14.0f * u,
+            y0 - oy + 2.0f * u, ir[2] - ir[0] - 20.0f * u, 30.0f * u, 0, (col & 0x00FFFFFFu) | (al << 24), 0.0f, false, world_text(ss.note));
         ui_canvas_unclip(c);
     }
 }
@@ -1041,7 +1049,7 @@ static void ss_paint_requests(struct UiCanvas *c, const struct UmStyle *st, floa
     const float u = ss.u, x0 = ss.req_r[0] - ox, y0 = ss.req_r[1] - oy, x1 = ss.req_r[2] - ox;
     ss_window(c, st, x0, y0, x1, ss.req_r[3] - oy);
     ui_text_box(c, UiF_Head, 22.0f * u, x0 + 22.0f * u, y0 + 10.0f * u, x1 - x0 - 44.0f * u, 40.0f * u, 0, UM_BRIGHT, 0.0f, !st->flat,
-        "Friend Requests");
+        world_text("Friend Requests"));
     um_rule(c, st, x0 + 20.0f * u, y0 + 56.0f * u, x1 - 20.0f * u);
     TbBool any = false;
     for (int i = 0; i < SS_REQ_ROWS; i++)
@@ -1051,7 +1059,7 @@ static void ss_paint_requests(struct UiCanvas *c, const struct UmStyle *st, floa
             continue;
         any = true;
         const struct PlayerInfo *player = get_player(q);
-        const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : "Keeper";
+        const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper");
         const float ry = ss.req_btn[i][0][1], rh = ss.req_btn[i][0][3] - ry;
         const float nw = ss.req_btn[i][0][0] - ss.req_r[0] - 34.0f * u;
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 19.0f * u, 0.0f, nw, name), x0 + 22.0f * u, ry - oy, nw, rh, 0, UM_TEXT, 0.0f,
@@ -1060,13 +1068,13 @@ static void ss_paint_requests(struct UiCanvas *c, const struct UmStyle *st, floa
         {
             const float *br = ss.req_btn[i][b];
             um_button(c, st, br[0] - ox, br[1] - oy, br[2] - ox, br[3] - oy, b ? UmB_Primary : UmB_Danger,
-                ss_in(br, mx, my) ? UmS_Hot : UmS_Normal, 16.0f * u, b ? "Accept" : "Refuse");
+                ss_in(br, mx, my) ? UmS_Hot : UmS_Normal, 16.0f * u, b ? world_text("Accept") : world_text("Refuse"));
         }
     }
     if (!any)
-        ui_text_box(c, UiF_Body, 16.0f * u, x0, y0 + 62.0f * u, x1 - x0, 54.0f * u, 1, UM_DIM, 0.0f, false, "No Friend Requests.");
+        ui_text_box(c, UiF_Body, 16.0f * u, x0, y0 + 62.0f * u, x1 - x0, 54.0f * u, 1, UM_DIM, 0.0f, false, world_text("No Friend Requests."));
     um_button(c, st, ss.req_close[0] - ox, ss.req_close[1] - oy, ss.req_close[2] - ox, ss.req_close[3] - oy, UmB_Normal,
-        ss_in(ss.req_close, mx, my) ? UmS_Hot : UmS_Normal, 17.0f * u, "Close");
+        ss_in(ss.req_close, mx, my) ? UmS_Hot : UmS_Normal, 17.0f * u, world_text("Close"));
 }
 
 /******************************************************************************/
@@ -1082,11 +1090,11 @@ static const char *ssc_heading(int col)
 {
     if (MyScreenWidth < 900)
     {
-        if (col == SsC_Played) return "Played";
-        if (col == SsC_Creatures) return "Units";
-        if (col == SsC_Level) return "Lv";
+        if (col == SsC_Played) return world_text("Played");
+        if (col == SsC_Creatures) return world_text("Units");
+        if (col == SsC_Level) return world_text("Lv");
     }
-    return ssc_heads[col];
+    return world_text(ssc_heads[col]);
 }
 #define SSC_ROW_TIP_MS 700UL
 
@@ -1137,14 +1145,14 @@ static int ssc_plain(float units)
     return max(world_window_plain_cap(), (int)(units * ss.u + 0.5f));
 }
 
-/** "Requests", or "Requests (n)" while some wait. */
+/** world_text("Requests"), or "Requests (n)" while some wait. */
 static void ssc_req_label(char *out, size_t len)
 {
     const int n = ss_requests(NULL, 0);
     if (n > 0)
-        snprintf(out, len, "Requests (%d)", min(n, 99));
+        snprintf(out, len, world_text("Requests (%d)"), min(n, 99));
     else
-        snprintf(out, len, "Requests");
+        snprintf(out, len, "%s", world_text("Requests"));
 }
 
 static void ssc_layout(void)
@@ -1226,16 +1234,16 @@ static void ssc_layout(void)
     ssc.cap = max(max(4, (int)((float)ssc.bh * 0.42f)), min(world_window_plain_cap() + 2, (int)((float)ssc.bh * 0.55f)));
     const int by = ssc.wy + wh - (int)(foot_h * 0.5f) - ssc.bh / 2 - (int)(4.0f * u);
     const int bgap = (int)(12.0f * u), grow = (int)(ssc.bh * 1.3f);
-    const char *back = ss.compact ? "Profile" : "Return to Profile";
+    const char *back = ss.compact ? world_text("Profile") : world_text("Return to Profile");
     ss.back[0] = (float)(ssc.well[0] + (int)(10.0f * u));
     ss.back[1] = (float)by;
     ss.back[2] = ss.back[0] + (float)(world_window_display_width(back, ssc.cap) + grow);
     ss.back[3] = (float)(by + ssc.bh);
     ss.close[2] = (float)(ssc.wx + ww - (int)pad - (int)(10.0f * u));
-    ss.close[0] = ss.close[2] - (float)(world_window_display_width("Close", ssc.cap) + grow);
+    ss.close[0] = ss.close[2] - (float)(world_window_display_width(world_text("Close"), ssc.cap) + grow);
     ss.close[1] = (float)by;
     ss.close[3] = (float)(by + ssc.bh);
-    char req[32];
+    char req[64];
     ssc_req_label(req, sizeof(req));
     ss.req[2] = ss.close[0] - (float)bgap;
     ss.req[0] = ss.req[2] - (float)(world_window_display_width(req, ssc.cap) + grow);
@@ -1243,7 +1251,7 @@ static void ssc_layout(void)
     ss.req[3] = (float)(by + ssc.bh);
     {
         const int side_t = (int)(ssc.bh * 0.78f), pcap = ssc_plain(13.0f);
-        const char *label = ss.compact ? "Accept Requests" : "Accept Friend Requests";
+        const char *label = ss.compact ? world_text("Accept Requests") : world_text("Accept Friend Requests");
         const int tx = (int)ss.back[2] + 2 * bgap;
         ssc.tick[0] = tx;
         ssc.tick[1] = by + (ssc.bh - side_t) / 2;
@@ -1349,16 +1357,16 @@ static void ssc_row(int i, int k, TbBool hot, unsigned long now)
     /* the name, "(ai)", a friend's mark */
     {
         const int nx = (int)ss.col_x[SsC_Name] + (int)(10.0f * u), nw = (int)ss.col_x[SsC_Name + 1] - nx - (int)(10.0f * u);
-        const int tag_w = r->human ? 0 : world_window_plain_width(" (ai)", cap);
+        const int tag_w = r->human ? 0 : world_window_plain_width(world_text(" (ai)"), cap);
         const int fcap = ssc_plain(11.0f);
-        const int fr_w = r->friend_ ? world_window_plain_width("Friend", fcap) + (int)(22.0f * u) : 0;
+        const int fr_w = r->friend_ ? world_window_plain_width(world_text("Friend"), fcap) + (int)(22.0f * u) : 0;
         const int name_room = max(20, nw - tag_w - fr_w);
         const int w = min(name_room, world_window_plain_width(r->name, cap));
         world_window_plain(nx, ty, name_room, cap, 0, sel ? ssc_rgb(255, 236, 190) : world_window_ink(WwI_Bright), r->name);
         int x = nx + w;
         if (!r->human)
         {
-            world_window_plain(x, ty, tag_w, cap, 0, world_window_ink(WwI_Dim), " (ai)");
+            world_window_plain(x, ty, tag_w, cap, 0, world_window_ink(WwI_Dim), world_text(" (ai)"));
             x += tag_w;
         }
         if (r->friend_)
@@ -1367,11 +1375,11 @@ static void ssc_row(int i, int k, TbBool hot, unsigned long now)
             const int byy = y0 + (h - bh) / 2;
             LbDrawBox(bx, byy, bw, bh, ssc_rgb(22, 40, 18));
             ssc_outline(bx, byy, bw, bh, max(1, (int)(u + 0.5f)), world_window_ink(WwI_Green));
-            world_window_plain(bx, byy + (bh - fcap) / 2, bw, fcap, 1, world_window_ink(WwI_Green), "Friend");
+            world_window_plain(bx, byy + (bh - fcap) / 2, bw, fcap, 1, world_window_ink(WwI_Green), world_text("Friend"));
         }
     }
     /* the numbers */
-    char v[32];
+    char v[64];
     const int vals[5] = {r->level, r->creatures, r->rooms, r->spells, r->traps};
     for (int n = 0; n < 5; n++)
     {
@@ -1477,7 +1485,7 @@ static void ssc_draw_toggle(int mx, int my, TbBool modal)
     const int pcap = ssc_plain(13.0f);
     const int lx = ssc.tick[2] + (int)(10.0f * ss.u);
     world_window_plain(lx, (int)ss.toggle[1] + ((int)(ss.toggle[3] - ss.toggle[1]) - pcap) / 2, (int)ss.toggle[2] - lx, pcap, 0,
-        hot ? ssc_rgb(255, 228, 128) : world_window_ink(WwI_Bright), ss.compact ? "Accept Requests" : "Accept Friend Requests");
+        hot ? ssc_rgb(255, 228, 128) : world_window_ink(WwI_Bright), ss.compact ? world_text("Accept Requests") : world_text("Accept Friend Requests"));
 }
 
 /** The right click's menu, in the game's message box. */
@@ -1491,8 +1499,8 @@ static void ssc_draw_menu(int mx, int my, unsigned long now)
     const struct SsRow *r = ss_row_by_key(ss.menu_key);
     const TbBool fake = (r != NULL) && r->fake;
     TbBool fr_on = false;
-    const char *fr = ss_friend_label(&fr_on);
-    const char *labels[SS_MENU_ITEMS] = {"Send Message", fr, "Profile"};
+    const char *fr = world_text(ss_friend_label(&fr_on));
+    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Profile")};
     const TbBool on[SS_MENU_ITEMS] = {human || fake, (human && fr_on) || fake, human};
     const int cap = ssc_plain(15.0f);
     for (int i = 0; i < SS_MENU_ITEMS; i++)
@@ -1514,7 +1522,7 @@ static void ssc_draw_menu(int mx, int my, unsigned long now)
         const float *ir = ss.item_r[ss.note_item];
         const int ncap = ssc_plain(12.0f);
         world_window_plain((int)ir[0] + (int)(12.0f * u), (int)ir[3] + (int)(34.0f * u * ss_ease(a)) / 2 - ncap / 2,
-            (int)(ir[2] - ir[0]) - (int)(20.0f * u), ncap, 0, ss.note_good ? world_window_ink(WwI_Green) : ssc_rgb(255, 150, 100), ss.note);
+            (int)(ir[2] - ir[0]) - (int)(20.0f * u), ncap, 0, ss.note_good ? world_window_ink(WwI_Green) : ssc_rgb(255, 150, 100), world_text(ss.note));
     }
 }
 
@@ -1526,7 +1534,7 @@ static void ssc_draw_requests(int mx, int my)
     const int x0 = (int)ss.req_r[0], y0 = (int)ss.req_r[1], x1 = (int)ss.req_r[2], y1 = (int)ss.req_r[3];
     world_window_frame(x0, y0, x1 - x0, y1 - y0, ssc.fupp);
     world_window_display(x0 + (int)(22.0f * u), y0 + (int)(18.0f * u), x1 - x0 - (int)(44.0f * u), max(world_window_plain_cap() + 4, (int)(18.0f * u)), 1,
-        "Friend Requests");
+        world_text("Friend Requests"));
     LbDrawBox(x0 + (int)(20.0f * u), y0 + (int)(56.0f * u), x1 - x0 - (int)(40.0f * u), max(1, (int)(u * 1.4f + 0.5f)),
         world_window_ink(WwI_Rule));
     TbBool any = false;
@@ -1538,16 +1546,16 @@ static void ssc_draw_requests(int mx, int my)
             continue;
         any = true;
         const struct PlayerInfo *player = get_player(q);
-        const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : "Keeper";
+        const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper");
         const int ry = (int)ss.req_btn[i][0][1], rh = (int)(ss.req_btn[i][0][3] - ss.req_btn[i][0][1]);
         const int nw = (int)ss.req_btn[i][0][0] - x0 - (int)(34.0f * u);
         world_window_plain(x0 + (int)(22.0f * u), ry + (rh - cap) / 2, nw, cap, 0, world_window_ink(WwI_Bright), name);
         for (int b = 0; b < 2; b++)
-            ssc_button(ss.req_btn[i][b], mx, my, false, false, b ? "Accept" : "Refuse");
+            ssc_button(ss.req_btn[i][b], mx, my, false, false, b ? world_text("Accept") : world_text("Refuse"));
     }
     if (!any)
-        world_window_plain(x0, y0 + (int)(76.0f * u), x1 - x0, cap, 1, world_window_ink(WwI_Dim), "No Friend Requests.");
-    ssc_button(ss.req_close, mx, my, false, false, "Close");
+        world_window_plain(x0, y0 + (int)(76.0f * u), x1 - x0, cap, 1, world_window_ink(WwI_Dim), world_text("No Friend Requests."));
+    ssc_button(ss.req_close, mx, my, false, false, world_text("Close"));
     (void)y1;
 }
 
@@ -1592,14 +1600,14 @@ static void ssc_tip(int mx, int my, TbBool modal)
     char line[160];
     if (key == 1)
     {
-        SSC_HEAD("Accept Friend Requests");
-        SSC_ADD("On: other players can send you a Friend Request. Off: nobody can.", WwI_Bright);
+        SSC_HEAD(world_text("Accept Friend Requests"));
+        SSC_ADD(world_text("On: other players can send you a Friend Request. Off: nobody can."), WwI_Bright);
     } else if (key == 2)
     {
         const int n = ss_requests(NULL, 0);
-        SSC_HEAD("Friend Requests");
-        SSC_ADD("Requests from other players, each to Accept or Refuse. Friends are allied.", WwI_Bright);
-        snprintf(line, sizeof(line), "%d waiting.", n);
+        SSC_HEAD(world_text("Friend Requests"));
+        SSC_ADD(world_text("Requests from other players, each to Accept or Refuse. Friends are allied."), WwI_Bright);
+        snprintf(line, sizeof(line), world_text("%d waiting."), n);
         SSC_ADD(line, n > 0 ? WwI_Gold : WwI_Dim);
     } else
     {
@@ -1609,10 +1617,10 @@ static void ssc_tip(int mx, int my, TbBool modal)
         SSC_HEAD(r->name);
         if (r->human)
         {
-            SSC_ADD(r->friend_ ? "A player, your friend." : "A player of this world.", WwI_Bright);
-            SSC_ADD("Right-click: Send Message, Friend Request, Profile.", WwI_Gold);
+            SSC_ADD(r->friend_ ? world_text("A player, your friend.") : world_text("A player of this world."), WwI_Bright);
+            SSC_ADD(world_text("Right-click: Send Message, Friend Request, Profile."), WwI_Gold);
         } else
-            SSC_ADD("A computer keeper you have met.", WwI_Bright);
+            SSC_ADD(world_text("A computer keeper you have met."), WwI_Bright);
     }
 #undef SSC_HEAD
 #undef SSC_ADD
@@ -1670,11 +1678,10 @@ static void ssc_draw(void)
             else
                 keepers++;
         }
-        char sub[96];
-        snprintf(sub, sizeof(sub), "%d player%s, %d keeper%s met", players, (players == 1) ? "" : "s", keepers,
-            (keepers == 1) ? "" : "s");
+        char sub[128];
+        ss_summary(sub, sizeof(sub), players, keepers);
         world_window_display(ssc.wx + (int)(24.0f * u), ssc.wy + (int)(16.0f * u), ssc.ww - (int)(48.0f * u), max(world_window_plain_cap() + 6, (int)(20.0f * u)),
-            1, "Social");
+            1, world_text("Social"));
         world_window_plain(ssc.wx + (int)(24.0f * u), ssc.wy + (int)(48.0f * u), ssc.ww - (int)(48.0f * u), ssc_plain(12.0f), 1,
             world_window_ink(WwI_Dim), sub);
     }
@@ -1709,16 +1716,16 @@ static void ssc_draw(void)
     }
     if (ss.nrows == 0)
         world_window_plain((int)ss.list[0], (int)ss.list[1] + (int)(30.0f * u), (int)(ss.list[2] - ss.list[0]), ssc_plain(14.0f), 1,
-            world_window_ink(WwI_Dim), "No keepers met yet. Explore the world to meet them.");
+            world_window_ink(WwI_Dim), world_text("No keepers met yet. Explore the world to meet them."));
     ssc_draw_bar(mx, my, modal);
     /* the foot */
     {
-        char req[32];
+        char req[64];
         ssc_req_label(req, sizeof(req));
-        ssc_button(ss.back, mx, my, false, modal, ss.compact ? "Profile" : "Return to Profile");
+        ssc_button(ss.back, mx, my, false, modal, ss.compact ? world_text("Profile") : world_text("Return to Profile"));
         ssc_draw_toggle(mx, my, modal);
         ssc_button(ss.req, mx, my, false, modal, req);
-        ssc_button(ss.close, mx, my, false, modal, "Close");
+        ssc_button(ss.close, mx, my, false, modal, world_text("Close"));
     }
     if (ss.menu_open)
         ssc_draw_menu(mx, my, now);
@@ -1812,9 +1819,9 @@ void world_social_screen_draw(void)
         }
         if (no > 0)
         {
-            /* (the orb's middle 20 units right of sx: just left of the right-aligned "Online") */
+            /* (the orb's middle 20 units right of sx: just left of the right-aligned world_text("Online")) */
             const float online_w = ui_text_width(UiF_Body, ui_text_fit(UiF_Body, 16.0f * ss.u, 0.0f,
-                ss.col_x[SsC_Last + 1] - ss.col_x[SsC_Last] - 40.0f * ss.u - SS_LAST_PAD * ss.u, "Online"), 0.0f, "Online");
+                ss.col_x[SsC_Last + 1] - ss.col_x[SsC_Last] - 40.0f * ss.u - SS_LAST_PAD * ss.u, world_text("Online")), 0.0f, world_text("Online"));
             const float sx = ss.col_x[SsC_Last + 1] - SS_LAST_PAD * ss.u - online_w - 13.0f * ss.u - 9.5f * ss.u - 20.0f * ss.u;
             const float sw = 44.0f * ss.u, sy = ss.list[1];
             const int cw = (int)ceilf(sw + 32.0f * ss.u), ch = (int)ceilf(ss.list[3] - sy + 40.0f * ss.u);

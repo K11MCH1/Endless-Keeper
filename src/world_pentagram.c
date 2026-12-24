@@ -7,6 +7,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_pentagram.h"
 #include "world_pentagram_data.h"
 #include "world_assist.h"
@@ -43,7 +44,7 @@
 
 /* The Day of Rest notice; a joined keeper gets it from the server as this coded notice (not chat) */
 #define WPG_REST_MARK "\x01RS" /* (no hex digit after \x01: it would join the escape) */
-#define WPG_REST_TEXT "Tomorrow is your Day of Rest: no raids, no wild packs near you, dawn to dawn."
+#define WPG_REST_TEXT world_text("Tomorrow is your Day of Rest: no raids, no wild packs near you, dawn to dawn.")
 
 #ifdef __cplusplus
 extern "C" {
@@ -170,9 +171,9 @@ TbBool world_pentagram_can_learn(PlayerNumber plyr_idx, int node)
     return (p < n->max) && ((p > 0) || wpg_joined(plyr_idx, node));
 }
 
-const char *world_pentagram_why(PlayerNumber plyr_idx, int node)
+static const char *wpg_why(PlayerNumber plyr_idx, int node, TbBool local)
 {
-    static char buf[160];
+    static char buf[512];
     if ((node < 0) || (node >= WPG_NODES))
         return "";
     const struct WpgNode *n = &wpg_nodes[node];
@@ -189,18 +190,23 @@ const char *world_pentagram_why(PlayerNumber plyr_idx, int node)
         return "No Ability Points left";
     if ((n->kind == WpgK_Key) && (n->duo[0] != 255) && !wpg_gate_open(plyr_idx, n))
     {
-        snprintf(buf, sizeof(buf), "Needs %d points in each of %s and %s (%d and %d now)", WPG_DUO_GATE_POINTS,
-            wpg_foci_names[n->duo[0]], wpg_foci_names[n->duo[1]], world_pentagram_focus_points(plyr_idx, n->duo[0]),
+        snprintf(buf, sizeof(buf), local ? world_text("Needs %d points in each of %s and %s (%d and %d now)") : "Needs %d points in each of %s and %s (%d and %d now)", WPG_DUO_GATE_POINTS,
+            local ? world_text(wpg_foci_names[n->duo[0]]) : wpg_foci_names[n->duo[0]], local ? world_text(wpg_foci_names[n->duo[1]]) : wpg_foci_names[n->duo[1]], world_pentagram_focus_points(plyr_idx, n->duo[0]),
             world_pentagram_focus_points(plyr_idx, n->duo[1]));
         return buf;
     }
     if ((n->kind == WpgK_Key) && !wpg_gate_open(plyr_idx, n))
     {
-        snprintf(buf, sizeof(buf), "Needs %d points in %s (%d now)", WPG_GATE_POINTS, wpg_foci_names[n->group],
+        snprintf(buf, sizeof(buf), local ? world_text("Needs %d points in %s (%d now)") : "Needs %d points in %s (%d now)", WPG_GATE_POINTS, local ? world_text(wpg_foci_names[n->group]) : wpg_foci_names[n->group],
             world_pentagram_focus_points(plyr_idx, n->group));
         return buf;
     }
     return "Not joined to your web yet";
+}
+
+const char *world_pentagram_why(PlayerNumber plyr_idx, int node)
+{
+    return world_text(wpg_why(plyr_idx, node, true));
 }
 
 long world_pentagram_reset_cost(PlayerNumber plyr_idx)
@@ -259,7 +265,7 @@ void world_pentagram_packet_learn(PlayerNumber plyr_idx, const uint8_t *nodes, i
         if (!world_pentagram_can_learn(plyr_idx, node))
         {
             SYNCLOG("World: player %d may not learn Pentagram node %d (%s): %s", (int)plyr_idx, node,
-                (node < WPG_NODES) ? wpg_node_ids[node] : "?", (node < WPG_NODES) ? world_pentagram_why(plyr_idx, node) : "");
+                (node < WPG_NODES) ? wpg_node_ids[node] : "?", (node < WPG_NODES) ? wpg_why(plyr_idx, node, false) : "");
             return;
         }
         wpg_set_points(plyr_idx, node, world_pentagram_points(plyr_idx, node) + 1);
@@ -592,9 +598,9 @@ TbBool world_pentagram_omen_text(PlayerNumber plyr_idx, char *buf, size_t len)
         return false;
     const int raids = (s->omen & 0xFF) - 1;
     if (raids <= 0)
-        snprintf(buf, len, "No raid tomorrow");
+        snprintf(buf, len, "%s", world_text("No raid tomorrow"));
     else
-        snprintf(buf, len, "%d raid%s tomorrow", raids, (raids == 1) ? "" : "s");
+        snprintf(buf, len, raids == 1 ? world_text("%d raid tomorrow") : world_text("%d raids tomorrow"), raids);
     return true;
 }
 

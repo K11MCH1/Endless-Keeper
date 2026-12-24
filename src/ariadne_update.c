@@ -32,6 +32,7 @@
 #include "map_columns.h"
 #include "world_stream.h"
 #include "world_boss.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 
@@ -1714,7 +1715,8 @@ static NavColour get_navigation_colour(long stl_x, long stl_y)
     {
         return get_navigation_colour_for_door(stl_x, stl_y);
     }
-    if ((mapblk->flags & SlbAtFlg_Blocking) != 0 || forest_obstacle_at(stl_x,stl_y) || world_boss_throne_at(stl_x,stl_y))
+    if ((mapblk->flags & SlbAtFlg_Blocking) != 0 || forest_obstacle_at(stl_x,stl_y) || world_boss_throne_at(stl_x,stl_y) ||
+        ((mapblk->flags & SlbAtFlg_IsRoom) && bloody_fountain_at(stl_x,stl_y)))
     {
         return (NAVMAP_FLOORHEIGHT_MAX << NAVMAP_FLOORHEIGHT_BIT);
     }
@@ -1740,7 +1742,8 @@ static NavColour nav_page_colour(struct WorldPage *pg, int i, long x, long y)
     const struct Map *map = &pg->map[i];
     if (map->flags & SlbAtFlg_IsDoor)
         return get_navigation_colour_for_door(x, y);
-    if ((map->flags & SlbAtFlg_Blocking) || forest_obstacle_at(x, y) || world_boss_throne_at(x,y))
+    if ((map->flags & SlbAtFlg_Blocking) || forest_obstacle_at(x, y) || world_boss_throne_at(x,y) ||
+        ((map->flags & SlbAtFlg_IsRoom) && bloody_fountain_at(x,y)))
         return NAV_COL_BLOCKED;
     long col = get_mapblk_column_index(map);
     if (col <= 0 || col >= COLUMNS_COUNT)

@@ -19,6 +19,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "thing_physics.h"
+#include "world_undead.h"
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -661,7 +662,7 @@ TbBool creature_can_pass_through_wall_at(const struct Thing *creatng, const stru
 long thing_in_wall_at(const struct Thing *thing, const struct Coord3d *pos)
 {
     int radius = thing_collision_radius(thing);
-    // Base on the radius, determine bounds of the object
+    if (thing->class_id == TCls_Creature && bloody_fountain_overlaps(pos,radius)) return 1;
     MapCoord height_beg = pos->z.val;
     MapCoord height_end = height_beg + thing->clipbox_size_z;
     MapSubtlCoord stl_x_beg = coord_subtile(pos->x.val - radius);
@@ -684,6 +685,7 @@ long thing_in_wall_at(const struct Thing *thing, const struct Coord3d *pos)
 
 long thing_in_wall_at_with_radius(const struct Thing *thing, const struct Coord3d *pos, unsigned long radius)
 {
+    if (thing->class_id == TCls_Creature && bloody_fountain_overlaps(pos,radius)) return 1;
     MapCoord z_beg = pos->z.val;
     MapCoord z_end = z_beg + thing->clipbox_size_z;
     MapSubtlCoord stl_x_beg = coord_subtile(pos->x.val - radius);

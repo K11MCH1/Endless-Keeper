@@ -26,6 +26,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_workshop.h"
 
 #include <string.h>
@@ -884,7 +885,7 @@ TbBool world_workshop_tooltip(const struct GuiButton *gbtn, const char *text, ch
     char now[24], base[24];
     wws_gold_text(world_trapdoor_price_at(manufctr->tngclass, manufctr->tngmodel, level), now, sizeof(now));
     wws_gold_text(world_trapdoor_price_at(manufctr->tngclass, manufctr->tngmodel, 1), base, sizeof(base));
-    snprintf(out, out_len, "%s Price: %s Gold (%s at level 1, +%d Gold for each Workshop level). The Workshop builds its box once it is placed.",
+    snprintf(out, out_len, world_text("%s Price: %s Gold (%s at level 1, +%d Gold for each Workshop level). The Workshop builds its box once it is placed."),
         (text != NULL) ? text : "", now, base, WTD_LEVEL_STEP);
     return true;
 }

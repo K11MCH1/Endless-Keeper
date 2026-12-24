@@ -8,6 +8,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_hand.h"
 
 #include <stdlib.h>
@@ -202,9 +203,9 @@ void world_hand_level_news(int before, int after)
     const int stock = (my_player_number < PLAYERS_COUNT) ? game.conf.rules[my_player_number].gameplay.max_things_in_hand : 8;
     const int was = grip_at_level(before, stock), now = grip_at_level(after, stock);
     if (now > was)
-        message_add_fmt(MsgType_Player, my_player_number, "Your Hand can now hold %d creatures", now);
+        message_add_fmt(MsgType_Player, my_player_number, world_text("Your Hand can now hold %d creatures"), now);
     if ((before < WORLD_HAND_SLAP_LEVEL) && (after >= WORLD_HAND_SLAP_LEVEL))
-        message_add_fmt(MsgType_Player, my_player_number, "Your slap now hurries the creatures beside it");
+        message_add_fmt(MsgType_Player, my_player_number, "%s", world_text("Your slap now hurries the creatures beside it"));
 }
 
 /******************************************************************************/

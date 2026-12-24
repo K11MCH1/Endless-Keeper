@@ -39,6 +39,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "kfx/renderer/RendererManager.h"
 #include <math.h>
 #include <stdio.h>
@@ -55,6 +56,7 @@
 #include "bflib_vidraw.h"
 #include "kjm_input.h"
 #include "config_magic.h"
+#include "config_strings.h"
 #include "config_terrain.h"
 #include "custom_sprites.h"
 #include "dungeon_data.h"
@@ -456,12 +458,12 @@ static void lw_paint(TbBool base)
 #define S(v) ((v) * u)
     if (base)
     {
-        const char *title = lw_mode ? "Workshop Upgrades" : "Library Upgrades";
+        const char *title = lw_mode ? world_text("Workshop Upgrades") : world_text("Library Upgrades");
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(26.0f), 0.0f, S(LW_W - 2 * LW_E - 130.0f), title), X(LW_E), Y(18.0f),
             S(LW_W - 2 * LW_E - 130.0f), S(38.0f), 0, UM_BRIGHT, 0.0f, !st->flat, title);
         um_rule(c, st, X(LW_E), Y(LW_TOP), X(LW_W - LW_E));
-        um_heading(c, st, X(LW_ROOMS_X), Y(LW_HEAD_Y), S(22.0f), S(16.0f), lw_mode ? "Traps" : "Rooms");
-        um_heading(c, st, X(LW_SPELLS_X), Y(LW_HEAD_Y), S(22.0f), S(16.0f), lw_mode ? "Doors" : "Spells");
+        um_heading(c, st, X(LW_ROOMS_X), Y(LW_HEAD_Y), S(22.0f), S(16.0f), lw_mode ? world_text("Traps") : world_text("Rooms"));
+        um_heading(c, st, X(LW_SPELLS_X), Y(LW_HEAD_Y), S(22.0f), S(16.0f), lw_mode ? world_text("Doors") : world_text("Spells"));
         /* the line between the two sides */
         const float divx = (LW_ROOMS_X + LW_COL_W + LW_SPELLS_X) * 0.5f;
         const float t = max(1.0f, floorf(S(0.75f) + 0.5f));
@@ -482,7 +484,7 @@ static void lw_paint(TbBool base)
         float r[4];
         lw_rect(1, r);
         um_button(c, st, X(r[0]), Y(r[1]), X(r[0] + r[2]), Y(r[1] + r[3]), UmB_Normal,
-            lw_hot(1) ? ((lbDisplay.MLeftButton != 0) ? UmS_Down : UmS_Hot) : UmS_Normal, S(16.0f), "Close");
+            lw_hot(1) ? ((lbDisplay.MLeftButton != 0) ? UmS_Down : UmS_Hot) : UmS_Normal, S(16.0f), world_text("Close"));
     }
     {
         /* the upgrading switch (as the Social screen's): on, the workers level what is chosen for a fee */
@@ -500,10 +502,10 @@ static void lw_paint(TbBool base)
             ui_shadow_rrect(c, kx - kr, sy0 + rr - kr, kx + kr, sy0 + rr + kr, kr, S(4.0f), S(1.0f), UIC(0, 0, 0, 120));
         ui_fill_rrect(c, kx - kr, sy0 + rr - kr, kx + kr, sy0 + rr + kr, st->flat ? 0.0f : kr, UIC(255, 244, 222, 255),
             UIC(214, 196, 168, 255), false);
-        const char *label = on ? "Upgrading: On" : "Upgrading: Off";
+        const char *label = on ? world_text("Upgrading: On") : world_text("Upgrading: Off");
         ui_text_box(c, UiF_Body, S(17.0f), sx1 + S(14.0f), sy0, S(r[2] - 70.0f), sy1 - sy0, 0, on ? UM_TEXT : UM_DIM, 0.0f, !st->flat, label);
         /* what it costs, at the row's right (the fee, 2026-12-05) */
-        const char *note = on ? "Upgrading costs the Training Room's fee" : "Workers only research and manufacture";
+        const char *note = on ? world_text("Upgrading costs the Training Room's fee") : world_text("Workers only research and manufacture");
         const float nx0 = X(r[0] + r[2] + 10.0f), nx1 = X(LW_W - LW_E);
         if (nx1 - nx0 > S(80.0f))
             ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, S(14.0f), 0.0f, nx1 - nx0, note), nx0, sy0, nx1 - nx0, sy1 - sy0, 2, UM_DIM,
@@ -537,7 +539,7 @@ static void lw_paint(TbBool base)
         if (!e.owned)
             snprintf(line, sizeof(line), "?");
         else
-            snprintf(line, sizeof(line), "Lv %d", e.level);
+            snprintf(line, sizeof(line), world_text("Lv %d"), e.level);
         ui_text_box(c, UiF_Head, S(16.0f), x0 - S(8.0f), Y(r[1] + LW_ICON + 6.0f), x1 - x0 + S(16.0f), S(18.0f), 1,
             e.focus ? UM_GOLD_HI : (e.owned ? UM_TEXT : UM_DIM), 0.0f, !st->flat, line);
         if (e.owned && (e.level < e.top) && (e.need > 0))
@@ -547,8 +549,8 @@ static void lw_paint(TbBool base)
     struct WorldLevelEntry e = {0};
     if (!lw_focus_entry(&e) && !lw_entry_of(0, &e) && !lw_entry_of(LW_SPELL_BASE, &e))
         ui_text_box(c, UiF_Body, S(16.0f), X(LW_E), Y(LW_GRID_Y + 120.0f), S(LW_W - 2 * LW_E), S(36.0f), 1, UM_DIM, 0.0f, !st->flat,
-            lw_mode ? "Nothing to level: build a Workshop and gain traps and doors first." :
-            "Nothing to level: build a Library and gain rooms and spells first.");
+            lw_mode ? world_text("Nothing to level: build a Workshop and gain traps and doors first.") :
+            world_text("Nothing to level: build a Library and gain rooms and spells first."));
 #undef X
 #undef Y
 #undef S
@@ -593,9 +595,9 @@ static void grave_panel(struct GuiMenu *gmnu)
     const int close = lw_hot(1) ? (lbDisplay.MLeftButton ? UmS_Down : UmS_Hot) : UmS_Normal;
     const float mouse_x = (GetMouseX() - lw_px) / u, mouse_y = (GetMouseY() - lw_py) / u;
     struct GraveStatus bars[Ur_Count];
-    char info[Ur_Count][72], key[1024], army[48];
+    char info[Ur_Count][160], key[sizeof(panel.key)], army[64];
     int hover = -1;
-    snprintf(army,sizeof(army),"Army   %d / %d",(int)d->num_active_creatrs,capacity);
+    snprintf(army,sizeof(army),world_text("Army   %d / %d"),(int)d->num_active_creatrs,capacity);
     int len = snprintf(key,sizeof(key),"%s %d %d",army,close,(int)my_player_number);
     for (int n = 0; n < Ur_Count; ++n)
     {
@@ -603,31 +605,30 @@ static void grave_panel(struct GuiMenu *gmnu)
         const float x = LW_E + 384 * (n % 2), y = 112 + 86 * (n / 2);
         if (mouse_x >= x && mouse_x < x + 368 && mouse_y >= y && mouse_y < y + 78) hover = i;
         const struct GraveStatus s = bars[i] = grave_status(d,i);
-        char *line = info[i];
-        const size_t size = sizeof(info[i]);
+        char status[128];
+        char *line = s.order ? status : info[i];
+        const size_t size = sizeof(status);
         if (s.gate == Gr_Circle)
-            snprintf(line,size,"Reach Circle %d%s",world_undead_gate(i),i == Ur_Lord ? " and build a Temple" : "");
+            snprintf(line,size,i == Ur_Lord ? world_text("Reach Circle %d and build a Temple") : world_text("Reach Circle %d"),world_undead_gate(i));
         else if (s.gate != Gr_Open)
-            snprintf(line,size,"%s",locked[s.gate]);
+            snprintf(line,size,"%s",world_text(locked[s.gate]));
         else if ((!s.cost || s.order) && full)
-            snprintf(line,size,"Army full");
+            snprintf(line,size,"%s",world_text("Army full"));
         else if ((!s.cost || s.order) && d->total_money_owned < s.wage)
-            snprintf(line,size,"Needs %d gold",s.wage);
+            snprintf(line,size,world_text("Needs %d gold"),s.wage);
         else if (s.order)
-            snprintf(line,size,"Ready to rise");
+            snprintf(line,size,"%s",world_text("Ready to rise"));
         else if (world_undead_gate(i) && world_rules_item_how(world_undead_rule(i)) == WgrH_Unlocked)
-            snprintf(line,size,"%s",i == Ur_Lord ? "Temple" : "Graveyard");
+            snprintf(line,size,"%s",i == Ur_Lord ? world_text("Temple") : world_text("Graveyard"));
         else
-            snprintf(line,size,"%s",requirements[i]);
+            snprintf(line,size,"%s",world_text(requirements[i]));
         if (s.order)
-        {
-            char blocker[52];
-            snprintf(blocker,sizeof(blocker),"%.50s",line);
-            snprintf(line,size,"Queue %d   /   %s",s.order,blocker);
-        }
-        len += snprintf(key+len,sizeof(key)-len,"|%d %d %d %d %s",s.model,s.energy,s.cost,s.gate,line);
+            snprintf(info[i], sizeof(info[i]), world_text("Queue %d   /   %s"), s.order, status);
+        if (len >= 0 && len < (int)sizeof(key))
+            len += snprintf(key+len,sizeof(key)-len,"|%d %d %d %d %s",s.model,s.energy,s.cost,s.gate,info[i]);
     }
-    snprintf(key+len,sizeof(key)-len,"|%d",hover);
+    if (len >= 0 && len < (int)sizeof(key))
+        snprintf(key+len,sizeof(key)-len,"|%d",hover);
     const unsigned long start = LbTimerClock();
     if (um_host_begin(&panel,lw_pw+2*lw_margin,lw_ph+2*lw_margin,key))
     {
@@ -635,14 +636,14 @@ static void grave_panel(struct GuiMenu *gmnu)
 #define G(v) (m + (v) * u)
 #define GW_TEXT(font,sz,x,y,w,h,align,col,str) ui_text_box(c,font,ui_text_fit(font,(sz)*u,0,(w)*u,str),G(x),G(y),(w)*u,(h)*u,align,col,0,!st->flat,str)
         um_window(c,st,m,m,m+lw_pw,m+lw_ph);
-        GW_TEXT(UiF_Head,28,LW_E,18,375,38,0,UM_BRIGHT,"Graveyard");
+        GW_TEXT(UiF_Head,28,LW_E,18,375,38,0,UM_BRIGHT,world_text("Graveyard"));
         GW_TEXT(UiF_Body,17,416,18,226,38,2,full ? UM_EMBER : UM_GOLD,army);
         float r[4];
         lw_rect(1,r);
-        um_button(c,st,G(r[0]),G(r[1]),G(r[0]+r[2]),G(r[1]+r[3]),UmB_Normal,close,16*u,"Close");
+        um_button(c,st,G(r[0]),G(r[1]),G(r[0]+r[2]),G(r[1]+r[3]),UmB_Normal,close,16*u,world_text("Close"));
         um_rule(c,st,G(LW_E),G(68),G(LW_W-LW_E));
-        GW_TEXT(UiF_Head,18,LW_E,73,213,32,0,UM_GOLD_HI,"Necromantic Energy");
-        GW_TEXT(UiF_Body,16,244,73,536,32,2,UM_SOFT,"Burials charge all eligible Undead. Extra energy carries over.");
+        GW_TEXT(UiF_Head,18,LW_E,73,213,32,0,UM_GOLD_HI,world_text("Necromantic Energy"));
+        GW_TEXT(UiF_Body,16,244,73,536,32,2,UM_SOFT,world_text("Burials charge all eligible Undead. Extra energy carries over."));
         for (int n = 0; n < Ur_Count; ++n)
         {
             const int i = rows[n];
@@ -651,6 +652,11 @@ static void grave_panel(struct GuiMenu *gmnu)
             const TbBool open = s.gate == Gr_Open;
             const TbBool ready = open && s.order;
             const char *name = world_game_rules_item_for(&game.world_game_rules,world_undead_rule(i))->label;
+            if (s.model && install_info.lang_id != Lang_English)
+            {
+                const char *local = get_string(creature_stats_get(s.model)->namestr_idx);
+                if (local && *local) name = local;
+            }
             um_card(c,st,G(x),G(y),G(x+368),G(y+78));
             um_well(c,st,G(x+10),G(y+11),G(x+66),G(y+67),7*u);
             if (s.model)
@@ -666,9 +672,9 @@ static void grave_panel(struct GuiMenu *gmnu)
                 }
             }
             um_frame(c,st,G(x+10),G(y+11),G(x+66),G(y+67),7*u,hover==i || ready);
-            char amount[32];
+            char amount[64];
             if (s.cost) snprintf(amount,sizeof(amount),"%d / %d",s.energy,s.cost);
-            else snprintf(amount,sizeof(amount),"No corpse");
+            else snprintf(amount,sizeof(amount),"%s",world_text("No corpse"));
             GW_TEXT(UiF_Head,19,x+79,y+6,166,25,0,open ? UM_BRIGHT : UM_SOFT,name);
             GW_TEXT(UiF_Body,16,x+248,y+6,106,25,2,open ? UM_GOLD_HI : UM_DIM,amount);
             if (s.cost)
@@ -677,8 +683,8 @@ static void grave_panel(struct GuiMenu *gmnu)
                 um_rule(c,st,G(x+79),G(y+39),G(x+354));
             GW_TEXT(UiF_Body,16,x+79,y+48,275,23,0,!open ? UM_EMBER : ready ? UM_GOLD_HI : UM_SOFT,info[i]);
         }
-        const char *hint = hover >= Ur_Zombie ? affinity[hover] :
-            "Higher levels grant more energy. Hover over a creature to see which bodies give double.";
+        const char *hint = hover >= Ur_Zombie ? world_text(affinity[hover]) :
+            world_text("Higher levels grant more energy. Hover over a creature to see which bodies give double.");
         GW_TEXT(UiF_Body,16,LW_E,457,752,30,1,UM_SOFT,hint);
 #undef GW_TEXT
 #undef G
@@ -789,15 +795,15 @@ static void lw_tooltip(void)
         return; /* (an item not learnt yet keeps its secret: no tooltip; the user, 2026-11-26) */
     char lines[24][WORLD_LEVEL_LINE];
     const int n = world_level_entry_lines(my_player_number, e.entry, lines, 22);
-    char head[96], foot[128];
-    snprintf(head, sizeof(head), "%s%s", e.label, (e.kind_class == 1) ? " spell" : "");
+    char head[WORLD_LEVEL_LINE], foot[WORLD_LEVEL_LINE];
+    snprintf(head, sizeof(head), e.kind_class == 1 ? world_text("%s spell") : "%s", world_level_entry_label(&e));
     if (!e.owned)
-        snprintf(foot, sizeof(foot), "Not yours yet: learn it first (research books).");
+        snprintf(foot, sizeof(foot), "%s", world_text("Not yours yet: learn it first (research books)."));
     else if (e.level >= e.top)
-        snprintf(foot, sizeof(foot), "Level %d, its top level.", e.level);
+        snprintf(foot, sizeof(foot), world_text("Level %d, its top level."), e.level);
     else
-        snprintf(foot, sizeof(foot), "Level %d. %s", e.level, e.focus ? (lw_mode ? "The Workshop levels it now." : "The Library levels it now.") :
-            "Click to level it.");
+        snprintf(foot, sizeof(foot), world_text("Level %d. %s"), e.level, e.focus ? (lw_mode ? world_text("The Workshop levels it now.") : world_text("The Library levels it now.")) :
+            world_text("Click to level it."));
     const float u = lw_u;
     const TbBool flat = um_host_flat();
     const struct UmStyle stv = {u, flat};
@@ -979,13 +985,13 @@ static void lwc_background(struct GuiMenu *gmnu)
 #define U(v) ((v) * upp / 16)
     const int gx = gmnu->pos_x, gy = gmnu->pos_y;
     world_window_frame(gx, gy, gmnu->width, gmnu->height, upp);
-    world_window_display(gx + U(130), gy + U(16), U(LWC_W - 260), U(18), 1, lw_mode ? "Workshop Upgrades" : "Library Upgrades");
+    world_window_display(gx + U(130), gy + U(16), U(LWC_W - 260), U(18), 1, lw_mode ? world_text("Workshop Upgrades") : world_text("Library Upgrades"));
     const TbPixel rule = world_window_ink(WwI_Rule);
     const int lw = max((upp + 8) / 32, 1);
     LbDrawBox(gx + U(LWC_EDGE), gy + U(LWC_TOP - 6), U(LWC_W - 2 * LWC_EDGE), lw, rule);
     LbDrawBox(gx + U(LWC_W / 2), gy + U(LWC_TOP + 2), lw, U(LWC_FOOT_Y - LWC_TOP - 10), rule);
-    world_window_display(gx + U(LWC_ROOMS_X), gy + U(LWC_TOP + 4), U(LWC_COLS * LWC_CELL_W), U(12), 1, lw_mode ? "TRAPS" : "ROOMS");
-    world_window_display(gx + U(LWC_SPELLS_X), gy + U(LWC_TOP + 4), U(LWC_COLS * LWC_CELL_W), U(12), 1, lw_mode ? "DOORS" : "SPELLS");
+    world_window_display(gx + U(LWC_ROOMS_X), gy + U(LWC_TOP + 4), U(LWC_COLS * LWC_CELL_W), U(12), 1, lw_mode ? world_text("TRAPS") : world_text("ROOMS"));
+    world_window_display(gx + U(LWC_SPELLS_X), gy + U(LWC_TOP + 4), U(LWC_COLS * LWC_CELL_W), U(12), 1, lw_mode ? world_text("DOORS") : world_text("SPELLS"));
     LbDrawBox(gx + U(LWC_EDGE), gy + U(LWC_FOOT_Y - 8), U(LWC_W - 2 * LWC_EDGE), lw, rule);
     /* the foot: where the Library's research goes now, and its bar */
     struct WorldLevelEntry e = {0};
@@ -998,23 +1004,23 @@ static void lwc_background(struct GuiMenu *gmnu)
     const int fy = gy + U(LWC_FOOT_Y);
     if (found)
     {
-        char line[96];
+        char line[WORLD_LEVEL_LINE];
         const TbBool working = (world_level_speed(my_player_number, lw_mode, NULL) > 0);
-        snprintf(line, sizeof(line), "%s %s", working ? "Levelling:" : (lw_mode ? "Workshop idle:" : "Library idle:"), e.label);
+        snprintf(line, sizeof(line), "%s %s", working ? world_text("Levelling:") : (lw_mode ? world_text("Workshop idle:") : world_text("Library idle:")), world_level_entry_label(&e));
         world_window_plain(gx + U(LWC_EDGE), fy + (U(22) - cap) / 2, U(200), cap, 0,
             world_window_ink(working ? WwI_Bright : WwI_Dim), line);
         lwc_bar(gx + U(LWC_EDGE + 210), fy + U(5), U(LWC_W - 2 * LWC_EDGE - 210), U(12), e.bar, e.need);
     } else
         world_window_plain(gx + U(LWC_EDGE), fy + (U(22) - cap) / 2, U(LWC_W - 2 * LWC_EDGE), cap, 1,
-            world_window_ink(WwI_Dim), lw_mode ? "Nothing to level: build a Workshop and gain traps and doors first." :
-            "Nothing to level: build a Library and gain rooms and spells first.");
+            world_window_ink(WwI_Dim), lw_mode ? world_text("Nothing to level: build a Workshop and gain traps and doors first.") :
+            world_text("Nothing to level: build a Library and gain rooms and spells first."));
 #undef U
 }
 
 static void lwc_close_draw(struct GuiButton *gbtn)
 {
     const char *label = gbtn == lw_btn[LW_SWITCH] ?
-        (world_leveling_on(my_player_number, lw_mode) ? "Upgrade On" : "Upgrade Off") : "Close";
+        (world_leveling_on(my_player_number, lw_mode) ? world_text("Upgrade On") : world_text("Upgrade Off")) : world_text("Close");
     world_window_classic_bar(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, label,
         (gbtn->flags & LbBtnF_MouseOver) != 0, true);
 }
@@ -1066,7 +1072,7 @@ static void lwc_cell_draw(struct GuiButton *gbtn)
     if (!e.owned)
         snprintf(line, sizeof(line), "?");
     else
-        snprintf(line, sizeof(line), "Lv %d", e.level);
+        snprintf(line, sizeof(line), world_text("Lv %d"), e.level);
     const int fh = frame->SHeight * ps / 16;
     const int cap = max(9 * upp / 16, world_window_plain_cap());
     world_window_plain(gbtn->scr_pos_x - 3 * upp / 16, y + fh + 3 * upp / 16, gbtn->width + 6 * upp / 16, cap, 1,
@@ -1089,15 +1095,15 @@ static void lwc_tooltip(void)
 #define U(v) ((v) * upp / 16)
     char lines[24][WORLD_LEVEL_LINE];
     const int n = world_level_entry_lines(my_player_number, e.entry, lines, 22);
-    char head[96], foot[128];
-    snprintf(head, sizeof(head), "%s%s", e.label, (e.kind_class == 1) ? " spell" : "");
+    char head[WORLD_LEVEL_LINE], foot[WORLD_LEVEL_LINE];
+    snprintf(head, sizeof(head), e.kind_class == 1 ? world_text("%s spell") : "%s", world_level_entry_label(&e));
     if (!e.owned)
-        snprintf(foot, sizeof(foot), "Not yours yet: learn it first (research books).");
+        snprintf(foot, sizeof(foot), "%s", world_text("Not yours yet: learn it first (research books)."));
     else if (e.level >= e.top)
-        snprintf(foot, sizeof(foot), "Level %d, its top level.", e.level);
+        snprintf(foot, sizeof(foot), world_text("Level %d, its top level."), e.level);
     else
-        snprintf(foot, sizeof(foot), "Level %d. %s", e.level, e.focus ? (lw_mode ? "The Workshop levels it now." : "The Library levels it now.") :
-            "Click to level it.");
+        snprintf(foot, sizeof(foot), world_text("Level %d. %s"), e.level, e.focus ? (lw_mode ? world_text("The Workshop levels it now.") : world_text("The Library levels it now.")) :
+            world_text("Click to level it."));
     const int cap = max(U(9), world_window_plain_cap());
     const int row = cap + U(5);
     int w = world_window_display_width(head, U(13)) + U(24);

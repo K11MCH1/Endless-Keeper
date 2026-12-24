@@ -20,6 +20,7 @@
 #include "bflib_sprfnt.h"
 #include "bflib_sprite.h"
 #include "config.h"
+#include "config_keeperfx.h"
 #include "frontend.h"
 #include "front_simple.h"
 #include "globals.h"
@@ -1024,6 +1025,48 @@ static int face_kern(struct UiFace *face, uint32_t left, uint32_t right)
     return k->advance;
 }
 
+/* Keep the normal face for text it covers. Measure and paint missing characters
+   with the same local fallback. The game language changes only on restart. */
+static struct UiFace *glyph_face(struct UiFace *base, uint32_t cp)
+{
+    if (cp < 128 || face_advance(base, cp).glyph)
+        return base;
+    static struct UiFace fallback;
+    if (fallback.state == 0)
+    {
+        fallback.state = -1;
+#ifdef _WIN32
+        const char *file = "segoeui.ttf";
+        switch (install_info.lang_id)
+        {
+        case Lang_ChineseInt: file = "msyh.ttc"; break;
+        case Lang_ChineseTra: file = "msjh.ttc"; break;
+        case Lang_Japanese: file = "msgothic.ttc"; break;
+        case Lang_Korean: file = "malgun.ttf"; break;
+        }
+        const char *root = getenv("WINDIR");
+        char path[512];
+        snprintf(path, sizeof(path), "%s\\Fonts\\%s", root && *root ? root : "C:\\Windows", file);
+        if (face_try(&fallback, path))
+            fallback.state = 1;
+#else
+        static const char *const paths[] = {
+            "/system/fonts/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        };
+        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i)
+            if (face_try(&fallback, paths[i]))
+            {
+                fallback.state = 1;
+                break;
+            }
+#endif
+    }
+    return fallback.state > 0 && face_advance(&fallback, cp).glyph ? &fallback : base;
+}
+
 float ui_text_width(int font, float px, float spacing, const char *text)
 {
     struct UiFace *face = face_get(font);
@@ -1031,20 +1074,73 @@ float ui_text_width(int font, float px, float spacing, const char *text)
         return 0.0f;
     if (face == NULL)
         return bitmap_width(px, spacing, text);
-    const float scale = stbtt_ScaleForMappingEmToPixels(&face->info, floorf(px * 4.0f) / 4.0f);
+    const float rounded = floorf(px * 4.0f) / 4.0f;
+    float scale = 0.0f;
     float w = 0.0f;
     uint32_t prev = 0;
+    struct UiFace *last = NULL;
     int n = 0;
     while (*text)
     {
-        const uint32_t cp = next_cp(&text);
-        if (prev != 0)
-            w += (float)face_kern(face, prev, cp) * scale;
-        w += (float)face_advance(face, cp).advance * scale + spacing + face->bold * px;
+        uint32_t cp = next_cp(&text);
+        struct UiFace *current = glyph_face(face, cp);
+        struct UiAdvance metric = face_advance(current, cp);
+        if (!metric.glyph)
+        {
+            cp = '?';
+            metric = face_advance(current, cp);
+        }
+        if (current != last)
+            scale = stbtt_ScaleForMappingEmToPixels(&current->info, rounded);
+        if (prev != 0 && current == last)
+            w += (float)face_kern(current, prev, cp) * scale;
+        w += (float)metric.advance * scale + spacing + current->bold * px;
         prev = cp;
+        last = current;
         n++;
     }
     return (n > 0) ? w - spacing : 0.0f;
+}
+
+int ui_text_line_bytes(int font, float px, float width, const char *text, char *buf, int capacity)
+{
+    if (!buf || capacity <= 0)
+        return 0;
+    int best = 0;
+    int end = 0;
+    while (text[end] && text[end] != '\n')
+    {
+        while (text[end] && text[end] != ' ' && text[end] != '\n')
+            ++end;
+        if (end >= capacity)
+            break;
+        memcpy(buf, text, end);
+        buf[end] = '\0';
+        if (ui_text_width(font, px, 0, buf) > width)
+            break;
+        best = end;
+        if (text[end] != ' ')
+            break;
+        ++end;
+    }
+    if (best == 0 && *text && *text != '\n')
+    {
+        const char *p = text;
+        while (*p && *p != '\n')
+        {
+            next_cp(&p);
+            end = (int)(p - text);
+            if (end >= capacity)
+                break;
+            memcpy(buf, text, end);
+            buf[end] = '\0';
+            if (best && ui_text_width(font, px, 0, buf) > width)
+                break;
+            best = end;
+        }
+    }
+    buf[best] = '\0';
+    return best;
 }
 
 float ui_text_cap(int font, float px)
@@ -1063,11 +1159,12 @@ float ui_text_fit(int font, float px, float spacing, float max_w, const char *te
     return max(1.0f, px * max_w / w);
 }
 
-static void text_pass(struct UiCanvas *c, struct UiFace *face, int font, float px, float x, float baseline, UiColour col,
+static void text_pass(struct UiCanvas *c, struct UiFace *base, int font, float px, float x, float baseline, UiColour col,
     float spacing, const char *text)
 {
     const int px_q = max(4, (int)floorf(px * 4.0f));
-    const float scale = stbtt_ScaleForMappingEmToPixels(&face->info, (float)px_q / 4.0f);
+    struct UiFace *last = NULL;
+    float scale = 0.0f;
     const unsigned ca8 = col >> 24;
     const int by = (int)floorf(baseline + 0.5f);
     float pen = x;
@@ -1075,13 +1172,16 @@ static void text_pass(struct UiCanvas *c, struct UiFace *face, int font, float p
     while (*text)
     {
         uint32_t cp = next_cp(&text);
+        struct UiFace *face = glyph_face(base, cp);
+        if (face != last)
+            scale = stbtt_ScaleForMappingEmToPixels(&face->info, (float)px_q / 4.0f);
         struct UiAdvance metric = face_advance(face, cp);
         if (metric.glyph == 0)
         {
             cp = '?';
             metric = face_advance(face, cp);
         }
-        if (prev != 0)
+        if (prev != 0 && last == face)
             pen += (float)face_kern(face, prev, cp) * scale;
         const int ix = (int)floorf(pen);
         const int shift = (int)((pen - (float)ix) * 4.0f) & 3;
@@ -1104,6 +1204,7 @@ static void text_pass(struct UiCanvas *c, struct UiFace *face, int font, float p
             }
         }
         pen += (float)metric.advance * scale + spacing + face->bold * px;
+        last = face;
         prev = cp;
     }
 }

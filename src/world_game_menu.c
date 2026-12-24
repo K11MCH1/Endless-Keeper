@@ -31,6 +31,8 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
+#include "world_progress.h"
 #include "world_game_menu.h"
 #include "ui_edit.h"
 #include "front_classic.h"
@@ -98,6 +100,7 @@
 #include "world_side_panel.h"
 #include "world_touch.h"
 #include "world_assist.h"
+#include "world_keepsake.h"
 #include "world_stream.h"
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/save/SaveManager.h"
@@ -707,7 +710,7 @@ static struct {
     char fps[32];
     int nres;
     char res_value[GM_RES_N][24];
-    char res_label[GM_RES_N][40];
+    char res_label[GM_RES_N][96];
     /* the packets a setting sends (a user preference, the view), one a turn */
     int nact;
     struct GmAct act[8];
@@ -873,13 +876,13 @@ static void gm_mode_label(const char *v, char *out, size_t len)
     int w = 0, h = 0;
     char kind = '\0';
     if (gm_eq(v, "DESKTOP"))
-        snprintf(out, len, "Match Desktop");
+        snprintf(out, len, "%s", world_text("Match Desktop"));
     else if (gm_eq(v, "DESKTOP_FULL"))
-        snprintf(out, len, "Fullscreen (Match Desktop)");
+        snprintf(out, len, "%s", world_text("Fullscreen (Match Desktop)"));
     else if ((sscanf(v, "%dx%d%c", &w, &h, &kind) == 3) && (w > 0) && (h > 0) && ((kind == 'w') || (kind == 'W')))
-        snprintf(out, len, "%dx%d, Windowed", w, h);
+        snprintf(out, len, world_text("%dx%d, Windowed"), w, h);
     else if ((w > 0) && (h > 0) && ((kind == 'x') || (kind == 'X')))
-        snprintf(out, len, "%dx%d, Fullscreen", w, h);
+        snprintf(out, len, world_text("%dx%d, Fullscreen"), w, h);
     else
         snprintf(out, len, "%s", v);
 }
@@ -925,17 +928,17 @@ void world_game_menu_prewarm(void)
 static void gm_res_list(void)
 {
     gm.nres = 0;
-    gm_res_add("DESKTOP", "Match Desktop");
-    gm_res_add("DESKTOP_FULL", "Fullscreen (Match Desktop)");
+    gm_res_add("DESKTOP", world_text("Match Desktop"));
+    gm_res_add("DESKTOP_FULL", world_text("Fullscreen (Match Desktop)"));
     gm_modes_fetch();
     for (int i = 0; i < gm_modes.n; i++)
     {
-        char v[24], l[40];
+        char v[24], l[96];
         snprintf(v, sizeof(v), "%dx%dx32", gm_modes.w[i], gm_modes.h[i]);
-        snprintf(l, sizeof(l), "%dx%d, Fullscreen", gm_modes.w[i], gm_modes.h[i]);
+        snprintf(l, sizeof(l), world_text("%dx%d, Fullscreen"), gm_modes.w[i], gm_modes.h[i]);
         gm_res_add(v, l);
         snprintf(v, sizeof(v), "%dx%dw32", gm_modes.w[i], gm_modes.h[i]);
-        snprintf(l, sizeof(l), "%dx%d, Windowed", gm_modes.w[i], gm_modes.h[i]);
+        snprintf(l, sizeof(l), world_text("%dx%d, Windowed"), gm_modes.w[i], gm_modes.h[i]);
         gm_res_add(v, l);
     }
     char cur[24];
@@ -945,7 +948,7 @@ static void gm_res_list(void)
     for (int i = 0; i < gm.nres; i++)
         if (gm_eq(gm.res_value[i], cur))
             return;
-    char l[40];
+    char l[96];
     gm_mode_label(cur, l, sizeof(l));
     gm_res_add(cur, l);
 }
@@ -1282,6 +1285,14 @@ static TbBool gm_pending(int i)
     return !gm_eq(gm.val[i], gm.was[i]);
 }
 
+static const char *gm_choice_label(const struct GmOpt *o, int index)
+{
+    /* The lobby's "Full" means no places left. Here it means all CPU cores. */
+    if (o->ch == gm_cores && index == 2 && install_info.lang_id != Lang_English && install_info.lang_id != Lang_Unset)
+        return world_text("All cores");
+    return world_text(o->ch[index].label);
+}
+
 static const char *gm_value_text(int i, char *buf, size_t len)
 {
     const struct GmOpt *o = &gm_opts[i];
@@ -1290,7 +1301,7 @@ static const char *gm_value_text(int i, char *buf, size_t len)
     if (o->special>=GmX_AssistPoints && o->special<GmX_AssistBuild && !v && gm_plan.mode>=0)
     {
         const int policy=world_assist_default(gm_plan.mode,o->special-GmX_AssistPoints);
-        snprintf(buf,len,"Preset (%s)",policy==2 ? "Advice" : gm_permission[policy].label);
+        snprintf(buf, len, world_text("Preset (%s)"), policy == 2 ? world_text("Advice") : world_text(gm_permission[policy].label));
         return buf;
     }
     switch (o->special)
@@ -1304,16 +1315,16 @@ static const char *gm_value_text(int i, char *buf, size_t len)
         return ((v >= 0) && (v < gm.nres)) ? gm.res_label[v] : "-";
     case GmX_FpsMax:
         if (v <= 0)
-            return "No Limit";
+            return world_text("No Limit");
         snprintf(buf, len, "%d", v);
         return buf;
     default:
         break;
     }
     if ((o->kind == GmK_Toggle) || (o->kind == GmK_Choice))
-        return ((v >= 0) && (v < o->nch)) ? o->ch[v].label : "-";
+        return ((v >= 0) && (v < o->nch)) ? gm_choice_label(o, v) : "-";
     if ((v == 0) && (o->key != NULL) && (strcmp(o->key, "POINTER_SENSITIVITY") == 0))
-        return "System";
+        return world_text("System");
     snprintf(buf, len, "%d%s", v, (o->unit != NULL) ? o->unit : "");
     return buf;
 }
@@ -1946,7 +1957,7 @@ static void gm_switch(struct UiCanvas *c, const struct UmStyle *st, const struct
 /** A small tag after an option's name: what its change waits for. */
 static float gm_tag(struct UiCanvas *c, const struct UmStyle *st, float x, float cy, int when, TbBool pending, TbBool paint)
 {
-    const char *text = (when == GmW_World) ? "NEXT WORLD" : "RESTART";
+    const char *text = (when == GmW_World) ? world_text("NEXT WORLD") : world_text("RESTART");
     const float u = st->u, px = 11.0f * u, w = ui_text_width(UiF_Body, px, 0.6f * u, text) + 14.0f * u, h = 19.0f * u;
     if (!paint)
         return w;
@@ -2007,7 +2018,7 @@ static void gm_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, fl
             col = ((centry->flags & CEF_Unloadable) != 0) ? UM_DIM : UM_BRIGHT;
         } else
         {
-            text = "New Save";
+            text = world_text("New Save");
             col = UM_DIM;
         }
         const float tw = rw - 28.0f * u;
@@ -2028,7 +2039,7 @@ static void gm_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, fl
             UM_BRIGHT, 0.0f, !flat, name);
         const TbBool waiting = gm.defining && (gm.defining_key == row->key);
         char kt[128];
-        const char *v = waiting ? "Press a key (Esc cancels)" : gm_key_text(row->key, kt, sizeof(kt));
+        const char *v = waiting ? world_text("Press a key (Esc cancels)") : gm_key_text(row->key, kt, sizeof(kt));
         const float vw = rw * 0.45f - 24.0f * u;
         const UiColour vc = waiting ? UM_EMBER : (defined_keys_that_have_been_swapped[row->key] ? UM_GOLD_HI : UM_GOLD);
         ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 18.0f * u, 0.0f, vw, v), R.x1 - 12.0f * u - vw, R.y0, vw, rh, 2, vc,
@@ -2039,8 +2050,8 @@ static void gm_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, fl
     const struct GmOpt *o = &gm_opts[i];
     if (o->kind == GmK_Head)
     {
-        ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 21.0f * u, 0.6f * u, rw - 8.0f * u, o->label), R.x0 + 4.0f * u,
-            R.y0 + 12.0f * u, rw - 8.0f * u, rh - 18.0f * u, 0, UM_GOLD, 0.6f * u, !flat, o->label);
+        ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 21.0f * u, 0.6f * u, rw - 8.0f * u, world_text(o->label)), R.x0 + 4.0f * u,
+            R.y0 + 12.0f * u, rw - 8.0f * u, rh - 18.0f * u, 0, UM_GOLD, 0.6f * u, !flat, world_text(o->label));
         if (flat)
             ui_fill_rrect(c, R.x0, R.y1 - 4.0f * u, R.x1, R.y1 - 4.0f * u + 1.0f, 0.0f, UIC(104, 78, 36, 255), UIC(104, 78, 36, 255), false);
         else
@@ -2070,11 +2081,11 @@ static void gm_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, fl
     const TbBool tagged = (o->when != GmW_Live);
     const float tagw = tagged ? gm_tag(c, st, 0.0f, 0.0f, o->when, false, false) : 0.0f;
     const float lx = R.x0 + 14.0f * u, lmax = k.c.x0 - lx - 10.0f * u - (tagged ? tagw + 10.0f * u : 0.0f);
-    const float lpx = ui_text_fit(UiF_Body, 19.0f * u, 0.0f, fmaxf(10.0f, lmax), o->label);
-    ui_text_box(c, UiF_Body, lpx, lx, R.y0, fmaxf(10.0f, lmax), rh, 0, (off != NULL) ? UM_DIM : UM_BRIGHT, 0.0f, !flat, o->label);
+    const float lpx = ui_text_fit(UiF_Body, 19.0f * u, 0.0f, fmaxf(10.0f, lmax), world_text(o->label));
+    ui_text_box(c, UiF_Body, lpx, lx, R.y0, fmaxf(10.0f, lmax), rh, 0, (off != NULL) ? UM_DIM : UM_BRIGHT, 0.0f, !flat, world_text(o->label));
     if (tagged)
     {
-        const float lw = fminf(lmax, ui_text_width(UiF_Body, lpx, 0.0f, o->label));
+        const float lw = fminf(lmax, ui_text_width(UiF_Body, lpx, 0.0f, world_text(o->label)));
         gm_tag(c, st, lx + lw + 10.0f * u, (R.y0 + R.y1) * 0.5f, o->when, gm_pending(i), true);
     }
     const float cy = (k.c.y0 + k.c.y1) * 0.5f, ch = k.c.y1 - k.c.y0;
@@ -2085,7 +2096,7 @@ static void gm_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, fl
         const TbBool on = (gm_get(i) == 1);
         const int s = gm_hit_state(GmH_Value, i, 0, mx, my);
         gm_switch(c, st, &k.sw, on ? 1.0f : 0.0f, s != UmS_Normal);
-        const char *t = on ? o->ch[1].label : o->ch[0].label;
+        const char *t = on ? gm_choice_label(o, 1) : gm_choice_label(o, 0);
         ui_text_box(c, UiF_Body, 17.0f * u, k.c.x0, k.c.y0, k.sw.x0 - 12.0f * u - k.c.x0, ch, 2, on ? UM_GOLD_HI : UM_DIM,
             0.0f, !flat, t);
         break;
@@ -2174,7 +2185,7 @@ static void gm_restart_list(char *out, size_t len)
             continue;
         if (out[0] != '\0')
             str_append(out, len, ", ");
-        str_append(out, len, gm_opts[i].label);
+        str_append(out, len, world_text(gm_opts[i].label));
     }
 }
 
@@ -2182,24 +2193,24 @@ static void gm_paint_foot(struct UiCanvas *c, const struct UmStyle *st, float ox
 {
     const float u = st->u;
     um_button(c, st, gm.back.x0 - ox, gm.back.y0 - oy, gm.back.x1 - ox, gm.back.y1 - oy, UmB_Normal,
-        gm_hit_state(GmH_Back, -1, 0, mx, my), 18.0f * u, "Back");
+        gm_hit_state(GmH_Back, -1, 0, mx, my), 18.0f * u, world_text("Back"));
     char list[400];
     gm_restart_list(list, sizeof(list));
     char text[480];
     UiColour col = UM_DIM;
     if (list[0] != '\0')
     {
-        snprintf(text, sizeof(text), "Restart the game to apply: %s", list);
+        snprintf(text, sizeof(text), world_text("Restart the game to apply: %s"), list);
         col = UM_EMBER;
     } else if (gm.page == GmP_Keys)
-        snprintf(text, sizeof(text), "Click an action, then press its new key.");
+        snprintf(text, sizeof(text), "%s", world_text("Click an action, then press its new key."));
     else if (gm.page == GmP_SaveGame)
-        snprintf(text, sizeof(text), "%s", (gm.sl_edit >= 0) ? "Type the save's name; Enter saves it." :
-            "Tap a slot to name the save.");
+        snprintf(text, sizeof(text), "%s", (gm.sl_edit >= 0) ? world_text("Type the save's name; Enter saves it.") :
+            world_text("Tap a slot to name the save."));
     else if (gm.page == GmP_LoadGame)
-        snprintf(text, sizeof(text), "Tap a save to load it.");
+        snprintf(text, sizeof(text), "%s", world_text("Tap a save to load it."));
     else
-        snprintf(text, sizeof(text), "Point at an option to read what it does.");
+        snprintf(text, sizeof(text), "%s", world_text("Point at an option to read what it does."));
     const float x0 = gm.back.x1 + 16.0f * u - ox, x1 = gm.win.x1 - 22.0f * u - ox, w = fmaxf(10.0f, x1 - x0);
     float px = ui_text_fit(UiF_Body, 15.0f * u, 0.0f, w, text);
     if (px < 10.0f * u)
@@ -2207,12 +2218,12 @@ static void gm_paint_foot(struct UiCanvas *c, const struct UmStyle *st, float ox
         /* (too long for one line: the start, cut) */
         px = 10.0f * u;
         size_t n = strlen(text);
-        while ((n > 4) && (ui_text_width(UiF_Body, px, 0.0f, text) > w))
+        if (n > 3)
+            n -= 3;
+        while (n && ui_text_width(UiF_Body, px, 0.0f, text) > w)
         {
-            n--;
-            text[n] = '\0';
-            if (n > 3)
-                memcpy(text + n - 3, "...", 3);
+            do { --n; } while (n && ((unsigned char)text[n] & 0xc0) == 0x80);
+            memcpy(text + n, "...", 4);
         }
     }
     ui_text_box(c, UiF_Body, px, x0, gm.back.y0 - oy, w, gm.back.y1 - gm.back.y0, 2, col, 0.0f, !st->flat, text);
@@ -2259,7 +2270,7 @@ static void gm_paint_button(struct UiCanvas *c, const struct UmStyle *st, int b,
         um_well(c, st, x0, y0, x1, y1, rad);
         if (on)
             um_frame(c, st, x0, y0, x1, y1, rad, gm.pw_edit || (s != UmS_Normal));
-        char t[WORLD_ONLINE_PASSWORD_MAX + 8];
+        char t[WORLD_ONLINE_PASSWORD_MAX + 96];
         UiColour col = UM_TEXT;
         const char *pw = world_online_password();
         if (gm.pw_edit)
@@ -2275,14 +2286,14 @@ static void gm_paint_button(struct UiCanvas *c, const struct UmStyle *st, int b,
                 memset(t, '*', n);
                 t[n] = '\0';
             } else
-                snprintf(t, sizeof(t), "No password");
+                snprintf(t, sizeof(t), "%s", world_text("No password"));
             col = UIC(118, 108, 92, 255);
         } else if (pw[0] == '\0')
         {
 #ifdef KFX_ANDROID
-            snprintf(t, sizeof(t), "Tap to type a password");
+            snprintf(t, sizeof(t), "%s", world_text("Tap to type a password"));
 #else
-            snprintf(t, sizeof(t), "Click to type a password");
+            snprintf(t, sizeof(t), "%s", world_text("Click to type a password"));
 #endif
             col = UM_DIM;
         } else
@@ -2298,7 +2309,7 @@ static void gm_paint_button(struct UiCanvas *c, const struct UmStyle *st, int b,
         return;
     }
     const int kind = (id == GmB_Resume) ? UmB_Primary : UmB_Normal;
-    um_button(c, st, r->x0 - ox, r->y0 - oy, r->x1 - ox, r->y1 - oy, kind, s, 19.0f * u, gm_button_label(id));
+    um_button(c, st, r->x0 - ox, r->y0 - oy, r->x1 - ox, r->y1 - oy, kind, s, 19.0f * u, world_text(gm_button_label(id)));
     if ((id == GmB_Online) || (id == GmB_PassToggle))
     {
         const int os = (id == GmB_Online) ? world_online_state() : (world_online_password_on() ? 2 : 0);
@@ -2307,7 +2318,7 @@ static void gm_paint_button(struct UiCanvas *c, const struct UmStyle *st, int b,
             (r->y0 + r->y1) * 0.5f - oy + h * 0.5f};
         float on = (os == 2) ? 1.0f : (os == 1) ? 0.5f : 0.0f;
         gm_switch(c, st, &sw, on, false);
-        const char *t = (os == 2) ? "On" : (os == 1) ? "..." : "Off";
+        const char *t = (os == 2) ? world_text("On") : (os == 1) ? "..." : world_text("Off");
         ui_text_box(c, UiF_Body, 15.0f * u, sw.x0 - 70.0f * u, sw.y0, 60.0f * u, h, 2, (os == 2) ? UM_GOLD_HI : UM_DIM, 0.0f,
             !st->flat, t);
     }
@@ -2380,7 +2391,7 @@ static void gm_paint_base(struct UiCanvas *c, const struct UmStyle *st, float ox
 {
     const float u = st->u;
     um_window(c, st, gm.win.x0 - ox, gm.win.y0 - oy, gm.win.x1 - ox, gm.win.y1 - oy);
-    const char *t = gm_page_title(gm.page);
+    const char *t = world_text(gm_page_title(gm.page));
     const float w = gm.win.x1 - gm.win.x0, tx = gm.win.x0 - ox + 24.0f * u;
     ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 30.0f * u, 0.8f * u, w - 48.0f * u, t), tx, gm.win.y0 - oy + 16.0f * u,
         w - 48.0f * u, 44.0f * u, 1, UM_BRIGHT, 0.8f * u, !st->flat, t);
@@ -2389,7 +2400,7 @@ static void gm_paint_base(struct UiCanvas *c, const struct UmStyle *st, float ox
     {
         /* the Computer Assist header: its name between two rules */
         const struct GmR *a = &gm.assist_head;
-        const char *ht = "Computer Assist";
+        const char *ht = world_text("Computer Assist");
         const float sp = 0.5f * u, aw = a->x1 - a->x0;
         const float px = ui_text_fit(UiF_Head, fminf(21.0f * u, (a->y1 - a->y0) * 0.56f), sp, aw * 0.7f, ht);
         const float hw = ui_text_width(UiF_Head, px, sp, ht);
@@ -2606,33 +2617,11 @@ static int gm_wrap(struct UiCanvas *c, int font, float px, float x, float y, flo
     const char *p = text;
     while (*p != '\0')
     {
-        size_t best = 0, j = 0;
-        for (;;)
-        {
-            size_t e = j;
-            while (p[e] == ' ')
-                e++;
-            while ((p[e] != '\0') && (p[e] != ' '))
-                e++;
-            if ((e == j) || (e >= sizeof(buf)))
-                break;
-            memcpy(buf, p, e);
-            buf[e] = '\0';
-            if ((best > 0) && (ui_text_width(font, px, 0.0f, buf) > w))
-                break;
-            best = e;
-            j = e;
-            if (p[e] == '\0')
-                break;
-        }
-        if (best == 0)
-            best = min(strlen(p), sizeof(buf) - 1);
+        const int best = ui_text_line_bytes(font, px, w, p, buf, sizeof(buf));
+        if (best <= 0)
+            break;
         if (c != NULL)
-        {
-            memcpy(buf, p, best);
-            buf[best] = '\0';
             ui_text(c, font, px, x, y + (float)lines * lh + lh * 0.74f, col, 0.0f, shadow, buf);
-        }
         lines++;
         p += best;
         while (*p == ' ')
@@ -2674,7 +2663,7 @@ static void gm_assist_head_body(int k, char *head, char *body, size_t n)
 {
     char all[320];
     gm_assist_desc(k, all, sizeof(all));
-    snprintf(head, n, "%s", "Computer Assist");
+    snprintf(head, n, "%s", world_text("Computer Assist"));
     snprintf(body, n, "%s", all);
     char *colon = strchr(all, ':');
     if ((colon == NULL) || (colon == all) || (colon - all > 80))
@@ -2713,54 +2702,54 @@ TbBool world_game_menu_assist_tip(int k, char *head, char *body, size_t n)
     return true;
 }
 
-static int gm_tip_build(struct GmTipLine *L, char (*bufs)[320])
+static int gm_tip_build(struct GmTipLine *L, char (*bufs)[640])
 {
     int n = 0, nb = 0;
 #define TL(t, f, p, g, c, d) do { if (n < GM_TIP_LINES) { L[n].text = (t); L[n].font = (f); L[n].px = (p); L[n].gap = (g); \
     L[n].col = (c); L[n].dot = (d); n++; } } while (0)
     if (gm_tipst.kind == 3)
     {
-        TL(gm_button_label(gm_tipst.id), UiF_Head, 19.0f, 0.0f, UM_GOLD, false);
-        TL(gm_button_tip(gm_tipst.id), UiF_Body, 15.5f, 6.0f, UM_TEXT, false);
+        TL(world_text(gm_button_label(gm_tipst.id)), UiF_Head, 19.0f, 0.0f, UM_GOLD, false);
+        TL(world_text(gm_button_tip(gm_tipst.id)), UiF_Body, 15.5f, 6.0f, UM_TEXT, false);
         return n;
     }
     if (gm_tipst.kind == 4)
     {
         /* (the kind's own text, as the classic Computer Assist panel's tooltip: its name over what it does) */
-        gm_assist_head_body(gm_tipst.id, bufs[nb], bufs[nb + 1], 320);
+        gm_assist_head_body(gm_tipst.id, bufs[nb], bufs[nb + 1], sizeof(bufs[nb]));
         TL(bufs[nb], UiF_Head, 19.0f, 0.0f, UM_GOLD, false);
         TL(bufs[nb + 1], UiF_Body, 15.5f, 6.0f, UM_TEXT, false);
         nb += 2;
         if (gm_plan.ready && gm_plan.mode==gm_tipst.id && gm_assist_slot()==gm_tipst.id && !gm_assist_off())
         {
-            TL(gm_plan.task, UiF_Body, 15.5f, 8.0f, UM_GOLD, false);
-            TL(gm_plan.forecast, UiF_Body, 14.5f, 5.0f, UM_TEXT, false);
-            TL(gm_plan.advice, UiF_Body, 14.5f, 5.0f, UM_DIM, false);
+            TL(gm_plan.task_text, UiF_Body, 15.5f, 8.0f, UM_GOLD, false);
+            TL(gm_plan.forecast_text, UiF_Body, 14.5f, 5.0f, UM_TEXT, false);
+            TL(gm_plan.advice_text, UiF_Body, 14.5f, 5.0f, UM_DIM, false);
             return n;
         }
-        TL((gm_assist_slot() == gm_tipst.id) ? "The kind your assistant is now. Its button on the side panel turns it on and off." :
-            "Click to make your assistant this kind. Its button on the side panel turns it on and off.", UiF_Body, 14.5f, 8.0f,
+        TL(world_text((gm_assist_slot() == gm_tipst.id) ? "The kind your assistant is now. Its button on the side panel turns it on and off." :
+            "Click to make your assistant this kind. Its button on the side panel turns it on and off."), UiF_Body, 14.5f, 8.0f,
             UIC(214, 190, 140, 255), false);
         const char *off = gm_assist_off();
         if (off != NULL)
-            TL(off, UiF_Body, 14.5f, 8.0f, UM_DIM, false);
+            TL(world_text(off), UiF_Body, 14.5f, 8.0f, UM_DIM, false);
         return n;
     }
     if (gm_tipst.kind == 2)
     {
         TL(get_string(game_key_settings[gm_tipst.id].string_id), UiF_Head, 19.0f, 0.0f, UM_GOLD, false);
         char kt[128];
-        snprintf(bufs[nb], 320, "Now: %s. Click it, then press the new key (with Shift, Ctrl or Alt if you like). Escape "
-            "or a right-click cancels. A key another action had is swapped with it.", gm_key_text(gm_tipst.id, kt, sizeof(kt)));
+        snprintf(bufs[nb], sizeof(bufs[nb]), world_text("Now: %s. Click it, then press the new key (with Shift, Ctrl or Alt if you like). Escape "
+            "or a right-click cancels. A key another action had is swapped with it."), gm_key_text(gm_tipst.id, kt, sizeof(kt)));
         TL(bufs[nb], UiF_Body, 15.5f, 6.0f, UM_TEXT, false);
         nb++;
         return n;
     }
     const int i = gm_tipst.id;
     const struct GmOpt *o = &gm_opts[i];
-    TL(o->label, UiF_Head, 19.0f, 0.0f, UM_GOLD, false);
+    TL(world_text(o->label), UiF_Head, 19.0f, 0.0f, UM_GOLD, false);
     if (o->tip != NULL)
-        TL(o->tip, UiF_Body, 15.5f, 6.0f, UM_TEXT, false);
+        TL(world_text(o->tip), UiF_Body, 15.5f, 6.0f, UM_TEXT, false);
     const int cur = gm_get(i);
     if (o->special == GmX_Resolution)
     {
@@ -2774,12 +2763,12 @@ static int gm_tip_build(struct GmTipLine *L, char (*bufs)[320])
         const int ck = gm_eq(v, "DESKTOP") ? 0 : gm_eq(v, "DESKTOP_FULL") ? 1 :
             ((vl > 0) && ((v[vl - 3 < vl ? vl - 3 : 0] == 'w') || (v[vl - 3 < vl ? vl - 3 : 0] == 'W'))) ? 3 : 2;
         for (int k = 0; k < 4; k++)
-            TL(kinds[k], UiF_Body, 14.5f, (k == 0) ? 8.0f : 2.0f, (k == ck) ? UM_GOLD_HI : UM_SOFT, k == ck);
+            TL(world_text(kinds[k]), UiF_Body, 14.5f, (k == 0) ? 8.0f : 2.0f, (k == ck) ? UM_GOLD_HI : UM_SOFT, k == ck);
     } else if ((o->kind == GmK_Choice) && (o->nch > 0) && (o->ch[0].tip != NULL))
     {
         for (int k = 0; (k < o->nch) && (nb < 16); k++)
         {
-            snprintf(bufs[nb], 320, "%s - %s", o->ch[k].label, (o->ch[k].tip != NULL) ? o->ch[k].tip : "");
+            snprintf(bufs[nb], sizeof(bufs[nb]), "%s - %s", gm_choice_label(o, k), (o->ch[k].tip != NULL) ? world_text(o->ch[k].tip) : "");
             TL(bufs[nb], UiF_Body, 14.5f, (k == 0) ? 8.0f : 2.0f, (k == cur) ? UM_GOLD_HI : UM_SOFT, k == cur);
             nb++;
         }
@@ -2787,23 +2776,23 @@ static int gm_tip_build(struct GmTipLine *L, char (*bufs)[320])
     switch (o->when)
     {
     case GmW_Restart:
-        TL("Takes effect after the game is restarted.", UiF_Body, 14.5f, 8.0f, UM_EMBER, false);
+        TL(world_text("Takes effect after the game is restarted."), UiF_Body, 14.5f, 8.0f, UM_EMBER, false);
         break;
     case GmW_Launcher:
-        TL("Saved with the launcher's settings: takes effect the next time the launcher starts the game.", UiF_Body,
+        TL(world_text("Saved with the launcher's settings: takes effect the next time the launcher starts the game."), UiF_Body,
             14.5f, 8.0f, UM_EMBER, false);
         break;
     case GmW_World:
-        TL("Takes effect when a world is next loaded.", UiF_Body, 14.5f, 8.0f, UIC(214, 190, 140, 255), false);
+        TL(world_text("Takes effect when a world is next loaded."), UiF_Body, 14.5f, 8.0f, UIC(214, 190, 140, 255), false);
         break;
     default:
         break;
     }
     if ((o->special == GmX_Resolution) && gm.front)
-        TL("Your worlds start in it.", UiF_Body, 14.5f, 8.0f, UIC(214, 190, 140, 255), false);
+        TL(world_text("Your worlds start in it."), UiF_Body, 14.5f, 8.0f, UIC(214, 190, 140, 255), false);
     const char *off = gm_off_reason(i);
     if (off != NULL)
-        TL(off, UiF_Body, 14.5f, 8.0f, UM_DIM, false);
+        TL(world_text(off), UiF_Body, 14.5f, 8.0f, UM_DIM, false);
 #undef TL
     return n;
 }
@@ -2815,7 +2804,7 @@ static void gm_tip(void)
     if ((unsigned long)LbTimerClock() - gm_tipst.since < 400UL)
         return;
     struct GmTipLine L[GM_TIP_LINES];
-    static char bufs[16][320];
+    static char bufs[16][640];
     const int n = gm_tip_build(L, bufs);
     if (n <= 0)
         return;
@@ -3061,6 +3050,8 @@ static float cg_display_w(float px, const char *text)
 /** Splits text at its spaces into lines no wider than w (the last takes what is left). */
 static int cg_wrap(int ink, float px, float w, const char *text, char lines[][WORLD_WINDOW_LINE], int max_lines)
 {
+    if (!cg_front)
+        return world_window_plain_wrap(text, cg_cap(px), (int)w, lines, max_lines);
     int n = 0;
     const char *p = text;
     while ((p != NULL) && (*p != '\0') && (n < max_lines))
@@ -3619,7 +3610,7 @@ static void cg_window(const struct GmR *w)
 /** A small mark after an option's name: what its change waits for. */
 static float cg_tag(float x, float y0, float y1, int when, TbBool pending, TbBool paint)
 {
-    const char *text = (when == GmW_World) ? "Next World" : "Restart";
+    const char *text = (when == GmW_World) ? world_text("Next World") : world_text("Restart");
     const float u = gm.u, px = 13.0f * u;
     const float w = cg_text_w(CgI_Ember, px, text) + 12.0f * u, h = fminf(22.0f * u, y1 - y0);
     if (!paint)
@@ -3658,7 +3649,7 @@ static void gm_classic_row(int r, int mx, int my)
             ink = ((centry->flags & CEF_Unloadable) != 0) ? CgI_Dim : (s != UmS_Normal) ? CgI_Hot : CgI_Bright;
         } else
         {
-            text = "New Save";
+            text = world_text("New Save");
             ink = (s != UmS_Normal) ? CgI_Gold : CgI_Dim;
         }
         cg_text(R.x0 + 14.0f * u, R.y0, rw - 28.0f * u, rh, 0, ink, 19.0f * u, text);
@@ -3672,7 +3663,7 @@ static void gm_classic_row(int r, int mx, int my)
         cg_text(R.x0 + 14.0f * u, R.y0, rw * 0.55f - 14.0f * u, rh, 0, hot ? CgI_Hot : CgI_Bright, 18.0f * u,
             get_string(game_key_settings[row->key].string_id));
         char kt[128];
-        const char *v = waiting ? "Press a key (Esc cancels)" : gm_key_text(row->key, kt, sizeof(kt));
+        const char *v = waiting ? world_text("Press a key (Esc cancels)") : gm_key_text(row->key, kt, sizeof(kt));
         const float vw = rw * 0.45f - 24.0f * u;
         cg_text(R.x1 - 12.0f * u - vw, R.y0, vw, rh, 2, waiting ? CgI_Ember : CgI_Gold, 18.0f * u, v);
         cg_rule(R.x0 + 8.0f * u, R.y1 - 1.0f, R.x1 - 8.0f * u);
@@ -3682,7 +3673,7 @@ static void gm_classic_row(int r, int mx, int my)
     const struct GmOpt *o = &gm_opts[i];
     if (o->kind == GmK_Head)
     {
-        cg_display(R.x0 + 4.0f * u, R.y0 + 10.0f * u, rw - 8.0f * u, rh - 16.0f * u, 0, 28.0f * u, true, o->label);
+        cg_display(R.x0 + 4.0f * u, R.y0 + 10.0f * u, rw - 8.0f * u, rh - 16.0f * u, 0, 28.0f * u, true, world_text(o->label));
         cg_rule(R.x0, R.y1 - 5.0f * u, R.x1);
         return;
     }
@@ -3707,9 +3698,9 @@ static void gm_classic_row(int r, int mx, int my)
     const float lx = R.x0 + 14.0f * u;
     const float label_end = o->touch_only ? k.sw.x0 - 60.0f * u : k.c.x0;
     const float lmax = fmaxf(10.0f, label_end - lx - 10.0f * u - (tagged ? tagw + 10.0f * u : 0.0f));
-    cg_text(lx, R.y0, lmax, rh, 0, (off != NULL) ? CgI_Dim : hot_row ? CgI_Hot : CgI_Bright, 19.0f * u, o->label);
+    cg_text(lx, R.y0, lmax, rh, 0, (off != NULL) ? CgI_Dim : hot_row ? CgI_Hot : CgI_Bright, 19.0f * u, world_text(o->label));
     if (tagged)
-        cg_tag(lx + fminf(lmax, cg_text_w(CgI_Bright, 19.0f * u, o->label)) + 10.0f * u, R.y0, R.y1, o->when, gm_pending(i), true);
+        cg_tag(lx + fminf(lmax, cg_text_w(CgI_Bright, 19.0f * u, world_text(o->label))) + 10.0f * u, R.y0, R.y1, o->when, gm_pending(i), true);
     const float ch = k.c.y1 - k.c.y0;
     switch (o->kind)
     {
@@ -3721,7 +3712,7 @@ static void gm_classic_row(int r, int mx, int my)
         const struct GmR tk = {k.c.x1 - side * 1.1f, (k.c.y0 + k.c.y1 - side) * 0.5f, k.c.x1, (k.c.y0 + k.c.y1 + side) * 0.5f};
         cg_tick(&tk, on, (s == UmS_Hot) || (s == UmS_Down));
         cg_text(k.c.x0, k.c.y0, tk.x0 - 12.0f * u - side * 0.3f - k.c.x0, ch, 2, (off != NULL) ? CgI_Dim : on ? CgI_Gold : CgI_Dim,
-            17.0f * u, on ? o->ch[1].label : o->ch[0].label);
+            17.0f * u, on ? gm_choice_label(o, 1) : gm_choice_label(o, 0));
         break;
     }
     case GmK_Choice:
@@ -3791,7 +3782,7 @@ static void gm_classic_button(int b, int mx, int my)
         /* the password's box: stars for it, what is typed while typing; greyed while the toggle is off */
         const TbBool on = world_online_password_on();
         cg_well(r->x0, r->y0, r->x1, r->y1, on && (gm.pw_edit || (s != UmS_Normal)));
-        char t[WORLD_ONLINE_PASSWORD_MAX + 8];
+        char t[WORLD_ONLINE_PASSWORD_MAX + 96];
         int ink = CgI_Bright;
         const char *pw = world_online_password();
         const size_t n = min(strlen(pw), sizeof(t) - 1);
@@ -3806,7 +3797,7 @@ static void gm_classic_button(int b, int mx, int my)
             ink = on ? CgI_Bright : CgI_Grey;
         } else
         {
-            snprintf(t, sizeof(t), "%s", !on ? "No password" : "Click to type a password");
+            snprintf(t, sizeof(t), "%s", !on ? world_text("No password") : world_text("Click to type a password"));
             ink = on ? CgI_Dim : CgI_Grey;
         }
         cg_text(r->x0 + 16.0f * u, r->y0, (r->x1 - r->x0) - 32.0f * u, H, 0, ink, 17.0f * u, t);
@@ -3815,7 +3806,7 @@ static void gm_classic_button(int b, int mx, int my)
     const TbBool toggle = (id == GmB_Online) || (id == GmB_PassToggle);
     if (!toggle)
     {
-        cg_button(r, s, false, 1, gm_button_label(id));
+        cg_button(r, s, false, 1, world_text(gm_button_label(id)));
         return;
     }
     /* (the toggle's word at the left, its state and tick at the right) */
@@ -3824,16 +3815,16 @@ static void gm_classic_button(int b, int mx, int my)
     const struct GmR tk = {r->x1 - H * 0.55f - side, r->y0 + (H - side) * 0.5f, r->x1 - H * 0.55f, r->y0 + (H + side) * 0.5f};
     if (cg_front)
     {
-        cgf_plaque(r, s, false, H * 0.56f, gm_button_label(id));
+        cgf_plaque(r, s, false, H * 0.56f, world_text(gm_button_label(id)));
     } else
     {
         cg_button(r, s, false, 0, "");
         cg_display(r->x0 + H * 0.55f, r->y0 + ((s == UmS_Down) ? fmaxf(1.0f, u) : 0.0f), (r->x1 - r->x0) * 0.6f, H, 0, H * 0.62f,
-            false, gm_button_label(id));
+            false, world_text(gm_button_label(id)));
     }
     cg_tick(&tk, os == 2, false);
     cg_text(tk.x0 - 90.0f * u, r->y0, 80.0f * u, H, 2, (os == 2) ? CgI_Hot : CgI_Dim, 16.0f * u,
-        (os == 2) ? "On" : (os == 1) ? "..." : "Off");
+        (os == 2) ? world_text("On") : (os == 1) ? "..." : world_text("Off"));
 }
 
 /** A Computer Assist icon: the game's own sprite, its lit frame for the kind chosen (and under the pointer); dimmed
@@ -3871,13 +3862,13 @@ static void gm_classic_paint(int mx, int my)
         /* (the frontend's Options page: its plaques on the scenery, as the main menu's; in a game: in the window) */
         if (!cg_front)
             cg_window(&gm.win);
-        cg_title(gm_page_title(gm.page));
+        cg_title(world_text(gm_page_title(gm.page)));
         for (int b = 0; b < gm.nbtn; b++)
             gm_classic_button(b, mx, my);
         if (gm.assist)
         {
             const struct GmR *a = &gm.assist_head;
-            const char *ht = "Computer Assist";
+            const char *ht = world_text("Computer Assist");
             const float px = fminf(28.0f * u, (a->y1 - a->y0) * 0.66f), hw = cg_display_w(px, ht);
             const float cx = (a->x0 + a->x1) * 0.5f, cy = (a->y0 + a->y1) * 0.5f;
             cg_display(a->x0, a->y0, a->x1 - a->x0, a->y1 - a->y0, 1, px, true, ht);
@@ -3892,28 +3883,28 @@ static void gm_classic_paint(int mx, int my)
             cgf_box(gm.win.x0, gm.win.y0 + 70.0f * u, gm.win.x1, gm.win.y1, gm.u);
         else
             cg_window(&gm.win);
-        cg_title(gm_page_title(gm.page));
+        cg_title(world_text(gm_page_title(gm.page)));
         for (int k = 0; k < gm.shown; k++)
             gm_classic_row(gm.first[gm.page] + k, mx, my);
         cg_vscroll(mx, my);
-        cg_button(&gm.back, gm_hit_state(GmH_Back, -1, 0, mx, my), false, 1, "Back");
+        cg_button(&gm.back, gm_hit_state(GmH_Back, -1, 0, mx, my), false, 1, world_text("Back"));
         char list[400];
         gm_restart_list(list, sizeof(list));
         char text[480];
         int ink = CgI_Dim;
         if (list[0] != '\0')
         {
-            snprintf(text, sizeof(text), "Restart the game to apply: %s", list);
+            snprintf(text, sizeof(text), world_text("Restart the game to apply: %s"), list);
             ink = CgI_Ember;
         } else if (gm.page == GmP_Keys)
-            snprintf(text, sizeof(text), "Click an action, then press its new key.");
+            snprintf(text, sizeof(text), "%s", world_text("Click an action, then press its new key."));
         else if (gm.page == GmP_SaveGame)
-            snprintf(text, sizeof(text), "%s", (gm.sl_edit >= 0) ? "Type the save's name; Enter saves it." :
-                "Click a slot to name the save.");
+            snprintf(text, sizeof(text), "%s", (gm.sl_edit >= 0) ? world_text("Type the save's name; Enter saves it.") :
+                world_text("Click a slot to name the save."));
         else if (gm.page == GmP_LoadGame)
-            snprintf(text, sizeof(text), "Click a save to load it.");
+            snprintf(text, sizeof(text), "%s", world_text("Click a save to load it."));
         else
-            snprintf(text, sizeof(text), "Point at an option to read what it does.");
+            snprintf(text, sizeof(text), "%s", world_text("Point at an option to read what it does."));
         cg_text(gm.back.x1 + 16.0f * u, gm.back.y0, fmaxf(10.0f, gm.win.x1 - 22.0f * u - gm.back.x1 - 16.0f * u),
             gm.back.y1 - gm.back.y0, 2, ink, 15.0f * u, text);
     }
@@ -3928,7 +3919,7 @@ static void gm_classic_tip(void)
     if ((unsigned long)LbTimerClock() - gm_tipst.since < 400UL)
         return;
     struct GmTipLine L[GM_TIP_LINES];
-    static char bufs[16][320];
+    static char bufs[16][640];
     const int n = gm_tip_build(L, bufs);
     if (n <= 0)
         return;

@@ -26,7 +26,7 @@ void ui_edit_draw(void)
     if (!edit.menu || !LbIsTextInputActive()) return;
     int hover=edit_hover();
     char key[32];
-    snprintf(key,sizeof(key),"%d/%d/%d",hover,edit.secret,edit.all);
+    snprintf(key,sizeof(key),"%d/%d/%d/%d",hover,edit.secret,edit.all,(int)install_info.lang_id);
     edit_menu.name="editmenu";
     edit_menu.slot=UmSl_Edit;
     if (um_host_begin(&edit_menu,edit.w,4*edit.row,key))
@@ -43,7 +43,13 @@ void ui_edit_draw(void)
             TbBool off=edit.secret && (i==1 || i==2);
             if (hover==i && !off) ui_fill_rrect(c,3*u,y+2*u,c->w-3*u,y+edit.row-2*u,5*u,
                 UIC(162,58,22,255),UIC(99,32,17,255),false);
-            ui_text_box(c,UiF_Body,17*u,12*u,y,c->w-24*u,edit.row,0,off?UM_DIM:UM_BRIGHT,0,false,names[i]);
+            const char *label=world_text(names[i]);
+            const float width=c->w-24*u;
+            float room=width;
+#ifndef KFX_ANDROID
+            room-=ui_text_width(UiF_Body,14*u,0,keys[i])+8*u;
+#endif
+            ui_text_box(c,UiF_Body,ui_text_fit(UiF_Body,17*u,0,room,label),12*u,y,width,edit.row,0,off?UM_DIM:UM_BRIGHT,0,false,label);
 #ifndef KFX_ANDROID
             ui_text_box(c,UiF_Body,14*u,12*u,y,c->w-24*u,edit.row,2,off?UM_DIM:UM_GOLD_HI,0,false,keys[i]);
 #endif

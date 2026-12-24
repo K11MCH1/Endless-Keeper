@@ -49,7 +49,7 @@ void world_window_pencil(struct UiCanvas *c, float x0, float y0, float x1, float
  * Places are in pixels: (x, y) is the top left corner of the capitals themselves, `cap` their height, `w` the room
  * the line has; align 0 left, 1 centre, 2 right. A line too long for its room is drawn smaller, never cut. */
 enum WorldWindowInk { WwI_Bright, WwI_Dim, WwI_Gold, WwI_Rule, WwI_Green };
-#define WORLD_WINDOW_LINE 128
+#define WORLD_WINDOW_LINE 256
 /** A colour of the window's lettering. */
 unsigned char world_window_ink(int ink);
 /** Text to be read: the game's plain font in one colour over a dark shadow, at whole pixels where that is near. */
@@ -58,6 +58,7 @@ void world_window_plain(int x, int y, int w, int cap, int align, unsigned char c
 int world_window_plain_width(const char *text, int cap);
 /** The plain font's own capitals, in pixels: smaller than this its letters lose rows and columns. */
 int world_window_plain_cap(void);
+int world_window_plain_line_height(int cap);
 /** A Classic button with a fitted label and the game's lit border. */
 void world_window_classic_bar(int x, int y, int w, int h, const char *label, TbBool lit, TbBool enabled);
 /** Wrapped classic message anchored just below a control in screen coordinates. */

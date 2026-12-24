@@ -33,6 +33,8 @@
 #include "creature_states.h"
 #include "thing_navigate.h"
 #include "thing_physics.h"
+#include "ariadne.h"
+#include "bflib_math.h"
 #include "thing_stats.h"
 #include "world_circles.h"
 #include "world_outpost.h"
@@ -222,6 +224,60 @@ ThingModel undead_digger(PlayerNumber p, ThingModel configured)
         return configured;
     const int hand = get_id(creature_desc,"CRAWLING_HAND");
     return hand > 0 ? hand : configured;
+}
+
+/* Use the same room and centre as the renderer. The entire footprint is
+ * inside the winning 5x5, so movement needs only the local slab lookup. */
+static const struct Room *fountain_near(MapSubtlCoord x, MapSubtlCoord y)
+{
+    if (!world_mode_active()) return NULL;
+    const struct SlabMap *slb = get_slabmap_for_subtile(x,y);
+    if (slabmap_block_invalid(slb) || slb->kind != SlbT_BLOODY_POOL) return NULL;
+    const struct Room *room = room_get(slb->room_index);
+    if (!room_exists(room) || abs(x-room->central_stl_x)>4 || abs(y-room->central_stl_y)>4)
+        return NULL;
+    return bloody_fountain_fits(room,subtile_slab(room->central_stl_x),subtile_slab(room->central_stl_y)) ? room : NULL;
+}
+
+TbBool bloody_fountain_at(MapSubtlCoord x, MapSubtlCoord y)
+{
+    const struct Room *room = fountain_near(x,y);
+    if (!room) return false;
+    // Block cells cut by the round rim but leave the four corners open.
+    return abs(x-room->central_stl_x)<=2 && abs(y-room->central_stl_y)<=2 &&
+        abs(x-room->central_stl_x)+abs(y-room->central_stl_y)<4;
+}
+
+TbBool bloody_fountain_overlaps(const struct Coord3d *pos, long radius)
+{
+    const struct Room *room = fountain_near(pos->x.stl.num,pos->y.stl.num);
+    if (!room) return false;
+    const int dx=pos->x.val-subtile_coord_center(room->central_stl_x);
+    const int dy=pos->y.val-subtile_coord_center(room->central_stl_y);
+    const int limit=BLOODY_FOUNTAIN_RADIUS+radius;
+    return dx*dx+dy*dy < limit*limit;
+}
+
+/* Project an inward step onto the rim, retaining tangential motion and
+ * gravity. MAX_VELOCITY is one subtile, less than the radius of the bowl. */
+void bloody_fountain_clip_move(const struct Thing *thing, struct Coord3d *pos)
+{
+    const struct Room *room = fountain_near(pos->x.stl.num,pos->y.stl.num);
+    if (!room) return;
+    const int x=subtile_coord_center(room->central_stl_x);
+    const int y=subtile_coord_center(room->central_stl_y);
+    const int dx=pos->x.val-x, dy=pos->y.val-y;
+    const int limit=BLOODY_FOUNTAIN_RADIUS+thing_nav_sizexy(thing)/2;
+    const int length2=dx*dx+dy*dy;
+    if (length2>=limit*limit) return;
+    const int length=LbSqrL(length2);
+    if (length>0) {
+        pos->x.val=x+dx*(limit+2)/length;
+        pos->y.val=y+dy*(limit+2)/length;
+    } else {
+        pos->x.val=thing->mappos.x.val;
+        pos->y.val=thing->mappos.y.val;
+    }
 }
 
 TbBool bloody_pool_at(MapSubtlCoord x, MapSubtlCoord y)

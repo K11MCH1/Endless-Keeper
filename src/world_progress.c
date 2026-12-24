@@ -6,6 +6,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_progress.h"
 #include "world_assist.h"
 
@@ -27,6 +28,8 @@
 #include "player_instances.h"
 #include "dungeon_data.h"
 #include "config_terrain.h"
+#include "config_keeperfx.h"
+#include "config_strings.h"
 #include "config_magic.h"
 #include "world_social.h"
 #include "thing_creature.h"
@@ -684,6 +687,80 @@ static void set_tooltips(void)
             r >= WRL_FIRST_TRAP ? "Workshop" : "Library");
     for (int k = WORLD_HERO_BOOK_FIRST; k <= WORLD_OUTPOST_BOOK_KIND; k++)
         snprintf(game.box_tooltip[k], MESSAGE_TEXT_LEN, "Heroes' spellbook. Click on your ground to reveal its choices.");
+}
+
+/* Use the same localized room, power, trap and door names as the player's panel.
+   Keep the saved research identifiers and the AI's labels independent of language. */
+static const char *wpr_notice_name(int kind, int id, const char *english)
+{
+    if (install_info.lang_id == Lang_English || id <= 0)
+        return english;
+    if (strcmp(english, "Lair and Hatchery") == 0)
+        return world_text("Lair and Hatchery");
+    TextStringId name = 0;
+    switch (kind)
+    {
+    case WprK_Room:  name = get_room_kind_stats(id)->name_stridx; break;
+    case WprK_Power: name = get_power_name_strindex(id); break;
+    case WprK_Trap:  name = get_trap_model_stats(id)->name_stridx; break;
+    case WprK_Door:  name = get_door_model_stats(id)->name_stridx; break;
+    }
+    const char *label = name ? get_string(name) : NULL;
+    return label && label[0] ? label : english;
+}
+
+const char *world_progress_display_label(const char *label)
+{
+    for (int r = 0; r < WRL_ROOMS; ++r)
+    {
+        if (!strcmp(label, wrl_labels[r]))
+        {
+            const int type = WRL_IS_POWER(r) ? WprK_Power : WRL_IS_TRAP(r) ? WprK_Trap : WRL_IS_DOOR(r) ? WprK_Door : WprK_Room;
+            return wpr_notice_name(type, wrl_ids[r], label);
+        }
+    }
+    for (int i = 0; i < WPR_ITEMS; ++i)
+        if (!strcmp(label, wpr_items[i].label))
+            return wpr_notice_name(wpr_items[i].kind, wpr_ids[i], label);
+    return world_text(label);
+}
+
+const char *world_level_entry_label(const struct WorldLevelEntry *entry)
+{
+    return wpr_notice_name(entry->kind_class, entry->kind, entry->label);
+}
+
+/* Keep box_tooltip in the original language for saves and network snapshots.
+ * Only the local tooltip and possession HUD need the translated wording. */
+TbBool world_progress_book_tip(const struct Thing *thing, char *out, size_t size)
+{
+    if (install_info.lang_id == Lang_English || !world_mode_active() || !world_progress_is_book(thing))
+        return false;
+    const int kind = thing->custom_box.box_kind;
+    const int r = wrl_of_levelup_kind(kind);
+    if (r >= 0)
+    {
+        const int type = WRL_IS_POWER(r) ? WprK_Power : WRL_IS_TRAP(r) ? WprK_Trap : WRL_IS_DOOR(r) ? WprK_Door : WprK_Room;
+        snprintf(out, size, world_text("Upgrade the %s. Adds progress towards its next %s level."),
+            wpr_notice_name(type, wrl_ids[r], wrl_labels[r]), r >= WRL_FIRST_TRAP ? world_text("Workshop") : world_text("Library"));
+    }
+    else if (kind >= WORLD_LORE_KIND_FIRST && kind < WORLD_LORE_KIND_FIRST + WPR_ITEMS)
+    {
+        const int i = kind - WORLD_LORE_KIND_FIRST;
+        snprintf(out, size, world_text("Lore book: click to learn the %s"),
+            wpr_notice_name(wpr_items[i].kind, wpr_ids[i], wpr_items[i].label));
+    }
+    else if (kind >= WORLD_HERO_BOOK_FIRST && kind <= WORLD_OUTPOST_BOOK_KIND)
+        snprintf(out, size, "%s", world_text("Heroes' spellbook. Click on your ground to reveal its choices."));
+    else if (kind >= WORLD_BOOK_KIND_FIRST && kind < WORLD_HERO_BOOK_FIRST)
+    {
+        const int offset = kind - WORLD_BOOK_KIND_FIRST;
+        snprintf(out, size, world_text("Research book (grade %d, %s). Click on your ground to reveal its choices."),
+            1 + offset / WG_V6_BIOMES, world_text(wg_biome_name(offset % WG_V6_BIOMES)));
+    }
+    else
+        return false;
+    return true;
 }
 
 void world_progress_first_turn(void)
@@ -1757,63 +1834,63 @@ static void wrl_effect_text(int r, int n, char *out, size_t size)
     const int rl = max(0, min(n, 3)), pl = max(0, min(n, WRL_MAX));
     switch (r)
     {
-    case 0: snprintf(out, size, "creatures heal %d%% faster in the Lair", num->room[WRB_LairHeal][rl]); break;
-    case 1: snprintf(out, size, "creatures stay fed %d%% longer, chickens heal %d%% more", num->room[WRB_HatcheryHunger][rl],
+    case 0: snprintf(out, size, world_text("creatures heal %d%% faster in the Lair"), num->room[WRB_LairHeal][rl]); break;
+    case 1: snprintf(out, size, world_text("creatures stay fed %d%% longer, chickens heal %d%% more"), num->room[WRB_HatcheryHunger][rl],
         num->room[WRB_HatcheryHeal][rl]); break;
-    case 2: snprintf(out, size, "research %d%% faster", num->room[WRB_LibraryResearch][rl]); break;
-    case 11: snprintf(out, size, "creatures' pay %d%% lower", num->room[WRB_TreasuryPay][rl]); break;
-    case 12: snprintf(out, size, "manufacture %d%% faster", num->room[WRB_WorkshopSpeed][rl]); break;
-    case 13: snprintf(out, size, "prisoners starve and turn to skeletons %d%% sooner", num->room[WRB_PrisonSkeleton][rl]); break;
-    case 14: snprintf(out, size, "tortured creatures convert %d%% sooner", num->room[WRB_TortureConvert][rl]); break;
+    case 2: snprintf(out, size, world_text("research %d%% faster"), num->room[WRB_LibraryResearch][rl]); break;
+    case 11: snprintf(out, size, world_text("creatures' pay %d%% lower"), num->room[WRB_TreasuryPay][rl]); break;
+    case 12: snprintf(out, size, world_text("manufacture %d%% faster"), num->room[WRB_WorkshopSpeed][rl]); break;
+    case 13: snprintf(out, size, world_text("prisoners starve and turn to skeletons %d%% sooner"), num->room[WRB_PrisonSkeleton][rl]); break;
+    case 14: snprintf(out, size, world_text("tortured creatures convert %d%% sooner"), num->room[WRB_TortureConvert][rl]); break;
     case 15:
-        snprintf(out, size, "%s", (num->room[WRB_BarracksMixed][rl] >= 2) ? "the Horned Reaper groups with anyone" :
-            (num->room[WRB_BarracksMixed][rl] >= 1) ? "creatures that dislike each other group together" : "no change");
+        snprintf(out, size, "%s", (num->room[WRB_BarracksMixed][rl] >= 2) ? world_text("the Horned Reaper groups with anyone") :
+            (num->room[WRB_BarracksMixed][rl] >= 1) ? world_text("creatures that dislike each other group together") : world_text("no change"));
         break;
     case 16:
         if (world_undead_faction())
-            snprintf(out,size,"+%d Vampire energy per eligible burial",num->room[WRB_GraveyardCorpses][rl]);
+            snprintf(out,size,world_text("+%d Vampire energy per eligible burial"),num->room[WRB_GraveyardCorpses][rl]);
         else
-            snprintf(out,size,"Vampires need %d corpse%s fewer",num->room[WRB_GraveyardCorpses][rl],
-                (num->room[WRB_GraveyardCorpses][rl]==1) ? "" : "s");
+            snprintf(out,size,
+                (num->room[WRB_GraveyardCorpses][rl] == 1) ? world_text("Vampires need %d corpse fewer") : world_text("Vampires need %d corpses fewer"), num->room[WRB_GraveyardCorpses][rl]);
         break;
-    case 4: snprintf(out, size, "new Imps come %d level%s higher", num->power[WPB_ImpLevels][pl],
-        (num->power[WPB_ImpLevels][pl] == 1) ? "" : "s"); break;
-    case 5: snprintf(out, size, "sees %d%% wider", num->power[WPB_SightRadius][pl]); break;
-    case 6: snprintf(out, size, "creatures move %d%% faster", num->power[WPB_SpeedEffect][pl]); break;
-    case 7: snprintf(out, size, "lasts %d seconds longer", num->power[WPB_ConcealTurns][pl] / 20); break;
-    case 8: snprintf(out, size, "heals up to %d health", num->power[WPB_HealTop][pl]); break;
+    case 4: snprintf(out, size,
+                (num->power[WPB_ImpLevels][pl] == 1) ? world_text("new Imps come %d level higher") : world_text("new Imps come %d levels higher"), num->power[WPB_ImpLevels][pl]); break;
+    case 5: snprintf(out, size, world_text("sees %d%% wider"), num->power[WPB_SightRadius][pl]); break;
+    case 6: snprintf(out, size, world_text("creatures move %d%% faster"), num->power[WPB_SpeedEffect][pl]); break;
+    case 7: snprintf(out, size, world_text("lasts %d seconds longer"), num->power[WPB_ConcealTurns][pl] / 20); break;
+    case 8: snprintf(out, size, world_text("heals up to %d health"), num->power[WPB_HealTop][pl]); break;
     case 9:
     {
         /* Lightning Strike: its level's creature-level match and its own percent (2026-12-14) */
         const long m = wpl_mult(n) * (100 + num->power[WPB_LightningDamage][pl]) / 100;
-        snprintf(out, size, "%ld.%ldx damage", m / 1000, (m % 1000) / 100);
+        snprintf(out, size, world_text("%ld.%ldx damage"), m / 1000, (m % 1000) / 100);
         break;
     }
     case 10:
         if (num->power[WPB_ProtectTurns][pl] > 0)
-            snprintf(out, size, "%d%% more armour, lasts %d seconds longer", num->power[WPB_ProtectArmour][pl],
+            snprintf(out, size, world_text("%d%% more armour, lasts %d seconds longer"), num->power[WPB_ProtectArmour][pl],
                 num->power[WPB_ProtectTurns][pl] / 20);
         else
-            snprintf(out, size, "%d%% more armour", num->power[WPB_ProtectArmour][pl]);
+            snprintf(out, size, world_text("%d%% more armour"), num->power[WPB_ProtectArmour][pl]);
         break;
     case 17: case 18: case 19:
     {
         /* traps: their damage, and the extras the earlier levels had (from level 5 on, level 5's) */
         const int t = r - WRL_FIRST_TRAP, lv = max(0, min(n, WRL_MAX));
         const long m = wws_mult(n, false) * (100 + num->trap[t][WTB_DamagePercent][lv]) / 100;
-        int len = snprintf(out, size, "%ld.%ldx damage", m / 1000, (m % 1000) / 100);
+        int len = snprintf(out, size, world_text("%ld.%ldx damage"), m / 1000, (m % 1000) / 100);
         if ((num->trap[t][WTB_Shots][lv] > 0) && (len < (int)size))
-            len += snprintf(out + len, size - (size_t)len, ", %d more cloud%s", num->trap[t][WTB_Shots][lv],
-                (num->trap[t][WTB_Shots][lv] == 1) ? "" : "s");
+            len += snprintf(out + len, size - (size_t)len,
+                (num->trap[t][WTB_Shots][lv] == 1) ? world_text(", %d more cloud") : world_text(", %d more clouds"), num->trap[t][WTB_Shots][lv]);
         if ((num->trap[t][WTB_AreaPercent][lv] > 0) && (len < (int)size))
-            len += snprintf(out + len, size - (size_t)len, ", %d%% wider blast", num->trap[t][WTB_AreaPercent][lv]);
+            len += snprintf(out + len, size - (size_t)len, world_text(", %d%% wider blast"), num->trap[t][WTB_AreaPercent][lv]);
         if ((num->trap[t][WTB_Special][lv] > 0) && (len < (int)size))
         {
             if (r == 18)
-                len += snprintf(out + len, size - (size_t)len, ", %d extra bolt%s", num->trap[t][WTB_Special][lv],
-                    (num->trap[t][WTB_Special][lv] == 1) ? "" : "s");
+                len += snprintf(out + len, size - (size_t)len,
+                (num->trap[t][WTB_Special][lv] == 1) ? world_text(", %d extra bolt") : world_text(", %d extra bolts"), num->trap[t][WTB_Special][lv]);
             else if (r == 17)
-                len += snprintf(out + len, size - (size_t)len, ", a lasting poison");
+                len += snprintf(out + len, size - (size_t)len, "%s", world_text(", a lasting poison"));
         }
         (void)len;
         break;
@@ -1822,13 +1899,13 @@ static void wrl_effect_text(int r, int n, char *out, size_t size)
     {
         const int slow = world_alarm_slow_seconds_at(n), reach = world_alarm_reach_at(n);
         if (slow > 0)
-            snprintf(out, size, "intruders shown on your map 30 s, slowed %d s%s", slow, (reach > 0) ? "" : "");
+            snprintf(out, size, world_text("intruders shown on your map 30 s, slowed %d s"), slow);
         else
-            snprintf(out, size, "intruders shown on your map for 30 seconds");
+            snprintf(out, size, "%s", world_text("intruders shown on your map for 30 seconds"));
         if (reach > 0)
         {
             const size_t len = strlen(out);
-            snprintf(out + len, size - len, ", calls %d%% farther", reach);
+            snprintf(out + len, size - len, world_text(", calls %d%% farther"), reach);
         }
         break;
     }
@@ -1837,10 +1914,10 @@ static void wrl_effect_text(int r, int n, char *out, size_t size)
         const long m = wws_mult(n, true);
         const struct DoorConfigStats *doorst = (wrl_ids[r] > 0) ? get_door_model_stats(wrl_ids[r]) : NULL;
         const long hp = (doorst != NULL) ? (long)((int64_t)doorst->health * m / 1000) : 0;
-        snprintf(out, size, "%ld.%ldx health (%ld)", m / 1000, (m % 1000) / 100, hp);
+        snprintf(out, size, world_text("%ld.%ldx health (%ld)"), m / 1000, (m % 1000) / 100, hp);
         break;
     }
-    default: snprintf(out, size, "stronger"); break;
+    default: snprintf(out, size, "%s", world_text("stronger")); break;
     }
 }
 
@@ -1851,9 +1928,9 @@ int world_level_entry_lines(PlayerNumber p, int r, char (*lines)[WORLD_LEVEL_LIN
     if (r == WRL_TRAINING_ENTRY)
     {
         int k = 0;
-        snprintf(lines[k++], WORLD_LEVEL_LINE, "Each level increases the max Level cap of creatures by 5");
+        snprintf(lines[k++], WORLD_LEVEL_LINE, "%s", world_text("Each level increases the max Level cap of creatures by 5"));
         if (k < max_lines)
-            snprintf(lines[k++], WORLD_LEVEL_LINE, "Your creatures can reach level %d now", world_creature_level_cap(p));
+            snprintf(lines[k++], WORLD_LEVEL_LINE, world_text("Your creatures can reach level %d now"), world_creature_level_cap(p));
         return k;
     }
     int k = 0;
@@ -1861,7 +1938,7 @@ int world_level_entry_lines(PlayerNumber p, int r, char (*lines)[WORLD_LEVEL_LIN
     {
         char what[WORLD_LEVEL_LINE];
         wrl_effect_text(r, n, what, sizeof(what));
-        snprintf(lines[k++], WORLD_LEVEL_LINE, "Level %d: %s", n, what);
+        snprintf(lines[k++], WORLD_LEVEL_LINE, world_text("Level %d: %s"), n, what);
     }
     return k;
 }
@@ -4477,7 +4554,7 @@ void world_progress_present(void)
             if (news && now && !crtr_seen[model])
             {
                 const struct CreatureModelConfig *crconf = creature_stats_get(model);
-                message_add_fmt(MsgType_Creature, model, "%s will come to your portals", get_string(crconf->namestr_idx));
+                message_add_fmt(MsgType_Creature, model, world_text("%s will come to your portals"), get_string(crconf->namestr_idx));
             }
             crtr_seen[model] = now;
         }
@@ -4487,16 +4564,17 @@ void world_progress_present(void)
             const uint8_t open = item_research_open(mine, i) ? 1 : 0;
             if (news && open && !research_seen[i])
             {
+                const char *label = wpr_notice_name(wpr_items[i].kind, wpr_ids[i], wpr_items[i].label);
                 switch (wpr_items[i].kind)
                 {
                 case WprK_Room:
-                    message_add_fmt(MsgType_Room, wpr_ids[i], "New research: %s", wpr_items[i].label);
+                    message_add_fmt(MsgType_Room, wpr_ids[i], world_text("New research: %s"), label);
                     break;
                 case WprK_Power:
-                    message_add_fmt(MsgType_KeeperSpell, wpr_ids[i], "New research: %s", wpr_items[i].label);
+                    message_add_fmt(MsgType_KeeperSpell, wpr_ids[i], world_text("New research: %s"), label);
                     break;
                 default:
-                    message_add_fmt(MsgType_Blank, 0, "Your Workshop can make the %s", wpr_items[i].label);
+                    message_add_fmt(MsgType_Blank, 0, world_text("Your Workshop can make the %s"), label);
                     break;
                 }
             }
@@ -4507,9 +4585,13 @@ void world_progress_present(void)
             const int level = wrl_level(my_player_number, r), allowed = wrl_allowed(my_player_number, r);
             const TbBool workshop = WRL_IS_TRAP(r) || WRL_IS_DOOR(r);
             const int msg_type = WRL_IS_POWER(r) ? MsgType_KeeperSpell : workshop ? MsgType_Blank : MsgType_Room;
-            const char *what = WRL_IS_POWER(r) ? " spell" : "";
             if (news && (wrl_seen_level[r] != 0) && (level > wrl_seen_level[r]))
-                message_add_fmt(msg_type, workshop ? 0 : wrl_ids[r], "Your %s%s is now level %d", wrl_labels[r], what, level);
+            {
+                const int kind = WRL_IS_POWER(r) ? WprK_Power : WRL_IS_TRAP(r) ? WprK_Trap : WRL_IS_DOOR(r) ? WprK_Door : WprK_Room;
+                message_add_fmt(msg_type, workshop ? 0 : wrl_ids[r],
+                    WRL_IS_POWER(r) ? world_text("Your %s spell is now level %d") : world_text("Your %s is now level %d"),
+                    wpr_notice_name(kind, wrl_ids[r], wrl_labels[r]), level);
+            }
             wrl_seen_level[r] = (uint8_t)level;
             wrl_seen_allowed[r] = (uint8_t)allowed;
         }
@@ -4521,15 +4603,16 @@ void world_progress_present(void)
         {
             if (p == my_player_number)
             {
-                message_add_fmt(MsgType_Player, p, "Player level %d! +%d Ability Point%s", level, level - wpl_seen[p],
-                    (level - wpl_seen[p] == 1) ? "" : "s"); /* (the Pentagram, 2026-11-27) */
+                const int points = level - wpl_seen[p];
+                message_add_fmt(MsgType_Player, p, points == 1 ? world_text("Player level %d! +%d Ability Point")
+                    : world_text("Player level %d! +%d Ability Points"), level, points); /* (the Pentagram, 2026-11-27) */
                 play_non_3d_sample(WPG_LEVEL_SOUND);
                 world_hand_level_news(wpl_seen[p], level);
             }
             else
             {
                 char name[32];
-                message_add_fmt(MsgType_Player, p, "%s reached player level %d", wpl_name(p, name, sizeof(name)), level);
+                message_add_fmt(MsgType_Player, p, world_text("%s reached player level %d"), wpl_name(p, name, sizeof(name)), level);
             }
         }
         wpl_seen[p] = (uint16_t)level;
@@ -4545,7 +4628,7 @@ void world_progress_present(void)
 /* Imps (the user, 2026-11-15): at most WORLD_MAX_IMPS a keeper; Create Imp at that many is refused with a word in the
    notifications. */
 
-#define WIMP_TEXT "You have reached the max allowed imps."
+#define WIMP_TEXT world_text("You have reached the max allowed imps.")
 #define WIMP_NOTE_MARK "\x01IC"
 
 int world_imp_cap_base(PlayerNumber plyr_idx)

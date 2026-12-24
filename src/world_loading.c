@@ -14,6 +14,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_loading.h"
 
 #include <math.h>
@@ -57,15 +58,15 @@ static const char *wl_words(int what)
 {
     switch (what)
     {
-    case WlW_Start: return wl.creating ? "Starting a new world..." : "Starting the world...";
-    case WlW_Game: return "Loading the game...";
-    case WlW_Rules: return "Loading creatures and rules...";
-    case WlW_World: return wl.creating ? "Generating the world..." : "Loading the saved world...";
-    case WlW_Open: return "Opening the world...";
-    case WlW_Join: return "Joining the world...";
-    case WlW_Load: return "Loading the world...";
-    case WlW_Receive: return "Receiving the world...";
-    default: return "Loading...";
+    case WlW_Start: return wl.creating ? world_text("Starting a new world...") : world_text("Starting the world...");
+    case WlW_Game: return world_text("Loading the game...");
+    case WlW_Rules: return world_text("Loading creatures and rules...");
+    case WlW_World: return wl.creating ? world_text("Generating the world...") : world_text("Loading the saved world...");
+    case WlW_Open: return world_text("Opening the world...");
+    case WlW_Join: return world_text("Joining the world...");
+    case WlW_Load: return world_text("Loading the world...");
+    case WlW_Receive: return world_text("Receiving the world...");
+    default: return world_text("Loading...");
     }
 }
 
@@ -247,7 +248,7 @@ TbBool world_loading_draw(void)
         ui_stroke_rrect(c, x0 - 1.5f * u, y0 - 1.5f * u, x1 + 1.5f * u, y1 + 1.5f * u, (bh * 0.5f) + 1.5f * u, max(1.0f, u),
             UIC(222, 178, 88, 90));
         um_bar(c, &st, x0, y0, x1, y1, frac);
-        ui_text_box(c, UiF_Head, px, x0, y1 + (float)gap, (float)bw, (float)th, 1, UM_TEXT, 0.5f * u, true, line);
+        ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, px, 0.5f * u, (float)bw, line), x0, y1 + (float)gap, (float)bw, (float)th, 1, UM_TEXT, 0.5f * u, true, line);
         um_host_painted(&wl_host, t0);
     }
     um_host_show(&wl_host, (sw - cw) / 2, (int)(sh * 0.60f) - m);

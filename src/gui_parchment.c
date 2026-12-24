@@ -18,6 +18,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include <math.h>
 #include "kfx_memory.h"
 #include "kfx/renderer/RendererManager.h"
@@ -489,7 +490,7 @@ long parchment_zoom_block(void)
 }
 
 /* Endless world: a short note over the full-screen map (which battle it shows) */
-static char pmap_note[64];
+static char pmap_note[128];
 static int64_t pmap_note_until;
 
 static void pmap_set_note(const char *text)
@@ -508,7 +509,7 @@ void parchment_cycle_battles(int dir)
     if ((battle_id <= 0) || !creature_battle_exists(battle_id))
     {
         shown = 0;
-        pmap_set_note("No battles right now");
+        pmap_set_note(world_text("No battles right now"));
         return;
     }
     shown = battle_id;
@@ -527,8 +528,8 @@ void parchment_cycle_battles(int dir)
         if (i == battle_id)
             number = total;
     }
-    char text[64];
-    snprintf(text, sizeof(text), "Battle %d of %d", number, total);
+    char text[128];
+    snprintf(text, sizeof(text), world_text("Battle %d of %d"), number, total);
     pmap_set_note(text);
     SYNCLOG("World map: battle %d (%d of %d)", (int)battle_id, number, total);
 }
@@ -1738,7 +1739,7 @@ void draw_map_level_name(void)
 #ifdef KFX_ANDROID
         {
             /* touch: no keys to name, the two-finger tap takes the map home */
-            static const char hint[] = "Two finger tap: Dungeon Heart";
+            const char *hint = world_text("Two finger tap: Dungeon Heart");
             LbTextSetFont(winfont);
             RendererSetDrawFlags(0);
             const int w = RendererPhysicalWidth();
@@ -1756,8 +1757,8 @@ void draw_map_level_name(void)
 #endif
         // Endless world: no title over the full-screen map, only its shortcuts (and for a moment which battle it
         // shows): "H = Dungeon Heart   [ = Previous battle   ] = Next battle"
-        static const struct { char key; const char *text; } shortcuts[] = {
-            {'H', " = Dungeon Heart"}, {'[', " = Previous battle"}, {']', " = Next battle"},
+        const struct { char key; const char *text; } shortcuts[] = {
+            {'H', world_text(" = Dungeon Heart")}, {'[', world_text(" = Previous battle")}, {']', world_text(" = Next battle")},
         };
         LbTextSetFont(winfont);
         RendererSetDrawFlags(0);

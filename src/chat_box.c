@@ -22,6 +22,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "kfx/renderer/RendererManager.h"
 #include "chat_box.h"
 #include <math.h>
@@ -70,7 +71,8 @@
 
 /******************************************************************************/
 #define CB_LINES       60    /* lines kept */
-#define CB_TEXT        160
+#define CB_TEXT        640    /* room for translated server notices, including UTF-8 */
+#define CB_PLAYER_TEXT 160
 #define CB_W           480   /* the box, in menu units (as the message dialogs) */
 #define CB_H           112
 #define CB_TEXT_X      40
@@ -209,7 +211,7 @@ void chat_box_add(PlayerNumber plyr_idx, const char *text)
     }
     ln->plyr = plyr_idx;
     ln->at = LbTimerClock();
-    snprintf(ln->text, sizeof(ln->text), "%s", text);
+    snprintf(ln->text, plyr_idx < 0 ? sizeof(ln->text) : CB_PLAYER_TEXT, "%s", text);
     if (cb_back > 0) /* scrolled back: the same lines stay in view */
         cb_back = min(cb_back + 1, cb_count - 1);
     if (cb_mode == CBM_Closed)
@@ -689,7 +691,7 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
             if (local_state.mp_message_text[0] == '\0')
             {
                 ui_text_box(c, UiF_Body, px, lx0, y0, lw, y1 - y0, 0, UM_DIM, 0.0f, true,
-                    cb_touch_ui() ? "Type a message" : "Type a message (Enter sends, Esc closes)");
+                    cb_touch_ui() ? world_text("Type a message") : world_text("Type a message (Enter sends, Esc closes)"));
                 if (caret)
                     ui_text_box(c, UiF_Body, px, lx0 - ui_text_width(UiF_Body, px, 0.0f, "_") * 0.5f, y0, lw, y1 - y0, 0, UM_BRIGHT, 0.0f,
                         true, "_");

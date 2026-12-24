@@ -18,6 +18,10 @@ extern "C" {
 TbBool world_game_menu_modern(void);
 
 /* In a game: Escape, the side panel's Options button (anything that turned on the old pause menu, GMnu_OPTIONS) */
+/** Display game-generated server notices and private command replies only. */
+const char *world_game_menu_notice_text(const char *line, char *out, size_t n);
+/** Translate a private Assist suggestion, retaining the exact chat command. */
+const char *world_game_menu_assist_suggestion(const char *line, char *out, size_t n);
 TbBool world_game_menu_assist_notice(const char *text);
 TbBool world_game_menu_open(void);
 /** Touch (Android, 2026-12-10): a swipe at the point (screen pixels) scrolls the page's list (not on a slider or the

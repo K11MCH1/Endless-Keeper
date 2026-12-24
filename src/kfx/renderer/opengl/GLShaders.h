@@ -999,8 +999,17 @@ void main()
         }
     }
     if (v_water < -0.5) {
-        float grain = noise2d(v_uv * 0.55) + noise2d(v_uv * 0.13);
-        fragColor.rgb = vec3(0.52,0.35,0.19) * v_shade * (0.62 + 0.32*grain);
+        // The plinths use the gold inlay on tile 519 (blood_fountain.inc).
+        // Preserve its patina, with a narrow highlight on the raised lips.
+        if (v_tile == 519) {
+            float grain = noise2d(v_uv * vec2(1.65, 2.35));
+            float polish = smoothstep(0.85, 1.30, v_shade) * smoothstep(0.48, 0.92, fragColor.r);
+            fragColor.rgb *= vec3(0.89, 0.69, 0.55) * (0.90 + 0.19*grain);
+            fragColor.rgb += vec3(0.16, 0.14, 0.10) * polish;
+        } else {
+            float grain = noise2d(v_uv * 0.55) + noise2d(v_uv * 0.13);
+            fragColor.rgb = vec3(0.52,0.35,0.19) * v_shade * (0.62 + 0.32*grain);
+        }
     }
     if (v_water > 3.5) {
         // Rounded strands and highlights travelling with the water.

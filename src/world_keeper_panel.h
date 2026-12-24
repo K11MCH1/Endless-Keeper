@@ -26,7 +26,7 @@ struct Thing;
 struct UiCanvas;
 struct GuiButton;
 /** The round help sign and its hover card, shared by Profile and Query. */
-enum { WorldHelpLines = 6, WorldHelpLength = 160 };
+enum { WorldHelpLines = 6, WorldHelpLength = 384 };
 struct WorldHelpCard {
     const char *title;
     char lines[WorldHelpLines][WorldHelpLength];

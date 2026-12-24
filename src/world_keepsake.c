@@ -40,6 +40,8 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
+#include "config_keeperfx.h"
 #include "world_keepsake.h"
 #include <math.h>
 #include <stdlib.h>
@@ -349,7 +351,24 @@ void world_keepsake_name(const struct WorldKeepsakeGem *g, char *out, size_t len
         (spell[0] != '\0') ? " with " : "", spell);
 }
 
-int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][96], int max)
+void world_keepsake_display_name(const struct WorldKeepsakeGem *g, char *out, size_t len)
+{
+    if (!g || !g->id || install_info.lang_id == Lang_English)
+    {
+        world_keepsake_name(g, out, len);
+        return;
+    }
+    /* Use independent terms so optional attributes do not require adjective agreement. */
+    const char *colour = g->grade == WKS_GRADE_CURSED ? "Cursed" : world_keepsake_grade_colour_name(g->grade);
+    const char *passive = g->passive < WksP_Count ? passive_words[g->passive] : "";
+    const char *stat = g->stat[0] < WksS_Count ? stat_words[g->stat[0]] : "";
+    const char *spell = world_keepsake_spell_name(g->spell);
+    snprintf(out, len, "%s: %s%s%s%s%s%s%s", world_text("Keepsake"), world_text(colour),
+        *passive ? " / " : "", world_text(passive), *stat ? " / " : "", world_text(stat),
+        *spell ? " / " : "", world_text(spell));
+}
+
+int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][WKS_LINE_BYTES], int max)
 {
     int n = 0;
     if ((g == NULL) || (g->id == 0))
@@ -359,9 +378,9 @@ int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][96], int
         if ((g->stat[k] == 0) || (g->stat[k] >= WksS_Count))
             continue;
         if (g->pct & (1u << k))
-            snprintf(lines[n++], 96, "+%d%% %s", (int)g->val[k], stat_names[g->stat[k]]);
+            snprintf(lines[n++], WKS_LINE_BYTES, "+%d%% %s", (int)g->val[k], world_text(stat_names[g->stat[k]]));
         else
-            snprintf(lines[n++], 96, "+%d %s", (int)g->val[k], stat_names[g->stat[k]]);
+            snprintf(lines[n++], WKS_LINE_BYTES, "+%d %s", (int)g->val[k], world_text(stat_names[g->stat[k]]));
     }
     if ((g->passive != 0) && (n < max))
     {
@@ -369,50 +388,50 @@ int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][96], int
         switch (g->passive)
         {
         case WksP_Lifesteal:
-            snprintf(lines[n++], 96, "Lifesteal: steals %d health with each blow by hand", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Lifesteal: steals %d health with each blow by hand"), v);
             break;
         case WksP_AttackSpeed:
-            snprintf(lines[n++], 96, "Attacks %d%% faster", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Attacks %d%% faster"), v);
             break;
         case WksP_FireRes:
-            snprintf(lines[n++], 96, "Fire resistance: %d less damage from fire and lava", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Fire resistance: %d less damage from fire and lava"), v);
             break;
         case WksP_ElectricRes:
-            snprintf(lines[n++], 96, "Electric resistance: %d less damage from lightning", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Electric resistance: %d less damage from lightning"), v);
             break;
         case WksP_GasRes:
-            snprintf(lines[n++], 96, "Gas resistance: %d less damage from gas", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Gas resistance: %d less damage from gas"), v);
             break;
         case WksP_ArmourPierce:
-            snprintf(lines[n++], 96, "Armour-piercing: ignores %d of the target's Defence", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Armour-piercing: ignores %d of the target's Defence"), v);
             break;
         case WksP_Knockback:
-            snprintf(lines[n++], 96, "Knockback: a Luck strike throws the target back %d slabs", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Knockback: a Luck strike throws the target back %d slabs"), v);
             break;
         case WksP_Rupture:
-            snprintf(lines[n++], 96, "Rupture: a Luck strike slows the target for %d s", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Rupture: a Luck strike slows the target for %d s"), v);
             break;
         case WksP_Displacement:
-            snprintf(lines[n++], 96, "Displacement: enemies miss it %d%% of the time", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Displacement: enemies miss it %d%% of the time"), v);
             break;
         case WksP_SpellPower:
-            snprintf(lines[n++], 96, "Spell Power: its spells do %d%% more damage", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Spell Power: its spells do %d%% more damage"), v);
             break;
         case WksP_Destruction:
-            snprintf(lines[n++], 96, "Destruction: -%d Defence a hit (stacks %d, %d s each)", v, WKS_SUNDER_MAX,
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Destruction: -%d Defence a hit (stacks %d, %d s each)"), v, WKS_SUNDER_MAX,
                 WKS_SUNDER_TURNS / WKS_TPS);
             break;
         case WksP_Hate:
-            snprintf(lines[n++], 96, "Hate: %d%% chance a blow by hand draws its target", v);
+            snprintf(lines[n++], WKS_LINE_BYTES, world_text("Hate: %d%% chance a blow by hand draws its target"), v);
             break;
         default:
             break;
         }
     }
     if ((g->spell == WksSp_Fireball) && (n < max))
-        snprintf(lines[n++], 96, "Fireball: %d damage, %d times a day", WKS_GEM_FIREBALL_DAMAGE, spell_casts[WksSp_Fireball]);
+        snprintf(lines[n++], WKS_LINE_BYTES, world_text("Fireball: %d damage, %d times a day"), WKS_GEM_FIREBALL_DAMAGE, spell_casts[WksSp_Fireball]);
     else if ((g->spell == WksSp_Speed) && (n < max))
-        snprintf(lines[n++], 96, "Speed: casts Speed, %d times a day", spell_casts[WksSp_Speed]);
+        snprintf(lines[n++], WKS_LINE_BYTES, world_text("Speed: casts Speed, %d times a day"), spell_casts[WksSp_Speed]);
     return n;
 }
 
@@ -632,16 +651,14 @@ TbBool world_keepsake_event_text(const struct Event *event, char *out, size_t le
             for (int i = 0; i < WKS_SLOTS; i++)
                 fresh += ((game.world_keepsakes[p][i].id != 0) && (game.world_keepsakes[p][i].flags & WKSF_New)) ? 1 : 0;
         if (fresh > 1)
-            snprintf(out, len, "%d new Keepsakes lie in your Treasury. Point at a Treasury and click its gem to open the "
-                "Inventory.", fresh);
+            snprintf(out, len, world_text("%d new Keepsakes lie in your Treasury. Point at a Treasury and click its gem to open the Inventory."), fresh);
         else
-            snprintf(out, len, "A Keepsake was brought to your Treasury. Point at a Treasury and click its gem to open the "
-                "Inventory.");
+            snprintf(out, len, "%s", world_text("A Keepsake was brought to your Treasury. Point at a Treasury and click its gem to open the Inventory."));
         return true;
     }
     if ((uint32_t)event->target == (uint32_t)WKS_EVENT_LOST)
     {
-        snprintf(out, len, "Your last Treasury has fallen to the enemy, and the Keepsakes of your Inventory with it.");
+        snprintf(out, len, "%s", world_text("Your last Treasury has fallen to the enemy, and the Keepsakes of your Inventory with it."));
         return true;
     }
     return false;
@@ -1607,15 +1624,15 @@ TbBool world_keepsake_worn_spell_text(const struct Thing *creatng, int k, char *
     const struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
     const long inst = wks_spell_instance(sp);
     const TbBool lent = (s->lent & (1u << sp)) != 0;
-    const char *what = (sp == WksSp_Fireball) ? "Fireball (50 damage)" : spell_names[sp];
+    const char *what = (sp == WksSp_Fireball) ? world_text("Fireball (50 damage)") : world_text(spell_names[sp]);
     if (!lent && (inst > 0) && !creature_control_invalid(cctrl) && cctrl->instance_available[inst])
     {
-        snprintf(out, len, "%s: it knows it already", what); /* (its own: the gem gives no more) */
+        snprintf(out, len, world_text("%s: it knows it already"), what); /* (its own: the gem gives no more) */
         return true;
     }
     const uint16_t today = (uint16_t)wks_today();
     const int left = max(0, spell_casts[sp] - ((s->use_day[k] == today) ? (int)s->uses[k] : 0));
-    snprintf(out, len, "%s: %d of %d left today", what, left, spell_casts[sp]);
+    snprintf(out, len, world_text("%s: %d of %d left today"), what, left, spell_casts[sp]);
     return true;
 }
 

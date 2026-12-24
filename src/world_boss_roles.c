@@ -34,6 +34,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_boss_roles.h"
 #include <limits.h>
 #include <math.h>
@@ -758,7 +759,7 @@ void world_boss_support_draw(void)
         SYNCLOG("World boss support: this player takes over %s at the fight: \"F\" to exit possession", thing_model_name(me));
     }
     if (LbTimerClock() - noted_at < 5000)
-        wbs_draw_note("\"F\" to exit possession");
+        wbs_draw_note(world_text("\"F\" to exit possession"));
     /* the bar over the ally aimed at last frame, where its head was drawn this frame (only when that is on the screen:
        a creature beside or behind the view has its head's place off it) */
     const struct Thing *aimed = thing_get(wbs_aimed);

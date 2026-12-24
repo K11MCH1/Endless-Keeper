@@ -994,9 +994,9 @@ void VkWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
                 w.Set1f("u_time", m_rt_time);
             }
             m_tile_filter_applied = g_renderer_settings.tile_filter;
-            // tiles: drawn in order with depth writes and no depth test (GL_ALWAYS)
+            // Terrain writes in painter order. The following sculpture tests those depths.
             VkPipeState st;
-            st.Depth(true, true, VK_COMPARE_OP_ALWAYS);
+            st.Depth(true, true, cmd.depth_test ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_ALWAYS);
             st.layout_id = v.l_world;
             if (!w.Bind(st))
                 continue;

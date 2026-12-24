@@ -47,6 +47,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include <math.h>
 #include "world_migrate.h"
 
@@ -143,6 +144,7 @@ static void tell_keeper(PlayerNumber p, const char *text)
     SYNCLOG("World: migration, to player %d: %s", (int)p, text);
     if (is_my_player_number(p) && !netstate_dedicated())
     {
+        text = world_notice_text(text);
         if (chat_box_active())
             chat_box_add(-1, text);
         else
@@ -1710,7 +1712,7 @@ TbBool world_migrate_inputs(void)
                        the Soul Container, so the keeper can place it elsewhere */
                     char text[200];
                     wm_lacks_text(text, sizeof(text), lacks);
-                    show_onscreen_msg(turns_per_second * 6, "%s", text);
+                    show_onscreen_msg(turns_per_second * 6, "%s", world_notice_text(text));
                     SYNCLOG("World: migration: slab (%d,%d) refused for the new home (missing %s)", (int)x, (int)y, lacks);
                 } else
                 if (wm_home_fits(my_player_number, x, y))
@@ -1726,7 +1728,7 @@ TbBool world_migrate_inputs(void)
                 } else
                 {
                     SYNCLOG("World: migration: slab (%d,%d) refused for the new home", (int)x, (int)y);
-                    message_add(MsgType_Blank, 0, "The Soul Container needs 5 by 5 slabs of your own claimed floor, with no room on it.");
+                    message_add(MsgType_Blank, 0, world_text("The Soul Container needs 5 by 5 slabs of your own claimed floor, with no room on it."));
                 }
             }
         }

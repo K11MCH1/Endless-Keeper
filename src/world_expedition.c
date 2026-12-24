@@ -23,6 +23,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_expedition.h"
 
 #include <math.h>
@@ -126,6 +127,7 @@ static void tell_keeper(PlayerNumber p, const char *text)
     SYNCLOG("World: expedition, to player %d: %s", (int)p, text);
     if (is_my_player_number(p) && !netstate_dedicated())
     {
+        text = world_notice_text(text);
         if (chat_box_active())
             chat_box_add(-1, text);
         else

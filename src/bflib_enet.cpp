@@ -13,6 +13,7 @@
 /******************************************************************************/
 
 #include "pre_inc.h"
+#include "world_text.h"
 #include "bflib_enet.h"
 #include "world_net.h"
 #include "bflib_datetm.h"
@@ -222,17 +223,20 @@ namespace
     }
 
     /** Why a peer dropped, in words: "timed out (nothing heard for 10.0 s; ping 85 ms, packet loss 3%)". */
-    void describe_drop(const ENetPeer *peer, enet_uint32 data, enum NetDropReason drop_reason, char *out, size_t size)
+    void describe_drop(const ENetPeer *peer, enet_uint32 data, enum NetDropReason drop_reason, char *out, size_t size, bool display = false)
     {
         const PeerSeen *seen = peer_seen_of(peer);
-        char stats[128] = "";
+        char stats[192] = "";
         if ((seen != nullptr) && (seen->last_heard != 0)) {
             const enet_uint32 silent = ENET_TIME_DIFFERENCE(enet_time_get(), seen->last_heard);
-            snprintf(stats, sizeof(stats), "nothing heard for %.1f s; ping %u ms, packet loss %.0f%%", silent / 1000.0, (unsigned)seen->rtt,
+            const char *fmt = "nothing heard for %.1f s; ping %u ms, packet loss %.0f%%";
+            snprintf(stats, sizeof(stats), display ? world_text(fmt) : fmt, silent / 1000.0, (unsigned)seen->rtt,
                 seen->loss * 100.0 / (double)ENET_PEER_PACKET_LOSS_SCALE);
         }
         if (drop_reason == NETDROP_TIMEOUT) {
-            snprintf(out, size, "timed out (%s)", (stats[0] != '\0') ? stats : "it never answered");
+            const char *fmt = "timed out (%s)";
+            const char *none = "it never answered";
+            snprintf(out, size, display ? world_text(fmt) : fmt, (stats[0] != '\0') ? stats : (display ? world_text(none) : none));
         } else if ((data != 0) && (data < NetJoin_Count)) {
             snprintf(out, size, "disconnected: %s", net_join_reason_text((int)data));
         } else {
@@ -993,7 +997,7 @@ namespace
         }
         describe_drop(peer, data, drop_reason, last_drop_detail, sizeof(last_drop_detail));
         if (user_id == SERVER_ID)
-            snprintf(server_drop_detail, sizeof(server_drop_detail), "%s", last_drop_detail);
+            describe_drop(peer, data, drop_reason, server_drop_detail, sizeof(server_drop_detail), true);
         destroy_incoming_queue(user_id);
         log_peer_connection(peer, user_id, last_drop_detail);
         g_drop_callback(user_id, drop_reason);

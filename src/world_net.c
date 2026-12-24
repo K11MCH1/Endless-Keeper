@@ -12,6 +12,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 
 #include <SDL3/SDL.h>
 #ifndef _WIN32
@@ -346,7 +347,7 @@ static struct {
     struct WnetChatLine chat[WNET_CHAT_MAX];
     int chat_count;
     unsigned long chat_serial;
-    char status[160];
+    char status[384];
     /* the hub's worlds as it sent them (the list, servers[], is made from them, the worlds on this network and the
        worlds added by hand: menu_rebuild) */
     struct WnetServer hub[WNET_SERVERS_MAX];
@@ -393,8 +394,11 @@ static void menu_note(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(text, sizeof(text), fmt, ap);
     va_end(ap);
-    menu_add_chat("", text);
     LbNetLog("World list: %s\n", text);
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof(text), world_text(fmt), ap);
+    va_end(ap);
+    menu_add_chat("", text);
 }
 
 static int menu_ping_slot(const char *host, int port)
@@ -547,7 +551,7 @@ static void fav_row(int k, struct WnetServer *sv)
 {
     memset(sv, 0, sizeof(*sv));
     snprintf(sv->id, sizeof(sv->id), "fav");
-    snprintf(sv->title, sizeof(sv->title), "%s", (FAV.w[k].name[0] != '\0') ? FAV.w[k].name : "Unknown World");
+    snprintf(sv->title, sizeof(sv->title), "%s", (FAV.w[k].name[0] != '\0') ? FAV.w[k].name : world_text("Unknown World"));
     snprintf(sv->host, sizeof(sv->host), "%s", FAV.w[k].host);
     sv->port = FAV.w[k].port;
     sv->fav = k + 1;
@@ -1217,14 +1221,14 @@ void wnet_menu_poll(void)
     {
         /* the hub's name for this player, when it isn't the one asked for (the name was taken: " (2)") */
         if ((WM.name[0] != '\0') && (strcmp(WM.name, WM.want_name) != 0))
-            snprintf(WM.status, sizeof(WM.status), "World list: %s (you are %s)", menu_url(), WM.name);
+            snprintf(WM.status, sizeof(WM.status), world_text("World list: %s (you are %s)"), menu_url(), WM.name);
         else
-            snprintf(WM.status, sizeof(WM.status), "World list: %s", menu_url());
+            snprintf(WM.status, sizeof(WM.status), world_text("World list: %s"), menu_url());
     }
     else if ((state == WsS_Connecting) && (WM.ws.fails == 0))
-        snprintf(WM.status, sizeof(WM.status), "Connecting to %s...", menu_url());
+        snprintf(WM.status, sizeof(WM.status), world_text("Connecting to %s..."), menu_url());
     else
-        snprintf(WM.status, sizeof(WM.status), "Can't reach %s: trying again", menu_url());
+        snprintf(WM.status, sizeof(WM.status), world_text("Can't reach %s: trying again"), menu_url());
     menu_pings();
 }
 

@@ -14,6 +14,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "ui_front.h"
 #include "kfx/renderer/RendererManager.h"
 #include "world_menu.h"
@@ -218,7 +219,7 @@ static void wm_load_slot(int slot)
             else
             {
                 world_loading_stop("the built-in server could not start");
-                create_frontend_error_box("The world could not start: see keeperfx.log");
+                create_frontend_error_box(world_text("The world could not start: see keeperfx.log"));
             }
             return;
         }
@@ -272,9 +273,9 @@ static void wl_connect_click(struct GuiButton *gbtn);
 static void wl_add_click(struct GuiButton *gbtn);
 static void wl_delete_click(struct GuiButton *gbtn);
 static void wl_join_click(struct GuiButton *gbtn);
-static char wp_text[WNET_NAME_MAX + 32] = ""; /* the invite box's question */
+static char wp_text[WNET_NAME_MAX + 128] = ""; /* the invite box's question */
 /* the password box (wpw_open) */
-static char wpw_text[64] = "";
+static char wpw_text[192] = "";
 static char wpw_password[WORLD_ONLINE_PASSWORD_MAX + 1] = "";
 static char wpw_addr[80] = "";
 static uint64_t wpw_party = 0;
@@ -498,7 +499,7 @@ static void wm_draw_caption(struct GuiButton *gbtn, const char *text)
 
 void world_menu_draw_endless_button(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Endless Mode");
+    wm_draw_caption(gbtn, world_text("Endless Mode"));
 }
 
 void world_menu_endless_maintain(struct GuiButton *gbtn)
@@ -514,7 +515,7 @@ static void wm_title_maintain(struct GuiButton *gbtn)
 
 static void wm_draw_title(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, builtin_server_starting() ? "Starting the world..." : "Endless Mode");
+    wm_draw_caption(gbtn, builtin_server_starting() ? world_text("Starting the world...") : world_text("Endless Mode"));
 }
 
 /** Single player's built-in server is ready (Option B): this game joins it like any world. */
@@ -537,42 +538,42 @@ void world_menu_builtin_failed(const char *why)
 
 static void wm_draw_load_title(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Endless Saves");
+    wm_draw_caption(gbtn, world_text("Endless Saves"));
 }
 
 static void wm_draw_continue(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Continue");
+    wm_draw_caption(gbtn, world_text("Continue"));
 }
 
 static void wm_draw_new_run(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "New Run");
+    wm_draw_caption(gbtn, world_text("New Run"));
 }
 
 static void wm_draw_load_game(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Load Game");
+    wm_draw_caption(gbtn, world_text("Load Game"));
 }
 
 static void wm_draw_host(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Host Network Game");
+    wm_draw_caption(gbtn, world_text("Host Network Game"));
 }
 
 static void wm_draw_join(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Join Network Game");
+    wm_draw_caption(gbtn, world_text("Join Network Game"));
 }
 
 static void wm_draw_return(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Return to Main Menu");
+    wm_draw_caption(gbtn, world_text("Return to Main Menu"));
 }
 
 static void wm_draw_back(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "Back");
+    wm_draw_caption(gbtn, world_text("Back"));
 }
 
 /******************************************************************************/
@@ -703,13 +704,15 @@ static void wm_new_run(struct GuiButton *gbtn)
     if (!change_campaign(CampgnT_Mappack, ENDLESS_MAPPACK_FNAME) || !world_menu_endless_campaign_loaded())
     {
         ERRORLOG("Endless Mode: can't load the map pack levels/%s", ENDLESS_MAPPACK_FNAME);
-        create_frontend_error_box("Endless Mode needs levels/" ENDLESS_MAPPACK_FNAME " and levels/endless: update the game");
+        char err[256];
+        snprintf(err, sizeof(err), world_text("Endless Mode needs levels/%s and levels/endless: update the game"), ENDLESS_MAPPACK_FNAME);
+        create_frontend_error_box(err);
         return;
     }
     if ((campaign.freeplay_levels_count < 1) || (campaign.freeplay_levels[0] <= 0))
     {
         ERRORLOG("Endless Mode: the map pack has no level");
-        create_frontend_error_box("Endless Mode: the map pack has no level");
+        create_frontend_error_box(world_text("Endless Mode: the map pack has no level"));
         return;
     }
     char seed[16];
@@ -735,7 +738,7 @@ static void wm_new_run(struct GuiButton *gbtn)
         if (!builtin_server_start(seed, -1))
         {
             world_loading_stop("the built-in server could not start");
-            create_frontend_error_box("The world could not start: see keeperfx.log");
+            create_frontend_error_box(world_text("The world could not start: see keeperfx.log"));
         }
         return;
     }
@@ -1033,9 +1036,9 @@ static void wm_worlds_make(void)
         if (given != NULL)
             wm_copy(w->name, sizeof(w->name), given);
         else if (autosave && (copy != 0))
-            snprintf(w->name, sizeof(w->name), "World %s (%c)", plain, copy);
+            snprintf(w->name, sizeof(w->name), world_text("World %s (%c)"), plain, copy);
         else if (autosave)
-            snprintf(w->name, sizeof(w->name), "World %s", plain);
+            snprintf(w->name, sizeof(w->name), world_text("World %s"), plain);
         else
             wm_copy(w->name, sizeof(w->name), centry->textname);
         char when[32] = "";
@@ -1044,11 +1047,11 @@ static void wm_worlds_make(void)
         if (tmv != NULL)
             strftime(when, sizeof(when), "%Y-%m-%d %H:%M", tmv);
         if (w->bad)
-            snprintf(w->detail, sizeof(w->detail), "Can't be loaded\t\t%s", when);
+            snprintf(w->detail, sizeof(w->detail), world_text("Can't be loaded\t\t%s"), when);
         else if (autosave)
-            snprintf(w->detail, sizeof(w->detail), "Day %ld\tSeed %s\t%s", day, plain, when);
+            snprintf(w->detail, sizeof(w->detail), world_text("Day %ld\tSeed %s\t%s"), day, plain, when);
         else
-            snprintf(w->detail, sizeof(w->detail), "Saved game\t\t%s", when);
+            snprintf(w->detail, sizeof(w->detail), world_text("Saved game\t\t%s"), when);
     }
 }
 
@@ -1181,7 +1184,7 @@ TbBool world_menu_delete_world(int i)
 #define WL_COOP_ENABLED 0
 /* a thin client left its world: the menu after the game is the World List, with why (empty: it chose to leave) */
 static TbBool wl_return_pending = false;
-static char wl_return_message[320] = "";
+static char wl_return_message[640] = "";
 static int wl_scroll = 0;
 static int wl_selected = -1;
 static char wl_selected_key[WNET_HOST_MAX + 16];
@@ -1228,7 +1231,7 @@ static void wl_key_of(const struct WnetServer *sv, char *key, size_t size)
 
 static void wl_draw_title(struct GuiButton *gbtn)
 {
-    wm_draw_caption(gbtn, "World List");
+    wm_draw_caption(gbtn, world_text("World List"));
 }
 
 static void wl_title_maintain(struct GuiButton *gbtn)
@@ -1249,7 +1252,7 @@ static void wl_title_maintain(struct GuiButton *gbtn)
     }
     else if ((from[0] != '\0') && (menu_id_to_number(GMnu_FEPARTY_INVITE) < 0))
     {
-        snprintf(wp_text, sizeof(wp_text), "Join %s to party?", from);
+        snprintf(wp_text, sizeof(wp_text), world_text("Join %s to party?"), from);
         if (game_is_busy_doing_gui_string_input())
             kill_button_area_input();
         turn_on_menu(GMnu_FEPARTY_INVITE);
@@ -1387,7 +1390,7 @@ static void wl_draw_box_label(struct GuiButton *gbtn, const char *text)
 
 static void wl_draw_server_label(struct GuiButton *gbtn)
 {
-    wl_draw_box_label(gbtn, "Server:");
+    wl_draw_box_label(gbtn, world_text("Server:"));
 }
 
 
@@ -1398,9 +1401,9 @@ static void wl_draw_server_label(struct GuiButton *gbtn)
 
 static void wl_draw_header(struct GuiButton *gbtn)
 {
-    wl_text_in(gbtn, 0, WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_LEFT, "World");
-    wl_text_in(gbtn, WL_COL_PLAYERS, WL_COL_PING - WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_CENTER, "Players");
-    wl_text_in(gbtn, WL_COL_PING, 1000 - WL_COL_PING, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_RIGHT, "Ping");
+    wl_text_in(gbtn, 0, WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_LEFT, world_text("World"));
+    wl_text_in(gbtn, WL_COL_PLAYERS, WL_COL_PING - WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_CENTER, world_text("Players"));
+    wl_text_in(gbtn, WL_COL_PING, 1000 - WL_COL_PING, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_RIGHT, world_text("Ping"));
 }
 
 static int wl_row_index(const struct GuiButton *gbtn)
@@ -1511,13 +1514,13 @@ static void wl_row_draw(struct GuiButton *gbtn)
         font_idx = 3; /* a world added by hand that doesn't answer: greyed, still chosen with a click */
     if (i == wl_selected)
         font_idx = 2;
-    char players[16], ping[16];
+    char players[16], ping[64];
     if (sv->offline || ((sv->fav > 0) && (sv->max <= 0)))
         snprintf(players, sizeof(players), "-"); /* (a world added by hand before its first answer: not known yet) */
     else
         snprintf(players, sizeof(players), "%d/%d", sv->players, sv->max);
     if (sv->offline)
-        snprintf(ping, sizeof(ping), "offline");
+        snprintf(ping, sizeof(ping), "%s", world_text("offline"));
     else if (sv->ping_ms >= 0)
         snprintf(ping, sizeof(ping), "%d ms", sv->ping_ms);
     else
@@ -1576,7 +1579,7 @@ static void wpw_open(const char *addr, uint64_t party, TbBool wrong)
 {
     snprintf(wpw_addr, sizeof(wpw_addr), "%s", addr);
     wpw_party = party;
-    snprintf(wpw_text, sizeof(wpw_text), "%s", wrong ? "Wrong password. Try again." : "This world needs a password.");
+    snprintf(wpw_text, sizeof(wpw_text), "%s", wrong ? world_text("Wrong password. Try again.") : world_text("This world needs a password."));
     wpw_password[0] = '\0';
     wpw_join_due = false;
     if (game_is_busy_doing_gui_string_input())
@@ -1670,7 +1673,7 @@ static void wl_join_server(int i)
         /* a world added by hand that doesn't answer (the user: "If the user attempt to connect to it, it should show a
            popup saying "World offline" with an 'ok' button") */
         SYNCLOG("World list: \"%s\" (%s:%d) is offline: not joined", sv->title, sv->host, sv->port);
-        create_frontend_error_box("World offline");
+        create_frontend_error_box(world_text("World offline"));
         return;
     }
     /* co-op: in a party, the partner follows into the same world, and both logins carry the party's key */
@@ -1816,13 +1819,13 @@ static void wl_name_done(struct GuiButton *gbtn)
 
 static void wl_draw_name_label(struct GuiButton *gbtn)
 {
-    wl_draw_box_label(gbtn, "Name:");
+    wl_draw_box_label(gbtn, world_text("Name:"));
 }
 
 /** An entry box on the stock text bar: its text with a blinking cursor while typing, else a hint when empty. */
 static void wl_draw_entry(struct GuiButton *gbtn)
 {
-    char text[WNET_TEXT_MAX + 8];
+    char text[WNET_TEXT_MAX + 96];
     int font_idx = 1;
     if (gbtn == input_button)
     {
@@ -1835,11 +1838,11 @@ static void wl_draw_entry(struct GuiButton *gbtn)
         /* the hub's address, and whether the World List reached it */
         const int state = wnet_menu_state();
         font_idx = (state == 1) ? 1 : 3;
-        snprintf(text, sizeof(text), "%s%s", gbtn->content.str, (state == 1) ? "" : (state == 0) ? "  (connecting...)" : "  (can't reach)");
+        snprintf(text, sizeof(text), "%s%s", gbtn->content.str, (state == 1) ? "" : (state == 0) ? world_text("  (connecting...)") : world_text("  (can't reach)"));
     } else if (gbtn->content.str[0] == '\0')
     {
         font_idx = 3;
-        snprintf(text, sizeof(text), "%s", (gbtn->content.str == wl_direct) ? "IP:port" : "your name");
+        snprintf(text, sizeof(text), "%s", (gbtn->content.str == wl_direct) ? world_text("IP:port") : world_text("your name"));
     } else
     {
         snprintf(text, sizeof(text), "%s", gbtn->content.str);
@@ -1852,7 +1855,7 @@ static void wl_draw_entry(struct GuiButton *gbtn)
 
 static void wl_draw_direct_label(struct GuiButton *gbtn)
 {
-    wl_draw_box_label(gbtn, "Direct IP:");
+    wl_draw_box_label(gbtn, world_text("Direct IP:"));
 }
 
 /** The Direct IP box's address without the spaces round it ("" for none). */
@@ -1900,7 +1903,7 @@ static void wl_action_button(struct GuiButton *gbtn, const char *label)
 
 static void wl_draw_connect(struct GuiButton *gbtn)
 {
-    wl_action_button(gbtn, "Connect");
+    wl_action_button(gbtn, world_text("Connect"));
 }
 
 /** Connect: joins the address in the Direct IP box (port 5556 when it gives none). */
@@ -1918,7 +1921,7 @@ static void wl_connect_click(struct GuiButton *gbtn)
 
 static void wl_draw_add(struct GuiButton *gbtn)
 {
-    wl_action_button(gbtn, "Add World");
+    wl_action_button(gbtn, world_text("Add World"));
 }
 
 /** Add World: the address in the Direct IP box stays in the list (the save folder's favourite_worlds.txt), chosen; a
@@ -1945,7 +1948,7 @@ static void wl_add_click(struct GuiButton *gbtn)
 
 static void wl_draw_delete(struct GuiButton *gbtn)
 {
-    wl_action_button(gbtn, "Delete");
+    wl_action_button(gbtn, world_text("Delete"));
 }
 
 /** Delete: the chosen world leaves the list - only one the player added (the user: "delete only manually added
@@ -1971,7 +1974,7 @@ static void wl_delete_maintain(struct GuiButton *gbtn)
 
 static void wl_draw_join(struct GuiButton *gbtn)
 {
-    wl_action_button(gbtn, "Join");
+    wl_action_button(gbtn, world_text("Join"));
 }
 
 static void wl_join_click(struct GuiButton *gbtn)
@@ -1990,7 +1993,7 @@ static void wl_join_maintain(struct GuiButton *gbtn)
 
 static void wl_draw_back(struct GuiButton *gbtn)
 {
-    wl_action_button(gbtn, "Back");
+    wl_action_button(gbtn, world_text("Back"));
 }
 
 /* (laid out on 800x600 since 2026-12-05: see WL_ROWS; the chat's room went to the list on 2026-12-07) */
@@ -2054,12 +2057,12 @@ static void wp_refuse(struct GuiButton *gbtn)
 
 static void wp_draw_accept(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Accept", Lb_TEXT_HALIGN_CENTER);
+    frontend_draw_button(gbtn, 0, world_text("Accept"), Lb_TEXT_HALIGN_CENTER);
 }
 
 static void wp_draw_refuse(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Refuse", Lb_TEXT_HALIGN_CENTER);
+    frontend_draw_button(gbtn, 0, world_text("Refuse"), Lb_TEXT_HALIGN_CENTER);
 }
 
 static void wp_maintain(struct GuiButton *gbtn)
@@ -2112,18 +2115,18 @@ static void wpw_cancel(struct GuiButton *gbtn)
 
 static void wpw_draw_join(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Join", Lb_TEXT_HALIGN_CENTER);
+    frontend_draw_button(gbtn, 0, world_text("Join"), Lb_TEXT_HALIGN_CENTER);
 }
 
 static void wpw_draw_cancel(struct GuiButton *gbtn)
 {
-    frontend_draw_button(gbtn, 0, "Cancel", Lb_TEXT_HALIGN_CENTER);
+    frontend_draw_button(gbtn, 0, world_text("Cancel"), Lb_TEXT_HALIGN_CENTER);
 }
 
 /** The password's line: a star a letter (what is typed shows only as stars), with the caret while typing. */
 static void wpw_draw_entry(struct GuiButton *gbtn)
 {
-    char text[WORLD_ONLINE_PASSWORD_MAX + 8];
+    char text[WORLD_ONLINE_PASSWORD_MAX + 128];
     const size_t n = min(strlen(wpw_password), (size_t)WORLD_ONLINE_PASSWORD_MAX);
     int font_idx = 1;
     memset(text, '*', n);
@@ -2136,9 +2139,9 @@ static void wpw_draw_entry(struct GuiButton *gbtn)
     {
         font_idx = 3;
 #ifdef KFX_ANDROID
-        snprintf(text, sizeof(text), "%s", "tap to type the password");
+        snprintf(text, sizeof(text), "%s", world_text("tap to type the password"));
 #else
-        snprintf(text, sizeof(text), "%s", "type the password");
+        snprintf(text, sizeof(text), "%s", world_text("type the password"));
 #endif
     }
     frontnet_draw_scroll_selection_box(gbtn, font_idx, text);
@@ -2518,9 +2521,9 @@ static void wr_close_screens(void)
     world_keeper_panel_close();
     world_inventory_close();
 }
-static char wr_title[] = "You have been defeated";
-static char wr_again[] = "Start again";
-static char wr_quit_text[] = "Quit";
+static char wr_title[128];
+static char wr_again[128];
+static char wr_quit_text[128];
 
 static void wr_start_again(struct GuiButton *gbtn)
 {
@@ -2550,9 +2553,9 @@ struct GuiMenu world_respawn_menu =
 /* !delete dungeon (party dungeons, the user, 2026-11-10): typed in the chat of an online endless world, it opens this
    box here (the line isn't sent); Yes sends the request to the server as a packet, which deletes the dungeon this
    player plays (solo or co-op: its ground is made again) and sends the player back to the World List. */
-static char wd_title[] = "Are you sure?";
-static char wd_yes[] = "Yes";
-static char wd_no[] = "No";
+static char wd_title[128];
+static char wd_yes[128];
+static char wd_no[128];
 
 static Uint64 wd_asked_at = 0; /* when this player said Yes (0: not) */
 
@@ -2571,7 +2574,7 @@ static void wd_yes_click(struct GuiButton *gbtn)
     turn_off_menu(GMnu_WORLD_DELETE);
     set_players_packet_action(get_my_player(), PckA_WorldDelete, 0, 0, 0, 0);
     if (chat_box_active())
-        chat_box_add(-1, "Deleting your dungeon...");
+        chat_box_add(-1, world_text("Deleting your dungeon..."));
 }
 
 static void wd_no_click(struct GuiButton *gbtn)
@@ -2611,7 +2614,7 @@ TbBool world_delete_command(const char *text)
         return false;
     if (!world_rule_seats()) /* (D6, a rule) */
     {
-        const char *say = "!delete dungeon works when you play in someone's world (a server), not in your own.";
+        const char *say = world_text("!delete dungeon works when you play in someone's world (a server), not in your own.");
         if (chat_box_active())
             chat_box_add(-1, say);
         else
@@ -2620,9 +2623,12 @@ TbBool world_delete_command(const char *text)
     }
     SYNCLOG("World: !delete dungeon: asking first");
     if (chat_box_active())
-        chat_box_add(-1, "!delete dungeon: the dungeon you play goes for good, and its ground is made again.");
+        chat_box_add(-1, world_text("!delete dungeon: the dungeon you play goes for good, and its ground is made again."));
     if (get_local_view_type() == PVT_MapScreen)
         zoom_from_parchment_map(); /* the box's buttons get no clicks on the full-screen map */
+    snprintf(wd_title, sizeof(wd_title), "%s", world_text("Are you sure?"));
+    snprintf(wd_yes, sizeof(wd_yes), "%s", world_text("Yes"));
+    snprintf(wd_no, sizeof(wd_no), "%s", world_text("No"));
     turn_on_menu(GMnu_WORLD_DELETE);
     return true;
 }
@@ -2736,6 +2742,9 @@ void world_respawn_prompt_turn(void)
     if (get_local_view_type() == PVT_MapScreen)
         zoom_from_parchment_map();
     wr_close_screens();
+    snprintf(wr_title, sizeof(wr_title), "%s", world_text("You have been defeated"));
+    snprintf(wr_again, sizeof(wr_again), "%s", world_text("Start again"));
+    snprintf(wr_quit_text, sizeof(wr_quit_text), "%s", world_text("Quit"));
     turn_on_menu(GMnu_WORLD_RESPAWN);
 }
 /******************************************************************************/

@@ -3077,6 +3077,7 @@ TbBool get_creature_move_position(struct Thing *thing, struct Coord3d *nxpos, Tb
     nxpos->y.val = clamp(velo_y, -MAX_VELOCITY, MAX_VELOCITY) + thing->mappos.y.val;
     nxpos->z.val = clamp(velo_z, -MAX_VELOCITY, MAX_VELOCITY) + thing->mappos.z.val;
     forest_clip_move(thing,nxpos);
+    bloody_fountain_clip_move(thing,nxpos);
     if (world_boss_seal_at(nxpos) || world_boss_throne_blocks(thing,nxpos))
         return false;
     if (!thing_in_wall_at(thing, nxpos) || creature_can_pass_through_wall_at(thing, nxpos)) {
@@ -3092,6 +3093,7 @@ TbBool get_creature_move_position(struct Thing *thing, struct Coord3d *nxpos, Tb
     }
     slide_thing_against_wall_at(thing, nxpos, blocked_flags);
     forest_clip_move(thing,nxpos);
+    bloody_fountain_clip_move(thing,nxpos);
     return !world_boss_seal_at(nxpos) && !world_boss_throne_blocks(thing,nxpos);
 }
 
@@ -7886,6 +7888,12 @@ void display_controlled_pick_up_thing_name(struct Thing *picktng, unsigned long 
                 str_append(str, sizeof(str), get_string(get_special_description_strindex(box_thing_to_special(picktng))));
                 strcpy(msg_buf, str);
                 snprintf(str, sizeof(str), "%s", strtok(msg_buf, ":"));
+            }
+            else if (world_progress_book_tip(picktng, str, sizeof(str)))
+            {
+                char *split = strstr(str, "：");
+                if (!split) split = strchr(str, ':');
+                if (split) *split = '\0';
             }
             else
             {

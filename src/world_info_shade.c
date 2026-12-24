@@ -3,6 +3,7 @@
  *     Statistics and paint have separate clocks so neither depends on the simulation speed.
  */
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_info_shade.h"
 #include "globals.h"
 
@@ -126,7 +127,7 @@ static void cpu_name(void)
     }
 #endif
     if (!shade.cpu[0])
-        snprintf(shade.cpu, sizeof(shade.cpu), "%d logical cores", SDL_GetNumLogicalCPUCores());
+        snprintf(shade.cpu, sizeof(shade.cpu), world_text("%d logical cores"), SDL_GetNumLogicalCPUCores());
 }
 
 static void world_info_shade_toggle(void)
@@ -384,10 +385,14 @@ static void label(struct Column b, float y, float size, int align, UiColour colo
 
 static void row(struct Column b, float y, const char *key, const char *value)
 {
+    key = world_text(key);
     struct Column value_box = b;
-    const float gap = ui_text_width(UiF_Body, 16 * b.u, 0, key) + 9 * b.u;
+    const float space = 9 * b.u;
+    const float value_width = fminf(b.w * 0.65f, ui_text_width(UiF_Body, 17 * b.u, 0, value));
+    const float gap = fminf(b.w - value_width, ui_text_width(UiF_Body, 16 * b.u, 0, key) + space);
     value_box.x += gap;
     value_box.w -= gap;
+    b.w = fmaxf(1.f, gap - space);
     label(b, y, 16, 0, MUTED, key);
     label(value_box, y, 17, 2, IVORY, value);
 }
@@ -396,7 +401,7 @@ static void performance(struct Column b)
 {
     char s[96];
     const float u = b.u;
-    label(b, 12, 16, 0, UM_GOLD_HI, "PERFORMANCE");
+    label(b, 12, 16, 0, UM_GOLD_HI, world_text("PERFORMANCE"));
     if (shade.samples)
         snprintf(s, sizeof(s), "%.0f FPS", shade.fps[HISTORY - 1]);
     else
@@ -418,12 +423,12 @@ static void performance(struct Column b)
         ui_fill_rrect(b.c, x, base - h*u, x + step * .76f, base, .6f*u,
             i < HISTORY - shade.samples ? HAIRLINE : MINT, UIC(47, 161, 149, 90), false);
     }
-    const char *mode = builtin_server_playing() ? "Built-in" : (shade.network ? "Remote" : "Local");
+    const char *mode = builtin_server_playing() ? world_text("Built-in") : (shade.network ? world_text("Remote") : world_text("Local"));
     row(b, 88, "Server", mode);
     if (shade.network)
         snprintf(s, sizeof(s), "%d ms", shade.ping);
     else
-        snprintf(s, sizeof(s), "Offline");
+        snprintf(s, sizeof(s), "%s", world_text("Offline"));
     row(b, 114, "Round trip", s);
     snprintf(s, sizeof(s), "%u TX   %u RX", shade.tx_rate, shade.rx_rate);
     row(b, 140, "Packets/s", s);
@@ -453,9 +458,9 @@ static void position(struct Column b)
     /* Floor division west and north of the origin keeps section coordinates in 0..15. */
     const int lx = (int)((sx % n + n) % n), ly = (int)((sy % n + n) % n);
     const int yaw = cam->rotation_angle_x & ANGLE_MASK;
-    const char *const dirs[] = {"North", "NE", "East", "SE", "South", "SW", "West", "NW"};
+    const char *const dirs[] = {world_text("North"), world_text("NE"), world_text("East"), world_text("SE"), world_text("South"), world_text("SW"), world_text("West"), world_text("NW")};
     char s[96];
-    label(b, 12, 16, 0, UM_GOLD_HI, "POSITION");
+    label(b, 12, 16, 0, UM_GOLD_HI, world_text("POSITION"));
     snprintf(s, sizeof(s), "%.2f / %.2f / %.2f", sx * (double)STL_PER_SLB + (x % COORD_PER_SLB) / (double)COORD_PER_STL,
         sy * (double)STL_PER_SLB + (y % COORD_PER_SLB) / (double)COORD_PER_STL, cam->mappos.z.val / (double)COORD_PER_STL);
     row(b, 39, "XYZ", s);
@@ -467,7 +472,7 @@ static void position(struct Column b)
     b.w -= 48*b.u;
     snprintf(s, sizeof(s), "%d, %d", lx, ly);
     row(b, 114, "Section-relative", s);
-    snprintf(s, sizeof(s), "%s  %03d deg", dirs[((yaw+DEGREES_22_5) & ANGLE_MASK)/DEGREES_45],
+    snprintf(s, sizeof(s), world_text("%s  %03d deg"), dirs[((yaw+DEGREES_22_5) & ANGLE_MASK)/DEGREES_45],
         (yaw * 360 + DEGREES_180) / (ANGLE_MASK + 1) % 360);
     row(b, 140, "Facing", s);
 }
@@ -475,7 +480,7 @@ static void position(struct Column b)
 static void memory(struct Column b)
 {
     char s[80];
-    label(b, 12, 16, 0, UM_GOLD_HI, "MEMORY");
+    label(b, 12, 16, 0, UM_GOLD_HI, world_text("MEMORY"));
     snprintf(s, sizeof(s), "%lld MiB", shade.resident / 1024);
     row(b, 39, "Game in RAM", shade.resident >= 0 ? s : "--");
     snprintf(s, sizeof(s), "%lld MiB", shade.allocated / 1024);
@@ -496,10 +501,10 @@ static void memory(struct Column b)
 static void system_specs(struct Column b)
 {
     const int type = RendererGetActiveType();
-    const char *renderer = type == RENDERER_VULKAN ? "Vulkan" : (type == RENDERER_OPENGL ? "OpenGL" : "Software");
+    const char *renderer = type == RENDERER_VULKAN ? "Vulkan" : (type == RENDERER_OPENGL ? "OpenGL" : world_text("Software"));
     char s[128];
-    label(b, 12, 16, 0, UM_GOLD_HI, "SYSTEM");
-    snprintf(s, sizeof(s), "%s   /   %d-bit game   /   %d threads", SDL_GetPlatform(), (int)(8*sizeof(void*)), SDL_GetNumLogicalCPUCores());
+    label(b, 12, 16, 0, UM_GOLD_HI, world_text("SYSTEM"));
+    snprintf(s, sizeof(s), world_text("%s   /   %d-bit game   /   %d threads"), SDL_GetPlatform(), (int)(8*sizeof(void*)), SDL_GetNumLogicalCPUCores());
     label(b, 39, 17, 0, IVORY, s);
     label(b, 64, 17, 0, IVORY, shade.cpu);
     if (shade.hz > 0)
@@ -509,17 +514,17 @@ static void system_specs(struct Column b)
     row(b, 89, "Display", s);
     row(b, 114, "Renderer", renderer);
     const char *gpu = RendererGetDeviceName();
-    label(b, 140, 17, 0, IVORY, type == RENDERER_SOFTWARE ? "CPU rendering" : (*gpu ? gpu : "GPU unavailable"));
+    label(b, 140, 17, 0, IVORY, type == RENDERER_SOFTWARE ? world_text("CPU rendering") : (*gpu ? gpu : world_text("GPU unavailable")));
 }
 
 static void video_memory(struct Column b)
 {
     struct RenderMemory v;
     renderer_read_memory(&v);
-    label(b, 15, 18, 0, UM_GOLD_HI, "Video memory");
+    label(b, 15, 18, 0, UM_GOLD_HI, world_text("Video memory"));
     if (!v.width)
     {
-        label(b, 40, 15, 0, MUTED, "Sampling...");
+        label(b, 40, 15, 0, MUTED, world_text("Sampling..."));
         return;
     }
     const double mib = 1024.0 * 1024.0;
@@ -534,8 +539,8 @@ static void video_memory(struct Column b)
     row(b, 108, "Resolution", s);
     snprintf(s, sizeof(s), "%.1f MiB", v.buffers / mib);
     row(b, 130, "Buffers", s);
-    label(b, 162, 15, 0, MINT, "Creature cache");
-    snprintf(s, sizeof(s), "%d / %d   (peak %d)", v.pages, v.capacity, v.peak);
+    label(b, 162, 15, 0, MINT, world_text("Creature cache"));
+    snprintf(s, sizeof(s), world_text("%d / %d   (peak %d)"), v.pages, v.capacity, v.peak);
     row(b, 185, "Layers", s);
     snprintf(s, sizeof(s), "%d", v.grows);
     row(b, 207, "Grows", s);
@@ -544,18 +549,18 @@ static void video_memory(struct Column b)
     if (v.lookups)
         snprintf(s, sizeof(s), "%.1f%%", 100.0 * v.hits / v.lookups);
     row(b, 251, "Hit rate", v.lookups ? s : "--");
-    label(b, 283, 15, 0, MINT, "Tile sets");
-    snprintf(s, sizeof(s), "%d / %d   (peak %d)", v.tiles, v.tile_capacity, v.tile_peak);
+    label(b, 283, 15, 0, MINT, world_text("Tile sets"));
+    snprintf(s, sizeof(s), world_text("%d / %d   (peak %d)"), v.tiles, v.tile_capacity, v.tile_peak);
     row(b, 306, "Layers", s);
 }
 
 static void offenders(struct Column b)
 {
-    label(b,15,18,0,UM_GOLD_HI,"Performance offenders");
-    char timing[80];
+    label(b,15,18,0,UM_GOLD_HI,world_text("Performance offenders"));
+    char timing[160];
     if (costs.displayed)
     {
-        snprintf(timing,sizeof(timing),"Frame %.2f ms    P95 %.2f    P99 %.2f", costs.mean, costs.p95, costs.p99);
+        snprintf(timing,sizeof(timing),world_text("Frame %.2f ms    P95 %.2f    P99 %.2f"), costs.mean, costs.p95, costs.p99);
         label(b,37,14,0,IVORY,timing);
     }
     float y=58;
@@ -569,15 +574,15 @@ static void offenders(struct Column b)
         if (pass && !total) continue;
         const unsigned frames = pass ? costs.render.frames : costs.displayed;
         if (pass && costs.render.gpu_samples)
-            snprintf(timing,sizeof(timing),"Render worker    GPU %.2f ms",
+            snprintf(timing,sizeof(timing),world_text("Render worker    GPU %.2f ms"),
                 (costs.render.gpu_world + costs.render.gpu_post + costs.render.gpu_tail)/1e6/costs.render.gpu_samples);
         else if (pass)
-            snprintf(timing,sizeof(timing),"Render worker");
+            snprintf(timing,sizeof(timing),"%s",world_text("Render worker"));
         else
-            snprintf(timing,sizeof(timing),"Main thread    %.2f ms / turn", costs.per_turn);
+            snprintf(timing,sizeof(timing),world_text("Main thread    %.2f ms / turn"), costs.per_turn);
         label(b,y,14,0,MINT,timing);
         y+=22;
-        if (!total) { label(b,y,15,0,MUTED,"Sampling…"); break; }
+        if (!total) { label(b,y,15,0,MUTED,world_text("Sampling…")); break; }
         unsigned shown=0;
         for (int r=0;r<5;r++)
         {
@@ -611,7 +616,8 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
     const float live = right-189*u;
     ui_glow_rrect(c, live, cy-4*u, live+8*u, cy+4*u, 4*u, 8*u, UIC(73, 240, 203, 50 + 90*pulse));
     ui_fill_rrect(c, live, cy-4*u, live+8*u, cy+4*u, 4*u, MINT, MINT, false);
-    ui_text_box(c, UiF_Body, 15*u, live+17*u, top, 50*u, 46*u, 0, MINT, u, false, "LIVE");
+    const char *live_text = world_text("LIVE");
+    ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 15*u, u, 54*u, live_text), live+17*u, top, 54*u, 46*u, 0, MINT, u, false, live_text);
     ui_stroke_rrect(c, right-112*u, cy-12*u, right-48*u, cy+12*u, 5*u, line, shade.detail ? MINT : UIC(247, 217, 163, 155));
     ui_text_box(c, UiF_Body, 16*u, right-112*u, top, 64*u, 46*u, 1, shade.detail ? MINT : UM_LIGHT, 0, false, "F3 + 1");
     ui_stroke_rrect(c, right-38*u, cy-12*u, right, cy+12*u, 5*u, line, UIC(247, 217, 163, 155));

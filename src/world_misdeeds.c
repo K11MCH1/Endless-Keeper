@@ -15,6 +15,8 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
+#include "world_game_menu.h"
 #include "ui_front.h"
 #include "kfx/renderer/RendererManager.h"
 #include "world_misdeeds.h"
@@ -420,8 +422,8 @@ int world_misdeeds_vices_of(const struct Thing *thing, const char **names, const
         const int v = rec->vices[i];
         if ((v <= MdV_None) || (v >= MdV_COUNT))
             continue;
-        names[n] = md_vice_names[v];
-        does[n] = md_vice_does[v];
+        names[n] = world_text(md_vice_names[v]);
+        does[n] = world_text(md_vice_does[v]);
         n++;
     }
     return n;
@@ -541,52 +543,58 @@ static int md_ranked(int base, int rank)
 /* Knows a Shortcut at a rank: how near the creatures of its group may be */
 #define MD_SHORT_REACH(rank) (MD_SHORTCUT_SLABS + max((rank), 1) - 1)
 
+static const char *md_effect_text(const char *english, TbBool display)
+{
+    return display ? world_text(english) : english;
+}
+
 /** What a vice does at a rank, in a line of the Rap Sheet. */
-static void md_vice_does_text(int vice, int rank, char *out, size_t size)
+static void md_vice_does_text(int vice, int rank, char *out, size_t size, TbBool display)
 {
     switch (vice)
     {
     case MdV_Bane:
-        snprintf(out, size, "+%d%% damage to heroes", md_ranked(MD_BANE_PERCENT, rank));
+        snprintf(out, size, md_effect_text("+%d%% damage to heroes", display), md_ranked(MD_BANE_PERCENT, rank));
         break;
     case MdV_Territorial:
-        snprintf(out, size, "Takes %d%% of hits for the weak", MD_TERR_SHARE(rank));
+        snprintf(out, size, md_effect_text("Takes %d%% of hits for the weak", display), MD_TERR_SHARE(rank));
         break;
     case MdV_Night:
-        snprintf(out, size, "Night: +%d%% speed, %d%% dodge", md_ranked(MD_NIGHT_SPEED, rank), md_ranked(MD_NIGHT_MISS, rank));
+        snprintf(out, size, md_effect_text("Night: +%d%% speed, %d%% dodge", display), md_ranked(MD_NIGHT_SPEED, rank), md_ranked(MD_NIGHT_MISS, rank));
         break;
     case MdV_Asbestos:
-        snprintf(out, size, (rank <= 1) ? "Strolls through lava unharmed" : "Lava-proof, and lava heals it");
+        snprintf(out, size, "%s", (rank <= 1) ? md_effect_text("Strolls through lava unharmed", display)
+                                             : md_effect_text("Lava-proof, and lava heals it", display));
         break;
     case MdV_Shortcut:
-        snprintf(out, size, "Its group: +%d%% speed far out", md_ranked(MD_SHORTCUT_SPEED, rank));
+        snprintf(out, size, md_effect_text("Its group: +%d%% speed far out", display), md_ranked(MD_SHORTCUT_SPEED, rank));
         break;
     case MdV_Poacher:
-        snprintf(out, size, "+%d%% damage to wild creatures", md_ranked(MD_POACHER_PERCENT, rank));
+        snprintf(out, size, md_effect_text("+%d%% damage to wild creatures", display), md_ranked(MD_POACHER_PERCENT, rank));
         break;
     case MdV_Backstabber:
-        snprintf(out, size, "+%d%% damage to rivals' creatures", md_ranked(MD_BACKSTAB_PERCENT, rank));
+        snprintf(out, size, md_effect_text("+%d%% damage to rivals' creatures", display), md_ranked(MD_BACKSTAB_PERCENT, rank));
         break;
     case MdV_Glutton:
-        snprintf(out, size, "Under half health: +%d%% damage", md_ranked(MD_GLUTTON_PERCENT, rank));
+        snprintf(out, size, md_effect_text("Under half health: +%d%% damage", display), md_ranked(MD_GLUTTON_PERCENT, rank));
         break;
     case MdV_Webbed:
-        snprintf(out, size, "+%d%% speed in water", md_ranked(MD_WEBBED_SPEED, rank));
+        snprintf(out, size, md_effect_text("+%d%% speed in water", display), md_ranked(MD_WEBBED_SPEED, rank));
         break;
     case MdV_Workaholic:
-        snprintf(out, size, "Works %d%% faster", md_ranked(MD_WORKAHOLIC_PERCENT, rank));
+        snprintf(out, size, md_effect_text("Works %d%% faster", display), md_ranked(MD_WORKAHOLIC_PERCENT, rank));
         break;
     case MdV_LongWay:
-        snprintf(out, size, "Far from home: +%d%% damage", md_ranked(MD_LONGWAY_PERCENT, rank));
+        snprintf(out, size, md_effect_text("Far from home: +%d%% damage", display), md_ranked(MD_LONGWAY_PERCENT, rank));
         break;
     case MdV_Heartbreaker:
-        snprintf(out, size, "+%d%% damage to foes on their ground", md_ranked(MD_HEARTBREAK_PERCENT, rank));
+        snprintf(out, size, md_effect_text("+%d%% damage to foes on their ground", display), md_ranked(MD_HEARTBREAK_PERCENT, rank));
         break;
     case MdV_Scarred:
-        snprintf(out, size, "Near death: %d%% less harm", md_ranked(MD_SCARRED_PERCENT, rank));
+        snprintf(out, size, md_effect_text("Near death: %d%% less harm", display), md_ranked(MD_SCARRED_PERCENT, rank));
         break;
     case MdV_Angry:
-        snprintf(out, size, "After a fall: +%d%% damage", md_ranked(MD_ANGRY_PERCENT, rank));
+        snprintf(out, size, md_effect_text("After a fall: +%d%% damage", display), md_ranked(MD_ANGRY_PERCENT, rank));
         break;
     default:
         out[0] = 0;
@@ -2867,9 +2875,13 @@ TbBool world_misdeeds_note_event_text(const struct Event *event, char *out, size
     const uint32_t serial = (uint32_t)event->target & 0xFFFFFFu;
     const struct WorldMdNote *n = &md_notes[serial % WORLD_MD_NOTES];
     if ((n->serial == serial) && (n->text[0] != 0))
-        snprintf(out, len, "%s", n->text);
+    {
+        const char *shown = world_notice_display(n->text, out, len);
+        if (shown != out)
+            snprintf(out, len, "%s", shown);
+    }
     else
-        snprintf(out, len, "News of one of your creatures. Its words are lost.");
+        snprintf(out, len, "%s", world_text("News of one of your creatures. Its words are lost."));
     return true;
 }
 
@@ -2883,7 +2895,8 @@ static void md_tell(PlayerNumber plyr_idx, const char *text)
 {
     if (is_my_player_number(plyr_idx) && !netstate_dedicated()) /* (a dedicated server's own number is a joined player's) */
     {
-        message_add(MsgType_Blank, 0, text);
+        char buf[640];
+        message_add(MsgType_Blank, 0, world_game_menu_notice_text(text, buf, sizeof(buf)));
         return;
     }
     /* a joined player: the server sends the text to its user (as the circles do) */
@@ -3877,9 +3890,9 @@ static void md_lesson_text(const struct MdRec *rec, const struct CreatureModelCo
         return;
     }
     if (k == 0)
-        snprintf(out, size, "Learn %s", md_ability_name(crconf->learned_instance_id[slot]));
+        snprintf(out, size, world_text("Learn %s"), md_ability_name(crconf->learned_instance_id[slot]));
     else
-        snprintf(out, size, "Master %s (%s)", md_ability_name(crconf->learned_instance_id[slot]),
+        snprintf(out, size, world_text("Master %s (%s)"), md_ability_name(crconf->learned_instance_id[slot]),
             md_roman[min(rec->mastery[slot] + 1, MD_RANKS)]);
 }
 
@@ -3913,14 +3926,14 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     const int row_px = max(S(6), 6);
     const int small_px = max(S(5), 5);
     int y = gmnu->pos_y + S(219);
-    char text[96];
+    char text[256];
     if (rec == NULL)
     {
-        md_text(x0, y, w, row_px, 1, md_view_waiting(thing) ? "Loading..." : "No record: a clean sheet.");
+        md_text(x0, y, w, row_px, 1, md_view_waiting(thing) ? world_text("Loading...") : world_text("No record: a clean sheet."));
         return;
     }
     const long served = max(world_day_number() - (long)rec->joined_day, 0L);
-    snprintf(text, sizeof(text), "Joined day %d, served %ld days", (int)rec->joined_day, served);
+    snprintf(text, sizeof(text), world_text("Joined day %d, served %ld days"), (int)rec->joined_day, served);
     md_text(x0, y, w, small_px, 1, text);
     y += S(9);
     {
@@ -3948,7 +3961,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
             snprintf(text, sizeof(text), "%uk", (unsigned)(rec->c[i] / 1000));
         else
             snprintf(text, sizeof(text), "%u", (unsigned)rec->c[i]);
-        md_text(cx, cy, col_w, small_px, 0, labels[i]);
+        md_text(cx, cy, col_w, small_px, 0, world_text(labels[i]));
         md_text(cx, cy, col_w, small_px, 2, text);
     }
     y += 8 * S(17) / 2 + S(2);
@@ -3978,10 +3991,10 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     if ((rec->past_lives > 0) && (y + S(8) <= y_end))
     {
         if (rec->foreign_inst != 0)
-            snprintf(text, sizeof(text), "Past lives %d: once a %s; remembers %s", (int)rec->past_lives,
+            snprintf(text, sizeof(text), world_text("Past lives %d: once a %s; remembers %s"), (int)rec->past_lives,
                 md_kind_name(rec->past_model), md_ability_name(rec->foreign_inst));
         else
-            snprintf(text, sizeof(text), "Past lives %d: once a %s", (int)rec->past_lives, md_kind_name(rec->past_model));
+            snprintf(text, sizeof(text), world_text("Past lives %d: once a %s"), (int)rec->past_lives, md_kind_name(rec->past_model));
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
     }
@@ -4010,7 +4023,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     {
         if (rec->contract_open)
         {
-            snprintf(text, sizeof(text), "Contract: %s (renegotiating)", md_contract_names[rec->contract]);
+            snprintf(text, sizeof(text), world_text("Contract: %s (renegotiating)"), world_text(md_contract_names[rec->contract]));
             if (mine)
             {
                 md_contract_box[0] = x0 - S(2);
@@ -4019,7 +4032,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
                 md_contract_box[3] = S(9);
             }
         } else
-            snprintf(text, sizeof(text), "Contract: %s, %s", md_contract_names[rec->contract], md_contract_does[rec->contract]);
+            snprintf(text, sizeof(text), world_text("Contract: %s, %s"), world_text(md_contract_names[rec->contract]), world_text(md_contract_does[rec->contract]));
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
     }
@@ -4027,7 +4040,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     md_regimen_box[2] = 0;
     if (y + S(8) <= y_end)
     {
-        snprintf(text, sizeof(text), "Regimen: %s", md_regimen_names[(rec->regimen < MdR_COUNT) ? rec->regimen : 0]);
+        snprintf(text, sizeof(text), world_text("Regimen: %s"), world_text(md_regimen_names[(rec->regimen < MdR_COUNT) ? rec->regimen : 0]));
         if (mine)
         {
             md_regimen_box[0] = x0 - S(2);
@@ -4040,7 +4053,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     }
     if ((rec->reg_levels[0] | rec->reg_levels[1] | rec->reg_levels[2] | rec->reg_levels[3]) && (y + S(8) <= y_end))
     {
-        snprintf(text, sizeof(text), "Str %+d%%  Def %+d%%  Dex %+d%%  HP %+d%%", md_regimen_pct(rec, MdR_Brawn) - 100,
+        snprintf(text, sizeof(text), world_text("Str %+d%%  Def %+d%%  Dex %+d%%  HP %+d%%"), md_regimen_pct(rec, MdR_Brawn) - 100,
             md_regimen_pct(rec, MdR_Guard) - 100, md_regimen_pct(rec, MdR_Aim) - 100, md_regimen_pct(rec, MdR_Grit) - 100);
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
@@ -4048,12 +4061,12 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     /* Lessons: the abilities it mastered, and the lesson waiting (shown when no vice is) */
     const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
     {
-        char line[96] = "";
+        char line[512] = "";
         for (int i = 0; i < LEARNED_INSTANCES_COUNT; i++)
             if ((rec->mastery[i] > 0) && (crconf->learned_instance_id[i] > 0))
             {
                 const size_t n = strlen(line);
-                snprintf(line + n, sizeof(line) - n, "%s%s %s", (n > 0) ? ", " : "Mastered: ",
+                snprintf(line + n, sizeof(line) - n, "%s%s %s", (n > 0) ? ", " : world_text("Mastered: "),
                     md_ability_name(crconf->learned_instance_id[i]), md_roman[min((int)rec->mastery[i], MD_RANKS)]);
             }
         if (line[0] != 0)
@@ -4064,7 +4077,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     }
     if (!pending && (rec->lesson_learn != 0))
     {
-        snprintf(text, sizeof(text), mine ? "Level %d lesson: pick one" : "Level %d lesson: not picked",
+        snprintf(text, sizeof(text), mine ? world_text("Level %d lesson: pick one") : world_text("Level %d lesson: not picked"),
             MD_LESSON_STEP * (rec->lessons_done + 1));
         md_text(x0, y, w, small_px, 1, text);
         y += S(9);
@@ -4090,27 +4103,27 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     if (rec->sin != 0)
     {
         char sin_text[MD_SIN_TEXT_MAX];
-        snprintf(text, sizeof(text), "Sin: %s", md_sin_text(0, rec->sin, sin_text));
+        snprintf(text, sizeof(text), world_text("Sin: %s"), md_sin_text(0, rec->sin, sin_text));
         md_text(x0, y, w, row_px, 1, text);
         y += S(8);
         md_text(x0, y, w, small_px, 1, md_sin_text(1, rec->sin, sin_text));
         y += S(9);
     } else if (flag_is_set(rec->flags, MdF_SinUsed))
     {
-        md_text(x0, y, w, small_px, 1, "- a sin left in the grave -");
+        md_text(x0, y, w, small_px, 1, world_text("- a sin left in the grave -"));
         y += S(8);
     }
     /* Virtues: each one it has, and a rest after a correction */
     for (int v = 0; v < MD_VIRTUES; v++)
         if ((rec->virtues & (1 << v)) && (y + S(8) <= y_end))
         {
-            snprintf(text, sizeof(text), "Virtue: %s, %s", md_virtue_names[v], md_virtue_does[v]);
+            snprintf(text, sizeof(text), world_text("Virtue: %s, %s"), world_text(md_virtue_names[v]), world_text(md_virtue_does[v]));
             md_text(x0, y, w, small_px, 1, text);
             y += S(8);
         }
     if (md_resting(rec) && (y + S(8) <= y_end))
     {
-        snprintf(text, sizeof(text), "Cured on the rack: no work until day %d", (int)rec->rest_day);
+        snprintf(text, sizeof(text), world_text("Cured on the rack: no work until day %d"), (int)rec->rest_day);
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
     }
@@ -4128,7 +4141,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
         /* Deeper Vices: its rank, and how far it is towards the next one */
         const int vice = rec->vices[i];
         const int rank = max(md_slot_rank(rec, i), 1);
-        snprintf(text, sizeof(text), "%s +%d", md_vice_short[vice], rank); /* (+1% a rank, 2026-12-12) */
+        snprintf(text, sizeof(text), "%s +%d", world_text(md_vice_short[vice]), rank); /* (+1% a rank, 2026-12-12) */
         md_text(x0, y, w, row_px, 1, text);
         if (rank < MD_RANKS)
         {
@@ -4144,7 +4157,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
         y += S(8);
         if (!pending)
         {
-            md_vice_does_text(vice, rank, text, sizeof(text));
+            md_vice_does_text(vice, rank, text, sizeof(text), true);
             md_text(x0, y, w, small_px, 1, text);
             y += S(7);
         }
@@ -4153,9 +4166,9 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     {
         const int marks = md_bits(rec->rack_marks);
         if (marks < 2)
-            snprintf(text, sizeof(text), "Mark two vices for the rack (%d)", marks);
+            snprintf(text, sizeof(text), world_text("Mark two vices for the rack (%d)"), marks);
         else
-            snprintf(text, sizeof(text), "Torture Chamber melts them: %d%%",
+            snprintf(text, sizeof(text), world_text("Torture Chamber melts them: %d%%"),
                 min((int)((uint32_t)rec->rack_samples * MD_SAMPLE * 100 / MD_RACK_TURNS), 99));
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
@@ -4163,7 +4176,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     int next = md_used_slots(rec) - (int)rec->c[MdC_Spare]; /* (a melted pair's two slots are used, not waiting) */
     if (pending)
     {
-        snprintf(text, sizeof(text), mine ? "Level %d vice: pick one" : "Level %d vice: not picked",
+        snprintf(text, sizeof(text), mine ? world_text("Level %d vice: pick one") : world_text("Level %d vice: not picked"),
             md_vice_levels[min(md_used_slots(rec), MD_VICE_SLOTS - 1)]);
         md_text(x0, y, w, small_px, 1, text);
         y += S(9);
@@ -4178,8 +4191,8 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
             md_pick_box[k][2] |= 0; /* (drawn by the button itself) */
             if (!mine)
             {
-                md_text(x0, y, w, row_px, 1, md_vice_short[rec->offer[k]]);
-                md_text(x0, y + S(8), w, small_px, 1, md_vice_does[rec->offer[k]]);
+                md_text(x0, y, w, row_px, 1, world_text(md_vice_short[rec->offer[k]]));
+                md_text(x0, y + S(8), w, small_px, 1, world_text(md_vice_does[rec->offer[k]]));
             }
             y += S(18);
         }
@@ -4187,20 +4200,20 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     }
     if ((rec->blood != MdV_None) && (rec->blood < MdV_COUNT) && (count == 0) && !pending && (y + S(8) <= y_end))
     {
-        snprintf(text, sizeof(text), "Bad Blood: %s at level 10", md_vice_short[rec->blood]);
+        snprintf(text, sizeof(text), world_text("Bad Blood: %s at level 10"), world_text(md_vice_short[rec->blood]));
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
         next++;
     }
     for (unsigned k = 0; (k < rec->c[MdC_Spare]) && (next < MD_VICE_SLOTS) && (y + S(8) <= y_end); k++)
     {
-        md_text(x0, y, w, small_px, 1, "- a vice left in the grave -");
+        md_text(x0, y, w, small_px, 1, world_text("- a vice left in the grave -"));
         y += S(8);
         next++;
     }
     for (int i = next; (i < MD_VICE_SLOTS) && (y + S(8) <= y_end); i++)
     {
-        snprintf(text, sizeof(text), "- vice at level %d -", md_vice_levels[i]);
+        snprintf(text, sizeof(text), world_text("- vice at level %d -"), md_vice_levels[i]);
         md_text(x0, y, w, small_px, 1, text);
         y += S(8);
     }
@@ -4435,7 +4448,7 @@ static int mw_pick(struct MdSheet *sh, int k, TbBool mine, int y, const char *na
  *  the lines that only fill what room is left (the vices still to come). */
 static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, const struct MdRec *rec)
 {
-    char text[160];
+    char text[256];
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
     const TbBool mine = is_my_player_number(thing->owner);
@@ -4449,10 +4462,10 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
 
     /* --- the record --- */
     if (!md_tabbed)
-        y += mw_heading(sh, y, "RAP SHEET", MdHelp_Count); /* (under the creature window's tabs: the tab is its heading) */
+        y += mw_heading(sh, y, world_text("RAP SHEET"), MdHelp_Count); /* (under the creature window's tabs: the tab is its heading) */
     {
         const long served = max(world_day_number() - (long)rec->joined_day, 0L);
-        snprintf(text, sizeof(text), "Joined day %d, served %ld days", (int)rec->joined_day, served);
+        snprintf(text, sizeof(text), world_text("Joined day %d, served %ld days"), (int)rec->joined_day, served);
         y += mw_text(sh, y, WwI_Dim, text);
         /* Defectors: the keeper it left, and why (the panel's page has the line; the window is where a creature is
            looked at now) */
@@ -4479,7 +4492,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
                 snprintf(values[i], sizeof(values[i]), "%uk", (unsigned)(rec->c[i] / 1000));
             else
                 snprintf(values[i], sizeof(values[i]), "%u", (unsigned)rec->c[i]);
-            widest = max(widest, world_window_plain_width(labels[i], cap) + world_window_plain_width(values[i], cap) + MW_U(4));
+            widest = max(widest, world_window_plain_width(world_text(labels[i]), cap) + world_window_plain_width(values[i], cap) + MW_U(4));
         }
         const int cols = (2 * widest + col_gap <= sh->w) ? 2 : 1;
         const int col_w = (cols == 2) ? (sh->w - col_gap) / 2 : sh->w;
@@ -4489,7 +4502,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
             if (!mw_in(sh, cy, row_h, MW_B4(4)))
                 continue;
             const int value_w = world_window_plain_width(values[i], cap);
-            world_window_plain(cx, cy + MW_B4(4), max(col_w - value_w - MW_U(3), 8), cap, 0, world_window_ink(WwI_Dim), labels[i]);
+            world_window_plain(cx, cy + MW_B4(4), max(col_w - value_w - MW_U(3), 8), cap, 0, world_window_ink(WwI_Dim), world_text(labels[i]));
             world_window_plain(cx, cy + MW_B4(4), col_w, cap, 2, world_window_ink(WwI_Bright), values[i]);
         }
         y += ((MdC_Spare + cols - 1) / cols) * row_h + gap;
@@ -4502,7 +4515,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
         const int post = MdP_None; /* (Marching Order removed 2026-12-12: the regimen's row alone) */
         char left[64], right[64];
         snprintf(left, sizeof(left), "Party post: %s", md_post_names[post]);
-        snprintf(right, sizeof(right), "Regimen: %s", md_regimen_names[(rec->regimen < MdR_COUNT) ? rec->regimen : 0]);
+        snprintf(right, sizeof(right), world_text("Regimen: %s"), world_text(md_regimen_names[(rec->regimen < MdR_COUNT) ? rec->regimen : 0]));
         const int need = max(world_window_plain_width(left, cap), world_window_plain_width(right, cap)) + MW_B4(mw_btn4[sh->close]);
         /* (the Molten look: the row stands clear of the table above it and of the heading under it) */
         const int row_air = mw_molten() ? MW_B4(2 * mw_gap4[sh->close]) : 0;
@@ -4522,7 +4535,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
         }
         if (rec->reg_levels[0] | rec->reg_levels[1] | rec->reg_levels[2] | rec->reg_levels[3])
         {
-            snprintf(text, sizeof(text), "Str %+d%%  Def %+d%%  Dex %+d%%  HP %+d%%", md_regimen_pct(rec, MdR_Brawn) - 100,
+            snprintf(text, sizeof(text), world_text("Str %+d%%  Def %+d%%  Dex %+d%%  HP %+d%%"), md_regimen_pct(rec, MdR_Brawn) - 100,
                 md_regimen_pct(rec, MdR_Guard) - 100, md_regimen_pct(rec, MdR_Aim) - 100, md_regimen_pct(rec, MdR_Grit) - 100);
             y += mw_text(sh, y, WwI_Dim, text);
         }
@@ -4543,20 +4556,20 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     if (rec->past_lives > 0)
     {
         if (rec->foreign_inst != 0)
-            snprintf(text, sizeof(text), "Past lives %d: once a %s; remembers %s", (int)rec->past_lives,
+            snprintf(text, sizeof(text), world_text("Past lives %d: once a %s; remembers %s"), (int)rec->past_lives,
                 md_kind_name(rec->past_model), md_ability_name(rec->foreign_inst));
         else
-            snprintf(text, sizeof(text), "Past lives %d: once a %s", (int)rec->past_lives, md_kind_name(rec->past_model));
+            snprintf(text, sizeof(text), world_text("Past lives %d: once a %s"), (int)rec->past_lives, md_kind_name(rec->past_model));
         y += mw_text(sh, y, WwI_Dim, text);
     }
     /* Lessons: the abilities it mastered */
     {
-        char line[160] = "";
+        char line[512] = "";
         for (int i = 0; i < LEARNED_INSTANCES_COUNT; i++)
             if ((rec->mastery[i] > 0) && (crconf->learned_instance_id[i] > 0))
             {
                 const size_t n = strlen(line);
-                snprintf(line + n, sizeof(line) - n, "%s%s %s", (n > 0) ? ", " : "Mastered: ",
+                snprintf(line + n, sizeof(line) - n, "%s%s %s", (n > 0) ? ", " : world_text("Mastered: "),
                     md_ability_name(crconf->learned_instance_id[i]), md_roman[min((int)rec->mastery[i], MD_RANKS)]);
             }
         if (line[0] != 0)
@@ -4564,20 +4577,20 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     }
 
     /* --- Contracts: its pay; its keeper's to change with a click while a renegotiation is open --- */
-    y += mw_heading(sh, y, "CONTRACTS", MdHelp_Contracts);
+    y += mw_heading(sh, y, world_text("CONTRACTS"), MdHelp_Contracts);
     if (rec->contract < MdK_COUNT)
     {
         const TbBool open = (rec->contract_open != 0);
-        snprintf(text, sizeof(text), open ? "%s (renegotiating)" : "%s", md_contract_names[rec->contract]);
+        snprintf(text, sizeof(text), open ? world_text("%s (renegotiating)") : "%s", world_text(md_contract_names[rec->contract]));
         y += mw_row(sh, md_contract_box, md_row_text[1], mine && open, sh->x, y, sh->w, text) + air;
-        y += mw_text(sh, y, WwI_Dim, md_contract_does[rec->contract]);
+        y += mw_text(sh, y, WwI_Dim, world_text(md_contract_does[rec->contract]));
     }
 
     /* --- Lessons: the lesson waiting (shown when no vice is) --- */
     if (!pending && (rec->lesson_learn != 0))
     {
-        y += mw_heading(sh, y, "LESSONS", MdHelp_Count);
-        snprintf(text, sizeof(text), mine ? "Level %d lesson: pick one" : "Level %d lesson: not picked",
+        y += mw_heading(sh, y, world_text("LESSONS"), MdHelp_Count);
+        snprintf(text, sizeof(text), mine ? world_text("Level %d lesson: pick one") : world_text("Level %d lesson: not picked"),
             MD_LESSON_STEP * (rec->lessons_done + 1));
         y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Gold, text) + gap;
         for (int k = 0; k < 2; k++)
@@ -4586,32 +4599,32 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
             if (slot < 0)
                 continue;
             md_lesson_text(rec, crconf, k, text, sizeof(text));
-            y += mw_pick(sh, k, mine, y, text, (k == 0) ? "as its kind would" : "quicker, harder; the next comes 10 later") + gap;
+            y += mw_pick(sh, k, mine, y, text, (k == 0) ? world_text("as its kind would") : world_text("quicker, harder; the next comes 10 later")) + gap;
         }
         md_pick_lesson = 1;
     }
 
     /* --- the vices: its sin and virtues, the vices it has, the one to pick, those to come --- */
-    y += mw_heading(sh, y, "VICES", MdHelp_Vices);
+    y += mw_heading(sh, y, world_text("VICES"), MdHelp_Vices);
     /* Deadly Pairs: its sin */
     if (rec->sin != 0)
     {
         char sin_text[MD_SIN_TEXT_MAX];
-        snprintf(text, sizeof(text), "Sin: %s", md_sin_text(0, rec->sin, sin_text));
+        snprintf(text, sizeof(text), world_text("Sin: %s"), md_sin_text(0, rec->sin, sin_text));
         y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Gold, text);
         y += mw_text(sh, y, WwI_Dim, md_sin_text(1, rec->sin, sin_text)) + MW_B4(8);
     } else if (flag_is_set(rec->flags, MdF_SinUsed))
-        y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Dim, "- a sin left in the grave -");
+        y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Dim, world_text("- a sin left in the grave -"));
     /* Virtues: each one it has, and a rest after a correction */
     for (int v = 0; v < MD_VIRTUES; v++)
         if (rec->virtues & (1 << v))
         {
-            snprintf(text, sizeof(text), "Virtue: %s, %s", md_virtue_names[v], md_virtue_does[v]);
+            snprintf(text, sizeof(text), world_text("Virtue: %s, %s"), world_text(md_virtue_names[v]), world_text(md_virtue_does[v]));
             y += mw_text(sh, y, WwI_Dim, text);
         }
     if (md_resting(rec))
     {
-        snprintf(text, sizeof(text), "Cured on the rack: no work until day %d", (int)rec->rest_day);
+        snprintf(text, sizeof(text), world_text("Cured on the rack: no work until day %d"), (int)rec->rest_day);
         y += mw_text(sh, y, WwI_Dim, text);
     }
     if ((rec->virtues != 0) || md_resting(rec))
@@ -4628,7 +4641,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
         /* (a vice that can be marked is a button: its lines stand clear of the frame the button draws) */
         if (markable)
             y += MW_B4(6);
-        y += mw_vice_title(sh, y, md_vice_short[vice], rank);
+        y += mw_vice_title(sh, y, world_text(md_vice_short[vice]), rank);
         if (rank < MD_RANKS)
         {
             /* Deeper Vices: the way to its next rank, a bar under the name and clear of it */
@@ -4648,7 +4661,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
         }
         if (!pending)
         {
-            md_vice_does_text(vice, rank, text, sizeof(text));
+            md_vice_does_text(vice, rank, text, sizeof(text), true);
             y += mw_text(sh, y, WwI_Dim, text);
         }
         if (markable)
@@ -4668,29 +4681,29 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     {
         const int marks = md_bits(rec->rack_marks);
         if (marks < 2)
-            snprintf(text, sizeof(text), "Mark two vices for the rack (%d)", marks);
+            snprintf(text, sizeof(text), world_text("Mark two vices for the rack (%d)"), marks);
         else
-            snprintf(text, sizeof(text), "Torture Chamber melts them: %d%%",
+            snprintf(text, sizeof(text), world_text("Torture Chamber melts them: %d%%"),
                 min((int)((uint32_t)rec->rack_samples * MD_SAMPLE * 100 / MD_RACK_TURNS), 99));
         y += mw_text(sh, y, WwI_Dim, text);
     }
     int next = md_used_slots(rec) - (int)rec->c[MdC_Spare]; /* (a melted pair's two slots are used, not waiting) */
     if (pending)
     {
-        snprintf(text, sizeof(text), mine ? "Level %d vice: pick one" : "Level %d vice: not picked",
+        snprintf(text, sizeof(text), mine ? world_text("Level %d vice: pick one") : world_text("Level %d vice: not picked"),
             md_vice_levels[min(md_used_slots(rec), MD_VICE_SLOTS - 1)]);
         y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Gold, text) + gap;
         for (int k = 0; k < 2; k++)
         {
             if (rec->offer[k] == MdV_None)
                 continue;
-            y += mw_pick(sh, k, mine, y, md_vice_short[rec->offer[k]], md_vice_does[rec->offer[k]]) + gap;
+            y += mw_pick(sh, k, mine, y, world_text(md_vice_short[rec->offer[k]]), world_text(md_vice_does[rec->offer[k]])) + gap;
         }
         next++;
     }
     if ((rec->blood != MdV_None) && (rec->blood < MdV_COUNT) && (count == 0) && !pending)
     {
-        snprintf(text, sizeof(text), "Bad Blood: %s at level 10", md_vice_short[rec->blood]);
+        snprintf(text, sizeof(text), world_text("Bad Blood: %s at level 10"), world_text(md_vice_short[rec->blood]));
         y += mw_text(sh, y, WwI_Dim, text);
         next++;
     }
@@ -4701,12 +4714,12 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
         const int line = MW_B4(mw_line4[sh->close]);
         for (unsigned k = 0; (k < rec->c[MdC_Spare]) && (next < MD_VICE_SLOTS) && (y + line <= sh->y_end); k++)
         {
-            y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Dim, "- a vice left in the grave -");
+            y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Dim, world_text("- a vice left in the grave -"));
             next++;
         }
         for (int i = next; (i < MD_VICE_SLOTS) && (y + line <= sh->y_end); i++)
         {
-            snprintf(text, sizeof(text), "- vice at level %d -", md_vice_levels[i]);
+            snprintf(text, sizeof(text), world_text("- vice at level %d -"), md_vice_levels[i]);
             y += mw_line(sh, sh->x, y, sh->w, 1, WwI_Dim, text);
         }
     }
@@ -4765,8 +4778,8 @@ void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
         sh->draw = true;
         sh->body = max(MW_FULL, least);
         md_window_cap = MW_B4(MW_CAP4);
-        const int y1 = md_tabbed ? y : y + mw_heading(sh, y, "RAP SHEET", MdHelp_Count);
-        mw_text(sh, y1, WwI_Dim, md_view_waiting(thing) ? "Loading..." : "No record: a clean sheet.");
+        const int y1 = md_tabbed ? y : y + mw_heading(sh, y, world_text("RAP SHEET"), MdHelp_Count);
+        mw_text(sh, y1, WwI_Dim, md_view_waiting(thing) ? world_text("Loading...") : world_text("No record: a clean sheet."));
         return;
     }
     /* set wide; if that is too high set close; then at five sixths and at two thirds, wide and close (on a 2560 x 1440
@@ -5085,18 +5098,18 @@ TbBool world_misdeeds_button_tooltip(const struct GuiButton *gbtn, char *out, si
     if ((gbtn == NULL) || (gbtn->click_event != world_misdeeds_regimen_click) || !world_mode_active())
         return false;
     if (gbtn->content.lval == 1)
-        snprintf(out, len, "Contract: how this creature is paid. Every %d levels it renegotiates, and until its next level "
+        snprintf(out, len, world_text("Contract: how this creature is paid. Every %d levels it renegotiates, and until its next level "
             "you can click to change it. Gold: its wage. Plunder: no wage, a bounty for each kill, and nothing on a day "
             "without one. Bed and Board: no wage; it eats twice as much and its lair is bigger. Glory: no wage; it rages "
-            "after a day without a kill.", 10);
+            "after a day without a kill."), 10);
     else if (gbtn->content.lval == 2)
         snprintf(out, len, "Party post: its place in a Barracks party. Click to change it. Van: takes %d%% less from "
             "hits. Flank: %d%% quicker. Rear: its abilities reach %d%% further. Standard: its kind gives the whole party a "
             "gift.", 100 - MD_VAN_TAKEN, MD_FLANK_SPEED, MD_REAR_REACH);
     else
-        snprintf(out, len, "Regimen: what this creature trains for. Click to change it. Each level it earns raises one "
+        snprintf(out, len, world_text("Regimen: what this creature trains for. Click to change it. Each level it earns raises one "
             "strength by %d%% and lowers the others by %d%% (at most +%d%% and -%d%%). Brawn: strength. Guard: defence. "
-            "Aim: dexterity. Grit: health. None: trains evenly.", MD_REG_UP, MD_REG_DOWN, MD_REG_UP_MAX, MD_REG_DOWN_MAX);
+            "Aim: dexterity. Grit: health. None: trains evenly."), MD_REG_UP, MD_REG_DOWN, MD_REG_UP_MAX, MD_REG_DOWN_MAX);
     return true;
 }
 
@@ -5122,11 +5135,11 @@ void world_misdeeds_pick_draw(struct GuiButton *gbtn)
         if (lesson)
         {
             md_lesson_text(rec, creature_stats_get_from_thing(thing), k, name, sizeof(name));
-            does = (k == 0) ? "as its kind would" : "quicker, harder; the next comes 10 later";
+            does = (k == 0) ? world_text("as its kind would") : world_text("quicker, harder; the next comes 10 later");
         } else
         {
-            snprintf(name, sizeof(name), "%s", md_vice_short[rec->offer[k]]);
-            does = md_vice_does[rec->offer[k]];
+            snprintf(name, sizeof(name), "%s", world_text(md_vice_short[rec->offer[k]]));
+            does = world_text(md_vice_does[rec->offer[k]]);
         }
         const TbBool over = flag_is_set(gbtn->flags, LbBtnF_MouseOver);
         const int x = gbtn->scr_pos_x, y = gbtn->scr_pos_y, w = gbtn->width, h = gbtn->height;
@@ -5145,11 +5158,11 @@ void world_misdeeds_pick_draw(struct GuiButton *gbtn)
         const TbBool over = flag_is_set(gbtn->flags, LbBtnF_MouseOver);
         LbDrawBox(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, gbtn->height, over ? colours[9][6][2] : colours[4][3][1]);
         LbDrawBox(gbtn->scr_pos_x + 1, gbtn->scr_pos_y + 1, gbtn->width - 2, gbtn->height - 2, over ? colours[5][3][1] : colours[2][1][0]);
-        char text[96];
+        char text[256];
         md_lesson_text(rec, creature_stats_get_from_thing(thing), k, text, sizeof(text));
         md_text(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, max(gbtn->height * 6 / 17, 6), 1, text);
         md_text(gbtn->scr_pos_x, gbtn->scr_pos_y + gbtn->height * 8 / 17, gbtn->width, max(gbtn->height * 5 / 17, 5), 1,
-            (k == 0) ? "as its kind would" : "quicker, harder; the next comes 10 later");
+            (k == 0) ? world_text("as its kind would") : world_text("quicker, harder; the next comes 10 later"));
         return;
     }
     if ((rec == NULL) || (rec->offer[k] == MdV_None) || (md_pick_box[k][2] <= 0))
@@ -5159,8 +5172,8 @@ void world_misdeeds_pick_draw(struct GuiButton *gbtn)
     LbDrawBox(gbtn->scr_pos_x + 1, gbtn->scr_pos_y + 1, gbtn->width - 2, gbtn->height - 2, over ? colours[5][3][1] : colours[2][1][0]);
     const int name_px = max(gbtn->height * 6 / 17, 6);
     const int does_px = max(gbtn->height * 5 / 17, 5);
-    md_text(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, name_px, 1, md_vice_short[rec->offer[k]]);
-    md_text(gbtn->scr_pos_x, gbtn->scr_pos_y + gbtn->height * 8 / 17, gbtn->width, does_px, 1, md_vice_does[rec->offer[k]]);
+    md_text(gbtn->scr_pos_x, gbtn->scr_pos_y, gbtn->width, name_px, 1, world_text(md_vice_short[rec->offer[k]]));
+    md_text(gbtn->scr_pos_x, gbtn->scr_pos_y + gbtn->height * 8 / 17, gbtn->width, does_px, 1, world_text(md_vice_does[rec->offer[k]]));
 }
 
 void world_misdeeds_pick_click(struct GuiButton *gbtn)
@@ -5542,7 +5555,7 @@ static void md_log_ranks(const char *when, const struct MdRec *rec)
             continue;
         char does[64];
         const int r = md_slot_rank(rec, i);
-        md_vice_does_text(rec->vices[i], r, does, sizeof(does));
+        md_vice_does_text(rec->vices[i], r, does, sizeof(does), false);
         const size_t n = strlen(line);
         snprintf(line + n, sizeof(line) - n, "%s%s %s [%s]", (n > 0) ? "; " : "", md_vice_short[rec->vices[i]], md_roman[r], does);
     }
@@ -8271,18 +8284,15 @@ TbBool world_misdeeds_virtue_event_text(const struct Event *event, char *out, si
     const int v = (int)((target >> 22) & 3);
     const ThingModel model = (ThingModel)((target >> 15) & 0x7F);
     const struct Thing *thing = thing_get((long)(target & 0x7FFF));
-    char who[48];
+    const char *given = NULL;
     if (!thing_is_invalid(thing) && thing_is_creature(thing) && (thing->model == model) && (thing->owner == event->owner))
-        md_called(thing, who, sizeof(who));
-    else
-    {
-        /* (the creature is gone, or its thing is another's now: its kind still names it) */
-        const struct CreatureModelConfig *crconf = creature_stats_get(model);
-        const char *kind = (crconf != NULL) ? get_string(crconf->namestr_idx) : NULL;
-        snprintf(who, sizeof(who), "Your %s", ((kind != NULL) && (kind[0] != 0)) ? kind : creature_code_name(model));
-    }
-    snprintf(out, len, "%s has earned a virtue: %s. It %s. Your Torture Chamber can correct that.", who,
-        md_virtue_names[(v < MD_VIRTUES) ? v : 0], md_virtue_does[(v < MD_VIRTUES) ? v : 0]);
+        given = world_misdeeds_shown_name(thing);
+    char who[128];
+    if (given == NULL)
+        snprintf(who, sizeof(who), world_text("Your %s"), md_kind_name(model));
+    const int virtue = (v < MD_VIRTUES) ? v : 0;
+    snprintf(out, len, world_text("%s has earned a virtue: %s. It %s. Your Torture Chamber can correct that."),
+        given != NULL ? given : who, world_text(md_virtue_names[virtue]), world_text(md_virtue_does[virtue]));
     return true;
 }
 

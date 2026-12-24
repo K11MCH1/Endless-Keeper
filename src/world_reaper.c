@@ -10,6 +10,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_reaper.h"
 
 #include <math.h>
@@ -427,7 +428,7 @@ void world_reaper_hud_draw(void)
     const TbBool out = (s->reaper_until != 0), ready = world_reaper_ready(p);
     const int qx = GetMouseX(), qy = GetMouseY();
     const TbBool hover = (qx >= x) && (qy >= y) && (qx < x + size) && (qy < y + size + text_h);
-    char timer[32];
+    char timer[80];
     float frac = 0;
     if (out)
     {
@@ -436,7 +437,7 @@ void world_reaper_hud_draw(void)
         snprintf(timer, sizeof(timer), "0:%02ld", secs);
         frac = (float)secs / 20.0f;
     } else if (ready)
-        snprintf(timer, sizeof(timer), wrp_place_mode ? "Place him" : "Ready");
+        snprintf(timer, sizeof(timer), "%s", wrp_place_mode ? world_text("Place him") : world_text("Ready"));
     else
     {
         /* to the next dawn */
@@ -599,7 +600,7 @@ TbBool world_reaper_inputs(void)
                 if (wrp_floor_ok(my_player_number, x, y))
                     world_reaper_place_click(slab_subtile_center(x), slab_subtile_center(y));
                 else
-                    message_add(MsgType_Blank, 0, "Summon the Reaper on your own claimed floor.");
+                    message_add(MsgType_Blank, 0, world_text("Summon the Reaper on your own claimed floor."));
             }
         }
         left_button_clicked = 0;

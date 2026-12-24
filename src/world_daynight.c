@@ -29,6 +29,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include "world_text.h"
 #include "world_daynight.h"
 #include "world_attract.h"
 #include "world_daynight_art.h"
@@ -391,12 +392,12 @@ static int dn_draw_day(int x, int y, int size, int upp)
         const char *e = getenv("KFX_WORLD_DAYLABEL");
         shown = (e != NULL) ? atol(e) : -1;
     }
-    char text[64];
+    char text[160];
     /* as the dial shows it (the user, 2026-11-15): "Day X" while the sun is up, "Night X" while the moon is */
-    snprintf(text, sizeof(text), "%s %ld", world_is_day() ? "Day" : "Night", (shown > 0) ? shown : world_day_number());
+    snprintf(text, sizeof(text), world_is_day() ? world_text("Day %ld") : world_text("Night %ld"), (shown > 0) ? shown : world_day_number());
     {
         /* endless (2026-11-27): the Pentagram's Omen: by night, tomorrow's raids */
-        char omen[32];
+        char omen[96];
         const size_t len = strlen(text);
         if (world_pentagram_omen_text(my_player_number, omen, sizeof(omen)))
             snprintf(text + len, sizeof(text) - len, " - %s", omen);
@@ -3183,8 +3184,8 @@ TbBool world_siege_event_text(const struct Event *event, char *out, size_t len)
     if ((event == NULL) || (event->kind != EvKind_Information) || ((uint32_t)event->target != (uint32_t)DN_SIEGE_EVENT) ||
         !world_mode_active())
         return false;
-    snprintf(out, len, "Beware! The Avatar is gathering his lackeys to besiege your dungeon. Make preparations, lest he "
-        "overwhelm your gates and claim your realm.");
+    snprintf(out, len, "%s", world_text("Beware! The Avatar is gathering his lackeys to besiege your dungeon. Make preparations, lest he "
+        "overwhelm your gates and claim your realm."));
     return true;
 }
 
