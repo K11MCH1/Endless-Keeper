@@ -348,6 +348,7 @@ TbBool creature_needs_blood_healing(const struct Thing *thing);
 TbBool creature_free_for_sleep(const struct Thing *thing,  CrtrStateId state);
 
 // Finding a nearby position to move during a job
+TbBool idle_creature_try_return_home(struct Thing *thing);
 TbBool creature_choose_random_destination_on_valid_adjacent_slab(struct Thing *thing);
 TbBool person_get_somewhere_adjacent_in_room_f(struct Thing *thing, const struct Room *room, struct Coord3d *pos, const char *func_name);
 #define person_get_somewhere_adjacent_in_room(thing, room, pos) person_get_somewhere_adjacent_in_room_f(thing, room, pos, __func__)

@@ -184,6 +184,10 @@ TbBool undead_patrol(struct Thing *t)
             return true;
         }
     }
+    /* The post may be isolated behind a newly sealed passage. Keep
+     * patrolling reachable ground until the next attempt at the post. */
+    if (creature_choose_random_destination_on_valid_adjacent_slab(t))
+        t->continue_state = CrSt_CreatureDoingNothing;
     return true;
 }
 

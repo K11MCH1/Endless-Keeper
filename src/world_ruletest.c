@@ -88,6 +88,7 @@
 #include "bflib_mouse.h"
 #include "bflib_guibtns.h"
 #include "gui_frontmenu.h"
+#include "gui_parchment.h"
 #include "frontend.h"
 #include "bflib_video.h"
 #include "world_gen.h"
@@ -125,6 +126,7 @@
 #include "config_crtrmodel.h"
 #include "creature_graphics.h"
 #include "engine_render.h"
+#include "engine_redraw.h"
 #include "creature_instances.h"
 #include "world_intimidate.h"
 #include "world_wild.h"
@@ -11078,6 +11080,158 @@ static void rt_gatehunt(void)
     }
 }
 
+static void rt_creature_icons(void)
+{
+    const PlayerNumber p=rt_human();
+    const GameTurn t=game.play_gameturn;
+    if (t<80 || p<0 || netstate_dedicated()) return;
+    const struct Thing *heart=find_players_dungeon_heart(p);
+    if (!thing_exists(heart)) return;
+    static ThingIndex markers[4];
+    if (t==80) {
+        const char *const kinds[]={"WIGHT","SORCEROR","CRAWLING_HAND","TROLL"};
+        for (int i=0; i<4; i++) {
+            struct Thing *c=rt_make_one(p,kinds[i],1,(i%2)*3-2,(i/2)*3-2);
+            if (!thing_is_creature(c)) {rt_check("spawn",false,"missing %s",kinds[i]);rt_done();return;}
+            markers[i]=c->index;
+            const int icon=get_creature_model_graphics(c->model,CGI_HandSymbol);
+            const struct TbSprite *spr=get_panel_sprite(icon);
+            rt_check(kinds[i],spr && spr->SWidth && (i || (spr->SWidth < spr->SHeight && spr->SHeight <= 20)),
+                "icon %d size %d x %d",icon,spr ? spr->SWidth : 0,spr ? spr->SHeight : 0);
+        }
+    }
+    for (int i=0; i<4; i++) {
+        struct Thing *c=thing_get(markers[i]);
+        if (!thing_is_creature(c)) continue;
+        struct Coord3d at=heart->mappos;
+        at.x.val+=((i%2)*4-2)*COORD_PER_STL;
+        at.y.val+=((i/2)*4-3)*COORD_PER_STL;
+        at.z.val=get_thing_height_at(c,&at);
+        move_thing_in_map(c,&at);
+    }
+    if (t==86) set_menu_mode(GMnu_CREATURE);
+    if (t==120) set_players_packet_action(get_my_player(),PckA_SaveViewType,PVT_MapScreen,0,0,0);
+    if (t>=182 && t<191) parchment_zoom(1,MyScreenWidth/2,MyScreenHeight/2);
+    if (t==226) rt_done();
+}
+
+/* A local visual fixture. Keep the same eye while replacing the opening
+ * with a solid wall, so a projected overlay cannot pass for a world object. */
+static void rt_pool_view(void)
+{
+    const PlayerNumber p = rt_human();
+    MapSlabCoord x,y;
+    const GameTurn t = game.play_gameturn;
+    static ThingIndex eye;
+    if (p < 0 || t < 80 || netstate_dedicated() || !rt_heart_slab(p,&x,&y)) return;
+    if (t == 80) {
+        for (int j=-5;j<=3;j++)
+            for (int i=j < -1 ? 0 : 2;i<=10;i++) rt_slab(p,x+i,y+j,SlbT_CLAIMED);
+        rt_book_room(p,x+5,y-2,RoK_BLOODY_POOL,5);
+        struct Room *r = slab_room_get(x+7,y);
+        rt_check("basin", room_exists(r) && bloody_fountain_fits(r,x+7,y), "complete pool");
+    }
+    if (t==81 || t==89) set_user_dungeon_view(get_my_user(),t==81,false);
+    if (t>=81 && t<95)
+        world_user_view_to(subtile_coord_center(slab_subtile_center(x+7)),subtile_coord_center(slab_subtile_center(y)));
+    if (t == 95) {
+        struct Thing *c = rt_make_one(p,"WILL_O_WISP",1,10,0);
+        const TbBool ok = thing_is_creature(c) && control_creature_as_controller(get_player_primary_user(get_player(p)),c);
+        rt_check("eye",ok,"possessing Wisp");
+        if (!ok) {rt_done(); return;}
+        eye = c->index;
+    }
+    if (t >= 95 && thing_is_creature(thing_get(eye))) {
+        local_state.camera.third_person_chosen = true;
+        local_state.camera.third_person = PossV_FirstPerson;
+        thing_get(eye)->move_angle_xy = ANGLE_EAST;
+    }
+    if (t==170 || t==210) {
+        struct Thing *c=thing_get(eye);
+        if (!thing_is_creature(c)) return;
+        struct Coord3d at=find_players_dungeon_heart(p)->mappos;
+        at.x.val+=(t==170 ? 2 : 6)*COORD_PER_STL;
+        at.y.val-=(t==170 ? 13 : 0)*COORD_PER_STL;
+        at.z.val=c->mappos.z.val;
+        move_thing_in_map(c,&at);
+    }
+
+    if (t == 215) {
+        for (int j=-3;j<=3;j++) rt_slab(p,x+4,y+j,SlbT_ROCK);
+    }
+    if (t == 245) {
+        rt_check("intact",bloody_fountain_fits(slab_room_get(x+7,y),x+7,y),"pool behind wall");
+        rt_done();
+    }
+}
+
+/* A disconnected floor has no path to home, but local squares are usable. */
+static void rt_stranded(void)
+{
+    static ThingIndex ids[4];
+    static struct Coord3d prev[4];
+    static long travel[4];
+    static int home, escaped;
+    static int walk, frames, last;
+    const PlayerNumber p = rt_human();
+    if (p<0) return;
+    const char *const names[] = {"WIGHT","ZOMBIE","TROLL",world_undead_player(p) ? "CRAWLING_HAND" : "IMP"};
+    const GameTurn t = game.play_gameturn;
+    MapSlabCoord x,y;
+    if (t < 90 || !rt_heart_slab(p,&x,&y)) return;
+    if (t == 90) {
+        for (int dx=-3;dx<=3;dx++)
+            for (int dy=4;dy<=8;dy++)
+                rt_slab(p,x+dx,y+dy,(abs(dx)==3 || dy==4 || dy==8) ? SlbT_ROCK : SlbT_PATH);
+        for (int i=0;i<4;i++) {
+            struct Thing *c=rt_make_one(p,names[i],1,(i-1)*3,18);
+            if (!thing_is_creature(c)) {rt_check("spawn",false,"missing %s",names[i]);rt_done();return;}
+            ids[i]=c->index;
+            if (i<3) c->health=max(1,c->health/3);
+            prev[i]=c->mappos;
+            travel[i]=0;
+        }
+        struct Thing *w=thing_get(ids[0]);
+        const int head=get_creature_model_graphics(w->model,CGI_HandSymbol);
+        const int warlock=get_creature_model_graphics(get_id(creature_desc,"SORCEROR"),CGI_HandSymbol);
+        rt_check("head",head>0 && head!=warlock && head==get_icon_id("WIGHT_ICON"),
+            "Wight head %d vs Warlock %d",head,warlock);
+        rt_check("sealed",!creature_can_navigate_to(w,&find_players_dungeon_heart(p)->mappos,NavRtF_Default),"no path to heart");
+        walk=frames=last=home=escaped=0;
+    }
+    for (int i=0;i<4;i++) {
+        struct Thing *c=thing_get(ids[i]);
+        if (!thing_is_creature(c)) continue;
+        const long distance=get_2d_distance(&prev[i],&c->mappos);
+        prev[i]=c->mappos;
+        if (t<105) continue;
+        travel[i]+=distance;
+        if (t<=320 && subtile_slab(c->mappos.y.stl.num) < y+5)
+            escaped |= 1<<i;
+        if (t>320 && subtile_slab(c->mappos.y.stl.num) <= y+2)
+            home |= 1<<i;
+        if (!i && distance>0 && c->anim_sprite==get_creature_anim(c,CGI_Ambulate)) {
+            walk++;
+            if (last!=c->current_frame) frames++;
+            last=c->current_frame;
+        }
+        // Reclaiming the opened passage is useful work and takes priority
+        // over returning to the Heart. Require an actual claim action.
+        if (i==3 && t>320 && c->active_state==CrSt_ImpImprovesDungeon)
+            home |= 1<<i;
+    }
+    if (t==320) {
+        for (int i=0;i<4;i++) rt_check(names[i],travel[i]>COORD_PER_STL*2,"travel %ld",travel[i]);
+        rt_check("blocked",!escaped,"crossed solid wall mask %d",escaped);
+        rt_check("gait",walk>10 && frames*3>=walk,"walking %d frames advanced %d",walk,frames);
+        for (int dy=2;dy<=4;dy++) rt_slab(p,x,y+dy,SlbT_PATH);
+    }
+    if (t==720) {
+        rt_check("return",home==15,"returned or resumed work mask %d of 15",home);
+        rt_done();
+    }
+}
+
 static void rt_blood_pool(void)
 {
     static ThingIndex patient;
@@ -11564,6 +11718,9 @@ static const struct RtScenario rt_scenarios[] = {
     {"gatehunt",rt_gatehunt,NULL,NULL},
     {"editboxes",NULL,rt_editboxes,NULL},
     {"digpace",rt_digpace,NULL,NULL},
+    {"stranded",rt_stranded,NULL,NULL},
+    {"creatureicons",rt_creature_icons,NULL,NULL},
+    {"poolview",rt_pool_view,NULL,NULL},
     {"bloodpool",rt_blood_pool,NULL,NULL},
     {"assistfees",rt_assistfees,NULL,NULL},
     {"gravehold",rt_gravehold,NULL,NULL},

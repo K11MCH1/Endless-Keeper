@@ -3056,13 +3056,15 @@ void GLWorldViewRenderer::fill_triangle(struct WorldVertex* out, int bucket, boo
     float g_x = 0.0f, g_y = 0.0f, g_flags = 0.0f;
     // Floor material only. Use local coordinates to keep the fractional
     // texels at the distant arena. Six is unused by ice (1, 3 or 5).
+    // Bits 21-22 carry the sculpture material independently of ice and snow.
+    const int fountain = (ground >= FOUNTAIN_STONE && ground <= FOUNTAIN_FLOW) ? ground-FOUNTAIN_STONE+1 : 0;
     if (ground == WB_BROKEN_FLOOR)
     {
         g_x = (float)gx;
         g_y = (float)gy;
         g_flags = 6.f;
     }
-    else if (ground && (tile_local >= 0) && (g_renderer_settings.lighting_mode == RENDERER_LIGHTING_SOFTWARE))
+    else if (ground && !fountain && (tile_local >= 0) && (g_renderer_settings.lighting_mode == RENDERER_LIGHTING_SOFTWARE))
     {
         g_x = (float)((double)gx * 32.0 - engine_ground_base_x);
         g_y = (float)((double)gy * 32.0 - engine_ground_base_y);
@@ -3096,7 +3098,7 @@ void GLWorldViewRenderer::fill_triangle(struct WorldVertex* out, int bucket, boo
                                             + (water ? 8192 : 0) + (blood ? 1048576 : 0)
                                             + ((m_ice_tiles_on && known_tile && m_ice_tiles[tile_local]) ? 65536 : 0)
                                             + (plan_cube ? 16384 : 0) + (tri_world ? 32768 : 0)
-                                            + (int)g_flags * 131072);
+                                            + (int)g_flags * 131072 + (fountain << 21));
     const float ndc_sx = 2.0f / (float)m_screen_w, ndc_sy = 2.0f / (float)m_screen_h;
     for (int i = 0; i < 3; i++)
     {
@@ -5360,14 +5362,6 @@ void GLWorldViewRenderer::DrawIsometricView()
                 RendererClearWorldOverlayFlat();
                 break;
             }
-            case QK_BloodFountain:
-            {
-                const float ndc_z = 2.0f * ((float)m_current_bucket - 0.5f) / (float)(BUCKETS_COUNT - 1) - 1.0f;
-                RendererSetWorldOverlayFlat(ndc_z);
-                draw_blood_fountain(item.b);
-                RendererClearWorldOverlayFlat();
-                break;
-            }
             case QK_CreatureStatus: // Health-flower/anger/state icon above a creature.
             {
                 const float ndc_z = 2.0f * ((float)m_current_bucket - 0.5f) / (float)(BUCKETS_COUNT - 1) - 1.0f;
@@ -5527,7 +5521,8 @@ void GLWorldViewRenderer::DrawFrontView(struct Camera* cam)
             else if (b->kind == QK_PolygonNearFP)
             {
                 const struct BucketKindPolygonNearFP* p = (const struct BucketKindPolygonNearFP*)b;
-                append_triangle((int)p->block, &p->vertex_first, &p->vertex_second, &p->vertex_third);
+                append_triangle((int)p->block, &p->vertex_first, &p->vertex_second, &p->vertex_third,
+                    0,0,0, 0,0,0, 0,0,0, 0,0,0, p->ground, p->gx, p->gy);
             }
             else if (b->kind == QK_PolygonStandard)
             {
@@ -5540,12 +5535,6 @@ void GLWorldViewRenderer::DrawFrontView(struct Camera* cam)
                 RendererSetWorldOverlay(ndc_z);
                 draw_clipped_line(p->p.X, p->p.Y, p->p.U, p->p.V, p->p.S);
                 RendererClearWorldOverlay();
-            }
-            else if (b->kind == QK_BloodFountain)
-            {
-                RendererSetWorldOverlayFlat(ndc_z);
-                draw_blood_fountain(b);
-                RendererClearWorldOverlayFlat();
             }
             else if (b->kind == QK_CreatureStatus) // Health-flower/anger/state icon above a creature
             {

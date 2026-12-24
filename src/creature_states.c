@@ -1921,6 +1921,23 @@ static TbBool creature_head_for_enemy_heart(struct Thing *creatng)
     return true;
 }
 
+/* Outside the dungeon the wander list can be empty or all its samples
+ * unreachable. Retry a real route after ordinary needs and work, without
+ * interrupting a job or forcing a creature across impassable terrain.
+ * The caller throttles this with the existing wander timer. */
+TbBool idle_creature_try_return_home(struct Thing *thing)
+{
+    if (!world_mode_active() || !world_player_is_human(thing->owner) ||
+        world_migrate_state(thing->owner) != WMig_None || creature_affected_by_call_to_arms(thing))
+        return false;
+    struct SlabMap *slb = get_slabmap_for_subtile(thing->mappos.x.stl.num,thing->mappos.y.stl.num);
+    if (slb->kind != SlbT_PATH && slabmap_owner(slb) == thing->owner) return false;
+    const struct Thing *heart = find_players_dungeon_heart(thing->owner);
+    // nearest_search selects a reachable point on this side when cut off.
+    return thing_exists(heart) && setup_person_move_close_to_position(thing,
+        heart->mappos.x.stl.num,heart->mappos.y.stl.num,NavRtF_Default);
+}
+
 short creature_doing_nothing(struct Thing *creatng)
 {
     TRACE_THING(creatng);
@@ -2021,6 +2038,11 @@ short creature_doing_nothing(struct Thing *creatng)
         if (game.conf.rules[creatng->owner].gameplay.seek_enemy_heart && creature_head_for_enemy_heart(creatng))
         {
             SYNCDBG(8,"The %s index %d heads for an enemy heart",thing_model_name(creatng),(int)creatng->index);
+            return 1;
+        }
+        if (idle_creature_try_return_home(creatng))
+        {
+            creatng->continue_state = CrSt_CreatureDoingNothing;
             return 1;
         }
         struct Coord3d pos;
@@ -4959,6 +4981,17 @@ short seek_the_enemy(struct Thing *creatng)
             {
               creatng->continue_state = CrSt_SeekTheEnemy;
             }
+        }
+    }
+    // With no target, Seek the Enemy can wander forever without returning
+    // through DoingNothing. Give it the same retry as an idle worker.
+    if (thing_is_invalid(enemytng) && world_mode_active() && get_gameturn()-cctrl->wander_around_check_turn > 128)
+    {
+        cctrl->wander_around_check_turn = get_gameturn();
+        if (idle_creature_try_return_home(creatng))
+        {
+            creatng->continue_state = CrSt_SeekTheEnemy;
+            return 1;
         }
     }
     // No enemy found - do some random movement

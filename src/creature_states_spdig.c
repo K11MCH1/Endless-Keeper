@@ -1220,6 +1220,15 @@ short imp_doing_nothing(struct Thing *spdigtng)
     if (check_out_imp_tokes(spdigtng)) {
         return 1;
     }
+    if (world_mode_active() && get_gameturn()-cctrl->wander_around_check_turn > 128)
+    {
+        cctrl->wander_around_check_turn = get_gameturn();
+        if (idle_creature_try_return_home(spdigtng))
+        {
+            spdigtng->continue_state = CrSt_ImpDoingNothing;
+            return 1;
+        }
+    }
     if (creature_choose_random_destination_on_valid_adjacent_slab(spdigtng))
     {
         spdigtng->continue_state = CrSt_ImpDoingNothing;

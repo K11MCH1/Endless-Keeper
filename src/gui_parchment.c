@@ -1339,6 +1339,36 @@ int draw_overhead_call_to_arms(const struct TbRect *map_area, long block_size, P
     return n;
 }
 
+/* The close map and the lens share the creature list's hand symbol.
+ * Fit oversize mod frames in the same space as a standard creature. */
+static TbBool draw_map_creature_symbol(const struct Thing *thing, int x, int y, int scale, int limit)
+{
+    const int icon = get_creature_model_graphics(thing->model, CGI_HandSymbol);
+    const struct TbSprite *spr = icon > 0 ? get_panel_sprite(icon) : NULL;
+    if (!spr || !spr->SWidth || !spr->SHeight) return false;
+    // Original 30x50 panel frames have broad transparent margins.
+    // Custom art such as the Hand fills almost the entire frame.
+    if (world_mode_active() && is_custom_icon(icon))
+        scale = min(scale, 16*limit/max(spr->SWidth,spr->SHeight));
+    if (scale < 1) return false;
+    if ((get_gameturn() % (8 * gui_blink_rate)) >= 4 * gui_blink_rate) {
+        // Flash the owner colour around the face. A solid silhouette
+        // disappears entirely over a keeper's own ground.
+        TbPixel colour = get_player_path_colour(thing->owner);
+        if (!world_mode_active()) {
+            draw_gui_panel_sprite_occentered(x,y,scale,icon,colour,0);
+            return true;
+        }
+        const int border = max(1,limit/14);
+        draw_gui_panel_sprite_occentered(x-border,y,scale,icon,colour,0);
+        draw_gui_panel_sprite_occentered(x+border,y,scale,icon,colour,0);
+        draw_gui_panel_sprite_occentered(x,y-border,scale,icon,colour,0);
+        draw_gui_panel_sprite_occentered(x,y+border,scale,icon,colour,0);
+    }
+    draw_gui_panel_sprite_centered(x,y,scale,icon,0);
+    return true;
+}
+
 int draw_overhead_creatures(const struct TbRect *map_area, long block_size, PlayerNumber plyr_idx)
 {
     TbPixel col;
@@ -1387,7 +1417,10 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
                 }
                 if (!parchment_point_hidden((int)pos_x, (int)pos_y))
                 {
-                    draw_overhead_creature_dot(pos_x, pos_y, block_size, col);
+                    // Keep the owner dots at overview scales where faces cannot be read.
+                    if (!world_mode_active() || block_size < max(10L,pmap_block_of(PMAP_ZOOM_DEFAULT+2)) ||
+                        !draw_map_creature_symbol(thing,pos_x,pos_y,block_size*3/5,block_size*3/4))
+                        draw_overhead_creature_dot(pos_x, pos_y, block_size, col);
                     n++;
                 }
             } else
@@ -1830,15 +1863,8 @@ void draw_zoom_box_things_on_mapblk(struct Map *mapblk,unsigned short subtile_si
             {
             case TCls_Creature:
             {
-                spridx = get_creature_model_graphics(thing->model, CGI_HandSymbol);
-                if ((get_gameturn() % (8 * gui_blink_rate)) >= 4 * gui_blink_rate)
-                {
-                    TbPixel color = get_player_path_colour(thing->owner);
-                    draw_gui_panel_sprite_occentered(scr_x + spos_x, scr_y + spos_y - 13*units_per_pixel/16, ps_units_per_px, spridx, color, 0);
-                } else
-                {
-                    draw_gui_panel_sprite_centered(scr_x + spos_x, scr_y + spos_y - 13*units_per_pixel/16, ps_units_per_px, spridx, 0);
-                }
+                draw_map_creature_symbol(thing,scr_x+spos_x,scr_y+spos_y-13*units_per_pixel/16,
+                    ps_units_per_px, max(1,20*ps_units_per_px/16));
                 draw_status_sprites(spos_x + scr_x, scr_y + spos_y - 12*units_per_pixel/16, thing);
                 break;
             }

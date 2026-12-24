@@ -191,14 +191,13 @@ struct BucketKindRoomFlag;
 struct BucketKindFloatingGoldText;
 void draw_engine_room_flagpole(struct BucketKindRoomFlag *rflg);
 void draw_engine_room_flag_top(struct BucketKindRoomFlag *rflg);
-struct BasicQ;
-void draw_blood_fountain(const struct BasicQ *q);
 void draw_engine_number(struct BucketKindFloatingGoldText *num);
 
 // Slab/dig selection outline raster, same reason: submits through LbDrawBox().
 /* A fractured floor triangle carries impact-relative map units in gx/gy.
  * The software and GPU paths sample the same chipped clay mask. */
 #define WB_BROKEN_FLOOR 2
+enum { FOUNTAIN_STONE = 3, FOUNTAIN_BATH, FOUNTAIN_FLOW };
 #define WB_FLOOR_MAP_SIZE 512
 const unsigned char *wb_floor_mask(float params[4]);
 void draw_clipped_line(long x1, long y1, long x2, long y2, TbPixel color);

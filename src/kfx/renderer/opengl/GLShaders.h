@@ -168,6 +168,8 @@ void main()
     v_tile      = tile & 4095;
     v_heat      = ((tile & 4096) != 0) ? 1.0 : 0.0;
     v_water     = ((tile & 1048576) != 0) ? 2.0 : (((tile & 8192) != 0) ? 1.0 : 0.0);
+    int fountain = (tile >> 21) & 3;
+    if (fountain != 0) v_water = fountain == 1 ? -1.0 : float(fountain + 1);
     v_ice       = ((tile & 65536) != 0) ? 1.0 : 0.0;
     v_gflags    = float((tile >> 17) & 7);   // ICE_SHADER edges: 1 a ground top, +2 ice, +4 snow (its ground on a_stl)
     v_plan      = ((tile & 16384) != 0) ? 1.0 : 0.0;
@@ -696,8 +698,10 @@ void main()
     }
 
     vec2 t_uv = v_uv;   // the texel position, swayed on water (WATER_EFFECTS)
+    // Use the bowls' local UVs. On the jets V increases with flight time.
+    if (v_water > 3.5) t_uv.y -= 80.0 * u_time;
     if ((v_water > 0.5) && (u_water > 0.0))
-        t_uv += water_ripple(v_uv);
+        t_uv += water_ripple(t_uv);
 
     // --- Compute raw shade (fade table row) ---
     // v_shade = (S>>16) / 32.0 where S = shade_intensity<<8.
@@ -847,6 +851,7 @@ void main()
     {
         vec3 p = vec3(v_ndc, 1.0);
         vec2 q = vec2(dot(u_water_mx, p), dot(u_water_my, p)) / max(dot(u_water_mz, p), 1e-6);
+        if (v_water > 2.5) q = t_uv;
         vec2 up = vec2(u_water_mx.y, u_water_my.y);   // the ground's way up the screen: away from the eye
         vec2 toward_eye = (dot(up, up) > 1e-12) ? -normalize(up) : vec2(0.0, 1.0);
         float ls = (u_darkness_mode == 0)
@@ -978,6 +983,7 @@ void main()
         vec3 p = vec3(v_ndc, 1.0);
         vec2 q = (u_water_mapped > 0.5) ? vec2(dot(u_water_mx, p), dot(u_water_my, p)) / max(dot(u_water_mz, p), 1e-6)
                                         : t_uv;
+        if (v_water > 2.5) q = t_uv;
         float sheen = noise2d(q / 70.0 + u_time * vec2(0.05, 0.03));
         fragColor.rgb *= 1.0 + u_water * 0.18 * (sheen - 0.45);
         float lit = clamp(raw_shade, 0.0, 1.0);
@@ -991,6 +997,16 @@ void main()
             if (min(g5.x, g5.y) < 1.5)
                 fragColor.rgb = vec3(0.0, 1.0, 1.0);
         }
+    }
+    if (v_water < -0.5) {
+        float grain = noise2d(v_uv * 0.55) + noise2d(v_uv * 0.13);
+        fragColor.rgb = vec3(0.52,0.35,0.19) * v_shade * (0.62 + 0.32*grain);
+    }
+    if (v_water > 3.5) {
+        // Rounded strands and highlights travelling with the water.
+        float crest = noise2d(t_uv * vec2(0.16,0.24));
+        fragColor.rgb *= 0.80 + 0.45 * crest + 0.18*cos(0.392699*v_uv.x);
+        fragColor.rgb += vec3(0.26) * smoothstep(0.55,0.90,crest) * v_shade;
     }
     // Bloody Pool. Deep crimson even in the palette's lavender highlights.
     // Keep the lit water's contrast, ripples, marks and moving reflections.

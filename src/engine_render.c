@@ -7671,6 +7671,18 @@ static void draw_subdivided_near_polygon(struct BucketKindPolygonNearFP *polygon
     vec_map = block_ptrs[polygon_data->block & 0x7FFF]; /* (0x8000: a door plan's see-through cube, endless) */
     if (polygon_data->ground == WB_BROKEN_FLOOR)
         vec_map = wb_floor_texture(vec_map,polygon_data->gx,polygon_data->gy);
+    if (polygon_data->ground == FOUNTAIN_FLOW) {
+        const int scroll = (get_gameturn() % 16) * 4 * 65536;
+        point_a = polygon_data->vertex_first;
+        point_b = polygon_data->vertex_second;
+        point_c = polygon_data->vertex_third;
+        point_a.V -= scroll;
+        point_b.V -= scroll;
+        point_c.V -= scroll;
+        vec_mode = VM_QuadTextured;
+        draw_gpoly(&point_a,&point_b,&point_c);
+        return;
+    }
     switch (polygon_data->subtype)
     {
     case 0:
@@ -8424,19 +8436,6 @@ static void draw_subdivided_near_polygon(struct BucketKindPolygonNearFP *polygon
     }
 
 }
-struct FountainBucket {
-    struct BasicQ b;
-    int x,y,size,icon;
-};
-
-void draw_blood_fountain(const struct BasicQ *q)
-{
-    const struct FountainBucket *f = (const struct FountainBucket *)q;
-    const unsigned long flags = RendererGetDrawFlags();
-    RendererSetDrawFlags(0);
-    LbSpriteDrawScaled(f->x-f->size/2,f->y-f->size/2,get_panel_sprite(f->icon),f->size,f->size);
-    RendererSetDrawFlags(flags);
-}
 
 static void queue_blood_fountains(void);
 
@@ -8518,9 +8517,6 @@ void display_drawlist(void) // Draws isometric and 1st person view. Not frontvie
                 break;
             case QK_FloatingGoldText: // Floating gold text when placing or selling a slab
                 draw_engine_number(item.floatingGoldText);
-                break;
-            case QK_BloodFountain:
-                draw_blood_fountain(item.b);
                 break;
             case QK_RoomFlagBottomPole: // The bottom pole part, doesn't affect the status sitting on top of the pole
                 draw_engine_room_flagpole(item.roomFlag);
@@ -9278,8 +9274,8 @@ void display_fast_drawlist(struct Camera *cam) // Draws frontview only. Not isom
             case QK_FloatingGoldText: // Floating gold text when placing or selling a slab
                 draw_engine_number(item.floatingGoldText);
                 break;
-            case QK_BloodFountain:
-                draw_blood_fountain(item.b);
+            case QK_PolygonNearFP:
+                draw_subdivided_near_polygon((struct BucketKindPolygonNearFP *)item.b);
                 break;
             case QK_RoomFlagBottomPole: // The bottom pole part, doesn't affect the status sitting on top of the pole
                 draw_engine_room_flagpole(item.roomFlag);
@@ -9560,8 +9556,8 @@ static TbBool project_unclipped(struct Coord3d *pos, int32_t *x, int32_t *y)
     }
 }
 
-/* The sculpture and its separately animated streams are exported from
- * Blender at eight bearings. Submit in the room's depth bucket, not the HUD. */
+#include "blood_fountain.inc"
+
 static void queue_blood_fountains(void)
 {
     if (!world_mode_active()) return;
@@ -9584,41 +9580,7 @@ static void queue_blood_fountains(void)
             pt.y.val=subtile_coord_center(cy);
             pt.z.val=0;
             if (abs(pt.x.val-cam->mappos.x.val)>32768 || abs(pt.y.val-cam->mappos.y.val)>32768) continue;
-            int32_t x,y,ax,ay,bx,by,z;
-            if (!project_unclipped(&pt,&x,&y)) continue;
-            if (cam->view_mode==PVM_FrontView)
-            {
-                if (!convert_world_coord_to_front_view_screen_coord(&pt,cam,&x,&y,&z)) continue;
-                z-=4;
-            }
-            else
-            {
-                struct EngineCoord ec={0};
-                ec.x=pt.x.val-map_x_pos; ec.y=-map_z_pos; ec.z=map_y_pos-pt.y.val;
-                rotpers(&ec,&camera_matrix);
-                if (ec.z<=0) continue;
-                z=(ec.z-64)/16-7;
-            }
-            pt.x.val+=1024;
-            if (!project_unclipped(&pt,&ax,&ay)) continue;
-            pt.x.val-=1024; pt.y.val+=1024;
-            if (!project_unclipped(&pt,&bx,&by)) continue;
-            const int size=(int)(hypot((double)ax-x,(double)bx-x)*1.86)/pixel_size;
-            if (size<4 || size>4096 || x < -size || x>local_state.engine_window_width+size ||
-                y < -size || y>local_state.engine_window_height+size || getpoly+sizeof(struct FountainBucket)>poly_pool_end) continue;
-            const int side=((int)lround(atan2((double)x-bx,(double)ax-x)*1.273239545)+8)%8;
-            char code[32];
-            snprintf(code,sizeof(code),"BLOOD_CASCADE_%d",side);
-            int icon=get_icon_id(code);
-            if (icon<=0 || get_custom_icon_frame_count(icon)<8) continue;
-            struct FountainBucket *f=(struct FountainBucket *)getpoly;
-            getpoly+=sizeof(*f);
-            z=max(0,min(BUCKETS_COUNT-1,z));
-            f->b.kind=QK_BloodFountain;
-            f->b.next=buckets[z];
-            buckets[z] = bucket_link(&f->b);
-            f->x=x/pixel_size; f->y=y/pixel_size-size/5; f->size=size;
-            f->icon=icon+(get_gameturn()/2)%8;
+            queue_pool_model(&pt,cam);
         }
     }
 }
