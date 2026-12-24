@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <unordered_set>
+#include <unordered_map>
 
 class GLResourceMapper : public IGpuResourceMapper
 {
@@ -46,6 +47,10 @@ public:
         std::vector<Item> by_name;   ///< summed by debug name, biggest first
     };
     void Report(MemoryReport& out);
+    // Render thread. A streaming upload replaces the store even when the buffer name stays the same.
+    void BufferData(GLuint id, GLenum target, GLsizeiptr size, const void* data, GLenum usage);
+    void DeleteBuffer(GLuint id);
+    uint64_t BufferBytes() const;
     /// @brief Logs the report as one "Video memory" line; `extra` is the backend's own part (may be empty). Any thread.
     void LogReport(const char* backend, const char* when, const std::string& extra);
     static uint64_t TextureBytes(GpuTextureFormat format, int32_t w, int32_t h, int32_t layers);
@@ -54,6 +59,8 @@ public:
     /// @brief A texture's storage was remade at another size outside the mapper (glTexImage2D on its id). Render thread.
     void NoteTextureResized(GpuResourceHandle handle, int32_t w, int32_t h);
 
+private:
+    std::unordered_map<GLuint, uint64_t> m_buffer_sizes;
 protected:
     enum class SlotState : uint8_t { Free, Pending, Realized, Failed };
 

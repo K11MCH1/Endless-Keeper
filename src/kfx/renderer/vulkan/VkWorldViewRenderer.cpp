@@ -40,11 +40,11 @@ static constexpr int k_kspr_decode_dim = 512;   // (upscaled frames are twice th
 static uint8_t s_vk_kspr_decode_buf[k_kspr_decode_dim * k_kspr_decode_dim * 2];
 
 // GLWorldViewRenderer.cpp's file-local helpers, the same code (they are static there).
-static bool vk_decoded_sprite_darkens(int w, int h)
+static bool vk_decoded_sprite_darkens(const uint8_t* pixels, int w, int h)
 {
     for (int y = 0; y < h; ++y)
     {
-        const uint8_t* row = s_vk_kspr_decode_buf + y * k_kspr_decode_dim * 2;
+        const uint8_t* row = pixels + y * k_kspr_decode_dim * 2;
         for (int x = 0; x < w; ++x)
             if (row[x * 2 + 1] != 0 && row[x * 2] >= 50 && row[x * 2] <= 56)
                 return true;
@@ -483,13 +483,20 @@ bool VkWorldViewRenderer::init_keeper_sprite_instancing()
 // Uploads a decoded frame to its place in the sprite pages: before the frame's draws, or in draw order when its
 // cells may have held another frame drawn earlier in this frame (the pages were cleared, or frames were dropped for
 // room, in this pass).
-static void upload_sprite_frame(VkCore& core, VkImageObj& pages, int32_t place, int src_w, int src_h, bool inline_upload)
+static void upload_sprite_frame(VkCore& core, VkImageObj& pages, int32_t place, int src_w, int src_h, const uint8_t* pixels, bool inline_upload)
 {
     const int32_t x = SpriteCells::PlaceX(place), y = SpriteCells::PlaceY(place), page = SpriteCells::PlacePage(place);
     if (inline_upload)
-        core.UploadImageInline(pages, x, y, page, src_w, src_h, s_vk_kspr_decode_buf, k_kspr_decode_dim * 2, 2);
+        core.UploadImageInline(pages, x, y, page, src_w, src_h, pixels, k_kspr_decode_dim * 2, 2);
     else
-        core.UploadImage(pages, x, y, page, src_w, src_h, s_vk_kspr_decode_buf, k_kspr_decode_dim * 2, 2);
+        core.UploadImage(pages, x, y, page, src_w, src_h, pixels, k_kspr_decode_dim * 2, 2);
+}
+
+bool VkWorldViewRenderer::copy_sprite_pages(GpuResourceHandle from, GpuResourceHandle to, int side, int pages)
+{
+    VkImageObj* src = vk()->TextureImage(from);
+    VkImageObj* dst = vk()->TextureImage(to);
+    return src && dst && m_vk->core->CopySampledLayers(*src, *dst, side, pages);
 }
 
 void VkWorldViewRenderer::execute_preload_atlas()
@@ -533,12 +540,23 @@ int VkWorldViewRenderer::resolve_atlas_layer(int32_t sprite_id, const unsigned c
     bool sprite_darkens = false;
     if (!m_kspr_cells.Lookup(sprite_id, m_kspr_pass, place, sprite_darkens))
     {
-        vk_decode_keeper_rle(s_vk_kspr_decode_buf, data, src_w, src_h);
-        sprite_darkens = vk_decoded_sprite_darkens(src_w, src_h);
+        const uint8_t* pixels;
+        {
+            SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Decode);
+            pixels = decode_sprite_frame(sprite_id, data, src_w, src_h, s_vk_kspr_decode_buf, vk_decode_keeper_rle);
+            sprite_darkens = vk_decoded_sprite_darkens(pixels, src_w, src_h);
+        }
         place = kspr_place_new(sprite_id, src_w, src_h, sprite_darkens);
         if (place < 0)
             return -1;
-        upload_sprite_frame(*m_vk->core, *arr, place, src_w, src_h,
+        SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Upload);
+        if (m_kspr_cells.Profiling())
+        {
+            m_kspr_cells.Metrics().uploaded += (uint64_t)src_w * src_h * 2;
+            if (m_vk->cleared_this_frame || m_kspr_cells.LastDropPass() == m_kspr_pass)
+                ++m_kspr_cells.Metrics().inline_uploads;
+        }
+        upload_sprite_frame(*m_vk->core, *arr, place, src_w, src_h, pixels,
                             m_vk->cleared_this_frame || (m_kspr_cells.LastDropPass() == m_kspr_pass));
     }
     if (darkens) *darkens = sprite_darkens;
@@ -579,6 +597,9 @@ void VkWorldViewRenderer::flush_keeper_sprite_instances()
 {
     if (m_kspr_instances.empty() && m_kspr_outline_instances.empty() && m_kspr_glow_instances.empty())
         return;
+    SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Batch);
+    if (m_kspr_cells.Profiling())
+        m_kspr_cells.Metrics().instances += m_kspr_instances.size() + m_kspr_outline_instances.size() + m_kspr_glow_instances.size();
     if (m_vk == nullptr) return;
     Impl& v = *m_vk;
     VkCore& core = *v.core;
@@ -712,6 +733,7 @@ int VkWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
         vkCmdDraw(core.Cmd(), 6, 1, 0, 0);
     };
     auto decode_upload = [&]() {
+        SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Fallback);
         vk_decode_keeper_rle(s_vk_kspr_decode_buf, data, src_w, src_h);
         if (use_remap)
             for (int y = 0; y < src_h; ++y) {

@@ -206,6 +206,8 @@ void GLTileAtlas::Sync()
             BuildVariation(v);
             m_built_mask |= (1u << v);
         }
+    if (LayersUsed() > m_peak)
+        m_peak = LayersUsed();
     FinishUploads();
 }
 
@@ -340,6 +342,7 @@ void GLTileAtlas::Free()
     }
     m_depth_on = false;
     m_built_mask = 0;
+    m_peak = 0;
     m_initialized = false;
     m_remade = false;
     m_depth_resize = false;
@@ -351,6 +354,7 @@ void GLTileAtlas::Rebuild()
     if (!m_initialized || block_ptrs[0] == nullptr) return;
     InitDepth(); /* (forgets the depth cache; relief may have been turned on since) */
     m_built_mask = 0;
+    m_peak = 0;
     Sync();
 }
 

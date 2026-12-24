@@ -45,6 +45,9 @@ public:
     void              Rebuild();
     /** Render thread, each frame before drawing: uploads the sets not in the atlas yet. */
     void              Sync();
+    int LayersUsed() const { return __builtin_popcount(m_built_mask); }
+    int LayerCapacity() const { return m_initialized ? m_capacity : 0; }
+    int PeakLayers() const { return m_peak; }
     /** Game thread (FlipBuffers): a texture of more layers when more sets are drawn than it has (doubling, up to
      *  one per set); every set is uploaded into it again. */
     void              GrowAtFlip() override;
@@ -66,6 +69,7 @@ protected:
 protected:
     GLResourceMapper* m_resource_mapper = nullptr;
     GpuResourceHandle m_texture_handle = kInvalidGpuResource; // GL_TEXTURE_2D_ARRAY: 2048×1024×m_capacity R8
+    int      m_peak = 0;
     int      m_capacity   = 0;  // layers the textures have (4, 8, 16, 32: grown as sets are drawn)
     uint32_t m_built_mask = 0;  // sets uploaded into their layer
     GpuTextureDesc atlas_desc(int layers, const char* name) const;

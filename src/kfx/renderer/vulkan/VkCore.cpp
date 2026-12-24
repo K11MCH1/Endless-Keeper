@@ -749,6 +749,8 @@ bool VkCore::CreateBuffer(VkBufferObj& out, VkDeviceSize size, VkBufferUsageFlag
     out.size = size;
     out.alloc = mr.size;
     out.host = host_visible;
+    out.local = (memprops.memoryTypes[mai.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+    if (out.local) mem_buffers_local += out.alloc;
     out.cached = (memprops.memoryTypes[mai.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
     (host_visible ? mem_buffers_host : mem_buffers_device) += out.alloc;
     if (host_visible && vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped) != VK_SUCCESS)
@@ -767,6 +769,7 @@ void VkCore::DestroyBuffer(VkBufferObj& buf)
     vkDestroyBuffer(device, buf.buffer, nullptr);
     vkFreeMemory(device, buf.memory, nullptr);
     (buf.host ? mem_buffers_host : mem_buffers_device) -= buf.alloc;
+    if (buf.local) mem_buffers_local -= buf.alloc;
     buf = VkBufferObj();
 }
 
@@ -1515,6 +1518,37 @@ void VkCore::StagingCopy(VkCommandBuffer cmd, std::vector<VkBufferObj>* temps, V
     c.imageOffset = { x, y, 0 };
     c.imageExtent = { (uint32_t)w, (uint32_t)h, 1 };
     vkCmdCopyBufferToImage(cmd, s.buffer, img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+}
+
+// Both images rest in shader-read layout. Record this on the upload
+// command buffer after the new array's clear and before any frame patches.
+// A copy recorded on the draw buffer would overwrite those patches.
+bool VkCore::CopySampledLayers(VkImageObj& src, VkImageObj& dst, int side, int layers)
+{
+    if (!m_in_frame || !src.image || !dst.image || src.image == dst.image ||
+        src.format != VK_FORMAT_R8G8_UNORM || dst.format != src.format ||
+        side <= 0 || side > src.width || side > src.height || side > dst.width || side > dst.height ||
+        layers <= 0 || layers != src.layers || layers >= dst.layers)
+        return false;
+    const VkImageLayout rest = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkCommandBuffer cmd = UploadCmd();
+    VkCore_ImageBarrier(cmd, src, rest, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkCore_ImageBarrier(cmd, dst, rest, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageCopy region = {};
+    region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, (uint32_t)layers };
+    region.dstSubresource = region.srcSubresource;
+    region.extent = { (uint32_t)side, (uint32_t)side, 1 };
+    vkCmdCopyImage(cmd, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    barrier_auto(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rest);
+    VkCore_ImageBarrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, rest,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    return true;
 }
 
 void VkCore::InitSampledImage(VkImageObj& img)

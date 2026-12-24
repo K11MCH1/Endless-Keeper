@@ -3870,17 +3870,16 @@ void process_creature_standing_on_corpses_at(struct Thing *creatng, struct Coord
 long calculate_melee_damage(struct Thing *creatng, short damage_percent)
 {
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
-    const struct CreatureModelConfig* crconf = world_boss_combat_stats(creatng);
     long strength = calculate_correct_creature_strength(creatng);
     /* endless: a Champion's aura near lifts its luck (+2% each, 2026-12-12); a Keepsake's Luck */
     long damage = compute_creature_attack_melee_damage(strength,
-        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, crconf->luck), 255), cctrl->exp_level, creatng);
+        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, world_combat_stats(creatng).luck), 255), cctrl->exp_level, creatng);
     world_keepsake_luck_strike(creatng, (strength > 0) && (damage >= 2 * strength)); /* endless: Keepsakes' Knockback */
     if (damage_percent != 0)
     {
         damage = (damage * damage_percent) / 100;
     }
-    damage = damage * world_boss_damage_percent(creatng) / 100 * world_sh_bonus(creatng,ShStat_Melee) / 100; /* endless: a World Boss's blows by hand (500%) */
+    damage = damage * world_boss_damage_percent(creatng) / 100 * world_sh_bonus(creatng,ShStat_Melee) / 100;
     return damage;
 }
 
@@ -3892,10 +3891,9 @@ long calculate_melee_damage(struct Thing *creatng, short damage_percent)
 long project_melee_damage(const struct Thing *creatng)
 {
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
-    const struct CreatureModelConfig* crconf = world_boss_combat_stats(creatng);
     long strength = calculate_correct_creature_strength(creatng);
     return project_creature_attack_melee_damage(strength, 0,
-        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, crconf->luck), 255), cctrl->exp_level, creatng);
+        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, world_combat_stats(creatng).luck), 255), cctrl->exp_level, creatng);
 }
 
 /**
@@ -3907,10 +3905,9 @@ long calculate_shot_damage(struct Thing *creatng, ThingModel shot_model)
 {
     const struct ShotConfigStats* shotst = get_shot_model_stats(shot_model);
     const struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
-    const struct CreatureModelConfig* crconf = world_boss_combat_stats(creatng);
     return compute_creature_attack_spell_damage(shotst->damage,
-        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, crconf->luck), 255), cctrl->exp_level, creatng->owner) *
-        world_boss_damage_percent(creatng) / 100 * world_sh_bonus(creatng,ShStat_Ranged) / 100; /* endless: a World Boss's spells (500%) */
+        world_champion_stat(creatng, world_keepsake_stat(creatng, WksS_Luck, world_combat_stats(creatng).luck), 255), cctrl->exp_level, creatng->owner) *
+        world_boss_damage_percent(creatng) / 100 * world_sh_bonus(creatng,ShStat_Ranged) / 100;
 }
 
 static void shot_init_lizard(const struct Thing *target, short angle_xy, unsigned char dexterity, struct Thing *shotng)

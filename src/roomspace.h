@@ -167,6 +167,7 @@ void update_roomspaces();
 void process_build_roomspace_inputs(PlayerNumber plyr_idx);
 void process_sell_roomspace_inputs(PlayerNumber plyr_idx);
 void process_highlight_roomspace_inputs(PlayerNumber plyr_idx);
+void roomspace_defer_highlight_reset(void);
 
 void reset_dungeon_build_room_ui_variables(NetUserId user);
 

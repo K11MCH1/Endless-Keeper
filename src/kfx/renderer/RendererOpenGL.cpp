@@ -587,6 +587,8 @@ void RendererOpenGL::render_thread_work()
             m_impl->world_atlas.Sync(); // (tile sets drawn for the first time)
         m_impl->world_atlas_generation = level_textures_generation;
 
+        if (render_memory_requested())
+            m_impl->world.PublishMemory(m_impl->world_atlas, fd.screen_w, fd.screen_h, m_impl->resource_mapper.BufferBytes());
         if (const char* vram_when = RendererTakeVideoMemoryLogDue())
             m_impl->LogVideoMemory(vram_when);
 
@@ -847,7 +849,7 @@ void RendererOpenGL::Impl::DrawUIImage(const GLFrameData& fd, int slot)
         x0, y0, 0.0f, 0.0f,   x1, y1, 1.0f, 1.0f,   x0, y1, 0.0f, 1.0f,
     };
     glBindBuffer(GL_ARRAY_BUFFER, geom->vbo);
-    glBufferData(GL_ARRAY_BUFFER, (long)sizeof(verts), nullptr, GL_STREAM_DRAW);
+    resource_mapper.BufferData(geom->vbo, GL_ARRAY_BUFFER, (long)sizeof(verts), nullptr, GL_STREAM_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 0, (long)sizeof(verts), verts);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);

@@ -301,10 +301,7 @@ static inline TbBool net_versions_match(const struct GameVersionPacket *version_
 #define NET_ENDLESS_TAG "Endless " ENDLESS_RELEASE
 
 /** The version text a lobby carries: "1.4.0.5593 Endless 15". */
-static inline void net_endless_version_text(char *output, size_t size)
-{
-    snprintf(output, size, "%d.%d.%d.%d %s", VER_MAJOR, VER_MINOR, VER_RELEASE, VER_BUILD, NET_ENDLESS_TAG);
-}
+void net_endless_version_text(char *output, size_t size);
 
 /** A listed lobby is one this game may show and join: Endless Keeper of the same release. */
 static inline TbBool net_session_version_is_ours(const char *version)

@@ -17,7 +17,9 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
-#include <zlib.h>
+#include "kfx/renderer/SpriteArchive.h"
+#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_thread.h>
 #include "post_inc.h"
 
 namespace {
@@ -31,20 +33,31 @@ struct Entry {
 bool g_loaded = false;
 bool g_ok = false;
 std::vector<Entry> g_entries;   // by hash
-std::vector<uint8_t> g_height;
+SpriteArchive g_height;
 
 uint32_t rd32(const unsigned char* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 
-void load()
+struct LoadProfile {
+    bool enabled;
+    size_t length;
+    uint64_t read, unpack, index;
+} timing{};
+
+// Only the renderer owns the handle and marks the load complete. The loader
+// has exclusive access to the tables until the renderer joins it.
+SDL_Thread* loader = nullptr;
+char load_path[FULLPATH_SIZE];
+
+enum LoadResult { Loaded, Missing, InvalidHeader, Damaged, UnpackFailed };
+
+LoadResult load(const char* fname)
 {
-    g_loaded = true;
-    const char* fname = prepare_file_path(FGrp_FxData, "spritedepth.dat");
+    const char* option = std::getenv("KFX_SPRITE_PROFILE");
+    const bool profile = option && std::strcmp(option, "1") == 0;
+    const uint64_t start = profile ? SDL_GetTicksNS() : 0;
     FILE* f = (fname != nullptr) ? fopen(fname, "rb") : nullptr;
     if (f == nullptr)
-    {
-        SYNCLOG("Sprite relief: no %s, sprites stay flat", (fname != nullptr) ? fname : "spritedepth.dat");
-        return;
-    }
+        return Missing;
     std::vector<unsigned char> file;
     unsigned char buf[65536];
     size_t n;
@@ -52,40 +65,22 @@ void load()
         file.insert(file.end(), buf, buf + n);
     fclose(f);
     if ((file.size() < 16) || (memcmp(file.data(), "EKSD", 4) != 0) || (rd32(&file[4]) != 1))
-    {
-        ERRORLOG("Sprite relief: %s is not a sprite depth file", fname);
-        return;
-    }
+        return InvalidHeader;
     const uint32_t count = rd32(&file[8]), zsize = rd32(&file[12]);
-    if ((count == 0) || (count > 200000) || (16 + (size_t)zsize > file.size()))
-    {
-        ERRORLOG("Sprite relief: %s is damaged", fname);
-        return;
-    }
-    // The unpacked size isn't stored: grow until it fits (a few tens of MB at most).
-    std::vector<unsigned char> body((size_t)count * 4096);
-    for (;;)
-    {
-        uLongf out_len = (uLongf)body.size();
-        const int r = uncompress(body.data(), &out_len, &file[16], zsize);
-        if (r == Z_OK)
-        {
-            body.resize(out_len);
-            break;
-        }
-        if ((r != Z_BUF_ERROR) || (body.size() > ((size_t)256 << 20)))
-        {
-            ERRORLOG("Sprite relief: %s does not unpack", fname);
-            return;
-        }
-        body.resize(body.size() * 2);
-    }
+    if ((count == 0) || (count > 200000) || (zsize > file.size() - 16))
+        return Damaged;
+    std::vector<uint8_t> scratch;
+    const uint64_t read = profile ? SDL_GetTicksNS() : 0;
+    if (!g_height.Unpack(&file[16], zsize, (size_t)count * 4096, (size_t)256 << 20, scratch))
+        return UnpackFailed;
+    const uint64_t unpacked = profile ? SDL_GetTicksNS() : 0;
+    const uint8_t* body = g_height.Indexed() ? g_height.data() : scratch.data();
+    const size_t length = g_height.Indexed() ? g_height.size() : scratch.size();
     g_entries.reserve(count);
-    g_height.reserve(body.size());
     size_t p = 0;
     for (uint32_t i = 0; i < count; i++)
     {
-        if (p + 12 > body.size())
+        if (length - p < 12)
             break;
         Entry e;
         e.hash = 0;
@@ -95,24 +90,99 @@ void load()
         e.h = (uint16_t)(body[p + 10] | (body[p + 11] << 8));
         p += 12;
         const size_t len = (size_t)e.w * e.h;
-        if (p + len > body.size())
+        if (len > length - p)
             break;
-        e.offset = (uint32_t)g_height.size();
-        g_height.insert(g_height.end(), body.begin() + p, body.begin() + p + len);
+        e.offset = g_height.Keep(body, p, len);
         p += len;
         g_entries.push_back(e);
     }
-    g_ok = (g_entries.size() == count) &&
-        std::is_sorted(g_entries.begin(), g_entries.end(), [](const Entry& a, const Entry& b) { return a.hash < b.hash; });
-    if (!g_ok)
+    if (profile)
+        timing = {true, length, read - start, unpacked - read, SDL_GetTicksNS() - unpacked};
+    if (g_entries.size() != count ||
+        !std::is_sorted(g_entries.begin(), g_entries.end(), [](const Entry& a, const Entry& b) { return a.hash < b.hash; }))
+        return Damaged;
+    return Loaded;
+}
+
+// The log macros read the game turn. Keep them out of the background reader.
+void publish(const char* fname, int result)
+{
+    g_loaded = true;
+    g_ok = result == Loaded;
+    if (timing.enabled)
+        SYNCLOG("SpriteArchive depth %u %llu %llu %llu %llu", (unsigned)g_height.Indexed(),
+            (unsigned long long)timing.length, (unsigned long long)timing.read,
+            (unsigned long long)timing.unpack, (unsigned long long)timing.index);
+    switch (result)
+    {
+    case Loaded:
+        SYNCLOG("Sprite relief: depth maps for %u frames", (unsigned)g_entries.size());
+        break;
+    case Missing:
+        SYNCLOG("Sprite relief: no %s, sprites stay flat", fname ? fname : "spritedepth.dat");
+        break;
+    case InvalidHeader:
+        ERRORLOG("Sprite relief: %s is not a sprite depth file", fname);
+        break;
+    case UnpackFailed:
+        ERRORLOG("Sprite relief: %s does not unpack", fname);
+        break;
+    default:
         ERRORLOG("Sprite relief: %s is damaged", fname);
-    else
-        SYNCLOG("Sprite relief: depth maps for %u frames", (unsigned)count);
+        break;
+    }
+}
+
+int SDLCALL preload(void*)
+{
+    return load(load_path);
 }
 
 } // namespace
 
 namespace sprite_depth {
+
+void StartLoading()
+{
+    if (loader || g_loaded || !sprite_relief_level) return;
+    // Resolve here with a private buffer. get_game_file_path uses shared storage.
+    if (!prepare_file_path_buf(load_path, sizeof(load_path), FGrp_FxData, "spritedepth.dat"))
+        return;
+    loader = SDL_CreateThread(preload, "sprite-relief", nullptr);
+    if (loader)
+        SYNCLOG("SpriteWarm started");
+    else
+        WARNLOG("Sprite relief: cannot start loader, loading on first use");
+}
+
+void FinishLoading()
+{
+    if (!loader) return;
+    const uint64_t start = SDL_GetTicksNS();
+    int result = Damaged;
+    SDL_WaitThread(loader, &result);
+    const uint64_t waited = SDL_GetTicksNS() - start;
+    loader = nullptr;
+    publish(load_path, result);
+    SYNCLOG("SpriteWarm joined %llu", (unsigned long long)waited);
+}
+
+static void ensure_loaded()
+{
+    if (loader)
+        FinishLoading();
+    else
+    {
+        const char* fname = prepare_file_path(FGrp_FxData, "spritedepth.dat");
+        publish(fname, load(fname));
+    }
+}
+
+bool ReadyForWorker()
+{
+    // g_loaded and the vectors are read only after the loader has joined.
+    return !loader && (g_loaded || !sprite_relief_level);
+}
 
 uint64_t FrameHash(const uint8_t* rle, int w, int h, bool* ok)
 {
@@ -159,13 +229,13 @@ void ApplyScaled(uint8_t* rg, int stride, uint64_t hash, int ow, int oh, int sca
     if ((sprite_relief_level == 0) || (rg == nullptr) || (ow <= 0) || (oh <= 0) || (scale < 1))
         return;
     if (!g_loaded)
-        load();
+        ensure_loaded();
     if (!g_ok)
         return;
     const Entry* e = find_entry(hash, ow, oh);
     if (e == nullptr)
         return;
-    const uint8_t* src = &g_height[e->offset];
+    const uint8_t* src = g_height.data() + e->offset;
     const int w = ow * scale, h = oh * scale;
     for (int y = 0; y < h; ++y)
     {
@@ -205,7 +275,7 @@ void Apply(uint8_t* rg, int stride, const uint8_t* rle, int w, int h)
     if ((sprite_relief_level == 0) || (rg == nullptr) || (rle == nullptr) || (w <= 0) || (h <= 0))
         return;
     if (!g_loaded)
-        load();
+        ensure_loaded();
     if (!g_ok)
         return;
     bool ok = false;
@@ -215,7 +285,7 @@ void Apply(uint8_t* rg, int stride, const uint8_t* rle, int w, int h)
     const Entry* pos = find_entry(hash, w, h);
     if (pos == nullptr)
         return;
-    const uint8_t* src = &g_height[pos->offset];
+    const uint8_t* src = g_height.data() + pos->offset;
     for (int y = 0; y < h; ++y)
     {
         uint8_t* row = rg + (size_t)y * stride;

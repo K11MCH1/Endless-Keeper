@@ -1,0 +1,38 @@
+name: Cache native compilation
+description: Reuse compiler outputs across checkouts without caching build trees or release files.
+inputs:
+  target:
+    description: Independent win32, win64 or linux cache
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Enable ccache
+      shell: bash
+      run: |
+        {
+          echo "EK_CCACHE_ROOT=$RUNNER_TEMP/ek-ccache"
+          echo "CCACHE_COMPILERCHECK=content"
+          echo "CCACHE_MAXSIZE=400M"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"
+    # ccache validates the compiler, flags, inputs and headers on each hit.
+    # Only main populates caches. PRs can read but never need to upload them.
+    - uses: actions/cache@v4
+      if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      with:
+        path: ${{ runner.temp }}/ek-ccache/${{ inputs.target }}
+        key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ github.sha }}
+        restore-keys: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-
+    - uses: actions/cache/restore@v4
+      if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
+      with:
+        path: ${{ runner.temp }}/ek-ccache/${{ inputs.target }}
+        key: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-${{ github.sha }}
+        restore-keys: native-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-
+    - name: Reset restored counters for this build
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: CCACHE_DIR="$EK_CCACHE_ROOT/$TARGET" ccache --zero-stats

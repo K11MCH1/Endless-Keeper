@@ -16,6 +16,12 @@ SUFFIX=Alpha
 ENDLESS_RELEASE=${ENDLESS_RELEASE:-dev}
 ENDLESS_STAGE=${ENDLESS_STAGE:-Alpha}
 JOBS=${JOBS:-$(nproc)}
+cache_flags=()
+if [[ -n "${EK_CCACHE_ROOT:-}" ]]; then
+  export CCACHE_DIR="$EK_CCACHE_ROOT/linux"
+  # SDL's precompiled header prevents ccache from reusing its objects on GCC.
+  cache_flags=(-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON)
+fi
 VER=(BUILD_NUMBER=$BUILD_NUMBER PACKAGE_SUFFIX=$SUFFIX ENDLESS_RELEASE=$ENDLESS_RELEASE ENDLESS_STAGE=$ENDLESS_STAGE)
 echo "KeeperFX build $BUILD_NUMBER, Endless Keeper $ENDLESS_RELEASE - $ENDLESS_STAGE, Linux $(uname -m)"
 
@@ -24,7 +30,7 @@ make "${VER[@]}" pkg-enginegfx > /dev/null
 echo "== game"
 # configure fetches SDL3 and a few prebuilt libraries from GitHub, which sometimes fails for a moment: once more
 configure() {
-  cmake -S . -B out-linux -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKFX_DECK_BUNDLE=ON -DKFX_SPLIT_DEBUG=ON \
+  cmake -S . -B out-linux -G Ninja "${cache_flags[@]}" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKFX_DECK_BUNDLE=ON -DKFX_SPLIT_DEBUG=ON \
     -DBUILD_NUMBER=$BUILD_NUMBER -DPACKAGE_SUFFIX=$SUFFIX \
     -DENDLESS_RELEASE=$ENDLESS_RELEASE -DENDLESS_STAGE=$ENDLESS_STAGE > /dev/null
 }

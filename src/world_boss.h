@@ -18,7 +18,6 @@
 #include "globals.h"
 
 struct Thing;
-struct CreatureModelConfig;
 struct Coord3d;
 struct GuiMenu;
 
@@ -26,7 +25,13 @@ struct GuiMenu;
 extern "C" {
 #endif
 
-const struct CreatureModelConfig *world_boss_combat_stats(const struct Thing *thing);
+struct WorldCombatStats {
+    int32_t health;
+    uint16_t strength;
+    uint8_t armour, dexterity, defense, luck, base_speed;
+};
+struct WorldCombatStats world_combat_stats(const struct Thing *thing);
+TbBool world_ritual_avatar(const struct Thing *thing);
 int world_boss_wolf_anim(const struct Thing *t,int seq);
 TbBool world_boss_escape(struct Thing *t);
 TbBool world_boss_breaching(const struct Thing *thing);

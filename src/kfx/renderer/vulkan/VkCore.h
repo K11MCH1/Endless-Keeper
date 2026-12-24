@@ -49,6 +49,7 @@ struct VkBufferObj {
     VkDeviceSize   alloc  = 0;   // (Endless Keeper) its memory, for the video memory report
     bool           cached = false;
     bool           host   = false;
+    bool           local  = false;
 };
 
 /** Where a ring allocation landed. */
@@ -116,6 +117,8 @@ public:
     // ── Endless Keeper (2026-12-03): the video memory report ──
     /** What this renderer has allocated: images, device-local buffers, host-visible (upload/readback) buffers. */
     std::atomic<uint64_t> mem_images{0}, mem_buffers_device{0}, mem_buffers_host{0};
+    // Mapped upload buffers may also reside in video memory, especially on integrated GPUs.
+    std::atomic<uint64_t> mem_buffers_local{0};
     /** VK_EXT_memory_budget: the device-local heaps' use by every program and this program's budget. */
     bool memory_budget_ext = false;
     bool QueryDeviceLocalBudget(uint64_t& usage, uint64_t& budget) const;
@@ -152,6 +155,7 @@ public:
                            const void* data, uint32_t row_pitch_bytes, uint32_t bytes_per_pixel);
     /** A freshly made sampled image: cleared to zero and put in SHADER_READ_ONLY_OPTIMAL. */
     void InitSampledImage(VkImageObj& img);
+    bool CopySampledLayers(VkImageObj& src, VkImageObj& dst, int side, int layers);
 
     /** glBlitFramebuffer / glCopyTexSubImage at 1:1: copies src's w x h into dst in draw order. */
     void CopyImage(VkImageObj& src, VkImageObj& dst, int32_t w, int32_t h);

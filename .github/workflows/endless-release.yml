@@ -140,6 +140,8 @@ jobs:
             echo "apk_code=$(( major * 100000000 + minor * 1000000 + rel * 10000 + n * 10 + patch ))"
           } | tee -a "$GITHUB_OUTPUT"
 
+  # Separate runners compile the two Windows architectures. Only setup needs
+  # both results. The sync workflow can still supply its complete prebuilt 7z.
   package:
     needs: version
     if: ${{ !inputs.prebuilt }}
@@ -150,17 +152,41 @@ jobs:
           ref: ${{ inputs.sha || github.sha }}
       - uses: ./.github/actions/build-package
         with:
+          part: win32
+          output: rel/base.tar
           release: ${{ needs.version.outputs.release }}
           stage: ${{ needs.version.outputs.stage }}
       - name: Keep the package for the release
         run: |
-          mkdir -p rel
-          cp pkg/endless-keeper.7z installer/endless-keeper.iss installer/endless-keeper.ico rel/
+          cp installer/endless-keeper.iss installer/endless-keeper.ico rel/
           git rev-parse HEAD > rel/commit.txt
       - uses: actions/upload-artifact@v6
         with:
           name: endless-keeper-package
           path: rel/
+          compression-level: 1
+          retention-days: 7
+
+  win64:
+    needs: version
+    if: ${{ !inputs.prebuilt }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - uses: ./.github/actions/build-package
+        with:
+          part: win64
+          output: wide/x64
+          release: ${{ needs.version.outputs.release }}
+          stage: ${{ needs.version.outputs.stage }}
+      - run: git rev-parse HEAD > wide/commit.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: endless-keeper-win64
+          path: wide/
+          compression-level: 1
           retention-days: 7
 
   android:
@@ -185,6 +211,7 @@ jobs:
         with:
           name: endless-keeper-android
           path: apk/
+          compression-level: 0
           retention-days: 7
 
   # a failed Linux build never holds up a release: it goes out without the Linux archive (add it later with the
@@ -210,8 +237,11 @@ jobs:
           retention-days: 7
 
   setup:
-    needs: [version, package]
-    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+    needs: [version, package, win64]
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success' &&
+          ((inputs.prebuilt && needs.package.result == 'skipped' && needs.win64.result == 'skipped') ||
+           (!inputs.prebuilt && needs.package.result == 'success' && needs.win64.result == 'success')) }}
     runs-on: windows-2025
     defaults:
       run:
@@ -221,6 +251,11 @@ jobs:
         with:
           name: endless-keeper-package
           path: rel
+      - uses: actions/download-artifact@v7
+        if: ${{ !inputs.prebuilt }}
+        with:
+          name: endless-keeper-win64
+          path: wide
 
       - name: Inno Setup
         run: |
@@ -236,7 +271,16 @@ jobs:
           MSYS_NO_PATHCONV: 1   # Git Bash would take ISCC's /D options for paths
         run: |
           set -euo pipefail
-          "/c/Program Files/7-Zip/7z.exe" x -y -orel/stage rel/endless-keeper.7z > /dev/null
+          if [[ -f rel/endless-keeper.7z ]]; then
+            "/c/Program Files/7-Zip/7z.exe" x -y -orel/stage rel/endless-keeper.7z > /dev/null
+          else
+            cmp rel/commit.txt wide/commit.txt
+            "/c/Program Files/7-Zip/7z.exe" x -y -orel/stage rel/base.tar > /dev/null
+            cp wide/x64/{EndlessKeeper.exe,SDL3.dll,SDL3_image.dll,SDL3_mixer.dll} rel/stage/x64/
+          fi
+          for file in ek-launcher.exe EndlessKeeper.exe EndlessKeeper_hvlog.exe keeperfx.exe x64/{EndlessKeeper.exe,keeperfx.exe,SDL3.dll,SDL3_image.dll,SDL3_mixer.dll}; do
+            test -s "rel/stage/$file" || { echo "Missing $file" >&2; exit 1; }
+          done
           mkdir -p out
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" /Q "/DRelease=$N" "/DReleaseNum=$NUM" "/DStage=$S" \
             "/DPackageDir=$(cygpath -w "$PWD/rel/stage")" "/DOutputDir=$(cygpath -w "$PWD/out")" "$(cygpath -w "$PWD/rel/endless-keeper.iss")"
@@ -251,6 +295,7 @@ jobs:
         with:
           name: endless-keeper-release
           path: out/
+          compression-level: 0
           retention-days: 7
 
   publish:

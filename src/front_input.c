@@ -2236,8 +2236,15 @@ static void set_packet_action_for_thing_under_hand(struct Packet* pckt)
         {
             ThingIndex id = tracking ? pressed : local_state.local_thing_under_hand;
             struct Thing *t = thing_get(id);
-            if (id && thing_exists(t) && (!tracking || t->creation_turn == born) && pckt->action == PckA_None)
+            /* Shift also previews a different digging area. That preview (or
+             * its reset on key-up) can already occupy this turn's packet. */
+            if (id && thing_exists(t) && (!tracking || t->creation_turn == born) &&
+                (pckt->action == PckA_None || pckt->action == PckA_SetRoomspaceHighlight))
+            {
+                if (pckt->action == PckA_SetRoomspaceHighlight)
+                    roomspace_defer_highlight_reset();
                 set_packet_power_on_thing(pckt, PwrK_POSSESS, id);
+            }
             else
                 left_button_released = 0; // lost target: do not let the server cast by location
             tracking = false;
@@ -3574,6 +3581,8 @@ void input(void)
     }
     get_inputs();
     if ((game.mode_flags & MFlg_IsDemoMode) == 0 && !replay.load_enable) {
+        if (local_state.inventory_seen_through && pckt->action == PckA_None)
+            world_inventory_send_seen();
         update_local_view_prediction(pckt);
     }
     memset(lbKeyPressed, 0, sizeof(lbKeyPressed));

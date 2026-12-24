@@ -44,7 +44,12 @@
 extern "C" {
 #endif
 /******************************************************************************/
-TbBool reset_roomspace = false;
+static TbBool reset_roomspace = false;
+
+void roomspace_defer_highlight_reset(void)
+{
+    reset_roomspace = true;
+}
 
 static int get_packet_roomspace_size(const struct Packet *pckt, int size)
 {

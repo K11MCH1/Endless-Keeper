@@ -129,12 +129,11 @@ TbBool detonate_shot(struct Thing *shotng, TbBool destroy)
         CrtrExpLevel exp_level = 0;
         if (thing_is_creature(castng))
         {
-            struct CreatureModelConfig* crconf = creature_stats_get_from_thing(castng);
             //TODO SPELLS Spell level should be taken from within the shot, not from caster creature
             // Caster may have leveled up, or even may be already dead
             // But currently shot do not store its level, so we don't really have a choice
             struct CreatureControl* cctrl = creature_control_get_from_thing(castng);
-            luck = crconf->luck;
+            luck = world_combat_stats(castng).luck;
             exp_level = cctrl->exp_level;
         }
         long dist = compute_creature_attack_range(shotst->area_range * COORD_PER_STL, luck, exp_level);
@@ -154,7 +153,7 @@ TbBool detonate_shot(struct Thing *shotng, TbBool destroy)
         else
         {
             damage = compute_creature_attack_spell_damage(shotst->area_damage, luck, exp_level, shotng->owner);
-            damage = damage * world_boss_damage_percent(castng) / 100 * world_sh_bonus(castng,ShStat_Ranged) / 100; /* endless: a World Boss's blasts too (500%) */
+            damage = damage * world_boss_damage_percent(castng) / 100 * world_sh_bonus(castng,ShStat_Ranged) / 100;
             if (shotng->flags & TAF_CreatureSpell)
                 damage = world_keeper_spell_damage(shotng->owner, damage);
         }

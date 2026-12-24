@@ -30,6 +30,11 @@ static struct TbNetworkUserInfo *local_user_info;
 struct NetState netstate;
 enum NetConnectionRole net_join_role;
 
+void net_endless_version_text(char *output, size_t size)
+{
+    snprintf(output, size, "%d.%d.%d.%d %s", VER_MAJOR, VER_MINOR, VER_RELEASE, VER_BUILD, NET_ENDLESS_TAG);
+}
+
 TbBool IsUserActive(NetUserId id)
 {
     return id >= 0 && id < MAX_NET_CONNECTIONS && netstate.users[id].progress == USER_LOGGEDIN;

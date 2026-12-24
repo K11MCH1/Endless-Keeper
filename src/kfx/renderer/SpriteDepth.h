@@ -17,6 +17,11 @@
 
 namespace sprite_depth {
 
+// Render thread only. Finish before handing immutable height data to workers.
+void StartLoading();
+void FinishLoading();
+bool ReadyForWorker();
+
 /** After decoding a frame into an RG buffer (rows stride bytes apart, G = 255 where drawn): writes the frame's
  *  heights into G when SPRITE_RELIEF is on and the frame is known. rle = the frame's RLE data. */
 void Apply(uint8_t* rg, int stride, const uint8_t* rle, int w, int h);

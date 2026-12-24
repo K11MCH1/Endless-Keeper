@@ -919,7 +919,8 @@ static int skip_forest = -1;
 static int iso_defaults = -1, tile_mode;
 static int iso_rows, iso_models, iso_lights, iso_fog;
 static unsigned fog_spans, fog_caps, fog_seen, fog_hits, fog_fills;
-static int iso_retain;
+static int iso_retain, span_mode, iso_span;
+static unsigned span_corners, span_pairs, span_errors;
 static int water_shadow, water_bubble;
 static unsigned row_cells, water_tests, shot_tests, light_tests, light_builds, light_fallbacks;
 struct ShadowRegion {
@@ -1003,6 +1004,8 @@ static void erc_frame_begin(long xcell)
         const char *l = kfx_perf_option("KFX_ISO_LIGHTS", "1", defaults);
         const char *f = kfx_perf_option("KFX_ISO_FOG", "1", defaults);
         const char *retain = getenv("KFX_ISO_RETAIN");
+        const char *span = defaults ? getenv("KFX_ISO_SPAN") : NULL;
+        span_mode = span && !strcmp(span,"1") ? 1 : span && !strcmp(span,"2") ? 2 : 0;
         iso_retain = retain && !strcmp(retain,"1") ? 1 : retain && !strcmp(retain,"2") ? 2 : 0;
         iso_fog = f && !strcmp(f,"1") ? 1 : f && !strcmp(f,"2") ? 2 : 0;
         iso_rows = r ? atoi(r) : 0;
@@ -1903,6 +1906,15 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
         }
         span = &corners;
     }
+    // Endless Keeper: only a single solid fog cap can use the row constants.
+    // Keep AO, liquid-edge camera modes, map limits and multi-level columns on
+    // the general path. No visibility or lighting result survives the frame.
+    const int cap = floor_height_table[mask_unrev & 0xff];
+    const TbBool fast_caps = iso_span && span && !clip && !engine_ao_level &&
+        cam->view_mode != PVM_IsoStraightView && cam->view_mode != PVM_FrontView &&
+        cap > 1 && cap == height_masks[mask_unrev & 0xff];
+    const long cap_y = dview_h * cap, cap_z = dview_z * cap;
+    const long world_y = (stl_y + 1 - engine_world_oy) * COORD_PER_STL;
     int idxx;
     for (idxx=mmax-mmin+1; idxx > 0; idxx--)
     {
@@ -1947,6 +1959,33 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
         const unsigned long ao_m0 = ao_prev0, ao_m1 = ao_prev1;
         ao_prev0 = mask_cur;
         ao_prev1 = mask_yp;
+        struct EngineCoord projected = {0};
+        const TbBool flat = fast_caps && !abyss_mask && fulmask_and == mask_unrev &&
+            fulmask_or == mask_unrev && (unsigned)wib_v < WIBBLE_TABLE_SIZE / 32;
+        if (flat)
+        {
+            // All four incident columns still carry the unrevealed bit. The
+            // corner starts dark, without lava glow, and receives one noise sample.
+            const struct WibbleTable *w = &wibble_table[32 * wib_v + (stl_x & 3) + (wib_y << 2)];
+            const long px = (eview_w + w->view_width_offset) >> 8;
+            const long py = (hview_y + cap_y + w->view_height_offset) >> 8;
+            const long z = hview_z + cap_z;
+            const int noise = 4 * (randomisors[((stl_x + 17 * (stl_y + 1)) & 255) + cap] & 255) - 512;
+            projected.view_width = px;
+            projected.view_height = py;
+            projected.z = z < 32 ? 0 : z >= Z_DRAW_DISTANCE_MAX ? Z_DRAW_DISTANCE_MAX : z;
+            projected.x = (stl_x - engine_world_ox) * COORD_PER_STL;
+            projected.y = world_y;
+            projected.render_distance = cap * COORD_PER_STL;
+            projected.shade_intensity = noise > 0 ? noise : 0;
+            projected.clip_flags = (px < 0 ? 8 : px >= vec_window_width ? 16 : 0) |
+                                   (py < 0 ? 32 : py >= vec_window_height ? 64 : 0);
+            if (iso_span == 1)
+            {
+                ecol->cors[cap] = projected;
+                goto next_corner;
+            }
+        }
         unsigned short ao_mul[COLUMN_STACK_HEIGHT + 1];
         if ((engine_ao_level > 0) && (engine_ao_level <= 3))
             engine_ao_corner(stl_x, stl_y, ao_m0, ao_m1, mask_cur, mask_yp, ao_mul, span);
@@ -2014,6 +2053,17 @@ static void fill_in_points_isometric(struct Camera *cam, long bstl_x, long bstl_
         if (abyss_mask != 0) {
             fill_in_abyss_points_parallel(wibl - 2 * (hmax - hmin + 1), ecol, eview_w, hview_y, hview_z, dview_h, dview_z, lightness);
         }
+        if (flat)
+        {
+            const struct EngineCoord *ref = &ecol->cors[cap];
+            ++span_corners;
+            if (ref->view_width != projected.view_width || ref->view_height != projected.view_height ||
+                ref->clip_flags != projected.clip_flags || ref->shade_intensity != projected.shade_intensity ||
+                ref->x != projected.x || ref->y != projected.y || ref->z != projected.z ||
+                ref->render_distance != projected.render_distance)
+                ++span_errors;
+        }
+next_corner:
         abyss_mask >>= 2;
         stl_x++;
         ecol++;
@@ -5030,6 +5080,44 @@ static inline void fog_submit(struct TileTop *t, int bucket)
     buckets[bucket] = bucket_link(&t->b);
 }
 
+// One pass over the four corners of a fully visible hidden cap. Retain the
+// original triangle order, diagonal and depth buckets. No changes to pool
+// links are made until both triangles have passed the visibility tests.
+static inline TbBool span_cap(struct TileTop *t, unsigned short texture, const struct EngineCoord *a,
+    const struct EngineCoord *b, const struct EngineCoord *c, const struct EngineCoord *d)
+{
+    if ((a->clip_flags | b->clip_flags | c->clip_flags | d->clip_flags) ||
+        vec_window_width > 32768 || vec_window_height > 32768 ||
+        (b->view_width - a->view_width) * (c->view_height - b->view_height) +
+        (a->view_height - b->view_height) * (c->view_width - b->view_width) <= 0 ||
+        (a->view_height - d->view_height) * (d->view_width - c->view_width) +
+        (c->view_height - d->view_height) * (a->view_width - d->view_width) <= 0)
+        return false;
+    t[0].b.kind = t[1].b.kind = QK_TileTop;
+    t[0].block = t[1].block = texture;
+    t[0].ground = t[1].ground = 0;
+    t[0].lower = 0;
+    t[1].lower = 1;
+    t[0].gx = t[1].gx = poly_gx;
+    t[0].gy = t[1].gy = poly_gy;
+    t[0].x = t[1].x = a->x;
+    t[0].y = t[1].y = a->y;
+    t[0].height = t[1].height = a->render_distance;
+    t[0].screen[0][0] = t[1].screen[2][0] = a->view_width;
+    t[0].screen[0][1] = t[1].screen[2][1] = a->view_height;
+    t[0].screen[1][0] = b->view_width;
+    t[0].screen[1][1] = b->view_height;
+    t[0].screen[2][0] = t[1].screen[0][0] = c->view_width;
+    t[0].screen[2][1] = t[1].screen[0][1] = c->view_height;
+    t[1].screen[1][0] = d->view_width;
+    t[1].screen[1][1] = d->view_height;
+    t[0].shade[0] = t[1].shade[2] = a->shade_intensity;
+    t[0].shade[1] = b->shade_intensity;
+    t[0].shade[2] = t[1].shade[0] = c->shade_intensity;
+    t[1].shade[1] = d->shade_intensity;
+    return true;
+}
+
 static inline TbBool tile_top_emit(struct EngineCoord *a, struct EngineCoord *b, struct EngineCoord *c,
     int bucket, unsigned short texture, int lower)
 {
@@ -5775,6 +5863,44 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
             struct EngineCoord *a = &back[0].cors[cap], *b = &back[1].cors[cap];
             struct EngineCoord *c = &front[1].cors[cap], *d = &front[0].cors[cap];
             struct TileTop *out = (struct TileTop *)getpoly;
+            if (iso_span && tile_top_active &&
+                poly_pool_end - getpoly >= (ptrdiff_t)sizeof(struct FogPair))
+            {
+                struct FogPair probe;
+                struct TileTop *target = iso_span == 2 ? probe.tri : out;
+                if (span_cap(target, fog_top, a, b, c, d))
+                {
+                    const int z0 = fog_depth(a->z,b->z,c->z), z1 = fog_depth(c->z,d->z,a->z);
+                    if (iso_span == 1)
+                    {
+                        fog_submit(out, z0);
+                        fog_submit(out + 1, z1);
+                        getpoly += sizeof(probe);
+                    }
+                    else
+                    {
+                        const BucketLink old0 = buckets[z0], old1 = buckets[z1];
+                        do_a_gpoly_gourad_tr(a,b,c,fog_top,-1);
+                        do_a_gpoly_gourad_bl(c,d,a,fog_top,-1);
+                        ++span_pairs;
+                        const size_t first_byte = offsetof(struct TileTop, block);
+                        const size_t bytes = offsetof(struct TileTop, shade) + sizeof(out->shade) - first_byte;
+                        if (getpoly != (unsigned char *)out + sizeof(probe) ||
+                            buckets[z1] != bucket_link(&out[1].b) || out[0].b.next != old0 ||
+                            (z0 == z1 ? out[1].b.next != bucket_link(&out[0].b) :
+                                (out[1].b.next != old1 || buckets[z0] != bucket_link(&out[0].b))))
+                            ++span_errors;
+                        else for (int k = 0; k < 2; ++k)
+                            if (out[k].b.kind != QK_TileTop ||
+                                memcmp((const unsigned char *)&out[k] + first_byte,
+                                    (const unsigned char *)&probe.tri[k] + first_byte, bytes))
+                                ++span_errors;
+                    }
+                    tile_top_active = false;
+                    poly_ground = 0;
+                    continue;
+                }
+            }
             struct FogPair *pair = NULL;
             if (iso_retain && tile_top_active && tile_mode == 1 && fog_seen < FOG_LIMIT &&
                 !(a->clip_flags | b->clip_flags | c->clip_flags | d->clip_flags) &&
@@ -8922,7 +9048,11 @@ void draw_view(struct Camera *cam, unsigned char a2)
     xcell = (x >> 8);
     tile_reused = tile_errors = 0;
     fog_spans = fog_caps = fog_seen = fog_hits = fog_fills = 0;
+    span_corners = span_pairs = span_errors = 0;
     erc_frame_begin(xcell);
+    // Only the full isometric distance path amortises the extra tests.
+    iso_span = world_paged && cells_away >= 128 && !lens_mode && !settings.video_cluedo_mode &&
+        iso_fog == 1 && iso_rows && tile_mode == 1 && !iso_retain ? span_mode : 0;
     vault_frame();
     aposc = -(x & 0xFF);
     bposc = (cells_away << 8) + (y & 0xFF);
@@ -8943,6 +9073,11 @@ void draw_view(struct Camera *cam, unsigned char a2)
         SYNCLOG("Tile template compared %u mismatches %u", tile_reused, tile_errors);
         if (tile_errors)
             ERRORLOG("Tile template expansion differs from original");
+    }
+    if (span_mode == 2)
+    {
+        SYNCLOG("SpanCheck %u %u %u", span_corners, span_pairs, span_errors);
+        if (span_errors) ERRORLOG("Hidden terrain DIFFERENT on %u samples", span_errors);
     }
     if (iso_retain)
         SYNCLOG("FogReuse %u %u %u", fog_seen, fog_hits, fog_fills);

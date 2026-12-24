@@ -849,8 +849,7 @@ HitPoints calculate_correct_creature_max_health(const struct Thing *thing)
 {
     struct Dungeon* dungeon;
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
-    HitPoints max_health = compute_creature_max_health(crconf->health, cctrl->exp_level);
+    HitPoints max_health = compute_creature_max_health(world_combat_stats(thing).health, cctrl->exp_level);
     // Apply modifier.
     if (!is_neutral_thing(thing))
     {
@@ -874,8 +873,7 @@ long calculate_correct_creature_strength(const struct Thing *thing)
 {
     struct Dungeon* dungeon;
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
-    long max_param = compute_creature_max_strength(crconf->strength, cctrl->exp_level);
+    long max_param = compute_creature_max_strength(world_combat_stats(thing).strength, cctrl->exp_level);
     // Apply modifier.
     if (!is_neutral_thing(thing))
     {
@@ -891,8 +889,7 @@ long calculate_correct_creature_armour(const struct Thing *thing)
 {
     struct Dungeon* dungeon;
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
-    long max_param = compute_creature_max_armour(crconf->armour, cctrl->exp_level);
+    long max_param = compute_creature_max_armour(world_combat_stats(thing).armour, cctrl->exp_level);
     max_param = max_param * world_boss_armour_percent(thing) / 100; /* endless: a World Boss's armour */
     max_param = max_param * world_champion_armour_percent(thing) / 100; /* endless: the Keeper's Champion */
     max_param = max_param * world_sh_bonus(thing,ShStat_Armour) / 100;
@@ -928,8 +925,7 @@ long calculate_correct_creature_armour(const struct Thing *thing)
 long calculate_correct_creature_defense(const struct Thing *thing)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
-    long max_param = compute_creature_max_defense(crconf->defense, cctrl->exp_level);
+    long max_param = compute_creature_max_defense(world_combat_stats(thing).defense, cctrl->exp_level);
     max_param = max_param * world_sh_bonus(thing,ShStat_Defence) / 100;
     // TODO: Add a dungeon modifier.
     /* endless: Regimens; Keepsakes; a Champion's aura near (+2% each, 2026-12-12) */
@@ -939,8 +935,7 @@ long calculate_correct_creature_defense(const struct Thing *thing)
 long calculate_correct_creature_dexterity(const struct Thing *thing)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
-    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
-    long max_param = compute_creature_max_dexterity(crconf->dexterity, cctrl->exp_level);
+    long max_param = compute_creature_max_dexterity(world_combat_stats(thing).dexterity, cctrl->exp_level);
     max_param = max_param * world_sh_bonus(thing,ShStat_Dexterity) / 100;
     // TODO: Add a dungeon modifier.
     /* endless: Regimens; Keepsakes; a Champion's aura near (+2% each, 2026-12-12) */
@@ -950,8 +945,7 @@ long calculate_correct_creature_dexterity(const struct Thing *thing)
 long calculate_correct_creature_maxspeed(const struct Thing *thing)
 {
     struct Dungeon* dungeon;
-    const struct CreatureModelConfig* crconf = world_boss_combat_stats(thing);
-    long speed = crconf->base_speed;
+    long speed = world_combat_stats(thing).base_speed;
     if ((creature_affected_by_slap(thing)) || (creature_under_spell_effect(thing, CSAfF_Timebomb)))
         speed *= 2;
     if (creature_under_spell_effect(thing, CSAfF_Speed))
@@ -1527,7 +1521,6 @@ long compute_creature_weight(const struct Thing* creatng)
 const char *creature_statistic_text(const struct Thing *creatng, CreatureLiveStatId clstat_id)
 {
     const char *text;
-    struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     long i;
     static char loc_text[16];
@@ -1576,7 +1569,7 @@ const char *creature_statistic_text(const struct Thing *creatng, CreatureLiveSta
         text = loc_text;
         break;
     case CrLStat_Luck:
-        i = compute_creature_max_luck(crconf->luck, cctrl->exp_level);
+        i = compute_creature_max_luck(world_combat_stats(creatng).luck, cctrl->exp_level);
         snprintf(loc_text, sizeof(loc_text), "%ld", i);
         text = loc_text;
         break;

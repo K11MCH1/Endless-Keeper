@@ -11,7 +11,7 @@
  *       a boss has been beaten (the user, 2026-11-14): until then the event stays ready, and a lost fight puts it back
  *       to ready with the same boss, whole again. The schedule is the world's, so everyone on a server sees one timer.
  *     - The crowned creature opens the Circle picker. One lobby and schedule serve both fights. The Knight has
- *       the Avatar's stats and Cleave plus Knight spells, three levels above the highest owned creature up to 20.
+ *       its own stats and Cleave plus Knight spells, three levels above the highest owned creature up to 20.
  *       The Quakemaster starts at 20 and follows the strongest participating army's equivalent level. Both keep
  *       the 350% size and party health rules. See world_boss_battle.inc for the two portal parties at each of
  *       70%, 40% and 10%, the timed Giant attacks and their effects.
@@ -58,6 +58,7 @@
 #include "pre_inc.h"
 #include "world_boss.h"
 #include "world_undead.h"
+#include "world_outpost.h"
 #include "world_vault.h"
 #include "thing_doors.h"
 #include "ariadne_update.h"
@@ -302,15 +303,34 @@ static void wb_mist_restore(PlayerNumber p,TbBool force);
 static TbBool wb_wolf(void);
 static int wb_selected; /* local picker only */
 
-const struct CreatureModelConfig *world_boss_combat_stats(const struct Thing *thing)
+/* Encounter base stats before level bonuses. The arena sets its own team-scaled HP.
+ * Keep the models for graphics, abilities and behaviour only. */
+static const struct WorldCombatStats wb_combat[WORLD_BOSS_COUNT] = {
+    /* HP  STR  ARM  DEX  DEF LCK SPD */
+    { 950, 150, 120, 160, 165, 20, 48 }, /* Lord of the Land */
+    { 650, 100,  60,  60,  45, 20, 32 }, /* Quakemaster */
+    {1100,  95,  60, 150, 130, 25, 56 }, /* Dark Lord */
+};
+static const struct WorldCombatStats ritual_avatar = {800, 40, 50, 75, 60, 10, 48};
+
+TbBool world_ritual_avatar(const struct Thing *thing)
 {
-    if (world_boss_is_active(thing) && game.world_boss_kind == 0)
-    {
-        const long avatar = get_id(creature_desc, "AVATAR");
-        if (avatar > 0)
-            return creature_stats_get(avatar);
-    }
-    return creature_stats_get_from_thing(thing);
+    if (!thing_is_creature(thing) || thing->owner != PLAYER_GOOD || !world_mode_active())
+        return false;
+    const struct CreatureControl *ctrl = creature_control_get_from_thing(thing);
+    return !creature_control_invalid(ctrl) && ctrl->party.original_objective == SH_AVATAR &&
+        thing->model == get_id(creature_desc, "AVATAR");
+}
+
+struct WorldCombatStats world_combat_stats(const struct Thing *thing)
+{
+    if (world_boss_is_active(thing) && game.world_boss_kind < WORLD_BOSS_COUNT)
+        return wb_combat[game.world_boss_kind];
+    if (world_ritual_avatar(thing))
+        return ritual_avatar;
+    const struct CreatureModelConfig *cfg = creature_stats_get_from_thing(thing);
+    return (struct WorldCombatStats){cfg->health, cfg->strength, cfg->armour, cfg->dexterity,
+        cfg->defense, cfg->luck, cfg->base_speed};
 }
 
 /* The server's state (saved; the phase, its end, who joined and the boss's kind and health are also in the game

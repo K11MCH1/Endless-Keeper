@@ -80,9 +80,15 @@
 #include "world_daynight.h"
 #include "world_game_menu.h"
 #include "world_info_shade.h"
+#include "kfx/renderer/RendererManager.h"
+#include "kfx/renderer/RendererCosts.h"
 #include "ui_edit.h"
 #include "front_input.h"
 #include "bflib_keybrd.h"
+#include "bflib_mouse.h"
+#include "bflib_guibtns.h"
+#include "gui_frontmenu.h"
+#include "frontend.h"
 #include "bflib_video.h"
 #include "world_gen.h"
 #include "world_outpost.h"
@@ -1767,6 +1773,17 @@ static void rt_shade_client(void)
     if (turn == 145)
     {
         full = height;
+        struct RenderMemory v;
+        renderer_read_memory(&v);
+        rt_check("video", RendererIsGPUBackend() ?
+            (v.width > 0 && v.height > 0 && v.assets && v.targets &&
+             (v.buffers || RendererGetActiveType() == RENDERER_VULKAN) &&
+             v.capacity > 0 && v.pages <= v.capacity && v.pages <= v.peak && v.hits <= v.lookups &&
+             v.tiles > 0 && v.tiles <= v.tile_capacity && v.tiles <= v.tile_peak) : !v.width,
+            "%dx%d assets %llu targets %llu buffers %llu, pages %d/%d peak %d grows %d evictions %llu hits %llu/%llu, tiles %d/%d peak %d",
+            v.width, v.height, (unsigned long long)v.assets, (unsigned long long)v.targets,
+            (unsigned long long)v.buffers, v.pages, v.capacity, v.peak, v.grows, (unsigned long long)v.evictions,
+            (unsigned long long)v.hits, (unsigned long long)v.lookups, v.tiles, v.tile_capacity, v.tile_peak);
         rt_check("offenders",world_info_offenders_height()>0 && height>world_info_offenders_height(),
             "F3+1 height %d of %d",world_info_offenders_height(),height);
         rt_check("slides_down", rising && full > first && full < MyScreenHeight,
@@ -3408,6 +3425,58 @@ static struct Thing *rt_make_one(PlayerNumber p, const char *kind, int level, in
     return c;
 }
 
+/* Use the dungeon mouse and modifier, including the release after Shift comes up. */
+static void rt_shift_server(void)
+{
+    if (game.play_gameturn != 100) return;
+    struct Thing *c = rt_make_one(rt_human(), "DRAGON", 5, 3, 0);
+    if (thing_is_creature(c))
+        initialise_thing_state(c, CrSt_ManualControl);
+    rt_check("spawn", thing_is_creature(c), "level 5 Dragon index %d", (int)c->index);
+    rt_done();
+}
+
+static void rt_shift_client(void)
+{
+    static GameTurn click;
+    static int stage;
+    static struct TbPoint none;
+    const GameTurn turn = game.play_gameturn;
+    if (turn < 110) return;
+    struct Thing *c = rt_find_creature(my_player_number, "DRAGON", 5);
+    if (!stage && turn < 180 && c)
+    {
+        struct Coord3d pos = c->mappos;
+        pos.z.val += COORD_PER_STL / 2;
+        int32_t x, y;
+        if (!map_to_screen(&pos, &x, &y)) return;
+        LbMouseSetPositionInitial(x/max(1,pixel_size), y/max(1,pixel_size));
+        lbKeyOn[KC_LSHIFT] = 1;
+        if (turn < 122) return;
+        click = turn;
+        stage = 1;
+        rt_check("hover", local_state.local_thing_under_hand == c->index, "hover %d at %d,%d target %d",
+            (int)local_state.local_thing_under_hand, (int)x, (int)y, (int)c->index);
+        mouseControl(MActn_LBUTTONDOWN, &none);
+    }
+    if (stage == 1 && turn >= click+3)
+    {
+        lbKeyOn[KC_LSHIFT] = 0;
+        mouseControl(MActn_LBUTTONUP, &none);
+        stage = 2;
+    }
+    if (turn < 205) return;
+    const struct UserState *us = get_local_user_state();
+    const MenuNumber menu = menu_id_to_number(GMnu_CREATURE_QUERY1);
+    const int attack = c ? creature_instance_get_available_id_for_pos(c, 0) : 0;
+    rt_check("control", c && us->controlled_thing_idx == c->index && us->view_type == PVT_CreatureContrl &&
+        user_controls_thing(get_my_user(), c, UCT_Direct), "controlled %d view %d state %d",
+        (int)us->controlled_thing_idx, (int)us->view_type, (int)us->work_state);
+    rt_check("attacks", menu >= 0 && menu_is_shown(get_active_menu(menu)) && attack,
+        "ability menu %d, first ability %d", (int)menu, attack);
+    rt_done();
+}
+
 /* Keep the same Dragon facing the same doorway while its experience changes. */
 enum { RtEyeStart = 120, RtEyeHold = 200 };
 
@@ -3424,6 +3493,12 @@ static void rt_poseye_client(void)
     const struct Thing *c = thing_get(get_user_state(get_my_user())->controlled_thing_idx);
     if (!thing_is_creature(c) || get_local_active_camera() != &local_state.camera.current[CamIV_FirstPerson])
         return;
+    if (level == 1)
+    {
+        const MenuNumber menu = menu_id_to_number(GMnu_CREATURE_QUERY1);
+        rt_check("page", menu >= 0 && menu_is_shown(get_active_menu(menu)),
+            "direct control without entry zoom, attack page %d", (int)menu);
+    }
     const int eye = local_state.camera.destination[CamIV_FirstPerson].mappos.z.val - c->mappos.z.val;
     const int base = creature_stats_get_from_thing(c)->base_eye_height;
     const int actual = creature_control_get_from_thing(c)->exp_level + 1;
@@ -9446,6 +9521,72 @@ static void rt_rescue_server(void)
     }
 }
 
+/* A ritual summon and an ordinary Avatar of the same level must have different
+ * combat stats. Let three unassisted Skeletons fight the summon on open ground. */
+static void rt_ritual_server(void)
+{
+    static ThingIndex enemy, team[3];
+    const GameTurn turn = game.play_gameturn;
+    const PlayerNumber h = rt_human();
+    if (h < 0 || turn < 100)
+        return;
+    if (turn == 100)
+    {
+        MapSlabCoord x, y;
+        if (!rt_heart_slab(h, &x, &y))
+            return;
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dy = 3; dy <= 7; ++dy)
+                rt_slab(h, x+dx, y+dy, SlbT_CLAIMED);
+        struct Coord3d pos = {0};
+        pos.x.val = subtile_coord_center(slab_subtile_center(x));
+        pos.y.val = subtile_coord_center(slab_subtile_center(y+5));
+        pos.z.val = get_floor_height_at(&pos);
+        struct Thing *a = create_creature(&pos, get_id(creature_desc,"AVATAR"), PLAYER_GOOD);
+        if (!thing_is_creature(a))
+            return;
+        enemy = a->index;
+        struct CreatureControl *cc = creature_control_get_from_thing(a);
+        init_creature_level(a, 2);
+        const int hp = cc->max_health, str = calculate_correct_creature_strength(a);
+        cc->party.original_objective = SH_AVATAR;
+        init_creature_level(a, 2);
+        const long hit = calculate_melee_damage(a, 100);
+        rt_check("profile", hp == 5100 && str == 255 && cc->max_health == 1360 &&
+            calculate_correct_creature_strength(a) == 68 && (hit == 68 || hit == 136) &&
+            !world_boss_is_active(a) && !world_dodge_bypass_percent(a),
+            "ordinary HP/strength %d/%d, ritual %d/%ld, sword %ld", hp, str,
+            (int)cc->max_health, calculate_correct_creature_strength(a), hit);
+        for (int k = 0; k < 3; ++k)
+        {
+            struct Coord3d at = pos;
+            at.x.val += (k-1)*COORD_PER_STL;
+            if (k == 1) at.y.val += COORD_PER_STL;
+            struct Thing *b = create_creature(&at, get_id(creature_desc,"SKELETON"), h);
+            if (!thing_is_creature(b))
+                return;
+            team[k] = b->index;
+            init_creature_level(b, 2);
+            set_creature_in_combat_to_the_death(b, a, AttckT_Melee);
+            if (!k) set_creature_in_combat_to_the_death(a, b, AttckT_Melee);
+        }
+    }
+    struct Thing *a = thing_get(enemy);
+    const TbBool alive = thing_is_creature(a) && a->model == get_id(creature_desc,"AVATAR") && a->health > 0;
+    int left = 0;
+    for (int k = 0; k < 3; ++k)
+    {
+        struct Thing *b = thing_get(team[k]);
+        if (thing_is_creature(b) && b->model == get_id(creature_desc,"SKELETON") && b->health > 0)
+            ++left;
+    }
+    if (alive && left && turn < 1000)
+        return;
+    rt_check("fight", enemy && !alive && left, "turn %lu, Avatar HP %d, Skeletons left %d",
+        (unsigned long)turn, alive ? (int)a->health : 0, left);
+    rt_done();
+}
+
 /* Only the design rolls are fixed in this scenario. Exercise both outcomes
  * using generated sites, real combat damage and a round trip through OPS. */
 static void rt_objectives_server(void)
@@ -9650,6 +9791,9 @@ static void rt_objectives_server(void)
         world_threat_army(h,&army);
         if (thing_exists(avatar)) saw_avatar=creature_control_get_from_thing(avatar)->exp_level+1;
         rt_check("summon",saw_avatar==army.best+2,"Avatar level %d best %d",saw_avatar,army.best);
+        const int hp = thing_exists(avatar) ? get_thing_max_health(avatar) : 0;
+        rt_check("summon_stats", saw_avatar && hp == compute_creature_max_health(800,saw_avatar-1),
+            "summoned Avatar level %d has %d maximum health",saw_avatar,hp);
         rt_check("bless",blessed>0,"%d heroes with all three bonuses",blessed);
         if (thing_exists(avatar)) kill_creature(avatar,INVALID_THING,h,CrDed_NoUnconscious);
     }
@@ -11407,6 +11551,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"castle",rt_castle_server,NULL,NULL},
     {"rescue",rt_rescue_server,NULL,NULL},
     {"objectives",rt_objectives_server,NULL,NULL},
+    {"ritual",rt_ritual_server,NULL,NULL},
     {"stronghold", rt_stronghold_server, rt_stronghold_client, NULL},
     {"blood", rt_blood_server, NULL, NULL},
     {"undead", rt_undead_server, rt_undead_client, NULL},
@@ -11511,6 +11656,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"cubewall", rt_cube_wall, NULL, NULL},
     {"earthwalk", rt_earth_walk, NULL, NULL},
     {"ghostcircle", rt_ghost_circle, NULL, NULL},
+    {"shiftpossess", rt_shift_server, rt_shift_client, NULL},
     {"poseye", rt_poseye_server, rt_poseye_client, NULL},
     {"flyingmelee", rt_flying_melee, NULL, NULL},
     {"earthduel", rt_earth_duel, NULL, NULL},

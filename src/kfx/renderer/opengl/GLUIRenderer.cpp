@@ -890,7 +890,7 @@ void GLUIRenderer::FlushQuadRun(const std::vector<UIQuad>& run, PassType pass, i
     glBindBuffer(GL_ARRAY_BUFFER, batch_geom->vbo);
     // Orphan + refill: avoids the driver stalling this frame's batch on last
     // frame's still-in-flight draw of the same buffer.
-    glBufferData(GL_ARRAY_BUFFER, (long)(verts.size() * sizeof(float)), nullptr, GL_STREAM_DRAW);
+    m_resource_mapper->BufferData(batch_geom->vbo, GL_ARRAY_BUFFER, (long)(verts.size() * sizeof(float)), nullptr, GL_STREAM_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 0, (long)(verts.size() * sizeof(float)), verts.data());
     glDrawArrays(GL_TRIANGLES, 0, (int)(run.size() * 6));
     glBindVertexArray(0);

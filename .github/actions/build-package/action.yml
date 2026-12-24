@@ -3,8 +3,11 @@ description: >
   Installs the build tools of the Development Guide and builds the Endless Keeper package with
   installer/make-package.sh (the game, its DLLs and data, the fonts and the Endless Mode stub level).
 inputs:
+  part:
+    description: all for a complete package, win32 or win64 for the separate release jobs
+    default: all
   output:
-    description: Where the package (.7z) goes
+    description: Output archive path or win64 staging directory
     default: pkg/endless-keeper.7z
   release:
     description: Endless Keeper's release number, for the main menu (empty = "dev")
@@ -24,7 +27,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        pkgs="build-essential cmake ninja-build gcc-mingw-w64-i686 g++-mingw-w64-i686 gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 python3 libpng16-16t64 p7zip-full"
+        pkgs="build-essential ccache cmake ninja-build gcc-mingw-w64-i686 g++-mingw-w64-i686 gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 python3 libpng16-16t64 p7zip-full"
         echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
         sudo apt-get update -q
         sudo apt-get install -y -qq --print-uris $pkgs | grep "^'" | sort > "$RUNNER_TEMP/build-tools-uris.txt" || true
@@ -60,6 +63,14 @@ runs:
       with:
         path: ~/build-tools-debs
         key: ${{ steps.tools.outputs.key }}
+    - uses: ./.github/actions/compiler-cache
+      if: inputs.part == 'all' || inputs.part == 'win32'
+      with:
+        target: win32
+    - uses: ./.github/actions/compiler-cache
+      if: inputs.part == 'all' || inputs.part == 'win64'
+      with:
+        target: win64
     - name: Downloads that retry
       shell: bash
       run: |
@@ -71,10 +82,22 @@ runs:
         echo "$RUNNER_TEMP/curl-retry" >> "$GITHUB_PATH"
     - name: CMake dependencies (fetched first, with retries)
       shell: bash
-      run: python3 "${{ github.action_path }}/prefetch.py"
+      env:
+        PART: ${{ inputs.part }}
+      run: python3 "$GITHUB_ACTION_PATH/prefetch.py" --part "$PART"
     - name: Package
       shell: bash
       env:
         ENDLESS_RELEASE: ${{ inputs.release }}
         ENDLESS_STAGE: ${{ inputs.stage }}
-      run: installer/make-package.sh "${{ inputs.output }}"
+        OUTPUT: ${{ inputs.output }}
+        PART: ${{ inputs.part }}
+      run: installer/make-package.sh "$OUTPUT" "$PART"
+    - name: Compiler cache statistics
+      shell: bash
+      run: |
+        for dir in "$EK_CCACHE_ROOT"/*; do
+          [[ -d "$dir" ]] || continue
+          echo "== $(basename "$dir")"
+          CCACHE_DIR="$dir" ccache --show-stats
+        done

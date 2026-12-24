@@ -5,9 +5,16 @@
 #
 # Usage (Linux or WSL, with the tools of the Development Guide):  installer/make-package.sh [output.7z]
 # Output: pkg/endless-keeper.7z, or the given file.
+# Release runners may request one part with the second argument: win32 writes
+# a staging tar, win64 writes just the x64 payload into the given directory.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-OUTPUT=${1:-pkg/endless-keeper.7z}
+PART=${2:-all}
+case "$PART" in
+  all) OUTPUT=${1:-pkg/endless-keeper.7z} ;;
+  win32|win64) OUTPUT=${1:?a separate staging destination is required} ;;
+  *) echo "unknown package part: $PART" >&2; exit 2 ;;
+esac
 # The KeeperFX build Endless Keeper is built on (the version the game reports; it must match the game data).
 BUILD_NUMBER=${BUILD_NUMBER:-$(cat installer/keeperfx-build.txt)}
 SUFFIX=Alpha
@@ -18,6 +25,31 @@ ENDLESS_STAGE=${ENDLESS_STAGE:-Alpha}
 VER=(BUILD_NUMBER=$BUILD_NUMBER PACKAGE_SUFFIX=$SUFFIX ENDLESS_RELEASE=$ENDLESS_RELEASE ENDLESS_STAGE=$ENDLESS_STAGE)
 echo "KeeperFX build $BUILD_NUMBER, Endless Keeper $ENDLESS_RELEASE - $ENDLESS_STAGE"
 
+build64() (
+  if [[ -n ${EK_CCACHE_ROOT:-} ]]; then export CCACHE_DIR="$EK_CCACHE_ROOT/win64"; fi
+  echo "== game, 64-bit"
+  cmake -S . -B out64 -G Ninja -DCMAKE_TOOLCHAIN_FILE=build/cmake/toolchains/mingw64.cmake \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_NUMBER=$BUILD_NUMBER -DPACKAGE_SUFFIX=$SUFFIX \
+    -DENDLESS_RELEASE=$ENDLESS_RELEASE -DENDLESS_STAGE=$ENDLESS_STAGE > /dev/null
+  cmake --build out64 --target keeperfx > /dev/null
+)
+
+stage64() {
+  mkdir -p "$1"
+  echo "== 64-bit game in x64 (with its SDL3 DLLs; started there, it plays from the game folder above)"
+  cp out64/keeperfx.exe "$1"/EndlessKeeper.exe
+  cp out64/deps/sdl3/SDL3-*/x86_64-w64-mingw32/bin/SDL3.dll \
+     out64/deps/sdl3_mixer/SDL3_mixer-*/x86_64-w64-mingw32/bin/SDL3_mixer.dll \
+     out64/deps/sdl3_image/SDL3_image-*/x86_64-w64-mingw32/bin/SDL3_image.dll "$1"/
+}
+
+if [[ $PART == win64 ]]; then
+  build64
+  stage64 "$OUTPUT"
+  exit 0
+fi
+
+if [[ -n ${EK_CCACHE_ROOT:-} ]]; then export CCACHE_DIR="$EK_CCACHE_ROOT/win32"; fi
 echo "== engine graphics"
 make "${VER[@]}" pkg-enginegfx > /dev/null
 echo "== game"
@@ -25,11 +57,7 @@ cmake -S . -B out -G Ninja -DCMAKE_TOOLCHAIN_FILE=build/cmake/toolchains/mingw32
   -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_NUMBER=$BUILD_NUMBER -DPACKAGE_SUFFIX=$SUFFIX \
   -DENDLESS_RELEASE=$ENDLESS_RELEASE -DENDLESS_STAGE=$ENDLESS_STAGE > /dev/null
 cmake --build out --target keeperfx keeperfx_hvlog > /dev/null
-echo "== game, 64-bit"
-cmake -S . -B out64 -G Ninja -DCMAKE_TOOLCHAIN_FILE=build/cmake/toolchains/mingw64.cmake \
-  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_NUMBER=$BUILD_NUMBER -DPACKAGE_SUFFIX=$SUFFIX \
-  -DENDLESS_RELEASE=$ENDLESS_RELEASE -DENDLESS_STAGE=$ENDLESS_STAGE > /dev/null
-cmake --build out64 --target keeperfx > /dev/null
+if [[ $PART == all ]]; then build64; fi
 echo "== game data"
 make "${VER[@]}" pkg-assemble > /dev/null
 
@@ -54,11 +82,7 @@ mkdir -p pkg/x64
 cp out/launcher/keeperfx-bridge.exe pkg/keeperfx.exe
 cp out/launcher/keeperfx-bridge.exe pkg/x64/keeperfx.exe
 
-echo "== 64-bit game in x64 (with its SDL3 DLLs; started there, it plays from the game folder above)"
-cp out64/keeperfx.exe pkg/x64/EndlessKeeper.exe
-cp out64/deps/sdl3/SDL3-*/x86_64-w64-mingw32/bin/SDL3.dll \
-   out64/deps/sdl3_mixer/SDL3_mixer-*/x86_64-w64-mingw32/bin/SDL3_mixer.dll \
-   out64/deps/sdl3_image/SDL3_image-*/x86_64-w64-mingw32/bin/SDL3_image.dll pkg/x64/
+if [[ $PART == all ]]; then stage64 pkg/x64; fi
 
 echo "== Unicode fonts"
 ( cd tools/fxfontmaker
@@ -79,6 +103,18 @@ cp -r config/fxdata/ui_icons/. pkg/fxdata/ui_icons/
 echo "== Endless Mode stub level"
 mkdir -p pkg/levels/endless
 find levels/endless -maxdepth 1 -type f ! -name '*.txt' -exec cp {} pkg/levels/endless/ \;
+
+# The release job only needs an intermediate file. Run the same install
+# rules CPack uses, then let the artifact transfer compress the tar once.
+if [[ $PART == win32 ]]; then
+  echo "== stage for setup"
+  stage=$(mktemp -d "$PWD/out/release.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  cmake --install out --prefix "$stage" > /dev/null
+  mkdir -p "$(dirname "$OUTPUT")"
+  tar -cf "$OUTPUT" -C "$stage" .
+  exit 0
+fi
 
 echo "== package"
 rm -f pkg/keeperfx-*.7z

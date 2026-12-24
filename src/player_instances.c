@@ -858,7 +858,15 @@ static TbBool user_controls_thing_now(NetUserId user, const struct Thing *thing,
         return false;
     if ((uct_flags & UCT_Selected) && thing->index == ustate->controlled_thing_idx)
         return true;
-    const TbBool direct = ustate->work_state == PSt_CtrlDirect || ustate->work_state == PSt_FreeCtrlDirect;
+    /* Shift-click casts on the pressed creature without selecting the Possession
+     * tool. Keep the dungeon tool on exit, but protect the creature from hand
+     * actions during the zoom and recognise its controller throughout. */
+    const TbBool shortcut = ustate->work_state == PSt_CtrlDungeon && world_mode_active() &&
+        (ustate->instance_num == PI_DirctCtrl ||
+         (ustate->view_type == PVT_CreatureContrl && thing->index == ustate->controlled_thing_idx &&
+          (thing->alloc_flags & TAlF_IsControlled) && thing_is_creature(thing) &&
+          !(creature_control_get_from_thing(thing)->creature_state_flags & TF2_Spectator)));
+    const TbBool direct = shortcut || ustate->work_state == PSt_CtrlDirect || ustate->work_state == PSt_FreeCtrlDirect;
     const TbBool passenger = ustate->work_state == PSt_CtrlPassngr || ustate->work_state == PSt_FreeCtrlPassngr;
     if ((direct && (uct_flags & UCT_Direct)) || (passenger && (uct_flags & UCT_Passenger)))
     {

@@ -687,7 +687,10 @@ static void sp_animate(void)
     const unsigned long now = (unsigned long)LbTimerClock();
     const float step = (sp_anim_ms == 0) ? 1.0f : min(1.0f, (float)(now - sp_anim_ms) / SP_SLIDE_MS);
     sp_anim_ms = now;
-    const float tp = (sp_hide_mode >= 1) ? 1.0f : 0.0f, te = (sp_hide_mode == 2) ? 1.0f : 0.0f;
+    /* The dungeon's collapsed panel must not push possession attacks offscreen.
+       TAB in first person controls show_gui separately. */
+    const float tp = (sp_hide_mode >= 1 && get_local_view_type() != PVT_CreatureContrl) ? 1.0f : 0.0f;
+    const float te = (sp_hide_mode == 2) ? 1.0f : 0.0f;
     sp_a_panel += max(-step, min(step, tp - sp_a_panel));
     sp_a_events += max(-step, min(step, te - sp_a_events));
     sp_a_right += max(-step, min(step, te - sp_a_right));

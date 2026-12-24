@@ -168,7 +168,7 @@ void GLZoomBoxTilesPass::Resolve(int screen_w, int screen_h)
     glBindBuffer(GL_ARRAY_BUFFER, geom->vbo);
     // Orphan + refill: avoids the driver stalling this frame's batch on last
     // frame's still-in-flight draw of the same buffer.
-    glBufferData(GL_ARRAY_BUFFER, (long)(m_vertex_scratch.size() * sizeof(float)), nullptr, GL_STREAM_DRAW);
+    m_resource_mapper->BufferData(geom->vbo, GL_ARRAY_BUFFER, (long)(m_vertex_scratch.size() * sizeof(float)), nullptr, GL_STREAM_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 0, (long)(m_vertex_scratch.size() * sizeof(float)), m_vertex_scratch.data());
     glDrawArrays(GL_TRIANGLES, 0, (int)(m_vertex_scratch.size() / 5));
 

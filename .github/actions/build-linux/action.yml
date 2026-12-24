@@ -24,7 +24,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        pkgs="build-essential cmake ninja-build pkg-config patchelf python3 libpng-dev \
+        pkgs="build-essential ccache cmake ninja-build pkg-config patchelf python3 libpng-dev \
           libavcodec-dev libavformat-dev libavutil-dev libswresample-dev \
           libopenal-dev libluajit-5.1-dev libminizip-dev libnatpmp-dev \
           libspng-dev libminiupnpc-dev libssl-dev libzstd-dev zlib1g-dev \
@@ -68,6 +68,9 @@ runs:
       with:
         path: ~/linux-build-tools-debs
         key: ${{ steps.tools.outputs.key }}
+    - uses: ./.github/actions/compiler-cache
+      with:
+        target: linux
     - name: Downloads that retry
       shell: bash
       run: |
@@ -81,3 +84,11 @@ runs:
         ENDLESS_RELEASE: ${{ inputs.release }}
         ENDLESS_STAGE: ${{ inputs.stage }}
       run: installer/make-linux-package.sh "${{ inputs.output }}"
+    - name: Compiler cache statistics
+      shell: bash
+      run: |
+        for dir in "$EK_CCACHE_ROOT"/*; do
+          [[ -d "$dir" ]] || continue
+          echo "== $(basename "$dir")"
+          CCACHE_DIR="$dir" ccache --show-stats
+        done

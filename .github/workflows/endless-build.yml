@@ -53,6 +53,7 @@ jobs:
         with:
           name: endless-keeper-${{ github.sha }}
           path: pkg/endless-keeper.7z
+          compression-level: 0
           retention-days: 14
 
   linux:
@@ -85,4 +86,5 @@ jobs:
         with:
           name: endless-keeper-android-${{ github.sha }}
           path: apk/EndlessKeeper-dev.apk
+          compression-level: 0
           retention-days: 14

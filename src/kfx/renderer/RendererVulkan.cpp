@@ -701,6 +701,8 @@ void RendererVulkan::render_thread_work()
             im.world_atlas.Sync(); // (tile sets drawn for the first time)
         im.world_atlas_generation = level_textures_generation;
 
+        if (render_memory_requested())
+            im.world.PublishMemory(im.world_atlas, fd.screen_w, fd.screen_h, im.core.mem_buffers_local.load());
         if (const char* vram_when = RendererTakeVideoMemoryLogDue())
             im.LogVideoMemory(vram_when);
 

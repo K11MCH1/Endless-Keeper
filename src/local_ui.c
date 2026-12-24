@@ -782,6 +782,27 @@ static void local_cues_look(void)
     local_tabs_take();
 }
 
+/* A client can resume in a creature after the entry zoom, or receive the
+ * view before the creature. Repair a missing page once the target arrives.
+ * Leave TAB and any page the keeper selected alone. */
+static void ui_possession_page(NetUserId shown, const struct UserState *us)
+{
+    if (!world_mode_active() || shown != get_my_user() || user_state_invalid(us) ||
+        us->view_type != PVT_CreatureContrl || !local_state.show_gui ||
+        us->instance_num == PI_HeartZoom || us->instance_num == PI_HeartZoomOut ||
+        us->instance_num == PI_DirctCtLeave || !us->controlled_thing_idx)
+        return;
+    const struct Thing *thing = thing_get(us->controlled_thing_idx);
+    if (!thing_is_creature(thing) || !user_controls_thing(shown, thing, UCT_Direct) ||
+        menu_is_active(GMnu_CREATURE_QUERY2) || menu_is_active(GMnu_CREATURE_QUERY3) ||
+        menu_is_active(GMnu_CREATURE_QUERY4) || menu_is_active(GMnu_CREATURE_QUERY5))
+        return;
+    if (!menu_is_active(GMnu_CREATURE_QUERY1))
+        turn_on_menu(GMnu_CREATURE_QUERY1);
+    else if (!menu_is_shown(get_active_menu(menu_id_to_number(GMnu_CREATURE_QUERY1))))
+        set_menu_visible_on(GMnu_CREATURE_QUERY1);
+}
+
 void local_ui_turns(int turns)
 {
     const uint32_t keyframes = netstate_keyframes();
@@ -815,6 +836,7 @@ void local_ui_turns(int turns)
         }
     }
     local_cues_look();
+    ui_possession_page(shown, ustate);
     /* the event box of an event that is gone (event_delete_event and the events' expiry closed it) */
     if ((my_visible_event_idx > 0) && (my_visible_event_idx < EVENTS_COUNT) && (game.event[my_visible_event_idx].kind == 0))
         turn_off_event_box_if_necessary(my_player_number, my_visible_event_idx);

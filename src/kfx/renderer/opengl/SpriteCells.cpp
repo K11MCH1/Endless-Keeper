@@ -6,7 +6,23 @@
 #include "pre_inc.h"
 #include "kfx/renderer/opengl/SpriteCells.h"
 #include <algorithm>
+#include <SDL3/SDL_timer.h>
 #include "post_inc.h"
+
+SpriteCells::Timer::Timer(SpriteCells& cells, Stage stage, bool take)
+    : sample(cells.m_profile && take ? &cells.m_stats.stage[stage] : nullptr),
+      start(sample ? SDL_GetTicksNS() : 0)
+{
+}
+
+SpriteCells::Timer::~Timer()
+{
+    if (!sample) return;
+    const uint64_t elapsed = SDL_GetTicksNS() - start;
+    ++sample->calls;
+    sample->ns += elapsed;
+    sample->peak = std::max(sample->peak, elapsed);
+}
 
 static inline int32_t first_set_bit(uint64_t v)
 {
@@ -37,17 +53,32 @@ void SpriteCells::clear_page(Page& p) const
     for (int32_t r = 0; r < k_cells; ++r)
         p.busy[r] = (r < m_usable) ? outside : ~0ull;
     p.used = 0;
+    std::fill_n(p.failed_height, k_cells, 0);
 }
 
 void SpriteCells::Reset(int32_t pages)
 {
+    m_occupied = 0;
+    m_direct.assign((m_features & Direct) && pages > 0 ? k_slots : 0, nullptr);
+    m_recent_valid = false;
     m_frames.clear();
+    if (m_profile) m_stats.peak_pages = std::max(m_stats.peak_pages, pages);
     m_drop_order.clear();
     m_drop_order_pass = ~0ull;
     m_refused_pass = ~0ull;
     m_pages.assign((size_t)std::max<int32_t>(pages, 0), Page());
     for (Page& p : m_pages)
         clear_page(p);
+}
+
+void SpriteCells::Grow(int32_t pages)
+{
+    const int32_t first = Pages();
+    if (pages <= first || pages > m_most_pages) return;
+    m_pages.resize(pages);
+    for (int32_t i = first; i < pages; ++i) clear_page(m_pages[i]);
+    m_refused_pass = ~0ull;
+    if (m_profile) m_stats.peak_pages = std::max(m_stats.peak_pages, pages);
 }
 
 void SpriteCells::SetMostPages(int32_t pages)
@@ -76,24 +107,63 @@ double SpriteCells::ShareDrawnSince(uint64_t pass) const
 {
     if (m_pages.empty())
         return 0.0;
-    int64_t cells = 0;
-    for (const auto& kv : m_frames)
-        if (kv.second.pass >= pass)
-            cells += (int64_t)kv.second.cols * kv.second.rows;
-    return (double)cells / ((double)m_pages.size() * m_usable * m_usable);
+    // Between window changes only a store, a drop or a draw crossing
+    // the threshold changes the numerator. A different window (including
+    // the longer shrink window) always starts from a fresh count.
+    if (!m_recent_valid || m_since != pass)
+    {
+        m_recent = 0;
+        for (const auto& kv : m_frames)
+            if (kv.second.pass >= pass)
+                m_recent += (int64_t)kv.second.cols * kv.second.rows;
+        m_since = pass;
+        m_recent_valid = (m_features & Recent) != 0;
+        if (m_profile) { ++m_stats.scans; m_stats.visited += m_frames.size(); }
+    }
+    return (double)m_recent / ((double)m_pages.size() * m_usable * m_usable);
 }
 
 bool SpriteCells::Lookup(int32_t sprite_id, uint64_t pass, int32_t& place, bool& darkens)
 {
-    auto it = m_frames.find(sprite_id);
-    if (it == m_frames.end())
-        return false;
-    Frame& f = it->second;
+    // Sample one lookup in 64. Clock reads on every cache hit can
+    // cost more than the lookup itself.
+    Timer timing(*this, LookupTime, m_profile && ((m_stats.lookups++ & 63) == 0));
+    // The map owns the entries. Rehash preserves pointers, erase and
+    // Reset invalidate them explicitly. Collisions always check the full ID.
+    Entry* entry = m_direct.empty() ? nullptr : m_direct[slot(sprite_id)];
+    if (!entry || entry->first != sprite_id)
+    {
+        auto it = m_frames.find(sprite_id);
+        if (it == m_frames.end()) return false;
+        entry = &*it;
+        if (!m_direct.empty()) m_direct[slot(sprite_id)] = entry;
+    }
+    else if (m_profile) ++m_stats.direct;
+    Frame& f = entry->second;
+    if (m_recent_valid && (f.pass >= m_since) != (pass >= m_since))
+        m_recent += (pass >= m_since ? 1 : -1) * f.cols * f.rows;
     f.pass = pass;
     place = PlaceOf(f.page, f.col, f.row);
     darkens = f.darkens;
     m_counts.found++;
     return true;
+}
+
+bool SpriteCells::fit(Page& p, int32_t cols, int32_t rows, int32_t& col, int32_t& row)
+{
+    if (m_features & Packing)
+    {
+        const int32_t failed = p.failed_height[cols - 1];
+        if ((failed && rows >= failed) || m_usable * m_usable - p.used < cols * rows)
+        {
+            if (m_profile) ++m_stats.skipped;
+            return false;
+        }
+    }
+    if (m_profile) ++m_stats.searched;
+    if (find_block(p, cols, rows, col, row)) return true;
+    if (m_features & Packing) p.failed_height[cols - 1] = static_cast<uint8_t>(rows);
+    return false;
 }
 
 bool SpriteCells::find_block(const Page& p, int32_t cols, int32_t rows, int32_t& col, int32_t& row)
@@ -136,8 +206,13 @@ int32_t SpriteCells::settle(int32_t sprite_id, int32_t page, int32_t col, int32_
                             uint64_t pass, bool darkens)
 {
     const Frame f = { page, col, row, cols, rows, pass, darkens };
+    if (!m_pages[page].used)
+        m_peak = std::max(m_peak, ++m_occupied);
     mark(m_pages[page], f, true);
-    m_frames[sprite_id] = f;
+    // Store is called after a lookup miss.
+    auto it = m_frames.insert_or_assign(sprite_id, f).first;
+    if (!m_direct.empty()) m_direct[slot(sprite_id)] = &*it;
+    if (m_recent_valid && pass >= m_since) m_recent += cols * rows;
     m_counts.stored++;
     return PlaceOf(page, col, row);
 }
@@ -165,10 +240,17 @@ bool SpriteCells::drop_for(int32_t cols, int32_t rows, uint64_t pass, int32_t& p
             continue;
         const int32_t pg = it->second.page;
         mark(m_pages[pg], it->second, false);
+        if (!m_pages[pg].used)
+            --m_occupied;
+        if (m_features & Packing) std::fill_n(m_pages[pg].failed_height, k_cells, 0);
+        if (m_recent_valid && it->second.pass >= m_since)
+            m_recent -= it->second.cols * it->second.rows;
+        if (!m_direct.empty() && m_direct[slot(id)] == &*it)
+            m_direct[slot(id)] = nullptr;
         m_frames.erase(it);
         m_counts.dropped++;
         m_drop_pass = pass;
-        if (find_block(m_pages[pg], cols, rows, col, row))
+        if (fit(m_pages[pg], cols, rows, col, row))
         {
             page = pg;
             return true;
@@ -180,9 +262,11 @@ bool SpriteCells::drop_for(int32_t cols, int32_t rows, uint64_t pass, int32_t& p
 SpriteCells::Outcome SpriteCells::Store(int32_t sprite_id, int32_t w, int32_t h, uint64_t pass, bool darkens,
                                         int32_t& place)
 {
+    Timer timing(*this, Place);
+    if (w <= 0 || h <= 0 || w > k_page_texels || h > k_page_texels) return Outcome::Oversized;
     const int32_t cols = (w + k_cell_texels - 1) / k_cell_texels;
     const int32_t rows = (h + k_cell_texels - 1) / k_cell_texels;
-    if ((w <= 0) || (h <= 0) || (cols > m_usable) || (rows > m_usable))
+    if ((cols > m_usable) || (rows > m_usable))
         return Outcome::Oversized;
     if ((m_refused_pass == pass) && (cols >= m_refused_cols) && (rows >= m_refused_rows))
     {
@@ -192,7 +276,7 @@ SpriteCells::Outcome SpriteCells::Store(int32_t sprite_id, int32_t w, int32_t h,
     int32_t col = 0, row = 0;
     // the first page with room: the early pages fill up and the later ones stay free, for a smaller texture later
     for (int32_t pg = 0; pg < (int32_t)m_pages.size(); ++pg)
-        if (find_block(m_pages[pg], cols, rows, col, row))
+        if (fit(m_pages[pg], cols, rows, col, row))
         {
             place = settle(sprite_id, pg, col, row, cols, rows, pass, darkens);
             return Outcome::Stored;

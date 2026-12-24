@@ -82,7 +82,7 @@ static struct {
     float drop;
     int extra;
     float slide, fps[HISTORY], alloc_rate;
-    uint32_t last_frame, last_fps, last_stats, last_paint;
+    uint32_t last_frame, last_fps, last_stats, last_paint, last_video;
     uint32_t tx, rx, tx_rate, rx_rate;
     int frames, samples, ping, hz, visible_height;
     long long resident, allocated, total, available;
@@ -512,6 +512,43 @@ static void system_specs(struct Column b)
     label(b, 140, 17, 0, IVORY, type == RENDERER_SOFTWARE ? "CPU rendering" : (*gpu ? gpu : "GPU unavailable"));
 }
 
+static void video_memory(struct Column b)
+{
+    struct RenderMemory v;
+    renderer_read_memory(&v);
+    label(b, 15, 18, 0, UM_GOLD_HI, "Video memory");
+    if (!v.width)
+    {
+        label(b, 40, 15, 0, MUTED, "Sampling...");
+        return;
+    }
+    const double mib = 1024.0 * 1024.0;
+    char s[80];
+    snprintf(s, sizeof(s), "%.1f MiB", (v.assets + v.targets + v.buffers) / mib);
+    row(b, 42, "In use", s);
+    snprintf(s, sizeof(s), "%.1f MiB", v.assets / mib);
+    row(b, 64, "Game assets", s);
+    snprintf(s, sizeof(s), "%.1f MiB", v.targets / mib);
+    row(b, 86, "Screen targets", s);
+    snprintf(s, sizeof(s), "%d x %d", v.width, v.height);
+    row(b, 108, "Resolution", s);
+    snprintf(s, sizeof(s), "%.1f MiB", v.buffers / mib);
+    row(b, 130, "Buffers", s);
+    label(b, 162, 15, 0, MINT, "Creature cache");
+    snprintf(s, sizeof(s), "%d / %d   (peak %d)", v.pages, v.capacity, v.peak);
+    row(b, 185, "Layers", s);
+    snprintf(s, sizeof(s), "%d", v.grows);
+    row(b, 207, "Grows", s);
+    snprintf(s, sizeof(s), "%llu", (unsigned long long)v.evictions);
+    row(b, 229, "Evictions", s);
+    if (v.lookups)
+        snprintf(s, sizeof(s), "%.1f%%", 100.0 * v.hits / v.lookups);
+    row(b, 251, "Hit rate", v.lookups ? s : "--");
+    label(b, 283, 15, 0, MINT, "Tile sets");
+    snprintf(s, sizeof(s), "%d / %d   (peak %d)", v.tiles, v.tile_capacity, v.tile_peak);
+    row(b, 306, "Layers", s);
+}
+
 static void offenders(struct Column b)
 {
     label(b,15,18,0,UM_GOLD_HI,"Performance offenders");
@@ -589,7 +626,7 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
         if (i == 0) performance(b);
         if (i == 1) position(b);
         if (i == 2 && !(columns==2 && shade.extra>0)) memory(b);
-        if (i == 3) system_specs(b);
+        if (i == 3 && !(columns==2 && shade.extra>0 && RendererIsGPUBackend())) system_specs(b);
     }
     if (columns == 2)
         ui_line_fade(c, left, top+215*u, right, line, HAIRLINE);
@@ -599,8 +636,7 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
     ui_line_fade(c, w*(.32f+.06f*pulse), h-line, w*(.62f+.06f*pulse), 2*line, UM_LIGHT);
     if (shade.extra>0)
     {
-        // On narrow screens Memory is normally directly below Performance.
-        // Slide just that cell down and let it mask the unfolding rows.
+        // Move the lower cells below the unfolding rows on narrow screens.
         const float span=pitch-gap, y=columns==2 ? top+216*u : h;
         ui_fill_rrect(c,left-12*u,y,left+span+12*u,y+shade.extra,7*u,UIC(35,26,25,250),UIC(15,14,19,245),false);
         struct Column b={c,left,y+6*u,span,u};
@@ -610,6 +646,19 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
             ui_fill_rrect(c,left-12*u,y+shade.extra,left+span+12*u,c->h,0,UIC(18,16,22,255),UIC(26,21,25,255),false);
             b.y=top+224*u+shade.extra;
             memory(b);
+        }
+        if (RendererIsGPUBackend())
+        {
+            b.x += pitch;
+            b.y = y+6*u;
+            ui_fill_rrect(c,b.x-12*u,y,b.x+span+12*u,y+shade.extra,7*u,UIC(35,26,25,250),UIC(15,14,19,245),false);
+            video_memory(b);
+            if (columns==2)
+            {
+                ui_fill_rrect(c,b.x-12*u,y+shade.extra,b.x+span+12*u,c->h,0,UIC(18,16,22,255),UIC(26,21,25,255),false);
+                b.y=top+224*u+shade.extra;
+                system_specs(b);
+            }
         }
     }
 }
@@ -641,6 +690,11 @@ void world_info_shade_draw(void)
         return;
     }
     sample(now);
+    if (shade.detail && RendererIsGPUBackend() && (!shade.last_video || now - shade.last_video >= 1000))
+    {
+        shade.last_video = now;
+        renderer_request_memory();
+    }
     const float width = (float)(MyScreenWidth - ui_safe_left - ui_safe_right);
     const float height = (float)(MyScreenHeight - ui_safe_top - ui_safe_bottom);
     const float preferred = fmaxf(.8f, height / 920 * ui_scale_percent / 100);

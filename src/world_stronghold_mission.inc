@@ -588,7 +588,9 @@ static void sh_invoke(const struct OpPlan *p, struct OpState *st, struct Thing *
         int sx=subtile_slab(altar->mappos.x.stl.num),sy=subtile_slab(altar->mappos.y.stl.num);
         int id=op_spawn_model(sx,sy,get_id(creature_desc,"AVATAR"),army.best+2,rng,true);
         if (!id) return;
-        creature_control_get_from_thing(thing_get(id))->party.original_objective=SH_AVATAR;
+        struct Thing *avatar = thing_get(id);
+        creature_control_get_from_thing(avatar)->party.original_objective=SH_AVATAR;
+        update_creature_health_to_max(avatar);
         m->avatar=1;
         m->ax=p->x0+p->hx;
         m->ay=p->y0+p->hy;

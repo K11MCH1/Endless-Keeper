@@ -46,6 +46,7 @@ protected:
     bool init_keeper_sprite_shader() override;
     bool init_keeper_sprite_instancing() override;
     void execute_preload_atlas() override;
+    bool copy_sprite_pages(GpuResourceHandle from, GpuResourceHandle to, int side, int pages) override;
     void ensure_clut_valid() override;
     int resolve_atlas_layer(int32_t sprite_id, const unsigned char* data, int src_w, int src_h,
                             bool* darkens = nullptr) override;

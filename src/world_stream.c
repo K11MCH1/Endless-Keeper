@@ -1126,6 +1126,7 @@ static uint8_t owner_to_world(PlayerNumber plyr_idx)
 
 enum WorldThingFlags {
     WTF_AwaitingConversion = 0x04, /* creature only, same bit as a corpse laid to rest */
+    WTF_RitualHealth = 0x20, /* creature only: saved HP already uses the ritual profile */
     WTF_WaterAmbush = 0x40, /* an authored Sahuagin still waiting when the chunk froze */
     WTF_Locked = 0x01,
     WTF_Lair = 0x02,       /* creature: z holds its lair's subtile relative to the chunk (x low 16 bits, y high) */
@@ -3155,6 +3156,8 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
             th->exp_points = (uint32_t)cctrl->exp_points;
             if ((thing->flags & TAF_WaterAmbush) && creature_is_submerged(thing))
                 th->flags |= WTF_WaterAmbush;
+            if (world_ritual_avatar(thing))
+                th->flags |= WTF_RitualHealth;
             th->extra = undead_keeper(thing->owner) ? undead_post(thing) : cctrl->party.original_objective; /* day-raid heroes: CHeroTsk_AttackEnemies */
             if ((thing->owner == PLAYER_GOOD) && (th->extra > 0) && (cctrl->party.target_plyr_idx > PLAYER0) &&
                 (cctrl->party.target_plyr_idx < PLAYERS_COUNT))
@@ -3733,6 +3736,29 @@ static struct Thing *find_heart_near(MapSubtlCoord stl_x, MapSubtlCoord stl_y, c
     return INVALID_THING;
 }
 
+/* Old saves and unloaded chunks contain ordinary Avatar HP. Preserve the
+ * fraction remaining, including across repeated loads of an injured summon. */
+static void restore_ritual_health(struct Thing *thing, TbBool already_scaled)
+{
+    if (!world_ritual_avatar(thing))
+        return;
+    struct CreatureControl *ctrl = creature_control_get_from_thing(thing);
+    const HitPoints old = ctrl->max_health;
+    const HitPoints cap = calculate_correct_creature_max_health(thing);
+    ctrl->max_health = cap;
+    if (thing->health <= 0 || old == cap)
+        return;
+    if (!already_scaled && old > 0)
+    {
+        const int64_t scaled = ((int64_t)thing->health * cap + old/2) / old;
+        thing->health = (HitPoints)max(1, min(scaled, cap));
+        SYNCLOG("World: ritual Avatar %d adjusted to %d/%d HP (previous maximum %d)",
+            (int)thing->index, (int)thing->health, (int)cap, (int)old);
+    }
+    else if (thing->health > cap)
+        thing->health = cap;
+}
+
 static void place_world_thing(const struct WorldThing *th, const struct WorldCreatureExt *ext, MapSubtlCoord stl_x0,
     MapSubtlCoord stl_y0)
 {
@@ -3777,6 +3803,8 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
         }
         if (th->health > 0)
             thing->health = th->health;
+        if ((th->extra & 0xff) == SH_AVATAR)
+            restore_ritual_health(thing, (th->flags & WTF_RitualHealth) != 0);
         /* (a creature past level 10 stored before the level curve, 2026-12-14, had more health than it has now) */
         if (!creature_control_invalid(cctrl) && (cctrl->exp_level >= CREATURE_MAX_LEVEL) && (thing->health > cctrl->max_health))
             thing->health = cctrl->max_health;
@@ -17163,7 +17191,18 @@ TbBool world_load_blob(const unsigned char *data, uint32_t len)
         (unsigned)world_player_xp(PLAYER0), world_player_level(PLAYER0), (world_outposts_save_size() > 0) ? "on" : "off",
         (unsigned)world_outposts_save_size(), (long)W.start_money);
     if (!blob_resync)
+    {
         world_caretaker_after_load(); /* a loaded world starts no caretaker (2026-12-16) */
+        long guard = 0;
+        for (ThingIndex i = get_list_for_thing_class(TCls_Creature)->index; i && guard++ < THINGS_COUNT; )
+        {
+            struct Thing *thing = thing_get(i);
+            if (thing_is_invalid(thing))
+                break;
+            restore_ritual_health(thing, false);
+            i = thing->next_of_class;
+        }
+    }
     return true;
 }
 

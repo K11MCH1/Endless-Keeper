@@ -7699,8 +7699,11 @@ static void md_jointest_server(void)
     }
 }
 
+static void md_rapmouse_hook(void);
+
 void world_misdeeds_client_turn(void)
 {
+    md_rapmouse_hook();
     static long base = -2;
     static ThingIndex orc = 0;
     if (base == -2)
@@ -8009,7 +8012,7 @@ static void md_scrolltest_hook(void)
  *  creature is signed on. */
 static void md_rapmouse_hook(void)
 {
-    static TbBool rebirth, help, attune;
+    static TbBool rebirth, help, attune, slot;
     static long base = -2;
     if (base == -2)
     {
@@ -8018,15 +8021,23 @@ static void md_rapmouse_hook(void)
         rebirth = (v != NULL) && (strstr(v, ",rebirth") != NULL);
         help = (v != NULL) && (strstr(v, ",help") != NULL);
         attune = (v != NULL) && (strstr(v, ",attune") != NULL);
+        slot = (v != NULL) && (strstr(v, ",attuneslot") != NULL);
     }
     if (base < 0)
         return;
+    if (netstate_is_client()) /* mp: test */
+    {
+        if (!slot)
+            return;
+        md_rapview_hook();
+    }
     const long t = (long)game.play_gameturn - base;
     if ((t < 0) || (t > 100))
         return;
     if (attune)
     {
-        world_creature_attune_mouse_test(t);
+        if (t < 80 || slot)
+            world_creature_attune_mouse_test(t);
         return;
     }
     if (help)

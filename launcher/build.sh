@@ -21,10 +21,28 @@ mkdir -p "$OBJ"
 CXX=i686-w64-mingw32-g++
 CXXFLAGS="-std=c++17 -O2 -DNDEBUG -msse2 -I$IMGUI -I$IMGUI/backends -I$SDL/include"
 objs=()
+cache=()
+if command -v ccache >/dev/null && [[ -z ${CCACHE_DISABLE:-} ]]; then cache=(ccache); fi
+# Compile independent objects together. Always collect every child, even when
+# one fails, and never link a mix of new objects and stale files.
+jobs=${JOBS:-$(nproc)}
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "Invalid JOBS: $jobs" >&2; exit 2; }
+if (( jobs > 4 )); then jobs=4; fi
+pending=()
+finish_batch() {
+    local pid failed=0
+    for pid in "${pending[@]}"; do
+        wait "$pid" || failed=1
+    done
+    pending=()
+    return "$failed"
+}
 compile() { # source object [warnings]
-    if [ ! -f "$2" ] || [ "$1" -nt "$2" ] || [ -n "$(find "$HERE" "$ROOT/src/ver_defs.h" -name '*.h' -newer "$2" 2>/dev/null | head -1)" -a -n "$3" ]; then
+    if (( ${#cache[@]} )) || [ ! -f "$2" ] || [ "$1" -nt "$2" ] || [ -n "$(find "$HERE" "$ROOT/src/ver_defs.h" -name '*.h' -newer "$2" 2>/dev/null | head -1)" -a -n "$3" ]; then
         echo "  $(basename "$1")"
-        $CXX $CXXFLAGS $3 -c "$1" -o "$2"
+        "${cache[@]}" $CXX $CXXFLAGS $3 -c "$1" -o "$2" &
+        pending+=("$!")
+        if (( ${#pending[@]} >= jobs )); then finish_batch; fi
     fi
     objs+=("$2")
 }
@@ -41,6 +59,7 @@ compile "$HERE/fx.cpp" "$OBJ/fx.o" "$WARN"
 compile "$HERE/heart_sound.cpp" "$OBJ/heart_sound.o" "$WARN"
 compile "$HERE/net.cpp" "$OBJ/net.o" "$WARN"
 compile "$HERE/migrate.cpp" "$OBJ/migrate.o" "$WARN"
+finish_batch
 (cd "$HERE" && i686-w64-mingw32-windres -c 65001 launcher.rc -O coff -o "$OBJ/launcher_res.o")
 # the launcher is ek-launcher.exe since 2026-11-28 (it was EndlessKeeper.exe, which is now the game's name)
 $CXX -o "$OUT/ek-launcher.exe" "${objs[@]}" "$OBJ/launcher_res.o" "$SDL/lib/libSDL3.dll.a"     -mwindows -static -lwinhttp -lbcrypt -lshell32 -ladvapi32 -luser32 -lgdi32 -limm32 -lole32 -loleaut32 -lversion -lsetupapi -luuid

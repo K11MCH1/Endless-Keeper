@@ -10,6 +10,7 @@
 #include "kfx/renderer/SpriteScale.h"
 
 #include "kfx/renderer/ITileAtlas.h"
+#include "kfx/renderer/opengl/GLTileAtlas.h"
 #include "kfx/renderer/opengl/GLShaders.h"
 #include "kfx/renderer/opengl/GLResourceMapper.h"
 #include "kfx/renderer/RenderScale.h"
@@ -25,6 +26,8 @@
 #include "kfx/renderer/RendererSettings.h" // g_renderer_settings
 #include "kfx/renderer/RendererManager.h"  // RendererGetCurrentSpriteOwner/WantsOutline
 #include "kfx/renderer/SpriteDepth.h"
+#include <atomic>
+#include <new>
 #include "kfx/renderer/SpriteHd.h"
 #include "kfx/profiling/KfxProfiling.h"
 // TODO : I really don't like this touching the engine, should really be cleaning this up.
@@ -94,11 +97,11 @@ static uint8_t s_kspr_decode_buf[k_kspr_decode_dim * k_kspr_decode_dim * 2];
 
 /** True when the sprite just decoded into s_kspr_decode_buf has black glow
  *  pixels (codes 50-56), which a glow draw subtracts in a second pass. */
-static bool decoded_sprite_darkens(int w, int h)
+static bool decoded_sprite_darkens(const uint8_t* pixels, int w, int h)
 {
     for (int y = 0; y < h; ++y)
     {
-        const uint8_t* row = s_kspr_decode_buf + y * k_kspr_decode_dim * 2;
+        const uint8_t* row = pixels + y * k_kspr_decode_dim * 2;
         for (int x = 0; x < w; ++x)
             if (row[x * 2 + 1] != 0 && row[x * 2] >= 50 && row[x * 2] <= 56)
                 return true;
@@ -153,6 +156,162 @@ static void decode_keeper_rle(uint8_t* dst, const uint8_t* data, int w, int h)
 }
 
 /******************************************************************************/
+
+// One bounded job batch per world pass. The worker never touches the GL/Vk
+// context, the atlas allocator, the command vectors or the shared decode
+// buffers. The RLE pointers belong to the level and are borrowed only until
+// Finish. Draws never wait for a particular sprite: a late one decodes locally.
+class SpriteDecodeWorker {
+    static constexpr unsigned k_max = 32;
+    static constexpr unsigned k_rows = 2048; // 2 MiB at the existing 512-wide stride
+    struct Job {
+        int32_t id, width, height;
+        const uint8_t* data;
+        uint8_t* result;
+    };
+    Job jobs[k_max] = {};
+    std::unique_ptr<uint8_t[]> pixels;
+    SDL_Semaphore* go = nullptr;
+    SDL_Semaphore* done = nullptr;
+    SDL_Thread* thread = nullptr;
+    std::atomic<unsigned> ready{0};
+    std::atomic<bool> cancel{false};
+    unsigned count = 0;
+    bool stopping = false;
+    bool verify = false;
+    uint64_t last_misses = ~0ull;
+    uint64_t submitted = 0, used = 0, late = 0, compared = 0, errors = 0;
+    uint64_t finished = 0, waited = 0, peak = 0;
+
+    static int SDLCALL Run(void* arg)
+    {
+        auto& self = *static_cast<SpriteDecodeWorker*>(arg);
+        for (;;)
+        {
+            SDL_WaitSemaphore(self.go);
+            if (self.stopping) return 0;
+            for (unsigned i = 0; i < self.count && !self.cancel.load(std::memory_order_relaxed); ++i)
+            {
+                const Job& job = self.jobs[i];
+                decode_keeper_rle(job.result, job.data, job.width, job.height);
+                self.ready.store(i + 1, std::memory_order_release);
+            }
+            SDL_SignalSemaphore(self.done);
+        }
+    }
+public:
+    explicit SpriteDecodeWorker(bool check) : verify(check)
+    {
+        pixels.reset(new (std::nothrow) uint8_t[k_rows * k_kspr_decode_dim * 2]);
+        if (!pixels) return;
+        go = SDL_CreateSemaphore(0);
+        done = SDL_CreateSemaphore(0);
+        if (go && done) thread = SDL_CreateThread(Run, "sprite-decode", this);
+    }
+
+    ~SpriteDecodeWorker()
+    {
+        Finish();
+        if (thread)
+        {
+            stopping = true;
+            SDL_SignalSemaphore(go);
+            SDL_WaitThread(thread, nullptr);
+        }
+        if (done) SDL_DestroySemaphore(done);
+        if (go) SDL_DestroySemaphore(go);
+    }
+
+    bool Available() const { return thread != nullptr; }
+
+    void Begin(const std::vector<IRWorldKeeperSpriteCmd>& cmds, const SpriteCells& cells)
+    {
+        if (cmds.empty() || !sprite_depth::ReadyForWorker()) return;
+        // Do not walk all the commands in a steady scene with no misses.
+        const uint64_t misses = cells.Tally().stored + cells.Tally().refused;
+        if (misses == last_misses && cells.Frames()) return;
+        last_misses = misses;
+        unsigned rows = 0;
+        for (const auto& cmd : cmds)
+        {
+            if (count == k_max) break;
+            if (cmd.sprite_id < 0 || !cmd.data || cmd.src_w <= 0 || cmd.src_w > k_kspr_decode_dim ||
+                cmd.src_h <= 0 || cmd.src_h > k_kspr_decode_dim || rows + cmd.src_h > k_rows ||
+                cells.Contains(cmd.sprite_id)) continue;
+            unsigned i = 0;
+            while (i < count && jobs[i].id != cmd.sprite_id) ++i;
+            if (i != count) continue;
+            jobs[count++] = {cmd.sprite_id, cmd.src_w, cmd.src_h, cmd.data,
+                             pixels.get() + rows * k_kspr_decode_dim * 2};
+            rows += cmd.src_h;
+        }
+        if (!count) return;
+        submitted += count;
+        ready.store(0, std::memory_order_relaxed);
+        cancel.store(false, std::memory_order_relaxed);
+        SDL_SignalSemaphore(go);
+    }
+
+    const uint8_t* Find(int32_t id, const uint8_t* data, int w, int h, uint8_t* local_pixels,
+                        void (*decode)(uint8_t*, const uint8_t*, int, int))
+    {
+        for (unsigned i = 0; i < count; ++i)
+        {
+            const Job& job = jobs[i];
+            if (id != job.id || data != job.data || w != job.width || h != job.height) continue;
+            if (i >= ready.load(std::memory_order_acquire)) { ++late; return nullptr; }
+            if (verify)
+            {
+                decode(local_pixels, data, w, h);
+                ++compared;
+                if (memcmp(local_pixels, job.result, (size_t)h * k_kspr_decode_dim * 2))
+                {
+                    ++errors;
+                    ERRORLOG("Sprite worker DIFFERENT on frame %d", id);
+                    return local_pixels;
+                }
+            }
+            ++used;
+            return job.result;
+        }
+        return nullptr;
+    }
+
+    void Finish()
+    {
+        if (!count) return;
+        cancel.store(true, std::memory_order_relaxed);
+        const uint64_t start = SDL_GetTicksNS();
+        SDL_WaitSemaphore(done);
+        const uint64_t elapsed = SDL_GetTicksNS() - start;
+        waited += elapsed;
+        peak = std::max(peak, elapsed);
+        finished += ready.load(std::memory_order_acquire);
+        count = 0;
+    }
+
+    void Report() const
+    {
+        SYNCLOG("SpriteAsync %llu %llu %llu %llu %llu %llu %llu %llu",
+            (unsigned long long)submitted, (unsigned long long)finished, (unsigned long long)used,
+            (unsigned long long)late, (unsigned long long)compared, (unsigned long long)errors,
+            (unsigned long long)waited, (unsigned long long)peak);
+    }
+};
+
+GLWorldViewRenderer::GLWorldViewRenderer() = default;
+
+const uint8_t* GLWorldViewRenderer::decode_sprite_frame(int32_t id, const uint8_t* data, int w, int h,
+    uint8_t* local_pixels, void (*decode)(uint8_t*, const uint8_t*, int, int))
+{
+    if (m_sprite_worker)
+    {
+        const auto* result = m_sprite_worker->Find(id, data, w, h, local_pixels, decode);
+        if (result) return result;
+    }
+    decode(local_pixels, data, w, h);
+    return local_pixels;
+}
 
 GLWorldViewRenderer::~GLWorldViewRenderer()
 {
@@ -337,6 +496,9 @@ void GLWorldViewRenderer::free_gl_resources()
 
 void GLWorldViewRenderer::free_keeper_sprite_resources()
 {
+    sprite_depth::FinishLoading();
+    if (m_sprite_worker) m_sprite_worker->Report();
+    m_sprite_worker.reset();
     log_kspr_pages("game close");
     m_kspr_cells.Reset(0);
     m_kspr_clut_remaps.clear();
@@ -2338,7 +2500,7 @@ void GLWorldViewRenderer::draw_shadow_pass(bool canopy)
         return;
 
     glBindBuffer(GL_ARRAY_BUFFER, shadow_geom->vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(s_verts.size() * sizeof(ShadowGLVertex)),
+    m_resource_mapper->BufferData(shadow_geom->vbo, GL_ARRAY_BUFFER, (GLsizeiptr)(s_verts.size() * sizeof(ShadowGLVertex)),
                  s_verts.data(), GL_STREAM_DRAW);
 
     glUseProgram(shadow_prog->id);
@@ -2847,6 +3009,13 @@ bool GLWorldViewRenderer::append_triangle(int tile_id,
     if (!m_world_write_cmds)
         return false;
     std::vector<WorldVertex>& verts_vec = m_world_write_cmds->tile_verts;
+    if (m_vert_count == 0 && !m_world_write_cmds->tops.previous.empty())
+    {
+        // Leaving the gathered path. Reuse storage without retaining obsolete keys.
+        verts_vec.swap(m_world_write_cmds->tops.previous);
+        verts_vec.clear();
+        m_world_write_cmds->tops.keys.clear();
+    }
     verts_vec.resize((size_t)(m_vert_count + 3));
     int snow_layer = m_snow_cap_layer, snow_tile = m_snow_cap_tile;
     fill_triangle(verts_vec.data() + m_vert_count, m_current_bucket, m_tri_world, tile_id, p0, p1, p2,
@@ -2973,6 +3142,10 @@ struct MtConvertJob {
     const void* tris;       /* (GLWorldViewRenderer::MtTri, protected) */
     size_t count;
     int snow_layer[16], snow_tile[16];
+    WorldCommandBuffers::TopHistory::Key* keys = nullptr;
+    size_t limit = 0;
+    bool check = false;
+    struct Stats { unsigned eligible, hits, errors; } stats[16] = {};
 };
 
 void GLWorldViewRenderer::mt_convert_part(int part, int parts, void* ctx)
@@ -2980,10 +3153,54 @@ void GLWorldViewRenderer::mt_convert_part(int part, int parts, void* ctx)
     MtConvertJob* job = (MtConvertJob*)ctx;
     const size_t from = job->count * (size_t)part / (size_t)parts, to = job->count * (size_t)(part + 1) / (size_t)parts;
     int snow_layer = -1, snow_tile = -1;
+    MtConvertJob::Stats stats = {};
     for (size_t i = from; i < to; i++)
     {
         const MtTri& t = ((const MtTri*)job->tris)[i];
         WorldVertex* out = job->base + 3 * i;
+        bool compare = false;
+        WorldVertex reference[3];
+        if (i < job->limit)
+        {
+            // Test after visibility, digging, animation, projection and lighting,
+            // before expanding the compact top. A different page/subtile, triangle
+            // order, projection, shade or depth cannot reuse the old output.
+            auto& key = job->keys[i];
+            const TileTop* cap = t.standard == 2 ? static_cast<const TileTop*>(t.item) : nullptr;
+            if (cap && !cap->ground) // ice, snow and fractured ground use per-frame material data
+            {
+                ++stats.eligible;
+                const int block = cap->block & 0x7fff;
+                const int tile = block % TEXTURE_BLOCKS_COUNT;
+                const int layer = TileAtlas_SetLayer(block / TEXTURE_BLOCKS_COUNT);
+                const auto* r = job->self;
+                const unsigned effects = tile < 4096 ?
+                    ((r->m_heat_tiles_on && r->m_heat_tiles[tile]) |
+                    ((r->m_water_tiles_on && r->m_water_tiles[tile]) << 1) |
+                    ((r->m_ice_tiles_on && r->m_ice_tiles[tile]) << 2)) : 0;
+                constexpr size_t first = offsetof(TileTop, block);
+                constexpr size_t bytes = offsetof(TileTop, shade) + sizeof(cap->shade) - first;
+                static_assert(bytes == sizeof(key.input), "update retained top key");
+                static_assert(BUCKETS_COUNT <= 65536, "bucket must fit the key");
+                const auto* input = reinterpret_cast<const unsigned char*>(cap) + first;
+                if (key.bucket == t.bucket && key.layer == layer && key.effects == effects &&
+                    !std::memcmp(key.input, input, bytes))
+                {
+                    ++stats.hits;
+                    if (!job->check) continue;
+                    compare = true;
+                    std::memcpy(reference, out, sizeof(reference));
+                }
+                else
+                {
+                    key.bucket = (uint16_t)t.bucket;
+                    key.layer = layer;
+                    key.effects = (uint16_t)effects;
+                    std::memcpy(key.input, input, bytes);
+                }
+            }
+            else key.bucket = 0; // bucket zero is never submitted
+        }
         if (t.standard)
         {
             const struct BucketKindPolygonStandard* p = (const struct BucketKindPolygonStandard*)t.item;
@@ -3010,7 +3227,9 @@ void GLWorldViewRenderer::mt_convert_part(int part, int parts, void* ctx)
                 near_tri_depth(&p->coordinate_third), 0, 0, 0, 0, 0, 0, 0, 0, 0, p->ground, p->gx, p->gy,
                 &snow_layer, &snow_tile);
         }
+        if (compare && std::memcmp(reference, out, sizeof(reference))) ++stats.errors;
     }
+    job->stats[part] = stats;
     job->snow_layer[part] = snow_layer;
     job->snow_tile[part] = snow_tile;
 }
@@ -3082,6 +3301,7 @@ void GLWorldViewRenderer::execute_clear_atlas()
     log_kspr_pages("cleared");
     m_kspr_cells.Reset(m_kspr_cells.Pages());   // (the texture keeps its pixels; nothing has a place in it now)
     m_kspr_cells.ClearTally();
+    m_kspr_grew = m_kspr_shrank = 0;
     m_kspr_full_warned = false;
     if (m_kspr_cells.Pages() > k_kspr_first_pages)
         m_kspr_pages_wanted = k_kspr_first_pages;   // a level that needed many gives them back (at the next flip)
@@ -3125,6 +3345,12 @@ GpuTextureDesc GLWorldViewRenderer::kspr_pages_desc(int32_t pages) const
 
 bool GLWorldViewRenderer::make_first_kspr_pages(int32_t driver_most, const char* who)
 {
+    const char* fast = getenv("KFX_SPRITE_FAST");
+    const char* profile = getenv("KFX_SPRITE_PROFILE");
+    const unsigned flags = fast && fast[0] >= '0' && fast[0] <= '7' && !fast[1] ? fast[0] - '0' : 0;
+    const char* grow = getenv("KFX_SPRITE_GROW");
+    m_copy_pages = grow && !strcmp(grow, "1");
+    m_kspr_cells.Configure(flags, profile && !strcmp(profile, "1"));
     int32_t most = SpriteCells::k_most_pages;
     if ((driver_most > 0) && (driver_most < most))
         most = driver_most;
@@ -3150,6 +3376,14 @@ bool GLWorldViewRenderer::make_first_kspr_pages(int32_t driver_most, const char*
         WARNLOG("%s: no creature sprite pages; creatures are drawn the slow way", who);
         return false;
     }
+    const char* warm = getenv("KFX_SPRITE_WARM");
+    if (render_threads_mode && warm && !strcmp(warm, "1")) sprite_depth::StartLoading();
+    const char* async_mode = getenv("KFX_SPRITE_ASYNC");
+    if (render_threads_mode && async_mode && (!strcmp(async_mode, "1") || !strcmp(async_mode, "2")))
+    {
+        m_sprite_worker.reset(new (std::nothrow) SpriteDecodeWorker(async_mode[0] == '2'));
+        if (m_sprite_worker && !m_sprite_worker->Available()) m_sprite_worker.reset();
+    }
     const char* corner = getenv("KFX_GL_KSPR_PACK");   /* test hook: only a corner of each page is used */
     if ((corner != NULL) && (atoi(corner) > 0))
         m_kspr_cells.SetUsableTexels(atoi(corner));
@@ -3161,17 +3395,62 @@ bool GLWorldViewRenderer::make_first_kspr_pages(int32_t driver_most, const char*
     return true;
 }
 
+// GL 3.3: read one array layer at a time. Never leave a different
+// framebuffer or array bound when returning to the world pass.
+bool GLWorldViewRenderer::copy_sprite_pages(GpuResourceHandle from, GpuResourceHandle to, int side, int pages)
+{
+    const GLTexture* src = m_resource_mapper->ResolveTexture(from);
+    const GLTexture* dst = m_resource_mapper->ResolveTexture(to);
+    if (!src || !dst || !src->id || !dst->id || src->id == dst->id ||
+        src->target != GL_TEXTURE_2D_ARRAY || dst->target != GL_TEXTURE_2D_ARRAY ||
+        src->array_layers != pages || dst->array_layers <= pages || side <= 0 ||
+        side > src->width || side > src->height || side > dst->width || side > dst->height)
+        return false;
+    GLint read = 0, array = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &array);
+    GLuint fbo = 0;
+    glGenFramebuffers(1, &fbo);
+    if (!fbo) return false;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, dst->id);
+    bool ok = true;
+    for (int layer = 0; layer < pages; ++layer)
+    {
+        glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, src->id, 0, layer);
+        if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        {
+            ok = false;
+            break;
+        }
+        glCopyTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, 0, 0, side, side);
+        if (glGetError() != GL_NO_ERROR) { ok = false; break; }
+    }
+    glBindTexture(GL_TEXTURE_2D_ARRAY, (GLuint)array);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+    glDeleteFramebuffers(1, &fbo);
+    return ok;
+}
+
 void GLWorldViewRenderer::kspr_pages_at_flip()
 {
-    // game thread, with the render thread idle: the reload swaps the texture under the same slot; the old one is
-    // freed once the GPU is past the frames that used it
+    // Only the game thread requests release. Defer until after the render
+    // pass that copied from the old image, then use normal GPU retirement.
+    if (m_retire_pages != kInvalidGpuResource && m_resource_mapper)
+    {
+        m_resource_mapper->RequestRelease(m_retire_pages);
+        m_retire_pages = kInvalidGpuResource;
+    }
     if ((m_kspr_pages_wanted <= 0) || (m_resource_mapper == nullptr) ||
         (m_kspr_sprite_array_handle == kInvalidGpuResource))
         return;
-    const GpuResourceHandle h = m_resource_mapper->RequestReloadTexture(m_kspr_sprite_array_handle,
-                                                                        kspr_pages_desc(m_kspr_pages_wanted));
+    const bool preserve = m_copy_pages && m_kspr_pages_wanted > m_kspr_cells.Pages() && m_kspr_cells.Frames();
+    const auto desc = kspr_pages_desc(m_kspr_pages_wanted);
+    const GpuResourceHandle h = preserve ? m_resource_mapper->RequestCreateTexture(desc) :
+        m_resource_mapper->RequestReloadTexture(m_kspr_sprite_array_handle, desc);
     if (h != kInvalidGpuResource)
     {
+        if (preserve) m_growth_source = m_kspr_sprite_array_handle;
         m_kspr_sprite_array_handle = h;
         m_kspr_pages_asked = m_kspr_pages_wanted;
         m_kspr_pages_remade = true;
@@ -3191,13 +3470,39 @@ void GLWorldViewRenderer::kspr_pages_before_pass()
         m_kspr_mark_pass = m_kspr_pass;
         m_kspr_mark_ms = now;
     }
+    SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Occupancy);
     const bool refused = m_kspr_cells.Tally().refused > m_kspr_refused_seen;
     m_kspr_refused_seen = m_kspr_cells.Tally().refused;
     const int32_t had = m_kspr_cells.Pages();
     if (m_kspr_pages_remade)
     {
         m_kspr_pages_remade = false;
-        if (m_resource_mapper->ResolveTexture(m_kspr_sprite_array_handle) != nullptr)
+        const bool ready = m_resource_mapper->ResolveTexture(m_kspr_sprite_array_handle) != nullptr;
+        if (m_growth_source != kInvalidGpuResource)
+        {
+            const int side = m_kspr_cells.UsableTexels();
+            const bool copied = ready && copy_sprite_pages(m_growth_source, m_kspr_sprite_array_handle, side, had);
+            if (!ready)
+            {
+                // The old allocation and its metadata remain valid.
+                m_retire_pages = m_kspr_sprite_array_handle;
+                m_kspr_sprite_array_handle = m_growth_source;
+                m_kspr_cells.SetMostPages(had);
+                m_kspr_pages_asked = had;
+            }
+            else
+            {
+                m_retire_pages = m_growth_source;
+                ++m_kspr_grew;
+                if (copied) m_kspr_cells.Grow(m_kspr_pages_asked);
+                else m_kspr_cells.Reset(m_kspr_pages_asked);
+            }
+            m_growth_source = kInvalidGpuResource;
+            SYNCLOG("SpriteGrowth %d %d %d %u %llu", had, m_kspr_pages_asked, (int)copied,
+                (unsigned)m_kspr_cells.Frames(), copied ? 2ull * side * side * had : 0ull);
+            if (!copied) m_kspr_late_pass = m_kspr_mark_pass = m_kspr_pass;
+        }
+        else if (ready)
         {
             const bool grew = m_kspr_pages_asked > had, shrank = m_kspr_pages_asked < had;
             m_kspr_grew += grew ? 1u : 0u;
@@ -3259,12 +3564,52 @@ int32_t GLWorldViewRenderer::kspr_place_new(int32_t sprite_id, int src_w, int sr
     }
 }
 
+// Both GPU backends use these pages and the same resource accounting. Only
+// sample on request, here on the worker that owns the live atlas and counters.
+void GLWorldViewRenderer::PublishMemory(const GLTileAtlas& atlas, int width, int height, uint64_t buffers)
+{
+    GLResourceMapper::MemoryReport report;
+    m_resource_mapper->Report(report);
+    const auto& tally = m_kspr_cells.Tally();
+    RenderMemory s{};
+    s.assets = report.texture_bytes;
+    s.targets = report.target_bytes;
+    s.buffers = buffers;
+    s.width = width;
+    s.height = height;
+    s.pages = m_kspr_cells.OccupiedPages();
+    s.capacity = m_kspr_cells.Pages();
+    s.peak = m_kspr_cells.PeakPages();
+    s.grows = m_kspr_grew;
+    s.evictions = tally.dropped;
+    s.hits = tally.found;
+    s.lookups = tally.found + tally.stored + tally.refused;
+    s.tiles = atlas.LayersUsed();
+    s.tile_capacity = atlas.LayerCapacity();
+    s.tile_peak = atlas.PeakLayers();
+    render_memory_publish(s);
+}
+
 void GLWorldViewRenderer::log_kspr_pages(const char* when)
 {
     const SpriteCells::Counts& c = m_kspr_cells.Tally();
     const uint64_t draws = c.found + c.stored;
     if ((draws == 0) || (m_kspr_cells.Pages() == 0) || (m_kspr_sprite_array_handle == kInvalidGpuResource))
         return;
+    if (m_kspr_cells.Profiling())
+    {
+        const SpriteCells::Stats& s = m_kspr_cells.Metrics();
+        static const char* const stage[] = { "lookup64", "occupancy", "place", "decode", "upload", "batch", "fallback" };
+        static_assert(sizeof(stage) / sizeof(stage[0]) == SpriteCells::StageCount);
+        for (int i = 0; i < SpriteCells::StageCount; ++i)
+            SYNCLOG("SpriteTime %s %llu %llu %llu", stage[i], (unsigned long long)s.stage[i].calls,
+                (unsigned long long)s.stage[i].ns, (unsigned long long)s.stage[i].peak);
+        SYNCLOG("SpriteWork %llu %llu %llu %llu %llu %llu %llu %llu %llu %d",
+            (unsigned long long)s.lookups, (unsigned long long)s.direct, (unsigned long long)s.scans,
+            (unsigned long long)s.visited, (unsigned long long)s.searched, (unsigned long long)s.skipped,
+            (unsigned long long)s.uploaded, (unsigned long long)s.instances, (unsigned long long)s.inline_uploads,
+            (int)s.peak_pages);
+    }
     SYNCLOG("Creature sprite pages (%s): %d (%.0f MiB, %.0f%% taken) holding %u frames; %llu decoded, %.1f%% of draws "
             "already there; grown %u, shrunk %u; %llu dropped for room, %llu drawn the slow way",
             when, (int)m_kspr_cells.Pages(), m_kspr_cells.Pages() * 2.0, 100.0 * m_kspr_cells.UsedShare(),
@@ -3396,17 +3741,26 @@ int GLWorldViewRenderer::resolve_atlas_layer(int32_t sprite_id, const unsigned c
     bool sprite_darkens = false;
     if (!m_kspr_cells.Lookup(sprite_id, m_kspr_pass, place, sprite_darkens))
     {
-        decode_keeper_rle(s_kspr_decode_buf, data, src_w, src_h);
-        sprite_darkens = decoded_sprite_darkens(src_w, src_h);
+        const uint8_t* pixels;
+        {
+            SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Decode);
+            pixels = decode_sprite_frame(sprite_id, data, src_w, src_h, s_kspr_decode_buf, decode_keeper_rle);
+            sprite_darkens = decoded_sprite_darkens(pixels, src_w, src_h);
+        }
         place = kspr_place_new(sprite_id, src_w, src_h, sprite_darkens);
         if (place < 0)
             return -1;
+        SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Upload);
+        if (m_kspr_cells.Profiling())
+        {
+            m_kspr_cells.Metrics().uploaded += (uint64_t)src_w * src_h * 2;
+        }
         // only the frame's own texels: every read is kept inside the frame (around it lie other frames)
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D_ARRAY, sprite_array->id);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, k_kspr_decode_dim);
         glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, SpriteCells::PlaceX(place), SpriteCells::PlaceY(place),
-                        SpriteCells::PlacePage(place), src_w, src_h, 1, GL_RG, GL_UNSIGNED_BYTE, s_kspr_decode_buf);
+                        SpriteCells::PlacePage(place), src_w, src_h, 1, GL_RG, GL_UNSIGNED_BYTE, pixels);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     }
     if (darkens) *darkens = sprite_darkens;
@@ -3596,6 +3950,9 @@ void GLWorldViewRenderer::flush_keeper_sprite_instances()
 {
     if (m_kspr_instances.empty() && m_kspr_outline_instances.empty() && m_kspr_glow_instances.empty())
         return;
+    SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Batch);
+    if (m_kspr_cells.Profiling())
+        m_kspr_cells.Metrics().instances += m_kspr_instances.size() + m_kspr_outline_instances.size() + m_kspr_glow_instances.size();
     if (!m_resource_mapper) return;
 
     glEnable(GL_DEPTH_TEST);
@@ -3629,7 +3986,7 @@ void GLWorldViewRenderer::flush_keeper_sprite_instances()
             glUniform2f(vloc, (float)m_draw_screen_w, (float)m_draw_screen_h);
             glBindVertexArray(outline_geom->vao);
             glBindBuffer(GL_ARRAY_BUFFER, outline_geom->vbo);
-            glBufferData(GL_ARRAY_BUFFER,
+            m_resource_mapper->BufferData(outline_geom->vbo, GL_ARRAY_BUFFER,
                          (GLsizeiptr)(m_kspr_outline_instances.size() * sizeof(KsprOutlineInstance)),
                          m_kspr_outline_instances.data(), GL_STREAM_DRAW);
             glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4,
@@ -3657,7 +4014,7 @@ void GLWorldViewRenderer::flush_keeper_sprite_instances()
             for (const KsprInstanceRun& run : m_kspr_instance_runs)
             {
                 glBlendEquation(run.darken ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD);
-                glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(run.count * sizeof(KsprInstance)),
+                m_resource_mapper->BufferData(inst_geom->vbo, GL_ARRAY_BUFFER, (GLsizeiptr)(run.count * sizeof(KsprInstance)),
                              m_kspr_instances.data() + first, GL_STREAM_DRAW);
                 glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)run.count);
                 first += run.count;
@@ -3678,7 +4035,7 @@ void GLWorldViewRenderer::flush_keeper_sprite_instances()
             glUniform2f(m_kspr_inst_edge_loc_viewport, (float)m_draw_screen_w, (float)m_draw_screen_h);
             glBindVertexArray(outline_geom->vao);
             glBindBuffer(GL_ARRAY_BUFFER, outline_geom->vbo);
-            glBufferData(GL_ARRAY_BUFFER,
+            m_resource_mapper->BufferData(outline_geom->vbo, GL_ARRAY_BUFFER,
                          (GLsizeiptr)(m_kspr_glow_instances.size() * sizeof(KsprOutlineInstance)),
                          m_kspr_glow_instances.data(), GL_STREAM_DRAW);
             glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)m_kspr_glow_instances.size());
@@ -3763,7 +4120,7 @@ int GLWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
         { vx0,      vy0 + vh, 0.0f, vh,   mpx, mpy, msx, msy, sw, sh, flip },
     };
     glBindBuffer(GL_ARRAY_BUFFER, kspr_geom->vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(sv), nullptr, GL_DYNAMIC_DRAW);
+    m_resource_mapper->BufferData(kspr_geom->vbo, GL_ARRAY_BUFFER, sizeof(sv), nullptr, GL_DYNAMIC_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(sv), sv);
 
     const float alpha = draw_flags_source_weight(draw_flags);
@@ -3851,6 +4208,7 @@ int GLWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
             GLint  loc_col = use_edge ? m_kspr_edge_loc_color      : m_kspr_outline_loc_color;
             if (prog)
             {
+                SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Fallback);
                 decode_keeper_rle(s_kspr_decode_buf, data, src_w, src_h);
                 if (use_remap)
                 {
@@ -3926,6 +4284,7 @@ int GLWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
                                    && (kspr_outline_prog || kspr_edge_prog);
     if (!outline_uploaded)
     {
+        SpriteCells::Timer timing(m_kspr_cells, SpriteCells::Fallback);
         decode_keeper_rle(s_kspr_decode_buf, data, src_w, src_h);
         if (use_remap)
         {
@@ -4110,7 +4469,9 @@ void GLWorldViewRenderer::GPURenderNow(const WorldCommandBuffers& cmds)
     memcpy(m_rt_vfog_data, cmds.vfog, sizeof(m_rt_vfog_data));
     m_rt_particles = &cmds.particle_verts;
     m_rt_meshes = &cmds.mesh_cmds;
+    if (m_sprite_worker) m_sprite_worker->Begin(m_rt_kspr_ir, m_kspr_cells);
     gpu_execute_passes(m_rt_vp_x, vp_y_gl, m_rt_screen_w, m_rt_screen_h, cmds.tile_verts);
+    if (m_sprite_worker) m_sprite_worker->Finish();
     m_rt_particles = nullptr;
     m_rt_meshes = nullptr;
 }
@@ -4225,9 +4586,9 @@ const GLWorldViewRenderer::GLMeshRes* GLWorldViewRenderer::gl_mesh_res(const Cre
     }
     glBindVertexArray(r.vao);
     glBindBuffer(GL_ARRAY_BUFFER, r.vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)m->vertices.size(), m->vertices.data(), GL_STATIC_DRAW);
+    m_resource_mapper->BufferData(r.vbo, GL_ARRAY_BUFFER, (GLsizeiptr)m->vertices.size(), m->vertices.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, r.ibo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(m->indices.size() * sizeof(uint16_t)), m->indices.data(),
+    m_resource_mapper->BufferData(r.ibo, GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(m->indices.size() * sizeof(uint16_t)), m->indices.data(),
                  GL_STATIC_DRAW);
     const GLsizei stride = 40;
     glEnableVertexAttribArray(0);
@@ -4265,8 +4626,8 @@ void GLWorldViewRenderer::free_mesh_resources()
     {
         GLMeshRes& r = it.second;
         if (r.vao != 0) glDeleteVertexArrays(1, &r.vao);
-        if (r.vbo != 0) glDeleteBuffers(1, &r.vbo);
-        if (r.ibo != 0) glDeleteBuffers(1, &r.ibo);
+        if (r.vbo != 0) m_resource_mapper->DeleteBuffer(r.vbo);
+        if (r.ibo != 0) m_resource_mapper->DeleteBuffer(r.ibo);
         if (r.tex != 0) glDeleteTextures(1, &r.tex);
         if (r.bones != 0) glDeleteTextures(1, &r.bones);
     }
@@ -4491,7 +4852,7 @@ void GLWorldViewRenderer::ApplyDynamicLight(bool supersampled)
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
     glBindBuffer(GL_ARRAY_BUFFER, geom->vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m_rt_light_verts.size() * sizeof(float)), m_rt_light_verts.data(),
+    m_resource_mapper->BufferData(geom->vbo, GL_ARRAY_BUFFER, (GLsizeiptr)(m_rt_light_verts.size() * sizeof(float)), m_rt_light_verts.data(),
                  GL_STREAM_DRAW);
     glUseProgram(prog_l);
     glBindVertexArray(geom->vao);
@@ -4536,7 +4897,7 @@ void GLWorldViewRenderer::draw_particles()
     if ((prog == 0) || (geom == nullptr))
         return;
     glBindBuffer(GL_ARRAY_BUFFER, geom->vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(m_rt_particles->size() * sizeof(float)), m_rt_particles->data(),
+    m_resource_mapper->BufferData(geom->vbo, GL_ARRAY_BUFFER, (GLsizeiptr)(m_rt_particles->size() * sizeof(float)), m_rt_particles->data(),
                  GL_STREAM_DRAW);
     glUseProgram(prog);
     glBindVertexArray(geom->vao);
@@ -4574,7 +4935,7 @@ void GLWorldViewRenderer::gpu_execute_passes(int vp_x, int vp_y_gl, int screen_w
 
     glBindBuffer(GL_ARRAY_BUFFER, world_geom->vbo);
     // Re-specify the storage each frame so it always fits the frame's vertices.
-    glBufferData(GL_ARRAY_BUFFER,
+    m_resource_mapper->BufferData(world_geom->vbo, GL_ARRAY_BUFFER,
                  (GLsizeiptr)(tile_verts.size() * sizeof(WorldVertex)),
                  tile_verts.data(), GL_STREAM_DRAW);
 
@@ -5056,8 +5417,40 @@ void GLWorldViewRenderer::DrawIsometricView()
     if (gather && !m_mt_tris.empty() && m_world_write_cmds)
     {
         std::vector<WorldVertex>& verts_vec = m_world_write_cmds->tile_verts;
-        verts_vec.resize((size_t)m_vert_count + 3 * m_mt_tris.size());
         MtConvertJob job;
+        static const int expand = [] {
+            const char* value = std::getenv("KFX_ISO_EXPAND");
+            return value && !std::strcmp(value,"2") ? 2 : value && !std::strcmp(value,"1") ? 1 : 0;
+        }();
+        auto& hist = m_world_write_cmds->tops;
+        if (expand && m_vert_count == 0 && verts_vec.empty() && m_mt_tris.size() >= 4096 &&
+            world_mode_active() && !network_is_active())
+        {
+            if (!hist.previous.empty()) verts_vec.swap(hist.previous);
+            if (hist.width != m_screen_w || hist.height != m_screen_h)
+                hist.keys.clear();
+            hist.width = m_screen_w;
+            hist.height = m_screen_h;
+            // Preserve only keys that still have live vertices in this slot.
+            if (hist.keys.size() > verts_vec.size() / 3) hist.keys.resize(verts_vec.size() / 3);
+            job.limit = std::min<size_t>(196608, m_mt_tris.size());
+            hist.keys.resize(job.limit);
+            hist.recorded = true;
+            job.keys = hist.keys.data();
+            job.check = expand == 2;
+        }
+        else if (expand)
+        {
+            hist.recorded = false;
+            hist.keys.clear();
+            if (verts_vec.empty() && !hist.previous.empty())
+            {
+                verts_vec.swap(hist.previous);
+                verts_vec.clear();
+            }
+            hist.previous.clear();
+        }
+        verts_vec.resize((size_t)m_vert_count + 3 * m_mt_tris.size());
         job.self = this;
         job.base = verts_vec.data() + m_vert_count;
         job.tris = m_mt_tris.data();
@@ -5070,6 +5463,18 @@ void GLWorldViewRenderer::DrawIsometricView()
                 m_snow_cap_layer = job.snow_layer[i];
                 m_snow_cap_tile = job.snow_tile[i];
             }
+        if (job.keys && job.check)
+        {
+            unsigned hits = 0, eligible = 0, errors = 0;
+            for (int i = 0; i < parts; ++i)
+            {
+                hits += job.stats[i].hits;
+                eligible += job.stats[i].eligible;
+                errors += job.stats[i].errors;
+            }
+            SYNCLOG("ExpandCheck %u %u %u", eligible, hits, errors);
+            if (errors) ERRORLOG("Retained terrain DIFFERENT on %u triangles", errors);
+        }
         m_vert_count += (int)(3 * m_mt_tris.size());
         if (gathered_world)
         {

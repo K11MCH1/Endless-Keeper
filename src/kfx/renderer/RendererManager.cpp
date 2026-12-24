@@ -136,6 +136,30 @@ static thread_local RenderCosts recording{};
 static thread_local uint64_t render_start;
 static std::mutex cost_mutex;
 static RenderCosts completed{};
+static std::atomic<bool> memory_requested{false};
+static RenderMemory memory_sample{};
+
+void renderer_request_memory(void)
+{
+    memory_requested.store(true, std::memory_order_relaxed);
+}
+
+bool render_memory_requested()
+{
+    return memory_requested.load(std::memory_order_relaxed) && memory_requested.exchange(false);
+}
+
+void render_memory_publish(const RenderMemory& sample)
+{
+    std::lock_guard<std::mutex> lock(cost_mutex);
+    memory_sample = sample;
+}
+
+void renderer_read_memory(RenderMemory *out)
+{
+    std::lock_guard<std::mutex> lock(cost_mutex);
+    *out = memory_sample;
+}
 
 uint64_t renderer_last_sealed_frame(void)
 {
@@ -253,6 +277,8 @@ void RendererShutdown(void)
     if (s_active_renderer == nullptr)
         return;
     s_active_renderer->Shutdown();
+    memory_requested = false;
+    render_memory_publish({});
     delete s_active_renderer;
     s_active_renderer = nullptr;
     s_active_type     = RENDERER_INVALID;

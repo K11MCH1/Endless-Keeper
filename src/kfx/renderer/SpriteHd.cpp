@@ -19,7 +19,8 @@
 #include <cstring>
 #include <unordered_map>
 #include <vector>
-#include <zlib.h>
+#include "kfx/renderer/SpriteArchive.h"
+#include <SDL3/SDL_timer.h>
 #include "post_inc.h"
 
 namespace {
@@ -35,13 +36,16 @@ struct Entry {
 std::atomic<bool> g_loaded{false};
 bool g_ok = false;
 std::vector<Entry> g_entries;   // by hash; offsets rise in the same order
-std::vector<uint8_t> g_rle;
+SpriteArchive g_rle;
 std::unordered_map<const uint8_t*, int32_t> g_by_data;   // game thread: original frame data -> entry (-1 none)
 
 uint32_t rd32(const unsigned char* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 
 void load()
 {
+    const char* option = std::getenv("KFX_SPRITE_PROFILE");
+    const bool profile = option && std::strcmp(option, "1") == 0;
+    const uint64_t start = profile ? SDL_GetTicksNS() : 0;
     const char* fname = prepare_file_path(FGrp_FxData, "spritehd.dat");
     FILE* f = (fname != nullptr) ? fopen(fname, "rb") : nullptr;
     if (f == nullptr)
@@ -69,31 +73,22 @@ void load()
         g_loaded = true;
         return;
     }
-    // The unpacked size isn't stored: grow until it fits.
-    std::vector<unsigned char> body((size_t)count * 8192);
-    for (;;)
+    std::vector<uint8_t> scratch;
+    const uint64_t read = profile ? SDL_GetTicksNS() : 0;
+    if (!g_rle.Unpack(&file[16], zsize, (size_t)count * 8192, (size_t)1024 << 20, scratch))
     {
-        uLongf out_len = (uLongf)body.size();
-        const int r = uncompress(body.data(), &out_len, &file[16], zsize);
-        if (r == Z_OK)
-        {
-            body.resize(out_len);
-            break;
-        }
-        if ((r != Z_BUF_ERROR) || (body.size() > ((size_t)1024 << 20)))
-        {
-            ERRORLOG("Upscaled sprites: %s does not unpack", fname);
-            g_loaded = true;
-            return;
-        }
-        body.resize(body.size() * 2);
+        ERRORLOG("Upscaled sprites: %s does not unpack", fname);
+        g_loaded = true;
+        return;
     }
+    const uint64_t unpacked = profile ? SDL_GetTicksNS() : 0;
+    const uint8_t* body = g_rle.Indexed() ? g_rle.data() : scratch.data();
+    const size_t length = g_rle.Indexed() ? g_rle.size() : scratch.size();
     g_entries.reserve(count);
-    g_rle.reserve(body.size());
     size_t p = 0;
     for (uint32_t i = 0; i < count; i++)
     {
-        if (p + 18 > body.size())
+        if (length - p < 18)
             break;
         Entry e;
         e.hash = 0;
@@ -104,13 +99,16 @@ void load()
         e.scale = body[p + 12];
         e.size = rd32(&body[p + 14]);
         p += 18;
-        if ((e.scale != 2) || (p + e.size > body.size()))
+        if ((e.scale != 2) || (e.size > length - p))
             break;
-        e.offset = (uint32_t)g_rle.size();
-        g_rle.insert(g_rle.end(), body.begin() + p, body.begin() + p + e.size);
+        e.offset = g_rle.Keep(body, p, e.size);
         p += e.size;
         g_entries.push_back(e);
     }
+    if (profile)
+        SYNCLOG("SpriteArchive hd %u %llu %llu %llu %llu", (unsigned)g_rle.Indexed(),
+            (unsigned long long)length, (unsigned long long)(read - start),
+            (unsigned long long)(unpacked - read), (unsigned long long)(SDL_GetTicksNS() - unpacked));
     g_ok = (g_entries.size() == count) &&
         std::is_sorted(g_entries.begin(), g_entries.end(), [](const Entry& a, const Entry& b) { return a.hash < b.hash; });
     if (!g_ok)
@@ -150,14 +148,14 @@ bool Find(const uint8_t* rle, int w, int h, Frame& out)
     if (it->second < 0)
         return false;
     const Entry& e = g_entries[(size_t)it->second];
-    out.rle = &g_rle[e.offset];
+    out.rle = g_rle.data() + e.offset;
     out.scale = e.scale;
     return true;
 }
 
 bool ApplyDepth(uint8_t* rg, int stride, const uint8_t* rle, int w, int h)
 {
-    if (!g_loaded || !g_ok || g_rle.empty() || (rle < g_rle.data()) || (rle >= g_rle.data() + g_rle.size()))
+    if (!g_loaded || !g_ok || g_rle.size() == 0 || (rle < g_rle.data()) || (rle >= g_rle.data() + g_rle.size()))
         return false;
     const uint32_t off = (uint32_t)(rle - g_rle.data());
     const auto pos = std::lower_bound(g_entries.begin(), g_entries.end(), off,

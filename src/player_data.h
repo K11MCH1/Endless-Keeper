@@ -371,6 +371,7 @@ extern struct LocalState {
     TbBool show_gui;
     TbBool show_panel;
     unsigned char creature_pickup_order; /**< CreaturePickupOrder, local to this level. */
+    uint32_t inventory_seen_through; /**< Newest gem when the Inventory closed, pending a free packet. */
     TbBool rewinding;
     char mp_message_text[PLAYER_MP_MESSAGE_LEN];
     char mp_message_text_last[PLAYER_MP_MESSAGE_LEN];

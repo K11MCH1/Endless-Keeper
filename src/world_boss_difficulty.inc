@@ -68,15 +68,14 @@ static struct WbDifficulty wb_difficulty(void)
             wave = wb_wave_strength(kind,world_raid_budget(p),level,&wave_power);
     }
     const double team = world_threat_band_power(count,models,levels);
-    const int model = get_id(creature_desc,kind ? wb_boss_kinds[kind] : "AVATAR");
-    if (team <= 0 || !wave || model <= 0)
+    if (team <= 0 || !wave || kind < 0 || kind >= WORLD_BOSS_COUNT)
     {
         strcpy(d.detail,"Estimate unavailable");
         strcpy(d.compact,"Unavailable");
         return d;
     }
     const double hp = wb_health_measure(health,top) * (wb_team_percent()/100.0);
-    double strike = compute_creature_max_strength(creature_stats_get(model)->strength,level-1);
+    double strike = compute_creature_max_strength(wb_combat[kind].strength,level-1);
     strike *= (WB_HARM_PERCENT/100.0) * (WB_HIT_PERCENT/100.0) / WB_SLOW_TIMES;
     if (!kind)
         strike *= 1.0 + min(count-1,WB_CLEAVE_HITS)*WB_CLEAVE_PERCENT/100.0;

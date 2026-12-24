@@ -36,6 +36,12 @@ sudo apt install -y git cmake ninja-build g++-mingw-w64-i686 gcc-mingw-w64-i686
 
 This installs Git, CMake, Ninja and the MinGW-w64 compilers for 32-bit Windows (`i686-w64-mingw32-gcc` and `-g++`).
 
+For faster repeat builds, you can also run `sudo apt install ccache` before configuring CMake.
+Ninja and Make builds with GCC or Clang detect it automatically. An explicit compiler launcher takes
+priority. Pass `-DKFX_CCACHE=OFF` to CMake to disable automatic detection. Run `ccache -s` to see
+cache hits. The separate launcher script uses up to four compile jobs and also detects ccache.
+Use `JOBS=1 CCACHE_DISABLE=1 bash launcher/build.sh` to run it serially without caching.
+
 ## 3. Get the source
 
 ```bash

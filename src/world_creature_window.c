@@ -1712,13 +1712,15 @@ static void cw_footer_draw(struct GuiButton *gbtn);
 /* KFX_WORLD_RAPMOUSE=T,attune: click both tabs and an open socket via the mouse feed. */
 void world_creature_attune_mouse_test(long t)
 {
-    if (!world_creature_window_open() || netstate_is_client() || netstate_dedicated()) /* mp: test */
+    if (!world_creature_window_open() || netstate_dedicated())
         return;
     struct TbPoint none = {0, 0};
     if (t % 20 == 3 && t < 80)
         mouseControl(MActn_LBUTTONUP, &none);
     if (t == 75)
         SYNCLOG("Attunement test: Inventory opened %d", world_inventory_modal());
+    if (t >= 80)
+        world_inventory_attune_mouse_test(t);
     if (t % 20 || t > 60)
         return;
     for (int i = 0; i < ACTIVE_BUTTONS_COUNT; ++i)

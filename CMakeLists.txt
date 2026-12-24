@@ -7,6 +7,21 @@ endif ()
 
 project(keeperfx C CXX)
 
+# Use a host-side compiler cache for Ninja and Make, including MinGW cross builds.
+# Explicit toolchain, environment and preset launchers take precedence.
+option(KFX_CCACHE "Use ccache when available for GCC and Clang" ON)
+if(KFX_CCACHE AND CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+    find_program(KFX_CCACHE_PROGRAM ccache NO_CMAKE_FIND_ROOT_PATH)
+    if(KFX_CCACHE_PROGRAM)
+        foreach(lang C CXX)
+            if(CMAKE_${lang}_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$"
+               AND NOT DEFINED CMAKE_${lang}_COMPILER_LAUNCHER)
+                set(CMAKE_${lang}_COMPILER_LAUNCHER "${KFX_CCACHE_PROGRAM}")
+            endif()
+        endforeach()
+    endif()
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 

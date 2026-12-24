@@ -26,8 +26,8 @@ class SpriteCells {
 public:
     static const int32_t k_page_texels = 1024;
     static const int32_t k_cell_texels = 16;
-    static const int32_t k_cells = k_page_texels / k_cell_texels;   ///< cells along a page's side (64)
-    static const int32_t k_most_pages = 128;                         ///< what a place number can name
+    static constexpr int32_t k_cells = k_page_texels / k_cell_texels;   ///< cells along a page's side (64)
+    static constexpr int32_t k_most_pages = 128;                         ///< what a place number can name
 
     /// A frame's place as one number (exact in a float: below 2^19).
     static int32_t PlaceOf(int32_t page, int32_t col, int32_t row) { return (page << 12) | (row << 6) | col; }
@@ -48,8 +48,40 @@ public:
         uint64_t refused = 0;   ///< frames with no place (drawn the slow way)
     };
 
+    // KFX_SPRITE_FAST is set before the first Reset. No pointer is shared
+    // between renderers. The direct table points into this instance's map.
+    enum Feature { Direct = 1, Recent = 2, Packing = 4 };
+    SpriteCells() = default;
+    SpriteCells(const SpriteCells&) = delete;
+    SpriteCells& operator=(const SpriteCells&) = delete;
+    void Configure(unsigned features, bool profile) { m_features = features; m_profile = profile; }
+
+    enum Stage { LookupTime, Occupancy, Place, Decode, Upload, Batch, Fallback, StageCount };
+    struct Sample { uint64_t calls = 0, ns = 0, peak = 0; };
+    struct Stats {
+        Sample stage[StageCount];
+        uint64_t lookups = 0, direct = 0, scans = 0, visited = 0, searched = 0, skipped = 0;
+        uint64_t uploaded = 0, instances = 0, inline_uploads = 0;
+        int32_t peak_pages = 0;
+    };
+    class Timer {
+        Sample* sample;
+        uint64_t start;
+    public:
+        Timer(SpriteCells& cells, Stage stage, bool take = true);
+        ~Timer();
+    };
+    bool Profiling() const { return m_profile; }
+    Stats& Metrics() { return m_stats; }
+    const Stats& Metrics() const { return m_stats; }
+
     /// Forgets every frame; @p pages pages of free cells.
     void Reset(int32_t pages);
+    // Called only after the GPU copy has been recorded. Existing coordinates,
+    // recent counts, frame pointers and per-page search results stay valid.
+    void Grow(int32_t pages);
+    int32_t UsableTexels() const { return m_usable * k_cell_texels; }
+    bool Contains(int32_t id) const { return m_frames.find(id) != m_frames.end(); }
     /// The most pages the texture may have (driver limit, setting); at least 1, at most k_most_pages.
     void SetMostPages(int32_t pages);
     /// Test hook (KFX_GL_KSPR_PACK, in texels): only the top-left corner of each page is used, so a few frames fill one.
@@ -65,7 +97,9 @@ public:
     /// The pass in which a frame was last dropped (its cells may hold a new frame since).
     uint64_t LastDropPass() const { return m_drop_pass; }
     const Counts& Tally() const { return m_counts; }
-    void ClearTally() { m_counts = Counts(); }
+    int32_t OccupiedPages() const { return m_occupied; }
+    int32_t PeakPages() const { return m_peak; }
+    void ClearTally() { m_counts = Counts(); m_peak = m_occupied; m_stats = Stats(); m_stats.peak_pages = Pages(); }
 
     /// @p sprite_id already has a place: sets @p place and @p darkens and notes it drawn in @p pass.
     bool Lookup(int32_t sprite_id, uint64_t pass, int32_t& place, bool& darkens);
@@ -75,6 +109,8 @@ public:
 private:
     struct Page {
         uint64_t busy[k_cells];   ///< bit c of row r: cell (c, r) is taken
+        // A failed width/height stays impossible until a frame leaves this page.
+        uint8_t failed_height[k_cells] = {};
         int32_t used = 0;         ///< cells taken (of the usable ones)
     };
     struct Frame {
@@ -83,11 +119,27 @@ private:
         bool darkens;
     };
     std::vector<Page> m_pages;
-    std::unordered_map<int32_t, Frame> m_frames;
+    using FramesById = std::unordered_map<int32_t, Frame>;
+    FramesById m_frames;
+    using Entry = FramesById::value_type;
+    static constexpr unsigned k_slots = 4096;
+    std::vector<Entry*> m_direct;
+    static unsigned slot(int32_t id) {
+        const uint32_t u = static_cast<uint32_t>(id);
+        return (u ^ (u >> 12) ^ (u >> 24)) & (k_slots - 1);
+    }
+    unsigned m_features = 0;
+    bool m_profile = false;
+    mutable Stats m_stats;
+    mutable bool m_recent_valid = false;
+    mutable uint64_t m_since = 0;
+    mutable int64_t m_recent = 0;
+    bool fit(Page& p, int32_t cols, int32_t rows, int32_t& col, int32_t& row);
     int32_t m_most_pages = 1;
     int32_t m_usable = k_cells;   ///< cells along the used corner's side
     uint64_t m_drop_pass = 0;
     Counts m_counts;
+    int32_t m_occupied = 0, m_peak = 0;
     /* the frames not drawn in a pass, least lately drawn first: sorted once a pass, used up as frames are dropped */
     std::vector<std::pair<uint64_t, int32_t>> m_drop_order;
     size_t m_drop_next = 0;

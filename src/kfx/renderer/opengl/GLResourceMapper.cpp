@@ -946,7 +946,7 @@ bool GLResourceMapper::RealizeGeometryBuffer(const GpuGeometryBufferDesc& desc, 
     GLenum usage = desc.dynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW;
     if (desc.initial_vertex_capacity > 0)
     {
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)desc.initial_vertex_capacity, nullptr, usage);
+        BufferData(vbo, GL_ARRAY_BUFFER, (GLsizeiptr)desc.initial_vertex_capacity, nullptr, usage);
     }
 
     for (const auto& attr : desc.attribs)
@@ -976,7 +976,7 @@ bool GLResourceMapper::RealizeGeometryBuffer(const GpuGeometryBufferDesc& desc, 
         if (ebo == 0)
         {
             ERRORLOG("GLResourceMapper::RealizeGeometryBuffer: glGenBuffers (EBO) failed");
-            glDeleteBuffers(1, &vbo);
+            DeleteBuffer(vbo);
             glDeleteVertexArrays(1, &vao);
             return false;
         }
@@ -984,7 +984,7 @@ bool GLResourceMapper::RealizeGeometryBuffer(const GpuGeometryBufferDesc& desc, 
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
         if (desc.initial_index_capacity > 0)
         {
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)desc.initial_index_capacity, nullptr, usage);
+            BufferData(ebo, GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)desc.initial_index_capacity, nullptr, usage);
         }
     }
 
@@ -1046,12 +1046,12 @@ void GLResourceMapper::DestroyGeometryBuffer(GLGeometryBuffer& buffer)
     }
     if (buffer.vbo != 0)
     {
-        glDeleteBuffers(1, &buffer.vbo);
+        DeleteBuffer(buffer.vbo);
         buffer.vbo = 0;
     }
     if (buffer.ebo != 0)
     {
-        glDeleteBuffers(1, &buffer.ebo);
+        DeleteBuffer(buffer.ebo);
         buffer.ebo = 0;
     }
     buffer.vertex_capacity = 0;
@@ -1060,6 +1060,26 @@ void GLResourceMapper::DestroyGeometryBuffer(GLGeometryBuffer& buffer)
 
 /******************************************************************************/
 // Endless Keeper (2026-12-03): the video memory report
+
+void GLResourceMapper::BufferData(GLuint id, GLenum target, GLsizeiptr size, const void* data, GLenum usage)
+{
+    glBufferData(target, size, data, usage);
+    m_buffer_sizes[id] = size;
+}
+
+void GLResourceMapper::DeleteBuffer(GLuint id)
+{
+    m_buffer_sizes.erase(id);
+    glDeleteBuffers(1, &id);
+}
+
+uint64_t GLResourceMapper::BufferBytes() const
+{
+    uint64_t total = 0;
+    for (const auto& item : m_buffer_sizes)
+        total += item.second;
+    return total;
+}
 
 uint32_t GLResourceMapper::BytesPerPixel(GpuTextureFormat f)
 {

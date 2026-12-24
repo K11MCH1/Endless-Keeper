@@ -21,11 +21,15 @@ class GLResourceMapper;
 #include <vector>
 #include <unordered_map>
 #include <array>
+#include <memory>
+
+class SpriteDecodeWorker;
 
 struct PolyPoint;
 struct BucketKindTexturedQuad;
 struct BucketKindCreatureShadow;
 class ITileAtlas;
+class GLTileAtlas;
 
 /** Creature models: a draw's rows (view pixels, depth bucket, divisor; CreatureModel.h) into clip space for a
  *  sw x sh view. */
@@ -95,11 +99,12 @@ public:
     static float shadow_softness();
     static void soften_shadow_quad(const ShadowSubmission& in, float soft, float x[4], float y[4], float u[4], float v[4]);
 
-    GLWorldViewRenderer() = default;
+    GLWorldViewRenderer();
     ~GLWorldViewRenderer() override;
 
     /** Tile atlas providing GL texture handles. Owned externally
      *  (RendererOpenGL); must outlive this. */
+    void PublishMemory(const GLTileAtlas& atlas, int width, int height, uint64_t buffers);
     void SetAtlas(ITileAtlas* atlas) { m_atlas = atlas; }
     /** Re-upload the animated tile rows of the tile atlas. Queued as a
      *  render-thread command, same shape as ClearKeeperSpriteAtlas() below --
@@ -333,6 +338,13 @@ protected:
     void kspr_pages_before_pass();
     /** Game thread (FlipBuffers): remakes the pages at the size the render thread wants. */
     void kspr_pages_at_flip();
+    virtual bool copy_sprite_pages(GpuResourceHandle from, GpuResourceHandle to, int side, int pages);
+    std::unique_ptr<SpriteDecodeWorker> m_sprite_worker;
+    const uint8_t* decode_sprite_frame(int32_t id, const uint8_t* data, int w, int h, uint8_t* local_pixels,
+        void (*decode)(uint8_t*, const uint8_t*, int, int));
+    bool m_copy_pages = false;
+    GpuResourceHandle m_growth_source = kInvalidGpuResource;
+    GpuResourceHandle m_retire_pages = kInvalidGpuResource;
     /** A place for a newly decoded frame, or -1 (no room this pass: it is drawn the slow way). */
     int32_t kspr_place_new(int32_t sprite_id, int src_w, int src_h, bool darkens);
     void log_kspr_pages(const char* when);

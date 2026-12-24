@@ -236,6 +236,19 @@ struct WorldCommandBuffers
     // Owned here so any backend's ExecuteWorldFromIR can access them without
     // coupling to backend-private arrays.
     std::vector<WorldVertex>    tile_verts;
+    // Endless Keeper: optional reuse in the same retired command slot. Keep the
+    // live vector empty after Reset so a second view never sees stale geometry.
+    struct TopHistory {
+        struct Key {
+            int32_t layer;
+            uint16_t bucket, effects;
+            uint8_t input[42]; // TileTop from block through shade, excluding the transient list link
+        };
+        std::vector<Key> keys;
+        std::vector<WorldVertex> previous;
+        int width = 0, height = 0;
+        bool recorded = false;
+    } tops;
     // Endless Keeper: particles, 6 vertices each of 10 floats (x, y, z NDC; u, v; r, g, b, a; additive)
     std::vector<float>          particle_verts;
     // Endless Keeper: coloured lights, 6 vertices each of 10 floats (x, y, z NDC; u, v; r, g, b, strength;
@@ -263,6 +276,11 @@ struct WorldCommandBuffers
         tex_quads.Reset();
         keeper_sprites.Reset();
         shadows.Reset();
+        if (tops.recorded)
+        {
+            tops.previous.swap(tile_verts);
+            tops.recorded = false;
+        }
         tile_verts.clear();
         particle_verts.clear();
         water_map[0] = 0.0f;
@@ -291,6 +309,7 @@ struct WorldCommandBuffers
         keeper_sprites.Swap(other.keeper_sprites);
         shadows.Swap(other.shadows);
         std::swap(tile_verts, other.tile_verts);
+        std::swap(tops, other.tops);
         std::swap(particle_verts, other.particle_verts);
         std::swap(light_verts, other.light_verts);
         std::swap(mesh_cmds, other.mesh_cmds);

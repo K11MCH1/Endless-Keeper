@@ -34,6 +34,7 @@
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
 #include "bflib_mouse.h"
+#include "bflib_planar.h"
 #include "bflib_sprite.h"
 #include "bflib_video.h"
 #include "bflib_vidraw.h"
@@ -267,16 +268,25 @@ void world_inventory_close(void)
     memset(iv_rect, 0, sizeof(iv_rect));
     iv_tip_slot = -1;
     iv_bar_drag = false;
-    /* the gems that sparkled have been seen */
+    /* Slot and Seen share one packet action. Leave Slot intact and remember the
+       last gem here so a delivery before the next free packet stays new. */
+    if (iv_gems() != NULL)
+        local_state.inventory_seen_through = game.world_keepsake_found[my_player_number];
+    SYNCLOG("Keepsakes: the Inventory closes");
+}
+
+void world_inventory_send_seen(void)
+{
+    const uint32_t through = local_state.inventory_seen_through;
+    local_state.inventory_seen_through = 0;
     const struct WorldKeepsakeGem *gems = iv_gems();
     uint64_t seen = 0;
     for (int i = 0; (gems != NULL) && (i < WKS_SLOTS); i++)
-        if ((gems[i].grade != 0) && ((gems[i].flags & WKSF_New) != 0))
+        if ((gems[i].grade != 0) && (gems[i].id <= through) && ((gems[i].flags & WKSF_New) != 0))
             seen |= (uint64_t)1 << i;
     if (seen != 0)
         set_players_packet_action(get_my_player(), PckA_WorldKeepsake, (uint32_t)(seen & 0xFFFFFFFFu),
             ((uint32_t)WksPk_Seen << 24) | (uint32_t)((seen >> 32) & 0xFFu), 0, 0);
-    SYNCLOG("Keepsakes: the Inventory closes");
 }
 
 /******************************************************************************/
@@ -1235,6 +1245,50 @@ TbBool world_inventory_cancel(void)
     return false;
 }
 
+/* KFX_WORLD_RAPMOUSE=T,attuneslot with KFX_KEEPSAKE_GIVE: follow the click through the
+   picker and check the worn gem after the close action has reached the game. */
+void world_inventory_attune_mouse_test(long t)
+{
+    static uint32_t picked;
+    struct TbPoint none = {0, 0};
+    if (t == 80)
+    {
+        picked = 0;
+        if (!world_inventory_modal() || iv_first * IV_COLS >= iv_n || !iv_rect[IvB_Grid][2])
+            return;
+        const struct WorldKeepsakeGem *g = &iv_gems()[iv_order[iv_first * IV_COLS]];
+        picked = g->id;
+        SYNCLOG("Attunement test: picking gem %u new %d", (unsigned)picked, !!(g->flags & WKSF_New));
+        LbMouseSetPositionInitial((iv_x + (int)((IV_GX + IV_S/2) * iv_u)) / max(1, pixel_size),
+            (iv_y + (int)((IV_GY + IV_S/2) * iv_u)) / max(1, pixel_size));
+        mouseControl(MActn_LBUTTONDOWN, &none);
+    }
+    if (!picked)
+        return;
+    if (t == 83 || t == 93)
+        mouseControl(MActn_LBUTTONUP, &none);
+    if (t == 90 && world_inventory_modal() && iv_rect[IvB_Destroy][2])
+    {
+        const int *r = iv_rect[IvB_Destroy];
+        LbMouseSetPositionInitial((r[0] + r[2]/2) / max(1, pixel_size), (r[1] + r[3]/2) / max(1, pixel_size));
+        mouseControl(MActn_LBUTTONDOWN, &none);
+    }
+    if (t == 100)
+    {
+        const struct WorldKeepsakeSet *set = world_keepsake_set_of(world_creature_window_thing());
+        const uint32_t worn = set ? set->gem[0].id : 0;
+        const struct WorldKeepsakeGem *gems = iv_gems();
+        int fresh = 0, left = 0;
+        for (int i = 0; i < WKS_SLOTS; ++i)
+        {
+            fresh += !!(gems[i].flags & WKSF_New);
+            left += gems[i].id == picked;
+        }
+        SYNCLOG("Attunement test: worn %u still in inventory %d new %d %s", (unsigned)worn, left, fresh,
+            worn == picked && !left && !fresh && !iv_on ? "PASS" : "FAIL");
+    }
+}
+
 TbBool world_inventory_inputs(void)
 {
     if (!iv_on || (iv_rect[IvB_Panel][2] == 0))
@@ -1308,7 +1362,7 @@ TbBool world_inventory_inputs(void)
             if ((creatng != NULL) && (slot_k >= 0))
             {
                 world_keepsake_send_slot(slot_k, creatng, iv_pick_slot);
-                SYNCLOG("Keepsakes: this keeper slots its gem %u (Inventory slot %d) in %s index %d, slot %d", (unsigned)iv_sel[slot_k],
+                SYNCLOG("Keepsakes: this keeper requests slotting gem %u (Inventory slot %d) in %s index %d, slot %d", (unsigned)iv_sel[slot_k],
                     slot_k, thing_model_name(creatng), (int)creatng->index, iv_pick_slot + 1);
             }
             world_inventory_close();

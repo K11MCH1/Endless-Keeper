@@ -218,6 +218,9 @@ static void rt_encounter(void)
             int lv = creature_control_get_from_thing(t)->exp_level+1;
             rt_check("leader", t->model == get_id(creature_desc,second ? "GIANT" : "KNIGHT") && lv == (high_army ? 25 : 20) &&
                 t->sprite_size == game.conf.crtr_conf.sprite_size*350/100, "%s level %d size %d",thing_model_name(t),lv,t->sprite_size);
+            rt_check("combat", calculate_correct_creature_strength(t) == compute_creature_max_strength(second ? 100 : 150, lv-1) &&
+                world_boss_damage_percent(t) == 50, "strength %ld, damage %d%%",
+                calculate_correct_creature_strength(t), (int)world_boss_damage_percent(t));
             for (int j=-16; j<=16; j++)
                 for (int i=-16; i<=16; i++)
                 {

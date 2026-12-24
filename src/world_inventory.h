@@ -19,6 +19,8 @@ extern "C" {
 void world_inventory_show(void);
 /** Closes it; the gems it showed as new are seen. */
 void world_inventory_close(void);
+/** Send the pending Seen mask after player input leaves a free action. */
+void world_inventory_send_seen(void);
 TbBool world_inventory_open(void);
 TbBool world_inventory_list_at(long x, long y);
 void world_inventory_list_scroll(int rows);
@@ -38,6 +40,7 @@ struct UiCanvas;
 void world_inventory_pick(const struct Thing *creatng, int cslot);
 /** It is choosing a gem over the creature window: it has the mouse till it closes (front_input.c get_gui_inputs). */
 TbBool world_inventory_modal(void);
+void world_inventory_attune_mouse_test(long t);
 /** The slot of this creature a gem is being chosen for (-1: none). */
 int world_inventory_pick_slot(const struct Thing *creatng);
 /** A Keepsake's picture as the Inventory has it (the floor diamond in its grade's colour), `s` pixels across, its middle
