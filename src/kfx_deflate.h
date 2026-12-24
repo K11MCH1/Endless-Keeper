@@ -22,6 +22,9 @@ int kfx_zlib_compress(void *dst, size_t *dst_len, const void *src, size_t len, i
 /** Decompresses a zlib stream into dst (room dst_room); *out_len is the length made. Thread-safe. */
 int kfx_zlib_uncompress(void *dst, size_t dst_room, const void *src, size_t len, size_t *out_len);
 
+/** Release this thread's cached decompressor before a short-lived reader exits. */
+void kfx_zlib_release_decompressor(void);
+
 #ifdef __cplusplus
 }
 #endif

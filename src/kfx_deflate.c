@@ -64,3 +64,9 @@ int kfx_zlib_uncompress(void *dst, size_t dst_room, const void *src, size_t len,
     *out_len = (size_t)rl;
     return 1;
 }
+
+void kfx_zlib_release_decompressor(void)
+{
+    libdeflate_free_decompressor(decompressor);
+    decompressor = NULL;
+}

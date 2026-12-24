@@ -135,7 +135,9 @@ void publish(const char* fname, int result)
 
 int SDLCALL preload(void*)
 {
-    return load(load_path);
+    const int result = load(load_path);
+    kfx_zlib_release_decompressor();
+    return result;
 }
 
 } // namespace
