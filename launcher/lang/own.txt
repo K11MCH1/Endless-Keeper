@@ -1,6 +1,10 @@
 # Endless Keeper launcher: the translations of its own texts (the ones KeeperFX's launcher doesn't have; those are in
 # the .po files beside this one). "[language]" then "English=Translation" lines.
 [cs]
+Experimental=Experimentální
+3D Imp model=3D model impa
+Selected=Vybráno
+Turn all off=Vypnout vše
 Updates=Aktualizace
 new=nové
 installed=nainstalováno
@@ -17,6 +21,10 @@ start the 32-bit game on 64-bit Windows too=spustit 32bitovou hru i na 64bitový
 Heartbeat sound=Zvuk tlukotu srdce
 Heartbeat volume=Hlasitost tlukotu srdce
 [de]
+Experimental=Experimentell
+3D Imp model=3D-Imp-Modell
+Selected=Ausgewählt
+Turn all off=Alle deaktivieren
 Updates=Updates
 new=neu
 installed=installiert
@@ -33,6 +41,10 @@ start the 32-bit game on 64-bit Windows too=auch unter 64-Bit-Windows das 32-Bit
 Heartbeat sound=Herzschlag-Ton
 Heartbeat volume=Herzschlag-Lautstärke
 [es]
+Experimental=Experimental
+3D Imp model=Modelo 3D del duende
+Selected=Seleccionados
+Turn all off=Desactivar todo
 Updates=Actualizaciones
 new=nueva
 installed=instalada
@@ -49,6 +61,10 @@ start the 32-bit game on 64-bit Windows too=iniciar el juego de 32 bits también
 Heartbeat sound=Sonido del latido
 Heartbeat volume=Volumen del latido
 [fr]
+Experimental=Expérimental
+3D Imp model=Modèle 3D du diablotin
+Selected=Sélection
+Turn all off=Tout désactiver
 Updates=Mises à jour
 new=nouvelle
 installed=installée
@@ -65,6 +81,10 @@ start the 32-bit game on 64-bit Windows too=lancer le jeu 32 bits même sous Win
 Heartbeat sound=Son des battements de cœur
 Heartbeat volume=Volume des battements de cœur
 [it]
+Experimental=Sperimentale
+3D Imp model=Modello 3D del folletto
+Selected=Selezionati
+Turn all off=Disattiva tutto
 Updates=Aggiornamenti
 new=nuova
 installed=installata
@@ -81,6 +101,10 @@ start the 32-bit game on 64-bit Windows too=avvia il gioco a 32 bit anche su Win
 Heartbeat sound=Suono del battito
 Heartbeat volume=Volume del battito
 [ja]
+Experimental=試験機能
+3D Imp model=インプの3Dモデル
+Selected=選択中
+Turn all off=すべてオフ
 Updates=アップデート
 new=新着
 installed=インストール済み
@@ -97,6 +121,10 @@ start the 32-bit game on 64-bit Windows too=64 ビット Windows でも 32 ビ�
 Heartbeat sound=鼓動の音
 Heartbeat volume=鼓動の音量
 [ko]
+Experimental=실험실
+3D Imp model=임프 3D 모델
+Selected=선택됨
+Turn all off=모두 끄기
 Updates=업데이트
 new=새 버전
 installed=설치됨
@@ -113,6 +141,10 @@ start the 32-bit game on 64-bit Windows too=64비트 Windows에서도 32비트 �
 Heartbeat sound=심장 박동 소리
 Heartbeat volume=심장 박동 음량
 [nl]
+Experimental=Experimenteel
+3D Imp model=3D-model van de imp
+Selected=Geselecteerd
+Turn all off=Alles uit
 Updates=Updates
 new=nieuw
 installed=geïnstalleerd
@@ -129,6 +161,10 @@ start the 32-bit game on 64-bit Windows too=start ook op 64-bits Windows het 32-
 Heartbeat sound=Hartslaggeluid
 Heartbeat volume=Volume hartslag
 [pl]
+Experimental=Eksperymentalne
+3D Imp model=Model 3D chochlika
+Selected=Wybrano
+Turn all off=Wyłącz wszystko
 Updates=Aktualizacje
 new=nowa
 installed=zainstalowana
@@ -145,6 +181,10 @@ start the 32-bit game on 64-bit Windows too=uruchom 32-bitową grę także w 64-
 Heartbeat sound=Dźwięk bicia serca
 Heartbeat volume=Głośność bicia serca
 [pt]
+Experimental=Experimental
+3D Imp model=Modelo 3D do diabrete
+Selected=Selecionados
+Turn all off=Desativar tudo
 Updates=Atualizações
 new=nova
 installed=instalada
@@ -161,6 +201,10 @@ start the 32-bit game on 64-bit Windows too=iniciar o jogo de 32 bits também no
 Heartbeat sound=Som do batimento
 Heartbeat volume=Volume do batimento
 [ru]
+Experimental=Эксперименты
+3D Imp model=3D-модель беса
+Selected=Выбрано
+Turn all off=Отключить всё
 Updates=Обновления
 new=новая
 installed=установлена
@@ -177,6 +221,10 @@ start the 32-bit game on 64-bit Windows too=запускать 32-битную �
 Heartbeat sound=Звук сердцебиения
 Heartbeat volume=Громкость сердцебиения
 [uk]
+Experimental=Експерименти
+3D Imp model=3D-модель біса
+Selected=Вибрано
+Turn all off=Вимкнути все
 Updates=Оновлення
 new=нова
 installed=встановлена
@@ -193,6 +241,10 @@ start the 32-bit game on 64-bit Windows too=запускати 32-бітну г�
 Heartbeat sound=Звук серцебиття
 Heartbeat volume=Гучність серцебиття
 [zh-hans]
+Experimental=实验功能
+3D Imp model=小鬼 3D 模型
+Selected=已选
+Turn all off=全部关闭
 Updates=更新
 new=新版本
 installed=已安装

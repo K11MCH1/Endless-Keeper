@@ -33,6 +33,7 @@
 #include <thread>
 #include <vector>
 #include "engine_view.h"
+#include "experiments.h"
 #include "fx.h"
 #include "heart_sound.h"
 #include "migrate.h"
@@ -338,7 +339,7 @@ static std::filesystem::file_time_type g_previous_log;
 #endif
 /* test hook EKL_TEST="shot=<file.bmp>;after=<seconds>;settings=<tab>;size=<w>x<h>": the window as drawn, saved after that
    long (then the launcher closes), with Settings open on that tab */
-static std::string t_shot, t_tab;
+static std::string t_shot, t_tab, t_experiment;
 static bool t_bare = false; /* "bare=1": the battle alone */
 static bool t_scroll_end = false; /* "scroll=max": the settings page shown scrolled to its foot */
 static float t_scroll_at = -1.0f; /* "scroll=0.5": ... or that far down it (0 top, 1 foot) */
@@ -873,6 +874,43 @@ static std::string game_arguments()
     return args;
 }
 
+static std::vector<std::string> game_experiments()
+{
+    auto env = experiments::environment(g_lcfg);
+    if (std::find(env.begin(), env.end(), "KFX_FRAME_DIR=sprite-cache") != env.end())
+        SDL_CreateDirectory(narrow(g_game_dir + L"/sprite-cache").c_str());
+    return env;
+}
+
+#ifdef _WIN32
+// Both Play and --play use a private Unicode environment. Leave the launcher,
+// its background game and the updater untouched.
+static bool start_game(const std::wstring &exe, PROCESS_INFORMATION &pi)
+{
+    std::wstring cmd = L"\"" + exe + L"\"" + widen(game_arguments());
+    wchar_t *base = GetEnvironmentStringsW();
+    if (!base) return false;
+    std::vector<std::wstring> entries;
+    for (const wchar_t *p = base; *p; p += wcslen(p) + 1)
+        if (_wcsnicmp(p, L"EK_FROM_LAUNCHER=", 17) != 0)
+            entries.emplace_back(p);
+    FreeEnvironmentStringsW(base);
+    entries.emplace_back(L"EK_FROM_LAUNCHER=1");
+    for (const auto &entry : game_experiments()) entries.push_back(widen(entry));
+    std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+        return _wcsicmp(a.c_str(), b.c_str()) < 0;
+    });
+    std::vector<wchar_t> block;
+    for (const auto &entry : entries)
+        block.insert(block.end(), entry.c_str(), entry.c_str() + entry.size() + 1);
+    block.push_back(0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    return CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_UNICODE_ENVIRONMENT,
+                          block.data(), g_game_dir.c_str(), &si, &pi) != FALSE;
+}
+#endif
+
 static void play()
 {
 #ifdef _WIN32
@@ -885,13 +923,8 @@ static void play()
         return;
     }
     engine_view_pause(); /* the background's game makes way for the real one */
-    std::wstring cmd = L"\"" + exe + L"\"" + widen(game_arguments());
-    SetEnvironmentVariableW(L"EK_FROM_LAUNCHER", L"1"); /* (the game never hands back to a launcher: ek_handover.c, audit 2026-11-28) */
-    STARTUPINFOW si;
     PROCESS_INFORMATION pi;
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, g_game_dir.c_str(), &si, &pi))
+    if (!start_game(exe, pi))
     {
         char buf[128];
         snprintf(buf, sizeof(buf), "The game could not be started (error %lu).", (unsigned long)GetLastError());
@@ -901,7 +934,7 @@ static void play()
     }
     CloseHandle(pi.hThread);
     g_game_process = pi.hProcess;
-    engine_view_note(("Play: started " + narrow(cmd)).c_str());
+    engine_view_note(("Play: started " + narrow(exe) + game_arguments()).c_str());
 #else
     if (g_game_process) return;
     if (g_missing_game)
@@ -917,7 +950,7 @@ static void play()
     engine_view_pause();
     std::error_code ec;
     g_previous_log = std::filesystem::last_write_time("keeperfx.log", ec);
-    g_game_process = linux_launcher::play(game_exe(), game_arguments(), g_message);
+    g_game_process = linux_launcher::play(game_exe(), game_arguments(), g_message, game_experiments());
     if (!g_game_process)
     {
         engine_view_resume();
@@ -1316,6 +1349,86 @@ static void heading(const char *text)
     ImGui::Separator();
 }
 
+static void experiment_help(const char *text)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, C_TEXT_DIM);
+    ImGui::TextWrapped("%s", T(text));
+    ImGui::PopStyleColor();
+}
+
+static void experimental_settings(float foot)
+{
+    using namespace experiments;
+    int count = s_cfg.flag("CREATURE_MODELS", false) ? 1 : 0;
+    for (const auto &option : options) count += s_lcfg.flag(option.key, false);
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%s  %d", T("Selected"), count);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!count);
+    if (ImGui::Button(T("Turn all off")))
+    {
+        if (s_cfg.flag("CREATURE_MODELS", false)) s_cfg.set("CREATURE_MODELS", "OFF");
+        for (const auto &option : options)
+            if (s_lcfg.flag(option.key, false)) s_lcfg.set(option.key, "FALSE");
+    }
+    ImGui::EndDisabled();
+    experiment_help("Try one at a time. Save changes and launch the game again to apply them.");
+    if (!ImGui::BeginTabBar("experiments", ImGuiTabBarFlags_FittingPolicyScroll)) return;
+    const struct { Group group; const char *name; } groups[] = {
+        {Sprites, "Sprites"}, {Terrain, "Terrain"}, {Vulkan, "Vulkan"}, {Saves, "Saving"}, {Loading, "Loading"}
+    };
+    for (const auto &group : groups)
+    {
+        if (!ImGui::BeginTabItem(titled(group.name).c_str(), nullptr,
+                t_experiment == group.name ? ImGuiTabItemFlags_SetSelected : 0)) continue;
+        ImGui::BeginChild(group.name, ImVec2(0, -foot));
+        if (t_scroll_end || t_scroll_at >= 0.0f)
+            ImGui::SetScrollY(ImGui::GetScrollMaxY() * (t_scroll_end ? 1.0f : t_scroll_at));
+        if (group.group == Sprites)
+        {
+            bool models = s_cfg.flag("CREATURE_MODELS", false);
+            if (ImGui::Checkbox(T("3D Imp model"), &models)) s_cfg.set("CREATURE_MODELS", models ? "ON" : "OFF");
+            experiment_help("Use the 3D model in the dungeon view when it is installed.");
+        }
+        if (group.group == Vulkan && _stricmp(s_cfg.get("RENDERER", "VULKAN").c_str(), "VULKAN"))
+            experiment_help("Select Vulkan in Graphics to use these options.");
+        for (const auto &option : options)
+        {
+            if (option.group != group.group) continue;
+            ImGui::Spacing();
+            bool enabled = s_lcfg.flag(option.key, false);
+            if (ImGui::Checkbox(T(option.label), &enabled)) experiments::select(s_lcfg, option, enabled);
+            experiment_help(option.help);
+            if (!enabled) continue;
+            ImGui::PushStyleColor(ImGuiCol_Text, C_GOLD);
+            if ((option.requires_settings & Cores) && !_stricmp(s_cfg.get("RENDER_THREADS", "OFF").c_str(), "OFF"))
+                ImGui::TextWrapped("%s", T("Set Drawing cores to Auto or Full below."));
+            if ((option.requires_settings & Relief) && !_stricmp(s_cfg.get("SPRITE_RELIEF", "OFF").c_str(), "OFF"))
+                ImGui::TextWrapped("%s", T("Enable Creature relief below."));
+            if ((option.requires_settings & Direct) && s_cfg.flag("BUILTIN_SERVER", true))
+                ImGui::TextWrapped("%s", T("Enable Direct single player below."));
+            ImGui::PopStyleColor();
+        }
+        if (group.group == Terrain || group.group == Saves || group.group == Sprites)
+        {
+            heading("Related settings");
+            experiment_help("These settings also affect normal play. Turning off experiments leaves them unchanged.");
+            if (group.group != Sprites)
+            {
+                cfg_check(s_cfg, "Direct single player", "BUILTIN_SERVER", true, true);
+                experiment_help("Bypass the built-in server in single-player Endless worlds.");
+            }
+            if (group.group != Saves)
+                cfg_combo(s_cfg, "Drawing cores", "RENDER_THREADS", "OFF", {{"OFF", "Off"}, {"AUTO", "Auto"}, {"FULL", "Full"}});
+            if (group.group == Sprites)
+                cfg_combo(s_cfg, "Creature relief (AI depth maps)", "SPRITE_RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
+        }
+        ImGui::EndChild();
+        ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+}
+
 static void settings_window(float w, float h)
 {
     const ImVec2 size(std::min(w - 40 * S, 820 * S), std::min(h - 40 * S, 640 * S));
@@ -1328,7 +1441,7 @@ static void settings_window(float w, float h)
     if (!open)
         return;
     const float foot = 52 * S;
-    if (ImGui::BeginTabBar("tabs"))
+    if (ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_FittingPolicyScroll))
     {
         if (ImGui::BeginTabItem(titled("Game").c_str(), nullptr, tab_flags("Game")))
         {
@@ -1518,7 +1631,6 @@ static void settings_window(float w, float h)
                     cfg_combo(s_cfg, "Ice and snow edges (blend into floors)", "ICE_EDGES", "ON", {{"OFF", "Off"}, {"ON", "On"}});
                     cfg_combo(s_cfg, "Heat shimmer (over lava)", "HEAT_SHIMMER", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
                     heading("Creatures and sprites");
-                    cfg_combo(s_cfg, "3D creatures", "CREATURE_MODELS", "OFF", {{"OFF", "Off"}, {"ON", "On"}});
                     cfg_combo(s_cfg, "Sprites", "SPRITE_UPSCALING", "ORIGINAL", {{"ORIGINAL", "Original"}, {"UPSCALED", "Upscaled"}});
                     cfg_combo(s_cfg, "Edge smoothing (sprites)", "EDGE_SMOOTHING", "OFF", {{"OFF", "Off"}, {"XBRZ", "xBRZ"}, {"NEURAL", "Neural"}, {"CRISP", "Crisp"}});
                     cfg_combo(s_cfg, "Creature relief (AI depth maps)", "SPRITE_RELIEF", "OFF", {{"OFF", "Off"}, {"LOW", "Low"}, {"MEDIUM", "Medium"}, {"HIGH", "High"}});
@@ -1599,6 +1711,11 @@ static void settings_window(float w, float h)
             if (ImGui::Button(titled("Show launcher command line options").c_str()))
                 g_show_options = true;
             ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(titled("Experimental").c_str(), nullptr, tab_flags("Experimental")))
+        {
+            experimental_settings(foot);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem(titled("API").c_str(), nullptr, tab_flags("API")))
@@ -2450,20 +2567,15 @@ int main(int argc_in, char **argv_in)
     {
 #ifdef _WIN32
         const std::wstring exe = game_exe();
-        std::wstring cmd = L"\"" + exe + L"\"" + widen(game_arguments());
-        SetEnvironmentVariableW(L"EK_FROM_LAUNCHER", L"1"); /* (see above: no hand-back) */
-        STARTUPINFOW si;
         PROCESS_INFORMATION pi;
-        memset(&si, 0, sizeof(si));
-        si.cb = sizeof(si);
-        if (CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, g_game_dir.c_str(), &si, &pi))
+        if (start_game(exe, pi))
         {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
             return 0;
         }
 #else
-        if (linux_launcher::play(game_exe(), game_arguments(), g_message)) return 0;
+        if (linux_launcher::play(game_exe(), game_arguments(), g_message, game_experiments())) return 0;
         SDL_Log("%s", g_message.c_str());
         return 1;
 #endif
@@ -2601,6 +2713,7 @@ int main(int argc_in, char **argv_in)
                 if (key == "shot") t_shot = val;
                 else if (key == "after") t_after = (float)atof(val.c_str());
                 else if (key == "settings") t_tab = val;
+                else if (key == "experiment") t_experiment = val;
                 else if (key == "bare") t_bare = true;
                 else if (key == "scroll") { t_scroll_end = (val == "max"); if (!t_scroll_end) t_scroll_at = (float)atof(val.c_str()); }
                 else if (key == "advanced") t_advanced = true;

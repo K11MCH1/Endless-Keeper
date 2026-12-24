@@ -61,17 +61,24 @@ bool init(std::wstring &exe, std::wstring &dir)
 }
 
 // posix_spawn avoids running allocator or SDL code after fork in a threaded process.
-pid_t spawn(std::vector<std::string> args, int output)
+pid_t spawn(std::vector<std::string> args, int output, const std::vector<std::string> &environment)
 {
     std::vector<char *> argv;
     for (auto &arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
+    std::vector<char *> env;
+    if (!environment.empty())
+    {
+        for (char **p = environ; *p; ++p) env.push_back(*p);
+        for (const auto &entry : environment) env.push_back(const_cast<char *>(entry.c_str()));
+        env.push_back(nullptr);
+    }
     posix_spawn_file_actions_t actions;
     int err = posix_spawn_file_actions_init(&actions);
     if (err) { errno = err; return 0; }
     if (output >= 0) err = posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO);
     pid_t pid = 0;
-    if (!err) err = posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+    if (!err) err = posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(), env.empty() ? environ : env.data());
     posix_spawn_file_actions_destroy(&actions);
     if (err) { errno = err; return 0; }
     return pid;
@@ -84,7 +91,7 @@ bool finished(pid_t pid, int &status)
     return result == pid || (result < 0 && errno == ECHILD);
 }
 
-pid_t play(const std::wstring &exe, const std::string &options, std::string &error)
+pid_t play(const std::wstring &exe, const std::string &options, std::string &error, const std::vector<std::string> &environment)
 {
     // Preserve quoted values and escaped spaces. Never interpret options as a shell command.
     std::vector<std::string> args{narrow(exe)};
@@ -110,7 +117,7 @@ pid_t play(const std::wstring &exe, const std::string &options, std::string &err
     if (quote) { error = "Unclosed quote in Game launch options."; return 0; }
     if (active) args.push_back(token);
     args.insert(args.end(), extra.begin(), extra.end());
-    pid_t pid = spawn(std::move(args));
+    pid_t pid = spawn(std::move(args), -1, environment);
     if (!pid) error = std::string("Cannot start endlesskeeper. ") + strerror(errno);
     return pid;
 }
