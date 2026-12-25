@@ -359,9 +359,13 @@ static GameTurn wb_fight_start;
    world_boss_until its last; the boss's thing in the game state stays 0 until it is there. */
 #define WB_TRAVEL_TURNS (3 * 20)
 #define WB_TRAVEL_LEAD 4
+#define WB_PREP_CHUNKS_TURN 3                         /* max arena chunks loaded per turn during journey */
+#define WB_LIGHT_STRIPS 4                             /* arena lighting split across this many turns */
 #define WB_HOME_TURNS (2 * 20)                        /* the loading screen on the way home (this machine's own) */
 static uint8_t wb_travel;                             /* 0: no journey; 1: the screens are up, the teams still at
                                                          home; 2: the teams are in the arena, the boss not yet */
+static uint8_t wb_prep_stage;                         /* transient journey prep: 0 chunks, 1 slabs, 2 light, 3 teams */
+static uint8_t wb_light_strip;
 /* The way home: a keeper's views are held at its Dungeon Heart until this turn. A joined machine sends where its view
    is with every packet, as a place modulo 170 slabs that the server reads as the one nearest its own copy of that
    camera: a packet sent from the arena that arrives after the server has taken the view home is read as a place a
@@ -1150,9 +1154,25 @@ static int wb_gate_x(int side, int x1, int x2)
     return side ? x2 - 6 : x1 + 6;
 }
 
+static void wb_light_arena_strip(int strip, int total)
+{
+    MapSlabCoord x1, y1, x2, y2;
+    if (!wb_engine_box(&x1, &y1, &x2, &y2) || (total <= 0))
+        return;
+    const MapSubtlCoord sx1 = slab_subtile(x1 - WB_WALL, 0);
+    const MapSubtlCoord sx2 = slab_subtile(x2 + WB_WALL, 2);
+    const MapSubtlCoord sy_min = slab_subtile(y1 - WB_WALL, 0);
+    const MapSubtlCoord sy_max = slab_subtile(y2 + WB_WALL, 2);
+    const long rows = (long)(sy_max - sy_min + 1);
+    const MapSubtlCoord sy1 = sy_min + (MapSubtlCoord)((rows * strip) / total);
+    const MapSubtlCoord sy2 = (strip + 1 >= total) ? sy_max : (sy_min + (MapSubtlCoord)((rows * (strip + 1)) / total) - 1);
+    if (sy1 <= sy2)
+        light_render_area_now(sx1, sy1, sx2, sy2);
+}
+
 /* Four independently bevelled corners remove at most 84 of 1089 slabs.
  * Even the shortest diagonal leaves both gates over four slabs inside. */
-static TbBool wb_cut_arena(void)
+static TbBool wb_cut_arena(TbBool light_now)
 {
     world_load_chunks_round_world(WB_ARENA_X, WB_ARENA_Y, 2);
     MapSlabCoord x1, y1, x2, y2;
@@ -1182,8 +1202,10 @@ static TbBool wb_cut_arena(void)
     }
     else
     {
-        for (int y = y1 - WB_WALL; y <= y2 + WB_WALL; y++)
-            for (int x = x1 - WB_WALL; x <= x2 + WB_WALL; x++)
+        const int bx1 = x1 - WB_WALL, by1 = y1 - WB_WALL;
+        const int bx2 = x2 + WB_WALL, by2 = y2 + WB_WALL;
+        for (int y = by1; y <= by2; y++)
+            for (int x = bx1; x <= bx2; x++)
             {
                 *slab_ext_ptr(get_slab_number(x,y)) = *slab_ext_initial_ptr(get_slab_number(x,y)) = 0;
                 const int dx = min(x-x1, x2-x), dy = min(y-y1, y2-y);
@@ -1201,12 +1223,20 @@ static TbBool wb_cut_arena(void)
                 struct SlabMap *slb = get_slabmap_block(x,y);
                 if (slabmap_block_invalid(slb))
                     return false;
-                if (slb->kind != want || slabmap_owner(slb) != owner)
-                {
-                    place_slab_type_on_map(want, slab_subtile_center(x), slab_subtile_center(y), owner, 0);
-                    do_slab_efficiency_alteration(x,y);
-                }
+                slb->kind = alter_rock_style(want, x, y, owner);
+                set_slab_owner(x, y, owner);
             }
+        for (int y = by1; y <= by2; y++)
+            for (int x = bx1; x <= bx2; x++)
+            {
+                struct SlabMap *slb = get_slabmap_block(x,y);
+                place_single_slab_type_on_map(slb->kind, x, y, slabmap_owner(slb));
+                do_slab_efficiency_alteration(x, y);
+            }
+        panel_map_update(slab_subtile(bx1, 0), slab_subtile(by1, 0),
+            (bx2 - bx1 + 1) * STL_PER_SLB, (by2 - by1 + 1) * STL_PER_SLB);
+        update_blocks_in_area(slab_subtile(bx1 - 1, 0), slab_subtile(by1 - 1, 0),
+            slab_subtile(bx2 + 1, 2), slab_subtile(by2 + 1, 2));
         for (int i = 0; i < 4; i++)
         {
             const int x = (i&1) ? x2 : x1, y = (i&2) ? y2 : y1;
@@ -1222,11 +1252,13 @@ static TbBool wb_cut_arena(void)
             for (int x = x1+4; x <= x2-4; x += 6)
                 wb_furnish("CANDLESTCK", x, y);
     }
-    wb_arena_cut = true;
-    /* its light, now: a dedicated server works light out only round its own view, so the arena's pages would go to
-       the players unlit */
-    light_render_area_now(slab_subtile(x1 - WB_WALL, 0), slab_subtile(y1 - WB_WALL, 0), slab_subtile(x2 + WB_WALL, 2),
-        slab_subtile(y2 + WB_WALL, 2));
+    if (light_now)
+    {
+        wb_arena_cut = true;
+        /* its light, now: a dedicated server works light out only round its own view, so the arena's pages would go to
+           the players unlit */
+        wb_light_arena_strip(0, 1);
+    }
     SYNCLOG("World boss: the arena is cut at engine slabs (%d,%d)-(%d,%d)", (int)x1, (int)y1, (int)x2, (int)y2);
     return true;
 }
@@ -2328,6 +2360,8 @@ static void wb_start_fight(void)
     game.world_boss_hp = 0;
     game.world_boss_hp_max = 0;
     wb_travel = 1;
+    wb_prep_stage = 0;
+    wb_light_strip = 0;
     game.world_boss_phase = WBP_Fight;
     game.world_boss_until = game.play_gameturn + WB_TRAVEL_TURNS;
     SYNCLOG("World boss: the round starts: %d players are on their way to the arena (%d turns behind the loading screen)",
@@ -2338,10 +2372,8 @@ static void wb_start_fight(void)
  *  at its own place near a corner (wb_spot), its view with them. False: there is no arena (the round is off). */
 static TbBool wb_teams_arrive(void)
 {
-    if ((game.world_boss_arena_x == 0 && game.world_boss_arena_y == 0) || !wb_cut_arena())
-        return false;
     MapSlabCoord x1, y1, x2, y2;
-    if (!wb_engine_box(&x1, &y1, &x2, &y2))
+    if ((game.world_boss_arena_x == 0 && game.world_boss_arena_y == 0) || !wb_engine_box(&x1, &y1, &x2, &y2))
         return false;
     int moved = 0;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
@@ -2501,15 +2533,67 @@ static TbBool wb_boss_arrives(void)
 static void wb_journey_turn(void)
 {
     const GameTurnDelta left = (GameTurnDelta)(game.world_boss_until - game.play_gameturn);
-    if ((wb_travel == 1) && (left <= WB_TRAVEL_TURNS - WB_TRAVEL_LEAD))
+    if (wb_travel == 1)
     {
-        if (wb_teams_arrive())
-            wb_travel = 2;
-        else
+        /* Spread arena chunk loading, slab cutting, and lighting across the journey turns behind the loading screen
+           so joiners staying in their dungeons do not stall or lag when the host enters a World Boss event. */
+        const TbBool hurry = (left <= 6);
+        if (wb_prep_stage == 0)
         {
-            SYNCLOG("World boss: there is no arena: everyone stays home, and the event is ready again");
-            wb_end(false);
-            return;
+            if (hurry)
+            {
+                world_load_chunks_round_world(WB_ARENA_X, WB_ARENA_Y, 2);
+                wb_prep_stage = 1;
+            }
+            else if (world_load_chunks_round_world_step(WB_ARENA_X, WB_ARENA_Y, 2, WB_PREP_CHUNKS_TURN) == 0)
+                wb_prep_stage = 1;
+        }
+        if ((wb_prep_stage == 1) && (hurry || (left <= WB_TRAVEL_TURNS - WB_TRAVEL_LEAD)))
+        {
+            if ((game.world_boss_arena_x == 0 && game.world_boss_arena_y == 0) || !wb_cut_arena(hurry))
+            {
+                SYNCLOG("World boss: there is no arena: everyone stays home, and the event is ready again");
+                wb_end(false);
+                return;
+            }
+            wb_light_strip = 0;
+            wb_prep_stage = hurry ? 3 : 2;
+            if (!hurry)
+            {
+                wb_bound_cameras();
+                return;
+            }
+        }
+        if (wb_prep_stage == 2)
+        {
+            if (hurry)
+            {
+                wb_light_arena_strip(0, 1);
+                wb_arena_cut = true;
+                wb_prep_stage = 3;
+            }
+            else
+            {
+                wb_light_arena_strip(wb_light_strip, WB_LIGHT_STRIPS);
+                if (++wb_light_strip >= WB_LIGHT_STRIPS)
+                {
+                    wb_arena_cut = true;
+                    wb_prep_stage = 3;
+                }
+                wb_bound_cameras();
+                return;
+            }
+        }
+        if (wb_prep_stage == 3)
+        {
+            if (wb_teams_arrive())
+                wb_travel = 2;
+            else
+            {
+                SYNCLOG("World boss: there is no arena: everyone stays home, and the event is ready again");
+                wb_end(false);
+                return;
+            }
         }
     }
     wb_bound_cameras();
@@ -6706,6 +6790,8 @@ void world_boss_reset(void)
     wb_arena_cut = false;
     wb_boss_idx = 0;
     wb_travel = 0;
+    wb_prep_stage = 0;
+    wb_light_strip = 0;
     wb_waiting_apart = false;
     memset(wb_home_pin, 0, sizeof(wb_home_pin));
     world_curtain_reset();

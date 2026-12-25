@@ -48,6 +48,8 @@
 #include "world_misdeeds.h"
 #include "world_game_menu.h"
 #include "world_sword.h"
+#include "world_social.h"
+#include "world_faction_pick.h"
 #include "world_progress.h"
 #include "world_pentagram.h"
 #include "builtin_server.h"
@@ -222,6 +224,10 @@ static TbError handle_chat_message(NetUserId source, char *read_pos, size_t mess
             /* The requesting Keeper only. A status reply is never chat. */
         } else if (world_sword_net_notice(message)) {
             /* endless worlds: the server puts this player into a raid's hero (world_sword.c); not chat */
+        } else if (world_social_net_notice(message)) {
+            /* endless worlds: top-of-screen notice from Social rules (e.g. unfriend blocked while on ally's land) */
+        } else if (world_faction_pick_net_notice(message)) {
+            /* endless worlds: server asks new online joiner to choose Keeper or Undead before generating a dungeon */
         } else {
             world_client_test_notice(message); /* (test switch) */
             char buf[640];
@@ -232,6 +238,10 @@ static TbError handle_chat_message(NetUserId source, char *read_pos, size_t mess
                 message_add(MsgType_Blank, 0, shown);
         }
         return Lb_OK;
+    }
+    if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && (source < MAX_NET_CONNECTIONS)
+     && world_faction_pick_server_request((int)source, message)) {
+        return Lb_OK; /* endless worlds: new joiner's faction choice before dungeon creation; not chat */
     }
     if ((netstate.my_id == SERVER_ID) && (source != SERVER_ID) && (source < MAX_NET_USERS)
      && builtin_server_save_request((int)source, message)) {

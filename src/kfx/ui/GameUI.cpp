@@ -30,6 +30,7 @@
 #include "world_touch.h"
 #include "world_side_panel.h"
 #include "world_game_menu.h"
+#include "roomspace.h"
 #include "world_pentagram_screen.h"
 #include "world_social_screen.h"
 #include "world_reaper.h"
@@ -116,6 +117,8 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
         world_inventory_draw(); /* endless: the Keepsakes Inventory (a Treasury's gem; the Library's slots) */
     world_touch_draw(!window_on_top && !pentagram && !world_inventory_open());
     world_level_book_draw(); /* endless: the spellbook over the Library the Hand is on, under the Hand */
+    if (!window_on_top && !pentagram)
+        roomspace_draw_highlight_size();
     world_hand_draw_hover(); /* endless: the open Hand over the Soul Container's picture and the book */
     draw_power_hand();
     world_game_menu_draw(); /* endless (2026-12-08): the Game Menu over everything (world_game_menu.c) */

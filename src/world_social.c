@@ -51,6 +51,8 @@
 #include "world_stream.h"
 #include "world_progress.h"
 #include "world_social_screen.h"
+#include "gui_topmsg.h"
+#include "server_admin.h"
 #include "post_inc.h"
 
 #define WS (game.world_social)
@@ -58,6 +60,7 @@
 /* a notice's event: an Information event whose target says so (the kind in bits 8-15, the other player below) */
 #define WS_EVENT_MASK 0xFFFF0000
 #define WS_EVENT_BASE 0x534F0000
+#define WS_UNFRIEND_MARK "\x01SU"
 enum { WsN_Request = 1, WsN_Accepted = 2 };
 
 static int ws_icon; /* the notice's first icon (0: none) */
@@ -407,6 +410,37 @@ static void ws_notice(PlayerNumber to, int kind, PlayerNumber from)
         event->icon_idx = (short)ws_icon;
 }
 
+static void ws_tell_unfriend_blocked_here(void)
+{
+    show_onscreen_msg(4 * turns_per_second, "%s",
+        world_text("You can only unfriend when all creatures are off each other's claimed land."));
+}
+
+static void ws_tell_unfriend_blocked(PlayerNumber p)
+{
+    if ((p == my_player_number) && !netstate_dedicated())
+    {
+        ws_tell_unfriend_blocked_here();
+        return;
+    }
+    if (netstate_is_server())
+    {
+        for (NetUserId u = SERVER_ID + 1; u < MAX_NET_USERS; u++)
+        {
+            if (get_net_user_player_number(u) == p)
+                server_admin_notice(u, WS_UNFRIEND_MARK);
+        }
+    }
+}
+
+TbBool world_social_net_notice(const char *text)
+{
+    if ((text == NULL) || (strncmp(text, WS_UNFRIEND_MARK, sizeof(WS_UNFRIEND_MARK) - 1) != 0))
+        return false;
+    ws_tell_unfriend_blocked_here();
+    return true;
+}
+
 static void ws_befriend(PlayerNumber a, PlayerNumber b)
 {
     if ((a < 0) || (b < 0) || (a >= PLAYERS_MAX) || (b >= PLAYERS_MAX))
@@ -498,6 +532,7 @@ void world_social_packet(PlayerNumber p, int what, long target)
         if (!world_social_apart(p, q))
         {
             SYNCLOG("World social: players %d and %d stay friends: a creature of one is on the other's claimed ground", (int)p, (int)q);
+            ws_tell_unfriend_blocked(p);
             return;
         }
         ws_unfriend(p, q);

@@ -612,6 +612,8 @@ struct Game {
     uint16_t wind_free_head;
     uint16_t sh_reports;
     struct ShIntel sh_intel[SH_INTEL];
+    /** Per-player faction override in online worlds (0: inherit world_game_rules.faction; 1: Keeper; 2: Undead). */
+    uint8_t world_player_faction[PLAYERS_MAX];
 };
 
 #pragma pack()

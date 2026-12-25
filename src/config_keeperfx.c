@@ -82,6 +82,7 @@ unsigned long features_enabled = 0;
 static unsigned char parchment_map_fade_turns = 0;
 int full_map_max_zoom = 100; /* FULL_MAP_MAX_ZOOM */
 TbBool simple_far_view = false; /* SIMPLE_FAR_VIEW */
+int highlight_limit = 9; /* HIGHLIGHT_LIMIT */
 unsigned char viewport_mode = VpMode_Original;
 unsigned char window_style = WinStyle_Modern;
 unsigned short ui_scale_percent = 100;
@@ -280,6 +281,7 @@ const struct NamedCommand conf_commands[] = {
   {"SHOW_SLAP_BUTTON"              , 145},
   {"SHOW_GO_TO_HEART_BUTTON"       , 146},
   {"SHOW_POSSESS_CHAMPION_BUTTON"  , 147},
+  {"HIGHLIGHT_LIMIT"               , 148},
   {"SHARPEN"                       , 80},
   {"SPRITE_UPSCALING"              , 81},
   {"CREATURE_MODELS"               , 82},
@@ -1600,6 +1602,17 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
               break;
           }
           render_threads_mode = i - 1;
+          break;
+      case 148: // HIGHLIGHT_LIMIT: max slab width/height for rectangular digging highlights (9..100)
+          i = 0;
+          if (get_conf_parameter_single(buf, &pos, len, word_buf, sizeof(word_buf)) > 0)
+              i = atoi(word_buf);
+          if ((i < 9) || (i > 100))
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          highlight_limit = i;
           break;
       case 142: // FULL_MAP_MAX_ZOOM: how far out the endless world's full map zooms, 100 (its old farthest, 4 pixels a
                 // slab at 1080 lines) to 200 (twice as far across); gui_parchment.c (2026-12-11)

@@ -96,12 +96,24 @@ static TbBool wb_keep_build(int x1,int y1)
             const SlabKind kind = c==' ' ? SlbT_ROCK : c=='#' ? SlbT_WALLDRAPE : c=='T' ? SlbT_WALLTORCH :
                 c=='~' || c=='o' ? SlbT_WATER : SlbT_CLAIMED;
             const int pack = c==' ' ? 1 : c=='o' ? 20 : c==':' || c=='#' || c=='T' ? 13 : 11;
-            if (slabmap_block_invalid(get_slabmap_block(x,y)))
+            struct SlabMap *slb = get_slabmap_block(x,y);
+            if (slabmap_block_invalid(slb))
                 return false;
             *slab_ext_ptr(get_slab_number(x,y)) = *slab_ext_initial_ptr(get_slab_number(x,y)) = pack;
             const PlayerNumber owner = kind==SlbT_ROCK || kind==SlbT_WATER ? game.neutral_player_num : PLAYER_GOOD;
-            place_slab_type_on_map(kind,slab_subtile_center(x),slab_subtile_center(y),owner,0);
+            slb->kind = alter_rock_style(kind, x, y, owner);
+            set_slab_owner(x, y, owner);
         }
+    for (int j=0; j<73; ++j)
+        for (int i=0; i<39; ++i)
+        {
+            const int x=x1+i, y=y1+j;
+            struct SlabMap *slb = get_slabmap_block(x,y);
+            place_single_slab_type_on_map(slb->kind, x, y, slabmap_owner(slb));
+        }
+    panel_map_update(slab_subtile(x1, 0), slab_subtile(y1, 0), 39 * STL_PER_SLB, 73 * STL_PER_SLB);
+    update_blocks_in_area(slab_subtile(x1 - 1, 0), slab_subtile(y1 - 1, 0),
+        slab_subtile(x1 + 39, 2), slab_subtile(y1 + 73, 2));
     for (int j=0; j<73; ++j)
         for (int i=0; i<39; ++i)
         {

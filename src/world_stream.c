@@ -139,6 +139,7 @@
 #define XXH_INLINE_ALL
 #include "../deps/xxhash/xxhash.h"
 #include "world_boss.h"
+#include "world_faction_pick.h"
 #include "world_risen.h"
 #include "world_truce.h"
 #include "world_game_rules.h"
@@ -873,30 +874,36 @@ static size_t keeper_slots_extended(TbBool network, const PlayerNumber **slots)
 static const PlayerNumber world_seats_9[] = {0, 1, 2, 3, 6, 7};
 static PlayerNumber world_seats_ext[PLAYERS_MAX];
 
-/** Endless worlds have no Reveal Map box (2026-11-12): one of the others takes its place, chosen by the place (the
- *  generator's weights without it: Steal Hero 2, Multiply 1, Increase Level 3, Make Safe 1, Heal All 2). */
+/** Endless worlds have no Reveal Map or Multiply Creatures boxes (2026-11-12, 2026-12-25): one of the others takes
+ *  its place, chosen by the place (the generator's weights without them: Steal Hero 2, Increase Level 3, Make Safe 1,
+ *  Heal All 2). */
 ThingModel world_box_kind(ThingModel model, MapCoord x, MapCoord y)
 {
-    static long revmap = -2;
+    static long revmap = -2, multply = -2;
     if (revmap == -2)
         revmap = get_id(object_desc, "SPECBOX_REVMAP");
-    if ((revmap <= 0) || (model != (ThingModel)revmap) || !world_mode_active())
+    if (multply == -2)
+        multply = get_id(object_desc, "SPECBOX_MULTPLY");
+    if (!world_mode_active() || (((revmap <= 0) || (model != (ThingModel)revmap)) &&
+        ((multply <= 0) || (model != (ThingModel)multply))))
         return model;
-    static const char *const names[9] = {"SPECBOX_STEALHR", "SPECBOX_STEALHR", "SPECBOX_MULTPLY", "SPECBOX_INCLEV",
+    static const char *const names[8] = {"SPECBOX_STEALHR", "SPECBOX_STEALHR", "SPECBOX_INCLEV",
         "SPECBOX_INCLEV", "SPECBOX_INCLEV", "SPECBOX_MKSAFE", "SPECBOX_HEALALL", "SPECBOX_HEALALL"};
     uint64_t h = (uint64_t)(uint32_t)x * 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uint32_t)y * 0xC2B2AE3D27D4EB4FULL;
     h ^= h >> 31;
-    const long other = get_id(object_desc, names[h % 9]);
+    const long other = get_id(object_desc, names[h % 8]);
     return (other > 0) ? (ThingModel)other : model;
 }
 
-/** Reveal Map boxes already on the map (a world saved before 2026-11-12): each becomes another box. */
+/** Reveal Map and Multiply Creatures boxes already on the map (saved worlds): each becomes another box. */
 static void swap_reveal_map_boxes(void)
 {
-    static long revmap = -2;
+    static long revmap = -2, multply = -2;
     if (revmap == -2)
         revmap = get_id(object_desc, "SPECBOX_REVMAP");
-    if (revmap <= 0)
+    if (multply == -2)
+        multply = get_id(object_desc, "SPECBOX_MULTPLY");
+    if ((revmap <= 0) && (multply <= 0))
         return;
     const struct StructureList *slist = get_list_for_thing_class(TCls_Object);
     long guard = 0;
@@ -906,16 +913,18 @@ static void swap_reveal_map_boxes(void)
         if (thing_is_invalid(thing))
             break;
         i = thing->next_of_class;
-        if ((thing->model != (ThingModel)revmap) || thing_is_picked_up(thing))
+        if ((((revmap <= 0) || (thing->model != (ThingModel)revmap)) &&
+            ((multply <= 0) || (thing->model != (ThingModel)multply))) || thing_is_picked_up(thing))
             continue;
         struct Coord3d pos = thing->mappos;
         const PlayerNumber owner = thing->owner;
         const ThingModel other = world_box_kind(thing->model, pos.x.val, pos.y.val);
         if (other == thing->model)
             continue;
+        const char *old_name = thing_model_name(thing);
         delete_thing_structure(thing, 0);
         struct Thing *box = create_object(&pos, other, owner, -1);
-        SYNCLOG("World: a Reveal Map box at subtile (%d,%d) became %s", (int)pos.x.stl.num, (int)pos.y.stl.num,
+        SYNCLOG("World: a %s box at subtile (%d,%d) became %s", old_name, (int)pos.x.stl.num, (int)pos.y.stl.num,
             thing_is_invalid(box) ? "nothing" : thing_model_name(box));
     }
 }
@@ -1754,7 +1763,7 @@ static void apply_stamps(int32_t cx, int32_t cy, struct WorldChunkData *cd)
                     if ((sx < ox1) || (sx > ox2) || (sy < oy1) || (sy > oy2) || !stamp_structure_cell(src->slabs[j], src->owners[j]))
                         continue;
                     long model = get_id(wt->is_creature ? creature_desc : object_desc,
-                        (wt->is_creature && wt->owner == WgO_Player && world_undead_faction() && !strcmp(wt->name, "IMP")) ? "CRAWLING_HAND" : wt->name);
+                        (wt->is_creature && wt->owner == WgO_Player && world_undead_player(st->plyr) && !strcmp(wt->name, "IMP")) ? "CRAWLING_HAND" : wt->name);
                     if (model <= 0)
                         continue;
                     const double tx = wt->x + (double)st->dx * STL_PER_SLB, ty = wt->y + (double)st->dy * STL_PER_SLB;
@@ -2497,7 +2506,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
         memset(th, 0, sizeof(*th));
         th->oclass = wt->is_creature ? TCls_Creature : TCls_Object;
         long model = get_id(wt->is_creature ? creature_desc : object_desc,
-                        (wt->is_creature && wt->owner == WgO_Player && world_undead_faction() && !strcmp(wt->name, "IMP")) ? "CRAWLING_HAND" : wt->name);
+                        (wt->is_creature && wt->owner == WgO_Player && world_undead_player(PLAYER0) && !strcmp(wt->name, "IMP")) ? "CRAWLING_HAND" : wt->name);
         if (model <= 0)
         {
             WARNLOG("World: unknown %s %s", wt->is_creature ? "creature" : "object", wt->name);
@@ -6797,6 +6806,46 @@ int world_load_chunks_round_world(int64_t wx, int64_t wy, int r)
     if (!W.active)
         return 0;
     return world_load_chunks_round((MapSlabCoord)engine_slab_x(wx), (MapSlabCoord)engine_slab_y(wy), r);
+}
+
+int world_load_chunks_round_world_step(int64_t wx, int64_t wy, int r, int max_chunks)
+{
+    if (!W.active || !world_paged)
+        return 0;
+    const MapSlabCoord slb_x = (MapSlabCoord)engine_slab_x(wx);
+    const MapSlabCoord slb_y = (MapSlabCoord)engine_slab_y(wy);
+    const int64_t cx = floor_div(world_slab_x_of(slb_x), WORLD_CHUNK_SLABS);
+    const int64_t cy = floor_div(world_slab_y_of(slb_y), WORLD_CHUNK_SLABS);
+    const uint32_t now = (uint32_t)max((long)game.play_gameturn, 1L);
+    int loaded = 0;
+    int missing = 0;
+    cm_request_square(cx, cy, r, true);
+    for (int dy = -r; dy <= r; dy++)
+    {
+        for (int dx = -r; dx <= r; dx++)
+        {
+            if (wp_page(engine_chunk_of(cx + dx), engine_chunk_of(cy + dy)) != NULL)
+                continue;
+            if ((max_chunks > 0) && (loaded >= max_chunks))
+            {
+                missing++;
+                continue;
+            }
+            if (!cm_room_for_more())
+            {
+                WARNLOG("World: no room for more chunks (things or navigation): %d left unloaded round (%d,%d)",
+                    (2 * r + 1) * (2 * r + 1) - loaded, (int)cx, (int)cy);
+                dy = r + 1;
+                missing = 0;
+                break;
+            }
+            if (cm_load_chunk(cx + dx, cy + dy, now))
+                loaded++;
+        }
+    }
+    if (loaded > 0)
+        cm_after_changes();
+    return missing;
 }
 
 int world_load_chunks_round(MapSlabCoord slb_x, MapSlabCoord slb_y, int r)
@@ -15007,6 +15056,9 @@ void world_level_end(void)
     memset(seat_tokens, 0, sizeof(seat_tokens)); /* a new world's seats have no owners yet (a load sets them after) */
     coop_clear();
     coop_seats_clear();
+    ambient_sound_stop();
+    world_faction_pick_reset();
+    roomspace_dig_undo_reset();
     netstate_level_end();
     world_progress_level_end();
     world_hand_reset(); /* the slaps' hurries were this world's */

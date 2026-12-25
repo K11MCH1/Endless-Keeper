@@ -78,6 +78,8 @@ void netstate_server_user_reset(NetUserId user);
 TbError netstate_client_receive(const char *buffer, size_t size);
 /** How many turns are waiting to be applied. */
 int netstate_client_queued(void);
+/** Does this input packet carry a discrete action or button edge (click/release)? */
+TbBool netstate_packet_has_event(const struct Packet *p);
 /** Once: a joined game's view is to be put where the server has its camera (the screen layer asks, each turn). */
 TbBool netstate_take_view_resync(void);
 uint32_t netstate_keyframes(void);

@@ -497,8 +497,18 @@ void world_game_rules_turn(void)
     game.world_game_rules = wgr_live;
 }
 
+static TbBool wgr_has_player_factions(void)
+{
+    for (int p = 0; p < PLAYERS_MAX; p++)
+        if (game.world_player_faction[p] != 0)
+            return true;
+    return false;
+}
+
 size_t world_game_rules_save_size(void)
 {
+    if (wgr_has_player_factions())
+        return 1 + sizeof(wgr_live) + sizeof(game.world_player_faction);
     return world_game_rules_is_default(&wgr_live) ? 0 : 1 + sizeof(wgr_live);
 }
 
@@ -506,14 +516,19 @@ void world_game_rules_save(uint8_t *buf)
 {
     buf[0] = WGR_SAVE_MAGIC_VERSION;
     memcpy(buf + 1, &wgr_live, sizeof(wgr_live));
+    if (wgr_has_player_factions())
+        memcpy(buf + 1 + sizeof(wgr_live), game.world_player_faction, sizeof(game.world_player_faction));
 }
 
 TbBool world_game_rules_load(const uint8_t *buf, size_t len)
 {
     memset(&wgr_live, 0, sizeof(wgr_live));
+    memset(game.world_player_faction, 0, sizeof(game.world_player_faction));
     if ((len < 1) || (buf[0] != WGR_SAVE_MAGIC_VERSION))
         return false;
     memcpy(&wgr_live, buf + 1, min(len - 1, sizeof(wgr_live)));
+    if (len >= 1 + sizeof(wgr_live) + sizeof(game.world_player_faction))
+        memcpy(game.world_player_faction, buf + 1 + sizeof(wgr_live), sizeof(game.world_player_faction));
     wgr_next_set = false;
     game.world_game_rules = wgr_live;
     wgr_log(&wgr_live);
@@ -523,6 +538,7 @@ TbBool world_game_rules_load(const uint8_t *buf, size_t len)
 void world_game_rules_reset(void)
 {
     memset(&wgr_live, 0, sizeof(wgr_live));
+    memset(game.world_player_faction, 0, sizeof(game.world_player_faction));
     game.world_game_rules = wgr_live;
 }
 
@@ -534,14 +550,42 @@ static const struct WorldGameRules *wgr(void)
     return &wgr_live;
 }
 
+void world_set_player_faction(PlayerNumber p, int faction)
+{
+    if ((p < 0) || (p >= PLAYERS_MAX))
+        return;
+    game.world_player_faction[p] = (uint8_t)((faction == WgrF_Undead) ? (WgrF_Undead + 1) : (WgrF_Keeper + 1));
+}
+
 TbBool world_undead_faction(void)
 {
-    return world_mode_active() && wgr()->faction == WgrF_Undead;
+    if (!world_mode_active())
+        return false;
+    if (!netstate_dedicated() && (my_player_number < PLAYERS_MAX) &&
+        (game.world_player_faction[my_player_number] != 0))
+        return (game.world_player_faction[my_player_number] == (uint8_t)(WgrF_Undead + 1));
+    return wgr()->faction == WgrF_Undead;
 }
 
 TbBool world_undead_player(PlayerNumber p)
 {
-    return world_undead_faction() && world_player_is_human(p);
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p))
+        return false;
+    if (game.world_player_faction[p] != 0)
+        return (game.world_player_faction[p] == (uint8_t)(WgrF_Undead + 1));
+    return wgr()->faction == WgrF_Undead;
+}
+
+TbBool world_any_undead_player(void)
+{
+    if (!world_mode_active())
+        return false;
+    if (wgr()->faction == WgrF_Undead)
+        return true;
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+        if (game.world_player_faction[p] == (uint8_t)(WgrF_Undead + 1))
+            return true;
+    return false;
 }
 
 int world_game_rule(int rule)

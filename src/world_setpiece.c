@@ -441,7 +441,7 @@ static TbBool sp_mapsize(const char *text, int *w, int *h)
 /* the endless rules for a map's things and slabs */
 static TbBool sp_box_allowed(ThingModel model)
 {
-    static const char *const allowed[] = {"SPECBOX_STEALHR", "SPECBOX_MULTPLY", "SPECBOX_INCLEV", "SPECBOX_MKSAFE",
+    static const char *const allowed[] = {"SPECBOX_STEALHR", "SPECBOX_INCLEV", "SPECBOX_MKSAFE",
         "SPECBOX_HEALALL"};
     for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++)
         if (get_id(object_desc, allowed[i]) == (long)model)

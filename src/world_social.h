@@ -94,6 +94,8 @@ TbBool world_social_event_text(const struct Event *event, char *out, size_t len)
 TbBool world_social_event_eye(const struct Event *event);
 /** The notice's icon (built in: the user's invitation.png, plain, lit and blinking); registered with the other icons. */
 void world_social_register_icons(void);
+/** Thin-client notice from the server (top-of-screen message, e.g. unfriend blocked by creatures on claimed land). */
+TbBool world_social_net_notice(const char *text);
 
 void world_social_reset(void);
 size_t world_social_save_size(void);

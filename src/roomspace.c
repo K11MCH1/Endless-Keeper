@@ -32,12 +32,24 @@
 #include "slab_data.h"
 #include "tasks_list.h"
 #include "cursor_tag.h"
+#include "roomspace_input.h"
 #include "frontmenu_ingame_tabs.h"
 
 #include "keeperfx.hpp"
 #include "world_pages.h"
 #include "world_fill.h"
 #include "world_pentagram_hooks.h"
+#include "config_keeperfx.h"
+#include "engine_render.h"
+#include "observer.h"
+#include "local_camera.h"
+#include "ui_molten.h"
+#include "ui_paint.h"
+#include "bflib_video.h"
+#include "bflib_datetm.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -45,6 +57,12 @@ extern "C" {
 #endif
 /******************************************************************************/
 static TbBool reset_roomspace = false;
+static int last_ctrl_dig_size = DEFAULT_USER_ROOMSPACE_WIDTH;
+
+static int active_highlight_limit(void)
+{
+    return max(MAX_USER_ROOMSPACE_WIDTH, min(highlight_limit, MAX_HIGHLIGHT_LIMIT));
+}
 
 void roomspace_defer_highlight_reset(void)
 {
@@ -53,14 +71,14 @@ void roomspace_defer_highlight_reset(void)
 
 static int get_packet_roomspace_size(const struct Packet *pckt, int size)
 {
-    /* a size from a packet is never trusted further than the grid a roomspace has */
+    /* a size from a packet is never trusted further than its allowed limit */
     switch (pckt->action) {
     case PckA_SetRoomspaceMan:
     case PckA_SetRoomspaceDefault:
         return max(0, min(pckt->actn_par1, MAX_ROOMSPACE_WIDTH - 1));
     case PckA_SetRoomspaceHighlight:
     case PckA_ApplyRoomspaceDigTag:
-        return max(0, min(pckt->actn_par2, MAX_ROOMSPACE_WIDTH - 1));
+        return max(0, min(pckt->actn_par2, MAX_HIGHLIGHT_LIMIT));
     }
     return size;
 }
@@ -176,15 +194,15 @@ int can_build_roomspace_of_dimensions_loose(PlayerNumber plyr_idx, RoomKind rkin
     return count;
 }
 
-struct RoomSpace create_box_roomspace_from_drag(struct RoomSpace roomspace, MapSlabCoord start_x, MapSlabCoord start_y, MapSlabCoord end_x, MapSlabCoord end_y)
+static struct RoomSpace create_box_roomspace_from_drag_lim(struct RoomSpace roomspace, MapSlabCoord start_x, MapSlabCoord start_y, MapSlabCoord end_x, MapSlabCoord end_y, int max_width)
 {
-    if (abs(end_x - start_x) >= MAX_USER_ROOMSPACE_WIDTH)
+    if (abs(end_x - start_x) >= max_width)
     {
-        end_x = ((end_x >= start_x) ? (start_x + MAX_USER_ROOMSPACE_WIDTH - 1) : (start_x - MAX_USER_ROOMSPACE_WIDTH + 1));
+        end_x = ((end_x >= start_x) ? (start_x + max_width - 1) : (start_x - max_width + 1));
     }
-    if (abs(end_y - start_y) >= MAX_USER_ROOMSPACE_WIDTH)
+    if (abs(end_y - start_y) >= max_width)
     {
-        end_y = ((end_y >= start_y) ? (start_y + MAX_USER_ROOMSPACE_WIDTH - 1) : (start_y - MAX_USER_ROOMSPACE_WIDTH + 1));
+        end_y = ((end_y >= start_y) ? (start_y + max_width - 1) : (start_y - max_width + 1));
     }
     TbBool blank_slab_grid[MAX_ROOMSPACE_WIDTH][MAX_ROOMSPACE_WIDTH] = {{false}};
     memcpy(&roomspace.slab_grid, &blank_slab_grid, sizeof(blank_slab_grid));
@@ -213,10 +231,15 @@ struct RoomSpace create_box_roomspace_from_drag(struct RoomSpace roomspace, MapS
     return roomspace;
 }
 
+struct RoomSpace create_box_roomspace_from_drag(struct RoomSpace roomspace, MapSlabCoord start_x, MapSlabCoord start_y, MapSlabCoord end_x, MapSlabCoord end_y)
+{
+    return create_box_roomspace_from_drag_lim(roomspace, start_x, start_y, end_x, end_y, MAX_USER_ROOMSPACE_WIDTH);
+}
+
 static struct RoomSpace create_dig_highlight_roomspace(struct RoomSpace roomspace, unsigned char highlight_mode, int width, MapSlabCoord drag_start_x, MapSlabCoord drag_start_y, MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
     if (highlight_mode == drag_placement_mode) {
-        roomspace = create_box_roomspace_from_drag(roomspace, drag_start_x, drag_start_y, slb_x, slb_y);
+        roomspace = create_box_roomspace_from_drag_lim(roomspace, drag_start_x, drag_start_y, slb_x, slb_y, active_highlight_limit());
         return roomspace;
     }
     if (highlight_mode == roomspace_detection_mode) {
@@ -333,15 +356,17 @@ struct RoomSpace check_roomspace_for_diggable_slabs(struct RoomSpace roomspace, 
     if (roomspace.untag_mode) {
         dig_tag_mode = DigTagMode_Untag;
     }
-    for (int y = 0; (y < roomspace.height) && (y < MAX_ROOMSPACE_WIDTH); y++) {
+    for (int y = 0; y < roomspace.height; y++) {
         int current_y = roomspace.top + y;
-        for (int x = 0; (x < roomspace.width) && (x < MAX_ROOMSPACE_WIDTH); x++) {
+        for (int x = 0; x < roomspace.width; x++) {
             int current_x = roomspace.left + x;
-            if (roomspace_slab_matches_dig_tag_mode(plyr_idx, current_x, current_y, dig_tag_mode, prediction)) {
-                roomspace.slab_grid[x][y] = true;
+            const TbBool match = roomspace_slab_matches_dig_tag_mode(plyr_idx, current_x, current_y, dig_tag_mode, prediction);
+            if ((x < MAX_ROOMSPACE_WIDTH) && (y < MAX_ROOMSPACE_WIDTH)) {
+                roomspace.slab_grid[x][y] = match;
+            }
+            if (match) {
                 roomspace.slab_count++;
             } else {
-                roomspace.slab_grid[x][y] = false;
                 roomspace.invalid_slabs_count++;
             }
         }
@@ -1052,6 +1077,8 @@ static void find_next_point(struct RoomSpace *roomspace, TbBool advance)
     }
 }
 
+static void dig_undo_record(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y, unsigned char prev_tagged);
+
 int apply_roomspace_dig_tag_selection(PlayerNumber plyr_idx, struct RoomSpace *roomspace, MapSlabCoord previous_slb_x, MapSlabCoord previous_slb_y, unsigned char highlight_mode, struct DigTagPrediction *prediction)
 {
     int dig_change_count = 0;
@@ -1097,9 +1124,17 @@ int apply_roomspace_dig_tag_selection(PlayerNumber plyr_idx, struct RoomSpace *r
                         prediction->task_count += (dig_tag_mode == DigTagMode_Tag) - (dig_tag_mode == DigTagMode_Untag);
                         dig_change_count++;
                     } else if (dig_tag_mode == DigTagMode_Untag) {
-                        dig_change_count += untag_blocks_for_digging_in_area(slab_subtile(path_slb_x, 0), slab_subtile(path_slb_y, 0), plyr_idx);
+                        int ch = untag_blocks_for_digging_in_area(slab_subtile(path_slb_x, 0), slab_subtile(path_slb_y, 0), plyr_idx);
+                        if (ch > 0) {
+                            dig_undo_record(plyr_idx, path_slb_x, path_slb_y, 1);
+                            dig_change_count += ch;
+                        }
                     } else {
-                        dig_change_count += tag_blocks_for_digging_in_area(slab_subtile(path_slb_x, 0), slab_subtile(path_slb_y, 0), plyr_idx);
+                        int ch = tag_blocks_for_digging_in_area(slab_subtile(path_slb_x, 0), slab_subtile(path_slb_y, 0), plyr_idx);
+                        if (ch > 0) {
+                            dig_undo_record(plyr_idx, path_slb_x, path_slb_y, 0);
+                            dig_change_count += ch;
+                        }
                     }
                 }
                 if ((path_slb_x == current_x) && (path_slb_y == current_y)) {
@@ -1250,6 +1285,26 @@ void process_sell_roomspace_inputs(PlayerNumber plyr_idx)
     }
 }
 
+static int get_dig_highlight_size_input(void)
+{
+    const int lim = active_highlight_limit();
+    if (last_ctrl_dig_size > lim) {
+        last_ctrl_dig_size = lim;
+    }
+    if (last_ctrl_dig_size < MIN_USER_ROOMSPACE_WIDTH) {
+        last_ctrl_dig_size = DEFAULT_USER_ROOMSPACE_WIDTH;
+    }
+    if (is_game_key_pressed(Gkey_RoomSpaceIncSize, false, true)) {
+        if (last_ctrl_dig_size < lim) {
+            last_ctrl_dig_size++;
+        }
+    } else if (is_game_key_pressed(Gkey_RoomSpaceDecSize, false, true) && (last_ctrl_dig_size > MIN_USER_ROOMSPACE_WIDTH)) {
+        last_ctrl_dig_size--;
+    }
+    local_state.roomspace_size = last_ctrl_dig_size;
+    return last_ctrl_dig_size;
+}
+
 void process_highlight_roomspace_inputs(PlayerNumber plyr_idx)
 {
     struct PlayerInfo* player = get_player(plyr_idx);
@@ -1259,7 +1314,7 @@ void process_highlight_roomspace_inputs(PlayerNumber plyr_idx)
         reset_roomspace = true;
         return;
     } else if (is_game_key_pressed(Gkey_SquareRoomSpace, false, true)) {
-        set_players_packet_action(player, PckA_SetRoomspaceHighlight, roomspace_detection_mode, get_roomspace_size_input(), 0, 0);
+        set_players_packet_action(player, PckA_SetRoomspaceHighlight, roomspace_detection_mode, get_dig_highlight_size_input(), 0, 0);
         reset_roomspace = true;
         return;
     } else if (is_game_key_pressed(Gkey_SellTrapOnSubtile, false, true)) {
@@ -1271,14 +1326,19 @@ void process_highlight_roomspace_inputs(PlayerNumber plyr_idx)
     } else {
         int par2 = numpad_to_value(false);
         if (par2 > 1) {
-            local_state.roomspace_size = par2;
-            set_players_packet_action(player, PckA_SetRoomspaceHighlight, roomspace_detection_mode, par2, 0, 0);
+            last_ctrl_dig_size = min(par2, active_highlight_limit());
+            local_state.roomspace_size = last_ctrl_dig_size;
+            set_players_packet_action(player, PckA_SetRoomspaceHighlight, roomspace_detection_mode, last_ctrl_dig_size, 0, 0);
             reset_roomspace = true;
             return;
         }
     }
     local_state.roomspace_size = DEFAULT_USER_ROOMSPACE_WIDTH;
     if (reset_roomspace) {
+        if (left_button_held && local_cursor_is_locked()) {
+            /* Keep the active rectangular drag alive if Shift is released just before LMB. */
+            return;
+        }
         set_players_packet_action(player, PckA_SetRoomspaceHighlight, settings.highlight_mode, 1, 0, 0);
         reset_roomspace = false; // don't constantly send packets we don't need to
     }
@@ -1481,6 +1541,249 @@ TbBool roomspace_slab_blocks_bridge(PlayerNumber plyr_idx, MapSlabCoord slb_x, M
         }
     }
     return false;
+}
+
+/******************************************************************************/
+/* Digging highlight undo stack (CTRL+Z: undoes only digging highlight mouse actions) */
+
+struct DigUndoEntry {
+    MapSlabCoord slb_x;
+    MapSlabCoord slb_y;
+    unsigned char prev_tagged; /* 0: was untagged (we tagged it); 1: was tagged (we untagged it) */
+};
+
+struct DigUndoStroke {
+    PlayerNumber plyr;
+    int count;
+    int cap;
+    struct DigUndoEntry *entries;
+};
+
+#define DIG_UNDO_SLOTS 32
+static struct DigUndoStroke dig_undo_slots[DIG_UNDO_SLOTS];
+static int dig_undo_count = 0;
+static int dig_undo_active[PLAYERS_MAX]; /* slot index + 1 for an open stroke, 0 if none */
+
+static void dig_undo_free_slot(struct DigUndoStroke *s)
+{
+    free(s->entries);
+    s->entries = NULL;
+    s->count = 0;
+    s->cap = 0;
+    s->plyr = PLAYER_NONE;
+}
+
+void roomspace_dig_undo_reset(void)
+{
+    for (int i = 0; i < DIG_UNDO_SLOTS; i++)
+        dig_undo_free_slot(&dig_undo_slots[i]);
+    dig_undo_count = 0;
+    memset(dig_undo_active, 0, sizeof(dig_undo_active));
+}
+
+void roomspace_dig_undo_begin_stroke(PlayerNumber plyr_idx)
+{
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    /* If an empty stroke is already open for this player, reuse it. */
+    if (dig_undo_active[plyr_idx] > 0)
+    {
+        const int idx = dig_undo_active[plyr_idx] - 1;
+        if ((idx < dig_undo_count) && (dig_undo_slots[idx].plyr == plyr_idx) && (dig_undo_slots[idx].count == 0))
+            return;
+    }
+    if (dig_undo_count >= DIG_UNDO_SLOTS)
+    {
+        dig_undo_free_slot(&dig_undo_slots[0]);
+        memmove(&dig_undo_slots[0], &dig_undo_slots[1], sizeof(dig_undo_slots[0]) * (DIG_UNDO_SLOTS - 1));
+        dig_undo_slots[DIG_UNDO_SLOTS - 1] = (struct DigUndoStroke){0};
+        dig_undo_count = DIG_UNDO_SLOTS - 1;
+        for (int p = 0; p < PLAYERS_MAX; p++)
+            if (dig_undo_active[p] > 0)
+                dig_undo_active[p]--;
+    }
+    struct DigUndoStroke *s = &dig_undo_slots[dig_undo_count];
+    s->plyr = plyr_idx;
+    s->count = 0;
+    s->cap = 0;
+    s->entries = NULL;
+    dig_undo_count++;
+    dig_undo_active[plyr_idx] = dig_undo_count;
+}
+
+void roomspace_dig_undo_end_stroke(PlayerNumber plyr_idx)
+{
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    dig_undo_active[plyr_idx] = 0;
+}
+
+static void dig_undo_record(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y, unsigned char prev_tagged)
+{
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    if (dig_undo_active[plyr_idx] <= 0)
+        roomspace_dig_undo_begin_stroke(plyr_idx);
+    const int idx = dig_undo_active[plyr_idx] - 1;
+    if ((idx < 0) || (idx >= dig_undo_count))
+        return;
+    struct DigUndoStroke *s = &dig_undo_slots[idx];
+    for (int i = 0; i < s->count; i++)
+    {
+        if ((s->entries[i].slb_x == slb_x) && (s->entries[i].slb_y == slb_y))
+            return; /* already recorded in this stroke */
+    }
+    if (s->count >= MAPTASKS_COUNT)
+        return;
+    if (s->count >= s->cap)
+    {
+        const int ncap = (s->cap > 0) ? min(s->cap * 2, MAPTASKS_COUNT) : 32;
+        struct DigUndoEntry *ne = (struct DigUndoEntry *)realloc(s->entries, sizeof(*ne) * (size_t)ncap);
+        if (ne == NULL)
+            return;
+        s->entries = ne;
+        s->cap = ncap;
+    }
+    s->entries[s->count++] = (struct DigUndoEntry){slb_x, slb_y, prev_tagged};
+}
+
+void roomspace_dig_undo_apply(PlayerNumber plyr_idx)
+{
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    dig_undo_active[plyr_idx] = 0;
+    int found = -1;
+    for (int i = dig_undo_count - 1; i >= 0; i--)
+    {
+        if ((dig_undo_slots[i].plyr == plyr_idx) && (dig_undo_slots[i].count > 0))
+        {
+            found = i;
+            break;
+        }
+    }
+    if (found < 0)
+        return;
+    struct DigUndoStroke s = dig_undo_slots[found];
+    if (found < dig_undo_count - 1)
+        memmove(&dig_undo_slots[found], &dig_undo_slots[found + 1], sizeof(dig_undo_slots[0]) * (size_t)(dig_undo_count - 1 - found));
+    dig_undo_count--;
+    dig_undo_slots[dig_undo_count] = (struct DigUndoStroke){0};
+    for (int p = 0; p < PLAYERS_MAX; p++)
+        if (dig_undo_active[p] > found + 1)
+            dig_undo_active[p]--;
+
+    for (int i = 0; i < s.count; i++)
+    {
+        const MapSlabCoord x = s.entries[i].slb_x;
+        const MapSlabCoord y = s.entries[i].slb_y;
+        if (slab_coords_invalid(x, y))
+            continue;
+        const MapSubtlCoord sx = slab_subtile(x, 0);
+        const MapSubtlCoord sy = slab_subtile(y, 0);
+        if (s.entries[i].prev_tagged)
+        {
+            if (subtile_is_diggable_for_player(plyr_idx, sx, sy, false))
+                tag_blocks_for_digging_in_area(sx, sy, plyr_idx);
+        }
+        else
+        {
+            untag_blocks_for_digging_in_area(sx, sy, plyr_idx);
+        }
+    }
+    free(s.entries);
+}
+
+/******************************************************************************/
+/* Size label ("WxH") shown on top of rectangular CTRL and SHIFT dig highlights */
+
+static struct UmHost rs_size_host;
+
+void roomspace_draw_highlight_size(void)
+{
+    if (!map_volume_box.visible || gameplay_cursor_is_over_gui() || (get_local_view_type() != PVT_DungeonTop))
+        return;
+    const struct UserState *ustate = get_local_user_state_prediction();
+    if ((ustate == NULL) || (ustate->work_state != PSt_CtrlDungeon))
+        return;
+    const TbBool is_ctrl = (ustate->roomspace_highlight_mode == roomspace_detection_mode);
+    const TbBool is_shift = (ustate->roomspace_highlight_mode == drag_placement_mode);
+    if (!is_ctrl && !is_shift)
+        return;
+    const int rw = ustate->render_roomspace.width;
+    const int rh = ustate->render_roomspace.height;
+    if ((rw <= 0) || (rh <= 0))
+        return;
+    if (is_shift && !ustate->render_roomspace.drag_mode && (rw <= 1) && (rh <= 1))
+        return;
+
+    /* Project the 4 top corners of map_volume_box so the label sits centered above the top edge at any camera angle. */
+    const long top_z = (long)(map_volume_box.floor_height_z + 1) * COORD_PER_STL;
+    const long cx_arr[4] = {map_volume_box.beg_x, map_volume_box.end_x, map_volume_box.beg_x, map_volume_box.end_x};
+    const long cy_arr[4] = {map_volume_box.beg_y, map_volume_box.beg_y, map_volume_box.end_y, map_volume_box.end_y};
+    long min_x = 0, max_x = 0, min_y = 0;
+    int projected = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        long sx = 0, sy = 0, bucket = 0;
+        if (!engine_project_point_margin(cx_arr[i], cy_arr[i], top_z, 512, &sx, &sy, &bucket))
+            continue;
+        if (projected == 0)
+        {
+            min_x = max_x = sx;
+            min_y = sy;
+        }
+        else
+        {
+            if (sx < min_x) min_x = sx;
+            if (sx > max_x) max_x = sx;
+            if (sy < min_y) min_y = sy;
+        }
+        projected++;
+    }
+    if (projected == 0)
+        return;
+
+    char label[24];
+    snprintf(label, sizeof(label), "%dx%d", rw, rh);
+    const float sw = (float)max((long)MyScreenWidth, 320L);
+    const float sh = (float)max((long)MyScreenHeight, 240L);
+    const float scale = (ui_scale_percent > 0) ? (float)ui_scale_percent / 100.0f : 1.0f;
+    const float u = fmaxf(0.65f, fminf(sw / 1920.0f, sh / 1080.0f) * scale);
+    const float px = 20.0f * u;
+    const float tw = ui_text_width(UiF_Num, px, 0.5f * u, label);
+    const int cw = max(32, (int)ceilf(tw + 22.0f * u));
+    const int ch = max(20, (int)ceilf(px + 12.0f * u));
+    const TbBool classic = (window_style == WinStyle_Classic);
+    const struct UmStyle st = {u, um_host_flat()};
+
+    char key[96];
+    snprintf(key, sizeof(key), "rs %s %d %d %.3f %d", label, (int)classic, (int)st.flat, (double)u, cw * 512 + ch);
+    rs_size_host.name = "highlight_size";
+    rs_size_host.slot = UmSl_Spare;
+    if (um_host_begin(&rs_size_host, cw, ch, key))
+    {
+        const unsigned long t0 = (unsigned long)LbTimerClock();
+        struct UiCanvas *c = &rs_size_host.canvas;
+        if (classic)
+        {
+            ui_fill_rrect(c, 0.0f, 0.0f, (float)cw, (float)ch, 0.0f, UIC(38, 30, 22, 230), UIC(24, 18, 14, 230), false);
+            ui_stroke_rrect(c, 0.0f, 0.0f, (float)cw, (float)ch, 0.0f, fmaxf(1.0f, 1.5f * u), UIC(186, 146, 74, 255));
+        }
+        else
+        {
+            ui_fill_rrect(c, 0.0f, 0.0f, (float)cw, (float)ch, 5.0f * u, UIC(26, 20, 18, 224), UIC(16, 12, 12, 224), false);
+            ui_stroke_rrect(c, 0.0f, 0.0f, (float)cw, (float)ch, 5.0f * u, fmaxf(1.0f, 1.2f * u), UIC(222, 178, 88, 210));
+        }
+        ui_text_box(c, UiF_Num, px, 0.0f, 0.0f, (float)cw, (float)ch, 1, UM_BRIGHT, 0.5f * u, !st.flat, label);
+        um_host_painted(&rs_size_host, t0);
+    }
+    int draw_x = (int)((min_x + max_x) / 2) - cw / 2;
+    int draw_y = (int)min_y - ch - (int)(6.0f * u);
+    if (draw_x < 4) draw_x = 4;
+    if (draw_x + cw > (int)MyScreenWidth - 4) draw_x = (int)MyScreenWidth - cw - 4;
+    if (draw_y < 4) draw_y = 4;
+    if (draw_y + ch > (int)MyScreenHeight - 4) draw_y = (int)MyScreenHeight - ch - 4;
+    um_host_show(&rs_size_host, draw_x, draw_y);
 }
 /******************************************************************************/
 #ifdef __cplusplus

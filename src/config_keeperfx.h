@@ -281,6 +281,7 @@ TbBool mute_audio_on_focus_lost(void);
 unsigned char get_parchment_map_fade_turns(void);
 extern int full_map_max_zoom; /* FULL_MAP_MAX_ZOOM: 100-200, how far out the endless world's full map zooms */
 extern TbBool simple_far_view; /* SIMPLE_FAR_VIEW: past zoom 100, beyond the old farthest view a slab to a cell */
+extern int highlight_limit; /* HIGHLIGHT_LIMIT: 9-100, max slab width/height for rectangular digging highlights */
 /******************************************************************************/
 const char *get_language_lwrstr(int lang_id);
 /******************************************************************************/

@@ -424,10 +424,10 @@ void anticheat_check_packet(NetUserId user, struct Packet *pckt)
         break;
     case PckA_SetRoomspaceHighlight:
     case PckA_ApplyRoomspaceDigTag:
-        if ((par2 < 0) || (par2 > MAX_USER_ROOMSPACE_WIDTH))
+        if ((par2 < 0) || (par2 > MAX_HIGHLIGHT_LIMIT))
         {
             anticheat_report(user, ACk_Impossible, "a dig box %ld slabs wide", par2);
-            pckt->actn_par2 = max(0L, min(par2, (long)MAX_USER_ROOMSPACE_WIDTH));
+            pckt->actn_par2 = max(0L, min(par2, (long)MAX_HIGHLIGHT_LIMIT));
         }
         /* fall through */
     case PckA_RoomspaceHighlightToggle:

@@ -1847,7 +1847,7 @@ static void wrl_effect_text(int r, int n, char *out, size_t size)
             (num->room[WRB_BarracksMixed][rl] >= 1) ? world_text("creatures that dislike each other group together") : world_text("no change"));
         break;
     case 16:
-        if (world_undead_faction())
+        if (world_any_undead_player())
             snprintf(out,size,world_text("+%d Vampire energy per eligible burial"),num->room[WRB_GraveyardCorpses][rl]);
         else
             snprintf(out,size,
@@ -2112,7 +2112,7 @@ size_t world_amenity_save_size(void)
     if (wpr_mode <= 0)
         return 0;
     return 2 + (size_t)PLAYERS_COUNT * (2 * WRL_ROOMS + 1) + 2 + (size_t)PLAYERS_COUNT + 2 + (size_t)PLAYERS_COUNT
-        + (world_undead_faction() ? 3 + PLAYERS_COUNT * sizeof(game.grave_attraction[0]) : 0);
+        + (world_any_undead_player() ? 3 + PLAYERS_COUNT * sizeof(game.grave_attraction[0]) : 0);
 }
 
 void world_amenity_save(uint8_t *buf)
@@ -2135,7 +2135,7 @@ void world_amenity_save(uint8_t *buf)
     *buf++ = (uint8_t)PLAYERS_COUNT;
     for (int p = 0; p < PLAYERS_COUNT; p++)
         *buf++ = (p < PLAYERS_MAX) ? game.world_level_off[p] : 0;
-    if (world_undead_faction())
+    if (world_any_undead_player())
     {
         *buf++ = 'G';
         *buf++ = PLAYERS_COUNT;

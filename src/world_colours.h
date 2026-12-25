@@ -32,6 +32,11 @@ void world_colours_test_meet(PlayerNumber plyr_idx);
 void world_colours_reset(void);
 /** The colour index this machine shows for a player (get_player_color_idx outside endless levels). */
 unsigned char world_display_colour(PlayerNumber plyr_idx);
+/** True-colour RGB from the endless colour radial (self = red, allies = red hues, enemies = blue -> non-red radial).
+ *  Returns true when a radial colour applies; false outside endless worlds or for neutral/hero/unmet players. */
+TbBool world_display_colour_rgb(PlayerNumber plyr_idx, uint8_t *r, uint8_t *g, uint8_t *b);
+/** Nearest 8-bit palette index for this player's radial colour (falls back to player_room_colours[world_display_colour]). */
+unsigned char world_display_palette_colour(PlayerNumber plyr_idx);
 TbBool world_player_met(PlayerNumber plyr_idx);
 TbBool world_player_listed(PlayerNumber plyr_idx);
 /** A true colour index (dungeon->color_idx) to the colour this machine shows for its owner. */

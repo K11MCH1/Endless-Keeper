@@ -333,6 +333,9 @@ TbBool world_test_stray_spot(MapSlabCoord *sx, MapSlabCoord *sy);
 void world_test_stray_freeze(MapSlabCoord sx, MapSlabCoord sy);
 /** The same round a world slab (loaded or not). */
 int world_load_chunks_round_world(int64_t wx, int64_t wy, int r);
+/** Incremental version of world_load_chunks_round_world: loads at most max_chunks missing chunks in the (2r+1)^2
+ *  square and returns how many missing chunks remain (0 when all are loaded or no room is left). */
+int world_load_chunks_round_world_step(int64_t wx, int64_t wy, int r, int max_chunks);
 /** Chunked world, a raid's landing: loads the chunk holding an engine slab now, and has the eight round it come in
  *  first in the chunk manager's next passes (one turn's work spread over a few). Returns how many were loaded now. */
 int world_load_chunks_landing(MapSlabCoord slb_x, MapSlabCoord slb_y);

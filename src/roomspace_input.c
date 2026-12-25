@@ -344,14 +344,15 @@ static void apply_dig_tag_selection(struct Packet *pckt, struct UserState *predi
     if (changed_slab_count > 0) {
         /* 8 bits each; normal maps are narrower than 256 slabs, the chunked world sends the low bits (and
            packets_input.c takes them back to the slab nearest the cursor) */
-        MapSlabCoord prev_x = dig_cursor.previous_slb_x, prev_y = dig_cursor.previous_slb_y;
+        MapSlabCoord ref_x = (predicted_ustate->roomspace_highlight_mode == drag_placement_mode) ? dig_cursor.drag_start_slb_x : dig_cursor.previous_slb_x;
+        MapSlabCoord ref_y = (predicted_ustate->roomspace_highlight_mode == drag_placement_mode) ? dig_cursor.drag_start_slb_y : dig_cursor.previous_slb_y;
         if (world_paged)
         {
-            prev_x &= 0xFF;
-            prev_y &= 0xFF;
+            ref_x &= 0xFF;
+            ref_y &= 0xFF;
         }
-        uint16_t previous_slb = (uint16_t)prev_x | ((uint16_t)prev_y << 8);
-        set_packet_action(pckt, PckA_ApplyRoomspaceDigTag, predicted_ustate->roomspace_highlight_mode, predicted_ustate->roomspace_width, previous_slb, roomspace->untag_mode);
+        uint16_t ref_slb = (uint16_t)ref_x | ((uint16_t)ref_y << 8);
+        set_packet_action(pckt, PckA_ApplyRoomspaceDigTag, predicted_ustate->roomspace_highlight_mode, predicted_ustate->roomspace_width, ref_slb, roomspace->untag_mode);
         play_non_3d_sample(snd_tile_dig);
     }
 }
@@ -482,7 +483,9 @@ void update_dig_prediction_cursor_preview(void)
         map_volume_box.visible = 0;
     }
     struct UserState predicted_ustate;
-    get_predicted_roomspace(pckt, game.input_lag_turns - 1, true, &predicted_ustate);
+    /* A thin client's last input has not been applied to the streamed game state yet (and input_lag_turns is 0),
+       so pass pending_turns = 0 to apply its roomspace/highlight actions (e.g. Shift drag preview) immediately. */
+    get_predicted_roomspace(pckt, netstate_is_client() ? 0 : (game.input_lag_turns - 1), true, &predicted_ustate); /* mp: D30 */
     set_local_user_state_prediction(&predicted_ustate);
     if ((pckt != NULL) && ((pckt->control_flags & PCtr_LBtnRelease) != 0)) {
         dig_cursor.cursor_button_down = false;

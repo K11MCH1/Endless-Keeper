@@ -374,6 +374,10 @@ static const struct GmOpt gm_opts[] = {
         .key = "VIRTUE_NOTICES", .def = "TEXT", .ch = GM_CH(gm_virtue),
         .tip = "How you hear of your creatures' virtues, vices, sins, Unfinished Business and Bad Blood. In a network game "
             "the host's choice counts."},
+    {.page = GmP_Game, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "Highlight Limit",
+        .key = "HIGHLIGHT_LIMIT", .def = "9", .lo = 9, .hi = 100, .step = 1,
+        .tip = "Maximum width and height in slabs for rectangular digging highlights (default 9, max 100). CTRL still starts "
+            "at 5 or your last adjusted size to prevent accidental huge highlights."},
 
     {.page = GmP_Game, .kind = GmK_Head, .touch_only = true, .label = "Touch Settings"},
     {.page = GmP_Game, .kind = GmK_Toggle, .touch_only = true, .store = GmS_Cfg, .when = GmW_Live,

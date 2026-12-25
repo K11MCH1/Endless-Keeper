@@ -40,6 +40,8 @@
 #include "creature_control.h"
 #include "chat_box.h"
 #include "builtin_server.h"
+#include "world_game_rules.h"
+#include "world_faction_pick.h"
 #include "post_inc.h"
 
 #define THIN_JOIN_LOAD_MS 120000
@@ -856,6 +858,16 @@ static void thin_seat_joiners(void)
         }
         numask_del(&thin_watching, spectator_id);
         party_wait_from[spectator_id] = 0;
+        int chosen_faction = -1;
+        if (!returning && !held && world_mode_active() && netstate_thin_mode() &&
+            (netstate_dedicated() || builtin_server_online()) && !world_faction_pick_bypass()) {
+            chosen_faction = world_faction_pick_server_choice(spectator_id);
+            if (chosen_faction < 0) {
+                world_faction_pick_server_ask(spectator_id);
+                continue;
+            }
+        }
+        world_faction_pick_server_clear(spectator_id);
         SYNCLOG("Server: %s %s as player %d (user %d)%s", spectator->name, returning ? "comes back" : "joins", (int)seat, (int)user,
             (pair_seat != PLAYER_NONE) ? ": a new pair of co-op dungeons" : (world_seat_is_coop(seat) ? " (its co-op dungeon)" : ""));
         if (!returning && !held) {
@@ -923,7 +935,13 @@ static void thin_seat_joiners(void)
                 party_notice_pair(seat, mate, ": your co-op dungeons are side by side.");
             }
         } else if (!returning) {
+            if (chosen_faction >= 0) {
+                world_set_player_faction(seat, chosen_faction);
+            }
             if (pair_seat != PLAYER_NONE) {
+                if (chosen_faction >= 0) {
+                    world_set_player_faction(pair_seat, chosen_faction);
+                }
                 world_seats_joined_coop(seat, pair_seat);
             } else {
                 world_seat_joined(seat);

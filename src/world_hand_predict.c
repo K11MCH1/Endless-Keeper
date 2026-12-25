@@ -31,6 +31,7 @@
 #include "thing_creature.h"
 #include "thing_data.h"
 #include "thing_list.h"
+#include "thing_objects.h"
 #include "thing_physics.h"
 #include "world_hand.h"
 #include "keeperfx.hpp"
@@ -58,6 +59,7 @@ struct HpEntry {
     struct Coord3d pos;   /* a drop: where */
     TbBool confirmed;     /* a pick: the server has it in the Hand (still drawn here until its Hand looks the same) */
     TbClockMSec confirmed_at;
+    TbBool ghost_logged;  /* a drop: logged once per predicted drop instead of every frame when 2+ drops overlap */
 };
 
 static struct HpEntry hp_pick[WORLD_HAND_PREDICT_MAX];
@@ -190,7 +192,9 @@ static int hp_unconfirmed_picks(void)
 static void hp_predict_pick(const struct Packet *pckt)
 {
     struct Thing *thing = thing_get(pckt->actn_par1);
-    if (!thing_is_creature(thing) || (thing->owner != my_player_number) || thing_is_picked_up(thing))
+    if (!thing_exists(thing) || !(thing_is_creature(thing) || thing_is_object(thing)) || thing_is_picked_up(thing))
+        return;
+    if (thing_is_creature(thing) && (thing->owner != my_player_number))
         return;
     if (!can_thing_be_picked_up_by_player(thing, my_player_number) || (hp_find(hp_pick, hp_npick, thing) >= 0))
         return;
@@ -412,7 +416,9 @@ TbBool world_hand_predict_hand(struct Thing **held, long *anim_sprite, long *fra
         /* the newest pick: the Hand's grab, then it hangs in the Hand, as the server will have it (the stock look) */
         thing = thing_get(hp_pick[hp_npick - 1].idx);
         *age_ms = (long)(LbTimerClock() - hp_pick[hp_npick - 1].at);
-        const long spr = get_td_animation_sprite(get_creature_anim(thing, CGI_PowerGrab));
+        const long spr = thing_is_creature(thing)
+            ? get_td_animation_sprite(get_creature_anim(thing, CGI_PowerGrab))
+            : thing->anim_sprite;
         const int frames = keepersprite_frames((unsigned short)spr);
         *anim_sprite = spr;
         *frame = (frames > 0) ? (*age_ms / 50) % frames : 0;
@@ -468,10 +474,9 @@ int world_hand_predict_ghosts_begin(struct Thing **out, int max)
             thing->anim_time = thing->current_frame << 8;
         }
         out[hp_nsaved++] = thing;
-        static ThingIndex logged = 0;
-        if (logged != thing->index)
+        if (!hp_drop[i].ghost_logged)
         {
-            logged = thing->index;
+            hp_drop[i].ghost_logged = true;
             SYNCLOG("Hand prediction: %s %d drawn where it was dropped until the server has it there",
                 thing_model_name(thing), (int)thing->index);
         }

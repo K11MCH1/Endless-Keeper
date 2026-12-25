@@ -199,7 +199,7 @@ static void draw_call_to_arms_circle(unsigned char owner, int32_t pos_x, int32_t
     const struct PowerConfigStats *powerst = get_power_model_stats(PwrK_CALL2ARMS);
     struct Dungeon *dungeon = get_players_num_dungeon(owner);
     const int units_per_px = (16*status_panel_width + 140/2) / 140;
-    const TbPixel col = player_room_colours[world_display_colour(owner)];
+    const TbPixel col = world_display_palette_colour(owner);
     int i = 2*(PANEL_MAP_RADIUS*units_per_px/16) / 2;
     const int32_t center_x = i + pos_x;
     const int32_t center_y = i + pos_y;
@@ -309,7 +309,7 @@ static void draw_overlay_call_to_arms(struct Thing *thing, const struct MinimapO
             circle_time += local_state.process_turn_time;
         const int64_t cscale = (int64_t)(circle_time * powerst->strength[0]) * 3;
         const int32_t radius = (int32_t)(((cscale >> 3) << 8) / ov->zoom);
-        const TbPixel col = player_room_colours[world_display_colour(thing->owner)];
+        const TbPixel col = world_display_palette_colour(thing->owner);
         panel_map_draw_ring(pos.x.val + ov->basepos, pos.y.val + ov->basepos, radius, col, units_per_px);
         panel_map_draw_ring(pos.x.val + ov->basepos, pos.y.val + ov->basepos, radius + 1, col, units_per_px);
         return;
@@ -381,7 +381,7 @@ static void draw_overlay_creature(struct Thing *thing, const struct MinimapOverl
     {
         if (blink_on)
         {
-            col1 = player_room_colours[world_display_colour(thing->owner)];
+            col1 = world_display_palette_colour(thing->owner);
             col2 = col1;
         }
         const struct Coord2d pos = thing_minimap_position(thing, ov->cam, ov->zoom);
@@ -424,7 +424,7 @@ static void draw_overlay_creature(struct Thing *thing, const struct MinimapOverl
             if (blink_on)
             {
                 col1 = player_room_colours[world_display_colour((int)(cctrl->party.target_plyr_idx >= 0 ? cctrl->party.target_plyr_idx : 0))];
-                col2 = player_room_colours[world_display_colour(thing->owner)];
+                col2 = world_display_palette_colour(thing->owner);
             }
             MapCoord x = subtile_coord_center(stl_num_decode_x(memberpos));
             MapCoord y = subtile_coord_center(stl_num_decode_y(memberpos));
@@ -437,7 +437,7 @@ static void draw_overlay_creature(struct Thing *thing, const struct MinimapOverl
     if (world_raid_hero(thing))
     {
         if (blink_on)
-            col1 = player_room_colours[world_display_colour(plyr_idx)];
+            col1 = world_display_palette_colour(plyr_idx);
         const struct Coord2d pos = thing_minimap_position(thing, ov->cam, ov->zoom);
         panel_map_draw_creature_dot(pos.x.val + ov->basepos, pos.y.val + ov->basepos, col1, ov->basic_zoom, ov->is_low_res);
     }
@@ -986,7 +986,7 @@ static TbPixel panel_room_colour(PlayerNumber plyr_idx, TbPixel frcol)
 {
     if (plyr_idx == PLAYER_NEUTRAL)
         return frcol;
-    return player_room_colours[world_display_colour(plyr_idx)];
+    return world_display_palette_colour(plyr_idx);
 }
 
 void setup_panel_colors(void)

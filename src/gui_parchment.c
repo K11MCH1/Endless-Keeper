@@ -728,7 +728,7 @@ static int get_overhead_mapblock_style(const struct Map* mapblk, const struct Sl
         if (color_idx == PLAYER_NEUTRAL) {
             return neutral_colour;
         }
-        return player_room_colours[color_idx];
+        return world_display_palette_colour(owner);
     }
     if (slb->kind == SlbT_ROCK) {
         return 0;
@@ -847,7 +847,7 @@ static int get_overhead_world_style(MapSlabCoord slb_x, MapSlabCoord slb_y, Play
                 *changes = true;
             return neutral_colour;
         }
-        return player_room_colours[color_idx];
+        return world_display_palette_colour(owner);
     }
     default:
         return OMapSt_Unchanged;
@@ -1331,7 +1331,7 @@ int draw_overhead_call_to_arms(const struct TbRect *map_area, long block_size, P
             long pos_x = map_area->left + block_size * (int)dungeon->cta_stl_x / STL_PER_SLB;
             long pos_y = map_area->top + block_size * (int)dungeon->cta_stl_y / STL_PER_SLB;
             long radius = (((m & 7) + m) >> 3) / pixel_size;
-            unsigned char col = player_room_colours[world_display_colour(i)];
+            unsigned char col = world_display_palette_colour(i);
             if (parchment_point_hidden((int)pos_x, (int)pos_y)) { n++; continue; }
             UIRenderer_SubmitCircleOutline(pos_x, pos_y, radius, col);
             n++;
@@ -1432,7 +1432,7 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
                 if ((get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate)
                 {
                     col1 = player_room_colours[world_display_colour((int)(cctrl->party.target_plyr_idx>=0?cctrl->party.target_plyr_idx:0))];
-                    col2 = player_room_colours[world_display_colour(thing->owner)];
+                    col2 = world_display_palette_colour(thing->owner);
                 }
                 if (thing->owner == plyr_idx)
                 {
@@ -1462,7 +1462,7 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
             if (world_raid_hero(thing))
             {
                 const TbPixel raid_col = ((get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate) ?
-                    player_room_colours[world_display_colour(plyr_idx)] : 31;
+                    world_display_palette_colour(plyr_idx) : 31;
                 long pos_x = map_area->left + block_size * (int)thing->mappos.x.stl.num / STL_PER_SLB;
                 long pos_y = map_area->top + block_size * (int)thing->mappos.y.stl.num / STL_PER_SLB;
                 if (!parchment_point_hidden((int)pos_x, (int)pos_y))
@@ -1645,7 +1645,7 @@ void draw_2d_map(void)
             long pos_y = view_area.top + block_size * heart_y + block_size / 2;
             if (!parchment_point_hidden((int)pos_x, (int)pos_y))
             {
-                unsigned char col = player_room_colours[world_display_colour(player->id_number)];
+                unsigned char col = world_display_palette_colour(player->id_number);
                 long radius = block_size * (3 + ((get_gameturn() / 4) & 1));
                 UIRenderer_SubmitCircleOutline(pos_x, pos_y, radius, col);
                 UIRenderer_SubmitCircleOutline(pos_x, pos_y, radius + 1, col);

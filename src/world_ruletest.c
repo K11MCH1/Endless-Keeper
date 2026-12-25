@@ -11651,10 +11651,11 @@ static void rt_undead_player(void)
         }
         free(state);
         rt_check("bars", restored, "energy, queue and price round trip %d",restored);
-        uint8_t buf[1+sizeof(struct WorldGameRules)];
+        uint8_t buf[1 + sizeof(struct WorldGameRules) + PLAYERS_MAX];
+        const size_t sz = world_game_rules_save_size();
         world_game_rules_save(buf);
         world_game_rules_reset();
-        rt_check("save", world_game_rules_load(buf,sizeof(buf)) && world_undead_player(p), "rules round trip");
+        rt_check("save", world_game_rules_load(buf, sz) && world_undead_player(p), "rules round trip");
         d->last_entrance_generation_gameturn = 0;
         d->turns_between_entrance_generation = 1;
         rt_book_circle(p,3);
@@ -11727,11 +11728,12 @@ static void rt_creatureavail_server(void)
         "Circle %d Bile Demon %d Dragon %d", world_circles_breached(p), allow_bile, allow_dragon);
     rt_check("disabled", !creature_will_generate_for_dungeon(d, hound), "Hell Hound with Guard Post %d",
         creature_will_generate_for_dungeon(d, hound));
-    uint8_t buf[1 + sizeof(struct WorldGameRules)];
+    uint8_t buf[1 + sizeof(struct WorldGameRules) + PLAYERS_MAX];
+    const size_t sz = world_game_rules_save_size();
     world_game_rules_save(buf);
     world_game_rules_reset();
-    const TbBool loaded = world_game_rules_load(buf, sizeof(buf));
-    rt_check("persisted", loaded && world_game_rules_save_size() == sizeof(buf) &&
+    const TbBool loaded = world_game_rules_load(buf, sz);
+    rt_check("persisted", loaded && world_game_rules_save_size() == sz &&
         !world_rules_item_on(world_game_rules_item_find(WgrI_Creature, "HELL_HOUND")) &&
         world_rules_item_how(world_game_rules_item_find(WgrI_Creature, "DRAGON")) == WgrH_Unlocked,
         "loaded %d, %u bytes", loaded, (unsigned)world_game_rules_save_size());

@@ -510,7 +510,7 @@ static const char *ss_friend_label(TbBool *enabled)
     const PlayerNumber me = my_player_number, q = r->seat;
     if (world_social_friends(me, q))
     {
-        *enabled = world_social_apart(me, q);
+        *enabled = true;
         return "Remove Friend";
     }
     if ((me >= 0) && (me < PLAYERS_MAX) && pmask_has(ws->seats[me].requests, q))
@@ -636,13 +636,9 @@ static void ss_menu_click(int item)
     }
     if (strcmp(what, "Remove Friend") == 0)
     {
-        if (!enabled)
-        {
-            ss_note(item, "Your creatures must leave each other's land", false);
-            return;
-        }
         ss_send(WSoA_Remove, q);
-        ss_note(item, "Friend removed", true);
+        if (world_social_apart(me, q))
+            ss_note(item, "Friend removed", true);
         return;
     }
     if (strcmp(what, "Accept Friend Request") == 0)

@@ -219,6 +219,7 @@ enum TbPacketAction {
         PckA_WorldReaperSummon,   /* endless world: the Heart's Reaper summoned at subtile (par1, par2) (world_reaper.c) */
         PckA_WorldKeepsake,       /* endless world: the Inventory's Keepsakes (world_keepsake.c: a slot mask in par1 and par2's low byte, what in its top byte) */
         PckA_WorldDebug,          /* the debug menu (world_debug_menu.c); refused without cheats */
+        PckA_UndoDigTag,          /* CTRL+Z: undo the last digging highlight mouse action */
 };
 
 /** Packet flags for non-action player operation. **/

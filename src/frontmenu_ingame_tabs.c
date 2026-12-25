@@ -2817,9 +2817,9 @@ void gui_area_player_creature_info(struct GuiButton *gbtn)
         int32_t spr_idx = get_player_colored_icon_idx(GPS_plyrsym_symbol_player_red_dead, plyr_idx);
         TbBool alive = player_has_heart_or_needs_none(plyr_idx) && (player->victory_state != VicS_LostLevel);
         if (world_mode_active()) {
-            /* endless: a skull until met (grey), then the face; a skull in its colour once defeated (another keeper's
-               heart is often not on this machine: a thin client has only what is near, a frozen base none) */
-            alive = (player->victory_state != VicS_LostLevel) && world_player_met(plyr_idx);
+            /* endless: another keeper's heart is often not on this machine (a thin client has only what is near, a
+               frozen base none); active players show the living face icon, only defeated ones show the dead icon */
+            alive = (player->victory_state != VicS_LostLevel);
         }
         if (alive) {
             spr_idx = get_player_colored_icon_idx(GPS_plyrsym_symbol_player_red_std_a, plyr_idx);

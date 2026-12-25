@@ -77,6 +77,7 @@
 #include "world_misdeeds.h"
 #include "world_expedition.h"
 #include "world_curtain.h"
+#include "world_faction_pick.h"
 #include "net_state.h"
 #include "world_stream.h"
 #include "ui_safe_area.h"
@@ -898,7 +899,7 @@ static void process_dungeon_top_pointer_graphic(NetUserId user)
 void process_pointer_graphic(void)
 {
     SYNCDBG(6,"Starting for view %d, player state %s, instance %d",(int)get_user_view_type(get_my_user()),player_state_code_name(get_local_user_state()->work_state),(int)get_local_user_state()->instance_num);
-    if (world_game_menu_open()) /* endless (2026-12-08): the Game Menu has the arrow */
+    if (world_game_menu_open() || world_faction_pick_open()) /* endless: modal menus have the arrow */
     {
         set_pointer_graphic(MousePG_Arrow);
         return;
@@ -1191,15 +1192,25 @@ TbBool keeper_screen_redraw(void)
         if (world_curtain_up())
             world_curtain_draw(); /* endless: the loading screen covers this frame (a journey to a World Boss) */
         else if (netstate_is_client() && !netstate_client_has_world() && (world_loading_draw() || world_curtain_draw_picture())) /* mp: net */
-            set_pointer_graphic_none(); /* endless: a joined game (single player's too: its built-in server) has no world
-                                           until the server's first keyframe; the loading picture stays till then
-                                           (2026-12-09, the user: "it flashes a green background" on loading a world:
-                                           the frame had nothing but its clear colour, palette 144) */
+        {
+            if (world_faction_pick_open())
+            {
+                set_pointer_graphic_menu();
+                world_faction_pick_draw();
+            }
+            else
+                set_pointer_graphic_none(); /* endless: a joined game (single player's too: its built-in server) has no world
+                                               until the server's first keyframe; the loading picture stays till then
+                                               (2026-12-09, the user: "it flashes a green background" on loading a world:
+                                               the frame had nothing but its clear colour, palette 144) */
+        }
         else
         {
             world_loading_world_shown(); /* (endless: the world's first frame: its loading screen goes) */
             world_curtain_picture_gone();
             redraw_display();
+            if (world_faction_pick_open())
+                world_faction_pick_draw();
         }
         local_observer_rendering = false;
         game_frameshots();

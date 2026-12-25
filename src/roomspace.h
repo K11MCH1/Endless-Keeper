@@ -30,6 +30,7 @@ extern "C" {
 /******************************************************************************/
 #define MAX_ROOMSPACE_WIDTH                        20
 #define MAX_USER_ROOMSPACE_WIDTH                    9
+#define MAX_HIGHLIGHT_LIMIT                       100
 #define MIN_USER_ROOMSPACE_WIDTH                    1
 #define DEFAULT_USER_ROOMSPACE_WIDTH                5
 #define DEFAULT_USER_ROOMSPACE_DETECTION_LOOSENESS  2
@@ -168,6 +169,11 @@ void process_build_roomspace_inputs(PlayerNumber plyr_idx);
 void process_sell_roomspace_inputs(PlayerNumber plyr_idx);
 void process_highlight_roomspace_inputs(PlayerNumber plyr_idx);
 void roomspace_defer_highlight_reset(void);
+void roomspace_draw_highlight_size(void);
+void roomspace_dig_undo_reset(void);
+void roomspace_dig_undo_begin_stroke(PlayerNumber plyr_idx);
+void roomspace_dig_undo_end_stroke(PlayerNumber plyr_idx);
+void roomspace_dig_undo_apply(PlayerNumber plyr_idx);
 
 void reset_dungeon_build_room_ui_variables(NetUserId user);
 

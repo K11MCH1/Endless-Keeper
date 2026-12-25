@@ -1015,6 +1015,10 @@ TbBool process_user_global_packet_action(NetUserId user)
           world_debug_menu_packet(user, plyr_idx, (unsigned long)(uint32_t)pckt->actn_par1,
               (unsigned long)(uint32_t)pckt->actn_par2, (unsigned short)pckt->actn_par3, (unsigned short)pckt->actn_par4);
       return 1;
+  case PckA_UndoDigTag:
+      if (!netstate_thin_mode() || network_is_host())
+          roomspace_dig_undo_apply(plyr_idx);
+      return 1;
   case PckA_WorldKeeperPanel:
       /* the Keeper panel: migrate, call it off, portrait, reset (game state: the server, or every lockstep machine) */
       if (!netstate_thin_mode() || network_is_host())

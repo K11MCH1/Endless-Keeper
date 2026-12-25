@@ -281,6 +281,21 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
     {
         if (apply_roomspace_tag || (ustate->primary_cursor_state == CSt_PickAxe) || ((ustate->primary_cursor_state == CSt_PowerHand) && ((ustate->additional_flags & UsrAF_ChosenSubTileIsHigh) != 0))) {
             ustate->thing_under_hand = 0;
+            if (apply_roomspace_tag && (ustate->roomspace_highlight_mode == drag_placement_mode)) {
+                /* In drag_placement_mode, par3 carries the exact drag-start corner from the client so the
+                   rectangular selection stays accurate across thin-client latency or packet timing. */
+                MapSlabCoord start_slb_x = (uint16_t)pckt->actn_par3 & 0xFF;
+                MapSlabCoord start_slb_y = (uint16_t)pckt->actn_par3 >> 8;
+                if (world_paged)
+                {
+                    start_slb_x = subtile_slab(stl_x) + (int8_t)(uint8_t)(start_slb_x - subtile_slab(stl_x));
+                    start_slb_y = subtile_slab(stl_y) + (int8_t)(uint8_t)(start_slb_y - subtile_slab(stl_y));
+                }
+                ustate->render_roomspace.drag_start_x = start_slb_x;
+                ustate->render_roomspace.drag_start_y = start_slb_y;
+                ustate->render_roomspace.drag_mode = true;
+                ustate->one_click_lock_cursor = true;
+            }
             get_dungeon_highlight_user_roomspace(&ustate->render_roomspace, player, user, pckt, stl_x, stl_y, NULL);
             if (apply_roomspace_tag) {
                 ustate->render_roomspace.untag_mode = pckt->actn_par4;
@@ -289,6 +304,9 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
             box_colour = tag_cursor_blocks_dig(player, user, pckt, &ustate->render_roomspace, stl_x, stl_y, ustate->full_slab_cursor);
             at_limit = (box_colour == SLC_REDYELLOW) || (box_colour == SLC_REDFLASH);
             if (apply_roomspace_tag) {
+                if ((pckt->control_flags & PCtr_LBtnClick) != 0 || (ustate->roomspace_highlight_mode != box_placement_mode)) {
+                    roomspace_dig_undo_begin_stroke(plyr_idx);
+                }
                 MapSlabCoord previous_slb_x = (uint16_t)pckt->actn_par3 & 0xFF;
                 MapSlabCoord previous_slb_y = (uint16_t)pckt->actn_par3 >> 8;
                 if (world_paged)
@@ -299,6 +317,12 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
                     previous_slb_y = subtile_slab(stl_y) + (int8_t)(uint8_t)(previous_slb_y - subtile_slab(stl_y));
                 }
                 apply_roomspace_dig_tag_selection(plyr_idx, &ustate->render_roomspace, previous_slb_x, previous_slb_y, ustate->roomspace_highlight_mode, NULL);
+                if (((pckt->control_flags & PCtr_LBtnRelease) != 0) || (ustate->roomspace_highlight_mode != box_placement_mode)) {
+                    roomspace_dig_undo_end_stroke(plyr_idx);
+                }
+            }
+            else if ((pckt->control_flags & PCtr_LBtnRelease) != 0) {
+                roomspace_dig_undo_end_stroke(plyr_idx);
             }
         }
         if ((pckt->control_flags & PCtr_LBtnClick) != 0)

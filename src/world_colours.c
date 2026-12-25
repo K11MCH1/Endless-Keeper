@@ -41,15 +41,163 @@
 #include "post_inc.h"
 
 /******************************************************************************/
-/* colours others get, in the order they are met; the local player is red */
-static const unsigned char display_cycle[] = {1, 2, 3, 6, 8}; /* blue, green, yellow, purple, orange */
-#define DISPLAY_CYCLE_LEN ((int)(sizeof(display_cycle) / sizeof(display_cycle[0])))
+/* Colour palette radial (2026-12-25):
+ * - Self is always Red (hue 0 deg, stock 0).
+ * - Allies (co-op or Friends) always use Red hues only (335..25 deg, stock 0).
+ * - Enemies cycle in encounter order through 5 non-Red team families (3 distinct hue offsets each):
+ *   Blue (1-3) -> Green (4-6) -> Yellow (7-9) -> Orange (10-12) -> Purple (13-15), then repeat with
+ *   further hue/saturation/value offsets inside each team band (never using Red hues). */
 #define COLOUR_RED 0
+#define COLOUR_BLUE 1
 #define COLOUR_GREEN 2
-/* co-op (2026-11-10): the local player's allied keeper of a party is green, and nobody else is */
-static const unsigned char display_cycle_ally[] = {1, 3, 6, 8};
-#define DISPLAY_CYCLE_ALLY_LEN ((int)(sizeof(display_cycle_ally) / sizeof(display_cycle_ally[0])))
+#define COLOUR_YELLOW 3
+#define COLOUR_PURPLE 6
+#define COLOUR_ORANGE 8
+static const unsigned char display_cycle[] = {
+    COLOUR_BLUE, COLOUR_BLUE, COLOUR_BLUE,
+    COLOUR_GREEN, COLOUR_GREEN, COLOUR_GREEN,
+    COLOUR_YELLOW, COLOUR_YELLOW, COLOUR_YELLOW,
+    COLOUR_ORANGE, COLOUR_ORANGE, COLOUR_ORANGE,
+    COLOUR_PURPLE, COLOUR_PURPLE, COLOUR_PURPLE
+};
+#define DISPLAY_CYCLE_LEN ((int)(sizeof(display_cycle) / sizeof(display_cycle[0])))
 static PlayerNumber coop_ally = PLAYER_NONE;
+
+static void hsv_to_rgb(float h_deg, float s, float v, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    while (h_deg < 0.0f) h_deg += 360.0f;
+    while (h_deg >= 360.0f) h_deg -= 360.0f;
+    const float c = v * s;
+    const float hp = h_deg / 60.0f;
+    int hi = (int)hp;
+    float frac = hp - (float)hi;
+    if (hi & 1) frac = 1.0f - frac;
+    const float x = c * frac;
+    const float m = v - c;
+    float rf = 0.0f, gf = 0.0f, bf = 0.0f;
+    switch (hi % 6)
+    {
+    case 0: rf = c; gf = x; bf = 0.0f; break;
+    case 1: rf = x; gf = c; bf = 0.0f; break;
+    case 2: rf = 0.0f; gf = c; bf = x; break;
+    case 3: rf = 0.0f; gf = x; bf = c; break;
+    case 4: rf = x; gf = 0.0f; bf = c; break;
+    default: rf = c; gf = 0.0f; bf = x; break;
+    }
+    int ri = (int)((rf + m) * 255.0f + 0.5f);
+    int gi = (int)((gf + m) * 255.0f + 0.5f);
+    int bi = (int)((bf + m) * 255.0f + 0.5f);
+    *r = (uint8_t)((ri < 0) ? 0 : (ri > 255 ? 255 : ri));
+    *g = (uint8_t)((gi < 0) ? 0 : (gi > 255 ? 255 : gi));
+    *b = (uint8_t)((bi < 0) ? 0 : (bi > 255 ? 255 : bi));
+}
+
+static unsigned char stock_colour_for_nonred_hue(float h_deg)
+{
+    if (h_deg < 48.0f) return COLOUR_ORANGE;
+    if (h_deg < 80.0f) return COLOUR_YELLOW;
+    if (h_deg < 178.0f) return COLOUR_GREEN;
+    if (h_deg < 258.0f) return COLOUR_BLUE;
+    return COLOUR_PURPLE;
+}
+
+static void radial_enemy_hsv(int idx, float *h_out, float *s_out, float *v_out)
+{
+    /* 5 non-Red team families x 3 distinct hue offsets each:
+       Blue (regular, azure, indigo) -> Green (regular, teal, lime) ->
+       Yellow (regular, gold, lemon) -> Orange (regular, amber, apricot) ->
+       Purple (regular, violet, orchid) */
+    static const float base_hues[15] = {
+        225.0f, 198.0f, 248.0f,  /* Blue team hues */
+        130.0f, 164.0f,  96.0f,  /* Green team hues */
+         60.0f,  50.0f,  72.0f,  /* Yellow team hues */
+         36.0f,  30.0f,  42.0f,  /* Orange team hues (safely clear of Red) */
+        280.0f, 264.0f, 308.0f   /* Purple team hues (safely clear of Red) */
+    };
+    static const float base_sats[15] = {
+        0.86f, 0.80f, 0.78f,
+        0.84f, 0.80f, 0.84f,
+        0.88f, 0.90f, 0.76f,
+        0.92f, 0.88f, 0.74f,
+        0.80f, 0.74f, 0.76f
+    };
+    static const float base_vals[15] = {
+        0.92f, 0.96f, 0.90f,
+        0.88f, 0.90f, 0.92f,
+        0.96f, 0.95f, 0.96f,
+        0.95f, 0.86f, 0.96f,
+        0.92f, 0.94f, 0.92f
+    };
+    if (idx < 15)
+    {
+        *h_out = base_hues[idx];
+        *s_out = base_sats[idx];
+        *v_out = base_vals[idx];
+        return;
+    }
+    /* Further encounters (16+): cycle through Blue, Green, Yellow, Orange, Purple bands with offset hue/sat/val */
+    static const float band_min[5] = {192.0f,  92.0f,  50.0f,  30.0f, 262.0f};
+    static const float band_max[5] = {252.0f, 170.0f,  76.0f,  44.0f, 316.0f};
+    const int team = (idx / 3) % 5;
+    const int lap = idx / 15;
+    float u = (float)(idx + lap * 7) * 0.61803398875f;
+    u -= (float)(int)u;
+    *h_out = band_min[team] + u * (band_max[team] - band_min[team]);
+    *s_out = ((lap & 1) == 0) ? 0.68f : 0.90f;
+    *v_out = (((idx >> 1) & 1) == 0) ? 0.82f : 0.96f;
+}
+
+static void radial_ally_hsv(int rank, float *h_out, float *s_out, float *v_out)
+{
+    /* Red hues only, strictly within [335..25 deg] so allies are always Red-family and distinguishable from self (0 deg) */
+    static const float ally_hues[6] = {345.0f, 14.0f, 336.0f, 22.0f, 352.0f, 8.0f};
+    static const float ally_sats[6] = {0.80f,  0.86f, 0.76f,  0.84f, 0.68f,  0.72f};
+    static const float ally_vals[6] = {0.94f,  0.96f, 0.86f,  0.92f, 0.96f,  0.88f};
+    *h_out = ally_hues[rank % 6];
+    *s_out = ally_sats[rank % 6];
+    *v_out = ally_vals[rank % 6];
+}
+
+static TbBool is_local_ally(PlayerNumber plyr_idx)
+{
+    const PlayerNumber me = my_player_number;
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx == me) ||
+        (plyr_idx == PLAYER_GOOD) || (plyr_idx == PLAYER_NEUTRAL) || (plyr_idx == game.neutral_player_num))
+        return false;
+    return (plyr_idx == coop_ally) || players_are_mutual_allies(me, plyr_idx);
+}
+
+static int ally_rank_of(PlayerNumber plyr_idx)
+{
+    int rank = 0;
+    for (PlayerNumber p = 0; p < plyr_idx; p++)
+        if (is_local_ally(p))
+            rank++;
+    return rank;
+}
+
+static TbPixel cached_pal[PLAYERS_MAX];
+static TbBool cached_pal_valid = false;
+
+static TbPixel nearest_palette_pixel(uint8_t r, uint8_t g, uint8_t b)
+{
+    int best_i = 132;
+    long best_d = 0x7FFFFFFFL;
+    for (int i = 1; i < 255; i++)
+    {
+        const int pr = (int)engine_palette[i * 3 + 0] * 4;
+        const int pg = (int)engine_palette[i * 3 + 1] * 4;
+        const int pb = (int)engine_palette[i * 3 + 2] * 4;
+        const long dr = (long)r - pr, dg = (long)g - pg, db = (long)b - pb;
+        const long d = dr * dr * 3 + dg * dg * 4 + db * db * 2;
+        if (d < best_d)
+        {
+            best_d = d;
+            best_i = i;
+        }
+    }
+    return (TbPixel)best_i;
+}
 
 /** The keeper a party made the local player's ally: allied both ways and locked (the server's doing). */
 static PlayerNumber find_coop_ally(void)
@@ -98,9 +246,37 @@ void world_colours_reset(void)
     defeat_watch = 0;
     met_count = 0;
     table_on = false;
+    cached_pal_valid = false;
     coop_ally = PLAYER_NONE;
     for (int c = 0; c < COLOURS_COUNT; c++)
         colour_table[c] = (unsigned char)c;
+}
+
+TbBool world_display_colour_rgb(PlayerNumber plyr_idx, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    if (!colours_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || undead_keeper(plyr_idx))
+        return false;
+    if (plyr_idx == my_player_number)
+    {
+        *r = 220; *g = 28; *b = 28;
+        return true;
+    }
+    if ((plyr_idx == PLAYER_GOOD) || (plyr_idx == PLAYER_NEUTRAL) || (plyr_idx == game.neutral_player_num))
+        return false;
+    if (is_local_ally(plyr_idx))
+    {
+        float h, s, v;
+        radial_ally_hsv(ally_rank_of(plyr_idx), &h, &s, &v);
+        hsv_to_rgb(h, s, v, r, g, b);
+        return true;
+    }
+    const int i = met_index(world_player_identity(plyr_idx));
+    if (i < 0)
+        return false;
+    float h, s, v;
+    radial_enemy_hsv(i, &h, &s, &v);
+    hsv_to_rgb(h, s, v, r, g, b);
+    return true;
 }
 
 unsigned char world_display_colour(PlayerNumber plyr_idx)
@@ -113,14 +289,28 @@ unsigned char world_display_colour(PlayerNumber plyr_idx)
         return COLOUR_RED;
     if ((plyr_idx == PLAYER_GOOD) || (plyr_idx == PLAYER_NEUTRAL) || (plyr_idx == game.neutral_player_num))
         return get_player_color_idx(plyr_idx);
-    if (plyr_idx == coop_ally)
-        return COLOUR_GREEN; /* the allied keeper of a party, met or not */
+    if (is_local_ally(plyr_idx))
+        return COLOUR_RED; /* red hues are only for self and allies */
     const int i = met_index(world_player_identity(plyr_idx));
     if (i < 0)
         return get_player_color_idx(PLAYER_NEUTRAL); /* not met yet: shown as nobody's */
-    if (coop_ally != PLAYER_NONE)
-        return display_cycle_ally[i % DISPLAY_CYCLE_ALLY_LEN];
-    return display_cycle[i % DISPLAY_CYCLE_LEN];
+    if (i < DISPLAY_CYCLE_LEN)
+        return display_cycle[i];
+    float h, s, v;
+    radial_enemy_hsv(i, &h, &s, &v);
+    return stock_colour_for_nonred_hue(h);
+}
+
+unsigned char world_display_palette_colour(PlayerNumber plyr_idx)
+{
+    if (!colours_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || undead_keeper(plyr_idx))
+        return player_room_colours[world_display_colour(plyr_idx)];
+    if (cached_pal_valid)
+        return cached_pal[plyr_idx];
+    uint8_t r, g, b;
+    if (world_display_colour_rgb(plyr_idx, &r, &g, &b))
+        return nearest_palette_pixel(r, g, b);
+    return player_room_colours[world_display_colour(plyr_idx)];
 }
 
 static void refresh_table(void)
@@ -156,8 +346,23 @@ static void refresh_table(void)
         done[c] = true;
         colour_table[c] = world_display_colour(p);
     }
+    /* cache nearest 8-bit palette pixel per player for minimap/parchment/bars */
+    TbPixel prev_pal[PLAYERS_MAX];
+    const TbBool had_pal = cached_pal_valid;
+    if (had_pal)
+        memcpy(prev_pal, cached_pal, sizeof(prev_pal));
+    for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
+    {
+        uint8_t r, g, b;
+        if (world_display_colour_rgb(p, &r, &g, &b))
+            cached_pal[p] = nearest_palette_pixel(r, g, b);
+        else
+            cached_pal[p] = player_room_colours[world_display_colour(p)];
+    }
+    cached_pal_valid = true;
     /* the minimap's player colours follow */
-    if ((was_on != table_on) || (memcmp(before, colour_table, sizeof(before)) != 0))
+    if ((was_on != table_on) || (memcmp(before, colour_table, sizeof(before)) != 0) ||
+        !had_pal || (memcmp(prev_pal, cached_pal, sizeof(prev_pal)) != 0))
         setup_panel_colors();
 }
 

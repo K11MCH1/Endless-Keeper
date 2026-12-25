@@ -474,10 +474,13 @@ static void update_multiplayer_clock_adjust(void)
 {
     multiplayer_clock_adjust = 1.0;
     if (netstate_is_client()) { /* mp: D19 */
-        /* thin client: play the server's turns faster while they pile up */
+        /* thin client: play the server's turns faster while they pile up; gently drain a 2-turn buffer down to 1
+           so steady links don't stay parked 50-100 ms behind (2026-12-25) */
         const int queued = netstate_client_queued();
         if (queued > 2) {
             multiplayer_clock_adjust = min(10.0L, 1.0L + (queued - 2) * 0.5L);
+        } else if (queued == 2) {
+            multiplayer_clock_adjust = 1.04L;
         }
         return;
     }
@@ -806,8 +809,11 @@ static void gameplay_loop_logic()
         static TbClockMSec last_input_sent = 0;
         const TbClockMSec now = LbTimerClock();
         const TbBool direct = builtin_server_direct(); /* (its own built-in server: once a turn, when due; D9) */
+        /* discrete clicks/releases/actions go out on the frame they happen instead of waiting up to 50 ms for the
+           next turn boundary; the server's netstate_server_take_input skips superseded idle packets (2026-12-25) */
+        const TbBool event_due = !direct && (last_input_sent != 0) && netstate_packet_has_event(get_local_packet());
         if (direct ? builtin_server_direct_input_due(now) :
-            ((last_input_sent == 0) || (now - last_input_sent >= (TbClockMSec)(1000 / max(turns_per_second, 1))))) {
+            (event_due || (last_input_sent == 0) || (now - last_input_sent >= (TbClockMSec)(1000 / max(turns_per_second, 1))))) {
             last_input_sent = now;
             if (direct)
                 builtin_server_direct_input_sent(now);
@@ -1538,6 +1544,7 @@ void game_loop(void)
           RendererPresentFrame();
       }
       stop_atmos_sounds();
+      ambient_sound_stop();
       stop_music(true);
       stop_streamed_samples();
       free_level_strings_data();

@@ -100,6 +100,7 @@
 #include "world_menu.h"
 #include "world_watchfire.h"
 #include "world_curtain.h"
+#include "world_faction_pick.h"
 #ifdef KFX_ANDROID
 void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBridge.cpp */
 #endif
@@ -1628,6 +1629,15 @@ static TbBool get_dungeon_control_action_inputs(void)
 
     if (ustate->work_state == PSt_CtrlDungeon)
     {
+        if (!game_is_busy_doing_gui_string_input() && ((key_modifiers & KMod_CONTROL) != 0) &&
+            is_key_pressed(KC_Z, KMod_DONTCARE))
+        {
+            clear_key_pressed(KC_Z);
+            set_players_packet_action(player, PckA_UndoDigTag, 0, 0, 0, 0);
+            reset_dig_prediction();
+            play_non_3d_sample(snd_tile_dig);
+            return true;
+        }
         if ((ustate->primary_cursor_state == CSt_PickAxe) || (ustate->primary_cursor_state == CSt_PowerHand))
         {
             process_highlight_roomspace_inputs(player->id_number);
@@ -2224,7 +2234,8 @@ static void set_packet_action_for_thing_under_hand(struct Packet* pckt)
     static ThingIndex pressed;
     static TbBool tracking;
     static int32_t born;
-    TbBool possess = ustate->work_state == PSt_CtrlDirect || ustate->work_state == PSt_FreeCtrlDirect ||
+    TbBool explicit_possess = (ustate->work_state == PSt_CtrlDirect) || (ustate->work_state == PSt_FreeCtrlDirect);
+    TbBool possess = explicit_possess ||
         (ustate->work_state == PSt_CtrlDungeon && (pckt->additional_packet_values & PCAdV_CrtrContrlPressed));
     if (world_mode_active() && possess && get_local_view_type() == PVT_DungeonTop &&
         !(pckt->control_flags & PCtr_Gui))
@@ -2232,7 +2243,7 @@ static void set_packet_action_for_thing_under_hand(struct Packet* pckt)
         if (left_button_clicked)
         {
             tracking = true;
-            pressed = local_state.local_thing_under_hand;
+            pressed = local_cursor_is_locked() ? 0 : local_state.local_thing_under_hand;
             born = pressed ? thing_get(pressed)->creation_turn : 0;
         }
         if (left_button_released)
@@ -2241,17 +2252,22 @@ static void set_packet_action_for_thing_under_hand(struct Packet* pckt)
             struct Thing *t = thing_get(id);
             /* Shift also previews a different digging area. That preview (or
              * its reset on key-up) can already occupy this turn's packet. */
-            if (id && thing_exists(t) && (!tracking || t->creation_turn == born) &&
+            if (id && thing_exists(t) && (!tracking || t->creation_turn == born) && !local_cursor_is_locked() &&
                 (pckt->action == PckA_None || pckt->action == PckA_SetRoomspaceHighlight))
             {
                 if (pckt->action == PckA_SetRoomspaceHighlight)
                     roomspace_defer_highlight_reset();
                 set_packet_power_on_thing(pckt, PwrK_POSSESS, id);
+                tracking = false;
+                return;
             }
-            else
-                left_button_released = 0; // lost target: do not let the server cast by location
+            if (explicit_possess || (tracking && pressed != 0))
+            {
+                left_button_released = 0; // lost creature target: do not let the server cast by location
+                tracking = false;
+                return;
+            }
             tracking = false;
-            return;
         }
     }
     else tracking = false;
@@ -3397,6 +3413,8 @@ static short get_inputs(void)
             set_players_packet_position(get_local_packet(), thing->move_angle_xy, thing->move_angle_z, 0);
         else
             set_players_packet_position(get_local_packet(), 0, 0 , 0);
+        if (world_faction_pick_inputs())
+            return true;
         if (world_game_menu_inputs()) /* endless (2026-12-09): the Game Menu takes the mouse even now: one opened in a world's
                                          first moment paused the zoom to the Heart, which never ended, and got no clicks */
             return true;
@@ -3419,6 +3437,8 @@ static short get_inputs(void)
         return false;
     }
     SYNCDBG(5,"Starting");
+    if (world_faction_pick_inputs())
+        return true;
     if (world_game_menu_inputs()) /* endless (2026-12-08): the Game Menu takes the mouse and the keys while it shows */
         return true;
     gui_process_inputs();

@@ -60,6 +60,8 @@ struct GraveAttraction {
 int world_undead_gate(int recruit);
 TbBool world_undead_faction(void);
 TbBool world_undead_player(PlayerNumber p);
+TbBool world_any_undead_player(void);
+void world_set_player_faction(PlayerNumber p, int faction);
 int world_undead_rule(int recruit);
 void world_game_rules_faction(int faction);
 TbBool world_game_rules_default_options(const struct WorldGameRules *r);

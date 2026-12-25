@@ -2452,8 +2452,7 @@ static void sp_query_of(struct SpQuery *q)
         q->crtrs[k] = (int)d->num_active_creatrs;
         q->crtrs_max[k] = (int)d->max_creatures_attracted;
         q->show_max = (game.conf.rules[p].gameplay.display_portal_limit == true);
-        q->alive[k] = world_mode_active() ? ((player->victory_state != VicS_LostLevel) && world_player_met(p)) :
-            (player->victory_state != VicS_LostLevel);
+        q->alive[k] = (player->victory_state != VicS_LostLevel);
         const int ally_role = sp_q_role(k, 2);
         q->ally_ok[k] = (sp_btn[ally_role] != NULL) && ((sp_btn[ally_role]->flags & LbBtnF_Enabled) != 0);
         q->ally_on[k] = player_allied_with(get_my_player(), p);
@@ -6166,7 +6165,7 @@ static TbBool sp_bb_row(int row, TbBool enemy, struct SpBattler *out)
         b->level = creature_control_invalid(cctrl) ? 1 : (int)cctrl->exp_level + 1;
         b->lit = (thing->creature.health_bar_turns != 0) && blink;
         b->hot = (thing->index == battle_creature_over);
-        b->colour = player_room_colours[world_display_colour(thing->owner)];
+        b->colour = world_display_palette_colour(thing->owner);
         if (b->spr <= 0)
             b->spr = -1;
     }

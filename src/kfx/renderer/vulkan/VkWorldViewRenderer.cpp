@@ -752,13 +752,23 @@ int VkWorldViewRenderer::render_keepersprite_gpu(const IRWorldKeeperSpriteCmd& c
         float oc_r = 0.9f, oc_g = 0.9f, oc_b = 0.9f;
         if (cmd.owner >= 0)
         {
-            unsigned char color_idx = world_display_colour((PlayerNumber)cmd.owner);
-            if (color_idx < 9)
+            uint8_t rr, rg, rb;
+            if (world_display_colour_rgb((PlayerNumber)cmd.owner, &rr, &rg, &rb))
             {
-                uint8_t pal_idx = player_room_colours[color_idx];
-                oc_r = (float)RendererPaletteChannel8(m_rt_palette[pal_idx * 3 + 0]) / 255.0f;
-                oc_g = (float)RendererPaletteChannel8(m_rt_palette[pal_idx * 3 + 1]) / 255.0f;
-                oc_b = (float)RendererPaletteChannel8(m_rt_palette[pal_idx * 3 + 2]) / 255.0f;
+                oc_r = (float)rr / 255.0f;
+                oc_g = (float)rg / 255.0f;
+                oc_b = (float)rb / 255.0f;
+            }
+            else
+            {
+                unsigned char color_idx = world_display_colour((PlayerNumber)cmd.owner);
+                if (color_idx < 9)
+                {
+                    uint8_t pal_idx = player_room_colours[color_idx];
+                    oc_r = (float)RendererPaletteChannel8(m_rt_palette[pal_idx * 3 + 0]) / 255.0f;
+                    oc_g = (float)RendererPaletteChannel8(m_rt_palette[pal_idx * 3 + 1]) / 255.0f;
+                    oc_b = (float)RendererPaletteChannel8(m_rt_palette[pal_idx * 3 + 2]) / 255.0f;
+                }
             }
         }
         const float oc_a = g_renderer_settings.creature_outline_alpha;

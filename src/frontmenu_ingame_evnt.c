@@ -293,7 +293,7 @@ void draw_battle_head(struct Thing *thing, long scr_x, long scr_y, int units_per
     HitPoints max_health = cctrl->max_health;
     if (max_health < 1)
         max_health = 1;
-    LbDrawBox(curscr_x + 2*units_per_px/16, curscr_y + 2*units_per_px/16, ((12 * health)/max_health)*units_per_px/16, 2*units_per_px/16, player_room_colours[world_display_colour(thing->owner)]);
+    LbDrawBox(curscr_x + 2*units_per_px/16, curscr_y + 2*units_per_px/16, ((12 * health)/max_health)*units_per_px/16, 2*units_per_px/16, world_display_palette_colour(thing->owner));
     // Draw experience level
     spr = get_button_sprite(GBS_creature_flower_level_01);
     int bs_units_per_px = (17 * units_per_px + spr->SHeight / 2) / spr->SHeight;

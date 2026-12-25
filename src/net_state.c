@@ -3568,7 +3568,10 @@ static void dump_record_part(const char *kind, int user, const uint8_t *data, si
 }
 
 /** A turn's record to a client: reliably, and as an unreliable copy (marked so) to a client that takes one: a lost
- *  datagram then holds that client up only when both copies are lost (2026-11-09). */
+ *  datagram then holds that client up only when both copies are lost (2026-11-09).
+ *  Only send the unreliable copy when it fits in a single UDP datagram (<= 1200 B; larger ENet unsequenced packets
+ *  fragment reliably anyway, doubling bandwidth and retransmits) and the link actually has loss or WAN latency
+ *  (2026-12-25; KFX_NET_DUAL_ALWAYS=1 restores unconditional copies). */
 static void send_turn_message(char *msg, size_t total, NetUserId c)
 {
     if (sim_client(c))
@@ -3576,6 +3579,17 @@ static void send_turn_message(char *msg, size_t total, NetUserId c)
     send_to_active_peers(1, NetSend_Reliable, msg, total, numask_of(c));
     if ((ns_caps[c] & NS_CAP_DUAL1) == 0)
         return;
+    static int dual_always = -1;
+    if (dual_always < 0)
+        dual_always = (getenv("KFX_NET_DUAL_ALWAYS") != NULL) ? 1 : 0;
+    if (!dual_always)
+    {
+        if (total > 1200)
+            return;
+        int rtt_ms = 0, loss_permille = 0;
+        if ((enet_user_link((int)c, &rtt_ms, &loss_permille) == 0) && (loss_permille == 0) && (rtt_ms < 40))
+            return;
+    }
     struct NsWire w;
     memcpy(&w, msg + 1, sizeof(w));
     w.raw_len |= NS_WIRE_COPY;
@@ -4140,11 +4154,16 @@ void netstate_server_request_keyframe(NetUserId user)
 }
 
 /******************************************************************************/
-/* inputs (server) */
+/* inputs (server & client) */
+TbBool netstate_packet_has_event(const struct Packet *p)
+{
+    return (p != NULL) && ((p->action != PckA_None) ||
+        ((p->control_flags & (PCtr_LBtnClick | PCtr_RBtnClick | PCtr_LBtnRelease | PCtr_RBtnRelease)) != 0));
+}
+
 static TbBool packet_has_event(const struct Packet *p)
 {
-    return (p->action != PckA_None) ||
-        ((p->control_flags & (PCtr_LBtnClick | PCtr_RBtnClick | PCtr_LBtnRelease | PCtr_RBtnRelease)) != 0);
+    return netstate_packet_has_event(p);
 }
 
 void netstate_memory_text(char *out, size_t len)

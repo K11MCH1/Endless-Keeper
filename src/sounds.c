@@ -673,6 +673,8 @@ TbBool ambient_sound_prepare(void)
 
 TbBool ambient_sound_stop(void)
 {
+    if (room_ambient_emitter != 0)
+        set_room_playing_ambient_sound_local(NULL, 0);
     struct Thing* thing = thing_get(game.ambient_sound_thing_idx);
     if (thing_is_invalid(thing))
     {
