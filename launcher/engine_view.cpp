@@ -204,6 +204,7 @@ void save_still()
 
 bool start_process_impl(const std::wstring exe, const std::wstring dir)
 {
+    (void)dir;
     if ((g_shared == nullptr) || exe.empty())
         return false;
 #ifdef _WIN32
