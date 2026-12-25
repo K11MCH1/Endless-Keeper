@@ -85,6 +85,7 @@
 #include "world_attract.h"
 #include "world_loading.h"
 #include "world_curtain.h"
+#include "world_faction_pick.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -638,7 +639,8 @@ void gameplay_loop_draw()
     // Direct information/error messages
     if (do_draw && RendererBeginFrame()) {
         perform_any_screen_capturing();
-        draw_onscreen_direct_messages();
+        if (!world_faction_pick_open())
+            draw_onscreen_direct_messages();
         RendererEndFrame();
     }
     // Move the graphics window to center of screen buffer and swap screen

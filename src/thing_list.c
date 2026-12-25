@@ -49,6 +49,7 @@
 #include "config_magic.h"
 #include "creature_batform.h"
 #include "creature_submerge.h"
+#include "creature_fire_troll.h"
 #include "creature_cube.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
@@ -3970,7 +3971,7 @@ TbBool thing_is_shootable(const struct Thing *thing, PlayerNumber shot_owner, Hi
             return false; /* endless: friendly fire off spares allied and truced creatures from shots and melee swings */
         if (creature_in_bat_form(thing))
             return false; /* endless: a swarm of bats is not hit (creature_batform.c) */
-        if (creature_submerge_untouchable(thing) || shadow_hidden(thing))
+        if (creature_submerge_untouchable(thing) || shadow_hidden(thing) || fire_troll_is_hidden(thing))
             return false; /* endless: under water, dragging or dragged (creature_submerge.c) */
         // Armour spell may prevent from hitting
         if ((hit_targets & HitTF_ArmourAffctdCreatrs) == 0) {

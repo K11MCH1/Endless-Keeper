@@ -84,6 +84,7 @@
 #include "world_keeper_panel.h"
 #include "world_pentagram_screen.h"
 #include "world_social_screen.h"
+#include "world_trade.h"
 #include "world_side_panel.h"
 #include "world_boss.h"
 #include "world_attract.h"
@@ -1115,6 +1116,8 @@ void redraw_display(void)
         draw_tooltip();
         RendererEndOverlayCapture(OVERLAY_CAPTURE_TOOLTIP);
     }
+    if (pointer_shown && map_fade == PVT_None && view_type != PVT_MapScreen)
+        world_trade_ui_draw();
     /* The software renderer paints immediately, so tooltips must already be down. */
     if (pointer_shown && map_fade == PVT_None && view_type != PVT_MapScreen &&
         !(get_local_user_state()->init_flags & UsrIF_NewMPMessage))
@@ -1180,37 +1183,38 @@ TbBool keeper_screen_redraw(void)
     RendererClearScreen(0);
     if (RendererBeginFrame())
     {
-        if (update_animating_texture_maps()) {
-            RendererUpdateAnimatedTiles();
-        }
         setup_engine_window(local_state.engine_window_x, local_state.engine_window_y,
             local_state.engine_window_width, local_state.engine_window_height);
         local_observer_rendering = get_my_player() == &local_observer_player;
         /* endless (2026-12-09): the world's loading screen (from Create World or Play) waits for the server's first
            keyframe too, with its bar (world_loading.c) */
         world_loading_step(0.90f, 0.99f, WlW_Receive);
-        if (world_curtain_up())
+        if (world_faction_pick_open())
+        {
+            /* Endless: while choosing a faction before dungeon creation, the joiner has no seat or loaded world yet.
+               Draw only the Faction Picker over a clean frame so no empty observer view, post-FX, or HUD flashes behind it. */
+            world_loading_world_shown();
+            world_curtain_picture_gone();
+            set_pointer_graphic_menu();
+            world_faction_pick_draw();
+        }
+        else if (world_curtain_up())
             world_curtain_draw(); /* endless: the loading screen covers this frame (a journey to a World Boss) */
         else if (netstate_is_client() && !netstate_client_has_world() && (world_loading_draw() || world_curtain_draw_picture())) /* mp: net */
         {
-            if (world_faction_pick_open())
-            {
-                set_pointer_graphic_menu();
-                world_faction_pick_draw();
-            }
-            else
-                set_pointer_graphic_none(); /* endless: a joined game (single player's too: its built-in server) has no world
-                                               until the server's first keyframe; the loading picture stays till then
-                                               (2026-12-09, the user: "it flashes a green background" on loading a world:
-                                               the frame had nothing but its clear colour, palette 144) */
+            set_pointer_graphic_none(); /* endless: a joined game (single player's too: its built-in server) has no world
+                                           until the server's first keyframe; the loading picture stays till then
+                                           (2026-12-09, the user: "it flashes a green background" on loading a world:
+                                           the frame had nothing but its clear colour, palette 144) */
         }
         else
         {
+            if (update_animating_texture_maps()) {
+                RendererUpdateAnimatedTiles();
+            }
             world_loading_world_shown(); /* (endless: the world's first frame: its loading screen goes) */
             world_curtain_picture_gone();
             redraw_display();
-            if (world_faction_pick_open())
-                world_faction_pick_draw();
         }
         local_observer_rendering = false;
         game_frameshots();

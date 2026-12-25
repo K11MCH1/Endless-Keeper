@@ -218,7 +218,7 @@ static void apply_user_starting_preferences(struct UserState *ustate, unsigned c
             camera_tilt_min_for(ext_tilt), camera_tilt_max_for(ext_tilt));
         ustate->dungeon_camera.zoom[false] = (prefs[UPref_StartingIsometricZoom] != 0)
             ? clamp((int32_t)prefs[UPref_StartingIsometricZoom], CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX)
-            : CAMERA_ZOOM_MAX;
+            : CAMERA_ZOOM_DEFAULT;
         ustate->dungeon_camera.zoom[true] = (prefs[UPref_StartingFrontviewZoom] != 0)
             ? clamp((int32_t)prefs[UPref_StartingFrontviewZoom], FRONTVIEW_CAMERA_ZOOM_MIN, FRONTVIEW_CAMERA_ZOOM_MAX)
             : FRONTVIEW_CAMERA_ZOOM_MAX;
@@ -937,11 +937,15 @@ void process_user_leave_game_packet(NetUserId user)
 
     // note: packet processed in sync with simulation, it's okay to do this.
     // replays take this path too, so the departure is visible there.
+    const TbBool timed_out = (get_packet(user)->actn_par1 == NET_LEAVE_TIMED_OUT);
     if (network_is_active()) {
-        server_admin_user_leaving(user, get_packet(user)->actn_par1 == NET_LEAVE_TIMED_OUT); /* the server log */
+        const struct PlayerInfo *leaving_pl = get_player(get_net_user_player_number(user));
+        const char *leaving_name = (netstate.users[user].name[0] != '\0') ? netstate.users[user].name
+            : (player_exists(leaving_pl) ? leaving_pl->player_name : "");
+        network_player_left_notify(user, leaving_name, timed_out);
+        server_admin_user_leaving(user, timed_out); /* the server log */
         OnDroppedUser(user, NETDROP_MANUAL);
     }
-    const TbBool timed_out = (get_packet(user)->actn_par1 == NET_LEAVE_TIMED_OUT);
     const char *announce_fmt = get_string(GUIStr_NetPlayerLeftGame);
     if (timed_out) {
         announce_fmt = get_string(GUIStr_NetPlayerTimedOut);

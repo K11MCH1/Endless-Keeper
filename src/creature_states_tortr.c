@@ -28,6 +28,8 @@
 #include "creature_battle.h"
 #include "creature_instances.h"
 #include "config_creature.h"
+#include "engine_arrays.h"
+#include "creature_graphics.h"
 #include "config_rules.h"
 #include "config_terrain.h"
 #include "thing_stats.h"
@@ -138,6 +140,13 @@ short cleanup_torturing(struct Thing *creatng)
         if (thing_exists(thing)) {
             thing->torturer.belongs_to = 0;
             thing->rendering_flags &= ~TRF_Invisible;
+            struct ObjectConfigStats *objst = get_object_model_stats(thing->model);
+            if (objst != NULL) {
+                thing->anim_sprite = get_td_animation_sprite(objst->sprite_anim_idx);
+                thing->max_frames = keepersprite_frames(thing->anim_sprite);
+                thing->current_frame = 0;
+                thing->anim_time = 0;
+            }
         }
         cctrl->tortured.assigned_torturer = 0;
     }

@@ -1042,13 +1042,19 @@ void setup_panel_colors(void)
 
 void update_panel_color_player_color(PlayerNumber plyr_idx, unsigned char color_idx)
 {
+    const TbPixel room_col = world_mode_active()
+        ? world_display_palette_colour(plyr_idx)
+        : player_room_colours[color_idx];
+    const TbPixel path_col = world_mode_active()
+        ? player_path_colours[(plyr_idx == PLAYER_NEUTRAL) ? PLAYER_NEUTRAL : world_display_colour(plyr_idx)]
+        : player_path_colours[color_idx];
     int n = PnC_RoomsStart;
     for (int i=TERRAIN_ITEMS_MAX; i > 0; i--)
     {
-        PanelColours[n + plyr_idx] = player_room_colours[color_idx];
+        PanelColours[n + plyr_idx] = room_col;
         n += COLOURS_COUNT;
     }
-    PanelColours[PnC_PathStart + plyr_idx] = player_path_colours[color_idx];
+    PanelColours[PnC_PathStart + plyr_idx] = path_col;
 }
 
 void update_panel_colors(void)

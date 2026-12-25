@@ -76,6 +76,7 @@
 #include "creature_states.h"
 #include "creature_groups.h"
 #include "creature_submerge.h"
+#include "creature_fire_troll.h"
 #include "thing_navigate.h"
 #include "map_blocks.h"
 #include "slab_data.h"
@@ -844,6 +845,7 @@ void world_wild_seat_started(PlayerNumber plyr_idx)
 
 void world_wild_reset(void)
 {
+    fire_troll_reset_all();
     memset(wild_last_pack, 0, sizeof(wild_last_pack));
     wild_tunnels = 0;
     memset(wild_digger, 0, sizeof(wild_digger));
@@ -2095,10 +2097,56 @@ static int wild_burrow(struct WildRng *rng, const struct WildPlayer *pl, int a, 
     return made;
 }
 
+/* Endless: spawn wild Fire Trolls submerged in lava pools from Circle 2 and up. */
+static void wild_spawn_fire_troll_in_lava(struct WildRng *rng, const struct WildPlayer *pl)
+{
+    const ThingModel ft_model = get_id(creature_desc, "FIRE_TROLL");
+    if ((ft_model <= 0) || (pl->count <= 0))
+        return;
+    int ft_count = 0;
+    const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+    unsigned long k = 0;
+    long idx = slist->index;
+    while (idx != 0)
+    {
+        const struct Thing *t = thing_get(idx);
+        if (thing_is_invalid(t))
+            break;
+        idx = t->next_of_class;
+        if ((t->model == ft_model) && world_wild_creature(t))
+            ft_count++;
+        if (++k > THINGS_COUNT)
+            break;
+    }
+    if (ft_count >= 6)
+        return;
+    for (int attempt = 0; attempt < 18; attempt++)
+    {
+        const int a = (int)wild_rand(rng, (uint32_t)pl->count);
+        const MapSlabCoord sx = pl->ax[a] + (MapSlabCoord)((int)wild_rand(rng, 49) - 24);
+        const MapSlabCoord sy = pl->ay[a] + (MapSlabCoord)((int)wild_rand(rng, 49) - 24);
+        if (world_circle_at_engine_slab(sx, sy) < 2)
+            continue;
+        const struct SlabMap *slb = get_slabmap_block(sx, sy);
+        if (slabmap_block_invalid(slb) || (slb->kind != SlbT_LAVA))
+            continue;
+        if (wild_near_player(pl, sx, sy, WILD_MIN_DIST, true))
+            continue;
+        const int lv = world_circles_wild_level_at_slab(sx, sy, 1, NULL);
+        struct Thing *ft = wild_spawn(rng, ft_model, sx, sy, lv > 0 ? lv : 1, NULL);
+        if (thing_exists(ft))
+        {
+            fire_troll_submerge_at_once(ft);
+            return;
+        }
+    }
+}
+
 void world_wild_turn(void)
 {
     if (!world_mode_active())
         return;
+    fire_troll_test_turn();
     /* the Beetles' steps and the falling-in of tunnels are spread over the second, a few each fourth turn, so that
        they are no spike on one turn (route searches, slab changes; audit 2026-11-11) */
     if ((game.play_gameturn % 4) == 1)
@@ -2264,6 +2312,7 @@ void world_wild_turn(void)
         for (int t = 0; t < WILD_CHUNK_TRIES; t++)
             wild_pack(&rng, &pl, counts, wild_caps, hunting);
     }
+    wild_spawn_fire_troll_in_lava(&rng, &pl);
     /* burrows: a pack out of the earth round each keeper's heart */
     {
         static int one_in_test = -1;

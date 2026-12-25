@@ -83,6 +83,8 @@
 #include "builtin_server.h"
 #include "world_rules.h"
 #include "world_intimidate.h"
+#include "world_boss.h"
+#include "creature_states.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -2457,6 +2459,9 @@ static TbBool fog_thing_ok(const struct NsInterest *in, const struct Thing *t)
 {
     if (!in->fog || pmask_has(in->vision, t->owner))
         return true;
+    /* All players fighting in the shared World Boss arena always see each other's creatures and the boss. */
+    if ((in->plyr >= 0) && world_boss_player_away(in->plyr) && world_apart_thing(t))
+        return true;
     if ((t->class_id == TCls_Trap) && !t->trap.revealed)
         return false;
     return map_block_revealed_to_players(get_map_block_at(t->mappos.x.stl.num, t->mappos.y.stl.num), in->vision);
@@ -2487,13 +2492,23 @@ static TbBool raider_for_client(const struct NsInterest *in, const struct Thing 
     return world_raid_hero_target(t) == in->plyr;
 }
 
+static TbBool prisoner_of_client(const struct NsInterest *in, const struct Thing *t)
+{
+    if ((in->plyr < 0) || (t->class_id != TCls_Creature) || (t->owner == in->plyr) || !creature_is_kept_in_prison(t))
+        return false;
+    const struct Room *room = get_room_thing_is_on(t);
+    return !room_is_invalid(room) && (room->owner == in->plyr);
+}
+
 /** Whether a client gets a live thing: its own, one in its area, its keeper's raiders, or one in its hand (a body
  *  carried out of it). */
 static TbBool thing_relevant(const struct NsInterest *in, const struct Thing *t)
 {
     if (t->owner == in->plyr)
         return true;
-    if (raider_for_client(in, t))
+    if ((in->plyr >= 0) && world_boss_player_away(in->plyr) && world_apart_thing(t))
+        return true;
+    if (raider_for_client(in, t) || prisoner_of_client(in, t))
         return true;
     if ((in->all || thing_in_interest(in, t)) && fog_thing_ok(in, t))
         return true;
@@ -3025,12 +3040,16 @@ static void diff_client_things(struct NsWriter *w, NetUserId c, const struct NsI
         const ThingIndex i = li->idx;
         struct Thing *mine = cl_copy(c, i);
         TbBool rel = in->all || (li->owner == in->plyr) || chunk_in_interest(in, li->cx, li->cy);
+        if (!rel && (in->plyr >= 0) && world_boss_player_away(in->plyr) && world_apart_thing(&game.things_data[i]))
+            rel = true;
         if (rel && in->fog && (li->owner != in->plyr) && !fog_thing_ok(in, &game.things_data[i]))
             rel = false; /* on ground its keeper has not revealed */
         if (!rel && li->limbo && (in->plyr >= 0))
             rel = thing_is_in_power_hand_list(&game.things_data[i], in->plyr);
         if (!rel && (li->owner == PLAYER_GOOD))
             rel = raider_for_client(in, &game.things_data[i]); /* its keeper's raiders, wherever they are */
+        if (!rel && (in->plyr >= 0) && (li->owner != in->plyr))
+            rel = prisoner_of_client(in, &game.things_data[i]); /* prisoners held in this keeper's Prison (for Trade panel) */
         if (!rel)
         {
             if (mine != NULL)

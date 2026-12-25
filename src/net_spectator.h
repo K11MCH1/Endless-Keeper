@@ -29,6 +29,7 @@ void network_spectator_request_resync(void);
 TbError process_network_spectator_chat(NetUserId source, const char *buffer, size_t size);
 TbError process_network_spectator_notice(NetUserId source, const char *buffer, size_t size);
 void network_spectator_notify(NetUserId user, TbBool joined);
+void network_player_left_notify(NetUserId user, const char *name, TbBool timed_out);
 void network_spectator_service(void);
 TbBool network_spectator_request_conversion(void);
 void network_spectator_convert_requested_users(void);

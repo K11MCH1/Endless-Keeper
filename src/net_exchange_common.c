@@ -344,7 +344,7 @@ void send_network_chat_message(NetUserId sender, const char *message)
 void send_network_chat_message_at(NetUserId sender, const char *message, int32_t cursor_x, int32_t cursor_y)
 {
     if (network_user_is_spectator(netstate.my_id)) {
-        if (netstate.phase == NetPhase_InGame && message[0] != '\0' && !network_spectator_chat_visible) {
+        if (netstate.phase == NetPhase_InGame && message[0] != '\0' && message[0] != '\x01' && !network_spectator_chat_visible) {
             show_onscreen_msg(5 * turns_per_second, get_string(GUIStr_NetSpectatorChatDisabled));
         }
         char *write_pos = begin_net_message(NETMSG_SPECTATOR_CHAT);

@@ -105,6 +105,7 @@
 #include "world_migrate.h"
 #include "world_game_rules.h"
 #include "creature_submerge.h"
+#include "creature_fire_troll.h"
 #include "creature_cube.h"
 #include "world_undead.h"
 #include <limits.h>
@@ -4680,7 +4681,7 @@ TbBool creature_will_attack_creature(const struct Thing *fightng, const struct T
     TSP_ZONE_BEGIN(z_vis, "TS/WillAttack: ControlAndVisibility");
     TbBool can_fight = creature_control_exists(enmctrl) && ((enmctrl->creature_control_flags & CCFlg_NoCompControl) == 0)
         && (!creature_is_invisible(enmtng) || creature_can_see_invisible(fightng))
-        && !shadow_hidden(enmtng) && !creature_submerge_untouchable(enmtng); /* endless: under water nothing sees it (creature_submerge.c) */
+        && !shadow_hidden(enmtng) && !creature_submerge_untouchable(enmtng) && !fire_troll_is_hidden(enmtng); /* endless: under water/lava nothing sees it */
     TSP_ZONE_END(z_vis);
     if (can_fight)
     {
@@ -4750,7 +4751,7 @@ TbBool creature_will_attack_creature_incl_til_death(const struct Thing *fightng,
     if ((creature_control_exists(enmctrl)) && ((enmctrl->creature_control_flags & CCFlg_NoCompControl) == 0))
     {
         if ((!creature_is_invisible(enmtng) || creature_can_see_invisible(fightng))
-            && !shadow_hidden(enmtng) && !creature_submerge_untouchable(enmtng)) /* endless: under water nothing sees it (creature_submerge.c) */
+            && !shadow_hidden(enmtng) && !creature_submerge_untouchable(enmtng) && !fire_troll_is_hidden(enmtng)) /* endless: under water/lava nothing sees it */
         {
             return true;
         }

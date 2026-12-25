@@ -64,6 +64,7 @@
 #include "world_keeper_record.h"
 #include "world_pentagram.h"
 #include "world_social.h"
+#include "world_trade.h"
 #include "world_game_rules.h"
 #include "replay.h"
 #include "sounds.h"
@@ -504,6 +505,8 @@ struct Game {
     /** Endless worlds (2026-12-01): the Social list (world_social.c): the players who came in, the computer keepers each
      *  met, friends and Friend Requests, the seats' numbers. Here so that a thin client's Social screen has them. */
     struct WorldSocial world_social;
+    /** Endless worlds: player-to-player Trading System (world_trade.c). */
+    struct WorldTrade world_trade;
     /** World Bosses (world_boss.c): the phase (WorldBossPhase), the turn it ends (0: not scheduled yet), which fight,
      *  the boss's kind and health in percent, and who joined: every machine's timer and window read them. */
     uint8_t world_boss_phase;

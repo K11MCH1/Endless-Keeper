@@ -1164,6 +1164,41 @@ void world_side_panel_place(void)
         return;
     }
     sp_geometry();
+    /* Guard against two side-panel tab menus being open at once (e.g. after returning from a World Boss event):
+       keep at most one active panel tab menu (preferring a creature query page, else game.active_panel_mnu_idx,
+       else the first grid tab) and close any stale overlapping tab menu. */
+    int winner_panel = -1;
+    int panel_count = 0;
+    for (int k = 0; k < ACTIVE_MENUS_COUNT; k++)
+    {
+        struct GuiMenu *gmnu = &active_menus[k];
+        if ((gmnu->visual_state == 0) || (gmnu->buttons == NULL) || !menu_is_shown(gmnu))
+            continue;
+        const TbBool is_info = (gmnu->ident == GMnu_QUERY) || (gmnu->ident == GMnu_CREATURE) || sp_cq_ident(gmnu->ident);
+        const TbBool is_tab = sp_tab_menu_ident(gmnu->ident);
+        if (!is_info && !is_tab)
+            continue;
+        panel_count++;
+        if (sp_cq_ident(gmnu->ident))
+            winner_panel = gmnu->ident;
+        else if (!sp_cq_ident(winner_panel) && (gmnu->ident == game.active_panel_mnu_idx))
+            winner_panel = gmnu->ident;
+        else if (winner_panel < 0)
+            winner_panel = gmnu->ident;
+    }
+    if (panel_count > 1 && winner_panel >= 0)
+    {
+        for (int k = 0; k < ACTIVE_MENUS_COUNT; k++)
+        {
+            struct GuiMenu *gmnu = &active_menus[k];
+            if ((gmnu->visual_state == 0) || (gmnu->buttons == NULL))
+                continue;
+            const TbBool is_info = (gmnu->ident == GMnu_QUERY) || (gmnu->ident == GMnu_CREATURE) || sp_cq_ident(gmnu->ident);
+            const TbBool is_tab = sp_tab_menu_ident(gmnu->ident);
+            if ((is_info || is_tab) && (gmnu->ident != winner_panel))
+                turn_off_menu(gmnu->ident);
+        }
+    }
     for (int k = 0; k < ACTIVE_MENUS_COUNT; k++)
     {
         struct GuiMenu *gmnu = &active_menus[k];
@@ -1173,6 +1208,8 @@ void world_side_panel_place(void)
         const TbBool info = ((gmnu->ident == GMnu_QUERY) || (gmnu->ident == GMnu_CREATURE) || sp_cq_ident(gmnu->ident)) &&
             menu_is_shown(gmnu);
         if (!main && !info && (!sp_tab_menu_ident(gmnu->ident) || !menu_is_shown(gmnu)))
+            continue;
+        if (!main && (winner_panel >= 0) && (gmnu->ident != winner_panel))
             continue;
         if (info)
             sp_info_menu = gmnu->ident;

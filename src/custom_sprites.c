@@ -44,6 +44,7 @@
 #include "world_progress.h"
 #include "world_reaper.h"
 #include "world_social.h"
+#include "world_trade.h"
 #include "bflib_datetm.h"
 #define XXH_INLINE_ALL
 #include "../deps/xxhash/xxhash.h"
@@ -798,6 +799,7 @@ static void init_custom_sprites_load(LevelNumber lvnum, const TbBigChecksum *sum
     world_reaper_register_icons(); /* and the Reaper's pointer */
     world_progress_register_icons(); /* and the level-up lore book's map icon */
     world_social_register_icons(); /* and the Friend Request notice's */
+    world_trade_register_icons(); /* and the Trade invite handshake notice's */
 
     if (mods_conf.after_base_cnt > 0)
     {

@@ -45,6 +45,7 @@
 #include "player_instances.h"
 #include "world_colours.h"
 #include "world_boss.h"
+#include "creature_fire_troll.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -397,6 +398,8 @@ int32_t get_creature_anim(struct Thing *thing, unsigned short seq_idx)
 {
     int32_t idx = world_boss_wolf_anim(thing,seq_idx);
     if (idx <= 0)
+        idx = fire_troll_anim(thing, seq_idx);
+    if (idx <= 0)
         idx = get_creature_model_graphics(thing->model,seq_idx);
     return get_td_animation_sprite(idx);
 }
@@ -543,6 +546,16 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
         {
             thing->current_frame = sub_frame;
             thing->anim_time = (int32_t)sub_frame << 8;
+        }
+    } else
+    if (fire_troll_transition_anim(thing, &sub_gfx, &sub_speed))
+    {
+        update_creature_anim(thing, sub_speed, sub_gfx);
+        const int ft_frame = fire_troll_transition_frame(thing, thing->max_frames);
+        if (ft_frame >= 0)
+        {
+            thing->current_frame = ft_frame;
+            thing->anim_time = (int32_t)ft_frame << 8;
         }
     } else
     if (!creature_under_spell_effect(thing, CSAfF_Chicken))

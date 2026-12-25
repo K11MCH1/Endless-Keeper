@@ -36,6 +36,7 @@
 #include <string.h>
 #include "world_social_screen.h"
 #include "world_social.h"
+#include "world_trade.h"
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
 #include "bflib_mouse.h"
@@ -76,7 +77,7 @@
 #define SS_NOTE_IN 250UL
 #define SS_NOTE_HOLD 2500UL
 #define SS_NOTE_OUT 250UL
-#define SS_MENU_ITEMS 3
+#define SS_MENU_ITEMS 4
 #define SS_REQ_ROWS 6
 #define SS_LAST_PAD 14.0f  /* Last Online's right margin (units) */
 
@@ -499,7 +500,7 @@ static void ss_last(const struct SsRow *r, char *out, size_t len)
 /******************************************************************************/
 /* The menu */
 
-enum SsItem { SsI_Message = 0, SsI_Friend, SsI_Profile };
+enum SsItem { SsI_Message = 0, SsI_Friend, SsI_Trade, SsI_Profile };
 
 static TbBool ss_menu_human(void)
 {
@@ -631,6 +632,17 @@ static void ss_menu_click(int item)
             return;
         }
         ss_note(item, "Personal messages are coming soon", false);
+        return;
+    }
+    if (item == SsI_Trade)
+    {
+        if (r->self || r->fake || (r->online <= 0))
+        {
+            ss_snd(false);
+            return;
+        }
+        world_trade_send_invite(q);
+        ss_note(item, "Trade invite sent", true);
         return;
     }
     if (item == SsI_Profile)
@@ -1030,8 +1042,9 @@ static void ss_paint_menu(struct UiCanvas *c, const struct UmStyle *st, float ox
     const TbBool self = (r != NULL) && r->self;
     TbBool fr_on = false;
     const char *fr = world_text(ss_friend_label(&fr_on));
-    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Profile")};
-    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, human};
+    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Trade"), world_text("Profile")};
+    const TbBool trade_on = human && !self && (r != NULL) && (r->online > 0);
+    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, trade_on || fake, human};
     for (int i = 0; i < SS_MENU_ITEMS; i++)
     {
         const float *ir = ss.item_r[i];
@@ -1513,8 +1526,9 @@ static void ssc_draw_menu(int mx, int my, unsigned long now)
     const TbBool self = (r != NULL) && r->self;
     TbBool fr_on = false;
     const char *fr = world_text(ss_friend_label(&fr_on));
-    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Profile")};
-    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, human};
+    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Trade"), world_text("Profile")};
+    const TbBool trade_on = human && !self && (r != NULL) && (r->online > 0);
+    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, trade_on || fake, human};
     const int cap = ssc_plain(15.0f);
     for (int i = 0; i < SS_MENU_ITEMS; i++)
     {

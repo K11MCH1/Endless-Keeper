@@ -31,6 +31,7 @@
 #include "room_util.h"
 #include "world_pages.h"
 #include "world_stream.h"
+#include "world_social.h"
 #include "world_debug_menu.h"
 #include "world_pentagram_hooks.h"
 #include "post_inc.h"
@@ -370,10 +371,17 @@ PlayerBitFlags get_player_vision_mask(PlayerNumber plyr_idx)
             }
         }
     } else {
-        /* endless worlds: the allied keeper of a party (co-op), whatever the rule for other allies says */
+        /* endless worlds: co-op allies and Social friends share vision so Friend Heart teleport reveals their dungeon */
         const PlayerNumber ally = world_coop_ally(plyr_idx);
         if (ally != PLAYER_NONE) {
             pmask_add(&players, ally);
+        }
+        if (world_mode_active()) {
+            for (PlayerNumber i = 0; i < PLAYERS_COUNT; i++) {
+                if ((i != plyr_idx) && world_social_friends(plyr_idx, i)) {
+                    pmask_add(&players, i);
+                }
+            }
         }
     }
     return players;

@@ -1340,6 +1340,42 @@ int draw_overhead_call_to_arms(const struct TbRect *map_area, long block_size, P
     return n;
 }
 
+/* Measure the non-transparent bounding box extent of an RLE sprite so custom
+ * 30x50 icons with standard transparent margins (like Zombie) are not shrunk
+ * to match full-frame icons (like Crawling Hand). */
+static int map_symbol_visible_extent(const struct TbSprite *spr)
+{
+    if (!spr || !spr->Data || !spr->SWidth || !spr->SHeight)
+        return 0;
+    const unsigned char *data = spr->Data;
+    int min_x = spr->SWidth, max_x = -1, min_y = spr->SHeight, max_y = -1;
+    for (int y = 0; y < spr->SHeight; y++)
+    {
+        int x = 0;
+        for (;;)
+        {
+            signed char cmd = (signed char)(*data++);
+            if (cmd == 0) break;
+            if (cmd < 0)
+            {
+                x += (int)(-cmd);
+            } else
+            {
+                int count = (int)cmd;
+                if (x < min_x) min_x = x;
+                if (x + count - 1 > max_x) max_x = x + count - 1;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+                data += count;
+                x += count;
+            }
+        }
+    }
+    if (max_x < min_x || max_y < min_y)
+        return max(spr->SWidth, spr->SHeight);
+    return max(max_x - min_x + 1, max_y - min_y + 1);
+}
+
 /* The close map and the lens share the creature list's hand symbol.
  * Fit oversize mod frames in the same space as a standard creature. */
 static TbBool draw_map_creature_symbol(const struct Thing *thing, int x, int y, int scale, int limit)
@@ -1348,9 +1384,15 @@ static TbBool draw_map_creature_symbol(const struct Thing *thing, int x, int y, 
     const struct TbSprite *spr = icon > 0 ? get_panel_sprite(icon) : NULL;
     if (!spr || !spr->SWidth || !spr->SHeight) return false;
     // Original 30x50 panel frames have broad transparent margins.
-    // Custom art such as the Hand fills almost the entire frame.
+    // Clamp only by the actual visible artwork extent so normal custom heads
+    // (e.g. Zombie) draw at the same size as vanilla creatures while oversized
+    // custom frames (e.g. Crawling Hand) still fit inside limit.
     if (world_mode_active() && is_custom_icon(icon))
-        scale = min(scale, 16*limit/max(spr->SWidth,spr->SHeight));
+    {
+        const int extent = map_symbol_visible_extent(spr);
+        if (extent > 0)
+            scale = min(scale, 16*limit/extent);
+    }
     if (scale < 1) return false;
     if ((get_gameturn() % (8 * gui_blink_rate)) >= 4 * gui_blink_rate) {
         // Flash the owner colour around the face. A solid silhouette

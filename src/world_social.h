@@ -62,6 +62,8 @@ struct WorldSocial {
     uint32_t next_join;
     struct WorldSocialKeeper keepers[WORLD_SOCIAL_KEEPERS];
     struct WorldSocialSeat seats[PLAYERS_MAX];
+    int32_t heart_x[PLAYERS_MAX]; /* server-synced Dungeon Heart map coords (0 = none), so thin clients can jump to distant friends */
+    int32_t heart_y[PLAYERS_MAX];
 };
 
 #pragma pack()

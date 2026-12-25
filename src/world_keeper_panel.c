@@ -91,6 +91,7 @@
 #include "world_pentagram_screen.h"
 #include "world_social.h"
 #include "world_social_screen.h"
+#include "world_trade.h"
 #include "world_attract.h"
 #include "world_misdeeds.h"
 #include "world_champion.h"
@@ -2528,7 +2529,7 @@ TbBool world_hand_hover_local(void)
     if (user_state_invalid(ustate) || (ustate->work_state != PSt_CtrlDungeon) || !power_hand_is_empty(get_my_player()))
         return false;
     if (gameplay_cursor_is_over_gui() || world_keeper_panel_open() || world_level_window_open() || menu_is_active(GMnu_CREATURE_WINDOW) ||
-        world_social_screen_open() || world_pentagram_screen_open() || world_inventory_open())
+        world_social_screen_open() || world_pentagram_screen_open() || world_inventory_open() || world_trade_ui_open())
         return false;
     return world_level_book_hovered() || kp_container_hovered();
 }
@@ -2601,6 +2602,9 @@ void world_keeper_panel_packet(PlayerNumber p, unsigned long par1, unsigned long
     case WSoA_Remove:
     case WSoA_AcceptToggle:
         world_social_packet(p, what, (long)par2); /* the Social screen's (world_social.c) */
+        break;
+    case WTrA_Packet:
+        world_trade_packet(p, par1, par2); /* the Trading System's (world_trade.c) */
         break;
     case KpW_OldReset:
         /* Reset Dungeon was taken out (the user, 2026-12-09): an older game's request does nothing */
@@ -2675,6 +2679,7 @@ void world_keeper_panel_turn(void)
         world_keeper_panel_close();
     world_migrate_local_turn();
     world_social_screen_turn();
+    world_trade_ui_turn();
     {
         /* KFX_WORLD_CHAMPTEST=T (2026-12-12, screenshots; with the rule test "champion" on the world's machine): at T the
            panel opens on the Champion page, +10 its choice opens, +28 it closes, +90 the panel closes and the view goes to

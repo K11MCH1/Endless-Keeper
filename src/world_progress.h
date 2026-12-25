@@ -49,6 +49,8 @@ TbBool world_progress_keeps_captured_spell(PlayerNumber plyr_idx, PowerKind pwki
 void world_progress_first_turn(void);
 /** A player joined the running world: the starting kit, unless that seat had it. */
 void world_progress_new_player(PlayerNumber plyr_idx);
+/** Allows world_progress_new_player() to re-apply the starting kit after a multiplayer faction pick. */
+void world_progress_reapply_kit(PlayerNumber plyr_idx);
 /** Each world turn (server or single player): test hooks. */
 void world_progress_turn(void);
 /** A computer keeper just set up: its rooms, spells, traps and doors are the nearest human keeper's. */

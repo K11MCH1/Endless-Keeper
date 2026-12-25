@@ -28,6 +28,7 @@
 
 #include "bflib_video.h"
 #include "bflib_sprfnt.h"
+#include "frontend.h"
 #include "game_merge.h"
 #include "game_legacy.h"
 #include "net_main.h"
@@ -160,6 +161,10 @@ static void draw_peer_wait_messages(int tx_units_per_px)
 TbBool draw_onscreen_direct_messages(void)
 {
     SYNCDBG(5,"Starting");
+    if (winfont == NULL)
+        return false;
+    LbTextSetFont(winfont);
+    LbTextSetWindow(0, 0, MyScreenWidth, MyScreenHeight);
     int tx_units_per_px;
     if (dbc_initialized && dbc_enabled)
     {

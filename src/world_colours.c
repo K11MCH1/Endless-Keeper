@@ -178,6 +178,7 @@ static int ally_rank_of(PlayerNumber plyr_idx)
 
 static TbPixel cached_pal[PLAYERS_MAX];
 static TbBool cached_pal_valid = false;
+static PlayerNumber last_local_plyr = PLAYER_NONE;
 
 static TbPixel nearest_palette_pixel(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -247,6 +248,7 @@ void world_colours_reset(void)
     met_count = 0;
     table_on = false;
     cached_pal_valid = false;
+    last_local_plyr = PLAYER_NONE;
     coop_ally = PLAYER_NONE;
     for (int c = 0; c < COLOURS_COUNT; c++)
         colour_table[c] = (unsigned char)c;
@@ -361,7 +363,9 @@ static void refresh_table(void)
     }
     cached_pal_valid = true;
     /* the minimap's player colours follow */
-    if ((was_on != table_on) || (memcmp(before, colour_table, sizeof(before)) != 0) ||
+    const TbBool seat_changed = (last_local_plyr != my_player_number);
+    last_local_plyr = my_player_number;
+    if (seat_changed || (was_on != table_on) || (memcmp(before, colour_table, sizeof(before)) != 0) ||
         !had_pal || (memcmp(prev_pal, cached_pal, sizeof(prev_pal)) != 0))
         setup_panel_colors();
 }

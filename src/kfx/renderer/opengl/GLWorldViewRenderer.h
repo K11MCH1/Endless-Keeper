@@ -197,8 +197,17 @@ public:
     // frame graph's world bracket: BeginSupersample before the world, ResolveSupersample after its layers, then
     // ApplyAntiAliasing; the UI is drawn after them at the screen's own size.
 
-    /** The 3D view has something to draw this frame (render thread, before GPURenderNow; menus have nothing). */
-    bool HasWorldThisFrameRT() const { return !m_rt_draw_cmds.empty(); }
+    /** The 3D view has something to draw this frame (render thread, before GPURenderNow; menus and housekeeping-only
+     *  frames such as CMD_UPDATE_ANIMATED_TILES / CMD_CLEAR_KSPR_ATLAS have no 3D world geometry). */
+    bool HasWorldThisFrameRT() const
+    {
+        for (const auto& cmd : m_rt_draw_cmds)
+        {
+            if ((cmd.type == DrawCmd::CMD_TILES) || (cmd.type == DrawCmd::CMD_IR_KEEPER_SPRITES))
+                return true;
+        }
+        return false;
+    }
     /** The world goes into the bigger target this frame: true = it is bound and cleared, and the world's
      *  viewports are scaled (RenderScaleX/Y) until ResolveSupersample. */
     virtual bool BeginSupersample(const float* clear_rgba);

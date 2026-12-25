@@ -32,6 +32,7 @@
 #include "config_strings.h"
 #include "config_magic.h"
 #include "world_social.h"
+#include "world_trade.h"
 #include "thing_creature.h"
 #include "config_trapdoor.h"
 #include "config_objects.h"
@@ -75,6 +76,7 @@
 #include "player_utils.h"
 #include "config_magic.h"
 #include "world_social.h"
+#include "world_trade.h"
 #include "bflib_math.h"
 #include "world_migrate.h"
 #include "world_fill.h"
@@ -628,10 +630,16 @@ static void apply_kit(PlayerNumber plyr_idx)
     if (dungeon_invalid(dungeon))
         return;
     update_portal_creatures(plyr_idx, true);
+    set_room_available(plyr_idx, RoK_TREASURE, 1, 1);
     if (world_undead_player(plyr_idx))
     {
         set_room_available(plyr_idx, RoK_GRAVEYARD, 1, 1);
         set_room_available(plyr_idx, RoK_BLOODY_POOL, 1, 1);
+    }
+    else
+    {
+        set_room_available(plyr_idx, RoK_LAIR, 1, 1);
+        set_room_available(plyr_idx, RoK_GARDEN, 1, 1);
     }
     int rooms = 0, powers = 0;
     for (int i = 0; room_desc[i].name != NULL; i++)
@@ -790,6 +798,13 @@ void world_progress_new_player(PlayerNumber plyr_idx)
     game.world_room_researching[plyr_idx] = 0;
     apply_kit(plyr_idx);
     pmask_add(&wpr_kit_players, plyr_idx);
+}
+
+void world_progress_reapply_kit(PlayerNumber plyr_idx)
+{
+    if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+        return;
+    pmask_del(&wpr_kit_players, plyr_idx);
 }
 
 /******************************************************************************/
@@ -3780,6 +3795,7 @@ void world_progress_turn(void)
     world_dark_turn();
     world_record_turn(); /* the Keeper panel's Time Played */
     world_social_turn(); /* the Social list's numbers and meetings */
+    world_trade_turn();  /* player-to-player Trading System cleanup */
     world_migrate_turn(); /* Move The Heart */
     world_fill_turn(); /* the Fill room */
     world_expedition_turn(); /* the Expedition spell */

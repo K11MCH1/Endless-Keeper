@@ -406,7 +406,7 @@ void setup_default_settings(void)
     settings.first_person_move_invert      = 0;
     settings.first_person_move_sensitivity = 6;
     settings.minimap_zoom                  = 256;
-    settings.isometric_view_zoom_level     = 8192;
+    settings.isometric_view_zoom_level     = CAMERA_ZOOM_DEFAULT;
     settings.frontview_zoom_level          = FRONTVIEW_CAMERA_ZOOM_MAX;
     settings.mentor_volume                 = 127;
     settings.isometric_tilt                = CAMERA_TILT_DEFAULT;

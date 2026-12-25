@@ -31,6 +31,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "creature_submerge.h"
+#include "creature_fire_troll.h"
 
 #include <string.h>
 #include "bflib_datetm.h"
@@ -1147,6 +1148,7 @@ void creature_submerge_after_move(struct Thing *thing)
 {
     if (netstate_is_client()) /* mp: server */
         return;
+    fire_troll_after_move(thing);
     struct CreatureControl *cctrl = sub_cctrl(thing);
     if (cctrl == NULL)
         return;

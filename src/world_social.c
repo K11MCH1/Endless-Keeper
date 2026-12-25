@@ -25,6 +25,7 @@
 #include <string.h>
 #include <time.h>
 #include "world_social.h"
+#include "world_trade.h"
 #include "world_social_icons.h"
 #include "bflib_basics.h"
 #include "game_legacy.h"
@@ -355,10 +356,24 @@ void world_social_turn(void)
         s->online = 0;
         s->ping = 0;
         if (kind == WSoK_None)
+        {
+            WS.heart_x[p] = 0;
+            WS.heart_y[p] = 0;
             continue;
+        }
         ws_count(p, &s->creatures, &s->rooms, &s->spells, &s->traps);
         if (kind == WSoK_Human)
         {
+            const struct Thing *heartng = get_player_soul_container(p);
+            if (thing_exists(heartng))
+            {
+                WS.heart_x[p] = (int32_t)heartng->mappos.x.val;
+                WS.heart_y[p] = (int32_t)heartng->mappos.y.val;
+            } else
+            {
+                WS.heart_x[p] = 0;
+                WS.heart_y[p] = 0;
+            }
             if (s->joined == 0)
             {
                 s->joined = ++WS.next_join;
@@ -629,6 +644,26 @@ static int fh_collect_friends(PlayerNumber *out, int cap)
     return n;
 }
 
+static TbBool fh_heart_pos(PlayerNumber p, MapCoord *hx, MapCoord *hy)
+{
+    if ((p < 0) || (p >= PLAYERS_MAX))
+        return false;
+    const struct Thing *heartng = get_player_soul_container(p);
+    if (thing_exists(heartng))
+    {
+        *hx = heartng->mappos.x.val;
+        *hy = heartng->mappos.y.val;
+        return true;
+    }
+    if ((WS.heart_x[p] != 0) || (WS.heart_y[p] != 0))
+    {
+        *hx = (MapCoord)WS.heart_x[p];
+        *hy = (MapCoord)WS.heart_y[p];
+        return true;
+    }
+    return false;
+}
+
 static void fh_strip_click(struct GuiButton *gbtn)
 {
     (void)gbtn;
@@ -645,10 +680,10 @@ static void fh_strip_click(struct GuiButton *gbtn)
     const int row = (GetMouseY() - fh_strip_box[1]) * fh_friend_count / max(1, fh_strip_box[3]);
     if ((row < 0) || (row >= fh_friend_count))
         return;
-    const struct Thing *heartng = get_player_soul_container(fh_friends[row]);
-    if (!thing_exists(heartng))
+    MapCoord hx = 0, hy = 0;
+    if (!fh_heart_pos(fh_friends[row], &hx, &hy))
         return;
-    move_local_camera_to_position(heartng->mappos.x.val, heartng->mappos.y.val);
+    move_local_camera_to_position(hx, hy);
     fh_drawer = false;
     fh_slide_time = LbTimerClock();
 }
@@ -737,7 +772,8 @@ void world_friend_hearts_draw(TbBool hidden)
         const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper");
         snprintf(buf[k], sizeof(buf[k]), world_text("Go to %s's Heart"), name);
         labels[k] = buf[k];
-        if (thing_exists(get_player_soul_container(p)))
+        MapCoord hx = 0, hy = 0;
+        if (fh_heart_pos(p, &hx, &hy))
             enabled |= (1 << k);
     }
     world_side_friend_hearts_strip(labels, fh_friend_count, enabled, open, fh_strip_box);
@@ -746,6 +782,7 @@ void world_friend_hearts_draw(TbBool hidden)
 void world_social_reset(void)
 {
     memset(&WS, 0, sizeof(WS));
+    world_trade_reset();
     fh_drawer = false;
     fh_slide = 0.f;
     fh_slide_time = 0;
@@ -772,8 +809,9 @@ TbBool world_social_load(const uint8_t *buf, size_t len)
     uint32_t n = 0;
     if (len >= 5)
         memcpy(&n, buf + 1, 4);
-    if ((len < 5) || (buf[0] != WS_SAVE_VERSION) || (n != sizeof(struct WorldSocial)) || (len < 5 + (size_t)n))
+    const size_t prev_size = offsetof(struct WorldSocial, heart_x);
+    if ((len < 5) || (buf[0] != WS_SAVE_VERSION) || ((n != sizeof(struct WorldSocial)) && (n != prev_size)) || (len < 5 + (size_t)n))
         return false;
-    memcpy(&WS, buf + 5, sizeof(struct WorldSocial));
+    memcpy(&WS, buf + 5, (size_t)n);
     return true;
 }

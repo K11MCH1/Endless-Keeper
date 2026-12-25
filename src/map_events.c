@@ -44,6 +44,7 @@
 #include "world_migrate.h"
 #include "world_boss.h"
 #include "world_social.h"
+#include "world_trade.h"
 #include "world_daynight.h"
 #include "world_misdeeds.h"
 #include "world_keepsake.h"
@@ -568,8 +569,11 @@ void activate_event_box(EventIndex evidx)
             turn_on_menu(GMnu_TEXT_INFO);
             break;
         case EvKind_Information:
+            if (world_trade_event_click(event))
+                return;
             /* (endless: the Social list's notices carry their own words, world_social.c) */
-            if (world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
+            if (world_trade_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
+                world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_misdeeds_virtue_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_misdeeds_note_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_siege_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||

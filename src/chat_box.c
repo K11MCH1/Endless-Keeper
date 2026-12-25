@@ -72,7 +72,7 @@
 /******************************************************************************/
 #define CB_LINES       60    /* lines kept */
 #define CB_TEXT        640    /* room for translated server notices, including UTF-8 */
-#define CB_PLAYER_TEXT 160
+#define CB_PLAYER_TEXT 400
 #define CB_W           480   /* the box, in menu units (as the message dialogs) */
 #define CB_H           112
 #define CB_TEXT_X      40
@@ -83,7 +83,9 @@
 #define CB_FADED_ROWS  6
 #define CB_MAX_ROWS    24
 #define CB_WRAP_ROWS   8
-#define CB_IN_H        34    /* the chat line under the box, in menu units */
+#define CB_IN_H        34    /* the chat line under the box (1 line), in menu units */
+#define CB_IN_LINE_H   20    /* extra menu units per wrapped input line */
+#define CB_IN_MAX_LINES 3    /* maximum wrapped lines in the multiplayer chat input box */
 #define CB_IN_GAP      6
 #define CB_TALK_SPRITE 924   /* the touch chat button's picture (a speech bubble, gui2-64) */
 
@@ -485,14 +487,42 @@ static UiColour cb_faded(UiColour col, int step)
     return (col & 0x00FFFFFFu) | (na << 24);
 }
 
-/** The chat line's text: what is typed, its end when it is too long for `fits` (a width test). */
-static const char *cb_typed_shown(char *buf, size_t size, TbBool caret, float tw, float px)
+/** Wrap a typed input string (optionally with trailing caret) into up to max_rows lines.
+ *  Returns the number of wrapped lines (may exceed CB_IN_MAX_LINES if max_rows > CB_IN_MAX_LINES). */
+static int cb_wrap_typed(const char *src, TbBool caret, char *buf, size_t buf_size,
+                         int max_w, int units, float molten_px,
+                         short *starts, short *lens, int max_rows)
 {
-    snprintf(buf, size, "%s%s", local_state.mp_message_text, caret ? "_" : "");
-    const char *shown = buf;
-    while ((shown[0] != '\0') && (((px > 0.0f) ? ui_text_width(UiF_Body, px, 0.0f, shown) : (float)LbTextStringWidthM(shown, cb_text_units())) > tw))
-        shown++; /* a long line shows its end */
-    return shown;
+    snprintf(buf, buf_size, "%s%s", (src != NULL) ? src : "", caret ? "_" : "");
+    if (buf[0] == '\0')
+        return 0;
+    const int n = cb_wrap(buf, max(1, max_w), max(1, max_w), units, starts, lens, max_rows, molten_px);
+    return max(n, 1);
+}
+
+/** How many lines (1..CB_IN_MAX_LINES) the current typed message occupies for input box width `iw`. */
+static int cb_input_line_count(long iw, int units)
+{
+    if (!cb_typing() || (local_state.mp_message_text[0] == '\0'))
+        return 1;
+    char buf[PLAYER_MP_MESSAGE_LEN + 4];
+    short starts[CB_IN_MAX_LINES + 1];
+    short lens[CB_IN_MAX_LINES + 1];
+    int n;
+    if (world_side_hud_modern())
+    {
+        const float u = world_side_hud_unit();
+        const float px = 15.0f * u;
+        const int lw = max(1, (int)((float)iw - 24.0f * u));
+        n = cb_wrap_typed(local_state.mp_message_text, true, buf, sizeof(buf), lw, 16, px, starts, lens, CB_IN_MAX_LINES);
+    } else
+    {
+        LbTextSetFont(winfont);
+        const long h1 = (CB_IN_H * units + 8) / 16;
+        const long pad = max(4L, h1 / 4);
+        n = cb_wrap_typed(local_state.mp_message_text, true, buf, sizeof(buf), (int)max(1L, iw - 2 * pad), cb_text_units(), 0.0f, starts, lens, CB_IN_MAX_LINES);
+    }
+    return clamp(n, 1, CB_IN_MAX_LINES);
 }
 
 /** The box (box: x, y, w, h its rectangle, its eye and touch button from its buttons) or the lines alone (x, y, w, h
@@ -698,8 +728,20 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
             } else
             {
                 char text[PLAYER_MP_MESSAGE_LEN + 4];
-                ui_text_box(c, UiF_Body, px, lx0, y0, lw, y1 - y0, 0, UM_BRIGHT, 0.0f, true,
-                    cb_typed_shown(text, sizeof(text), caret, lw, px));
+                short starts[CB_IN_MAX_LINES];
+                short lens[CB_IN_MAX_LINES];
+                const int nlines = cb_wrap_typed(local_state.mp_message_text, caret, text, sizeof(text),
+                    (int)lw, 16, px, starts, lens, CB_IN_MAX_LINES);
+                const float total_h = (float)nlines * row_h;
+                const float ty_start = y0 + max(0.0f, ((y1 - y0) - total_h) * 0.5f);
+                for (int lr = 0; lr < nlines; lr++)
+                {
+                    char seg[PLAYER_MP_MESSAGE_LEN + 4];
+                    const int slen = min((int)lens[lr], (int)sizeof(seg) - 1);
+                    memcpy(seg, text + starts[lr], slen);
+                    seg[slen] = '\0';
+                    ui_text_box(c, UiF_Body, px, lx0, ty_start + (float)lr * row_h, lw, row_h, 0, UM_BRIGHT, 0.0f, true, seg);
+                }
             }
             ui_canvas_unclip(c);
         }
@@ -838,19 +880,23 @@ static void cb_geometry(struct CbGeom *g)
     g->x = max((long)ui_safe_left, min(left, (long)ui_safe_right_edge() - 64));
     g->w = ui_safe_right_edge() - g->x;
     g->h = (CB_H * g->units + 8) / 16;
-    /* while typing, the chat line takes the bottom and the box stands on it */
-    const long line = cb_typing() ? ((CB_IN_H + CB_IN_GAP) * g->units + 8) / 16 : 0;
+    /* while typing, the chat line takes the bottom (scaling up to 3 lines) and the box stands on it */
+    const int in_lines = cb_typing() ? cb_input_line_count(g->w, g->units) : 0;
+    const int in_h_units = (in_lines > 0) ? (CB_IN_H + (in_lines - 1) * CB_IN_LINE_H) : 0;
+    const long line = (in_lines > 0) ? ((in_h_units + CB_IN_GAP) * g->units + 8) / 16 : 0;
     g->y = max(0L, cb_bottom() - line - g->h);
 }
 
-/** The chat line's rectangle: under the box, as wide as it. */
+/** The chat line's rectangle: under the box, as wide as it, scaled to 1..3 wrapped lines. */
 static void cb_input_rect(long *x, long *y, long *w, long *h)
 {
     struct CbGeom g;
     cb_geometry(&g);
+    const int in_lines = cb_input_line_count(g.w, g.units);
+    const int in_h_units = CB_IN_H + (in_lines - 1) * CB_IN_LINE_H;
     *x = g.x;
     *w = g.w;
-    *h = (CB_IN_H * g.units + 8) / 16;
+    *h = (in_h_units * g.units + 8) / 16;
     *y = max(0L, cb_bottom() - *h);
 }
 
@@ -1022,19 +1068,26 @@ TbBool chat_box_typed_fits(const char *text)
     long x, y, w, h;
     cb_input_rect(&x, &y, &w, &h);
     char buf[PLAYER_MP_MESSAGE_LEN + 4];
-    snprintf(buf, sizeof(buf), "%s_", text);
+    short starts[CB_IN_MAX_LINES + 2];
+    short lens[CB_IN_MAX_LINES + 2];
+    int n;
     if (world_side_hud_modern())
     {
-        /* cb_molten's chat line: 12 units in from each end, the body font at 15 units */
+        /* cb_molten's chat line: 12 units in from each end, the body font at 15 units, up to CB_IN_MAX_LINES lines */
         const float u = world_side_hud_unit();
-        return ui_text_width(UiF_Body, 15.0f * u, 0.0f, buf) <= (float)w - 24.0f * u;
+        const float lw = max(1.0f, (float)w - 24.0f * u);
+        n = cb_wrap_typed(text, true, buf, sizeof(buf), (int)lw, 16, 15.0f * u, starts, lens, CB_IN_MAX_LINES + 1);
+    } else
+    {
+        LbTextSetFont(winfont);
+        const long h1 = (CB_IN_H * cb_menu_units() + 8) / 16;
+        const long pad = max(4L, h1 / 4);
+        n = cb_wrap_typed(text, true, buf, sizeof(buf), (int)max(1L, w - 2 * pad), cb_text_units(), 0.0f, starts, lens, CB_IN_MAX_LINES + 1);
     }
-    LbTextSetFont(winfont);
-    const long pad = max(4L, h / 4);
-    return LbTextStringWidthM(buf, cb_text_units()) <= w - 2 * pad;
+    return n <= CB_IN_MAX_LINES;
 }
 
-/** The classic look's chat line: a dark see-through box and the game's font. */
+/** The classic look's chat line: a dark see-through box and the game's font, up to 3 wrapped lines. */
 static void cb_draw_input_classic(void)
 {
     long x, y, w, h;
@@ -1045,12 +1098,25 @@ static void cb_draw_input_classic(void)
     RendererSetDrawFlags(flags_mem);
     LbTextSetFont(winfont);
     const int units = cb_text_units();
-    const long pad = max(4L, h / 4);
+    const long h1 = (CB_IN_H * cb_menu_units() + 8) / 16;
+    const long pad = max(4L, h1 / 4);
     char text[PLAYER_MP_MESSAGE_LEN + 4];
+    short starts[CB_IN_MAX_LINES];
+    short lens[CB_IN_MAX_LINES];
+    const TbBool caret = ((LbTimerClock() / 500) % 2 == 0);
+    const int nlines = cb_wrap_typed(local_state.mp_message_text, caret, text, sizeof(text),
+        (int)max(1L, w - 2 * pad), units, 0.0f, starts, lens, CB_IN_MAX_LINES);
     LbTextSetWindow(x + pad, y, max(1L, w - 2 * pad), h);
     const int row_h = max(1, LbTextLineHeight() * units / 16);
-    const char *shown = cb_typed_shown(text, sizeof(text), ((LbTimerClock() / 500) % 2 == 0), (float)(w - 2 * pad), 0.0f);
-    LbTextDrawResized(0, (int)(h - row_h) / 2, units, shown);
+    const int y0 = max(0, (int)(h - nlines * row_h) / 2);
+    for (int r = 0; r < nlines; r++)
+    {
+        char seg[PLAYER_MP_MESSAGE_LEN + 4];
+        const int slen = min((int)lens[r], (int)sizeof(seg) - 1);
+        memcpy(seg, text + starts[r], slen);
+        seg[slen] = '\0';
+        LbTextDrawResized(0, y0 + r * row_h, units, seg);
+    }
     LbTextSetWindow(0, 0, MyScreenWidth, MyScreenHeight);
 }
 

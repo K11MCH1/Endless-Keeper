@@ -1,5 +1,6 @@
 #include "pre_inc.h"
 #include "bflib_sprite.h"
+#include "bflib_sprfnt.h"
 #include "bflib_filelst.h"
 #include "bflib_dernc.h"
 #include "globals.h"        // SYNCLOG
@@ -109,12 +110,17 @@ extern "C" TbSpriteSheet * load_spritesheet(const char * data_fname, const char 
 
 extern "C" void free_spritesheet(TbSpriteSheet ** sheet)
 {
-    if (sheet && *sheet && !(*sheet)->sprites.empty()) {
-        // IUIRenderer::ResolveSprite() caches handles keyed by TbSprite*; the
-        // next sheet loaded can reuse this memory, so drop this sheet's entries.
-        int32_t forgotten = RendererForgetSprites((*sheet)->sprites.data(), (long)(*sheet)->sprites.size());
-        if (forgotten > 0) {
-            SYNCDBG(7,"forgot %d cached UI sprite handle(s) before freeing a sprite sheet", (int)forgotten);
+    if (sheet && *sheet) {
+        if (lbFontPtr == *sheet) {
+            lbFontPtr = NULL;
+        }
+        if (!(*sheet)->sprites.empty()) {
+            // IUIRenderer::ResolveSprite() caches handles keyed by TbSprite*; the
+            // next sheet loaded can reuse this memory, so drop this sheet's entries.
+            int32_t forgotten = RendererForgetSprites((*sheet)->sprites.data(), (long)(*sheet)->sprites.size());
+            if (forgotten > 0) {
+                SYNCDBG(7,"forgot %d cached UI sprite handle(s) before freeing a sprite sheet", (int)forgotten);
+            }
         }
     }
     if (sheet) {

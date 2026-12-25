@@ -42,6 +42,10 @@
 #include "builtin_server.h"
 #include "world_game_rules.h"
 #include "world_faction_pick.h"
+#include "world_progress.h"
+#include "config_creature.h"
+#include "thing_creature.h"
+#include "engine_camera.h"
 #include "post_inc.h"
 
 #define THIN_JOIN_LOAD_MS 120000
@@ -72,6 +76,8 @@ enum SpectatorNotice {
     SpectatorNotice_Joined,
     SpectatorNotice_BecameSpectator,
     SpectatorNotice_BecamePlayer,
+    SpectatorNotice_PlayerLeft,
+    SpectatorNotice_PlayerTimedOut,
     SpectatorNotice_Count,
 };
 
@@ -80,6 +86,8 @@ static const TextStringId spectator_notice_strings[SpectatorNotice_Count] = {
     GUIStr_NetSpectatorJoined,
     GUIStr_NetPlayerBecameSpectator,
     GUIStr_NetSpectatorBecamePlayer,
+    GUIStr_NetPlayerLeftGame,
+    GUIStr_NetPlayerTimedOut,
 };
 
 static struct SpectatorTurn spectator_turns[SPECTATOR_TURN_BUFFER_SIZE];
@@ -174,6 +182,10 @@ TbError process_network_spectator_notice(NetUserId source, const char *buffer, s
     replay_record_spectator_notice(buffer, size);
     char text[sizeof(game.messages[0].text)];
     snprintf(text, sizeof(text), get_string(spectator_notice_strings[(uint8_t)buffer[0]]), buffer + 2);
+    if (((uint8_t)buffer[0] == SpectatorNotice_PlayerLeft) || ((uint8_t)buffer[0] == SpectatorNotice_PlayerTimedOut)) {
+        message_add(MsgType_Blank, 0, text);
+        return Lb_OK;
+    }
     spectator_message_add((uint8_t)buffer[1], text);
     return Lb_OK;
 }
@@ -210,6 +222,29 @@ void network_spectator_notify(NetUserId user, TbBool joined)
     send_spectator_notice(user, notice, recipients);
 }
 
+void network_player_left_notify(NetUserId user, const char *name, TbBool timed_out)
+{
+    if (!network_is_host() || !netstate_thin_mode() || (netstate.phase != NetPhase_InGame)) {
+        return;
+    }
+    if ((user < 0) || (user >= MAX_NET_USERS)) {
+        return;
+    }
+    const char *shown = ((name != NULL) && (name[0] != '\0')) ? name : netstate.users[user].name;
+    if ((shown == NULL) || (shown[0] == '\0')) {
+        return;
+    }
+    NetUserMask recipients = ALL_NET_CONNECTIONS_MASK;
+    numask_del(&recipients, user);
+    char *write_pos = begin_net_message(NETMSG_SPECTATOR_NOTICE);
+    *write_pos++ = timed_out ? SpectatorNotice_PlayerTimedOut : SpectatorNotice_PlayerLeft;
+    *write_pos++ = 0;
+    snprintf(write_pos, sizeof(netstate.users[0].name), "%s", shown);
+    write_pos += strlen(write_pos) + 1;
+    process_network_spectator_notice(SERVER_ID, netstate.msg_buffer + 1, write_pos - netstate.msg_buffer - 1);
+    send_to_active_peers(1, NetSend_Reliable, netstate.msg_buffer, write_pos - netstate.msg_buffer, recipients);
+}
+
 TbError process_network_spectator_chat(NetUserId source, const char *buffer, size_t size)
 {
     if (size < 4) {
@@ -228,6 +263,9 @@ TbError process_network_spectator_chat(NetUserId source, const char *buffer, siz
     if (network_is_host()) {
         if (!network_user_is_spectator(source) || netstate.users[source].spectator_state == NetSpectator_Loading) {
             return Lb_OK;
+        }
+        if (world_faction_pick_server_request((int)source, message)) {
+            return Lb_OK; /* endless worlds: new online joiner's faction choice before dungeon creation; not chat */
         }
         /* the players' chat rules for watchers and joiners too (audit 2026-11-21: a muted player could talk to everyone
            as a spectator, with no rate limit) */
@@ -674,6 +712,7 @@ static void thin_seat_joiners(void)
             numask_del(&full_noted, spectator_id);
             numask_del(&thin_watching, spectator_id);
             party_wait_from[spectator_id] = 0;
+            world_faction_pick_server_clear(spectator_id);
             continue;
         }
         if ((spectator->spectator_state != NetSpectator_Streaming) || spectator->seat_requested || numask_has(full_noted, spectator_id)) {
@@ -859,8 +898,12 @@ static void thin_seat_joiners(void)
         numask_del(&thin_watching, spectator_id);
         party_wait_from[spectator_id] = 0;
         int chosen_faction = -1;
+        /* Faction choice is multiplayer-only: single player (built-in server offline, or its owner on initial join)
+           already picked their faction on the Create World screen. */
+        const TbBool multiplayer_join = (!builtin_server_child()) ||
+            (builtin_server_online() && (builtin_server_owner_user() >= 0));
         if (!returning && !held && world_mode_active() && netstate_thin_mode() &&
-            (netstate_dedicated() || builtin_server_online()) && !world_faction_pick_bypass()) {
+            multiplayer_join && !world_faction_pick_bypass()) {
             chosen_faction = world_faction_pick_server_choice(spectator_id);
             if (chosen_faction < 0) {
                 world_faction_pick_server_ask(spectator_id);
@@ -936,7 +979,43 @@ static void thin_seat_joiners(void)
             }
         } else if (!returning) {
             if (chosen_faction >= 0) {
+                /* After choosing a faction for a brand-new multiplayer dungeon, start at the KeeperFX default zoom. */
+                struct UserState *joined_ustate = get_user_state(user);
+                if (!user_state_invalid(joined_ustate)) {
+                    joined_ustate->dungeon_camera.zoom[false] = CAMERA_ZOOM_DEFAULT;
+                    joined_ustate->dungeon_camera.zoom[true] = FRONTVIEW_CAMERA_ZOOM_MAX;
+                }
                 world_set_player_faction(seat, chosen_faction);
+                if (seat == PLAYER0) {
+                    /* A fresh dedicated server pre-initialises PLAYER0 with the world's default faction kit and
+                       workers before the first joiner arrives; update both to match the joiner's chosen faction. */
+                    world_progress_reapply_kit(seat);
+                    const ThingModel want_digger = get_players_special_digger_model(seat);
+                    if (want_digger > 0) {
+                        const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
+                        long guard = 0;
+                        ThingIndex swapped[32];
+                        int nswapped = 0;
+                        for (ThingIndex ti = slist->index; (ti > 0) && (guard++ <= (long)slist->count);) {
+                            struct Thing *t = thing_get(ti);
+                            if (thing_is_invalid(t))
+                                break;
+                            ti = t->next_of_class;
+                            if ((t->owner == seat) && thing_is_creature_special_digger(t) && (t->model != want_digger)
+                             && (nswapped < (int)(sizeof(swapped) / sizeof(swapped[0])))) {
+                                swapped[nswapped++] = t->index;
+                            }
+                        }
+                        for (int k = 0; k < nswapped; k++) {
+                            struct Thing *old_t = thing_get(swapped[k]);
+                            if (!thing_exists(old_t))
+                                continue;
+                            struct Coord3d pos = old_t->mappos;
+                            delete_thing_structure(old_t, 0);
+                            create_creature(&pos, want_digger, seat);
+                        }
+                    }
+                }
             }
             if (pair_seat != PLAYER_NONE) {
                 if (chosen_faction >= 0) {
@@ -1167,6 +1246,10 @@ void network_spectator_thin_notice(void)
 {
     if ((thin_spectate_notice_at == 0) || (LbTimerClock() < thin_spectate_notice_at))
         return;
+    if (world_faction_pick_open()) {
+        thin_spectate_notice_at = LbTimerClock() + 8000;
+        return;
+    }
     thin_spectate_notice_at = 0;
     if (network_user_is_spectator(netstate.my_id))
         show_onscreen_msg(10 * turns_per_second, "%s", get_string(GUIStr_NetYouAreSpectating));

@@ -599,6 +599,25 @@ static void menu_rebuild(void)
             h++;
         if (h < WM.hub_count)
         {
+            if (hub_used[h])
+            {
+                /* Same dedicated server answered on a second local interface (e.g. VPN + LAN):
+                   keep the single row and prefer a standard LAN address (192.168./172./10.) for lan_host. */
+                for (int s = favs; s < n; s++)
+                {
+                    if ((WM.servers[s].port == WM.hub[h].port) && (strcmp(WM.servers[s].title, WM.hub[h].title) == 0))
+                    {
+                        const TbBool new_priv = (strncmp(l->host, "192.168.", 8) == 0) ||
+                            (strncmp(l->host, "172.", 4) == 0) || (strncmp(l->host, "10.", 3) == 0);
+                        const TbBool old_priv = (strncmp(WM.servers[s].lan_host, "192.168.", 8) == 0) ||
+                            (strncmp(WM.servers[s].lan_host, "172.", 4) == 0) || (strncmp(WM.servers[s].lan_host, "10.", 3) == 0);
+                        if (new_priv && !old_priv && (strcmp(WM.hub[h].host, l->host) != 0))
+                            snprintf(WM.servers[s].lan_host, sizeof(WM.servers[s].lan_host), "%s", l->host);
+                        break;
+                    }
+                }
+                continue;
+            }
             hub_used[h] = true;
             WM.servers[n] = WM.hub[h];
             WM.servers[n].lan_host[0] = '\0';
@@ -607,7 +626,17 @@ static void menu_rebuild(void)
                 snprintf(WM.servers[n].lan_host, sizeof(WM.servers[n].lan_host), "%s", l->host);
             n++;
         } else
-            WM.servers[n++] = *l;
+        {
+            /* Deduplicate LAN-only entries for the same server answering on multiple local interfaces. */
+            TbBool dup = false;
+            for (int s = favs; (s < n) && !dup; s++)
+            {
+                if ((WM.servers[s].port == l->port) && (strcmp(WM.servers[s].title, l->title) == 0))
+                    dup = true;
+            }
+            if (!dup)
+                WM.servers[n++] = *l;
+        }
     }
     for (int h = 0; (h < WM.hub_count) && (n < WNET_SERVERS_MAX); h++)
     {

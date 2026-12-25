@@ -116,6 +116,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_expedition.h"
 #include "world_pentagram_screen.h"
 #include "world_social_screen.h"
+#include "world_trade.h"
 #include "world_reaper.h"
 #include "world_debug_menu.h"
 #include "world_info_shade.h"
@@ -3471,6 +3472,8 @@ static short get_inputs(void)
     if (world_pentagram_screen_inputs()) /* endless: the Pentagram's screen takes everything while it is open */
         return true;
     if (world_debug_menu_inputs()) /* the debug menu's window and its creature placer (cheats on) */
+        return true;
+    if (world_trade_ui_inputs()) /* endless: Trade invite popup and Trade panel */
         return true;
     if (world_social_screen_inputs()) /* endless: the Social screen the same (a player's Profile over it excepted) */
         return true;
