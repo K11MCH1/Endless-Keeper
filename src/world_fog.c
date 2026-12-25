@@ -121,6 +121,7 @@ int world_fog_map(unsigned char *l0, unsigned char *l1, int n, long x0, long x1,
                     b[2] = 255;
                     break;
                 case SlbT_ICE:
+                case SlbT_CRACKED_ICE:
                     b[3] = 255;
                     break;
                 case SlbT_PATH:

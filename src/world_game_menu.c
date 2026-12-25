@@ -340,6 +340,10 @@ static const struct GmOpt gm_opts[] = {
         .key = "MAX_ZOOM_DISTANCE", .def = "60", .lo = 0, .hi = 200, .step = 1,
         .tip = "How far out the camera may zoom (default 60). Higher shows more of the map at once, with everything "
             "smaller; 0 keeps the camera close."},
+    {.page = GmP_Game, .kind = GmK_Toggle, .store = GmS_Cfg, .when = GmW_Live, .label = "Extended Camera Tilt",
+        .key = "EXTENDED_CAMERA_TILT", .def = "FALSE", .ch = GM_CH(gm_bool),
+        .tip = "On: allows tilting the camera much farther than the default, down to just above wall height. "
+            "Off: keeps the standard camera tilt limits."},
     {.page = GmP_Game, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "Full Map Max Zoom Distance",
         .key = "FULL_MAP_MAX_ZOOM", .def = "100", .lo = 100, .hi = 200, .step = 1,
         .tip = "How far out the full map may zoom (default 100). 200 shows twice as far across, with every slab "
@@ -1186,7 +1190,9 @@ static void gm_cfg_apply(int i, TbBool final)
             gm_pref(UPref_MaxZoomIso, zoom_distance_setting);
             gm_pref(UPref_MaxZoomFrontview, frontview_zoom_distance_setting);
         }
-    } else if (strcmp(k, "PARCHMENT_MAP_FADE") == 0)
+    } else if (strcmp(k, "EXTENDED_CAMERA_TILT") == 0)
+        gm_pref(UPref_ExtendedCameraTilt, extended_camera_tilt ? 1 : 0);
+    else if (strcmp(k, "PARCHMENT_MAP_FADE") == 0)
         gm_pref(UPref_MapFade, min((int)get_parchment_map_fade_turns(), PARCHMENT_MAP_FADE_MAX_TURNS));
 }
 

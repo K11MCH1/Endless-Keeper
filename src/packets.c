@@ -665,12 +665,13 @@ static void process_dungeon_camera_controls(NetUserId user, const struct Packet 
     }
     if (!front_view)
     {
+        const TbBool ext_tilt = (ustate->prefs[UPref_ExtendedCameraTilt] != 0);
         if ((pckt->control_flags & PCtr_ViewTiltUp) != 0)
-            dcam->pitch = tilt_step(dcam->pitch, 1);
+            dcam->pitch = tilt_step_for(dcam->pitch, 1, ext_tilt);
         if ((pckt->control_flags & PCtr_ViewTiltDown) != 0)
-            dcam->pitch = tilt_step(dcam->pitch, 2);
+            dcam->pitch = tilt_step_for(dcam->pitch, 2, ext_tilt);
         if ((pckt->control_flags & PCtr_ViewTiltReset) != 0)
-            dcam->pitch = tilt_step(dcam->pitch, 0);
+            dcam->pitch = tilt_step_for(dcam->pitch, 0, ext_tilt);
     }
     const int32_t zoom_min = user_zoom_min(ustate, front_view);
     const int32_t zoom_max = CAMERA_ZOOM_MAX;
@@ -738,7 +739,8 @@ void local_view_settings_sent(const struct Packet *pckt)
         view_settings_tilt = true;
         view_settings_wait = VIEW_SETTINGS_SETTLE_TURNS;
     }
-    if ((pckt->control_flags & (PCtr_ViewZoomIn | PCtr_ViewZoomOut)) != 0) {
+    if (((pckt->control_flags & (PCtr_ViewZoomIn | PCtr_ViewZoomOut)) != 0)
+        || (pckt->action == PckA_SetMapZoom)) {
         view_settings_zoom = true;
         view_settings_wait = VIEW_SETTINGS_SETTLE_TURNS;
     }
@@ -836,8 +838,18 @@ static void process_dungeon_camera_action(NetUserId user, const struct Packet *p
         break;
     case PckA_SetMapZoom:
         /* a touch pinch's zoom (sent only by touch builds) */
-        if (is_dungeon_camera_index(packet_camera_context(pckt)) && (pckt->actn_par1 > 0) && (pckt->actn_par1 <= 0x100000))
-            dcam->zoom[packet_camera_context(pckt) == CamIV_FrontView] = pckt->actn_par1;
+        if (is_dungeon_camera_index(packet_camera_context(pckt)) && (pckt->actn_par1 > 0) && (pckt->actn_par1 <= 0x100000)) {
+            const TbBool front_view = (packet_camera_context(pckt) == CamIV_FrontView);
+            dcam->zoom[front_view] = pckt->actn_par1;
+            if ((user == get_local_user()) && !replay.load_enable) {
+                if (front_view) {
+                    settings.frontview_zoom_level = clamp((unsigned long)pckt->actn_par1, FRONTVIEW_CAMERA_ZOOM_MIN, FRONTVIEW_CAMERA_ZOOM_MAX);
+                } else {
+                    settings.isometric_view_zoom_level = clamp((unsigned long)pckt->actn_par1, CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
+                }
+                save_settings();
+            }
+        }
         break;
     case PckA_ZoomFromMap:
         dcam->x = subtile_coord_center(pckt->actn_par1);

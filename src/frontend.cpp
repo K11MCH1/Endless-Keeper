@@ -109,6 +109,7 @@
 #include "world_social_screen.h"
 #include "world_caretaker.h"
 #include "world_boss.h"
+#include "world_social.h"
 #include "world_keeper_panel.h"
 #include "world_side_panel.h"
 #include "world_classic_panel.h"
@@ -283,6 +284,7 @@ struct GuiMenu *menu_list[] = {
     &front_sp_create_menu, //66
     &front_mp_menu, //67
     &world_password_menu, //68 (the World List's password box: world_menu.c)
+    &world_friend_hearts_menu, //69 (allied friends' Dungeon Heart teleport tab: world_social.c)
     NULL,
 };
 
@@ -2819,7 +2821,7 @@ void set_gui_visible(TbBool visible)
            off, and nothing above turns it back on: the World Boss strip took no clicks for the whole lobby, a creature
            window stayed unseen (audit 2026-12-16 UI-3). They come back as they would have been made. */
         static const MenuID world_menus[] = {GMnu_CHAT_BOX, GMnu_WORLD_DELETE, GMnu_WORLD_BOSS_BAR, GMnu_WORLD_BOSS_PICK,
-            GMnu_CREATURE_WINDOW, GMnu_KEEPER_PANEL, GMnu_LEVEL_WINDOW};
+            GMnu_CREATURE_WINDOW, GMnu_KEEPER_PANEL, GMnu_LEVEL_WINDOW, GMnu_FRIEND_HEARTS_BAR};
         for (size_t i = 0; i < sizeof(world_menus) / sizeof(world_menus[0]); i++)
             set_menu_visible_on(world_menus[i]); /* (does nothing for a menu that isn't up) */
     }

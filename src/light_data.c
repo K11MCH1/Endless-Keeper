@@ -35,6 +35,9 @@
 #include "thing_stats.h"
 #include "game_legacy.h"
 #include "replay_rewind.h"
+#include "replay.h"
+#include "observer.h"
+#include "net_state.h"
 #include "value_util.h"
 
 #include "world_pages.h"
@@ -267,8 +270,50 @@ long light_create_cursor_light(struct InitLight *ilght)
      * shadow slot on normal maps to preserve their allocation order. */
     const long idx = light_create_internal(ilght, world_mode_active());
     if (idx != 0)
+    {
         light_set_light_never_cache(idx);
+        /* Seed range immediately so a dedicated server (which never renders lights)
+         * streams a valid range for allied clients' light_render_area checks. */
+        if (ilght->radius > 0)
+        {
+            long r = ilght->radius / COORD_PER_STL;
+            if (r < 1) r = 1;
+            if (r > 31) r = 31;
+            game.lish.lights[idx].range = (unsigned char)r;
+        }
+    }
     return idx;
+}
+
+TbBool light_cursor_visible_to_player(const struct Light *lgt, PlayerNumber viewer)
+{
+    if ((lgt == NULL) || ((lgt->flags & LgtF_NeverCached) == 0))
+        return true;
+    if ((viewer < 0) || (viewer >= PLAYERS_COUNT))
+        return true;
+    for (NetUserId u = 0; u < MAX_NET_USERS; u++)
+    {
+        if (game.user_states[u].cursor_light_idx == lgt->index)
+        {
+            const PlayerNumber owner = game.user_states[u].player_id;
+            if ((owner == viewer) || (owner == PLAYER_NONE))
+                return true;
+            return (owner >= 0) && (owner < PLAYERS_COUNT) && players_are_mutual_allies(viewer, owner);
+        }
+    }
+    return true;
+}
+
+TbBool light_hidden_cursor_for_viewer(const struct Light *lgt)
+{
+    if ((lgt == NULL) || ((lgt->flags & LgtF_NeverCached) == 0))
+        return false;
+    if (!world_mode_active() || netstate_dedicated() || local_observer_rendering || replay.load_enable)
+        return false;
+    const struct PlayerInfo *dp = get_displayed_player();
+    if (player_invalid(dp))
+        return false;
+    return !light_cursor_visible_to_player(lgt, dp->id_number);
 }
 
 TbBool light_create_light_adv(VALUE *init_data)
@@ -2383,6 +2428,8 @@ static void light_render_area(MapSubtlCoord startx, MapSubtlCoord starty, MapSub
   {
     for ( lgt = &game.lish.lights[game.thing_lists[TngList_DynamLights].index]; lgt > game.lish.lights; lgt = &game.lish.lights[lgt->next_in_list] )
     {
+      if (light_hidden_cursor_for_viewer(lgt))
+        continue;
       range = lgt->range;
       if ( (int)abs(half_width_x + startx - lgt->mappos.x.stl.num) < half_width_x + range
         && (int)abs(half_width_y + starty - lgt->mappos.y.stl.num) < half_width_y + range )

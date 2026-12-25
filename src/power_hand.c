@@ -2010,8 +2010,9 @@ TbBool can_drop_thing_here_as(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNu
     {
         if (slabmap_owner(slb) == plyr_idx)
             return true;
-        /* endless worlds: the ground of a party's allied keeper (co-op) takes the player's creatures */
-        if (creature && world_coop_allies(plyr_idx, slabmap_owner(slb)))
+        /* endless worlds: allied keepers (co-op party or online allies) can drop creatures on each other's claimed land */
+        if (creature && world_mode_active() && (slabmap_owner(slb) != plyr_idx) &&
+            players_are_mutual_allies(plyr_idx, slabmap_owner(slb)))
             return true;
         /* endless worlds: a rival pair's keeper in a truce drops its creatures on its rival's ground (world_rivals.c; a
            computer keeper's Hand holds its creature outside the player's hand list, so not by the creature flag) */

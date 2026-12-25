@@ -53,6 +53,8 @@
 #include "world_pages.h"
 #include "world_colours.h"
 #include "world_keepsake.h"
+#include "world_stream.h"
+#include "world_truce.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -185,6 +187,8 @@ TbBool players_disease_can_infect_target_players_creatures(PlayerNumber source_p
     if (source_player == target_player)
         return false;
     if (source_player == game.neutral_player_num)
+        return false;
+    if (world_mode_active() && !world_friendly_fire() && players_are_mutual_allies(source_player, target_player))
         return false;
     if (players_are_enemies(source_player, target_player))
         return true;

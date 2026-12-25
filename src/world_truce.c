@@ -157,6 +157,12 @@ TbBool world_truce_no_touch(const struct Thing *victim, PlayerNumber from)
     return !world_friendly_fire() && truce_covers(victim, from, &allied) && !allied;
 }
 
+TbBool world_truce_spares_shot(const struct Thing *victim, PlayerNumber from)
+{
+    TbBool allied;
+    return !world_friendly_fire() && truce_covers(victim, from, &allied);
+}
+
 TbBool world_truce_area_spares(const struct Thing *victim, PlayerNumber from)
 {
     /* (the user, 2026-11-29: "Bile Demon Gases are doing friendly fire again. Didn't I ask you to disable Friendly Fire

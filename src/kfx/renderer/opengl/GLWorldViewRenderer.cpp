@@ -3075,6 +3075,8 @@ void GLWorldViewRenderer::fill_triangle(struct WorldVertex* out, int bucket, boo
             const unsigned char t = m_gbin[(size_t)(((sy % 256) + 256) % 256) * 256 + (size_t)(((sx % 256) + 256) % 256)];
             if (t == 1)
                 g_flags += 2.0f;
+            else if (t == 3)
+                g_flags += 6.0f;
             else if (t == 2)
             {
                 g_flags += 4.0f;
@@ -5806,15 +5808,16 @@ void GLWorldViewRenderer::ground_distances(long x0, long x1, long y0, long y1)
                     break;
                 const long xx = x + o.dx, yy = y + o.dy;
                 const unsigned char t = m_gbin[(size_t)(((yy % n) + n) % n) * n + (size_t)(((xx % n) + n) % n)];
-                if ((t == 1) && (o.d < di))
+                if (((t == 1) || (t == 3)) && (o.d < di))
                     di = o.d;
                 else if ((t == 2) && (o.d < ds))
                     ds = o.d;
             }
+            const unsigned char tc = m_gbin[(size_t)(((y % n) + n) % n) * n + (size_t)(((x % n) + n) % n)];
             unsigned char* p = &m_gmask[((size_t)(((y % n) + n) % n) * n + (size_t)(((x % n) + n) % n)) * 4];
             p[0] = (unsigned char)lrintf(255.0f * (1.0f - di / (float)reach));
             p[1] = (unsigned char)lrintf(255.0f * (1.0f - ds / (float)reach));
-            p[2] = 0;
+            p[2] = (tc == 3) ? 255 : 0;
             p[3] = 255;
         }
 }

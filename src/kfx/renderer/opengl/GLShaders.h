@@ -617,7 +617,106 @@ float ice_light(float raw_shade, float fade_v)
     return ls;
 }
 
-vec3 ice_look(vec2 q, vec2 toward_eye, float ls)
+float ice_hash1(vec2 p)
+{
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+vec2 ice_hash2(vec2 p)
+{
+    p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+    return fract(sin(p) * 43758.5453);
+}
+
+float ice_tri_wave(float t)
+{
+    return abs(2.0 * (t - floor(t + 0.5))) * 2.0 - 1.0;
+}
+
+// Noisy crystalline translucent ice-shatter field: returns vec4(cobalt_line, blue_bevel, white_glint, shard_tilt).
+vec4 ice_crack_field(vec2 q, out float center_frost)
+{
+    const float NUM_RAYS = 10.0;
+    vec2 sp = q / 96.0;
+    vec2 cell = floor(sp);
+    vec2 f = sp - cell;
+
+    // Multi-scale noise: medium organic wobble + fine chipped ice grain.
+    vec2 n_med = vec2(lq_fbm(sp * 3.8, 400, 3), lq_fbm(sp * 3.8 + vec2(7.4, 2.9), 400, 3)) - 0.5;
+    float n_fine = lq_fbm(sp * 18.0 + vec2(2.1, 5.7), 1600, 2) - 0.5;
+    float n_grain = lq_fbm(sp * 36.0 + vec2(9.3, 1.4), 3200, 2);
+
+    vec2 j = ice_hash2(cell);
+    vec2 dxy = (f - (vec2(0.5) + (j - 0.5) * 0.22)) + n_med * 0.085 + vec2(n_fine) * 0.022;
+    float r = length(dxy) + 1e-5;
+    float rot = ice_hash1(cell + vec2(13.1, 27.7)) * 6.2831853;
+    float a0 = mod(atan(dxy.y, dxy.x) + rot + 6.2831853, 6.2831853);
+    float ua = a0 / 6.2831853 * NUM_RAYS;
+    float sec = floor(ua);
+
+    float line_sharp = 0.0, bevel_blue = 0.0, glint_edge = 0.0, ru_self = 0.0;
+    for (int ds = -1; ds <= 1; ds++)
+    {
+        float sm = mod(sec + float(ds) + NUM_RAYS, NUM_RAYS);
+        float ha = ice_hash1(vec2(cell.x * 11.3 + sm * 7.7, cell.y * 17.9 + sm * 4.3));
+        float hb = ice_hash1(vec2(cell.x * 23.1 + sm * 3.9, cell.y * 7.1 + sm * 13.1));
+        float hc = ice_hash1(vec2(cell.x * 37.3 + sm * 5.1, cell.y * 13.7 + sm * 11.3));
+        float hd = ice_hash1(vec2(cell.x * 41.7 + sm * 9.1, cell.y * 19.1 + sm * 6.3));
+
+        float curve = (hb - 0.5) * 0.55 * r * r;
+        float jog_r = 0.16 + 0.28 * hc;
+        float jog = (hd - 0.5) * 0.28 * smoothstep(jog_r - 0.03, jog_r + 0.03, r) * ((hc > 0.35) ? 1.0 : 0.0);
+        float ray_u = sm + 0.15 + 0.70 * ha + curve + jog;
+        if (ds == 0)
+            ru_self = ray_u;
+
+        float du = mod(ua - ray_u + NUM_RAYS * 0.5, NUM_RAYS) - NUM_RAYS * 0.5;
+        float d_signed = du * (6.2831853 / NUM_RAYS) * r + n_fine * 0.0075;
+        float d_abs = abs(d_signed);
+
+        float strength = (0.42 + 0.58 * hd) * (0.68 + 0.64 * n_grain);
+        float reach = 0.42 + 0.30 * hb;
+        float taper = 1.0 - smoothstep(reach * 0.60, reach, r);
+
+        float w_line = (0.0045 + 0.0055 * hd) * (0.75 + 0.50 * n_grain);
+        float c_line = (1.0 - smoothstep(w_line * 0.12, w_line * 1.45, d_abs)) * strength * taper;
+
+        float bevel_side = (hb > 0.5) ? d_signed : -d_signed;
+        float w_bev = (0.020 + 0.028 * hd * (0.4 + 0.6 * smoothstep(0.05, 0.45, r))) * (0.7 + 0.6 * n_grain);
+        float c_bev = smoothstep(-0.004, 0.006, bevel_side) * (1.0 - smoothstep(0.004, w_bev, bevel_side)) * strength * taper;
+        float c_glint = smoothstep(-0.004, 0.005, -bevel_side) * (1.0 - smoothstep(0.003, 0.016, -bevel_side)) * strength * taper;
+
+        line_sharp = max(line_sharp, c_line);
+        bevel_blue = max(bevel_blue, c_bev);
+        glint_edge = max(glint_edge, c_glint);
+    }
+
+    float pane_id = mod(((ua >= ru_self) ? sec : (sec - 1.0)) + NUM_RAYS, NUM_RAYS);
+    float cross_line = 0.0;
+    for (int ri = 0; ri < 3; ri++)
+    {
+        float rb   = (ri == 0) ? 0.13 : ((ri == 1) ? 0.28 : 0.43);
+        float prob = (ri == 0) ? 0.70 : ((ri == 1) ? 0.45 : 0.30);
+        float fri  = float(ri);
+        float h1 = ice_hash1(vec2(cell.x * 19.1 + pane_id * 6.3 + fri * 17.0, cell.y * 11.7 + pane_id * 8.9 + fri * 13.0));
+        float h2 = ice_hash1(vec2(cell.x * 7.9 + pane_id * 14.3 + fri * 23.0, cell.y * 29.3 + pane_id * 3.7 + fri * 5.0));
+        float dr = abs(r - (rb + (h1 - 0.5) * 0.07) + n_fine * 0.012);
+        float ok = (h2 < prob) ? 1.0 : 0.0;
+        cross_line = max(cross_line, (1.0 - smoothstep(0.0012, 0.0072, dr)) * ok * (0.42 + 0.40 * n_grain));
+    }
+
+    float shard_h = ice_hash1(vec2(cell.x * 9.7 + pane_id * 13.1, cell.y * 21.3 + pane_id * 7.9));
+    float shard_tilt = (shard_h - 0.5) * 0.18 * (1.0 - smoothstep(0.25, 0.58, r)) * (0.7 + 0.6 * n_grain);
+    float center_blue = (1.0 - smoothstep(0.005, 0.036, r)) * 0.30;
+    float edge_d = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+    float edge_fade = smoothstep(0.0, 0.07, edge_d);
+
+    center_frost = (1.0 - smoothstep(0.015, 0.11, r)) * (0.28 + 0.22 * n_grain) * edge_fade;
+    float sharp = clamp(max(max(line_sharp, cross_line), center_blue), 0.0, 1.0) * edge_fade;
+    return vec4(sharp, clamp(bevel_blue, 0.0, 1.0) * edge_fade, clamp(glint_edge, 0.0, 1.0) * edge_fade, shard_tilt * edge_fade);
+}
+
+vec3 ice_look_ex(vec2 q, vec2 toward_eye, float ls, bool cracked)
 {
     vec2 uv = q / 1024.0;
     vec3 V = normalize(vec3(toward_eye * 0.62, 0.78));   // to the eye (the dungeon view's tilt)
@@ -630,6 +729,18 @@ vec3 ice_look(vec2 q, vec2 toward_eye, float ls)
     vec2 nxy = m.rg * 2.0 - 1.0;
     vec3 n = normalize(vec3(nxy, sqrt(max(1.0 - dot(nxy, nxy), 0.0))));
     float rough = clamp(m.b, 0.05, 1.0), ao = m.a, h = c.a;
+    vec4 cf = vec4(0.0);
+    float cfrost = 0.0;
+    if (cracked)
+    {
+        cf = ice_crack_field(q, cfrost);
+        float d0 = cf.x + cf.y * 0.35;
+        float unused_f = 0.0;
+        vec4 cfx = ice_crack_field(q + vec2(0.75, 0.0), unused_f);
+        vec4 cfy = ice_crack_field(q + vec2(0.0, 0.75), unused_f);
+        vec2 grad = vec2((cfx.x + cfx.y * 0.35) - d0, (cfy.x + cfy.y * 0.35) - d0);
+        n = normalize(vec3(n.xy - grad * 1.8, n.z));
+    }
     vec3 L = normalize(vec3(-0.3, -0.6, 0.75));
     vec3 H = normalize(L + V);
     float nl = max(dot(n, L), 0.0), nv = max(dot(n, V), 1e-3), nh = max(dot(n, H), 0.0);
@@ -639,14 +750,24 @@ vec3 ice_look(vec2 q, vec2 toward_eye, float ls)
     float spec = min(a2 / (3.14159265 * d * d) * 0.25 / nv, 30.0) * nl * (0.04 + F);
     vec3 R = reflect(-V, n);
     vec3 cave = mix(vec3(0.22, 0.30, 0.40), vec3(0.05, 0.08, 0.12), smoothstep(0.0, 0.8, R.z));
-    // the body: its colour, cooler and darker where it is deep, lit by the place and shaded by its relief
-    // nearly as light as snow (the user: "almost as light as snow, but visibly distinguishable"): the colour
-    // frosted a third toward a cold white, so the blue and the cracks stay
     vec3 body = mix(c.rgb, vec3(0.93, 0.97, 1.0), 0.35) * 1.25 * mix(vec3(0.88, 0.93, 1.0), vec3(1.0), smoothstep(0.1, 0.7, h));
+    if (cracked)
+    {
+        body *= (1.0 + cf.w);
+        body = mix(body, vec3(0.36, 0.64, 0.88), cf.y * 0.38);
+        body = mix(body, vec3(0.96, 0.99, 1.04), cfrost);
+        body = mix(body, vec3(0.11, 0.31, 0.56), cf.x * 0.68);
+        body += vec3(0.95, 0.99, 1.04) * (cf.z * 0.34);
+    }
     float shape = clamp(0.75 + 0.35 * dot(n, L), 0.5, 1.3);   // flat ice: 1
     vec3 col = body * mix(0.8, 1.0, ao) * shape * ls * (1.0 - 0.3 * F);
     col += cave * F * ls + vec3(0.92, 0.97, 1.0) * spec * ls * 0.5;
     return col;
+}
+
+vec3 ice_look(vec2 q, vec2 toward_eye, float ls)
+{
+    return ice_look_ex(q, toward_eye, ls, false);
 }
 
 // Lava: a molten surface, red to orange, mottled with yellow-hot blobs that well up and fade, a few darker cooling
@@ -904,7 +1025,11 @@ void main()
         vec2 toward_eye = ((u_water_mapped > 0.5) && (dot(up, up) > 1e-12)) ? -normalize(up) : vec2(0.0, 1.0);
         int gf = int(v_gflags + 0.5);
         if (v_ice > 0.5)
-            fragColor.rgb = ice_look(q, toward_eye, ice_light(raw_shade, fade_v));
+        {
+            bool cracked_ice = (gnd && (gf == 7)) ||
+                ((u_ground.x > 0.5) && (texture(u_ground_mask, vec3((q + u_ground.yz) / (96.0 * 256.0), 0.0)).b > 0.45));
+            fragColor.rgb = ice_look_ex(q, toward_eye, ice_light(raw_shade, fade_v), cracked_ice);
+        }
         else if (gnd && (u_ground.x > 0.5) && ((gf & 2) == 0))
         {
             // the mask, a slab a texel: how near the nearest ice (r) and snow (g) slab is, 1 on it, 0 four slabs off

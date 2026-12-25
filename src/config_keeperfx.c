@@ -83,6 +83,7 @@ static unsigned char parchment_map_fade_turns = 0;
 int full_map_max_zoom = 100; /* FULL_MAP_MAX_ZOOM */
 TbBool simple_far_view = false; /* SIMPLE_FAR_VIEW */
 int highlight_limit = 9; /* HIGHLIGHT_LIMIT */
+TbBool extended_camera_tilt = false; /* EXTENDED_CAMERA_TILT */
 unsigned char viewport_mode = VpMode_Original;
 unsigned char window_style = WinStyle_Modern;
 unsigned short ui_scale_percent = 100;
@@ -282,6 +283,7 @@ const struct NamedCommand conf_commands[] = {
   {"SHOW_GO_TO_HEART_BUTTON"       , 146},
   {"SHOW_POSSESS_CHAMPION_BUTTON"  , 147},
   {"HIGHLIGHT_LIMIT"               , 148},
+  {"EXTENDED_CAMERA_TILT"          , 149},
   {"SHARPEN"                       , 80},
   {"SPRITE_UPSCALING"              , 81},
   {"CREATURE_MODELS"               , 82},
@@ -1613,6 +1615,15 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
               break;
           }
           highlight_limit = i;
+          break;
+      case 149: // EXTENDED_CAMERA_TILT: ON or OFF (allow tilting camera farther than default)
+          i = recognize_conf_parameter(buf, &pos, len, logicval_type);
+          if (i <= 0)
+          {
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
+              break;
+          }
+          extended_camera_tilt = (i == 1);
           break;
       case 142: // FULL_MAP_MAX_ZOOM: how far out the endless world's full map zooms, 100 (its old farthest, 4 pixels a
                 // slab at 1080 lines) to 200 (twice as far across); gui_parchment.c (2026-12-11)

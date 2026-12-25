@@ -414,6 +414,10 @@ enum WorldBlobCheck world_blob_check(const unsigned char *data, uint32_t len, ch
 /** Called after a save without a world blob was loaded: no world. */
 void world_load_none(void);
 
+/** Remember and restore a seat's camera pose (world position, rotation, zoom, tilt) across exit/load/rejoin. */
+void world_camera_remember_user(int user);
+TbBool world_camera_restore_user(int user, PlayerNumber plyr_idx);
+
 /** Test hook KFX_WORLD_TESTLIQUID: a thin client notes a sound the server's stream made it play. */
 void world_test_note_sample(long smptbl_idx);
 

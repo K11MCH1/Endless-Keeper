@@ -96,6 +96,8 @@
 #include "kfx/renderer/RendererManager.h"
 #include "world_stream.h"
 #include "world_pages.h"
+#include "world_boss.h"
+#include "world_undead.h"
 #include "observer.h"
 #include "local_camera.h"
 #include "bflib_planar.h"
@@ -394,6 +396,9 @@ static TbBool wm_line_clear(PlayerNumber p, const struct Coord3d *a, const struc
     for (long i = 0; i <= steps; i++)
     {
         const long x = a->x.val + dx * i / steps, y = a->y.val + dy * i / steps;
+        if ((x < 0) || (y < 0) || !wm_passable(p, subtile_slab(coord_subtile(x)), subtile_slab(coord_subtile(y))) ||
+            !wm_standable(x, y))
+            return false;
         for (int c = 0; c < 4; c++)
         {
             const long cx = x + ((c & 1) ? WM_LINE_ROOM : -WM_LINE_ROOM), cy = y + ((c & 2) ? WM_LINE_ROOM : -WM_LINE_ROOM);
@@ -468,11 +473,13 @@ static void wm_release_all(PlayerNumber p, const char *why)
     wm[p].carried = 0;
 }
 
-/** Can an Imp stand at this map place (floor, not the raised pedestal or a wall)? */
+/** Can an Imp stand at this map place (floor, not the raised pedestal, a wall, or a solid prop like a Dark Forest tree)? */
 static TbBool wm_standable(MapCoord x, MapCoord y)
 {
     const MapSubtlCoord sx = coord_subtile(x), sy = coord_subtile(y);
     if ((sx < 0) || (sy < 0) || (sx >= game.map_subtiles_x) || (sy >= game.map_subtiles_y))
+        return false;
+    if (forest_obstacle_at(sx, sy) || bloody_fountain_at(sx, sy) || world_boss_throne_at(sx, sy))
         return false;
     return get_floor_filled_subtiles_at(sx, sy) <= 1;
 }

@@ -86,7 +86,7 @@ enum SsHot { SsH_None = 0, SsH_Back, SsH_Toggle, SsH_Requests, SsH_Bar, SsH_Row 
 
 struct SsRow {
     int key;                /* a player: its seat; a computer keeper: 1000 + world index */
-    TbBool human, fake;
+    TbBool human, fake, self;
     PlayerNumber seat;      /* a player's seat (PLAYER_NONE: a keeper) */
     int32_t keeper;         /* a keeper's world index + 1 */
     char name[40];
@@ -197,6 +197,8 @@ void world_social_screen_close(void)
 static int ss_cmp_order(const void *a, const void *b)
 {
     const struct SsRow *x = (const struct SsRow *)a, *y = (const struct SsRow *)b;
+    if (x->self != y->self)
+        return x->self ? -1 : 1;
     if (x->human != y->human)
         return x->human ? -1 : 1;
     return (x->order < y->order) ? -1 : ((x->order > y->order) ? 1 : 0);
@@ -210,27 +212,35 @@ static void ss_build_rows(void)
     for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX) && (ss.nrows < SS_ROWS_MAX); p++)
     {
         const struct WorldSocialSeat *s = &ws->seats[p];
-        if ((p == me) || (s->kind != WSoK_Human) || (s->joined == 0))
+        const TbBool is_me = (p == me);
+        const struct PlayerInfo *player = get_player(p);
+        if (is_me)
+        {
+            if (!player_exists(player))
+                continue;
+        }
+        else if ((s->kind != WSoK_Human) || (s->joined == 0))
             continue;
         struct SsRow *r = &ss.rows[ss.nrows++];
         memset(r, 0, sizeof(*r));
         r->key = p;
         r->human = true;
+        r->self = is_me;
         r->seat = p;
-        const struct PlayerInfo *player = get_player(p);
         snprintf(r->name, sizeof(r->name), "%s", ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper"));
         r->portrait = world_player_stats(p)->portrait;
         r->level = world_player_level(p);
-        r->creatures = s->creatures;
-        r->rooms = s->rooms;
-        r->spells = s->spells;
-        r->traps = s->traps;
+        const TbBool has_counts = (s->joined != 0) || (s->kind == WSoK_Human);
+        r->creatures = has_counts ? s->creatures : -1;
+        r->rooms = has_counts ? s->rooms : -1;
+        r->spells = has_counts ? s->spells : -1;
+        r->traps = has_counts ? s->traps : -1;
         r->played = (long)world_player_stats(p)->play_turns;
-        r->online = s->online ? 1 : 0;
+        r->online = (is_me || s->online) ? 1 : 0;
         r->last_online = s->last_online;
-        r->ping = r->online ? world_social_ping_ms(s) : -1;
-        r->friend_ = world_social_friends(me, p);
-        r->order = s->joined;
+        r->ping = (r->online && has_counts) ? world_social_ping_ms(s) : -1;
+        r->friend_ = !is_me && world_social_friends(me, p);
+        r->order = is_me ? 0 : s->joined;
     }
     if ((me >= 0) && (me < PLAYERS_MAX))
     {
@@ -502,7 +512,7 @@ static const char *ss_friend_label(TbBool *enabled)
 {
     *enabled = false;
     const struct SsRow *r = ss_row_by_key(ss.menu_key);
-    if ((r == NULL) || !r->human)
+    if ((r == NULL) || !r->human || r->self)
         return "Friend Request";
     if (r->fake)
         return r->friend_ ? "Remove Friend" : "Friend Request";
@@ -615,6 +625,11 @@ static void ss_menu_click(int item)
     const PlayerNumber me = my_player_number, q = r->seat;
     if (item == SsI_Message)
     {
+        if (r->self)
+        {
+            ss_snd(false);
+            return;
+        }
         ss_note(item, "Personal messages are coming soon", false);
         return;
     }
@@ -1012,10 +1027,11 @@ static void ss_paint_menu(struct UiCanvas *c, const struct UmStyle *st, float ox
     const TbBool human = ss_menu_human();
     const struct SsRow *r = ss_row_by_key(ss.menu_key);
     const TbBool fake = (r != NULL) && r->fake;
+    const TbBool self = (r != NULL) && r->self;
     TbBool fr_on = false;
     const char *fr = world_text(ss_friend_label(&fr_on));
     const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Profile")};
-    const TbBool on[SS_MENU_ITEMS] = {human || fake, (human && fr_on) || fake, human};
+    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, human};
     for (int i = 0; i < SS_MENU_ITEMS; i++)
     {
         const float *ir = ss.item_r[i];
@@ -1494,10 +1510,11 @@ static void ssc_draw_menu(int mx, int my, unsigned long now)
     const TbBool human = ss_menu_human();
     const struct SsRow *r = ss_row_by_key(ss.menu_key);
     const TbBool fake = (r != NULL) && r->fake;
+    const TbBool self = (r != NULL) && r->self;
     TbBool fr_on = false;
     const char *fr = world_text(ss_friend_label(&fr_on));
     const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Profile")};
-    const TbBool on[SS_MENU_ITEMS] = {human || fake, (human && fr_on) || fake, human};
+    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, human};
     const int cap = ssc_plain(15.0f);
     for (int i = 0; i < SS_MENU_ITEMS; i++)
     {

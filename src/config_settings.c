@@ -599,7 +599,7 @@ TbBool load_settings(void)
     settings.minimap_zoom = clamp(settings.minimap_zoom, 256, 2048);
     settings.isometric_view_zoom_level = clamp(settings.isometric_view_zoom_level, CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
     settings.frontview_zoom_level = clamp(settings.frontview_zoom_level, FRONTVIEW_CAMERA_ZOOM_MIN, FRONTVIEW_CAMERA_ZOOM_MAX);
-    settings.isometric_tilt = clamp(settings.isometric_tilt, CAMERA_TILT_MIN, CAMERA_TILT_MAX);
+    settings.isometric_tilt = clamp(settings.isometric_tilt, CAMERA_TILT_EXTENDED_MIN, CAMERA_TILT_EXTENDED_MAX);
     settings.highlight_mode = clamp(settings.highlight_mode, false, true);
     settings_saved = settings;
     net_config_saved = net_config_info;

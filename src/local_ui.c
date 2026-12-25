@@ -254,12 +254,18 @@ static void ui_instance_started(NetUserId user, const struct UserState *ustate, 
         local_state.palette_fade_step_possession = 11;
         if (mine)
         {
+            const TbBool was_hidden = !local_state.show_gui;
+            /* TAB in possession only hides the possession HUD: reset show_gui on exit so the dungeon panel
+               is visible and the HUD is back the next time the player enters possession. */
+            local_state.show_gui = true;
             turn_off_all_window_menus();
             turn_off_query_menus();
             if (inum == PI_PsngrCtLeave)
                 turn_off_all_panel_menus();
             turn_on_main_panel_menu();
             local_state.show_panel = local_state.show_gui;
+            if (was_hidden)
+                set_gui_visible(true);
             if (inum == PI_DirctCtLeave)
                 LbGrabMouseCheck(MG_OnPossessionLeave);
         }
@@ -395,10 +401,14 @@ static void ui_take_cue(const struct UserUiCue *cue, NetUserId user, TbBool mine
     case UiC_CreatureDied:
         if (mine)
         {
+            const TbBool was_hidden = !local_state.show_gui;
+            local_state.show_gui = true;
             turn_off_all_window_menus();
             turn_off_query_menus();
             turn_on_main_panel_menu();
             local_state.show_panel = local_state.show_gui;
+            if (was_hidden)
+                set_gui_visible(true);
         }
         if (shown)
         {
@@ -733,7 +743,15 @@ static void local_instance_look(NetUserId shown, const struct UserState *ustate,
         ui_instance_started(shown, ustate, inum, mine);
     }
     if (view_changed && own_view)
+    {
+        if (view_is_creature(shown_view_last) && (view == PVT_DungeonTop) && !local_state.show_gui)
+        {
+            local_state.show_gui = true;
+            local_state.show_panel = true;
+            set_gui_visible(true);
+        }
         ui_view_changed(view);
+    }
     if (inst_changed && !leave_first)
     {
         ui_instance_ended(shown, ustate, inst_before, mine);

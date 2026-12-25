@@ -67,6 +67,7 @@
 #include "world_misdeeds.h"
 #include "world_boss.h"
 #include "world_truce.h"
+#include "world_stream.h"
 #include "world_expedition.h"
 #include "world_pentagram_hooks.h"
 #include "world_consecrate.h"
@@ -786,6 +787,11 @@ TbBool can_cast_power_at_xy(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoo
                   return false;
             }
         }
+        if ((pwkind == PwrK_DESTRWALLS) && world_mode_active() && (slabst->category == SlbAtCtg_FortifiedWall) &&
+            (slb_owner != plyr_idx) && players_are_mutual_allies(plyr_idx, slb_owner))
+        {
+            return false; /* endless: allied players cannot break each other's fortified walls */
+        }
         if ((can_cast & PwCast_AllTall) == PwCast_AllTall)
         {
             // If allowed all tall slab, we're good
@@ -854,6 +860,14 @@ TbBool can_cast_power_at_xy(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoo
         if ((can_cast & PwCast_AlliedGround) != 0)
         {
             if ((slabst->category != SlbAtCtg_Unclaimed) && (slb_owner != plyr_idx) && players_are_mutual_allies(plyr_idx,slb_owner)) {
+                return true;
+            }
+        }
+        /* endless worlds: allied players can cast spells on each other's claimed land (except Create Imp / Tunneller / Pickup Gold) */
+        if (world_mode_active() && ((can_cast & PwCast_OwnedGround) != 0) &&
+            (pwkind != PwrK_MKDIGGER) && (pwkind != PwrK_MKTUNNELLER) && (pwkind != PwrK_PICKUPGOLD))
+        {
+            if ((slabst->category != SlbAtCtg_Unclaimed) && (slb_owner != plyr_idx) && players_are_mutual_allies(plyr_idx, slb_owner)) {
                 return true;
             }
         }
@@ -1291,10 +1305,13 @@ static TbResult magic_use_power_destroy_walls(PowerKind power_kind, PlayerNumber
             struct Map *mapblk = get_map_block_at(slab_subtile_center(slb_x),slab_subtile_center(slb_y));
             if (!(mapblk->flags & SlbAtFlg_Blocking) || (mapblk->flags & (SlbAtFlg_IsDoor|SlbAtFlg_IsRoom|SlbAtFlg_Valuable)) || (slb->kind == SlbT_ROCK) )
               continue;
+            struct SlabConfigStats *slabst = get_slab_stats(slb);
+            if ((slabst->category == SlbAtCtg_FortifiedWall) && world_mode_active() &&
+                (slabmap_owner(slb) != plyr_idx) && players_are_mutual_allies(plyr_idx, slabmap_owner(slb)))
+                continue; /* endless: allied players cannot break each other's fortified walls */
             unsigned char destreff = destroy_effect[power_level][i];
             if (destreff == 79)
             {
-                struct SlabConfigStats *slabst = get_slab_stats(slb);
                 if (slabst->category == SlbAtCtg_FortifiedWall)
                 {
                     place_slab_type_on_map(SlbT_EARTH, slab_subtile_center(slb_x),slab_subtile_center(slb_y), game.neutral_player_num, 0);

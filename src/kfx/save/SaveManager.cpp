@@ -1085,7 +1085,9 @@ enum SaveLoadOutcome SaveManager::Load(int slot_num, enum SaveCheckResult *why)
     local_state.roomspace_size = DEFAULT_USER_ROOMSPACE_WIDTH;
     PaletteSetUserPalette(get_local_user(), engine_palette);
     apply_local_user_preferences(get_local_user(), UPF_ApplyOnLoad);
-    init_local_cameras(player);
+    if (!world_camera_restore_user(get_local_user(), player->id_number)) {
+        init_local_cameras(player);
+    }
     // Update the lights system state
     load_steps.Mark("packets + state");
     // Endless Keeper: the things' tile lists checked, and built again when a save has them broken

@@ -2809,8 +2809,9 @@ int main(int argc_in, char **argv_in)
             }
             continue;
         }
-        if (!window_shown)
+        if (!window_shown && !t_shot.empty())
         {
+            /* automated screenshot tests wait for the live background's first scene before showing/capturing */
             if (g_battle)
                 engine_view_update(0.016f);
             if (!g_battle || engine_view_ready() || (SDL_GetTicks() - opened_at > 12000))
@@ -2828,11 +2829,6 @@ int main(int argc_in, char **argv_in)
                 g_intro = 0;
             } else
             {
-                if (!g_resolutions_listed)
-                {
-                    list_resolutions(); /* (the wait for the background's first scene is longer: it costs nothing here) */
-                    start_mark("resolutions");
-                }
                 SDL_Delay(15);
                 continue;
             }
@@ -2906,6 +2902,20 @@ int main(int argc_in, char **argv_in)
             }
         }
         SDL_RenderPresent(g_renderer);
+        if (!window_shown)
+        {
+            /* Show the window immediately after the first frame is painted (with the cached still background
+               and UI already drawn) so the launcher opens in ~200 ms instead of blocking 3-5 s for the hidden
+               game's first live scene, which cross-fades in seamlessly once ready. */
+            window_shown = true;
+            if (!t_hidden)
+            {
+                SDL_ShowWindow(g_window);
+                SDL_RaiseWindow(g_window);
+            }
+            start_mark("window shown");
+            engine_view_note(start_timing_line().c_str());
+        }
         static int frames_shown = 0;
         if (++frames_shown == 2 && g_data_ready)
         {

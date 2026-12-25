@@ -30,6 +30,7 @@ enum UserPreference {
     UPref_SkipHeartZoom,
     UPref_StartingHighlightMode,
     UPref_StartingIsometricTilt,
+    UPref_ExtendedCameraTilt,
     UPref_MaxZoomIso,
     UPref_MaxZoomFrontview,
     UPref_Censorship,

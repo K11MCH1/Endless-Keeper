@@ -55,6 +55,7 @@
 #include "map_blocks.h"
 #include "map_data.h"
 #include "power_hand.h"
+#include "power_process.h"
 #include "map_events.h"
 #include "net_state.h"
 #include "packets.h"
@@ -63,6 +64,7 @@
 #include "player_utils.h"
 #include "room_data.h"
 #include "ariadne.h"
+#include "ariadne_update.h"
 #include "bflib_math.h"
 #include "world_migrate.h"
 #include "bflib_planar.h"
@@ -78,6 +80,7 @@
 #include "map_columns.h"
 #include "builtin_server.h"
 #include "world_boss.h"
+#include "world_truce.h"
 #include "world_consecrate.h"
 #include "world_daynight.h"
 #include "world_game_menu.h"
@@ -11815,7 +11818,239 @@ static void rt_circlebooks_server(void)
 
 #include "world_boss_rules.inc"
 
+/* Online Co-op rules for allied players (even when not ally-locked as a spawn party):
+ * drop creatures and cast spells on allied claimed land; friendly fire off by default
+ * (no melee, creature spell or player spell damage, while Heal/Speed/Armour work);
+ * no Create Imp, no room building, no digging/breaking allied fortified walls. */
+static void rt_coop_server(void)
+{
+    const PlayerNumber p = rt_human();
+    MapSlabCoord x, y;
+    if (p < 0 || game.play_gameturn < 220 || !rt_heart_slab(p, &x, &y))
+        return;
+    PlayerNumber ally = PLAYER_NONE;
+    for (PlayerNumber q = 0; q < PLAYERS_COUNT; q++)
+    {
+        if (q != p && is_active_keeper(get_player(q)))
+        {
+            ally = q;
+            break;
+        }
+    }
+    if (ally == PLAYER_NONE)
+    {
+        if (game.play_gameturn < 600)
+            return;
+        rt_check("drop", false, "no second active keeper available");
+        rt_done();
+        return;
+    }
+    set_ally_with_player(p, ally, true);
+    set_ally_with_player(ally, p, true);
+    set_player_ally_locked(p, ally, false);
+    set_player_ally_locked(ally, p, false);
+
+    const MapSlabCoord ax = x + 4, ay = y;
+    const MapSlabCoord wx = x + 5, wy = y;
+    rt_slab(ally, ax, ay, SlbT_CLAIMED);
+    rt_slab(ally, wx, wy, SlbT_WALLDRAPE);
+    set_slab_explored(p, ax, ay);
+    set_slab_explored(p, wx, wy);
+    const MapSubtlCoord asx = slab_subtile_center(ax), asy = slab_subtile_center(ay);
+    const MapSubtlCoord wsx = slab_subtile_center(wx), wsy = slab_subtile_center(wy);
+
+    const TbBool drop_crtr = can_drop_thing_here_as(asx, asy, p, 0, true);
+    const TbBool drop_other = can_drop_thing_here_as(asx, asy, p, 0, false);
+    rt_check("drop", drop_crtr && !drop_other,
+        "creature %d other %d locked %d", (int)drop_crtr, (int)drop_other, (int)is_player_ally_locked(p, ally));
+
+    const TbBool c_lgt = can_cast_power_at_xy(p, PwrK_LIGHTNING, asx, asy, 0);
+    const TbBool c_cav = can_cast_power_at_xy(p, PwrK_CAVEIN, asx, asy, 0);
+    const TbBool c_cta = can_cast_power_at_xy(p, PwrK_CALL2ARMS, asx, asy, 0);
+    const TbBool c_hea = can_cast_power_at_xy(p, PwrK_HEALCRTR, asx, asy, 0);
+    const TbBool c_spd = can_cast_power_at_xy(p, PwrK_SPEEDCRTR, asx, asy, 0);
+    const TbBool c_arm = can_cast_power_at_xy(p, PwrK_PROTECT, asx, asy, 0);
+    const TbBool c_dis = can_cast_power_at_xy(p, PwrK_DISEASE, asx, asy, 0);
+    const TbBool cast_ok = c_lgt && c_cav && c_cta && c_hea && c_spd && c_arm && c_dis;
+    rt_check("spells", cast_ok, "lgt %d cav %d cta %d hea %d spd %d arm %d dis %d",
+        (int)c_lgt, (int)c_cav, (int)c_cta, (int)c_hea, (int)c_spd, (int)c_arm, (int)c_dis);
+
+    const TbBool imp_ok = can_cast_power_at_xy(p, PwrK_MKDIGGER, asx, asy, 0);
+    rt_check("no_imp", !imp_ok, "Create Imp on allied land %d", (int)imp_ok);
+
+    const TbBool build_ok = can_build_room_at_slab(p, RoK_LAIR, ax, ay) || can_build_room_at_slab_fast(p, RoK_LAIR, ax, ay);
+    rt_check("no_build", !build_ok, "build room on allied land %d", (int)build_ok);
+
+    const TbBool dig_ok = subtile_is_diggable_for_player(p, wsx, wsy, false);
+    const TbBool task_ok = world_check_dig_task(p, wsx, wsy);
+    const TbBool destroy_ok = can_cast_power_at_xy(p, PwrK_DESTRWALLS, wsx, wsy, 0);
+    rt_check("no_dig", !dig_ok && !task_ok && !destroy_ok,
+        "dig %d task %d destroy_walls %d", (int)dig_ok, (int)task_ok, (int)destroy_ok);
+
+    struct Coord3d pos;
+    pos.x.val = subtile_coord_center(asx);
+    pos.y.val = subtile_coord_center(asy);
+    pos.z.val = get_floor_height_at(&pos);
+    struct Thing *acr = create_creature(&pos, (ThingModel)get_id(creature_desc, "ORC"), ally);
+    if (thing_is_invalid(acr))
+    {
+        rt_check("ff_off", false, "failed to create allied creature");
+        rt_check("buffs", false, "failed to create allied creature");
+        rt_done();
+        return;
+    }
+    const HitPoints hp0 = acr->health;
+    const TbBool shoot_melee = thing_is_shootable(acr, p, hit_type_to_hit_targets(THit_CrtrsOnly));
+    const TbBool shoot_spell = thing_is_shootable(acr, p, hit_type_to_hit_targets(THit_CrtrsOnlyNotOwn));
+    const HitPoints direct_dmg = apply_damage_to_thing(acr, 100, p);
+    const TbBool area_spare = world_truce_area_spares(acr, p);
+    electricity_affecting_area(&pos, p, COORD_PER_STL * 3, 200);
+    const TbBool disease_cast = can_cast_power_on_thing(p, acr, PwrK_DISEASE);
+    const TbBool disease_spread = players_disease_can_infect_target_players_creatures(p, ally);
+    const TbBool chicken_cast = can_cast_power_on_thing(p, acr, PwrK_CHICKEN);
+    rt_check("ff_off", !world_friendly_fire() && !shoot_melee && !shoot_spell && direct_dmg == 0 &&
+        area_spare && acr->health == hp0 && !disease_cast && !disease_spread && !chicken_cast,
+        "ff %d melee %d spell %d dmg %ld hp %ld/%ld area %d dis %d/%d chk %d",
+        (int)world_friendly_fire(), (int)shoot_melee, (int)shoot_spell, (long)direct_dmg,
+        (long)acr->health, (long)hp0, (int)area_spare, (int)disease_cast, (int)disease_spread, (int)chicken_cast);
+
+    /* Damage allied creature from an enemy so Heal has room to heal, then cast Heal, Speed, Armour. */
+    apply_damage_to_thing(acr, hp0 / 2, PLAYER_GOOD);
+    const HitPoints hurt_hp = acr->health;
+    const TbBool can_buff = can_cast_power_on_thing(p, acr, PwrK_HEALCRTR) &&
+        can_cast_power_on_thing(p, acr, PwrK_SPEEDCRTR) &&
+        can_cast_power_on_thing(p, acr, PwrK_PROTECT);
+    const TbResult r_heal = magic_use_power_on_thing(p, PwrK_HEALCRTR, 0, asx, asy, acr, PwMod_CastForFree);
+    const TbResult r_speed = magic_use_power_on_thing(p, PwrK_SPEEDCRTR, 0, asx, asy, acr, PwMod_CastForFree);
+    const TbResult r_armour = magic_use_power_on_thing(p, PwrK_PROTECT, 0, asx, asy, acr, PwMod_CastForFree);
+    rt_check("buffs", can_buff && r_heal == Lb_SUCCESS && r_speed == Lb_SUCCESS && r_armour == Lb_SUCCESS &&
+        creature_under_spell_effect(acr, CSAfF_Speed) && creature_under_spell_effect(acr, CSAfF_Armour) &&
+        (creature_under_spell_effect(acr, CSAfF_Heal) || acr->health > hurt_hp),
+        "can %d res %d/%d/%d hp %ld->%ld spd %d arm %d",
+        (int)can_buff, (int)r_heal, (int)r_speed, (int)r_armour, (long)hurt_hp, (long)acr->health,
+        (int)creature_under_spell_effect(acr, CSAfF_Speed), (int)creature_under_spell_effect(acr, CSAfF_Armour));
+
+    /* Allied players see each other's Hand (cursor) light; non-allied players do not. */
+    NetUserId test_user = -1;
+    for (NetUserId u = 0; u < MAX_NET_USERS; u++)
+    {
+        if (game.user_states[u].player_id == PLAYER_NONE && game.user_states[u].cursor_light_idx == 0)
+        {
+            test_user = u;
+            break;
+        }
+    }
+    TbBool hl_ok = false;
+    int hl_range = 0, hl_ally = 0, hl_enemy = 0;
+    if (test_user >= 0)
+    {
+        struct UserState saved_u = game.user_states[test_user];
+        struct InitLight il = {0};
+        il.radius = 2560;
+        il.intensity = 48;
+        il.flags = 5;
+        il.is_dynamic = 1;
+        const long lidx = light_create_cursor_light(&il);
+        if (lidx > 0)
+        {
+            const struct Light *lgt = &game.lish.lights[lidx];
+            hl_range = (int)lgt->range;
+            game.user_states[test_user].player_id = ally;
+            game.user_states[test_user].cursor_light_idx = (short)lidx;
+            hl_ally = light_cursor_visible_to_player(lgt, p) ? 1 : 0;
+            set_ally_with_player(p, ally, false);
+            set_ally_with_player(ally, p, false);
+            hl_enemy = light_cursor_visible_to_player(lgt, p) ? 1 : 0;
+            set_ally_with_player(p, ally, true);
+            set_ally_with_player(ally, p, true);
+            light_delete_light(lidx);
+            hl_ok = (hl_range > 0) && (hl_ally == 1) && (hl_enemy == 0);
+        }
+        game.user_states[test_user] = saved_u;
+    }
+    rt_check("hand_light", hl_ok, "user %d range %d ally_vis %d enemy_vis %d",
+        (int)test_user, hl_range, hl_ally, hl_enemy);
+
+    rt_done();
+}
+
+/* Heart migration through a Dark Forest corridor (dirt path, short grass, tall grass, and solid obstacles). */
+static void rt_migrateforest_server(void)
+{
+    static TbBool started = false;
+    static GameTurn start_turn = 0;
+    const PlayerNumber h = rt_human();
+    if (h < 0 || game.play_gameturn < 220)
+        return;
+    const struct Thing *heart = get_player_soul_container(h);
+    if (!thing_exists(heart))
+        return;
+    if (!started)
+    {
+        MapSlabCoord hx, hy;
+        if (!rt_heart_slab(h, &hx, &hy))
+            return;
+        const MapSlabCoord tx = hx + 14, ty = hy;
+        int paths = 0, short_g = 0, tall_g = 0, obsts = 0;
+        /* Paint a 3-slab-wide Dark Forest corridor from the Heart to the new 5x5 home. */
+        for (MapSlabCoord sx = hx + 2; sx <= tx - 3; sx++)
+        {
+            for (MapSlabCoord sy = hy - 1; sy <= hy + 1; sy++)
+            {
+                place_slab_type_on_map(SlbT_PATH, slab_subtile_center(sx), slab_subtile_center(sy), game.neutral_player_num, 0);
+                *slab_ext_ptr(get_slab_number(sx, sy)) = 15;
+                set_slab_explored(h, sx, sy);
+                const int cov = forest_cover(sx, sy);
+                if (cov == 0) paths++;
+                else if (cov == 1) short_g++;
+                else if (cov == 2) tall_g++;
+                if (forest_obstacle_at(slab_subtile(sx, 0), slab_subtile(sy, 0)))
+                    obsts++;
+            }
+        }
+        /* Build the 5x5 claimed destination and a Portal beside it. */
+        for (MapSlabCoord dy = -2; dy <= 2; dy++)
+            for (MapSlabCoord dx = -2; dx <= 2; dx++)
+            {
+                place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(tx + dx), slab_subtile_center(ty + dy), h, 0);
+                set_slab_explored(h, tx + dx, ty + dy);
+            }
+        rt_book_room(h, tx, ty - 5, RoK_ENTRANCE, 3);
+        for (MapSlabCoord dy = -5; dy <= -3; dy++)
+            for (MapSlabCoord dx = -1; dx <= 1; dx++)
+                set_slab_explored(h, tx + dx, ty + dy);
+        /* Refresh navigation across the Dark Forest corridor so Ariadne sees the forest obstacles. */
+        update_navigation_triangulation(slab_subtile(hx - 2, 0), slab_subtile(hy - 4, 0),
+            slab_subtile(tx + 3, 2), slab_subtile(ty + 3, 2));
+        /* Ensure at least 4 Imps at the Heart. */
+        for (int i = 0; i < 4; i++)
+            rt_make_one(h, "IMP", 1, (i & 1) ? 2 : -2, (i & 2) ? 2 : -2);
+        rt_check("forest_built", (paths > 0 || short_g > 0 || tall_g > 0) && obsts > 0,
+            "paths %d short %d tall %d obstacles %d", paths, short_g, tall_g, obsts);
+        world_migrate_packet(h, 1, slab_subtile_center(tx), slab_subtile_center(ty));
+        rt_check("started", world_migrate_state(h) == WMig_Going, "state %d", world_migrate_state(h));
+        started = true;
+        start_turn = game.play_gameturn;
+        return;
+    }
+    if ((world_migrate_state(h) == WMig_None) && game.world_migration[h].moved)
+    {
+        rt_check("arrived", true, "arrived in %lu turns", (unsigned long)(game.play_gameturn - start_turn));
+        rt_done();
+        return;
+    }
+    if (game.play_gameturn > start_turn + 3000)
+    {
+        rt_check("arrived", false, "stuck at (%d,%d) state %d carriers %d",
+            (int)heart->mappos.x.stl.num, (int)heart->mappos.y.stl.num,
+            world_migrate_state(h), world_migrate_carriers(h));
+        rt_done();
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
+    {"migrateforest",rt_migrateforest_server,NULL,NULL},
+    {"coop",rt_coop_server,NULL,NULL},
     {"ambush",rt_ambush_server,NULL,NULL},
     {"vault",rt_vault_server,NULL,NULL},
     {"castle",rt_castle_server,NULL,NULL},

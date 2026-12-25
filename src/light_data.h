@@ -128,6 +128,11 @@ unsigned char light_get_light_intensity(long idx);
 void light_set_light_intensity(long idx, unsigned char intensity);
 long light_create_light(struct InitLight *ilght);
 long light_create_cursor_light(struct InitLight *ilght);
+/** Whether a cursor (Hand) light is visible to `viewer`: own and allied players' cursor lights are visible;
+ *  non-allied players' cursor lights are hidden. Non-cursor lights always return true. */
+TbBool light_cursor_visible_to_player(const struct Light *lgt, PlayerNumber viewer);
+/** Whether `lgt` is another non-allied player's cursor light that should be hidden from the local viewer. */
+TbBool light_hidden_cursor_for_viewer(const struct Light *lgt);
 TbBool light_create_light_adv(VALUE *init_data);
 void light_set_light_never_cache(long lgt_id);
 TbBool light_is_invalid(const struct Light *lgt);

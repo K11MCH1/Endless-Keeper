@@ -79,6 +79,8 @@ void play_player_sample(PlayerNumber plyr_idx, SoundSmplTblID smptbl_idx);
 void play_sound_if_close_to_receiver(struct Coord3d*, SoundSmplTblID);
 void stop_thing_playing_sample(struct Thing *, SoundSmplTblID smpl_idx);
 void forest_load_steps(void);
+void ice_load_sounds(void);
+SoundSmplTblID ice_next_crack_sound(TbBool breaking);
 void play_creature_footstep(struct Thing *thing, SoundVolume loudness);
 void play_thing_walking(struct Thing *thing);
 

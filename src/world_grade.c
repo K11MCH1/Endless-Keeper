@@ -282,6 +282,8 @@ int world_grade_ground_mask(unsigned char *bin, int n, long x0, long x1, long y0
             {
                 if (slb->kind == SlbT_ICE)
                     v = 1;
+                else if (slb->kind == SlbT_CRACKED_ICE)
+                    v = 3;
                 else if (slb->kind == SlbT_PATH)
                 {
                     /* the texture pack: the slab's own, else the level's; WINTER (pack 3) is variation 2 */

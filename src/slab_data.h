@@ -95,6 +95,7 @@ enum SlabTypes {
     SlbT_DENSEGOLD          =  60,
     SlbT_BLOODY_POOL        =  63,
     SlbT_ICE                =  62, // Endless Keeper: never claimed, creatures slide on it (world_ice.c)
+    SlbT_CRACKED_ICE        =  64, // Endless Keeper: cracked ice; a second fire hit or heavy step breaks it into water
 };
 
 enum WlbType {

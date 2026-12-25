@@ -7092,6 +7092,7 @@ TngUpdateRet update_creature(struct Thing *thing)
         claim_neutral_creatures_in_sight(thing, get_explore_sight_distance_in_slabs(thing));
     if (sliding)
         creature_ice_after_move(thing, cctrl, &ice_prevpos);
+    world_ice_heavy_step(thing);
     creature_submerge_after_move(thing); /* endless: the Sahuagin under water and what it drags (creature_submerge.c) */
     KFX_C_ZONE_END(z_move);
     if (flag_is_set(thing->alloc_flags, TAlF_IsControlled))

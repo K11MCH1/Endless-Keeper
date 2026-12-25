@@ -49,6 +49,8 @@ struct CreatureControl;
 #define CAMERA_TILT_DEFAULT -266
 #define CAMERA_TILT_MIN -350
 #define CAMERA_TILT_MAX -200
+#define CAMERA_TILT_EXTENDED_MIN -450
+#define CAMERA_TILT_EXTENDED_MAX -80
 
 extern long zoom_distance_setting; // CFG setting
 extern long frontview_zoom_distance_setting; // CFG setting
@@ -122,6 +124,9 @@ int32_t zoom_in_step(int32_t old_zoom, int32_t limit_max, int32_t limit_min);
 int32_t zoom_out_step(int32_t old_zoom, int32_t limit_max, int32_t limit_min);
 int32_t zoom_in_for_view(int32_t old_zoom, unsigned char view_mode, int32_t limit_max, int32_t limit_min);
 int32_t zoom_out_for_view(int32_t old_zoom, unsigned char view_mode, int32_t limit_max, int32_t limit_min);
+int32_t camera_tilt_min_for(TbBool extended);
+int32_t camera_tilt_max_for(TbBool extended);
+int32_t tilt_step_for(int32_t tilt, unsigned char mode, TbBool extended);
 int32_t tilt_step(int32_t tilt, unsigned char mode);
 void set_view_position(MapCoord *pos_x, MapCoord *pos_y, MapCoord x, MapCoord y);
 void shift_view_position_for_zoom(MapCoord *pos_x, MapCoord *pos_y, int32_t old_zoom, int32_t new_zoom, MapCoord x, MapCoord y);

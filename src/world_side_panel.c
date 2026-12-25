@@ -723,6 +723,13 @@ TbBool world_side_hud_toggle(void)
     const unsigned char vt = get_local_view_type();
     if (!world_side_hud_modern() || (vt == PVT_CreatureContrl) || (vt == PVT_CreaturePasngr))
         return false;
+    if (!local_state.show_gui)
+    {
+        /* Defensive recovery: if show_gui was somehow left false in Dungeon Top, restore it instead of getting stuck. */
+        sp_hide_mode = 0;
+        set_gui_visible(true);
+        return true;
+    }
     sp_hide_mode = (sp_hide_mode == 2) ? 0 : 2;
     SYNCLOG("World: the side panel %s (TAB)", (sp_hide_mode == 2) ? "and the dial slide away" : "comes back");
     return true;
@@ -4363,6 +4370,7 @@ void world_side_panel_draw_over(void)
 
 static struct UmHost sp_dial_host;  /* slot 6, under the game's UI (as the dial was: under the windows) */
 static struct UmHost sp_boss_host;  /* slot 7 */
+static struct UmHost sp_friends_host;
 
 TbBool world_side_hud_modern(void)
 {
@@ -4542,6 +4550,85 @@ void world_side_boss_strip(int y, const char *const *names, const char status[][
         um_host_painted(&sp_boss_host,start);
     }
     um_host_show(&sp_boss_host,x,y);
+}
+
+void world_side_friend_hearts_strip(const char *const *labels, int rows, int enabled, float open, int *box)
+{
+    if (rows <= 0)
+        return;
+    const float hu = sp_hud_u();
+    const float u = max(.72f, min(hu, (float)MyScreenWidth / 480.0f));
+    const int edge = ui_safe_right_edge();
+    const int handle = (int)(46 * u + .5f), row = (int)(42 * u + .5f);
+    const int panel = (int)(264 * u + .5f);
+    const int w = handle + panel, h = rows * row;
+    const int slid = world_side_hud_modern() ? sp_right_slide(hu) : 0;
+    if (world_side_hud_modern() && sp_right_away())
+        return;
+    const int x = edge - handle - (int)(panel * open + .5f) + slid;
+    int y = ((int)MyScreenHeight - h) / 2;
+    if (y + h > (int)MyScreenHeight - 4)
+        y = (int)MyScreenHeight - h - 4;
+    if (y < ui_safe_top + 4)
+        y = ui_safe_top + 4;
+    box[0] = x;
+    box[1] = y;
+    box[2] = max(0, edge - x);
+    box[3] = h;
+    box[4] = handle;
+    const int mx = GetMouseX() - x, my = GetMouseY() - y;
+    int hot = -2;
+    if (mx >= 0 && mx < w && my >= 0 && my < h)
+        hot = mx < handle ? -1 : my / row;
+    uint32_t lh = 2166136261u;
+    for (int k = 0; k < rows; k++)
+    {
+        for (const unsigned char *s = (const unsigned char *)labels[k]; *s; s++)
+            lh = (lh ^ *s) * 16777619u;
+        lh = (lh ^ 0xFFu) * 16777619u;
+    }
+    char key[128];
+    snprintf(key, sizeof(key), "%d %d %d %d %d %u", w, h, hot, enabled, (int)um_host_flat(), (unsigned)lh);
+    sp_friends_host.name = "side_friends";
+    sp_friends_host.slot = UmSl_FriendHearts;
+    if (um_host_begin(&sp_friends_host, w, h, key))
+    {
+        const unsigned long start = LbTimerClock();
+        struct UiCanvas *c = &sp_friends_host.canvas;
+        const int cy = h / 2;
+        ui_fill_rrect(c, 0, 0, w + 10, h, 8 * u, UIC(49, 26, 18, 239), UIC(12, 7, 6, 245), false);
+        ui_fill_rrect(c, 1, 1, handle, h - 1, 7 * u,
+            hot == -1 ? UIC(151, 53, 19, 255) : UIC(92, 37, 21, 245), UIC(24, 9, 8, 250), false);
+        ui_stroke_rrect(c, .5f, .5f, w + 10, h - .5f, 8 * u, max(1.f, u),
+            hot == -1 ? UM_GOLD_HI : UIC(183, 122, 66, 230));
+        static unsigned char *heart_icon;
+        static int heart_w, heart_h;
+        if (!heart_icon)
+            heart_icon = sp_png_read(prepare_file_path(FGrp_FxData, "ui_icons/HUD/soul_container_icon.png"), &heart_w, &heart_h);
+        if (heart_icon && heart_w > 0 && heart_h > 0)
+        {
+            const float scale = min(34.f * u / heart_w, 34.f * u / heart_h);
+            const int width = max(1, (int)(heart_w * scale + .5f)), height = max(1, (int)(heart_h * scale + .5f));
+            ui_image_gain(c, (handle - width) / 2, cy - height / 2, width, height, heart_icon, heart_w, heart_h,
+                hot == -1 ? 1.2f : 1.f);
+        }
+        for (int k = 0; k < rows; k++)
+        {
+            const int y0 = row * k;
+            const TbBool live = (enabled & (1 << k)) != 0;
+            const TbBool lit = live && hot == k;
+            ui_fill_rrect(c, handle + u, y0 + 2 * u, w + 2, y0 + row - 2 * u, 3 * u,
+                lit ? UIC(125, 47, 20, 246) : UIC(52, 31, 22, 220), UIC(19, 11, 9, 218), false);
+            ui_stroke_rrect(c, handle + u, y0 + 2 * u, w + 2, y0 + row - 2 * u, 3 * u, 1,
+                lit ? UM_GOLD_HI : UIC(157, 107, 62, 130));
+            const float left = handle + 12 * u;
+            const float text_w = (float)(panel - 22 * u);
+            const float px = ui_text_fit(UiF_Head, 15 * u, 0, text_w, labels[k]);
+            ui_text_box(c, UiF_Head, px, left, y0, text_w, row, 0, live ? UM_GOLD_HI : UM_DIM, 0, true, labels[k]);
+        }
+        um_host_painted(&sp_friends_host, start);
+    }
+    um_host_show(&sp_friends_host, x, y);
 }
 
 /******************************************************************************/

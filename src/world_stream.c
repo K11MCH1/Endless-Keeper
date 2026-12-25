@@ -25,6 +25,7 @@
 #include "world_siegecamp.h"
 #include "world_siege_roles.h"
 #include "world_wild.h"
+#include "world_ice.h"
 #include "world_ruletest.h"
 #include "world_circles.h"
 #include "world_misdeeds.h"
@@ -263,6 +264,7 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_PASTLIVES 0x314F4C50u /* "PLO1": Past Lives' open offers (world_misdeeds.c, 2026-12-12) */
 #define WORLD_EXTRA_SIEGEROLES 0x314C5253u /* "SRL1": the roles of Siege heroes (world_siege_roles.c) */
 #define WORLD_EXTRA_KEEPSAKES 0x314B534Bu /* "KSK1": each keeper's Inventory of Keepsakes gems (world_keepsake.c, 2026-12-15) */
+#define WORLD_EXTRA_CAMERAS   0x314D4143u /* "CAM1": each keeper's saved camera position, rotation, zoom and tilt */
 static void world_extras_reset(void);
 #define WORLD_COOPSEATS_MAGIC 0x31535043u /* "CPS1": optional, after COP1 (last): co-op seats (partner token, played at) */
 #define WORLD_MAX_PORTALS 65536
@@ -1799,7 +1801,7 @@ static void apply_stamps(int32_t cx, int32_t cy, struct WorldChunkData *cd)
                     cd->kind[i] = SlbT_EARTH;
                 /* (and generator v10's Ice, frozen water: never claimed, it walled a start or its way to the portal off;
                    2026-12-09, audit 06-3) */
-                if (((k == SlbT_ROCK) || (k == SlbT_LAVA) || (k == SlbT_WATER) || (k == SlbT_ICE))
+                if (((k == SlbT_ROCK) || (k == SlbT_LAVA) || (k == SlbT_WATER) || (k == SlbT_ICE) || (k == SlbT_CRACKED_ICE))
                  && ((d <= stamp_reach(salt, ddx, ddy, STAMP_CLEAR_DIST, STAMP_CLEAR_WOBBLE))
                   || stamp_way_to_portal(ddx, ddy, start.portal_x - start.heart_x, start.portal_y - start.heart_y)))
                     cd->kind[i] = SlbT_EARTH;
@@ -7584,7 +7586,10 @@ static TbBool world_init_state(void)
 
 void world_level_start(void)
 {
-    if (!SoundDisabled) forest_load_steps();
+    if (!SoundDisabled) {
+        forest_load_steps();
+        ice_load_sounds();
+    }
     if (!W.pending)
         return;
     W.pending = false;
@@ -14537,6 +14542,7 @@ void world_local_turn(void)
     world_keeper_panel_turn();
     world_respawn_prompt_turn();
     world_boss_local_turn();
+    world_friend_hearts_local_turn();
     world_sword_local_turn();
     world_alarm_local_turn(); /* the Alarm Bells' horn, wherever the camera is */
     world_pentagram_local_turn(); /* the Pentagram's points asked for, a packet a turn */
@@ -14955,6 +14961,7 @@ void world_process_turn(void)
     world_testliquid_hook();
     world_daynight_turn();
     world_wild_turn();
+    world_ice_turn();
     world_circles_turn();
     keepers_alone_turn();
     world_sword_turn();
@@ -15059,6 +15066,7 @@ void world_level_end(void)
     ambient_sound_stop();
     world_faction_pick_reset();
     roomspace_dig_undo_reset();
+    world_ice_reset();
     netstate_level_end();
     world_progress_level_end();
     world_hand_reset(); /* the slaps' hurries were this world's */
@@ -15622,7 +15630,17 @@ static TbBool wdm_diggable(MapSlabCoord x, MapSlabCoord y)
 
 TbBool world_check_dig_task(PlayerNumber p, MapSubtlCoord x, MapSubtlCoord y)
 {
-    if (!world_mode_active() || wdm_diggable(subtile_slab(x), subtile_slab(y)))
+    if (!world_mode_active())
+        return true;
+    const struct SlabMap *slb = get_slabmap_block(subtile_slab(x), subtile_slab(y));
+    if (!slabmap_block_invalid(slb) && slab_kind_is_fortified_wall(slb->kind) &&
+        (slabmap_owner(slb) != p) && players_are_mutual_allies(p, slabmap_owner(slb)))
+    {
+        if (subtile_revealed(x, y, p))
+            untag_blocks_for_digging_in_area(x, y, p);
+        return false;
+    }
+    if (wdm_diggable(subtile_slab(x), subtile_slab(y)))
         return true;
     /* An order across fog can be recorded as MineGems even on a Portal. Keep
      * blind marks opaque until discovery, but never send an Imp to work one. */
@@ -15730,6 +15748,114 @@ static TbBool world_digmarks_load(const uint8_t *buf, size_t len)
     return true;
 }
 
+
+/******************************************************************************/
+/* Per-seat saved camera pose (world_x, world_y, yaw, zoom, pitch) - CAM1 */
+
+#pragma pack(1)
+struct WorldSavedCamera {
+    uint8_t valid;
+    int64_t world_x;
+    int64_t world_y;
+    int32_t yaw[2];
+    int32_t zoom[2];
+    int32_t pitch;
+};
+#pragma pack()
+
+static struct WorldSavedCamera saved_cameras[PLAYERS_MAX];
+
+void world_camera_remember_user(int user)
+{
+    if (!world_mode_active())
+        return;
+    const struct UserState *ustate = get_user_state(user);
+    if (user_state_invalid(ustate) || (ustate->player_id < 0) || (ustate->player_id >= PLAYERS_MAX))
+        return;
+    struct WorldSavedCamera *c = &saved_cameras[ustate->player_id];
+    const int64_t slab_coords = (int64_t)STL_PER_SLB * (int64_t)COORD_PER_STL;
+    c->valid = 1;
+    c->world_x = (int64_t)ustate->dungeon_camera.x + world_slab_x_of(0) * slab_coords;
+    c->world_y = (int64_t)ustate->dungeon_camera.y + world_slab_y_of(0) * slab_coords;
+    c->yaw[0] = ustate->dungeon_camera.yaw[0] & ANGLE_MASK;
+    c->yaw[1] = ustate->dungeon_camera.yaw[1] & ANGLE_MASK;
+    c->zoom[0] = ustate->dungeon_camera.zoom[0];
+    c->zoom[1] = ustate->dungeon_camera.zoom[1];
+    c->pitch = ustate->dungeon_camera.pitch;
+}
+
+TbBool world_camera_restore_user(int user, PlayerNumber plyr_idx)
+{
+    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
+        return false;
+    const struct WorldSavedCamera *c = &saved_cameras[plyr_idx];
+    if (!c->valid)
+        return false;
+    struct UserState *ustate = get_user_state(user);
+    if (user_state_invalid(ustate))
+        return false;
+    const int64_t slab_coords = (int64_t)STL_PER_SLB * (int64_t)COORD_PER_STL;
+    int64_t lx = c->world_x - world_slab_x_of(0) * slab_coords;
+    int64_t ly = c->world_y - world_slab_y_of(0) * slab_coords;
+    const int64_t min_c = (int64_t)COORD_PER_STL;
+    const int64_t max_x = (int64_t)max(2, (int)game.map_subtiles_x - 1) * (int64_t)COORD_PER_STL;
+    const int64_t max_y = (int64_t)max(2, (int)game.map_subtiles_y - 1) * (int64_t)COORD_PER_STL;
+    if (lx < min_c) lx = min_c;
+    if (lx > max_x) lx = max_x;
+    if (ly < min_c) ly = min_c;
+    if (ly > max_y) ly = max_y;
+    struct DungeonCamera pose = ustate->dungeon_camera;
+    pose.x = (MapCoord)lx;
+    pose.y = (MapCoord)ly;
+    pose.yaw[0] = c->yaw[0] & ANGLE_MASK;
+    pose.yaw[1] = c->yaw[1] & ANGLE_MASK;
+    if (c->zoom[0] > 0)
+        pose.zoom[0] = clamp(c->zoom[0], CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
+    if (c->zoom[1] > 0)
+        pose.zoom[1] = clamp(c->zoom[1], FRONTVIEW_CAMERA_ZOOM_MIN, FRONTVIEW_CAMERA_ZOOM_MAX);
+    const TbBool ext_tilt = (ustate->prefs[UPref_ExtendedCameraTilt] != 0);
+    pose.pitch = clamp(c->pitch, camera_tilt_min_for(ext_tilt), camera_tilt_max_for(ext_tilt));
+    ustate->dungeon_camera = pose;
+    init_local_cameras(get_player(plyr_idx));
+    user_camera_jump(user, CJmp_Pose);
+    SYNCLOG("World: restored player %d camera to subtile (%d,%d), yaw (%d,%d), zoom (%d,%d)",
+        (int)plyr_idx, (int)coord_subtile(pose.x), (int)coord_subtile(pose.y),
+        (int)pose.yaw[0], (int)pose.yaw[1], (int)pose.zoom[0], (int)pose.zoom[1]);
+    return true;
+}
+
+static void world_camera_reset(void)
+{
+    memset(saved_cameras, 0, sizeof(saved_cameras));
+}
+
+static size_t world_camera_save_size(void)
+{
+    for (NetUserId u = 0; u < MAX_NET_USERS; u++)
+        world_camera_remember_user(u);
+    for (int p = 0; p < PLAYERS_MAX; p++)
+        if (saved_cameras[p].valid)
+            return 1 + sizeof(saved_cameras);
+    return 0;
+}
+
+static void world_camera_save(uint8_t *buf)
+{
+    for (NetUserId u = 0; u < MAX_NET_USERS; u++)
+        world_camera_remember_user(u);
+    buf[0] = 1;
+    memcpy(buf + 1, saved_cameras, sizeof(saved_cameras));
+}
+
+static TbBool world_camera_load(const uint8_t *buf, size_t len)
+{
+    world_camera_reset();
+    if ((len < 1 + sizeof(saved_cameras)) || (buf[0] != 1))
+        return false;
+    memcpy(saved_cameras, buf + 1, sizeof(saved_cameras));
+    return true;
+}
+
 static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_GAMERULES, world_game_rules_save_size, world_game_rules_save, world_game_rules_load, world_game_rules_reset},
     {WORLD_EXTRA_WILD, world_wild_save_size, world_wild_save, world_wild_load, world_wild_reset},
@@ -15778,6 +15904,7 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_SOCIAL, world_social_save_size, world_social_save, world_social_load, world_social_reset},
     {WORLD_EXTRA_DIGMARKS, world_digmarks_save_size, world_digmarks_save, world_digmarks_load, world_digmarks_reset},
     {WORLD_EXTRA_KEEPSAKES, world_keepsake_save_size, world_keepsake_save, world_keepsake_load, world_keepsake_reset},
+    {WORLD_EXTRA_CAMERAS, world_camera_save_size, world_camera_save, world_camera_load, world_camera_reset},
 };
 #define WORLD_EXTRAS ((int)(sizeof(world_extras) / sizeof(world_extras[0])))
 

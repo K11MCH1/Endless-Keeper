@@ -49,6 +49,7 @@
 #include "thing_navigate.h"
 #include "creature_control.h"
 #include "ariadne.h"
+#include "ariadne_update.h"
 #include "creature_states.h"
 #include "config_creature.h"
 #include "player_data.h"
@@ -57,6 +58,16 @@
 #include "scrcapt.h"
 #include "magic_powers.h"
 #include "bflib_keybrd.h"
+#include "net_state.h"
+#include "world_pages.h"
+#include "world_stream.h"
+#include "world_gen.h"
+#include "thing_shots.h"
+#include "thing_effects.h"
+#include "config_magic.h"
+#include "frontmenu_ingame_map.h"
+#include "map_blocks.h"
+#include "sounds.h"
 
 extern unsigned char exit_keeper; /* main.cpp (keeperfx.hpp is C++) */
 #include "post_inc.h"
@@ -88,9 +99,14 @@ extern unsigned char exit_keeper; /* main.cpp (keeperfx.hpp is C++) */
 static int ice_grip_pct = -1;
 static unsigned long ice_hard_cuts = 0; /* the last guard used (the test logs it): the skid should leave it little to do */
 
+TbBool slab_kind_is_ice(SlabKind slbkind)
+{
+    return (slbkind == SlbT_ICE) || (slbkind == SlbT_CRACKED_ICE);
+}
+
 TbBool slab_kind_is_unowned_floor(SlabKind slbkind)
 {
-    return (slbkind == SlbT_PATH) || (slbkind == SlbT_ICE);
+    return (slbkind == SlbT_PATH) || slab_kind_is_ice(slbkind);
 }
 
 TbBool creature_on_ice(const struct Thing *thing)
@@ -100,7 +116,7 @@ TbBool creature_on_ice(const struct Thing *thing)
     if (thing->mappos.z.val > thing->floor_height)
         return false; /* in the air: thrown, falling, jumping */
     const struct SlabMap *slb = get_slabmap_for_subtile(thing->mappos.x.stl.num, thing->mappos.y.stl.num);
-    return (slb->kind == SlbT_ICE);
+    return slab_kind_is_ice(slb->kind);
 }
 
 /* the heavy kinds (no creature setting says weight: size and health don't follow it), their model numbers found once */
@@ -829,4 +845,261 @@ void world_ice_test_turn(void)
             ice_send(it, thing, t);
         }
     }
+}
+
+/******************************************************************************/
+/* Destructible Ice: fire attacks, large creature footsteps, and 30s Snow-biome refreeze */
+
+#define ICE_REFREEZE_TURNS (30 * 20) /* 30 seconds at 20 turns/sec = 600 turns */
+#define ICE_REFREEZE_MAX 2048
+#define ICE_FIRE_DEDUP_SLOTS 64
+
+struct IceRefreezeEntry {
+    MapSlabCoord slb_x;
+    MapSlabCoord slb_y;
+    GameTurn freeze_at;
+    TbBool used;
+};
+
+struct IceFireDedup {
+    ThingIndex shot_idx;
+    GameTurn creation_turn;
+    MapSlabCoord slb_x;
+    MapSlabCoord slb_y;
+};
+
+static struct IceRefreezeEntry ice_refreeze[ICE_REFREEZE_MAX];
+static int ice_refreeze_count = 0;
+static struct IceFireDedup ice_fire_dedup[ICE_FIRE_DEDUP_SLOTS];
+static int ice_fire_dedup_next = 0;
+static SlabCodedCoords ice_step_slab[THINGS_COUNT];
+static int ice_scan_page_cursor = 0;
+
+static const char *const ice_cracker_names[] = {
+    "BILE_DEMON", "DRAGON", "EARTH_ELEMENTAL", "GIANT", "HORNY", "AVATAR"
+};
+#define ICE_CRACKER_COUNT (int)(sizeof(ice_cracker_names) / sizeof(ice_cracker_names[0]))
+static long ice_cracker_models[ICE_CRACKER_COUNT];
+static TbBool ice_cracker_read = false;
+
+static TbBool world_creature_cracks_ice(const struct Thing *thing)
+{
+    if ((thing == NULL) || (thing->class_id != TCls_Creature))
+        return false;
+    if (!ice_cracker_read)
+    {
+        for (int i = 0; i < ICE_CRACKER_COUNT; i++)
+            ice_cracker_models[i] = get_id(creature_desc, ice_cracker_names[i]);
+        ice_cracker_read = true;
+    }
+    for (int i = 0; i < ICE_CRACKER_COUNT; i++)
+        if ((ice_cracker_models[i] > 0) && (ice_cracker_models[i] == thing->model))
+            return true;
+    return false;
+}
+
+static void ice_schedule_refreeze(MapSlabCoord slb_x, MapSlabCoord slb_y, GameTurn freeze_at)
+{
+    if (!world_mode_active() || (world_biome_at_engine_slab(slb_x, slb_y) != WgB_Frozen))
+        return;
+    int free_slot = -1;
+    for (int i = 0; i < ice_refreeze_count; i++)
+    {
+        if (ice_refreeze[i].used)
+        {
+            if ((ice_refreeze[i].slb_x == slb_x) && (ice_refreeze[i].slb_y == slb_y))
+                return; /* already scheduled */
+        }
+        else if (free_slot < 0)
+        {
+            free_slot = i;
+        }
+    }
+    if (free_slot < 0)
+    {
+        if (ice_refreeze_count >= ICE_REFREEZE_MAX)
+            return;
+        free_slot = ice_refreeze_count++;
+    }
+    ice_refreeze[free_slot].slb_x = slb_x;
+    ice_refreeze[free_slot].slb_y = slb_y;
+    ice_refreeze[free_slot].freeze_at = freeze_at;
+    ice_refreeze[free_slot].used = true;
+}
+
+void world_ice_reset(void)
+{
+    memset(ice_refreeze, 0, sizeof(ice_refreeze));
+    ice_refreeze_count = 0;
+    memset(ice_fire_dedup, 0, sizeof(ice_fire_dedup));
+    ice_fire_dedup_next = 0;
+    memset(ice_step_slab, 0, sizeof(ice_step_slab));
+    ice_scan_page_cursor = 0;
+}
+
+TbBool world_ice_damage_slab(MapSlabCoord slb_x, MapSlabCoord slb_y)
+{
+    if (netstate_is_client()) /* mp: server */
+        return false;
+    if (slab_coords_invalid(slb_x, slb_y))
+        return false;
+    if (world_paged && (wp_page_of_slab(slb_x, slb_y) == NULL))
+        return false;
+    struct SlabMap *slb = get_slabmap_block(slb_x, slb_y);
+    if (slabmap_block_invalid(slb))
+        return false;
+    const MapSubtlCoord stl_x = slab_subtile(slb_x, 0);
+    const MapSubtlCoord stl_y = slab_subtile(slb_y, 0);
+    struct Coord3d effpos;
+    effpos.x.val = subtile_coord_center(slab_subtile_center(slb_x));
+    effpos.y.val = subtile_coord_center(slab_subtile_center(slb_y));
+    effpos.z.val = COORD_PER_STL;
+    if (slb->kind == SlbT_ICE)
+    {
+        place_slab_type_on_map(SlbT_CRACKED_ICE, stl_x, stl_y, game.neutral_player_num, 0);
+        do_slab_efficiency_alteration(slb_x, slb_y);
+        panel_map_update(stl_x, stl_y, STL_PER_SLB, STL_PER_SLB);
+        struct Thing *eff = create_effect(&effpos, TngEff_IceShard, game.neutral_player_num);
+        const SoundSmplTblID snd = ice_next_crack_sound(false);
+        if ((snd > 0) && !thing_is_invalid(eff))
+            thing_play_sample(eff, snd, 92 + SOUND_RANDOM(17), 0, 3, 0, 3, FULL_LOUDNESS);
+        return true;
+    }
+    if (slb->kind == SlbT_CRACKED_ICE)
+    {
+        place_slab_type_on_map(SlbT_WATER, stl_x, stl_y, game.neutral_player_num, 0);
+        do_slab_efficiency_alteration(slb_x, slb_y);
+        update_navigation_triangulation(stl_x - 1, stl_y - 1, stl_x + STL_PER_SLB, stl_y + STL_PER_SLB);
+        panel_map_update(stl_x, stl_y, STL_PER_SLB, STL_PER_SLB);
+        struct Thing *eff = create_effect(&effpos, TngEff_IceShard, game.neutral_player_num);
+        create_effect(&effpos, TngEff_TempleSplash, game.neutral_player_num);
+        const SoundSmplTblID snd = ice_next_crack_sound(true);
+        if ((snd > 0) && !thing_is_invalid(eff))
+            thing_play_sample(eff, snd, 94 + SOUND_RANDOM(13), 0, 3, 0, 3, FULL_LOUDNESS);
+        ice_schedule_refreeze(slb_x, slb_y, get_gameturn() + ICE_REFREEZE_TURNS);
+        return true;
+    }
+    return false;
+}
+
+static TbBool world_ice_shot_is_fire(const struct Thing *shot)
+{
+    if ((shot == NULL) || (shot->class_id != TCls_Shot))
+        return false;
+    if ((shot->model == ShM_Fireball) || (shot->model == ShM_Firebomb) || (shot->model == ShM_FlameBreathe))
+        return true;
+    const char *name = shot_code_name(shot->model);
+    if (name == NULL)
+        return false;
+    return (strstr(name, "FIRE") != NULL) || (strstr(name, "FLAME") != NULL) ||
+           (strstr(name, "METEOR") != NULL) || (strstr(name, "LAVA") != NULL);
+}
+
+void world_ice_fire_hit(const struct Thing *shot, const struct Coord3d *pos)
+{
+    if (netstate_is_client() || (pos == NULL) || !world_ice_shot_is_fire(shot)) /* mp: server */
+        return;
+    const MapSlabCoord slb_x = subtile_slab(pos->x.stl.num);
+    const MapSlabCoord slb_y = subtile_slab(pos->y.stl.num);
+    if (slab_coords_invalid(slb_x, slb_y))
+        return;
+    const struct SlabMap *slb = get_slabmap_block(slb_x, slb_y);
+    if (slabmap_block_invalid(slb) || !slab_kind_is_ice(slb->kind))
+        return;
+    for (int i = 0; i < ICE_FIRE_DEDUP_SLOTS; i++)
+    {
+        if ((ice_fire_dedup[i].shot_idx == shot->index) &&
+            (ice_fire_dedup[i].creation_turn == shot->creation_turn) &&
+            (ice_fire_dedup[i].slb_x == slb_x) &&
+            (ice_fire_dedup[i].slb_y == slb_y))
+            return;
+    }
+    ice_fire_dedup[ice_fire_dedup_next].shot_idx = shot->index;
+    ice_fire_dedup[ice_fire_dedup_next].creation_turn = shot->creation_turn;
+    ice_fire_dedup[ice_fire_dedup_next].slb_x = slb_x;
+    ice_fire_dedup[ice_fire_dedup_next].slb_y = slb_y;
+    ice_fire_dedup_next = (ice_fire_dedup_next + 1) % ICE_FIRE_DEDUP_SLOTS;
+    world_ice_damage_slab(slb_x, slb_y);
+}
+
+void world_ice_heavy_step(const struct Thing *thing)
+{
+    if (netstate_is_client() || (thing == NULL) || (thing->index <= 0) || (thing->index >= THINGS_COUNT)) /* mp: server */
+        return;
+    if (!world_creature_cracks_ice(thing))
+        return;
+    if (flag_is_set(thing->movement_flags, TMvF_Flying) || (thing->mappos.z.val > thing->floor_height))
+    {
+        ice_step_slab[thing->index] = 0;
+        return;
+    }
+    const MapSlabCoord slb_x = subtile_slab(thing->mappos.x.stl.num);
+    const MapSlabCoord slb_y = subtile_slab(thing->mappos.y.stl.num);
+    if (slab_coords_invalid(slb_x, slb_y))
+        return;
+    const SlabCodedCoords cur = get_slab_number(slb_x, slb_y);
+    if (ice_step_slab[thing->index] == cur)
+        return;
+    ice_step_slab[thing->index] = cur;
+    world_ice_damage_slab(slb_x, slb_y);
+}
+
+void world_ice_turn(void)
+{
+    if (netstate_is_client() || !world_mode_active()) /* mp: server */
+        return;
+    const GameTurn now = get_gameturn();
+
+    /* Scan one loaded chunk per turn so any water slab in a Snow (Frozen) biome freezes after 30 seconds. */
+    if (world_paged)
+    {
+        const int n = wp_count();
+        if (n > 0)
+        {
+            const int target = ice_scan_page_cursor % n;
+            ice_scan_page_cursor = (target + 1) % n;
+            struct WorldPage *pg = wp_first();
+            for (int k = 0; (pg != NULL) && (k < target); k++)
+                pg = pg->next;
+            if (pg != NULL)
+            {
+                const MapSlabCoord sx0 = pg->cx * WP_CHUNK_SLABS;
+                const MapSlabCoord sy0 = pg->cy * WP_CHUNK_SLABS;
+                for (int ly = 0; ly < WP_CHUNK_SLABS; ly++)
+                {
+                    for (int lx = 0; lx < WP_CHUNK_SLABS; lx++)
+                    {
+                        if (pg->slab[ly * WP_CHUNK_SLABS + lx].kind == SlbT_WATER)
+                            ice_schedule_refreeze(sx0 + lx, sy0 + ly, now + ICE_REFREEZE_TURNS);
+                    }
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < ice_refreeze_count; i++)
+    {
+        if (!ice_refreeze[i].used || (now < ice_refreeze[i].freeze_at))
+            continue;
+        const MapSlabCoord sx = ice_refreeze[i].slb_x;
+        const MapSlabCoord sy = ice_refreeze[i].slb_y;
+        ice_refreeze[i].used = false;
+        if (slab_coords_invalid(sx, sy))
+            continue;
+        if (world_paged && (wp_page_of_slab(sx, sy) == NULL))
+            continue;
+        if (world_biome_at_engine_slab(sx, sy) != WgB_Frozen)
+            continue;
+        struct SlabMap *slb = get_slabmap_block(sx, sy);
+        if (slabmap_block_invalid(slb) || (slb->kind != SlbT_WATER))
+            continue;
+        const MapSubtlCoord stl_x = slab_subtile(sx, 0);
+        const MapSubtlCoord stl_y = slab_subtile(sy, 0);
+        place_slab_type_on_map(SlbT_ICE, stl_x, stl_y, game.neutral_player_num, 0);
+        do_slab_efficiency_alteration(sx, sy);
+        update_navigation_triangulation(stl_x - 1, stl_y - 1, stl_x + STL_PER_SLB, stl_y + STL_PER_SLB);
+        panel_map_update(stl_x, stl_y, STL_PER_SLB, STL_PER_SLB);
+    }
+    while ((ice_refreeze_count > 0) && !ice_refreeze[ice_refreeze_count - 1].used)
+        ice_refreeze_count--;
 }

@@ -234,3 +234,23 @@ _RUS = "Засыпка: Превращает захваченный пол в з
 _SPA = "Relleno: Convierte el suelo conquistado en tierra. Los cadáveres se apartan. Cuesta 50 de oro por casilla."
 _SWE = "Fyll igen: Förvandlar erövrat golv till jord. Lik flyttas åt sidan. Kostar 50 guld per ruta."
 _UKR = "Засипання: Перетворює захоплену підлогу на землю. Трупи відсуваються вбік. Коштує 50 золотих за клітину."
+
+[ENDLESS_CRACKED_ICE_TOOLTIP]
+# Endless Keeper: Cracked Ice slab tooltip
+ENG = "Cracked Ice"
+_CHI = "裂冰"
+_CHT = "裂冰"
+_CZE = "Popraskaný led"
+_DUT = "Gebarsten ijs"
+_FRE = "Glace fissurée"
+_GER = "Rissiges Eis"
+_ITA = "Ghiaccio crepato"
+_JPN = "ひび割れた氷"
+_KOR = "갈라진 얼음"
+_LAT = "Glacies fissa"
+_POL = "Popękany lód"
+_POR = "Gelo rachado"
+_RUS = "Треснувший лёд"
+_SPA = "Hielo agrietado"
+_SWE = "Sprucken is"
+_UKR = "Тріснутий лід"

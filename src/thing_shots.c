@@ -26,6 +26,7 @@
 #include "creature_shadow.h"
 #include "creature_instances.h"
 #include "world_boss.h"
+#include "world_ice.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
 #include "bflib_planar.h"
@@ -629,6 +630,7 @@ TbBool shot_hit_wall_at(struct Thing *shotng, struct Coord3d *pos)
             if (!shotst->hit_generic.withstand) {
                 destroy_shot = 1;
             }
+            world_ice_fire_hit(shotng, pos);
         }
     }
 
@@ -1172,7 +1174,7 @@ static long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtn
         if (odmg > 0)
         {
             create_relevant_effect_for_shot_hitting_thing(shotng, othtng);
-            apply_damage_to_thing_and_display_health(othtng, odmg, thing_is_invalid(shooter) ? -1 : shooter->owner);
+            apply_damage_to_thing_and_display_health(othtng, odmg, thing_exists(shooter) ? shooter->owner : shotng->owner);
         }
     }
     long damage = get_damage_of_melee_shot(shotng, trgtng, opportunity || flag_is_set(shotst->model_flags, ShMF_NeverBlock));
@@ -1196,11 +1198,7 @@ static long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtn
             play_creature_sound(trgtng, CrSnd_Hit, 3, 0);
         }
         create_relevant_effect_for_shot_hitting_thing(shotng, trgtng);
-        if (!thing_is_invalid(shooter)) {
-            damage = apply_damage_to_thing_and_display_health(trgtng, damage, shooter->owner);
-        } else {
-            damage = apply_damage_to_thing_and_display_health(trgtng, damage, -1);
-        }
+        damage = apply_damage_to_thing_and_display_health(trgtng, damage, thing_exists(shooter) ? shooter->owner : shotng->owner);
         if (shotst->model_flags & ShMF_LifeDrain)
         {
             give_shooter_drained_health(shooter, damage / 2);
@@ -1403,6 +1401,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
     {
         return melee_shot_hit_creature_at(shotng, trgtng, pos, CrInst_NULL);
     }
+    world_ice_fire_hit(shotng, pos);
 
     if (world_keepsake_dodges(trgtng, shooter))
     {
@@ -1439,7 +1438,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
             if (flag_is_set(shotst->model_flags, ShMF_Fire))
                 vice_damage = creature_fire_adjust_damage(trgtng, vice_damage);
             vice_damage = world_keepsake_resist_shot(trgtng, shotng->model, vice_damage); /* endless: Keepsakes' resistances */
-            damage_done = apply_spell_damage_and_display_health(trgtng, vice_damage, thing_exists(shooter) ? shooter->owner : -1);
+            damage_done = apply_spell_damage_and_display_health(trgtng, vice_damage, thing_exists(shooter) ? shooter->owner : shotng->owner);
         }
         if (thing_exists(shooter))
             cube_spell_hit(trgtng, shooter, damage_done);
@@ -2154,6 +2153,8 @@ TngUpdateRet update_shot(struct Thing *thing)
         return update_wisp_shot(thing, shotst);
     if (shotst->update_logic == ShUL_ThrownRock)
         return update_thrown_rock(thing);
+    if (thing->model == ShM_FlameBreathe)
+        world_ice_fire_hit(thing, &thing->mappos);
     if (shotst->shot_sound != 0)
     {
         if (!S3DEmitterIsPlayingSample(thing->snd_emitter_id, shotst->shot_sound))

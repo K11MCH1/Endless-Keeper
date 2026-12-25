@@ -116,6 +116,7 @@ TbBool world_ui_paused(const char *text, int x, int y, int w, int h, TbBool hot)
 TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y);
 /** The sliding World Boss panel. box[4] is the width of the crowned handle. */
 void world_side_boss_strip(int y, const char *const *names, const char status[][32], int rows, int enabled, float open, int *box);
+void world_side_friend_hearts_strip(const char *const *labels, int rows, int enabled, float open, int *box);
 /** A PNG file as straight RGBA, cropped to what is drawn (malloc'd: the caller frees it). NULL: none. */
 unsigned char *world_png_rgba_read(const char *path, int *w, int *h);
 

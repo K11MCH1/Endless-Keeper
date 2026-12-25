@@ -22,7 +22,7 @@
 /** Pictures a frame may hold, drawn in slot order (a window, its tooltip over it). Slots from UI_IMAGE_UNDER on are
  *  drawn under the game's UI instead, at the start of its layer (the side panel's glass: the game's minimap and
  *  tooltips over it, as over the panel art); the others over it, after the front overlay. */
-#define UI_IMAGE_SLOTS 30 /* (29 with the F3 shade, 28 with the special dungeon wireframe below the HUD)
+#define UI_IMAGE_SLOTS 31 /* (30 with the F3 shade, 31 with the allied Friend Hearts strip under UI_IMAGE_TOP)
                              (16 until 2026-11-29: the World Boss window, its tooltip and its health bar have their own;
                              21 since 2026-11-30: the ally's health bar and the "F" note in possession at a World Boss
                              fight; 24 since 2026-12-07: the pointer's picture, UI_IMAGE_POINTER; 26 since
@@ -31,10 +31,10 @@
 #define UI_IMAGE_UNDER 12
 /* Slots from UI_IMAGE_TOP on are over the game's UI again, drawn after the others over it (2026-11-30: a debug build's
    debug menu and its button; 2026-12-08: the Game Menu and its tooltip under them) */
-#define UI_IMAGE_TOP 22
+#define UI_IMAGE_TOP 23
 /* The last slot is the pointer's own picture (2026-12-07: the menus' pointer in high resolution, PointerPicture.h): the
    renderer fills it from the cursor's snapshot and draws it with the cursor, after everything else */
-#define UI_IMAGE_POINTER 29
+#define UI_IMAGE_POINTER 30
 
 struct UIImageFrame {
     bool on = false;

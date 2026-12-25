@@ -163,13 +163,14 @@ static const unsigned char user_preference_flags[UPref_Count] = {
     [UPref_SkipHeartZoom]         = UPF_ApplyOnLoad,
     [UPref_StartingHighlightMode] = 0,
     [UPref_StartingIsometricTilt] = UPF_ApplyOnLoad,
+    [UPref_ExtendedCameraTilt]    = UPF_ApplyOnLoad,
     [UPref_MaxZoomIso]            = UPF_ApplyOnLoad,
     [UPref_MaxZoomFrontview]      = UPF_ApplyOnLoad,
     [UPref_Censorship]            = UPF_ApplyOnLoad | UPF_ApplyOnTakeover,
     [UPref_WallHeight]            = UPF_ApplyOnLoad,
     [UPref_MapFade]               = UPF_ApplyOnLoad | UPF_ApplyOnTakeover,
-    [UPref_StartingIsometricZoom] = 0,
-    [UPref_StartingFrontviewZoom] = 0,
+    [UPref_StartingIsometricZoom] = UPF_ApplyOnLoad,
+    [UPref_StartingFrontviewZoom] = UPF_ApplyOnLoad,
     [UPref_StartingTendencies]    = 0,
     [UPref_MinimapZoom]           = UPF_ApplyOnLoad,
     [UPref_StartingComputerAssistantKind] = UPF_ApplyOnLoad,
@@ -192,6 +193,7 @@ void build_local_user_preferences(UserPreferences prefs)
     prefs[UPref_SkipHeartZoom] = get_skip_heart_zoom_feature();
     prefs[UPref_StartingHighlightMode] = get_starting_highlight_mode();
     prefs[UPref_StartingIsometricTilt] = settings.isometric_tilt;
+    prefs[UPref_ExtendedCameraTilt] = extended_camera_tilt ? 1 : 0;
     prefs[UPref_MaxZoomIso] = zoom_distance_setting;
     prefs[UPref_MaxZoomFrontview] = frontview_zoom_distance_setting;
     prefs[UPref_Censorship] = local_censorship_enabled();
@@ -210,12 +212,17 @@ void build_local_user_preferences(UserPreferences prefs)
 static void apply_user_starting_preferences(struct UserState *ustate, unsigned char flags)
 {
     const uint32_t *prefs = ustate->prefs;
-    if (flags != UPF_ApplyOnTakeover)
-        ustate->dungeon_camera.pitch = clamp((int32_t)prefs[UPref_StartingIsometricTilt], CAMERA_TILT_MIN, CAMERA_TILT_MAX);
-    if (flags != UPF_NewGame)
-        return;
-    ustate->dungeon_camera.zoom[false] = (prefs[UPref_StartingIsometricZoom] != 0) ? (int32_t)prefs[UPref_StartingIsometricZoom] : CAMERA_ZOOM_MAX;
-    ustate->dungeon_camera.zoom[true] = (prefs[UPref_StartingFrontviewZoom] != 0) ? (int32_t)prefs[UPref_StartingFrontviewZoom] : FRONTVIEW_CAMERA_ZOOM_MAX;
+    if (flags != UPF_ApplyOnTakeover) {
+        const TbBool ext_tilt = (prefs[UPref_ExtendedCameraTilt] != 0);
+        ustate->dungeon_camera.pitch = clamp((int32_t)prefs[UPref_StartingIsometricTilt],
+            camera_tilt_min_for(ext_tilt), camera_tilt_max_for(ext_tilt));
+        ustate->dungeon_camera.zoom[false] = (prefs[UPref_StartingIsometricZoom] != 0)
+            ? clamp((int32_t)prefs[UPref_StartingIsometricZoom], CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX)
+            : CAMERA_ZOOM_MAX;
+        ustate->dungeon_camera.zoom[true] = (prefs[UPref_StartingFrontviewZoom] != 0)
+            ? clamp((int32_t)prefs[UPref_StartingFrontviewZoom], FRONTVIEW_CAMERA_ZOOM_MIN, FRONTVIEW_CAMERA_ZOOM_MAX)
+            : FRONTVIEW_CAMERA_ZOOM_MAX;
+    }
 }
 
 void apply_user_preferences(NetUserId user, const UserPreferences prefs, unsigned char flags)
@@ -834,7 +841,9 @@ void seat_network_user(NetUserId user, PlayerNumber plyr_idx, const UserPreferen
     }
     init_user_controls(get_user_state(user));
     reset_user_view_type(user, PVT_DungeonTop);
-    init_player_cameras(player);
+    if (!world_camera_restore_user(user, plyr_idx)) {
+        init_player_cameras(player);
+    }
     snprintf(player->player_name, sizeof(player->player_name), "%s", network_user_name(user));
     setup_count_players();
 }
@@ -873,6 +882,7 @@ static TbBool remove_user_from_game(NetUserId user, const char *announce_fmt)
     }
     struct PlayerInfo *player = get_player(ustate->player_id);
     JUSTLOG("u:%d user left the game (player %d)", (int)user, (int)ustate->player_id);
+    world_camera_remember_user(user);
     forget_user(user);
     // another user may still be driving this keeper
     if (!player_exists(player) || get_player_primary_user(player) >= 0) {

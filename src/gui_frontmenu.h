@@ -94,6 +94,7 @@ enum GUI_Menus {
   GMnu_FESP_CREATE        = 66, /* the main menu's Create World page */
   GMnu_FEMP_MENU          = 67, /* the main menu's Multiplayer page */
   GMnu_FEPASSWORD         = 68, /* World List: a world's password asked for (world_menu.c) */
+  GMnu_FRIEND_HEARTS_BAR  = 69, /* endless world: allied friends' Dungeon Heart teleport tab (world_social.c) */
 };
 
 #define MENU_INVALID_ID -1

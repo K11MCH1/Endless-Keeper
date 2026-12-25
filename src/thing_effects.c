@@ -1102,7 +1102,8 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
             max_dist = max_dist * game.conf.rules[owner].magic.friendly_fight_area_range_percent / 100;
             max_damage = max_damage * game.conf.rules[owner].magic.friendly_fight_area_damage_percent / 100;
         }
-        if (world_truce_area_spares(tngdst, owner))
+        const TbBool spared = world_truce_area_spares(tngdst, owner);
+        if (spared)
             max_damage = 0; /* endless: friendly fire off: no harm to its own or its allies' creatures (the push stays) */
         MapCoordDelta distance = get_2d_distance(pos, &tngdst->mappos);
         if (distance <= max_dist)
@@ -1135,7 +1136,7 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
                     }
                 }
                 affected = true;
-                if (shotst->cast_spell_kind != 0)
+                if ((shotst->cast_spell_kind != 0) && !spared)
                 {
                     struct CreatureControl* cctrl = creature_control_get_from_thing(tngdst);
                     struct CreatureControl* scctrl = creature_control_get_from_thing(origtng);

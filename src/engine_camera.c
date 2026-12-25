@@ -18,6 +18,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "engine_camera.h"
+#include "config_keeperfx.h"
 
 #include "globals.h"
 #include "bflib_basics.h"
@@ -282,20 +283,37 @@ void view_set_camera_rotation_velocity_around(struct Camera *cam, int32_t delta,
     cam->use_rotation_pivot = true;
 }
 
-/** 0=resets, 1=up, 2=down. */
-int32_t tilt_step(int32_t tilt, unsigned char mode)
+int32_t camera_tilt_min_for(TbBool extended)
 {
+    return extended ? CAMERA_TILT_EXTENDED_MIN : CAMERA_TILT_MIN;
+}
+
+int32_t camera_tilt_max_for(TbBool extended)
+{
+    return extended ? CAMERA_TILT_EXTENDED_MAX : CAMERA_TILT_MAX;
+}
+
+/** 0=resets, 1=up (lower toward wall height), 2=down (steeper overhead). */
+int32_t tilt_step_for(int32_t tilt, unsigned char mode, TbBool extended)
+{
+    const int32_t tmin = camera_tilt_min_for(extended);
+    const int32_t tmax = camera_tilt_max_for(extended);
     switch (mode)
     {
     case 0:
         return CAMERA_TILT_DEFAULT;
     case 1:
-        return (tilt < CAMERA_TILT_MAX) ? tilt + 1 : tilt;
+        return (tilt < tmax) ? tilt + 1 : clamp(tilt, tmin, tmax);
     case 2:
-        return (tilt > CAMERA_TILT_MIN) ? tilt - 1 : tilt;
+        return (tilt > tmin) ? tilt - 1 : clamp(tilt, tmin, tmax);
     default:
-        return tilt;
+        return clamp(tilt, tmin, tmax);
     }
+}
+
+int32_t tilt_step(int32_t tilt, unsigned char mode)
+{
+    return tilt_step_for(tilt, mode, extended_camera_tilt);
 }
 
 void view_set_camera_tilt(struct Camera *cam, unsigned char mode)

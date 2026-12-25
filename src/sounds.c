@@ -195,6 +195,49 @@ void forest_load_steps(void)
     }
 }
 
+enum { IceCrackSoundMax = 3, IceBreakSoundMax = 2 };
+static struct ForestSteps ice_sounds[2]; /* 0: crack (ICE -> CRACKED_ICE), 1: break (CRACKED_ICE -> WATER) */
+
+void ice_load_sounds(void)
+{
+    static const char *const prefixes[2] = { "ice_crack", "ice_break" };
+    static const int counts[2] = { IceCrackSoundMax, IceBreakSoundMax };
+    for (int i = 0; i < 2; ++i) {
+        struct ForestSteps *set = &ice_sounds[i];
+        set->count = set->left = 0;
+        for (int v = 1; v <= counts[i]; ++v) {
+            char file[48];
+            snprintf(file, sizeof(file), "%s_%d.wav", prefixes[i], v);
+            SoundSmplTblID id = sound_manager_load_named_sound(file, file, 1);
+            if (id > 0) set->ids[set->count++] = id;
+        }
+        set->left = set->count;
+    }
+}
+
+SoundSmplTblID ice_next_crack_sound(TbBool breaking)
+{
+    struct ForestSteps *set = &ice_sounds[breaking ? 1 : 0];
+    if (set->count == 0)
+        set = &ice_sounds[0];
+    if (set->count == 0)
+        return 0;
+    if (set->count == 1)
+        return set->ids[0];
+    int pick;
+    if (set->left == 0) {
+        set->left = set->count;
+        pick = 1 + SOUND_RANDOM(set->count - 1);
+    } else {
+        pick = SOUND_RANDOM(set->left);
+    }
+    SoundSmplTblID id = set->ids[pick];
+    --set->left;
+    set->ids[pick] = set->ids[set->left];
+    set->ids[set->left] = id;
+    return id;
+}
+
 static SoundSmplTblID forest_next_step(int cover, SoundSmplTblID fallback)
 {
     struct ForestSteps *set = &forest_steps[cover - 1];

@@ -1127,6 +1127,10 @@ static TngUpdateRet damage_creatures_with_physical_force(struct Thing *thing, Mo
     }
     if (thing_is_creature(thing))
     {
+        if (world_truce_no_harm(thing, param->secondary_number, param->primary_number))
+        {
+            return TUFRet_Unchanged; /* endless: friendly fire off spares allied/truced creatures from Cave-In */
+        }
         apply_damage_to_thing_and_display_health(thing, param->secondary_number, param->primary_number);
         if ((thing->health >= 0) && !creature_is_leaving_and_cannot_be_stopped(thing))
         {
@@ -1161,7 +1165,9 @@ static TbBool valid_cave_in_position(PlayerNumber plyr_idx, MapSubtlCoord stl_x,
         return false;
     struct SlabMap *slb;
     slb = get_slabmap_for_subtile(stl_x,stl_y);
-    return (plyr_idx == game.neutral_player_num) || (slabmap_owner(slb) == game.neutral_player_num) || (slabmap_owner(slb) == plyr_idx);
+    return (plyr_idx == game.neutral_player_num) || (slabmap_owner(slb) == game.neutral_player_num) ||
+        (slabmap_owner(slb) == plyr_idx) ||
+        (world_mode_active() && players_are_mutual_allies(plyr_idx, slabmap_owner(slb)));
 }
 
 static long update_cave_in(struct Thing *thing)
@@ -3960,8 +3966,8 @@ TbBool thing_is_shootable(const struct Thing *thing, PlayerNumber shot_owner, Hi
         // spectators are not shootable
         if ((get_creature_model_flags(thing) & CMF_IsSpectator) != 0)
             return false;
-        if (world_truce_no_touch(thing, shot_owner))
-            return false; /* endless: a truce between keepers who are not allied (friendly fire off) */
+        if (world_truce_spares_shot(thing, shot_owner))
+            return false; /* endless: friendly fire off spares allied and truced creatures from shots and melee swings */
         if (creature_in_bat_form(thing))
             return false; /* endless: a swarm of bats is not hit (creature_batform.c) */
         if (creature_submerge_untouchable(thing) || shadow_hidden(thing))

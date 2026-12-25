@@ -97,6 +97,11 @@ void world_social_register_icons(void);
 /** Thin-client notice from the server (top-of-screen message, e.g. unfriend blocked by creatures on claimed land). */
 TbBool world_social_net_notice(const char *text);
 
+/** Allied friends' Dungeon Heart teleport tab (middle-right edge, hidden when there are no friends). */
+void world_friend_hearts_draw(TbBool hidden);
+void world_friend_hearts_local_turn(void);
+extern struct GuiMenu world_friend_hearts_menu;
+
 void world_social_reset(void);
 size_t world_social_save_size(void);
 void world_social_save(uint8_t *buf);

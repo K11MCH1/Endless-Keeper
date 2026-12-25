@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -55,6 +57,10 @@ float g_focus_x = -1, g_focus_y = -1, g_at_x = -1, g_at_y = -1; /* asked for; wh
 
 struct Mark { const char *what; unsigned ms; };
 std::vector<Mark> g_marks;
+std::mutex g_marks_mx;
+std::mutex g_proc_mx;
+std::thread g_spawn_thread;
+bool g_spawning = false;
 
 unsigned ms_since_process_began()
 {
@@ -84,8 +90,16 @@ unsigned ms_since_process_began()
 #endif
 }
 
+void join_spawn_thread()
+{
+    if (g_spawn_thread.joinable())
+        g_spawn_thread.join();
+}
+
 void stop_process()
 {
+    join_spawn_thread();
+    std::lock_guard<std::mutex> lock(g_proc_mx);
 #ifdef _WIN32
     if (g_process != nullptr)
     {
@@ -188,16 +202,10 @@ void save_still()
     g_still_saved_at = SDL_GetTicks();
 }
 
-bool start_process()
+bool start_process_impl(const std::wstring exe, const std::wstring dir)
 {
-    if ((g_shared == nullptr) || g_exe.empty())
+    if ((g_shared == nullptr) || exe.empty())
         return false;
-    g_shared->frame = 0;
-    g_shared->fade = 255;
-    g_shared->caption[0] = '\0';
-    g_seen = 0;
-    g_have_picture = false;
-    g_first_noted = false;
 #ifdef _WIN32
     char name[64];
     snprintf(name, sizeof(name), "EndlessKeeperAttract_%lu", (unsigned long)GetCurrentProcessId());
@@ -205,14 +213,14 @@ bool start_process()
     swprintf(args, 1024, L"\"%ls\" -attract %hs -level 1 -campaign levels/endless -seed %u -nointro -nosound -altinput -log attract.log"
         L" -cfg \"FRONTEND_RES=%dx%dw32 %dx%dw32 %dx%dw32\" -cfg INGAME_RES=%dx%dw32 -cfg FRAMES_PER_SECOND=30 -cfg AUTOMATIC_REPLAYS=FALSE -cfg FREEZE_GAME_ON_FOCUS_LOST=FALSE"
         L" -cfg CURSOR_EDGE_CAMERA_PANNING=FALSE -cfg API_ENABLED=FALSE",
-        g_exe.c_str(), name, (unsigned)(SDL_GetPerformanceCounter() % 99999989u) + 1, VIEW_W, VIEW_H, VIEW_W, VIEW_H, VIEW_W, VIEW_H, VIEW_W, VIEW_H);
+        exe.c_str(), name, (unsigned)(SDL_GetPerformanceCounter() % 99999989u) + 1, VIEW_W, VIEW_H, VIEW_W, VIEW_H, VIEW_W, VIEW_H, VIEW_W, VIEW_H);
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
-    if (!CreateProcessW(g_exe.c_str(), args, nullptr, nullptr, FALSE, BELOW_NORMAL_PRIORITY_CLASS, nullptr, g_dir.c_str(), &si, &pi))
+    if (!CreateProcessW(exe.c_str(), args, nullptr, nullptr, FALSE, BELOW_NORMAL_PRIORITY_CLASS, nullptr, dir.c_str(), &si, &pi))
     {
         note("Background: the game could not be started (error %lu): %s", (unsigned long)GetLastError(), narrow(args).c_str());
         return false;
@@ -220,26 +228,59 @@ bool start_process()
     note("Background: started %s", narrow(args).c_str());
     start_mark("background started");
     CloseHandle(pi.hThread);
-    g_process = pi.hProcess;
+    {
+        std::lock_guard<std::mutex> lock(g_proc_mx);
+        g_process = pi.hProcess;
+        g_started_at = SDL_GetTicks();
+    }
 #else
     const std::string res = std::to_string(VIEW_W) + "x" + std::to_string(VIEW_H) + "w32";
     const std::string seed = std::to_string(SDL_GetPerformanceCounter() % 99999989u + 1);
-    g_process = linux_launcher::spawn({narrow(g_exe), "-attract", map_name.substr(1), "-level", "1", "-campaign",
+    pid_t pid = linux_launcher::spawn({narrow(exe), "-attract", map_name.substr(1), "-level", "1", "-campaign",
         "levels/endless", "-seed", seed, "-nointro", "-nosound", "-altinput", "-log", "attract.log",
         "-cfg", "FRONTEND_RES=" + res + " " + res + " " + res, "-cfg", "INGAME_RES=" + res,
         "-cfg", "FRAMES_PER_SECOND=30", "-cfg", "AUTOMATIC_REPLAYS=FALSE", "-cfg", "FREEZE_GAME_ON_FOCUS_LOST=FALSE",
         "-cfg", "CURSOR_EDGE_CAMERA_PANNING=FALSE", "-cfg", "API_ENABLED=FALSE",
         "-cfg", "BUILTIN_SERVER=OFF", "-cfg", "MATCHMAKING_SERVER=OFF"});
-    if (!g_process)
+    if (!pid)
     {
         g_wanted = false;
         note("Background: could not start endlesskeeper");
         return false;
     }
-    setpriority(PRIO_PROCESS, g_process, 10);
+    setpriority(PRIO_PROCESS, pid, 10);
     start_mark("background started");
+    {
+        std::lock_guard<std::mutex> lock(g_proc_mx);
+        g_process = pid;
+        g_started_at = SDL_GetTicks();
+    }
 #endif
-    g_started_at = SDL_GetTicks();
+    return true;
+}
+
+bool start_process()
+{
+    if ((g_shared == nullptr) || g_exe.empty())
+        return false;
+    join_spawn_thread();
+    g_shared->frame = 0;
+    g_shared->fade = 255;
+    g_shared->caption[0] = '\0';
+    g_seen = 0;
+    g_have_picture = false;
+    g_first_noted = false;
+    {
+        std::lock_guard<std::mutex> lock(g_proc_mx);
+        g_spawning = true;
+        g_started_at = SDL_GetTicks();
+    }
+    const std::wstring exe = g_exe, dir = g_dir;
+    g_spawn_thread = std::thread([exe, dir]() {
+        start_process_impl(exe, dir);
+        std::lock_guard<std::mutex> lock(g_proc_mx);
+        g_spawning = false;
+    });
     return true;
 }
 
@@ -348,27 +389,44 @@ void engine_view_update(float dt)
 {
     if ((g_shared == nullptr) || (g_ren == nullptr))
         return;
+    bool spawning = false;
+    bool need_restart = false;
+    {
+        std::lock_guard<std::mutex> lock(g_proc_mx);
+        spawning = g_spawning;
+        if (!spawning)
+        {
 #ifdef _WIN32
-    if (g_wanted && (g_process != nullptr) && (WaitForSingleObject(g_process, 0) == WAIT_OBJECT_0))
-    {
-        /* the game ended (its keeper fell, or it could not run): another, unless it keeps ending at once */
-        DWORD code = 0;
-        GetExitCodeProcess(g_process, &code);
-        note("Background: the game ended after %d s (exit code %lu)", (int)((SDL_GetTicks() - g_started_at) / 1000), (unsigned long)code);
-        CloseHandle(g_process);
-        g_process = nullptr;
+            if (g_wanted && (g_process != nullptr) && (WaitForSingleObject(g_process, 0) == WAIT_OBJECT_0))
+            {
+                /* the game ended (its keeper fell, or it could not run): another, unless it keeps ending at once */
+                DWORD code = 0;
+                GetExitCodeProcess(g_process, &code);
+                note("Background: the game ended after %d s (exit code %lu)", (int)((SDL_GetTicks() - g_started_at) / 1000), (unsigned long)code);
+                CloseHandle(g_process);
+                g_process = nullptr;
+                g_quick_ends = (SDL_GetTicks() - g_started_at < 20000) ? g_quick_ends + 1 : 0;
+                g_retry_at = SDL_GetTicks() + 2000;
+                g_have_picture = false;
+            }
+            if (g_wanted && (g_process == nullptr) && (g_quick_ends < 3) && (SDL_GetTicks() >= g_retry_at))
+                need_restart = true;
 #else
-    int code;
-    if (g_wanted && g_process && linux_launcher::finished(g_process, code))
-    {
-        note("Background: the game ended (status %d)", code);
-        g_process = 0;
+            int code;
+            if (g_wanted && g_process && linux_launcher::finished(g_process, code))
+            {
+                note("Background: the game ended (status %d)", code);
+                g_process = 0;
+                g_quick_ends = (SDL_GetTicks() - g_started_at < 20000) ? g_quick_ends + 1 : 0;
+                g_retry_at = SDL_GetTicks() + 2000;
+                g_have_picture = false;
+            }
+            if (g_wanted && !g_process && (g_quick_ends < 3) && (SDL_GetTicks() >= g_retry_at))
+                need_restart = true;
 #endif
-        g_quick_ends = (SDL_GetTicks() - g_started_at < 20000) ? g_quick_ends + 1 : 0;
-        g_retry_at = SDL_GetTicks() + 2000;
-        g_have_picture = false;
+        }
     }
-    if (g_wanted && !g_process && (g_quick_ends < 3) && (SDL_GetTicks() >= g_retry_at))
+    if (need_restart)
         start_process();
     const uint32_t frame = g_shared->frame;
     if ((frame != g_seen) && (frame > 0))
@@ -405,7 +463,8 @@ void engine_view_update(float dt)
         }
     }
     const float target = (g_have_picture && (g_shared->fade < 255)) ? 1.0f : 0.0f;
-    g_shown += (target - g_shown) * std::min(1.0f, dt * 2.0f);
+    const float shown_rate = (g_still != nullptr) ? 4.0f : 2.0f;
+    g_shown += (target - g_shown) * std::min(1.0f, dt * shown_rate);
     /* the live picture takes over from the still one in a second, once the hidden game shows its first scene */
     g_live = std::max(0.0f, std::min(1.0f, g_live + (((target > 0) && (g_shared->fade < 60)) ? dt : -dt * 3.0f)));
     if (g_have_picture && (SDL_GetTicks() - g_still_saved_at > 30000))
@@ -455,12 +514,14 @@ bool engine_view_ready()
 
 void start_mark(const char *what)
 {
+    std::lock_guard<std::mutex> lock(g_marks_mx);
     if (g_marks.size() < 40)
         g_marks.push_back({what, ms_since_process_began()});
 }
 
 std::string start_timing_line()
 {
+    std::lock_guard<std::mutex> lock(g_marks_mx);
     std::string line = "Launcher: start timing (ms since it began):";
     char buf[96];
     for (size_t i = 0; i < g_marks.size(); i++)

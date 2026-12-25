@@ -83,6 +83,7 @@
 #include "world_pages.h"
 #include "net_game.h"
 #include "world_boss.h"
+#include "world_social.h"
 #include "world_truce.h"
 #include "world_defectors.h"
 #include "world_crusade.h"
@@ -456,6 +457,7 @@ void world_daynight_draw(void)
     if ((view == PVT_CreatureContrl) || (view == PVT_CreaturePasngr))
     {
         world_boss_draw(0, -1, -1);
+        world_friend_hearts_draw(true);
         world_boss_support_draw(); /* (at a World Boss fight: the aimed ally's health bar, the "F" note; 2026-11-30) */
         return;
     }
@@ -474,6 +476,7 @@ void world_daynight_draw(void)
     {
         /* the modern look: the dial in a gold ring with the year's days on it, the World Boss strip under it */
         world_boss_draw(0, world_side_dial_draw(&dn_frame_spr[k], k), 0);
+        world_friend_hearts_draw(false);
         return;
     }
     const int upp = world_touch_dial_units(units_per_pixel);
@@ -488,6 +491,7 @@ void world_daynight_draw(void)
     const int day_h = dn_draw_day(x, y + size, size, upp);
     /* the World Boss timer, under the day's number: three units clear of it, as a button under a line is */
     world_boss_draw(x, y + size + day_h + 3 * upp / 16, size);
+    world_friend_hearts_draw(false);
 }
 
 /******************************************************************************/

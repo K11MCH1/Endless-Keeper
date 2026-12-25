@@ -823,7 +823,8 @@ static void sc_count(MapSlabCoord x1, MapSlabCoord y1, MapSlabCoord x2, MapSlabC
             case SlbT_GEMS: c->gems++; c->feature++; break;
             case SlbT_LAVA: c->lava++; c->feature++; break;
             case SlbT_WATER: c->water++; c->feature++; break;
-            case SlbT_ICE: c->ice++; c->feature++; break;
+            case SlbT_ICE:
+            case SlbT_CRACKED_ICE: c->ice++; c->feature++; break;
             case SlbT_PATH: case SlbT_CLAIMED: case SlbT_BRIDGE: c->open++; break;
             default: c->walls += (owner != game.neutral_player_num) ? 1 : 0; break; /* (a dungeon's walls and doors) */
             }

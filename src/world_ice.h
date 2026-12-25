@@ -18,6 +18,9 @@ extern "C" {
 struct Thing;
 struct CreatureControl;
 
+/** True for either intact or cracked ice. */
+TbBool slab_kind_is_ice(SlabKind slbkind);
+
 /** Floor anybody may walk on that nobody owns: unclaimed path, or ice (which can never be claimed). */
 TbBool slab_kind_is_unowned_floor(SlabKind slbkind);
 
@@ -26,6 +29,21 @@ TbBool world_creature_is_heavy(const struct Thing *thing);
 
 /** True while the creature stands on ice with its feet on the ground (not flying, not in the air). */
 TbBool creature_on_ice(const struct Thing *thing);
+
+/** Crack intact ice or shatter cracked ice into water (authoritative server only). */
+TbBool world_ice_damage_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
+
+/** Called when a shot hits or sweeps over a position; fire-based creature attacks crack/break ice. */
+void world_ice_fire_hit(const struct Thing *shot, const struct Coord3d *pos);
+
+/** Called after a creature moves; large ground creatures crack ice on first step and break it on second. */
+void world_ice_heavy_step(const struct Thing *thing);
+
+/** Per-turn update: refreezes water in Snow (Frozen) biomes back into ice after 30 seconds. */
+void world_ice_turn(void);
+
+/** Reset per-world ice cracking / refreeze tracking at level end. */
+void world_ice_reset(void);
 
 /** Adds the creature's walk for this turn to its velocity. Off ice: its step as it is (stock behaviour). On ice: its
  *  slide, which follows the wanted step only by the creature's grip, so it eases out and turns wide; never into lava or
