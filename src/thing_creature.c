@@ -1295,7 +1295,7 @@ TbBool set_thing_spell_flags_f(struct Thing *thing, SpellKind spell_idx, GameTur
     }
     // HEAL.
     if (flag_is_set(spconf->spell_flags, CSAfF_Heal)
-    && (!creature_is_immune_to_spell_effect(thing, CSAfF_Heal)))
+    && !world_keepsake_curse(thing,WksC_Immortal) && (!creature_is_immune_to_spell_effect(thing, CSAfF_Heal)))
     {
         // 'CSAfF_Heal' is only for checking config or immunity, flag is never set to creature.
         HitPoints healing_recovery;
@@ -1603,6 +1603,7 @@ void first_apply_spell_effect_to_thing(struct Thing *thing, SpellKind spell_idx,
     if (duration > 0)
         duration += world_spell_extra_turns(world_power_caster, spell_idx); /* endless: a keeper's Conceal and Protect levels */
     duration = world_pentagram_spell_duration(world_power_caster, spell_idx, duration); /* endless: the Pentagram */
+    duration = world_keepsake_duration(thing,duration,spell_idx);
     long i = get_free_spell_slot(thing);
     if (i != -1)
     {
@@ -1627,6 +1628,7 @@ void reapply_spell_effect_to_thing(struct Thing *thing, SpellKind spell_idx, Crt
     if (duration > 0)
         duration += world_spell_extra_turns(world_power_caster, spell_idx); /* endless: a keeper's Conceal and Protect levels */
     duration = world_pentagram_spell_duration(world_power_caster, spell_idx, duration); /* endless: the Pentagram */
+    duration = world_keepsake_duration(thing,duration,spell_idx);
     // Reset the spell duration if the spell has a continuous effect.
     if (set_thing_spell_flags(thing, spell_idx, duration, spell_level)
     || spell_is_continuous(spell_idx, duration))
@@ -2068,7 +2070,7 @@ void process_thing_spell_damage_or_heal_effects(struct Thing *thing, SpellKind s
             damage = world_keeper_spell_damage(caster_owner, damage);
         apply_spell_damage_and_display_health(thing, damage, caster_owner);
     }
-    else // Or heal if damage is negative.
+    else if (!world_keepsake_curse(thing,WksC_Immortal)) // Or heal if damage is negative.
     {
         apply_health_to_thing_and_display_health(thing, -damage);
     }
@@ -4108,7 +4110,8 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
           return;
         vault_fire(firing,shot_model,&pos1,&pos2);
         draw_lightning(&pos1, &pos2, shotst->effect_spacing, shotst->effect_id);
-        shotng->health = shotst->health;
+        /* The stationary beam can hit and trigger on-hit powers every turn. */
+        shotng->health = (spell && shot_model == ShM_Lightning) ? min(4, shotst->health) : shotst->health;
         shotng->shot.damage = damage;
         shotng->parent_idx = firing->index;
         break;

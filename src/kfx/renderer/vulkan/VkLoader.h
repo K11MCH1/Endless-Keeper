@@ -141,6 +141,11 @@
     VKF(vkAcquireNextImageKHR) \
     VKF(vkQueuePresentKHR)
 
+// On ELF the executable exports symbols for backtraces (-rdynamic). Keep these data
+// pointers private so a Vulkan layer looking up vkCreateInstance etc. gets executable code.
+#if defined(__ELF__) && defined(__GNUC__)
+#pragma GCC visibility push(hidden)
+#endif
 #define KFX_VK_DECLARE(name) extern PFN_##name name;
 extern "C" {
 extern PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
@@ -154,6 +159,9 @@ extern PFN_vkCmdBeginRenderingKHR kfx_vkCmdBeginRendering;
 extern PFN_vkCmdEndRenderingKHR   kfx_vkCmdEndRendering;
 }
 #undef KFX_VK_DECLARE
+#if defined(__ELF__) && defined(__GNUC__)
+#pragma GCC visibility pop
+#endif
 
 /** Opens the Vulkan loader (SDL) and the global functions. False (with a reason) if there is none. */
 bool VkLoader_LoadGlobal(const char** out_reason);

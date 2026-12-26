@@ -211,7 +211,7 @@ static const struct BiomeExtra biome_extra_creatures[] = {
  *  gems are very rare and come as 1-2 slabs */
 static const double biome_gem_chance[WgB_COUNT] = {0.01, 0.01, 0.015, 0.01, 0.01, 0.01, 0.04, 0.01, 0.01, 0.01, 0.01, 0.01, 0.0, 0.01};
 static const int biome_gem_extra[WgB_COUNT] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1};
-#define MAX_GEM_CELLS 2 /* 1 + the largest biome_gem_extra */
+#define MAX_GEM_CELLS 9
 
 /* version 7's noises (salted "v7:<name>") */
 enum {
@@ -341,7 +341,75 @@ struct CandEntry {
     struct Cand c;
 };
 
+struct WgRange wg_range(int id)
+{
+    switch (id) {
+    case WoSize: return (struct WgRange){25,100,500};
+    case WoRock: return (struct WgRange){0,100,300};
+    case WoRiverWidth: case WoSeam: return (struct WgRange){10,100,500};
+    case WoSingle: case WoHome: return (struct WgRange){0,0,WgB_COUNT};
+    case WoCluster: return (struct WgRange){1,2,9};
+    case WoGemMode: return (struct WgRange){0,0,1};
+    case WoFirst: return (struct WgRange){1,4,9};
+    case WoLast: return (struct WgRange){1,9,9};
+    case WoMoney: return (struct WgRange){0,10000,40000};
+    case WoImps: return (struct WgRange){1,8,13};
+    case WoPortalDist: return (struct WgRange){0,0,26}; /* 0 selects the original 8-14 roll */
+    case WoDungeon: return (struct WgRange){3,3,6}; /* floor radius */
+    case WoTreasury: return (struct WgRange){0,0,2};
+    case WoEnemyDist: return (struct WgRange){50,50,2000};
+    case WoFortDist: return (struct WgRange){40,40,2000};
+    case WoSpacing: return (struct WgRange){1000,1000,5000};
+    default: return (struct WgRange){id >= WoCircle ? 10 : 0,100,500};
+    }
+}
+
+int wg_value(const struct WgOptions *o, int id)
+{
+    const struct WgRange r = wg_range(id);
+    const int v = r.def + (o ? o->delta[id] : 0);
+    return v < r.low ? r.low : v > r.high ? r.high : v;
+}
+
+void wg_set(struct WgOptions *o, int id, int value)
+{
+    const struct WgRange r = wg_range(id);
+    const int n = value < r.low ? r.low : value > r.high ? r.high : value;
+    o->delta[id] = (int16_t)(n - r.def);
+    if (id == WoFirst && n > wg_value(o,WoLast)) o->delta[WoLast] = n - 9;
+    if (id == WoLast && n < wg_value(o,WoFirst)) o->delta[WoFirst] = n - 4;
+}
+
+int wg_circle_end(const struct WgOptions *o, int circle)
+{
+    int end = 0;
+    for (int i = 1; i <= circle && i <= 8; i++)
+        end += (250*i*wg_value(o,WoCircle+i-1)+50)/100;
+    return end;
+}
+
+int wg_circle(const struct WgOptions *o, double distance)
+{
+    int end = 0;
+    for (int i = 1; i <= 8; i++) {
+        end += (250*i*wg_value(o,WoCircle+i-1)+50)/100;
+        if (distance < end) return i;
+    }
+    return 9;
+}
+
+int wg_gems_allowed(const struct WgOptions *o, int circle)
+{
+    if (!wg_value(o,WoGems)) return 0;
+    if (!wg_value(o,WoGemMode)) return circle >= 4;
+    return circle >= wg_value(o,WoFirst) && circle <= wg_value(o,WoLast);
+}
+
 struct WgWorld {
+    struct WgOptions options;
+    int defer_gem_end;
+    struct Spec custom[WgT_COUNT];
+    double factor[WoCount];
     uint64_t seed;
     uint64_t s_noise[N_COUNT];
     uint64_t s_gems;
@@ -1144,7 +1212,7 @@ static int dml_inside7(const struct WgWorld *w, int64_t xi, int64_t yi)
         for (cx = gx - 1; cx <= gx + 1; cx++) {
             uint64_t h = hash3(w->s7[V7_DMLCELL], (uint64_t)cx, (uint64_t)cy);
             double r, mx, my, dx, dy;
-            if (unit7(h) >= 0.02)
+            if (unit7(h) >= 0.02*w->factor[WoBiome+WgB_DeadMans])
                 continue;
             h = mix64(h + WG_GOLDEN);
             r = 500.0 + unit7(h) * 750.0;
@@ -1171,6 +1239,8 @@ static void climate7(const struct WgWorld *w, int64_t xi, int64_t yi, struct Cli
     /* a broad warp and version 6's fine one: tongues and bands instead of round blobs (idea 10) */
     bx = x + 110.0 * fbm(s[V7_BWX], x / 460.0, y / 460.0, 2) + 24.0 * fbm(w->s_noise[N_BWX], x / 80.0, y / 80.0, 2);
     by = y + 110.0 * fbm(s[V7_BWY], x / 460.0, y / 460.0, 2) + 24.0 * fbm(w->s_noise[N_BWY], x / 80.0, y / 80.0, 2);
+    bx /= w->factor[WoSize];
+    by /= w->factor[WoSize];
     c->wx = bx;
     c->wy = by;
     /* several sizes (idea 1): regions of 2,000 slabs, the biomes with more detail, small pockets */
@@ -1204,6 +1274,8 @@ static void climate7(const struct WgWorld *w, int64_t xi, int64_t yi, struct Cli
         double sc = t0 * t0 + t1 * t1 + t2 * t2 + t3 * t3;
         double pull = band7[i] == 0 ? near : (band7[i] == 2 ? far : 1.0 - near - far);
         sc -= V7_BAND_PULL * pull * f;
+        if (w->factor[WoBiome+i] == 0.0) continue;
+        sc /= w->factor[WoBiome+i];
         if (sc < best) {
             next = best;
             c->second = c->base;
@@ -1219,6 +1291,19 @@ static void climate7(const struct WgWorld *w, int64_t xi, int64_t yi, struct Cli
     c->special = -1;
     c->divide = 1.0;
     c->strength = 0.0;
+    const int home=wg_value(&w->options,WoHome);
+    const int only=(home && c->d<80) ? home : wg_value(&w->options,WoSingle);
+    if (only) {
+        const int chosen=only-1;
+        if (chosen<WG_V6_BIOMES || chosen==WgB_DarkForest) {
+            c->base=c->second=chosen;
+            c->margin=1;
+        } else {
+            c->special=chosen;
+            c->strength=1;
+        }
+        return;
+    }
     if (dml_inside7(w, xi, yi)) {
         c->special = WgB_DeadMans;
         c->strength = 1.0;
@@ -1227,16 +1312,22 @@ static void climate7(const struct WgWorld *w, int64_t xi, int64_t yi, struct Cli
     /* (off the noise grid: perlin is 0 at whole numbers, which would keep the provinces away from the start) */
     ocean = fbm(s[V7_OCEAN], bx / 2600.0 + 0.37, by / 2600.0 + 0.61, 2);
     river = fbm(s[V7_RIVERP], bx / 2300.0 + 0.53, by / 2300.0 + 0.29, 2);
-    if (ocean > 0.30 || river > 0.31) {
+    if (ocean > 0.30 || river > 0.31 || w->factor[WoOcean]!=1 ||
+        w->factor[WoBiome+WgB_LavaOcean]!=1 || w->factor[WoBiome+WgB_FloodedOcean]!=1 ||
+        w->factor[WoBiome+WgB_LavaRivers]!=1 || w->factor[WoBiome+WgB_FloodedRivers]!=1) {
         /* lava or water: a broad noise of its own, so a province is mostly one or the other; where they meet, a
            strip of land divides them */
         const double lt = fbm(s[V7_LIQTYPE], bx / 5200.0 + 0.13, by / 5200.0 + 0.91, 2) + 0.4 * rh - 0.05;
         const int lava = lt > 0.0;
         c->divide = lt < 0.0 ? -lt : lt;
+        const double of=w->factor[WoOcean]*w->factor[WoBiome+(lava ? WgB_LavaOcean : WgB_FloodedOcean)];
+        const double rf=w->factor[WoBiome+(lava ? WgB_LavaRivers : WgB_FloodedRivers)];
+        ocean=of>0 ? ocean+0.08*(of-1) : -1;
+        river=rf>0 ? river+0.08*(rf-1) : -1;
         if (ocean > 0.30) {
             c->special = lava ? WgB_LavaOcean : WgB_FloodedOcean;
             c->strength = smooth7(0.30, 0.40, ocean);
-        } else {
+        } else if (river > 0.31) {
             c->special = lava ? WgB_LavaRivers : WgB_FloodedRivers;
             c->strength = smooth7(0.31, 0.38, river);
         }
@@ -1331,7 +1422,7 @@ static uint8_t land7(const struct WgWorld *w, int64_t xi, int64_t yi, const stru
     double wet = climate_part(c->moist), dry_c = climate_part(-c->moist);
     double wx, wy, open, cave_limit, cs, lava_limit, lava, water_limit, water;
     int cave;
-    p.rock_add = wt * pa->rock_add + (1.0 - wt) * pb->rock_add;
+    p.rock_add = wt * pa->rock_add + (1.0 - wt) * pb->rock_add + 0.12*(1-w->factor[WoRock]);
     p.cave_add = wt * pa->cave_add + (1.0 - wt) * pb->cave_add;
     p.cave_scale = wt * pa->cave_scale + (1.0 - wt) * pb->cave_scale;
     p.tun_thr = wt * pa->tun_thr + (1.0 - wt) * pb->tun_thr;
@@ -1363,7 +1454,7 @@ static uint8_t land7(const struct WgWorld *w, int64_t xi, int64_t yi, const stru
     /* caves: the biome's size and amount, and open or solid stretches (idea 9) */
     open = fbm(s7[V7_OPEN], x / 650.0, y / 650.0, 2);
     open = 0.09 * smooth7(0.22, 0.50, open) - 0.07 * smooth7(0.22, 0.50, -open);
-    cave_limit = 0.40 - 0.08 * perlin(s[N_CAVEM], x / 200.0, y / 200.0) - 0.25 * wet + 0.20 * cold + p.cave_add - open;
+    cave_limit = 0.40 - 0.08 * perlin(s[N_CAVEM], x / 200.0, y / 200.0) - 0.25 * wet + 0.20 * cold + p.cave_add - open + 0.09*(1-w->factor[WoCaves]);
     cs = 15.0 * p.cave_scale;
     cave = fbm(s[N_CAVE], wx / cs, wy / cs, 2) > cave_limit;
     if (!cave && p.tun_thr > 0.0 && fabs(perlin(s[N_TUN], wx / 38.0, wy / 38.0)) < p.tun_thr &&
@@ -1378,17 +1469,18 @@ static uint8_t land7(const struct WgWorld *w, int64_t xi, int64_t yi, const stru
             if (lava_limit < 0.34)
                 lava_limit = 0.34;
             lava = fbm(s[N_LAVA], x / 64.0, y / 64.0, 2);
-            if (lava > lava_limit || (cave && lava > py_max(lava_limit - 0.2, 0.24)))
+            lava_limit+=0.075*(1-w->factor[WoLava]);
+            if (w->factor[WoLava] && (lava > lava_limit || (cave && lava > py_max(lava_limit - 0.2, 0.24))))
                 return WgS_Lava;
             if (p.crust > dither && lava > lava_limit - 0.045)
                 return WgS_Rock;
-            if (fabs(perlin(s[N_LRIV], wx / 110.0, wy / 110.0)) < 0.03 + 0.025 * hot &&
-                    perlin(s[N_LRIVM], x / 220.0, y / 220.0) > 0.3 - 0.6 * hot + 1.0 * cold + 0.8 * wet)
+            if (w->factor[WoLavaRiver] && fabs(perlin(s[N_LRIV], wx / 110.0, wy / 110.0)) < (0.03 + 0.025 * hot)*w->factor[WoRiverWidth] &&
+                    0.12*(w->factor[WoLavaRiver]-1)+perlin(s[N_LRIVM], x / 220.0, y / 220.0) > 0.3 - 0.6 * hot + 1.0 * cold + 0.8 * wet)
                 return WgS_Lava;
         } else {
-            if (perlin(s7[V7_LLAKEM], x / 520.0, y / 520.0) > 0.50 && fbm(s7[V7_LLAKE], wx / 36.0, wy / 36.0, 4) > 0.20)
+            if (w->factor[WoLava] && 0.09*(w->factor[WoLava]-1)+perlin(s7[V7_LLAKEM], x / 520.0, y / 520.0) > 0.50 && fbm(s7[V7_LLAKE], wx / 36.0, wy / 36.0, 4) > 0.20)
                 return WgS_Lava;
-            if (fabs(perlin(s7[V7_LRIV], wx / 95.0, wy / 95.0)) < 0.010 && perlin(s7[V7_LRIVM], x / 420.0, y / 420.0) > 0.52)
+            if (w->factor[WoLavaRiver] && fabs(perlin(s7[V7_LRIV], wx / 95.0, wy / 95.0)) < 0.010*w->factor[WoRiverWidth] && 0.12*(w->factor[WoLavaRiver]-1)+perlin(s7[V7_LRIVM], x / 420.0, y / 420.0) > 0.52)
                 return WgS_Lava;
         }
         /* water: the wet and cold biomes' own, elsewhere ragged lakes and thin rivers */
@@ -1397,15 +1489,16 @@ static uint8_t land7(const struct WgWorld *w, int64_t xi, int64_t yi, const stru
             if (water_limit < 0.31)
                 water_limit = 0.31;
             water = fbm(s[N_WATER], x / 72.0, y / 72.0, 2);
-            if (water > water_limit || (cave && water > py_max(water_limit - 0.23, 0.2)))
+            water_limit+=0.075*(1-w->factor[WoWater]);
+            if (w->factor[WoWater] && (water > water_limit || (cave && water > py_max(water_limit - 0.23, 0.2))))
                 return WgS_Water;
-            if (fabs(perlin(s[N_WRIV], wx / 100.0, wy / 100.0)) < 0.02 + 0.03 * wet &&
-                    perlin(s[N_WRIVM], x / 200.0, y / 200.0) > 0.55 - 0.9 * wet + 1.0 * hot + 0.6 * dry_c)
+            if (w->factor[WoWaterRiver] && fabs(perlin(s[N_WRIV], wx / 100.0, wy / 100.0)) < (0.02 + 0.03 * wet)*w->factor[WoRiverWidth] &&
+                    0.12*(w->factor[WoWaterRiver]-1)+perlin(s[N_WRIVM], x / 200.0, y / 200.0) > 0.55 - 0.9 * wet + 1.0 * hot + 0.6 * dry_c)
                 return WgS_Water;
         } else {
-            if (perlin(s7[V7_WLAKEM], x / 480.0, y / 480.0) > 0.40 && fbm(s7[V7_WLAKE], wx / 32.0, wy / 32.0, 4) > 0.18)
+            if (w->factor[WoWater] && 0.09*(w->factor[WoWater]-1)+perlin(s7[V7_WLAKEM], x / 480.0, y / 480.0) > 0.40 && fbm(s7[V7_WLAKE], wx / 32.0, wy / 32.0, 4) > 0.18)
                 return WgS_Water;
-            if (fabs(perlin(s7[V7_WRIV], wx / 100.0, wy / 100.0)) < 0.012 && perlin(s7[V7_WRIVM], x / 400.0, y / 400.0) > 0.45)
+            if (w->factor[WoWaterRiver] && fabs(perlin(s7[V7_WRIV], wx / 100.0, wy / 100.0)) < 0.012*w->factor[WoRiverWidth] && 0.12*(w->factor[WoWaterRiver]-1)+perlin(s7[V7_WRIVM], x / 400.0, y / 400.0) > 0.45)
                 return WgS_Water;
         }
     }
@@ -1413,7 +1506,7 @@ static uint8_t land7(const struct WgWorld *w, int64_t xi, int64_t yi, const stru
 }
 
 /** Version 7's ground before the gold seams. */
-static uint8_t ground7(const struct WgWorld *w, int64_t xi, int64_t yi, const struct Clim7 *c)
+static uint8_t ground7_raw(const struct WgWorld *w, int64_t xi, int64_t yi, const struct Clim7 *c)
 {
     const uint64_t *s7 = w->s7;
     const double x = (double)xi, y = (double)yi;
@@ -1426,8 +1519,9 @@ static uint8_t ground7(const struct WgWorld *w, int64_t xi, int64_t yi, const st
             fabs(perlin(s7[V7_MOUNT], c->wx / 1300.0, c->wy / 1300.0)) < 0.0065 + 0.0035 * perlin(s7[V7_MOUNTW], x / 220.0, y / 220.0) &&
             perlin(s7[V7_PASS], x / 70.0, y / 70.0) < 0.40)
         return WgS_Rock;
-    if (c->d > 90.0 && perlin(s7[V7_GRIVERM], x / 3200.0, y / 3200.0) > -0.25 &&
-            fabs(perlin(s7[V7_GRIVER], c->wx / 1700.0, c->wy / 1700.0)) < 0.0042 &&
+    const double rivers = w->factor[c->rheat > 0.12 ? WoLavaRiver : WoWaterRiver];
+    if (rivers && c->d > 90.0 && 0.10*(rivers-1)+perlin(s7[V7_GRIVERM], x / 3200.0, y / 3200.0) > -0.25 &&
+            fabs(perlin(s7[V7_GRIVER], c->wx / 1700.0, c->wy / 1700.0)) < 0.0042*w->factor[WoRiverWidth] &&
             perlin(s7[V7_GFORD], x / 26.0, y / 26.0) < 0.5)
         return c->rheat > 0.12 ? WgS_Lava : WgS_Water;
     if (c->d > 200.0 && cavern7(w, xi, yi, &pillar))
@@ -1436,7 +1530,7 @@ static uint8_t ground7(const struct WgWorld *w, int64_t xi, int64_t yi, const st
         /* islands of 200-500 slabs and islets; more land near the coast; the start always has its island */
         double isl = fbm(s7[V7_ISLAND], c->wx / 520.0, c->wy / 520.0, 3) + 0.30 * fbm(s7[V7_ISLET], c->wx / 70.0, c->wy / 70.0, 2);
         /* islands everywhere, a little more land along the coast */
-        double t = 0.06 - 0.10 * (1.0 - c->strength);
+        double t = 0.06 - 0.10 * (1.0 - c->strength) + 0.10*(1-w->factor[WoIslands]);
         if (c->d < 95.0)
             t -= (95.0 - c->d) / 95.0 * 0.6;
         if (c->divide < 0.012)
@@ -1457,7 +1551,7 @@ static uint8_t ground7(const struct WgWorld *w, int64_t xi, int64_t yi, const st
     }
     if (c->special == WgB_LavaRivers || c->special == WgB_FloodedRivers) {
         /* braided rivers 3-8 slabs wide that split, rejoin and turn, with fords; none in the start's home */
-        const double k = 0.4 + 0.6 * c->strength;
+        const double k = (0.4 + 0.6 * c->strength)*w->factor[WoRiverWidth]*w->factor[c->special==WgB_LavaRivers ? WoLavaRiver : WoWaterRiver];
         int river = fabs(perlin(s7[V7_RIV1], c->wx / 160.0, c->wy / 160.0)) < 0.026 * k ||
             fabs(perlin(s7[V7_RIV2], c->wx / 115.0, c->wy / 115.0)) < 0.026 * k ||
             (fabs(perlin(s7[V7_RIV3], c->wx / 240.0, c->wy / 240.0)) < 0.018 * k && perlin(s7[V7_RIVM], x / 400.0, y / 400.0) > -0.2);
@@ -1466,6 +1560,14 @@ static uint8_t ground7(const struct WgWorld *w, int64_t xi, int64_t yi, const st
         return land7(w, xi, yi, c, 1);
     }
     return land7(w, xi, yi, c, 0);
+}
+
+static uint8_t ground7(const struct WgWorld *w, int64_t x, int64_t y, const struct Clim7 *c)
+{
+    const uint8_t g=ground7_raw(w,x,y,c);
+    if ((g==WgS_Rock && !w->factor[WoRock]) || (g==WgS_Path && !w->factor[WoCaves]))
+        return WgS_Earth;
+    return g;
 }
 
 static int biome7_of(const struct Clim7 *c)
@@ -2360,10 +2462,10 @@ static void seam_build7(const struct WgWorld *w, int64_t cx, int64_t cy, struct 
     sy = cy * SEAM_CELL + rng_randint(&rng, 0, SEAM_CELL - 1);
     climate7(w, sx, sy, &c);
     b = biome7_of(&c);
-    if (!(chance_roll < SEAM_CHANCE * seam7_biome[b][0]))
+    if (!(chance_roll < SEAM_CHANCE * seam7_biome[b][0]*w->factor[WoGold]))
         return;
     rich = seam7_biome[b][1] + 0.4 * climate_part(-c.moist);
-    dense = rng_random(&rng) < seam7_biome[b][2];
+    dense = rng_random(&rng) < seam7_biome[b][2]*w->factor[WoDense];
     /* the family by the biome, then one of its shapes */
     roll = (int)rng_randint(&rng, 0, 99);
     for (fam = 0, acc = 0; fam < 4; fam++) {
@@ -2375,7 +2477,7 @@ static void seam_build7(const struct WgWorld *w, int64_t cx, int64_t cy, struct 
     /* the size: small, medium or large */
     size_roll = rng_random(&rng);
     r = size_roll < 0.4 ? 2.0 + rng_random(&rng) * 1.5 : (size_roll < 0.8 ? 3.5 + rng_random(&rng) * 3.0 : 6.5 + rng_random(&rng) * 4.5);
-    r *= 0.75 + 0.22 * rich;
+    r *= (0.75 + 0.22 * rich)*sqrt(w->factor[WoSeam]);
     /* the dense gold: a core, a rim, patches, or all of a small one */
     dstyle = (int)rng_randint(&rng, 0, 99);
     dstyle = dstyle < 45 ? 0 : (dstyle < 60 ? 1 : (dstyle < 85 ? 2 : 3));
@@ -2747,7 +2849,7 @@ static void place_gems(const struct WgWorld *w, struct WgChunk *ch, int64_t cx0,
     roll = rng_random(&rng);
     lx = rng_randint(&rng, 3, 12);
     ly = rng_randint(&rng, 3, 12);
-    if (roll >= biome_gem_chance[biome])
+    if (roll >= biome_gem_chance[biome]*w->factor[WoGems])
         return;
     if (hypot_int(cx0 + 8 - START_X, cy0 + 8 - START_Y) < 48)
         return;
@@ -2761,7 +2863,7 @@ static void place_gems(const struct WgWorld *w, struct WgChunk *ch, int64_t cx0,
     }
     cells[0][0] = (int)lx;
     cells[0][1] = (int)ly;
-    extra = rng_randint(&rng, 0, biome_gem_extra[biome]);
+    extra = rng_randint(&rng, 0, biome_gem_extra[biome] ? wg_value(&w->options,WoCluster)-1 : 0);
     for (i = 0; i < extra; i++) {
         int c = (int)rng_randint(&rng, 0, n - 1), nx, ny, found = 0;
         d = (int)rng_randint(&rng, 0, 3);
@@ -2778,8 +2880,14 @@ static void place_gems(const struct WgWorld *w, struct WgChunk *ch, int64_t cx0,
             n++;
         }
     }
-    for (k = 0; k < n; k++)
-        ch->slabs[cells[k][1] * WG_CHUNK + cells[k][0]] = WgS_Gems;
+    /* A cluster may straddle the boundary. Keep the same rolls on the outer side. */
+    for (k = 0; k < n; k++) {
+        const int x = cells[k][0], y = cells[k][1];
+        if (w->version >= WG_GEM_CIRCLES_VERSION && !w->defer_gem_end && !wg_gems_allowed(&w->options,
+            wg_circle(&w->options, hypot_int(cx0 + x - START_X, cy0 + y - START_Y))))
+            continue;
+        ch->slabs[y * WG_CHUNK + x] = WgS_Gems;
+    }
 }
 
 /******************************************************************************/
@@ -3072,9 +3180,10 @@ static void ref_count(struct WgStructRef *ref, const char *name)
     }
 }
 
-static void build_start(struct Builder *b)
+static void build_start(struct Builder *b, const struct WgOptions *o)
 {
-    static const int64_t imps[8][2] = {{-2, -2}, {2, -2}, {-2, 2}, {2, 2}, {0, -3}, {3, 0}, {0, 3}, {-3, 0}};
+    static const int64_t imps[13][2] = {{-2, -2}, {2, -2}, {-2, 2}, {2, 2}, {0, -3}, {3, 0}, {0, 3}, {-3, 0},
+        {0, -2}, {-2, 0}, {2, 0}, {0, 2}, {1, 2}};
     /* worldgen.build_start: the seams stay in the +x/+y quarter; the one whose sector the portal's arm
      * crosses (east or south) moves to the diagonal */
     int los[2] = {-15, 65}, spans[2] = {40, 40}, pd;
@@ -3086,15 +3195,20 @@ static void build_start(struct Builder *b)
     int i;
     /* a 7x7 square of claimed floor round the 3x3 heart, fully walled in (the keeper digs a way out through their
      * own wall); 8 imps round the heart (2026-11-08) */
-    b_rect(b, ox - 3, oy - 3, ox + 3, oy + 3, WgS_Claimed, me);
+    const int radius=wg_value(o,WoDungeon), treasury=wg_value(o,WoTreasury);
+    b_rect(b, ox-radius, oy-radius, ox+radius, oy+radius, WgS_Claimed, me);
+    if (treasury)
+        b_rect(b, ox-radius, oy-radius, ox-radius+treasury-1, oy-radius+treasury-1, WgS_Treasury, me);
     b_rect(b, ox - 1, oy - 1, ox + 1, oy + 1, WgS_Heart, me);
     b_fortify(b, me, NULL, 0);
-    for (i = 0; i < 8; i++)
+    for (i = 0; i < wg_value(o,WoImps); i++)
         b_creature(b, "IMP", ox + imps[i][0], oy + imps[i][1], me, 1);
     /* the portal: straight out from the heart in one of the four directions, 8-14 slabs away (3-9 slabs of earth
      * between the dungeon's wall and the portal) */
     pd = (int)rng_randint(rng, 0, 3);
     dist = rng_randint(rng, 8, 14);
+    if (wg_value(o,WoPortalDist)) dist=wg_value(o,WoPortalDist);
+    if (dist<radius+5) dist=radius+5;
     px = ox + dir_x[pd] * dist;
     py = oy + dir_y[pd] * dist;
     b_rect(b, px - 2, py - 2, px + 2, py + 2, WgS_Path, WgO_Neutral);
@@ -3107,7 +3221,7 @@ static void build_start(struct Builder *b)
         los[1] = 40;
         spans[1] = 20;
     }
-    for (i = 0; i < 2 && b->biome != WgB_DeadMans; i++) {
+    for (i = 0; i < 2 && b->biome != WgB_DeadMans && wg_value(o,WoStartSeams) && wg_value(o,WoGold); i++) {
         ga = ((double)los[i] + rng_random(rng) * (double)spans[i]) * deg_to_rad;
         gc = rng_randint(rng, START_GOLD_FREE + 5, START_GOLD_FREE + 6);
         ca = cos(ga);
@@ -3115,7 +3229,7 @@ static void build_start(struct Builder *b)
         gd = (double)gc / (fabs(ca) > fabs(sa) ? fabs(ca) : fabs(sa));
         gx = ox + py_round(ca * gd);
         gy = oy + py_round(sa * gd);
-        gr = 2.8 + rng_random(rng) * 0.6;
+        gr = (2.8 + rng_random(rng) * 0.6)*sqrt(wg_value(o,WoStartSeams)/100.0);
         b_gold_seam(b, gx, gy, gr, 0.0);
         b_soft_line(b, ox, oy, gx, gy, 1);
     }
@@ -3869,7 +3983,7 @@ static void make_cand(const struct WgWorld *w, struct Cand *c, int type, int64_t
     else
         c->seed = hash5(w->seed, w->spec_salt[type], (uint64_t)ccx, (uint64_t)ccy, 1);
     /* Spacing leaves at least 17 slabs between two reward origins. */
-    if (type==WgT_Reward && w->version>=WG_VAULT_VERSION && distance>=80 && c->seed%100<32) {
+    if (type==WgT_Reward && w->version>=WG_VAULT_VERSION && distance>=80 && c->seed%100<32*w->factor[WoVault]) {
         c->x1=ox-VaultRadius;
         c->x2=ox+VaultRadius;
         c->y1=oy-VaultRadius;
@@ -3877,7 +3991,7 @@ static void make_cand(const struct WgWorld *w, struct Cand *c, int type, int64_t
     }
 }
 
-static struct Layout *build_layout(const struct Cand *c, int version)
+static struct Layout *build_layout_options(const struct Cand *c, int version, const struct WgOptions *o)
 {
     int side = (int)(c->x2-c->x1+1);
     size_t ncells = (size_t)side * (size_t)side;
@@ -3919,7 +4033,7 @@ static struct Layout *build_layout(const struct Cand *c, int version)
     b.seed = c->seed;
     b.biome = c->biome;
     switch (c->type) {
-    case WgT_Start: b.owner = WgO_Player; build_start(&b); break;
+    case WgT_Start: b.owner = WgO_Player; build_start(&b,o); break;
     case WgT_Keeper: b.owner = WgO_Keeper; build_keeper(&b,version); break;
     case WgT_Fortress:
         /* Since v11 this is a reservation only. A rejected plan leaves natural
@@ -3946,6 +4060,11 @@ static struct Layout *build_layout(const struct Cand *c, int version)
 static uint32_t key_hash(int type, int64_t a, int64_t b)
 {
     return (uint32_t)(mix64(((uint64_t)type << 58) ^ ((uint64_t)a * WG_P1) ^ ((uint64_t)b * WG_P2)) >> 32);
+}
+
+static struct Layout *build_layout(const struct Cand *c, int version)
+{
+    return build_layout_options(c,version,NULL);
 }
 
 static void maintain_caches(struct WgWorld *w)
@@ -4008,6 +4127,7 @@ static int biome_struct_pct(int biome, int type)
 /** The placement of a structure type in the world's generator version. */
 static const struct Spec *spec_of(const struct WgWorld *w, int type)
 {
+    if (w->version >= WG_CUSTOM_VERSION) return &w->custom[type];
     return (w->version >= 9) ? &specs_v9[type] : (w->version >= 8) ? &specs_v8[type] : &specs[type];
 }
 
@@ -4229,6 +4349,23 @@ int wg_world_version(const struct WgWorld *w)
 
 struct WgWorld *wg_world_create_version(uint64_t seed, int version)
 {
+    return wg_world_custom(seed,version,NULL);
+}
+
+void wg_defer_gem_end(struct WgWorld *world)
+{
+    if (world && wg_value(&world->options,WoGemMode) && wg_value(&world->options,WoLast)<9)
+        world->defer_gem_end=1;
+}
+
+const struct WgOptions *wg_options(const struct WgWorld *world)
+{
+    static const struct WgOptions defaults = {{0}};
+    return world ? &world->options : &defaults;
+}
+
+struct WgWorld *wg_world_custom(uint64_t seed, int version, const struct WgOptions *options)
+{
     struct WgWorld *w = (struct WgWorld *)calloc(1, sizeof(struct WgWorld));
     int i;
     if (w == NULL)
@@ -4241,6 +4378,27 @@ struct WgWorld *wg_world_create_version(uint64_t seed, int version)
         wg_world_destroy(w);
         return NULL;
     }
+    if (options && version >= WG_CUSTOM_VERSION) w->options = *options;
+    for (i=0; i<WoCount; i++)
+        w->factor[i]=wg_value(&w->options,i)/100.0;
+    memcpy(w->custom,specs_v9,sizeof(w->custom));
+    static const int density[WgT_COUNT] = {0, WoKeeper, WoFort, WoPortal, WoReward, WoRival};
+    for (i=1; i<WgT_COUNT; i++) {
+        struct Spec *sp=&w->custom[i];
+        double factor=w->factor[density[i]];
+        /* A probability cannot exceed one. Bring sites closer without
+         * losing the minimum separation of two neighbouring regions. */
+        if (factor>1.0) {
+            int spacing=(int)(sp->spacing/sqrt(factor)+0.5);
+            if (spacing<=sp->separation) spacing=sp->separation+1;
+            factor *= (double)(spacing*spacing)/(sp->spacing*sp->spacing);
+            sp->spacing=spacing;
+        }
+        sp->chance *= factor;
+        if (sp->chance>1.0) sp->chance=1.0;
+    }
+    w->custom[WgT_Keeper].min_dist=wg_value(&w->options,WoEnemyDist);
+    w->custom[WgT_Fortress].min_dist=wg_value(&w->options,WoFortDist);
     w->seed = seed;
     w->cand_gen = 1;
     for (i = 0; i < N_COUNT; i++)
@@ -4259,7 +4417,7 @@ struct WgWorld *wg_world_create_version(uint64_t seed, int version)
             w->s7[i] = hash2(seed, salt2("v7:", v7_names[i], strlen(v7_names[i])));
         /* Dead Man's Land round the start: 1 seed in 100 */
         h = w->s7[V7_DMLSTART];
-        if (unit7(h) < 0.01) {
+        if (unit7(h) < 0.01*w->factor[WoBiome+WgB_DeadMans]) {
             w->dml_start = 1;
             h = mix64(h + WG_GOLDEN);
             w->dml_r = 500.0 + unit7(h) * 750.0;
@@ -4270,7 +4428,7 @@ struct WgWorld *wg_world_create_version(uint64_t seed, int version)
         }
     }
     make_cand(w, &w->start, WgT_Start, 0, 0, START_X, START_Y, hypot_int(0, 0), biome_at_v(w, START_X, START_Y));
-    w->start_layout = build_layout(&w->start, w->version);
+    w->start_layout = build_layout_options(&w->start, w->version, &w->options);
     if (w->start_layout == NULL) {
         wg_world_destroy(w);
         return NULL;

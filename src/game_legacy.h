@@ -233,16 +233,17 @@ struct WorldMdNote {
 
 #define WCH_EXTRA_MAX 16 /* the Keeper's Champion: Champions turned from enemies (world_champion.c) */
 /* (2026-12-15) Keepsakes: one slot of a keeper's Inventory (world_keepsake.c; the panel: world_inventory.c) */
-#define WKS_SLOTS 40
+#define WKS_SLOTS 56
 struct WorldKeepsakeGem {
     uint32_t id;        /* 0: an empty slot; else the keeper's own count of the gems it has found (the order found) */
-    uint8_t grade;      /* 1-7 Grade I-VII (White, Blue, Green, Yellow, Orange, Red, Purple), 8 Cursed (Black) */
+    uint8_t grade;      /* 1-9 normal grades, 10 Cursed */
     uint8_t flags;      /* WKSF_* */
-    uint8_t stat[2];    /* enum WksStat (0: none) */
-    uint8_t val[2];     /* each stat's value: flat, or percent (bit k of pct) */
+    uint8_t stat[3];    /* enum WksStat (0: none) */
+    uint8_t val[3];     /* each stat's value: flat, or percent (bit k of pct) */
     uint8_t pct;
     uint8_t passive;    /* enum WksPassive (0: none) */
-    uint8_t pval;       /* the passive's value */
+    uint8_t pval;
+    uint8_t passive2, pval2, curse, boss;
     uint8_t spell;      /* enum WksSpell: a daily spell (Grade II on; 0: none) */
     uint16_t found_day; /* the world day it was found */
     uint16_t holder;    /* (unused: a worn gem lies in its wearer's set, struct WorldKeepsakeSet) */
@@ -257,8 +258,8 @@ struct WorldKeepsakeSet {
     uint8_t flags;       /* WKSS_* (0: a free set) */
     int32_t born;        /* the wearer's creation turn */
     uint16_t key;        /* counts the set's uses: a frozen record's number is checked by it */
-    uint8_t lent;        /* bit s (enum WksSpell): that spell is lent to the creature now (its ability made available) */
-    uint8_t spare;
+    uint32_t lent;       /* bit s (enum WksSpell): that spell is lent to the creature now (its ability made available) */
+    uint32_t rescue_day, frenzy_until, summon_until;
     uint8_t uses[WKS_WORN_SLOTS];     /* a gem's daily spell: casts used on use_day */
     uint16_t use_day[WKS_WORN_SLOTS];
     struct WorldKeepsakeGem gem[WKS_WORN_SLOTS]; /* id 0: an empty slot */
@@ -597,7 +598,7 @@ struct Game {
      *  over from another keeper, and that creature (written by the server: a joined player's sheet shows it too). */
     char world_defector_line[PLAYERS_MAX][48];
     uint16_t world_defector_line_thing[PLAYERS_MAX];
-    /** Keepsakes (2026-12-15, world_keepsake.c): each keeper's Inventory (40 slots) and its count of gems found. Kept by
+    /** Keepsakes (2026-12-15, world_keepsake.c): each keeper's Inventory (up to 56 slots) and its count of gems found. Kept by
      *  the world's machine (its own save, "KSK1"); here so that every keeper's game shows its own Inventory. */
     struct WorldKeepsakeGem world_keepsakes[PLAYERS_MAX][WKS_SLOTS];
     uint32_t world_keepsake_found[PLAYERS_MAX];

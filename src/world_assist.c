@@ -995,14 +995,14 @@ static int match(const struct Thing *t, const struct WorldKeepsakeGem *g, int le
     const TbBool ranged = cfg->attack_preference == AttckT_Ranged;
     const TbBool tank = !ranged && (cfg->armour >= 50 || hp >= 1000);
     const int passive = g->passive;
-    if (g->grade >= WKS_GRADE_CURSED || level < 5 || (g->grade >= 2 && level < 10) ||
+    if ((g->flags & (WKSF_Locked|WKSF_Favourite)) || g->grade >= WKS_GRADE_CURSED || level < 5 || (g->grade >= 2 && level < 10) ||
         (passive == WksP_Hate && !tank) || (passive == WksP_SpellPower && !spell_damage(t)))
         return 0;
     if ((passive == WksP_Hate || passive == WksP_Rupture || passive == WksP_Knockback ||
         passive == WksP_Displacement || passive == WksP_SpellPower) && world_keepsake_passive(t, passive))
         return 0;
-    int score = 0;
-    for (int i = 0; i < 2; ++i)
+    int score = g->passive2 ? 10 : 0;
+    for (int i = 0; i < 3; ++i)
     {
         long value = 0, weight = 1;
         switch (g->stat[i])
@@ -1021,7 +1021,7 @@ static int match(const struct Thing *t, const struct WorldKeepsakeGem *g, int le
         long gain = g->pct & (1 << i) ? value * g->val[i] / 100 : g->val[i];
         if (g->stat[i]==WksS_Armour || g->stat[i]==WksS_Defence ||
             g->stat[i]==WksS_Dexterity || g->stat[i]==WksS_Luck)
-            gain = min(gain, 255 - value);
+            gain = min(gain, (g->stat[i]==WksS_Armour ? WKS_ARMOUR_CAP : 255) - value);
         if (gain > 0)
             score += weight * min(16L, 2 + gain * 100 / max(1L,value));
     }
@@ -1034,6 +1034,7 @@ static int match(const struct Thing *t, const struct WorldKeepsakeGem *g, int le
     else if (passive && !(passive==WksP_ElectricRes && creature_is_immune_to_spell_effect(t,CSAfF_Electricity))) score+=10;
     if (g->spell==WksSp_Speed && !creature_instance_is_available(t,CrInst_SPEED)) score+=10;
     if (g->spell==WksSp_Fireball && !creature_instance_is_available(t,CrInst_FIREBALL)) score+=ranged ? 12 : 6;
+    if (g->spell>WksSp_Speed) score+=12;
     return score;
 }
 
@@ -1083,7 +1084,8 @@ static void evaluate_army(struct Situation *b)
             const int fit = match(t, g, level, c->max_health);
             if (fit < (b->urgent ? 20 : 25) + (worn && g->grade == 1 ? 15 : 0)) continue;
             const TbBool sturdy=g->stat[0]==WksS_Health || g->stat[1]==WksS_Health ||
-                g->stat[0]==WksS_Armour || g->stat[1]==WksS_Armour || g->passive==WksP_Displacement;
+                g->stat[2]==WksS_Health || g->stat[0]==WksS_Armour || g->stat[1]==WksS_Armour || g->stat[2]==WksS_Armour ||
+                g->passive==WksP_Displacement || g->passive2==WksP_Displacement;
             const int rank=fit+min(20,level)+(world_champion_is(t) ? 10 : 0)+
                 (sturdy && (b->a->pressure || b->urgent || b->siege_warning) ? 12 : 0);
             if (rank > b->gem_fit)

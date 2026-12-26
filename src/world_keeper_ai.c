@@ -2257,7 +2257,7 @@ static void kai_gem_treasury(struct Computer2 *comp, PlayerNumber p, const struc
     (void)marked;
 }
 
-/* A gem for every enemy keeper (the user, 2026-12-10: "give Enemy Keepers that generate in the world a single slab of
+/* From generator 16, only in Circle 4 and beyond. A gem for every eligible enemy keeper (the user, 2026-12-10: "give Enemy Keepers that generate in the world a single slab of
    Gems ... Place it within 20 slabs from their dungeon heart and make sure they target it"): a keeper with no gem
    within KAI_GEM_SEED_R slabs of its Heart gets one, in earth KAI_GEM_SEED_MIN slabs out or more, the nearest its own
    floor where a Treasury square fits round it, away from any other keeper's ground, and shown to it. kai_gem_treasury
@@ -2312,6 +2312,18 @@ static void kai_gem_seed(PlayerNumber p, const struct Coord3d *heart, uint32_t i
         return;
     const MapSlabCoord hx = subtile_slab(heart->x.stl.num), hy = subtile_slab(heart->y.stl.num);
     const int r = KAI_GEM_SEED_R;
+    const struct WgOptions *options = world_generation_options();
+    const TbBool check_circle = world_gen_version() >= WG_GEM_CIRCLES_VERSION;
+    if (check_circle)
+    {
+        int64_t wx, wy;
+        world_slab_to_world(hx, hy, &wx, &wy);
+        const double distance = world_circles_distance(wx, wy);
+        const int first = wg_value(options, WoGemMode) ? wg_value(options, WoFirst) : 4;
+        const int last = wg_value(options, WoGemMode) ? wg_value(options, WoLast) : 9;
+        if (!wg_value(options, WoGems) || wg_circle(options, distance+r) < first || wg_circle(options, distance-r) > last)
+            return;
+    }
     /* its ground within reach: all of it loaded, a gem there already? */
     for (int dy = -r; dy <= r; dy++)
         for (int dx = -r; dx <= r; dx++)
@@ -2340,7 +2352,7 @@ static void kai_gem_seed(PlayerNumber p, const struct Coord3d *heart, uint32_t i
             const MapSlabCoord x = hx + dx, y = hy + dy;
             const struct SlabMap *slb = get_slabmap_block(x, y);
             if (slabmap_block_invalid(slb) || (slb->room_index > 0) || ((slb->kind != SlbT_EARTH) && (slb->kind != SlbT_TORCHDIRT)) ||
-                kai_other_ground(p, x, y, 4))
+                (check_circle && !wg_gems_allowed(options, world_circle_at_engine_slab(x, y))) || kai_other_ground(p, x, y, 4))
                 continue;
             long f2 = 99;
             for (int fy = -5; fy <= 5; fy++)

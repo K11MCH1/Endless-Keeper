@@ -1451,7 +1451,9 @@ static struct SpState *sp_decide(int64_t rx, int64_t ry, int32_t gen_cx, int32_t
     struct SpRng rng;
     rng.s = wg_world_seed(gen) ^ sp_mix((uint64_t)rx * 0x2127599BF4325C37ULL) ^
         sp_mix((uint64_t)ry * 0x880355F21E6D1965ULL + 0x53504332ULL);
-    const TbBool may = (sp_rand(&rng, 100) < SP_REGION_CHANCE) || (sp_near_switch() >= 0);
+    const int region_roll = sp_rand(&rng,100);
+    const int castle_rate = wg_value(wg_options(gen),WoCastle), piece_rate = wg_value(wg_options(gen),WoPiece);
+    const TbBool may = (region_roll*100 < SP_REGION_CHANCE*max(castle_rate,piece_rate)) || (sp_near_switch() >= 0);
     sp_load_pieces();
     st = sp_state(rx, ry, true);
     if ((st == NULL) || !may || (sp_count <= 0))
@@ -1466,6 +1468,8 @@ static struct SpState *sp_decide(int64_t rx, int64_t ry, int32_t gen_cx, int32_t
             continue;
         const struct SpPiece *p = sp_site(pi,rx,ry);
         if (!p) continue;
+        if (sp_near_switch()<0 && region_roll*100 >= SP_REGION_CHANCE*(sp_black(p) ? castle_rate : piece_rate))
+            continue;
         if (roll >= p->chance)
             continue;
         /* the piece's own slabs centred on the place, the whole of it (ring and room) inside the region */

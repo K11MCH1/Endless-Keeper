@@ -18,6 +18,13 @@ extern "C" {
 
 /** Opens it over Create World (its page hides meanwhile). */
 void world_rules_screen_open(void);
+struct UiCanvas;
+struct UmStyle;
+void world_customize_open(TbBool types);
+const char *world_type_label(void);
+int world_difficulty_score(void);
+void world_difficulty_bar(struct UiCanvas *canvas, const struct UmStyle *style, float x, float y, float w, float h);
+void world_difficulty_hover(float x, float y, float w, float h);
 void world_rules_screen_close(void);
 TbBool world_rules_screen_is_open(void);
 /** Touch (Android, 2026-12-10): a swipe at the point (screen pixels) scrolls the list (not on a slider or the bar). */

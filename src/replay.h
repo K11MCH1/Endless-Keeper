@@ -76,6 +76,7 @@ struct PacketSaveHead {
     char user_names[MAX_NET_USERS][20];
     char world_seed[64]; // endless world: the seed text the level played (a New Run's random seed); empty otherwise
     uint8_t players_in_use; // endless world with more than 16 players: how many; 0 otherwise (PSHF_Players16: 16)
+    char world_options[512];
     uint8_t world_generator_version; // zero in older files, where three flag bits select generators 6-13
 };
 

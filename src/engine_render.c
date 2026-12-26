@@ -3434,6 +3434,9 @@ static void poly_ground_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, TbBool on)
         wb_floor_tile(stl_x,stl_y);
 }
 
+/* Both triangle halves clip against the near plane. Store interpolated light
+ * directly in PolyPoint.S. The ground fields separate the vertices from XYZ,
+ * and indexing backwards from XYZ can overwrite screen coordinates on LP64. */
 static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct EngineCoord *engine_coordinate_2, struct EngineCoord *engine_coordinate_3, short textr_idx, long argument5)
 {
     struct BucketKindPolygonNearFP *triangle_bucket_near_1;
@@ -3607,7 +3610,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
 
                             polypoint3 = &triangle_bucket_near_1->vertex_third;
                             xyz4 = &triangle_bucket_near_1->coordinate_third;
-                            xyz4[-3].z = light_factor_1 + light_delta_1;
+                            polypoint3->S = light_factor_1 + light_delta_1;
                             memcpy(&triangle_bucket_near_4->vertex_first, polypoint3, sizeof(triangle_bucket_near_4->vertex_first));
                             triangle_bucket_near_4->coordinate_first.x = xyz4->x;
                             triangle_bucket_near_4->coordinate_first.y = xyz4->y;
@@ -3660,7 +3663,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
 
                         polypoint2 = &triangle_bucket_near_1->vertex_second;
                         xyz3 = &triangle_bucket_near_1->coordinate_second;
-                        xyz3[-3].x = light_base_1 + light_delta_2;
+                        polypoint2->S = light_base_1 + light_delta_2;
                         memcpy(&triangle_bucket_near_3->vertex_first, polypoint2, sizeof(triangle_bucket_near_3->vertex_first));
                         triangle_bucket_near_3->coordinate_first.x = xyz3->x;
                         triangle_bucket_near_3->coordinate_first.y = xyz3->y;
@@ -3704,7 +3707,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
                         int light_base_3 = triangle_bucket_near_1->vertex_third.S;
 
                         xyz2 = &triangle_bucket_near_1->coordinate_first;
-                        xyz2[-1].z = light_base_3 + ((z_ratio_4 * (light_base_2 - light_base_3)) >> 8);
+                        triangle_bucket_near_1->vertex_third.S = light_base_3 + ((z_ratio_4 * (light_base_2 - light_base_3)) >> 8);
                         xyz2->x = engine_coordinate_1->x;
                         xyz2->y = engine_coordinate_1->y;
                         xyz2->z = engine_coordinate_1->z;
@@ -3745,7 +3748,7 @@ static void do_a_trig_gourad_tr(struct EngineCoord *engine_coordinate_1, struct 
 
                         polypoint1 = &triangle_bucket_near_1->vertex_first;
                         xyz1 = &triangle_bucket_near_1->coordinate_first;
-                        xyz1[-4].y = light_base_4 + light_delta_3;
+                        polypoint1->S = light_base_4 + light_delta_3;
                         memcpy(&triangle_bucket_near_2->vertex_second, polypoint1, sizeof(triangle_bucket_near_2->vertex_second));
                         triangle_bucket_near_2->coordinate_second.x = xyz1->x;
                         triangle_bucket_near_2->coordinate_second.y = xyz1->y;
@@ -4084,7 +4087,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
 
                             polypoint3 = &triangle_bucket_near_1->vertex_third;
                             xyz4 = &triangle_bucket_near_1->coordinate_third;
-                            xyz4[-3].z = light_factor_1 + light_delta_1;
+                            polypoint3->S = light_factor_1 + light_delta_1;
                             memcpy(&triangle_bucket_near_4->vertex_first, polypoint3, sizeof(triangle_bucket_near_4->vertex_first));
                             triangle_bucket_near_4->coordinate_first.x = xyz4->x;
                             triangle_bucket_near_4->coordinate_first.y = xyz4->y;
@@ -4137,7 +4140,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
 
                         polypoint2 = &triangle_bucket_near_1->vertex_second;
                         xyz3 = &triangle_bucket_near_1->coordinate_second;
-                        xyz3[-3].x = light_base_1 + light_delta_2;
+                        polypoint2->S = light_base_1 + light_delta_2;
                         memcpy(&triangle_bucket_near_3->vertex_first, polypoint2, sizeof(triangle_bucket_near_3->vertex_first));
                         triangle_bucket_near_3->coordinate_first.x = xyz3->x;
                         triangle_bucket_near_3->coordinate_first.y = xyz3->y;
@@ -4181,7 +4184,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
                         int light_base_3 = triangle_bucket_near_1->vertex_third.S;
 
                         xyz2 = &triangle_bucket_near_1->coordinate_first;
-                        xyz2[-1].z = light_base_3 + ((z_ratio_4 * (light_base_2 - light_base_3)) >> 8);
+                        triangle_bucket_near_1->vertex_third.S = light_base_3 + ((z_ratio_4 * (light_base_2 - light_base_3)) >> 8);
                         xyz2->x = engine_coordinate_1->x;
                         xyz2->y = engine_coordinate_1->y;
                         xyz2->z = engine_coordinate_1->z;
@@ -4222,7 +4225,7 @@ static void do_a_trig_gourad_bl(struct EngineCoord *engine_coordinate_1, struct 
 
                         polypoint1 = &triangle_bucket_near_1->vertex_first;
                         xyz1 = &triangle_bucket_near_1->coordinate_first;
-                        xyz1[-4].y = light_base_4 + light_delta_3;
+                        polypoint1->S = light_base_4 + light_delta_3;
                         memcpy(&triangle_bucket_near_2->vertex_second, polypoint1, sizeof(triangle_bucket_near_2->vertex_second));
                         triangle_bucket_near_2->coordinate_second.x = xyz1->x;
                         triangle_bucket_near_2->coordinate_second.y = xyz1->y;
@@ -11446,6 +11449,11 @@ static TbBool keepsake_mesh_draw(int colour, const struct Coord3d *at, double ph
     {
         d.flash[0] = d.flash[1] = d.flash[2] = 1.0f;
         d.flash[3] = 0.35f;
+    } else if (colour>=8) {
+        world_keepsake_glow_rgb(colour,d.flash);
+        if (colour==9) for (int i=0;i<3;i++)
+            d.flash[i]=0.53f+0.47f*sinf(0.09f*get_gameturn()+2.0944f*i);
+        d.flash[3]=0.62f;
     }
     d.shine[0] = (float)shine[0];
     d.shine[1] = (float)shine[1];

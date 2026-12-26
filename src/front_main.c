@@ -96,13 +96,14 @@ enum FmId {
     FmI_Rename = 57, FmI_RenName = 58, FmI_RenOk = 59, FmI_RenNo = 60, /* Rename World (2026-12-08) */
     FmI_Version = 95, /* the version line, placed at the screen's foot (2026-12-08) */
     FmI_Faction = 61, FmI_Keeper = 62, FmI_Undead = 63,
+    FmI_Type = 107, FmI_Customize = 108,
     FmI_Rules = 105, /* Create World's Game Rules (2026-12-10: world_rules_screen.c) */
 };
 #define FM_ROWS 8
 #define FM_IDS 120
 
 enum FmPageKind { FmP_None = 0, FmP_Main, FmP_Worlds, FmP_Create, FmP_Multi };
-enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon };
+enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty };
 
 struct FmBox {
     float x0, y0, x1, y1;
@@ -611,19 +612,17 @@ static void fm_layout_create(struct FmPage *p, float b)
     if (e != NULL)
         e->off = true;
     y += (bh + 8.0f) * u;
-    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x1, y + bh * u, 14.0f * u, world_text("Difficulty: Default"));
-    if (e != NULL)
-        e->off = true;
+    e = fm_add(p, FmK_Difficulty, 0, c.x0, y, c.x1, y + bh * u, 14.0f * u, NULL);
+    if (e) e->style = world_difficulty_score();
+    world_difficulty_hover(c.x0,y,c.x1-c.x0,bh*u);
     y += (bh + 12.0f) * u;
     fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, world_text("World Settings"));
     y += lab * u;
     const float wt = (c.x1 - c.x0 - 8.0f * u) * 0.62f;
-    e = fm_add(p, FmK_Button, 0, c.x0, y, c.x0 + wt, y + bh * u, 14.0f * u, world_text("World Type: Default"));
-    if (e != NULL)
-        e->off = true;
-    e = fm_add(p, FmK_Button, 0, c.x0 + wt + 8.0f * u, y, c.x1, y + bh * u, 14.0f * u, world_text("Customize"));
-    if (e != NULL)
-        e->off = true;
+    e = fm_add(p, FmK_Button, FmI_Type, c.x0, y, c.x0 + wt, y + bh * u, 14.0f * u, world_type_label());
+    if (e) e->off = starting;
+    e = fm_add(p, FmK_Button, FmI_Customize, c.x0 + wt + 8.0f * u, y, c.x1, y + bh * u, 14.0f * u, world_text("Customize"));
+    if (e) e->off = starting;
     y += (bh + 8.0f) * u;
     fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, world_text("Seed"));
     y += lab * u;
@@ -835,6 +834,25 @@ static void fm_seed_of(const char *typed, char *seed, size_t len)
     snprintf(seed, len, "%llu", v);
 }
 
+void front_main_seed_draft(char *saved, TbBool restore)
+{
+    if (restore) snprintf(fm_seed,sizeof(fm_seed),"%s",saved);
+    else snprintf(saved,sizeof(fm_seed),"%s",fm_seed);
+}
+unsigned long front_main_preview_seed(TbBool reroll)
+{
+    char seed[16];
+    fm_seed_of(fm_seed,seed,sizeof(seed));
+    if (reroll || !seed[0])
+    {
+        const unsigned long n = 1UL + ((unsigned long)LbTimerClock()*2654435761UL % 99999999UL);
+        snprintf(fm_seed,sizeof(fm_seed),"%lu",n);
+        fm_changed();
+        return n;
+    }
+    return strtoul(seed,NULL,10);
+}
+
 static void fm_create(void)
 {
     if (builtin_server_starting())
@@ -995,6 +1013,10 @@ static void fm_click(struct GuiButton *gbtn)
         world_rules_screen_close();
         world_game_rules_draft_reset();
         frontend_set_state(fm_create_back);
+        break;
+    case FmI_Type: case FmI_Customize:
+        fm_faction_open = false;
+        world_customize_open(id == FmI_Type);
         break;
     case FmI_Rules: fm_faction_open = false; world_rules_screen_open(); break;
     case FmI_WorldList: frontend_set_state(FeSt_WORLD_LIST); break;
@@ -1441,6 +1463,7 @@ static void fm_paint_classic(const struct FmPage *p)
         const TbBool hot = (state == UmS_Hot) || (state == UmS_Down);
         switch (e->kind)
         {
+        case FmK_Difficulty: world_difficulty_bar(NULL,NULL,x,y,w,h); break;
         case FmK_Heading:
         {
             const float pad = fmaxf(0.0f, (w - h * 10.0f) * 0.5f);
@@ -1499,6 +1522,7 @@ static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const stru
     const int state = fm_el_state(e);
     switch (e->kind)
     {
+    case FmK_Difficulty: world_difficulty_bar(c,st,x0,y0,x1-x0,y1-y0); break;
     case FmK_Heading:
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, e->px, 0.6f * u, x1 - x0, e->text), x0, y0, x1 - x0, y1 - y0, 1,
             UM_BRIGHT, 0.6f * u, !flat, e->text);
@@ -2196,6 +2220,8 @@ static struct GuiButtonInit fm_create_buttons[] = {
   FM_BTN(fm_click, 0, FmI_Faction, fm_place),
   FM_BTN(fm_click, 0, FmI_Keeper, fm_place),
   FM_BTN(fm_click, 0, FmI_Undead, fm_place),
+  FM_BTN(fm_click, 0, FmI_Type, fm_place),
+  FM_BTN(fm_click, 0, FmI_Customize, fm_place),
   FM_END,
 };
 

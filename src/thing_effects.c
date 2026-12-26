@@ -1545,6 +1545,20 @@ long explosion_affecting_area(struct Thing *tngsrc, const struct Coord3d *pos, M
     return num_affected;
 }
 
+/* Scratch for one effects pass only. Gas traps and death clouds are independent. */
+static unsigned char gas_hit[(THINGS_COUNT + 7) / 8];
+
+void begin_creature_gas_turn(void)
+{
+    memset(gas_hit, 0, sizeof(gas_hit));
+}
+
+static TbBool creature_gas(const struct Thing *source)
+{
+    return (source->flags & TAF_CreatureSpell) &&
+        (source->model == TngEff_Gas3 || source->model == TngEff_CrazyGas);
+}
+
 TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, const struct Coord3d *pos,
     MapCoordDelta max_dist, HitPoints max_damage, long blow_strength, unsigned char area_affect_type, PlayerNumber owner, SpellKind spell_idx)
 {
@@ -1575,6 +1589,17 @@ TbBool poison_cloud_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, 
                 case AAffT_GasDamage:
                     if (max_damage > 0)
                     {
+                        if (creature_gas(tngsrc))
+                        {
+                            /* Keep the poison flag for Wind. A victim takes at most one
+                               creature cloud hit every other turn, even in a crowd.
+                               Halving tiny hits instead loses the reduction to rounding. */
+                            const unsigned idx = tngdst->index;
+                            const unsigned mask = 1u << (idx & 7);
+                            if (((get_gameturn() + idx) & 1) || (gas_hit[idx >> 3] & mask))
+                                break;
+                            gas_hit[idx >> 3] |= mask;
+                        }
                         HitPoints damage;
                         damage = get_radially_decaying_value(max_damage, max_dist / 4, 3 * max_dist / 4, distance) + 1;
                         if (tngsrc->flags & TAF_CreatureSpell)
@@ -1745,7 +1770,8 @@ TngUpdateRet update_effect(struct Thing *efftng)
             long gas_damage = 120;
             if (efftng->shot_effect.parent_class_id == TCls_Trap)
                 gas_damage = gas_damage * (100 + world_trap_bonus(efftng->owner, efftng->shot_effect.parent_model, WTB_DamagePercent)) / 100;
-            poison_cloud_affecting_area(efftng, &efftng->mappos, 5 * COORD_PER_STL, gas_damage, effcst->area_affect_type, effcst->spell_effect);
+            const long radius = creature_gas(efftng) ? 4 : 5;
+            poison_cloud_affecting_area(efftng, &efftng->mappos, radius * COORD_PER_STL, gas_damage, effcst->area_affect_type, effcst->spell_effect);
         }
             break;
         case AAffT_WOPDamage:

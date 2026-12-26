@@ -111,6 +111,7 @@ int world_outpost_region_state(int64_t rx, int64_t ry);
 void world_outpost_answer(int64_t rx, int64_t ry, int level);
 TbBool world_outpost_fortress_get(int n, int32_t *id_cx, int32_t *id_cy, int64_t *cx, int64_t *cy, TbBool *disturbed);
 /** A heroes heart is gone: an outpost's drops its spellbook. */
+TbBool world_outpost_fortress_at(const struct Thing *t);
 void world_outpost_heart_destroyed(const struct Thing *heartng);
 /** A new world, a load, the end: outposts on (a world made before them turns them off while it loads). */
 void world_outposts_reset(void);

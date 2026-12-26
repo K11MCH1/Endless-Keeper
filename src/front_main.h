@@ -40,6 +40,8 @@ TbBool front_main_background(void);
 void front_main_draw(void);
 /** Opens Create World from the main menu (test hooks), its draft Game Rules reset. */
 void front_main_open_create_world(void);
+void front_main_seed_draft(char *saved, TbBool restore);
+unsigned long front_main_preview_seed(TbBool reroll);
 /** The new pages' frontend states set up and shut down. */
 void front_main_setup(int state);
 void front_main_shutdown(int state);

@@ -841,7 +841,7 @@ struct DnLate {
     GameTurn at;
     int64_t wx, wy;             /* where, world slab */
     int32_t day;
-    int idx, n;
+    int idx, n, circle;
     ThingModel models[DN_PARTY_MAX];
     int levels[DN_PARTY_MAX];
     double cost;
@@ -2370,7 +2370,7 @@ static struct Thing *dn_create_hero(MapSlabCoord sx, MapSlabCoord sy, ThingModel
 
 /** A raid's party lands at engine slab (sx, sy) for a player: n heroes (the first a Tunneller, its leader) of those
  *  models and levels, through the ceiling (the FALL spawn of scripts). Returns how many came; desc: "KIND level, ...". */
-static int dn_land_party(PlayerNumber plyr_idx, MapSlabCoord sx, MapSlabCoord sy, int n, const ThingModel *models,
+static int dn_land_party(PlayerNumber plyr_idx, int circle, MapSlabCoord sx, MapSlabCoord sy, int n, const ThingModel *models,
     const int *levels, struct DnRng *rng, char *desc, size_t desc_size, struct Thing *const *staged)
 {
     struct Thing *leader = INVALID_THING;
@@ -2395,6 +2395,7 @@ static int dn_land_party(PlayerNumber plyr_idx, MapSlabCoord sx, MapSlabCoord sy
         struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
         cctrl->countdown = 24 + 8 * k;
         init_creature_level(thing, (CrtrExpLevel)(levels[k] - 1));
+        world_keepsake_equip_enemy(thing, circle);
         cctrl->party.original_objective = CHeroTsk_AttackEnemies; /* marks raid heroes (world_raid_hero) */
         if (thing_is_invalid(leader))
         {
@@ -2459,7 +2460,7 @@ static void dn_late_turn(void)
         world_load_chunks_landing_world(late->wx, late->wy); /* (its chunk went out with nobody there meanwhile) */
         struct DnRng rng = {late->seed};
         char desc[200];
-        const int made = dn_land_party(p, sx, sy, late->n, late->models, late->levels, &rng, desc, sizeof(desc), NULL);
+        const int made = dn_land_party(p, late->circle, sx, sy, late->n, late->models, late->levels, &rng, desc, sizeof(desc), NULL);
         if (made == 0)
             continue;
         if (dn_inv[p].nspots < DN_INV_SPOTS)
@@ -2482,7 +2483,7 @@ static void dn_threat_outcome(PlayerNumber p, TbBool siege)
     if (th->raid_army <= 0.0f)
         return;
     struct WorldArmy army;
-    world_threat_army(p, &army);
+    world_threat_equipped_army(p, &army);
     double loss = ((double)th->raid_army - army.power) / (double)th->raid_army;
     if (loss < 0.0)
         loss = 0.0;
@@ -2664,7 +2665,7 @@ struct DnBudget {
 static void dn_budget(PlayerNumber plyr_idx, struct DnBudget *b)
 {
     memset(b, 0, sizeof(*b));
-    world_threat_army(plyr_idx, &b->army);
+    world_threat_equipped_army(plyr_idx, &b->army);
     b->power = b->army.power;
     b->upper = b->army.upper;
     b->median = b->army.median;
@@ -2676,7 +2677,7 @@ static void dn_budget(PlayerNumber plyr_idx, struct DnBudget *b)
         /* co-op: the party's two armies measured together and the budget shared between the two dungeons (it was: the
            heroes a level higher) */
         struct WorldArmy pa;
-        world_threat_army(partner, &pa);
+        world_threat_equipped_army(partner, &pa);
         b->power = (b->power + pa.power) / 2.0;
         b->upper = (b->upper + pa.upper + 1) / 2;
         b->median = (b->median + pa.median + 1) / 2;
@@ -2958,6 +2959,7 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
             late->day = (int32_t)day;
             late->idx = idx;
             late->n = n;
+            late->circle = bud.circle;
             late->cost = cost;
             late->seed = rng.s ^ 0x1A7E1A7EULL;
             memcpy(late->models, models, sizeof(models));
@@ -2973,7 +2975,7 @@ static void dn_raid(long day, int idx, PlayerNumber plyr_idx)
         if (landing_chunks > 0)
             SYNCLOG("World: day %ld raid %d: the chunk of landing %d loaded, the ones round it follow", day, idx + 1, s + 1);
         char desc[320];
-        const int made = dn_land_party(plyr_idx, sx, sy, n, models, levels, &rng, desc, sizeof(desc), NULL);
+        const int made = dn_land_party(plyr_idx, bud.circle, sx, sy, n, models, levels, &rng, desc, sizeof(desc), NULL);
         if (made == 0)
             continue;
         world_slab_to_world(sx, sy, &inv.spot_x[inv.nspots], &inv.spot_y[inv.nspots]);
@@ -3358,7 +3360,7 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
         return;
     }
     struct WorldArmy own;
-    world_threat_army(plyr_idx, &own);
+    world_threat_equipped_army(plyr_idx, &own);
     if (own.count == 0)
     {
         dn_siege_defer(plyr_idx, day, "no creatures but Imps yet");
@@ -3578,7 +3580,7 @@ static void dn_siege(long day, PlayerNumber plyr_idx)
     for (int g = 0; g < groups; g++)
     {
         char desc[400];
-        const int made = dn_land_party(plyr_idx, gx[g], gy[g], size[g], &models[start[g]], &levels[start[g]], &rng, desc,
+        const int made = dn_land_party(plyr_idx, bud.circle, gx[g], gy[g], size[g], &models[start[g]], &levels[start[g]], &rng, desc,
             sizeof(desc), &staged[start[g]]);
         made_all += made;
         const long dist = (long)floor(sqrt((double)(gx[g] - hx) * (gx[g] - hx) + (double)(gy[g] - hy) * (gy[g] - hy)) + 0.5);

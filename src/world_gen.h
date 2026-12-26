@@ -16,6 +16,7 @@
 #define WORLD_GEN_H
 
 #include <stdint.h>
+#include "world_options.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,7 +47,11 @@ extern "C" {
 /* 13 reserves full-size strongholds on any ground. */
 /* 15 redesigns Dark Forest with organic main path networks, structure entrance
  * access paths, a protected slab mask, and post-generation accessibility validation. */
-#define WG_GENERATOR_LATEST 15
+/* 16 limits Gem slabs to Circle 4 and beyond. 17 adds per-world settings. */
+#define WG_GENERATOR_LATEST 17
+#define WG_CUSTOM_VERSION 17
+#define WG_GEM_CIRCLES_VERSION 16
+
 #define WG_FOREST_ROADS_VERSION 15
 #define WG_VAULT_VERSION 14
 #define WG_BLEND_VERSION 13
@@ -229,6 +234,10 @@ struct WgWorld *wg_world_create(uint64_t seed);
 /** A world of a given generator version (6 or 7; wg_world_create is version WG_GENERATOR_VERSION). */
 struct WgWorld *wg_world_create_version(uint64_t seed, int version);
 int wg_world_version(const struct WgWorld *world);
+struct WgWorld *wg_world_custom(uint64_t seed, int version, const struct WgOptions *options);
+/* Streamed worlds apply the upper bound once all player starts are known. */
+void wg_defer_gem_end(struct WgWorld *world);
+const struct WgOptions *wg_options(const struct WgWorld *world);
 void wg_world_destroy(struct WgWorld *world);
 uint64_t wg_world_seed(const struct WgWorld *world);
 

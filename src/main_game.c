@@ -72,6 +72,7 @@
 #endif
 
 #include "world_stream.h"
+#include "world_game_rules.h"
 #include "world_attract.h"
 #include "local_ui.h"
 #include "world_rules.h"
@@ -391,6 +392,11 @@ TbBool startup_saved_packet_game(void)
     unsigned legacy = (replay.head.flags & (PSHF_WorldGen7 | PSHF_WorldGen8 | PSHF_WorldGen9)) >> 3;
     world_set_next_gen_version(replay.head.world_generator_version ? replay.head.world_generator_version :
         legacy_generators[legacy]);
+    if (replay.head.world_options[0])
+    {
+        replay.head.world_options[sizeof(replay.head.world_options)-1] = 0;
+        world_game_rules_set_next_text(replay.head.world_options);
+    }
     RendererSetDrawColour(colours[15][15][15]);
     replay.pckt_gameturn = 0;
 #if (BFDEBUG_LEVEL > 0)

@@ -163,6 +163,14 @@ TbBool detonate_shot(struct Thing *shotng, TbBool destroy)
         if ((shotng->model == ShM_WordOfPower) && thing_exists(castng) && world_boss_takes_all(castng))
             damage = 0; /* endless: a World Boss's Word of Power throws back and harms nobody (the user, 2026-11-29 and
                            2026-12-13): its spell's own blast still harmed (402 at level 22) - the push stays */
+        /* Creature Meteor keeps its direct hit. Avoid a level-100 explosion
+           spanning 41 subtiles in every direction, including its knockback. */
+        if ((shotng->flags & TAF_CreatureSpell) && shotng->model == ShM_Firebomb)
+        {
+            dist = min(dist, 6 * COORD_PER_STL);
+            if (damage > 0)
+                damage = max(1L, damage * 60 / 100);
+        }
         HitTargetFlags hit_targets = hit_type_to_hit_targets(shotst->area_hit_type);
         explosion_affecting_area(shotng, &shotng->mappos, dist, damage, shotst->area_blow, hit_targets);
     }
@@ -792,7 +800,7 @@ TbBool apply_shot_experience(struct Thing *shooter, long exp_factor, CrtrExpLeve
     long exp_mag = shotst->experience_given_to_shooter;
     long exp_gained = (exp_mag * (exp_factor + game.conf.crtr_conf.exp.exp_on_hitting_increase_on_exp * exp_factor * (long)exp_level / 100) << 8) / 256;
     shcctrl->prev_exp_points = shcctrl->exp_points;
-    shcctrl->exp_points += exp_gained;
+    shcctrl->exp_points += exp_gained * (1+world_keepsake_curse(shooter,WksC_Greed));
     if ( check_experience_upgrade(shooter) ) {
         external_set_thing_state(shooter, CrSt_CreatureBeHappy);
     }
@@ -1198,6 +1206,7 @@ static long melee_shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtn
             play_creature_sound(trgtng, CrSnd_Hit, 3, 0);
         }
         create_relevant_effect_for_shot_hitting_thing(shotng, trgtng);
+        damage = world_keepsake_hit_damage(shooter,trgtng,damage,false);
         damage = apply_damage_to_thing_and_display_health(trgtng, damage, thing_exists(shooter) ? shooter->owner : shotng->owner);
         if (shotst->model_flags & ShMF_LifeDrain)
         {
@@ -1437,6 +1446,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
             vice_damage = world_champion_adjust_damage(trgtng, shooter, vice_damage); /* endless: the Keeper's Champion */
             if (flag_is_set(shotst->model_flags, ShMF_Fire))
                 vice_damage = creature_fire_adjust_damage(trgtng, vice_damage);
+            vice_damage = world_keepsake_hit_damage(shooter,trgtng,vice_damage,world_is_spell_shot(shotng->model));
             vice_damage = world_keepsake_resist_shot(trgtng, shotng->model, vice_damage); /* endless: Keepsakes' resistances */
             damage_done = apply_spell_damage_and_display_health(trgtng, vice_damage, thing_exists(shooter) ? shooter->owner : shotng->owner);
         }
@@ -1449,7 +1459,7 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         if (thing_exists(shooter))
         {
             world_intimidate_hurt(trgtng, shooter, damage_done); /* endless: the hate list (Threat) */
-            world_keepsake_shot_hit(shooter, trgtng, damage_done); /* endless: Keepsakes' Destruction */
+            world_keepsake_shot_hit(shooter, trgtng, damage_done, world_is_spell_shot(shotng->model)); /* endless: Keepsakes' Destruction */
         }
     }
     struct CreatureControl* cctrl = creature_control_get_from_thing(trgtng);
@@ -1457,7 +1467,8 @@ long shot_hit_creature_at(struct Thing *shotng, struct Thing *trgtng, struct Coo
         !creature_is_immune_to_spell_effect(trgtng, CSAfF_Paralysis))
     {
         if (cctrl->frozen_on_hit == 0) {
-            cctrl->frozen_on_hit = shotst->target_hitstop_turns;
+            cctrl->frozen_on_hit = ((shotng->flags & TAF_CreatureSpell) && shotng->model == ShM_Lightning)
+                ? min(2, shotst->target_hitstop_turns) : shotst->target_hitstop_turns;
         }
     }
     if (shotst->cast_spell_kind != 0)

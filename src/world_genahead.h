@@ -18,7 +18,7 @@ extern "C" {
 /** Is the switch on (read once)? */
 TbBool wga_enabled(void);
 /** A worker with a generator of its own for this world (the same seed, version and test setting as W.gen). */
-void wga_start(uint64_t seed, int version, int rival_min_dist);
+void wga_start(uint64_t seed, int version, int rival_min_dist, const struct WgOptions *options);
 /** Stops the worker and forgets everything (level end, another world). */
 void wga_stop(void);
 /** Give a burst of freezes a head start over speculative raid previews. */

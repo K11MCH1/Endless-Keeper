@@ -384,7 +384,7 @@ static int wga_worker(void *data)
     return 0;
 }
 
-void wga_start(uint64_t seed, int version, int rival_min_dist)
+void wga_start(uint64_t seed, int version, int rival_min_dist, const struct WgOptions *options)
 {
     wga_stop();
     if (!wga_enabled())
@@ -411,8 +411,9 @@ void wga_start(uint64_t seed, int version, int rival_min_dist)
     if (count < 1) count = 1;
     if (count > WGA_WORKERS) count = WGA_WORKERS;
     for (int i = 0; i < count; i++) {
-        generators[i] = wg_world_create_version(seed, version);
+        generators[i] = wg_world_custom(seed, version, options);
         if (!generators[i]) break;
+        wg_defer_gem_end(generators[i]);
         if (rival_min_dist > 0) wg_world_set_rival_min_dist(generators[i], rival_min_dist);
         workers[i] = SDL_CreateThread(wga_worker, "genahead", generators[i]);
         if (!workers[i]) {

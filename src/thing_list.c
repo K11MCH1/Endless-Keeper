@@ -1416,6 +1416,7 @@ void update_things(void)
 
     wp_t0 = world_prof_now();
     KFX_C_ZONE_BEGIN(ctx_effects, "update_things: Effects");
+    begin_creature_gas_turn();
     update_things_in_list(&game.thing_lists[TngList_Effects]);
     update_things_in_list(&game.thing_lists[TngList_EffectElems]);
     update_things_in_list(&game.thing_lists[TngList_EffectGens]);

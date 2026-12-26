@@ -90,6 +90,8 @@ static void sh_win(struct OpState *st, const struct OpPlan *p, const struct Thin
     if (st->flags&(OPF_Looted|OPF_Razed)) return;
     st->flags|=OPF_Looted;
     st->defence.mission.resolved=1;
+    if (p->ritual && world_keepsake_circle_at(&at->mappos)>=3)
+        world_keepsake_site_drop(at,p->family==ShF_Fortress ? WksSrc_Fortress : WksSrc_HeroHeart,"ritual");
     if (!p->family)
     {
         const int books=sh_books_for(p->tier,op_mix(world_seed() ^ (uint64_t)p->rx * 0x2545F491ULL ^

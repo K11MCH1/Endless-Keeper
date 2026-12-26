@@ -2618,6 +2618,7 @@ static void wb_scatter(PlayerNumber p)
         struct Thing *t = world_keepsake_drop(game.world_boss_kind+1, &wb.fall, "World Boss");
         if (!thing_exists(t))
             continue;
+        if (!k) world_keepsake_mark(t,game.world_boss_kind+1,game.world_boss_kind+1);
         /* The object's owner travels with it to thin clients. The
          * server additionally tracks creation turns for the flight. */
         t->owner = p;

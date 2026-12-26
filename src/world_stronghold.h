@@ -59,6 +59,7 @@ struct ShSite {
 /* The caller checks terrain, player starts and other sites at each trial. */
 typedef int (*ShClear)(void *ctx, const struct WgStructRef *fort, int64_t x, int64_t y, int radius);
 uint64_t sh_site_seed(uint64_t seed, int family, int64_t rx, int64_t ry);
+int sh_region_rate(uint64_t seed, int64_t rx, int64_t ry, struct OpRng *rng, int pct);
 int sh_region_rng(uint64_t seed, int64_t rx, int64_t ry, struct OpRng *rng);
 int sh_outpost_origin(struct OpRng *rng, int64_t rx, int64_t ry, int64_t *mx, int64_t *my, uint64_t *seed);
 int sh_select_outpost(struct ShSite *site, int64_t rx, int64_t ry, int64_t mx, int64_t my, uint64_t seed,

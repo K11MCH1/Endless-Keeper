@@ -159,7 +159,12 @@ static void vault_populate(struct WorldChunkData *cd,const struct WgStructRef *r
     {
         const int dy=p.second ? (p.shift>0 ? -5 : 5) : 0;
         if (p.kind!=VkLibrary)
-            vault_add(cd,ref,5,p.shift+dy,TCls_Object,world_keepsake_object_model(circle>=2 ? 2 : 1),0);
+        {
+            int before=cd->thing_count;
+            int grade=max(1,min(9,circle));
+            vault_add(cd,ref,5,p.shift+dy,TCls_Object,world_keepsake_object_model(grade),0);
+            if (grade>=8 && cd->thing_count>before) cd->things[before].extra=0x4b00 | grade;
+        }
     }
     for (int i=0;i<2;i++)
     {

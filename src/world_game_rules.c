@@ -22,6 +22,7 @@
  */
 /******************************************************************************/
 #include "pre_inc.h"
+#include <stddef.h>
 #include "world_game_rules.h"
 
 #include <stdio.h>
@@ -167,7 +168,7 @@ static const struct WgrItemInfo wgr_items[] = {
 typedef char wgr_items_fit[(WGR_ITEMS_USED <= WGR_ITEMS) ? 1 : -1];
 typedef char wgr_rules_fit[(WgrR_Count <= WGR_RULES) ? 1 : -1];
 
-#define WGR_SAVE_MAGIC_VERSION 1
+#define WGR_SAVE_MAGIC_VERSION 2
 #define WGR_TEXT_PREFIX "1:"
 
 /* Creature option bytes have a faction-specific interpretation. The Keeper
@@ -272,6 +273,7 @@ void world_game_rules_faction(int faction)
     if (faction != wgr_other.faction) return;
     const struct WorldGameRules tmp = wgr_draft;
     wgr_draft = wgr_other;
+    wgr_draft.generation = tmp.generation;
     wgr_other = tmp;
 }
 
@@ -279,6 +281,7 @@ TbBool world_game_rules_default_options(const struct WorldGameRules *r)
 {
     struct WorldGameRules options = *r;
     options.faction = WgrF_Keeper;
+    memset(&options.generation, 0, sizeof(options.generation));
     return world_game_rules_is_default(&options);
 }
 
@@ -529,11 +532,13 @@ TbBool world_game_rules_load(const uint8_t *buf, size_t len)
 {
     memset(&wgr_live, 0, sizeof(wgr_live));
     memset(game.world_player_faction, 0, sizeof(game.world_player_faction));
-    if ((len < 1) || (buf[0] != WGR_SAVE_MAGIC_VERSION))
+    if (len < 1 || (buf[0] != 1 && buf[0] != WGR_SAVE_MAGIC_VERSION))
         return false;
-    memcpy(&wgr_live, buf + 1, min(len - 1, sizeof(wgr_live)));
-    if (len >= 1 + sizeof(wgr_live) + sizeof(game.world_player_faction))
-        memcpy(game.world_player_faction, buf + 1 + sizeof(wgr_live), sizeof(game.world_player_faction));
+    /* v1 placed the per-seat faction bytes immediately after the old rules. */
+    const size_t bytes = buf[0] == 1 ? offsetof(struct WorldGameRules,generation) : sizeof(wgr_live);
+    memcpy(&wgr_live, buf + 1, min(len - 1, bytes));
+    if (len >= 1 + bytes + sizeof(game.world_player_faction))
+        memcpy(game.world_player_faction, buf + 1 + bytes, sizeof(game.world_player_faction));
     wgr_next_set = false;
     game.world_game_rules = wgr_live;
     wgr_log(&wgr_live);
@@ -553,6 +558,11 @@ static const struct WorldGameRules *wgr(void)
     if (netstate_is_client()) /* mp: net */ /* (the server's rules, streamed) */
         return &game.world_game_rules;
     return &wgr_live;
+}
+
+const struct WgOptions *world_generation_options(void)
+{
+    return &wgr()->generation;
 }
 
 void world_set_player_faction(PlayerNumber p, int faction)

@@ -347,7 +347,7 @@ void world_wild_died(const struct Thing *thing)
             return;
         i = other->next_of_class;
     }
-    int grades[2];
+    int grades[WKS_DROP_MAX];
     const uint64_t seed = world_seed() ^ ((uint64_t)pack << 32) ^ (uint32_t)thing->creation_turn;
     const int n = world_keepsake_drop_table(WksSrc_Wild, pack >> 24, seed, grades);
     if (n == 0)

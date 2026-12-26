@@ -1695,7 +1695,7 @@ static void decorate_rewards(const struct WgChunk *ch, int32_t cx, int32_t cy, s
         /* (2026-12-15) a gold hoard's treasury holds Keepsakes gems by its circle (the first: 70% a Grade I; the second:
            70% a Grade II and 50% a Grade I): on the slabs east and west of its middle (fixed spots, so a cave across two
            chunks gets each gem once: the chunk that holds the spot lays it) */
-        int gem_grades[2] = {0, 0};
+        int gem_grades[WKS_DROP_MAX] = {0, 0};
         const int gems = (ref->reward == WgR_GoldHoard) ? world_keepsake_cave_gems(W.seed, ref->origin_x, ref->origin_y,
             gem_grades) : 0;
         for (int gi = 0; gi < gems; gi++)
@@ -1703,14 +1703,15 @@ static void decorate_rewards(const struct WgChunk *ch, int32_t cx, int32_t cy, s
             const long gem_model = world_keepsake_object_model(gem_grades[gi]);
             if ((gem_model <= 0) || (cd->thing_count >= WORLD_MAX_THINGS_PER_CHUNK))
                 continue;
-            const int64_t lx = ref->origin_x + ((gi == 0) ? 1 : -1) - (int64_t)cx * WG_CHUNK;
-            const int64_t ly = ref->origin_y - (int64_t)cy * WG_CHUNK;
+            const int64_t lx = ref->origin_x + (gi==0 ? 1 : gi==1 ? -1 : 0) - (int64_t)cx * WG_CHUNK;
+            const int64_t ly = ref->origin_y + (gi==2 ? 1 : gi==3 ? -1 : 0) - (int64_t)cy * WG_CHUNK;
             if ((lx >= 0) && (ly >= 0) && (lx < WG_CHUNK) && (ly < WG_CHUNK) && (cd->kind[ly * WG_CHUNK + lx] == floor))
             {
                 struct WorldThing *th = &cd->things[cd->thing_count++];
                 memset(th, 0, sizeof(*th));
                 th->oclass = TCls_Object;
                 th->model = (uint16_t)gem_model;
+                if (gem_grades[gi]==8 || gem_grades[gi]==9) th->extra=0x4b00 | gem_grades[gi];
                 th->owner = WOwn_Neutral;
                 th->x = (int32_t)(lx * STL_PER_SLB + 1) * COORD_PER_STL + COORD_PER_STL / 2;
                 th->y = (int32_t)(ly * STL_PER_SLB + 1) * COORD_PER_STL + COORD_PER_STL / 2;
@@ -2531,6 +2532,18 @@ static TbBool regrade_hero(int64_t wx, int64_t wy, long *model, uint8_t *level)
 
 static void cm_soon_mats(int32_t cx, int32_t cy, struct WorldChunkData *cd);
 
+/* The generator knows only the original start. Other starts can be added
+ * while a worker is generating, and strongholds can relocate a deposit. */
+static void limit_generated_gems(int64_t cx, int64_t cy, uint8_t *kinds)
+{
+    if (W.gen_version < WG_GEM_CIRCLES_VERSION)
+        return;
+    for (int i = 0; i < WG_CHUNK_CELLS; i++)
+        if (kinds[i] == SlbT_GEMS &&
+            !wg_gems_allowed(wg_options(W.gen), world_circle_at_world(cx * WG_CHUNK + i % WG_CHUNK, cy * WG_CHUNK + i / WG_CHUNK)))
+            kinds[i] = SlbT_EARTH;
+}
+
 static TbBool gen_ahead_hit; /* KFX_WORLD_CMTRACE: the last generated chunk came from the worker */
 static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData *cd)
 {
@@ -2672,6 +2685,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
         SYNCLOG("Overlay us (%d,%d) setpieces %ld outposts %ld grading %ld", (int)cx,(int)cy,
             (long)((after_sp-gt[4])/1000),(long)((after_op-after_sp)/1000),(long)((gt[5]-after_op)/1000));
     apply_stamps(cx, cy, cd);
+    limit_generated_gems(cx, cy, cd->kind);
     gt[6] = world_prof_now();
     if ((gt0 != 0) && (gt[6] - gt0 >= 3000000))
         SYNCLOG("World profile: chunk (%d,%d) took %.1f ms to make: the generator %.1f, keepers near %.1f, its ground and "
@@ -3349,6 +3363,7 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
             th->gold = (uint32_t)thing->valuable.gold_stored;
         if (object_is_hero_gate(thing))
             th->extra = thing->hero_gate.number;
+        else if (world_keepsake_tag(thing)) th->extra = world_keepsake_tag(thing);
         else if (thing_is_special_box(thing)) /* custom boxes' kind; Library-fused boxes' upgrades; a book's circle */
             th->extra = (uint16_t)(thing->custom_box.box_kind | ((uint16_t)thing->custom_box.box_circle << 8));
         break;
@@ -3893,6 +3908,10 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
         if ((th->extra & UD_POST) && th->owner >= WOwn_Keeper0 && th->owner < WOwn_HumanBase)
             undead_post_set(thing, th->extra);
         init_creature_level(thing, (th->level > 0) ? th->level - 1 : 0);
+        /* Fresh garrison only. A frozen creature keeps its own set, including empty slots. */
+        if (ext == NULL && th->health < 0 && th->level > 0 &&
+            (th->owner == WOwn_Heroes || (th->owner >= WOwn_Keeper0 && th->owner < WOwn_HumanBase)))
+            world_keepsake_equip_enemy(thing, 0);
         struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
         if (!creature_control_invalid(cctrl) && (th->name[0] != 0))
         {
@@ -3910,6 +3929,9 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
                 world_stronghold_guard(th->extra & 0xFF)) ? CHeroTsk_DefendRooms : (unsigned char)(th->extra & 0xFF);
             cctrl->party.target_plyr_idx = (th->extra >> 8) ? (PlayerNumber)((th->extra >> 8) - 1) : PLAYER0;
         }
+        /* Restore Health Gems before clamping a returning veteran to its maximum. */
+        if (ext && ext->keepsakes && !creature_control_invalid(cctrl))
+            world_keepsake_thaw(thing, ext->keepsakes);
         if (th->health > 0)
             thing->health = th->health;
         if ((th->extra & 0xff) == SH_AVATAR)
@@ -3938,7 +3960,6 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             cctrl->blood_type = ext->blood_type;
             world_misdeeds_thaw(thing, (uint16_t)(ext->spare[0] | (ext->spare[1] << 8)));
             world_siege_role_thaw(thing, ext->spare[2]);
-            world_keepsake_thaw(thing, ext->keepsakes); /* the Keepsakes it wore */
         }
         if (ext && ext->drain_until && !creature_control_invalid(cctrl))
         {
@@ -3990,6 +4011,7 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             return;
         if (object_is_hero_gate(thing))
             thing->hero_gate.number = (unsigned char)th->extra;
+        else if ((th->extra&0xff00)==0x4b00) world_keepsake_restore(thing,th->extra);
         else if (thing_is_special_box(thing))
         {
             thing->custom_box.box_kind = (unsigned char)th->extra;
@@ -5724,7 +5746,7 @@ static void cm_soon_mats(int32_t cx, int32_t cy, struct WorldChunkData *cd)
     const struct CmSoon *s = cm_soon_find(cx, cy);
     if ((s == NULL) || (s->mat_count == 0) || !cm_soon_live(s))
         return;
-    const double reach2 = (double)WC_CIRCLE_SLABS * (double)WC_CIRCLE_SLABS;
+    const double reach2 = (double)wg_circle_end(wg_options(W.gen), 1) * (double)wg_circle_end(wg_options(W.gen), 1);
     for (int m = 0; (m < s->mat_count) && (m < CM_SOON_MATS); m++)
     {
         const int level = s->mat[m].level;
@@ -7081,6 +7103,7 @@ static struct PeekEntry *peek_get(int64_t wcx, int64_t wcy, struct WorldChunkDat
             pe->kind[k] = (uint8_t)((s < WgS_COUNT) ? wg_kinds[s] : SlbT_ROCK);
             pe->owner[k] = (peek_gen.owners[k] == WgO_Player) ? WOwn_Player : WOwn_Neutral;
         }
+        limit_generated_gems(wcx, wcy, pe->kind);
         pe->valid = 1;
         (*generated)++;
     }
@@ -7662,7 +7685,8 @@ static TbBool world_init_state(void)
 {
     if ((W.gen_version < WORLD_GEN_OLDEST) || (W.gen_version > WG_GENERATOR_LATEST))
         W.gen_version = WORLD_GEN_OLDEST;
-    W.gen = wg_world_create_version(W.seed, W.gen_version);
+    W.gen = wg_world_custom(W.seed, W.gen_version, world_generation_options());
+    wg_defer_gem_end(W.gen);
     if ((W.gen != NULL) && (getenv("KFX_WORLD_RIVALNEAR") != NULL) && (atoi(getenv("KFX_WORLD_RIVALNEAR")) > 0))
     {
         /* test hook (a played session, 2026-11-25): rival pairs from this many slabs out (the rule: 220) */
@@ -7674,7 +7698,7 @@ static TbBool world_init_state(void)
        (2026-12-09, audit 06-2). */
     const TbBool joined = network_is_active() && !network_is_host() && !replay.load_enable;
     if ((W.gen != NULL) && !joined)
-        wga_start(W.seed, W.gen_version, (getenv("KFX_WORLD_RIVALNEAR") != NULL) ? atoi(getenv("KFX_WORLD_RIVALNEAR")) : 0);
+        wga_start(W.seed, W.gen_version, (getenv("KFX_WORLD_RIVALNEAR") != NULL) ? atoi(getenv("KFX_WORLD_RIVALNEAR")) : 0, wg_options(W.gen));
     stamp_src_n = stamp_src_next = 0; /* (a new generator: the start's chunks kept for the stamps were another's, */
     book_starts_forget();             /* and so were the starts' nearest reward caves) */
     if (W.gen == NULL)
@@ -7827,8 +7851,8 @@ void world_level_start(void)
 
 /** A place for seat plyr's copy of the start (2026-11-08): 1000-2000 slabs from the nearest other start, where no
  *  structure lies. */
-#define SPAWN_SPACING 1000          /* slabs: the spiral's scale, and the least distance between two starts */
-#define SPAWN_MAX_GAP 2000          /* slabs: the most a new start may be from the start nearest it */
+#define SPAWN_SPACING (wg_value(wg_options(W.gen),WoSpacing))          /* slabs: the spiral's scale, and the least distance between two starts */
+#define SPAWN_MAX_GAP (2 * SPAWN_SPACING)          /* slabs: the most a new start may be from the start nearest it */
 #define SPAWN_GOLDEN_ANGLE 782      /* the golden angle in the engine's 2048 steps: spawns spread all round */
 
 /** Where the n-th player after the first starts (n = 1, 2, ...): on a golden-angle spiral round the first player's
@@ -8110,7 +8134,7 @@ static void cameras_to_hearts(PlayerNumber only);
 static void circles_welcome_mat(PlayerNumber p, int64_t sx, int64_t sy)
 {
     const int level = world_circles_welcome_level(p);
-    const double reach2 = (double)WC_CIRCLE_SLABS * (double)WC_CIRCLE_SLABS;
+    const double reach2 = (double)wg_circle_end(wg_options(W.gen), 1) * (double)wg_circle_end(wg_options(W.gen), 1);
     int live = 0, stored = 0, chunks = 0;
     /* on the map */
     const struct StructureList *slist = get_list_for_thing_class(TCls_Creature);
@@ -8138,7 +8162,7 @@ static void circles_welcome_mat(PlayerNumber p, int64_t sx, int64_t sy)
     }
     /* stored chunks (the ones on the map are stored again, as they are, when they leave it) */
     static struct WorldChunkData mat;
-    const int32_t span = WC_CIRCLE_SLABS / WG_CHUNK + 1;
+    const int32_t span = wg_circle_end(wg_options(W.gen), 1) / WG_CHUNK + 1;
     const int32_t ccx = (int32_t)floor_div(sx, WG_CHUNK), ccy = (int32_t)floor_div(sy, WG_CHUNK);
     for (int32_t cy = ccy - span; cy <= ccy + span; cy++)
     {
@@ -8176,7 +8200,7 @@ static void circles_welcome_mat(PlayerNumber p, int64_t sx, int64_t sy)
     }
     SYNCLOG("World circles: player %d's new start at world slab (%ld,%ld): %d enemies on the map and %d in %d stored "
         "chunks within %d slabs brought down to level %d", (int)p, (long)sx, (long)sy, live, stored, chunks,
-        WC_CIRCLE_SLABS, level);
+        wg_circle_end(wg_options(W.gen), 1), level);
 }
 
 /* the seat starting again right now (PLAYER_NONE: none): PLAYER0 then gets a start like the other seats */
@@ -8297,7 +8321,7 @@ static int load_start_staged(PlayerNumber p, int64_t hx, int64_t hy, int *coming
 static void start_ground_coming(PlayerNumber p, int64_t hx, int64_t hy)
 {
     const int level = world_circles_welcome_level(p);
-    const double near2 = (double)(WC_CIRCLE_SLABS + WG_CHUNK) * (double)(WC_CIRCLE_SLABS + WG_CHUNK);
+    const double near2 = (double)(wg_circle_end(wg_options(W.gen), 1) + WG_CHUNK) * (double)(wg_circle_end(wg_options(W.gen), 1) + WG_CHUNK);
     for (int i = 0; i < cm_soon_n; i++)
     {
         struct CmSoon *s = &cm_soon[i];
@@ -8390,6 +8414,8 @@ static PlayerBitFlags make_seat_starts(TbBool staged)
         world_circles_player_reset(p); /* a new dungeon: only the first circle is breached */
         world_sword_player_reset(p); /* and a guest's invitations and drive end */
     }
+    if (pmask_any(made) && W.gen_version >= WG_GEM_CIRCLES_VERSION)
+        peek_cache_drop(); /* the nearest start for a preview may have changed */
     start_ns_place = world_prof_now() - place_t0;
     /* their ground comes once every new start has its place (a pair's two are in the same chunks) */
     for (int n = 0; n < W.stamp_count; n++)
@@ -8604,7 +8630,7 @@ void world_imp_mined_gold_for(struct Thing *creatng, int turns)
         gain *= 2; /* levels 1 and 2: double, so its Speed (level 3) comes sooner */
     else
         gain /= (long)cctrl->exp_level; /* level 3 (exp_level 2): half; level 4: a third ... */
-    cctrl->exp_points += gain * turns;
+    cctrl->exp_points += gain * turns * (1+world_keepsake_curse(creatng,WksC_Greed));
     if (check_experience_upgrade(creatng) && cctrl->exp_level_up)
         SYNCLOG("World: %s %d of player %d reaches level %d mining gold", thing_model_name(creatng), (int)creatng->index,
             (int)creatng->owner, (int)cctrl->exp_level + 2);
@@ -8625,7 +8651,9 @@ static void world_first_turn(void)
     }
     world_progress_first_turn();
     /* a new seat starts with the gold the level gives PLAYER0 (the script's START_MONEY names PLAYER0 only) */
-    const struct Dungeon *first = get_players_num_dungeon(PLAYER0);
+    struct Dungeon *first = get_players_num_dungeon(PLAYER0);
+    if (!dungeon_invalid(first) && wg_options(W.gen)->delta[WoMoney])
+        first->total_money_owned = first->offmap_money_owned = wg_value(wg_options(W.gen),WoMoney);
     if (!dungeon_invalid(first))
         W.start_money = first->total_money_owned;
     for (PlayerNumber p = 1; (p < PLAYERS_COUNT) && !dungeon_invalid(first); p++)
@@ -14796,6 +14824,8 @@ static TbBool kmap_write(const char *path)
         snprintf(seed, sizeof(seed), "%s", world_seed_text()); /* (the seed: a same-seed copy's tag is no seed) */
     kmap_put(&b, seed, sizeof(seed));
     kmap_i32(&b, has_gen ? wg_world_version(W.gen) : 0);
+    if (has_gen && wg_world_version(W.gen) >= WG_CUSTOM_VERSION)
+        kmap_put(&b, wg_options(W.gen), sizeof(struct WgOptions));
     {
         /* "me": on single player's built-in server (which answers the app, D70) its own number is the observer's,
            not the owner's seat (2026-12-09, audit 07-2) */

@@ -23,32 +23,51 @@ struct WorldKeepsakeGem;
 struct WorldKeepsakeSet;
 
 /** A gem's combat stat (game_legacy.h WorldKeepsakeGem.stat). */
+/* Ordinary damage uses (256 - Armour) / 256. Gems leave at least 26/256. */
+#define WKS_ARMOUR_CAP 230L
+
 enum WksStat {
     WksS_None = 0, WksS_Health, WksS_Strength, WksS_Armour, WksS_Defence, WksS_Dexterity, WksS_Luck, WksS_Count
 };
-/** A gem's passive (WorldKeepsakeGem.passive): Grade I rolls the first seven, Grade II all twelve. */
+/** A gem's passive (WorldKeepsakeGem.passive): Grade I rolls the first seven, Grade II the first twelve. */
 enum WksPassive {
     WksP_None = 0, WksP_Lifesteal, WksP_AttackSpeed, WksP_FireRes, WksP_ElectricRes, WksP_GasRes, WksP_ArmourPierce,
-    WksP_Knockback, WksP_Rupture, WksP_Displacement, WksP_SpellPower, WksP_Destruction, WksP_Hate, WksP_Count
+    WksP_Knockback, WksP_Rupture, WksP_Displacement, WksP_SpellPower, WksP_Destruction, WksP_Hate,
+    WksP_Regen, WksP_Retaliate, WksP_Execute, WksP_Frost, WksP_Mana,
+    WksP_Critical, WksP_Thorns, WksP_Bloodlust, WksP_Resilience, WksP_Guardian,
+    WksP_Cleave, WksP_Vampire, WksP_Echo, WksP_Unyielding, WksP_Corrupt,
+    WksP_Chain, WksP_Reflect, WksP_Rage, WksP_Ward, WksP_Crush,
+    WksP_Summon, WksP_LastStand, WksP_Siphon, WksP_Focus, WksP_Chill,
+    WksP_Storm, WksP_Bulwark, WksP_Rally, WksP_Mark, WksP_Deadly,
+    WksP_Phoenix, WksP_Reap, WksP_Whirlwind, WksP_Renew, WksP_Legion,
+    WksP_Count
 };
 #define WKSP_GRADE1_COUNT 7
 /** A gem's daily spell (WorldKeepsakeGem.spell; Grade II on): cast so many times a world day. */
-enum WksSpell { WksSp_None = 0, WksSp_Fireball, WksSp_Speed, WksSp_Count };
+enum WksSpell { WksSp_None = 0, WksSp_Fireball, WksSp_Speed, WksSp_Heal, WksSp_Lightning,
+    WksSp_Armour, WksSp_Freeze, WksSp_Rebound, WksSp_Missile, WksSp_Drain, WksSp_Breath,
+    WksSp_Invisible, WksSp_Word, WksSp_Gravity, WksSp_Disease, WksSp_Resurrection, WksSp_Meteor, WksSp_Count };
+enum WksCurse { WksC_None, WksC_Blood, WksC_Ravenous, WksC_Glass, WksC_Immortal, WksC_Berserker, WksC_Greed, WksC_Count };
+#define WKSF_Locked 4
+#define WKSF_Favourite 8
+#define WKS_DROP_MAX 5
+#define WKS_COLOURS 10
+#define WKS_GRADE2_PASSIVES 12
 #define WKSF_New 0x01      /* not seen in the Inventory yet (the starry blink) */
 #define WKSF_Equipped 0x02 /* (old saves only: never set now; a worn gem lies in its wearer's set) */
-#define WKS_GRADE_CURSED 8
-#define WKS_GRADE_MADE 2   /* the highest grade with its own rules so far */
+#define WKS_GRADE_CURSED 10
+#define WKS_GRADE_MADE 9   /* the highest grade with its own rules so far */
 /* a set's flags (WorldKeepsakeSet.flags; 0: a free set) */
 #define WKSS_Used 0x01
 #define WKSS_Frozen 0x02   /* its creature lies in a frozen chunk's record (the record holds the set's number) */
 #define WKSS_Held 0x04     /* its creature fell: held for a Monk's Resurrection */
 
-/* The packet PckA_WorldKeepsake: par2's top byte says what. Destroy, Seen: par1 and par2's low byte hold a slot mask
-   (40 bits). Slot: par1 = the creature's thing index | its slot << 16 | its creation turn's low byte << 24; par2's low
+/* The packet PckA_WorldKeepsake: par2's top byte says what. Destroy, Seen: par1 and par2's low 24 bits hold a slot mask
+   (56 bits). Slot: par1 = the creature's thing index | its slot << 16 | its creation turn's low byte << 24; par2's low
    byte the Inventory slot, bits 8-23 the gem's id's low 16 bits. */
-enum WksPacket { WksPk_Destroy = 1, WksPk_Seen = 2, WksPk_Slot = 3 };
+enum WksPacket { WksPk_Destroy = 1, WksPk_Seen = 2, WksPk_Slot = 3, WksPk_Lock, WksPk_Favourite, WksPk_ConfirmCurse };
 
-/** The colour of a Keepsakes diamond (0 clear, 1 red, 2 blue, 3 green, 4 yellow, 5 purple, 6 black, 7 orange);
+/** The colour of a Keepsakes diamond (0 clear, 1 red, 2 blue, 3 green, 4 yellow, 5 purple, 6 black, 7 orange, 8 cyan, 9 prismatic);
  *  -1 when the thing is no diamond. */
 int world_keepsake_diamond_colour(const struct Thing *thing);
 /** The model file stem of a diamond colour ("keepsake_diamond_red": fxdata/model_keepsake_diamond_red.dat). */
@@ -61,13 +80,25 @@ void world_keepsake_glow_rgb(int colour, float c[3]);
 void world_keepsake_turn(void);
 
 /* Grades */
+int world_keepsake_capacity(PlayerNumber p);
+int world_keepsake_curse(const struct Thing *t, int curse);
+long world_keepsake_hit_damage(struct Thing *attacker, struct Thing *target, long damage, TbBool magic);
+long world_keepsake_absorb(struct Thing *target, long damage);
+long world_keepsake_duration(const struct Thing *t, long duration, SpellKind spell);
+int world_keepsake_range(const struct WorldKeepsakeGem *g, int k, int *hi);
+const char *world_keepsake_filter_name(int id);
+TbBool world_keepsake_matches(const struct WorldKeepsakeGem *g, int id);
+#define WKS_FILTER_COUNT (WksS_Count + WksP_Count + WksSp_Count - 2)
+void world_keepsake_mark(struct Thing *gem, int grade, int boss);
+uint16_t world_keepsake_tag(const struct Thing *gem);
+void world_keepsake_restore(struct Thing *gem, uint16_t tag);
 /** A grade's diamond colour (Grade I White = the clear diamond, ... Cursed = black). */
 int world_keepsake_grade_colour(int grade);
 /** "White", "Blue", ... "Black". */
 const char *world_keepsake_grade_colour_name(int grade);
-/** "Grade I" ... "Grade VII", "Cursed". */
+/** "Grade I" ... "Grade IX", "Cursed". */
 const char *world_keepsake_grade_name(int grade);
-/** The grade a gem lying in the world has (1-8; 0: no gem). */
+/** The grade a gem lying in the world has (1-10; 0: no gem). */
 int world_keepsake_gem_grade(const struct Thing *thing);
 /** A keeper's team colour as a diamond colour (the Treasury's floating gem). */
 int world_keepsake_player_colour(PlayerNumber plyr_idx);
@@ -88,11 +119,11 @@ int world_keepsake_spell_casts(int spell);
 
 /* Drops (the world's machine) */
 /** Where a drop comes from. */
-enum WksSource { WksSrc_Raid = 0, WksSrc_HeroHeart, WksSrc_Cave, WksSrc_KeeperHeart, WksSrc_Wild, WksSrc_Count };
+enum WksSource { WksSrc_Raid = 0, WksSrc_HeroHeart, WksSrc_Cave, WksSrc_KeeperHeart, WksSrc_Wild, WksSrc_Siege, WksSrc_Fortress, WksSrc_Count };
 /** The grades a drop from that source gives in that circle, rolled from the seed (the user's tables: the first circle
- *  Grade I only, the second Grade I and II; the circles beyond the second's until their grades are made). Fills
- *  grades, returns how many (at most 2). */
-int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[2]);
+ *  Grade I only, the second Grade I and II; higher circles have independent rolls). Fills
+ *  grades, returns how many (at most WKS_DROP_MAX). */
+int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[WKS_DROP_MAX]);
 /** Lays a gem of that grade on the floor at or near pos; why for the log. */
 struct Thing *world_keepsake_drop(int grade, const struct Coord3d *pos, const char *why);
 /** The circle a place lies in (1-9; the test switch KFX_KEEPSAKE_CIRCLE=n says n). */
@@ -102,10 +133,11 @@ void world_keepsake_raider_fell(PlayerNumber target, const struct Thing *thing);
 /** A raid or Siege on a keeper is over: beaten (heroes killed, the Heart stands), its circle's drops. */
 void world_keepsake_raid_over(PlayerNumber p, TbBool siege, int made, int killed, TbBool heart_fell);
 /** A heart falls: a heroes' heart's or an enemy keeper's drops, by its circle. */
+void world_keepsake_site_drop(const struct Thing *at,int source,const char *why);
 void world_keepsake_heart_destroyed(const struct Thing *heartng);
 /** A gold hoard's cave (a treasury in a special cave) holds gems by its circle, from the world slab of its middle
- *  (world_stream.c lays them): fills grades, returns how many (at most 2). */
-int world_keepsake_cave_gems(uint64_t seed, int64_t wx, int64_t wy, int grades[2]);
+ *  (world_stream.c lays them): fills grades, returns how many (at most WKS_DROP_MAX). */
+int world_keepsake_cave_gems(uint64_t seed, int64_t wx, int64_t wy, int grades[WKS_DROP_MAX]);
 /** The object kind of a grade's gem lying in the world (0: none in the config). */
 long world_keepsake_object_model(int grade);
 
@@ -143,6 +175,8 @@ TbBool world_keepsake_event_text(const struct Event *event, char *out, size_t le
 int world_keepsake_slots_for_level(int level);
 /** ... and a creature's. */
 int world_keepsake_creature_slots(const struct Thing *creatng);
+/** On first deployment only. Circle zero uses the spawn slab. */
+void world_keepsake_equip_enemy(struct Thing *t, int circle);
 /** Its set (NULL: it wears none). Any machine (the sets are streamed). */
 const struct WorldKeepsakeSet *world_keepsake_set_of(const struct Thing *creatng);
 /** The line a creature's Attunement page shows for the daily spell of the gem in its slot k: its casts left today, or
@@ -174,6 +208,8 @@ void world_keepsake_move(struct Thing *from, struct Thing *to);
    all of its keeper's Inventory) */
 /** A stat with its gems: value + flat + percent (Defence less the Destruction stacks on it too). */
 long world_keepsake_stat(const struct Thing *creatng, int stat, long value);
+/** Permanent effects only. Short-lived combat debuffs do not change encounter budgets. */
+long world_keepsake_equipped_stat(const struct Thing *creatng, int stat, long value);
 /** A passive's value on the creature (0: none). */
 int world_keepsake_passive(const struct Thing *creatng, int passive);
 /** Attack speed: an ability's reset time. */
@@ -191,7 +227,7 @@ void world_keepsake_luck_strike(const struct Thing *creatng, TbBool lucky);
 /** A blow by hand landed (thing_shots.c): Lifesteal; Knockback and Rupture on a luck strike; Destruction; Hate. */
 void world_keepsake_melee_hit(struct Thing *shooter, struct Thing *trgtng, long damage_done);
 /** A shot landed on a creature (thing_shots.c): Destruction. */
-void world_keepsake_shot_hit(struct Thing *shooter, struct Thing *trgtng, long damage_done);
+void world_keepsake_shot_hit(struct Thing *shooter, struct Thing *trgtng, long damage_done, TbBool magic);
 /** Displacement: an enemy creature's blow or shot misses the creature. */
 TbBool world_keepsake_dodges(struct Thing *trgtng, const struct Thing *shooter);
 /** A creature's shot's damage (thing_fire_shot): a gem's Fireball does 50; Spell Power adds to its spells. */

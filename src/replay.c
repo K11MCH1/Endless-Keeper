@@ -49,6 +49,7 @@
 #include "replay_rewind.h"
 #include "world_pages.h"
 #include "world_stream.h"
+#include "world_game_rules.h"
 #include "world_boss.h"
 #include "net_state.h"
 #include "world_rules.h"
@@ -1647,6 +1648,9 @@ TbBool open_new_packet_file_for_save(void)
         set_flag(replay.head.flags, PSHF_WorldGen8);
     if (world_mode_active() && (world_gen_version() >= 9) && (world_gen_version() != 12))
         set_flag(replay.head.flags, PSHF_WorldGen9);
+    replay.head.world_options[0] = 0;
+    if (world_mode_active() && world_gen_version() >= 17)
+        world_game_rules_to_text(&game.world_game_rules, replay.head.world_options, sizeof(replay.head.world_options));
     replay.head.world_generator_version = world_mode_active() ? (uint8_t)world_gen_version() : 0;
     replay.head.players_in_use = (game.players_extended > 1) ? (uint8_t)players_in_use() : 0;
     memset(replay.head.world_seed, 0, sizeof(replay.head.world_seed));

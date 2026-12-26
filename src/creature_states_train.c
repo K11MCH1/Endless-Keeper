@@ -51,6 +51,7 @@
 #include "world_caretaker.h"
 #include "world_pentagram_hooks.h"
 #include "world_game_rules.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -488,7 +489,7 @@ void process_creature_in_training_room(struct Thing *thing, struct Room *room)
                     cctrl->training.train_timeout = 1;
                 }
                 if (!world_creature_growth_frozen(thing))
-                    cctrl->exp_points += world_rules_train_xp(room->owner, (room->efficiency * crconf->training_value) *
+                    cctrl->exp_points += (1+world_keepsake_curse(thing,WksC_Greed)) * world_rules_train_xp(room->owner, (room->efficiency * crconf->training_value) *
                         (100 + world_room_bonus(room->owner, WRB_TrainingXp)) / 100); /* endless: and the Game Rules' Creatures EXP */
               }
             }
@@ -632,6 +633,7 @@ CrStateRet training(struct Thing *thing)
         SYNCDBG(19,"The %s index %d produced %d training points",thing_model_name(thing),(int)thing->index,(int)work_value);
         if (world_creature_growth_frozen(thing))
             work_value = 0; /* endless: the caretaker keeps the dungeon */
+        work_value *= 1+world_keepsake_curse(thing,WksC_Greed);
         cctrl->exp_points += work_value;
         dungeon->total_experience_creatures_gained += work_value;
         process_creature_in_training_room(thing, room);

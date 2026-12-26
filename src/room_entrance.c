@@ -36,6 +36,7 @@
 #include "gui_soundmsgs.h"
 #include "game_legacy.h"
 #include "world_misdeeds.h"
+#include "world_keepsake.h"
 #include "world_rivals.h"
 #include "world_pools.h"
 #include "world_seasons.h"
@@ -87,6 +88,7 @@ struct Thing *create_creature_at_entrance(struct Room * room, ThingModel crkind)
             set_creature_level(creatng, dungeon->creature_entrance_level);
         }
     }
+    world_keepsake_equip_enemy(creatng, 0);
     mark_creature_joined_dungeon(creatng);
     world_misdeeds_attracted(creatng); /* endless: Bad Blood */
     world_pentagram_portal_arrival(creatng); /* endless: Legion, Patron of the Damned */

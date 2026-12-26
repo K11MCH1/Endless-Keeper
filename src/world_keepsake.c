@@ -16,14 +16,13 @@
  *     Purple VII, Black Cursed); Grade I first. A White gem has one Combat stat (5-20 flat or 1-5%), 30% a second, and
  *     10% one passive (Lifesteal, attack speed, fire/electric/gas resistance, Armour-piercing, Knockback). In the first
  *     circle: a beaten raid or Siege 70% a gem, a heroes' heart one and 50% a second, a gold hoard's cave 70%, an enemy
- *     keeper 70% and 50% a second. Imps carry gems to the Treasury, into the keeper's Inventory (40 slots, struct Game
+ *     keeper 70% and 50% a second. Imps carry gems to the Treasury, into the keeper's Inventory (40-56 slots, struct Game
  *     world_keepsakes, saved as the extra "KSK1"); a keeper whose last Treasury is taken loses them all (to the taker,
  *     as far as its Inventory has room). Enemy keepers have the same.
  *     - A gem lying in the world is only its grade (its object kind): its attributes are rolled when it reaches an
  *       Inventory (a chunk freeze makes the object again with a new index: nothing else of it would last).
- *     - Equipping gems on creatures is not made yet: what a gem gives a creature (stats and passives, hooked in the
- *       game's sums) is nothing but with the test switch KFX_KEEPSAKE_EQUIP=1 (every creature of a human keeper wears
- *       all of its keeper's gems).
+ *     - Grades III-IX, Cursed and signature drops, inventory protection and daily powers.
+ *       Secondary hits, reserve and rescue handling live in world_gem_effects.inc.
  *     - Test switches: KFX_KEEPSAKE_TEST=1 one diamond of each colour round each human keeper's Heart (turn 40);
  *       KFX_KEEPSAKE_GIVE=n n Grade I gems straight into each human keeper's Inventory (turn 50; n,2: Grade II).
  *
@@ -75,6 +74,8 @@
 #include "packets.h"
 #include "game_legacy.h"
 #include "world_circles.h"
+#include "world_outpost.h"
+#include "world_truce.h"
 #include "world_boss.h"
 #include "world_daynight.h"
 #include "world_intimidate.h"
@@ -87,20 +88,32 @@ static const char *const keepsake_stem[8] = {
     "keepsake_diamond_yellow", "keepsake_diamond_purple", "keepsake_diamond_black", "keepsake_diamond_orange" };
 
 /* a grade's diamond colour (index: grade; 0 unused) and back */
-static const int grade_colour[9] = { 0, 0, 2, 3, 4, 7, 1, 5, 6 };
-static const int colour_grade[8] = { 1, 6, 2, 3, 4, 7, 8, 5 };
-static const char *const grade_colour_names[9] = { "", "White", "Blue", "Green", "Yellow", "Orange", "Red", "Purple",
-    "Black" };
-static const char *const grade_names[9] = { "", "Grade I", "Grade II", "Grade III", "Grade IV", "Grade V", "Grade VI",
-    "Grade VII", "Cursed" };
+static const int grade_colour[11] = { 0, 0, 2, 3, 4, 7, 1, 5, 8, 9, 6 };
+static const int colour_grade[10] = { 1, 6, 2, 3, 4, 7, 10, 5, 8, 9 };
+static const char *const grade_colour_names[11] = { "", "White", "Blue", "Green", "Yellow", "Orange", "Red", "Purple",
+    "Cyan", "Prismatic", "Black" };
+static const char *const grade_names[11] = { "", "Grade I", "Grade II", "Grade III", "Grade IV", "Grade V", "Grade VI",
+    "Grade VII", "Grade VIII", "Grade IX", "Cursed" };
 static const char *const stat_names[WksS_Count] = { "", "Health", "Strength", "Armour", "Defence", "Dexterity", "Luck" };
 /* a gem's name: "<passive's word> <colour> Keepsake of <its first stat's word>" */
 static const char *const stat_words[WksS_Count] = { "", "Vigour", "Might", "Warding", "Guarding", "Finesse", "Fortune" };
 static const char *const passive_words[WksP_Count] = { "", "Thirsting", "Swift", "Emberproof", "Stormproof", "Fumeproof",
-    "Piercing", "Thundering", "Rending", "Elusive", "Arcane", "Sundering", "Taunting" };
-static const char *const spell_names[WksSp_Count] = { "", "Fireball", "Speed" };
-static const int spell_casts[WksSp_Count] = { 0, 3, 2 };            /* the user: Fireball 3x a day, Speed 2x */
-static const char *const spell_instances[WksSp_Count] = { "", "FIREBALL", "SPEED" };
+    "Piercing", "Thundering", "Rending", "Elusive", "Arcane", "Sundering", "Taunting",
+    "Regeneration", "Retaliation", "Executioner", "Frostbite", "Mana Shield",
+    "Critical Strike", "Thorns", "Bloodlust", "Resilience", "Guardian",
+    "Cleave", "Vampirism", "Spell Echo", "Unyielding", "Corruption",
+    "Chain Lightning", "Reflection", "Rage", "Spell resistance", "Crush",
+    "Summon", "Last Stand", "Spell lifesteal", "Focus", "Chill",
+    "Storm", "Bulwark", "Rally", "Mark", "Critical damage",
+    "Phoenix", "Reaper", "Whirlwind", "Renewal", "Legion" };
+static const char *const curse_names[WksC_Count] = { "", "Blood Diamond", "Ravenous Soul", "Glass Heart",
+    "Immortal Torment", "Berserker's Eye", "Keeper's Greed" };
+static const char *const spell_names[WksSp_Count] = { "", "Fireball", "Speed", "Heal", "Lightning", "Armour",
+    "Freeze", "Rebound", "Missile", "Drain", "Flame Breath", "Invisibility", "Word of Power", "Gravity",
+    "Disease", "Resurrection", "Meteor" };
+static const int spell_casts[WksSp_Count] = { 0, 3,2, 2,2, 2,2, 2,3, 2,2, 1,1, 1,1, 1,1 };
+static const char *const spell_instances[WksSp_Count] = { "", "FIREBALL","SPEED","HEAL","LIGHTNING","ARMOUR",
+    "FREEZE","REBOUND","MISSILE","DRAIN","FLAME_BREATH","INVISIBILITY","WORD_OF_POWER",NULL,"CAST_SPELL_DISEASE",NULL,NULL };
 
 #define WKS_EVENT_FOUND 0x4B534B46 /* "KSKF": the Information event: gems reached the Treasury */
 #define WKS_EVENT_LOST 0x4B534B4C  /* "KSKL": the last Treasury was taken, the gems with it */
@@ -114,6 +127,8 @@ static const char *const spell_instances[WksSp_Count] = { "", "FIREBALL", "SPEED
 #define WKS_HATE_PCT 50
 #define WKS_GEM_FIREBALL_DAMAGE 50
 #define WKS_AI_EVERY 200              /* turns between an enemy keeper's slotting */
+
+static uint32_t shield_debt_until[PLAYERS_MAX];
 
 static uint64_t wks_mix(uint64_t x)
 {
@@ -155,7 +170,7 @@ static int wks_model_colour_of(ThingModel model)
     return -1;
 }
 
-int world_keepsake_diamond_colour(const struct Thing *thing)
+static int wks_base_colour(const struct Thing *thing)
 {
     if ((thing == NULL) || (thing->class_id != TCls_Object))
         return -1;
@@ -168,6 +183,35 @@ int world_keepsake_diamond_colour(const struct Thing *thing)
         *c = (int8_t)((k < 0) ? -1 : k + 1);
     }
     return (*c < 0) ? -1 : *c - 1;
+}
+
+/* Extra grades share the existing clear diamond mesh. The unused object field
+ * survives a hand pickup and is carried through chunk unloads as WorldThing.extra. */
+uint16_t world_keepsake_tag(const struct Thing *gem)
+{
+    if (wks_base_colour(gem) < 0) return 0;
+    const uint16_t tag = (uint16_t)gem->valuable.unusedparam;
+    return (tag & 0xff00) == 0x4b00 ? tag : 0;
+}
+
+void world_keepsake_restore(struct Thing *gem, uint16_t tag)
+{
+    if ((tag & 0xff00) == 0x4b00 && wks_base_colour(gem) >= 0)
+        gem->valuable.unusedparam = (short)tag;
+}
+
+void world_keepsake_mark(struct Thing *gem, int grade, int boss)
+{
+    if (thing_exists(gem) && (grade == 8 || grade == 9 || boss))
+        world_keepsake_restore(gem, (uint16_t)(0x4b00 | (boss << 4) | grade));
+}
+
+int world_keepsake_diamond_colour(const struct Thing *thing)
+{
+    const int base = wks_base_colour(thing);
+    if (base != 0) return base;
+    const int grade = world_keepsake_tag(thing) & 15;
+    return (grade == 8 || grade == 9) ? grade : base;
 }
 
 const char *world_keepsake_model_stem(int colour)
@@ -191,11 +235,12 @@ double world_keepsake_hover(void)
 void world_keepsake_glow_rgb(int colour, float c[3])
 {
     /* the colour versions' bright ends (tools/make_colours.py), a little toward white; black glows a cold grey */
-    static const float glow[8][3] = {
+    static const float glow[10][3] = {
         { 0.85f, 0.92f, 1.00f }, { 1.00f, 0.35f, 0.30f }, { 0.40f, 0.62f, 1.00f }, { 0.40f, 0.95f, 0.48f },
         { 1.00f, 0.90f, 0.35f }, { 0.82f, 0.48f, 1.00f }, { 0.55f, 0.56f, 0.66f }, { 1.00f, 0.62f, 0.28f },
+    { 0.08f, 0.99f, 1.0f }, { 1.0f, 0.55f, 0.98f },
     };
-    const int i = ((colour >= 0) && (colour < 8)) ? colour : 0;
+    const int i = ((colour >= 0) && (colour < 10)) ? colour : 0;
     c[0] = glow[i][0];
     c[1] = glow[i][1];
     c[2] = glow[i][2];
@@ -235,7 +280,7 @@ int world_keepsake_player_colour(PlayerNumber plyr_idx)
     return ((c >= 0) && (c < 8)) ? by_player_colour[c] : 0;
 }
 
-static long models[9];
+static long models[WKS_GRADE_CURSED+1];
 static TbBool models_looked = false;
 
 long world_keepsake_object_model(int grade)
@@ -246,7 +291,7 @@ long world_keepsake_object_model(int grade)
         for (int g = 1; g <= WKS_GRADE_CURSED; g++)
         {
             char name[COMMAND_WORD_LEN];
-            snprintf(name, sizeof(name), "KEEPSAKE_DIAMOND%s", keepsake_suffix[grade_colour[g]]);
+            snprintf(name, sizeof(name), "KEEPSAKE_DIAMOND%s", keepsake_suffix[grade_colour[g] < 8 ? grade_colour[g] : 0]);
             models[g] = get_id(object_desc, name);
             if (models[g] <= 0)
             {
@@ -262,9 +307,50 @@ long world_keepsake_object_model(int grade)
 /******************************************************************************/
 /* a gem's attributes and words */
 
-/** Rolls a gem's attributes: Grade I and Grade II as the user set them (2026-12-15); the grades above the second the
- *  second's until they have their own rules. (Grade I's rolls run as they did before Grade II: the same seed gives the
- *  same White gem.) */
+struct WksGrade {
+    uint8_t lo, hi, pct_lo, pct_hi, second, third, passive, extra, spell;
+};
+static const struct WksGrade wks_grades[] = {
+    {0}, {5,20,1,5,30,0,10,0,0}, {25,40,6,13,30,0,10,0,3},
+    {45,60,14,20,35,5,15,0,5}, {65,80,21,27,40,10,20,0,8}, {85,100,28,34,45,15,25,5,10},
+    {105,125,35,41,50,20,30,10,12}, {130,150,42,48,55,25,35,15,15},
+    {155,180,49,55,60,30,40,20,18}, {185,220,56,65,70,40,50,25,25}
+};
+
+int world_keepsake_range(const struct WorldKeepsakeGem *g, int k, int *hi)
+{
+    if (g->grade < 1 || g->grade > 9 || k < 0 || k >= 3) { *hi = 0; return 0; }
+    const struct WksGrade *r = &wks_grades[g->grade];
+    if (g->pct & (1u<<k)) { *hi = r->pct_hi; return r->pct_lo; }
+    *hi = r->hi;
+    return r->lo;
+}
+
+/* Fixed amounts and proc rates. Only the original variable powers scale with grade. */
+static const uint8_t special_values[] = {
+    2,20,35,20,20, 15,15,30,30,15, 35,15,20,1,30,
+    40,25,40,25,15, 1,35,15,20,20, 60,25,10,20,75, 50,50,60,5,2
+};
+static int wks_power(int p,int grade,uint64_t *h)
+{
+    const int bonus = 2 * (grade-2);
+    switch (p) {
+    case WksP_Lifesteal: return 15 + bonus + wks_roll(h,16);
+    case WksP_AttackSpeed: return 7 + bonus + wks_roll(h,6);
+    case WksP_FireRes: case WksP_ElectricRes: case WksP_GasRes: return 25 + bonus + wks_roll(h,16);
+    case WksP_ArmourPierce: return 12 + bonus + wks_roll(h,6);
+    case WksP_Knockback: return WKS_KNOCK_SLABS;
+    case WksP_Rupture: return WKS_RUPTURE_SECONDS;
+    case WksP_Displacement: return WKS_DISPLACE_PCT;
+    case WksP_SpellPower: return WKS_SPELLPOWER_PCT + bonus;
+    case WksP_Destruction: return 1;
+    case WksP_Hate: return WKS_HATE_PCT;
+    default: return special_values[p-WksP_Regen];
+    }
+}
+
+/* Additional attributes require their predecessor. Leave I and II's random
+ * sequence intact, including the seeds of older saves. */
 static void wks_roll_gem(struct WorldKeepsakeGem *g, int grade, uint64_t seed)
 {
     uint64_t h = wks_mix(seed ^ 0x4B53524FULL);
@@ -276,44 +362,43 @@ static void wks_roll_gem(struct WorldKeepsakeGem *g, int grade, uint64_t seed)
     g->passive = 0;
     g->pval = 0;
     g->spell = 0;
-    const int nstats = (wks_roll(&h, 100) < 30) ? 2 : 1;
+    if (grade == WKS_GRADE_CURSED) {
+        g->curse = 1 + wks_roll(&h, WksC_Count-1);
+        return;
+    }
+    if (grade < 1 || grade > 9) return;
+    const struct WksGrade *r = &wks_grades[grade];
+    int nstats = (wks_roll(&h, 100) < r->second) ? 2 : 1;
+    if (nstats == 2 && r->third && wks_roll(&h,100) < r->third) nstats++;
     for (int k = 0; k < nstats; k++)
     {
         int s;
         do
             s = 1 + wks_roll(&h, WksS_Count - 1);
-        while ((k > 0) && (s == g->stat[0]));
+        while ((k > 0 && s == g->stat[0]) || (k > 1 && s == g->stat[1]));
         g->stat[k] = (uint8_t)s;
-        if (wks_roll(&h, 2) == 0)
-            g->val[k] = (uint8_t)(g2 ? 25 + wks_roll(&h, 16) : 5 + wks_roll(&h, 16)); /* 25 to 40 / 5 to 20 flat */
-        else
-        {
-            g->val[k] = (uint8_t)(g2 ? 6 + wks_roll(&h, 8) : 1 + wks_roll(&h, 5));    /* 6 to 13 / 1 to 5 percent */
-            g->pct |= (uint8_t)(1u << k);
+        if (wks_roll(&h,2)) g->pct |= 1u << k;
+        int hi;
+        int lo = world_keepsake_range(g,k,&hi);
+        g->val[k] = lo + wks_roll(&h,hi-lo+1);
+    }
+    if (wks_roll(&h,100) < r->passive) {
+        const int pool = g2 ? WKS_GRADE2_PASSIVES + 5*(grade-2) : WKSP_GRADE1_COUNT;
+        g->passive = 1 + wks_roll(&h,pool);
+        if (g2) g->pval = wks_power(g->passive,grade,&h);
+        else {
+            static const uint8_t lo[] = {0,5,1,10,10,10,5,2};
+            g->pval = lo[g->passive];
+            if (g->passive != WksP_Knockback)
+                g->pval += wks_roll(&h,g->passive>=WksP_FireRes && g->passive<=WksP_GasRes ? 11 : 6);
+        }
+        if (r->extra && wks_roll(&h,100)<r->extra) {
+            g->passive2 = 1+wks_roll(&h,pool-1);
+            if (g->passive2>=g->passive) g->passive2++;
+            g->pval2 = wks_power(g->passive2,grade,&h);
         }
     }
-    if (wks_roll(&h, 100) < 10)
-    {
-        const int p = 1 + wks_roll(&h, g2 ? WksP_Count - 1 : WKSP_GRADE1_COUNT);
-        g->passive = (uint8_t)p;
-        switch (p)
-        {
-        case WksP_Lifesteal:    g->pval = (uint8_t)(g2 ? 15 + wks_roll(&h, 16) : 5 + wks_roll(&h, 6)); break; /* health a blow */
-        case WksP_AttackSpeed:  g->pval = (uint8_t)(g2 ? 7 + wks_roll(&h, 6) : 1 + wks_roll(&h, 6)); break;  /* percent */
-        case WksP_FireRes:
-        case WksP_ElectricRes:
-        case WksP_GasRes:       g->pval = (uint8_t)(g2 ? 25 + wks_roll(&h, 16) : 10 + wks_roll(&h, 11)); break; /* less damage */
-        case WksP_ArmourPierce: g->pval = (uint8_t)(g2 ? 12 + wks_roll(&h, 6) : 5 + wks_roll(&h, 6)); break; /* Defence */
-        case WksP_Knockback:    g->pval = WKS_KNOCK_SLABS; break;     /* 2 slabs */
-        case WksP_Rupture:      g->pval = WKS_RUPTURE_SECONDS; break; /* slowed 30 seconds */
-        case WksP_Displacement: g->pval = WKS_DISPLACE_PCT; break;    /* 20% miss it */
-        case WksP_SpellPower:   g->pval = WKS_SPELLPOWER_PCT; break;  /* 5% more spell damage */
-        case WksP_Destruction:  g->pval = 1; break;                   /* -1 Defence a stack */
-        default:                g->pval = WKS_HATE_PCT; break;        /* Hate: 50% */
-        }
-    }
-    if (g2 && (wks_roll(&h, 100) < 3))
-        g->spell = (uint8_t)(1 + wks_roll(&h, WksSp_Count - 1)); /* 3%: Fireball or Speed */
+    if (g2 && wks_roll(&h,100)<r->spell) g->spell = 1+wks_roll(&h,2*(grade-1));
 }
 
 const char *world_keepsake_spell_name(int spell)
@@ -330,7 +415,7 @@ int world_keepsake_attr_count(const struct WorldKeepsakeGem *g)
 {
     if ((g == NULL) || (g->id == 0))
         return 0;
-    return (g->stat[0] != 0) + (g->stat[1] != 0) + (g->passive != 0) + (g->spell != 0);
+    return (g->stat[0] != 0) + (g->stat[1] != 0) + (g->stat[2] != 0) + (g->passive != 0) + (g->passive2 != 0) + (g->spell != 0) + 2*(g->curse!=0);
 }
 
 void world_keepsake_name(const struct WorldKeepsakeGem *g, char *out, size_t len)
@@ -339,6 +424,10 @@ void world_keepsake_name(const struct WorldKeepsakeGem *g, char *out, size_t len
     {
         if (len > 0)
             out[0] = '\0';
+        return;
+    }
+    if (g->curse && g->curse<WksC_Count) {
+        snprintf(out,len,"%s",curse_names[g->curse]);
         return;
     }
     const char *colour = world_keepsake_grade_colour_name(g->grade);
@@ -353,6 +442,10 @@ void world_keepsake_name(const struct WorldKeepsakeGem *g, char *out, size_t len
 
 void world_keepsake_display_name(const struct WorldKeepsakeGem *g, char *out, size_t len)
 {
+    if (g && g->id && g->curse && g->curse<WksC_Count) {
+        snprintf(out,len,"%s",world_text(curse_names[g->curse]));
+        return;
+    }
     if (!g || !g->id || install_info.lang_id == Lang_English)
     {
         world_keepsake_name(g, out, len);
@@ -368,24 +461,106 @@ void world_keepsake_display_name(const struct WorldKeepsakeGem *g, char *out, si
         *spell ? " / " : "", world_text(spell));
 }
 
+/* Filter 0 means all. Omit each enum's None entry. */
+const char *world_keepsake_filter_name(int id)
+{
+    if (id<=0 || id>=WKS_FILTER_COUNT) return world_text("All");
+    if (id<WksS_Count) return world_text(stat_names[id]);
+    id-=WksS_Count-1;
+    if (id<WksP_Count) return world_text(passive_words[id]);
+    return world_text(spell_names[id-WksP_Count+1]);
+}
+
+TbBool world_keepsake_matches(const struct WorldKeepsakeGem *g,int id)
+{
+    if (!g->id) return false;
+    if (!id) return true;
+    if (id<WksS_Count) return g->stat[0]==id || g->stat[1]==id || g->stat[2]==id;
+    id-=WksS_Count-1;
+    if (id<WksP_Count) return g->passive==id || g->passive2==id;
+    return g->spell==id-WksP_Count+1;
+}
+
+static void wks_curse_lines(int curse,char lines[][WKS_LINE_BYTES])
+{
+    const char *gain="", *loss="";
+    int up=0,down=0;
+    switch (curse) {
+    case WksC_Blood: gain=world_text("Damage"); up=50; loss=world_text("Health"); down=-30; break;
+    case WksC_Ravenous: gain=world_text("Lifesteal"); up=25; loss=world_text("Hunger"); down=200; break;
+    case WksC_Glass: gain=world_text("Spell damage"); up=100; loss=world_text("Armour"); down=-50; break;
+    case WksC_Immortal: gain=world_text("Resurrection"); loss=world_text("Spell healing"); down=-100; break;
+    case WksC_Berserker: gain=world_text("Attack speed"); up=75; loss=world_text("Retreat"); down=-100; break;
+    case WksC_Greed: gain=world_text("Creatures EXP"); up=100; loss=world_text("Payday"); down=300; break;
+    }
+    if (up) snprintf(lines[0],WKS_LINE_BYTES,"+%d%% %s",up,gain);
+    else snprintf(lines[0],WKS_LINE_BYTES,"%s  1 / %s",gain,world_text("Day"));
+    snprintf(lines[1],WKS_LINE_BYTES,"%+d%% %s",down,loss);
+}
+
+static void wks_power_line(char *line,int passive,int v)
+{
+    const char *word=world_text(passive_words[passive]);
+    const char *when="", *effect="", *unit="%", *suffix="";
+    switch (passive) {
+    case WksP_Regen: when=world_text("Out of combat"); effect=world_text("Health"); suffix=" / 3.2 s"; break;
+    case WksP_Retaliate: case WksP_Thorns:
+        when=world_text("Close Combat"); effect=world_text("Damage"); unit=passive==WksP_Thorns ? "" : "%"; break;
+    case WksP_Execute: case WksP_Reap: when=world_text("Target"); effect=world_text("Damage"); suffix=" (<25% HP)"; break;
+    case WksP_Frost: case WksP_Chill: effect=world_text("Slow"); suffix=passive==WksP_Frost ? " (4 s)" : " (3 s)"; break;
+    case WksP_Mana: effect=world_text("Damage"); v=-v; suffix=" (100)"; break;
+    case WksP_Critical: suffix=" (x1.5)"; break;
+    case WksP_Bloodlust: when=world_text("On kill"); effect=world_text("Attack speed"); suffix=" (8 s)"; break;
+    case WksP_Guardian: when=world_text("Allies"); effect=world_text("Damage"); v=-v; break;
+    case WksP_Cleave: case WksP_Chain: case WksP_Storm: case WksP_Whirlwind:
+        effect=world_text("Damage");
+        suffix=passive==WksP_Cleave ? " (x3)" : passive==WksP_Chain ? " (x2)" : passive==WksP_Storm ? " (x4)" : " (x8)";
+        break;
+    case WksP_Vampire: effect=world_text("Lifesteal"); break;
+    case WksP_Echo: effect=world_text("Spell damage"); suffix=" (x2)"; break;
+    case WksP_Unyielding: case WksP_Phoenix:
+        snprintf(line,WKS_LINE_BYTES,"%s  1 / %s  (%s)",word,world_text("Day"),passive==WksP_Phoenix ? "50% HP" : "1 HP");
+        return;
+    case WksP_Corrupt: when=world_text("Target"); effect=world_text("Spell resistance"); v=-v; suffix=" (6 s)"; break;
+    case WksP_Reflect: case WksP_Focus: effect=world_text("Spell damage"); break;
+    case WksP_Rage: case WksP_LastStand:
+        effect=world_text("Damage"); suffix=" (<25% HP)"; if (passive==WksP_LastStand) v=-v; break;
+    case WksP_Ward: effect=world_text("Spell damage"); v=-v; break;
+    case WksP_Crush: effect=world_text("Slow"); suffix=" (2 s)"; break;
+    case WksP_Summon: case WksP_Legion: effect=world_text("Summon"); unit=""; suffix=" (12 s / 45 s)"; break;
+    case WksP_Bulwark: when=world_text("Close Combat"); effect=world_text("Damage"); v=-v; break;
+    case WksP_Rally: case WksP_Renew:
+        when=world_text("On kill"); effect=passive==WksP_Rally ? world_text("Allies") : world_text("Health"); break;
+    case WksP_Mark: when=world_text("Target"); effect=world_text("Damage"); suffix=" (6 s)"; break;
+    }
+    snprintf(line,WKS_LINE_BYTES,"%s  %s%s%s %d%s%s",word,when,*when ? " / " : "",effect,v,unit,suffix);
+}
+
 int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][WKS_LINE_BYTES], int max)
 {
     int n = 0;
     if ((g == NULL) || (g->id == 0))
         return 0;
-    for (int k = 0; (k < 2) && (n < max); k++)
+    if (g->curse && max>=2) {
+        wks_curse_lines(g->curse,lines);
+        return 2;
+    }
+    if (g->boss && g->boss<=3 && n<max)
+        snprintf(lines[n++],WKS_LINE_BYTES,"%s",g->boss==1 ? world_text("Lord Of The Land") :
+            g->boss==2 ? world_text("The Quakemaster") : world_text("Dark Lord of The Abyss"));
+    for (int k = 0; (k < 3) && (n < max); k++)
     {
         if ((g->stat[k] == 0) || (g->stat[k] >= WksS_Count))
             continue;
-        if (g->pct & (1u << k))
-            snprintf(lines[n++], WKS_LINE_BYTES, "+%d%% %s", (int)g->val[k], world_text(stat_names[g->stat[k]]));
-        else
-            snprintf(lines[n++], WKS_LINE_BYTES, "+%d %s", (int)g->val[k], world_text(stat_names[g->stat[k]]));
+        int hi,lo=world_keepsake_range(g,k,&hi);
+        const char *unit=(g->pct & (1u<<k)) ? "%" : "";
+        snprintf(lines[n++],WKS_LINE_BYTES,"+%d%s %s  [%d-%d%s]",g->val[k],unit,world_text(stat_names[g->stat[k]]),lo,hi,unit);
     }
-    if ((g->passive != 0) && (n < max))
-    {
-        const int v = g->pval;
-        switch (g->passive)
+    for (int i=0;i<2 && n<max;i++) {
+        const int passive=i ? g->passive2 : g->passive;
+        if (!passive || passive>=WksP_Count) continue;
+        const int v=i ? g->pval2 : g->pval;
+        switch (passive)
         {
         case WksP_Lifesteal:
             snprintf(lines[n++], WKS_LINE_BYTES, world_text("Lifesteal: steals %d health with each blow by hand"), v);
@@ -425,6 +600,7 @@ int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][WKS_LINE
             snprintf(lines[n++], WKS_LINE_BYTES, world_text("Hate: %d%% chance a blow by hand draws its target"), v);
             break;
         default:
+            wks_power_line(lines[n++],passive,v);
             break;
         }
     }
@@ -432,6 +608,8 @@ int world_keepsake_lines(const struct WorldKeepsakeGem *g, char lines[][WKS_LINE
         snprintf(lines[n++], WKS_LINE_BYTES, world_text("Fireball: %d damage, %d times a day"), WKS_GEM_FIREBALL_DAMAGE, spell_casts[WksSp_Fireball]);
     else if ((g->spell == WksSp_Speed) && (n < max))
         snprintf(lines[n++], WKS_LINE_BYTES, world_text("Speed: casts Speed, %d times a day"), spell_casts[WksSp_Speed]);
+    else if (g->spell>0 && g->spell<WksSp_Count && n<max)
+        snprintf(lines[n++],WKS_LINE_BYTES,"%s  %d / %s",world_text(spell_names[g->spell]),spell_casts[g->spell],world_text("Day"));
     return n;
 }
 
@@ -451,6 +629,7 @@ int world_keepsake_count(PlayerNumber plyr_idx)
 /** Adds a gem whose attributes are known (a taken Inventory's): false when full. */
 static TbBool wks_put(PlayerNumber p, const struct WorldKeepsakeGem *src)
 {
+    if (world_keepsake_count(p) >= world_keepsake_capacity(p)) return false;
     for (int i = 0; i < WKS_SLOTS; i++)
     {
         struct WorldKeepsakeGem *g = &game.world_keepsakes[p][i];
@@ -486,13 +665,19 @@ void world_keepsake_roll(struct WorldKeepsakeGem *g, int grade, uint64_t seed)
     wks_roll_gem(g, grade, seed);
 }
 
-TbBool world_keepsake_add(PlayerNumber plyr_idx, int grade, uint64_t seed)
+static TbBool wks_add(PlayerNumber plyr_idx, int grade, uint64_t seed, int boss)
 {
     if (!wks_player_ok(plyr_idx) || (grade < 1) || (grade > WKS_GRADE_CURSED))
         return false;
     struct WorldKeepsakeGem g;
     memset(&g, 0, sizeof(g));
     wks_roll_gem(&g, grade, seed);
+    if (boss >= 1 && boss <= 3) {
+        static const int signature[] = {0,WksP_Cleave,WksP_Crush,WksP_Siphon};
+        g.boss = boss;
+        g.passive = signature[boss];
+        g.pval = wks_power(g.passive,grade,&seed);
+    }
     g.found_day = (uint16_t)min(65535L, max(0L, world_day_number()));
     if (!wks_put(plyr_idx, &g))
         return false;
@@ -504,9 +689,21 @@ TbBool world_keepsake_add(PlayerNumber plyr_idx, int grade, uint64_t seed)
     return true;
 }
 
+TbBool world_keepsake_add(PlayerNumber p, int grade, uint64_t seed)
+{
+    return wks_add(p,grade,seed,0);
+}
+
+int world_keepsake_capacity(PlayerNumber p)
+{
+    if (!wks_player_ok(p)) return 0;
+    long slabs = get_room_of_role_slabs_count(p, RoRoF_GoldStorage);
+    return min(WKS_SLOTS,40 + 8*(slabs/9));
+}
+
 TbBool world_keepsake_wanted(PlayerNumber plyr_idx)
 {
-    return world_mode_active() && (world_keepsake_count(plyr_idx) < WKS_SLOTS);
+    return world_mode_active() && (world_keepsake_count(plyr_idx) < world_keepsake_capacity(plyr_idx));
 }
 
 TbBool world_keepsake_room_item(const struct Thing *thing, unsigned long rrole)
@@ -540,7 +737,7 @@ TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem)
         return false;
     const uint64_t seed = world_seed() ^ ((uint64_t)p << 56) ^ ((uint64_t)game.world_keepsake_found[p] << 24) ^
         (uint64_t)game.play_gameturn ^ ((uint64_t)gem->index << 40);
-    if (!world_keepsake_add(p, grade, seed))
+    if (!wks_add(p, grade, seed, (world_keepsake_tag(gem)>>4)&15))
     {
         SYNCLOG("Keepsakes: keeper %d's Inventory is full: the %s gem stays on the ground", (int)p,
             grade_colour_names[grade]);
@@ -588,6 +785,7 @@ void world_keepsake_seat_reset(PlayerNumber plyr_idx)
 {
     if (!wks_player_ok(plyr_idx))
         return;
+    shield_debt_until[plyr_idx]=0;
     memset(game.world_keepsakes[plyr_idx], 0, sizeof(game.world_keepsakes[plyr_idx]));
     /* its creatures frozen in chunks' records leave the records with the seat (world_stream.c): their sets too */
     for (int i = 0; i < WKS_SETS; i++)
@@ -603,7 +801,13 @@ void world_keepsake_packet(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2)
     if (!wks_player_ok(plyr_idx) || !world_mode_active())
         return;
     const int what = (int)(par2 >> 24);
-    if (what == WksPk_Slot)
+    if (what == WksPk_Lock || what == WksPk_Favourite) {
+        unsigned i = par2 & 255;
+        if (i < WKS_SLOTS && par1 && game.world_keepsakes[plyr_idx][i].id == par1)
+            game.world_keepsakes[plyr_idx][i].flags ^= what == WksPk_Lock ? WKSF_Locked : WKSF_Favourite;
+        return;
+    }
+    if (what == WksPk_Slot || what == WksPk_ConfirmCurse)
     {
         /* Attunement: the gem in Inventory slot (par2's low byte) into the creature's slot; the gem's id and the
            creature's creation turn must still be the ones the keeper picked */
@@ -612,12 +816,13 @@ void world_keepsake_packet(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2)
         if ((inv_slot >= WKS_SLOTS) || !thing_is_creature(creatng) ||
             ((uint32_t)(creatng->creation_turn & 0xFF) != (par1 >> 24)) ||
             ((game.world_keepsakes[plyr_idx][inv_slot].id & 0xFFFFu) != ((par2 >> 8) & 0xFFFFu)) ||
+            ((game.world_keepsakes[plyr_idx][inv_slot].grade == WKS_GRADE_CURSED) != (what == WksPk_ConfirmCurse)) ||
             !world_keepsake_slot(plyr_idx, inv_slot, creatng, cslot, "its keeper's choice"))
             SYNCLOG("Keepsakes: keeper %d's slotting (Inventory slot %d, creature %u slot %d) is not done", (int)plyr_idx,
                 inv_slot, (unsigned)(par1 & 0xFFFFu), cslot);
         return;
     }
-    const uint64_t mask = (uint64_t)par1 | ((uint64_t)(par2 & 0xFFu) << 32);
+    const uint64_t mask = (uint64_t)par1 | ((uint64_t)(par2 & 0xFFFFFFu) << 32);
     int n = 0;
     for (int i = 0; i < WKS_SLOTS; i++)
     {
@@ -626,7 +831,7 @@ void world_keepsake_packet(PlayerNumber plyr_idx, uint32_t par1, uint32_t par2)
         struct WorldKeepsakeGem *g = &game.world_keepsakes[plyr_idx][i];
         if (g->id == 0)
             continue;
-        if (what == WksPk_Destroy)
+        if (what == WksPk_Destroy && !(g->flags & WKSF_Locked))
         {
             char name[64];
             world_keepsake_name(g, name, sizeof(name));
@@ -701,10 +906,26 @@ static int wks_raid_circle(PlayerNumber p)
     return max(1, c);
 }
 
-int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[2])
+int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[WKS_DROP_MAX])
 {
+    if (source < 0 || source >= WksSrc_Count) return 0;
+    if (circle < 3 && source == WksSrc_Siege) source = WksSrc_Raid;
+    if (circle < 3 && source == WksSrc_Fortress) source = WksSrc_HeroHeart;
     uint64_t h = wks_mix(seed ^ 0x4B534454ULL ^ ((uint64_t)source << 40));
     int n = 0;
+    if (circle >= 3) {
+        static const uint8_t chances[WksSrc_Count][4] = {
+            [WksSrc_Raid]={70,0,40,20}, [WksSrc_Siege]={100,0,60,30},
+            [WksSrc_Wild]={56,0,32,16}, [WksSrc_Cave]={70,0,50,25},
+            [WksSrc_HeroHeart]={100,0,50,25}, [WksSrc_Fortress]={100,50,70,40},
+            [WksSrc_KeeperHeart]={100,50,70,40}
+        };
+        circle = min(circle,9);
+        for (int k=0;k<4;k++)
+            if (wks_roll(&h,100)<chances[source][k]) grades[n++]=circle-max(0,k-1);
+        if (wks_roll(&h,100)<3) grades[n++]=WKS_GRADE_CURSED;
+        return n;
+    }
     if (circle <= 1)
     {
         /* the first circle: Grade I only */
@@ -732,7 +953,7 @@ int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[
         }
         return n;
     }
-    /* the second circle (and beyond, until their grades are made): Grade I and II */
+    /* the second circle: Grade I and II */
     switch (source)
     {
     case WksSrc_Wild:
@@ -778,6 +999,7 @@ struct Thing *world_keepsake_drop(int grade, const struct Coord3d *pos, const ch
     at.z.val = 0;
     at.z.val = get_floor_height_at(&at);
     struct Thing *t = create_object(&at, (ThingModel)model, game.neutral_player_num, -1);
+    world_keepsake_mark(t,grade,0);
     SYNCLOG("Keepsakes: a %s gem (%s) lies at subtile (%d,%d): %s", grade_colour_names[grade], grade_names[grade],
         (int)at.x.stl.num, (int)at.y.stl.num, thing_is_invalid(t) ? "FAILED" : ((why != NULL) ? why : "dropped"));
     return t;
@@ -805,8 +1027,8 @@ void world_keepsake_raid_over(PlayerNumber p, TbBool siege, int made, int killed
     if ((made <= 0) || (killed <= 0) || heart_fell)
         return;
     const int circle = wks_raid_circle(p);
-    int grades[2];
-    const int n = world_keepsake_drop_table(WksSrc_Raid, circle, world_seed() ^ ((uint64_t)p << 48) ^
+    int grades[WKS_DROP_MAX];
+    const int n = world_keepsake_drop_table(siege ? WksSrc_Siege : WksSrc_Raid, circle, world_seed() ^ ((uint64_t)p << 48) ^
         (uint64_t)game.play_gameturn ^ 0x4B535244ULL, grades);
     if (n == 0)
     {
@@ -838,7 +1060,7 @@ void world_keepsake_heart_destroyed(const struct Thing *heartng)
     const char *why;
     if (victim == PLAYER_GOOD)
     {
-        source = WksSrc_HeroHeart; /* a heroes' heart (an outpost's, a fortress's) */
+        source = world_outpost_fortress_at(heartng) ? WksSrc_Fortress : WksSrc_HeroHeart; /* a heroes' heart (an outpost's, a fortress's) */
         why = "a heroes' heart's";
     } else if (wks_player_ok(victim) && (victim < PLAYERS_COUNT) && world_player_is_keeper(victim) &&
         !world_player_is_human(victim))
@@ -847,8 +1069,15 @@ void world_keepsake_heart_destroyed(const struct Thing *heartng)
         why = "an enemy keeper's heart's";
     } else
         return;
+    world_keepsake_site_drop(heartng,source,why);
+}
+
+void world_keepsake_site_drop(const struct Thing *heartng,int source,const char *why)
+{
+    const PlayerNumber victim = heartng->owner;
+    if (!world_mode_active() || netstate_is_client()) return; /* mp: server */
     const int circle = world_keepsake_circle_at(&heartng->mappos);
-    int grades[2];
+    int grades[WKS_DROP_MAX];
     const int n = world_keepsake_drop_table(source, circle, world_seed() ^ ((uint64_t)heartng->index << 32) ^
         (uint64_t)game.play_gameturn ^ ((uint64_t)(uint8_t)victim << 56) ^ 0x4B534854ULL, grades);
     if (n == 0)
@@ -865,7 +1094,7 @@ void world_keepsake_heart_destroyed(const struct Thing *heartng)
     }
 }
 
-int world_keepsake_cave_gems(uint64_t seed, int64_t wx, int64_t wy, int grades[2])
+int world_keepsake_cave_gems(uint64_t seed, int64_t wx, int64_t wy, int grades[WKS_DROP_MAX])
 {
     const int circle = (wks_test_circle() > 0) ? wks_test_circle() : max(1, world_circle_at_world(wx, wy));
     return world_keepsake_drop_table(WksSrc_Cave, circle, seed ^ ((uint64_t)wx * 0x9E3779B97F4A7C15ULL) ^
@@ -954,9 +1183,60 @@ static void wks_attach(struct WorldKeepsakeSet *s, struct Thing *creatng)
     s->thing = creatng->index;
     s->born = (int32_t)creatng->creation_turn;
     s->owner = (uint8_t)creatng->owner;
-    s->lent = 0; /* (a creature made again has its own abilities: the daily spells are lent again) */
+    if (cctrl->keepsake_set != wks_set_id(s)) s->lent = 0; /* (a creature made again has its own abilities: the daily spells are lent again) */
     cctrl->keepsake_set = wks_set_id(s);
     wks_refresh_health(creatng);
+}
+
+/* Frozen defenders also occupy sets. Fill from the far end for generated equipment
+ * and keep the first quarter available for Gems actually collected by keepers. */
+static struct WorldKeepsakeSet *wks_new_set(TbBool generated)
+{
+    for (int k = 0; k < (generated ? WKS_SETS * 3 / 4 : WKS_SETS); k++)
+    {
+        struct WorldKeepsakeSet *s = &game.world_keepsake_sets[generated ? WKS_SETS - 1 - k : k];
+        if (s->flags != 0)
+            continue;
+        wks_set_free(s);
+        if (++s->key == 0)
+            s->key = 1;
+        s->flags = WKSS_Used;
+        return s;
+    }
+    return NULL;
+}
+
+void world_keepsake_equip_enemy(struct Thing *t, int circle)
+{
+    if (!world_mode_active() || netstate_is_client() || !thing_is_creature(t) || t->health <= 0) /* mp: server */
+        return;
+    if (t->owner != PLAYER_GOOD && (!world_player_is_keeper(t->owner) || world_player_is_human(t->owner)))
+        return;
+    if (circle == 0)
+        circle = world_circle_at_engine_slab(subtile_slab(t->mappos.x.stl.num), subtile_slab(t->mappos.y.stl.num));
+    if (circle < 5 || circle > 9 || thing_is_creature_digger(t) || wks_set_of_mut(t) != NULL)
+        return;
+    /* C5..9: one, one, two, two, three normal Gems of grades III..VII.
+       A high-level keeper fighter still has room for a Gem from its Treasury. */
+    const int count = min(world_keepsake_creature_slots(t), (circle - 3) / 2);
+    if (count <= 0)
+        return;
+    struct WorldKeepsakeSet *s = wks_new_set(true);
+    if (s == NULL)
+        return;
+    const struct CreatureControl *cc = creature_control_get_from_thing(t);
+    const TbBool full = t->health >= cc->max_health;
+    const uint64_t seed = wks_mix(world_seed() ^ ((uint64_t)t->index << 32) ^ t->creation_turn ^ 0x574B5345ULL);
+    for (int k = 0; k < count; k++)
+    {
+        struct WorldKeepsakeGem *g = &s->gem[k];
+        world_keepsake_roll(g, circle - 2, seed + k);
+        /* Worn only. Never consume an Inventory ID, a drop roll or the encounter RNG. */
+        g->id = 0x80000000u | ((uint32_t)wks_set_id(s) << 8) | (unsigned)(k + 1);
+    }
+    wks_attach(s, t);
+    if (full)
+        t->health = cc->max_health;
 }
 
 TbBool world_keepsake_slot(PlayerNumber p, int inv_slot, struct Thing *creatng, int creature_slot, const char *who)
@@ -969,29 +1249,19 @@ TbBool world_keepsake_slot(PlayerNumber p, int inv_slot, struct Thing *creatng, 
     if (creature_control_invalid(cctrl) || (creature_slot < 0) || (creature_slot >= world_keepsake_creature_slots(creatng)))
         return false;
     struct WorldKeepsakeGem *g = &game.world_keepsakes[p][inv_slot];
-    if (g->id == 0)
+    if (!g->id || (g->flags & WKSF_Locked))
         return false;
     struct WorldKeepsakeSet *s = wks_set_of_mut(creatng);
     if ((s != NULL) && (s->gem[creature_slot].id != 0))
         return false; /* (a slotted gem is never taken out: the slot is full) */
     if (s == NULL)
     {
-        for (int i = 0; i < WKS_SETS; i++)
-            if (game.world_keepsake_sets[i].flags == 0)
-            {
-                s = &game.world_keepsake_sets[i];
-                break;
-            }
+        s = wks_new_set(false);
         if (s == NULL)
         {
             WARNLOG("Keepsakes: no free set for a creature's gems (%d sets)", WKS_SETS);
             return false;
         }
-        wks_set_free(s);
-        s->key = (uint16_t)(s->key + 1);
-        if (s->key == 0)
-            s->key = 1;
-        s->flags = WKSS_Used;
     }
     char name[80];
     world_keepsake_name(g, name, sizeof(name));
@@ -1017,7 +1287,7 @@ void world_keepsake_send_slot(int inv_slot, const struct Thing *creatng, int cre
     const struct WorldKeepsakeGem *g = &game.world_keepsakes[player->id_number][inv_slot];
     const uint32_t par1 = (uint32_t)creatng->index | ((uint32_t)creature_slot << 16) |
         ((uint32_t)(creatng->creation_turn & 0xFF) << 24);
-    const uint32_t par2 = (uint32_t)inv_slot | ((g->id & 0xFFFFu) << 8) | ((uint32_t)WksPk_Slot << 24);
+    const uint32_t par2 = (uint32_t)inv_slot | ((g->id & 0xFFFFu) << 8) | ((uint32_t)(g->grade == WKS_GRADE_CURSED ? WksPk_ConfirmCurse : WksPk_Slot) << 24);
     set_players_packet_action(player, PckA_WorldKeepsake, par1, par2, 0, 0);
 }
 
@@ -1035,7 +1305,7 @@ TbBool world_keepsake_ai_slot(PlayerNumber p)
     for (int i = 0; i < WKS_SLOTS; i++)
     {
         const struct WorldKeepsakeGem *g = &game.world_keepsakes[p][i];
-        if ((g->id != 0) && (g->grade != WKS_GRADE_CURSED) &&
+        if ((g->id != 0) && !(g->flags & (WKSF_Locked|WKSF_Favourite)) && (g->grade != WKS_GRADE_CURSED) &&
             ((best_gem < 0) || (wks_gem_worth(g) > wks_gem_worth(&game.world_keepsakes[p][best_gem]))))
             best_gem = i;
     }
@@ -1299,13 +1569,18 @@ long world_keepsake_stat(const struct Thing *creatng, int stat, long value)
 {
     if ((stat == WksS_Defence) && (wks_sunder_live != 0))
         value = max(0L, value - world_keepsake_sunder_stacks(creatng)); /* Destruction's stacks on it */
+    return world_keepsake_equipped_stat(creatng, stat, value);
+}
+
+long world_keepsake_equipped_stat(const struct Thing *creatng, int stat, long value)
+{
     const struct WorldKeepsakeGem *worn[WKS_SLOTS + WKS_WORN_SLOTS];
     const int n = wks_worn(creatng, worn, WKS_SLOTS + WKS_WORN_SLOTS);
     if (n == 0)
         return value;
     long flat = 0, pct = 0;
     for (int i = 0; i < n; i++)
-        for (int k = 0; k < 2; k++)
+        for (int k = 0; k < 3; k++)
             if (worn[i]->stat[k] == stat)
             {
                 if (worn[i]->pct & (1u << k))
@@ -1313,28 +1588,55 @@ long world_keepsake_stat(const struct Thing *creatng, int stat, long value)
                 else
                     flat += worn[i]->val[k];
             }
-    return value + flat + value * pct / 100;
+    const long base = value;
+    value += flat + value * pct / 100;
+    if (stat == WksS_Armour)
+        value = min(value, max(base, WKS_ARMOUR_CAP));
+    if (stat == WksS_Health && world_keepsake_curse(creatng,WksC_Blood)) return max(1,value*70/100);
+    if (stat == WksS_Armour && world_keepsake_curse(creatng,WksC_Glass)) return value/2;
+    return value;
 }
 
 int world_keepsake_passive(const struct Thing *creatng, int passive)
 {
     const struct WorldKeepsakeGem *worn[WKS_SLOTS + WKS_WORN_SLOTS];
     const int n = wks_worn(creatng, worn, WKS_SLOTS + WKS_WORN_SLOTS);
-    int v = 0;
-    for (int i = 0; i < n; i++)
-        if (worn[i]->passive == passive)
-        {
-            /* chances and set effects: the best counts (two Displacements don't make 40%); amounts add up */
-            const TbBool best_only = (passive == WksP_Knockback) || (passive == WksP_Rupture) ||
-                (passive == WksP_Displacement) || (passive == WksP_Hate) || (passive == WksP_SpellPower);
-            v = best_only ? max(v, (int)worn[i]->pval) : v + worn[i]->pval;
-        }
-    return v;
+    int total=0, best=0;
+    for (int i=0;i<n;i++) {
+        int value=worn[i]->passive==passive ? worn[i]->pval :
+            worn[i]->passive2==passive ? worn[i]->pval2 : 0;
+        best=max(best,value);
+        total+=value;
+    }
+    if (passive>=WksP_Knockback && passive!=WksP_Destruction) return best;
+    return best+(total-best)/2;
+}
+
+int world_keepsake_curse(const struct Thing *t,int curse)
+{
+    const struct WorldKeepsakeSet *s = wks_set_of_mut(t);
+    if (s) for (int k=0;k<WKS_WORN_SLOTS;k++)
+        if (s->gem[k].id && s->gem[k].curse==curse) return 1;
+    return 0;
+}
+
+/* Like Sunder, short-lived on-hit debuffs expire on reload. */
+struct WksHex { GameTurn born,until; int mark,corrupt; };
+static struct WksHex wks_hex[THINGS_COUNT];
+static int wks_debuff(const struct Thing *t,TbBool mark)
+{
+    const struct WksHex *h=&wks_hex[t->index];
+    if (h->born!=t->creation_turn || h->until<=game.play_gameturn) return 0;
+    return mark ? h->mark : h->corrupt;
 }
 
 void world_keepsake_reset_time(const struct Thing *creatng, int32_t *ritime)
 {
-    const int pct = world_keepsake_passive(creatng, WksP_AttackSpeed);
+    int pct = world_keepsake_passive(creatng, WksP_AttackSpeed);
+    const struct WorldKeepsakeSet *s=wks_set_of_mut(creatng);
+    if (s && s->frenzy_until>game.play_gameturn) pct+=world_keepsake_passive(creatng,WksP_Bloodlust);
+    if (world_keepsake_curse(creatng,WksC_Berserker)) pct+=75;
+    pct=min(pct,100);
     if ((pct <= 0) || (*ritime <= 1))
         return;
     *ritime = (int32_t)max(1L, (long)*ritime * 100L / (100L + pct));
@@ -1361,10 +1663,11 @@ long world_keepsake_resist(const struct Thing *trgtng, int passive, long damage)
         return damage;
     if (passive == WksP_ElectricRes && creature_is_immune_to_spell_effect(trgtng, CSAfF_Electricity))
         return 0;
-    const int r = world_keepsake_passive(trgtng, passive);
+    int r = world_keepsake_passive(trgtng, passive);
+    r = r*(100-wks_debuff(trgtng,false))/100;
     if (r <= 0)
         return damage;
-    return max(1L, damage - r); /* (a blow still lands: at least 1) */
+    return max((damage+9)/10, damage-r);
 }
 
 long world_keepsake_resist_shot(const struct Thing *trgtng, long shot_model, long damage)
@@ -1445,18 +1748,21 @@ static void wks_rupture(struct Thing *shooter, struct Thing *trgtng, int seconds
         return;
     for (int i = 0; i < CREATURE_MAX_SPELLS_CASTED_AT; i++)
         if (tcctrl->casted_spells[i].spkind == (SpellKind)slow)
-            tcctrl->casted_spells[i].duration = (GameTurnDelta)(seconds * WKS_TPS);
+            tcctrl->casted_spells[i].duration = world_keepsake_duration(trgtng,seconds*WKS_TPS,slow);
 }
+
+#include "world_gem_effects.inc"
 
 void world_keepsake_melee_hit(struct Thing *shooter, struct Thing *trgtng, long damage_done)
 {
     if (!world_mode_active() || !thing_exists(shooter) || (shooter->class_id != TCls_Creature) || !thing_exists(trgtng))
         return;
+    wks_after_hit(shooter,trgtng,damage_done,false,false);
     const int steal = world_keepsake_passive(shooter, WksP_Lifesteal);
     if ((steal > 0) && (damage_done > 0) && (shooter->health > 0))
     {
         const struct CreatureControl *cctrl = creature_control_get_from_thing(shooter);
-        const long gain = min((long)steal, damage_done);
+        const long gain = min((long)steal, max(0,damage_done/2 - wks_leech(shooter,damage_done,false)));
         if (!creature_control_invalid(cctrl))
             shooter->health = (HitPoints)min((long)cctrl->max_health, (long)shooter->health + gain);
     }
@@ -1489,8 +1795,9 @@ void world_keepsake_melee_hit(struct Thing *shooter, struct Thing *trgtng, long 
         world_intimidate_hate(trgtng, shooter); /* Hate: the blow draws the enemy onto it */
 }
 
-void world_keepsake_shot_hit(struct Thing *shooter, struct Thing *trgtng, long damage_done)
+void world_keepsake_shot_hit(struct Thing *shooter, struct Thing *trgtng, long damage_done, TbBool magic)
 {
+    wks_after_hit(shooter,trgtng,damage_done,magic,!magic);
     if (!world_mode_active() || !thing_exists(shooter) || (shooter->class_id != TCls_Creature) || !thing_exists(trgtng) ||
         (trgtng->class_id != TCls_Creature) || (trgtng->health <= 0) || (damage_done <= 0) ||
         !players_are_enemies(shooter->owner, trgtng->owner))
@@ -1512,10 +1819,11 @@ TbBool world_keepsake_dodges(struct Thing *trgtng, const struct Thing *shooter)
 /** A daily spell's ability (its instance; 0: none in the config). */
 static long wks_spell_instance(int spell)
 {
-    static long inst[WksSp_Count] = { 0, -2, -2 };
+    static long inst[WksSp_Count];
     if ((spell <= 0) || (spell >= WksSp_Count))
         return 0;
-    if (inst[spell] == -2)
+    if (!spell_instances[spell]) return 0;
+    if (!inst[spell])
     {
         inst[spell] = get_id(instance_desc, spell_instances[spell]);
         if ((inst[spell] <= 0) || (inst[spell] >= INSTANCE_TYPES_MAX))
@@ -1545,7 +1853,7 @@ long world_keepsake_shot_damage(const struct Thing *firing, long shot_model, lon
 void world_keepsake_instance_used(struct Thing *creatng, long inst_idx)
 {
     struct WorldKeepsakeSet *s = wks_set_of_mut(creatng);
-    if ((s == NULL) || (s->lent == 0) || netstate_is_client()) /* mp: server */
+    if (inst_idx<=0 || (s == NULL) || (s->lent == 0) || netstate_is_client()) /* mp: server */
         return;
     const uint16_t today = (uint16_t)wks_today();
     for (int sp = 1; sp < WksSp_Count; sp++)
@@ -1564,6 +1872,12 @@ void world_keepsake_instance_used(struct Thing *creatng, long inst_idx)
             if (s->uses[k] < spell_casts[sp])
             {
                 s->uses[k]++;
+                if (!world_keepsake_spell_left(s,sp)) {
+                    struct CreatureControl *c=creature_control_get_from_thing(creatng);
+                    c->instance_available[inst_idx]=false;
+                    s->lent &= ~(1u<<sp);
+                    creature_increase_available_instances(creatng);
+                }
                 SYNCLOG("Keepsakes: %s index %d of keeper %d casts its gem's %s (%d left today)", thing_model_name(creatng),
                     (int)creatng->index, (int)creatng->owner, spell_names[sp], world_keepsake_spell_left(s, sp));
                 break;
@@ -1596,7 +1910,7 @@ static void wks_spells_tend(struct WorldKeepsakeSet *s, struct Thing *creatng)
         if ((left > 0) && !lent && !cctrl->instance_available[inst])
         {
             cctrl->instance_available[inst] = true;
-            s->lent |= (uint8_t)(1u << sp);
+            s->lent |= 1u << sp;
             SYNCLOG("Keepsakes: %s index %d of keeper %d can cast its gem's %s (%d times today)", thing_model_name(creatng),
                 (int)creatng->index, (int)creatng->owner, spell_names[sp], left);
         } else if ((left > 0) && lent && !cctrl->instance_available[inst])
@@ -1604,7 +1918,7 @@ static void wks_spells_tend(struct WorldKeepsakeSet *s, struct Thing *creatng)
             cctrl->instance_available[inst] = true; /* (its abilities were made anew: a level, a thaw) */
         } else if ((left <= 0) && lent)
         {
-            s->lent &= (uint8_t)~(1u << sp);
+            s->lent &= ~(1u << sp);
             cctrl->instance_available[inst] = false;
             creature_increase_available_instances(creatng); /* (it keeps the spell if it has learnt it itself) */
             SYNCLOG("Keepsakes: %s index %d of keeper %d has cast its gem's %s all its times today",
@@ -1640,6 +1954,7 @@ TbBool world_keepsake_worn_spell_text(const struct Thing *creatng, int k, char *
  *  spells. */
 static void wks_sets_tend(void)
 {
+    guardian_count=0;
     for (int i = 0; i < WKS_SETS; i++)
     {
         struct WorldKeepsakeSet *s = &game.world_keepsake_sets[i];
@@ -1665,6 +1980,11 @@ static void wks_sets_tend(void)
         }
         s->owner = (uint8_t)t->owner;
         wks_spells_tend(s, t);
+        if (world_keepsake_passive(t,WksP_Guardian)) guardians[guardian_count++]=t->index;
+        if ((game.play_gameturn & 63)==0 && t->health>0 && !cctrl->combat_flags && !cctrl->battle_id) {
+            int regen=world_keepsake_passive(t,WksP_Regen);
+            if (regen) wks_heal(t,max(1,cctrl->max_health*regen/100));
+        }
     }
 }
 
@@ -1682,7 +2002,7 @@ void world_keepsake_turn(void)
         e = getenv("KFX_KEEPSAKE_GIVE");
         give = (e != NULL) ? max(0, min(WKS_SLOTS, atoi(e))) : 0;
         const char *comma = (e != NULL) ? strchr(e, ',') : NULL;
-        give_grade = (comma != NULL) ? max(1, min(WKS_GRADE_MADE, atoi(comma + 1))) : 1;
+        give_grade = (comma != NULL) ? max(1, min(WKS_GRADE_CURSED, atoi(comma + 1))) : 1;
     }
     if (!world_mode_active() || netstate_is_client()) /* mp: server */
         return;
@@ -1720,23 +2040,24 @@ void world_keepsake_turn(void)
             continue;
         laid = true;
         /* a ring two slabs round the Heart: its room's floor */
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < WKS_COLOURS; i++)
         {
             char name[COMMAND_WORD_LEN];
-            snprintf(name, sizeof(name), "KEEPSAKE_DIAMOND%s", keepsake_suffix[i]);
+            snprintf(name, sizeof(name), "KEEPSAKE_DIAMOND%s", keepsake_suffix[i<8 ? i : 0]);
             const long model = get_id(object_desc, name);
             if (model <= 0)
             {
                 WARNLOG("Keepsakes: no %s object (levels/endless_cfgs/objects.cfg)", name);
                 continue;
             }
-            const double a = (double)i * 2.0 * 3.14159265358979 / 8.0;
+            const double a = (double)i * 2.0 * 3.14159265358979 / WKS_COLOURS;
             struct Coord3d pos;
             pos.x.val = heart->mappos.x.val + (MapCoord)lround(2.0 * COORD_PER_STL * 3 * cos(a));
             pos.y.val = heart->mappos.y.val + (MapCoord)lround(2.0 * COORD_PER_STL * 3 * sin(a));
             pos.z.val = 0;
             pos.z.val = get_floor_height_at(&pos);
             struct Thing *t = create_object(&pos, (ThingModel)model, game.neutral_player_num, -1);
+            world_keepsake_mark(t,colour_grade[i],0);
             SYNCLOG("Keepsakes test: %s by keeper %d at (%ld,%ld,%ld) %s", name, (int)p, (long)pos.x.val,
                     (long)pos.y.val, (long)pos.z.val, thing_is_invalid(t) ? "FAILED" : "laid");
         }
@@ -1744,14 +2065,13 @@ void world_keepsake_turn(void)
 }
 
 /******************************************************************************/
-/* the save: "KSK2" = { magic, gems, players, sets, a set's bytes }, each player's count of gems found, then each gem
-   { player, slot, id(4), grade, flags, stat x2, val x2, pct, passive, pval, found_day(2), holder(2), spell }, then each
-   used set { its number (2), struct WorldKeepsakeSet }. "KSK1" (before Grade II): 12 bytes' head, gems of 19 bytes, no
-   sets. */
+/* KSK3: header, found counts and shield budgets, packed slot records and
+ * numbered sets. KSK1 and KSK2 use the separate legacy decoder below. */
 #define WKS_SAVE_MAGIC1 0x314B534Bu /* "KSK1" */
-#define WKS_SAVE_MAGIC 0x324B534Bu  /* "KSK2" */
+#define WKS_SAVE_MAGIC 0x334B534Bu /* KSK3: packed gems, extended sets and shield reserve */
+#define WKS_SAVE_MAGIC2 0x324B534Bu  /* "KSK2" */
 #define WKS_REC_BYTES1 19
-#define WKS_REC_BYTES 20
+#define WKS_REC_BYTES (2 + sizeof(struct WorldKeepsakeGem))
 #define WKS_HEAD_BYTES 20
 
 static int wks_used_sets(void)
@@ -1774,7 +2094,7 @@ size_t world_keepsake_save_size(void)
         n += (size_t)world_keepsake_count(p);
     }
     const size_t sets = (size_t)wks_used_sets();
-    return (!any && (n == 0) && (sets == 0)) ? 0 : WKS_HEAD_BYTES + (size_t)PLAYERS_MAX * 4 + n * WKS_REC_BYTES +
+    return (!any && (n == 0) && (sets == 0)) ? 0 : WKS_HEAD_BYTES + (size_t)PLAYERS_MAX * 8 + n * WKS_REC_BYTES +
         sets * (2 + sizeof(struct WorldKeepsakeSet));
 }
 
@@ -1784,6 +2104,8 @@ void world_keepsake_save(uint8_t *buf)
     uint8_t *at = buf + WKS_HEAD_BYTES;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++, at += 4)
         memcpy(at, &game.world_keepsake_found[p], 4);
+    memcpy(at,shield_debt_until,sizeof(shield_debt_until));
+    at += sizeof(shield_debt_until);
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         for (int i = 0; i < WKS_SLOTS; i++)
         {
@@ -1792,19 +2114,7 @@ void world_keepsake_save(uint8_t *buf)
                 continue;
             at[0] = (uint8_t)p;
             at[1] = (uint8_t)i;
-            memcpy(at + 2, &g->id, 4);
-            at[6] = g->grade;
-            at[7] = g->flags;
-            at[8] = g->stat[0];
-            at[9] = g->stat[1];
-            at[10] = g->val[0];
-            at[11] = g->val[1];
-            at[12] = g->pct;
-            at[13] = g->passive;
-            at[14] = g->pval;
-            memcpy(at + 15, &g->found_day, 2);
-            memcpy(at + 17, &g->holder, 2);
-            at[19] = g->spell;
+            memcpy(at+2,g,sizeof(*g));
             at += WKS_REC_BYTES;
             head[1]++;
         }
@@ -1830,6 +2140,9 @@ void world_keepsake_reset(void)
     memset(game.world_keepsakes, 0, sizeof(game.world_keepsakes));
     memset(game.world_keepsake_found, 0, sizeof(game.world_keepsake_found));
     memset(game.world_keepsake_sets, 0, sizeof(game.world_keepsake_sets));
+    guardian_count=0;
+    memset(wks_hex,0,sizeof(wks_hex));
+    memset(shield_debt_until,0,sizeof(shield_debt_until));
     memset(wks_fall_turn, 0, sizeof(wks_fall_turn));
     memset(wks_lucky, 0, sizeof(wks_lucky));
     memset(wks_sunder, 0, sizeof(wks_sunder));
@@ -1840,6 +2153,22 @@ void world_keepsake_reset(void)
     models_looked = false;
 }
 
+/* KSK1 inventories had no spell. KSK2 wrote it last in the inventory,
+ * but before the day in the worn set. Never reinterpret old black as cyan. */
+static void wks_legacy_gem(struct WorldKeepsakeGem *g,const uint8_t *old,int format)
+{
+    memcpy(&g->id,old,4);
+    g->grade=old[4]==8 ? WKS_GRADE_CURSED : old[4];
+    g->flags=old[5];
+    memcpy(g->stat,old+6,2);
+    memcpy(g->val,old+8,2);
+    g->pct=old[10];
+    g->passive=old[11];
+    g->pval=old[12];
+    g->spell=format==0 ? 0 : old[format==2 ? 13 : 17];
+    memcpy(&g->found_day,old+13+(format==2),2);
+}
+
 TbBool world_keepsake_load(const uint8_t *buf, size_t len)
 {
     world_keepsake_reset();
@@ -1848,15 +2177,18 @@ TbBool world_keepsake_load(const uint8_t *buf, size_t len)
         return false;
     memcpy(head, buf, 12);
     const TbBool v1 = (head[0] == WKS_SAVE_MAGIC1);
-    if (!v1 && ((head[0] != WKS_SAVE_MAGIC) || (len < WKS_HEAD_BYTES)))
+    const TbBool v2 = head[0] == WKS_SAVE_MAGIC2;
+    if (!v1 && !v2 && ((head[0] != WKS_SAVE_MAGIC) || (len < WKS_HEAD_BYTES)))
         return false;
+    if (!v1 && len < WKS_HEAD_BYTES) return false;
     if (!v1)
         memcpy(head, buf, WKS_HEAD_BYTES);
-    const size_t head_bytes = v1 ? 12 : WKS_HEAD_BYTES, rec_bytes = v1 ? WKS_REC_BYTES1 : WKS_REC_BYTES;
-    if ((head[2] == 0) || (head[2] > 255) || (len < head_bytes + (size_t)head[2] * 4 + (size_t)head[1] * rec_bytes))
+    const size_t head_bytes = v1 ? 12 : WKS_HEAD_BYTES, rec_bytes = v1 ? WKS_REC_BYTES1 : v2 ? 20 : WKS_REC_BYTES;
+    const size_t base = head_bytes + (size_t)head[2]*(v1||v2 ? 4 : 8);
+    if ((head[2] == 0) || (head[2] > 255) || len < base || head[1] > (len-base)/rec_bytes)
         return false;
-    if (!v1 && ((head[4] != sizeof(struct WorldKeepsakeSet)) ||
-        (len < head_bytes + (size_t)head[2] * 4 + (size_t)head[1] * rec_bytes + (size_t)head[3] * (2 + head[4]))))
+    if (!v1 && ((head[4] != (v2 ? 96 : sizeof(struct WorldKeepsakeSet))) ||
+        (head[3] > (len-base-head[1]*rec_bytes)/(2+head[4]))))
     {
         WARNLOG("Keepsakes: the saved creatures' sets don't fit this game (%lu bytes a set): the Inventories only",
             (unsigned long)head[4]);
@@ -1866,38 +2198,39 @@ TbBool world_keepsake_load(const uint8_t *buf, size_t len)
     for (uint32_t p = 0; p < head[2]; p++, at += 4)
         if (p < PLAYERS_MAX)
             memcpy(&game.world_keepsake_found[p], at, 4);
+    if (!v1 && !v2) {
+        memcpy(shield_debt_until,at,min(head[2],PLAYERS_MAX)*4);
+        at+=head[2]*4;
+    }
     for (uint32_t r = 0; r < head[1]; r++, at += rec_bytes)
     {
         const int p = at[0], i = at[1];
         if ((p >= PLAYERS_MAX) || (i >= WKS_SLOTS))
             continue;
         struct WorldKeepsakeGem *g = &game.world_keepsakes[p][i];
-        memcpy(&g->id, at + 2, 4);
-        g->grade = at[6];
-        g->flags = at[7];
-        g->stat[0] = at[8];
-        g->stat[1] = at[9];
-        g->val[0] = at[10];
-        g->val[1] = at[11];
-        g->pct = at[12];
-        g->passive = at[13];
-        g->pval = at[14];
-        memcpy(&g->found_day, at + 15, 2);
-        memcpy(&g->holder, at + 17, 2);
-        g->spell = v1 ? 0 : at[19];
+        if (v1 || v2) wks_legacy_gem(g,at+2,v2);
+        else memcpy(g,at+2,sizeof(*g));
         g->flags &= (uint8_t)~WKSF_Equipped;
         g->holder = 0;
         if ((g->grade < 1) || (g->grade > WKS_GRADE_CURSED))
             memset(g, 0, sizeof(*g));
     }
-    for (uint32_t r = 0; r < head[3]; r++, at += 2 + sizeof(struct WorldKeepsakeSet))
+    for (uint32_t r = 0; r < head[3]; r++, at += 2 + head[4])
     {
         uint16_t id;
         memcpy(&id, at, 2);
         if ((id < 1) || (id > WKS_SETS))
             continue;
         struct WorldKeepsakeSet *s = &game.world_keepsake_sets[id - 1];
-        memcpy(s, at + 2, sizeof(*s));
+        if (!v2) memcpy(s,at+2,sizeof(*s));
+        else {
+            const uint8_t *old=at+2;
+            memcpy(s,old,10);
+            s->lent=old[10];
+            memcpy(s->uses,old+12,4);
+            memcpy(s->use_day,old+16,8);
+            for (int k=0;k<WKS_WORN_SLOTS;k++) wks_legacy_gem(&s->gem[k],old+24+18*k,2);
+        }
         if ((s->flags & WKSS_Held) != 0)
             wks_set_free(s); /* (its creature lay dead for a Monk: the Monks' waiting isn't saved, so it stays dead) */
     }

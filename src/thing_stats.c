@@ -913,8 +913,8 @@ long calculate_correct_creature_armour(const struct Thing *thing)
         unsigned short modifier = dungeon->modifier.armour;
         max_param = (max_param * modifier) / 100;
     }
-    /* endless: Keepsakes, after the 80% cap on purpose (the user, 2026-12-16: "Should Keepsake armour be allowed past the
-       80% armour cap? Yes"); 255 stays the top */
+    /* Endless: Gems can exceed ordinary Armour's cap, up to WKS_ARMOUR_CAP.
+       Existing non-Gem modifiers retain their own limit. */
     max_param = world_keepsake_stat(thing, WksS_Armour, max_param);
     // Value cannot exceed 255 with modifier.
     if (max_param >= 255)
@@ -1011,7 +1011,7 @@ GoldAmount calculate_correct_creature_pay_base(const struct Thing *thing)
 GoldAmount calculate_correct_creature_pay(const struct Thing *thing)
 {
     const GoldAmount wage = world_misdeeds_pay(thing, calculate_correct_creature_pay_base(thing));
-    return undead_player_creature(thing) ? 2 * wage : wage; /* endless: Contracts */
+    return (undead_player_creature(thing) ? 2 * wage : wage) * (world_keepsake_curse(thing,WksC_Greed) ? 4 : 1); /* endless: Contracts */
 }
 
 GoldAmount calculate_correct_creature_training_cost(const struct Thing *thing)
@@ -1219,7 +1219,8 @@ static HitPoints apply_damage_to_creature(struct Thing *thing, HitPoints dmg, Tb
         cdamage -= spent;
         if (!cdamage) return 0;
     }
-    // Apply damage to the thing.
+    cdamage = world_keepsake_absorb(thing,cdamage);
+    if (!cdamage) return 0;
     thing->health -= cdamage;
     thing->last_turn_damaged = get_gameturn() + 1;
     // Red palette if the possessed creature is hit very strong.

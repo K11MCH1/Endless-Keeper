@@ -34,6 +34,8 @@ struct WorldArmy {
 double world_threat_power(ThingModel model, int level);
 /** A keeper's army now. */
 void world_threat_army(PlayerNumber plyr_idx, struct WorldArmy *army);
+/** Raid, Siege and garrison budgets count equipped Gems before ranking the strongest ten. */
+void world_threat_equipped_army(PlayerNumber plyr_idx, struct WorldArmy *army);
 /** The level wild packs and raid followers are measured against: the army's upper quarter (1 for none). */
 int world_threat_upper_level(PlayerNumber plyr_idx);
 int world_threat_equivalent_level(PlayerNumber p, int floor_level, int cap);

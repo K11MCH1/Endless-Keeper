@@ -134,4 +134,5 @@ SAVE_STRUCT(PacketSaveHead, struct PacketSaveHead,
     SAVE_STRING(struct PacketSaveHead, world_seed),  /* endless world seed text; missing in older replays */
     SAVE_FIELD(struct PacketSaveHead, players_in_use, SV_U8),  /* more than 16 players; missing in older replays: 0 */
     SAVE_FIELD(struct PacketSaveHead, world_generator_version, SV_U8),
+    SAVE_STRING(struct PacketSaveHead, world_options),
 );

@@ -37,6 +37,7 @@
 #include "world_gen.h"
 #include "world_caretaker.h"
 #include "world_circles.h"
+#include "world_keepsake.h"
 #include "world_daynight.h"
 #include <math.h>
 #include <stdio.h>
@@ -460,7 +461,8 @@ static void al_fire_stage(struct AlEntry *e)
     }
     world_load_chunks_round(lx, ly, 1);
     /* as strong as the fortress: its circle's level (as strongholds' heroes), its kinds by its depth */
-    const int top = world_circles_level_at_world(e->fx, e->fy, 1, NULL) + world_coop_level_bonus(p);
+    int circle = 1;
+    const int top = world_circles_level_at_world(e->fx, e->fy, 1, &circle) + world_coop_level_bonus(p);
     const double depth = world_dist_to_nearest_start(e->fx, e->fy);
     const char *kinds[AL_KINDS];
     int nk = 0;
@@ -495,6 +497,7 @@ static void al_fire_stage(struct AlEntry *e)
         struct Thing *h = al_hero(name, lx, ly, (k == 0) ? base + 1 : base, k);
         if (thing_is_invalid(h))
             continue;
+        world_keepsake_equip_enemy(h, circle);
         struct CreatureControl *cctrl = creature_control_get_from_thing(h);
         if (creature_control_invalid(cctrl))
         {

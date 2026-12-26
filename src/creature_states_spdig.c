@@ -1031,7 +1031,7 @@ long digger_work_experience(struct Thing* spdigtng)
 {
     if (creature_can_gain_experience(spdigtng))
     {
-        return game.conf.rules[spdigtng->owner].workers.digger_work_experience;
+        return game.conf.rules[spdigtng->owner].workers.digger_work_experience * (1+world_keepsake_curse(spdigtng,WksC_Greed));
     }
     return 0;
 }
@@ -2035,7 +2035,7 @@ short creature_drops_crate_in_workshop(struct Thing *thing)
     set_start_state(thing);
     if ((game.conf.rules[thing->owner].workers.digger_work_experience != 0) && !world_creature_growth_frozen(thing))
     {
-        cctrl->exp_points += game.conf.rules[thing->owner].workers.digger_work_experience;
+        cctrl->exp_points += game.conf.rules[thing->owner].workers.digger_work_experience * (1+world_keepsake_curse(thing,WksC_Greed));
         check_experience_upgrade(thing);
     }
     return 1;

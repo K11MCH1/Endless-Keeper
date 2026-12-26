@@ -48,7 +48,7 @@ struct WorldTradeSlot {
     uint8_t kind;        /* WTrK_* */
     uint16_t cr_model;    /* ThingModel for Creature/Prisoner */
     uint8_t cr_level;    /* 1..10 */
-    uint8_t gem_grade;   /* 1..8 for Gem */
+    uint8_t gem_grade;   /* 1..10 for Gem */
     uint16_t ref_id;     /* ThingIndex (Creature/Prisoner) or inventory slot (Gem) */
     uint16_t pad;
     int32_t creation_turn; /* distinguish recycled creature slots */
@@ -57,11 +57,11 @@ struct WorldTradeSlot {
     /* Mirror of WorldKeepsakeGem fields so both thin clients can render gem title + full tooltip */
     uint32_t gem_id;
     uint8_t gem_flags;
-    uint8_t gem_stat[2];
-    uint8_t gem_val[2];
+    uint8_t gem_stat[3];
+    uint8_t gem_val[3];
     uint8_t gem_pct;
     uint8_t gem_passive;
-    uint8_t gem_pval;
+    uint8_t gem_pval, gem_passive2, gem_pval2, gem_curse, gem_boss;
     uint8_t gem_spell;
     uint16_t gem_found_day;
 };

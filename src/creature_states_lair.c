@@ -50,6 +50,7 @@
 #include "world_colours.h"
 #include "world_progress.h"
 #include "world_undead.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -695,7 +696,7 @@ short creature_sleep(struct Thing *thing)
     {
         if (creature_can_gain_experience(thing))
         {
-            cctrl->exp_points += XP;
+            cctrl->exp_points += XP * (1+world_keepsake_curse(thing,WksC_Greed));
             check_experience_upgrade(thing);
         }
     }

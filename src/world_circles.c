@@ -21,6 +21,7 @@
 #include "pre_inc.h"
 #include "world_circles.h"
 #include "world_stream.h"
+#include "world_game_rules.h"
 #include "world_wild.h"
 #include "world_attract.h"
 #include "world_threat.h"
@@ -152,19 +153,7 @@ static void wc_test_read(void)
 
 int world_circle_of_distance(double distance)
 {
-    if (!(distance > 0.0))
-        return 1;
-    /* growing widths (2026-11-11; every circle was 250 wide, which the user found too short): the n-th circle is
-       n * 250 slabs wide, so they end at 250, 750, 1500, 2500, 3750, 5250, 7000 and 9000 slabs; the ninth is
-       everything beyond */
-    double end = 0.0;
-    for (int circle = 1; circle < WC_CIRCLES; circle++)
-    {
-        end += (double)circle * WC_CIRCLE_SLABS;
-        if (distance < end)
-            return circle;
-    }
-    return WC_CIRCLES;
+    return wg_circle(world_generation_options(), distance);
 }
 
 static double wc_distance(int64_t wx, int64_t wy)

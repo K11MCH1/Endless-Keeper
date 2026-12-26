@@ -65,6 +65,7 @@
 #include "world_pentagram_hooks.h"
 #include "world_outpost.h"
 #include "world_undead.h"
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -260,6 +261,7 @@ TbBool creature_has_other_attackers(const struct Thing *fightng, ThingModel enmo
 
 TbBool creature_is_actually_scared(const struct Thing *creatng, const struct Thing *enmtng)
 {
+    if (world_keepsake_curse(creatng,WksC_Berserker)) return false;
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     struct CreatureModelConfig* enm_crconf = creature_stats_get_from_thing(enmtng);
     // Neutral creatures are not easily scared, as they shouldn't have enemies

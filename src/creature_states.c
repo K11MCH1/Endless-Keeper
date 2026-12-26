@@ -109,6 +109,7 @@
 #include "creature_cube.h"
 #include "world_undead.h"
 #include <limits.h>
+#include "world_keepsake.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -4463,7 +4464,7 @@ TbBool process_creature_hunger(struct Thing *thing)
     if ((crconf->hunger_rate == 0) || creature_under_spell_effect(thing, CSAfF_Freeze) || is_neutral_thing(thing))
         return false;
     SYNCDBG(19,"Hungering %s index %d",thing_model_name(thing), (int)thing->index);
-    cctrl->hunger_level += world_rules_hunger_step(thing); /* endless: the world's Game Rules' Hunger (1 elsewhere) */
+    cctrl->hunger_level += world_rules_hunger_step(thing) * (1+2*world_keepsake_curse(thing,WksC_Ravenous)); /* endless: the world's Game Rules' Hunger (1 elsewhere) */
     if (!hunger_is_creature_hungry(thing))
         return false;
     // HungerHealthLoss is disabled if set to 0 on rules.cfg.

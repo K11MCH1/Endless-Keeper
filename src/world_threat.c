@@ -7,6 +7,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_threat.h"
+#include "world_keepsake.h"
 #include "thing_stats.h"
 
 #include <stdlib.h>
@@ -54,7 +55,53 @@ static int cmp_int(const void *a, const void *b)
     return *(const int *)a - *(const int *)b;
 }
 
-static void measure_army(PlayerNumber plyr_idx, struct WorldArmy *army, int fixed_level)
+/* Price only part of permanent gains so better equipment remains an advantage.
+ * Ignore current HP, temporary spells and nearby allies. Count the fraction of
+ * ordinary damage stopped, not the near-singular effective HP at high Armour. */
+static double equipment_factor(const struct Thing *t, CrtrExpLevel level)
+{
+    const struct WorldKeepsakeSet *set = world_keepsake_set_of(t);
+    if (!set)
+        return 1.0;
+    const struct CreatureModelConfig *cfg = creature_stats_get_from_thing(t);
+    const long hp = compute_creature_max_health(cfg->health, level);
+    const long str = compute_creature_max_strength(cfg->strength, level);
+    const long armour = min(204L, compute_creature_max_armour(cfg->armour, level));
+    const long geared = world_keepsake_equipped_stat(t, WksS_Armour, armour);
+    double gain = 0.30 * (world_keepsake_equipped_stat(t, WksS_Health, hp) - hp) / max(1L, hp)
+                + 0.30 * (world_keepsake_equipped_stat(t, WksS_Strength, str) - str) / max(1L, str)
+                + 0.20 * (geared - armour) / (256 - armour);
+    const long base[] = {compute_creature_max_defense(cfg->defense, level),
+        compute_creature_max_dexterity(cfg->dexterity, level), cfg->luck};
+    for (int i = 0; i < 3; i++)
+    {
+        const long value = world_keepsake_equipped_stat(t, WksS_Defence + i, base[i]);
+        const long cap = i == 2 ? 100 : 255;
+        gain += 0.10 * (min(cap, value) - min(cap, base[i])) / cap;
+    }
+    /* Small allowances for situational effects. Price a repeated power once. */
+    TbBool passive[WksP_Count] = {0}, spell[WksSp_Count] = {0}, curse[WksC_Count] = {0};
+    for (int k = 0; k < WKS_WORN_SLOTS; k++)
+    {
+        const struct WorldKeepsakeGem *g = &set->gem[k];
+        if (!g->id)
+            continue;
+        if (g->passive < WksP_Count) passive[g->passive] = true;
+        if (g->passive2 < WksP_Count) passive[g->passive2] = true;
+        if (g->spell < WksSp_Count) spell[g->spell] = true;
+        if (g->curse < WksC_Count) curse[g->curse] = true;
+    }
+    for (int i = 1; i < WksP_Count; i++) gain += passive[i] ? 0.03 : 0;
+    for (int i = 1; i < WksSp_Count; i++) gain += spell[i] ? 0.02 : 0;
+    if (curse[WksC_Blood]) gain += 0.15;
+    if (curse[WksC_Glass]) gain += 0.10;
+    if (curse[WksC_Berserker]) gain += 0.15;
+    if (curse[WksC_Ravenous]) gain += 0.05;
+    if (curse[WksC_Immortal]) gain += 0.05;
+    return 1.0 + min(0.50, max(0.0, gain));
+}
+
+static void measure_army(PlayerNumber plyr_idx, struct WorldArmy *army, int fixed_level, TbBool equipped)
 {
     memset(army, 0, sizeof(*army));
     army->median = army->upper = army->best = 1;
@@ -79,6 +126,8 @@ static void measure_army(PlayerNumber plyr_idx, struct WorldArmy *army, int fixe
                          server made a dungeon of Imps alone look like an army, 2026-12-09 */
         const int lv = fixed_level ? fixed_level : (int)cctrl->exp_level + 1;
         power[n] = world_threat_power(thing->model, lv);
+        if (equipped && cctrl->keepsake_set)
+            power[n] *= equipment_factor(thing, cctrl->exp_level);
         level[n] = lv;
         n++;
     }
@@ -96,7 +145,12 @@ static void measure_army(PlayerNumber plyr_idx, struct WorldArmy *army, int fixe
 
 void world_threat_army(PlayerNumber plyr_idx, struct WorldArmy *army)
 {
-    measure_army(plyr_idx, army, 0);
+    measure_army(plyr_idx, army, 0, false);
+}
+
+void world_threat_equipped_army(PlayerNumber plyr_idx, struct WorldArmy *army)
+{
+    measure_army(plyr_idx, army, 0, true);
 }
 
 /* Compare with this same roster at a uniform level. Re-sort at each trial
@@ -111,7 +165,7 @@ int world_threat_equivalent_level(PlayerNumber p, int floor_level, int cap)
     while (lo < hi)
     {
         int mid = (lo + hi + 1) / 2;
-        measure_army(p, &trial, mid);
+        measure_army(p, &trial, mid, false);
         if (trial.power <= actual.power)
             lo = mid;
         else

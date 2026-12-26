@@ -638,6 +638,118 @@ static void rt_wild_server(void)
 }
 
 /******************************************************************************/
+/* Sample the coastlines on the seed used to tune the Archipelago preset.
+ * Count transitions as well as water so one large sea cannot pass. */
+static void rt_archipelago_server(void)
+{
+    if (game.play_gameturn != 400)
+        return;
+    struct WgWorld *w = world_generator();
+    const struct WgOptions *o = wg_options(w);
+    rt_check("preset", wg_world_seed(w) == 55223557 && wg_value(o, WoSingle) == WgB_FloodedOcean + 1 &&
+        wg_value(o, WoSize) == 25 && wg_value(o, WoIslands) == 50 && wg_value(o, WoOcean) == 500,
+        "seed %s, biome %d, size %d, islands %d, oceans %d", world_seed_text(), wg_value(o, WoSingle),
+        wg_value(o, WoSize), wg_value(o, WoIslands), wg_value(o, WoOcean));
+    int crossings = 0, water = 0, samples = 0;
+    for (int y = -592; y <= 608; y += 100)
+    {
+        int last = -1;
+        for (int x = -592; x <= 608; x += 8)
+        {
+            const int wet = wg_terrain_at(w, x, y) == WgS_Water;
+            if (last >= 0 && wet != last)
+                crossings++;
+            water += wet;
+            samples++;
+            last = wet;
+        }
+    }
+    rt_check("coasts", crossings >= 250 && water * 2 > samples && water * 4 < samples * 3,
+        "%d coast crossings, %d of %d samples are water", crossings, water, samples);
+    rt_done();
+}
+
+/* Exercise a real Create World draft, including generation fields past the
+ * old command line limit and a non-default Circle 1 boundary. */
+static void rt_customworld_server(void)
+{
+    if (game.play_gameturn != 400) return;
+    const struct WgOptions *o=wg_options(world_generator());
+    const int first=world_circle_at_world(132,8), second=world_circle_at_world(133,8);
+    rt_check("width",first==1 && second==2 && world_circle_at_world(508,8)==3,
+        "Circles at distances 124, 125, 500: %d %d %d",first,second,world_circle_at_world(508,8));
+    const int start=wg_value(o,WoFirst), end=wg_value(o,WoLast);
+    rt_check("range",wg_value(o,WoGemMode) && start==2 && end==2 && wg_value(o,WoGold)==100,
+        "Custom %d-%d, gold %d",start,end,wg_value(o,WoGold));
+    struct WgWorld *w=wg_world_custom(2,WG_GENERATOR_LATEST,o);
+    const int xy[][2]={{-68,-59},{249,107},{-1434,422}};
+    int gems=0;
+    for (int i=0;w && i<3;i++) {
+        struct WgChunk chunk;
+        int x=xy[i][0],y=xy[i][1];
+        if (!wg_generate_chunk(w,(int)floor(x/16.0),(int)floor(y/16.0),&chunk) &&
+            chunk.slabs[(y&15)*16+(x&15)]==WgS_Gems) gems|=1<<i;
+    }
+    wg_world_destroy(w);
+    rt_check("deposits",gems==2,"seed 2, only the middle site has Gems: mask %d",gems);
+    const struct Dungeon *d=get_players_num_dungeon(rt_human());
+    rt_check("start",!dungeon_invalid(d) && d->total_money_owned==23000,"gold %ld",
+        dungeon_invalid(d) ? -1L : (long)d->total_money_owned);
+    const struct WgOptions expected=*o;
+    uint8_t buf[1+sizeof(struct WorldGameRules)+sizeof(game.world_player_faction)];
+    size_t n=world_game_rules_save_size();
+    world_game_rules_save(buf);
+    world_game_rules_reset();
+    rt_check("saved",n && world_game_rules_load(buf,n) && !memcmp(&expected,world_generation_options(),sizeof(expected)),
+        "generation options saved in %u bytes",(unsigned)n);
+    rt_done();
+}
+
+/* Seed 2 has a two-slab deposit straddling the Circle 3/4 boundary. Check
+ * both the unloaded terrain preview and the slabs actually put on the map. */
+static void rt_gemcircles_server(void)
+{
+    if (game.play_gameturn != 400)
+        return;
+    static const struct { int x, y, circle; } sites[] = {
+        {-68, -59, 1}, {249, 107, 2}, {-1433, 422, 3}, {-1434, 422, 4}, {-1833, 1723, 5}
+    };
+    for (int i = 0; i < 5; i++)
+    {
+        const int wx = sites[i].x, wy = sites[i].y;
+        MapSlabCoord x = 0, y = 0;
+        uint8_t preview = 0, owned = 0;
+        const TbBool read = world_engine_slab_unloaded(wx, wy, &x, &y) &&
+            world_read_slab_box(x, y, x, y, &preview, &owned, rt_human());
+        world_load_chunks_round_world(wx, wy, 0);
+        const int kind = world_engine_slab(wx, wy, &x, &y) ? get_slabmap_block(x, y)->kind : -1;
+        const int circle = world_circle_at_world(wx, wy);
+        const int want = sites[i].circle < 4 ? SlbT_EARTH : SlbT_GEMS;
+        char check[16];
+        snprintf(check, sizeof(check), "circle%d", sites[i].circle);
+        rt_check(check, circle == sites[i].circle && read && preview == want && kind == want,
+            "(%d,%d) circle %d, preview %d, loaded %d, expected %d", wx, wy, circle, preview, kind, want);
+    }
+    int keepers = 0, gems = 0;
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT && p < PLAYERS_MAX; p++)
+    {
+        struct WorldKeeperInfo info;
+        MapSlabCoord hx, hy;
+        if (!world_keeper_of_player(p, &info) || !info.set_up || !info.active || !rt_heart_slab(p, &hx, &hy) ||
+            world_circle_at_engine_slab(hx, hy) >= 4)
+            continue;
+        keepers++;
+        for (int dy = -20; dy <= 20; dy++)
+            for (int dx = -20; dx <= 20; dx++)
+                if (dx * dx + dy * dy <= 400 && world_slab_loaded(hx + dx, hy + dy) &&
+                    get_slabmap_block(hx + dx, hy + dy)->kind == SlbT_GEMS &&
+                    world_circle_at_engine_slab(hx + dx, hy + dy) < 4)
+                    gems++;
+    }
+    rt_check("keeper", keepers > 0 && !gems, "%d awake keepers, %d inner Gem slabs", keepers, gems);
+    rt_done();
+}
+
 /* the biome grading on the player's game: the biome its server finds under the player's view (the player's game knows
    no seed: its own generator would give another world's biomes, audit 2026-12-09 13-1) */
 
@@ -1697,6 +1809,16 @@ static void rt_keepers_server(void)
                 !thing_exists(find_players_dungeon_heart(q)))
                 continue;
             rt_spell_damage(q, 2, "rival_magic");
+            struct Thing *soldier = create_creature(&find_players_dungeon_heart(q)->mappos, get_id(creature_desc, "ORC"), q);
+            if (thing_exists(soldier))
+            {
+                init_creature_level(soldier, 49);
+                world_keepsake_equip_enemy(soldier, 9);
+                const struct WorldKeepsakeSet *set = world_keepsake_set_of(soldier);
+                rt_check("rival_gear", set && set->gem[0].grade == 7 && set->gem[1].grade == 7 &&
+                    set->gem[2].grade == 7 && !set->gem[3].id, "rival %d, three Grade VII Gems and room for loot", (int)q);
+                delete_thing_structure(soldier, 0);
+            }
             rkp.p = q;
             rkp.found = t;
             rkp.creatures0 = rt_creatures(q, NULL, NULL);
@@ -6288,7 +6410,7 @@ static struct Room *rt_room_beside_heart(PlayerNumber h, const char *kind_name, 
 
 static void rt_ks_packet(PlayerNumber h, uint64_t mask, int what)
 {
-    world_keepsake_packet(h, (uint32_t)(mask & 0xFFFFFFFFu), ((uint32_t)what << 24) | (uint32_t)((mask >> 32) & 0xFFu));
+    world_keepsake_packet(h, (uint32_t)(mask & 0xFFFFFFFFu), ((uint32_t)what << 24) | (uint32_t)((mask >> 32) & 0xFFFFFFu));
 }
 
 /** A Grade II gem made to order in the keeper's Inventory: its slot there (-1: no room). */
@@ -6648,7 +6770,7 @@ static void rt_att_rolls(void)
         kinds += (seen[p] > 0);
     rt_check("g2_ranges", bad == 0, "4,000 Grade II gems rolled: %d values out of the user's ranges", bad);
     rt_check("g2_two_stats", (two >= 1080) && (two <= 1320), "%d of 4,000 have a second stat (30%%: 1,200 wanted)", two);
-    rt_check("g2_passives", (passive >= 330) && (passive <= 470) && (kinds == WksP_Count - 1), "%d of 4,000 have a passive "
+    rt_check("g2_passives", (passive >= 330) && (passive <= 470) && (kinds == WKS_GRADE2_PASSIVES), "%d of 4,000 have a passive "
         "(10%%: 400 wanted); %d of the 12 passives seen", passive, kinds);
     rt_check("g2_spells", (spells >= 70) && (spells <= 170) && (sp_seen[WksSp_Fireball] > 0) && (sp_seen[WksSp_Speed] > 0),
         "%d of 4,000 have a daily spell (3%%: 120 wanted): %d Fireball, %d Speed", spells, sp_seen[WksSp_Fireball],
@@ -6662,7 +6784,7 @@ static void rt_att_drop_rates(int source, int circle, int out[4])
     memset(out, 0, 4 * sizeof(int));
     for (int i = 0; i < 4000; i++)
     {
-        int grades[2] = {0, 0};
+        int grades[WKS_DROP_MAX] = {0, 0};
         const int n = world_keepsake_drop_table(source, circle, 0xD80B5EEDULL * (uint64_t)(i + 1) + (uint64_t)source, grades);
         int g1 = 0, g2 = 0;
         for (int k = 0; k < n; k++)
@@ -6711,6 +6833,345 @@ static void rt_att_drops(void)
         rt_att_near(h[1], 250) && rt_att_near(c[0], 700) && rt_att_near(c[1], 500) && rt_att_near(k[0], 700) &&
         rt_att_near(k[2], 350) && (k[1] == 0), "per mille - raids Grade II %d Grade I %d; hero hearts Grade II %d, two %d, a "
         "Grade I %d; caves %d %d; keepers Grade II %d, two %d, Grade I %d", r[0], r[1], h[0], h[2], h[1], c[0], c[1], k[0], k[2], k[1]);
+}
+
+static TbBool rt_garrison_gems(const struct Thing *t, int count, int grade)
+{
+    const struct WorldKeepsakeSet *s = world_keepsake_set_of(t);
+    if (!s) return count == 0;
+    for (int i = 0; i < WKS_WORN_SLOTS; i++)
+    {
+        const struct WorldKeepsakeGem *g = &s->gem[i];
+        if (i >= count ? g->id != 0 : (!g->id || g->grade != grade || g->curse || g->boss))
+            return false;
+    }
+    return true;
+}
+
+/* Fire actual creature shots and resolve effects against the same targets. */
+static void rt_spellbalance_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0 || game.play_gameturn != 100) return;
+    /* Give the control blast a clear, above-ground line of sight across eight subtiles. */
+    MapSlabCoord x, y;
+    if (!rt_heart_slab(h, &x, &y)) { rt_done(); return; }
+    for (int dx = -2; dx <= 2; dx++) rt_slab(h, x + dx, y + 3, SlbT_CLAIMED);
+    struct Thing *mage = rt_make_hero(h, "WIZARD", 50);
+    struct Thing *victim = rt_make_one(h, "ORC", 50, -4, 9);
+    struct Thing *farther = rt_make_one(h, "ORC", 50, 4, 9);
+    if (!thing_exists(mage) || !thing_exists(victim) || !thing_exists(farther)) { rt_done(); return; }
+    victim->mappos.z.val = get_floor_height_at(&victim->mappos) + 80;
+    farther->mappos.z.val = get_floor_height_at(&farther->mappos) + 80;
+    struct CreatureModelConfig *cfg = creature_stats_get(mage->model);
+    const int luck = cfg->luck;
+    cfg->luck = 0;
+    thing_fire_shot(mage, victim, ShM_Lightning, 0, THit_CrtrsOnlyNotOwn);
+    struct Thing *beam = thing_get(get_list_for_thing_class(TCls_Shot)->index);
+    if (!thing_exists(beam) || beam->parent_idx != mage->index || beam->model != ShM_Lightning)
+    { cfg->luck = luck; rt_done(); return; }
+    const int lifetime = beam->health;
+    const int before = victim->health;
+    shot_hit_creature_at(beam, victim, &victim->mappos);
+    const int flinch = creature_control_get_from_thing(victim)->frozen_on_hit;
+    rt_check("beam_ticks", lifetime == 4 && flinch == 2 && victim->health < before,
+        "beam %d turns, flinch %d, first hit %d", lifetime, flinch, before-victim->health);
+    if (thing_exists(beam)) delete_thing_structure(beam, 0);
+
+    /* Use the same level and centre for an unscaled control and a creature blast. */
+    int near_hit[2] = {0}, far_hit[2] = {0};
+    for (int trial = 0; trial < 2; trial++)
+    {
+        struct Thing *shot = create_shot(&victim->mappos, ShM_Firebomb, mage->owner);
+        if (!thing_exists(shot)) break;
+        shot->parent_idx = mage->index;
+        if (trial) shot->flags |= TAF_CreatureSpell;
+        int near_hp = victim->health, far_hp = farther->health;
+        detonate_shot(shot, true);
+        near_hit[trial] = near_hp - victim->health;
+        far_hit[trial] = far_hp - farther->health;
+    }
+    cfg->luck = luck;
+    rt_check("meteor_blast", near_hit[1] > 0 && abs(near_hit[1]*10-near_hit[0]*6) <= 15 &&
+        far_hit[0] > 0 && !far_hit[1], "centre %d -> %d, eight subtiles %d -> %d",
+        near_hit[0], near_hit[1], far_hit[0], far_hit[1]);
+
+    struct Thing *targets[] = {victim,farther};
+    int pulses = 0, overlaps = 0, independent = 0;
+    begin_creature_gas_turn();
+    for (int i = 0; i < 2; i++)
+    {
+        struct Thing *t = targets[i];
+        for (int trial = 0; trial < 3; trial++)
+        {
+            struct Thing *gas = create_used_effect_or_element(&t->mappos, trial == 1 ? TngEff_CrazyGas :
+                TngEff_Gas3, mage->owner, trial == 2 ? 0 : mage->index);
+            if (!thing_exists(gas)) continue;
+            const int hp = t->health;
+            update_effect(gas);
+            if (trial == 0) pulses += hp > t->health;
+            if (trial == 1) overlaps += hp > t->health;
+            if (trial == 2) independent += hp > t->health;
+            if (thing_exists(gas)) delete_thing_structure(gas, 0);
+        }
+    }
+    rt_check("gas_pulses", pulses == 1 && !overlaps && independent == 2,
+        "two staggered targets: first cloud %d, overlap %d, unrelated gas %d", pulses, overlaps, independent);
+    rt_done();
+}
+
+static void rt_gemdefence_server(void)
+{
+    const PlayerNumber h = rt_human();
+    if (h < 0 || game.play_gameturn != 100) return;
+    struct Thing *army[50];
+    for (int i = 0; i < 50; i++)
+    {
+        army[i] = rt_make_one(h, "ORC", 50, i % 7 - 3, i / 7 - 3);
+        if (!thing_exists(army[i])) { rt_done(); return; }
+    }
+    struct WorldArmy bare, worn;
+    world_threat_army(h, &bare);
+    world_keepsake_equip_enemy(army[0], 9);
+    const double initial = world_raid_budget(h);
+    int slot = rt_att_gem(h, WksS_Armour, 180, 0, 0, 0);
+    if (slot < 0) { rt_done(); return; }
+    world_threat_equipped_army(h, &worn);
+    rt_check("bare_army", !world_keepsake_set_of(army[0]) && worn.power == bare.power &&
+        initial == world_raid_budget(h), "fighters %d, power %.2f, inventory unchanged budget %.2f", bare.count, bare.power, initial);
+    int equipped = 0;
+    for (int i = 0; i < 50; i++)
+        for (int k = 0; k < 4; k++)
+        {
+            struct WorldKeepsakeGem *g = &game.world_keepsakes[h][slot];
+            world_keepsake_roll(g, 8, 0xDEF000ULL + 4*i + k);
+            g->id = ++game.world_keepsake_found[h];
+            equipped += world_keepsake_slot(h, slot, army[i], k, "the rule test");
+        }
+    world_threat_equipped_army(h, &worn);
+    const double final_budget = world_raid_budget(h);
+    rt_check("gem_budget", equipped == 200 && worn.power > bare.power && worn.power <= 1.501*bare.power &&
+        final_budget > initial && final_budget <= 1.501*initial && worn.upper == 50 && worn.median == 50,
+        "50 level-50 Orcs, %d Grade VIII Gems: power %.2f -> %.2f, raid %.2f -> %.2f (+%.1f%%)",
+        equipped, bare.power, worn.power, initial, final_budget, 100*(final_budget/initial-1));
+    struct Thing *dragon = rt_make_one(h, "DRAGON", 50, 3, 0);
+    if (!thing_exists(dragon)) { rt_done(); return; }
+    const long natural = calculate_correct_creature_armour(dragon);
+    slot = rt_att_gem(h, WksS_Armour, 180, 0, 0, 0);
+    if (slot < 0) { rt_done(); return; }
+    rt_att_slot_packet(h, slot, dragon, 0);
+    const long armour = calculate_correct_creature_armour(dragon);
+    const long hit = apply_damage_to_thing(dragon, 1000, PLAYER_GOOD);
+    rt_check("armour_cap", natural <= 204 && armour == 230 && hit == 101 &&
+        world_keepsake_stat(dragon, WksS_Armour, 240) == 240 &&
+        apply_acid_damage(dragon, 100, PLAYER_GOOD) == 100 && apply_fixed_spell_damage(dragon, 100, PLAYER_GOOD) == 100,
+        "Dragon Armour %ld -> %ld, 1000 ordinary damage -> %ld", natural, armour, hit);
+    const int inventory = world_keepsake_count(h);
+    const int slots[] = {0,1,1,2,2,3};
+    int passed = 0;
+    for (int circle = 4; circle <= 9; circle++)
+    {
+        struct Thing *guard = rt_make_hero(h, "KNIGHT", 50);
+        if (!thing_exists(guard)) continue;
+        world_keepsake_equip_enemy(guard, circle);
+        if (circle >= 5) world_keepsake_equip_enemy(guard, circle == 9 ? 5 : 9);
+        passed += rt_garrison_gems(guard, slots[circle-4], circle-2) &&
+            guard->health == calculate_correct_creature_max_health(guard);
+    }
+    rt_check("guard_grades", passed == 6 && inventory == world_keepsake_count(h),
+        "%d of 6 Circles, inventory %d -> %d", passed, inventory, world_keepsake_count(h));
+    struct Thing *low = rt_make_hero(h, "KNIGHT", 1);
+    if (!thing_exists(low)) { rt_done(); return; }
+    world_keepsake_equip_enemy(low, 9);
+    const uint32_t frozen = world_keepsake_freeze(low);
+    delete_thing_structure(low, 0);
+    size_t len = world_keepsake_save_size();
+    uint8_t *buf = malloc(len);
+    if (buf) world_keepsake_save(buf);
+    TbBool saved = buf && world_keepsake_load(buf, len);
+    free(buf);
+    low = rt_make_hero(h, "KNIGHT", 1);
+    if (thing_exists(low)) world_keepsake_thaw(low, frozen);
+    rt_check("guard_thaw", saved && frozen && thing_exists(low) && rt_garrison_gems(low, 1, 7),
+        "level 1, one open slot after freeze, save and thaw %d", saved);
+    rt_done();
+}
+
+static void rt_gemtiers_server(void)
+{
+    const PlayerNumber h=rt_human();
+    if (h<0 || game.play_gameturn!=100) return;
+    int errors=0, seen[WksP_Count]={0}, spells[WksSp_Count]={0}, curses[WksC_Count]={0};
+    static const int lo[]={0,5,25,45,65,85,105,130,155,185};
+    static const int hi[]={0,20,40,60,80,100,125,150,180,220};
+    static const int pct[]={0,1,6,14,21,28,35,42,49,56,66};
+    struct WorldKeepsakeGem g;
+    for (int grade=3;grade<=9;grade++) {
+        int triples=0,doubles=0;
+        for (int i=0;i<20000;i++) {
+            world_keepsake_roll(&g,grade,i+grade*20000);
+            errors+=!g.stat[0] || g.grade!=grade || (g.stat[2] && !g.stat[1]) || (g.passive2 && !g.passive);
+            for (int k=0;k<3 && g.stat[k];k++) {
+                if (g.pct&(1<<k)) errors+=g.val[k]<pct[grade] || g.val[k]>=pct[grade+1];
+                else errors+=g.val[k]<lo[grade] || g.val[k]>hi[grade];
+                for (int l=0;l<k;l++) errors+=g.stat[k]==g.stat[l];
+            }
+            triples+=g.stat[2]!=0;
+            doubles+=g.passive2!=0;
+            errors+=g.passive>12+5*(grade-2) || g.passive2>12+5*(grade-2) ||
+                (g.passive && g.passive==g.passive2) || g.spell>2*(grade-1);
+            if (g.passive<WksP_Count) seen[g.passive]++;
+            if (g.spell<WksSp_Count) spells[g.spell]++;
+        }
+        errors+=!triples || ((doubles>0)!=(grade>=5));
+    }
+    for (int i=1;i<WksP_Count;i++) errors+=!seen[i];
+    for (int i=1;i<WksSp_Count;i++) errors+=!spells[i];
+    rt_check("tier_rolls",!errors,"140000 rolls, %d bad ranges, prerequisites or missing powers",errors);
+    errors=0;
+    int black=0;
+    for (int c=3;c<=9;c++) for (int src=0;src<WksSrc_Count;src++) for (int i=0;i<3000;i++) {
+        int grades[WKS_DROP_MAX]={0};
+        int n=world_keepsake_drop_table(src,c,i,grades);
+        if (src==WksSrc_Siege || src==WksSrc_KeeperHeart || src==WksSrc_HeroHeart || src==WksSrc_Fortress)
+            errors+=grades[0]!=c;
+        for (int k=0;k<n;k++) {
+            if (grades[k]==WKS_GRADE_CURSED) black++;
+            else errors+=grades[k]<c-2 || grades[k]>c;
+        }
+    }
+    rt_check("tier_drops",!errors && black>3800 && black<5100,"%d bad drops, %d bonus cursed",errors,black);
+    for (int i=0;i<600;i++) {
+        world_keepsake_roll(&g,WKS_GRADE_CURSED,i);
+        if (g.curse<WksC_Count) curses[g.curse]++;
+    }
+    int types=0;
+    for (int i=1;i<WksC_Count;i++) types+=curses[i]>0;
+    struct Thing *t=rt_make_one(h,"TROLL",10,3,3);
+    struct Thing *foe=rt_make_hero(h,"KNIGHT",5);
+    if (thing_is_invalid(t) || thing_is_invalid(foe)) { rt_done(); return; }
+    struct WorldKeepsakeGem *inv=game.world_keepsakes[h];
+    int slot=WKS_SLOTS-1;
+    inv[slot]=g;
+    inv[slot].curse=WksC_Blood;
+    inv[slot].id=++game.world_keepsake_found[h];
+    world_keepsake_packet(h,inv[slot].id,(WksPk_Lock<<24)|slot);
+    world_keepsake_packet(h,inv[slot].id,(WksPk_Favourite<<24)|slot);
+    rt_ks_packet(h,1ULL<<slot,WksPk_Destroy);
+    TbBool locked=inv[slot].id && (inv[slot].flags&WKSF_Favourite) && !world_keepsake_slot(h,slot,t,0,"locked");
+    world_keepsake_packet(h,inv[slot].id,(WksPk_Lock<<24)|slot);
+    rt_att_slot_packet(h,slot,t,0);
+    TbBool refused=inv[slot].id!=0;
+    world_keepsake_packet(h,t->index|((uint32_t)(t->creation_turn&255)<<24),
+        slot|((inv[slot].id&65535)<<8)|(WksPk_ConfirmCurse<<24));
+    rt_check("curse_packet",types==6 && locked && refused && !inv[slot].id && world_keepsake_curse(t,WksC_Blood)
+        && world_keepsake_stat(t,WksS_Health,100)==70 && world_keepsake_hit_damage(t,foe,100,false)==150,
+        "%d curses, lock %d, unconfirmed rejected %d",types,locked,refused);
+    int k=rt_att_gem(h,WksS_Strength,200,WksP_Phoenix,50,WksSp_Resurrection);
+    if (k<0) { rt_done(); return; }
+    inv[k].grade=9;
+    inv[k].stat[1]=WksS_Luck; inv[k].val[1]=190;
+    inv[k].stat[2]=WksS_Defence; inv[k].val[2]=200;
+    inv[k].passive2=WksP_Ward; inv[k].pval2=25;
+    rt_att_slot_packet(h,k,t,1);
+    world_keepsake_test_day(2);
+    long first=world_keepsake_absorb(t,100000);
+    long second=world_keepsake_absorb(t,100000);
+    rt_check("daily_rescue",first==0 && second==100000 && world_keepsake_stat(t,WksS_Defence,100)==300 &&
+        world_keepsake_hit_damage(foe,t,100,true)==75,"lethal damage %ld then %ld",first,second);
+    size_t len=world_keepsake_save_size();
+    uint8_t *buf=malloc(len);
+    if (buf) world_keepsake_save(buf);
+    TbBool saved=buf && world_keepsake_load(buf,len);
+    world_keepsake_test_day(2); /* load resets the synthetic day override */
+    free(buf);
+    const struct WorldKeepsakeSet *s=world_keepsake_set_of(t);
+    saved=saved && s && s->gem[1].stat[2]==WksS_Defence && s->gem[1].passive2==WksP_Ward &&
+        s->gem[0].curse==WksC_Blood && world_keepsake_absorb(t,100000)>0;
+    world_keepsake_test_day(3);
+    rt_check("tier_save",saved && !world_keepsake_absorb(t,100000),"extended set and rescue day restored %d",saved);
+    world_keepsake_test_day(-1);
+    if (!s) { rt_done(); return; }
+    /* Exercise the combat callbacks with a real wearer. Check both sides of
+     * the curse, the combined leech ceiling, and a triggered spell's budget. */
+    struct CreatureControl *cc=creature_control_get_from_thing(t);
+    struct WorldKeepsakeSet *set=&game.world_keepsake_sets[cc->keepsake_set-1];
+    set->gem[0].curse=WksC_Ravenous;
+    set->gem[1].passive=WksP_Vampire;
+    set->gem[1].pval=15;
+    set->gem[1].passive2=WksP_Lifesteal;
+    set->gem[1].pval2=40;
+    t->health=1;
+    world_keepsake_melee_hit(t,foe,100);
+    int leech=t->health-1;
+    set->gem[0].curse=WksC_Glass;
+    long spell=world_keepsake_hit_damage(t,foe,100,true);
+    long armour=world_keepsake_stat(t,WksS_Armour,100);
+    set->gem[1].passive2=WksP_FireRes;
+    long fire=world_keepsake_resist(t,WksP_FireRes,30);
+    set->gem[1].passive=WksP_AttackSpeed;
+    set->gem[1].pval=26;
+    set->gem[0].curse=WksC_Berserker;
+    int32_t delay=100;
+    world_keepsake_reset_time(t,&delay);
+    rt_check("tier_limits",leech==50 && spell==200 && armour==50 && fire==3 && delay==50,
+        "100 damage healed %d, Glass spell %ld armour %ld, fire %ld, delay %ld",leech,spell,armour,fire,(long)delay);
+    set->gem[0].curse=WksC_Greed;
+    long greedy=calculate_correct_creature_pay(t);
+    set->gem[0].curse=WksC_Immortal;
+    long wage=calculate_correct_creature_pay(t);
+    set->gem[1].spell=WksSp_Gravity;
+    world_keepsake_test_day(4);
+    int casts=world_keepsake_spell_left(set,WksSp_Gravity);
+    world_keepsake_melee_hit(t,foe,100);
+    int left=world_keepsake_spell_left(set,WksSp_Gravity);
+    TbBool rose=!world_keepsake_absorb(t,100000) && t->health==cc->max_health;
+    world_keepsake_test_day(5);
+    int tomorrow=world_keepsake_spell_left(set,WksSp_Gravity);
+    rt_check("tier_powers",greedy==wage*4 && wage>0 && casts==1 && !left && tomorrow==1 && rose,
+        "Greed wage %ld vs %ld, Gravity %d -> %d -> %d, Immortal %d",greedy,wage,casts,left,tomorrow,rose);
+    world_keepsake_test_day(-1);
+    set->gem[1].passive=WksP_Mana;
+    set->gem[1].pval=20;
+    t->health=cc->max_health;
+    int blocked=0;
+    for (int j=0;j<6;j++) blocked+=100-world_keepsake_absorb(t,100);
+    rt_check("tier_shield",blocked==100,"six successive hits spent %d of 100 reserve",blocked);
+    TbBool ground=true;
+    for (int grade=8;grade<=9;grade++) {
+        struct Thing *obj=world_keepsake_drop(grade,&t->mappos,"tier test");
+        ground=ground && thing_exists(obj) && world_keepsake_gem_grade(obj)==grade && world_keepsake_take(h,obj);
+    }
+    rt_check("tier_ground",ground,"cyan and prismatic retain their grades %d",ground);
+    TbBool signature=true;
+    for (int b=1;b<=3;b++) {
+        struct Thing *obj=world_keepsake_drop(b,&t->mappos,"boss test");
+        world_keepsake_mark(obj,b,b);
+        signature=signature && world_keepsake_take(h,obj);
+        int found=0;
+        for (int j=0;j<WKS_SLOTS;j++) if (inv[j].id && inv[j].boss==b)
+            found=inv[j].passive==(b==1 ? WksP_Cleave : b==2 ? WksP_Crush : WksP_Siphon);
+        signature=signature && found;
+    }
+    rt_check("boss_signature",signature,"all three boss signatures %d",signature);
+    rt_room_beside_heart(h,"TREASURE",1);
+    int cap=world_keepsake_capacity(h);
+    rt_room_beside_heart(h,"TREASURE",-1);
+    int full=world_keepsake_capacity(h);
+    for (int i=0;i<WKS_SLOTS;i++) world_keepsake_add(h,9,i);
+    int limit=world_keepsake_count(h);
+    rt_ks_packet(h,1ULL<<55,WksPk_Destroy);
+    rt_check("tier_capacity",cap>=48 && full==56 && limit==full && world_keepsake_count(h)==55,
+        "one Treasury %d, two %d, filled %d, destroyed last %d",cap,full,limit,world_keepsake_count(h));
+    uint8_t old[142]={0};
+    uint32_t head[]={0x324B534B,1,1,1,96,1};
+    memcpy(old,head,sizeof(head));
+    old[26]=1; old[30]=8; old[44]=1; old[49]=WKSS_Used;
+    old[70]=2; old[74]=2; old[83]=WksSp_Speed;
+    TbBool migrated=world_keepsake_load(old,sizeof(old));
+    rt_check("legacy_gems",migrated && game.world_keepsakes[0][0].grade==WKS_GRADE_CURSED &&
+        game.world_keepsake_sets[0].gem[0].spell==WksSp_Speed,"KSK2 black gem and worn Speed %d",migrated);
+    rt_done();
 }
 
 static void rt_attune_server(void)
@@ -8945,6 +9406,7 @@ static struct {
     ThingIndex leader[RCC_MAX];
     ThingModel model[RCC_MAX];
     int level[RCC_MAX];
+    int equipped, eligible, wrong_gear;
     int top[RCC_MAX];   /* the highest level its kind can have, at most 100 */
 } rcc;
 
@@ -8984,6 +9446,12 @@ static void rcc_collect(PlayerNumber h, GameTurn from)
             const struct Thing *lt = get_group_leader(t);
             rcc.leader[rcc.n] = thing_is_invalid(lt) ? t->index : lt->index;
             rcc.model[rcc.n] = t->model;
+            if (world_keepsake_set_of(t)) ++rcc.equipped;
+            if (!thing_is_creature_digger(t))
+            {
+                ++rcc.eligible;
+                if (!rt_garrison_gems(t, min(3, world_keepsake_creature_slots(t)), 7)) ++rcc.wrong_gear;
+            }
             rcc.level[rcc.n] = creature_control_invalid(cctrl) ? 1 : (int)cctrl->exp_level + 1;
             /* (a kind that grows up at 10 goes no higher: a Thief becomes a Knight) */
             rcc.top[rcc.n] = min(100, (int)creature_levels_count(t));
@@ -9105,6 +9573,7 @@ static void rt_capcircle_server(void)
     {
         int smallest = 0, fewest_other = 0;
         const int parties = rcc_parties(&smallest, &fewest_other);
+        rt_check("circle4_gear", rcc.n && !rcc.equipped, "%d of %d with Gems", rcc.equipped, rcc.n);
         rt_check("circle_raid", (world_circles_breached(h) == 4) && (parties >= 1) && (smallest >= 5) && (fewest_other >= 3),
             "circle %d: %d heroes in %d parties landed; the smallest party %d (2 bought + 3 wanted), the fewest heroes in a "
             "party that are no Tunneller, Dwarf or Thief %d (3 wanted)", world_circles_breached(h), rcc.n, parties, smallest,
@@ -9141,6 +9610,8 @@ static void rt_siege9_server(void)
         rt_check("siege9_size", (world_circles_breached(h) == 9) && (groups == 3) && (rcc.n == 50), "circle %d: %d heroes in "
             "%d groups (a creature cap of 20: 3 groups, 20 heroes and 10 more a group, 50, wanted)", world_circles_breached(h),
             rcc.n, groups);
+        rt_check("siege9_gear", rcc.eligible && !rcc.wrong_gear && rcc.equipped == rcc.eligible,
+            "%d equipped, %d eligible, %d wrong grades", rcc.equipped, rcc.eligible, rcc.wrong_gear);
         rt_check("siege9_level100", (rcc.n > 0) && (at100 == rcc.n), "%d of the Siege's %d heroes at level 100 (or their"
             " kind's top: a Thief's 10)", at100, rcc.n);
         rt_check("siege9_extras", fewest_other >= 10, "the fewest heroes in a group that are no Tunneller, Dwarf or Thief: %d"
@@ -12736,6 +13207,9 @@ static const struct RtScenario rt_scenarios[] = {
     {"siegecamp", rt_siegecamp_server, rt_siegecamp_client, NULL},
     {"siegeroles", rt_siegeroles_server, NULL, NULL},
     {"wild", rt_wild_server, NULL, rt_wild_spawned},
+    {"archipelago", rt_archipelago_server, NULL, NULL},
+    {"customworld", rt_customworld_server, NULL, NULL},
+    {"gemcircles", rt_gemcircles_server, NULL, NULL},
     {"biome", rt_biome_server, rt_biome_client, NULL},
     {"workshop", rt_workshop_server, NULL, NULL},
     {"levels", rt_levels_server, NULL, NULL},
@@ -12786,6 +13260,9 @@ static const struct RtScenario rt_scenarios[] = {
     {"submerge", rt_submerge_server, NULL, NULL},
     {"subhunt", rt_subhunt_server, NULL, NULL},
     {"keepsakes", rt_keepsakes_server, NULL, NULL},
+    {"spellbalance", rt_spellbalance_server, NULL, NULL},
+    {"gemdefence", rt_gemdefence_server, NULL, NULL},
+    {"gemtiers", rt_gemtiers_server, NULL, NULL},
     {"attune", rt_attune_server, NULL, NULL},
     {"portaldig", rt_portaldig_server, NULL, NULL},
     {"neutral", rt_neutral_server, NULL, NULL},

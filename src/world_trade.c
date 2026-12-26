@@ -193,6 +193,12 @@ static void wt_slot_from_gem(struct WorldTradeSlot *dst, uint16_t inv_slot, cons
     dst->gem_passive = g->passive;
     dst->gem_pval = g->pval;
     dst->gem_spell = g->spell;
+    dst->gem_stat[2] = g->stat[2];
+    dst->gem_val[2] = g->val[2];
+    dst->gem_passive2 = g->passive2;
+    dst->gem_pval2 = g->pval2;
+    dst->gem_curse = g->curse;
+    dst->gem_boss = g->boss;
     dst->gem_found_day = g->found_day;
 }
 
@@ -210,6 +216,12 @@ static void wt_gem_from_slot(struct WorldKeepsakeGem *dst, const struct WorldTra
     dst->passive = src->gem_passive;
     dst->pval = src->gem_pval;
     dst->spell = src->gem_spell;
+    dst->stat[2] = src->gem_stat[2];
+    dst->val[2] = src->gem_val[2];
+    dst->passive2 = src->gem_passive2;
+    dst->pval2 = src->gem_pval2;
+    dst->curse = src->gem_curse;
+    dst->boss = src->gem_boss;
     dst->found_day = src->gem_found_day;
 }
 
@@ -417,7 +429,7 @@ static void wt_execute_trade(struct WorldTradeSession *s)
                 n_pr[k]++;
             } else if (sl->kind == WTrK_Gem)
             {
-                if ((sl->ref_id >= WKS_SLOTS) || (game.world_keepsakes[from][sl->ref_id].id == 0) ||
+                if ((sl->ref_id >= WKS_SLOTS) || (game.world_keepsakes[from][sl->ref_id].flags & WKSF_Locked) || (game.world_keepsakes[from][sl->ref_id].id == 0) ||
                     (game.world_keepsakes[from][sl->ref_id].id != sl->gem_id))
                 {
                     wt_set_error(s, WtE_Gem, PLAYER_NONE);
@@ -451,11 +463,8 @@ static void wt_execute_trade(struct WorldTradeSession *s)
             wt_set_error(s, WtE_Army, to);
             return;
         }
-        int free_to = 0;
-        for (int g = 0; g < WKS_SLOTS; g++)
-            if (game.world_keepsakes[to][g].id == 0)
-                free_to++;
-        if (free_to + n_gm[1 - k] < n_gm[k])
+        const int free_to = world_keepsake_capacity(to) - world_keepsake_count(to);
+        if (n_gm[k] && free_to + n_gm[1 - k] < n_gm[k])
         {
             wt_set_error(s, WtE_Inventory, to);
             return;
@@ -726,7 +735,7 @@ void world_trade_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
         } else if (kind == WTrK_Gem)
         {
             const uint16_t gslot = (uint16_t)par2;
-            if ((gslot >= WKS_SLOTS) || (game.world_keepsakes[p][gslot].id == 0))
+            if ((gslot >= WKS_SLOTS) || (game.world_keepsakes[p][gslot].flags & WKSF_Locked) || (game.world_keepsakes[p][gslot].id == 0))
                 return;
             wt_slot_from_gem(&side->slots[slot], gslot, &game.world_keepsakes[p][gslot]);
         }
@@ -974,7 +983,7 @@ static void wt_populate_list(const struct WorldTradeSide *mine)
         for (int g = 0; (g < WKS_SLOTS) && (wt_ui.item_count < 256); g++)
         {
             const struct WorldKeepsakeGem *gem = &game.world_keepsakes[me][g];
-            if (gem->id == 0)
+            if (!gem->id || (gem->flags&WKSF_Locked))
                 continue;
             if (wt_item_in_own_slots(mine, WTrK_Gem, (uint16_t)g))
                 continue;

@@ -33,6 +33,7 @@
 #include "pre_inc.h"
 #include "world_text.h"
 #include "world_outpost.h"
+#include "world_keepsake.h"
 #include "world_stronghold.h"
 #include "world_threat.h"
 #include "world_game_rules.h"
@@ -1673,7 +1674,7 @@ static TbBool op_region_rng(int64_t rx, int64_t ry, struct OpRng *rng)
     struct WgWorld *gen = world_generator();
     if (gen == NULL)
         return false;
-    const TbBool chance = sh_region_rng(wg_world_seed(gen),rx,ry,rng);
+    const TbBool chance = sh_region_rate(wg_world_seed(gen),rx,ry,rng,wg_value(wg_options(gen),WoPost));
     return chance || world_crusade_forced(rx, ry); /* a Crusade road founds one here (same stream, same site) */
 }
 
@@ -3182,6 +3183,7 @@ static int op_spawn_model(MapSlabCoord sx, MapSlabCoord sy, long model, int leve
     const int cap = op_level_cap();
     if (!budgeted) level += world_coop_level_bonus_at_slab(sx, sy); /* co-op: a level higher by a party's start */
     init_creature_level(thing, (CrtrExpLevel)(max(1, min(level, cap)) - 1));
+    world_keepsake_equip_enemy(thing, 0);
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if (!creature_control_invalid(cctrl))
     {
@@ -3585,12 +3587,12 @@ static void sh_dawn(const struct OpPlan *p, struct OpState *st, TbBool fighting)
     const PlayerNumber owner=world_nearest_start_player(st->cx,st->cy);
     if (owner<0 || owner>=PLAYERS_COUNT || !world_player_is_human(owner)) return;
     struct WorldArmy army;
-    world_threat_army(owner,&army);
+    world_threat_equipped_army(owner,&army);
     const PlayerNumber mate=world_coop_partner(owner);
     if (mate>=0 && mate<PLAYERS_COUNT && world_coop_allies(owner,mate))
     {
         struct WorldArmy second;
-        world_threat_army(mate,&second);
+        world_threat_equipped_army(mate,&second);
         army.power=(army.power+second.power)*0.5;
         army.upper=(army.upper+second.upper+1)/2;
     }
@@ -4058,6 +4060,19 @@ void world_outposts_turn(void)
         if (st != NULL)
             op_runtime(p, st);
     }
+}
+
+TbBool world_outpost_fortress_at(const struct Thing *t)
+{
+    int64_t x,y;
+    world_slab_to_world(subtile_slab(t->mappos.x.stl.num),subtile_slab(t->mappos.y.stl.num),&x,&y);
+    for (int i=0; i<op_state_count; i++) {
+        struct OpState *s=&op_states[i];
+        if (s->family!=ShF_Fortress || llabs(s->cx-x)>SH_SIDE/2 || llabs(s->cy-y)>SH_SIDE/2) continue;
+        const struct OpPlan *p=op_plan_of(s);
+        if (p && llabs(x-p->x0-p->hx)<=1 && llabs(y-p->y0-p->hy)<=1) return true;
+    }
+    return false;
 }
 
 void world_outpost_heart_destroyed(const struct Thing *heartng)

@@ -263,10 +263,21 @@ static int device_score(VkPhysicalDevice pd)
 static bool pick_device(VkInstance inst, VkPick& out, std::string& reason)
 {
     uint32_t n = 0;
-    vkEnumeratePhysicalDevices(inst, &n, nullptr);
+    VkResult r = vkEnumeratePhysicalDevices(inst, &n, nullptr);
+    if (r != VK_SUCCESS)
+    {
+        reason = "vkEnumeratePhysicalDevices (count) failed (" + std::to_string((int)r) + ")";
+        return false;
+    }
     if (n == 0) { reason = "no Vulkan device"; return false; }
     std::vector<VkPhysicalDevice> pds(n);
-    vkEnumeratePhysicalDevices(inst, &n, pds.data());
+    // The count query can succeed even when the driver fails to return the handles.
+    r = vkEnumeratePhysicalDevices(inst, &n, pds.data());
+    if (r != VK_SUCCESS)
+    {
+        reason = "vkEnumeratePhysicalDevices (list) failed (" + std::to_string((int)r) + ")";
+        return false;
+    }
     const char* force = SDL_getenv("KFX_VK_DEVICE");
     int best = -1;
     VkPick best_pick;
@@ -277,6 +288,11 @@ static bool pick_device(VkInstance inst, VkPick& out, std::string& reason)
             continue;
         VkPick pick;
         std::string why;
+        if (pds[i] == VK_NULL_HANDLE)
+        {
+            WARNLOG("Vulkan: skipping null device %u", i);
+            continue;
+        }
         if (!device_suitable(inst, pds[i], pick, why))
         {
             SYNCLOG("Vulkan: device %u (%s) not usable: %s", i, pick.name.c_str(), why.c_str());
@@ -309,9 +325,12 @@ bool VkCore_Probe(std::string& reason, std::string& device)
         return false;
     }
     VkInstance inst = VK_NULL_HANDLE;
+    const char* video = SDL_GetCurrentVideoDriver();
+    SYNCLOG("Vulkan: probing loader and instance (SDL video: %s)", video ? video : "none");
     if (!create_instance(false, inst, reason, nullptr))
         return false;
     VkPick pick;
+    SYNCLOG("Vulkan: probing physical devices and presentation support");
     const bool ok = pick_device(inst, pick, reason);
     if (ok)
         device = pick.name;

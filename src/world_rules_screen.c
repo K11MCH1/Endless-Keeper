@@ -34,6 +34,7 @@
 #include "bflib_guibtns.h"
 #include "bflib_keybrd.h"
 #include "bflib_mouse.h"
+#include "bflib_sprfnt.h"
 #include "bflib_video.h"
 #include "config_keeperfx.h"
 #include "front_main.h"
@@ -51,6 +52,9 @@
 #include "ui_safe_area.h"
 #include "vidmode.h"
 #include "world_game_rules.h"
+#include "world_gen.h"
+#include "vidfade.h"
+#include <SDL3/SDL.h>
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -58,9 +62,9 @@
 struct WrsR { float x0, y0, x1, y1; };
 
 enum WrsHitKind { WH_None = 0, WH_Row, WH_Tab, WH_Left, WH_Right, WH_Value, WH_Switch, WH_Track, WH_Link, WH_Box, WH_Drop,
-    WH_DropItem, WH_Bar, WH_Reset, WH_Done };
-enum WrsRowKind { WR_Rule = 0, WR_Link, WR_Head, WR_Risen, WR_Item, WR_Number };
-enum WrsPage { WrsP_Rules = 0, WrsP_Items };
+    WH_DropItem, WH_Bar, WH_Reset, WH_Done, WH_Meter, WH_Action };
+enum WrsRowKind { WR_Rule = 0, WR_Link, WR_Head, WR_Risen, WR_Item, WR_Number, WR_Custom };
+enum WrsPage { WrsP_Rules = 0, WrsP_Items, WrsP_Custom, WrsP_Types, WrsP_Map };
 
 struct WrsHit {
     struct WrsR r;
@@ -87,11 +91,11 @@ static const char *const wrs_risen_names[WGR_RISEN] = {"Vampires", "Skeletons", 
 static struct {
     TbBool open;
     int page;
-    int tab[2];
-    int first[2][WgrI_Count];
+    int tab[5];
+    int first[5][WgrI_Count];
     float u;
     struct WrsR safe, win, tabs, cols, list, bar, reset, done;
-    struct WrsR tab_r[4];
+    struct WrsR tab_r[5];
     int ntabs;
     struct WrsRow rows[WRS_ROWS];
     struct WrsR row_r[WRS_ROWS];
@@ -107,7 +111,7 @@ static struct {
     int drop_row;           /* the item row whose Options list is open, -1 */
     struct WrsR drop_r, drop_e[WRS_HOWS];
     int typing;             /* the Risen kind whose number is being typed, WRS_TYPE_NUM + a number rule's, -1 */
-    char typed[4];
+    char typed[32];
     int tip_kind, tip_id;   /* 0 none, 1 a row, 2 a tab, 3 Reset, 4 Done */
     unsigned long tip_since;
     struct WrsR tip_r;
@@ -124,6 +128,9 @@ static struct WorldGameRules *dr(void)
 {
     return world_game_rules_draft();
 }
+
+struct WrsCtl;
+#include "world_custom.inc"
 
 static int rule_get(int r)
 {
@@ -151,11 +158,12 @@ static const char *wrs_panel_title(int kind)
 
 static int wrs_how_count(void)
 {
-    return wrs_creatures() ? 2 : WRS_HOWS;
+    return is_custom() || wrs_creatures() ? 2 : WRS_HOWS;
 }
 
 static const char *wrs_how_label(int how)
 {
+    if (is_custom()) return gem_choices[how];
     return (wrs_creatures() && how == WgrH_Endless) ? "Endless Default" : wrs_hows[how];
 }
 
@@ -210,11 +218,22 @@ static void risen_set_number(int kind, int n)
 /** What ws.typing is while the row's box is being typed in (-1: the row has none). */
 static int wrs_row_typing(const struct WrsRow *row)
 {
+    if (row->kind==WR_Custom) return CUSTOM_EDIT+row->id;
     return (row->kind == WR_Risen) ? row->id : (row->kind == WR_Number) ? WRS_TYPE_NUM + row->id : -1;
 }
 
 static void wrs_reset_tab(void)
 {
+    if (is_custom()) {
+        custom.last_action=0;
+        custom.change++;
+        const int t=ws.tab[WrsP_Custom];
+        if (ws.page!=WrsP_Custom) custom_preset(draft_options(),0);
+        else for (int i=custom_begin[t]; i<(t==4 ? WoCount : custom_begin[t+1]); i++)
+            draft_options()->delta[i]=0;
+        custom_map_close();
+        return;
+    }
     struct WorldGameRules *r = dr();
     if (ws.page == WrsP_Rules)
     {
@@ -281,7 +300,23 @@ static void wrs_rows_build(void)
     ws.nrows = 0;
 #define WRS_ROW(k, i, hh) do { if (ws.nrows < WRS_ROWS) { ws.rows[ws.nrows].kind = (unsigned char)(k); \
     ws.rows[ws.nrows].id = (short)(i); ws.rows[ws.nrows].h = (hh) * u; ws.nrows++; } } while (0)
-    if (ws.page == WrsP_Rules)
+    if (ws.page==WrsP_Custom) {
+        const int t=ws.tab[ws.page];
+        for (int i=custom_begin[t];i<custom_begin[t+1];i++)
+            if (i!=WoFirst && i!=WoLast) WRS_ROW(WR_Custom,i,54);
+        if (t==4) {
+            WRS_ROW(WR_Custom,CaCircles,54);
+            if (custom.expanded) {
+                for (int i=WoCircle;i<WoCount;i++) WRS_ROW(WR_Custom,i,54);
+                WRS_ROW(WR_Custom,CaEndless,54);
+            }
+        }
+    } else if (ws.page==WrsP_Types) {
+        if (ws.tab[ws.page]==PresetsTab) custom_presets_layout();
+        else for (int i=0;i<10;i++) WRS_ROW(WR_Custom,CaTypes+i,51);
+    } else if (ws.page==WrsP_Map) {
+        custom_map_layout();
+    } else if (ws.page == WrsP_Rules)
     {
         const int tab = ws.tab[0];
         for (int i = 0; i < WgrR_Count; i++)
@@ -326,6 +361,10 @@ static void wrs_ctl(const struct WrsRow *row, struct WrsR R, struct WrsCtl *k)
     k->value = wrs_rect(k->c.x1 - 92.0f * u, k->c.y0, k->c.x1, k->c.y1);
     k->track = wrs_rect(k->c.x0 + 12.0f * u, k->c.y0, k->value.x0 - 18.0f * u, k->c.y1);
     const float sh = fminf(28.0f * u, ch), sw = sh * 2.0f;
+    if (row->kind==WR_Custom) {
+        custom_controls(row->id,R,k);
+        return;
+    }
     if (row->kind == WR_Item)
     {
         /* two columns: Availability (a switch), Options (a drop-down) */
@@ -354,20 +393,22 @@ static void wrs_layout(void)
        tabs and footer stable as the player switches between lists. */
     const TbBool classic = !front_main_modern();
     const float base = fminf(SW / 1920.0f, SH / 1080.0f) * scale;
-    float u = classic ? fmaxf(0.58f, base * 1.4f) : fmaxf(0.5f, base);
+    float u = classic ? fmaxf(0.58f, base * 1.4f) : fmaxf(0.5f, base*(is_custom() ? 1.32f : 1));
     u = fminf(u, fmaxf(0.5f, SH / 640.0f)); /* (room for the title, the tabs, a few rows and the foot) */
     u = fminf(u, fmaxf(0.5f, SW / 560.0f));
     ws.u = u;
     ws.nhit = 0;
     const float margin = 24.0f * u, pad = 22.0f * u, title = 70.0f * u, foot = 82.0f * u;
-    const float tabs_h = wrs_creatures() ? 0.0f : 42.0f * u;
-    const float w = fminf(800.0f * u, SW - 2.0f * margin);
-    const float max_h = ((ws.page == WrsP_Items) ? 1000.0f : (ws.tab[0] == WgrT_Creatures) ? 720.0f : 680.0f) * u;
-    const float inset = classic ? fmaxf(margin, (SH - max_h) * 0.5f) : margin;
+    ws.ntabs = ws.page==WrsP_Types ? TypeTabCount : ws.page==WrsP_Custom ? 5 :
+        ws.page==WrsP_Map || wrs_creatures() ? 0 : ws.page==WrsP_Rules ? 3 : 4;
+    const float tabs_h = ws.ntabs ? 42.0f * u : 0.0f;
+    const float w = fminf((is_custom() ? 930.0f : 800.0f) * u, SW - 2.0f * margin);
+    const float max_h = ((ws.page != WrsP_Rules) ? 1000.0f : (ws.tab[0] == WgrT_Creatures) ? 786.0f : 746.0f) * u;
+    const float desired = ws.page==WrsP_Types ? 790*u : ws.page==WrsP_Custom ? 850*u : max_h;
+    const float inset = (classic || is_custom()) ? fmaxf(margin, (SH - desired) * 0.5f) : margin;
     ws.win = wrs_rect(floorf(ws.safe.x0 + (SW - w) * 0.5f), floorf(ws.safe.y0 + inset), 0.0f, floorf(ws.safe.y1 - inset));
     ws.win.x1 = ws.win.x0 + floorf(w);
     /* the tabs, at the top */
-    ws.ntabs = (ws.page == WrsP_Rules) ? 3 : wrs_creatures() ? 0 : 4;
     const float tw = fminf(180.0f * u, (w - 2.0f * pad - (float)(ws.ntabs - 1) * 8.0f * u) / (float)max(1, ws.ntabs));
     const float tx0 = ws.win.x0 + (w - ((float)ws.ntabs * tw + (float)(ws.ntabs - 1) * 8.0f * u)) * 0.5f;
     ws.tabs = wrs_rect(ws.win.x0 + pad, ws.win.y0 + title + 6.0f * u, ws.win.x1 - pad, ws.win.y0 + title + 6.0f * u + tabs_h);
@@ -383,13 +424,14 @@ static void wrs_layout(void)
         ws.cols = wrs_rect(ws.win.x0 + pad, ly0, ws.win.x1 - pad - 16.0f * u, ly0 + 30.0f * u);
         ly0 = ws.cols.y1 + 4.0f * u;
     }
-    ws.list = wrs_rect(ws.win.x0 + pad, ly0, ws.win.x1 - pad - 16.0f * u, ws.win.y1 - foot);
+    ws.list = wrs_rect(ws.win.x0 + pad, ly0, ws.win.x1 - pad - 16.0f * u, ws.win.y1 - foot - 60*u);
     ws.bar = wrs_rect(ws.list.x1 + 6.0f * u, ws.list.y0, ws.list.x1 + 14.0f * u, ws.list.y1);
-    const float bw = fminf(170.0f * u, (ws.win.x1 - ws.win.x0) * 0.3f);
+    const float bw = fminf(170.0f * u, (ws.win.x1 - ws.win.x0) * (is_custom() ? .18f : .3f));
     ws.reset = wrs_rect(ws.win.x0 + pad, ws.win.y1 - foot + 18.0f * u, ws.win.x0 + pad + bw, ws.win.y1 - 20.0f * u);
     ws.done = wrs_rect(ws.win.x1 - pad - bw, ws.reset.y0, ws.win.x1 - pad, ws.reset.y1);
     wrs_hit_add(ws.reset, WH_Reset, -1, 0);
     wrs_hit_add(ws.done, WH_Done, -1, 0);
+    custom_footer();
     wrs_rows_build();
     const float lh = ws.list.y1 - ws.list.y0;
     float acc = 0.0f;
@@ -421,6 +463,7 @@ static void wrs_layout(void)
         wrs_ctl(row, R, &k);
         switch (row->kind)
         {
+        case WR_Custom: custom_hit_row(r,R,&k); break;
         case WR_Rule:
         {
             const struct WgrRuleInfo *in = world_game_rules_info(row->id);
@@ -556,6 +599,7 @@ static void wrs_slider(struct UiCanvas *c, const struct UmStyle *st, const struc
     }
     for (int i = 0; i < nch; i++)
     {
+        if (nch>20 && i!=def) continue;
         /* the steps: Default's taller */
         const float x = tx0 + step * (float)i, hh = (i == def) ? 9.0f * u : 5.0f * u;
         const UiColour col = (i == def) ? UM_GOLD : UIC(150, 120, 80, 200);
@@ -573,6 +617,8 @@ static void wrs_slider(struct UiCanvas *c, const struct UmStyle *st, const struc
         ui_fill_rrect(c, fx - kr, cy - kr, fx + kr, cy + kr, kr, UIC(255, 244, 224, 255), UIC(206, 180, 140, 255), false);
     }
 }
+
+#include "world_custom_draw.inc"
 
 static void wrs_label(struct UiCanvas *c, const struct UmStyle *st, struct WrsR R, float x1, const char *text, UiColour col)
 {
@@ -594,6 +640,7 @@ static void wrs_paint_row(struct UiCanvas *c, const struct UmStyle *st, int r, f
     WRS_OFF(R); WRS_OFF(k.c); WRS_OFF(k.left); WRS_OFF(k.right); WRS_OFF(k.mid); WRS_OFF(k.track); WRS_OFF(k.value);
     WRS_OFF(k.sw); WRS_OFF(k.box); WRS_OFF(k.drop);
 #undef WRS_OFF
+    if (row->kind==WR_Custom) {custom_row(c,st,r,R,k,mx,my); return;}
     const float rw = R.x1 - R.x0, ch = k.c.y1 - k.c.y0;
     const TbBool hot_row = (ws.tip_kind == 1) && (ws.tip_id == r) && (ws.drag_row < 0) && (ws.drop_row < 0);
     if ((row->kind != WR_Head) && (row->kind != WR_Link) && (hot_row || (ws.drag_row == r) || (ws.drop_row == r) ||
@@ -760,7 +807,7 @@ static void wrs_paint_drop(struct UiCanvas *c, const struct UmStyle *st, float o
         ui_shadow_rrect(c, d.x0, d.y0, d.x1, d.y1, rad, 10.0f * u, 3.0f * u, UIC(0, 0, 0, 170));
     ui_fill_rrect(c, d.x0, d.y0, d.x1, d.y1, rad, UIC(40, 26, 20, 255), UIC(22, 14, 11, 255), false);
     ui_stroke_rrect(c, d.x0, d.y0, d.x1, d.y1, rad, fmaxf(1.0f, 1.0f * u), UIC(255, 214, 150, 120));
-    const int k = ws.rows[ws.drop_row].id, cur = item_how(k);
+    const int k = ws.rows[ws.drop_row].id, cur = is_custom() ? setting(WoGemMode) : item_how(k);
     for (int e = 0; e < wrs_how_count(); e++)
     {
         const struct WrsR r = wrs_rect(ws.drop_e[e].x0 - ox, ws.drop_e[e].y0 - oy, ws.drop_e[e].x1 - ox, ws.drop_e[e].y1 - oy);
@@ -811,6 +858,7 @@ static void wrs_classic_row(int r, int mx, int my)
     const struct WrsR R = ws.row_r[r];
     struct WrsCtl k;
     wrs_ctl(row, R, &k);
+    if (row->kind==WR_Custom) {custom_row(NULL,NULL,r,R,k,mx,my); return;}
     struct WrsR label = R;
     const int font = ((ws.tip_kind == 1) && (ws.tip_id == r)) ? 2 : 1;
     switch (row->kind)
@@ -895,12 +943,12 @@ static void wrs_classic(int mx, int my)
     const float mid = (ws.win.x0 + ws.win.x1) * 0.5f;
     const float half = fminf(mid - ws.win.x0, (items ? 320.0f : 190.0f) * u);
     cgf_button(mid - half, ws.win.y0 + 4.0f * u, mid + half, ws.win.y0 + 66.0f * u, UmS_Normal, 42.0f * u,
-        items ? world_text(wrs_panel_title(ws.tab[1])) : world_text("Game Rules"));
+        is_custom() ? custom_title() : items ? world_text(wrs_panel_title(ws.tab[1])) : world_text("Game Rules"));
     cgf_box(ws.win.x0, ws.win.y0 + 70.0f * u, ws.win.x1, ws.win.y1, u);
     for (int i = 0; i < ws.ntabs; i++)
     {
         const int state = (ws.tab[ws.page] == i) ? UmS_Down : wrs_state(WH_Tab, -1, i, mx, my);
-        wrs_classic_button(ws.tab_r[i], state, items ? world_text(wrs_item_tabs[i]) : world_text(wrs_rules_tabs[i]));
+        wrs_classic_button(ws.tab_r[i], state, is_custom() ? custom_tab_label(i) : items ? world_text(wrs_item_tabs[i]) : world_text(wrs_rules_tabs[i]));
     }
     if (items)
     {
@@ -924,14 +972,15 @@ static void wrs_classic(int mx, int my)
         LbSpriteDrawScaled((int)ws.bar.x0, (int)y, get_frontend_sprite(hot ? GFS_slider_indicator_act : GFS_slider_indicator_std),
             (int)(ws.bar.x1 - ws.bar.x0), (int)th);
     }
-    wrs_classic_button(ws.reset, wrs_state(WH_Reset, -1, 0, mx, my), world_text("Reset"));
-    wrs_classic_button(ws.done, wrs_state(WH_Done, -1, 0, mx, my), items ? world_text("Back") : world_text("Done"));
-    wrs_classic_text(wrs_rect(ws.reset.x1, ws.reset.y0, ws.done.x0, ws.reset.y1), 1, 1,
+    wrs_classic_button(ws.reset, wrs_state(WH_Reset, -1, 0, mx, my), wrs_reset_label());
+    wrs_classic_button(ws.done, wrs_state(WH_Done, -1, 0, mx, my), is_custom() ? world_text("Apply") : items ? world_text("Back") : world_text("Done"));
+    custom_paint_footer(NULL,NULL,0,0,mx,my);
+    if (!is_custom()) wrs_classic_text(wrs_rect(ws.reset.x1, ws.reset.y0, ws.done.x0, ws.reset.y1), 1, 1,
         world_game_rules_default_options(dr()) ? (dr()->faction == WgrF_Undead ? world_text("Undead defaults.") : world_text("Endless Keeper's own rules.")) : world_text("This world has its own rules."));
     if (ws.drop_row >= 0)
     {
         cgf_well(ws.drop_r.x0, ws.drop_r.y0, ws.drop_r.x1, ws.drop_r.y1, true, u);
-        const int current = item_how(ws.rows[ws.drop_row].id);
+        const int current = is_custom() ? setting(WoGemMode) : item_how(ws.rows[ws.drop_row].id);
         for (int i = 0; i < wrs_how_count(); i++)
         {
             const struct WrsR e = ws.drop_e[i];
@@ -951,7 +1000,7 @@ static void wrs_paint(int mx, int my)
     const int cw = (int)ceilf(ws.win.x1 - ws.win.x0) + 2 * m, ch = (int)ceilf(ws.win.y1 - ws.win.y0) + 2 * m;
     /* all that it shows */
     uint32_t h = 2166136261u;
-    const int sv[12] = {ws.page, ws.tab[0], ws.tab[1], *wrs_first(), ws.drag_row, (int)ws.bar_drag, ws.drop_row, ws.typing,
+    const int sv[] = {ws.tab[ws.page],custom.change,custom.drawn,(int)(mark*10),ws.page, ws.tab[0], ws.tab[1], *wrs_first(), ws.drag_row, (int)ws.bar_drag, ws.drop_row, ws.typing,
         (ws.typing >= 0) ? (int)((LbTimerClock() / 530) & 1) : 0, (int)st.flat, ws.tip_kind * 1000 + ws.tip_id, ws.nrows};
     h = wrs_fnv(h, sv, sizeof(sv));
     h = wrs_fnv(h, dr(), sizeof(*dr()));
@@ -971,7 +1020,7 @@ static void wrs_paint(int mx, int my)
         const float u = ws.u;
         ui_canvas_clear(c);
         um_window(c, &st, ws.win.x0 - ox, ws.win.y0 - oy, ws.win.x1 - ox, ws.win.y1 - oy);
-        const char *t = (ws.page == WrsP_Rules) ? world_text("Game Rules") : world_text(wrs_panel_title(ws.tab[1]));
+        const char *t = is_custom() ? custom_title() : (ws.page == WrsP_Rules) ? world_text("Game Rules") : world_text(wrs_panel_title(ws.tab[1]));
         const float w = ws.win.x1 - ws.win.x0;
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 30.0f * u, 0.8f * u, w - 48.0f * u, t), ws.win.x0 - ox + 24.0f * u,
             ws.win.y0 - oy + 14.0f * u, w - 48.0f * u, 44.0f * u, 1, UM_BRIGHT, 0.8f * u, !st.flat, t);
@@ -979,7 +1028,7 @@ static void wrs_paint(int mx, int my)
         for (int i = 0; i < ws.ntabs; i++)
         {
             const struct WrsR *r = &ws.tab_r[i];
-            const char *tl = (ws.page == WrsP_Rules) ? world_text(wrs_rules_tabs[i]) : world_text(wrs_item_tabs[i]);
+            const char *tl = is_custom() ? custom_tab_label(i) : (ws.page == WrsP_Rules) ? world_text(wrs_rules_tabs[i]) : world_text(wrs_item_tabs[i]);
             um_tab(c, &st, r->x0 - ox, r->y0 - oy, r->x1 - ox, r->y1 - oy, ws.tab[ws.page] == i,
                 wrs_state(WH_Tab, -1, i, mx, my) != UmS_Normal, 17.0f * u, tl);
         }
@@ -1010,14 +1059,15 @@ static void wrs_paint(int mx, int my)
                 hot ? UM_GOLD_HI : UM_GOLD, hot ? UIC(214, 150, 70, 255) : UIC(170, 120, 56, 255), false);
         }
         um_button(c, &st, ws.reset.x0 - ox, ws.reset.y0 - oy, ws.reset.x1 - ox, ws.reset.y1 - oy, UmB_Normal,
-            wrs_state(WH_Reset, -1, 0, mx, my), 18.0f * u, world_text("Reset"));
+            wrs_state(WH_Reset, -1, 0, mx, my), 18.0f * u, wrs_reset_label());
         um_button(c, &st, ws.done.x0 - ox, ws.done.y0 - oy, ws.done.x1 - ox, ws.done.y1 - oy, UmB_Primary,
-            wrs_state(WH_Done, -1, 0, mx, my), 18.0f * u, (ws.page == WrsP_Rules) ? world_text("Done") : world_text("Back"));
+            wrs_state(WH_Done, -1, 0, mx, my), 18.0f * u, is_custom() ? world_text("Apply") : (ws.page == WrsP_Rules) ? world_text("Done") : world_text("Back"));
         const char *note = world_game_rules_default_options(dr()) ? (dr()->faction == WgrF_Undead ? world_text("Undead defaults.") : world_text("Endless Keeper's own rules.")) : world_text("This world has its own rules.");
         const float nx0 = ws.reset.x1 + 16.0f * u, nw = ws.done.x0 - 16.0f * u - nx0;
-        if (nw > 60.0f * u)
+        if (!is_custom() && nw > 60.0f * u)
             ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, 15.0f * u, 0.0f, nw, note), nx0 - ox, ws.reset.y0 - oy, nw,
                 ws.reset.y1 - ws.reset.y0, 1, world_game_rules_default_options(dr()) ? UM_DIM : UM_GOLD, 0.0f, !st.flat, note);
+        custom_paint_footer(c,&st,ox,oy,mx,my);
         wrs_paint_drop(c, &st, ox, oy, mx, my);
         um_host_painted(&wrs_host, now);
     }
@@ -1034,7 +1084,8 @@ static void wrs_hover(int mx, int my)
     const struct WrsHit *h = wrs_hit_at((float)mx, (float)my);
     if ((h != NULL) && (ws.drag_row < 0) && !ws.bar_drag && (ws.drop_row < 0))
     {
-        if (h->kind == WH_Tab)
+        if (h->kind==WH_Meter) {kind=5; r=h->r;}
+        else if (h->kind == WH_Tab)
         {
             kind = 2;
             id = h->arg;
@@ -1054,6 +1105,7 @@ static void wrs_hover(int mx, int my)
             r = ws.row_r[h->row];
         }
     }
+    if (ws.forced_tip_row==-2) {kind=5; r=custom.meter;}
     if ((ws.forced_tip_row >= 0) && (ws.forced_tip_row < ws.nrows))
     {
         kind = 1;
@@ -1064,7 +1116,7 @@ static void wrs_hover(int mx, int my)
     {
         ws.tip_kind = kind;
         ws.tip_id = id;
-        ws.tip_since = (unsigned long)LbTimerClock() - ((ws.forced_tip_row >= 0) ? 1000UL : 0UL);
+        ws.tip_since = (unsigned long)LbTimerClock() - ((ws.forced_tip_row != -1) ? 1000UL : 0UL);
     }
     ws.tip_r = r;
 }
@@ -1076,6 +1128,8 @@ static const char *const wrs_risen_tip = "Limit the Vampires, Skeletons and Ghos
 /** The tip's heading and text. */
 static TbBool wrs_tip_text(char *head, size_t hn, char *body, size_t bn)
 {
+    if (ws.tip_kind==5) {difficulty_tip(head,hn,body,bn); return true;}
+    if (is_custom()) return custom_tip(head,hn,body,bn);
     head[0] = body[0] = '\0';
     switch (ws.tip_kind)
     {
@@ -1296,8 +1350,17 @@ static void wrs_reset_input(void)
 static void wrs_typing_done(TbBool keep)
 {
     const int k = ws.typing;
-    if (k>=0) LbStopTextInput();
+    if (k>=0) { LbStopTextInput(); ui_edit_end(); }
     ws.typing = -1;
+    if (k>=CUSTOM_EDIT) {
+        if (keep && ws.typed[0]) {
+            const int id=k-CUSTOM_EDIT;
+            if (id==CaName) snprintf(custom.names[custom.slot],sizeof(custom.names[0]),"%s",ws.typed);
+            else custom_set(id,atoi(ws.typed));
+            custom.change++;
+        }
+        return;
+    }
     if (keep && (k >= WRS_TYPE_NUM) && (ws.typed[0] != '\0'))
     {
         world_game_rules_set_number(dr(), k - WRS_TYPE_NUM, atoi(ws.typed));
@@ -1312,11 +1375,16 @@ static void wrs_go(int page, int tab)
     wrs_typing_done(true);
     wrs_reset_input();
     ws.page = page;
-    ws.tab[page] = (tab >= 0 && tab < (page == WrsP_Rules ? 3 : WgrI_Count)) ? tab : 0;
+    const int count=page==WrsP_Rules ? 3 : page==WrsP_Types ? TypeTabCount : WgrI_Count;
+    ws.tab[page] = (tab>=0 && tab<count) ? tab : 0;
+    custom.last_action=0;
+    if (page==WrsP_Types && ws.tab[page]==PresetsTab && !custom.slots_read) custom_read_slots();
 }
 
 static void wrs_back(void)
 {
+    if (ws.page==WrsP_Map) {custom_map_close(); wrs_go(custom.previous,ws.tab[custom.previous]); return;}
+    if (is_custom()) {custom_cancel(); return;}
     if (ws.page == WrsP_Items)
         wrs_go(WrsP_Rules, wrs_creatures() ? WgrT_Creatures : WgrT_General);
     else
@@ -1342,6 +1410,17 @@ static inline int wrs_knob_x(int r) /* (Android only) */
 
 static void wrs_slider_to(int r, int mx)
 {
+    if (r>=0 && r<ws.nrows && ws.rows[r].kind==WR_Custom) {
+        struct WrsCtl k;
+        wrs_ctl(&ws.rows[r],ws.row_r[r],&k);
+        const int id=ws.rows[r].id;
+        const struct WgRange range=wg_range(id);
+        const float step=fmaxf(1,k.track.x1-k.track.x0)/(range.high-range.low);
+        int value=range.low+(int)roundf((mx-k.track.x0)/step);
+        if (fabsf((value-range.def)*step)<3*ws.u) value=range.def;
+        custom_set(id,value);
+        return;
+    }
     if ((r < 0) || (r >= ws.nrows) || (ws.rows[r].kind != WR_Rule))
         return;
     struct WrsCtl k;
@@ -1354,9 +1433,16 @@ static void wrs_slider_to(int r, int mx)
         rule_set(ws.rows[r].id, v);
 }
 
+#include "world_custom_input.inc"
+
 static void wrs_click(const struct WrsHit *h)
 {
     do_sound_menu_click();
+    if (is_custom() && h->kind!=WH_Tab && h->kind!=WH_Reset) {
+        if (h->kind==WH_Done) world_rules_screen_close();
+        else custom_click(h);
+        return;
+    }
     const struct WrsRow *row = ((h->row >= 0) && (h->row < ws.nrows)) ? &ws.rows[h->row] : NULL;
     switch (h->kind)
     {
@@ -1432,7 +1518,7 @@ TbBool world_rules_screen_input(void)
     if (right_button_clicked)
     {
         const struct WrsHit *h=wrs_hit_at(mx,my);
-        if (h && h->kind==WH_Box && wrs_row_typing(&ws.rows[h->row])!=ws.typing)
+        if (h && h->kind==WH_Box && (is_custom() ? CUSTOM_EDIT+h->arg : wrs_row_typing(&ws.rows[h->row]))!=ws.typing)
         {
             wrs_typing_done(true);
             wrs_click(h);
@@ -1440,7 +1526,9 @@ TbBool world_rules_screen_input(void)
     }
     if (ws.typing >= 0)
     {
-        if (ui_edit_input(ws.typed,ws.typing>=WRS_TYPE_NUM ? 4 : 3,EditNumber)) return true;
+        const TbBool name=ws.typing==CUSTOM_EDIT+CaName;
+        const int capacity=name ? sizeof(ws.typed) : ws.typing>=CUSTOM_EDIT ? 6 : ws.typing>=WRS_TYPE_NUM ? 4 : 3;
+        if (ui_edit_input(ws.typed,capacity,name ? EditText : EditNumber)) return true;
         if (lbKeyOn[KC_ESCAPE])
         {
             clear_key_pressed(KC_ESCAPE);
@@ -1454,7 +1542,8 @@ TbBool world_rules_screen_input(void)
             wrs_typing_done(true);
             return true;
         }
-        ui_edit_number(ws.typed,ws.typing>=WRS_TYPE_NUM ? 3 : 2);
+        if (name) custom_edit_name();
+        else ui_edit_number(ws.typed,capacity-1);
     }
     if (lbKeyOn[KC_ESCAPE] || right_button_clicked)
     {
@@ -1469,7 +1558,12 @@ TbBool world_rules_screen_input(void)
     if ((wheel_scrolled_up || wheel_scrolled_down) && (ws.drop_row < 0))
     {
         int *first = wrs_first();
-        *first = max(0, min(ws.max_first, *first + (wheel_scrolled_down ? 1 : -1)));
+        const struct WrsHit *hover=wrs_hit_at(mx,my);
+        if (is_custom() && hover && hover->kind==WH_Track) {
+            int id=ws.rows[hover->row].id;
+            wrs_typing_done(true);
+            custom_set(id,setting(id)+(wheel_scrolled_down ? -5 : 5));
+        } else *first = max(0, min(ws.max_first, *first + (wheel_scrolled_down ? 1 : -1)));
         wheel_scrolled_up = wheel_scrolled_down = false;
         wrs_layout();
     }
@@ -1490,7 +1584,8 @@ TbBool world_rules_screen_input(void)
             ws.press = *h;
         else
             ws.press.kind = WH_None;
-        if ((ws.typing >= 0) && ((h == NULL) || (h->kind != WH_Box) || (h->row < 0) || (wrs_row_typing(&ws.rows[h->row]) != ws.typing)))
+        if ((ws.typing >= 0) && ((h == NULL) || (h->kind != WH_Box) || (h->row < 0) ||
+            ((is_custom() ? CUSTOM_EDIT+h->arg : wrs_row_typing(&ws.rows[h->row])) != ws.typing)))
             wrs_typing_done(true);
         if ((h != NULL) && (h->kind == WH_Track))
         {
@@ -1578,6 +1673,7 @@ void world_rules_screen_close(void)
         return;
     wrs_typing_done(true);
     wrs_reset_input();
+    custom_map_close();
     ws.open = false;
     um_host_forget(&wrs_host);
     um_host_forget(&wrs_tip_host);
@@ -1605,6 +1701,8 @@ void world_rules_screen_draw(void)
     {
         wrs_layout();
         const int mx = GetMouseX(), my = GetMouseY();
+        advance_meter();
+        if (ws.page==WrsP_Map) custom_preview_step();
         wrs_hover(mx, my);
         const unsigned short flags = RendererGetDrawFlags();
         if (front_main_modern())
@@ -1616,7 +1714,17 @@ void world_rules_screen_draw(void)
         }
         wrs_tip();
         RendererSetDrawFlags(flags);
-    }
+    } else if (frontend_menu_state==FeSt_SP_CREATE && wrs_in(&custom.meter,GetMouseX(),GetMouseY())) {
+        if (ws.tip_kind!=5) {
+            wrs_reset_input();
+            ws.tip_kind=5;
+            ws.tip_since=LbTimerClock();
+        }
+        ws.tip_r=custom.meter;
+        ws.u=fmaxf(.55f,fminf(MyScreenWidth/1920.f,MyScreenHeight/1080.f));
+        ws.safe=ws.win=wrs_rect(0,0,MyScreenWidth,MyScreenHeight);
+        wrs_tip();
+    } else ws.tip_kind=0;
     if (wrs_shot_name[0] != '\0')
     {
         take_screenshot(wrs_shot_name);
@@ -1633,9 +1741,11 @@ void world_rules_screen_test_tick(void)
     static TbBool read = false;
     static unsigned long next_at = 0;
     static int shots = 0;
+    static TbBool fast=false;
     if (!read)
     {
         steps = getenv("KFX_RULES_SCREEN");
+        if (steps && *steps=='!') {fast=true; steps++;}
         read = true;
         next_at = (unsigned long)LbTimerClock() + 1500UL;
     }
@@ -1647,7 +1757,7 @@ void world_rules_screen_test_tick(void)
     const char op = *steps;
     if ((op == 'f') && (frontend_menu_state != FeSt_MAIN_MENU))
         return;
-    if ((op != 'f') && (op != 'w') && (op != 'q') && (op != 'k') && (op != 'v') && (op != 'p') && !ws.open && (op != 'o'))
+    if ((op != 'f') && (op != 'w') && (op != 'q') && (op != 'k') && (op != 'v') && (op != 'p') && (op != 'P') && !ws.open && (op != 'o'))
         return;
     if ((op == 'o') && (frontend_menu_state != FeSt_SP_CREATE))
         return;
@@ -1656,7 +1766,7 @@ void world_rules_screen_test_tick(void)
     char a[64];
     snprintf(a, sizeof(a), "%.*s", (int)((comma != NULL) ? (size_t)(comma - arg) : strlen(arg)), arg);
     steps = (comma != NULL) ? comma + 1 : "";
-    next_at = now + 700UL;
+    next_at = now + (fast ? 70UL : 700UL);
     SYNCLOG("Game Rules test: step %c%s", op, a);
     if (ws.open)
         wrs_layout();
@@ -1673,7 +1783,10 @@ void world_rules_screen_test_tick(void)
         /* g<page>.<tab> */
         const int pg = atoi(a);
         const char *dot = strchr(a, '.');
-        wrs_go((pg == 1) ? WrsP_Items : WrsP_Rules, (dot != NULL) ? atoi(dot + 1) : 0);
+        if (pg>=WrsP_Custom && pg<=WrsP_Map && !is_custom()) world_customize_open(false);
+        if (pg==WrsP_Map && ws.page!=WrsP_Map) custom.previous=ws.page;
+        else custom_map_close();
+        wrs_go((pg>=0 && pg<=WrsP_Map) ? pg : WrsP_Rules, (dot != NULL) ? atoi(dot + 1) : 0);
         break;
     }
     case 't':
@@ -1690,9 +1803,26 @@ void world_rules_screen_test_tick(void)
         /* c<row>: open a link or flip the row's switch (a rule's toggle or choice: the next choice; the Risen: limited or not; an
            item: available or not), whether or not the row is in view */
         const int r = atoi(a);
+        if (ws.page==WrsP_Types && ws.tab[ws.page]==PresetsTab) {
+            /* Exercise the actual preset buttons by their visible order. */
+            for (int i=0;i<ws.nhit;i++)
+                if (ws.hit[i].kind==WH_Action && ws.hit[i].arg>=CaSlot &&
+                    ws.hit[i].arg<=CaPaste && ws.hit[i].arg-CaSlot==r) {
+                    wrs_click(&ws.hit[i]);
+                    break;
+                }
+            break;
+        }
         if ((r < 0) || (r >= ws.nrows))
             break;
         struct WrsHit h = {{0, 0, 0, 0}, WH_None, (short)r, 0};
+        if (is_custom()) {
+            h.arg=ws.rows[r].id;
+            if (h.arg==WoGemMode) {h.kind=WH_DropItem; h.arg=!setting(WoGemMode);}
+            else h.kind=WH_Action;
+            wrs_click(&h);
+            break;
+        }
         h.kind = (ws.rows[r].kind == WR_Rule) ? WH_Value : (ws.rows[r].kind == WR_Link) ? WH_Link : WH_Switch;
         if ((ws.rows[r].kind == WR_Rule) && (world_game_rules_info(ws.rows[r].id)->kind == WgrK_Slider))
             rule_set(ws.rows[r].id, rule_get(ws.rows[r].id) + 1);
@@ -1714,7 +1844,13 @@ void world_rules_screen_test_tick(void)
         /* n<row>=<number>: a Risen limit's number, or a number rule's (the creature cap, its portals') */
         const int r = atoi(a);
         const char *eq = strchr(a, '=');
-        if ((eq != NULL) && (r >= 0) && (r < ws.nrows) && (ws.rows[r].kind == WR_Risen))
+        if (eq && r>=0 && r<ws.nrows && ws.rows[r].kind==WR_Custom && ws.rows[r].id<WoCount) {
+            custom_set(ws.rows[r].id,atoi(eq+1));
+            if (ws.rows[r].id==WoGemMode && strchr(eq,'.')) {
+                custom_set(WoFirst,atoi(eq+1));
+                custom_set(WoLast,atoi(strchr(eq,'.')+1));
+            }
+        } else if ((eq != NULL) && (r >= 0) && (r < ws.nrows) && (ws.rows[r].kind == WR_Risen))
             risen_set_number(ws.rows[r].id, atoi(eq + 1));
         else if ((eq != NULL) && (r >= 0) && (r < ws.nrows) && (ws.rows[r].kind == WR_Number))
         {
@@ -1740,6 +1876,10 @@ void world_rules_screen_test_tick(void)
     case 'r':
         wrs_reset_tab();
         break;
+    case 'a': world_rules_screen_close(); break;
+    case 'P':
+        snprintf(wrs_shot_name,sizeof(wrs_shot_name),"scrshots/world_setup_%d.png",shots++);
+        break;
     case 'p':
         snprintf(wrs_shot_name, sizeof(wrs_shot_name), "scrshots/gamerules_%d.png", shots++);
         break;
@@ -1748,6 +1888,7 @@ void world_rules_screen_test_tick(void)
         break;
     case 'v':
     {
+        SYNCLOG("World setup test: difficulty %d",world_difficulty_score());
         char text[2 * sizeof(struct WorldGameRules) + 8];
         world_game_rules_to_text(dr(), text, sizeof(text));
         SYNCLOG("Game Rules test: the draft %s (%s)", text, world_game_rules_is_default(dr()) ? "default" : "changed");

@@ -35,6 +35,7 @@
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
 #include "bflib_mouse.h"
+#include "bflib_keybrd.h"
 #include "bflib_planar.h"
 #include "bflib_sprite.h"
 #include "bflib_video.h"
@@ -80,7 +81,7 @@ extern "C" {
 #define IV_W 808.0f
 #define IV_H 514.0f
 #define IV_COLS 8
-#define IV_ROWS (WKS_SLOTS / IV_COLS)
+#define IV_ROWS (max(IV_VIS,(iv_n+IV_COLS-1)/IV_COLS))
 #define IV_VIS 3                         /* rows shown: the rest by the scroll bar and the wheel */
 #define IV_S 78.0f                       /* a slot */
 #define IV_G 12.0f                       /* between slots */
@@ -105,14 +106,17 @@ extern "C" {
 #define IV_CLOSE_X (IV_W / 2.0f + 10.0f)
 #define IV_TIP_MS (world_touch_enabled() ? 500UL : 1500UL)                   /* the description shows after this long on a gem */
 
-enum IvSort { IvS_New = 0, IvS_Old, IvS_Grade, IvS_AZ, IvS_ZA, IvS_Count };
-static const char *const iv_sort_label[IvS_Count] = {"New", "Old", "Grade", "A - Z", "Z - A"};
+enum IvSort { IvS_New = 0, IvS_Old, IvS_Grade, IvS_Colour, IvS_Attributes, IvS_Favourite, IvS_AZ, IvS_ZA, IvS_Count };
+static const char *const iv_sort_label[IvS_Count] = {"New", "Old", "Grade", "Colour", "Attributes", "Favourite", "A - Z", "Z - A"};
 
 /* (the list's rows last: over all else when it is open) */
-enum IvBtn { IvB_Panel = 0, IvB_Sort, IvB_Grid, IvB_Bar, IvB_Destroy, IvB_Close, IvB_List, IvB_Row0,
+enum IvBtn { IvB_Panel = 0, IvB_Sort, IvB_Grid, IvB_Bar, IvB_Destroy, IvB_Close, IvB_Prev, IvB_Filter, IvB_Next, IvB_Fav, IvB_Lock, IvB_List, IvB_Row0,
     IvB_RowLast = IvB_Row0 + IvS_Count - 1, IvB_Count };
 
 static TbBool iv_on;
+static int iv_filter,iv_anchor=-1;
+static const int iv_tool_x[]={292,330,501,540,662};
+static const int iv_tool_w[]={34,167,34,116,111};
 static int iv_sort = IvS_New;
 static TbBool iv_dd_open;                  /* the Sort drop-down's list is open */
 static int iv_first;                       /* the top row shown */
@@ -139,8 +143,8 @@ static int iv_star_w[8], iv_star_h[8];
 static TbBool iv_star_tried;
 /* the gems' pictures: the floor diamond (the same model and colours) rendered from 18 degrees above its side, by its
    colour (fxdata/ui_icons/Keepsakes/<model stem>.png, cropped), and each shrunk to the size drawn */
-static unsigned char *iv_pic_px[8], *iv_pic_small[8];
-static int iv_pic_w[8], iv_pic_h[8], iv_pic_sw[8], iv_pic_sh[8];
+static unsigned char *iv_pic_px[WKS_COLOURS], *iv_pic_small[WKS_COLOURS];
+static int iv_pic_w[WKS_COLOURS], iv_pic_h[WKS_COLOURS], iv_pic_sw[WKS_COLOURS], iv_pic_sh[WKS_COLOURS];
 static TbBool iv_pic_tried;
 
 /******************************************************************************/
@@ -201,6 +205,8 @@ void world_inventory_show(void)
         world_keeper_panel_close();
     if (menu_is_active(GMnu_CREATURE_WINDOW))
         turn_off_menu(GMnu_CREATURE_WINDOW);
+    iv_filter=iv_first=0;
+    iv_anchor=-1;
     iv_on = true;
     iv_pick = false;
     iv_pick_slot = -1;
@@ -221,6 +227,8 @@ void world_inventory_pick(const struct Thing *creatng, int cslot)
         world_level_window_close();
     if (world_keeper_panel_open())
         world_keeper_panel_close();
+    iv_filter=iv_first=0;
+    iv_anchor=-1;
     iv_on = true;
     iv_pick = true;
     iv_pick_thing = creatng->index;
@@ -287,7 +295,7 @@ void world_inventory_send_seen(void)
             seen |= (uint64_t)1 << i;
     if (seen != 0)
         set_players_packet_action(get_my_player(), PckA_WorldKeepsake, (uint32_t)(seen & 0xFFFFFFFFu),
-            ((uint32_t)WksPk_Seen << 24) | (uint32_t)((seen >> 32) & 0xFFu), 0, 0);
+            ((uint32_t)WksPk_Seen << 24) | (uint32_t)((seen >> 32) & 0xFFFFFFu), 0, 0);
 }
 
 /******************************************************************************/
@@ -306,6 +314,9 @@ static int iv_cmp(const void *a, const void *b)
     {
     case IvS_Old: r = (g->id < h->id) ? -1 : (g->id > h->id) ? 1 : 0; break;
     case IvS_Grade: r = (int)h->grade - (int)g->grade; break;
+    case IvS_Attributes: r=world_keepsake_attr_count(h)-world_keepsake_attr_count(g); break;
+    case IvS_Favourite: r=(h->flags&WKSF_Favourite)-(g->flags&WKSF_Favourite); break;
+    case IvS_Colour: r=strcmp(world_text(world_keepsake_grade_colour_name(g->grade)),world_text(world_keepsake_grade_colour_name(h->grade))); break;
     case IvS_AZ: r = strcmp(iv_names[i], iv_names[j]); break;
     case IvS_ZA: r = strcmp(iv_names[j], iv_names[i]); break;
     default: break;
@@ -323,7 +334,7 @@ static void iv_make_order(void)
         return;
     for (int i = 0; i < WKS_SLOTS; i++)
     {
-        if (gems[i].grade == 0)
+        if (!world_keepsake_matches(&gems[i],iv_filter))
         {
             iv_sel[i] = 0;
             continue;
@@ -343,6 +354,69 @@ static int iv_selected(void)
     for (int i = 0; i < WKS_SLOTS; i++)
         n += (iv_sel[i] != 0);
     return n;
+}
+
+static TbBool iv_locked(void)
+{
+    const struct WorldKeepsakeGem *g=iv_gems();
+    for (int i=0;g && i<WKS_SLOTS;i++) if (iv_sel[i] && (g[i].flags&WKSF_Locked)) return true;
+    return false;
+}
+
+static int iv_single(void)
+{
+    if (iv_selected()==1)
+        for (int i=0;i<WKS_SLOTS;i++) if (iv_sel[i]) return i;
+    return -1;
+}
+
+static const char *iv_tool(int b)
+{
+    switch (b) {
+    case IvB_Prev: return "<";
+    case IvB_Next: return ">";
+    case IvB_Fav: return world_text("Favourite");
+    case IvB_Lock: return iv_single()>=0 && (iv_gems()[iv_single()].flags&WKSF_Locked) ? world_text("Unlock") : world_text("Lock");
+    default: return world_keepsake_filter_name(iv_filter);
+    }
+}
+
+static TbBool iv_tool_lit(int b)
+{
+    if (b==IvB_Filter) return iv_filter!=0;
+    if (b<IvB_Fav || iv_single()<0) return false;
+    return (iv_gems()[iv_single()].flags & (b==IvB_Fav ? WKSF_Favourite : WKSF_Locked))!=0;
+}
+
+static const char *iv_mark(const struct WorldKeepsakeGem *g)
+{
+    if (g->flags&WKSF_Locked) return (g->flags&WKSF_Favourite) ? "* #" : "#";
+    return (g->flags&WKSF_Favourite) ? "*" : "";
+}
+
+static TbBool iv_tool_click(int b)
+{
+    if (b<IvB_Prev || b>IvB_Lock) return false;
+    iv_asking=false;
+    if (b>=IvB_Fav) {
+        int i=iv_single();
+        if (i>=0)
+            set_players_packet_action(get_my_player(),PckA_WorldKeepsake,iv_sel[i],
+                ((uint32_t)(b==IvB_Fav ? WksPk_Favourite : WksPk_Lock)<<24)|i,0,0);
+    } else {
+        if (b==IvB_Filter) iv_filter=0;
+        else for (int j=0;j<WKS_FILTER_COUNT;j++) {
+            iv_filter=(iv_filter+WKS_FILTER_COUNT+(b==IvB_Prev ? -1 : 1))%WKS_FILTER_COUNT;
+            if (!iv_filter) break;
+            int k=0;
+            while (k<WKS_SLOTS && !world_keepsake_matches(&iv_gems()[k],iv_filter)) k++;
+            if (k<WKS_SLOTS) break;
+        }
+        iv_first=0;
+        iv_anchor=-1;
+        memset(iv_sel,0,sizeof(iv_sel));
+    }
+    return true;
 }
 
 /** The slot of the gem shown at the pointer (-1: none); its place in the grid in *cell. */
@@ -445,11 +519,21 @@ static void iv_pics_load(void)
     if (iv_pic_tried)
         return;
     iv_pic_tried = true;
-    for (int k = 0; k < 8; k++)
+    for (int k = 0; k < WKS_COLOURS; k++)
     {
         char rel[96];
         snprintf(rel, sizeof(rel), "ui_icons/Keepsakes/%s.png", world_keepsake_model_stem(k));
         iv_pic_px[k] = world_png_rgba_read(prepare_file_path(FGrp_FxData, rel), &iv_pic_w[k], &iv_pic_h[k]);
+        if (iv_pic_px[k] && k>=8) {
+            for (int i=0;i<iv_pic_w[k]*iv_pic_h[k];i++) {
+                unsigned char *px=iv_pic_px[k]+4*i;
+                float hue=6.28f*((float)(i%iv_pic_w[k])/iv_pic_w[k]+0.3f*(i/iv_pic_w[k])/iv_pic_h[k]);
+                for (int j=0;j<3;j++) {
+                    float tint=k==8 ? (j==0 ? 0.09f : 1.0f) : 0.68f+0.32f*cosf(hue-2.0944f*j);
+                    px[j]=(unsigned char)(px[j]*tint);
+                }
+            }
+        }
         if (iv_pic_px[k] == NULL)
             SYNCLOG("Keepsakes: no picture fxdata/%s (the Inventory draws that colour flat)", rel);
     }
@@ -508,7 +592,7 @@ static const char *iv_roman(int n)
 static void iv_gem(struct UiCanvas *c, float cx, float cy, float s, int grade)
 {
     iv_pics_load();
-    const int k = world_keepsake_grade_colour(grade) & 7;
+    const int k = world_keepsake_grade_colour(grade);
     if ((iv_pic_px[k] == NULL) || (iv_pic_w[k] <= 0) || (iv_pic_h[k] <= 0))
     {
         iv_gem_flat(c, cx, cy, s, grade);
@@ -551,6 +635,7 @@ static void iv_place(void)
         const float fit = min((float)vw / (IV_W + 104), (float)vh / (IV_H + 86));
         u = min(fit, max(u, min(0.75f, fit)));
     }
+    else if (vh<720) u=max(u,min(0.75f,min(vw*0.94f/IV_W,vh*0.94f/IV_H)));
     iv_u = max(0.4f, u);
     const int pw = (int)(IV_W * iv_u + 0.5f), ph = (int)(IV_H * iv_u + 0.5f);
     iv_x = vx0 + (vw - pw) / 2;
@@ -560,6 +645,8 @@ static void iv_place(void)
     iv_rect[IvB_Panel][1] = iv_y;
     iv_rect[IvB_Panel][2] = pw;
     iv_rect[IvB_Panel][3] = ph;
+    for (int b=IvB_Prev;b<=IvB_Lock;b++)
+        iv_set(b,iv_tool_x[b-IvB_Prev],IV_SORT_Y,iv_tool_w[b-IvB_Prev],IV_SORT_H);
     iv_set(IvB_Sort, IV_SORT_X, IV_SORT_Y, IV_SORT_W, IV_SORT_H);
     if (iv_dd_open)
     {
@@ -649,7 +736,7 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
     const int nsel = iv_selected();
     const TbBool armed = (nsel > 0) && iv_asking;
     char line[256];
-    snprintf(line, sizeof(line), world_text("%d of %d Keepsakes"), iv_n, WKS_SLOTS);
+    snprintf(line, sizeof(line), world_text("%d of %d Keepsakes"), world_keepsake_count(my_player_number), world_keepsake_capacity(my_player_number));
     ui_text_box(c, UiF_Body, RS(15.0f), RX(20.0f), RX(54.0f), RS(IV_W - 40.0f), RS(20.0f), 1, UM_SOFT, 0.0f, !flat, line);
     /* the Sort drop-down's button: the order chosen, a small arrow */
     {
@@ -663,6 +750,13 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
         const float xy[6] = {ax - RS(6.0f), ay - up * RS(3.0f), ax + RS(6.0f), ay - up * RS(3.0f), ax, ay + up * RS(4.0f)};
         const int counts[1] = {3};
         ui_fill_path(c, xy, counts, 1, UM_GOLD);
+    }
+    for (int b=IvB_Prev;b<=IvB_Lock;b++) {
+        float x=iv_tool_x[b-IvB_Prev],w=iv_tool_w[b-IvB_Prev];
+        const char *label=iv_tool(b);
+        um_button(c,st,RX(x),RX(IV_SORT_Y),RX(x+w),RX(IV_SORT_Y+IV_SORT_H),
+            iv_tool_lit(b) ? UmB_Primary : UmB_Normal,b>=IvB_Fav && nsel!=1 ? UmS_Off : hot==b ? UmS_Hot : UmS_Normal,
+            ui_text_fit(UiF_Body,RS(15),0,RS(w-14),label),label);
     }
     /* the slots shown (a New gem's stars are drawn over the window: iv_stars) */
     for (int r = 0; r < IV_VIS; r++)
@@ -688,6 +782,7 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
             um_frame(c, st, RX(x0), RX(y0), RX(x0 + IV_S), RX(y0 + IV_S), rad, sel || over);
             if (sel)
                 ui_stroke_rrect(c, RX(x0), RX(y0), RX(x0 + IV_S), RX(y0 + IV_S), rad, RS(2.5f), UM_GOLD_HI);
+            ui_text_box(c,UiF_Head,RS(16),RX(x0+6),RX(y0+4),RS(34),RS(18),0,UM_GOLD_HI,0,!flat,iv_mark(g));
             /* its attributes' count in Roman numerals at the top right (here only: the user) */
             ui_text_box(c, UiF_Head, RS(15.0f), RX(x0 + IV_S * 0.40f), RX(y0 + 5.0f), RS(IV_S * 0.60f - 9.0f), RS(16.0f), 2,
                 UM_GOLD_HI, 0.0f, !flat, iv_roman(iv_attr_count(g)));
@@ -703,22 +798,29 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
     if (iv_pick)
     {
         /* choosing a gem for a creature's slot: Slot shows once one is highlighted, Cancel closes */
-        if (nsel == 0)
+        if (iv_locked()) snprintf(line,sizeof(line),"%s",world_text("Locked"));
+        else if (nsel == 0)
             snprintf(line, sizeof(line), (iv_n == 0) ? world_text("No Keepsakes yet: Imps bring the ones they find to your Treasury.") :
                 world_text("Choose a Keepsake for this creature's slot %d."), iv_pick_slot + 1);
-        else
+        else if (armed && iv_single()>=0) {
+            char effects[2][WKS_LINE_BYTES];
+            if (world_keepsake_lines(&gems[iv_single()],effects,2)==2)
+                snprintf(line,sizeof(line),"%s!  %.95s  /  %.95s",world_text("Cursed"),effects[0],effects[1]);
+            else snprintf(line,sizeof(line),"%s",world_text("Cursed"));
+        } else
             snprintf(line, sizeof(line), world_text("Slot it in slot %d? Gems cannot be removed after slotting."), iv_pick_slot + 1);
         ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, RS(14.0f), 0, RS(IV_W - 40.0f), line), RX(20.0f), RX(IV_HINT_Y), RS(IV_W - 40.0f), RS(20.0f), 1, (nsel > 0) ? UM_EMBER : UM_DIM,
             0.0f, !flat, line);
         const float cx = (nsel == 0) ? (IV_W - IV_BTN_W) * 0.5f : IV_CLOSE_X;
         if (nsel > 0)
             um_button(c, st, RX(IV_DESTROY_X), RX(IV_BTN_Y), RX(IV_DESTROY_X + IV_BTN_W), RX(IV_BTN_Y + IV_BTN_H), UmB_Primary,
-                (hot == IvB_Destroy) ? UmS_Hot : UmS_Normal, RS(17.0f), world_text("Slot"));
+                iv_locked() ? UmS_Off : (hot == IvB_Destroy) ? UmS_Hot : UmS_Normal, RS(17.0f), armed ? world_text("Confirm") : world_text("Slot"));
         um_button(c, st, RX(cx), RX(IV_BTN_Y), RX(cx + IV_BTN_W), RX(IV_BTN_Y + IV_BTN_H), UmB_Normal,
             (hot == IvB_Close) ? UmS_Hot : UmS_Normal, RS(17.0f), world_text("Cancel"));
     } else
     {
-    if (nsel == 0)
+    if (iv_locked()) snprintf(line,sizeof(line),"%s",world_text("Locked"));
+    else if (nsel == 0)
         snprintf(line, sizeof(line), "%s", (iv_n == 0) ? world_text("Imps bring the Keepsakes they find to your Treasury.") :
             world_text("Click Keepsakes to highlight them. Point at one for its description."));
     else if (armed)
@@ -728,7 +830,7 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
     ui_text_box(c, UiF_Body, ui_text_fit(UiF_Body, RS(14.0f), 0, RS(IV_W - 40.0f), line), RX(20.0f), RX(IV_HINT_Y), RS(IV_W - 40.0f), RS(20.0f), 1, armed ? UM_EMBER : UM_DIM, 0.0f,
         !flat, line);
     um_button(c, st, RX(IV_DESTROY_X), RX(IV_BTN_Y), RX(IV_DESTROY_X + IV_BTN_W), RX(IV_BTN_Y + IV_BTN_H), UmB_Danger,
-        (nsel == 0) ? UmS_Off : armed ? UmS_Armed : (hot == IvB_Destroy) ? UmS_Hot : UmS_Normal, RS(17.0f),
+        (!nsel || iv_locked()) ? UmS_Off : armed ? UmS_Armed : (hot == IvB_Destroy) ? UmS_Hot : UmS_Normal, RS(17.0f),
         armed ? world_text("Confirm") : world_text("Destroy"));
     um_button(c, st, RX(IV_CLOSE_X), RX(IV_BTN_Y), RX(IV_CLOSE_X + IV_BTN_W), RX(IV_BTN_Y + IV_BTN_H), UmB_Normal,
         (hot == IvB_Close) ? UmS_Hot : UmS_Normal, RS(17.0f), armed ? world_text("Cancel") : world_text("Close"));
@@ -863,7 +965,9 @@ static int iv_parts(struct UmPart *pt, int m, int hot, int hot_cell)
     const int nsel = iv_selected();
     const TbBool armed = (nsel > 0) && iv_asking;
     int n = 0;
-    um_part(pt, &n, u, (float)m, 20.0f, 54.0f, IV_W - 40.0f, 20.0f, 2.0f, um_hash("count %d", iv_n));
+    um_part(pt, &n, u, (float)m, 20.0f, 54.0f, IV_W - 40.0f, 20.0f, 2.0f, um_hash("count %d %d", world_keepsake_count(my_player_number),world_keepsake_capacity(my_player_number)));
+    um_part(pt,&n,u,(float)m,290,IV_SORT_Y,486,IV_SORT_H,4,
+        um_hash("tools %d %d %d %d %d",hot,iv_filter,iv_single(),iv_tool_lit(IvB_Fav),iv_tool_lit(IvB_Lock)));
     um_part(pt, &n, u, (float)m, IV_SORT_X, IV_SORT_Y, IV_SORT_W, IV_SORT_H, 10.0f,
         um_hash("sort %d %d %d", iv_sort, (int)iv_dd_open, (int)(hot == IvB_Sort)));
     /* the open list's place (with its shadow): painted again over the slots when it opens, closes or its row lights */
@@ -879,18 +983,18 @@ static int iv_parts(struct UmPart *pt, int m, int hot, int hot_cell)
             else
             {
                 const struct WorldKeepsakeGem *g = &gems[iv_order[k]];
-                const TbBool fresh = ((g->flags & WKSF_New) != 0);
+                const int fresh = g->flags;
                 h = um_hash("gem %u %d %d %d %d", (unsigned)g->id, (int)g->grade, (int)(iv_sel[iv_order[k]] != 0),
                     (int)(hot_cell == k), (int)fresh);
             }
             um_part(pt, &n, u, (float)m, IV_GX + (IV_S + IV_G) * (float)col, IV_GY + (IV_S + IV_G) * (float)r, IV_S, IV_S, 10.0f, h);
         }
     um_part(pt, &n, u, (float)m, IV_BAR_X, IV_GY, IV_BAR_W, IV_GH, 2.0f,
-        um_hash("bar %d %d", iv_first, (int)(iv_bar_drag || (hot == IvB_Bar))));
+        um_hash("bar %d %d %d", IV_ROWS, iv_first, (int)(iv_bar_drag || (hot == IvB_Bar))));
     um_part(pt, &n, u, (float)m, 20.0f, IV_HINT_Y, IV_W - 40.0f, 20.0f, 2.0f,
-        um_hash("hint %d %d %d %d %d", nsel, (int)armed, iv_n, (int)iv_pick, iv_pick_slot));
+        um_hash("hint %d %d %d %d %d %d",iv_locked(), nsel, (int)armed, iv_n, (int)iv_pick, iv_pick_slot));
     um_part(pt, &n, u, (float)m, IV_DESTROY_X, IV_BTN_Y, IV_CLOSE_X + IV_BTN_W - IV_DESTROY_X, IV_BTN_H, 14.0f,
-        um_hash("buttons %d %d %d %d %d", (int)(nsel > 0), (int)armed, (int)iv_pick, (int)(hot == IvB_Destroy), (int)(hot == IvB_Close)));
+        um_hash("buttons %d %d %d %d %d %d",iv_locked(), (int)(nsel > 0), (int)armed, (int)iv_pick, (int)(hot == IvB_Destroy), (int)(hot == IvB_Close)));
     return n;
 }
 
@@ -915,9 +1019,18 @@ static void iv_tooltip(int slot)
     if (now - iv_tip_since < IV_TIP_MS)
         return;
     char name[192], grade_line[64], foot[96];
-    char lines[8][WKS_LINE_BYTES];
+    char lines[17][WKS_LINE_BYTES];
     world_keepsake_display_name(g, name, sizeof(name));
-    const int n = world_keepsake_lines(g, lines, 8);
+    int n = world_keepsake_lines(g, lines, 8);
+    int ref=iv_single();
+    if (ref>=0 && ref!=slot) {
+        const struct WorldKeepsakeGem *other=&iv_gems()[ref];
+        char label[WKS_LINE_BYTES];
+        world_keepsake_display_name(other,label,sizeof(label));
+        snprintf(lines[n++],WKS_LINE_BYTES,"--- %s %s  %.142s",other->grade==WKS_GRADE_CURSED ?
+            world_text("Cursed") : world_text("Grade"),other->grade==WKS_GRADE_CURSED ? "" : iv_roman(other->grade),label);
+        n+=world_keepsake_lines(other,lines+n,8);
+    }
     if (g->grade == WKS_GRADE_CURSED)
         snprintf(grade_line, sizeof(grade_line), "%s, %s", world_text("Cursed"), world_text(world_keepsake_grade_colour_name(g->grade)));
     else
@@ -926,7 +1039,7 @@ static void iv_tooltip(int slot)
     snprintf(foot, sizeof(foot), world_text("Found on day %d."), (int)g->found_day); /* (a slotted gem leaves the Inventory) */
     if (window_style == WinStyle_Classic)
     {
-        const int cap = max(world_window_plain_cap(), (int)(14*iv_u));
+        const int cap = min(max(world_window_plain_cap(), (int)(14*iv_u)),(ui_safe_bottom_edge()-ui_safe_top-16)*10/((n+3)*17+20));
         const int pad = cap, step = cap*17/10;
         int w = max(world_window_plain_width(name, cap), world_window_plain_width(grade_line, cap));
         w = max(w, world_window_plain_width(foot, cap));
@@ -958,7 +1071,7 @@ static void iv_tooltip(int slot)
     world_keepsake_glow_rgb(world_keepsake_grade_colour(g->grade), rgb);
     const UiColour gcol = iv_shade(rgb, 1.1f, 255);
     char key[sizeof(iv_tip_host.key) - 64];
-    snprintf(key, sizeof(key), "%u %d %d %d %d %.3f %d", (unsigned)g->id, (int)g->flags, (int)g->grade, n, tw, (double)u, (int)iv_pick);
+    snprintf(key, sizeof(key), "%u %d %d %d %d %.3f %d %u", (unsigned)g->id, (int)g->flags, (int)g->grade, n, tw, (double)u, (int)iv_pick,ref<0 ? 0u : (unsigned)iv_sel[ref]);
     iv_tip_host.name = "inventory_tip";
     iv_tip_host.slot = iv_pick ? UmSl_GameMenuTip : UmSl_BossTip; /* (over the window and its stars' layer) */
     if (iv_tip_host.gen < 0x72000000u)
@@ -1056,9 +1169,9 @@ static int iv_test_tip(int slot)
 /* The same Keepsake pictures as Modern, through the game's palette sprite path. */
 void world_inventory_classic_gem(int x, int y, int size, int grade)
 {
-    static struct TbSprite gems[8];
-    static TbBool tried[8];
-    const int k = world_keepsake_grade_colour(grade) & 7;
+    static struct TbSprite gems[WKS_COLOURS];
+    static TbBool tried[WKS_COLOURS];
+    const int k = world_keepsake_grade_colour(grade);
     struct TbSprite *spr = &gems[k];
     if (!tried[k])
     {
@@ -1098,10 +1211,11 @@ static void iv_classic(int hot, int cell)
     char text[256];
     world_window_frame(iv_x, iv_y, w, h, upp);
     world_window_display(iv_x, iv_y+U(20), w, U(28), 1, world_text("Inventory"));
-    snprintf(text, sizeof(text), world_text("%d of %d Keepsakes"), iv_n, WKS_SLOTS);
+    snprintf(text, sizeof(text), world_text("%d of %d Keepsakes"), world_keepsake_count(my_player_number), world_keepsake_capacity(my_player_number));
     world_window_plain(iv_x, iv_y+U(59), w, cap, 1, world_window_ink(WwI_Bright), text);
     world_window_display(iv_x+U(26), iv_y+U(98), U(60), U(17), 1, world_text("Sort"));
     iv_classic_button(IvB_Sort, hot, world_text(iv_sort_label[iv_sort]), iv_dd_open, true);
+    for (int b=IvB_Prev;b<=IvB_Lock;b++) iv_classic_button(b,hot,iv_tool(b),iv_tool_lit(b),b<IvB_Fav || selected==1);
     const int arrow = iv_dd_open ? GPS_rpanel_rpanel_btn_up_act : GPS_rpanel_rpanel_btn_down_act;
     LbSpriteDrawScaled(iv_x+U(IV_SORT_X+IV_SORT_W-34), iv_y+U(IV_SORT_Y+6), get_panel_sprite(arrow+1), U(20), U(22));
     const int side = U(IV_S), thick = max(1, U(3));
@@ -1119,6 +1233,7 @@ static void iv_classic(int hot, int cell)
                 continue;
             const struct WorldKeepsakeGem *gem = &gems[slot];
             world_inventory_classic_gem(x+U(8), y+U(10), side-U(16), gem->grade);
+            world_window_plain(x+U(6),y+U(6),side/2,max(7,U(13)),0,world_window_ink(WwI_Gold),iv_mark(gem));
             world_window_plain(x+thick, y+U(6), side-U(10), max(7,U(13)), 2, world_window_ink(WwI_Gold), iv_roman(iv_attr_count(gem)));
         }
     float ty, th;
@@ -1126,7 +1241,12 @@ static void iv_classic(int hot, int cell)
     const int bx = iv_x+U(IV_BAR_X);
     LbDrawBox(bx, iv_y+U(IV_GY), U(IV_BAR_W), U(IV_GH), world_window_ink(WwI_Rule));
     LbDrawBox(bx, iv_y+U(ty), U(IV_BAR_W), U(th), world_window_ink(hot == IvB_Bar || iv_bar_drag ? WwI_Bright : WwI_Gold));
-    if (iv_pick)
+    if (iv_locked()) snprintf(text,sizeof(text),"%s",world_text("Locked"));
+    else if (iv_pick && armed && iv_single()>=0) {
+        char effects[2][WKS_LINE_BYTES]={{0}};
+        world_keepsake_lines(&gems[iv_single()],effects,2);
+        snprintf(text,sizeof(text),"%s!  %.95s  /  %.95s",world_text("Cursed"),effects[0],effects[1]);
+    } else if (iv_pick)
         snprintf(text, sizeof(text), selected ? world_text("Slot this gem permanently in slot %d?") : world_text("Choose a gem for slot %d."), iv_pick_slot+1);
     else if (selected)
         snprintf(text, sizeof(text), armed
@@ -1136,7 +1256,7 @@ static void iv_classic(int hot, int cell)
         snprintf(text, sizeof(text), "%s", iv_n ? world_text("Select Keepsakes or hover for details.") : world_text("Imps bring Keepsakes to your Treasury."));
     world_window_plain(iv_x+U(18), iv_y+U(IV_HINT_Y), w-U(36), cap, 1, world_window_ink(armed || (iv_pick && selected) ? WwI_Gold : WwI_Bright), text);
     if (!iv_pick || selected)
-        iv_classic_button(IvB_Destroy, hot, iv_pick ? world_text("Slot") : armed ? world_text("Confirm") : world_text("Destroy"), armed, selected > 0);
+        iv_classic_button(IvB_Destroy, hot, armed ? world_text("Confirm") : iv_pick ? world_text("Slot") : world_text("Destroy"), armed, selected > 0 && !iv_locked());
     iv_classic_button(IvB_Close, hot, iv_pick || armed ? world_text("Cancel") : world_text("Close"), false, true);
     if (iv_dd_open)
     {
@@ -1169,11 +1289,11 @@ void world_inventory_draw(void)
         world_inventory_close();
         return;
     }
-    iv_place();
     iv_make_order();
+    iv_place();
     iv_first = max(0, min(iv_first, IV_ROWS - IV_VIS));
     iv_scroll();
-    if (iv_asking && (iv_selected() == 0))
+    if (iv_asking && (!iv_selected() || iv_locked()))
         iv_asking = false; /* (its gems went: lost with the last Treasury) */
     int hot_cell = -1;
     const int tip_slot = iv_test_tip(iv_slot_at_pointer(&hot_cell));
@@ -1335,6 +1455,7 @@ TbBool world_inventory_inputs(void)
         iv_dd_open = false;
         return true;
     }
+    if (iv_tool_click(iv_hot())) return true;
     if (iv_hot() == IvB_Sort)
     {
         iv_dd_open = true;
@@ -1350,7 +1471,13 @@ TbBool world_inventory_inputs(void)
             const uint32_t was = iv_sel[slot];
             if (iv_pick)
                 memset(iv_sel, 0, sizeof(iv_sel)); /* (choosing: one gem at a time) */
-            iv_sel[slot] = (was != 0) ? 0 : gems[slot].id;
+            if (!iv_pick && iv_anchor>=0 && iv_sel[iv_anchor] && (lbKeyOn[KC_LSHIFT] || lbKeyOn[KC_RSHIFT])) {
+                int start=0;
+                while (start<iv_n && iv_order[start]!=iv_anchor) start++;
+                if (start<iv_n) for (int k=min(start,cell);k<=max(start,cell);k++)
+                    iv_sel[iv_order[k]]=gems[iv_order[k]].id;
+            } else iv_sel[slot] = was ? 0 : gems[slot].id;
+            iv_anchor=slot;
         }
         iv_asking = false;
         return true;
@@ -1368,13 +1495,17 @@ TbBool world_inventory_inputs(void)
                     slot_k = i;
             if ((creatng != NULL) && (slot_k >= 0))
             {
+                if (iv_gems()[slot_k].flags&WKSF_Locked) return true;
+                if (iv_gems()[slot_k].grade==WKS_GRADE_CURSED && !iv_asking) {
+                    iv_asking=true;
+                    return true;
+                }
                 world_keepsake_send_slot(slot_k, creatng, iv_pick_slot);
                 SYNCLOG("Keepsakes: this keeper requests slotting gem %u (Inventory slot %d) in %s index %d, slot %d", (unsigned)iv_sel[slot_k],
                     slot_k, thing_model_name(creatng), (int)creatng->index, iv_pick_slot + 1);
             }
             world_inventory_close();
-        } else if (hot == IvB_Close)
-            world_inventory_close(); /* (Cancel) */
+        } else if (hot == IvB_Close) world_inventory_cancel();
         return true;
     }
     switch (hot)
@@ -1382,8 +1513,8 @@ TbBool world_inventory_inputs(void)
     case IvB_Destroy:
     {
         const int nsel = iv_selected();
-        if (nsel == 0)
-            break;
+        if (nsel == 0) break;
+        for (int k=0;k<WKS_SLOTS;k++) if (iv_sel[k] && (iv_gems()[k].flags&WKSF_Locked)) return true;
         if (!iv_asking)
         {
             iv_asking = true; /* (asks first: Confirm / Cancel) */
@@ -1394,7 +1525,7 @@ TbBool world_inventory_inputs(void)
             if (iv_sel[i] != 0)
                 mask |= (uint64_t)1 << i;
         set_players_packet_action(get_my_player(), PckA_WorldKeepsake, (uint32_t)(mask & 0xFFFFFFFFu),
-            ((uint32_t)WksPk_Destroy << 24) | (uint32_t)((mask >> 32) & 0xFFu), 0, 0);
+            ((uint32_t)WksPk_Destroy << 24) | (uint32_t)((mask >> 32) & 0xFFFFFFu), 0, 0);
         SYNCLOG("Keepsakes: this keeper destroys %d Keepsake%s", nsel, (nsel == 1) ? "" : "s");
         memset(iv_sel, 0, sizeof(iv_sel));
         iv_asking = false;

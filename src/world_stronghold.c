@@ -408,10 +408,15 @@ int sh_room_role(const struct ShLayout *layout, int index)
     return roles[layout->fortress][layout->theme][layout->room[index].role%5];
 }
 
-int sh_region_rng(uint64_t seed, int64_t rx, int64_t ry, struct OpRng *rng)
+int sh_region_rate(uint64_t seed, int64_t rx, int64_t ry, struct OpRng *rng, int pct)
 {
     rng->s = seed ^ op_mix((uint64_t)rx * 0x51ED27F1ULL) ^ op_mix((uint64_t)ry * 0x2545F491ULL + 0x4F555450ULL);
-    return op_rand(rng, 100) < OP_CHANCE;
+    return op_rand(rng, 100) * 100 < OP_CHANCE * pct;
+}
+
+int sh_region_rng(uint64_t seed, int64_t rx, int64_t ry, struct OpRng *rng)
+{
+    return sh_region_rate(seed,rx,ry,rng,100);
 }
 
 int sh_outpost_origin(struct OpRng *rng, int64_t rx, int64_t ry, int64_t *mx0, int64_t *my0, uint64_t *seed)

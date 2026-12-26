@@ -1249,8 +1249,18 @@ static void cwm_attunement(struct UiCanvas *c, const struct UmStyle *st, struct 
             const int n = world_keepsake_lines(g, lines, 8);
             if ((g->spell != 0) && (n > 0))
                 world_keepsake_worn_spell_text(thing, k, lines[n - 1], sizeof(lines[0])); /* (its casts left today) */
-            const int rows = min(n, 4);
-            const float row = 15.0f, top = r.y + (r.h - (21.0f + row * (float)rows)) * 0.5f;
+            /* Put three stats side by side for richly rolled gems. Leave
+             * full rows for longer passive descriptions and remaining casts. */
+            int rows=n;
+            if (rows>4 && g->stat[1]) {
+                int first=g->boss ? 1 : 0, count=g->stat[2] ? 3 : 2;
+                char stats[WKS_LINE_BYTES];
+                snprintf(stats,sizeof(stats),"%.60s   %.60s   %.60s",lines[first],lines[first+1],count==3 ? lines[first+2] : "");
+                strcpy(lines[first],stats);
+                memmove(lines+first+1,lines+first+count,(n-first-count)*sizeof(lines[0]));
+                rows-=count-1;
+            }
+            const float row = min(15.0f,(r.h-21.0f)/max(rows,1)), top = r.y + (r.h - (21.0f + row * (float)rows)) * 0.5f;
             ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(15.0f), 0.0f, S(tw), name), X(tx), Y(top), S(tw), S(20.0f), 0,
                 cwm_gem_colour(g->grade), 0.0f, !st->flat, name);
             for (int i = 0; i < rows; i++)

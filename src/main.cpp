@@ -2057,7 +2057,7 @@ static short process_command_line(unsigned short argc, char *argv[])
       else if (strcasecmp(parstr,"worldrules") == 0)
       {
           /* endless (2026-12-10): the new world's own Game Rules, chosen on Create World (world_game_rules.c) */
-          world_game_rules_set_next_text(pr2str);
+          world_game_rules_set_next_text(narg + 1 < argc ? argv[narg + 1] : NULL);
           narg++;
       }
       else if (strcasecmp(parstr,"builtin") == 0)

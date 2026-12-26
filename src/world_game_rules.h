@@ -9,6 +9,7 @@
 /******************************************************************************/
 #ifndef WORLD_GAME_RULES_H
 #define WORLD_GAME_RULES_H
+#include "world_options.h"
 
 #include "bflib_basics.h"
 #include "globals.h"
@@ -47,6 +48,8 @@ struct WorldGameRules {
     int16_t number[WGR_NUMBERS];    /* the creature cap and its portals' (enum WgrNumber), as steps from their defaults
                                        (2026-12-16; a world saved before them reads 0s: the defaults) */
     uint8_t faction; /* 0 in every earlier world. Creature slots refer to the selected roster. */
+    uint8_t reserved;
+    struct WgOptions generation;
 };
 
 enum WorldFaction { WgrF_Keeper, WgrF_Undead };
@@ -127,6 +130,7 @@ void world_game_rules_set_next_text(const char *s);
 /* the world's rules (on the machine that runs it; a joined game reads the server's from the game state) */
 void world_game_rules_new_world(void);
 void world_game_rules_turn(void);
+const struct WgOptions *world_generation_options(void);
 size_t world_game_rules_save_size(void);
 void world_game_rules_save(uint8_t *buf);
 TbBool world_game_rules_load(const uint8_t *buf, size_t len);
