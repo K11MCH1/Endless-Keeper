@@ -73,6 +73,10 @@ struct OutpostOverlay {
 int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov);
 /** Is there an outpost (or its way in) in this box of world slabs? */
 TbBool world_outpost_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2);
+struct WfSite;
+/** Deterministic read-only query of Hero Fortresses and Hero Outposts intersecting
+ *  [x1..x2] x [y1..y2], for Dark Forest road routing and entrance protection. */
+int world_outpost_forest_sites(int64_t x1, int64_t y1, int64_t x2, int64_t y2, struct WfSite *out, int max_out);
 /** Shared Expedition marker for all finds inside one site. */
 TbBool world_outpost_mark(int64_t wx, int64_t wy, int64_t *mx, int64_t *my);
 /** A new start's heart counts as not yet there when a stronghold that may reach either of two boxes of world slabs

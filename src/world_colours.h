@@ -4,11 +4,10 @@
 /** @file world_colours.h
  *     Endless world: the colours each machine shows its player.
  * @par Purpose:
- *     Presentation only, never synced. The local player always sees themselves as red. Every other keeper, human or
- *     computer, takes a colour in the order the local player meets them: blue, green, yellow, purple, black, orange,
- *     then blue again for the 7th, and so on. Heroes stay white and neutral stays neutral. A keeper is met when any
- *     of its slabs or creatures is first revealed to the local player. Outside endless levels every function gives
- *     the stock colours.
+ *     Presentation only, never synced. Self and allies use red shades. Enemies take blue, green, yellow, orange,
+ *     then purple in encounter order, with new shades on subsequent cycles. Undead keep black. Heroes stay white
+ *     and neutral stays neutral. The local player meets a keeper on first seeing any
+ *     of its slabs or creatures. Outside endless levels every function gives the stock colours.
  */
 /******************************************************************************/
 #ifndef DK_WORLD_COLOURS_H

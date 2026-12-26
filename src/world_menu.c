@@ -2440,7 +2440,9 @@ void world_autosave(const char *why)
         return;
     /* the run's keeper: this machine's, or its owner's on a built-in server (Option B) */
     const int owner = builtin_server_owner_user();
-    struct PlayerInfo *player = (owner >= 0) ? get_user_player((NetUserId)owner) : get_my_player();
+    /* During shutdown the owner's connection may already have released its seat. */
+    struct PlayerInfo *player = (owner < 0) ? get_my_player() :
+        (user_present((NetUserId)owner) ? get_user_player((NetUserId)owner) : INVALID_PLAYER);
     if (!player_invalid(player) && (player->victory_state == VicS_LostLevel) && !world_rules_shared())
         return; /* a lost single-player run; a defeated host still keeps the others' world (audit 2026-11-09) */
     const char *key = world_key_text(); /* (the seed, or a same-seed world's "<seed>#<c>") */

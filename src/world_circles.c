@@ -1150,7 +1150,7 @@ static TbBool wc_draw_true_colour(int circle, const char *name, const char *line
         memcpy(wc_pic_key, key, sizeof(key));
         wc_pic_gen++;
     }
-    return RendererSubmitUIImage(UmSl_Front2, (MyScreenWidth - pw) / 2, top, pw, ph, wc_pic, wc_pic_gen);
+    return RendererSubmitUIImage(UmSl_Circle, (MyScreenWidth - pw) / 2, top, pw, ph, wc_pic, wc_pic_gen);
 }
 
 static void wc_draw_banner(int circle, const char *name, const char *line, int name_s, int line_s)

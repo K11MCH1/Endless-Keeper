@@ -56,6 +56,7 @@
 #include "world_stream.h"
 #include "world_setpiece.h"
 #include "world_gen.h"
+#include "world_forest.h"
 #include "world_genahead.h"
 #include "world_wild.h"
 #include "world_progress.h"
@@ -2796,6 +2797,235 @@ TbBool world_outpost_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
                 return true;
         }
     return false;
+}
+
+static int wf_outpost_clear(void *ctx, const struct WgStructRef *fort, int64_t x, int64_t y, int a)
+{
+    (void)ctx;
+    const int margin = fort || world_gen_version() >= WG_BLEND_VERSION ? 0 : OP_MARGIN;
+    const int r = a + margin;
+    if (!wg_stronghold_clear(world_generator(), fort, x, y, a, margin) || world_stamps_overlap(x - r, y - r, x + r, y + r))
+        return 0;
+    if (!fort)
+        return !world_setpiece_in_box(x - r, y - r, x + r, y + r) && !sh_fortress_in_box(x - r, y - r, x + r, y + r);
+    return 1;
+}
+
+static TbBool wf_fill_stronghold_site(struct WgWorld *gen, int fort, int64_t cx, int64_t cy, int tier,
+    uint64_t seed, int bridges, int version, struct WfSite *out)
+{
+    if (tier < 0 || tier >= ShT_COUNT)
+        return false;
+    struct OpRng rng;
+    int dir = 0, mirror = 0;
+    sh_orientation(tier, seed, &dir, &mirror, &rng);
+    const int n = sh_layout_size(fort, tier);
+    const int c = n / 2;
+    const int biome = wg_biome_at(gen, cx, cy);
+
+    uint8_t ground[SH_SIDE * SH_SIDE];
+    for (int y = 0; y < n; y++)
+    {
+        for (int x = 0; x < n; x++)
+        {
+            int rx = 0, ry = 0;
+            const int mx = mirror ? (n - 1 - x) : x;
+            sh_rotate(n, dir, mx, y, &rx, &ry);
+            ground[y * n + x] = (uint8_t)wg_terrain_at(gen, cx - c + rx, cy - c + ry);
+        }
+    }
+
+    struct ShLayout layout;
+    const struct ShLand land = { world_seed(), cx, cy, biome, ground };
+    if (!sh_land_layout(&layout, fort, tier, seed, bridges, version, &land))
+        return false;
+
+    struct ShApproach approach;
+    memset(&approach, 0, sizeof(approach));
+    if (version >= WG_BLEND_VERSION)
+        sh_approach(&approach, gen, wg_terrain_at, cx, cy, n, dir, biome);
+
+    memset(out, 0, sizeof(*out));
+    out->kind = fort ? WfS_Fortress : WfS_Outpost;
+    out->cx = cx;
+    out->cy = cy;
+    out->tier = tier;
+    out->multi_route = (fort && tier >= ShT_Medium) ? 1 : 0;
+    out->x1 = cx - c - 2;
+    out->y1 = cy - c - 2;
+    out->x2 = cx - c + n - 1 + 2;
+    out->y2 = cy - c + n - 1 + 2;
+    out->mask_w = (int)(out->x2 - out->x1 + 1);
+    out->mask_h = (int)(out->y2 - out->y1 + 1);
+    out->mask = (uint8_t *)calloc((size_t)(out->mask_w * out->mask_h), 1);
+
+    if (out->mask != NULL)
+    {
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                const char ch = layout.cell[y][x];
+                if (ch == 0)
+                    continue;
+                int rx = 0, ry = 0;
+                const int mx = mirror ? (n - 1 - x) : x;
+                sh_rotate(n, dir, mx, y, &rx, &ry);
+                const int64_t wx = cx - c + rx;
+                const int64_t wy = cy - c + ry;
+                if (wx < out->x1 || wx > out->x2 || wy < out->y1 || wy > out->y2)
+                    continue;
+                /* Protect exterior mouth (':') and patrol yard ('Y') from Tall Grass,
+                 * while keeping walls, rooms, doors, moats, islands and earth envelope solid (1). */
+                const uint8_t m = (ch == ':' || ch == 'Y') ? 2 : 1;
+                out->mask[(wy - out->y1) * out->mask_w + (wx - out->x1)] = m;
+            }
+        }
+        for (int k = 0; k < approach.count; k++)
+        {
+            const int64_t wx = cx + approach.x[k];
+            const int64_t wy = cy + approach.y[k];
+            if (wx >= out->x1 && wx <= out->x2 && wy >= out->y1 && wy <= out->y2)
+                out->mask[(wy - out->y1) * out->mask_w + (wx - out->x1)] = 2;
+        }
+    }
+
+    /* Primary exterior entrance threshold: one slab outside canonical (c, 0),
+     * rotated by dir (always outside any front moat/bridge crossing). */
+    static const int8_t dir_odx[4] = { 0, 1, 0, -1 };
+    static const int8_t dir_ody[4] = { -1, 0, 1, 0 };
+    int erx = 0, ery = 0;
+    sh_rotate(n, dir, c, 0, &erx, &ery);
+    const int d0 = dir & 3;
+    out->nentrances = 1;
+    out->ent[0].x = cx - c + erx + dir_odx[d0];
+    out->ent[0].y = cy - c + ery + dir_ody[d0];
+    out->ent[0].dx = dir_odx[d0];
+    out->ent[0].dy = dir_ody[d0];
+    out->ent[0].width = 3;
+    out->ent[0].plaza = 1;
+    out->ent[0].bridged = layout.bridge ? 1 : 0;
+
+    /* Rear sally exit if present on this layout. */
+    if (layout.cell[n - 1][c] == ':' && out->nentrances < WF_MAX_ENTRANCES)
+    {
+        int srx = 0, sry = 0;
+        sh_rotate(n, dir, c, n - 1, &srx, &sry);
+        const int d2 = (dir + 2) & 3;
+        struct WfEntrance *se = &out->ent[out->nentrances++];
+        se->x = cx - c + srx + dir_odx[d2];
+        se->y = cy - c + sry + dir_ody[d2];
+        se->dx = dir_odx[d2];
+        se->dy = dir_ody[d2];
+        se->width = 3;
+        se->plaza = 0;
+        se->bridged = 0;
+    }
+
+    return true;
+}
+
+int world_outpost_forest_sites(int64_t x1, int64_t y1, int64_t x2, int64_t y2, struct WfSite *out, int max_out)
+{
+    struct WgWorld *gen = world_generator();
+    if (gen == NULL || out == NULL || max_out <= 0)
+        return 0;
+    const int version = world_gen_version();
+    if (version < WG_STRONGHOLDS_VERSION)
+        return 0;
+    const int bridges = world_rules_item_on(world_game_rules_item_find(WgrI_Room, "BRIDGE")) ? 1 : 0;
+    const char *flv = getenv("KFX_WORLD_FINDERLEVEL");
+    const int forced_tier = (flv && atoi(flv) > 0) ? sh_tier_for_level(atoi(flv)) : -1;
+    int count = 0;
+
+    /* 1. Hero Fortresses intersecting [x1..x2] x [y1..y2]. */
+    {
+        struct WgStructRef refs[16];
+        const int n = wg_structures_in(gen, x1 - FT_REACH, y1 - FT_REACH, x2 + FT_REACH, y2 + FT_REACH,
+            1u << WgT_Fortress, refs, 16);
+        const int lim = min(n, 16);
+        for (int i = 0; i < lim && count < max_out; i++)
+        {
+            const uint64_t seed = sh_site_seed(world_seed(), ShF_Fortress, refs[i].id.start_cx, refs[i].id.start_cy);
+            const struct OpState *st = op_state(ShF_Fortress, refs[i].id.start_cx, refs[i].id.start_cy, false);
+            int64_t scx = 0, scy = 0;
+            int stier = -1;
+            if (st != NULL)
+            {
+                if (st->tier >= ShT_COUNT)
+                    continue;
+                scx = st->cx;
+                scy = st->cy;
+                stier = st->tier;
+            }
+            else
+            {
+                const int pref = (forced_tier >= 0) ? forced_tier : (int)(seed % ShT_COUNT);
+                struct ShSite site;
+                if (!sh_select_fortress(&site, &refs[i], pref, version, wf_outpost_clear, NULL))
+                    continue;
+                scx = site.cx;
+                scy = site.cy;
+                stier = site.tier;
+            }
+            const int r = sh_layout_size(1, stier) / 2 + 2;
+            if (scx + r < x1 || scx - r > x2 || scy + r < y1 || scy - r > y2)
+                continue;
+            if (wf_fill_stronghold_site(gen, 1, scx, scy, stier, seed, bridges, version, &out[count]))
+                count++;
+        }
+    }
+
+    /* 2. Hero Outposts intersecting [x1..x2] x [y1..y2]. */
+    if (op_on)
+    {
+        for (int64_t ry = op_floor_div(y1 - SH_REACH, OP_REGION); ry <= op_floor_div(y2 + SH_REACH, OP_REGION); ry++)
+        {
+            for (int64_t rx = op_floor_div(x1 - SH_REACH, OP_REGION); rx <= op_floor_div(x2 + SH_REACH, OP_REGION); rx++)
+            {
+                if (count >= max_out)
+                    return count;
+                int64_t bx1, by1, bx2, by2;
+                if (!op_region_reach(rx, ry, &bx1, &by1, &bx2, &by2))
+                    continue;
+                if (bx2 < x1 || bx1 > x2 || by2 < y1 || by1 > y2)
+                    continue;
+                const uint64_t sseed = sh_site_seed(world_seed(), ShF_Outpost, rx, ry);
+                const struct OpState *st = op_state(ShF_Outpost, rx, ry, false);
+                int64_t scx = 0, scy = 0;
+                int stier = -1;
+                if (st != NULL)
+                {
+                    if (st->tier >= ShT_COUNT)
+                        continue;
+                    scx = st->cx;
+                    scy = st->cy;
+                    stier = st->tier;
+                }
+                else
+                {
+                    int64_t mx = 0, my = 0;
+                    uint64_t oseed = 0;
+                    if (!op_site(rx, ry, &mx, &my, &oseed))
+                        continue;
+                    const int pref = (forced_tier >= 0) ? forced_tier : (int)(sseed % ShT_COUNT);
+                    struct ShSite site;
+                    if (!sh_select_outpost(&site, rx, ry, mx, my, oseed, pref, version, wf_outpost_clear, NULL))
+                        continue;
+                    scx = site.cx;
+                    scy = site.cy;
+                    stier = site.tier;
+                }
+                const int r = sh_layout_size(0, stier) / 2 + 2;
+                if (scx + r < x1 || scx - r > x2 || scy + r < y1 || scy - r > y2)
+                    continue;
+                if (wf_fill_stronghold_site(gen, 0, scx, scy, stier, sseed, bridges, version, &out[count]))
+                    count++;
+            }
+        }
+    }
+
+    return count;
 }
 
 void world_outpost_survey(int64_t range)

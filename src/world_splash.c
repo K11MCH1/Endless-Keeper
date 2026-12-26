@@ -217,7 +217,7 @@ const unsigned char *world_water_splash_remap(const struct Thing *thing, int sha
             identity[i] = (unsigned char)i;
         }
     }
-    const unsigned char ext = *slab_ext_ptr(get_slab_number(subtile_slab(thing->mappos.x.stl.num), subtile_slab(thing->mappos.y.stl.num)));
+    const unsigned char ext = (*slab_ext_ptr(get_slab_number(subtile_slab(thing->mappos.x.stl.num), subtile_slab(thing->mappos.y.stl.num)))) & 0x1F;
     int variation = (ext == 0) ? game.texture_id : (ext - 1);
     if ((variation < 0) || (variation >= TEXTURE_VARIATIONS_COUNT))
         variation = 0;

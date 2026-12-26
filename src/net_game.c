@@ -55,6 +55,7 @@
 #include "net_spectator.h"
 #include "keeperfx.hpp"
 #include "world_stream.h"
+#include "ariadne.h"
 #include "net_state.h"
 #include "net_secure.h"
 #include "world_pages.h"
@@ -719,6 +720,8 @@ static void stop_network_game_state(void)
 
 static void stop_network_game_and_quit_to_main_menu(void)
 {
+    if (world_paged && netstate_is_client()) /* mp: net */
+        nav_client_leaving();
     stop_network_game_state();
     world_rules_leave(); /* (its server's rules stay with that world: the next world's are guessed afresh) */
     quit_game = 1;

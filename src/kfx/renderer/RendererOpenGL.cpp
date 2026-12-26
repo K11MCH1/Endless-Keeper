@@ -148,8 +148,9 @@ struct RendererOpenGL::Impl {
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
         kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
-        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource};
-    static_assert(UI_IMAGE_SLOTS == 31, "ui_image_tex's initialiser names every slot");
+        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource,
+        kInvalidGpuResource, kInvalidGpuResource, kInvalidGpuResource};
+    static_assert(UI_IMAGE_SLOTS == 34, "ui_image_tex's initialiser names every slot");
     int32_t           ui_image_tex_w[UI_IMAGE_SLOTS] = {}, ui_image_tex_h[UI_IMAGE_SLOTS] = {};
     const void*       ui_image_uploaded[UI_IMAGE_SLOTS] = {}; // the copy now in each texture
     uint32_t          ui_image_uploaded_gen[UI_IMAGE_SLOTS] = {}; // (and its generation: copies are reused)

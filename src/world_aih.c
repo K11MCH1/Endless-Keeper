@@ -207,7 +207,7 @@ void world_aih_turn(void)
             for (int i = 0; i < Ur_Count; ++i)
             {
                 const struct GraveStatus g = grave_status(dungeon,i);
-                const struct WgrItemInfo *kind = world_game_rules_item_for(&game.world_game_rules,world_undead_rule(i));
+                const struct WgrItemInfo *kind = world_faction_item(true, world_undead_rule(i));
                 const size_t at = strlen(bars);
                 snprintf(bars+at,sizeof(bars)-at," %s=%d:%d/%d:%d:%d",kind->name,
                     g.model ? (int)dungeon->owned_creatures_of_model[g.model] : 0,g.energy,g.cost,g.order,(int)g.gate);

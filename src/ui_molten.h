@@ -79,17 +79,20 @@ void um_tick(struct UiCanvas *c, float cx, float cy, float size, TbBool hot, TbB
 /** The picture slots (UIImage.h): over the game's UI 0-11, under it 12-18 (each group drawn in this order) */
 enum UmSlot {
     UmSl_KeeperPanel = 0, UmSl_Library = 1, UmSl_LibraryTip = 2, UmSl_Compass = 3, UmSl_Menu = 4, UmSl_Menu2 = 5,
-    UmSl_Front = 6, UmSl_Front2 = 7, UmSl_Tooltip = 8, UmSl_Spare = 9, UmSl_BossWindow = 10, UmSl_BossTip = 11,
-    UmSl_SideGlass = 12, UmSl_Side = 13, UmSl_Gold = 14, UmSl_Events = 15, UmSl_Dial = 16, UmSl_Boss = 17,
-    UmSl_BossBar = 18, UmSl_AllyBar = 19, /* (the ally aimed at in possession at a World Boss fight: 2026-11-30) */
-    UmSl_Note = 20, /* (the "F" note at the top of the view in that possession) */
-    UmSl_Vault = 21, /* projected Sight of Evil wires below the HUD */
-    UmSl_FriendHearts = 22, /* allied friends' Dungeon Heart teleport strip on the right edge */
-    UmSl_GameMenu = 23, UmSl_GameMenuTip = 24, /* (the Game Menu and its tooltip, 2026-12-08: over every other window) */
-    UmSl_Debug = 25, UmSl_DebugTag = 26, /* (a debug build's debug menu and its button: over everything, UI_IMAGE_TOP) */
-    UmSl_InfoShade = 27,
-    UmSl_Edit = 29,
-    UmSl_Loading = 28 /* (the loading picture in true colour, 2026-12-09: world_curtain.c; over everything) */
+    UmSl_Circle = 6,
+    UmSl_Front = 7, UmSl_Front2 = 8, UmSl_Tooltip = 9, UmSl_Spare = 10, UmSl_BossWindow = 11, UmSl_BossTip = 12,
+    UmSl_SideGlass = 13, UmSl_Side = 14, UmSl_Gold = 15, UmSl_Events = 16, UmSl_Dial = 17, UmSl_Boss = 18,
+    UmSl_BossBar = 19, UmSl_AllyBar = 20, /* (the ally aimed at in possession at a World Boss fight: 2026-11-30) */
+    UmSl_Note = 21, /* (the "F" note at the top of the view in that possession) */
+    UmSl_Season = 22,
+    UmSl_Vault = 23, /* projected Sight of Evil wires below the HUD */
+    UmSl_FriendHearts = 24, /* allied friends' Dungeon Heart teleport strip on the right edge */
+    UmSl_Trade = 25,
+    UmSl_GameMenu = 26, UmSl_GameMenuTip = 27, /* (the Game Menu and its tooltip, 2026-12-08: over every other window) */
+    UmSl_Debug = 28, UmSl_DebugTag = 29, /* (a debug build's debug menu and its button: over everything, UI_IMAGE_TOP) */
+    UmSl_InfoShade = 30,
+    UmSl_Edit = 32,
+    UmSl_Loading = 31 /* (the loading picture in true colour, 2026-12-09: world_curtain.c; over everything) */
 };
 
 /** A part of a window: where it is on its canvas (pixels, with room for its glow or shadow) and a hash of what it

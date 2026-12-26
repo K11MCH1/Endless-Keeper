@@ -949,7 +949,7 @@ static long fill_concave(long tri_beg_id, long tag_id, long tri_end_id)
 
 
 
-static void make_edge_sub(long start_tri_id1, long start_cor_id1, long start_tri_id4, long start_cor_id4, long sx, long sy, long ex, long ey)
+static TbBool make_edge_sub(long start_tri_id1, long start_cor_id1, long start_tri_id4, long start_cor_id4, long sx, long sy, long ex, long ey)
 {
     struct Triangle *tri;
     struct Point *pt;
@@ -975,6 +975,12 @@ static void make_edge_sub(long start_tri_id1, long start_cor_id1, long start_tri
     k = 0;
     do
     {
+        /* Count every traversal, including the early orientation skip. */
+        if (++k > TRIANLGLES_COUNT)
+        {
+            ERRORLOG("Edge walk exhausted at (%ld,%ld) to (%ld,%ld)", sx, sy, ex, ey);
+            return false;
+        }
         tri = get_triangle(tri_id1);
         tri_id2 = tri->tags[cor_id1];
         i = link_find(tri_id2,tri_id1);
@@ -1003,13 +1009,8 @@ static void make_edge_sub(long start_tri_id1, long start_cor_id1, long start_tri
         tri_id4 = tri_id3;
         cor_id4 = cor_id3;
         cor_id1 = cor_id2;
-        k++;
-        if (k >= TRIANLGLES_COUNT)
-        {
-            ERRORLOG("Infinite loop detected");
-            break;
-        }
     } while ((cx != sx) || (cy != sy));
+    return true;
 }
 
 static TbBool make_edge(long start_x, long start_y, long end_x, long end_y)
@@ -1061,14 +1062,18 @@ static TbBool make_edge(long start_x, long start_y, long end_x, long end_y)
         SYNCDBG(18,"Triangle %d point %d is (%d,%d)",(int)tri_id3,(int)tri_id1,(int)tmpX,(int)tmpY);
         if (LbCompareMultiplications(tmpY-ey, sx-ex, tmpX-ex, sy-ey) == 0)
         {
-            if (!make_edge(ex, ey, tmpX, tmpY)) {
+            /* Both subsegments must be strictly shorter than the original. */
+            if (tmpX < min(sx, ex) || tmpX > max(sx, ex) || tmpY < min(sy, ey) || tmpY > max(sy, ey) ||
+                (tmpX == ex && tmpY == ey) || (tmpX == sx && tmpY == sy) ||
+                !make_edge(ex, ey, tmpX, tmpY)) {
                 return false;
             }
             ex = tmpX;
             ey = tmpY;
             continue;
         }
-        make_edge_sub(tri_id1, pt_cor, tri_id3, cor_id3, sx, sy, ex, ey);
+        if (!make_edge_sub(tri_id1, pt_cor, tri_id3, cor_id3, sx, sy, ex, ey))
+            return false;
         tmpX = ex;
         tmpY = ey;
         ex = sx;
@@ -1778,10 +1783,20 @@ NavColour navmap_colour_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
     return *navmap_cell(stl_x, stl_y);
 }
 
+/* Disposing of replicated things can change tile occupancy after the client has
+ * detached. The server's navigation mesh is no longer live at that point. */
+static TbBool nav_discarding_client;
+
+void nav_client_leaving(void)
+{
+    nav_discarding_client = true;
+}
+
 /** Paged mode: triangulates an area (end exclusive, as triangulate_area) from a dense copy of its colours with
  *  a 2-subtile margin, in tiles of at most NAV_PAGED_TILE subtiles. */
 static TbBool nav_triangulate_paged(long start_x, long start_y, long end_x, long end_y)
 {
+    if (nav_discarding_client) return true;
     TbBool ok = true;
     nav_point_index_begin();
     for (long ty = start_y; ty < end_y; ty += NAV_PAGED_TILE)
@@ -1851,6 +1866,7 @@ static void init_navigation_map(void)
 
 void rebuild_navigation(void)
 {
+    nav_discarding_client = false;
     ix_Border = 0;
     navitree_reset();
     if (world_paged)
@@ -1944,6 +1960,7 @@ static long nav_dsx, nav_dsy, nav_dex, nav_dey;
 
 void nav_level_end(void)
 {
+    nav_discarding_client = false;
     /* Endless Keeper: the mesh was the world's that ended; the next level's slabs and chunks are not patched into it,
        init_navigation builds the new one (a joined game that left a world and joined again patched the first world's
        mesh with the new world's first chunks: hundreds of "triangle_find8: Infinite loop" and "insert_point: triangle
@@ -1982,6 +1999,7 @@ void nav_defer_end(long refresh_sx, long refresh_sy, long refresh_ex, long refre
 
 long update_navigation_triangulation(long start_x, long start_y, long end_x, long end_y)
 {
+    if (nav_discarding_client) return true;
     KFX_C_ZONE_BEGIN_COLOR(ctx_update_nav, "update_navigation_triangulation", KFX_COLOR_PATHFINDING);
     long sx;
     long sy;

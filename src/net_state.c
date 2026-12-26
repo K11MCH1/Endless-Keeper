@@ -568,13 +568,24 @@ static void page_gather(const struct WorldPage *pg, uint8_t *out)
     memcpy(out, pg->ext_initial, NS_PG_EXT);
 }
 
-static TbBool page_scatter(struct WorldPage *pg, const uint8_t *in)
+/* Thin-client page scatter: pg->stat_light and pg->lightness are local render
+ * caches owned by this client. A dedicated/built-in server never renders lights
+ * and leaves them at ambient/zero; overwriting them here wipes lit areas when
+ * a page diff arrives without re-setting LgtF_NeedUpdate. */
+static TbBool page_scatter_client(struct WorldPage *pg, const uint8_t *in, TbBool fresh_page)
 {
     if (!wp_import_map(pg, in))
         return false;
-    in += NS_PG_MAP;
-    memcpy(pg->stat_light, in, NS_PG_STAT); in += NS_PG_STAT;
-    memcpy(pg->lightness, in, NS_PG_LIGHT); in += NS_PG_LIGHT;
+    in += NS_PG_MAP + NS_PG_STAT + NS_PG_LIGHT;
+    if (fresh_page)
+    {
+        const unsigned short ambient = (unsigned short)(game.lish.global_ambient_light << 8);
+        for (int i = 0; i < WP_CHUNK_STL_CELLS; i++)
+        {
+            pg->stat_light[i] = ambient;
+            pg->lightness[i] = ambient;
+        }
+    }
     memcpy(pg->slab, in, NS_PG_SLAB); in += NS_PG_SLAB;
     memcpy(pg->ext, in, NS_PG_EXT); in += NS_PG_EXT;
     memcpy(pg->ext_initial, in, NS_PG_EXT);
@@ -4918,7 +4929,7 @@ static uint8_t cache_buf[NS_PG_SIZE];
 
 static TbBool cache_flush(void)
 {
-    TbBool ok = cache_pg == NULL || page_scatter(cache_pg, cache_buf);
+    TbBool ok = cache_pg == NULL || page_scatter_client(cache_pg, cache_buf, false);
     cache_pg = NULL;
     return ok;
 }
@@ -5059,6 +5070,113 @@ static void touch_page(int32_t cx, int32_t cy)
     touched_count++;
 }
 
+/* Client static-lighting invalidation boxes collected while applying one record. */
+#define NS_LIGHT_BOX_MAX 256
+static MapSubtlCoord light_box_x1[NS_LIGHT_BOX_MAX], light_box_y1[NS_LIGHT_BOX_MAX];
+static MapSubtlCoord light_box_x2[NS_LIGHT_BOX_MAX], light_box_y2[NS_LIGHT_BOX_MAX];
+static int light_box_count;
+static TbBool light_box_overflow;
+
+static void light_dirty_box(long x1, long y1, long x2, long y2)
+{
+    if (light_box_overflow)
+        return;
+    if (light_box_count >= NS_LIGHT_BOX_MAX)
+    {
+        light_box_overflow = true;
+        return;
+    }
+    light_box_x1[light_box_count] = (MapSubtlCoord)max(0L, x1);
+    light_box_y1[light_box_count] = (MapSubtlCoord)max(0L, y1);
+    light_box_x2[light_box_count] = (MapSubtlCoord)min((long)game.map_subtiles_x, x2);
+    light_box_y2[light_box_count] = (MapSubtlCoord)min((long)game.map_subtiles_y, y2);
+    light_box_count++;
+}
+
+static void light_dirty_chunk(int32_t cx, int32_t cy)
+{
+    const long x1 = (long)cx * WP_CHUNK_STL - 16;
+    const long y1 = (long)cy * WP_CHUNK_STL - 16;
+    const long x2 = (long)(cx + 1) * WP_CHUNK_STL - 1 + 16;
+    const long y2 = (long)(cy + 1) * WP_CHUNK_STL - 1 + 16;
+    for (int i = light_box_count - 1; i >= 0; i--)
+    {
+        if ((light_box_x1[i] == max(0L, x1)) && (light_box_y1[i] == max(0L, y1)) &&
+            (light_box_x2[i] == min((long)game.map_subtiles_x, x2)) &&
+            (light_box_y2[i] == min((long)game.map_subtiles_y, y2)))
+            return;
+    }
+    light_dirty_box(x1, y1, x2, y2);
+}
+
+#define NS_LIGHT_SNAP_MAX ((NS_PAGE / sizeof(struct Light)) + 4)
+
+static int client_lights_overlap(uint8_t region, size_t off, size_t n, int *idx0, int *idx1)
+{
+    if (region != NsR_Game)
+        return 0;
+    const size_t base = offsetof(struct Game, lish) + offsetof(struct LightsShadows, lights);
+    const size_t end = base + sizeof(game.lish.lights);
+    const size_t lo = max(off, base);
+    const size_t hi = min(off + n, end);
+    if (lo >= hi)
+        return 0;
+    int i0 = (int)((lo - base) / sizeof(struct Light));
+    int i1 = (int)((hi - 1 - base) / sizeof(struct Light));
+    if (i0 < 1) i0 = 1;
+    if (i1 >= LIGHTS_COUNT) i1 = LIGHTS_COUNT - 1;
+    if (i0 > i1)
+        return 0;
+    *idx0 = i0;
+    *idx1 = i1;
+    return i1 - i0 + 1;
+}
+
+static void client_lights_reconcile(const struct Light *snap, int idx0, int count)
+{
+    for (int k = 0; k < count; k++)
+    {
+        const struct Light *old = &snap[k];
+        struct Light *cur = &game.lish.lights[idx0 + k];
+        const TbBool was_stat = ((old->flags & (LgtF_Allocated | LgtF_Dynamic | LgtF_CanTurnOff)) == (LgtF_Allocated | LgtF_CanTurnOff));
+        const TbBool now_stat = ((cur->flags & (LgtF_Allocated | LgtF_Dynamic | LgtF_CanTurnOff)) == (LgtF_Allocated | LgtF_CanTurnOff));
+        const TbBool changed = (was_stat != now_stat) ||
+            (now_stat && ((old->mappos.x.val != cur->mappos.x.val) || (old->mappos.y.val != cur->mappos.y.val) ||
+                          (old->mappos.z.val != cur->mappos.z.val) || (old->radius != cur->radius) ||
+                          (old->intensity != cur->intensity)));
+        if (!changed && now_stat)
+        {
+            /* Preserve this client's own rendered state so a host rendering or
+             * a dedicated server keeping LgtF_NeedUpdate / range==0 never
+             * clobbers our static light tracking. */
+            cur->flags = (unsigned char)((cur->flags & ~(LgtF_NeedUpdate | LgtF_OutOfDate)) |
+                                         (old->flags & (LgtF_NeedUpdate | LgtF_OutOfDate)));
+            if (old->range > 0)
+                cur->range = old->range;
+            else
+                light_seed_range(cur);
+            continue;
+        }
+        if (was_stat)
+        {
+            const long rad = max((long)old->range, 16L);
+            light_dirty_box((long)old->mappos.x.stl.num - rad, (long)old->mappos.y.stl.num - rad,
+                (long)old->mappos.x.stl.num + rad, (long)old->mappos.y.stl.num + rad);
+        }
+        if (now_stat)
+        {
+            light_seed_range(cur);
+            cur->flags |= LgtF_NeedUpdate;
+            if (was_stat)
+            {
+                const long rad = max((long)cur->range, 16L);
+                light_dirty_box((long)cur->mappos.x.stl.num - rad, (long)cur->mappos.y.stl.num - rad,
+                    (long)cur->mappos.x.stl.num + rad, (long)cur->mappos.y.stl.num + rad);
+            }
+        }
+    }
+}
+
 /** Applies one record. */
 /* the view goes where the server has this player's camera (a keyframe; a jump the server made, not this machine's own
    packets): the screen layer takes it at the turn's end (local_screen_turns; the layer split, stage 3) */
@@ -5138,7 +5256,10 @@ static void client_apply(const uint8_t *data, size_t len)
         keyframe_pass++;
     touched_count = 0;
     touched_overflow = false;
+    light_box_count = 0;
+    light_box_overflow = false;
     static uint8_t tmp[NS_PG_SIZE];
+    static struct Light light_snap[NS_LIGHT_SNAP_MAX];
     for (;;)
     {
         uint8_t kind;
@@ -5167,11 +5288,17 @@ static void client_apply(const uint8_t *data, size_t len)
             /* this machine's own bytes (the exclusions) stay, whatever the lines say */
             const TbBool keep_own = (region == NsR_Game) && (excl_save != NULL) && (excl_save_len == max(excl_total, (size_t)1));
             const size_t n = min((size_t)NS_PAGE, regions[region].len - off);
+            int lgt_i0 = 0, lgt_i1 = -1;
+            const int lgt_n = client_lights_overlap(region, off, n, &lgt_i0, &lgt_i1);
+            if ((lgt_n > 0) && (lgt_n <= (int)NS_LIGHT_SNAP_MAX))
+                memcpy(light_snap, &game.lish.lights[lgt_i0], sizeof(struct Light) * (size_t)lgt_n);
             if (keep_own)
                 excl_pack(excl_save, regions[region].base, off, n, true);
             apply_lines(&r, regions[region].base + off, regions[region].len - off);
             if (keep_own)
                 excl_pack(excl_save, regions[region].base, off, n, false);
+            if ((lgt_n > 0) && (lgt_n <= (int)NS_LIGHT_SNAP_MAX))
+                client_lights_reconcile(light_snap, lgt_i0, lgt_n);
             break;
         }
         case NsK_MemRuns:
@@ -5193,6 +5320,10 @@ static void client_apply(const uint8_t *data, size_t len)
             uint8_t *dst = skip ? tmp : regions[region].base + off;
             const TbBool keep_own = !skip && (region == NsR_Game) && (excl_save != NULL)
                 && (excl_save_len == max(excl_total, (size_t)1));
+            int lgt_i0 = 0, lgt_i1 = -1;
+            const int lgt_n = skip ? 0 : client_lights_overlap(region, off, n, &lgt_i0, &lgt_i1);
+            if ((lgt_n > 0) && (lgt_n <= (int)NS_LIGHT_SNAP_MAX))
+                memcpy(light_snap, &game.lish.lights[lgt_i0], sizeof(struct Light) * (size_t)lgt_n);
             if (keep_own)
                 excl_pack(excl_save, regions[region].base, off, n, true);
             size_t at = 0;
@@ -5212,6 +5343,8 @@ static void client_apply(const uint8_t *data, size_t len)
             }
             if (keep_own)
                 excl_pack(excl_save, regions[region].base, off, n, false);
+            if ((lgt_n > 0) && (lgt_n <= (int)NS_LIGHT_SNAP_MAX))
+                client_lights_reconcile(light_snap, lgt_i0, lgt_n);
             break;
         }
         case NsK_MemFull:
@@ -5256,9 +5389,10 @@ static void client_apply(const uint8_t *data, size_t len)
             struct WorldPage *pg = world_paged ? wp_create(cx, cy) : NULL;
             if (pg != NULL)
             {
-                r.bad |= !page_scatter(pg, r.p);
+                r.bad |= !page_scatter_client(pg, r.p, true);
                 pg->wanted_turn = keyframe_pass; /* marks pages named by this keyframe */
                 touch_page(cx, cy);
+                light_dirty_chunk(cx, cy);
             }
             r.p += NS_PG_SIZE;
             break;
@@ -5291,6 +5425,8 @@ static void client_apply(const uint8_t *data, size_t len)
             const size_t off = (size_t)page * NS_PAGE;
             apply_lines(&r, cache_buf + off, NS_PG_SIZE - off);
             touch_page(cx, cy);
+            if (off < NS_PG_MAP)
+                light_dirty_chunk(cx, cy);
             break;
         }
         case NsK_PageFree:
@@ -5305,6 +5441,7 @@ static void client_apply(const uint8_t *data, size_t len)
                 if (gone != NULL)
                     world_memory_remember_page(gone->cx, gone->cy, gone->panel); /* (the minimap keeps it) */
                 wp_free(cx, cy);
+                light_dirty_chunk(cx, cy);
             }
             break;
         }
@@ -5424,6 +5561,13 @@ static void client_apply(const uint8_t *data, size_t len)
     {
         for (int i = 0; i < touched_count; i++)
             panel_map_update((long)touched_cx[i] * WP_CHUNK_STL, (long)touched_cy[i] * WP_CHUNK_STL, WP_CHUNK_STL, WP_CHUNK_STL);
+    }
+    if (keyframe || light_box_overflow)
+        light_rebuild_after_load();
+    else
+    {
+        for (int i = 0; i < light_box_count; i++)
+            light_stat_refresh_area(light_box_x1[i], light_box_y1[i], light_box_x2[i], light_box_y2[i]);
     }
 }
 

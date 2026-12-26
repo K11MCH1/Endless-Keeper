@@ -95,6 +95,7 @@
 #include "world_keepsake.h"
 #include "world_champion.h"
 #include "world_undead.h"
+#include "room_entrance.h"
 #include "world_wild.h"
 #include "post_inc.h"
 
@@ -118,7 +119,7 @@ struct WprItem {
 };
 
 /* 47 items. The order is saved (bits of the unlocked mask): only append. */
-static struct WprItem wpr_items[] = {
+static const struct WprItem wpr_items[] = {
     {"RESEARCH", "Library", WprK_Room, 1, WgB_Ruins},
     {"TRAINING", "Training Room", WprK_Room, 1, WgB_Earthen},
     {"WORKSHOP", "Workshop", WprK_Room, 1, WgB_Rocky},
@@ -172,31 +173,35 @@ static struct WprItem wpr_items[] = {
 #define WPR_WORKSHOP 2
 #define WPR_PRISON 14
 #define WPR_TORTURE 15
+#define WPR_GRAVEYARD 26 /* one stable book bit and tier for either faction */
 #define WPR_ARMAGEDDON (WPR_ITEMS - 1)
 
 static TbBool wpr_item_endless_off(int i);
-static int wpr_rule_item(int i)
+static TbBool wpr_lair_book(PlayerNumber p, int i)
+{
+    return i == WPR_GRAVEYARD && world_undead_player(p);
+}
+
+static const char *wpr_label(PlayerNumber p, int i)
+{
+    return wpr_lair_book(p, i) ? "Lair and Hatchery" : wpr_items[i].label;
+}
+
+static int wpr_rule_item(PlayerNumber p, int i)
 {
     if ((i < 0) || (i >= WPR_ITEMS))
         return -1;
     static const uint8_t kinds[4] = {WgrI_Room, WgrI_Spell, WgrI_Trap, WgrI_Door}; /* (WprK_* to WgrI_*) */
-    return world_game_rules_item_find(kinds[wpr_items[i].kind & 3], wpr_items[i].name);
+    return world_game_rules_item_find(kinds[wpr_items[i].kind & 3], wpr_lair_book(p, i) ? "LAIR" : wpr_items[i].name);
 }
 
 /** Is the item off for human keepers (no book teaches it)? Endless Keeper's own list, or the world's Game Rules
  *  (2026-12-10: Rooms, Spells, Doors & Traps - an item switched on or off there). */
-static TbBool wpr_item_disabled(int i)
-{
-    const int k = wpr_rule_item(i);
-    if (k >= 0)
-        return !world_rules_item_on(k);
-    return wpr_item_endless_off(i);
-}
-
-/** Is the item off for this keeper? Computer keepers keep Endless Keeper's own list, whatever a world's rules say. */
 static TbBool wpr_item_off_for(int i, PlayerNumber p)
 {
-    return world_player_is_human(p) ? wpr_item_disabled(i) : wpr_item_endless_off(i);
+    if (!world_player_is_human(p)) return wpr_item_endless_off(i);
+    const int k = wpr_rule_item(p, i);
+    return k >= 0 ? !world_rules_item_on(k) : wpr_item_endless_off(i);
 }
 
 /** Destroy Walls and Armageddon stay off in endless worlds (2026-11-07): no book teaches them. */
@@ -389,17 +394,24 @@ static uint64_t wpr_mix(uint64_t x)
     return x;
 }
 
+static int wpr_id(PlayerNumber p, int i)
+{
+    return wpr_lair_book(p, i) ? RoK_LAIR : wpr_ids[i];
+}
+
+/* Keep the mastery index tied to the actual room, including on mixed servers. */
+static int wrl_book(PlayerNumber p, int r)
+{
+    if (!WRL_IS_POWER(r) && !WRL_IS_TRAP(r) && !WRL_IS_DOOR(r) && world_undead_player(p))
+    {
+        if (wrl_ids[r] == RoK_LAIR) return WPR_GRAVEYARD;
+        if (wrl_ids[r] == RoK_GRAVEYARD) return -1;
+    }
+    return wrl_items[r];
+}
+
 static void resolve_ids(void)
 {
-    /* Keep the book bit and its drop tier stable. The Undead already own
-     * Graveyard, so this same book teaches Lair instead. */
-    for (int i = 0; i < WPR_ITEMS; ++i)
-        if (!strcmp(wpr_items[i].name, "GRAVEYARD") || !strcmp(wpr_items[i].name, "LAIR"))
-        {
-            wpr_items[i].name = world_undead_faction() ? "LAIR" : "GRAVEYARD";
-            wpr_items[i].label = world_undead_faction() ? "Lair and Hatchery" : "Graveyard";
-            break;
-        }
     for (int i = 0; i < WPR_ITEMS; i++)
     {
         const struct WprItem *it = &wpr_items[i];
@@ -565,7 +577,7 @@ static void apply_rule_items(PlayerNumber plyr_idx)
     int off = 0, had = 0, open = 0;
     for (int k = 0; k < world_game_rules_item_count(); k++)
     {
-        const struct WgrItemInfo *it = world_game_rules_item_for(&game.world_game_rules,k);
+        const struct WgrItemInfo *it = world_faction_item(world_undead_player(plyr_idx), k);
         if (!it || it->kind == WgrI_Creature)
             continue;
         const struct NamedCommand *desc = (it->kind == WgrI_Room) ? room_desc : (it->kind == WgrI_Spell) ? power_desc :
@@ -575,7 +587,7 @@ static void apply_rule_items(PlayerNumber plyr_idx)
             continue;
         int i = -1; /* (its book item, if it has one) */
         for (int j = 0; j < WPR_ITEMS; j++)
-            if ((wpr_rule_item(j) == k))
+            if ((wpr_rule_item(plyr_idx, j) == k))
                 i = j;
         if (!world_rules_item_on(k))
         {
@@ -742,7 +754,7 @@ const char *world_level_entry_label(const struct WorldLevelEntry *entry)
  * Only the local tooltip and possession HUD need the translated wording. */
 TbBool world_progress_book_tip(const struct Thing *thing, char *out, size_t size)
 {
-    if (install_info.lang_id == Lang_English || !world_mode_active() || !world_progress_is_book(thing))
+    if (!world_mode_active() || !world_progress_is_book(thing))
         return false;
     const int kind = thing->custom_box.box_kind;
     const int r = wrl_of_levelup_kind(kind);
@@ -756,7 +768,7 @@ TbBool world_progress_book_tip(const struct Thing *thing, char *out, size_t size
     {
         const int i = kind - WORLD_LORE_KIND_FIRST;
         snprintf(out, size, world_text("Lore book: click to learn the %s"),
-            wpr_notice_name(wpr_items[i].kind, wpr_ids[i], wpr_items[i].label));
+            wpr_notice_name(wpr_items[i].kind, wpr_id(my_player_number, i), wpr_label(my_player_number, i)));
     }
     else if (kind >= WORLD_HERO_BOOK_FIRST && kind <= WORLD_OUTPOST_BOOK_KIND)
         snprintf(out, size, "%s", world_text("Heroes' spellbook. Click on your ground to reveal its choices."));
@@ -834,7 +846,7 @@ static void update_portal_creatures(PlayerNumber p, TbBool init)
         for (int i = 0; i < Ur_Count; ++i)
         {
             const int rule = world_undead_rule(i);
-            const long model = get_id(creature_desc, world_game_rules_item_for(&game.world_game_rules, rule)->name);
+            const long model = get_id(creature_desc, world_faction_item(true, rule)->name);
             /* Green books first drop in Circle 1, red in Circle 3. */
             const int gate = world_undead_gate(i);
             if (model > 0 && model < game.conf.crtr_conf.model_count)
@@ -1158,7 +1170,7 @@ const unsigned char *world_book_draw_remap(const struct Thing *thing, int shade)
     int grade = 0;
     if ((thing->model == lore_model) && (wrl_of_levelup_kind(kind) >= 0))
     {
-        const int it = wrl_items[wrl_of_levelup_kind(kind)];
+        const int it = wrl_book(my_player_number, wrl_of_levelup_kind(kind));
         grade = (it >= 0) ? wpr_items[it].tier : 1; /* a level's lore book: its item's tier (a starting room's: 1) */
     } else if (kind >= WORLD_LORE_KIND_FIRST)
     {
@@ -1212,7 +1224,7 @@ static TbBool item_known(PlayerNumber plyr_idx, int i)
     const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon) || !item_usable(i))
         return true;
-    const int id = wpr_ids[i];
+    const int id = wpr_id(plyr_idx, i);
     switch (wpr_items[i].kind)
     {
     case WprK_Room: return ((dungeon->room_buildable[id] & 1) != 0) || (dungeon->room_resrchable[id] != 0);
@@ -1229,7 +1241,7 @@ static TbBool item_had(PlayerNumber plyr_idx, int i)
     const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon) || !item_usable(i))
         return false;
-    const int id = wpr_ids[i];
+    const int id = wpr_id(plyr_idx, i);
     switch (wpr_items[i].kind)
     {
     case WprK_Room: return (dungeon->room_buildable[id] & 1) != 0;
@@ -1245,7 +1257,7 @@ static TbBool item_research_open(const struct Dungeon *dungeon, int i)
 {
     if (!item_usable(i))
         return false;
-    const int id = wpr_ids[i];
+    const int id = wpr_id(dungeon->owner, i);
     switch (wpr_items[i].kind)
     {
     case WprK_Room: return (dungeon->room_resrchable[id] != 0) && ((dungeon->room_buildable[id] & 1) == 0);
@@ -1264,7 +1276,7 @@ static void open_item_research(PlayerNumber plyr_idx, int i)
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon) || !item_usable(i))
         return;
-    const int id = wpr_ids[i];
+    const int id = wpr_id(plyr_idx, i);
     switch (wpr_items[i].kind)
     {
     case WprK_Room: dungeon->room_resrchable[id] = 1; break;
@@ -1407,12 +1419,12 @@ static TbBool wrl_workshop_entry(int r)
 }
 
 /** The room a book's item is, if it has levels (its own item, or its level-up). */
-static int wrl_of_item(int i)
+static int wrl_of_item(PlayerNumber p, int i)
 {
     if ((i >= WPR_ITEMS) && (i < WPR_OPTIONS))
         return i - WPR_ITEMS;
     for (int r = 0; r < WRL_ROOMS; r++)
-        if ((wrl_items[r] >= 0) && (wrl_items[r] == i))
+        if (wrl_book(p, r) == i)
             return r;
     return -1;
 }
@@ -1430,9 +1442,9 @@ static TbBool wrl_owned(PlayerNumber p, int r)
 }
 
 
-static const char *opt_label(int i)
+static const char *opt_label(PlayerNumber p, int i)
 {
-    return (i >= WPR_ITEMS) ? wrl_labels[i - WPR_ITEMS] : wpr_items[i].label;
+    return (i >= WPR_ITEMS) ? wrl_labels[i - WPR_ITEMS] : wpr_label(p, i);
 }
 
 /* Levels by time (the user, 2026-11-22, after research points made a late Library level the Training Room in a minute):
@@ -2116,6 +2128,7 @@ void world_amenity_reset(void)
     memset(game.world_room_xp, 0, sizeof(game.world_room_xp));
     memset(game.grave_attraction, 0, sizeof(game.grave_attraction));
     memset(game.grave_deferred,0,sizeof(game.grave_deferred));
+    grave_souls_reset(PLAYER_NONE);
     memset(game.world_workshop_researching, 0, sizeof(game.world_workshop_researching));
     memset(game.world_level_off, 0, sizeof(game.world_level_off));
     memset(wta_caught, 0, sizeof(wta_caught));
@@ -2127,7 +2140,7 @@ size_t world_amenity_save_size(void)
     if (wpr_mode <= 0)
         return 0;
     return 2 + (size_t)PLAYERS_COUNT * (2 * WRL_ROOMS + 1) + 2 + (size_t)PLAYERS_COUNT + 2 + (size_t)PLAYERS_COUNT
-        + (world_any_undead_player() ? 3 + PLAYERS_COUNT * sizeof(game.grave_attraction[0]) : 0);
+        + (world_any_undead_player() ? 3 + PLAYERS_COUNT * sizeof(game.grave_attraction[0]) + grave_souls_save(NULL) : 0);
 }
 
 void world_amenity_save(uint8_t *buf)
@@ -2155,7 +2168,9 @@ void world_amenity_save(uint8_t *buf)
         *buf++ = 'G';
         *buf++ = PLAYERS_COUNT;
         *buf++ = Ur_Count;
-        memcpy(buf, game.grave_attraction, PLAYERS_COUNT * sizeof(game.grave_attraction[0]));
+        const size_t bars = PLAYERS_COUNT * sizeof(game.grave_attraction[0]);
+        memcpy(buf, game.grave_attraction, bars);
+        grave_souls_save(buf + bars);
     }
 }
 
@@ -2199,6 +2214,8 @@ TbBool world_amenity_load(const uint8_t *buf, size_t len)
                     return false;
                 for (int p = 0; p < min(g[1], PLAYERS_MAX); ++p)
                     memcpy(game.grave_attraction[p], g + 3 + p * stride, min(stride, sizeof(game.grave_attraction[0])));
+                const size_t end = 3 + g[1] * stride;
+                return grave_souls_load(g + end, len - used3 - end);
             }
         }
     }
@@ -2378,17 +2395,17 @@ static int book_option(PlayerNumber p, int i)
         return -1;
     if (!item_known(p, i) && !(wpr_players[p].unlocked & ((uint64_t)1 << i)))
         return i;
-    const int r = wrl_of_item(i);
+    const int r = wrl_of_item(p, i);
     if (r < 0 || r == WRL_LAVA_ENTRY || !wrl_owned(p, r) || wrl_level(p, r) >= wrl_top_of(r))
         return -1;
     return WRL_ITEM(r);
 }
 
-static int option_item(int option)
+static int option_item(PlayerNumber p, int option)
 {
     if (option < 0 || option >= WPR_OPTIONS)
         return -1;
-    return option < WPR_ITEMS ? option : wrl_items[option - WPR_ITEMS];
+    return option < WPR_ITEMS ? option : wrl_book(p, option - WPR_ITEMS);
 }
 
 static int option_kind(int option)
@@ -2451,14 +2468,14 @@ static void research_item(PlayerNumber plyr_idx, int i, const struct Coord3d *wh
 {
     open_item_research(plyr_idx, i);
     create_effect(where, TngEff_ResearchComplete, plyr_idx);
-    SYNCLOG("World progress: player %d's book opens the %s's research (%s)", (int)plyr_idx, wpr_items[i].label,
+    SYNCLOG("World progress: player %d's book opens the %s's research (%s)", (int)plyr_idx, wpr_label(plyr_idx, i),
         ((wpr_items[i].kind == WprK_Trap) || (wpr_items[i].kind == WprK_Door)) ? "the Workshop makes the first" : "the Library researches it");
 }
 
 /* Duplicate lore is applied to the named entry, regardless of current focus. */
 static TbBool take_option(PlayerNumber p, int option, const struct Coord3d *where)
 {
-    const int i = option_item(option);
+    const int i = option_item(p, option);
     if (i < 0 || book_option(p, i) != option)
         return false;
     if (option < WPR_ITEMS)
@@ -2475,7 +2492,7 @@ static TbBool take_option(PlayerNumber p, int option, const struct Coord3d *wher
 
 static void unlock_item(PlayerNumber plyr_idx, int i, const struct Coord3d *where)
 {
-    const int id = wpr_ids[i];
+    const int id = wpr_id(plyr_idx, i);
     switch (wpr_items[i].kind)
     {
     case WprK_Room:
@@ -2501,7 +2518,7 @@ static void unlock_item(PlayerNumber plyr_idx, int i, const struct Coord3d *wher
     }
     wpr_players[plyr_idx].unlocked |= (uint64_t)1 << i;
     create_effect(where, TngEff_ResearchComplete, plyr_idx);
-    SYNCLOG("World progress: player %d learns the %s (%d of %d known)", (int)plyr_idx, wpr_items[i].label,
+    SYNCLOG("World progress: player %d learns the %s (%d of %d known)", (int)plyr_idx, wpr_label(plyr_idx, i),
         __builtin_popcountll(wpr_players[plyr_idx].unlocked), WPR_ITEMS);
 }
 
@@ -2652,11 +2669,11 @@ int world_assist_offers(PlayerNumber p, struct AssistBook *books)
     for (int j = 0; j < wp->offer_count; ++j)
     {
         const int option = wp->offer_items[j];
-        const int i = option_item(option);
+        const int i = option_item(p, option);
         struct Thing *t = offer_thing(wp, j);
         if (i < 0 || !thing_exists(t) || t->owner != p || book_option(p, i) != option)
             continue;
-        books[count++] = (struct AssistBook){t, opt_label(option),
+        books[count++] = (struct AssistBook){t, opt_label(p, option),
             wpr_items[i].kind == WprK_Trap || wpr_items[i].kind == WprK_Door, option >= WPR_ITEMS};
     }
     return count;
@@ -2718,7 +2735,7 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
         struct Thing *other = offer_thing(wp, j);
         if (!thing_exists(other))
             continue;
-        const int i = option_item(wp->offer_items[j]);
+        const int i = option_item(plyr_idx, wp->offer_items[j]);
         if (i >= 0 && book_option(plyr_idx, i) == wp->offer_items[j])
             pending = true;
         else
@@ -2755,7 +2772,7 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
     if ((wpr_mode == 2) || automatic || (k == 1) || (lore_model == book_model) || computer)
     {
         if (computer)
-            SYNCLOG("World progress: computer keeper %d learns %s from a grade %d book", (int)plyr_idx, opt_label(opt[0]), grade);
+            SYNCLOG("World progress: computer keeper %d learns %s from a grade %d book", (int)plyr_idx, opt_label(plyr_idx, opt[0]), grade);
         take_option(plyr_idx, opt[0], &pos);
         return true;
     }
@@ -2780,7 +2797,7 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
         wp->offer_things[wp->offer_count] = lore->index;
         wp->offer_count++;
     }
-    SYNCLOG("World progress: player %d is offered %s and %s", (int)plyr_idx, opt_label(opt[0]), opt_label(opt[1]));
+    SYNCLOG("World progress: player %d is offered %s and %s", (int)plyr_idx, opt_label(plyr_idx, opt[0]), opt_label(plyr_idx, opt[1]));
     if (wp->offer_count == 0)
         take_option(plyr_idx, opt[0], &pos);
     return true;
@@ -3128,8 +3145,11 @@ static void hell_hound_entrance(void)
 static TbBool wpr_banned(int kind, const struct NamedCommand *desc, long id)
 {
     for (int i = 0; (i < WPR_ITEMS) && (id > 0); i++)
-        if ((wpr_items[i].kind == kind) && wpr_item_disabled(i) && (get_id(desc, wpr_items[i].name) == id))
-            return true;
+        if (wpr_items[i].kind == kind && get_id(desc, wpr_items[i].name) == id)
+        {
+            const int k = wpr_rule_item(PLAYER_NONE, i);
+            return k >= 0 ? !world_rules_item_on(k) : wpr_item_endless_off(i);
+        }
     return false;
 }
 
@@ -3157,8 +3177,8 @@ static void ban_powers(void)
             struct Dungeon *dungeon = get_players_num_dungeon(p);
             if (dungeon_invalid(dungeon) || !player_exists(get_player(p)) || !wpr_item_off_for(i, p))
                 continue;
-            if ((dungeon->room_buildable[wpr_ids[i]] != 0) || (dungeon->room_resrchable[wpr_ids[i]] != 0))
-                set_room_available(p, wpr_ids[i], 0, 0);
+            if ((dungeon->room_buildable[wpr_id(p, i)] != 0) || (dungeon->room_resrchable[wpr_id(p, i)] != 0))
+                set_room_available(p, wpr_id(p, i), 0, 0);
         }
     }
     for (int i = 0; i < WPR_ITEMS; i++)
@@ -4363,6 +4383,7 @@ void world_progress_seat_reset(PlayerNumber plyr_idx, TbBool keep_record)
        next player, kept "Upgrading Off" and the last one's Workshop choice (cleared only at a level start or load) */
     memset(game.grave_attraction[plyr_idx], 0, sizeof(game.grave_attraction[plyr_idx]));
     game.grave_deferred[plyr_idx]=0;
+    grave_souls_reset(plyr_idx);
     game.world_level_off[plyr_idx] = 0;
     game.world_workshop_researching[plyr_idx] = 0;
     wpr_offer_circle[plyr_idx] = 0;
@@ -4580,11 +4601,11 @@ void world_progress_present(void)
             const uint8_t open = item_research_open(mine, i) ? 1 : 0;
             if (news && open && !research_seen[i])
             {
-                const char *label = wpr_notice_name(wpr_items[i].kind, wpr_ids[i], wpr_items[i].label);
+                const char *label = wpr_notice_name(wpr_items[i].kind, wpr_id(my_player_number, i), wpr_label(my_player_number, i));
                 switch (wpr_items[i].kind)
                 {
                 case WprK_Room:
-                    message_add_fmt(MsgType_Room, wpr_ids[i], world_text("New research: %s"), label);
+                    message_add_fmt(MsgType_Room, wpr_id(my_player_number, i), world_text("New research: %s"), label);
                     break;
                 case WprK_Power:
                     message_add_fmt(MsgType_KeeperSpell, wpr_ids[i], world_text("New research: %s"), label);

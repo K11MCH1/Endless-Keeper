@@ -214,6 +214,38 @@ TbBool light_add_light_to_list(struct Light *lgt, struct StructureList *list)
   return true;
 }
 
+void light_seed_range(struct Light *lgt)
+{
+    if (light_is_invalid(lgt))
+        return;
+    const int radius = lgt->radius;
+    if (radius <= 0)
+    {
+        lgt->range = 0;
+        return;
+    }
+    const int eff_intensity = (int)lgt->intensity << 8;
+    const int ambient = game.lish.global_ambient_light << 8;
+    if (eff_intensity >= ambient)
+    {
+        int subtile_radius = radius / COORD_PER_STL;
+        if (subtile_radius < 1) subtile_radius = 1;
+        int intensity_per_tile = eff_intensity / subtile_radius;
+        if (intensity_per_tile < 1) intensity_per_tile = 1;
+        int r = ((eff_intensity - ambient) / intensity_per_tile) + 1;
+        if (r < 1) r = 1;
+        if (r > 31) r = 31;
+        lgt->range = (unsigned char)r;
+    }
+    else
+    {
+        long r = radius / COORD_PER_STL;
+        if (r < 1) r = 1;
+        if (r > 31) r = 31;
+        lgt->range = (unsigned char)r;
+    }
+}
+
 static long light_create_internal(struct InitLight *ilght, TbBool uncached)
 {
     struct Light* lgt = light_allocate_light(ilght->is_dynamic);
@@ -256,6 +288,7 @@ static long light_create_internal(struct InitLight *ilght, TbBool uncached)
     lgt->last_turn_moved = 0;
 
     set_flag_value(lgt->flags, LgtF_Dynamic, ilght->is_dynamic);
+    light_seed_range(lgt);
     return lgt->index;
 }
 
@@ -354,6 +387,7 @@ TbBool light_create_light_adv(VALUE *init_data)
     lgt->intensity = value_uint32(value_dict_get(init_data, "LightIntensity"));
     lgt->reset_interpolation = true;
     lgt->last_turn_moved = 0;
+    light_seed_range(lgt);
 
     /*
      * TODO: not implemented yet
@@ -2515,8 +2549,11 @@ void update_light_render_area(void)
     SYNCDBG(6,"Starting");
     const unsigned char view_type = get_local_view_type();
     if ((view_type == PVT_DungeonTop || view_type == PVT_CreatureContrl || view_type == PVT_CreaturePasngr) && (get_local_map_fade() != PVT_MapFadeOut)) {
-        game.something_light_y = LIGHT_MAX_RANGE;
-        game.something_light_x = LIGHT_MAX_RANGE;
+        int want = LIGHT_MAX_RANGE;
+        if (world_mode_active() && (view_type == PVT_DungeonTop) && (cells_away + 16 > want))
+            want = (int)cells_away + 16;
+        game.something_light_y = want;
+        game.something_light_x = want;
     }
     int delta_x = abs(game.something_light_x);
     int delta_y = abs(game.something_light_y);

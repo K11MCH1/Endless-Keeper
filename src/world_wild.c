@@ -377,6 +377,9 @@ static struct Thing *wild_spawn(struct WildRng *rng, ThingModel model, MapSlabCo
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     cctrl->party.objective = CHeroTsk_DefendSpawn;
     cctrl->party.original_objective = CHeroTsk_DefendSpawn; /* marks wild creatures */
+    /* A lone lava ambusher owns a pack of one. Only groups share the caller's id. */
+    uint32_t solo = 0;
+    if (!pack) pack = &solo;
     if (!*pack)
         *pack = ((uint32_t)world_keepsake_circle_at(&pos) << 24) | thing->index;
     cctrl->party.wild_pack = *pack;
@@ -568,7 +571,10 @@ struct Thing *world_wild_test_member(const char *name, MapSlabCoord x, MapSlabCo
     int m=get_id(creature_desc,name);
     if (m<=0 || !world_ruletest_on()) return INVALID_THING;
     struct Thing *t=wild_spawn(&rng,m,x,y,2,pack);
-    if (thing_exists(t)) wild_ambush(t,&rng,!strcmp(name,"FOREST_ELF"),!strcmp(name,"SAHUAGIN"));
+    if (thing_exists(t) && fire_troll_is_model(m))
+        fire_troll_submerge_at_once(t);
+    else if (thing_exists(t))
+        wild_ambush(t,&rng,!strcmp(name,"FOREST_ELF"),!strcmp(name,"SAHUAGIN"));
     return t;
 }
 
@@ -845,7 +851,6 @@ void world_wild_seat_started(PlayerNumber plyr_idx)
 
 void world_wild_reset(void)
 {
-    fire_troll_reset_all();
     memset(wild_last_pack, 0, sizeof(wild_last_pack));
     wild_tunnels = 0;
     memset(wild_digger, 0, sizeof(wild_digger));

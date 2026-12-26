@@ -651,7 +651,7 @@ static void grave_panel(struct GuiMenu *gmnu)
             const float x = LW_E + 384 * (n % 2), y = 112 + 86 * (n / 2);
             const TbBool open = s.gate == Gr_Open;
             const TbBool ready = open && s.order;
-            const char *name = world_game_rules_item_for(&game.world_game_rules,world_undead_rule(i))->label;
+            const char *name = world_faction_item(true, world_undead_rule(i))->label;
             if (s.model && install_info.lang_id != Lang_English)
             {
                 const char *local = get_string(creature_stats_get(s.model)->namestr_idx);

@@ -91,11 +91,14 @@ TbSize LbLocTextPosToLength(const TbLocChar *s, TbCharCount pos)
 }
 
 /**
- * Apples the second string at end of first string.
+ * Append within the destination capacity, including the terminator.
  */
 TbLocChar *LbLocTextStringConcat(TbLocChar *str,const TbLocChar *catstr, TbSize maxlen)
 {
-   return strncat(str,catstr,maxlen);
+    const TbSize used = strnlen(str, maxlen);
+    if (used < maxlen)
+        strncat(str, catstr, maxlen - used - 1);
+    return str;
 }
 
 /**

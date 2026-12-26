@@ -35,6 +35,7 @@
 #include "config_strings.h"
 #include "config_terrain.h"
 #include "creature_states_pray.h"
+#include "creature_states_tortr.h"
 #include "game_legacy.h"
 #include "game_loop.h"
 #include "gui_soundmsgs.h"
@@ -1571,7 +1572,10 @@ static TngUpdateRet object_update_object_scale(struct Thing *objtng)
     {
         objtng->lair.cssize = spr_size;
     }
-    set_thing_draw(objtng, objst->sprite_anim_idx, objst->anim_speed, objtng->lair.cssize, 0, start_frame, objst->draw_class);
+    int draw_size = objtng->lair.cssize;
+    if (objtng->model == ObjMdl_Torturer && objtng->torturer.belongs_to)
+        draw_size = torture_device_draw_size(objtng, creatng, draw_size);
+    set_thing_draw(objtng, objst->sprite_anim_idx, objst->anim_speed, draw_size, 0, start_frame, objst->draw_class);
     return TUFRet_Modified;
 }
 

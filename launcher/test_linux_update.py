@@ -148,6 +148,21 @@ class LinuxUpdate(unittest.TestCase):
                                                         (work / "missing", Path("other"))])
             self.assertEqual((self.game / "endlesskeeper").read_text(), "old")
 
+    def test_repair_incomplete_pack(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            for name in ("a/setpiece.cfg", "b/setpiece.cfg", "b/map.dat"):
+                archive.writestr("setpieces/" + name, "original")
+        self.apply(data.getvalue(), True)
+        official = self.game / updater.PIECES
+        (official / "a/setpiece.cfg").unlink()
+        self.assertEqual(self.apply(data.getvalue(), True), 1)
+        self.assertEqual((official / "a/setpiece.cfg").read_text(), "original")
+        (official / "b/map.dat").write_text("damaged")
+        self.assertEqual(self.apply(data.getvalue(), True), 1)
+        self.assertEqual((official / "b/map.dat").read_text(), "original")
+        self.assertEqual(self.apply(data.getvalue(), True), 0)
+
     def test_pieces(self):
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:

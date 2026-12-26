@@ -52,6 +52,8 @@
 #include "net_state.h"
 #include "post_inc.h"
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -116,7 +118,7 @@ static int grave_recruit(ThingModel model)
     const char *name = creature_code_name(model);
     for (int i = 0; i < Ur_Count; ++i)
     {
-        const struct WgrItemInfo *it = world_game_rules_item_for(&game.world_game_rules, world_undead_rule(i));
+        const struct WgrItemInfo *it = world_faction_item(true, world_undead_rule(i));
         if (it && !strcmp(name, it->name)) return i;
     }
     return -1;
@@ -173,7 +175,7 @@ struct GraveStatus grave_status(const struct Dungeon *d, int i)
 {
     struct GraveStatus s = { .gate = Gr_Disabled };
     if (dungeon_invalid(d) || !world_undead_player(d->owner) || i < 0 || i >= Ur_Count) return s;
-    const struct WgrItemInfo *it = world_game_rules_item_for(&game.world_game_rules, world_undead_rule(i));
+    const struct WgrItemInfo *it = world_faction_item(true, world_undead_rule(i));
     const long model = get_id(creature_desc, it->name);
     if (model <= 0 || model >= game.conf.crtr_conf.model_count) return s;
     const struct GraveAttraction *bar = &game.grave_attraction[d->owner][i];
@@ -236,6 +238,102 @@ static TbBool grave_eligible(const struct Dungeon *d, int i, ThingModel model)
     if (i < 0 || grave_gate(d,i,model) != Gr_Open) return false;
     const struct GraveAttraction *b = &game.grave_attraction[d->owner][i];
     return b->energy >= grave_cost(i,b->raised);
+}
+
+/* The server keeps souls in death order. The target uses the stable recruit index,
+ * never a mod-dependent creature number. A Monk can take either of two forms. */
+enum { Soul_Monk = Ur_Count };
+struct GraveSoul {
+    uint8_t form;
+    char name[CREATURE_NAME_MAX];
+};
+static struct {
+    uint8_t count;
+    struct GraveSoul list[UINT8_MAX];
+} souls[PLAYERS_MAX];
+
+static int soul_form(ThingModel model)
+{
+    static const struct { const char *name; int form; } kinds[] = {
+        {"DWARFA",Ur_Wisp}, {"IMP",Ur_Wisp}, {"BUG",Ur_Wisp}, {"FLY",Ur_Wisp},
+        {"THIEF",Ur_Shadow}, {"DEMONSPAWN",Ur_Shadow}, {"SPIDER",Ur_Shadow},
+        {"ARCHER",Ur_Lich}, {"SORCEROR",Ur_Lich}, {"TROLL",Ur_Lich},
+        {"GIANT",Ur_Skeleton}, {"BILE_DEMON",Ur_Skeleton}, {"BARBARIAN",Ur_Skeleton}, {"HELL_HOUND",Ur_Skeleton},
+        {"ORC",Ur_Wight}, {"DRAGON",Ur_Wight}, {"MONK",Soul_Monk},
+        {"WIZARD",Ur_Vampire}, {"KNIGHT",Ur_Vampire}, {"FAIRY",Ur_Vampire},
+        {"WITCH",Ur_Lord}, {"SAMURAI",Ur_Lord}, {"DARK_MISTRESS",Ur_Lord}, {"TENTACLE",Ur_Lord}
+    };
+    const char *name = creature_code_name(model);
+    for (size_t k = 0; k < sizeof(kinds)/sizeof(kinds[0]); ++k)
+        if (!strcmp(name, kinds[k].name)) return kinds[k].form;
+    return -1;
+}
+
+TbBool grave_claim_soul(const struct Thing *dying)
+{
+    const PlayerNumber p = dying->owner;
+    if (!world_undead_player(p) || netstate_is_client() || souls[p].count == UINT8_MAX) return false; /* mp: server */
+    const int form = soul_form(dying->model);
+    if (form < 0) return false;
+    const struct CreatureControl *cc = creature_control_get_from_thing(dying);
+    if (creature_control_invalid(cc) || cc->unsummon_turn) return false;
+    const struct Dungeon *d = get_dungeon(p);
+    /* A disabled or missing model can never arrive. Leave normal remains instead. */
+    if (form == Soul_Monk ? (grave_status(d, Ur_Vampire).gate == Gr_Disabled &&
+                             grave_status(d, Ur_Wight).gate == Gr_Disabled)
+                          : grave_status(d, form).gate == Gr_Disabled) return false;
+    struct GraveSoul *s = &souls[p].list[souls[p].count++];
+    memset(s, 0, sizeof(*s));
+    s->form = form;
+    snprintf(s->name, sizeof(s->name), "%s", cc->creature_name);
+    return true;
+}
+
+void grave_souls_reset(PlayerNumber p)
+{
+    if (p == PLAYER_NONE) memset(souls, 0, sizeof(souls));
+    else if (p >= 0 && p < PLAYERS_MAX) souls[p].count = 0;
+}
+
+/* Optional AMX1 suffix after the old G bars. A NULL buffer only measures. */
+size_t grave_souls_save(uint8_t *buf)
+{
+    size_t n = 2;
+    if (buf) { buf[0] = 'S'; buf[1] = PLAYERS_COUNT; }
+    for (int p = 0; p < PLAYERS_COUNT; ++p)
+    {
+        const size_t bytes = souls[p].count * sizeof(struct GraveSoul);
+        if (buf)
+        {
+            buf[n] = souls[p].count;
+            memcpy(buf + n + 1, souls[p].list, bytes);
+        }
+        n += 1 + bytes;
+    }
+    return n;
+}
+
+TbBool grave_souls_load(const uint8_t *buf, size_t len)
+{
+    if (!len || buf[0] != 'S') return true;
+    if (len < 2 || buf[1] > PLAYERS_MAX) return false;
+    size_t n = 2;
+    for (int p = 0; p < buf[1]; ++p)
+    {
+        if (n >= len) return false;
+        const int count = buf[n++];
+        const size_t bytes = count * sizeof(struct GraveSoul);
+        if (bytes > len - n) return false;
+        for (int j = 0; j < count; ++j)
+        {
+            const struct GraveSoul *s = &souls[p].list[j];
+            memcpy(&souls[p].list[j], buf + n, sizeof(*s));
+            if (s->form > Soul_Monk || s->form == Ur_Zombie || s->name[sizeof(s->name)-1]) return false;
+            n += sizeof(*s);
+        }
+        souls[p].count = count;
+    }
+    return true;
 }
 
 static TbBool first_wisp(const struct Dungeon *d)
@@ -511,7 +609,30 @@ static int calculate_creature_to_generate_for_dungeon(const struct Dungeon * dun
     return 0;
 }
 
-TbBool generate_creature_at_random_entrance(struct Dungeon * dungeon, ThingModel crmodel)
+/* Oldest affordable soul first. A locked form must not block other souls or ordinary recruits. */
+static int grave_next_soul(const struct Dungeon *d, ThingModel *model)
+{
+    const PlayerNumber p = d->owner;
+    if (!souls[p].count || first_wisp(d)) return -1;
+    ThingModel ready[Ur_Count] = {0};
+    for (int i = 0; i < Ur_Count; ++i)
+    {
+        const struct GraveStatus s = grave_status(d, i);
+        if (s.gate == Gr_Open && s.energy >= s.cost && s.wage <= d->total_money_owned)
+            ready[i] = s.model;
+    }
+    for (int j = 0; j < souls[p].count; ++j)
+    {
+        int form = souls[p].list[j].form;
+        if (form == Soul_Monk) form = ready[Ur_Vampire] ? Ur_Vampire : Ur_Wight;
+        if (!ready[form]) continue;
+        *model = ready[form];
+        return j;
+    }
+    return -1;
+}
+
+static TbBool generate_creature_at_random_entrance(struct Dungeon *dungeon, ThingModel crmodel, int soul)
 {
     SYNCDBG(9,"Starting");
 
@@ -531,7 +652,16 @@ TbBool generate_creature_at_random_entrance(struct Dungeon * dungeon, ThingModel
     }
     if (grave)
     {
-        grave_arrived(dungeon->owner, grave_recruit(crmodel));
+        const PlayerNumber p = dungeon->owner;
+        grave_arrived(p, grave_recruit(crmodel));
+        if (soul >= 0)
+        {
+            struct GraveSoul *entry = &souls[p].list[soul];
+            if (entry->name[0])
+                memcpy(creature_control_get_from_thing(creatng)->creature_name, entry->name, sizeof(entry->name));
+            --souls[p].count;
+            memmove(entry, entry + 1, (souls[p].count - soul) * sizeof(*entry));
+        }
     }
     else
         remove_creature_from_generate_pool(crmodel, dungeon->owner);
@@ -569,13 +699,15 @@ static TbBool grave_in_transit(const struct Dungeon *d)
 void generate_creature_for_dungeon(struct Dungeon * dungeon)
 {
     SYNCDBG(9,"Starting");
-    ThingModel crmodel = calculate_creature_to_generate_for_dungeon(dungeon);
+    ThingModel crmodel = 0;
+    const int soul = world_undead_player(dungeon->owner) ? grave_next_soul(dungeon, &crmodel) : -1;
+    if (soul < 0) crmodel = calculate_creature_to_generate_for_dungeon(dungeon);
     if (world_undead_player(dungeon->owner))
     {
         const PlayerNumber p=dungeon->owner;
         const TbBool waited=game.grave_deferred[p];
         game.grave_deferred[p]=0;
-        if (!waited && crmodel>0 && grave_recruit(crmodel)<Ur_Zombie && !first_wisp(dungeon) &&
+        if (soul < 0 && !waited && crmodel>0 && grave_recruit(crmodel)<Ur_Zombie && !first_wisp(dungeon) &&
             grave_in_transit(dungeon))
         {
             game.grave_deferred[p]=1;
@@ -604,7 +736,7 @@ void generate_creature_for_dungeon(struct Dungeon * dungeon)
             } else {
                 SYNCDBG(8,"The %s will come to player %d even though lair is full",creature_code_name(crmodel),(int)dungeon->owner);
             }
-            generate_creature_at_random_entrance(dungeon, crmodel);
+            generate_creature_at_random_entrance(dungeon, crmodel, soul);
         }
         else
         {

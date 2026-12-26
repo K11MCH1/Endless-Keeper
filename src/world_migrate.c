@@ -91,6 +91,7 @@
 #include "thing_list.h"
 #include "thing_navigate.h"
 #include "thing_objects.h"
+#include "thing_physics.h"
 #include "thing_stats.h"
 #include "cursor_tag.h"
 #include "kfx/renderer/RendererManager.h"
@@ -248,21 +249,48 @@ static TbBool wm_passable(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
         return (slabmap_owner(slb) == p);
     if (slb->kind == SlbT_LAVA)
         return false;
+    const MapSubtlCoord cx = slab_subtile_center(x), cy = slab_subtile_center(y);
+    if (bloody_fountain_at(cx, cy) || world_boss_throne_at(cx, cy))
+        return false;
     const struct SlabConfigStats *slabst = get_slab_kind_stats(slb->kind);
     return (slabst->block_flags & (SlbAtFlg_Filled | SlbAtFlg_Digable | SlbAtFlg_Valuable)) == 0;
 }
 
 /** Is the slab raised: no flat floor at its middle where the Soul Container would be carried over it (a Portal's ring
- *  and pillars, a Library's shelves)? Not a door (its middle is the door, which opens) nor the keeper's own pedestal
- *  (the Imps step up onto that). (A player's report, 2026-12-16: the way went over a Portal, which has no FILLED flag;
- *  set down on its ring, the Soul Container had a corner on a pillar and no floor on the way in, so it never went up
- *  again.) */
+ *  and pillars, a Library's shelves, a Dark Forest obstacle)? Not a door (its middle is the door, which opens) nor the
+ *  keeper's own pedestal (the Imps step up onto that). (A player's report, 2026-12-16: the way went over a Portal,
+ *  which has no FILLED flag; set down on its ring, the Soul Container had a corner on a pillar and no floor on the way
+ *  in, so it never went up again.) */
 static TbBool wm_slab_raised(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
 {
     const struct SlabMap *slb = get_slabmap_block(x, y);
     if (slabmap_block_invalid(slb) || slab_kind_is_door(slb->kind) || ((slb->kind == SlbT_DUNGHEART) && (slabmap_owner(slb) == p)))
         return false;
-    return get_floor_filled_subtiles_at(slab_subtile_center(x), slab_subtile_center(y)) > 1;
+    const MapSubtlCoord cx = slab_subtile_center(x), cy = slab_subtile_center(y);
+    if (forest_obstacle_at(cx, cy) || bloody_fountain_at(cx, cy) || world_boss_throne_at(cx, cy))
+        return true;
+    return get_floor_filled_subtiles_at(cx, cy) > 1;
+}
+
+/** Does any of the slab's nine subtiles hold a room pillar, raised floor, Bloody Pool fountain rim, Dark Forest
+ *  obstacle, or World Boss throne? Avoided on the preferred route so the carried Soul Container and its four corner
+ *  Imps steer clear of both fountains and room pillars whenever an unobstructed path exists. */
+static TbBool wm_slab_obstructed(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
+{
+    const struct SlabMap *slb = get_slabmap_block(x, y);
+    if (slabmap_block_invalid(slb) || slab_kind_is_door(slb->kind) || ((slb->kind == SlbT_DUNGHEART) && (slabmap_owner(slb) == p)))
+        return false;
+    const MapSubtlCoord x0 = slab_subtile(x, 0), y0 = slab_subtile(y, 0);
+    for (MapSubtlCoord dy = 0; dy < STL_PER_SLB; dy++)
+        for (MapSubtlCoord dx = 0; dx < STL_PER_SLB; dx++)
+        {
+            const MapSubtlCoord sx = x0 + dx, sy = y0 + dy;
+            if (forest_obstacle_at(sx, sy) || bloody_fountain_at(sx, sy) || world_boss_throne_at(sx, sy))
+                return true;
+            if (get_floor_filled_subtiles_at(sx, sy) > 1)
+                return true;
+        }
+    return false;
 }
 
 static TbBool wm_standable(MapCoord x, MapCoord y);
@@ -295,10 +323,11 @@ static void wm_cell_xy(int32_t cell, MapSlabCoord *x, MapSlabCoord *y)
     *y = world_paged ? wp_cell_slab_y(cell) : cell / game.map_tiles_x;
 }
 
-/** Breadth first, four sides. Strict avoids raised slabs except at the start
- *  so a Soul Container already set down on a Portal can still leave it. */
+/** Breadth first, four sides. avoid == 2 avoids all slabs with pillars, fountain rims, forest obstacles or raised
+ *  ground; avoid == 1 avoids raised/center-blocked slabs; avoid == 0 falls back to any wm_passable slab (still never
+ *  entering a Bloody Pool fountain's center). The start slab is never filtered so an already-stuck Heart can leave. */
 static TbBool wm_find_path_by(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, MapSlabCoord tx, MapSlabCoord ty,
-    TbBool strict)
+    int avoid)
 {
     wm_path_clear(p);
     const int64_t cells = world_paged ? (int64_t)wp_cells_begin() * WP_CHUNK_SLAB_CELLS
@@ -332,7 +361,9 @@ static TbBool wm_find_path_by(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, 
             const int32_t n = wm_cell(nx, ny);
             if (n < 0 || from[n] || !wm_passable(p, nx, ny))
                 continue;
-            if (strict && wm_slab_raised(p, nx, ny))
+            if ((avoid >= 2) && wm_slab_obstructed(p, nx, ny))
+                continue;
+            if ((avoid == 1) && wm_slab_raised(p, nx, ny))
                 continue;
             from[n] = c + 1;
             queue[tail++] = n;
@@ -372,13 +403,15 @@ static TbBool wm_find_path_by(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, 
     return found;
 }
 
-/** The Heart's way: round raised slabs where there is a way round, else over them (the Imps step up onto its corners
- *  there, as over its pedestal). */
+/** The Heart's way: round pillars, fountain rims and raised slabs where there is a clear way round, else round
+ *  raised centers (allowing pillar edges), else over raised ground (still never through a Bloody Pool fountain). */
 static TbBool wm_find_path(PlayerNumber p, MapSlabCoord sx, MapSlabCoord sy, MapSlabCoord tx, MapSlabCoord ty)
 {
-    if (wm_find_path_by(p, sx, sy, tx, ty, true))
+    if (wm_find_path_by(p, sx, sy, tx, ty, 2))
         return true;
-    if (!wm_find_path_by(p, sx, sy, tx, ty, false))
+    if (wm_find_path_by(p, sx, sy, tx, ty, 1))
+        return true;
+    if (!wm_find_path_by(p, sx, sy, tx, ty, 0))
         return false;
     SYNCLOG("World: migration of player %d: no way round raised ground (a Portal, shelves): the way goes over it", (int)p);
     return true;
@@ -448,10 +481,15 @@ static TbBool wm_imp_can_carry(const struct Thing *imp)
 /* the Imps that stepped up onto the pedestal with the Soul Container (their corner there is no floor to walk on): this
    machine's, found again after a load */
 static uint8_t wm_hop[PLAYERS_MAX][4];
+/* carrier stall recovery: turns spent without closing distance to the assigned corner (wedged on a pillar or rim) */
+static uint16_t wm_stall[PLAYERS_MAX][4];
+static MapCoordDelta wm_stall_best[PLAYERS_MAX][4];
 
 static void wm_release(PlayerNumber p, int k, const char *why)
 {
     wm_hop[p][k] = 0;
+    wm_stall[p][k] = 0;
+    wm_stall_best[p][k] = 0;
     struct Thing *imp = wm_imp(p, k);
     wm[p].imp[k] = 0;
     wm[p].imp_made[k] = 0;
@@ -473,13 +511,23 @@ static void wm_release_all(PlayerNumber p, const char *why)
     wm[p].carried = 0;
 }
 
-/** Can an Imp stand at this map place (floor, not the raised pedestal, a wall, or a solid prop like a Dark Forest tree)? */
+/** Can an Imp stand at this map place (floor, not the raised pedestal, a wall, a pillar, or a solid prop like a Dark
+ *  Forest tree or Bloody Pool fountain)? */
 static TbBool wm_standable(MapCoord x, MapCoord y)
 {
     const MapSubtlCoord sx = coord_subtile(x), sy = coord_subtile(y);
     if ((sx < 0) || (sy < 0) || (sx >= game.map_subtiles_x) || (sy >= game.map_subtiles_y))
         return false;
+    const struct Map *mapblk = get_map_block_at(sx, sy);
+    if (map_block_invalid(mapblk) || (((mapblk->flags & SlbAtFlg_Blocking) != 0) && ((mapblk->flags & SlbAtFlg_IsDoor) == 0)))
+        return false;
     if (forest_obstacle_at(sx, sy) || bloody_fountain_at(sx, sy) || world_boss_throne_at(sx, sy))
+        return false;
+    const struct Coord3d pt = {.x.val = x, .y.val = y, .z.val = 0};
+    if (bloody_fountain_overlaps(&pt, 128))
+        return false;
+    const struct Coord3d ctr = {.x.val = subtile_coord_center(sx), .y.val = subtile_coord_center(sy), .z.val = 0};
+    if (bloody_fountain_overlaps(&ctr, 128))
         return false;
     return get_floor_filled_subtiles_at(sx, sy) <= 1;
 }
@@ -693,21 +741,24 @@ static void wm_fill_corners(PlayerNumber p, const struct Thing *heart)
     }
 }
 
-/** Sends the Imp to its corner, or holds it there. */
-static void wm_imp_to(struct Thing *imp, const struct Coord3d *at)
+/** Sends the Imp to its corner, or holds it there. Returns false if no route could be started. */
+static TbBool wm_imp_to(struct Thing *imp, const struct Coord3d *at)
 {
     struct CreatureControl *cctrl = creature_control_get_from_thing(imp);
     /* (a creature walks to the middle of a subtile: the same subtile is the same place) */
     if ((imp->active_state == CrSt_MoveToPosition) && (cctrl->moveto_pos.x.stl.num == at->x.stl.num) &&
         (cctrl->moveto_pos.y.stl.num == at->y.stl.num))
-        return; /* on its way there */
+        return true; /* on its way there */
     if ((imp->active_state != CrSt_MoveToPosition) && (imp->mappos.x.stl.num == at->x.stl.num) &&
-        (imp->mappos.y.stl.num == at->y.stl.num))
-        return; /* standing at it */
+        (imp->mappos.y.stl.num == at->y.stl.num) && (get_chessboard_distance(&imp->mappos, at) <= WM_AT))
+        return true; /* standing within reach of it */
     cleanup_current_thing_state(imp);
     if (setup_person_move_to_coord(imp, at, NavRtF_Default))
+    {
         imp->continue_state = CrSt_ImpDoingNothing;
-    else if ((game.play_gameturn % 200) == 0)
+        return true;
+    }
+    if ((game.play_gameturn % 200) == 0)
     {
         /* (so a log says it: such an Imp is free meanwhile and the Imps' own work takes it away) */
         const struct SlabMap *slb = get_slabmap_for_subtile(at->x.stl.num, at->y.stl.num);
@@ -715,6 +766,38 @@ static void wm_imp_to(struct Thing *imp, const struct Coord3d *at)
             (int)imp->index, (int)imp->mappos.x.stl.num, (int)imp->mappos.y.stl.num, (int)at->x.stl.num, (int)at->y.stl.num,
             (int)get_floor_filled_subtiles_at(at->x.stl.num, at->y.stl.num), slabmap_block_invalid(slb) ? -1 : (int)slb->kind);
     }
+    return false;
+}
+
+/** Finds the nearest standable, non-wall subtile center around the Heart (preferring the corner's side) for a carrier
+ *  that got wedged behind a pillar or fountain rim. When require_route is true, only accepts spots the Imp can walk to. */
+static TbBool wm_find_clear_spot(const struct Thing *imp, const struct Thing *heart, const struct Coord3d *pref,
+    TbBool require_route, struct Coord3d *out)
+{
+    const MapSubtlCoord hx = heart->mappos.x.stl.num, hy = heart->mappos.y.stl.num;
+    MapCoordDelta best_d = INT32_MAX;
+    TbBool found = false;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            const MapSubtlCoord sx = hx + dx, sy = hy + dy;
+            struct Coord3d cand = {.x.val = subtile_coord_center(sx), .y.val = subtile_coord_center(sy), .z.val = 0};
+            if (!wm_standable(cand.x.val, cand.y.val))
+                continue;
+            cand.z.val = get_thing_height_at(imp, &cand);
+            if (thing_in_wall_at(imp, &cand))
+                continue;
+            if (require_route && !creature_can_navigate_to(imp, &cand, NavRtF_Default))
+                continue;
+            const MapCoordDelta d = get_chessboard_distance(&cand, pref);
+            if (d < best_d)
+            {
+                best_d = d;
+                *out = cand;
+                found = true;
+            }
+        }
+    return found;
 }
 
 /******************************************************************************/
@@ -1359,11 +1442,21 @@ static void wm_turn_one(PlayerNumber p)
                 }
             }
         }
+        TbBool moved_ok = true;
         if (wm_standable(close.x.val, close.y.val) || !raised)
         {
             wm_hop[p][k] = 0;
             target = close;
-            wm_imp_to(imp, &target);
+            moved_ok = wm_imp_to(imp, &target);
+            if (!moved_ok)
+            {
+                struct Coord3d alt;
+                if (wm_find_clear_spot(imp, heart, &close, true, &alt))
+                {
+                    target = alt;
+                    moved_ok = wm_imp_to(imp, &target);
+                }
+            }
         } else if (wm_hop[p][k])
         {
             target = close;
@@ -1372,7 +1465,7 @@ static void wm_turn_one(PlayerNumber p)
         } else
         {
             wm_corner(heart, k, &target);
-            wm_imp_to(imp, &target);
+            moved_ok = wm_imp_to(imp, &target);
             if (get_chessboard_distance(&imp->mappos, &target) <= WM_AT)
             {
                 wm_hop[p][k] = 1;
@@ -1382,7 +1475,41 @@ static void wm_turn_one(PlayerNumber p)
                 target = close;
             }
         }
-        const MapCoordDelta d = get_chessboard_distance(&imp->mappos, &target);
+        MapCoordDelta d = get_chessboard_distance(&imp->mappos, &target);
+        if (d <= WM_AT)
+        {
+            wm_stall[p][k] = 0;
+            wm_stall_best[p][k] = 0;
+        } else
+        {
+            if (moved_ok && ((wm_stall_best[p][k] == 0) || (d + 32 < wm_stall_best[p][k])))
+            {
+                wm_stall[p][k] = 0;
+                wm_stall_best[p][k] = d;
+            } else if (wm_stall[p][k] < UINT16_MAX)
+                wm_stall[p][k]++;
+            if ((wm_stall[p][k] >= 40) && (d <= 2 * COORD_PER_SLB))
+            {
+                /* wedged against a room pillar, corner, or fountain rim right beside the Heart: step cleanly onto a
+                   clear standable spot next to the Heart so the carry doesn't freeze */
+                struct Coord3d spot;
+                if (wm_find_clear_spot(imp, heart, &close, false, &spot))
+                {
+                    cleanup_current_thing_state(imp);
+                    internal_set_thing_state(imp, CrSt_ImpDoingNothing);
+                    move_thing_in_map(imp, &spot);
+                    reset_interpolation_of_thing(imp);
+                    target = spot;
+                    d = 0;
+                    wm_stall[p][k] = 0;
+                    wm_stall_best[p][k] = 0;
+                }
+            } else if (wm_stall[p][k] >= 120)
+            {
+                wm_release(p, k, "stuck on the way");
+                continue;
+            }
+        }
         away[k] = d;
         if (d <= WM_AT)
             at++;
@@ -1480,7 +1607,7 @@ static void wm_turn_one(PlayerNumber p)
                     at_k = k;
                 }
             }
-            if ((at_k > wm_path_at[p]) && (at_k < aim))
+            if (at_k > wm_path_at[p])
                 wm_path_at[p] = at_k;
         }
         long step = max(4L, min(20L, slowest / 2));
@@ -1643,6 +1770,12 @@ void world_migrate_seat_reset(PlayerNumber p)
     if (wm[p].state != WMig_None)
         wm_release_all(p, "seat reset");
     memset(&wm[p], 0, sizeof(wm[p]));
+    for (int k = 0; k < 4; k++)
+    {
+        wm_hop[p][k] = 0;
+        wm_stall[p][k] = 0;
+        wm_stall_best[p][k] = 0;
+    }
     wm_path_clear(p);
 }
 

@@ -196,8 +196,13 @@ int world_undead_rule(int recruit)
 
 const struct WgrItemInfo *world_game_rules_item_for(const struct WorldGameRules *r, int k)
 {
+    return world_faction_item(r && r->faction == WgrF_Undead, k);
+}
+
+const struct WgrItemInfo *world_faction_item(TbBool undead, int k)
+{
     const struct WgrItemInfo *it = world_game_rules_item_info(k);
-    if (!it || !r || r->faction != WgrF_Undead) return it;
+    if (!it || !undead) return it;
     if (it->kind == WgrI_Creature)
     {
         /* Use the first spare faction byte so existing saves retain every option. */

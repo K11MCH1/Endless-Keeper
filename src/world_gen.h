@@ -44,7 +44,10 @@ extern "C" {
  * provinces too, stays water. The land is version 9's in every other way (the change is the chunk's last step). */
 /* Version 11 retains v10 terrain and changes the engine's stronghold overlay. */
 /* 13 reserves full-size strongholds on any ground. */
-#define WG_GENERATOR_LATEST 14
+/* 15 redesigns Dark Forest with organic main path networks, structure entrance
+ * access paths, a protected slab mask, and post-generation accessibility validation. */
+#define WG_GENERATOR_LATEST 15
+#define WG_FOREST_ROADS_VERSION 15
 #define WG_VAULT_VERSION 14
 #define WG_BLEND_VERSION 13
 #define WG_FOREST_VERSION 12

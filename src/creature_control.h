@@ -441,6 +441,11 @@ struct CreatureControl {
     GameTurn vanish_started;
     GameTurn shadow_target_birth;
     ThingIndex vanish_target;
+    /* Endless: server-owned lava phase; visible in possession and on joined games. */
+    unsigned char fire_troll_mode;
+    unsigned char fire_troll_direction;
+    GameTurn fire_troll_since;
+    GameTurn fire_troll_shot_birth;
 };
 
 struct Persons {

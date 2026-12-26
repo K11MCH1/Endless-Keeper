@@ -38,6 +38,9 @@
 #include "config.h"
 #include "net_state.h"
 #include "world_migrate.h"
+#include "world_game_rules.h"
+#include "config_terrain.h"
+#include "room_data.h"
 #include "world_boss.h"
 #include "sounds.h"
 #include "world_layout.h"
@@ -613,6 +616,9 @@ extern "C" TbBool output_room_message(
 		return false;
 	}
 	if (world_boss_player_away(plyr_idx)) return false;
+	if (msg_kind == OMsg_RoomNeeded && rkind == RoK_LAIR && world_undead_player(plyr_idx) &&
+	    !is_room_available(plyr_idx, RoK_LAIR))
+		return false;
 	netstate_event_room_message(plyr_idx, rkind, msg_kind);
 	if (!is_my_player_number(plyr_idx)) {
 		return false;

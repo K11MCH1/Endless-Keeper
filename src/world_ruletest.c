@@ -22,6 +22,7 @@
 #include "thing_effects.h"
 #include "world_undead.h"
 #include "world_vault.h"
+#include "world_forest.h"
 #include "replay_rewind.h"
 #include "room_entrance.h"
 #include "thing_objects.h"
@@ -120,6 +121,8 @@
 #include "world_consecrate.h"
 #include "config_strings.h"
 #include "world_game_rules.h"
+#include "world_keeper_panel.h"
+#include "world_trade.h"
 #include "world_circles.h"
 #include "creature_groups.h"
 #include "world_progress.h"
@@ -135,6 +138,8 @@
 #include "creature_instances.h"
 #include "world_intimidate.h"
 #include "world_wild.h"
+#include "creature_fire_troll.h"
+#include "engine_arrays.h"
 #include "forest_elf_trap.h"
 #include "creature_states_prisn.h"
 #include "creature_states_tortr.h"
@@ -11005,6 +11010,32 @@ static void rt_digpace(void)
     rt_done();
 }
 
+/* Local presentation only. Meet both sides of a battlefield first, then fill one palette cycle. */
+static void rt_keepercolours(void)
+{
+    if (game.play_gameturn < 100) return;
+    const PlayerNumber seats[] = {6, 7, 1, 2, 3, 8};
+    unsigned char expected[] = {1, 2, 3, 8, 6, 1};
+    world_colours_reset();
+    for (size_t i = 0; i < sizeof(seats) / sizeof(seats[0]); i++)
+    {
+        world_colours_test_meet(seats[i]);
+        if (undead_keeper(seats[i]))
+            expected[i] = 7; /* Loaded worlds may already have a Black Undead castle. */
+    }
+    unsigned char shown[6];
+    for (size_t i = 0; i < sizeof(shown); i++)
+        shown[i] = world_display_colour(seats[i]);
+    rt_check("cycle", memcmp(shown, expected, sizeof(shown)) == 0,
+        "keeper colours %d %d %d %d %d %d", shown[0], shown[1], shown[2], shown[3], shown[4], shown[5]);
+    uint8_t r, g, b;
+    rt_check("rivals", world_display_colour_rgb(6, &r, &g, &b) && b > r && b > g &&
+        world_display_colour_rgb(7, &r, &g, &b) && g > r && g > b &&
+        world_display_palette_colour(6) != world_display_palette_colour(7),
+        "first enemy blue, second green, different minimap colours");
+    rt_done();
+}
+
 static void rt_editboxes(void)
 {
     if (game.play_gameturn<100) return;
@@ -11217,6 +11248,129 @@ static void rt_pool_view(void)
     }
 }
 
+/* A dry peninsula splits a lava pool. The only way round is north, then east.
+ * A stationary keeper Troll on dry land cannot supply its own ammunition. */
+static void rt_fire_troll(void)
+{
+    static ThingIndex wild, dry, captive, quiet;
+    static GameTurn rise, grab, ready, thrown, lost;
+    static int early, crossed, detour, dry_rock, dunk, lowered;
+    const GameTurn t = get_gameturn();
+    const PlayerNumber p = rt_human();
+    MapSlabCoord x, y;
+    if (p < 0 || t < 90 || !rt_heart_slab(p, &x, &y)) return;
+    const CrInstance rock = get_id(instance_desc, "FIRE_TROLL_ROCK_THROW");
+    x += 9;
+    if (t == 90) {
+        for (int i = -1; i <= 7; ++i)
+            for (int j = -2; j <= 1; ++j)
+                rt_slab(p, x+i, y+j, (j == 0 && i >= 0 && i <= 6 && i != 2) ?
+                    (i == 0 ? SlbT_LAVA : SlbT_PATH) : SlbT_ROCK);
+        struct Thing *a = world_wild_test_member("FIRE_TROLL", x, y, NULL);
+        struct Thing *b = rt_make_one(p, "FIRE_TROLL", 1, 15*STL_PER_SLB, 0);
+        if (!thing_exists(a) || !thing_exists(b) || rock <= 0) {
+            rt_check("spawn", false, "missing Troll or rock"); rt_done(); return;
+        }
+        const uint32_t pack = creature_control_get_from_thing(a)->party.wild_pack;
+        wild = a->index;
+        dry = b->index;
+        rise = grab = ready = thrown = lost = 0;
+        early = crossed = detour = dry_rock = dunk = lowered = 0;
+        /* A separate Troll walks onto quiet lava with no one in sight. */
+        for (int i = -1; i <= 1; ++i)
+            for (int j = -1; j <= 1; ++j)
+                rt_slab(p, x+i, y+6+j, i || j ? SlbT_ROCK : SlbT_PATH);
+        struct Thing *idle = world_wild_test_member("FIRE_TROLL", x, y+6, NULL);
+        if (!thing_exists(idle)) { rt_check("quiet", false, "missing idle Troll"); rt_done(); return; }
+        quiet = idle->index;
+        rt_slab(p, x, y+6, SlbT_LAVA);
+        rt_check("spawn", pack && world_wild_creature(a) && fire_troll_is_hidden(a), "pack %u", (unsigned)pack);
+    }
+    if (t <= 330) {
+        struct Thing *a = thing_get(wild), *b = thing_get(dry);
+        if (!thing_is_creature(a) || !thing_is_creature(b)) {
+            rt_check("alive", false, "lost a Troll"); rt_done(); return;
+        }
+        struct CreatureControl *ac = creature_control_get_from_thing(a);
+        struct CreatureControl *bc = creature_control_get_from_thing(b);
+        bc->stopped_for_hand_turns = 2;
+        dry_rock |= creature_instance_is_available(b, rock) || bc->instance_id == rock;
+        if (t == 120) {
+            rt_check("wall", fire_troll_is_hidden(a), "waited behind solid rock");
+            bc->spell_flags |= CSAfF_Invisibility;
+            rt_slab(p, x+2, y, SlbT_PATH);
+        }
+        if (t == 135) {
+            rt_check("invisible", creature_is_invisible(b) && fire_troll_is_hidden(a), "unseen on open ground");
+            bc->spell_flags &= ~CSAfF_Invisibility;
+            for (int i = 0; i <= 3; ++i) rt_slab(p, x+i, y-1, SlbT_LAVA);
+            rt_slab(p, x+3, y, SlbT_LAVA);
+            /* Keep the shore in view along the entire detour. */
+            for (int i = 4; i <= 6; ++i) rt_slab(p, x+i, y-1, SlbT_PATH);
+        }
+        if (fire_troll_is_hidden(a)) {
+            crossed |= get_slabmap_thing_is_on(a)->kind != SlbT_LAVA;
+            detour |= subtile_slab(a->mappos.y.stl.num) == y-1;
+        } else if (!rise) rise = t;
+        if (!grab && a->anim_sprite == get_td_animation_sprite(get_anim_id_("FIRE_TROLL_LAVAGRAB"))) grab = t;
+        if (!ready && creature_instance_is_available(a, rock)) ready = t;
+        if (!ready && (ac->instance_id || ac->combat_flags)) early++;
+        /* Disappear during the wind-up. Only the next, valid shot can spend the load. */
+        if (!lost && ac->instance_id == rock) {
+            lost = t;
+            bc->spell_flags |= CSAfF_Invisibility;
+        }
+        if (lost && t == lost+15) {
+            rt_check("lost", !ac->instance_use_turn[rock] && creature_instance_is_available(a, rock),
+                "target vanished at %u, rock retained", (unsigned)lost);
+            bc->spell_flags &= ~CSAfF_Invisibility;
+        }
+        if (!thrown && ac->instance_use_turn[rock]) thrown = t;
+        if (t != 330) return;
+        if (!lost) rt_check("lost", false, "no wind-up");
+        rt_check("route", detour && !crossed && rise > 120, "detour %d dry %d rise %u", detour, crossed, (unsigned)rise);
+        rt_check("sequence", rise && grab == rise+50 && ready == grab+20 && !early,
+            "rise %u grab %u ready %u early %d", (unsigned)rise, (unsigned)grab, (unsigned)ready, early);
+        rt_check("throw", ready && thrown > ready && !creature_instance_is_available(a, rock),
+            "released %u, single load spent", (unsigned)thrown);
+        rt_check("dry", !dry_rock, "dry throw available %d", dry_rock);
+        struct Room *r = rt_room_beside_heart(p, "TORTURE", -1);
+        struct Thing *c = rt_make_hero(p, "FIRE_TROLL", 1);
+        if (!room_exists(r) || !thing_is_creature(c)) {
+            rt_check("device", false, "missing room or captive"); rt_done(); return;
+        }
+        struct Coord3d pos = c->mappos;
+        pos.x.val = subtile_coord_center(r->central_stl_x);
+        pos.y.val = subtile_coord_center(r->central_stl_y);
+        pos.z.val = get_thing_height_at(c, &pos);
+        move_thing_in_map(c, &pos);
+        initialise_thing_state(c, CrSt_AtTortureRoom);
+        captive = c->index;
+        return;
+    }
+    struct Thing *c = thing_get(captive);
+    if (thing_is_creature(c) && creature_is_being_tortured(c)) {
+        const struct CreatureControl *cc = creature_control_get_from_thing(c);
+        struct Thing *device = thing_get(cc->tortured.assigned_torturer);
+        if (thing_exists(device) && device->model == ObjMdl_Torturer && device->torturer.belongs_to == captive) {
+            if (!(device->rendering_flags & TRF_Invisible) && device->sprite_size < device->torturer.cssize) lowered++;
+            if ((device->rendering_flags & TRF_Invisible) && c->anim_sprite == get_creature_anim(c, CGI_Torture)) dunk++;
+            if (t >= 465) {
+                const int original = device->torturer.cssize;
+                set_start_state(c);
+                rt_check("restore", device->sprite_size == original && !device->torturer.belongs_to &&
+                    !(device->rendering_flags & TRF_Invisible), "table released at size %d", device->sprite_size);
+            }
+        }
+    }
+    if (t >= 465) {
+        struct Thing *idle = thing_get(quiet);
+        rt_check("quiet", thing_is_creature(idle) && fire_troll_is_hidden(idle), "returned to lava after idle time");
+        rt_check("device", lowered && dunk, "lowered for %d turns, dunked for %d", lowered, dunk);
+        rt_done();
+    }
+}
+
 /* A disconnected floor has no path to home, but local squares are usable. */
 static void rt_stranded(void)
 {
@@ -11345,6 +11499,292 @@ static void rt_pool_obstacle(void)
     if (t==260) {
         rt_check("remove",navmap_colour_at(cx+4,cy)!=NAVMAP_FLOORHEIGHT_MAX &&
             can_drop_thing_here_as(cx+4,cy,p,0,true),"former basin accessible");
+        rt_done();
+    }
+}
+
+/* A Keeper-default server with an Undead seat, like a multiplayer faction pick. */
+static void rt_mixedbooks(void)
+{
+    PlayerNumber p = rt_human();
+    MapSlabCoord x, y;
+    if (game.play_gameturn != 100 || p < 0 || !rt_heart_slab(p, &x, &y)) return;
+    struct Dungeon *d = get_dungeon(p);
+    world_set_player_faction(p, WgrF_Undead);
+    world_progress_reapply_kit(p);
+    world_progress_new_player(p);
+    rt_book_room(p, x-4, y-1, RoK_GRAVEYARD, 3);
+    const struct GraveStatus w = grave_status(d, Ur_Wisp), l = grave_status(d, Ur_Lich);
+    rt_check("roster", game.world_game_rules.faction == WgrF_Keeper &&
+        w.model == get_id(creature_desc, "WILL_O_WISP") && l.model == get_id(creature_desc, "LICH") &&
+        creature_will_generate_for_dungeon(d, w.model), "Wisp %d Lich %d", w.model, l.model);
+    rt_check("start", (d->room_buildable[RoK_GRAVEYARD]&1) && !(d->room_buildable[RoK_LAIR]&1),
+        "Graveyard %d Lair %d", d->room_buildable[RoK_GRAVEYARD], d->room_buildable[RoK_LAIR]);
+    const int sx = slab_subtile_center(x+2), sy = slab_subtile_center(y);
+    rt_slab(p, x+2, y, SlbT_CLAIMED);
+    rt_book_circle(p, 6);
+    TbBool found = false;
+    for (int trial = 0; trial < 120 && !found; ++trial)
+    {
+        struct AssistBook offers[3];
+        const int n = rt_draw_book(p, sx, sy, 6, offers);
+        if (n <= 0) continue;
+        int choice = 0;
+        for (int j = 0; j < n; ++j)
+            if (!strcmp(offers[j].label, "Lair and Hatchery"))
+            {
+                choice = j;
+                found = true;
+            }
+        activate_dungeon_special(offers[choice].thing, get_player(p));
+    }
+    rt_check("book", found && d->room_resrchable[RoK_LAIR], "Lair offered %d research %d",
+        found, d->room_resrchable[RoK_LAIR]);
+    rt_done();
+}
+
+static void rt_trade_accept(struct WorldTradeSession *s)
+{
+    world_trade_confirm(s, 0, s->revision);
+    world_trade_confirm(s, 1, s->revision);
+}
+
+static void rt_trades(void)
+{
+    const PlayerNumber p = rt_human(), q = PLAYER_GOOD;
+    MapSlabCoord x,y;
+    if (game.play_gameturn != 100 || p < 0 || !rt_heart_slab(p, &x, &y)) return;
+    struct Dungeon *d = get_dungeon(p), *other = get_dungeon(q);
+    struct WorldTradeSession *s = &game.world_trade.sessions[0];
+    memset(s, 0, sizeof(*s));
+    s->active = 1;
+    s->side[0].plyr = q;
+    s->side[1].plyr = p;
+    const uint32_t gold_action = ((uint32_t)WTrA_Packet << 28) | (WTrSub_SetGold << 24);
+    world_keeper_panel_packet(p, (unsigned long)(int32_t)gold_action, 1);
+    const uint32_t old = s->revision;
+    world_keeper_panel_packet(p, (unsigned long)(int32_t)gold_action, 0);
+    world_trade_confirm(s, 0, old);
+    rt_check("stale", old && s->revision != old && !s->side[0].accepted, "offer %u to %u", old, s->revision);
+    player_add_offmap_gold(p, WORLD_GOLD_CAP-10-d->total_money_owned);
+    player_add_offmap_gold(q, 500);
+    const long b = d->total_money_owned, a = other->total_money_owned;
+    s->side[0].gold = 100;
+    rt_trade_accept(s);
+    rt_check("gold", s->error && a == other->total_money_owned && b == d->total_money_owned,
+        "sent %ld received %ld", a-other->total_money_owned, (long)d->total_money_owned-b);
+    s->side[1].gold = 90;
+    rt_trade_accept(s);
+    rt_check("net", !s->error && a-10 == other->total_money_owned && b+10 == d->total_money_owned,
+        "received %ld error %d", (long)d->total_money_owned-b, s->error);
+    s->side[0].gold = s->side[1].gold = 100;
+    rt_trade_accept(s);
+    rt_check("equal", !s->error && a-10 == other->total_money_owned && b+10 == d->total_money_owned,
+        "at cap %ld error %d", (long)d->total_money_owned, s->error);
+    struct Coord3d pos;
+    set_coords_to_slab_center(&pos, x+4, y);
+    struct Thing *t = create_creature(&pos, get_id(creature_desc,"ARCHER"), q);
+    if (!thing_exists(t)) { rt_check("setup", false, "Archer"); rt_done(); return; }
+    struct WorldTradeSlot *sl = &s->side[0].slots[0];
+    sl->kind = WTrK_Creature;
+    sl->ref_id = t->index;
+    sl->cr_model = t->model;
+    sl->cr_level = 1;
+    sl->creation_turn = t->creation_turn;
+    const struct WorldTradeSlot offer = *sl;
+    const uint32_t shown = s->revision;
+    world_trade_confirm(s, 0, shown);
+    delete_thing_structure(t, 0);
+    t = create_creature(&pos, get_id(creature_desc,"ARCHER"), q);
+    if (!thing_exists(t)) { rt_check("setup", false, "replacement"); rt_done(); return; }
+    world_trade_confirm(s, 1, shown);
+    rt_check("reuse", t->index == offer.ref_id && t->creation_turn == offer.creation_turn && t->owner == q &&
+        s->revision != shown && !s->side[0].accepted && !s->side[1].accepted && !sl->kind,
+        "slot %d to %d revision %u to %u", offer.ref_id, t->index, shown, s->revision);
+    *sl = offer;
+    sl->ref_id = t->index;
+    sl->creation_turn = t->creation_turn - 1;
+    rt_trade_accept(s);
+    rt_check("identity", s->error && t->owner == q, "replacement stays with %d", t->owner);
+    sl->creation_turn = t->creation_turn;
+    const int orig = d->max_creatures_attracted;
+    d->max_creatures_attracted = d->num_active_creatrs;
+    rt_trade_accept(s);
+    rt_check("limit", s->error && t->owner == q, "at limit %d error %d", d->max_creatures_attracted, s->error);
+    d->max_creatures_attracted = orig;
+    rt_trade_accept(s);
+    rt_check("transfer", !s->error && t->owner == p, "received by %d error %d", t->owner, s->error);
+    rt_book_room(q, x+3, y-1, RoK_PRISON, 3);
+    rt_book_room(p, x-1, y+3, RoK_PRISON, 3);
+    t = create_creature(&pos, get_id(creature_desc,"ARCHER"), PLAYER_NEUTRAL);
+    if (!thing_exists(t) || !creature_arrived_at_prison(t)) { rt_check("setup", false, "prisoner"); rt_done(); return; }
+    struct CreatureControl *cc = creature_control_get_from_thing(t);
+    const int before = cc->work_room_id;
+    sl->kind = WTrK_Prisoner;
+    sl->ref_id = t->index;
+    sl->cr_model = t->model;
+    sl->cr_level = 1;
+    sl->creation_turn = t->creation_turn;
+    struct Room *dest = slab_room_get(x, y+4);
+    struct Thing *second = create_creature(&pos, t->model, PLAYER_NEUTRAL);
+    if (!room_exists(dest) || !thing_exists(second) || !creature_arrived_at_prison(second))
+        { rt_check("setup", false, "second prisoner"); rt_done(); return; }
+    const int capacity = dest->total_capacity;
+    dest->total_capacity = dest->used_capacity + get_required_room_capacity_for_job(Job_CAPTIVITY, t->model);
+    sl[1] = *sl;
+    sl[1].ref_id = second->index;
+    rt_trade_accept(s);
+    rt_check("batch", s->error && before == cc->work_room_id &&
+        before == creature_control_get_from_thing(second)->work_room_id && !dest->used_capacity,
+        "two prisoners for one space, destination used %d", dest->used_capacity);
+    memset(&sl[1], 0, sizeof(sl[1]));
+    dest->total_capacity = capacity;
+    rt_trade_accept(s);
+    creature_in_prison(t);
+    rt_check("prison", !s->error && cc->work_room_id && before != cc->work_room_id &&
+        room_get(cc->work_room_id)->owner == p && creature_is_kept_in_prison(t),
+        "work room %d to %d error %d", before, cc->work_room_id, s->error);
+    pmask_add(&game.world_trade.invites[p], q);
+    pmask_add(&game.world_trade.invites[q], p);
+    world_trade_seat_freed(q);
+    rt_check("release", !s->active && !pmask_has(game.world_trade.invites[p],q) &&
+        !pmask_has(game.world_trade.invites[q],p), "seat %d", q);
+    rt_done();
+}
+
+static void rt_bloodsouls(void)
+{
+    const PlayerNumber p = rt_human();
+    const GameTurn t = game.play_gameturn;
+    MapSlabCoord x, y;
+    if (p < 0 || t < 90 || !rt_heart_slab(p, &x, &y)) return;
+    struct Dungeon *d = get_dungeon(p);
+    static ThingIndex archer;
+    static long hp;
+    static size_t empty;
+    if (t == 90)
+    {
+        rt_book_room(p, x+2, y-1, RoK_BLOODY_POOL, 3);
+        rt_book_room(p, x-4, y-1, RoK_GRAVEYARD, 3);
+        struct Thing *a = rt_make_one(p, "ARCHER", 2, 3, 0);
+        if (!world_undead_player(p) || !thing_exists(a)) { rt_check("setup", false, "Undead Archer"); rt_done(); return; }
+        archer = a->index;
+        set_start_state(a);
+        hp = --a->health;
+        creature_control_get_from_thing(a)->hunger_level = creature_stats_get_from_thing(a)->hunger_rate + 1;
+        process_person_moods_and_needs(a);
+        rt_check("seek", get_creature_state_besides_interruptions(a) == CrSt_BathingInBlood,
+            "hungry Archer state %d", get_creature_state_besides_interruptions(a));
+    }
+    struct Thing *a = thing_get(archer);
+    if (t == 210 && thing_exists(a))
+    {
+        struct CreatureControl *cc = creature_control_get_from_thing(a);
+        rt_check("drink", cc->hunger_level < 200 && !cc->hunger_amount && !cc->hunger_loss && a->health == hp,
+            "hunger %ld health %ld -> %ld", (long)cc->hunger_level, hp, (long)a->health);
+        set_room_available(p, RoK_LAIR, 1, 1);
+        rt_book_room(p, x-1, y+2, RoK_GARDEN, 3);
+        struct Coord3d pos;
+        set_coords_to_slab_center(&pos, x, y+3);
+        pos.z.val = get_floor_height_at(&pos);
+        struct Thing *food = create_object(&pos, ObjMdl_ChickenMature, p, -1);
+        struct Room *garden = slab_room_get(x, y+3);
+        if (thing_exists(food)) garden->used_capacity++;
+        /* Repeat from the same approach, regardless of where the Archer wandered after drinking. */
+        set_coords_to_slab_center(&pos, x+1, y);
+        pos.z.val = get_floor_height_at(&pos);
+        move_thing_in_map(a, &pos);
+        set_start_state(a);
+        cc->garden_eat_check_turn = 0;
+        cc->hunger_level = creature_stats_get_from_thing(a)->hunger_rate + 1;
+        process_person_moods_and_needs(a);
+        rt_check("priority", creature_is_doing_garden_activity(a), "stocked Hatchery state %d", a->active_state);
+        if (thing_exists(food))
+        {
+            delete_thing_structure(food, 0);
+            garden->used_capacity--;
+        }
+    }
+    if (t == 280 && thing_exists(a))
+    {
+        struct CreatureControl *cc = creature_control_get_from_thing(a);
+        rt_check("empty", cc->hunger_level < 90 && a->health <= hp,
+            "last chicken taken, hunger %ld health %ld state %d", (long)cc->hunger_level, (long)a->health,
+            get_creature_state_besides_interruptions(a));
+    }
+    if (t == 300 && thing_exists(a))
+    {
+        empty = grave_souls_save(NULL);
+        const int bodies = get_list_for_thing_class(TCls_DeadCreature)->count;
+        struct Thing *wizard = rt_make_one(p, "WIZARD", 1, 3, 0);
+        if (!thing_exists(wizard)) { rt_check("setup", false, "Wizard"); rt_done(); return; }
+        strcpy(creature_control_get_from_thing(wizard)->creature_name, "First");
+        strcpy(creature_control_get_from_thing(a)->creature_name, "Second");
+        kill_creature(wizard, INVALID_THING, -1, CrDed_NoUnconscious);
+        kill_creature(a, INVALID_THING, -1, CrDed_NoUnconscious);
+        rt_check("souls", grave_souls_save(NULL) > empty && bodies == get_list_for_thing_class(TCls_DeadCreature)->count &&
+            !grave_status(d, Ur_Lich).energy, "no corpses or free energy, queue bytes %lu", (unsigned long)(grave_souls_save(NULL)-empty));
+        const size_t size = world_amenity_save_size();
+        uint8_t *buf = malloc(size);
+        TbBool saved = false;
+        if (buf)
+        {
+            world_amenity_save(buf);
+            saved = world_amenity_load(buf, size - grave_souls_save(NULL)) && grave_souls_save(NULL) == empty &&
+                world_amenity_load(buf, size) && grave_souls_save(NULL) > empty;
+            free(buf);
+        }
+        rt_check("save", saved, "old bars load empty and new souls survive AMX1");
+        rt_book_room(p, x-1, y-4, RoK_LIBRARY, 3);
+        game.grave_attraction[p][Ur_Lich].energy = 79;
+        d->last_entrance_generation_gameturn = 0;
+        d->turns_between_entrance_generation = 1;
+    }
+    if (t == 305)
+    {
+        rt_check("wait", grave_status(d, Ur_Lich).energy == 79 && !rt_find_creature(p,"LICH",1),
+            "Lich waits one energy short");
+        game.grave_attraction[p][Ur_Lich].energy = 80;
+        d->last_entrance_generation_gameturn = 0;
+        d->turns_between_entrance_generation = 1;
+    }
+    if (t == 310)
+    {
+        struct Thing *lich = rt_find_creature(p,"LICH",1);
+        const struct GraveStatus s = grave_status(d, Ur_Lich);
+        rt_check("raise", lich && !strcmp(creature_control_get_from_thing(lich)->creature_name, "Second") &&
+            s.energy == 0 && s.cost == 100 && grave_souls_save(NULL) > empty,
+            "Archer returns before locked Wizard, gate %d energy %d next cost %d", s.gate, s.energy, s.cost);
+        rt_book_circle(p,3);
+    }
+    /* Roster permissions follow the breached Circle every eight turns. */
+    if (t == 321)
+    {
+        game.grave_attraction[p][Ur_Vampire].energy = 100;
+        d->last_entrance_generation_gameturn = 0;
+        d->turns_between_entrance_generation = 1;
+    }
+    if (t == 325)
+    {
+        struct Thing *v = rt_find_creature(p,"VAMPIRE",1);
+        rt_check("wizard", v && !strcmp(creature_control_get_from_thing(v)->creature_name, "First") &&
+            !grave_status(d, Ur_Vampire).energy && grave_souls_save(NULL) == empty,
+            "Wizard Vampire gate %d energy %d", grave_status(d, Ur_Vampire).gate, grave_status(d, Ur_Vampire).energy);
+        rt_book_room(p, x+2, y+2, RoK_WORKSHOP, 2);
+        struct Thing *monk = rt_make_one(p, "MONK", 1, 3, 0);
+        if (!thing_exists(monk)) { rt_check("setup", false, "Monk"); rt_done(); return; }
+        strcpy(creature_control_get_from_thing(monk)->creature_name, "Third");
+        kill_creature(monk, INVALID_THING, -1, CrDed_NoUnconscious);
+        game.grave_attraction[p][Ur_Wight].energy = 40;
+        d->last_entrance_generation_gameturn = 0;
+        d->turns_between_entrance_generation = 1;
+    }
+    if (t == 330)
+    {
+        struct Thing *w = rt_find_creature(p,"WIGHT",1);
+        rt_check("monk", w && !strcmp(creature_control_get_from_thing(w)->creature_name, "Third") &&
+            !grave_status(d, Ur_Wight).energy && grave_souls_save(NULL) == empty,
+            "Monk Wight gate %d energy %d", grave_status(d, Ur_Wight).gate, grave_status(d, Ur_Wight).energy);
         rt_done();
     }
 }
@@ -12048,8 +12488,165 @@ static void rt_migrateforest_server(void)
     }
 }
 
+static TbBool rt_slab_has_pillar(MapSlabCoord sx, MapSlabCoord sy)
+{
+    for (MapSubtlCoord dy = 0; dy < STL_PER_SLB; dy++)
+        for (MapSubtlCoord dx = 0; dx < STL_PER_SLB; dx++)
+            if (get_floor_filled_subtiles_at(slab_subtile(sx, dx), slab_subtile(sy, dy)) > 1)
+                return true;
+    return false;
+}
+
+/* Heart migration through a walled 5x5 Bloody Pool (must go around the fountain and avoid its corner pillars)
+ * followed by a forced 1-slab choke across a Treasury's corner pillar slabs (must not get stuck on pillars). */
+static void rt_migratepool_server(void)
+{
+    static int phase = 0;
+    static GameTurn leg_start = 0;
+    static MapSlabCoord hx0 = 0, hy0 = 0;
+    static TbBool hit_fountain = false, hit_pillar = false;
+    static long min_fountain_dist = INT32_MAX;
+    const PlayerNumber h = rt_human();
+    if (h < 0 || game.play_gameturn < 220)
+        return;
+    const struct Thing *heart = get_player_soul_container(h);
+    if (!thing_exists(heart))
+        return;
+    if (phase == 0)
+    {
+        if (!rt_heart_slab(h, &hx0, &hy0))
+            return;
+        const MapSlabCoord fx = hx0 + 5, fy = hy0;
+        const MapSlabCoord tx = hx0 + 14, ty = hy0;
+        /* Seal north and south of the Bloody Pool so the Heart must traverse the pool room. */
+        for (MapSlabCoord sx = hx0 + 2; sx <= hx0 + 8; sx++)
+        {
+            rt_slab(h, sx, hy0 - 3, SlbT_ROCK);
+            rt_slab(h, sx, hy0 + 3, SlbT_ROCK);
+        }
+        /* Claim entry/exit corridors around the 5x5 Bloody Pool. */
+        rt_slab(h, hx0 + 2, hy0, SlbT_CLAIMED);
+        for (MapSlabCoord sx = hx0 + 8; sx <= hx0 + 11; sx++)
+            rt_slab(h, sx, hy0, SlbT_CLAIMED);
+        /* Build the 5x5 Bloody Pool centered at (fx, fy) and destination 1 at (tx, ty). */
+        rt_book_room(h, hx0 + 3, hy0 - 2, RoK_BLOODY_POOL, 5);
+        for (MapSlabCoord dy = -2; dy <= 2; dy++)
+            for (MapSlabCoord dx = -2; dx <= 2; dx++)
+            {
+                place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(tx + dx), slab_subtile_center(ty + dy), h, 0);
+                set_slab_explored(h, tx + dx, ty + dy);
+            }
+        rt_book_room(h, tx - 1, ty - 6, RoK_ENTRANCE, 3);
+        for (MapSlabCoord dy = -6; dy <= -3; dy++)
+            for (MapSlabCoord dx = -1; dx <= 1; dx++)
+                set_slab_explored(h, tx + dx, ty + dy);
+        update_navigation_triangulation(slab_subtile(hx0 - 2, 0), slab_subtile(hy0 - 7, 0),
+            slab_subtile(tx + 3, 2), slab_subtile(ty + 4, 2));
+        for (int i = 0; i < 4; i++)
+            rt_make_one(h, "IMP", 1, (i & 1) ? 2 : -2, (i & 2) ? 2 : -2);
+        const TbBool has_fountain = bloody_fountain_fits(slab_room_get(fx, fy), fx, fy);
+        rt_check("fountain", has_fountain, "pool at (%d,%d)", (int)fx, (int)fy);
+        world_migrate_packet(h, 1, slab_subtile_center(tx), slab_subtile_center(ty));
+        rt_check("started", world_migrate_state(h) == WMig_Going, "state %d", world_migrate_state(h));
+        hit_fountain = false;
+        hit_pillar = false;
+        min_fountain_dist = INT32_MAX;
+        leg_start = game.play_gameturn;
+        phase = 1;
+        return;
+    }
+    if (phase == 1)
+    {
+        const MapSlabCoord fx = hx0 + 5, fy = hy0;
+        const MapSlabCoord cur_x = subtile_slab(heart->mappos.x.stl.num);
+        const MapSlabCoord cur_y = subtile_slab(heart->mappos.y.stl.num);
+        const long pool_x = subtile_coord_center(slab_subtile_center(fx));
+        const long pool_y = subtile_coord_center(slab_subtile_center(fy));
+        const long dx = (long)heart->mappos.x.val - pool_x;
+        const long dy = (long)heart->mappos.y.val - pool_y;
+        const long dist = LbSqrL(dx * dx + dy * dy);
+        if (dist < min_fountain_dist)
+            min_fountain_dist = dist;
+        if (bloody_fountain_at(heart->mappos.x.stl.num, heart->mappos.y.stl.num))
+            hit_fountain = true;
+        if ((cur_x == hx0 + 3 || cur_x == hx0 + 7) && (cur_y == hy0 - 2 || cur_y == hy0 + 2))
+            hit_pillar = true;
+        if ((world_migrate_state(h) == WMig_None) && game.world_migration[h].moved)
+        {
+            rt_check("around_fountain", !hit_fountain && min_fountain_dist >= BLOODY_FOUNTAIN_RADIUS,
+                "hit_fountain %d min_dist %ld", (int)hit_fountain, min_fountain_dist);
+            rt_check("avoid_pillars", !hit_pillar, "hit_pillar %d", (int)hit_pillar);
+            rt_check("arrived_pool", true, "arrived in %lu turns", (unsigned long)(game.play_gameturn - leg_start));
+            /* Phase 2: forced 1-slab choke through a 3x3 Treasury's NW and SE corner pillar slabs. */
+            const MapSlabCoord tx1 = hx0 + 14, ty1 = hy0;
+            const MapSlabCoord tx2 = tx1, ty2 = ty1 + 12;
+            for (MapSlabCoord sy = ty1 + 3; sy <= ty1 + 9; sy++)
+                for (MapSlabCoord sx = tx1 - 3; sx <= tx1 + 3; sx++)
+                    rt_slab(h, sx, sy, SlbT_ROCK);
+            rt_book_room(h, tx1 - 1, ty1 + 5, RoK_TREASURE, 3);
+            /* Enter only at NW corner pillar (tx1-1, ty1+5) and exit only at SE corner pillar (tx1+1, ty1+7). */
+            rt_slab(h, tx1, ty1 + 3, SlbT_CLAIMED);
+            rt_slab(h, tx1 - 1, ty1 + 3, SlbT_CLAIMED);
+            rt_slab(h, tx1 - 1, ty1 + 4, SlbT_CLAIMED);
+            rt_slab(h, tx1 + 1, ty1 + 8, SlbT_CLAIMED);
+            rt_slab(h, tx1 + 1, ty1 + 9, SlbT_CLAIMED);
+            rt_slab(h, tx1, ty1 + 9, SlbT_CLAIMED);
+            for (MapSlabCoord dy2 = -2; dy2 <= 2; dy2++)
+                for (MapSlabCoord dx2 = -2; dx2 <= 2; dx2++)
+                {
+                    place_slab_type_on_map(SlbT_CLAIMED, slab_subtile_center(tx2 + dx2), slab_subtile_center(ty2 + dy2), h, 0);
+                    set_slab_explored(h, tx2 + dx2, ty2 + dy2);
+                }
+            rt_book_room(h, tx2 + 4, ty2 - 1, RoK_ENTRANCE, 3);
+            for (MapSlabCoord sy = ty1 + 2; sy <= ty2 + 3; sy++)
+                for (MapSlabCoord sx = tx1 - 3; sx <= tx2 + 7; sx++)
+                    set_slab_explored(h, sx, sy);
+            update_navigation_triangulation(slab_subtile(tx1 - 4, 0), slab_subtile(ty1 - 3, 0),
+                slab_subtile(tx2 + 8, 2), slab_subtile(ty2 + 4, 2));
+            const TbBool nw_pillar = rt_slab_has_pillar(tx1 - 1, ty1 + 5);
+            const TbBool se_pillar = rt_slab_has_pillar(tx1 + 1, ty1 + 7);
+            rt_check("pillar_choke", nw_pillar && se_pillar, "nw %d se %d", (int)nw_pillar, (int)se_pillar);
+            world_migrate_packet(h, 1, slab_subtile_center(tx2), slab_subtile_center(ty2));
+            rt_check("started_pillar", world_migrate_state(h) == WMig_Going, "state %d", world_migrate_state(h));
+            leg_start = game.play_gameturn;
+            phase = 2;
+            return;
+        }
+        if (game.play_gameturn > leg_start + 3000)
+        {
+            rt_check("around_fountain", !hit_fountain && min_fountain_dist >= BLOODY_FOUNTAIN_RADIUS,
+                "hit_fountain %d min_dist %ld", (int)hit_fountain, min_fountain_dist);
+            rt_check("avoid_pillars", !hit_pillar, "hit_pillar %d", (int)hit_pillar);
+            rt_check("arrived_pool", false, "stuck at (%d,%d) state %d carriers %d",
+                (int)heart->mappos.x.stl.num, (int)heart->mappos.y.stl.num,
+                world_migrate_state(h), world_migrate_carriers(h));
+            rt_done();
+        }
+        return;
+    }
+    if (phase == 2)
+    {
+        const MapSlabCoord ty2 = hy0 + 12;
+        if ((world_migrate_state(h) == WMig_None) && (subtile_slab(heart->mappos.y.stl.num) == ty2))
+        {
+            rt_check("arrived_pillar", true, "arrived in %lu turns", (unsigned long)(game.play_gameturn - leg_start));
+            rt_done();
+            return;
+        }
+        if (game.play_gameturn > leg_start + 3500)
+        {
+            rt_check("arrived_pillar", false, "stuck at (%d,%d) state %d carriers %d",
+                (int)heart->mappos.x.stl.num, (int)heart->mappos.y.stl.num,
+                world_migrate_state(h), world_migrate_carriers(h));
+            rt_done();
+        }
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
+    {"migratepool",rt_migratepool_server,NULL,NULL},
     {"migrateforest",rt_migrateforest_server,NULL,NULL},
+    {"forestroads",rt_forestroads_server,rt_forestroads_client,NULL},
     {"coop",rt_coop_server,NULL,NULL},
     {"ambush",rt_ambush_server,NULL,NULL},
     {"vault",rt_vault_server,NULL,NULL},
@@ -12067,12 +12664,17 @@ static const struct RtScenario rt_scenarios[] = {
     {"assistswarm",rt_assistswarm_server,NULL,NULL},
     {"assistclaims",rt_assistclaims_server,NULL,NULL},
     {"gatehunt",rt_gatehunt,NULL,NULL},
+    {"keepercolours",NULL,rt_keepercolours,NULL},
     {"editboxes",NULL,rt_editboxes,NULL},
     {"digpace",rt_digpace,NULL,NULL},
+    {"firetroll",rt_fire_troll,NULL,NULL},
     {"stranded",rt_stranded,NULL,NULL},
     {"creatureicons",rt_creature_icons,NULL,NULL},
     {"poolview",rt_pool_view,NULL,NULL},
     {"poolobstacle", rt_pool_obstacle, NULL, NULL},
+    {"trades",rt_trades,NULL,NULL},
+    {"mixedbooks",rt_mixedbooks,NULL,NULL},
+    {"bloodsouls",rt_bloodsouls,NULL,NULL},
     {"bloodpool",rt_blood_pool,NULL,NULL},
     {"assistfees",rt_assistfees,NULL,NULL},
     {"gravehold",rt_gravehold,NULL,NULL},

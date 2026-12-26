@@ -483,6 +483,10 @@ long take_money_from_dungeon_f(PlayerNumber plyr_idx, GoldAmount amount_take, Tb
     }
 
     WARNLOG("%s: Player %d could not give %d gold, %d was missing; his total gold was %d",func_name,(int)plyr_idx,(int)amount_take,(int)take_remain,(int)total_money);
+    /* A stale Treasury total can leave a whole-sum withdrawal half paid.
+       Return only what the sweep actually collected before recounting. */
+    if (only_whole_sum)
+        dungeon->offmap_money_owned += amount_take - take_remain;
     recalculate_total_gold(dungeon, func_name);
     return -1;
 }

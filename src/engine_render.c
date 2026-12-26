@@ -349,6 +349,7 @@ static const char splittypes[64] = {
 /******************************************************************************/
 static void do_map_who(short tnglist_idx);
 static void forest_at(int x, int y);
+static void forest_at_far(long sx, long sy);
 static void do_map_who_for_thing(struct Thing *thing);
 static void (*render_sprite_debug_fn) (struct Thing*, long scrpos_x, long scrpos_y) = NULL;
 static int render_sprite_debug_level = 0;
@@ -8828,6 +8829,8 @@ static void draw_view_far_ring(long aposc, long bposc0, long xcell, long ycell0,
             const MapSubtlCoord mid_x = (MapSubtlCoord)(gx0 + 1), mid_y = (MapSubtlCoord)(gy0 + 1);
             /* the things on its nine subtiles */
             if (seen)
+            {
+                forest_at_far(sx, sy);
                 for (long ty = gy0; ty < gy1; ty++)
                     for (long tx = gx0; tx < gx1; tx++)
                     {
@@ -8838,6 +8841,7 @@ static void draw_view_far_ring(long aposc, long bposc0, long xcell, long ycell0,
                         if (ti > 0)
                             do_map_who((short)ti);
                     }
+            }
             const struct LodPoint *b0 = &lod_lines[back][i], *b1 = &lod_lines[back][i + 1];
             const struct LodPoint *f0 = &lod_lines[front][i], *f1 = &lod_lines[front][i + 1];
             const unsigned short m_cur = col->solidmask;
@@ -10897,6 +10901,10 @@ static TbBool forest_mesh(const struct CreatureModel *mdl, struct Coord3d at, do
         }
         d.xf[3] += (float)(view_width_over_2 / ps);
         d.xf[7] += (float)(view_height_over_2 / ps);
+        const float sw = (float)(view_width_over_2 * 2 / ps);
+        const float sh = (float)(view_height_over_2 * 2 / ps);
+        if ((d.xf[3] < -160.0f) || (d.xf[3] > sw + 160.0f) || (d.xf[7] < -240.0f) || (d.xf[7] > sh + 240.0f))
+            return false;
         d.w[3] = 1.0f;
         /* depth in buckets is z / 32 + const; the mesh's own spread is squeezed (x 1/20) round 0.3 in front of it */
         for (int j = 0; j < 3; j++)
@@ -11039,6 +11047,58 @@ static void forest_at(int x, int y)
     forest_mesh(mdl,at,scale,angle,fmin(.95,.28+.49*light)*(kind==2?.80:1.),clip,t,brush>=0);
 }
 
+/* Lightweight far-ring forest slab render (SIMPLE_FAR_VIEW): draw one slab-scale
+ * sward and the slab's pine/deadwood obstacle instead of 9 per-subtile meshes. */
+static void forest_at_far(long sx, long sy)
+{
+    if (!world_mode_active() || world_gen_version()<WG_FOREST_VERSION || slab_coords_invalid(sx,sy))
+        return;
+    if ((*slab_ext_ptr(get_slab_number(sx,sy)) & 31)!=15 || get_slabmap_block(sx,sy)->kind!=SlbT_PATH ||
+        !RendererCreatureMeshesAvailable() || lens_mode>2)
+        return;
+    const int cover=forest_cover((int)sx,(int)sy);
+    if (!cover)
+        return;
+    const int x=(int)(sx*STL_PER_SLB), y=(int)(sy*STL_PER_SLB);
+    const int mid_x=x+1, mid_y=y+1;
+    const unsigned h=forest_noise(mid_x,mid_y);
+    const float light=get_subtile_lightness(&game.lish,mid_x,mid_y)/8192.f;
+    const struct CreatureModel *grass=object_model_named(cover==1?"forest_sward_short":"forest_sward_tall");
+    if (grass)
+    {
+        struct Coord3d root={0};
+        root.x.val=mid_x*256+128;
+        root.y.val=mid_y*256+128;
+        root.z.val=250;
+        forest_mesh(grass,root,256*3,(h&3)*1.570796327,(float)fmin(.96,.32+.52*light),"stand",0.0,false);
+    }
+    const int kind=forest_kind(x,y);
+    if (kind>=2 && kind!=5)
+    {
+        static const char *const forms[][4]={
+            {"forest_short"}, {"forest_tall"},
+            {"forest_pine_high","forest_pine_bent","forest_pine","forest_pine_open"},
+            {"forest_dead","forest_dead_snag","forest_dead_lean","forest_dead_fork"},
+            {"forest_stump","forest_stump_split","forest_stump_twin","forest_stump_low"},
+            {"forest_rock","forest_rock_shale","forest_rock_scatter","forest_rock_spire"},
+            {"forest_boulder","forest_boulder_plate","forest_boulder_blade","forest_boulder_pair"}
+        };
+        static const unsigned shifts[]={0,0,16,6,5,6,4};
+        const unsigned th=forest_noise(x,y);
+        const struct CreatureModel *mdl=object_model_named(forms[kind][(th>>shifts[kind])&3]);
+        if (mdl)
+        {
+            struct Coord3d at={0};
+            at.x.val=subtile_coord_center(x);
+            at.y.val=subtile_coord_center(y);
+            at.z.val=250;
+            const double angle=(th>>12)*0.00000599211245;
+            const double scale=(.82+((th>>23)%40)*.01)*256;
+            forest_mesh(mdl,at,scale,angle,(float)fmin(.95,.28+.49*light)*(kind==2?.80f:1.f),"stand",0.0,false);
+        }
+    }
+}
+
 static TbBool creature_model_draw(struct Thing *thing)
 {
     if ((creature_models_on == 0) || !thing_is_creature(thing))
@@ -11145,6 +11205,10 @@ static TbBool creature_model_draw(struct Thing *thing)
         }
         d.xf[3] += (float)(view_width_over_2 / ps);
         d.xf[7] += (float)(view_height_over_2 / ps);
+        const float sw = (float)(view_width_over_2 * 2 / ps);
+        const float sh = (float)(view_height_over_2 * 2 / ps);
+        if ((d.xf[3] < -160.0f) || (d.xf[3] > sw + 160.0f) || (d.xf[7] < -240.0f) || (d.xf[7] > sh + 240.0f))
+            return false;
         d.w[3] = 1.0f;
         /* depth in buckets is z / 32 + const; the mesh's own spread is squeezed (x 1/20) round 0.3 in front of it */
         for (int j = 0; j < 3; j++)
@@ -11335,6 +11399,10 @@ static TbBool keepsake_mesh_draw(int colour, const struct Coord3d *at, double ph
         }
         d.xf[3] += (float)(view_width_over_2 / ps);
         d.xf[7] += (float)(view_height_over_2 / ps);
+        const float sw = (float)(view_width_over_2 * 2 / ps);
+        const float sh = (float)(view_height_over_2 * 2 / ps);
+        if ((d.xf[3] < -160.0f) || (d.xf[3] > sw + 160.0f) || (d.xf[7] < -240.0f) || (d.xf[7] > sh + 240.0f))
+            return false;
         d.w[3] = 1.0f;
         for (int j = 0; j < 3; j++)
             d.xf[8 + j] = (float)(R[2][j] / 32.0 * 0.05);

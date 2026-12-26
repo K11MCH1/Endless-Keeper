@@ -35,6 +35,7 @@ struct Thing;
 /******************************************************************************/
 TbBool creature_able_to_eat(const struct Thing *creatng);
 TbBool hunger_is_creature_hungry(const struct Thing *creatng);
+TbBool creature_seek_blood_meal(struct Thing *thing);
 
 short creature_arrived_at_garden(struct Thing *thing);
 short creature_eat(struct Thing *thing);

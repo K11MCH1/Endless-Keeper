@@ -1253,8 +1253,9 @@ void builtin_server_child_turn(void)
             const char *v = getenv("KFX_BUILTIN_TEST");
             test = ((v != NULL) && (v[0] == '1')) ? 1 : 0;
         }
-        const struct PlayerInfo *op = (C.owner >= 0) ? get_user_player((NetUserId)C.owner) : INVALID_PLAYER;
-        if ((test == 1) && (game.play_gameturn >= 200) && !player_invalid(op))
+        const struct PlayerInfo *op = (test == 1 && game.play_gameturn >= 200 && C.owner >= 0 &&
+            user_present((NetUserId)C.owner)) ? get_user_player((NetUserId)C.owner) : INVALID_PLAYER;
+        if (!player_invalid(op))
         {
             test = 2;
             const PlayerNumber mine = op->id_number;

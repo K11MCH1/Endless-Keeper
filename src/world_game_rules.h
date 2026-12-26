@@ -97,6 +97,7 @@ const struct WgrRuleInfo *world_game_rules_info(int rule);
 int world_game_rules_item_count(void);
 const struct WgrItemInfo *world_game_rules_item_for(const struct WorldGameRules *r, int k);
 const struct WgrItemInfo *world_game_rules_item_info(int k);
+const struct WgrItemInfo *world_faction_item(TbBool undead, int k);
 /** The item of that kind and config name (-1: none). */
 int world_game_rules_item_find(int kind, const char *name);
 

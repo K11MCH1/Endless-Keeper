@@ -116,6 +116,7 @@
 #include "net_state.h"
 #include "world_progress.h"
 #include "world_outpost.h"
+#include "world_forest.h"
 #include "creature_cube.h"
 #include "world_setpiece.h"
 #include "thing_effects.h"
@@ -1370,9 +1371,28 @@ TbBool world_chunk_made(int32_t cx, int32_t cy)
     return world_paged && (wp_page(engine_chunk_of(cx), engine_chunk_of(cy)) != NULL);
 }
 
+static TbBool outpost_gallery_clear(const struct OutpostOverlay *ov, int i)
+{
+    if (!ov->gallery[i])
+        return false;
+    const int x = i % WG_CHUNK, y = i / WG_CHUNK;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            const int nx = x + dx, ny = y + dy;
+            if (nx < 0 || nx >= WG_CHUNK || ny < 0 || ny >= WG_CHUNK)
+                continue;
+            const int ni = ny * WG_CHUNK + nx;
+            if (ov->set[ni] && (ov->door[ni] || ov->kind[ni] == SlbT_PATH))
+                return false;
+        }
+    return true;
+}
+
 /* Start with the original cave floor. Keep its occupants, books, gems and
- * treasure out of walls, doorways, traps and mission plinths. Prefer surviving
- * floor, then a pocket in the nearest soil or a clear part of the stronghold. */
+ * treasure out of walls, doorways, entrances, traps and mission plinths.
+ * Prefer surviving floor, then a pocket in the nearest soil or a clear part
+ * of the stronghold. */
 static void blend_outpost(struct WorldChunkData *cd, const struct OutpostOverlay *ov)
 {
     uint8_t space[WG_CHUNK_CELLS]={0};
@@ -1381,8 +1401,8 @@ static void blend_outpost(struct WorldChunkData *cd, const struct OutpostOverlay
     {
         if (ov->set[i])
         {
-            if (ov->gallery[i]) space[i]=ShSpace_Gallery;
-            else if (ov->kind[i]==SlbT_PATH) space[i]=ShSpace_Floor;
+            if (outpost_gallery_clear(ov, i))
+                space[i]=ShSpace_Gallery;
         }
         else if (cd->owner[i]==WOwn_Neutral && !cd->door[i])
         {
@@ -1431,6 +1451,7 @@ static void apply_outposts(int32_t cx, int32_t cy, struct WorldChunkData *cd)
     if (world_outpost_overlay(cx, cy, &ov) <= 0)
         return;
     const TbBool blend=W.gen_version>=WG_BLEND_VERSION;
+    const int forest = wg_biome_texture(WgB_DarkForest);
     if (blend) blend_outpost(cd,&ov);
     for (int i = 0; i < WG_CHUNK_CELLS; i++)
     {
@@ -1442,6 +1463,11 @@ static void apply_outposts(int32_t cx, int32_t cy, struct WorldChunkData *cd)
         cd->door[i] = ov.door[i];
         if (slab_kind_has_no_ownership(cd->kind[i]))
             cd->owner[i] = WOwn_Neutral;
+        if (W.gen_version >= WG_FOREST_VERSION && (cd->texture[i] & 0x1F) == forest)
+        {
+            cd->texture[i] |= SLAB_EXT_FOREST_PATH;
+            cd->texture_initial[i] |= SLAB_EXT_FOREST_PATH;
+        }
     }
     int kept = 0;
     for (int t = 0; t < cd->thing_count; t++)
@@ -1449,7 +1475,7 @@ static void apply_outposts(int32_t cx, int32_t cy, struct WorldChunkData *cd)
         const struct WorldThing *th = &cd->things[t];
         const int sx = th->x / (COORD_PER_STL * STL_PER_SLB), sy = th->y / (COORD_PER_STL * STL_PER_SLB);
         if ((sx >= 0) && (sx < WG_CHUNK) && (sy >= 0) && (sy < WG_CHUNK) && ov.set[sy * WG_CHUNK + sx] &&
-            !(blend && th->owner==WOwn_Neutral && (ov.gallery[sy*WG_CHUNK+sx] || ov.kind[sy*WG_CHUNK+sx]==SlbT_PATH)))
+            !(blend && th->owner==WOwn_Neutral && outpost_gallery_clear(&ov, sy*WG_CHUNK+sx)))
             continue;
         if (kept != t)
             cd->things[kept] = *th;
@@ -1469,6 +1495,76 @@ static void apply_outposts(int32_t cx, int32_t cy, struct WorldChunkData *cd)
         th->z = -1;
         th->health = -1;
         th->extra = ov.things[t].extra;
+    }
+}
+
+static int forest_extra_sites(void *ctx, int64_t x1, int64_t y1, int64_t x2, int64_t y2,
+    struct WfSite *out, int max_out)
+{
+    (void)ctx;
+    return world_outpost_forest_sites(x1, y1, x2, y2, out, max_out);
+}
+
+/** Dark Forest v15+ path network, structure entrance access paths, protected slab mask,
+ *  and post-generation connectivity validation (world_forest.c). */
+static void apply_forest_network(int32_t cx, int32_t cy, struct WorldChunkData *cd)
+{
+    if (W.gen_version < WG_FOREST_VERSION || W.gen == NULL)
+        return;
+    const int forest = wg_biome_texture(WgB_DarkForest);
+    TbBool has_forest = false;
+    for (int i = 0; i < WG_CHUNK_CELLS; i++)
+    {
+        if ((cd->texture[i] & 0x1F) == forest)
+        {
+            has_forest = true;
+            break;
+        }
+    }
+    if (!has_forest)
+        return;
+    if (W.gen_version >= WG_FOREST_ROADS_VERSION)
+    {
+        struct WfChunkPlan plan;
+        if (wf_plan_chunk(W.gen, cx, cy, forest_extra_sites, NULL, &plan) == 0)
+        {
+            for (int i = 0; i < WG_CHUNK_CELLS; i++)
+            {
+                if ((cd->texture[i] & 0x1F) != forest)
+                    continue;
+                if ((plan.flags[i] & WF_CHUNK_CARVE) && cd->kind[i] == SlbT_EARTH &&
+                    cd->owner[i] == WOwn_Neutral && !cd->wall[i] && !cd->door[i])
+                {
+                    cd->kind[i] = SlbT_PATH;
+                }
+                /* Protect planned roads, entrance corridors, plazas, and every non-path
+                 * Dark Forest slab (so digging earth/walls or opening a Vault never
+                 * sprouts Tall Grass on newly exposed floor). */
+                if (cd->kind[i] != SlbT_PATH || cd->owner[i] != WOwn_Neutral ||
+                    cd->wall[i] || cd->door[i] || (plan.flags[i] & WF_CHUNK_PROTECTED))
+                {
+                    cd->texture[i] |= SLAB_EXT_FOREST_PATH;
+                    cd->texture_initial[i] |= SLAB_EXT_FOREST_PATH;
+                }
+            }
+        }
+    }
+    /* Keep Dark Forest objects, traps and doors free of Tall Grass (all forest versions). */
+    const int unit = COORD_PER_STL * STL_PER_SLB;
+    for (int t = 0; t < cd->thing_count; t++)
+    {
+        const struct WorldThing *th = &cd->things[t];
+        if (th->oclass != TCls_Object && th->oclass != TCls_Trap && th->oclass != TCls_Door)
+            continue;
+        const int lx = th->x / unit, ly = th->y / unit;
+        if (lx < 0 || lx >= WG_CHUNK || ly < 0 || ly >= WG_CHUNK)
+            continue;
+        const int idx = ly * WG_CHUNK + lx;
+        if ((cd->texture[idx] & 0x1F) == forest)
+        {
+            cd->texture[idx] |= SLAB_EXT_FOREST_PATH;
+            cd->texture_initial[idx] |= SLAB_EXT_FOREST_PATH;
+        }
     }
 }
 
@@ -2550,6 +2646,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
     apply_setpieces(cx, cy, cd); /* set pieces (world_setpiece.c): decided before the outposts, which keep off them */
     const int64_t after_sp = world_prof_now();
     apply_outposts(cx, cy, cd);
+    apply_forest_network(cx, cy, cd);
     const int64_t after_op = world_prof_now();
     if (!world_attract_active())
         circles_grade_chunk(cd); /* circles (world_circles.c): enemies as strong as the circle they stand in */
@@ -4273,7 +4370,8 @@ static void fill_chunks(struct FillChunk *list, int count)
     {
         struct WorldChunkData *cd = list[c].cd;
         MapSlabCoord sx0 = window_chunk_slab(list[c].lcx), sy0 = window_chunk_slab(list[c].lcy);
-        forest_paths(cd,sx0,sy0);
+        if (world_gen_version() < WG_FOREST_ROADS_VERSION)
+            forest_paths(cd,sx0,sy0);
         for (int i = 0; i < WG_CHUNK_CELLS; i++)
         {
             struct SlabMap *slb = get_slabmap_block(sx0 + i % WG_CHUNK, sy0 + i / WG_CHUNK);
@@ -7428,9 +7526,19 @@ static unsigned forest_raw_noise(unsigned x, unsigned y)
     return v ^ (v >> 16);
 }
 
-/* Choose once per slab. A winding leaf path separates the two banks. */
+/* Choose once per slab. In v15+ protected road/entrance/floor slabs carry
+ * SLAB_EXT_FOREST_PATH (cover 0) and unprotected slabs form organic clusters
+ * of tall and short grass; earlier versions keep the winding leaf-path grid. */
 int forest_cover(int sx,int sy)
 {
+    if (world_mode_active() && world_gen_version() >= WG_FOREST_VERSION && !slab_coords_invalid(sx, sy))
+    {
+        const unsigned char ext = *slab_ext_ptr(get_slab_number(sx, sy));
+        if ((ext & SLAB_EXT_FOREST_PATH) != 0)
+            return 0;
+        if (world_gen_version() >= WG_FOREST_ROADS_VERSION)
+            return wf_grass_cover_world(0, (int64_t)sx, (int64_t)sy);
+    }
     static const int bend[9]={1,1,0,0,-1,0,0,1,1};
     int dx=((sx+4)%9+9)%9-4-bend[(sy%9+9)%9];
     if (dx==0 || (dx==1 && sy%3!=0)) return 0;
@@ -7626,7 +7734,7 @@ void world_level_start(void)
     }
     /* players get their numbers only after the level files are loaded; things and rooms made now need them */
     PlayerNumber saved_ids[PLAYERS_MAX];
-    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    for (int p = 0; p < PLAYERS_COUNT && p < PLAYERS_MAX; p++)
     {
         saved_ids[p] = get_player(p)->id_number;
         get_player(p)->id_number = p;
@@ -7686,7 +7794,7 @@ void world_level_start(void)
     place_frame();
     if (world_paged)
         ceiling_init(); /* the level loader computed ceilings for the stub, not for the pages */
-    for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
+    for (int p = 0; p < PLAYERS_COUNT && p < PLAYERS_MAX; p++)
         get_player(p)->id_number = saved_ids[p];
     W.last_shift_turn = 0;
     SYNCLOG("World: seed %s, %d chunks generated around the start, %d keepers known", W.seed_text, count, W.keeper_count);
@@ -7762,12 +7870,30 @@ static TbBool stamp_place_free(const struct WorldStamp *st)
 }
 
 /** Version 7: a start's copy goes nowhere in or by an ocean, a river province or Dead Man's Land (a copy of the start
- *  there would be a blob cut off by liquid, or bare earth). Asked after the cheaper checks: it reads biomes round it. */
+ *  there would be a blob cut off by liquid, or bare earth). Players may spawn near a Dark Forest, never inside one.
+ *  Asked after the cheaper checks: it reads biomes round it. */
 static TbBool stamp_land_fits(const struct WorldStamp *st)
 {
     int64_t x1, y1, x2, y2;
     stamp_rect(st, &x1, &y1, &x2, &y2);
-    return world_land_fits(x1 - 48, y1 - 48, x2 + place_ext_x + 48, y2 + place_ext_y + 48, true);
+    if (!world_land_fits(x1 - 48, y1 - 48, x2 + place_ext_x + 48, y2 + place_ext_y + 48, true))
+        return false;
+    if ((W.gen != NULL) && (W.gen_version >= WG_FOREST_VERSION))
+    {
+        const int64_t fx1 = x1 - 6, fy1 = y1 - 6;
+        const int64_t fx2 = x2 + place_ext_x + 6, fy2 = y2 + place_ext_y + 6;
+        for (int64_t y = fy1; y <= fy2 + 2; y += 3)
+        {
+            const int64_t sy = (y > fy2) ? fy2 : y;
+            for (int64_t x = fx1; x <= fx2 + 2; x += 3)
+            {
+                const int64_t sx = (x > fx2) ? fx2 : x;
+                if (wg_biome_at(W.gen, sx, sy) == WgB_DarkForest)
+                    return false;
+            }
+        }
+    }
+    return true;
 }
 
 /** Where a pair's second start goes from the first: beside it, across the arm that leads to the portal. */
@@ -15816,8 +15942,7 @@ TbBool world_camera_restore_user(int user, PlayerNumber plyr_idx)
     const TbBool ext_tilt = (ustate->prefs[UPref_ExtendedCameraTilt] != 0);
     pose.pitch = clamp(c->pitch, camera_tilt_min_for(ext_tilt), camera_tilt_max_for(ext_tilt));
     ustate->dungeon_camera = pose;
-    init_local_cameras(get_player(plyr_idx));
-    user_camera_jump(user, CJmp_Pose);
+    user_camera_jump(user, CJmp_Pose); /* the local camera consumes the restored pose */
     SYNCLOG("World: restored player %d camera to subtile (%d,%d), yaw (%d,%d), zoom (%d,%d)",
         (int)plyr_idx, (int)coord_subtile(pose.x), (int)coord_subtile(pose.y),
         (int)pose.yaw[0], (int)pose.yaw[1], (int)pose.zoom[0], (int)pose.zoom[1]);

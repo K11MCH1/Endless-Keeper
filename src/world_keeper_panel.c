@@ -2583,7 +2583,7 @@ void world_keeper_panel_packet(PlayerNumber p, unsigned long par1, unsigned long
 {
     if (!world_mode_active() || netstate_is_client() || (p < 0) || (p >= PLAYERS_COUNT) || !world_player_is_human(p)) /* mp: server */
         return;
-    const int what = (int)(par1 >> 28);
+    const int what = (int)((uint32_t)par1 >> 28);
     const MapSubtlCoord stl_x = (MapSubtlCoord)(par1 & 0x0FFFFFFFUL);
     switch (what)
     {

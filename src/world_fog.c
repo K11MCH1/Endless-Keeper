@@ -127,7 +127,7 @@ int world_fog_map(unsigned char *l0, unsigned char *l1, int n, long x0, long x1,
                 case SlbT_PATH:
                 {
                     /* snow: the winter texture pack (variation 2), as world_grade_ground_mask */
-                    const unsigned char ext = *slab_ext_ptr(get_slab_number(x, y));
+                    const unsigned char ext = (*slab_ext_ptr(get_slab_number(x, y))) & 0x1F;
                     const int variation = (ext == 0) ? (int)game.texture_id : (ext - 1);
                     if (variation == 2)
                         b[3] = 160;

@@ -287,7 +287,7 @@ int world_grade_ground_mask(unsigned char *bin, int n, long x0, long x1, long y0
                 else if (slb->kind == SlbT_PATH)
                 {
                     /* the texture pack: the slab's own, else the level's; WINTER (pack 3) is variation 2 */
-                    const unsigned char ext = *slab_ext_ptr(get_slab_number(x, y));
+                    const unsigned char ext = (*slab_ext_ptr(get_slab_number(x, y))) & 0x1F;
                     const int variation = (ext == 0) ? (int)game.texture_id : (ext - 1);
                     if (variation == 2)
                         v = 2;

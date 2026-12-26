@@ -289,7 +289,7 @@ TbBool bloody_pool_at(MapSubtlCoord x, MapSubtlCoord y)
     if (slb->kind == SlbT_TEMPLE && world_undead_player(slabmap_owner(slb)))
         return subtile_has_sacrificial_on_top(x,y);
     return slb->kind == SlbT_WATER &&
-        *slab_ext_ptr(get_slab_number(subtile_slab(x),subtile_slab(y))) == BLOODY_POOL_SET;
+        ((*slab_ext_ptr(get_slab_number(subtile_slab(x),subtile_slab(y)))) & 0x1F) == BLOODY_POOL_SET;
 }
 
 TbBool undead_castle_vampire(const struct Thing *t)

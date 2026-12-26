@@ -224,6 +224,10 @@ SAVE_STRUCT(CreatureControl, struct CreatureControl,
     SAVE_FIELD_EX(struct CreatureControl, active_timebomb_spell, SV_U16, .flags = 0, .name_domain = SND_Spell),
     SAVE_FIELD(struct CreatureControl, vertical_speed, SV_I16),
     SAVE_FIELD(struct CreatureControl, hand_blocked_turns, SV_I32),
+    SAVE_FIELD(struct CreatureControl, fire_troll_mode, SV_U8),
+    SAVE_FIELD(struct CreatureControl, fire_troll_direction, SV_U8),
+    SAVE_FIELD(struct CreatureControl, fire_troll_since, SV_U32),
+    SAVE_FIELD(struct CreatureControl, fire_troll_shot_birth, SV_U32),
 );
 
 SAVE_STRUCT(MemberPos, struct MemberPos,

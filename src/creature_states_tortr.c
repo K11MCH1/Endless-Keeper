@@ -28,8 +28,7 @@
 #include "creature_battle.h"
 #include "creature_instances.h"
 #include "config_creature.h"
-#include "engine_arrays.h"
-#include "creature_graphics.h"
+#include "creature_fire_troll.h"
 #include "config_rules.h"
 #include "config_terrain.h"
 #include "thing_stats.h"
@@ -131,22 +130,42 @@ short at_torture_room(struct Thing *thing)
     return 1;
 }
 
+static TbBool assigned_torture_device(const struct Thing *device, const struct Thing *creatng)
+{
+    return thing_exists(device) && device->class_id == TCls_Object && device->model == ObjMdl_Torturer &&
+        device->torturer.belongs_to == creatng->index;
+}
+
+enum { FT_TABLE_TURNS = 24 };
+
+/* UPDATE_OBJECT_SCALE also runs on torture tables, after creature updates.
+ * Ease the displayed size only, leaving the normal scale intact for cleanup. */
+int torture_device_draw_size(const struct Thing *device, const struct Thing *creatng, int size)
+{
+    if (!thing_is_creature(creatng) || !assigned_torture_device(device, creatng) ||
+        !fire_troll_is_model(creatng->model) || !creature_is_being_tortured_including_kinky(creatng))
+        return size;
+    const struct CreatureControl *ctrl = creature_control_get_from_thing(creatng);
+    if (creature_control_invalid(ctrl) || ctrl->tortured.visual_state != CTVS_TortureLowerTable ||
+        ctrl->tortured.assigned_torturer != device->index)
+        return size;
+    const GameTurn elapsed = get_gameturn() - ctrl->tortured.state_start_turn;
+    const int t = min(elapsed, FT_TABLE_TURNS);
+    const int cube = FT_TABLE_TURNS * FT_TABLE_TURNS * FT_TABLE_TURNS;
+    return max(1, size * (cube - t*t*(3*FT_TABLE_TURNS - 2*t)) / cube);
+}
+
 short cleanup_torturing(struct Thing *creatng)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
     if (cctrl->tortured.assigned_torturer > 0)
     {
         struct Thing* thing = thing_get(cctrl->tortured.assigned_torturer);
-        if (thing_exists(thing)) {
+        if (assigned_torture_device(thing, creatng)) {
             thing->torturer.belongs_to = 0;
             thing->rendering_flags &= ~TRF_Invisible;
-            struct ObjectConfigStats *objst = get_object_model_stats(thing->model);
-            if (objst != NULL) {
-                thing->anim_sprite = get_td_animation_sprite(objst->sprite_anim_idx);
-                thing->max_frames = keepersprite_frames(thing->anim_sprite);
-                thing->current_frame = 0;
-                thing->anim_time = 0;
-            }
+            if (thing->torturer.cssize > 0 && fire_troll_is_model(creatng->model))
+                thing->sprite_size = thing->torturer.cssize;
         }
         cctrl->tortured.assigned_torturer = 0;
     }
@@ -231,22 +250,41 @@ long process_torture_visuals(struct Thing *creatng, struct Room *room, CreatureJ
         cctrl->tortured.visual_state = CTVS_TortureInDevice;
         cctrl->tortured.state_start_turn = get_gameturn();
         return 1;
+    case CTVS_TortureLowerTable:
     case CTVS_TortureInDevice:
         sectng = thing_get(cctrl->tortured.assigned_torturer);
+        if (!assigned_torture_device(sectng, creatng))
+        {
+            cctrl->tortured.assigned_torturer = 0;
+            cctrl->tortured.visual_state = CTVS_TortureGoToDevice;
+            return CrStRet_Unchanged;
+        }
         if (creature_turn_to_face_angle(creatng, sectng->move_angle_xy) >= DEGREES_15) {
             return CrStRet_Unchanged;
         }
         creatng->movement_flags &= ~TMvF_Flying;
         cctrl->spell_flags &= ~CSAfF_Flying;
         creatng->mappos.z.val = get_thing_height_at(creatng, &creatng->mappos);
-        if (cctrl->instance_id == CrInst_NULL) {
+        /* The dunk sprite includes the entire device and its captive. Lower
+         * the empty table under the splash before showing that animation.
+         * Only the actual job can access the shared torture/combat fields. */
+        if (fire_troll_is_model(creatng->model) && !(sectng->rendering_flags & TRF_Invisible))
+        {
+            /* Travel and turning can take longer than the whole transition. */
+            if (cctrl->tortured.visual_state != CTVS_TortureLowerTable)
+            {
+                cctrl->tortured.visual_state = CTVS_TortureLowerTable;
+                cctrl->tortured.state_start_turn = get_gameturn();
+            }
+            const GameTurn elapsed = get_gameturn() - cctrl->tortured.state_start_turn;
+            if (elapsed < FT_TABLE_TURNS)
+                return CrStRet_Unchanged;
+            cctrl->tortured.visual_state = CTVS_TortureInDevice;
+            create_effect_element(&sectng->mappos, TngEffElm_Splash, creatng->owner);
+        }
+        if (cctrl->instance_id == CrInst_NULL)
             set_creature_instance(creatng, CrInst_TORTURED, 0, 0);
-        }
-        if (thing_exists(sectng)) {
-            sectng->rendering_flags |= TRF_Invisible;
-        } else {
-            ERRORLOG("No device for torture");
-        }
+        sectng->rendering_flags |= TRF_Invisible;
         dturn = get_gameturn() - cctrl->tortured.torturer_start_turn;
         if ((dturn > 32) || (creature_under_spell_effect(creatng, CSAfF_Speed) && (dturn > 16)))
         {

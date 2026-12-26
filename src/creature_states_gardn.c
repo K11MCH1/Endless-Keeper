@@ -158,9 +158,6 @@ void person_search_for_food_again(struct Thing *creatng, struct Room *room)
     if (thing_is_invalid(near_food_tng) || user_controls_thing(ANY_USER, near_food_tng, UCT_Direct | UCT_Passenger | UCT_PossessionEntryZoom))
     {
         RoomRole job_rrole = get_room_role_for_job(Job_TAKE_FEED);
-        // Warn about no food in this room
-        event_create_event_or_update_nearby_existing_event(0, 0, EvKind_CreatrHungry, creatng->owner, 0);
-        output_room_message(creatng->owner, find_first_roomkind_with_role(job_rrole), OMsg_RoomTooSmall);
         // Check whether there's a room which does have food
         // Try to find one which has plenty of food
         struct Room* nroom = find_nearest_room_of_role_for_thing_with_used_capacity(creatng, creatng->owner, job_rrole, NavRtF_Default, crconf->hunger_fill + 1);
@@ -168,6 +165,10 @@ void person_search_for_food_again(struct Thing *creatng, struct Room *room)
             // If not found, maybe at least one chicken?
             nroom = find_nearest_room_of_role_for_thing_with_used_capacity(creatng, creatng->owner, job_rrole, NavRtF_Default, 1);
         }
+        /* The last chicken may have gone while we walked. */
+        if (room_is_invalid(nroom) && creature_seek_blood_meal(creatng)) return;
+        event_create_event_or_update_nearby_existing_event(0, 0, EvKind_CreatrHungry, creatng->owner, 0);
+        output_room_message(creatng->owner, find_first_roomkind_with_role(job_rrole), OMsg_RoomTooSmall);
         if (!room_is_invalid(nroom))
         {
             if (creature_setup_random_move_for_job_in_room(creatng, nroom, Job_TAKE_FEED, NavRtF_Default)) {
@@ -284,6 +285,7 @@ short creature_to_garden(struct Thing *creatng)
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     if (!player_has_room_of_role(creatng->owner, job_rrole))
     {
+        if (creature_seek_blood_meal(creatng)) return 1;
         // No room for feeding creatures
         event_create_event_or_update_nearby_existing_event(0, 0, EvKind_CreatrHungry, creatng->owner, 0);
         output_room_message(creatng->owner, find_first_roomkind_with_role(job_rrole), OMsg_RoomNeeded);
@@ -297,6 +299,7 @@ short creature_to_garden(struct Thing *creatng)
             nroom = find_nearest_room_of_role_for_thing_with_used_capacity(creatng, creatng->owner, job_rrole, NavRtF_Default, 1);
         }
         if (room_is_invalid(nroom)) {
+            if (creature_seek_blood_meal(creatng)) return 1;
             // No correct room - but check what exactly is the problem
             nroom = find_nearest_room_of_role_for_thing(creatng, creatng->owner, job_rrole, NavRtF_Default);
             if (room_is_invalid(nroom)) {

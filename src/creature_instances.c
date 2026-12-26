@@ -36,7 +36,9 @@
 #include "thing_navigate.h"
 #include "creature_control.h"
 #include "creature_batform.h"
+#include "creature_fire_troll.h"
 #include "creature_states.h"
+#include "creature_states_mood.h"
 #include "creature_states_combt.h"
 #include "config_creature.h"
 #include "config_crtrstates.h"
@@ -239,6 +241,9 @@ TbBool creature_instance_is_available(const struct Thing *thing, CrInstance inst
     if (creature_control_invalid(cctrl))
         return false;
     if (cctrl->vanish_target) return false;
+    if (cctrl->instance_available[inst_id] && cctrl->fire_troll_mode != FTMode_Rock &&
+        fire_troll_rock_instance(thing, inst_id))
+        return false;
     if (inst_id == CrInst_FLY && bloody_pool_blocks_flight(thing))
         return false;
     if (cctrl->instance_available[inst_id] && world_consecrate_blocks_instance(thing, inst_id))
@@ -537,6 +542,8 @@ long instf_creature_fire_shot(struct Thing *creatng, int32_t *param)
     int hittype;
     TRACE_THING(creatng);
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
+    if (fire_troll_rock_instance(creatng, cctrl->instance_id) && !fire_troll_release_rock(creatng, cctrl))
+        return 0;
     if (cctrl->targtng_idx == 0)
     {
         if ((creatng->alloc_flags & TAlF_IsControlled) == 0)
@@ -1015,6 +1022,21 @@ long instf_eat(struct Thing *creatng, int32_t *param)
 {
     TRACE_THING(creatng);
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
+    /* The drink uses the eating animation, but never the chicken's HP or room bonuses. */
+    if (creatng->active_state == CrSt_BathingInBlood)
+    {
+        const struct Room *pool = get_room_thing_is_on(creatng);
+        if (world_undead_player(creatng->owner) && !undead_player_creature(creatng) &&
+            room_exists(pool) && pool->kind == RoK_BLOODY_POOL && pool->owner == creatng->owner &&
+            !creature_is_kept_in_custody(creatng))
+        {
+            cctrl->hunger_level = 0;
+            cctrl->hunger_amount = 0;
+            cctrl->hunger_loss = 0;
+            anger_set_creature_anger(creatng, 0, AngR_Hungry);
+        }
+        return 1;
+    }
     if (cctrl->hunger_amount > 0) {
         cctrl->hunger_amount--;
     } else

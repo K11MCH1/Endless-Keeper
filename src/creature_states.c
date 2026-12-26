@@ -5498,6 +5498,24 @@ char creature_free_for_lunchtime(struct Thing *creatng)
     && can_change_from_state_to(creatng, creatng->active_state, CrSt_CreatureToGarden);
 }
 
+static TbBool seek_pool(struct Thing *t, TbBool dropped, TbBool drinking);
+
+/* A living recruit can use its Keeper's basin when no stocked Hatchery is reachable. */
+TbBool creature_seek_blood_meal(struct Thing *t)
+{
+    if (!world_undead_player(t->owner) || undead_player_creature(t) || netstate_is_client() || /* mp: server */
+        !hunger_is_creature_hungry(t) || !get_room_slabs_count(t->owner, RoK_BLOODY_POOL) ||
+        creature_is_kept_in_custody(t) || thing_is_picked_up(t) ||
+        world_migrate_state(t->owner) != WMig_None || (t->alloc_flags & TAlF_IsControlled))
+        return false;
+    struct CreatureControl *cc = creature_control_get_from_thing(t);
+    if (cc->garden_eat_check_turn && get_gameturn() - cc->garden_eat_check_turn <= 128)
+        return false;
+    if (seek_pool(t, false, true)) return true;
+    cc->garden_eat_check_turn = get_gameturn();
+    return false;
+}
+
 long process_creature_needs_to_eat(struct Thing *creatng, const struct CreatureModelConfig *crconf)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
@@ -5520,6 +5538,7 @@ long process_creature_needs_to_eat(struct Thing *creatng, const struct CreatureM
 
     if (!player_has_room_of_role(creatng->owner, RoRoF_FoodStorage))
     {
+        if (creature_seek_blood_meal(creatng)) return 1;
         rkind = find_first_roomkind_with_role(RoRoF_FoodStorage);
         output_room_message(creatng->owner, rkind, OMsg_RoomNeeded);
         anger_apply_anger_to_creature(creatng, crconf->annoy_no_hatchery, AngR_Hungry, 1);
@@ -5532,6 +5551,7 @@ long process_creature_needs_to_eat(struct Thing *creatng, const struct CreatureM
     struct Room* nroom = find_nearest_room_of_role_for_thing_with_used_capacity(creatng, creatng->owner, RoRoF_FoodStorage, NavRtF_Default, 1);
     if (room_is_invalid(nroom))
     {
+        if (creature_seek_blood_meal(creatng)) return 1;
         cctrl->garden_eat_check_turn = get_gameturn();
         // No food in nearest room, try to find another room
         nroom = find_random_room_of_role_for_thing(creatng, creatng->owner, RoRoF_FoodStorage, 0);
@@ -5776,8 +5796,24 @@ static short bathe_in_blood(struct Thing *thing)
     struct Room *room = get_room_thing_is_on(thing);
     struct CreatureControl *cc = creature_control_get_from_thing(thing);
     if (!room_exists(room) || room->kind != RoK_BLOODY_POOL || room->owner != thing->owner ||
-        !undead_player_creature(thing) || thing->health >= cc->max_health ||
+        !world_undead_player(thing->owner) || creature_is_kept_in_custody(thing) ||
         world_migrate_state(thing->owner) != WMig_None)
+    {
+        set_start_state(thing);
+        return CrStRet_ResetOk;
+    }
+    if (!undead_player_creature(thing))
+    {
+        if (cc->instance_id == CrInst_EAT) return CrStRet_Unchanged;
+        if (hunger_is_creature_hungry(thing))
+        {
+            set_creature_instance(thing, CrInst_EAT, 0, 0);
+            return CrStRet_Unchanged;
+        }
+        set_start_state(thing);
+        return CrStRet_ResetOk;
+    }
+    if (thing->health >= cc->max_health)
     {
         set_start_state(thing);
         return CrStRet_ResetOk;
@@ -5815,9 +5851,22 @@ TbBool creature_seek_bloody_pool(struct Thing *t, TbBool dropped)
         if (!thing_is_creature_digger(t) && get_gameturn() - cc->healing_sleep_check_turn <= 128) return false;
         if (thing_is_creature_digger(t) && get_gameturn() < cc->healing_sleep_check_turn) return false;
     }
+    return seek_pool(t, dropped, false);
+}
+
+/* A drink continues the current meal. The normal bath state cannot interrupt Feed. */
+static TbBool start_pool_visit(struct Thing *t, TbBool drinking)
+{
+    if (drinking && (creature_is_doing_garden_activity(t) || creature_free_for_lunchtime(t)))
+        return initialise_thing_state(t, CrSt_BathingInBlood);
+    return external_set_thing_state(t, CrSt_BathingInBlood);
+}
+
+static TbBool seek_pool(struct Thing *t, TbBool dropped, TbBool drinking)
+{
     struct Room *here = get_room_thing_is_on(t);
     if (room_exists(here) && here->kind == RoK_BLOODY_POOL && here->owner == t->owner)
-        return external_set_thing_state(t,CrSt_BathingInBlood);
+        return start_pool_visit(t, drinking);
     int guard = 0;
     long best = LONG_MAX;
     struct Coord3d target = {0};
@@ -5847,9 +5896,9 @@ TbBool creature_seek_bloody_pool(struct Thing *t, TbBool dropped)
             target = nearest;
         }
     }
-    if (best == LONG_MAX && !dropped)
-        cc->healing_sleep_check_turn = get_gameturn() + (thing_is_creature_digger(t) ? 32 : 0);
-    if (best == LONG_MAX || !external_set_thing_state(t,CrSt_BathingInBlood)) return false;
+    if (best == LONG_MAX && !dropped && !drinking)
+        creature_control_get_from_thing(t)->healing_sleep_check_turn = get_gameturn() + (thing_is_creature_digger(t) ? 32 : 0);
+    if (best == LONG_MAX || !start_pool_visit(t, drinking)) return false;
     if (!setup_person_move_to_coord(t,&target,NavRtF_Default))
     {
         set_start_state(t);
@@ -5879,8 +5928,12 @@ void process_person_moods_and_needs(struct Thing *thing)
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
     const TbBool migrating = (world_migrate_state(thing->owner) != WMig_None);
-    if (!migrating && undead_player_creature(thing) &&
-        get_creature_state_besides_interruptions(thing) == CrSt_BathingInBlood) return;
+    if (!migrating && world_undead_player(thing->owner) &&
+        get_creature_state_besides_interruptions(thing) == CrSt_BathingInBlood)
+    {
+        process_creature_hunger(thing);
+        return;
+    }
     if (world_imp_heal_needs(thing))
     {
         return; /* endless worlds: a hurt Imp leaves its work to heal at its Heart (world_imp_heal.c) */

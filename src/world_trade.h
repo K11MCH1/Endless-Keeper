@@ -38,7 +38,7 @@ enum WorldTradeSub {
     WTrSub_RefuseInvite = 3, /* par2 = inviter player */
     WTrSub_SetSlot      = 4, /* par1[0..7]=slot, par1[8..15]=kind, par2=thing_idx or gem_slot */
     WTrSub_SetGold      = 5, /* par2 = gold amount */
-    WTrSub_Accept       = 6, /* toggle/set accept */
+    WTrSub_Accept       = 6, /* par2 = displayed offer revision */
     WTrSub_Close        = 7, /* close/cancel trade session */
 };
 
@@ -46,11 +46,12 @@ enum WorldTradeSub {
 
 struct WorldTradeSlot {
     uint8_t kind;        /* WTrK_* */
-    uint8_t cr_model;    /* ThingModel for Creature/Prisoner */
+    uint16_t cr_model;    /* ThingModel for Creature/Prisoner */
     uint8_t cr_level;    /* 1..10 */
     uint8_t gem_grade;   /* 1..8 for Gem */
     uint16_t ref_id;     /* ThingIndex (Creature/Prisoner) or inventory slot (Gem) */
     uint16_t pad;
+    int32_t creation_turn; /* distinguish recycled creature slots */
     int32_t cr_health;
     int32_t cr_max_hp;
     /* Mirror of WorldKeepsakeGem fields so both thin clients can render gem title + full tooltip */
@@ -78,11 +79,14 @@ struct WorldTradeSession {
     uint8_t pad;
     uint16_t seq;
     uint32_t err_turn;
-    char err_msg[128];
+    uint32_t revision; /* changes on opening and editing, never just on acceptance */
+    uint8_t error;
+    int8_t error_player;
     struct WorldTradeSide side[2];
 };
 
 struct WorldTrade {
+    uint32_t next_revision;
     PlayerBitFlags invites[PLAYERS_MAX]; /* invites[receiver] has bit inviter set */
     struct WorldTradeSession sessions[WORLD_TRADE_SESSIONS];
 };
@@ -93,6 +97,10 @@ struct WorldTrade {
 void world_trade_register_icons(void);
 /** Reset all trade state (new game / load). */
 void world_trade_reset(void);
+void world_trade_seat_freed(PlayerNumber p);
+void world_trade_forget_creature(ThingIndex idx);
+/** Server side, after checking session membership and the other player. */
+void world_trade_confirm(struct WorldTradeSession *s, int side, uint32_t revision);
 /** Server-side turn tick: clean up disconnected/invalid players in trades or invites. */
 void world_trade_turn(void);
 /** Server-side packet handler for PckA_WorldKeeperPanel with what == WTrA_Packet. */

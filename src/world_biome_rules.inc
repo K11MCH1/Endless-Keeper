@@ -47,7 +47,8 @@ static void rt_ambush_server(void)
         /* Natural, untouched pages in seed 7, separate from the controlled
          * encounter below. Inspect real terrain after the overlays ran. */
         const int ax[]={488,-312}, ay[]={456,376};
-        int pines=0, wet=0, caves=0, wrong=0, approaches=0, blocked=0;
+        int pines=0, wet=0, caves=0, wrong=0, approaches=0, blocked=0, grass_slabs=0;
+        const TbBool forest_roads = world_gen_version() >= WG_FOREST_ROADS_VERSION;
         for (int i=0; i<2; ++i) {
             world_load_chunks_round_world(ax[i],ay[i],1);
             for (int dy=-8; dy<8; dy++)
@@ -56,15 +57,30 @@ static void rt_ambush_server(void)
                     if (!world_engine_slab(ax[i]+dx,ay[i]+dy,&u,&v)) continue;
                     if (world_biome_at_engine_slab(u,v)==WgB_DarkForest) {
                         pines+=world_wild_perch(u,v);
-                        if (get_slabmap_block(u,v)->kind==SlbT_PATH &&
-                            (dx==-8 || dx==7 || dy==-8 || dy==7 ||
-                            get_slabmap_block(u-1,v)->kind==SlbT_EARTH ||
-                            get_slabmap_block(u+1,v)->kind==SlbT_EARTH ||
-                            get_slabmap_block(u,v-1)->kind==SlbT_EARTH ||
-                            get_slabmap_block(u,v+1)->kind==SlbT_EARTH))
+                        if (get_slabmap_block(u,v)->kind==SlbT_PATH)
                         {
-                            approaches++;
-                            blocked+=forest_grass_slab(u,v);
+                            const unsigned char ext = *slab_ext_ptr(get_slab_number(u,v));
+                            if (forest_roads)
+                            {
+                                if (ext & SLAB_EXT_FOREST_PATH)
+                                {
+                                    approaches++;
+                                    blocked += forest_grass_slab(u,v);
+                                }
+                                else
+                                {
+                                    grass_slabs += forest_grass_slab(u,v);
+                                }
+                            }
+                            else if (dx==-8 || dx==7 || dy==-8 || dy==7 ||
+                                get_slabmap_block(u-1,v)->kind==SlbT_EARTH ||
+                                get_slabmap_block(u+1,v)->kind==SlbT_EARTH ||
+                                get_slabmap_block(u,v-1)->kind==SlbT_EARTH ||
+                                get_slabmap_block(u,v+1)->kind==SlbT_EARTH)
+                            {
+                                approaches++;
+                                blocked+=forest_grass_slab(u,v);
+                            }
                         }
                         wet+=get_slabmap_block(u,v)->kind==SlbT_WATER;
                         wrong+=world_wild_cave(u,v);
@@ -74,7 +90,8 @@ static void rt_ambush_server(void)
                     }
                 }
         }
-        rt_check("paths",approaches>0 && !blocked,"%d forest entrances, %d grassy",approaches,blocked);
+        rt_check("paths",approaches>0 && !blocked && (!forest_roads || grass_slabs>0),
+            "%d forest paths, %d grassy, %d grass slabs",approaches,blocked,grass_slabs);
         rt_check("habitats",pines>0 && wet>0 && caves>0 && !wrong,
             "natural pines %d forest water %d cave slabs %d invalid %d",pines,wet,caves,wrong);
         if (!rt_heart_slab(h,&x,&y)) return;
@@ -154,7 +171,7 @@ static void rt_castle_materials(PlayerNumber owner,const struct WorldKeeperInfo 
             MapSlabCoord x,y;
             if (!world_engine_slab(info->heart_x+i,info->heart_y+j,&x,&y)) continue;
             const struct SlabMap *s=get_slabmap_block(x,y);
-            const int tex=*slab_ext_ptr(get_slab_number(x,y));
+            const int tex=(*slab_ext_ptr(get_slab_number(x,y))) & 0x1F;
             if (s->kind==SlbT_WATER && abs(i)<=5 && abs(j)<=5)
             {
                 pool+=tex==BLOODY_POOL_SET;
@@ -265,5 +282,111 @@ static void rt_castle_server(void)
         rt_check("breach",!sealed && undead_heart_guarded(find_players_dungeon_heart(p)),
             "%d sealed, vampires still protect the Heart",sealed);
         if (ttl<=3*delay) rt_done();
+    }
+}
+
+/* Dark Forest v15 road network, safe player spawn, dug-earth protection, and
+ * thin-client static lighting persistence across server terrain/light updates. */
+static void rt_forestroads_server(void)
+{
+    const int turn = (int)game.play_gameturn - 120;
+    const PlayerNumber h = rt_human();
+    if (turn < 0 || h < 0) return;
+    if (turn == 0)
+    {
+        MapSlabCoord hx = 0, hy = 0;
+        if (!rt_heart_slab(h, &hx, &hy)) return;
+        const int spawn_biome = world_biome_at_engine_slab(hx, hy);
+        rt_check("spawn_safe", spawn_biome != WgB_DarkForest, "spawn biome %d", spawn_biome);
+
+        const int ax[] = {488, -312}, ay[] = {456, 376};
+        int roads = 0, grass = 0, bad_prot = 0, dug_ok = 0;
+        TbBool tried_dig = false;
+        for (int i = 0; i < 2; i++)
+        {
+            world_load_chunks_round_world(ax[i], ay[i], 1);
+            for (int dy = -8; dy < 8; dy++)
+                for (int dx = -8; dx < 8; dx++)
+                {
+                    MapSlabCoord u, v;
+                    if (!world_engine_slab(ax[i] + dx, ay[i] + dy, &u, &v)) continue;
+                    if (world_biome_at_engine_slab(u, v) != WgB_DarkForest) continue;
+                    const struct SlabMap *slb = get_slabmap_block(u, v);
+                    const unsigned char ext = *slab_ext_ptr(get_slab_number(u, v));
+                    if (slb->kind == SlbT_PATH)
+                    {
+                        if (ext & SLAB_EXT_FOREST_PATH)
+                        {
+                            roads++;
+                            bad_prot += forest_grass_slab(u, v) ? 1 : 0;
+                        }
+                        else
+                        {
+                            grass += forest_grass_slab(u, v) ? 1 : 0;
+                        }
+                    }
+                    else if (!tried_dig && slb->kind == SlbT_EARTH)
+                    {
+                        tried_dig = true;
+                        dig_out_block(slab_subtile_center(u), slab_subtile_center(v), h);
+                        dug_ok = (get_slabmap_block(u, v)->kind == SlbT_PATH && !forest_grass_slab(u, v)) ? 1 : 0;
+                    }
+                }
+        }
+        rt_check("roads_and_grass", roads > 0 && grass > 0 && bad_prot == 0 && (!tried_dig || dug_ok),
+            "roads %d grass %d bad_prot %d dug_ok %d", roads, grass, bad_prot, dug_ok);
+    }
+    if (turn == 15 || turn == 25 || turn == 35)
+    {
+        MapSlabCoord hx = 0, hy = 0;
+        if (rt_heart_slab(h, &hx, &hy))
+        {
+            const MapSlabCoord tx = hx + 3 + (turn - 15) / 10;
+            const MapSlabCoord ty = hy;
+            place_slab_type_on_map(SlbT_PATH, slab_subtile_center(tx), slab_subtile_center(ty), game.neutral_player_num, 0);
+            if (turn == 25)
+            {
+                struct Coord3d pos = {0};
+                set_coords_to_slab_center(&pos, tx, ty);
+                pos.z.val = get_floor_height_at(&pos);
+                const ThingModel torch = get_id(object_desc, "TORCH");
+                if (torch > 0)
+                    create_object(&pos, torch, h, -1);
+            }
+        }
+    }
+    if (turn == 55)
+    {
+        rt_check("light_churn", true, "server terrain and light updates sent");
+        rt_done();
+    }
+}
+
+static void rt_forestroads_client(void)
+{
+    const int turn = (int)game.play_gameturn - 120;
+    const PlayerNumber h = my_player_number;
+    if (turn < 0 || h < 0) return;
+    static long init_light = 0;
+    static TbBool checked_init = false;
+    static TbBool checked_kept = false;
+    if (!checked_init && turn >= 5)
+    {
+        MapSlabCoord hx = 0, hy = 0;
+        if (!rt_heart_slab(h, &hx, &hy)) return;
+        init_light = get_subtile_lightness(&game.lish, slab_subtile_center(hx), slab_subtile_center(hy));
+        rt_check("client_light_initial", init_light > (long)game.lish.global_ambient_light + 2000,
+            "heart light %ld ambient %u", init_light, (unsigned)game.lish.global_ambient_light);
+        checked_init = true;
+    }
+    if (checked_init && !checked_kept && turn >= 50)
+    {
+        MapSlabCoord hx = 0, hy = 0;
+        if (!rt_heart_slab(h, &hx, &hy)) return;
+        const long after_light = get_subtile_lightness(&game.lish, slab_subtile_center(hx), slab_subtile_center(hy));
+        rt_check("client_light_kept", after_light > (long)game.lish.global_ambient_light + 2000,
+            "heart light %ld (was %ld) ambient %u", after_light, init_light, (unsigned)game.lish.global_ambient_light);
+        checked_kept = true;
+        rt_done();
     }
 }

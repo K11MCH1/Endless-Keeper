@@ -44,9 +44,8 @@
 /* Colour palette radial (2026-12-25):
  * - Self is always Red (hue 0 deg, stock 0).
  * - Allies (co-op or Friends) always use Red hues only (335..25 deg, stock 0).
- * - Enemies cycle in encounter order through 5 non-Red team families (3 distinct hue offsets each):
- *   Blue (1-3) -> Green (4-6) -> Yellow (7-9) -> Orange (10-12) -> Purple (13-15), then repeat with
- *   further hue/saturation/value offsets inside each team band (never using Red hues). */
+ * - Use all five enemy colours before repeating one. Stock sprites share a colour within a family,
+ *   so adjacent enemies need different families even when RGB markers can show different shades. */
 #define COLOUR_RED 0
 #define COLOUR_BLUE 1
 #define COLOUR_GREEN 2
@@ -54,11 +53,7 @@
 #define COLOUR_PURPLE 6
 #define COLOUR_ORANGE 8
 static const unsigned char display_cycle[] = {
-    COLOUR_BLUE, COLOUR_BLUE, COLOUR_BLUE,
-    COLOUR_GREEN, COLOUR_GREEN, COLOUR_GREEN,
-    COLOUR_YELLOW, COLOUR_YELLOW, COLOUR_YELLOW,
-    COLOUR_ORANGE, COLOUR_ORANGE, COLOUR_ORANGE,
-    COLOUR_PURPLE, COLOUR_PURPLE, COLOUR_PURPLE
+    COLOUR_BLUE, COLOUR_GREEN, COLOUR_YELLOW, COLOUR_ORANGE, COLOUR_PURPLE
 };
 #define DISPLAY_CYCLE_LEN ((int)(sizeof(display_cycle) / sizeof(display_cycle[0])))
 static PlayerNumber coop_ally = PLAYER_NONE;
@@ -92,15 +87,6 @@ static void hsv_to_rgb(float h_deg, float s, float v, uint8_t *r, uint8_t *g, ui
     *b = (uint8_t)((bi < 0) ? 0 : (bi > 255 ? 255 : bi));
 }
 
-static unsigned char stock_colour_for_nonred_hue(float h_deg)
-{
-    if (h_deg < 48.0f) return COLOUR_ORANGE;
-    if (h_deg < 80.0f) return COLOUR_YELLOW;
-    if (h_deg < 178.0f) return COLOUR_GREEN;
-    if (h_deg < 258.0f) return COLOUR_BLUE;
-    return COLOUR_PURPLE;
-}
-
 static void radial_enemy_hsv(int idx, float *h_out, float *s_out, float *v_out)
 {
     /* 5 non-Red team families x 3 distinct hue offsets each:
@@ -128,17 +114,19 @@ static void radial_enemy_hsv(int idx, float *h_out, float *s_out, float *v_out)
         0.95f, 0.86f, 0.96f,
         0.92f, 0.94f, 0.92f
     };
+    const int team = idx % DISPLAY_CYCLE_LEN;
     if (idx < 15)
     {
-        *h_out = base_hues[idx];
-        *s_out = base_sats[idx];
-        *v_out = base_vals[idx];
+        /* The tables group each family's three shades together. */
+        const int shade = team * 3 + idx / DISPLAY_CYCLE_LEN;
+        *h_out = base_hues[shade];
+        *s_out = base_sats[shade];
+        *v_out = base_vals[shade];
         return;
     }
     /* Further encounters (16+): cycle through Blue, Green, Yellow, Orange, Purple bands with offset hue/sat/val */
     static const float band_min[5] = {192.0f,  92.0f,  50.0f,  30.0f, 262.0f};
     static const float band_max[5] = {252.0f, 170.0f,  76.0f,  44.0f, 316.0f};
-    const int team = (idx / 3) % 5;
     const int lap = idx / 15;
     float u = (float)(idx + lap * 7) * 0.61803398875f;
     u -= (float)(int)u;
@@ -296,11 +284,7 @@ unsigned char world_display_colour(PlayerNumber plyr_idx)
     const int i = met_index(world_player_identity(plyr_idx));
     if (i < 0)
         return get_player_color_idx(PLAYER_NEUTRAL); /* not met yet: shown as nobody's */
-    if (i < DISPLAY_CYCLE_LEN)
-        return display_cycle[i];
-    float h, s, v;
-    radial_enemy_hsv(i, &h, &s, &v);
-    return stock_colour_for_nonred_hue(h);
+    return display_cycle[i % DISPLAY_CYCLE_LEN];
 }
 
 unsigned char world_display_palette_colour(PlayerNumber plyr_idx)
@@ -489,7 +473,7 @@ void world_colours_turn(void)
         {
             coop_ally = ally;
             if (ally != PLAYER_NONE)
-                SYNCLOG("World colours: player %d's allied keeper is player %d, shown green", (int)my_player_number, (int)ally);
+                SYNCLOG("World colours: player %d's allied keeper is player %d, shown in a red shade", (int)my_player_number, (int)ally);
             else
                 SYNCLOG("World colours: player %d has no allied keeper any more", (int)my_player_number);
         }
@@ -549,7 +533,7 @@ void world_colours_turn(void)
             continue;
         met_ids[met_count++] = world_player_identity(p);
         SYNCLOG("World colours: player %d met %s, shown as colour %d", (int)my_player_number,
-            player_code_name(p), (int)display_cycle[(met_count - 1) % DISPLAY_CYCLE_LEN]);
+            player_code_name(p), (int)world_display_colour(p));
     }
     refresh_table();
 }
@@ -578,7 +562,7 @@ void world_colours_test_meet(PlayerNumber plyr_idx)
     {
         met_ids[met_count++] = world_player_identity(plyr_idx);
         SYNCLOG("World colours (test): player %d met %s, shown as colour %d", (int)my_player_number,
-            player_code_name(plyr_idx), (int)display_cycle[(met_count - 1) % DISPLAY_CYCLE_LEN]);
+            player_code_name(plyr_idx), (int)world_display_colour(plyr_idx));
     }
     refresh_table();
 }

@@ -2,6 +2,7 @@
 import contextlib
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -246,12 +247,31 @@ def setup(game, source, need_base):
         files.extend(setup_files(game, work, root, source, need_base))
 
 
+def piece_manifest(root):
+    # Cover the complete official pack, including supporting assets. Ignore
+    # the two metadata files created by this installer.
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            return None
+        if not path.is_file() or path in (root / "release.sha256", root / "release.files"):
+            continue
+        files[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return json.dumps(files, sort_keys=True)
+
+
 def install(game, url, digest, pieces):
     official = game / PIECES
     stamp = official / "release.sha256"
-    if pieces and digest and stamp.is_file() and stamp.read_text().strip() == digest:
-        print("result", piece_count(official), "current")
-        return
+    manifest = official / "release.files"
+    if pieces and digest and stamp.is_file() and manifest.is_file():
+        try:
+            if (stamp.read_text().strip() == digest and piece_count(official) and
+                    manifest.read_text() == piece_manifest(official)):
+                print("result", piece_count(official), "current")
+                return
+        except (OSError, UnicodeError):
+            pass  # Missing or damaged data will be replaced from the verified archive.
     with transaction(game) as (work, files):
         archive = work / "archive"
         root = work / "files"
@@ -266,6 +286,7 @@ def install(game, url, digest, pieces):
             count = piece_count(root)
             if not count:
                 raise ValueError("No set pieces in the download")
+            (root / "release.files").write_text(piece_manifest(root))
             (root / "release.sha256").write_text(digest)
             files.append((root, PIECES))
         else:

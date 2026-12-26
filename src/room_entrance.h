@@ -42,6 +42,10 @@ struct GraveStatus {
 };
 struct GraveStatus grave_status(const struct Dungeon *d, int recruit);
 void grave_harvest(PlayerNumber owner, const struct Thing *corpse);
+TbBool grave_claim_soul(const struct Thing *dying);
+void grave_souls_reset(PlayerNumber p);
+size_t grave_souls_save(uint8_t *buf);
+TbBool grave_souls_load(const uint8_t *buf, size_t len);
 TbBool generation_due_for_dungeon(struct Dungeon * dungeon);
 TbBool generation_available_to_dungeon(const struct Dungeon * dungeon);
 

@@ -4242,7 +4242,7 @@ static void sp_draw_season(void)
     size_t used=strlen(key);
     snprintf(key+used,sizeof(key)-used," %d %s",racks,timer);
     sp_season_host.name = "season";
-    sp_season_host.slot = UmSl_Note;
+    sp_season_host.slot = UmSl_Season;
     if (um_host_begin(&sp_season_host, w, h, key))
     {
         const unsigned long t0 = (unsigned long)LbTimerClock();
@@ -4589,7 +4589,7 @@ void world_side_boss_strip(int y, const char *const *names, const char status[][
     um_host_show(&sp_boss_host,x,y);
 }
 
-void world_side_friend_hearts_strip(const char *const *labels, int rows, int enabled, float open, int *box)
+void world_side_friend_hearts_strip(const char *const *labels, int rows, const TbBool *enabled, float open, int *box)
 {
     if (rows <= 0)
         return;
@@ -4622,10 +4622,10 @@ void world_side_friend_hearts_strip(const char *const *labels, int rows, int ena
     {
         for (const unsigned char *s = (const unsigned char *)labels[k]; *s; s++)
             lh = (lh ^ *s) * 16777619u;
-        lh = (lh ^ 0xFFu) * 16777619u;
+        lh = (lh ^ (enabled[k] ? 0xFFu : 0xFEu)) * 16777619u;
     }
     char key[128];
-    snprintf(key, sizeof(key), "%d %d %d %d %d %u", w, h, hot, enabled, (int)um_host_flat(), (unsigned)lh);
+    snprintf(key, sizeof(key), "%d %d %d %d %u", w, h, hot, (int)um_host_flat(), (unsigned)lh);
     sp_friends_host.name = "side_friends";
     sp_friends_host.slot = UmSl_FriendHearts;
     if (um_host_begin(&sp_friends_host, w, h, key))
@@ -4652,7 +4652,7 @@ void world_side_friend_hearts_strip(const char *const *labels, int rows, int ena
         for (int k = 0; k < rows; k++)
         {
             const int y0 = row * k;
-            const TbBool live = (enabled & (1 << k)) != 0;
+            const TbBool live = enabled[k];
             const TbBool lit = live && hot == k;
             ui_fill_rrect(c, handle + u, y0 + 2 * u, w + 2, y0 + row - 2 * u, 3 * u,
                 lit ? UIC(125, 47, 20, 246) : UIC(52, 31, 22, 220), UIC(19, 11, 9, 218), false);

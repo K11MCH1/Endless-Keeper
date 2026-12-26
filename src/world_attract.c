@@ -369,6 +369,8 @@ static void make_rival(PlayerNumber p)
     if (setup_a_computer_player(p, 0))
     {
         struct Computer2 *comp = get_computer_player(p);
+        if (computer_player_invalid(comp))
+            return;
         memset(&comp->processes[0], 0, sizeof(comp->processes[0]));
         comp->processes[0].flags = ComProc_ListEnd;
         memset(&comp->checks[0], 0, sizeof(comp->checks[0]));

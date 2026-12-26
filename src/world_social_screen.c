@@ -36,6 +36,11 @@
 #include <string.h>
 #include "world_social_screen.h"
 #include "world_social.h"
+#include "world_side_panel.h"
+#include "gui_frontmenu.h"
+#include "gui_frontbtns.h"
+#include "dungeon_data.h"
+#include "thing_data.h"
 #include "world_trade.h"
 #include "bflib_basics.h"
 #include "bflib_datetm.h"
@@ -154,6 +159,173 @@ static struct {
 static struct UmHost ss_host, ss_orb_host, ss_over_host;
 
 /******************************************************************************/
+/* Allied friends' Dungeon Heart teleport tab (middle-right edge of the screen) */
+
+static int fh_strip_box[5]; /* {x, y, w, h, handle_w} */
+static TbBool fh_drawer;
+static float fh_slide;
+static TbClockMSec fh_slide_time;
+static PlayerNumber fh_friends[PLAYERS_MAX];
+static int fh_friend_count;
+
+static int fh_collect_friends(PlayerNumber *out, int cap)
+{
+    const PlayerNumber me = my_player_number;
+    if (!world_mode_active() || (me < 0) || (me >= PLAYERS_MAX))
+        return 0;
+    int n = 0;
+    for (PlayerNumber p = 0; (p < PLAYERS_MAX) && (n < cap); p++)
+    {
+        if ((p != me) && world_social_friends(me, p))
+            out[n++] = p;
+    }
+    return n;
+}
+
+static TbBool fh_heart_pos(PlayerNumber p, MapCoord *hx, MapCoord *hy)
+{
+    if ((p < 0) || (p >= PLAYERS_MAX))
+        return false;
+    const struct Thing *heartng = get_player_soul_container(p);
+    if (thing_exists(heartng))
+    {
+        *hx = heartng->mappos.x.val;
+        *hy = heartng->mappos.y.val;
+        return true;
+    }
+    if ((world_social_state()->heart_x[p] != 0) || (world_social_state()->heart_y[p] != 0))
+    {
+        *hx = (MapCoord)world_social_state()->heart_x[p];
+        *hy = (MapCoord)world_social_state()->heart_y[p];
+        return true;
+    }
+    return false;
+}
+
+static void fh_strip_click(struct GuiButton *gbtn)
+{
+    (void)gbtn;
+    if (fh_strip_box[2] <= 0 || fh_friend_count <= 0)
+        return;
+    if (GetMouseX() < fh_strip_box[0] + fh_strip_box[4])
+    {
+        fh_drawer = !fh_drawer;
+        fh_slide_time = LbTimerClock();
+        return;
+    }
+    if (!fh_drawer)
+        return;
+    const int row = (GetMouseY() - fh_strip_box[1]) * fh_friend_count / max(1, fh_strip_box[3]);
+    if ((row < 0) || (row >= fh_friend_count))
+        return;
+    MapCoord hx = 0, hy = 0;
+    if (!fh_heart_pos(fh_friends[row], &hx, &hy))
+        return;
+    move_local_camera_to_position(hx, hy);
+    fh_drawer = false;
+    fh_slide_time = LbTimerClock();
+}
+
+static void fh_strip_button(struct GuiButton *gbtn)
+{
+    (void)gbtn; /* drawn by world_friend_hearts_draw */
+}
+
+static void fh_strip_maintain(struct GuiButton *gbtn)
+{
+    struct GuiMenu *gmnu = get_active_menu(gbtn->gmenu_idx);
+    if (fh_strip_box[2] > 0)
+    {
+        gbtn->scr_pos_x = fh_strip_box[0];
+        gbtn->scr_pos_y = fh_strip_box[1];
+        gbtn->pos_x = fh_strip_box[0];
+        gbtn->pos_y = fh_strip_box[1];
+        gbtn->width = fh_strip_box[2];
+        gbtn->height = fh_strip_box[3];
+        gbtn->flags |= LbBtnF_Visible | LbBtnF_Enabled;
+        if (gmnu != NULL)
+        {
+            gmnu->pos_x = fh_strip_box[0];
+            gmnu->pos_y = fh_strip_box[1];
+            gmnu->width = fh_strip_box[2];
+            gmnu->height = fh_strip_box[3];
+        }
+    } else
+    {
+        gbtn->scr_pos_x = -4000;
+        gbtn->pos_x = -4000;
+        gbtn->flags &= ~(LbBtnF_Visible | LbBtnF_Enabled);
+    }
+}
+
+static struct GuiButtonInit world_friend_hearts_buttons[] = {
+  {LbBtnT_NormalBtn, BID_DEFAULT, 0, 0, fh_strip_click, NULL, NULL, 0, 0, 0, 0, 0, 200, 24, fh_strip_button, 0, GUIStr_Empty, 0, {.lval = 102}, 0, fh_strip_maintain },
+  {              -1, BID_DEFAULT, 0, 0, NULL,           NULL, NULL, 0, 0, 0, 0, 0,   0,  0, NULL,            0, 0,            0, {0},           0, NULL },
+};
+
+struct GuiMenu world_friend_hearts_menu =
+ { GMnu_FRIEND_HEARTS_BAR, 0, 1, world_friend_hearts_buttons, 9999, 200, 200, 24, NULL, 0, NULL, NULL, 0, 0, 0,};
+
+void world_friend_hearts_local_turn(void)
+{
+    PlayerNumber tmp[PLAYERS_MAX];
+    const TbBool want = fh_collect_friends(tmp, PLAYERS_MAX) > 0;
+    if (want && !menu_is_active(GMnu_FRIEND_HEARTS_BAR))
+        turn_on_menu(GMnu_FRIEND_HEARTS_BAR);
+    else if (!want && menu_is_active(GMnu_FRIEND_HEARTS_BAR))
+        turn_off_menu(GMnu_FRIEND_HEARTS_BAR);
+    if (!want)
+    {
+        fh_drawer = false;
+        fh_slide = 0.f;
+        fh_strip_box[2] = 0;
+        fh_friend_count = 0;
+    }
+}
+
+void world_friend_hearts_draw(TbBool hidden)
+{
+    fh_strip_box[2] = 0;
+    if (hidden || !world_mode_active())
+        return;
+    fh_friend_count = fh_collect_friends(fh_friends, PLAYERS_MAX);
+    if (fh_friend_count <= 0)
+    {
+        fh_drawer = false;
+        fh_slide = 0.f;
+        return;
+    }
+    const TbClockMSec now = LbTimerClock();
+    const float step = min(1.f, (float)(now - fh_slide_time) / 260.f);
+    fh_slide_time = now;
+    fh_slide = fh_drawer ? min(1.f, fh_slide + step) : max(0.f, fh_slide - step);
+    const float open = fh_slide * fh_slide * (3.f - 2.f * fh_slide);
+    char buf[PLAYERS_MAX][96];
+    const char *labels[PLAYERS_MAX];
+    TbBool enabled[PLAYERS_MAX] = {0};
+    for (int k = 0; k < fh_friend_count; k++)
+    {
+        const PlayerNumber p = fh_friends[k];
+        const struct PlayerInfo *player = get_player(p);
+        const char *name = ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper");
+        snprintf(buf[k], sizeof(buf[k]), world_text("Go to %s's Heart"), name);
+        labels[k] = buf[k];
+        MapCoord hx = 0, hy = 0;
+        if (fh_heart_pos(p, &hx, &hy))
+            enabled[k] = true;
+    }
+    world_side_friend_hearts_strip(labels, fh_friend_count, enabled, open, fh_strip_box);
+}
+
+void world_friend_hearts_reset(void)
+{
+    fh_drawer = false;
+    fh_slide = 0.f;
+    fh_slide_time = 0;
+    fh_friend_count = 0;
+    memset(fh_strip_box, 0, sizeof(fh_strip_box));
+}
+
 TbBool world_social_screen_open(void)
 {
     return ss.open && world_mode_active() && !netstate_dedicated();

@@ -102,6 +102,7 @@ TbBool world_social_net_notice(const char *text);
 /** Allied friends' Dungeon Heart teleport tab (middle-right edge, hidden when there are no friends). */
 void world_friend_hearts_draw(TbBool hidden);
 void world_friend_hearts_local_turn(void);
+void world_friend_hearts_reset(void);
 extern struct GuiMenu world_friend_hearts_menu;
 
 void world_social_reset(void);

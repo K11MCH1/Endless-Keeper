@@ -54,6 +54,7 @@
 #include "creature_batform.h"
 #include "creature_weapon.h"
 #include "creature_submerge.h"
+#include "creature_fire_troll.h"
 #include "forest_elf_trap.h"
 #include "creature_cube.h"
 #include "creature_states_gardn.h"
@@ -93,6 +94,7 @@
 #include "power_process.h"
 #include "room_data.h"
 #include "room_graveyard.h"
+#include "room_entrance.h"
 #include "room_jobs.h"
 #include "room_lair.h"
 #include "room_library.h"
@@ -3520,6 +3522,10 @@ struct Thing* cause_creature_death(struct Thing *thing, CrDeathFlags flags)
     if (flag_is_set(thing->state_flags, TF1_FallingIntoAbyss)) {
         set_flag(flags, CrDed_NoEffects);
     }
+    /* Only a final death can give the Graveyard a soul. No corpse or second resurrection. */
+    const TbBool claimed = !(flags & (CrDed_NotReallyDying | CrDed_NoRebirth | CrDed_NoEffects)) &&
+        grave_claim_soul(thing);
+    if (claimed) set_flag(flags, CrDed_NoEffects);
     if (flag_is_set(flags, CrDed_NoEffects) && flag_is_set(thing->alloc_flags, TAlF_IsControlled)) {
         prepare_to_controlled_creature_death(thing);
     }
@@ -3542,7 +3548,7 @@ struct Thing* cause_creature_death(struct Thing *thing, CrDeathFlags flags)
     if ((!flag_is_set(flags,CrDed_NotReallyDying)) || (flag_is_set(game.conf.rules[thing->owner].gameplay.classic_bugs_flags,ClscBug_ResurrectRemoved)))
     {
         // If the creature is leaving dungeon, or being transformed, then CrDed_NotReallyDying should be set
-        update_dead_creatures_list_for_owner(thing);
+        if (!claimed) update_dead_creatures_list_for_owner(thing);
     }
     if (flag_is_set(get_creature_model_flags(thing), CMF_EventfulDeath)) //updates LAST_DEATH_EVENT for mapmakers
     {
@@ -4522,6 +4528,8 @@ TbBool possession_instance_can_start(struct Thing *thing, const struct CreatureC
     if ((inst_id == CrInst_NULL) || (cctrl->instance_id != CrInst_NULL)) {
         return false;
     }
+    if (fire_troll_rock_instance(thing, inst_id) && cctrl->fire_troll_mode != FTMode_Rock)
+        return false;
     if (!cctrl->instance_available[inst_id]) {
         return allow_unavailable;
     }
@@ -4623,6 +4631,15 @@ void set_creature_instance(struct Thing *thing, CrInstance inst_idx, long targtn
     {
         ERRORLOG("Cannot set negative instance %d to %s index %d",(int)inst_idx,thing_model_name(thing),(int)thing->index);
         return;
+    }
+    if (cctrl->fire_troll_mode >= FTMode_Submerged && fire_troll_is_model(thing->model) &&
+        (inst_inf->instance_property_flags & (InstPF_RangedAttack | InstPF_MeleeAttack)))
+        return;
+    if (fire_troll_rock_instance(thing, inst_idx))
+    {
+        if (cctrl->fire_troll_mode != FTMode_Rock || !creature_instance_has_reset(thing, inst_idx))
+            return;
+        cctrl->fire_troll_shot_birth = targtng_idx ? thing_get(targtng_idx)->creation_turn : 0;
     }
     if (inst_inf->force_visibility > 0)
     {
@@ -6563,7 +6580,7 @@ ThingModel get_footstep_effect_element(struct Thing* thing)
     };
 
     short texture;
-        unsigned char ext_txtr = (*slab_ext_ptr(get_slab_number(subtile_slab(thing->mappos.x.stl.num), subtile_slab(thing->mappos.y.stl.num))));
+        unsigned char ext_txtr = (*slab_ext_ptr(get_slab_number(subtile_slab(thing->mappos.x.stl.num), subtile_slab(thing->mappos.y.stl.num)))) & 0x1F;
     if (ext_txtr == 0)
     {
         // Default map texture
@@ -7019,7 +7036,8 @@ TngUpdateRet update_creature(struct Thing *thing)
     const TbBool in_gel = cube_drives(thing) || cube_flee(thing);
     if (in_gel && cube_digest(thing))
         return TUFRet_Deleted;
-    if (!in_gel && ((cctrl->stopped_for_hand_turns == 0) || (cctrl->instance_id == CrInst_EAT)))
+    const TbBool lava_action = !in_gel && fire_troll_busy(thing, cctrl);
+    if (!in_gel && !lava_action && ((cctrl->stopped_for_hand_turns == 0) || (cctrl->instance_id == CrInst_EAT)))
     {
         KFX_C_ZONE_BEGIN(z_inst, "Creature: instance");
         process_creature_instance(thing);
@@ -7033,6 +7051,15 @@ TngUpdateRet update_creature(struct Thing *thing)
     KFX_C_ZONE_BEGIN(z_count, "Creature: count");
     update_creature_count(thing);
     KFX_C_ZONE_END(z_count);
+    if (lava_action)
+    {
+        /* The lava controller owns movement until the whole animation ends.
+         * Keep physics, spell effects and the rest of the creature tick. */
+        cctrl->move_speed = cctrl->orthogn_speed = 0;
+        cctrl->moveaccel.x.val = cctrl->moveaccel.y.val = 0;
+        thing->veloc_base.x.val = thing->veloc_base.y.val = 0;
+        thing->velocity.x.val = thing->velocity.y.val = 0;
+    } else
     if (in_gel)
     {
         /* The cube steers itself. A captive can neither fight nor leave. */

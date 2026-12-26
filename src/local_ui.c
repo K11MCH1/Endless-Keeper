@@ -25,6 +25,7 @@
 #include "pre_inc.h"
 #include "local_ui.h"
 #include "world_stream.h"
+#include "world_social.h"
 
 #include <string.h>
 #include "globals.h"
@@ -140,6 +141,7 @@ static void ring_adopt(struct UiRingWatch *watch, NetUserId user)
 
 void local_ui_level_start(void)
 {
+    world_friend_hearts_reset();
     /* The first live buttons are copied before the first turn. */
     update_room_tab_to_config();
     /* init_player did this for this machine's keeper, in the middle of the keeper's start; nothing between there and

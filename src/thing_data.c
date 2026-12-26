@@ -34,6 +34,7 @@
 #include "thing_shots.h"
 #include "creature_graphics.h"
 #include "game_legacy.h"
+#include "world_trade.h"
 #include "engine_arrays.h"
 #include "kjm_input.h"
 #include "gui_topmsg.h"
@@ -218,6 +219,8 @@ void wind_list_free(struct Thing *shotng)
 void delete_thing_structure_f(struct Thing *thing, TbBool deleting_everything, const char *func_name)
 {
     TRACE_THING(thing);
+    if (!deleting_everything && thing->class_id == TCls_Creature)
+        world_trade_forget_creature(thing->index);
     /* a wind shot's list goes back to the game's nodes (any shot model can have the wind logic; a shot without it
        keeps these bytes of the union zero: the other arm shots use, shot_lizard, ends before them) */
     if ((thing->class_id == TCls_Shot) && (thing->shot.wind_list != 0))

@@ -42,6 +42,10 @@
 #include "config_effects.h"
 #include "config_strings.h"
 #include "creature_control.h"
+#include "creature_cube.h"
+#include "world_game_rules.h"
+#include "world_torture.h"
+#include "world_progress.h"
 #include "creature_graphics.h"
 #include "creature_states.h"
 #include "creature_states_prisn.h"
@@ -56,6 +60,7 @@
 #include "keeperfx.hpp"
 #include "kjm_input.h"
 #include "local_camera.h"
+#include "gui_parchment.h"
 #include "map_events.h"
 #include "net_state.h"
 #include "packets.h"
@@ -212,7 +217,7 @@ static TbBool wt_creature_valid_for_trade(PlayerNumber p, const struct Thing *t)
 {
     if (!thing_exists(t) || (t->class_id != TCls_Creature) || (t->owner != p))
         return false;
-    if (creature_is_dying(t) || thing_is_creature_digger(t) || creature_is_kept_in_custody(t) ||
+    if (is_gelatinous_cube(t) || creature_is_dying(t) || thing_is_creature_digger(t) || creature_is_kept_in_custody(t) ||
         creature_is_being_unconscious(t) || thing_is_picked_up(t))
         return false;
     if ((get_creature_model_flags(t) & CMF_IsSpectator) != 0)
@@ -224,33 +229,64 @@ static TbBool wt_prisoner_valid_for_trade(PlayerNumber p, const struct Thing *t)
 {
     if (!thing_exists(t) || (t->class_id != TCls_Creature) || (t->owner == p))
         return false;
-    if (creature_is_dying(t) || !creature_is_kept_in_prison(t) || thing_is_picked_up(t))
+    if (is_gelatinous_cube(t) || is_earth_elemental(t) || creature_is_dying(t) || !creature_is_kept_in_prison(t) || thing_is_picked_up(t))
         return false;
     const struct Room *room = get_room_thing_is_on(t);
     return !room_is_invalid(room) && (room->owner == p) && room_role_matches(room->kind, RoRoF_Prison);
 }
 
-static struct Room *wt_find_player_prison(PlayerNumber p)
+struct WtPrisonMove {
+    struct Thing *thing;
+    struct Room *room;
+    struct Coord3d before, after;
+    int capacity;
+};
+
+/* Reserve the entire batch before changing either dungeon. */
+static TbBool wt_reserve_prison(PlayerNumber p, struct Thing *t, struct WtPrisonMove *moves, int count)
 {
-    struct Room *room = find_room_of_role_with_spare_capacity(p, RoRoF_Prison, 1);
-    if (!room_is_invalid(room))
-        return room;
-    const struct Dungeon *dungeon = get_players_num_dungeon(p);
-    if (dungeon_invalid(dungeon))
-        return INVALID_ROOM;
-    for (RoomKind rkind = 1; rkind < game.conf.slab_conf.room_types_count; rkind++)
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    if (dungeon_invalid(d)) return false;
+    const int need = get_required_room_capacity_for_job(Job_CAPTIVITY, t->model);
+    for (RoomKind kind = 1; kind < game.conf.slab_conf.room_types_count; ++kind)
     {
-        if (!room_role_matches(rkind, RoRoF_Prison))
-            continue;
-        long ridx = dungeon->room_list_start[rkind];
-        if (ridx > 0)
+        if (!room_role_matches(kind, RoRoF_Prison)) continue;
+        int guard = 0;
+        for (RoomIndex id = d->room_list_start[kind]; id && ++guard <= ROOMS_COUNT; )
         {
-            struct Room *r = room_get(ridx);
-            if (!room_is_invalid(r) && (r->owner == p))
-                return r;
+            struct Room *room = room_get(id);
+            if (room_is_invalid(room) || room->owner != p) break;
+            id = room->next_of_owner;
+            int used = room->used_capacity;
+            for (int j = 0; j < count; ++j)
+                if (moves[j].room == room) used += moves[j].capacity;
+            if (used + need > room->total_capacity ||
+                !room_initially_valid_as_type_for_thing(room, RoRoF_Prison, t)) continue;
+            struct Coord3d pos;
+            if (!find_random_valid_position_for_thing_in_room(t, room, &pos) || get_room_at_pos(&pos) != room)
+                continue;
+            moves[count] = (struct WtPrisonMove){t, room, t->mappos, pos, need};
+            return true;
         }
     }
-    return INVALID_ROOM;
+    return false;
+}
+
+static TbBool wt_move_prisoner(struct Thing *t, struct Coord3d *pos)
+{
+    cleanup_current_thing_state(t);
+    move_thing_in_map(t, pos);
+    reset_interpolation_of_thing(t);
+    return creature_arrived_at_prison(t) != 0;
+}
+
+static void wt_changed(struct WorldTradeSession *s)
+{
+    s->side[0].accepted = s->side[1].accepted = 0;
+    s->error = 0;
+    if (++WT.next_revision == 0) ++WT.next_revision;
+    s->revision = WT.next_revision;
+    s->seq++;
 }
 
 static void wt_clear_session_offers(struct WorldTradeSession *s)
@@ -261,19 +297,67 @@ static void wt_clear_session_offers(struct WorldTradeSession *s)
         s->side[k].gold = 0;
         memset(s->side[k].slots, 0, sizeof(s->side[k].slots));
     }
-    s->seq++;
+    wt_changed(s);
 }
 
-static void wt_set_error(struct WorldTradeSession *s, const char *fmt, ...)
+enum WtError {
+    WtE_None, WtE_Unavailable, WtE_Funds, WtE_Creature, WtE_Prisoner, WtE_Gem, WtE_Heart,
+    WtE_Prison, WtE_Treasury, WtE_Inventory, WtE_GoldCap, WtE_Army
+};
+
+static const char *wt_error_text(int error)
 {
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(s->err_msg, sizeof(s->err_msg), fmt, ap);
-    va_end(ap);
+    switch (error)
+    {
+    case WtE_Unavailable: return world_text("%s cannot trade right now.");
+    case WtE_Funds: return world_text("%s does not have enough gold.");
+    case WtE_Creature: return world_text("An offered creature is no longer available.");
+    case WtE_Prisoner: return world_text("An offered prisoner is no longer available.");
+    case WtE_Gem: return world_text("An offered gem is no longer in inventory.");
+    case WtE_Heart: return world_text("%s has no Dungeon Heart to receive creatures.");
+    case WtE_Prison: return world_text("%s needs more Prison space.");
+    case WtE_Treasury: return world_text("%s has no Treasury to receive gold.");
+    case WtE_Inventory: return world_text("%s does not have enough Inventory space for gems.");
+    case WtE_GoldCap: return world_text("%s cannot hold that much gold.");
+    case WtE_Army: return world_text("%s has no room for more creatures.");
+    default: return "";
+    }
+}
+
+static void wt_set_error(struct WorldTradeSession *s, int error, PlayerNumber p)
+{
+    wt_changed(s);
+    s->error = error;
+    s->error_player = p;
     s->err_turn = game.play_gameturn;
-    s->side[0].accepted = 0;
-    s->side[1].accepted = 0;
-    s->seq++;
+}
+
+/* A slot can even be reused by the same creature model on the same turn. */
+void world_trade_forget_creature(ThingIndex idx)
+{
+    if (!world_mode_active() || netstate_is_client()) /* mp: server */
+        return;
+    for (int i = 0; i < WORLD_TRADE_SESSIONS; ++i)
+    {
+        struct WorldTradeSession *s = &WT.sessions[i];
+        if (!s->active) continue;
+        for (int k = 0; k < 2; ++k)
+            for (int j = 0; j < WORLD_TRADE_SLOTS; ++j)
+            {
+                struct WorldTradeSlot *sl = &s->side[k].slots[j];
+                if (sl->ref_id != idx || (sl->kind != WTrK_Creature && sl->kind != WTrK_Prisoner)) continue;
+                wt_set_error(s, sl->kind == WTrK_Creature ? WtE_Creature : WtE_Prisoner, PLAYER_NONE);
+                memset(sl, 0, sizeof(*sl));
+            }
+    }
+}
+
+static TbBool wt_same_creature(const struct WorldTradeSlot *sl, const struct Thing *t)
+{
+    if (!thing_exists(t) || t->creation_turn != sl->creation_turn || t->model != sl->cr_model)
+        return false;
+    const struct CreatureControl *cc = creature_control_get_from_thing(t);
+    return !creature_control_invalid(cc) && sl->cr_level == cc->exp_level + 1;
 }
 
 static void wt_execute_trade(struct WorldTradeSession *s)
@@ -283,6 +367,8 @@ static void wt_execute_trade(struct WorldTradeSession *s)
     if ((p0 < 0) || (p0 >= PLAYERS_MAX) || (p1 < 0) || (p1 >= PLAYERS_MAX))
         return;
 
+    struct WtPrisonMove moves[2 * WORLD_TRADE_SLOTS];
+    int count = 0;
     /* 1. Validate both sides' items, gold, and receivers' amenities */
     int n_cr[2] = {0, 0}, n_gm[2] = {0, 0}, n_pr[2] = {0, 0};
     for (int k = 0; k < 2; k++)
@@ -292,12 +378,12 @@ static void wt_execute_trade(struct WorldTradeSession *s)
         const struct Dungeon *d_from = get_players_num_dungeon(from);
         if (dungeon_invalid(d_from))
         {
-            wt_set_error(s, world_text("%s cannot trade right now."), wt_player_name(from));
+            wt_set_error(s, WtE_Unavailable, from);
             return;
         }
         if ((long)s->side[k].gold > d_from->total_money_owned)
         {
-            wt_set_error(s, world_text("%s does not have enough gold."), wt_player_name(from));
+            wt_set_error(s, WtE_Funds, from);
             return;
         }
         for (int i = 0; i < WORLD_TRADE_SLOTS; i++)
@@ -308,27 +394,33 @@ static void wt_execute_trade(struct WorldTradeSession *s)
             if (sl->kind == WTrK_Creature)
             {
                 const struct Thing *t = thing_get(sl->ref_id);
-                if (!wt_creature_valid_for_trade(from, t))
+                if (!wt_creature_valid_for_trade(from, t) || !wt_same_creature(sl, t))
                 {
-                    wt_set_error(s, world_text("An offered creature is no longer available."));
+                    wt_set_error(s, WtE_Creature, PLAYER_NONE);
                     return;
                 }
                 n_cr[k]++;
             } else if (sl->kind == WTrK_Prisoner)
             {
-                const struct Thing *t = thing_get(sl->ref_id);
-                if (!wt_prisoner_valid_for_trade(from, t))
+                struct Thing *t = thing_get(sl->ref_id);
+                if (!wt_prisoner_valid_for_trade(from, t) || !wt_same_creature(sl, t))
                 {
-                    wt_set_error(s, world_text("An offered prisoner is no longer available."));
+                    wt_set_error(s, WtE_Prisoner, PLAYER_NONE);
                     return;
                 }
+                if (!wt_reserve_prison(to, t, moves, count))
+                {
+                    wt_set_error(s, WtE_Prison, to);
+                    return;
+                }
+                count++;
                 n_pr[k]++;
             } else if (sl->kind == WTrK_Gem)
             {
                 if ((sl->ref_id >= WKS_SLOTS) || (game.world_keepsakes[from][sl->ref_id].id == 0) ||
                     (game.world_keepsakes[from][sl->ref_id].id != sl->gem_id))
                 {
-                    wt_set_error(s, world_text("An offered gem is no longer in inventory."));
+                    wt_set_error(s, WtE_Gem, PLAYER_NONE);
                     return;
                 }
                 n_gm[k]++;
@@ -337,18 +429,13 @@ static void wt_execute_trade(struct WorldTradeSession *s)
         /* Receiver amenity checks */
         if ((n_cr[k] > 0) && !thing_exists(get_player_soul_container(to)))
         {
-            wt_set_error(s, world_text("%s has no Dungeon Heart to receive creatures."), wt_player_name(to));
+            wt_set_error(s, WtE_Heart, to);
             return;
         }
-        if ((n_pr[k] > 0) && room_is_invalid(wt_find_player_prison(to)))
-        {
-            wt_set_error(s, world_text("%s has no Prison to receive prisoners."), wt_player_name(to));
-            return;
-        }
-        if ((s->side[k].gold > 0) && !thing_exists(get_player_soul_container(to)) &&
+        if ((s->side[k].gold > s->side[1-k].gold) && !thing_exists(get_player_soul_container(to)) &&
             room_is_invalid(find_room_of_role_with_spare_capacity(to, RoRoF_GoldStorage, 1)))
         {
-            wt_set_error(s, world_text("%s has no Treasury to receive gold."), wt_player_name(to));
+            wt_set_error(s, WtE_Treasury, to);
             return;
         }
     }
@@ -356,13 +443,21 @@ static void wt_execute_trade(struct WorldTradeSession *s)
     for (int k = 0; k < 2; k++)
     {
         const PlayerNumber to = s->side[1 - k].plyr;
+        const struct Dungeon *d = get_players_num_dungeon(to);
+        const int incoming = n_cr[k] - n_cr[1 - k];
+        if (incoming > 0 && (int)d->num_active_creatrs + incoming + world_torture_pending(to) >
+            min(d->max_creatures_attracted, world_rules_creature_cap()))
+        {
+            wt_set_error(s, WtE_Army, to);
+            return;
+        }
         int free_to = 0;
         for (int g = 0; g < WKS_SLOTS; g++)
             if (game.world_keepsakes[to][g].id == 0)
                 free_to++;
         if (free_to + n_gm[1 - k] < n_gm[k])
         {
-            wt_set_error(s, world_text("%s does not have enough Inventory space for gems."), wt_player_name(to));
+            wt_set_error(s, WtE_Inventory, to);
             return;
         }
     }
@@ -370,15 +465,33 @@ static void wt_execute_trade(struct WorldTradeSession *s)
     /* 2. Execute atomic swap */
     /* 2a. Gold */
     const uint32_t g0 = s->side[0].gold, g1 = s->side[1].gold;
-    if (g0 > 0)
+    const PlayerNumber payer = g0 > g1 ? p0 : p1;
+    const PlayerNumber payee = g0 > g1 ? p1 : p0;
+    const GoldAmount net = (GoldAmount)(g0 > g1 ? g0 - g1 : g1 - g0);
+    if (net > world_gold_room_left(payee))
     {
-        take_money_from_dungeon(p0, (GoldAmount)g0, false);
-        player_add_offmap_gold(p1, (GoldAmount)g0);
+        wt_set_error(s, WtE_GoldCap, payee);
+        return;
     }
-    if (g1 > 0)
+    /* Finish fallible operations before committing the rest of the exchange. */
+    int moved = 0;
+    for (; moved < count; moved++)
     {
-        take_money_from_dungeon(p1, (GoldAmount)g1, false);
-        player_add_offmap_gold(p0, (GoldAmount)g1);
+        if (!wt_move_prisoner(moves[moved].thing, &moves[moved].after))
+        {
+            wt_set_error(s, WtE_Prison, moves[moved].room->owner);
+            moved++;
+            goto undo_moves;
+        }
+    }
+    if (net > 0)
+    {
+        if (take_money_from_dungeon(payer, net, true) != net)
+        {
+            wt_set_error(s, WtE_Funds, payer);
+            goto undo_moves;
+        }
+        player_add_offmap_gold(payee, net);
     }
 
     /* 2b. Gems: snapshot both sides first, clear offered slots, then insert into receivers */
@@ -420,7 +533,6 @@ static void wt_execute_trade(struct WorldTradeSession *s)
     {
         const PlayerNumber to = s->side[1 - k].plyr;
         const struct Thing *heart = get_player_soul_container(to);
-        struct Room *prison = wt_find_player_prison(to);
         for (int i = 0; i < WORLD_TRADE_SLOTS; i++)
         {
             const struct WorldTradeSlot *sl = &s->side[k].slots[i];
@@ -440,39 +552,37 @@ static void wt_execute_trade(struct WorldTradeSession *s)
                     set_start_state(t);
                     create_effect(&t->mappos, TngEff_RoomSparkeMedium, to);
                 }
-            } else if (sl->kind == WTrK_Prisoner)
-            {
-                struct Thing *t = thing_get(sl->ref_id);
-                if (thing_exists(t) && !room_is_invalid(prison))
-                {
-                    struct Coord3d pos;
-                    if (!find_random_valid_position_for_thing_in_room(t, prison, &pos))
-                    {
-                        pos.x.val = subtile_coord_center(prison->central_stl_x);
-                        pos.y.val = subtile_coord_center(prison->central_stl_y);
-                        pos.z.val = get_thing_height_at(t, &pos);
-                    }
-                    cleanup_current_thing_state(t);
-                    move_thing_in_map(t, &pos);
-                    reset_interpolation_of_thing(t);
-                    internal_set_thing_state(t, CrSt_CreatureInPrison);
-                    struct CreatureControl *cctrl = creature_control_get_from_thing(t);
-                    if (!creature_control_invalid(cctrl))
-                        cctrl->target_room_id = prison->index;
-                    create_effect(&t->mappos, TngEff_RoomSparkeMedium, to);
-                }
             }
         }
     }
-
-    s->err_msg[0] = '\0';
+    for (int i = 0; i < count; i++)
+        create_effect(&moves[i].after, TngEff_RoomSparkeMedium, moves[i].room->owner);
     wt_clear_session_offers(s);
     SYNCLOG("World trade: completed trade between player %d and player %d (gold %lu/%lu, cr %d/%d, gm %d/%d, pr %d/%d)",
         (int)p0, (int)p1, (unsigned long)g0, (unsigned long)g1, n_cr[0], n_cr[1], n_gm[0], n_gm[1], n_pr[0], n_pr[1]);
+    return;
+
+undo_moves:
+    while (moved > 0)
+    {
+        struct WtPrisonMove *m = &moves[--moved];
+        if (!wt_move_prisoner(m->thing, &m->before))
+            ERRORLOG("Could not return prisoner %d to original prison", (int)m->thing->index);
+    }
 }
 
 /******************************************************************************/
 /* Server-side Registration, Reset, Turn & Packet Handling */
+
+void world_trade_confirm(struct WorldTradeSession *s, int side, uint32_t revision)
+{
+    if (!s->active || side < 0 || side > 1 || s->revision != revision || !revision) return;
+    s->error = 0;
+    s->side[side].accepted = !s->side[side].accepted;
+    s->seq++;
+    if (s->side[0].accepted && s->side[1].accepted)
+        wt_execute_trade(s);
+}
 
 void world_trade_register_icons(void)
 {
@@ -487,9 +597,23 @@ void world_trade_reset(void)
     world_trade_ui_close();
 }
 
+void world_trade_seat_freed(PlayerNumber p)
+{
+    if (p < 0 || p >= PLAYERS_MAX) return;
+    for (PlayerNumber q = 0; q < PLAYERS_MAX; ++q)
+    {
+        if (pmask_has(WT.invites[q], p)) wt_delete_invite_event(q, p);
+        if (pmask_has(WT.invites[p], q)) wt_delete_invite_event(p, q);
+        pmask_del(&WT.invites[q], p);
+    }
+    memset(&WT.invites[p], 0, sizeof(WT.invites[p]));
+    struct WorldTradeSession *s = wt_find_session(p, NULL);
+    if (s) memset(s, 0, sizeof(*s));
+}
+
 void world_trade_turn(void)
 {
-    if (!world_mode_active() || netstate_is_client())
+    if (!world_mode_active() || netstate_is_client()) /* mp: server */
         return;
     if ((game.play_gameturn % 20) != 11)
         return;
@@ -508,7 +632,7 @@ void world_trade_turn(void)
 
 void world_trade_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
 {
-    if (!world_mode_active() || netstate_is_client() || (p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p))
+    if (!world_mode_active() || netstate_is_client() || (p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p)) /* mp: server */
         return;
     const int sub = (int)((par1 >> 24) & 0xFUL);
     switch (sub)
@@ -551,7 +675,7 @@ void world_trade_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
                 struct WorldTradeSession *s = &WT.sessions[i];
                 memset(s, 0, sizeof(*s));
                 s->active = 1;
-                s->seq = 1;
+                wt_changed(s);
                 s->side[0].plyr = (int8_t)inviter;
                 s->side[1].plyr = (int8_t)p;
                 SYNCLOG("World trade: session %d opened between player %d and player %d", i, (int)inviter, (int)p);
@@ -571,11 +695,7 @@ void world_trade_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
         if ((slot < 0) || (slot >= WORLD_TRADE_SLOTS))
             return;
         struct WorldTradeSide *side = &s->side[my_idx];
-        /* Reset both accept states whenever an offer changes */
-        s->side[0].accepted = 0;
-        s->side[1].accepted = 0;
-        s->err_msg[0] = '\0';
-        s->seq++;
+        wt_changed(s);
         if (kind == WTrK_None)
         {
             memset(&side->slots[slot], 0, sizeof(side->slots[slot]));
@@ -597,7 +717,8 @@ void world_trade_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
             struct WorldTradeSlot *sl = &side->slots[slot];
             memset(sl, 0, sizeof(*sl));
             sl->kind = (uint8_t)kind;
-            sl->cr_model = (uint8_t)t->model;
+            sl->creation_turn = t->creation_turn;
+            sl->cr_model = t->model;
             sl->cr_level = (uint8_t)(creature_control_invalid(cctrl) ? 1 : (cctrl->exp_level + 1));
             sl->ref_id = (uint16_t)t->index;
             sl->cr_health = (int32_t)t->health;
@@ -620,23 +741,15 @@ void world_trade_packet(PlayerNumber p, unsigned long par1, unsigned long par2)
         const struct Dungeon *d = get_players_num_dungeon(p);
         const uint32_t max_g = (!dungeon_invalid(d) && (d->total_money_owned > 0)) ? (uint32_t)d->total_money_owned : 0u;
         s->side[my_idx].gold = min((uint32_t)par2, max_g);
-        s->side[0].accepted = 0;
-        s->side[1].accepted = 0;
-        s->err_msg[0] = '\0';
-        s->seq++;
+        wt_changed(s);
         return;
     }
     case WTrSub_Accept:
     {
         int my_idx = -1;
         struct WorldTradeSession *s = wt_find_session(p, &my_idx);
-        if (s == NULL)
-            return;
-        s->err_msg[0] = '\0';
-        s->side[my_idx].accepted = s->side[my_idx].accepted ? 0 : 1;
-        s->seq++;
-        if (s->side[0].accepted && s->side[1].accepted)
-            wt_execute_trade(s);
+        if (s && wt_player_online(s->side[1-my_idx].plyr))
+            world_trade_confirm(s, my_idx, (uint32_t)par2);
         return;
     }
     case WTrSub_Close:
@@ -699,7 +812,7 @@ enum WtTab { WtT_Creatures = 0, WtT_Gems = 1, WtT_Prisoners = 2 };
 
 struct WtListItem {
     uint8_t kind;
-    uint8_t cr_model;
+    uint16_t cr_model;
     uint8_t cr_level;
     uint8_t gem_grade;
     uint16_t ref_id;
@@ -731,6 +844,7 @@ static struct {
     TbBool gold_focus;
     char gold_buf[16];
     uint16_t last_seq;
+    uint32_t displayed_revision;
     /* Left list items for current frame */
     struct WtListItem items[256];
     int item_count;
@@ -813,6 +927,7 @@ void world_trade_ui_turn(void)
         wt_ui.dragging = false;
         wt_ui.gold_focus = false;
         wt_ui.last_seq = 0;
+        wt_ui.displayed_revision = 0;
     }
 }
 
@@ -846,13 +961,13 @@ static void wt_populate_list(const struct WorldTradeSide *mine)
             struct WtListItem *it = &wt_ui.items[wt_ui.item_count++];
             memset(it, 0, sizeof(*it));
             it->kind = WTrK_Creature;
-            it->cr_model = (uint8_t)t->model;
+            it->cr_model = t->model;
             const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
             it->cr_level = (uint8_t)(creature_control_invalid(cctrl) ? 1 : (cctrl->exp_level + 1));
             it->ref_id = (uint16_t)t->index;
             const struct CreatureModelConfig *crconf = creature_stats_get(t->model);
             const char *cname = (crconf != NULL) ? get_string(crconf->namestr_idx) : thing_model_name(t);
-            snprintf(it->label, sizeof(it->label), "%s  Lvl %d", cname, (int)it->cr_level);
+            snprintf(it->label, sizeof(it->label), "%s  (%d)", cname, (int)it->cr_level);
         }
     } else if (wt_ui.active_tab == WtT_Gems)
     {
@@ -886,13 +1001,13 @@ static void wt_populate_list(const struct WorldTradeSide *mine)
             struct WtListItem *it = &wt_ui.items[wt_ui.item_count++];
             memset(it, 0, sizeof(*it));
             it->kind = WTrK_Prisoner;
-            it->cr_model = (uint8_t)t->model;
+            it->cr_model = t->model;
             const struct CreatureControl *cctrl = creature_control_get_from_thing(t);
             it->cr_level = (uint8_t)(creature_control_invalid(cctrl) ? 1 : (cctrl->exp_level + 1));
             it->ref_id = (uint16_t)t->index;
             const struct CreatureModelConfig *crconf = creature_stats_get(t->model);
             const char *cname = (crconf != NULL) ? get_string(crconf->namestr_idx) : thing_model_name(t);
-            snprintf(it->label, sizeof(it->label), "%s  Lvl %d", cname, (int)it->cr_level);
+            snprintf(it->label, sizeof(it->label), "%s  (%d)", cname, (int)it->cr_level);
         }
     }
 }
@@ -1041,7 +1156,7 @@ static void wt_draw_slot_content(struct UiCanvas *c, const struct WorldTradeSlot
         if (spr > 0)
             um_icon_draw(c, spr, x0 + 4.0f * u, y0 + 2.0f * u, x1 - 4.0f * u, y1 - 14.0f * u, 0.92f, 1.0f);
         char lv[16];
-        snprintf(lv, sizeof(lv), "L%d", (int)sl->cr_level);
+        snprintf(lv, sizeof(lv), "%d", (int)sl->cr_level);
         ui_text_box(c, UiF_Body, 11.5f * u, x0, y1 - 16.0f * u, x1 - x0, 15.0f * u, 1,
             (sl->kind == WTrK_Prisoner) ? UIC(255, 160, 130, 255) : UM_GOLD, 0.0f, true, lv);
     } else if (sl->kind == WTrK_Gem)
@@ -1065,7 +1180,7 @@ void world_trade_ui_draw(void)
     if (wt_ui.host.name == NULL)
     {
         wt_ui.host.name = "trade";
-        wt_ui.host.slot = UmSl_Spare;
+        wt_ui.host.slot = UmSl_Trade;
     }
 
     /* 1. Trade Invite Popup */
@@ -1111,7 +1226,7 @@ void world_trade_ui_draw(void)
 
     const int cw = wt_ui.sw, ch = wt_ui.sh;
     char key[128];
-    snprintf(key, sizeof(key), "tr %u %d %d %lu", (unsigned)s->seq, mx, my, (unsigned long)(LbTimerClock() / 50));
+    snprintf(key, sizeof(key), "tr %u %u %d %d %lu", (unsigned)s->seq, (unsigned)s->revision, mx, my, (unsigned long)(LbTimerClock() / 50));
     if (!um_host_begin(&wt_ui.host, cw, ch, key))
     {
         um_host_show(&wt_ui.host, 0, 0);
@@ -1124,10 +1239,10 @@ void world_trade_ui_draw(void)
     /* Main window backdrop */
     um_window(c, &st, wt_ui.win[0], wt_ui.win[1], wt_ui.win[2], wt_ui.win[3]);
     ui_text_box(c, UiF_Head, 24.0f * u, wt_ui.win[0], wt_ui.win[1] + 12.0f * u,
-        wt_ui.win[2] - wt_ui.win[0], 36.0f * u, 1, UM_GOLD, 0.0f, true, world_text("TRADE"));
+        wt_ui.win[2] - wt_ui.win[0], 36.0f * u, 1, UM_GOLD, 0.0f, true, world_text("Trade"));
 
     /* Left tabs: CREATURES | GEMS | PRISONERS */
-    const char *tab_names[3] = { world_text("CREATURES"), world_text("GEMS"), world_text("PRISONERS") };
+    const char *tab_names[3] = { world_text("Creatures"), world_text("Gems"), world_text("Prisoners") };
     for (int t = 0; t < 3; t++)
     {
         const TbBool active = (wt_ui.active_tab == t);
@@ -1244,7 +1359,7 @@ void world_trade_ui_draw(void)
         (wt_ui.my_gold_r[2] - wt_ui.my_gold_r[0]) - 20.0f * u, wt_ui.my_gold_r[3] - wt_ui.my_gold_r[1], 0,
         UM_BRIGHT, 0.0f, true, my_gtxt);
     ui_text_box(c, UiF_Head, 14.0f * u, wt_ui.my_gold_r[2] + 8.0f * u, wt_ui.my_gold_r[1],
-        62.0f * u, wt_ui.my_gold_r[3] - wt_ui.my_gold_r[1], 0, UM_GOLD, 0.0f, true, world_text("GOLD"));
+        62.0f * u, wt_ui.my_gold_r[3] - wt_ui.my_gold_r[1], 0, UM_GOLD, 0.0f, true, world_text("Gold"));
 
     ui_fill_rrect(c, wt_ui.other_gold_r[0], wt_ui.other_gold_r[1], wt_ui.other_gold_r[2], wt_ui.other_gold_r[3], 6.0f * u,
         UIC(20, 14, 10, 210), UIC(12, 8, 6, 220), false);
@@ -1256,27 +1371,29 @@ void world_trade_ui_draw(void)
         (wt_ui.other_gold_r[2] - wt_ui.other_gold_r[0]) - 20.0f * u, wt_ui.other_gold_r[3] - wt_ui.other_gold_r[1], 0,
         UM_TEXT, 0.0f, true, oth_gtxt);
     ui_text_box(c, UiF_Head, 14.0f * u, wt_ui.other_gold_r[2] + 8.0f * u, wt_ui.other_gold_r[1],
-        62.0f * u, wt_ui.other_gold_r[3] - wt_ui.other_gold_r[1], 0, UM_GOLD, 0.0f, true, world_text("GOLD"));
+        62.0f * u, wt_ui.other_gold_r[3] - wt_ui.other_gold_r[1], 0, UM_GOLD, 0.0f, true, world_text("Gold"));
 
     /* Error message banner (shown to both players if amenity check fails) */
-    if (s->err_msg[0] != '\0')
+    if (s->error != WtE_None)
     {
+        char msg[256];
+        snprintf(msg, sizeof(msg), wt_error_text(s->error), wt_player_name(s->error_player));
         ui_text_box(c, UiF_Body, 13.5f * u, wt_ui.my_grid_r[0], wt_ui.btn_acc[1] - 28.0f * u,
-            wt_ui.other_grid_r[2] - wt_ui.my_grid_r[0], 24.0f * u, 1, UIC(255, 110, 96, 255), 0.0f, true, s->err_msg);
+            wt_ui.other_grid_r[2] - wt_ui.my_grid_r[0], 24.0f * u, 1, UIC(255, 110, 96, 255), 0.0f, true, msg);
     }
 
     /* Bottom buttons: ACCEPT (highlighted when local player accepted) and CLOSE */
     um_button(c, &st, wt_ui.btn_acc[0], wt_ui.btn_acc[1], wt_ui.btn_acc[2], wt_ui.btn_acc[3],
         mine->accepted ? UmB_Primary : UmB_Normal,
         mine->accepted ? UmS_Armed : (wt_in(wt_ui.btn_acc, mx, my) ? UmS_Hot : UmS_Normal),
-        16.0f * u, mine->accepted ? world_text("ACCEPTED") : world_text("ACCEPT"));
+        16.0f * u, mine->accepted ? world_text("Accepted") : world_text("Accept"));
     if (mine->accepted)
     {
         ui_stroke_rrect(c, wt_ui.btn_acc[0], wt_ui.btn_acc[1], wt_ui.btn_acc[2], wt_ui.btn_acc[3],
             8.0f * u, max(2.0f, 2.0f * u), UIC(140, 255, 150, 230));
     }
     um_button(c, &st, wt_ui.btn_close[0], wt_ui.btn_close[1], wt_ui.btn_close[2], wt_ui.btn_close[3],
-        UmB_Normal, wt_in(wt_ui.btn_close, mx, my) ? UmS_Hot : UmS_Normal, 16.0f * u, world_text("CLOSE"));
+        UmB_Normal, wt_in(wt_ui.btn_close, mx, my) ? UmS_Hot : UmS_Normal, 16.0f * u, world_text("Close"));
 
     /* Dragged item floating under cursor */
     if (wt_ui.dragging)
@@ -1302,10 +1419,11 @@ void world_trade_ui_draw(void)
         {
             const struct CreatureModelConfig *crconf = creature_stats_get(hover_slot->cr_model);
             const char *cname = (crconf != NULL) ? get_string(crconf->namestr_idx) : world_text("Creature");
-            snprintf(lines[nlines++], WKS_LINE_BYTES, "%s%s", cname,
-                (hover_slot->kind == WTrK_Prisoner) ? " (Prisoner)" : "");
+            snprintf(lines[nlines++], WKS_LINE_BYTES, "%s", cname);
+            if (hover_slot->kind == WTrK_Prisoner)
+                snprintf(lines[nlines++], WKS_LINE_BYTES, "%s", world_text("Prisoner"));
             snprintf(lines[nlines++], WKS_LINE_BYTES, world_text("Level %d"), (int)hover_slot->cr_level);
-            snprintf(lines[nlines++], WKS_LINE_BYTES, world_text("Health: %ld / %ld"),
+            snprintf(lines[nlines++], WKS_LINE_BYTES, "%s  %ld / %ld", world_text("Health"),
                 (long)hover_slot->cr_health, (long)hover_slot->cr_max_hp);
         } else if (hover_slot->kind == WTrK_Gem)
         {
@@ -1338,6 +1456,7 @@ void world_trade_ui_draw(void)
 
     um_host_painted(&wt_ui.host, t0);
     um_host_show(&wt_ui.host, 0, 0);
+    wt_ui.displayed_revision = s->revision;
 }
 
 /******************************************************************************/
@@ -1358,7 +1477,8 @@ static void wt_commit_gold(void)
 
 TbBool world_trade_ui_inputs(void)
 {
-    if (!world_trade_ui_open() || netstate_dedicated())
+    if (!world_trade_ui_open() || netstate_dedicated() ||
+        get_local_view_type() == PVT_MapScreen || get_local_map_fade() != PVT_None)
         return false;
 
     const int mx = GetMouseX(), my = GetMouseY();
@@ -1488,7 +1608,11 @@ TbBool world_trade_ui_inputs(void)
         if (wt_in(wt_ui.btn_acc, mx, my))
         {
             do_sound_menu_click();
-            wt_send_pkt(WTrSub_Accept, 0, 0);
+            /* An edit can still be in flight when the player clicks Accept. */
+            if (strtoul(wt_ui.gold_buf, NULL, 10) != mine->gold)
+                wt_commit_gold();
+            else if (wt_ui.displayed_revision == s->revision)
+                wt_send_pkt(WTrSub_Accept, 0, wt_ui.displayed_revision);
         } else if (wt_in(wt_ui.btn_close, mx, my))
         {
             do_sound_menu_click();

@@ -4562,7 +4562,7 @@ void GLWorldViewRenderer::AddCreatureMesh(const CreatureMeshDraw& d)
     if ((m_world_write_cmds == nullptr) || (m_screen_w <= 0) || (m_screen_h <= 0) || (d.model == nullptr))
         return;
     std::vector<CreatureMeshDraw>& v = m_world_write_cmds->mesh_cmds;
-    if (v.size() >= 2048)
+    if (v.size() >= 65536)
         return;
     v.push_back(creature_mesh_to_clip(d, (float)m_screen_w, (float)m_screen_h));
 }

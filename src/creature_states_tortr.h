@@ -35,10 +35,12 @@ enum CreatureTortureVisualStates {
     CTVS_TortureRandMove,
     CTVS_TortureGoToDevice,
     CTVS_TortureInDevice,
+    CTVS_TortureLowerTable,
 };
 
 #pragma pack()
 /******************************************************************************/
+int torture_device_draw_size(const struct Thing *device, const struct Thing *creatng, int size);
 short at_kinky_torture_room(struct Thing *thing);
 CrStateRet kinky_torturing(struct Thing *thing);
 CrCheckRet process_kinky_function(struct Thing *thing);
