@@ -35,6 +35,7 @@ struct SpScriptPoint {
 /** Where a placed piece is and who its players are now. */
 struct SpScriptPlace {
     const char *name;
+    TbBool full_circle_level; /* Use Endless levels for trial reinforcements. */
     int64_t x0, y0;             /* world slab of the map's top left */
     int w, h;
     const struct SpScriptPoint *aps;
@@ -59,6 +60,8 @@ struct SpScript *sp_script_parse(const char *text, const char *where, int *kept,
 void sp_script_free(struct SpScript *s);
 /** One pass of a placed piece's script (the caller runs it while the piece's ground is loaded). */
 void sp_script_run(const struct SpScript *s, const struct SpScriptPlace *pl, struct SpScriptRun *run);
+/** Total parties spawned by set-piece scripts this session (for rule tests). */
+int world_setpiece_script_party_spawns(void);
 
 #ifdef __cplusplus
 }

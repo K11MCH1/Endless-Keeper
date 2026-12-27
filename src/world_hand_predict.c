@@ -33,6 +33,7 @@
 #include "thing_list.h"
 #include "thing_objects.h"
 #include "thing_physics.h"
+#include "world_seek.h"
 #include "world_hand.h"
 #include "keeperfx.hpp"
 #include "creature_control.h"
@@ -196,6 +197,8 @@ static void hp_predict_pick(const struct Packet *pckt)
         return;
     if (thing_is_creature(thing) && (thing->owner != my_player_number))
         return;
+    /* Key and lectern clicks consume inventory directly. Neither goes in the Hand. */
+    if (world_seek_item(thing)) return;
     if (!can_thing_be_picked_up_by_player(thing, my_player_number) || (hp_find(hp_pick, hp_npick, thing) >= 0))
         return;
     const struct Dungeon *dungeon = get_dungeon(my_player_number);

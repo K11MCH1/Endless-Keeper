@@ -75,6 +75,9 @@ struct SetPieceOverlay {
 int world_setpiece_overlay(int32_t cx, int32_t cy, struct SetPieceOverlay *ov);
 /** Is a set piece (decided now if its region wasn't yet) in this box of world slabs? Always false in older worlds. */
 TbBool world_setpiece_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2);
+/** Steel gate bay (1..4), or zero outside the two passages. */
+int world_eclipse_gate(MapSlabCoord x, MapSlabCoord y, int *step);
+TbBool world_eclipse_reserved(int64_t x, int64_t y, int radius);
 /** Shared Expedition marker for all finds inside one site. */
 TbBool world_setpiece_mark(int64_t wx, int64_t wy, int64_t *mx, int64_t *my);
 /** After slabs were put on the engine map (chunks loaded): the pieces' own columns go back on those in this box of
@@ -82,6 +85,7 @@ TbBool world_setpiece_mark(int64_t wx, int64_t wy, int64_t *mx, int64_t *my);
 void world_setpiece_columns_box(MapSlabCoord ex1, MapSlabCoord ey1, MapSlabCoord ex2, MapSlabCoord ey2);
 /** Test hooks: KFX_WORLD_SPSURVEY=range, KFX_WORLD_TESTSETPIECE="T[,name]" (see world_setpiece.c). */
 void world_setpiece_survey(int64_t range);
+TbBool world_setpiece_play_protected(const struct Thing *thing);
 void world_setpiece_test_turn(void);
 void world_setpiece_reveal_turn(void); /* test switch KFX_WORLD_SETPIECEREVEAL (a played session) */
 void world_setpiece_want_chunks(void (*want)(int64_t wx, int64_t wy, int r)); /* (with that switch) */
@@ -97,6 +101,26 @@ void world_setpieces_reset(void);
 size_t world_setpieces_save_size(void);
 void world_setpieces_save(uint8_t *buf);
 TbBool world_setpieces_load(const uint8_t *buf, size_t len);
+/** XTR2 "SPW1": hero breakable wards/objectives state on placed set pieces (after SPC2). */
+size_t world_setpiece_wards_save_size(void);
+void world_setpiece_wards_save(uint8_t *buf);
+TbBool world_setpiece_wards_load(const uint8_t *buf, size_t len);
+void world_setpiece_wards_reset(void);
+/** Last Eclipse throne encounter. Stage values are part of the saved hero marker. */
+enum LionStage { LionNone, LionWaiting, LionHoly, LionPlate, LionBreak, LionTunic, LionExhausted, LionDeath };
+int world_lion_stage(const struct Thing *t);
+TbBool world_lion_update(struct Thing *t);
+TbBool world_lion_damage(struct Thing *t);
+TbBool world_lion_knight(const struct Thing *t);
+void world_lion_restore(struct Thing *t);
+/** Hero breakable wards/objectives combat hooks (called from world_stronghold_mission.inc). */
+TbBool world_setpiece_is_boss(const struct Thing *thing);
+void world_setpiece_boss_died(const struct Thing *thing);
+long world_setpiece_sh_damage(struct Thing *t, long hit);
+struct Thing *world_setpiece_sh_target(struct Thing *c, struct Thing *best, long *best_dist);
+/** Test helper: inspect the first decided set piece with hero wards/objectives (for world_ruletest.c). */
+TbBool world_setpiece_hero_ward_info(const char *name, int64_t *x0, int64_t *y0, int *w, int *h, int *nwards, int *nseals);
+TbBool world_setpiece_hero_finish_remaining(const char *name);
 
 /** keeperfx.cfg OFFICIAL_SET_PIECES (the launcher's "use the creator's set pieces"; off by default). */
 extern TbBool world_official_setpieces;

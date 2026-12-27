@@ -1,0 +1,68 @@
+[common]
+ActionPointsCount = 11
+
+[actionpoint0]
+PointNumber = 10
+PointRange = [24, 0]
+SubtileX = [298, 128]
+SubtileY = [496, 128]
+
+[actionpoint1]
+PointNumber = 1
+PointRange = [15, 0]
+SubtileX = [409, 128]
+SubtileY = [496, 128]
+
+[actionpoint2]
+PointNumber = 2
+PointRange = [30, 0]
+SubtileX = [145, 128]
+SubtileY = [409, 128]
+
+[actionpoint3]
+PointNumber = 7
+PointRange = [18, 0]
+SubtileX = [79, 128]
+SubtileY = [292, 128]
+
+[actionpoint4]
+PointNumber = 3
+PointRange = [33, 0]
+SubtileX = [301, 128]
+SubtileY = [361, 128]
+
+[actionpoint5]
+PointNumber = 4
+PointRange = [30, 0]
+SubtileX = [451, 128]
+SubtileY = [259, 128]
+
+[actionpoint6]
+PointNumber = 8
+PointRange = [18, 0]
+SubtileX = [499, 128]
+SubtileY = [166, 128]
+
+[actionpoint7]
+PointNumber = 5
+PointRange = [30, 0]
+SubtileX = [151, 128]
+SubtileY = [169, 128]
+
+[actionpoint8]
+PointNumber = 6
+PointRange = [12, 0]
+SubtileX = [106, 128]
+SubtileY = [109, 128]
+
+[actionpoint9]
+PointNumber = 9
+PointRange = [15, 0]
+SubtileX = [298, 128]
+SubtileY = [229, 128]
+
+[actionpoint10]
+PointNumber = 12
+PointRange = [24, 0]
+SubtileX = [298, 128]
+SubtileY = [172, 128]

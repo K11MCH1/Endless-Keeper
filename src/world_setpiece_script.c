@@ -27,6 +27,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_setpiece_script.h"
+#include "world_text.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -649,6 +650,7 @@ static void sps_tell(PlayerNumber p, const char *text)
 {
     if (is_my_player_number(p) && !netstate_dedicated())
     {
+        text = world_notice_text(text);
         if (chat_box_active())
             chat_box_add(-1, text);
         else
@@ -680,9 +682,10 @@ static struct Thing *sps_creature(struct SpsPass *ps, const struct Coord3d *at, 
         int64_t wx, wy;
         int circle = 1;
         world_slab_to_world(subtile_slab(pos.x.stl.num), subtile_slab(pos.y.stl.num), &wx, &wy);
-        level = max(level, min(10, world_circles_level_at_world(wx, wy, level, &circle)));
+        level = max(level, world_circles_level_at_world(wx, wy, level, &circle));
     }
-    init_creature_level(thing, (CrtrExpLevel)(max(1, min(10, level)) - 1));
+    if (!ps->pl->full_circle_level) level = min(10,level);
+    init_creature_level(thing, (CrtrExpLevel)(max(1,level) - 1));
     thing->creature.gold_carried = gold;
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if ((owner == PLAYER_GOOD) && (objective > 0) && !creature_control_invalid(cctrl))
@@ -763,6 +766,13 @@ static TbBool sps_condition(struct SpsPass *ps, const struct SpsStmt *st)
     }
 }
 
+static int sps_party_spawn_count;
+
+int world_setpiece_script_party_spawns(void)
+{
+    return sps_party_spawn_count;
+}
+
 /** Runs a command; false when it couldn't yet (its place not loaded): it is tried again on the next pass. */
 static TbBool sps_command(struct SpsPass *ps, const struct SpScript *sc, const struct SpsStmt *st)
 {
@@ -801,6 +811,8 @@ static TbBool sps_command(struct SpsPass *ps, const struct SpScript *sc, const s
         for (int c = 0; c < st->a[3]; c++)
             for (int k = 0; k < pt->n; k++)
                 made += (sps_creature(ps, &pos, pt->m[k].model, owner, pt->m[k].level, pt->m[k].gold, pt->m[k].objective) != NULL) ? 1 : 0;
+        if (made > 0)
+            sps_party_spawn_count++;
         SYNCLOG("World: set piece %s: its script adds the party %s (%d creatures) for player %d", pl->name, pt->name, made, (int)owner);
         return true;
     }

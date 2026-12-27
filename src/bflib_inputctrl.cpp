@@ -305,6 +305,12 @@ static void process_event(const SDL_Event *ev)
     switch (ev->type)
     {
     case SDL_EVENT_KEY_DOWN:
+        // Time Stop suppresses game input. Latch Alt+F4 here even if a
+        // press and release arrive in one poll or the OS sends no quit.
+        if (game.lion_scene && ev->key.key == SDLK_F4 && (ev->key.mod & SDL_KMOD_ALT)) {
+            lbUserQuit = 1;
+            break;
+        }
         x = keyboard_keys_mapping(&ev->key);
         if (x == KC_F3 && ev->key.repeat && keyboard_mods_mapping(&ev->key) == KMod_NONE)
             break; // One shade toggle per physical press.

@@ -53,6 +53,7 @@ static int32_t anim_start_frame;
 /* sets 1..31, made the first time each is drawn and kept for the run (the renderer may be reading one) */
 static unsigned char *block_sets[TEXTURE_VARIATIONS_COUNT];
 static unsigned char block_set_loaded[TEXTURE_VARIATIONS_COUNT];   /* tried this level (found or not) */
+static TbBool gate_leaf_loaded;
 static unsigned long tex_tmapidx;
 static LevelNumber tex_lvnum;
 static short tex_fgroup;
@@ -245,6 +246,7 @@ static TbBool load_letter_one_file(unsigned long tmapidx, char letter, void *dst
 TbBool load_texture_map_file(unsigned long tmapidx, LevelNumber lvnum, short fgroup)
 {
     SYNCDBG(7,"Starting");
+    gate_leaf_loaded = false;
     memset(block_mem, 130, sizeof(block_mem));
     if (!load_letter_one_file(tmapidx,'a', block_mem,lvnum,fgroup))
     {
@@ -310,6 +312,11 @@ static void tint_pool_water(int set)
     }
 }
 
+TbBool eclipse_gate_texture_ready(void)
+{
+    return texture_set_ensure(ECLIPSE_GATE_SET) && gate_leaf_loaded;
+}
+
 TbBool texture_set_ensure(int set)
 {
     if ((set <= 0) || (set >= TEXTURE_VARIATIONS_COUNT) || block_set_loaded[set])
@@ -330,8 +337,10 @@ TbBool texture_set_ensure(int set)
     memset(mem, 130, TEXTURE_SET_BYTES);
     const TbBool pool = set == BLOODY_POOL_SET && world_mode_active();
     const int source = pool ? 10 : set - 1;
-    const TbBool found = load_letter_one_file(source, 'a', mem, tex_lvnum, tex_fgroup);
-    load_letter_one_file(source, 'b', mem + (TEXTURE_BLOCKS_STAT_COUNT_A * 32 * 32), tex_lvnum, tex_fgroup);
+    const TbBool gate = set == ECLIPSE_GATE_SET && world_mode_active();
+    const TbBool found = load_letter_one_file(gate ? 0 : source, 'a', mem, tex_lvnum, tex_fgroup);
+    const TbBool found_b = load_letter_one_file(source, 'b', mem + (TEXTURE_BLOCKS_STAT_COUNT_A * 32 * 32), tex_lvnum, tex_fgroup);
+    if (gate) gate_leaf_loaded = found_b;
     world_texture_fixups(mem, 1, TEXTURE_SET_BYTES);
     point_texture_set(set, mem);
     if (pool) tint_pool_water(set);

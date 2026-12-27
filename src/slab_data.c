@@ -24,6 +24,7 @@
 #include "ariadne_update.h"
 #include "player_instances.h"
 #include "config_terrain.h"
+#include "thing_doors.h"
 #include "map_blocks.h"
 #include "map_ceiling.h"
 #include "map_utils.h"
@@ -976,7 +977,8 @@ TbBool player_can_claim_slab(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabC
     }
 
     struct Room *room = room_get(slb->room_index);
-    if ((slb->kind != SlbT_CLAIMED) && (room_is_invalid(room) || (flag_is_set(get_room_kind_stats(room->kind)->flags, RoCFlg_CannotBeClaimed)))) {
+    if (slb->kind != SlbT_CLAIMED && !thing_exists(open_eclipse_bay_at(slb_x,slb_y)) &&
+        (room_is_invalid(room) || flag_is_set(get_room_kind_stats(room->kind)->flags, RoCFlg_CannotBeClaimed))) {
         SYNCDBG(8,"The slab %d,%d is not a valid kind %d to be converted",(int)slb_x, (int)slb_y, (int)slb->kind);
         return false;
     }

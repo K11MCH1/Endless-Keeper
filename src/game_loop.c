@@ -366,6 +366,13 @@ static void force_application_close()
 {
     extern int frontend_menu_state;
 
+    /* Time Stop discards packets. An OS close must leave through local
+       shutdown, even for a spectator, without waiting for a game turn. */
+    if (game.lion_scene) {
+        SYNCLOG("Last Eclipse: local close during Time Stop");
+        exit_keeper = 1;
+        return;
+    }
     TbBool network_paused = network_is_active() && flag_is_set(game.operation_flags, GOF_Paused);
     /* Endless world: a computer-controlled seat's packets are never processed, so its close request would be lost; in
        single player also a seat that no longer exists or isn't this user's (audit 2026-11-09) */
@@ -566,7 +573,7 @@ void gameplay_loop_draw()
     if (local_state.rewinding)
         local_state.process_turn_time = 1.0;
 
-    if ((local_state.process_turn_time > 1.0 || local_state.fast_forward >= GAME_FAST_FORWARD_MAX) && time_since_last_draw < 1.0)
+    if (!game.lion_scene && (local_state.process_turn_time > 1.0 || local_state.fast_forward >= GAME_FAST_FORWARD_MAX) && time_since_last_draw < 1.0)
         do_draw = false;
     builtin_server_child_turn(); /* (saves and stops when its owner or its game is gone) */
     if (builtin_server_child())
@@ -639,7 +646,7 @@ void gameplay_loop_draw()
     // Direct information/error messages
     if (do_draw && RendererBeginFrame()) {
         perform_any_screen_capturing();
-        if (!world_faction_pick_open())
+        if (!game.lion_scene && !world_faction_pick_open())
             draw_onscreen_direct_messages();
         RendererEndFrame();
     }
@@ -766,14 +773,19 @@ static void gameplay_loop_logic()
     do_draw = display_should_be_updated_this_turn() || (!LbIsActive());
     /* its own built-in server (D9): while this turn's input has gone and its turn is on the way, the input is not read
        again (it went into the next turn's input too): once a turn, as single player reads it */
-    const TbBool input_held = builtin_server_direct_holds_input();
+    const TbBool input_held = !game.lion_scene && builtin_server_direct_holds_input();
     if (!input_held)
     {
         const int64_t poll_start = get_time_tick_ns();
-        poll_inputs();
+        const TbBool running = poll_inputs();
+        if (game.lion_scene && !running) {
+            force_application_close();
+            return;
+        }
         if (world_mode_active()) world_info_poll(get_time_tick_ns() - poll_start);
     }
-    const TbBool rewind_held = !input_held && is_game_key_pressed(Gkey_DumpToOldPos, false, true) && !a_menu_window_is_active()
+    if (game.lion_scene) clear_packets();
+    const TbBool rewind_held = !game.lion_scene && !input_held && is_game_key_pressed(Gkey_DumpToOldPos, false, true) && !a_menu_window_is_active()
         && !flag_is_set(get_local_user_state()->init_flags, UsrIF_NewMPMessage);
     local_state.rewinding = rewind_held && replay_rewind_available();
     if (local_state.rewinding)
@@ -788,7 +800,7 @@ static void gameplay_loop_logic()
         do_draw = true;
         return;
     }
-    if (!input_held)
+    if (!game.lion_scene && !input_held)
     {
         input_eastegg();
         input();
@@ -801,7 +813,7 @@ static void gameplay_loop_logic()
         network_update(game.packets, sizeof(struct Packet));
         if (network_thin_client_server_gone())
             return;
-        if (!input_held)
+        if (!game.lion_scene && !input_held)
             world_client_test_input(); /* test hook KFX_WORLD_CLIENTTEST: a dig drag's mouse */
         {
             static int logged = 0;
@@ -830,8 +842,8 @@ static void gameplay_loop_logic()
             }
         }
         if (netstate_client_queued() == 0) {
-            netstate_client_note_stall();
-            if (direct && !flag_is_set(game.operation_flags, GOF_Paused))
+            if (!game.lion_scene) netstate_client_note_stall();
+            if (!game.lion_scene && direct && !flag_is_set(game.operation_flags, GOF_Paused))
             {
                 /* the direct path: its turn is on the way, due when it comes; the clock runs on meanwhile (frames wait
                    once it is due, as single player's when it is behind: gameplay_loop_draw), as far as a lag spike's */
@@ -861,7 +873,7 @@ static void gameplay_loop_logic()
     }
     update_multiplayer_clock_adjust();
     update_gameplay_delta_time();
-    if (timer_enabled())
+    if (!game.lion_scene && timer_enabled())
     {
         if (TimerGame)
         {

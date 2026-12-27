@@ -27,6 +27,7 @@ void world_level_window_close(void);
 /** Drawn after every other menu, over the panels (GameUI.cpp), with its tooltip. */
 void world_level_window_draw_last(void);
 /** The spellbook over the Library the Hand is on: on the Hand's layer, just before the Hand (GameUI.cpp). */
+void world_seek_test_view(int room);
 void world_level_book_draw(void);
 /** A click on the book opens the window (front_input.c); true when the click was the book's. */
 TbBool world_level_window_inputs(void);

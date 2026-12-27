@@ -20,6 +20,7 @@
 #include "ui_front.h"
 #include "kfx/renderer/RendererManager.h"
 #include "world_misdeeds.h"
+#include "world_crowns.h"
 #include "world_champion.h"
 #include "world_stream.h"
 #include "world_caretaker.h"
@@ -824,6 +825,15 @@ kfx_rewindable static int md_renown[PLAYERS_MAX]; /* (rewindable: the players' g
 kfx_rewindable static int md_best_level[PLAYERS_MAX];
 static int md_newcomer_level(int plyr_idx);
 
+/* A streamed throne can release its slot between two Alumni passes.
+ * Its next occupant must not inherit the previous army's bonus. */
+void world_misdeeds_clear_renown(PlayerNumber p)
+{
+    if (!md_soul_owner_ok(p)) return;
+    md_renown[p] = md_best_level[p] = 0;
+    game.world_md_renown[p] = game.world_md_best_level[p] = 0;
+}
+
 static void md_renown_pass(void)
 {
     if ((game.play_gameturn % MD_RENOWN_PERIOD) != 7)
@@ -839,7 +849,8 @@ static void md_renown_pass(void)
         if (thing_is_invalid(thing))
             break;
         k = thing->next_of_class;
-        if (!md_soul_owner_ok(thing->owner) || (thing->owner >= PLAYERS_COUNT) || !world_player_is_human(thing->owner))
+        if (!md_soul_owner_ok(thing->owner) || (thing->owner >= PLAYERS_COUNT) ||
+            (!world_player_is_human(thing->owner) && !world_crown_colour(thing->owner)))
             continue;
         const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
         if (creature_control_invalid(cctrl))
@@ -852,7 +863,7 @@ static void md_renown_pass(void)
     }
     for (int p = 0; p < PLAYERS_COUNT; p++)
     {
-        if (md_renown[p] / 10 > last[p] / 10)
+        if (world_player_is_human(p) && md_renown[p] / 10 > last[p] / 10)
         {
             SYNCLOG("Misdeeds: Alumni: player %d's portals have renown %d (best level %d)", p, md_renown[p], md_best_level[p]);
             char text[128];
@@ -3423,15 +3434,17 @@ long world_misdeeds_entrance_wait(PlayerNumber plyr_idx, long wait)
 
 void world_misdeeds_attracted(struct Thing *thing)
 {
-    if (!world_mode_active() || !world_player_is_human(thing->owner))
+    const TbBool crown = world_crown_colour(thing->owner) != 0;
+    if (!world_mode_active() || (!crown && !world_player_is_human(thing->owner)))
         return;
     {
         /* Alumni: a creature its keeper's portal brought, and the level renown gives it */
         struct CreatureControl *acctrl = creature_control_get_from_thing(thing);
         struct MdRec *arec = creature_control_invalid(acctrl) ? NULL : md_get(thing, acctrl);
         if (arec != NULL)
-        {
             arec->flags |= MdF_Portal;
+        if (!crown && arec != NULL)
+        {
             /* Breeds: the biome of the portal it came through */
             const int biome = world_biome_at_engine_slab(subtile_slab(thing->mappos.x.stl.num), subtile_slab(thing->mappos.y.stl.num));
             arec->breed = (uint8_t)md_breed_for(thing->model, biome);
@@ -3450,6 +3463,7 @@ void world_misdeeds_attracted(struct Thing *thing)
                 (int)thing->owner, level, md_renown[thing->owner]);
         }
     }
+    if (crown) return; /* Breeds, Past Lives and Bad Blood remain player-only. */
     if (md_soul_owner_ok(thing->owner) && md_soul[thing->owner].used)
         md_soul_returns(thing);
     for (int i = 0; i < MD_BLOOD_MAX; i++)

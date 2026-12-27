@@ -45,6 +45,7 @@
 #include "game_legacy.h"
 #include "world_stream.h"
 #include "creature_cube.h"
+#include "world_seek.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -61,7 +62,7 @@ TbBool creature_can_do_scavenging(const struct Thing *creatng)
         return false;
     }
     if (world_mode_active())
-        return false; /* endless worlds (2026-11-12): no Scavenger Room, a room left in an old save does nothing */
+        return world_seek_worker(creatng);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     return (crconf->scavenge_value > 0);
 }
@@ -78,7 +79,12 @@ short at_scavenger_room(struct Thing *thing)
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     GoldAmount scavenger_cost = calculate_correct_creature_scavenging_cost(thing);
     struct Dungeon* dungeon = get_dungeon(thing->owner);
-    if (scavenger_cost >= dungeon->total_money_owned)
+    if (world_mode_active() && (!world_seek_worker(thing) || !world_seek_available(room)))
+    {
+        set_start_state(thing);
+        return 0;
+    }
+    if (!world_mode_active() && scavenger_cost >= dungeon->total_money_owned)
     {
         output_player_message(thing->owner, SMsg_NoGoldToScavenge, MESSAGE_DURATION_TREASURY);
         set_start_state(thing);
@@ -225,6 +231,7 @@ short creature_scavenged_reappear(struct Thing *thing)
 TbBool player_can_afford_to_scavenge_creature(const struct Thing *creatng)
 {
     struct Dungeon* dungeon = get_dungeon(creatng->owner);
+    if (world_mode_active()) return world_seek_worker(creatng);
     GoldAmount scavenger_cost = calculate_correct_creature_scavenging_cost(creatng);
     return (scavenger_cost < dungeon->total_money_owned);
 }
@@ -517,6 +524,15 @@ CrCheckRet process_scavenge_function(struct Thing *calltng)
     {
         WARNLOG("Room %s owned by player %d is bad work place for %s owned by played %d",room_code_name(room->kind),(int)room->owner,thing_model_name(calltng),(int)calltng->owner);
         set_start_state(calltng);
+        return CrCkRet_Continue;
+    }
+    if (world_mode_active())
+    {
+        if (!world_seek_work(room, calltng))
+        {
+            remove_creature_from_work_room(calltng);
+            set_start_state(calltng);
+        }
         return CrCkRet_Continue;
     }
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(calltng);

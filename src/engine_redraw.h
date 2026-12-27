@@ -46,6 +46,7 @@ void update_local_view(NetUserId user, TbBool keep_local_camera);
 
 void draw_overlay_compass(long a1, long a2);
 
+TbBool lion_rift_hover(void);
 TbBool keeper_screen_redraw(void);
 
 int get_place_terrain_pointer_graphics(SlabKind skind);

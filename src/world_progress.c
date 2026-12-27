@@ -97,6 +97,8 @@
 #include "world_undead.h"
 #include "room_entrance.h"
 #include "world_wild.h"
+#include "world_crowns.h"
+#include "world_seek.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -199,6 +201,9 @@ static int wpr_rule_item(PlayerNumber p, int i)
  *  (2026-12-10: Rooms, Spells, Doors & Traps - an item switched on or off there). */
 static TbBool wpr_item_off_for(int i, PlayerNumber p)
 {
+    if (world_crown_colour(p) && i >= 0 && i < WPR_ITEMS)
+        return i == WPR_ARMAGEDDON || !strcmp(wpr_items[i].name,"POWER_DISEASE") ||
+            !strcmp(wpr_items[i].name,"POWER_HOLD_AUDIENCE") || !strcmp(wpr_items[i].name,"SCAVENGER");
     if (!world_player_is_human(p)) return wpr_item_endless_off(i);
     const int k = wpr_rule_item(p, i);
     return k >= 0 ? !world_rules_item_on(k) : wpr_item_endless_off(i);
@@ -211,7 +216,7 @@ static TbBool wpr_item_endless_off(int i)
         (strcmp(wpr_items[i].name, "POWER_DISEASE") == 0) || /* Disease: off since 2026-11-09 */
         (strcmp(wpr_items[i].name, "POWER_TIME_BOMB") == 0) ||
         (strcmp(wpr_items[i].name, "POWER_VISION") == 0) ||
-        (strcmp(wpr_items[i].name, "SCAVENGER") == 0))); /* the Scavenger Room: off since 2026-11-12 */
+        (strcmp(wpr_items[i].name, "SCAVENGER") == 0))); /* Reserve locator rooms for human keepers. */
 }
 
 /** A human keeper's progression. */
@@ -3109,7 +3114,7 @@ static void test_room_levels(void)
     }
 }
 
-/** Replace the disabled Scavenger Room with a Lair and Guard Post on every machine. */
+/** Hell Hounds still require the Lair and Guard Post, independent of locator research. */
 static void hell_hound_entrance(void)
 {
     /* and the world's creature cap (2026-11-12): MapCreatureLimit (1000) stopped portals, Create Imp, wild packs and
@@ -3171,7 +3176,7 @@ static void ban_powers(void)
     {
         if (!item_usable(i) || (wpr_items[i].kind != WprK_Room))
             continue;
-        /* a room that stays off (the Scavenger Room): nobody can build it, a computer keeper neither */
+        /* Respect the enabled rooms of each human or computer keeper. */
         for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
         {
             struct Dungeon *dungeon = get_players_num_dungeon(p);
@@ -3576,6 +3581,26 @@ static void mirror_one(PlayerNumber c, TbBool exact)
     struct Thing *cheart = find_players_dungeon_heart(c);
     if (dungeon_invalid(cd) || !thing_exists(cheart))
         return;
+    if (world_crown_colour(c))
+    {
+        mirror_pending[c] = false;
+        for (RoomKind r = RoK_TREASURE; r < RoK_TYPES_COUNT; ++r)
+        {
+            if (r == RoK_DUNGHEART) continue;
+            set_room_available(c, r, r != RoK_SCAVENGER, r != RoK_SCAVENGER);
+        }
+        for (PowerKind pw = 1; pw < game.conf.magic_conf.power_types_count; ++pw)
+        {
+            const TbBool allow = pw != PwrK_HOLDAUDNC && pw != PwrK_DISEASE && pw != PwrK_ARMAGEDDON;
+            if ((cd->magic_level[pw] > 0) != allow || cd->magic_resrchable[pw] != allow)
+                set_power_available(c, pw, allow, allow);
+        }
+        for (int k = 1; k < game.conf.trapdoor_conf.trap_types_count; ++k)
+            cd->mnfct_info.trap_build_flags[k] |= MnfBldF_Manufacturable;
+        for (int k = 1; k < game.conf.trapdoor_conf.door_types_count; ++k)
+            cd->mnfct_info.door_build_flags[k] |= MnfBldF_Manufacturable;
+        return;
+    }
     /* the human keeper nearest it */
     PlayerNumber h = -1;
     long best = LONG_MAX;
@@ -4517,6 +4542,7 @@ void world_heart_destroyed(const struct Thing *heartng)
 {
     if (!world_mode_active() || !thing_exists(heartng))
         return;
+    world_seek_heart(heartng);
     world_outpost_heart_destroyed(heartng); /* an outpost's heart drops its spellbook */
     world_keepsake_heart_destroyed(heartng); /* a heroes' or an enemy keeper's heart drops Keepsakes gems */
     world_misdeeds_heart_destroyed(heartng);

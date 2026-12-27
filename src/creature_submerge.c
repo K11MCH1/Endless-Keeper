@@ -171,7 +171,8 @@ TbBool creature_is_submerged(const struct Thing *thing)
 
 TbBool creature_submerge_untouchable(const struct Thing *thing)
 {
-    if (thing_exists(thing) && (thing->flags & TAF_Perched)) return true;
+    if (thing_exists(thing) && ((thing->flags & TAF_Perched) ||
+        (thing->class_id == TCls_Creature && (thing->flags & TAF_ShSealed)))) return true;
     const struct CreatureControl *cctrl = sub_cctrl(thing);
     return (cctrl != NULL) && ((cctrl->stateblock_flags & (CCSpl_Submerged | CCSpl_Dragged)) != 0);
 }

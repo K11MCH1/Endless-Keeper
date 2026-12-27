@@ -55,6 +55,8 @@ TbBool undead_eye(const struct Thing *t);
 TbBool undead_eye_update(struct Thing *t);
 int undead_eye_petals(const struct Thing *t);
 TbBool undead_sealed(const struct Thing *t);
+TbBool undead_castle_wards_alive(PlayerNumber p);
+TbBool undead_castle_finish_wards(PlayerNumber p);
 struct Thing *undead_target(struct Thing *c);
 void undead_hit(struct Thing *t);
 int ward_remains_age(int64_t x, int64_t y); /* turns since destruction, -1 if absent */

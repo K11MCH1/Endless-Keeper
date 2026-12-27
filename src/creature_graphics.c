@@ -43,7 +43,10 @@
 #include "keeperfx.hpp"
 #include "engine_render.h"
 #include "player_instances.h"
+#include "world_seek.h"
 #include "world_colours.h"
+#include "world_setpiece.h"
+#include "custom_sprites.h"
 #include "world_boss.h"
 #include "creature_fire_troll.h"
 #include "post_inc.h"
@@ -396,6 +399,9 @@ void set_creature_model_graphics(long crmodel, unsigned short seq_idx, unsigned 
 
 int32_t get_creature_anim(struct Thing *thing, unsigned short seq_idx)
 {
+    if (thing->owner==PLAYER_GOOD && world_lion_stage(thing)==LionTunic)
+        return get_td_animation_sprite(get_anim_id_(seq_idx==CGI_Attack ? "HK_DOUBLECUTII" :
+            seq_idx==CGI_Ambulate || seq_idx==CGI_AmbulateArmed ? "HK_WALKII" : "HK_READY"));
     int32_t idx = world_boss_wolf_anim(thing,seq_idx);
     if (idx <= 0)
         idx = fire_troll_anim(thing, seq_idx);
@@ -628,6 +634,10 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
         {
             // Summoned weapon: it forms in the hand, or fades from it; while he walks, the walk goes on under it.
             creature_weapon_show_change(thing, cctrl, weapon);
+        } else
+        if (thing->active_state == CrSt_Scavengering && world_seek_worker(thing))
+        {
+            update_creature_anim(thing, 144, CGI_CastSpell);
         } else
         if (cctrl->distance_to_destination == 0)
         {

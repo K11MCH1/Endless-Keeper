@@ -609,6 +609,10 @@ struct Game {
      *  machine to draw (the world's machine keeps them). */
     struct WorldResOrb world_res_orbs[WRES_ORBS];
     struct WorldResShine world_res_shine[WRES_SHINES];
+    /* Last Eclipse. One frozen turn, then a permanent, non-blocking landmark.
+       Engine coordinates are rebound from SPS1 when the world window moves. */
+    int32_t lion_x, lion_y, lion_z;
+    uint8_t lion_scene, lion_rift;
     /** The wind shots' lists of the creatures they pushed (thing_data.h; they were in every thing). wind_nodes_used:
      *  the highest node ever handed out; wind_free_head: the chain of nodes given back (0: none). All zero is empty. */
     struct WindNode wind_nodes[WIND_NODES_COUNT];

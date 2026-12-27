@@ -139,6 +139,7 @@ TbBool world_misdeeds_stray_kept(const struct Thing *thing);
 TbBool world_misdeeds_stray_fed(const struct Thing *thing);
 /** Strays: dawn found a fed wild creature out of a fight: it stays where it is, as a neutral creature. */
 void world_misdeeds_stray_dawn(struct Thing *thing);
+void world_misdeeds_clear_renown(PlayerNumber p);
 /** Alumni: the turns between a keeper's portal arrivals, shortened by renown. */
 long world_misdeeds_entrance_wait(PlayerNumber plyr_idx, long wait);
 /** Alumni: a keeper's Portal Level (1 + renown / 5), its renown toward the next (have of need), and the level its

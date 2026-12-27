@@ -18,6 +18,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_text.h"
+#include "engine_redraw.h"
 #include "observer.h"
 #include "kfx/renderer/RendererManager.h"
 #include "gui_tooltips.h"
@@ -57,6 +58,7 @@
 #include "frontmenu_ingame_tabs.h"
 #include "world_workshop.h"
 #include "world_misdeeds.h"
+#include "world_seek.h"
 #include "world_vault.h"
 #include "post_inc.h"
 #include <math.h>
@@ -196,6 +198,7 @@ TbBool setup_object_tooltips(struct Coord3d *pos)
     {
         update_gui_tooltip_target(thing);
         const char *hint=vault_hint(thing);
+        if (!hint) hint=world_seek_hint(thing);
         if (!hint) hint=world_sh_hint(thing);
         if (hint)
         {
@@ -370,6 +373,10 @@ short setup_room_tooltips(struct Coord3d *pos)
 short setup_scrolling_tooltips(struct Coord3d *mappos)
 {
   SYNCDBG(18,"Starting");
+  if (lion_rift_hover()) {
+      set_gui_tooltip_box_fmt(5,"%s",world_text("A mysterious portal. Where does it lead? and who threw this scythe?"));
+      return true;
+  }
   short shown = false;
   if (!shown)
     shown = setup_trap_tooltips(mappos);

@@ -39,6 +39,7 @@
 #include "config_creature.h"
 #include "config_crtrstates.h"
 #include "config_terrain.h"
+#include "thing_doors.h"
 #include "thing_corpses.h"
 #include "thing_navigate.h"
 #include "ariadne.h"
@@ -1606,7 +1607,8 @@ long add_to_pretty_to_imp_stack_if_need_to(MapSlabCoord slb_x, MapSlabCoord slb_
             return add_to_dungeon_imp_stack_using_pos(stl_num, DigTsk_ImproveDungeon, dungeon);
         }
     } else
-    if ((slb->kind == SlbT_CLAIMED) || slab_kind_is_room(slb->kind))
+    if (slb->kind == SlbT_CLAIMED || slab_kind_is_room(slb->kind) ||
+        thing_exists(open_eclipse_bay_at(slb_x,slb_y)))
     {
         if (!players_are_mutual_allies(dungeon->owner, slabmap_owner(slb)))
         {

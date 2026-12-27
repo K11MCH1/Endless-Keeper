@@ -109,7 +109,7 @@ static const struct WgrItemInfo wgr_items[] = {
     {WgrI_Room, 0, 0, "TORTURE", "Torture Chamber"},
     {WgrI_Room, 0, 0, "TEMPLE", "Temple"},
     {WgrI_Room, 0, 0, "GRAVEYARD", "Graveyard"},
-    {WgrI_Room, 0, 1, "SCAVENGER", "Scavenger Room"},
+    {WgrI_Room, 0, 0, "SCAVENGER", "Scavenger Room"},
     {WgrI_Spell, 1, 0, "POWER_IMP", "Create Imp"},
     {WgrI_Spell, 1, 0, "POWER_POSSESS", "Possess Creature"},
     {WgrI_Spell, 1, 0, "POWER_EXPEDITION", "Expedition"},

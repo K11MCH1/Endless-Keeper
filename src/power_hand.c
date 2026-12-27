@@ -75,6 +75,7 @@
 #include "world_attract.h"
 #include "world_boss.h"
 #include "world_undead.h"
+#include "world_seek.h"
 #include "world_keepsake.h"
 #include "world_hand.h"
 #include "world_migrate.h"
@@ -268,6 +269,8 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
     // Some things can be picked not to be placed in hand, but for direct use
     if (thing_is_object(thing))
     {
+        if (world_mode_active() && world_seek_item(thing))
+            return thing_revealed(thing,plyr_idx);
         if (world_mode_active() && world_keepsake_gem_grade(thing) > 0)
         {
             if (thing_is_dragged_or_pulled(thing) || thing_is_picked_up(thing) || world_boss_blocks_pickup(thing, plyr_idx))
@@ -1883,6 +1886,8 @@ TbResult use_power_hand(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoor
     {
         return Lb_FAIL;
     }
+    if (world_mode_active() && world_seek_item(thing))
+        return is_power_available(plyr_idx,PwrK_HAND) && world_seek_click(plyr_idx,thing) ? Lb_SUCCESS : Lb_FAIL;
     /* Hero-coloured courtyard slabs reject the normal gold power.
      * A private arena pile is already validated by the Hand above. */
     if (world_mode_active() && world_boss_loot_owner(thing) == plyr_idx && object_is_gold_pile(thing))

@@ -65,6 +65,7 @@
 #include "gui_topmsg.h"
 #include "gui_parchment.h"
 #include "power_hand.h"
+#include "thing_doors.h"
 #include "thing_creature.h"
 #include "thing_shots.h"
 #include "thing_traps.h"
@@ -93,6 +94,7 @@
 #include "keeperfx.hpp"
 
 #include <math.h>
+#include "world_seek.h"
 #include "world_stream.h"
 #include "world_assist.h"
 #include "net_state.h"
@@ -2802,6 +2804,16 @@ static TbBool get_player_coords_and_context(struct Coord3d *pos, unsigned char *
    || (pointer_x >= local_state.engine_window_width/pixel_size)
    || (pointer_y >= local_state.engine_window_height/pixel_size))
       return false;
+  /* The raised socket projects several subtiles above its footprint.
+   * Aim the normal Hand packet at the base when the sprite itself is hit. */
+  if (!cursor_locked && world_mode_active() && thing_exists(thing_pointed_at) &&
+      world_seek_item(thing_pointed_at) && can_thing_be_picked_up_by_player(thing_pointed_at,player->id_number))
+  {
+      *context = CSt_PowerHand;
+      *pos = thing_pointed_at->mappos;
+      local_state.local_thing_under_hand = thing_pointed_at->index;
+      return true;
+  }
   if (top_pointed_at_x <= game.map_subtiles_x)
     x = top_pointed_at_x;
   else
@@ -2815,7 +2827,8 @@ static TbBool get_player_coords_and_context(struct Coord3d *pos, unsigned char *
 
   struct SlabMap* slb = get_slabmap_block(slb_x, slb_y);
   struct SlabConfigStats* slabst = get_slab_stats(slb);
-  if (slab_kind_is_door(slb->kind) && (slabmap_owner(slb) == player->id_number) && (!cursor_locked))
+  if (slab_kind_is_door(slb->kind) && (slabmap_owner(slb) == player->id_number) && (!cursor_locked)
+      && !thing_exists(open_eclipse_bay_at(slb_x,slb_y)))
   {
     *context = CSt_DoorKey;
     pos->x.val = (x<<8) + top_pointed_at_frac_x;

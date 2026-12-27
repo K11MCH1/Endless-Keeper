@@ -129,6 +129,7 @@
 #include "world_champion.h"
 #include "world_creature_window.h"
 #include "world_boss.h"
+#include "world_setpiece.h"
 #include "world_caretaker.h"
 #include "world_sword.h"
 #include "world_hand.h"
@@ -139,6 +140,7 @@
 #include "world_keepsake.h"
 #include "world_undead.h"
 #include "world_vault.h"
+#include "world_crowns.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -580,7 +582,7 @@ struct Thing *get_enemy_soul_container_creature_can_see(struct Thing *creatng)
 
     for (PlayerNumber enemy_idx = 0; enemy_idx < DUNGEONS_COUNT; enemy_idx++)
     {
-        if (players_are_enemies(creatng->owner, enemy_idx) && !world_rivals_spare_heart(creatng->owner, enemy_idx)) /* endless: rival pairs */
+        if (players_are_enemies(creatng->owner, enemy_idx) && world_crown_target(creatng, enemy_idx) == enemy_idx && !world_rivals_spare_heart(creatng->owner, enemy_idx)) /* endless: rival pairs */
         {
             struct Thing* heartng = get_players_soul_container_creature_can_see(creatng, enemy_idx);
             if (thing_exists(heartng))
@@ -3544,6 +3546,7 @@ struct Thing* cause_creature_death(struct Thing *thing, CrDeathFlags flags)
     {
         world_progress_creature_died(thing); /* endless: a raid's book (not for a raider leaving or a freeze) */
         world_boss_note_death(thing);
+        world_setpiece_boss_died(thing);
         world_wild_died(thing);
     }
     // Beyond this point, the creature thing is bound to be deleted
@@ -3671,11 +3674,28 @@ struct Thing *kill_creature(struct Thing *creatng, struct Thing *killertng, Play
 {
     SYNCDBG(18, "Starting");
     TRACE_THING(creatng);
+    if (!flag_is_set(flags,CrDed_NotReallyDying) && world_setpiece_play_protected(creatng))
+    {
+        /* Direct kills bypass the damage path. Keep normal unsummon and
+         * chunk unload operations, which use CrDed_NotReallyDying. */
+        struct CreatureControl *cc=creature_control_get_from_thing(creatng);
+        if (!creature_control_invalid(cc))
+        {
+            creatng->health=max(1,cc->max_health);
+            return INVALID_THING;
+        }
+    }
+    if (!flag_is_set(flags,CrDed_NotReallyDying) && world_lion_stage(creatng) && world_lion_damage(creatng))
+        return INVALID_THING;
     if (!flag_is_set(flags,CrDed_NotReallyDying) && world_boss_escape(creatng))
         return INVALID_THING;
     /* endless: a raiding party whose leader falls goes home (before the clean-up below takes it out of its group) */
     if (!flag_is_set(flags, CrDed_NotReallyDying) && thing_exists(creatng))
     {
+        /* Imprisonment must never remove the only creature that can open a trial seal. */
+        if (world_lion_knight(creatng) || (creatng->owner==PLAYER_GOOD && world_setpiece_is_boss(creatng) &&
+            creature_control_get_from_thing(creatng)->party.original_objective>=SH_TRIAL))
+            flags |= CrDed_NoUnconscious | CrDed_NoRebirth;
         if (creatng->owner==PLAYER_GOOD && creature_control_get_from_thing(creatng)->party.original_objective==SH_AVATAR)
         {
             flags|=CrDed_NoUnconscious|CrDed_NoRebirth;
@@ -3955,6 +3975,58 @@ void play_shot_firing_sound(struct Thing *firing, ThingModel shot_model)
     }
 }
 
+/* Endless: resolve the whole circle at contact, even when aiming into empty
+ * space in possession. A miss still spends that opponent's slot. */
+static void drow_spin(struct Thing *fighter, struct Thing *blade)
+{
+    struct Thing *victims[4] = {0};
+    long distances[4] = {0};
+    int count = 0;
+    const HitTargetFlags enemies = hit_type_to_hit_targets(THit_CrtrsOnlyNotOwn);
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    ThingIndex index = list->index;
+    for (uint32_t n = 0; index && n < list->count; n++)
+    {
+        struct Thing *other = thing_get(index);
+        if (!thing_exists(other))
+            break;
+        index = other->next_of_class;
+        if (other == fighter || other->health < 0 || !players_are_enemies(fighter->owner, other->owner))
+            continue;
+        long dist = get_combat_distance(fighter, other);
+        if (dist > 284 || thing_is_picked_up(other) || creature_is_being_unconscious(other)
+            || world_truce_area_spares(other, fighter->owner) || !thing_is_shootable(other, fighter->owner, enemies)
+            || !jonty_creature_can_see_thing_including_lava_check(fighter, other))
+            continue;
+        int at = count;
+        while (at > 0 && distances[at-1] > dist)
+            at--;
+        if (at == 4)
+            continue;
+        for (int j = min(count, 3); j > at; j--)
+        {
+            victims[j] = victims[j-1];
+            distances[j] = distances[j-1];
+        }
+        distances[at] = dist;
+        victims[at] = other;
+        count = min(4, count + 1);
+    }
+    for (int i = 0; i < count && thing_exists(blade); i++)
+    {
+        struct Thing *victim = victims[i];
+        if (!thing_exists(victim) || !thing_is_creature(victim))
+            continue;
+        struct Coord3d contact = victim->mappos;
+        contact.z.val += victim->clipbox_size_z / 2;
+        move_thing_in_map(blade, &contact);
+        shot_hit_creature_at(blade, victim, &contact);
+    }
+    if (thing_exists(blade))
+        delete_thing_structure(blade, 0);
+}
+
+
 void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot_model, CrtrExpLevel shot_level, unsigned char hit_type)
 {
     struct Coord3d pos2;
@@ -4232,6 +4304,11 @@ void thing_fire_shot(struct Thing *firing, struct Thing *target, ThingModel shot
         thing_play_sample(shotng, shotst->shot_sound, NORMAL_PITCH, 0, 3, 0, shotst->sound_priority, FULL_LOUDNESS);
       }
       set_flag_value(shotng->movement_flags, TMvF_GoThroughWalls, flag1);
+      if (strcmp(shotst->code_name, "SHOT_DROW_SPIN") == 0)
+      {
+          drow_spin(firing, shotng);
+          return;
+      }
       if (shotst->update_logic == ShUL_ThrownRock)
       {
           // This shot does not roll against dexterity. Use that byte for flight time,
@@ -6937,6 +7014,8 @@ static void block_voluntary_move_onto_toxic_terrain(struct Thing *thing, struct 
 
 TngUpdateRet update_creature(struct Thing *thing)
 {
+    if (thing->owner == PLAYER_GOOD && world_lion_stage(thing) && world_lion_update(thing))
+        return thing_exists(thing) ? TUFRet_Modified : TUFRet_Deleted;
     if (forest_elf_wait(thing)) return TUFRet_Unchanged;
     SYNCDBG(19,"Starting for %s index %d",thing_model_name(thing),(int)thing->index);
     TRACE_THING(thing);

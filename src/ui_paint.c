@@ -716,11 +716,19 @@ static struct UiFace *face_get(int font)
     if (face->state != 0)
         return (face->state > 0) ? face : NULL;
     face->state = -1;
-    static const char *const own[UiF_Count] = {"ui_head.ttf", "ui_body.ttf", "ui_num.ttf", "ui_impact.ttf"};
+    static const char *const own[UiF_Count] = {"ui_head.ttf", "ui_body.ttf", "ui_num.ttf", "ui_impact.ttf", "ui_dialogue.ttf"};
     if (face_try(face, prepare_file_path(FGrp_FxData, own[font])))
     {
         face->state = 1;
         return face;
+    }
+    if (font == UiF_Dialogue)
+    {
+        /* Dialogue can use its own face without changing menus and chat. */
+        struct UiFace *body = face_get(UiF_Body);
+        if (body != NULL)
+            *face = *body;
+        return (body == NULL) ? NULL : face;
     }
     if (font == UiF_Impact)
     {

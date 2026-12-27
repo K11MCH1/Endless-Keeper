@@ -27,6 +27,7 @@
 #include "config_sounds.h"
 
 #include "bflib_math.h"
+#include "thing_doors.h"
 #include "thing_list.h"
 #include "thing_creature.h"
 #include "thing_effects.h"
@@ -878,6 +879,11 @@ long instf_destroy(struct Thing *creatng, int32_t *param)
     const unsigned char my_view_type = get_user_view_type(get_my_user());
     int volume = 32;
 
+    /* Recheck a queued swing. A gate is never replaced with a path slab. */
+    struct Thing *bay=open_eclipse_bay_at(slb_x,slb_y);
+    if (slab_kind_is_door(slb->kind) &&
+        (!thing_exists(bay) || !player_can_claim_slab(creatng->owner,slb_x,slb_y)))
+        return 0;
     if ( !room_is_invalid(room) && (prev_owner != creatng->owner) )
     {
         if (room->health > 1)
@@ -931,7 +937,23 @@ long instf_destroy(struct Thing *creatng, int32_t *param)
     }
     thing_play_sample(creatng, 128 + SOUND_RANDOM(3), 200, 0, 3, 0, 2, volume);
     decrease_dungeon_area(prev_owner, 1);
-    neutralise_enemy_block(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num, creatng->owner);
+    if (thing_exists(bay))
+    {
+        /* The lintel and floor share a slab. Transfer this bay in place
+         * so claiming can continue across it without removing the gate. */
+        if (game.dungeon[bay->owner].total_doors > 0)
+            --game.dungeon[bay->owner].total_doors;
+        bay->owner=creatng->owner;
+        ++dungeon->total_doors;
+        set_eclipse_door_step(bay,EclipseLiftSteps+1);
+        do_unprettying(creatng->owner,slb_x,slb_y);
+        do_slab_efficiency_alteration(slb_x,slb_y);
+        increase_dungeon_area(creatng->owner,1);
+        dungeon->lvstats.area_claimed++;
+        create_effect(&creatng->mappos,imp_spangle_effects[get_player_color_idx(creatng->owner)],creatng->owner);
+    }
+    else
+        neutralise_enemy_block(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num, creatng->owner);
     remove_traps_around_subtile(slab_subtile_center(slb_x), slab_subtile_center(slb_y), NULL);
     switch_owned_objects_on_destoyed_slab_to_neutral(slb_x, slb_y, prev_owner);
     dungeon->lvstats.territory_destroyed++;

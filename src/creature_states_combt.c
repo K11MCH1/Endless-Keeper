@@ -370,6 +370,7 @@ CrAttackType creature_can_have_combat_with_creature(struct Thing *fightng, struc
     SYNCDBG(19,"Starting for %s index %d vs %s index %d",thing_model_name(fightng),(int)fightng->index,thing_model_name(enmtng),(int)enmtng->index);
     TRACE_THING(fightng);
     TRACE_THING(enmtng);
+    if ((fightng->flags | enmtng->flags) & TAF_ShSealed) return AttckT_Unset;
     if (world_boss_role_fights_ranged(fightng, enmtng))
         return AttckT_Ranged; // endless: a World Boss team's Ranged Combat creature fights the boss from afar (2026-11-30)
     if (world_boss_role_melee_only(fightng, enmtng) && creature_has_melee_attack(fightng))

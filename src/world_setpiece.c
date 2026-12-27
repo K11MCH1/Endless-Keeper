@@ -18,6 +18,7 @@
  *       WEIGHT <n>                   how often it is picked against the other pieces; default 10
  *       CHANCE <percent>             how often it then goes down when picked (else the region stays empty); 100
  *       CIRCLES <from> <to>          1-9; default 1 9
+ *       ONCE 1                     reserve a single site in the specified circle (1-8)
  *     The creator's own pieces are in setpieces/official/<folder>/, read only with keeperfx.cfg OFFICIAL_SET_PIECES.
  *
  *     What becomes of a map:
@@ -48,7 +49,16 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_setpiece.h"
+#include "world_crowns.h"
+#include "world_threat.h"
+#include "world_daynight.h"
+#include "dungeon_data.h"
+#include "tasks_list.h"
+#include "thing_navigate.h"
+#include "thing_physics.h"
+#include "replay_rewind.h"
 #include "world_setpiece_script.h"
+#include "world_boss.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -63,18 +73,25 @@
 #endif
 
 #include "world_outpost.h"
+#include "world_undead.h"
 #include "world_stream.h"
 #include "world_gen.h"
 #include "world_circles.h"
 #include "world_progress.h"
 #include "bflib_basics.h"
 #include "bflib_fileio.h"
+#include "builtin_server.h"
 #include "config.h"
 #include "config_creature.h"
 #include "config_objects.h"
 #include "config_terrain.h"
 #include "config_trapdoor.h"
 #include "config_magic.h"
+#include "creature_control.h"
+#include "creature_states.h"
+#include "creature_states_hero.h"
+#include "creature_states_combt.h"
+#include "custom_sprites.h"
 #include "frontmenu_ingame_map.h"
 #include "game_legacy.h"
 #include "light_data.h"
@@ -85,19 +102,27 @@
 #include "player_data.h"
 #include "player_instances.h"
 #include "room_data.h"
+#include "room_util.h"
 #include "slab_data.h"
+#include "thing_creature.h"
 #include "thing_data.h"
+#include "thing_doors.h"
+#include "thing_effects.h"
+#include "thing_factory.h"
 #include "thing_list.h"
 #include "thing_objects.h"
+#include "thing_stats.h"
 #include "value_util.h"
 #include <toml.h>
+#include "gui_soundmsgs.h"
+#include "world_seek.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 /******************************************************************************/
-#define SP_MAX_SIDE 170          /* KeeperFX's largest map */
+#define SP_MAX_SIDE 320          /* Endless set pieces can span up to 320 slabs per side (e.g. 60x300) */
 #define SP_CASTLE_DESIGNS 24
 #define SP_MAX_PIECES (128+SP_CASTLE_DESIGNS)
 #define SP_MAX_THINGS 4096
@@ -112,8 +137,50 @@ extern "C" {
 #define SP_MAX_KEEPERS 7
 #define SP_DEFAULT_MONEY 3000
 #define SP_MAX_LIGHTS 512
+#define SP_MAX_HGOALS 32
+#define SP_MAX_HCLEARS 12
+#define SP_MAX_HMIDGUARDS 8
+#define SP_MAX_EYE_SHIELDS 8
 
 TbBool world_official_setpieces = false;
+
+struct SpHeroGoal {
+    uint8_t kind;               /* ShO_Sword .. ShO_Altar */
+    uint8_t group;              /* seal group 1..255 (0 = global objective only) */
+    uint16_t x, y;              /* piece slab coords 0..SP_MAX_SIDE-1 */
+};
+
+struct SpHeroSeal {
+    uint8_t group;              /* seal group 1..255, or 0 = ALL objectives in piece */
+    uint16_t x, y;              /* piece slab coords 0..SP_MAX_SIDE-1 (Hero door or Hero Dungeon Heart) */
+};
+
+struct SpHeroClear {
+    uint8_t group;              /* seal group 1..255, or 0 = global objective */
+    uint16_t x1, y1, x2, y2;    /* piece slab box that must be cleared of living Heroes */
+};
+
+struct SpHeroMidGuard {
+    uint16_t x1, y1, x2, y2;    /* piece slab box where Heroes/Undead are promoted to Mid-size Champions */
+};
+
+struct SpEyeShield {
+    uint16_t ex, ey;            /* piece slab of Eye Stalk protected by Shield Orb (TAF_HeartShield) */
+    uint16_t x1, y1, x2, y2;    /* piece slab room box whose defenders must fall to clear the Shield Orb */
+};
+
+struct SpHeroState {
+    uint8_t ready;
+    uint16_t clears_seen;       /* bitmask: clear zones where defenders were observed alive */
+    uint16_t clears_done;       /* bitmask: clear zones subsequently cleared of all defenders */
+    uint8_t heart_seen;         /* 1 once Heart Sanctum was loaded with living defenders inside */
+    uint8_t heart_open;         /* 1 once all Heart Sanctum defenders fell -> TAF_HeartShield dropped */
+    uint8_t eye_seen;           /* bitmask: EYE_SHIELD rooms where defenders were observed alive */
+    uint8_t eye_open;           /* bitmask: EYE_SHIELD rooms subsequently cleared -> Shield Orb dropped */
+    uint8_t extra[SP_MAX_HGOALS]; /* Fountain: corrupted keeper+1; Cage: released count */
+    uint16_t hp[SP_MAX_HGOALS];
+    uint32_t seals_opened;        /* bitmask of seals already broken open */
+};
 
 struct SpThing {
     int32_t x, y;               /* map coordinates from the piece's top left */
@@ -137,6 +204,19 @@ struct SpKeeper {
 
 struct SpPiece {
     struct WardPlan wards;
+    int nhgoals, nhseals, nhclears, nhmids, neyeshields;
+    uint32_t guarded_wards;
+    TbBool eclipse;
+    TbBool crowns;
+    int hero_boss;
+    struct SpHeroGoal hgoals[SP_MAX_HGOALS];
+    struct SpHeroSeal hseals[SP_MAX_HGOALS];
+    struct SpHeroClear hclears[SP_MAX_HCLEARS];
+    struct SpHeroMidGuard hmids[SP_MAX_HMIDGUARDS];
+    struct SpEyeShield eyeshields[SP_MAX_EYE_SHIELDS];
+    TbBool bloody_pool_temples;
+    TbBool has_heart_shield;
+    uint16_t hhx, hhy, hhx1, hhy1, hhx2, hhy2;
     TbBool garrison;
     int elite_x1, elite_y1, elite_x2, elite_y2;
     ThingModel trap_cycle[3];
@@ -166,6 +246,7 @@ struct SpPiece {
     struct SpScriptPoint aps[64], gates[16];
     uint32_t biomes;            /* bit per biome; 0: all */
     int cmin, cmax, weight, chance;
+    TbBool once;
 };
 
 static struct SpPiece *sp_pieces;
@@ -176,10 +257,19 @@ struct SpState {
     int64_t rx, ry;
     uint32_t piece;             /* its hash; 0: none */
     int64_t x0, y0;             /* world slab of the map's top left */
+    ThingIndex boss_idx;
     struct SpScriptRun *run;    /* its script's state (once it ran) */
+    struct SpHeroState *hero;   /* hero breakable wards/objectives state (once loaded) */
 };
 static struct SpState *sp_states;
 static int sp_state_count, sp_state_cap;
+/* sp_states can grow during streaming. Keep an index, never a pointer into it. */
+kfx_rewindable static uint8_t crown_colour[PLAYERS_MAX];
+static TbBool crown_near, crown_ready;
+static TbBool sp_playtest_immortal;
+static int eclipse_index = -1;
+static int crown_index = -1;
+static const struct SpPiece *crown_map;
 
 /******************************************************************************/
 static uint64_t sp_mix(uint64_t x)
@@ -339,6 +429,8 @@ static void sp_parse_cfg(const char *text, const char *where, struct SpPiece *p)
             p->weight = max(0, atoi(a));
         else if (strcasecmp(word, "CHANCE") == 0)
             p->chance = max(0, min(100, atoi(a)));
+        else if (!strcasecmp(word, "ONCE"))
+            p->once = atoi(a) != 0;
         else if (!strcasecmp(word, "GARRISON"))
         {
             if (sscanf(line, "%*s%d%d%d%d", &p->elite_x1, &p->elite_y1, &p->elite_x2, &p->elite_y2) == 4 &&
@@ -366,10 +458,130 @@ static void sp_parse_cfg(const char *text, const char *where, struct SpPiece *p)
         {
             int group, x, y;
             if (sscanf(line, "%*s%d%d%d", &group, &x, &y) == 3 && group > 0 && group <= 255 &&
-                x >= 0 && x < 170 && y >= 0 && y < 170 && p->wards.count < UD_POINTS)
-                p->wards.point[p->wards.count++] = (struct WardPoint){x, y, group, !strcasecmp(word, "SEAL")};
+                x >= 0 && x < SP_MAX_SIDE && y >= 0 && y < SP_MAX_SIDE && p->wards.count < UD_POINTS)
+                p->wards.point[p->wards.count++] = (struct WardPoint){(uint8_t)x, (uint8_t)y, (uint8_t)group, (uint8_t)!strcasecmp(word, "SEAL")};
             else
                 WARNLOG("Invalid ward in %s at line %d", where, line_no);
+        }
+        else if (!strcasecmp(word, "LAST_ECLIPSE"))
+        {
+            p->eclipse = true;
+            if (got != 3 || atoi(a) != 150 || atoi(b) != 278) p->weight = 0;
+        }
+        else if (!strcasecmp(word, "FIVE_CROWNS"))
+        {
+            /* This controller is for the authored 300-square layout only. */
+            if (got != 3 || atoi(a) != 150 || atoi(b) != 150)
+            {
+                WARNLOG("Invalid Five Crowns pedestal in %s at line %d", where, line_no);
+                p->weight = 0;
+            }
+            p->crowns = true;
+        }
+        else if (!strcasecmp(word, "HERO_BOSS"))
+        {
+            p->hero_boss = get_id(creature_desc, a);
+            if (p->hero_boss <= 0)
+                p->hero_boss = -1;
+        }
+        else if (!strcasecmp(word, "HERO_WARD") || !strcasecmp(word, "HERO_SWORD") || !strcasecmp(word, "HERO_GUARDED_WARD"))
+        {
+            int group, x, y;
+            if (sscanf(line, "%*s%d%d%d", &group, &x, &y) == 3 && group > 0 && group <= 255 &&
+                x >= 0 && x < SP_MAX_SIDE && y >= 0 && y < SP_MAX_SIDE && p->nhgoals < SP_MAX_HGOALS)
+            {
+                if (!strcasecmp(word, "HERO_GUARDED_WARD"))
+                    p->guarded_wards |= 1u << p->nhgoals;
+                p->hgoals[p->nhgoals++] = (struct SpHeroGoal){ShO_Sword, (uint8_t)group, (uint16_t)x, (uint16_t)y};
+            }
+            else
+                WARNLOG("Invalid HERO_WARD in %s at line %d", where, line_no);
+        }
+        else if (!strcasecmp(word, "HERO_SEAL"))
+        {
+            char gstr[32] = "";
+            int x = -1, y = -1;
+            if (sscanf(line, "%*s%31s%d%d", gstr, &x, &y) == 3 &&
+                x >= 0 && x < SP_MAX_SIDE && y >= 0 && y < SP_MAX_SIDE && p->nhseals < SP_MAX_HGOALS)
+            {
+                const int group = (strcasecmp(gstr, "ALL") == 0) ? 0 : atoi(gstr);
+                if (group >= 0 && group <= 255 && (group > 0 || strcasecmp(gstr, "ALL") == 0 || strcmp(gstr, "0") == 0))
+                    p->hseals[p->nhseals++] = (struct SpHeroSeal){(uint8_t)group, (uint16_t)x, (uint16_t)y};
+                else
+                    WARNLOG("Invalid HERO_SEAL group in %s at line %d", where, line_no);
+            } else
+                WARNLOG("Invalid HERO_SEAL in %s at line %d", where, line_no);
+        }
+        else if (!strcasecmp(word, "HERO_GOAL"))
+        {
+            char kind_nm[32] = "";
+            int x = -1, y = -1, group = -1;
+            const int nread = sscanf(line, "%*s%31s%d%d%d", kind_nm, &x, &y, &group);
+            if (nread >= 3 && x >= 0 && x < SP_MAX_SIDE && y >= 0 && y < SP_MAX_SIDE && p->nhgoals < SP_MAX_HGOALS)
+            {
+                static const char *const knames[ShO_COUNT] = {"SWORD", "STANDARD", "BELL", "FOUNTAIN", "RACK", "CAGE", "ALTAR"};
+                int kind = -1;
+                for (int ki = 0; ki < ShO_COUNT; ki++)
+                    if (strcasecmp(kind_nm, knames[ki]) == 0)
+                        kind = ki;
+                if (kind >= 0)
+                {
+                    const int gval = (nread >= 4 && group >= 0 && group <= 255) ? group : (kind == ShO_Sword ? 1 : 0);
+                    p->hgoals[p->nhgoals++] = (struct SpHeroGoal){(uint8_t)kind, (uint8_t)gval, (uint16_t)x, (uint16_t)y};
+                }
+                else
+                    WARNLOG("Unknown HERO_GOAL kind '%s' in %s at line %d", kind_nm, where, line_no);
+            } else
+                WARNLOG("Invalid HERO_GOAL in %s at line %d", where, line_no);
+        }
+        else if (!strcasecmp(word, "HERO_CLEAR"))
+        {
+            int group = -1, x1 = -1, y1 = -1, x2 = -1, y2 = -1;
+            if (sscanf(line, "%*s%d%d%d%d%d", &group, &x1, &y1, &x2, &y2) == 5 &&
+                group >= 0 && group <= 255 && x1 >= 0 && y1 >= 0 && x2 >= x1 && y2 >= y1 &&
+                x2 < SP_MAX_SIDE && y2 < SP_MAX_SIDE && p->nhclears < SP_MAX_HCLEARS)
+                p->hclears[p->nhclears++] = (struct SpHeroClear){(uint8_t)group, (uint16_t)x1, (uint16_t)y1, (uint16_t)x2, (uint16_t)y2};
+            else
+                WARNLOG("Invalid HERO_CLEAR in %s at line %d", where, line_no);
+        }
+        else if (!strcasecmp(word, "HERO_MIDGUARD"))
+        {
+            int x1 = -1, y1 = -1, x2 = -1, y2 = -1;
+            if (sscanf(line, "%*s%d%d%d%d", &x1, &y1, &x2, &y2) == 4 &&
+                x1 >= 0 && y1 >= 0 && x2 >= x1 && y2 >= y1 &&
+                x2 < SP_MAX_SIDE && y2 < SP_MAX_SIDE && p->nhmids < SP_MAX_HMIDGUARDS)
+                p->hmids[p->nhmids++] = (struct SpHeroMidGuard){(uint16_t)x1, (uint16_t)y1, (uint16_t)x2, (uint16_t)y2};
+            else
+                WARNLOG("Invalid HERO_MIDGUARD in %s at line %d", where, line_no);
+        }
+        else if (!strcasecmp(word, "HERO_HEART_SHIELD"))
+        {
+            int hx = -1, hy = -1, x1 = -1, y1 = -1, x2 = -1, y2 = -1;
+            if (sscanf(line, "%*s%d%d%d%d%d%d", &hx, &hy, &x1, &y1, &x2, &y2) == 6 &&
+                hx >= 0 && hx < SP_MAX_SIDE && hy >= 0 && hy < SP_MAX_SIDE &&
+                x1 >= 0 && y1 >= 0 && x2 >= x1 && y2 >= y1 && x2 < SP_MAX_SIDE && y2 < SP_MAX_SIDE)
+            {
+                p->has_heart_shield = true;
+                p->hhx = (uint16_t)hx; p->hhy = (uint16_t)hy;
+                p->hhx1 = (uint16_t)x1; p->hhy1 = (uint16_t)y1;
+                p->hhx2 = (uint16_t)x2; p->hhy2 = (uint16_t)y2;
+            } else
+                WARNLOG("Invalid HERO_HEART_SHIELD in %s at line %d", where, line_no);
+        }
+        else if (!strcasecmp(word, "EYE_SHIELD"))
+        {
+            int ex = -1, ey = -1, x1 = -1, y1 = -1, x2 = -1, y2 = -1;
+            if (sscanf(line, "%*s%d%d%d%d%d%d", &ex, &ey, &x1, &y1, &x2, &y2) == 6 &&
+                ex >= 0 && ex < SP_MAX_SIDE && ey >= 0 && ey < SP_MAX_SIDE &&
+                x1 >= 0 && y1 >= 0 && x2 >= x1 && y2 >= y1 && x2 < SP_MAX_SIDE && y2 < SP_MAX_SIDE &&
+                p->neyeshields < SP_MAX_EYE_SHIELDS)
+                p->eyeshields[p->neyeshields++] = (struct SpEyeShield){(uint16_t)ex, (uint16_t)ey, (uint16_t)x1, (uint16_t)y1, (uint16_t)x2, (uint16_t)y2};
+            else
+                WARNLOG("Invalid EYE_SHIELD in %s at line %d", where, line_no);
+        }
+        else if (!strcasecmp(word, "BLOODY_POOL_TEMPLES"))
+        {
+            p->bloody_pool_temples = true;
         }
         else if (strcasecmp(word, "CIRCLES") == 0)
         {
@@ -694,6 +906,60 @@ static void sp_blend(struct SpPiece *p)
     for (int i = 0; i < w * h; i++)
     {
         p->mask[i] = seen[i] ? 0 : 1;
+    }
+    /* The eclipse causeway meets the southern edge. Its connected rock
+     * foundations are structural, including both concealed prison doors.
+     * Leave the editor's outer hard border to the world's blend. */
+    if (p->eclipse)
+        for (int y=2; y<h-2; ++y)
+            for (int x=2; x<w-2; ++x)
+                if (p->kind[y*w+x] == SlbT_ROCK)
+                    p->mask[y*w+x] = 1;
+    /* Keep intentional SlbT_ROCK door jambs (within 2 slabs of any door) and HERO_SEAL anti-dig ROCK barrier belts
+     * inside the piece mask so SP_FRINGE blending never replaces solid door jambs or barrier rock with diggable EARTH. */
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            if (p->door[y * w + x] == 0)
+                continue;
+            for (int dy = -2; dy <= 2; dy++)
+                for (int dx = -2; dx <= 2; dx++)
+                {
+                    const int nx = x + dx, ny = y + dy;
+                    if (nx > 0 && ny > 0 && nx < w - 1 && ny < h - 1 && p->kind[ny * w + nx] == SlbT_ROCK)
+                        p->mask[ny * w + nx] = 1;
+                }
+        }
+    for (int s = 0; s < p->nhseals && s < SP_MAX_HGOALS; s++)
+    {
+        const int sy = (int)p->hseals[s].y;
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            const int ny = sy + dy;
+            if (ny <= 2 || ny >= h - 3)
+                continue;
+            for (int nx = 3; nx < w - 3; nx++)
+                if (p->kind[ny * w + nx] == SlbT_ROCK)
+                    p->mask[ny * w + nx] = 1;
+        }
+    }
+    for (int s = 0; s < p->wards.count && s < UD_POINTS; s++)
+    {
+        if (!p->wards.point[s].door)
+            continue;
+        const int sy = (int)p->wards.point[s].y;
+        for (int dy = -1; dy <= 1; dy++)
+        {
+            const int ny = sy + dy;
+            if (ny <= 2 || ny >= h - 3)
+                continue;
+            for (int nx = 3; nx < w - 3; nx++)
+                if (p->kind[ny * w + nx] == SlbT_ROCK)
+                    p->mask[ny * w + nx] = 1;
+        }
+    }
+    for (int i = 0; i < w * h; i++)
+    {
         if (p->mask[i])
         {
             p->cx1 = min(p->cx1, i % w);
@@ -764,6 +1030,11 @@ static TbBool sp_load_folder(const char *dir, const char *folder, struct SpPiece
     sp_parse_cfg((const char *)cfg, folder, p);
     hash = sp_fnv(hash, cfg, len);
     free(cfg);
+    if (p->once && (p->cmin != p->cmax || p->cmin > 9))
+    {
+        WARNLOG("World: set piece %s: ONCE needs one circle (1-9)", folder);
+        return false;
+    }
     char *maps[4];
     const int nmaps = sp_list(dir, false, ".slb", maps, 4);
     if (nmaps <= 0)
@@ -1116,8 +1387,11 @@ static TbBool sp_load_folder(const char *dir, const char *folder, struct SpPiece
             if (p->keepers[k].player == pl)
                 o = (uint8_t)(SPO_Keeper0 + k);
         SlabKind kind = sp_slab_rule((SlabKind)p->kind[i]);
+        if (p->bloody_pool_temples && (kind == SlbT_TEMPLE) && (o >= SPO_Keeper0) &&
+            (SlbT_BLOODY_POOL < game.conf.slab_conf.slab_types_count))
+            kind = SlbT_BLOODY_POOL;
         if ((kind == SlbT_DUNGHEART) && (o == SPO_Neutral))
-            kind = SlbT_CLAIMED; /* player 0's heart, or a heart nobody keeps: floor (the heroes keep theirs) */
+            kind = (p->crowns || p->eclipse) ? SlbT_ROCK_FLOOR : SlbT_CLAIMED; /* player 0's heart, or a heart nobody keeps: floor (the heroes keep theirs) */
         if (slab_kind_has_no_ownership(kind))
             o = SPO_Neutral;
         p->kind[i] = (uint8_t)kind;
@@ -1167,10 +1441,53 @@ static TbBool sp_load_folder(const char *dir, const char *folder, struct SpPiece
             gens++;
             continue;
         }
+        if (p->eclipse && th.oclass == TCls_Creature && th.owner == PLAYER_GOOD)
+        {
+            if (sx == 31 && sy == 197) th.extra = SH_TRIAL;
+            if (sx == 270 && sy == 206) th.extra = SH_TRIAL+1;
+            if (sx == 270 && sy == 93) th.extra = SH_TRIAL+2;
+        }
         th.owner = o;
         p->things[kept++] = th;
     }
     p->nthings = kept;
+    if (p->crowns)
+    {
+        unsigned gates = 0;
+        for (int i = 0; i < p->ngates; ++i)
+            if (p->gates[i].num >= 1 && p->gates[i].num <= 5)
+                gates |= 1u << (p->gates[i].num-1);
+        /* The loader sorts by map owner. Never treat a missing gate as a bit index. */
+        if (!p->once || w != 300 || h != 300 || p->nkeepers != 5 || p->ngates != 5 || gates != 31 ||
+            p->keepers[0].player != 1 || p->keepers[1].player != 2 || p->keepers[2].player != 3 ||
+            p->keepers[3].player != 6 || p->keepers[4].player != 8 || get_id(creature_desc, "DROW") <= 0 || p->script)
+        {
+            WARNLOG("World: %s requires the five Crown owners, gates 1-5, Drow and no script", folder);
+            sp_free_piece(p);
+            return false;
+        }
+    }
+    if (p->eclipse && (!p->once || p->cmin != 9 || p->cmax != 9 || w != 300 || h != 300 ||
+        p->nkeepers != 2 || p->keepers[1].player != 7 || p->ngates != 6 || !p->script ||
+        get_id(creature_desc,"DROW") <= 0 || get_id(creature_desc,"EARTH_ELEMENTAL") <= 0))
+    {
+        WARNLOG("World: incomplete Last Eclipse map or creature pack in %s",folder);
+        sp_free_piece(p);
+        return false;
+    }
+    if (p->hero_boss)
+    {
+        int bosses = 0;
+        for (int i = 0; i < kept; i++)
+            if (p->things[i].oclass == TCls_Creature && p->things[i].owner == SPO_Heroes && p->things[i].model == p->hero_boss)
+                bosses++;
+        if (bosses != 1 || !p->script || !p->has_heart_shield)
+        {
+            WARNLOG("World: set piece %s needs one HERO_BOSS, a script and HERO_HEART_SHIELD", folder);
+            sp_free_piece(p);
+            return false;
+        }
+    }
     /* a door slab with no door thing on it gets the door its kind says (braced when it says nothing) */
     for (int i = 0; i < w * h; i++)
     {
@@ -1180,6 +1497,8 @@ static TbBool sp_load_folder(const char *dir, const char *folder, struct SpPiece
             p->door[i] = (uint8_t)((braced > 0) ? braced : 2);
         p->kind[i] = SlbT_CLAIMED;
     }
+    /* Preserve the original SPC2 reservation across the steel and lectern exports. */
+    if (p->eclipse && (hash == 0x8fe43678u || hash == 0x40be6e14u)) hash = 0xb51baf86u;
     p->hash = (hash == 0) ? 1 : hash;
     sp_blend(p);
     {
@@ -1245,6 +1564,8 @@ static void sp_load_scope(const char *dir, const char *scope)
 
 static int sp_authored;
 #include "world_castle.inc"
+static void sp_reserve_once(const struct SpPiece *p);
+static int sp_near_switch(void);
 static void sp_load_pieces(void)
 {
     if (sp_loaded)
@@ -1268,6 +1589,23 @@ static void sp_load_pieces(void)
         sp_load_scope(odir, "official/");
     }
     sp_authored=sp_count;
+    for (int i = 0; i < sp_authored; ++i)
+    {
+        const struct SpPiece *p = &sp_pieces[i];
+        if (sp_near_switch() < 0) sp_reserve_once(p);
+        if (p->eclipse)
+            for (int j = 0; j < sp_state_count; ++j)
+                if (sp_states[j].piece == p->hash)
+                    eclipse_index = j;
+        if (p->crowns)
+            for (int j = 0; j < sp_state_count; j++)
+                if (sp_states[j].piece == p->hash)
+                {
+                    crown_index = j;
+                    crown_map = p;
+                    break;
+                }
+    }
     if (world_gen_version()>=WG_FOREST_VERSION && get_id(creature_desc,"VAMPIRE_LORD")>0 &&
         get_id(creature_desc,"ZOMBIE")>0) {
         for (int i=0; i<SP_CASTLE_DESIGNS; i++)
@@ -1316,10 +1654,20 @@ static struct SpState *sp_state(int64_t rx, int64_t ry, TbBool add)
 void world_setpieces_reset(void)
 {
     for (int i = 0; i < sp_state_count; i++)
+    {
         free(sp_states[i].run);
+        free(sp_states[i].hero);
+    }
     free(sp_states);
     sp_states = NULL;
     sp_state_count = sp_state_cap = 0;
+    memset(crown_colour, 0, sizeof(crown_colour));
+    crown_near = crown_ready = false;
+    eclipse_index = -1;
+    game.lion_scene=game.lion_rift=0;
+    sp_playtest_immortal = false;
+    crown_index = -1;
+    crown_map = NULL;
     castle_forget();
     sp_loaded = false; /* read again (a file may have come) */
 }
@@ -1366,7 +1714,38 @@ static int sp_near_switch(void)
     return near;
 }
 
-static TbBool sp_place_clear(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
+/* Mark the four contiguous panels during placement. Normal unsupported
+ * doors would otherwise collapse before the first four-turn script tick. */
+int world_eclipse_gate(MapSlabCoord x, MapSlabCoord y, int *step)
+{
+    if (eclipse_index < 0 || eclipse_index >= sp_state_count) return false;
+    int64_t wx,wy;
+    world_slab_to_world(x,y,&wx,&wy);
+    const struct SpState *st = &sp_states[eclipse_index];
+    const int64_t u = wx-st->x0, v = wy-st->y0;
+    if (u<148 || u>151 || (v!=278 && v!=58)) return 0;
+    *step = st->run ? st->run->flags[3][v==58] : 0;
+    return (int)(u-147);
+}
+
+TbBool world_eclipse_reserved(int64_t x, int64_t y, int radius)
+{
+    if (eclipse_index < 0 || eclipse_index >= sp_state_count) return false;
+    const struct SpState *st = &sp_states[eclipse_index];
+    return x+radius >= st->x0-SP_FRINGE && x-radius < st->x0+300+SP_FRINGE &&
+           y+radius >= st->y0-SP_FRINGE && y-radius < st->y0+300+SP_FRINGE;
+}
+
+TbBool world_crown_reserved(int64_t x, int64_t y, int radius)
+{
+    if (crown_index < 0)
+        return false;
+    const struct SpState *st = &sp_states[crown_index];
+    return x+radius >= st->x0-SP_FRINGE && x-radius < st->x0+300+SP_FRINGE &&
+           y+radius >= st->y0-SP_FRINGE && y-radius < st->y0+300+SP_FRINGE;
+}
+
+static TbBool sp_place_clear(int64_t x1, int64_t y1, int64_t x2, int64_t y2, TbBool reserve_fortresses)
 {
     struct WgWorld *gen = world_generator();
     struct WgStructRef refs[2];
@@ -1386,12 +1765,96 @@ static TbBool sp_place_clear(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
     if (wg_structures_in(gen, x1 - SP_KEEPER_CLEAR, y1 - SP_KEEPER_CLEAR, x2 + SP_KEEPER_CLEAR, y2 + SP_KEEPER_CLEAR,
         1u << WgT_Keeper, refs, 2) > 0)
         return (sp_why[SpW_Keeper]++, false);
-    if (wg_structures_in(gen, x1 - SP_FORT_CLEAR, y1 - SP_FORT_CLEAR, x2 + SP_FORT_CLEAR, y2 + SP_FORT_CLEAR,
+    /* From v13 fortress sites are proposals. They yield to this reservation in sh_clear_site. */
+    if ((!reserve_fortresses || world_gen_version() < WG_BLEND_VERSION) &&
+        wg_structures_in(gen, x1 - SP_FORT_CLEAR, y1 - SP_FORT_CLEAR, x2 + SP_FORT_CLEAR, y2 + SP_FORT_CLEAR,
         1u << WgT_Fortress, refs, 2) > 0)
         return (sp_why[SpW_Fortress]++, false);
     if (!world_land_fits(x1, y1, x2, y2, false))
         return (sp_why[SpW_Land]++, false);
     return true;
+}
+
+/* Keep each objective in the same circle as the site, including multi-Keeper maps. */
+static TbBool sp_once_in_circle(const struct SpPiece *p, int64_t x0, int64_t y0)
+{
+    if (p->eclipse)
+    {
+        struct WgStructRef origin;
+        wg_start_ref(world_generator(),&origin);
+        if (world_circle_at_world(clamp(origin.heart_x,x0,x0+299),clamp(origin.heart_y,y0,y0+299)) != 9)
+            return false;
+    }
+    if (world_circle_at_world(x0 + p->w/2, y0 + p->h/2) != p->cmin ||
+        (p->has_heart_shield && world_circle_at_world(x0 + p->hhx, y0 + p->hhy) != p->cmin))
+        return false;
+    for (int i = 0; i < p->nkeepers; ++i)
+        if (world_circle_at_world(x0 + p->keepers[i].hx, y0 + p->keepers[i].hy) != p->cmin)
+            return false;
+    return true;
+}
+
+/* A unique map gets a seeded site before the first regional roll. Its ordinary
+ * SPC2 record survives streaming, destruction of its Heart and save/load. */
+static void sp_reserve_once(const struct SpPiece *p)
+{
+    struct WgWorld *gen = world_generator();
+    if (!p->once || !wg_value(wg_options(gen), WoPiece) || p->weight <= 0 || p->chance <= 0)
+        return;
+    for (int i = 0; i < sp_state_count; ++i)
+        if (sp_states[i].piece == p->hash)
+            return;
+    struct SpRng rng = {wg_world_seed(gen) ^ sp_mix(p->hash)};
+    if (sp_rand(&rng, 100) >= p->chance)
+        return;
+    const int pad = SP_CLEAR + SP_FRINGE;
+    const int dx = SP_REGION - 2*pad - (p->cx2 - p->cx1);
+    const int dy = SP_REGION - 2*pad - (p->cy2 - p->cy1);
+    if (dx <= 0 || dy <= 0)
+        return;
+    struct WgStructRef start;
+    wg_start_ref(gen, &start);
+    /* Circle nine has no outer end. Search a belt beyond the eighth boundary. */
+    const int radius = wg_circle_end(wg_options(gen), p->cmin) / SP_REGION + (p->cmin == 9 ? 7 : 1);
+    const int side = 2*radius + 1;
+    const int regions = side*side;
+    /* A stride coprime to side visits the entire square, in seed order. */
+    int r = sp_rand(&rng, regions);
+    const int step = side * sp_rand(&rng, side) + 1;
+    for (int n = 0; n < regions; ++n, r = (r + step) % regions)
+    {
+        const int64_t rx = sp_floor_div(start.heart_x, SP_REGION) + r%side - radius;
+        const int64_t ry = sp_floor_div(start.heart_y, SP_REGION) + r/side - radius;
+        if (sp_state(rx, ry, false))
+            continue;
+        /* Sample the available slack in both dimensions. Long narrow maps can
+         * have just a few viable columns between a fortress and a keeper. */
+        const int nx = (dx-1)/8 + 1, ny = (dy-1)/8 + 1;
+        for (int k = 0; k < nx*ny; ++k)
+        {
+            const int64_t x0 = rx*SP_REGION + pad - p->cx1 + (dx-1)%8/2 + 8*(k%nx);
+            const int64_t y0 = ry*SP_REGION + pad - p->cy1 + (dy-1)%8/2 + 8*(k/nx);
+            const int64_t mx = x0 + p->w/2, my = y0 + p->h/2;
+            if (!sp_once_in_circle(p, x0, y0))
+                continue;
+            const int biome = wg_biome_at(gen, mx, my);
+            if (p->biomes && (biome < 0 || biome >= 32 || !(p->biomes & (1u << biome))))
+                continue;
+            int64_t x1, y1, x2, y2;
+            sp_extent(p, x0, y0, &x1, &y1, &x2, &y2);
+            if (sp_box_made(x1, y1, x2, y2, INT32_MIN, INT32_MIN) || !sp_place_clear(x1, y1, x2, y2, p->crowns || p->eclipse))
+                continue;
+            struct SpState *st = sp_state(rx, ry, true);
+            if (!st)
+                return;
+            st->piece = p->hash;
+            st->x0 = x0;
+            st->y0 = y0;
+            SYNCLOG("World: reserved %s in circle %d at (%lld,%lld)", p->name, p->cmin, (long long)x0, (long long)y0);
+            return;
+        }
+    }
+    WARNLOG("World: no suitable site for %s in circle %d", p->name, p->cmin);
 }
 
 /** The piece for a place: by weight among those its biome and circle allow and that fit in the region; -1 none. */
@@ -1403,7 +1866,9 @@ static int sp_pick(struct SpRng *rng, int64_t mx, int64_t my)
     /* In a named near-start playtest a different castle can otherwise win
      * the only reachable region. Ordinary worlds keep their weighted draw. */
     const char *reveal = sp_near_switch() >= 0 ? getenv("KFX_WORLD_SETPIECEREVEAL") : NULL;
-    const char *name = reveal ? strchr(reveal, ',') : NULL;
+    const char *play = sp_near_switch() >= 0 ? getenv("KFX_WORLD_SETPIECEPLAY") : NULL;
+    const char *rc = reveal ? strchr(reveal, ',') : NULL;
+    const char *want_name = (rc && rc[1]) ? (rc + 1) : ((play && play[0]) ? play : NULL);
     int total = 0;
     for (int pass = 0; pass < 2; pass++)
     {
@@ -1411,25 +1876,28 @@ static int sp_pick(struct SpRng *rng, int64_t mx, int64_t my)
         for (int i = 0; i < sp_count; i++)
         {
             const struct SpPiece *p = &sp_pieces[i];
-            if (name && name[1] && strcmp(name+1, p->name) != 0)
+            if (p->once && !want_name)
+                continue;
+            if (want_name && strcmp(want_name, p->name) != 0)
                 continue;
             if ((p->biomes != 0) && ((biome < 0) || (biome >= 32) || !(p->biomes & (1u << biome))))
                 continue;
             if (sp_black(p) && (circle<2 || get_id(creature_desc,"VAMPIRE_LORD")<=0 ||
                 get_id(creature_desc,"ZOMBIE")<=0)) continue;
-            if ((circle < p->cmin) || (circle > p->cmax) || (p->weight <= 0))
+            /* A named near-start preview deliberately stages the encounter outside its circle. */
+            if ((!(p->once && want_name) && (circle < p->cmin || circle > p->cmax)) || p->weight <= 0)
                 continue;
             /* The generated family has a combined weight of four. Adding
              * designs must not crowd every authored map out of the draw. */
             int weight=p->weight;
-            if (i>=sp_authored && !(name && name[1])) {
+            if (i>=sp_authored && !want_name) {
                 if (i!=sp_authored) continue;
                 weight=4;
             }
             if (pass == 0)
                 total += weight;
             else if (r < weight) {
-                if (i==sp_authored && !(name && name[1]))
+                if (i==sp_authored && !want_name)
                     return i+(world_gen_version()>=WG_BLEND_VERSION ? castle_choice(rng,mx,my,biome) :
                         sp_rand(rng,sp_count-sp_authored));
                 return i;
@@ -1444,6 +1912,7 @@ static int sp_pick(struct SpRng *rng, int64_t mx, int64_t my)
 
 static struct SpState *sp_decide(int64_t rx, int64_t ry, int32_t gen_cx, int32_t gen_cy)
 {
+    sp_load_pieces();
     struct SpState *st = sp_state(rx, ry, false);
     if (st != NULL)
         return st;
@@ -1454,7 +1923,6 @@ static struct SpState *sp_decide(int64_t rx, int64_t ry, int32_t gen_cx, int32_t
     const int region_roll = sp_rand(&rng,100);
     const int castle_rate = wg_value(wg_options(gen),WoCastle), piece_rate = wg_value(wg_options(gen),WoPiece);
     const TbBool may = (region_roll*100 < SP_REGION_CHANCE*max(castle_rate,piece_rate)) || (sp_near_switch() >= 0);
-    sp_load_pieces();
     st = sp_state(rx, ry, true);
     if ((st == NULL) || !may || (sp_count <= 0))
         return st;
@@ -1504,12 +1972,18 @@ static struct SpState *sp_decide(int64_t rx, int64_t ry, int32_t gen_cx, int32_t
             sp_why[SpW_Made]++;
             continue;
         }
-        if (!sp_place_clear(x1, y1, x2, y2))
+        if ((p->crowns && crown_index >= 0) || !sp_place_clear(x1, y1, x2, y2, p->crowns || p->eclipse))
             continue;
         st = sp_state(rx, ry, false);
         st->piece = p->hash;
         st->x0 = x0;
         st->y0 = y0;
+        if (p->eclipse) eclipse_index = (int)(st-sp_states);
+        if (p->crowns)
+        {
+            crown_index = (int)(st-sp_states);
+            crown_map = p;
+        }
         SYNCLOG("World: set piece %s at world slabs (%lld,%lld)-(%lld,%lld), place %d of region (%lld,%lld)", p->name,
             (long long)(x0 + p->cx1), (long long)(y0 + p->cy1), (long long)(x0 + p->cx2), (long long)(y0 + p->cy2), k,
             (long long)rx, (long long)ry);
@@ -2098,6 +2572,13 @@ static int64_t spr_x1, spr_y1, spr_x2, spr_y2;
  *  played look at it; the way from the start freezes as usual). Not saved. */
 void world_setpiece_want_chunks(void (*want)(int64_t wx, int64_t wy, int r))
 {
+    if (crown_near && crown_index >= 0)
+    {
+        const int64_t x0 = sp_states[crown_index].x0, y0 = sp_states[crown_index].y0;
+        for (int y = 0; y < 315; y += 16)
+            for (int x = 0; x < 315; x += 16)
+                want(x0+min(x,299), y0+min(y,299), 0);
+    }
     if (!spr_keep)
         return;
     for (int64_t y = spr_y1; y <= spr_y2 + 15; y += 16)
@@ -2105,8 +2586,11 @@ void world_setpiece_want_chunks(void (*want)(int64_t wx, int64_t wy, int r))
             want(min(x, spr_x2), min(y, spr_y2), 0);
 }
 
+static void sp_playtest_turn(void);
+
 void world_setpiece_reveal_turn(void)
 {
+    sp_playtest_turn();
     static long at = -2;
     static char want[SETPIECE_NAME_LEN];
     if (at == -2)
@@ -2200,6 +2684,249 @@ void world_setpiece_reveal_turn(void)
         (long)x2, (long)y2, loaded);
 }
 
+TbBool world_setpiece_play_protected(const struct Thing *t)
+{
+    return sp_playtest_immortal && t->owner==PLAYER0 && t->class_id==TCls_Creature;
+}
+
+/** Test switch KFX_WORLD_SETPIECEPLAY=<name> (playtest session): removes Player 0's Dungeon Heart (HEARTREQUIRED off),
+ *  claims a small staging pad at the piece's south entrance, spawns an assault squad scaled to the piece's circle,
+ *  unlocks tactical powers + gold, reveals the entrance, and points Player 0's camera straight at it. */
+static void sp_playtest_turn(void)
+{
+    static int stage = -2;
+    static char want[SETPIECE_NAME_LEN];
+    static int64_t sx0 = 0, sy0 = 0;
+    static int piece_w = 0, piece_h = 0;
+    static GameTurn stage_turn = 0;
+    if (stage == -2)
+    {
+        const char *v = getenv("KFX_WORLD_SETPIECEPLAY");
+        if (v != NULL && v[0] != 0)
+        {
+            snprintf(want, sizeof(want), "%s", v);
+            stage = 0;
+        } else
+        {
+            stage = -1;
+        }
+    }
+    if (stage < 0)
+        return;
+    /* Keep heart_required off on BOTH server and thin client so hand pickup & spells work without a Dungeon Heart */
+    if (sp_active())
+        game.conf.rules[PLAYER0].gameplay.heart_required = false;
+    /* mp: test */
+    if (stage >= 4 || !sp_active() || netstate_is_client())
+        return;
+    const PlayerNumber p = PLAYER0;
+    const int owner_user = builtin_server_owner_user();
+    if (netstate_dedicated() && owner_user < 0)
+        return;
+    if (game.play_gameturn < 45)
+        return;
+    if (stage == 0)
+    {
+        int nw = 0, ns = 0;
+        if (!world_setpiece_hero_ward_info(want, &sx0, &sy0, &piece_w, &piece_h, &nw, &ns))
+        {
+            sp_load_pieces();
+            for (int r = 0; r <= 4; r++)
+                for (int ry = -r; ry <= r; ry++)
+                    for (int rx = -r; rx <= r; rx++)
+                    {
+                        if ((abs(rx) != r) && (abs(ry) != r))
+                            continue;
+                        sp_decide(rx, ry, INT32_MIN, INT32_MIN);
+                    }
+            if (!world_setpiece_hero_ward_info(want, &sx0, &sy0, &piece_w, &piece_h, &nw, &ns))
+                return;
+        }
+        /* Only the played fixture starts with the five southern keys. The
+         * internal objectives and northern gate still use the live rules. */
+        if (strcmp(want,"Citadel_of_the_Last_Eclipse")==0)
+            for (int c=4; c<=8; ++c) world_seek_grant(p,c);
+        const char *immortal=getenv("KFX_WORLD_SETPIECEIMMORTAL");
+        sp_playtest_immortal=immortal && !strcmp(immortal,"1");
+        SYNCLOG("World set piece playtest: player 0 immortal %d keys %u",sp_playtest_immortal,(unsigned)world_seek_keys(p));
+        /* Cleanly end intro PI_HeartZoom (remove spectator thing and re-enable mouse & keyboard!) before removing Heart */
+        if (owner_user >= 0)
+        {
+            struct UserState *u = get_user_state(owner_user);
+            if (!user_state_invalid(u))
+            {
+                if (u->controlled_thing_idx != 0)
+                {
+                    struct Thing *ct = thing_get(u->controlled_thing_idx);
+                    if (thing_exists(ct))
+                    {
+                        leave_creature_as_controller((NetUserId)owner_user, ct);
+                        delete_thing_structure(ct, 0);
+                    }
+                    u->controlled_thing_idx = 0;
+                    u->controlled_thing_creatrn = 0;
+                }
+                set_user_instance((NetUserId)owner_user, PI_Unset, true);
+                u->view_type = PVT_DungeonTop;
+                u->init_flags &= ~(UsrIF_KeyboardInputDisabled | UsrIF_MouseInputDisabled);
+            }
+        }
+        /* Playtest without a Player 0 Dungeon Heart (HEARTREQUIRED off) */
+        game.conf.rules[p].gameplay.heart_required = false;
+        struct Dungeon *dungeon = get_players_num_dungeon(p);
+        struct Thing *heart = find_players_dungeon_heart(p);
+        if (thing_exists(heart))
+        {
+            const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num);
+            const MapSlabCoord hy = subtile_slab(heart->mappos.y.stl.num);
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    delete_room_slab(hx + dx, hy + dy, true);
+                    replace_slab_from_script(hx + dx, hy + dy, SlbT_EARTH);
+                }
+            if (thing_exists(heart))
+                delete_thing_structure(heart, 0);
+            if (!dungeon_invalid(dungeon))
+                dungeon->dnheart_idx = 0;
+        }
+        /* Remove starter diggers left back at origin so all creatures are cleanly at the Citadel entrance */
+        const struct StructureList *clist = get_list_for_thing_class(TCls_Creature);
+        long guard = 0;
+        for (ThingIndex idx = clist->index; idx && ++guard <= THINGS_COUNT;)
+        {
+            struct Thing *ct = thing_get(idx);
+            if (thing_is_invalid(ct))
+                break;
+            idx = ct->next_of_class;
+            if (ct->owner == p)
+                delete_thing_structure(ct, 0);
+        }
+        /* Load chunks around the Citadel south entrance */
+        const int64_t ex_w = sx0 + piece_w / 2 - 1;
+        const int64_t ey_w = sy0 + piece_h - 14;
+        world_load_chunks_round_world(ex_w, ey_w, 3);
+        stage_turn = game.play_gameturn;
+        stage = 1;
+        SYNCLOG("World set piece playtest: %s at (%lld,%lld), removing player 0 heart and loading entrance (%lld,%lld)",
+            want, (long long)sx0, (long long)sy0, (long long)ex_w, (long long)ey_w);
+        return;
+    }
+    if (stage == 1 && game.play_gameturn >= stage_turn + 8)
+    {
+        const int64_t ex_w = sx0 + piece_w / 2 - 1;
+        const int64_t ey_w = sy0 + piece_h - 10;
+        world_load_chunks_round_world(ex_w, ey_w - 4, 3);
+        MapSlabCoord cx, cy;
+        if (!world_engine_slab(ex_w, ey_w, &cx, &cy))
+            return;
+        /* Claim a 7x5 staging pad for Player 0 right at the Citadel entrance (no Dungeon Heart) */
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -3; dx <= 3; dx++)
+            {
+                const MapSlabCoord sx = cx + dx, sy = cy + dy;
+                if (sx > 1 && sy > 1 && sx < game.map_tiles_x - 2 && sy < game.map_tiles_y - 2)
+                {
+                    replace_slab_from_script(sx, sy, SlbT_CLAIMED);
+                    change_slab_owner_from_script(sx, sy, p);
+                }
+            }
+        struct Dungeon *dungeon = get_players_num_dungeon(p);
+        if (!dungeon_invalid(dungeon))
+        {
+            dungeon->essential_pos.x.val = subtile_coord_center(slab_subtile_center(cx));
+            dungeon->essential_pos.y.val = subtile_coord_center(slab_subtile_center(cy));
+            dungeon->essential_pos.z.val = get_floor_height_at(&dungeon->essential_pos);
+            dungeon->max_creatures_attracted = 64;
+        }
+        /* Unlock tactical spells and grant generous gold */
+        static const PowerKind powers[] = {
+            PwrK_HAND, PwrK_SLAP, PwrK_POSSESS, PwrK_CALL2ARMS, PwrK_SIGHT,
+            PwrK_SPEEDCRTR, PwrK_OBEY, PwrK_PROTECT, PwrK_CONCEAL, PwrK_DISEASE,
+            PwrK_LIGHTNING, PwrK_HEALCRTR, PwrK_MKDIGGER, PwrK_CAVEIN,
+        };
+        for (size_t i = 0; i < sizeof(powers) / sizeof(powers[0]); i++)
+            set_power_available(p, powers[i], true, true);
+        player_add_offmap_gold(p, 250000);
+        /* Spawn a well-rounded assault team graded to the Citadel's Circle level */
+        int circle = 1;
+        const int base_lvl = world_circles_level_at_world(ex_w, ey_w - 20, 10, &circle);
+        const int team_lvl = max(10, min(CREATURE_MAX_LEVEL_LIMIT, base_lvl + 2));
+        static const char *const squad[] = {
+            "HORNY", "BILE_DEMON", "BILE_DEMON", "ORC", "ORC",
+            "DARK_MISTRESS", "DARK_MISTRESS", "SORCEROR", "SORCEROR",
+            "VAMPIRE", "VAMPIRE", "DRAGON", "DRAGON", "TROLL", "TROLL",
+            "VAMPIRE_LORD", "IMP", "IMP", "IMP", "IMP", "IMP",
+        };
+        int spawned = 0;
+        for (size_t i = 0; i < sizeof(squad) / sizeof(squad[0]); i++)
+        {
+            long model = get_id(creature_desc, squad[i]);
+            if (model <= 0 && strcmp(squad[i], "VAMPIRE_LORD") == 0)
+                model = get_id(creature_desc, "SKELETON");
+            if (model <= 0)
+                continue;
+            const int col = (int)(i % 7) - 3;
+            const int row = (int)(i / 7) - 1;
+            struct Coord3d pos;
+            pos.x.val = subtile_coord_center(slab_subtile_center(cx + col));
+            pos.y.val = subtile_coord_center(slab_subtile_center(cy + row));
+            pos.z.val = get_floor_height_at(&pos);
+            struct Thing *cr = create_creature(&pos, (ThingModel)model, p);
+            if (thing_exists(cr))
+            {
+                const int lv = (strcmp(squad[i], "IMP") == 0) ? max(8, base_lvl) : team_lvl;
+                init_creature_level(cr, (CrtrExpLevel)(lv - 1));
+                spawned++;
+            }
+        }
+        /* Reveal the entrance bridge, staging area, and Barbican gates */
+        reveal_map_area(p, slab_subtile(cx - 12, 0), slab_subtile(cx + 12, 2),
+            slab_subtile(cy - 22, 0), slab_subtile(cy + 4, 2));
+        panel_map_update(slab_subtile(cx - 12, 0), slab_subtile(cy - 22, 0), 25 * STL_PER_SLB, 27 * STL_PER_SLB);
+        stage_turn = game.play_gameturn;
+        stage = 2;
+        SYNCLOG("World set piece playtest: spawned %d creatures (level %d, circle %d) for player %d at entrance (no heart)",
+            spawned, team_lvl, circle, (int)p);
+    }
+    /* A late join packet can overwrite the initial jump during paging.
+     * Check once after the first streamed view settles. */
+    if (stage == 2 || (stage == 3 && game.play_gameturn >= stage_turn+24))
+    {
+        MapSlabCoord cx, cy;
+        const TbBool court=!strcmp(want,"Citadel_of_the_Last_Eclipse");
+        if (world_engine_slab(sx0 + piece_w / 2 - (court ? 0 : 1), sy0 + piece_h - (court ? 18 : 11), &cx, &cy))
+        {
+            const MapCoord cam_x = subtile_coord_center(slab_subtile_center(cx));
+            const MapCoord cam_y = subtile_coord_center(slab_subtile_center(cy));
+            if (owner_user >= 0)
+            {
+                struct UserState *u = get_user_state(owner_user);
+                if (!user_state_invalid(u))
+                {
+                    if (u->instance_num == PI_HeartZoom || u->instance_num == PI_HeartZoomOut)
+                        set_user_instance((NetUserId)owner_user, PI_Unset, true);
+                    u->view_type = PVT_DungeonTop;
+                    u->init_flags &= ~(UsrIF_KeyboardInputDisabled | UsrIF_MouseInputDisabled);
+                    if (stage==3 && labs(u->dungeon_camera.x-cam_x)<20*COORD_PER_SLB &&
+                        labs(u->dungeon_camera.y-cam_y)<20*COORD_PER_SLB)
+                    {
+                        stage=4;
+                        return;
+                    }
+                    if (court) u->dungeon_camera.zoom[false]=2080;
+                    u->dungeon_camera.x = cam_x;
+                    u->dungeon_camera.y = cam_y;
+                    user_camera_jump((NetUserId)owner_user, CJmp_Pose);
+                }
+            }
+            if (!netstate_dedicated())
+                world_user_view_to(cam_x, cam_y);
+            stage = (court && stage==2 && owner_user>=0) ? 3 : 4;
+        }
+    }
+}
+
 /******************************************************************************/
 /* the endless rules, for the scripts (world_setpiece_script.c) */
 ThingModel world_setpiece_object_endless(ThingModel model)
@@ -2214,32 +2941,866 @@ SlabKind world_setpiece_slab_endless(SlabKind kind)
 }
 
 /******************************************************************************/
-/* the scripts: each placed piece with one, every SP_SCRIPT_EVERY turns while its ground is loaded */
+/* hero breakable wards and stronghold objectives on placed set pieces */
+static ThingIndex sp_sh_targets[SP_MAX_HGOALS * 8];
+static int sp_sh_ntargets;
+
+static uint16_t sp_hero_full_hp(int kind)
+{
+    static const uint16_t hp[ShO_COUNT] = {480, 340, 320, 400, 370, 320, 610};
+    return (kind >= 0 && kind < ShO_COUNT) ? hp[kind] : 320;
+}
+
+static TbBool sp_hero_keeper_owner(int player)
+{
+    return (player >= 0) && (player < PLAYERS_COUNT) && (player != PLAYER_GOOD) && (player != game.neutral_player_num);
+}
+
+static struct SpHeroState *sp_hero_ensure(struct SpState *st, const struct SpPiece *p)
+{
+    if (st->hero == NULL)
+    {
+        st->hero = (struct SpHeroState *)calloc(1, sizeof(struct SpHeroState));
+        if (st->hero == NULL)
+            return NULL;
+    }
+    if (!st->hero->ready)
+    {
+        for (int i = 0; i < p->nhgoals && i < SP_MAX_HGOALS; i++)
+            st->hero->hp[i] = sp_hero_full_hp(p->hgoals[i].kind);
+        st->hero->ready = 1;
+    }
+    return st->hero;
+}
+
+static struct Thing *sp_hero_heart_at(MapSlabCoord sx, MapSlabCoord sy)
+{
+    struct Map *block = get_map_block_at(slab_subtile_center(sx), slab_subtile_center(sy));
+    if (map_block_invalid(block))
+        return INVALID_THING;
+    int guard = 0;
+    for (ThingIndex i = get_mapwho_thing_index(block); i && ++guard <= THINGS_COUNT;)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t))
+            break;
+        if (t->class_id == TCls_Object && t->owner == PLAYER_GOOD && thing_is_dungeon_heart(t))
+            return t;
+        i = t->next_on_mapblk;
+    }
+    return INVALID_THING;
+}
+
+static TbBool sp_hero_goal_done(const struct SpHeroGoal *g, const struct SpHeroState *hs, int idx)
+{
+    if (hs->hp[idx] == 0)
+        return true;
+    return (g->kind == ShO_Fountain) && (hs->extra[idx] != 0);
+}
+
+static TbBool sp_hero_group_goals_alive(const struct SpPiece *p, const struct SpHeroState *hs, uint8_t group)
+{
+    for (int i = 0; i < p->nhgoals && i < SP_MAX_HGOALS; i++)
+    {
+        if (group != 0 && p->hgoals[i].group != group)
+            continue;
+        if (!sp_hero_goal_done(&p->hgoals[i], hs, i))
+            return true;
+    }
+    return false;
+}
+
+static PlayerNumber sp_keeper_player(const struct SpState *st, const struct SpPiece *p, int keeper_idx)
+{
+    if (keeper_idx < 0 || keeper_idx >= p->nkeepers)
+        return -1;
+    const struct SpKeeper *pk = &p->keepers[keeper_idx];
+    const int64_t whx = st->x0 + pk->hx, why = st->y0 + pk->hy;
+    for (PlayerNumber pl = 0; pl < PLAYERS_COUNT; pl++)
+    {
+        struct WorldKeeperInfo info;
+        if (world_keeper_of_player(pl, &info) && info.heart_x == whx && info.heart_y == why)
+            return pl;
+    }
+    MapSlabCoord hx, hy;
+    if (world_engine_slab(whx, why, &hx, &hy))
+    {
+        const PlayerNumber owner = slabmap_owner(get_slabmap_block(hx, hy));
+        if ((owner != game.neutral_player_num) && (owner != PLAYER_GOOD))
+            return owner;
+    }
+    return -1;
+}
+
+static TbBool sp_piece_enemy_owner(const struct SpState *st, const struct SpPiece *p, PlayerNumber owner)
+{
+    if (p->eclipse)
+        return owner == PLAYER_GOOD || undead_keeper(owner);
+    if (sp_black(p))
+    {
+        const PlayerNumber kp = sp_keeper_player(st, p, 0);
+        return (kp >= 0) ? (owner == kp) : undead_keeper(owner);
+    }
+    return owner == PLAYER_GOOD;
+}
+
+static TbBool sp_hero_group_alive(const struct SpState *st, const struct SpPiece *p, const struct SpHeroState *hs, uint8_t group)
+{
+    if (p->eclipse)
+    {
+        if (group == 255) return world_seek_slots() != 31;
+        /* Trials require actual deaths, even if the defenders leave or freeze. */
+        if (!st->run || (group == 0 && st->run->flags[2][0] != 7) ||
+            (group == 2 && !(st->run->flags[2][0] & 1)) ||
+            (group == 3 && !(st->run->flags[2][0] & 2))) return true;
+    }
+    if (sp_hero_group_goals_alive(p, hs, group))
+        return true;
+    for (int c = 0; c < p->nhclears && c < SP_MAX_HCLEARS; c++)
+    {
+        if (group != 0 && p->hclears[c].group != group)
+            continue;
+        if (!(hs->clears_done & (uint16_t)(1u << c)))
+            return true;
+    }
+    if (group == 0 && sp_black(p) && p->wards.count > 0)
+    {
+        const PlayerNumber kp = sp_keeper_player(st, p, 0);
+        if (kp < 0 || undead_castle_wards_alive(kp))
+            return true;
+    }
+    return false;
+}
+
+static TbBool sp_hero_box_loaded(const struct SpState *st, int x1, int y1, int x2, int y2)
+{
+    MapSlabCoord ex, ey;
+    /* Sample every <=12 slabs (< one 16-slab chunk) across the entire box plus all four corners so a frozen
+     * interior chunk can never produce a false-zero Hero count. */
+    for (int y = y1; y <= y2; y += 12)
+        for (int x = x1; x <= x2; x += 12)
+            if (!world_engine_slab(st->x0 + x, st->y0 + y, &ex, &ey))
+                return false;
+    return world_engine_slab(st->x0 + x2, st->y0 + y1, &ex, &ey) &&
+        world_engine_slab(st->x0 + x1, st->y0 + y2, &ex, &ey) &&
+        world_engine_slab(st->x0 + x2, st->y0 + y2, &ex, &ey);
+}
+
+static int sp_hero_count_in_box(const struct SpState *st, const struct SpPiece *p, int x1, int y1, int x2, int y2)
+{
+    int count = 0;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex id = list->index; id && ++guard <= THINGS_COUNT;)
+    {
+        const struct Thing *t = thing_get(id);
+        if (thing_is_invalid(t))
+            break;
+        id = t->next_of_class;
+        if (!sp_piece_enemy_owner(st, p, t->owner) || t->health <= 0 || creature_is_dying(t) || creature_is_being_unconscious(t))
+            continue;
+        int64_t wx, wy;
+        world_slab_to_world(subtile_slab(t->mappos.x.stl.num), subtile_slab(t->mappos.y.stl.num), &wx, &wy);
+        if (wx >= st->x0 + x1 && wx <= st->x0 + x2 && wy >= st->y0 + y1 && wy <= st->y0 + y2)
+            count++;
+    }
+    return count;
+}
+
+static void sp_hero_seals_apply(struct SpState *st, const struct SpPiece *p)
+{
+    if (st->hero == NULL || p->nhseals <= 0)
+        return;
+    for (int j = 0; j < p->nhseals && j < SP_MAX_HGOALS; j++)
+    {
+        const struct SpHeroSeal *s = &p->hseals[j];
+        MapSlabCoord sx, sy;
+        if (!world_engine_slab(st->x0 + s->x, st->y0 + s->y, &sx, &sy))
+            continue;
+        const uint32_t bit = 1u << (unsigned)j;
+        const TbBool still_alive = sp_hero_group_alive(st, p, st->hero, s->group);
+        const TbBool locked = still_alive && !(st->hero->seals_opened & bit);
+        struct Thing *door = get_door_for_position(slab_subtile_center(sx), slab_subtile_center(sy));
+        if (thing_exists(door) && sp_piece_enemy_owner(st, p, door->owner))
+        {
+            if (p->eclipse && eclipse_door_bay(door))
+            {
+                /* A single saved clock per portcullis, including when its bays
+                 * straddle a chunk boundary. Damage callbacks may also visit
+                 * this routine, so advance time only in eclipse_turn. */
+                if (!st->run) continue;
+                int32_t *step = &st->run->flags[3][s->y==58];
+                if (!locked && !*step) *step = 1;
+                if (*step)
+                    st->hero->seals_opened |= bit;
+                set_eclipse_door_step(door,*step);
+                continue;
+            }
+            if (locked)
+            {
+                seal_objective_door(door);
+                /* The Last Eclipse uses the Undead blue field on every
+                 * objective door. The wide gates manage it during their lift. */
+                if (p->eclipse)
+                    door->flags |= TAF_Sealed;
+            }
+            else
+            {
+                door->flags &= ~(TAF_ShSealed | TAF_Sealed);
+                if (!(st->hero->seals_opened & bit))
+                {
+                    st->hero->seals_opened |= bit;
+                    destroy_door(door);
+                }
+            }
+        }
+        struct Thing *heart = sp_hero_heart_at(sx, sy);
+        if (thing_exists(heart))
+        {
+            if (still_alive)
+                heart->flags |= TAF_ShSealed;
+            else
+            {
+                heart->flags &= ~TAF_ShSealed;
+                st->hero->seals_opened |= bit;
+            }
+        }
+    }
+}
+
+static void sp_promote_midguard(struct Thing *t, TbBool fresh)
+{
+    if (t->flags & TAF_ShCaptain) return;
+    struct CreatureControl *cc = creature_control_get_from_thing(t);
+    if (!creature_control_invalid(cc))
+    {
+        cc->max_health = (HitPoints)(cc->max_health * 5 / 2);
+        if (fresh) t->health = cc->max_health;
+    }
+    const uint32_t cur_sz = (t->sprite_size > 0) ? (uint32_t)t->sprite_size : (uint32_t)game.conf.crtr_conf.sprite_size;
+    const uint32_t big_sz = min(cur_sz * 135u / 100u, 900u);
+    t->sprite_size = (uint16_t)big_sz;
+    t->flags |= TAF_ShCaptain;
+}
+
+static void sp_hero_promote_midguards(const struct SpState *st, const struct SpPiece *p)
+{
+    if (p->nhmids <= 0)
+        return;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex id = list->index; id && ++guard <= THINGS_COUNT;)
+    {
+        struct Thing *t = thing_get(id);
+        if (thing_is_invalid(t))
+            break;
+        id = t->next_of_class;
+        if (!sp_piece_enemy_owner(st, p, t->owner) || t->health <= 0 || (t->flags & TAF_ShCaptain))
+            continue;
+        int64_t wx, wy;
+        world_slab_to_world(subtile_slab(t->mappos.x.stl.num), subtile_slab(t->mappos.y.stl.num), &wx, &wy);
+        for (int m = 0; m < p->nhmids && m < SP_MAX_HMIDGUARDS; m++)
+        {
+            const struct SpHeroMidGuard *mg = &p->hmids[m];
+            if (wx >= st->x0 + mg->x1 && wx <= st->x0 + mg->x2 && wy >= st->y0 + mg->y1 && wy <= st->y0 + mg->y2)
+            {
+                sp_promote_midguard(t, true);
+                break;
+            }
+        }
+    }
+}
+
+/* HERO_BOSS reserves PLAYER0 FLAG5 (max HP), FLAG6 (scaled to the arriving army)
+ * and FLAG7 (fifths lost). SPS1 already saves these and the one-shot wave commands.
+ * The transient thing index is rebound after streaming, never persisted. */
+static struct SpState *sp_boss_site(const struct Thing *t)
+{
+    if (!t || !(t->flags & TAF_ShCaptain) || t->class_id != TCls_Creature || t->owner != PLAYER_GOOD)
+        return NULL;
+    for (int i = 0; i < sp_state_count; i++)
+    {
+        struct SpState *st = &sp_states[i];
+        if (st->boss_idx != t->index || !st->run)
+            continue;
+        const int pi = sp_find(st->piece);
+        if (pi >= 0 && sp_pieces[pi].hero_boss == t->model)
+            return st;
+    }
+    return NULL;
+}
+
+#include "world_lionheart.inc"
+
+static int eclipse_boss(const struct Thing *t);
+
+TbBool world_setpiece_is_boss(const struct Thing *t)
+{
+    return world_lion_stage(t) || eclipse_boss(t) >= 0 || sp_boss_site(t) != NULL;
+}
+
+void world_setpiece_boss_died(const struct Thing *t)
+{
+    if (world_lion_knight(t))
+    {
+        int32_t *f = lion_flags();
+        if (f) f[LionGuards] |= 1 << (creature_control_get_from_thing(t)->party.original_objective - SH_LION_KNIGHT);
+        return;
+    }
+    const int trial = eclipse_boss(t);
+    if (trial >= 0 && sp_states[eclipse_index].run)
+    {
+        sp_states[eclipse_index].run->flags[2][0] |= 1 << trial;
+        return;
+    }
+    struct SpState *st = sp_boss_site(t);
+    if (st)
+    {
+        st->run->flags[0][7] = -1; /* Queue death until the script tick. */
+        st->boss_idx = 0;
+    }
+}
+
+static void sp_hero_boss_turn(struct SpState *st, const struct SpPiece *p)
+{
+    if (!p->hero_boss || !st->run || st->run->flags[0][7] >= 5)
+        return;
+    int32_t *flags = st->run->flags[0];
+    if (flags[7] == -1)
+    {
+        flags[7] = 5;
+        return;
+    }
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    struct Thing *boss = NULL;
+    int64_t team = 0;
+    long strongest = 0;
+    ThingIndex id = list->index;
+    for (uint32_t n = 0; id && n < list->count; n++)
+    {
+        struct Thing *t = thing_get(id);
+        if (thing_is_invalid(t))
+            break;
+        id = t->next_of_class;
+        const TbBool candidate = t->owner == PLAYER_GOOD && t->model == p->hero_boss;
+        if (!candidate && (flags[6] || !world_player_is_human(t->owner) || t->health <= 0 || thing_is_picked_up(t)))
+            continue;
+        int64_t x, y;
+        world_slab_to_world(subtile_slab(t->mappos.x.stl.num), subtile_slab(t->mappos.y.stl.num), &x, &y);
+        x -= st->x0;
+        y -= st->y0;
+        if (candidate)
+        {
+            if (x >= 0 && y >= 0 && x < p->w && y < p->h)
+                boss = t;
+        }
+        else if (x >= p->hhx1 && x <= p->hhx2 && y >= p->hhy1 && y <= p->hhy2 + 8)
+        {
+            const struct CreatureControl *cc = creature_control_get_from_thing(t);
+            if (!creature_control_invalid(cc))
+            {
+                team += cc->max_health;
+                strongest = max(strongest, cc->max_health);
+            }
+        }
+    }
+    if (!boss || boss->health <= 0)
+        return; /* Frozen chunks and death animations never count as a kill. */
+    st->boss_idx = boss->index;
+    if (!flags[6] && (team || boss->health < flags[5]))
+    {
+        /* A ranged hit from outside the room also locks the scale. Never heal damage on entry. */
+        if (team && boss->health >= flags[5])
+            flags[5] = 0;
+        flags[6] = 1;
+    }
+    flags[5] = world_boss_prepare_guard(boss, team, strongest, flags[5]);
+    if (flags[5] > 0)
+    {
+        const int lost = (int)(5LL * (flags[5] - boss->health) / flags[5]);
+        flags[7] = max(flags[7], lost);
+    }
+}
+
+static void sp_hero_update_clears_and_heart(struct SpState *st, const struct SpPiece *p, struct SpHeroState *hs)
+{
+    /* Check last tick's phase before the script gets its chance to summon the last pair. */
+    const TbBool boss_done = !p->hero_boss || (st->run && st->run->flags[0][7] == 5);
+    sp_hero_boss_turn(st, p);
+    sp_hero_promote_midguards(st, p);
+    for (int c = 0; c < p->nhclears && c < SP_MAX_HCLEARS; c++)
+    {
+        const uint16_t bit = (uint16_t)(1u << c);
+        if (hs->clears_done & bit)
+            continue;
+        const struct SpHeroClear *cl = &p->hclears[c];
+        if (!sp_hero_box_loaded(st, cl->x1, cl->y1, cl->x2, cl->y2))
+            continue;
+        const int alive = sp_hero_count_in_box(st, p, cl->x1, cl->y1, cl->x2, cl->y2);
+        if (alive > 0)
+            hs->clears_seen |= bit;
+        else if (hs->clears_seen & bit)
+            hs->clears_done |= bit;
+    }
+    const ThingModel eye_model = (p->neyeshields > 0) ? (ThingModel)get_id(object_desc, "SCAVENGE_EYE") : 0;
+    const PlayerNumber kp = sp_black(p) ? sp_keeper_player(st, p, 0) : PLAYER_GOOD;
+    for (int e = 0; e < p->neyeshields && e < SP_MAX_EYE_SHIELDS; e++)
+    {
+        const uint8_t bit = (uint8_t)(1u << e);
+        const struct SpEyeShield *es = &p->eyeshields[e];
+        MapSlabCoord ex, ey;
+        struct Thing *eye = (eye_model > 0 && kp >= 0 && world_engine_slab(st->x0 + es->ex, st->y0 + es->ey, &ex, &ey))
+            ? get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(ex), slab_subtile_center(ey), eye_model, kp)
+            : INVALID_THING;
+        if (!(hs->eye_open & bit))
+        {
+            if (thing_exists(eye) && eye->health > 0)
+                eye->flags |= TAF_HeartShield;
+            if (sp_hero_box_loaded(st, es->x1, es->y1, es->x2, es->y2))
+            {
+                const int alive = sp_hero_count_in_box(st, p, es->x1, es->y1, es->x2, es->y2);
+                if (alive > 0)
+                    hs->eye_seen |= bit;
+                else if (hs->eye_seen & bit)
+                {
+                    hs->eye_open |= bit;
+                    if (thing_exists(eye))
+                    {
+                        eye->flags &= ~TAF_HeartShield;
+                        create_effect(&eye->mappos, TngEff_RoomSparkeMedium, eye->owner);
+                    }
+                    SYNCLOG("World: set piece %s: Eye Stalk (%u,%u) room cleared, shield orb dissipates",
+                        p->name, (unsigned)es->ex, (unsigned)es->ey);
+                }
+            }
+        } else if (thing_exists(eye))
+        {
+            eye->flags &= ~TAF_HeartShield;
+        }
+    }
+    if (p->has_heart_shield)
+    {
+        MapSlabCoord hx, hy;
+        struct Thing *heart = world_engine_slab(st->x0 + p->hhx, st->y0 + p->hhy, &hx, &hy) ? sp_hero_heart_at(hx, hy) : INVALID_THING;
+        if (!hs->heart_open)
+        {
+            if (thing_exists(heart))
+                heart->flags |= TAF_HeartShield;
+            if (sp_hero_box_loaded(st, p->hhx1, p->hhy1, p->hhx2, p->hhy2))
+            {
+                const int alive = sp_hero_count_in_box(st, p, p->hhx1, p->hhy1, p->hhx2, p->hhy2);
+                if (alive > 0)
+                    hs->heart_seen = 1;
+                else if (boss_done && hs->heart_seen && !sp_hero_group_alive(st, p, hs, 0))
+                {
+                    hs->heart_open = 1;
+                    if (thing_exists(heart))
+                    {
+                        heart->flags &= ~TAF_HeartShield;
+                        create_effect(&heart->mappos, TngEff_RoomSparkeMedium, PLAYER_GOOD);
+                    }
+                    SYNCLOG("World: set piece %s: Heart Sanctum cleared, shield orb dissipates", p->name);
+                }
+            }
+        } else if (thing_exists(heart))
+        {
+            heart->flags &= ~TAF_HeartShield;
+        }
+    }
+}
+
+static void sp_hero_sync_script_flags(struct SpState *st, const struct SpPiece *p, const struct SpHeroState *hs)
+{
+    if (st->run == NULL)
+        return;
+    /* Mirror group key-object completion to PLAYER_GOOD FLAG1..7 (stops continuous Hero Portal spawners),
+     * and full Citadel objective completion to PLAYER_GOOD FLAG0 (and PLAYER7 FLAG0 for Undead castles). */
+    const int all_done = sp_hero_group_alive(st, p, hs, 0) ? 0 : 1;
+    st->run->flags[PLAYER_GOOD][0] = all_done;
+    if (sp_black(p))
+        st->run->flags[7][0] = all_done;
+    for (int g = 1; g < SPS_FLAGS; g++)
+        st->run->flags[PLAYER_GOOD][g] = sp_hero_group_goals_alive(p, hs, (uint8_t)g) ? 0 : 1;
+}
+
+static void sp_hero_cage_release(struct SpHeroState *hs, int idx, MapSlabCoord sx, MapSlabCoord sy, int level)
+{
+    while (hs->extra[idx] < 2 && creature_count_below_map_limit(0))
+    {
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile(sx, hs->extra[idx] * 2));
+        pos.y.val = subtile_coord_center(slab_subtile_center(sy));
+        pos.z.val = get_floor_height_at(&pos);
+        const long model = get_id(creature_desc, hs->extra[idx] ? "ORC" : "TROLL");
+        if (model <= 0)
+            break;
+        struct Thing *c = create_thing_at_position_then_move_to_valid_and_add_light(&pos, TCls_Creature,
+            (ThingModel)model, game.neutral_player_num);
+        if (!thing_exists(c))
+            break;
+        init_creature_level(c, level-1);
+        struct CreatureControl *cc = creature_control_get_from_thing(c);
+        if (!creature_control_invalid(cc))
+            cc->party.original_objective = SH_FREED;
+        hs->extra[idx]++;
+    }
+}
+
+static void sp_hero_fountain(struct SpHeroState *hs, int idx, MapSlabCoord sx, MapSlabCoord sy)
+{
+    static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+    if (!hs->extra[idx])
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            const int player = slabmap_owner(get_slabmap_block(sx + dx[i], sy + dy[i]));
+            if (!sp_hero_keeper_owner(player))
+                continue;
+            int held = 0;
+            for (int j = 0; j < 4; j++)
+                held += (slabmap_owner(get_slabmap_block(sx + dx[j], sy + dy[j])) == player) ? 1 : 0;
+            if (held >= 3)
+            {
+                hs->extra[idx] = (uint8_t)(player + 1);
+                break;
+            }
+        }
+    }
+    if ((game.play_gameturn % 24) != 0)
+        return;
+    const int target_owner = hs->extra[idx] ? (int)hs->extra[idx] - 1 : PLAYER_GOOD;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    int limit = (int)list->count + 1;
+    for (ThingIndex id = list->index; id && --limit >= 0;)
+    {
+        struct Thing *t = thing_get(id);
+        if (thing_is_invalid(t))
+            break;
+        id = t->next_of_class;
+        if (t->owner != target_owner || t->health <= 0 || thing_is_picked_up(t))
+            continue;
+        struct CreatureControl *cc = creature_control_get_from_thing(t);
+        if (creature_control_invalid(cc) || t->health >= cc->max_health || creature_is_kept_in_custody(t))
+            continue;
+        const int dist = abs(subtile_slab(t->mappos.x.stl.num) - sx) + abs(subtile_slab(t->mappos.y.stl.num) - sy);
+        if (dist <= 3)
+            apply_health_to_thing_and_display_health(t, max(1L, cc->max_health * 4 / 100));
+    }
+}
+
+static struct Thing *sp_hero_materialise(const struct SpHeroGoal *g, MapSlabCoord sx, MapSlabCoord sy, uint16_t hp, uint8_t keeper)
+{
+    static const char *const art[ShO_COUNT] = {"SH_SWORD", "SH_STANDARD", "SH_BELL", "SH_FOUNTAIN", "SH_RACK", "SH_CAGE", "SH_ALTAR"};
+    const long model = get_id(object_desc, "STATUE2");
+    if (model <= 0 || g->kind >= ShO_COUNT)
+        return INVALID_THING;
+    const MapSubtlCoord x = slab_subtile_center(sx), y = slab_subtile_center(sy);
+    struct Thing *t = get_object_at_subtile_of_model_and_owned_by(x, y, (ThingModel)model, -1);
+    if (!hp)
+    {
+        if (thing_exists(t) && (t->flags & TAF_ShObjective))
+            t->health = -1;
+        return INVALID_THING;
+    }
+    if (thing_is_invalid(t))
+    {
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(x);
+        pos.y.val = subtile_coord_center(y);
+        pos.z.val = get_floor_height_at(&pos);
+        t = create_object(&pos, (ThingModel)model, PLAYER_GOOD, -1);
+        if (thing_is_invalid(t))
+            return INVALID_THING;
+    }
+    const PlayerNumber owner = keeper ? (PlayerNumber)(keeper - 1) : PLAYER_GOOD;
+    if (!(t->flags & TAF_ShObjective) || t->owner != owner || (keeper && t->anim_sprite != get_anim_id_("SH_TAINTED")))
+    {
+        t->owner = owner;
+        const int anim = get_anim_id_(keeper ? "SH_TAINTED" : art[g->kind]);
+        if (anim > 0)
+            set_thing_animation(t, anim, 160);
+    }
+    t->flags |= TAF_ShObjective;
+    t->valuable.unusedparam = g->kind;
+    t->valuable.gold_stored = sp_hero_full_hp(g->kind);
+    t->movement_flags |= TMvF_Immobile;
+    t->health = hp;
+    t->sprite_size = 260;
+    t->solid_size_xy = t->clipbox_size_xy = 176;
+    t->solid_size_z = t->clipbox_size_z = 384;
+    if (sp_sh_ntargets < (int)(sizeof(sp_sh_targets) / sizeof(sp_sh_targets[0])))
+        sp_sh_targets[sp_sh_ntargets++] = t->index;
+    return t;
+}
+
+#include "world_eclipse.inc"
+
+static void sp_hero_turn_one(struct SpState *st, const struct SpPiece *p)
+{
+    if (p->nhgoals <= 0 && p->nhseals <= 0 && p->nhclears <= 0 && p->nhmids <= 0 && p->neyeshields <= 0 && !p->has_heart_shield)
+        return;
+    struct SpHeroState *hs = sp_hero_ensure(st, p);
+    if (hs == NULL)
+        return;
+    if (p->eclipse && st->run) eclipse_turn(st,p,hs);
+    sp_hero_update_clears_and_heart(st, p, hs);
+    sp_hero_seals_apply(st, p);
+    for (int i = 0; i < p->nhgoals && i < SP_MAX_HGOALS; i++)
+    {
+        const struct SpHeroGoal *g = &p->hgoals[i];
+        MapSlabCoord sx, sy;
+        if (!world_engine_slab(st->x0 + g->x, st->y0 + g->y, &sx, &sy))
+            continue;
+        if (g->kind == ShO_Cage && hs->hp[i] == 0)
+            sp_hero_cage_release(hs, i, sx, sy, 5);
+        if (g->kind == ShO_Fountain && hs->hp[i] > 0)
+            sp_hero_fountain(hs, i, sx, sy);
+        struct Thing *target = sp_hero_materialise(g, sx, sy, hs->hp[i], (g->kind == ShO_Fountain) ? hs->extra[i] : 0);
+        if ((p->guarded_wards & (1u << i)) && thing_exists(target))
+        {
+            TbBool guarded = false;
+            for (int c = 0; c < p->nhclears; c++)
+                if (p->hclears[c].group == g->group && !(hs->clears_done & (1u << c)))
+                    guarded = true;
+            if (guarded)
+                target->flags |= TAF_HeartShield | TAF_ShSealed;
+            else
+                target->flags &= ~(TAF_HeartShield | TAF_ShSealed);
+        }
+    }
+    sp_hero_sync_script_flags(st, p, hs);
+}
+
+long world_setpiece_sh_damage(struct Thing *t, long hit)
+{
+    if (!sp_active() || hit <= 0 || !thing_exists(t) || t->health <= 0 || (t->flags & TAF_ShSealed))
+        return 0;
+    int64_t wx, wy;
+    world_slab_to_world(subtile_slab(t->mappos.x.stl.num), subtile_slab(t->mappos.y.stl.num), &wx, &wy);
+    for (int n = 0; n < sp_state_count; n++)
+    {
+        struct SpState *st = &sp_states[n];
+        if (st->piece == 0 || st->hero == NULL)
+            continue;
+        const int pi = sp_find(st->piece);
+        if (pi < 0)
+            continue;
+        const struct SpPiece *p = sp_site(pi, st->rx, st->ry);
+        if (p == NULL || p->nhgoals <= 0)
+            continue;
+        if (wx < st->x0 || wy < st->y0 || wx >= st->x0 + p->w || wy >= st->y0 + p->h)
+            continue;
+        const int64_t lx = wx - st->x0, ly = wy - st->y0;
+        for (int i = 0; i < p->nhgoals && i < SP_MAX_HGOALS; i++)
+        {
+            const struct SpHeroGoal *g = &p->hgoals[i];
+            if (g->x != lx || g->y != ly || st->hero->hp[i] == 0)
+                continue;
+            const long dealt = min(hit, (long)st->hero->hp[i]);
+            st->hero->hp[i] = (uint16_t)(st->hero->hp[i] - dealt);
+            t->health = st->hero->hp[i];
+            t->last_turn_damaged = game.play_gameturn;
+            if (t->health > 0)
+                return dealt;
+            create_effect(&t->mappos, TngEff_ImpSpangleYellow, PLAYER_GOOD);
+            t->health = -1;
+            sp_hero_seals_apply(st, p);
+            sp_hero_sync_script_flags(st, p, st->hero);
+            if (g->kind == ShO_Cage)
+            {
+                MapSlabCoord sx, sy;
+                if (world_engine_slab(wx, wy, &sx, &sy))
+                    sp_hero_cage_release(st->hero, i, sx, sy, 5);
+            }
+            return dealt;
+        }
+    }
+    return 0;
+}
+
+struct Thing *world_setpiece_sh_target(struct Thing *c, struct Thing *best, long *best_dist)
+{
+    if (!sp_active() || c == NULL || c->owner == PLAYER_GOOD)
+        return best;
+    /* The ossuary and the pens are hostile to white troops, but should
+     * never complete the player's objectives in an unattended wing. */
+    if (eclipse_index >= 0 && !world_player_is_human(c->owner))
+    {
+        int64_t x,y;
+        world_slab_to_world(subtile_slab(c->mappos.x.stl.num),subtile_slab(c->mappos.y.stl.num),&x,&y);
+        if (world_eclipse_reserved(x,y,0)) return best;
+    }
+    long distance = (best_dist != NULL) ? *best_dist : 12 * COORD_PER_STL;
+    for (int i = 0; i < sp_sh_ntargets; i++)
+    {
+        struct Thing *t = thing_get(sp_sh_targets[i]);
+        if (!thing_exists(t) || !(t->flags & TAF_ShObjective) || (t->flags & TAF_ShSealed) ||
+            t->health <= 0 || !players_are_enemies(c->owner, t->owner))
+            continue;
+        const long d = get_2d_distance(&c->mappos, &t->mappos);
+        if (d < distance && creature_can_have_combat_with_object(c, t, d, 1, 0) != AttckT_Unset)
+        {
+            distance = d;
+            best = t;
+        }
+    }
+    if (best_dist != NULL)
+        *best_dist = distance;
+    return best;
+}
+
+TbBool world_setpiece_hero_ward_info(const char *name, int64_t *x0, int64_t *y0, int *w, int *h, int *nwards, int *nseals)
+{
+    if (!sp_active())
+        return false;
+    for (int n = 0; n < sp_state_count; n++)
+    {
+        const struct SpState *st = &sp_states[n];
+        if (st->piece == 0)
+            continue;
+        const int pi = sp_find(st->piece);
+        if (pi < 0)
+            continue;
+        const struct SpPiece *p = sp_site(pi, st->rx, st->ry);
+        if (p == NULL)
+            continue;
+        if (name != NULL && name[0] != 0 && strcmp(p->name, name) != 0)
+            continue;
+        if (!p->crowns && p->nhgoals <= 0 && p->nhseals <= 0 && p->wards.count <= 0 && p->neyeshields <= 0)
+            continue;
+        int eyes = 0, useals = 0;
+        for (int wi = 0; wi < p->wards.count && wi < UD_POINTS; wi++)
+            if (p->wards.point[wi].door) useals++; else eyes++;
+        if (x0) *x0 = st->x0;
+        if (y0) *y0 = st->y0;
+        if (w) *w = p->w;
+        if (h) *h = p->h;
+        if (nwards) *nwards = p->nhgoals + eyes;
+        if (nseals) *nseals = p->nhseals + useals;
+        return true;
+    }
+    return false;
+}
+
+TbBool world_setpiece_hero_finish_remaining(const char *name)
+{
+    if (!sp_active())
+        return false;
+    for (int n = 0; n < sp_state_count; n++)
+    {
+        struct SpState *st = &sp_states[n];
+        if (st->piece == 0)
+            continue;
+        const int pi = sp_find(st->piece);
+        if (pi < 0)
+            continue;
+        const struct SpPiece *p = sp_site(pi, st->rx, st->ry);
+        if (p == NULL || (name != NULL && name[0] != 0 && strcmp(p->name, name) != 0))
+            continue;
+        struct SpHeroState *hs = sp_hero_ensure(st, p);
+        if (hs == NULL)
+            return false;
+        for (int i = 0; i < p->nhgoals && i < SP_MAX_HGOALS; i++)
+            hs->hp[i] = 0;
+        for (int c = 0; c < p->nhclears && c < SP_MAX_HCLEARS; c++)
+            hs->clears_done |= (uint16_t)(1u << c);
+        if (sp_black(p) && p->wards.count > 0)
+        {
+            const PlayerNumber kp = sp_keeper_player(st, p, 0);
+            if (kp >= 0)
+                undead_castle_finish_wards(kp);
+        }
+        sp_hero_seals_apply(st, p);
+        sp_hero_sync_script_flags(st, p, hs);
+        return true;
+    }
+    return false;
+}
+
+static TbBool sp_piece_any_loaded(const struct SpState *st, const struct SpPiece *p)
+{
+    MapSlabCoord ex, ey;
+    /* Step at most 24 slabs (< one 32-slab chunk) so ANY loaded chunk inside a 200x200 piece is detected */
+    for (int y = p->cy1; y <= p->cy2; y += 24)
+        for (int x = p->cx1; x <= p->cx2; x += 24)
+            if (world_engine_slab(st->x0 + x, st->y0 + y, &ex, &ey))
+                return true;
+    return world_engine_slab(st->x0 + p->cx2, st->y0 + p->cy2, &ex, &ey);
+}
+
+/******************************************************************************/
+/* the scripts & hero wards: each placed piece, every SP_SCRIPT_EVERY turns while its ground is loaded */
+/* Bind bearings and Key drops to authored identities, not arbitrary maps in the same ring. */
+TbBool world_seek_site(int circle, int64_t *x, int64_t *y)
+{
+    static const char *const names[] = {
+        "Keep_of_the_Thorn_Crown", "Citadel_of_the_Gilded_Sun", "Sanctum_of_the_Crimson_Pale",
+        "Castle_of_the_Cinder_Crown", "War_of_the_Five_Crowns"
+    };
+    if (!sp_active() || circle < 4 || circle > 8) return false;
+    sp_load_pieces();
+    for (int i = 0; i < sp_authored; ++i)
+    {
+        const struct SpPiece *p = &sp_pieces[i];
+        if (!p->once || p->cmin != circle || strcmp(p->name, names[circle-4])) continue;
+        for (int j = 0; j < sp_state_count; ++j)
+        {
+            const struct SpState *st = &sp_states[j];
+            if (st->piece != p->hash) continue;
+            if (p->crowns) {
+                *x = st->x0 + p->w/2;
+                *y = st->y0 + p->h/2;
+            } else if (p->has_heart_shield) {
+                *x = st->x0 + p->hhx;
+                *y = st->y0 + p->hhy;
+            } else if (p->nkeepers == 1) {
+                *x = st->x0 + p->keepers[0].hx;
+                *y = st->y0 + p->keepers[0].hy;
+            } else return false;
+            return true;
+        }
+        break;
+    }
+    return false;
+}
+
+#include "world_crowns.inc"
 #define SP_SCRIPT_EVERY 4
 
 void world_setpieces_turn(void)
 {
-    if (!sp_active() || (sp_state_count <= 0) || ((game.play_gameturn % SP_SCRIPT_EVERY) != 0))
+    /* mp: server */
+    if (!sp_active() || netstate_is_client() || (sp_state_count <= 0) || ((game.play_gameturn % SP_SCRIPT_EVERY) != 0))
         return;
+    lion_death_playtest(); /* test switch KFX_LION_DEATH_PLAY */
+    sp_sh_ntargets = 0;
+    crown_near = crown_ready = false;
     for (int n = 0; n < sp_state_count; n++)
     {
         struct SpState *st = &sp_states[n];
         const int pi = (st->piece != 0) ? sp_find(st->piece) : -1;
-        if ((pi < 0) || (sp_pieces[pi].script == NULL))
+        if (pi < 0)
             continue;
-        const struct SpPiece *p = &sp_pieces[pi];
-        MapSlabCoord ex, ey;
-        if (!world_engine_slab(st->x0 + (p->cx1 + p->cx2) / 2, st->y0 + (p->cy1 + p->cy2) / 2, &ex, &ey))
+        const struct SpPiece *p = sp_site(pi, st->rx, st->ry);
+        if (p == NULL)
+            continue;
+        if (!sp_piece_any_loaded(st, p))
             continue; /* its ground is not loaded: it waits */
-        if (st->run == NULL)
-        {
+        if ((p->script != NULL || p->crowns) && st->run == NULL)
             st->run = (struct SpScriptRun *)calloc(1, sizeof(struct SpScriptRun));
-            if (st->run == NULL)
-                continue;
+        if (p->crowns && st->run && n == crown_index)
+        {
+            crown_turn(st, p);
+            continue;
         }
+        if (p->nhgoals > 0 || p->nhseals > 0 || p->nhclears > 0 || p->nhmids > 0 || p->neyeshields > 0 || p->has_heart_shield)
+            sp_hero_turn_one(st, p);
+        if (p->script == NULL || st->run == NULL)
+            continue;
         struct SpScriptPlace pl;
         memset(&pl, 0, sizeof(pl));
         pl.name = p->name;
+        pl.full_circle_level = p->eclipse;
         pl.x0 = st->x0;
         pl.y0 = st->y0;
         pl.w = p->w;
@@ -2257,16 +3818,90 @@ void world_setpieces_turn(void)
                 continue;
             pl.heart_x[pk->player] = st->x0 + pk->hx;
             pl.heart_y[pk->player] = st->y0 + pk->hy;
-            MapSlabCoord hx, hy;
-            if (world_engine_slab(pl.heart_x[pk->player], pl.heart_y[pk->player], &hx, &hy))
-            {
-                const PlayerNumber owner = slabmap_owner(get_slabmap_block(hx, hy));
-                if ((owner != game.neutral_player_num) && (owner != PLAYER_GOOD))
-                    pl.keeper_of[pk->player] = owner;
-            }
+            pl.keeper_of[pk->player] = sp_keeper_player(st, p, k);
         }
         sp_script_run(p->script, &pl, st->run);
     }
+}
+
+/* saves: "SPW1" in XTR2: count, then per region with hero/undead wards/objectives:
+ * rx, ry (int64), ready, seals_opened, clears_seen(u16), clears_done(u16), heart_seen, heart_open, eye_seen, eye_open, extra[32], hp[32] */
+#define SP_WARD_SAVED (16 + 1 + 4 + 8 + SP_MAX_HGOALS + 2 * SP_MAX_HGOALS)
+size_t world_setpiece_wards_save_size(void)
+{
+    size_t n = 0;
+    for (int i = 0; i < sp_state_count; i++)
+        n += (sp_states[i].hero != NULL) ? 1 : 0;
+    return (n > 0) ? 4 + n * SP_WARD_SAVED : 0;
+}
+
+void world_setpiece_wards_save(uint8_t *buf)
+{
+    uint32_t n = 0;
+    uint8_t *b = buf + 4;
+    for (int i = 0; i < sp_state_count; i++)
+    {
+        if (sp_states[i].hero == NULL)
+            continue;
+        const struct SpHeroState *hs = sp_states[i].hero;
+        memcpy(b, &sp_states[i].rx, 8);
+        memcpy(b + 8, &sp_states[i].ry, 8);
+        b[16] = hs->ready;
+        memcpy(b + 17, &hs->seals_opened, 4);
+        memcpy(b + 21, &hs->clears_seen, 2);
+        memcpy(b + 23, &hs->clears_done, 2);
+        b[25] = hs->heart_seen;
+        b[26] = hs->heart_open;
+        b[27] = hs->eye_seen;
+        b[28] = hs->eye_open;
+        memcpy(b + 29, hs->extra, SP_MAX_HGOALS);
+        memcpy(b + 29 + SP_MAX_HGOALS, hs->hp, 2 * SP_MAX_HGOALS);
+        b += SP_WARD_SAVED;
+        n++;
+    }
+    memcpy(buf, &n, 4);
+}
+
+TbBool world_setpiece_wards_load(const uint8_t *buf, size_t len)
+{
+    uint32_t n;
+    if (len < 4)
+        return false;
+    memcpy(&n, buf, 4);
+    if (n > (len - 4) / SP_WARD_SAVED)
+        return false;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        const uint8_t *b = buf + 4 + (size_t)i * SP_WARD_SAVED;
+        int64_t rx, ry;
+        memcpy(&rx, b, 8);
+        memcpy(&ry, b + 8, 8);
+        struct SpState *st = sp_state(rx, ry, false);
+        if (st == NULL)
+            continue;
+        if (st->hero == NULL)
+            st->hero = (struct SpHeroState *)calloc(1, sizeof(struct SpHeroState));
+        if (st->hero != NULL)
+        {
+            st->hero->ready = b[16];
+            memcpy(&st->hero->seals_opened, b + 17, 4);
+            memcpy(&st->hero->clears_seen, b + 21, 2);
+            memcpy(&st->hero->clears_done, b + 23, 2);
+            st->hero->heart_seen = b[25];
+            st->hero->heart_open = b[26];
+            st->hero->eye_seen = b[27];
+            st->hero->eye_open = b[28];
+            memcpy(st->hero->extra, b + 29, SP_MAX_HGOALS);
+            memcpy(st->hero->hp, b + 29 + SP_MAX_HGOALS, 2 * SP_MAX_HGOALS);
+        }
+    }
+    return true;
+}
+
+void world_setpiece_wards_reset(void)
+{
+    sp_sh_ntargets = 0;
+    /* (the hero states go with the regions: world_setpieces_reset) */
 }
 
 /* saves: "SPS1" in XTR2: count, then per region whose piece's script has run: rx, ry (int64), its state */
@@ -2316,8 +3951,10 @@ TbBool world_setpiece_scripts_load(const uint8_t *buf, size_t len)
             continue;
         if (st->run == NULL)
             st->run = (struct SpScriptRun *)calloc(1, sizeof(struct SpScriptRun));
-        if (st->run != NULL)
+        if (st->run != NULL) {
             memcpy(st->run, b + 16, sizeof(struct SpScriptRun));
+            if (eclipse_index>=0 && st==&sp_states[eclipse_index]) lion_bind_rift(st);
+        }
     }
     return true;
 }

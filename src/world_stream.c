@@ -184,6 +184,8 @@
 #include "creature_submerge.h"
 #include "thing_shots.h"
 #include "world_vault.h"
+#include "world_crowns.h"
+#include "world_seek.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -256,8 +258,10 @@ void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
 #define WORLD_EXTRA_LAYOUT 0x3159414Cu   /* "LAY1": each seat's layout plan (world_layout.c) */
 #define WORLD_EXTRA_KEEPERXP 0x3150584Bu /* "KXP1": each world keeper's Pentagram XP while it holds no seat (world_keeper_ai.c) */
 #define WORLD_EXTRA_KEEPERGROW 0x3152474Bu /* "KGR1": each world keeper's growth: meeting day and grants (world_keeper_ai.c) */
+#define WORLD_EXTRA_SEEK 0x314b4553u /* SEK1: Scavenger Room bearings and endgame Keys */
 #define WORLD_EXTRA_SETPIECES 0x32435053u /* "SPC2": the set pieces decided (world_setpiece.c) */
 #define WORLD_EXTRA_SPSCRIPTS 0x31535053u /* "SPS1": the set pieces' scripts (after SPC2) */
+#define WORLD_EXTRA_SPWARDS 0x31575053u /* "SPW1": hero breakable wards/objectives on set pieces (after SPC2) */
 #define WORLD_EXTRA_SOCIAL 0x31434F53u   /* "SOC1": the Social list: players, keepers met, friends, requests (world_social.c) */
 #define WORLD_EXTRA_DIGMARKS 0x314D4744u /* "DGM1": dig marks on ground that is not loaded (world_stream.c, wdm_*) */
 #define WORLD_EXTRA_SIEGECAMPS 0x31504353u /* "SCP1": the camps of Sieges that couldn't get in (world_siegecamp.c) */
@@ -1141,6 +1145,7 @@ enum WorldThingFlags {
     WTF_AwaitingConversion = 0x04, /* creature only, same bit as a corpse laid to rest */
     WTF_RitualHealth = 0x20, /* creature only: saved HP already uses the ritual profile */
     WTF_WaterAmbush = 0x40, /* an authored Sahuagin still waiting when the chunk froze */
+    WTF_SetpieceBoss = 0x01, /* creature only: SPS1 restores its army-scaled cap */
     WTF_Locked = 0x01,
     WTF_Lair = 0x02,       /* creature: z holds its lair's subtile relative to the chunk (x low 16 bits, y high) */
     WTF_LaidToRest = 0x04, /* a dead body in a graveyard */
@@ -1353,9 +1358,22 @@ static TbBool world_place_door(MapSlabCoord x, MapSlabCoord y, PlayerNumber owne
     }
     struct Coord3d pos;
     set_coords_to_slab_center(&pos, x, y);
+    int step = 0;
+    /* An Imp may own the ground under a permanently raised bay. */
+    const int bay = world_eclipse_gate(x,y,&step);
+    if (bay)
+    {
+        angle = 0;
+        model = get_id(door_desc,"STEEL");
+    }
     struct Thing *door = create_door(&pos, model, (unsigned char)angle, owner, 0);
     if (thing_is_invalid(door))
         return false;
+    if (bay)
+    {
+        door->door.opening_counter = 0x80 | bay;
+        set_eclipse_door_step(door,step);
+    }
     do_slab_efficiency_alteration(x, y);
     return true;
 }
@@ -3281,6 +3299,8 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
                 th->flags |= WTF_WaterAmbush;
             if (world_ritual_avatar(thing))
                 th->flags |= WTF_RitualHealth;
+            if (world_setpiece_is_boss(thing) || world_lion_knight(thing))
+                th->flags |= WTF_SetpieceBoss;
             th->extra = undead_keeper(thing->owner) ? undead_post(thing) : cctrl->party.original_objective; /* day-raid heroes: CHeroTsk_AttackEnemies */
             if ((thing->owner == PLAYER_GOOD) && (th->extra > 0) && (cctrl->party.target_plyr_idx > PLAYER0) &&
                 (cctrl->party.target_plyr_idx < PLAYERS_COUNT))
@@ -3934,10 +3954,13 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             world_keepsake_thaw(thing, ext->keepsakes);
         if (th->health > 0)
             thing->health = th->health;
+        if (owner==PLAYER_GOOD && (th->extra & 0xff)>=SH_LION_KNIGHT)
+            world_lion_restore(thing);
         if ((th->extra & 0xff) == SH_AVATAR)
             restore_ritual_health(thing, (th->flags & WTF_RitualHealth) != 0);
         /* (a creature past level 10 stored before the level curve, 2026-12-14, had more health than it has now) */
-        if (!creature_control_invalid(cctrl) && (cctrl->exp_level >= CREATURE_MAX_LEVEL) && (thing->health > cctrl->max_health))
+        if (!(th->flags & WTF_SetpieceBoss) && !creature_control_invalid(cctrl) &&
+            (cctrl->exp_level >= CREATURE_MAX_LEVEL) && (thing->health > cctrl->max_health))
             thing->health = cctrl->max_health;
         thing->creature.gold_carried = th->gold;
         if ((ext != NULL) && !creature_control_invalid(cctrl))
@@ -4072,7 +4095,7 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             thing = get_door_for_position(pos.x.stl.num, pos.y.stl.num);
             if (!thing_is_invalid(thing))
             {
-                if (th->flags & WTF_Locked)
+                if ((th->flags & WTF_Locked) && !eclipse_door_bay(thing))
                     lock_door(thing);
                 if (th->health > 0)
                     thing->health = th->health;
@@ -4730,6 +4753,7 @@ static void setup_keepers(void)
         }
         game.conf.rules[p].gameplay.heart_required = 1;
         wk->set_up = 1;
+        world_crown_bind(p, wk->heart_x, wk->heart_y);
         world_keeper_ai_slot_taken(p, k); /* its Pentagram XP and web (2026-12-01) */
         if (undead_keeper(p))
             undead_setup(p);
@@ -4896,6 +4920,8 @@ static void keeper_release_slot(int k)
     world_raids_forget_player(p); /* (raids come for awake keepers too, 2026-11-25) */
     SYNCLOG("World: keeper@%d,%d gives player %d back (%s, %d gold kept)", (int)wk->id.start_cx, (int)wk->id.start_cy,
         (int)p, (wk->state == WKSt_Destroyed) ? "destroyed" : "asleep", (int)wk->money);
+    if (world_crown_colour(p)) world_misdeeds_clear_renown(p);
+    world_crown_release(p);
     wk->slot = -1;
     wk->set_up = 0;
     wk->heart_frozen = 0;
@@ -4913,6 +4939,7 @@ static void update_keepers(void)
         struct PlayerInfo *player = get_player(wk->slot);
         if (wk->set_up && (player->victory_state == VicS_LostLevel) && (wk->state != WKSt_Destroyed))
         {
+            world_crown_fallen(wk->slot);
             wk->state = WKSt_Destroyed;
             SYNCLOG("World: keeper@%d,%d (player %d) is destroyed", (int)wk->id.start_cx, (int)wk->id.start_cy, (int)wk->slot);
             {
@@ -4926,7 +4953,7 @@ static void update_keepers(void)
         static int wake_all = -1;
         if (wake_all < 0)
             wake_all = (getenv("KFX_WORLD_WAKE") != NULL) ? 1 : 0;
-        if ((wk->state == WKSt_Passive) && wk->set_up && !wk->heart_frozen && (wake_all || player_near_keeper(wk)))
+        if ((wk->state == WKSt_Passive) && wk->set_up && !wk->heart_frozen && (wake_all || (world_crown_colour(wk->slot) ? world_crown_awake(wk->slot) : player_near_keeper(wk))))
         {
             const long days_alone = (keeper_alone_since[k] > 0) ? max(0L, world_day_number() - keeper_alone_since[k]) : 0;
             wk->state = WKSt_Active;
@@ -4938,7 +4965,7 @@ static void update_keepers(void)
         if ((wk->state == WKSt_Active) && world_paged && !wake_all)
         {
             /* no human near for a long time: back to sleep, so its ground can freeze and its slot be reused */
-            if ((W.keeper_last_near[k] == 0) || player_near_keeper(wk))
+            if ((W.keeper_last_near[k] == 0) || world_crown_awake(wk->slot) || player_near_keeper(wk))
                 W.keeper_last_near[k] = game.play_gameturn;
             else if (game.play_gameturn - W.keeper_last_near[k] > WORLD_KEEPER_SLEEP_TURNS)
             {
@@ -7685,7 +7712,19 @@ static TbBool world_init_state(void)
 {
     if ((W.gen_version < WORLD_GEN_OLDEST) || (W.gen_version > WG_GENERATOR_LATEST))
         W.gen_version = WORLD_GEN_OLDEST;
-    W.gen = wg_world_custom(W.seed, W.gen_version, world_generation_options());
+    struct WgOptions gen_opts = *world_generation_options();
+    const char *single_biome = getenv("KFX_WORLD_SINGLEBIOME");
+    if ((single_biome != NULL) && (single_biome[0] != '\0'))
+    {
+        for (int b = 0; b < WgB_COUNT; b++)
+            if (strcasecmp(wg_biome_name(b), single_biome) == 0)
+            {
+                wg_set(&gen_opts, WoSingle, b + 1);
+                SYNCLOG("World: TEST: single biome forced to %s (KFX_WORLD_SINGLEBIOME)", wg_biome_name(b));
+                break;
+            }
+    }
+    W.gen = wg_world_custom(W.seed, W.gen_version, &gen_opts);
     wg_defer_gem_end(W.gen);
     if ((W.gen != NULL) && (getenv("KFX_WORLD_RIVALNEAR") != NULL) && (atoi(getenv("KFX_WORLD_RIVALNEAR")) > 0))
     {
@@ -8487,6 +8526,7 @@ static void world_spread_abilities(void)
         if (model == get_id(creature_desc,"SHADOW")) continue; /* Swipe at 3 and Vanish at 6. */
         if (model == get_id(creature_desc,"LICH")) continue;
         if (model == get_id(creature_desc,"WIGHT")) continue; /* 1, 3, 7 and 10 */
+        if (model == get_id(creature_desc,"DROW")) continue; /* Four techniques at levels 1, 3, 6 and 10. */
         if (model == get_id(creature_desc,"EARTH_ELEMENTAL"))
             continue; /* Keep Boulder Throw at 3, Grab at 6 and Shatter at 10 in extended worlds. */
         if (model == ghost)
@@ -9964,6 +10004,7 @@ static TbBool seat_delete(PlayerNumber p, const char *farewell, const char *how,
     snprintf(name, sizeof(name), "%s", server_admin_player_name(p));
     if (!seat_reset_ex(p, why, why_len, false))
         return false;
+    world_seek_release(p);
     seat_tokens[p] = 0;
     seat_partner_tokens[p] = 0;
     seat_played_at[p] = 0;
@@ -14718,6 +14759,13 @@ void world_client_turn(void)
 {
     if (!W.active)
         return;
+    {
+        static int sp_play = -1;
+        if (sp_play < 0)
+            sp_play = (getenv("KFX_WORLD_SETPIECEPLAY") != NULL) ? 1 : 0;
+        if (sp_play && (my_player_number < PLAYERS_COUNT))
+            game.conf.rules[my_player_number].gameplay.heart_required = false;
+    }
     if (!builtin_server_playing())
         kmap_poll(); /* D70: what this joined machine has (single player's built-in server writes the whole world) */
     world_coop_refresh(); /* who is whose ally of a party (they see what each other sees) */
@@ -15109,6 +15157,7 @@ void world_process_turn(void)
     world_testoutpost_hook();
     world_setpiece_test_turn(); /* test hook KFX_WORLD_TESTSETPIECE */
     world_setpiece_reveal_turn(); /* test switch KFX_WORLD_SETPIECEREVEAL */
+    world_seek_turn();
     world_setpieces_turn(); /* the set pieces' own map scripts */
     world_teststrong_hook();
     world_testbox_hook();
@@ -15413,16 +15462,26 @@ TbBool world_keeper_rival(PlayerNumber plyr_idx, struct WorldKeeperRival *out)
     return false;
 }
 
-/* A partial garrison during streaming cannot certify the last death. */
+/* A partial garrison during streaming cannot certify the last death.
+ * Gargantuan Black castles (>128 slabs per side, e.g. 120x300) exceed the active streaming
+ * window, so certify that the 64-slab Heart Sanctum region around the heart is fully loaded. */
 TbBool world_castle_loaded(int k)
 {
     if (k < 0 || k >= W.keeper_count) return false;
     const struct WorldKeeper *wk = &W.keepers[k];
-    for (int64_t cy = floor_div(wk->bbox_y1,WG_CHUNK); cy <= floor_div(wk->bbox_y2,WG_CHUNK); cy++)
-        for (int64_t cx = floor_div(wk->bbox_x1,WG_CHUNK); cx <= floor_div(wk->bbox_x2,WG_CHUNK); cx++)
+    int64_t x1 = wk->bbox_x1, y1 = wk->bbox_y1, x2 = wk->bbox_x2, y2 = wk->bbox_y2;
+    if ((x2 - x1 > 128) || (y2 - y1 > 128))
+    {
+        x1 = max(x1, wk->heart_x - 32);
+        x2 = min(x2, wk->heart_x + 32);
+        y1 = max(y1, wk->heart_y - 32);
+        y2 = min(y2, wk->heart_y + 32);
+    }
+    for (int64_t cy = floor_div(y1, WG_CHUNK); cy <= floor_div(y2, WG_CHUNK); cy++)
+        for (int64_t cx = floor_div(x1, WG_CHUNK); cx <= floor_div(x2, WG_CHUNK); cx++)
         {
-            MapSlabCoord x,y;
-            if (!world_engine_slab(cx*WG_CHUNK,cy*WG_CHUNK,&x,&y)) return false;
+            MapSlabCoord x, y;
+            if (!world_engine_slab(cx * WG_CHUNK, cy * WG_CHUNK, &x, &y)) return false;
         }
     return true;
 }
@@ -16054,8 +16113,11 @@ static const struct WorldExtra world_extras[] = {
     {0x31445257u, ward_remains_size, ward_remains_save, ward_remains_load, ward_remains_reset}, /* WRD1 */
     {0x31444E55u, undead_save_size, undead_save, undead_load, undead_reset}, /* UND1 */
     {WORLD_EXTRA_SETPIECES, world_setpieces_save_size, world_setpieces_save, world_setpieces_load, world_setpieces_reset},
+    {WORLD_EXTRA_SEEK, world_seek_size, world_seek_save, world_seek_load, world_seek_reset},
     {WORLD_EXTRA_SPSCRIPTS, world_setpiece_scripts_save_size, world_setpiece_scripts_save, world_setpiece_scripts_load,
         world_setpiece_scripts_reset},
+    {WORLD_EXTRA_SPWARDS, world_setpiece_wards_save_size, world_setpiece_wards_save, world_setpiece_wards_load,
+        world_setpiece_wards_reset},
     {WORLD_EXTRA_SOCIAL, world_social_save_size, world_social_save, world_social_load, world_social_reset},
     {WORLD_EXTRA_DIGMARKS, world_digmarks_save_size, world_digmarks_save, world_digmarks_load, world_digmarks_reset},
     {WORLD_EXTRA_KEEPSAKES, world_keepsake_save_size, world_keepsake_save, world_keepsake_load, world_keepsake_reset},

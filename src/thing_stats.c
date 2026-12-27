@@ -57,6 +57,7 @@
 #include "world_pentagram_hooks.h"
 #include "world_champion.h"
 #include "world_keepsake.h"
+#include "world_setpiece.h"
 #include "world_outpost.h"
 #include "world_undead.h"
 #include "post_inc.h"
@@ -1368,6 +1369,7 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
     // If it's already dead, then don't interfere.
     if (thing->health < 0)
         return 0;
+    if (world_setpiece_play_protected(thing)) return 0;
     if (shadow_hidden(thing)) return 0;
     if (undead_sealed(thing) || undead_heart_guarded(thing) || bloody_pool_protects(thing) ||
         (undead_eye(thing) && thing->health <= 0))
@@ -1398,6 +1400,8 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
             thing->health = -1;
         world_misdeeds_on_damage(thing, cdamage, dealing_plyr_idx); /* endless: Misdeeds */
         world_boss_on_damage(thing, cdamage, dealing_plyr_idx); /* endless: the World Boss's Battle Report */
+        if (cdamage > 0 && thing->owner==PLAYER_GOOD && world_lion_stage(thing) && world_lion_damage(thing))
+            break;
         if (thing->health <= 0 && world_boss_escape(thing))
             break;
         if (thing->health < 0)

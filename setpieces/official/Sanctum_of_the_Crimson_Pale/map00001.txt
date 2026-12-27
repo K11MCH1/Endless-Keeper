@@ -1,0 +1,97 @@
+REM ============================================================================
+REM SANCTUM OF THE CRIMSON PALE (120x300 Undead Faction Citadel)
+REM Pure Undead Ambushes at Action Points (ZERO Hero Portals).
+REM Shield-Orbed Eye Stalks (EYE_SHIELD) + 4-Room Mid-size Skeleton/Wight Gauntlet
+REM + Twin Master Seals + Vampire Lord End Boss!
+REM ============================================================================
+
+CREATE_PARTY(AMBUSH_CRYPT_ENTRY)
+    ADD_TO_PARTY(AMBUSH_CRYPT_ENTRY,SKELETON,6,200,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CRYPT_ENTRY,SKELETON,6,200,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CRYPT_ENTRY,ZOMBIE,6,150,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CRYPT_ENTRY,CRAWLING_HAND,6,150,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(AMBUSH_BLOOD_RELIQUARY)
+    ADD_TO_PARTY(AMBUSH_BLOOD_RELIQUARY,SHADOW,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_BLOOD_RELIQUARY,WIGHT,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_BLOOD_RELIQUARY,WILL_O_WISP,8,200,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(AMBUSH_CLOISTER)
+    ADD_TO_PARTY(AMBUSH_CLOISTER,LICH,8,350,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CLOISTER,SHADOW,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CLOISTER,GHOST,8,250,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CLOISTER,ZOMBIE,8,200,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(AMBUSH_OBSIDIAN_CHAPEL)
+    ADD_TO_PARTY(AMBUSH_OBSIDIAN_CHAPEL,WIGHT,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_OBSIDIAN_CHAPEL,SKELETON,8,250,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_OBSIDIAN_CHAPEL,CRAWLING_HAND,8,200,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(AMBUSH_OSSUARY)
+    ADD_TO_PARTY(AMBUSH_OSSUARY,LICH,9,400,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_OSSUARY,SHADOW,9,350,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_OSSUARY,WIGHT,9,350,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_OSSUARY,WILL_O_WISP,9,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(AMBUSH_THRONE_GUARD)
+    ADD_TO_PARTY(AMBUSH_THRONE_GUARD,LICH,10,500,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_THRONE_GUARD,SHADOW,10,450,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_THRONE_GUARD,WIGHT,10,450,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_THRONE_GUARD,SKELETON,10,400,ATTACK_ENEMIES,0)
+
+REM --- Opening Briefing ---
+IF_ACTION_POINT(10,PLAYER0)
+    QUICK_OBJECTIVE(1,"You stand before the Sanctum of the Crimson Pale! Beware trapped dead ends and Undead ambushesdefeat each room's defenders to break the Shield Orbs on its Eye Stalks, conquer the Mid-size Skeleton and Wight halls, and slay the Vampire Lord!",10)
+ENDIF
+
+REM --- Band 1: Forecourt Undead Ambush ---
+IF_ACTION_POINT(1,PLAYER0)
+    QUICK_INFORMATION(2,"Undead ambush! Risen skeletons and crawling hands surge from the ossuary graves!",1)
+    ADD_PARTY_TO_LEVEL(PLAYER7,AMBUSH_CRYPT_ENTRY,1,1)
+ENDIF
+
+REM --- Band 2: Eye Room I (Shield-Orbed Eye Stalk + Undead Ambush) ---
+IF_ACTION_POINT(2,PLAYER0)
+    QUICK_OBJECTIVE(3,"The Blood Reliquary Eye Stalk is wrapped in a Shield Orb! Defeat EVERY Undead defender in this room to shatter the orb, then destroy the Eye Stalk to unseal the northern gate!",2)
+    ADD_PARTY_TO_LEVEL(PLAYER7,AMBUSH_BLOOD_RELIQUARY,2,1)
+ENDIF
+
+REM --- Band 3: Sanguine Cloister & Obsidian Chapel Undead Ambushes ---
+IF_ACTION_POINT(3,PLAYER0)
+    QUICK_INFORMATION(4,"Undead ambush in the Sanguine Cloister! Shadows and liches rise beside the Blood Pools!",3)
+    ADD_PARTY_TO_LEVEL(PLAYER7,AMBUSH_CLOISTER,3,1)
+ENDIF
+IF_ACTION_POINT(4,PLAYER0)
+    QUICK_OBJECTIVE(5,"Both Eye Stalks in this wing are protected by Shield Orbs! Clear each chamber's Undead party to drop its orb, then shatter BOTH Eye Stalks to open the Crimson Ossuary!",4)
+    ADD_PARTY_TO_LEVEL(PLAYER7,AMBUSH_OBSIDIAN_CHAPEL,4,1)
+ENDIF
+
+REM --- Band 4: Crimson Ossuary Plaza Undead Ambush ---
+IF_ACTION_POINT(5,PLAYER0)
+    QUICK_OBJECTIVE(6,"Undead ambush in the Crimson Ossuary! Smash the Eye Stalk to break the seal on the Mid-size Undead Gauntlet!",5)
+    ADD_PARTY_TO_LEVEL(PLAYER7,AMBUSH_OSSUARY,5,1)
+ENDIF
+
+REM --- Band 5: 4-Room Mid-Size Skeleton & Wight Gauntlet Briefings ---
+IF_ACTION_POINT(7,PLAYER0)
+    QUICK_OBJECTIVE(7,"Gauntlet Hall I: Defeat every towering Mid-size Skeleton in this hall to drop the shield on the next gate!",7)
+ENDIF
+IF_ACTION_POINT(8,PLAYER0)
+    QUICK_OBJECTIVE(8,"Gauntlet Tomb II: Defeat every towering Mid-size Wight in this rotunda to unseal the colonnade ahead!",8)
+ENDIF
+IF_ACTION_POINT(9,PLAYER0)
+    QUICK_OBJECTIVE(9,"Gauntlet Colonnade III: Defeat every Mid-size Skeleton champion to unlock the final antechamber!",9)
+ENDIF
+IF_ACTION_POINT(11,PLAYER0)
+    QUICK_OBJECTIVE(10,"Gauntlet Antechamber IV: Defeat the final Mid-size Wight champions to shatter the Twin Master Seals guarding the Vampire Lord!",11)
+    REVEAL_MAP_LOCATION(PLAYER0,6,18)
+ENDIF
+
+REM --- Master Seals & Final Vampire Lord Throne Sanctum ---
+IF(PLAYER7,FLAG0 == 1)
+    QUICK_OBJECTIVE(11,"Every Eye Stalk and Mid-size Undead Champion has fallen! The Twin Master Seals guarding the Vampire Lord's Throne Sanctum have shattered!",6)
+ENDIF
+IF_ACTION_POINT(6,PLAYER0)
+    QUICK_OBJECTIVE(12,"The Vampire Lord awaits beside the Blood Pools! Slay the Vampire Lord and his Royal Court to shatter the Dungeon Heart's Shield Orb!",6)
+    ADD_PARTY_TO_LEVEL(PLAYER7,AMBUSH_THRONE_GUARD,6,1)
+ENDIF

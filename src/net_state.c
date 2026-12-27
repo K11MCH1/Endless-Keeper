@@ -2369,8 +2369,19 @@ static void interest_of(NetUserId c, struct NsInterest *in)
     }
 }
 
+/* The temporary camera needs the throne even for distant keepers. Limit
+ * the exception to pages touching the shot. Do not add these to fog_near. */
+static TbBool lion_page(int32_t cx,int32_t cy)
+{
+    if (!game.lion_scene) return false;
+    const int x=game.lion_x/COORD_PER_STL, y=game.lion_y/COORD_PER_STL;
+    return cx>=(x-24)/WP_CHUNK_STL && cx<=(x+24)/WP_CHUNK_STL &&
+           cy>=(y-24)/WP_CHUNK_STL && cy<=(y+24)/WP_CHUNK_STL;
+}
+
 static TbBool chunk_in_interest(const struct NsInterest *in, int32_t cx, int32_t cy)
 {
+    if (lion_page(cx,cy)) return true;
     if (in->all)
         return true;
     if (in->view && (abs(cx - in->vcx) <= NS_VIEW_CHUNKS) && (abs(cy - in->vcy) <= NS_VIEW_CHUNKS))
@@ -2460,7 +2471,7 @@ static void fog_update_client(NetUserId c, const struct NsInterest *in)
 /** May this client have this page? */
 static TbBool fog_page_ok(const struct NsInterest *in, const struct NsPageShadow *ps, NetUserId c)
 {
-    if (!in->fog || numask_has(ps->fog_near, c))
+    if (!in->fog || lion_page(ps->cx,ps->cy) || numask_has(ps->fog_near, c))
         return true;
     return in->heart && (abs(ps->cx - in->hcx) <= NS_HEART_CHUNKS) && (abs(ps->cy - in->hcy) <= NS_HEART_CHUNKS);
 }
@@ -2475,6 +2486,8 @@ static TbBool fog_thing_ok(const struct NsInterest *in, const struct Thing *t)
         return true;
     if ((t->class_id == TCls_Trap) && !t->trap.revealed)
         return false;
+    if (game.lion_scene && abs(t->mappos.x.val-game.lion_x)<24*COORD_PER_STL &&
+        abs(t->mappos.y.val-game.lion_y)<24*COORD_PER_STL) return true;
     return map_block_revealed_to_players(get_map_block_at(t->mappos.x.stl.num, t->mappos.y.stl.num), in->vision);
 }
 
@@ -3968,14 +3981,19 @@ void netstate_server_after_turn(void)
         {
             if (numask_count(keyframe_wanted) == 0)
                 return;
-            keyframe_wanted = clients;
+            if (game.lion_scene) {
+                /* No new turn until the fade ends. Only service the joiners:
+                   making a fresh keyframe for all viewers would reset the shot. */
+                for (NetUserId u=0;u<MAX_NET_CONNECTIONS;u++)
+                    if (numask_has(keyframe_wanted,u)) kf_caps_wait[u]=game.play_gameturn;
+            } else keyframe_wanted = clients;
         }
         /* a built-in server fast-forwarding: a record every NS_BATCH_MS (and on every 200th turn, for the numbers
            below); what changed meanwhile goes out with it, as after a paused pass. Events wait for it too. */
         static TbClockMSec last_record_ms;
         static TbBool batch_skipped = false;
         const TbClockMSec now_ms = LbTimerClock();
-        if (builtin_server_child_batches() && (numask_count(keyframe_wanted) == 0) && ((game.play_gameturn % 200) != 0) &&
+        if (!game.lion_scene && builtin_server_child_batches() && (numask_count(keyframe_wanted) == 0) && ((game.play_gameturn % 200) != 0) &&
             (now_ms - last_record_ms < NS_BATCH_MS))
         {
             batch_skipped = true;

@@ -53,6 +53,7 @@
 #include "world_stream.h"
 #include "world_torture.h"
 #include "thing_creature.h"
+#include "world_seek.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -832,6 +833,7 @@ TbBool creature_can_do_manufacturing_near_pos(const struct Thing *creatng, MapSu
 
 TbBool creature_can_do_scavenging_near_pos(const struct Thing *creatng, MapSubtlCoord stl_x, MapSubtlCoord stl_y, CreatureJob new_job, unsigned long flags)
 {
+    if (world_mode_active() && !world_seek_available(subtile_room_get(stl_x, stl_y))) return false;
     if (!creature_can_do_scavenging(creatng)) {
         return false;
     }

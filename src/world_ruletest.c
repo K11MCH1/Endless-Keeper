@@ -39,6 +39,7 @@
 #include "config.h"
 #include "config_creature.h"
 #include "config_terrain.h"
+#include "config_cubes.h"
 #include "config_trapdoor.h"
 #include "config_crtrstates.h"
 #include "config_objects.h"
@@ -80,6 +81,7 @@
 #include "thing_physics.h"
 #include "map_columns.h"
 #include "builtin_server.h"
+#include <SDL3/SDL_timer.h>
 #include "world_boss.h"
 #include "world_truce.h"
 #include "world_consecrate.h"
@@ -98,8 +100,10 @@
 #include "frontend.h"
 #include "bflib_video.h"
 #include "world_gen.h"
+#include "world_options.h"
 #include "world_outpost.h"
 #include "world_setpiece.h"
+#include "world_setpiece_script.h"
 #include "custom_sprites.h"
 #include "world_grade.h"
 #include "world_misdeeds.h"
@@ -162,6 +166,10 @@
 #include "sound_manager.h"
 #include "room_graveyard.h"
 #include "creature_states_spdig.h"
+#include "world_crowns.h"
+#include "creature_states_scavn.h"
+#include "world_level_window.h"
+#include "world_seek.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -12711,7 +12719,7 @@ static void rt_circlebooks_server(void)
         const int id = get_id(power_desc, spells[k]);
         enabled += id > 0 && !world_progress_power_banned(id);
     }
-    rt_check("defaults", enabled == 4 && world_progress_room_banned(RoK_SCAVENGER),
+    rt_check("defaults", enabled == 4 && !world_progress_room_banned(RoK_SCAVENGER),
         "spells enabled %d Scavenger disabled %d", enabled, world_progress_room_banned(RoK_SCAVENGER));
     rt_book_room(p, x + 5, y - 2, RoK_LAIR, 5);
     rt_book_room(p, x - 9, y - 2, RoK_GARDEN, 5);
@@ -12959,6 +12967,2091 @@ static void rt_migrateforest_server(void)
     }
 }
 
+static int rt_spwards_kill_heroes_in(int64_t x1, int64_t y1, int64_t x2, int64_t y2, PlayerNumber killer, int keep_n)
+{
+    int alive = 0, killed = 0;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = list->index; i && ++guard <= THINGS_COUNT;)
+    {
+        struct Thing *t = thing_get(i);
+        if (thing_is_invalid(t)) break;
+        i = t->next_of_class;
+        if (t->owner != PLAYER_GOOD || t->health <= 0 || creature_is_dying(t) || creature_is_being_unconscious(t))
+            continue;
+        int64_t wx, wy;
+        world_slab_to_world(subtile_slab(t->mappos.x.stl.num), subtile_slab(t->mappos.y.stl.num), &wx, &wy);
+        if (wx < x1 || wx > x2 || wy < y1 || wy > y2)
+            continue;
+        alive++;
+        if (alive > keep_n)
+        {
+            kill_creature(t, INVALID_THING, killer, CrDed_NoUnconscious);
+            killed++;
+        }
+    }
+    return killed;
+}
+
+static struct Thing *rt_spwards_heart_at(int64_t wx, int64_t wy)
+{
+    MapSlabCoord hx, hy;
+    if (!world_engine_slab(wx, wy, &hx, &hy))
+        return INVALID_THING;
+    struct Map *blk = get_map_block_at(slab_subtile_center(hx), slab_subtile_center(hy));
+    int guard = 0;
+    for (ThingIndex idx = map_block_invalid(blk) ? 0 : get_mapwho_thing_index(blk); idx && ++guard <= THINGS_COUNT;)
+    {
+        struct Thing *cand = thing_get(idx);
+        if (thing_is_invalid(cand)) break;
+        if (cand->class_id == TCls_Object && cand->owner == PLAYER_GOOD && thing_is_dungeon_heart(cand))
+            return cand;
+        idx = cand->next_on_mapblk;
+    }
+    return INVALID_THING;
+}
+
+static struct Thing *rt_cinder_target(int64_t wx, int64_t wy, TbBool door)
+{
+    MapSlabCoord x, y;
+    if (!world_engine_slab(wx, wy, &x, &y))
+        return INVALID_THING;
+    if (door)
+        return get_door_for_position(slab_subtile_center(x), slab_subtile_center(y));
+    return get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(x), slab_subtile_center(y),
+        get_id(object_desc, "STATUE2"), PLAYER_GOOD);
+}
+
+static TbBool rt_eclipse_cloth(const struct Thing *door)
+{
+    for (int dx=-1; dx<=1; ++dx)
+    {
+        const struct Column *col=get_column_at(door->mappos.x.stl.num+dx,door->mappos.y.stl.num);
+        const struct CubeConfigStats *cloth=get_cube_model_stats(col->cubes[4]);
+        if (!cloth->ownershipGroup || cloth->owner!=get_player_color_idx(door->owner)) return false;
+    }
+    return true;
+}
+
+static int rt_eclipse_gate(int64_t x, int64_t y, int state)
+{
+    int count = 0, height = -1;
+    for (int i=148;i<=151;++i)
+    {
+        struct Thing *door=rt_cinder_target(x+i,y,true);
+        if (!thing_exists(door) || eclipse_door_bay(door)!=i-147 || door->model!=get_id(door_desc,"STEEL") ||
+            door->owner!=PLAYER_GOOD || door->door.orientation || door->active_state!=state ||
+            undead_sealed(door)!=(state==DorSt_Closed)) continue;
+        if (!rt_eclipse_cloth(door)) continue;
+        if (height<0) height=door->door.closing_counter;
+        if (height!=door->door.closing_counter) continue;
+        if (state==DorSt_Opening && (height<=0 || height>=768)) continue;
+        if (state==DorSt_Open)
+        {
+            int clear=0;
+            for (int dx=-1;dx<=1;++dx)
+                clear+=get_floor_filled_subtiles_at(door->mappos.x.stl.num+dx,door->mappos.y.stl.num)==1;
+            if (clear!=3 || height!=768) continue;
+        }
+        ++count;
+    }
+    return count;
+}
+
+static struct Thing *rt_lectern(int64_t x, int64_t y, int i, TbBool filled)
+{
+    MapSlabCoord sx,sy;
+    if (!world_engine_slab(x+142+4*i,y+282+abs(i-2),&sx,&sy)) return INVALID_THING;
+    char model[32];
+    snprintf(model,sizeof(model),"%sLECTERN_%d",filled ? "FILLED_" : "",4+i);
+    set_slab_explored(rt_human(),sx,sy);
+    return get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(sx),slab_subtile_center(sy),
+        get_id(object_desc,model),-1);
+}
+
+static TbBool rt_key_hand(struct Thing *t)
+{
+    if (!thing_exists(t)) return false;
+    const PlayerNumber p=rt_human();
+    const MapSubtlCoord u=t->mappos.x.stl.num,v=t->mappos.y.stl.num;
+    set_slab_explored(p,subtile_slab(u),subtile_slab(v));
+    return can_thing_be_picked_up_by_player(t,p) && use_power_hand(p,u,v,t->index)==Lb_SUCCESS;
+}
+
+static void rt_slot_all(int64_t x,int64_t y)
+{
+    for (int i=0;i<5;++i)
+    {
+        world_seek_grant(rt_human(),4+i);
+        rt_key_hand(rt_lectern(x,y,i,false));
+    }
+}
+
+/* Claim from a single foothold, across the raised bays and into the citadel. */
+static void rt_eclipse_passage_server(void)
+{
+    const GameTurn t=game.play_gameturn;
+    const PlayerNumber p=rt_human();
+    if (p<0 || t<40 || t%4) return;
+    const char *name="Citadel_of_the_Last_Eclipse";
+    int64_t x,y;
+    if (!world_setpiece_hero_ward_info(name,&x,&y,NULL,NULL,NULL,NULL))
+    {
+        rt_check("closed",false,"missing Eclipse");
+        rt_done();
+        return;
+    }
+    world_load_chunks_round_world(x+150,y+258,2);
+    /* Joining reinitialises the player's exploration. Wait until after
+     * that handoff before revealing the approach for the Imp. */
+    static GameTurn start=0;
+    if (t<120 || builtin_server_owner_user()<0) return;
+    if (!start) start=t;
+    const GameTurn elapsed=t-start;
+    MapSlabCoord a,b,c,d;
+    if (!world_engine_slab(x+148,y+278,&a,&b) || !world_engine_slab(x+150,y+238,&c,&d))
+    {
+        rt_check("closed",false,"missing entrance");
+        rt_done();
+        return;
+    }
+    const MapSubtlCoord u=slab_subtile_center(c), v=slab_subtile_center(d);
+    if (elapsed==0)
+    {
+        struct Thing *door=get_door_for_position(u,v);
+        rt_check("route",thing_exists(door) && undead_sealed(door) && (door->flags&TAF_ShSealed) &&
+            navmap_colour_at(u,v)==NAVMAP_FLOORHEIGHT_MAX,"sealed route colour %d",(int)navmap_colour_at(u,v));
+        rt_slab(p,a,b+1,SlbT_CLAIMED);
+        for (int i=0;i<4;++i) set_slab_explored(p,a+i,b);
+        rt_check("closed",rt_eclipse_gate(x,y+278,DorSt_Closed)==4 && !player_can_claim_slab(p,a,b),
+            "the closed entrance rejects a claim");
+        rt_slot_all(x,y);
+    }
+    if (elapsed==24)
+        rt_check("lifting",rt_eclipse_gate(x,y+278,DorSt_Opening)==4 && !player_can_claim_slab(p,a,b),
+            "the moving leaf still blocks the floor");
+    if (elapsed==68)
+    {
+        struct Coord3d pos;
+        set_coords_to_slab_center(&pos,a,b+1);
+        struct Thing *imp=create_creature(&pos,get_id(creature_desc,"IMP"),p);
+        rt_check("job",thing_exists(imp) && check_out_unconverted_spiral(imp,1) &&
+            imp->continue_state==CrSt_ImpArrivesAtConvertDungeon &&
+            subtile_slab(creature_control_get_from_thing(imp)->moveto_pos.y.stl.num)==b,
+            "Imp selected a conversion job from the approach");
+        int taken=0;
+        struct InstanceInfo *strike=creature_instance_info_get(CrInst_DESTROY_AREA);
+        for (int i=0;i<4 && thing_exists(imp);++i)
+        {
+            set_coords_to_slab_center(&pos,a+i,b);
+            if (!creature_can_navigate_to(imp,&pos,NavRtF_Default)) break;
+            move_thing_in_map(imp,&pos);
+            for (int k=0;k<64 && check_place_to_convert_excluding(imp,a+i,b);++k)
+                creature_instances_func_list[strike->func_idx](imp,strike->func_params);
+            struct Thing *bay=get_door_for_position(slab_subtile_center(a+i),slab_subtile_center(b));
+            if (thing_exists(bay) && eclipse_door_bay(bay)==i+1 && bay->owner==p &&
+                slabmap_owner(get_slabmap_block(a+i,b))==p && rt_eclipse_cloth(bay) &&
+                !thing_is_sellable_door(bay) && door_will_open_for_thing(bay,imp)) ++taken;
+        }
+        set_slab_explored(p,a+3,b-1);
+        rt_check("claimed",taken==4 && player_can_claim_slab(p,a+3,b-1),"claimed bays %d, far slab kind %d",taken,get_slabmap_block(a+3,b-1)->kind);
+        world_setpiece_hero_finish_remaining(name);
+    }
+    if (elapsed==88)
+    {
+        rt_check("released",!thing_exists(get_door_for_position(u,v)) && navmap_colour_at(u,v)!=NAVMAP_FLOORHEIGHT_MAX,
+            "released route colour %d",(int)navmap_colour_at(u,v));
+        rt_done();
+    }
+}
+
+/* Exercise the played entrance through the normal combat and gate paths. */
+static void rt_spassault_server(void)
+{
+    if (game.play_gameturn<240 || builtin_server_owner_user()<0) return;
+    int64_t x,y;
+    const TbBool site=world_setpiece_hero_ward_info("Citadel_of_the_Last_Eclipse",&x,&y,NULL,NULL,NULL,NULL);
+    rt_check("entry",site && world_seek_keys(PLAYER0)==31 && !world_seek_slots() && rt_eclipse_gate(x,y+278,DorSt_Closed)==4,
+        "site %d keys %u",site,(unsigned)world_seek_keys(PLAYER0));
+    int team=0, safe=0, imps=0;
+    struct Thing *enemy=INVALID_THING;
+    for (ThingIndex i=get_list_for_thing_class(TCls_Creature)->index;i;)
+    {
+        struct Thing *c=thing_get(i);
+        if (thing_is_invalid(c)) break;
+        i=c->next_of_class;
+        if (c->owner==PLAYER_GOOD && c->health>0 && !(c->flags&TAF_ShSealed)) enemy=c;
+        if (c->owner!=PLAYER0) continue;
+        ++team;
+        if (c->model==get_id(creature_desc,"IMP")) ++imps;
+        const HitPoints before=c->health;
+        apply_damage_to_thing(c,100000,PLAYER_GOOD);
+        if (c->health!=before) continue;
+        kill_creature(c,INVALID_THING,PLAYER_GOOD,CrDed_NoUnconscious);
+        if (thing_exists(c) && c->class_id==TCls_Creature && c->health>0) ++safe;
+    }
+    rt_check("squad",team==21 && imps==5 && safe==team,"team %d imps %d protected %d",team,imps,safe);
+    rt_check("enemy",thing_exists(enemy) && apply_damage_to_thing(enemy,100,PLAYER0)>0,"ordinary defender takes damage");
+    rt_done();
+}
+
+/* Move the test Hand over the elevated socket. Use real mouse packets from
+ * the joined client, including the final shield transition on the server. */
+static void rt_keys_client(void)
+{
+    static GameTurn down,aim;
+    static int last=-1;
+    static struct TbPoint none;
+    const GameTurn t=game.play_gameturn;
+    if (down)
+    {
+        if (t>=down+3) { mouseControl(MActn_LBUTTONUP,&none); down=0; }
+        return;
+    }
+    if (t<155) return;
+    const int mask=world_seek_keys(my_player_number);
+    if (!mask) return;
+    static const int order[]={2,1,3,0,4};
+    for (int i=0;i<5;++i)
+    {
+        if (!(mask & (1<<order[i]))) continue;
+        char name[20];
+        snprintf(name,sizeof(name),"LECTERN_%d",4+order[i]);
+        const int id=get_id(object_desc,name);
+        const struct StructureList *list=get_list_for_thing_class(TCls_Object);
+        for (ThingIndex k=list->index;k;)
+        {
+            struct Thing *o=thing_get(k);
+            if (thing_is_invalid(o)) break;
+            k=o->next_of_class;
+            if (o->model!=id) continue;
+            struct Coord3d pos=o->mappos;
+            pos.z.val+=COORD_PER_STL;
+            int32_t x,y;
+            if (!map_to_screen(&pos,&x,&y)) return;
+            LbMouseSetPositionInitial(x/max(1,pixel_size),y/max(1,pixel_size));
+            if (last!=i) { last=i; aim=t; }
+            if (t>=aim+8 && local_state.local_thing_under_hand==o->index)
+            {
+                SYNCLOG("Key test hover %s at %d,%d held %d",name,x,y,mask);
+                mouseControl(MActn_LBUTTONDOWN,&none);
+                down=t;
+                aim=t+16;
+            }
+            return;
+        }
+        return;
+    }
+}
+
+static void rt_keys_server(void)
+{
+    if (game.play_gameturn<150 || builtin_server_owner_user()<0) return;
+    int64_t x,y;
+    const TbBool site=world_setpiece_hero_ward_info("Citadel_of_the_Last_Eclipse",&x,&y,NULL,NULL,NULL,NULL);
+    const TbBool open=site && rt_eclipse_gate(x,y+278,DorSt_Open)==4;
+    if (!open && game.play_gameturn<1200) return;
+    rt_check("clicks",world_seek_slots()==31 && !world_seek_keys(PLAYER0),"held %d slots %d",world_seek_keys(PLAYER0),world_seek_slots());
+    rt_check("lift",open,"all four bays raised %d",open);
+    rt_done();
+}
+
+static void rt_lion_server(void)
+{
+    const GameTurn t=game.play_gameturn;
+    const int user=builtin_server_owner_user();
+    const PlayerNumber p=rt_human();
+    int64_t x,y;
+    if (user<0 || p<0 || t<48) return;
+    if (!world_setpiece_hero_ward_info("Citadel_of_the_Last_Eclipse",&x,&y,NULL,NULL,NULL,NULL))
+    {
+        rt_check("room",false,"missing eclipse");
+        rt_done();
+        return;
+    }
+    if (!(t%4)) world_load_chunks_round_world(x+150,y+28,1);
+    if (t<120) return;
+    struct Thing *king=INVALID_THING, *guard=INVALID_THING;
+    int guards=0, waves=0, west=0;
+    const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
+    for (ThingIndex id=list->index;id;)
+    {
+        struct Thing *c=thing_get(id);
+        if (thing_is_invalid(c)) break;
+        id=c->next_of_class;
+        if (world_lion_stage(c)) king=c;
+        else if (world_lion_knight(c) && (c->flags & TAF_ShCaptain)) { guard=c; ++guards; }
+        else if (c->owner==PLAYER_GOOD && c->creation_turn>=240)
+        {
+            int64_t a,b;
+            world_slab_to_world(subtile_slab(c->mappos.x.stl.num),subtile_slab(c->mappos.y.stl.num),&a,&b);
+            if (a>=x+108 && a<=x+192 && b>=y+7 && b<=y+57)
+            {
+                /* Wild Fire Trolls can enter this room independently. */
+                if (c->model==get_id(creature_desc,"KNIGHT") || c->model==get_id(creature_desc,"ARCHER") ||
+                    c->model==get_id(creature_desc,"WIZARD") || c->model==get_id(creature_desc,"MONK"))
+                {
+                    ++waves;
+                    if (a<x+150) ++west;
+                }
+            }
+        }
+    }
+    const int stage=world_lion_stage(king);
+    static GameTurn broken,exhausted,fallen;
+    static ThingIndex fighter;
+    if (t==160)
+    {
+        int portals=0;
+        for (int side=0;side<2;++side)
+        {
+            MapSlabCoord sx,sy;
+            if (world_engine_slab(x+(side ? 165 : 135),y+28,&sx,&sy) &&
+                thing_exists(get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(sx),slab_subtile_center(sy),
+                    get_id(object_desc,"HERO_GATE"),PLAYER_GOOD))) ++portals;
+        }
+        rt_check("room",stage==LionWaiting && guards==2 && portals==2 &&
+            king->sprite_size==game.conf.crtr_conf.sprite_size*350/100,
+            "stage %d guards %d portals %d",stage,guards,portals);
+    }
+    if (!stage)
+    {
+        if (t<160) return;
+        static GameTurn finish;
+        static Uint64 started;
+        static int32_t body_x,body_y;
+        if (!finish) {
+            finish=t;
+            started=SDL_GetTicks();
+            body_x=game.lion_x; body_y=game.lion_y;
+            rt_check("victory",fallen && t-fallen==(30*turns_per_second+11)/12,"death lasts %ld turns",(long)(t-fallen));
+            rt_check("devas",get_anim_id_("DEVAP_IDLE")>0 && get_anim_id_("DEVAP_MOVE")>0 &&
+                get_anim_id_("DEVA_IDLE")>0 && get_anim_id_("DEVA_MOVE")>0 && get_anim_id_("HK_FALLEN")>0,
+                "both flying actors and the body loaded");
+            rt_check("curtain",game.lion_scene && game.lion_rift && body_x && body_y,
+                "death turn %ld at %ld,%ld",(long)t,(long)body_x,(long)body_y);
+            return;
+        }
+        if (t==finish+1) {
+            const Uint64 elapsed=SDL_GetTicks()-started;
+            rt_check("time_stop",!game.lion_scene && elapsed>=LION_END_MS-100,
+                "first live turn %ld after %lu ms",(long)t,(unsigned long)elapsed);
+        }
+        if (t==finish+2) {
+            const size_t bytes=world_setpiece_scripts_save_size();
+            uint8_t *buf=malloc(bytes);
+            if (buf) world_setpiece_scripts_save(buf);
+            game.lion_x=game.lion_y=game.lion_rift=0;
+            const TbBool loaded=buf && world_setpiece_scripts_load(buf,bytes);
+            free(buf);
+            rt_check("rift_load",loaded && game.lion_rift && !game.lion_scene &&
+                game.lion_x==body_x && game.lion_y==body_y,"SPS1 restores only the wedged portal");
+        }
+        if (t<finish+10) return;
+        rt_check("rift",!game.lion_scene && game.lion_rift && game.lion_x==body_x && game.lion_y==body_y,
+            "portal still at %ld,%ld after play resumed",(long)body_x,(long)body_y);
+        rt_done();
+        return;
+    }
+    struct CreatureControl *cc=creature_control_get_from_thing(king);
+    const int a=king->mappos.x.stl.num,b=king->mappos.y.stl.num;
+    if (!(t%4))
+    {
+        reveal_map_rect(p,a-65,a+65,b-55,b+55);
+        struct UserState *u=get_user_state(user);
+        u->dungeon_camera.x=king->mappos.x.val+2*COORD_PER_SLB;
+        u->dungeon_camera.y=king->mappos.y.val+(t<180 ? 4 : -1)*COORD_PER_SLB;
+        u->dungeon_camera.zoom[false]=t<180 ? 1550 : 4150;
+        if (t==140 || t==180) user_camera_jump(user,CJmp_Pose);
+    }
+    if (t==160 || t==200)
+    {
+        if (t==200) rt_check("one",stage==LionWaiting && guards==1,"stage %d left %d",stage,guards);
+        else rt_check("immune",(king->flags & TAF_ShSealed) && !apply_damage_to_thing(king,1000,p),"hp %ld",(long)king->health);
+        if (guards) kill_creature(guard,INVALID_THING,p,CrDed_NoEffects);
+    }
+    if (t==212)
+    {
+        rt_check("holy",stage==LionHoly && !cc->instance_id && king->anim_sprite==get_td_animation_sprite(get_anim_id_("HK_HOLYLIGHT")),
+            "stage %d frame %d",stage,king->current_frame);
+        struct Coord3d pos=king->mappos;
+        pos.y.val+=COORD_PER_SLB;
+        struct Thing *c=create_creature(&pos,get_id(creature_desc,"TROLL"),p);
+        if (thing_exists(c))
+        {
+            fighter=c->index;
+            creature_control_get_from_thing(c)->max_health=c->health=1000000;
+        }
+    }
+    if (t==252)
+    {
+        rt_check("plate",stage==LionPlate && !(king->flags & TAF_ShSealed) && cc->combat_flags,
+            "stage %d combat %d hp %ld",stage,cc->combat_flags,(long)king->health);
+        king->health=(int64_t)cc->max_health*70/100;
+    }
+    if (t==272)
+    {
+        rt_check("wave",waves==8 && west==4,"west %d east %d",west,waves-west);
+        king->health=(int64_t)cc->max_health*40/100;
+    }
+    if (t==282)
+    {
+        rt_check("second",waves==16 && west==8,"west %d east %d",west,waves-west);
+        king->health=(int64_t)cc->max_health/10;
+    }
+    if (t==288 || t==440)
+    {
+        king->health=1;
+        apply_damage_to_thing(king,100000,p);
+        if (t==288)
+        {
+            broken=t;
+            struct Thing *c=thing_get(fighter);
+            if (thing_exists(c))
+            {
+                struct Coord3d pos=c->mappos;
+                pos.x.val+=2*COORD_PER_STL;
+                create_creature(&pos,get_id(creature_desc,"GIANT"),PLAYER_GOOD);
+            }
+        }
+        else exhausted=t;
+    }
+    if (t==310 || t==460)
+    {
+        struct Thing *c=thing_get(fighter);
+        const TbBool released=thing_exists(c) && creature_control_get_from_thing(c)->combat.battle_enemy_idx!=king->index;
+        const TbBool paused=released && !cc->combat_flags && !apply_damage_to_thing(king,1000,p);
+        if (t==310)
+            rt_check("break",paused && stage==LionBreak && waves==24 && king->anim_sprite==get_td_animation_sprite(get_anim_id_("HK_SUNDERING")),
+                "stage %d heroes %d released %d combat %d",stage,waves,released,cc->combat_flags);
+        else
+            rt_check("spent",paused && stage==LionExhausted && king->anim_sprite==get_td_animation_sprite(get_anim_id_("HK_EXHAUSTION")),
+                "stage %d released %d combat %d",stage,released,cc->combat_flags);
+    }
+    if (t==318)
+    {
+        const size_t bytes=world_setpiece_scripts_save_size();
+        uint8_t *buf=malloc(bytes);
+        if (buf) world_setpiece_scripts_save(buf);
+        const TbBool loaded=buf && world_setpiece_scripts_load(buf,bytes);
+        free(buf);
+        king->flags&=~TAF_ShSealed;
+        world_lion_restore(king);
+        rt_check("restore",loaded && (king->flags & TAF_ShSealed) && king->current_frame==20,
+            "frame %d hp %ld",king->current_frame,(long)king->health);
+    }
+    if (t==340)
+    {
+        struct Thing *c=thing_get(fighter);
+        struct Thing *target=thing_exists(c) ? thing_get(creature_control_get_from_thing(c)->combat.battle_enemy_idx) : INVALID_THING;
+        rt_check("retarget",thing_exists(target) && target!=king && target->owner==PLAYER_GOOD,
+            "enemy %d",thing_exists(target) ? (int)target->index : 0);
+    }
+    if (stage==LionTunic && broken)
+    {
+        rt_check("tunic",t-broken==3*turns_per_second && king->health==cc->max_health && !(king->flags & TAF_ShSealed),
+            "break %ld hp %ld/%ld",(long)(t-broken),(long)king->health,(long)cc->max_health);
+        broken=0;
+    }
+    if (t==380) king->health=(int64_t)cc->max_health/10;
+    if (t==406) rt_check("burst",stage==LionTunic && waves==48,"heroes %d stage %d",waves,stage);
+    if (stage==LionDeath && !fallen)
+    {
+        fallen=t;
+        rt_check("fall",t-exhausted==3*turns_per_second && king->anim_sprite==get_td_animation_sprite(get_anim_id_("HK_KNIGHTDEATH")),
+            "exhaustion %ld turns",(long)(t-exhausted));
+    }
+    if (t>=630) { rt_check("victory",false,"stuck in stage %d",stage); rt_done(); }
+}
+
+/* Inspect the player-facing door columns, including the four owner marks,
+ * with the same camera cue and streamed pages as the Blackglass fixture. */
+static void rt_eclipseview_server(void)
+{
+    int64_t x,y;
+    const int user=builtin_server_owner_user();
+    const GameTurn t=game.play_gameturn;
+    if (user<0 || rt_human()<0 || t<48 || t%4) return;
+    if (!world_setpiece_hero_ward_info("Citadel_of_the_Last_Eclipse",&x,&y,NULL,NULL,NULL,NULL))
+    {
+        rt_check("sealed",false,"missing eclipse");
+        rt_done();
+        return;
+    }
+    /* Eight single doors, including both branches of the same ward.
+     * Inspect the single doors after the two multi-bay gates. */
+    static const int seals[][2] = {
+        {150,238},{150,174},{150,128},{51,208},{252,206},{52,104},{253,93},{46,78}
+    };
+    const TbBool single=t>=500;
+    const int row=single ? 238 : t>=340 ? 58 : 278;
+    world_load_chunks_round_world(x+150,y+row,1);
+    if (single)
+        for (size_t i=1; i<sizeof(seals)/sizeof(seals[0]); ++i)
+            world_load_chunks_round_world(x+seals[i][0],y+seals[i][1],1);
+    struct Thing *door=rt_cinder_target(x+(single ? 150 : 149),y+row,true);
+    if (!thing_exists(door))
+    {
+        if (t>=216)
+        {
+            rt_check("sealed",false,"missing gate at %d",row);
+            rt_done();
+        }
+        return;
+    }
+    const int a=door->mappos.x.stl.num, b=door->mappos.y.stl.num;
+    reveal_map_rect(rt_human(),a-42,a+42,b-36,b+36);
+    struct UserState *u=get_user_state(user);
+    u->dungeon_camera.x=door->mappos.x.val+(single ? 0 : COORD_PER_SLB/2);
+    u->dungeon_camera.y=door->mappos.y.val-COORD_PER_SLB/2;
+    u->dungeon_camera.zoom[false]=single ? 5700 : 8500;
+    /* Re-centre once the client has streamed the inner corridor. */
+    if (t==140 || t==340 || t==500 || t==540 || t==580)
+        user_camera_jump(user,CJmp_Pose);
+    if (t==216)
+    {
+        rt_check("sealed",rt_eclipse_gate(x,y+278,DorSt_Closed)==4,"four shielded bays");
+        rt_slot_all(x,y);
+    }
+    if (t==308) rt_check("raised",rt_eclipse_gate(x,y+278,DorSt_Open)==4,"clear passage");
+    if (t==440)
+    {
+        rt_check("north",rt_eclipse_gate(x,y+58,DorSt_Closed)==4,"independent northern seal");
+        /* Repaint the test gate for the local Keeper after checking the actual
+         * white gate. A fixed white lintel would pass the other assertions. */
+        int coloured=0;
+        for (int i=148;i<=151;++i)
+        {
+            struct Thing *bay=rt_cinder_target(x+i,y+58,true);
+            if (!thing_exists(bay)) continue;
+            bay->owner=rt_human();
+            place_animating_slab_type_on_map(get_door_model_stats(bay->model)->slbkind[0],0,
+                bay->mappos.x.stl.num,bay->mappos.y.stl.num,bay->owner);
+            set_eclipse_door_step(bay,0);
+            if (rt_eclipse_cloth(bay)) ++coloured;
+        }
+        rt_check("colour",coloured==4,"Keeper drapes %d",coloured);
+    }
+    if (t==640)
+    {
+        int shielded=0;
+        for (size_t i=0; i<sizeof(seals)/sizeof(seals[0]); ++i)
+        {
+            struct Thing *target=rt_cinder_target(x+seals[i][0],y+seals[i][1],true);
+            if (thing_exists(target) && undead_sealed(target) && (target->flags & TAF_ShSealed) &&
+                apply_damage_to_thing(target,500,rt_human())==0)
+                ++shielded;
+            else
+                SYNCLOG("Missing objective shield at %d,%d",seals[i][0],seals[i][1]);
+        }
+        rt_check("shields",shielded==8,"shielded single doors %d/8",shielded);
+        rt_done();
+    }
+}
+
+static void rt_eclipse_server(void)
+{
+    static int64_t x,y;
+    static int waves;
+    const char *name="Citadel_of_the_Last_Eclipse";
+    const GameTurn t=game.play_gameturn;
+    const PlayerNumber h=rt_human();
+    if (h<0 || t<40 || t%8) return;
+    if (t==40)
+    {
+        int w=0,d=0,n=0,s=0;
+        const TbBool found=world_setpiece_hero_ward_info(name,&x,&y,&w,&d,&n,&s);
+        rt_check("site",found && w==300 && d==300 && n==12 && s==16 &&
+            world_circle_at_world(x+150,y+150)==9,"found %d %dx%d goals %d seals %d",found,w,d,n,s);
+        if (!found) { rt_done(); return; }
+    }
+    if (t<=136) world_load_chunks_round_world(x+150,y+283,2);
+    if (t<=112)
+    {
+        world_load_chunks_round_world(x+97,y+254,1);
+        world_load_chunks_round_world(x+19,y+252,1);
+        world_load_chunks_round_world(x+205,y+220,2);
+        world_load_chunks_round_world(x+34,y+86,2);
+    }
+    if (t==56)
+    {
+        world_seek_grant(h,6);
+        struct Thing *wrong=rt_lectern(x,y,0,false);
+        rt_check("wrong",thing_exists(wrong) && !rt_key_hand(wrong) && world_seek_keys(h)==4 && !world_seek_slots(),
+            "wrong socket, held %d",world_seek_keys(h));
+        for (int i=4;i<=8;++i) world_seek_grant(h,i);
+        int n=0;
+        for (int i=3;i>=0;--i)
+            if (rt_key_hand(rt_lectern(x,y,i,false))) ++n;
+        const size_t len=world_seek_size();
+        uint8_t *buf=malloc(len);
+        world_seek_save(buf);
+        world_seek_reset();
+        const TbBool restored=world_seek_load(buf,len);
+        free(buf);
+        rt_check("sockets",restored && n==4 && world_seek_slots()==15 && world_seek_keys(h)==16 &&
+            !rt_key_hand(rt_lectern(x,y,1,true)), "inserted %d saved slots %d held %d",n,world_seek_slots(),world_seek_keys(h));
+        struct Thing *ward=rt_cinder_target(x+19,y+252,false);
+        MapSlabCoord sx,sy;
+        rt_check("wall",thing_exists(ward) && world_engine_slab(x+97,y+258,&sx,&sy) &&
+            get_slabmap_block(sx,sy)->health==ARCHIVE_WALL_HEALTH,"remote ward %d",thing_exists(ward));
+        if (thing_exists(ward)) apply_damage_to_thing(ward,10000,h);
+    }
+    if (t==72)
+    {
+        int stone=0,black=0,jail=0;
+        const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
+        for (ThingIndex id=list->index; id;)
+        {
+            const struct Thing *c=thing_get(id);
+            if (thing_is_invalid(c)) break;
+            id=c->next_of_class;
+            if (is_earth_elemental(c) && (c->flags & TAF_ShCaptain)) ++stone;
+            if (undead_keeper(c->owner)) ++black;
+            if (c->model==get_id(creature_desc,"DARK_MISTRESS") && players_are_enemies(c->owner,h) &&
+                players_are_enemies(c->owner,PLAYER_GOOD)) ++jail;
+        }
+        rt_check("court",stone==2 && rt_eclipse_gate(x,y+278,DorSt_Closed)==4,"stone %d doors %d",stone,rt_eclipse_gate(x,y+278,DorSt_Closed));
+        struct Thing *west=rt_cinder_target(x+188,y+216,true);
+        struct Thing *east=rt_cinder_target(x+218,y+204,true);
+        rt_check("pens",thing_exists(west) && thing_exists(east) && west->door.is_locked && east->door.is_locked &&
+            !undead_sealed(west) && !undead_sealed(east),
+            "doors %d and %d",thing_exists(west),thing_exists(east));
+        rt_check("factions",black && jail,"black %d enemy %d",black,jail);
+        rt_check("fifth",rt_key_hand(rt_lectern(x,y,4,false)) && world_seek_slots()==31 && !world_seek_keys(h),
+            "last socket");
+    }
+    if (t==104)
+    {
+        int freed=0;
+        const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
+        for (ThingIndex id=list->index; id;)
+        {
+            struct Thing *c=thing_get(id);
+            if (thing_is_invalid(c)) break;
+            id=c->next_of_class;
+            if (world_sh_freed(c) && c->owner==game.neutral_player_num &&
+                creature_control_get_from_thing(c)->exp_level>=99) ++freed;
+        }
+        MapSlabCoord sx,sy;
+        struct Thing *altar=rt_cinder_target(x+34,y+111,false);
+        rt_check("altar",thing_exists(altar) && altar->health>0,"altar %d",thing_exists(altar));
+        rt_check("rescue",freed==2 && world_engine_slab(x+97,y+258,&sx,&sy) &&
+            get_slabmap_block(sx,sy)->kind==SlbT_CLAIMED,"neutral %d",freed);
+        int keys=0;
+        for (int i=0; i<5; ++i)
+            if (thing_exists(rt_lectern(x,y,i,true)) && !thing_exists(rt_lectern(x,y,i,false))) ++keys;
+        rt_check("keys",keys==5,"pedestals lit %d",keys);
+        rt_check("entry_lift",rt_eclipse_gate(x,y+278,DorSt_Opening)==4,"lifting bays %d",rt_eclipse_gate(x,y+278,DorSt_Opening));
+    }
+    if (t<112) return;
+    world_load_chunks_round_world(x+270,y+93,2);
+    world_load_chunks_round_world(x+150,y+58,1);
+    if (t<=192)
+    {
+        world_load_chunks_round_world(x+31,y+197,2);
+        world_load_chunks_round_world(x+270,y+206,2);
+        world_load_chunks_round_world(x+69,y+209,2);
+    }
+    if (t==136)
+    {
+        rt_check("entry",rt_eclipse_gate(x,y+278,DorSt_Open)==4,"clear bays %d",rt_eclipse_gate(x,y+278,DorSt_Open));
+        int bosses=0;
+        const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
+        for (ThingIndex id=list->index; id;)
+        {
+            struct Thing *c=thing_get(id);
+            if (thing_is_invalid(c)) break;
+            id=c->next_of_class;
+            if (!world_lion_stage(c) && world_setpiece_is_boss(c) && world_boss_no_fear(c) && world_boss_immune_flags(c) &&
+                c->sprite_size==game.conf.crtr_conf.sprite_size*350/100) ++bosses;
+        }
+        rt_check("trials",bosses==3 && rt_eclipse_gate(x,y+58,DorSt_Closed)==4,"bosses %d doors %d",bosses,rt_eclipse_gate(x,y+58,DorSt_Closed));
+        struct Thing *ward=rt_cinder_target(x+69,y+209,false);
+        rt_check("guarded",thing_exists(ward) && (ward->flags & TAF_ShSealed),"ward %d",thing_exists(ward));
+        rt_spwards_kill_heroes_in(x+58,y+199,x+80,y+220,h,0);
+        waves=world_setpiece_script_party_spawns();
+        MapSlabCoord sx,sy;
+        if (world_engine_slab(x+254,y+93,&sx,&sy))
+        {
+            struct Coord3d pos={0};
+            pos.x.val=subtile_coord_center(slab_subtile_center(sx));
+            pos.y.val=subtile_coord_center(slab_subtile_center(sy));
+            pos.z.val=get_floor_height_at(&pos);
+            create_creature(&pos,get_id(creature_desc,"ORC"),h);
+        }
+    }
+    if (t==160)
+    {
+        struct Thing *ward=rt_cinder_target(x+69,y+209,false);
+        rt_check("exposed",thing_exists(ward) && !(ward->flags & TAF_ShSealed),"ward %d",thing_exists(ward));
+        int strong=0;
+        const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
+        for (ThingIndex id=list->index; id;)
+        {
+            const struct Thing *c=thing_get(id);
+            if (thing_is_invalid(c)) break;
+            id=c->next_of_class;
+            if (c->owner==PLAYER_GOOD && c->creation_turn>=136 && creature_control_get_from_thing(c)->exp_level>=99)
+                ++strong;
+        }
+        rt_check("level",strong>=8,"circle strength %d",strong);
+        rt_check("portals",world_setpiece_script_party_spawns()==waves+2,"waves %d",world_setpiece_script_party_spawns()-waves);
+        rt_spwards_kill_heroes_in(x+16,y+181,x+47,y+215,h,0);
+        rt_spwards_kill_heroes_in(x+254,y+190,x+286,y+222,h,0);
+        const size_t bytes=world_setpiece_scripts_save_size();
+        uint8_t *buf=bytes ? malloc(bytes) : NULL;
+        if (buf) world_setpiece_scripts_save(buf);
+        rt_check("saved",buf && world_setpiece_scripts_load(buf,bytes),"script bytes %zu",bytes);
+        free(buf);
+    }
+    if (t==760)
+    {
+        rt_check("repeat",world_setpiece_script_party_spawns()==waves+4,"parties %d",world_setpiece_script_party_spawns()-waves);
+        struct Thing *rack=rt_cinder_target(x+270,y+89,false);
+        if (thing_exists(rack)) apply_damage_to_thing(rack,10000,h);
+    }
+    if (t==1360)
+    {
+        rt_check("silent",world_setpiece_script_party_spawns()==waves+4,"parties %d",world_setpiece_script_party_spawns()-waves);
+        world_setpiece_hero_finish_remaining(name);
+    }
+    if (t==1384)
+    {
+        rt_check("last",rt_eclipse_gate(x,y+58,DorSt_Closed)==4,"doors %d",rt_eclipse_gate(x,y+58,DorSt_Closed));
+        rt_spwards_kill_heroes_in(x+255,y+77,x+286,y+110,h,0);
+    }
+    if (t==1408)
+    {
+        rt_check("arena_lift",rt_eclipse_gate(x,y+58,DorSt_Opening)==4,"lifting bays %d",rt_eclipse_gate(x,y+58,DorSt_Opening));
+    }
+    if (t==1456)
+    {
+        rt_check("arena",rt_eclipse_gate(x,y+58,DorSt_Open)==4,"clear bays %d",rt_eclipse_gate(x,y+58,DorSt_Open));
+        rt_done();
+    }
+}
+
+/* Camera fixture for the room indicator, isolated from the generation test. */
+static void rt_seekview_server(void)
+{
+    const PlayerNumber h=rt_human();
+    MapSlabCoord x,y;
+    if (h<0 || game.play_gameturn<38 || !rt_heart_slab(h,&x,&y)) return;
+    x+=8;
+    if (game.play_gameturn==38)
+    {
+        rt_book_room(h,x-2,y-2,RoK_SCAVENGER,5);
+        reveal_map_area(h,slab_subtile(x-4,0),slab_subtile(x+4,2),slab_subtile(y-4,0),slab_subtile(y+4,2));
+        rt_make_one(h,"ARCANALOTH",6,8*3,0);
+    }
+    struct Room *r=slab_room_get(x,y);
+    if (room_is_invalid(r)) return;
+    r->bearing.progress=game.play_gameturn<210 ? 6200 : 10000;
+    r->bearing.dx=28000;
+    r->bearing.dy=-17020;
+    r->bearing.circle=4;
+    if (game.play_gameturn==380)
+    {
+        int n=0;
+        for (int i=-7;i<=7;i++) for (int j=-7;j<=7;j++)
+            n+=thing_exists(get_object_at_subtile_of_model_and_owned_by(r->central_stl_x+i,r->central_stl_y+j,ObjMdl_ScavangeEye,-1));
+        rt_check("eyes",n>0,"eyes %d",n);
+        rt_done();
+    }
+}
+
+static void rt_seekview_client(void)
+{
+    const struct Dungeon *d=get_dungeon(my_player_number);
+    if (dungeon_invalid(d) || !d->room_list_start[RoK_SCAVENGER]) return;
+    struct Room *r=room_get(d->room_list_start[RoK_SCAVENGER]);
+    if (room_is_invalid(r)) return;
+    static int phase;
+    const int stage=r->bearing.progress==10000 ? 2 : 1;
+    if (game.play_gameturn>=125 && stage!=phase)
+    {
+        phase=stage;
+        SYNCLOG("Viewing research progress %d",r->bearing.progress);
+        world_seek_test_view(r->index);
+    }
+}
+
+/* Exercise the shared-world bearing with the actual carrier and a second
+ * observer. Keep this simulation within one turn, restoring the Heart. */
+static void rt_seek_carrier(PlayerNumber p, struct Room *r)
+{
+    struct Thing *heart=find_players_dungeon_heart(p);
+    if (!thing_exists(heart)) { rt_check("carrier",false,"no Heart"); return; }
+    struct Room observer=*r;
+    observer.owner=p==PLAYER0 ? 1 : PLAYER0;
+    const struct Coord3d home=heart->mappos;
+    struct Coord3d away=home;
+    away.x.val=subtile_coord_center(r->central_stl_x+3);
+    away.y.val=subtile_coord_center(r->central_stl_y);
+    move_thing_in_map(heart,&away);
+    world_seek_track(&observer);
+    const TbBool native=observer.bearing.tracking && observer.bearing.dx==32767 && !observer.bearing.dy;
+    world_seek_track(r);
+    const TbBool own=!r->bearing.tracking && !r->bearing.dx && !r->bearing.dy;
+    move_thing_in_map(heart,&home);
+    world_seek_track(&observer);
+    const TbBool left=!observer.bearing.tracking && !observer.bearing.dx && !observer.bearing.dy;
+    observer.central_stl_x=home.x.stl.num+6;
+    observer.central_stl_y=home.y.stl.num;
+    observer.bearing.progress=123;
+    world_seek_track(&observer);
+    rt_check("carrier",native && own && left && observer.bearing.tracking && observer.bearing.dx==-32767 &&
+        !observer.bearing.dy && observer.bearing.progress==123,
+        "native %d own %d departed %d foreign %d",native,own,left,observer.bearing.tracking);
+}
+
+/* Real generated fortress, ward damage, room job and persisted results. */
+static void rt_seek_server(void)
+{
+    static int64_t gate_x,gate_y,ward_x,ward_y,centre_x,centre_y;
+    static ThingIndex captive;
+    static int expected;
+    const GameTurn t=game.play_gameturn;
+    const PlayerNumber h=rt_human();
+    if (t<48 || h<0) return;
+    if (t==48)
+    {
+        int64_t x,y;
+        if (!world_seek_site(6,&x,&y)) { rt_done(); return; }
+        expected=world_archive_test_site(x,y,&centre_x,&centre_y,&gate_x,&gate_y,&ward_x,&ward_y);
+        rt_check("fort",expected>=1 && expected<=2 && world_circle_at_world(centre_x,centre_y)>=6,
+            "library with %d residents in circle %d",expected,world_circle_at_world(centre_x,centre_y));
+        if (!expected) { rt_done(); return; }
+    }
+    if (t>112 && t%8) return;
+    if (t<=112 && t%8==0) world_load_chunks_round_world(centre_x,centre_y,3);
+    MapSlabCoord x,y,u,v;
+    if (!world_engine_slab(gate_x,gate_y,&x,&y) || !world_engine_slab(ward_x,ward_y,&u,&v)) return;
+    if (t==64)
+    {
+        int n=0;
+        const int model=get_id(creature_desc,"ARCANALOTH");
+        const struct StructureList *list=get_list_for_thing_class(TCls_Creature);
+        for (ThingIndex i=list->index; i;)
+        {
+            const struct Thing *a=thing_get(i);
+            if (thing_is_invalid(a)) break;
+            i=a->next_of_class;
+            if (a->model==model && a->owner==PLAYER_GOOD && (get_creature_model_flags(a) & CMF_NoStealHero) && !world_seek_worker(a))
+            {
+                ++n;
+                captive=a->index;
+            }
+        }
+        rt_check("white",model>0 && n==expected && !creature_will_generate_for_dungeon(get_dungeon(h),model),
+            "model %d white %d expected %d",model,n,expected);
+        struct Thing *eye=get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(u),slab_subtile_center(v),
+            ObjMdl_ScavangeEye,PLAYER_GOOD);
+        struct SlabMap *wall=get_slabmap_block(x,y);
+        rt_check("sealed",wall->kind==SlbT_ROCK && wall->health==ARCHIVE_WALL_HEALTH && thing_exists(eye) &&
+            undead_eye(eye) && (x-u)*(x-u)+(y-v)*(y-v)>=64,"wall %d hp %d eye %d",wall->kind,wall->health,thing_exists(eye));
+        if (thing_exists(eye))
+        {
+            eye->health=0;
+            undead_hit(eye);
+        }
+    }
+    if (t==80)
+    {
+        rt_check("lift",get_slabmap_block(x,y)->health>ARCHIVE_WALL_HEALTH,"wall %d",get_slabmap_block(x,y)->health);
+        const size_t len=world_outposts_save_size();
+        uint8_t *buf=malloc(len);
+        if (buf) world_outposts_save(buf);
+        rt_check("ward_save",buf && world_outposts_load(buf,len),"outpost bytes %zu",len);
+        free(buf);
+    }
+    if (t<112) return;
+    struct Thing *scholar=thing_get(captive);
+    if (!thing_is_creature(scholar) || !world_seek_model(scholar->model)) { rt_done(); return; }
+    if (t==112)
+    {
+        rt_check("open",get_slabmap_block(x,y)->kind==SlbT_CLAIMED,"entrance %d",get_slabmap_block(x,y)->kind);
+        /* Simulate delivery. Match the fixture keeper's level and remove the death roll. */
+        struct Room *prison=rt_room_beside_heart(h,"PRISON",1);
+        struct Room *chamber=rt_room_beside_heart(h,"TORTURE",-1);
+        if (!room_exists(prison) || !room_exists(chamber)) { rt_done(); return; }
+        set_creature_level(scholar,0);
+        game.conf.rules[h].rooms.torture_death_chance=0;
+        struct Coord3d pos=scholar->mappos;
+        pos.x.val=subtile_coord_center(prison->central_stl_x);
+        pos.y.val=subtile_coord_center(prison->central_stl_y);
+        pos.z.val=get_thing_height_at(scholar,&pos);
+        move_thing_in_map(scholar,&pos);
+        initialise_thing_state(scholar,CrSt_CreatureArrivedAtPrison);
+        rt_check("prison",creature_arrived_at_prison(scholar) && creature_is_kept_in_prison(scholar) &&
+            !world_seek_worker(scholar),"captive %d",captive);
+        initialise_thing_state(scholar,CrSt_AtTortureRoom);
+        pos.x.val=subtile_coord_center(chamber->central_stl_x);
+        pos.y.val=subtile_coord_center(chamber->central_stl_y);
+        pos.z.val=get_thing_height_at(scholar,&pos);
+        move_thing_in_map(scholar,&pos);
+        return;
+    }
+    struct CreatureControl *cc=creature_control_get_from_thing(scholar);
+    if (t<480 && (!creature_is_being_tortured(scholar) || !cc->tortured.assigned_torturer)) return;
+    cc->tortured.accumulated_torture_points=30000*TORTURE_ACCUM_FAC*ROOM_EFFICIENCY_MAX;
+    process_torture_function(scholar);
+    rt_check("converted",scholar->owner==h && world_seek_worker(scholar),"owner %d",scholar->owner);
+    if (scholar->owner!=h) { rt_done(); return; }
+    for (int c=4;c<=8;++c)
+    {
+        int64_t tx,ty;
+        if (!world_seek_site(c,&tx,&ty)) continue;
+        const int64_t rx=tx+12,ry=ty+12;
+        world_load_chunks_round_world(rx,ry,1);
+        if (!world_engine_slab(rx,ry,&x,&y)) continue;
+        rt_book_room(h,x-1,y-1,RoK_SCAVENGER,3);
+        struct Room *r=slab_room_get(x,y);
+        if (room_is_invalid(r)) continue;
+        struct Coord3d pos={0};
+        pos.x.val=subtile_coord_center(slab_subtile_center(x));
+        pos.y.val=subtile_coord_center(slab_subtile_center(y));
+        pos.z.val=get_floor_height_at(&pos);
+        struct Thing *a=c==4 ? scholar : create_creature(&pos,get_id(creature_desc,"ARCANALOTH"),h);
+        if (c==4) move_thing_in_map(a,&pos);
+        struct Thing *b=create_creature(&pos,get_id(creature_desc,"ARCANALOTH"),h);
+        if (!thing_exists(a) || !thing_exists(b)) continue;
+        if (c==4)
+        {
+            struct Thing *other=create_creature(&pos,get_id(creature_desc,"TROLL"),h);
+            rt_check("only",!world_progress_room_banned(RoK_SCAVENGER) && creature_can_do_scavenging(a) &&
+                thing_exists(other) && !creature_can_do_scavenging(other) && world_seek_available(r),
+                "room %d worker %d",r->kind,world_seek_worker(a));
+            initialise_thing_state(a,CrSt_AtScavengerRoom);
+            at_scavenger_room(a);
+            for (int k=0; k<90; ++k) scavengering(a);
+            rt_check("job",a->active_state==CrSt_Scavengering && r->bearing.progress>0,
+                "state %d progress %d",a->active_state,r->bearing.progress);
+        }
+        const int turns=(c-2)*1800*turns_per_second;
+        for (int j=(c==4 ? 45 : 0); j<turns/4; ++j)
+        {
+            world_seek_work(r,a);
+            world_seek_work(r,b);
+        }
+        const int half=r->bearing.progress;
+        const size_t len=world_seek_size();
+        uint8_t *buf=malloc(len);
+        if (!buf) continue;
+        world_seek_save(buf);
+        world_seek_reset();
+        const TbBool loaded=world_seek_load(buf,len);
+        free(buf);
+        for (int j=0; j<turns/2; ++j) world_seek_work(r,a);
+        const int dx=r->bearing.dx,dy=r->bearing.dy;
+        static const char *const id[]={"four","five","six","seven","eight"};
+        rt_check(id[c-4],loaded && half==5000 && r->bearing.progress==10000 && r->bearing.circle==c &&
+            dx<0 && dy<0 && abs(dx-dy)<10 && !world_seek_work(r,b),
+            "circle %d half %d final %d direction %d,%d",r->bearing.circle,half,r->bearing.progress,dx,dy);
+        if (c<8)
+        {
+            MapSlabCoord hx,hy;
+            if (!world_engine_slab(tx,ty,&hx,&hy)) continue;
+            struct Thing *heart=get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(hx),slab_subtile_center(hy),
+                get_id(object_desc,"SOUL_CONTAINER"),-1);
+            if (thing_exists(heart)) world_heart_destroyed(heart);
+            world_seek_turn();
+            world_seek_turn();
+            static const char *const models[]={"ENDGAME_KEY_4","ENDGAME_KEY_5","ENDGAME_KEY_6","ENDGAME_KEY_7"};
+            static const char *const checks[]={"key","key5","key6","key7"};
+            const long key=get_id(object_desc,models[c-4]);
+            struct Thing *drop=get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(hx),slab_subtile_center(hy),key,-1);
+            const TbBool took=rt_key_hand(drop);
+            world_seek_turn();
+            if (c==4) rt_seek_carrier(h,r);
+            rt_check(checks[c-4],key>0 && took && (world_seek_keys(h)&(1<<(c-4))) &&
+                !thing_exists(get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(hx),slab_subtile_center(hy),key,-1)),
+                "heart %d key model %ld held %d",thing_exists(heart),key,world_seek_keys(h));
+        }
+    }
+    rt_done();
+}
+
+
+static void rt_spfive_server(void)
+{
+    static int64_t x, y;
+    static PlayerNumber seat[10];
+    static ThingIndex scout;
+    static int arrivals[10], intervals[10];
+    const GameTurn t = game.play_gameturn;
+    if (t < 40) return;
+    if (t == 40)
+    {
+        int w = 0, h = 0;
+        world_setpiece_in_box(-300, -300, 300, 300);
+        world_setpiece_hero_ward_info("War_of_the_Five_Crowns", &x, &y, &w, &h, NULL, NULL);
+        static const int hearts[][2] = {{65,66}, {235,66}, {236,224}, {150,249}, {64,224}};
+        int in_circle = 0;
+        for (int i = 0; i < 5; ++i)
+            if (world_circle_at_world(x+hearts[i][0], y+hearts[i][1]) == 8)
+                ++in_circle;
+        rt_check("castle", w == 300 && h == 300 && world_circle_at_world(x+150,y+150) == 8 && in_circle == 5,
+            "%dx%d at %lld,%lld, %d Hearts in Circle 8", w,h,(long long)x,(long long)y,in_circle);
+        if (!w) { rt_done(); return; }
+        world_load_chunks_round_world(x+150,y+150,9);
+        MapSlabCoord sx, sy;
+        if (!world_engine_slab(x+150,y+20,&sx,&sy)) { rt_done(); return; }
+        struct Coord3d pos;
+        pos.x.val = subtile_coord_center(slab_subtile_center(sx));
+        pos.y.val = subtile_coord_center(slab_subtile_center(sy));
+        pos.z.val = get_floor_height_at(&pos);
+        struct Thing *c = create_creature(&pos, get_id(creature_desc,"DRAGON"),rt_human());
+        if (thing_exists(c))
+        {
+            scout = c->index;
+            initialise_thing_state(c, CrSt_ManualControl);
+        }
+    }
+    if (t < 72 || t%8 != 0) return;
+    int count = 0, imps = 0, kit = 0, allies = 0, demons = 0;
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+    {
+        const int col = world_crown_colour(p);
+        if (!col) continue;
+        seat[col] = p;
+        count++;
+        const struct Dungeon *d = get_players_num_dungeon(p);
+        imps += d->num_active_diggers;
+        demons += d->owned_creatures_of_model[get_id(creature_desc,"HORNY")];
+        if ((d->room_buildable[RoK_TEMPLE]&1) && !(d->room_buildable[RoK_SCAVENGER]&1) &&
+            d->magic_level[PwrK_CALL2ARMS] && !d->magic_level[PwrK_HOLDAUDNC] &&
+            !d->magic_level[PwrK_ARMAGEDDON] && !d->magic_level[PwrK_DISEASE] &&
+            (d->mnfct_info.trap_build_flags[1]&MnfBldF_Manufacturable) &&
+            (d->mnfct_info.door_build_flags[1]&MnfBldF_Manufacturable)) ++kit;
+        for (PlayerNumber q = 0; q < p; ++q)
+            if (world_crown_colour(q) && players_are_mutual_allies(p,q)) allies++;
+    }
+    int gates = 0, waves = 0, shield = 0, keys = 0;
+    static const char *const roster[5] = {"GIANT", "KNIGHT", "WITCH", "ARCHER", "DROW"};
+    int kinds[5] = {0};
+    PlayerNumber target = -1;
+    TbBool single = true;
+    for (int cls = 0; cls <= 1; ++cls)
+    {
+        const struct StructureList *list = get_list_for_thing_class(cls ? TCls_Creature : TCls_Object);
+        int limit = (int)list->count+1;
+        for (ThingIndex id = list->index; id && --limit >= 0;)
+        {
+            struct Thing *a = thing_get(id);
+            if (thing_is_invalid(a)) break;
+            id = a->next_of_class;
+            int64_t wx,wy;
+            world_slab_to_world(subtile_slab(a->mappos.x.stl.num),subtile_slab(a->mappos.y.stl.num),&wx,&wy);
+            if (wx < x || wy < y || wx >= x+300 || wy >= y+300) continue;
+            if (!cls)
+            {
+                if (a->model == get_id(object_desc,"HERO_GATE")) ++gates;
+                if (wx == x+150 && wy == y+150 && a->model == get_id(object_desc,"ENDGAME_KEY_8")) ++keys;
+                if (wx == x+150 && wy == y+150 && (a->flags & TAF_HeartShield)) ++shield;
+            }
+            else
+            {
+                const PlayerNumber q = world_crown_target(a,-1);
+                if (!world_crown_colour(q)) continue;
+                if (target >= 0 && q != target) single = false;
+                target = q;
+                waves++;
+                for (int i = 0; i < 5; ++i)
+                    if (a->model == get_id(creature_desc,roster[i])) kinds[i]++;
+            }
+        }
+    }
+    if (t == 72)
+    {
+        rt_check("keepers", count == 5 && imps == 150 && kit == 5, "%d keepers, %d imps, %d kits",count,imps,kit);
+        rt_check("pair", allies == 1 && players_are_mutual_allies(seat[1],seat[2]), "%d alliances",allies);
+        rt_check("gates", gates == 5 && waves == 25 && shield == 1, "%d gates %d heroes %d shield",gates,waves,shield);
+        rt_check("party", single && target >= 0 && !world_player_is_human(target) &&
+            kinds[0]==5 && kinds[1]==5 && kinds[2]==5 && kinds[3]==5 && kinds[4]==5,
+            "target %d, Giant/Knight/Priestess/Archer/Drow %d/%d/%d/%d/%d",target,kinds[0],kinds[1],kinds[2],kinds[3],kinds[4]);
+        if (count != 5) { rt_done(); return; }
+    }
+    if (t == 120)
+    {
+        int gems = 0, bounded = 0, orders = 0;
+        MapSlabCoord cx, cy, bx, by;
+        if (!world_engine_slab(x+150,y+144,&cx,&cy) || !world_engine_slab(x+150,y+20,&bx,&by))
+        {
+            rt_done();
+            return;
+        }
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+        {
+            if (!world_crown_colour(p)) continue;
+            const struct Thing *heart = find_players_dungeon_heart(p);
+            if (!thing_exists(heart)) continue;
+            const int hx = subtile_slab(heart->mappos.x.stl.num);
+            const int hy = subtile_slab(heart->mappos.y.stl.num);
+            const int gy = hy+(hy < cy ? -12 : 12);
+            for (int a = -1; a <= 1; ++a)
+                if (find_from_task_list_by_slab(p,hx+a,gy) >= 0 && world_crown_ground(p,hx+a,gy,true)) gems++;
+            if (!world_crown_ground(p,bx,by,false) && world_crown_ground(p,cx,cy,false) &&
+                !world_crown_ground(p,cx,cy,true) && world_display_colour(p) == world_crown_colour(p)) bounded++;
+            if (is_task_in_progress(get_computer_player(p), CTT_MagicCallToArms)) ++orders;
+        }
+        rt_check("mines", gems == 15 && bounded == 5,"%d gem marks, %d bounded",gems,bounded);
+        rt_check("rally", orders > 0, "%d rallies",orders);
+        rt_check("daily", waves == 50,"%d heroes",waves);
+        struct Thing *worker = thing_get(get_players_num_dungeon(seat[1])->digger_list_start);
+        if (thing_exists(worker)) kill_creature(worker,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+        const size_t len = world_setpiece_scripts_save_size();
+        uint8_t *buf = malloc(len);
+        if (buf) world_setpiece_scripts_save(buf);
+        rt_check("save", buf && len > 4 && world_setpiece_scripts_load(buf,len),"%lu bytes",(unsigned long)len);
+        free(buf);
+    }
+    if (t == 168)
+    {
+        rt_check("rest", allies == 10, "day %ld alliances %d",world_day_number(),allies);
+        rt_check("temple", demons >= 5, "%d Reapers",demons);
+    }
+    if (t == 184)
+    {
+        int portals = 0, raised = 0, sized = 0;
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+        {
+            const int col = world_crown_colour(p);
+            if (!col) continue;
+            struct Room *r = world_spawn_portal(p);
+            if (!room_exists(r) || r->owner != p || r->kind != RoK_ENTRANCE || r->slabs_count != 9) continue;
+            ++portals;
+            if (get_room_slabs_count(p,RoK_LAIR)==100 && get_room_slabs_count(p,RoK_GARDEN)==49 &&
+                get_room_slabs_count(p,RoK_LIBRARY)==49 && get_room_slabs_count(p,RoK_TRAINING)==49 &&
+                get_room_slabs_count(p,RoK_GRAVEYARD)==25 && get_room_slabs_count(p,RoK_BARRACKS)==12 &&
+                get_room_slabs_count(p,RoK_TEMPLE)==16 && get_room_slabs_count(p,RoK_PRISON)==49 &&
+                get_room_slabs_count(p,RoK_TORTURE)==25 && get_room_slabs_count(p,RoK_WORKSHOP)==49 &&
+                get_room_slabs_count(p,RoK_TREASURE)==114) ++sized;
+            struct Dungeon *d = get_players_num_dungeon(p);
+            /* Make room for two veteran portal recruits and their successor. */
+            for (int n = 0; n < 12 && d->num_active_creatrs+3 > d->max_creatures_attracted; ++n)
+            {
+                struct Thing *lost = thing_get(d->creatr_list_start);
+                if (!thing_exists(lost)) break;
+                kill_creature(lost,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+            }
+            for (int n = 0; n < 2; ++n)
+            {
+                struct Thing *alum = create_creature_at_entrance(r,get_id(creature_desc,"ORC"));
+                if (!thing_exists(alum)) continue;
+                set_creature_level(alum,49);
+                ++raised;
+            }
+            arrivals[col] = d->lvstats.creatures_attracted;
+            intervals[col] = d->turns_between_entrance_generation;
+            d->turns_between_entrance_generation = 20;
+            d->last_entrance_generation_gameturn = t;
+        }
+        rt_check("portals", portals==5 && raised==10, "%d owned portals, %d veterans",portals,raised);
+        rt_check("rooms", sized==5,"%d fully sized keeps",sized);
+    }
+    if (t == 272)
+    {
+        int trained = 0, recovered = 0, promoted = 0;
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+        {
+            const int col = world_crown_colour(p);
+            if (!col) continue;
+            struct Dungeon *d = get_players_num_dungeon(p);
+            d->turns_between_entrance_generation = intervals[col];
+            if ((int)d->lvstats.creatures_attracted > arrivals[col]) ++recovered;
+            int level, have, need, arrive;
+            world_misdeeds_portal_level(p,&level,&have,&need,&arrive);
+            if (level < 2 || arrive < 2 || world_misdeeds_entrance_wait(p,400) >= 400) continue;
+            ++trained;
+            struct Room *r = world_spawn_portal(p);
+            if (!room_exists(r)) continue;
+            if (d->num_active_creatrs >= d->max_creatures_attracted)
+            {
+                struct Thing *lost = thing_get(d->creatr_list_start);
+                if (thing_exists(lost)) kill_creature(lost,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
+            }
+            struct Thing *fresh = create_creature_at_entrance(r,get_id(creature_desc,"ORC"));
+            if (thing_exists(fresh) && creature_control_get_from_thing(fresh)->exp_level+1 >= arrive)
+                ++promoted;
+        }
+        rt_check("recruit", recovered==5,"%d keeps replenished through timed generation",recovered);
+        rt_check("renown", trained==5 && promoted==5,"%d faster portals, %d boosted arrivals",trained,promoted);
+    }
+    if (t == 328)
+    {
+        rt_check("refill", get_players_num_dungeon(seat[1])->num_active_diggers == 30, "%d Blue Imps",
+            get_players_num_dungeon(seat[1])->num_active_diggers);
+        rt_check("resume", allies == 1 && players_are_mutual_allies(seat[1],seat[2]), "%d alliances",allies);
+        get_player(seat[1])->victory_state = VicS_LostLevel;
+    }
+    if (t == 344)
+    {
+        rt_check("rotate", allies == 1 && players_are_mutual_allies(seat[2],seat[3]) && gates == 4,
+            "%d alliances %d gates",allies,gates);
+        get_player(seat[2])->victory_state = VicS_LostLevel;
+    }
+    if (t == 360)
+    {
+        rt_check("limit", !allies && gates == 3, "%d alliances %d gates",allies,gates);
+        if (thing_exists(thing_get(scout)))
+            move_thing_in_map(thing_get(scout), &find_players_dungeon_heart(rt_human())->mappos);
+    }
+    if (t == 368)
+    {
+        MapSlabCoord sx, sy;
+        if (world_engine_slab(x+150,y+20,&sx,&sy) && thing_exists(thing_get(scout)))
+        {
+            struct Coord3d pos;
+            pos.x.val = subtile_coord_center(slab_subtile_center(sx));
+            pos.y.val = subtile_coord_center(slab_subtile_center(sy));
+            pos.z.val = get_floor_height_at(&pos);
+            move_thing_in_map(thing_get(scout), &pos);
+        }
+    }
+    if (t == 376)
+    {
+        rt_check("return", allies == 1 && players_are_mutual_allies(seat[3],seat[8]), "%d alliances",allies);
+        get_player(seat[3])->victory_state = VicS_LostLevel;
+        get_player(seat[6])->victory_state = VicS_LostLevel;
+    }
+    if (t == 384)
+    {
+        rt_check("last", shield == 1 && gates == 1 && !keys,"%d shield %d gate %d keys",shield,gates,keys);
+        get_player(seat[8])->victory_state = VicS_LostLevel;
+    }
+    if (t == 408)
+    {
+        MapSlabCoord sx,sy;
+        TbBool clear=world_engine_slab(x+150,y+150,&sx,&sy);
+        if (clear)
+        {
+            for (int j=-3;j<=3;++j)
+                if (navmap_colour_at(slab_subtile_center(sx+j),slab_subtile_center(sy))==NAVMAP_FLOORHEIGHT_MAX ||
+                    navmap_colour_at(slab_subtile_center(sx),slab_subtile_center(sy+j))==NAVMAP_FLOORHEIGHT_MAX) clear=false;
+            struct Thing *drop=get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(sx),slab_subtile_center(sy),
+                get_id(object_desc,"ENDGAME_KEY_8"),-1);
+            clear=rt_key_hand(drop) && clear && (world_seek_keys(rt_human())&16);
+        }
+        rt_check("open", !shield && !gates && keys == 1 && clear,"%d shield %d gates %d keys, accessible %d",shield,gates,keys,clear);
+        rt_done();
+    }
+}
+
+static void rt_spcinder_server(void)
+{
+    const char *name = "Castle_of_the_Cinder_Crown";
+    static int64_t x, y;
+    static int base, stopped;
+    static HitPoints full;
+    const PlayerNumber p = rt_human();
+    const GameTurn t = game.play_gameturn;
+    if (p < 0 || t < 40)
+        return;
+    if (t == 40)
+    {
+        int w = 0, h = 0, goals = 0, doors = 0;
+        world_setpiece_in_box(-300, -300, 300, 300);
+        world_setpiece_hero_ward_info(name, &x, &y, &w, &h, &goals, &doors);
+        rt_check("castle", w == 200 && h == 300 && goals == 5 && doors == 9,
+            "%dx%d goals %d seals %d", w, h, goals, doors);
+        if (!w) { rt_done(); return; }
+    }
+    if (t <= 96 && t % 8 == 0)
+    {
+        world_load_chunks_round_world(x + 40, y + 174, 2);
+        world_load_chunks_round_world(x + 131, y + 160, 1);
+    }
+    if (t == 64 || t == 80 || t == 96)
+    {
+        struct Thing *ward = rt_cinder_target(x+31, y+174, false);
+        struct Thing *door = rt_cinder_target(x+131, y+160, true);
+        const TbBool locked = thing_exists(door) && (door->flags & TAF_ShSealed);
+        const TbBool shield = thing_exists(ward) && (ward->flags & TAF_ShSealed) && (ward->flags & TAF_HeartShield);
+        if (t == 64)
+        {
+            const long dmg = thing_exists(ward) ? apply_damage_to_thing(ward, 1000, p) : -1;
+            const int slain = rt_spwards_kill_heroes_in(x+21,y+162,x+58,y+186,p,0);
+            rt_check("protected", locked && shield && !dmg && slain > 0, "door %d ward %d hit %ld guards %d", locked, shield, dmg, slain);
+        }
+        else if (t == 80)
+        {
+            const long hit = thing_exists(ward) ? apply_damage_to_thing(ward, 1000, p) : -1;
+            rt_check("exposed", locked && !shield && hit > 0, "door %d shield %d hit %ld", locked, shield, hit);
+        }
+        else
+            rt_check("open", !locked, "door shield %d", locked);
+    }
+    if (t >= 96 && t <= 960 && t % 16 == 0)
+    {
+        world_load_chunks_round_world(x+163, y+215, 2);
+        world_load_chunks_round_world(x+160, y+151, 2);
+    }
+    if (t == 116)
+    {
+        base = world_setpiece_script_party_spawns();
+        MapSlabCoord sx, sy;
+        for (int f = 0; f < 2; f++)
+        {
+            if (!world_engine_slab(x + (f ? 149 : 151), y + (f ? 157 : 219), &sx, &sy))
+                continue;
+            struct Coord3d pos;
+            pos.x.val = subtile_coord_center(slab_subtile_center(sx));
+            pos.y.val = subtile_coord_center(slab_subtile_center(sy));
+            pos.z.val = get_floor_height_at(&pos);
+            struct Thing *scout = create_creature(&pos, get_id(creature_desc, "KNIGHT"), p);
+            if (thing_exists(scout)) init_creature_level(scout, 9);
+        }
+    }
+    if (t == 540)
+    {
+        stopped = world_setpiece_script_party_spawns();
+        struct Thing *rack = rt_cinder_target(x+163, y+220, false);
+        struct Thing *rack2 = rt_cinder_target(x+160, y+151, false);
+        rt_check("forge", stopped == base+4 && thing_exists(rack) && thing_exists(rack2),
+            "parties %d racks %d/%d", stopped-base, thing_exists(rack), thing_exists(rack2));
+        if (thing_exists(rack2)) apply_damage_to_thing(rack2, 1000, p);
+        if (thing_exists(rack)) apply_damage_to_thing(rack, 1000, p);
+    }
+    if (t == 960)
+    {
+        base = world_setpiece_script_party_spawns();
+        rt_check("silenced", base == stopped, "extra %d", base-stopped);
+        world_setpiece_hero_finish_remaining(name);
+    }
+    if (t < 960)
+        return;
+    if (t % 16 == 0)
+        world_load_chunks_round_world(x+100, y+35, 2);
+    if (t < 992 || t % 16)
+        return;
+    struct Thing *boss = INVALID_THING;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    ThingIndex id = list->index;
+    for (uint32_t n = 0; id && n < list->count; n++)
+    {
+        struct Thing *cr = thing_get(id);
+        if (thing_is_invalid(cr)) break;
+        id = cr->next_of_class;
+        if (world_setpiece_is_boss(cr)) { boss = cr; break; }
+    }
+    const int waves = world_setpiece_script_party_spawns() - base;
+    struct Thing *heart = rt_spwards_heart_at(x+100,y+24);
+    const TbBool shielded = thing_exists(heart) && (heart->flags & TAF_HeartShield);
+    if (t == 992)
+    {
+        rt_check("drow", thing_exists(boss) && boss->model == get_id(creature_desc,"DROW") &&
+            world_boss_immune_flags(boss) && world_boss_no_fear(boss) && shielded &&
+            boss->sprite_size == game.conf.crtr_conf.sprite_size*350/100, "boss %d shield %d", thing_exists(boss), shielded);
+        if (!thing_exists(boss)) { rt_done(); return; }
+        full = creature_control_get_from_thing(boss)->max_health;
+        boss->health = (HitPoints)(4LL*full/5);
+    }
+    else if (t == 1008)
+    {
+        rt_check("pair", waves == 2, "parties %d", waves);
+        const size_t bytes = world_setpiece_scripts_save_size();
+        uint8_t *buf = bytes ? malloc(bytes) : NULL;
+        if (buf) world_setpiece_scripts_save(buf);
+        rt_check("saved", buf && world_setpiece_scripts_load(buf, bytes), "SPS1 %lu bytes", (unsigned long)bytes);
+        free(buf);
+        if (thing_exists(boss)) boss->health = full;
+    }
+    else if (t == 1024 && thing_exists(boss))
+        boss->health = (HitPoints)(4LL*full/5);
+    else if (t == 1040)
+    {
+        rt_check("once", waves == 2, "after healing %d", waves);
+        if (thing_exists(boss)) boss->health = full/5;
+    }
+    else if (t == 1056)
+    {
+        rt_check("burst", waves == 8, "parties %d", waves);
+        rt_spwards_kill_heroes_in(x+71,y+9,x+129,y+58,p,0);
+    }
+    else if (t == 1072)
+    {
+        rt_check("last", shielded && waves == 10, "shield %d parties %d", shielded, waves);
+        rt_spwards_kill_heroes_in(x+71,y+9,x+129,y+58,p,0);
+    }
+    else if (t >= 1088)
+    {
+        rt_check("heart", thing_exists(heart) && !shielded && waves == 10, "shield %d parties %d", shielded, waves);
+        rt_done();
+    }
+}
+
+static void rt_spwards_server(void)
+{
+    static int stage = 0;
+    static int64_t sx0 = 0, sy0 = 0;
+    static TbBool k1_pre_ok = false, master_pre_ok = false, orb_pre_ok = false;
+    static int base_spawns = 0, wave1 = 0, wave2 = 0, pre_stop_spawns = 0;
+    static TbBool door2_opened = false;
+    const PlayerNumber p = rt_human();
+    if (p < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    const ThingModel statue = (ThingModel)get_id(object_desc, "STATUE2");
+    /* Keep the active stage's chunks loaded across long timer intervals (chunk manager freezes unvisited chunks). */
+    if (stage >= 1 && stage <= 2 && (t % 16) == 2)
+        world_load_chunks_round_world(sx0 + 50, sy0 + 134, 2);
+    else if (stage >= 3 && stage <= 6 && (t % 16) == 2)
+        world_load_chunks_round_world(sx0 + 100, sy0 + 114, 2);
+    else if (stage >= 7 && stage <= 9 && (t % 16) == 2)
+        world_load_chunks_round_world(sx0 + 99, sy0 + 56, 2);
+
+    if (stage == 0 && t >= 40)
+    {
+        int w = 0, h = 0, nw = 0, ns = 0;
+        if (!world_setpiece_hero_ward_info("Citadel_of_the_Gilded_Sun", &sx0, &sy0, &w, &h, &nw, &ns))
+        {
+            world_setpiece_in_box(-300, -300, 300, 300);
+            world_setpiece_hero_ward_info("Citadel_of_the_Gilded_Sun", &sx0, &sy0, &w, &h, &nw, &ns);
+        }
+        rt_check("size_200", w == 200 && h == 200 && nw == 13 && ns == 5,
+            "piece %dx%d goals %d seals %d at (%lld,%lld)", w, h, nw, ns, (long long)sx0, (long long)sy0);
+        if (w != 200 || h != 200) { rt_done(); return; }
+        /* Stage 1: load Key Room I (48, 136) + Shielded Door #1 (63, 134) */
+        world_load_chunks_round_world(sx0 + 50, sy0 + 134, 2);
+        stage = 1;
+        return;
+    }
+    if (stage == 1 && t >= 64)
+    {
+        MapSlabCoord w1x, w1y, b1x, b1y, d1x, d1y;
+        const TbBool loaded = world_engine_slab(sx0 + 44, sy0 + 134, &w1x, &w1y) &&
+            world_engine_slab(sx0 + 52, sy0 + 138, &b1x, &b1y) &&
+            world_engine_slab(sx0 + 63, sy0 + 134, &d1x, &d1y);
+        struct Thing *sw = loaded ? get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(w1x), slab_subtile_center(w1y), statue, PLAYER_GOOD) : INVALID_THING;
+        struct Thing *bell = loaded ? get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(b1x), slab_subtile_center(b1y), statue, PLAYER_GOOD) : INVALID_THING;
+        struct Thing *door1 = loaded ? get_door_for_position(slab_subtile_center(d1x), slab_subtile_center(d1y)) : INVALID_THING;
+        const long sealed_dmg = (thing_exists(door1) && (door1->flags & TAF_ShSealed)) ? apply_damage_to_thing(door1, 500, p) : -1;
+        if (thing_exists(sw)) apply_damage_to_thing(sw, 1000, p);
+        if (thing_exists(bell)) apply_damage_to_thing(bell, 1000, p);
+        /* Door 1 must STILL be sealed until Key Room I Heroes (HERO_CLEAR 1) are defeated! */
+        k1_pre_ok = loaded && thing_exists(sw) && thing_exists(bell) && thing_exists(door1) &&
+            sealed_dmg == 0 && sw->health <= 0 && bell->health <= 0 && (door1->flags & TAF_ShSealed);
+        rt_spwards_kill_heroes_in(sx0 + 36, sy0 + 124, sx0 + 60, sy0 + 148, p, 0);
+        stage = 2;
+        return;
+    }
+    if (stage == 2 && t >= 76)
+    {
+        MapSlabCoord d1x, d1y;
+        struct Thing *door1 = world_engine_slab(sx0 + 63, sy0 + 134, &d1x, &d1y) ? get_door_for_position(slab_subtile_center(d1x), slab_subtile_center(d1y)) : INVALID_THING;
+        const TbBool opened = !thing_exists(door1) || !(door1->flags & TAF_ShSealed);
+        rt_check("keyroom_gate", k1_pre_ok && opened, "pre_sealed %d door1_opened %d", k1_pre_ok, opened);
+        /* Stage 3: load Key Room II (100, 120) + Portal -3 (100, 95) + Shielded Door #2 (119, 114) */
+        world_load_chunks_round_world(sx0 + 100, sy0 + 114, 2);
+        stage = 3;
+        return;
+    }
+    if (stage == 3 && t >= 96)
+    {
+        /* Drop a Player 0 scout into Key Room II (AP 3) to arm Hero Portal -3 continuous spawning */
+        base_spawns = world_setpiece_script_party_spawns();
+        MapSlabCoord px, py;
+        if (world_engine_slab(sx0 + 100, sy0 + 120, &px, &py))
+        {
+            struct Coord3d pos;
+            pos.x.val = subtile_coord_center(slab_subtile_center(px));
+            pos.y.val = subtile_coord_center(slab_subtile_center(py));
+            pos.z.val = get_floor_height_at(&pos);
+            struct Thing *scout = create_creature(&pos, get_id(creature_desc, "KNIGHT"), p);
+            if (thing_exists(scout)) init_creature_level(scout, 9);
+        }
+        stage = 4;
+        return;
+    }
+    if (stage == 4 && t >= 120)
+    {
+        wave1 = world_setpiece_script_party_spawns() - base_spawns;
+        stage = 5;
+        return;
+    }
+    if (stage == 5 && t >= 560)
+    {
+        /* Second interval wave (TIMER2 >= 420) must have spawned while Group 2 key objects still stand! */
+        wave2 = world_setpiece_script_party_spawns() - base_spawns;
+        MapSlabCoord a, b, c, d, e, f, d2x, d2y;
+        if (world_engine_slab(sx0 + 92, sy0 + 117, &a, &b))
+        {
+            struct Thing *s1 = get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(a), slab_subtile_center(b), statue, PLAYER_GOOD);
+            if (thing_exists(s1)) apply_damage_to_thing(s1, 1000, p);
+        }
+        if (world_engine_slab(sx0 + 108, sy0 + 117, &c, &d))
+        {
+            struct Thing *s2 = get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(c), slab_subtile_center(d), statue, PLAYER_GOOD);
+            if (thing_exists(s2)) apply_damage_to_thing(s2, 1000, p);
+        }
+        if (world_engine_slab(sx0 + 100, sy0 + 124, &e, &f))
+        {
+            struct Thing *fn = get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(e), slab_subtile_center(f), statue, PLAYER_GOOD);
+            if (thing_exists(fn)) apply_damage_to_thing(fn, 1000, p);
+        }
+        struct Thing *door2 = world_engine_slab(sx0 + 119, sy0 + 114, &d2x, &d2y) ? get_door_for_position(slab_subtile_center(d2x), slab_subtile_center(d2y)) : INVALID_THING;
+        door2_opened = !thing_exists(door2) || !(door2->flags & TAF_ShSealed);
+        pre_stop_spawns = world_setpiece_script_party_spawns();
+        stage = 6;
+        return;
+    }
+    if (stage == 6 && t >= 1020)
+    {
+        /* Over 460 turns (> 420 interval) elapsed after Group 2 key objects fell: ZERO new portal waves may spawn! */
+        const int after = world_setpiece_script_party_spawns() - pre_stop_spawns;
+        rt_check("portal_spawner", wave1 == 1 && wave2 == 2 && after == 0 && door2_opened,
+            "wave1_parties %d wave2_parties %d after_destroy %d door2_opened %d", wave1, wave2, after, door2_opened);
+        /* Stage 7: load Circular Heart Sanctum (99, 51) + Twin Master Doors (99, 70) & (99, 65) */
+        world_load_chunks_round_world(sx0 + 99, sy0 + 56, 2);
+        stage = 7;
+        return;
+    }
+    if (stage == 7 && t >= 1044)
+    {
+        MapSlabCoord m1x, m1y, m2x, m2y;
+        struct Thing *md1 = world_engine_slab(sx0 + 99, sy0 + 70, &m1x, &m1y) ? get_door_for_position(slab_subtile_center(m1x), slab_subtile_center(m1y)) : INVALID_THING;
+        struct Thing *md2 = world_engine_slab(sx0 + 99, sy0 + 65, &m2x, &m2y) ? get_door_for_position(slab_subtile_center(m2x), slab_subtile_center(m2y)) : INVALID_THING;
+        struct Thing *heart = rt_spwards_heart_at(sx0 + 99, sy0 + 51);
+        const long md_dmg = (thing_exists(md1) && thing_exists(md2)) ? (apply_damage_to_thing(md1, 500, p) + apply_damage_to_thing(md2, 500, p)) : -1;
+        const long h_dmg = thing_exists(heart) ? apply_damage_to_thing(heart, 500, p) : -1;
+        master_pre_ok = thing_exists(md1) && (md1->flags & TAF_ShSealed) &&
+            thing_exists(md2) && (md2->flags & TAF_ShSealed) && md_dmg == 0;
+        orb_pre_ok = thing_exists(heart) && undead_heart_guarded(heart) && h_dmg == 0;
+        /* Complete all remaining Citadel objectives -> BOTH Master Doors must burst open while Heart Orb STAYS ON! */
+        world_setpiece_hero_finish_remaining("Citadel_of_the_Gilded_Sun");
+        const TbBool master_opened = !thing_exists(md1) && !thing_exists(md2);
+        const TbBool orb_still_on = thing_exists(heart) && undead_heart_guarded(heart);
+        rt_check("master_seal", master_pre_ok && master_opened && orb_still_on,
+            "pre_sealed %d master_opened %d orb_still_on %d", master_pre_ok, master_opened, orb_still_on);
+        /* Kill all but 1 Sanctum Hero -> Shield Orb must STILL stay ON! */
+        rt_spwards_kill_heroes_in(sx0 + 86, sy0 + 39, sx0 + 112, sy0 + 64, p, 1);
+        stage = 8;
+        return;
+    }
+    if (stage == 8 && t >= 1056)
+    {
+        struct Thing *heart = rt_spwards_heart_at(sx0 + 99, sy0 + 51);
+        orb_pre_ok = orb_pre_ok && thing_exists(heart) && undead_heart_guarded(heart);
+        /* Now kill the final Sanctum Hero -> Shield Orb must dissipate! */
+        rt_spwards_kill_heroes_in(sx0 + 86, sy0 + 39, sx0 + 112, sy0 + 64, p, 0);
+        stage = 9;
+        return;
+    }
+    if (stage == 9 && t >= 1068)
+    {
+        struct Thing *heart = rt_spwards_heart_at(sx0 + 99, sy0 + 51);
+        const TbBool orb_gone = thing_exists(heart) && !undead_heart_guarded(heart);
+        const long hit_after = orb_gone ? apply_damage_to_thing(heart, 50, p) : 0;
+        rt_check("heart_orb", orb_pre_ok && orb_gone && hit_after > 0,
+            "orb_pre %d orb_gone %d dmg_after %ld", orb_pre_ok, orb_gone, hit_after);
+        /* Save/load SPW1 round-trip */
+        const size_t sz = world_setpiece_wards_save_size();
+        TbBool rt_ok = false;
+        if (sz > 0)
+        {
+            uint8_t *b1 = (uint8_t *)malloc(sz);
+            uint8_t *b2 = (uint8_t *)malloc(sz);
+            if (b1 && b2)
+            {
+                world_setpiece_wards_save(b1);
+                world_setpiece_wards_reset();
+                if (world_setpiece_wards_load(b1, sz) && world_setpiece_wards_save_size() == sz)
+                {
+                    world_setpiece_wards_save(b2);
+                    rt_ok = (memcmp(b1, b2, sz) == 0);
+                }
+            }
+            free(b1);
+            free(b2);
+        }
+        rt_check("save_roundtrip", rt_ok, "spw1 bytes %u", (unsigned)sz);
+        rt_done();
+        stage = 10;
+    }
+}
+
+/* Four-way reach on the actual 60x300 overlay. For bypasses, assume even
+ * water, diggable walls and all the other doors can be crossed. */
+static TbBool rt_thorn_reach(const uint8_t *pass, int from, int to, int sealed)
+{
+    uint8_t seen[18000] = {0};
+    int queue[18000], head = 0, tail = 0;
+    if (!pass[from])
+        return false;
+    queue[tail++] = from;
+    seen[from] = 1;
+    while (head < tail)
+    {
+        const int i = queue[head++];
+        if (i == to)
+            return true;
+        const int next[] = {i-60, i+60, i%60 ? i-1 : -1, i%60 < 59 ? i+1 : -1};
+        for (int d = 0; d < 4; ++d)
+        {
+            const int j = next[d];
+            if (j >= 0 && j < 18000 && j != sealed && pass[j] && !seen[j])
+            {
+                seen[j] = 1;
+                queue[tail++] = j;
+            }
+        }
+    }
+    return false;
+}
+
+static void rt_thorn_terrain(int64_t x0, int64_t y0)
+{
+    struct SetPieceOverlay ov;
+    uint8_t pass[18000], dirt[18000];
+    int rim = 0, doors = 0;
+    for (int y = 0; y < 300; ++y)
+        for (int x = 0; x < 60; ++x)
+        {
+            const int64_t wx = x0+x, wy = y0+y;
+            const int u = (wx%WG_CHUNK+WG_CHUNK)%WG_CHUNK;
+            const int v = (wy%WG_CHUNK+WG_CHUNK)%WG_CHUNK;
+            if (x == 0 || u == 0)
+                world_setpiece_overlay((wx-u)/WG_CHUNK, (wy-v)/WG_CHUNK, &ov);
+            const int j = v*WG_CHUNK+u, i = y*60+x;
+            pass[i] = ov.set[j] != 1 || ov.kind[j] != SlbT_ROCK;
+            dirt[i] = ov.set[j] == 1 && ov.kind[j] == SlbT_PATH && ov.texture[j] == 1 && ov.owner[j] == SPO_Neutral;
+            if (!pass[i] && (x < 3 || x > 56 || y < 7 || y > 292))
+                ++rim;
+        }
+    const int gates[] = {205*60+24,165*60+28,101*60+29,83*60+29,63*60+29,44*60+29,40*60+29};
+    for (int i = 0; i < 7; ++i)
+        doors += !rt_thorn_reach(pass, 0, 25*60+29, gates[i]);
+    rt_check("trail", rt_thorn_reach(dirt, 290*60+29, 256*60+26, -1), "neutral dirt from staging pad to entry");
+    rt_check("barriers", !rim && doors == 7 && rt_thorn_reach(pass, 0, 25*60+29, -1),
+        "rim rock %d, required gates %d/7", rim, doors);
+}
+
+/* Exercise normal generation, with neither a pinned map nor a simulated circle.
+ * Check the persisted SPC2 sites after surveying more regions in Circles 4 through 8. */
+static void rt_spendgame_server(void)
+{
+    if (game.play_gameturn < 32 || rt_human() < 0)
+        return;
+    static const struct { const char *name, *check; int x, y; } sites[] = {
+        {"Keep_of_the_Thorn_Crown", "keep", 29, 25},
+        {"Citadel_of_the_Gilded_Sun", "citadel", 99, 51},
+        {"Sanctum_of_the_Crimson_Pale", "sanctum", 59, 23},
+        {"Castle_of_the_Cinder_Crown", "cinder", 100, 24},
+        {"War_of_the_Five_Crowns", "crowns", 150, 150},
+    };
+    enum { nsites = sizeof(sites)/sizeof(sites[0]) };
+    int64_t x[nsites] = {0}, y[nsites] = {0};
+    for (int i = 0; i < nsites; ++i)
+    {
+        int w = 0, h = 0;
+        const TbBool found = world_setpiece_hero_ward_info(sites[i].name, &x[i], &y[i], &w, &h, NULL, NULL);
+        const int circle = world_circle_at_world(x[i] + w/2, y[i] + h/2);
+        const int objective = world_circle_at_world(x[i] + sites[i].x, y[i] + sites[i].y);
+        rt_check(sites[i].check, found && circle == i+4 && objective == circle,
+            "found %d centre %d objective %d", found, circle, objective);
+        if (i == 0 && found && w == 60 && h == 300)
+            rt_thorn_terrain(x[i], y[i]);
+    }
+    const int radius = wg_circle_end(wg_options(world_generator()), 8)/320 + 1;
+    for (int ry = -radius; ry <= radius; ++ry)
+        for (int rx = -radius; rx <= radius; ++rx)
+        {
+            const int64_t wx = rx*320 + 160, wy = ry*320 + 160;
+            const int circle = world_circle_at_world(wx, wy);
+            if (circle >= 4 && circle <= 8)
+                world_setpiece_in_box(wx, wy, wx, wy);
+        }
+    const size_t bytes = world_setpieces_save_size();
+    uint8_t *buf = bytes >= 4 ? (uint8_t *)malloc(bytes) : NULL;
+    int count[nsites] = {0};
+    if (buf)
+    {
+        world_setpieces_save(buf);
+        for (int i = 0; i < nsites; ++i)
+        {
+            uint32_t hash = 0;
+            for (size_t off = 4; off+36 <= bytes; off += 36)
+                if (!memcmp(buf+off+20, &x[i], 8) && !memcmp(buf+off+28, &y[i], 8))
+                    memcpy(&hash, buf+off+16, 4);
+            for (size_t off = 4; hash && off+36 <= bytes; off += 36)
+                count[i] += !memcmp(buf+off+16, &hash, 4);
+        }
+        free(buf);
+    }
+    rt_check("unique", count[0] == 1 && count[1] == 1 && count[2] == 1 && count[3] == 1 && count[4] == 1,
+        "keep %d citadel %d sanctum %d cinder %d crowns %d", count[0], count[1], count[2], count[3], count[4]);
+    rt_done();
+}
+
+static void rt_spthorn_server(void)
+{
+    static int stage = 0;
+    static int64_t sx0 = 0, sy0 = 0;
+    static TbBool mg_pre_ok = false, master_pre_ok = false, orb_pre_ok = false;
+    static int mg_total = 0, mg_prom = 0, mg_door = 0, mg_sealed = 0;
+    const PlayerNumber p = rt_human();
+    if (p < 0)
+        return;
+    const GameTurn t = game.play_gameturn;
+    if (stage >= 1 && stage <= 2 && (t % 16) == 2)
+        world_load_chunks_round_world(sx0 + 29, sy0 + 91, 2);
+    else if (stage >= 3 && stage <= 5 && (t % 16) == 2)
+        world_load_chunks_round_world(sx0 + 29, sy0 + 34, 2);
+
+    if (stage == 0 && t >= 40)
+    {
+        int w = 0, h = 0, nw = 0, ns = 0;
+        if (!world_setpiece_hero_ward_info("Keep_of_the_Thorn_Crown", &sx0, &sy0, &w, &h, &nw, &ns))
+        {
+            world_setpiece_in_box(-320, -320, 320, 320);
+            world_setpiece_hero_ward_info("Keep_of_the_Thorn_Crown", &sx0, &sy0, &w, &h, &nw, &ns);
+        }
+        rt_check("size_60x300", w == 60 && h == 300 && nw == 11 && ns == 7,
+            "piece %dx%d goals %d seals %d at (%lld,%lld)", w, h, nw, ns, (long long)sx0, (long long)sy0);
+        if (w != 60 || h != 300) { rt_done(); return; }
+        /* Stage 1: load Gauntlet Tier 1 (21..37, 86..98) + surrounding Dark Forest flanks + Shielded Door #4 (29, 83) */
+        world_load_chunks_round_world(sx0 + 29, sy0 + 91, 2);
+        stage = 1;
+        return;
+    }
+    if (stage == 1 && t >= 72)
+    {
+        /* Verify Dark Forest surrounds the Castle flanks with real 3D Dark Forest grass/trees (slx==15, forest_grass_slab!) */
+        int df_checked = 0, df_tex = 0, df_grass = 0;
+        for (int fy_off = 86; fy_off <= 98; fy_off++)
+            for (int side = 0; side < 2; side++)
+                for (int fx_off = (side == 0 ? 6 : 46); fx_off <= (side == 0 ? 12 : 52); fx_off++)
+                {
+                    MapSlabCoord fx, fy;
+                    if (!world_engine_slab(sx0 + fx_off, sy0 + fy_off, &fx, &fy))
+                        continue;
+                    df_checked++;
+                    if ((*slab_ext_ptr(get_slab_number(fx, fy)) & 31) == 15)
+                        df_tex++;
+                    if (forest_grass_slab(fx, fy))
+                        df_grass++;
+                }
+        rt_check("dark_forest", df_checked >= 150 && df_tex * 100 >= df_checked * 95 && df_grass * 100 >= df_checked * 50,
+            "forest_tex %d/%d forest_grass %d/%d", df_tex, df_checked, df_grass, df_checked);
+        MapSlabCoord d4x, d4y;
+        const TbBool loaded = world_engine_slab(sx0 + 29, sy0 + 83, &d4x, &d4y);
+        struct Thing *door4 = loaded ? get_door_for_position(slab_subtile_center(d4x), slab_subtile_center(d4y)) : INVALID_THING;
+        const long sealed_dmg = (thing_exists(door4) && (door4->flags & TAF_ShSealed)) ? apply_damage_to_thing(door4, 500, p) : -1;
+        /* Count Mid-size Heroes promoted by HERO_MIDGUARD inside Gauntlet Tier 1 (21..37, 86..98) */
+        const uint16_t thresh = (uint16_t)(game.conf.crtr_conf.sprite_size * 150 / 100);
+        int total_h = 0, promoted = 0;
+        const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+        long guard = 0;
+        for (ThingIndex id = list->index; id && ++guard <= THINGS_COUNT;)
+        {
+            struct Thing *cr = thing_get(id);
+            if (thing_is_invalid(cr)) break;
+            id = cr->next_of_class;
+            if (cr->owner != PLAYER_GOOD || cr->health <= 0) continue;
+            int64_t wx, wy;
+            world_slab_to_world(subtile_slab(cr->mappos.x.stl.num), subtile_slab(cr->mappos.y.stl.num), &wx, &wy);
+            if (wx >= sx0 + 21 && wx <= sx0 + 37 && wy >= sy0 + 86 && wy <= sy0 + 98)
+            {
+                total_h++;
+                if ((cr->flags & TAF_ShCaptain) && cr->sprite_size >= thresh)
+                    promoted++;
+            }
+        }
+        mg_total = total_h;
+        mg_prom = promoted;
+        mg_door = thing_exists(door4) ? 1 : 0;
+        mg_sealed = (thing_exists(door4) && (door4->flags & TAF_ShSealed)) ? 1 : 0;
+        mg_pre_ok = loaded && thing_exists(door4) && (door4->flags & TAF_ShSealed) && sealed_dmg == 0 &&
+            total_h >= 5 && promoted == total_h;
+        rt_spwards_kill_heroes_in(sx0 + 21, sy0 + 86, sx0 + 37, sy0 + 98, p, 0);
+        stage = 2;
+        return;
+    }
+    if (stage == 2 && t >= 88)
+    {
+        MapSlabCoord d4x, d4y;
+        struct Thing *door4 = world_engine_slab(sx0 + 29, sy0 + 83, &d4x, &d4y) ? get_door_for_position(slab_subtile_center(d4x), slab_subtile_center(d4y)) : INVALID_THING;
+        const TbBool opened = !thing_exists(door4) || !(door4->flags & TAF_ShSealed);
+        rt_check("midguard_gauntlet", mg_pre_ok && opened,
+            "mg_pre %d door4 %d sealed %d midguards %d/%d opened %d", mg_pre_ok, mg_door, mg_sealed, mg_prom, mg_total, opened);
+        /* Stage 3: load Twin Master Shielded Doors (29, 44) & (29, 40) + Heart Sanctum (29, 25) */
+        world_load_chunks_round_world(sx0 + 29, sy0 + 34, 2);
+        stage = 3;
+        return;
+    }
+    if (stage == 3 && t >= 120)
+    {
+        MapSlabCoord m1x, m1y, m2x, m2y;
+        struct Thing *md1 = world_engine_slab(sx0 + 29, sy0 + 44, &m1x, &m1y) ? get_door_for_position(slab_subtile_center(m1x), slab_subtile_center(m1y)) : INVALID_THING;
+        struct Thing *md2 = world_engine_slab(sx0 + 29, sy0 + 40, &m2x, &m2y) ? get_door_for_position(slab_subtile_center(m2x), slab_subtile_center(m2y)) : INVALID_THING;
+        struct Thing *heart = rt_spwards_heart_at(sx0 + 29, sy0 + 25);
+        const long md_dmg = (thing_exists(md1) && thing_exists(md2)) ? (apply_damage_to_thing(md1, 500, p) + apply_damage_to_thing(md2, 500, p)) : -1;
+        const long h_dmg = thing_exists(heart) ? apply_damage_to_thing(heart, 500, p) : -1;
+        master_pre_ok = thing_exists(md1) && (md1->flags & TAF_ShSealed) &&
+            thing_exists(md2) && (md2->flags & TAF_ShSealed) && md_dmg == 0;
+        orb_pre_ok = thing_exists(heart) && undead_heart_guarded(heart) && h_dmg == 0;
+        world_setpiece_hero_finish_remaining("Keep_of_the_Thorn_Crown");
+        const TbBool master_opened = !thing_exists(md1) && !thing_exists(md2);
+        const TbBool orb_still_on = thing_exists(heart) && undead_heart_guarded(heart);
+        rt_check("master_seal", master_pre_ok && master_opened && orb_still_on,
+            "pre_sealed %d master_opened %d orb_still_on %d", master_pre_ok, master_opened, orb_still_on);
+        rt_spwards_kill_heroes_in(sx0 + 16, sy0 + 16, sx0 + 42, sy0 + 38, p, 1);
+        stage = 4;
+        return;
+    }
+    if (stage == 4 && t >= 132)
+    {
+        struct Thing *heart = rt_spwards_heart_at(sx0 + 29, sy0 + 25);
+        orb_pre_ok = orb_pre_ok && thing_exists(heart) && undead_heart_guarded(heart);
+        rt_spwards_kill_heroes_in(sx0 + 16, sy0 + 16, sx0 + 42, sy0 + 38, p, 0);
+        stage = 5;
+        return;
+    }
+    if (stage == 5 && t >= 144)
+    {
+        struct Thing *heart = rt_spwards_heart_at(sx0 + 29, sy0 + 25);
+        const TbBool orb_gone = thing_exists(heart) && !undead_heart_guarded(heart);
+        const long hit_after = orb_gone ? apply_damage_to_thing(heart, 50, p) : 0;
+        rt_check("heart_orb", orb_pre_ok && orb_gone && hit_after > 0,
+            "orb_pre %d orb_gone %d dmg_after %ld", orb_pre_ok, orb_gone, hit_after);
+        const size_t sz = world_setpiece_wards_save_size();
+        TbBool rt_ok = false;
+        if (sz > 0)
+        {
+            uint8_t *b1 = (uint8_t *)malloc(sz);
+            uint8_t *b2 = (uint8_t *)malloc(sz);
+            if (b1 && b2)
+            {
+                world_setpiece_wards_save(b1);
+                world_setpiece_wards_reset();
+                if (world_setpiece_wards_load(b1, sz) && world_setpiece_wards_save_size() == sz)
+                {
+                    world_setpiece_wards_save(b2);
+                    rt_ok = (memcmp(b1, b2, sz) == 0);
+                }
+            }
+            free(b1);
+            free(b2);
+        }
+        rt_check("save_roundtrip", rt_ok, "spw1 bytes %u", (unsigned)sz);
+        rt_done();
+        stage = 6;
+    }
+}
+
+static int rt_spcrimson_kill_in(PlayerNumber owner, int64_t x1, int64_t y1, int64_t x2, int64_t y2, PlayerNumber killer)
+{
+    int killed = 0;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex id = list->index; id && ++guard <= THINGS_COUNT;)
+    {
+        struct Thing *t = thing_get(id);
+        if (thing_is_invalid(t)) break;
+        id = t->next_of_class;
+        if (t->owner != owner || t->health <= 0 || creature_is_dying(t)) continue;
+        int64_t wx, wy;
+        world_slab_to_world(subtile_slab(t->mappos.x.stl.num), subtile_slab(t->mappos.y.stl.num), &wx, &wy);
+        if (wx >= x1 && wx <= x2 && wy >= y1 && wy <= y2)
+        {
+            set_creature_level(t, 1);
+            kill_creature(t, INVALID_THING, killer, CrDed_NoEffects | CrDed_NoUnconscious);
+            killed++;
+        }
+    }
+    return killed;
+}
+
+static void rt_spcrimson_server(void)
+{
+    static int stage = 0;
+    static int64_t sx0 = 0, sy0 = 0;
+    static PlayerNumber up = -1;
+    static TbBool eye_pre_ok = false, mg_pre_ok = false, sanctum_pre_ok = false;
+    const PlayerNumber p = rt_human();
+    if (p < 0) return;
+    const GameTurn t = game.play_gameturn;
+    if (stage >= 1 && stage <= 3 && (t % 16) == 2)
+        world_load_chunks_round_world(sx0 + 72, sy0 + 224, 3);
+    else if (stage >= 4 && stage <= 5 && (t % 16) == 2)
+        world_load_chunks_round_world(sx0 + 59, sy0 + 112, 2);
+    else if (stage >= 6 && stage <= 8 && (t % 16) == 2)
+        world_load_chunks_round_world(sx0 + 59, sy0 + 36, 2);
+
+    if (stage == 0 && t >= 40)
+    {
+        int w = 0, h = 0, nw = 0, ns = 0;
+        if (!world_setpiece_hero_ward_info("Sanctum_of_the_Crimson_Pale", &sx0, &sy0, &w, &h, &nw, &ns))
+        {
+            world_setpiece_in_box(-320, -320, 320, 320);
+            world_setpiece_hero_ward_info("Sanctum_of_the_Crimson_Pale", &sx0, &sy0, &w, &h, &nw, &ns);
+        }
+        rt_check("size_120x300", w == 120 && h == 300 && nw == 4 && ns == 8,
+            "piece %dx%d eyes %d seals %d at (%lld,%lld)", w, h, nw, ns, (long long)sx0, (long long)sy0);
+        if (w != 120 || h != 300) { rt_done(); return; }
+        /* Stage 1: load Crimson Foyer Blood Pool (59,244) + Eye Room I (86,222) + Shielded Door #1 (59,203) */
+        world_load_chunks_round_world(sx0 + 72, sy0 + 224, 3);
+        stage = 1;
+        return;
+    }
+    if (stage == 1 && t >= 76)
+    {
+        /* Find the Black Undead Keeper player slot */
+        for (PlayerNumber pl = 0; pl < PLAYERS_COUNT; pl++)
+            if (undead_keeper(pl)) { up = pl; break; }
+        MapSlabCoord bpx, bpy;
+        const TbBool bp_loaded = world_engine_slab(sx0 + 59, sy0 + 244, &bpx, &bpy);
+        const struct SlabMap *bps = bp_loaded ? get_slabmap_block(bpx, bpy) : NULL;
+        const struct Room *bpr = bp_loaded ? slab_room_get(bpx, bpy) : NULL;
+        rt_check("bloody_pools", up >= 0 && bp_loaded && bps && bps->kind == SlbT_BLOODY_POOL &&
+            room_exists(bpr) && bloody_fountain_fits(bpr, bpx, bpy),
+            "undead_p %d kind %d fountain %d", (int)up, bps ? (int)bps->kind : -1,
+            (room_exists(bpr) && bloody_fountain_fits(bpr, bpx, bpy)) ? 1 : 0);
+        /* Verify Eye Stalk #1 (86, 222) has TAF_HeartShield (Shield Orb!) & refuses damage while Undead party lives */
+        const ThingModel em = (ThingModel)get_id(object_desc, "SCAVENGE_EYE");
+        MapSlabCoord ex, ey, d1x, d1y;
+        const TbBool e_ok = up >= 0 && em > 0 && world_engine_slab(sx0 + 86, sy0 + 222, &ex, &ey) &&
+            world_engine_slab(sx0 + 59, sy0 + 203, &d1x, &d1y);
+        struct Thing *eye = e_ok ? get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(ex), slab_subtile_center(ey), em, up) : INVALID_THING;
+        struct Thing *door1 = e_ok ? get_door_for_position(slab_subtile_center(d1x), slab_subtile_center(d1y)) : INVALID_THING;
+        const long eye_blk = thing_exists(eye) ? apply_damage_to_thing(eye, 500, p) : -1;
+        const long door_blk = thing_exists(door1) ? apply_damage_to_thing(door1, 500, p) : -1;
+        eye_pre_ok = e_ok && thing_exists(eye) && undead_eye(eye) && undead_heart_guarded(eye) && eye_blk == 0 &&
+            thing_exists(door1) && undead_sealed(door1) && door_blk == 0;
+        /* Now clear the Undead party in Eye Room I -> Shield Orb on Eye Stalk #1 must dissipate! */
+        rt_spcrimson_kill_in(up, sx0 + 74, sy0 + 212, sx0 + 98, sy0 + 232, p);
+        stage = 2;
+        return;
+    }
+    if (stage == 2 && t >= 92)
+    {
+        const ThingModel em = (ThingModel)get_id(object_desc, "SCAVENGE_EYE");
+        MapSlabCoord ex, ey;
+        struct Thing *eye = (up >= 0 && em > 0 && world_engine_slab(sx0 + 86, sy0 + 222, &ex, &ey))
+            ? get_object_at_subtile_of_model_and_owned_by(slab_subtile_center(ex), slab_subtile_center(ey), em, up) : INVALID_THING;
+        const TbBool orb_dropped = thing_exists(eye) && !undead_heart_guarded(eye);
+        const long hit = orb_dropped ? apply_damage_to_thing(eye, 500, p) : 0;
+        eye_pre_ok = eye_pre_ok && orb_dropped && hit > 0 && eye->health <= 0;
+        stage = 3;
+        return;
+    }
+    if (stage == 3 && t >= 104)
+    {
+        MapSlabCoord d1x, d1y;
+        struct Thing *door1 = world_engine_slab(sx0 + 59, sy0 + 203, &d1x, &d1y)
+            ? get_door_for_position(slab_subtile_center(d1x), slab_subtile_center(d1y)) : INVALID_THING;
+        const TbBool unsealed = !thing_exists(door1) || !undead_sealed(door1);
+        rt_check("eye_shield_orb", eye_pre_ok && unsealed, "eye_pre %d door1_unsealed %d", eye_pre_ok, unsealed);
+        /* Stage 4: load Gauntlet Room 1 (Mid-size Skeletons ONLY) + Room 2 (Mid-size Wights ONLY) + Door #4 (59, 111) */
+        world_load_chunks_round_world(sx0 + 59, sy0 + 112, 2);
+        stage = 4;
+        return;
+    }
+    if (stage == 4 && t >= 136)
+    {
+        const ThingModel skel = (ThingModel)get_id(creature_desc, "SKELETON");
+        const ThingModel wight = (ThingModel)get_id(creature_desc, "WIGHT");
+        const uint16_t thresh = (uint16_t)(game.conf.crtr_conf.sprite_size * 150 / 100);
+        int r1_tot = 0, r1_ok = 0, r2_tot = 0, r2_ok = 0;
+        const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+        long guard = 0;
+        for (ThingIndex id = list->index; id && ++guard <= THINGS_COUNT;)
+        {
+            struct Thing *cr = thing_get(id);
+            if (thing_is_invalid(cr)) break;
+            id = cr->next_of_class;
+            if (cr->owner != up || cr->health <= 0) continue;
+            int64_t wx, wy;
+            world_slab_to_world(subtile_slab(cr->mappos.x.stl.num), subtile_slab(cr->mappos.y.stl.num), &wx, &wy);
+            if (wx >= sx0 + 44 && wx <= sx0 + 74 && wy >= sy0 + 114 && wy <= sy0 + 130)
+            {
+                r1_tot++;
+                if (cr->model == skel && (cr->flags & TAF_ShCaptain) && cr->sprite_size >= thresh) r1_ok++;
+            } else if (wx >= sx0 + 44 && wx <= sx0 + 74 && wy >= sy0 + 94 && wy <= sy0 + 110)
+            {
+                r2_tot++;
+                if (cr->model == wight && (cr->flags & TAF_ShCaptain) && cr->sprite_size >= thresh) r2_ok++;
+            }
+        }
+        MapSlabCoord d4x, d4y;
+        struct Thing *door4 = world_engine_slab(sx0 + 59, sy0 + 111, &d4x, &d4y)
+            ? get_door_for_position(slab_subtile_center(d4x), slab_subtile_center(d4y)) : INVALID_THING;
+        const long d4_blk = (thing_exists(door4) && (door4->flags & TAF_ShSealed)) ? apply_damage_to_thing(door4, 500, p) : -1;
+        mg_pre_ok = r1_tot >= 6 && r1_ok == r1_tot && r2_tot >= 5 && r2_ok == r2_tot &&
+            thing_exists(door4) && (door4->flags & TAF_ShSealed) && d4_blk == 0;
+        rt_spcrimson_kill_in(up, sx0 + 44, sy0 + 114, sx0 + 74, sy0 + 130, p);
+        stage = 5;
+        return;
+    }
+    if (stage == 5 && t >= 152)
+    {
+        MapSlabCoord d4x, d4y;
+        struct Thing *door4 = world_engine_slab(sx0 + 59, sy0 + 111, &d4x, &d4y)
+            ? get_door_for_position(slab_subtile_center(d4x), slab_subtile_center(d4y)) : INVALID_THING;
+        const TbBool opened = !thing_exists(door4) || !(door4->flags & TAF_ShSealed);
+        rt_check("midguard_rooms", mg_pre_ok && opened, "mg_pre %d door4_opened %d", mg_pre_ok, opened);
+        /* Stage 6: load Twin Master Doors (59, 50) & (59, 46) + Final Vampire Lord Sanctum (59, 23) */
+        world_load_chunks_round_world(sx0 + 59, sy0 + 36, 2);
+        stage = 6;
+        return;
+    }
+    if (stage == 6 && t >= 188)
+    {
+        MapSlabCoord m1x, m1y, m2x, m2y;
+        struct Thing *md1 = world_engine_slab(sx0 + 59, sy0 + 50, &m1x, &m1y) ? get_door_for_position(slab_subtile_center(m1x), slab_subtile_center(m1y)) : INVALID_THING;
+        struct Thing *md2 = world_engine_slab(sx0 + 59, sy0 + 46, &m2x, &m2y) ? get_door_for_position(slab_subtile_center(m2x), slab_subtile_center(m2y)) : INVALID_THING;
+        struct Thing *heart = (up >= 0) ? find_players_dungeon_heart(up) : INVALID_THING;
+        const ThingModel vl = (ThingModel)get_id(creature_desc, "VAMPIRE_LORD");
+        const struct Dungeon *ud = (up >= 0) ? get_dungeon(up) : INVALID_DUNGEON;
+        const TbBool has_vl = !dungeon_invalid(ud) && vl > 0 && ud->owned_creatures_of_model[vl] > 0;
+        const long md_blk = (thing_exists(md1) && thing_exists(md2)) ? (apply_damage_to_thing(md1, 500, p) + apply_damage_to_thing(md2, 500, p)) : -1;
+        const long h_blk = thing_exists(heart) ? apply_damage_to_thing(heart, 500, p) : -1;
+        sanctum_pre_ok = has_vl && thing_exists(md1) && (md1->flags & TAF_ShSealed) &&
+            thing_exists(md2) && (md2->flags & TAF_ShSealed) && md_blk == 0 &&
+            thing_exists(heart) && undead_heart_guarded(heart) && h_blk == 0;
+        /* Finish remaining Eye Stalks & Gauntlet rooms -> Twin Master Doors burst open while Heart stays shielded! */
+        world_setpiece_hero_finish_remaining("Sanctum_of_the_Crimson_Pale");
+        sanctum_pre_ok = sanctum_pre_ok && !thing_exists(md1) && !thing_exists(md2) &&
+            thing_exists(heart) && undead_heart_guarded(heart);
+        /* Now slay Vampire Lord + Royal Vampires in Final Sanctum -> Heart's Shield Orb must dissipate! */
+        rt_spcrimson_kill_in(up, sx0 + 30, sy0 + 10, sx0 + 90, sy0 + 45, p);
+        stage = 7;
+        return;
+    }
+    if (stage == 7 && t >= 204)
+    {
+        struct Thing *heart = (up >= 0) ? find_players_dungeon_heart(up) : INVALID_THING;
+        const TbBool orb_gone = thing_exists(heart) && !undead_heart_guarded(heart);
+        const long hit_after = orb_gone ? apply_damage_to_thing(heart, 50, p) : 0;
+        rt_check("vampire_lord_sanctum", sanctum_pre_ok && orb_gone && hit_after > 0,
+            "pre %d orb_gone %d dmg_after %ld", sanctum_pre_ok, orb_gone, hit_after);
+        const size_t sz = world_setpiece_wards_save_size();
+        TbBool rt_ok = false;
+        if (sz > 0)
+        {
+            uint8_t *b1 = (uint8_t *)malloc(sz);
+            uint8_t *b2 = (uint8_t *)malloc(sz);
+            if (b1 && b2)
+            {
+                world_setpiece_wards_save(b1);
+                world_setpiece_wards_reset();
+                if (world_setpiece_wards_load(b1, sz) && world_setpiece_wards_save_size() == sz)
+                {
+                    world_setpiece_wards_save(b2);
+                    rt_ok = (memcmp(b1, b2, sz) == 0);
+                }
+            }
+            free(b1);
+            free(b2);
+        }
+        rt_check("save_roundtrip", rt_ok, "spw1 bytes %u", (unsigned)sz);
+        rt_done();
+        stage = 8;
+    }
+}
+
 static TbBool rt_slab_has_pillar(MapSlabCoord sx, MapSlabCoord sy)
 {
     for (MapSubtlCoord dy = 0; dy < STL_PER_SLB; dy++)
@@ -13157,6 +15250,20 @@ static const struct RtScenario rt_scenarios[] = {
     {"assistbooks",rt_assistbooks_server,NULL,NULL},
     {"assistfork",rt_assistfork_server,NULL,NULL},
     {"assistblind",rt_assistfork_server,NULL,NULL},
+    {"speclipse",rt_eclipse_server,NULL,NULL},
+    {"sppassage",rt_eclipse_passage_server,NULL,NULL},
+    {"spkeys",rt_keys_server,rt_keys_client,NULL},
+    {"spassault",rt_spassault_server,NULL,NULL},
+    {"splion",rt_lion_server,NULL,NULL},
+    {"speclipseview",rt_eclipseview_server,NULL,NULL},
+    {"spseekview",rt_seekview_server,rt_seekview_client,NULL},
+    {"spseek",rt_seek_server,NULL,NULL},
+    {"spfive",rt_spfive_server,NULL,NULL},
+    {"spcinder",rt_spcinder_server,NULL,NULL},
+    {"spwards",rt_spwards_server,NULL,NULL},
+    {"spendgame",rt_spendgame_server,NULL,NULL},
+    {"spthorn",rt_spthorn_server,NULL,NULL},
+    {"spcrimson",rt_spcrimson_server,NULL,NULL},
     {"assistsight",rt_assistsight_server,NULL,NULL},
     {"assiststudy",rt_assiststudy_server,NULL,NULL},
     {"assistcamp",rt_assistcamp_server,NULL,NULL},

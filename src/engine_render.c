@@ -51,6 +51,7 @@
 #include "config_keeperfx.h"
 #include "creature_graphics.h"
 #include "creature_batform.h"
+#include "creature_fire_troll.h"
 #include "creature_submerge.h"
 #include "creature_states.h"
 #include "creature_states_combt.h"
@@ -82,6 +83,9 @@
 #include "thing_traps.h"
 #include "creature_cube.h"
 #include "sprite_recolour.h"
+#include "room_data.h"
+#include "thing_objects.h"
+#include "thing_doors.h"
 #include "thing_list.h"
 #include "vidfade.h"
 #include "vidmode.h"
@@ -108,6 +112,7 @@
 #include "world_dynlight.h"
 #include "world_fog.h"
 #include "world_boss.h"
+#include "world_setpiece.h"
 #include "config_effects.h"
 #include "world_boss_roles.h"
 #include "world_migrate.h"
@@ -936,7 +941,9 @@ static int64_t view_list_ns;
 static inline void erc_block(struct EngineCell *c, MapSubtlCoord stl_x, MapSubtlCoord stl_y, struct Map *blk)
 {
     c->blk = blk;
-    if (erc_use_vision ? map_block_revealed_to_players(blk, erc_vision) : map_block_revealed(blk, my_player_number))
+    if ((game.lion_scene && !map_block_invalid(blk) &&
+         abs(stl_x-game.lion_x/COORD_PER_STL)<24 && abs(stl_y-game.lion_y/COORD_PER_STL)<24) ||
+        (erc_use_vision ? map_block_revealed_to_players(blk, erc_vision) : map_block_revealed(blk, my_player_number)))
     {
         c->revealed = 1;
         c->col = get_map_column(blk);
@@ -1339,6 +1346,8 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
       mmin = 1 - bstl_x;
     if (mmax + bstl_x > game.map_subtiles_x)
       mmax = game.map_subtiles_x - bstl_x;
+    if (mmin > mmax)
+        return;
     MapSubtlCoord stl_x;
     MapSubtlCoord stl_y;
     stl_y = bstl_y;
@@ -1352,34 +1361,23 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
         col = get_column(game.unrevealed_column_idx);
         mask_unrev = col->solidmask + 65536;
     }
-    struct Map *mapblk;
-    struct Column *col;
-    unsigned long pfulmask_or;
-    unsigned long ao_prev0 = 0, ao_prev1 = 0; /* the previous corner's two columns, for engine_ao_shade */
-    unsigned long pfulmask_and;
-    int32_t abyss_mask = 0;
+    /* The perspective view can span 254 subtiles. Share the frame's
+     * visibility mask, columns and abyss bits with the face pass. */
+    if (iso_rows && world_paged)
     {
-        unsigned long mask_cur;
-        unsigned long mask_yp;
-        mask_cur = mask_unrev;
-        mask_yp = mask_unrev;
-        mapblk = get_map_block_at(stl_x-1, stl_y+1);
-        if (map_block_revealed(mapblk, my_player_number)) {
-            col = get_map_column(mapblk);
-            mask_cur = col->solidmask;
-            abyss_mask |= map_block_has_rendered_abyss(mapblk, stl_x - 1, stl_y + 1) << 1;
+        for (int dy=0; dy<=1; ++dy)
+        {
+            erc_get(stl_x-1, stl_y+dy);
+            erc_get(bstl_x+mmax, stl_y+dy);
         }
-        mapblk = get_map_block_at(stl_x-1, stl_y);
-        if (map_block_revealed(mapblk, my_player_number)) {
-            col = get_map_column(mapblk);
-            mask_yp = col->solidmask;
-            abyss_mask |= map_block_has_rendered_abyss(mapblk, stl_x - 1, stl_y);
-        }
-        pfulmask_or = mask_cur | mask_yp;
-        ao_prev0 = mask_cur;
-        ao_prev1 = mask_yp;
-        pfulmask_and = mask_cur & mask_yp;
     }
+    const struct EngineCell *south = erc_get(stl_x-1, stl_y+1);
+    const struct EngineCell *north = erc_get(stl_x-1, stl_y);
+    unsigned long ao_prev0 = south->revealed ? south->col->solidmask : mask_unrev;
+    unsigned long ao_prev1 = north->revealed ? north->col->solidmask : mask_unrev;
+    unsigned long pfulmask_or = ao_prev0 | ao_prev1;
+    unsigned long pfulmask_and = ao_prev0 & ao_prev1;
+    int32_t abyss_mask = (south->abyss << 1) | north->abyss;
 
     int wib_x;
     int wib_y;
@@ -1388,23 +1386,13 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
     int idxx;
     for (idxx=mmax-mmin+1; idxx > 0; idxx--)
     {
-        unsigned long mask_cur;
-        unsigned long mask_yp;
-        mask_cur = mask_unrev;
-        mask_yp = mask_unrev;
-        mapblk = get_map_block_at(stl_x, stl_y+1);
+        south = erc_get(stl_x, stl_y+1);
+        north = erc_get(stl_x, stl_y);
+        struct Map *mapblk = south->blk;
         wib_v = get_mapblk_wibble_value(mapblk);
-        if (map_block_revealed(mapblk, my_player_number)) {
-            col = get_map_column(mapblk);
-            mask_cur = col->solidmask;
-            abyss_mask |= map_block_has_rendered_abyss(mapblk, stl_x, stl_y + 1) << 3;
-        }
-        mapblk = get_map_block_at(stl_x, stl_y);
-        if (map_block_revealed(mapblk, my_player_number)) {
-            col = get_map_column(mapblk);
-            mask_yp = col->solidmask;
-            abyss_mask |= map_block_has_rendered_abyss(mapblk, stl_x, stl_y) << 2;
-        }
+        const unsigned long mask_cur = south->revealed ? south->col->solidmask : mask_unrev;
+        const unsigned long mask_yp = north->revealed ? north->col->solidmask : mask_unrev;
+        abyss_mask |= (south->abyss << 3) | (north->abyss << 2);
         unsigned long nfulmask_or;
         unsigned long nfulmask_and;
         nfulmask_or = mask_cur | mask_yp;
@@ -1470,9 +1458,7 @@ static void fill_in_points_perspective(struct Camera *cam, long bstl_x, long bst
             ecord++;
         }
         wibl -= 2;
-        // Set ceiling
-        mapblk = get_map_block_at(stl_x, stl_y+1);
-        wib_v = get_mapblk_wibble_value(mapblk);
+        // The ceiling reads the same southern block and wibble.
         hpos = subtile_coord(get_mapblk_filled_subtiles(mapblk),0) - view_alt;
         if (wib_v == 2)
         {
@@ -4671,6 +4657,7 @@ static TbBool objective_flower(const struct Thing *t)
 
 static void add_draw_status_box(struct Thing *thing, struct EngineCoord *ecor)
 {
+    if (game.lion_scene) return;
     struct EngineCoord coord = *ecor;
     if (thing_is_creature(thing))
     {
@@ -4730,6 +4717,22 @@ static unsigned short remap_slab_face(long stl_x, long stl_y, unsigned short tex
         long slb_x = subtile_slab(stl_x);
         long slb_y = subtile_slab(stl_y);
         set = (*slab_ext_ptr(get_slab_number(slb_x,slb_y))) & 0x1F;
+    }
+    /* Replace only the steel leaf. Leave the lintel and team cloth to the
+     * standard owner-cube remapper on BOTH faces. Each native lift course
+     * has four texture phases, 12 columns by three rows (tmapb015). */
+    if (!top && tex_id>=467 && tex_id<=475 && world_mode_active())
+    {
+        const struct Thing *door = get_door_for_position(stl_x,stl_y);
+        const int bay = thing_exists(door) ? eclipse_door_bay(door) : 0;
+        if (bay && eclipse_gate_texture_ready())
+        {
+            const int tile = tex_id-467;
+            const int col = tile%3;
+            const int phase = (door->door.closing_counter%256)/64;
+            return ECLIPSE_GATE_SET*TEXTURE_BLOCKS_COUNT + TEX_B_START_POINT
+                + 36*phase + 12*(tile/3) + 3*(bay-1) + col;
+        }
     }
     /* The nine Temple water faces retain their sacrifice logic. Draw the
      * animated Blackglass water only on an Undead player's pool. */
@@ -4855,16 +4858,19 @@ static void engine_poly_world_set(struct BucketKindPolygonStandard *poly, const 
 
 static TbBool project_unclipped(struct Coord3d *pos, int32_t *x, int32_t *y);
 #include "world_vault_render.inc"
+static inline unsigned short perspective_mask(MapSubtlCoord x, MapSubtlCoord y, const struct Column *fog)
+{
+    const struct EngineCell *cell = erc_get(x,y);
+    return (cell->revealed ? cell->col : fog)->solidmask;
+}
+
 static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, long plane_start, long plane_end)
 {
     struct Column *blank_colmn;
     struct Column *colmn;
     struct Map *mapblk;
-    struct Map *sib_mapblk;
-    struct Column *sib_colmn;
     unsigned short textr_idx;
     unsigned short height_bit;
-    SubtlCodedCoords center_block_idx;
     long fepos;
     long bepos;
     long ecpos;
@@ -4887,52 +4893,28 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
     bec = &back_ec[clip_start + MINMAX_ALMOST_HALF];
     fec = &front_ec[clip_start + MINMAX_ALMOST_HALF];
     blank_colmn = get_column(game.unrevealed_column_idx);
-    center_block_idx = clip_start + stl_x + ((SubtlCodedCoords)stl_y * (game.map_subtiles_x+1));
     MapSubtlCoord center_x = clip_start + stl_x;
     for (i = clip_end-clip_start; i > 0; i--)
     {
-        mapblk = get_map_block_at_pos(center_block_idx);
+        const struct EngineCell *cell = erc_get(center_x, stl_y);
+        mapblk = cell->blk;
         colmn = blank_colmn;
-        if (map_block_revealed(mapblk, my_player_number))
+        if (cell->revealed)
         {
-            forest_at(center_x, stl_y);
+            if (cell->tex_set == 15) forest_at(center_x, stl_y);
             n = get_mapwho_thing_index(mapblk);
             if (n != 0)
                 do_map_who(n);
             colmn = get_map_column(mapblk);
             colmn = world_plan_door_shown_column(center_x, stl_y, colmn); /* endless: a door plan's door see-through */
         }
-        // Retrieve solidmasks for surrounding area
-        unsigned short solidmsk_center;
-        unsigned short solidmsk_top;
-        unsigned short solidmsk_bottom;
-        unsigned short solidmsk_left;
-        unsigned short solidmsk_right;
-        solidmsk_center = colmn->solidmask;
-        solidmsk_top = blank_colmn->solidmask;
-        solidmsk_right = blank_colmn->solidmask;
-        solidmsk_bottom = blank_colmn->solidmask;
-        solidmsk_left = blank_colmn->solidmask;
-        sib_mapblk = get_map_block_at_pos(center_block_idx-game.map_subtiles_x-1);
-        if (map_block_revealed(sib_mapblk, my_player_number)) {
-            sib_colmn = get_map_column(sib_mapblk);
-            solidmsk_top = sib_colmn->solidmask;
-        }
-        sib_mapblk = get_map_block_at_pos(center_block_idx+game.map_subtiles_x+1);
-        if (map_block_revealed(sib_mapblk, my_player_number)) {
-            sib_colmn = get_map_column(sib_mapblk);
-            solidmsk_bottom = sib_colmn->solidmask;
-        }
-        sib_mapblk = get_map_block_at_pos(center_block_idx-1);
-        if (map_block_revealed(sib_mapblk, my_player_number)) {
-            sib_colmn = get_map_column(sib_mapblk);
-            solidmsk_left = sib_colmn->solidmask;
-        }
-        sib_mapblk = get_map_block_at_pos(center_block_idx+1);
-        if (map_block_revealed(sib_mapblk, my_player_number)) {
-            sib_colmn = get_map_column(sib_mapblk);
-            solidmsk_right = sib_colmn->solidmask;
-        }
+        /* Only the centre can substitute a moving archive or a door
+         * plan. Neighbours use their real columns, or fog when unseen. */
+        const unsigned short solidmsk_center = colmn->solidmask;
+        const unsigned short solidmsk_top = perspective_mask(center_x, stl_y-1, blank_colmn);
+        const unsigned short solidmsk_bottom = perspective_mask(center_x, stl_y+1, blank_colmn);
+        const unsigned short solidmsk_left = perspective_mask(center_x-1, stl_y, blank_colmn);
+        const unsigned short solidmsk_right = perspective_mask(center_x+1, stl_y, blank_colmn);
         struct EngineCol copy[4], *original_b=bec,*original_f=fec;
         if (vv_moving && colmn!=blank_colmn)
         {
@@ -4989,7 +4971,7 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         }
         TbBool abyss = cube_is_abyss(game.top_cube[colmn->floor_texture]);
         draw_abyss(colmn, mapblk, bec, fec, center_x, stl_y);
-        if (colmn != blank_colmn) /* (an open door's blocks lose the door flag: the slab tells) */
+        if (colmn != blank_colmn && cell->is_door) /* (an open door's blocks lose the door flag: the slab tells) */
             draw_plan_door_cubes(center_x, stl_y, colmn, bec, fec, true); /* endless: a door plan */
 
         ecpos = floor_height_table[solidmsk_center];
@@ -5035,7 +5017,6 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         bec=original_b+1;
         fec=original_f+1;
         center_x++;
-        center_block_idx++;
     }
 }
 
@@ -6261,6 +6242,17 @@ static void process_keeper_flame_on_sprite(struct BucketKindJontySprite* jspr, l
     }
 }
 
+/* The two submerged Fire Troll sprites are complete, pre-lit lava
+ * surfaces. Match the replicated animation, including on thin clients
+ * where the creature's AI phase need not be available. */
+static TbBool fire_troll_dome(const struct Thing *thing)
+{
+    if (!thing_is_creature(thing) || !fire_troll_is_model(thing->model))
+        return false;
+    return thing->anim_sprite == get_td_animation_sprite(get_anim_id_("FIRE_TROLL_SUBMERGEDSTAND")) ||
+           thing->anim_sprite == get_td_animation_sprite(get_anim_id_("FIRE_TROLL_SUBMERGEDAMBULATE"));
+}
+
 static unsigned short get_thing_shade(struct Thing* thing);
 static void submit_gel_layer(TbBool held, int x, int y, unsigned short sprite, short angle,
     unsigned char frame, long scale)
@@ -6327,11 +6319,74 @@ static void draw_wisp_arc(const struct Thing *t, unsigned short sprite, long sca
     }
 }
 
+static TbBool project_unclipped(struct Coord3d *pos, int32_t *x, int32_t *y);
+/* Project the bearing with the camera. Draw horizontal strips of one resting
+ * frame along the stalk, with its root fixed and the crown bent furthest. */
+static TbBool draw_seeking_eye(const struct Thing *t, int x, int y, unsigned short sprite, long scale)
+{
+    if (!world_mode_active() || undead_eye(t) || scale <= 0) return false;
+    const struct Room *r = subtile_room_get(t->mappos.x.stl.num,t->mappos.y.stl.num);
+    if (room_is_invalid(r) || r->kind != RoK_SCAVENGER ||
+        (!r->bearing.tracking && r->bearing.progress != 10000) || (!r->bearing.dx && !r->bearing.dy)) return false;
+    struct Coord3d tip=t->mappos;
+    tip.x.val += (int)r->bearing.dx * COORD_PER_STL / 32767;
+    tip.y.val += (int)r->bearing.dy * COORD_PER_STL / 32767;
+    int32_t ax,ay,bx,by;
+    struct Coord3d root=t->mappos;
+    if (!project_unclipped(&root,&ax,&ay) || !project_unclipped(&tip,&bx,&by)) return false;
+    struct SpriteScale base;
+    int32_t idx;
+    const unsigned char *data;
+    int w,h;
+    if (!resolve_keepersprite_cursor_geometry(x,y,sprite,0,0,scale,&base,&idx,&data,&w,&h) ||
+        h <= 0 || h > 512 || idx < 0 || idx >= KEEPSPRITE_LENGTH || !base.frame_src_h) return false;
+    const int height=max(1,h*base.frame_dst_h/base.frame_src_h);
+    const double unit=1.0/max(1,pixel_size);
+    const double dx=clamp((bx-ax)*unit,-0.55*height,0.55*height);
+    const double dy=clamp((by-ay)*unit,-0.38*height,0.38*height);
+    const unsigned flags=(RendererGetDrawFlags() & ~Lb_SPRITE_FLIP_HORIZ) |
+        (dx>0 ? Lb_SPRITE_FLIP_HORIZ : 0);
+    const unsigned char *remap=(flags & Lb_SPRITE_REMAP) ? lbSpriteReMapPtr : NULL;
+    const int first=base.frame_y + base.content_y*base.frame_dst_h/base.frame_src_h;
+    int top=first+(int)lround(dy);
+    /* The eyeball stays round. Bend the flexible middle and leave the roots planted. */
+    const int stride=max(1,h/60);
+    for (int row=0; row<h; row+=stride)
+    {
+        const int lines=min(stride,h-row);
+        const double f=clamp((0.90-(double)row/h)/0.62,0.0,1.0);
+        const double g=clamp((0.90-(double)(row+lines)/h)/0.62,0.0,1.0);
+        const int end=first+(row+lines)*height/h+(int)lround(dy*g*g*(3-2*g));
+        if (end>top)
+        {
+            struct SpriteScale part=base;
+            part.frame_x+=(int)lround(dx*f*f*(3-2*f));
+            part.frame_src_h=lines;
+            part.frame_dst_h=end-top;
+            /* sprite_scale_axis starts each strip half a scaled texel down.
+             * Cancel the integer part so consecutive strips share a boundary. */
+            part.frame_y=top-part.frame_dst_h/(2*lines);
+            part.content_y=0;
+            RendererSubmitKeeperSprite(&part,data,w,lines,lines,flags,remap,0x10000000+(idx<<9)+row);
+        }
+        for (int i=0; i<lines; ++i)
+        {
+            int n;
+            while ((n=(int8_t)*data++)!=0)
+                if (n>0) data+=n;
+        }
+        top=end;
+    }
+    return true;
+}
+
 /* A second sprite follows the same deforming surface. Only the wet rim
  * emits light. The face keeps the game's translucent sprite blend. */
 static void draw_gel_sprite(const struct Thing *t, TbBool held, int x, int y, unsigned short sprite, short angle,
     unsigned char frame, long scale)
 {
+    if (!held && t->class_id == TCls_Object && t->model == ObjMdl_ScavangeEye &&
+        draw_seeking_eye(t,x,y,sprite,scale)) return;
     if (t->class_id == TCls_Creature && !strcmp(creature_code_name(t->model),"WILL_O_WISP") &&
         sprite == (held ? get_td_animation_sprite(get_anim_id_("WISP_LIGHT")) :
             get_render_animation_sprite(get_td_animation_sprite(get_anim_id_("WISP_LIGHT")))))
@@ -6560,7 +6615,7 @@ static void draw_support_outline(const struct Thing *thing, short x, short y, un
  *  rotation part of rotpers) turns the sum into screen space: x right, y down, z toward the viewer. */
 static void sprite_relief_light(const struct Thing *thing)
 {
-    if (sprite_relief_level == 0)
+    if (sprite_relief_level == 0 || fire_troll_dome(thing))
         return;
     const double tx = thing->mappos.x.val, ty = thing->mappos.y.val, tz = thing->mappos.z.val + 160.0;
     double sx = 0.0, sy = 0.0, sz = 0.0, total = 0.0;
@@ -7050,7 +7105,7 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
             if (!cc->combat_flags) return;
         }
     }
-    if (world_boss_is_active(thing))
+    if (world_boss_is_active(thing) || world_lion_stage(thing))
         return; /* endless: a World Boss's health is the bar at the top of the screen */
     if (creature_submerge_look(thing) == SubLook_Hidden)
         return; /* endless: under water nothing shows where it is (creature_submerge.c) */
@@ -9002,9 +9057,9 @@ void draw_view(struct Camera *cam, unsigned char a2)
         const struct ThingInterpolateResult tp = interpolate_thing(thing_get(third_person_shown_thing));
         third_person_near_depth = get_2d_distance(&tp.mappos, &cam->mappos) / 2;
     }
-    world_migrate_cursor_box(); /* endless worlds: the 5x5 highlight of Move The Heart's placing */
-    world_reaper_cursor_box(); /* endless worlds: the Reaper's placing (green: he can be summoned there) */
-    world_debug_menu_cursor_box(); /* the debug menu's creature placer (cheats on) */
+    if (!game.lion_scene) world_migrate_cursor_box(); /* endless worlds: the 5x5 highlight of Move The Heart's placing */
+    if (!game.lion_scene) world_reaper_cursor_box(); /* endless worlds: the Reaper's placing (green: he can be summoned there) */
+    if (!game.lion_scene) world_debug_menu_cursor_box(); /* the debug menu's creature placer (cheats on) */
     if (map_volume_box.visible)
     {
         poly_pool_end_reserve(14);
@@ -9125,7 +9180,7 @@ void draw_view(struct Camera *cam, unsigned char a2)
             do_map_who_for_thing(ghosts[gi]);
     }
 
-    if (map_volume_box.visible && should_draw_cursor_box(get_displayed_user())) {
+    if (!game.lion_scene && map_volume_box.visible && should_draw_cursor_box(get_displayed_user())) {
         poly_pool_end_reserve(0);
         if (world_migrate_armed())
             create_map_volume_box(x, y, z, map_volume_box.color); /* endless: Move The Heart's plain 5x5 box */
@@ -9133,12 +9188,12 @@ void draw_view(struct Camera *cam, unsigned char a2)
             process_isometric_map_volume_box(x, y, z, my_player_number);
     }
     queue_blood_fountains();
-    world_fill_draw_marks(x, y, z, 0, NULL, 0); /* endless worlds: the Fill room's marks */
+    if (!game.lion_scene) world_fill_draw_marks(x, y, z, 0, NULL, 0); /* endless worlds: the Fill room's marks */
     keepsake_float_gem_draw();            /* Endless Keeper: the Treasury's floating gem (the Keepsakes Inventory) */
     const int64_t effects_start_ns=get_time_tick_ns();
-    world_particles_iso(cam, cells_away); /* Endless Keeper: embers, dust, sparks (keeperfx.cfg PARTICLES) */
-    world_resurrect_iso(cam);             /* Endless Keeper: the Monks' Resurrection orbs and sparkles (2026-12-15) */
-    world_intimidate_iso(cam);            /* Endless Keeper: Intimidation's red rings (2026-12-11) */
+    if (!game.lion_scene) world_particles_iso(cam, cells_away); /* Endless Keeper: embers, dust, sparks (keeperfx.cfg PARTICLES) */
+    if (!game.lion_scene) world_resurrect_iso(cam);             /* Endless Keeper: the Monks' Resurrection orbs and sparkles (2026-12-15) */
+    if (!game.lion_scene) world_intimidate_iso(cam);            /* Endless Keeper: Intimidation's red rings (2026-12-11) */
     world_dynlight_iso(cam, cells_away);  /* Endless Keeper: coloured lights (keeperfx.cfg DYNAMIC_LIGHTING) */
     world_fog_iso(cam, cells_away);       /* Endless Keeper: volumetric fog (keeperfx.cfg VOLUMETRIC_FOG) */
     water_map_frame(cam);                 /* Endless Keeper: the water's glints stay on the water (WATER_EFFECTS) */
@@ -9153,7 +9208,7 @@ void draw_view(struct Camera *cam, unsigned char a2)
         SYNCLOG("BenchDraw %lld %lld %llu %lld %lld %llu", (long long)plane_start_ns, (long long)plane_ns,
             (unsigned long long)plane_used, (long long)submit_start_ns, (long long)submit_end_ns,
             (unsigned long long)(kfx_thread_cycles() - submit_cycles));
-    vault_wires();
+    if (!game.lion_scene) vault_wires();
     {
         /* test switch KFX_RENDER_POOLLOG: the view's cost, averaged over 60 frames: the ground's cells built
            (draw_view_map_plane) and the draw list handed to the renderer */
@@ -10043,6 +10098,8 @@ static void draw_element(struct Map *map, long lightness, long stl_x, long stl_y
 
 static unsigned short get_thing_shade(struct Thing* thing)
 {
+    if (fire_troll_dome(thing))
+        return 32 << 8; /* neutral sprite palette, before distance fade */
     MapSubtlCoord stl_x;
     MapSubtlCoord stl_y;
     long minimum_lightness = game.conf.rules[thing->owner].gameplay.thing_minimum_illumination << 8;
@@ -10457,7 +10514,10 @@ void process_keeper_sprite(short x, short y, unsigned short kspr_base, short ksp
     }
     scaled_y = ((scale * (long)creature_sprites->offset_y) >> 5) + (long)y;
     SYNCDBG(17,"Scaled (%d,%d)",(int)scaled_x,(int)scaled_y);
-    if (thing_is_invalid(thing_being_displayed))
+    /* The lava surface is already at the sprite's anchor. The usual
+     * wading cut would remove the lower half of this low dome. */
+    if (thing_is_invalid(thing_being_displayed) ||
+        (!(thing_being_displayed->movement_flags & TMvF_BeingSacrificed) && fire_troll_dome(thing_being_displayed)))
     {
         water_y_offset = 0;
         water_source_cutoff = 0;
@@ -11736,6 +11796,8 @@ void draw_jonty_mapwho(struct BucketKindJontySprite *jspr)
                 process_keeper_flame_on_sprite(jspr, angle, scaled_size);
                 break;
             }
+            if (thing->model == ObjMdl_ScavangeEye &&
+                draw_seeking_eye(thing,jspr->scr_x,jspr->scr_y,animation_sprite,scaled_size)) break;
             keepersprite_drawn_as_model = keepsake_diamond_draw(thing); /* (Endless Keeper: Keepsakes diamonds) */
             process_keeper_sprite(jspr->scr_x, jspr->scr_y, animation_sprite, angle, current_frame, scaled_size);
             keepersprite_drawn_as_model = false;
@@ -12579,13 +12641,16 @@ static float seal_pulse(void)
 }
 
 /* Project the span of the actual door, including its depth. The luminous rim,
- * translucent blue bands and travelling glints stay aligned as the camera turns. */
+ * translucent blue bands and travelling glints stay aligned as the camera turns.
+ * Each bay covers the full height and top, even if its neighbours are offscreen.
+ * Only the outer edges of a multi-bay gate get a vertical rim. */
 static void draw_seal(struct Thing *door)
 {
     struct Camera *cam = get_local_active_camera();
     const int phase = get_gameturn() % 40;
     const int saved = RendererGetDrawFlags();
     const int thick = max(1, units_per_pixel_ui_base/12);
+    const int bay = eclipse_door_bay(door);
     const int pulse = (int)roundf(seal_pulse());
     for (int face = -1; face <= 1; face++)
     {
@@ -12632,7 +12697,7 @@ static void draw_seal(struct Thing *door)
             for (int j = 0; j <= steps; j += thick)
             {
                 int px = x[0] + j*(x[1]-x[0])/steps, py = y[0] + j*(y[1]-y[0])/steps;
-                int rim = edge || j < 2*thick || j > steps-2*thick;
+                int rim = edge || (bay<=1 && j<2*thick) || ((!bay || bay==4) && j>steps-2*thick);
                 TbPixel color = rim ? colours[4][10+pulse][14+pulse] : (wave < 3 ? colours[2][7][14] : colours[1][3][11+pulse]);
                 LbDrawBox(px, py, thick, (rim || wave < 3) ? thick*2 : thick, color);
             }
@@ -12645,6 +12710,8 @@ done:
 static void do_map_who_for_thing(struct Thing *thing)
 {
     if (thing->flags & TAF_Perched) return;
+    if (game.lion_scene && (thing->class_id==TCls_EffectElem || thing->class_id==TCls_Effect ||
+        thing->draw_class==ODC_RoomPrice || thing->draw_class==ODC_RoomStatusFlag)) return;
     int bckt_idx;
     struct EngineCoord ecor;
     struct NearestLights nearlgt;
@@ -12806,6 +12873,7 @@ static void do_map_who_for_thing(struct Thing *thing)
 static void seal_glow(const struct Thing *door)
 {
     const int phase = get_gameturn() % 40;
+    const int bay = eclipse_door_bay(door);
     const float pulse = 0.97f + 0.075f * seal_pulse();
     for (int side = -1; side <= 1; side++)
     {
@@ -12813,7 +12881,7 @@ static void seal_glow(const struct Thing *door)
         const int rows = top ? 4 : 13;
         for (int row = top ? 1 : 0; row <= rows - top; row++)
         {
-            for (int col = 0; col <= 10; col++)
+            for (int col = bay>1 ? 1 : 0; col <= 10; col++)
             {
                 long px, py, bucket, ax, ay, bx, by, b;
                 int u = (col-5)*77;
@@ -12825,9 +12893,16 @@ static void seal_glow(const struct Thing *door)
                     !engine_project_point_margin(x+77, y, z, 512, &ax, &ay, &b) ||
                     !engine_project_point_margin(x, y+77, z, 512, &bx, &by, &b)) continue;
                 float span = max(2, max(labs(px-ax), labs(px-bx)));
-                TbBool rim = row == 0 || row == rows || col == 0 || col == 10;
+                TbBool rim = row == 0 || row == rows || col == 0 || (col == 10 && (!bay || bay==4));
                 TbBool wave = row == phase*rows/40;
                 float alpha = rim ? 0.54f : (wave ? 0.30f : 0.16f);
+                /* The cloth sits just below the cap. Let its owner colour
+                 * show through the field without cutting a hole in it. */
+                if (bay)
+                {
+                    alpha *= rim ? 0.76f : 0.62f;
+                    if (!top && !rim && z >= 4*COORD_PER_STL) alpha *= 0.5f;
+                }
                 RendererAddWorldParticle(px, py, span * (rim ? 2.2f : 3.1f), bucket,
                     0.035f, rim ? 0.42f : 0.23f, 1.0f, alpha * pulse, 1);
             }
@@ -13176,10 +13251,10 @@ void draw_frontview_engine(struct Camera *cam)
 
     update_frontview_pointed_block(zoom, qdrant, px, py, qx, qy);
     update_local_mouse_light();
-    world_migrate_cursor_box(); /* endless worlds: the 5x5 highlight of Move The Heart's placing */
-    world_reaper_cursor_box(); /* endless worlds: the Reaper's placing (green: he can be summoned there) */
-    world_debug_menu_cursor_box(); /* the debug menu's creature placer (cheats on) */
-    if (map_volume_box.visible && should_draw_cursor_box(get_displayed_user())) {
+    if (!game.lion_scene) world_migrate_cursor_box(); /* endless worlds: the 5x5 highlight of Move The Heart's placing */
+    if (!game.lion_scene) world_reaper_cursor_box(); /* endless worlds: the Reaper's placing (green: he can be summoned there) */
+    if (!game.lion_scene) world_debug_menu_cursor_box(); /* the debug menu's creature placer (cheats on) */
+    if (!game.lion_scene && map_volume_box.visible && should_draw_cursor_box(get_displayed_user())) {
         if (world_migrate_armed())
             create_frontview_map_volume_box(cam, ((zoom >> 8) & 0xFF), map_volume_box.color); /* endless: Move The Heart */
         else
@@ -13233,7 +13308,7 @@ void draw_frontview_engine(struct Camera *cam)
     water_map_frame(cam);   /* Endless Keeper: the water's glints stay on the water (WATER_EFFECTS) */
     queue_blood_fountains();
     WorldViewRenderer_DrawFrontView(cam);
-    vault_wires();
+    if (!game.lion_scene) vault_wires();
     LbScreenLoadGraphicsWindow(&grwnd);
     cam->zoom = zoom_mem;//TODO [zoom] remove when all cam->zoom will be changed to camera_zoom
     SYNCDBG(9,"Finished");

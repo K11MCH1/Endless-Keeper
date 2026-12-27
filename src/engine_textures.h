@@ -61,6 +61,9 @@ extern volatile unsigned int level_textures_generation;
 void setup_texture_block_mem(void);
 /* A tile set (the slab texture pack, 0..31) is in memory, loading it the first time it is drawn in a level.
  * Game thread (it reads files). False: the level's textures aren't loaded yet, or out of memory. */
+/* The gate leaf uses only B tiles. Missing private art falls back to stock steel. */
+#define ECLIPSE_GATE_SET 16
+TbBool eclipse_gate_texture_ready(void);
 TbBool texture_set_ensure(int set);
 short init_animating_texture_maps(void);
 short update_animating_texture_maps(void);

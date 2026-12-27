@@ -14,3 +14,7 @@
 levels/endless/** -text
 levels/endless.cfg -text
 levels/endless_cfgs/** -text
+
+# Binary terrain texture and map data must survive Windows checkouts.
+config/data/tmapb015.dat binary
+setpieces/official/**/map*.* -text

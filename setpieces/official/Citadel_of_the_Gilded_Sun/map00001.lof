@@ -1,0 +1,15 @@
+; KeeperFX Level Overview File (LOF)
+MAP_FORMAT_VERSION = 1.06
+NAME_TEXT = Citadel of the Gilded Sun
+NAME_ID = 
+KIND = FREE
+ENSIGN_POS = 
+ENSIGN_ZOOM = 
+PLAYERS = 
+OPTIONS = 
+SPEECH = 
+LAND_VIEW = 
+AUTHOR = Antigravity via Unearth MCP
+DESCRIPTION = Organic 200x200 D&D Hero Citadel with 4 gated Key Rooms, continuous Hero Portal spawners until key objects fall, exterior skybridges, Wild Pack habitats, prisoners, traps, Master-sealed Heart Sanctum, and an Abyss Shield Orb protecting the Heroes Dungeon Heart until all Sanctum Heroes are defeated.
+DATE = 2026-12-26
+MAPSIZE = 200 200

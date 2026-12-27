@@ -29,6 +29,8 @@
 #include "bflib_math.h"
 #include "bflib_sprfnt.h"
 #include "bflib_sound.h"
+#include "config_sounds.h"
+#include "cutscene_music.h"
 #include "bflib_mouse.h"
 #include "bflib_dernc.h"
 #include "lvl_script.h"
@@ -95,6 +97,12 @@
 #include "scrcapt.h"
 #include "bflib_datetm.h"
 #include "world_loading.h"
+#include "builtin_server.h"
+#include "engine_arrays.h"
+#include "gui_soundmsgs.h"
+#include "ui_molten.h"
+#include "world_text.h"
+#include <math.h>
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -609,6 +617,8 @@ void redraw_creature_view(void)
     }
 }
 
+#include "engine_lion.inc"
+
 void redraw_isometric_view(void)
 {
     SYNCDBG(6,"Starting");
@@ -619,6 +629,7 @@ void redraw_isometric_view(void)
     struct Camera* render_cam = get_local_active_camera();
     update_explored_flags_for_viewed_power_sights(player);
     engine(player,render_cam);
+    lion_landmark();
     remove_explored_flags_for_viewed_power_sights(player);
     draw_game_ui(player);
     SYNCDBG(8,"Finished");
@@ -631,6 +642,7 @@ void redraw_frontview(void)
     struct Camera* render_cam = get_local_active_camera();
     update_explored_flags_for_viewed_power_sights(player);
     draw_frontview_engine(render_cam);
+    lion_landmark();
      remove_explored_flags_for_viewed_power_sights(player);
     draw_game_ui(player);
 }
@@ -1189,7 +1201,15 @@ TbBool keeper_screen_redraw(void)
         /* endless (2026-12-09): the world's loading screen (from Create World or Play) waits for the server's first
            keyframe too, with its bar (world_loading.c) */
         world_loading_step(0.90f, 0.99f, WlW_Receive);
-        if (world_faction_pick_open())
+        lion_hit_size=0;
+        if (lion_said && !game.lion_scene) {
+            lion_said=false;
+            cutscene_music_end();
+            um_host_forget(&lion_film);
+        }
+        if (game.lion_scene && world_mode_active())
+            lion_show();
+        else if (world_faction_pick_open())
         {
             /* Endless: while choosing a faction before dungeon creation, the joiner has no seat or loaded world yet.
                Draw only the Faction Picker over a clean frame so no empty observer view, post-FX, or HUD flashes behind it. */

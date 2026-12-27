@@ -32,6 +32,8 @@
 #include "thing_effects.h"
 #include "config_terrain.h"
 #include "creature_senses.h"
+#include "config_cubes.h"
+#include "map_columns.h"
 #include "map_blocks.h"
 #include "map_ceiling.h"
 #include "map_utils.h"
@@ -221,6 +223,76 @@ TbBool add_key_on_door(struct Thing *thing)
     return true;
 }
 
+/* Stock door autoclose counts down from 10. Permanent gates never autoclose,
+ * so tag the same saved/replicated byte with their bay, west to east. */
+int eclipse_door_bay(const struct Thing *t)
+{
+    return t->class_id == TCls_Door && t->door.opening_counter >= 0x81 && t->door.opening_counter <= 0x84
+        ? t->door.opening_counter - 0x80 : 0;
+}
+
+/* The script sets the seal after create_door() has already registered
+ * a normal door. Rebuild the route once, not on every objective tick.
+ * destroy_door() refreshes it again when the objective falls. */
+void seal_objective_door(struct Thing *door)
+{
+    if (door->flags & TAF_ShSealed) return;
+    door->flags |= TAF_ShSealed;
+    const MapSubtlCoord x=door->mappos.x.stl.num, y=door->mappos.y.stl.num;
+    if (nav_map_initialised)
+        update_navigation_triangulation(x-1,y-1,x+2,y+2);
+}
+
+struct Thing *open_eclipse_bay_at(MapSlabCoord x, MapSlabCoord y)
+{
+    if (!slab_is_door(x,y)) return INVALID_THING;
+    struct Thing *door=get_door_for_position(slab_subtile_center(x),slab_subtile_center(y));
+    return thing_exists(door) && eclipse_door_bay(door) && door->active_state==DorSt_Open ? door : INVALID_THING;
+}
+
+/* Keep the fixed lintel (and its owner-coloured drape) after the leaf has
+ * retracted. The four adjacent bays have no individual supporting walls.
+ * The native door column sets provide the collision and overhead clearance. */
+void set_eclipse_door_step(struct Thing *door, int step)
+{
+    const TbBool initial = !(door->flags & TAF_ShSealed);
+    const int old = door->door.closing_counter / 256;
+    step = clamp(step,0,EclipseLiftSteps+1);
+    const int height = step ? (step-1) * 768 / EclipseLiftSteps : 0;
+    const int frame = height / 256;
+    const MapSubtlCoord x = door->mappos.x.stl.num, y = door->mappos.y.stl.num;
+    if (!step)
+        door->flags |= TAF_Sealed;
+    else
+    {
+        if (step == 1 && (door->flags & TAF_Sealed) && eclipse_door_bay(door) == 2)
+            thing_play_sample(door, snd_door_open, NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
+        door->flags &= ~TAF_Sealed;
+    }
+    /* Structural protection is independent of the blue field. */
+    door->flags |= TAF_ShSealed;
+    door->active_state = !step ? DorSt_Closed : (frame == 3 ? DorSt_Open : DorSt_Opening);
+    door->door.closing_counter = height;
+    /* dump_slab_on_map normally assigns the owner AFTER choosing the drape
+     * cubes. On a transfer, repaint from the current owner before drawing. */
+    const TbBool transfer = slabmap_owner(get_slabmap_for_subtile(x,y)) != door->owner;
+    if (transfer) set_slab_owner(subtile_slab(x),subtile_slab(y),door->owner);
+    const struct CubeConfigStats *cloth = get_cube_model_stats(get_column_at(x,y)->cubes[4]);
+    if (frame != old || transfer || cloth->owner != get_player_color_idx(door->owner))
+    {
+        place_animating_slab_type_on_map(get_door_model_stats(door->model)->slbkind[0],frame,x,y,door->owner);
+        if (frame == 3)
+            get_slabmap_for_subtile(x,y)->health = game.block_health[get_slab_kind_stats(SlbT_CLAIMED)->block_health_index];
+    }
+    /* The rail is machined straight. Suppress the terrain's vertex jitter
+     * on both faces, including the shared edge with the eastern jamb. */
+    for (int dy=0;dy<=1;dy++)
+        for (int dx=-1;dx<=2;dx++)
+            set_mapblk_wibble_value(get_map_block_at(x+dx,y+dy),0);
+    if ((initial || frame != old) && nav_map_initialised)
+        update_navigation_triangulation(x-1,y-1,x+2,y+2);
+}
+
 void unlock_door(struct Thing *thing)
 {
     thing->door.is_locked = false;
@@ -234,6 +306,7 @@ void unlock_door(struct Thing *thing)
 
 void lock_door(struct Thing *doortng)
 {
+    if (eclipse_door_bay(doortng)) return;
     struct DoorConfigStats* doorst = get_door_model_stats(doortng->model);
     long stl_x = doortng->mappos.x.stl.num;
     long stl_y = doortng->mappos.y.stl.num;
@@ -376,7 +449,7 @@ TbBool thing_is_sellable_door(const struct Thing* thing)
     if (thing->class_id != TCls_Door)
         return false;
     struct DoorConfigStats* doorst = get_door_model_stats(thing->model);
-    return (doorst->unsellable == 0);
+    return !eclipse_door_bay(thing) && (doorst->unsellable == 0);
 }
 
 TbBool slab_has_sellable_door(MapSlabCoord slb_x, MapSlabCoord slb_y)
@@ -426,6 +499,8 @@ TbBool check_door_should_open(struct Thing *thing)
 
 TbBool door_will_open_for_thing(const struct Thing *doortng, const struct Thing *creatng)
 {
+  if (eclipse_door_bay(doortng))
+      return doortng->active_state == DorSt_Open;
   if (!(doortng->flags & TAF_ShSealed) && !undead_sealed(doortng) && !doortng->door.is_locked && thing_is_creature(creatng))
   {
     if ( players_are_mutual_allies(doortng->owner,creatng->owner) )
@@ -588,6 +663,8 @@ TngUpdateRet process_door(struct Thing *thing)
         }
     }
 
+    if (eclipse_door_bay(thing))
+        return TUFRet_Modified; /* Only the shared lift controller moves these. */
     if (!(thing->flags & TAF_ShSealed) && !undead_sealed(thing) && (!door_can_stand(thing) || thing->health <= 0))
     {
         thing->health = -1;

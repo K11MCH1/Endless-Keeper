@@ -1,0 +1,10802 @@
+[common]
+ThingsCount = 950
+
+[thing0]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 1
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [88, 128]
+SubtileY = [121, 128]
+SubtileZ = [5, 0]
+
+[thing1]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 2
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [88, 128]
+SubtileY = [133, 128]
+SubtileZ = [5, 0]
+
+[thing2]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 3
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [88, 128]
+SubtileY = [190, 128]
+SubtileZ = [5, 0]
+
+[thing3]
+ThingType = "Door"
+SubtypeStringID = "SECRET"
+Subtype = 5
+Ownership = 4
+Index = 4
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [118, 128]
+SubtileY = [220, 128]
+SubtileZ = [5, 0]
+
+[thing4]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 5
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [88, 128]
+SubtileY = [250, 128]
+SubtileZ = [5, 0]
+
+[thing5]
+ThingType = "Door"
+SubtypeStringID = "SECRET"
+Subtype = 5
+Ownership = 4
+Index = 6
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [61, 128]
+SubtileY = [277, 128]
+SubtileZ = [5, 0]
+
+[thing6]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 7
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [88, 128]
+SubtileY = [304, 128]
+SubtileZ = [5, 0]
+
+[thing7]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 8
+DoorOrientation = 1
+DoorLocked = 1
+SubtileX = [82, 128]
+SubtileY = [334, 128]
+SubtileZ = [5, 0]
+
+[thing8]
+ThingType = "Door"
+SubtypeStringID = "SECRET"
+Subtype = 5
+Ownership = 4
+Index = 9
+DoorOrientation = 0
+DoorLocked = 0
+SubtileX = [118, 128]
+SubtileY = [334, 128]
+SubtileZ = [5, 0]
+
+[thing9]
+ThingType = "Door"
+SubtypeStringID = "BRACED"
+Subtype = 2
+Ownership = 4
+Index = 10
+DoorOrientation = 0
+DoorLocked = 0
+SubtileX = [52, 128]
+SubtileY = [370, 128]
+SubtileZ = [5, 0]
+
+[thing10]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 11
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [112, 128]
+SubtileY = [376, 128]
+SubtileZ = [5, 0]
+
+[thing11]
+ThingType = "Door"
+SubtypeStringID = "SECRET"
+Subtype = 5
+Ownership = 4
+Index = 12
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [43, 128]
+SubtileY = [385, 128]
+SubtileZ = [5, 0]
+
+[thing12]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 13
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [70, 128]
+SubtileY = [385, 128]
+SubtileZ = [5, 0]
+
+[thing13]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 14
+DoorOrientation = 1
+DoorLocked = 1
+SubtileX = [118, 128]
+SubtileY = [403, 128]
+SubtileZ = [5, 0]
+
+[thing14]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 15
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [85, 128]
+SubtileY = [433, 128]
+SubtileZ = [5, 0]
+
+[thing15]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 16
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [85, 128]
+SubtileY = [496, 128]
+SubtileZ = [5, 0]
+
+[thing16]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 17
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [106, 128]
+SubtileY = [529, 128]
+SubtileZ = [5, 0]
+
+[thing17]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 18
+DoorOrientation = 1
+DoorLocked = 1
+SubtileX = [55, 128]
+SubtileY = [577, 128]
+SubtileZ = [5, 0]
+
+[thing18]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 19
+DoorOrientation = 1
+DoorLocked = 1
+SubtileX = [103, 128]
+SubtileY = [577, 128]
+SubtileZ = [5, 0]
+
+[thing19]
+ThingType = "Door"
+SubtypeStringID = "SECRET"
+Subtype = 5
+Ownership = 4
+Index = 20
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [133, 128]
+SubtileY = [577, 128]
+SubtileZ = [5, 0]
+
+[thing20]
+ThingType = "Door"
+SubtypeStringID = "MAGIC"
+Subtype = 4
+Ownership = 4
+Index = 21
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [73, 128]
+SubtileY = [616, 128]
+SubtileZ = [5, 0]
+
+[thing21]
+ThingType = "Door"
+SubtypeStringID = "SECRET"
+Subtype = 5
+Ownership = 4
+Index = 22
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [37, 128]
+SubtileY = [655, 128]
+SubtileZ = [5, 0]
+
+[thing22]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 23
+DoorOrientation = 1
+DoorLocked = 1
+SubtileX = [67, 128]
+SubtileY = [655, 128]
+SubtileZ = [5, 0]
+
+[thing23]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 24
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [106, 128]
+SubtileY = [679, 128]
+SubtileZ = [5, 0]
+
+[thing24]
+ThingType = "Door"
+SubtypeStringID = "SECRET"
+Subtype = 5
+Ownership = 4
+Index = 25
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [37, 128]
+SubtileY = [709, 128]
+SubtileZ = [5, 0]
+
+[thing25]
+ThingType = "Door"
+SubtypeStringID = "BRACED"
+Subtype = 2
+Ownership = 4
+Index = 26
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [61, 128]
+SubtileY = [709, 128]
+SubtileZ = [5, 0]
+
+[thing26]
+ThingType = "Door"
+SubtypeStringID = "SECRET"
+Subtype = 5
+Ownership = 4
+Index = 27
+DoorOrientation = 1
+DoorLocked = 0
+SubtileX = [109, 128]
+SubtileY = [709, 128]
+SubtileZ = [5, 0]
+
+[thing27]
+ThingType = "Door"
+SubtypeStringID = "STEEL"
+Subtype = 3
+Ownership = 4
+Index = 28
+DoorOrientation = 0
+DoorLocked = 1
+SubtileX = [79, 128]
+SubtileY = [766, 128]
+SubtileZ = [5, 0]
+
+[thing28]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1110
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [57, 64]
+SubtileZ = [2, 224]
+
+[thing29]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1165
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [60, 64]
+SubtileZ = [2, 224]
+
+[thing30]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1222
+Orientation = 0
+SubtileX = [69, 64]
+SubtileY = [61, 128]
+SubtileZ = [2, 224]
+
+[thing31]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1235
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [63, 64]
+SubtileZ = [2, 224]
+
+[thing32]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1340
+Orientation = 0
+SubtileX = [63, 64]
+SubtileY = [67, 128]
+SubtileZ = [2, 224]
+
+[thing33]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1348
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [67, 128]
+SubtileZ = [2, 0]
+
+[thing34]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1349
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [67, 128]
+SubtileZ = [2, 0]
+
+[thing35]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1350
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [67, 128]
+SubtileZ = [2, 0]
+
+[thing36]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1405
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing37]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1406
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing38]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1407
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing39]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1408
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing40]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1409
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing41]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1410
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing42]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1411
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing43]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1412
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing44]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1413
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [70, 128]
+SubtileZ = [2, 0]
+
+[thing45]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1464
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing46]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1465
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing47]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1466
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing48]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1467
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing49]
+ThingType = "Object"
+SubtypeStringID = "HEARTFLAME_WHITE"
+Subtype = 162
+Ownership = 4
+ParentTile = 1468
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing50]
+ThingType = "Object"
+SubtypeStringID = "HEARTFLAME_WHITE"
+Subtype = 162
+Ownership = 4
+ParentTile = 1470
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing51]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1471
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing52]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1472
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing53]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1473
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing54]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1474
+Orientation = 0
+SubtileX = [103, 160]
+SubtileY = [73, 128]
+SubtileZ = [2, 0]
+
+[thing55]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1519
+Orientation = 0
+SubtileX = [58, 128]
+SubtileY = [78, 64]
+SubtileZ = [2, 224]
+
+[thing56]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1523
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [76, 128]
+SubtileZ = [2, 0]
+
+[thing57]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1524
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [76, 128]
+SubtileZ = [2, 0]
+
+[thing58]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1525
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [76, 128]
+SubtileZ = [2, 0]
+
+[thing59]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1526
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [76, 128]
+SubtileZ = [2, 0]
+
+[thing60]
+ThingType = "Object"
+SubtypeStringID = "SOUL_CONTAINER"
+Subtype = 5
+Ownership = 4
+ParentTile = 1529
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [76, 128]
+SubtileZ = [3, 0]
+
+[thing61]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1532
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [76, 128]
+SubtileZ = [2, 0]
+
+[thing62]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1533
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [76, 128]
+SubtileZ = [2, 0]
+
+[thing63]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1534
+Orientation = 0
+SubtileX = [103, 160]
+SubtileY = [76, 128]
+SubtileZ = [2, 0]
+
+[thing64]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1535
+Orientation = 0
+SubtileX = [106, 160]
+SubtileY = [76, 128]
+SubtileZ = [2, 0]
+
+[thing65]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1540
+Orientation = 0
+SubtileX = [119, 192]
+SubtileY = [76, 128]
+SubtileZ = [2, 224]
+
+[thing66]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1583
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [79, 128]
+SubtileZ = [2, 0]
+
+[thing67]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1584
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [79, 128]
+SubtileZ = [2, 0]
+
+[thing68]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1585
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [79, 128]
+SubtileZ = [2, 0]
+
+[thing69]
+ThingType = "Object"
+SubtypeStringID = "HEARTFLAME_WHITE"
+Subtype = 162
+Ownership = 4
+ParentTile = 1588
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [79, 128]
+SubtileZ = [2, 0]
+
+[thing70]
+ThingType = "Object"
+SubtypeStringID = "HEARTFLAME_WHITE"
+Subtype = 162
+Ownership = 4
+ParentTile = 1590
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [79, 128]
+SubtileZ = [2, 0]
+
+[thing71]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1593
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [79, 128]
+SubtileZ = [2, 0]
+
+[thing72]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1594
+Orientation = 0
+SubtileX = [103, 160]
+SubtileY = [79, 128]
+SubtileZ = [2, 0]
+
+[thing73]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1595
+Orientation = 0
+SubtileX = [106, 160]
+SubtileY = [79, 128]
+SubtileZ = [2, 0]
+
+[thing74]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1643
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [82, 128]
+SubtileZ = [2, 0]
+
+[thing75]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1644
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [82, 128]
+SubtileZ = [2, 0]
+
+[thing76]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1645
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [82, 128]
+SubtileZ = [2, 0]
+
+[thing77]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1653
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [82, 128]
+SubtileZ = [2, 0]
+
+[thing78]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1654
+Orientation = 0
+SubtileX = [103, 160]
+SubtileY = [82, 128]
+SubtileZ = [2, 0]
+
+[thing79]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1655
+Orientation = 0
+SubtileX = [106, 160]
+SubtileY = [82, 128]
+SubtileZ = [2, 0]
+
+[thing80]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1703
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [85, 128]
+SubtileZ = [2, 0]
+
+[thing81]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1704
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [85, 128]
+SubtileZ = [2, 0]
+
+[thing82]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1705
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [85, 128]
+SubtileZ = [2, 0]
+
+[thing83]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1713
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [85, 128]
+SubtileZ = [2, 0]
+
+[thing84]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1714
+Orientation = 0
+SubtileX = [103, 160]
+SubtileY = [85, 128]
+SubtileZ = [2, 0]
+
+[thing85]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1715
+Orientation = 0
+SubtileX = [106, 160]
+SubtileY = [85, 128]
+SubtileZ = [2, 0]
+
+[thing86]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1763
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [88, 128]
+SubtileZ = [2, 0]
+
+[thing87]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1764
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [88, 128]
+SubtileZ = [2, 0]
+
+[thing88]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1765
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [88, 128]
+SubtileZ = [2, 0]
+
+[thing89]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1766
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [88, 128]
+SubtileZ = [2, 0]
+
+[thing90]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1772
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [88, 128]
+SubtileZ = [2, 0]
+
+[thing91]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1773
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [88, 128]
+SubtileZ = [2, 0]
+
+[thing92]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1774
+Orientation = 0
+SubtileX = [103, 160]
+SubtileY = [88, 128]
+SubtileZ = [2, 0]
+
+[thing93]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1775
+Orientation = 0
+SubtileX = [106, 160]
+SubtileY = [88, 128]
+SubtileZ = [2, 0]
+
+[thing94]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1819
+Orientation = 0
+SubtileX = [60, 64]
+SubtileY = [91, 128]
+SubtileZ = [2, 224]
+
+[thing95]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1824
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [91, 128]
+SubtileZ = [2, 0]
+
+[thing96]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1825
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [91, 128]
+SubtileZ = [2, 0]
+
+[thing97]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1826
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [91, 128]
+SubtileZ = [2, 0]
+
+[thing98]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1827
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [91, 128]
+SubtileZ = [2, 0]
+
+[thing99]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1831
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [91, 128]
+SubtileZ = [2, 0]
+
+[thing100]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1832
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [91, 128]
+SubtileZ = [2, 0]
+
+[thing101]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1833
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [91, 128]
+SubtileZ = [2, 0]
+
+[thing102]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1834
+Orientation = 0
+SubtileX = [103, 160]
+SubtileY = [91, 128]
+SubtileZ = [2, 0]
+
+[thing103]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1839
+Orientation = 0
+SubtileX = [116, 192]
+SubtileY = [91, 128]
+SubtileZ = [2, 224]
+
+[thing104]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1885
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing105]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1886
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing106]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1887
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing107]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1888
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing108]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1889
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing109]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1890
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing110]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1891
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing111]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1892
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing112]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1893
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [94, 128]
+SubtileZ = [2, 0]
+
+[thing113]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 1940
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [95, 192]
+SubtileZ = [2, 224]
+
+[thing114]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1948
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [97, 128]
+SubtileZ = [2, 0]
+
+[thing115]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1949
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [97, 128]
+SubtileZ = [2, 0]
+
+[thing116]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 1950
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [97, 128]
+SubtileZ = [2, 0]
+
+[thing117]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 2075
+Orientation = 0
+SubtileX = [104, 192]
+SubtileY = [103, 128]
+SubtileZ = [2, 224]
+
+[thing118]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 2125
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [104, 192]
+SubtileZ = [2, 224]
+
+[thing119]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 2133
+Orientation = 0
+SubtileX = [98, 192]
+SubtileY = [106, 128]
+SubtileZ = [2, 224]
+
+[thing120]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 2795
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [141, 64]
+SubtileZ = [2, 224]
+
+[thing121]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3021
+Orientation = 0
+SubtileX = [66, 64]
+SubtileY = [151, 128]
+SubtileZ = [2, 224]
+
+[thing122]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 3025
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [151, 128]
+SubtileZ = [2, 0]
+
+[thing123]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 3033
+Orientation = 0
+SubtileX = [100, 128]
+SubtileY = [151, 128]
+SubtileZ = [2, 0]
+
+[thing124]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3037
+Orientation = 0
+SubtileX = [114, 64]
+SubtileY = [151, 128]
+SubtileZ = [2, 224]
+
+[thing125]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3321
+Orientation = 0
+SubtileX = [62, 192]
+SubtileY = [166, 128]
+SubtileZ = [2, 224]
+
+[thing126]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3337
+Orientation = 0
+SubtileX = [110, 192]
+SubtileY = [166, 128]
+SubtileZ = [2, 224]
+
+[thing127]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 3445
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [172, 128]
+SubtileZ = [2, 0]
+
+[thing128]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 3453
+Orientation = 0
+SubtileX = [100, 128]
+SubtileY = [172, 128]
+SubtileZ = [2, 0]
+
+[thing129]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3621
+Orientation = 0
+SubtileX = [66, 64]
+SubtileY = [181, 128]
+SubtileZ = [2, 224]
+
+[thing130]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3637
+Orientation = 0
+SubtileX = [114, 64]
+SubtileY = [181, 128]
+SubtileZ = [2, 224]
+
+[thing131]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3685
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [182, 192]
+SubtileZ = [2, 224]
+
+[thing132]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3690
+Orientation = 0
+SubtileX = [89, 192]
+SubtileY = [184, 128]
+SubtileZ = [2, 224]
+
+[thing133]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3695
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [182, 192]
+SubtileZ = [2, 224]
+
+[thing134]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3928
+Orientation = 0
+SubtileX = [87, 64]
+SubtileY = [196, 128]
+SubtileZ = [2, 224]
+
+[thing135]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3930
+Orientation = 0
+SubtileX = [93, 64]
+SubtileY = [196, 128]
+SubtileZ = [2, 224]
+
+[thing136]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 3990
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [201, 64]
+SubtileZ = [2, 224]
+
+[thing137]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4045
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [204, 64]
+SubtileZ = [2, 224]
+
+[thing138]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4055
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [200, 192]
+SubtileZ = [2, 224]
+
+[thing139]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4180
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [210, 64]
+SubtileZ = [2, 224]
+
+[thing140]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4185
+Orientation = 0
+SubtileX = [136, 128]
+SubtileY = [206, 192]
+SubtileZ = [2, 224]
+
+[thing141]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4221
+Orientation = 0
+SubtileX = [66, 64]
+SubtileY = [211, 128]
+SubtileZ = [2, 224]
+
+[thing142]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4228
+Orientation = 0
+SubtileX = [85, 224]
+SubtileY = [211, 224]
+SubtileZ = [3, 0]
+
+[thing143]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4230
+Orientation = 0
+SubtileX = [91, 32]
+SubtileY = [211, 224]
+SubtileZ = [3, 0]
+
+[thing144]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4237
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [213, 64]
+SubtileZ = [2, 224]
+
+[thing145]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4239
+Orientation = 0
+SubtileX = [120, 64]
+SubtileY = [211, 128]
+SubtileZ = [2, 224]
+
+[thing146]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4246
+Orientation = 0
+SubtileX = [137, 192]
+SubtileY = [211, 128]
+SubtileZ = [2, 224]
+
+[thing147]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4286
+Orientation = 0
+SubtileX = [79, 224]
+SubtileY = [214, 224]
+SubtileZ = [3, 0]
+
+[thing148]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4289
+Orientation = 0
+SubtileX = [88, 96]
+SubtileY = [214, 128]
+SubtileZ = [1, 0]
+
+[thing149]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4292
+Orientation = 0
+SubtileX = [97, 32]
+SubtileY = [214, 224]
+SubtileZ = [3, 0]
+
+[thing150]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4347
+Orientation = 0
+SubtileX = [82, 96]
+SubtileY = [217, 128]
+SubtileZ = [1, 0]
+
+[thing151]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4348
+Orientation = 0
+SubtileX = [85, 96]
+SubtileY = [217, 128]
+SubtileZ = [1, 0]
+
+[thing152]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4349
+Orientation = 0
+SubtileX = [88, 96]
+SubtileY = [217, 128]
+SubtileZ = [1, 0]
+
+[thing153]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4350
+Orientation = 0
+SubtileX = [91, 96]
+SubtileY = [217, 128]
+SubtileZ = [1, 0]
+
+[thing154]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4351
+Orientation = 0
+SubtileX = [94, 96]
+SubtileY = [217, 128]
+SubtileZ = [1, 0]
+
+[thing155]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4407
+Orientation = 0
+SubtileX = [82, 96]
+SubtileY = [220, 128]
+SubtileZ = [1, 0]
+
+[thing156]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4408
+Orientation = 0
+SubtileX = [85, 96]
+SubtileY = [220, 128]
+SubtileZ = [1, 0]
+
+[thing157]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4409
+Orientation = 0
+SubtileX = [88, 96]
+SubtileY = [220, 128]
+SubtileZ = [1, 0]
+
+[thing158]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4410
+Orientation = 0
+SubtileX = [91, 96]
+SubtileY = [220, 128]
+SubtileZ = [1, 0]
+
+[thing159]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4411
+Orientation = 0
+SubtileX = [94, 96]
+SubtileY = [220, 128]
+SubtileZ = [1, 0]
+
+[thing160]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4467
+Orientation = 0
+SubtileX = [82, 96]
+SubtileY = [223, 128]
+SubtileZ = [1, 0]
+
+[thing161]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4468
+Orientation = 0
+SubtileX = [85, 96]
+SubtileY = [223, 128]
+SubtileZ = [1, 0]
+
+[thing162]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4469
+Orientation = 0
+SubtileX = [88, 96]
+SubtileY = [223, 128]
+SubtileZ = [1, 0]
+
+[thing163]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4470
+Orientation = 0
+SubtileX = [91, 96]
+SubtileY = [223, 128]
+SubtileZ = [1, 0]
+
+[thing164]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4471
+Orientation = 0
+SubtileX = [94, 96]
+SubtileY = [223, 128]
+SubtileZ = [1, 0]
+
+[thing165]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4526
+Orientation = 0
+SubtileX = [79, 224]
+SubtileY = [226, 32]
+SubtileZ = [3, 0]
+
+[thing166]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 4529
+Orientation = 0
+SubtileX = [88, 96]
+SubtileY = [226, 128]
+SubtileZ = [1, 0]
+
+[thing167]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4532
+Orientation = 0
+SubtileX = [97, 32]
+SubtileY = [226, 32]
+SubtileZ = [3, 0]
+
+[thing168]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4539
+Orientation = 0
+SubtileX = [116, 192]
+SubtileY = [226, 128]
+SubtileZ = [2, 224]
+
+[thing169]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4546
+Orientation = 0
+SubtileX = [141, 64]
+SubtileY = [226, 128]
+SubtileZ = [2, 224]
+
+[thing170]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4588
+Orientation = 0
+SubtileX = [85, 224]
+SubtileY = [229, 32]
+SubtileZ = [3, 0]
+
+[thing171]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4590
+Orientation = 0
+SubtileX = [91, 32]
+SubtileY = [229, 32]
+SubtileZ = [3, 0]
+
+[thing172]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4660
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [234, 64]
+SubtileZ = [2, 224]
+
+[thing173]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4665
+Orientation = 0
+SubtileX = [136, 128]
+SubtileY = [230, 192]
+SubtileZ = [2, 224]
+
+[thing174]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4765
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [236, 192]
+SubtileZ = [2, 224]
+
+[thing175]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4775
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [236, 192]
+SubtileZ = [2, 224]
+
+[thing176]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4828
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [239, 192]
+SubtileZ = [2, 224]
+
+[thing177]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 4830
+Orientation = 0
+SubtileX = [89, 192]
+SubtileY = [241, 128]
+SubtileZ = [2, 224]
+
+[thing178]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5125
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [258, 64]
+SubtileZ = [2, 224]
+
+[thing179]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5128
+Orientation = 0
+SubtileX = [87, 64]
+SubtileY = [256, 128]
+SubtileZ = [2, 224]
+
+[thing180]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5130
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [258, 64]
+SubtileZ = [2, 224]
+
+[thing181]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5135
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [258, 64]
+SubtileZ = [2, 224]
+
+[thing182]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5355
+Orientation = 0
+SubtileX = [46, 128]
+SubtileY = [266, 192]
+SubtileZ = [2, 224]
+
+[thing183]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5365
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing184]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5366
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing185]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5367
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing186]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5368
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing187]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5369
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing188]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5370
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing189]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5371
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing190]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5372
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing191]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5373
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [268, 128]
+SubtileZ = [2, 0]
+
+[thing192]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5413
+Orientation = 0
+SubtileX = [42, 64]
+SubtileY = [271, 128]
+SubtileZ = [2, 224]
+
+[thing193]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5420
+Orientation = 0
+SubtileX = [59, 192]
+SubtileY = [271, 128]
+SubtileZ = [2, 224]
+
+[thing194]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5425
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing195]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5426
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing196]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5427
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing197]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5428
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing198]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5429
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing199]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5430
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing200]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5431
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing201]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5432
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing202]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5433
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [271, 128]
+SubtileZ = [2, 0]
+
+[thing203]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5438
+Orientation = 0
+SubtileX = [113, 192]
+SubtileY = [271, 128]
+SubtileZ = [2, 224]
+
+[thing204]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5485
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing205]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5486
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing206]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5487
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing207]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5488
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing208]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5489
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing209]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5490
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing210]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5491
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing211]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5492
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing212]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5493
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [274, 128]
+SubtileZ = [2, 0]
+
+[thing213]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5545
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing214]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5546
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing215]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5547
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing216]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5548
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing217]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5549
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing218]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5550
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing219]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5551
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing220]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5552
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing221]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5553
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [277, 128]
+SubtileZ = [2, 0]
+
+[thing222]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5605
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing223]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5606
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing224]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5607
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing225]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5608
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing226]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5609
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing227]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5610
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing228]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5611
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing229]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5612
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing230]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5613
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [280, 128]
+SubtileZ = [2, 0]
+
+[thing231]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5665
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing232]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5666
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing233]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5667
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing234]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5668
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing235]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5669
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing236]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5670
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing237]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5671
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing238]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5672
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing239]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5673
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [283, 128]
+SubtileZ = [2, 0]
+
+[thing240]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5715
+Orientation = 0
+SubtileX = [46, 128]
+SubtileY = [284, 192]
+SubtileZ = [2, 224]
+
+[thing241]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5720
+Orientation = 0
+SubtileX = [63, 64]
+SubtileY = [286, 128]
+SubtileZ = [2, 224]
+
+[thing242]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5725
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing243]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5726
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing244]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5727
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing245]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5728
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing246]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5729
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing247]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5730
+Orientation = 0
+SubtileX = [91, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing248]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5731
+Orientation = 0
+SubtileX = [94, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing249]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5732
+Orientation = 0
+SubtileX = [97, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing250]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 5733
+Orientation = 0
+SubtileX = [100, 160]
+SubtileY = [286, 128]
+SubtileZ = [2, 0]
+
+[thing251]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5738
+Orientation = 0
+SubtileX = [117, 64]
+SubtileY = [286, 128]
+SubtileZ = [2, 224]
+
+[thing252]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5965
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [296, 192]
+SubtileZ = [2, 224]
+
+[thing253]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5970
+Orientation = 0
+SubtileX = [89, 192]
+SubtileY = [298, 128]
+SubtileZ = [2, 224]
+
+[thing254]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 5975
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [296, 192]
+SubtileZ = [2, 224]
+
+[thing255]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6276
+Orientation = 0
+SubtileX = [109, 160]
+SubtileY = [315, 64]
+SubtileZ = [2, 224]
+
+[thing256]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6283
+Orientation = 0
+SubtileX = [130, 160]
+SubtileY = [315, 64]
+SubtileZ = [2, 224]
+
+[thing257]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6336
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing258]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6337
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing259]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6338
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing260]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6339
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing261]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6340
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing262]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6341
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing263]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6342
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing264]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6343
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing265]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6396
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing266]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6397
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing267]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6398
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing268]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6399
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing269]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6400
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing270]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6401
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing271]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6402
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing272]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6403
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing273]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6456
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing274]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6457
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing275]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6458
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing276]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6459
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing277]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6460
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing278]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6461
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing279]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6462
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing280]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6463
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing281]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6516
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing282]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6517
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing283]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6518
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing284]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6519
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing285]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6520
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing286]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6521
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing287]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6522
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing288]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6523
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing289]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6576
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing290]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6577
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing291]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6578
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing292]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6579
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing293]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6580
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing294]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6581
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing295]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6582
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing296]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6583
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing297]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6623
+Orientation = 0
+SubtileX = [69, 128]
+SubtileY = [332, 128]
+SubtileZ = [1, 0]
+
+[thing298]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6623
+Orientation = 0
+SubtileX = [70, 128]
+SubtileY = [332, 128]
+SubtileZ = [1, 0]
+
+[thing299]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6623
+Orientation = 0
+SubtileX = [71, 128]
+SubtileY = [332, 128]
+SubtileZ = [1, 0]
+
+[thing300]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6626
+Orientation = 0
+SubtileX = [78, 128]
+SubtileY = [332, 128]
+SubtileZ = [1, 0]
+
+[thing301]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6626
+Orientation = 0
+SubtileX = [79, 128]
+SubtileY = [332, 128]
+SubtileZ = [1, 0]
+
+[thing302]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6626
+Orientation = 0
+SubtileX = [80, 128]
+SubtileY = [332, 128]
+SubtileZ = [1, 0]
+
+[thing303]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6636
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing304]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6637
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing305]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6638
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing306]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6639
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing307]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6640
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing308]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6641
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing309]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6642
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing310]
+ThingType = "Object"
+SubtypeStringID = "GRAVE_STONE"
+Subtype = 29
+Ownership = 4
+ParentTile = 6643
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing311]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6682
+Orientation = 0
+SubtileX = [68, 128]
+SubtileY = [333, 128]
+SubtileZ = [1, 0]
+
+[thing312]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6682
+Orientation = 0
+SubtileX = [68, 128]
+SubtileY = [334, 128]
+SubtileZ = [1, 0]
+
+[thing313]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6682
+Orientation = 0
+SubtileX = [68, 128]
+SubtileY = [335, 128]
+SubtileZ = [1, 0]
+
+[thing314]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6684
+Orientation = 0
+SubtileX = [72, 128]
+SubtileY = [333, 128]
+SubtileZ = [1, 0]
+
+[thing315]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6684
+Orientation = 0
+SubtileX = [72, 128]
+SubtileY = [334, 128]
+SubtileZ = [1, 0]
+
+[thing316]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6684
+Orientation = 0
+SubtileX = [72, 128]
+SubtileY = [335, 128]
+SubtileZ = [1, 0]
+
+[thing317]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6685
+Orientation = 0
+SubtileX = [77, 128]
+SubtileY = [333, 128]
+SubtileZ = [1, 0]
+
+[thing318]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6685
+Orientation = 0
+SubtileX = [77, 128]
+SubtileY = [334, 128]
+SubtileZ = [1, 0]
+
+[thing319]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6685
+Orientation = 0
+SubtileX = [77, 128]
+SubtileY = [335, 128]
+SubtileZ = [1, 0]
+
+[thing320]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6696
+Orientation = 0
+SubtileX = [109, 96]
+SubtileY = [332, 192]
+SubtileZ = [2, 224]
+
+[thing321]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6703
+Orientation = 0
+SubtileX = [130, 96]
+SubtileY = [332, 192]
+SubtileZ = [2, 224]
+
+[thing322]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6743
+Orientation = 0
+SubtileX = [69, 128]
+SubtileY = [336, 128]
+SubtileZ = [1, 0]
+
+[thing323]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6743
+Orientation = 0
+SubtileX = [70, 128]
+SubtileY = [336, 128]
+SubtileZ = [1, 0]
+
+[thing324]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6743
+Orientation = 0
+SubtileX = [71, 128]
+SubtileY = [336, 128]
+SubtileZ = [1, 0]
+
+[thing325]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6746
+Orientation = 0
+SubtileX = [78, 128]
+SubtileY = [336, 128]
+SubtileZ = [1, 0]
+
+[thing326]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6746
+Orientation = 0
+SubtileX = [79, 128]
+SubtileY = [336, 128]
+SubtileZ = [1, 0]
+
+[thing327]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 6746
+Orientation = 0
+SubtileX = [80, 128]
+SubtileY = [336, 128]
+SubtileZ = [1, 0]
+
+[thing328]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6755
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [339, 64]
+SubtileZ = [2, 224]
+
+[thing329]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6760
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [339, 64]
+SubtileZ = [2, 224]
+
+[thing330]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6885
+Orientation = 0
+SubtileX = [136, 128]
+SubtileY = [345, 64]
+SubtileZ = [2, 224]
+
+[thing331]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6932
+Orientation = 0
+SubtileX = [99, 64]
+SubtileY = [346, 128]
+SubtileZ = [2, 224]
+
+[thing332]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6946
+Orientation = 0
+SubtileX = [141, 64]
+SubtileY = [346, 128]
+SubtileZ = [2, 224]
+
+[thing333]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 6950
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [344, 192]
+SubtileZ = [2, 224]
+
+[thing334]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 6997
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [349, 128]
+SubtileZ = [2, 0]
+
+[thing335]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 7001
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [349, 128]
+SubtileZ = [2, 0]
+
+[thing336]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 7116
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [355, 128]
+SubtileZ = [2, 0]
+
+[thing337]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 7122
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [355, 128]
+SubtileZ = [2, 0]
+
+[thing338]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 7176
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [358, 128]
+SubtileZ = [2, 0]
+
+[thing339]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 7182
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [358, 128]
+SubtileZ = [2, 0]
+
+[thing340]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7231
+Orientation = 0
+SubtileX = [96, 64]
+SubtileY = [361, 128]
+SubtileZ = [2, 224]
+
+[thing341]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 7237
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [361, 128]
+SubtileZ = [2, 0]
+
+[thing342]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 7241
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [361, 128]
+SubtileZ = [2, 0]
+
+[thing343]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7247
+Orientation = 0
+SubtileX = [140, 192]
+SubtileY = [361, 128]
+SubtileZ = [2, 224]
+
+[thing344]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7248
+Orientation = 0
+SubtileX = [147, 64]
+SubtileY = [361, 128]
+SubtileZ = [2, 224]
+
+[thing345]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7254
+Orientation = 0
+SubtileX = [161, 192]
+SubtileY = [361, 128]
+SubtileZ = [2, 224]
+
+[thing346]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7310
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [366, 64]
+SubtileZ = [2, 224]
+
+[thing347]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7365
+Orientation = 0
+SubtileX = [134, 192]
+SubtileY = [367, 128]
+SubtileZ = [2, 224]
+
+[thing348]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7395
+Orientation = 0
+SubtileX = [46, 128]
+SubtileY = [372, 64]
+SubtileZ = [2, 192]
+
+[thing349]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7399
+Orientation = 0
+SubtileX = [58, 128]
+SubtileY = [372, 64]
+SubtileZ = [2, 192]
+
+[thing350]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7402
+Orientation = 0
+SubtileX = [67, 128]
+SubtileY = [372, 64]
+SubtileZ = [2, 192]
+
+[thing351]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7450
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [371, 192]
+SubtileZ = [2, 224]
+
+[thing352]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7475
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [375, 64]
+SubtileZ = [2, 224]
+
+[thing353]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7480
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [371, 192]
+SubtileZ = [2, 224]
+
+[thing354]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7507
+Orientation = 0
+SubtileX = [20, 192]
+SubtileY = [376, 128]
+SubtileZ = [2, 224]
+
+[thing355]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7514
+Orientation = 0
+SubtileX = [41, 192]
+SubtileY = [376, 128]
+SubtileZ = [2, 224]
+
+[thing356]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7807
+Orientation = 0
+SubtileX = [24, 64]
+SubtileY = [391, 128]
+SubtileZ = [2, 224]
+
+[thing357]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7814
+Orientation = 0
+SubtileX = [41, 192]
+SubtileY = [391, 128]
+SubtileZ = [2, 224]
+
+[thing358]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7870
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [396, 64]
+SubtileZ = [2, 224]
+
+[thing359]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7935
+Orientation = 0
+SubtileX = [46, 128]
+SubtileY = [395, 224]
+SubtileZ = [2, 192]
+
+[thing360]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 7942
+Orientation = 0
+SubtileX = [67, 128]
+SubtileY = [395, 224]
+SubtileZ = [2, 192]
+
+[thing361]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 8185
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [411, 64]
+SubtileZ = [2, 224]
+
+[thing362]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 8190
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [407, 192]
+SubtileZ = [2, 224]
+
+[thing363]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 8423
+Orientation = 0
+SubtileX = [72, 64]
+SubtileY = [421, 128]
+SubtileZ = [2, 224]
+
+[thing364]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 8433
+Orientation = 0
+SubtileX = [102, 64]
+SubtileY = [421, 128]
+SubtileZ = [2, 224]
+
+[thing365]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 8665
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [435, 64]
+SubtileZ = [2, 224]
+
+[thing366]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 8670
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [431, 192]
+SubtileZ = [2, 224]
+
+[thing367]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10225
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [513, 64]
+SubtileZ = [2, 224]
+
+[thing368]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10227
+Orientation = 0
+SubtileX = [84, 64]
+SubtileY = [511, 128]
+SubtileZ = [2, 224]
+
+[thing369]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10229
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [513, 64]
+SubtileZ = [2, 224]
+
+[thing370]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10290
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [516, 64]
+SubtileZ = [2, 224]
+
+[thing371]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10340
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [519, 64]
+SubtileZ = [2, 224]
+
+[thing372]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10390
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [522, 64]
+SubtileZ = [2, 224]
+
+[thing373]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 10464
+Orientation = 0
+SubtileX = [73, 128]
+SubtileY = [523, 128]
+SubtileZ = [2, 0]
+
+[thing374]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 10468
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [523, 128]
+SubtileZ = [2, 0]
+
+[thing375]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10508
+Orientation = 0
+SubtileX = [27, 64]
+SubtileY = [526, 128]
+SubtileZ = [2, 224]
+
+[thing376]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10515
+Orientation = 0
+SubtileX = [44, 192]
+SubtileY = [526, 128]
+SubtileZ = [2, 224]
+
+[thing377]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10518
+Orientation = 0
+SubtileX = [57, 64]
+SubtileY = [526, 128]
+SubtileZ = [2, 224]
+
+[thing378]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 10523
+Orientation = 0
+SubtileX = [70, 128]
+SubtileY = [526, 128]
+SubtileZ = [2, 0]
+
+[thing379]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 10529
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [526, 128]
+SubtileZ = [2, 0]
+
+[thing380]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10534
+Orientation = 0
+SubtileX = [101, 192]
+SubtileY = [526, 128]
+SubtileZ = [2, 224]
+
+[thing381]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10635
+Orientation = 0
+SubtileX = [46, 128]
+SubtileY = [530, 192]
+SubtileZ = [2, 224]
+
+[thing382]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 10643
+Orientation = 0
+SubtileX = [70, 128]
+SubtileY = [532, 128]
+SubtileZ = [2, 0]
+
+[thing383]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 10649
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [532, 128]
+SubtileZ = [2, 0]
+
+[thing384]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 10704
+Orientation = 0
+SubtileX = [73, 128]
+SubtileY = [535, 128]
+SubtileZ = [2, 0]
+
+[thing385]
+ThingType = "Object"
+SubtypeStringID = "TEMPLE_STATUE"
+Subtype = 4
+Ownership = 4
+ParentTile = 10708
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [535, 128]
+SubtileZ = [2, 0]
+
+[thing386]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10750
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [540, 64]
+SubtileZ = [2, 224]
+
+[thing387]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10820
+Orientation = 0
+SubtileX = [59, 192]
+SubtileY = [541, 128]
+SubtileZ = [2, 224]
+
+[thing388]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10821
+Orientation = 0
+SubtileX = [66, 64]
+SubtileY = [541, 128]
+SubtileZ = [2, 224]
+
+[thing389]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10832
+Orientation = 0
+SubtileX = [95, 192]
+SubtileY = [541, 128]
+SubtileZ = [2, 224]
+
+[thing390]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10890
+Orientation = 0
+SubtileX = [89, 192]
+SubtileY = [544, 128]
+SubtileZ = [2, 224]
+
+[thing391]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 10945
+Orientation = 0
+SubtileX = [78, 64]
+SubtileY = [547, 128]
+SubtileZ = [2, 224]
+
+[thing392]
+ThingType = "Object"
+SubtypeStringID = "ANVIL"
+Subtype = 26
+Ownership = 4
+ParentTile = 11315
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [565, 128]
+SubtileZ = [1, 0]
+
+[thing393]
+ThingType = "Object"
+SubtypeStringID = "ANVIL"
+Subtype = 26
+Ownership = 4
+ParentTile = 11323
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [565, 128]
+SubtileZ = [1, 0]
+
+[thing394]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 11325
+Orientation = 0
+SubtileX = [136, 128]
+SubtileY = [567, 64]
+SubtileZ = [2, 224]
+
+[thing395]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 11330
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [563, 192]
+SubtileZ = [2, 224]
+
+[thing396]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11360
+Orientation = 0
+SubtileX = [61, 160]
+SubtileY = [568, 128]
+SubtileZ = [2, 0]
+
+[thing397]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11361
+Orientation = 0
+SubtileX = [64, 160]
+SubtileY = [568, 128]
+SubtileZ = [2, 0]
+
+[thing398]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11362
+Orientation = 0
+SubtileX = [67, 160]
+SubtileY = [568, 128]
+SubtileZ = [2, 0]
+
+[thing399]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11363
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [568, 128]
+SubtileZ = [2, 0]
+
+[thing400]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11364
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [568, 128]
+SubtileZ = [2, 0]
+
+[thing401]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11376
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [568, 128]
+SubtileZ = [1, 0]
+
+[thing402]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11377
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [568, 128]
+SubtileZ = [1, 0]
+
+[thing403]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11378
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [568, 128]
+SubtileZ = [1, 0]
+
+[thing404]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11379
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [568, 128]
+SubtileZ = [1, 0]
+
+[thing405]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11380
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [568, 128]
+SubtileZ = [1, 0]
+
+[thing406]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11381
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [568, 128]
+SubtileZ = [1, 0]
+
+[thing407]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11382
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [568, 128]
+SubtileZ = [1, 0]
+
+[thing408]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11420
+Orientation = 0
+SubtileX = [61, 160]
+SubtileY = [571, 128]
+SubtileZ = [2, 0]
+
+[thing409]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11421
+Orientation = 0
+SubtileX = [64, 160]
+SubtileY = [571, 128]
+SubtileZ = [2, 0]
+
+[thing410]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11422
+Orientation = 0
+SubtileX = [67, 160]
+SubtileY = [571, 128]
+SubtileZ = [2, 0]
+
+[thing411]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11423
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [571, 128]
+SubtileZ = [2, 0]
+
+[thing412]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11424
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [571, 128]
+SubtileZ = [2, 0]
+
+[thing413]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11436
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing414]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11437
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing415]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11438
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing416]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11439
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing417]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11440
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing418]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11441
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing419]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11442
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing420]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 11444
+Orientation = 0
+SubtileX = [135, 64]
+SubtileY = [571, 128]
+SubtileZ = [2, 224]
+
+[thing421]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 11452
+Orientation = 0
+SubtileX = [155, 192]
+SubtileY = [571, 128]
+SubtileZ = [2, 224]
+
+[thing422]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11480
+Orientation = 0
+SubtileX = [61, 160]
+SubtileY = [574, 128]
+SubtileZ = [2, 0]
+
+[thing423]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11481
+Orientation = 0
+SubtileX = [64, 160]
+SubtileY = [574, 128]
+SubtileZ = [2, 0]
+
+[thing424]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11482
+Orientation = 0
+SubtileX = [67, 160]
+SubtileY = [574, 128]
+SubtileZ = [2, 0]
+
+[thing425]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11483
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [574, 128]
+SubtileZ = [2, 0]
+
+[thing426]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11484
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [574, 128]
+SubtileZ = [2, 0]
+
+[thing427]
+ThingType = "Object"
+SubtypeStringID = "ANVIL"
+Subtype = 26
+Ownership = 4
+ParentTile = 11495
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [574, 128]
+SubtileZ = [1, 0]
+
+[thing428]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11497
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [574, 128]
+SubtileZ = [1, 0]
+
+[thing429]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11501
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [574, 128]
+SubtileZ = [1, 0]
+
+[thing430]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11502
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [574, 128]
+SubtileZ = [1, 0]
+
+[thing431]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11541
+Orientation = 0
+SubtileX = [64, 160]
+SubtileY = [577, 128]
+SubtileZ = [2, 0]
+
+[thing432]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11542
+Orientation = 0
+SubtileX = [67, 160]
+SubtileY = [577, 128]
+SubtileZ = [2, 0]
+
+[thing433]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11543
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [577, 128]
+SubtileZ = [2, 0]
+
+[thing434]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11544
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [577, 128]
+SubtileZ = [2, 0]
+
+[thing435]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11557
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [577, 128]
+SubtileZ = [1, 0]
+
+[thing436]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11561
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [577, 128]
+SubtileZ = [1, 0]
+
+[thing437]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11562
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [577, 128]
+SubtileZ = [1, 0]
+
+[thing438]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11600
+Orientation = 0
+SubtileX = [61, 160]
+SubtileY = [580, 128]
+SubtileZ = [2, 0]
+
+[thing439]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11601
+Orientation = 0
+SubtileX = [64, 160]
+SubtileY = [580, 128]
+SubtileZ = [2, 0]
+
+[thing440]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11602
+Orientation = 0
+SubtileX = [67, 160]
+SubtileY = [580, 128]
+SubtileZ = [2, 0]
+
+[thing441]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 11603
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [580, 128]
+SubtileZ = [2, 0]
+
+[thing442]
+ThingType = "Object"
+SubtypeStringID = "ANVIL"
+Subtype = 26
+Ownership = 4
+ParentTile = 11615
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [580, 128]
+SubtileZ = [1, 0]
+
+[thing443]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11617
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [580, 128]
+SubtileZ = [1, 0]
+
+[thing444]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11621
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [580, 128]
+SubtileZ = [1, 0]
+
+[thing445]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11622
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [580, 128]
+SubtileZ = [1, 0]
+
+[thing446]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11676
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing447]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11677
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing448]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11678
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing449]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11679
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing450]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11680
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing451]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11681
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing452]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11682
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing453]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11736
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [586, 128]
+SubtileZ = [1, 0]
+
+[thing454]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11737
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [586, 128]
+SubtileZ = [1, 0]
+
+[thing455]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11738
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [586, 128]
+SubtileZ = [1, 0]
+
+[thing456]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11739
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [586, 128]
+SubtileZ = [1, 0]
+
+[thing457]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11740
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [586, 128]
+SubtileZ = [1, 0]
+
+[thing458]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11741
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [586, 128]
+SubtileZ = [1, 0]
+
+[thing459]
+ThingType = "Object"
+SubtypeStringID = "WORKSHOP_MACHINE"
+Subtype = 114
+Ownership = 4
+ParentTile = 11742
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [586, 128]
+SubtileZ = [1, 0]
+
+[thing460]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 11744
+Orientation = 0
+SubtileX = [135, 64]
+SubtileY = [586, 128]
+SubtileZ = [2, 224]
+
+[thing461]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 11752
+Orientation = 0
+SubtileX = [159, 64]
+SubtileY = [586, 128]
+SubtileZ = [2, 224]
+
+[thing462]
+ThingType = "Object"
+SubtypeStringID = "ANVIL"
+Subtype = 26
+Ownership = 4
+ParentTile = 11795
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [589, 128]
+SubtileZ = [1, 0]
+
+[thing463]
+ThingType = "Object"
+SubtypeStringID = "ANVIL"
+Subtype = 26
+Ownership = 4
+ParentTile = 11803
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [589, 128]
+SubtileZ = [1, 0]
+
+[thing464]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 11805
+Orientation = 0
+SubtileX = [136, 128]
+SubtileY = [591, 64]
+SubtileZ = [2, 224]
+
+[thing465]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 11810
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [587, 192]
+SubtileZ = [2, 224]
+
+[thing466]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 12815
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [642, 64]
+SubtileZ = [2, 224]
+
+[thing467]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 12820
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [642, 64]
+SubtileZ = [2, 224]
+
+[thing468]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 12910
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [644, 192]
+SubtileZ = [2, 224]
+
+[thing469]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 12932
+Orientation = 0
+SubtileX = [99, 64]
+SubtileY = [646, 128]
+SubtileZ = [2, 224]
+
+[thing470]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 12944
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [648, 64]
+SubtileZ = [2, 224]
+
+[thing471]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13005
+Orientation = 0
+SubtileX = [136, 128]
+SubtileY = [651, 64]
+SubtileZ = [2, 224]
+
+[thing472]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13010
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [647, 192]
+SubtileZ = [2, 224]
+
+[thing473]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13037
+Orientation = 0
+SubtileX = [51, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing474]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13037
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing475]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13037
+Orientation = 0
+SubtileX = [53, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing476]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13040
+Orientation = 0
+SubtileX = [60, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing477]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13040
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing478]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13040
+Orientation = 0
+SubtileX = [62, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing479]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13041
+Orientation = 0
+SubtileX = [63, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing480]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13041
+Orientation = 0
+SubtileX = [64, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing481]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13041
+Orientation = 0
+SubtileX = [65, 128]
+SubtileY = [653, 128]
+SubtileZ = [1, 0]
+
+[thing482]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13057
+Orientation = 0
+SubtileX = [112, 224]
+SubtileY = [652, 224]
+SubtileZ = [3, 0]
+
+[thing483]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13059
+Orientation = 0
+SubtileX = [118, 32]
+SubtileY = [652, 224]
+SubtileZ = [3, 0]
+
+[thing484]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13093
+Orientation = 0
+SubtileX = [39, 128]
+SubtileY = [654, 128]
+SubtileZ = [1, 0]
+
+[thing485]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13093
+Orientation = 0
+SubtileX = [39, 128]
+SubtileY = [655, 128]
+SubtileZ = [1, 0]
+
+[thing486]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13093
+Orientation = 0
+SubtileX = [39, 128]
+SubtileY = [656, 128]
+SubtileZ = [1, 0]
+
+[thing487]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13096
+Orientation = 0
+SubtileX = [50, 128]
+SubtileY = [654, 128]
+SubtileZ = [1, 0]
+
+[thing488]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13096
+Orientation = 0
+SubtileX = [50, 128]
+SubtileY = [655, 128]
+SubtileZ = [1, 0]
+
+[thing489]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13096
+Orientation = 0
+SubtileX = [50, 128]
+SubtileY = [656, 128]
+SubtileZ = [1, 0]
+
+[thing490]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13098
+Orientation = 0
+SubtileX = [54, 128]
+SubtileY = [654, 128]
+SubtileZ = [1, 0]
+
+[thing491]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13098
+Orientation = 0
+SubtileX = [54, 128]
+SubtileY = [655, 128]
+SubtileZ = [1, 0]
+
+[thing492]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13098
+Orientation = 0
+SubtileX = [54, 128]
+SubtileY = [656, 128]
+SubtileZ = [1, 0]
+
+[thing493]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13099
+Orientation = 0
+SubtileX = [59, 128]
+SubtileY = [654, 128]
+SubtileZ = [1, 0]
+
+[thing494]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13099
+Orientation = 0
+SubtileX = [59, 128]
+SubtileY = [655, 128]
+SubtileZ = [1, 0]
+
+[thing495]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13099
+Orientation = 0
+SubtileX = [59, 128]
+SubtileY = [656, 128]
+SubtileZ = [1, 0]
+
+[thing496]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13110
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [657, 64]
+SubtileZ = [2, 224]
+
+[thing497]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13116
+Orientation = 0
+SubtileX = [109, 224]
+SubtileY = [655, 224]
+SubtileZ = [3, 0]
+
+[thing498]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 13118
+Orientation = 0
+SubtileX = [115, 96]
+SubtileY = [655, 128]
+SubtileZ = [1, 0]
+
+[thing499]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13120
+Orientation = 0
+SubtileX = [121, 32]
+SubtileY = [655, 224]
+SubtileZ = [3, 0]
+
+[thing500]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13157
+Orientation = 0
+SubtileX = [51, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing501]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13157
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing502]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13157
+Orientation = 0
+SubtileX = [53, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing503]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13160
+Orientation = 0
+SubtileX = [60, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing504]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13160
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing505]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13160
+Orientation = 0
+SubtileX = [62, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing506]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13161
+Orientation = 0
+SubtileX = [63, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing507]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13161
+Orientation = 0
+SubtileX = [64, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing508]
+ThingType = "Object"
+SubtypeStringID = "PRISON_BAR"
+Subtype = 27
+Ownership = 4
+ParentTile = 13161
+Orientation = 0
+SubtileX = [65, 128]
+SubtileY = [657, 128]
+SubtileZ = [1, 0]
+
+[thing509]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 13177
+Orientation = 0
+SubtileX = [112, 96]
+SubtileY = [658, 128]
+SubtileZ = [1, 0]
+
+[thing510]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 13178
+Orientation = 0
+SubtileX = [115, 96]
+SubtileY = [658, 128]
+SubtileZ = [1, 0]
+
+[thing511]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 13179
+Orientation = 0
+SubtileX = [118, 96]
+SubtileY = [658, 128]
+SubtileZ = [1, 0]
+
+[thing512]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13206
+Orientation = 0
+SubtileX = [17, 192]
+SubtileY = [661, 128]
+SubtileZ = [2, 224]
+
+[thing513]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13212
+Orientation = 0
+SubtileX = [35, 192]
+SubtileY = [661, 128]
+SubtileZ = [2, 224]
+
+[thing514]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13231
+Orientation = 0
+SubtileX = [96, 64]
+SubtileY = [661, 128]
+SubtileZ = [2, 224]
+
+[thing515]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13236
+Orientation = 0
+SubtileX = [109, 224]
+SubtileY = [661, 32]
+SubtileZ = [3, 0]
+
+[thing516]
+ThingType = "Object"
+SubtypeStringID = "TRAINING_POST"
+Subtype = 31
+Ownership = 4
+ParentTile = 13238
+Orientation = 0
+SubtileX = [115, 96]
+SubtileY = [661, 128]
+SubtileZ = [1, 0]
+
+[thing517]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13240
+Orientation = 0
+SubtileX = [121, 32]
+SubtileY = [661, 32]
+SubtileZ = [3, 0]
+
+[thing518]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13245
+Orientation = 0
+SubtileX = [134, 192]
+SubtileY = [661, 128]
+SubtileZ = [2, 224]
+
+[thing519]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13247
+Orientation = 0
+SubtileX = [144, 64]
+SubtileY = [661, 128]
+SubtileZ = [2, 224]
+
+[thing520]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13253
+Orientation = 0
+SubtileX = [162, 64]
+SubtileY = [661, 128]
+SubtileZ = [2, 224]
+
+[thing521]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13270
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [666, 64]
+SubtileZ = [2, 224]
+
+[thing522]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13297
+Orientation = 0
+SubtileX = [112, 224]
+SubtileY = [664, 32]
+SubtileZ = [3, 0]
+
+[thing523]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13299
+Orientation = 0
+SubtileX = [118, 32]
+SubtileY = [664, 32]
+SubtileZ = [3, 0]
+
+[thing524]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13370
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [665, 192]
+SubtileZ = [2, 224]
+
+[thing525]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13534
+Orientation = 0
+SubtileX = [105, 64]
+SubtileY = [676, 128]
+SubtileZ = [2, 224]
+
+[thing526]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13538
+Orientation = 0
+SubtileX = [113, 192]
+SubtileY = [676, 128]
+SubtileZ = [2, 224]
+
+[thing527]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13540
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [674, 192]
+SubtileZ = [2, 224]
+
+[thing528]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13935
+Orientation = 0
+SubtileX = [46, 128]
+SubtileY = [699, 64]
+SubtileZ = [2, 224]
+
+[thing529]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13960
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [695, 192]
+SubtileZ = [2, 224]
+
+[thing530]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 13990
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [702, 64]
+SubtileZ = [2, 224]
+
+[thing531]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14106
+Orientation = 0
+SubtileX = [21, 64]
+SubtileY = [706, 128]
+SubtileZ = [2, 224]
+
+[thing532]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14112
+Orientation = 0
+SubtileX = [39, 64]
+SubtileY = [706, 128]
+SubtileZ = [2, 224]
+
+[thing533]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14120
+Orientation = 0
+SubtileX = [63, 64]
+SubtileY = [706, 128]
+SubtileZ = [2, 224]
+
+[thing534]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14136
+Orientation = 0
+SubtileX = [111, 64]
+SubtileY = [706, 128]
+SubtileZ = [2, 224]
+
+[thing535]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14145
+Orientation = 0
+SubtileX = [134, 192]
+SubtileY = [706, 128]
+SubtileZ = [2, 224]
+
+[thing536]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14350
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [720, 64]
+SubtileZ = [2, 224]
+
+[thing537]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14415
+Orientation = 0
+SubtileX = [46, 128]
+SubtileY = [723, 64]
+SubtileZ = [2, 224]
+
+[thing538]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14440
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [723, 64]
+SubtileZ = [2, 224]
+
+[thing539]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14660
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [731, 192]
+SubtileZ = [2, 224]
+
+[thing540]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14665
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [735, 64]
+SubtileZ = [2, 224]
+
+[thing541]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14670
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [731, 192]
+SubtileZ = [2, 224]
+
+[thing542]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14718
+Orientation = 0
+SubtileX = [57, 64]
+SubtileY = [736, 128]
+SubtileZ = [2, 224]
+
+[thing543]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 14734
+Orientation = 0
+SubtileX = [105, 64]
+SubtileY = [736, 128]
+SubtileZ = [2, 224]
+
+[thing544]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14903
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [745, 128]
+SubtileZ = [2, 0]
+
+[thing545]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14904
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [745, 128]
+SubtileZ = [2, 0]
+
+[thing546]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14905
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [745, 128]
+SubtileZ = [2, 0]
+
+[thing547]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14906
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [745, 128]
+SubtileZ = [2, 0]
+
+[thing548]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14907
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [745, 128]
+SubtileZ = [2, 0]
+
+[thing549]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14908
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [745, 128]
+SubtileZ = [2, 0]
+
+[thing550]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14909
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [745, 128]
+SubtileZ = [2, 0]
+
+[thing551]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14963
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [748, 128]
+SubtileZ = [2, 0]
+
+[thing552]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14964
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [748, 128]
+SubtileZ = [2, 0]
+
+[thing553]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14965
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [748, 128]
+SubtileZ = [2, 0]
+
+[thing554]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14966
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [748, 128]
+SubtileZ = [2, 0]
+
+[thing555]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14967
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [748, 128]
+SubtileZ = [2, 0]
+
+[thing556]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14968
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [748, 128]
+SubtileZ = [2, 0]
+
+[thing557]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 14969
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [748, 128]
+SubtileZ = [2, 0]
+
+[thing558]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 15018
+Orientation = 0
+SubtileX = [53, 192]
+SubtileY = [751, 128]
+SubtileZ = [2, 224]
+
+[thing559]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15023
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [751, 128]
+SubtileZ = [2, 0]
+
+[thing560]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15024
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [751, 128]
+SubtileZ = [2, 0]
+
+[thing561]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15025
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [751, 128]
+SubtileZ = [2, 0]
+
+[thing562]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15026
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [751, 128]
+SubtileZ = [2, 0]
+
+[thing563]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15027
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [751, 128]
+SubtileZ = [2, 0]
+
+[thing564]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15028
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [751, 128]
+SubtileZ = [2, 0]
+
+[thing565]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15029
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [751, 128]
+SubtileZ = [2, 0]
+
+[thing566]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 15034
+Orientation = 0
+SubtileX = [101, 192]
+SubtileY = [751, 128]
+SubtileZ = [2, 224]
+
+[thing567]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15083
+Orientation = 0
+SubtileX = [70, 160]
+SubtileY = [754, 128]
+SubtileZ = [2, 0]
+
+[thing568]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15084
+Orientation = 0
+SubtileX = [73, 160]
+SubtileY = [754, 128]
+SubtileZ = [2, 0]
+
+[thing569]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15085
+Orientation = 0
+SubtileX = [76, 160]
+SubtileY = [754, 128]
+SubtileZ = [2, 0]
+
+[thing570]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15086
+Orientation = 0
+SubtileX = [79, 160]
+SubtileY = [754, 128]
+SubtileZ = [2, 0]
+
+[thing571]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15087
+Orientation = 0
+SubtileX = [82, 160]
+SubtileY = [754, 128]
+SubtileZ = [2, 0]
+
+[thing572]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15088
+Orientation = 0
+SubtileX = [85, 160]
+SubtileY = [754, 128]
+SubtileZ = [2, 0]
+
+[thing573]
+ThingType = "Object"
+SubtypeStringID = "GUARDFLAG_WHITE"
+Subtype = 161
+Ownership = 4
+ParentTile = 15089
+Orientation = 0
+SubtileX = [88, 160]
+SubtileY = [754, 128]
+SubtileZ = [2, 0]
+
+[thing574]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 15320
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [768, 64]
+SubtileZ = [2, 224]
+
+[thing575]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 15325
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [768, 64]
+SubtileZ = [2, 224]
+
+[thing576]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 15330
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [764, 192]
+SubtileZ = [2, 224]
+
+[thing577]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [121, 128]
+SubtileZ = [4, 0]
+
+[thing578]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [133, 128]
+SubtileZ = [4, 0]
+
+[thing579]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [190, 128]
+SubtileZ = [4, 0]
+
+[thing580]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [250, 128]
+SubtileZ = [4, 0]
+
+[thing581]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [304, 128]
+SubtileZ = [4, 0]
+
+[thing582]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [82, 128]
+SubtileY = [334, 128]
+SubtileZ = [4, 0]
+
+[thing583]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [376, 128]
+SubtileZ = [4, 0]
+
+[thing584]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [403, 128]
+SubtileZ = [4, 0]
+
+[thing585]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [433, 128]
+SubtileZ = [4, 0]
+
+[thing586]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [496, 128]
+SubtileZ = [4, 0]
+
+[thing587]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [55, 128]
+SubtileY = [577, 128]
+SubtileZ = [4, 0]
+
+[thing588]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [103, 128]
+SubtileY = [577, 128]
+SubtileZ = [4, 0]
+
+[thing589]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [73, 128]
+SubtileY = [616, 128]
+SubtileZ = [4, 0]
+
+[thing590]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [67, 128]
+SubtileY = [655, 128]
+SubtileZ = [4, 0]
+
+[thing591]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [679, 128]
+SubtileZ = [4, 0]
+
+[thing592]
+ThingType = "Object"
+SubtypeStringID = "SPINNING_KEY"
+Subtype = 44
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [79, 128]
+SubtileY = [766, 128]
+SubtileZ = [4, 0]
+
+[thing593]
+ThingType = "Object"
+SubtypeStringID = "HERO_GATE"
+Subtype = 49
+Ownership = 4
+ParentTile = 65535
+HerogateNumber = 1
+Orientation = 0
+SubtileX = [40, 128]
+SubtileY = [817, 128]
+SubtileZ = [1, 0]
+
+[thing594]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [142, 128]
+SubtileY = [805, 128]
+SubtileZ = [1, 0]
+
+[thing595]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [157, 128]
+SubtileY = [685, 128]
+SubtileZ = [1, 0]
+
+[thing596]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [28, 128]
+SubtileY = [784, 128]
+SubtileZ = [1, 0]
+
+[thing597]
+ThingType = "Object"
+SubtypeStringID = "RESEARCH_BOOK"
+Subtype = 185
+Ownership = 5
+ParentTile = 65535
+CustomBox = 0
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [787, 128]
+SubtileZ = [1, 0]
+
+[thing598]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [25, 128]
+SubtileY = [706, 128]
+SubtileZ = [1, 0]
+
+[thing599]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [25, 128]
+SubtileY = [712, 128]
+SubtileZ = [1, 0]
+
+[thing600]
+ThingType = "Object"
+SubtypeStringID = "SPECBOX_INCLEV"
+Subtype = 91
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [28, 128]
+SubtileY = [709, 128]
+SubtileZ = [1, 0]
+
+[thing601]
+ThingType = "Object"
+SubtypeStringID = "LORE_BOOK"
+Subtype = 186
+Ownership = 5
+ParentTile = 65535
+CustomBox = 0
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [706, 128]
+SubtileZ = [1, 0]
+
+[thing602]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [130, 128]
+SubtileY = [709, 128]
+SubtileZ = [1, 0]
+
+[thing603]
+ThingType = "Object"
+SubtypeStringID = "HERO_GATE"
+Subtype = 49
+Ownership = 4
+ParentTile = 65535
+HerogateNumber = 3
+Orientation = 0
+SubtileX = [154, 128]
+SubtileY = [658, 128]
+SubtileZ = [1, 0]
+
+[thing604]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [25, 128]
+SubtileY = [655, 128]
+SubtileZ = [1, 0]
+
+[thing605]
+ThingType = "Object"
+SubtypeStringID = "SPECBOX_HEALALL"
+Subtype = 170
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [655, 128]
+SubtileZ = [1, 0]
+
+[thing606]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [151, 128]
+SubtileY = [577, 128]
+SubtileZ = [1, 0]
+
+[thing607]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [31, 128]
+SubtileY = [580, 128]
+SubtileZ = [1, 0]
+
+[thing608]
+ThingType = "Object"
+SubtypeStringID = "HERO_GATE"
+Subtype = 49
+Ownership = 4
+ParentTile = 65535
+HerogateNumber = 4
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [529, 128]
+SubtileZ = [1, 0]
+
+[thing609]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [157, 128]
+SubtileY = [529, 128]
+SubtileZ = [1, 0]
+
+[thing610]
+ThingType = "Object"
+SubtypeStringID = "SPECBOX_STEALHR"
+Subtype = 89
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [154, 128]
+SubtileY = [523, 128]
+SubtileZ = [1, 0]
+
+[thing611]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [82, 128]
+SubtileY = [484, 128]
+SubtileZ = [2, 224]
+
+[thing612]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [484, 128]
+SubtileZ = [2, 224]
+
+[thing613]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [82, 128]
+SubtileY = [442, 128]
+SubtileZ = [2, 224]
+
+[thing614]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [442, 128]
+SubtileZ = [2, 224]
+
+[thing615]
+ThingType = "Object"
+SubtypeStringID = "HERO_GATE"
+Subtype = 49
+Ownership = 4
+ParentTile = 65535
+HerogateNumber = 5
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [463, 128]
+SubtileZ = [1, 0]
+
+[thing616]
+ThingType = "Object"
+SubtypeStringID = "RESEARCH_BOOK"
+Subtype = 185
+Ownership = 5
+ParentTile = 65535
+CustomBox = 0
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [382, 128]
+SubtileZ = [1, 0]
+
+[thing617]
+ThingType = "Object"
+SubtypeStringID = "SPECBOX_HEALALL"
+Subtype = 170
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [388, 128]
+SubtileZ = [1, 0]
+
+[thing618]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [28, 128]
+SubtileY = [388, 128]
+SubtileZ = [1, 0]
+
+[thing619]
+ThingType = "Object"
+SubtypeStringID = "HERO_GATE"
+Subtype = 49
+Ownership = 4
+ParentTile = 65535
+HerogateNumber = 2
+Orientation = 0
+SubtileX = [25, 128]
+SubtileY = [331, 128]
+SubtileZ = [1, 0]
+
+[thing620]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [25, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing621]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [145, 128]
+SubtileY = [403, 128]
+SubtileZ = [1, 0]
+
+[thing622]
+ThingType = "Object"
+SubtypeStringID = "HERO_GATE"
+Subtype = 49
+Ownership = 4
+ParentTile = 65535
+HerogateNumber = 6
+Orientation = 0
+SubtileX = [157, 128]
+SubtileY = [355, 128]
+SubtileZ = [1, 0]
+
+[thing623]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [118, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing624]
+ThingType = "Object"
+SubtypeStringID = "SPECBOX_HEALALL"
+Subtype = 170
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [49, 128]
+SubtileY = [277, 128]
+SubtileZ = [1, 0]
+
+[thing625]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [55, 128]
+SubtileY = [274, 128]
+SubtileZ = [1, 0]
+
+[thing626]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [55, 128]
+SubtileY = [280, 128]
+SubtileZ = [1, 0]
+
+[thing627]
+ThingType = "Object"
+SubtypeStringID = "LORE_BOOK"
+Subtype = 186
+Ownership = 5
+ParentTile = 65535
+CustomBox = 0
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [220, 128]
+SubtileZ = [1, 0]
+
+[thing628]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [133, 128]
+SubtileY = [214, 128]
+SubtileZ = [1, 0]
+
+[thing629]
+ThingType = "Object"
+SubtypeStringID = "STATUE4"
+Subtype = 131
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [70, 128]
+SubtileY = [67, 128]
+SubtileZ = [1, 0]
+
+[thing630]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [73, 128]
+SubtileY = [67, 128]
+SubtileZ = [2, 224]
+
+[thing631]
+ThingType = "Object"
+SubtypeStringID = "STATUE4"
+Subtype = 131
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [67, 128]
+SubtileZ = [1, 0]
+
+[thing632]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [103, 128]
+SubtileY = [67, 128]
+SubtileZ = [2, 224]
+
+[thing633]
+ThingType = "Object"
+SubtypeStringID = "STATUE4"
+Subtype = 131
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [70, 128]
+SubtileY = [94, 128]
+SubtileZ = [1, 0]
+
+[thing634]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [73, 128]
+SubtileY = [94, 128]
+SubtileZ = [2, 224]
+
+[thing635]
+ThingType = "Object"
+SubtypeStringID = "STATUE4"
+Subtype = 131
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [94, 128]
+SubtileZ = [1, 0]
+
+[thing636]
+ThingType = "Object"
+SubtypeStringID = "TORCH"
+Subtype = 2
+Ownership = 4
+ParentTile = 65535
+Orientation = 0
+SubtileX = [103, 128]
+SubtileY = [94, 128]
+SubtileZ = [2, 224]
+
+[thing637]
+ThingType = "Object"
+SubtypeStringID = "GOLD_CHEST"
+Subtype = 3
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+GoldValue = 500
+SubtileX = [88, 128]
+SubtileY = [58, 128]
+SubtileZ = [1, 0]
+
+[thing638]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [43, 128]
+SubtileY = [37, 128]
+SubtileZ = [1, 0]
+
+[thing639]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [37, 128]
+SubtileZ = [1, 0]
+
+[thing640]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [79, 128]
+SubtileY = [40, 128]
+SubtileZ = [1, 0]
+
+[thing641]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [37, 128]
+SubtileZ = [1, 0]
+
+[thing642]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [46, 128]
+SubtileZ = [1, 0]
+
+[thing643]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [121, 128]
+SubtileY = [46, 128]
+SubtileZ = [1, 0]
+
+[thing644]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [142, 128]
+SubtileY = [46, 128]
+SubtileZ = [1, 0]
+
+[thing645]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [25, 128]
+SubtileY = [55, 128]
+SubtileZ = [1, 0]
+
+[thing646]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [55, 128]
+SubtileZ = [1, 0]
+
+[thing647]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [55, 128]
+SubtileZ = [1, 0]
+
+[thing648]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [160, 128]
+SubtileY = [55, 128]
+SubtileZ = [1, 0]
+
+[thing649]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [64, 128]
+SubtileZ = [1, 0]
+
+[thing650]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [136, 128]
+SubtileY = [64, 128]
+SubtileZ = [1, 0]
+
+[thing651]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [160, 128]
+SubtileY = [64, 128]
+SubtileZ = [1, 0]
+
+[thing652]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [73, 128]
+SubtileZ = [1, 0]
+
+[thing653]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [82, 128]
+SubtileZ = [1, 0]
+
+[thing654]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [142, 128]
+SubtileY = [79, 128]
+SubtileZ = [1, 0]
+
+[thing655]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [91, 128]
+SubtileZ = [1, 0]
+
+[thing656]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [91, 128]
+SubtileZ = [1, 0]
+
+[thing657]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [100, 128]
+SubtileZ = [1, 0]
+
+[thing658]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [109, 128]
+SubtileZ = [1, 0]
+
+[thing659]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [106, 128]
+SubtileZ = [1, 0]
+
+[thing660]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [160, 128]
+SubtileY = [109, 128]
+SubtileZ = [1, 0]
+
+[thing661]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [28, 128]
+SubtileY = [127, 128]
+SubtileZ = [1, 0]
+
+[thing662]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [127, 128]
+SubtileZ = [1, 0]
+
+[thing663]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [145, 128]
+SubtileZ = [1, 0]
+
+[thing664]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [145, 128]
+SubtileZ = [1, 0]
+
+[thing665]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [154, 128]
+SubtileZ = [1, 0]
+
+[thing666]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [154, 128]
+SubtileZ = [1, 0]
+
+[thing667]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [163, 128]
+SubtileZ = [1, 0]
+
+[thing668]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [163, 128]
+SubtileZ = [1, 0]
+
+[thing669]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [130, 128]
+SubtileY = [163, 128]
+SubtileZ = [1, 0]
+
+[thing670]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [16, 128]
+SubtileY = [172, 128]
+SubtileZ = [1, 0]
+
+[thing671]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [172, 128]
+SubtileZ = [1, 0]
+
+[thing672]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [172, 128]
+SubtileZ = [1, 0]
+
+[thing673]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [139, 128]
+SubtileY = [172, 128]
+SubtileZ = [1, 0]
+
+[thing674]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [25, 128]
+SubtileY = [181, 128]
+SubtileZ = [1, 0]
+
+[thing675]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [139, 128]
+SubtileY = [178, 128]
+SubtileZ = [1, 0]
+
+[thing676]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [40, 128]
+SubtileY = [199, 128]
+SubtileZ = [1, 0]
+
+[thing677]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [70, 128]
+SubtileY = [199, 128]
+SubtileZ = [1, 0]
+
+[thing678]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [199, 128]
+SubtileZ = [1, 0]
+
+[thing679]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [199, 128]
+SubtileZ = [1, 0]
+
+[thing680]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [160, 128]
+SubtileY = [199, 128]
+SubtileZ = [1, 0]
+
+[thing681]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [208, 128]
+SubtileZ = [1, 0]
+
+[thing682]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [217, 128]
+SubtileZ = [1, 0]
+
+[thing683]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [25, 128]
+SubtileY = [226, 128]
+SubtileZ = [1, 0]
+
+[thing684]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [142, 128]
+SubtileY = [226, 128]
+SubtileZ = [1, 0]
+
+[thing685]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [235, 128]
+SubtileZ = [1, 0]
+
+[thing686]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [235, 128]
+SubtileZ = [1, 0]
+
+[thing687]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [241, 128]
+SubtileZ = [1, 0]
+
+[thing688]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [73, 128]
+SubtileY = [244, 128]
+SubtileZ = [1, 0]
+
+[thing689]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [160, 128]
+SubtileY = [244, 128]
+SubtileZ = [1, 0]
+
+[thing690]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [19, 128]
+SubtileY = [262, 128]
+SubtileZ = [1, 0]
+
+[thing691]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [262, 128]
+SubtileZ = [1, 0]
+
+[thing692]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [271, 128]
+SubtileZ = [1, 0]
+
+[thing693]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [271, 128]
+SubtileZ = [1, 0]
+
+[thing694]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [19, 128]
+SubtileY = [280, 128]
+SubtileZ = [1, 0]
+
+[thing695]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [280, 128]
+SubtileZ = [1, 0]
+
+[thing696]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [289, 128]
+SubtileZ = [1, 0]
+
+[thing697]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [289, 128]
+SubtileZ = [1, 0]
+
+[thing698]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [25, 128]
+SubtileY = [295, 128]
+SubtileZ = [1, 0]
+
+[thing699]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [298, 128]
+SubtileZ = [1, 0]
+
+[thing700]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [16, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing701]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [28, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing702]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing703]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing704]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [163, 128]
+SubtileY = [316, 128]
+SubtileZ = [1, 0]
+
+[thing705]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [97, 128]
+SubtileY = [334, 128]
+SubtileZ = [1, 0]
+
+[thing706]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [13, 128]
+SubtileY = [343, 128]
+SubtileZ = [1, 0]
+
+[thing707]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [43, 128]
+SubtileY = [343, 128]
+SubtileZ = [1, 0]
+
+[thing708]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [343, 128]
+SubtileZ = [1, 0]
+
+[thing709]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [160, 128]
+SubtileY = [343, 128]
+SubtileZ = [1, 0]
+
+[thing710]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [25, 128]
+SubtileY = [349, 128]
+SubtileZ = [1, 0]
+
+[thing711]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [43, 128]
+SubtileY = [352, 128]
+SubtileZ = [1, 0]
+
+[thing712]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [79, 128]
+SubtileY = [361, 128]
+SubtileZ = [1, 0]
+
+[thing713]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [370, 128]
+SubtileZ = [1, 0]
+
+[thing714]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [97, 128]
+SubtileY = [370, 128]
+SubtileZ = [1, 0]
+
+[thing715]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [79, 128]
+SubtileY = [379, 128]
+SubtileZ = [1, 0]
+
+[thing716]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [388, 128]
+SubtileZ = [1, 0]
+
+[thing717]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [397, 128]
+SubtileZ = [1, 0]
+
+[thing718]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [397, 128]
+SubtileZ = [1, 0]
+
+[thing719]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [160, 128]
+SubtileY = [397, 128]
+SubtileZ = [1, 0]
+
+[thing720]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [406, 128]
+SubtileZ = [1, 0]
+
+[thing721]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [406, 128]
+SubtileZ = [1, 0]
+
+[thing722]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [160, 128]
+SubtileY = [400, 128]
+SubtileZ = [1, 0]
+
+[thing723]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [16, 128]
+SubtileY = [415, 128]
+SubtileZ = [1, 0]
+
+[thing724]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [415, 128]
+SubtileZ = [1, 0]
+
+[thing725]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_RED"
+Subtype = 143
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [34, 128]
+SubtileY = [424, 128]
+SubtileZ = [1, 0]
+
+[thing726]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [424, 128]
+SubtileZ = [1, 0]
+
+[thing727]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [163, 128]
+SubtileY = [424, 128]
+SubtileZ = [1, 0]
+
+[thing728]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [148, 128]
+SubtileY = [433, 128]
+SubtileZ = [1, 0]
+
+[thing729]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [43, 128]
+SubtileY = [442, 128]
+SubtileZ = [1, 0]
+
+[thing730]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [106, 128]
+SubtileY = [442, 128]
+SubtileZ = [1, 0]
+
+[thing731]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [442, 128]
+SubtileZ = [1, 0]
+
+[thing732]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [97, 128]
+SubtileY = [487, 128]
+SubtileZ = [1, 0]
+
+[thing733]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [103, 128]
+SubtileY = [487, 128]
+SubtileZ = [1, 0]
+
+[thing734]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [487, 128]
+SubtileZ = [1, 0]
+
+[thing735]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [43, 128]
+SubtileY = [505, 128]
+SubtileZ = [1, 0]
+
+[thing736]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_YELLOW"
+Subtype = 141
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [505, 128]
+SubtileZ = [1, 0]
+
+[thing737]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [505, 128]
+SubtileZ = [1, 0]
+
+[thing738]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [142, 128]
+SubtileY = [505, 128]
+SubtileZ = [1, 0]
+
+[thing739]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [148, 128]
+SubtileY = [505, 128]
+SubtileZ = [1, 0]
+
+[thing740]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [13, 128]
+SubtileY = [514, 128]
+SubtileZ = [1, 0]
+
+[thing741]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [514, 128]
+SubtileZ = [1, 0]
+
+[thing742]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [142, 128]
+SubtileY = [514, 128]
+SubtileZ = [1, 0]
+
+[thing743]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [523, 128]
+SubtileZ = [1, 0]
+
+[thing744]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [523, 128]
+SubtileZ = [1, 0]
+
+[thing745]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [523, 128]
+SubtileZ = [1, 0]
+
+[thing746]
+ThingType = "Object"
+SubtypeStringID = "MUSHROOM_GREEN"
+Subtype = 142
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [151, 128]
+SubtileY = [523, 128]
+SubtileZ = [1, 0]
+
+[thing747]
+ThingType = "Object"
+SubtypeStringID = "FERN_BROWN"
+Subtype = 138
+Ownership = 5
+ParentTile = 65535
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [532, 128]
+SubtileZ = [1, 0]
+
+[thing748]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 29
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [46, 128]
+SubtileY = [811, 128]
+SubtileZ = [1, 0]
+
+[thing749]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 30
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [49, 128]
+SubtileY = [823, 128]
+SubtileZ = [1, 0]
+
+[thing750]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 31
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [43, 128]
+SubtileY = [826, 128]
+SubtileZ = [1, 0]
+
+[thing751]
+ThingType = "Creature"
+SubtypeStringID = "THIEF"
+Subtype = 12
+Ownership = 4
+Index = 32
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [55, 128]
+SubtileY = [808, 128]
+SubtileZ = [1, 0]
+
+[thing752]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 35
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [139, 128]
+SubtileY = [799, 128]
+SubtileZ = [1, 0]
+
+[thing753]
+ThingType = "Creature"
+SubtypeStringID = "FAIRY"
+Subtype = 11
+Ownership = 4
+Index = 36
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [142, 128]
+SubtileY = [808, 128]
+SubtileZ = [1, 0]
+
+[thing754]
+ThingType = "Creature"
+SubtypeStringID = "SHADOW"
+Subtype = 45
+Ownership = 4
+Index = 37
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [133, 128]
+SubtileY = [811, 128]
+SubtileZ = [1, 0]
+
+[thing755]
+ThingType = "Creature"
+SubtypeStringID = "WILL_O_WISP"
+Subtype = 43
+Ownership = 4
+Index = 38
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [136, 128]
+SubtileY = [796, 128]
+SubtileZ = [1, 0]
+
+[thing756]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 39
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [145, 128]
+SubtileY = [802, 128]
+SubtileZ = [1, 0]
+
+[thing757]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 41
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [25, 128]
+SubtileY = [739, 128]
+SubtileZ = [1, 0]
+
+[thing758]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 42
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [31, 128]
+SubtileY = [751, 128]
+SubtileZ = [1, 0]
+
+[thing759]
+ThingType = "Creature"
+SubtypeStringID = "SHADOW"
+Subtype = 45
+Ownership = 4
+Index = 43
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [28, 128]
+SubtileY = [682, 128]
+SubtileZ = [1, 0]
+
+[thing760]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 44
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [25, 128]
+SubtileY = [637, 128]
+SubtileZ = [1, 0]
+
+[thing761]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 46
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [148, 128]
+SubtileY = [745, 128]
+SubtileZ = [1, 0]
+
+[thing762]
+ThingType = "Creature"
+SubtypeStringID = "WILL_O_WISP"
+Subtype = 43
+Ownership = 4
+Index = 47
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [154, 128]
+SubtileY = [733, 128]
+SubtileZ = [1, 0]
+
+[thing763]
+ThingType = "Creature"
+SubtypeStringID = "SHADOW"
+Subtype = 45
+Ownership = 4
+Index = 48
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [151, 128]
+SubtileY = [697, 128]
+SubtileZ = [1, 0]
+
+[thing764]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 49
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [151, 128]
+SubtileY = [634, 128]
+SubtileZ = [1, 0]
+
+[thing765]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 50
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [73, 128]
+SubtileY = [748, 128]
+SubtileZ = [1, 0]
+
+[thing766]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 51
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [85, 128]
+SubtileY = [748, 128]
+SubtileZ = [1, 0]
+
+[thing767]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 52
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [64, 128]
+SubtileY = [742, 128]
+SubtileZ = [1, 0]
+
+[thing768]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 53
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [94, 128]
+SubtileY = [742, 128]
+SubtileZ = [1, 0]
+
+[thing769]
+ThingType = "Creature"
+SubtypeStringID = "BARBARIAN"
+Subtype = 2
+Ownership = 4
+Index = 54
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [79, 128]
+SubtileY = [757, 128]
+SubtileZ = [1, 0]
+
+[thing770]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 60
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [49, 128]
+SubtileY = [709, 128]
+SubtileZ = [1, 0]
+
+[thing771]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 61
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [46, 128]
+SubtileY = [703, 128]
+SubtileZ = [1, 0]
+
+[thing772]
+ThingType = "Creature"
+SubtypeStringID = "THIEF"
+Subtype = 12
+Ownership = 4
+Index = 62
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [52, 128]
+SubtileY = [715, 128]
+SubtileZ = [1, 0]
+
+[thing773]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 68
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [112, 128]
+SubtileY = [649, 128]
+SubtileZ = [1, 0]
+
+[thing774]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 69
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [118, 128]
+SubtileY = [667, 128]
+SubtileZ = [1, 0]
+
+[thing775]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 70
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [103, 128]
+SubtileY = [661, 128]
+SubtileZ = [1, 0]
+
+[thing776]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 71
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [127, 128]
+SubtileY = [652, 128]
+SubtileZ = [1, 0]
+
+[thing777]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 72
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [115, 128]
+SubtileY = [643, 128]
+SubtileZ = [1, 0]
+
+[thing778]
+ThingType = "Creature"
+SubtypeStringID = "FAIRY"
+Subtype = 11
+Ownership = 4
+Index = 73
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [115, 128]
+SubtileY = [670, 128]
+SubtileZ = [1, 0]
+
+[thing779]
+ThingType = "Creature"
+SubtypeStringID = "ORC"
+Subtype = 30
+Ownership = 5
+Index = 74
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [46, 128]
+SubtileY = [649, 128]
+SubtileZ = [1, 0]
+
+[thing780]
+ThingType = "Creature"
+SubtypeStringID = "TROLL"
+Subtype = 16
+Ownership = 5
+Index = 75
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [58, 128]
+SubtileY = [649, 128]
+SubtileZ = [1, 0]
+
+[thing781]
+ThingType = "Creature"
+SubtypeStringID = "DARK_MISTRESS"
+Subtype = 20
+Ownership = 5
+Index = 76
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [46, 128]
+SubtileY = [661, 128]
+SubtileZ = [1, 0]
+
+[thing782]
+ThingType = "Creature"
+SubtypeStringID = "ORC"
+Subtype = 30
+Ownership = 5
+Index = 77
+CreatureLevel = 6
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [58, 128]
+SubtileY = [661, 128]
+SubtileZ = [1, 0]
+
+[thing783]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 78
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [58, 128]
+SubtileY = [655, 128]
+SubtileZ = [1, 0]
+
+[thing784]
+ThingType = "Creature"
+SubtypeStringID = "GIANT"
+Subtype = 10
+Ownership = 4
+Index = 82
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [67, 128]
+SubtileY = [574, 128]
+SubtileZ = [1, 0]
+
+[thing785]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 83
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [64, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing786]
+ThingType = "Creature"
+SubtypeStringID = "GIANT"
+Subtype = 10
+Ownership = 4
+Index = 84
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [112, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing787]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 85
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [124, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing788]
+ThingType = "Creature"
+SubtypeStringID = "DWARFA"
+Subtype = 5
+Ownership = 4
+Index = 86
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [112, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing789]
+ThingType = "Creature"
+SubtypeStringID = "WITCH"
+Subtype = 9
+Ownership = 4
+Index = 87
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [124, 128]
+SubtileY = [571, 128]
+SubtileZ = [1, 0]
+
+[thing790]
+ThingType = "Creature"
+SubtypeStringID = "EARTH_ELEMENTAL"
+Subtype = 42
+Ownership = 4
+Index = 93
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [34, 128]
+SubtileY = [574, 128]
+SubtileZ = [1, 0]
+
+[thing791]
+ThingType = "Creature"
+SubtypeStringID = "EARTH_ELEMENTAL"
+Subtype = 42
+Ownership = 4
+Index = 94
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [40, 128]
+SubtileY = [574, 128]
+SubtileZ = [1, 0]
+
+[thing792]
+ThingType = "Creature"
+SubtypeStringID = "EARTH_ELEMENTAL"
+Subtype = 42
+Ownership = 4
+Index = 95
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [37, 128]
+SubtileY = [583, 128]
+SubtileZ = [1, 0]
+
+[thing793]
+ThingType = "Creature"
+SubtypeStringID = "EARTH_ELEMENTAL"
+Subtype = 42
+Ownership = 4
+Index = 96
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [31, 128]
+SubtileY = [580, 128]
+SubtileZ = [1, 0]
+
+[thing794]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 97
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [73, 128]
+SubtileY = [520, 128]
+SubtileZ = [1, 0]
+
+[thing795]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 98
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [85, 128]
+SubtileY = [520, 128]
+SubtileZ = [1, 0]
+
+[thing796]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 99
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [64, 128]
+SubtileY = [535, 128]
+SubtileZ = [1, 0]
+
+[thing797]
+ThingType = "Creature"
+SubtypeStringID = "FAIRY"
+Subtype = 11
+Ownership = 4
+Index = 100
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [94, 128]
+SubtileY = [535, 128]
+SubtileZ = [1, 0]
+
+[thing798]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 101
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [79, 128]
+SubtileY = [517, 128]
+SubtileZ = [1, 0]
+
+[thing799]
+ThingType = "Creature"
+SubtypeStringID = "SAMURAI"
+Subtype = 13
+Ownership = 4
+Index = 102
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [79, 128]
+SubtileY = [541, 128]
+SubtileZ = [1, 0]
+
+[thing800]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 103
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [142, 128]
+SubtileY = [520, 128]
+SubtileZ = [1, 0]
+
+[thing801]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 104
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [142, 128]
+SubtileY = [538, 128]
+SubtileZ = [1, 0]
+
+[thing802]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 105
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [154, 128]
+SubtileY = [529, 128]
+SubtileZ = [1, 0]
+
+[thing803]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 106
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [148, 128]
+SubtileY = [523, 128]
+SubtileZ = [1, 0]
+
+[thing804]
+ThingType = "Creature"
+SubtypeStringID = "SHADOW"
+Subtype = 45
+Ownership = 4
+Index = 107
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [145, 128]
+SubtileY = [535, 128]
+SubtileZ = [1, 0]
+
+[thing805]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 111
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [37, 128]
+SubtileY = [454, 128]
+SubtileZ = [1, 0]
+
+[thing806]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 112
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [49, 128]
+SubtileY = [469, 128]
+SubtileZ = [1, 0]
+
+[thing807]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 113
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [61, 128]
+SubtileY = [451, 128]
+SubtileZ = [1, 0]
+
+[thing808]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 114
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [67, 128]
+SubtileY = [475, 128]
+SubtileZ = [1, 0]
+
+[thing809]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 115
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [73, 128]
+SubtileY = [463, 128]
+SubtileZ = [1, 0]
+
+[thing810]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 116
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [31, 128]
+SubtileY = [466, 128]
+SubtileZ = [1, 0]
+
+[thing811]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 117
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [55, 128]
+SubtileY = [460, 128]
+SubtileZ = [1, 0]
+
+[thing812]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 118
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [70, 128]
+SubtileY = [454, 128]
+SubtileZ = [1, 0]
+
+[thing813]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 119
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [97, 128]
+SubtileY = [463, 128]
+SubtileZ = [1, 0]
+
+[thing814]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 120
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [103, 128]
+SubtileY = [451, 128]
+SubtileZ = [1, 0]
+
+[thing815]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 121
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [106, 128]
+SubtileY = [475, 128]
+SubtileZ = [1, 0]
+
+[thing816]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 122
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [130, 128]
+SubtileY = [457, 128]
+SubtileZ = [1, 0]
+
+[thing817]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 123
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [139, 128]
+SubtileY = [469, 128]
+SubtileZ = [1, 0]
+
+[thing818]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 124
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [148, 128]
+SubtileY = [460, 128]
+SubtileZ = [1, 0]
+
+[thing819]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 125
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [112, 128]
+SubtileY = [451, 128]
+SubtileZ = [1, 0]
+
+[thing820]
+ThingType = "Creature"
+SubtypeStringID = "SAHUAGIN"
+Subtype = 39
+Ownership = 4
+Index = 126
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [133, 128]
+SubtileY = [475, 128]
+SubtileZ = [1, 0]
+
+[thing821]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 127
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [79, 128]
+SubtileY = [421, 128]
+SubtileZ = [1, 0]
+
+[thing822]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 128
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [91, 128]
+SubtileY = [421, 128]
+SubtileZ = [1, 0]
+
+[thing823]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 129
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [85, 128]
+SubtileY = [415, 128]
+SubtileZ = [1, 0]
+
+[thing824]
+ThingType = "Creature"
+SubtypeStringID = "ARCHER"
+Subtype = 3
+Ownership = 4
+Index = 130
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [76, 128]
+SubtileY = [427, 128]
+SubtileZ = [1, 0]
+
+[thing825]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 131
+CreatureLevel = 7
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [94, 128]
+SubtileY = [427, 128]
+SubtileZ = [1, 0]
+
+[thing826]
+ThingType = "Creature"
+SubtypeStringID = "SAMURAI"
+Subtype = 13
+Ownership = 4
+Index = 134
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [55, 128]
+SubtileY = [382, 128]
+SubtileZ = [1, 0]
+
+[thing827]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 135
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [61, 128]
+SubtileY = [388, 128]
+SubtileZ = [1, 0]
+
+[thing828]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 136
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [52, 128]
+SubtileY = [388, 128]
+SubtileZ = [1, 0]
+
+[thing829]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 137
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [31, 128]
+SubtileY = [346, 128]
+SubtileZ = [1, 0]
+
+[thing830]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 138
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [37, 128]
+SubtileY = [337, 128]
+SubtileZ = [1, 0]
+
+[thing831]
+ThingType = "Creature"
+SubtypeStringID = "SHADOW"
+Subtype = 45
+Ownership = 4
+Index = 139
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [28, 128]
+SubtileY = [352, 128]
+SubtileZ = [1, 0]
+
+[thing832]
+ThingType = "Creature"
+SubtypeStringID = "WILL_O_WISP"
+Subtype = 43
+Ownership = 4
+Index = 140
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [37, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing833]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 141
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [28, 128]
+SubtileY = [337, 128]
+SubtileZ = [1, 0]
+
+[thing834]
+ThingType = "Creature"
+SubtypeStringID = "FIRE_TROLL"
+Subtype = 48
+Ownership = 4
+Index = 143
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [139, 128]
+SubtileY = [400, 128]
+SubtileZ = [1, 0]
+
+[thing835]
+ThingType = "Creature"
+SubtypeStringID = "FIRE_TROLL"
+Subtype = 48
+Ownership = 4
+Index = 144
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [145, 128]
+SubtileY = [400, 128]
+SubtileZ = [1, 0]
+
+[thing836]
+ThingType = "Creature"
+SubtypeStringID = "FIRE_TROLL"
+Subtype = 48
+Ownership = 4
+Index = 145
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [142, 128]
+SubtileY = [406, 128]
+SubtileZ = [1, 0]
+
+[thing837]
+ThingType = "Creature"
+SubtypeStringID = "FIRE_TROLL"
+Subtype = 48
+Ownership = 4
+Index = 146
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [139, 128]
+SubtileY = [406, 128]
+SubtileZ = [1, 0]
+
+[thing838]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 147
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [112, 128]
+SubtileY = [346, 128]
+SubtileZ = [1, 0]
+
+[thing839]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 148
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [124, 128]
+SubtileY = [361, 128]
+SubtileZ = [1, 0]
+
+[thing840]
+ThingType = "Creature"
+SubtypeStringID = "SAMURAI"
+Subtype = 13
+Ownership = 4
+Index = 149
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [106, 128]
+SubtileY = [358, 128]
+SubtileZ = [1, 0]
+
+[thing841]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 150
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [130, 128]
+SubtileY = [346, 128]
+SubtileZ = [1, 0]
+
+[thing842]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 151
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [118, 128]
+SubtileY = [343, 128]
+SubtileZ = [1, 0]
+
+[thing843]
+ThingType = "Creature"
+SubtypeStringID = "FAIRY"
+Subtype = 11
+Ownership = 4
+Index = 152
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [118, 128]
+SubtileY = [367, 128]
+SubtileZ = [1, 0]
+
+[thing844]
+ThingType = "Creature"
+SubtypeStringID = "GELATINOUS_CUBE"
+Subtype = 41
+Ownership = 4
+Index = 156
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [115, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing845]
+ThingType = "Creature"
+SubtypeStringID = "SHADOW"
+Subtype = 45
+Ownership = 4
+Index = 157
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [124, 128]
+SubtileY = [319, 128]
+SubtileZ = [1, 0]
+
+[thing846]
+ThingType = "Creature"
+SubtypeStringID = "WIGHT"
+Subtype = 47
+Ownership = 4
+Index = 158
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [121, 128]
+SubtileY = [325, 128]
+SubtileZ = [1, 0]
+
+[thing847]
+ThingType = "Creature"
+SubtypeStringID = "BILE_DEMON"
+Subtype = 22
+Ownership = 5
+Index = 159
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [67, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing848]
+ThingType = "Creature"
+SubtypeStringID = "SORCEROR"
+Subtype = 21
+Ownership = 5
+Index = 160
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [73, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing849]
+ThingType = "Creature"
+SubtypeStringID = "ORC"
+Subtype = 30
+Ownership = 5
+Index = 161
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [67, 128]
+SubtileY = [340, 128]
+SubtileZ = [1, 0]
+
+[thing850]
+ThingType = "Creature"
+SubtypeStringID = "DARK_MISTRESS"
+Subtype = 20
+Ownership = 5
+Index = 162
+CreatureLevel = 8
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [73, 128]
+SubtileY = [340, 128]
+SubtileZ = [1, 0]
+
+[thing851]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 166
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [79, 128]
+SubtileY = [274, 128]
+SubtileZ = [1, 0]
+
+[thing852]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 167
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [97, 128]
+SubtileY = [274, 128]
+SubtileZ = [1, 0]
+
+[thing853]
+ThingType = "Creature"
+SubtypeStringID = "GIANT"
+Subtype = 10
+Ownership = 4
+Index = 168
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [88, 128]
+SubtileY = [268, 128]
+SubtileZ = [1, 0]
+
+[thing854]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 169
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [76, 128]
+SubtileY = [283, 128]
+SubtileZ = [1, 0]
+
+[thing855]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 170
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [100, 128]
+SubtileY = [283, 128]
+SubtileZ = [1, 0]
+
+[thing856]
+ThingType = "Creature"
+SubtypeStringID = "SAMURAI"
+Subtype = 13
+Ownership = 4
+Index = 172
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [79, 128]
+SubtileY = [214, 128]
+SubtileZ = [1, 0]
+
+[thing857]
+ThingType = "Creature"
+SubtypeStringID = "SAMURAI"
+Subtype = 13
+Ownership = 4
+Index = 173
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [97, 128]
+SubtileY = [214, 128]
+SubtileZ = [1, 0]
+
+[thing858]
+ThingType = "Creature"
+SubtypeStringID = "FAIRY"
+Subtype = 11
+Ownership = 4
+Index = 174
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [76, 128]
+SubtileY = [226, 128]
+SubtileZ = [1, 0]
+
+[thing859]
+ThingType = "Creature"
+SubtypeStringID = "FAIRY"
+Subtype = 11
+Ownership = 4
+Index = 175
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [100, 128]
+SubtileY = [226, 128]
+SubtileZ = [1, 0]
+
+[thing860]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 176
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [88, 128]
+SubtileY = [208, 128]
+SubtileZ = [1, 0]
+
+[thing861]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 177
+CreatureLevel = 9
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [88, 128]
+SubtileY = [229, 128]
+SubtileZ = [1, 0]
+
+[thing862]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 184
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [79, 128]
+SubtileY = [154, 128]
+SubtileZ = [1, 0]
+
+[thing863]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 185
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [97, 128]
+SubtileY = [154, 128]
+SubtileZ = [1, 0]
+
+[thing864]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 186
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [76, 128]
+SubtileY = [166, 128]
+SubtileZ = [1, 0]
+
+[thing865]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 187
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [100, 128]
+SubtileY = [166, 128]
+SubtileZ = [1, 0]
+
+[thing866]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 188
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [82, 128]
+SubtileY = [148, 128]
+SubtileZ = [1, 0]
+
+[thing867]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 189
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [94, 128]
+SubtileY = [148, 128]
+SubtileZ = [1, 0]
+
+[thing868]
+ThingType = "Creature"
+SubtypeStringID = "SAMURAI"
+Subtype = 13
+Ownership = 4
+Index = 190
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [88, 128]
+SubtileY = [163, 128]
+SubtileZ = [1, 0]
+
+[thing869]
+ThingType = "Creature"
+SubtypeStringID = "AVATAR"
+Subtype = 7
+Ownership = 4
+Index = 192
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [88, 128]
+SubtileY = [91, 128]
+SubtileZ = [1, 0]
+
+[thing870]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 193
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [76, 128]
+SubtileY = [88, 128]
+SubtileZ = [1, 0]
+
+[thing871]
+ThingType = "Creature"
+SubtypeStringID = "KNIGHT"
+Subtype = 6
+Ownership = 4
+Index = 194
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [100, 128]
+SubtileY = [88, 128]
+SubtileZ = [1, 0]
+
+[thing872]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 195
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [73, 128]
+SubtileY = [76, 128]
+SubtileZ = [1, 0]
+
+[thing873]
+ThingType = "Creature"
+SubtypeStringID = "MONK"
+Subtype = 4
+Ownership = 4
+Index = 196
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [103, 128]
+SubtileY = [76, 128]
+SubtileZ = [1, 0]
+
+[thing874]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 197
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [76, 128]
+SubtileY = [64, 128]
+SubtileZ = [1, 0]
+
+[thing875]
+ThingType = "Creature"
+SubtypeStringID = "WIZARD"
+Subtype = 1
+Ownership = 4
+Index = 198
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [100, 128]
+SubtileY = [64, 128]
+SubtileZ = [1, 0]
+
+[thing876]
+ThingType = "Creature"
+SubtypeStringID = "FAIRY"
+Subtype = 11
+Ownership = 4
+Index = 199
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [82, 128]
+SubtileY = [61, 128]
+SubtileZ = [1, 0]
+
+[thing877]
+ThingType = "Creature"
+SubtypeStringID = "FAIRY"
+Subtype = 11
+Ownership = 4
+Index = 200
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [94, 128]
+SubtileY = [61, 128]
+SubtileZ = [1, 0]
+
+[thing878]
+ThingType = "Creature"
+SubtypeStringID = "SAMURAI"
+Subtype = 13
+Ownership = 4
+Index = 201
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [79, 128]
+SubtileY = [97, 128]
+SubtileZ = [1, 0]
+
+[thing879]
+ThingType = "Creature"
+SubtypeStringID = "SAMURAI"
+Subtype = 13
+Ownership = 4
+Index = 202
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [97, 128]
+SubtileY = [97, 128]
+SubtileZ = [1, 0]
+
+[thing880]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 203
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [67, 128]
+SubtileY = [82, 128]
+SubtileZ = [1, 0]
+
+[thing881]
+ThingType = "Creature"
+SubtypeStringID = "FOREST_ELF"
+Subtype = 40
+Ownership = 4
+Index = 204
+CreatureLevel = 10
+CreatureGold = 0
+CreatureInitialHealth = 100
+SubtileX = [109, 128]
+SubtileY = [82, 128]
+SubtileZ = [1, 0]
+
+[thing882]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_LAVA"
+Subtype = 1
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 1664
+Orientation = 0
+SubtileX = [134, 128]
+SubtileY = [82, 128]
+SubtileZ = [0, 0]
+
+[thing883]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_LAVA"
+Subtype = 1
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 1784
+Orientation = 0
+SubtileX = [133, 128]
+SubtileY = [87, 128]
+SubtileZ = [0, 0]
+
+[thing884]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_LAVA"
+Subtype = 1
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 2117
+Orientation = 0
+SubtileX = [52, 128]
+SubtileY = [107, 128]
+SubtileZ = [0, 0]
+
+[thing885]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRY_ICE"
+Subtype = 5
+Ownership = 4
+EffectRange = [4, 0]
+ParentTile = 6336
+Orientation = 0
+SubtileX = [110, 128]
+SubtileY = [317, 128]
+SubtileZ = [1, 0]
+
+[thing886]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRY_ICE"
+Subtype = 5
+Ownership = 4
+EffectRange = [4, 0]
+ParentTile = 6343
+Orientation = 0
+SubtileX = [129, 128]
+SubtileY = [317, 128]
+SubtileZ = [1, 0]
+
+[thing887]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRY_ICE"
+Subtype = 5
+Ownership = 4
+EffectRange = [4, 0]
+ParentTile = 6636
+Orientation = 0
+SubtileX = [110, 128]
+SubtileY = [330, 128]
+SubtileZ = [1, 0]
+
+[thing888]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRY_ICE"
+Subtype = 5
+Ownership = 4
+EffectRange = [4, 0]
+ParentTile = 6643
+Orientation = 0
+SubtileX = [129, 128]
+SubtileY = [330, 128]
+SubtileZ = [1, 0]
+
+[thing889]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_LAVA"
+Subtype = 1
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 7906
+Orientation = 0
+SubtileX = [140, 128]
+SubtileY = [394, 128]
+SubtileZ = [0, 0]
+
+[thing890]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_LAVA"
+Subtype = 1
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 8023
+Orientation = 0
+SubtileX = [131, 128]
+SubtileY = [399, 128]
+SubtileZ = [0, 0]
+
+[thing891]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_LAVA"
+Subtype = 1
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 8329
+Orientation = 0
+SubtileX = [147, 128]
+SubtileY = [416, 128]
+SubtileZ = [0, 0]
+
+[thing892]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 8934
+Orientation = 0
+SubtileX = [163, 128]
+SubtileY = [444, 128]
+SubtileZ = [0, 0]
+
+[thing893]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9006
+Orientation = 0
+SubtileX = [18, 128]
+SubtileY = [451, 128]
+SubtileZ = [0, 0]
+
+[thing894]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9020
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [452, 128]
+SubtileZ = [0, 0]
+
+[thing895]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9022
+Orientation = 0
+SubtileX = [68, 128]
+SubtileY = [450, 128]
+SubtileZ = [0, 0]
+
+[thing896]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9132
+Orientation = 0
+SubtileX = [36, 128]
+SubtileY = [456, 128]
+SubtileZ = [0, 0]
+
+[thing897]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9187
+Orientation = 0
+SubtileX = [21, 128]
+SubtileY = [459, 128]
+SubtileZ = [0, 0]
+
+[thing898]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9190
+Orientation = 0
+SubtileX = [32, 128]
+SubtileY = [461, 128]
+SubtileZ = [0, 0]
+
+[thing899]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9289
+Orientation = 0
+SubtileX = [149, 128]
+SubtileY = [462, 128]
+SubtileZ = [0, 0]
+
+[thing900]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9325
+Orientation = 0
+SubtileX = [76, 128]
+SubtileY = [465, 128]
+SubtileZ = [0, 0]
+
+[thing901]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9351
+Orientation = 0
+SubtileX = [154, 128]
+SubtileY = [465, 128]
+SubtileZ = [0, 0]
+
+[thing902]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9378
+Orientation = 0
+SubtileX = [56, 128]
+SubtileY = [468, 128]
+SubtileZ = [0, 0]
+
+[thing903]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9408
+Orientation = 0
+SubtileX = [146, 128]
+SubtileY = [470, 128]
+SubtileZ = [0, 0]
+
+[thing904]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9445
+Orientation = 0
+SubtileX = [75, 128]
+SubtileY = [471, 128]
+SubtileZ = [0, 0]
+
+[thing905]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9558
+Orientation = 0
+SubtileX = [56, 128]
+SubtileY = [477, 128]
+SubtileZ = [0, 0]
+
+[thing906]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9579
+Orientation = 0
+SubtileX = [119, 128]
+SubtileY = [478, 128]
+SubtileZ = [0, 0]
+
+[thing907]
+ThingType = "EffectGen"
+SubtypeStringID = "EFFECTGENERATOR_DRIPPING_WATER"
+Subtype = 2
+Ownership = 5
+EffectRange = [5, 0]
+ParentTile = 9631
+Orientation = 0
+SubtileX = [93, 128]
+SubtileY = [482, 128]
+SubtileZ = [0, 0]
+
+[thing908]
+ThingType = "Trap"
+SubtypeStringID = "ALARM"
+Subtype = 2
+Ownership = 4
+Index = 33
+Orientation = 0
+SubtileX = [58, 128]
+SubtileY = [820, 128]
+SubtileZ = [1, 0]
+
+[thing909]
+ThingType = "Trap"
+SubtypeStringID = "POISON_GAS"
+Subtype = 3
+Ownership = 4
+Index = 34
+Orientation = 0
+SubtileX = [61, 128]
+SubtileY = [814, 128]
+SubtileZ = [1, 0]
+
+[thing910]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 40
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [799, 128]
+SubtileZ = [1, 0]
+
+[thing911]
+ThingType = "Trap"
+SubtypeStringID = "POISON_GAS"
+Subtype = 3
+Ownership = 4
+Index = 45
+Orientation = 0
+SubtileX = [31, 128]
+SubtileY = [745, 128]
+SubtileZ = [1, 0]
+
+[thing912]
+ThingType = "Trap"
+SubtypeStringID = "BALLISTA"
+Subtype = 9
+Ownership = 4
+Index = 55
+Orientation = 0
+SubtileX = [64, 128]
+SubtileY = [757, 128]
+SubtileZ = [1, 0]
+
+[thing913]
+ThingType = "Trap"
+SubtypeStringID = "BALLISTA"
+Subtype = 9
+Ownership = 4
+Index = 56
+Orientation = 0
+SubtileX = [94, 128]
+SubtileY = [757, 128]
+SubtileZ = [1, 0]
+
+[thing914]
+ThingType = "Trap"
+SubtypeStringID = "SENTRY"
+Subtype = 8
+Ownership = 4
+Index = 57
+Orientation = 0
+SubtileX = [79, 128]
+SubtileY = [739, 128]
+SubtileZ = [1, 0]
+
+[thing915]
+ThingType = "Trap"
+SubtypeStringID = "POISON_GAS"
+Subtype = 3
+Ownership = 4
+Index = 58
+Orientation = 0
+SubtileX = [79, 128]
+SubtileY = [724, 128]
+SubtileZ = [1, 0]
+
+[thing916]
+ThingType = "Trap"
+SubtypeStringID = "TNT"
+Subtype = 7
+Ownership = 4
+Index = 59
+Orientation = 0
+SubtileX = [91, 128]
+SubtileY = [709, 128]
+SubtileZ = [1, 0]
+
+[thing917]
+ThingType = "Trap"
+SubtypeStringID = "BOULDER"
+Subtype = 1
+Ownership = 4
+Index = 63
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [709, 128]
+SubtileZ = [1, 0]
+
+[thing918]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 64
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [706, 128]
+SubtileZ = [1, 0]
+
+[thing919]
+ThingType = "Trap"
+SubtypeStringID = "TNT"
+Subtype = 7
+Ownership = 4
+Index = 65
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [712, 128]
+SubtileZ = [1, 0]
+
+[thing920]
+ThingType = "Trap"
+SubtypeStringID = "LAVA"
+Subtype = 6
+Ownership = 4
+Index = 66
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [709, 128]
+SubtileZ = [1, 0]
+
+[thing921]
+ThingType = "Trap"
+SubtypeStringID = "POISON_GAS"
+Subtype = 3
+Ownership = 4
+Index = 67
+Orientation = 0
+SubtileX = [115, 128]
+SubtileY = [703, 128]
+SubtileZ = [1, 0]
+
+[thing922]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 79
+Orientation = 0
+SubtileX = [73, 128]
+SubtileY = [598, 128]
+SubtileZ = [1, 0]
+
+[thing923]
+ThingType = "Trap"
+SubtypeStringID = "LAVA"
+Subtype = 6
+Ownership = 4
+Index = 80
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [589, 128]
+SubtileZ = [1, 0]
+
+[thing924]
+ThingType = "Trap"
+SubtypeStringID = "POISON_GAS"
+Subtype = 3
+Ownership = 4
+Index = 81
+Orientation = 0
+SubtileX = [97, 128]
+SubtileY = [577, 128]
+SubtileZ = [1, 0]
+
+[thing925]
+ThingType = "Trap"
+SubtypeStringID = "BALLISTA"
+Subtype = 9
+Ownership = 4
+Index = 88
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [577, 128]
+SubtileZ = [1, 0]
+
+[thing926]
+ThingType = "Trap"
+SubtypeStringID = "TNT"
+Subtype = 7
+Ownership = 4
+Index = 89
+Orientation = 0
+SubtileX = [139, 128]
+SubtileY = [577, 128]
+SubtileZ = [1, 0]
+
+[thing927]
+ThingType = "Trap"
+SubtypeStringID = "WORD_OF_POWER"
+Subtype = 5
+Ownership = 4
+Index = 90
+Orientation = 0
+SubtileX = [145, 128]
+SubtileY = [577, 128]
+SubtileZ = [1, 0]
+
+[thing928]
+ThingType = "Trap"
+SubtypeStringID = "BOULDER"
+Subtype = 1
+Ownership = 4
+Index = 91
+Orientation = 0
+SubtileX = [148, 128]
+SubtileY = [574, 128]
+SubtileZ = [1, 0]
+
+[thing929]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 92
+Orientation = 0
+SubtileX = [148, 128]
+SubtileY = [580, 128]
+SubtileZ = [1, 0]
+
+[thing930]
+ThingType = "Trap"
+SubtypeStringID = "ALARM"
+Subtype = 2
+Ownership = 4
+Index = 108
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [475, 128]
+SubtileZ = [1, 0]
+
+[thing931]
+ThingType = "Trap"
+SubtypeStringID = "SENTRY"
+Subtype = 8
+Ownership = 4
+Index = 109
+Orientation = 0
+SubtileX = [82, 128]
+SubtileY = [457, 128]
+SubtileZ = [1, 0]
+
+[thing932]
+ThingType = "Trap"
+SubtypeStringID = "SENTRY"
+Subtype = 8
+Ownership = 4
+Index = 110
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [457, 128]
+SubtileZ = [1, 0]
+
+[thing933]
+ThingType = "Trap"
+SubtypeStringID = "BALLISTA"
+Subtype = 9
+Ownership = 4
+Index = 132
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [427, 128]
+SubtileZ = [1, 0]
+
+[thing934]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 133
+Orientation = 0
+SubtileX = [85, 128]
+SubtileY = [397, 128]
+SubtileZ = [1, 0]
+
+[thing935]
+ThingType = "Trap"
+SubtypeStringID = "ALARM"
+Subtype = 2
+Ownership = 4
+Index = 142
+Orientation = 0
+SubtileX = [37, 128]
+SubtileY = [355, 128]
+SubtileZ = [1, 0]
+
+[thing936]
+ThingType = "Trap"
+SubtypeStringID = "WORD_OF_POWER"
+Subtype = 5
+Ownership = 4
+Index = 153
+Orientation = 0
+SubtileX = [118, 128]
+SubtileY = [328, 128]
+SubtileZ = [1, 0]
+
+[thing937]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 154
+Orientation = 0
+SubtileX = [112, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing938]
+ThingType = "Trap"
+SubtypeStringID = "POISON_GAS"
+Subtype = 3
+Ownership = 4
+Index = 155
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [322, 128]
+SubtileZ = [1, 0]
+
+[thing939]
+ThingType = "Trap"
+SubtypeStringID = "BALLISTA"
+Subtype = 9
+Ownership = 4
+Index = 163
+Orientation = 0
+SubtileX = [67, 128]
+SubtileY = [286, 128]
+SubtileZ = [1, 0]
+
+[thing940]
+ThingType = "Trap"
+SubtypeStringID = "BALLISTA"
+Subtype = 9
+Ownership = 4
+Index = 164
+Orientation = 0
+SubtileX = [109, 128]
+SubtileY = [286, 128]
+SubtileZ = [1, 0]
+
+[thing941]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 165
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [292, 128]
+SubtileZ = [1, 0]
+
+[thing942]
+ThingType = "Trap"
+SubtypeStringID = "WORD_OF_POWER"
+Subtype = 5
+Ownership = 4
+Index = 171
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [235, 128]
+SubtileZ = [1, 0]
+
+[thing943]
+ThingType = "Trap"
+SubtypeStringID = "BOULDER"
+Subtype = 1
+Ownership = 4
+Index = 178
+Orientation = 0
+SubtileX = [124, 128]
+SubtileY = [220, 128]
+SubtileZ = [1, 0]
+
+[thing944]
+ThingType = "Trap"
+SubtypeStringID = "TNT"
+Subtype = 7
+Ownership = 4
+Index = 179
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [214, 128]
+SubtileZ = [1, 0]
+
+[thing945]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 180
+Orientation = 0
+SubtileX = [127, 128]
+SubtileY = [226, 128]
+SubtileZ = [1, 0]
+
+[thing946]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 181
+Orientation = 0
+SubtileX = [73, 128]
+SubtileY = [175, 128]
+SubtileZ = [1, 0]
+
+[thing947]
+ThingType = "Trap"
+SubtypeStringID = "LIGHTNING"
+Subtype = 4
+Ownership = 4
+Index = 182
+Orientation = 0
+SubtileX = [103, 128]
+SubtileY = [175, 128]
+SubtileZ = [1, 0]
+
+[thing948]
+ThingType = "Trap"
+SubtypeStringID = "WORD_OF_POWER"
+Subtype = 5
+Ownership = 4
+Index = 183
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [178, 128]
+SubtileZ = [1, 0]
+
+[thing949]
+ThingType = "Trap"
+SubtypeStringID = "WORD_OF_POWER"
+Subtype = 5
+Ownership = 4
+Index = 191
+Orientation = 0
+SubtileX = [88, 128]
+SubtileY = [127, 128]
+SubtileZ = [1, 0]

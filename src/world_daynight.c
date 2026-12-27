@@ -112,6 +112,7 @@
 #include "net_state.h"
 #include "replay_rewind.h"
 #include "world_keepsake.h"
+#include "world_seek.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -431,6 +432,24 @@ static int dn_draw_day(int x, int y, int size, int upp)
     return gap + cap + (3 * cap + 7) / 8;
 }
 
+void world_seek_draw(int right, int centre_y, int size)
+{
+    static const char *const names[]={"RELIC_4","RELIC_5","RELIC_6","RELIC_7","RELIC_8"};
+    const int mask=world_seek_keys(my_player_number);
+    for (int i=4;i>=0;--i)
+    {
+        if (!(mask & (1<<i))) continue;
+        const int id=get_icon_id(names[i]);
+        if (id<=0 || id==bad_icon_id) continue;
+        const struct TbSprite *s=get_new_icon_sprite(id);
+        if (!s || !s->SHeight || !s->SWidth) continue;
+        const int units=max(1,(16*size+max(s->SWidth,s->SHeight)/2)/max(s->SWidth,s->SHeight));
+        UIRenderer_SubmitPanelSpriteRaw(right-(size+s->SWidth*units/16)/2,
+            centre_y-s->SHeight*units/32,units,s,0);
+        right-=size+max(1,size/12);
+    }
+}
+
 void world_daynight_draw(void)
 {
     {
@@ -487,6 +506,7 @@ void world_daynight_draw(void)
     const int off = ((DAYNIGHT_RIM - DAYNIGHT_DISC) / 2) * upp / 16;
     UIRenderer_SubmitPanelSpriteRaw(x + off, y + off, upp, &dn_frame_spr[k], 0);
     UIRenderer_SubmitPanelSpriteRaw(x, y, upp, &dn_rim_spr, 0);
+    world_seek_draw(x-margin, y+size/2, size*2/3);
     world_seasons_draw_ring(x, y, size); /* the year round the dial */
     const int day_h = dn_draw_day(x, y + size, size, upp);
     /* the World Boss timer, under the day's number: three units clear of it, as a button under a line is */

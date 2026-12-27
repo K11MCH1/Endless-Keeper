@@ -1,0 +1,15 @@
+; KeeperFX Level Overview File (LOF)
+MAP_FORMAT_VERSION = 1.06
+NAME_TEXT = Sanctum of the Crimson Pale
+NAME_ID = 
+KIND = FREE
+ENSIGN_POS = 
+ENSIGN_ZOOM = 
+PLAYERS = 
+OPTIONS = 
+SPEECH = 
+LAND_VIEW = 
+AUTHOR = Antigravity via Unearth MCP
+DESCRIPTION = 120x300 Undead Faction Citadel with Vampire Lord end boss, 5 decorative Blood Pool rooms, 5 trapped dead ends, 5 challenging enemy dead ends, 6 Undead ambushes (zero Hero Portals), Shield-Orbed Eye Stalks, and a 4-room Mid-size Skeleton & Mid-size Wight Gauntlet.
+DATE = 2026-12-26
+MAPSIZE = 120 300

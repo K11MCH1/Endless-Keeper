@@ -1,0 +1,162 @@
+LEVEL_VERSION(1)
+
+REM ============================================================================
+REM CITADEL OF THE GILDED SUN (v3)  Gated Key Rooms & Continuous Hero Portals
+REM Engine bridges ward/goal completion into PLAYER_GOOD FLAG1..4 (key objects)
+REM and PLAYER_GOOD FLAG0 (all Citadel objectives complete).
+REM ============================================================================
+
+CREATE_PARTY(AMBUSH_CRYPT_SE)
+    ADD_TO_PARTY(AMBUSH_CRYPT_SE,KNIGHT,7,500,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CRYPT_SE,ARCHER,6,250,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CRYPT_SE,ARCHER,6,250,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CRYPT_SE,WIZARD,6,350,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(WAVE_KEYROOM_1)
+    ADD_TO_PARTY(WAVE_KEYROOM_1,KNIGHT,6,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_1,ARCHER,6,200,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_1,MONK,6,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(WAVE_KEYROOM_2)
+    ADD_TO_PARTY(WAVE_KEYROOM_2,KNIGHT,7,350,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_2,WIZARD,7,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_2,FAIRY,7,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(WAVE_KEYROOM_3)
+    ADD_TO_PARTY(WAVE_KEYROOM_3,SAMURAI,8,450,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_3,KNIGHT,8,400,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_3,FOREST_ELF,7,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(WAVE_KEYROOM_4)
+    ADD_TO_PARTY(WAVE_KEYROOM_4,KNIGHT,9,500,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_4,MONK,9,450,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_4,WIZARD,9,450,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KEYROOM_4,FAIRY,8,350,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(AMBUSH_CRYPT_NW)
+    ADD_TO_PARTY(AMBUSH_CRYPT_NW,SAMURAI,9,550,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CRYPT_NW,WIZARD,8,450,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(AMBUSH_CRYPT_NW,MONK,8,400,ATTACK_ENEMIES,0)
+
+REM --- Stage 0: South Barbican Arrival ---
+IF_ACTION_POINT(10,PLAYER0)
+    QUICK_OBJECTIVE(1,"You stand before the Citadel of the Gilded Sun! Clear each Key Room and smash its Wards to drop the shielded gatesall Citadel objectives must fall before the Heart Sanctum opens!",10)
+ENDIF
+
+REM --- SE Ambush Dead End (Hero Gate -1) ---
+IF_ACTION_POINT(1,PLAYER0)
+    QUICK_INFORMATION(2,"Ambush! Heroes pour from the hidden eastern crypt portal!",1)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,AMBUSH_CRYPT_SE,-1,1)
+ENDIF
+
+REM --- KEY ROOM I (AP 2) -> Continuous Portal Spawner at Hero Gate -2 ---
+IF_ACTION_POINT(2,PLAYER0)
+    SET_FLAG(PLAYER0,FLAG1,1)
+    SET_TIMER(PLAYER0,TIMER1)
+    QUICK_OBJECTIVE(3,"Key Room I: The West Bastion! A nearby Hero Portal surges with reinforcementsdestroy the Sacred Sword and Alarm Bell and clear the garrison to silence the portal and unseal the West Skybridge!",2)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KEYROOM_1,-2,1)
+ENDIF
+IF(PLAYER0,FLAG1 == 1)
+    IF(PLAYER_GOOD,FLAG1 == 0)
+        IF(PLAYER0,TIMER1 >= 400)
+            NEXT_COMMAND_REUSABLE
+            ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KEYROOM_1,-2,1)
+            NEXT_COMMAND_REUSABLE
+            SET_TIMER(PLAYER0,TIMER1)
+        ENDIF
+    ENDIF
+ENDIF
+IF(PLAYER_GOOD,FLAG1 == 1)
+    QUICK_INFORMATION(4,"Key Room I objects shattered! The West Portal falls silent.",2)
+ENDIF
+
+REM --- KEY ROOM II (AP 3) -> Continuous Portal Spawner at Hero Gate -3 ---
+IF_ACTION_POINT(3,PLAYER0)
+    SET_FLAG(PLAYER0,FLAG2,1)
+    SET_TIMER(PLAYER0,TIMER2)
+    QUICK_OBJECTIVE(5,"Key Room II: Courtyard of the Holy Fountain! The northern Hero Portal awakenssmash both Sacred Swords and corrupt or destroy the Holy Fountain to halt the waves and unseal the East Lava Bridge!",3)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KEYROOM_2,-3,1)
+ENDIF
+IF(PLAYER0,FLAG2 == 1)
+    IF(PLAYER_GOOD,FLAG2 == 0)
+        IF(PLAYER0,TIMER2 >= 420)
+            NEXT_COMMAND_REUSABLE
+            ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KEYROOM_2,-3,1)
+            NEXT_COMMAND_REUSABLE
+            SET_TIMER(PLAYER0,TIMER2)
+        ENDIF
+    ENDIF
+ENDIF
+IF(PLAYER_GOOD,FLAG2 == 1)
+    QUICK_INFORMATION(6,"Key Room II wards broken! The Courtyard Portal closes and the East Lava Bridge unseals!",3)
+ENDIF
+
+REM --- KEY ROOM III (AP 4) -> Continuous Portal Spawner at Hero Gate -4 ---
+IF_ACTION_POINT(4,PLAYER0)
+    SET_FLAG(PLAYER0,FLAG3,1)
+    SET_TIMER(PLAYER0,TIMER3)
+    QUICK_OBJECTIVE(7,"Key Room III: The War Chapel! The Reliquary Portal flares to lifedestroy the Sacred Sword and Battle Standard and defeat the defenders to stop the reinforcements and unseal the Northern Skybridge!",4)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KEYROOM_3,-4,1)
+ENDIF
+IF(PLAYER0,FLAG3 == 1)
+    IF(PLAYER_GOOD,FLAG3 == 0)
+        IF(PLAYER0,TIMER3 >= 420)
+            NEXT_COMMAND_REUSABLE
+            ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KEYROOM_3,-4,1)
+            NEXT_COMMAND_REUSABLE
+            SET_TIMER(PLAYER0,TIMER3)
+        ENDIF
+    ENDIF
+ENDIF
+IF(PLAYER_GOOD,FLAG3 == 1)
+    QUICK_INFORMATION(8,"Key Room III objects destroyed! The Reliquary Portal falls silent.",4)
+ENDIF
+
+REM --- KEY ROOM IV (AP 5) -> Continuous Portal Spawner at Hero Gate -5 ---
+IF_ACTION_POINT(5,PLAYER0)
+    SET_FLAG(PLAYER0,FLAG4,1)
+    SET_TIMER(PLAYER0,TIMER4)
+    QUICK_OBJECTIVE(9,"Key Room IV: The High Sanctuary! The Sanctuary Portal opensdestroy both Sacred Swords and the Altar of Light to silence the portal!",5)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KEYROOM_4,-5,1)
+ENDIF
+IF(PLAYER0,FLAG4 == 1)
+    IF(PLAYER_GOOD,FLAG4 == 0)
+        IF(PLAYER0,TIMER4 >= 450)
+            NEXT_COMMAND_REUSABLE
+            ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KEYROOM_4,-5,1)
+            NEXT_COMMAND_REUSABLE
+            SET_TIMER(PLAYER0,TIMER4)
+        ENDIF
+    ENDIF
+ENDIF
+IF(PLAYER_GOOD,FLAG4 == 1)
+    QUICK_INFORMATION(10,"The High Sanctuary Altar and Swords lie in ruin! The Sanctuary Portal is extinguished.",5)
+ENDIF
+
+REM --- NW Ambush Dead End (Hero Gate -6) ---
+IF_ACTION_POINT(6,PLAYER0)
+    QUICK_INFORMATION(11,"A hidden Hero Portal springs an ambush in the northwestern alcove!",6)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,AMBUSH_CRYPT_NW,-6,1)
+ENDIF
+
+REM --- Wild Pack Habitats Flavor ---
+IF_ACTION_POINT(7,PLAYER0)
+    QUICK_INFORMATION(12,"You have breached the Earthen Cavern! Wild Earth Elementals stir among the gem veins!",7)
+ENDIF
+IF_ACTION_POINT(8,PLAYER0)
+    QUICK_INFORMATION(13,"Heat erupts from the Volcanic Magma Den! Fire Trolls guard their molten crater!",8)
+ENDIF
+
+REM --- Master Seal Notification & Heart Sanctum Gatehouse ---
+IF_ACTION_POINT(9,PLAYER0)
+    QUICK_OBJECTIVE(14,"The Twin Master Doors guard the Heart Sanctum! Complete every ward, objective, and prison cage in the Citadel to shatter their golden seals!",9)
+    REVEAL_MAP_LOCATION(PLAYER0,12,18)
+ENDIF
+IF(PLAYER_GOOD,FLAG0 == 1)
+    QUICK_OBJECTIVE(15,"Every objective in the Citadel has fallen! The Twin Master Seals guarding the Heart Sanctum have shattered!",12)
+ENDIF
+
+REM --- Heart Sanctum Entry (Abyss Shield Orb Warning) ---
+IF_ACTION_POINT(12,PLAYER0)
+    QUICK_OBJECTIVE(16,"The Heroes' Dungeon Heart is encased in an arcane Shield Orb! Defeat EVERY Hero inside the Sanctum to shatter the shield and strike the Heart!",12)
+ENDIF

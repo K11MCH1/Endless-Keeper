@@ -1,3 +1,4 @@
+#include "world_setpiece.h"
 /* The plan owns stable positions, OPS owns progress. Thing indices are
  * short-lived views of that state, discarded on every streaming pass. */
 #define SH_CHANT 720
@@ -82,7 +83,7 @@ struct Thing *world_sh_target(struct Thing *c)
             best=t;
         }
     }
-    return best;
+    return world_setpiece_sh_target(c,best,&distance);
 }
 
 static void sh_win(struct OpState *st, const struct OpPlan *p, const struct Thing *at)
@@ -133,7 +134,7 @@ long world_sh_damage(struct Thing *t, long hit)
             return hit;
         }
     }
-    return 0;
+    return world_setpiece_sh_damage(t,hit);
 }
 
 static struct Thing *sh_heart(const struct OpPlan *p)
@@ -163,7 +164,7 @@ static void sh_seals(const struct OpPlan *p, TbBool locked, TbBool protected_cor
         if (!sh_inner_door(p,x,y) || !world_engine_slab(p->x0+x,p->y0+y,&sx,&sy)) continue;
         struct Thing *t=get_door_for_position(slab_subtile_center(sx),slab_subtile_center(sy));
         if (!thing_exists(t) || t->owner!=PLAYER_GOOD) continue;
-        if (locked) t->flags|=TAF_ShSealed;
+        if (locked) seal_objective_door(t);
         else
         {
             t->flags&=~TAF_ShSealed;

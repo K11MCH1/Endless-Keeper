@@ -1010,6 +1010,45 @@ TbBool builtin_server_child_batches(void)
     return C.on && !online.on && (local_state.fast_forward > 0);
 }
 
+/* Only the trigger and landmark ride the last normal turn. The reliable
+ * notices used for pause also give a joining viewer the phase of this shot.
+ * No clock value is written into a client's replicated state. */
+#define BS_LION_MARK "\x01LH"
+static TbBool lion_clock_set;
+/* Wall-clock adjustments must never skip the scene or replay its cues. */
+static Uint64 lion_start, lion_notice;
+
+unsigned long lion_scene_ms(void)
+{
+    const Uint64 now=SDL_GetTicks();
+    if (!lion_clock_set) {
+        lion_start=now;
+        lion_notice=now-1000;
+        lion_clock_set=true;
+    }
+    return (unsigned long)(now-lion_start);
+}
+
+TbBool lion_scene_hold(void)
+{
+    const unsigned long ms=lion_scene_ms();
+    if (ms>=LION_END_MS) {
+        lion_clock_set=false;
+        game.lion_scene=0;
+        SYNCLOG("Last Eclipse: Time Stop ended at turn %lu after %lu ms",(unsigned long)game.play_gameturn,ms);
+        return false;
+    }
+    if (netstate_is_server() && SDL_GetTicks()-lion_notice>=1000) {
+        char buf[48];
+        snprintf(buf,sizeof(buf),BS_LION_MARK "%lu",ms);
+        for (int u=0;u<MAX_NET_USERS;u++)
+            if (u!=netstate.my_id && netstate.users[u].progress!=USER_UNUSED)
+                server_admin_notice(u,buf);
+        lion_notice=SDL_GetTicks();
+    }
+    return true;
+}
+
 void builtin_server_pause_changed(TbBool paused)
 {
     if (!network_is_active() || netstate_is_client() || !netstate_thin_mode()) /* mp: net */
@@ -1025,6 +1064,14 @@ void builtin_server_pause_changed(TbBool paused)
 
 TbBool builtin_server_pause_notice(const char *notice)
 {
+    if (notice && !strncmp(notice,BS_LION_MARK,sizeof(BS_LION_MARK)-1)) {
+        const unsigned long ms=strtoul(notice+sizeof(BS_LION_MARK)-1,NULL,10);
+        if (ms<LION_END_MS && (!lion_clock_set || ms>lion_scene_ms()+80)) {
+            lion_start=SDL_GetTicks()-ms;
+            lion_clock_set=true;
+        }
+        return true;
+    }
     const size_t mark = sizeof(BS_PAUSE_MARK) - 1;
     if ((notice == NULL) || (strncmp(notice, BS_PAUSE_MARK, mark) != 0) || ((notice[mark] != '0') && (notice[mark] != '1')))
         return false;
@@ -1045,6 +1092,7 @@ void builtin_server_pause_keep(void)
 
 void builtin_server_pause_reset(void)
 {
+    lion_clock_set=false;
     server_pause.told = false;
     server_pause.paused = false;
 }
@@ -1166,7 +1214,7 @@ void builtin_server_child_clock(void)
 {
     /* the direct path: once its owner's game sends its inputs (it has its first keyframe), a turn runs when the next
        one has come, and not before; until then, and when stopping, the server's own clock */
-    if (!C.on || (C.owner < 0) || C.stopping || !direct_enabled() || online.on || !netstate_server_input_seen((NetUserId)C.owner))
+    if (game.lion_scene || !C.on || (C.owner < 0) || C.stopping || !direct_enabled() || online.on || !netstate_server_input_seen((NetUserId)C.owner))
         return;
     if (local_state.fast_forward > 0)
         return; /* (fast-forwarding: its own clock, as fast as it can; builtin_server_child_batches) */

@@ -1326,9 +1326,82 @@ static void grave_cross(int sx, int sy, long scale, double ease)
     um_host_show(&icon,left,top);
 }
 
+/* Screen-space light, never a shot or a map reveal. The projected heading
+ * follows the keeper's camera and stops at the edge of the world view. */
+static void seek_hover(const struct Room *r)
+{
+    if (!rotpers || room_is_invalid(r) || r->owner != my_player_number || r->kind != RoK_SCAVENGER) return;
+    struct Coord3d origin={0};
+    origin.x.val=subtile_coord_center(r->central_stl_x);
+    origin.y.val=subtile_coord_center(r->central_stl_y);
+    origin.z.val=get_floor_height_at(&origin)+COORD_PER_STL*2;
+    int32_t x,y;
+    if (!map_to_screen(&origin,&x,&y)) return;
+    const int left=local_state.engine_window_x, top=local_state.engine_window_y;
+    const int right=left+local_state.engine_window_width, bottom=top+local_state.engine_window_height;
+    if (!r->bearing.tracking && r->bearing.progress<10000)
+    {
+        const int width=min(right-left-4,clamp(MyScreenHeight/8,72,240));
+        const int height=clamp(MyScreenHeight/90,6,24);
+        if (width>8 && bottom-top>height+4)
+            lwc_bar(clamp(x-width/2,left+2,right-width-2),clamp(y-height*3,top+2,bottom-height-2),
+                width,height,r->bearing.progress,10000);
+        return;
+    }
+    if (!r->bearing.dx && !r->bearing.dy) return;
+    struct Coord3d endpoint=origin;
+    endpoint.x.val+=(int)r->bearing.dx*STL_PER_SLB*COORD_PER_STL/32767;
+    endpoint.y.val+=(int)r->bearing.dy*STL_PER_SLB*COORD_PER_STL/32767;
+    int32_t bx,by;
+    /* map_to_screen still projects a point just outside the viewport. */
+    bx=x;
+    by=y;
+    map_to_screen(&endpoint,&bx,&by);
+    const double len=hypot((double)bx-x,(double)by-y);
+    if (len<1) return;
+    const double dx=(bx-x)/len,dy=(by-y)/len;
+    const double phase=(LbTimerClock()%1450)/1450.0;
+    /* Launch just ahead of the bent crown. */
+    x+=(int)lround((bx-x)/(double)STL_PER_SLB);
+    y+=(int)lround((by-y)/(double)STL_PER_SLB);
+    const int reach=min((int)(len*7),MyScreenHeight*2/3);
+    const int tail=max(12,reach*2/5);
+    const int head=(int)((reach+tail)*phase);
+    const double radius=clamp(MyScreenHeight/800.0,0.65,2.75);
+    for (int band=3;band>=0;--band)
+        for (int i=max(0,head-tail);i<min(reach,head);++i)
+        {
+            const double f=(double)(head-i)/tail;
+            const double ease=4*f*(1-f)*min(1.0, (double)(reach-i)/tail);
+            const int lum=(int)((15-4*band)*ease);
+            if (lum<=1) continue;
+            const int px=x+(int)lround(i*dx), py=y+(int)lround(i*dy);
+            const int rad=(int)((band+0.5)*radius*ease);
+            if (px-rad>=left && px+rad<right && py-rad>=top && py+rad<bottom)
+                LbDrawBox(px-rad,py-rad,2*rad+1,2*rad+1,colours[lum][lum][lum]);
+        }
+}
+
+void world_seek_test_view(int room)
+{
+    lw_test_room=room;
+    const struct Room *r=room_get(room);
+    if (!room_is_invalid(r))
+        world_local_camera_to(subtile_coord_center(r->central_stl_x),subtile_coord_center(r->central_stl_y));
+}
+
 void world_level_book_draw(void)
 {
-    struct Room *room = lb_may_show() ? lb_hovered_library() : INVALID_ROOM;
+    if (lw_test_room>0 && room_get(lw_test_room)->kind==RoK_SCAVENGER)
+    {
+        seek_hover(room_get(lw_test_room));
+        return;
+    }
+    const TbBool hover=lb_may_show();
+    if (hover && block_pointed_at_x>=0 && block_pointed_at_y>=0 &&
+        block_pointed_at_x<game.map_subtiles_x && block_pointed_at_y<game.map_subtiles_y)
+        seek_hover(subtile_room_get(block_pointed_at_x,block_pointed_at_y));
+    struct Room *room = hover ? lb_hovered_library() : INVALID_ROOM;
     lg_on = false;
     if (room_is_invalid(room))
     {

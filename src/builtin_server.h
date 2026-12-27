@@ -74,6 +74,10 @@ void builtin_server_child_clock(void);
 void builtin_server_test_frame(void);
 /* B2: a thin-client server's pause, told to its players (the server's side; the game's: the notice, kept over the
    streamed flags after each turn, forgotten at a level's start) */
+/* Clock for the Last Eclipse freeze. No simulation turns pass during it. */
+#define LION_END_MS 55500
+unsigned long lion_scene_ms(void);
+TbBool lion_scene_hold(void);
 void builtin_server_pause_changed(TbBool paused);
 TbBool builtin_server_pause_notice(const char *notice);
 void builtin_server_pause_keep(void);

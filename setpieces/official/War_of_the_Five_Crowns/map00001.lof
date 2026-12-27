@@ -1,0 +1,15 @@
+; KeeperFX Level Overview File (LOF)
+MAP_FORMAT_VERSION = 1.06
+NAME_TEXT = War of the Five Crowns
+NAME_ID = 
+KIND = FREE
+ENSIGN_POS = 
+ENSIGN_ZOOM = 
+PLAYERS = 
+OPTIONS = 
+SPEECH = 
+LAND_VIEW = 
+AUTHOR = KIMCHI
+DESCRIPTION = Five rival strongholds guard the sealed pedestal where four realms meet.
+DATE = 2026-12-27
+MAPSIZE = 300 300

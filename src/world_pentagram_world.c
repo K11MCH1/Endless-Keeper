@@ -41,6 +41,7 @@
 #include "world_circles.h"
 #include "room_treasure.h"
 #include "thing_objects.h"
+#include "world_crowns.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -448,6 +449,7 @@ TbBool world_pentagram_digs_enemy_walls(PlayerNumber plyr_idx)
 
 int world_pentagram_imp_cap(PlayerNumber plyr_idx, int cap)
 {
+    if (world_crown_colour(plyr_idx)) return 30;
     return wpw_keeper(plyr_idx) ? cap + FX(plyr_idx, WFX_IMP_CAP) : cap;
 }
 

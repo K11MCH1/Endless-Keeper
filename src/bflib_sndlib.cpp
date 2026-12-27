@@ -2,6 +2,7 @@
 #include "config_keeperfx.h"
 #include "cdrom.h"
 #include "bflib_sndlib.h"
+#include "cutscene_music.h"
 #include "sound_manager.h"
 #include "bflib_datetm.h"
 #include "game_legacy.h"
@@ -62,6 +63,8 @@ ALCcontext_ptr g_openal_context;
 // mixer + per-purpose tracks. Music and speech each get their own track.
 MIX_Mixer* g_mixer = nullptr;
 MIX_Track* g_music_track = nullptr;
+MIX_Track* g_scene_track = nullptr;
+bool g_resume_music = false;
 MIX_Audio* g_music_audio = nullptr;
 MIX_Track* g_speech_track = nullptr;
 
@@ -885,11 +888,67 @@ extern "C" void SetSoundMasterVolume(SoundVolume volume) {
 
 extern "C" void set_music_volume(SoundVolume value) {
 	g_music_volume = value;
+    if (g_scene_track) MIX_SetTrackGain(g_scene_track, float(value) / FULL_LOUDNESS);
 	SetRedbookVolume(value);
 	// SDL3_mixer uses a per-track linear gain (0.0..1.0) rather than 0..128.
 	if (g_music_track != nullptr) {
 		MIX_SetTrackGain(g_music_track, float(value) / FULL_LOUDNESS);
 	}
+}
+
+// Stream the local track once, leaving the world's playlist and playback
+// position intact. SDL keeps its own reference to the bound audio.
+extern "C" void cutscene_music_begin(const char *filename, unsigned long offset_ms)
+{
+    if (!g_mixer || SoundDisabled || g_scene_track)
+        return;
+    const char *path = prepare_file_path(FGrp_Music, filename);
+    if (!path || !LbFileExists(path))
+        return;
+    MIX_Audio *audio = MIX_LoadAudio(g_mixer, path, false);
+    if (!audio) {
+        WARNLOG("Cannot load cutscene music: %s", SDL_GetError());
+        return;
+    }
+    MIX_Track *track = MIX_CreateTrack(g_mixer);
+    bool ready = track && MIX_SetTrackAudio(track, audio);
+    MIX_DestroyAudio(audio);
+    SDL_PropertiesID props = 0;
+    if (ready && offset_ms > 100) {
+        props = SDL_CreateProperties();
+        ready = props && SDL_SetNumberProperty(props, MIX_PROP_PLAY_START_MILLISECOND_NUMBER, offset_ms);
+    }
+    if (ready) {
+        MIX_SetTrackGain(track, float(g_music_volume) / FULL_LOUDNESS);
+        ready = MIX_PlayTrack(track, props);
+    }
+    if (props) SDL_DestroyProperties(props);
+    if (!ready) {
+        WARNLOG("Cannot start cutscene music: %s", SDL_GetError());
+        if (track) MIX_DestroyTrack(track);
+        return;
+    }
+    g_scene_track = track;
+    g_resume_music = g_music_track && MIX_TrackPlaying(g_music_track) && !MIX_TrackPaused(g_music_track);
+    if (g_resume_music) MIX_PauseTrack(g_music_track);
+    SYNCLOG("Cutscene music started at offset %lu ms (volume %d)", offset_ms, (int)g_music_volume);
+}
+
+extern "C" void cutscene_music_fade(unsigned long duration_ms)
+{
+    if (!g_scene_track) return;
+    SYNCLOG("Cutscene music fade over %lu ms, playing %d", duration_ms, (int)MIX_TrackPlaying(g_scene_track));
+    MIX_StopTrack(g_scene_track, MIX_TrackMSToFrames(g_scene_track, duration_ms));
+}
+
+extern "C" void cutscene_music_end()
+{
+    if (!g_scene_track) return;
+    MIX_DestroyTrack(g_scene_track);
+    g_scene_track = nullptr;
+    if (g_resume_music && g_music_track) MIX_ResumeTrack(g_music_track);
+    g_resume_music = false;
+    SYNCLOG("Cutscene music released");
 }
 
 extern "C" TbBool play_music(const char * fname) {
@@ -1116,6 +1175,7 @@ extern "C" void pause_music() {
 }
 
 extern "C" void resume_music() {
+    if (g_scene_track) return;
 	if (features_enabled & Ft_NoCdMusic) {
 		if (g_music_track) MIX_ResumeTrack(g_music_track);
 	} else {
@@ -1124,6 +1184,8 @@ extern "C" void resume_music() {
 }
 
 extern "C" void stop_music(TbBool fade_out) {
+    g_resume_music = false;
+    cutscene_music_end();
 	game.music_track = 0;
 	memset(game.music_fname, 0, sizeof(game.music_fname));
 	g_current_music_track = 0;
@@ -1529,6 +1591,8 @@ extern "C" int InitialiseSDLAudio()
 
 extern "C" void ShutDownSDLAudio()
 {
+    g_resume_music = false;
+    cutscene_music_end();
 	g_music_track = nullptr;
 	g_speech_track = nullptr;
 	if (g_mixer) {

@@ -40,6 +40,7 @@
 #include "world_rivals.h"
 #include "world_pools.h"
 #include "world_seasons.h"
+#include "world_seek.h"
 #include "world_stream.h"
 #include "world_torture.h"
 #include "world_pentagram_hooks.h"
@@ -461,6 +462,8 @@ TbBool creature_will_generate_for_dungeon(const struct Dungeon * dungeon, ThingM
 {
     SYNCDBG(11, "Starting for creature model %s", creature_code_name(crmodel));
 
+    if (world_mode_active() && (world_seek_model(crmodel) || crmodel==get_id(creature_desc,"LIONHEART")))
+        return false; /* Only the hidden fortress libraries supply them. */
     if (world_undead_player(dungeon->owner))
         return grave_eligible(dungeon, grave_recruit(crmodel), crmodel);
     if (creature_pool_count(dungeon->owner, crmodel) <= 0) {

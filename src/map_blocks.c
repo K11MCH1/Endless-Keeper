@@ -28,6 +28,7 @@
 #include "room_data.h"
 #include "map_utils.h"
 #include "thing_effects.h"
+#include "thing_doors.h"
 #include "thing_objects.h"
 #include "thing_physics.h"
 #include "config_terrain.h"
@@ -50,6 +51,7 @@
 #include "net_state.h"
 #include "world_assist.h"
 #include "world_vault.h"
+#include "world_crowns.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -165,6 +167,8 @@ void create_dirt_rubble_for_dug_block(MapSubtlCoord stl_x, MapSubtlCoord stl_y, 
 
 TbBool tag_blocks_for_digging_in_area(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNumber plyr_idx)
 {
+    if (world_crown_colour(plyr_idx) && !world_crown_ground(plyr_idx, subtile_slab(stl_x), subtile_slab(stl_y), true))
+        return false;
     MapSubtlCoord x;
     MapSubtlCoord y;
     x = STL_PER_SLB * (stl_x/STL_PER_SLB);
@@ -2536,7 +2540,8 @@ unsigned short get_point_in_map_solid_flags_ignoring_own_door(const struct Coord
         doortng = get_door_for_position(pos->x.stl.num, pos->y.stl.num);
         if (!thing_is_invalid(doortng))
         {
-            if (!players_are_mutual_allies(doortng->owner,plyr_idx) || (doortng->door.is_locked)) {
+            if (!players_are_mutual_allies(doortng->owner,plyr_idx) || doortng->door.is_locked ||
+                ((doortng->flags & TAF_ShSealed) && doortng->active_state != DorSt_Open)) {
                 flags |= 0x01;
             }
         } else

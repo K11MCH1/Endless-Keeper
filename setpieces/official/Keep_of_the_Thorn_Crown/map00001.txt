@@ -1,0 +1,149 @@
+REM ============================================================================
+REM KEEP OF THE THORN CROWN (60x300 Vertical Dark Forest Castle)
+REM Continuous Key Room Portal spawners stop when PLAYER_GOOD FLAG1..3 == 1.
+REM Master Seals shatter when PLAYER_GOOD FLAG0 == 1.
+REM ============================================================================
+
+CREATE_PARTY(FOREST_AMBUSH_S)
+    ADD_TO_PARTY(FOREST_AMBUSH_S,FOREST_ELF,6,200,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(FOREST_AMBUSH_S,FOREST_ELF,6,200,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(FOREST_AMBUSH_S,ARCHER,6,200,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(FOREST_AMBUSH_S,THIEF,6,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(FOREST_AMBUSH_W)
+    ADD_TO_PARTY(FOREST_AMBUSH_W,FOREST_ELF,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(FOREST_AMBUSH_W,SHADOW,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(FOREST_AMBUSH_W,WIZARD,8,350,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(FOREST_AMBUSH_W,ARCHER,8,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(WAVE_KR1)
+    ADD_TO_PARTY(WAVE_KR1,KNIGHT,6,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KR1,ARCHER,6,200,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KR1,MONK,6,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(WAVE_KR2)
+    ADD_TO_PARTY(WAVE_KR2,KNIGHT,7,350,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KR2,WIZARD,7,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KR2,FAIRY,7,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(MOAT_SAHUAGIN_AMBUSH)
+    ADD_TO_PARTY(MOAT_SAHUAGIN_AMBUSH,SAHUAGIN,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(MOAT_SAHUAGIN_AMBUSH,SAHUAGIN,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(MOAT_SAHUAGIN_AMBUSH,SAHUAGIN,8,300,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(MOAT_SAHUAGIN_AMBUSH,FOREST_ELF,8,250,ATTACK_ENEMIES,0)
+
+CREATE_PARTY(WAVE_KR3)
+    ADD_TO_PARTY(WAVE_KR3,SAMURAI,8,450,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KR3,KNIGHT,8,400,ATTACK_ENEMIES,0)
+    ADD_TO_PARTY(WAVE_KR3,WIZARD,8,350,ATTACK_ENEMIES,0)
+
+REM --- South Dark Forest Entry & Forest Ambushes ---
+IF_ACTION_POINT(10,PLAYER0)
+    QUICK_OBJECTIVE(1,"You enter the Dark Forest before the Keep of the Thorn Crown! Watch for forest ambushes, search for secret doors, smash every Key Room ward, cross the Sahuagin Moat, and defeat the Mid-size Hero Champions guarding the upper tiers!",10)
+ENDIF
+
+IF_ACTION_POINT(1,PLAYER0)
+    QUICK_INFORMATION(2,"Ambush in the Dark Forest! Rangers and rogues leap from the mossy glade!",1)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,FOREST_AMBUSH_S,-1,1)
+ENDIF
+
+IF_ACTION_POINT(2,PLAYER0)
+    QUICK_INFORMATION(3,"Dark Forest ambush! Hidden mages and shadows strike from the eastern thicket!",2)
+ENDIF
+
+REM --- KEY ROOM I (AP 3) -> Continuous Portal Spawner -3 ---
+IF_ACTION_POINT(3,PLAYER0)
+    SET_FLAG(PLAYER0,FLAG1,1)
+    SET_TIMER(PLAYER0,TIMER1)
+    QUICK_OBJECTIVE(4,"Key Room I: Bell Chapel! The eastern Hero Portal surgessmash the Sacred Sword and Alarm Bell and clear the room to silence the portal and drop Shielded Door I!",3)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KR1,-3,1)
+ENDIF
+IF(PLAYER0,FLAG1 == 1)
+    IF(PLAYER_GOOD,FLAG1 == 0)
+        IF(PLAYER0,TIMER1 >= 400)
+            NEXT_COMMAND_REUSABLE
+            ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KR1,-3,1)
+            NEXT_COMMAND_REUSABLE
+            SET_TIMER(PLAYER0,TIMER1)
+        ENDIF
+    ENDIF
+ENDIF
+IF(PLAYER_GOOD,FLAG1 == 1)
+    QUICK_INFORMATION(5,"Key Room I objects shattered! The eastern Hero Portal falls silent.",3)
+ENDIF
+
+REM --- KEY ROOM II (AP 4) -> Continuous Portal Spawner -4 ---
+IF_ACTION_POINT(4,PLAYER0)
+    SET_FLAG(PLAYER0,FLAG2,1)
+    SET_TIMER(PLAYER0,TIMER2)
+    QUICK_OBJECTIVE(6,"Key Room II: Fountain Cloister! The western Hero Portal awakensdestroy both Sacred Swords and corrupt or shatter the Holy Fountain to halt the waves and unseal the Moat Bridge!",4)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KR2,-4,1)
+ENDIF
+IF(PLAYER0,FLAG2 == 1)
+    IF(PLAYER_GOOD,FLAG2 == 0)
+        IF(PLAYER0,TIMER2 >= 420)
+            NEXT_COMMAND_REUSABLE
+            ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KR2,-4,1)
+            NEXT_COMMAND_REUSABLE
+            SET_TIMER(PLAYER0,TIMER2)
+        ENDIF
+    ENDIF
+ENDIF
+IF(PLAYER_GOOD,FLAG2 == 1)
+    QUICK_INFORMATION(7,"Key Room II wards broken! The western Portal closes and the River Moat Bridge unseals!",4)
+ENDIF
+
+IF_ACTION_POINT(5,PLAYER0)
+    QUICK_INFORMATION(8,"Dark Forest ambush! Forest Elves strike from the eastern clearing!",5)
+ENDIF
+
+REM --- River Moat Bridge Sahuagin Ambush (AP 6 -> Hero Gate -5) ---
+IF_ACTION_POINT(6,PLAYER0)
+    QUICK_OBJECTIVE(9,"Sahuagin ambush in the River Moat! Aquatic raiders surge up from the water around the bridge!",6)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,MOAT_SAHUAGIN_AMBUSH,-5,1)
+ENDIF
+
+REM --- Upper Castle West Dark Forest Ambush (AP 7 -> Hero Gate -2) ---
+IF_ACTION_POINT(7,PLAYER0)
+    QUICK_INFORMATION(10,"Ambush in the western Dark Forest! Shadows and Forest Elves surround the trail!",7)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,FOREST_AMBUSH_W,-2,1)
+ENDIF
+
+REM --- KEY ROOM III (AP 8) -> Continuous Portal Spawner -6 ---
+IF_ACTION_POINT(8,PLAYER0)
+    SET_FLAG(PLAYER0,FLAG3,1)
+    SET_TIMER(PLAYER0,TIMER3)
+    QUICK_OBJECTIVE(11,"Key Room III: War Chapel! The Reliquary Portal opensdestroy the Sacred Sword, Battle Standard, and Altar to silence the portal and unlock the Ascending Gauntlet!",8)
+    ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KR3,-6,1)
+ENDIF
+IF(PLAYER0,FLAG3 == 1)
+    IF(PLAYER_GOOD,FLAG3 == 0)
+        IF(PLAYER0,TIMER3 >= 420)
+            NEXT_COMMAND_REUSABLE
+            ADD_PARTY_TO_LEVEL(PLAYER_GOOD,WAVE_KR3,-6,1)
+            NEXT_COMMAND_REUSABLE
+            SET_TIMER(PLAYER0,TIMER3)
+        ENDIF
+    ENDIF
+ENDIF
+IF(PLAYER_GOOD,FLAG3 == 1)
+    QUICK_INFORMATION(12,"Key Room III objects destroyed! The Reliquary Portal falls silent and the Gauntlet Gate unseals!",8)
+ENDIF
+
+REM --- 3-Tier Mid-Size Hero Gauntlet Notifications ---
+IF_ACTION_POINT(9,PLAYER0)
+    QUICK_OBJECTIVE(13,"Gauntlet Tier I: Defeat every Mid-size Vanguard Champion in this hall to shatter the shield on the next gate!",9)
+ENDIF
+IF_ACTION_POINT(11,PLAYER0)
+    QUICK_OBJECTIVE(14,"Gauntlet Tier II: Defeat every Mid-size Blade Templar in the rotunda to drop the shield to Tier III!",11)
+ENDIF
+IF_ACTION_POINT(12,PLAYER0)
+    QUICK_OBJECTIVE(15,"Gauntlet Tier III: Defeat the Mid-size Sun Captains (and finish any remaining Citadel objectives) to shatter the Twin Master Seals guarding the Heart Sanctum!",12)
+    REVEAL_MAP_LOCATION(PLAYER0,13,15)
+ENDIF
+IF(PLAYER_GOOD,FLAG0 == 1)
+    QUICK_OBJECTIVE(16,"All Citadel objectives and Gauntlet Champions have fallen! The Twin Master Seals guarding the Final Heart Room have shattered!",13)
+ENDIF
+IF_ACTION_POINT(13,PLAYER0)
+    QUICK_OBJECTIVE(17,"The Heroes' Dungeon Heart is shielded by an arcane Shield Orb! Defeat EVERY Hero inside the Heart Room to shatter the orb!",13)
+ENDIF

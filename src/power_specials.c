@@ -49,6 +49,7 @@
 #include "world_pages.h"
 #include "world_progress.h"
 #include "world_torture.h"
+#include "world_seek.h"
 #include "world_stream.h"
 #include "world_misdeeds.h"
 #include "world_boss.h"
@@ -147,6 +148,11 @@ void multiply_creatures_in_dungeon_list(struct Dungeon *dungeon, long list_start
         {
             WARNLOG("Can't duplicate all creature due to map creature limit.");
             break;
+        }
+        if (world_mode_active() && world_seek_model(thing->model))
+        {
+            if (++k > CREATURES_COUNT) break;
+            continue;
         }
         struct Thing* tncopy = create_creature(&thing->mappos, thing->model, dungeon->owner);
         if (thing_is_invalid(tncopy))

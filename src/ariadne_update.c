@@ -33,6 +33,7 @@
 #include "world_stream.h"
 #include "world_boss.h"
 #include "world_undead.h"
+#include "thing_doors.h"
 #include "post_inc.h"
 
 
@@ -1682,9 +1683,13 @@ static NavColour get_navigation_colour_for_door(long stl_x, long stl_y)
         return colour;
     }
 
-    /* Ordinary enemy doors are breachable waypoints. The citadel's
-     * shield occupies the entire slab until the objective opens it. */
-    if ((doortng->flags & TAF_Sealed) && world_apart_thing(doortng))
+    if (eclipse_door_bay(doortng))
+        return doortng->active_state == DorSt_Open ? colour : NAV_COL_BLOCKED;
+
+    /* Objective seals block their defenders as well as attackers. Raised
+     * Eclipse bays above retain structural protection but are walkable. */
+    if ((doortng->flags & TAF_ShSealed) ||
+        ((doortng->flags & TAF_Sealed) && world_apart_thing(doortng)))
         return NAV_COL_BLOCKED;
 
     for (PlayerNumber plyr_idx = 0; plyr_idx < PLAYERS_COUNT; plyr_idx++)

@@ -56,6 +56,7 @@
 #include "world_undead.h"
 #include "world_wild.h"
 #include "world_stream.h"
+#include "world_crowns.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -109,6 +110,8 @@ TbBool has_available_rooms_to_attack(struct Thing* thing, PlayerNumber plyr_idx)
 
 PlayerNumber good_find_best_enemy_dungeon(struct Thing* creatng)
 {
+    const PlayerNumber crown = world_crown_target(creatng, -2);
+    if (crown != -2) return crown;
     PlayerNumber best_plyr_idx = -1;
     PlayerNumber backup_plyr_idx = -1;
     struct PlayerInfo* player;
@@ -980,6 +983,14 @@ short good_doing_nothing(struct Thing *creatng)
             return 1;
         }
         cctrl->job_assigned_check_turn = get_gameturn();
+    }
+    const PlayerNumber crown = world_crown_target(creatng, -2);
+    if (crown != -2)
+    {
+        cctrl->party.target_plyr_idx = crown;
+        if (crown >= 0)
+            good_setup_rush_to_dungeon_heart(creatng, crown);
+        return 1; /* a wave never falls back to a human dungeon */
     }
     // Endless worlds: a Siege camp's heroes wait in their camp or go for the heart; raid heroes going home after their
     // third night; outpost and fortress heroes roam

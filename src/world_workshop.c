@@ -63,6 +63,7 @@
 #include "creature_control.h"
 #include "frontend.h"
 #include "sounds.h"
+#include "world_outpost.h"
 #include "world_stream.h"
 #include "net_state.h"
 #include "world_progress.h"
@@ -277,6 +278,29 @@ const struct Column *world_plan_door_column(MapSubtlCoord stl_x, MapSubtlCoord s
 
 struct Column *world_plan_door_shown_column(MapSubtlCoord stl_x, MapSubtlCoord stl_y, struct Column *real)
 {
+    /* The archive entrance is as solid as its rock surround. Its facing
+     * retracts up into the ceiling one course at a time as the ward dies. */
+    if (world_mode_active())
+    {
+        const struct SlabMap *slb = get_slabmap_for_subtile(stl_x,stl_y);
+        if (!slabmap_block_invalid(slb) && slb->kind == SlbT_ROCK &&
+            slb->health >= ARCHIVE_WALL_HEALTH && slb->health <= ARCHIVE_WALL_HEALTH+4)
+        {
+            const int i=(stl_y%STL_PER_SLB)*STL_PER_SLB + stl_x%STL_PER_SLB;
+            const struct Column *wall=get_column(-game.slabset[SLABSETS_PER_SLAB*SlbT_WALLDRAPE].col_idx[i]);
+            const struct Column *floor=get_column(-game.slabset[SLABSETS_PER_SLAB*SlbT_CLAIMED].col_idx[i]);
+            const int rise=slb->health-ARCHIVE_WALL_HEALTH;
+            if (!column_invalid(wall) && !column_invalid(floor))
+            {
+                static struct Column lifted;
+                lifted=*wall;
+                for (int z=COLUMN_STACK_HEIGHT-1; z>=0; --z)
+                    lifted.cubes[z]=z>rise ? wall->cubes[z-rise] : floor->cubes[z];
+                make_solidmask(&lifted);
+                return &lifted;
+            }
+        }
+    }
     const struct Column *plan = world_plan_door_column(stl_x, stl_y);
     if (plan == NULL)
         return real;

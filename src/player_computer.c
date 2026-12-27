@@ -56,6 +56,7 @@
 #include "net_state.h"
 #include "world_rules.h"
 #include "world_undead.h"
+#include "world_crowns.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1558,7 +1559,12 @@ void process_computer_player2(PlayerNumber plyr_idx)
     }
     computer_check_events(comp);
     process_checks(comp);
-    process_processes_and_task(comp);
+    /* Fixed keeps retain combat, workshop and prisoner checks, but have no
+     * building or prospecting processes. Run only the tasks already ordered. */
+    if (!world_crown_colour(plyr_idx))
+        process_processes_and_task(comp);
+    else if (comp->tasks_did > 0 && (get_gameturn() % comp->click_rate) == 0)
+        process_tasks(comp);
     if (comp->tasks_did > 1) {
         ERRORLOG("Computer player %d performed %d tasks instead of up to one",(int)plyr_idx,(int)comp->tasks_did);
     }
@@ -1619,14 +1625,15 @@ void process_computer_players2(void)
         if (!player_exists(player) || dungeon_invalid(dungeon))
             continue;
         // Endless world: a keeper sleeps until the player comes within its threat radius
-        if (undead_keeper(i) || world_keeper_is_passive(i))
+        if (undead_keeper(i) || world_keeper_is_passive(i) ||
+            (world_crown_colour(i) && (!world_crown_awake(i) || player->victory_state == VicS_LostLevel)))
             continue;
         if (((player->allocflags & PlaF_CompCtrl) != 0) || ((dungeon->computer_enabled & 0x01) != 0))
         {
           if (is_active_keeper(player))
           {
             process_computer_player2(i);
-            if (computer_player_demands_gold_check(i))
+            if (!world_crown_colour(i) && computer_player_demands_gold_check(i))
             {
                 needs_gold_check = true;
             }

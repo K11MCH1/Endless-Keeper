@@ -1,0 +1,15 @@
+; KeeperFX Level Overview File (LOF)
+MAP_FORMAT_VERSION = 1.06
+NAME_TEXT = Keep of the Thorn Crown
+NAME_ID = 
+KIND = FREE
+ENSIGN_POS = 
+ENSIGN_ZOOM = 
+PLAYERS = 
+OPTIONS = 
+SPEECH = 
+LAND_VIEW = 
+AUTHOR = Antigravity via Unearth MCP
+DESCRIPTION = 60x300 asymmetric vertical Gargantuan Hero Castle surrounded by Dark Forest with forest ambushes, tight hallways, secret rooms, secret trapped rooms, single River Moat with Sahuagin ambushes, 3 gated Key Rooms with continuous Hero Portals, 3-Tier Mid-size Hero Gauntlet, Master-sealed Heart Room, and Abyss Shield Orb Heart.
+DATE = 2026-12-26
+MAPSIZE = 60 300

@@ -1,0 +1,2 @@
+LEVEL_VERSION(1)
+REM War of the Five Crowns. The Endless director owns the five daily portals and the central seal.

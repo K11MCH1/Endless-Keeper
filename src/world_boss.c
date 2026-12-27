@@ -73,6 +73,7 @@
 #include "world_consecrate.h"
 #include "world_resurrect.h"
 #include "world_stream.h"
+#include "world_setpiece.h"
 #include "world_progress.h"
 #include "world_circles.h"
 #include "world_daynight.h"
@@ -761,6 +762,8 @@ void world_boss_note_harm(const struct Thing *victim, HitPoints dmg, PlayerNumbe
 
 TbBool world_boss_no_fear(const struct Thing *thing)
 {
+    if (world_setpiece_is_boss(thing))
+        return true;
     /* (a mark on the creatures, set once a turn, was not enough: the game's own combat takes such a mark off as it
        begins a fight and asks about fear in the same step, so the weak ran from the boss the moment they reached it) */
     if (!world_mode_active() || (game.world_boss_phase != WBP_Fight) || (thing == NULL) || (wb_boss_idx == 0))
@@ -774,6 +777,8 @@ TbBool world_boss_no_fear(const struct Thing *thing)
 
 unsigned long world_boss_immune_flags(const struct Thing *thing)
 {
+    if (world_setpiece_is_boss(thing))
+        return CSAfF_Slow | CSAfF_Freeze;
     /* the user, 2026-12-11: "The World Boss should be immune to Slow and Freeze" (from its coming to its end, by any
        caster, trap or power) */
     if ((wb_boss_idx != 0) && (thing != NULL) && (thing->index == wb_boss_idx) && world_mode_active())
@@ -2430,6 +2435,30 @@ static int wb_keeper_boss_level(int kind, PlayerNumber p, int best)
 static int64_t wb_health_measure(int64_t team_health, long top_health)
 {
     return max(team_health,(int64_t)WB_TEAM_FLOOR * top_health);
+}
+
+int32_t world_boss_prepare_guard(struct Thing *boss, int64_t team, long strongest, int32_t saved_max)
+{
+    struct CreatureControl *cc = creature_control_get_from_thing(boss);
+    if (creature_control_invalid(cc))
+        return saved_max;
+    if (!(boss->flags & TAF_ShCaptain) && cc->exp_level < 9)
+    {
+        const HitPoints hp = boss->health;
+        init_creature_level(boss, 9);
+        if (saved_max > 0)
+            boss->health = hp;
+    }
+    boss->flags |= TAF_ShCaptain;
+    boss->sprite_size = (unsigned short)(game.conf.crtr_conf.sprite_size * WB_SIZE_PERCENT / 100);
+    if (saved_max <= 0)
+    {
+        const int64_t scaled = wb_health_measure(team, strongest) * wb_team_percent() / 100;
+        saved_max = (int32_t)min((int64_t)INT32_MAX, max(scaled, (int64_t)cc->max_health));
+        boss->health = saved_max;
+    }
+    cc->max_health = saved_max;
+    return saved_max;
 }
 
 /** The journey's end: the boss appears in the arena's middle, and the fight is on. False: it could not be made. */
@@ -4243,21 +4272,20 @@ static TbBool wb_strip_clickable(void)
  *  left"). Read from the game state (world_boss_hp, world_boss_hp_max), so a joined player's machine draws the same. */
 static void wbm_health_bar(const char *title, long hp, long ghost, long full);
 
-static void wb_draw_health_bar(void)
+static void wb_draw_health_bar(const char *title, long hp, long full, long event)
 {
     static long shown_event = -1;   /* the fight the trail belongs to */
     static long ghost;              /* where the pale part ends, in health */
     static long last_hp;
     static TbClockMSec trail_since, last_frame;
-    const long full = (long)game.world_boss_hp_max;
     if (full <= 0)
         return;
-    const long hp = max(0L, min((long)game.world_boss_hp, full));
+    hp = max(0L, min(hp, full));
     const TbClockMSec now = LbTimerClock();
-    if (shown_event != (long)game.world_boss_number * 4 + 1 + (long)(full & 3))
+    if (shown_event != event * 4 + 1 + (long)(full & 3))
     {
         /* another fight (or the same boss again, whole): no trail yet */
-        shown_event = (long)game.world_boss_number * 4 + 1 + (long)(full & 3);
+        shown_event = event * 4 + 1 + (long)(full & 3);
         ghost = hp;
         last_hp = hp;
         trail_since = last_frame = now;
@@ -4277,7 +4305,7 @@ static void wb_draw_health_bar(void)
         ghost = max(hp, ghost - max(1L, (long)((int64_t)full * dt / 7000)));
     if (world_side_hud_modern())
     {
-        wbm_health_bar(world_text(wb_keep_title()), hp, ghost, full); /* (the Molten look, 2026-11-29) */
+        wbm_health_bar(title, hp, ghost, full); /* (the Molten look, 2026-11-29) */
         return;
     }
 
@@ -4319,7 +4347,7 @@ static void wb_draw_health_bar(void)
         LbDrawBox(bar_x, bar_y + bar_h - max(u, bar_h / 3), fill_w, max(u, bar_h / 3), red_dark);
     }
     /* its name above the bar's left end; the health it has left above its right end */
-    wb_text(bar_x, name_y, bar_w, px, 0, world_text(wb_keep_title()));
+    wb_text(bar_x, name_y, bar_w, px, 0, title);
     char left[24];
     snprintf(left, sizeof(left), "%ld", hp);
     wb_text(bar_x, name_y, bar_w, px, 2, left);
@@ -4454,6 +4482,40 @@ static TbBool wb_can_select(int kind)
 static void wb_overlays_draw(void);
 static TbBool wb_overlay_on(void);
 
+static const char *wb_kind_name(ThingModel model);
+
+/* The throne fight is local to the arena. It doesn't occupy the global event slot. */
+static TbBool wb_lion_bar(void)
+{
+    static ThingIndex index;
+    static GameTurn checked;
+    struct Thing *king = thing_get(index);
+    if (!world_lion_stage(king))
+    {
+        if ((GameTurn)(game.play_gameturn - checked) < 12) return false;
+        checked = game.play_gameturn;
+        const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+        index = list->index;
+        for (uint32_t i=0; index && i<list->count; ++i)
+        {
+            king = thing_get(index);
+            if (thing_is_invalid(king) || world_lion_stage(king)) break;
+            index = king->next_of_class;
+        }
+    }
+    const int stage = world_lion_stage(king);
+    const struct Camera *cam = get_local_active_camera();
+    if (stage <= LionWaiting || !cam || !thing_revealed(king, my_player_number) ||
+        get_2d_distance(&king->mappos, &cam->mappos) > 48*COORD_PER_SLB)
+        return false;
+    const TbBool second = stage >= LionTunic;
+    char title[128];
+    snprintf(title, sizeof(title), "%s %s", wb_kind_name(king->model), second ? "II" : "I");
+    const long hp = (stage==LionBreak || stage>=LionExhausted) ? 0 : king->health;
+    wb_draw_health_bar(title, hp, creature_control_get_from_thing(king)->max_health, second ? -3 : -2);
+    return true;
+}
+
 void world_boss_draw(int x, int y, int w)
 {
     wb_overlays_draw(); /* (the Battle Report, Defeated: over the view, in possession too) */
@@ -4463,6 +4525,8 @@ void world_boss_draw(int x, int y, int w)
     else
         world_pastlives_hide();
     wb_strip_box[2] = 0; /* (not drawn: its button goes too) */
+    if (world_mode_active() && !world_boss_local_away() && wb_lion_bar())
+        return;
     if (!world_mode_active() || (game.world_boss_until == 0) || (w < 0)) /* (w < 0: hidden, its button gone) */
         return;
     const PlayerNumber me = my_player_number;
@@ -4471,7 +4535,7 @@ void world_boss_draw(int x, int y, int w)
     (void)x;
     if (mine == 1 && game.world_boss_phase == WBP_Fight)
     {
-        wb_draw_health_bar();
+        wb_draw_health_bar(world_text(wb_keep_title()), game.world_boss_hp, game.world_boss_hp_max, game.world_boss_number);
         return;
     }
     const TbClockMSec now = LbTimerClock();

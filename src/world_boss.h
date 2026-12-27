@@ -116,6 +116,8 @@ long world_boss_damage_percent(const struct Thing *thing);
 long world_dodge_bypass_percent(const struct Thing *attacker);
 /** Is this creature in a World Boss's arena while its fight is on? Nothing there is too scared to fight (the boss
  *  draws every creature as an enemy's Dungeon Heart does, and stands its own ground). */
+/* An authored encounter shares the arena's size and team health rules without joining its event. */
+int32_t world_boss_prepare_guard(struct Thing *boss, int64_t team, long strongest, int32_t saved_max);
 TbBool world_boss_no_fear(const struct Thing *thing);
 /** Are these two creatures of different keepers who are both at a World Boss fight, both in its arena? They leave
  *  each other alone there (keepers who are not allied are enemies everywhere else): they came for the boss. */

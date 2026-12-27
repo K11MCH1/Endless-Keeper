@@ -87,6 +87,7 @@
 #include "world_side_panel.h"
 #include "world_social.h"
 #include "world_social_screen.h"
+#include "world_seek.h"
 #include "world_stream.h"
 #include "post_inc.h"
 
@@ -229,6 +230,7 @@ static TbBool wt_creature_valid_for_trade(PlayerNumber p, const struct Thing *t)
 {
     if (!thing_exists(t) || (t->class_id != TCls_Creature) || (t->owner != p))
         return false;
+    if (world_seek_model(t->model)) return false;
     if (is_gelatinous_cube(t) || creature_is_dying(t) || thing_is_creature_digger(t) || creature_is_kept_in_custody(t) ||
         creature_is_being_unconscious(t) || thing_is_picked_up(t))
         return false;

@@ -113,6 +113,7 @@
 #include "keeperfx.hpp"
 #include "world_undead.h"
 #include "world_game_rules.h"
+#include "world_crowns.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1526,6 +1527,8 @@ TbBool world_keeper_ai_imp_job_ok(PlayerNumber plyr_idx, MapSubtlCoord stl_x, Ma
         kai_eco[plyr_idx].refused_foe++;
         return false;
     }
+    if (world_crown_colour(plyr_idx) && (task_type == DigTsk_ConvertDungeon || task_type == DigTsk_ImproveDungeon))
+        return world_crown_ground(plyr_idx, subtile_slab(stl_x), subtile_slab(stl_y), false);
     if (kai_eco_foe_ground(plyr_idx, subtile_slab(stl_x), subtile_slab(stl_y), KAI_DANGER_R, task_type == DigTsk_DigOrMine))
     {
         kai_eco[plyr_idx].refused_ground++;
@@ -1549,7 +1552,7 @@ TbBool world_keeper_ai_may_take_slab(PlayerNumber plyr_idx, MapSlabCoord slb_x, 
         return !kai_eco_foe_near(plyr_idx,slab_subtile_center(slb_x),slab_subtile_center(slb_y),5) &&
             !world_assist_unsafe_claim(plyr_idx,slb_x,slb_y);
     }
-    if (kai_eco_foe_ground(plyr_idx, slb_x, slb_y, KAI_DANGER_R, false))
+    if (!world_crown_colour(plyr_idx) && kai_eco_foe_ground(plyr_idx, slb_x, slb_y, KAI_DANGER_R, false))
         return false;
     return !kai_eco_foe_near(plyr_idx, slab_subtile_center(slb_x), slab_subtile_center(slb_y), KAI_FOE_R);
 }
@@ -2644,10 +2647,11 @@ static void kai_eco_think(PlayerNumber p, struct Computer2 *comp, const struct C
     e->imps = (int)dungeon->num_active_diggers;
     e->imp_price = is_power_available(p, PwrK_MKDIGGER) ? compute_power_price(p, PwrK_MKDIGGER, 0) : 0;
     /* its Imps at their cap, as many as it can pay for (its first priority: before wages, rooms or training) */
-    const TbBool heart_fight = kai_eco_foe_near(p, heart->x.stl.num, heart->y.stl.num, KAI_FOE_R);
+    const TbBool crowns = world_crown_colour(p) != 0;
+    const TbBool heart_fight = !crowns && kai_eco_foe_near(p, heart->x.stl.num, heart->y.stl.num, KAI_FOE_R);
     if (act && heart_fight && (e->imps < e->cap) && kai_eco_logging())
         SYNCLOG("Keeper AI: player %d makes no Imp: a foe's fighter by its heart (%d of %d Imps)", (int)p, e->imps, e->cap);
-    for (int k = 0; act && !heart_fight && (k < 3) && (e->imps < e->cap) && (e->imp_price > 0) && (dungeon->total_money_owned >= e->imp_price); k++)
+    for (int k = 0; act && !heart_fight && (k < (crowns ? e->cap : 3)) && (e->imps < e->cap) && (e->imp_price > 0) && (dungeon->total_money_owned >= e->imp_price); k++)
     {
         const long price = e->imp_price;
         if (!xy_walkable(heart->x.stl.num, heart->y.stl.num, p) ||
@@ -2884,6 +2888,7 @@ static void kai_report(PlayerNumber p, struct Computer2 *comp, const struct KaiV
 
 static void kai_think(PlayerNumber p, const struct WorldKeeperInfo *wi)
 {
+    if (world_crown_colour(p) && !world_crown_awake(p)) return;
     kai_init(p, wi->id_hash);
     kai_pent_spend(p, wi->id_hash); /* its free Ability Points (the Pentagram, 2026-12-01) */
     struct KaiState *ks = &kai[p];
@@ -2905,7 +2910,24 @@ static void kai_think(PlayerNumber p, const struct WorldKeeperInfo *wi)
             kai_train_one(comp, p); /* (training at all times it can: the user, 2026-12-02) */
     } else if (kai_ecotest_on())
         kai_eco_think(p, comp, &heart, false); /* (the comparison run: its economy logged, nothing done) */
-    kai_think_stance(p, comp, ks, &heart, &v);
+    const TbBool crowns = world_crown_colour(p) != 0;
+    if (crowns)
+    {
+        struct Coord3d rally;
+        const TbBool fight = world_crown_work(p, &rally);
+        if (v.home_d2 != LONG_MAX)
+            kai_defend(comp, ks, &v, p);
+        else if (!fight)
+            kai_bring_home(comp, &v, &heart);
+        else if (!is_task_in_progress(comp, CTT_MagicCallToArms))
+        {
+            const int count = kai_free_fighters(&v, 60);
+            if (count > 0)
+                create_task_magic_battle_call_to_arms(comp, &rally, KAI_CTA_TURNS, count);
+        }
+    }
+    else
+        kai_think_stance(p, comp, ks, &heart, &v);
     /* its captives: each one's fate by what it is worth now (the user, 2026-12-01), Heal from gold above its reserve */
     {
         const TbBool threatened = (v.home_d2 != LONG_MAX) || (ks->stance == KaiS_Retreat) || (ks->stance == KaiS_Defend) ||
@@ -2913,6 +2935,8 @@ static void kai_think(PlayerNumber p, const struct WorldKeeperInfo *wi)
         const long keep = kai_eco_keeper(p) ? kai_eco[p].reserve : 3000;
         world_captives_think(comp, p, threatened, true, (long)comp->dungeon->total_money_owned - keep);
     }
+    if (crowns)
+        return; /* fixed forts: no prospecting, tunnelling or expansion */
     /* building: KeeperFX's own room processes as its computer model has them, the campaign's building (the user,
        2026-12-02: "Revert every dungeon building behavior for the Enemy Keepers"); a rival pair's keeper builds its
        endgame-size rooms through them and keeps its digging off its rival's side (the rival rules stay) */
@@ -4423,6 +4447,7 @@ static int kai_assist_mode(PlayerNumber p);
 
 TbBool world_keeper_ai_may_attack(PlayerNumber plyr_idx, PlayerNumber victim)
 {
+    if (world_crown_colour(plyr_idx)) return false;
     if (kai_assist_mode(plyr_idx) >= 0)
         return false; /* (the player's assistant attacks no keeper's dungeon: 2026-12-01) */
     if ((!world_mode_active() && !kai_classic()) || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || kai_is_human(plyr_idx))

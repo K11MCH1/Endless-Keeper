@@ -27,6 +27,20 @@ struct Pool {
     int pending = 0;
     void (*fn)(int, int, void *) = nullptr;
     void *ctx = nullptr;
+    bool stopping = false;
+
+    ~Pool()
+    {
+        // Renderer shutdown has drained the last job. Wake and join all
+        // helpers before destroying the condition variables they wait on.
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+        }
+        wake.notify_all();
+        for (auto &worker : threads)
+            worker.join();
+    }
 };
 
 Pool &pool()
@@ -46,7 +60,9 @@ void helper_main(int index)
         int parts;
         {
             std::unique_lock<std::mutex> lock(p.mutex);
-            p.wake.wait(lock, [&] { return p.generation != seen; });
+            p.wake.wait(lock, [&] { return p.stopping || p.generation != seen; });
+            if (p.stopping)
+                return;
             seen = p.generation;
             fn = p.fn;
             ctx = p.ctx;
@@ -98,7 +114,6 @@ extern "C" void render_threads_run(int parts, void (*fn)(int part, int parts, vo
         {
             const int index = (int)p.threads.size() + 1;
             p.threads.emplace_back(helper_main, index);
-            p.threads.back().detach(); /* (they live as long as the game) */
         }
         p.fn = fn;
         p.ctx = ctx;

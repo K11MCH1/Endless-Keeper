@@ -102,6 +102,7 @@
 #include "map_data.h"
 #include "map_blocks.h"
 #include "slab_data.h"
+#include "world_seek.h"
 #include "post_inc.h"
 
 /* the combat box's rows (frontmenu_ingame_evnt.c; its header doesn't give them) */
@@ -4441,6 +4442,7 @@ int world_side_dial_draw(const struct TbSprite *disc, int frame)
     const float cx_s = R - 30.0f * u - r, cy_s = (float)top + 10.0f * u + r;
     if (sp_right_away())
         return top + (int)floorf(116.0f * u + 0.5f); /* (slid away and still: not painted; the strip's place as ever) */
+    world_seek_draw((int)(cx_s-r-10*u), (int)cy_s, (int)(44*u));
     static long shown = -2;
     if (shown == -2)
     {

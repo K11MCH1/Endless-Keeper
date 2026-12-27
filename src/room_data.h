@@ -101,7 +101,11 @@ struct Room {
     RoomIndex prev_of_kind;
     RoomIndex next_of_kind;
     // For rooms which store creatures, amount of each model: Lairs
-    unsigned char content_per_model[CREATURE_TYPES_MAX];
+    union {
+        unsigned char content_per_model[CREATURE_TYPES_MAX];
+        /* Only a Scavenger Room uses this view. Mirror the bearing, never the target coordinates. */
+        struct { int16_t dx, dy; uint16_t progress; uint8_t circle, tracking; } bearing;
+    };
     GameTurn hatch_gameturn;
 
     SlabCodedCoords slabs_list;

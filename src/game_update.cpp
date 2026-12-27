@@ -550,6 +550,12 @@ void update(void)
     KFX_ZONE_COLOR("update", KFX_COLOR_SIMULATION);
     SYNCDBG(4,"Starting for turn %ld",(long)get_gameturn());
 
+    if (game.lion_scene) {
+        /* Network I/O continues outside update. Discard commands, including
+           any queued on the last frozen pass, before advancing again. */
+        clear_packets();
+        if (lion_scene_hold()) return;
+    }
     const int64_t world_prof_turn = world_prof_now();
     const GameTurn turn_before = game.play_gameturn;
     world_rules_turn(); /* (the world's rule set, streamed with the game's state: world_rules.c) */
@@ -690,6 +696,7 @@ void update_thin_client(void)
     while ((turns-- > 0) && netstate_client_apply_next()) {
         applied++;
     }
+    if (game.lion_scene) return;
     thin_client_creature_rendering();
     update_local_cameras();
     /* the menus, panel and palette, as single player has them (stage 4): before the camera's part and the palette's

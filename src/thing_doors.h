@@ -58,6 +58,12 @@ TbBool thing_is_sellable_door(const struct Thing* thing);
 TbBool slab_has_sellable_door(MapSlabCoord slb_x, MapSlabCoord slb_y);
 void init_keys();
 void lock_door(struct Thing *thing);
+/* The four steel bays share a single objective-driven lift. Step zero is sealed. */
+enum { EclipseLiftSteps = 12 };
+void seal_objective_door(struct Thing *door);
+struct Thing *open_eclipse_bay_at(MapSlabCoord x, MapSlabCoord y);
+int eclipse_door_bay(const struct Thing *t);
+void set_eclipse_door_step(struct Thing *door, int step);
 void unlock_door(struct Thing *thing);
 long destroy_door(struct Thing *thing);
 TngUpdateRet process_door(struct Thing *thing);

@@ -38,11 +38,15 @@ struct Thing *world_sh_target(struct Thing *c);
 const char *world_sh_hint(const struct Thing *t);
 enum ShStat { ShStat_Armour, ShStat_Defence, ShStat_Dexterity, ShStat_Melee, ShStat_Ranged, ShStat_Magic, ShStat_Healing };
 int world_sh_bonus(const struct Thing *t, int stat);
+#define SH_TRIAL 0xe8u /* Last Eclipse bosses. Above the freed-prisoner departure range. */
+/* The objective byte follows the creature through chunk saves and client snapshots. */
+#define SH_LION_KNIGHT 0xebu
+#define SH_LION 0xedu
 #define SH_MARK 0x80
 #define SH_SLOTS 48
 static inline TbBool world_stronghold_guard(unsigned int mark)
 {
-    return (mark >= SH_MARK && mark < SH_MARK + SH_SLOTS) || mark==SH_AVATAR;
+    return (mark >= SH_MARK && mark < SH_MARK + SH_SLOTS) || mark==SH_AVATAR || (mark >= SH_TRIAL && mark < SH_LION+7);
 }
 TbBool world_stronghold_holds_post(const struct Thing *thing, unsigned int mark);
 
@@ -112,6 +116,10 @@ void world_outpost_answer(int64_t rx, int64_t ry, int level);
 TbBool world_outpost_fortress_get(int n, int32_t *id_cx, int32_t *id_cy, int64_t *cx, int64_t *cy, TbBool *disturbed);
 /** A heroes heart is gone: an outpost's drops its spellbook. */
 TbBool world_outpost_fortress_at(const struct Thing *t);
+/* Solid rock for pathfinding, a rising false fortified wall for rendering. */
+#define ARCHIVE_WALL_HEALTH 30000
+int world_archive_test_site(int64_t x,int64_t y,int64_t *cx,int64_t *cy,int64_t *gx,int64_t *gy,int64_t *wx,int64_t *wy);
+void world_archive_hit(const struct Thing *t);
 void world_outpost_heart_destroyed(const struct Thing *heartng);
 /** A new world, a load, the end: outposts on (a world made before them turns them off while it loads). */
 void world_outposts_reset(void);

@@ -89,6 +89,7 @@
 #include "world_gen.h"
 #include "world_stream.h"
 #include "world_threat.h"
+#include "world_crowns.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -238,6 +239,7 @@ TbBool world_rivals_is_rival(PlayerNumber plyr_idx)
 
 TbBool world_rivals_may_claim(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
+    if (world_crown_colour(plyr_idx)) return world_crown_ground(plyr_idx, slb_x, slb_y, false);
     const struct WorldKeeperRival *kr = riv_of(plyr_idx);
     if ((kr == NULL) || (kr->rival == PLAYER_NONE))
         return true;
@@ -253,12 +255,14 @@ TbBool world_rivals_may_claim(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlab
 
 TbBool world_rivals_spare_room(PlayerNumber attacker, const struct Room *room)
 {
+    if (world_crown_colour(attacker) && room && world_crown_colour(room->owner)) return true;
     const struct WorldKeeperRival *kr = riv_of(attacker);
     return (kr != NULL) && (room != NULL) && (kr->rival != PLAYER_NONE) && (room->owner == kr->rival);
 }
 
 TbBool world_rivals_spare_heart(PlayerNumber attacker, PlayerNumber heart_owner)
 {
+    if (world_crown_colour(attacker)) return true;
     const struct WorldKeeperRival *kr = riv_of(attacker);
     return (kr != NULL) && (kr->rival != PLAYER_NONE) && (heart_owner == kr->rival);
 }
@@ -273,6 +277,7 @@ TbBool world_rivals_truce_ground(PlayerNumber plyr_idx, PlayerNumber owner)
 
 TbBool world_rivals_site_ok(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
+    if (world_crown_colour(plyr_idx)) return world_crown_ground(plyr_idx, slb_x, slb_y, false);
     const struct WorldKeeperRival *kr = riv_of(plyr_idx);
     if (kr == NULL)
         return true;

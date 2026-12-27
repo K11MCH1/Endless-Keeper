@@ -582,6 +582,7 @@ void undead_hit(struct Thing *t)
         if (world_apart_thing(t)) world_boss_eye_fell(t);
         else ward_fell(t);
     }
+    if (t->owner == PLAYER_GOOD && !world_apart_thing(t)) world_archive_hit(t);
     if (t->flags&TAF_Vault) { vault_ward_hit(t); return; }
     if (!world_apart_thing(t) && t->owner < PLAYERS_MAX && slots[t->owner])
     {
@@ -761,6 +762,29 @@ void undead_turn(void)
         d->offmap_money_owned += delta;
         d->total_money_owned += delta;
     }
+}
+
+TbBool undead_castle_wards_alive(PlayerNumber p)
+{
+    if (p < 0 || p >= PLAYERS_MAX || !slots[p])
+        return false;
+    const struct Castle *a = &castles[slots[p] - 1];
+    for (int i = 0; i < a->plan.count; i++)
+        if (!a->plan.point[i].door && a->hp[i] > 0)
+            return true;
+    return false;
+}
+
+TbBool undead_castle_finish_wards(PlayerNumber p)
+{
+    if (p < 0 || p >= PLAYERS_MAX || !slots[p])
+        return false;
+    struct Castle *a = &castles[slots[p] - 1];
+    for (int i = 0; i < a->plan.count; i++)
+        if (!a->plan.point[i].door)
+            a->hp[i] = 0;
+    castle_seals(a, p);
+    return true;
 }
 
 struct Thing *undead_target(struct Thing *c)

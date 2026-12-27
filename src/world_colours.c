@@ -38,6 +38,7 @@
 #include "config_effects.h"
 #include "engine_arrays.h"
 #include "world_undead.h"
+#include "world_crowns.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -244,6 +245,7 @@ void world_colours_reset(void)
 
 TbBool world_display_colour_rgb(PlayerNumber plyr_idx, uint8_t *r, uint8_t *g, uint8_t *b)
 {
+    if (world_crown_colour(plyr_idx)) return false;
     if (!colours_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || undead_keeper(plyr_idx))
         return false;
     if (plyr_idx == my_player_number)
@@ -271,6 +273,7 @@ TbBool world_display_colour_rgb(PlayerNumber plyr_idx, uint8_t *r, uint8_t *g, u
 
 unsigned char world_display_colour(PlayerNumber plyr_idx)
 {
+    if (world_crown_colour(plyr_idx)) return world_crown_colour(plyr_idx);
     if (undead_keeper(plyr_idx))
         return 7;
     if (!colours_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))

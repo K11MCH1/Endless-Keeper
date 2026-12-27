@@ -56,6 +56,10 @@
 
 #include "world_stream.h"
 #include "world_setpiece.h"
+#include "world_undead.h"
+#include "world_vault.h"
+#include "map_blocks.h"
+#include "world_crowns.h"
 #include "world_gen.h"
 #include "world_forest.h"
 #include "world_genahead.h"
@@ -123,6 +127,7 @@ struct ShItem {
 enum ShGateFlags { ShG_Breach = 0x01, ShG_Heart = 0x02, ShG_Decor = 0x04 };
 
 struct OpPlan {
+    uint8_t archive_x, archive_y, ward_x, ward_y, scholars;
     struct ShApproach approach;
     struct ShGoal goal[SH_GOALS];
     uint8_t goals, ritual, commander, bell;
@@ -172,6 +177,10 @@ struct ShMission {
     uint16_t hp[SH_GOALS], elapsed;
     uint8_t ready, runner, rang, started, invader, blessed, avatar, freed, corrupted, resolved;
 };
+struct ShArchive {
+    uint8_t enabled, lift;
+    uint16_t hp;
+};
 struct ShDefence {
     int32_t dawn;
     double budget, spent;
@@ -181,6 +190,7 @@ struct ShDefence {
     uint8_t rank[SH_SLOTS], count, grade, fixed, last_upper, growing;
     uint8_t doors[64], traps[SH_MAX_TRAPS];
     struct ShMission mission;
+    struct ShArchive archive;
 };
 #pragma pack()
 
@@ -2123,6 +2133,8 @@ static TbBool sh_inner_door(const struct OpPlan *p, int x, int y)
     return p->goals && sh_at(p,x,y)==OpC_Door && abs(p->hx-x)+abs(p->hy-y)==3+p->tier/2;
 }
 
+#include "world_archive.inc"
+
 static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, struct OpPlan *p)
 {
     static struct ShLayout layout;
@@ -2254,6 +2266,7 @@ static TbBool sh_build(const struct OpState *st, const struct WgStructRef *ref, 
     }
     op_turn(p,dir,mirror);
     sh_exits(p,p->x0,p->y0);
+    if (fort && st->defence.archive.enabled) archive_plan(p,sh_seed(st));
     /* Never draw outside the reserved reach. The shore itself is diggable. */
     for (int i=0; i<p->nexits; ++i) p->exlen[i] = min(p->exlen[i],2);
     if (world_gen_version()>=WG_BLEND_VERSION) p->exlen[0]=0; /* the approach owns the front */
@@ -2270,7 +2283,7 @@ static int sh_clear_site(void *ctx, const struct WgStructRef *fort, int64_t x, i
 {
     const int margin = fort || world_gen_version()>=WG_BLEND_VERSION ? 0 : OP_MARGIN;
     const int r = a + margin;
-    if (!wg_stronghold_clear(world_generator(),fort,x,y,a,margin) || world_stamps_overlap(x-r,y-r,x+r,y+r))
+    if (world_crown_reserved(x, y, r) || world_eclipse_reserved(x, y, r) || !wg_stronghold_clear(world_generator(),fort,x,y,a,margin) || world_stamps_overlap(x-r,y-r,x+r,y+r))
         return false;
     if (!fort)
         return !world_setpiece_in_box(x-r,y-r,x+r,y+r) && !sh_fortress_in_box(x-r,y-r,x+r,y+r);
@@ -2304,6 +2317,8 @@ static void sh_choose_site(struct OpState *st, const struct WgStructRef *ref)
     st->cx = site.cx;
     st->cy = site.cy;
     st->tier = site.tier;
+    if (ref && world_circle_at_world(st->cx,st->cy) >= 6 && get_id(creature_desc,"ARCANALOTH") > 0)
+        st->defence.archive = (struct ShArchive){.enabled=1, .hp=UD_EYE_HP};
     const struct WgaSite inputs = sh_site_inputs(st);
     wga_request_ground(&inputs);
 }
@@ -2805,7 +2820,7 @@ static int wf_outpost_clear(void *ctx, const struct WgStructRef *fort, int64_t x
     (void)ctx;
     const int margin = fort || world_gen_version() >= WG_BLEND_VERSION ? 0 : OP_MARGIN;
     const int r = a + margin;
-    if (!wg_stronghold_clear(world_generator(), fort, x, y, a, margin) || world_stamps_overlap(x - r, y - r, x + r, y + r))
+    if (world_crown_reserved(x, y, r) || world_eclipse_reserved(x, y, r) || !wg_stronghold_clear(world_generator(), fort, x, y, a, margin) || world_stamps_overlap(x - r, y - r, x + r, y + r))
         return 0;
     if (!fort)
         return !world_setpiece_in_box(x - r, y - r, x + r, y + r) && !sh_fortress_in_box(x - r, y - r, x + r, y + r);
@@ -3146,6 +3161,7 @@ TbBool world_outpost_nearest(int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, i
 
 void world_outposts_reset(void)
 {
+    archive_eye_count=0;
     sh_late_n = 0;
     sh_ntargets=0;
     game.sh_reports = 0;
@@ -3940,7 +3956,12 @@ void world_outposts_turn(void)
 {
     if (!world_mode_active()) return;
     if (sh_new()) sh_rescue_turn();
-    if (game.play_gameturn%8!=3) return;
+    if (game.play_gameturn%8!=3)
+    {
+        archive_targets();
+        return;
+    }
+    archive_eye_count=0;
     if (sh_new())
     {
         game.sh_reports=0;
@@ -3957,6 +3978,7 @@ void world_outposts_turn(void)
                     loaded=world_engine_slab(st->cx+min(i,r),st->cy+min(j,r),&sx,&sy);
             if (!loaded) continue;
             const struct OpPlan *p=op_plan_of(st);
+            if (p && p->scholars) archive_turn(p,st);
             if (p && st->defence.mission.resolved)
             {
                 for (int i=0; i<p->goals; ++i)
@@ -4358,6 +4380,23 @@ TbBool world_stronghold_test_cleared(int64_t cx, int64_t cy)
     return false;
 }
 
+int world_archive_test_site(int64_t x,int64_t y,int64_t *cx,int64_t *cy,int64_t *gx,int64_t *gy,int64_t *wx,int64_t *wy)
+{
+    struct WgStructRef refs[96];
+    const int n=wg_structures_in(world_generator(),x-1200,y-1200,x+1200,y+1200,1u<<WgT_Fortress,refs,96);
+    for (int i=0; i<n && i<96; ++i)
+    {
+        if (world_circle_at_world(refs[i].origin_x,refs[i].origin_y)<6) continue;
+        const struct OpPlan *p=op_plan_of(ft_decide(&refs[i],INT32_MIN,INT32_MIN));
+        if (!p || !p->scholars) continue;
+        *cx=p->x0+p->n/2; *cy=p->y0+p->n/2;
+        *gx=p->x0+p->archive_x; *gy=p->y0+p->archive_y;
+        *wx=p->x0+p->ward_x; *wy=p->y0+p->ward_y;
+        return p->scholars;
+    }
+    return 0;
+}
+
 TbBool world_stronghold_test_target(int family, int64_t wx, int64_t wy, int64_t *x0, int64_t *y0, int *n, int64_t *gx,
     int64_t *gy, int64_t *ex, int64_t *ey, int *tier)
 {
@@ -4439,6 +4478,7 @@ struct OpSaved2 {
     uint16_t gates_done;
 };
 #pragma pack()
+#define OP_SAVE_ARCHIVE 0x08000000u
 #define OP_SAVE_MISSION 0x10000000u
 #define OP_SAVE_DEFENCE 0x20000000u
 #define OP_SAVE_V2 0x80000000u
@@ -4451,7 +4491,7 @@ size_t world_outposts_save_size(void)
 
 void world_outposts_save(uint8_t *buf)
 {
-    const uint32_t n = (uint32_t)op_state_count | OP_SAVE_V2 | (sh_new() ? OP_SAVE_DEFENCE | OP_SAVE_MISSION : 0u) | (op_on ? 0u : OP_SAVE_OUTPOSTS_OFF);
+    const uint32_t n = (uint32_t)op_state_count | OP_SAVE_V2 | (sh_new() ? OP_SAVE_DEFENCE | OP_SAVE_MISSION | OP_SAVE_ARCHIVE : 0u) | (op_on ? 0u : OP_SAVE_OUTPOSTS_OFF);
     memcpy(buf, &n, 4);
     buf += 4;
     for (int i = 0; i < op_state_count; i++)
@@ -4480,9 +4520,10 @@ TbBool world_outposts_load(const uint8_t *buf, size_t len)
     {
         const TbBool on = !(n & OP_SAVE_OUTPOSTS_OFF);
         const TbBool extra=(n & OP_SAVE_DEFENCE)!=0;
-        const size_t size=(n & OP_SAVE_MISSION) ? sizeof(struct ShDefence) : offsetof(struct ShDefence,mission);
+        const size_t size=(n & OP_SAVE_ARCHIVE) ? sizeof(struct ShDefence) :
+            (n & OP_SAVE_MISSION) ? offsetof(struct ShDefence,archive) : offsetof(struct ShDefence,mission);
         const size_t stride=sizeof(struct OpSaved2)+(extra ? size : 0);
-        n &= ~(OP_SAVE_V2 | OP_SAVE_OUTPOSTS_OFF | OP_SAVE_DEFENCE | OP_SAVE_MISSION);
+        n &= ~(OP_SAVE_V2 | OP_SAVE_OUTPOSTS_OFF | OP_SAVE_DEFENCE | OP_SAVE_MISSION | OP_SAVE_ARCHIVE);
         if (n > (len - 4) / stride)
             return false;
         for (uint32_t i = 0; i < n; i++)
@@ -4502,6 +4543,8 @@ TbBool world_outposts_load(const uint8_t *buf, size_t len)
             if (extra)
             {
                 memcpy(&st->defence,buf+4+(size_t)i*stride+sizeof(s),size);
+                if (st->defence.archive.enabled > 1 || st->defence.archive.lift > 5 ||
+                    st->defence.archive.hp > UD_EYE_HP) return false;
                 const struct ShMission *m=&st->defence.mission;
                 if (m->runner>SH_SLOTS || m->freed>2 || m->elapsed>SH_CHANT || m->corrupted>PLAYERS_COUNT ||
                     m->invader>=PLAYERS_COUNT || m->blessed>1 || m->resolved>1 || m->avatar>1) return false;
