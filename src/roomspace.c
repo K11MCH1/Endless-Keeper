@@ -1211,10 +1211,10 @@ void update_roomspaces()
     }
 }
 
-static int get_roomspace_size_input(void)
+static int get_roomspace_size_input(int limit)
 {
     if (is_game_key_pressed(Gkey_RoomSpaceIncSize, false, true)) {
-        if (local_state.roomspace_size < MAX_USER_ROOMSPACE_WIDTH) {
+        if (local_state.roomspace_size < limit) {
             local_state.roomspace_size++;
         }
     } else if (is_game_key_pressed(Gkey_RoomSpaceDecSize, false, true) && local_state.roomspace_size > MIN_USER_ROOMSPACE_WIDTH) {
@@ -1226,7 +1226,7 @@ static int get_roomspace_size_input(void)
 static void process_box_roomspace_inputs(struct Packet *pckt)
 {
     if (is_game_key_pressed(Gkey_SquareRoomSpace, false, true)) {
-        set_packet_action(pckt, PckA_SetRoomspaceMan, get_roomspace_size_input(), 0, 0, 0);
+        set_packet_action(pckt, PckA_SetRoomspaceMan, get_roomspace_size_input(MAX_USER_ROOMSPACE_WIDTH), 0, 0, 0);
     } else {
         local_state.roomspace_size = DEFAULT_USER_ROOMSPACE_WIDTH;
         int size = numpad_to_value(false);
@@ -1287,21 +1287,13 @@ void process_sell_roomspace_inputs(PlayerNumber plyr_idx)
 
 static int get_dig_highlight_size_input(void)
 {
-    const int lim = active_highlight_limit();
-    if (last_ctrl_dig_size > lim) {
-        last_ctrl_dig_size = lim;
-    }
-    if (last_ctrl_dig_size < MIN_USER_ROOMSPACE_WIDTH) {
-        last_ctrl_dig_size = DEFAULT_USER_ROOMSPACE_WIDTH;
-    }
-    if (is_game_key_pressed(Gkey_RoomSpaceIncSize, false, true)) {
-        if (last_ctrl_dig_size < lim) {
-            last_ctrl_dig_size++;
-        }
-    } else if (is_game_key_pressed(Gkey_RoomSpaceDecSize, false, true) && (last_ctrl_dig_size > MIN_USER_ROOMSPACE_WIDTH)) {
-        last_ctrl_dig_size--;
-    }
-    local_state.roomspace_size = last_ctrl_dig_size;
+    /* TouchBridge holds the square key and writes the second finger's width
+       directly. A cached Ctrl size must never overwrite that live input. */
+    const int limit = active_highlight_limit();
+    if (local_state.roomspace_size < MIN_USER_ROOMSPACE_WIDTH)
+        local_state.roomspace_size = last_ctrl_dig_size;
+    local_state.roomspace_size = clamp(local_state.roomspace_size, MIN_USER_ROOMSPACE_WIDTH, limit);
+    last_ctrl_dig_size = get_roomspace_size_input(limit);
     return last_ctrl_dig_size;
 }
 
@@ -1333,7 +1325,8 @@ void process_highlight_roomspace_inputs(PlayerNumber plyr_idx)
             return;
         }
     }
-    local_state.roomspace_size = DEFAULT_USER_ROOMSPACE_WIDTH;
+    /* Restore the last square for the next Ctrl press, after the gesture ends. */
+    local_state.roomspace_size = min(last_ctrl_dig_size, active_highlight_limit());
     if (reset_roomspace) {
         if (left_button_held && local_cursor_is_locked()) {
             /* Keep the active rectangular drag alive if Shift is released just before LMB. */

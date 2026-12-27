@@ -92,6 +92,7 @@
 #include "kfx/renderer/RendererCosts.h"
 #include "ui_edit.h"
 #include "front_input.h"
+#include "roomspace.h"
 #include "bflib_keybrd.h"
 #include "bflib_mouse.h"
 #include "bflib_guibtns.h"
@@ -3565,6 +3566,73 @@ static struct Thing *rt_make_one(PlayerNumber p, const char *kind, int level, in
     if (!thing_is_invalid(c) && (level > 1))
         init_creature_level(c, (CrtrExpLevel)(level - 1));
     return c;
+}
+
+/* Mirror TouchBridge's deferred dig hold: the size finger updates the live
+ * width while the square key stays down. Only lifting the anchor sends a click. */
+static void rt_digresize_server(void)
+{
+    const PlayerNumber p = rt_human();
+    MapSlabCoord x, y;
+    if (p < 0 || !rt_heart_slab(p, &x, &y)) return;
+    x += 4;
+    if (game.play_gameturn == 90)
+    {
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -2; dx <= 2; dx++)
+            {
+                rt_slab(game.neutral_player_num, x+dx, y+dy, SlbT_EARTH);
+                set_slab_explored(p, x+dx, y+dy);
+            }
+    }
+    if (game.play_gameturn < 150) return;
+    int marked = 0;
+    for (int dy = -2; dy <= 2; dy++)
+        for (int dx = -2; dx <= 2; dx++)
+            marked += find_from_task_list_by_slab(p, x+dx, y+dy) >= 0;
+    if (game.play_gameturn == 150)
+        rt_check("deferred", marked == 0, "%d slabs marked during preview", marked);
+    if (marked || game.play_gameturn >= 225)
+    {
+        rt_check("dig_square", marked == 9, "%d slabs marked on release, expected 3x3", marked);
+        rt_done();
+    }
+}
+
+static void rt_digresize_client(void)
+{
+    static struct TbPoint none;
+    const GameTurn turn = game.play_gameturn;
+    if (turn < 110) return;
+    const struct Thing *heart = find_players_dungeon_heart(my_player_number);
+    if (!thing_exists(heart)) return;
+    struct Coord3d pos = heart->mappos;
+    pos.x.val += 4 * STL_PER_SLB * COORD_PER_STL;
+    pos.z.val = 3 * COORD_PER_STL;
+    int32_t x, y;
+    if (!map_to_screen(&pos, &x, &y)) return;
+    LbMouseSetPositionInitial(x/max(1,pixel_size), y/max(1,pixel_size));
+    const struct UserState *u = get_local_user_state_prediction();
+    lbKeyOn[KC_LCONTROL] = turn < 190;
+    if (turn < 175)
+        local_state.roomspace_size = turn < 130 ? 5 : turn < 150 ? 8 : 3;
+    if (turn == 125 || turn == 145 || turn == 170)
+    {
+        const int expected = turn == 125 ? 5 : turn == 145 ? 8 : 3;
+        rt_check(turn == 125 ? "hold" : turn == 145 ? "grow" : "shrink",
+            u->roomspace_highlight_mode == roomspace_detection_mode &&
+            u->roomspace_width == expected && u->roomspace_height == expected,
+            "wanted %d, got %dx%d, mode %d, cursor %d", expected, u->roomspace_width,
+            u->roomspace_height, u->roomspace_highlight_mode, u->primary_cursor_state);
+    }
+    if (turn == 180) mouseControl(MActn_LBUTTONDOWN, &none);
+    if (turn == 183) mouseControl(MActn_LBUTTONUP, &none);
+    if (turn == 205)
+    {
+        rt_check("release", u->roomspace_highlight_mode != roomspace_detection_mode,
+            "mode after release %d", u->roomspace_highlight_mode);
+        rt_done();
+    }
 }
 
 /* Use the dungeon mouse and modifier, including the release after Shift comes up. */
@@ -15348,6 +15416,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"cubewall", rt_cube_wall, NULL, NULL},
     {"earthwalk", rt_earth_walk, NULL, NULL},
     {"ghostcircle", rt_ghost_circle, NULL, NULL},
+    {"digresize", rt_digresize_server, rt_digresize_client, NULL},
     {"shiftpossess", rt_shift_server, rt_shift_client, NULL},
     {"poseye", rt_poseye_server, rt_poseye_client, NULL},
     {"flyingmelee", rt_flying_melee, NULL, NULL},
