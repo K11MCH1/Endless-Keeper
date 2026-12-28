@@ -21,10 +21,10 @@ class LinuxUpdate(unittest.TestCase):
             file.parent.mkdir(exist_ok=True)
             file.write_text("old")
 
-    def archive(self, *names):
+    def archive(self, *names, binary="endlesskeeper"):
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode="w:gz") as tar:
-            for name in ("endlesskeeper", *names):
+            for name in (binary, *names):
                 entry = tarfile.TarInfo(name)
                 entry.size = 3
                 entry.mode = 0o755
@@ -37,12 +37,12 @@ class LinuxUpdate(unittest.TestCase):
             tar.addfile(library)
         return data.getvalue()
 
-    def apply(self, data, pieces=False, digest=None):
+    def apply(self, data, pieces=False, digest=None, keep_launcher=False):
         response = io.BytesIO(data)
         response.headers = {"Content-Length": str(len(data))}
         digest = digest or "sha256:" + hashlib.sha256(data).hexdigest()
         with patch.object(updater, "request", return_value=response) as request, patch.object(updater.signal, "signal"):
-            updater.install(self.game, updater.DOWNLOAD + "tag/file", digest, pieces)
+            updater.install(self.game, updater.DOWNLOAD + "tag/file", digest, pieces, keep_launcher)
             return request.call_count
 
     def test_game(self):
@@ -52,6 +52,24 @@ class LinuxUpdate(unittest.TestCase):
         self.assertEqual((self.game / "endlesskeeper").read_text(), "new")
         self.assertTrue((self.game / "ek-launcher").stat().st_mode & 0o111)
         self.assertTrue((self.game / "lib/libtest.so").is_file())
+
+    def test_switch_keeps_launcher_and_player_files(self):
+        names = ("ek-launcher", "ek-launcher-data/update_linux.py", "ek-header.png",
+                 "save/world", "endlesskeeper-launcher.cfg", "keeperfx.cfg")
+        for name in names:
+            file = self.game / name
+            file.parent.mkdir(exist_ok=True)
+            file.write_text("old")
+        self.apply(self.archive(*names), keep_launcher=True)
+        for name in names:
+            self.assertEqual((self.game / name).read_text(), "old")
+        self.assertEqual((self.game / "endlesskeeper").read_text(), "new")
+
+    def test_legacy_game(self):
+        self.apply(self.archive("keeperfx_hvlog", binary="keeperfx"), keep_launcher=True)
+        for name in ("endlesskeeper", "endlesskeeper_hvlog"):
+            self.assertEqual((self.game / name).read_text(), "new")
+        self.assertFalse((self.game / "keeperfx").exists())
 
     def test_first_install_includes_defaults(self):
         (self.game / "keeperfx.cfg").unlink()

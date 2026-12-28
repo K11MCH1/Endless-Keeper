@@ -1,0 +1,101 @@
+name: Multiplayer Alpha builds
+on:
+  push:
+    branches: [alpha]
+    paths-ignore: ['**.md', 'docs/**']
+
+permissions:
+  contents: read
+
+# Run only in the distribution repo. The normal release workflow and its
+# version tags remain independent of this single, append-only prerelease.
+jobs:
+  build:
+    if: github.repository == 'K11MCH1/Endless-Keeper' && github.ref == 'refs/heads/alpha'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        platform: [windows, linux]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Name the build
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(sed -n 's/^#define BaseVersion *"\(.*\)"/\1/p' installer/endless-keeper.iss | tr -d '\r')
+          [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # The multiplayer branch starts at Beta 41. Run numbers never reuse main patch tags.
+          number="41.$GITHUB_RUN_NUMBER"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "file=endless-keeper-${base//./_}-$number-Alpha" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/build-package
+        if: matrix.platform == 'windows'
+        with:
+          part: all
+          output: rel/both.7z
+          stage: Alpha
+          release: ${{ steps.version.outputs.number }}
+      - name: Prepare the Windows launcher patch
+        if: matrix.platform == 'windows'
+        env:
+          FILE: ${{ steps.version.outputs.file }}
+        run: |
+          set -euo pipefail
+          mkdir -p stage artifacts
+          7z x rel/both.7z -ostage >/dev/null
+          cd stage
+          for f in ek-launcher.exe EndlessKeeper.exe x64/EndlessKeeper.exe SDL3.dll x64/SDL3.dll; do test -s "$f"; done
+          7z a -tzip -mx=7 "../artifacts/$FILE-patch.zip" . >/dev/null
+      - uses: ./.github/actions/build-linux
+        if: matrix.platform == 'linux'
+        with:
+          stage: Alpha
+          release: ${{ steps.version.outputs.number }}
+          output: artifacts/${{ steps.version.outputs.file }}-linux_x86_64.tar.gz
+      - uses: actions/upload-artifact@v6
+        with:
+          name: alpha-${{ matrix.platform }}
+          path: artifacts/endless-keeper-*
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: alpha-*
+          merge-multiple: true
+          path: packages
+      - name: Append builds without changing Latest or replacing previous versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh release view alpha-builds >/dev/null 2>&1; then
+            gh release create alpha-builds --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Multiplayer Alpha builds" \
+              --notes "Test builds from alpha. Back up saves and use the same build on all peers." \
+              || gh release view alpha-builds >/dev/null
+          fi
+          for file in packages/*-Alpha-patch.zip packages/*-Alpha-linux_x86_64.tar.gz; do
+            test -s "$file"
+            name=${file##*/}
+            [[ "$name" == *"-41.$GITHUB_RUN_NUMBER-Alpha-"* ]]
+            # Allow retrying an interrupted upload, never overwrite a published package.
+            digest=$(gh api "repos/$GH_REPO/releases/tags/alpha-builds" --jq .id |
+              xargs -I ID gh api --paginate "repos/$GH_REPO/releases/ID/assets?per_page=100" \
+                --jq ".[] | select(.name == \"$name\") | .digest")
+            if [[ -n "$digest" ]]; then
+              test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            else
+              gh release upload alpha-builds "$file#$name ($GITHUB_SHA)"
+            fi
+          done

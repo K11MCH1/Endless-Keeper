@@ -16,6 +16,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <system_error>
+#include <set>
+#include <limits>
 
 namespace fs = std::filesystem;
 
@@ -50,7 +52,11 @@ std::vector<int> version_numbers(const std::string &text)
         {
             int n = 0;
             while ((i < text.size()) && isdigit((unsigned char)text[i]))
-                n = n * 10 + (text[i++] - '0');
+            {
+                const int digit = text[i++] - '0';
+                if (n > (std::numeric_limits<int>::max() - digit) / 10) return {};
+                n = n * 10 + digit;
+            }
             v.push_back(n);
         } else
             i++;
@@ -251,17 +257,23 @@ bool ends_with(const std::string &s, const char *tail)
     return (s.size() >= n) && (_stricmp(s.c_str() + s.size() - n, tail) == 0);
 }
 
-#ifdef _WIN32
-/** The patch of a release: the files to lay over an Endless Keeper folder (a zip first: every Windows can unpack one). */
+/* Ignore setup, set pieces and packages for other platforms. */
 const ReleaseAsset *patch_asset(const Release &rel)
 {
-    for (const char *tail : {"-patch.zip", ".zip", ".7z"})
+#ifdef _WIN32
+    const char *tails[] = {"-patch.zip", "-patch.7z", "-Alpha.7z"};
+#else
+    const char *tails[] = {"-linux_x86_64.tar.gz"};
+#endif
+    for (const char *tail : tails)
         for (const ReleaseAsset &a : rel.assets)
-            if (ends_with(a.name, tail) && (a.name.find("Setup") == std::string::npos))
+            if (a.name.rfind("endless-keeper-", 0) == 0 && ends_with(a.name, tail)
+                && a.name.find("setpieces") == std::string::npos)
                 return &a;
     return nullptr;
 }
 
+#ifdef _WIN32
 /** What an update leaves alone: the player's settings and saves. */
 bool keep_players_own(const fs::path &rel, const fs::path &dest)
 {
@@ -310,45 +322,103 @@ bool http_download(const std::string &url, const std::wstring &file, const std::
 }
 
 #endif
+static bool read_pages(const std::string &url, const std::function<bool(const JVal &)> &visit, std::string &why)
+{
+    for (int page = 1; ; ++page)
+    {
+        std::string text;
+        if (!http_get(url + "?per_page=100&page=" + std::to_string(page), text, why)) return false;
+        JVal root;
+        if (!json_parse(text, root) || root.t != JVal::Arr || root.a.size() > 100)
+        {
+            why = "the release list could not be read";
+            return false;
+        }
+        bool advanced = false;
+        for (const auto &item : root.a)
+            if (item.t == JVal::Obj && visit(item)) advanced = true;
+        if (root.a.size() < 100) return true;
+        if (!advanced)
+        {
+            why = "the release list repeated a page";
+            return false;
+        }
+    }
+}
+
+static ReleaseAsset read_asset(const JVal &a)
+{
+    return {a.str("name"), a.str("browser_download_url"), a.str("digest"), a.inum("size")};
+}
+
+static bool trusted_patch(Release &r, const std::string &base)
+{
+    const auto *a = patch_asset(r);
+    if (!a) return false;
+    r.download_bytes = a->size;
+    return a->name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == std::string::npos
+        && a->url == base + "/" + a->name && a->size > 0
+        && a->digest.size() == 71 && a->digest.rfind("sha256:", 0) == 0
+        && a->digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos;
+}
+
 bool fetch_releases(const std::string &repo, std::vector<Release> &out, std::string &why)
 {
-    std::string text;
-    if (!http_get("https://api.github.com/repos/" + repo + "/releases?per_page=30", text, why))
-        return false;
-    JVal root;
-    if (!json_parse(text, root) || (root.t != JVal::Arr))
-    {
-        why = "the release list could not be read";
-        return false;
-    }
-    out.clear();
-    for (const JVal &r : root.a)
-    {
-        if ((r.t != JVal::Obj) || r.boolean("draft"))
-            continue;
+    const std::string api = "https://api.github.com/repos/" + repo + "/releases";
+    const std::string download = "https://github.com/" + repo + "/releases/download/";
+    std::set<std::string> tags;
+    long long holder = 0;
+    std::vector<Release> list;
+    if (!read_pages(api, [&](const JVal &r) {
         Release rel;
         rel.tag = r.str("tag_name");
+        if (rel.tag.empty() || !tags.insert(rel.tag).second) return false;
+        if (r.boolean("draft")) return true;
+        if (rel.tag == "alpha-builds")
+        {
+            holder = r.inum("id");
+            return true;
+        }
+        rel.version = version_numbers(rel.tag);
+        if (rel.tag.front() != 'v' || rel.version.size() < 4) return true;
         rel.title = r.str("name");
-        if (rel.title.empty())
-            rel.title = rel.tag;
+        if (rel.title.empty()) rel.title = rel.tag;
         rel.url = r.str("html_url");
         rel.body = r.str("body");
         rel.date = r.str("published_at").substr(0, 10);
-        rel.version = version_numbers(rel.tag);
         const JVal *assets = r.get("assets");
-        if ((assets != nullptr) && (assets->t == JVal::Arr))
-            for (const JVal &a : assets->a)
-            {
-                ReleaseAsset as;
-                as.name = a.str("name");
-                as.url = a.str("browser_download_url");
-                as.digest = a.str("digest");
-                as.size = a.inum("size");
-                rel.assets.push_back(as);
-            }
-        out.push_back(rel);
-    }
-    std::stable_sort(out.begin(), out.end(), [](const Release &a, const Release &b) { return version_newer(a.version, b.version); });
+        if (assets && assets->t == JVal::Arr)
+            for (const auto &a : assets->a) rel.assets.push_back(read_asset(a));
+        if (trusted_patch(rel, download + rel.tag)) list.push_back(std::move(rel));
+        return true;
+    }, why)) return false;
+
+    /* One prerelease holds the CI archives. Its embedded asset array may be incomplete. */
+    std::set<std::string> names;
+    if (holder > 0 && !read_pages(api + "/" + std::to_string(holder) + "/assets", [&](const JVal &a) {
+        Release rel;
+        rel.assets.push_back(read_asset(a));
+        const std::string &name = rel.assets.front().name;
+        if (!names.insert(name).second) return false;
+        if (!trusted_patch(rel, download + "alpha-builds")) return true;
+        const size_t end = name.find("-Alpha-");
+        const size_t start = sizeof("endless-keeper-") - 1;
+        if (end == std::string::npos || end <= start) return true;
+        std::string version = name.substr(start, end - start);
+        if (version.find_first_not_of("0123456789._-") != std::string::npos) return true;
+        std::replace(version.begin(), version.end(), '_', '.');
+        rel.version = version_numbers(version);
+        if (rel.version.size() != 5) return true;
+        rel.alpha = true;
+        rel.tag = "alpha-" + version;
+        rel.title = "Endless Keeper " + version + " Alpha";
+        rel.url = "https://github.com/" + repo + "/releases/tag/alpha-builds";
+        rel.date = a.str("created_at").substr(0, 10);
+        if (tags.insert(rel.tag).second) list.push_back(std::move(rel));
+        return true;
+    }, why)) return false;
+    std::stable_sort(list.begin(), list.end(), [](const Release &a, const Release &b) { return version_newer(a.version, b.version); });
+    out.swap(list);
     return true;
 }
 
@@ -451,10 +521,16 @@ bool install_release(const Release &rel, const std::wstring &game_dir, const std
         return false;
     std::error_code ec;
     wchar_t tmp[MAX_PATH];
-    GetTempPathW(MAX_PATH, tmp);
-    const fs::path work = fs::path(tmp) / L"EndlessKeeperUpdate";
-    fs::remove_all(work, ec);
-    fs::create_directories(work / L"files", ec);
+    const DWORD length = GetTempPathW(MAX_PATH, tmp);
+    if (!length || length >= MAX_PATH) { why = "no temporary folder"; return false; }
+    const fs::path work = fs::path(tmp) / (L"EndlessKeeperUpdate-" + std::to_wstring(GetCurrentProcessId())
+        + L"-" + std::to_wstring(GetTickCount()));
+    if (!fs::create_directory(work, ec)) { why = "could not create the update folder"; return false; }
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code err; fs::remove_all(path, err); }
+    } cleanup{work};
+    if (!fs::create_directory(work / L"files", ec)) { why = "could not stage the update"; return false; }
     const fs::path archive = work / ((asset != nullptr) ? widen(asset->name) : fs::path(local_package).filename().wstring());
     progress("Downloading", 0.0f);
     if (asset == nullptr)
@@ -520,73 +596,115 @@ bool install_release(const Release &rel, const std::wstring &game_dir, const std
         if ((dirs == 1) && (files == 0))
             root = only;
     }
-    if (!fs::exists(root / L"EndlessKeeper.exe", ec) && !fs::exists(root / L"keeperfx.exe", ec))
+    const bool legacy = !fs::exists(root / L"ek-launcher.exe", ec) && fs::is_regular_file(root / L"keeperfx.exe", ec);
+    if (!legacy && !fs::is_regular_file(root / L"EndlessKeeper.exe", ec))
     {
         why = "the update doesn't look like an Endless Keeper patch";
         return false;
     }
-    progress("Installing", 1.0f);
-    std::vector<fs::path> files;
-    for (const fs::directory_entry &e : fs::recursive_directory_iterator(root, ec))
-        if (e.is_regular_file())
-            files.push_back(e.path());
-    bool self_moved = false;
-    const fs::path self(self_exe), self_old = fs::path(self_exe + L".old");
-    size_t n = 0;
-    for (const fs::path &src : files)
+    const fs::path game(game_dir);
+    struct Change { fs::path src, dest, backup; };
+    std::vector<Change> changes;
+    const std::wstring suffix = L".old-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount());
+    bool wide = false;
+    try
     {
-        const fs::path rel_path = fs::relative(src, root, ec), dest = fs::path(game_dir) / rel_path;
-        progress("Installing", (float)(++n) / (float)files.size());
-        if (keep_players_own(rel_path, dest))
-            continue;
-        fs::create_directories(dest.parent_path(), ec);
-        /* After an earlier update in this session the running image is already
-           .old. Leave it there and overwrite the inactive launcher normally. */
-        if (!self_moved && fs::equivalent(dest, self, ec) &&
-            (DeleteFileW(self_old.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND))
+        for (const auto &e : fs::recursive_directory_iterator(root))
         {
-            if (!MoveFileExW(self.c_str(), self_old.c_str(), MOVEFILE_REPLACE_EXISTING))
+            if (e.is_symlink()) { why = "unexpected link in the patch"; return false; }
+            if (!e.is_regular_file()) continue;
+            fs::path path = e.path().lexically_relative(root);
+            // Through 18.1 EndlessKeeper.exe was the launcher, keeperfx.exe the actual game.
+            if (legacy)
             {
-                why = "the launcher could not make room for its new version";
+                if (!_wcsicmp(path.filename().c_str(), L"EndlessKeeper.exe")) continue;
+                if (migrate_bridge_file(path.wstring())) path.replace_filename(L"EndlessKeeper.exe");
+                if (!_wcsicmp(path.filename().c_str(), L"keeperfx_hvlog.exe")) path.replace_filename(L"EndlessKeeper_hvlog.exe");
+            }
+            const auto dest = game / path;
+            if (keep_players_own(path, dest)) continue;
+            if (rel.keep_launcher && (!_wcsicmp(path.c_str(), L"ek-launcher.exe") || fs::equivalent(dest, self_exe, ec)))
+                continue;
+            if (!_wcsicmp(path.c_str(), L"x64\\EndlessKeeper.exe")) wide = true;
+            for (auto p = dest; p != game && p.has_relative_path(); p = p.parent_path())
+            {
+                const DWORD attr = GetFileAttributesW(p.c_str());
+                if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT))
+                {
+                    why = "the update would replace a linked file or folder";
+                    return false;
+                }
+            }
+            changes.push_back({e.path(), dest, {}});
+        }
+        // A 32-bit-only build must not start the previous build's 64-bit executable.
+        const auto x64 = game / L"x64" / L"EndlessKeeper.exe";
+        if (!wide && fs::is_regular_file(x64))
+        {
+            if (GetFileAttributesW(x64.parent_path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)
+            {
+                why = "the x64 folder is linked";
                 return false;
             }
-            self_moved = true;
-        }
-        /* (Windows' own copy: the library's would not write over a file that is there) */
-        SetFileAttributesW(dest.c_str(), FILE_ATTRIBUTE_NORMAL);
-        bool copied = CopyFileW(src.c_str(), dest.c_str(), FALSE) != 0;
-        if (!copied)
-        {
-            /* in use (a DLL this launcher has loaded): renamed out of the way like the launcher itself; the launcher's
-               next start removes what is listed in endlesskeeper-launcher.old */
-            const fs::path aside = fs::path(dest.wstring() + L".old");
-            DeleteFileW(aside.c_str());
-            if (MoveFileExW(dest.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING))
-            {
-                copied = CopyFileW(src.c_str(), dest.c_str(), FALSE) != 0;
-                if (copied)
-                {
-                    FILE *list = _wfopen((fs::path(game_dir) / L"endlesskeeper-launcher.old").c_str(), L"a");
-                    if (list != nullptr)
-                    {
-                        fputs(narrow(fs::relative(aside, game_dir, ec).wstring()).c_str(), list);
-                        fputc(10, list);
-                        fclose(list);
-                    }
-                } else
-                    MoveFileExW(aside.c_str(), dest.c_str(), 0);
-            }
-        }
-        if (!copied)
-        {
-            const unsigned long err = GetLastError();
-            if (self_moved && !fs::exists(self))
-                MoveFileExW(self_old.c_str(), self.c_str(), 0);
-            why = "could not write " + narrow(rel_path.wstring()) + " (error " + std::to_string(err) + ")";
-            return false;
+            changes.push_back({{}, x64, {}});
         }
     }
-    fs::remove_all(work, ec);
+    catch (const fs::filesystem_error &e)
+    {
+        why = e.what();
+        return false;
+    }
+    if (cancel) { why = "the update was cancelled"; return false; }
+    if (!wait_until_closed(game_dir, progress, cancel, why)) return false;
+    why.clear();
+    // Rename originals on their own volume, including in-use DLLs. Keep every original
+    // until all copies succeed so a failed switch cannot strand a mixed installation.
+    size_t done = 0;
+    for (auto &c : changes)
+    {
+        progress("Installing", (float)done / (float)changes.size());
+        fs::create_directories(c.dest.parent_path(), ec);
+        if (ec) break;
+        const DWORD attr = GetFileAttributesW(c.dest.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) break;
+        const auto backup = fs::path(c.dest.wstring() + suffix);
+        if (MoveFileW(c.dest.c_str(), backup.c_str()))
+            c.backup = backup;
+        else if (GetLastError() != ERROR_FILE_NOT_FOUND) break;
+        ++done;
+        if (!c.src.empty() && !CopyFileW(c.src.c_str(), c.dest.c_str(), TRUE))
+        {
+            const DWORD error = GetLastError();
+            if (c.backup.empty()) --done;
+            why = "could not copy " + narrow(c.dest.filename().wstring()) + " (error " + std::to_string(error) + ")";
+            break;
+        }
+    }
+    if (done != changes.size() || !why.empty())
+    {
+        if (why.empty()) why = "could not replace " + narrow(changes[done].dest.filename().wstring());
+        while (done)
+        {
+            const auto &c = changes[--done];
+            if (!c.backup.empty())
+            {
+                if (!MoveFileExW(c.backup.c_str(), c.dest.c_str(), MOVEFILE_REPLACE_EXISTING))
+                    why += "; restore " + narrow(c.backup.wstring()) + " manually";
+            }
+            else if (!c.src.empty()) DeleteFileW(c.dest.c_str());
+        }
+        return false;
+    }
+    for (const auto &c : changes)
+    {
+        if (c.backup.empty() || DeleteFileW(c.backup.c_str())) continue;
+        // A running program may still have the old DLL mapped until the next start.
+        if (FILE *list = _wfopen((game / L"endlesskeeper-launcher.old").c_str(), L"a"))
+        {
+            fprintf(list, "%s\n", narrow(c.backup.lexically_relative(game).wstring()).c_str());
+            fclose(list);
+        }
+    }
     return true;
 }
 

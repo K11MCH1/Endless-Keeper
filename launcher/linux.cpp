@@ -400,7 +400,7 @@ bool install_release(const Release &rel, const std::wstring &dir, const std::wst
             SDL_Delay(300);
         }
         std::string result;
-        return run_helper({"game", a.url, a.digest, narrow(dir)}, result, why, progress, &cancel);
+        return run_helper({rel.keep_launcher ? "switch" : "game", a.url, a.digest, narrow(dir)}, result, why, progress, &cancel);
     }
     why = "This release has no Linux x86-64 archive.";
     return false;

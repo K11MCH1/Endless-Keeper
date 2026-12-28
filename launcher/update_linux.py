@@ -17,7 +17,7 @@ import zipfile
 
 
 REPO = "K11MCH1/Endless-Keeper"
-RELEASES = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
+RELEASES = f"https://api.github.com/repos/{REPO}/releases"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download/"
 PIECES = Path("levels/endless_cfgs/setpieces/official")
 # Same pinned base and original assets as the Windows installer.
@@ -260,7 +260,7 @@ def piece_manifest(root):
     return json.dumps(files, sort_keys=True)
 
 
-def install(game, url, digest, pieces):
+def install(game, url, digest, pieces, keep_launcher=False):
     official = game / PIECES
     stamp = official / "release.sha256"
     manifest = official / "release.files"
@@ -290,6 +290,11 @@ def install(game, url, digest, pieces):
             (root / "release.sha256").write_text(digest)
             files.append((root, PIECES))
         else:
+            # Through 18.1 Linux also shipped the game under its old name.
+            if not (root / "endlesskeeper").exists() and (root / "keeperfx").is_file():
+                (root / "keeperfx").rename(root / "endlesskeeper")
+                if (root / "keeperfx_hvlog").is_file():
+                    (root / "keeperfx_hvlog").rename(root / "endlesskeeper_hvlog")
             if not (root / "endlesskeeper").is_file() or not os.access(root / "endlesskeeper", os.X_OK):
                 raise ValueError("Missing Linux game executable")
             # Bootstrapping from a release predating Linux setup must not
@@ -300,7 +305,7 @@ def install(game, url, digest, pieces):
                 if file.is_dir():
                     continue
                 rel = file.relative_to(root)
-                if keep_setup and rel.parts[0] in {"ek-launcher", "ek-launcher-data", "ek-header.png"}:
+                if (keep_launcher or keep_setup) and rel.parts[0] in {"ek-launcher", "ek-launcher-data", "ek-header.png"}:
                     continue
                 if rel.parts[0].lower() == "save" or rel.name.lower() in {
                     "endlesskeeper-launcher.cfg", "ek-launcher.cfg", "endless-keeper.ini"
@@ -320,15 +325,17 @@ def cancelled(*_):
 
 def main(args):
     signal.signal(signal.SIGTERM, cancelled)
-    if args == ["list", RELEASES]:
-        with request(RELEASES) as response:
+    if len(args) == 2 and args[0] == "list" and re.fullmatch(
+        re.escape(RELEASES) + r"(?:/[1-9][0-9]*/assets)?\?per_page=100&page=[1-9][0-9]*", args[1]
+    ):
+        with request(args[1]) as response:
             data = response.read(16 * 1024 * 1024 + 1)
             if len(data) > 16 * 1024 * 1024:
                 raise ValueError("Release list too large")
             sys.stdout.buffer.write(data)
         return
     mode, first, second, folder = args
-    if mode not in ("game", "pieces", "setup"):
+    if mode not in ("game", "switch", "pieces", "setup"):
         raise ValueError("Unknown update action")
     game = Path(folder).resolve(strict=True)
     with contextlib.ExitStack() as stack:
@@ -338,7 +345,7 @@ def main(args):
         if mode == "setup":
             setup(game, first, second == "base")
         else:
-            install(game, first, second, mode == "pieces")
+            install(game, first, second, mode == "pieces", mode == "switch")
 
 
 if __name__ == "__main__":

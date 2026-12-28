@@ -13,6 +13,9 @@ struct ReleaseAsset {
 struct Release {
     std::string tag, title, url, body, date;
     std::vector<ReleaseAsset> assets;
+    long long download_bytes = 0;
+    bool alpha = false; // Distinct from historical main builds labelled Alpha.
+    bool keep_launcher = false;
     std::vector<int> version; /* 1.4.0-6.2 -> {1, 4, 0, 6, 2} */
 };
 
@@ -35,7 +38,7 @@ bool fetch_releases(const std::string &repo, std::vector<Release> &out, std::str
  *  Server itself, ...), a name for each: an update can't replace the files of a program that runs. */
 std::vector<std::string> programs_open_in(const std::wstring &game_dir);
 /** Downloads the release's patch, checks it, unpacks it over the game folder (settings and saves are kept) and leaves the
- *  running launcher renamed to <name>.old for the new one. stage: what it is doing; while programs run out of the game
+ *  launcher intact for a branch switch or downgrade. stage: what it is doing; while programs run out of the game
  *  folder it is "Close:<name>|<name>..." and the update waits for them to be closed (or for cancel). False with why. */
 bool install_release(const Release &rel, const std::wstring &game_dir, const std::wstring &self_exe,
     const std::function<void(const char *stage, float fraction)> &progress, const std::atomic<bool> &cancel, std::string &why);

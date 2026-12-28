@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -322,7 +323,15 @@ static bool opt_32bit = false;
 enum UpdateState { UP_CHECKING, UP_FAILED, UP_LISTED, UP_INSTALLING, UP_INSTALL_FAILED, UP_INSTALLED };
 static std::mutex g_mx;             /* guards the fields below, shared with the worker threads */
 static UpdateState g_up = UP_CHECKING;
-static std::vector<Release> g_releases;
+using Catalog = std::vector<Release>;
+static std::shared_ptr<const Catalog> g_releases[2] = {std::make_shared<Catalog>(), std::make_shared<Catalog>()};
+static void set_catalog(Catalog list) // Caller holds g_mx or runs before worker startup.
+{
+    auto main = std::make_shared<Catalog>(), alpha = std::make_shared<Catalog>();
+    for (auto &r : list) (r.alpha ? alpha : main)->push_back(std::move(r));
+    g_releases[0] = main;
+    g_releases[1] = alpha;
+}
 static std::string g_up_why, g_up_stage;
 static float g_up_fraction = 0;
 static std::atomic<bool> g_cancel(false);
@@ -967,6 +976,25 @@ static void play()
 /* The game on disk can be newer than this running launcher. UI thread only. */
 static std::string g_game_title = GAME_TITLE;
 static std::vector<int> g_installed_version = version_numbers(GAME_VERSION);
+static bool g_alpha = std::string(ENDLESS_STAGE) == "Alpha", g_pinned = false;
+static Release g_target; // Freeze the selected archive through confirmation, installation and errors.
+static bool g_switch = false, g_pin_target = false, g_recorded = false;
+static bool s_alpha;
+static std::string s_tag, t_catalog, t_select;
+// An external setup or manual replacement invalidates the remembered switch.
+static std::string game_stamp()
+{
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW((g_game_dir + L"\\EndlessKeeper.exe").c_str(), GetFileExInfoStandard, &data)) return "";
+    return std::to_string(data.ftLastWriteTime.dwHighDateTime) + "-" + std::to_string(data.ftLastWriteTime.dwLowDateTime);
+#else
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(narrow(game_exe()), ec);
+    return ec ? "" : std::to_string(stamp.time_since_epoch().count());
+#endif
+}
+
 static bool t_confirm_update = false; /* update=confirm also dismisses the success box */
 static bool t_update = false;   /* test hook "update=1": the update box's Update clicks itself */
 static bool t_check = false;    /* test hook "check=1": Check for Update presses itself once the first list is in */
@@ -1004,7 +1032,7 @@ static void check_updates()
         std::lock_guard<std::mutex> lock(g_mx);
         if (ok)
         {
-            g_releases = list;
+            set_catalog(std::move(list));
             g_up = UP_LISTED;
         } else
         {
@@ -1071,7 +1099,7 @@ static void start_setpieces_download()
         std::lock_guard<std::mutex> lock(g_mx);
         g_sp_status = "Looking for the latest set pieces...";
     }
-    launch_worker([] {
+    launch_worker([branch = g_alpha, version = installed_version(), pinned = g_pinned] {
         std::vector<Release> list;
         std::string why;
         if (!fetch_releases(REPO, list, why))
@@ -1083,7 +1111,7 @@ static void start_setpieces_download()
         }
         const Release *rel = nullptr;
         for (const Release &r : list) /* (newest first) */
-            if (setpieces_asset(r) != nullptr)
+            if (r.alpha == branch && (!pinned || r.version == version) && setpieces_asset(r) != nullptr)
             {
                 rel = &r;
                 break;
@@ -1429,6 +1457,112 @@ static void experimental_settings(float foot)
     ImGui::EndTabBar();
 }
 
+static bool build_settings()
+{
+    ImGui::TextWrapped("%s %s%s", T("Current version:"), g_game_title.c_str(), g_alpha ? "" : " (main)");
+    ImGui::Spacing();
+    row_label("Branch");
+    if (ImGui::BeginCombo("##branch", s_alpha ? "Alpha" : "Beta (main)"))
+    {
+        for (bool alpha : {false, true})
+            if (ImGui::Selectable(alpha ? "Alpha" : "Beta (main)", alpha == s_alpha) && alpha != s_alpha)
+            {
+                s_alpha = alpha;
+                s_tag.clear();
+            }
+        ImGui::EndCombo();
+    }
+    std::shared_ptr<const Catalog> snapshot;
+    UpdateState up;
+    {
+        std::lock_guard<std::mutex> lock(g_mx);
+        up = g_up;
+        snapshot = g_releases[s_alpha];
+    }
+    const auto &builds = *snapshot;
+    const auto mine = installed_version();
+    const Release *chosen = builds.empty() ? nullptr : &builds.front();
+    for (const auto &r : builds)
+        if (s_tag.empty() ? (s_alpha == g_alpha && r.version == mine) : (s_tag == r.tag)) chosen = &r;
+    row_label("Version");
+    if (up != UP_LISTED) chosen = nullptr;
+    if (t_catalog == "dropdown" && t_hidden)
+    {
+        static int frame = 0;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        if (++frame <= 5) ImGui::GetIO().AddMousePosEvent(p.x + 25 * S, p.y + ImGui::GetFrameHeight() * 0.5f);
+        if (frame == 4 || frame == 5) ImGui::GetIO().AddMouseButtonEvent(0, frame == 4);
+    }
+    ImGui::BeginDisabled(!chosen);
+    if (ImGui::BeginCombo("##version", chosen ? plain(chosen->title).c_str() : "—", ImGuiComboFlags_HeightRegular))
+    {
+        for (const auto &r : builds)
+        {
+            if (ImGui::Selectable((plain(r.title) + "###" + r.tag).c_str(), &r == chosen))
+            {
+                s_tag = r.tag;
+                chosen = &r;
+            }
+            if (&r == chosen) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+    if (!chosen)
+    {
+        if (up == UP_CHECKING) ImGui::TextUnformatted(T("Loading..."));
+        else if (opt_no_update) ImGui::TextUnformatted("The update check is off (--no-update-check).");
+        else
+        {
+            ImGui::TextWrapped("%s", T(up == UP_FAILED ? "The release list could not be loaded." :
+                "No builds available for this branch on this platform."));
+            if (ImGui::Button(titled("Retry").c_str())) check_updates();
+        }
+        return false;
+    }
+    const bool installed = g_alpha == s_alpha && mine == chosen->version;
+    if (chosen->download_bytes)
+        ImGui::Text("%s    %.1f MiB", chosen->date.c_str(), chosen->download_bytes / 1048576.0);
+    if (installed)
+    {
+        if (chosen->download_bytes) ImGui::SameLine();
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(C_GOLD_HI), "%s", T("installed"));
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::TextWrapped("%s", T("Back up your saves first. Older builds may not open newer saves."));
+    ImGui::TextWrapped("%s", T("Use the same build as everyone else in your multiplayer game."));
+    ImGui::Spacing();
+    ImGui::BeginDisabled(installed || g_sp_busy.load());
+    const bool install = ImGui::Button(titled("Save and install").c_str());
+    ImGui::EndDisabled();
+    if (!chosen->body.empty())
+    {
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Spacing();
+        release_notes(chosen->body);
+    }
+    if (!install && (t_select.empty() || t_select != chosen->tag || t_catalog != "offline")) return false;
+    t_select.clear();
+    if (!s_cfg.save() || !s_lcfg.save())
+    {
+        g_message = T("The settings could not be saved: is the game's folder read-only?");
+        return false;
+    }
+    g_cfg = s_cfg;
+    g_lcfg = s_lcfg;
+    load_language(g_lcfg.get("LAUNCHER_LANGUAGE", "en"));
+    apply_look();
+    g_target = *chosen;
+    g_target.keep_launcher = true;
+    g_pin_target = chosen != &builds.front();
+    g_prompted = g_prompt_update = g_switch = true;
+    return true;
+}
+
 static void settings_window(float w, float h)
 {
     const ImVec2 size(std::min(w - 40 * S, 820 * S), std::min(h - 40 * S, 640 * S));
@@ -1718,6 +1852,14 @@ static void settings_window(float w, float h)
             experimental_settings(foot);
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem(titled("Advanced").c_str(), nullptr, tab_flags("Advanced")))
+        {
+            ImGui::BeginChild("builds", ImVec2(0, -foot));
+            const bool install = build_settings();
+            ImGui::EndChild();
+            if (install) ImGui::CloseCurrentPopup();
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem(titled("API").c_str(), nullptr, tab_flags("API")))
         {
             ImGui::BeginChild("api", ImVec2(0, -foot));
@@ -1888,21 +2030,24 @@ static void updates_box(ImVec2 pos, ImVec2 size)
     }
     fx_group_end(dl, group, modern ? in : 1.0f, slide);
     UpdateState up;
-    std::vector<Release> releases;
+    std::shared_ptr<const Catalog> snapshot;
     std::string why;
     {
         std::lock_guard<std::mutex> lock(g_mx);
         up = g_up;
-        releases = g_releases;
+        snapshot = g_releases[g_alpha];
         why = g_up_why;
     }
     ImGui::SetCursorScreenPos(ImVec2(pos.x + side, pos.y + head_h + 8 * S));
     ImGui::BeginChild("updates", ImVec2(size.x - side - 12 * S, size.y - head_h - 20 * S), 0, 0);
+    const auto &releases = *snapshot;
     if (releases.empty())
     {
         ImGui::PushStyleColor(ImGuiCol_Text, C_TEXT_DIM);
         if (up == UP_CHECKING)
             ImGui::TextUnformatted(T("Loading..."));
+        else if (!opt_no_update && up == UP_LISTED)
+            ImGui::TextWrapped("%s", T("No builds available for this branch on this platform."));
         else if (opt_no_update)
             ImGui::TextUnformatted("The update check is off (--no-update-check).");
         else
@@ -1916,7 +2061,8 @@ static void updates_box(ImVec2 pos, ImVec2 size)
         ImGui::PopStyleColor();
     }
     const std::vector<int> mine = installed_version();
-    for (size_t i = 0; i < releases.size(); i++)
+    // Keep the news panel bounded. Advanced has the complete scrollable catalog.
+    for (size_t i = 0; i < releases.size() && i < 30; i++)
     {
         const Release &r = releases[i];
         ImGui::PushID((int)i);
@@ -2024,10 +2170,23 @@ static void start_linux_background()
 }
 #endif
 
-static void finish_update(const Release &installed)
+static void record_update(const Release &installed)
 {
+    g_recorded = true;
     g_installed_version = installed.version;
     g_game_title = plain(installed.title);
+    g_alpha = installed.alpha;
+    g_pinned = g_pin_target;
+    g_lcfg.set("BUILD_BRANCH", g_alpha ? "alpha" : "main");
+    g_lcfg.set("BUILD_PINNED", g_pinned ? "TRUE" : "FALSE");
+    g_lcfg.set("BUILD_TAG", installed.tag);
+    g_lcfg.set("BUILD_STAMP", game_stamp());
+    g_lcfg.set("BUILD_TITLE", g_game_title);
+    if (!g_lcfg.save()) g_message = T("The settings could not be saved: is the game's folder read-only?");
+}
+
+static void finish_update()
+{
     g_prompt_update = false;
     {
         std::lock_guard<std::mutex> lock(g_mx);
@@ -2063,25 +2222,29 @@ static void message_boxes(float w, float h)
     UpdateState up;
     std::string why, stage;
     float fraction;
-    Release newest;
-    bool have_newer = false;
+    Release &newest = g_target;
+    bool have_newer = false, have_branch = false;
     {
         std::lock_guard<std::mutex> lock(g_mx);
         up = g_up;
         why = g_up_why;
         stage = g_up_stage;
         fraction = g_up_fraction;
-        if (!g_releases.empty() && version_newer(g_releases[0].version, installed_version()))
+        if (up == UP_LISTED && !g_prompt_update && !g_releases[g_alpha]->empty())
         {
-            newest = g_releases[0];
-            have_newer = true;
+            const auto &r = g_releases[g_alpha]->front();
+            have_branch = true;
+            have_newer = version_newer(r.version, installed_version());
+            if (have_newer && !g_prompted && (!g_pinned || g_manual_check))
+            {
+                newest = r;
+                newest.keep_launcher = !version_newer(r.version, version_numbers(GAME_VERSION));
+                g_switch = g_pin_target = false;
+                g_prompted = g_prompt_update = true;
+            }
         }
     }
-    if ((up == UP_LISTED) && have_newer && !g_prompted)
-    {
-        g_prompted = true;
-        g_prompt_update = true;
-    }
+    if (up == UP_INSTALLED && !g_recorded) record_update(newest);
     if (t_fake_install)
     {
         /* the test's update box: a download that goes round and round, nothing fetched or installed */
@@ -2102,6 +2265,8 @@ static void message_boxes(float w, float h)
         g_manual_check = false;
         if (up == UP_FAILED)
             g_message = std::string(T("The release list could not be loaded.")) + " (" + why + ")";
+        else if (!have_branch)
+            g_message = T("No builds available for this branch on this platform.");
         else if (!have_newer)
             g_message = std::string(T("You have the newest version:")) + " " + g_game_title;
     }
@@ -2184,7 +2349,7 @@ static void message_boxes(float w, float h)
             if (ImGui::Button(titled("OK").c_str(), ImVec2(bw, 0)) || t_confirm_update)
             {
                 t_confirm_update = false;
-                finish_update(newest);
+                finish_update();
                 ImGui::CloseCurrentPopup();
             }
         } else
@@ -2192,7 +2357,14 @@ static void message_boxes(float w, float h)
             ImGui::PushStyleColor(ImGuiCol_Text, C_GOLD_HI);
             ImGui::TextWrapped("%s", plain(newest.title).c_str());
             ImGui::PopStyleColor();
-            const char *action = T("Update");
+            const char *action = T(g_switch ? "Install" : "Update");
+            if (g_switch)
+            {
+                ImGui::TextWrapped("%s %s", T("Current version:"), g_game_title.c_str());
+                ImGui::TextWrapped("%s %s", T("Branch"), newest.alpha ? "Alpha" : "Beta (main)");
+                ImGui::TextWrapped("%s", T("Back up your saves first. Older builds may not open newer saves."));
+            }
+            else
 #ifndef _WIN32
             if (g_missing_game)
             {
@@ -2212,6 +2384,7 @@ static void message_boxes(float w, float h)
             if (button("yes", action, base, ImVec2(bw, 36 * S), true, 19 * S) || t_update)
             {
                 t_update = false;
+                g_recorded = false;
                 start_update(newest);
             }
             if (button("no", T("Cancel"), ImVec2(base.x + full - bw, base.y), ImVec2(bw, 36 * S), false, 19 * S))
@@ -2444,6 +2617,8 @@ static void frame(float w, float h)
         g_show_settings = false;
         s_cfg = g_cfg;
         s_lcfg = g_lcfg;
+        s_alpha = t_select.empty() ? g_alpha : t_select.rfind("alpha-", 0) == 0;
+        s_tag = t_select;
         ImGui::OpenPopup(titled("Settings").c_str());
     }
     settings_window(w, h);
@@ -2562,6 +2737,13 @@ int main(int argc_in, char **argv_in)
         g_lcfg.save();
     }
     load_language(g_lcfg.get("LAUNCHER_LANGUAGE", "en"));
+    if (!g_lcfg.get("BUILD_TAG").empty() && g_lcfg.get("BUILD_STAMP") == game_stamp())
+    {
+        g_installed_version = version_numbers(g_lcfg.get("BUILD_TAG"));
+        g_game_title = g_lcfg.get("BUILD_TITLE", GAME_TITLE);
+        g_alpha = g_lcfg.get("BUILD_BRANCH") == "alpha";
+        g_pinned = g_lcfg.flag("BUILD_PINNED", false);
+    }
     start_mark("config and language");
     if (opt_play)
     {
@@ -2713,6 +2895,8 @@ int main(int argc_in, char **argv_in)
                 if (key == "shot") t_shot = val;
                 else if (key == "after") t_after = (float)atof(val.c_str());
                 else if (key == "settings") t_tab = val;
+                else if (key == "catalog") t_catalog = val;
+                else if (key == "choose") t_select = val;
                 else if (key == "experiment") t_experiment = val;
                 else if (key == "bare") t_bare = true;
                 else if (key == "scroll") { t_scroll_end = (val == "max"); if (!t_scroll_end) t_scroll_at = (float)atof(val.c_str()); }
@@ -2733,11 +2917,31 @@ int main(int argc_in, char **argv_in)
             }
             at = end + 1;
         }
+        if (t_hidden && t_w > 0 && t_h > 0) SDL_SetWindowMinimumSize(g_window, 1, 1);
         if ((t_w > 0) && (t_h > 0))
             SDL_SetWindowSize(g_window, t_w, t_h);
     }
     apply_look();
-    if (!opt_no_update)
+    if (t_catalog == "offline" || t_catalog == "dropdown")
+    {
+        // No URLs. Only EKL_TEST_PACKAGE can supply files in this test.
+        Catalog list;
+        for (bool alpha : {false, true})
+            for (int i = 41; i > 0; --i)
+            {
+                Release r;
+                r.alpha = alpha;
+                const std::string v = "1.4.0-" + std::string(alpha ? "41." : "") + std::to_string(i);
+                r.tag = (alpha ? "alpha-" : "v") + v;
+                r.title = "Endless Keeper " + v + (alpha || i < 41 ? " Alpha" : " Beta");
+                r.version = version_numbers(v);
+                list.push_back(r);
+            }
+        set_catalog(std::move(list));
+        g_up = UP_LISTED;
+        g_prompted = !t_select.empty();
+    }
+    else if (!opt_no_update)
         check_updates();
     else
     {
@@ -2929,6 +3133,19 @@ int main(int argc_in, char **argv_in)
         }
     }
     g_cancel = true;
+    // Windows workers are detached. A close request must not interrupt replacement
+    // or leave the old version recorded after a successful switch.
+    for (;;)
+    {
+        UpdateState up;
+        {
+            std::lock_guard<std::mutex> lock(g_mx);
+            up = g_up;
+        }
+        if (up == UP_INSTALLED && !g_recorded) record_update(g_target);
+        if (up != UP_INSTALLING) break;
+        SDL_Delay(20);
+    }
 #ifndef _WIN32
     linux_launcher::stop_workers();
 #endif
