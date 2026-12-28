@@ -9118,6 +9118,36 @@ static void rt_portaldig_server(void)
     rt_done();
 }
 
+/* A distant cave used to arrive at level 7 or 8 even beside a new multiplayer start. Probe the
+ * same slabs at two stages of that keeper's army, including a translated copy of the start. */
+static void rt_neutral_levels(PlayerNumber h, MapSlabCoord x, MapSlabCoord y, int top, const char *check)
+{
+    int64_t wx, wy;
+    world_slab_to_world(x, y, &wx, &wy);
+    struct WgThing raw = {0};
+    raw.is_creature = 1;
+    raw.owner = WgO_Neutral;
+    raw.level = 7;
+    int seen = 0;
+    TbBool valid = world_nearest_start_player(wx, wy) == h;
+    for (int i = 0; i < 64; i++)
+    {
+        raw.x = (double)(wx + i % 8) * STL_PER_SLB + 1;
+        raw.y = (double)(wy + i / 8) * STL_PER_SLB + 1;
+        const int level = world_generated_thing_level(&raw, 0, 0);
+        raw.x -= 1000 * STL_PER_SLB;
+        raw.level = 8;
+        if (level < top - 2 || level > top || world_generated_thing_level(&raw, 1000, 0) != level)
+            valid = false;
+        else
+            seen |= 1 << (top - level);
+        raw.level = 7;
+    }
+    raw.owner = WgO_Heroes;
+    rt_check(check, valid && seen == 7 && world_generated_thing_level(&raw, 0, 0) == 7,
+        "keeper %d expected %d-%d seen mask %d", (int)h, top - 2, top, seen);
+}
+
 /* Separate the scout and recruit from all other explorers. Neither can cross a slab boundary. */
 static void rt_neutral_server(void)
 {
@@ -9159,6 +9189,8 @@ static void rt_neutral_server(void)
             rt_done();
             return;
         }
+        init_creature_level(last, 6); /* One veteran among new fighters must not set the cave level. */
+        rt_neutral_levels(h, x - 15, y, 3, "early_levels");
         spare = last->index;
         recruit = orc->index;
         meeting = orc->mappos;
@@ -9184,6 +9216,14 @@ static void rt_neutral_server(void)
         rt_check("retry", thing_get(recruit)->owner == h && d->num_active_creatrs == 10, "owner %d army %d",
             thing_get(recruit)->owner, d->num_active_creatrs);
         rt_check("wall", thing_get(hidden)->owner == game.neutral_player_num, "other owner %d", thing_get(hidden)->owner);
+        int guard = 0;
+        for (ThingIndex i = d->creatr_list_start; i > 0 && guard++ < CREATURES_COUNT; )
+        {
+            struct Thing *fighter = thing_get(i);
+            i = creature_control_get_from_thing(fighter)->players_next_creature_idx;
+            init_creature_level(fighter, 4);
+        }
+        rt_neutral_levels(h, x, y, 5, "trained_levels");
         rt_done();
     }
 }

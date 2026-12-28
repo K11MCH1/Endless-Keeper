@@ -3925,6 +3925,8 @@ static void build_reward(struct Builder *b)
         for (i = 0; i < n && i < ncave; i++) {
             const char *name = pool_names[rng_weighted(rng, pool_w, npool)];
             ref_count(ref, name);
+            /* Keep the original draw for seed compatibility. The server assigns the local army's level
+             * range when it materializes this cave (world_generated_thing_level). */
             b_creature(b, name, spots[i][0], spots[i][1], WgO_Neutral,
                        level_for(b->distance, 100, 7) + rng_randint(rng, 0, 1));
         }

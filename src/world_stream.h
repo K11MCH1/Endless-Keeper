@@ -231,6 +231,9 @@ TbBool world_chunk_made(int32_t cx, int32_t cy);
 double world_dist_to_nearest_start(int64_t x, int64_t y);
 /** The keeper whose start is nearest a world slab (PLAYER_NONE: none); circles (world_circles.c) go by it. */
 PlayerNumber world_nearest_start_player(int64_t wx, int64_t wy);
+/** Initial level of a generated thing, with the start copy's slab offset (zero for ordinary chunks). */
+struct WgThing;
+uint8_t world_generated_thing_level(const struct WgThing *wt, int64_t dx, int64_t dy);
 /** The world's generator (NULL outside a world). */
 struct WgWorld *world_generator(void);
 /** The other human seats' copies of the start: how many, and does one lie in this box of world slabs? */
