@@ -61,6 +61,8 @@ int world_side_panel_foot(void);
 /** The pointer on the modern panel's glass, shown, in the dungeon's view: the mouse is the panel's there (no click
  *  through it, the wheel doesn't zoom; 2026-12-08). */
 TbBool world_side_panel_mouse_over(void);
+/** Right edge of the visible glass in dungeon screen pixels, or zero when hidden. */
+int world_side_panel_visible_right(void);
 /** The same for a point (screen pixels): touch (Android) asks before the pointer is there (2026-12-10, the user: a
  *  finger on the panel panned the camera, dug and picked creatures behind it). */
 TbBool world_side_panel_over(long x, long y);

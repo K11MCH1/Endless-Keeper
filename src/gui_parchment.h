@@ -67,6 +67,7 @@ void parchment_pinch(float log_scale, long screen_x, long screen_y);
 #ifdef KFX_ANDROID
 void world_parchment_magnifier(TbBool held);
 TbBool world_parchment_magnifier_icon_at(long x, long y);
+TbBool world_parchment_expedition_tap(long x, long y);
 #endif
 /** The full-screen map's pixels per slab at its zoom. */
 long parchment_zoom_block(void);

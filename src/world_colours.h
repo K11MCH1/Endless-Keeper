@@ -42,13 +42,13 @@ TbBool world_player_listed(PlayerNumber plyr_idx);
 unsigned char world_display_colour_of_colour(unsigned char colour_idx);
 /** A cube as this machine shows it: an owned cube (wall drapes, claimed floor marks, the heart's top...) in the
  *  display colour of its owner. Other cubes are unchanged. */
-unsigned short world_display_cube(unsigned short cube_id);
+unsigned short world_display_cube(unsigned short cube_id, MapSubtlCoord x, MapSubtlCoord y);
 struct Thing;
 /** The sprite this machine draws a thing with: a coloured object (guard flag, heart flame) in its owner's display
  *  colour. Other things keep their sprite. */
 unsigned short world_display_thing_sprite(const struct Thing *thing);
 /** The cube's look as this machine shows it (draw code only; building columns keeps the true cube). */
-#define get_display_cube_stats(cube) get_cube_model_stats(world_display_cube(cube))
+#define get_display_cube_stats(cube, x, y) get_cube_model_stats(world_display_cube((cube), (x), (y)))
 
 #ifdef __cplusplus
 }

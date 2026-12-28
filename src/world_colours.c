@@ -51,6 +51,7 @@
 #define COLOUR_BLUE 1
 #define COLOUR_GREEN 2
 #define COLOUR_YELLOW 3
+#define COLOUR_WHITE 4
 #define COLOUR_PURPLE 6
 #define COLOUR_ORANGE 8
 static const unsigned char display_cycle[] = {
@@ -208,6 +209,7 @@ static int32_t met_ids[MET_MAX];      /* world_player_identity of each keeper me
 static int met_count = 0;
 static TbBool table_on = false;       /* colour_table differs from the stock colours */
 static unsigned char colour_table[COLOURS_COUNT];
+static unsigned char owner_colours[PLAYERS_MAX]; /* indexed by seat, even if dungeon colours are shared */
 
 static TbBool colours_active(void)
 {
@@ -286,7 +288,7 @@ unsigned char world_display_colour(PlayerNumber plyr_idx)
         return COLOUR_RED; /* red hues are only for self and allies */
     const int i = met_index(world_player_identity(plyr_idx));
     if (i < 0)
-        return get_player_color_idx(PLAYER_NEUTRAL); /* not met yet: shown as nobody's */
+        return COLOUR_WHITE; /* Unmet keeper. Neutral cycles on flowers and is red on the room palette. */
     return display_cycle[i % DISPLAY_CYCLE_LEN];
 }
 
@@ -294,7 +296,7 @@ unsigned char world_display_palette_colour(PlayerNumber plyr_idx)
 {
     if (!colours_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX) || undead_keeper(plyr_idx))
         return player_room_colours[world_display_colour(plyr_idx)];
-    if (cached_pal_valid)
+    if (cached_pal_valid && last_local_plyr == my_player_number)
         return cached_pal[plyr_idx];
     uint8_t r, g, b;
     if (world_display_colour_rgb(plyr_idx, &r, &g, &b))
@@ -342,11 +344,12 @@ static void refresh_table(void)
         memcpy(prev_pal, cached_pal, sizeof(prev_pal));
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
     {
+        owner_colours[p] = p < PLAYERS_COUNT ? world_display_colour(p) : COLOUR_WHITE;
         uint8_t r, g, b;
-        if (world_display_colour_rgb(p, &r, &g, &b))
+        if (p < PLAYERS_COUNT && world_display_colour_rgb(p, &r, &g, &b))
             cached_pal[p] = nearest_palette_pixel(r, g, b);
         else
-            cached_pal[p] = player_room_colours[world_display_colour(p)];
+            cached_pal[p] = player_room_colours[owner_colours[p]];
     }
     cached_pal_valid = true;
     /* the minimap's player colours follow */
@@ -364,7 +367,7 @@ unsigned char world_display_colour_of_colour(unsigned char colour_idx)
     return colour_table[colour_idx];
 }
 
-unsigned short world_display_cube(unsigned short cube_id)
+unsigned short world_display_cube(unsigned short cube_id, MapSubtlCoord x, MapSubtlCoord y)
 {
     if (!table_on)
         return cube_id;
@@ -372,7 +375,12 @@ unsigned short world_display_cube(unsigned short cube_id)
     if ((cube->ownershipGroup == 0) || (cube->ownershipGroup >= CUBE_OWNERSHIP_GROUPS) || (cube->owner < 0) ||
         (cube->owner >= COLOURS_COUNT))
         return cube_id;
-    const unsigned char shown = colour_table[(unsigned char)cube->owner];
+    /* The cube records a colour, not a seat. Use the slab when that colour
+       belongs to its keeper. Decorative or borrowed cubes retain their mapping. */
+    unsigned char shown = colour_table[(unsigned char)cube->owner];
+    const PlayerNumber owner = slabmap_owner(get_slabmap_for_subtile(x, y));
+    if (owner >= 0 && owner < PLAYERS_COUNT && get_player_color_idx(owner) == cube->owner)
+        shown = owner_colours[owner];
     if (shown == (unsigned char)cube->owner)
         return cube_id;
     const unsigned short other = game.conf.cube_conf.cube_bits[cube->ownershipGroup][shown];
@@ -464,7 +472,7 @@ void world_colours_turn(void)
             refresh_table();
         return;
     }
-    if ((game.play_gameturn % 8) != 0)
+    if ((game.play_gameturn % 8) != 0 && my_player_number == last_local_plyr)
     {
         if (!table_on)
             refresh_table();
@@ -630,9 +638,8 @@ static unsigned short world_colour_effect_element_sprite(const struct Thing *thi
             const ThingModel m = wc_family_element(f, c);
             if ((m == TngEffElm_None) || (thing->model != m))
                 continue;
-            if (c >= COLOURS_COUNT)
-                return thing->anim_sprite;
-            const unsigned char shown = colour_table[c];
+            /* The family identifies the effect. Several keepers can share its source colour. */
+            const unsigned char shown = world_display_colour(thing->owner);
             if ((shown == c) || (shown >= WC_FX_COLOURS))
                 return thing->anim_sprite;
             const ThingModel to = wc_family_element(f, shown);
@@ -654,18 +661,35 @@ unsigned short world_display_thing_sprite(const struct Thing *thing)
         return world_colour_effect_element_sprite(thing);
     if (thing->class_id != TCls_Object)
         return thing->anim_sprite;
+    if (thing->owner >= PLAYERS_COUNT)
+        return thing->anim_sprite;
+    if (thing->model == ObjMdl_CTAEnsign)
+    {
+        /* The banner changes animation as it appears, waves and leaves. */
+        const unsigned char source = get_player_color_idx(thing->owner);
+        const unsigned char shown = world_display_colour(thing->owner);
+        if (source >= COLOURS_COUNT || shown >= COLOURS_COUNT || source == shown)
+            return thing->anim_sprite;
+        const struct CallToArmsGraphics *from = &call_to_arms_graphics[source];
+        const struct CallToArmsGraphics *to = &call_to_arms_graphics[shown];
+        int anim = 0;
+        if (thing->anim_sprite == get_td_animation_sprite(from->birth_anim_idx))
+            anim = to->birth_anim_idx;
+        else if (thing->anim_sprite == get_td_animation_sprite(from->alive_anim_idx))
+            anim = to->alive_anim_idx;
+        else if (thing->anim_sprite == get_td_animation_sprite(from->leave_anim_idx))
+            anim = to->leave_anim_idx;
+        return anim > 0 ? get_td_animation_sprite(anim) : thing->anim_sprite;
+    }
     const ThingModel base = get_coloured_object_base_model(thing->model);
     if (base == 0)
         return thing->anim_sprite;
-    const unsigned char truecol = get_player_color_idx(thing->owner);
-    if (truecol >= COLOURS_COUNT)
-        return thing->anim_sprite;
-    const unsigned char shown = colour_table[truecol];
-    if (shown == truecol)
+    const unsigned char shown = world_display_colour(thing->owner);
+    if (shown >= COLOURS_COUNT)
         return thing->anim_sprite;
     const ThingModel model = get_coloured_object_model_for_colour(base, shown);
     if ((model <= 0) || (model == thing->model))
         return thing->anim_sprite;
     const struct ObjectConfigStats *objst = get_object_model_stats(model);
-    return (objst->sprite_anim_idx != 0) ? objst->sprite_anim_idx : thing->anim_sprite;
+    return (objst->sprite_anim_idx != 0) ? get_td_animation_sprite(objst->sprite_anim_idx) : thing->anim_sprite;
 }

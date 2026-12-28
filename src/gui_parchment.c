@@ -80,6 +80,7 @@
 #include "world_migrate.h"
 #include "world_dark.h"
 #include "world_expedition.h"
+#include "ui_safe_area.h"
 #include "world_progress.h"
 #include "world_alarm.h"
 #include "front_simple.h"
@@ -1433,19 +1434,18 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
         // Per-thing code (Endless world: a Siege camp's heroes waiting in their camp show no dot, world_siegecamp.c)
         if (!thing_is_picked_up(thing) && !world_siegecamp_hidden(thing))
         {
-            unsigned char color_idx = world_display_colour(thing->owner);
-            TbPixel col1 = player_highlight_colours[color_idx];
+            TbPixel col1 = player_highlight_colours[thing->owner];
             TbPixel col2 = 1;
             if (thing_revealed(thing, plyr_idx))
             {
-                if (color_idx == game.neutral_player_num)
+                if (thing->owner == game.neutral_player_num)
                 {
                     col1 = player_room_colours[(((get_gameturn() + neutral_flash_rate) % (4 * neutral_flash_rate)) / neutral_flash_rate)];
                 } else
                 if ((get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate)
                 {
-                    col2 = player_room_colours[color_idx];
-                    col1 = player_room_colours[color_idx];
+                    col2 = world_display_palette_colour(thing->owner);
+                    col1 = col2;
                 }
                 long pos_x = map_area->left + block_size * (int)thing->mappos.x.stl.num / STL_PER_SLB;
                 long pos_y = map_area->top + block_size * (int)thing->mappos.y.stl.num / STL_PER_SLB;
@@ -1473,7 +1473,7 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
                 struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
                 if ((get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate)
                 {
-                    col1 = player_room_colours[world_display_colour((int)(cctrl->party.target_plyr_idx>=0?cctrl->party.target_plyr_idx:0))];
+                    col1 = world_display_palette_colour(cctrl->party.target_plyr_idx >= 0 ? cctrl->party.target_plyr_idx : 0);
                     col2 = world_display_palette_colour(thing->owner);
                 }
                 if (thing->owner == plyr_idx)
@@ -1741,36 +1741,89 @@ void world_parchment_magnifier(TbBool held)
     pmap_magnifier_held = held;
 }
 
-/** Where the icon is, and its size on screen */
-static void pmap_magnifier_icon_rect(long *x, long *y, long *w, long *h, int *ps_units_per_px)
+/* The two tools share a row below the hint. Include the finger padding when
+   centring them, so even the enlarged targets cannot overlap. */
+struct PmapTool {
+    long x, y, w, h, pad;
+    int units, sprite;
+};
+
+static int pmap_tool_scale(void)
 {
-    const struct TbSprite *spr = get_panel_sprite(GPS_message_message_btn_show_std);
-    const int spr_w = ((spr != NULL) && (spr->SWidth > 0)) ? spr->SWidth : 22;
-    const int spr_h = ((spr != NULL) && (spr->SHeight > 0)) ? spr->SHeight : 16;
-    *h = max(8L, (long)(20 * units_per_pixel / 16));
-    *ps_units_per_px = max(1, (int)(*h * 16 / spr_h));
-    *w = (long)spr_w * *ps_units_per_px / 16;
-    *x = (RendererPhysicalWidth() - *w) / 2;
-    *y = 27 * units_per_pixel / 16; /* the hint's line is 8..22 */
+    return max(1, min(units_per_pixel, (ui_safe_bottom_edge() - ui_safe_top) * 16 / (4 * 68)));
+}
+
+static struct PmapTool pmap_tool(int sprite, int scale)
+{
+    const struct TbSprite *spr = get_panel_sprite(sprite);
+    const long height = max(8, 20 * scale / 16);
+    const int units = max(1, height * 16 / max(1, spr->SHeight));
+    const long w = spr->SWidth * units / 16, h = spr->SHeight * units / 16;
+    const long y = ui_safe_top + 27 * scale / 16 + (height - h) / 2;
+    return (struct PmapTool){0, y, w, h, max(w, h) / 3, units, sprite};
+}
+
+static PowerKind pmap_tools(struct PmapTool *eye, struct PmapTool *expedition)
+{
+    const int scale = pmap_tool_scale();
+    const long mid = (ui_safe_left + ui_safe_right_edge()) / 2;
+    *eye = pmap_tool(GPS_message_message_btn_show_std, scale);
+    eye->x = mid - eye->w / 2;
+    const PowerKind kind = world_expedition_power_kind();
+    if (!kind || observer_is_active() || !is_power_available(my_player_number, kind))
+        return 0;
+    const int icon = get_power_model_stats(kind)->medsym_sprite_idx;
+    if (icon <= 0)
+        return 0;
+    *expedition = pmap_tool(icon, scale);
+    const long gap = eye->pad + expedition->pad + max(2, scale / 4);
+    eye->x = mid - (eye->w + gap + expedition->w) / 2;
+    expedition->x = eye->x + eye->w + gap;
+    return kind;
+}
+
+static TbBool pmap_tool_at(const struct PmapTool *t, long x, long y)
+{
+    return x >= t->x - t->pad && x < t->x + t->w + t->pad &&
+           y >= t->y - t->pad && y < t->y + t->h + t->pad;
 }
 
 TbBool world_parchment_magnifier_icon_at(long x, long y)
 {
     if (!world_mode_active())
         return false;
-    long ix, iy, w, h;
-    int units;
-    pmap_magnifier_icon_rect(&ix, &iy, &w, &h, &units);
-    const long reach = max(w, h) / 3; /* a finger is bigger than the icon */
-    return (x >= ix - reach) && (x < ix + w + reach) && (y >= iy - reach) && (y < iy + h + reach);
+    struct PmapTool eye, expedition;
+    pmap_tools(&eye, &expedition);
+    return pmap_tool_at(&eye, x, y);
 }
 
-static void draw_magnifier_icon(void)
+TbBool world_parchment_expedition_tap(long x, long y)
 {
-    long ix, iy, w, h;
-    int units;
-    pmap_magnifier_icon_rect(&ix, &iy, &w, &h, &units);
-    draw_gui_panel_sprite_left(ix, iy, units, pmap_magnifier_held ? GPS_message_message_btn_show_act : GPS_message_message_btn_show_std);
+    struct PmapTool eye, expedition;
+    const PowerKind kind = pmap_tools(&eye, &expedition);
+    if (!kind || !pmap_tool_at(&expedition, x, y))
+        return false;
+    if (world_expedition_map_selected())
+        set_players_packet_action(get_my_player(), PckA_SetPlyrState, PSt_CtrlDungeon, 0, 0, 0);
+    else
+        choose_spell(kind, get_power_model_stats(kind)->tooltip_stridx);
+    return true;
+}
+
+static void draw_pmap_tools(void)
+{
+    struct PmapTool eye, expedition;
+    const PowerKind kind = pmap_tools(&eye, &expedition);
+    draw_gui_panel_sprite_left(eye.x, eye.y, eye.units, pmap_magnifier_held ? GPS_message_message_btn_show_act : eye.sprite);
+    if (kind)
+    {
+        draw_gui_panel_sprite_left(expedition.x, expedition.y, expedition.units, expedition.sprite);
+        if (world_expedition_map_selected())
+        {
+            const int line = max(1L, expedition.h / 12);
+            UIRenderer_SubmitSolidBox(expedition.x, expedition.y + expedition.h + line, expedition.w, line, colours[15][11][3]);
+        }
+    }
 }
 #endif
 
@@ -1784,16 +1837,17 @@ void draw_map_level_name(void)
             const char *hint = world_text("Two finger tap: Dungeon Heart");
             LbTextSetFont(winfont);
             RendererSetDrawFlags(0);
-            const int w = RendererPhysicalWidth();
-            const int hint_units_per_px = (14 * units_per_pixel) / LbTextLineHeight();
-            LbTextSetWindow(0, 0, w, RendererPhysicalHeight() / 4);
-            LbTextDrawResized((w - LbTextStringWidth(hint) * hint_units_per_px / 16) / 2, 8 * units_per_pixel / 16, hint_units_per_px, hint);
+            const int w = ui_safe_right_edge() - ui_safe_left;
+            const int scale = pmap_tool_scale();
+            const int hint_units_per_px = (14 * scale) / LbTextLineHeight();
+            LbTextSetWindow(ui_safe_left, ui_safe_top, w, (ui_safe_bottom_edge() - ui_safe_top) / 4);
+            LbTextDrawResized((w - LbTextStringWidth(hint) * hint_units_per_px / 16) / 2, 8 * scale / 16, hint_units_per_px, hint);
             if ((pmap_note[0] != '\0') && (get_time_tick_ns() < pmap_note_until))
             {
-                LbTextDrawResized((w - LbTextStringWidth(pmap_note) * hint_units_per_px / 16) / 2, 52 * units_per_pixel / 16,
-                    hint_units_per_px, pmap_note); /* under the magnifier's icon */
+                LbTextDrawResized((w - LbTextStringWidth(pmap_note) * hint_units_per_px / 16) / 2, 52 * scale / 16,
+                    hint_units_per_px, pmap_note); /* under the map tools */
             }
-            draw_magnifier_icon();
+            draw_pmap_tools();
             return;
         }
 #endif
@@ -1972,7 +2026,7 @@ void draw_zoom_box_terrain(long scrtop_x, long scrtop_y, int stl_x, int stl_y, P
                 struct Map* mapblk = get_map_block_at(stl_x + dx, stl_y + dy);
                 if (map_block_revealed(mapblk, plyr_idx))
                 {
-                    int k = element_top_face_texture(mapblk);
+                    int k = element_top_face_texture(mapblk, stl_x + dx, stl_y + dy);
                     k = engine_remap_texture_blocks(stl_x + dx, stl_y + dy, k);
                     tile_buf[dy * draw_tiles_x + dx] = (unsigned short)k;
                 } else

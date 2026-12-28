@@ -973,18 +973,21 @@ TbBool world_side_panel_mouse_over(void)
     return world_side_panel_over(GetMouseX(), GetMouseY());
 }
 
+int world_side_panel_visible_right(void)
+{
+    if (world_boss_local_away() || !sp_placed || (sp_glass_x1 <= 0) || !local_state.show_gui)
+        return 0;
+    if ((unsigned long)LbTimerClock() - sp_glass_ms > 250 || get_local_view_type() != PVT_DungeonTop)
+        return 0;
+    return sp_glass_x1;
+}
+
 TbBool world_side_panel_over(long mx, long my)
 {
     /* Android's gesture recognizer checks this before starting a camera pan or a hand stroke. */
     if (world_touch_over(mx, my))
         return true;
-    if (world_boss_local_away() || !sp_placed || (sp_glass_x1 <= 0) || !local_state.show_gui)
-        return false;
-    if ((unsigned long)LbTimerClock() - sp_glass_ms > 250) /* (not shown lately: another view) */
-        return false;
-    if (get_local_view_type() != PVT_DungeonTop)
-        return false;
-    return (mx >= 0) && (mx < sp_glass_x1) && (my >= 0) && (my < (long)MyScreenHeight);
+    return (mx >= 0) && (mx < world_side_panel_visible_right()) && (my >= 0) && (my < (long)MyScreenHeight);
 }
 
 /** The list of an up bar's at the point (pixels; with_bar: the bar's own strip as well): its bar, -1 none. */

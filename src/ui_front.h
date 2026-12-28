@@ -23,6 +23,8 @@ struct TbSprite;
 /** Frontend draw (frontend.cpp): a screen of the set starts drawing / its pieces are painted together. */
 void uf_begin(void);
 void uf_flush(void);
+/** Join status is drawn after the frontend, even when the lobby itself is hidden. */
+TbBool uf_join_status(const char *label, int remaining_s);
 /** True while a Molten screen draws: the classic drawing of a piece is left out once it is recorded. */
 TbBool uf_on(void);
 /** Leaves something out of the recording (it draws as it always did, outside the window): returns what uf_resume takes. */

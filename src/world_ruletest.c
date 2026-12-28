@@ -11616,6 +11616,19 @@ static void rt_keepercolours(void)
         world_display_colour_rgb(7, &r, &g, &b) && g > r && g > b &&
         world_display_palette_colour(6) != world_display_palette_colour(7),
         "first enemy blue, second green, different minimap colours");
+    /* A thin client may be sent a green flash for its own (locally red) creature. */
+    struct Thing sample = {0};
+    sample.class_id = TCls_Creature;
+    sample.owner = my_player_number;
+    sample.rendering_flags = TRF_Tint_1;
+    sample.tint_colour = possession_hit_colours[2];
+    rt_check("local flash", creature_display_tint(&sample) == possession_hit_colours[0] &&
+        sample.tint_colour == possession_hit_colours[2], "local red, replicated green unchanged");
+    sample.owner = seats[0];
+    rt_check("enemy flash", creature_display_tint(&sample) == possession_hit_colours[shown[0]],
+        "enemy flash follows viewer colour %d", shown[0]);
+    sample.class_id = TCls_EffectElem;
+    rt_check("effect tint", creature_display_tint(&sample) == sample.tint_colour, "unrelated tints unchanged");
     rt_done();
 }
 

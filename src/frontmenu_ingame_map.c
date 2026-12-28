@@ -88,9 +88,20 @@ enum PanelColourIds
     PnC_RoomsStart    = 256,  //rooms 256-2559  (9*256 entries) TERRAIN_ITEMS_MAX
     PnC_DoorsStart    = 2560, //doors 2560-38559 (9*2000*2 entries) TRAPDOOR_TYPES_MAX
     PnC_DoorsStartLocked  = 2569,
-    PnC_PathStart     = 38560,  // path (9 entries)
-    PnC_End           = 38569,
+    /* Preserve existing map memory codes. Extra seats use the unused tail
+       of the uint16 range so the viewer can still identify the owner. */
+    PnC_PathStart     = 38560,
+    PnC_ExtraRooms    = PnC_PathStart + PLAYERS_MAX,
+    PnC_End           = PnC_ExtraRooms + (PLAYERS_MAX - COLOURS_COUNT) * TERRAIN_ITEMS_MAX,
 };
+_Static_assert(PnC_End <= 65536, "panel codes must fit in map memory");
+
+static int panel_room_code(int kind, PlayerNumber owner)
+{
+    if (owner < COLOURS_COUNT)
+        return PnC_RoomsStart + kind * COLOURS_COUNT + owner;
+    return PnC_ExtraRooms + kind * (PLAYERS_MAX - COLOURS_COUNT) + owner - COLOURS_COUNT;
+}
 
 enum TbPixelsColours
 {
@@ -391,7 +402,7 @@ static void draw_overlay_creature(struct Thing *thing, const struct MinimapOverl
         {
             TbPixel col = col1;
             if (thing->owner == game.neutral_player_num) {
-                col = player_room_colours[world_display_colour(((get_gameturn() + 1) % (4 * neutral_flash_rate)) / neutral_flash_rate)];
+                col = player_room_colours[((get_gameturn() + neutral_flash_rate) % (4 * neutral_flash_rate)) / neutral_flash_rate];
             }
             panel_map_draw_creature_dot(x, y, col, ov->basic_zoom, ov->is_low_res);
         } else
@@ -423,7 +434,7 @@ static void draw_overlay_creature(struct Thing *thing, const struct MinimapOverl
                 break;
             if (blink_on)
             {
-                col1 = player_room_colours[world_display_colour((int)(cctrl->party.target_plyr_idx >= 0 ? cctrl->party.target_plyr_idx : 0))];
+                col1 = world_display_palette_colour(cctrl->party.target_plyr_idx >= 0 ? cctrl->party.target_plyr_idx : 0);
                 col2 = world_display_palette_colour(thing->owner);
             }
             MapCoord x = subtile_coord_center(stl_num_decode_x(memberpos));
@@ -622,7 +633,12 @@ int panel_code_class(unsigned short code, PlayerNumber *owner)
         *owner = (code - PnC_DoorsStart) % COLOURS_COUNT;
         return ((((code - PnC_DoorsStart) / COLOURS_COUNT) & 1) != 0) ? PCC_DoorLocked : PCC_Door;
     }
-    if ((code >= PnC_PathStart) && (code < PnC_End))
+    if ((code >= PnC_ExtraRooms) && (code < PnC_End))
+    {
+        *owner = COLOURS_COUNT + (code - PnC_ExtraRooms) % (PLAYERS_MAX - COLOURS_COUNT);
+        return PCC_Room;
+    }
+    if ((code >= PnC_PathStart) && (code < PnC_ExtraRooms))
     {
         *owner = code - PnC_PathStart;
         return PCC_Path;
@@ -651,9 +667,9 @@ void panel_map_update_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSub
     struct SlabMap *slb = get_slabmap_block(slb_x, slb_y);
     const unsigned char mark_flags = dig_marks_display_flags(stl_x, stl_y, mapblk->flags); /* a thin client's own dig marks */
     int col = 0;
-    int owner_col = slabmap_owner(slb);
-    if (owner_col >= COLOURS_COUNT)
-        owner_col = get_player_color_idx(owner_col) % COLOURS_COUNT; /* players 10-15: their colour's slot */
+    PlayerNumber owner = slabmap_owner(slb);
+    if (owner < 0 || owner >= PLAYERS_MAX)
+        owner = PLAYER_NEUTRAL;
     TbBool revealed;
     if (get_my_player() == &local_observer_player) {
         revealed = map_block_revealed_to_players(mapblk, local_observer_player.allied_players);
@@ -686,7 +702,7 @@ void panel_map_update_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSub
         {
             struct Room *room;
             room = room_get(slb->room_index);
-            col = owner_col + COLOURS_COUNT * room->kind + PnC_RoomsStart;
+            col = panel_room_code(room->kind, owner);
         } else
         if (slb->kind == SlbT_ROCK)
         {
@@ -716,7 +732,9 @@ void panel_map_update_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSub
                 }
                 else
                 {
-                    col = owner_col + COLOURS_COUNT * ((doortng->door.is_locked == 1) + 2 * doortng->model ) + PnC_DoorsStart;
+                    /* Door symbols show lock state. Keep their legacy stride and slot. */
+                    const int slot = owner < COLOURS_COUNT ? owner : get_player_color_idx(owner) % COLOURS_COUNT;
+                    col = slot + COLOURS_COUNT * ((doortng->door.is_locked == 1) + 2 * doortng->model) + PnC_DoorsStart;
                 }
             }
         } else
@@ -732,7 +750,7 @@ void panel_map_update_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSub
             {
                 col = PnC_purplePath;
             } else {
-                col = owner_col + PnC_PathStart;
+                col = owner + PnC_PathStart;
             }
         }
 
@@ -1015,20 +1033,14 @@ void setup_panel_colors(void)
         MapKindColours[PnC_Abyss][bg]      = pixmap.map_abyss[bg];
     }
 
-    int n = PnC_RoomsStart;
-    for (int i = TERRAIN_ITEMS_MAX; i > 0; i--)
+    for (PlayerNumber k = 0; k < PLAYERS_MAX; k++)
     {
-        for (PlayerNumber k = 0; k < COLOURS_COUNT; k++)
-        {
-            PanelColours[n + k] = panel_room_colour(k, frcol);
-        }
-        n += COLOURS_COUNT;
+        const TbPixel room_col = k < PLAYERS_COUNT ? panel_room_colour(k, frcol) : 31;
+        for (int i = 0; i < TERRAIN_ITEMS_MAX; i++)
+            PanelColours[panel_room_code(i, k)] = room_col;
+        PanelColours[PnC_PathStart + k] = k < PLAYERS_COUNT ? player_path_colours[world_display_colour(k)] : 31;
     }
-    for (PlayerNumber k = 0; k < COLOURS_COUNT; k++)
-    {
-        PanelColours[PnC_PathStart + k] = player_path_colours[(k == PLAYER_NEUTRAL) ? PLAYER_NEUTRAL : world_display_colour(k)];
-    }
-    n = PnC_DoorsStart;
+    int n = PnC_DoorsStart;
     for (int i = TRAPDOOR_TYPES_MAX; i > 0; i--)
     {
         for (int k = 0; k < COLOURS_COUNT; k++)
@@ -1042,18 +1054,16 @@ void setup_panel_colors(void)
 
 void update_panel_color_player_color(PlayerNumber plyr_idx, unsigned char color_idx)
 {
+    if (plyr_idx < 0 || plyr_idx >= PLAYERS_MAX || color_idx >= COLOURS_COUNT)
+        return;
     const TbPixel room_col = world_mode_active()
         ? world_display_palette_colour(plyr_idx)
         : player_room_colours[color_idx];
     const TbPixel path_col = world_mode_active()
         ? player_path_colours[(plyr_idx == PLAYER_NEUTRAL) ? PLAYER_NEUTRAL : world_display_colour(plyr_idx)]
         : player_path_colours[color_idx];
-    int n = PnC_RoomsStart;
-    for (int i=TERRAIN_ITEMS_MAX; i > 0; i--)
-    {
-        PanelColours[n + plyr_idx] = room_col;
-        n += COLOURS_COUNT;
-    }
+    for (int i = 0; i < TERRAIN_ITEMS_MAX; i++)
+        PanelColours[panel_room_code(i, plyr_idx)] = room_col;
     PanelColours[PnC_PathStart + plyr_idx] = path_col;
 }
 
@@ -1072,21 +1082,12 @@ void update_panel_colors(void)
     int highlight = highlight_off ? -1 : gui_room_type_highlighted;
     if (PrevRoomHighlight != highlight)
     {
-        if (PrevRoomHighlight >= 0)
+        for (PlayerNumber k = 0; k < PLAYERS_COUNT; k++)
         {
-            n = COLOURS_COUNT * PrevRoomHighlight + PnC_RoomsStart;
-            for (PlayerNumber k = 0; k < COLOURS_COUNT; k++)
-            {
-                PanelColours[n + k] = panel_room_colour(k, frcol);
-            }
-        }
-        if (highlight >= 0)
-        {
-            n = COLOURS_COUNT * highlight + PnC_RoomsStart;
-            for (int k = 0; k < COLOURS_COUNT; k++)
-            {
-                PanelColours[n + k] = 31;
-            }
+            if (PrevRoomHighlight >= 0 && PrevRoomHighlight < TERRAIN_ITEMS_MAX)
+                PanelColours[panel_room_code(PrevRoomHighlight, k)] = panel_room_colour(k, frcol);
+            if (highlight >= 0 && highlight < TERRAIN_ITEMS_MAX)
+                PanelColours[panel_room_code(highlight, k)] = 31;
         }
         PrevRoomHighlight = highlight;
     }

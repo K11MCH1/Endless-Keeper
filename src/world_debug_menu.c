@@ -254,7 +254,7 @@ static const char *wdb_colour_name(PlayerNumber p)
     static const char *names[COLOURS_COUNT] = {"Red", "Blue", "Green", "Yellow", "White", "Neutral", "Purple", "Black",
         "Orange"};
     unsigned char c = world_display_colour(p);
-    if ((c == get_player_color_idx(PLAYER_NEUTRAL)) && (p != PLAYER_NEUTRAL) && (p != game.neutral_player_num))
+    if (!world_player_met(p) && c == 4)
         c = get_player_color_idx(p);
     return (c < COLOURS_COUNT) ? names[c] : "?";
 }

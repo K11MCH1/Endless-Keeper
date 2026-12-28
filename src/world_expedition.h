@@ -34,6 +34,8 @@ PowerKind world_expedition_power_kind(void);
 TbResult world_expedition_cast(PlayerNumber plyr_idx, int64_t wx, int64_t wy, TbBool free);
 /** magic.cfg UseFunction magic_use_power_expedition (cast in the 3D view, at an engine subtile). */
 TbResult world_expedition_cast_at_subtile(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y, TbBool free);
+/** True while the local player's predicted spell on the map is Expedition. */
+TbBool world_expedition_map_selected(void);
 /** The full map: the local player clicks a place with the spell chosen. True when the click was taken (a packet sent). */
 TbBool world_expedition_map_click(MapSubtlCoord stl_x, MapSubtlCoord stl_y);
 /** engine_redraw.c, the full map: with the spell chosen its pointer plays there too. True when it was set. */

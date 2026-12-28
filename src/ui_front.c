@@ -21,6 +21,7 @@
 
 #include "ui_paint.h"
 #include "ui_molten.h"
+#include "ui_safe_area.h"
 #include "bflib_guibtns.h"
 #include "bflib_sprite.h"
 #include "bflib_sprfnt.h"
@@ -682,6 +683,61 @@ void uf_window_paint(struct UiCanvas *c, const struct UmStyle *st, int ox, int o
                 uf_paint_item(c, st, &uf_items[i], (i > 0) ? &uf_items[i - 1] : NULL, ox, oy);
         }
     uf_cur = keep;
+}
+
+/* The connection loop presents its own frame after uf_flush. Keep the title
+   still as the countdown changes, including the first frame without a time. */
+TbBool uf_join_status(const char *label, int remaining_s)
+{
+    if (window_style == WinStyle_Classic || netstate_dedicated())
+        return false;
+
+    const int sw = ui_safe_right_edge() - ui_safe_left;
+    const int sh = ui_safe_bottom_edge() - ui_safe_top;
+    if (sw <= 0 || sh <= 0)
+        return false;
+    const float scale = ui_scale_percent > 0 ? ui_scale_percent / 100.0f : 1.0f;
+    const float unit = fminf(sw / 960.0f, sh / 720.0f) * scale;
+    const float u = fminf(fmaxf(0.625f, unit), fminf(sw / 516.0f, sh / 220.0f));
+    const struct UmStyle st = {u, um_host_flat()};
+    const int m = (int)um_window_margin(&st);
+    const int w = (int)ceilf(420.0f * u), h = (int)ceilf(124.0f * u);
+    const int cw = w + 2 * m, ch = h + 2 * m;
+
+    /* Front2 is shared with the loading screen. Keep its texture generations distinct. */
+    static struct UmHost join = {.gen = 0x60000000u, .name = "join_status", .slot = UmSl_Front2};
+    char key[80];
+    snprintf(key, sizeof(key), "%d %08x", remaining_s, (unsigned)um_hash("%s", label));
+    if (um_host_begin(&join, cw, ch, key))
+    {
+        const unsigned long start = (unsigned long)LbTimerClock();
+        struct UiCanvas *c = &join.canvas;
+        const float left = m + 28.0f * u, right = m + w - 28.0f * u;
+        const float mid = m + w * 0.5f, y = m + 88.0f * u;
+        um_window(c, &st, m, m, m + w, m + h);
+        const float px = ui_text_fit(UiF_Head, 30.0f * u, 0.0f, right - left, label);
+        ui_text_box(c, UiF_Head, px, left, m + 18.0f * u, right - left, 50.0f * u, 1, UM_GOLD_HI, 0, !st.flat, label);
+        if (remaining_s >= 0)
+        {
+            char time[24];
+            snprintf(time, sizeof(time), "%ds", remaining_s);
+            const float gap = 36.0f * u;
+            um_rule(c, &st, left, y, mid - gap);
+            um_rule(c, &st, mid + gap, y, right);
+            const float size = ui_text_fit(UiF_Num, 23.0f * u, 0, 2 * gap - 8.0f * u, time);
+            ui_text_box(c, UiF_Num, size, left, y - 16.0f * u, right - left, 32.0f * u, 1, UM_TEXT, 0, !st.flat, time);
+        }
+        else
+            um_rule(c, &st, left, y, right);
+        um_host_painted(&join, start);
+    }
+    if (join.canvas.px == NULL || join.canvas.w != cw || join.canvas.h != ch)
+        return false;
+    const unsigned char *saved_palette = ui_blit_palette;
+    ui_blit_palette = frontend_palette;
+    um_host_show(&join, ui_safe_left + (sw - cw) / 2, ui_safe_top + (sh - ch) / 2);
+    ui_blit_palette = saved_palette;
+    return true;
 }
 
 void uf_flush(void)

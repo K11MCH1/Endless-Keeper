@@ -59,6 +59,7 @@
 #include <stdlib.h>
 #include <SDL3/SDL.h>
 #include "world_menu.h"
+#include "ui_front.h"
 #include "scrcapt.h"
 #include "post_inc.h"
 
@@ -909,18 +910,22 @@ void frontnet_start_update(void)
 
 void display_attempting_to_join_message(int remaining_s)
 {
-    char msg[128];
-    if (remaining_s >= 0)
-        snprintf(msg, sizeof(msg), "%s (%ds)", get_string(GUIStr_NetAttemptingToJoin), remaining_s);
-    else
-        snprintf(msg, sizeof(msg), "%s", get_string(GUIStr_NetAttemptingToJoin));
     frontend_draw();
     if (is_key_pressed(KC_ESCAPE, KMod_DONTCARE)) {
         clear_key_pressed(KC_ESCAPE);
         attempting_to_join_cancelled = true;
     }
     if ((world_menu_join_quiet() != 2) && RendererBeginFrame()) { /* (endless: this computer's own world: no box) */
-        draw_text_box(msg);
+        const char *label = get_string(GUIStr_NetAttemptingToJoin);
+        if (!uf_join_status(label, remaining_s))
+        {
+            char msg[128];
+            if (remaining_s >= 0)
+                snprintf(msg, sizeof(msg), "%s (%ds)", label, remaining_s);
+            else
+                snprintf(msg, sizeof(msg), "%s", label);
+            draw_text_box(msg);
+        }
         RendererEndFrame();
     }
     /* test hook KFX_JOIN_SHOT (2026-12-07): the first frame of every join saved, scrshots/join_<n>.png (what a world's

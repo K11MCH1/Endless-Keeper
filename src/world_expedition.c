@@ -449,14 +449,19 @@ TbResult world_expedition_cast_at_subtile(PlayerNumber p, MapSubtlCoord stl_x, M
     return world_expedition_cast(p, wx, wy, free);
 }
 
-TbBool world_expedition_map_click(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+TbBool world_expedition_map_selected(void)
 {
     if (!world_mode_active())
         return false;
     const PowerKind kind = world_expedition_power_kind();
     const struct UserState *ustate = get_local_user_state_prediction();
-    if ((kind <= 0) || user_state_invalid(ustate) || (ustate->chosen_power_kind != kind) ||
-        (ustate->work_state != PSt_CastPowerOnSubtile))
+    return kind > 0 && !user_state_invalid(ustate) && ustate->chosen_power_kind == kind &&
+        ustate->work_state == PSt_CastPowerOnSubtile;
+}
+
+TbBool world_expedition_map_click(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
+{
+    if (!world_expedition_map_selected())
         return false;
     int64_t wx, wy;
     wex_world_of_subtile(stl_x, stl_y, &wx, &wy);
@@ -469,13 +474,9 @@ TbBool world_expedition_map_click(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
 
 TbBool world_expedition_map_pointer(void)
 {
-    if (!world_mode_active())
+    if (!world_expedition_map_selected())
         return false;
     const PowerKind kind = world_expedition_power_kind();
-    const struct UserState *ustate = get_local_user_state_prediction();
-    if ((kind <= 0) || user_state_invalid(ustate) || (ustate->chosen_power_kind != kind) ||
-        (ustate->work_state != PSt_CastPowerOnSubtile))
-        return false;
     const struct PowerConfigStats *powerst = get_power_model_stats(kind);
     set_pointer_graphic_spell(get_player_colored_pointer_icon_idx(powerst->pointer_sprite_idx, my_player_number),
         get_gameturn());
