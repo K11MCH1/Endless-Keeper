@@ -44,6 +44,7 @@ int world_migrate_carriers(PlayerNumber plyr_idx);
 /* This machine's placing mode (the panel's Migrate Dungeon). */
 void world_migrate_arm(void);
 TbBool world_migrate_armed(void);
+TbBool world_migrate_coop_placing(void);
 void world_migrate_disarm(void);
 /** Called first among the dungeon view's inputs: an armed placing takes the clicks (left sets it down, right
  *  calls it off). True when it took them. */
@@ -74,6 +75,7 @@ unsigned long world_migrate_old_refusals(void);
 TbBool world_migrate_quiet_room(PlayerNumber plyr_idx, RoomKind rkind);
 /** A seat starts again or is taken by another player: no migration. */
 void world_migrate_seat_reset(PlayerNumber plyr_idx);
+void world_migrate_relocate(PlayerNumber p, MapSlabCoord x, MapSlabCoord y);
 
 size_t world_migrate_save_size(void);
 void world_migrate_save(uint8_t *buf);

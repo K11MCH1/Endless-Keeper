@@ -4658,7 +4658,7 @@ TbBool creature_will_attack_creature(const struct Thing *fightng, const struct T
         return false;
     }
     // Endless: the keepers at a World Boss fight are at peace with each other in its arena.
-    if (world_boss_truce(fightng, enmtng))
+    if (world_dormant(enmtng->owner) || world_dormant(fightng->owner) || world_boss_truce(fightng, enmtng))
     {
         return false;
     }
@@ -4733,7 +4733,7 @@ TbBool creature_will_attack_creature_incl_til_death(const struct Thing *fightng,
         return false;
     }
     // Endless: the keepers at a World Boss fight are at peace with each other in its arena.
-    if (world_boss_truce(fightng, enmtng))
+    if (world_dormant(enmtng->owner) || world_dormant(fightng->owner) || world_boss_truce(fightng, enmtng))
     {
         return false;
     }

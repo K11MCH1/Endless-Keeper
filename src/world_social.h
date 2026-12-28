@@ -57,6 +57,12 @@ struct WorldSocialSeat {
     struct WorldSocialSeen seen[WORLD_SOCIAL_SEEN];
 };
 
+enum WorldCoopSite { WCoop_Blocked, WCoop_Valid, WCoop_Checking };
+struct WorldCoopPlacement {
+    uint32_t x, y; /* last footprint checked by the server, in engine slabs */
+    uint8_t host, status; /* host + 1 during placement, 0 otherwise. Status is WorldCoopSite. */
+};
+
 struct WorldSocial {
     uint32_t now;         /* the server's clock (seconds since 1970), every second: "last online" counts from it */
     uint32_t next_join;
@@ -64,14 +70,19 @@ struct WorldSocial {
     struct WorldSocialSeat seats[PLAYERS_MAX];
     int32_t heart_x[PLAYERS_MAX]; /* server-synced Dungeon Heart map coords (0 = none), so thin clients can jump to distant friends */
     int32_t heart_y[PLAYERS_MAX];
+    /* Ephemeral, indexed by guest. 0 means no invite, otherwise host + 1. */
+    uint8_t invite[PLAYERS_MAX];
+    uint8_t dormant[PLAYERS_MAX];
+    struct WorldCoopPlacement placement[PLAYERS_MAX];
 };
 
 #pragma pack()
 
 enum WorldSocialKind { WSoK_None = 0, WSoK_Human, WSoK_Keeper };
 
-/** What a social packet asks (the Keeper panel's packet, PckA_WorldKeeperPanel, what 5-9; world_keeper_panel.c). */
-enum WorldSocialAsk { WSoA_Request = 5, WSoA_Accept = 6, WSoA_Refuse = 7, WSoA_Remove = 8, WSoA_AcceptToggle = 9 };
+/** What a social packet asks (the Keeper panel's packet, PckA_WorldKeeperPanel, what 5-9 and 11-15; world_keeper_panel.c). */
+enum WorldSocialAsk { WSoA_Request = 5, WSoA_Accept = 6, WSoA_Refuse = 7, WSoA_Remove = 8, WSoA_AcceptToggle = 9,
+    WSoA_Invite = 11, WSoA_Relocate = 12, WSoA_Withdraw = 13, WSoA_Decline = 14, WSoA_Place = 15 };
 
 /** Game state (the server, or the one machine): every turn (the numbers and the meetings once a second). */
 void world_social_turn(void);

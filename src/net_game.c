@@ -821,6 +821,7 @@ void seat_network_user(NetUserId user, PlayerNumber plyr_idx, const UserPreferen
         toggle_computer_player(plyr_idx);
     }
     world_caretaker_end(plyr_idx); /* an endless world: the player is back */
+    world_residence_return(plyr_idx);
     init_user_state(user, plyr_idx);
     UserPreferences prefs;
     if (!get_startup_user_preferences(user, prefs)) {
@@ -896,6 +897,7 @@ static TbBool remove_user_from_game(NetUserId user, const char *announce_fmt)
         /* an endless world: a player who left while it was played gets a caretaker (not the built-in server's owner:
            that world stops; 2026-12-16) */
         world_caretaker_player_left(player->id_number);
+        world_residence_left(player->id_number);
     }
     return held;
 }

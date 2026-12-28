@@ -752,6 +752,7 @@ TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem)
 
 void world_keepsake_room_taken(struct Room *room, PlayerNumber oldowner, PlayerNumber newowner)
 {
+    if (world_relocating(oldowner)) return; /* A move keeps the inventory even when the last Treasury becomes neutral. */
     if (!world_mode_active() || room_is_invalid(room) || netstate_is_client() || !wks_player_ok(oldowner) || /* mp: server */
         (oldowner == game.neutral_player_num) || (oldowner == newowner) || !room_role_matches(room->kind, RoRoF_GoldStorage))
         return;

@@ -35,6 +35,7 @@
 #include "world_pages.h"
 #include "world_rivals.h"
 #include "world_fill.h"
+#include "world_stream.h"
 #include "post_inc.h"
 #include "lua_triggers.h"
 
@@ -969,7 +970,7 @@ TbBool player_can_claim_slab(PlayerNumber plyr_idx, MapSlabCoord slb_x, MapSlabC
 {
     struct SlabMap *slb = get_slabmap_block(slb_x, slb_y);
     PlayerNumber prev_owner = slabmap_owner(slb);
-    if (prev_owner == plyr_idx)
+    if (prev_owner == plyr_idx || world_dormant(prev_owner) || world_dormant(plyr_idx))
         return false;
     if (players_are_mutual_allies(plyr_idx, prev_owner)) {
         SYNCDBG(8,"The slab %d,%d is owned by ally, so cannot be converted",(int)slb_x, (int)slb_y);

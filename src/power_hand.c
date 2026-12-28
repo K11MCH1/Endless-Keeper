@@ -249,6 +249,7 @@ TbBool armageddon_blocks_creature_pickup(const struct Thing *thing, PlayerNumber
 
 long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber plyr_idx)
 {
+    if (world_dormant(thing->owner)) return false;
     if (world_reaper_is(thing)) /* endless: the Heart's Reaper is never picked up */
         return false;
     if (world_consecrate_blocks_thing(plyr_idx, thing))
@@ -1998,6 +1999,7 @@ TbBool can_drop_thing_here_as(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNu
         return false; /* endless: no creature dropped inside an enemy Monk's Consecrated Ground (2026-12-12) */
     struct SlabMap *slb;
     slb = get_slabmap_for_subtile(stl_x, stl_y);
+    if (world_dormant(slabmap_owner(slb))) return false;
     if (game.conf.rules[plyr_idx].gameplay.allies_share_drop)
     {
         for (PlayerNumber i = 0; i < PLAYERS_COUNT; i++)

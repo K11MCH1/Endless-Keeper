@@ -1841,7 +1841,7 @@ static struct OpState *op_state(uint8_t family, int64_t rx, int64_t ry, TbBool a
 static const struct OpPlan *op_plan_of(const struct OpState *st);
 
 /** Does a decided sized fortress build on this box? */
-static TbBool sh_fortress_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
+TbBool world_fortress_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2)
 {
     for (int k = 0; k < op_state_count; k++)
     {
@@ -1867,7 +1867,7 @@ static TbBool op_plan_clear(const struct OpPlan *p)
     sh_plan_extent(p, &x1, &y1, &x2, &y2);
     if (!op_place_clear(x1, y1, x2, y2))
         return false;
-    return !sh_fortress_in_box(x1 - OP_MARGIN, y1 - OP_MARGIN, x2 + OP_MARGIN, y2 + OP_MARGIN);
+    return !world_fortress_in_box(x1 - OP_MARGIN, y1 - OP_MARGIN, x2 + OP_MARGIN, y2 + OP_MARGIN);
 }
 
 static void sh_finish(struct OpPlan *p, struct OpRng *rng, int found_level);
@@ -2286,7 +2286,7 @@ static int sh_clear_site(void *ctx, const struct WgStructRef *fort, int64_t x, i
     if (world_crown_reserved(x, y, r) || world_eclipse_reserved(x, y, r) || !wg_stronghold_clear(world_generator(),fort,x,y,a,margin) || world_stamps_overlap(x-r,y-r,x+r,y+r))
         return false;
     if (!fort)
-        return !world_setpiece_in_box(x-r,y-r,x+r,y+r) && !sh_fortress_in_box(x-r,y-r,x+r,y+r);
+        return !world_setpiece_in_box(x-r,y-r,x+r,y+r) && !world_fortress_in_box(x-r,y-r,x+r,y+r);
     if (sh_outpost_built_in_box(x-a,y-a,x+a,y+a))
         return false;
     for (int i=0; i<op_state_count; ++i)
@@ -2823,7 +2823,7 @@ static int wf_outpost_clear(void *ctx, const struct WgStructRef *fort, int64_t x
     if (world_crown_reserved(x, y, r) || world_eclipse_reserved(x, y, r) || !wg_stronghold_clear(world_generator(), fort, x, y, a, margin) || world_stamps_overlap(x - r, y - r, x + r, y + r))
         return 0;
     if (!fort)
-        return !world_setpiece_in_box(x - r, y - r, x + r, y + r) && !sh_fortress_in_box(x - r, y - r, x + r, y + r);
+        return !world_setpiece_in_box(x - r, y - r, x + r, y + r) && !world_fortress_in_box(x - r, y - r, x + r, y + r);
     return 1;
 }
 

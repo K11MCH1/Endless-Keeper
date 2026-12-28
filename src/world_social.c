@@ -483,6 +483,8 @@ static void ws_unfriend(PlayerNumber a, PlayerNumber b)
 {
     if ((a < 0) || (b < 0) || (a >= PLAYERS_MAX) || (b >= PLAYERS_MAX))
         return;
+    if (WS.invite[a] == b+1) WS.invite[a] = WS.placement[a].host = 0;
+    if (WS.invite[b] == a+1) WS.invite[b] = WS.placement[b].host = 0;
     pmask_del(&WS.seats[a].friends, b);
     pmask_del(&WS.seats[b].friends, a);
     if (!world_coop_allies(a, b)) /* (a party's alliance is the party's, until a dungeon reset) */
@@ -508,12 +510,20 @@ void world_social_packet(PlayerNumber p, int what, long target)
         SYNCLOG("World social: player %d %s Friend Requests", (int)p, s->accept ? "accepts" : "does not accept");
         return;
     }
+    if (target < 0 || target >= PLAYERS_COUNT || target >= PLAYERS_MAX)
+        return;
     const PlayerNumber q = (PlayerNumber)target;
     struct WorldSocialSeat *o = ws_seat(q);
     if ((o == NULL) || (q == p) || (q >= PLAYERS_COUNT) || (o->kind != WSoK_Human))
         return;
     switch (what)
     {
+    case WSoA_Invite:
+    case WSoA_Withdraw:
+    case WSoA_Decline:
+    case WSoA_Relocate:
+        world_residence_request(p, q, what);
+        return;
     case WSoA_Request:
         if (pmask_has(s->friends, q))
             return;
@@ -630,15 +640,16 @@ void world_social_reset(void)
 
 size_t world_social_save_size(void)
 {
-    return 5 + sizeof(struct WorldSocial);
+    return 5 + offsetof(struct WorldSocial, invite);
 }
 
 void world_social_save(uint8_t *buf)
 {
-    const uint32_t n = (uint32_t)sizeof(struct WorldSocial);
+    /* Social invites and placement grants are live only. SLP1 stores dormancy. */
+    const uint32_t n = (uint32_t)offsetof(struct WorldSocial, invite);
     buf[0] = WS_SAVE_VERSION;
     memcpy(buf + 1, &n, 4);
-    memcpy(buf + 5, &WS, sizeof(struct WorldSocial));
+    memcpy(buf + 5, &WS, n);
 }
 
 TbBool world_social_load(const uint8_t *buf, size_t len)
@@ -648,8 +659,11 @@ TbBool world_social_load(const uint8_t *buf, size_t len)
     if (len >= 5)
         memcpy(&n, buf + 1, 4);
     const size_t prev_size = offsetof(struct WorldSocial, heart_x);
-    if ((len < 5) || (buf[0] != WS_SAVE_VERSION) || ((n != sizeof(struct WorldSocial)) && (n != prev_size)) || (len < 5 + (size_t)n))
+    if ((len < 5) || (buf[0] != WS_SAVE_VERSION) || ((n != sizeof(struct WorldSocial)) && (n != offsetof(struct WorldSocial, invite)) && (n != prev_size)) || (len < 5 + (size_t)n))
         return false;
     memcpy(&WS, buf + 5, (size_t)n);
+    memset(WS.placement, 0, sizeof(WS.placement));
+    memset(WS.invite, 0, sizeof(WS.invite));
+    memset(WS.dormant, 0, sizeof(WS.dormant));
     return true;
 }

@@ -2596,10 +2596,17 @@ void world_keeper_panel_packet(PlayerNumber p, unsigned long par1, unsigned long
     case KpW_Portrait:
         world_record_portrait(p, (ThingModel)par2);
         break;
+    case WSoA_Place:
+        world_residence_place(p,(uint32_t)par1 & 0x0FFFFFFFu,(uint32_t)par2);
+        break;
     case WSoA_Request:
     case WSoA_Accept:
     case WSoA_Refuse:
     case WSoA_Remove:
+    case WSoA_Decline:
+    case WSoA_Invite:
+    case WSoA_Relocate:
+    case WSoA_Withdraw:
     case WSoA_AcceptToggle:
         world_social_packet(p, what, (long)par2); /* the Social screen's (world_social.c) */
         break;

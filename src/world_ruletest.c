@@ -172,6 +172,8 @@
 #include "creature_states_scavn.h"
 #include "world_level_window.h"
 #include "world_seek.h"
+#include "world_social.h"
+#include "world_caretaker.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -15311,7 +15313,210 @@ static void rt_migratepool_server(void)
     }
 }
 
+/* The builtin server supplies the real moving player. The other seat has
+ * only a user during the packet exchange and no network connection. */
+static void rt_residence_server(void)
+{
+    const PlayerNumber p = rt_human(), q = 1;
+    const GameTurn t = game.play_gameturn;
+    if (p != PLAYER0 || t < 100) return;
+    struct PlayerInfo *host = get_player(q);
+    static ThingIndex heart;
+    static MapSlabCoord ox,oy,ax,ay;
+    if (t == 100)
+    {
+        if (player_exists(host)) { rt_check("setup",false,"seat in use"); rt_done(); return; }
+        host->id_number = q;
+        host->allocflags = PlaF_Allocated | PlaF_Seat;
+        host->victory_state = VicS_Undecided;
+        world_set_seat_token(q,123);
+        world_seat_joined(q);
+        heart = find_players_dungeon_heart(p)->index;
+        rt_heart_slab(p,&ox,&oy);
+    }
+    if (t == 200)
+    {
+        const TbBool setup = rt_heart_slab(q,&ax,&ay) && game.world_social.seats[q].kind == WSoK_Human;
+        rt_check("setup",setup,"host %d,%d",ax,ay);
+        if (!setup) { rt_done(); return; }
+        struct UserState *remote = get_user_state(MAX_NET_USERS-1);
+        remote->player_id = q;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        rt_check("alliance",!game.world_social.invite[p],"unallied request refused");
+        world_keeper_panel_packet(q,(unsigned long)WSoA_AcceptToggle<<28,1);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Request<<28,q);
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Accept<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        rt_check("consent",world_social_friends(p,q) && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "no invitation, no move");
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        rt_check("invite",game.world_social.invite[p]==q+1,"host invited guest");
+        struct WorldSocial *ws = &game.world_social;
+        const unsigned long place = ((unsigned long)WSoA_Place<<28) | ((unsigned long)(q+1)<<20);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Decline<<28,q);
+        rt_check("decline",!ws->invite[p] && !ws->placement[p].host,"declined without moving");
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        rt_check("accept",ws->placement[p].host == q+1 && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "view and cursor only");
+        world_keeper_panel_packet(p,place|(ax+70),0x08000000UL|ay);
+        rt_check("checking",ws->placement[p].status==WCoop_Checking && !world_slab_loaded(ax+70,ay),
+            "waiting for unstreamed ground");
+        /* The harness has no second connection. Scope its synthetic user
+         * to each packet burst, or it disconnects on the next net update. */
+        remote->player_id = PLAYER_NONE;
+    }
+    if (t == 216)
+    {
+        struct UserState *remote = get_user_state(MAX_NET_USERS-1);
+        remote->player_id = q;
+        struct WorldSocial *ws = &game.world_social;
+        const unsigned long place = ((unsigned long)WSoA_Place<<28) | ((unsigned long)(q+1)<<20);
+        world_keeper_panel_packet(p,place|(ax+70),0x08000000UL|ay);
+        rt_check("fog",world_slab_loaded(ax+70,ay) && ws->placement[p].status!=WCoop_Checking &&
+            !map_block_revealed(get_map_block_at(slab_subtile_center(ax+70),slab_subtile_center(ay)),p),
+            "hidden site loaded %d state %d host %d",world_slab_loaded(ax+70,ay),
+            (int)ws->placement[p].status,(int)ws->placement[p].host);
+        world_keeper_panel_packet(p,place|ax,ay);
+        rt_check("blocked",ws->placement[p].status == WCoop_Blocked && ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "cannot place over host");
+        MapSlabCoord px=0,py=0;
+        for (int dx = 12; dx <= 30 && !px; dx++)
+            for (int dy = -12; dy <= 12; dy++)
+            {
+                world_keeper_panel_packet(p,place|(ax+dx),0x08000000UL|(ay+dy));
+                if (ws->placement[p].status == WCoop_Valid) { px=ax+dx; py=ay+dy; break; }
+            }
+        rt_check("preview",px && rt_slabs_between(thing_get(heart),ox,oy)<1,"green at %d,%d",px,py);
+        if (!px) { rt_done(); return; }
+        /* Change the far corner after approval. A stale green click must
+         * never overwrite a resource or a newly claimed slab. */
+        struct SlabMap *corner = get_slabmap_block(px+2,py-2);
+        const struct SlabMap before = *corner;
+        const SlabKind forbidden[] = {SlbT_GOLD,SlbT_DENSEGOLD,SlbT_GEMS,SlbT_ROCK,SlbT_PATH,SlbT_CLAIMED};
+        int rejected = 0;
+        for (int k = 0; k < 6; k++)
+        {
+            corner->kind = forbidden[k];
+            world_keeper_panel_packet(p,place|px,py);
+            if (ws->placement[p].status == WCoop_Blocked && ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1)
+                rejected++;
+        }
+        *corner = before;
+        rt_check("terrain",rejected == 6,"%d of 6 non-dirt footprints rejected on click",rejected);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Decline<<28,q);
+        world_keeper_panel_packet(p,place|px,py);
+        rt_check("cancel",!ws->invite[p] && !ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "cancel revokes placement");
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        struct Dungeon *d = get_players_num_dungeon(p);
+        struct Thing *escort = rt_make_one(p,"ORC",8,2,3);
+        GoldAmount gold = d->total_money_owned;
+        int imps = d->num_active_diggers;
+        world_keeper_panel_packet(p,place|px,py);
+        rt_check("escort",thing_exists(escort) && escort->owner==p && rt_slabs_between(escort,px,py)<4 &&
+            creature_control_get_from_thing(escort)->exp_level==7,"level 8 Orc moved with the Heart");
+        struct Thing *moved = find_players_dungeon_heart(p);
+        rt_check("move",thing_exists(moved) && moved->index == heart && rt_slabs_between(moved,px,py)<1 &&
+            !game.world_social.invite[p],"same Heart %d distance %.1f",(int)moved->index,rt_slabs_between(moved,ax,ay));
+        rt_check("ruins",slabmap_owner(get_slabmap_block(ox,oy))==game.neutral_player_num &&
+            slabmap_owner(get_slabmap_block(ax,ay))==q,"old centre owner %d",slabmap_owner(get_slabmap_block(ox,oy)));
+        rt_check("retain",gold==d->total_money_owned && imps>0 && imps==d->num_active_diggers,
+            "gold %ld/%ld imps %d/%d",(long)gold,(long)d->total_money_owned,imps,d->num_active_diggers);
+        const MapSlabCoord move_x = subtile_slab(moved->mappos.x.stl.num), move_y = subtile_slab(moved->mappos.y.stl.num);
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        rt_check("cooldown",!game.world_social.placement[p].host && rt_slabs_between(moved,move_x,move_y)<1,
+            "second move blocked");
+        remote->player_id = PLAYER_NONE;
+        host->allocflags |= PlaF_Placeholder;
+        world_caretaker_player_left(q);
+        world_residence_left(q);
+    }
+    static long pay;
+    if (t == 260)
+    {
+        rt_check("sleep",world_dormant(q) && !world_caretaker_due(q) && !world_dormant(p),
+            "neighbour asleep, mover awake");
+        pay = game.pay_day_progress[q];
+    }
+    if (t == 360)
+    {
+        rt_check("pay",pay == game.pay_day_progress[q] && thing_exists(find_players_dungeon_heart(q)),
+            "shared terrain loaded, payday %ld/%ld",pay,(long)game.pay_day_progress[q]);
+        host->allocflags &= ~PlaF_Placeholder;
+        world_residence_return(q);
+    }
+    if (t == 430)
+    {
+        rt_check("wake",!world_dormant(q) && game.pay_day_progress[q] != pay && thing_exists(find_players_dungeon_heart(q)),
+            "payday resumes at home");
+    }
+    static MapSlabCoord rx,ry;
+    static GameTurn returned;
+    static int diggers;
+    const PlayerNumber r = 2;
+    struct PlayerInfo *remote = get_player(r);
+    if (t == 450)
+    {
+        if (player_exists(remote)) { rt_check("archive",false,"extra seat in use"); rt_done(); return; }
+        remote->id_number = r;
+        remote->allocflags = PlaF_Allocated | PlaF_Seat;
+        remote->victory_state = VicS_Undecided;
+        world_set_seat_token(r,456);
+        world_seat_joined(r);
+    }
+    if (t == 560)
+    {
+        if (!rt_heart_slab(r,&rx,&ry)) { rt_check("archive",false,"no distant Heart"); rt_done(); return; }
+        diggers = get_players_num_dungeon(r)->num_active_diggers;
+        remote->allocflags |= PlaF_Placeholder;
+        world_residence_left(r);
+    }
+    if (t > 600 && !returned && (world_test_archived(r) || t > 4200))
+    {
+        rt_check("archive",world_test_archived(r) && !world_slab_loaded(rx,ry),
+            "frozen %d backed %d",!world_slab_loaded(rx,ry),world_test_archived(r));
+        rt_check("save_sleep",world_test_sleep_save(r),"sleep record restored before return");
+        remote->allocflags &= ~PlaF_Placeholder;
+        world_residence_return(r);
+        returned = t;
+    }
+    static GameTurn expired, rejoined;
+    if (returned && t > returned+300 && !expired)
+    {
+        MapSlabCoord tx=0,ty=0;
+        struct Dungeon *d = get_players_num_dungeon(r);
+        const TbBool alive = rt_heart_slab(r,&tx,&ty);
+        rt_check("restore",alive && tx==rx && ty==ry && diggers && d->num_active_diggers==diggers,
+            "restored %d,%d old %d,%d diggers %d/%d",tx,ty,rx,ry,d->num_active_diggers,diggers);
+        remote->allocflags |= PlaF_Placeholder;
+        world_residence_left(r);
+        expired = t;
+    }
+    if (expired && !rejoined && (world_test_release(r) || t > expired+900))
+    {
+        world_load_chunks_round(rx,ry,0);
+        rt_check("release",world_dormant(r) && world_slab_loaded(rx,ry) &&
+            slabmap_owner(get_slabmap_block(rx,ry)) == game.neutral_player_num,"old territory free");
+        remote->allocflags &= ~PlaF_Placeholder;
+        world_residence_return(r);
+        rejoined = t;
+    }
+    if (rejoined && t > rejoined+300)
+    {
+        MapSlabCoord tx=0,ty=0;
+        const TbBool alive = rt_heart_slab(r,&tx,&ty);
+        const int count = get_players_num_dungeon(r)->num_active_diggers;
+        rt_check("restart",alive && (tx!=rx || ty!=ry) && count==diggers,
+            "new Heart at %d,%d with %d/%d diggers",tx,ty,count,diggers);
+        rt_done();
+    }
+}
+
 static const struct RtScenario rt_scenarios[] = {
+    {"residence", rt_residence_server, NULL, NULL},
     {"migratepool",rt_migratepool_server,NULL,NULL},
     {"migrateforest",rt_migrateforest_server,NULL,NULL},
     {"forestroads",rt_forestroads_server,rt_forestroads_client,NULL},

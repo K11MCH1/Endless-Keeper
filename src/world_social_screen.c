@@ -75,6 +75,7 @@
 #include "bflib_guibtns.h"
 #include "bflib_sound.h"
 #include "config_sounds.h"
+#include "world_rules.h"
 #include "post_inc.h"
 
 #define SS_ROWS_MAX (PLAYERS_MAX + WORLD_SOCIAL_SEEN + 64)
@@ -82,7 +83,7 @@
 #define SS_NOTE_IN 250UL
 #define SS_NOTE_HOLD 2500UL
 #define SS_NOTE_OUT 250UL
-#define SS_MENU_ITEMS 4
+#define SS_MENU_ITEMS 5
 #define SS_REQ_ROWS 6
 #define SS_LAST_PAD 14.0f  /* Last Online's right margin (units) */
 
@@ -136,6 +137,7 @@ static struct {
     float menu_x, menu_y;           /* where it was asked for */
     float menu_r[4];                /* where it is (the screen) */
     float item_r[SS_MENU_ITEMS][4];
+    TbBool coop_preview;
     int note_item;                  /* the item a note fades in under (-1: none) */
     unsigned long note_at;          /* when it began (ms) */
     char note[80];
@@ -200,6 +202,12 @@ static TbBool fh_heart_pos(PlayerNumber p, MapCoord *hx, MapCoord *hy)
         return true;
     }
     return false;
+}
+
+void world_social_view_heart(int seat)
+{
+    MapCoord x, y;
+    if (fh_heart_pos(seat,&x,&y)) move_local_camera_to_position(x,y);
 }
 
 static void fh_strip_click(struct GuiButton *gbtn)
@@ -355,6 +363,7 @@ void world_social_screen_close(void)
         return;
     if (world_keeper_panel_open())
         world_keeper_panel_close();
+    ss.coop_preview = false;
     ss.open = false;
     ss.menu_open = false;
     ss.req_open = false;
@@ -651,6 +660,11 @@ static void ss_last(const struct SsRow *r, char *out, size_t len)
         snprintf(out, len, "%s", world_text("Online"));
         return;
     }
+    if (r->human && !r->fake && r->seat >= 0 && r->seat < PLAYERS_MAX && world_dormant(r->seat))
+    {
+        snprintf(out, len, "%s", world_text("Hibernating"));
+        return;
+    }
     if (r->last_online == 0)
     {
         snprintf(out, len, "-");
@@ -672,7 +686,7 @@ static void ss_last(const struct SsRow *r, char *out, size_t len)
 /******************************************************************************/
 /* The menu */
 
-enum SsItem { SsI_Message = 0, SsI_Friend, SsI_Trade, SsI_Profile };
+enum SsItem { SsI_Message = 0, SsI_Friend, SsI_Trade, SsI_Profile, SsI_Move };
 
 static TbBool ss_menu_human(void)
 {
@@ -747,9 +761,13 @@ static void ss_note(int item, const char *text, TbBool good)
 }
 
 /** The menu's place and its items' (the screen): the note's row grows under its item. */
+static int ss_relocation_action(const struct SsRow *r);
+
 static void ss_menu_layout(unsigned long now)
 {
-    const float u = ss.u, w = 250.0f * u, ih = 42.0f * u, pad = 8.0f * u, note_h = 34.0f * u;
+    const int action = ss_relocation_action(ss_row_by_key(ss.menu_key));
+    const float u = ss.u, ih = 42.0f * u, pad = 8.0f * u, note_h = 34.0f * u;
+    const float w = action ? min((float)ss.sw - 8.0f, max(250.0f, 342.0f * u)) : 250.0f * u;
     const float grow = ss_ease(ss_note_alpha(now)) * note_h;
     const float h = pad * 2.0f + ih * SS_MENU_ITEMS + grow;
     float x = ss.menu_x, y = ss.menu_y;
@@ -787,6 +805,23 @@ static void ss_send(int what, long target)
     set_players_packet_action(get_my_player(), PckA_WorldKeeperPanel, ((unsigned long)what << 28), (unsigned long)target, 0, 0);
 }
 
+static int ss_relocation_action(const struct SsRow *r)
+{
+    if (r && r->fake && getenv("KFX_COOP_PREVIEW")) return WSoA_Invite;
+    if (!r || r->fake || r->self || !r->human || r->online <= 0 || !r->friend_ ||
+        !world_rule_seats() || r->seat < 0 || r->seat >= PLAYERS_COUNT ||
+        my_player_number >= PLAYERS_COUNT) return 0;
+    const struct WorldSocial *ws = world_social_state();
+    if (ws->invite[my_player_number] || !players_are_mutual_allies(my_player_number,r->seat)) return 0;
+    if (ws->invite[r->seat] == my_player_number+1) return WSoA_Withdraw;
+    return ws->invite[r->seat] ? 0 : WSoA_Invite;
+}
+
+static const char *ss_relocation_label(int action)
+{
+    return action == WSoA_Withdraw ? world_text("Cancel") : world_text("Request Co-op");
+}
+
 static void ss_menu_click(int item)
 {
     const struct SsRow *r = ss_row_by_key(ss.menu_key);
@@ -796,6 +831,15 @@ static void ss_menu_click(int item)
         return; /* (greyed out for a computer keeper) */
     }
     const PlayerNumber me = my_player_number, q = r->seat;
+    if (item == SsI_Move)
+    {
+        int action = ss_relocation_action(r);
+        if (!action || r->fake) { ss_snd(false); return; }
+        ss_send(action,q);
+        ss_snd(true);
+        ss.menu_open = false;
+        return;
+    }
     if (item == SsI_Message)
     {
         if (r->self)
@@ -1214,9 +1258,10 @@ static void ss_paint_menu(struct UiCanvas *c, const struct UmStyle *st, float ox
     const TbBool self = (r != NULL) && r->self;
     TbBool fr_on = false;
     const char *fr = world_text(ss_friend_label(&fr_on));
-    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Trade"), world_text("Profile")};
+    const int action = ss_relocation_action(r);
+    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Trade"), world_text("Profile"), ss_relocation_label(action)};
     const TbBool trade_on = human && !self && (r != NULL) && (r->online > 0);
-    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, trade_on || fake, human};
+    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, trade_on || fake, human, action != 0};
     for (int i = 0; i < SS_MENU_ITEMS; i++)
     {
         const float *ir = ss.item_r[i];
@@ -1224,7 +1269,7 @@ static void ss_paint_menu(struct UiCanvas *c, const struct UmStyle *st, float ox
         if (hot)
             ui_fill_rrect(c, ir[0] - ox, ir[1] - oy, ir[2] - ox, ir[3] - oy, st->flat ? 0.0f : 8.0f * u, UIC(255, 150, 70, 60),
                 UIC(255, 110, 40, 40), false);
-        ui_text_box(c, UiF_Head, 17.0f * u, ir[0] - ox + 14.0f * u, ir[1] - oy, ir[2] - ir[0] - 20.0f * u, ir[3] - ir[1], 0,
+        ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, 17.0f * u, 0.0f, ir[2] - ir[0] - 20.0f * u, labels[i]), ir[0] - ox + 14.0f * u, ir[1] - oy, ir[2] - ir[0] - 20.0f * u, ir[3] - ir[1], 0,
             on[i] ? (hot ? UM_LIGHT : UM_TEXT) : UIC(120, 106, 92, 255), 0.0f, !st->flat && on[i], labels[i]);
     }
     const float a = ss_note_alpha(now);
@@ -1698,9 +1743,10 @@ static void ssc_draw_menu(int mx, int my, unsigned long now)
     const TbBool self = (r != NULL) && r->self;
     TbBool fr_on = false;
     const char *fr = world_text(ss_friend_label(&fr_on));
-    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Trade"), world_text("Profile")};
+    const int action = ss_relocation_action(r);
+    const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Trade"), world_text("Profile"), ss_relocation_label(action)};
     const TbBool trade_on = human && !self && (r != NULL) && (r->online > 0);
-    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, trade_on || fake, human};
+    const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, trade_on || fake, human, action != 0};
     const int cap = ssc_plain(15.0f);
     for (int i = 0; i < SS_MENU_ITEMS; i++)
     {
@@ -1934,8 +1980,146 @@ static void ssc_draw(void)
     RendererSetDrawFlags(flg);
 }
 
+/* The request is a modal on the guest's machine, including when Social
+ * is closed. Never put the destructive placement on the Accept button. */
+static PlayerNumber ss_coop_host(void)
+{
+    if (ss.coop_preview) return 0;
+    const PlayerNumber me = my_player_number;
+    if (!world_mode_active() || netstate_dedicated() || me < 0 || me >= PLAYERS_COUNT ||
+        get_local_view_type() != PVT_DungeonTop || world_trade_ui_open() || world_keeper_panel_open())
+        return PLAYER_NONE;
+    const struct WorldSocial *ws = world_social_state();
+    const int host = ws->invite[me];
+    return host > 0 && host <= PLAYERS_COUNT && !ws->placement[me].host ? host-1 : PLAYER_NONE;
+}
+
+TbBool world_coop_prompt_open(void)
+{
+    return ss_coop_host() != PLAYER_NONE;
+}
+
+struct CoopDialog {
+    float u, x, y, w, h, buttons[2][4];
+};
+
+static void ss_coop_layout(struct CoopDialog *d)
+{
+    ss_layout();
+    d->u = min(2.0f,min((ss.sw-60)/720.0f,(ss.sh-40)/410.0f));
+    const float u = d->u;
+    d->w = 720*u;
+    d->h = 410*u;
+    d->x = (ss.sw-d->w)*0.5f;
+    d->y = (ss.sh-d->h)*0.5f;
+    for (int i = 0; i < 2; i++)
+    {
+        float *b = d->buttons[i];
+        b[0] = d->x+(122+i*246)*u;
+        b[1] = d->y+326*u;
+        b[2] = b[0]+230*u;
+        b[3] = b[1]+52*u;
+    }
+}
+
+static void ss_coop_dialog(PlayerNumber host)
+{
+    struct CoopDialog d;
+    ss_coop_layout(&d);
+    const int mx = GetMouseX(), my = GetMouseY();
+    const float u = d.u;
+    const char *name = ss.coop_preview ? "Grimbald" : get_player(host)->player_name;
+    const char *lines[] = {
+        world_text("Co-op request"), name,
+        world_text("Accept to view your ally's Heart and choose a new home."),
+        world_text("Place on 5 x 5 unclaimed dirt, even in the dark."),
+        world_text("Your Heart, creatures and Imps move together."),
+        world_text("You keep your level, spells, gold and inventory."),
+        world_text("You lose all land, rooms, traps, doors and portals."),
+        world_text("Left click to move. Right click to cancel and return.")
+    };
+    const char *buttons[] = {world_text("Accept"),world_text("Decline")};
+    const int offsets[] = {30,72,122,152,196,226,256,289};
+    const int n = sizeof(lines)/sizeof(lines[0]);
+    if (ssc_on())
+    {
+        world_window_frame((int)d.x,(int)d.y,(int)d.w,(int)d.h,ssc.fupp);
+        world_window_display((int)(d.x+40*u),(int)(d.y+27*u),(int)(640*u),(int)(33*u),1,lines[0]);
+        for (int i = 1; i < n; i++)
+        {
+            const int cap = max(world_window_plain_cap(),(int)((i == 1 ? 20 : 15)*u));
+            world_window_plain((int)(d.x+32*u),(int)(d.y+offsets[i]*u),(int)(656*u),cap,1,
+                i == 6 ? ssc_rgb(255,138,80) : world_window_ink(i == 1 ? WwI_Gold : WwI_Bright),lines[i]);
+        }
+        for (int i = 0; i < 2; i++)
+            ssc_button(d.buttons[i],mx,my,false,false,buttons[i]);
+        return;
+    }
+    static struct UmHost dialog;
+    dialog.name = "coop_request";
+    dialog.slot = UmSl_Compass;
+    const struct UmStyle st = {u,um_host_flat()};
+    const int pad = (int)(12*u);
+    const int ox = (int)d.x-pad, oy = (int)d.y-pad;
+    char key[180];
+    snprintf(key,sizeof(key),"coop %d %d %d %d %d %s",ss.sw,ss.sh,st.flat,
+        (int)ss_in(d.buttons[0],mx,my),(int)ss_in(d.buttons[1],mx,my),name);
+    if (um_host_begin(&dialog,(int)d.w+2*pad,(int)d.h+2*pad,key))
+    {
+        struct UiCanvas *c = &dialog.canvas;
+        ui_canvas_clear(c);
+        um_window(c,&st,pad,pad,pad+d.w,pad+d.h);
+        um_rule(c,&st,pad+42*u,pad+105*u,pad+678*u);
+        for (int i = 0; i < n; i++)
+        {
+            const int font = i < 2 ? UiF_Head : UiF_Body;
+            const float size = (i == 0 ? 29 : i == 1 ? 21 : 18)*u;
+            const UiColour ink = i == 6 ? UIC(255,148,96,255) : i < 2 ? UM_BRIGHT : UM_TEXT;
+            ui_text_box(c,font,ui_text_fit(font,size,0,656*u,lines[i]),pad+32*u,pad+offsets[i]*u,
+                656*u,27*u,1,ink,0,false,lines[i]);
+        }
+        for (int i = 0; i < 2; i++)
+        {
+            const float *b = d.buttons[i];
+            um_button(c,&st,b[0]-ox,b[1]-oy,b[2]-ox,b[3]-oy,i ? UmB_Normal : UmB_Primary,
+                ss_in(b,mx,my) ? UmS_Hot : UmS_Normal,18*u,buttons[i]);
+        }
+        um_host_painted(&dialog,LbTimerClock());
+    }
+    um_host_show(&dialog,ox,oy);
+}
+
+static void ss_coop_answer(PlayerNumber host, TbBool accept)
+{
+    if (ss.coop_preview) { ss.coop_preview = false; return; }
+    ss_send(accept ? WSoA_Relocate : WSoA_Decline,host);
+    ss_snd(true);
+    if (accept) world_social_screen_close();
+    SYNCLOG("Co-op: request from keeper %d %s",(int)host,accept ? "accepted" : "declined");
+}
+
+static TbBool ss_coop_inputs(PlayerNumber host)
+{
+    struct CoopDialog d;
+    ss_coop_layout(&d);
+    if (right_button_released || lbKeyOn[KC_ESCAPE])
+    {
+        clear_key_pressed(KC_ESCAPE);
+        ss_coop_answer(host,false);
+    }
+    else if (left_button_released)
+    {
+        for (int i = 0; i < 2; i++)
+            if (ss_in(d.buttons[i],GetMouseX(),GetMouseY())) ss_coop_answer(host,i == 0);
+    }
+    left_button_clicked = left_button_released = right_button_clicked = right_button_released = 0;
+    return true;
+}
+
 void world_social_screen_draw(void)
 {
+    const PlayerNumber host = ss_coop_host();
+    if (host != PLAYER_NONE) { ss_coop_dialog(host); return; }
     if (!world_social_screen_open())
         return;
     ss_layout();
@@ -1983,6 +2167,7 @@ void world_social_screen_draw(void)
                 h = um_hash("row %d %d %s %d %d %d %d %d %d %ld %d %u %d %d %d %d %u", k, r->key, r->name, r->portrait, r->level,
                     r->creatures, r->rooms, r->spells, r->traps, r->played / 1200, r->online, (unsigned)(r->last_online / 30), r->ping,
                     (int)r->friend_, (int)(r->key == ss.selected), (int)(i == hot_row), (unsigned)now_min);
+                if (r->human && !r->fake && world_dormant(r->seat)) h ^= 0x10000000u;
             }
             um_part(parts, &np, 1.0f, 0.0f, ss.list[0], ss.list[1] + ss.row_h * (float)k, ss.list[2] - ss.list[0], ss.row_h, 2.0f, h);
         }
@@ -2072,7 +2257,7 @@ void world_social_screen_draw(void)
                     hot = i;
         snprintf(key, sizeof(key), "%d %d %d %d %.1f %.1f %d %s %d %d %.3f %s %d %u %d %d", (int)ss.menu_open, cw, ch, (int)st.flat,
             (double)ox, (double)oy, ss.menu_key, fr, (int)fr_on, hot, (double)ss_note_alpha(now), ss.note, ss.req_first,
-            (unsigned)um_hash("%d %d %d", ss_requests(NULL, 0), mx, my), (int)ss.req_open, (int)ss_menu_human());
+            (unsigned)um_hash("%d %d %d %d", ss_requests(NULL, 0), mx, my, ss_relocation_action(ss_row_by_key(ss.menu_key))), (int)ss.req_open, (int)ss_menu_human());
         if (um_host_begin(&ss_over_host, cw, ch, key))
         {
             if (ss.menu_open)
@@ -2099,6 +2284,8 @@ static void ss_toggle_click(void)
 
 TbBool world_social_screen_inputs(void)
 {
+    const PlayerNumber host = ss_coop_host();
+    if (host != PLAYER_NONE) return ss_coop_inputs(host);
     if (!world_social_screen_open())
         return false;
     ss_layout();
@@ -2318,6 +2505,10 @@ TbBool world_social_screen_inputs(void)
 /******************************************************************************/
 static int ss_row_named(const char *name)
 {
+    if (!strcmp(name,"other") && getenv("KFX_TEST_LOOPBACK"))
+        for (int i = 0; i < ss.nrows; i++)
+            if (ss.rows[i].human && !ss.rows[i].fake && !ss.rows[i].self && ss.rows[i].online > 0)
+                return i;
     for (int i = 0; i < ss.nrows; i++)
         if (ss.rows[i].human && !ss.rows[i].fake && (strcmp(ss.rows[i].name, name) == 0))
             return i;
@@ -2374,6 +2565,15 @@ static void ss_net_test(long t)
         {
             if (ss_accept_shown() != (tok[6] == '1'))
                 ss_toggle_click();
+        } else if (getenv("KFX_TEST_LOOPBACK") && i >= 0 && !strcmp(tok,"invite"))
+        {
+            world_social_screen_show();
+            ss_menu_open(ss.rows[i].key,(int)ss.col_x[SsC_Name],(int)ss.list[1]);
+            ss_menu_click(SsI_Move);
+            world_social_screen_close();
+        } else if (getenv("KFX_TEST_LOOPBACK") && !strcmp(tok,"agree") && ss_coop_host() != PLAYER_NONE)
+        {
+            ss_coop_answer(ss_coop_host(),true);
         } else if (((strcmp(tok, "menureq") == 0) || (strcmp(tok, "remove") == 0)) && (i >= 0))
         {
             world_social_screen_show();
@@ -2459,12 +2659,21 @@ void world_social_screen_turn(void)
     else if ((t == at + 60) && (ss.nrows > 0))
     {
         const int mx = (int)(ss.col_x[SsC_Name] + 120.0f * ss.u), my = (int)(ss.list[1] + ss.row_h * 0.5f);
-        LbMouseSetPosition(mx, my);
-        ss_menu_open(ss.rows[0].key, mx, my);
+        if (ss.fake && getenv("KFX_COOP_PREVIEW"))
+        {
+            ss_menu_open(5000, mx, my);
+            ss.coop_preview = atoi(getenv("KFX_COOP_PREVIEW")) == 1;
+        }
+        else
+        {
+            LbMouseSetPosition(mx, my);
+            ss_menu_open(ss.rows[0].key, mx, my);
+        }
         TbBool on = false;
         SYNCLOG("World: social test: the menu of %s: middle item \"%s\" (%s)", ss.rows[0].name, ss_friend_label(&on), on ? "on" : "off");
     } else if ((t == at + 100) && ss.menu_open)
     {
+        ss.coop_preview = false;
         ss_menu_click(SsI_Friend);
         SYNCLOG("World: social test: Friend Request pressed: note \"%s\"", (ss.note_item >= 0) ? ss.note : "");
     } else if (t == at + 160)

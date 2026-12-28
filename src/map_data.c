@@ -378,7 +378,7 @@ PlayerBitFlags get_player_vision_mask(PlayerNumber plyr_idx)
         }
         if (world_mode_active()) {
             for (PlayerNumber i = 0; i < PLAYERS_COUNT; i++) {
-                if ((i != plyr_idx) && world_social_friends(plyr_idx, i)) {
+                if ((i != plyr_idx) && !world_dormant(i) && world_social_friends(plyr_idx, i)) {
                     pmask_add(&players, i);
                 }
             }

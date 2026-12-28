@@ -255,7 +255,7 @@ TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing,
     if (thing_is_picked_up(thing)) {
         return false;
     }
-    if (world_truce_no_touch(thing, plyr_idx)) {
+    if (world_dormant(thing->owner) || world_truce_no_touch(thing, plyr_idx)) {
         return false; /* endless: a truce between keepers who are not allied (friendly fire off) */
     }
     struct PowerConfigStats *powerst;

@@ -133,7 +133,7 @@ TbBool world_creature_growth_frozen(const struct Thing *thing)
 {
     if (!world_mode_active() || !thing_exists(thing))
         return false;
-    return world_caretaker_active(thing->owner);
+    return world_dormant(thing->owner) || world_caretaker_active(thing->owner);
 }
 
 TbBool world_caretaker_start(PlayerNumber plyr_idx)
@@ -144,7 +144,7 @@ TbBool world_caretaker_start(PlayerNumber plyr_idx)
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (!player_exists(player) || dungeon_invalid(dungeon))
         return false;
-    if (world_seat_is_coop(plyr_idx))
+    if (world_dormant(plyr_idx) || world_seat_is_coop(plyr_idx))
         return false; /* party dungeons (2026-11-10): a co-op dungeon has no caretaker; it freezes while its player is away */
     const long model = caretaker_model();
     if (!setup_a_computer_player(plyr_idx, model))
@@ -208,7 +208,7 @@ void world_caretaker_player_left(PlayerNumber plyr_idx)
 {
     if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return;
-    if (world_seat_is_coop(plyr_idx))
+    if (world_dormant(plyr_idx) || world_seat_is_coop(plyr_idx))
         return; /* (a co-op dungeon has no caretaker: world_caretaker_start) */
     if (!thing_exists(find_players_dungeon_heart(plyr_idx)))
     {

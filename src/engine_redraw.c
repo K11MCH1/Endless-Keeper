@@ -103,6 +103,7 @@
 #include "ui_molten.h"
 #include "world_text.h"
 #include <math.h>
+#include "world_migrate.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1123,7 +1124,7 @@ void redraw_display(void)
        under the pointer, left from before the page opened) stays off them - a Profile over the Social page keeps its */
     const TbBool classic_page = (window_style == WinStyle_Classic) &&
         (world_pentagram_screen_open() || (world_social_screen_open() && !world_keeper_panel_open()));
-    if ((map_fade == PVT_None) && pointer_shown && !classic_page) {
+    if ((map_fade == PVT_None) && pointer_shown && !classic_page && !world_coop_prompt_open() && !world_migrate_coop_placing()) {
         RendererBeginOverlayCapture(OVERLAY_CAPTURE_TOOLTIP);
         draw_tooltip();
         RendererEndOverlayCapture(OVERLAY_CAPTURE_TOOLTIP);

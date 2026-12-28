@@ -139,6 +139,13 @@ void world_set_seat_partner_token(PlayerNumber plyr_idx, uint64_t partner_token)
 PlayerNumber world_coop_seat_of(uint64_t token);
 /** A co-op seat whose player is away: frozen (no caretaker, keeps no chunk loaded, no raids). */
 TbBool world_coop_seat_away(PlayerNumber plyr_idx);
+/** Personal dungeons on a persistent server, separate from legacy party seats. */
+TbBool world_dormant(PlayerNumber p);
+TbBool world_relocating(PlayerNumber p);
+void world_residence_left(PlayerNumber p);
+void world_residence_return(PlayerNumber p);
+void world_residence_request(PlayerNumber p, PlayerNumber q, int what);
+void world_residence_place(PlayerNumber p, uint32_t packed_x, uint32_t packed_y);
 /** A deleted seat, freed once its player has gone. */
 TbBool world_seat_deleted(PlayerNumber plyr_idx);
 /** !delete dungeon: the player's dungeon is deleted (its ground made again), the player sent back to the World List. The
@@ -329,6 +336,9 @@ TbBool world_read_slab_box_known(MapSlabCoord x1, MapSlabCoord y1, MapSlabCoord 
  *  Returns how many were loaded. */
 int world_load_chunks_round(MapSlabCoord slb_x, MapSlabCoord slb_y, int r);
 /** Test hooks (Strays): the engine slab 6 chunks east of the start, its chunks loaded; and a chunk frozen at once. */
+TbBool world_test_archived(PlayerNumber p);
+TbBool world_test_sleep_save(PlayerNumber p);
+TbBool world_test_release(PlayerNumber p);
 TbBool world_test_stray_spot(MapSlabCoord *sx, MapSlabCoord *sy);
 void world_test_stray_freeze(MapSlabCoord sx, MapSlabCoord sy);
 /** The same round a world slab (loaded or not). */

@@ -1385,7 +1385,7 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
         return 0;
     if (world_truce_no_harm(thing, dmg, dealing_plyr_idx))
         return 0; /* endless: keepers who are allied or truced cannot hurt each other's creatures (friendly fire off) */
-    if (world_boss_thing_paused(thing))
+    if (world_dormant(thing->owner) || world_boss_thing_paused(thing))
         return 0; /* endless: what stands round a dungeon whose keeper is at a World Boss fight is paused, unharmed */
     world_boss_note_harm(thing, dmg, dealing_plyr_idx); /* endless: test KFX_WORLD_BOSSHITS: a World Boss's harm, logged */
     lua_on_apply_damage_to_thing(thing, dmg, dealing_plyr_idx);
