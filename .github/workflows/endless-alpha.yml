@@ -17,9 +17,9 @@ jobs:
       matrix:
         platform: [windows, linux]
     steps:
+      # Match the release workflow. Early submodule cleanup fails on the
+      # inherited vcpkg gitlink. The build job has read-only access.
       - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
       - name: Name the build
         id: version
         shell: bash
