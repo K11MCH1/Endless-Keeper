@@ -44,6 +44,7 @@ static struct {
     MapSlabCoord previous_slb_y;
     TbBool cursor_button_down;
     TbBool cursor_locked;
+    TbBool rectangle;
     unsigned char cursor_state;
     TbBool untag_mode;
 } dig_cursor;
@@ -239,6 +240,10 @@ static TbBool update_dig_highlight(const struct Packet *pckt, MapSubtlCoord stl_
     ustate->one_click_lock_cursor = cursor_is_locked;
     ustate->render_roomspace.drag_mode = cursor_is_locked;
     if (cursor_is_locked) {
+        /* The server may still be showing the previous tool when Shift
+           comes up. Keep the gesture that owns this press until release. */
+        if (dig_cursor.rectangle)
+            ustate->roomspace_highlight_mode = drag_placement_mode;
         ustate->render_roomspace.drag_start_x = dig_cursor.drag_start_slb_x;
         ustate->render_roomspace.drag_start_y = dig_cursor.drag_start_slb_y;
         ustate->render_roomspace.untag_mode = dig_cursor.untag_mode;
@@ -331,7 +336,10 @@ static TbBool get_predicted_roomspace(const struct Packet *pckt, GameTurnDelta p
 static void apply_dig_tag_selection(struct Packet *pckt, struct UserState *predicted_ustate)
 {
     struct RoomSpace *roomspace = &predicted_ustate->render_roomspace;
-    dig_cursor.untag_mode = roomspace->untag_mode;
+    if (dig_cursor.rectangle)
+        roomspace->untag_mode = dig_cursor.untag_mode;
+    else
+        dig_cursor.untag_mode = roomspace->untag_mode;
     TbBool apply_selection = (pckt->control_flags & PCtr_LBtnHeld) != 0;
     if (predicted_ustate->roomspace_highlight_mode == drag_placement_mode) {
         apply_selection = (pckt->control_flags & PCtr_LBtnRelease) != 0;
@@ -352,6 +360,8 @@ static void apply_dig_tag_selection(struct Packet *pckt, struct UserState *predi
             ref_y &= 0xFF;
         }
         uint16_t ref_slb = (uint16_t)ref_x | ((uint16_t)ref_y << 8);
+        if (dig_cursor.rectangle && pckt->action == PckA_SetRoomspaceHighlight && pckt->actn_par1 != drag_placement_mode)
+            roomspace_defer_highlight_reset(); /* The release uses the action slot. */
         set_packet_action(pckt, PckA_ApplyRoomspaceDigTag, predicted_ustate->roomspace_highlight_mode, predicted_ustate->roomspace_width, ref_slb, roomspace->untag_mode);
         play_non_3d_sample(snd_tile_dig);
     }
@@ -383,6 +393,11 @@ void update_dig_tag_input(void)
     }
     TbBool ignore_packet = ((pckt->action != PckA_None) && (pckt->action != PckA_SetRoomspaceHighlight)) || (get_local_user_state_prediction()->work_state != PSt_CtrlDungeon) || dig_input_is_blocked(pckt);
     unsigned char cursor_context = (unsigned char)((pckt->additional_packet_values & PCAdV_ContextMask) >> 1);
+    /* A retransmitted down sample while the button remains held is not
+       another stroke. In particular it must not switch tag to untag. */
+    if (dig_cursor.cursor_button_down && dig_cursor.cursor_locked && dig_cursor.rectangle &&
+        (pckt->control_flags & PCtr_LBtnHeld))
+        pckt->control_flags &= ~PCtr_LBtnClick;
     TbBool click = (pckt->control_flags & PCtr_LBtnClick) != 0;
     if (click) {
         dig_cursor.cursor_button_down = !ignore_packet;
@@ -395,6 +410,8 @@ void update_dig_tag_input(void)
         dig_cursor.previous_slb_y = slb_y;
     }
     if (ignore_packet || !dig_cursor.cursor_button_down) {
+        if (pckt->control_flags & PCtr_LBtnRelease)
+            dig_cursor.cursor_button_down = false;
         return;
     }
     struct Packet selection_pckt = *pckt;
@@ -411,10 +428,14 @@ void update_dig_tag_input(void)
         dig_cursor.drag_start_slb_x = slb_x;
         dig_cursor.drag_start_slb_y = slb_y;
         dig_cursor.cursor_locked = has_roomspace && (cursor_context == dig_cursor.cursor_state);
+        dig_cursor.rectangle = netstate_is_client() && predicted_ustate.roomspace_highlight_mode == drag_placement_mode; /* mp: D30 */
+        dig_cursor.untag_mode = predicted_ustate.render_roomspace.untag_mode;
     }
     if (dig_cursor.cursor_locked) {
         apply_dig_tag_selection(pckt, &predicted_ustate);
     }
+    if (pckt->control_flags & PCtr_LBtnRelease)
+        dig_cursor.cursor_button_down = false;
     dig_cursor.previous_slb_x = slb_x;
     dig_cursor.previous_slb_y = slb_y;
 }

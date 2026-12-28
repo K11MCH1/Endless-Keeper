@@ -94,6 +94,10 @@
 #include "ui_edit.h"
 #include "front_input.h"
 #include "roomspace.h"
+#include "roomspace_input.h"
+#include "world_touch.h"
+#include "ui_safe_area.h"
+#include "config_keeperfx.h"
 #include "bflib_keybrd.h"
 #include "bflib_mouse.h"
 #include "bflib_guibtns.h"
@@ -3670,6 +3674,133 @@ static void rt_digresize_client(void)
         rt_check("release", u->roomspace_highlight_mode != roomspace_detection_mode,
             "mode after release %d", u->roomspace_highlight_mode);
         rt_done();
+    }
+}
+
+/* Check the two dungeon shortcuts from off-centre and the map's separate home command. */
+static void rt_hearthome_client(void)
+{
+    static GameTurn start;
+    static struct TbPoint none;
+    const struct Thing *heart = get_player_soul_container(my_player_number);
+    if (!thing_exists(heart) || get_local_view_type() != PVT_DungeonTop)
+        return;
+    if (!start) start = game.play_gameturn;
+    const int t = game.play_gameturn - start;
+    const MapCoord x = heart->mappos.x.val, y = heart->mappos.y.val;
+    const struct Camera *cam = get_local_active_camera();
+    if (t == 80 || t == 120)
+        jump_local_camera_to_position(x + 24 * COORD_PER_SLB, y + 8 * COORD_PER_SLB);
+    if (t == 100 || t == 140) {
+        rt_check(t == 100 ? "away" : "away_touch", cam->mappos.x.val != x, "camera away from Heart");
+        if (t == 100)
+            lbKeyOn[KC_H] = 1;
+        else {
+            const int step = world_touch_column_width();
+            const int sx = ui_safe_right_edge() - step/2;
+            const int sy = (ui_safe_top + ui_safe_bottom_edge())/2 + (show_slap_button ? step : 0);
+            rt_check("icon", show_go_to_heart_button && world_touch_over(sx,sy), "Heart button at %d,%d",sx,sy);
+            LbMouseSetPositionInitial(sx/max(1,pixel_size),sy/max(1,pixel_size));
+            mouseControl(MActn_LBUTTONDOWN,&none);
+        }
+    }
+    if (t == 101 || t == 141) {
+        lbKeyOn[KC_H] = 0;
+        if (t == 141) mouseControl(MActn_LBUTTONUP,&none);
+        rt_check(t == 101 ? "key" : "tap", cam->mappos.x.val == x && cam->mappos.y.val == y &&
+            !local_state.camera.move_cam, "first update at %d,%d expected %d,%d",cam->mappos.x.val,cam->mappos.y.val,x,y);
+    }
+    if (t == 160) {
+        rt_check("settled", cam->mappos.x.val == x && cam->mappos.y.val == y, "camera stayed at Heart");
+        world_parchment_scroll(32,18);
+        world_parchment_glide_to_subtile(heart->mappos.x.stl.num + 100, heart->mappos.y.stl.num);
+        world_parchment_home();
+        world_parchment_glide(0.05f);
+        MapSlabCoord sx, sy;
+        long ox, oy;
+        world_parchment_view(0,0,1,&sx,&sy,&ox,&oy);
+        rt_check("map", sx == coord_slab(x) && sy == coord_slab(y), "map at %d,%d",sx,sy);
+        rt_done();
+    }
+}
+
+/* Real Shift-drag on isolated earth. Check the task list and the drawn
+ * marks after prediction has settled, then deliberately unmark the same box. */
+static void rt_shiftmark_server(void)
+{
+    static TbBool ready[PLAYERS_MAX];
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT && p < PLAYERS_MAX; ++p)
+    {
+        MapSlabCoord x, y;
+        if (ready[p] || !world_player_is_human(p) || !rt_heart_slab(p,&x,&y))
+            continue;
+        ready[p] = true;
+        for (int dy = 3; dy <= 9; ++dy)
+            for (int dx = 4; dx <= 10; ++dx) {
+                rt_slab(game.neutral_player_num,x+dx,y+dy,SlbT_EARTH);
+                set_slab_explored(p,x+dx,y+dy);
+            }
+    }
+}
+
+static void rt_shiftmark_client(void)
+{
+    static GameTurn start;
+    static struct TbPoint none;
+    const struct Thing *heart = get_player_soul_container(my_player_number);
+    if (!thing_exists(heart) || get_local_view_type()!=PVT_DungeonTop)
+        return;
+    if (!start) start = game.play_gameturn;
+    const int t = game.play_gameturn - start;
+    if (t < 100) return;
+    struct Coord3d pos = heart->mappos;
+    pos.x.val += 7 * STL_PER_SLB * COORD_PER_STL;
+    pos.y.val += 6 * STL_PER_SLB * COORD_PER_STL;
+    pos.z.val = 3 * COORD_PER_STL;
+    if (t == 100) jump_local_camera_to_position(pos.x.val,pos.y.val);
+    const TbBool single = t >= 320;
+    const int phase = single ? t-320 : (t < 220 ? t-120 : t-220);
+    if (phase < 0) return;
+    static MapSlabCoord x, y;
+    if (t == 139) {
+        const struct RoomSpace *box = &get_local_user_state_prediction()->render_roomspace;
+        x = box->left + 1;
+        y = box->top;
+        rt_check("box",box->width == 3 && box->height == 1,"preview %dx%d at %d,%d",box->width,box->height,x,y);
+    }
+    if (!single)
+        pos.x.val += (phase < 15 ? -1 : 1) * STL_PER_SLB * COORD_PER_STL;
+    int32_t sx, sy;
+    if (!map_to_screen(&pos,&sx,&sy)) return;
+    LbMouseSetPositionInitial(sx/max(1,pixel_size),sy/max(1,pixel_size));
+    lbKeyOn[KC_LSHIFT] = phase < ((t < 220 || single) ? 30 : 18);
+    if (phase == 10) mouseControl(MActn_LBUTTONDOWN,&none);
+    if (phase == (single ? 11 : 20)) mouseControl(MActn_LBUTTONUP,&none);
+    if (t < 139) return;
+    int tags = 0, visible = 0;
+    for (int i = -1; i <= 1; ++i) {
+        tags += find_from_task_list_by_slab(my_player_number,x+i,y) != -1;
+        const MapSubtlCoord tx = slab_subtile_center(x+i), ty = slab_subtile_center(y);
+        visible += !!(dig_marks_display_flags(tx,ty,get_map_block_at(tx,ty)->flags) & SlbAtFlg_Unexplored);
+    }
+    /* An acknowledged task must replace its prediction without disappearing. */
+    static TbBool marked_then_lost;
+    if (t >= 145 && t < 240 && visible != 3)
+        marked_then_lost = true;
+    if (t == 239)
+        rt_check("retained", !marked_then_lost, "marks stayed visible until the next release");
+    if (single) {
+        if (phase == 70) {
+            rt_check("click", tags == 1 && visible == 1, "one Shift-click left %d tasks and %d visible marks",tags,visible);
+            rt_done();
+        }
+        return;
+    }
+    if (phase == 19 || phase == 90) {
+        const TbBool first = (t < 220);
+        const int want = (first == (phase == 90)) ? 3 : 0;
+        rt_check(first ? (phase == 19 ? "held" : "marked") : (phase == 19 ? "still_marked" : "cleared"),
+            tags == want && visible == want, "tasks %d visible %d expected %d",tags,visible,want);
     }
 }
 
@@ -15659,6 +15790,8 @@ static const struct RtScenario rt_scenarios[] = {
     {"earthwalk", rt_earth_walk, NULL, NULL},
     {"ghostcircle", rt_ghost_circle, NULL, NULL},
     {"digresize", rt_digresize_server, rt_digresize_client, NULL},
+    {"hearthome", NULL, rt_hearthome_client, NULL},
+    {"shiftmark", rt_shiftmark_server, rt_shiftmark_client, NULL},
     {"shiftpossess", rt_shift_server, rt_shift_client, NULL},
     {"poseye", rt_poseye_server, rt_poseye_client, NULL},
     {"flyingmelee", rt_flying_melee, NULL, NULL},

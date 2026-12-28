@@ -12999,7 +12999,7 @@ static void world_mapedge_hook(void)
 /** Test hook KFX_WORLD_MAPZOOM=T (local only): at T-120 two fights start (three of the player's trolls against
  *  three archers at the heart, and again by the player's creature furthest from it); at T-60 the full-screen map
  *  opens. Then it zooms in two levels, goes to the next battle with ']' three times (round and round) and back with
- *  '[', zooms out all the way, glides home with the heart key and zooms in all the way. Each step is logged (the
+ *  '[', zooms out all the way, jumps home with the heart key and zooms in all the way. Each step is logged (the
  *  zoom, the view, the battles, the draw time) and saved as scrshots/mapzoom_t<turn>.png just before the next. */
 static void mapzoom_fight(const struct Coord3d *where)
 {
@@ -15606,7 +15606,7 @@ int world_portals_list(int64_t *x, int64_t *y, int *owner, int max_portals)
 static int64_t pview_x, pview_y;
 static TbBool pview_valid;
 static TbClockMSec pview_last_used;
-static TbBool pview_gliding;            /* moving by itself towards pview_to_x/y (a battle, the heart) */
+static TbBool pview_gliding;            /* moving by itself towards pview_to_x/y (a battle) */
 static int64_t pview_to_x, pview_to_y;
 static TbBool zoom_jumped;
 
@@ -15732,7 +15732,7 @@ void world_parchment_home(void)
 {
     int64_t hx, hy;
     local_home_slab(&hx, &hy);
-    pview_glide_to(pview_fine_of_slab(hx), pview_fine_of_slab(hy));
+    world_parchment_centre_on(hx, hy);
 }
 
 void world_parchment_glide_to_subtile(MapSubtlCoord stl_x, MapSubtlCoord stl_y)

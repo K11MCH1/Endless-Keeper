@@ -61,6 +61,7 @@ extern "C" {
 static struct Packet observer_camera_packet;
 static int64_t camera_update_time;
 static TbBool camera_step_due = true;
+static TbBool send_camera_jump;
 static int64_t free_step_ns, look_step_ns;
 static uint32_t pending_zoom;
 /* local_screen_turns: the instance seen last, and the creature whose Possession was started here */
@@ -139,6 +140,18 @@ void camera_packet_set_state(struct Packet *pckt)
         last_x = cam->mappos.x.val;
         last_y = cam->mappos.y.val;
         last_known = true;
+    }
+
+    /* A paged camera normally sends only its low bits relative to its last
+       position. A Heart jump can cross many periods. Send the full position
+       without displacing a placement, cancel or other player command. */
+    if (send_camera_jump && world_paged && netstate_is_client()) { /* mp: D18 */
+        if (pckt->action != PckA_None) {
+            packet_clear_camera_position(pckt);
+            return;
+        }
+        set_packet_action(pckt, PckA_BookmarkLoad, cam->mappos.x.val, cam->mappos.y.val, 0, 0);
+        send_camera_jump = false;
     }
 
     // Correct the dungeon camera's angle whenever the action slot is free. The local camera ignores this correction,
@@ -284,6 +297,7 @@ void init_local_cameras(struct PlayerInfo *player)
     pending_zoom = 0;
     camera_update_time = get_time_tick_ns();
     camera_step_due = true;
+    send_camera_jump = false;
     /* a new level or a loaded game: an instance under way is started here (local_screen_turns) */
     instance_watch_last = PI_Unset;
     instance_watch_recorded = 0;
@@ -337,6 +351,30 @@ static void step_local_camera_move(void)
             local_state.camera.move_target[0], local_state.camera.move_target[1], local_state.camera.move_delta[0], local_state.camera.move_delta[1])) {
         local_state.camera.move_cam = NULL;
     }
+}
+
+void jump_local_camera_to_position(MapCoord x, MapCoord y)
+{
+    if (observer_is_active()) {
+        move_local_camera_to_position(x, y); /* Observer mode already jumps. */
+        return;
+    }
+    if (!local_camera_follows_user_dungeon(get_my_user()))
+        return;
+    /* Respect the arena lock before touching even the current render frame. */
+    MapCoord x1, y1, x2, y2;
+    if (world_boss_view_box(&x1, &y1, &x2, &y2) && (x < x1 || x > x2 || y < y1 || y > y2))
+        return;
+    local_state.camera.move_cam = NULL;
+    local_state.camera.has_rotation_pivot = false;
+    const int views[] = {CamIV_Isometric, CamIV_FrontView};
+    for (int i = 0; i < 2; ++i) {
+        struct Camera cam = local_state.camera.destination[views[i]];
+        view_set_camera_position(&cam, x, y);
+        cam.velocity_x = cam.velocity_y = 0;
+        sync_camera_state(views[i], &cam);
+    }
+    send_camera_jump = world_paged && netstate_is_client(); /* mp: D18 */
 }
 
 void move_local_camera_to_position(MapCoord x, MapCoord y)
@@ -1053,7 +1091,7 @@ static void update_camera_step(const struct Packet *pckt)
                     bcam->velocity_y = 0;
                 }
             }
-            /* a glide to somewhere outside it (the Heart key, a message's place) would never arrive, and holds the
+            /* a glide to somewhere outside it (a message's place) would never arrive, and holds the
                camera's keys meanwhile: it ends here */
             if ((local_state.camera.move_cam != NULL) &&
                 ((local_state.camera.move_target[0] < box_x1) || (local_state.camera.move_target[0] > box_x2) ||

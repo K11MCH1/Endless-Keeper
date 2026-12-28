@@ -373,7 +373,7 @@ void world_parchment_view(long width, long height, long block, MapSlabCoord *slb
 void world_parchment_scroll(int dx_slabs, int dy_slabs);
 /** Scrolls by 1/256 slabs (and stops a glide). */
 void world_parchment_scroll_fine(int64_t dx, int64_t dy);
-/** Glides the view to the player's Dungeon Heart. */
+/** Centres the map on the player's Dungeon Heart immediately. */
 void world_parchment_home(void);
 /** The full-screen map's middle goes to this world slab at once (a World Boss fight keeps it on the arena). */
 void world_parchment_centre_on(int64_t wx, int64_t wy);

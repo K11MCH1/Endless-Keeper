@@ -800,7 +800,9 @@ static void gameplay_loop_logic()
             PCtr_ViewTiltUp | PCtr_ViewTiltDown | PCtr_ViewTiltReset);
         if (repeat_room_tool(p))
             p->action = PckA_None;
-        p->control_flags &= PCtr_LBtnClick | PCtr_RBtnClick | PCtr_LBtnRelease | PCtr_RBtnRelease;
+        /* Remote button edges are sent immediately on the poll that
+           reads them. Never merge a prior turn's click into a new poll. */
+        p->control_flags = 0;
         p->additional_packet_values = 0;
     }
 

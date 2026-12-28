@@ -1867,7 +1867,7 @@ void go_to_my_next_room_of_type(RoomKind rkind)
         const struct Thing *heartng = get_player_soul_container(my_player_number);
         if (thing_exists(heartng))
         {
-            move_local_camera_to_position(heartng->mappos.x.val, heartng->mappos.y.val);
+            jump_local_camera_to_position(heartng->mappos.x.val, heartng->mappos.y.val);
             return;
         }
     }

@@ -535,7 +535,7 @@ void parchment_cycle_battles(int dir)
 }
 
 /* Endless world: the full-screen map moves every frame by the time that passed (smoothly, not a step per game
- * turn): the drag, the move keys, the mouse at the screen's edge, and a glide to a battle or the heart. */
+ * turn): the drag, the move keys, the mouse at the screen's edge, and a glide to a battle. */
 static void parchment_world_frame(void)
 {
     static int64_t last_ns = 0;

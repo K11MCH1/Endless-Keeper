@@ -207,7 +207,7 @@ static TbBool fh_heart_pos(PlayerNumber p, MapCoord *hx, MapCoord *hy)
 void world_social_view_heart(int seat)
 {
     MapCoord x, y;
-    if (fh_heart_pos(seat,&x,&y)) move_local_camera_to_position(x,y);
+    if (fh_heart_pos(seat,&x,&y)) jump_local_camera_to_position(x,y);
 }
 
 static void fh_strip_click(struct GuiButton *gbtn)
