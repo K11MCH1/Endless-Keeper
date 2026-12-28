@@ -27,6 +27,8 @@
 #include "room_entrance.h"
 #include "thing_objects.h"
 #include "light_data.h"
+#include "sprite_recolour.h"
+#include "scrcapt.h"
 #include "custom_sprites.h"
 #include "world_colours.h"
 #include <ctype.h>
@@ -15444,6 +15446,75 @@ static void rt_migratepool_server(void)
     }
 }
 
+/* Two connected clients point at different spots by the first Heart.
+ * Test the hand submitted to the renderer, including the true-colour row. */
+static GameTurn rt_hand_drawn;
+static TbBool rt_hand_blue, rt_hand_wrong;
+
+void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, const unsigned char *remap)
+{
+    if (!rt_scen() || strcmp(rt_scen()->name,"allyhand")) return;
+    if (owner != 1-my_player_number || !players_are_mutual_allies(owner,my_player_number))
+        rt_hand_wrong = true;
+    if (!rt_hand_drawn) {
+        unsigned char rgba[1024] = {0};
+        const unsigned char pal[768] = {0};
+        if (sprite_recolour_row_pal6(remap,pal,rgba))
+            for (int i=1; i<256; i++)
+                if (rgba[4*i+2] > 160 && rgba[4*i+2] > rgba[4*i]+60) rt_hand_blue = true;
+        SYNCLOG("Ally hand: viewer %d sees %d at %d,%d, blue %d",my_player_number,owner,x,y,rt_hand_blue);
+    }
+    rt_hand_drawn = game.play_gameturn;
+}
+
+static void rt_allyhand_server(void)
+{
+    static GameTurn start;
+    if (!game.world_social.seats[0].online || !game.world_social.seats[1].online) return;
+    if (!start) start = game.play_gameturn;
+    const GameTurn t = game.play_gameturn-start;
+    if (t == 150 || t == 320) {
+        set_ally_with_player(0,1,t == 150);
+        set_ally_with_player(1,0,t == 150);
+    }
+}
+
+static void rt_allyhand_client(void)
+{
+    static GameTurn start, allied, ended;
+    const struct WorldSocial *ws = world_social_state();
+    if (!ws->seats[0].online || !ws->seats[1].online || !ws->heart_x[0] || my_player_number > 1) return;
+    if (!start) start = game.play_gameturn;
+    const GameTurn t = game.play_gameturn-start;
+    if (t < 70) return;
+    if (t == 70) jump_local_camera_to_position(ws->heart_x[0],ws->heart_y[0]);
+    const int x = local_state.engine_window_x + local_state.engine_window_width * (my_player_number ? 2 : 1) / 3;
+    const int y = local_state.engine_window_y + local_state.engine_window_height / 2;
+    LbMouseSetPositionInitial(x/max(1,pixel_size),y/max(1,pixel_size));
+    if (players_are_mutual_allies(0,1)) {
+        if (!allied) {
+            allied = t;
+            rt_check("hidden",!rt_hand_drawn,"no hand before alliance");
+        }
+        if (t == allied+100) {
+            rt_check("visible",rt_hand_drawn && game.play_gameturn-rt_hand_drawn < 10 && rt_hand_blue,
+                "last draw %lu blue %d",(unsigned long)rt_hand_drawn,rt_hand_blue);
+            if (getenv("KFX_TEST_LOOPBACK")) {
+                char path[64];
+                snprintf(path,sizeof(path),"scrshots/allyhand-%d.png",my_player_number);
+                take_screenshot(path);
+            }
+        }
+    } else if (allied) {
+        if (!ended) ended=t;
+        if (t == ended+30) {
+            rt_check("removed", !rt_hand_wrong && rt_hand_drawn && game.play_gameturn-rt_hand_drawn >= 30,
+                "hidden after ending alliance");
+            rt_done();
+        }
+    }
+}
+
 /* The builtin server supplies the real moving player. The other seat has
  * only a user during the packet exchange and no network connection. */
 static void rt_residence_server(void)
@@ -15452,7 +15523,7 @@ static void rt_residence_server(void)
     const GameTurn t = game.play_gameturn;
     if (p != PLAYER0 || t < 100) return;
     struct PlayerInfo *host = get_player(q);
-    static ThingIndex heart;
+    static ThingIndex heart, raider;
     static MapSlabCoord ox,oy,ax,ay;
     if (t == 100)
     {
@@ -15486,8 +15557,36 @@ static void rt_residence_server(void)
         const unsigned long place = ((unsigned long)WSoA_Place<<28) | ((unsigned long)(q+1)<<20);
         world_keeper_panel_packet(p,(unsigned long)WSoA_Decline<<28,q);
         rt_check("decline",!ws->invite[p] && !ws->placement[p].host,"declined without moving");
+        struct Dungeon *guest = get_players_num_dungeon(p), *inviter = get_players_num_dungeon(q);
+        guest->num_things_in_hand++;
         world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
         world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        guest->num_things_in_hand--;
+        rt_check("hand",!ws->invite[p] && !ws->placement[p].host,"guest must empty their Hand");
+        /* Start a raid well away from the old Heart. The normal invasion
+         * tracker registers it on the next 16-turn scan. */
+        rt_slab(game.neutral_player_num,ox+14,oy,SlbT_PATH);
+        struct Coord3d pos = thing_get(heart)->mappos;
+        pos.x.val += 14 * COORD_PER_SLB;
+        pos.z.val = 0;
+        struct Thing *hero = create_creature(&pos,get_id(creature_desc,"ARCHER"),PLAYER_GOOD);
+        if (!thing_exists(hero)) {rt_check("raid",false,"cannot create raider"); rt_done(); return;}
+        raider = hero->index;
+        struct CreatureControl *cc = creature_control_get_from_thing(hero);
+        cc->party.original_objective = cc->party.objective = CHeroTsk_AttackEnemies;
+        cc->party.target_plyr_idx = p;
+        cc->combat_flags = CmbtF_ObjctFight;
+        cc->combat.battle_enemy_idx = heart;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        rt_check("defend",!ws->placement[p].host,"Heart targeted on accept");
+        cc->combat_flags = 0;
+        cc->combat.battle_enemy_idx = 0;
+        inviter->num_things_in_hand++;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        inviter->num_things_in_hand--;
+        rt_check("host_busy",ws->placement[p].host == q+1,"inviter can keep holding an item");
         rt_check("accept",ws->placement[p].host == q+1 && rt_slabs_between(thing_get(heart),ox,oy)<1,
             "view and cursor only");
         world_keeper_panel_packet(p,place|(ax+70),0x08000000UL|ay);
@@ -15545,7 +15644,20 @@ static void rt_residence_server(void)
         struct Thing *escort = rt_make_one(p,"ORC",8,2,3);
         GoldAmount gold = d->total_money_owned;
         int imps = d->num_active_diggers;
+        struct Thing *hero = thing_get(raider);
+        rt_check("raid",world_raid_present(p) && thing_exists(hero) && ws->placement[p].host == q+1,
+            "active raid away from the Heart allows placement");
+        if (!thing_exists(hero) || !thing_exists(escort)) {rt_done(); return;}
+        struct CreatureControl *cc = creature_control_get_from_thing(hero);
+        cc->combat_flags = CmbtF_Ranged;
+        cc->combat.battle_enemy_idx = escort->index;
         world_keeper_panel_packet(p,place|px,py);
+        rt_check("recheck",ws->placement[p].host == q+1 && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "combat started by the Heart after acceptance");
+        cc->combat_flags = 0;
+        cc->combat.battle_enemy_idx = 0;
+        world_keeper_panel_packet(p,place|px,py);
+        rt_check("withdraw",!world_raid_on(p),"old raid no longer pursuing");
         rt_check("escort",thing_exists(escort) && escort->owner==p && rt_slabs_between(escort,px,py)<4 &&
             creature_control_get_from_thing(escort)->exp_level==7,"level 8 Orc moved with the Heart");
         struct Thing *moved = find_players_dungeon_heart(p);
@@ -15790,6 +15902,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"earthwalk", rt_earth_walk, NULL, NULL},
     {"ghostcircle", rt_ghost_circle, NULL, NULL},
     {"digresize", rt_digresize_server, rt_digresize_client, NULL},
+    {"allyhand", rt_allyhand_server, rt_allyhand_client, NULL},
     {"hearthome", NULL, rt_hearthome_client, NULL},
     {"shiftmark", rt_shiftmark_server, rt_shiftmark_client, NULL},
     {"shiftpossess", rt_shift_server, rt_shift_client, NULL},

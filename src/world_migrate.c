@@ -66,6 +66,7 @@
 #include "config_terrain.h"
 #include "creature_control.h"
 #include "creature_states.h"
+#include "creature_states_combt.h"
 #include "creature_graphics.h"
 #include "dungeon_data.h"
 #include "engine_render.h"
@@ -928,6 +929,9 @@ void world_migrate_relocate(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
         struct CreatureControl *cc = creature_control_get_from_thing(t);
         if (flag_is_set(cc->creature_state_flags, TF2_Spectator)) continue;
         cleanup_current_thing_state(t);
+        /* Distant fights no longer block relocation. Detach both sides
+         * before moving so attackers cannot follow a stale combat link. */
+        remove_all_traces_of_combat(t);
         if (cc->lair_room_id > 0) remove_creature_lair(t);
         struct Coord3d pos = heart->mappos;
         const int ring = n++ % 16;

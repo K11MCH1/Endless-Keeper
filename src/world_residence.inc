@@ -344,11 +344,27 @@ TbBool world_relocating(PlayerNumber p)
 static TbBool residence_move(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
 {
     struct Dungeon *d = get_players_num_dungeon(p);
-    if (dungeon_invalid(d) || !thing_exists(get_player_soul_container(p)) ||
-        game.synced_free_things_count < 64 || !residence_site(x,y)) return false;
-    if (world_circle_at_engine_slab(x,y) > world_circles_breached(p)) return false;
+    if (dungeon_invalid(d) || !thing_exists(get_player_soul_container(p)))
+    {
+        seat_notice(p,"Your Dungeon Heart is unavailable.");
+        return false;
+    }
+    if (game.synced_free_things_count < 64)
+    {
+        seat_notice(p,"The world cannot create another Heart site yet.");
+        return false;
+    }
+    if (!residence_site(x,y) || world_circle_at_engine_slab(x,y) > world_circles_breached(p))
+    {
+        seat_notice(p,"No safe site nearby.");
+        return false;
+    }
     struct FreeSeatJob job;
-    if (!free_seat_prepare(p,true,&job)) return false;
+    if (!free_seat_prepare(p,true,&job))
+    {
+        seat_notice(p,"Your old territory could not be released.");
+        return false;
+    }
     uint16_t magic_had[POWER_TYPES_MAX];
     for (int k = 0; k < POWER_TYPES_MAX; k++) magic_had[k] = d->magic_level[k];
     const GoldAmount gold = d->total_money_owned;
@@ -360,6 +376,7 @@ static TbBool residence_move(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
         d->offmap_money_owned += taken;
         d->total_money_owned += taken;
         free_seat_finish(&job,false);
+        seat_notice(p,"Your gold could not be transferred.");
         return false;
     }
     for (int dy = -2; dy <= 2; dy++)
@@ -408,21 +425,79 @@ static TbBool residence_pair(PlayerNumber p, PlayerNumber q)
         world_social_friends(p,q) && players_are_mutual_allies(p,q);
 }
 
-static TbBool residence_can_move(PlayerNumber p, PlayerNumber q)
+/* Hibernation still uses residence_busy. A voluntary move abandons the old
+ * land, so a raid, siege day or distant skirmish is not a reason to refuse.
+ * Only a fight at the departing Heart or a transfer we cannot complete
+ * safely can stop the mover. The inviting keeper stays where they are. */
+static TbBool residence_near_heart(const struct Thing *t, const struct Thing *heart)
+{
+    const int dx = coord_slab(t->mappos.x.val) - coord_slab(heart->mappos.x.val);
+    const int dy = coord_slab(t->mappos.y.val) - coord_slab(heart->mappos.y.val);
+    return abs(dx) <= 6 && abs(dy) <= 6;
+}
+
+static const char *residence_move_blocker(PlayerNumber p)
 {
     const uint32_t cooldown = residence_seconds("EK_RELOCATION_SECONDS",3600);
     if (homes[p].moved && (uint64_t)time(NULL) < homes[p].moved + cooldown)
-    {
-        seat_notice(p,"Relocation is cooling down.");
-        return false;
-    }
+        return "Relocation is cooling down.";
     const struct UserState *u = get_player_primary_user_state(get_player(p));
-    if (user_state_invalid(u) || u->controlled_thing_idx || residence_busy(p) || residence_busy(q))
+    const struct Dungeon *d = get_players_num_dungeon(p);
+    const struct Thing *heart = get_player_soul_container(p);
+    if (user_state_invalid(u) || dungeon_invalid(d) || !thing_exists(heart) || d->heart_destroy_state)
+        return "Your Dungeon Heart is unavailable.";
+    if (world_migrate_state(p) != WMig_None)
+        return "Your Heart is already moving.";
+    if (world_boss_player_away(p))
+        return "Return from the World Boss fight first.";
+    if (u->controlled_thing_idx)
+        return "Leave possession before relocating.";
+    if (d->num_things_in_hand)
+        return "Empty your Hand before relocating.";
+
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    for (ThingIndex i = list->index; i; )
     {
-        seat_notice(p,"Empty your hand and wait for both dungeons to be safe.");
-        return false;
+        const struct Thing *t = thing_get(i);
+        if (!thing_exists(t) || ++guard > THINGS_COUNT)
+            return "Cannot read the creature list.";
+        i = t->next_of_class;
+        const struct CreatureControl *cc = creature_control_get_from_thing(t);
+        if (creature_control_invalid(cc))
+            return "Cannot read the creature list.";
+        if (flag_is_set(cc->creature_state_flags, TF2_Spectator)) continue;
+        if (cc->combat_flags & (CmbtF_Melee | CmbtF_Ranged | CmbtF_ObjctFight | CmbtF_DoorFight))
+        {
+            const struct Thing *enemy = thing_get(cc->combat.battle_enemy_idx);
+            if (thing_exists(enemy) && (t->owner == p || enemy->owner == p) &&
+                (residence_near_heart(t,heart) || residence_near_heart(enemy,heart)))
+                return "Combat near your Dungeon Heart prevents relocation.";
+        }
+        if (t->owner != p) continue;
+        /* Never pull an Imp out of an expedition, duplicate a held unit
+         * or revive a dying creature by resetting its state at the new site. */
+        if (world_expedition_imp(t))
+            return "Wait for your expedition to return.";
+        if (creature_is_kept_in_custody(t))
+            return "One of your creatures is captive.";
+        if (thing_is_picked_up(t) || thing_is_dragged_or_pulled(t))
+            return "One of your creatures is being carried.";
+        if (creature_is_dying(t) || creature_is_being_unconscious(t))
+            return "One of your creatures is unconscious or dying.";
+        if (flag_is_set(t->alloc_flags,TAlF_IsControlled))
+            return "Leave possession before relocating.";
     }
-    return true;
+    return NULL;
+}
+
+static TbBool residence_can_move(PlayerNumber p)
+{
+    const char *reason = residence_move_blocker(p);
+    if (!reason) return true;
+    SYNCLOG("Co-op: keeper %d cannot relocate: %s",(int)p,reason);
+    seat_notice(p,reason);
+    return false;
 }
 
 void world_residence_request(PlayerNumber p, PlayerNumber q, int what)
@@ -448,7 +523,7 @@ void world_residence_request(PlayerNumber p, PlayerNumber q, int what)
     }
     if (what != WSoA_Relocate || s->invite[p] != q+1 || s->placement[p].host ||
         game.play_gameturn - invitation_at[p] >= INVITE_TURNS) return;
-    if (!residence_can_move(p,q)) { s->invite[p] = 0; return; }
+    if (!residence_can_move(p)) { s->invite[p] = 0; return; }
     /* Accept grants placement only. The old dungeon stays live until a
      * separate left click passes all validation again. */
     s->placement[p] = (struct WorldCoopPlacement){0,0,(uint8_t)(q+1),0};
@@ -483,13 +558,14 @@ void world_residence_place(PlayerNumber p, uint32_t packed_x, uint32_t packed_y)
     if (!residence_site(x,y)) return;
     place->status = WCoop_Valid;
     if (packed_y & 0x08000000u) return;
-    if (!residence_can_move(p,host-1)) return;
+    if (!residence_can_move(p)) return;
     if (!residence_move(p,x,y))
     {
         place->status = WCoop_Blocked;
-        seat_notice(p,"No safe site nearby.");
         return;
     }
+    /* The old raiding party must not pursue the Heart across the world. */
+    world_raids_player_retreat(p);
     homes[p].moved = (uint64_t)time(NULL);
     s->invite[p] = place->host = 0;
     for (int i = 0; i < PLAYERS_MAX; i++)

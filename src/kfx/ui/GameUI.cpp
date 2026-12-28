@@ -119,6 +119,8 @@ void GameUI::DrawFrame(struct PlayerInfo* player)
     world_level_book_draw(); /* endless: the spellbook over the Library the Hand is on, under the Hand */
     if (!window_on_top && !pentagram)
         roomspace_draw_highlight_size();
+    if (!window_on_top && !pentagram && !world_inventory_open() && !world_coop_prompt_open() && !world_game_menu_open())
+        draw_allied_hands();
     world_hand_draw_hover(); /* endless: the open Hand over the Soul Container's picture and the book */
     draw_power_hand();
     world_game_menu_draw(); /* endless (2026-12-08): the Game Menu over everything (world_game_menu.c) */

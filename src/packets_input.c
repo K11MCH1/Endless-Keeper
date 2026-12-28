@@ -691,7 +691,8 @@ TbBool process_dungeon_control_packet_clicks(NetUserId user)
     ustate->full_slab_cursor = 1;
     ustate->primary_cursor_state = (pckt->additional_packet_values & PCAdV_ContextMask) >> 1;
     packet_left_button_double_clicked[user] = 0;
-    ustate->mouse_on_map = is_mouse_on_map(pckt);
+    ustate->mouse_on_map = (pckt->control_flags & (PCtr_Gui | PCtr_MapCoordsValid)) == PCtr_MapCoordsValid &&
+        is_mouse_on_map(pckt);
     remember_cursor_subtile(user);
     process_dungeon_control_packet_spell_overcharge(user);
     if (user == get_displayed_user()) {

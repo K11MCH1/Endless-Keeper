@@ -70,6 +70,11 @@
 #include "local_camera.h"
 #include "observer.h"
 #include "world_colours.h"
+#include "world_ruletest.h"
+#include "light_data.h"
+#include "front_simple.h"
+#include "sprite_recolour.h"
+#include "player_utils.h"
 #include "world_stream.h"
 #include "world_misdeeds.h"
 #include "world_attract.h"
@@ -817,6 +822,101 @@ static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const s
             hand.anim_sprite, 0, hand.current_frame, size, RendererGetDrawFlags());
     draw_mini_things_in_hand(cursor_x+scale_ui_value(60*global_hand_scale), cursor_y);
     return true;
+}
+
+/* The world marks all friends in red shades. For Hands keep the actual
+ * team colours, swapping the viewer's team with red just for this view. */
+static unsigned char *allied_hand_remap(PlayerNumber owner)
+{
+    static const unsigned char team[COLOURS_COUNT][3] = {
+        {255,47,38}, {55,113,255}, {52,240,88}, {255,226,43}, {245,245,255},
+        {160,160,160}, {190,78,255}, {84,85,108}, {255,139,37}
+    };
+    static unsigned char remap[COLOURS_COUNT][256], rgb[COLOURS_COUNT][768];
+    int c = get_player_color_idx(owner);
+    if (!c) c = get_player_color_idx(my_player_number);
+    if (c <= 0 || c >= COLOURS_COUNT) c = 1;
+    if (!remap[c][0])
+    {
+        /* Retain the skin's shading and bright highlights. The remap is
+         * also the software fallback for the true-colour GPU row. */
+        unsigned char mask[256] = {0};
+        for (int i = 1; i < 256; ++i)
+        {
+            const unsigned char *src = engine_palette + 3*i;
+            const int value = max(src[0],max(src[1],src[2]));
+            const int shine = min(src[0],min(src[1],src[2]));
+            unsigned char *dst = rgb[c] + 3*i;
+            for (int k = 0; k < 3; ++k)
+                dst[k] = (team[c][k] * value + (255-team[c][k]) * shine / 2) / 63;
+            remap[c][i] = LbPaletteFindColour(engine_palette,dst[0]/4,dst[1]/4,dst[2]/4);
+            mask[i] = 1;
+        }
+        remap[c][0] = 0xd0 + c; /* transparent index distinguishes the remap tables */
+        sprite_recolour_register_rgb(remap[c],mask,rgb[c]);
+    }
+    return remap[c];
+}
+
+void draw_allied_hands(void)
+{
+    if (!world_mode_active() || !engine_palette || netstate_dedicated() || world_attract_active() || observer_is_active() ||
+        get_local_view_type() != PVT_DungeonTop || game.small_map_state == 2 || local_state.display_needs_update ||
+        my_player_number >= PLAYERS_COUNT || a_menu_window_is_active())
+        return;
+    const struct Camera *cam = get_local_active_camera();
+    if (!cam) return;
+    for (NetUserId user = 0; user < MAX_NET_USERS; ++user)
+    {
+        const struct UserState *u = &game.user_states[user];
+        const PlayerNumber p = u->player_id;
+        if (p < 0 || p >= PLAYERS_COUNT || p == my_player_number || !u->mouse_on_map ||
+            u->view_type != PVT_DungeonTop || !players_are_mutual_allies(my_player_number,p))
+            continue;
+        const struct PlayerInfo *player = get_player(p);
+        if (!player_exists(player) || player_is_placeholder(player) || (player->allocflags & PlaF_CompCtrl) ||
+            player->hand_idx >= NUM_VARIANTS || !light_is_light_allocated(u->cursor_light_idx))
+            continue;
+        /* Cursor lights carry full world coordinates, including height.
+         * A friend can point into our fog before we have the terrain page. */
+        const struct Light *light = &game.lish.lights[u->cursor_light_idx];
+        struct Coord3d pos = light->mappos;
+        if (!(light->flags & LgtF_CanTurnOff) || !(light->flags & LgtF_NeverCached) ||
+            abs(pos.x.val - cam->mappos.x.val) > 256 * COORD_PER_SLB ||
+            abs(pos.y.val - cam->mappos.y.val) > 256 * COORD_PER_SLB)
+            continue;
+        const int dx = light->previous_mappos.x.val - pos.x.val;
+        const int dy = light->previous_mappos.y.val - pos.y.val;
+        if (!light->reset_interpolation && abs(dx) < 8 * COORD_PER_SLB && abs(dy) < 8 * COORD_PER_SLB)
+        {
+            pos.x.val += (int)interpolate(dx,0);
+            pos.y.val += (int)interpolate(dy,0);
+            pos.z.val = (int)interpolate(light->previous_mappos.z.val,pos.z.val);
+        }
+        int32_t x,y;
+        if (!map_to_screen(&pos,&x,&y)) continue;
+        const struct PowerHandConfigStats *skin = &game.conf.power_hand_conf.pwrhnd_cfg_stats[player->hand_idx];
+        const struct Thing *hand = thing_get(u->hand_thing_idx);
+        const TbBool live = thing_exists(hand) && hand->owner == p && hand->class_id == TCls_Object &&
+            hand->model == ObjMdl_PowerHand && u->hand_animationId >= 0 && u->hand_animationId < NUM_ANIMS_PER_VARIANT;
+        const int pose = live ? u->hand_animationId : (power_hand_is_empty(player) ? HndA_Hover : HndA_Hold);
+        const unsigned short anim = skin->anim_idx[pose];
+        const int frames = keepersprite_frames(anim);
+        if (!frames) continue;
+        const int frame = live && hand->anim_sprite == anim ? hand->current_frame % frames :
+            (pose == HndA_Hold ? frames-1 : (int)((get_gameturn() * (unsigned)max(1,skin->anim_speed[pose]) / 256) % frames));
+        unsigned char *saved = lbSpriteReMapPtr;
+        const TbDrawFlagsMask flags = RendererGetDrawFlags();
+        lbSpriteReMapPtr = allied_hand_remap(p);
+        RendererSetDrawFlags(Lb_SPRITE_REMAP);
+        RendererSubmitKeeperHandSprite(x + scale_ui_value(60*global_hand_scale),
+            y + scale_ui_value((pose == HndA_Hold ? 6 : 40)*global_hand_scale),
+            anim,0,frame,scale_ui_value(64*global_hand_scale),Lb_SPRITE_REMAP);
+        if (world_ruletest_on())
+            world_ruletest_allied_hand(p,x,y,lbSpriteReMapPtr);
+        RendererSetDrawFlags(flags);
+        lbSpriteReMapPtr = saved;
+    }
 }
 
 void draw_power_hand(void)
