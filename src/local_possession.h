@@ -34,6 +34,8 @@ struct Coord3d;
 
 /******************************************************************************/
 void update_local_possession(void);
+struct Thing *local_possession_eye(struct Thing *thing);
+uint32_t local_possession_corrections(void);
 struct Thing *get_local_possession_view(struct Thing *thing);
 const struct CreatureControl *get_local_creature_control(const struct Thing *thing);
 GameTurn get_local_creature_turn(const struct Thing *thing);

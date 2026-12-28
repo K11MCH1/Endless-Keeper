@@ -60,6 +60,7 @@
 #include "power_process.h"
 #include "map_events.h"
 #include "net_state.h"
+#include "net_playout.h"
 #include "packets.h"
 #include "player_data.h"
 #include "player_instances.h"
@@ -1888,6 +1889,41 @@ static void rt_keepers_server(void)
 }
 
 /******************************************************************************/
+/* Playback under a synthetic 240 ms RTT. Only variation should increase
+ * the buffer. Include a server pause and the millisecond counter wrapping. */
+static void rt_netplay(void)
+{
+    if (game.play_gameturn < 60)
+        return;
+    struct NetPlayout p = {0};
+    uint32_t sent = UINT32_MAX-500;
+    for (int i = 0; i < 40; i++, sent += 50)
+        playout_arrive(&p, sent+120, sent, 1, 50, 1);
+    rt_check("stable", p.target < 5 && p.underruns == 0, "fixed latency, %.1f ms", p.target);
+    sent += 400;
+    playout_arrive(&p, sent+120, sent, 1, 50, 1);
+    rt_check("pause", p.target < 5 && p.stalls == 1, "server pause, %.1f ms", p.target);
+    for (int i = 0; i < 40; i++)
+    {
+        sent += 50;
+        if (i%2 == 0)
+            playout_empty(&p, sent+140, 50);
+        playout_arrive(&p, sent+120+(i%2 ? 0 : 40), sent, 1, 50, 1);
+    }
+    rt_check("jitter", p.target > 35 && p.target <= 90 && p.underruns == 20,
+        "%.1f ms, %u gaps", p.target, (unsigned)p.underruns);
+    const double peak = p.target;
+    const double rate = playout_rate(&p, 3, 100, 50);
+    for (int i = 0; i < 300; i++)
+    {
+        sent += 50;
+        playout_arrive(&p, sent+120, sent, 1, 50, 1);
+    }
+    rt_check("settles", p.target < 5 && p.target < peak && rate >= .94 && rate <= 1.06,
+        "target %.1f ms, playback %.3f", p.target, rate);
+    rt_done();
+}
+
 /* The opening zoom disables input. Send key events after it on the playing machine. Check the height submitted for drawing,
  * including intermediate frames in both directions, while the world keeps running. */
 static void rt_shade_client(void)
@@ -15401,6 +15437,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"quakehigh", rt_encounter, NULL, NULL},
     {"abyss", rt_abyss, NULL, NULL},
     {"keepers", rt_keepers_server, NULL, NULL},
+    {"netplay", rt_netplay, NULL, NULL},
     {"shade", rt_shade_solo, rt_shade_client, NULL},
     {"assist", NULL, rt_assist_client, NULL},
     {"owner", NULL, NULL, NULL}, /* (pause and speed: KFX_BUILTIN_TEST's own lines, read by the runner) */

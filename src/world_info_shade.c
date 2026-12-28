@@ -29,6 +29,9 @@
 #include "bflib_keybrd.h"
 #include "kjm_input.h"
 #include "local_camera.h"
+#include "local_possession.h"
+#include "net_state.h"
+#include "net_playout.h"
 #include "map_data.h"
 #include "ui_molten.h"
 #include "ui_safe_area.h"
@@ -79,7 +82,7 @@ static struct {
 static struct UmHost panel;
 static struct {
     TbBool open, sampled, network, have_rate;
-    TbBool detail, held, close_pending;
+    TbBool detail, held, close_pending, link;
     float drop;
     int extra;
     float slide, fps[HISTORY], alloc_rate;
@@ -159,6 +162,13 @@ void world_info_shade_keys(void)
         shade.close_pending=false;
         shade.last_paint=0;
         costs.logged=0;
+    }
+    if ((down || shade.held) && shade.open && netstate_remote_play() && is_key_pressed(KC_2,KMod_NONE))
+    {
+        clear_key_pressed(KC_2);
+        shade.link = !shade.link;
+        shade.close_pending = false;
+        shade.last_paint = 0;
     }
     if (!down && shade.close_pending)
     {
@@ -477,8 +487,42 @@ static void position(struct Column b)
     row(b, 140, "Facing", s);
 }
 
+static void network_stats(struct Column b, TbBool playback)
+{
+    char s[80];
+    const struct NetPlayout *p = netstate_playout();
+    if (playback)
+    {
+        label(b, 12, 16, 0, UM_GOLD_HI, world_text("PLAYBACK"));
+        snprintf(s, sizeof(s), "%.1f Hz", p->arrival_period > 0 ? 1000/p->arrival_period : 0);
+        row(b, 39, "State updates", s);
+        snprintf(s, sizeof(s), "%d", netstate_client_queued());
+        row(b, 64, "Queued turns", s);
+        snprintf(s, sizeof(s), "%.0f / %.0f ms", p->depth, p->target);
+        row(b, 89, "Delay / target", s);
+        snprintf(s, sizeof(s), "%u", (unsigned)p->underruns);
+        row(b, 114, "Buffer underruns", s);
+        snprintf(s, sizeof(s), "%u", (unsigned)local_possession_corrections());
+        row(b, 140, "Walk corrections", s);
+        return;
+    }
+    label(b, 12, 16, 0, UM_GOLD_HI, world_text("NETWORK"));
+    snprintf(s, sizeof(s), "%.1f TPS", p->period > 0 ? 1000/p->period : 0);
+    row(b, 39, "Server", s);
+    snprintf(s, sizeof(s), "%.1f ms", p->jitter);
+    row(b, 64, "Arrival jitter", s);
+    snprintf(s, sizeof(s), "%u%%", GetPacketLoss(SERVER_ID));
+    row(b, 89, "Packet loss", s);
+    snprintf(s, sizeof(s), "%u", (unsigned)netstate_server_retries());
+    row(b, 114, "Retransmissions", s);
+    snprintf(s, sizeof(s), "TX %.1f    RX %.1f KiB/s", GetUploadRateBytesPerSecond()/1024.,
+        GetDownloadRateBytesPerSecond()/1024.);
+    label(b, 140, 17, 0, IVORY, s);
+}
+
 static void memory(struct Column b)
 {
+    if (shade.link && netstate_remote_play()) { network_stats(b, true); return; }
     char s[80];
     label(b, 12, 16, 0, UM_GOLD_HI, world_text("MEMORY"));
     snprintf(s, sizeof(s), "%lld MiB", shade.resident / 1024);
@@ -500,6 +544,7 @@ static void memory(struct Column b)
 
 static void system_specs(struct Column b)
 {
+    if (shade.link && netstate_remote_play()) { network_stats(b, false); return; }
     const int type = RendererGetActiveType();
     const char *renderer = type == RENDERER_VULKAN ? "Vulkan" : (type == RENDERER_OPENGL ? "OpenGL" : world_text("Software"));
     char s[128];
@@ -610,10 +655,16 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
     ui_fill_rrect(c, left, top+46*u, left+width, top+46*u+line, 0, HAIRLINE, HAIRLINE, false);
     char version[96];
     snprintf(version, sizeof(version), "Endless Keeper  %d.%d.%d-%s %s", VER_MAJOR, VER_MINOR, VER_RELEASE, ENDLESS_RELEASE, ENDLESS_STAGE);
-    ui_text_box(c, UiF_Head, 21*u, left, top, width-204*u, 46*u, 0, UM_LIGHT, 0, false, version);
+    const TbBool remote = netstate_remote_play();
+    ui_text_box(c, UiF_Head, 21*u, left, top, width-(remote ? 280 : 204)*u, 46*u, 0, UM_LIGHT, 0, false, version);
 
     const float right = left + width, cy = top + 23*u;
-    const float live = right-189*u;
+    const float live = right-(remote ? 263 : 189)*u;
+    if (remote)
+    {
+        ui_stroke_rrect(c, right-186*u, cy-12*u, right-122*u, cy+12*u, 5*u, line, shade.link ? MINT : UIC(247, 217, 163, 155));
+        ui_text_box(c, UiF_Body, 16*u, right-186*u, top, 64*u, 46*u, 1, shade.link ? MINT : UM_LIGHT, 0, false, "F3 + 2");
+    }
     ui_glow_rrect(c, live, cy-4*u, live+8*u, cy+4*u, 4*u, 8*u, UIC(73, 240, 203, 50 + 90*pulse));
     ui_fill_rrect(c, live, cy-4*u, live+8*u, cy+4*u, 4*u, MINT, MINT, false);
     const char *live_text = world_text("LIVE");
@@ -669,6 +720,19 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
     }
 }
 
+struct ShadeLayout { int columns; float design_h, u; };
+
+static struct ShadeLayout shade_layout(float width, float height, int scale)
+{
+    const float preferred = fmaxf(.8f, height / 920 * scale / 100);
+    const int columns = width >= 1200 * fmaxf(.8f, preferred * .8f) ? 4 : 2;
+    const float design_h = columns == 4 ? 224 : 390;
+    const float u = fminf(preferred, fminf(width / (columns * 300), height * .96f / (design_h + (RendererIsGPUBackend() ? 342 : 204))));
+    const struct ShadeLayout layout = {columns, design_h, u};
+    return layout;
+}
+
+
 void world_info_shade_draw(void)
 {
     if (!shade.open && shade.slide <= 0)
@@ -703,10 +767,9 @@ void world_info_shade_draw(void)
     }
     const float width = (float)(MyScreenWidth - ui_safe_left - ui_safe_right);
     const float height = (float)(MyScreenHeight - ui_safe_top - ui_safe_bottom);
-    const float preferred = fmaxf(.8f, height / 920 * ui_scale_percent / 100);
-    const int columns = width >= 1200 * fmaxf(.8f, preferred * .8f) ? 4 : 2;
-    const float design_h = columns == 4 ? 224 : 390;
-    const float u = fminf(preferred, fminf(width / (columns * 300), height * .96f / (design_h + (RendererIsGPUBackend() ? 342 : 204))));
+    const struct ShadeLayout layout = shade_layout(width, height, ui_scale_percent);
+    const float u = layout.u, design_h = layout.design_h;
+    const int columns = layout.columns;
     shade.drop=fminf(1,fmaxf(0,shade.drop+(shade.detail ? 1 : -1)*dt*2));
     const float detail_h=RendererIsGPUBackend() ? 342 : 204;
     const int main_h=ui_safe_top+(int)ceilf(design_h*u);

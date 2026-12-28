@@ -37,6 +37,8 @@ struct PlayerInfo;
 void init_local_cameras(struct PlayerInfo *player);
 TbBool update_local_camera_time(void);
 void update_local_cameras(void);
+void local_camera_frame(const struct Packet *packet, int64_t now);
+TbBool local_camera_free_running(void);
 void update_local_first_person_view(void);
 void interpolate_local_cameras(void);
 /** This frame's place of the dungeon views, after interpolate_local_cameras (the main menu's scenery glide, which knows

@@ -72,6 +72,7 @@
 #include "world_misdeeds.h"
 #include "net_state.h"
 #include "roomspace_input.h"
+#include "bflib_datetm.h"
 #include "net_spectator.h"
 #include "creature_graphics.h"
 #include "world_ice.h"
@@ -692,13 +693,20 @@ void update_thin_client(void)
     static uint32_t waiting_seen[5];
     waiting_seen[min(max(queued, 0), 4)]++;
     int turns = (queued > 3) ? min(queued - 2, 50) : 1;
+    const bool remote = netstate_remote_play();
+    if (remote)
+        turns = queued > 8 ? min(queued - 4, 6) : 1;
+    const int64_t deadline = turns > 1 && remote ? get_time_tick_ns() + 4000000 : 0;
     int applied = 0;
     while ((turns-- > 0) && netstate_client_apply_next()) {
         applied++;
+        if (deadline && get_time_tick_ns() >= deadline)
+            break;
     }
     if (game.lion_scene) return;
     thin_client_creature_rendering();
-    update_local_cameras();
+    if (!local_camera_free_running())
+        update_local_cameras();
     /* the menus, panel and palette, as single player has them (stage 4): before the camera's part and the palette's
        fade, as in single player's turn */
     local_ui_turns(applied);

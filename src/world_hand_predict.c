@@ -56,6 +56,7 @@ extern "C" {
 struct HpEntry {
     ThingIndex idx;
     GameTurn created;     /* the thing's creation turn (an index reused meanwhile is not this thing) */
+    GameTurn sequence;    /* the input number, compared only to the applied acknowledgement */
     TbClockMSec at;       /* when the input went out */
     struct Coord3d pos;   /* a drop: where */
     TbBool confirmed;     /* a pick: the server has it in the Hand (still drawn here until its Hand looks the same) */
@@ -141,7 +142,9 @@ static void hp_update(void)
         else if (hp_pick[i].confirmed)
             SYNCLOG("Hand prediction: %s %d left the Hand before the server's grab was over", thing_model_name(thing),
                 (int)thing->index); /* (dropped or taken meanwhile) */
-        else if (age > hp_timeout_ms())
+        else if (age > hp_timeout_ms() || (netstate_remote_play() && hp_pick[i].sequence &&
+            netstate_input_ack() >= hp_pick[i].sequence && get_local_user_state()->instance_num != PI_Grab &&
+            age >= HP_TIMEOUT_MIN_MS))
             SYNCLOG("Hand prediction: no pick-up of %s %d from the server in %ld ms: drawn where it is again",
                 thing_model_name(thing), (int)thing->index, age);
         else
@@ -161,7 +164,8 @@ static void hp_update(void)
         }
         else if (!same)
             SYNCLOG("Hand prediction: the dropped thing %d is gone", (int)hp_drop[i].idx);
-        else if (age > hp_timeout_ms())
+        else if (age > hp_timeout_ms() || (netstate_remote_play() && hp_drop[i].sequence &&
+            netstate_input_ack() >= hp_drop[i].sequence && age >= HP_TIMEOUT_MIN_MS))
             SYNCLOG("Hand prediction: no drop of %s %d from the server in %ld ms: back in the Hand",
                 thing_model_name(thing), (int)thing->index, age);
         else
@@ -210,6 +214,7 @@ static void hp_predict_pick(const struct Packet *pckt)
     struct HpEntry *e = &hp_pick[hp_npick++];
     memset(e, 0, sizeof(*e));
     e->idx = thing->index;
+    e->sequence = pckt->turn;
     e->created = thing->creation_turn;
     e->at = LbTimerClock();
     hp_last_at = e->at;
@@ -246,6 +251,7 @@ static void hp_predict_drop(const struct Packet *pckt)
     struct HpEntry *e = &hp_drop[hp_ndrop++];
     memset(e, 0, sizeof(*e));
     e->idx = thing->index;
+    e->sequence = pckt->turn;
     e->created = thing->creation_turn;
     e->at = LbTimerClock();
     e->pos = pos;

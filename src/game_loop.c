@@ -67,6 +67,7 @@
 #include "net_spectator.h"
 #include "packets.h"
 #include "local_camera.h"
+#include "roomspace_input.h"
 #include "timer.h"
 
 #include "kfx/save/SaveManager.h"
@@ -482,6 +483,10 @@ static void update_multiplayer_clock_adjust(void)
 {
     multiplayer_clock_adjust = 1.0;
     if (netstate_is_client()) { /* mp: D19 */
+        if (netstate_remote_play()) {
+            multiplayer_clock_adjust = netstate_playback_rate();
+            return;
+        }
         /* thin client: play the server's turns faster while they pile up; gently drain a 2-turn buffer down to 1
            so steady links don't stay parked 50-100 ms behind (2026-12-25) */
         const int queued = netstate_client_queued();
@@ -558,6 +563,26 @@ static TbBool gameplay_present_busy(void)
     return true;
 }
 
+/* Sampling follows completed frames. Never let the render limiter's busy
+ * loop replay the same click, or consume the CPU polling the UI. */
+static TbBool frame_input_due;
+static int64_t next_sample_ns;
+static TbClockMSec last_input_sent;
+
+/* The room tools restate their mode every poll. Only a change or an
+ * actual button edge needs another immediate packet. The server still
+ * receives held controls and the mode at the simulation cadence. */
+static TbBool repeat_room_tool(const struct Packet *p)
+{
+    if ((p->action < PckA_SetRoomspaceAuto || p->action > PckA_SetRoomspaceHighlight)
+        && p->action != PckA_SetRoomspaceDragPaint)
+        return false;
+    const struct Packet *last = netstate_client_last_input();
+    return last && last->action == p->action && last->actn_par1 == p->actn_par1 &&
+        last->actn_par2 == p->actn_par2 &&
+        !(p->control_flags & (PCtr_LBtnClick | PCtr_RBtnClick | PCtr_LBtnRelease | PCtr_RBtnRelease));
+}
+
 // this one isn't static for now, because it's used in the network code
 // if networking had its own thread, it wouldn't need the yield that calls this function, but for now it does
 void gameplay_loop_draw()
@@ -573,7 +598,8 @@ void gameplay_loop_draw()
     if (local_state.rewinding)
         local_state.process_turn_time = 1.0;
 
-    if (!game.lion_scene && (local_state.process_turn_time > 1.0 || local_state.fast_forward >= GAME_FAST_FORWARD_MAX) && time_since_last_draw < 1.0)
+    if (!game.lion_scene && (local_state.process_turn_time > 1.0 || local_state.fast_forward >= GAME_FAST_FORWARD_MAX)
+        && time_since_last_draw < 1.0 && !netstate_remote_play())
         do_draw = false;
     builtin_server_child_turn(); /* (saves and stops when its owner or its game is gone) */
     if (builtin_server_child())
@@ -609,7 +635,8 @@ void gameplay_loop_draw()
         do_draw = false;
         frametime_start_measurement(Frametime_Sleep);
         const long double turns_per_millisecond = turns_per_second * multiplayer_clock_adjust * max(local_state.fast_forward, 1) / 1000.L;
-        if (local_state.process_turn_time + turns_per_millisecond < 1.0) {
+        if (local_state.process_turn_time + turns_per_millisecond < 1.0 ||
+            (netstate_remote_play() && !netstate_client_queued())) {
             if (!SaveManager_PrimeIdle())
                 SDL_Delay(1);
         }
@@ -654,6 +681,7 @@ void gameplay_loop_draw()
     if ( do_draw ) {
         const int64_t lag_present_t0 = get_time_tick_ns();
         RendererPresentFrame();
+        frame_input_due = true;
         const int64_t lag_present_t1 = get_time_tick_ns();
         lag_watch_frame(lag_present_t0 - lag_draw_t0, lag_present_t1 - lag_present_t0);
         if (world_mode_active()) world_info_frame(lag_present_t1, lag_present_t0-lag_draw_t0, lag_present_t1-lag_present_t0);
@@ -750,12 +778,30 @@ static void gameplay_loop_logic()
         previous_gameturn = get_gameturn();
     }
 
+    const TbBool remote = !game.lion_scene && netstate_remote_play();
     if (use_delta_time())
-    {
         update_gameplay_delta_time();
-        const long double turn_start = get_turn_start();
-        if (local_state.process_turn_time < turn_start)
-            return;
+    const TbBool turn_due = !use_delta_time() || local_state.process_turn_time >= get_turn_start();
+    if (remote)
+        netstate_service_tick();
+    const int64_t now_ns = remote ? get_time_tick_ns() : 0;
+    const TbBool sample = !remote || frame_input_due || now_ns >= next_sample_ns;
+    if (!turn_due && !(remote && sample))
+        return;
+    uint32_t unsent_view = 0;
+    if (remote && sample)
+    {
+        frame_input_due = false;
+        next_sample_ns = now_ns + 25000000; /* keep servicing controls during renderer back pressure */
+        /* Continuous controls are ORed by input(). A release between sends
+           must replace the old movement, modifier and pointer samples. */
+        struct Packet *p = get_local_packet();
+        unsent_view = p->control_flags & (PCtr_ViewZoomIn | PCtr_ViewZoomOut | PCtr_ViewZoomPos |
+            PCtr_ViewTiltUp | PCtr_ViewTiltDown | PCtr_ViewTiltReset);
+        if (repeat_room_tool(p))
+            p->action = PckA_None;
+        p->control_flags &= PCtr_LBtnClick | PCtr_RBtnClick | PCtr_LBtnRelease | PCtr_RBtnRelease;
+        p->additional_packet_values = 0;
     }
 
 #ifdef FUNCTESTING
@@ -773,7 +819,7 @@ static void gameplay_loop_logic()
     do_draw = display_should_be_updated_this_turn() || (!LbIsActive());
     /* its own built-in server (D9): while this turn's input has gone and its turn is on the way, the input is not read
        again (it went into the next turn's input too): once a turn, as single player reads it */
-    const TbBool input_held = !game.lion_scene && builtin_server_direct_holds_input();
+    const TbBool input_held = !game.lion_scene && (!sample || builtin_server_direct_holds_input());
     if (!input_held)
     {
         const int64_t poll_start = get_time_tick_ns();
@@ -820,27 +866,42 @@ static void gameplay_loop_logic()
             if (logged++ == 0)
                 SYNCLOG("Thin client: playing the server's turns (user %d, player %d)", (int)netstate.my_id, (int)my_player_number);
         }
-        static TbClockMSec last_input_sent = 0;
+        if (remote && sample)
+        {
+            local_camera_frame(get_local_packet(), now_ns);
+            get_local_packet()->control_flags |= unsent_view;
+        }
         const TbClockMSec now = LbTimerClock();
         const TbBool direct = builtin_server_direct(); /* (its own built-in server: once a turn, when due; D9) */
         /* discrete clicks/releases/actions go out on the frame they happen instead of waiting up to 50 ms for the
            next turn boundary; the server's netstate_server_take_input skips superseded idle packets (2026-12-25) */
-        const TbBool event_due = !direct && (last_input_sent != 0) && netstate_packet_has_event(get_local_packet());
-        if (direct ? builtin_server_direct_input_due(now) :
-            (event_due || (last_input_sent == 0) || (now - last_input_sent >= (TbClockMSec)(1000 / max(turns_per_second, 1))))) {
-            last_input_sent = now;
+        const TbBool event_due = !direct && (last_input_sent != 0) && netstate_packet_has_event(get_local_packet())
+            && (!remote || !repeat_room_tool(get_local_packet()));
+        if (sample && (direct ? builtin_server_direct_input_due(now) :
+            (event_due || (last_input_sent == 0) || (now - last_input_sent >= (TbClockMSec)(1000 / max(turns_per_second, 1)))))) {
+            const TbClockMSec period = 1000 / max(turns_per_second, 1);
+            /* Preserve the fractional frame left over at 60/144 Hz. Do not
+               send catch-up traffic after a long frame or a discrete edge. */
+            last_input_sent = remote && !event_due && now - last_input_sent < 2*period
+                ? last_input_sent + period : now;
             if (direct)
                 builtin_server_direct_input_sent(now);
             prepare_local_packet_for_send();
             local_view_settings_sent(get_local_packet()); /* (its view settings, saved once they come back: D20) */
             const unsigned char action = get_local_packet()->action;
             netstate_client_send_input();
+            if (remote)
+                update_dig_prediction_cursor_preview();
             memset(get_local_packet(), 0, sizeof(struct Packet));
             if ((action == PckA_QuitToMainMenu) || (action == PckA_ForceApplicationClose)) {
                 network_thin_client_leave(action == PckA_ForceApplicationClose);
                 return;
             }
         }
+        else if (remote && sample)
+            preview_local_cursor(get_local_packet());
+        if (!turn_due)
+            return;
         if (netstate_client_queued() == 0) {
             if (!game.lion_scene) netstate_client_note_stall();
             if (!game.lion_scene && direct && !flag_is_set(game.operation_flags, GOF_Paused))
@@ -849,6 +910,11 @@ static void gameplay_loop_logic()
                    once it is due, as single player's when it is behind: gameplay_loop_draw), as far as a lag spike's */
                 if (local_state.process_turn_time > 2.0)
                     local_state.process_turn_time = 2.0;
+            }
+            else if (remote) {
+                /* Hold at the last authoritative endpoint. Repeated 0.95
+                   rewinds made moving things oscillate during long stalls. */
+                local_state.process_turn_time = 1.0L;
             }
             else if (local_state.process_turn_time > 0.95)
                 local_state.process_turn_time = 0.95;
@@ -1018,6 +1084,9 @@ static void keeper_gameplay_loop(void)
     LbErrorParachuteUpdate(); // For some reasone parachute keeps changing; Remove when won't be needed anymore
 
     SaveManager_PrimeSnapshot();
+    frame_input_due = true;
+    next_sample_ns = 0;
+    last_input_sent = 0;
     initial_time_point();
     LbSleepExtInit();
 

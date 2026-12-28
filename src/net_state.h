@@ -87,6 +87,14 @@ uint32_t netstate_keyframes(void);
 TbBool netstate_client_apply_next(void);
 /** A thin client has its world: the server's first keyframe came (before it there is nothing to draw). */
 TbBool netstate_client_has_world(void);
+/** A seated remote player, after bootstrap. The built-in owner clocks its server directly. */
+TbBool netstate_remote_play(void);
+struct NetPlayout;
+const struct NetPlayout *netstate_playout(void);
+double netstate_playback_rate(void);
+uint32_t netstate_input_ack(void);
+uint32_t netstate_server_retries(void);
+void netstate_service_tick(void);
 /** This client was given a seat: no inputs until the keyframe that comes with it. */
 void netstate_client_await_keyframe(void);
 /** Each turn tick: the local input packet goes to the server with the next input number. */

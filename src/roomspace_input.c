@@ -462,6 +462,17 @@ unsigned char get_dig_prediction_render_flags(MapSubtlCoord stl_x, MapSubtlCoord
     return base_map_flags | SlbAtFlg_TaggedValuable;
 }
 
+/* Pure preview pass between sends. Leave tag application, click edges,
+ * drag origins and reconciliation on the send/authoritative paths. */
+void preview_local_cursor(const struct Packet *sample)
+{
+    if (!dig_input_is_enabled() || dig_input_is_blocked(sample))
+        return;
+    struct UserState preview;
+    get_predicted_roomspace(sample, 0, true, &preview);
+    set_local_user_state_prediction(&preview);
+}
+
 void update_dig_prediction_cursor_preview(void)
 {
     set_local_user_state_prediction(NULL);
