@@ -83,6 +83,7 @@
 #include "world_seek.h"
 #include "world_keepsake.h"
 #include "world_hand.h"
+#include "world_hellhound.h"
 #include "world_migrate.h"
 #include "world_rivals.h"
 #include "world_reaper.h"
@@ -868,8 +869,11 @@ void draw_allied_hands(void)
     {
         const struct UserState *u = &game.user_states[user];
         const PlayerNumber p = u->player_id;
-        if (p < 0 || p >= PLAYERS_COUNT || p == my_player_number || !u->mouse_on_map ||
-            u->view_type != PVT_DungeonTop || !players_are_mutual_allies(my_player_number,p))
+        const struct HellhoundMember *m = &game.hh_members[user];
+        const TbBool teammate = p == my_player_number && user != get_local_user() && m->state == HH_Playing &&
+            hh_in_team(get_local_user()) && m->session == game.hh_members[get_local_user()].session;
+        if (p < 0 || p >= PLAYERS_COUNT || !u->mouse_on_map || u->view_type != PVT_DungeonTop ||
+            (!teammate && (p == my_player_number || !players_are_mutual_allies(my_player_number,p))))
             continue;
         const struct PlayerInfo *player = get_player(p);
         if (!player_exists(player) || player_is_placeholder(player) || (player->allocflags & PlaF_CompCtrl) ||
@@ -905,19 +909,20 @@ void draw_allied_hands(void)
             (pose == HndA_Hold ? frames-1 : (int)((get_gameturn() * (unsigned)max(1,skin->anim_speed[pose]) / 256) % frames));
         unsigned char *saved = lbSpriteReMapPtr;
         const TbDrawFlagsMask flags = RendererGetDrawFlags();
-        unsigned char *remap = allied_hand_remap(p);
+        unsigned char *remap = allied_hand_remap(teammate ? m->home : p);
         if (!remap) continue;
         lbSpriteReMapPtr = remap;
         RendererSetDrawFlags(Lb_SPRITE_REMAP);
         /* Scale the hotspot offsets with the sprite so the fingertip stays on the same tile. */
         const long size = scale_ui_value(64 * ally_hand_scale);
-        RendererSubmitKeeperHandSprite(x + scale_ui_value(60 * ally_hand_scale),
-            y + scale_ui_value((pose == HndA_Hold ? 6 : 40) * ally_hand_scale),
-            anim,0,frame,size,Lb_SPRITE_REMAP);
+        const int sx = x + scale_ui_value(60 * ally_hand_scale);
+        const int sy = y + scale_ui_value((pose == HndA_Hold ? 6 : 40) * ally_hand_scale);
+        RendererSubmitKeeperHandSprite(sx,sy,anim,0,frame,size,Lb_SPRITE_REMAP);
         if (world_ruletest_on())
             world_ruletest_allied_hand(p,x,y,size,lbSpriteReMapPtr);
         RendererSetDrawFlags(flags);
         lbSpriteReMapPtr = saved;
+        if (teammate) hh_hand_label(user, sx, sy, size, anim, frame);
     }
 }
 
@@ -2044,6 +2049,9 @@ TbResult use_power_hand(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoor
     if (!thing_exists(thing)) {
         return Lb_FAIL;
     }
+    /* Map clicks resolve the Hand target here, without a pick-up packet. */
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(player), hh_power_role(PwrK_HAND, thing)))
+        return Lb_FAIL;
     if (!can_thing_be_picked_up_by_player(thing, plyr_idx))
     {
         return Lb_FAIL;

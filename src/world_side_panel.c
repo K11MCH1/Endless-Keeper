@@ -52,6 +52,7 @@
 #include "magic_powers.h"
 #include "net_state.h"
 #include "player_data.h"
+#include "player_instances.h"
 #include "power_process.h"
 #include "room_workshop.h"
 #include "sprites.h"
@@ -471,15 +472,89 @@ static float sp_q_btn_y(void)
     return sp_q_y(SP_Q_ROW_Y + (float)sp_q_rows * SP_Q_ROW_STEP + SP_Q_BTN_GAP);
 }
 
+/* Possession uses the same live page buttons as the side panel. Lay them out in
+   screen pixels once, including the hit targets, then convert to panel units.
+   The minimap keeps its own scale even when a narrow viewport limits the row. */
+static struct {
+    TbBool active;
+    float u, cx, xp, row, hp;
+    int ev_rows;
+} sp_hud;
+
+static void sp_possession_layout(float menu_u)
+{
+    const int width = ui_safe_right_edge() - ui_safe_left;
+    const int height = ui_safe_bottom_edge() - ui_safe_top;
+    const float u = min(menu_u, min((float)width / 612.0f, (float)height / 450.0f));
+    sp_hud.u = u;
+    sp_hud.cx = (float)ui_safe_left + (float)width * 0.5f;
+    sp_hud.xp = ui_safe_bottom_edge() - sp_px(20.0f * u);
+    sp_hud.row = sp_hud.xp - sp_px((sp_cq_stats_page() ? 78.0f : 40.0f) * u);
+    sp_hud.hp = sp_hud.row - sp_px(28.0f * u);
+    /* When many events arrive, wrap beside the first column before reaching the map. */
+    const float space = (sp_hud.hp - sp_oy) / sp_u - SP_GLASS_X1 - 4.0f;
+    sp_hud.ev_rows = max(1, 1 + (int)((space - SP_EV) / SP_EV_STEP));
+}
+
+static void sp_possession_rect(int n, float *r)
+{
+    const TbBool stats = sp_cq_stats_page();
+    const float u = sp_hud.u;
+    float x = sp_hud.cx, y = sp_hud.row, w, h;
+    if (n == 0) /* the page button, beside the row while the pointer is available */
+    {
+        x += 270.0f * u;
+        y += 5.0f * u;
+        w = h = 30.0f * u;
+    }
+    else if (n == (stats ? 1 : 3))
+    {
+        x -= 82.0f * u;
+        y = sp_hud.hp;
+        w = 164.0f * u;
+        h = sp_hud.row - y;
+    }
+    else if (!stats && n == 2)
+    {
+        x = (float)ui_safe_left;
+        y = sp_hud.xp;
+        w = ui_safe_right_edge() - x;
+        h = ui_safe_bottom_edge() - y;
+    }
+    else if (stats && n == 2)
+    {
+        x += 86.0f * u;
+        y = sp_hud.hp;
+        w = h = 28.0f * u;
+    }
+    else
+    {
+        const int i = n - (stats ? 3 : 4);
+        const int cols = stats ? 5 : 6;
+        x += (float)((i % cols) * 88 - cols * 44 + 2) * u;
+        y += (float)(3 + (i / cols) * 38) * u;
+        w = 84.0f * u;
+        h = 34.0f * u;
+    }
+    r[0] = (x - sp_ox) / sp_u;
+    r[1] = (y - sp_oy) / sp_u;
+    r[2] = w / sp_u;
+    r[3] = h / sp_u;
+}
+
 /** The lowest event button's top (panel units): the slide tab under it, six units above the screen's foot, at every UI
  *  scale (534 at 100% on 16:9; the user, 2026-12-08: at 60% they stopped in the middle of the screen) */
 static float sp_ev_y0(void)
 {
+    if (sp_hud.active)
+        return (sp_hud.hp - sp_oy) / sp_u - SP_EV;
     return ((float)MyScreenHeight - sp_oy) / sp_u - 6.0f - SP_EV - SP_EV_STEP;
 }
 
 static float sp_glass_bottom(void)
 {
+    if (sp_hud.active)
+        return SP_GLASS_X1;
     if (sp_info_menu == GMnu_CREATURE)
         return SP_CR_ROW_Y + (float)sp_cr_rows * SP_CR_ROW_STEP + SP_CR_FOOT; /* (no down arrow under the rows since the scroll bar) */
     if (sp_info_menu == GMnu_QUERY)
@@ -592,6 +667,11 @@ static void sp_role_rect(int role, float *r)
     }
     if ((role >= SpR_P0) && (role < SpR_P0 + 13))
     {
+        if (sp_hud.active)
+        {
+            sp_possession_rect(role - SpR_P0, r);
+            return;
+        }
         /* a creature's pages: the page button at the foot, as the tabs' "next" */
         const int n = role - SpR_P0;
         r[0] = r[1] = r[2] = r[3] = 0.0f;
@@ -641,8 +721,10 @@ static void sp_role_rect(int role, float *r)
     if ((role >= SpR_Ev0) && (role < SpR_Ev0 + 13))
     {
         /* the event buttons: a column of round buttons beside the glass, the first at the foot */
-        r[0] = sp_ev_col();
-        r[1] = sp_ev_y0() - (float)(role - SpR_Ev0) * SP_EV_STEP;
+        const int k = role - SpR_Ev0;
+        const int rows = sp_hud.active ? sp_hud.ev_rows : 13;
+        r[0] = sp_ev_col() + (float)(k / rows) * SP_EV_STEP;
+        r[1] = sp_ev_y0() - (float)(k % rows) * SP_EV_STEP;
         r[2] = r[3] = SP_EV;
         return;
     }
@@ -739,10 +821,20 @@ TbBool world_side_hud_toggle(void)
 static float sp_shift; /* the panel's slide, in pixels (0 or less) */
 
 /** Where the minimap is (as the game computes it each frame: draw_whole_status_panel, get_small_map_inputs). */
+int world_side_minimap_scale(int menu_scale)
+{
+    if (!sp_hud.active)
+        return menu_scale;
+    /* About a fifth of the view high, retaining the normal 640x400 controls. */
+    const int limit = max(16, sp_px((float)(ui_safe_bottom_edge() - ui_safe_top) / 43.0f));
+    return min(menu_scale, limit);
+}
+
 static void sp_geometry(void)
 {
     const struct GuiMenu *gmnu = get_active_menu(menu_id_to_number(GMnu_MAIN));
-    const int mm_upp = max(1, (gmnu->width * 16 + 140 / 2) / 140);
+    const int menu_upp = max(1, (gmnu->width * 16 + 140 / 2) / 140);
+    const int mm_upp = world_side_minimap_scale(menu_upp);
     const long mx = scale_value_for_resolution_with_upp(local_state.minimap_pos_x, mm_upp);
     const long my = scale_value_for_resolution_with_upp(local_state.minimap_pos_y, mm_upp);
     const int diag = 2 * (PANEL_MAP_RADIUS * mm_upp / 16);
@@ -757,6 +849,8 @@ static void sp_geometry(void)
     sp_shift = (float)sp_px(-sp_ease(sp_a_panel) * (sp_ox + (SP_GLASS_X1 + 30.0f) * sp_u));
     sp_ox += sp_shift;
     sp_map_cx += sp_shift;
+    if (sp_hud.active)
+        sp_possession_layout((float)menu_upp / 24.0f);
 }
 
 /** The event buttons' column (panel units from sp_ox): beside the glass; with the panel tucked against the screen's left
@@ -765,7 +859,7 @@ static float sp_ev_col(void)
 {
     const float home = SP_GLASS_X1 + 6.0f;
     const float edge = ((float)ui_safe_left + 8.0f * sp_u - sp_ox) / sp_u;
-    const float tucked = max(home, edge);
+    const float tucked = sp_hud.active ? edge : max(home, edge);
     const float gone = (-(SP_EV + 30.0f) * sp_u - sp_ox) / sp_u;
     return tucked + (gone - tucked) * sp_ease(sp_a_events);
 }
@@ -779,6 +873,8 @@ int world_side_panel_box_x(void)
     if (!world_side_hud_modern() || !world_side_panel_on())
         return -1;
     sp_geometry(); /* (as each frame does: a box may come before the panel's first frame) */
+    if (sp_hud.active)
+        return ui_safe_left + sp_px((8.0f + SP_EV + SP_BOX_GAP) * sp_u);
     const float ox = sp_ox - sp_shift;
     return sp_px(ox + (SP_GLASS_X1 + 6.0f + SP_EV + SP_BOX_GAP) * sp_u);
 }
@@ -1158,13 +1254,13 @@ void world_side_panel_place(void)
     sp_tab_menu = -1;
     sp_info_menu = -1;
     sp_placed = false;
+    sp_hud.active = false;
     if (!world_side_panel_on())
     {
         creature_tab_rows = 6; /* (the classic panel's own rows) */
         query_tab_rows = 4;
         return;
     }
-    sp_geometry();
     /* Guard against two side-panel tab menus being open at once (e.g. after returning from a World Boss event):
        keep at most one active panel tab menu (preferring a creature query page, else game.active_panel_mnu_idx,
        else the first grid tab) and close any stale overlapping tab menu. */
@@ -1178,6 +1274,9 @@ void world_side_panel_place(void)
         const TbBool is_info = (gmnu->ident == GMnu_QUERY) || (gmnu->ident == GMnu_CREATURE) || sp_cq_ident(gmnu->ident);
         const TbBool is_tab = sp_tab_menu_ident(gmnu->ident);
         if (!is_info && !is_tab)
+            continue;
+        /* A closing page may occupy a later menu slot than the one just opened. */
+        if (gmnu->visual_state == 3 && sp_cq_ident(gmnu->ident) && get_local_view_type() == PVT_CreatureContrl)
             continue;
         panel_count++;
         if (sp_cq_ident(gmnu->ident))
@@ -1233,6 +1332,18 @@ void world_side_panel_place(void)
                 continue;
             sp_btn[role] = gbtn;
         }
+    }
+    sp_hud.active = (get_local_view_type() == PVT_CreatureContrl) && sp_cq_ident(sp_info_menu) &&
+        (get_local_user_state()->instance_num != PI_HeartZoom);
+    sp_geometry();
+    if (sp_hud.active)
+    {
+        for (int role = SpR_Assist; role < SpR_Ev0; role++)
+            sp_away(role);
+        if (!sp_cq_stats_page())
+            sp_away(SpR_P0 + 1); /* mood */
+        if (!possession_cursor_active() && !world_touch_enabled())
+            sp_away(SpR_P0);
     }
     sp_rows_fit();
     for (int role = 1; role < SpR_Count; role++)
@@ -1302,6 +1413,7 @@ static void sp_cell_of(const struct GuiButton *gbtn, struct SpCell *cell)
         if (gbtn->sprite_idx == GPS_rpanel_frame_portrt_sell)
         {
             cell->show = 3;
+            cell->dark = gui_hellhound_role(gbtn) != 0;
             cell->chosen = (ustate->work_state == PSt_Sell);
         }
         return;
@@ -1314,7 +1426,9 @@ static void sp_cell_of(const struct GuiButton *gbtn, struct SpCell *cell)
             return;
         if ((gbtn->flags & LbBtnF_Enabled) == 0)
         {
-            cell->show = 2;
+            const TbBool restricted = (dungeon->room_buildable[rkind] & 1) && gui_hellhound_role(gbtn);
+            cell->show = restricted ? 1 : 2;
+            cell->spr = gbtn->sprite_idx + 1;
             return;
         }
         cell->show = 1;
@@ -1331,7 +1445,7 @@ static void sp_cell_of(const struct GuiButton *gbtn, struct SpCell *cell)
             return;
         if ((gbtn->flags & LbBtnF_Enabled) == 0)
         {
-            if ((pwkind == PwrK_HOLDAUDNC) && (dungeon->magic_level[pwkind] > 0))
+            if ((pwkind == PwrK_HOLDAUDNC || gui_hellhound_role(gbtn)) && (dungeon->magic_level[pwkind] > 0))
             {
                 cell->show = 1;
                 cell->spr = gbtn->sprite_idx + 1;
@@ -1396,7 +1510,7 @@ static void sp_cell_of(const struct GuiButton *gbtn, struct SpCell *cell)
         if (world_workshop_rules(my_player_number)) /* endless (2026-12-03): dark while its price isn't there */
             amount = world_trapdoor_affordable(my_player_number, manufctr->tngclass, model) ? 1 : 0;
         cell->show = 1;
-        cell->spr = gbtn->sprite_idx + ((amount < 1) ? 1 : 0);
+        cell->spr = gbtn->sprite_idx + (amount < 1 || gui_hellhound_role(gbtn));
         if (manufctr->tngclass == TCls_Trap)
         {
             world_trap_level_badge(my_player_number, model, &cell->level, &cell->reached);
@@ -2318,7 +2432,7 @@ static void sp_paint(TbBool base, const struct SpCell *cells, const struct SpStr
         sp_paint_query(c, st, sp_q_now);
     if ((sp_info_menu == GMnu_CREATURE) && (sp_rows_now != NULL))
         sp_paint_creatures(c, st, sp_rows_now);
-    if (sp_cq_ident(sp_info_menu))
+    if (!sp_hud.active && sp_cq_ident(sp_info_menu))
         sp_paint_cq(c, st);
     if (tab >= 1 && tab <= 3)
     {
@@ -2648,7 +2762,7 @@ static void sp_creatures_of(struct SpCrRow *rows)
             {
                 const long a = max(0L, min((long)dungeon->guijob_angry_creatrs_count[crmodel][job], total));
                 rows[r].angry[j] = (int)(a * 100 / total);
-                rows[r].bright[j] = (dungeon->guijob_all_creatrs_count[crmodel][job] != 0);
+                rows[r].bright[j] = rows[r].has && (dungeon->guijob_all_creatrs_count[crmodel][job] != 0);
             }
         }
     }
@@ -2838,6 +2952,99 @@ static uint32_t sp_cq_hash(void)
     return um_hash("%s", key);
 }
 
+/* Visual feedback only. Keep the history per possession, never on the
+   replicated creature. Consecutive XP gains may have sweeps in flight together. */
+#define SP_XP_MS 460u
+#define SP_CAST_MS 300u
+static struct {
+    ThingIndex creature;
+    GameTurn born, turn;
+    int32_t points;
+    int level;
+    CrInstance casting, flash;
+    unsigned int cast_turn;
+    unsigned long cast_ms;
+    float strength;
+    int count;
+    unsigned long gains[12];
+} sp_fx;
+
+static void sp_update_pulses(struct Thing *thing, const struct CreatureControl *ctrl, unsigned long now)
+{
+    const struct CreatureControl *local = get_local_creature_control(thing);
+    if (creature_control_invalid(local))
+        local = ctrl;
+    const GameTurn turn = get_gameturn();
+    if (sp_fx.creature != thing->index || sp_fx.born != thing->creation_turn || turn < sp_fx.turn)
+    {
+        memset(&sp_fx, 0, sizeof(sp_fx));
+        sp_fx.creature = thing->index;
+        sp_fx.born = thing->creation_turn;
+    }
+    else
+    {
+        int live = 0;
+        for (int i = 0; i < sp_fx.count; ++i)
+            if (now - sp_fx.gains[i] < SP_XP_MS)
+                sp_fx.gains[live++] = sp_fx.gains[i];
+        /* Level-up rolls the points back to zero. Ignore losses and level drain. */
+        if (ctrl->exp_level > sp_fx.level || (ctrl->exp_level == sp_fx.level && ctrl->exp_points > sp_fx.points))
+        {
+            if (live < (int)(sizeof(sp_fx.gains) / sizeof(sp_fx.gains[0])))
+                sp_fx.gains[live++] = now;
+        }
+        sp_fx.count = live;
+        /* Starting an instance (also a repeated swing), not selecting one. */
+        if (local->instance_id != CrInst_NULL &&
+            (local->instance_id != sp_fx.casting || local->inst_turn < sp_fx.cast_turn))
+        {
+            sp_fx.flash = local->instance_id;
+            sp_fx.cast_ms = now;
+        }
+    }
+    sp_fx.turn = turn;
+    sp_fx.points = ctrl->exp_points;
+    sp_fx.level = ctrl->exp_level;
+    sp_fx.casting = local->instance_id;
+    sp_fx.cast_turn = local->inst_turn;
+    const float age = (float)(now - sp_fx.cast_ms) / (float)SP_CAST_MS;
+    sp_fx.strength = (sp_fx.flash && age < 1.0f) ? sinf((float)M_PI * sqrtf(age)) : 0.0f;
+}
+
+static void sp_paint_sweeps(struct UiCanvas *c, float x0, float x1, float y0, float y1, float radius, unsigned long now)
+{
+    if (!sp_fx.count || x1 <= x0)
+        return;
+    /* Clip each scanline to the orange fill, including both rounded caps.
+       Keep the light off the empty track even as the crest fades at the tip. */
+    const float width = x1 - x0;
+    const float tail = min(c->w * 0.15f, width * 0.4f), lead = tail * 0.3f;
+    const UiColour clear = UIC(255, 108, 12, 0), gold = UIC(255, 180, 48, 182), hot = UIC(255, 248, 193, 226);
+    struct UiCanvas row = *c;
+    for (int y = sp_px(y0); y < sp_px(y1); ++y)
+    {
+        const float py = y + 0.5f;
+        const float dy = max(0.0f, radius - min(py - y0, y1 - py));
+        const float cap = radius - sqrtf(max(0.0f, radius * radius - dy * dy));
+        ui_canvas_clip(&row, sp_px(x0 + cap), y, sp_px(x1 - cap), y + 1);
+        for (int i = 0; i < sp_fx.count; ++i)
+        {
+            const float phase = (float)(now - sp_fx.gains[i]) / (float)SP_XP_MS;
+            const float x = x0 + (width + tail + lead) * phase - lead;
+            ui_fill_rrect(&row, x - tail, y0, x, y1, 0.0f, clear, gold, true);
+            ui_fill_rrect(&row, x, y0, x + lead, y1, 0.0f, gold, clear, true);
+            ui_fill_rrect(&row, x - lead, y0, x, y1, 0.0f, clear, hot, true);
+            ui_fill_rrect(&row, x, y0, x + lead * 0.6f, y1, 0.0f, hot, clear, true);
+        }
+    }
+}
+
+static float sp_cq_experience(const struct Thing *thing, const struct CreatureControl *ctrl)
+{
+    const float need = (float)creature_thing_exp_to_next_level(thing) * 256.0f;
+    return (need > 0.0f) ? max(0.0f, min(1.0f, (float)ctrl->exp_points / need)) : 1.0f;
+}
+
 static void sp_paint_cq(struct UiCanvas *c, const struct UmStyle *st)
 {
     const float u = st->u;
@@ -2854,7 +3061,7 @@ static void sp_paint_cq(struct UiCanvas *c, const struct UmStyle *st)
         return;
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     const TbBool stats = sp_cq_stats_page();
-    if (!stats)
+    if (!stats && !sp_hud.active)
     {
         /* the portrait */
         float r[4];
@@ -2902,8 +3109,7 @@ static void sp_paint_cq(struct UiCanvas *c, const struct UmStyle *st)
             snprintf(lv, sizeof(lv), world_text("Level %d"), (int)cctrl->exp_level + 1);
             ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(14.0f), 0.0f, x1 - x0 - S(16.0f), lv), x0 + S(8.0f), y0 + S(3.0f), x1 - x0 - S(16.0f),
                 S(18.0f), 0, hot ? UM_GOLD_HI : UM_GOLD, 0.0f, !st->flat, lv);
-            const long need = creature_thing_exp_to_next_level(thing) << 8;
-            const float frac = (need > 0) ? (float)min((long)cctrl->exp_points, need) / (float)need : 1.0f;
+            const float frac = sp_cq_experience(thing, cctrl);
             um_bar(c, st, x0 + S(8.0f), y1 - S(11.0f), x1 - S(8.0f), y1 - S(6.0f), frac);
         }
     }
@@ -2913,6 +3119,8 @@ static void sp_paint_cq(struct UiCanvas *c, const struct UmStyle *st)
     {
         sp_rect_px(name_role, &x0, &y0, &x1, &y1);
         const float rad = S(8.0f);
+        if (sp_hud.active)
+            ui_fill_rrect(c, x0, y0, x1, y1, rad, UIC(104, 65, 26, 255), UIC(55, 30, 15, 255), false);
         um_well(c, st, x0, y0, x1, y1, rad);
         float frac = 0.0f;
         if (!creature_control_invalid(cctrl) && (cctrl->max_health > 0))
@@ -2979,7 +3187,93 @@ static void sp_paint_cq(struct UiCanvas *c, const struct UmStyle *st)
         snprintf(key, sizeof(key), "%d", (slot + 1) % 10);
         ui_text_box(c, UiF_Num, S(12.0f), x0 + S(33.0f), y0 + S(3.0f), x1 - x0 - S(40.0f), S(14.0f), 2, UM_DIM, 0.0f, !st->flat, key);
         um_bar(c, st, x0 + S(34.0f), y1 - S(11.0f), x1 - S(7.0f), y1 - S(6.0f), clock);
+        if (sp_hud.active && inst == sp_fx.flash && sp_fx.strength > 0.0f)
+        {
+            const float a = sp_fx.strength;
+            const float r = S(10.0f);
+            if (!st->flat)
+                ui_glow_rrect(c, x0, y0, x1, y1, r, S(9.0f), UIC(255, 132, 38, (unsigned)(96 * a)));
+            ui_fill_rrect(c, x0, y0, x1, y1, r, UIC(255, 212, 126, (unsigned)(68 * a)), UIC(255, 105, 20, (unsigned)(28 * a)), false);
+            ui_stroke_rrect(c, x0, y0, x1, y1, r, max(1.0f, S(2.0f)), UIC(255, 237, 172, (unsigned)(220 * a)));
+        }
     }
+}
+
+/* The Treasury and the possession strip are mutually exclusive. Reuse its
+   picture slot below the game's menus. Only the short bottom band is redrawn
+   on a cooldown, independently of the map and information buttons. */
+static void sp_draw_possession(void)
+{
+    struct Thing *thing = sp_cq_thing();
+    if (thing == NULL)
+        return;
+    const struct CreatureControl *ctrl = creature_control_get_from_thing(thing);
+    if (creature_control_invalid(ctrl))
+        return;
+    const float u = sp_hud.u;
+    const struct UmStyle st = {u, um_host_flat()};
+    const int top = (int)sp_hud.hp - sp_px(S(10.0f));
+    const int w = (int)MyScreenWidth, h = ui_safe_bottom_edge() - top;
+    unsigned hot = 0, down = 0;
+    for (int i = 0; i < 13; i++)
+    {
+        if (sp_hot(SpR_P0 + i)) hot |= 1u << i;
+        if (sp_down(SpR_P0 + i)) down |= 1u << i;
+    }
+    const unsigned long now = (unsigned long)LbTimerClock();
+    const TbBool had_sweep = sp_fx.count != 0;
+    sp_update_pulses(thing, ctrl, now);
+    char key[128];
+    snprintf(key, sizeof(key), "hud %.4f %.1f %d %d %u %u %08x %d %d", (double)u, (double)sp_hud.cx,
+        (int)sp_shown(SpR_P0), (int)sp_shown(SpR_P0 + 2), hot, down, (unsigned)sp_cq_hash(),
+        (int)sp_fx.flash, sp_px(255.0f * sp_fx.strength));
+    sp_gold_host.name = "possession";
+    sp_gold_host.slot = UmSl_Gold;
+    const TbBool repaint = um_host_begin(&sp_gold_host, w, h, key);
+    struct UiCanvas *c = &sp_gold_host.canvas;
+    const float cx = sp_hud.cx, xp = sp_hud.xp - top;
+    if (repaint)
+    {
+        const float half = S(sp_cq_stats_page() ? 222.0f : 266.0f);
+        const float rad = S(9.0f);
+        ui_fill_rrect(c, cx - half, sp_hud.row - top, cx + half, xp + rad, rad,
+            UIC(38, 24, 17, 240), UIC(15, 10, 8, 250), false);
+        ui_stroke_rrect(c, cx - half, sp_hud.row - top, cx + half, xp + rad, rad, max(1.0f, S(0.8f)), UIC(193, 139, 74, 120));
+
+        const int old_x = sp_cx0, old_y = sp_cy0;
+        sp_cx0 = 0;
+        sp_cy0 = top;
+        sp_paint_cq(c, &st);
+        sp_cx0 = old_x;
+        sp_cy0 = old_y;
+    }
+    /* A travelling highlight alone only repaints the short XP track. */
+    if (repaint || had_sweep || sp_fx.count)
+    {
+        /* Full-width experience track with a fixed, legible label over the fill. */
+        const float inset = max(1.0f, S(1.5f));
+        ui_fill_rrect(c, 0.0f, xp, (float)w, (float)h, 0.0f, UIC(24, 15, 11, 255), UIC(44, 27, 15, 255), false);
+        const float fill = sp_cq_experience(thing, ctrl) * ((float)w - 2.0f * inset);
+        if (fill > 0.0f)
+        {
+            const float radius = min(fill * 0.5f, (h - xp) * 0.5f - inset);
+            ui_fill_rrect(c, inset, xp + inset, inset + fill, h - inset, radius,
+                UIC(238, 57, 6, 255), UIC(255, 162, 32, 255), true);
+            sp_paint_sweeps(c, inset, inset + fill, xp + inset, h - inset, radius, now);
+        }
+        char level[48];
+        snprintf(level, sizeof(level), world_text("Level %d"), (int)ctrl->exp_level + 1);
+        const float size = ui_text_fit(UiF_Head, S(14.0f), 0.0f, S(150.0f), level);
+        const float shadow = max(1.0f, S(0.9f));
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                if (dx || dy)
+                    ui_text_box(c, UiF_Head, size, cx - S(80.0f) + dx * shadow, xp + dy * shadow, S(160.0f), h - xp, 1,
+                        UIC(21, 9, 3, 230), 0.0f, false, level);
+        ui_text_box(c, UiF_Head, size, cx - S(80.0f), xp, S(160.0f), h - xp, 1, UM_GOLD_HI, 0.0f, false, level);
+        um_host_painted(&sp_gold_host, now);
+    }
+    um_host_show(&sp_gold_host, 0, top);
 }
 
 /** The page's own drawing (the menu's background: portrait, frame, name box) is left out where the panel paints it. */
@@ -3145,11 +3439,12 @@ static void sp_draw_events(void)
         sp_ev_of(k, &evs[k]);
     const int m = (int)ceilf(S(12.0f));
     const int x0 = sp_px(sp_ox + S(sp_ev_col())) - m, y0 = 0;
-    const int w = sp_px(S(SP_EV)) + 2 * m, h = (int)MyScreenHeight;
+    const int extra_cols = sp_hud.active ? 12 / sp_hud.ev_rows : 0;
+    const int w = sp_px(S(SP_EV + extra_cols * SP_EV_STEP)) + 2 * m, h = (int)MyScreenHeight;
     /* the tab under them: points the way the panel will go */
     float tr[4];
     sp_tab_rect(tr);
-    const TbBool tab_on = (sp_hide_mode != 2) && (sp_a_events < 0.999f);
+    const TbBool tab_on = !sp_hud.active && (sp_hide_mode != 2) && (sp_a_events < 0.999f);
     const TbBool tab_hot = tab_on && world_side_tab_over();
     sp_ev_host.name = "side_events";
     sp_ev_host.slot = UmSl_Events;
@@ -3269,16 +3564,23 @@ void world_side_panel_draw(void)
     {
         const int gm = flat ? 0 : (int)ceilf(um_window_margin(&stv) * 0.6f);
         const int gx1 = sp_px(sp_ox - sp_shift + S(SP_GLASS_X1)); /* (its home width: shown slid, not painted again) */
-        const int gw = gx1 + gm, gh = (int)MyScreenHeight;
+        const int gy1 = sp_hud.active ? sp_px(sp_oy + S(bottom)) : (int)MyScreenHeight;
+        const int gw = gx1 + gm, gh = sp_hud.active ? gy1 + gm : gy1;
         char gk[96];
-        snprintf(gk, sizeof(gk), "%.4f %d %d %d", (double)u, gw, gh, (int)flat);
+        snprintf(gk, sizeof(gk), "%.4f %d %d %d %d", (double)u, gw, gh, (int)flat, (int)sp_hud.active);
         sp_glass_host.name = "side_glass";
         sp_glass_host.slot = UmSl_SideGlass;
         if (um_host_begin(&sp_glass_host, gw, gh, gk))
         {
             const unsigned long tg = (unsigned long)LbTimerClock();
             const float over = S(80.0f); /* (its rounded corners and top light off the screen) */
-            um_window(&sp_glass_host.canvas, &stv, -over, -over, (float)gx1, (float)gh + over);
+            if (sp_hud.active && flat)
+            {
+                ui_fill_rrect(&sp_glass_host.canvas, -over, -over, gx1, gy1, S(16.0f), UIC(20, 14, 11, 255), UIC(20, 14, 11, 255), false);
+                ui_stroke_rrect(&sp_glass_host.canvas, -over, -over, gx1, gy1, S(16.0f), max(1.0f, u), UIC(104, 78, 36, 255));
+            }
+            else
+                um_window(&sp_glass_host.canvas, &stv, -over, -over, (float)gx1, sp_hud.active ? (float)gy1 : (float)gh + over);
             um_host_painted(&sp_glass_host, tg);
         }
         um_host_show(&sp_glass_host, sp_px(sp_shift), 0);
@@ -3982,7 +4284,7 @@ void world_side_panel_draw(void)
             um_part(parts, &np, u, 0.0f, b[0] + offx, b[1] + offy, b[2], b[3], 4.0f,
                 um_hash("cbar %d %d %d %d %d", (int)top_of_breed_list, (int)no_of_breeds_owned, sp_cr_rows, (int)sp_cr_bar_hot(), (int)sp_cr_drag));
         }
-    } else if (sp_cq_ident(sp_info_menu))
+    } else if (!sp_hud.active && sp_cq_ident(sp_info_menu))
     {
         /* (what the page shows as one key: a part is painted again when it or its own button's state changes) */
         const uint32_t all = sp_cq_hash();
@@ -4012,7 +4314,13 @@ void world_side_panel_draw(void)
                 full ? "all" : "a part", (double)u, flat ? "palette" : "true colour", sp_host.paints);
     }
     um_host_show(&sp_host, sp_cx0, sp_cy0);
-    sp_draw_gold();
+    if (sp_hud.active)
+        sp_draw_possession();
+    else
+    {
+        sp_fx.creature = 0;
+        sp_draw_gold();
+    }
     sp_draw_events();
 }
 
@@ -4353,6 +4661,13 @@ long world_side_buffs_right(void)
     if ((unsigned long)LbTimerClock() - sp_buffs_drawn > 250UL)
         return 0; /* (not drawn lately: no Season, no debuff, or hidden) */
     return sp_buffs_rect[2];
+}
+
+int world_side_buffs_top(void)
+{
+    if (world_side_buffs_right() > 0)
+        return (int)sp_buffs_rect[1];
+    return world_side_panel_on() ? sp_px(sp_map_cy - sp_map_r) : ui_safe_top;
 }
 
 /** The buffs row (the Seasons, the Champion's half strength), either panel: drawn under the windows over the view
@@ -4722,6 +5037,8 @@ TbBool world_ui_tooltip(const char *text, long pos_x, long pos_y)
     /* where the game puts its box: up and to the right of the pointer, inside the safe area */
     int x = (int)pos_x + (int)(18.0f * u), y = (int)pos_y - th - (int)(18.0f * u);
     x = max(ui_safe_left + 4, min(x, world_touch_tip_edge() - tw - 4));
+    if (sp_hud.active && GetMouseY() >= sp_hud.hp)
+        y = min(y, (int)sp_hud.hp - th - m - 4);
     y = max(ui_safe_top + 4, min(y, ui_safe_bottom_edge() - th - 4));
     char key[600];
     snprintf(key, sizeof(key), "%s|%.4f %d", clean, (double)u, (int)flat);
@@ -5965,7 +6282,7 @@ TbBool world_ui_paused(const char *text, int x, int y, int w, int h, TbBool hot)
 
 TbBool world_side_tab_over(void)
 {
-    if (world_boss_local_away() || !world_side_panel_on() || (sp_hide_mode == 2) || (sp_a_events >= 0.999f) || (sp_u <= 0.0f))
+    if (sp_hud.active || world_boss_local_away() || !world_side_panel_on() || (sp_hide_mode == 2) || (sp_a_events >= 0.999f) || (sp_u <= 0.0f))
         return false;
     float r[4];
     sp_tab_rect(r);

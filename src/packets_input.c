@@ -344,7 +344,7 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
                     }
                     break;
                 case CSt_DoorKey:
-                    if (!hh_require_job(user, Hj_Build, NULL))
+                    if (!hh_require_role(user, HH_Architect))
                         break;
                     thing = get_door_for_position(ustate->cursor_clicked_subtile_x, ustate->cursor_clicked_subtile_y);
                     if (thing_is_invalid(thing))
@@ -416,7 +416,7 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
                     struct Thing *nearby = get_creature_near_for_controlling(player->id_number, x, y);
                     if (!thing_is_invalid(nearby)) { thing = nearby; ustate->thing_under_hand = thing->index; }
                 }
-                if (hh_require_job(user, Hj_Scout, thing)) {
+                if (hh_require_role(user, HH_Champion)) {
                     set_user_work_state(user, PSt_CtrlDirect, PwrK_POSSESS);
                     if (magic_use_available_power_on_thing(plyr_idx, PwrK_POSSESS, 0, stl_x, stl_y, thing, PwMod_Default) == Lb_FAIL)
                         set_user_work_state(user, ustate->continue_work_state, 0);
@@ -722,7 +722,7 @@ TbBool process_dungeon_control_packet_clicks(NetUserId user)
     MapSlabCoord slb_y = subtile_slab(stl_y);
     pwkind = ustate->chosen_power_kind;
     /* A drag or held key can cross a swap or a reconnect. */
-    if (hh_shared(plyr_idx) && !hh_job_allowed(user, hh_state_job(ustate->work_state, pwkind))) {
+    if (hh_shared(plyr_idx) && !hh_has_role(user, hh_state_role(ustate->work_state, pwkind))) {
         set_user_work_state(user, PSt_CtrlDungeon, 0);
         ustate->one_click_lock_cursor = false;
         ustate->cursor_button_down = 0;

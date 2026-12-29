@@ -148,7 +148,7 @@ TbBool can_cast_spell_f(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoord s
 {
     struct PlayerInfo* player = get_player(plyr_idx);
     struct UserState* ustate = get_acting_user_state(player);
-    if (hh_shared(plyr_idx) && !hh_job_allowed(get_acting_user(player), hh_power_job(pwkind, thing)))
+    if (hh_shared(plyr_idx) && !hh_has_role(get_acting_user(player), hh_power_role(pwkind, thing)))
         return false;
     if (ustate->work_state == PSt_FreeDestroyWalls)
     {
@@ -250,7 +250,7 @@ TbBool can_cast_spell_f(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoord s
 TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing, PowerKind pwkind)
 {
     SYNCDBG(18,"Starting for %s on %s index %d",power_code_name(pwkind),thing_model_name(thing),(int)thing->index);
-    if (hh_shared(plyr_idx) && !hh_job_allowed(get_acting_user(get_player(plyr_idx)), hh_power_job(pwkind, thing)))
+    if (hh_shared(plyr_idx) && !hh_has_role(get_acting_user(get_player(plyr_idx)), hh_power_role(pwkind, thing)))
         return false;
     if (pwkind == PwrK_FLIGHT && bloody_pool_blocks_flight(thing)) return false;
     if (pwkind==PwrK_SLAP && vault_object(thing,VoStatue))
@@ -2158,7 +2158,7 @@ void process_dungeon_power_magic(void)
 TbResult magic_use_available_power_on_thing(PlayerNumber plyr_idx, PowerKind pwkind,
     KeepPwrLevel power_level, MapSubtlCoord stl_x, MapSubtlCoord stl_y, struct Thing *thing, unsigned long mod_flags)
 {
-    if (hh_shared(plyr_idx) && !hh_require_job(get_acting_user(get_player(plyr_idx)), hh_power_job(pwkind, thing), thing))
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(get_player(plyr_idx)), hh_power_role(pwkind, thing)))
         return Lb_FAIL;
     TbResult ret;
     if (!is_power_available(plyr_idx, pwkind)) {
@@ -2280,7 +2280,7 @@ TbResult magic_use_power_on_thing(PlayerNumber plyr_idx, PowerKind pwkind,
 TbResult magic_use_available_power_on_subtile(PlayerNumber plyr_idx, PowerKind pwkind,
     KeepPwrLevel power_level, MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned long allow_flags, unsigned long mod_flags)
 {
-    if (hh_shared(plyr_idx) && !hh_require_job(get_acting_user(get_player(plyr_idx)), hh_power_job(pwkind, NULL), NULL))
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(get_player(plyr_idx)), hh_power_role(pwkind, NULL)))
         return Lb_FAIL;
     TbResult ret;
     ret = Lb_OK;
@@ -2346,7 +2346,7 @@ TbResult magic_use_power_on_subtile(PlayerNumber plyr_idx, PowerKind pwkind,
 TbResult magic_use_available_power_on_level(PlayerNumber plyr_idx, PowerKind spl_idx,
     KeepPwrLevel power_level, unsigned long mod_flags)
 {
-    if (hh_shared(plyr_idx) && !hh_require_job(get_acting_user(get_player(plyr_idx)), hh_power_job(spl_idx, NULL), NULL))
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(get_player(plyr_idx)), hh_power_role(spl_idx, NULL)))
         return Lb_FAIL;
     if (!is_power_available(plyr_idx, spl_idx)) {
         // It shouldn't be possible to select unavailable power

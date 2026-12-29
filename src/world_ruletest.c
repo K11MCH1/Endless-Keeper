@@ -16000,32 +16000,29 @@ static void rt_hhlobby_server(void)
     game.hh_owner[p0] = leader;
     const uint32_t active = 73u << 8;
     const NetUserId scout = leader-3, war = leader-2;
-    get_user_state(scout)->dungeon_camera.x = 17 * COORD_PER_SLB;
-    get_user_state(scout)->dungeon_camera.y = 21 * COORD_PER_SLB;
     rt_hellhound_action(scout, PckA_WorldPentagramReset, 0, 0);
-    const TbBool tree = m[scout].hint.kind == Hj_Tree;
-    rt_hellhound_action(scout, PckA_WorldLevelFocus, 1, 0);
-    const TbBool study = m[scout].hint.kind == Hj_Research;
+    const TbBool tree = m[scout].denied_role == HH_Overseer;
     rt_hellhound_action(scout, PckA_WorldKeeperPanel, 1 << 28, 0);
-    const TbBool move = m[scout].hint.kind == Hj_Move;
+    const TbBool move = m[scout].denied_role == HH_Architect;
+    rt_hellhound_action(scout, PckA_WorldLevelFocus, 1, 0);
+    const TbBool study = m[scout].denied_role == HH_Overseer;
     rt_hellhound_action(scout, PckA_WorldBossJoin, 0, 0);
-    const TbBool boss = m[scout].hint.kind == Hj_Boss;
+    const TbBool boss = m[scout].denied_role == HH_Warlord;
     rt_hellhound_action(scout, PckA_ApplyRoomspaceDigTag, 0, 0);
-    rt_check("context", tree && study && move && boss && m[scout].hint.kind == Hj_Dig &&
-        !m[scout].order.id, "blocked actions offer the right task without sending it");
-    rt_hellhound_action(scout, PckA_Hellhound, active | HH_Ask, Hj_Scout);
-    rt_hellhound_action(scout, PckA_Hellhound, (active+256) | HH_Ask, Hj_Trade);
-    const TbBool rejected = !m[scout].order.id;
-    rt_hellhound_action(scout, PckA_Hellhound, active | HH_Ask, Hj_Dig);
-    const uint32_t initial_order = m[scout].order.id;
-    rt_hellhound_action(scout, PckA_Hellhound, active | HH_Ask, Hj_Boss);
-    rt_hellhound_action(war, PckA_Hellhound, active | HH_Take, initial_order);
-    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Done, initial_order);
-    rt_check("ask", rejected && initial_order && m[scout].order.id == initial_order && m[scout].order.job == Hj_Dig &&
-        m[scout].order.assignee == leader && m[scout].order.point.x == 17 && m[scout].order.point.y == 21 &&
-        m[scout].order.progress == Hh_Waiting, "one request at the correct slab, only its recipient can accept");
-    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Take, initial_order);
-    const TbBool accepted = m[scout].order.progress == Hh_Taken;
+    rt_check("denied", tree && study && move && boss && m[scout].denied_role == HH_Architect &&
+        !m[leader].denied_role && !m[g].denied_role && !m[war].denied_role && !m[leader].request,
+        "only the blocked player receives the required role, without a team prompt");
+    rt_hellhound_action(war, PckA_SetPlyrState, PSt_CtrlDirect, 0);
+    rt_check("possession", m[war].denied_role == HH_Champion && get_user_state(war)->work_state != PSt_CtrlDirect,
+        "unauthorized possession stays blocked and names the Champion");
+    const uint32_t until = m[scout].denied_until;
+    m[scout].denied_until = until - 1;
+    rt_hellhound_action(scout, PckA_UndoDigTag, 0, 0);
+    const TbBool quiet = m[scout].denied_until == until - 1;
+    m[scout].denied_until = game.play_gameturn;
+    rt_hellhound_action(scout, PckA_UndoDigTag, 0, 0);
+    rt_check("repeat", quiet && m[scout].denied_until == until && until > game.play_gameturn,
+        "repeated denied packets are grouped and later attempts give feedback again");
     struct Event event = {0};
     event_initialise_event(&event, COORD_PER_SLB * 10, COORD_PER_SLB * 11, EvKind_CreatrHungry, p0, 0);
     const uint32_t hunger = m[g].alert.id;
@@ -16050,17 +16047,9 @@ static void rt_hhlobby_server(void)
     rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, swap);
     rt_check("swap", held && !m[leader].request && m[g].chosen == HH_Architect && m[leader].role == HH_Overseer,
         "only the requested teammate may agree to exchange the two roles");
-    const uint32_t moved = m[scout].order.id;
-    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Done, initial_order);
-    rt_hellhound_action(g, PckA_Hellhound, active | HH_Take, initial_order);
-    rt_check("reroute", accepted && moved != initial_order && m[scout].order.assignee == g &&
-        m[scout].order.progress == Hh_Waiting, "the new Architect gets a fresh request and stale replies are ignored");
-    rt_hellhound_action(g, PckA_Hellhound, active | HH_Take, moved);
-    rt_hellhound_action(g, PckA_Hellhound, active | HH_Done, moved);
-    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Ask, Hj_Defend);
-    rt_hellhound_action(war, PckA_Hellhound, active | HH_Dismiss, m[leader].order.id);
-    rt_check("answer", m[scout].order.progress == Hh_Finished && m[leader].order.progress == Hh_Declined,
-        "completion and dismissal reach the original requester");
+    rt_hellhound_action(leader, PckA_UndoDigTag, 0, 0);
+    rt_check("duties", m[leader].denied_role == HH_Architect && !m[g].denied_role && hh_has_role(g, HH_Architect),
+        "permission checks follow the role swap without notifying the new Architect");
     rt_hellhound_action(g, PckA_Hellhound, active | HH_Swap, HH_Overseer);
     rt_hellhound_action(leader, PckA_Hellhound, active | HH_Yes, m[leader].request_id);
     rt_hellhound_action(g, PckA_WorldDelete, 0, 0);
@@ -16074,17 +16063,11 @@ static void rt_hhlobby_server(void)
     rt_hellhound_action(g, PckA_Hellhound, active | HH_No, vote);
     rt_check("vote", guarded && m[g].answer == HH_Yes && !m[leader-2].answer &&
         !m[leader-3].answer, "owner starts a vote, stale replies and second votes do not count");
-    rt_hellhound_action(war, PckA_Hellhound, active | HH_Ask, Hj_Imps);
-    const uint32_t before_leave = m[war].order.id;
     get_player(p0)->roomspace.is_active = true;
     hh_disconnect(leader);
     get_user_state(leader)->player_id = PLAYER_NONE;
-    rt_check("backup", !get_player(p0)->roomspace.is_active && before_leave && m[war].order.id != before_leave && m[war].order.assignee == g,
-        "the player covering a disconnected role gets the request");
-    m[war].order.expires = game.play_gameturn;
-    rt_hellhound_action(g, PckA_Hellhound, active | HH_Take, m[war].order.id);
-    hh_update_orders(war);
-    rt_check("expiry", m[war].order.progress == Hh_Expired, "an expired request rejects late input");
+    rt_check("backup", !get_player(p0)->roomspace.is_active && hh_has_role(g, HH_Architect) && !m[g].denied_role,
+        "the covering Architect inherits permission and no blocked action from the old Architect");
     rt_check("owneraway", !m[g].request && !m[g].answer && m[g].state == HH_Playing && m[g].role == 2 && hh_shared(p0),
         "three stay in the dungeon with their roles");
     rt_check("cover", hh_has_role(g, HH_Architect) && !hh_has_role(leader-2, HH_Architect) &&
@@ -16113,6 +16096,37 @@ static void rt_hhlobby_server(void)
     hh_rejoin(leader, p0);
     rt_check("roster", asleep && first && m[g].role == HH_Overseer && m[leader].role == HH_Architect &&
         game.hh_owner[p0] == leader, "guest recovers as Keeper after a full team disconnect and clear of transient state");
+    struct HhSeat roster[HH_TEAM];
+    const uint32_t live = m[leader].session << 8;
+    const unsigned seat = p0-1; /* war's home plus one */
+    rt_hellhound_action(g, PckA_Hellhound, live | HH_Remove, seat);
+    rt_check("offline", !hh_open_slots(leader) && hh_roster(leader, roster) == HH_TEAM &&
+        game.hh_role[p0-2] == HH_Warlord && !hh_is_owner(g) && m[leader].syncing,
+        "offline seats keep their roles, non-owners cannot remove them");
+    rt_hellhound_action(leader, PckA_Hellhound, live | HH_Remove, seat);
+    get_user_state(war)->player_id = p0-2;
+    get_user_state(war)->view_type = PVT_DungeonTop;
+    rt_hellhound_action(g, PckA_Hellhound, live | HH_Invite, seat);
+    rt_hellhound_action(leader, PckA_Hellhound, (live+256) | HH_Invite, seat);
+    rt_check("vacancy", !m[war].leader && hh_open_slots(leader) == 1 && !game.hh_dungeon[p0-2],
+        "an owner opens a seat without restarting, stale and guest invitations fail");
+    rt_hellhound_action(leader, PckA_Hellhound, live | HH_Invite, seat);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Accept, 0);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Select, HH_Architect);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Select, HH_Champion);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Ready, 0);
+    rt_check("candidate", m[war].late && m[war].state == HH_Lobby && !m[war].role && !hh_in_team(war) &&
+        !hh_open_slots(leader) && hh_members(leader, group) == 2 && !hh_guest(war),
+        "a candidate cannot take a reserved role, read team chat or vote");
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Select, HH_Warlord);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Ready, 0);
+    rt_hellhound_action(leader, PckA_Hellhound, live | HH_Remove, seat);
+    rt_check("late", !m[war].late && m[war].state == HH_Playing && hh_guest(war) &&
+        hh_members(leader, group) == 3 && !hh_has_role(leader, HH_Warlord) && game.hh_role[p0-2] == HH_Warlord,
+        "ready joins live play and reassigns duties, an old offline remove cannot evict a live member");
+    rt_hellhound_action(leader, PckA_Hellhound, live | HH_Remove, seat | ((uint32_t)war<<8));
+    rt_check("kick", !m[war].leader && !hh_guest(war) && get_user_state(war)->player_id == p0-2 &&
+        !game.hh_dungeon[p0-2] && hh_open_slots(leader) == 1, "removed member returns to the original dungeon");
     hh_leave(leader);
     rt_check("forget", !game.hh_dungeon[p0-1] && !game.hh_dungeon[p0] && !game.hh_role[p0-1],
         "ending shared play removes the saved team");
@@ -16182,7 +16196,16 @@ static void rt_hellhound_server(void)
     rt_hellhound_action(guest, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
     rt_hellhound_action(host, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
     const NetUserId acting = set_acting_user(guest);
-    rt_check("creatures", !can_thing_be_picked_up_by_player(b, p), "Champion cannot pick up an ordinary creature");
+    /* A map click uses the current Hand target without a pick-up packet.
+       Looking at the same creature must not produce an error. */
+    game.hh_members[guest].denied_role = HH_Any;
+    const ThingIndex previous_target = partner->thing_under_hand;
+    partner->thing_under_hand = b->index;
+    const TbBool hover = !can_thing_be_picked_up_by_player(b, p) && !game.hh_members[guest].denied_role;
+    const TbResult pickup = use_power_hand(p, b->mappos.x.stl.num, b->mappos.y.stl.num, 0);
+    partner->thing_under_hand = previous_target;
+    rt_check("creatures", hover && pickup == Lb_FAIL && game.hh_members[guest].denied_role == HH_Overseer,
+        "Champion gets an Overseer error on a creature pickup attempt, never on hover");
     set_acting_user(acting);
     /* Use a walking worker. The two newly created creatures are still spawning. */
     struct Thing *walking = thing_get(get_dungeon(p)->digger_list_start);

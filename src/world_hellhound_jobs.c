@@ -1,7 +1,5 @@
-/* Shared by the input checks and the team panel. The server owns requests,
-   their destinations and assignments. No free text goes in game state. */
+/* Hellhound action permissions and automatic dungeon alerts. */
 #include "pre_inc.h"
-#include <string.h>
 #include "world_hellhound.h"
 #include "game_legacy.h"
 #include "config_magic.h"
@@ -36,60 +34,41 @@ static TbBool playing(NetUserId u)
     return u > SERVER_ID && u < MAX_NET_USERS && MEMBERS[u].state == HH_Playing;
 }
 
-int hh_job_role(int job)
-{
-    switch (job) {
-    case Hj_Build: case Hj_Dig: case Hj_Imps: case Hj_Move: return HH_Architect;
-    case Hj_Care: case Hj_Research: case Hj_Trade: case Hj_Tree: return HH_Overseer;
-    case Hj_Defend: case Hj_Spell: case Hj_Boss: return HH_Warlord;
-    case Hj_Scout: return HH_Champion;
-    default: return 0;
-    }
-}
-
-TbBool hh_job_allowed(NetUserId u, int job)
-{
-    if (!playing(u) || job == Hj_None)
-        return true;
-    const int role = hh_job_role(job);
-    return role && hh_has_role(u, (enum HhRole)role);
-}
-
-int hh_power_job(int power, const struct Thing *t)
+enum HhRole hh_power_role(int power, const struct Thing *t)
 {
     switch (power) {
-    case PwrK_None: case PwrK_PICKUPGOLD: return Hj_None;
+    case PwrK_None: case PwrK_PICKUPGOLD: return HH_Any;
     case PwrK_HAND: case PwrK_PICKUPCRTR: case PwrK_SLAP:
         if (t && thing_is_creature(t))
-            return creature_is_for_dungeon_diggers_list(t) ? Hj_Imps : Hj_Care;
+            return creature_is_for_dungeon_diggers_list(t) ? HH_Architect : HH_Overseer;
         if (power == PwrK_SLAP)
-            return t && thing_is_deployed_trap(t) ? Hj_Defend : Hj_Care;
+            return t && thing_is_deployed_trap(t) ? HH_Warlord : HH_Overseer;
         if (t && thing_is_object(t) && object_is_mature_food(t))
-            return Hj_Care;
-        return Hj_None;
-    case PwrK_MKDIGGER: case PwrK_MKTUNNELLER: return Hj_Imps;
-    case PwrK_DESTRWALLS: return Hj_Dig;
+            return HH_Overseer;
+        return HH_Any;
+    case PwrK_MKDIGGER: case PwrK_MKTUNNELLER: return HH_Architect;
+    case PwrK_DESTRWALLS: return HH_Architect;
     case PwrK_PICKUPFOOD: case PwrK_HEALCRTR: case PwrK_HOLDAUDNC:
     case PwrK_OBEY: case PwrK_SPEEDCRTR:
-        return Hj_Care;
-    case PwrK_POSSESS: return Hj_Scout;
-    case PwrK_CALL2ARMS: return Hj_Defend;
-    default: return power == world_expedition_power_kind() ? Hj_Imps : Hj_Spell;
+        return HH_Overseer;
+    case PwrK_POSSESS: return HH_Champion;
+    case PwrK_CALL2ARMS: return HH_Warlord;
+    default: return power == world_expedition_power_kind() ? HH_Architect : HH_Warlord;
     }
 }
 
-int hh_state_job(int state, int selection)
+enum HhRole hh_state_role(int state, int selection)
 {
     switch (state) {
-    case PSt_BuildRoom: case PSt_PlaceDoor: case PSt_PlaceTrap: case PSt_Sell: return Hj_Build;
-    case PSt_MkDigger: case PSt_CreateDigger: return Hj_Imps;
-    case PSt_OrderCreatr: return Hj_Care;
-    case PSt_CtrlDirect: case PSt_FreeCtrlDirect: return Hj_Scout;
-    case PSt_CallToArms: return Hj_Defend;
-    case PSt_SightOfEvil: return Hj_Spell;
+    case PSt_BuildRoom: case PSt_PlaceDoor: case PSt_PlaceTrap: case PSt_Sell: return HH_Architect;
+    case PSt_MkDigger: case PSt_CreateDigger: return HH_Architect;
+    case PSt_OrderCreatr: return HH_Overseer;
+    case PSt_CtrlDirect: case PSt_FreeCtrlDirect: return HH_Champion;
+    case PSt_CallToArms: return HH_Warlord;
+    case PSt_SightOfEvil: return HH_Warlord;
     case PSt_CastPowerOnSubtile: case PST_CastPowerOnTarget: case PST_CastGenericLevelPower:
-        return hh_power_job(selection, NULL);
-    default: return Hj_None; /* inspecting creatures, the map and rooms stays shared */
+        return hh_power_role(selection, NULL);
+    default: return HH_Any; /* inspecting creatures, the map and rooms stays shared */
     }
 }
 
@@ -106,35 +85,18 @@ static TbBool fresh(uint32_t until)
     return (int32_t)(until - game.play_gameturn) > 0;
 }
 
-static struct HhPoint view_point(NetUserId u)
+/* Hover and prediction use hh_has_role. Only an attempted action can
+   generate an error. Coalesce repeated packets from a held button. */
+TbBool hh_require_role(NetUserId u, enum HhRole role)
 {
-    MapSlabCoord x = 0, y = 0;
-    world_user_view_slab(u, &x, &y);
-    return (struct HhPoint){x, y};
-}
-
-static struct HhPoint action_point(NetUserId u, const struct Thing *target)
-{
-    const struct Packet *pkt = get_packet(u);
-    if (target && thing_exists(target) && target->owner == get_net_user_player_number(u))
-        return (struct HhPoint){coord_slab(target->mappos.x.val), coord_slab(target->mappos.y.val)};
-    if ((pkt->control_flags & (PCtr_MapCoordsValid | PCtr_Gui)) == PCtr_MapCoordsValid &&
-        get_user_view_type(u) == PVT_DungeonTop && pkt->pos_x >= 0 && pkt->pos_y >= 0 &&
-        coord_subtile(pkt->pos_x) < game.map_subtiles_x && coord_subtile(pkt->pos_y) < game.map_subtiles_y)
-        return (struct HhPoint){coord_slab(pkt->pos_x), coord_slab(pkt->pos_y)};
-    return view_point(u);
-}
-
-/* A denied action offers a request to its sender only. Hover checks and
-   predictions use hh_job_allowed and never generate requests or notices. */
-TbBool hh_require_job(NetUserId u, int job, const struct Thing *target)
-{
-    if (hh_job_allowed(u, job))
+    if (hh_has_role(u, role))
         return true;
     if (netstate_is_server()) {
-        struct HhSignal *s = &MEMBERS[u].hint;
-        if (s->kind != job || !fresh(s->until) || s->until - game.play_gameturn < 10u * turns_per_second)
-            *s = (struct HhSignal){action_point(u, target), next_id(), game.play_gameturn + 15 * turns_per_second, job};
+        struct HellhoundMember *me = &MEMBERS[u];
+        if (me->denied_role != role || !fresh(me->denied_until)) {
+            me->denied_role = role;
+            me->denied_until = game.play_gameturn + 2 * turns_per_second;
+        }
     }
     return false;
 }
@@ -143,129 +105,39 @@ TbBool hh_allow_packet(NetUserId u, const struct Packet *pkt)
 {
     if (!playing(u))
         return true;
-    int job = Hj_None;
-    const struct Thing *t = NULL;
+    enum HhRole role = HH_Any;
     switch (pkt->action) {
-    case PckA_SetPlyrState: job = hh_state_job(pkt->actn_par1, pkt->actn_par2); break;
-    case PckA_ApplyRoomspaceDigTag: case PckA_UndoDigTag: job = Hj_Dig; break;
-    case PckA_WorldExpedition: job = Hj_Imps; break;
-    case PckA_WorldLevelFocus: job = Hj_Research; break;
-    case PckA_WorldPentagramLearn: case PckA_WorldPentagramReset: job = Hj_Tree; break;
+    case PckA_SetPlyrState: role = hh_state_role(pkt->actn_par1, pkt->actn_par2); break;
+    case PckA_ApplyRoomspaceDigTag: case PckA_UndoDigTag: role = HH_Architect; break;
+    case PckA_WorldExpedition: role = HH_Architect; break;
+    case PckA_WorldLevelFocus: role = HH_Overseer; break;
+    case PckA_WorldPentagramLearn: case PckA_WorldPentagramReset: role = HH_Overseer; break;
     case PckA_WorldKeepsake:
         if (((uint32_t)pkt->actn_par2 >> 24) != WksPk_Seen)
-            job = Hj_Care;
+            role = HH_Overseer;
         break;
     case PckA_WorldMisdeedName: case PckA_WorldMisdeedPick: case PckA_ToggleTendency:
     case PckA_HoldAudience: case PckA_UsePwrObey: case PckA_ResurrectCrtr:
-    case PckA_TransferCreatr: job = Hj_Care; break;
+    case PckA_TransferCreatr: role = HH_Overseer; break;
     case PckA_WorldKeeperPanel:
         switch ((uint32_t)pkt->actn_par1 >> 28) {
-        case KpW_Migrate: case KpW_Cancel: job = Hj_Move; break;
-        case WTrA_Packet: job = Hj_Trade; break;
+        case KpW_Migrate: case KpW_Cancel: role = HH_Architect; break;
+        case WTrA_Packet: role = HH_Overseer; break;
         }
         break;
-    case PckA_WorldWatchfire: case PckA_WorldReaperSummon: case PckA_PwrCTADis: job = Hj_Defend; break;
-    case PckA_WorldBossJoin: job = Hj_Boss; break;
-    case PckA_UsePwrArmageddon: case PckA_PwrSOEDis: job = Hj_Spell; break;
-    case PckA_GenericLevelPower: job = hh_power_job(pkt->actn_par2, NULL); break;
+    case PckA_WorldWatchfire: case PckA_WorldReaperSummon: case PckA_PwrCTADis: role = HH_Warlord; break;
+    case PckA_WorldBossJoin: role = HH_Warlord; break;
+    case PckA_UsePwrArmageddon: case PckA_PwrSOEDis: role = HH_Warlord; break;
+    case PckA_GenericLevelPower: role = hh_power_role(pkt->actn_par2, NULL); break;
     case PckA_UsePwrHandPick:
-        t = thing_get(pkt->actn_par1);
-        job = hh_power_job(PwrK_HAND, t);
+        role = hh_power_role(PwrK_HAND, thing_get(pkt->actn_par1));
         break;
     case PckA_UsePwrOnThing:
-        t = thing_get(pkt->actn_par2);
-        job = hh_power_job(pkt->actn_par1, t);
+        role = hh_power_role(pkt->actn_par1, thing_get(pkt->actn_par2));
         break;
     default: break;
     }
-    return hh_require_job(u, job, t);
-}
-
-/* An order follows a duty, even when the specialist has gone offline.
-   An acknowledgement always belongs to one specific person. */
-static NetUserId handler(NetUserId u, int job)
-{
-    NetUserId ids[HH_TEAM];
-    const int n = hh_members(MEMBERS[u].leader, ids);
-    for (int i = 0; i < n; ++i)
-        if (playing(ids[i]) && MEMBERS[ids[i]].session == MEMBERS[u].session && hh_job_allowed(ids[i], job))
-            return ids[i];
-    return 0;
-}
-
-static void finish(struct HhOrder *o, unsigned result)
-{
-    o->progress = result;
-    o->expires = game.play_gameturn + 5 * turns_per_second;
-}
-
-void hh_update_orders(NetUserId u)
-{
-    struct HellhoundMember *me = &MEMBERS[u];
-    if (me->hint.kind && (!fresh(me->hint.until) || hh_job_allowed(u, me->hint.kind)))
-        me->hint = (struct HhSignal){0};
-    if (me->alert.kind && !fresh(me->alert.until))
-        me->alert = (struct HhSignal){0};
-    struct HhOrder *o = &me->order;
-    if (!o->id)
-        return;
-    if (o->progress >= Hh_Finished) {
-        if (!fresh(o->expires))
-            *o = (struct HhOrder){0};
-        return;
-    }
-    if (!fresh(o->expires)) {
-        finish(o, Hh_Expired);
-        return;
-    }
-    const NetUserId to = handler(u, o->job);
-    if (to == u || !to) {
-        finish(o, Hh_Declined);
-    } else if (to != o->assignee) {
-        o->assignee = to;
-        o->progress = Hh_Waiting;
-        o->id = next_id();
-    }
-}
-
-void hh_order_packet(NetUserId u, unsigned action, uint32_t value)
-{
-    if (!netstate_is_server() || !playing(u))
-        return;
-    struct HellhoundMember *me = &MEMBERS[u];
-    if (action == HH_Ask) {
-        if (!value || value >= Hj_Count || (me->order.id && me->order.progress < Hh_Finished) ||
-            (me->next_ask && fresh(me->next_ask)))
-            return;
-        const NetUserId to = handler(u, value);
-        if (!to || to == u)
-            return;
-        struct HhPoint point = view_point(u);
-        if (me->hint.kind == value && fresh(me->hint.until))
-            point = me->hint.point;
-        me->order = (struct HhOrder){point, next_id(), game.play_gameturn + 90 * turns_per_second, value, to, Hh_Waiting};
-        me->next_ask = game.play_gameturn + 5 * turns_per_second;
-        me->hint = (struct HhSignal){0};
-        return;
-    }
-    NetUserId ids[HH_TEAM];
-    const int n = hh_members(me->leader, ids);
-    for (int i = 0; i < n; ++i) {
-        const NetUserId from = ids[i];
-        struct HhOrder *o = &MEMBERS[from].order;
-        if (o->id != value || !value || o->progress >= Hh_Finished || !fresh(o->expires) ||
-            !playing(from) || me->session != MEMBERS[from].session)
-            continue;
-        if (action == HH_Dismiss && (u == from || u == o->assignee))
-            finish(o, Hh_Declined);
-        else if (u == o->assignee && u == handler(from, o->job)) {
-            if (action == HH_Take && o->progress == Hh_Waiting)
-                o->progress = Hh_Taken;
-            else if (action == HH_Done && o->progress == Hh_Taken)
-                finish(o, Hh_Finished);
-        }
-        return;
-    }
+    return hh_require_role(u, role);
 }
 
 /* Native event buttons remain available to the whole dungeon. Only the
@@ -338,7 +210,7 @@ void hh_change_duties(NetUserId u)
             world_user_leaves_creature(u);
         }
     }
-    if (!hh_job_allowed(u, hh_state_job(s->work_state, s->chosen_power_kind))) {
+    if (!hh_has_role(u, hh_state_role(s->work_state, s->chosen_power_kind))) {
         set_user_work_state(u, PSt_CtrlDungeon, 0);
         s->one_click_lock_cursor = false;
         s->cursor_button_down = 0;
@@ -346,7 +218,7 @@ void hh_change_duties(NetUserId u)
     const NetUserId previous = set_acting_user(u);
     for (int i = 0; i < power_hand_count(s->player_id); ++i) {
         const struct Thing *t = thing_get(power_hand_item(s->player_id, i));
-        if (!hh_job_allowed(u, hh_power_job(PwrK_HAND, t))) {
+        if (!hh_has_role(u, hh_power_role(PwrK_HAND, t))) {
             if (hh_guest(u))
                 release_partner_hand(u);
             else
@@ -355,5 +227,6 @@ void hh_change_duties(NetUserId u)
         }
     }
     set_acting_user(previous);
-    hh_update_orders(u);
+    if (m->denied_role && hh_has_role(u, (enum HhRole)m->denied_role))
+        m->denied_role = HH_Any;
 }

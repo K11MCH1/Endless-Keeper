@@ -375,6 +375,11 @@ public final class LauncherActivity extends Activity {
             o.put("kfx_ready", new File(Paths.kfx(this), "fxdata").isDirectory() && new File(Paths.kfx(this), "data/bluepal.dat").isFile());
             // Game data version vs the engine that will run it (phone-built or the app's own).
             JSONObject built = Prepare.activeEngine(s);
+            if (s.has("branch_engine") && (built == null || !new File(built.optString("lib")).isFile()))
+                o.put("branch_missing", true);
+            JSONObject local = EndlessBranches.local(s);
+            if (local != null) o.put("local_engine", local.optString("label","Local engine"));
+            o.put("selected_build", EndlessBranches.selected(this, s));
             String data = Prepare.dataVersion(s);
             o.put("version", new JSONObject().put("data", data).put("pinned", s.optBoolean("pinned"))
                     .put("engine", built != null ? built.optString("label") : "")
@@ -566,6 +571,28 @@ public final class LauncherActivity extends Activity {
             if (!Toolchain.available(LauncherActivity.this))
                 return "This build of the app has no engine compiler.";
             PrepareService.start(LauncherActivity.this, new Intent().putExtra(PrepareService.EXTRA_TASK, "build"));
+            return "";
+        }
+
+        @JavascriptInterface
+        public void branches(String id, String branch) {
+            io.execute(() -> {
+                try {
+                    send(apiResult(id, new JSONObject().put("builds", EndlessBranches.list(branch)).toString(), null), "api");
+                } catch (Exception e) {
+                    send(apiResult(id, null, e.getMessage()), "api");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String switchBranch(String version) {
+            if (PrepareService.isRunning()) return "Wait for the current task to finish.";
+            if (!State.load(LauncherActivity.this).optBoolean("prepared")) return "Prepare the game first.";
+            if (version == null || !version.matches("builtin|local|\\d+\\.\\d+\\.\\d+-\\d+(?:\\.\\d+)? (Alpha|Beta)"))
+                return "Unknown Endless Keeper build.";
+            PrepareService.start(LauncherActivity.this, new Intent().putExtra(PrepareService.EXTRA_TASK, "branch")
+                    .putExtra(PrepareService.EXTRA_VERSION, version));
             return "";
         }
 

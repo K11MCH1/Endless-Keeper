@@ -53,6 +53,7 @@
 #include "net_game.h"
 #include "net_main.h"
 #include "local_possession.h"
+#include "front_input.h"
 #include "front_simple.h"
 #include "front_easter.h"
 #include "frontend.h"
@@ -601,7 +602,8 @@ void redraw_creature_view(void)
     if (thing_exists(thing))
     {
       draw_creature_view(thing);
-      draw_possession_crosshair(); /* endless: third-person Possession's aim */
+      if (!possession_cursor_active() && !hh_ui_open())
+          draw_possession_crosshair();
     }
     remove_explored_flags_for_viewed_power_sights(player);
     draw_game_ui(player);
@@ -925,7 +927,7 @@ void process_pointer_graphic(void)
         break;
     case PVT_CreatureContrl:
     case PVT_CreaturePasngr:
-        if (cheat_menu_is_active() || a_menu_window_is_active())
+        if (possession_cursor_active() || hh_ui_open() || cheat_menu_is_active() || a_menu_window_is_active())
           set_pointer_graphic(MousePG_Arrow);
         else
           set_pointer_graphic(MousePG_Invisible);
@@ -1117,6 +1119,8 @@ void redraw_display(void)
     /* the launcher's background (attract mode): no hover name, tooltip or pointer of any kind over the picture - the
        hidden game's mouse sat wherever the real pointer was over its unseen window (launcher change 2026-11-27) */
     const TbBool pointer_shown = !world_attract_active();
+    if (pointer_shown && map_fade == PVT_None)
+        hh_party_draw();
     if (pointer_shown)
         world_misdeeds_draw_overlay(); /* endless worlds: the hovered creature's name above its flower */
     draw_eastegg();

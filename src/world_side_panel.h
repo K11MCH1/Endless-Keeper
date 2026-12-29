@@ -70,6 +70,8 @@ TbBool world_side_panel_list_at(long x, long y);
 TbBool world_side_buffs_mouse_over(void);
 /** The buffs row's right edge on the screen (pixels), 0 while it isn't shown: the top messages start past it. */
 long world_side_buffs_right(void);
+/** Top edge of the buff icons in screen pixels, or the minimap's top when the row is empty. */
+int world_side_buffs_top(void);
 void world_side_buffs_draw(void);
 /** Moves the Creatures list by rows (more: further down the list). */
 void world_side_panel_list_scroll(int rows);
@@ -88,6 +90,8 @@ TbBool world_side_tab_over(void);
 void world_side_tab_click(void);
 TbBool world_side_hud_toggle(void);
 TbBool world_side_minimap_away(void);
+/** The minimap and its controls share a compact scale during possession. */
+int world_side_minimap_scale(int menu_scale);
 /** The day's dial at the top right in a gold ring, the year's days round it, "Day N" (or "Night N") under it: `disc`
  *  is the dial's picture as the game turns it. Gives the y under it (for the World Boss strip). */
 int world_side_dial_draw(const struct TbSprite *disc, int frame);

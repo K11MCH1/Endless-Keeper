@@ -89,6 +89,7 @@
 #include "world_social_screen.h"
 #include "world_seek.h"
 #include "world_stream.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -892,6 +893,7 @@ static const struct WorldTradeSession *wt_my_session(int *my_side_out)
 
 TbBool world_trade_ui_open(void)
 {
+    if (!hh_local_allows(HH_Overseer)) return false;
     return wt_invite_popup_open || (wt_my_session(NULL) != NULL);
 }
 

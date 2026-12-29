@@ -70,16 +70,14 @@ const kr = {
     const running = s.running || this.progress.running;
     const ready = s.kfx_ready && state.prepared;
 
-    // Endless Keeper (2026-11-22): the engine is Endless Keeper's own, built into the app on KeeperFX's stable
-    // release, and the game data is that stable release with Endless Keeper's files over it. Keeper Recomped's
-    // version check ("Rebuild the game to bring in this version's engine fixes") would compile plain KeeperFX,
-    // which has no Endless Mode, so there is no rebuild and no version choice here.
+    refreshBranchControls(s, running || !ready);
+    const engine = (s.version || {}).engine;
     const ei = s.engine_info || {};
     const vf = [];
     vf.push(`<dt>Game data</dt><dd>${esc(ready ? 'KeeperFX ' + (kv && kv !== 'folder' ? kv : 'from your folder')
-      + (s.app_version ? ' + Endless Keeper ' + s.app_version : '') : 'not installed')}</dd>`);
+      + (s.selected_build ? ' + Endless Keeper ' + s.selected_build : '') : 'not installed')}</dd>`);
     vf.push(`<dt>Engine</dt><dd class="${s.engine ? 'ok' : 'bad'}">${esc(s.engine
-      ? 'Endless Keeper ' + (s.app_version || '') + (ei.version ? ' (KeeperFX ' + ei.version + ')' : '') + ', built into the app'
+      ? engine || ('Endless Keeper ' + (s.app_version || '') + (ei.version ? ' (KeeperFX ' + ei.version + ')' : '') + ', built into the app')
       : 'not in this build')}</dd>`);
     $('versionFacts').innerHTML = vf.join('');
     $('versionWarn').textContent = '';
@@ -409,6 +407,64 @@ function startedTask(err) {
 $('rebuild').onclick = () => startedTask(bridge ? bridge.rebuild() : 'Preview');
 
 // Version picker: the stable release or any alpha patch on keeperfx.net, newer or older.
+// The player selects Endless Keeper builds here, never plain KeeperFX engine releases.
+let branchRequest = 0, branchSelection = '', branchLocked = true;
+const branchOf = label => /Alpha|Hellhound/i.test(label || '') ? 'Alpha' : 'Beta';
+function localChoices(s) {
+  const select = $('ekBuild'), branch = $('ekBranch').value;
+  select.replaceChildren();
+  if (branchOf(s.app_version) === branch)
+    select.add(new Option((s.app_version || 'App') + ' · Bundled', 'builtin'));
+  if (s.local_engine && branchOf(s.local_engine) === branch)
+    select.add(new Option(s.local_engine + ' · Local', 'local'));
+  if (s.state.branch_engine && branchOf(s.selected_build) === branch)
+    select.add(new Option(s.state.branch_engine.label, s.selected_build));
+  if (Array.from(select.options).some(o => o.value === branchSelection)) select.value = branchSelection;
+}
+function enableBranchSwitch() {
+  $('branchSwitch').disabled = branchLocked || !$('ekBuild').value ||
+    ($('ekBuild').value === branchSelection && !kr.st.state.branch_incomplete && !kr.st.branch_missing);
+}
+function refreshBranchControls(s, locked) {
+  const selection = s.state.branch_engine ? s.selected_build : s.local_engine && !s.state.use_bundled ? 'local' : 'builtin';
+  branchLocked = locked;
+  if (selection !== branchSelection) {
+    branchSelection = selection;
+    branchRequest++;
+    $('ekBranch').value = branchOf(selection === 'local' ? s.local_engine : s.selected_build);
+    localChoices(s);
+    $('branchStatus').textContent = 'Use the same build as the world host.';
+  }
+  if (s.branch_missing) $('branchStatus').textContent = 'Engine missing. Select the build again to repair it.';
+  if (s.state.branch_incomplete) $('branchStatus').textContent = 'Installation interrupted. Choose a build to retry.';
+  $('ekBranch').disabled = $('ekBuild').disabled = $('branchRefresh').disabled = locked;
+  enableBranchSwitch();
+}
+async function loadBranch() {
+  if (!bridge || !kr.st) return;
+  const branch = $('ekBranch').value, request = ++branchRequest;
+  localChoices(kr.st);
+  enableBranchSwitch();
+  $('branchStatus').textContent = 'Checking Android builds…';
+  try {
+    const data = await kr.call(id => bridge.branches(id, branch));
+    if (request !== branchRequest) return;
+    const choices = $('ekBuild');
+    data.builds.sort((a,b) => b.version.localeCompare(a.version, 'en', {numeric:true}));
+    for (const b of data.builds)
+      if (b.version !== kr.st.app_version && !Array.from(choices.options).some(o => o.value === b.version))
+        choices.add(new Option(b.label, b.version));
+    $('branchStatus').textContent = data.builds.length ? 'Use the same build as the world host.' :
+      'No published Android builds on this branch yet.';
+  } catch (e) {
+    if (request === branchRequest) $('branchStatus').textContent = 'Cannot check builds. ' + e.message;
+  }
+  enableBranchSwitch();
+}
+$('ekBranch').onchange = $('branchRefresh').onclick = loadBranch;
+$('ekBuild').onchange = enableBranchSwitch;
+$('branchSwitch').onclick = () => startedTask(bridge.switchBranch($('ekBuild').value));
+
 $('changeVersion').onclick = async () => {
   const box = $('versionList');
   if (!box.classList.contains('hidden')) { box.classList.add('hidden'); return; }

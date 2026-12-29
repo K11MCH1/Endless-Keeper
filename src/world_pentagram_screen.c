@@ -59,6 +59,7 @@
 #include "bflib_guibtns.h"
 #include "bflib_sound.h"
 #include "config_sounds.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -172,6 +173,7 @@ static TbBool wps_all_learnt(void)
 
 static TbBool wps_can_learn(int node)
 {
+    if (!hh_local_allows(HH_Overseer)) return false;
     if ((node < 0) || (node >= WPG_NODES) || (wps_free() <= 0))
         return false;
     const struct WpgNode *n = &wpg_nodes[node];
@@ -280,6 +282,7 @@ static void wps_snd(TbBool ok)
 /** A click on a skill: learnt (pending) with the click, or the refusal where it cannot be. */
 static void wps_learn_click(int node)
 {
+    if (!hh_try_local(HH_Overseer)) return;
     if (node < 0)
         return;
     wps_snd(wps_can_learn(node) && (wps.norder < (int)sizeof(wps.order)));
@@ -299,6 +302,7 @@ static void wps_unpend_click(int node)
 /** Reset Tree: armed, then reset, with the click; the refusal while nothing can be reset. */
 static void wps_reset_click(void)
 {
+    if (!hh_try_local(HH_Overseer)) return;
     if ((wps.reset_armed != 0) && (game.play_gameturn - wps.reset_armed < 100))
     {
         wps_snd(true);
@@ -315,6 +319,7 @@ static void wps_reset_click(void)
 
 static void wps_rest_click(void)
 {
+    if (!hh_try_local(HH_Overseer)) return;
     const TbBool ok = (world_pentagram_rest_wait(my_player_number) == 0);
     wps_snd(ok);
     if (ok)
@@ -323,6 +328,7 @@ static void wps_rest_click(void)
 
 static void wps_confirm_click(void)
 {
+    if (!hh_try_local(HH_Overseer)) return;
     wps_snd(wps.norder > 0);
     wps_confirm();
 }
@@ -1156,7 +1162,7 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
         snprintf(reset, sizeof(reset), wps.compact ? world_text("Reset") : world_text("Reset Tree - %ld gold"), cost);
     const float rw = ui_text_width(UiF_Head, 17 * u, 0, reset) + 32 * u;
     wps_set_btn(WpsB_Reset, rx - rw, ry, rx, ry + rb);
-    um_button(c, &st, rx - rw, ry, rx, ry + rb, UmB_Normal, (cost <= 0) ? UmS_Off : wps_in(wps_btn[WpsB_Reset], mx, my) ? UmS_Hot : UmS_Normal, 17 * u, reset);
+    um_button(c, &st, rx - rw, ry, rx, ry + rb, UmB_Normal, (cost <= 0 || !hh_local_allows(HH_Overseer)) ? UmS_Off : wps_in(wps_btn[WpsB_Reset], mx, my) ? UmS_Hot : UmS_Normal, 17 * u, reset);
     rx -= rw + 10 * u;
     const float sw = wps.compact ? rb : 220 * u;
     wps_set_btn(WpsB_Search, rx - sw, ry, rx, ry + rb);
@@ -1244,7 +1250,7 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
             const float x0 = pad;
             const float y0 = wps.compact ? ((float)c->h - pad - rh) : (top + pad + 12 * u + 26 * u + WPG_FOCI * 34 * u + 12 * u + 14 * u);
             wps_set_btn(WpsB_Rest, x0, y0, x0 + rsw, y0 + rh);
-            um_button(c, &st, x0, y0, x0 + rsw, y0 + rh, UmB_Normal, (wait != 0) ? UmS_Off :
+            um_button(c, &st, x0, y0, x0 + rsw, y0 + rh, UmB_Normal, (wait != 0 || !hh_local_allows(HH_Overseer)) ? UmS_Off :
                 wps_in(wps_btn[WpsB_Rest], mx, my) ? UmS_Hot : UmS_Normal, fs, rest);
         }
     }
@@ -1258,7 +1264,7 @@ static void wps_paint_chrome(struct UiCanvas *c, int mx, int my)
         if (!(wps.compact && (wps.selected >= 0)))
         {
             wps_set_btn(WpsB_Confirm, x0, y0, x0 + cw, y1);
-            um_button(c, &st, x0, y0, x0 + cw, y1, UmB_Primary, wps_in(wps_btn[WpsB_Confirm], mx, my) ? UmS_Hot : UmS_Normal, 19 * u, conf);
+            um_button(c, &st, x0, y0, x0 + cw, y1, UmB_Primary, !hh_local_allows(HH_Overseer) ? UmS_Off : wps_in(wps_btn[WpsB_Confirm], mx, my) ? UmS_Hot : UmS_Normal, 19 * u, conf);
             wps_set_btn(WpsB_Cancel, x0 + cw + 12 * u, y0, x0 + cw + 12 * u + xw, y1);
             um_button(c, &st, x0 + cw + 12 * u, y0, x0 + cw + 12 * u + xw, y1, UmB_Normal, wps_in(wps_btn[WpsB_Cancel], mx, my) ? UmS_Hot : UmS_Normal, 19 * u, world_text("Cancel"));
         }
@@ -2505,14 +2511,14 @@ static void wpc_draw(void)
             snprintf(text, sizeof(text), world_text("Click again: %ld gold"), cost);
         else
             snprintf(text, sizeof(text), "%s", world_text("Reset Tree"));
-        wpc_button(WpcB_Reset, mx, my, cost <= 0, text);
+        wpc_button(WpcB_Reset, mx, my, cost <= 0 || !hh_local_allows(HH_Overseer), text);
         const int wait = world_pentagram_rest_wait(my_player_number);
         if (wait >= 0)
-            wpc_button(WpcB_Rest, mx, my, wait != 0, world_text("Day of Rest"));
+            wpc_button(WpcB_Rest, mx, my, wait != 0 || !hh_local_allows(HH_Overseer), world_text("Day of Rest"));
         if (wps_pending() > 0)
         {
             snprintf(text, sizeof(text), (wps_pending() == 1) ? world_text("Confirm %d Point") : world_text("Confirm %d Points"), wps_pending());
-            wpc_button(WpcB_Confirm, mx, my, false, text);
+            wpc_button(WpcB_Confirm, mx, my, !hh_local_allows(HH_Overseer), text);
             wpc_button(WpcB_Cancel, mx, my, false, world_text("Cancel"));
         }
         wpc_button(WpcB_Close, mx, my, false, world_text("Close"));

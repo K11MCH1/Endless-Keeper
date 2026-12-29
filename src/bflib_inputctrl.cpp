@@ -293,18 +293,40 @@ static TbKeyCode mousebutton_to_keycode(const Uint8 *button)
     return (KC_MOUSE1 + 1 - *button);
 }
 
+// Track physical presses, including a down/up pair between two game ticks.
+// Holding Alt and using it as a modifier must keep their normal meanings.
+static bool left_alt_armed, left_alt_tapped;
+static Uint64 left_alt_start;
+
+TbBool LbTakeLeftAltTap(TbBool enabled)
+{
+    const bool tap = enabled && left_alt_tapped;
+    left_alt_tapped = false;
+    if (!enabled)
+        left_alt_armed = false;
+    return tap;
+}
+
 static void process_event(const SDL_Event *ev)
 {
     struct TbPoint mouseDelta;
     int x;
     SYNCDBG(10, "Starting");
 
+    if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev->type == SDL_EVENT_MOUSE_WHEEL)
+        left_alt_armed = false;
     if (ev->type >= SDL_EVENT_WINDOW_FIRST && ev->type <= SDL_EVENT_WINDOW_LAST)
         GetSDLWindowSystem()->HandleWindowEvent(ev);
 
     switch (ev->type)
     {
     case SDL_EVENT_KEY_DOWN:
+        if (!ev->key.repeat) {
+            left_alt_armed = ev->key.scancode == SDL_SCANCODE_LALT &&
+                !(ev->key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI | SDL_KMOD_RALT));
+            if (left_alt_armed)
+                left_alt_start = ev->key.timestamp;
+        }
         // Time Stop suppresses game input. Latch Alt+F4 here even if a
         // press and release arrive in one poll or the OS sends no quit.
         if (game.lion_scene && ev->key.key == SDLK_F4 && (ev->key.mod & SDL_KMOD_ALT)) {
@@ -322,6 +344,11 @@ static void process_event(const SDL_Event *ev)
         break;
 
     case SDL_EVENT_KEY_UP:
+        if (ev->key.scancode == SDL_SCANCODE_LALT) {
+            if (left_alt_armed && ev->key.timestamp - left_alt_start <= SDL_MS_TO_NS(300))
+                left_alt_tapped = !left_alt_tapped;
+            left_alt_armed = false;
+        }
         x = keyboard_keys_mapping(&ev->key);
         if (x != KC_UNASSIGNED)
         {
@@ -485,6 +512,7 @@ static void process_event(const SDL_Event *ev)
     }
     case SDL_EVENT_WINDOW_FOCUS_LOST:
     {
+        left_alt_armed = left_alt_tapped = false;
         GetSDLWindowSystem()->OnFocusLost();
         isMouseActive = false;
         isMouseActivated = false;

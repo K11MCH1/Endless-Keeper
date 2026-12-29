@@ -175,6 +175,7 @@ extern long old_mx;
 extern long old_my;
 /******************************************************************************/
 void input(void);
+TbBool possession_cursor_active(void);
 void front_input_change_speed(int direction);
 short get_screen_capture_inputs(void);
 int is_game_key_pressed(long key_id, TbBool clear_pressed, TbBool ignore_mods);

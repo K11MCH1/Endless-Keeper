@@ -105,6 +105,7 @@
 #include "map_events.h"
 #include "world_keepsake.h"
 #include "world_undead.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 #define MD_SAMPLE 32            /* a creature is sampled one turn in this many */
@@ -3985,7 +3986,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     const int count = md_vice_count(rec);
     /* (the Pentagram's Vices-sooner node, as the server's offer: md_check_offer, 2026-12-09 audit 09-1) */
     const TbBool pending = (rec->offer[0] != MdV_None) && (count < md_slots_for_level(world_pentagram_vice_level(thing, level)));
-    const TbBool mine = is_my_player_number(thing->owner);
+    const TbBool mine = is_my_player_number(thing->owner) && hh_local_allows(HH_Overseer);
     md_pick_lesson = 0;
     /* Breeds (removed 2026-12-12) */
     if (false && (rec->breed != MdB_None) && (rec->breed < MdB_COUNT) && (y + S(8) <= y_end))
@@ -4465,7 +4466,7 @@ static int md_sheet_run(struct MdSheet *sh, int y, const struct Thing *thing, co
     char text[256];
     const struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     const struct CreatureModelConfig *crconf = creature_stats_get_from_thing(thing);
-    const TbBool mine = is_my_player_number(thing->owner);
+    const TbBool mine = is_my_player_number(thing->owner) && hh_local_allows(HH_Overseer);
     const int level = (md_test_level > 0) ? md_test_level : creature_control_invalid(cctrl) ? 1 : cctrl->exp_level + 1;
     const int count = md_vice_count(rec);
     /* (the Pentagram's Vices-sooner node, as the server's offer: md_check_offer, 2026-12-09 audit 09-1) */
@@ -5192,6 +5193,7 @@ void world_misdeeds_pick_draw(struct GuiButton *gbtn)
 
 void world_misdeeds_pick_click(struct GuiButton *gbtn)
 {
+    if (!hh_try_local(HH_Overseer)) return;
     const struct Thing *thing = md_panel_thing();
     if (thing_is_invalid(thing) || !is_my_player_number(thing->owner))
         return;
@@ -5250,6 +5252,7 @@ void world_misdeeds_pencil_draw(struct GuiButton *gbtn)
 
 void world_misdeeds_rename_done(struct GuiButton *gbtn)
 {
+    if (!hh_try_local(HH_Overseer)) return;
     const struct Thing *thing = md_panel_thing();
     char name[WORLD_MISDEED_NAME_MAX + 1];
     const int len = md_clean_name(md_name_buf, name);

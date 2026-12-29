@@ -339,7 +339,7 @@ int32_t pinstfe_hand_whip(NetUserId user, int32_t *n)
     struct UserState* ustate = get_user_state(user);
     struct Thing* thing = thing_get(ustate->influenced_thing_idx);
     if (thing->creation_turn != ustate->influenced_thing_creation ||
-        (hh_shared(ustate->player_id) && !hh_job_allowed(user, hh_power_job(PwrK_SLAP, thing))) ||
+        (hh_shared(ustate->player_id) && !hh_has_role(user, hh_power_role(PwrK_SLAP, thing))) ||
         !slap_thing(get_user_player(user), user, thing))
     {
         ustate->influenced_thing_creation = 0;
