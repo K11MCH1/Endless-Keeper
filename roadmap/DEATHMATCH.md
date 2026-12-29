@@ -27,6 +27,10 @@ Las pruebas de reglas están en `tests/world_gen/deathmatch_rules.c`. Queda por 
 - Las bases se cargan desde el inicio. Los marcadores del mapa y minimapa indican la ubicación inicial sin revelar el terreno ni el ejército. Al caer un rival se retira su marcador. La IA puede buscar otro corazón aunque quede lejos.
 - La partida termina cuando cae tu corazón o cuando ya no quedan rivales vivos. El empate requiere que todos los corazones restantes caigan en el mismo turno.
 
+### Vista de depuración
+
+En DM individual, F9 muestra la arena y las criaturas para observar a las IA. Pulsa F9 de nuevo para restaurar la niebla. El cambio es visual y no concede exploración permanente. La vista se reinicia al salir de la partida.
+
 ### Pendiente de comprobar en pantalla
 
 1. Crear una partida con siete IA. Comparar los siete marcadores y sus colores con la vista previa y comprobar la niebla.

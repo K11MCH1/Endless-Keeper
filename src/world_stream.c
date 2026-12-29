@@ -147,6 +147,7 @@
 #include "world_game_rules.h"
 #include "world_dm_arena.h"
 #include "world_deathmatch.h"
+#include "world_debug_menu.h"
 #include "world_defectors.h"
 #include "world_crusade.h"
 #include "world_alarm.h"
@@ -15441,6 +15442,7 @@ void world_process_turn(void)
 
 void world_level_end(void)
 {
+    dm_debug_fog_reset();
     world_autosave_finish(); /* (an autosave still being written on its own thread is this world's) */
     memset(first_objective_box_at, 0, sizeof(first_objective_box_at)); /* (this world's: 2026-12-09, audit 07-1) */
     SaveManager_DropSnapshot();
