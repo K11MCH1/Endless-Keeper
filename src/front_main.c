@@ -65,6 +65,12 @@
 #include "world_game_menu.h"
 #include "world_game_rules.h"
 #include "world_dm_arena.h"
+#include "config.h"
+#include "config_creature.h"
+#include "config_magic.h"
+#include "config_terrain.h"
+#include "config_trapdoor.h"
+#include "creature_graphics.h"
 #include "world_rules_screen.h"
 #ifdef KFX_ANDROID
 #include "kfx/save/SaveManager.h" /* (the main menu's Load Game row) */
@@ -105,10 +111,10 @@ enum FmId {
     FmI_Rules = 105, /* Create World's Game Rules (2026-12-10: world_rules_screen.c) */
 };
 #define FM_ROWS 8
-#define FM_IDS 120
+#define FM_IDS 152
 
 enum FmPageKind { FmP_None = 0, FmP_Main, FmP_Worlds, FmP_Create, FmP_Multi };
-enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty, FmK_DmMap };
+enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty, FmK_DmMap, FmK_DmOption };
 
 struct FmBox {
     float x0, y0, x1, y1;
@@ -967,6 +973,11 @@ static void fm_click(struct GuiButton *gbtn)
 {
     const int id = fm_id(gbtn);
     fm_changed();
+    if (id >= FmI_DmOptions && id < FmI_DmEnd)
+    {
+        dm_option_action(id);
+        return;
+    }
     switch (id)
     {
     case FmI_DmStart:
@@ -1192,7 +1203,10 @@ static void fm_tick(void)
             lbKeyOn[KC_RETURN] = lbKeyOn[KC_NUMPADENTER] = 0;
             if (lbKeyOn[KC_ESCAPE] || right_button_clicked) {
                 lbKeyOn[KC_ESCAPE] = right_button_clicked = 0;
-                dm_action(FmI_DmBack);
+                if (dm.editing)
+                    dm_option_action(FmI_DmCancel);
+                else
+                    dm_action(FmI_DmBack);
                 fm_changed();
             }
             return;
@@ -1512,6 +1526,7 @@ static void fm_paint_classic(const struct FmPage *p)
         switch (e->kind)
         {
         case FmK_DmMap: dm_paint(NULL,x,y,w); break;
+        case FmK_DmOption: dm_paint_option(NULL,e,x,y,state); break;
         case FmK_Difficulty: world_difficulty_bar(NULL,NULL,x,y,w,h); break;
         case FmK_Heading:
         {
@@ -1572,6 +1587,7 @@ static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const stru
     switch (e->kind)
     {
     case FmK_DmMap: dm_paint(c,x0,y0,x1-x0); break;
+    case FmK_DmOption: dm_paint_option(c,e,x0,y0,state); break;
     case FmK_Difficulty: world_difficulty_bar(c,st,x0,y0,x1-x0,y1-y0); break;
     case FmK_Heading:
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, e->px, 0.6f * u, x1 - x0, e->text), x0, y0, x1 - x0, y1 - y0, 1,
@@ -2283,6 +2299,18 @@ static struct GuiButtonInit fm_create_buttons[] = {
   FM_BTN(fm_click, 0, FmI_DmColours, fm_place),
   FM_BTN(fm_click, 0, FmI_DmBack, fm_place),
   FM_BTN(fm_click, 0, FmI_DmStart, fm_place),
+#define DM_CONTROL(id) FM_BTN(fm_click, 0, id, fm_place)
+  DM_CONTROL(FmI_DmOptions), DM_CONTROL(FmI_DmApply), DM_CONTROL(FmI_DmCancel),
+  DM_CONTROL(FmI_DmAll), DM_CONTROL(FmI_DmNone), DM_CONTROL(FmI_DmReset),
+  DM_CONTROL(FmI_DmPrev), DM_CONTROL(FmI_DmNext),
+  DM_CONTROL(FmI_DmTab + 0), DM_CONTROL(FmI_DmTab + 1), DM_CONTROL(FmI_DmTab + 2),
+  DM_CONTROL(FmI_DmTab + 3), DM_CONTROL(FmI_DmTab + 4), DM_CONTROL(FmI_DmTab + 5),
+  DM_CONTROL(FmI_DmRow + 0), DM_CONTROL(FmI_DmRow + 1), DM_CONTROL(FmI_DmRow + 2),
+  DM_CONTROL(FmI_DmRow + 3), DM_CONTROL(FmI_DmRow + 4), DM_CONTROL(FmI_DmRow + 5),
+  DM_CONTROL(FmI_DmRow + 6), DM_CONTROL(FmI_DmRow + 7), DM_CONTROL(FmI_DmRow + 8),
+  DM_CONTROL(FmI_DmRow + 9), DM_CONTROL(FmI_DmRow + 10), DM_CONTROL(FmI_DmRow + 11),
+  DM_CONTROL(FmI_DmRow + 12), DM_CONTROL(FmI_DmRow + 13),
+#undef DM_CONTROL
   FM_END,
 };
 

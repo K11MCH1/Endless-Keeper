@@ -235,6 +235,39 @@ enum { DmOutIndex = WGR_RULES - 3, DmColourIndex, DmResultIndex };
 _Static_assert((int)WgrR_Count <= (int)DmOutIndex, "DM overlaps a world rule");
 _Static_assert((int)DmMaxRealms == (int)DmSeatLimit && (int)DmS_Count == (int)DmProfiles, "DM profile layout");
 
+/* Keep the outcome in the low nibble. Two opt-out flags in the high
+ * nibble preserve the day cycle and camera behaviour of older DM saves. */
+enum { DmOutcomeMask = 15 };
+static const int dm_event_rule[DmE_Count] = {
+    [DmE_DayNight] = -1, [DmE_Quakes] = -1,
+    [DmE_Seasons] = WgrR_Seasons, [DmE_Raids] = WgrR_Raids,
+    [DmE_Sieges] = WgrR_Sieges, [DmE_Bosses] = WgrR_Bosses,
+    [DmE_Wild] = WgrR_WildPacks, [DmE_Alarms] = WgrR_AlarmBells,
+};
+
+TbBool dm_event_on(const struct WorldGameRules *rules, enum DmEvent event)
+{
+    if ((unsigned)event >= DmE_Count)
+        return false;
+    const int rule = dm_event_rule[event];
+    if (rule >= 0)
+        return world_game_rules_choice_of(rules, rule) != 0;
+    return !(rules->v[DmResultIndex] & (16 << event));
+}
+
+void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabled)
+{
+    if ((unsigned)event >= DmE_Count)
+        return;
+    const int rule = dm_event_rule[event];
+    if (rule >= 0)
+        world_game_rules_set_choice(rules, rule, enabled ? max(1, wgr_info[rule].def) : 0);
+    else if (enabled)
+        rules->v[DmResultIndex] &= ~(16 << event);
+    else
+        rules->v[DmResultIndex] |= 16 << event;
+}
+
 void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
 {
     *rules = setup->rules.world;
@@ -504,7 +537,7 @@ void world_game_rules_new_world(void)
     if (dm_is_match(wgr_live.reserved))
     {
         wgr_live.v[DmOutIndex] = 0;
-        wgr_live.v[DmResultIndex] = DmO_Invalid;
+        wgr_live.v[DmResultIndex] &= ~DmOutcomeMask;
     }
     wgr_next_set = false;
     memset(&wgr_next, 0, sizeof(wgr_next));
@@ -585,6 +618,11 @@ unsigned dm_live_profile(void)
     return wgr()->reserved;
 }
 
+TbBool dm_event_disabled(enum DmEvent event)
+{
+    return dm_match_active() && !dm_event_on(wgr(), event);
+}
+
 int dm_live_realms(void)
 {
     return dm_realm_count(dm_live_profile());
@@ -616,7 +654,7 @@ enum DmOutcome dm_match_result(void)
 {
     if (!dm_match_active())
         return DmO_Invalid;
-    const int result = wgr()->v[DmResultIndex];
+    const int result = wgr()->v[DmResultIndex] & DmOutcomeMask;
     return (result >= DmO_Won && result <= DmO_Draw) ? result : DmO_Playing;
 }
 
@@ -624,7 +662,7 @@ void dm_match_finish(enum DmOutcome outcome)
 {
     if (outcome < DmO_Won || outcome > DmO_Draw || dm_match_result() != DmO_Playing || netstate_is_client())
         return;
-    wgr_live.v[DmResultIndex] = outcome;
+    wgr_live.v[DmResultIndex] = (wgr_live.v[DmResultIndex] & ~DmOutcomeMask) | outcome;
     game.world_game_rules = wgr_live;
     SYNCLOG("Deathmatch: match ended, player zero outcome %d", (int)outcome);
 }

@@ -37,9 +37,11 @@ En DM individual, F9 muestra la arena y las criaturas para observar a las IA. Pu
 2. Destruir una base y comprobar que quedan seis rivales y la partida sigue. Verificar la victoria al eliminar al último y la derrota al perder el corazón propio.
 3. Iniciar un nuevo duelo y comprobar que la partida anterior no deja marcadores ni bajas.
 
-## Fase 3 pendiente
+## Fase 3 · Reglas del menú de DM
 
-Añadir al menú selectores de criaturas, tecnologías y trampas con sus iconos, casillas individuales y opciones para marcar o desmarcar todo. Separar los eventos como día y noche, terremotos y Señor de la Tierra.
+- Selección individual o por categoría de criaturas del portal, salas, hechizos, puertas, trampas y eventos. Aplicar conserva los cambios para la partida nueva. Cancelar los descarta.
+- El ciclo de luz se puede desactivar sin detener el calendario. Terremotos controla la sacudida de la cámara. El Señor de la Tierra forma parte de los jefes. Las manadas pueden abrir túneles si se activan.
+- Se omite la notificación de objetivos en DM. Queda pendiente la prueba en pantalla.
 
 ## Fase 4 · Información durante la partida
 

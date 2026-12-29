@@ -33,6 +33,11 @@ struct DmSetup {
     uint8_t colours[DmMaxRealms][3];
 };
 
+enum DmEvent { DmE_DayNight, DmE_Quakes, DmE_Seasons, DmE_Raids, DmE_Sieges, DmE_Bosses, DmE_Wild, DmE_Alarms, DmE_Count };
+TbBool dm_event_on(const struct WorldGameRules *rules, enum DmEvent event);
+void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabled);
+TbBool dm_event_disabled(enum DmEvent event);
+
 void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules);
 int dm_live_realms(void);
 TbBool dm_capital_pin(int seat, MapSlabCoord *x, MapSlabCoord *y);

@@ -103,6 +103,7 @@
 #include "net_state.h"
 #include "server_admin.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_pastlives.h"
 #include "world_inventory.h"
 #include "world_pentagram_screen.h"
@@ -4087,6 +4088,8 @@ void display_objectives(PlayerNumber plyr_idx, MapSubtlCoord x, MapSubtlCoord y)
 
 void display_objectives_with_icon(PlayerNumber plyr_idx, MapSubtlCoord x, MapSubtlCoord y, short icon_idx)
 {
+    if (dm_match_active())
+        return;
     MapCoord cor_x;
     MapCoord cor_y;
     cor_y = 0;

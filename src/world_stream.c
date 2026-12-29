@@ -8903,6 +8903,8 @@ static GameTurn first_objective_box_at[PLAYERS_MAX];
  *  running world: its event now and its box a little later, as single player's keeper gets them at the start. */
 static void give_first_objective(PlayerNumber plyr_idx)
 {
+    if (dm_match_active())
+        return;
     const char *text = level_first_objective_text();
     if ((text[0] == '\0') || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT))
         return;

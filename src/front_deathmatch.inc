@@ -1,6 +1,10 @@
 #include "world_deathmatch.h"
 
-enum { FmI_DM = 109, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmColours, FmI_DmStart };
+enum { FmI_DM = 109, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmColours, FmI_DmStart,
+    FmI_DmOptions, FmI_DmApply, FmI_DmCancel, FmI_DmAll, FmI_DmNone, FmI_DmReset, FmI_DmPrev, FmI_DmNext,
+    FmI_DmTab, FmI_DmRow = FmI_DmTab + 6, FmI_DmEnd = FmI_DmRow + 14 };
+enum { DmRows = FmI_DmEnd - FmI_DmRow, DmTabs = FmI_DmRow - FmI_DmTab };
+_Static_assert(FmI_DmEnd <= FM_IDS, "DM controls exceed frontend ID table");
 /* The lobby owns its setup independently of the Create World draft. */
 enum { DmGrid = DmArenaSide };
 static struct {
@@ -10,6 +14,11 @@ static struct {
     unsigned char terrain[DmGrid][DmGrid];
     unsigned cached_seed;
     int cached_opponents;
+    TbBool editing;
+    int tab, page;
+    struct WorldGameRules draft;
+    char summary[64];
+    int icons[DmRows];
 } dm;
 
 static const char *dm_text(const char *en, const char *es)
@@ -34,6 +43,7 @@ static void dm_action(int id)
 {
     switch (id) {
     case FmI_DM:
+        dm.editing = false;
         if (!dm.setup.seed)
             dm_setup_defaults(&dm.setup);
         dm.open = 1;
@@ -112,6 +122,8 @@ static const uint8_t *dm_colour(int index)
     return index < DmSeatBase ? dm_colors[index] : dm.setup.colours[index - DmSeatBase];
 }
 
+#include "front_dm_options.inc"
+
 /* The same layout feeds the classic and modern frontends. */
 static void dm_layout(struct FmPage *p, float b)
 {
@@ -126,6 +138,11 @@ static void dm_layout(struct FmPage *p, float b)
     snprintf(dm.seed_label,sizeof(dm.seed_label),dm_text("Seed  %u","Semilla  %u"),dm.setup.seed);
     snprintf(dm.scale,sizeof(dm.scale),"%s   %d x %d",sizes[dm.setup.size],dm_span(),dm_span());
 #define DM_EL(kind,id,l,t,w,h,font,txt) fm_add(p,kind,id,x+(l)*u,y+(t)*u,x+((l)+(w))*u,y+((t)+(h))*u,(font)*u,txt)
+    if (dm.editing)
+    {
+        dm_options_layout(p, x, y, u);
+        return;
+    }
     DM_EL(FmK_Heading,0,0,0,540,33,24,"Deathmatch");
     DM_EL(FmK_Note,0,0,33,540,20,13,dm_text("Offline   /   Free for all   /   Fog of war","Individual   /   Todos contra todos   /   Niebla de guerra"));
     DM_EL(FmK_Label,0,0,65,252,18,13,dm_text("Rival kingdoms","Reinos rivales"));
@@ -136,10 +153,10 @@ static void dm_layout(struct FmPage *p, float b)
     if (more) more->off = dm.setup.opponents == DmMaxAI;
     DM_EL(FmK_Label,0,0,122,252,18,13,dm_text("AI style","Estilo de IA"));
     DM_EL(FmK_Button,FmI_DmRole,0,142,252,30,15,roles[dm.setup.style]);
-    DM_EL(FmK_Label,0,0,179,252,18,13,dm_text("Map size","Tamaño del mapa"));
-    DM_EL(FmK_Label,0,0,199,252,30,15,dm.scale);
-    DM_EL(FmK_Label,0,0,236,252,18,13,dm.seed_label);
-    DM_EL(FmK_Button,FmI_DmRoll,0,256,252,30,14,dm_text("New seed","Otra semilla"));
+    DM_EL(FmK_Label,0,0,178,252,22,14,dm.scale);
+    DM_EL(FmK_Label,0,0,201,252,20,13,dm.seed_label);
+    DM_EL(FmK_Button,FmI_DmRoll,0,225,252,28,14,dm_text("New seed","Otra semilla"));
+    DM_EL(FmK_Button,FmI_DmOptions,0,266,252,32,14,dm_text("Units, tech & events >","Criaturas, tecnologías y eventos >"));
     if (dm_sample())
         DM_EL(FmK_DmMap,0,302,60,222,222,0,NULL);
     else

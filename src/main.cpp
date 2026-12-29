@@ -158,6 +158,7 @@
 #include "net_state.h"
 #include "world_attract.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_assist.h"
 #include "world_game_rules.h"
 #include "world_menu.h"
@@ -1396,6 +1397,8 @@ void process_objective(const char *msg_text, PlayerNumber plyr_idx, TbMapLocatio
 
 void process_objective_with_icon(const char *msg_text, PlayerNumber plyr_idx, TbMapLocation target, MapSubtlCoord x, MapSubtlCoord y, short icon_idx)
 {
+    if (dm_match_active())
+        return;
     struct PlayerInfo *player = get_player(plyr_idx);
     find_map_location_coords(target, &x, &y, plyr_idx, __func__);
     set_level_objective(player->id_number, msg_text);
