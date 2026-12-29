@@ -36,6 +36,7 @@
 #include <string.h>
 #include "world_social_screen.h"
 #include "world_social.h"
+#include "world_colours.h"
 #include "world_side_panel.h"
 #include "gui_frontmenu.h"
 #include "gui_frontbtns.h"
@@ -97,6 +98,7 @@ struct SsRow {
     PlayerNumber seat;      /* a player's seat (PLAYER_NONE: a keeper) */
     int32_t keeper;         /* a keeper's world index + 1 */
     char name[40];
+    uint8_t rgb[3], pixel;
     int portrait;
     int level;              /* -1: not known */
     int creatures, rooms, spells, traps; /* -1: not known */
@@ -409,6 +411,8 @@ static void ss_build_rows(void)
         r->human = true;
         r->self = is_me;
         r->seat = p;
+        if (world_display_colour_rgb(p, r->rgb, r->rgb+1, r->rgb+2))
+            r->pixel = world_display_flash_colour(p);
         snprintf(r->name, sizeof(r->name), "%s", ((player != NULL) && (player->player_name[0] != 0)) ? player->player_name : world_text("Keeper"));
         r->portrait = world_player_stats(p)->portrait;
         r->level = world_player_level(p);
@@ -442,11 +446,13 @@ static void ss_build_rows(void)
             r->online = -1;
             r->ping = -1;
             r->order = s->seen[i].turn;
+            TbBool undead = false;
             for (int k = 0; k < WORLD_SOCIAL_KEEPERS; k++)
             {
                 const struct WorldSocialKeeper *wk = &ws->keepers[k];
                 if (wk->keeper != r->keeper)
                     continue;
+                undead = wk->undead;
                 r->portrait = wk->portrait;
                 r->level = wk->level;
                 r->creatures = wk->creatures;
@@ -455,6 +461,7 @@ static void ss_build_rows(void)
                 r->traps = wk->traps;
                 break;
             }
+            world_keeper_name_colour(undead ? 0 : r->keeper, r->rgb, &r->pixel);
         }
     }
     /* test switch KFX_WORLD_SOCIALFAKE=n: made-up players (shown only) */
@@ -486,6 +493,14 @@ static void ss_build_rows(void)
         r->ping = (r->online > 0) ? 18 + (i * 37) % 260 : -1;
         r->friend_ = (i % 4 == 1);
         r->order = 100000 + i;
+    }
+    /* Lift dark ink on the dark panel without changing hue. */
+    for (int i = 0; i < ss.nrows; ++i)
+    {
+        uint8_t *rgb = ss.rows[i].rgb;
+        if (ss.rows[i].pixel && rgb[0] + 2 * rgb[1] + rgb[2] < 560)
+            for (int c = 0; c < 3; ++c)
+                rgb[c] += (255 - rgb[c]) / 4;
     }
     qsort(ss.rows, (size_t)ss.nrows, sizeof(ss.rows[0]), ss_cmp_order);
 }
@@ -1025,7 +1040,8 @@ static void ss_paint_row(struct UiCanvas *c, const struct UmStyle *st, int i, in
         const float fr_w = r->friend_ ? ui_text_width(UiF_Head, 11.0f * u, 1.6f * u, world_text("FRIEND")) + 18.0f * u + 10.0f * u : 0.0f;
         const float px = ui_text_fit(UiF_Head, (ss.compact ? 17.0f : 20.0f) * u, 0.0f, max(20.0f, nw - tag_w - fr_w), r->name);
         const float w = ui_text_width(UiF_Head, px, 0.0f, r->name);
-        ui_text_box(c, UiF_Head, px, nx, cy0, w + 2.0f, ch, 0, sel ? UM_LIGHT : UM_BRIGHT, 0.0f, !st->flat, r->name);
+        ui_text_box(c, UiF_Head, px, nx, cy0, w + 2.0f, ch, 0,
+            r->pixel ? UIC(r->rgb[0],r->rgb[1],r->rgb[2],255) : (sel ? UM_LIGHT : UM_BRIGHT), 0.0f, !st->flat, r->name);
         float x = nx + w;
         if (!r->human)
         {
@@ -1604,7 +1620,7 @@ static void ssc_row(int i, int k, TbBool hot, unsigned long now)
         const int fr_w = r->friend_ ? world_window_plain_width(world_text("Friend"), fcap) + (int)(22.0f * u) : 0;
         const int name_room = max(20, nw - tag_w - fr_w);
         const int w = min(name_room, world_window_plain_width(r->name, cap));
-        world_window_plain(nx, ty, name_room, cap, 0, sel ? ssc_rgb(255, 236, 190) : world_window_ink(WwI_Bright), r->name);
+        world_window_plain(nx, ty, name_room, cap, 0, r->pixel ? r->pixel : (sel ? ssc_rgb(255, 236, 190) : world_window_ink(WwI_Bright)), r->name);
         int x = nx + w;
         if (!r->human)
         {
@@ -2032,10 +2048,10 @@ static void ss_coop_dialog(PlayerNumber host)
     const char *lines[] = {
         world_text("Co-op request"), name,
         world_text("Accept to view your ally's Heart and choose a new home."),
-        world_text("Place on 5 x 5 unclaimed dirt, even in the dark."),
+        world_text("Place on 5 x 5 unclaimed dirt. Dig to your new Portal."),
         world_text("Your Heart, creatures and Imps move together."),
         world_text("You keep your level, spells, gold and inventory."),
-        world_text("You lose all land, rooms, traps, doors and portals."),
+        world_text("You lose your old land, rooms, traps, doors and portals."),
         world_text("Left click to move. Right click to cancel and return.")
     };
     const char *buttons[] = {world_text("Accept"),world_text("Decline")};
@@ -2167,6 +2183,7 @@ void world_social_screen_draw(void)
                 h = um_hash("row %d %d %s %d %d %d %d %d %d %ld %d %u %d %d %d %d %u", k, r->key, r->name, r->portrait, r->level,
                     r->creatures, r->rooms, r->spells, r->traps, r->played / 1200, r->online, (unsigned)(r->last_online / 30), r->ping,
                     (int)r->friend_, (int)(r->key == ss.selected), (int)(i == hot_row), (unsigned)now_min);
+                h ^= ((uint32_t)r->rgb[0] << 16) | ((uint32_t)r->rgb[1] << 8) | r->rgb[2];
                 if (r->human && !r->fake && world_dormant(r->seat)) h ^= 0x10000000u;
             }
             um_part(parts, &np, 1.0f, 0.0f, ss.list[0], ss.list[1] + ss.row_h * (float)k, ss.list[2] - ss.list[0], ss.row_h, 2.0f, h);

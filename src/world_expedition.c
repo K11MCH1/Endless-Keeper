@@ -1161,7 +1161,7 @@ void world_expedition_view(PlayerNumber p, struct WorldExpeditionView *v)
 
 unsigned char world_expedition_colour(void)
 {
-    return colours[15][0][0];
+    return world_mode_active() ? world_display_palette_colour(my_player_number) : colours[15][0][0];
 }
 
 /******************************************************************************/

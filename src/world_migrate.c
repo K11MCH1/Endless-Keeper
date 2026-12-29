@@ -1908,9 +1908,12 @@ static TbBool wm_pointed(MapSlabCoord *x, MapSlabCoord *y)
 
 static void wm_coop_point(MapSlabCoord x, MapSlabCoord y, TbBool preview)
 {
+    const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
+    if (!preview && (place->status != WCoop_Valid || !place->portal ||
+        place->x != (uint32_t)x || place->y != (uint32_t)y)) return;
     set_players_packet_action(get_my_player(),PckA_WorldKeeperPanel,
         ((unsigned long)WSoA_Place<<28) | ((unsigned long)wm_coop_host<<20) | (unsigned long)x,
-        (unsigned long)y | (preview ? 0x08000000UL : 0),0,0);
+        (unsigned long)y | (preview ? 0x08000000UL : (unsigned long)place->portal<<20),0,0);
 }
 
 static void wm_coop_cancel(void)
@@ -2081,6 +2084,24 @@ void world_migrate_cursor_box(void)
     map_volume_box.end_x = subtile_coord(slab_subtile(x + r + 1, 0), 0);
     map_volume_box.end_y = subtile_coord(slab_subtile(y + r + 1, 0), 0);
     map_volume_box.floor_height_z = 1;
+}
+
+/* The server picks the site even in fog. Never show an old result under a new cursor. */
+TbBool world_migrate_portal_box(struct MapVolumeBox *box)
+{
+    if (!world_migrate_coop_placing() || map_volume_box.color != SLC_GREEN) return false;
+    const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
+    const int site = wm_coop_preview == 4 ? 1 : place->portal;
+    if (site < 1 || site > WORLD_COOP_PORTAL_OPTIONS) return false;
+    int dx,dy;
+    world_coop_portal_offset(site,&dx,&dy);
+    *box = map_volume_box;
+    const int slab = STL_PER_SLB * COORD_PER_STL;
+    box->beg_x += (dx+1)*slab;
+    box->beg_y += (dy+1)*slab;
+    box->end_x += (dx-1)*slab;
+    box->end_y += (dy-1)*slab;
+    return true;
 }
 
 TbBool world_migrate_draw_hand(long cursor_x, long cursor_y)

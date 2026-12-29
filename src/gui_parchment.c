@@ -663,7 +663,7 @@ enum OverheadMapStyle {
 
 static TbPixel get_player_path_colour(unsigned short owner)
 {
-  return player_path_colours[world_display_colour(owner % PLAYERS_COUNT)];
+  return world_display_path_colour(owner % PLAYERS_COUNT);
 }
 
 /* Endless world: the overlays (creatures, room icons, traps...) are drawn against a map area moved by the
@@ -824,6 +824,8 @@ static int get_overhead_world_style(MapSlabCoord slb_x, MapSlabCoord slb_y, Play
     }
     PlayerNumber owner;
     unsigned short code = world_minimap_code(slab_subtile_center(slb_x), slab_subtile_center(slb_y));
+    const TbPixel remembered = panel_remembered_colour(code);
+    if (remembered) return remembered;
     switch (panel_code_class(code, &owner))
     {
     case PCC_Wall: return OMapSt_Wall;
@@ -1250,7 +1252,7 @@ static void draw_overhead_expeditions(const struct TbRect *map_area, long block_
     const long slab = COORD_PER_STL * STL_PER_SLB;
     /* the Pentagram's Siege Maps: each stronghold's box in the heroes' colour, two pixels thick */
     {
-        const unsigned char hero = player_room_colours[world_display_colour(PLAYER_GOOD)];
+        const unsigned char hero = world_display_palette_colour(PLAYER_GOOD);
         for (int i = 0; i < view.rects; i++)
         {
             const long x1 = map_area->left + (long)((int64_t)block_size * view.rect_x1[i] / slab);
@@ -1305,7 +1307,7 @@ static void draw_overhead_alarms(const struct TbRect *map_area, long block_size)
     MapCoord fx[8], fy[8];
     const int n = world_alarm_flags(fx, fy, 8);
     const long slab = COORD_PER_STL * STL_PER_SLB;
-    const unsigned char col = player_room_colours[world_display_colour(PLAYER_GOOD)];
+    const unsigned char col = world_display_palette_colour(PLAYER_GOOD);
     for (int i = 0; i < n; i++)
     {
         const long pos_x = map_area->left + (long)((int64_t)block_size * fx[i] / slab);
@@ -1397,7 +1399,7 @@ static TbBool draw_map_creature_symbol(const struct Thing *thing, int x, int y, 
     if ((get_gameturn() % (8 * gui_blink_rate)) >= 4 * gui_blink_rate) {
         // Flash the owner colour around the face. A solid silhouette
         // disappears entirely over a keeper's own ground.
-        TbPixel colour = get_player_path_colour(thing->owner);
+        TbPixel colour = world_mode_active() ? world_display_flash_colour(thing->owner) : get_player_path_colour(thing->owner);
         if (!world_mode_active()) {
             draw_gui_panel_sprite_occentered(x,y,scale,icon,colour,0);
             return true;
@@ -1433,19 +1435,18 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
         // Per-thing code (Endless world: a Siege camp's heroes waiting in their camp show no dot, world_siegecamp.c)
         if (!thing_is_picked_up(thing) && !world_siegecamp_hidden(thing))
         {
-            unsigned char color_idx = world_display_colour(thing->owner);
-            TbPixel col1 = player_highlight_colours[color_idx];
+            TbPixel col1 = player_highlight_colours[thing->owner];
             TbPixel col2 = 1;
             if (thing_revealed(thing, plyr_idx))
             {
-                if (color_idx == game.neutral_player_num)
+                if (thing->owner == game.neutral_player_num)
                 {
                     col1 = player_room_colours[(((get_gameturn() + neutral_flash_rate) % (4 * neutral_flash_rate)) / neutral_flash_rate)];
                 } else
-                if ((get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate)
+                if (world_mode_active() || (get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate)
                 {
-                    col2 = player_room_colours[color_idx];
-                    col1 = player_room_colours[color_idx];
+                    col2 = world_display_dot_colour(thing->owner,(get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate);
+                    col1 = col2;
                 }
                 long pos_x = map_area->left + block_size * (int)thing->mappos.x.stl.num / STL_PER_SLB;
                 long pos_y = map_area->top + block_size * (int)thing->mappos.y.stl.num / STL_PER_SLB;
@@ -1473,7 +1474,7 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
                 struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
                 if ((get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate)
                 {
-                    col1 = player_room_colours[world_display_colour((int)(cctrl->party.target_plyr_idx>=0?cctrl->party.target_plyr_idx:0))];
+                    col1 = world_display_palette_colour(cctrl->party.target_plyr_idx >= 0 ? cctrl->party.target_plyr_idx : 0);
                     col2 = world_display_palette_colour(thing->owner);
                 }
                 if (thing->owner == plyr_idx)
@@ -1503,8 +1504,9 @@ int draw_overhead_creatures(const struct TbRect *map_area, long block_size, Play
             // Endless world: heroes of a day raid, like tunnelling parties (blinking white and the target's colour)
             if (world_raid_hero(thing))
             {
-                const TbPixel raid_col = ((get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate) ?
-                    world_display_palette_colour(plyr_idx) : 31;
+                const PlayerNumber target = world_raid_hero_target(thing);
+                const TbPixel raid_col = target >= 0 && (get_gameturn() % (8 * gui_blink_rate)) < 4 * gui_blink_rate ?
+                    world_display_palette_colour(target) : 31;
                 long pos_x = map_area->left + block_size * (int)thing->mappos.x.stl.num / STL_PER_SLB;
                 long pos_y = map_area->top + block_size * (int)thing->mappos.y.stl.num / STL_PER_SLB;
                 if (!parchment_point_hidden((int)pos_x, (int)pos_y))
@@ -1972,7 +1974,7 @@ void draw_zoom_box_terrain(long scrtop_x, long scrtop_y, int stl_x, int stl_y, P
                 struct Map* mapblk = get_map_block_at(stl_x + dx, stl_y + dy);
                 if (map_block_revealed(mapblk, plyr_idx))
                 {
-                    int k = element_top_face_texture(mapblk);
+                    int k = element_top_face_texture(mapblk, stl_x + dx, stl_y + dy);
                     k = engine_remap_texture_blocks(stl_x + dx, stl_y + dy, k);
                     tile_buf[dy * draw_tiles_x + dx] = (unsigned short)k;
                 } else

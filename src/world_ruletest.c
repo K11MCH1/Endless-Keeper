@@ -31,6 +31,7 @@
 #include "scrcapt.h"
 #include "custom_sprites.h"
 #include "world_colours.h"
+#include "frontmenu_ingame_map.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -11751,6 +11752,77 @@ static void rt_keepercolours(void)
         world_display_colour_rgb(7, &r, &g, &b) && g > r && g > b &&
         world_display_palette_colour(6) != world_display_palette_colour(7),
         "first enemy blue, second green, different minimap colours");
+    TbBool match = world_display_colour(my_player_number) == 0 &&
+        world_display_colour(PLAYER_GOOD) == 4 && world_display_colour(PLAYER_NEUTRAL) == 5;
+    for (int i = 0; i < 5; ++i)
+        match = match && world_display_palette_colour(seats[i]) == player_room_colours[expected[i]];
+    rt_check("map_codes", panel_test_owner_codes(), "room and path codes preserve all seats and computer identities");
+    rt_check("families", match, "map swatches match artwork for every family and self stays red");
+    uint8_t r2,g2,b2;
+    rt_check("shade", world_display_colour_rgb(6,&r,&g,&b) &&
+        world_display_colour_rgb(8,&r2,&g2,&b2) && b2 > r2 && b2 > g2 &&
+        (r != r2 || g != g2 || b != b2), "second blue has a separate shade");
+    /* A thin client may be sent a green flash for its own (locally red) creature. */
+    struct Thing sample = {0};
+    sample.class_id = TCls_Creature;
+    sample.owner = my_player_number;
+    sample.rendering_flags = TRF_Tint_1;
+    sample.tint_colour = possession_hit_colours[2];
+    rt_check("local_flash", creature_display_tint(&sample) == possession_hit_colours[0] &&
+        sample.tint_colour == possession_hit_colours[2], "local red, replicated green unchanged");
+    sample.owner = seats[0];
+    rt_check("enemy_flash", creature_display_tint(&sample) == player_flash_colours[shown[0]],
+        "enemy flash follows viewer colour %d", shown[0]);
+    sample.class_id = TCls_EffectElem;
+    rt_check("effect_tint", creature_display_tint(&sample) == sample.tint_colour, "unrelated tints unchanged");
+    sample.model = room_effect_elements[0];
+    sample.anim_sprite = get_td_animation_sprite(get_effect_element_model_stats(sample.model)->sprite_idx);
+    TbBool flames = true;
+    for (int i = 0; i < 5; ++i)
+    {
+        sample.owner = seats[i];
+        const int model = room_effect_elements[expected[i]];
+        flames = flames && world_team_effect(&sample) && world_display_thing_sprite(&sample) ==
+            get_td_animation_sprite(get_effect_element_model_stats(model)->sprite_idx) &&
+            world_display_path_colour(sample.owner) == player_path_colours[expected[i]];
+    }
+    rt_check("flames",flames,"same source flame follows each owner and its claimed ground");
+    sample.class_id = TCls_Object;
+    sample.owner = seats[0];
+    sample.model = ObjMdl_HeartFlameRed;
+    sample.anim_sprite = get_td_animation_sprite(get_object_model_stats(sample.model)->sprite_anim_idx);
+    const TbBool heart = world_display_thing_sprite(&sample) ==
+        get_td_animation_sprite(get_object_model_stats(ObjMdl_HeartFlameBlue)->sprite_anim_idx);
+    sample.model = ObjMdl_GuardFlagRed;
+    sample.anim_sprite = get_td_animation_sprite(get_object_model_stats(sample.model)->sprite_anim_idx);
+    rt_check("objects",heart && world_display_thing_sprite(&sample) ==
+        get_td_animation_sprite(get_object_model_stats(ObjMdl_GuardFlagBlue)->sprite_anim_idx),
+        "Heart flame and Guard Post both render blue");
+    sample.model = ObjMdl_CTAEnsign;
+    const struct CallToArmsGraphics *from = &call_to_arms_graphics[get_player_color_idx(sample.owner)];
+    const struct CallToArmsGraphics *to = &call_to_arms_graphics[1];
+    sample.anim_sprite = get_td_animation_sprite(from->birth_anim_idx);
+    const TbBool birth = world_display_thing_sprite(&sample) == get_td_animation_sprite(to->birth_anim_idx);
+    sample.anim_sprite = get_td_animation_sprite(from->alive_anim_idx);
+    const TbBool alive = world_display_thing_sprite(&sample) == get_td_animation_sprite(to->alive_anim_idx);
+    sample.anim_sprite = get_td_animation_sprite(from->leave_anim_idx);
+    rt_check("banner",birth && alive && world_display_thing_sprite(&sample) == get_td_animation_sprite(to->leave_anim_idx),
+        "Call to Arms stays blue while entering, waving and leaving");
+    rt_done();
+}
+
+static void rt_allyscale(void)
+{
+    if (game.play_gameturn < 100) return;
+    rt_check("initial",global_hand_scale == 1.75f && ally_hand_scale == 0.5f,
+        "separate sizes loaded from configuration");
+    config_keeperfx_apply("ALLY_HAND_SIZE","25");
+    rt_check("minimum",ally_hand_scale == 0.25f && global_hand_scale == 1.75f,
+        "shrinking allied Hands leaves the local Hand alone");
+    config_keeperfx_apply("ALLY_HAND_SIZE","300");
+    config_keeperfx_apply("HAND_SIZE","100");
+    rt_check("maximum",ally_hand_scale == 3.0f && global_hand_scale == 1.0f,
+        "resizing the local Hand leaves allied Hands alone");
     rt_done();
 }
 
@@ -15451,12 +15523,14 @@ static void rt_migratepool_server(void)
 static GameTurn rt_hand_drawn;
 static TbBool rt_hand_blue, rt_hand_wrong;
 
-void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, const unsigned char *remap)
+void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, long size, const unsigned char *remap)
 {
     if (!rt_scen() || strcmp(rt_scen()->name,"allyhand")) return;
     if (owner != 1-my_player_number || !players_are_mutual_allies(owner,my_player_number))
         rt_hand_wrong = true;
     if (!rt_hand_drawn) {
+        rt_check("scale",size == scale_ui_value(my_player_number ? 96 : 32),
+            "viewer %d submits allied Hand size %ld",my_player_number,size);
         unsigned char rgba[1024] = {0};
         const unsigned char pal[768] = {0};
         if (sprite_recolour_row_pal6(remap,pal,rgba))
@@ -15487,7 +15561,14 @@ static void rt_allyhand_client(void)
     if (!start) start = game.play_gameturn;
     const GameTurn t = game.play_gameturn-start;
     if (t < 70) return;
-    if (t == 70) jump_local_camera_to_position(ws->heart_x[0],ws->heart_y[0]);
+    const PlayerNumber other = 1 - my_player_number;
+    const TbBool team = world_display_colour(my_player_number) == 0 && world_display_colour(other) == 1 &&
+        world_display_palette_colour(other) == player_room_colours[1] && world_social_team_index(my_player_number,other) == 0;
+    if (t == 70) {
+        jump_local_camera_to_position(ws->heart_x[0],ws->heart_y[0]);
+        config_keeperfx_apply("ALLY_HAND_SIZE", my_player_number ? "150" : "50");
+        rt_check("before",team,"self red, other blue before alliance");
+    }
     const int x = local_state.engine_window_x + local_state.engine_window_width * (my_player_number ? 2 : 1) / 3;
     const int y = local_state.engine_window_y + local_state.engine_window_height / 2;
     LbMouseSetPositionInitial(x/max(1,pixel_size),y/max(1,pixel_size));
@@ -15497,6 +15578,7 @@ static void rt_allyhand_client(void)
             rt_check("hidden",!rt_hand_drawn,"no hand before alliance");
         }
         if (t == allied+100) {
+            rt_check("allied",team,"alliance leaves both team colours unchanged");
             rt_check("visible",rt_hand_drawn && game.play_gameturn-rt_hand_drawn < 10 && rt_hand_blue,
                 "last draw %lu blue %d",(unsigned long)rt_hand_drawn,rt_hand_blue);
             if (getenv("KFX_TEST_LOOPBACK")) {
@@ -15508,6 +15590,7 @@ static void rt_allyhand_client(void)
     } else if (allied) {
         if (!ended) ended=t;
         if (t == ended+30) {
+            rt_check("after",team,"former ally still blue");
             rt_check("removed", !rt_hand_wrong && rt_hand_drawn && game.play_gameturn-rt_hand_drawn >= 30,
                 "hidden after ending alliance");
             rt_done();
@@ -15541,6 +15624,18 @@ static void rt_residence_server(void)
         const TbBool setup = rt_heart_slab(q,&ax,&ay) && game.world_social.seats[q].kind == WSoK_Human;
         rt_check("setup",setup,"host %d,%d",ax,ay);
         if (!setup) { rt_done(); return; }
+        const size_t size = world_social_save_size();
+        uint8_t *data = malloc(size);
+        if (!data) { rt_check("colour_save",false,"allocation"); rt_done(); return; }
+        world_social_save(data);
+        uint32_t old_size;
+        memcpy(&old_size,data+1,4);
+        const TbBool assigned = world_social_team_index(p,q) == 0 && world_social_team_index(q,p) == 0;
+        const TbBool legacy = world_social_load(data,5 + old_size) && world_social_team_index(p,q) == -1;
+        const TbBool restored = world_social_load(data,size);
+        rt_check("colour_save",assigned && legacy && restored && world_social_team_index(p,q) == 0 &&
+            world_social_team_index(q,p) == 0,"old Social accepted and saved order restored for both viewers");
+        free(data);
         struct UserState *remote = get_user_state(MAX_NET_USERS-1);
         remote->player_id = q;
         world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
@@ -15619,6 +15714,18 @@ static void rt_residence_server(void)
             }
         rt_check("preview",px && rt_slabs_between(thing_get(heart),ox,oy)<1,"green at %d,%d",px,py);
         if (!px) { rt_done(); return; }
+        const int site = ws->placement[p].portal;
+        const unsigned long click_y = (unsigned long)py | ((unsigned long)site<<20);
+        int dx,dy;
+        world_coop_portal_offset(site,&dx,&dy);
+        struct SlabMap *proposed = get_slabmap_block(px+dx,py+dy);
+        const SlabKind old_kind = proposed->kind;
+        proposed->kind = SlbT_GEMS;
+        world_keeper_panel_packet(p,place|px,click_y);
+        rt_check("portal_recheck",site && old_kind == SlbT_EARTH && proposed->kind == SlbT_GEMS &&
+            ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "no move or terrain changes if the previewed Portal site is taken");
+        proposed->kind = old_kind;
         /* Change the far corner after approval. A stale green click must
          * never overwrite a resource or a newly claimed slab. */
         struct SlabMap *corner = get_slabmap_block(px+2,py-2);
@@ -15628,14 +15735,14 @@ static void rt_residence_server(void)
         for (int k = 0; k < 6; k++)
         {
             corner->kind = forbidden[k];
-            world_keeper_panel_packet(p,place|px,py);
+            world_keeper_panel_packet(p,place|px,click_y);
             if (ws->placement[p].status == WCoop_Blocked && ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1)
                 rejected++;
         }
         *corner = before;
         rt_check("terrain",rejected == 6,"%d of 6 non-dirt footprints rejected on click",rejected);
         world_keeper_panel_packet(p,(unsigned long)WSoA_Decline<<28,q);
-        world_keeper_panel_packet(p,place|px,py);
+        world_keeper_panel_packet(p,place|px,click_y);
         rt_check("cancel",!ws->invite[p] && !ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1,
             "cancel revokes placement");
         world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
@@ -15651,18 +15758,37 @@ static void rt_residence_server(void)
         struct CreatureControl *cc = creature_control_get_from_thing(hero);
         cc->combat_flags = CmbtF_Ranged;
         cc->combat.battle_enemy_idx = escort->index;
-        world_keeper_panel_packet(p,place|px,py);
+        world_keeper_panel_packet(p,place|px,click_y);
         rt_check("recheck",ws->placement[p].host == q+1 && rt_slabs_between(thing_get(heart),ox,oy)<1,
             "combat started by the Heart after acceptance");
         cc->combat_flags = 0;
         cc->combat.battle_enemy_idx = 0;
-        world_keeper_panel_packet(p,place|px,py);
+        world_keeper_panel_packet(p,place|px,click_y);
         rt_check("withdraw",!world_raid_on(p),"old raid no longer pursuing");
         rt_check("escort",thing_exists(escort) && escort->owner==p && rt_slabs_between(escort,px,py)<4 &&
             creature_control_get_from_thing(escort)->exp_level==7,"level 8 Orc moved with the Heart");
         struct Thing *moved = find_players_dungeon_heart(p);
         rt_check("move",thing_exists(moved) && moved->index == heart && rt_slabs_between(moved,px,py)<1 &&
             !game.world_social.invite[p],"same Heart %d distance %.1f",(int)moved->index,rt_slabs_between(moved,ax,ay));
+        const struct Room *entry = world_spawn_portal(p);
+        const int ex = room_exists(entry) ? subtile_slab(entry->central_stl_x) : 0;
+        const int ey = room_exists(entry) ? subtile_slab(entry->central_stl_y) : 0;
+        const int reach = abs(ex-px)+abs(ey-py);
+        rt_check("owned_portal",room_exists(entry) && entry->owner == p && entry->slabs_count == 9 &&
+            get_room_of_role_slabs_count(p,RoRoF_CrPoolSpawn)==9 && reach >= 8 && reach <= 14 &&
+            d->max_creatures_attracted == world_rules_creature_cap_with(1),
+            "own main Portal at %d,%d after co-op, capacity %d",ex,ey,(int)d->max_creatures_attracted);
+        TbBool untouched = site && px+dx == ex && py+dy == ey;
+        for (int step = 3; untouched && step < reach-2; step++)
+        {
+            const struct SlabMap *s = get_slabmap_block(px+step*dx/reach,py+step*dy/reach);
+            untouched = s->kind == SlbT_EARTH && slabmap_owner(s) == game.neutral_player_num;
+        }
+        for (int j = -1; untouched && j <= 1; j++)
+            for (int i = -1; untouched && i <= 1; i++)
+                untouched = slabmap_owner(get_slabmap_block(ex+i,ey+j)) == p && slab_room_get(ex+i,ey+j) == entry;
+        rt_check("portal_dig",untouched && map_block_revealed(get_map_block_at(slab_subtile_center(ex),
+            slab_subtile_center(ey)),p),"all 9 tiles owned and visible, diggable gap of %d",reach-5);
         rt_check("ruins",slabmap_owner(get_slabmap_block(ox,oy))==game.neutral_player_num &&
             slabmap_owner(get_slabmap_block(ax,ay))==q,"old centre owner %d",slabmap_owner(get_slabmap_block(ox,oy)));
         rt_check("retain",gold==d->total_money_owned && imps>0 && imps==d->num_active_diggers,
@@ -15683,6 +15809,17 @@ static void rt_residence_server(void)
         rt_check("sleep",world_dormant(q) && !world_caretaker_due(q) && !world_dormant(p),
             "neighbour asleep, mover awake");
         pay = game.pay_day_progress[q];
+        struct Room *portal = world_spawn_portal(p);
+        if (room_exists(portal)) take_over_room(portal,q);
+        rt_check("portal_loss",room_exists(portal) && portal->owner == q && world_test_sleep_save(q),
+            "ordinary takeover survives the residence save");
+    }
+    if (t == 320)
+    {
+        rt_check("portal_once",!room_exists(world_spawn_portal(p)),"losing a Portal does not grant another");
+        /* Pre-fix co-op left neither a Portal nor a saved main entrance. */
+        world_spawn_portal_reset(p);
+        world_test_sleep_save(q);
     }
     if (t == 360)
     {
@@ -15693,6 +15830,11 @@ static void rt_residence_server(void)
     }
     if (t == 430)
     {
+        const struct Room *restored = world_spawn_portal(p);
+        rt_check("portal_legacy",room_exists(restored) && restored->owner == p && restored->slabs_count == 9 &&
+            get_room_of_role_slabs_count(p,RoRoF_CrPoolSpawn) == 9,"older move without an entrance gets one Portal");
+        rt_check("colour_wake",world_social_team_index(p,q) == 0 && world_social_team_index(q,p) == 0,
+            "same colours after alliance, relocation, hibernation and return");
         rt_check("wake",!world_dormant(q) && game.pay_day_progress[q] != pay && thing_exists(find_players_dungeon_heart(q)),
             "payday resumes at home");
     }
@@ -15781,6 +15923,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"assistclaims",rt_assistclaims_server,NULL,NULL},
     {"gatehunt",rt_gatehunt,NULL,NULL},
     {"keepercolours",NULL,rt_keepercolours,NULL},
+    {"allyscale",NULL,rt_allyscale,NULL},
     {"editboxes",NULL,rt_editboxes,NULL},
     {"digpace",rt_digpace,NULL,NULL},
     {"firetroll",rt_fire_troll,NULL,NULL},

@@ -38,7 +38,7 @@ struct WorldSocialKeeper {
     uint16_t level;
     uint16_t creatures, rooms, spells, traps;
     uint16_t portrait; /* the creature kind whose portrait it shows (picked once, at random) */
-    uint16_t reserved;
+    uint16_t undead; /* formerly reserved. A sleeping castle's name stays black. */
     uint32_t touched; /* the game turn its numbers were last read */
 };
 
@@ -60,8 +60,21 @@ struct WorldSocialSeat {
 enum WorldCoopSite { WCoop_Blocked, WCoop_Valid, WCoop_Checking };
 struct WorldCoopPlacement {
     uint32_t x, y; /* last footprint checked by the server, in engine slabs */
-    uint8_t host, status; /* host + 1 during placement, 0 otherwise. Status is WorldCoopSite. */
+    uint8_t host; /* host + 1 during placement, 0 otherwise */
+    uint8_t status : 2; /* WorldCoopSite */
+    uint8_t portal : 6; /* 0 absent, else 4 directions per distance. Keep the same wire size. */
 };
+
+#define WORLD_COOP_PORTAL_MIN 8
+#define WORLD_COOP_PORTAL_MAX 14
+#define WORLD_COOP_PORTAL_OPTIONS (4*(WORLD_COOP_PORTAL_MAX-WORLD_COOP_PORTAL_MIN+1))
+static inline void world_coop_portal_offset(int site, int *dx, int *dy)
+{
+    const int distance = WORLD_COOP_PORTAL_MIN + (site-1)/4;
+    const int side = (site-1)%4;
+    *dx = side == 0 ? distance : side == 2 ? -distance : 0;
+    *dy = side == 1 ? distance : side == 3 ? -distance : 0;
+}
 
 struct WorldSocial {
     uint32_t now;         /* the server's clock (seconds since 1970), every second: "last online" counts from it */
@@ -96,6 +109,8 @@ TbBool world_social_friends(PlayerNumber a, PlayerNumber b);
 TbBool world_social_apart(PlayerNumber a, PlayerNumber b);
 /** The state (read only; the screen reads it). */
 const struct WorldSocial *world_social_state(void);
+/** Zero-based colour order for this viewer and world_player_identity, -1 if unassigned. */
+int world_social_team_index(PlayerNumber viewer, int32_t identity);
 /** A seat's ping in ms (-1: not known). */
 int world_social_ping_ms(const struct WorldSocialSeat *s);
 /** A computer keeper's name, made from its world index (the same on every machine, every time). */

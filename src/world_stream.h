@@ -216,6 +216,7 @@ TbBool world_human_heart_loaded(PlayerNumber plyr_idx);
 TbBool world_player_is_human(PlayerNumber plyr_idx);
 /** Check a neutral recruit and notify a blocked Keeper once while full. */
 TbBool world_can_recruit_neutral(PlayerNumber p, const struct Thing *neutral);
+#define WORLD_MAX_KEEPERS 256 /* permanent computer identities, including sleeping and destroyed keepers */
 /** Who holds a player slot: a world keeper (1000 + its index; slots are reused) or the player number itself. */
 int32_t world_player_identity(PlayerNumber plyr_idx);
 /** Is this player number held by a world keeper (not a seat)? */

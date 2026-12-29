@@ -51,6 +51,8 @@ void world_migrate_disarm(void);
 TbBool world_migrate_inputs(void);
 /** Before the 3D view draws the cursor's box: the 5x5 highlight under the pointer while placing. */
 void world_migrate_cursor_box(void);
+struct MapVolumeBox;
+TbBool world_migrate_portal_box(struct MapVolumeBox *box);
 /** Draws the Soul Container where the Hand would be while placing; false when the Hand is drawn as usual. */
 TbBool world_migrate_draw_hand(long cursor_x, long cursor_y);
 /** Every turn, on the machine that shows the game: the arrival's sounds when the camera is near. */

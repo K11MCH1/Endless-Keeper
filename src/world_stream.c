@@ -196,7 +196,6 @@
 void remove_block_from_map_element(MapSubtlCoord stl_x, MapSubtlCoord stl_y);
 void place_single_slab_type_on_map(SlabKind slbkind, MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx);
 void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
-#define WORLD_MAX_KEEPERS 256 /* keepers on record (met, woken or destroyed); a world of 100 players meets many */
 #define CHUNK_STL WORLD_CHUNK_SUBTILES
 #define CHUNK_STL_CELLS (CHUNK_STL * CHUNK_STL)
 #define WORLD_REC_MAGIC_V1 0x314B4357u /* "WCK1": no slab textures */
@@ -577,7 +576,7 @@ static void coop_apply(PlayerNumber a, PlayerNumber b)
     }
     if (get_player_color_idx(a) == get_player_color_idx(b))
     {
-        /* seats 7 apart share a colour: each machine tells its player's ally by it (world_colours.c) */
+        /* Preserve distinct simulation colours for legacy pairs. Display colours use identity. */
         static const unsigned char others[] = {1, 2, 3, 6, 7, 8};
         const unsigned char taken = get_player_color_idx(a);
         for (size_t i = 0; i < sizeof(others); i++)
@@ -3615,7 +3614,7 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
             cd->revealed[i] = page ? wp_visibility(page, i) : map_visibility(get_map_block_at(stl_x0 + x, stl_y0 + y));
             if (codes != NULL)
             {
-                codes[y * CHUNK_STL + x] = panel_map_code_at(stl_x0 + x, stl_y0 + y);
+                codes[y * CHUNK_STL + x] = panel_remember_code(panel_map_code_at(stl_x0 + x, stl_y0 + y));
                 if (codes[y * CHUNK_STL + x] != 0)
                     any_revealed = true;
             }

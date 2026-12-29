@@ -514,6 +514,9 @@ static const struct GmOpt gm_opts[] = {
     {.page = GmP_Advanced, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "Hand Size",
         .key = "HAND_SIZE", .def = "100", .lo = 25, .hi = 300, .step = 5, .unit = "%",
         .tip = "The size of the Hand of Evil, in percent of its normal size."},
+    {.page = GmP_Advanced, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "Ally Hand Size",
+        .key = "ALLY_HAND_SIZE", .def = "100", .lo = 25, .hi = 300, .step = 5, .unit = "%",
+        .tip = "Adjusts the size of allied Hands on your screen without changing your own."},
     {.page = GmP_Advanced, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "GUI Blink Rate",
         .key = "GUI_BLINK_RATE", .def = "1", .lo = 1, .hi = 60, .step = 1,
         .tip = "How slowly the panel's buttons blink when something calls for you, in game turns (default 1: the "

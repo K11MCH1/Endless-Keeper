@@ -80,6 +80,7 @@
 #include "world_daynight.h"
 #include "world_intimidate.h"
 #include "world_stream.h"
+#include "world_colours.h"
 #include "post_inc.h"
 
 static const char *const keepsake_suffix[8] = { "", "_RED", "_BLUE", "_GREEN", "_YELLOW", "_PURPLE", "_BLACK", "_ORANGE" };
@@ -272,12 +273,12 @@ int world_keepsake_gem_grade(const struct Thing *thing)
 
 int world_keepsake_player_colour(PlayerNumber plyr_idx)
 {
-    /* get_player_color_idx: 0 red, 1 blue, 2 green, 3 yellow, 4 white, 5 purple, 6 black, 7 orange */
-    static const int by_player_colour[8] = { 1, 2, 3, 4, 0, 5, 6, 7 };
+    /* The Treasury preview uses the viewer's team. White and neutral use clear glass. */
+    static const int by_player_colour[COLOURS_COUNT] = { 1, 2, 3, 4, 0, 0, 5, 6, 7 };
     if (!wks_player_ok(plyr_idx) || (plyr_idx == game.neutral_player_num))
         return 0;
-    const int c = (int)get_player_color_idx(plyr_idx);
-    return ((c >= 0) && (c < 8)) ? by_player_colour[c] : 0;
+    const unsigned char c = world_display_colour(plyr_idx);
+    return (c < COLOURS_COUNT) ? by_player_colour[c] : 0;
 }
 
 static long models[WKS_GRADE_CURSED+1];

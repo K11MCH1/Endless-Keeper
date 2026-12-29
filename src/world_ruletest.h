@@ -32,7 +32,7 @@ enum RtSiegeFault world_ruletest_siege_fault(PlayerNumber p);
 
 /** Is a rule test running on this machine (KFX_RULETEST)? */
 TbBool world_ruletest_on(void);
-void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, const unsigned char *remap);
+void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, long size, const unsigned char *remap);
 /** The machine that plays the world, each world turn (world_process_turn, after the world's systems). */
 void world_ruletest_server_turn(void);
 /** A joined game (single player's game on its built-in server), each turn (world_client_turn). */

@@ -1,6 +1,7 @@
 # Endless Keeper launcher: the translations of its own texts (the ones KeeperFX's launcher doesn't have; those are in
 # the .po files beside this one). "[language]" then "English=Translation" lines.
 [cs]
+Ally hand size=Velikost rukou spojenců
 Advanced=Pokročilé
 Branch=Větev
 Version=Verze
@@ -29,6 +30,7 @@ start the 32-bit game on 64-bit Windows too=spustit 32bitovou hru i na 64bitový
 Heartbeat sound=Zvuk tlukotu srdce
 Heartbeat volume=Hlasitost tlukotu srdce
 [de]
+Ally hand size=Handgröße der Verbündeten
 Advanced=Erweitert
 Branch=Zweig
 Version=Version
@@ -57,6 +59,7 @@ start the 32-bit game on 64-bit Windows too=auch unter 64-Bit-Windows das 32-Bit
 Heartbeat sound=Herzschlag-Ton
 Heartbeat volume=Herzschlag-Lautstärke
 [es]
+Ally hand size=Tamaño de las manos aliadas
 Advanced=Avanzado
 Branch=Rama
 Version=Versión
@@ -85,6 +88,7 @@ start the 32-bit game on 64-bit Windows too=iniciar el juego de 32 bits también
 Heartbeat sound=Sonido del latido
 Heartbeat volume=Volumen del latido
 [fr]
+Ally hand size=Taille des mains alliées
 Advanced=Avancé
 Branch=Branche
 Version=Version
@@ -113,6 +117,7 @@ start the 32-bit game on 64-bit Windows too=lancer le jeu 32 bits même sous Win
 Heartbeat sound=Son des battements de cœur
 Heartbeat volume=Volume des battements de cœur
 [it]
+Ally hand size=Dimensione mani alleate
 Advanced=Avanzate
 Branch=Ramo
 Version=Versione
@@ -141,6 +146,7 @@ start the 32-bit game on 64-bit Windows too=avvia il gioco a 32 bit anche su Win
 Heartbeat sound=Suono del battito
 Heartbeat volume=Volume del battito
 [ja]
+Ally hand size=同盟者の手の大きさ
 Advanced=詳細設定
 Branch=ブランチ
 Version=バージョン
@@ -169,6 +175,7 @@ start the 32-bit game on 64-bit Windows too=64 ビット Windows でも 32 ビ�
 Heartbeat sound=鼓動の音
 Heartbeat volume=鼓動の音量
 [ko]
+Ally hand size=동맹의 손 크기
 Advanced=고급
 Branch=브랜치
 Version=버전
@@ -197,6 +204,7 @@ start the 32-bit game on 64-bit Windows too=64비트 Windows에서도 32비트 �
 Heartbeat sound=심장 박동 소리
 Heartbeat volume=심장 박동 음량
 [nl]
+Ally hand size=Handgrootte van bondgenoten
 Advanced=Geavanceerd
 Branch=Tak
 Version=Versie
@@ -225,6 +233,7 @@ start the 32-bit game on 64-bit Windows too=start ook op 64-bits Windows het 32-
 Heartbeat sound=Hartslaggeluid
 Heartbeat volume=Volume hartslag
 [pl]
+Ally hand size=Rozmiar dłoni sojuszników
 Advanced=Zaawansowane
 Branch=Gałąź
 Version=Wersja
@@ -253,6 +262,7 @@ start the 32-bit game on 64-bit Windows too=uruchom 32-bitową grę także w 64-
 Heartbeat sound=Dźwięk bicia serca
 Heartbeat volume=Głośność bicia serca
 [pt]
+Ally hand size=Tamanho das mãos aliadas
 Advanced=Avançado
 Branch=Ramo
 Version=Versão
@@ -281,6 +291,7 @@ start the 32-bit game on 64-bit Windows too=iniciar o jogo de 32 bits também no
 Heartbeat sound=Som do batimento
 Heartbeat volume=Volume do batimento
 [ru]
+Ally hand size=Размер рук союзников
 Advanced=Дополнительно
 Branch=Ветка
 Version=Версия
@@ -309,6 +320,7 @@ start the 32-bit game on 64-bit Windows too=запускать 32-битную �
 Heartbeat sound=Звук сердцебиения
 Heartbeat volume=Громкость сердцебиения
 [uk]
+Ally hand size=Розмір рук союзників
 Advanced=Додатково
 Branch=Гілка
 Version=Версія
@@ -337,6 +349,7 @@ start the 32-bit game on 64-bit Windows too=запускати 32-бітну г�
 Heartbeat sound=Звук серцебиття
 Heartbeat volume=Гучність серцебиття
 [zh-hans]
+Ally hand size=盟友手掌大小
 Advanced=高级
 Branch=分支
 Version=版本

@@ -107,6 +107,7 @@ extern "C" {
 #endif
 /******************************************************************************/
 float global_hand_scale = 1.0;
+float ally_hand_scale = 1.0f;
 
 struct Thing *create_gold_for_hand_grab(struct Thing *thing, long owner)
 {
@@ -824,38 +825,41 @@ static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const s
     return true;
 }
 
-/* The world marks all friends in red shades. For Hands keep the actual
- * team colours, swapping the viewer's team with red just for this view. */
+/* The renderer retains RGB rows. Share immutable rows between allies with
+ * the same display shade, including after switching worlds or viewers. */
 static unsigned char *allied_hand_remap(PlayerNumber owner)
 {
-    static const unsigned char team[COLOURS_COUNT][3] = {
-        {255,47,38}, {55,113,255}, {52,240,88}, {255,226,43}, {245,245,255},
-        {160,160,160}, {190,78,255}, {84,85,108}, {255,139,37}
-    };
-    static unsigned char remap[COLOURS_COUNT][256], rgb[COLOURS_COUNT][768];
-    int c = get_player_color_idx(owner);
-    if (!c) c = get_player_color_idx(my_player_number);
-    if (c <= 0 || c >= COLOURS_COUNT) c = 1;
-    if (!remap[c][0])
+    static struct HandTint {
+        uint8_t tint[3], remap[256], rgb[768];
+    } rows[PLAYERS_MAX + COLOURS_COUNT];
+    static int count = COLOURS_COUNT; /* one guaranteed slot per family across world changes */
+    uint8_t tint[3];
+    if (!world_display_colour_rgb(owner,tint,tint+1,tint+2))
+        return NULL;
+    const int family = world_display_colour(owner);
+    for (int j = 0; j < count; ++j)
+        if (!memcmp(rows[j].tint,tint,3))
+            return rows[j].remap;
+    if (count >= PLAYERS_MAX + COLOURS_COUNT && rows[family].remap[0])
+        return rows[family].remap;
+    const int slot = rows[family].remap[0] ? count++ : family;
+    struct HandTint *row = &rows[slot];
+    memcpy(row->tint,tint,3);
+    uint8_t mask[256] = {0};
+    for (int i = 1; i < 256; ++i)
     {
-        /* Retain the skin's shading and bright highlights. The remap is
-         * also the software fallback for the true-colour GPU row. */
-        unsigned char mask[256] = {0};
-        for (int i = 1; i < 256; ++i)
-        {
-            const unsigned char *src = engine_palette + 3*i;
-            const int value = max(src[0],max(src[1],src[2]));
-            const int shine = min(src[0],min(src[1],src[2]));
-            unsigned char *dst = rgb[c] + 3*i;
-            for (int k = 0; k < 3; ++k)
-                dst[k] = (team[c][k] * value + (255-team[c][k]) * shine / 2) / 63;
-            remap[c][i] = LbPaletteFindColour(engine_palette,dst[0]/4,dst[1]/4,dst[2]/4);
-            mask[i] = 1;
-        }
-        remap[c][0] = 0xd0 + c; /* transparent index distinguishes the remap tables */
-        sprite_recolour_register_rgb(remap[c],mask,rgb[c]);
+        const unsigned char *src = engine_palette + 3*i;
+        const int value = max(src[0],max(src[1],src[2]));
+        const int shine = min(src[0],min(src[1],src[2]));
+        unsigned char *dst = row->rgb + 3*i;
+        for (int k = 0; k < 3; ++k)
+            dst[k] = (tint[k] * value + (255-tint[k]) * shine / 2) / 63;
+        row->remap[i] = LbPaletteFindColour(engine_palette,dst[0]/4,dst[1]/4,dst[2]/4);
+        mask[i] = 1;
     }
-    return remap[c];
+    row->remap[0] = 0x80 + slot; /* transparent index distinguishes similar palette tables */
+    sprite_recolour_register_rgb(row->remap,mask,row->rgb);
+    return row->remap;
 }
 
 void draw_allied_hands(void)
@@ -907,13 +911,17 @@ void draw_allied_hands(void)
             (pose == HndA_Hold ? frames-1 : (int)((get_gameturn() * (unsigned)max(1,skin->anim_speed[pose]) / 256) % frames));
         unsigned char *saved = lbSpriteReMapPtr;
         const TbDrawFlagsMask flags = RendererGetDrawFlags();
-        lbSpriteReMapPtr = allied_hand_remap(p);
+        unsigned char *remap = allied_hand_remap(p);
+        if (!remap) continue;
+        lbSpriteReMapPtr = remap;
         RendererSetDrawFlags(Lb_SPRITE_REMAP);
-        RendererSubmitKeeperHandSprite(x + scale_ui_value(60*global_hand_scale),
-            y + scale_ui_value((pose == HndA_Hold ? 6 : 40)*global_hand_scale),
-            anim,0,frame,scale_ui_value(64*global_hand_scale),Lb_SPRITE_REMAP);
+        /* Scale the hotspot offsets with the sprite so the fingertip stays on the same tile. */
+        const long size = scale_ui_value(64 * ally_hand_scale);
+        RendererSubmitKeeperHandSprite(x + scale_ui_value(60 * ally_hand_scale),
+            y + scale_ui_value((pose == HndA_Hold ? 6 : 40) * ally_hand_scale),
+            anim,0,frame,size,Lb_SPRITE_REMAP);
         if (world_ruletest_on())
-            world_ruletest_allied_hand(p,x,y,lbSpriteReMapPtr);
+            world_ruletest_allied_hand(p,x,y,size,lbSpriteReMapPtr);
         RendererSetDrawFlags(flags);
         lbSpriteReMapPtr = saved;
     }
@@ -1651,7 +1659,6 @@ void draw_mini_things_in_hand(long x, long y)
     struct Dungeon *dungeon = get_my_dungeon();
     int i;
     int expshift_x;
-    int flash_color;
     // Scale factor
     int ps_units_per_px;
     {
@@ -1679,7 +1686,6 @@ void draw_mini_things_in_hand(long x, long y)
         if (!thing_exists(thing)) {
             continue;
         }
-        flash_color = world_display_colour(thing->owner);
         int scrpos_x;
         int scrpos_y;
         int shift_y;
@@ -1713,7 +1719,7 @@ void draw_mini_things_in_hand(long x, long y)
                     if (thing->owner != my_player_number)
                     {
                         ownshift_y = (irow == 0) ? 1 : 56;
-                        UIRenderer_SubmitCircle(scrpos_x + scale_ui_value(16), scrpos_y + scale_ui_value(ownshift_y), ps_units_per_px / 16, player_path_colours[flash_color]);
+                        UIRenderer_SubmitCircle(scrpos_x + scale_ui_value(16), scrpos_y + scale_ui_value(ownshift_y), ps_units_per_px / 16, world_display_path_colour(thing->owner));
                     }
                 }
                 else
@@ -1736,7 +1742,7 @@ void draw_mini_things_in_hand(long x, long y)
                                 // Draw the pixel if it's within the bounds of the window
                                 if ((draw_x >= 0) && (draw_x < relative_window_a) && (draw_y < relative_window_b))
                                 {
-                                    UIRenderer_SubmitSolidBox(draw_x, draw_y, 1, 1, player_flash_colours[flash_color]);
+                                    UIRenderer_SubmitSolidBox(draw_x, draw_y, 1, 1, world_display_flash_colour(thing->owner));
                                 }
                             }
                         }
@@ -1749,7 +1755,7 @@ void draw_mini_things_in_hand(long x, long y)
                                 // Draw the pixel if it's within the bounds of the window
                                 if ((draw_x >= 0) && (draw_x < relative_window_a) && (draw_y < relative_window_b))
                                 {
-                                    UIRenderer_SubmitSolidBox(draw_x, draw_y, 1, 1, player_path_colours[flash_color]);
+                                    UIRenderer_SubmitSolidBox(draw_x, draw_y, 1, 1, world_display_path_colour(thing->owner));
                                 }
                             }
                         }
