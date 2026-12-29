@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 void cutscene_music_begin(const char *filename, unsigned long offset_ms);
+void cutscene_music_gain(float gain);
 void cutscene_music_fade(unsigned long duration_ms);
 void cutscene_music_end(void);
 

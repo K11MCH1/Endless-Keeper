@@ -326,16 +326,16 @@ static void lion_actor(struct UiCanvas *c,const char *name,int angle,int frame,
     ui_image_gain(c,x+scale*(flip?-w-dx:dx),y+scale*dy,w*scale,h*scale,pixels,w,h,1.07f);
 }
 
-struct LionLine { float from,to; int side; const char *text; };
+struct LionLine { float from,to; int side; const char *text; const char *voice; };
 static const struct LionLine lion_script[]={
-    {13,14.9f,1,"How troublesome."},
-    {15.9f,18.1f,-1,"This realm is doomed."},
-    {20.1f,21.55f,-1,"What now?"},
-    {24.55f,25.85f,1,"..."},
-    {27.85f,30.25f,-1,"They will grow stronger..."},
-    {30.25f,31.65f,1,"I know."},
-    {32.65f,35.95f,1,"All we can do is report to the Planetars."},
-    {37.95f,41.65f,-1,"Let's hurry back. The Time Stop is running out."}
+    {13,14.9f,1,"How troublesome.","deva_troublesome"},
+    {15.9f,18.1f,-1,"This realm is doomed.","deva_doomed"},
+    {20.1f,21.55f,-1,"What now?","deva_what_now"},
+    {24.55f,25.85f,1,"...",NULL},
+    {27.85f,30.25f,-1,"They will grow stronger...","deva_stronger"},
+    {30.25f,31.65f,1,"I know.","deva_know"},
+    {32.65f,35.95f,1,"All we can do is report to the Planetars.","deva_planetars"},
+    {37.95f,41.65f,-1,"Let's hurry back. The Time Stop is running out.","deva_time_stop"}
 };
 
 static void lion_words(struct UiCanvas *c,const char *text,float cx,float y,float progress,float opacity)
@@ -525,15 +525,37 @@ static void lion_audio(unsigned long ms)
         {48600, "LION_SCYTHE_FLIGHT"},
         {50050, "LION_SCYTHE_STRIKE"},
     };
-    static unsigned next;
+    static unsigned next, next_line;
+    static float duck_from, duck_until, depth, last_depth;
     static TbBool music, fading;
     if (!lion_said) {
-        next=0;
+        next=next_line=0;
+        depth=duck_until=0;
         music=fading=false;
     }
     if (!music && ms>=2600 && ms<51400) {
         music=true;
         cutscene_music_begin("horned reaper.mp3",ms-2600);
+    }
+    /* Speech follows the subtitles on the local scene clock. Never queue
+     * lines behind a paused turn or replay missed dialogue on a late join. */
+    const float t=.001f*ms;
+    while (next_line<sizeof(lion_script)/sizeof(*lion_script) && t>=lion_script[next_line].from) {
+        const struct LionLine *line=&lion_script[next_line++];
+        if (!line->voice || t-line->from>.20f || SoundDisabled || settings.mentor_volume<=0) continue;
+        const char *file=prepare_file_fmtpath(FGrp_Main,"mods/lionheart/sound/%s.wav",line->voice);
+        if (file && LbFileExists(file) && play_streamed_sample(file,settings.mentor_volume)) {
+            last_depth=depth;
+            duck_from=t;
+            duck_until=line->to;
+            SYNCLOG("Last Eclipse: voice %s at %lu ms",line->voice,ms);
+        }
+    }
+    if (duck_until>0) {
+        depth=last_depth+(1-last_depth)*lion_ease(duck_from,duck_from+.16f,t);
+        depth*=1-lion_ease(duck_until,duck_until+1.8f,t);
+        cutscene_music_gain(1-.64f*depth);
+        if (t>=duck_until+1.8f) duck_until=0;
     }
     if (music && !fading && ms>=51400) {
         fading=true;

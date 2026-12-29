@@ -934,6 +934,11 @@ extern "C" void cutscene_music_begin(const char *filename, unsigned long offset_
     SYNCLOG("Cutscene music started at offset %lu ms (volume %d)", offset_ms, (int)g_music_volume);
 }
 
+extern "C" void cutscene_music_gain(float gain)
+{
+    if (g_scene_track) MIX_SetTrackGain(g_scene_track, gain * float(g_music_volume) / FULL_LOUDNESS);
+}
+
 extern "C" void cutscene_music_fade(unsigned long duration_ms)
 {
     if (!g_scene_track) return;
