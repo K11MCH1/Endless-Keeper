@@ -146,6 +146,7 @@
 #include "world_truce.h"
 #include "world_game_rules.h"
 #include "world_dm_arena.h"
+#include "world_deathmatch.h"
 #include "world_defectors.h"
 #include "world_crusade.h"
 #include "world_alarm.h"
@@ -4990,6 +4991,29 @@ static void keeper_release_slot(int k)
         wk->state = WKSt_Waiting;
 }
 
+/* Check both seats on the same turn. The regular Keeper update records a
+ * defeat only every 16 turns, so also check the live seat between updates.
+ * Sleeping Keepers and unallocated slots are never eliminations. */
+static void dm_check_duel(void)
+{
+    static const struct DmSetup duel = { .opponents = 1 };
+    const struct PlayerInfo *player = get_player(PLAYER0);
+    if (!player_exists(player))
+        return;
+    uint8_t destroyed = player->victory_state == VicS_LostLevel ? 1 : 0;
+    for (int k = 0; k < W.keeper_count; ++k)
+    {
+        const struct WorldKeeper *wk = &W.keepers[k];
+        if (wk->id.start_cx != 0 || wk->id.start_cy != DmEnemyChunk)
+            continue;
+        if (wk->state == WKSt_Destroyed || (wk->set_up && wk->slot >= 0 &&
+            get_player(wk->slot)->victory_state == VicS_LostLevel))
+            destroyed |= 2;
+    }
+    if (destroyed)
+        dm_duel_finish(dm_outcome(&duel, 0, destroyed));
+}
+
 static void update_keepers(void)
 {
     for (int k = 0; k < W.keeper_count; k++)
@@ -9377,6 +9401,8 @@ TbBool world_user_view_to_heart(void)
 
 TbBool world_seat_can_respawn(PlayerNumber p)
 {
+    if (dm_duel_active())
+        return false;
     if (!W.active || !world_paged || (W.gen == NULL) || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
         return false;
     const struct PlayerInfo *player = get_player(p);
@@ -15237,6 +15263,8 @@ void world_process_turn(void)
         update_portals();
         keep_essential_positions();
     }
+    if (dm_is_duel(dm_live_profile()))
+        dm_check_duel();
     if ((game.play_gameturn % 64) == 3)
         coop_keep();
     if ((game.play_gameturn % 64) == 5)

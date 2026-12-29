@@ -93,6 +93,7 @@
 #include "observer.h"
 #include "map_data.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "kfx/LocalPerformance.h"
 #include "forest_elf_trap.h"
 #include "world_grade.h"
@@ -12983,6 +12984,12 @@ static inline TbBool iso_water_sign(const struct Thing *thing)
     return hidden;
 }
 
+static inline TbBool dm_hidden_banner(const struct Thing *thing)
+{
+    return thing->class_id == TCls_Object && thing->model == ObjMdl_CTAEnsign &&
+        thing->owner != my_player_number && dm_duel_active();
+}
+
 static void do_map_who(short tnglist_idx)
 {
     long i;
@@ -13021,7 +13028,7 @@ static void do_map_who(short tnglist_idx)
         if ((((thing->rendering_flags & TRF_Invisible) == 0) || ((third_person_shown_thing != 0) && (thing->index == third_person_shown_thing)
               && (creature_batform_look(thing) != BatLook_Hidden)))
          && ((erc_active && iso_models && thing->class_id != TCls_Object) || !world_boss_loot_hidden(thing))
-         && !world_hand_predict_hidden(thing) && !possession_own_afterimage(thing)
+         && !dm_hidden_banner(thing) && !world_hand_predict_hidden(thing) && !possession_own_afterimage(thing)
          && !iso_water_sign(thing))
         {
             if (RendererIsGPUBackend())
@@ -13072,7 +13079,7 @@ static void draw_frontview_thing_on_element(struct Thing *thing, struct Map *map
     int32_t cz;
     if ((undead_sealed(thing) || undead_heart_guarded(thing)) && is_free_space_in_poly_pool(1))
         create_status_box_element(thing, 0, 0, 0, 1);
-    if (((thing->rendering_flags & TRF_Invisible) != 0) || world_boss_loot_hidden(thing) || world_hand_predict_hidden(thing)
+    if (((thing->rendering_flags & TRF_Invisible) != 0) || world_boss_loot_hidden(thing) || dm_hidden_banner(thing) || world_hand_predict_hidden(thing)
         || creature_submerge_sign_in_water(thing))
         return;
     switch (thing->draw_class)

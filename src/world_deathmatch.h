@@ -32,6 +32,11 @@ struct DmSetup {
     uint8_t colours[DmMaxRealms][3];
 };
 
+/* Live duel state is carried by the world's existing rules snapshot. */
+TbBool dm_duel_active(void);
+enum DmOutcome dm_duel_result(void);
+void dm_duel_finish(enum DmOutcome outcome);
+
 void dm_setup_defaults(struct DmSetup *setup);
 int dm_map_span(const struct DmSetup *setup);
 TbBool dm_realms_hostile(const struct DmSetup *setup, int first, int second);

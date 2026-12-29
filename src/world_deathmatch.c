@@ -33,6 +33,10 @@ static void dm_fast_start(struct WorldGameRules *rules)
     for (int i = 0; i < world_game_rules_item_count(); ++i)
         rules->item[i] = WgrA_On | (WgrH_Unlocked << 2);
 
+    const int expedition = world_game_rules_item_find(WgrI_Spell, "POWER_EXPEDITION");
+    if (expedition >= 0)
+        rules->item[expedition] = WgrA_Off;
+
     /* Top slider positions are unlimited mining and 10x player/training XP. */
     world_game_rules_set_choice(rules, WgrR_Gold, world_game_rules_info(WgrR_Gold)->nch - 1);
     world_game_rules_set_choice(rules, WgrR_PlayerXp, world_game_rules_info(WgrR_PlayerXp)->nch - 1);

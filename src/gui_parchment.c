@@ -80,6 +80,7 @@
 #include "world_migrate.h"
 #include "world_dark.h"
 #include "world_expedition.h"
+#include "world_deathmatch.h"
 #include "ui_safe_area.h"
 #include "world_progress.h"
 #include "world_alarm.h"
@@ -1326,6 +1327,8 @@ int draw_overhead_call_to_arms(const struct TbRect *map_area, long block_size, P
     int n = 0;
     for (int i = 0; i < DUNGEONS_COUNT; i++)
     {
+        if (i != plyr_idx && dm_duel_active())
+            continue;
         if (player_uses_power_call_to_arms(i))
         {
             struct Dungeon* dungeon = get_dungeon(i);

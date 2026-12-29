@@ -55,6 +55,7 @@
 
 #include <math.h>
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_daynight.h"
 #include "world_siegecamp.h"
 #include "world_pages.h"
@@ -311,6 +312,8 @@ static void draw_overlay_things_of_class(ThingClass tng_class, MinimapThingDraw 
 static void panel_map_draw_ring(int32_t center_x, int32_t center_y, int32_t radius, TbPixel col, int units_per_px);
 static void draw_overlay_call_to_arms(struct Thing *thing, const struct MinimapOverlay *ov)
 {
+    if (thing->owner != ov->player->id_number && dm_duel_active())
+        return;
     if (thing_is_picked_up(thing) || (thing->model != ObjMdl_CTAEnsign))//TODO CONFIG object model dependency, move to config
         return;
     const struct Coord2d pos = thing_minimap_position(thing, ov->cam, ov->zoom);

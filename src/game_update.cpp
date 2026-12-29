@@ -68,6 +68,7 @@
 
 #include "kfx/profiling/KfxProfiling.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_pages.h"
 #include "world_misdeeds.h"
 #include "net_state.h"
@@ -574,7 +575,7 @@ void update(void)
         return;
     }
 
-    if (!flag_is_set(game.operation_flags,GOF_Paused))
+    if (!flag_is_set(game.operation_flags,GOF_Paused) && (replay.load_enable || dm_duel_result() < DmO_Won))
     {
         for (int i = 1; i < EVENTS_COUNT; i++) {
             game.event[i].flags &= ~EvF_BtnFalling;

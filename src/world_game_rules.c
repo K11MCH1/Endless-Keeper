@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include "world_game_rules.h"
 #include "world_dm_arena.h"
+#include "world_deathmatch.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -228,6 +229,10 @@ static struct WorldGameRules wgr_other;
 static struct WorldGameRules wgr_draft;  /* Create World's */
 static struct WorldGameRules wgr_next;   /* the next new world's */
 static TbBool wgr_next_set;
+/* Last unused choice in GRL1. Keep the snapshot and save layout unchanged. */
+enum { DmResultIndex = WGR_RULES - 1 };
+_Static_assert((int)WgrR_Count <= (int)DmResultIndex, "DM result overlaps a world rule");
+
 static struct WorldGameRules wgr_live;   /* the world's (on the machine that runs it) */
 
 /******************************************************************************/
@@ -487,6 +492,8 @@ void world_game_rules_new_world(void)
     if (!wgr_next_set)
         return; /* (a world loaded from its save: the save's) */
     wgr_live = wgr_next;
+    if (dm_is_duel(wgr_live.reserved))
+        wgr_live.v[DmResultIndex] = DmO_Invalid;
     wgr_next_set = false;
     memset(&wgr_next, 0, sizeof(wgr_next));
     if (world_game_rules_is_default(&wgr_live))
@@ -564,6 +571,28 @@ static const struct WorldGameRules *wgr(void)
 unsigned dm_live_profile(void)
 {
     return wgr()->reserved;
+}
+
+TbBool dm_duel_active(void)
+{
+    return world_mode_active() && dm_is_duel(dm_live_profile());
+}
+
+enum DmOutcome dm_duel_result(void)
+{
+    if (!dm_duel_active())
+        return DmO_Invalid;
+    const int result = wgr()->v[DmResultIndex];
+    return (result >= DmO_Won && result <= DmO_Draw) ? result : DmO_Playing;
+}
+
+void dm_duel_finish(enum DmOutcome outcome)
+{
+    if (outcome < DmO_Won || outcome > DmO_Draw || dm_duel_result() != DmO_Playing || netstate_is_client())
+        return;
+    wgr_live.v[DmResultIndex] = outcome;
+    game.world_game_rules = wgr_live;
+    SYNCLOG("Deathmatch: duel ended, player zero outcome %d", (int)outcome);
 }
 
 const struct WgOptions *world_generation_options(void)

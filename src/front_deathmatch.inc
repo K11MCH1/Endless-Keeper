@@ -156,7 +156,7 @@ static void dm_layout(struct FmPage *p, float b)
     DM_EL(FmK_Note,0,276,286,100,22,12,dm_text("You in red","Tú en rojo"));
     DM_EL(FmK_Note,0,378,286,162,23,12,dm_text("AI in blue","IA en azul"));
     DM_EL(FmK_Button,FmI_DmBack,0,313,252,30,15,dm_text("Back","Volver"));
-    struct FmEl *start = DM_EL(FmK_Button,FmI_DmStart,278,313,262,30,14,dm_text("Start 1v1","Iniciar partida (próximamente)"));
+    struct FmEl *start = DM_EL(FmK_Button,FmI_DmStart,278,313,262,30,14,dm_text("Start 1v1","Iniciar 1 contra 1"));
     if (start) start->off = builtin_server_starting();
 #undef DM_EL
 }

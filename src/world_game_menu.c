@@ -102,6 +102,7 @@
 #include "world_assist.h"
 #include "world_keepsake.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/save/SaveManager.h"
 #include "bflib_inputctrl.h"
@@ -4793,6 +4794,62 @@ TbBool world_game_menu_drag_at(long x, long y)
         return false;
     const struct GmHit *h = gm_hit_at((float)x, (float)y);
     return (h != NULL) && ((h->kind == GmH_Track) || (h->kind == GmH_Bar));
+}
+
+/* A duel ends for the local player even in possession or on the parchment map. */
+static struct GmR dm_return_button(float unit)
+{
+    const float cx = MyScreenWidth * 0.5f, cy = MyScreenHeight * 0.5f;
+    return (struct GmR){cx - 138 * unit, cy + 8 * unit, cx + 138 * unit, cy + 52 * unit};
+}
+
+static float dm_result_scale(void)
+{
+    return fminf(MyScreenWidth / 640.0f, MyScreenHeight / 480.0f);
+}
+
+void dm_result_draw(void)
+{
+    const enum DmOutcome result = dm_duel_result();
+    if (result < DmO_Won || replay.load_enable)
+        return;
+    const TbBool spanish = install_info.lang_id == Lang_Spanish;
+    const char *title = result == DmO_Won ? (spanish ? "Victoria" : "Victory") :
+        result == DmO_Lost ? (spanish ? "Derrota" : "Defeat") : (spanish ? "Empate" : "Draw");
+    const float u = dm_result_scale();
+    const float x = MyScreenWidth * 0.5f - 192 * u, y = MyScreenHeight * 0.5f - 84 * u;
+    const struct GmR button = dm_return_button(u);
+    const TbBool hot = gm_in(&button, GetMouseX(), GetMouseY());
+    const unsigned short flags = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    const TbBool was_front = cg_front;
+    cg_front = false;
+    world_window_frame((int)x, (int)y, (int)(384 * u), (int)(168 * u), max(8, (int)(22 * u)));
+    cg_display(x, y + 23 * u, 384 * u, 54 * u, 1, 38 * u, true, title);
+    cg_button(&button, hot ? UmS_Hot : UmS_Normal, false, 1, spanish ? "Volver al men\u00fa" : "Main menu");
+    cg_front = was_front;
+    RendererSetDrawFlags(flags);
+    set_pointer_graphic_menu();
+}
+
+TbBool dm_result_inputs(void)
+{
+    if (dm_duel_result() < DmO_Won || replay.load_enable)
+        return false;
+    const struct GmR button = dm_return_button(dm_result_scale());
+    const TbBool clicked = left_button_clicked && gm_in(&button, GetMouseX(), GetMouseY());
+    left_button_clicked = left_button_released = 0;
+    if (clicked || is_key_pressed(KC_RETURN, KMod_DONTCARE) || is_key_pressed(KC_ESCAPE, KMod_DONTCARE))
+    {
+        clear_key_pressed(KC_RETURN);
+        clear_key_pressed(KC_ESCAPE);
+        /* Use the regular exit packet so the built-in host shuts down too. */
+        if (gm.page != GmP_None)
+            gm_quit(false);
+        else
+            gui_quit_game(NULL);
+    }
+    return true;
 }
 
 TbBool world_game_menu_inputs(void)
