@@ -15719,15 +15719,51 @@ static void rt_residence_server(void)
             }
         rt_check("preview",px && rt_slabs_between(thing_get(heart),ox,oy)<1,"green at %d,%d",px,py);
         if (!px) { rt_done(); return; }
-        const int site = ws->placement[p].portal;
+        /* Every click must refer to the precise offset shown in the preview.
+         * Keep the Heart fixed so an old green reply cannot mask a new site. */
+        const int suggested = ws->placement[p].portal;
+        int site = suggested;
+        int valid = 0;
+        TbBool controls = true, echoed = true;
+        const int dir_x[] = {0,-1,0,1}, dir_y[] = {-1,0,1,0};
+        int choice = 4; /* north at the minimum distance */
+        for (int distance = WORLD_COOP_PORTAL_MIN; distance <= WORLD_COOP_PORTAL_MAX; distance++)
+        {
+            for (int side = 0; side < 4; ++side)
+            {
+                int sx,sy;
+                world_coop_portal_offset(choice,&sx,&sy);
+                if (sx != dir_x[side]*distance || sy != dir_y[side]*distance ||
+                    (distance == WORLD_COOP_PORTAL_MIN && world_coop_adjust_portal(choice,-1,false) != choice) ||
+                    (distance == WORLD_COOP_PORTAL_MAX && world_coop_adjust_portal(choice,1,false) != choice))
+                    controls = false;
+                world_keeper_panel_packet(p,place|px,0x08000000UL|((unsigned long)choice<<20)|py);
+                if (ws->placement[p].portal != choice || !ws->placement[p].host) echoed = false;
+                if (ws->placement[p].status == WCoop_Valid)
+                {
+                    valid++;
+                    if (choice != suggested) site = choice;
+                }
+                choice = world_coop_adjust_portal(choice,0,true);
+            }
+            choice = world_coop_adjust_portal(choice,1,false);
+        }
+        rt_check("portal_controls",controls && world_coop_adjust_portal(choice,-1,false) == choice-4,
+            "north, west, south, east, one slab per step with both limits");
+        world_keeper_panel_packet(p,place|px,(31UL<<20)|py);
+        rt_check("portal_choice",echoed && valid > 1 && site != suggested && !ws->placement[p].portal && ws->placement[p].host &&
+            ws->placement[p].status == WCoop_Blocked && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "%d clear sites, suggestion %d, chosen %d, invalid code rejected",valid,suggested,site);
         const unsigned long click_y = (unsigned long)py | ((unsigned long)site<<20);
+        world_keeper_panel_packet(p,place|px,0x08000000UL|click_y);
         int dx,dy;
         world_coop_portal_offset(site,&dx,&dy);
         struct SlabMap *proposed = get_slabmap_block(px+dx,py+dy);
         const SlabKind old_kind = proposed->kind;
         proposed->kind = SlbT_GEMS;
         world_keeper_panel_packet(p,place|px,click_y);
-        rt_check("portal_recheck",site && old_kind == SlbT_EARTH && proposed->kind == SlbT_GEMS &&
+        rt_check("portal_recheck",site && ws->placement[p].portal == site && ws->placement[p].status == WCoop_Blocked &&
+            old_kind == SlbT_EARTH && proposed->kind == SlbT_GEMS &&
             ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1,
             "no move or terrain changes if the previewed Portal site is taken");
         proposed->kind = old_kind;
@@ -15761,6 +15797,7 @@ static void rt_residence_server(void)
             "active raid away from the Heart allows placement");
         if (!thing_exists(hero) || !thing_exists(escort)) {rt_done(); return;}
         struct CreatureControl *cc = creature_control_get_from_thing(hero);
+        world_keeper_panel_packet(p,place|px,0x08000000UL|click_y);
         cc->combat_flags = CmbtF_Ranged;
         cc->combat.battle_enemy_idx = escort->index;
         world_keeper_panel_packet(p,place|px,click_y);
