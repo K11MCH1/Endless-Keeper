@@ -1770,6 +1770,8 @@ TbBool world_migrate_room_old(const struct Room *room)
 
 static TbBool wm_armed;
 static int wm_coop_host;
+static int wm_coop_site; /* 0 follows the server suggestion until the first adjustment */
+static TbBool wm_coop_r_down;
 static GameTurn wm_probe_turn;
 static MapSlabCoord wm_probe_x, wm_probe_y;
 
@@ -1780,6 +1782,8 @@ static void wm_coop_sync(PlayerNumber p)
 {
     const int host = world_social_state()->placement[p].host;
     if (host == wm_coop_host || host == -wm_coop_host) return;
+    wm_coop_site = 0;
+    wm_coop_r_down = false;
     if (host > 0 && host <= PLAYERS_COUNT)
     {
         world_social_screen_close();
@@ -1906,14 +1910,44 @@ static TbBool wm_pointed(MapSlabCoord *x, MapSlabCoord *y)
     return true;
 }
 
+static TbBool wm_coop_matches(const struct WorldCoopPlacement *place, MapSlabCoord x, MapSlabCoord y)
+{
+    return place->host == wm_coop_host && place->x == (uint32_t)x && place->y == (uint32_t)y &&
+        (!wm_coop_site || place->portal == wm_coop_site);
+}
+
+/* Consume the wheel before the dungeon camera reads it. Leave panel scrolling,
+ * chat and the ordinary Imp-carried Heart move alone. */
+static void wm_coop_adjust(MapSlabCoord x, MapSlabCoord y)
+{
+    const TbBool pressed = is_key_pressed(KC_R,KMod_NONE);
+    const TbBool rotate = pressed && !wm_coop_r_down;
+    wm_coop_r_down = lbKeyOn[KC_R] != 0;
+    if (pressed) lbKeyPressed[KC_R] = 0;
+    const int steps = (int)wheel_scrolled_up - (int)wheel_scrolled_down;
+    if (wheel_scrolled_up || wheel_scrolled_down)
+    {
+        wheel_scrolled_up = wheel_scrolled_down = false;
+        clear_key_pressed(KC_MOUSEWHEEL_UP);
+        clear_key_pressed(KC_MOUSEWHEEL_DOWN);
+    }
+    if (!steps && !rotate) return;
+    const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
+    int site = wm_coop_site;
+    if (!site)
+        site = wm_coop_matches(place,x,y) && place->status == WCoop_Valid ? place->portal : 1;
+    wm_coop_site = world_coop_adjust_portal(site,steps,rotate);
+    wm_probe_turn = 0; /* request a new check even if the Heart has not moved */
+}
+
 static void wm_coop_point(MapSlabCoord x, MapSlabCoord y, TbBool preview)
 {
     const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
-    if (!preview && (place->status != WCoop_Valid || !place->portal ||
-        place->x != (uint32_t)x || place->y != (uint32_t)y)) return;
+    if (!preview && (place->status != WCoop_Valid || !place->portal || !wm_coop_matches(place,x,y))) return;
+    const int site = preview ? wm_coop_site : place->portal;
     set_players_packet_action(get_my_player(),PckA_WorldKeeperPanel,
         ((unsigned long)WSoA_Place<<28) | ((unsigned long)wm_coop_host<<20) | (unsigned long)x,
-        (unsigned long)y | (preview ? 0x08000000UL : (unsigned long)place->portal<<20),0,0);
+        (unsigned long)y | ((unsigned long)site<<20) | (preview ? 0x08000000UL : 0),0,0);
 }
 
 static void wm_coop_cancel(void)
@@ -1976,6 +2010,7 @@ TbBool world_migrate_inputs(void)
         }
         MapSlabCoord x, y;
         const TbBool pointed = !gameplay_cursor_is_over_gui() && wm_pointed(&x,&y);
+        if (pointed) wm_coop_adjust(x,y);
         if (left_button_clicked || left_button_held || left_button_released)
         {
             if (left_button_released && pointed) wm_coop_point(x,y,false);
@@ -2074,7 +2109,7 @@ void world_migrate_cursor_box(void)
     else if (wm_coop_host > 0)
     {
         const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
-        map_volume_box.color = (place->x != (uint32_t)x || place->y != (uint32_t)y || place->status == WCoop_Checking) ?
+        map_volume_box.color = (!wm_coop_matches(place,x,y) || place->status == WCoop_Checking) ?
             SLC_YELLOW : (place->status == WCoop_Valid ? SLC_GREEN : SLC_RED);
     }
     else
@@ -2086,12 +2121,18 @@ void world_migrate_cursor_box(void)
     map_volume_box.floor_height_z = 1;
 }
 
-/* The server picks the site even in fog. Never show an old result under a new cursor. */
+/* The selected offset follows the Heart immediately, including yellow and
+ * red previews. Only the server can approve a green footprint. */
 TbBool world_migrate_portal_box(struct MapVolumeBox *box)
 {
-    if (!world_migrate_coop_placing() || map_volume_box.color != SLC_GREEN) return false;
+    if (!world_migrate_coop_placing()) return false;
     const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
-    const int site = wm_coop_preview == 4 ? 1 : place->portal;
+    int site = wm_coop_site;
+    if (!site)
+    {
+        if (map_volume_box.color != SLC_GREEN) return false;
+        site = wm_coop_preview == 4 ? 1 : place->portal;
+    }
     if (site < 1 || site > WORLD_COOP_PORTAL_OPTIONS) return false;
     int dx,dy;
     world_coop_portal_offset(site,&dx,&dy);
@@ -2499,7 +2540,8 @@ void world_migrate_reset(void)
     memset(wm_hop, 0, sizeof(wm_hop));
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         wm_path_clear(p);
-    wm_coop_preview = wm_coop_host = 0;
+    wm_coop_preview = wm_coop_host = wm_coop_site = 0;
+    wm_coop_r_down = false;
     wm_armed = false;
 }
 

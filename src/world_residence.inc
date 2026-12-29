@@ -283,12 +283,13 @@ static TbBool residence_site(MapSlabCoord x, MapSlabCoord y)
     return residence_dirt(x-2,y-2,x+2,y+2,NULL);
 }
 
-/* Nearest clear cardinal route wins. The guest cannot choose coordinates
- * for a second room in an unrelated part of the world. */
-static int residence_portal_site(PlayerNumber p, int x, int y, TbBool repair, TbBool *missing)
+/* Zero keeps the automatic initial suggestion and legacy save repair.
+ * A manual preview or click must pass the same checks at that exact site. */
+static int residence_portal_site(PlayerNumber p, int x, int y, int requested, TbBool repair, TbBool *missing)
 {
     const int circle = world_circles_breached(p);
-    for (int site = 1; site <= WORLD_COOP_PORTAL_OPTIONS; site++)
+    const int last = requested ? requested : WORLD_COOP_PORTAL_OPTIONS;
+    for (int site = requested ? requested : 1; site <= last; site++)
     {
         int dx,dy;
         world_coop_portal_offset(site,&dx,&dy);
@@ -622,8 +623,8 @@ void world_residence_request(PlayerNumber p, PlayerNumber q, int what)
 }
 
 /* 20-bit engine slab coordinates. The high byte above X binds a click
- * to its host. Bit 27 of Y requests a preview. Bits 20-24 echo the
- * displayed Portal so a delayed click cannot silently move it elsewhere. */
+ * to its host. Bit 27 of Y requests a preview. Bits 20-24 select one of
+ * the bounded Portal offsets, or zero for the initial suggestion. */
 void world_residence_place(PlayerNumber p, uint32_t packed_x, uint32_t packed_y)
 {
     if (p < 0 || p >= PLAYERS_COUNT || (packed_y & ~0x09FFFFFFu)) return;
@@ -638,8 +639,11 @@ void world_residence_place(PlayerNumber p, uint32_t packed_x, uint32_t packed_y)
     const int requested = (packed_y >> 20) & 31;
     place->x = x;
     place->y = y;
-    place->portal = 0;
+    /* Echo the choice even when checking or blocked. The picker can then
+     * distinguish a delayed reply at the same Heart from its current choice. */
+    place->portal = requested <= WORLD_COOP_PORTAL_OPTIONS ? requested : 0;
     place->status = WCoop_Blocked;
+    if (requested > WORLD_COOP_PORTAL_OPTIONS) return;
     if (x < 2 || y < 2 || x >= WP_PAGED_TILES-2 || y >= WP_PAGED_TILES-2 ||
         world_circle_at_engine_slab(x,y) > world_circles_breached(p)) return;
     for (int dy = -2; dy <= 2; dy += 4)
@@ -651,7 +655,7 @@ void world_residence_place(PlayerNumber p, uint32_t packed_x, uint32_t packed_y)
             }
     if (!residence_site(x,y) || !residence_portal_ready(2)) return;
     TbBool missing = false;
-    const int site = residence_portal_site(p,x,y,false,&missing);
+    const int site = residence_portal_site(p,x,y,requested,false,&missing);
     if (!site)
     {
         if (missing) place->status = WCoop_Checking;
@@ -807,7 +811,7 @@ static void residence_check_legacy_portal(PlayerNumber p)
     const struct Thing *heart = get_player_soul_container(p);
     const int x = subtile_slab(heart->mappos.x.stl.num), y = subtile_slab(heart->mappos.y.stl.num);
     TbBool missing = false;
-    const int site = residence_portal_site(p,x,y,true,&missing);
+    const int site = residence_portal_site(p,x,y,0,true,&missing);
     if (!site)
     {
         homes[p].check_portal = missing; /* wait for normal Heart streaming */

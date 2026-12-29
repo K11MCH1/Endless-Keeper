@@ -68,6 +68,18 @@ struct WorldCoopPlacement {
 #define WORLD_COOP_PORTAL_MIN 8
 #define WORLD_COOP_PORTAL_MAX 14
 #define WORLD_COOP_PORTAL_OPTIONS (4*(WORLD_COOP_PORTAL_MAX-WORLD_COOP_PORTAL_MIN+1))
+/* The existing wire order is east, south, west, north, repeated per slab.
+ * A counterclockwise tap walks that order backwards without changing range. */
+static inline int world_coop_adjust_portal(int site, int steps, TbBool rotate)
+{
+    const int side = ((site-1) + (rotate ? 3 : 0)) % 4;
+    int range = (site-1)/4 + steps;
+    if (range < 0) range = 0;
+    if (range > WORLD_COOP_PORTAL_MAX-WORLD_COOP_PORTAL_MIN)
+        range = WORLD_COOP_PORTAL_MAX-WORLD_COOP_PORTAL_MIN;
+    return 1 + 4*range + side;
+}
+
 static inline void world_coop_portal_offset(int site, int *dx, int *dy)
 {
     const int distance = WORLD_COOP_PORTAL_MIN + (site-1)/4;
