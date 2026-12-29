@@ -39,6 +39,7 @@
 #include "config_creature.h"
 #include "creature_control.h"
 #include "thing_creature.h"
+#include "thing_objects.h"
 #include "thing_list.h"
 #include "post_inc.h"
 
@@ -81,15 +82,17 @@ TbBool world_truce_allied(PlayerNumber a, PlayerNumber b)
         players_are_mutual_allies(a, b);
 }
 
-/** Is `from` at peace with this creature's keeper, where the creature stands? *allied: by the game's own alliance. */
+/** A mutual alliance protects creatures and Dungeon Hearts. Arena truces cover creatures only. */
 static TbBool truce_covers(const struct Thing *victim, PlayerNumber from, TbBool *allied)
 {
     *allied = false;
-    if (!world_mode_active() || (victim == NULL) || (victim->class_id != TCls_Creature) || (from < 0) ||
-        (from >= PLAYERS_COUNT) || (victim->owner == from))
+    if (!world_mode_active() || (victim == NULL) || (from < 0) || (from >= PLAYERS_COUNT) || (victim->owner == from))
+        return false;
+    const TbBool creature = victim->class_id == TCls_Creature;
+    if (!creature && !thing_is_dungeon_heart(victim))
         return false;
     *allied = world_truce_allied(victim->owner, from);
-    return *allied || world_boss_spares(victim, from);
+    return *allied || (creature && world_boss_spares(victim, from));
 }
 
 /** Test switch KFX_WORLD_TRUCEWATCH=n: every n turns, when something has been held off (or, with friendly fire on,
@@ -169,11 +172,11 @@ TbBool world_truce_area_spares(const struct Thing *victim, PlayerNumber from)
        from every source ... it should work for Single player as well": a keeper's own creatures were never covered -
        the game's gas hits every creature in the cloud, its explosions and lightning a third as hard on the attacker's
        own) */
-    if (world_friendly_fire() || (victim == NULL) || (victim->class_id != TCls_Creature) || (from < 0) ||
-        (from >= PLAYERS_COUNT))
+    if (world_friendly_fire() || (victim == NULL) || (from < 0) || (from >= PLAYERS_COUNT))
         return false;
     TbBool allied;
-    const TbBool spared = (victim->owner == from) || truce_covers(victim, from, &allied);
+    const TbBool own_creature = (victim->class_id == TCls_Creature) && (victim->owner == from);
+    const TbBool spared = own_creature || truce_covers(victim, from, &allied);
     if (spared)
         truce_watch(true, 0);
     return spared;

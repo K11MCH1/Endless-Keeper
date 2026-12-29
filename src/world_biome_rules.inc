@@ -292,6 +292,77 @@ static void rt_castle_server(void)
     }
 }
 
+/* Give the three kinds of forest floor the same claimed neighbour. */
+static void rt_grassclaim_server(void)
+{
+    const PlayerNumber h = rt_human();
+    MapSlabCoord hx, hy;
+    if (h < 0 || game.play_gameturn < 160 || !rt_heart_slab(h, &hx, &hy))
+        return;
+    MapSlabCoord x = 0, y = 0;
+    for (int v = hy + 4; v <= hy + 20 && !x; ++v)
+        for (int u = hx - 16; u <= hx + 16; ++u)
+            if (forest_cover(u, v) == 1 && forest_cover(u + 1, v) == 2 &&
+                forest_kind(slab_subtile(u, 0), slab_subtile(v, 0)) >= 2)
+            {
+                x = u;
+                y = v;
+                break;
+            }
+    if (!x) { rt_check("jobs", false, "no short and tall boundary"); rt_done(); return; }
+
+    for (int i = 0; i < 3; ++i)
+    {
+        rt_slab(h, x + i, y - 1, SlbT_CLAIMED);
+        *slab_ext_initial_ptr(get_slab_number(x + i, y)) = wg_biome_texture(WgB_DarkForest) |
+            (i == 2 ? SLAB_EXT_FOREST_PATH : 0);
+        rt_ir_slab(game.neutral_player_num, h, x + i, y, SlbT_PATH);
+    }
+    struct Coord3d pos = {0};
+    set_coords_to_slab_center(&pos, x, y);
+    pos.z.val = get_floor_height_at(&pos);
+    struct Thing *imp = create_creature(&pos, get_id(creature_desc, "IMP"), h);
+    if (!thing_exists(imp)) { rt_check("jobs", false, "no Imp"); rt_done(); return; }
+    struct Dungeon *d = get_dungeon(h);
+    d->digger_stack_update_turn = 0;
+    imp_stack_update(imp);
+    TbBool queued[3] = {false};
+    for (int j = 0; j < d->digger_stack_length; ++j)
+        if (d->digger_stack[j].task_type == DigTsk_ImproveDungeon)
+            for (int i = 0; i < 3; ++i)
+                if (d->digger_stack[j].stl_num == get_subtile_number_at_slab_center(x + i, y))
+                    queued[i] = true;
+    rt_check("jobs", queued[0] && !queued[1] && queued[2],
+        "short %d tall %d path %d", queued[0], queued[1], queued[2]);
+
+    const MapSubtlCoord sx = slab_subtile(x, 0), sy = slab_subtile(y, 0);
+    const int obstacle = forest_obstacle_at(sx, sy);
+    const int claims = d->lvstats.area_claimed;
+    const TbBool controlled = control_creature_as_controller(get_player_primary_user(get_player(h)), imp);
+    struct InstanceInfo *dig = creature_instance_info_get(CrInst_FIRST_PERSON_DIG);
+    if (controlled)
+        creature_instances_func_list[dig->func_idx](imp, dig->func_params);
+    const struct SlabMap *floor = get_slabmap_block(x, y);
+    rt_check("floor", controlled && obstacle && floor->kind == SlbT_CLAIMED && slabmap_owner(floor) == h &&
+        !forest_grass_slab(x, y) && !forest_obstacle_at(sx, sy) && navmap_colour_at(sx, sy) != NAVMAP_FLOORHEIGHT_MAX &&
+        d->lvstats.area_claimed == claims + 1, "controlled %d kind %d owner %d obstacle %d to %d claims %d",
+        controlled, floor->kind, slabmap_owner(floor), obstacle, forest_obstacle_at(sx, sy), d->lvstats.area_claimed - claims);
+
+    /* Even a stale job reaching the last conversion step cannot take tall grass. */
+    set_coords_to_slab_center(&pos, x + 1, y);
+    pos.z.val = get_floor_height_at(&pos);
+    move_thing_in_map(imp, &pos);
+    const int before = d->lvstats.area_claimed;
+    const TbBool allowed = check_place_to_pretty_excluding(imp, x + 1, y);
+    struct InstanceInfo *pretty = creature_instance_info_get(CrInst_PRETTY_PATH);
+    creature_instances_func_list[pretty->func_idx](imp, pretty->func_params);
+    const struct SlabMap *tall = get_slabmap_block(x + 1, y);
+    rt_check("tall", !allowed && forest_grass_slab(x + 1, y) && forest_cover(x + 1, y) == 2 &&
+        slabmap_owner(tall) == game.neutral_player_num && d->lvstats.area_claimed == before,
+        "allowed %d kind %d owner %d", allowed, tall->kind, slabmap_owner(tall));
+    rt_done();
+}
+
 /* Dark Forest v15 road network, safe player spawn, dug-earth protection, and
  * thin-client static lighting persistence across server terrain/light updates. */
 static void rt_forestroads_server(void)

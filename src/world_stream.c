@@ -4402,7 +4402,7 @@ static void liqsnd_loaded_chunk(int32_t wcx, int32_t wcy, MapSlabCoord sx0, MapS
         liqsnd_chunk_kind(wcx, wcy, sx0, sy0, SlbT_WATER, LIQSND_WATER_CELL, liqsnd_water_model, LIQSND_WATER_RANGE, true);
 }
 
-/* Forest grass cannot be claimed. Connect cave mouths, chunk crossings and
+/* Tall grass cannot be claimed. Connect cave mouths, chunk crossings and
  * loot to one another on existing path slabs. Every crossing is an endpoint
  * on both pages, so even frozen neighbours need no lookahead. Use the same
  * terrain pass on old chunks before navigation and the client pages are built. */
@@ -7657,7 +7657,7 @@ int forest_cover(int sx,int sy)
     return forest_raw_noise(sx,sy)%5<2 ? 2 : 1;
 }
 
-/* A field is neutral walking ground. The sparse trail still uses normal path rules. */
+/* Only unclaimed forest paths have ground cover. Claiming one clears its vegetation. */
 static TbBool forest_ground(MapSlabCoord sx, MapSlabCoord sy)
 {
     return world_mode_active() && world_gen_version() >= WG_FOREST_VERSION && !slab_coords_invalid(sx,sy) &&
@@ -7669,6 +7669,11 @@ static TbBool forest_ground(MapSlabCoord sx, MapSlabCoord sy)
 TbBool forest_grass_slab(MapSlabCoord sx, MapSlabCoord sy)
 {
     return forest_ground(sx,sy) && forest_cover(sx,sy)!=0;
+}
+
+TbBool forest_tall_grass_slab(MapSlabCoord sx, MapSlabCoord sy)
+{
+    return forest_ground(sx,sy) && forest_cover(sx,sy)==2;
 }
 
 unsigned forest_noise(unsigned x, unsigned y)

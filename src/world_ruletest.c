@@ -13216,6 +13216,96 @@ static void rt_circlebooks_server(void)
 
 #include "world_boss_rules.inc"
 
+/* Release the actual possession attack and advance its projectile to contact.
+ * Repeat from the same spot after breaking the alliance to rule out a miss. */
+static int rt_heart_attack(struct Thing *orc, struct Thing *heart, int instance, TbBool detached)
+{
+    struct CreatureControl *cc = creature_control_get_from_thing(orc);
+    struct InstanceInfo *info = creature_instance_info_get(instance);
+    cc->targtng_idx = heart->index;
+    cc->instance_id = instance;
+    const HitPoints hp = heart->health;
+    creature_instances_func_list[info->func_idx](orc, info->func_params);
+    cc->instance_id = CrInst_NULL;
+    cc->targtng_idx = 0;
+    struct Thing *shot = thing_get(get_list_for_thing_class(TCls_Shot)->index);
+    if (!thing_is_shot(shot) || shot->parent_idx != orc->index || shot->model != info->func_params[0])
+        return -1;
+    if (detached)
+    {
+        // Simulate a shot outliving its caster. Ignore the Orc still standing at the launch point.
+        shot->parent_idx = 0;
+        shot->shot.hit_type = THit_HeartOnlyNotOwn;
+    }
+    update_thing(shot);
+    if (thing_exists(shot) && thing_is_shot(shot))
+        delete_thing_structure(shot, 0);
+    return hp - heart->health;
+}
+
+static void rt_allyheart_server(void)
+{
+    const PlayerNumber p = rt_human();
+    if (p < 0 || game.play_gameturn < 220)
+        return;
+    PlayerNumber other;
+    for (other = 0; other < PLAYERS_COUNT; ++other)
+        if (other != p && is_active_keeper(get_player(other)) && thing_exists(find_players_dungeon_heart(other)))
+            break;
+    if (other == PLAYERS_COUNT)
+    {
+        rt_check("possess", false, "missing second Heart");
+        rt_done();
+        return;
+    }
+    struct Thing *heart = find_players_dungeon_heart(other);
+    struct Coord3d pos = heart->mappos;
+    pos.x.val -= COORD_PER_STL;
+    pos.z.val = get_floor_height_at(&pos);
+    struct Thing *orc = create_creature(&pos, get_id(creature_desc, "ORC"), p);
+    set_ally_with_player(p, other, true);
+    set_ally_with_player(other, p, true);
+    const TbBool ready = thing_exists(orc) && control_creature_as_controller(get_player_primary_user(get_player(p)), orc)
+        && (orc->alloc_flags & TAlF_IsControlled) && players_are_mutual_allies(p, other) && !world_friendly_fire();
+    rt_check("possess", ready, "keeper %d against %d", p, other);
+    if (!ready) { rt_done(); return; }
+
+    const HitTargetFlags targets = hit_type_to_hit_targets(THit_CrtrsNObjcts);
+    const TbBool ally = thing_is_shootable(heart, p, targets);
+    const TbBool own = thing_is_shootable(heart, other, targets);
+    world_set_friendly_fire(true);
+    const TbBool override = thing_is_shootable(heart, p, targets);
+    world_set_friendly_fire(false);
+    rt_check("targets", !ally && own && override, "ally %d own %d friendly fire on %d", ally, own, override);
+
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        if (pass)
+        {
+            set_ally_with_player(p, other, false);
+            set_ally_with_player(other, p, false);
+        }
+        const int sword = rt_heart_attack(orc, heart, CrInst_SWING_WEAPON_SWORD, false);
+        const int fireball = rt_heart_attack(orc, heart, CrInst_FIREBALL, false);
+        const int detached = rt_heart_attack(orc, heart, CrInst_FIREBALL, true);
+        const HitPoints hp = heart->health;
+        struct Thing *bomb = create_shot(&heart->mappos, ShM_Firebomb, p);
+        if (!thing_exists(bomb)) { rt_check("blast", false, "no Fire Bomb"); rt_done(); return; }
+        bomb->parent_idx = orc->index;
+        explosion_affecting_area(bomb, &bomb->mappos, 512, 45, 0, hit_type_to_hit_targets(THit_HeartOnlyNotOwn));
+        delete_thing_structure(bomb, 0);
+        const int blast = hp - heart->health;
+        const int reverse = apply_damage_to_thing(find_players_dungeon_heart(p), 20, other);
+        const TbBool alarm = event_exists(get_event_of_type_for_player(EvKind_HeartAttacked, other));
+        rt_check(pass ? "enemy" : "ally", pass ?
+            (sword > 0 && fireball > 0 && detached > 0 && blast > 0 && reverse > 0 && alarm) :
+            (sword == 0 && fireball == 0 && detached == 0 && blast == 0 && reverse == 0 && !alarm),
+            "sword %d fireball %d detached %d blast %d reverse %d alarm %d",
+            sword, fireball, detached, blast, reverse, alarm);
+    }
+    rt_done();
+}
+
 /* Online Co-op rules for allied players (even when not ally-locked as a spawn party):
  * drop creatures and cast spells on allied claimed land; friendly fire off by default
  * (no melee, creature spell or player spell damage, while Heal/Speed/Armour work);
@@ -16788,7 +16878,9 @@ static const struct RtScenario rt_scenarios[] = {
     {"hellhound",rt_hellhound_server,NULL,NULL},
     {"migratepool",rt_migratepool_server,NULL,NULL},
     {"migrateforest",rt_migrateforest_server,NULL,NULL},
+    {"grassclaim",rt_grassclaim_server,NULL,NULL},
     {"forestroads",rt_forestroads_server,rt_forestroads_client,NULL},
+    {"allyheart",rt_allyheart_server,NULL,NULL},
     {"coop",rt_coop_server,NULL,NULL},
     {"ambush",rt_ambush_server,NULL,NULL},
     {"vault",rt_vault_server,NULL,NULL},

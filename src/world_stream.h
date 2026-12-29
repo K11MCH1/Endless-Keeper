@@ -73,6 +73,8 @@ TbBool forest_blocks_step(const struct Thing *thing, const struct Coord3d *pos);
 void forest_clip_move(const struct Thing *thing, struct Coord3d *next);
 int forest_cover(int sx, int sy);
 TbBool forest_grass_slab(MapSlabCoord sx, MapSlabCoord sy);
+/** Tall grass alone blocks claiming. Both heights keep their normal cover until claimed. */
+TbBool forest_tall_grass_slab(MapSlabCoord sx, MapSlabCoord sy);
 /** A thin client's world turn (network play): only this machine's presentation (colours, test shots). */
 void world_client_turn(void);
 void world_local_turn(void);

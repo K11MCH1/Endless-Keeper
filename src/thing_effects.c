@@ -1178,6 +1178,8 @@ TbBool explosion_affecting_thing(struct Thing *tngsrc, struct Thing *tngdst, con
             }
             else if (thing_is_dungeon_heart(tngdst))
             {
+                if (spared)
+                    return false; // Even a zero-strength blast adds one damage and raises the alarm.
                 HitPoints damage = get_radially_decaying_value(max_damage, max_dist / 4, 3 * max_dist / 4, distance) + 1;
                 SYNCDBG(7,"Causing %d damage to %s at distance %d",(int)damage,thing_model_name(tngdst),(int)distance);
                 world_heart_hit(tngdst, owner); /* endless worlds: who destroys it gets XP */

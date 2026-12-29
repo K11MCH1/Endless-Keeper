@@ -10,7 +10,7 @@
  *     meets a friend on its way to the enemy, a keeper's Lightning.
  *
  *     The variable is friendly fire. Off (the default): keepers who are allied or truced cannot hurt each other's
- *     creatures. On: they can, as the game has it without this.
+ *     creatures. Mutual allies also spare each other's Dungeon Hearts, including during possession.
  *
  *     Every way of doing harm asks here, so a truce of a new kind needs one line in world_truce.c and nothing else.
  */
@@ -27,7 +27,7 @@ extern "C" {
 
 struct Thing;
 
-/** Friendly fire: can keepers who are allied or truced hurt each other's creatures? Off in a new world. Saved with
+/** Friendly fire applies to allied Hearts and to allied or truced creatures. Off in a new world. Saved with
  *  the world. Outside endless worlds the game's own rules hold (this answers true there). */
 TbBool world_friendly_fire(void);
 void world_set_friendly_fire(TbBool on);
@@ -37,9 +37,8 @@ void world_set_friendly_fire(TbBool on);
  *  depends on where the creature is (world_truce_no_harm). */
 TbBool world_truce_allied(PlayerNumber a, PlayerNumber b);
 
-/** Must this damage leave the creature unharmed? Yes when friendly fire is off and `from` (the player whose blow,
- *  shot, area attack, trap or spell it is) is allied or truced with the creature's keeper. Never for the creature's
- *  own keeper, for the heroes or for damage that is nobody's. Asked where damage is dealt (apply_damage_to_thing). */
+/** With friendly fire off, spare an ally's creatures and Dungeon Hearts, and truced creatures in the arena.
+ *  Excludes the target's own keeper and unattributed damage. Asked where damage is dealt (apply_damage_to_thing). */
 TbBool world_truce_no_harm(const struct Thing *victim, HitPoints dmg, PlayerNumber from);
 
 /** Must `from`'s shots, area effects and keeper spells pass this creature by altogether? Yes when friendly fire is
@@ -50,15 +49,11 @@ TbBool world_truce_no_harm(const struct Thing *victim, HitPoints dmg, PlayerNumb
  *  keeper's spell picks its target (can_cast_power_on_thing). */
 TbBool world_truce_no_touch(const struct Thing *victim, PlayerNumber from);
 
-/** Must `from`'s shots (melee swings, creature spell projectiles, trap shots) pass this creature by altogether? Yes
- *  when friendly fire is off and `from` is allied or truced with the creature's keeper. Asked in thing_is_shootable
- *  so allied creatures cannot hit, damage, freeze, slow or knock back each other while keeper buff spells (Heal,
- *  Speed, Armour) remain allowed via world_truce_no_touch. */
+/** Melee, projectiles and trap shots pass protected creatures and allied Hearts by. Keeper buffs such as
+ *  Heal, Speed and Armour remain allowed via world_truce_no_touch. */
 TbBool world_truce_spares_shot(const struct Thing *victim, PlayerNumber from);
 
-/** Does an area attack of `from`'s (gas, an explosion, electricity) spare this creature? Yes when friendly fire is off
- *  and the creature is `from`'s own or its keeper is at peace with `from` (2026-11-29: friendly fire from every
- *  source, single player too). Asked in the gas, explosion and electricity code before harm or a spell is dealt. */
+/** Area attacks spare the same targets as shots plus the attacker's own creatures. */
 TbBool world_truce_area_spares(const struct Thing *victim, PlayerNumber from);
 
 /** Every turn (a test switch only; see world_truce.c). */

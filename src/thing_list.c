@@ -4017,6 +4017,8 @@ TbBool thing_is_shootable(const struct Thing *thing, PlayerNumber shot_owner, Hi
                 (hit_targets & (HitTF_EnemySoulContainer | HitTF_EnemyDestructibleTraps));
         if (thing_is_dungeon_heart(thing))
         {
+            if (world_truce_spares_shot(thing, shot_owner))
+                return false;
             if (shot_owner == thing->owner) {
                 return ((hit_targets & HitTF_OwnedSoulContainer) != 0);
             }

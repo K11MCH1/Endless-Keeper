@@ -1384,7 +1384,7 @@ static HitPoints damage_thing(struct Thing *thing, HitPoints dmg, PlayerNumber d
     if (source != DamageSpell && source != DamageFixedSpell && is_gelatinous_cube(thing))
         return 0;
     if (world_truce_no_harm(thing, dmg, dealing_plyr_idx))
-        return 0; /* endless: keepers who are allied or truced cannot hurt each other's creatures (friendly fire off) */
+        return 0; /* endless: friendly fire off protects allied Hearts and allied or truced creatures */
     if (world_dormant(thing->owner) || world_boss_thing_paused(thing))
         return 0; /* endless: what stands round a dungeon whose keeper is at a World Boss fight is paused, unharmed */
     world_boss_note_harm(thing, dmg, dealing_plyr_idx); /* endless: test KFX_WORLD_BOSSHITS: a World Boss's harm, logged */

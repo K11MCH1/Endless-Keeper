@@ -1250,7 +1250,7 @@ long instf_pretty_path(struct Thing *creatng, int32_t *param)
     MapSlabCoord slb_x = subtile_slab(creatng->mappos.x.stl.num);
     MapSlabCoord slb_y = subtile_slab(creatng->mappos.y.stl.num);
     // Recheck at the point of conversion, including an already queued or possessed Imp.
-    if (forest_grass_slab(slb_x,slb_y))
+    if (forest_tall_grass_slab(slb_x,slb_y))
         return 0;
     create_effect(&creatng->mappos, imp_spangle_effects[get_player_color_idx(creatng->owner)], creatng->owner);
     thing_play_sample(creatng, snd_spell_stars, NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);

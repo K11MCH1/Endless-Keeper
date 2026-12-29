@@ -65,6 +65,7 @@
 #include "local_camera.h"
 
 #include "keeperfx.hpp"
+#include "world_truce.h"
 #include "world_progress.h"
 #include "world_stream.h"
 #include "world_misdeeds.h"
@@ -950,6 +951,9 @@ static TbBool shot_hit_object_at(struct Thing *shotng, struct Thing *target, str
     struct Thing* shootertng = get_parent_thing(shotng);
     if (thing_is_dungeon_heart(target))
     {
+        // Collision uses the parent, which can disappear before the shot arrives.
+        if (world_truce_spares_shot(target, shotng->owner))
+            return false;
         if (shotst->hit_heart.effect_model != 0)
         {
             create_used_effect_or_element(&shotng->mappos, shotst->hit_heart.effect_model, shotng->owner, shotng->index);
