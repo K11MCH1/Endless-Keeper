@@ -25,6 +25,8 @@
 #include "globals.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
+#include "bflib_sprfnt.h"
+#include "frontend.h"
 #include "bflib_planar.h"
 #include "bflib_vidraw.h"
 #include "bflib_sound.h"
@@ -278,6 +280,14 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
     {
         if (world_mode_active() && world_seek_item(thing))
             return thing_revealed(thing,plyr_idx);
+        const PlayerNumber reward = world_reward_owner(thing);
+        if (reward != PLAYER_NONE)
+        {
+            const PlayerNumber ground = slabmap_owner(get_slabmap_thing_is_on(thing));
+            return reward == plyr_idx && !thing_is_dragged_or_pulled(thing) && !thing_is_picked_up(thing) &&
+                (ground == plyr_idx || players_are_mutual_allies(plyr_idx, ground)) &&
+                subtile_revealed(thing->mappos.x.stl.num, thing->mappos.y.stl.num, plyr_idx);
+        }
         if (world_mode_active() && world_keepsake_gem_grade(thing) > 0)
         {
             if (thing_is_dragged_or_pulled(thing) || thing_is_picked_up(thing) || world_boss_blocks_pickup(thing, plyr_idx))
@@ -746,6 +756,39 @@ void remove_thing_from_limbo(struct Thing *thing)
     place_thing_in_mapwho(thing);
 }
 
+static void draw_gripped_creature(struct Thing *held, int32_t cursor_x, int32_t cursor_y,
+    long spr, long frame, long size, float scale)
+{
+    struct PickedUpOffset *pickoffs = get_creature_picked_up_offset(held);
+    const int32_t inputpos_x = cursor_x + scale_ui_value(pickoffs->delta_x*scale);
+    const int32_t inputpos_y = cursor_y + scale_ui_value(pickoffs->delta_y*scale);
+    struct CreatureModelConfig* crconf = creature_stats_get(held->model);
+    if (crconf->transparency_flags == TRF_Transpar_8)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR8);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    else if (crconf->transparency_flags == TRF_Transpar_4)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR4);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    else if (crconf->transparency_flags == TRF_Transpar_Alpha)
+    {
+        EngineSpriteDrawUsingAlpha = 1;
+        RendererAddDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    else if (world_creature_skin_remap(held, 32) != NULL)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_REMAP); /* endless: the Sahuagin's blue-grey skin */
+        lbSpriteReMapPtr = (unsigned char *)world_creature_skin_remap(held, 32);
+    }
+    if (!creature_model_draw_held(held, inputpos_x / pixel_size, inputpos_y / pixel_size, size))
+        draw_held_creature_sprite(held, inputpos_x / pixel_size, inputpos_y / pixel_size,
+                (unsigned short)spr, (unsigned char)frame, size);
+}
+
 /** A joined game: the Hand as this machine predicts it right after a pick-up or a drop (world_hand_predict.c), drawn as
  *  the real Hand draws a held creature (or an empty Hand). False: draw the real Hand. */
 static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const struct UserState *ustate,
@@ -785,34 +828,7 @@ static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const s
         return true;
     }
     age_ms -= WORLD_HAND_PREDICT_GRAB_MS; /* (the hold's animation from its start) */
-    struct PickedUpOffset *pickoffs = get_creature_picked_up_offset(held);
-    const int32_t inputpos_x = cursor_x + scale_ui_value(pickoffs->delta_x*global_hand_scale);
-    const int32_t inputpos_y = cursor_y + scale_ui_value(pickoffs->delta_y*global_hand_scale);
-    struct CreatureModelConfig* crconf = creature_stats_get(held->model);
-    if (crconf->transparency_flags == TRF_Transpar_8)
-    {
-        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR8);
-        RendererClearDrawFlags(Lb_SPRITE_REMAP);
-    }
-    else if (crconf->transparency_flags == TRF_Transpar_4)
-    {
-        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR4);
-        RendererClearDrawFlags(Lb_SPRITE_REMAP);
-    }
-    else if (crconf->transparency_flags == TRF_Transpar_Alpha)
-    {
-        EngineSpriteDrawUsingAlpha = 1;
-        RendererAddDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
-        RendererClearDrawFlags(Lb_SPRITE_REMAP);
-    }
-    else if (world_creature_skin_remap(held, 32) != NULL)
-    {
-        RendererAddDrawFlags(Lb_SPRITE_REMAP); /* endless: the Sahuagin's blue-grey skin */
-        lbSpriteReMapPtr = (unsigned char *)world_creature_skin_remap(held, 32);
-    }
-    if (!creature_model_draw_held(held, inputpos_x / pixel_size, inputpos_y / pixel_size, size))
-        draw_held_creature_sprite(held, inputpos_x / pixel_size, inputpos_y / pixel_size,
-                (unsigned short)spr, (unsigned char)frame, size);
+    draw_gripped_creature(held,cursor_x,cursor_y,spr,frame,size,global_hand_scale);
     RendererSetDrawFlags(observer_watched_cursor_draw_flags());
     EngineSpriteDrawUsingAlpha = 0;
     /* the Hand closed round it (the stock hold, played once) */
@@ -860,6 +876,54 @@ static unsigned char *allied_hand_remap(PlayerNumber owner)
     row->remap[0] = 0x80 + slot; /* transparent index distinguishes similar palette tables */
     sprite_recolour_register_rgb(row->remap,mask,row->rgb);
     return row->remap;
+}
+
+/* Keep the collection on screen even when the pointer is against an edge.
+ * Held objects do not contribute to the creature count. */
+static int draw_allied_creatures(const struct Dungeon *d, int x, int y, int size, int cell, int *icons)
+{
+    ThingModel models[MAX_THINGS_IN_HAND];
+    int count = 0;
+    for (int i=0; i<min(d->num_things_in_hand,MAX_THINGS_IN_HAND); ++i) {
+        struct Thing *t = thing_get(d->things_in_hand[i]);
+        if (thing_exists(t) && thing_is_creature(t) && (t->alloc_flags & TAlF_IsInLimbo))
+            models[count++] = t->model;
+    }
+    if (!count) return 0;
+    const int cols = min(8,count), rows = (count+cols-1)/cols;
+    const int width = (cols+2)*cell;
+    /* Only position follows the Hand. Above its knuckles, or beside it
+     * when there isn't enough room between the cursor and the top edge. */
+    int left = x+size/2-cols*cell/2, top = y-size*4/5-rows*cell;
+    if (top<0) {
+        left = x+size+cell/2;
+        if (left+width>MyScreenWidth) left = x-size/2-width;
+        top = y;
+    }
+    left = clamp(left,0,MyScreenWidth-width);
+    top = clamp(top,0,MyScreenHeight-rows*cell);
+    for (int i=0; i<count; ++i) {
+        /* The tiny Hand symbols have wide transparent borders. Use the
+         * creature panel portraits so the face fills its HUD slot. */
+        const long portrait = get_creature_model_graphics(models[i],CGI_QuerySymbol);
+        const struct TbSprite *icon = portrait>0 ? get_button_sprite_for_player(portrait,my_player_number) : NULL;
+        if (!icon || !icon->SWidth || !icon->SHeight) {
+            const long symbol = get_creature_model_graphics(models[i],CGI_HandSymbol);
+            if (symbol<=0) continue;
+            icon = get_panel_sprite(symbol);
+        }
+        if (!icon || !icon->SWidth || !icon->SHeight) continue;
+        const int w = max(1,icon->SWidth), h = max(1,icon->SHeight);
+        const int dw = max(1,(cell-2)*w/max(w,h)), dh = max(1,(cell-2)*h/max(w,h));
+        LbSpriteDrawScaled(left+(i%cols)*cell+(cell-dw)/2,top+(i/cols)*cell+(cell-dh)/2,icon,dw,dh);
+        ++*icons;
+    }
+    const struct TbSpriteSheet *font = lbFontPtr;
+    LbTextSetFont(winfont);
+    const int units = max(1,16*cell/max(1,LbTextLineHeight()));
+    LbTextDrawResizedFmt(left+cols*cell+cell/8,top,units,"%d",count);
+    LbTextSetFont(font);
+    return count;
 }
 
 void draw_allied_hands(void)
@@ -913,17 +977,35 @@ void draw_allied_hands(void)
         const TbDrawFlagsMask flags = RendererGetDrawFlags();
         unsigned char *remap = allied_hand_remap(p);
         if (!remap) continue;
+        const long size = scale_ui_value(64 * ally_hand_scale);
+        const struct Dungeon *d = get_dungeon(p);
+        struct Thing *held = get_first_thing_in_power_hand(player);
+        const TbBool creature = d->num_things_in_hand && thing_exists(held) && thing_is_creature(held) &&
+            (held->alloc_flags & TAlF_IsInLimbo);
+        if (creature) {
+            RendererSetDrawFlags(0);
+            if (creature_under_spell_effect(held,CSAfF_Chicken))
+                RendererSubmitKeeperHandSprite((x+scale_ui_value(11*ally_hand_scale))/pixel_size,
+                    (y+scale_ui_value(56*ally_hand_scale))/pixel_size,held->anim_sprite,0,held->current_frame,size,0);
+            else
+                draw_gripped_creature(held,x,y,held->anim_sprite,held->current_frame,size,ally_hand_scale);
+            EngineSpriteDrawUsingAlpha = 0;
+        }
         lbSpriteReMapPtr = remap;
         RendererSetDrawFlags(Lb_SPRITE_REMAP);
         /* Scale the hotspot offsets with the sprite so the fingertip stays on the same tile. */
-        const long size = scale_ui_value(64 * ally_hand_scale);
         RendererSubmitKeeperHandSprite(x + scale_ui_value(60 * ally_hand_scale),
             y + scale_ui_value((pose == HndA_Hold ? 6 : 40) * ally_hand_scale),
             anim,0,frame,size,Lb_SPRITE_REMAP);
-        if (world_ruletest_on())
-            world_ruletest_allied_hand(p,x,y,size,lbSpriteReMapPtr);
-        RendererSetDrawFlags(flags);
         lbSpriteReMapPtr = saved;
+        RendererSetDrawFlags(0);
+        int icons = 0;
+        /* Use the same unit as other HUD symbols, independent of either Hand slider. */
+        const int cell = clamp(scale_ui_value(40),24,min(MyScreenWidth,MyScreenHeight)/10);
+        const int count = draw_allied_creatures(d,x,y,size,cell,&icons);
+        if (world_ruletest_on())
+            world_ruletest_allied_hand(p,x,y,size,remap,creature,count,icons,cell);
+        RendererSetDrawFlags(flags);
     }
 }
 

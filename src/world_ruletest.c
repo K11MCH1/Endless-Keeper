@@ -62,6 +62,7 @@
 #include "power_hand.h"
 #include "power_process.h"
 #include "map_events.h"
+#include "frontmenu_ingame_evnt.h"
 #include "net_state.h"
 #include "net_playout.h"
 #include "packets.h"
@@ -6828,6 +6829,29 @@ static void rt_keepsakes_server(void)
             int taken=thing_exists(item) && use_power_hand(h,at.x.stl.num,at.y.stl.num,item->index)==Lb_SUCCESS;
             rt_check("claim",blocked && taken && world_keepsake_count(h)==before+1,
                 "unclaimed blocked %d, claimed taken %d",blocked,taken);
+            const PlayerNumber other=h==0 ? 1:0;
+            struct Thing *gem=world_keepsake_drop(1,&at,"target test");
+            world_reward_assign(gem,other);
+            const TbBool guarded=thing_exists(gem) && gem->owner==other && world_reward_owner(gem)==other &&
+                !can_thing_be_picked_up_by_player(gem,h) && !world_keepsake_take(h,gem) &&
+                !thing_can_be_picked_to_place_in_player_room_of_role(gem,h,RoRoF_GoldStorage,TngFRPickF_Default);
+            if (thing_exists(gem)) delete_thing_structure(gem,0);
+            struct Thing *raider=create_creature(&at,get_id(creature_desc,"ARCHER"),PLAYER_GOOD);
+            TbBool assigned=false;
+            if (thing_exists(raider)) {
+                struct CreatureControl *cc=creature_control_get_from_thing(raider);
+                cc->party.original_objective=CHeroTsk_AttackEnemies;
+                cc->party.target_plyr_idx=other;
+                world_progress_raid(other,1,0,1);
+                world_progress_creature_died(raider);
+                struct Thing *book=thing_get(get_list_for_thing_class(TCls_Object)->index);
+                assigned=thing_exists(book) && book->model==world_progress_book_model() && book->owner==other &&
+                    world_reward_owner(book)==other && !can_thing_be_picked_up_by_player(book,h) &&
+                    !thing_can_be_picked_to_place_in_player_room_of_role(book,h,RoRoF_PowersStorage,TngFRPickF_Default);
+                if (assigned) delete_thing_structure(book,0);
+                delete_thing_structure(raider,0);
+            }
+            rt_check("rewards",guarded && assigned,"gem protected %d, raider book targets second keeper %d",guarded,assigned);
         }
         /* a gem on the keeper's ground: an Imp carries it to a Treasury, into the Inventory */
         rt_room_beside_heart(h, "TREASURE", 1);
@@ -9968,12 +9992,8 @@ static void rt_migrate_server(void)
 }
 
 /******************************************************************************/
-/* Computer Assist keeps Imprison and Flee (2026-12-17, a player's report: "looks like the Computer Assist disables it
-   even if Imprison Automation is enabled in Options"; the user: "Make it so that Computer Assists do not disable
-   Imprison and Flee Automation if they are enabled"). Computer Assist "Move Only" (the only kind with the computer's
-   prison check); the keeper has no Prison, so the prison check
-   (keepcompp.cfg Prison1: off below 2 prisoners' room) wants Imprison off; with the assist on for 1,500 turns, Imprison
-   and Flee stay on. */
+/* Move Only runs the stock Prison1 check. Exercise both directions, starting with
+   the joining player's actual defaults and then switching both off with a Prison. */
 
 #define RT_AI_AT 200
 #define RT_AI_WATCH 1500
@@ -10143,6 +10163,41 @@ static void rt_assistplan_server(void)
     }
 }
 
+static void rt_book_room(PlayerNumber p, int x, int y, RoomKind kind, int side);
+
+/* The game drives Options through KFX_GAME_MENU. Check the world's copy
+   after each edit, including edits made while the menu pauses the game. */
+static void rt_assistoptions_server(void)
+{
+    static int next;
+    const PlayerNumber h = rt_human();
+    if (h < 0 || player_is_placeholder(get_player(h)))
+        return;
+    struct Dungeon *d = get_players_num_dungeon(h);
+    if (dungeon_invalid(d) || !(d->creature_tendencies & CrTend_Chosen))
+        return;
+    const int value = d->creature_tendencies & (CrTend_Imprison | CrTend_Flee);
+    if (!next)
+    {
+        set_autopilot_type(h, 4);
+        if (!(d->computer_enabled & 1))
+            toggle_computer_player(h);
+        rt_check("start", value == 0 && (d->computer_enabled & 1), "Move Only, initial choices %d", value);
+        next = 1;
+        return;
+    }
+    static const int expected[] = {0, CrTend_Imprison, CrTend_Imprison | CrTend_Flee, CrTend_Flee, 0};
+    static const char *const checks[] = {"start", "imprison", "both", "flee", "neither"};
+    if (value == expected[next-1])
+        return;
+    rt_check(checks[next], value == expected[next] && (d->computer_enabled & 1),
+        "server has %d, expected %d with Assist on", value, expected[next]);
+    if (value != expected[next] || next == 4)
+        rt_done();
+    else
+        next++;
+}
+
 static void rt_assistimp_server(void)
 {
     const PlayerNumber h = rt_human();
@@ -10155,8 +10210,8 @@ static void rt_assistimp_server(void)
         return;
     if (t == RT_AI_AT)
     {
-        set_creature_tendencies(player, CrTend_Imprison, true);
-        set_creature_tendencies(player, CrTend_Flee, true);
+        rt_check("defaults", player_creature_tends_to(h, CrTend_Imprison) && player_creature_tends_to(h, CrTend_Flee),
+            "the new Keeper received both enabled options from the joining player");
         /* Move Only: of the four kinds the only one with the prison check (keepcompp.cfg computer9, Prison1) */
         set_autopilot_type(h, 4);
         if ((dungeon->computer_enabled & 0x01) == 0)
@@ -10168,6 +10223,31 @@ static void rt_assistimp_server(void)
     }
     if ((t <= RT_AI_AT) || ((t % 10) != 0))
         return;
+    if (t > RT_AI_AT + RT_AI_WATCH)
+    {
+        if (t < RT_AI_AT + RT_AI_WATCH + 900)
+            return;
+        const unsigned long attempts = computer_prison_tendency_kept() - rai.kept0;
+        rt_check("prison", attempts > 0 && !player_creature_tends_to(h, CrTend_Imprison),
+            "Imprison stayed off with a Prison through %lu attempts to enable it", attempts);
+        rt_check("flee_off", !player_creature_tends_to(h, CrTend_Flee), "Flee stayed off");
+
+        /* Exercise the other computer-controlled human seat without
+           disconnecting the test client. */
+        const unsigned int flags = player->allocflags;
+        const unsigned char choices = dungeon->creature_tendencies;
+        const TbBool away = world_caretaker_start(h);
+        if (away)
+        {
+            game_action(h, GA_SetTendencies, 0, 0, 0, CrTend_Imprison | CrTend_Flee, 0);
+            world_caretaker_end(h);
+            player->allocflags = flags;
+            toggle_computer_player(h);
+        }
+        rt_check("caretaker", away && dungeon->creature_tendencies == choices, "caretaker kept both choices");
+        rt_done();
+        return;
+    }
     rai.samples++;
     if ((dungeon->creature_tendencies & CrTend_Imprison) == 0)
     {
@@ -10185,7 +10265,26 @@ static void rt_assistimp_server(void)
     rt_check("assist_wanted_off", wanted > 0, "the computer's prison check wanted Imprison off %lu times (no Prison)", wanted);
     rt_check("imprison_kept", rai.imprison_off == 0, "Imprison was off in %d of %d looks", rai.imprison_off, rai.samples);
     rt_check("flee_kept", rai.flee_off == 0, "Flee was off in %d of %d looks", rai.flee_off, rai.samples);
-    rt_done();
+
+    MapSlabCoord x, y;
+    if (!rt_heart_slab(h, &x, &y)) { rt_check("heart", false, "no Heart"); rt_done(); return; }
+    rt_book_room(h, x+3, y-1, RoK_PRISON, 3);
+    toggle_creature_tendencies(player, CrTend_Imprison);
+    const unsigned char selected = dungeon->creature_tendencies;
+    TbBool preserved = true;
+    for (int mode = 1; mode <= COMPUTER_ASSIST_TYPES_COUNT; mode++)
+    {
+        set_autopilot_type(h, mode);
+        game_action(h, GA_SetTendencies, 0, 0, 0, CrTend_Imprison, 0);
+        if (dungeon->creature_tendencies != selected)
+            preserved = false;
+    }
+    rt_check("presets", preserved && (selected & (CrTend_Imprison | CrTend_Flee)) == CrTend_Flee,
+        "all four presets kept Imprison off and Flee on");
+    /* Isolate the scheduled prison check from any failed preset check. */
+    set_creature_tendencies(player, CrTend_Imprison, false);
+    set_creature_tendencies(player, CrTend_Flee, false);
+    rai.kept0 = computer_prison_tendency_kept();
 }
 
 /* Use the real generator, day clock, streamed pages and restored site record.
@@ -11826,6 +11925,28 @@ static void rt_allyscale(void)
     rt_done();
 }
 
+static void rt_idlewrap(void)
+{
+    if (game.play_gameturn<100) return;
+    struct Thing *t = rt_make_one(rt_human(),"SKELETON",1,2,0);
+    const GameTurn saved = game.play_gameturn;
+    const GameTurn turns[] = {32768,50845,65537};
+    int pass = 0;
+    if (thing_exists(t)) {
+        struct CreatureControl *cc = creature_control_get_from_thing(t);
+        for (int i=0; i<3; ++i) {
+            game.play_gameturn = turns[i];
+            cc->countdown = (short)(turns[i]-1);
+            const int wander = creature_cannot_find_anything_to_do(t);
+            cc->countdown = (short)(turns[i]-128);
+            if (wander==1 && creature_cannot_find_anything_to_do(t)==0) ++pass;
+        }
+        game.play_gameturn = saved;
+    }
+    rt_check("wander",pass==3,"%d/3 late turns allow wandering then expire at 128 turns",pass);
+    rt_done();
+}
+
 static void rt_editboxes(void)
 {
     if (game.play_gameturn<100) return;
@@ -12365,8 +12486,10 @@ static void rt_trades(void)
         "sent %ld received %ld", a-other->total_money_owned, (long)d->total_money_owned-b);
     s->side[1].gold = 90;
     rt_trade_accept(s);
+    rt_check("closed", !s->active && !s->side[0].accepted && !s->side[1].accepted, "successful exchange ends session");
     rt_check("net", !s->error && a-10 == other->total_money_owned && b+10 == d->total_money_owned,
         "received %ld error %d", (long)d->total_money_owned-b, s->error);
+    s->active = 1; /* a new invitation */
     s->side[0].gold = s->side[1].gold = 100;
     rt_trade_accept(s);
     rt_check("equal", !s->error && a-10 == other->total_money_owned && b+10 == d->total_money_owned,
@@ -12375,6 +12498,7 @@ static void rt_trades(void)
     set_coords_to_slab_center(&pos, x+4, y);
     struct Thing *t = create_creature(&pos, get_id(creature_desc,"ARCHER"), q);
     if (!thing_exists(t)) { rt_check("setup", false, "Archer"); rt_done(); return; }
+    s->active = 1; /* a new invitation */
     struct WorldTradeSlot *sl = &s->side[0].slots[0];
     sl->kind = WTrK_Creature;
     sl->ref_id = t->index;
@@ -12403,7 +12527,8 @@ static void rt_trades(void)
     rt_check("limit", s->error && t->owner == q, "at limit %d error %d", d->max_creatures_attracted, s->error);
     d->max_creatures_attracted = orig;
     rt_trade_accept(s);
-    rt_check("transfer", !s->error && t->owner == p, "received by %d error %d", t->owner, s->error);
+    rt_check("transfer", !s->active && !s->error && t->owner == p, "received by %d error %d", t->owner, s->error);
+    s->active = 1; /* a new invitation */
     rt_book_room(q, x+3, y-1, RoK_PRISON, 3);
     rt_book_room(p, x-1, y+3, RoK_PRISON, 3);
     t = create_creature(&pos, get_id(creature_desc,"ARCHER"), PLAYER_NEUTRAL);
@@ -12431,7 +12556,7 @@ static void rt_trades(void)
     dest->total_capacity = capacity;
     rt_trade_accept(s);
     creature_in_prison(t);
-    rt_check("prison", !s->error && cc->work_room_id && before != cc->work_room_id &&
+    rt_check("prison", !s->active && !s->error && cc->work_room_id && before != cc->work_room_id &&
         room_get(cc->work_room_id)->owner == p && creature_is_kept_in_prison(t),
         "work room %d to %d error %d", before, cc->work_room_id, s->error);
     pmask_add(&game.world_trade.invites[p], q);
@@ -15521,9 +15646,10 @@ static void rt_migratepool_server(void)
 /* Two connected clients point at different spots by the first Heart.
  * Test the hand submitted to the renderer, including the true-colour row. */
 static GameTurn rt_hand_drawn;
-static TbBool rt_hand_blue, rt_hand_wrong;
+static TbBool rt_hand_blue, rt_hand_wrong, rt_hand_contents;
 
-void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, long size, const unsigned char *remap)
+void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, long size, const unsigned char *remap,
+    TbBool held, int count, int icons, int cell)
 {
     if (!rt_scen() || strcmp(rt_scen()->name,"allyhand")) return;
     if (owner != 1-my_player_number || !players_are_mutual_allies(owner,my_player_number))
@@ -15538,7 +15664,73 @@ void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, long size, con
                 if (rgba[4*i+2] > 160 && rgba[4*i+2] > rgba[4*i]+60) rt_hand_blue = true;
         SYNCLOG("Ally hand: viewer %d sees %d at %d,%d, blue %d",my_player_number,owner,x,y,rt_hand_blue);
     }
+    rt_hand_contents = held && count==2 && icons==2 && cell==clamp(scale_ui_value(40),24,min(MyScreenWidth,MyScreenHeight)/10);
     rt_hand_drawn = game.play_gameturn;
+}
+
+/* Two real keepers, with the normal invitation event and replicated session. */
+static void rt_tradechat_server(void)
+{
+    static GameTurn start;
+    if (!game.world_social.seats[0].online || !game.world_social.seats[1].online) return;
+    if (!start) start=game.play_gameturn;
+    const GameTurn t=game.play_gameturn-start;
+    if (t==130) world_trade_packet(0,WTrSub_Invite<<24,1);
+    if (t==200) {
+        world_trade_packet(1,WTrSub_AcceptInvite<<24,0);
+        world_trade_packet(0,WTrSub_SetGold<<24,25);
+    }
+    if (t==360) {
+        const uint32_t rev=game.world_trade.sessions[0].revision;
+        world_trade_packet(0,WTrSub_Accept<<24,rev);
+        world_trade_packet(1,WTrSub_Accept<<24,rev);
+    }
+}
+
+static void rt_tradechat_client(void)
+{
+    static GameTurn start;
+    static struct Event old;
+    const struct WorldSocial *ws=world_social_state();
+    if (!ws->seats[0].online || !ws->seats[1].online || my_player_number>1) return;
+    if (!start) start=game.play_gameturn;
+    const GameTurn t=game.play_gameturn-start;
+    const struct WorldTradeSession *s=&game.world_trade.sessions[0];
+    /* A starting objective can already be visible. It must never be
+     * replaced by a second copy of the trade request. */
+    const TbBool request_behind=my_visible_event_idx && world_trade_is_event(&game.event[my_visible_event_idx]);
+    if (t==160) {
+        for (int i=1;i<EVENTS_COUNT;++i) {
+            if (game.event[i].owner==my_player_number && world_trade_is_event(&game.event[i])) {
+                old=game.event[i];
+                activate_event_box(i);
+                break;
+            }
+        }
+        rt_check("invite",world_trade_ui_open()==(my_player_number==1) &&
+            (!my_visible_event_idx || !world_trade_is_event(&game.event[my_visible_event_idx])),
+            "recipient only, no generic event behind request");
+    }
+    if (t==230) {
+        rt_check("panel",s->active && world_trade_ui_open() && !request_behind,"offers without request");
+        lbKeyOn[KC_RETURN]=1;
+    }
+    if (t==234) {
+        rt_check("focus",(get_local_user_state()->init_flags&UsrIF_NewMPMessage)!=0,"Enter opens chat over trade");
+        snprintf(local_state.mp_message_text,PLAYER_MP_MESSAGE_LEN,"Trade test %d",my_player_number);
+    }
+    if (t==250 && getenv("KFX_TEST_LOOPBACK")) take_screenshot("scrshots/tradechat.png");
+    if (t==265) lbKeyOn[KC_RETURN]=1;
+    if (t==290)
+        rt_check("sent",!(get_local_user_state()->init_flags&UsrIF_NewMPMessage) &&
+            !local_state.mp_message_text[0] && !strncmp(local_state.mp_message_text_last,"Trade test",10) &&
+            s->active && s->side[0].gold==25 && world_trade_ui_open(),"chat sent, offer intact");
+    if (t==390) {
+        if (my_player_number==1) world_trade_event_click(&old);
+        rt_check("closed",!s->active && !world_trade_ui_open() && !request_behind,
+            "both panels closed, stale event ignored");
+        rt_done();
+    }
 }
 
 static void rt_allyhand_server(void)
@@ -15547,6 +15739,14 @@ static void rt_allyhand_server(void)
     if (!game.world_social.seats[0].online || !game.world_social.seats[1].online) return;
     if (!start) start = game.play_gameturn;
     const GameTurn t = game.play_gameturn-start;
+    if (t == 175) {
+        for (int p=0; p<2; ++p) {
+            struct Thing *imp = rt_make_one(p,"IMP",1,2,0);
+            struct Thing *troll = rt_make_one(p,"TROLL",1,-2,0);
+            if (thing_exists(imp)) place_thing_in_power_hand(imp,p);
+            if (thing_exists(troll)) place_thing_in_power_hand(troll,p);
+        }
+    }
     if (t == 150 || t == 320) {
         set_ally_with_player(0,1,t == 150);
         set_ally_with_player(1,0,t == 150);
@@ -15578,6 +15778,7 @@ static void rt_allyhand_client(void)
             rt_check("hidden",!rt_hand_drawn,"no hand before alliance");
         }
         if (t == allied+100) {
+            rt_check("contents",rt_hand_contents,"gripped creature, fixed HUD count and two hand symbols");
             rt_check("allied",team,"alliance leaves both team colours unchanged");
             rt_check("visible",rt_hand_drawn && game.play_gameturn-rt_hand_drawn < 10 && rt_hand_blue,
                 "last draw %lu blue %d",(unsigned long)rt_hand_drawn,rt_hand_blue);
@@ -15961,6 +16162,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"gatehunt",rt_gatehunt,NULL,NULL},
     {"keepercolours",NULL,rt_keepercolours,NULL},
     {"allyscale",NULL,rt_allyscale,NULL},
+    {"idlewrap",rt_idlewrap,NULL,NULL},
     {"editboxes",NULL,rt_editboxes,NULL},
     {"digpace",rt_digpace,NULL,NULL},
     {"firetroll",rt_fire_troll,NULL,NULL},
@@ -16036,6 +16238,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"assistguard",rt_assistguard_server,NULL,NULL},
     {"assistplan", rt_assistplan_server, NULL, NULL},
     {"assistimp", rt_assistimp_server, NULL, NULL},
+    {"assistoptions", rt_assistoptions_server, NULL, NULL},
     {"lairsize", rt_lairsize_server, NULL, NULL},
     {"handrange", rt_handrange_server, NULL, NULL},
     {"migrate", rt_migrate_server, NULL, NULL},
@@ -16082,6 +16285,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"earthwalk", rt_earth_walk, NULL, NULL},
     {"ghostcircle", rt_ghost_circle, NULL, NULL},
     {"digresize", rt_digresize_server, rt_digresize_client, NULL},
+    {"tradechat", rt_tradechat_server, rt_tradechat_client, NULL},
     {"allyhand", rt_allyhand_server, rt_allyhand_client, NULL},
     {"hearthome", NULL, rt_hearthome_client, NULL},
     {"shiftmark", rt_shiftmark_server, rt_shiftmark_client, NULL},

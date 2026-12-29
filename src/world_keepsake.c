@@ -42,6 +42,7 @@
 #include "world_text.h"
 #include "config_keeperfx.h"
 #include "world_keepsake.h"
+#include "world_progress.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -738,6 +739,9 @@ TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem)
         return false;
     const uint64_t seed = world_seed() ^ ((uint64_t)p << 56) ^ ((uint64_t)game.world_keepsake_found[p] << 24) ^
         (uint64_t)game.play_gameturn ^ ((uint64_t)gem->index << 40);
+    const PlayerNumber reward = world_reward_owner(gem);
+    if (reward != PLAYER_NONE && reward != p)
+        return false;
     if (!wks_add(p, grade, seed, (world_keepsake_tag(gem)>>4)&15))
     {
         SYNCLOG("Keepsakes: keeper %d's Inventory is full: the %s gem stays on the ground", (int)p,
@@ -990,6 +994,28 @@ int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[
     return n;
 }
 
+/* Dragging and floor ownership can change Thing.owner. Keep the original
+ * reward separate until collection. custom_box shares storage with gold. */
+PlayerNumber world_reward_owner(const struct Thing *item)
+{
+    if (!world_mode_active() || !thing_exists(item) || item->class_id != TCls_Object ||
+        !item->custom_box.reward_keeper || item->custom_box.reward_keeper > PLAYERS_COUNT)
+        return PLAYER_NONE;
+    if (item->model != world_progress_book_model() && !world_keepsake_gem_grade(item))
+        return PLAYER_NONE;
+    return (PlayerNumber)(item->custom_box.reward_keeper - 1);
+}
+
+void world_reward_assign(struct Thing *item, PlayerNumber target)
+{
+    if (!world_mode_active() || netstate_is_client() || !thing_exists(item) || item->class_id != TCls_Object || /* mp: server */
+        target < 0 || target >= PLAYERS_COUNT || target == game.neutral_player_num || target == PLAYER_GOOD ||
+        (item->model != world_progress_book_model() && !world_keepsake_gem_grade(item)))
+        return;
+    item->owner = target;
+    item->custom_box.reward_keeper = target + 1;
+}
+
 struct Thing *world_keepsake_drop(int grade, const struct Coord3d *pos, const char *why)
 {
     if (!world_mode_active() || netstate_is_client() || (pos == NULL)) /* mp: server */
@@ -1049,7 +1075,8 @@ void world_keepsake_raid_over(PlayerNumber p, TbBool siege, int made, int killed
     {
         struct Coord3d at = pos;
         at.y.val += (MapCoord)(k * COORD_PER_STL);
-        world_keepsake_drop(grades[k], &at, siege ? "a beaten Siege's" : "a beaten raid's");
+        struct Thing *gem = world_keepsake_drop(grades[k], &at, siege ? "a beaten Siege's" : "a beaten raid's");
+        world_reward_assign(gem, p);
     }
 }
 

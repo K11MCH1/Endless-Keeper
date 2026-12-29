@@ -220,6 +220,7 @@ enum TbPacketAction {
         PckA_WorldKeepsake,       /* endless world: the Inventory's Keepsakes (world_keepsake.c: a slot mask in par1 and par2's low byte, what in its top byte) */
         PckA_WorldDebug,          /* the debug menu (world_debug_menu.c); refused without cheats */
         PckA_UndoDigTag,          /* CTRL+Z: undo the last digging highlight mouse action */
+        PckA_WorldSetTendency,    /* Options: par1 selects Imprison or Flee, par2 is the new boolean value */
 };
 
 /** Packet flags for non-action player operation. **/

@@ -124,6 +124,9 @@ enum WksSource { WksSrc_Raid = 0, WksSrc_HeroHeart, WksSrc_Cave, WksSrc_KeeperHe
  *  Grade I only, the second Grade I and II; higher circles have independent rolls). Fills
  *  grades, returns how many (at most WKS_DROP_MAX). */
 int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[WKS_DROP_MAX]);
+/** Encounter gems and research books belong to the targeted keeper until collected. */
+void world_reward_assign(struct Thing *item, PlayerNumber target);
+PlayerNumber world_reward_owner(const struct Thing *item);
 /** Lays a gem of that grade on the floor at or near pos; why for the log. */
 struct Thing *world_keepsake_drop(int grade, const struct Coord3d *pos, const char *why);
 /** The circle a place lies in (1-9; the test switch KFX_KEEPSAKE_CIRCLE=n says n). */

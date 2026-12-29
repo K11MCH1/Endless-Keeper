@@ -228,7 +228,8 @@ void process_gameplay_chat_message(NetUserId user, const char *message, MapCoord
         replay_record_chat_message(user, message, cursor_x, cursor_y);
     PlayerNumber plyr_idx = get_net_user_player_number(user);
     struct UserState *ustate = get_user_state(user);
-    if (!user_state_invalid(ustate))
+    /* The local send closes its own line. Its delayed echo must not close a new draft. */
+    if (!user_state_invalid(ustate) && !(world_mode_active() && netstate_is_client() && user == get_local_user())) /* mp: D2 */
         ustate->init_flags &= ~UsrIF_NewMPMessage;
     if (message[0] != '\0') {
         char text[PLAYER_MP_MESSAGE_LEN];

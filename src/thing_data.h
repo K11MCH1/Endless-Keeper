@@ -152,6 +152,7 @@ struct Thing {
       struct {
         unsigned char box_kind;
         unsigned char box_circle; /* endless worlds: the circle (1-9) a research book was found in; 0 not known */
+        unsigned char reward_keeper; /* target seat + 1 on encounter Gems and books, zero on ordinary loot */
       } custom_box;
       struct {
         short belongs_to;

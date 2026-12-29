@@ -496,7 +496,7 @@ static short get_players_message_inputs(void)
     struct UserState* ustate = get_local_user_state();
     short result = true;
 
-    if (is_key_pressed(KC_RETURN, KMod_NONE)) {
+    if (is_key_pressed(KC_RETURN, KMod_NONE) || (world_mode_active() && is_key_pressed(KC_NUMPADENTER,KMod_NONE))) {
         char text[PLAYER_MP_MESSAGE_LEN];
         memcpy(text, local_state.mp_message_text, PLAYER_MP_MESSAGE_LEN);
         text[PLAYER_MP_MESSAGE_LEN - 1] = '\0';
@@ -545,6 +545,7 @@ static short get_players_message_inputs(void)
         ustate->init_flags &= ~UsrIF_NewMPMessage;
         memset(local_state.mp_message_text, 0, PLAYER_MP_MESSAGE_LEN);
         clear_key_pressed(KC_RETURN);
+        if (world_mode_active()) clear_key_pressed(KC_NUMPADENTER);
         LbStopTextInput();
     } else if (is_key_pressed(KC_ESCAPE, KMod_DONTCARE)) {
         set_players_packet_action(player, PckA_PlyrMsgClear, 0, 0, 0, 0);
@@ -3494,6 +3495,8 @@ static short get_inputs(void)
         inp_handled = get_gui_inputs(1);
     if (!inp_handled)
         inp_handled = get_global_inputs();
+    if (world_mode_active() && (get_local_user_state()->init_flags & UsrIF_NewMPMessage))
+        return true;
     if (game_is_busy_doing_gui_string_input())
       return false;
     get_screen_capture_inputs();
@@ -3581,6 +3584,27 @@ void input(void)
 
     update_mouse();
     update_key_modifiers();
+    /* While composing, the chat line owns this frame, including Enter/Escape.
+     * Pausable map actions, overlays and camera hotkeys otherwise also see it. */
+    if (world_mode_active() && (get_local_user_state()->init_flags & UsrIF_NewMPMessage) &&
+        !(game.mode_flags & MFlg_IsDemoMode) && !replay.load_enable)
+    {
+        struct Thing *creature = thing_get(get_local_user_state()->controlled_thing_idx);
+        if (get_local_view_type() == PVT_CreatureContrl && thing_exists(creature))
+            set_players_packet_position(get_local_packet(), creature->move_angle_xy, creature->move_angle_z, 0);
+        get_players_message_inputs();
+        /* Multiple keydowns can arrive in a single frame. The text reader
+         * consumes only the last one. Do not leave earlier letters held for
+         * a gameplay shortcut when Enter or Escape closes the line. */
+        for (int key=1; key<KC_MOUSE9; ++key) {
+            if (lbKeyOn[key] && key!=KC_LCONTROL && key!=KC_RCONTROL && key!=KC_LSHIFT &&
+                key!=KC_RSHIFT && key!=KC_LALT && key!=KC_RALT)
+                clear_key_pressed(key);
+        }
+        left_button_clicked = left_button_released = right_button_clicked = right_button_released = 0;
+        memset(lbKeyPressed, 0, sizeof(lbKeyPressed));
+        return;
+    }
     update_gui_layer();
 
     if ((game_is_busy_doing_gui_string_input()) && (lbInkey>0))
