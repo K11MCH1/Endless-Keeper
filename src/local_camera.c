@@ -82,6 +82,7 @@ extern float interpolate_time;
 static unsigned char get_local_user_view_type(NetUserId user);
 static int get_local_active_camera_index(void);
 static struct Camera *get_local_dungeon_camera(void);
+static void set_local_camera_destination_position(NetUserId user);
 
 TbBool local_camera_shows_user(NetUserId user)
 {
@@ -108,6 +109,14 @@ static TbBool get_packet_rotation_pivot(const struct Packet *pckt, MapCoord *x, 
     *x = pckt->pos_x;
     *y = pckt->pos_y;
     return true;
+}
+
+/* Paged camera coordinates wrap after 65535 two-unit steps. A glide moving
+   half that distance in one turn can be read as going the other way. */
+static TbBool camera_move_needs_full_position(void)
+{
+    return world_paged && local_state.camera.move_cam != NULL
+        && (abs(local_state.camera.move_delta[0]) >= UINT16_MAX || abs(local_state.camera.move_delta[1]) >= UINT16_MAX);
 }
 
 void camera_packet_set_state(struct Packet *pckt)
@@ -152,6 +161,13 @@ void camera_packet_set_state(struct Packet *pckt)
         }
         set_packet_action(pckt, PckA_BookmarkLoad, cam->mappos.x.val, cam->mappos.y.val, 0, 0);
         send_camera_jump = false;
+    }
+    /* A distant jump (e.g. H from a misplaced save) needs both full coordinates.
+       Wait for a free action slot, then let the server's PI_ZoomToPos drive the glide. */
+    else if (pckt->action == PckA_None && local_state.camera.move_cam == cam && camera_move_needs_full_position())
+    {
+        set_packet_action(pckt, PckA_ZoomToPosition, local_state.camera.move_target[0], local_state.camera.move_target[1], 0, 0);
+        local_state.camera.move_cam = NULL;
     }
 
     // Correct the dungeon camera's angle whenever the action slot is free. The local camera ignores this correction,
@@ -345,6 +361,8 @@ void init_local_cameras(struct PlayerInfo *player)
 /* one turn of a camera move to a place (move_local_camera_to_position) */
 static void step_local_camera_move(void)
 {
+    if (camera_move_needs_full_position() && get_local_user_state()->instance_num != PI_ZoomToPos)
+        return;
     local_state.camera.move_cam->velocity_x = 0;
     local_state.camera.move_cam->velocity_y = 0;
     if (view_move_camera_to_position(&local_state.camera.move_cam->mappos.x.val, &local_state.camera.move_cam->mappos.y.val,
@@ -1557,6 +1575,13 @@ static void local_instance_camera_turn(NetUserId user, TbBool started, unsigned 
        out moved here (stage 1b) it ran ahead of the director, which overwrote it; after it, the two took turns and the
        background's picture flipped between the battle and the heart for a second (2026-12-07) */
     const TbBool director = world_attract_active();
+    /* A joined client can receive several turns at once. Finish the glide
+       before its first wrapped camera packet goes back to the server. */
+    if (ended_inum == PI_ZoomToPos && camera_move_needs_full_position())
+    {
+        local_state.camera.move_cam = NULL;
+        set_local_camera_destination_position(user);
+    }
     if ((ended_inum == PI_HeartZoomOut) && (ustate->prefs[UPref_FrontView] == 0) && !director)
         set_local_camera_destination_pose(user, &ustate->dungeon_camera);
     /* an instance's last step: single player took it in the instance's last turn, which is seen here already ended

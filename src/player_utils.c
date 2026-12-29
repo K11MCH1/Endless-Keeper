@@ -1572,7 +1572,7 @@ void process_player_states(void)
             else if (ustate->view_type == PVT_CreatureContrl || ustate->view_type == PVT_CreaturePasngr)
             {
                 struct Thing* thing = thing_get(ustate->controlled_thing_idx);
-                if (thing_exists(thing)) {
+                if (thing_exists(thing) && (!world_paged || thing->creation_turn == ustate->controlled_thing_creatrn)) {
                     ustate->dungeon_camera.x = thing->mappos.x.val;
                     ustate->dungeon_camera.y = thing->mappos.y.val;
                     ustate->dungeon_camera.yaw[false] = thing->move_angle_xy;

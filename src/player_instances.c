@@ -71,6 +71,7 @@
 #include "keeperfx.hpp"
 #include "world_sword.h"
 #include "world_stream.h"
+#include "world_pages.h"
 #include "world_hand.h"
 #include "world_fill.h"
 #include "world_pentagram_hooks.h"
@@ -776,6 +777,19 @@ void process_player_instances(void)
     SYNCDBG(9,"Finished");
 }
 
+/* A corpse can disappear or its slot be reused before the exit packet arrives.
+   In a paged world process_player_states already tracked the last valid position.
+   Half the virtual subtile range is nowhere near the dungeon. */
+static void leave_missing_creature(struct UserState *ustate)
+{
+    if (!world_paged)
+    {
+        ustate->dungeon_camera.x = subtile_coord_center(game.map_subtiles_x/2);
+        ustate->dungeon_camera.y = subtile_coord_center(game.map_subtiles_y/2);
+    }
+    clear_selected_thing(ustate);
+}
+
 void leave_creature_as_controller(NetUserId user, struct Thing *thing)
 {
     /* (this machine's view and camera for the change of view: local_screen_turns, local_camera.c; 2026-12-07) */
@@ -788,15 +802,14 @@ void leave_creature_as_controller(NetUserId user, struct Thing *thing)
     const TbBool guest_hero = world_sword_may_drive(user, thing) || (world_mode_active() && (thing->owner == PLAYER_GOOD) &&
         (thing->index == ustate->controlled_thing_idx) && ((thing->alloc_flags & TAlF_IsControlled) != 0));
     if (((thing->owner != player->id_number) && (ustate->work_state != PSt_FreeCtrlDirect) && !guest_hero)
-      || (thing->index != ustate->controlled_thing_idx))
+      || (thing->index != ustate->controlled_thing_idx)
+      || (world_paged && (!thing_exists(thing) || thing->creation_turn != ustate->controlled_thing_creatrn)))
     {
         set_user_instance(user, PI_Unset, false);
         set_user_view_type(user, PVT_DungeonTop);
         set_player_lens(player->id_number, 0);
         ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
-        ustate->dungeon_camera.x = subtile_coord_center(game.map_subtiles_x/2);
-        ustate->dungeon_camera.y = subtile_coord_center(game.map_subtiles_y/2);
-        clear_selected_thing(ustate);
+        leave_missing_creature(ustate);
         return;
     }
     clear_selected_thing(ustate);
@@ -847,14 +860,13 @@ void leave_creature_as_passenger(NetUserId user, struct Thing *thing)
   struct UserState* ustate = get_user_state(user);
   SYNCDBG(7,"Starting for player %d within %s index %d",(int)player->id_number,thing_model_name(thing),(int)thing->index);
   if (((thing->owner != player->id_number) && (ustate->work_state != PSt_FreeCtrlPassngr))
-    || (thing->index != ustate->controlled_thing_idx))
+    || (thing->index != ustate->controlled_thing_idx)
+    || (world_paged && (!thing_exists(thing) || thing->creation_turn != ustate->controlled_thing_creatrn)))
   {
     set_user_instance(user, PI_Unset, false);
     set_user_view_type(user, PVT_DungeonTop);
     ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
-    ustate->dungeon_camera.x = subtile_coord_center(game.map_subtiles_x/2);
-    ustate->dungeon_camera.y = subtile_coord_center(game.map_subtiles_y/2);
-    clear_selected_thing(ustate);
+    leave_missing_creature(ustate);
     return;
   }
   set_user_view_type(user, PVT_DungeonTop);
