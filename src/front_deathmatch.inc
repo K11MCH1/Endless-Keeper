@@ -1,9 +1,10 @@
-enum { FmI_DM = 109, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack };
+enum { FmI_DM = 109, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmColours };
 /* Offline setup only. No draft, save or generator settings are modified. */
 enum { DmMaxAI = 7, DmGrid = 48 };
 static struct {
     int open, opponents, role, size;
     unsigned seed;
+    uint8_t colours[DmMaxAI + 1][3];
     char roster[80], seed_label[64], scale[48];
     unsigned char terrain[DmGrid][DmGrid];
     unsigned cached_seed;
@@ -20,10 +21,31 @@ static int dm_span(void)
     return 144 + dm.size * 48;
 }
 
+/* Shuffle once, outside painting. Adding a seat keeps the existing assignments. */
+static void dm_shuffle_colours(void)
+{
+    uint8_t order[DmMaxAI];
+    for (int i = 0; i < DmMaxAI; ++i)
+        order[i] = i + 1;
+    world_preview_colour_rgb(0, dm.colours[0]);
+    for (int i = 0; i < DmMaxAI; ++i)
+    {
+        int j = i + SDL_rand(DmMaxAI - i);
+        world_preview_colour_rgb(order[j], dm.colours[i + 1]);
+        order[j] = order[i];
+    }
+}
+
 static void dm_action(int id)
 {
     switch (id) {
-    case FmI_DM: dm.open = 1; break;
+    case FmI_DM:
+        dm.open = 1;
+        dm_shuffle_colours();
+        break;
+    case FmI_DmColours:
+        dm_shuffle_colours();
+        break;
     case FmI_DmBack: dm.open = 0; break;
     case FmI_DmLess: if (dm.opponents > 1) --dm.opponents; break;
     case FmI_DmMore: if (dm.opponents < DmMaxAI) ++dm.opponents; break;
@@ -65,8 +87,15 @@ static int dm_sample(void)
 
 static const unsigned char dm_colors[][3] = {
     {101,71,48}, {39,33,39}, {31,92,127}, {188,60,23}, {216,162,62}, {142,105,70},
-    {21,15,19}, {248,202,109}, {66,235,220}, {255,82,70}, {255,245,215}
+    {21,15,19}, {248,202,109}, {255,245,215}
 };
+
+enum { DmSeatBase = sizeof(dm_colors) / sizeof(dm_colors[0]) };
+
+static const uint8_t *dm_colour(int index)
+{
+    return index < DmSeatBase ? dm_colors[index] : dm.colours[index - DmSeatBase];
+}
 
 /* The same layout feeds the classic and modern frontends. */
 static void dm_layout(struct FmPage *p, float b)
@@ -97,10 +126,11 @@ static void dm_layout(struct FmPage *p, float b)
     DM_EL(FmK_Label,0,0,236,252,18,13,dm.seed_label);
     DM_EL(FmK_Button,FmI_DmRoll,0,256,252,30,14,dm_text("Roll new map","Generar otro mapa"));
     if (dm_sample())
-        DM_EL(FmK_DmMap,0,300,60,226,226,0,NULL);
+        DM_EL(FmK_DmMap,0,302,60,222,222,0,NULL);
     else
         DM_EL(FmK_Note,0,300,150,226,40,14,dm_text("Preview unavailable","Vista no disponible"));
-    DM_EL(FmK_Note,0,278,286,262,20,12,dm_text("Cyan = you   /   Red = AI","Turquesa = tú   /   Rojo = IA"));
+    DM_EL(FmK_Note,0,276,286,100,22,12,dm_text("You in red","Tú en rojo"));
+    DM_EL(FmK_Button,FmI_DmColours,378,286,162,23,12,dm_text("Shuffle AI colours","Sortear colores IA"));
     DM_EL(FmK_Button,FmI_DmBack,0,313,252,30,15,dm_text("Back","Volver"));
     struct FmEl *start = DM_EL(FmK_Button,0,278,313,262,30,14,dm_text("Start game (coming soon)","Iniciar partida (próximamente)"));
     if (start) start->off = 1;
@@ -124,7 +154,7 @@ static void dm_paint(struct UiCanvas *c, float x, float y, float side)
         const float cy = y+side*(0.5f+0.37f*cosf(angle));
         const float r = side*0.031f;
         dm_rect(c,cx-r*1.35f,cy-r*1.35f,cx+r*1.35f,cy+r*1.35f,6);
-        dm_rect(c,cx-r,cy-r,cx+r,cy+r,i ? 9 : 8);
-        dm_rect(c,cx-r*.4f,cy-r*.4f,cx+r*.4f,cy+r*.4f,10);
+        dm_rect(c,cx-r,cy-r,cx+r,cy+r,DmSeatBase + i);
+        dm_rect(c,cx-r*.4f,cy-r*.4f,cx+r*.4f,cy+r*.4f,8);
     }
 }

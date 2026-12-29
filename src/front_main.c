@@ -41,6 +41,7 @@
 #include "bflib_vidraw.h"
 #include "vidfade.h"
 #include "world_gen.h"
+#include "world_colours.h"
 #include "bflib_sndlib.h"
 #include "builtin_server.h"
 #include "config_keeperfx.h"
@@ -594,7 +595,7 @@ static void dm_rect(struct UiCanvas *c, float x0, float y0, float x1, float y1, 
 
 static void dm_rect(struct UiCanvas *c, float x0, float y0, float x1, float y1, int index)
 {
-    const unsigned char *rgb = dm_colors[index];
+    const unsigned char *rgb = dm_colour(index);
     const int l = (int)roundf(x0), t = (int)roundf(y0), r = (int)roundf(x1), b = (int)roundf(y1);
     if (c) {
         const UiColour col = UIC(rgb[0],rgb[1],rgb[2],255);
@@ -968,7 +969,7 @@ static void fm_click(struct GuiButton *gbtn)
     switch (id)
     {
     case FmI_DM: case FmI_DmBack: case FmI_DmLess: case FmI_DmMore:
-    case FmI_DmRole: case FmI_DmSize: case FmI_DmRoll:
+    case FmI_DmRole: case FmI_DmSize: case FmI_DmRoll: case FmI_DmColours:
         if (fm_input_is_mine()) {
             input_button = NULL;
             LbStopTextInput();
@@ -1744,6 +1745,8 @@ static void fm_paint(const struct FmPage *p)
         h = fm_hash_add(h, e, offsetof(struct FmEl, text));
         h = fm_hash_add(h, &state, sizeof(state));
         h = fm_hash_add(h, &caret, sizeof(caret));
+        if (e->kind == FmK_DmMap)
+            h = fm_hash_add(h, dm.colours, sizeof(dm.colours));
         h = fm_hash_str(h, e->text);
         h = fm_hash_str(h, e->text2);
     }
@@ -2273,6 +2276,7 @@ static struct GuiButtonInit fm_create_buttons[] = {
   FM_BTN(fm_click, 0, FmI_DmRole, fm_place),
   FM_BTN(fm_click, 0, FmI_DmSize, fm_place),
   FM_BTN(fm_click, 0, FmI_DmRoll, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmColours, fm_place),
   FM_BTN(fm_click, 0, FmI_DmBack, fm_place),
   FM_END,
 };

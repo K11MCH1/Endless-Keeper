@@ -30,6 +30,8 @@ void world_colours_test_meet(PlayerNumber plyr_idx);
 void world_colours_reset(void);
 /** The colour index this machine shows for a player (get_player_color_idx outside endless levels). */
 unsigned char world_display_colour(PlayerNumber plyr_idx);
+/** Lobby colours before player slots exist. Seat zero is local, the others follow the Keeper cycle. */
+void world_preview_colour_rgb(unsigned char seat, uint8_t rgb[3]);
 /** True-colour surfaces use the same family as indexed artwork. */
 TbBool world_display_colour_rgb(PlayerNumber plyr_idx, uint8_t *r, uint8_t *g, uint8_t *b);
 unsigned char world_display_palette_colour(PlayerNumber plyr_idx);
