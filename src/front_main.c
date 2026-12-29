@@ -38,6 +38,9 @@
 #include "bflib_inputctrl.h"
 #include "bflib_keybrd.h"
 #include "bflib_video.h"
+#include "bflib_vidraw.h"
+#include "vidfade.h"
+#include "world_gen.h"
 #include "bflib_sndlib.h"
 #include "builtin_server.h"
 #include "config_keeperfx.h"
@@ -103,7 +106,7 @@ enum FmId {
 #define FM_IDS 120
 
 enum FmPageKind { FmP_None = 0, FmP_Main, FmP_Worlds, FmP_Create, FmP_Multi };
-enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty };
+enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty, FmK_DmMap };
 
 struct FmBox {
     float x0, y0, x1, y1;
@@ -586,12 +589,31 @@ static void fm_layout_worlds(struct FmPage *p, float b)
         fm_add(p, FmK_Note, 0, c.x0, y, c.x1, y + note * u, 13.0f * u, status);
 }
 
+static void dm_rect(struct UiCanvas *c, float x0, float y0, float x1, float y1, int index);
+#include "front_deathmatch.inc"
+
+static void dm_rect(struct UiCanvas *c, float x0, float y0, float x1, float y1, int index)
+{
+    const unsigned char *rgb = dm_colors[index];
+    const int l = (int)roundf(x0), t = (int)roundf(y0), r = (int)roundf(x1), b = (int)roundf(y1);
+    if (c) {
+        const UiColour col = UIC(rgb[0],rgb[1],rgb[2],255);
+        ui_fill_rrect(c,l,t,r,b,0,col,col,false);
+    } else {
+        LbDrawBox(l,t,r-l,b-t,LbPaletteFindColour(frontend_palette,rgb[0]/4,rgb[1]/4,rgb[2]/4));
+    }
+}
+
 /** Create World: everything centred; what can't be chosen yet greyed. */
 static TbBool fm_faction_open;
 static void fm_layout_create(struct FmPage *p, float b)
 {
     if (world_rules_screen_is_open())
         return; /* (the Game Rules screen is over it: no page, its buttons put away) */
+    if (dm.open) {
+        dm_layout(p,b);
+        return;
+    }
     const float head = 34.0f, lab = 17.0f, inh = 28.0f, bh = 28.0f, cbh = 30.0f, note = 20.0f;
     const float ch = head + 12.0f + lab + inh + 10.0f + bh + 8.0f + bh + 12.0f + lab + bh + 8.0f + lab + inh + 10.0f + bh + 8.0f + bh + 16.0f + cbh + note;
     struct FmBox c;
@@ -600,7 +622,9 @@ static void fm_layout_create(struct FmPage *p, float b)
     const TbBool starting = builtin_server_starting();
     float y = c.y0;
     struct FmEl *e;
-    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, world_text("Create World"));
+    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1 - 122*u, y + head * u, 24.0f * u, world_text("Create World"));
+    e = fm_add(p, FmK_Button, FmI_DM, c.x1 - 116*u, y + 2*u, c.x1, y + 32*u, 14*u, "Deathmatch");
+    if (e) e->off = starting;
     y += (head + 12.0f) * u;
     fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, world_text("World Name"));
     y += lab * u;
@@ -760,6 +784,7 @@ static void fm_open_create(int back)
     world_rules_screen_close();
     world_game_rules_draft_reset();
     fm_faction_open = false;
+    dm.open = 0;
     fm_create_back = back;
     snprintf(fm_name, sizeof(fm_name), "%s", world_text("New World"));
     fm_seed[0] = '\0';
@@ -855,7 +880,7 @@ unsigned long front_main_preview_seed(TbBool reroll)
 
 static void fm_create(void)
 {
-    if (builtin_server_starting())
+    if (dm.open || builtin_server_starting())
         return;
     char name[sizeof(fm_name)];
     const char *s = fm_name;
@@ -942,6 +967,15 @@ static void fm_click(struct GuiButton *gbtn)
     fm_changed();
     switch (id)
     {
+    case FmI_DM: case FmI_DmBack: case FmI_DmLess: case FmI_DmMore:
+    case FmI_DmRole: case FmI_DmSize: case FmI_DmRoll:
+        if (fm_input_is_mine()) {
+            input_button = NULL;
+            LbStopTextInput();
+        }
+        fm_faction_open = false;
+        dm_action(id);
+        break;
     case FmI_Single: fm_singleplayer(); break;
     case FmI_Multi: frontend_set_state(FeSt_MP_MENU); break;
     case FmI_Options: frontend_set_state(FeSt_FEOPTIONS); break;
@@ -1149,6 +1183,15 @@ static void fm_tick(void)
     } else
     if (page == FmP_Create)
     {
+        if (dm.open) {
+            lbKeyOn[KC_RETURN] = lbKeyOn[KC_NUMPADENTER] = 0;
+            if (lbKeyOn[KC_ESCAPE] || right_button_clicked) {
+                lbKeyOn[KC_ESCAPE] = right_button_clicked = 0;
+                dm_action(FmI_DmBack);
+                fm_changed();
+            }
+            return;
+        }
         if (fm_faction_open && (lbKeyOn[KC_ESCAPE] || right_button_clicked || fm_input_is_mine()))
         {
             lbKeyOn[KC_ESCAPE] = right_button_clicked = 0;
@@ -1463,6 +1506,7 @@ static void fm_paint_classic(const struct FmPage *p)
         const TbBool hot = (state == UmS_Hot) || (state == UmS_Down);
         switch (e->kind)
         {
+        case FmK_DmMap: dm_paint(NULL,x,y,w); break;
         case FmK_Difficulty: world_difficulty_bar(NULL,NULL,x,y,w,h); break;
         case FmK_Heading:
         {
@@ -1522,6 +1566,7 @@ static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const stru
     const int state = fm_el_state(e);
     switch (e->kind)
     {
+    case FmK_DmMap: dm_paint(c,x0,y0,x1-x0); break;
     case FmK_Difficulty: world_difficulty_bar(c,st,x0,y0,x1-x0,y1-y0); break;
     case FmK_Heading:
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, e->px, 0.6f * u, x1 - x0, e->text), x0, y0, x1 - x0, y1 - y0, 1,
@@ -2222,6 +2267,13 @@ static struct GuiButtonInit fm_create_buttons[] = {
   FM_BTN(fm_click, 0, FmI_Undead, fm_place),
   FM_BTN(fm_click, 0, FmI_Type, fm_place),
   FM_BTN(fm_click, 0, FmI_Customize, fm_place),
+  FM_BTN(fm_click, 0, FmI_DM, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmLess, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmMore, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmRole, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmSize, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmRoll, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmBack, fm_place),
   FM_END,
 };
 

@@ -1,0 +1,130 @@
+enum { FmI_DM = 109, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack };
+/* Offline setup only. No draft, save or generator settings are modified. */
+enum { DmMaxAI = 7, DmGrid = 48 };
+static struct {
+    int open, opponents, role, size;
+    unsigned seed;
+    char roster[80], seed_label[64], scale[48];
+    unsigned char terrain[DmGrid][DmGrid];
+    unsigned cached_seed;
+    int cached_size;
+} dm = { .opponents = 7, .seed = 73041926 };
+
+static const char *dm_text(const char *en, const char *es)
+{
+    return install_info.lang_id == Lang_Spanish ? es : en;
+}
+
+static int dm_span(void)
+{
+    return 144 + dm.size * 48;
+}
+
+static void dm_action(int id)
+{
+    switch (id) {
+    case FmI_DM: dm.open = 1; break;
+    case FmI_DmBack: dm.open = 0; break;
+    case FmI_DmLess: if (dm.opponents > 1) --dm.opponents; break;
+    case FmI_DmMore: if (dm.opponents < DmMaxAI) ++dm.opponents; break;
+    case FmI_DmRole: dm.role = (dm.role + 1) % 3; break;
+    case FmI_DmSize: dm.size = (dm.size + 1) % 3; break;
+    case FmI_DmRoll: dm.seed = dm.seed * 1664525u + 1013904223u;
+        dm.seed = 10000000u + dm.seed % 90000000u;
+        break;
+    }
+}
+
+/* Sample the current generator's base terrain once per seed and extent.
+ * Positions are a lobby diagram, not actual structures or revealed fog. */
+static int dm_sample(void)
+{
+    if (dm.cached_seed == dm.seed && dm.cached_size == dm.size)
+        return 1;
+    struct WgWorld *world = wg_world_custom(dm.seed, WG_GENERATOR_LATEST, NULL);
+    if (!world) return 0;
+    const int step = dm_span() / DmGrid;
+    for (int y = 0; y < DmGrid; ++y)
+        for (int x = 0; x < DmGrid; ++x) {
+            const int tile = wg_terrain_at(world, 8 + (x - DmGrid/2)*step, 8 + (y - DmGrid/2)*step);
+            int index = 0;
+            switch (tile) {
+            case WgS_Rock: index = 1; break;
+            case WgS_Water: case WgS_Ice: index = 2; break;
+            case WgS_Lava: index = 3; break;
+            case WgS_Gold: case WgS_DenseGold: case WgS_Gems: index = 4; break;
+            case WgS_Path: index = 5; break;
+            }
+            dm.terrain[y][x] = index;
+        }
+    wg_world_destroy(world);
+    dm.cached_seed = dm.seed;
+    dm.cached_size = dm.size;
+    return 1;
+}
+
+static const unsigned char dm_colors[][3] = {
+    {101,71,48}, {39,33,39}, {31,92,127}, {188,60,23}, {216,162,62}, {142,105,70},
+    {21,15,19}, {248,202,109}, {66,235,220}, {255,82,70}, {255,245,215}
+};
+
+/* The same layout feeds the classic and modern frontends. */
+static void dm_layout(struct FmPage *p, float b)
+{
+    struct FmBox box;
+    float u = fm_column(&box,b,540,344);
+    u = fminf(u, (box.x1-box.x0)/540);
+    const float x = box.x0, y = (box.y0+box.y1-344*u)*0.5f;
+    p->u = u * (2.0f/3.0f);
+    const char *roles[] = {dm_text("Mixed   >","Mixto   >"), dm_text("Aggressive   >","Agresivo   >"), dm_text("Defensive   >","Defensivo   >")};
+    const char *sizes[] = {dm_text("Compact","Compacto"), dm_text("Medium","Mediano"), dm_text("Large","Grande")};
+    snprintf(dm.roster,sizeof(dm.roster),dm_text("1 player  +  %d AI","1 jugador  +  %d IA"),dm.opponents);
+    snprintf(dm.seed_label,sizeof(dm.seed_label),dm_text("Seed  %u","Semilla  %u"),dm.seed);
+    snprintf(dm.scale,sizeof(dm.scale),"%s   %d x %d   >",sizes[dm.size],dm_span(),dm_span());
+#define DM_EL(kind,id,l,t,w,h,font,txt) fm_add(p,kind,id,x+(l)*u,y+(t)*u,x+((l)+(w))*u,y+((t)+(h))*u,(font)*u,txt)
+    DM_EL(FmK_Heading,0,0,0,540,33,24,"Deathmatch");
+    DM_EL(FmK_Note,0,0,33,540,20,13,dm_text("Offline   /   Free for all   /   Fog of war","Individual   /   Todos contra todos   /   Niebla de guerra"));
+    DM_EL(FmK_Label,0,0,65,252,18,13,dm_text("Rival kingdoms","Reinos rivales"));
+    struct FmEl *less = DM_EL(FmK_Button,FmI_DmLess,0,85,40,30,18,"-");
+    if (less) less->off = dm.opponents == 1;
+    DM_EL(FmK_Label,0,40,85,172,30,16,dm.roster);
+    struct FmEl *more = DM_EL(FmK_Button,FmI_DmMore,212,85,40,30,18,"+");
+    if (more) more->off = dm.opponents == DmMaxAI;
+    DM_EL(FmK_Label,0,0,122,252,18,13,dm_text("AI style","Estilo de IA"));
+    DM_EL(FmK_Button,FmI_DmRole,0,142,252,30,15,roles[dm.role]);
+    DM_EL(FmK_Label,0,0,179,252,18,13,dm_text("Map size","Tamaño del mapa"));
+    DM_EL(FmK_Button,FmI_DmSize,0,199,252,30,15,dm.scale);
+    DM_EL(FmK_Label,0,0,236,252,18,13,dm.seed_label);
+    DM_EL(FmK_Button,FmI_DmRoll,0,256,252,30,14,dm_text("Roll new map","Generar otro mapa"));
+    if (dm_sample())
+        DM_EL(FmK_DmMap,0,300,60,226,226,0,NULL);
+    else
+        DM_EL(FmK_Note,0,300,150,226,40,14,dm_text("Preview unavailable","Vista no disponible"));
+    DM_EL(FmK_Note,0,278,286,262,20,12,dm_text("Cyan = you   /   Red = AI","Turquesa = tú   /   Rojo = IA"));
+    DM_EL(FmK_Button,FmI_DmBack,0,313,252,30,15,dm_text("Back","Volver"));
+    struct FmEl *start = DM_EL(FmK_Button,0,278,313,262,30,14,dm_text("Start game (coming soon)","Iniciar partida (próximamente)"));
+    if (start) start->off = 1;
+#undef DM_EL
+}
+
+static void dm_paint(struct UiCanvas *c, float x, float y, float side)
+{
+    const float unit = side / DmGrid;
+    dm_rect(c,x-2,y-2,x+side+2,y+side+2,7);
+    for (int row = 0; row < DmGrid; ++row) {
+        for (int i = 0, j; i < DmGrid; i = j) {
+            const int color = dm.terrain[row][i];
+            for (j = i+1; j < DmGrid && dm.terrain[row][j] == color; ++j) {}
+            dm_rect(c,x+i*unit,y+row*unit,x+j*unit,y+(row+1)*unit,color);
+        }
+    }
+    for (int i = 0; i <= dm.opponents; ++i) {
+        const float angle = 6.2831853f*i/(dm.opponents+1);
+        const float cx = x+side*(0.5f+0.37f*sinf(angle));
+        const float cy = y+side*(0.5f+0.37f*cosf(angle));
+        const float r = side*0.031f;
+        dm_rect(c,cx-r*1.35f,cy-r*1.35f,cx+r*1.35f,cy+r*1.35f,6);
+        dm_rect(c,cx-r,cy-r,cx+r,cy+r,i ? 9 : 8);
+        dm_rect(c,cx-r*.4f,cy-r*.4f,cx+r*.4f,cy+r*.4f,10);
+    }
+}
