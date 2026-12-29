@@ -312,7 +312,7 @@ static void draw_overlay_things_of_class(ThingClass tng_class, MinimapThingDraw 
 static void panel_map_draw_ring(int32_t center_x, int32_t center_y, int32_t radius, TbPixel col, int units_per_px);
 static void draw_overlay_call_to_arms(struct Thing *thing, const struct MinimapOverlay *ov)
 {
-    if (thing->owner != ov->player->id_number && dm_duel_active())
+    if (thing->owner != ov->player->id_number && dm_match_active())
         return;
     if (thing_is_picked_up(thing) || (thing->model != ObjMdl_CTAEnsign))//TODO CONFIG object model dependency, move to config
         return;
@@ -613,6 +613,24 @@ void panel_map_draw_overlay_things(int32_t units_per_px, int32_t scaled_zoom, in
     draw_overlay_things_of_class(TCls_Object, draw_overlay_spell_or_box, &ov);
     draw_overlay_expeditions(&ov, units_per_px); /* endless worlds: the Expedition spell */
     draw_line_to_heart(&ov);
+    if (dm_match_active())
+    {
+        const int r = max(3, units_per_px / 4);
+        for (int seat = 1; seat < dm_live_realms(); ++seat)
+        {
+            MapSlabCoord sx, sy;
+            if (!dm_capital_pin(seat, &sx, &sy))
+                continue;
+            MapCoord x = subtile_coord_center(slab_subtile_center(sx));
+            MapCoord y = subtile_coord_center(slab_subtile_center(sy));
+            map_to_minimap(&x, &y, ov.cam, ov.zoom);
+            if (x < -ov.basepos || y < -ov.basepos || x >= ov.basepos || y >= ov.basepos)
+                continue;
+            const TbPixel col = world_display_remembered_colour(seat, false);
+            panel_map_draw_ring(x + ov.basepos, y + ov.basepos, r, col, units_per_px);
+            panel_map_draw_ring(x + ov.basepos, y + ov.basepos, r - 1, col, units_per_px);
+        }
+    }
 }
 
 int panel_code_class(unsigned short code, PlayerNumber *owner)

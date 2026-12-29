@@ -4796,7 +4796,7 @@ TbBool world_game_menu_drag_at(long x, long y)
     return (h != NULL) && ((h->kind == GmH_Track) || (h->kind == GmH_Bar));
 }
 
-/* A duel ends for the local player even in possession or on the parchment map. */
+/* A match ends for the local player even in possession or on the parchment map. */
 static struct GmR dm_return_button(float unit)
 {
     const float cx = MyScreenWidth * 0.5f, cy = MyScreenHeight * 0.5f;
@@ -4810,7 +4810,7 @@ static float dm_result_scale(void)
 
 void dm_result_draw(void)
 {
-    const enum DmOutcome result = dm_duel_result();
+    const enum DmOutcome result = dm_match_result();
     if (result < DmO_Won || replay.load_enable)
         return;
     const TbBool spanish = install_info.lang_id == Lang_Spanish;
@@ -4834,7 +4834,7 @@ void dm_result_draw(void)
 
 TbBool dm_result_inputs(void)
 {
-    if (dm_duel_result() < DmO_Won || replay.load_enable)
+    if (dm_match_result() < DmO_Won || replay.load_enable)
         return false;
     const struct GmR button = dm_return_button(dm_result_scale());
     const TbBool clicked = left_button_clicked && gm_in(&button, GetMouseX(), GetMouseY());

@@ -2436,7 +2436,7 @@ void world_autosave(const char *why)
     world_autosave_finish(); /* (the last one, if it is still being written: this one comes after it) */
     if (!world_mode_active() || !world_menu_endless_campaign_loaded() || replay.load_enable)
         return;
-    if (dm_duel_result() >= DmO_Won)
+    if (dm_match_result() >= DmO_Won)
         return;
     if (world_attract_active())
         return; /* the launcher's background keeps nothing */
@@ -2648,7 +2648,7 @@ static void wd_yes_click(struct GuiButton *gbtn);
 
 void world_respawn_prompt_turn(void)
 {
-    if (dm_duel_active())
+    if (dm_match_active())
         return;
     if (!world_mode_active() || netstate_dedicated() || replay.load_enable || observer_is_active())
         return;

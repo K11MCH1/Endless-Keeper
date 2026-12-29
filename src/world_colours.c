@@ -9,6 +9,7 @@
 #include "pre_inc.h"
 #include "world_text.h"
 #include "world_colours.h"
+#include "world_deathmatch.h"
 
 #include <string.h>
 
@@ -109,14 +110,38 @@ static struct KeeperColour cycle_colour(int order)
     return make_colour(display_cycle[order % DISPLAY_CYCLE_LEN], order / DISPLAY_CYCLE_LEN);
 }
 
-void world_preview_colour_rgb(unsigned char seat, uint8_t rgb[3])
+/* The lobby and all live/remembered territory use one stable permutation.
+ * No Social list ordering or slot reuse can recolour a surviving kingdom. */
+static struct KeeperColour dm_colour_for_seat(int seat, unsigned seed)
 {
-    const struct KeeperColour c = seat ? cycle_colour(seat - 1) : make_colour(COLOUR_RED, 0);
+    uint8_t colours[DmMaxAI] = {COLOUR_BLUE, COLOUR_GREEN, COLOUR_YELLOW, COLOUR_ORANGE,
+        COLOUR_PURPLE, COLOUR_WHITE, COLOUR_BLACK};
+    if (seat <= 0 || seat > DmMaxAI)
+        return make_colour(COLOUR_RED, 0);
+    if (seed)
+    {
+        for (int i = DmMaxAI - 1; i > 0; --i)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            const unsigned j = (seed >> 8) % (i + 1);
+            const uint8_t swap = colours[i];
+            colours[i] = colours[j];
+            colours[j] = swap;
+        }
+    }
+    return make_colour(colours[seat - 1], 0);
+}
+
+void dm_preview_colour(int seat, unsigned seed, uint8_t rgb[3])
+{
+    const struct KeeperColour c = dm_colour_for_seat(seat, seed);
     memcpy(rgb, c.rgb, sizeof(c.rgb));
 }
 
 static struct KeeperColour keeper_colour(int32_t id)
 {
+    if (id >= 1000 && dm_match_active() && id - 1000 < dm_live_realms() - 1)
+        return dm_colour_for_seat(id - 1000 + 1, dm_live_colour_seed());
     if (id >= 1000 && id < 1000 + WORLD_MAX_KEEPERS && crown_family[id-1000])
         return make_colour(crown_family[id-1000],0);
     int order = world_social_team_index(my_player_number, id);

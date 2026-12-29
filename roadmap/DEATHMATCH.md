@@ -1,4 +1,4 @@
-# Deathmatch para Windows
+﻿# Deathmatch para Windows
 
 Los cambios de esta rama se activan únicamente en partidas DM. Se conservan las reglas, la generación, los menús y las partidas guardadas de los demás modos. El menú de DM usa una configuración propia.
 
@@ -20,11 +20,23 @@ Las pruebas de reglas están en `tests/world_gen/deathmatch_rules.c`. Queda por 
 4. Comprobar que la zona libre sigue siendo excavable tras varias noches y que no se ofrece enviar exploradores.
 5. Abrir una partida normal y confirmar que mantiene sus reglas y controles.
 
+## Fase 2 · Todos contra todos en local
+
+- El menú permite de una a siete IA. El estilo elegido se aplica al grupo. El jugador conserva el rojo y el botón de sorteo cambia los colores de los rivales.
+- La vista previa y el juego comparten la distribución de bases. Cada reino tiene portal, cuatro bloques de gemas, 13 diablillos y 40 000 de oro. El lado del mapa mide 64 casillas para dos a cuatro reinos, 96 para cinco o seis, 112 para siete y 128 para ocho.
+- Las bases se cargan desde el inicio. Los marcadores del mapa y minimapa indican la ubicación inicial sin revelar el terreno ni el ejército. Al caer un rival se retira su marcador. La IA puede buscar otro corazón aunque quede lejos.
+- La partida termina cuando cae tu corazón o cuando ya no quedan rivales vivos. El empate requiere que todos los corazones restantes caigan en el mismo turno.
+
+### Pendiente de comprobar en pantalla
+
+1. Crear una partida con siete IA. Comparar los siete marcadores y sus colores con la vista previa y comprobar la niebla.
+2. Destruir una base y comprobar que quedan seis rivales y la partida sigue. Verificar la victoria al eliminar al último y la derrota al perder el corazón propio.
+3. Iniciar un nuevo duelo y comprobar que la partida anterior no deja marcadores ni bajas.
+
 ## Siguientes fases
 
-1. Ampliar hasta ocho reinos en guerra, primero en local. Distribuir bases y recursos con distancias equilibradas, colores aleatorios distintos y marcadores de posición que respeten la niebla. Verificar que destruir una base intermedia no termine la partida.
-2. Añadir al menú selectores de criaturas, tecnologías y trampas con sus iconos, casillas individuales y opciones para marcar o desmarcar todo. Separar los eventos como día y noche, terremotos y Señor de la Tierra.
-3. Mostrar población actual y máxima, ocupación y avance en las banderas de las salas. Revisar si ya se muestran el nivel máximo de cada criatura y la experiencia restante antes de añadir indicadores.
-4. Integrar DM en el multijugador existente. Cada persona que entra sustituye a una IA hasta completar ocho reinos. Desactivar el asistente por defecto y ocultarlo durante la partida. Permitirlo solo desde la configuración de DM con una advertencia sobre la ventaja que proporciona.
+3. Añadir al menú selectores de criaturas, tecnologías y trampas con sus iconos, casillas individuales y opciones para marcar o desmarcar todo. Separar los eventos como día y noche, terremotos y Señor de la Tierra.
+4. Mostrar población actual y máxima, ocupación y avance en las banderas de las salas. Revisar si ya se muestran el nivel máximo de cada criatura y la experiencia restante antes de añadir indicadores.
+5. Integrar DM en el multijugador existente. Cada persona que entra sustituye a una IA hasta completar ocho reinos. Desactivar el asistente por defecto y ocultarlo durante la partida. Permitirlo solo desde la configuración de DM con una advertencia sobre la ventaja que proporciona.
 
 Para más adelante quedan otros mapas, facciones humanas neutrales y portales adicionales. La posible bonificación de diez criaturas por portal requiere equilibrar primero el acceso desde cada base.

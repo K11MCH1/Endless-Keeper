@@ -2724,7 +2724,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
             (int)cx, (int)cy, heroes_regraded, heroes_dropped);
     /* no heart objects: placing the heart pedestal makes the heart (a slab object) */
     gt[2] = world_prof_now();
-    if (dm_is_duel(dm_live_profile())) return true; /* No additional structures in the arena. */
+    if (dm_is_match(dm_live_profile())) return true; /* No additional structures in the arena. */
     place_books(&ch, cx, cy, cd);
     gt[3] = world_prof_now();
     decorate_rewards(&ch, cx, cy, cd);
@@ -4991,27 +4991,43 @@ static void keeper_release_slot(int k)
         wk->state = WKSt_Waiting;
 }
 
-/* Check both seats on the same turn. The regular Keeper update records a
- * defeat only every 16 turns, so also check the live seat between updates.
- * Sleeping Keepers and unallocated slots are never eliminations. */
-static void dm_check_duel(void)
+/* Registration follows the lobby, never the order in which pages load. A
+ * permanent seat index also ties the server's keeper identity to the map pin. */
+static void dm_register_keepers(void)
 {
-    static const struct DmSetup duel = { .opponents = 1 };
+    struct WgStructRef refs[DmMaxAI];
+    const struct DmArena *arena = dm_arena(dm_live_realms());
+    const int n = wg_structures_in(W.gen, W.home_x + arena->left, W.home_y + arena->top,
+        W.home_x + arena->left + arena->side - 1, W.home_y + arena->top + arena->side - 1,
+        1u << WgT_Keeper, refs, DmMaxAI);
+    for (int i = 0; i < n && i < DmMaxAI; ++i)
+        keeper_register(&refs[i]);
+}
+
+/* Check each living seat on the same turn. The regular Keeper update records
+ * defeat only every 16 turns. An unallocated slot is never an elimination. */
+static void dm_check_hearts(void)
+{
     const struct PlayerInfo *player = get_player(PLAYER0);
     if (!player_exists(player))
         return;
-    uint8_t destroyed = player->victory_state == VicS_LostLevel ? 1 : 0;
-    for (int k = 0; k < W.keeper_count; ++k)
+    const int opponents = dm_live_realms() - 1;
+    const unsigned previous = dm_eliminated();
+    unsigned destroyed = previous;
+    if (player->victory_state == VicS_LostLevel)
+        destroyed |= 1;
+    for (int k = 0; k < opponents && k < W.keeper_count; ++k)
     {
         const struct WorldKeeper *wk = &W.keepers[k];
-        if (wk->id.start_cx != 0 || wk->id.start_cy != DmEnemyChunk)
-            continue;
         if (wk->state == WKSt_Destroyed || (wk->set_up && wk->slot >= 0 &&
             get_player(wk->slot)->victory_state == VicS_LostLevel))
-            destroyed |= 2;
+            destroyed |= 1u << (k + 1);
     }
-    if (destroyed)
-        dm_duel_finish(dm_outcome(&duel, 0, destroyed));
+    if (destroyed == previous)
+        return;
+    const struct DmSetup match = { .opponents = opponents };
+    dm_record_eliminations(destroyed);
+    dm_match_finish(dm_outcome(&match, 0, destroyed));
 }
 
 static void update_keepers(void)
@@ -5038,7 +5054,7 @@ static void update_keepers(void)
         static int wake_all = -1;
         if (wake_all < 0)
             wake_all = (getenv("KFX_WORLD_WAKE") != NULL) ? 1 : 0;
-        if ((wk->state == WKSt_Passive) && wk->set_up && !wk->heart_frozen && (wake_all || dm_is_duel(dm_live_profile()) || (world_crown_colour(wk->slot) ? world_crown_awake(wk->slot) : player_near_keeper(wk))))
+        if ((wk->state == WKSt_Passive) && wk->set_up && !wk->heart_frozen && (wake_all || dm_is_match(dm_live_profile()) || (world_crown_colour(wk->slot) ? world_crown_awake(wk->slot) : player_near_keeper(wk))))
         {
             const long days_alone = (keeper_alone_since[k] > 0) ? max(0L, world_day_number() - keeper_alone_since[k]) : 0;
             wk->state = WKSt_Active;
@@ -5047,7 +5063,7 @@ static void update_keepers(void)
             if (!undead_keeper(wk->slot))
                 world_keeper_ai_woke(wk->slot, days_alone); /* its life while it slept (world_keeper_ai.c) */
         } else
-        if ((wk->state == WKSt_Active) && world_paged && !wake_all && !dm_is_duel(dm_live_profile()))
+        if ((wk->state == WKSt_Active) && world_paged && !wake_all && !dm_is_match(dm_live_profile()))
         {
             /* no human near for a long time: back to sleep, so its ground can freeze and its slot be reused */
             if ((W.keeper_last_near[k] == 0) || world_crown_awake(wk->slot) || player_near_keeper(wk))
@@ -5136,6 +5152,17 @@ int world_biome_at_engine_slab(MapSlabCoord slb_x, MapSlabCoord slb_y)
     if (!W.active || (W.gen == NULL))
         return 0;
     return wg_biome_at(W.gen, world_slab_x_of(slb_x), world_slab_y_of(slb_y));
+}
+
+/* Public start positions only. No page, creature or exploration data is read. */
+TbBool dm_capital_pin(int seat, MapSlabCoord *x, MapSlabCoord *y)
+{
+    if (!dm_match_active() || seat < 1 || seat >= dm_live_realms() || (dm_eliminated() & (1u << seat)))
+        return false;
+    const struct DmSpot spot = dm_arena(dm_live_realms())->seats[seat];
+    *x = engine_slab_x(spot.cx * WG_CHUNK + WG_CHUNK / 2);
+    *y = engine_slab_y(spot.cy * WG_CHUNK + WG_CHUNK / 2);
+    return true;
 }
 
 void world_slab_to_world(MapSlabCoord slb_x, MapSlabCoord slb_y, int64_t *wx, int64_t *wy)
@@ -5978,6 +6005,16 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
     *home_cy = floor_div(W.home_y, WORLD_CHUNK_SLABS);
     if (!world_dormant(PLAYER0) && !game.world_migration[PLAYER0].moved && !residence_waking(PLAYER0))
         cm_want(*home_cx, *home_cy, CM_HEART_RADIUS);
+    /* The arena stays simulated even when no human has explored a remote base.
+     * cm_want loads pages only. Visibility remains with each player's cm_view. */
+    if (dm_match_active())
+    {
+        const struct DmArena *arena = dm_arena(dm_live_realms());
+        const int64_t x = W.home_x + arena->left, y = W.home_y + arena->top;
+        for (int64_t cy = floor_div(y, WG_CHUNK); cy <= floor_div(y + arena->side - 1, WG_CHUNK); ++cy)
+            for (int64_t cx = floor_div(x, WG_CHUNK); cx <= floor_div(x + arena->side - 1, WG_CHUNK); ++cx)
+                cm_want(cx, cy, 0);
+    }
     residence_want();
     cm_soon_collect();
     PlayerBitFlags humans = world_human_mask();
@@ -6069,7 +6106,7 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
         const struct WorldKeeper *wk = &W.keepers[k];
         if (wk->state == WKSt_Destroyed)
             continue;
-        if ((wk->state != WKSt_Active) && !dm_is_duel(dm_live_profile()) && !player_creature_near_keeper(wk, humans))
+        if ((wk->state != WKSt_Active) && !dm_is_match(dm_live_profile()) && !player_creature_near_keeper(wk, humans))
         {
             /* a rival pair's keeper whose rival is awake: its ground loads, so that it is set up and wakes as well */
             const int j = keeper_rival_index(k);
@@ -7818,7 +7855,7 @@ static TbBool world_init_state(void)
             }
     }
     W.gen = wg_world_custom(W.seed, W.gen_version, &gen_opts);
-    if (W.gen && dm_is_duel(dm_live_profile())) wg_enable_duel(W.gen);
+    if (W.gen && dm_live_realms()) wg_enable_dm(W.gen, dm_live_realms());
     wg_defer_gem_end(W.gen);
     if ((W.gen != NULL) && (getenv("KFX_WORLD_RIVALNEAR") != NULL) && (atoi(getenv("KFX_WORLD_RIVALNEAR")) > 0))
     {
@@ -7830,7 +7867,7 @@ static TbBool world_init_state(void)
        and its own generator is the level script's stub world. The worker took ~35 MB and generated chunks nobody used
        (2026-12-09, audit 06-2). */
     const TbBool joined = network_is_active() && !network_is_host() && !replay.load_enable;
-    if ((W.gen != NULL) && !joined && !dm_is_duel(dm_live_profile()))
+    if ((W.gen != NULL) && !joined && !dm_is_match(dm_live_profile()))
         wga_start(W.seed, W.gen_version, (getenv("KFX_WORLD_RIVALNEAR") != NULL) ? atoi(getenv("KFX_WORLD_RIVALNEAR")) : 0, wg_options(W.gen));
     stamp_src_n = stamp_src_next = 0; /* (a new generator: the start's chunks kept for the stamps were another's, */
     book_starts_forget();             /* and so were the starts' nearest reward caves) */
@@ -7869,6 +7906,8 @@ void world_level_start(void)
     }
     if (!world_init_state())
         return;
+    if (dm_match_active())
+        dm_register_keepers();
     netstate_take_all_users();
     /* a network game: the other seats get their start dungeon at the first world turn; until their heart is bound
        they must not lose for having none */
@@ -7910,9 +7949,14 @@ void world_level_start(void)
                 for (int x = -CM_HEART_RADIUS; x <= CM_HEART_RADIUS; x++)
                     if (x != -CM_HEART_RADIUS || y != -CM_HEART_RADIUS)
                         wga_request((int32_t)hcx + x, (int32_t)hcy + y, true);
-        for (int64_t cy = hcy - CM_HEART_RADIUS; cy <= hcy + CM_HEART_RADIUS; cy++)
+        const struct DmArena *arena = dm_arena(dm_live_realms());
+        const int64_t left = arena ? floor_div(W.home_x + arena->left, WG_CHUNK) : hcx - CM_HEART_RADIUS;
+        const int64_t top = arena ? floor_div(W.home_y + arena->top, WG_CHUNK) : hcy - CM_HEART_RADIUS;
+        const int64_t right = arena ? floor_div(W.home_x + arena->left + arena->side - 1, WG_CHUNK) : hcx + CM_HEART_RADIUS;
+        const int64_t bottom = arena ? floor_div(W.home_y + arena->top + arena->side - 1, WG_CHUNK) : hcy + CM_HEART_RADIUS;
+        for (int64_t cy = top; cy <= bottom; cy++)
         {
-            for (int64_t cx = hcx - CM_HEART_RADIUS; cx <= hcx + CM_HEART_RADIUS; cx++)
+            for (int64_t cx = left; cx <= right; cx++)
             {
                 if (wp_create(engine_chunk_of(cx), engine_chunk_of(cy)) == NULL)
                     continue;
@@ -9401,7 +9445,7 @@ TbBool world_user_view_to_heart(void)
 
 TbBool world_seat_can_respawn(PlayerNumber p)
 {
-    if (dm_duel_active())
+    if (dm_match_active())
         return false;
     if (!W.active || !world_paged || (W.gen == NULL) || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
         return false;
@@ -15263,8 +15307,8 @@ void world_process_turn(void)
         update_portals();
         keep_essential_positions();
     }
-    if (dm_is_duel(dm_live_profile()))
-        dm_check_duel();
+    if (dm_is_match(dm_live_profile()))
+        dm_check_hearts();
     if ((game.play_gameturn % 64) == 3)
         coop_keep();
     if ((game.play_gameturn % 64) == 5)

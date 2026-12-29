@@ -29,13 +29,21 @@ struct DmSetup {
     int opponents;
     enum DmStyle style;
     enum DmSize size;
+    uint8_t colour_seed;
     uint8_t colours[DmMaxRealms][3];
 };
 
-/* Live duel state is carried by the world's existing rules snapshot. */
-TbBool dm_duel_active(void);
-enum DmOutcome dm_duel_result(void);
-void dm_duel_finish(enum DmOutcome outcome);
+void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules);
+int dm_live_realms(void);
+TbBool dm_capital_pin(int seat, MapSlabCoord *x, MapSlabCoord *y);
+int dm_live_colour_seed(void);
+unsigned dm_eliminated(void);
+void dm_record_eliminations(unsigned mask);
+
+/* Live match state is carried by the world's existing rules snapshot. */
+TbBool dm_match_active(void);
+enum DmOutcome dm_match_result(void);
+void dm_match_finish(enum DmOutcome outcome);
 
 void dm_setup_defaults(struct DmSetup *setup);
 int dm_map_span(const struct DmSetup *setup);

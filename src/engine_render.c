@@ -12987,7 +12987,7 @@ static inline TbBool iso_water_sign(const struct Thing *thing)
 static inline TbBool dm_hidden_banner(const struct Thing *thing)
 {
     return thing->class_id == TCls_Object && thing->model == ObjMdl_CTAEnsign &&
-        thing->owner != my_player_number && dm_duel_active();
+        thing->owner != my_player_number && dm_match_active();
 }
 
 static void do_map_who(short tnglist_idx)

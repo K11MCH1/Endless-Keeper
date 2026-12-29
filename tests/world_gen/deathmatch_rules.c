@@ -24,34 +24,34 @@ TbBool world_mode_active(void) { return active; }
 GameTurn get_gameturn(void) { return 0; }
 int LbSyncLog(const char *format, ...) { (void)format; return 0; }
 
-static void test_duel_result(const struct WorldGameRules *rules)
+static void test_match_result(const struct WorldGameRules *rules)
 {
     active = true;
     for (int result = DmO_Won; result <= DmO_Draw; ++result)
     {
         world_game_rules_set_next(rules);
         world_game_rules_new_world();
-        assert(dm_duel_result() == DmO_Playing);
+        assert(dm_match_result() == DmO_Playing);
         client = true;
-        dm_duel_finish(DmO_Lost);
-        assert(dm_duel_result() == DmO_Playing);
+        dm_match_finish(DmO_Lost);
+        assert(dm_match_result() == DmO_Playing);
         client = false;
-        dm_duel_finish(result);
-        dm_duel_finish(result == DmO_Won ? DmO_Lost : DmO_Won);
-        assert(dm_duel_result() == result);
+        dm_match_finish(result);
+        dm_match_finish(result == DmO_Won ? DmO_Lost : DmO_Won);
+        assert(dm_match_result() == result);
         world_game_rules_turn();
         client = true;
-        assert(dm_duel_result() == result);
+        assert(dm_match_result() == result);
         active = false;
-        assert(dm_duel_result() == DmO_Invalid);
+        assert(dm_match_result() == DmO_Invalid);
         active = true;
         client = false;
     }
     const struct WorldGameRules ordinary = {0};
     world_game_rules_set_next(&ordinary);
     world_game_rules_new_world();
-    dm_duel_finish(DmO_Won);
-    assert(dm_duel_result() == DmO_Invalid);
+    dm_match_finish(DmO_Won);
+    assert(dm_match_result() == DmO_Invalid);
     assert(!memcmp(&game.world_game_rules, &ordinary, sizeof(ordinary)));
 }
 
@@ -112,15 +112,15 @@ int main(void)
     world_game_rules_to_text(&duel, text, sizeof(text));
     struct WorldGameRules decoded;
     assert(world_game_rules_from_text(text, &decoded));
-    assert(dm_is_duel(decoded.reserved) && !dm_is_duel(before.reserved));
-    test_duel_result(&decoded);
+    assert(dm_is_match(decoded.reserved) && !dm_is_match(before.reserved));
+    test_match_result(&decoded);
     assert(world_rules_creature_cap_with_in(&decoded, 1) == 30);
     assert(world_rules_creature_cap_with_in(&decoded, 2) == 30);
     assert(world_rules_creature_cap_with_in(&before, 1) == WGR_CAP_START);
 
     struct WgWorld *world = wg_world_custom(42, WG_GENERATOR_LATEST, &decoded.generation);
     assert(world);
-    wg_enable_duel(world);
+    wg_enable_dm(world, 2);
     struct WgStructRef enemy;
     assert(wg_structures_in(world, -100, -100, 100, 100, 1u << WgT_Keeper, &enemy, 1) == 1);
     assert(enemy.heart_x == 8 && enemy.heart_y == -24);
@@ -150,7 +150,7 @@ int main(void)
     for (int side = 0; side < 2; ++side)
     {
         struct WgChunk chunk;
-        assert(wg_generate_chunk(world, 0, side ? DmEnemyChunk : 0, &chunk) == 0);
+        assert(wg_generate_chunk(world, 0, dm_arena(2)->seats[side].cy, &chunk) == 0);
         assert(chunk.thing_count == 13);
         int gems = 0, hearts = 0, portals = 0;
         for (int i = 0; i < WG_CHUNK_CELLS; ++i)

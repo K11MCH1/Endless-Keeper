@@ -113,7 +113,7 @@ static TbBool wex_player_ok(PlayerNumber p)
 /** Game state changes here (not on a joined machine, which gets the state from the server). */
 static TbBool wex_runs(void)
 {
-    return world_mode_active() && !dm_duel_active() && !netstate_is_client(); /* mp: server */
+    return world_mode_active() && !dm_match_active() && !netstate_is_client(); /* mp: server */
 }
 
 PowerKind world_expedition_power_kind(void)
@@ -452,7 +452,7 @@ TbResult world_expedition_cast_at_subtile(PlayerNumber p, MapSubtlCoord stl_x, M
 
 TbBool world_expedition_map_selected(void)
 {
-    if (!world_mode_active() || dm_duel_active())
+    if (!world_mode_active() || dm_match_active())
         return false;
     const PowerKind kind = world_expedition_power_kind();
     const struct UserState *ustate = get_local_user_state_prediction();

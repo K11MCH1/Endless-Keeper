@@ -1,17 +1,28 @@
-/** The prototype duel uses two of the pages loaded around the initial Heart. */
+/** Deathmatch layouts use chunk centres. Seat zero is the original world start. */
 #ifndef WORLD_DM_ARENA_H
 #define WORLD_DM_ARENA_H
 
 struct WgWorld;
-enum { DmArenaSide = 64, DmEnemyChunk = -2, DmDuelTag = 0xd1 };
+enum { DmArenaSide = 64, DmDuelTag = 0xd1, DmProfiles = 3, DmSeatLimit = 8 };
+struct DmSpot { int cx, cy; };
+struct DmArena {
+    int side, left, top; /* slab coordinates relative to the player's Heart */
+    struct DmSpot seats[DmSeatLimit];
+};
 
-/* WorldGameRules.reserved travels to the built-in host and survives GRL1 saves.
- * Values outside these three duel profiles retain the original world behaviour. */
-static inline int dm_is_duel(unsigned tag)
+/* GRL1 retains the original three 1v1 profiles. Each additional AI adds three more. */
+static inline int dm_realm_count(unsigned tag)
 {
-    return tag >= DmDuelTag && tag <= DmDuelTag + 2;
+    return tag >= DmDuelTag && tag < DmDuelTag + (DmSeatLimit - 1) * DmProfiles
+        ? 2 + (int)(tag - DmDuelTag) / DmProfiles : 0;
+}
+
+static inline int dm_is_match(unsigned tag)
+{
+    return dm_realm_count(tag) != 0;
 }
 
 unsigned dm_live_profile(void);
-void wg_enable_duel(struct WgWorld *world);
+const struct DmArena *dm_arena(int realms);
+void wg_enable_dm(struct WgWorld *world, int realms);
 #endif

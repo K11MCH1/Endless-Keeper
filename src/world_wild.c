@@ -2164,7 +2164,7 @@ static void wild_spawn_fire_troll_in_lava(struct WildRng *rng, const struct Wild
 
 void world_wild_turn(void)
 {
-    if (!world_mode_active() || dm_duel_active())
+    if (!world_mode_active() || dm_match_active())
         return;
     fire_troll_test_turn();
     /* the Beetles' steps and the falling-in of tunnels are spread over the second, a few each fourth turn, so that

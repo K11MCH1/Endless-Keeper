@@ -229,9 +229,18 @@ static struct WorldGameRules wgr_other;
 static struct WorldGameRules wgr_draft;  /* Create World's */
 static struct WorldGameRules wgr_next;   /* the next new world's */
 static TbBool wgr_next_set;
-/* Last unused choice in GRL1. Keep the snapshot and save layout unchanged. */
-enum { DmResultIndex = WGR_RULES - 1 };
-_Static_assert((int)WgrR_Count <= (int)DmResultIndex, "DM result overlaps a world rule");
+/* The final three unused choices travel with GRL1. A bit per AI fits in
+ * seven bits, even for the last seat. Earlier duels used only the result. */
+enum { DmOutIndex = WGR_RULES - 3, DmColourIndex, DmResultIndex };
+_Static_assert((int)WgrR_Count <= (int)DmOutIndex, "DM overlaps a world rule");
+_Static_assert((int)DmMaxRealms == (int)DmSeatLimit && (int)DmS_Count == (int)DmProfiles, "DM profile layout");
+
+void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
+{
+    *rules = setup->rules.world;
+    rules->reserved = DmDuelTag + (setup->opponents - 1) * DmProfiles + setup->style;
+    rules->v[DmColourIndex] = setup->colour_seed;
+}
 
 static struct WorldGameRules wgr_live;   /* the world's (on the machine that runs it) */
 
@@ -492,8 +501,11 @@ void world_game_rules_new_world(void)
     if (!wgr_next_set)
         return; /* (a world loaded from its save: the save's) */
     wgr_live = wgr_next;
-    if (dm_is_duel(wgr_live.reserved))
+    if (dm_is_match(wgr_live.reserved))
+    {
+        wgr_live.v[DmOutIndex] = 0;
         wgr_live.v[DmResultIndex] = DmO_Invalid;
+    }
     wgr_next_set = false;
     memset(&wgr_next, 0, sizeof(wgr_next));
     if (world_game_rules_is_default(&wgr_live))
@@ -573,26 +585,48 @@ unsigned dm_live_profile(void)
     return wgr()->reserved;
 }
 
-TbBool dm_duel_active(void)
+int dm_live_realms(void)
 {
-    return world_mode_active() && dm_is_duel(dm_live_profile());
+    return dm_realm_count(dm_live_profile());
 }
 
-enum DmOutcome dm_duel_result(void)
+int dm_live_colour_seed(void)
 {
-    if (!dm_duel_active())
+    return wgr()->v[DmColourIndex];
+}
+
+unsigned dm_eliminated(void)
+{
+    return (unsigned)wgr()->v[DmOutIndex] << 1;
+}
+
+void dm_record_eliminations(unsigned mask)
+{
+    if (!dm_match_active() || netstate_is_client())
+        return;
+    wgr_live.v[DmOutIndex] |= (mask >> 1) & 0x7f;
+}
+
+TbBool dm_match_active(void)
+{
+    return world_mode_active() && dm_is_match(dm_live_profile());
+}
+
+enum DmOutcome dm_match_result(void)
+{
+    if (!dm_match_active())
         return DmO_Invalid;
     const int result = wgr()->v[DmResultIndex];
     return (result >= DmO_Won && result <= DmO_Draw) ? result : DmO_Playing;
 }
 
-void dm_duel_finish(enum DmOutcome outcome)
+void dm_match_finish(enum DmOutcome outcome)
 {
-    if (outcome < DmO_Won || outcome > DmO_Draw || dm_duel_result() != DmO_Playing || netstate_is_client())
+    if (outcome < DmO_Won || outcome > DmO_Draw || dm_match_result() != DmO_Playing || netstate_is_client())
         return;
     wgr_live.v[DmResultIndex] = outcome;
     game.world_game_rules = wgr_live;
-    SYNCLOG("Deathmatch: duel ended, player zero outcome %d", (int)outcome);
+    SYNCLOG("Deathmatch: match ended, player zero outcome %d", (int)outcome);
 }
 
 const struct WgOptions *world_generation_options(void)
@@ -786,14 +820,14 @@ int world_rules_creatures_per_portal(void)
 
 int world_rules_creature_start(void)
 {
-    if (dm_is_duel(dm_live_profile())) return world_rules_creature_cap();
+    if (dm_is_match(dm_live_profile())) return world_rules_creature_cap();
     return min(WGR_CAP_START, world_rules_creature_cap());
 }
 
 int world_rules_creature_cap_with_in(const struct WorldGameRules *r, int portals)
 {
     const long cap = world_game_rules_number_in(r, WgrN_CreatureCap);
-    if (r && dm_is_duel(r->reserved)) return (int)cap;
+    if (r && dm_is_match(r->reserved)) return (int)cap;
     const long n = (long)WGR_CAP_START + (long)world_game_rules_number_in(r, WgrN_PerPortal) * (long)max(portals - 1, 0);
     return (int)min(n, cap);
 }

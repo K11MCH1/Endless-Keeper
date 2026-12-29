@@ -575,7 +575,7 @@ void update(void)
         return;
     }
 
-    if (!flag_is_set(game.operation_flags,GOF_Paused) && (replay.load_enable || dm_duel_result() < DmO_Won))
+    if (!flag_is_set(game.operation_flags,GOF_Paused) && (replay.load_enable || dm_match_result() < DmO_Won))
     {
         for (int i = 1; i < EVENTS_COUNT; i++) {
             game.event[i].flags &= ~EvF_BtnFalling;

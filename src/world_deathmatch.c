@@ -68,8 +68,8 @@ void dm_setup_defaults(struct DmSetup *setup)
 
 int dm_map_span(const struct DmSetup *setup)
 {
-    static const int spans[DmZ_Count] = {DmArenaSide, 192, 240};
-    return (unsigned)setup->size < DmZ_Count ? spans[setup->size] : 0;
+    const struct DmArena *arena = dm_arena(setup->opponents + 1);
+    return arena ? arena->side : 0;
 }
 
 static TbBool dm_has_seat(const struct DmSetup *setup, int seat)

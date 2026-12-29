@@ -1327,7 +1327,7 @@ int draw_overhead_call_to_arms(const struct TbRect *map_area, long block_size, P
     int n = 0;
     for (int i = 0; i < DUNGEONS_COUNT; i++)
     {
-        if (i != plyr_idx && dm_duel_active())
+        if (i != plyr_idx && dm_match_active())
             continue;
         if (player_uses_power_call_to_arms(i))
         {
@@ -1642,6 +1642,26 @@ int draw_overhead_spells(const struct TbRect *map_area, long block_size, PlayerN
     return n;
 }
 
+static void dm_draw_capitals(const struct TbRect *area, long block)
+{
+    const long r = max(4L, min(12L, block));
+    for (int seat = 1; seat < dm_live_realms(); ++seat)
+    {
+        MapSlabCoord sx, sy;
+        if (!dm_capital_pin(seat, &sx, &sy))
+            continue;
+        const long x = area->left + sx * block + block / 2;
+        const long y = area->top + sy * block + block / 2;
+        if (parchment_point_hidden(x, y))
+            continue;
+        const TbPixel colour = world_display_remembered_colour(seat, false);
+        UIRenderer_SubmitCircleOutline(x, y, r + 1, 0);
+        UIRenderer_SubmitCircleOutline(x, y, r, colour);
+        UIRenderer_SubmitCircleOutline(x, y, r - 1, colour);
+        UIRenderer_SubmitCircleOutline(x, y, 1, 31);
+    }
+}
+
 void draw_overhead_things(const struct TbRect *map_area, long block_size, PlayerNumber plyr_idx)
 {
     draw_overhead_creatures(map_area, block_size, plyr_idx);
@@ -1650,6 +1670,8 @@ void draw_overhead_things(const struct TbRect *map_area, long block_size, Player
         draw_overhead_spells(map_area, block_size, plyr_idx);
     }
     draw_overhead_traps(map_area, block_size, plyr_idx);
+    if (dm_match_active())
+        dm_draw_capitals(map_area, block_size);
 }
 
 void draw_2d_map(void)

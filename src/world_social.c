@@ -25,6 +25,7 @@
 #include <string.h>
 #include <time.h>
 #include "world_social.h"
+#include "world_deathmatch.h"
 #include "world_trade.h"
 #include "world_social_icons.h"
 #include "bflib_basics.h"
@@ -564,6 +565,8 @@ TbBool world_social_net_notice(const char *text)
 
 static void ws_befriend(PlayerNumber a, PlayerNumber b)
 {
+    if (dm_match_active())
+        return;
     if ((a < 0) || (b < 0) || (a >= PLAYERS_MAX) || (b >= PLAYERS_MAX))
         return;
     pmask_add(&WS.seats[a].friends, b);

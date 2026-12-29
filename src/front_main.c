@@ -970,7 +970,7 @@ static void fm_click(struct GuiButton *gbtn)
     switch (id)
     {
     case FmI_DmStart:
-        dm_start_duel();
+        dm_start_match();
         break;
     case FmI_DM: case FmI_DmBack: case FmI_DmLess: case FmI_DmMore:
     case FmI_DmRole: case FmI_DmSize: case FmI_DmRoll: case FmI_DmColours:

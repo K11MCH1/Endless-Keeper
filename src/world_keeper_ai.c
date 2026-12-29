@@ -114,6 +114,7 @@
 #include "world_undead.h"
 #include "world_game_rules.h"
 #include "world_dm_arena.h"
+#include "world_deathmatch.h"
 #include "world_crowns.h"
 #include "post_inc.h"
 
@@ -2769,8 +2770,12 @@ static void kai_init(PlayerNumber p, uint32_t id_hash)
     ks->used = 1;
     ks->target = -1;
     ks->personality = (uint8_t)kai_personality_of(id_hash);
-    if (dm_live_profile() == DmDuelTag + 1) ks->personality = KaiP_Warlord;
-    if (dm_live_profile() == DmDuelTag + 2) ks->personality = KaiP_Turtle;
+    if (dm_is_match(dm_live_profile()))
+    {
+        const int style = (dm_live_profile() - DmDuelTag) % DmProfiles;
+        if (style == DmS_Aggressive) ks->personality = KaiP_Warlord;
+        if (style == DmS_Defensive) ks->personality = KaiP_Turtle;
+    }
     memset(kai_set_side[p], 0, sizeof(kai_set_side[p]));
     SYNCLOG("Keeper AI: player %d is %s", (int)p, kai_traits[ks->personality].name);
 }
@@ -3806,6 +3811,28 @@ static void kai_think_stance(PlayerNumber p, struct Computer2 *comp, struct KaiS
         {
             target = o;
             target_near = weight;
+        }
+    }
+    /* Once neighbours fall, the next opponent can lie outside the normal
+     * contact radius. The AI knows the same starting Heart pins as the player. */
+    if (target < 0 && dm_match_active())
+    {
+        long best = LONG_MAX;
+        for (PlayerNumber o = 0; o < PLAYERS_COUNT; ++o)
+        {
+            if (o == PLAYER_GOOD || !kai_enemy(p, o) || get_player(o)->victory_state == VicS_LostLevel)
+                continue;
+            const struct Thing *other = find_players_dungeon_heart(o);
+            if (!thing_exists(other))
+                continue;
+            const long distance = kai_dist2(&other->mappos, &heart);
+            if (distance < best)
+            {
+                best = distance;
+                target = o;
+                v.near_d2[o] = distance;
+                v.near_pos[o] = other->mappos;
+            }
         }
     }
     if (target < 0)
