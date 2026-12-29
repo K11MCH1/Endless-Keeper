@@ -94,6 +94,7 @@
 #include "world_misdeeds.h"
 #include "world_inventory.h"
 #include "world_creature_window.h"
+#include "world_deathmatch.h"
 #include "world_pentagram_hooks.h"
 #include "world_pentagram.h"
 #include "world_workshop.h"
@@ -2704,7 +2705,7 @@ static void sp_paint_query(struct UiCanvas *c, const struct UmStyle *st, const s
         const int face = q->alive[k] ? GPS_plyrsym_symbol_player_red_std_a : GPS_plyrsym_symbol_player_red_dead;
         um_icon_draw(c, get_player_colored_icon_idx(face, p), x0 + S(2.0f), y0 + S(2.0f), x0 + S(26.0f), y1 - S(2.0f), 0.9f,
             q->face_dark[k] ? 0.55f : 1.0f); /* (darkened in the blink's other half while its portal is full, as the game) */
-        if (q->show_max)
+        if (q->show_max || (p == my_player_number && dm_match_active()))
             snprintf(t, sizeof(t), "%d/%d", q->crtrs[k], q->crtrs_max[k]);
         else
             snprintf(t, sizeof(t), "%d", q->crtrs[k]);
@@ -2937,6 +2938,11 @@ static uint32_t sp_cq_hash(void)
         creature_control_invalid(cctrl) ? 0 : (int)cctrl->exp_level, creature_control_invalid(cctrl) ? 0L : (long)cctrl->exp_points,
         (long)creature_thing_exp_to_next_level(thing), (int)(5 * angr_prct / 256), (given != NULL) ? given : "",
         typing ? world_misdeeds_name_typed() : "", typing && ((LbTimerClock() / 250) & 1));
+    if (dm_match_active() && !creature_control_invalid(cctrl))
+    {
+        const struct DmExperience xp = dm_experience(thing);
+        kn += snprintf(key + kn, sizeof(key) - kn, "|%s|%s|", xp.level, xp.detail);
+    }
     for (int n = 3; (n < 13) && (kn < (int)sizeof(key) - 48); n++)
     {
         const struct GuiButton *b = sp_btn[SpR_P0 + n];
@@ -3044,6 +3050,8 @@ static void sp_paint_sweeps(struct UiCanvas *c, float x0, float x1, float y0, fl
 
 static float sp_cq_experience(const struct Thing *thing, const struct CreatureControl *ctrl)
 {
+    if (dm_match_active() && !creature_can_gain_experience(thing))
+        return 1.0f;
     const float need = (float)creature_thing_exp_to_next_level(thing) * 256.0f;
     return (need > 0.0f) ? max(0.0f, min(1.0f, (float)ctrl->exp_points / need)) : 1.0f;
 }
@@ -3108,10 +3116,23 @@ static void sp_paint_cq(struct UiCanvas *c, const struct UmStyle *st)
             sp_rect_px(SpR_P0 + 2, &x0, &y0, &x1, &y1);
             const TbBool hot = sp_hot(SpR_P0 + 2);
             um_card(c, st, x0, y0, x1, y1);
-            char lv[48];
-            snprintf(lv, sizeof(lv), world_text("Level %d"), (int)cctrl->exp_level + 1);
-            ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(14.0f), 0.0f, x1 - x0 - S(16.0f), lv), x0 + S(8.0f), y0 + S(3.0f), x1 - x0 - S(16.0f),
-                S(18.0f), 0, hot ? UM_GOLD_HI : UM_GOLD, 0.0f, !st->flat, lv);
+            if (dm_match_active())
+            {
+                const struct DmExperience xp = dm_experience(thing);
+                const float w = x1 - x0 - S(10.0f);
+                const float line = (y1 - y0 - S(12.0f)) * 0.5f;
+                ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, line, 0, w, xp.level), x0 + S(5.0f), y0, w,
+                    line, 1, hot ? UM_GOLD_HI : UM_GOLD, 0, !st->flat, xp.level);
+                ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, line, 0, w, xp.detail), x0 + S(5.0f), y0 + line, w,
+                    line, 1, UM_BRIGHT, 0, !st->flat, xp.detail);
+            }
+            else
+            {
+                char lv[48];
+                snprintf(lv, sizeof(lv), world_text("Level %d"), (int)cctrl->exp_level + 1);
+                ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(14.0f), 0.0f, x1 - x0 - S(16.0f), lv), x0 + S(8.0f), y0 + S(3.0f), x1 - x0 - S(16.0f),
+                    S(18.0f), 0, hot ? UM_GOLD_HI : UM_GOLD, 0.0f, !st->flat, lv);
+            }
             const float frac = sp_cq_experience(thing, cctrl);
             um_bar(c, st, x0 + S(8.0f), y1 - S(11.0f), x1 - S(8.0f), y1 - S(6.0f), frac);
         }
@@ -3264,8 +3285,14 @@ static void sp_draw_possession(void)
                 UIC(238, 57, 6, 255), UIC(255, 162, 32, 255), true);
             sp_paint_sweeps(c, inset, inset + fill, xp + inset, h - inset, radius, now);
         }
-        char level[48];
-        snprintf(level, sizeof(level), world_text("Level %d"), (int)ctrl->exp_level + 1);
+        char level[64];
+        if (dm_match_active())
+        {
+            const struct DmExperience info = dm_experience(thing);
+            snprintf(level, sizeof(level), "%s   %s", info.level, info.detail);
+        }
+        else
+            snprintf(level, sizeof(level), world_text("Level %d"), (int)ctrl->exp_level + 1);
         const float size = ui_text_fit(UiF_Head, S(14.0f), 0.0f, S(150.0f), level);
         const float shadow = max(1.0f, S(0.9f));
         for (int dx = -1; dx <= 1; dx++)

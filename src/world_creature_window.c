@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "world_creature_window.h"
+#include "world_deathmatch.h"
 #include "bflib_basics.h"
 #include "bflib_guibtns.h"
 #include "bflib_mouse.h"
@@ -835,6 +836,35 @@ long anger_get_creature_highest_anger_type_and_byte_percentage(struct Thing *cre
 #define CWM_ATT_ROW_G 6.0f
 #define CWM_ATT_WARN_Y (CWM_ATT_ROW_Y + 4.0f * CWM_ATT_ROW_H + 3.0f * CWM_ATT_ROW_G + 8.0f)
 
+struct DmExperience dm_experience(const struct Thing *thing)
+{
+    struct DmExperience info = {0};
+    const struct CreatureControl *ctrl = creature_control_get_from_thing(thing);
+    if (creature_control_invalid(ctrl))
+        return info;
+    const int current = ctrl->exp_level + 1;
+    const int maximum = creature_levels_count(thing);
+    const int limit = min(maximum, (int)creature_level_cap(thing));
+    const TbBool es = install_info.lang_id == Lang_Spanish;
+    snprintf(info.level, sizeof(info.level), "%s %d/%d", es ? "Nv." : "Lv.", current, maximum);
+    info.capped = !creature_can_gain_experience(thing);
+    if (info.capped)
+    {
+        if (current >= maximum)
+            snprintf(info.detail, sizeof(info.detail), "MAX");
+        else
+            snprintf(info.detail, sizeof(info.detail), "%s %d", es ? "Tope" : "Cap", limit);
+    }
+    else
+    {
+        /* Experience uses eight fractional bits. Round the remaining cost up. */
+        const int64_t need = (int64_t)creature_thing_exp_to_next_level(thing) * 256;
+        const long left = (long)((max(0LL, need - ctrl->exp_points) + 255) / 256);
+        snprintf(info.detail, sizeof(info.detail), es ? "Faltan %ld XP" : "%ld XP left", left);
+    }
+    return info;
+}
+
 /* the buttons of the table, by their place in it */
 enum CwmButton { CwmB_Ground = 0, CwmB_Mood, CwmB_Level, CwmB_Name, CwmB_Pencil, CwmB_Ability0, CwmB_Stat0 = CwmB_Ability0 + 10,
     CwmB_Sheet0 = CwmB_Stat0 + 20, CwmB_Close = CwmB_Sheet0 + 11, CwmB_Tab0, CwmB_Tab1, CwmB_Gem0,
@@ -1129,6 +1159,11 @@ static uint32_t cwm_state_hash(struct Thing *thing)
         creature_control_invalid(cctrl) ? 0L : (long)cctrl->exp_points, (long)creature_thing_exp_to_next_level(thing), (int)(5 * angr_prct / 256),
         (given != NULL) ? given : "", (cwm_btn[CwmB_Pencil] == input_button) ? world_misdeeds_name_typed() : "",
         ((LbTimerClock() / 250) & 1) && (cwm_btn[CwmB_Pencil] == input_button));
+    if (dm_match_active() && !creature_control_invalid(cctrl))
+    {
+        const struct DmExperience xp = dm_experience(thing);
+        kn += snprintf(key + kn, sizeof(key) - kn, "|%s|%s|", xp.level, xp.detail);
+    }
     kn += snprintf(key + kn, sizeof(key) - kn, "%d%d", (int)world_reincarnation_marked(thing),
         (int)world_reincarnation_enabled(my_player_number, thing));
     for (int b = 0; (b < CwmB_Count) && (kn < (int)sizeof(key) - 8); b++)
@@ -1347,13 +1382,23 @@ static void cwm_paint(struct Thing *thing, int hover)
     {
         const struct CwmRect r = cwm_rect(CwmB_Level);
         um_card(c, st, RX(r));
+        const TbBool dm = dm_match_active();
+        const struct DmExperience xp = dm ? dm_experience(thing) : (struct DmExperience){0};
         char lv[48];
-        snprintf(lv, sizeof(lv), world_text("Level %d"), (int)cctrl->exp_level + 1);
-        ui_text_box(c, UiF_Head, S(19.0f), X(r.x + 12.0f), Y(r.y + 6.0f), S(r.w - 24.0f), S(26.0f), 0, cwm_hot(CwmB_Level) ? UM_GOLD_HI : UM_GOLD,
-            0.0f, !st->flat, lv);
+        if (dm)
+            snprintf(lv, sizeof(lv), "%s", xp.level);
+        else
+            snprintf(lv, sizeof(lv), world_text("Level %d"), (int)cctrl->exp_level + 1);
+        const float title_px = dm ? ui_text_fit(UiF_Head, S(17.0f), 0, S(r.w - 24.0f), lv) : S(19.0f);
+        ui_text_box(c, UiF_Head, title_px, X(r.x + 12.0f), Y(r.y + (dm ? 1.0f : 6.0f)), S(r.w - 24.0f), S(26.0f), 0,
+            cwm_hot(CwmB_Level) ? UM_GOLD_HI : UM_GOLD, 0.0f, !st->flat, lv);
+        if (dm)
+            ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, S(13.0f), 0, S(r.w - 24.0f), xp.detail),
+                X(r.x + 12.0f), Y(r.y + 23.0f), S(r.w - 24.0f), S(18.0f), 0, UM_BRIGHT, 0, !st->flat, xp.detail);
         const long need = creature_thing_exp_to_next_level(thing) << 8;
-        const float frac = (need > 0) ? (float)min((long)cctrl->exp_points, need) / (float)need : 1.0f;
-        um_bar(c, st, X(r.x + 12.0f), Y(r.y + 40.0f), X(r.x + r.w - 12.0f), Y(r.y + 50.0f), frac);
+        const float frac = (need > 0 && !xp.capped) ? (float)min((long)cctrl->exp_points, need) / (float)need : 1.0f;
+        const float bar = dm ? 44.0f : 40.0f;
+        um_bar(c, st, X(r.x + 12.0f), Y(r.y + bar), X(r.x + r.w - 12.0f), Y(r.y + bar + 10.0f), frac);
     }
     /* the name, over its health */
     {

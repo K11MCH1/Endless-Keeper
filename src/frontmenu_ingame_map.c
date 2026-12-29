@@ -56,6 +56,8 @@
 #include <math.h>
 #include "world_stream.h"
 #include "world_deathmatch.h"
+#include "world_creature_window.h"
+#include "config_keeperfx.h"
 #include "world_daynight.h"
 #include "world_siegecamp.h"
 #include "world_pages.h"
@@ -1319,9 +1321,30 @@ void panel_map_draw_slabs(long x, long y, long units_per_px, long zoom)
  * writing into the renderer-owned pixel buffer, submit the minimap data to
  * the renderer so it appears in the frame.
  */
+static void dm_draw_population(void)
+{
+    const struct Dungeon *d = get_my_dungeon();
+    if (dungeon_invalid(d) || MapDiagonalLength < 1)
+        return;
+    char label[40];
+    snprintf(label, sizeof(label), "%s %d/%d", install_info.lang_id == Lang_Spanish ? "Pob." : "Pop.",
+        (int)d->num_active_creatrs, (int)d->max_creatures_attracted);
+    const int cap = max(8, MapDiagonalLength / 16);
+    const int pad = max(3, cap / 2);
+    const int w = min(MapDiagonalLength - 2 * pad, world_window_plain_width(label, cap));
+    const int x = PanelMapX + (MapDiagonalLength - w) / 2, y = PanelMapY + MapDiagonalLength - cap;
+    const unsigned short flags = RendererGetDrawFlags();
+    RendererSetDrawFlags(0);
+    LbDrawBox(x - pad, y - pad, w + 2 * pad, cap + 2 * pad, colours[0][0][0]);
+    world_window_plain(x, y, w, cap, 1, world_window_ink(WwI_Gold), label);
+    RendererSetDrawFlags(flags);
+}
+
 void panel_map_submit_to_renderer(void)
 {
     UIRenderer_SubmitMinimap(PanelMapX, PanelMapY, MapDiagonalLength, MapShapeStart, MapShapeEnd);
+    if (dm_match_active())
+        dm_draw_population();
     s_minimap_pixels = NULL;
 }
 /******************************************************************************/

@@ -94,6 +94,9 @@
 #include "map_data.h"
 #include "world_stream.h"
 #include "world_deathmatch.h"
+#include "world_creature_window.h"
+#include "creature_states_rsrch.h"
+#include "room_workshop.h"
 #include "kfx/LocalPerformance.h"
 #include "forest_elf_trap.h"
 #include "world_grade.h"
@@ -7403,6 +7406,75 @@ void draw_iso_only_fastview_mapwho(struct Camera *cam, struct BucketKindJontySpr
       draw_fastview_mapwho(cam, spr);
 }
 
+/* Flag bars are health, occupied space and efficiency. A library holds books
+ * and a workshop holds crates, so show their workers separately. */
+static void dm_room_numbers(int x, int y, int scale, const struct Room *room)
+{
+    const int cap = max(7, (7 * scale + 8) / 16);
+    const int line = cap + max(3, cap / 3);
+    const int pad = max(2, cap / 3);
+    const TbBool research = room_role_matches(room->kind, RoRoF_Research);
+    const TbBool workshop = room_role_matches(room->kind, RoRoF_CratesManufctr);
+    const TbBool es = install_info.lang_id == Lang_Spanish;
+    char rows[6][40];
+    int count = 0;
+    const long health = compute_room_max_health(room->slabs_count, room->efficiency);
+    if (health > 0)
+        snprintf(rows[count++], sizeof(rows[0]), "%ld%%", (long)min(100LL, 100LL * room->health / health));
+    if (room->total_capacity > 0)
+        snprintf(rows[count++], sizeof(rows[0]), "%d/%d", (int)room->used_capacity, (int)room->total_capacity);
+    snprintf(rows[count++], sizeof(rows[0]), "%d%%", (int)(100L * room->efficiency / ROOM_EFFICIENCY_MAX));
+    if (research || workshop)
+    {
+        int workers = 0;
+        for (ThingIndex i = room->creatures_list; i && workers < THINGS_COUNT; )
+        {
+            const struct CreatureControl *ctrl = creature_control_get_from_thing(thing_get(i));
+            if (!creature_control_exists(ctrl))
+                break;
+            ++workers;
+            i = ctrl->next_in_room;
+        }
+        snprintf(rows[count++], sizeof(rows[0]), "%s %d", es ? "Trab." : "Staff", workers);
+        const struct Dungeon *d = get_players_num_dungeon(room->owner);
+        if (!dungeon_invalid(d))
+        {
+            long need = 0, done = 0;
+            if (research)
+            {
+                const struct ResearchVal *value = get_players_current_research_val(room->owner);
+                if (value)
+                    need = value->req_amount;
+                done = d->research_progress >> 8;
+            }
+            else if (d->manufacture_class != TCls_Empty)
+            {
+                need = manufacture_points_required(d->manufacture_class, d->manufacture_kind);
+                done = d->manufacture_progress >> 8;
+            }
+            if (need > 0)
+                snprintf(rows[count++], sizeof(rows[0]), "%s %d%%", research ? (es ? "Inv." : "Res.") : (es ? "Fab." : "Prod."),
+                    (int)(100LL * min(done, need) / need));
+            const int progress = dm_upgrade_percent(room->owner, workshop);
+            if (progress >= 0)
+                snprintf(rows[count++], sizeof(rows[0]), "%s %d%%", es ? "Mej." : "Upg.", progress);
+        }
+    }
+    int width = 0;
+    for (int i = 0; i < count; ++i)
+        width = max(width, world_window_plain_width(rows[i], cap));
+    const int height = count * line + pad;
+    if (x + width + pad * 2 > MyScreenWidth || y + height < 0 || y >= MyScreenHeight || x < 0)
+        return;
+    RendererSetDrawFlags(0);
+    LbDrawBox(x, y, width + 2 * pad, height, colours[0][0][0]);
+    for (int i = 0; i < count; ++i)
+    {
+        const int ink = i == 0 ? WwI_Green : i == 1 ? WwI_Gold : WwI_Bright;
+        world_window_plain(x + pad, y + pad + i * line, width, cap, 1, world_window_ink(ink), rows[i]);
+    }
+}
+
 #define ROOM_FLAG_PROGRESS_BAR_WIDTH 10
 static void draw_room_flag_top(long x, long y, int units_per_px, const struct Room *room)
 {
@@ -7449,6 +7521,8 @@ static void draw_room_flag_top(long x, long y, int units_per_px, const struct Ro
     }
     bar_width = (2 * bar_empty * units_per_px + 8) / 16;
     LbDrawBox(barpos_x - bar_width, y + (24 * units_per_px + 8) / 16, bar_width, bar_height, colours[0][0][0]);
+    if (room->owner == my_player_number && dm_match_active())
+        dm_room_numbers(barpos_x + (8 * units_per_px + 8) / 16, y, units_per_px, room);
     RendererSetDrawFlags(flg_mem);
 }
 #undef ROOM_FLAG_PROGRESS_BAR_WIDTH

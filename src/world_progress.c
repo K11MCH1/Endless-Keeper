@@ -1827,6 +1827,18 @@ static const int wrl_window_spells[] = {4, 5, 6, 7, 8, 9, 10};
 static const int wrl_window_traps[] = {17, 18, 21, 19};
 static const int wrl_window_doors[] = {22, 23, 24, 25, 26};
 
+int dm_upgrade_percent(PlayerNumber player, TbBool workshop)
+{
+    const int entry = workshop ? world_workshop_focus(player) : world_level_focus(player);
+    if (entry < 0)
+        return -1;
+    const int level = wrl_level(player, entry);
+    if (level >= wrl_top_of(entry))
+        return -1;
+    const long need = wrl_need_of(player, entry, level + 1);
+    return need > 0 ? (int)(100LL * min(need, wrl_bar(player, entry)) / need) : -1;
+}
+
 int world_level_entries(PlayerNumber p, int which, struct WorldLevelEntry *out, int max_entries)
 {
     static const int *const lists[4] = {wrl_window_rooms, wrl_window_spells, wrl_window_traps, wrl_window_doors};

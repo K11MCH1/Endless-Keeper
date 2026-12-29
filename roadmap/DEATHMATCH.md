@@ -37,10 +37,19 @@ En DM individual, F9 muestra la arena y las criaturas para observar a las IA. Pu
 2. Destruir una base y comprobar que quedan seis rivales y la partida sigue. Verificar la victoria al eliminar al último y la derrota al perder el corazón propio.
 3. Iniciar un nuevo duelo y comprobar que la partida anterior no deja marcadores ni bajas.
 
-## Siguientes fases
+## Fase 3 pendiente
 
-3. Añadir al menú selectores de criaturas, tecnologías y trampas con sus iconos, casillas individuales y opciones para marcar o desmarcar todo. Separar los eventos como día y noche, terremotos y Señor de la Tierra.
-4. Mostrar población actual y máxima, ocupación y avance en las banderas de las salas. Revisar si ya se muestran el nivel máximo de cada criatura y la experiencia restante antes de añadir indicadores.
+Añadir al menú selectores de criaturas, tecnologías y trampas con sus iconos, casillas individuales y opciones para marcar o desmarcar todo. Separar los eventos como día y noche, terremotos y Señor de la Tierra.
+
+## Fase 4 · Información durante la partida
+
+- El minimapa y la pestaña de información muestran la población actual y el límite de atracción del portal.
+- Las banderas de las salas propias indican salud, capacidad usada y total cuando corresponde, y eficiencia. En la biblioteca y el taller, los trabajadores se cuentan aparte del espacio para libros y cajas. Los porcentajes de investigación, fabricación y mejora son compartidos por las salas del mismo tipo.
+- Al consultar o poseer una criatura se ven el nivel actual, el máximo de la criatura y la experiencia que falta. Si alcanza el límite de entrenamiento, se muestra el tope vigente.
+- Pendiente de revisar en pantalla en Windows.
+
+## Siguiente fase
+
 5. Integrar DM en el multijugador existente. Cada persona que entra sustituye a una IA hasta completar ocho reinos. Desactivar el asistente por defecto y ocultarlo durante la partida. Permitirlo solo desde la configuración de DM con una advertencia sobre la ventaja que proporciona.
 
 Para más adelante quedan otros mapas, facciones humanas neutrales y portales adicionales. La posible bonificación de diez criaturas por portal requiere equilibrar primero el acceso desde cada base.
