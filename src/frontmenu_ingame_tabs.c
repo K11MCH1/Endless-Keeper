@@ -93,6 +93,7 @@
 #include "world_creature_window.h"
 #include "world_workshop.h"
 #include "world_game_rules.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 #include "room_workshop.h"
 #include "world_pentagram_hooks.h"
@@ -591,6 +592,12 @@ void gui_area_progress_bar_wide(struct GuiButton *gbtn, int units_per_px, int pr
 }
 #undef BAR_FULL_WIDTH
 
+static void maintain_sell(struct GuiButton *gbtn)
+{
+    if (hh_local_allows(HH_Architect)) gbtn->flags |= LbBtnF_Enabled;
+    else gbtn->flags &= ~LbBtnF_Enabled;
+}
+
 void gui_remove_area_for_rooms(struct GuiButton *gbtn)
 {
     game.chosen_room_kind = 0;
@@ -872,7 +879,7 @@ void gui_area_spell_button(struct GuiButton *gbtn)
             draw_mastery_bar(gbtn, 1, pwkind);
         } else
         {
-            if ((pwkind == PwrK_HOLDAUDNC) && (dungeon->magic_level[pwkind] > 0)) {
+            if ((pwkind == PwrK_HOLDAUDNC || gui_hellhound_role(gbtn)) && (dungeon->magic_level[pwkind] > 0)) {
                 spr_idx = gbtn->sprite_idx + 1;
             } else {
                 // Draw a question mark over the button, to indicate it can be researched
@@ -1189,7 +1196,7 @@ void gui_area_trap_button(struct GuiButton *gbtn)
     }
     if (world_workshop_rules(my_player_number)) /* endless (2026-12-03): dark while its price isn't there */
         amount = world_trapdoor_affordable(my_player_number, manufctr->tngclass, manufctr->tngmodel) ? 1 : 0;
-    int i = gbtn->sprite_idx + (amount < 1);
+    int i = gbtn->sprite_idx + (amount < 1 || gui_hellhound_role(gbtn));
     if (gbtn->button_state_left_pressed || gbtn->button_state_right_pressed)
     {
         draw_gui_panel_sprite_rmleft(gbtn->scr_pos_x, gbtn->scr_pos_y, ps_units_per_px, i, 22);
@@ -1351,6 +1358,8 @@ void maintain_big_spell(struct GuiButton *gbtn)
         gbtn->btype_value |= LbBFeF_NoTooltip;
         gbtn->flags &= ~LbBtnF_Enabled;
     }
+    if (gui_hellhound_role(gbtn))
+        gbtn->flags &= ~LbBtnF_Enabled;
 }
 
 void maintain_room(struct GuiButton *gbtn)
@@ -1371,6 +1380,8 @@ void maintain_room(struct GuiButton *gbtn)
         gbtn->btype_value |= LbBFeF_NoTooltip;
         gbtn->flags &= ~LbBtnF_Enabled;
     }
+    if (gui_hellhound_role(gbtn))
+        gbtn->flags &= ~LbBtnF_Enabled;
 }
 
 void maintain_big_room(struct GuiButton *gbtn)
@@ -1394,6 +1405,8 @@ void maintain_big_room(struct GuiButton *gbtn)
         gbtn->btype_value |= LbBFeF_NoTooltip;
         gbtn->flags &= ~LbBtnF_Enabled;
     }
+    if (gui_hellhound_role(gbtn))
+        gbtn->flags &= ~LbBtnF_Enabled;
 }
 
 void maintain_spell(struct GuiButton *gbtn)
@@ -1407,7 +1420,10 @@ void maintain_spell(struct GuiButton *gbtn)
         gbtn->flags &= ~LbBtnF_Enabled;
     } else {
         gbtn->btype_value &= LbBFeF_IntValueMask;
-        gbtn->flags |= LbBtnF_Enabled;
+        if (hh_shared(my_player_number) && !hh_has_role(get_my_user(), hh_power_role(i, NULL)))
+            gbtn->flags &= ~LbBtnF_Enabled;
+        else
+            gbtn->flags |= LbBtnF_Enabled;
     }
 }
 
@@ -1428,6 +1444,8 @@ void maintain_trap(struct GuiButton *gbtn)
         gbtn->btype_value |= LbBFeF_NoTooltip;
         gbtn->flags &= ~LbBtnF_Enabled;
     }
+    if (gui_hellhound_role(gbtn))
+        gbtn->flags &= ~LbBtnF_Enabled;
 }
 
 void maintain_door(struct GuiButton *gbtn)
@@ -1447,6 +1465,8 @@ void maintain_door(struct GuiButton *gbtn)
         gbtn->btype_value |= LbBFeF_NoTooltip;
         gbtn->flags &= ~LbBtnF_Enabled;
     }
+    if (gui_hellhound_role(gbtn))
+        gbtn->flags &= ~LbBtnF_Enabled;
 }
 
 void maintain_big_trap(struct GuiButton *gbtn)
@@ -1477,6 +1497,8 @@ void maintain_big_trap(struct GuiButton *gbtn)
         gbtn->btype_value |= LbBFeF_NoTooltip;
         gbtn->flags &= ~LbBtnF_Enabled;
     }
+    if (gui_hellhound_role(gbtn))
+        gbtn->flags &= ~LbBtnF_Enabled;
 }
 
 void maintain_buildable_info(struct GuiButton* gbtn)
@@ -1801,9 +1823,22 @@ unsigned short get_creature_pick_flags(TbBool pick_up)
     return pick_flags;
 }
 
+/* A restricted creature is filtered out of the pickup search before
+   the server sees a packet. Give the same error as a server refusal. */
+static TbBool activity_pickup_blocked(const struct GuiButton *gbtn)
+{
+    const int role = gui_hellhound_role(gbtn);
+    if (!role)
+        return false;
+    hh_ui_role_error(role);
+    return true;
+}
+
 void pick_up_creature_doing_activity(struct GuiButton *gbtn)
 {
     SYNCDBG(8,"Starting");
+    if (activity_pickup_blocked(gbtn))
+        return;
     long i = gbtn->btype_value & LbBFeF_IntValueMask;
     ThingModel crmodel;
     if (i > 0)
@@ -1867,7 +1902,7 @@ void go_to_my_next_room_of_type(RoomKind rkind)
         const struct Thing *heartng = get_player_soul_container(my_player_number);
         if (thing_exists(heartng))
         {
-            move_local_camera_to_position(heartng->mappos.x.val, heartng->mappos.y.val);
+            jump_local_camera_to_position(heartng->mappos.x.val, heartng->mappos.y.val);
             return;
         }
     }
@@ -1930,8 +1965,9 @@ void gui_area_room_button(struct GuiButton *gbtn)
             draw_mastery_bar(gbtn, 0, rkind);
         } else
         {
-            // Draw a question mark over the button, to indicate it can be researched
-            draw_gui_panel_sprite_left(gbtn->scr_pos_x, gbtn->scr_pos_y, ps_units_per_px, GPS_rpanel_frame_portrt_qmark);
+            const int icon = (dungeon->room_buildable[rkind] & 1) && gui_hellhound_role(gbtn)
+                ? gbtn->sprite_idx + 1 : GPS_rpanel_frame_portrt_qmark;
+            draw_gui_panel_sprite_left(gbtn->scr_pos_x, gbtn->scr_pos_y, ps_units_per_px, icon);
         }
     }
     RendererSetDrawFlags(flg_mem);
@@ -1943,6 +1979,8 @@ void pick_up_next_creature(struct GuiButton *gbtn)
     // Portrait taps cycle the camera. The three job count buttons still pick up.
     if (world_mode_active()) { gui_go_to_next_creature(gbtn); return; }
 #endif
+    if (activity_pickup_blocked(gbtn))
+        return;
     int kind;
 
     int i = gbtn->btype_value & LbBFeF_IntValueMask;
@@ -2210,6 +2248,20 @@ void gui_area_instance_button(struct GuiButton *gbtn)
     draw_gui_panel_sprite_left(gbtn->scr_pos_x - 4*units_per_px/16, gbtn->scr_pos_y - 8*units_per_px/16, ps_units_per_px, spr_idx);
 }
 
+/* Match wheel selection (par2 = 1), even for an instant ability. A UI
+ * click must never fire the creature's current or newly selected attack. */
+void gui_select_possession_instance(struct GuiButton *gbtn)
+{
+    if (!possession_cursor_active())
+        return;
+    struct Thing *thing = thing_get(get_local_user_state()->controlled_thing_idx);
+    if (!thing_is_creature(thing))
+        return;
+    const CrInstance id = creature_instance_get_available_id_for_pos(thing, gbtn->content.lval);
+    if (id > 0 && creature_instance_is_available(thing, id))
+        set_players_packet_action(get_my_player(), PckA_CtrlCrtrSetInstnc, id, 1, 0, 0);
+}
+
 /** Callback function of maintaining creature skill button. */
 void maintain_instance(struct GuiButton *gbtn)
 {
@@ -2343,11 +2395,9 @@ void maintain_activity_pic(struct GuiButton *gbtn)
         crmodel = get_players_special_digger_model(my_player_number);
     }
     struct Dungeon* dungeon = get_my_dungeon();
-    /*if (crmodel == get_players_special_digger_model(my_player_number))
-      amount = dungeon->num_active_diggers;
-    else*/
-    int amount = dungeon->owned_creatures_of_model[crmodel];
-    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * (amount > 0)) & LbBtnF_Enabled;
+    const TbBool enabled = dungeon->owned_creatures_of_model[crmodel] > 0 &&
+        hh_local_allows(i ? HH_Overseer : HH_Architect);
+    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * enabled) & LbBtnF_Enabled;
     gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * ((no_of_breeds_owned > i) && (i < creature_tab_rows))) & LbBtnF_Visible;
     gbtn->sprite_idx = get_creature_model_graphics(crmodel, CGI_HandSymbol);
 }
@@ -2362,12 +2412,31 @@ void maintain_activity_row(struct GuiButton *gbtn)
         crmodel = get_players_special_digger_model(my_player_number);
     }
     struct Dungeon* dungeon = get_my_dungeon();
-    /*if (crmodel == get_players_special_digger_model(my_player_number))
-      amount = dungeon->num_active_diggers;
-    else*/
-    int amount = dungeon->owned_creatures_of_model[crmodel];
-    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * (amount > 0)) & LbBtnF_Enabled;
+    const TbBool enabled = dungeon->owned_creatures_of_model[crmodel] > 0 &&
+        hh_local_allows(i ? HH_Overseer : HH_Architect);
+    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * enabled) & LbBtnF_Enabled;
     gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * ((no_of_breeds_owned > i) && (i < creature_tab_rows))) & LbBtnF_Visible;
+}
+
+/* Map disabled controls to the same role errors as their authoritative packets. */
+int gui_hellhound_role(const struct GuiButton *gbtn)
+{
+    if (!hh_shared(my_player_number))
+        return HH_Any;
+    enum HhRole role = HH_Any;
+    if (gbtn->click_event == gui_remove_area_for_rooms || gbtn->click_event == gui_remove_area_for_traps)
+        role = HH_Architect;
+    else if (gbtn->click_event == gui_set_tend_to)
+        role = HH_Overseer;
+    else if (gbtn->maintain_call == maintain_spell || gbtn->maintain_call == maintain_big_spell)
+        role = hh_power_role(gbtn->content.lval, NULL);
+    else if (gbtn->maintain_call == maintain_room || gbtn->maintain_call == maintain_big_room ||
+             gbtn->maintain_call == maintain_trap || gbtn->maintain_call == maintain_door ||
+             gbtn->maintain_call == maintain_big_trap)
+        role = HH_Architect;
+    else if (gbtn->maintain_call == maintain_activity_pic || gbtn->maintain_call == maintain_activity_row)
+        role = (gbtn->btype_value & LbBFeF_IntValueMask) ? HH_Overseer : HH_Architect;
+    return hh_has_role(get_my_user(), role) ? HH_Any : role;
 }
 
 void gui_scroll_activity_up(struct GuiButton *gbtn)
@@ -2640,9 +2709,15 @@ void maintain_ally(struct GuiButton *gbtn)
     }
 }
 
+void maintain_flee_bar(struct GuiButton *gbtn)
+{
+    if (hh_local_allows(HH_Overseer)) gbtn->flags |= LbBtnF_Enabled;
+    else gbtn->flags &= ~LbBtnF_Enabled;
+}
+
 void maintain_prison_bar(struct GuiButton *gbtn)
 {
-    if (player_has_room_of_role(my_player_number, RoRoF_Prison))
+    if (hh_local_allows(HH_Overseer) && player_has_room_of_role(my_player_number, RoRoF_Prison))
     {
         gbtn->sprite_idx = GPS_rpanel_tendency_prisne_act;
         gbtn->flags |= LbBtnF_Enabled;
@@ -2872,6 +2947,7 @@ void spell_lost_first_person(struct GuiButton *gbtn)
 
 void gui_set_tend_to(struct GuiButton *gbtn)
 {
+    if (!hh_try_local(HH_Overseer)) return;
     struct PlayerInfo* player = get_my_player();
     set_players_packet_action(player, PckA_ToggleTendency, gbtn->btype_value & LbBFeF_IntValueMask, 0, 0, 0);
 }
@@ -3031,6 +3107,7 @@ void draw_whole_status_panel(void)
         /* endless, the modern look: the panel's glass, buttons and gold painted under the UI (world_side_panel.c);
            the world view runs under it */
         world_side_panel_draw();
+        mm_units_per_px = world_side_minimap_scale(mm_units_per_px);
     } else
     {
     // The world view runs under the sidebar; hide it below the panel art too.
@@ -3094,6 +3171,7 @@ void update_room_tab_to_config(void)
         ibtn->tooltip_stridx = GUIStr_SellRoomDesc;
         ibtn->content.lval = RoK_NONE;
         ibtn->click_event = gui_remove_area_for_rooms;
+        ibtn->maintain_call = maintain_sell;
         ibtn->rclick_event = NULL;
         ibtn->ptover_event = NULL;
         ibtn->draw_call = gui_area_new_no_anim_button;
@@ -3186,6 +3264,7 @@ void update_trap_tab_to_config(void)
         ibtn->tooltip_stridx = GUIStr_SellItemDesc;
         ibtn->content.lval = 0;
         ibtn->click_event = gui_remove_area_for_traps;
+        ibtn->maintain_call = maintain_sell;
         ibtn->rclick_event = NULL;
         ibtn->ptover_event = NULL;
         ibtn->draw_call = gui_area_new_no_anim_button;
@@ -3318,6 +3397,10 @@ void draw_placefiller(long scr_x, long scr_y, long units_per_px)
 
 static void query_next_creature_of_owner(TbBool same_model)
 {
+    /* The shared name button cycles dungeon queries. It must not start
+     * a query or detach the camera from a creature being controlled. */
+    if (get_local_view_type() == PVT_CreatureContrl)
+        return;
     ThingIndex queried_creature = get_local_user_state_prediction()->influenced_thing_idx;
     struct Thing *creatng = thing_get(queried_creature);
     ThingModel crmodel = 0;

@@ -50,6 +50,8 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "world_text.h"
+#include "world_migrate.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1159,24 +1161,32 @@ int apply_roomspace_dig_tag_selection(PlayerNumber plyr_idx, struct RoomSpace *r
     return dig_change_count;
 }
 
+struct RoomSpace *user_build_queue(NetUserId user)
+{
+    if (hh_guest(user))
+        return &game.hh_build[user];
+    return &get_user_player(user)->roomspace;
+}
+
 void keeper_start_roomspace(NetUserId user, const struct RoomSpace *roomspace, RoomKind rkind)
 {
     struct PlayerInfo *player = get_user_player(user);
-    if (player->roomspace.is_active) {
+    struct RoomSpace *job = user_build_queue(user);
+    if (!hh_require_role(user, HH_Architect) || job->is_active) {
         return;
     }
-    player->roomspace = *roomspace;
-    player->roomspace.user = user;
-    player->roomspace.plyr_idx = player->id_number;
-    player->roomspace.rkind = rkind;
-    player->roomspace.is_active = true;
-    player->roomspace.buildx = roomspace->left;
-    player->roomspace.buildy = roomspace->top;
+    *job = *roomspace;
+    job->user = user;
+    job->plyr_idx = player->id_number;
+    job->rkind = rkind;
+    job->is_active = true;
+    job->buildx = roomspace->left;
+    job->buildy = roomspace->top;
     if (roomspace->drag_mode) {
-        player->roomspace.buildx = roomspace->drag_start_x;
-        player->roomspace.buildy = roomspace->drag_start_y;
+        job->buildx = roomspace->drag_start_x;
+        job->buildy = roomspace->drag_start_y;
     }
-    find_next_point(&player->roomspace, false);
+    find_next_point(job, false);
 }
 
 static void keeper_update_roomspace(struct RoomSpace *roomspace)
@@ -1209,6 +1219,9 @@ void update_roomspaces()
             keeper_update_roomspace(&get_player(plyr_idx)->roomspace);
         }
     }
+    for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+        if (hh_guest(u) && is_active_keeper(get_player(game.hh_keeper[u] - 1)))
+            keeper_update_roomspace(&game.hh_build[u]);
 }
 
 static int get_roomspace_size_input(int limit)
@@ -1696,14 +1709,15 @@ void roomspace_draw_highlight_size(void)
     if (!map_volume_box.visible || gameplay_cursor_is_over_gui() || (get_local_view_type() != PVT_DungeonTop))
         return;
     const struct UserState *ustate = get_local_user_state_prediction();
-    if ((ustate == NULL) || (ustate->work_state != PSt_CtrlDungeon))
+    const TbBool coop = world_migrate_coop_placing();
+    if ((ustate == NULL) || (!coop && ustate->work_state != PSt_CtrlDungeon))
         return;
     const TbBool is_ctrl = (ustate->roomspace_highlight_mode == roomspace_detection_mode);
     const TbBool is_shift = (ustate->roomspace_highlight_mode == drag_placement_mode);
-    if (!is_ctrl && !is_shift)
+    if (!coop && !is_ctrl && !is_shift)
         return;
-    const int rw = ustate->render_roomspace.width;
-    const int rh = ustate->render_roomspace.height;
+    const int rw = coop ? 5 : ustate->render_roomspace.width;
+    const int rh = coop ? 5 : ustate->render_roomspace.height;
     if ((rw <= 0) || (rh <= 0))
         return;
     if (is_shift && !ustate->render_roomspace.drag_mode && (rw <= 1) && (rh <= 1))
@@ -1718,7 +1732,20 @@ void roomspace_draw_highlight_size(void)
     for (int i = 0; i < 4; i++)
     {
         long sx = 0, sy = 0, bucket = 0;
-        if (!engine_project_point_margin(cx_arr[i], cy_arr[i], top_z, 512, &sx, &sy, &bucket))
+        if (coop)
+        {
+            /* Use the same projection as the 5-slab-high wireframe, including
+             * front view and the side panel offset. Clip the label below. */
+            struct Coord3d corner;
+            corner.x.val = cx_arr[i];
+            corner.y.val = cy_arr[i];
+            corner.z.val = 5*COORD_PER_STL;
+            int32_t px = 0, py = 0;
+            map_to_screen(&corner,&px,&py);
+            sx = px;
+            sy = py;
+        }
+        else if (!engine_project_point_margin(cx_arr[i], cy_arr[i], top_z, 512, &sx, &sy, &bucket))
             continue;
         if (projected == 0)
         {
@@ -1736,28 +1763,47 @@ void roomspace_draw_highlight_size(void)
     if (projected == 0)
         return;
 
-    char label[24];
-    snprintf(label, sizeof(label), "%dx%d", rw, rh);
+    char label[128];
+    const int font = coop ? UiF_Body : UiF_Num;
+    const TbBool checking = coop && map_volume_box.color == SLC_YELLOW;
+    const int dots = checking ? 1 + (int)((LbTimerClock()/260) % 3) : 0;
+    UiColour ink = UM_BRIGHT;
+    if (checking)
+    {
+        snprintf(label,sizeof(label),"%s",world_text("Checking site"));
+        ink = UIC(255,211,95,255);
+    }
+    else if (coop)
+    {
+        const TbBool valid = map_volume_box.color == SLC_GREEN;
+        snprintf(label,sizeof(label),"%s",valid ? world_text("Valid") : world_text("Blocked"));
+        ink = valid ? UIC(112,248,126,255) : UIC(255,118,94,255);
+    }
+    else snprintf(label,sizeof(label),"%dx%d",rw,rh);
     const float sw = (float)max((long)MyScreenWidth, 320L);
     const float sh = (float)max((long)MyScreenHeight, 240L);
     const float scale = (ui_scale_percent > 0) ? (float)ui_scale_percent / 100.0f : 1.0f;
     const float u = fmaxf(0.65f, fminf(sw / 1920.0f, sh / 1080.0f) * scale);
     const float px = 20.0f * u;
-    const float tw = ui_text_width(UiF_Num, px, 0.5f * u, label);
+    /* Reserve the full ellipsis so the rest of the label stays still. */
+    const float tail = checking ? ui_text_width(font,px,0.5f*u,"...")+2*u : 0;
+    const float tw = ui_text_width(font, px, 0.5f * u, label)+tail;
     const int cw = max(32, (int)ceilf(tw + 22.0f * u));
     const int ch = max(20, (int)ceilf(px + 12.0f * u));
     const TbBool classic = (window_style == WinStyle_Classic);
     const struct UmStyle st = {u, um_host_flat()};
 
-    char key[96];
-    snprintf(key, sizeof(key), "rs %s %d %d %.3f %d", label, (int)classic, (int)st.flat, (double)u, cw * 512 + ch);
+    char key[224];
+    snprintf(key, sizeof(key), "rs %d %s %d %d %.3f %d", dots, label, (int)classic, (int)st.flat, (double)u, cw * 512 + ch);
     rs_size_host.name = "highlight_size";
     rs_size_host.slot = UmSl_Spare;
     if (um_host_begin(&rs_size_host, cw, ch, key))
     {
         const unsigned long t0 = (unsigned long)LbTimerClock();
         struct UiCanvas *c = &rs_size_host.canvas;
-        if (classic)
+        if (coop)
+            ui_canvas_clear(c); /* text alone above the Heart placement wireframe */
+        else if (classic)
         {
             ui_fill_rrect(c, 0.0f, 0.0f, (float)cw, (float)ch, 0.0f, UIC(38, 30, 22, 230), UIC(24, 18, 14, 230), false);
             ui_stroke_rrect(c, 0.0f, 0.0f, (float)cw, (float)ch, 0.0f, fmaxf(1.0f, 1.5f * u), UIC(186, 146, 74, 255));
@@ -1767,7 +1813,9 @@ void roomspace_draw_highlight_size(void)
             ui_fill_rrect(c, 0.0f, 0.0f, (float)cw, (float)ch, 5.0f * u, UIC(26, 20, 18, 224), UIC(16, 12, 12, 224), false);
             ui_stroke_rrect(c, 0.0f, 0.0f, (float)cw, (float)ch, 5.0f * u, fmaxf(1.0f, 1.2f * u), UIC(222, 178, 88, 210));
         }
-        ui_text_box(c, UiF_Num, px, 0.0f, 0.0f, (float)cw, (float)ch, 1, UM_BRIGHT, 0.5f * u, !st.flat, label);
+        ui_text_box(c,font,px,0,0,(float)cw-tail,(float)ch,1,ink,0.5f*u,coop || !st.flat,label);
+        if (checking)
+            ui_text_box(c,font,px,((float)cw+tw)/2-tail,0,tail,(float)ch,0,ink,0.5f*u,true,"..."+(3-dots));
         um_host_painted(&rs_size_host, t0);
     }
     int draw_x = (int)((min_x + max_x) / 2) - cw / 2;

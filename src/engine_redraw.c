@@ -53,6 +53,7 @@
 #include "net_game.h"
 #include "net_main.h"
 #include "local_possession.h"
+#include "front_input.h"
 #include "front_simple.h"
 #include "front_easter.h"
 #include "frontend.h"
@@ -103,6 +104,7 @@
 #include "ui_molten.h"
 #include "world_text.h"
 #include <math.h>
+#include "world_migrate.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -600,7 +602,8 @@ void redraw_creature_view(void)
     if (thing_exists(thing))
     {
       draw_creature_view(thing);
-      draw_possession_crosshair(); /* endless: third-person Possession's aim */
+      if (!possession_cursor_active() && !hh_ui_open())
+          draw_possession_crosshair();
     }
     remove_explored_flags_for_viewed_power_sights(player);
     draw_game_ui(player);
@@ -802,7 +805,7 @@ static void process_dungeon_top_pointer_graphic(NetUserId user)
             thing = thing_get(thing_under_hand);
             TRACE_THING(thing);
             TbBool can_cast = false;
-            if ((ustate->input_crtr_control) && (thing_exists(thing)) && (dungeon->things_in_hand[0] != thing_under_hand)) {
+            if ((ustate->input_crtr_control) && (thing_exists(thing)) && (power_hand_item(player->id_number, 0) != thing_under_hand)) {
                 PowerKind pwkind = PwrK_POSSESS;
                 if (can_cast_spell(player->id_number, pwkind, thing->mappos.x.stl.num, thing->mappos.y.stl.num, thing, CastChk_Default)) {
                     // The condition above makes can_cast_spell() within draw_spell_cursor() to never fail; this is intentional
@@ -823,7 +826,7 @@ static void process_dungeon_top_pointer_graphic(NetUserId user)
 
                 local_state.display_needs_update = true;
             } else
-            if (((ustate->input_crtr_query) && !thing_is_invalid(thing)) && (dungeon->things_in_hand[0] != thing_under_hand)
+            if (((ustate->input_crtr_query) && !thing_is_invalid(thing)) && (power_hand_item(player->id_number, 0) != thing_under_hand)
                 && can_thing_be_queried(thing, player->id_number)) {
                 set_pointer_graphic(MousePG_Query);
                 local_state.display_needs_update = true;
@@ -924,7 +927,7 @@ void process_pointer_graphic(void)
         break;
     case PVT_CreatureContrl:
     case PVT_CreaturePasngr:
-        if (cheat_menu_is_active() || a_menu_window_is_active())
+        if (possession_cursor_active() || hh_ui_open() || cheat_menu_is_active() || a_menu_window_is_active())
           set_pointer_graphic(MousePG_Arrow);
         else
           set_pointer_graphic(MousePG_Invisible);
@@ -1116,23 +1119,33 @@ void redraw_display(void)
     /* the launcher's background (attract mode): no hover name, tooltip or pointer of any kind over the picture - the
        hidden game's mouse sat wherever the real pointer was over its unseen window (launcher change 2026-11-27) */
     const TbBool pointer_shown = !world_attract_active();
+    if (pointer_shown && map_fade == PVT_None)
+        hh_party_draw();
     if (pointer_shown)
         world_misdeeds_draw_overlay(); /* endless worlds: the hovered creature's name above its flower */
     draw_eastegg();
     /* endless (2026-12-16): the classic Upgrades and Social pages draw their own tooltips; the view's (the ground
        under the pointer, left from before the page opened) stays off them - a Profile over the Social page keeps its */
-    const TbBool classic_page = (window_style == WinStyle_Classic) &&
-        (world_pentagram_screen_open() || (world_social_screen_open() && !world_keeper_panel_open()));
-    if ((map_fade == PVT_None) && pointer_shown && !classic_page) {
+    const TbBool page_tooltips = (window_style == WinStyle_Classic && world_pentagram_screen_open()) ||
+        (world_social_screen_open() && !world_keeper_panel_open()) || hh_ui_open();
+    if ((map_fade == PVT_None) && pointer_shown && !page_tooltips && !world_coop_prompt_open() && !world_migrate_coop_placing()) {
         RendererBeginOverlayCapture(OVERLAY_CAPTURE_TOOLTIP);
         draw_tooltip();
         RendererEndOverlayCapture(OVERLAY_CAPTURE_TOOLTIP);
     }
-    if (pointer_shown && map_fade == PVT_None && view_type != PVT_MapScreen)
-        world_trade_ui_draw();
+    if ((pointer_shown || hh_ui_open()) && map_fade == PVT_None && view_type != PVT_MapScreen)
+    {
+        if (hh_ui_open())
+            hh_ui_draw();
+        else
+        {
+            world_trade_ui_draw();
+            if (world_trade_ui_open()) chat_box_trade_draw();
+        }
+    }
     /* The software renderer paints immediately, so tooltips must already be down. */
     if (pointer_shown && map_fade == PVT_None && view_type != PVT_MapScreen &&
-        !(get_local_user_state()->init_flags & UsrIF_NewMPMessage))
+        !hh_ui_open() && !(get_local_user_state()->init_flags & UsrIF_NewMPMessage))
         world_info_shade_draw();
     ui_edit_draw();
     if (pointer_shown)

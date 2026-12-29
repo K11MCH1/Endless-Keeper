@@ -37,6 +37,8 @@ struct PlayerInfo;
 void init_local_cameras(struct PlayerInfo *player);
 TbBool update_local_camera_time(void);
 void update_local_cameras(void);
+void local_camera_frame(const struct Packet *packet, int64_t now);
+TbBool local_camera_free_running(void);
 void update_local_first_person_view(void);
 void interpolate_local_cameras(void);
 /** This frame's place of the dungeon views, after interpolate_local_cameras (the main menu's scenery glide, which knows
@@ -57,6 +59,7 @@ void record_local_possession_start(NetUserId user);
  *  part of its player instances (the possession zoom in, the eye's start, the zoom out, the heart, a zoom to a place). */
 void local_screen_turns(NetUserId user, int turns);
 enum PossessionView { PossV_FirstPerson = 0, PossV_Behind, PossV_FarBehind, PossV_FarthestBehind, PossV_Count };
+TbBool local_carried_view(void);
 TbBool local_possession_third_person(void);
 unsigned char local_possession_view(void);
 void toggle_local_possession_view(void);
@@ -64,6 +67,7 @@ int32_t get_local_possession_start_zoom(NetUserId user);
 void carry_local_dungeon_position(NetUserId user, TbBool from_front_view);
 void look_local_first_person_camera(struct Thing *ctrltng, int32_t turn_x, int32_t turn_y, int32_t *yaw, int32_t *pitch);
 void move_local_camera_to_position(MapCoord x, MapCoord y);
+void jump_local_camera_to_position(MapCoord x, MapCoord y);
 void update_local_view_prediction(const struct Packet *pckt);
 TbBool local_camera_shows_user(NetUserId user);
 unsigned char get_local_view_type(void);

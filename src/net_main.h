@@ -166,6 +166,7 @@ enum NetMessageType {
     NETMSG_KEYREQ,           /* endless worlds: a joining client asks for the world's key (net_secure.c) */
     NETMSG_KEYINFO,          /* the server's answer: its public key and a nonce for this login */
     NETMSG_ROLES,            /* endless servers: each seat's name and role colour, for chat (server_roles.c, 2026-11-10) */
+    NETMSG_HELLHOUND_CHAT,   /* Private Hellhound channel, routed to accepted members only */
 };
 
 enum NetConnectionRole {

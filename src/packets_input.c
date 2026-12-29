@@ -261,7 +261,6 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
     struct PlayerInfo* player = get_player(get_net_user_player_number(user));
     struct UserState* ustate = get_user_state(user);
     PlayerNumber plyr_idx = player->id_number;
-    struct Dungeon* dungeon = get_players_dungeon(player);
     struct Packet* pckt = get_packet(user);
     MapCoord x = pckt->pos_x;
     MapCoord y = pckt->pos_y;
@@ -345,6 +344,8 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
                     }
                     break;
                 case CSt_DoorKey:
+                    if (!hh_require_role(user, HH_Architect))
+                        break;
                     thing = get_door_for_position(ustate->cursor_clicked_subtile_x, ustate->cursor_clicked_subtile_y);
                     if (thing_is_invalid(thing))
                     {
@@ -408,16 +409,17 @@ TbBool process_dungeon_control_packet_dungeon_control(NetUserId user)
                 (ustate->primary_cursor_state==CSt_PowerHand || ustate->primary_cursor_state==CSt_PickAxe) &&
                 vault_shelf(plyr_idx,stl_x,stl_y))
                 unset_packet_control(pckt, PCtr_LBtnRelease);
-            else if (direct_control_target && (dungeon->things_in_hand[0] != ustate->thing_under_hand)) {
+            else if (direct_control_target && (power_hand_item(plyr_idx, 0) != ustate->thing_under_hand)) {
                 thing = thing_get(ustate->thing_under_hand);
                 if (!world_mode_active())
                 {
                     struct Thing *nearby = get_creature_near_for_controlling(player->id_number, x, y);
                     if (!thing_is_invalid(nearby)) { thing = nearby; ustate->thing_under_hand = thing->index; }
                 }
-                set_user_work_state(user, PSt_CtrlDirect, PwrK_POSSESS);
-                if (magic_use_available_power_on_thing(plyr_idx, PwrK_POSSESS, 0, stl_x, stl_y, thing, PwMod_Default) == Lb_FAIL) {
-                    set_user_work_state(user, ustate->continue_work_state, 0);
+                if (hh_require_role(user, HH_Champion)) {
+                    set_user_work_state(user, PSt_CtrlDirect, PwrK_POSSESS);
+                    if (magic_use_available_power_on_thing(plyr_idx, PwrK_POSSESS, 0, stl_x, stl_y, thing, PwMod_Default) == Lb_FAIL)
+                        set_user_work_state(user, ustate->continue_work_state, 0);
                 }
                 unset_packet_control(pckt, PCtr_LBtnRelease);
             } else if (!thing_target_action && ustate->input_crtr_query != 0) {
@@ -691,7 +693,8 @@ TbBool process_dungeon_control_packet_clicks(NetUserId user)
     ustate->full_slab_cursor = 1;
     ustate->primary_cursor_state = (pckt->additional_packet_values & PCAdV_ContextMask) >> 1;
     packet_left_button_double_clicked[user] = 0;
-    ustate->mouse_on_map = is_mouse_on_map(pckt);
+    ustate->mouse_on_map = (pckt->control_flags & (PCtr_Gui | PCtr_MapCoordsValid)) == PCtr_MapCoordsValid &&
+        is_mouse_on_map(pckt);
     remember_cursor_subtile(user);
     process_dungeon_control_packet_spell_overcharge(user);
     if (user == get_displayed_user()) {
@@ -718,6 +721,13 @@ TbBool process_dungeon_control_packet_clicks(NetUserId user)
     MapSlabCoord slb_x = subtile_slab(stl_x);
     MapSlabCoord slb_y = subtile_slab(stl_y);
     pwkind = ustate->chosen_power_kind;
+    /* A drag or held key can cross a swap or a reconnect. */
+    if (hh_shared(plyr_idx) && !hh_has_role(user, hh_state_role(ustate->work_state, pwkind))) {
+        set_user_work_state(user, PSt_CtrlDungeon, 0);
+        ustate->one_click_lock_cursor = false;
+        ustate->cursor_button_down = 0;
+        return false;
+    }
     thing = get_thing_under_hand(user, x, y);
     if (!thing_is_invalid(thing)) {
         ustate->thing_under_hand = thing->index;

@@ -59,6 +59,7 @@
 #include "frontend.h"
 #include "front_simple.h"
 #include "keeperfx.hpp"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -425,7 +426,7 @@ void world_reaper_hud_draw(void)
     const int x = (int)MyScreenWidth - pad - size;
     const int y = ((strip[2] > 0) ? (strip[1] + strip[3]) : (int)(170 * u)) + pad;
     wrp_box[0] = x; wrp_box[1] = y; wrp_box[2] = size; wrp_box[3] = size + text_h;
-    const TbBool out = (s->reaper_until != 0), ready = world_reaper_ready(p);
+    const TbBool out = (s->reaper_until != 0), ready = world_reaper_ready(p) && hh_local_allows(HH_Warlord);
     const int qx = GetMouseX(), qy = GetMouseY();
     const TbBool hover = (qx >= x) && (qy >= y) && (qx < x + size) && (qy < y + size + text_h);
     char timer[80];
@@ -436,7 +437,9 @@ void world_reaper_hud_draw(void)
         const long secs = max(0L, min(20L, (left + TURNS_A_SECOND - 1) / TURNS_A_SECOND));
         snprintf(timer, sizeof(timer), "0:%02ld", secs);
         frac = (float)secs / 20.0f;
-    } else if (ready)
+    } else if (!hh_local_allows(HH_Warlord))
+        snprintf(timer, sizeof(timer), "%s", hh_role_name(HH_Warlord));
+    else if (ready)
         snprintf(timer, sizeof(timer), "%s", wrp_place_mode ? world_text("Place him") : world_text("Ready"));
     else
     {
@@ -503,7 +506,7 @@ TbBool world_reaper_hud_click(int qx, int qy)
 {
     if ((wrp_box[2] <= 0) || (qx < wrp_box[0]) || (qy < wrp_box[1]) || (qx >= wrp_box[0] + wrp_box[2]) || (qy >= wrp_box[1] + wrp_box[3]))
         return false;
-    if (world_reaper_ready(my_player_number))
+    if (hh_try_local(HH_Warlord) && world_reaper_ready(my_player_number))
         wrp_place_mode = !wrp_place_mode;
     return true;
 }
@@ -577,7 +580,7 @@ TbBool world_reaper_inputs(void)
 {
     if (!world_mode_active() || !wrp_place_mode)
         return false;
-    if ((get_local_view_type() != PVT_DungeonTop) || !world_reaper_ready(my_player_number))
+    if ((get_local_view_type() != PVT_DungeonTop) || !hh_local_allows(HH_Warlord) || !world_reaper_ready(my_player_number))
     {
         wrp_place_mode = false;
         return false;

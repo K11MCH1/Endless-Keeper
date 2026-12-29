@@ -75,6 +75,8 @@ struct OutpostOverlay {
 /** The outposts' and fortresses' cells and things in world chunk (cx, cy) (a stronghold's size is decided the first
  *  time); returns how many cells they decide. */
 int world_outpost_overlay(int32_t cx, int32_t cy, struct OutpostOverlay *ov);
+/** Does a sized hero fortress overlap these world slabs? */
+TbBool world_fortress_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2);
 /** Is there an outpost (or its way in) in this box of world slabs? */
 TbBool world_outpost_in_box(int64_t x1, int64_t y1, int64_t x2, int64_t y2);
 struct WfSite;

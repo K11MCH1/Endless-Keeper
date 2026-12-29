@@ -225,6 +225,7 @@ const struct NamedCommand conf_commands[] = {
   {"DISPLAY_NUMBER"                , 28},
   {"MUSIC_FROM_DISK"               , 29},
   {"HAND_SIZE"                     , 30},
+  {"ALLY_HAND_SIZE"                , 150},
   {"LINE_BOX_SIZE"                 , 31},
   {"COMMAND_CHAR"                  , 32},
   {"API_ENABLED"                   , 33},
@@ -1009,6 +1010,13 @@ static void load_string_configuration(const char *buf, int32_t len, const char *
           } else {
               CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.",COMMAND_TEXT(cmd_num),config_textname);
           }
+          break;
+      case 150: // ALLY_HAND_SIZE
+          if (get_conf_parameter_single(buf, &pos, len, word_buf, sizeof(word_buf)) > 0 &&
+              (i = atoi(word_buf)) >= 25 && i <= 300)
+              ally_hand_scale = i / 100.0f;
+          else
+              CONFWRNLOG("Couldn't recognize \"%s\" command parameter in %s file.", COMMAND_TEXT(cmd_num), config_textname);
           break;
       case 31: // LINE_BOX_SIZE
           if (get_conf_parameter_single(buf,&pos,len,word_buf,sizeof(word_buf)) > 0)

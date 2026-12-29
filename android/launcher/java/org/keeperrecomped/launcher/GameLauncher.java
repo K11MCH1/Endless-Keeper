@@ -37,6 +37,9 @@ final class GameLauncher {
             return "This build does not contain the game engine yet.";
         if (PrepareService.isRunning())
             return "Wait for the current task to finish.";
+        org.json.JSONObject state = State.load(c);
+        if (state.optBoolean("branch_incomplete"))
+            return "Finish installing the selected branch before playing.";
         Settings s = new Settings(c);
         File kfx = Paths.kfx(c);
         if (!new File(kfx, "fxdata").isDirectory() || !new File(kfx, "data/bluepal.dat").isFile())
@@ -105,9 +108,12 @@ final class GameLauncher {
         if (caBundle != null)
             i.putExtra("ca_bundle", caBundle);
         // The engine compiled on this phone for the installed KeeperFX version, else the app's own.
-        org.json.JSONObject built = Prepare.activeEngine(State.load(c));
-        if (built != null)
+        org.json.JSONObject built = Prepare.activeEngine(state);
+        if (built != null) {
+            if (!new File(built.optString("lib")).isFile()) return "Reinstall the selected branch engine.";
             i.putExtra("engine_lib", built.optString("lib"));
+            i.putExtra("branch_engine", state.has("branch_engine"));
+        }
         if (debug != null)
             i.putExtras(debug); // engineering builds only; see GameActivity
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

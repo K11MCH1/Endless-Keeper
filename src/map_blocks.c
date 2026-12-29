@@ -2457,7 +2457,7 @@ void check_map_explored(struct Thing *creatng, MapSubtlCoord stl_x, MapSubtlCoor
     set_slab_explored(creatng->owner, slb_x, slb_y);
 }
 
-long element_top_face_texture(struct Map *mapblk)
+long element_top_face_texture(struct Map *mapblk, MapSubtlCoord x, MapSubtlCoord y)
 {
     struct Column *col;
     struct CubeConfigStats* cubed;
@@ -2476,12 +2476,12 @@ long element_top_face_texture(struct Map *mapblk)
         }
         if ( (col->bitfields & CLF_CEILING_MASK) != 0 )
         {
-            cubed = get_display_cube_stats(col->cubes[COLUMN_STACK_HEIGHT-get_column_ceiling_filled_subtiles(col)-1]);
+            cubed = get_display_cube_stats(col->cubes[COLUMN_STACK_HEIGHT-get_column_ceiling_filled_subtiles(col)-1], x, y);
             return cubed->texture_id[4];
         }
         else if ((col->bitfields & CLF_FLOOR_MASK) != 0)
         {
-            cubed = get_display_cube_stats(col->cubes[get_column_floor_filled_subtiles(col) - 1]);
+            cubed = get_display_cube_stats(col->cubes[get_column_floor_filled_subtiles(col) - 1], x, y);
             return cubed->texture_id[4];
         }
         else

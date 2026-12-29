@@ -92,6 +92,7 @@ enum UmSlot {
     UmSl_Debug = 28, UmSl_DebugTag = 29, /* (a debug build's debug menu and its button: over everything, UI_IMAGE_TOP) */
     UmSl_InfoShade = 30,
     UmSl_Edit = 32,
+    UmSl_Party = 33, UmSl_ChampionInfo = 34,
     UmSl_Loading = 31 /* (the loading picture in true colour, 2026-12-09: world_curtain.c; over everything) */
 };
 

@@ -25,6 +25,8 @@
 #include "globals.h"
 #include "bflib_basics.h"
 #include "bflib_math.h"
+#include "bflib_sprfnt.h"
+#include "frontend.h"
 #include "bflib_planar.h"
 #include "bflib_vidraw.h"
 #include "bflib_sound.h"
@@ -70,6 +72,11 @@
 #include "local_camera.h"
 #include "observer.h"
 #include "world_colours.h"
+#include "world_ruletest.h"
+#include "light_data.h"
+#include "front_simple.h"
+#include "sprite_recolour.h"
+#include "player_utils.h"
 #include "world_stream.h"
 #include "world_misdeeds.h"
 #include "world_attract.h"
@@ -78,6 +85,7 @@
 #include "world_seek.h"
 #include "world_keepsake.h"
 #include "world_hand.h"
+#include "world_hellhound.h"
 #include "world_migrate.h"
 #include "world_rivals.h"
 #include "world_reaper.h"
@@ -102,6 +110,7 @@ extern "C" {
 #endif
 /******************************************************************************/
 float global_hand_scale = 1.0;
+float ally_hand_scale = 1.0f;
 
 struct Thing *create_gold_for_hand_grab(struct Thing *thing, long owner)
 {
@@ -110,7 +119,7 @@ struct Thing *create_gold_for_hand_grab(struct Thing *thing, long owner)
     struct Dungeon *dungeon;
     dungeon = get_players_num_dungeon(owner);
     struct PlayerInfo* player = get_player(dungeon->owner);
-    struct UserState* ustate = get_player_primary_user_state(player);
+    struct UserState* ustate = get_acting_user_state(player);
     TbBool pickup_all = !user_state_invalid(ustate) && ustate->pickup_all_gold;
     if (dungeon->gold_hoard_for_pickup != thing->index)
     {
@@ -249,6 +258,7 @@ TbBool armageddon_blocks_creature_pickup(const struct Thing *thing, PlayerNumber
 
 long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber plyr_idx)
 {
+    if (world_dormant(thing->owner)) return false;
     if (world_reaper_is(thing)) /* endless: the Heart's Reaper is never picked up */
         return false;
     if (world_consecrate_blocks_thing(plyr_idx, thing))
@@ -271,6 +281,14 @@ long can_thing_be_picked_up_by_player(const struct Thing *thing, PlayerNumber pl
     {
         if (world_mode_active() && world_seek_item(thing))
             return thing_revealed(thing,plyr_idx);
+        const PlayerNumber reward = world_reward_owner(thing);
+        if (reward != PLAYER_NONE)
+        {
+            const PlayerNumber ground = slabmap_owner(get_slabmap_thing_is_on(thing));
+            return reward == plyr_idx && !thing_is_dragged_or_pulled(thing) && !thing_is_picked_up(thing) &&
+                (ground == plyr_idx || players_are_mutual_allies(plyr_idx, ground)) &&
+                subtile_revealed(thing->mappos.x.stl.num, thing->mappos.y.stl.num, plyr_idx);
+        }
         if (world_mode_active() && world_keepsake_gem_grade(thing) > 0)
         {
             if (thing_is_dragged_or_pulled(thing) || thing_is_picked_up(thing) || world_boss_blocks_pickup(thing, plyr_idx))
@@ -387,12 +405,12 @@ void world_far_tick(void)
     const TbBool same = !thing_is_invalid(thing) && thing_exists(thing) && ((wfar.born == 0) || (thing->creation_turn == wfar.born));
     TbBool done = false;
     if (wfar.kind == 1)
-        done = same && thing_is_in_power_hand_list(thing, me);
+        done = same && power_hand_contains(thing, me);
     else
     {
         const struct PlayerInfo *player = get_my_player();
         done = (get_local_view_type() == PVT_CreatureContrl) ||
-            ((player != NULL) && (get_player_primary_user_state((struct PlayerInfo *)player)->controlled_thing_idx == wfar.idx));
+            ((player != NULL) && (get_acting_user_state(player)->controlled_thing_idx == wfar.idx));
     }
     if (done)
     {
@@ -548,11 +566,49 @@ void set_power_hand_graphic(NetUserId user, long HandAnimationID)
     }
 }
 
+/* The original Hand stays in Dungeon, including its save fields. Only a shared
+ * Keeper has a second one. Commands and drawing use one Hand. Creature lifetime
+ * (death, a change of model, Armageddon) must look in both. */
+struct HandSlots {
+    ThingIndex *items;
+    unsigned char *count;
+};
+
+static struct HandSlots keeper_hand(PlayerNumber p)
+{
+    struct Dungeon *dungeon = get_dungeon(p);
+    return (struct HandSlots){dungeon->things_in_hand, &dungeon->num_things_in_hand};
+}
+
+static struct HandSlots partner_hand(NetUserId user)
+{
+    return (struct HandSlots){game.hh_items[user], &game.hh_count[user]};
+}
+
+static struct HandSlots active_hand(PlayerNumber p)
+{
+    if (hh_shared(p)) {
+        const NetUserId user = get_acting_user(get_player(p));
+        if (hh_guest(user))
+            return partner_hand(user);
+    }
+    return keeper_hand(p);
+}
+
+int power_hand_count(PlayerNumber plyr_idx)
+{
+    return *active_hand(plyr_idx).count;
+}
+
+ThingIndex power_hand_item(PlayerNumber plyr_idx, int slot)
+{
+    const struct HandSlots hand = active_hand(plyr_idx);
+    return (slot >= 0 && slot < *hand.count && slot < MAX_THINGS_IN_HAND) ? hand.items[slot] : 0;
+}
+
 TbBool power_hand_is_empty(const struct PlayerInfo *player)
 {
-    const struct Dungeon *dungeon;
-    dungeon = get_dungeon(player->id_number);
-    return (dungeon->num_things_in_hand <= 0);
+    return power_hand_count(player->id_number) == 0;
 }
 
 TbBool power_hand_is_hovering(NetUserId user)
@@ -575,77 +631,52 @@ static int hand_list_limit(PlayerNumber plyr_idx)
 
 TbBool power_hand_is_full(const struct PlayerInfo *player)
 {
-    const struct Dungeon *dungeon;
-  dungeon = get_dungeon(player->id_number);
-  return (dungeon->num_things_in_hand >= hand_capacity(player->id_number));
+    return power_hand_count(player->id_number) >= hand_capacity(player->id_number);
 }
 
 struct Thing *get_first_thing_in_power_hand(const struct PlayerInfo *player)
 {
-    struct Dungeon *dungeon;
-    dungeon = get_dungeon(player->id_number);
-    return thing_get(dungeon->things_in_hand[0]);
+    return thing_get(power_hand_item(player->id_number, 0));
 }
 
-/** Removes a thing from player's power hand list without any further processing.
- *
- * @param thing
- * @param plyr_idx
- * @return
- */
+static int hand_index(struct HandSlots hand, ThingIndex idx)
+{
+    for (int i = 0; i < *hand.count && i < MAX_THINGS_IN_HAND; ++i)
+        if (hand.items[i] == idx)
+            return i;
+    return -1;
+}
+
+static TbBool remove_hand_slot(struct HandSlots hand, PlayerNumber p, int slot)
+{
+    int n = min(*hand.count, hand_list_limit(p));
+    if (slot < 0 || slot >= n)
+        return false;
+    for (int i = slot; i < n - 1; ++i)
+        hand.items[i] = hand.items[i + 1];
+    hand.items[n - 1] = 0;
+    *hand.count = n - 1;
+    return true;
+}
+
 TbBool remove_first_thing_from_power_hand_list(PlayerNumber plyr_idx)
 {
-  struct Dungeon *dungeon;
-  long i;
-  long num_in_hand;
-  dungeon = get_dungeon(plyr_idx);
-  num_in_hand = dungeon->num_things_in_hand;
-  if (num_in_hand > hand_list_limit(plyr_idx))
-      num_in_hand = hand_list_limit(plyr_idx);
-  if (num_in_hand > 0)
-  {
-      for (i = 0; i < num_in_hand-1; i++)
-      {
-        dungeon->things_in_hand[i] = dungeon->things_in_hand[i+1];
-      }
-      num_in_hand--;
-      dungeon->num_things_in_hand = num_in_hand;
-      dungeon->things_in_hand[num_in_hand] = 0;
-      return true;
-  }
-  return false;
+    return remove_hand_slot(active_hand(plyr_idx), plyr_idx, 0);
 }
 
-/** Removes a thing from player's power hand list without any further processing.
- *
- * @param thing
- * @param plyr_idx
- * @return
- */
+static struct HandSlots holding_hand(PlayerNumber p, ThingIndex idx)
+{
+    if (hh_shared(p))
+        for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+            if (game.hh_keeper[u] == p + 1 && hand_index(partner_hand(u), idx) >= 0)
+                return partner_hand(u);
+    return keeper_hand(p);
+}
+
 TbBool remove_thing_from_power_hand_list(struct Thing *thing, PlayerNumber plyr_idx)
 {
-    struct Dungeon *dungeon;
-    long i;
-    long num_in_hand;
-    dungeon = get_dungeon(plyr_idx);
-    num_in_hand = dungeon->num_things_in_hand;
-    if (num_in_hand > hand_list_limit(plyr_idx))
-        num_in_hand = hand_list_limit(plyr_idx);
-    for (i = 0; i < num_in_hand; i++)
-    {
-        if (dungeon->things_in_hand[i] == thing->index)
-        {
-            for ( ; i < num_in_hand-1; i++)
-            {
-                dungeon->things_in_hand[i] = dungeon->things_in_hand[i+1];
-            }
-            num_in_hand--;
-            dungeon->num_things_in_hand = num_in_hand;
-            dungeon->things_in_hand[num_in_hand] = 0;
-            return true;
-        }
-    }
-    return false;
+    const struct HandSlots hand = holding_hand(plyr_idx, thing->index);
+    return remove_hand_slot(hand, plyr_idx, hand_index(hand, thing->index));
 }
 
 /** Puts a thing into player's power hand list without any further processing.
@@ -656,19 +687,18 @@ TbBool remove_thing_from_power_hand_list(struct Thing *thing, PlayerNumber plyr_
  */
 TbBool insert_thing_into_power_hand_list(struct Thing *thing, PlayerNumber plyr_idx)
 {
-    struct Dungeon *dungeon;
+    const struct HandSlots hand = active_hand(plyr_idx);
     long i;
     struct PowerConfigStats *powerst;
-    dungeon = get_dungeon(plyr_idx);
-    if (dungeon->num_things_in_hand >= hand_capacity(plyr_idx))
+    if (*hand.count >= hand_capacity(plyr_idx) || (hh_shared(plyr_idx) && thing_is_in_power_hand_list(thing, plyr_idx)))
       return false;
     // Move all things in list up, to free position 0
     for (i = hand_capacity(plyr_idx)-1; i > 0; i--)
     {
-      dungeon->things_in_hand[i] = dungeon->things_in_hand[i-1];
+      hand.items[i] = hand.items[i-1];
     }
-    dungeon->num_things_in_hand++;
-    dungeon->things_in_hand[0] = thing->index;
+    (*hand.count)++;
+    hand.items[0] = thing->index;
     powerst = get_power_model_stats(PwrK_HAND);
     thing_play_sample(thing, powerst->select_sound_idx, NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
     if (thing->class_id == TCls_Creature) {
@@ -684,40 +714,22 @@ TbBool insert_thing_into_power_hand_list(struct Thing *thing, PlayerNumber plyr_
     return true;
 }
 
-/** Checks if given thing is placed in power hand of given player.
- *
- * @param thing
- * @param plyr_idx
- * @return
- */
-TbBool thing_is_in_power_hand_list(const struct Thing *thing, PlayerNumber plyr_idx)
+TbBool power_hand_contains(const struct Thing *thing, PlayerNumber plyr_idx)
 {
-    struct Dungeon *dungeon;
-    long i;
-    dungeon = get_dungeon(plyr_idx);
-    for (i = 0; i < dungeon->num_things_in_hand; i++)
-    {
-        if (dungeon->things_in_hand[i] == thing->index)
-        {
-            return true;
-        }
-    }
-    return false;
+    return hand_index(active_hand(plyr_idx), thing->index) >= 0;
 }
 
-long get_thing_in_hand_id(const struct Thing* thing, PlayerNumber plyr_idx)
+TbBool thing_is_in_power_hand_list(const struct Thing *thing, PlayerNumber plyr_idx)
 {
-    struct Dungeon* dungeon;
-    long i;
-    dungeon = get_dungeon(plyr_idx);
-    for (i = 0; i < dungeon->num_things_in_hand; i++)
-    {
-        if (dungeon->things_in_hand[i] == thing->index)
-        {
-            return i;
-        }
-    }
-    return -1;
+    return hand_index(holding_hand(plyr_idx, thing->index), thing->index) >= 0;
+}
+
+void replace_held_thing(const struct Thing *old, ThingIndex replacement, PlayerNumber plyr_idx)
+{
+    const struct HandSlots hand = holding_hand(plyr_idx, old->index);
+    const int slot = hand_index(hand, old->index);
+    if (slot >= 0)
+        hand.items[slot] = replacement;
 }
 
 void place_thing_in_limbo(struct Thing *thing)
@@ -737,6 +749,39 @@ void remove_thing_from_limbo(struct Thing *thing)
     thing->alloc_flags &= ~TAlF_IsInLimbo;
     thing->rendering_flags &= ~TRF_Invisible;
     place_thing_in_mapwho(thing);
+}
+
+static void draw_gripped_creature(struct Thing *held, int32_t cursor_x, int32_t cursor_y,
+    long spr, long frame, long size, float scale)
+{
+    struct PickedUpOffset *pickoffs = get_creature_picked_up_offset(held);
+    const int32_t inputpos_x = cursor_x + scale_ui_value(pickoffs->delta_x*scale);
+    const int32_t inputpos_y = cursor_y + scale_ui_value(pickoffs->delta_y*scale);
+    struct CreatureModelConfig* crconf = creature_stats_get(held->model);
+    if (crconf->transparency_flags == TRF_Transpar_8)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR8);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    else if (crconf->transparency_flags == TRF_Transpar_4)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR4);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    else if (crconf->transparency_flags == TRF_Transpar_Alpha)
+    {
+        EngineSpriteDrawUsingAlpha = 1;
+        RendererAddDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
+        RendererClearDrawFlags(Lb_SPRITE_REMAP);
+    }
+    else if (world_creature_skin_remap(held, 32) != NULL)
+    {
+        RendererAddDrawFlags(Lb_SPRITE_REMAP); /* endless: the Sahuagin's blue-grey skin */
+        lbSpriteReMapPtr = (unsigned char *)world_creature_skin_remap(held, 32);
+    }
+    if (!creature_model_draw_held(held, inputpos_x / pixel_size, inputpos_y / pixel_size, size))
+        draw_held_creature_sprite(held, inputpos_x / pixel_size, inputpos_y / pixel_size,
+                (unsigned short)spr, (unsigned char)frame, size);
 }
 
 /** A joined game: the Hand as this machine predicts it right after a pick-up or a drop (world_hand_predict.c), drawn as
@@ -778,34 +823,7 @@ static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const s
         return true;
     }
     age_ms -= WORLD_HAND_PREDICT_GRAB_MS; /* (the hold's animation from its start) */
-    struct PickedUpOffset *pickoffs = get_creature_picked_up_offset(held);
-    const int32_t inputpos_x = cursor_x + scale_ui_value(pickoffs->delta_x*global_hand_scale);
-    const int32_t inputpos_y = cursor_y + scale_ui_value(pickoffs->delta_y*global_hand_scale);
-    struct CreatureModelConfig* crconf = creature_stats_get(held->model);
-    if (crconf->transparency_flags == TRF_Transpar_8)
-    {
-        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR8);
-        RendererClearDrawFlags(Lb_SPRITE_REMAP);
-    }
-    else if (crconf->transparency_flags == TRF_Transpar_4)
-    {
-        RendererAddDrawFlags(Lb_SPRITE_TRANSPAR4);
-        RendererClearDrawFlags(Lb_SPRITE_REMAP);
-    }
-    else if (crconf->transparency_flags == TRF_Transpar_Alpha)
-    {
-        EngineSpriteDrawUsingAlpha = 1;
-        RendererAddDrawFlags(Lb_SPRITE_ALPHA_ADDITIVE);
-        RendererClearDrawFlags(Lb_SPRITE_REMAP);
-    }
-    else if (world_creature_skin_remap(held, 32) != NULL)
-    {
-        RendererAddDrawFlags(Lb_SPRITE_REMAP); /* endless: the Sahuagin's blue-grey skin */
-        lbSpriteReMapPtr = (unsigned char *)world_creature_skin_remap(held, 32);
-    }
-    if (!creature_model_draw_held(held, inputpos_x / pixel_size, inputpos_y / pixel_size, size))
-        draw_held_creature_sprite(held, inputpos_x / pixel_size, inputpos_y / pixel_size,
-                (unsigned short)spr, (unsigned char)frame, size);
+    draw_gripped_creature(held,cursor_x,cursor_y,spr,frame,size,global_hand_scale);
     RendererSetDrawFlags(observer_watched_cursor_draw_flags());
     EngineSpriteDrawUsingAlpha = 0;
     /* the Hand closed round it (the stock hold, played once) */
@@ -816,6 +834,180 @@ static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const s
             hand.anim_sprite, 0, hand.current_frame, size, RendererGetDrawFlags());
     draw_mini_things_in_hand(cursor_x+scale_ui_value(60*global_hand_scale), cursor_y);
     return true;
+}
+
+/* The renderer retains RGB rows. Share immutable rows between allies with
+ * the same display shade, including after switching worlds or viewers. */
+static unsigned char *allied_hand_remap(PlayerNumber owner)
+{
+    static struct HandTint {
+        uint8_t tint[3], remap[256], rgb[768];
+    } rows[PLAYERS_MAX + COLOURS_COUNT];
+    static int count = COLOURS_COUNT; /* one guaranteed slot per family across world changes */
+    uint8_t tint[3];
+    if (!world_display_colour_rgb(owner,tint,tint+1,tint+2))
+        return NULL;
+    const int family = world_display_colour(owner);
+    for (int j = 0; j < count; ++j)
+        if (!memcmp(rows[j].tint,tint,3))
+            return rows[j].remap;
+    if (count >= PLAYERS_MAX + COLOURS_COUNT && rows[family].remap[0])
+        return rows[family].remap;
+    const int slot = rows[family].remap[0] ? count++ : family;
+    struct HandTint *row = &rows[slot];
+    memcpy(row->tint,tint,3);
+    uint8_t mask[256] = {0};
+    for (int i = 1; i < 256; ++i)
+    {
+        const unsigned char *src = engine_palette + 3*i;
+        const int value = max(src[0],max(src[1],src[2]));
+        const int shine = min(src[0],min(src[1],src[2]));
+        unsigned char *dst = row->rgb + 3*i;
+        for (int k = 0; k < 3; ++k)
+            dst[k] = (tint[k] * value + (255-tint[k]) * shine / 2) / 63;
+        row->remap[i] = LbPaletteFindColour(engine_palette,dst[0]/4,dst[1]/4,dst[2]/4);
+        mask[i] = 1;
+    }
+    row->remap[0] = 0x80 + slot; /* transparent index distinguishes similar palette tables */
+    sprite_recolour_register_rgb(row->remap,mask,row->rgb);
+    return row->remap;
+}
+
+/* Keep the collection on screen even when the pointer is against an edge.
+ * Held objects do not contribute to the creature count. */
+static int draw_allied_creatures(struct HandSlots slots, int x, int y, int size, int cell, int *icons)
+{
+    ThingModel models[MAX_THINGS_IN_HAND];
+    int count = 0;
+    for (int i=0; i<min(*slots.count,MAX_THINGS_IN_HAND); ++i) {
+        struct Thing *t = thing_get(slots.items[i]);
+        if (thing_exists(t) && thing_is_creature(t) && (t->alloc_flags & TAlF_IsInLimbo))
+            models[count++] = t->model;
+    }
+    if (!count) return 0;
+    const int cols = min(8,count), rows = (count+cols-1)/cols;
+    const int width = (cols+2)*cell;
+    /* Only position follows the Hand. Above its knuckles, or beside it
+     * when there isn't enough room between the cursor and the top edge. */
+    int left = x+size/2-cols*cell/2, top = y-size*4/5-rows*cell;
+    if (top<0) {
+        left = x+size+cell/2;
+        if (left+width>MyScreenWidth) left = x-size/2-width;
+        top = y;
+    }
+    left = clamp(left,0,MyScreenWidth-width);
+    top = clamp(top,0,MyScreenHeight-rows*cell);
+    for (int i=0; i<count; ++i) {
+        /* The tiny Hand symbols have wide transparent borders. Use the
+         * creature panel portraits so the face fills its HUD slot. */
+        const long portrait = get_creature_model_graphics(models[i],CGI_QuerySymbol);
+        const struct TbSprite *icon = portrait>0 ? get_button_sprite_for_player(portrait,my_player_number) : NULL;
+        if (!icon || !icon->SWidth || !icon->SHeight) {
+            const long symbol = get_creature_model_graphics(models[i],CGI_HandSymbol);
+            if (symbol<=0) continue;
+            icon = get_panel_sprite(symbol);
+        }
+        if (!icon || !icon->SWidth || !icon->SHeight) continue;
+        const int w = max(1,icon->SWidth), h = max(1,icon->SHeight);
+        const int dw = max(1,(cell-2)*w/max(w,h)), dh = max(1,(cell-2)*h/max(w,h));
+        LbSpriteDrawScaled(left+(i%cols)*cell+(cell-dw)/2,top+(i/cols)*cell+(cell-dh)/2,icon,dw,dh);
+        ++*icons;
+    }
+    const struct TbSpriteSheet *font = lbFontPtr;
+    LbTextSetFont(winfont);
+    const int units = max(1,16*cell/max(1,LbTextLineHeight()));
+    LbTextDrawResizedFmt(left+cols*cell+cell/8,top,units,"%d",count);
+    LbTextSetFont(font);
+    return count;
+}
+
+void draw_allied_hands(void)
+{
+    if (!world_mode_active() || !engine_palette || netstate_dedicated() || world_attract_active() || observer_is_active() ||
+        get_local_view_type() != PVT_DungeonTop || game.small_map_state == 2 || local_state.display_needs_update ||
+        my_player_number >= PLAYERS_COUNT || a_menu_window_is_active())
+        return;
+    const struct Camera *cam = get_local_active_camera();
+    if (!cam) return;
+    for (NetUserId user = 0; user < MAX_NET_USERS; ++user)
+    {
+        const struct UserState *u = &game.user_states[user];
+        const PlayerNumber p = u->player_id;
+        const struct HellhoundMember *m = &game.hh_members[user];
+        const TbBool teammate = p == my_player_number && user != get_local_user() && m->state == HH_Playing &&
+            hh_in_team(get_local_user()) && m->session == game.hh_members[get_local_user()].session;
+        if (p < 0 || p >= PLAYERS_COUNT || !u->mouse_on_map || u->view_type != PVT_DungeonTop ||
+            (!teammate && (p == my_player_number || !players_are_mutual_allies(my_player_number,p))))
+            continue;
+        const struct PlayerInfo *player = get_player(p);
+        if (!player_exists(player) || player_is_placeholder(player) || (player->allocflags & PlaF_CompCtrl) ||
+            player->hand_idx >= NUM_VARIANTS || !light_is_light_allocated(u->cursor_light_idx))
+            continue;
+        /* Cursor lights carry full world coordinates, including height.
+         * A friend can point into our fog before we have the terrain page. */
+        const struct Light *light = &game.lish.lights[u->cursor_light_idx];
+        struct Coord3d pos = light->mappos;
+        if (!(light->flags & LgtF_CanTurnOff) || !(light->flags & LgtF_NeverCached) ||
+            abs(pos.x.val - cam->mappos.x.val) > 256 * COORD_PER_SLB ||
+            abs(pos.y.val - cam->mappos.y.val) > 256 * COORD_PER_SLB)
+            continue;
+        const int dx = light->previous_mappos.x.val - pos.x.val;
+        const int dy = light->previous_mappos.y.val - pos.y.val;
+        if (!light->reset_interpolation && abs(dx) < 8 * COORD_PER_SLB && abs(dy) < 8 * COORD_PER_SLB)
+        {
+            pos.x.val += (int)interpolate(dx,0);
+            pos.y.val += (int)interpolate(dy,0);
+            pos.z.val = (int)interpolate(light->previous_mappos.z.val,pos.z.val);
+        }
+        int32_t x,y;
+        if (!map_to_screen(&pos,&x,&y)) continue;
+        const struct PowerHandConfigStats *skin = &game.conf.power_hand_conf.pwrhnd_cfg_stats[player->hand_idx];
+        const struct Thing *hand = thing_get(u->hand_thing_idx);
+        const TbBool live = thing_exists(hand) && hand->owner == p && hand->class_id == TCls_Object &&
+            hand->model == ObjMdl_PowerHand && u->hand_animationId >= 0 && u->hand_animationId < NUM_ANIMS_PER_VARIANT;
+        /* A shared Keeper can have several cursors, each holding different creatures. */
+        const struct HandSlots slots = hh_guest(user) ? partner_hand(user) : keeper_hand(p);
+        const int pose = live ? u->hand_animationId : (*slots.count ? HndA_Hold : HndA_Hover);
+        const unsigned short anim = skin->anim_idx[pose];
+        const int frames = keepersprite_frames(anim);
+        if (!frames) continue;
+        const int frame = live && hand->anim_sprite == anim ? hand->current_frame % frames :
+            (pose == HndA_Hold ? frames-1 : (int)((get_gameturn() * (unsigned)max(1,skin->anim_speed[pose]) / 256) % frames));
+        unsigned char *saved = lbSpriteReMapPtr;
+        const TbDrawFlagsMask flags = RendererGetDrawFlags();
+        unsigned char *remap = allied_hand_remap(teammate ? m->home : p);
+        if (!remap) continue;
+        const long size = scale_ui_value(64 * ally_hand_scale);
+        struct Thing *held = thing_get(*slots.count ? slots.items[0] : 0);
+        const TbBool creature = *slots.count && thing_exists(held) && thing_is_creature(held) &&
+            (held->alloc_flags & TAlF_IsInLimbo);
+        if (creature) {
+            RendererSetDrawFlags(0);
+            if (creature_under_spell_effect(held,CSAfF_Chicken))
+                RendererSubmitKeeperHandSprite((x+scale_ui_value(11*ally_hand_scale))/pixel_size,
+                    (y+scale_ui_value(56*ally_hand_scale))/pixel_size,held->anim_sprite,0,held->current_frame,size,0);
+            else
+                draw_gripped_creature(held,x,y,held->anim_sprite,held->current_frame,size,ally_hand_scale);
+            EngineSpriteDrawUsingAlpha = 0;
+        }
+        lbSpriteReMapPtr = remap;
+        RendererSetDrawFlags(Lb_SPRITE_REMAP);
+        /* Scale the hotspot offsets with the sprite so the fingertip stays on the same tile. */
+        const int sx = x + scale_ui_value(60 * ally_hand_scale);
+        const int sy = y + scale_ui_value((pose == HndA_Hold ? 6 : 40) * ally_hand_scale);
+        RendererSubmitKeeperHandSprite(sx,sy,anim,0,frame,size,Lb_SPRITE_REMAP);
+        lbSpriteReMapPtr = saved;
+        RendererSetDrawFlags(0);
+        int icons = 0;
+        /* Use the same unit as other HUD symbols, independent of either Hand slider. */
+        const int cell = clamp(scale_ui_value(40),24,min(MyScreenWidth,MyScreenHeight)/10);
+        /* Teammates already have the creature and count in their role label. */
+        const int count = teammate ? 0 : draw_allied_creatures(slots,x,y,size,cell,&icons);
+        if (world_ruletest_on())
+            world_ruletest_allied_hand(p,x,y,size,remap,creature,count,icons,cell);
+        RendererSetDrawFlags(flags);
+        if (teammate) hh_hand_label(user, sx, sy, size, anim, frame);
+    }
 }
 
 void draw_power_hand(void)
@@ -1204,7 +1396,7 @@ void drop_gold_coins(const struct Coord3d *pos, long value, long plyr_idx)
     struct PlayerInfo *player;
     player = get_player(plyr_idx);
     if (player_exists(player)) {
-        const NetUserId user = get_player_primary_user(player);
+        const NetUserId user = get_acting_user(player);
         set_power_hand_graphic(user, HndA_Hover);
         struct UserState *ustate = get_user_state(user);
         if (!user_state_invalid(ustate))
@@ -1323,6 +1515,16 @@ void drop_held_thing_on_ground(struct Dungeon *dungeon, struct Thing *droptng, c
         {
             illuminate_creature(droptng);
         }
+        if ((droptng->alloc_flags & TAlF_IsControlled) && hh_shared(droptng->owner)) {
+            const NetUserId rider = get_user_controlling_thing(droptng, UCT_Direct);
+            if (rider > SERVER_ID && rider < MAX_NET_USERS) {
+                game.hh_members[rider].carrier = 0;
+                droptng->rendering_flags |= TRF_Invisible;
+                if (!droptng->light_id && !crconf->illuminated && !creature_under_spell_effect(droptng, CSAfF_Light))
+                    create_light_for_possession(droptng);
+                SYNCLOG("Hellhound: released user %d in creature %d", rider, droptng->index);
+            }
+        }
     } else
     if (thing_is_object(droptng))
     {
@@ -1344,14 +1546,15 @@ void drop_held_thing_on_ground(struct Dungeon *dungeon, struct Thing *droptng, c
 short dump_first_held_thing_on_map(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y, TbBool update_hand)
 {
     struct PlayerInfo *player = get_player(plyr_idx);
-    struct UserState* ustate = get_player_primary_user_state(player);
+    struct UserState* ustate = get_acting_user_state(player);
     struct Dungeon *dungeon = get_players_dungeon(player);
+    const struct HandSlots hand = active_hand(plyr_idx);
     // If nothing in hand - nothing to do
-    if (dungeon->num_things_in_hand < 1) {
+    if (*hand.count < 1) {
         return 0;
     }
     // Check if drop position is allowed
-    struct Thing *droptng = thing_get(dungeon->things_in_hand[0]);
+    struct Thing *droptng = thing_get(hand.items[0]);
     /* endless: Strays (a chicken for a wild creature or a stray, where a keeper may not drop otherwise) */
     const int stray_fed = world_misdeeds_stray_feed(plyr_idx, droptng, thing_get(ustate->thing_under_hand));
     if (stray_fed < 0)
@@ -1362,8 +1565,8 @@ short dump_first_held_thing_on_map(PlayerNumber plyr_idx, MapSubtlCoord stl_x, M
     }
     if (stray_fed > 0)
     {
-        if (dungeon->num_things_in_hand == 1) {
-            set_user_instance(get_player_primary_user(player), PI_Drop, 0);
+        if (*hand.count == 1) {
+            set_user_instance(get_acting_user(player), PI_Drop, 0);
         }
         remove_first_thing_from_power_hand_list(plyr_idx);
         return 1;
@@ -1407,8 +1610,8 @@ short dump_first_held_thing_on_map(PlayerNumber plyr_idx, MapSubtlCoord stl_x, M
     {
         drop_held_thing_on_ground(dungeon, droptng, &pos);
     }
-    if (dungeon->num_things_in_hand == 1) {
-        set_user_instance(get_player_primary_user(player), PI_Drop, 0);
+    if (*hand.count == 1) {
+        set_user_instance(get_acting_user(player), PI_Drop, 0);
     }
     remove_first_thing_from_power_hand_list(plyr_idx);
     return 1;
@@ -1475,6 +1678,48 @@ int dump_all_held_things_on_map(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapS
     return k;
 }
 
+/* On departure or load, put back
+ * everything still in limbo without paying, feeding or casting at a cursor. */
+static void return_shared_hand(PlayerNumber plyr_idx, const struct HandSlots hand)
+{
+    if (plyr_idx < 0 || plyr_idx >= PLAYERS_COUNT || !world_mode_active() || netstate_is_client()) /* mp: server */
+        return;
+    struct Dungeon *dungeon = get_dungeon(plyr_idx);
+    if (dungeon_invalid(dungeon))
+        return;
+    while (*hand.count > 0)
+    {
+        struct Thing *thing = thing_get(hand.items[0]);
+        if (!remove_hand_slot(hand, plyr_idx, 0))
+            break;
+        if (thing_exists(thing) && thing_is_picked_up(thing) && thing->holding_player == plyr_idx)
+        {
+            SYNCLOG("Hellhound: returning thing %d to Keeper %d", (int)thing->index, (int)plyr_idx);
+            drop_held_thing_on_ground(dungeon, thing, &dungeon->essential_pos);
+        }
+    }
+}
+
+void release_partner_hand(NetUserId user)
+{
+    if (hh_guest(user))
+        return_shared_hand(game.hh_keeper[user] - 1, partner_hand(user));
+}
+
+void release_hellhound_guest_hands(PlayerNumber player)
+{
+    if (!hh_shared(player))
+        return;
+    for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+        if (game.hh_keeper[u] == player + 1)
+            release_partner_hand(u);
+}
+
+void release_hellhound_owner_hand(PlayerNumber player)
+{
+    return_shared_hand(player, keeper_hand(player));
+}
+
 void clear_things_in_hand(struct PlayerInfo *player)
 {
   struct Dungeon *dungeon;
@@ -1516,30 +1761,29 @@ TbBool process_creature_in_dungeon_hand(struct Dungeon *dungeon, struct Thing *t
     return true;
 }
 
+static void process_held_creatures(struct Dungeon *dungeon, struct HandSlots hand)
+{
+    for (int i = 0; i < *hand.count && i < MAX_THINGS_IN_HAND; ++i)
+    {
+        struct Thing *thing = thing_get(hand.items[i]);
+        if (thing_is_creature(thing) && !process_creature_in_dungeon_hand(dungeon, thing))
+            --i; /* removed, so process this slot again */
+    }
+}
+
 void process_things_in_dungeon_hand(void)
 {
-    PlayerNumber plyr_idx;
-    for (plyr_idx=0; plyr_idx < PLAYERS_COUNT; plyr_idx++)
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
     {
-        struct PlayerInfo *player;
-        player = get_player(plyr_idx);
-        struct Dungeon *dungeon;
-        dungeon = get_players_dungeon(player);
+        struct PlayerInfo *player = get_player(p);
+        struct Dungeon *dungeon = get_players_dungeon(player);
         if (is_active_keeper(player) && !dungeon_invalid(dungeon))
         {
-            int i;
-            for (i = 0; i < dungeon->num_things_in_hand; i++)
-            {
-                struct Thing *thing;
-                thing = thing_get(dungeon->things_in_hand[i]);
-                if (thing_is_creature(thing))
-                {
-                    if (!process_creature_in_dungeon_hand(dungeon, thing)) {
-                        // If thing was removed from hand, process the index in hand again
-                        i--;
-                    }
-                }
-            }
+            process_held_creatures(dungeon, keeper_hand(p));
+            if (hh_shared(p))
+                for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+                    if (game.hh_keeper[u] == p + 1)
+                        process_held_creatures(dungeon, partner_hand(u));
         }
     }
 }
@@ -1547,10 +1791,9 @@ void process_things_in_dungeon_hand(void)
 void draw_mini_things_in_hand(long x, long y)
 {
     SYNCDBG(7,"Starting");
-    struct Dungeon *dungeon = get_my_dungeon();
+    const struct HandSlots hand = active_hand(my_player_number);
     int i;
     int expshift_x;
-    int flash_color;
     // Scale factor
     int ps_units_per_px;
     {
@@ -1565,7 +1808,7 @@ void draw_mini_things_in_hand(long x, long y)
     long scrbase_x = x;
     long scrbase_y = y - scale_ui_value(58);
     expshift_x = (slot_w - (get_button_sprite(GBS_creature_flower_level_01)->SWidth * ps_units_per_px + 8) / 16) / 2;
-    for (i = dungeon->num_things_in_hand-1; i >= 0; i--)
+    for (i = *hand.count-1; i >= 0; i--)
     {
         unsigned char ratio = (hand_capacity(my_player_number) / 2);
         if (hand_capacity(my_player_number) % 2)
@@ -1574,11 +1817,10 @@ void draw_mini_things_in_hand(long x, long y)
         }
         int icol = i % ratio;
         int irow = i / ratio;
-        struct Thing *thing = thing_get(dungeon->things_in_hand[i]);
+        struct Thing *thing = thing_get(hand.items[i]);
         if (!thing_exists(thing)) {
             continue;
         }
-        flash_color = world_display_colour(thing->owner);
         int scrpos_x;
         int scrpos_y;
         int shift_y;
@@ -1612,7 +1854,7 @@ void draw_mini_things_in_hand(long x, long y)
                     if (thing->owner != my_player_number)
                     {
                         ownshift_y = (irow == 0) ? 1 : 56;
-                        UIRenderer_SubmitCircle(scrpos_x + scale_ui_value(16), scrpos_y + scale_ui_value(ownshift_y), ps_units_per_px / 16, player_path_colours[flash_color]);
+                        UIRenderer_SubmitCircle(scrpos_x + scale_ui_value(16), scrpos_y + scale_ui_value(ownshift_y), ps_units_per_px / 16, world_display_path_colour(thing->owner));
                     }
                 }
                 else
@@ -1635,7 +1877,7 @@ void draw_mini_things_in_hand(long x, long y)
                                 // Draw the pixel if it's within the bounds of the window
                                 if ((draw_x >= 0) && (draw_x < relative_window_a) && (draw_y < relative_window_b))
                                 {
-                                    UIRenderer_SubmitSolidBox(draw_x, draw_y, 1, 1, player_flash_colours[flash_color]);
+                                    UIRenderer_SubmitSolidBox(draw_x, draw_y, 1, 1, world_display_flash_colour(thing->owner));
                                 }
                             }
                         }
@@ -1648,7 +1890,7 @@ void draw_mini_things_in_hand(long x, long y)
                                 // Draw the pixel if it's within the bounds of the window
                                 if ((draw_x >= 0) && (draw_x < relative_window_a) && (draw_y < relative_window_b))
                                 {
-                                    UIRenderer_SubmitSolidBox(draw_x, draw_y, 1, 1, player_path_colours[flash_color]);
+                                    UIRenderer_SubmitSolidBox(draw_x, draw_y, 1, 1, world_display_path_colour(thing->owner));
                                 }
                             }
                         }
@@ -1750,15 +1992,13 @@ void delete_power_hand(NetUserId user)
 long prepare_thing_for_power_hand(unsigned short tng_idx, PlayerNumber plyr_idx)
 {
     struct PlayerInfo *player;
-    struct Dungeon *dungeon;
     player = get_player(plyr_idx);
-    dungeon = get_dungeon(player->id_number);
-    NetUserId user = get_player_primary_user(player);
+    NetUserId user = get_acting_user(player);
     struct UserState *ustate = get_user_state(user);
     if (!user_state_invalid(ustate) && (ustate->hand_thing_idx == 0)) {
         create_power_hand(user);
     }
-    if (dungeon->num_things_in_hand >= hand_capacity(plyr_idx)) {
+    if (power_hand_is_full(player)) {
       return 0;
     }
     struct Thing *thing;
@@ -1837,7 +2077,18 @@ TbBool place_thing_in_power_hand(struct Thing *thing, PlayerNumber plyr_idx)
             i = objst->sprite_anim_idx;
         set_thing_draw(thing, i, objst->anim_speed, -1, -1, 0, ODC_Default);
     }
-    insert_thing_into_power_hand_list(thing, plyr_idx);
+    if (!insert_thing_into_power_hand_list(thing, plyr_idx))
+        return false;
+    if (hh_shared(plyr_idx) && thing_is_creature(thing) && (thing->alloc_flags & TAlF_IsControlled)) {
+        const NetUserId rider = get_user_controlling_thing(thing, UCT_Direct);
+        if (rider > SERVER_ID && rider < MAX_NET_USERS) {
+            struct HellhoundMember *m = &game.hh_members[rider];
+            m->carrier = get_acting_user(player);
+            m->hand_x = thing->mappos.x.val;
+            m->hand_y = thing->mappos.y.val;
+            SYNCLOG("Hellhound: user %d carries user %d in creature %d", m->carrier, rider, thing->index);
+        }
+    }
     clear_thing_velocity(thing);
     place_thing_in_limbo(thing);
     return true;
@@ -1875,13 +2126,16 @@ TbResult use_power_hand(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoor
     }
     if (thing_is_invalid(thing))
     {
-        const short under_hand = get_player_primary_user_state(player)->thing_under_hand;
+        const short under_hand = get_acting_user_state(player)->thing_under_hand;
         if (under_hand > 0)
             thing = thing_get(under_hand);
     }
     if (!thing_exists(thing)) {
         return Lb_FAIL;
     }
+    /* Map clicks resolve the Hand target here, without a pick-up packet. */
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(player), hh_power_role(PwrK_HAND, thing)))
+        return Lb_FAIL;
     if (!can_thing_be_picked_up_by_player(thing, plyr_idx))
     {
         return Lb_FAIL;
@@ -1998,6 +2252,7 @@ TbBool can_drop_thing_here_as(MapSubtlCoord stl_x, MapSubtlCoord stl_y, PlayerNu
         return false; /* endless: no creature dropped inside an enemy Monk's Consecrated Ground (2026-12-12) */
     struct SlabMap *slb;
     slb = get_slabmap_for_subtile(stl_x, stl_y);
+    if (world_dormant(slabmap_owner(slb))) return false;
     if (game.conf.rules[plyr_idx].gameplay.allies_share_drop)
     {
         for (PlayerNumber i = 0; i < PLAYERS_COUNT; i++)

@@ -58,6 +58,7 @@
 
 #include "keeperfx.hpp"
 #include "world_colours.h"
+#include "world_stream.h"
 #include "ui_safe_area.h"
 #include "world_side_panel.h"
 #include "net_state.h"
@@ -262,6 +263,13 @@ void gui_setup_friend_over(struct GuiButton *gbtn)
     }
 }
 
+static TbPixel battle_hover_colour(const struct Thing *thing)
+{
+    if (world_mode_active() && thing->owner != game.neutral_player_num)
+        return world_display_flash_colour(thing->owner);
+    return player_flash_colours[(get_gameturn() % (4 * neutral_flash_rate)) / neutral_flash_rate];
+}
+
 void draw_battle_head(struct Thing *thing, long scr_x, long scr_y, int units_per_px)
 {
     if (thing_is_invalid(thing)) {
@@ -278,7 +286,7 @@ void draw_battle_head(struct Thing *thing, long scr_x, long scr_y, int units_per
     int curscr_x = scr_x - (spr->SWidth * ps_units_per_px / 16) / 2;
     int curscr_y = scr_y - (spr->SHeight * ps_units_per_px / 16) / 2;
     if ((thing->creature.health_bar_turns) && ((get_gameturn() % (2 * gui_blink_rate)) >= gui_blink_rate)) {
-        LbSpriteDrawResizedOneColour(curscr_x, curscr_y, ps_units_per_px, spr, player_flash_colours[world_display_colour(thing->owner)]);
+        LbSpriteDrawResizedOneColour(curscr_x, curscr_y, ps_units_per_px, spr, world_display_flash_colour(thing->owner));
     } else {
         LbSpriteDrawResized(curscr_x, curscr_y, ps_units_per_px, spr);
     }
@@ -333,7 +341,7 @@ void gui_area_friendly_battlers(struct GuiButton *gbtn)
             {
               if ((get_gameturn() % (4 * gui_blink_rate)) >= 2 * gui_blink_rate)
               {
-                  TbPixel col = player_flash_colours[(get_gameturn() % (4 * neutral_flash_rate)) / neutral_flash_rate];
+                  TbPixel col = battle_hover_colour(thing);
                   RendererAddDrawFlags((Lb_SPRITE_OUTLINE|0x0004));
                   LbDrawBox(scr_pos_x, gbtn->scr_pos_y,
                     wdelta, gbtn->height, col);
@@ -396,7 +404,7 @@ void gui_area_enemy_battlers(struct GuiButton *gbtn)
             {
               if ((get_gameturn() % (4 * gui_blink_rate)) >= 2 * gui_blink_rate)
               {
-                  TbPixel col = player_flash_colours[(get_gameturn() % (4 * neutral_flash_rate)) / neutral_flash_rate];
+                  TbPixel col = battle_hover_colour(thing);
                   RendererAddDrawFlags((Lb_SPRITE_OUTLINE|0x0004));
                   LbDrawBox(scr_pos_x, gbtn->scr_pos_y,
                     wdelta, gbtn->height, col);

@@ -22,6 +22,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "net_state.h"
+#include "net_playout.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -46,7 +47,8 @@
 #include "map_data.h"
 #include "local_camera.h"
 #include "player_instances.h"
-#include "power_hand.h"
+#include "dungeon_data.h"
+#include "world_hellhound.h"
 #include "frontmenu_ingame_map.h"
 #include "creature_control.h"
 #include "sounds.h"
@@ -448,7 +450,20 @@ static int gone_count;
 #define NS_HEART_CHUNKS 2  /* ... and from its heart */
 
 /* client */
+/* Optional trailer on ordinary turns only. Kept out of shared compressed
+ * data and out of Game. Acknowledgements travel with the *applied* pose. */
+struct NsTiming {
+    uint32_t turn, sent_ms, input, retries;
+};
+static struct NetPlayout playback;
+static uint32_t applied_input, last_service, service_gap, server_retries;
+static double playback_tick(void)
+{
+    return 1000.0 / max(1, turns_per_second);
+}
+
 struct NsQueued {
+    struct NsTiming timing;
     uint8_t *data;
     size_t len;
     TbClockMSec ready; /* test switch KFX_NET_SIMJITTER: not played before then (0: at once) */
@@ -2067,6 +2082,8 @@ static GameTurn kf_caps_wait[MAX_NET_CONNECTIONS]; /* a new client's first keyfr
    for a keyframe again and stops saying NS_CAP_KFM1 (client_kscm_refused). */
 #define NS_CAP_KFM1 0x20u           /* its next keyframe may be KSC-M */
 #define NS_CAP_RUNS1 0x40u          /* reads NsK_MemRuns (KFX_NET_RUNS, 2026-11-28) */
+#define NS_CAP_TIMING 0x80u
+#define NS_WIRE_TIMING 0x80000000u /* comp_len high bit, cleared before length checks */
 #define NS_WIRE_KSCM 0x20000000u    /* in NsWire.raw_len: the record is a KSC-M body */
 static TbBool kf_mcaps[MAX_NET_CONNECTIONS];     /* said NS_CAP_KFM1 since its last keyframe */
 static TbBool kf_use_kscm[MAX_NET_CONNECTIONS];  /* the keyframe being made for it is KSC-M */
@@ -2098,7 +2115,9 @@ static void client_send_caps(void)
 {
     const TbBool zstd = (getenv("KFX_NET_NOZSTD") == NULL);
     const TbBool kscm = zstd && client_kscm_ready && !client_kscm_refused && (getenv("KFX_NET_NOKSCM") == NULL);
-    const uint32_t caps = (zstd ? (NS_CAP_ZSTD1 | NS_CAP_KFZ1) : 0u) | (kscm ? NS_CAP_KFM1 : 0u) |
+    const uint32_t timing = !builtin_server_playing() && !network_user_is_spectator(netstate.my_id)
+        ? NS_CAP_TIMING : 0;
+    const uint32_t caps = timing | (zstd ? (NS_CAP_ZSTD1 | NS_CAP_KFZ1) : 0u) | (kscm ? NS_CAP_KFM1 : 0u) |
         ((getenv("KFX_NET_NODUAL") != NULL) ? 0u : NS_CAP_DUAL1) | NS_CAP_ROLES1 |
         ((getenv("KFX_NET_OLDLAYOUT") != NULL) ? 0u : NS_CAP_LAYOUT2) | /* test hook: as an older client says */
         ((getenv("KFX_NET_NORUNS") != NULL) ? 0u : NS_CAP_RUNS1);
@@ -2304,10 +2323,32 @@ struct NsInterest {
     PlayerBitFlags vision;      /* the players whose revealed ground counts for it */
     TbBool view, heart;
     int32_t vcx, vcy, hcx, hcy; /* chunks */
+    uint8_t in_hand[(THINGS_COUNT+7)/8]; /* this keeper and visible allied creatures */
 };
 
 static TbBool fog_filter_on(void);
 static void fog_forget_user(NetUserId c);
+
+/* Held things still have coordinates at the pickup site. Index the
+ * visible hands once per viewer, not once for every thing in limbo. */
+static void include_hand(struct NsInterest *in, PlayerNumber holder, NetUserId user)
+{
+    const struct Dungeon *d = get_players_num_dungeon(holder);
+    if (dungeon_invalid(d)) return;
+    const TbBool guest = hh_guest(user);
+    const ThingIndex *items = guest ? game.hh_items[user] : d->things_in_hand;
+    const int count = guest ? game.hh_count[user] : d->num_things_in_hand;
+    for (int j=0; j<min(count,MAX_THINGS_IN_HAND); ++j) {
+        const unsigned i=items[j];
+        if (i>0 && i<THINGS_COUNT && (holder==in->plyr || game.things_data[i].class_id==TCls_Creature))
+            in->in_hand[i>>3] |= (uint8_t)(1u << (i&7));
+    }
+}
+
+static TbBool in_visible_hand(const struct NsInterest *in, ThingIndex i)
+{
+    return (in->in_hand[i>>3] & (1u << (i&7))) != 0;
+}
 
 static void interest_of(NetUserId c, struct NsInterest *in)
 {
@@ -2345,6 +2386,21 @@ static void interest_of(NetUserId c, struct NsInterest *in)
         in->all = !fog_filter_on(); /* (a seat being handed over: nothing meanwhile) */
         return;
     }
+    include_hand(in,in->plyr,get_player_primary_user(get_player(in->plyr)));
+    if (hh_shared(in->plyr)) {
+        for (NetUserId user=0; user<MAX_NET_USERS; ++user)
+            if (game.user_states[user].player_id==in->plyr && hh_guest(user))
+                include_hand(in,in->plyr,user);
+    }
+    if (world_mode_active() && get_user_view_type(c)==PVT_DungeonTop) {
+        for (NetUserId user=0; user<MAX_NET_USERS; ++user) {
+            const struct UserState *u=&game.user_states[user];
+            const PlayerNumber p=u->player_id;
+            if (p>=0 && p<PLAYERS_COUNT && p!=in->plyr && u->mouse_on_map && u->view_type==PVT_DungeonTop &&
+                players_are_mutual_allies(in->plyr,p))
+                include_hand(in,p,user);
+        }
+    }
     if (get_user_view_type(c) == PVT_MapScreen)
     {
         in->all = true; /* every loaded page, through the fog filter */
@@ -2354,8 +2410,9 @@ static void interest_of(NetUserId c, struct NsInterest *in)
     const struct Thing *ctrl = thing_get(ustate->controlled_thing_idx);
     if ((ustate->controlled_thing_idx > 0) && thing_exists(ctrl))
     {
-        vx = ctrl->mappos.x.stl.num;
-        vy = ctrl->mappos.y.stl.num;
+        const struct HellhoundMember *m = (c > SERVER_ID && c < MAX_NET_USERS) ? &game.hh_members[c] : NULL;
+        vx = m && m->carrier ? coord_subtile(m->hand_x) : ctrl->mappos.x.stl.num;
+        vy = m && m->carrier ? coord_subtile(m->hand_y) : ctrl->mappos.y.stl.num;
     }
     in->view = true;
     in->vcx = vx / WP_CHUNK_STL;
@@ -2536,7 +2593,7 @@ static TbBool thing_relevant(const struct NsInterest *in, const struct Thing *t)
         return true;
     if ((in->all || thing_in_interest(in, t)) && fog_thing_ok(in, t))
         return true;
-    return (in->plyr >= 0) && ((t->alloc_flags & TAlF_IsInLimbo) != 0) && thing_is_in_power_hand_list(t, in->plyr);
+    return (in->plyr >= 0) && ((t->alloc_flags & TAlF_IsInLimbo) != 0) && in_visible_hand(in,t->index);
 }
 
 static void crec_put(const void *p, size_t n)
@@ -3069,7 +3126,7 @@ static void diff_client_things(struct NsWriter *w, NetUserId c, const struct NsI
         if (rel && in->fog && (li->owner != in->plyr) && !fog_thing_ok(in, &game.things_data[i]))
             rel = false; /* on ground its keeper has not revealed */
         if (!rel && li->limbo && (in->plyr >= 0))
-            rel = thing_is_in_power_hand_list(&game.things_data[i], in->plyr);
+            rel = in_visible_hand(in,i);
         if (!rel && (li->owner == PLAYER_GOOD))
             rel = raider_for_client(in, &game.things_data[i]); /* its keeper's raiders, wherever they are */
         if (!rel && (in->plyr >= 0) && (li->owner != in->plyr))
@@ -3612,27 +3669,40 @@ static void dump_record_part(const char *kind, int user, const uint8_t *data, si
 
 /** A turn's record to a client: reliably, and as an unreliable copy (marked so) to a client that takes one: a lost
  *  datagram then holds that client up only when both copies are lost (2026-11-09).
- *  Only send the unreliable copy when it fits in a single UDP datagram (<= 1200 B; larger ENet unsequenced packets
- *  fragment reliably anyway, doubling bandwidth and retransmits) and the link actually has loss or WAN latency
- *  (2026-12-25; KFX_NET_DUAL_ALWAYS=1 restores unconditional copies). */
+ *  The copy uses UNRELIABLE_FRAGMENT on channel 1. Bound its cost per
+ *  connection, including when a turn spans several datagrams. */
 static void send_turn_message(char *msg, size_t total, NetUserId c)
 {
     if (sim_client(c))
         return;
+    const TbBool timed = (ns_caps[c] & NS_CAP_TIMING) && c < MAX_NET_USERS;
+    uint32_t retries = 0;
+    const TbBool owner = builtin_server_child() && c == builtin_server_owner_user();
+    const TbBool protect = !owner &&
+        enet_protect_turn(c, total + (timed ? sizeof(struct NsTiming) : 0), &retries);
+    if (timed)
+    {
+        struct NsWire header;
+        memcpy(&header, msg+1, sizeof(header));
+        header.comp_len |= NS_WIRE_TIMING;
+        memcpy(msg+1, &header, sizeof(header));
+        const struct NsTiming timing = {game.play_gameturn, (uint32_t)LbTimerClock(), last_input[c].turn, retries};
+        memcpy(msg+total, &timing, sizeof(timing));
+        total += sizeof(timing);
+    }
     send_to_active_peers(1, NetSend_Reliable, msg, total, numask_of(c));
     if ((ns_caps[c] & NS_CAP_DUAL1) == 0)
         return;
-    static int dual_always = -1;
-    if (dual_always < 0)
-        dual_always = (getenv("KFX_NET_DUAL_ALWAYS") != NULL) ? 1 : 0;
-    if (!dual_always)
+    if (owner)
     {
-        if (total > 1200)
-            return;
+        /* Preserve the direct owner's existing delivery and wake-up cadence. */
         int rtt_ms = 0, loss_permille = 0;
-        if ((enet_user_link((int)c, &rtt_ms, &loss_permille) == 0) && (loss_permille == 0) && (rtt_ms < 40))
+        if (total > 1200 || (enet_user_link((int)c, &rtt_ms, &loss_permille) == 0 &&
+            loss_permille == 0 && rtt_ms < 40))
             return;
     }
+    else if (!protect)
+        return;
     struct NsWire w;
     memcpy(&w, msg + 1, sizeof(w));
     w.raw_len |= NS_WIRE_COPY;
@@ -3669,7 +3739,7 @@ static void send_job_record(const struct NsClientJob *j, size_t shared_end)
     if (zstd)
     {
         const int64_t t0 = get_time_tick_ns();
-        char *msg = (char *)malloc(1 + sizeof(struct NsWire) + shared_zs_len + j->z_len);
+        char *msg = (char *)malloc(1 + sizeof(struct NsWire) + shared_zs_len + j->z_len + sizeof(struct NsTiming));
         if (msg == NULL)
             return;
         msg[0] = NETMSG_STATE_TURN;
@@ -3722,7 +3792,7 @@ static void send_job_record(const struct NsClientJob *j, size_t shared_end)
         return;
     }
     const int64_t t0 = get_time_tick_ns();
-    char *msg = (char *)malloc(1 + sizeof(struct NsWire) + shared_z_len + j->z_len);
+    char *msg = (char *)malloc(1 + sizeof(struct NsWire) + shared_z_len + j->z_len + sizeof(struct NsTiming));
     if (msg == NULL)
         return;
     msg[0] = NETMSG_STATE_TURN;
@@ -4268,6 +4338,15 @@ TbBool netstate_server_input_seen(NetUserId user)
     return (user > SERVER_ID) && (user < MAX_NET_USERS) && (next_input_seq[user] > 0);
 }
 
+/* Thin inputs do not run lockstep checksums. Echo the live team session in
+ * that field to discard old cursor, camera and action packets across a seat
+ * change. This is a freshness check, never used to grant permissions. */
+static TbBigChecksum input_team_session(NetUserId u)
+{
+    const struct HellhoundMember *m = &game.hh_members[u];
+    return m->state == HH_Playing ? m->session : 0;
+}
+
 void netstate_server_take_input(NetUserId user, struct Packet *out)
 {
     const GameTurn turn = game.play_gameturn;
@@ -4318,6 +4397,10 @@ void netstate_server_take_input(NetUserId user, struct Packet *out)
             break;
         }
         next_input_seq[user] = best->turn + 1;
+        if (best->checksum != input_team_session(user))
+            continue;
+        /* The returning client has actually seen its new seat. */
+        game.hh_members[user].syncing = 0;
         if (later && !packet_has_event(best))
         {
             if (builtin_server_child() && builtin_server_direct_log_on())
@@ -4336,6 +4419,11 @@ void netstate_server_take_input(NetUserId user, struct Packet *out)
         return;
     }
     /* nothing new: the user keeps still (movement goes on for half a second, to ride out jitter) */
+    if (last_input[user].checksum != input_team_session(user)) {
+        memset(out, 0, sizeof(*out));
+        out->turn = turn;
+        return;
+    }
     const TbBool had_camera = packet_action_has_camera_position((enum TbPacketAction)last_input[user].action);
     *out = last_input[user];
     out->action = PckA_None;
@@ -4594,12 +4682,12 @@ TbBool netstate_event_log_on(void)
 /* the turns that came early (unreliable copies ahead of a lost turn), until the turns before them come */
 #define NS_EARLY_MAX 64
 #define GAMETURN_MAX_ORDER ((GameTurn)-1)
-static struct { uint8_t *raw; size_t len; GameTurn turn; } order_early[NS_EARLY_MAX];
+static struct { uint8_t *raw; size_t len; GameTurn turn; struct NsTiming timing; TbClockMSec came; } order_early[NS_EARLY_MAX];
 static int order_early_count;
 static GameTurn order_next;
 static TbBool order_known;
 
-static void order_hold(uint8_t *raw, size_t len, GameTurn turn)
+static void order_hold(uint8_t *raw, size_t len, GameTurn turn, struct NsTiming timing)
 {
     for (int i = 0; i < order_early_count; i++)
     {
@@ -4614,6 +4702,8 @@ static void order_hold(uint8_t *raw, size_t len, GameTurn turn)
         free(raw); /* its reliable one will come */
         return;
     }
+    order_early[order_early_count].timing = timing;
+    order_early[order_early_count].came = LbTimerClock();
     order_early[order_early_count].raw = raw;
     order_early[order_early_count].len = len;
     order_early[order_early_count].turn = turn;
@@ -4648,7 +4738,11 @@ static void order_release(void)
             queue[at].data = order_early[i].raw;
             queue[at].len = order_early[i].len;
             queue[at].ready = sim_jitter_ready();
-            queue[at].came = LbTimerClock();
+            queue[at].came = order_early[i].came;
+            queue[at].timing = order_early[i].timing;
+            if (netstate_remote_play())
+                playout_arrive(&playback, LbTimerClock(), queue[at].timing.sent_ms,
+                    queue[at].timing.turn != 0, playback_tick(), 0);
             queue_count++;
             order_next++;
             order_early[i] = order_early[--order_early_count];
@@ -4668,12 +4762,26 @@ TbError netstate_client_receive(const char *buffer, size_t size)
     const TbBool copy = (w.raw_len & NS_WIRE_COPY) != 0;
     const TbBool kscm = (w.raw_len & NS_WIRE_KSCM) != 0;
     w.raw_len &= ~(NS_WIRE_ZSTD | NS_WIRE_COPY | NS_WIRE_KSCM);
+    struct NsTiming timing = {0};
+    const TbBool stamped = (w.comp_len & NS_WIRE_TIMING) != 0;
+    if (stamped)
+    {
+        if (size < sizeof(w) + sizeof(timing) || kscm)
+            return Lb_OK;
+        size -= sizeof(timing);
+        memcpy(&timing, buffer + size, sizeof(timing));
+        w.comp_len &= ~NS_WIRE_TIMING;
+    }
     if ((w.comp_len != size - sizeof(w)) || (w.raw_len < sizeof(struct NsHeader)) || (w.raw_len > (256u << 20)) ||
         (w.shared_raw > w.raw_len) || (w.shared_comp > w.comp_len) || ((w.shared_raw == 0) != (w.shared_comp == 0)))
     {
         WARNLOG("Thin client: bad state record (%u bytes)", (unsigned)size);
         return Lb_OK;
     }
+    /* The first complete copy was already decoded and queued. Do not
+       allocate and decompress it again when reliable delivery catches up. */
+    if (stamped && order_known && timing.turn < order_next)
+        return Lb_OK;
     uint8_t *raw = (uint8_t *)malloc(w.raw_len);
     if (raw == NULL)
         return Lb_OK;
@@ -4733,6 +4841,11 @@ TbError netstate_client_receive(const char *buffer, size_t size)
         free(raw);
         return Lb_OK;
     }
+    if (stamped && (timing.turn != h.turn || (h.flags & NsF_Keyframe)))
+    {
+        free(raw);
+        return Lb_OK;
+    }
     if ((h.flags & NsF_Keyframe) && network_user_is_spectator(netstate.my_id))
         network_spectator_resync_pending = true; /* ends a joining spectator's wait */
     if (h.flags & NsF_Keyframe)
@@ -4748,6 +4861,8 @@ TbError netstate_client_receive(const char *buffer, size_t size)
         order_drop_early(GAMETURN_MAX_ORDER);
         order_next = h.turn + 1;
         order_known = true;
+        memset(&playback, 0, sizeof(playback));
+        applied_input = 0;
     } else if (order_known)
     {
         /* each turn comes twice to a client that takes copies (2026-11-09): the first one is used, in turn order. A
@@ -4760,7 +4875,23 @@ TbError netstate_client_receive(const char *buffer, size_t size)
         }
         if (copy && (h.turn > order_next))
         {
-            order_hold(raw, w.raw_len, h.turn);
+            order_hold(raw, w.raw_len, h.turn, timing);
+            return Lb_OK;
+        }
+        if (h.turn != order_next && !(h.flags & NsF_Batch))
+        {
+            /* Reliable delivery passing a hole means a record was rejected,
+               never sent, or failed allocation. No later delta can repair
+               those bytes. Keep showing the last complete state. */
+            free(raw);
+            if (!client_keyframe_asked)
+            {
+                WARNLOG("Thin client: missing turn %lu before %lu, requesting a keyframe",
+                    (unsigned long)order_next, (unsigned long)h.turn);
+                client_send_caps();
+                network_spectator_request_resync();
+                client_keyframe_asked = true;
+            }
             return Lb_OK;
         }
         order_drop_early(h.turn); /* the held ones before it can't come any more (a reliable one came after them) */
@@ -4768,6 +4899,7 @@ TbError netstate_client_receive(const char *buffer, size_t size)
     }
     if (queue_count >= NS_QUEUE_MAX)
     {
+        order_next = h.turn; /* a full queue did not actually accept this delta */
         free(raw);
         if (!client_keyframe_asked)
         {
@@ -4783,6 +4915,12 @@ TbError netstate_client_receive(const char *buffer, size_t size)
     queue[at].len = w.raw_len;
     queue[at].ready = sim_jitter_ready();
     queue[at].came = LbTimerClock();
+    queue[at].timing = timing;
+    if (netstate_remote_play() && !(h.flags & (NsF_Keyframe | NsF_Batch)))
+    {
+        playout_arrive(&playback, queue[at].came, timing.sent_ms, stamped, playback_tick(), service_gap);
+        service_gap = 0;
+    }
     queue_count++;
     order_release();
     {
@@ -5506,6 +5644,7 @@ static void client_apply(const uint8_t *data, size_t len)
     r.bad |= !cache_flush();
     if (r.bad)
     {
+        client_has_keyframe = false;
         WARNLOG("Thin client: a broken record at turn %lu; asking for a keyframe", (unsigned long)h.turn);
         if (!client_keyframe_asked)
         {
@@ -5513,6 +5652,7 @@ static void client_apply(const uint8_t *data, size_t len)
             network_spectator_request_resync();
             client_keyframe_asked = true;
         }
+        return;
     }
     if (keyframe)
     {
@@ -5541,6 +5681,18 @@ static void client_apply(const uint8_t *data, size_t len)
                 send_network_chat_message((NetUserId)atoi(tc), colon + 1);
             }
         }
+    }
+    /* A live Hellhound handoff changes the local Keeper without changing
+       the network user. Follow the authoritative mapping in this frame. */
+    const NetUserId self = get_local_user();
+    const PlayerNumber seat = get_net_user_player_number(self);
+    if (self > SERVER_ID && self < MAX_NET_USERS && seat >= 0 && seat < PLAYERS_COUNT &&
+        !network_user_is_spectator(self) && my_player_number != seat)
+    {
+        SYNCLOG("Hellhound: local user %d moved from Keeper %d to %d", self, (int)my_player_number, (int)seat);
+        my_player_number = seat;
+        client_view_resync = true;
+        touched_overflow = true;
     }
     client_rebuild_local();
     client_test_say(); /* test hook KFX_NET_TESTSAY */
@@ -5629,6 +5781,8 @@ TbBool netstate_client_apply_next(void)
         }
         last_applied = h.turn;
     }
+    applied_input = q->timing.input;
+    server_retries = q->timing.retries;
     if (client_has_keyframe || (h.flags & NsF_Keyframe))
         client_apply(q->data, q->len);
     set_flag_value(game.operation_flags, GOF_SingleLevel, client_single_level);
@@ -5639,6 +5793,33 @@ TbBool netstate_client_apply_next(void)
     queue_head = (queue_head + 1) % NS_QUEUE_MAX;
     queue_count--;
     return client_has_keyframe;
+}
+
+const struct NetPlayout *netstate_playout(void) { return &playback; }
+uint32_t netstate_input_ack(void) { return applied_input; }
+uint32_t netstate_server_retries(void) { return server_retries; }
+
+void netstate_service_tick(void)
+{
+    const uint32_t now = (uint32_t)LbTimerClock();
+    if (last_service && now-last_service > service_gap)
+        service_gap = now-last_service;
+    last_service = now;
+}
+
+double netstate_playback_rate(void)
+{
+    const int queued = netstate_client_queued();
+    if (queued <= 0 || !playback.started)
+        return 1;
+    const double rate = playout_rate(&playback, queued, LbTimerClock()-queue[queue_head].came, playback_tick());
+    return rate;
+}
+
+TbBool netstate_remote_play(void)
+{
+    return client_has_keyframe && netstate_is_client() && !builtin_server_playing() /* mp: D19 */
+        && !network_user_is_spectator(netstate.my_id);
 }
 
 TbBool netstate_client_has_world(void)
@@ -5659,6 +5840,8 @@ void netstate_client_note_stall(void)
     static TbClockMSec shown = 0;
     static TbClockMSec paused_at = 0;
     const TbClockMSec now = LbTimerClock();
+    if (netstate_remote_play() && !flag_is_set(game.operation_flags, GOF_Paused))
+        playout_empty(&playback, now, playback_tick());
     if (flag_is_set(game.operation_flags, GOF_Paused))
         paused_at = now; /* (a paused server sends no turns: B2; nor is it late just after its pause) */
     if (!client_has_keyframe || (client_last_turn_ms == 0) || flag_is_set(game.operation_flags, GOF_Paused))
@@ -5678,8 +5861,9 @@ void netstate_client_send_input(void)
     if (!client_has_keyframe)
         return;
     struct Packet *pckt = get_local_packet();
-    world_hand_predict_input(pckt); /* the Hand picks up and drops at once on this screen (world_hand_predict.c) */
     pckt->turn = ++input_seq;
+    pckt->checksum = input_team_session(netstate.my_id);
+    world_hand_predict_input(pckt); /* the Hand picks up and drops at once on this screen (world_hand_predict.c) */
     store_packet_history(netstate.my_id, pckt);
     client_last_input = *pckt;
     client_last_input_valid = true;
@@ -6043,6 +6227,8 @@ static void simcheck_cc_apply_compare(NetUserId c, const uint8_t *from, const ui
 void netstate_level_start(void)
 {
     client_last_input_valid = false;
+    applied_input = last_service = service_gap = server_retries = 0;
+    memset(&playback, 0, sizeof(playback));
     client_last_turn_ms = 0;
     client_single_level = flag_is_set(game.operation_flags, GOF_SingleLevel);
     builtin_server_pause_reset();
@@ -6106,6 +6292,10 @@ void netstate_level_end(void)
         queue_count--;
     }
     queue_head = 0;
+    while (order_early_count)
+        free(order_early[--order_early_count].raw);
+    order_known = false;
+    order_next = 0;
     kf_stop_all();
     wnet_server_end();
     wnet_hub_stop();

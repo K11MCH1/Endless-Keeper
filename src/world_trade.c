@@ -21,6 +21,7 @@
 #include "pre_inc.h"
 #include "world_text.h"
 #include "world_trade.h"
+#include "chat_box.h"
 #include "world_trade_icons.h"
 
 #include <ctype.h>
@@ -89,6 +90,7 @@
 #include "world_social_screen.h"
 #include "world_seek.h"
 #include "world_stream.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -569,6 +571,7 @@ static void wt_execute_trade(struct WorldTradeSession *s)
     for (int i = 0; i < count; i++)
         create_effect(&moves[i].after, TngEff_RoomSparkeMedium, moves[i].room->owner);
     wt_clear_session_offers(s);
+    s->active = 0; /* Both clients close on the same committed exchange. */
     SYNCLOG("World trade: completed trade between player %d and player %d (gold %lu/%lu, cr %d/%d, gm %d/%d, pr %d/%d)",
         (int)p0, (int)p1, (unsigned long)g0, (unsigned long)g1, n_cr[0], n_cr[1], n_gm[0], n_gm[1], n_pr[0], n_pr[1]);
     return;
@@ -810,6 +813,10 @@ TbBool world_trade_event_click(const struct Event *event)
     if (!world_trade_is_event(event))
         return false;
     const PlayerNumber from = (PlayerNumber)((uint32_t)event->target & 0xFF);
+    if (my_player_number >= PLAYERS_MAX || from < 0 || from >= PLAYERS_MAX ||
+        event->owner != my_player_number || !pmask_has(WT.invites[my_player_number], from) ||
+        wt_find_session(my_player_number, NULL))
+        return true; /* ignore an event still in transit after its invitation */
     wt_invite_from = from;
     wt_invite_popup_open = true;
     do_sound_menu_click();
@@ -892,6 +899,7 @@ static const struct WorldTradeSession *wt_my_session(int *my_side_out)
 
 TbBool world_trade_ui_open(void)
 {
+    if (!hh_local_allows(HH_Overseer)) return false;
     return wt_invite_popup_open || (wt_my_session(NULL) != NULL);
 }
 
@@ -920,6 +928,8 @@ void world_trade_ui_turn(void)
     const struct WorldTradeSession *s = wt_my_session(&my_idx);
     if (s != NULL)
     {
+        wt_invite_popup_open = false;
+        wt_invite_from = PLAYER_NONE;
         if (wt_ui.last_seq != s->seq)
         {
             wt_ui.last_seq = s->seq;
@@ -937,6 +947,7 @@ void world_trade_ui_turn(void)
     {
         wt_ui.dragging = false;
         wt_ui.gold_focus = false;
+        wt_ui.gold_buf[0] = 0;
         wt_ui.last_seq = 0;
         wt_ui.displayed_revision = 0;
     }
@@ -1493,6 +1504,11 @@ TbBool world_trade_ui_inputs(void)
         return false;
 
     const int mx = GetMouseX(), my = GetMouseY();
+
+    /* Enter while editing an offer belongs to gold. Chat takes subsequent
+     * keystrokes before any panel, including Escape and the send key. */
+    if (!wt_ui.dragging && !wt_ui.gold_focus && chat_box_trade_inputs())
+        return true;
 
     /* 1. Trade Invite Popup */
     if (wt_invite_popup_open && (wt_my_session(NULL) == NULL))

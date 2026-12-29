@@ -368,12 +368,13 @@ static const struct GmOpt gm_opts[] = {
             "in KeeperFX. In a network game the host's choice counts."},
     {.page = GmP_Game, .kind = GmK_Toggle, .store = GmS_Cfg, .when = GmW_Live, .label = "Automatically Enable Flee",
         .key = "FLEE_BUTTON_DEFAULT", .def = "FALSE", .ch = GM_CH(gm_bool),
-        .tip = "On: a new dungeon starts with Flee on, so hurt creatures run from fights to heal. The Flee button on the "
-            "Information tab turns it on and off in the game."},
+        .tip = "Sets Flee for new dungeons and your current Endless dungeon. "
+            "Wounded creatures retreat to heal. The Information tab changes only this dungeon."},
     {.page = GmP_Game, .kind = GmK_Toggle, .store = GmS_Cfg, .when = GmW_Live, .label = "Automatically Enable Imprison",
         .key = "IMPRISON_BUTTON_DEFAULT", .def = "FALSE", .ch = GM_CH(gm_bool),
-        .tip = "On: a new dungeon starts with Imprison on, so your creatures knock out enemies and take them to your "
-            "Prison. The Imprison button on the Information tab turns it on and off in the game."},
+        .tip = "Sets Imprison for new dungeons and your current Endless dungeon. "
+            "Your creatures knock out enemies for capture. You need a Prison to hold them. "
+            "The Information tab changes only this dungeon."},
     {.page = GmP_Game, .kind = GmK_Choice, .store = GmS_Cfg, .when = GmW_World, .label = "Creature Notices",
         .key = "VIRTUE_NOTICES", .def = "TEXT", .ch = GM_CH(gm_virtue),
         .tip = "How you hear of your creatures' virtues, vices, sins, Unfinished Business and Bad Blood. In a network game "
@@ -514,6 +515,9 @@ static const struct GmOpt gm_opts[] = {
     {.page = GmP_Advanced, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "Hand Size",
         .key = "HAND_SIZE", .def = "100", .lo = 25, .hi = 300, .step = 5, .unit = "%",
         .tip = "The size of the Hand of Evil, in percent of its normal size."},
+    {.page = GmP_Advanced, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "Ally Hand Size",
+        .key = "ALLY_HAND_SIZE", .def = "100", .lo = 25, .hi = 300, .step = 5, .unit = "%",
+        .tip = "Adjusts the size of allied Hands on your screen without changing your own."},
     {.page = GmP_Advanced, .kind = GmK_Slider, .store = GmS_Cfg, .when = GmW_Live, .label = "GUI Blink Rate",
         .key = "GUI_BLINK_RATE", .def = "1", .lo = 1, .hi = 60, .step = 1,
         .tip = "How slowly the panel's buttons blink when something calls for you, in game turns (default 1: the "
@@ -721,7 +725,7 @@ static struct {
     char res_label[GM_RES_N][96];
     /* the packets a setting sends (a user preference, the view), one a turn */
     int nact;
-    struct GmAct act[8];
+    struct GmAct act[10];
 } gm = {.page = GmP_None, .drag_opt = -1, .hot_opt = -1, .hot_key = -1, .typing = -1, .sl_edit = -1};
 
 static struct UmHost gm_host, gm_tip_host;
@@ -764,9 +768,10 @@ static void gm_queue(unsigned short action, long p1, long p2)
 {
     if (!gm_in_game())
         return;
+    const TbBool keyed = (action == PckA_SetUserPref || action == PckA_WorldSetTendency);
     for (int i = 0; i < gm.nact; i++)
     {
-        if ((gm.act[i].action == action) && ((action != PckA_SetUserPref) || (gm.act[i].p1 == p1)))
+        if (gm.act[i].action == action && (!keyed || gm.act[i].p1 == p1))
         {
             gm.act[i].p1 = p1;
             gm.act[i].p2 = p2;
@@ -1183,6 +1188,17 @@ static void gm_cfg_apply(int i, TbBool final)
         }
     } else if (strcmp(k, "CENSORSHIP") == 0)
         gm_pref(UPref_Censorship, local_censorship_enabled());
+    else if (strcmp(k, "IMPRISON_BUTTON_DEFAULT") == 0 || strcmp(k, "FLEE_BUTTON_DEFAULT") == 0)
+    {
+        /* Set only the edited option. The other Information button may
+           differ from its startup default, even while this menu is open. */
+        if (final && gm_in_game() && world_mode_active() && !observer_is_active())
+        {
+            const TbBool imprison = strcmp(k, "IMPRISON_BUTTON_DEFAULT") == 0;
+            gm_queue(PckA_WorldSetTendency, imprison ? CrTend_Imprison : CrTend_Flee,
+                imprison ? IMPRISON_BUTTON_DEFAULT : FLEE_BUTTON_DEFAULT);
+        }
+    }
     else if (strcmp(k, "MAX_ZOOM_DISTANCE") == 0)
     {
         if (final)

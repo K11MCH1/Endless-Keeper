@@ -186,6 +186,7 @@
 #include "world_vault.h"
 #include "world_crowns.h"
 #include "world_seek.h"
+#include "world_archive.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -195,7 +196,6 @@
 void remove_block_from_map_element(MapSubtlCoord stl_x, MapSubtlCoord stl_y);
 void place_single_slab_type_on_map(SlabKind slbkind, MapSlabCoord slb_x, MapSlabCoord slb_y, PlayerNumber plyr_idx);
 void delete_attached_lights_on_slab(MapSlabCoord slb_x, MapSlabCoord slb_y);
-#define WORLD_MAX_KEEPERS 256 /* keepers on record (met, woken or destroyed); a world of 100 players meets many */
 #define CHUNK_STL WORLD_CHUNK_SUBTILES
 #define CHUNK_STL_CELLS (CHUNK_STL * CHUNK_STL)
 #define WORLD_REC_MAGIC_V1 0x314B4357u /* "WCK1": no slab textures */
@@ -313,7 +313,16 @@ struct ChunkSlot {
     uint8_t used;
     uint32_t len;
     uint8_t *data;
+    struct WorldArchive *archive;
 };
+
+static void chunk_dispose(struct ChunkSlot *s)
+{
+    if (s->archive) world_archive_release(s->archive);
+    else free(s->data);
+    s->archive = NULL;
+    s->data = NULL;
+}
 
 struct ChunkTable {
     struct ChunkSlot *slots;
@@ -391,8 +400,11 @@ uint64_t world_seat_token(PlayerNumber plyr_idx)
 
 void world_set_seat_token(PlayerNumber plyr_idx, uint64_t token)
 {
-    if ((plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX))
+    if ((plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX)) {
+        if (token != seat_tokens[plyr_idx] && game.hh_dungeon[plyr_idx])
+            hh_forget_home(plyr_idx);
         seat_tokens[plyr_idx] = token;
+    }
 }
 
 /******************************************************************************/
@@ -443,8 +455,20 @@ PlayerNumber world_coop_seat_of(uint64_t token)
     return PLAYER_NONE;
 }
 
+static void residence_want(void);
+static void residence_clear(PlayerNumber p);
+static void residence_clear_orders(PlayerNumber p);
+static void residence_clear_camera(PlayerNumber p);
+static TbBool residence_waking(PlayerNumber p);
+
+TbBool world_dormant(PlayerNumber p)
+{
+    return (p >= 0 && p < PLAYERS_MAX && game.world_social.dormant[p] && world_mode_active());
+}
+
 TbBool world_coop_seat_away(PlayerNumber plyr_idx)
 {
+    if (world_dormant(plyr_idx)) return true;
     if ((world_coop_held_key(plyr_idx) != 0) && player_exists(get_player(plyr_idx)))
         return true; /* held for a party's second player who hasn't taken it yet */
     return world_seat_is_coop(plyr_idx) && player_exists(get_player(plyr_idx)) &&
@@ -555,7 +579,7 @@ static void coop_apply(PlayerNumber a, PlayerNumber b)
     }
     if (get_player_color_idx(a) == get_player_color_idx(b))
     {
-        /* seats 7 apart share a colour: each machine tells its player's ally by it (world_colours.c) */
+        /* Preserve distinct simulation colours for legacy pairs. Display colours use identity. */
         static const unsigned char others[] = {1, 2, 3, 6, 7, 8};
         const unsigned char taken = get_player_color_idx(a);
         for (size_t i = 0; i < sizeof(others); i++)
@@ -696,7 +720,7 @@ static uint32_t chunk_hash(int32_t cx, int32_t cy)
 static void table_free(struct ChunkTable *t)
 {
     for (uint32_t i = 0; i < t->cap; i++)
-        free(t->slots[i].data);
+        chunk_dispose(&t->slots[i]);
     free(t->slots);
     memset(t, 0, sizeof(*t));
 }
@@ -732,6 +756,7 @@ static TbBool table_grow(struct ChunkTable *t)
         struct ChunkSlot *s = table_insert(&n, t->slots[i].cx, t->slots[i].cy);
         s->len = t->slots[i].len;
         s->data = t->slots[i].data;
+        s->archive = t->slots[i].archive;
     }
     free(t->slots);
     *t = n;
@@ -1146,6 +1171,7 @@ enum WorldThingFlags {
     WTF_RitualHealth = 0x20, /* creature only: saved HP already uses the ritual profile */
     WTF_WaterAmbush = 0x40, /* an authored Sahuagin still waiting when the chunk froze */
     WTF_SetpieceBoss = 0x01, /* creature only: SPS1 restores its army-scaled cap */
+    WTF_Reward = 0x01, /* object only: encounter reward for its saved owner */
     WTF_Locked = 0x01,
     WTF_Lair = 0x02,       /* creature: z holds its lair's subtile relative to the chunk (x low 16 bits, y high) */
     WTF_LaidToRest = 0x04, /* a dead body in a graveyard */
@@ -3011,7 +3037,7 @@ static TbBool store_packed_record(int32_t cx, int32_t cy, uint8_t *z, uint32_t z
         free(z);
         return false;
     }
-    free(s->data);
+    chunk_dispose(s);
     /* A frozen record may live for the whole session. Keep its packed
      * bytes without retaining the compression bound for every chunk.
      * A failed shrink leaves the original, valid allocation intact. */
@@ -3386,6 +3412,12 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
         else if (world_keepsake_tag(thing)) th->extra = world_keepsake_tag(thing);
         else if (thing_is_special_box(thing)) /* custom boxes' kind; Library-fused boxes' upgrades; a book's circle */
             th->extra = (uint16_t)(thing->custom_box.box_kind | ((uint16_t)thing->custom_box.box_circle << 8));
+        const PlayerNumber recipient = world_reward_owner(thing);
+        if (recipient != PLAYER_NONE)
+        {
+            th->flags |= WTF_Reward;
+            th->owner = owner_to_world(recipient);
+        }
         break;
     case TCls_Door:
         if (thing->door.is_locked)
@@ -3592,7 +3624,7 @@ static TbBool freeze_window_chunk(int lcx, int lcy)
             cd->revealed[i] = page ? wp_visibility(page, i) : map_visibility(get_map_block_at(stl_x0 + x, stl_y0 + y));
             if (codes != NULL)
             {
-                codes[y * CHUNK_STL + x] = panel_map_code_at(stl_x0 + x, stl_y0 + y);
+                codes[y * CHUNK_STL + x] = panel_remember_code(panel_map_code_at(stl_x0 + x, stl_y0 + y));
                 if (codes[y * CHUNK_STL + x] != 0)
                     any_revealed = true;
             }
@@ -4041,6 +4073,7 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             thing->custom_box.box_circle = (unsigned char)(th->extra >> 8);
             world_progress_book_thawed(thing);
         }
+        if (th->flags & WTF_Reward) world_reward_assign(thing,owner);
         if ((th->gold > 0) && object_is_gold_pile(thing))
         {
             thing->valuable.gold_stored = 0;
@@ -5595,8 +5628,9 @@ static TbBool user_view_slab(NetUserId user, MapSlabCoord *slb_x, MapSlabCoord *
         struct Thing *thing = thing_get(ustate->controlled_thing_idx);
         if (thing_exists(thing))
         {
-            *slb_x = subtile_slab(thing->mappos.x.stl.num);
-            *slb_y = subtile_slab(thing->mappos.y.stl.num);
+            const struct HellhoundMember *m = (user > SERVER_ID && user < MAX_NET_USERS) ? &game.hh_members[user] : NULL;
+            *slb_x = m && m->carrier ? coord_slab(m->hand_x) : subtile_slab(thing->mappos.x.stl.num);
+            *slb_y = m && m->carrier ? coord_slab(m->hand_y) : subtile_slab(thing->mappos.y.stl.num);
             return true;
         }
     }
@@ -5635,7 +5669,7 @@ static void table_clear(struct ChunkTable *t)
 {
     for (uint32_t i = 0; i < t->cap; i++)
     {
-        free(t->slots[i].data);
+        chunk_dispose(&t->slots[i]);
         memset(&t->slots[i], 0, sizeof(t->slots[i]));
     }
     t->count = 0;
@@ -5890,7 +5924,9 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
     table_clear(&cm_wanted);
     *home_cx = floor_div(W.home_x, WORLD_CHUNK_SLABS);
     *home_cy = floor_div(W.home_y, WORLD_CHUNK_SLABS);
-    cm_want(*home_cx, *home_cy, CM_HEART_RADIUS);
+    if (!world_dormant(PLAYER0) && !game.world_migration[PLAYER0].moved && !residence_waking(PLAYER0))
+        cm_want(*home_cx, *home_cy, CM_HEART_RADIUS);
+    residence_want();
     cm_soon_collect();
     PlayerBitFlags humans = world_human_mask();
     /* party dungeons (2026-11-10): a co-op dungeon whose player is away keeps nothing loaded (no caretaker): it freezes,
@@ -5904,7 +5940,7 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
     /* the other human players' hearts (network games) */
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
     {
-        if (!owner_in_mask(p, humans))
+        if (!owner_in_mask(p, humans) || residence_waking(p))
             continue;
         if ((p == PLAYER0) && !seat_has_stamp(PLAYER0))
         {
@@ -8394,7 +8430,8 @@ static PlayerBitFlags make_seat_starts(TbBool staged)
     wg_start_ref(W.gen, &start);
     for (PlayerNumber p = (respawn_seat == PLAYER0) ? PLAYER0 : 1; p < PLAYERS_COUNT; p++)
     {
-        if (!world_player_is_human(p) || thing_exists(find_players_dungeon_heart(p)) || world_seat_deleted(p))
+        if (!world_player_is_human(p) || thing_exists(find_players_dungeon_heart(p)) || world_seat_deleted(p) ||
+            world_dormant(p) || residence_waking(p))
             continue; /* (a deleted seat waits for its player to go, and is freed: no new start for it) */
         if (W.stamp_count >= WORLD_MAX_STAMPS)
         {
@@ -8735,7 +8772,7 @@ static void cameras_to_hearts(PlayerNumber only)
             if ((ustate == NULL) || !world_player_is_human(plyr_idx) || ((only != PLAYER_NONE) && (plyr_idx != only)))
                 continue;
             struct DungeonCamera pose = ustate->dungeon_camera;
-            if ((plyr_idx == PLAYER0) && (plyr_idx != respawn_seat) && !seat_has_stamp(PLAYER0))
+            if ((plyr_idx == PLAYER0) && (plyr_idx != respawn_seat) && !game.world_migration[PLAYER0].moved && !seat_has_stamp(PLAYER0))
             {
                 pose.x = (MapCoord)(slab_subtile_center(engine_slab_x(W.home_x)) * COORD_PER_STL + COORD_PER_STL / 2);
                 pose.y = (MapCoord)(slab_subtile_center(engine_slab_y(W.home_y)) * COORD_PER_STL + COORD_PER_STL / 2);
@@ -9055,11 +9092,13 @@ static int32_t *store_keys(int *count)
    the store itself is only changed afterwards, here, in the keys' order: the same records as before. */
 static struct WorldChunkData respawn_chunk; /* (the main thread's record in a dungeon reset) */
 struct FreeSeatJob {
-    const int32_t *keys;
+    int32_t *keys;
+    int count;
     PlayerNumber p;
     uint8_t wown;
     uint8_t **z;      /* per key: its new packed record, NULL when unchanged */
     uint32_t *zlen;
+    TbBool moving;
 };
 
 static void free_seat_job(uint32_t start, uint32_t end, uint32_t thread, void *args)
@@ -9069,48 +9108,84 @@ static void free_seat_job(uint32_t start, uint32_t end, uint32_t thread, void *a
     struct WorldChunkData *cd = (struct WorldChunkData *)malloc(sizeof(struct WorldChunkData));
     for (uint32_t k = start; k < end; k++)
     {
+        const int32_t x = job->keys[2*k], y = job->keys[2*k+1];
         job->z[k] = NULL;
-        if ((cd == NULL) || !load_chunk_record(job->keys[2 * k], job->keys[2 * k + 1], cd))
-            continue;
-        if (record_free_seat(cd, job->p, job->wown) && !record_pack(cd, &job->z[k], &job->zlen[k]))
+        const TbBool live = job->zlen[k] != 0;
+        job->zlen[k] = UINT32_MAX; /* failed preflight */
+        if (!cd || !load_chunk_record(x,y,cd)) continue;
+        /* A live page supersedes its old snapshot. Never apply the reset
+         * rule that discards creatures to a keeper's still-frozen troops. */
+        if (job->moving && !live)
+        {
+            int t;
+            for (t = 0; t < cd->thing_count; t++)
+                if (cd->things[t].owner == job->wown && cd->things[t].oclass == TCls_Creature)
+                    break;
+            if (t < cd->thing_count) continue;
+        }
+        job->zlen[k] = 0;
+        if (record_free_seat(cd,job->p,job->wown) && !record_pack(cd,&job->z[k],&job->zlen[k]))
+        {
             job->z[k] = NULL;
+            job->zlen[k] = UINT32_MAX;
+        }
     }
     free(cd);
 }
 
+static int free_seat_finish(struct FreeSeatJob *job, TbBool apply)
+{
+    int changed = 0;
+    if (job->z)
+        for (int k = 0; k < job->count; k++)
+        {
+            if (!job->z[k]) continue;
+            if (!apply) free(job->z[k]);
+            else if (store_packed_record(job->keys[2*k],job->keys[2*k+1],job->z[k],job->zlen[k]))
+                changed++;
+        }
+    free(job->z);
+    free(job->zlen);
+    free(job->keys);
+    if (apply) peek_cache_drop();
+    return changed;
+}
+
+static TbBool free_seat_prepare(PlayerNumber p, TbBool moving, struct FreeSeatJob *job)
+{
+    job->moving = moving;
+    job->p = p;
+    job->wown = (p == PLAYER0) ? (uint8_t)WOwn_Player : (uint8_t)(WOwn_HumanBase + p);
+    job->keys = store_keys(&job->count);
+    if (!job->keys) return false;
+    job->z = calloc((size_t)job->count+1,sizeof(*job->z));
+    job->zlen = calloc((size_t)job->count+1,sizeof(*job->zlen));
+    if (job->z && job->zlen)
+    {
+        /* wp_page updates a shared lookup cache. Snapshot page presence
+         * on this thread before the workers reuse zlen for packed sizes. */
+        if (moving)
+            for (int k = 0; k < job->count; k++)
+                job->zlen[k] = wp_page(engine_chunk_of(job->keys[2*k]),engine_chunk_of(job->keys[2*k+1])) != NULL;
+        kfx_parallel_for((uint32_t)job->count,16,free_seat_job,job);
+        int k = 0;
+        while (k < job->count && job->zlen[k] != UINT32_MAX) k++;
+        if (!moving || k == job->count) return true;
+        WARNLOG("Co-op: relocation deferred for keeper %d, frozen record unavailable or occupied",(int)p);
+    }
+    free_seat_finish(job,false);
+    return false;
+}
+
 static int free_seat_stored(PlayerNumber p)
 {
-    const uint8_t wown = (p == PLAYER0) ? (uint8_t)WOwn_Player : (uint8_t)(WOwn_HumanBase + p);
-    int nkeys = 0;
-    int32_t *keys = store_keys(&nkeys);
-    if (keys == NULL)
-        return 0;
     struct FreeSeatJob job;
-    job.keys = keys;
-    job.p = p;
-    job.wown = wown;
-    job.z = (uint8_t **)calloc((size_t)nkeys + 1, sizeof(uint8_t *));
-    job.zlen = (uint32_t *)calloc((size_t)nkeys + 1, sizeof(uint32_t));
-    if ((job.z == NULL) || (job.zlen == NULL))
-    {
-        free(job.z);
-        free(job.zlen);
-        free(keys);
-        return 0;
-    }
     const int64_t t0 = get_time_tick_ns();
-    kfx_parallel_for((uint32_t)nkeys, 16, free_seat_job, &job);
-    int changed_records = 0;
-    for (int k = 0; k < nkeys; k++)
-        if ((job.z[k] != NULL) && store_packed_record(keys[2 * k], keys[2 * k + 1], job.z[k], job.zlen[k]))
-            changed_records++;
-    SYNCLOG("World: player %d's things taken out of %d stored chunks (%d changed) in %.1f ms", (int)p, nkeys,
-        changed_records, (double)(get_time_tick_ns() - t0) / 1e6);
-    free(job.z);
-    free(job.zlen);
-    free(keys);
-    peek_cache_drop();
-    return changed_records;
+    if (!free_seat_prepare(p,false,&job)) return 0;
+    const int changed = free_seat_finish(&job,true);
+    SYNCLOG("World: player %d's things taken out of %d stored chunks (%d changed) in %.1f ms", (int)p, job.count,
+        changed, (double)(get_time_tick_ns() - t0) / 1e6);
+    return changed;
 }
 
 /** The seat's dungeon as at its first start: no heart, no gold, no tasks, no research or manufacture under way,
@@ -9752,6 +9827,8 @@ static TbBool seat_reset_ex(PlayerNumber p, char *why, size_t why_len, TbBool re
         origin_home = true;
     }
     /* 1. out of any creature, the hand emptied at the heart */
+    if (hh_shared(p))
+        hh_leave(game.hh_owner[p]);
     seat_users_to_dungeon(p);
     {
         struct Thing *heartng = find_players_dungeon_heart(p);
@@ -9898,6 +9975,7 @@ static TbBool seat_reset_ex(PlayerNumber p, char *why, size_t why_len, TbBool re
         if (W.portals[i].owner == p)
             W.portals[i].owner = -1;
     world_raids_player_retreat(p);
+    residence_clear(p);
     seat_dungeon_reset(p, true);
     if (!restart)
     {
@@ -10004,6 +10082,7 @@ static TbBool seat_delete(PlayerNumber p, const char *farewell, const char *how,
     snprintf(name, sizeof(name), "%s", server_admin_player_name(p));
     if (!seat_reset_ex(p, why, why_len, false))
         return false;
+    hh_forget_home(p);
     world_seek_release(p);
     seat_tokens[p] = 0;
     seat_partner_tokens[p] = 0;
@@ -10058,6 +10137,7 @@ void world_seats_rename(uint64_t token, const char *name)
  *  a defeated seat nobody comes back to). */
 static void seat_free(PlayerNumber p)
 {
+    residence_clear(p);
     struct PlayerInfo *player = get_player(p);
     pmask_del(&seats_to_free, p);
     world_caretaker_end(p);
@@ -10206,6 +10286,8 @@ static void coop_upkeep(void)
 }
 
 /** Test hook KFX_WORLD_TAGDIG: reads the variable once. */
+#include "world_residence.inc"
+
 static const char *world_tagdig_env(void)
 {
     static const char *env = NULL;
@@ -12931,7 +13013,7 @@ static void world_mapedge_hook(void)
 /** Test hook KFX_WORLD_MAPZOOM=T (local only): at T-120 two fights start (three of the player's trolls against
  *  three archers at the heart, and again by the player's creature furthest from it); at T-60 the full-screen map
  *  opens. Then it zooms in two levels, goes to the next battle with ']' three times (round and round) and back with
- *  '[', zooms out all the way, glides home with the heart key and zooms in all the way. Each step is logged (the
+ *  '[', zooms out all the way, jumps home with the heart key and zooms in all the way. Each step is logged (the
  *  zoom, the view, the battles, the draw time) and saved as scrshots/mapzoom_t<turn>.png just before the next. */
 static void mapzoom_fight(const struct Coord3d *where)
 {
@@ -15145,6 +15227,7 @@ void world_process_turn(void)
     world_consecrate_turn(); /* Monks' Consecrated Ground: its flames, its end */
     world_resurrect_turn(); /* Monks' Resurrection: casts, orbs landing */
     world_keepsake_turn(); /* Keepsakes diamonds (only the test switch for now) */
+    residence_turn();
     world_caretaker_turn(); /* away players' dungeons: the gold held */
     world_attract_turn(); /* the launcher's background: its battles and camera */
     coop_upkeep(); /* party dungeons: defeats, deleted seats freed, unplayed ones deleted */
@@ -15537,7 +15620,7 @@ int world_portals_list(int64_t *x, int64_t *y, int *owner, int max_portals)
 static int64_t pview_x, pview_y;
 static TbBool pview_valid;
 static TbClockMSec pview_last_used;
-static TbBool pview_gliding;            /* moving by itself towards pview_to_x/y (a battle, the heart) */
+static TbBool pview_gliding;            /* moving by itself towards pview_to_x/y (a battle) */
 static int64_t pview_to_x, pview_to_y;
 static TbBool zoom_jumped;
 
@@ -15663,7 +15746,7 @@ void world_parchment_home(void)
 {
     int64_t hx, hy;
     local_home_slab(&hx, &hy);
-    pview_glide_to(pview_fine_of_slab(hx), pview_fine_of_slab(hy));
+    world_parchment_centre_on(hx, hy);
 }
 
 void world_parchment_glide_to_subtile(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
@@ -15934,6 +16017,16 @@ static void world_digmarks_save(uint8_t *buf)
     memcpy(buf, &n, 4);
 }
 
+static void residence_clear_orders(PlayerNumber p)
+{
+    for (int i = 0; i < wdm_top; i++)
+        if (wdm[i].used && wdm[i].owner == p)
+        {
+            wdm[i].used = 0;
+            wdm_count--;
+        }
+}
+
 static void world_digmarks_reset(void)
 {
     memset(wdm, 0, sizeof(wdm));
@@ -15980,9 +16073,14 @@ struct WorldSavedCamera {
 
 static struct WorldSavedCamera saved_cameras[PLAYERS_MAX];
 
+static void residence_clear_camera(PlayerNumber p)
+{
+    saved_cameras[p].valid = 0;
+}
+
 void world_camera_remember_user(int user)
 {
-    if (!world_mode_active())
+    if (!world_mode_active() || hh_guest(user))
         return;
     const struct UserState *ustate = get_user_state(user);
     if (user_state_invalid(ustate) || (ustate->player_id < 0) || (ustate->player_id >= PLAYERS_MAX))
@@ -16121,6 +16219,7 @@ static const struct WorldExtra world_extras[] = {
     {WORLD_EXTRA_SOCIAL, world_social_save_size, world_social_save, world_social_load, world_social_reset},
     {WORLD_EXTRA_DIGMARKS, world_digmarks_save_size, world_digmarks_save, world_digmarks_load, world_digmarks_reset},
     {WORLD_EXTRA_KEEPSAKES, world_keepsake_save_size, world_keepsake_save, world_keepsake_load, world_keepsake_reset},
+    {0x31504C53u, residence_size, residence_save, residence_load, residence_reset}, /* SLP1 */
     {WORLD_EXTRA_CAMERAS, world_camera_save_size, world_camera_save, world_camera_load, world_camera_reset},
 };
 #define WORLD_EXTRAS ((int)(sizeof(world_extras) / sizeof(world_extras[0])))
@@ -16237,7 +16336,7 @@ static TbBool unblob_table(struct RecReader *r, struct ChunkTable *t)
             r->bad = true;
             break;
         }
-        free(s->data);
+        chunk_dispose(s);
         s->data = data;
         s->len = len;
     }

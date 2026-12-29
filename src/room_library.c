@@ -296,7 +296,7 @@ static void process_player_research(PlayerNumber plyr_idx)
     if (!player_has_room_of_role(plyr_idx, RoRoF_Research)) {
         return;
     }
-    if (world_caretaker_active(plyr_idx)) {
+    if (world_dormant(plyr_idx) || world_caretaker_active(plyr_idx)) {
         return; /* endless worlds: the Library (and Amenity Mastery levels) wait for the player to come back */
     }
     if (world_room_level_research(plyr_idx)) {

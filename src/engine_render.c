@@ -2178,6 +2178,10 @@ static void do_perspective_rotation(long x, long y, long z)
     high_offset[2] = epos.z;
 }
 
+/* The elevated carried view looks down into corridors. Use the circular
+ * terrain bounds instead of clipping the view at the first wall. */
+static TbBool hand_overhead;
+
 static void find_gamut(void)
 {
     SYNCDBG(19,"Starting");
@@ -2202,7 +2206,7 @@ static void find_gamut(void)
             mml--;
         }
     }
-    if (lens_mode == 0) {
+    if (lens_mode == 0 || hand_overhead) {
         return;
     }
 
@@ -2854,6 +2858,8 @@ static void fiddle_gamut(long pos_x, long pos_y)
     const unsigned char view_type = get_local_view_type();
     if ((view_type == PVT_CreatureContrl) || (view_type == PVT_CreaturePasngr))
     {
+        if (hand_overhead)
+            return;
         fiddle_half_gamut(pos_x, pos_y, 1, cells_away);
         fiddle_half_gamut(pos_x, pos_y, -1, cells_away + 2);
         return;
@@ -3358,12 +3364,11 @@ static void process_isometric_map_volume_box(long x, long y, long z, PlayerNumbe
 {
     unsigned char default_color = map_volume_box.color;
     unsigned char line_color = default_color;
-    struct PlayerInfo* current_player = get_player(plyr_idx);
     const struct UserState *ustate = get_user_state_prediction(get_displayed_user());
     const struct RoomSpace *render_roomspace = &ustate->render_roomspace;
     // Check if a roomspace is currently being built
     // and if so feed this back to the user
-    if ((current_player->roomspace.is_active) && ((ustate->work_state == PSt_Sell) || (ustate->work_state == PSt_BuildRoom)))
+    if ((user_build_queue(get_displayed_user())->is_active) && ((ustate->work_state == PSt_Sell) || (ustate->work_state == PSt_BuildRoom)))
     {
         line_color = SLC_REDYELLOW; // change the cursor color to indicate to the user that nothing else can be built or sold at the moment
     }
@@ -4783,7 +4788,7 @@ static int32_t get_abyss_liquid_scroll(const struct CubeConfigStats *texturing)
 
 static unsigned short engine_remap_top_texture_blocks(MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned short texture)
 {
-    const struct CubeConfigStats *texturing = get_display_cube_stats(game.top_cube[texture]);
+    const struct CubeConfigStats *texturing = get_display_cube_stats(game.top_cube[texture], stl_x, stl_y);
     texture = remap_slab_face(stl_x, stl_y, texture, true);
     int32_t offset = get_abyss_liquid_scroll(texturing);
     if (offset == 0) {
@@ -4820,7 +4825,7 @@ static unsigned short engine_remap_top_texture_blocks(MapSubtlCoord stl_x, MapSu
 
 static unsigned short engine_remap_abyss_wall_texture_blocks(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int32_t cube, int32_t side)
 {
-    const struct CubeConfigStats *texturing = get_display_cube_stats(cube);
+    const struct CubeConfigStats *texturing = get_display_cube_stats(cube, stl_x, stl_y);
     unsigned short texture = floor_to_ceiling_map[0];
     if (any_flag_is_set(texturing->properties_flags, CPF_IsLava | CPF_IsWater)) {
         texture = texturing->texture_id[side];
@@ -4932,7 +4937,7 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         height_bit = 1;
         while (height_bit <= solidmsk_center)
         {
-            texturing = get_display_cube_stats(*cubenum_ptr);
+            texturing = get_display_cube_stats(*cubenum_ptr, center_x, stl_y);
             if ((solidmsk_center & height_bit) != 0)
             {
               if ((solidmsk_top & height_bit) == 0)
@@ -4978,7 +4983,7 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         if (ecpos > 0)
         {
             cubenum_ptr = &colmn->cubes[ecpos-1];
-            texturing = get_display_cube_stats(*cubenum_ptr);
+            texturing = get_display_cube_stats(*cubenum_ptr, center_x, stl_y);
             textr_idx = engine_remap_top_texture_blocks(center_x, stl_y, texturing->texture_id[4]);
             const int shade = ecpos == 1 && gel_shadow(center_x, stl_y) ? 0 : -1;
             poly_ground_at(center_x, stl_y, (ecpos == 1)); /* endless: ICE_SHADER edges */
@@ -4995,7 +5000,7 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         if (ecpos > 0)
         {
             cubenum_ptr = &colmn->cubes[ecpos-1];
-            texturing = get_display_cube_stats(*cubenum_ptr);
+            texturing = get_display_cube_stats(*cubenum_ptr, center_x, stl_y);
             textr_idx = engine_remap_top_texture_blocks(center_x, stl_y, texturing->texture_id[4]);
             do_a_trig_gourad_tr(&bec[0].cors[ecpos], &bec[1].cors[ecpos], &fec[1].cors[ecpos], textr_idx, -1);
             do_a_trig_gourad_bl(&fec[1].cors[ecpos], &fec[0].cors[ecpos], &bec[0].cors[ecpos], textr_idx, -1);
@@ -5007,7 +5012,7 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         }
         // Draw the universal ceiling on top of the columns
         TbBool edge_abyss = abyss && ((center_x == 1) || (center_x == game.map_subtiles_x - 1) || (stl_y == 1) || (stl_y == game.map_subtiles_y - 1));
-        if (!edge_abyss) {
+        if (!edge_abyss && !hand_overhead) {
             ecpos = ENGINE_COL_CEILING_CORNER;
             textr_idx = floor_to_ceiling_map[colmn->floor_texture * !abyss];
             textr_idx = engine_remap_texture_blocks(center_x, stl_y, textr_idx);
@@ -5477,7 +5482,7 @@ static void draw_plan_door_cubes(MapSubtlCoord stl_x, MapSubtlCoord stl_y, const
         if ((mask & extra) == 0)
             continue;
         top = ncor;
-        struct CubeConfigStats *cubed = get_display_cube_stats(plan->cubes[ncor]);
+        struct CubeConfigStats *cubed = get_display_cube_stats(plan->cubes[ncor], stl_x, stl_y);
         short textr_id;
         if ((mask & msk_back) == 0)
         {
@@ -5506,7 +5511,7 @@ static void draw_plan_door_cubes(MapSubtlCoord stl_x, MapSubtlCoord stl_y, const
     }
     if ((top >= 0) && (top + 1 <= COLUMN_STACK_HEIGHT) && ((plan->solidmask & (1 << (top + 1))) == 0) && ((real->solidmask & (1 << (top + 1))) == 0))
     {
-        struct CubeConfigStats *cubed = get_display_cube_stats(plan->cubes[top]);
+        struct CubeConfigStats *cubed = get_display_cube_stats(plan->cubes[top], stl_x, stl_y);
         const short textr_id = (short)(engine_remap_top_texture_blocks(stl_x, stl_y, cubed->texture_id[4]) | ENGINE_PLAN_BLOCK);
         plan_tri_tr(persp, &bec[0].cors[top+1], &bec[1].cors[top+1], &fec[1].cors[top+1], textr_id, -1);
         plan_tri_bl(persp, &fec[1].cors[top+1], &fec[0].cors[top+1], &bec[0].cors[top+1], textr_id, -1);
@@ -5542,7 +5547,7 @@ static void vault_raise_column(struct EngineCol copy[4],const struct EngineCol *
             else copy[k].cors[j]=e;
         }
     }
-    const struct CubeConfigStats *base=get_display_cube_stats(col->cubes[0]);
+    const struct CubeConfigStats *base=get_display_cube_stats(col->cubes[0], x, y);
     int texture=engine_remap_top_texture_blocks(x,y,base->texture_id[4]);
     do_a_gpoly_gourad_tr(ground,ground+1,ground+3,texture,0);
     do_a_gpoly_gourad_bl(ground+3,ground+2,ground,texture,0);
@@ -5686,7 +5691,7 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
             {
                 continue;
             }
-            cubed = get_display_cube_stats(cur_colmn->cubes[ncor]);
+            cubed = get_display_cube_stats(cur_colmn->cubes[ncor], stl_x + xaval + xidx, stl_y);
             if ((mask & solidmsk_back) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].back_texture_index]);
@@ -5740,7 +5745,7 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
              {
                 if ((ncor_raw > 0) && (ncor_raw <= COLUMN_STACK_HEIGHT))
                 {
-                    struct CubeConfigStats * cubed = get_display_cube_stats(cur_colmn->cubes[ncor_raw-1]);
+                    struct CubeConfigStats * cubed = get_display_cube_stats(cur_colmn->cubes[ncor_raw-1], stl_x + xaval + xidx, stl_y);
                     unsigned short textr_id = engine_remap_top_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[4]);
                     // Top surface in cluedo mode
                     const int shade = ncor == 1 && gel_shadow(stl_x + xaval + xidx, stl_y) ? 0 : -1;
@@ -5765,7 +5770,7 @@ static void do_a_plane_of_engine_columns_cluedo(long stl_x, long stl_y, long pla
         if ((ncor > 0) && (ncor <= COLUMN_STACK_HEIGHT))
         {
             struct CubeConfigStats * cubed;
-            cubed = get_display_cube_stats(cur_colmn->cubes[ncor-1]);
+            cubed = get_display_cube_stats(cur_colmn->cubes[ncor-1], stl_x + xaval + xidx, stl_y);
             unsigned short textr_id = engine_remap_top_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[4]);
             do_a_gpoly_gourad_tr(&bec[0].cors[ncor], &bec[1].cors[ncor], &fec[1].cors[ncor], textr_id, -1);
             do_a_gpoly_gourad_bl(&fec[1].cors[ncor], &fec[0].cors[ncor], &bec[0].cors[ncor], textr_id, -1);
@@ -6028,7 +6033,7 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
             {
                 continue;
             }
-            cubed = get_display_cube_stats(cur_colmn->cubes[ncor]);
+            cubed = get_display_cube_stats(cur_colmn->cubes[ncor], x, stl_y);
             if ((mask & solidmsk_back) == 0)
             {
                 textr_id = engine_remap_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[sideoris[0].back_texture_index]);
@@ -6085,13 +6090,13 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
                 }
                 else
                 {
-                    const struct CubeConfigStats *cubed = get_display_cube_stats(*(short *)((char *)&cur_colmn->floor_texture + 2 * ncor + 1));
+                    const struct CubeConfigStats *cubed = get_display_cube_stats(*(short *)((char *)&cur_colmn->floor_texture + 2 * ncor + 1), x, stl_y);
                     textr_id = engine_remap_top_texture_blocks(x, stl_y, cubed->texture_id[4]);
                     if (plain_fog)
                     {
                         if (fog_top >= 0 && (fog_top != textr_id || texture_scroll.x.val || texture_scroll.y.val))
                             ERRORLOG("Fog texture DIFFERENT at %ld,%ld", x, stl_y);
-                        if (!get_abyss_liquid_scroll(get_display_cube_stats(game.top_cube[cubed->texture_id[4]])))
+                        if (!get_abyss_liquid_scroll(get_display_cube_stats(game.top_cube[cubed->texture_id[4]], x, stl_y)))
                             fog_top = textr_id;
                     }
                 }
@@ -6133,7 +6138,7 @@ static void do_a_plane_of_engine_columns_isometric(long stl_x, long stl_y, long 
         if (ncor > 0)
         {
             struct CubeConfigStats * cubed;
-            cubed = get_display_cube_stats(*(short *)((char *)&cur_colmn->floor_texture + 2 * ncor + 1));
+            cubed = get_display_cube_stats(*(short *)((char *)&cur_colmn->floor_texture + 2 * ncor + 1), x, stl_y);
             unsigned short textr_id = engine_remap_top_texture_blocks(stl_x + xaval + xidx, stl_y, cubed->texture_id[4]);
             do_a_gpoly_gourad_tr(&bec[0].cors[ncor], &bec[1].cors[ncor], &fec[1].cors[ncor], textr_id, -1);
             do_a_gpoly_gourad_bl(&fec[1].cors[ncor], &fec[0].cors[ncor], &bec[0].cors[ncor], textr_id, -1);
@@ -6712,7 +6717,7 @@ void draw_fastview_mapwho(struct Camera *cam, struct BucketKindJontySprite *jspr
     if ( thing->rendering_flags & TRF_Tint_Flags )
     {
         RendererAddDrawFlags(Lb_SPRITE_REMAP);
-        lbSpriteReMapPtr = &pixmap.ghost[256 * thing->tint_colour];
+        lbSpriteReMapPtr = &pixmap.ghost[256 * creature_display_tint(thing)];
     }
     else if (book_remap != NULL)
     {
@@ -7271,15 +7276,17 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         spr = get_button_sprite_for_player(health_spridx, thing->owner);
         w = ((base_size * spr->SWidth * bs_units_per_px / 16) >> 13) * level_scale / 100;
         h = ((base_size * spr->SHeight * bs_units_per_px / 16) >> 13) * level_scale / 100;
+        const TbPixel flash_pixel = thing->owner == PLAYER_NEUTRAL
+            ? player_flash_colours[flash_color] : world_display_flash_colour(thing->owner);
         const struct TbSprite *petals = world_pastlives_flower(thing, flash_color); /* endless: Past Lives' petals */
         if (petals != NULL)
         {
             const int pw = ((base_size * petals->SWidth * bs_units_per_px / 16) >> 13) * level_scale / 100;
             const int ph = ((base_size * petals->SHeight * bs_units_per_px / 16) >> 13) * level_scale / 100;
             LbSpriteDrawScaledOneColour(scrpos_x - pw / 2, scrpos_y - h_add - h / 2 - ph / 2, petals, pw, ph,
-                player_flash_colours[flash_color]);
+                flash_pixel);
         } else
-        LbSpriteDrawScaledOneColour(scrpos_x - w / 2, scrpos_y - h - h_add, spr, w, h, player_flash_colours[flash_color]);
+        LbSpriteDrawScaledOneColour(scrpos_x - w / 2, scrpos_y - h - h_add, spr, w, h, flash_pixel);
         if (ndigits > 0)
         {
             // (the flash was drawn at the plain size, without the number: a flower past level 10 flickered between
@@ -8916,7 +8923,7 @@ static void draw_view_far_ring(long aposc, long bposc0, long xcell, long ycell0,
                 lod_corner(&eb1[0], b1, gx1, gy0, ncor, seen); lod_corner(&eb1[1], b1, gx1, gy0, ncor + 1, seen);
                 lod_corner(&ef0[0], f0, gx0, gy1, ncor, seen); lod_corner(&ef0[1], f0, gx0, gy1, ncor + 1, seen);
                 lod_corner(&ef1[0], f1, gx1, gy1, ncor, seen); lod_corner(&ef1[1], f1, gx1, gy1, ncor + 1, seen);
-                struct CubeConfigStats *cubed = get_display_cube_stats(col->cubes[ncor]);
+                struct CubeConfigStats *cubed = get_display_cube_stats(col->cubes[ncor], mid_x, mid_y);
                 if ((mask & m_back) == 0)
                     lod_quad(&eb1[1], &eb0[1], &eb0[0], &eb1[0], LOD_STEP, 1,
                         engine_remap_texture_blocks(mid_x, mid_y, cubed->texture_id[sideoris[0].back_texture_index]), normal_shade_back);
@@ -8936,7 +8943,7 @@ static void draw_view_far_ring(long aposc, long bposc0, long xcell, long ycell0,
             TbBool top = false;
             if (ncor > 0)
             {
-                struct CubeConfigStats *cubed = get_display_cube_stats(*(short *)((char *)&col->floor_texture + 2 * ncor + 1));
+                struct CubeConfigStats *cubed = get_display_cube_stats(*(short *)((char *)&col->floor_texture + 2 * ncor + 1), mid_x, mid_y);
                 top_tex = engine_remap_top_texture_blocks(mid_x, mid_y, cubed->texture_id[4]);
                 top = true;
             } else if (!cube_is_abyss(game.top_cube[col->floor_texture]))
@@ -9088,9 +9095,10 @@ void draw_view(struct Camera *cam, unsigned char a2)
 
     frame_wibble_generate();
     view_alt = z;
+    hand_overhead = lens_mode != 0 && local_carried_view();
     if (lens_mode != 0)
     { // 1st person
-        cells_away = max_i_can_see;
+        cells_away = hand_overhead ? min(max_i_can_see, 48) : max_i_can_see;
         update_fade_limits(cells_away);
         fade_range = (fade_max - fade_min) >> 8;
         setup_rotate_stuff(x, y, z, fade_max, fade_min, lens, cam_map_angle, map_roll);
@@ -9182,8 +9190,18 @@ void draw_view(struct Camera *cam, unsigned char a2)
 
     if (!game.lion_scene && map_volume_box.visible && should_draw_cursor_box(get_displayed_user())) {
         poly_pool_end_reserve(0);
-        if (world_migrate_armed())
-            create_map_volume_box(x, y, z, map_volume_box.color); /* endless: Move The Heart's plain 5x5 box */
+        if (world_migrate_armed()) {
+            /* The isometric renderer reverses the box's Y endpoints. */
+            const struct MapVolumeBox heart = map_volume_box;
+            struct MapVolumeBox portal;
+            const TbBool show_portal = world_migrate_portal_box(&portal);
+            create_map_volume_box(x, y, z, map_volume_box.color);
+            if (show_portal) {
+                map_volume_box = portal;
+                create_map_volume_box(x, y, z, map_volume_box.color);
+                map_volume_box = heart;
+            }
+        }
         else
             process_isometric_map_volume_box(x, y, z, my_player_number);
     }
@@ -10024,7 +10042,7 @@ static void draw_element(struct Map *map, long lightness, long stl_x, long stl_y
       if (col->cubes[tc] == 0)
         break;
       y -= delta_y;
-      cube_config_stats = get_display_cube_stats(col->cubes[tc]);
+      cube_config_stats = get_display_cube_stats(col->cubes[tc], stl_x, stl_y);
       if (*ymax > y)
       {
         *ymax = y;
@@ -10074,7 +10092,7 @@ static void draw_element(struct Map *map, long lightness, long stl_x, long stl_y
             if (col->cubes[tc] == 0)
               break;
             y -= delta_y;
-            cube_config_stats = get_display_cube_stats(col->cubes[tc]);
+            cube_config_stats = get_display_cube_stats(col->cubes[tc], stl_x, stl_y);
             if (*ymax > y)
             {
               textr_idx = engine_remap_texture_blocks(stl_x, stl_y, cube_config_stats->texture_id[cube_itm]);
@@ -10653,7 +10671,7 @@ static void prepare_jonty_remap_and_scale(int32_t *scale, const struct BucketKin
     if ((thing->rendering_flags & (TRF_Tint_1|TRF_Tint_2)) != 0)
     {
         RendererAddDrawFlags(Lb_SPRITE_REMAP);
-        shade_factor = thing->tint_colour;
+        shade_factor = creature_display_tint(thing);
         lbSpriteReMapPtr = &pixmap.ghost[256 * shade_factor];
     } else
     if ((book_remap = world_book_draw_remap(thing, shade_factor)) != NULL)
@@ -12403,12 +12421,11 @@ static void process_frontview_map_volume_box(struct Camera *cam, unsigned char s
 {
     unsigned char default_color = map_volume_box.color;
     unsigned char line_color = default_color;
-    struct PlayerInfo* current_player = get_player(plyr_idx);
     const struct UserState *ustate = get_user_state_prediction(get_displayed_user());
     const struct RoomSpace *render_roomspace = &ustate->render_roomspace;
     // Check if a roomspace is currently being built
     // and if so feed this back to the user
-    if ((current_player->roomspace.is_active) && ((ustate->work_state == PSt_Sell) || (ustate->work_state == PSt_BuildRoom)))
+    if ((user_build_queue(get_displayed_user())->is_active) && ((ustate->work_state == PSt_Sell) || (ustate->work_state == PSt_BuildRoom)))
     {
         line_color = SLC_REDYELLOW; // change the cursor color to indicate to the user that nothing else can be built or sold at the moment
     }
@@ -13255,8 +13272,17 @@ void draw_frontview_engine(struct Camera *cam)
     if (!game.lion_scene) world_reaper_cursor_box(); /* endless worlds: the Reaper's placing (green: he can be summoned there) */
     if (!game.lion_scene) world_debug_menu_cursor_box(); /* the debug menu's creature placer (cheats on) */
     if (!game.lion_scene && map_volume_box.visible && should_draw_cursor_box(get_displayed_user())) {
-        if (world_migrate_armed())
-            create_frontview_map_volume_box(cam, ((zoom >> 8) & 0xFF), map_volume_box.color); /* endless: Move The Heart */
+        if (world_migrate_armed()) {
+            const struct MapVolumeBox heart = map_volume_box;
+            struct MapVolumeBox portal;
+            const TbBool show_portal = world_migrate_portal_box(&portal);
+            create_frontview_map_volume_box(cam, ((zoom >> 8) & 0xFF), map_volume_box.color);
+            if (show_portal) {
+                map_volume_box = portal;
+                create_frontview_map_volume_box(cam, ((zoom >> 8) & 0xFF), map_volume_box.color);
+                map_volume_box = heart;
+            }
+        }
         else
             process_frontview_map_volume_box(cam, ((zoom >> 8) & 0xFF), player->id_number);
     }

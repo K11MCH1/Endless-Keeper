@@ -247,15 +247,11 @@ static void wdb_teams_make(void)
             wdb_team_at = i;
 }
 
-/** The colour a player is shown in on this machine (an endless world shows the keepers it has not met as nobody's:
- *  then the colour of its own). */
 static const char *wdb_colour_name(PlayerNumber p)
 {
     static const char *names[COLOURS_COUNT] = {"Red", "Blue", "Green", "Yellow", "White", "Neutral", "Purple", "Black",
         "Orange"};
     unsigned char c = world_display_colour(p);
-    if ((c == get_player_color_idx(PLAYER_NEUTRAL)) && (p != PLAYER_NEUTRAL) && (p != game.neutral_player_num))
-        c = get_player_color_idx(p);
     return (c < COLOURS_COUNT) ? names[c] : "?";
 }
 

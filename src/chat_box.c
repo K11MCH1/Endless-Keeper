@@ -67,6 +67,7 @@
 #include "ui_paint.h"
 #include "world_side_panel.h"
 #include "world_rules.h"
+#include "world_trade.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -500,6 +501,21 @@ static int cb_wrap_typed(const char *src, TbBool caret, char *buf, size_t buf_si
     return max(n, 1);
 }
 
+int chat_box_wrap_private(const char *text, char rows[][CHAT_LOBBY_COLS], int cap, int *scroll, float width, float px)
+{
+    short starts[CB_WRAP_ROWS], lengths[CB_WRAP_ROWS];
+    const int n = cb_wrap(text, (int)width, (int)width, 16, starts, lengths, CB_WRAP_ROWS, px);
+    int count = 0;
+    for (int j = n - 1; j >= 0 && count < cap; --j) {
+        if (*scroll > 0) {
+            --*scroll;
+            continue;
+        }
+        snprintf(rows[count++], CHAT_LOBBY_COLS, "%.*s", (int)lengths[j], text + starts[j]);
+    }
+    return count;
+}
+
 /** How many lines (1..CB_IN_MAX_LINES) the current typed message occupies for input box width `iw`. */
 static int cb_input_line_count(long iw, int units)
 {
@@ -628,7 +644,7 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
     snprintf(key, sizeof(key), "%ld %ld %ld %ld %d %d %.4f %d %d%d%d %08x %d %d", x, y, ux0, uy0, cw, ch, (double)u, (int)flat,
         (int)box, (int)faded, (int)closed, (unsigned)hsh, pic_state[0], pic_state[1]);
     cb_host.name = "chat";
-    cb_host.slot = UmSl_Front; /* (the message box's: the two never show together, chat_box_turn) */
+    cb_host.slot = cb_typing() && world_trade_ui_open() ? UmSl_Edit : UmSl_Front;
     if (cb_host.gen < 0x30000000u)
         cb_host.gen = 0x30000000u; /* (its own numbers in that slot) */
     if (um_host_begin(&cb_host, cw, ch, key))
@@ -980,7 +996,8 @@ void chat_box_turn(void)
     const TbBool dialog_up = chat_box_active() && cb_dialog_up();
     if (dialog_up && !dialog_was_up && (cb_mode == CBM_Open))
         cb_set_mode(CBM_Closed);
-    const TbBool want = chat_box_active() && cb_box_wanted();
+    /* Keep public lines in their own buffer but don't put that window behind Team chat. */
+    const TbBool want = chat_box_active() && !hh_ui_open() && cb_box_wanted();
     if (want && !box_was_wanted && dialog_up && dialog_was_up)
     {
         SYNCLOG("Chat box: opened over a message dialog, which closes");
@@ -1045,7 +1062,24 @@ static void cb_talk(struct GuiButton *gbtn)
         return;
     ustate->init_flags |= UsrIF_NewMPMessage;
     LbStartTextInput();
-    SYNCLOG("Chat box: the chat line opened (touch)");
+    SYNCLOG("Chat box: the chat line opened");
+}
+
+TbBool chat_box_trade_inputs(void)
+{
+    if (get_local_view_type() != PVT_DungeonTop)
+        return false;
+    const struct GuiButton *talk = cb_touch_ui() && cb_box_on_screen() ? cb_button(cb_talk) : NULL;
+    const TbBool tap = talk && (talk->flags & LbBtnF_Visible) && left_button_clicked &&
+        GetMouseX() >= talk->scr_pos_x && GetMouseX() < talk->scr_pos_x + talk->width &&
+        GetMouseY() >= talk->scr_pos_y && GetMouseY() < talk->scr_pos_y + talk->height;
+    if (!tap && !is_key_pressed(KC_RETURN,KMod_NONE) && !is_key_pressed(KC_NUMPADENTER,KMod_NONE))
+        return false;
+    clear_key_pressed(KC_RETURN);
+    clear_key_pressed(KC_NUMPADENTER);
+    left_button_clicked = left_button_released = 0;
+    cb_talk(NULL);
+    return true;
 }
 
 /** The classic look's touch button: the speech bubble (the modern look paints it in cb_molten). */
@@ -1122,7 +1156,7 @@ static void cb_draw_input_classic(void)
 
 void chat_box_draw_faded(void)
 {
-    if (!chat_box_active() || cb_box_on_screen())
+    if (!chat_box_active() || hh_ui_open() || cb_box_on_screen())
         return;
     if (cb_dialog_up() && !cb_typing()) /* the lines alone would lie over the dialog at the bottom */
         return;
@@ -1141,6 +1175,23 @@ void chat_box_draw_faded(void)
         cb_draw_lines(x, y, w, h, true, closed);
         if (cb_typing())
             cb_draw_input_classic();
+    }
+}
+
+/* The trade window is submitted after the HUD. Keep an active conversation
+ * readable over the offers, including when the chat was previously faded. */
+void chat_box_trade_draw(void)
+{
+    if (!cb_typing() || !chat_box_active() || !cb_box_on_screen())
+        return;
+    struct GuiMenu *menu = get_active_menu(menu_id_to_number(GMnu_CHAT_BOX));
+    cb_menu_draw(menu);
+    if (!world_side_hud_modern())
+    {
+        long x,y,w,h;
+        cb_text_rect(&x,&y,&w,&h);
+        cb_draw_lines(x,y,w,h,false,false);
+        cb_draw_input_classic();
     }
 }
 

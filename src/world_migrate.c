@@ -66,6 +66,7 @@
 #include "config_terrain.h"
 #include "creature_control.h"
 #include "creature_states.h"
+#include "creature_states_combt.h"
 #include "creature_graphics.h"
 #include "dungeon_data.h"
 #include "engine_render.h"
@@ -108,6 +109,9 @@
 #include "player_instances.h"
 #include "gui_topmsg.h"
 #include "creature_states_lair.h"
+#include "world_social.h"
+#include "world_social_screen.h"
+#include "world_keeper_panel.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -888,6 +892,58 @@ static void wm_set_heart(PlayerNumber p, struct Thing *heart, MapSlabCoord cx, M
     pos.y.val = subtile_coord_center(slab_subtile_center(cy));
     pos.z.val = wm[p].from_z;
     move_thing_in_map(heart, &pos);
+}
+
+/* The server has checked both keepers and reserved clear ground. Transfer
+ * existing things in place so identity, gear, levels and XP survive. */
+void world_migrate_relocate(PlayerNumber p, MapSlabCoord x, MapSlabCoord y)
+{
+    struct Thing *heart = get_player_soul_container(p);
+    world_migrate_seat_reset(p);
+    wm[p].from_z = heart->mappos.z.val;
+    int64_t wx, wy;
+    world_slab_to_world(subtile_slab(heart->mappos.x.stl.num),subtile_slab(heart->mappos.y.stl.num),&wx,&wy);
+    wm[p].from_x = (int32_t)wx;
+    wm[p].from_y = (int32_t)wy;
+    world_slab_to_world(x,y,&wx,&wy);
+    wm[p].to_x = (int32_t)wx;
+    wm[p].to_y = (int32_t)wy;
+    wm_left_x[p] = wm[p].from_x;
+    wm_left_y[p] = wm[p].from_y;
+    wm_douse(subtile_slab(heart->mappos.x.stl.num),subtile_slab(heart->mappos.y.stl.num));
+    wm_build_home(p,heart,x,y);
+    wm_set_heart(p,heart,x,y);
+    reset_interpolation_of_thing(heart);
+    wm[p].moved = 1;
+    struct Dungeon *d = get_players_num_dungeon(p);
+    d->essential_pos = heart->mappos;
+    d->backup_heart_idx = 0;
+    const struct StructureList *list = get_list_for_thing_class(TCls_Creature);
+    long guard = 0;
+    int n = 0;
+    for (ThingIndex i = list->index; i && guard++ < THINGS_COUNT; )
+    {
+        struct Thing *t = thing_get(i);
+        if (!thing_exists(t)) break;
+        i = t->next_of_class;
+        if (t->owner != p) continue;
+        struct CreatureControl *cc = creature_control_get_from_thing(t);
+        if (flag_is_set(cc->creature_state_flags, TF2_Spectator)) continue;
+        cleanup_current_thing_state(t);
+        /* Distant fights no longer block relocation. Detach both sides
+         * before moving so attackers cannot follow a stale combat link. */
+        remove_all_traces_of_combat(t);
+        if (cc->lair_room_id > 0) remove_creature_lair(t);
+        struct Coord3d pos = heart->mappos;
+        const int ring = n++ % 16;
+        const int a = ring % 4 - 2;
+        pos.x.val = subtile_coord_center(slab_subtile_center(x + (ring < 4 ? a : ring < 8 ? 2 : ring < 12 ? -a : -2)));
+        pos.y.val = subtile_coord_center(slab_subtile_center(y + (ring < 4 ? -2 : ring < 8 ? a : ring < 12 ? 2 : -a)));
+        pos.z.val = get_floor_height_at(&pos);
+        move_thing_in_map(t, &pos);
+        reset_interpolation_of_thing(t);
+        set_start_state(t);
+    }
 }
 
 /** Is the camera near the Heart (in WM_CAMERA_SLABS)? */
@@ -1713,6 +1769,35 @@ TbBool world_migrate_room_old(const struct Room *room)
     return thing_exists(heart) && wm_room_old(room->owner, heart, room);
 }
 
+static TbBool wm_armed;
+static int wm_coop_host;
+static int wm_coop_site; /* 0 follows the server suggestion until the first adjustment */
+static TbBool wm_coop_r_down;
+static GameTurn wm_probe_turn;
+static MapSlabCoord wm_probe_x, wm_probe_y;
+
+/* Local UI preview only, never sends a placement packet. */
+static int wm_coop_preview;
+
+static void wm_coop_sync(PlayerNumber p)
+{
+    const int host = world_social_state()->placement[p].host;
+    if (host == wm_coop_host || host == -wm_coop_host) return;
+    wm_coop_site = 0;
+    wm_coop_r_down = false;
+    if (host > 0 && host <= PLAYERS_COUNT)
+    {
+        world_social_screen_close();
+        world_social_view_heart(host-1);
+        wm_probe_turn = 0;
+        wm_armed = false;
+        SYNCLOG("Co-op: placing near keeper %d",host-1);
+    }
+    else if (wm_coop_host > 0)
+        world_social_view_heart(p);
+    wm_coop_host = host;
+}
+
 void world_migrate_local_turn(void)
 {
     /* this machine's keeper: its Soul Container set down in its new home (Going, then no migration and a moved Heart)
@@ -1721,6 +1806,12 @@ void world_migrate_local_turn(void)
     const PlayerNumber me = my_player_number;
     if (!world_mode_active() || netstate_dedicated() || !wm_player_ok(me))
         return;
+    wm_coop_sync(me);
+    if (wm_coop_preview == 0)
+    {
+        const char *v = getenv("KFX_COOP_PREVIEW");
+        wm_coop_preview = v && !netstate_is_client() /* mp: net */ && atoi(v) >= 3 && atoi(v) <= 5 ? atoi(v) : -1;
+    }
     const int now = wm[me].state;
     if ((was == WMig_Going) && (now == WMig_None) && wm[me].moved)
     {
@@ -1782,8 +1873,6 @@ void world_migrate_seat_reset(PlayerNumber p)
 /******************************************************************************/
 /* This machine's placing (the panel's Migrate Dungeon) */
 
-static TbBool wm_armed;
-
 void world_migrate_arm(void)
 {
     wm_armed = true;
@@ -1795,14 +1884,19 @@ void world_migrate_disarm(void)
     wm_armed = false;
 }
 
+TbBool world_migrate_coop_placing(void)
+{
+    return (wm_coop_host > 0 || wm_coop_preview > 0) && world_mode_active();
+}
+
 TbBool world_migrate_armed(void)
 {
-    return wm_armed && world_mode_active();
+    return (wm_armed || wm_coop_host > 0 || wm_coop_preview > 0) && world_mode_active();
 }
 
 void world_migrate_request_cancel(void)
 {
-    set_players_packet_action(get_my_player(), PckA_WorldKeeperPanel, (2UL << 28), 0, 0, 0);
+    set_players_packet_action(get_my_player(), PckA_WorldKeeperPanel, ((uint32_t)KpW_Cancel << 28), 0, 0, 0);
 }
 
 /** The slab under the pointer (the new home's middle), false off the map. */
@@ -1817,10 +1911,123 @@ static TbBool wm_pointed(MapSlabCoord *x, MapSlabCoord *y)
     return true;
 }
 
+static TbBool wm_coop_matches(const struct WorldCoopPlacement *place, MapSlabCoord x, MapSlabCoord y)
+{
+    return place->host == wm_coop_host && place->x == (uint32_t)x && place->y == (uint32_t)y &&
+        (!wm_coop_site || place->portal == wm_coop_site);
+}
+
+/* Consume the wheel before the dungeon camera reads it. Leave panel scrolling,
+ * chat and the ordinary Imp-carried Heart move alone. */
+static void wm_coop_adjust(MapSlabCoord x, MapSlabCoord y)
+{
+    const TbBool pressed = is_key_pressed(KC_R,KMod_NONE);
+    const TbBool rotate = pressed && !wm_coop_r_down;
+    wm_coop_r_down = lbKeyOn[KC_R] != 0;
+    if (pressed) lbKeyPressed[KC_R] = 0;
+    const int steps = (int)wheel_scrolled_up - (int)wheel_scrolled_down;
+    if (wheel_scrolled_up || wheel_scrolled_down)
+    {
+        wheel_scrolled_up = wheel_scrolled_down = false;
+        clear_key_pressed(KC_MOUSEWHEEL_UP);
+        clear_key_pressed(KC_MOUSEWHEEL_DOWN);
+    }
+    if (!steps && !rotate) return;
+    const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
+    int site = wm_coop_site;
+    if (!site)
+        site = wm_coop_matches(place,x,y) && place->status == WCoop_Valid ? place->portal : 1;
+    wm_coop_site = world_coop_adjust_portal(site,steps,rotate);
+    wm_probe_turn = 0; /* request a new check even if the Heart has not moved */
+}
+
+static void wm_coop_point(MapSlabCoord x, MapSlabCoord y, TbBool preview)
+{
+    const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
+    if (!preview && (place->status != WCoop_Valid || !place->portal || !wm_coop_matches(place,x,y))) return;
+    const int site = preview ? wm_coop_site : place->portal;
+    set_players_packet_action(get_my_player(),PckA_WorldKeeperPanel,
+        ((unsigned long)WSoA_Place<<28) | ((unsigned long)wm_coop_host<<20) | (unsigned long)x,
+        (unsigned long)y | ((unsigned long)site<<20) | (preview ? 0x08000000UL : 0),0,0);
+}
+
+static void wm_coop_cancel(void)
+{
+    set_players_packet_action(get_my_player(),PckA_WorldKeeperPanel,
+        (unsigned long)WSoA_Decline<<28,(unsigned long)(wm_coop_host-1),0,0);
+    wm_coop_host = -wm_coop_host; /* wait for the server to clear the grant */
+    world_social_view_heart(my_player_number);
+    SYNCLOG("Co-op: placement cancelled, back at own Heart");
+}
+
+/* Test the real preview/commit packets against a loopback server. */
+static TbBool wm_test_coop_point(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = getenv("KFX_TEST_LOOPBACK") && getenv("KFX_COOP_POINT") ? atoi(getenv("KFX_COOP_POINT")) : 0;
+    if (!enabled) return false;
+    static GameTurn first;
+    static int step;
+    if (!first) first = game.play_gameturn;
+    if (game.play_gameturn-first < 40) return true;
+    if (enabled < 0)
+    {
+        wm_coop_cancel();
+        enabled = 0;
+        return true;
+    }
+    const struct WorldSocial *s = world_social_state();
+    const struct WorldCoopPlacement *place = &s->placement[my_player_number];
+    const int q = wm_coop_host-1;
+    if (step >= 100 || !s->heart_x[q]) return true;
+    const MapSlabCoord x = coord_slab(s->heart_x[q])+12+step/20;
+    const MapSlabCoord y = coord_slab(s->heart_y[q])-12+step%20;
+    if (place->x == (uint32_t)x && place->y == (uint32_t)y)
+    {
+        if (place->status == WCoop_Checking) { wm_coop_point(x,y,true); return true; }
+        if (place->status != WCoop_Valid) { step++; return true; }
+        wm_coop_point(x,y,false);
+        SYNCLOG("Co-op test: placing at %d,%d",x,y);
+        enabled = 0;
+    }
+    else wm_coop_point(x,y,true);
+    return true;
+}
+
 TbBool world_migrate_inputs(void)
 {
     if (!world_migrate_armed())
         return false;
+    if (wm_coop_preview > 0) return false;
+    if (wm_coop_host > 0)
+    {
+        if (wm_test_coop_point()) return true;
+        if (right_button_clicked || right_button_released || right_button_held)
+        {
+            if (right_button_released) wm_coop_cancel();
+            right_button_clicked = right_button_released = 0;
+            return true;
+        }
+        MapSlabCoord x, y;
+        const TbBool pointed = !gameplay_cursor_is_over_gui() && wm_pointed(&x,&y);
+        if (pointed) wm_coop_adjust(x,y);
+        if (left_button_clicked || left_button_held || left_button_released)
+        {
+            if (left_button_released && pointed) wm_coop_point(x,y,false);
+            left_button_clicked = left_button_released = 0;
+            return true;
+        }
+        const GameTurn elapsed = game.play_gameturn - wm_probe_turn;
+        if (pointed && (!wm_probe_turn || elapsed >= 10 || (elapsed >= 2 && (x != wm_probe_x || y != wm_probe_y))))
+        {
+            wm_coop_point(x,y,true);
+            wm_probe_turn = game.play_gameturn;
+            wm_probe_x = x;
+            wm_probe_y = y;
+        }
+        return false;
+    }
     if (get_local_view_type() != PVT_DungeonTop)
     {
         wm_armed = false;
@@ -1863,7 +2070,7 @@ TbBool world_migrate_inputs(void)
                     play_non_3d_sample(snd_larg_tile_up);
                     wm_armed = false;
                     set_players_packet_action(get_my_player(), PckA_WorldKeeperPanel,
-                        (1UL << 28) | (unsigned long)slab_subtile_center(x), (unsigned long)slab_subtile_center(y), 0, 0);
+                        ((uint32_t)KpW_Migrate << 28) | (unsigned long)slab_subtile_center(x), (unsigned long)slab_subtile_center(y), 0, 0);
                     SYNCLOG("World: migration: the new home is to be at slab (%d,%d)", (int)x, (int)y);
                 } else
                 {
@@ -1898,12 +2105,45 @@ void world_migrate_cursor_box(void)
     shown = true;
     const int r = WORLD_MIGRATE_ROOM_SIZE / 2;
     map_volume_box.visible = 1;
-    map_volume_box.color = wm_home_fits(my_player_number, x, y) ? SLC_GREEN : SLC_RED;
+    if (wm_coop_preview > 0)
+        map_volume_box.color = wm_coop_preview == 3 ? SLC_YELLOW : wm_coop_preview == 4 ? SLC_GREEN : SLC_RED;
+    else if (wm_coop_host > 0)
+    {
+        const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
+        map_volume_box.color = (!wm_coop_matches(place,x,y) || place->status == WCoop_Checking) ?
+            SLC_YELLOW : (place->status == WCoop_Valid ? SLC_GREEN : SLC_RED);
+    }
+    else
+        map_volume_box.color = wm_home_fits(my_player_number, x, y) ? SLC_GREEN : SLC_RED;
     map_volume_box.beg_x = subtile_coord(slab_subtile(x - r, 0), 0);
     map_volume_box.beg_y = subtile_coord(slab_subtile(y - r, 0), 0);
     map_volume_box.end_x = subtile_coord(slab_subtile(x + r + 1, 0), 0);
     map_volume_box.end_y = subtile_coord(slab_subtile(y + r + 1, 0), 0);
     map_volume_box.floor_height_z = 1;
+}
+
+/* The selected offset follows the Heart immediately, including yellow and
+ * red previews. Only the server can approve a green footprint. */
+TbBool world_migrate_portal_box(struct MapVolumeBox *box)
+{
+    if (!world_migrate_coop_placing()) return false;
+    const struct WorldCoopPlacement *place = &world_social_state()->placement[my_player_number];
+    int site = wm_coop_site;
+    if (!site)
+    {
+        if (map_volume_box.color != SLC_GREEN) return false;
+        site = wm_coop_preview == 4 ? 1 : place->portal;
+    }
+    if (site < 1 || site > WORLD_COOP_PORTAL_OPTIONS) return false;
+    int dx,dy;
+    world_coop_portal_offset(site,&dx,&dy);
+    *box = map_volume_box;
+    const int slab = STL_PER_SLB * COORD_PER_STL;
+    box->beg_x += (dx+1)*slab;
+    box->beg_y += (dy+1)*slab;
+    box->end_x += (dx-1)*slab;
+    box->end_y += (dy-1)*slab;
+    return true;
 }
 
 TbBool world_migrate_draw_hand(long cursor_x, long cursor_y)
@@ -2301,6 +2541,8 @@ void world_migrate_reset(void)
     memset(wm_hop, 0, sizeof(wm_hop));
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         wm_path_clear(p);
+    wm_coop_preview = wm_coop_host = wm_coop_site = 0;
+    wm_coop_r_down = false;
     wm_armed = false;
 }
 

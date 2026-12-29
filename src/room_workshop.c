@@ -41,6 +41,7 @@
 #include "world_colours.h"
 #include "world_progress.h"
 #include "world_workshop.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -604,6 +605,7 @@ static short process_player_manufacturing(PlayerNumber plyr_idx)
     SYNCDBG(7,"Starting for player %d",(int)plyr_idx);
 
     struct Dungeon* dungeon = get_players_num_dungeon(plyr_idx);
+    if (world_dormant(plyr_idx)) return true;
     if (world_workshop_manufacture(plyr_idx))
         return true; /* endless (2026-12-03): boxes only for placed traps and doors */
     if (!player_has_room_of_role(plyr_idx, RoRoF_CratesManufctr))

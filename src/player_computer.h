@@ -556,7 +556,7 @@ long process_tasks(struct Computer2 *comp);
 long computer_check_any_room(struct Computer2* comp, struct ComputerProcess* cproc);
 /** A human's keeper played by the computer for now (Computer Assist, or a caretaker): it keeps its Imprison and Flee. */
 TbBool computer_plays_for_human(const struct PlayerInfo *player);
-/** (Rule tests) How often the computer would have switched off a human keeper's Imprison since the game began. */
+/** (Rule tests) How often the computer would have changed a human keeper's Imprison since the game began. */
 unsigned long computer_prison_tendency_kept(void);
 TbResult game_action(PlayerNumber plyr_idx, unsigned short gaction, KeepPwrLevel power_level,
     MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned short param1, unsigned short param2);

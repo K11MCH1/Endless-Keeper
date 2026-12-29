@@ -47,6 +47,7 @@
 #include "world_colours.h"
 #include "world_setpiece.h"
 #include "custom_sprites.h"
+#include "world_stream.h"
 #include "world_boss.h"
 #include "creature_fire_troll.h"
 #include "post_inc.h"
@@ -695,6 +696,25 @@ void update_creature_graphic_anim(struct Thing *thing, const struct CreatureCont
 }
 
 
+/* Thin clients receive tint_colour from the server. Only the combat pulse
+   follows the viewer's team colours. Freeze and inherited effect tints stay intact. */
+unsigned char creature_display_tint(const struct Thing *thing)
+{
+    if (thing->class_id != TCls_Creature || (thing->rendering_flags & TRF_Tint_Flags) != TRF_Tint_1 ||
+        thing->owner >= PLAYERS_COUNT || !world_mode_active())
+        return thing->tint_colour;
+    for (int c = 0; c < COLOURS_COUNT; c++)
+    {
+        if (thing->tint_colour != possession_hit_colours[c])
+            continue;
+        /* A custom palette can give ice the same pixel as a team flash. */
+        if (thing->tint_colour == colours[4][4][15] && creature_under_spell_effect(thing, CSAfF_Freeze))
+            return thing->tint_colour;
+        return world_display_flash_colour(thing->owner);
+    }
+    return thing->tint_colour;
+}
+
 void update_creature_graphic_tint(struct Thing *thing)
 {
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
@@ -712,7 +732,8 @@ void update_creature_graphic_tint(struct Thing *thing)
         untint_thing(thing);
     } else
     {
-        tint_thing(thing, possession_hit_colours[world_display_colour(thing->owner)], 1);
+        /* Save and replicate the dungeon colour. Each viewer resolves the flash when drawing. */
+        tint_thing(thing, possession_hit_colours[get_player_color_idx(thing->owner)], 1);
     }
 }
 

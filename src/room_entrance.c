@@ -379,7 +379,7 @@ TbBool generation_available_to_dungeon(const struct Dungeon * dungeon)
     if (((game.conf.rules[game.armageddon_caster_idx].magic.armageddon_count_down + game.armageddon_cast_turn) > get_gameturn()) && (game.armageddon_cast_turn > 0)) //No new creatures during armageddon
         return false;
     if (world_mode_active())
-        return world_can_recruit(dungeon->owner);
+        return !world_dormant(dungeon->owner) && world_can_recruit(dungeon->owner);
     return ((long)dungeon->num_active_creatrs < (long)dungeon->max_creatures_attracted);
 }
 

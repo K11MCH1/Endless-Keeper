@@ -58,6 +58,9 @@
 #include "net_main.h"
 #include "bflib_enet.h"
 #include "world_stream.h"
+#include "world_pages.h"
+#include "world_undead.h"
+#include "replay_rewind.h"
 #include "world_progress.h"
 #include "world_social_screen.h"
 #include "gui_topmsg.h"
@@ -174,6 +177,87 @@ static int32_t ws_keeper_of_seat(PlayerNumber p)
 {
     const int32_t id = world_player_identity(p);
     return (id >= 1000) ? id - 1000 + 1 : 0;
+}
+
+/* Per viewer, remember an ordinal for each permanent identity, independent of
+ * friendships, current dungeon colour and temporary computer seats. Zero means
+ * unseen. The thin-client stream includes rewindable statics. */
+#define TEAM_COUNT (PLAYERS_MAX + WORLD_MAX_KEEPERS)
+kfx_rewindable static uint16_t team_order[PLAYERS_MAX][TEAM_COUNT];
+
+static int team_column(int32_t identity)
+{
+    if (identity >= 1000 && identity < 1000 + WORLD_MAX_KEEPERS)
+        return PLAYERS_MAX + identity - 1000;
+    return identity >= 0 && identity < PLAYERS_MAX ? identity : -1;
+}
+
+int world_social_team_index(PlayerNumber viewer, int32_t identity)
+{
+    const int col = team_column(identity);
+    if (viewer < 0 || viewer >= PLAYERS_MAX || col < 0)
+        return -1;
+    return (int)team_order[viewer][col] - 1;
+}
+
+static void ws_assign_team(PlayerNumber viewer, int32_t identity)
+{
+    const int col = team_column(identity);
+    if (viewer == identity || col < 0 || team_order[viewer][col])
+        return;
+    /* Reuse a permanently deleted seat's gap without renumbering survivors. */
+    TbBool used[TEAM_COUNT + 1] = {0};
+    for (int i = 0; i < TEAM_COUNT; ++i)
+        used[team_order[viewer][i]] = true;
+    for (int i = 1; i <= TEAM_COUNT; ++i)
+        if (!used[i])
+        {
+            team_order[viewer][col] = i;
+            return;
+        }
+}
+
+/* A keeper's ground can be seen before its Heart or creatures. Collect all
+ * viewers in one walk, only while a computer keeper still needs a colour.
+ * This does not expose the keeper's statistics in Social. */
+static void ws_ground_viewers(const PlayerNumber *keepers, int nk, PlayerBitFlags *seen)
+{
+    PlayerBitFlags pending = pmask_none();
+    for (int j = 0; j < nk; ++j)
+    {
+        const PlayerNumber p = keepers[j];
+        if (undead_keeper(p)) continue;
+        const int32_t id = world_player_identity(p);
+        for (PlayerNumber h = 0; h < PLAYERS_COUNT; ++h)
+            if (WS.seats[h].kind == WSoK_Human && WS.seats[h].online && world_social_team_index(h,id) < 0)
+            {
+                pmask_add(&pending,p);
+                break;
+            }
+    }
+    if (!pmask_any(pending)) return;
+    if (world_paged)
+    {
+        for (struct WorldPage *pg = wp_first(); pg != NULL; pg = pg->next)
+            for (int i = 0; i < WP_CHUNK_SLAB_CELLS; i++)
+            {
+                const PlayerNumber p = slabmap_owner(&pg->slab[i]);
+                if (!pmask_has(pending,p)) continue;
+                const int x = i % WP_CHUNK_SLABS, y = i / WP_CHUNK_SLABS;
+                const int centre = (y * STL_PER_SLB + 1) * WP_CHUNK_STL + x * STL_PER_SLB + 1;
+                seen[p] = pmask_or(seen[p],wp_visibility(pg,centre));
+            }
+    }
+    else
+    {
+        for (MapSlabCoord y = 0; y < game.map_tiles_y; ++y)
+            for (MapSlabCoord x = 0; x < game.map_tiles_x; ++x)
+            {
+                const PlayerNumber p = slabmap_owner(get_slabmap_block(x,y));
+                if (pmask_has(pending,p))
+                    seen[p] = pmask_or(seen[p],map_visibility(get_map_block_at(slab_subtile_center(x),slab_subtile_center(y))));
+            }
+    }
 }
 
 static struct WorldSocialKeeper *ws_keeper_entry(int32_t keeper, TbBool make)
@@ -301,7 +385,7 @@ static TbBool ws_online(PlayerNumber p, const struct PlayerInfo *player)
         return false;
     if (network_is_active())
     {
-        const NetUserId u = get_player_primary_user(player);
+        const NetUserId u = hh_home_user(p);
         return (u >= 0) && (u < MAX_NET_USERS) && !(netstate_dedicated() && (u == SERVER_ID));
     }
     return (p == my_player_number);
@@ -313,7 +397,7 @@ static uint8_t ws_ping(const struct PlayerInfo *player)
 {
     if (!network_is_active())
         return 0;
-    const NetUserId u = get_player_primary_user(player);
+    const NetUserId u = hh_home_user(player->id_number);
     int rtt = -1, loss = 0;
     if (u == SERVER_ID)
         rtt = 0; /* (the hosting machine's own keeper) */
@@ -390,6 +474,7 @@ void world_social_turn(void)
         if (k != NULL)
         {
             k->seat = (int16_t)p;
+            k->undead = undead_keeper(p);
             k->level = (uint16_t)world_player_level(p);
             k->creatures = s->creatures;
             k->rooms = s->rooms;
@@ -407,10 +492,17 @@ void world_social_turn(void)
             ((k->seat >= PLAYERS_MAX) || (WS.seats[k->seat].kind != WSoK_Keeper) || (ws_keeper_of_seat(k->seat) != k->keeper)))
             k->seat = -1;
     }
+    PlayerBitFlags ground[PLAYERS_MAX] = {0};
+    ws_ground_viewers(keepers,nk,ground);
     for (PlayerNumber h = 0; (h < PLAYERS_COUNT) && (h < PLAYERS_MAX); h++)
     {
         if (WS.seats[h].kind != WSoK_Human)
             continue;
+        /* Humans are visible in Social from the start. A sleeping computer
+         * keeps its slot in the cycle even when its temporary seat is reused. */
+        for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
+            if (WS.seats[p].kind == WSoK_Human)
+                ws_assign_team(h,p);
         for (int j = 0; j < nk; j++)
         {
             const int32_t keeper = ws_keeper_of_seat(keepers[j]);
@@ -418,7 +510,12 @@ void world_social_turn(void)
             for (int i = 0; (i < WORLD_SOCIAL_SEEN) && !known; i++)
                 known = (WS.seats[h].seen[i].keeper == keeper);
             if (!known && (ws_met(h, keepers[j]) || ws_test_met()))
+            {
                 ws_note_meeting(h, keeper);
+                known = true;
+            }
+            if ((known || pmask_has(ground[keepers[j]],h)) && !undead_keeper(keepers[j]))
+                ws_assign_team(h,1000 + keeper - 1);
         }
     }
 }
@@ -483,6 +580,8 @@ static void ws_unfriend(PlayerNumber a, PlayerNumber b)
 {
     if ((a < 0) || (b < 0) || (a >= PLAYERS_MAX) || (b >= PLAYERS_MAX))
         return;
+    if (WS.invite[a] == b+1) WS.invite[a] = WS.placement[a].host = 0;
+    if (WS.invite[b] == a+1) WS.invite[b] = WS.placement[b].host = 0;
     pmask_del(&WS.seats[a].friends, b);
     pmask_del(&WS.seats[b].friends, a);
     if (!world_coop_allies(a, b)) /* (a party's alliance is the party's, until a dungeon reset) */
@@ -508,12 +607,20 @@ void world_social_packet(PlayerNumber p, int what, long target)
         SYNCLOG("World social: player %d %s Friend Requests", (int)p, s->accept ? "accepts" : "does not accept");
         return;
     }
+    if (target < 0 || target >= PLAYERS_COUNT || target >= PLAYERS_MAX)
+        return;
     const PlayerNumber q = (PlayerNumber)target;
     struct WorldSocialSeat *o = ws_seat(q);
     if ((o == NULL) || (q == p) || (q >= PLAYERS_COUNT) || (o->kind != WSoK_Human))
         return;
     switch (what)
     {
+    case WSoA_Invite:
+    case WSoA_Withdraw:
+    case WSoA_Decline:
+    case WSoA_Relocate:
+        world_residence_request(p, q, what);
+        return;
     case WSoA_Request:
         if (pmask_has(s->friends, q))
             return;
@@ -572,8 +679,10 @@ void world_social_seat_freed(PlayerNumber p)
     if (s == NULL)
         return;
     memset(s, 0, sizeof(*s));
+    memset(team_order[p], 0, sizeof(team_order[p]));
     for (PlayerNumber q = 0; q < PLAYERS_MAX; q++)
     {
+        team_order[q][p] = 0;
         pmask_del(&WS.seats[q].friends, p);
         pmask_del(&WS.seats[q].requests, p);
     }
@@ -625,20 +734,25 @@ void world_social_register_icons(void)
 void world_social_reset(void)
 {
     memset(&WS, 0, sizeof(WS));
+    memset(team_order, 0, sizeof(team_order));
     world_trade_reset();
 }
 
 size_t world_social_save_size(void)
 {
-    return 5 + sizeof(struct WorldSocial);
+    return 5 + offsetof(struct WorldSocial, invite) + 4 + sizeof(team_order);
 }
 
 void world_social_save(uint8_t *buf)
 {
-    const uint32_t n = (uint32_t)sizeof(struct WorldSocial);
+    /* Social invites and placement grants are live only. SLP1 stores dormancy. */
+    const uint32_t n = (uint32_t)offsetof(struct WorldSocial, invite);
     buf[0] = WS_SAVE_VERSION;
     memcpy(buf + 1, &n, 4);
-    memcpy(buf + 5, &WS, sizeof(struct WorldSocial));
+    memcpy(buf + 5, &WS, n);
+    /* The optional tail leaves the original SOC1 record readable by older builds. */
+    memcpy(buf + 5 + n, "COL1", 4);
+    memcpy(buf + 9 + n, team_order, sizeof(team_order));
 }
 
 TbBool world_social_load(const uint8_t *buf, size_t len)
@@ -648,8 +762,24 @@ TbBool world_social_load(const uint8_t *buf, size_t len)
     if (len >= 5)
         memcpy(&n, buf + 1, 4);
     const size_t prev_size = offsetof(struct WorldSocial, heart_x);
-    if ((len < 5) || (buf[0] != WS_SAVE_VERSION) || ((n != sizeof(struct WorldSocial)) && (n != prev_size)) || (len < 5 + (size_t)n))
+    if ((len < 5) || (buf[0] != WS_SAVE_VERSION) || ((n != sizeof(struct WorldSocial)) && (n != offsetof(struct WorldSocial, invite)) && (n != prev_size)) || (len < 5 + (size_t)n))
         return false;
+    if (len > 5 + (size_t)n)
+    {
+        if (len != 9 + (size_t)n + sizeof(team_order) || memcmp(buf + 5 + n,"COL1",4) != 0)
+            return false;
+        memcpy(team_order, buf + 9 + n, sizeof(team_order));
+        for (int v = 0; v < PLAYERS_MAX; ++v)
+            for (int i = 0; i < TEAM_COUNT; ++i)
+                if (team_order[v][i] > TEAM_COUNT)
+                {
+                    memset(team_order, 0, sizeof(team_order));
+                    return false;
+                }
+    }
     memcpy(&WS, buf + 5, (size_t)n);
+    memset(WS.placement, 0, sizeof(WS.placement));
+    memset(WS.invite, 0, sizeof(WS.invite));
+    memset(WS.dormant, 0, sizeof(WS.dormant));
     return true;
 }

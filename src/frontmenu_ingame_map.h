@@ -44,6 +44,10 @@ enum PanelCodeClass {
     PCC_Abyss, PCC_Room, PCC_Door, PCC_DoorLocked, PCC_Path,
 };
 int panel_code_class(unsigned short code, PlayerNumber *owner);
+/** Preserve the permanent computer identity in the map of an unloaded chunk. */
+unsigned short panel_remember_code(unsigned short code);
+unsigned char panel_remembered_colour(unsigned short code);
+TbBool panel_test_owner_codes(void);
 void panel_map_draw_slabs(long x, long y, long units_per_px, long zoom);
 void panel_map_draw_overlay_things(int32_t units_per_px, int32_t zoom, int32_t basic_zoom);
 void panel_map_submit_to_renderer(void);

@@ -85,6 +85,7 @@
 #include <math.h>
 #include "bflib_datetm.h"
 #include "kjm_input.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 /* the Information Panel's own drawing (frontmenu_ingame_tabs.c), used here at other places */
@@ -1232,13 +1233,13 @@ static void cwm_attunement(struct UiCanvas *c, const struct UmStyle *st, struct 
         const struct CwmRect r = cwm_rect(CwmB_Gem0 + k);
         const TbBool open = (k < slots);
         const struct WorldKeepsakeGem *g = ((s != NULL) && (s->gem[k].id != 0)) ? &s->gem[k] : NULL;
-        const TbBool can = mine && open && (g == NULL);
+        const TbBool can = mine && open && (g == NULL) && hh_local_allows(HH_Overseer);
         const TbBool lit = (can && !modal && (cwm_hot(CwmB_Gem0 + k) || (cwm_test_hover == k))) || (picking == k);
         um_card(c, st, RX(r));
         if (lit && !st->flat)
             ui_stroke_rrect(c, RX(r), S(10.0f), max(1.0f, S(1.0f)), UIC(255, 214, 150, 170));
         const float cx = X(r.x + 46.0f), cy = Y(r.y + r.h * 0.5f), rad = S(35.0f);
-        world_window_gem_diamond(c, cx, cy, rad, st->flat, lit, !open);
+        world_window_gem_diamond(c, cx, cy, rad, st->flat, lit, !open || (!g && !hh_local_allows(HH_Overseer)));
         if (g != NULL)
             world_inventory_gem_picture(c, cx, cy, rad * 1.3f, g->grade);
         const float tx = r.x + 94.0f, tw = r.w - 94.0f - 10.0f;
@@ -1605,7 +1606,7 @@ static void cwc_right(struct GuiMenu *menu, struct Thing *thing, TbBool draw)
                     mine ? world_text("Choose a Gem") : world_text("Empty slot"));
             const int cap = U(12);
             world_window_plain(bx + pad, by + (bh-cap)/2, bw - 2*pad, cap, 1,
-                world_window_ink(k >= slots ? WwI_Dim : lit ? WwI_Gold : WwI_Bright), label);
+                world_window_ink(k >= slots || !hh_local_allows(HH_Overseer) ? WwI_Dim : lit ? WwI_Gold : WwI_Bright), label);
             continue;
         }
         world_inventory_classic_gem(bx + pad, by + pad, bh - 2*pad, gem->grade);
@@ -1661,7 +1662,7 @@ static void cwm_gem_click(struct GuiButton *gbtn)
     const struct WorldKeepsakeSet *s = world_keepsake_set_of(thing);
     if ((s != NULL) && (s->gem[k].id != 0))
         return; /* (a slotted gem stays) */
-    world_inventory_pick(thing, k);
+    if (hh_try_local(HH_Overseer)) world_inventory_pick(thing, k);
 }
 
 void world_creature_window_drawn(struct GuiMenu *gmnu)

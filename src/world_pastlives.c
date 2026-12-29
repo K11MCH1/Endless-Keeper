@@ -117,7 +117,10 @@ const struct TbSprite *world_pastlives_flower(const struct Thing *thing, int col
     else
         s = (int)(8 * (int64_t)health / maxhealth);
     s = max(0, min(s, 7));
-    colour = ((colour >= 0) && (colour < 8)) ? colour : 0;
+    /* There are nine player slots but only eight petal sets. Neutral has
+       no set between white and purple. It normally cycles through 0..3. */
+    static const unsigned char petal_set[COLOURS_COUNT] = {0, 1, 2, 3, 4, 4, 5, 6, 7};
+    colour = (colour >= 0 && colour < COLOURS_COUNT) ? petal_set[colour] : 4;
     const int n = min(lives, PL_LIVES_MAX) - 1;
     struct TbSprite *spr = &pl_petal[colour][n][s];
     if (!pl_petal_tried[colour][n][s])

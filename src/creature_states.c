@@ -125,7 +125,6 @@ short arrive_at_alarm(struct Thing *creatng);
 short arrive_at_call_to_arms(struct Thing *creatng);
 short cleanup_hold_audience(struct Thing *creatng);
 short creature_being_dropped(struct Thing *creatng);
-short creature_cannot_find_anything_to_do(struct Thing *creatng);
 short creature_casting_preparation(struct Thing *creatng);
 short creature_change_from_chicken(struct Thing *creatng);
 short creature_change_to_chicken(struct Thing *creatng);
@@ -1727,7 +1726,10 @@ short creature_cannot_find_anything_to_do(struct Thing *creatng)
 {
     TRACE_THING(creatng);
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
-    if ((get_gameturn() - cctrl->countdown) >= 128)
+    /* Endless worlds outlive the signed 16-bit turn stored in countdown.
+     * Compare its low bits modulo 65536 for this short wander interval. */
+    const GameTurn elapsed = get_gameturn() - cctrl->countdown;
+    if ((world_mode_active() ? (uint16_t)elapsed : elapsed) >= 128)
     {
         set_start_state(creatng);
         return 0;
@@ -2823,7 +2825,7 @@ TbBool find_random_valid_position_for_thing_in_room_avoiding_object(struct Thing
     while (i != 0)
     {
         struct PlayerInfo *player = get_player(room->owner);
-        if (player->roomspace.is_active)
+        if (player->roomspace.is_active || hh_building(room->owner))
         {
             MapSlabCoord slb_x = slb_num_decode_x(i);
             MapSlabCoord slb_y = slb_num_decode_y(i);
@@ -4658,7 +4660,7 @@ TbBool creature_will_attack_creature(const struct Thing *fightng, const struct T
         return false;
     }
     // Endless: the keepers at a World Boss fight are at peace with each other in its arena.
-    if (world_boss_truce(fightng, enmtng))
+    if (world_dormant(enmtng->owner) || world_dormant(fightng->owner) || world_boss_truce(fightng, enmtng))
     {
         return false;
     }
@@ -4733,7 +4735,7 @@ TbBool creature_will_attack_creature_incl_til_death(const struct Thing *fightng,
         return false;
     }
     // Endless: the keepers at a World Boss fight are at peace with each other in its arena.
-    if (world_boss_truce(fightng, enmtng))
+    if (world_dormant(enmtng->owner) || world_dormant(fightng->owner) || world_boss_truce(fightng, enmtng))
     {
         return false;
     }
@@ -5217,7 +5219,9 @@ TbBool can_change_from_state_to(const struct Thing *thing, CrtrStateId curr_stat
     struct CreatureStateConfig* next_stati = get_thing_state_info_num(next_state);
     if ((thing->alloc_flags & TAlF_IsControlled) != 0)
     {
-        if ( (next_stati->state_type != CrStTyp_Idle) )
+        if (next_stati->state_type != CrStTyp_Idle &&
+            !(next_state == CrSt_InPowerHand && hh_shared(thing->owner) &&
+              hh_may_carry(get_acting_user(get_player(thing->owner)), thing)))
         {
             return false;
         }

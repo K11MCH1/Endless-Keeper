@@ -147,7 +147,9 @@ const Magic_use_Func magic_use_func_list[] = {
 TbBool can_cast_spell_f(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoord stl_x, MapSubtlCoord stl_y, const struct Thing *thing, unsigned long flags, const char *func_name)
 {
     struct PlayerInfo* player = get_player(plyr_idx);
-    struct UserState* ustate = get_player_primary_user_state(player);
+    struct UserState* ustate = get_acting_user_state(player);
+    if (hh_shared(plyr_idx) && !hh_has_role(get_acting_user(player), hh_power_role(pwkind, thing)))
+        return false;
     if (ustate->work_state == PSt_FreeDestroyWalls)
     {
         struct SlabConfigStats *slabst = get_slab_stats(get_slabmap_for_subtile(stl_x, stl_y));
@@ -248,6 +250,8 @@ TbBool can_cast_spell_f(PlayerNumber plyr_idx, PowerKind pwkind, MapSubtlCoord s
 TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing, PowerKind pwkind)
 {
     SYNCDBG(18,"Starting for %s on %s index %d",power_code_name(pwkind),thing_model_name(thing),(int)thing->index);
+    if (hh_shared(plyr_idx) && !hh_has_role(get_acting_user(get_player(plyr_idx)), hh_power_role(pwkind, thing)))
+        return false;
     if (pwkind == PwrK_FLIGHT && bloody_pool_blocks_flight(thing)) return false;
     if (pwkind==PwrK_SLAP && vault_object(thing,VoStatue))
         return map_block_revealed(get_map_block_at(thing->mappos.x.stl.num,thing->mappos.y.stl.num),plyr_idx);
@@ -255,7 +259,7 @@ TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing,
     if (thing_is_picked_up(thing)) {
         return false;
     }
-    if (world_truce_no_touch(thing, plyr_idx)) {
+    if (world_dormant(thing->owner) || world_truce_no_touch(thing, plyr_idx)) {
         return false; /* endless: a truce between keepers who are not allied (friendly fire off) */
     }
     struct PowerConfigStats *powerst;
@@ -423,6 +427,14 @@ TbBool can_cast_power_on_thing(PlayerNumber plyr_idx, const struct Thing *thing,
     if (thing_is_creature(thing))
     {
         struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
+        /* The first possession reserves its target even during the zoom.
+           Check again for a delayed grab when the Hand closes. */
+        if (hh_shared(plyr_idx) &&
+            (pwkind == PwrK_HAND || pwkind == PwrK_PICKUPCRTR || pwkind == PwrK_POSSESS) &&
+            (get_user_controlling_thing(thing, UCT_Direct | UCT_PossessionEntryZoom) >= 0 ||
+             (thing->alloc_flags & TAlF_IsControlled)) &&
+            (pwkind == PwrK_POSSESS || !hh_may_carry(get_acting_user(get_player(plyr_idx)), thing)))
+            return false;
         if ((pwkind == PwrK_HAND || pwkind == PwrK_PICKUPCRTR || pwkind == PwrK_POSSESS || pwkind == PwrK_SLAP)
             && cube_bound(thing)) return false;
         if (pwkind == PwrK_POSSESS) {
@@ -1889,7 +1901,7 @@ static TbResult magic_use_power_slap_thing(PowerKind power_kind, PlayerNumber pl
     }
     player = get_player(plyr_idx);
     dungeon = get_dungeon(player->id_number);
-    const NetUserId user = get_player_primary_user(player);
+    const NetUserId user = get_acting_user(player);
     struct UserState *ustate = get_user_state(user);
     const TbBool slapping = user_state_invalid(ustate) ? player->slap_cooldown_until_turn > get_gameturn() : ustate->instance_num == PI_Whip;
     if (slapping || get_gameturn() - dungeon->last_creature_dropped_gameturn <= 10) {
@@ -1929,14 +1941,14 @@ static TbResult magic_use_power_possess_thing(PowerKind power_kind, PlayerNumber
     }
 
     player = get_player(plyr_idx);
-    struct UserState* ustate = get_player_primary_user_state(player);
+    struct UserState* ustate = get_acting_user_state(player);
     ustate->influenced_thing_idx = thing->index;
     ustate->influenced_thing_creation = thing->creation_turn;
     ustate->first_person_dig_claim_mode = false;
     ustate->teleport_destination = 19; // reset to default behaviour
     ustate->battleid = 1;
     // Note that setting Direct Control player instance requires ustate->influenced_thing_idx to be set correctly
-    set_user_instance(get_player_primary_user(player), PI_DirctCtrl, 0);
+    set_user_instance(get_acting_user(player), PI_DirctCtrl, 0);
     if (is_my_player(player)) {
         clear_flag(tool_tip_box.flags, TTip_Visible);
     }
@@ -2146,6 +2158,8 @@ void process_dungeon_power_magic(void)
 TbResult magic_use_available_power_on_thing(PlayerNumber plyr_idx, PowerKind pwkind,
     KeepPwrLevel power_level, MapSubtlCoord stl_x, MapSubtlCoord stl_y, struct Thing *thing, unsigned long mod_flags)
 {
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(get_player(plyr_idx)), hh_power_role(pwkind, thing)))
+        return Lb_FAIL;
     TbResult ret;
     if (!is_power_available(plyr_idx, pwkind)) {
         // It shouldn't be possible to select unavailable power
@@ -2266,6 +2280,8 @@ TbResult magic_use_power_on_thing(PlayerNumber plyr_idx, PowerKind pwkind,
 TbResult magic_use_available_power_on_subtile(PlayerNumber plyr_idx, PowerKind pwkind,
     KeepPwrLevel power_level, MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned long allow_flags, unsigned long mod_flags)
 {
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(get_player(plyr_idx)), hh_power_role(pwkind, NULL)))
+        return Lb_FAIL;
     TbResult ret;
     ret = Lb_OK;
     if (!is_power_available(plyr_idx, pwkind)) {
@@ -2330,6 +2346,8 @@ TbResult magic_use_power_on_subtile(PlayerNumber plyr_idx, PowerKind pwkind,
 TbResult magic_use_available_power_on_level(PlayerNumber plyr_idx, PowerKind spl_idx,
     KeepPwrLevel power_level, unsigned long mod_flags)
 {
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(get_player(plyr_idx)), hh_power_role(spl_idx, NULL)))
+        return Lb_FAIL;
     if (!is_power_available(plyr_idx, spl_idx)) {
         // It shouldn't be possible to select unavailable power
         WARNLOG("Player %d tried to cast unavailable power %d",(int)plyr_idx,(int)spl_idx);

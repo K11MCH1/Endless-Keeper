@@ -61,6 +61,9 @@ extern "C" {
 static struct Packet observer_camera_packet;
 static int64_t camera_update_time;
 static TbBool camera_step_due = true;
+static TbBool send_camera_jump;
+static int64_t free_step_ns, look_step_ns;
+static uint32_t pending_zoom;
 /* local_screen_turns: the instance seen last, and the creature whose Possession was started here */
 static unsigned char instance_watch_last = PI_Unset;
 static ThingIndex instance_watch_recorded = 0;
@@ -137,6 +140,18 @@ void camera_packet_set_state(struct Packet *pckt)
         last_x = cam->mappos.x.val;
         last_y = cam->mappos.y.val;
         last_known = true;
+    }
+
+    /* A paged camera normally sends only its low bits relative to its last
+       position. A Heart jump can cross many periods. Send the full position
+       without displacing a placement, cancel or other player command. */
+    if (send_camera_jump && world_paged && netstate_is_client()) { /* mp: D18 */
+        if (pckt->action != PckA_None) {
+            packet_clear_camera_position(pckt);
+            return;
+        }
+        set_packet_action(pckt, PckA_BookmarkLoad, cam->mappos.x.val, cam->mappos.y.val, 0, 0);
+        send_camera_jump = false;
     }
 
     // Correct the dungeon camera's angle whenever the action slot is free. The local camera ignores this correction,
@@ -278,8 +293,11 @@ void init_local_cameras(struct PlayerInfo *player)
         return;
     }
     local_state.camera.first_person_look_pending = false;
+    free_step_ns = look_step_ns = 0;
+    pending_zoom = 0;
     camera_update_time = get_time_tick_ns();
     camera_step_due = true;
+    send_camera_jump = false;
     /* a new level or a loaded game: an instance under way is started here (local_screen_turns) */
     instance_watch_last = PI_Unset;
     instance_watch_recorded = 0;
@@ -333,6 +351,30 @@ static void step_local_camera_move(void)
             local_state.camera.move_target[0], local_state.camera.move_target[1], local_state.camera.move_delta[0], local_state.camera.move_delta[1])) {
         local_state.camera.move_cam = NULL;
     }
+}
+
+void jump_local_camera_to_position(MapCoord x, MapCoord y)
+{
+    if (observer_is_active()) {
+        move_local_camera_to_position(x, y); /* Observer mode already jumps. */
+        return;
+    }
+    if (!local_camera_follows_user_dungeon(get_my_user()))
+        return;
+    /* Respect the arena lock before touching even the current render frame. */
+    MapCoord x1, y1, x2, y2;
+    if (world_boss_view_box(&x1, &y1, &x2, &y2) && (x < x1 || x > x2 || y < y1 || y > y2))
+        return;
+    local_state.camera.move_cam = NULL;
+    local_state.camera.has_rotation_pivot = false;
+    const int views[] = {CamIV_Isometric, CamIV_FrontView};
+    for (int i = 0; i < 2; ++i) {
+        struct Camera cam = local_state.camera.destination[views[i]];
+        view_set_camera_position(&cam, x, y);
+        cam.velocity_x = cam.velocity_y = 0;
+        sync_camera_state(views[i], &cam);
+    }
+    send_camera_jump = world_paged && netstate_is_client(); /* mp: D18 */
 }
 
 void move_local_camera_to_position(MapCoord x, MapCoord y)
@@ -654,7 +696,7 @@ void look_local_first_person_camera(struct Thing *ctrltng, int32_t turn_x, int32
         return;
     }
     if (!local_state.camera.ready || local_possession_look_frozen(ctrltng)) {
-        const struct Thing *viewtng = get_local_possession_view(ctrltng);
+        const struct Thing *viewtng = local_possession_eye(ctrltng);
         *yaw = viewtng->move_angle_xy;
         *pitch = viewtng->move_angle_z;
         return;
@@ -705,7 +747,7 @@ static void snap_back_first_person_look(struct Camera *cam, const struct Thing *
 static void update_local_first_person_eye(struct Thing *ctrltng)
 {
     struct Camera* cam = &local_state.camera.destination[CamIV_FirstPerson];
-    struct Thing *viewtng = get_local_possession_view(ctrltng);
+    struct Thing *viewtng = local_possession_eye(ctrltng);
     const int eye_height = first_person_eye_height(ctrltng);
     update_first_person_position(cam, viewtng, get_local_creature_control(ctrltng), eye_height);
 
@@ -770,9 +812,28 @@ static TbBool third_person_point_blocked(MapCoord x, MapCoord y, MapCoord z)
     return false;
 }
 
+/* A carried creature has no solid body to chase. Keep the player's chosen
+ * view mode intact while borrowing a first-person camera above the walls. */
+static struct {
+    ThingIndex thing;
+    GameTurn created, start, last;
+    TbBool dropping;
+    MapCoord z;
+    int pitch;
+} held_view;
+
+TbBool local_carried_view(void)
+{
+    const NetUserId u = get_local_user();
+    return held_view.thing && u > SERVER_ID && u < MAX_NET_USERS &&
+        get_local_view_type() == PVT_CreatureContrl &&
+        get_local_user_state()->controlled_thing_idx == held_view.thing &&
+        game.hh_members[u].state == HH_Playing && !is_observer_camera_active();
+}
+
 TbBool local_possession_third_person(void)
 {
-    if (!local_state.camera.ready || (local_state.camera.third_person == PossV_FirstPerson) || is_observer_camera_active()
+    if (local_carried_view() || !local_state.camera.ready || (local_state.camera.third_person == PossV_FirstPerson) || is_observer_camera_active()
      || (get_my_player() == &local_observer_player) || (get_local_active_camera_index() != CamIV_FirstPerson)) {
         return false;
     }
@@ -790,6 +851,8 @@ unsigned char local_possession_view(void)
    farthest behind (2026-12-03) */
 void toggle_local_possession_view(void)
 {
+    if (local_carried_view())
+        return;
     static const char *names[PossV_Count] = {"first person", "behind", "farther behind", "farthest behind"};
     local_state.camera.third_person = (local_state.camera.third_person + 1) % PossV_Count;
     local_state.camera.third_person_chosen = true;
@@ -852,10 +915,80 @@ static void place_third_person_camera(struct Camera *cam, const struct Thing *vi
 /* a thin client: farther than this between two of its turns (a teleport, the world moved) the eye doesn't glide */
 #define FIRST_PERSON_GLIDE_MAX (16 * COORD_PER_STL)
 
+static float carry_ease(int age, int length)
+{
+    const float f = clamp(age, 0, length) / (float)length;
+    return f * f * (3 - 2 * f);
+}
+
+static TbBool carried_eye(struct Camera *cam, const struct Thing *t)
+{
+    const NetUserId u = get_local_user();
+    if (u <= SERVER_ID || u >= MAX_NET_USERS || game.hh_members[u].state != HH_Playing ||
+        get_local_view_type() != PVT_CreatureContrl || !thing_is_creature(t)) {
+        held_view.thing = 0;
+        return false;
+    }
+    const struct HellhoundMember *m = &game.hh_members[u];
+    const GameTurn now = get_gameturn();
+    struct Camera *prev = &local_state.camera.previous[CamIV_FirstPerson];
+    if (held_view.thing != t->index || held_view.created != t->creation_turn ||
+        (GameTurnDelta)(now - held_view.last) > 20 || (GameTurnDelta)(now - held_view.last) < 0)
+        held_view.thing = 0;
+    if (!m->carrier && !held_view.thing)
+        return false;
+    const TbBool dropping = !m->carrier;
+    if (!held_view.thing || dropping != held_view.dropping) {
+        held_view.thing = t->index;
+        held_view.created = t->creation_turn;
+        held_view.dropping = dropping;
+        held_view.start = now;
+        held_view.z = prev->mappos.z.val;
+        held_view.pitch = get_angle_signed_difference(0, prev->rotation_angle_y);
+    }
+    const int age = (GameTurnDelta)(now - held_view.start);
+    if (dropping && age >= 10) {
+        held_view.thing = 0;
+        return false;
+    }
+    const int steps = clamp((GameTurnDelta)(now - held_view.last), 1, 5);
+    held_view.last = now;
+    const int target_x = dropping ? cam->mappos.x.val : m->hand_x;
+    const int target_y = dropping ? cam->mappos.y.val : m->hand_y;
+    const int dx = target_x - prev->mappos.x.val, dy = target_y - prev->mappos.y.val;
+    const float f = carry_ease(age + 1, dropping ? 10 : 15);
+    /* Don't pan through undiscovered terrain on a jump between distant pages. */
+    if (abs(dx) > FIRST_PERSON_GLIDE_MAX || abs(dy) > FIRST_PERSON_GLIDE_MAX) {
+        prev->mappos.x.val = target_x;
+        prev->mappos.y.val = target_y;
+        view_set_camera_position(cam, target_x, target_y);
+    } else {
+        const float follow = dropping ? f : f * (1.0f - powf(0.61f, steps));
+        view_set_camera_position(cam, prev->mappos.x.val + lroundf(dx * follow),
+            prev->mappos.y.val + lroundf(dy * follow));
+    }
+    int pitch;
+    if (dropping) {
+        cam->mappos.z.val = held_view.z + lroundf((cam->mappos.z.val - held_view.z) * f);
+        pitch = lroundf(held_view.pitch * (1 - f));
+    } else {
+        const float swing = 6.2831853f * (age % 65) / 65.0f;
+        const int height = FILLED_COLUMN_HEIGHT * 3 / 2 + lroundf(56 * sinf(swing));
+        const int look = get_angle_signed_difference(0, cam->rotation_angle_y);
+        cam->mappos.z.val = held_view.z + lroundf((height - held_view.z) * f);
+        pitch = age < 9 ? held_view.pitch + lroundf((-200 - held_view.pitch) * carry_ease(age + 1, 9))
+            : clamp(look, -227, -96);
+    }
+    local_state.camera.first_person_look_pitch = cam->rotation_angle_y = pitch & ANGLE_MASK;
+    cam->rotation_angle_z = 0;
+    local_state.camera.third_person_reach = 0;
+    return true;
+}
+
 static void update_local_first_person_camera(struct Thing *ctrltng)
 {
     struct Camera* cam = &local_state.camera.destination[CamIV_FirstPerson];
-    struct Thing *viewtng = get_local_possession_view(ctrltng);
+    struct Thing *viewtng = local_possession_eye(ctrltng);
     const TbBool was_same_eye = (local_state.camera.third_person_eye_thing == ctrltng->index);
     /* the eye's own place, without last turn's third-person offset: its height is smoothed from where it was */
     if (local_state.camera.third_person_eye_thing == ctrltng->index) {
@@ -865,6 +998,8 @@ static void update_local_first_person_camera(struct Thing *ctrltng)
     update_local_first_person_eye(ctrltng);
     local_state.camera.third_person_eye = cam->mappos;
     local_state.camera.third_person_eye_thing = ctrltng->index;
+    if (carried_eye(cam, ctrltng))
+        return;
     if (local_possession_third_person()) {
         place_third_person_camera(cam, viewtng, get_creature_eye_height(ctrltng));
     } else {
@@ -926,7 +1061,7 @@ TbBool update_local_camera_time(void)
     return camera_step_due;
 }
 
-void update_local_cameras(void)
+static void update_camera_step(const struct Packet *pckt)
 {
     if (!local_state.camera.ready) {
         return;
@@ -937,8 +1072,6 @@ void update_local_cameras(void)
         observer_update_view();
     }
     struct Thing *ctrltng = thing_get(get_local_user_state()->controlled_thing_idx);
-    /* a thin client keeps its packet history by input number, not by turn: its last input is this turn's */
-    const struct Packet *pckt = netstate_is_client() ? netstate_client_last_input() : get_history_packet(get_local_user(), get_gameturn()); /* mp: net */
     const int active_cam_idx = get_local_active_camera() - local_state.camera.current;
     const TbBool following_player = observer_is_active() && !is_observer_camera_active();
     const TbBool move_camera = camera_step_due || following_player;
@@ -1051,7 +1184,7 @@ void update_local_cameras(void)
                     bcam->velocity_y = 0;
                 }
             }
-            /* a glide to somewhere outside it (the Heart key, a message's place) would never arrive, and holds the
+            /* a glide to somewhere outside it (a message's place) would never arrive, and holds the
                camera's keys meanwhile: it ends here */
             if ((local_state.camera.move_cam != NULL) &&
                 ((local_state.camera.move_target[0] < box_x1) || (local_state.camera.move_target[0] > box_x2) ||
@@ -1068,6 +1201,59 @@ void update_local_cameras(void)
             local_state.camera.destination_deviation_y += (-(dungeon->camera_deviate_jump * LbCosL(angle) >> 8) >> 8);
         }
     }
+}
+
+void update_local_cameras(void)
+{
+    const struct Packet *pckt = netstate_is_client() ? netstate_client_last_input() : get_history_packet(get_local_user(), get_gameturn()); /* mp: net */
+    update_camera_step(pckt);
+}
+
+TbBool local_camera_free_running(void)
+{
+    if (!netstate_remote_play() || !local_state.camera.ready || observer_is_active())
+        return false;
+    const int index = get_local_active_camera_index();
+    return index != CamIV_FirstPerson && !player_instance_controls_camera(get_local_user_state()->instance_num);
+}
+
+/* Retain the camera's native acceleration, friction and zoom steps. Sample
+ * every frame and interpolate on the local clock even if no state arrived.
+ * The state path still owns jumps, fades, instances and spectator following. */
+void local_camera_frame(const struct Packet *packet, int64_t now)
+{
+    const int64_t interval = 1000000000 / max(1, turns_per_second);
+    if (!local_camera_free_running())
+    {
+        free_step_ns = 0;
+        pending_zoom = 0;
+        /* Advance the look origin once per local tick while waiting for a
+           pose. Keep the creature's per-tick turn limit in the input path. */
+        if (local_state.camera.ready && get_local_active_camera_index() == CamIV_FirstPerson &&
+            get_local_view_type() == PVT_CreatureContrl && !observer_is_active() &&
+            !player_instance_controls_camera(get_local_user_state()->instance_num) &&
+            local_state.camera.first_person_look_pending && now - look_step_ns >= interval)
+        {
+            struct Camera *cam = &local_state.camera.destination[CamIV_FirstPerson];
+            cam->rotation_angle_x = local_state.camera.first_person_look_yaw;
+            cam->rotation_angle_y = local_state.camera.first_person_look_pitch;
+            look_step_ns = now;
+        }
+        return;
+    }
+    const TbBool jump = packet->action == PckA_ZoomFromMap || packet->action == PckA_BookmarkLoad;
+    pending_zoom |= packet->control_flags & (PCtr_ViewZoomIn | PCtr_ViewZoomOut | PCtr_ViewZoomPos |
+        PCtr_ViewTiltUp | PCtr_ViewTiltDown | PCtr_ViewTiltReset);
+    if (!jump && free_step_ns && now >= free_step_ns && now - free_step_ns < interval)
+        return;
+    free_step_ns = !jump && free_step_ns && now >= free_step_ns && now - free_step_ns < 2*interval
+        ? free_step_ns + interval : now;
+    struct Packet step = *packet;
+    step.control_flags |= pending_zoom;
+    pending_zoom = 0;
+    local_state.camera.has_rotation_pivot = get_packet_rotation_pivot(&step,
+        &local_state.camera.rotation_pivot_x, &local_state.camera.rotation_pivot_y);
+    update_camera_step(&step);
 }
 
 void update_local_first_person_view(void)
@@ -1126,6 +1312,8 @@ void interpolate_local_cameras(void)
         camera_fraction = interpolate_time;
     }
     const int camera_idx = get_local_active_camera() - local_state.camera.current;
+    if (free_step_ns && local_camera_free_running())
+        camera_fraction = clamp((get_time_tick_ns() - free_step_ns) * (turns_per_second / 1e9f), 0.f, 1.f);
     if (local_state.fast_forward > 1 && (!observer_is_active() || is_observer_camera_active()) && camera_idx != CamIV_FirstPerson && !player_instance_controls_camera(get_local_user_state()->instance_num)) {
         const float elapsed = (get_time_tick_ns() - camera_update_time) / 1e9f * turns_per_second;
         camera_fraction = clamp(elapsed, 0.0f, 1.0f);
@@ -1154,6 +1342,14 @@ void interpolate_local_cameras(void)
         out->rotation_angle_y = lroundf(angle_y) & ANGLE_MASK;
         out->rotation_angle_z = lroundf(angle_z) & ANGLE_MASK;
         out->zoom = lroundf(zoom);
+    }
+    if (camera_idx == CamIV_FirstPerson && netstate_remote_play() && get_local_view_type() == PVT_CreatureContrl)
+    {
+        struct Camera *view = &local_state.camera.current[CamIV_FirstPerson];
+        const struct Camera *eye = &local_state.camera.destination[CamIV_FirstPerson];
+        const TbBool pending = local_state.camera.first_person_look_pending;
+        view->rotation_angle_x = pending ? local_state.camera.first_person_look_yaw : eye->rotation_angle_x;
+        view->rotation_angle_y = pending ? local_state.camera.first_person_look_pitch : eye->rotation_angle_y;
     }
     interpolate_camera_deviations();
     look_test_frame();

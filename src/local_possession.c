@@ -31,6 +31,7 @@
 #include "observer.h"
 #include "packets.h"
 #include "player_data.h"
+#include "player_instances.h"
 #include "sounds.h"
 #include "thing_creature.h"
 #include "thing_data.h"
@@ -304,12 +305,153 @@ static void play_predicted_sounds(struct Thing *thing)
     advance_sounded_turn(&sounded_footstep_turn, prediction.turn - 1);
 }
 
+/* Endless world: the thin stream acknowledges input numbers, not turn
+ * numbers. Keep this separate from lockstep's instance/sound predictor.
+ * Only the eye and the drawn creature consume this copy. Target selection,
+ * attack origins, cooldowns and packet production see the actual creature. */
+static struct {
+    struct Thing view;
+    GameTurn first, last, authority;
+    uint32_t keyframe, corrections;
+    struct Coord3d base, raw;
+    TbBool active;
+} walk;
+
+uint32_t local_possession_corrections(void) { return walk.corrections; }
+
+static TbBool walk_matches(const struct Thing *t)
+{
+    return walk.active && netstate_remote_play() && walk.view.index == t->index && walk.view.creation_turn == t->creation_turn &&
+        walk.view.model == t->model && walk.view.owner == t->owner && walk.keyframe == netstate_keyframes();
+}
+
+struct Thing *local_possession_eye(struct Thing *thing)
+{
+    return walk_matches(thing) ? &walk.view : get_local_possession_view(thing);
+}
+
+static int walk_distance(const struct Coord3d *a, const struct Coord3d *b)
+{
+    return max(abs(a->x.val-b->x.val), max(abs(a->y.val-b->y.val), abs(a->z.val-b->z.val)));
+}
+
+static void reconcile_walk(struct Thing *t)
+{
+    const struct Packet *latest = netstate_client_last_input();
+    const GameTurn ack = netstate_input_ack();
+    const TbBool same = walk_matches(t);
+    walk.active = false;
+    if (walk.keyframe != netstate_keyframes())
+        walk.corrections = 0;
+    const struct CreatureControl *source = creature_control_get_from_thing(t);
+    if (creature_control_invalid(source) || source->stopped_for_hand_turns)
+        return;
+    if (!latest || !ack || latest->turn < ack ||
+        player_instance_controls_camera(get_local_user_state()->instance_num) ||
+        local_possession_look_frozen(t) || flag_is_set(t->movement_flags, TMvF_Immobile | TMvF_Flying) ||
+        flag_is_set(t->state_flags, TF1_FallingIntoAbyss))
+        return;
+    const TbBool continuous = same && get_gameturn() == walk.authority+1 &&
+        walk_distance(&walk.base, &t->previous_mappos) < COORD_PER_STL;
+    if (!continuous)
+    {
+        /* Do not apply another possession's outstanding inputs on entry,
+           slot reuse, a keyframe, a teleport or a coordinate rebase. */
+        walk.first = latest->turn;
+        walk.last = latest->turn;
+        walk.view = *t;
+    }
+    struct Thing pose = *t;
+    struct CreatureControl controls = *source;
+    struct Coord3d matched = t->mappos;
+    /* Saturate the horizon. Disabling and restarting at the limit causes
+       sawtooth motion for fast creatures on a long round trip. */
+    const GameTurn through = ack + min(latest->turn-ack, 8U);
+    for (GameTurn seq = max(ack, walk.first); seq < through; )
+    {
+        const struct Packet *p = get_history_packet(get_local_user(), ++seq);
+        if (!p || packet_camera_context(p) != CamIV_FirstPerson)
+            return;
+        apply_creature_movement_controls(&pose, &controls, p);
+        apply_thing_pushes_to_velocity(&pose);
+        update_controlled_creature_movement(&pose, &controls);
+        struct Coord3d prev = pose.mappos, next;
+        const TbBool sliding = creature_ice_walk(&pose, &controls, true, get_gameturn() + seq-ack-1);
+        /* false disables the door collision gameplay event, not collision. */
+        if (get_creature_move_position(&pose, &next, false))
+            pose.mappos = next;
+        if (sliding)
+            creature_ice_after_move(&pose, &controls, &prev);
+        slow_down_controlled_creature(&controls);
+        memset(&controls.moveaccel, 0, sizeof(controls.moveaccel));
+        clear_flag(controls.creature_control_flags, CCFlg_MoveX | CCFlg_MoveY | CCFlg_MoveZ);
+        pose.floor_height = get_thing_height_at(&pose, &pose.mappos);
+        apply_thing_drag_and_gravity(&pose);
+        if (thing_in_wall_at(&pose, &pose.mappos) || thing_starts_falling_into_abyss(&pose) ||
+            walk_distance(&pose.mappos, &t->mappos) > 5*COORD_PER_STL)
+            return;
+        if (seq == walk.last)
+            matched = pose.mappos;
+    }
+    /* Compare two predictions at the same sequence, never count normal
+       walking as a correction. Ease small errors only through open space. */
+    const struct Coord3d raw = pose.mappos;
+    if (continuous && ack <= walk.last && walk.last <= through)
+    {
+        /* Count each changed prediction once, even if its correction
+           remains visible across several turns. */
+        const int changed = walk_distance(&walk.raw, &matched);
+        if (changed > 0)
+        {
+            walk.corrections++;
+        }
+        const int error = walk_distance(&walk.view.mappos, &matched);
+        if (error > 0 && error < COORD_PER_STL)
+        {
+            struct Coord3d smooth = pose.mappos;
+            smooth.x.val += (walk.view.mappos.x.val-matched.x.val)*3/4;
+            smooth.y.val += (walk.view.mappos.y.val-matched.y.val)*3/4;
+            if (!thing_in_wall_at(&pose, &smooth) &&
+                get_thing_height_at(&pose, &smooth) == pose.floor_height)
+                pose.mappos = smooth;
+        }
+    }
+    /* When a send and a playback step cross, zero or two new sequences
+       can be due together. Ease a long step along the tested segment.
+       Carry the remainder through the same reconciliation on the next tick. */
+    if (continuous && through > walk.last+1 &&
+        walk_distance(&pose.mappos, &walk.view.mappos) < 2*COORD_PER_STL)
+    {
+        struct Coord3d half = pose.mappos;
+        half.x.val = (half.x.val + walk.view.mappos.x.val)/2;
+        half.y.val = (half.y.val + walk.view.mappos.y.val)/2;
+        if (!thing_in_wall_at(&pose, &half) && get_thing_height_at(&pose, &half) == pose.floor_height)
+            pose.mappos = half;
+    }
+    walk.raw = raw;
+    pose.previous_mappos = continuous ? walk.view.mappos : t->previous_mappos;
+    struct Coord3d middle = pose.mappos;
+    middle.x.val = (middle.x.val + pose.previous_mappos.x.val)/2;
+    middle.y.val = (middle.y.val + pose.previous_mappos.y.val)/2;
+    if (walk_distance(&pose.mappos, &pose.previous_mappos) > 2*COORD_PER_STL ||
+        thing_in_wall_at(&pose, &middle) || thing_in_wall_at(&pose, &pose.previous_mappos))
+        pose.previous_mappos = pose.mappos;
+    walk.base = t->mappos;
+    walk.view = pose;
+    walk.keyframe = netstate_keyframes();
+    walk.last = through;
+    walk.authority = get_gameturn();
+    walk.active = true;
+}
+
 void update_local_possession(void)
 {
     struct Thing *thing = thing_get(get_local_user_state()->controlled_thing_idx);
-    /* a thin client (endless worlds) predicts nothing: the server takes its input at once and sends every turn. The
-       prediction would step the creature with no input (its packet history is keyed by input number, not turn), and
-       the correction taken from that pulled the view behind the creature */
+    if (netstate_remote_play() && !observer_is_active() && get_user_view_type(get_my_user()) == PVT_CreatureContrl &&
+        thing_is_creature(thing) && flag_is_set(thing->alloc_flags, TAlF_IsControlled))
+        reconcile_walk(thing);
+    else
+        walk.active = false;
     if (!network_is_active() || netstate_is_client() || observer_is_active() || (get_user_view_type(get_my_user()) != PVT_CreatureContrl) || !thing_is_creature(thing) /* mp: D10 */
      || !flag_is_set(thing->alloc_flags, TAlF_IsControlled)) {
         prediction.valid = false;
@@ -414,6 +556,12 @@ void offset_local_possession_shot(const struct Thing *shotng, struct Coord3d *po
  *  follows the prediction too), not a few lagged turns behind it */
 void offset_local_possession_view(const struct Thing *thing, struct Coord3d *pos)
 {
+    if (thing->class_id == TCls_Creature && walk_matches(thing)) {
+        pos->x.val = interpolate_coord_synced(walk.view.previous_mappos.x.val, walk.view.mappos.x.val);
+        pos->y.val = interpolate_coord_synced(walk.view.previous_mappos.y.val, walk.view.mappos.y.val);
+        pos->z.val = interpolate_coord_synced(walk.view.previous_mappos.z.val, walk.view.mappos.z.val);
+        return;
+    }
     if ((thing->class_id != TCls_Creature) || !possession_is_predicted(thing)) {
         return;
     }

@@ -38,7 +38,7 @@ struct WorldSocialKeeper {
     uint16_t level;
     uint16_t creatures, rooms, spells, traps;
     uint16_t portrait; /* the creature kind whose portrait it shows (picked once, at random) */
-    uint16_t reserved;
+    uint16_t undead; /* formerly reserved. A sleeping castle's name stays black. */
     uint32_t touched; /* the game turn its numbers were last read */
 };
 
@@ -57,6 +57,37 @@ struct WorldSocialSeat {
     struct WorldSocialSeen seen[WORLD_SOCIAL_SEEN];
 };
 
+enum WorldCoopSite { WCoop_Blocked, WCoop_Valid, WCoop_Checking };
+struct WorldCoopPlacement {
+    uint32_t x, y; /* last footprint checked by the server, in engine slabs */
+    uint8_t host; /* host + 1 during placement, 0 otherwise */
+    uint8_t status : 2; /* WorldCoopSite */
+    uint8_t portal : 6; /* 0 absent, else 4 directions per distance. Keep the same wire size. */
+};
+
+#define WORLD_COOP_PORTAL_MIN 8
+#define WORLD_COOP_PORTAL_MAX 14
+#define WORLD_COOP_PORTAL_OPTIONS (4*(WORLD_COOP_PORTAL_MAX-WORLD_COOP_PORTAL_MIN+1))
+/* The existing wire order is east, south, west, north, repeated per slab.
+ * A counterclockwise tap walks that order backwards without changing range. */
+static inline int world_coop_adjust_portal(int site, int steps, TbBool rotate)
+{
+    const int side = ((site-1) + (rotate ? 3 : 0)) % 4;
+    int range = (site-1)/4 + steps;
+    if (range < 0) range = 0;
+    if (range > WORLD_COOP_PORTAL_MAX-WORLD_COOP_PORTAL_MIN)
+        range = WORLD_COOP_PORTAL_MAX-WORLD_COOP_PORTAL_MIN;
+    return 1 + 4*range + side;
+}
+
+static inline void world_coop_portal_offset(int site, int *dx, int *dy)
+{
+    const int distance = WORLD_COOP_PORTAL_MIN + (site-1)/4;
+    const int side = (site-1)%4;
+    *dx = side == 0 ? distance : side == 2 ? -distance : 0;
+    *dy = side == 1 ? distance : side == 3 ? -distance : 0;
+}
+
 struct WorldSocial {
     uint32_t now;         /* the server's clock (seconds since 1970), every second: "last online" counts from it */
     uint32_t next_join;
@@ -64,14 +95,19 @@ struct WorldSocial {
     struct WorldSocialSeat seats[PLAYERS_MAX];
     int32_t heart_x[PLAYERS_MAX]; /* server-synced Dungeon Heart map coords (0 = none), so thin clients can jump to distant friends */
     int32_t heart_y[PLAYERS_MAX];
+    /* Ephemeral, indexed by guest. 0 means no invite, otherwise host + 1. */
+    uint8_t invite[PLAYERS_MAX];
+    uint8_t dormant[PLAYERS_MAX];
+    struct WorldCoopPlacement placement[PLAYERS_MAX];
 };
 
 #pragma pack()
 
 enum WorldSocialKind { WSoK_None = 0, WSoK_Human, WSoK_Keeper };
 
-/** What a social packet asks (the Keeper panel's packet, PckA_WorldKeeperPanel, what 5-9; world_keeper_panel.c). */
-enum WorldSocialAsk { WSoA_Request = 5, WSoA_Accept = 6, WSoA_Refuse = 7, WSoA_Remove = 8, WSoA_AcceptToggle = 9 };
+/** What a social packet asks (the Keeper panel's packet, PckA_WorldKeeperPanel, what 5-9 and 11-15; world_keeper_panel.c). */
+enum WorldSocialAsk { WSoA_Request = 5, WSoA_Accept = 6, WSoA_Refuse = 7, WSoA_Remove = 8, WSoA_AcceptToggle = 9,
+    WSoA_Invite = 11, WSoA_Relocate = 12, WSoA_Withdraw = 13, WSoA_Decline = 14, WSoA_Place = 15 };
 
 /** Game state (the server, or the one machine): every turn (the numbers and the meetings once a second). */
 void world_social_turn(void);
@@ -85,6 +121,8 @@ TbBool world_social_friends(PlayerNumber a, PlayerNumber b);
 TbBool world_social_apart(PlayerNumber a, PlayerNumber b);
 /** The state (read only; the screen reads it). */
 const struct WorldSocial *world_social_state(void);
+/** Zero-based colour order for this viewer and world_player_identity, -1 if unassigned. */
+int world_social_team_index(PlayerNumber viewer, int32_t identity);
 /** A seat's ping in ms (-1: not known). */
 int world_social_ping_ms(const struct WorldSocialSeat *s);
 /** A computer keeper's name, made from its world index (the same on every machine, every time). */

@@ -44,12 +44,15 @@ int world_migrate_carriers(PlayerNumber plyr_idx);
 /* This machine's placing mode (the panel's Migrate Dungeon). */
 void world_migrate_arm(void);
 TbBool world_migrate_armed(void);
+TbBool world_migrate_coop_placing(void);
 void world_migrate_disarm(void);
 /** Called first among the dungeon view's inputs: an armed placing takes the clicks (left sets it down, right
  *  calls it off). True when it took them. */
 TbBool world_migrate_inputs(void);
 /** Before the 3D view draws the cursor's box: the 5x5 highlight under the pointer while placing. */
 void world_migrate_cursor_box(void);
+struct MapVolumeBox;
+TbBool world_migrate_portal_box(struct MapVolumeBox *box);
 /** Draws the Soul Container where the Hand would be while placing; false when the Hand is drawn as usual. */
 TbBool world_migrate_draw_hand(long cursor_x, long cursor_y);
 /** Every turn, on the machine that shows the game: the arrival's sounds when the camera is near. */
@@ -74,6 +77,7 @@ unsigned long world_migrate_old_refusals(void);
 TbBool world_migrate_quiet_room(PlayerNumber plyr_idx, RoomKind rkind);
 /** A seat starts again or is taken by another player: no migration. */
 void world_migrate_seat_reset(PlayerNumber plyr_idx);
+void world_migrate_relocate(PlayerNumber p, MapSlabCoord x, MapSlabCoord y);
 
 size_t world_migrate_save_size(void);
 void world_migrate_save(uint8_t *buf);

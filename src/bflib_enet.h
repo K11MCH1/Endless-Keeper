@@ -55,6 +55,8 @@ int enet_user_ms_since_receive(int user);
 int enet_user_address(int user, char *buf, size_t len);
 /** A connected user's ping (ms) and packet loss (tenths of a percent); 0 when connected, -1 when not. */
 int enet_user_link(int user, int *rtt_ms, int *loss_permille);
+/** Server-side state protection, scoped to one connection. */
+int enet_protect_turn(int user, size_t bytes, uint32_t *retries);
 /** Why the user being dropped right now dropped, in words (during the drop callback only). */
 const char *enet_last_drop_detail(void);
 /** A client: why its server dropped, in words ("" when it has not). */

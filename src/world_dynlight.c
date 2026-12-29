@@ -31,6 +31,10 @@
 #include "thing_objects.h"
 #include "kfx/renderer/RendererManager.h"
 #include "world_keepsake.h"
+#include "front_simple.h"
+#include "world_colours.h"
+#include "world_stream.h"
+#include "player_data.h"
 #include "post_inc.h"
 
 #define DL_MAX_LIGHTS 400
@@ -86,6 +90,15 @@ static void colour_of_thing(const struct Thing *thing, float c[3], unsigned char
 {
     *flicker = 0;
     set3(c, 1.0f, 0.78f, 0.5f);
+    if (world_mode_active() && world_team_effect(thing))
+    {
+        uint8_t r, g, b;
+        if (world_display_colour_rgb(thing->owner, &r, &g, &b))
+        {
+            set3(c, r / 255.0f, g / 255.0f, b / 255.0f);
+            return;
+        }
+    }
     switch (thing->class_id)
     {
     case TCls_Object:
@@ -94,6 +107,20 @@ static void colour_of_thing(const struct Thing *thing, float c[3], unsigned char
         const int keepsake = world_keepsake_diamond_colour(thing);
         if (keepsake >= 0)
             world_keepsake_glow_rgb(keepsake, c);
+        else if (world_mode_active() && thing->owner < PLAYERS_COUNT &&
+            (has(name, "HEARTFLAME") || thing_is_dungeon_heart(thing)))
+        {
+            /* The object's name carries the original dungeon colour. Match
+               the light to the flame that this viewer actually sees. */
+            uint8_t r, g, b;
+            if (world_display_colour_rgb(thing->owner, &r, &g, &b))
+                set3(c, r / 255.0f, g / 255.0f, b / 255.0f);
+            else
+            {
+                const int i = world_display_palette_colour(thing->owner) * 3;
+                set3(c, engine_palette[i] / 63.0f, engine_palette[i+1] / 63.0f, engine_palette[i+2] / 63.0f);
+            }
+        }
         else if (has(name, "HEARTFLAME_BLUE"))
             set3(c, 0.35f, 0.5f, 1.0f);
         else if (has(name, "HEARTFLAME_GREEN"))

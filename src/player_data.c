@@ -240,12 +240,43 @@ NetUserId get_player_primary_user(const struct PlayerInfo *player)
     }
     if ((player == NULL) || player_invalid(player))
         return -1;
+    /* The inviter can have a higher connection number than a guest. */
+    if (hh_shared(player->id_number))
+        return game.hh_owner[player->id_number];
     for (NetUserId user = 0; user < MAX_NET_USERS; ++user) {
         if (game.user_states[user].player_id == player->id_number) {
             return user;
         }
     }
     return -1;
+}
+
+/* The simulation dispatches one packet or instance at a time. Save/restore the
+ * caller for nested callbacks. Outside dispatch the screen follows its own user.
+ * Never let another user's input change which Keeper a command belongs to. */
+static NetUserId acting_user = INVALID_USER_ID;
+
+NetUserId set_acting_user(NetUserId user)
+{
+    const NetUserId previous = acting_user;
+    acting_user = user;
+    return previous;
+}
+
+NetUserId get_acting_user(const struct PlayerInfo *player)
+{
+    if (player != NULL && hh_shared(player->id_number))
+    {
+        const NetUserId user = acting_user == INVALID_USER_ID ? get_local_user() : acting_user;
+        if (hh_guest(user) && get_net_user_player_number(user) == player->id_number)
+            return user;
+    }
+    return get_player_primary_user(player);
+}
+
+struct UserState *get_acting_user_state(const struct PlayerInfo *player)
+{
+    return get_user_state(get_acting_user(player));
 }
 
 struct UserState *get_player_primary_user_state(const struct PlayerInfo *player)

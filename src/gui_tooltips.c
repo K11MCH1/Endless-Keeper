@@ -60,6 +60,7 @@
 #include "world_misdeeds.h"
 #include "world_seek.h"
 #include "world_vault.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 #include <math.h>
 
@@ -465,6 +466,12 @@ void setup_gui_tooltip(struct GuiButton* gbtn)
             set_gui_tooltip_box_fmt(0, "%s", ws_tip);
         else
             set_gui_tooltip_box_fmt(0, "%s", text);
+    }
+    const int role = gui_hellhound_role(gbtn);
+    if (role && tool_tip_box.text[0]) {
+        char detail[TOOLTIP_MAX_LEN];
+        snprintf(detail, sizeof(detail), "%s", tool_tip_box.text);
+        set_gui_tooltip_box_fmt(0, "%s    %s", hh_role_name(role), detail);
     }
     update_gui_tooltip_button(gbtn);
 }

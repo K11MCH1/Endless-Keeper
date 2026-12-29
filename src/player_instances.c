@@ -221,9 +221,8 @@ int32_t pinstfs_hand_drop(NetUserId user, int32_t *n)
 {
     struct PlayerInfo *player = get_user_player(user);
     struct UserState* ustate = get_user_state(user);
-    struct Dungeon* dungeon = get_players_dungeon(player);
     struct Thing* thing = thing_get(ustate->hand_thing_idx);
-    ustate->influenced_thing_idx = dungeon->things_in_hand[0];
+    ustate->influenced_thing_idx = power_hand_item(player->id_number, 0);
     ustate->influenced_thing_creation = thing->creation_turn;
     if (thing_exists(thing))
     {
@@ -339,7 +338,9 @@ int32_t pinstfe_hand_whip(NetUserId user, int32_t *n)
 {
     struct UserState* ustate = get_user_state(user);
     struct Thing* thing = thing_get(ustate->influenced_thing_idx);
-    if (thing->creation_turn != ustate->influenced_thing_creation || !slap_thing(get_user_player(user), user, thing))
+    if (thing->creation_turn != ustate->influenced_thing_creation ||
+        (hh_shared(ustate->player_id) && !hh_has_role(user, hh_power_role(PwrK_SLAP, thing))) ||
+        !slap_thing(get_user_player(user), user, thing))
     {
         ustate->influenced_thing_creation = 0;
         ustate->influenced_thing_idx = 0;
@@ -654,7 +655,7 @@ int32_t pinstfe_control_creature_fade(NetUserId user, int32_t *n)
 
 void set_player_zoom_to_position(struct PlayerInfo *player,struct Coord3d *pos)
 {
-    const NetUserId user = get_player_primary_user(player);
+    const NetUserId user = get_acting_user(player);
     struct UserState *ustate = get_user_state(user);
     if (user_state_invalid(ustate))
         return;
@@ -745,6 +746,7 @@ void process_user_instance(NetUserId user)
     if (!user_present(user) || !player_exists(get_user_player(user))) {
         return; /* a user with no player (a dedicated server) logged an error a turn */
     }
+    const NetUserId previous = set_acting_user(user);
     SYNCDBG(16,"Starting for instance %d",(int)ustate->instance_num);
     if (ustate->instance_remain_turns > 0)
     {
@@ -764,6 +766,7 @@ void process_user_instance(NetUserId user)
             callback(user, &inst_info->maintain_end_callback_parameter);
         }
     }
+    set_acting_user(previous);
 }
 
 void process_player_instances(void)
@@ -800,6 +803,19 @@ void leave_creature_as_controller(NetUserId user, struct Thing *thing)
     set_user_view_type(user, PVT_DungeonTop);
     set_player_lens(player->id_number, 0);
     thing->alloc_flags &= ~TAlF_IsControlled;
+    if (user > SERVER_ID && user < MAX_NET_USERS && game.hh_members[user].carrier) {
+        /* Leaving possession does not take the creature out of someone else's Hand. */
+        struct HellhoundMember *m = &game.hh_members[user];
+        m->carrier = 0;
+        ustate->dungeon_camera.x = m->hand_x;
+        ustate->dungeon_camera.y = m->hand_y;
+        ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
+        if (thing_is_picked_up(thing)) {
+            creature_control_get_from_thing(thing)->max_speed = calculate_correct_creature_maxspeed(thing);
+            disband_creatures_group(thing);
+            return;
+        }
+    }
     thing->rendering_flags &= ~TRF_Invisible;
     ustate->init_flags &= ~UsrIF_CreaturePassengerMode;
     int32_t i = get_user_dungeon_yaw(user);
@@ -968,7 +984,7 @@ struct Room *player_build_room_at(MapSubtlCoord stl_x, MapSubtlCoord stl_y, Play
         // It shouldn't be possible to select unavailable room
         WARNLOG("Player %d tried to build %s on a forbidden subtile (%d,%d)",(int)plyr_idx,
             room_code_name(rkind),(int)stl_x,(int)stl_y);
-        if (!player->roomspace.is_active)
+        if (!player->roomspace.is_active && !hh_building(plyr_idx))
         {
             play_player_sample(player->id_number, snd_refusal); /* (and a joined player's own: play_player_sample sends it; 2026-12-07) */
         }

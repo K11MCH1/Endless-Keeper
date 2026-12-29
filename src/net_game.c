@@ -56,6 +56,7 @@
 #include "keeperfx.hpp"
 #include "world_stream.h"
 #include "ariadne.h"
+#include "power_hand.h"
 #include "net_state.h"
 #include "net_secure.h"
 #include "world_pages.h"
@@ -815,12 +816,33 @@ void hand_waiting_placeholders_to_ai(void)
 void seat_network_user(NetUserId user, PlayerNumber plyr_idx, const UserPreferences seat_prefs)
 {
     struct PlayerInfo *player = get_player(plyr_idx);
+    if (hh_guest(user) && game.hh_keeper[user] == plyr_idx + 1)
+    {
+        /* The owner's camera, tendencies, player name and AI settings belong to the
+         * standing dungeon. Only initialise the partner's controls and cursor. */
+        const struct UserState *owner = get_player_primary_user_state(player);
+        if (user_state_invalid(owner))
+            return;
+        init_user_state(user, plyr_idx);
+        apply_user_preferences(user, seat_prefs, UPF_NewGame);
+        struct UserState *partner = get_user_state(user);
+        init_user_controls(partner);
+        reset_user_view_type(user, PVT_DungeonTop);
+        partner->dungeon_camera.x = owner->dungeon_camera.x;
+        partner->dungeon_camera.y = owner->dungeon_camera.y;
+        partner->dungeon_camera.yaw[false] = owner->dungeon_camera.yaw[false];
+        partner->dungeon_camera.yaw[true] = owner->dungeon_camera.yaw[true];
+        SYNCLOG("Hellhound: user %d shares Keeper %d with user %d", (int)user, (int)plyr_idx,
+            (int)get_player_primary_user(player));
+        return;
+    }
     JUSTLOG("p:%d user %d took over from the computer", (int)plyr_idx, (int)user);
     player->allocflags &= ~(PlaF_CompCtrl | PlaF_Placeholder);
     if ((get_players_dungeon(player)->computer_enabled & 0x01) != 0) {
         toggle_computer_player(plyr_idx);
     }
     world_caretaker_end(plyr_idx); /* an endless world: the player is back */
+    world_residence_return(plyr_idx);
     init_user_state(user, plyr_idx);
     UserPreferences prefs;
     if (!get_startup_user_preferences(user, prefs)) {
@@ -883,6 +905,7 @@ static TbBool remove_user_from_game(NetUserId user, const char *announce_fmt)
     if (user_state_invalid(ustate) || (ustate->player_id == PLAYER_NONE)) {
         return false;
     }
+    hh_disconnect(user); /* detach before the reconnect seat is remembered */
     struct PlayerInfo *player = get_player(ustate->player_id);
     JUSTLOG("u:%d user left the game (player %d)", (int)user, (int)ustate->player_id);
     world_camera_remember_user(user);
@@ -896,6 +919,7 @@ static TbBool remove_user_from_game(NetUserId user, const char *announce_fmt)
         /* an endless world: a player who left while it was played gets a caretaker (not the built-in server's owner:
            that world stops; 2026-12-16) */
         world_caretaker_player_left(player->id_number);
+        world_residence_left(player->id_number);
     }
     return held;
 }
@@ -941,11 +965,23 @@ void process_user_leave_game_packet(NetUserId user)
     // note: packet processed in sync with simulation, it's okay to do this.
     // replays take this path too, so the departure is visible there.
     const TbBool timed_out = (get_packet(user)->actn_par1 == NET_LEAVE_TIMED_OUT);
+    TbBool team_notice = false;
     if (network_is_active()) {
-        const struct PlayerInfo *leaving_pl = get_player(get_net_user_player_number(user));
+        /* On a dropped connection the network name may already be cleared.
+         * Announce the departing person's seat, never the borrowed dungeon. */
+        const PlayerNumber seat = get_net_user_player_number(user);
+        const PlayerNumber home = hh_guest(user) ? game.hh_members[user].home : seat;
+        const struct PlayerInfo *leaving_pl = (home >= 0 && home < PLAYERS_COUNT) ? get_player(home) : NULL;
         const char *leaving_name = (netstate.users[user].name[0] != '\0') ? netstate.users[user].name
-            : (player_exists(leaving_pl) ? leaving_pl->player_name : "");
+            : (leaving_pl != NULL && player_exists(leaving_pl) ? leaving_pl->player_name : "");
+        team_notice = hh_shared(seat) && netstate_is_server() && netstate.phase == NetPhase_InGame && leaving_name[0];
+        /* The network notice already reaches the built-in host. Suppress
+         * its local echo and the second announcement when releasing home. */
+        if (team_notice)
+            builtin_server_local_code(true);
         network_player_left_notify(user, leaving_name, timed_out);
+        if (team_notice)
+            builtin_server_local_code(false);
         server_admin_user_leaving(user, timed_out); /* the server log */
         OnDroppedUser(user, NETDROP_MANUAL);
     }
@@ -953,7 +989,7 @@ void process_user_leave_game_packet(NetUserId user)
     if (timed_out) {
         announce_fmt = get_string(GUIStr_NetPlayerTimedOut);
     }
-    if (remove_user_from_game(user, announce_fmt) && network_is_active() && (user != SERVER_ID)) {
+    if (remove_user_from_game(user, team_notice ? NULL : announce_fmt) && network_is_active() && (user != SERVER_ID)) {
         if (timed_out && !netstate_thin_mode()) {
             process_pause_packet(1, 0);
         }
@@ -1312,6 +1348,8 @@ static void network_server_after_load(void)
  *  for when the world is opened again). */
 void network_after_save_loaded(void)
 {
+    /* Restore a mid-grab save before solo remapping or the first network keyframe. */
+    hh_after_load();
     if (builtin_server_child())
         builtin_server_child_save_loaded(my_player_number); /* (the save's own keeper: its owner's, Option B) */
     if (network_is_active() && netstate_is_server() && world_mode_active()) {

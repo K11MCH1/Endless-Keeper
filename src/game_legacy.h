@@ -65,6 +65,7 @@
 #include "world_pentagram.h"
 #include "world_social.h"
 #include "world_trade.h"
+#include "world_hellhound.h"
 #include "world_game_rules.h"
 #include "replay.h"
 #include "sounds.h"
@@ -622,6 +623,18 @@ struct Game {
     struct ShIntel sh_intel[SH_INTEL];
     /** Per-player faction override in online worlds (0: inherit world_game_rules.faction; 1: Keeper; 2: Undead). */
     uint8_t world_player_faction[PLAYERS_MAX];
+    /* Lobby membership is ephemeral. The saved Hand owner is Keeper + 1
+       (zero = unused), so mid-grab saves can return all guests' items. */
+    /* The roster belongs to world seats, never to a transient connection.
+       Seat authentication stays in the server's private world records. */
+    uint8_t hh_dungeon[PLAYERS_MAX]; /* dungeon seat + 1 for each member's home */
+    uint8_t hh_role[PLAYERS_MAX];
+    struct HellhoundMember hh_members[MAX_NET_USERS];
+    uint8_t hh_owner[PLAYERS_MAX];
+    uint8_t hh_keeper[MAX_NET_USERS];
+    ThingIndex hh_items[MAX_NET_USERS][MAX_THINGS_IN_HAND];
+    uint8_t hh_count[MAX_NET_USERS];
+    struct RoomSpace hh_build[MAX_NET_USERS];
 };
 
 #pragma pack()

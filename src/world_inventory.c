@@ -71,6 +71,7 @@
 #include "thing_data.h"
 #include "thing_stats.h"
 #include "keeperfx.hpp"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -358,6 +359,7 @@ static int iv_selected(void)
 
 static TbBool iv_locked(void)
 {
+    if (!hh_local_allows(HH_Overseer)) return true;
     const struct WorldKeepsakeGem *g=iv_gems();
     for (int i=0;g && i<WKS_SLOTS;i++) if (iv_sel[i] && (g[i].flags&WKSF_Locked)) return true;
     return false;
@@ -399,6 +401,7 @@ static TbBool iv_tool_click(int b)
     if (b<IvB_Prev || b>IvB_Lock) return false;
     iv_asking=false;
     if (b>=IvB_Fav) {
+        if (!hh_try_local(HH_Overseer)) return true;
         int i=iv_single();
         if (i>=0)
             set_players_packet_action(get_my_player(),PckA_WorldKeepsake,iv_sel[i],
@@ -755,7 +758,7 @@ static void iv_paint(struct UiCanvas *c, const struct UmStyle *st, int m, TbBool
         float x=iv_tool_x[b-IvB_Prev],w=iv_tool_w[b-IvB_Prev];
         const char *label=iv_tool(b);
         um_button(c,st,RX(x),RX(IV_SORT_Y),RX(x+w),RX(IV_SORT_Y+IV_SORT_H),
-            iv_tool_lit(b) ? UmB_Primary : UmB_Normal,b>=IvB_Fav && nsel!=1 ? UmS_Off : hot==b ? UmS_Hot : UmS_Normal,
+            iv_tool_lit(b) ? UmB_Primary : UmB_Normal,b>=IvB_Fav && (nsel!=1 || !hh_local_allows(HH_Overseer)) ? UmS_Off : hot==b ? UmS_Hot : UmS_Normal,
             ui_text_fit(UiF_Body,RS(15),0,RS(w-14),label),label);
     }
     /* the slots shown (a New gem's stars are drawn over the window: iv_stars) */
@@ -967,7 +970,7 @@ static int iv_parts(struct UmPart *pt, int m, int hot, int hot_cell)
     int n = 0;
     um_part(pt, &n, u, (float)m, 20.0f, 54.0f, IV_W - 40.0f, 20.0f, 2.0f, um_hash("count %d %d", world_keepsake_count(my_player_number),world_keepsake_capacity(my_player_number)));
     um_part(pt,&n,u,(float)m,290,IV_SORT_Y,486,IV_SORT_H,4,
-        um_hash("tools %d %d %d %d %d",hot,iv_filter,iv_single(),iv_tool_lit(IvB_Fav),iv_tool_lit(IvB_Lock)));
+        um_hash("tools %d %d %d %d %d %d",hh_local_allows(HH_Overseer),hot,iv_filter,iv_single(),iv_tool_lit(IvB_Fav),iv_tool_lit(IvB_Lock)));
     um_part(pt, &n, u, (float)m, IV_SORT_X, IV_SORT_Y, IV_SORT_W, IV_SORT_H, 10.0f,
         um_hash("sort %d %d %d", iv_sort, (int)iv_dd_open, (int)(hot == IvB_Sort)));
     /* the open list's place (with its shadow): painted again over the slots when it opens, closes or its row lights */
@@ -1215,7 +1218,7 @@ static void iv_classic(int hot, int cell)
     world_window_plain(iv_x, iv_y+U(59), w, cap, 1, world_window_ink(WwI_Bright), text);
     world_window_display(iv_x+U(26), iv_y+U(98), U(60), U(17), 1, world_text("Sort"));
     iv_classic_button(IvB_Sort, hot, world_text(iv_sort_label[iv_sort]), iv_dd_open, true);
-    for (int b=IvB_Prev;b<=IvB_Lock;b++) iv_classic_button(b,hot,iv_tool(b),iv_tool_lit(b),b<IvB_Fav || selected==1);
+    for (int b=IvB_Prev;b<=IvB_Lock;b++) iv_classic_button(b,hot,iv_tool(b),iv_tool_lit(b),b<IvB_Fav || (selected==1 && hh_local_allows(HH_Overseer)));
     const int arrow = iv_dd_open ? GPS_rpanel_rpanel_btn_up_act : GPS_rpanel_rpanel_btn_down_act;
     LbSpriteDrawScaled(iv_x+U(IV_SORT_X+IV_SORT_W-34), iv_y+U(IV_SORT_Y+6), get_panel_sprite(arrow+1), U(20), U(22));
     const int side = U(IV_S), thick = max(1, U(3));

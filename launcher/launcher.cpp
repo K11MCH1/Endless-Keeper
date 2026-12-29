@@ -1783,6 +1783,7 @@ static void settings_window(float w, float h)
             ImGui::Separator();
             cfg_int(s_cfg, "Creature flower size", "CREATURE_STATUS_SIZE", 16, 0, 64, true);
             cfg_int(s_cfg, "Hand size", "HAND_SIZE", 100, 25, 300, true);
+            cfg_int(s_cfg, "Ally hand size", "ALLY_HAND_SIZE", 100, 25, 300, true, "%d%%");
             cfg_int(s_cfg, "Select box line size", "LINE_BOX_SIZE", 150, 25, 500, true);
             cfg_int(s_cfg, "GUI blink rate\n(default = 1)", "GUI_BLINK_RATE", 1, 1, 60, false);
             cfg_int(s_cfg, "Neutral flash rate\n(default = 1)", "NEUTRAL_FLASH_RATE", 1, 1, 60, false);

@@ -17,9 +17,9 @@ jobs:
       matrix:
         platform: [windows, linux]
     steps:
+      # Match the release workflow. Early submodule cleanup fails on the
+      # inherited vcpkg gitlink. The build job has read-only access.
       - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
       - name: Name the build
         id: version
         shell: bash
@@ -77,6 +77,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          HELLHOUND: ${{ contains(github.event.head_commit.message, 'Hellhound') }}
         run: |
           set -euo pipefail
           if ! gh release view alpha-builds >/dev/null 2>&1; then
@@ -96,6 +97,10 @@ jobs:
             if [[ -n "$digest" ]]; then
               test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
             else
-              gh release upload alpha-builds "$file#$name ($GITHUB_SHA)"
+              label="$name ($GITHUB_SHA)"
+              if [[ "$HELLHOUND" == true ]]; then
+                label="Hellhound - $label"
+              fi
+              gh release upload alpha-builds "$file#$label"
             fi
           done

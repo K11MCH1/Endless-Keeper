@@ -3763,7 +3763,8 @@ TbBool update_thing(struct Thing *thing)
     TRACE_THING(thing);
     if (thing_is_invalid(thing))
         return false;
-    if (world_boss_thing_paused(thing))
+    if ((world_dormant(thing->owner) && (thing->class_id == TCls_Creature || thing->class_id == TCls_Object ||
+        thing->class_id == TCls_Trap || thing->class_id == TCls_Door)) || world_boss_thing_paused(thing))
         return true; /* endless: paused while its keeper (or the keeper whose dungeon it stands by) is at a World Boss fight */
 
     TbBool falling = flag_is_set(thing->state_flags, TF1_FallingIntoAbyss);

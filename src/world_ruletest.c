@@ -27,8 +27,11 @@
 #include "room_entrance.h"
 #include "thing_objects.h"
 #include "light_data.h"
+#include "sprite_recolour.h"
+#include "scrcapt.h"
 #include "custom_sprites.h"
 #include "world_colours.h"
+#include "frontmenu_ingame_map.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -59,7 +62,10 @@
 #include "power_hand.h"
 #include "power_process.h"
 #include "map_events.h"
+#include "net_game.h"
+#include "frontmenu_ingame_evnt.h"
 #include "net_state.h"
+#include "net_playout.h"
 #include "packets.h"
 #include "player_data.h"
 #include "player_instances.h"
@@ -93,6 +99,10 @@
 #include "ui_edit.h"
 #include "front_input.h"
 #include "roomspace.h"
+#include "roomspace_input.h"
+#include "world_touch.h"
+#include "ui_safe_area.h"
+#include "config_keeperfx.h"
 #include "bflib_keybrd.h"
 #include "bflib_mouse.h"
 #include "bflib_guibtns.h"
@@ -171,6 +181,8 @@
 #include "creature_states_scavn.h"
 #include "world_level_window.h"
 #include "world_seek.h"
+#include "world_social.h"
+#include "world_caretaker.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -1888,6 +1900,41 @@ static void rt_keepers_server(void)
 }
 
 /******************************************************************************/
+/* Playback under a synthetic 240 ms RTT. Only variation should increase
+ * the buffer. Include a server pause and the millisecond counter wrapping. */
+static void rt_netplay(void)
+{
+    if (game.play_gameturn < 60)
+        return;
+    struct NetPlayout p = {0};
+    uint32_t sent = UINT32_MAX-500;
+    for (int i = 0; i < 40; i++, sent += 50)
+        playout_arrive(&p, sent+120, sent, 1, 50, 1);
+    rt_check("stable", p.target < 5 && p.underruns == 0, "fixed latency, %.1f ms", p.target);
+    sent += 400;
+    playout_arrive(&p, sent+120, sent, 1, 50, 1);
+    rt_check("pause", p.target < 5 && p.stalls == 1, "server pause, %.1f ms", p.target);
+    for (int i = 0; i < 40; i++)
+    {
+        sent += 50;
+        if (i%2 == 0)
+            playout_empty(&p, sent+140, 50);
+        playout_arrive(&p, sent+120+(i%2 ? 0 : 40), sent, 1, 50, 1);
+    }
+    rt_check("jitter", p.target > 35 && p.target <= 90 && p.underruns == 20,
+        "%.1f ms, %u gaps", p.target, (unsigned)p.underruns);
+    const double peak = p.target;
+    const double rate = playout_rate(&p, 3, 100, 50);
+    for (int i = 0; i < 300; i++)
+    {
+        sent += 50;
+        playout_arrive(&p, sent+120, sent, 1, 50, 1);
+    }
+    rt_check("settles", p.target < 5 && p.target < peak && rate >= .94 && rate <= 1.06,
+        "target %.1f ms, playback %.3f", p.target, rate);
+    rt_done();
+}
+
 /* The opening zoom disables input. Send key events after it on the playing machine. Check the height submitted for drawing,
  * including intermediate frames in both directions, while the world keeps running. */
 static void rt_shade_client(void)
@@ -3632,6 +3679,133 @@ static void rt_digresize_client(void)
         rt_check("release", u->roomspace_highlight_mode != roomspace_detection_mode,
             "mode after release %d", u->roomspace_highlight_mode);
         rt_done();
+    }
+}
+
+/* Check the two dungeon shortcuts from off-centre and the map's separate home command. */
+static void rt_hearthome_client(void)
+{
+    static GameTurn start;
+    static struct TbPoint none;
+    const struct Thing *heart = get_player_soul_container(my_player_number);
+    if (!thing_exists(heart) || get_local_view_type() != PVT_DungeonTop)
+        return;
+    if (!start) start = game.play_gameturn;
+    const int t = game.play_gameturn - start;
+    const MapCoord x = heart->mappos.x.val, y = heart->mappos.y.val;
+    const struct Camera *cam = get_local_active_camera();
+    if (t == 80 || t == 120)
+        jump_local_camera_to_position(x + 24 * COORD_PER_SLB, y + 8 * COORD_PER_SLB);
+    if (t == 100 || t == 140) {
+        rt_check(t == 100 ? "away" : "away_touch", cam->mappos.x.val != x, "camera away from Heart");
+        if (t == 100)
+            lbKeyOn[KC_H] = 1;
+        else {
+            const int step = world_touch_column_width();
+            const int sx = ui_safe_right_edge() - step/2;
+            const int sy = (ui_safe_top + ui_safe_bottom_edge())/2 + (show_slap_button ? step : 0);
+            rt_check("icon", show_go_to_heart_button && world_touch_over(sx,sy), "Heart button at %d,%d",sx,sy);
+            LbMouseSetPositionInitial(sx/max(1,pixel_size),sy/max(1,pixel_size));
+            mouseControl(MActn_LBUTTONDOWN,&none);
+        }
+    }
+    if (t == 101 || t == 141) {
+        lbKeyOn[KC_H] = 0;
+        if (t == 141) mouseControl(MActn_LBUTTONUP,&none);
+        rt_check(t == 101 ? "key" : "tap", cam->mappos.x.val == x && cam->mappos.y.val == y &&
+            !local_state.camera.move_cam, "first update at %d,%d expected %d,%d",cam->mappos.x.val,cam->mappos.y.val,x,y);
+    }
+    if (t == 160) {
+        rt_check("settled", cam->mappos.x.val == x && cam->mappos.y.val == y, "camera stayed at Heart");
+        world_parchment_scroll(32,18);
+        world_parchment_glide_to_subtile(heart->mappos.x.stl.num + 100, heart->mappos.y.stl.num);
+        world_parchment_home();
+        world_parchment_glide(0.05f);
+        MapSlabCoord sx, sy;
+        long ox, oy;
+        world_parchment_view(0,0,1,&sx,&sy,&ox,&oy);
+        rt_check("map", sx == coord_slab(x) && sy == coord_slab(y), "map at %d,%d",sx,sy);
+        rt_done();
+    }
+}
+
+/* Real Shift-drag on isolated earth. Check the task list and the drawn
+ * marks after prediction has settled, then deliberately unmark the same box. */
+static void rt_shiftmark_server(void)
+{
+    static TbBool ready[PLAYERS_MAX];
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT && p < PLAYERS_MAX; ++p)
+    {
+        MapSlabCoord x, y;
+        if (ready[p] || !world_player_is_human(p) || !rt_heart_slab(p,&x,&y))
+            continue;
+        ready[p] = true;
+        for (int dy = 3; dy <= 9; ++dy)
+            for (int dx = 4; dx <= 10; ++dx) {
+                rt_slab(game.neutral_player_num,x+dx,y+dy,SlbT_EARTH);
+                set_slab_explored(p,x+dx,y+dy);
+            }
+    }
+}
+
+static void rt_shiftmark_client(void)
+{
+    static GameTurn start;
+    static struct TbPoint none;
+    const struct Thing *heart = get_player_soul_container(my_player_number);
+    if (!thing_exists(heart) || get_local_view_type()!=PVT_DungeonTop)
+        return;
+    if (!start) start = game.play_gameturn;
+    const int t = game.play_gameturn - start;
+    if (t < 100) return;
+    struct Coord3d pos = heart->mappos;
+    pos.x.val += 7 * STL_PER_SLB * COORD_PER_STL;
+    pos.y.val += 6 * STL_PER_SLB * COORD_PER_STL;
+    pos.z.val = 3 * COORD_PER_STL;
+    if (t == 100) jump_local_camera_to_position(pos.x.val,pos.y.val);
+    const TbBool single = t >= 320;
+    const int phase = single ? t-320 : (t < 220 ? t-120 : t-220);
+    if (phase < 0) return;
+    static MapSlabCoord x, y;
+    if (t == 139) {
+        const struct RoomSpace *box = &get_local_user_state_prediction()->render_roomspace;
+        x = box->left + 1;
+        y = box->top;
+        rt_check("box",box->width == 3 && box->height == 1,"preview %dx%d at %d,%d",box->width,box->height,x,y);
+    }
+    if (!single)
+        pos.x.val += (phase < 15 ? -1 : 1) * STL_PER_SLB * COORD_PER_STL;
+    int32_t sx, sy;
+    if (!map_to_screen(&pos,&sx,&sy)) return;
+    LbMouseSetPositionInitial(sx/max(1,pixel_size),sy/max(1,pixel_size));
+    lbKeyOn[KC_LSHIFT] = phase < ((t < 220 || single) ? 30 : 18);
+    if (phase == 10) mouseControl(MActn_LBUTTONDOWN,&none);
+    if (phase == (single ? 11 : 20)) mouseControl(MActn_LBUTTONUP,&none);
+    if (t < 139) return;
+    int tags = 0, visible = 0;
+    for (int i = -1; i <= 1; ++i) {
+        tags += find_from_task_list_by_slab(my_player_number,x+i,y) != -1;
+        const MapSubtlCoord tx = slab_subtile_center(x+i), ty = slab_subtile_center(y);
+        visible += !!(dig_marks_display_flags(tx,ty,get_map_block_at(tx,ty)->flags) & SlbAtFlg_Unexplored);
+    }
+    /* An acknowledged task must replace its prediction without disappearing. */
+    static TbBool marked_then_lost;
+    if (t >= 145 && t < 240 && visible != 3)
+        marked_then_lost = true;
+    if (t == 239)
+        rt_check("retained", !marked_then_lost, "marks stayed visible until the next release");
+    if (single) {
+        if (phase == 70) {
+            rt_check("click", tags == 1 && visible == 1, "one Shift-click left %d tasks and %d visible marks",tags,visible);
+            rt_done();
+        }
+        return;
+    }
+    if (phase == 19 || phase == 90) {
+        const TbBool first = (t < 220);
+        const int want = (first == (phase == 90)) ? 3 : 0;
+        rt_check(first ? (phase == 19 ? "held" : "marked") : (phase == 19 ? "still_marked" : "cleared"),
+            tags == want && visible == want, "tasks %d visible %d expected %d",tags,visible,want);
     }
 }
 
@@ -6656,6 +6830,29 @@ static void rt_keepsakes_server(void)
             int taken=thing_exists(item) && use_power_hand(h,at.x.stl.num,at.y.stl.num,item->index)==Lb_SUCCESS;
             rt_check("claim",blocked && taken && world_keepsake_count(h)==before+1,
                 "unclaimed blocked %d, claimed taken %d",blocked,taken);
+            const PlayerNumber other=h==0 ? 1:0;
+            struct Thing *gem=world_keepsake_drop(1,&at,"target test");
+            world_reward_assign(gem,other);
+            const TbBool guarded=thing_exists(gem) && gem->owner==other && world_reward_owner(gem)==other &&
+                !can_thing_be_picked_up_by_player(gem,h) && !world_keepsake_take(h,gem) &&
+                !thing_can_be_picked_to_place_in_player_room_of_role(gem,h,RoRoF_GoldStorage,TngFRPickF_Default);
+            if (thing_exists(gem)) delete_thing_structure(gem,0);
+            struct Thing *raider=create_creature(&at,get_id(creature_desc,"ARCHER"),PLAYER_GOOD);
+            TbBool assigned=false;
+            if (thing_exists(raider)) {
+                struct CreatureControl *cc=creature_control_get_from_thing(raider);
+                cc->party.original_objective=CHeroTsk_AttackEnemies;
+                cc->party.target_plyr_idx=other;
+                world_progress_raid(other,1,0,1);
+                world_progress_creature_died(raider);
+                struct Thing *book=thing_get(get_list_for_thing_class(TCls_Object)->index);
+                assigned=thing_exists(book) && book->model==world_progress_book_model() && book->owner==other &&
+                    world_reward_owner(book)==other && !can_thing_be_picked_up_by_player(book,h) &&
+                    !thing_can_be_picked_to_place_in_player_room_of_role(book,h,RoRoF_PowersStorage,TngFRPickF_Default);
+                if (assigned) delete_thing_structure(book,0);
+                delete_thing_structure(raider,0);
+            }
+            rt_check("rewards",guarded && assigned,"gem protected %d, raider book targets second keeper %d",guarded,assigned);
         }
         /* a gem on the keeper's ground: an Imp carries it to a Treasury, into the Inventory */
         rt_room_beside_heart(h, "TREASURE", 1);
@@ -9796,12 +9993,8 @@ static void rt_migrate_server(void)
 }
 
 /******************************************************************************/
-/* Computer Assist keeps Imprison and Flee (2026-12-17, a player's report: "looks like the Computer Assist disables it
-   even if Imprison Automation is enabled in Options"; the user: "Make it so that Computer Assists do not disable
-   Imprison and Flee Automation if they are enabled"). Computer Assist "Move Only" (the only kind with the computer's
-   prison check); the keeper has no Prison, so the prison check
-   (keepcompp.cfg Prison1: off below 2 prisoners' room) wants Imprison off; with the assist on for 1,500 turns, Imprison
-   and Flee stay on. */
+/* Move Only runs the stock Prison1 check. Exercise both directions, starting with
+   the joining player's actual defaults and then switching both off with a Prison. */
 
 #define RT_AI_AT 200
 #define RT_AI_WATCH 1500
@@ -9971,6 +10164,41 @@ static void rt_assistplan_server(void)
     }
 }
 
+static void rt_book_room(PlayerNumber p, int x, int y, RoomKind kind, int side);
+
+/* The game drives Options through KFX_GAME_MENU. Check the world's copy
+   after each edit, including edits made while the menu pauses the game. */
+static void rt_assistoptions_server(void)
+{
+    static int next;
+    const PlayerNumber h = rt_human();
+    if (h < 0 || player_is_placeholder(get_player(h)))
+        return;
+    struct Dungeon *d = get_players_num_dungeon(h);
+    if (dungeon_invalid(d) || !(d->creature_tendencies & CrTend_Chosen))
+        return;
+    const int value = d->creature_tendencies & (CrTend_Imprison | CrTend_Flee);
+    if (!next)
+    {
+        set_autopilot_type(h, 4);
+        if (!(d->computer_enabled & 1))
+            toggle_computer_player(h);
+        rt_check("start", value == 0 && (d->computer_enabled & 1), "Move Only, initial choices %d", value);
+        next = 1;
+        return;
+    }
+    static const int expected[] = {0, CrTend_Imprison, CrTend_Imprison | CrTend_Flee, CrTend_Flee, 0};
+    static const char *const checks[] = {"start", "imprison", "both", "flee", "neither"};
+    if (value == expected[next-1])
+        return;
+    rt_check(checks[next], value == expected[next] && (d->computer_enabled & 1),
+        "server has %d, expected %d with Assist on", value, expected[next]);
+    if (value != expected[next] || next == 4)
+        rt_done();
+    else
+        next++;
+}
+
 static void rt_assistimp_server(void)
 {
     const PlayerNumber h = rt_human();
@@ -9983,8 +10211,8 @@ static void rt_assistimp_server(void)
         return;
     if (t == RT_AI_AT)
     {
-        set_creature_tendencies(player, CrTend_Imprison, true);
-        set_creature_tendencies(player, CrTend_Flee, true);
+        rt_check("defaults", player_creature_tends_to(h, CrTend_Imprison) && player_creature_tends_to(h, CrTend_Flee),
+            "the new Keeper received both enabled options from the joining player");
         /* Move Only: of the four kinds the only one with the prison check (keepcompp.cfg computer9, Prison1) */
         set_autopilot_type(h, 4);
         if ((dungeon->computer_enabled & 0x01) == 0)
@@ -9996,6 +10224,31 @@ static void rt_assistimp_server(void)
     }
     if ((t <= RT_AI_AT) || ((t % 10) != 0))
         return;
+    if (t > RT_AI_AT + RT_AI_WATCH)
+    {
+        if (t < RT_AI_AT + RT_AI_WATCH + 900)
+            return;
+        const unsigned long attempts = computer_prison_tendency_kept() - rai.kept0;
+        rt_check("prison", attempts > 0 && !player_creature_tends_to(h, CrTend_Imprison),
+            "Imprison stayed off with a Prison through %lu attempts to enable it", attempts);
+        rt_check("flee_off", !player_creature_tends_to(h, CrTend_Flee), "Flee stayed off");
+
+        /* Exercise the other computer-controlled human seat without
+           disconnecting the test client. */
+        const unsigned int flags = player->allocflags;
+        const unsigned char choices = dungeon->creature_tendencies;
+        const TbBool away = world_caretaker_start(h);
+        if (away)
+        {
+            game_action(h, GA_SetTendencies, 0, 0, 0, CrTend_Imprison | CrTend_Flee, 0);
+            world_caretaker_end(h);
+            player->allocflags = flags;
+            toggle_computer_player(h);
+        }
+        rt_check("caretaker", away && dungeon->creature_tendencies == choices, "caretaker kept both choices");
+        rt_done();
+        return;
+    }
     rai.samples++;
     if ((dungeon->creature_tendencies & CrTend_Imprison) == 0)
     {
@@ -10013,7 +10266,26 @@ static void rt_assistimp_server(void)
     rt_check("assist_wanted_off", wanted > 0, "the computer's prison check wanted Imprison off %lu times (no Prison)", wanted);
     rt_check("imprison_kept", rai.imprison_off == 0, "Imprison was off in %d of %d looks", rai.imprison_off, rai.samples);
     rt_check("flee_kept", rai.flee_off == 0, "Flee was off in %d of %d looks", rai.flee_off, rai.samples);
-    rt_done();
+
+    MapSlabCoord x, y;
+    if (!rt_heart_slab(h, &x, &y)) { rt_check("heart", false, "no Heart"); rt_done(); return; }
+    rt_book_room(h, x+3, y-1, RoK_PRISON, 3);
+    toggle_creature_tendencies(player, CrTend_Imprison);
+    const unsigned char selected = dungeon->creature_tendencies;
+    TbBool preserved = true;
+    for (int mode = 1; mode <= COMPUTER_ASSIST_TYPES_COUNT; mode++)
+    {
+        set_autopilot_type(h, mode);
+        game_action(h, GA_SetTendencies, 0, 0, 0, CrTend_Imprison, 0);
+        if (dungeon->creature_tendencies != selected)
+            preserved = false;
+    }
+    rt_check("presets", preserved && (selected & (CrTend_Imprison | CrTend_Flee)) == CrTend_Flee,
+        "all four presets kept Imprison off and Flee on");
+    /* Isolate the scheduled prison check from any failed preset check. */
+    set_creature_tendencies(player, CrTend_Imprison, false);
+    set_creature_tendencies(player, CrTend_Flee, false);
+    rai.kept0 = computer_prison_tendency_kept();
 }
 
 /* Use the real generator, day clock, streamed pages and restored site record.
@@ -11580,6 +11852,99 @@ static void rt_keepercolours(void)
         world_display_colour_rgb(7, &r, &g, &b) && g > r && g > b &&
         world_display_palette_colour(6) != world_display_palette_colour(7),
         "first enemy blue, second green, different minimap colours");
+    TbBool match = world_display_colour(my_player_number) == 0 &&
+        world_display_colour(PLAYER_GOOD) == 4 && world_display_colour(PLAYER_NEUTRAL) == 5;
+    for (int i = 0; i < 5; ++i)
+        match = match && world_display_palette_colour(seats[i]) == player_room_colours[expected[i]];
+    rt_check("map_codes", panel_test_owner_codes(), "room and path codes preserve all seats and computer identities");
+    rt_check("families", match, "map swatches match artwork for every family and self stays red");
+    uint8_t r2,g2,b2;
+    rt_check("shade", world_display_colour_rgb(6,&r,&g,&b) &&
+        world_display_colour_rgb(8,&r2,&g2,&b2) && b2 > r2 && b2 > g2 &&
+        (r != r2 || g != g2 || b != b2), "second blue has a separate shade");
+    /* A thin client may be sent a green flash for its own (locally red) creature. */
+    struct Thing sample = {0};
+    sample.class_id = TCls_Creature;
+    sample.owner = my_player_number;
+    sample.rendering_flags = TRF_Tint_1;
+    sample.tint_colour = possession_hit_colours[2];
+    rt_check("local_flash", creature_display_tint(&sample) == possession_hit_colours[0] &&
+        sample.tint_colour == possession_hit_colours[2], "local red, replicated green unchanged");
+    sample.owner = seats[0];
+    rt_check("enemy_flash", creature_display_tint(&sample) == player_flash_colours[shown[0]],
+        "enemy flash follows viewer colour %d", shown[0]);
+    sample.class_id = TCls_EffectElem;
+    rt_check("effect_tint", creature_display_tint(&sample) == sample.tint_colour, "unrelated tints unchanged");
+    sample.model = room_effect_elements[0];
+    sample.anim_sprite = get_td_animation_sprite(get_effect_element_model_stats(sample.model)->sprite_idx);
+    TbBool flames = true;
+    for (int i = 0; i < 5; ++i)
+    {
+        sample.owner = seats[i];
+        const int model = room_effect_elements[expected[i]];
+        flames = flames && world_team_effect(&sample) && world_display_thing_sprite(&sample) ==
+            get_td_animation_sprite(get_effect_element_model_stats(model)->sprite_idx) &&
+            world_display_path_colour(sample.owner) == player_path_colours[expected[i]];
+    }
+    rt_check("flames",flames,"same source flame follows each owner and its claimed ground");
+    sample.class_id = TCls_Object;
+    sample.owner = seats[0];
+    sample.model = ObjMdl_HeartFlameRed;
+    sample.anim_sprite = get_td_animation_sprite(get_object_model_stats(sample.model)->sprite_anim_idx);
+    const TbBool heart = world_display_thing_sprite(&sample) ==
+        get_td_animation_sprite(get_object_model_stats(ObjMdl_HeartFlameBlue)->sprite_anim_idx);
+    sample.model = ObjMdl_GuardFlagRed;
+    sample.anim_sprite = get_td_animation_sprite(get_object_model_stats(sample.model)->sprite_anim_idx);
+    rt_check("objects",heart && world_display_thing_sprite(&sample) ==
+        get_td_animation_sprite(get_object_model_stats(ObjMdl_GuardFlagBlue)->sprite_anim_idx),
+        "Heart flame and Guard Post both render blue");
+    sample.model = ObjMdl_CTAEnsign;
+    const struct CallToArmsGraphics *from = &call_to_arms_graphics[get_player_color_idx(sample.owner)];
+    const struct CallToArmsGraphics *to = &call_to_arms_graphics[1];
+    sample.anim_sprite = get_td_animation_sprite(from->birth_anim_idx);
+    const TbBool birth = world_display_thing_sprite(&sample) == get_td_animation_sprite(to->birth_anim_idx);
+    sample.anim_sprite = get_td_animation_sprite(from->alive_anim_idx);
+    const TbBool alive = world_display_thing_sprite(&sample) == get_td_animation_sprite(to->alive_anim_idx);
+    sample.anim_sprite = get_td_animation_sprite(from->leave_anim_idx);
+    rt_check("banner",birth && alive && world_display_thing_sprite(&sample) == get_td_animation_sprite(to->leave_anim_idx),
+        "Call to Arms stays blue while entering, waving and leaving");
+    rt_done();
+}
+
+static void rt_allyscale(void)
+{
+    if (game.play_gameturn < 100) return;
+    rt_check("initial",global_hand_scale == 1.75f && ally_hand_scale == 0.5f,
+        "separate sizes loaded from configuration");
+    config_keeperfx_apply("ALLY_HAND_SIZE","25");
+    rt_check("minimum",ally_hand_scale == 0.25f && global_hand_scale == 1.75f,
+        "shrinking allied Hands leaves the local Hand alone");
+    config_keeperfx_apply("ALLY_HAND_SIZE","300");
+    config_keeperfx_apply("HAND_SIZE","100");
+    rt_check("maximum",ally_hand_scale == 3.0f && global_hand_scale == 1.0f,
+        "resizing the local Hand leaves allied Hands alone");
+    rt_done();
+}
+
+static void rt_idlewrap(void)
+{
+    if (game.play_gameturn<100) return;
+    struct Thing *t = rt_make_one(rt_human(),"SKELETON",1,2,0);
+    const GameTurn saved = game.play_gameturn;
+    const GameTurn turns[] = {32768,50845,65537};
+    int pass = 0;
+    if (thing_exists(t)) {
+        struct CreatureControl *cc = creature_control_get_from_thing(t);
+        for (int i=0; i<3; ++i) {
+            game.play_gameturn = turns[i];
+            cc->countdown = (short)(turns[i]-1);
+            const int wander = creature_cannot_find_anything_to_do(t);
+            cc->countdown = (short)(turns[i]-128);
+            if (wander==1 && creature_cannot_find_anything_to_do(t)==0) ++pass;
+        }
+        game.play_gameturn = saved;
+    }
+    rt_check("wander",pass==3,"%d/3 late turns allow wandering then expire at 128 turns",pass);
     rt_done();
 }
 
@@ -12122,8 +12487,10 @@ static void rt_trades(void)
         "sent %ld received %ld", a-other->total_money_owned, (long)d->total_money_owned-b);
     s->side[1].gold = 90;
     rt_trade_accept(s);
+    rt_check("closed", !s->active && !s->side[0].accepted && !s->side[1].accepted, "successful exchange ends session");
     rt_check("net", !s->error && a-10 == other->total_money_owned && b+10 == d->total_money_owned,
         "received %ld error %d", (long)d->total_money_owned-b, s->error);
+    s->active = 1; /* a new invitation */
     s->side[0].gold = s->side[1].gold = 100;
     rt_trade_accept(s);
     rt_check("equal", !s->error && a-10 == other->total_money_owned && b+10 == d->total_money_owned,
@@ -12132,6 +12499,7 @@ static void rt_trades(void)
     set_coords_to_slab_center(&pos, x+4, y);
     struct Thing *t = create_creature(&pos, get_id(creature_desc,"ARCHER"), q);
     if (!thing_exists(t)) { rt_check("setup", false, "Archer"); rt_done(); return; }
+    s->active = 1; /* a new invitation */
     struct WorldTradeSlot *sl = &s->side[0].slots[0];
     sl->kind = WTrK_Creature;
     sl->ref_id = t->index;
@@ -12160,7 +12528,8 @@ static void rt_trades(void)
     rt_check("limit", s->error && t->owner == q, "at limit %d error %d", d->max_creatures_attracted, s->error);
     d->max_creatures_attracted = orig;
     rt_trade_accept(s);
-    rt_check("transfer", !s->error && t->owner == p, "received by %d error %d", t->owner, s->error);
+    rt_check("transfer", !s->active && !s->error && t->owner == p, "received by %d error %d", t->owner, s->error);
+    s->active = 1; /* a new invitation */
     rt_book_room(q, x+3, y-1, RoK_PRISON, 3);
     rt_book_room(p, x-1, y+3, RoK_PRISON, 3);
     t = create_creature(&pos, get_id(creature_desc,"ARCHER"), PLAYER_NEUTRAL);
@@ -12188,7 +12557,7 @@ static void rt_trades(void)
     dest->total_capacity = capacity;
     rt_trade_accept(s);
     creature_in_prison(t);
-    rt_check("prison", !s->error && cc->work_room_id && before != cc->work_room_id &&
+    rt_check("prison", !s->active && !s->error && cc->work_room_id && before != cc->work_room_id &&
         room_get(cc->work_room_id)->owner == p && creature_is_kept_in_prison(t),
         "work room %d to %d error %d", before, cc->work_room_id, s->error);
     pmask_add(&game.world_trade.invites[p], q);
@@ -15275,7 +15644,972 @@ static void rt_migratepool_server(void)
     }
 }
 
+/* Two connected clients point at different spots by the first Heart.
+ * Test the hand submitted to the renderer, including the true-colour row. */
+static GameTurn rt_hand_drawn;
+static TbBool rt_hand_blue, rt_hand_wrong, rt_hand_contents;
+
+void world_ruletest_allied_hand(PlayerNumber owner, int x, int y, long size, const unsigned char *remap,
+    TbBool held, int count, int icons, int cell)
+{
+    if (!rt_scen() || strcmp(rt_scen()->name,"allyhand")) return;
+    if (owner != 1-my_player_number || !players_are_mutual_allies(owner,my_player_number))
+        rt_hand_wrong = true;
+    if (!rt_hand_drawn) {
+        rt_check("scale",size == scale_ui_value(my_player_number ? 96 : 32),
+            "viewer %d submits allied Hand size %ld",my_player_number,size);
+        unsigned char rgba[1024] = {0};
+        const unsigned char pal[768] = {0};
+        if (sprite_recolour_row_pal6(remap,pal,rgba))
+            for (int i=1; i<256; i++)
+                if (rgba[4*i+2] > 160 && rgba[4*i+2] > rgba[4*i]+60) rt_hand_blue = true;
+        SYNCLOG("Ally hand: viewer %d sees %d at %d,%d, blue %d",my_player_number,owner,x,y,rt_hand_blue);
+    }
+    rt_hand_contents = held && count==2 && icons==2 && cell==clamp(scale_ui_value(40),24,min(MyScreenWidth,MyScreenHeight)/10);
+    rt_hand_drawn = game.play_gameturn;
+}
+
+/* Two real keepers, with the normal invitation event and replicated session. */
+static void rt_tradechat_server(void)
+{
+    static GameTurn start;
+    if (!game.world_social.seats[0].online || !game.world_social.seats[1].online) return;
+    if (!start) start=game.play_gameturn;
+    const GameTurn t=game.play_gameturn-start;
+    if (t==130) world_trade_packet(0,WTrSub_Invite<<24,1);
+    if (t==200) {
+        world_trade_packet(1,WTrSub_AcceptInvite<<24,0);
+        world_trade_packet(0,WTrSub_SetGold<<24,25);
+    }
+    if (t==360) {
+        const uint32_t rev=game.world_trade.sessions[0].revision;
+        world_trade_packet(0,WTrSub_Accept<<24,rev);
+        world_trade_packet(1,WTrSub_Accept<<24,rev);
+    }
+}
+
+static void rt_tradechat_client(void)
+{
+    static GameTurn start;
+    static struct Event old;
+    const struct WorldSocial *ws=world_social_state();
+    if (!ws->seats[0].online || !ws->seats[1].online || my_player_number>1) return;
+    if (!start) start=game.play_gameturn;
+    const GameTurn t=game.play_gameturn-start;
+    const struct WorldTradeSession *s=&game.world_trade.sessions[0];
+    /* A starting objective can already be visible. It must never be
+     * replaced by a second copy of the trade request. */
+    const TbBool request_behind=my_visible_event_idx && world_trade_is_event(&game.event[my_visible_event_idx]);
+    if (t==160) {
+        for (int i=1;i<EVENTS_COUNT;++i) {
+            if (game.event[i].owner==my_player_number && world_trade_is_event(&game.event[i])) {
+                old=game.event[i];
+                activate_event_box(i);
+                break;
+            }
+        }
+        rt_check("invite",world_trade_ui_open()==(my_player_number==1) &&
+            (!my_visible_event_idx || !world_trade_is_event(&game.event[my_visible_event_idx])),
+            "recipient only, no generic event behind request");
+    }
+    if (t==230) {
+        rt_check("panel",s->active && world_trade_ui_open() && !request_behind,"offers without request");
+        lbKeyOn[KC_RETURN]=1;
+    }
+    if (t==234) {
+        rt_check("focus",(get_local_user_state()->init_flags&UsrIF_NewMPMessage)!=0,"Enter opens chat over trade");
+        snprintf(local_state.mp_message_text,PLAYER_MP_MESSAGE_LEN,"Trade test %d",my_player_number);
+    }
+    if (t==250 && getenv("KFX_TEST_LOOPBACK")) take_screenshot("scrshots/tradechat.png");
+    if (t==265) lbKeyOn[KC_RETURN]=1;
+    if (t==290)
+        rt_check("sent",!(get_local_user_state()->init_flags&UsrIF_NewMPMessage) &&
+            !local_state.mp_message_text[0] && !strncmp(local_state.mp_message_text_last,"Trade test",10) &&
+            s->active && s->side[0].gold==25 && world_trade_ui_open(),"chat sent, offer intact");
+    if (t==390) {
+        if (my_player_number==1) world_trade_event_click(&old);
+        rt_check("closed",!s->active && !world_trade_ui_open() && !request_behind,
+            "both panels closed, stale event ignored");
+        rt_done();
+    }
+}
+
+static void rt_allyhand_server(void)
+{
+    static GameTurn start;
+    if (!game.world_social.seats[0].online || !game.world_social.seats[1].online) return;
+    if (!start) start = game.play_gameturn;
+    const GameTurn t = game.play_gameturn-start;
+    if (t == 175) {
+        for (int p=0; p<2; ++p) {
+            struct Thing *imp = rt_make_one(p,"IMP",1,2,0);
+            struct Thing *troll = rt_make_one(p,"TROLL",1,-2,0);
+            if (thing_exists(imp)) place_thing_in_power_hand(imp,p);
+            if (thing_exists(troll)) place_thing_in_power_hand(troll,p);
+        }
+    }
+    if (t == 150 || t == 320) {
+        set_ally_with_player(0,1,t == 150);
+        set_ally_with_player(1,0,t == 150);
+    }
+}
+
+static void rt_allyhand_client(void)
+{
+    static GameTurn start, allied, ended;
+    const struct WorldSocial *ws = world_social_state();
+    if (!ws->seats[0].online || !ws->seats[1].online || !ws->heart_x[0] || my_player_number > 1) return;
+    if (!start) start = game.play_gameturn;
+    const GameTurn t = game.play_gameturn-start;
+    if (t < 70) return;
+    const PlayerNumber other = 1 - my_player_number;
+    const TbBool team = world_display_colour(my_player_number) == 0 && world_display_colour(other) == 1 &&
+        world_display_palette_colour(other) == player_room_colours[1] && world_social_team_index(my_player_number,other) == 0;
+    if (t == 70) {
+        jump_local_camera_to_position(ws->heart_x[0],ws->heart_y[0]);
+        config_keeperfx_apply("ALLY_HAND_SIZE", my_player_number ? "150" : "50");
+        rt_check("before",team,"self red, other blue before alliance");
+    }
+    const int x = local_state.engine_window_x + local_state.engine_window_width * (my_player_number ? 2 : 1) / 3;
+    const int y = local_state.engine_window_y + local_state.engine_window_height / 2;
+    LbMouseSetPositionInitial(x/max(1,pixel_size),y/max(1,pixel_size));
+    if (players_are_mutual_allies(0,1)) {
+        if (!allied) {
+            allied = t;
+            rt_check("hidden",!rt_hand_drawn,"no hand before alliance");
+        }
+        if (t == allied+100) {
+            rt_check("contents",rt_hand_contents,"gripped creature, fixed HUD count and two hand symbols");
+            rt_check("allied",team,"alliance leaves both team colours unchanged");
+            rt_check("visible",rt_hand_drawn && game.play_gameturn-rt_hand_drawn < 10 && rt_hand_blue,
+                "last draw %lu blue %d",(unsigned long)rt_hand_drawn,rt_hand_blue);
+            if (getenv("KFX_TEST_LOOPBACK")) {
+                char path[64];
+                snprintf(path,sizeof(path),"scrshots/allyhand-%d.png",my_player_number);
+                take_screenshot(path);
+            }
+        }
+    } else if (allied) {
+        if (!ended) ended=t;
+        if (t == ended+30) {
+            rt_check("after",team,"former ally still blue");
+            rt_check("removed", !rt_hand_wrong && rt_hand_drawn && game.play_gameturn-rt_hand_drawn >= 30,
+                "hidden after ending alliance");
+            rt_done();
+        }
+    }
+}
+
+/* The builtin server supplies the real moving player. The other seat has
+ * only a user during the packet exchange and no network connection. */
+static void rt_residence_server(void)
+{
+    const PlayerNumber p = rt_human(), q = 1;
+    const GameTurn t = game.play_gameturn;
+    if (p != PLAYER0 || t < 100) return;
+    struct PlayerInfo *host = get_player(q);
+    static ThingIndex heart, raider;
+    static MapSlabCoord ox,oy,ax,ay;
+    if (t == 100)
+    {
+        if (player_exists(host)) { rt_check("setup",false,"seat in use"); rt_done(); return; }
+        host->id_number = q;
+        host->allocflags = PlaF_Allocated | PlaF_Seat;
+        host->victory_state = VicS_Undecided;
+        world_set_seat_token(q,123);
+        world_seat_joined(q);
+        heart = find_players_dungeon_heart(p)->index;
+        rt_heart_slab(p,&ox,&oy);
+    }
+    if (t == 200)
+    {
+        const TbBool setup = rt_heart_slab(q,&ax,&ay) && game.world_social.seats[q].kind == WSoK_Human;
+        rt_check("setup",setup,"host %d,%d",ax,ay);
+        if (!setup) { rt_done(); return; }
+        const size_t size = world_social_save_size();
+        uint8_t *data = malloc(size);
+        if (!data) { rt_check("colour_save",false,"allocation"); rt_done(); return; }
+        world_social_save(data);
+        uint32_t old_size;
+        memcpy(&old_size,data+1,4);
+        const TbBool assigned = world_social_team_index(p,q) == 0 && world_social_team_index(q,p) == 0;
+        const TbBool legacy = world_social_load(data,5 + old_size) && world_social_team_index(p,q) == -1;
+        const TbBool restored = world_social_load(data,size);
+        rt_check("colour_save",assigned && legacy && restored && world_social_team_index(p,q) == 0 &&
+            world_social_team_index(q,p) == 0,"old Social accepted and saved order restored for both viewers");
+        free(data);
+        struct UserState *remote = get_user_state(MAX_NET_USERS-1);
+        remote->player_id = q;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        rt_check("alliance",!game.world_social.invite[p],"unallied request refused");
+        world_keeper_panel_packet(q,(unsigned long)WSoA_AcceptToggle<<28,1);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Request<<28,q);
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Accept<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        rt_check("consent",world_social_friends(p,q) && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "no invitation, no move");
+        game.hh_dungeon[p] = p+1;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        rt_check("shared",!game.world_social.invite[p],"a shared Hellhound dungeon cannot be relocated through co-op");
+        game.hh_dungeon[p] = 0;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        rt_check("invite",game.world_social.invite[p]==q+1,"host invited guest");
+        struct WorldSocial *ws = &game.world_social;
+        const unsigned long place = ((unsigned long)WSoA_Place<<28) | ((unsigned long)(q+1)<<20);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Decline<<28,q);
+        rt_check("decline",!ws->invite[p] && !ws->placement[p].host,"declined without moving");
+        struct Dungeon *guest = get_players_num_dungeon(p), *inviter = get_players_num_dungeon(q);
+        guest->num_things_in_hand++;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        guest->num_things_in_hand--;
+        rt_check("hand",!ws->invite[p] && !ws->placement[p].host,"guest must empty their Hand");
+        /* Start a raid well away from the old Heart. The normal invasion
+         * tracker registers it on the next 16-turn scan. */
+        rt_slab(game.neutral_player_num,ox+14,oy,SlbT_PATH);
+        struct Coord3d pos = thing_get(heart)->mappos;
+        pos.x.val += 14 * COORD_PER_SLB;
+        pos.z.val = 0;
+        struct Thing *hero = create_creature(&pos,get_id(creature_desc,"ARCHER"),PLAYER_GOOD);
+        if (!thing_exists(hero)) {rt_check("raid",false,"cannot create raider"); rt_done(); return;}
+        raider = hero->index;
+        struct CreatureControl *cc = creature_control_get_from_thing(hero);
+        cc->party.original_objective = cc->party.objective = CHeroTsk_AttackEnemies;
+        cc->party.target_plyr_idx = p;
+        cc->combat_flags = CmbtF_ObjctFight;
+        cc->combat.battle_enemy_idx = heart;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        rt_check("defend",!ws->placement[p].host,"Heart targeted on accept");
+        cc->combat_flags = 0;
+        cc->combat.battle_enemy_idx = 0;
+        inviter->num_things_in_hand++;
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        inviter->num_things_in_hand--;
+        rt_check("host_busy",ws->placement[p].host == q+1,"inviter can keep holding an item");
+        rt_check("accept",ws->placement[p].host == q+1 && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "view and cursor only");
+        world_keeper_panel_packet(p,place|(ax+70),0x08000000UL|ay);
+        rt_check("checking",ws->placement[p].status==WCoop_Checking && !world_slab_loaded(ax+70,ay),
+            "waiting for unstreamed ground");
+        /* The harness has no second connection. Scope its synthetic user
+         * to each packet burst, or it disconnects on the next net update. */
+        remote->player_id = PLAYER_NONE;
+    }
+    if (t == 216)
+    {
+        struct UserState *remote = get_user_state(MAX_NET_USERS-1);
+        remote->player_id = q;
+        struct WorldSocial *ws = &game.world_social;
+        const unsigned long place = ((unsigned long)WSoA_Place<<28) | ((unsigned long)(q+1)<<20);
+        world_keeper_panel_packet(p,place|(ax+70),0x08000000UL|ay);
+        rt_check("fog",world_slab_loaded(ax+70,ay) && ws->placement[p].status!=WCoop_Checking &&
+            !map_block_revealed(get_map_block_at(slab_subtile_center(ax+70),slab_subtile_center(ay)),p),
+            "hidden site loaded %d state %d host %d",world_slab_loaded(ax+70,ay),
+            (int)ws->placement[p].status,(int)ws->placement[p].host);
+        world_keeper_panel_packet(p,place|ax,ay);
+        rt_check("blocked",ws->placement[p].status == WCoop_Blocked && ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "cannot place over host");
+        MapSlabCoord px=0,py=0;
+        for (int dx = 12; dx <= 30 && !px; dx++)
+            for (int dy = -12; dy <= 12; dy++)
+            {
+                world_keeper_panel_packet(p,place|(ax+dx),0x08000000UL|(ay+dy));
+                if (ws->placement[p].status == WCoop_Valid) { px=ax+dx; py=ay+dy; break; }
+            }
+        rt_check("preview",px && rt_slabs_between(thing_get(heart),ox,oy)<1,"green at %d,%d",px,py);
+        if (!px) { rt_done(); return; }
+        /* Every click must refer to the precise offset shown in the preview.
+         * Keep the Heart fixed so an old green reply cannot mask a new site. */
+        const int suggested = ws->placement[p].portal;
+        int site = suggested;
+        int valid = 0;
+        TbBool controls = true, echoed = true;
+        const int dir_x[] = {0,-1,0,1}, dir_y[] = {-1,0,1,0};
+        int choice = 4; /* north at the minimum distance */
+        for (int distance = WORLD_COOP_PORTAL_MIN; distance <= WORLD_COOP_PORTAL_MAX; distance++)
+        {
+            for (int side = 0; side < 4; ++side)
+            {
+                int sx,sy;
+                world_coop_portal_offset(choice,&sx,&sy);
+                if (sx != dir_x[side]*distance || sy != dir_y[side]*distance ||
+                    (distance == WORLD_COOP_PORTAL_MIN && world_coop_adjust_portal(choice,-1,false) != choice) ||
+                    (distance == WORLD_COOP_PORTAL_MAX && world_coop_adjust_portal(choice,1,false) != choice))
+                    controls = false;
+                world_keeper_panel_packet(p,place|px,0x08000000UL|((unsigned long)choice<<20)|py);
+                if (ws->placement[p].portal != choice || !ws->placement[p].host) echoed = false;
+                if (ws->placement[p].status == WCoop_Valid)
+                {
+                    valid++;
+                    if (choice != suggested) site = choice;
+                }
+                choice = world_coop_adjust_portal(choice,0,true);
+            }
+            choice = world_coop_adjust_portal(choice,1,false);
+        }
+        rt_check("portal_controls",controls && world_coop_adjust_portal(choice,-1,false) == choice-4,
+            "north, west, south, east, one slab per step with both limits");
+        world_keeper_panel_packet(p,place|px,(31UL<<20)|py);
+        rt_check("portal_choice",echoed && valid > 1 && site != suggested && !ws->placement[p].portal && ws->placement[p].host &&
+            ws->placement[p].status == WCoop_Blocked && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "%d clear sites, suggestion %d, chosen %d, invalid code rejected",valid,suggested,site);
+        const unsigned long click_y = (unsigned long)py | ((unsigned long)site<<20);
+        world_keeper_panel_packet(p,place|px,0x08000000UL|click_y);
+        int dx,dy;
+        world_coop_portal_offset(site,&dx,&dy);
+        struct SlabMap *proposed = get_slabmap_block(px+dx,py+dy);
+        const SlabKind old_kind = proposed->kind;
+        proposed->kind = SlbT_GEMS;
+        world_keeper_panel_packet(p,place|px,click_y);
+        rt_check("portal_recheck",site && ws->placement[p].portal == site && ws->placement[p].status == WCoop_Blocked &&
+            old_kind == SlbT_EARTH && proposed->kind == SlbT_GEMS &&
+            ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "no move or terrain changes if the previewed Portal site is taken");
+        proposed->kind = old_kind;
+        /* Change the far corner after approval. A stale green click must
+         * never overwrite a resource or a newly claimed slab. */
+        struct SlabMap *corner = get_slabmap_block(px+2,py-2);
+        const struct SlabMap before = *corner;
+        const SlabKind forbidden[] = {SlbT_GOLD,SlbT_DENSEGOLD,SlbT_GEMS,SlbT_ROCK,SlbT_PATH,SlbT_CLAIMED};
+        int rejected = 0;
+        for (int k = 0; k < 6; k++)
+        {
+            corner->kind = forbidden[k];
+            world_keeper_panel_packet(p,place|px,click_y);
+            if (ws->placement[p].status == WCoop_Blocked && ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1)
+                rejected++;
+        }
+        *corner = before;
+        rt_check("terrain",rejected == 6,"%d of 6 non-dirt footprints rejected on click",rejected);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Decline<<28,q);
+        world_keeper_panel_packet(p,place|px,click_y);
+        rt_check("cancel",!ws->invite[p] && !ws->placement[p].host && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "cancel revokes placement");
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        struct Dungeon *d = get_players_num_dungeon(p);
+        struct Thing *escort = rt_make_one(p,"ORC",8,2,3);
+        GoldAmount gold = d->total_money_owned;
+        int imps = d->num_active_diggers;
+        struct Thing *hero = thing_get(raider);
+        rt_check("raid",world_raid_present(p) && thing_exists(hero) && ws->placement[p].host == q+1,
+            "active raid away from the Heart allows placement");
+        if (!thing_exists(hero) || !thing_exists(escort)) {rt_done(); return;}
+        struct CreatureControl *cc = creature_control_get_from_thing(hero);
+        world_keeper_panel_packet(p,place|px,0x08000000UL|click_y);
+        cc->combat_flags = CmbtF_Ranged;
+        cc->combat.battle_enemy_idx = escort->index;
+        world_keeper_panel_packet(p,place|px,click_y);
+        rt_check("recheck",ws->placement[p].host == q+1 && rt_slabs_between(thing_get(heart),ox,oy)<1,
+            "combat started by the Heart after acceptance");
+        cc->combat_flags = 0;
+        cc->combat.battle_enemy_idx = 0;
+        world_keeper_panel_packet(p,place|px,click_y);
+        rt_check("withdraw",!world_raid_on(p),"old raid no longer pursuing");
+        rt_check("escort",thing_exists(escort) && escort->owner==p && rt_slabs_between(escort,px,py)<4 &&
+            creature_control_get_from_thing(escort)->exp_level==7,"level 8 Orc moved with the Heart");
+        struct Thing *moved = find_players_dungeon_heart(p);
+        rt_check("move",thing_exists(moved) && moved->index == heart && rt_slabs_between(moved,px,py)<1 &&
+            !game.world_social.invite[p],"same Heart %d distance %.1f",(int)moved->index,rt_slabs_between(moved,ax,ay));
+        const struct Room *entry = world_spawn_portal(p);
+        const int ex = room_exists(entry) ? subtile_slab(entry->central_stl_x) : 0;
+        const int ey = room_exists(entry) ? subtile_slab(entry->central_stl_y) : 0;
+        const int reach = abs(ex-px)+abs(ey-py);
+        rt_check("owned_portal",room_exists(entry) && entry->owner == p && entry->slabs_count == 9 &&
+            get_room_of_role_slabs_count(p,RoRoF_CrPoolSpawn)==9 && reach >= 8 && reach <= 14 &&
+            d->max_creatures_attracted == world_rules_creature_cap_with(1),
+            "own main Portal at %d,%d after co-op, capacity %d",ex,ey,(int)d->max_creatures_attracted);
+        TbBool untouched = site && px+dx == ex && py+dy == ey;
+        for (int step = 3; untouched && step < reach-2; step++)
+        {
+            const struct SlabMap *s = get_slabmap_block(px+step*dx/reach,py+step*dy/reach);
+            untouched = s->kind == SlbT_EARTH && slabmap_owner(s) == game.neutral_player_num;
+        }
+        for (int j = -1; untouched && j <= 1; j++)
+            for (int i = -1; untouched && i <= 1; i++)
+                untouched = slabmap_owner(get_slabmap_block(ex+i,ey+j)) == p && slab_room_get(ex+i,ey+j) == entry;
+        rt_check("portal_dig",untouched && map_block_revealed(get_map_block_at(slab_subtile_center(ex),
+            slab_subtile_center(ey)),p),"all 9 tiles owned and visible, diggable gap of %d",reach-5);
+        rt_check("ruins",slabmap_owner(get_slabmap_block(ox,oy))==game.neutral_player_num &&
+            slabmap_owner(get_slabmap_block(ax,ay))==q,"old centre owner %d",slabmap_owner(get_slabmap_block(ox,oy)));
+        rt_check("retain",gold==d->total_money_owned && imps>0 && imps==d->num_active_diggers,
+            "gold %ld/%ld imps %d/%d",(long)gold,(long)d->total_money_owned,imps,d->num_active_diggers);
+        const MapSlabCoord move_x = subtile_slab(moved->mappos.x.stl.num), move_y = subtile_slab(moved->mappos.y.stl.num);
+        world_keeper_panel_packet(q,(unsigned long)WSoA_Invite<<28,p);
+        world_keeper_panel_packet(p,(unsigned long)WSoA_Relocate<<28,q);
+        rt_check("cooldown",!game.world_social.placement[p].host && rt_slabs_between(moved,move_x,move_y)<1,
+            "second move blocked");
+        remote->player_id = PLAYER_NONE;
+        host->allocflags |= PlaF_Placeholder;
+        world_caretaker_player_left(q);
+        world_residence_left(q);
+    }
+    static long pay;
+    if (t == 260)
+    {
+        rt_check("sleep",world_dormant(q) && !world_caretaker_due(q) && !world_dormant(p),
+            "neighbour asleep, mover awake");
+        pay = game.pay_day_progress[q];
+        struct Room *portal = world_spawn_portal(p);
+        if (room_exists(portal)) take_over_room(portal,q);
+        rt_check("portal_loss",room_exists(portal) && portal->owner == q && world_test_sleep_save(q),
+            "ordinary takeover survives the residence save");
+    }
+    if (t == 320)
+    {
+        rt_check("portal_once",!room_exists(world_spawn_portal(p)),"losing a Portal does not grant another");
+        /* Pre-fix co-op left neither a Portal nor a saved main entrance. */
+        world_spawn_portal_reset(p);
+        world_test_sleep_save(q);
+    }
+    if (t == 360)
+    {
+        rt_check("pay",pay == game.pay_day_progress[q] && thing_exists(find_players_dungeon_heart(q)),
+            "shared terrain loaded, payday %ld/%ld",pay,(long)game.pay_day_progress[q]);
+        host->allocflags &= ~PlaF_Placeholder;
+        world_residence_return(q);
+    }
+    if (t == 430)
+    {
+        const struct Room *restored = world_spawn_portal(p);
+        rt_check("portal_legacy",room_exists(restored) && restored->owner == p && restored->slabs_count == 9 &&
+            get_room_of_role_slabs_count(p,RoRoF_CrPoolSpawn) == 9,"older move without an entrance gets one Portal");
+        rt_check("colour_wake",world_social_team_index(p,q) == 0 && world_social_team_index(q,p) == 0,
+            "same colours after alliance, relocation, hibernation and return");
+        rt_check("wake",!world_dormant(q) && game.pay_day_progress[q] != pay && thing_exists(find_players_dungeon_heart(q)),
+            "payday resumes at home");
+    }
+    static MapSlabCoord rx,ry;
+    static GameTurn returned;
+    static int diggers;
+    const PlayerNumber r = 2;
+    struct PlayerInfo *remote = get_player(r);
+    if (t == 450)
+    {
+        if (player_exists(remote)) { rt_check("archive",false,"extra seat in use"); rt_done(); return; }
+        remote->id_number = r;
+        remote->allocflags = PlaF_Allocated | PlaF_Seat;
+        remote->victory_state = VicS_Undecided;
+        world_set_seat_token(r,456);
+        world_seat_joined(r);
+    }
+    if (t == 560)
+    {
+        if (!rt_heart_slab(r,&rx,&ry)) { rt_check("archive",false,"no distant Heart"); rt_done(); return; }
+        diggers = get_players_num_dungeon(r)->num_active_diggers;
+        remote->allocflags |= PlaF_Placeholder;
+        world_residence_left(r);
+    }
+    if (t > 600 && !returned && (world_test_archived(r) || t > 4200))
+    {
+        rt_check("archive",world_test_archived(r) && !world_slab_loaded(rx,ry),
+            "frozen %d backed %d",!world_slab_loaded(rx,ry),world_test_archived(r));
+        rt_check("save_sleep",world_test_sleep_save(r),"sleep record restored before return");
+        remote->allocflags &= ~PlaF_Placeholder;
+        world_residence_return(r);
+        returned = t;
+    }
+    static GameTurn expired, rejoined;
+    if (returned && t > returned+300 && !expired)
+    {
+        MapSlabCoord tx=0,ty=0;
+        struct Dungeon *d = get_players_num_dungeon(r);
+        const TbBool alive = rt_heart_slab(r,&tx,&ty);
+        rt_check("restore",alive && tx==rx && ty==ry && diggers && d->num_active_diggers==diggers,
+            "restored %d,%d old %d,%d diggers %d/%d",tx,ty,rx,ry,d->num_active_diggers,diggers);
+        remote->allocflags |= PlaF_Placeholder;
+        world_residence_left(r);
+        expired = t;
+    }
+    if (expired && !rejoined && (world_test_release(r) || t > expired+900))
+    {
+        world_load_chunks_round(rx,ry,0);
+        rt_check("release",world_dormant(r) && world_slab_loaded(rx,ry) &&
+            slabmap_owner(get_slabmap_block(rx,ry)) == game.neutral_player_num,"old territory free");
+        remote->allocflags &= ~PlaF_Placeholder;
+        world_residence_return(r);
+        rejoined = t;
+    }
+    if (rejoined && t > rejoined+300)
+    {
+        MapSlabCoord tx=0,ty=0;
+        const TbBool alive = rt_heart_slab(r,&tx,&ty);
+        const int count = get_players_num_dungeon(r)->num_active_diggers;
+        rt_check("restart",alive && (tx!=rx || ty!=ry) && count==diggers,
+            "new Heart at %d,%d with %d/%d diggers",tx,ty,count,diggers);
+        rt_done();
+    }
+}
+
+/* A second user sharing the built-in owner's Keeper. Exercise the packet dispatch and
+ * delayed grab callbacks, then disconnect with a full Hand and a possessed creature. */
+static void rt_hellhound_action(NetUserId user, unsigned char action, int arg1, int arg2)
+{
+    struct Packet *pkt = get_packet(user);
+    const struct Packet saved = *pkt;
+    memset(pkt, 0, sizeof(*pkt));
+    set_packet_action(pkt, action, arg1, arg2, 0, 0);
+    process_user_packet(user);
+    *pkt = saved;
+}
+
+/* Synthetic connections exercise the packet boundary, including a leader
+ * whose user number is higher than every one of their guests. */
+static void rt_hhlobby_server(void)
+{
+    const NetUserId leader = MAX_NET_USERS - 1;
+    const PlayerNumber h = rt_human();
+    if (h < 0 || game.play_gameturn < 120)
+        return;
+    struct UserState users[HH_TEAM];
+    struct PlayerInfo players[HH_TEAM];
+    struct WorldSocialSeat seats[HH_TEAM];
+    uint32_t targets = 0;
+    for (int i = 0; i < HH_TEAM; ++i) {
+        const NetUserId u = leader - i;
+        const PlayerNumber p = PLAYERS_COUNT - 1 - i;
+        struct PlayerInfo *player = get_player(p);
+        users[i] = *get_user_state(u);
+        players[i] = *player;
+        seats[i] = game.world_social.seats[p];
+        player->id_number = p;
+        player->allocflags = PlaF_Allocated | PlaF_Seat;
+        player->victory_state = VicS_Undecided;
+        game.world_social.seats[p].online = 1;
+        game.world_social.seats[p].kind = WSoK_Human;
+        get_user_state(u)->player_id = p;
+        get_user_state(u)->view_type = PVT_DungeonTop;
+        if (i)
+            targets |= (uint32_t)(p + 1) << ((i - 1) * 8);
+    }
+    const NetUserId g = leader - 1;
+    struct HellhoundMember *m = game.hh_members;
+    rt_hellhound_action(leader, PckA_Hellhound, HH_Invite, targets);
+    const uint32_t key = m[leader].session << 8;
+    NetUserId group[HH_TEAM];
+    rt_check("invite", hh_members(leader, group) == 4 && m[g].state == HH_Invited && !hh_lobby_open(leader),
+        "three invitations, waiting for the first answer");
+    rt_hellhound_action(g, PckA_Hellhound, (key + 256) | HH_Accept, 0);
+    rt_check("stale", m[g].state == HH_Invited, "stale confirmation ignored");
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Accept, 0);
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Ready, 0);
+    rt_check("accept", hh_lobby_open(leader) && hh_lobby_open(g) && !m[g].ready && !hh_can_start(leader),
+        "both panels open, no Ready without a role");
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Select, HH_KEEPER);
+    rt_check("reserved", m[g].role == 0, "Keeper is not a selectable role");
+    rt_hellhound_action(leader, PckA_Hellhound, key | HH_Select, 1);
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Select, 1);
+    rt_check("unique", m[leader].role == 1 && !m[g].role, "first request wins the role");
+    for (int i = 0; i < HH_TEAM; ++i) {
+        const NetUserId u = leader - i;
+        rt_hellhound_action(u, PckA_Hellhound, key | HH_Accept, 0);
+        rt_hellhound_action(u, PckA_Hellhound, key | HH_Select, i + 1);
+        rt_hellhound_action(u, PckA_Hellhound, key | HH_Ready, 0);
+    }
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Clear, 0);
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Start, 0);
+    rt_check("gate", hh_can_start(leader) && !hh_can_start(g) && m[g].role == 2 && m[g].state == HH_Lobby,
+        "four ready, guest cannot change role or start");
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Unready, 0);
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Clear, 0);
+    rt_hellhound_action(leader, PckA_Hellhound, key | HH_Start, 0);
+    rt_check("unready", !m[g].ready && !m[g].role && m[leader].state == HH_Lobby, "cleared and blocked start");
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Leave, 0);
+    rt_check("cancel", !m[g].leader && hh_members(leader, group) == 3 && hh_can_start(leader), "cancel freed the seat");
+    rt_hellhound_action(leader, PckA_Hellhound, key | HH_Leave, 0);
+    rt_check("close", !m[leader].leader && !m[leader-3].role, "leader closes the group");
+    /* Repeat on one Keeper, disconnect the owner first, then both other
+       guests. Simulate the same token returning via normal seat recovery. */
+    const PlayerNumber p0 = PLAYERS_COUNT - 1;
+    const uint64_t owner_token = world_seat_token(p0);
+    const uint64_t guest_token = world_seat_token(p0-1);
+    world_set_seat_token(p0, 123456);
+    world_set_seat_token(p0-1, 456789);
+    for (int i = 0; i < HH_TEAM; ++i) {
+        const NetUserId u = leader-i;
+        m[u] = (struct HellhoundMember){.home=p0-i, .leader=leader, .state=HH_Playing,
+            .session=73, .role=i+1, .chosen=i+1};
+        get_user_state(u)->player_id = p0;
+        if (i)
+            game.hh_keeper[u] = p0+1;
+    }
+    game.hh_owner[p0] = leader;
+    const uint32_t active = 73u << 8;
+    const NetUserId scout = leader-3, war = leader-2;
+    rt_hellhound_action(scout, PckA_WorldPentagramReset, 0, 0);
+    const TbBool tree = m[scout].denied_role == HH_Overseer;
+    rt_hellhound_action(scout, PckA_WorldKeeperPanel, 1 << 28, 0);
+    const TbBool move = m[scout].denied_role == HH_Architect;
+    rt_hellhound_action(scout, PckA_WorldLevelFocus, 1, 0);
+    const TbBool study = m[scout].denied_role == HH_Overseer;
+    rt_hellhound_action(scout, PckA_WorldBossJoin, 0, 0);
+    const TbBool boss = m[scout].denied_role == HH_Warlord;
+    rt_hellhound_action(scout, PckA_ApplyRoomspaceDigTag, 0, 0);
+    rt_check("denied", tree && study && move && boss && m[scout].denied_role == HH_Architect &&
+        !m[leader].denied_role && !m[g].denied_role && !m[war].denied_role && !m[leader].request,
+        "only the blocked player receives the required role, without a team prompt");
+    rt_hellhound_action(war, PckA_SetPlyrState, PSt_CtrlDirect, 0);
+    rt_check("possession", m[war].denied_role == HH_Champion && get_user_state(war)->work_state != PSt_CtrlDirect,
+        "unauthorized possession stays blocked and names the Champion");
+    const uint32_t until = m[scout].denied_until;
+    m[scout].denied_until = until - 1;
+    rt_hellhound_action(scout, PckA_UndoDigTag, 0, 0);
+    const TbBool quiet = m[scout].denied_until == until - 1;
+    m[scout].denied_until = game.play_gameturn;
+    rt_hellhound_action(scout, PckA_UndoDigTag, 0, 0);
+    rt_check("repeat", quiet && m[scout].denied_until == until && until > game.play_gameturn,
+        "repeated denied packets are grouped and later attempts give feedback again");
+    struct Event event = {0};
+    event_initialise_event(&event, COORD_PER_SLB * 10, COORD_PER_SLB * 11, EvKind_CreatrHungry, p0, 0);
+    const uint32_t hunger = m[g].alert.id;
+    const TbBool private_notice = hunger && !m[leader].alert.kind && !m[war].alert.kind && !m[scout].alert.kind;
+    event_initialise_event(&event, COORD_PER_SLB * 10, COORD_PER_SLB * 11, EvKind_CreatrHungry, p0, 0);
+    event_initialise_event(&event, 1, 1, EvKind_Breach, p0, 0);
+    event_initialise_event(&event, 1, 1, EvKind_TreasureRoomFull, p0, 0);
+    event_initialise_event(&event, 1, 1, EvKind_SecretDoorSpotted, p0, 0);
+    rt_check("notices", private_notice && hunger == m[g].alert.id && m[g].alert.point.x == 10 &&
+        m[leader].alert.kind == EvKind_TreasureRoomFull && m[war].alert.kind == EvKind_Breach &&
+        m[scout].alert.kind == EvKind_SecretDoorSpotted, "route four event types to their specialists and group duplicates");
+    event_initialise_event(&event, 1, 1, EvKind_HeartAttacked, p0, 0);
+    event_initialise_event(&event, 1, 1, EvKind_NewDoor, p0, 0);
+    rt_check("heart", m[leader].alert.kind == EvKind_HeartAttacked && m[g].alert.kind == EvKind_HeartAttacked &&
+        m[scout].alert.kind == EvKind_HeartAttacked && m[war].alert.kind == EvKind_HeartAttacked,
+        "an attack on the Heart overrides routine notices for everyone");
+    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Swap, HH_Overseer);
+    const uint32_t swap = m[leader].request_id;
+    rt_hellhound_action(leader-3, PckA_Hellhound, active | HH_Yes, swap);
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, swap+1);
+    const TbBool held = swap && m[leader].role == HH_Architect && m[leader].target == g;
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, swap);
+    rt_check("swap", held && !m[leader].request && m[g].chosen == HH_Architect && m[leader].role == HH_Overseer,
+        "only the requested teammate may agree to exchange the two roles");
+    rt_hellhound_action(leader, PckA_UndoDigTag, 0, 0);
+    rt_check("duties", m[leader].denied_role == HH_Architect && !m[g].denied_role && hh_has_role(g, HH_Architect),
+        "permission checks follow the role swap without notifying the new Architect");
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Swap, HH_Overseer);
+    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Yes, m[leader].request_id);
+    rt_hellhound_action(g, PckA_WorldDelete, 0, 0);
+    const TbBool guest_blocked = !m[leader].request;
+    rt_hellhound_action(leader, PckA_WorldDelete, 0, 0);
+    const uint32_t vote = m[leader].request_id;
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, swap);
+    const TbBool guarded = guest_blocked && vote && m[leader].request == HH_Delete &&
+        m[leader].answer == HH_Yes && !m[g].answer;
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, vote);
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_No, vote);
+    rt_check("vote", guarded && m[g].answer == HH_Yes && !m[leader-2].answer &&
+        !m[leader-3].answer, "owner starts a vote, stale replies and second votes do not count");
+    get_player(p0)->roomspace.is_active = true;
+    hh_disconnect(leader);
+    get_user_state(leader)->player_id = PLAYER_NONE;
+    rt_check("backup", !get_player(p0)->roomspace.is_active && hh_has_role(g, HH_Architect) && !m[g].denied_role,
+        "the covering Architect inherits permission and no blocked action from the old Architect");
+    rt_check("owneraway", !m[g].request && !m[g].answer && m[g].state == HH_Playing && m[g].role == 2 && hh_shared(p0),
+        "three stay in the dungeon with their roles");
+    rt_check("cover", hh_has_role(g, HH_Architect) && !hh_has_role(leader-2, HH_Architect) &&
+        !hh_has_role(leader-3, HH_Architect) && hh_has_role(g, HH_Overseer), "Overseer covers the absent Architect");
+    hh_disconnect(leader-2);
+    hh_disconnect(leader-3);
+    rt_check("sole", hh_request_dungeon(g, HH_Delete) && !m[g].request && m[g].role == HH_KEEPER && hh_has_role(g, HH_Architect) && hh_has_role(g, HH_Champion) &&
+        get_player_primary_user(get_player(p0)) == g &&
+        get_net_user_player_number(g) == p0, "sole guest has full control of original dungeon");
+    get_user_state(leader)->player_id = p0;
+    hh_rejoin(leader, p0);
+    rt_check("restore", m[g].role == 2 && m[leader].role == 1 && game.hh_owner[p0] == leader &&
+        hh_has_role(leader, HH_Warlord) && hh_has_role(g, HH_Champion) && !hh_has_role(g, HH_Architect),
+        "original player returns and restores the team roles");
+    hh_disconnect(leader);
+    get_user_state(leader)->player_id = PLAYER_NONE;
+    hh_disconnect(g);
+    get_user_state(g)->player_id = PLAYER_NONE;
+    const TbBool asleep = !game.hh_owner[p0] && game.hh_dungeon[p0-1] == p0+1 &&
+        game.hh_role[p0-1] == HH_Overseer && game.hh_role[p0] == HH_Architect;
+    hh_after_load();
+    get_user_state(g)->player_id = p0-1;
+    hh_rejoin(g, p0-1);
+    const TbBool first = m[g].role == HH_KEEPER && get_user_state(g)->player_id == p0 && hh_guest(g);
+    get_user_state(leader)->player_id = p0;
+    hh_rejoin(leader, p0);
+    rt_check("roster", asleep && first && m[g].role == HH_Overseer && m[leader].role == HH_Architect &&
+        game.hh_owner[p0] == leader, "guest recovers as Keeper after a full team disconnect and clear of transient state");
+    struct HhSeat roster[HH_TEAM];
+    const uint32_t live = m[leader].session << 8;
+    const unsigned seat = p0-1; /* war's home plus one */
+    rt_hellhound_action(g, PckA_Hellhound, live | HH_Remove, seat);
+    rt_check("offline", !hh_open_slots(leader) && hh_roster(leader, roster) == HH_TEAM &&
+        game.hh_role[p0-2] == HH_Warlord && !hh_is_owner(g) && m[leader].syncing,
+        "offline seats keep their roles, non-owners cannot remove them");
+    rt_hellhound_action(leader, PckA_Hellhound, live | HH_Remove, seat);
+    get_user_state(war)->player_id = p0-2;
+    get_user_state(war)->view_type = PVT_DungeonTop;
+    rt_hellhound_action(g, PckA_Hellhound, live | HH_Invite, seat);
+    rt_hellhound_action(leader, PckA_Hellhound, (live+256) | HH_Invite, seat);
+    rt_check("vacancy", !m[war].leader && hh_open_slots(leader) == 1 && !game.hh_dungeon[p0-2],
+        "an owner opens a seat without restarting, stale and guest invitations fail");
+    rt_hellhound_action(leader, PckA_Hellhound, live | HH_Invite, seat);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Accept, 0);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Select, HH_Architect);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Select, HH_Champion);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Ready, 0);
+    rt_check("candidate", m[war].late && m[war].state == HH_Lobby && !m[war].role && !hh_in_team(war) &&
+        !hh_open_slots(leader) && hh_members(leader, group) == 2 && !hh_guest(war),
+        "a candidate cannot take a reserved role, read team chat or vote");
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Select, HH_Warlord);
+    rt_hellhound_action(war, PckA_Hellhound, live | HH_Ready, 0);
+    rt_hellhound_action(leader, PckA_Hellhound, live | HH_Remove, seat);
+    rt_check("late", !m[war].late && m[war].state == HH_Playing && hh_guest(war) &&
+        hh_members(leader, group) == 3 && !hh_has_role(leader, HH_Warlord) && game.hh_role[p0-2] == HH_Warlord,
+        "ready joins live play and reassigns duties, an old offline remove cannot evict a live member");
+    rt_hellhound_action(leader, PckA_Hellhound, live | HH_Remove, seat | ((uint32_t)war<<8));
+    rt_check("kick", !m[war].leader && !hh_guest(war) && get_user_state(war)->player_id == p0-2 &&
+        !game.hh_dungeon[p0-2] && hh_open_slots(leader) == 1, "removed member returns to the original dungeon");
+    hh_leave(leader);
+    rt_check("forget", !game.hh_dungeon[p0-1] && !game.hh_dungeon[p0] && !game.hh_role[p0-1],
+        "ending shared play removes the saved team");
+    world_set_seat_token(p0-1, guest_token);
+    world_set_seat_token(p0, owner_token);
+    for (int i = 0; i < HH_TEAM; ++i) {
+        const PlayerNumber p = PLAYERS_COUNT - 1 - i;
+        *get_user_state(leader-i) = users[i];
+        *get_player(p) = players[i];
+        game.world_social.seats[p] = seats[i];
+    }
+    rt_done();
+}
+
+static void rt_hellhound_server(void)
+{
+    const PlayerNumber p = rt_human();
+    const NetUserId host = builtin_server_owner_user(), guest = MAX_NET_USERS - 1;
+    if (p < 0 || host <= 0 || game.play_gameturn < 120)
+        return;
+    struct PlayerInfo *player = get_player(p);
+    struct UserState *owner = get_user_state(host);
+    struct UserState *partner = get_user_state(guest);
+    /* The first two Heart animations block the owner's Hand. The client
+       may join less than 32 turns before the server reaches turn 120. */
+    if (owner->instance_num == PI_HeartZoom || owner->instance_num == PI_HeartZoomOut)
+        return;
+    if (partner->player_id != PLAYER_NONE)
+        return;
+    UserPreferences prefs = {0};
+    const uint64_t token = world_seat_token(p);
+    char name[sizeof(player->player_name)];
+    memcpy(name, player->player_name, sizeof(name));
+    owner->dungeon_camera.x += COORD_PER_STL;
+    const int x = owner->dungeon_camera.x;
+    game.hh_owner[p] = host;
+    game.hh_keeper[guest] = p + 1;
+    game.hh_members[host] = (struct HellhoundMember){.leader=host, .home=p, .state=HH_Playing};
+    game.hh_members[guest] = (struct HellhoundMember){.leader=host, .home=PLAYER_NONE, .state=HH_Playing};
+    seat_network_user(guest, p, prefs);
+    partner->dungeon_camera.x += 2 * COORD_PER_STL;
+    rt_check("share", get_user_player(guest) == player && get_user_player(host) == player &&
+        get_player_primary_user(player) == host && world_seat_token(p) == token && strcmp(player->player_name, name) == 0 &&
+        owner->dungeon_camera.x == x && partner->dungeon_camera.x != x, "two users, one seat, owner and camera preserved");
+    rt_give(p, "FLY", 1, 1);
+    rt_give(p, "TROLL", 1, 1);
+    struct Thing *a = rt_find_creature(p, "FLY", 1);
+    struct Thing *b = rt_find_creature(p, "TROLL", 1);
+    if (!a || !b)
+    {
+        rt_check("hands", false, "could not make test creatures");
+        rt_done();
+        return;
+    }
+    game.hh_members[host].role = HH_Architect;
+    game.hh_members[guest].role = HH_Champion;
+    rt_hellhound_action(guest, PckA_SetPlyrState, PSt_BuildRoom, RoK_TREASURE);
+    rt_hellhound_action(host, PckA_SetPlyrState, PSt_CtrlDirect, PwrK_POSSESS);
+    rt_check("specialists", partner->work_state != PSt_BuildRoom && owner->work_state != PSt_CtrlDirect,
+        "only the Architect can enter build mode and only the Champion can possess");
+    rt_hellhound_action(guest, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
+    rt_hellhound_action(host, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
+    rt_hellhound_action(host, PckA_SetPlyrState, PSt_CallToArms, PwrK_CALL2ARMS);
+    rt_hellhound_action(guest, PckA_SetPlyrState, PSt_CastPowerOnSubtile, PwrK_MKDIGGER);
+    rt_check("casts", owner->work_state != PSt_CallToArms && partner->work_state != PSt_CastPowerOnSubtile,
+        "combat powers and worker spells both check the caster");
+    rt_hellhound_action(guest, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
+    rt_hellhound_action(host, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
+    const NetUserId acting = set_acting_user(guest);
+    /* A map click uses the current Hand target without a pick-up packet.
+       Looking at the same creature must not produce an error. */
+    game.hh_members[guest].denied_role = HH_Any;
+    const ThingIndex previous_target = partner->thing_under_hand;
+    partner->thing_under_hand = b->index;
+    const TbBool hover = !can_thing_be_picked_up_by_player(b, p) && !game.hh_members[guest].denied_role;
+    const TbResult pickup = use_power_hand(p, b->mappos.x.stl.num, b->mappos.y.stl.num, 0);
+    partner->thing_under_hand = previous_target;
+    rt_check("creatures", hover && pickup == Lb_FAIL && game.hh_members[guest].denied_role == HH_Overseer,
+        "Champion gets an Overseer error on a creature pickup attempt, never on hover");
+    set_acting_user(acting);
+    /* Use a walking worker. The two newly created creatures are still spawning. */
+    struct Thing *walking = thing_get(get_dungeon(p)->digger_list_start);
+    rt_hellhound_action(guest, PckA_UsePwrOnThing, PwrK_POSSESS, walking->index);
+    const TbBool entering = partner->instance_num == PI_DirctCtrl;
+    game.hh_members[host].role = HH_Champion;
+    game.hh_members[guest].role = HH_Architect;
+    hh_change_duties(guest);
+    rt_check("handoff", entering && partner->instance_num != PI_DirctCtrl && !partner->influenced_thing_idx &&
+        !(partner->init_flags & UsrIF_KeyboardInputDisabled) && walking->active_state != CrSt_ManualControl,
+        "Champion swap during entry %d, instance %d, target %d, input flags %u, state %d", entering,
+        partner->instance_num, partner->influenced_thing_idx, (unsigned)partner->init_flags, walking->active_state);
+    /* Exercise conflict resolution with two authorized inputs. The lobby
+       still prevents selecting the same specialist twice. */
+    game.hh_members[host].role = game.hh_members[guest].role = HH_Overseer;
+    rt_hellhound_action(host, PckA_UsePwrHandPick, a->index, 0);
+    rt_hellhound_action(guest, PckA_UsePwrHandPick, b->index, 0);
+    for (int i = 0; i < 12; ++i)
+    {
+        process_user_instance(host);
+        process_user_instance(guest);
+    }
+    rt_check("hands", get_first_thing_in_power_hand(player) == a && game.hh_count[guest] == 1 &&
+        game.hh_items[guest][0] == b->index && thing_is_in_power_hand_list(b, p) &&
+        thing_is_picked_up(a) && thing_is_picked_up(b), "owner holds %d/%d, partner holds %d/%d",
+        power_hand_item(p, 0), a->index, game.hh_items[guest][0], b->index);
+    struct Dungeon *dungeon = get_dungeon(p);
+    const struct Thing *heart = get_player_soul_container(p);
+    game.hh_members[host].role = game.hh_members[guest].role = HH_Architect;
+    const MapSlabCoord x0 = subtile_slab(heart->mappos.x.stl.num) + 6;
+    const MapSlabCoord y0 = subtile_slab(heart->mappos.y.stl.num);
+    struct RoomSpace queue = {0};
+    queue.is_roomspace_a_box = true;
+    queue.width = 2;
+    queue.height = 1;
+    queue.left = x0;
+    queue.right = x0 + 1;
+    for (int k = 0; k < 2; ++k)
+    {
+        queue.top = queue.bottom = y0 + k * 3;
+        rt_slab(p, x0, queue.top, SlbT_CLAIMED);
+        rt_slab(p, x0 + 1, queue.top, SlbT_CLAIMED);
+        keeper_start_roomspace(k ? guest : host, &queue, RoK_TREASURE);
+    }
+    const long before = dungeon->total_money_owned;
+    update_roomspaces();
+    const struct Room *one = slab_room_get(x0, y0);
+    const struct Room *two = slab_room_get(x0, y0 + 3);
+    rt_check("building", !room_is_invalid(one) && !room_is_invalid(two) && one->kind == RoK_TREASURE &&
+        two->kind == RoK_TREASURE && one->owner == p && two->owner == p &&
+        player->roomspace.is_active && game.hh_build[guest].is_active &&
+        before - dungeon->total_money_owned == 2 * get_room_kind_stats(RoK_TREASURE)->cost,
+        "two Treasury slabs in one turn, shared gold %ld to %ld", before, (long)dungeon->total_money_owned);
+    game.hh_members[host].role = game.hh_members[guest].role = HH_Champion;
+    /* Two workers already walking in this dungeon, just like the possession shortcut. */
+    struct Thing *c = thing_get(dungeon->digger_list_start);
+    struct Thing *d = NULL;
+    for (ThingIndex i = get_list_for_thing_class(TCls_Creature)->index, n = 0; i && n < THINGS_COUNT; ++n)
+    {
+        struct Thing *worker = thing_get(i);
+        if (!thing_exists(worker))
+            break;
+        if (worker != c && worker->owner == p && creature_is_for_dungeon_diggers_list(worker) &&
+            can_cast_spell(p, PwrK_POSSESS, worker->mappos.x.stl.num, worker->mappos.y.stl.num, worker, CastChk_Default))
+        {
+            d = worker;
+            break;
+        }
+        i = worker->next_of_class;
+    }
+    if (thing_exists(c) && d)
+    {
+        rt_hellhound_action(host, PckA_UsePwrOnThing, PwrK_POSSESS, c->index);
+        rt_hellhound_action(guest, PckA_UsePwrOnThing, PwrK_POSSESS, c->index);
+        rt_check("conflict", owner->instance_num == PI_DirctCtrl && partner->instance_num != PI_DirctCtrl &&
+            !can_thing_be_picked_up_by_player(c, p), "first possession wins during zoom, instances %d %d",
+            owner->instance_num, partner->instance_num);
+        rt_hellhound_action(guest, PckA_UsePwrOnThing, PwrK_POSSESS, d->index);
+        for (int i = 0; i < 20; ++i)
+        {
+            process_user_instance(host);
+            process_user_instance(guest);
+        }
+    }
+    else
+        rt_check("conflict", false, "no worker pair for possession, power available %d", is_power_available(p, PwrK_POSSESS));
+    rt_check("possession", thing_exists(c) && d && owner->controlled_thing_idx == c->index && partner->controlled_thing_idx == d->index &&
+        !can_thing_be_picked_up_by_player(d, p), "controllers %d %d", owner->controlled_thing_idx, partner->controlled_thing_idx);
+    rt_hellhound_action(guest, PckA_WorldDelete, 0, 0);
+    rt_check("owner", get_player_soul_container(p) == heart && player_exists(player) && !world_seat_deleted(p),
+        "partner cannot delete the shared dungeon");
+    rt_hellhound_action(guest, PckA_QuitToMainMenu, 0, 0);
+    rt_check("leave", partner->player_id == PLAYER_NONE && owner->player_id == p && player->roomspace.is_active &&
+        !hh_guest(guest) && !game.hh_build[guest].is_active && !thing_is_picked_up(b) &&
+        !(player->display_flags & PlaF6_PlyrHasQuit) &&
+        get_first_thing_in_power_hand(player) == a && c && d && owner->controlled_thing_idx == c->index &&
+        !flag_is_set(d->alloc_flags, TAlF_IsControlled), "guest %d, partner held %d, owner held %d, controller %d",
+        (int)partner->player_id, (int)thing_is_picked_up(b), (int)power_hand_item(p, 0), (int)owner->controlled_thing_idx);
+    update_roomspaces();
+    rt_check("finish", !room_is_invalid(slab_room_get(x0 + 1, y0)) && room_is_invalid(slab_room_get(x0 + 1, y0 + 3)),
+        "only the owner's second slab was built");
+    game.hh_owner[p] = host;
+    game.hh_keeper[guest] = p + 1;
+    game.hh_members[host] = (struct HellhoundMember){.leader=host, .home=p, .state=HH_Playing};
+    game.hh_members[guest] = (struct HellhoundMember){.leader=host, .home=PLAYER_NONE, .state=HH_Playing};
+    seat_network_user(guest, p, prefs);
+    const NetUserId previous = set_acting_user(guest);
+    const TbBool empty = power_hand_is_empty(player);
+    set_acting_user(previous);
+    rt_check("rejoin", empty && !partner->controlled_thing_idx && !user_build_queue(guest)->is_active &&
+        world_seat_token(p) == token && get_first_thing_in_power_hand(player) == a && c && owner->controlled_thing_idx == c->index,
+        "partner rejoined with fresh controls, same Keeper and owner");
+    /* The player's own Hand remains separate while the teammate carries them. */
+    game.hh_members[guest].role = game.hh_members[guest].chosen = HH_Champion;
+    game.hh_members[host].role = game.hh_members[host].chosen = HH_Architect;
+    set_acting_user(guest);
+    const TbBool summon_denied = !can_cast_spell(p, PwrK_MKDIGGER, heart->mappos.x.stl.num, heart->mappos.y.stl.num,
+        INVALID_THING, CastChk_SkipAvailiabilty);
+    set_acting_user(previous);
+    rt_hellhound_action(guest, PckA_UsePwrHandPick, c->index, 0);
+    for (int i = 0; i < 12; ++i)
+        process_user_instance(guest);
+    rt_check("imps", summon_denied && !thing_is_picked_up(c) && !game.hh_count[guest] &&
+        owner->controlled_thing_idx == c->index, "only the Architect can summon or pick up an Imp");
+    game.hh_members[guest].role = game.hh_members[guest].chosen = HH_Architect;
+    game.hh_members[host].role = game.hh_members[host].chosen = HH_Champion;
+    if (thing_exists(c)) {
+        rt_hellhound_action(guest, PckA_UsePwrHandPick, c->index, 0);
+        for (int i = 0; i < 12; ++i)
+            process_user_instance(guest);
+    }
+    rt_check("held", game.hh_members[host].carrier == guest && thing_exists(c) && thing_is_picked_up(c) && game.hh_count[guest] == 1 &&
+        game.hh_items[guest][0] == c->index && owner->controlled_thing_idx == c->index &&
+        get_user_view_type(host) == PVT_CreatureContrl && get_first_thing_in_power_hand(player) == a,
+        "the teammate carries the possessed creature without ejecting the player");
+    process_user_leave_game_packet(guest);
+    rt_check("release", !game.hh_members[host].carrier && thing_exists(c) && !thing_is_picked_up(c) && !game.hh_count[guest] &&
+        owner->controlled_thing_idx == c->index && (c->alloc_flags & TAlF_IsControlled),
+        "carrier disconnect returns the creature under its original control");
+    rt_check("solodelete", !hh_request_dungeon(host, HH_Delete), "sole owner needs no team vote");
+    game.hh_keeper[guest] = p + 1;
+    game.hh_members[guest] = (struct HellhoundMember){.leader=host, .home=PLAYER_NONE, .state=HH_Playing,
+        .chosen=HH_Architect, .role=HH_Architect};
+    game.hh_members[host].role = HH_Champion;
+    seat_network_user(guest, p, prefs);
+    rt_hellhound_action(guest, PckA_UsePwrHandPick, c->index, 0);
+    for (int i = 0; i < 12; ++i)
+        process_user_instance(guest);
+    const TbBool carried = game.hh_members[host].carrier == guest;
+    world_user_leaves_creature(host);
+    rt_check("exit", carried && !game.hh_members[host].carrier && !owner->controlled_thing_idx &&
+        thing_is_picked_up(c) && game.hh_items[guest][0] == c->index && !(c->alloc_flags & TAlF_IsControlled),
+        "rider can leave while held, and the creature remains in the teammate's Hand");
+    release_hellhound_guest_hands(p == 0 ? 1 : 0);
+    const TbBool still_held = game.hh_count[guest] == 1 && thing_is_picked_up(c);
+    release_hellhound_guest_hands(p);
+    rt_check("defeat", still_held && !game.hh_count[guest] && !thing_is_picked_up(c) &&
+        get_first_thing_in_power_hand(player) == a, "defeat returns guest Hands only for the affected dungeon");
+    process_user_leave_game_packet(guest);
+    rt_done();
+}
+
 static const struct RtScenario rt_scenarios[] = {
+    {"residence", rt_residence_server, NULL, NULL},
+    {"hhlobby",rt_hhlobby_server,NULL,NULL},
+    {"hellhound",rt_hellhound_server,NULL,NULL},
     {"migratepool",rt_migratepool_server,NULL,NULL},
     {"migrateforest",rt_migrateforest_server,NULL,NULL},
     {"forestroads",rt_forestroads_server,rt_forestroads_client,NULL},
@@ -15297,6 +16631,8 @@ static const struct RtScenario rt_scenarios[] = {
     {"assistclaims",rt_assistclaims_server,NULL,NULL},
     {"gatehunt",rt_gatehunt,NULL,NULL},
     {"keepercolours",NULL,rt_keepercolours,NULL},
+    {"allyscale",NULL,rt_allyscale,NULL},
+    {"idlewrap",rt_idlewrap,NULL,NULL},
     {"editboxes",NULL,rt_editboxes,NULL},
     {"digpace",rt_digpace,NULL,NULL},
     {"firetroll",rt_fire_troll,NULL,NULL},
@@ -15372,6 +16708,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"assistguard",rt_assistguard_server,NULL,NULL},
     {"assistplan", rt_assistplan_server, NULL, NULL},
     {"assistimp", rt_assistimp_server, NULL, NULL},
+    {"assistoptions", rt_assistoptions_server, NULL, NULL},
     {"lairsize", rt_lairsize_server, NULL, NULL},
     {"handrange", rt_handrange_server, NULL, NULL},
     {"migrate", rt_migrate_server, NULL, NULL},
@@ -15401,6 +16738,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"quakehigh", rt_encounter, NULL, NULL},
     {"abyss", rt_abyss, NULL, NULL},
     {"keepers", rt_keepers_server, NULL, NULL},
+    {"netplay", rt_netplay, NULL, NULL},
     {"shade", rt_shade_solo, rt_shade_client, NULL},
     {"assist", NULL, rt_assist_client, NULL},
     {"owner", NULL, NULL, NULL}, /* (pause and speed: KFX_BUILTIN_TEST's own lines, read by the runner) */
@@ -15417,6 +16755,10 @@ static const struct RtScenario rt_scenarios[] = {
     {"earthwalk", rt_earth_walk, NULL, NULL},
     {"ghostcircle", rt_ghost_circle, NULL, NULL},
     {"digresize", rt_digresize_server, rt_digresize_client, NULL},
+    {"tradechat", rt_tradechat_server, rt_tradechat_client, NULL},
+    {"allyhand", rt_allyhand_server, rt_allyhand_client, NULL},
+    {"hearthome", NULL, rt_hearthome_client, NULL},
+    {"shiftmark", rt_shiftmark_server, rt_shiftmark_client, NULL},
     {"shiftpossess", rt_shift_server, rt_shift_client, NULL},
     {"poseye", rt_poseye_server, rt_poseye_client, NULL},
     {"flyingmelee", rt_flying_melee, NULL, NULL},

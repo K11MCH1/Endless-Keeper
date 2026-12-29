@@ -45,6 +45,9 @@ public final class GameActivity extends SDLActivity {
     // System.load, not dlopen, so the engine's JNI methods (requestMenu) bind.
     @Override public void loadLibraries() {
         String built = getIntent().getStringExtra("engine_lib");
+        if (getIntent().getBooleanExtra("branch_engine", false) &&
+                (built == null || !new java.io.File(built).isFile()))
+            throw new UnsatisfiedLinkError("Branch engine missing. Select the build again.");
         if (built != null && new java.io.File(built).isFile()) {
             try {
                 System.loadLibrary("SDL3");
@@ -53,6 +56,8 @@ public final class GameActivity extends SDLActivity {
                 builtEngine = built;
                 return;
             } catch (UnsatisfiedLinkError e) {
+                if (getIntent().getBooleanExtra("branch_engine", false))
+                    throw e; // never start a different multiplayer version against this branch's data
                 android.util.Log.w("KeeperAndroid", "phone-built engine not loadable, using the app's: " + e.getMessage());
             }
         }

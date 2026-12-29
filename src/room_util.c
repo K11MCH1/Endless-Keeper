@@ -46,6 +46,7 @@
 #include <math.h>
 #include "world_colours.h"
 #include "world_pentagram_hooks.h"
+#include "world_stream.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -142,7 +143,7 @@ void process_rooms(void)
   SYNCDBG(7,"Starting");
   for (struct Room* room = start_rooms; room < end_rooms; room++)
   {
-      if (!room_exists(room))
+      if (!room_exists(room) || world_dormant(room->owner))
           continue;
       if (room_role_matches(room->kind, RoRoF_FoodSpawn)) {
           room_grow_food(room);

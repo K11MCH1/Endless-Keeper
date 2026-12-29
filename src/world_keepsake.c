@@ -42,6 +42,7 @@
 #include "world_text.h"
 #include "config_keeperfx.h"
 #include "world_keepsake.h"
+#include "world_progress.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,6 +81,7 @@
 #include "world_daynight.h"
 #include "world_intimidate.h"
 #include "world_stream.h"
+#include "world_colours.h"
 #include "post_inc.h"
 
 static const char *const keepsake_suffix[8] = { "", "_RED", "_BLUE", "_GREEN", "_YELLOW", "_PURPLE", "_BLACK", "_ORANGE" };
@@ -272,12 +274,12 @@ int world_keepsake_gem_grade(const struct Thing *thing)
 
 int world_keepsake_player_colour(PlayerNumber plyr_idx)
 {
-    /* get_player_color_idx: 0 red, 1 blue, 2 green, 3 yellow, 4 white, 5 purple, 6 black, 7 orange */
-    static const int by_player_colour[8] = { 1, 2, 3, 4, 0, 5, 6, 7 };
+    /* The Treasury preview uses the viewer's team. White and neutral use clear glass. */
+    static const int by_player_colour[COLOURS_COUNT] = { 1, 2, 3, 4, 0, 0, 5, 6, 7 };
     if (!wks_player_ok(plyr_idx) || (plyr_idx == game.neutral_player_num))
         return 0;
-    const int c = (int)get_player_color_idx(plyr_idx);
-    return ((c >= 0) && (c < 8)) ? by_player_colour[c] : 0;
+    const unsigned char c = world_display_colour(plyr_idx);
+    return (c < COLOURS_COUNT) ? by_player_colour[c] : 0;
 }
 
 static long models[WKS_GRADE_CURSED+1];
@@ -737,6 +739,9 @@ TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem)
         return false;
     const uint64_t seed = world_seed() ^ ((uint64_t)p << 56) ^ ((uint64_t)game.world_keepsake_found[p] << 24) ^
         (uint64_t)game.play_gameturn ^ ((uint64_t)gem->index << 40);
+    const PlayerNumber reward = world_reward_owner(gem);
+    if (reward != PLAYER_NONE && reward != p)
+        return false;
     if (!wks_add(p, grade, seed, (world_keepsake_tag(gem)>>4)&15))
     {
         SYNCLOG("Keepsakes: keeper %d's Inventory is full: the %s gem stays on the ground", (int)p,
@@ -752,6 +757,7 @@ TbBool world_keepsake_take(PlayerNumber p, struct Thing *gem)
 
 void world_keepsake_room_taken(struct Room *room, PlayerNumber oldowner, PlayerNumber newowner)
 {
+    if (world_relocating(oldowner)) return; /* A move keeps the inventory even when the last Treasury becomes neutral. */
     if (!world_mode_active() || room_is_invalid(room) || netstate_is_client() || !wks_player_ok(oldowner) || /* mp: server */
         (oldowner == game.neutral_player_num) || (oldowner == newowner) || !room_role_matches(room->kind, RoRoF_GoldStorage))
         return;
@@ -988,6 +994,28 @@ int world_keepsake_drop_table(int source, int circle, uint64_t seed, int grades[
     return n;
 }
 
+/* Dragging and floor ownership can change Thing.owner. Keep the original
+ * reward separate until collection. custom_box shares storage with gold. */
+PlayerNumber world_reward_owner(const struct Thing *item)
+{
+    if (!world_mode_active() || !thing_exists(item) || item->class_id != TCls_Object ||
+        !item->custom_box.reward_keeper || item->custom_box.reward_keeper > PLAYERS_COUNT)
+        return PLAYER_NONE;
+    if (item->model != world_progress_book_model() && !world_keepsake_gem_grade(item))
+        return PLAYER_NONE;
+    return (PlayerNumber)(item->custom_box.reward_keeper - 1);
+}
+
+void world_reward_assign(struct Thing *item, PlayerNumber target)
+{
+    if (!world_mode_active() || netstate_is_client() || !thing_exists(item) || item->class_id != TCls_Object || /* mp: server */
+        target < 0 || target >= PLAYERS_COUNT || target == game.neutral_player_num || target == PLAYER_GOOD ||
+        (item->model != world_progress_book_model() && !world_keepsake_gem_grade(item)))
+        return;
+    item->owner = target;
+    item->custom_box.reward_keeper = target + 1;
+}
+
 struct Thing *world_keepsake_drop(int grade, const struct Coord3d *pos, const char *why)
 {
     if (!world_mode_active() || netstate_is_client() || (pos == NULL)) /* mp: server */
@@ -1047,7 +1075,8 @@ void world_keepsake_raid_over(PlayerNumber p, TbBool siege, int made, int killed
     {
         struct Coord3d at = pos;
         at.y.val += (MapCoord)(k * COORD_PER_STL);
-        world_keepsake_drop(grades[k], &at, siege ? "a beaten Siege's" : "a beaten raid's");
+        struct Thing *gem = world_keepsake_drop(grades[k], &at, siege ? "a beaten Siege's" : "a beaten raid's");
+        world_reward_assign(gem, p);
     }
 }
 

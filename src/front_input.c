@@ -118,6 +118,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_expedition.h"
 #include "world_pentagram_screen.h"
 #include "world_social_screen.h"
+#include "world_hellhound.h"
 #include "world_trade.h"
 #include "world_reaper.h"
 #include "world_debug_menu.h"
@@ -496,7 +497,7 @@ static short get_players_message_inputs(void)
     struct UserState* ustate = get_local_user_state();
     short result = true;
 
-    if (is_key_pressed(KC_RETURN, KMod_NONE)) {
+    if (is_key_pressed(KC_RETURN, KMod_NONE) || (world_mode_active() && is_key_pressed(KC_NUMPADENTER,KMod_NONE))) {
         char text[PLAYER_MP_MESSAGE_LEN];
         memcpy(text, local_state.mp_message_text, PLAYER_MP_MESSAGE_LEN);
         text[PLAYER_MP_MESSAGE_LEN - 1] = '\0';
@@ -545,6 +546,7 @@ static short get_players_message_inputs(void)
         ustate->init_flags &= ~UsrIF_NewMPMessage;
         memset(local_state.mp_message_text, 0, PLAYER_MP_MESSAGE_LEN);
         clear_key_pressed(KC_RETURN);
+        if (world_mode_active()) clear_key_pressed(KC_NUMPADENTER);
         LbStopTextInput();
     } else if (is_key_pressed(KC_ESCAPE, KMod_DONTCARE)) {
         set_players_packet_action(player, PckA_PlyrMsgClear, 0, 0, 0, 0);
@@ -1759,60 +1761,87 @@ static short get_creature_passenger_action_inputs(void)
 
 static void set_possession_instance(struct PlayerInfo* player, struct Thing* thing, int direction)
 {
-    const struct CreatureControl* cctrl = get_local_creature_control(thing);
+    const struct CreatureControl *ctrl = get_local_creature_control(thing);
+    if (creature_control_invalid(ctrl))
+        return;
 
-    struct CreatureModelConfig* crconf = creature_stats_get_from_thing(thing);
-    int current_pos = 0;
-    for (int pos = 0; pos < LEARNED_INSTANCES_COUNT; pos++)
+    /* Same compact order as the numbered buttons. A spell on cooldown is
+       still selectable. par2 = 1 selects without firing instant abilities. */
+    const struct CreatureModelConfig *model = creature_stats_get_from_thing(thing);
+    CrInstance spells[LEARNED_INSTANCES_COUNT];
+    int count = 0, current = -1;
+    for (int i = 0; i < LEARNED_INSTANCES_COUNT; ++i)
     {
-        if (cctrl->active_instance_id == crconf->learned_instance_id[pos])
-        {
-            current_pos = pos;
-            break;
-        }
+        const CrInstance id = model->learned_instance_id[i];
+        if (!creature_instance_is_available(thing, id))
+            continue;
+        if (id == ctrl->active_instance_id)
+            current = count;
+        spells[count++] = id;
     }
+    if (count == 0)
+        return;
+    const int next = current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count;
+    if (next != current)
+        set_players_packet_action(player, PckA_CtrlCrtrSetInstnc, spells[next], 1, 0, 0);
 
-    int final_pos = -1;
-    for (int i = 0; i < LEARNED_INSTANCES_COUNT; i++)
+    /* The pages share keys 5 and 6. Keep the current page if the new
+       selection is already visible, and respect a HUD hidden with Tab. */
+    if (!local_state.show_gui)
+        return;
+    const MenuID pages[] = {GMnu_CREATURE_QUERY1, GMnu_CREATURE_QUERY2, GMnu_CREATURE_QUERY3, GMnu_CREATURE_QUERY4};
+    for (int i = 0; i < 4; ++i)
     {
-        int pos = current_pos + direction * (i + 1);
-        
-        pos += LEARNED_INSTANCES_COUNT;
-        pos %= LEARNED_INSTANCES_COUNT;
-        
-        if (creature_instance_is_available(thing, crconf->learned_instance_id[pos]))
-        {
-            int inst_id = crconf->learned_instance_id[pos];
-            final_pos = pos;
-            set_players_packet_action(player, PckA_CtrlCrtrSetInstnc, inst_id, 1, 0, 0);
-            break;
-        }
+        if (!menu_is_active(pages[i]))
+            continue;
+        if ((i == 0 && next < 6) || (i == 1 && next >= 4))
+            return;
+        turn_off_menu(pages[i]);
+        turn_on_menu(next < 6 ? GMnu_CREATURE_QUERY1 : GMnu_CREATURE_QUERY2);
+        return;
     }
+}
 
-    int8_t count = 0;
-    for (int pos = 0; pos < LEARNED_INSTANCES_COUNT; pos++)
-    {
-        if (creature_instance_is_available(thing, crconf->learned_instance_id[pos]))
-        {
-            count++;
-        }
-        if (pos == final_pos)
-        {
-            break;
-        }
-    }
+/* Local to this possession. Never change the player's capture preference or
+ * the shared creature's controls when exposing this client's UI. */
+static ThingIndex cursor_creature;
+static GameTurn cursor_creation;
 
+TbBool possession_cursor_active(void)
+{
+    const struct UserState *u = get_local_user_state();
+    return cursor_creature && get_local_view_type() == PVT_CreatureContrl &&
+        u->controlled_thing_idx == cursor_creature && u->controlled_thing_creatrn == cursor_creation;
+}
 
-    if (menu_is_active(GMnu_CREATURE_QUERY1) && count > 5)
-    {
-        turn_off_menu(GMnu_CREATURE_QUERY1);
-        turn_on_menu(GMnu_CREATURE_QUERY2);
-    }
-    else if (menu_is_active(GMnu_CREATURE_QUERY2) && count <= 5)
-    {
-        turn_off_menu(GMnu_CREATURE_QUERY2);
-        turn_on_menu(GMnu_CREATURE_QUERY1);
-    }
+static void update_possession_cursor(void)
+{
+    const struct UserState *u = get_local_user_state();
+    const TbBool controlling = get_local_view_type() == PVT_CreatureContrl &&
+        u->controlled_thing_idx && u->instance_num != PI_HeartZoom && !observer_is_active() &&
+        !replay.load_enable && !(game.mode_flags & MFlg_IsDemoMode);
+    const TbBool toggle = LbTakeLeftAltTap(controlling && get_local_map_fade() == PVT_None &&
+        !(u->init_flags & (UsrIF_MouseInputDisabled | UsrIF_KeyboardInputDisabled | UsrIF_NewMPMessage)) &&
+        !game_is_busy_doing_gui_string_input() && !hh_ui_open() && !world_game_menu_open() &&
+        !cheat_menu_is_active() && !a_menu_window_is_active() && !world_curtain_up());
+    const TbBool ended = cursor_creature && (!controlling || !possession_cursor_active());
+    if (!toggle && !ended)
+        return;
+
+    cursor_creature = toggle && (!cursor_creature || ended) ? u->controlled_thing_idx : 0;
+    cursor_creation = u->controlled_thing_creatrn;
+    /* A button held across the toggle belongs to the old mode. Do not
+     * convert its release into an attack, exit or click on a different UI. */
+    left_button_clicked = left_button_held = left_button_released = 0;
+    right_button_clicked = right_button_held = right_button_released = 0;
+    gui_clear_buttons_not_over_mouse(-1);
+    if (ended && !toggle)
+        return;
+    const int x = (MyScreenWidth / pixel_size) >> 1, y = (MyScreenHeight / pixel_size) >> 1;
+    if (lbMouseGrabbed)
+        LbMouseSetPositionInitial(x, y);
+    else
+        LbMouseSetPosition(x, y);
 }
 
 static short get_creature_control_action_inputs(void)
@@ -1840,8 +1869,11 @@ static short get_creature_control_action_inputs(void)
     }
     if (get_local_user_state()->controlled_thing_idx != 0)
     {
-        short make_packet = right_button_released;
-        if (world_boss_possession_at_fight())
+        short make_packet = !possession_cursor_active() && right_button_released;
+        const NetUserId rider = get_local_user();
+        const TbBool free_switch = rider > SERVER_ID && rider < MAX_NET_USERS &&
+            game.hh_members[rider].state == HH_Playing && hh_has_role(rider, HH_Champion);
+        if (world_boss_possession_at_fight() && !free_switch)
         {
             /* endless: at a World Boss fight the right button casts a ready Armour, Heal or Speed on the creature itself
                (a packet control flag), and F leaves the creature (the user, 2026-11-30) */
@@ -1861,7 +1893,7 @@ static short get_creature_control_action_inputs(void)
         if (make_packet)
         {
             right_button_released = 0;
-            if ((player->possession_lock == true) && thing_is_creature(thing))
+            if (!free_switch && player->possession_lock && thing_is_creature(thing))
             {
                 play_player_sample(player->id_number, snd_refusal); //refusal
             }
@@ -1871,11 +1903,21 @@ static short get_creature_control_action_inputs(void)
             }
         }
     }
-    // Use the Query/Message keys and mouse wheel to scroll through query pages and go to correct query page when selecting an instance.
+    // Query/Message keys page through creature info. In Endless the wheel selects spells.
     struct Thing* thing = thing_get(get_local_user_state()->controlled_thing_idx);
     if (!thing_is_creature(thing))
     {
         return false;
+    }
+    if (world_mode_active() && (wheel_scrolled_down || wheel_scrolled_up))
+    {
+        const int direction = wheel_scrolled_down ? 1 : -1;
+        update_wheel_scrolled(); /* consume it before the query-page handlers below */
+        if (!wheel_reserved_by_menu() && !cheat_menu_is_active() && !a_menu_window_is_active() &&
+            !world_game_menu_open() && !game_is_busy_doing_gui_string_input() &&
+            !(get_local_user_state()->init_flags & UsrIF_NewMPMessage) &&
+            get_players_packet_action(player) == PckA_None)
+            set_possession_instance(player, thing, direction);
     }
     if (menu_is_active(GMnu_CREATURE_QUERY1))
     {
@@ -3166,17 +3208,17 @@ static void get_creature_control_nonaction_inputs(void)
     long y = GetMouseY();
     struct Thing* thing = thing_get(get_local_user_state()->controlled_thing_idx);
     TRACE_THING(thing);
-    TbBool cheat_menu_active = cheat_menu_is_active();
+    const TbBool mouse_look = !possession_cursor_active() && !cheat_menu_is_active() && !a_menu_window_is_active();
     if (((MyScreenWidth >> 1) != x) || ((MyScreenHeight >> 1) != y))
     {
-        if (!cheat_menu_active && !a_menu_window_is_active())
+        if (mouse_look)
         {
             LbMouseSetPositionInitial((MyScreenWidth / pixel_size) >> 1, (MyScreenHeight / pixel_size) >> 1);
         }
     }
     pckt->pos_x = 0;
     pckt->pos_y = 0;
-    if (!cheat_menu_active && !a_menu_window_is_active())
+    if (mouse_look)
     {
         long centerX = MyScreenWidth / 2;
         long centerY = MyScreenHeight / 2;
@@ -3455,6 +3497,27 @@ static short get_inputs(void)
         return true;
     if (world_game_menu_inputs()) /* endless (2026-12-08): the Game Menu takes the mouse and the keys while it shows */
         return true;
+    if (!hh_ui_open() && !game_is_busy_doing_gui_string_input() && is_key_pressed(KC_RETURN, KMod_SHIFT)) {
+        hh_ui_team();
+        if (hh_ui_open())
+            clear_key_pressed(KC_RETURN);
+    }
+    if (hh_ui_open()) {
+        /* The team window takes all inputs, but the server still expects
+         * the rider's absolute facing on every possession packet. */
+        if (get_local_view_type() == PVT_CreatureContrl) {
+            struct Packet *p = get_local_packet();
+            struct Thing *t = thing_get(get_local_user_state()->controlled_thing_idx);
+            look_local_first_person_camera(t, 0, 0, &p->pos_x, &p->pos_y);
+        }
+        get_screen_capture_inputs();
+        return hh_ui_inputs();
+    }
+    if (hh_party_inputs()) {
+        if (possession_cursor_active())
+            get_creature_control_nonaction_inputs();
+        return true;
+    }
     gui_process_inputs();
     get_interface_inputs();
     if (observer_is_active()) {
@@ -3494,6 +3557,8 @@ static short get_inputs(void)
         inp_handled = get_gui_inputs(1);
     if (!inp_handled)
         inp_handled = get_global_inputs();
+    if (world_mode_active() && (get_local_user_state()->init_flags & UsrIF_NewMPMessage))
+        return true;
     if (game_is_busy_doing_gui_string_input())
       return false;
     get_screen_capture_inputs();
@@ -3551,7 +3616,8 @@ static short get_inputs(void)
             inp_handled = get_creature_control_action_inputs();
         get_creature_control_nonaction_inputs();
         get_player_gui_clicks();
-        get_packet_control_mouse_clicks();
+        if (!possession_cursor_active())
+            get_packet_control_mouse_clicks();
         return inp_handled;
     case PVT_CreaturePasngr:
         if (!inp_handled)
@@ -3581,7 +3647,29 @@ void input(void)
 
     update_mouse();
     update_key_modifiers();
+    /* While composing, the chat line owns this frame, including Enter/Escape.
+     * Pausable map actions, overlays and camera hotkeys otherwise also see it. */
+    if (world_mode_active() && (get_local_user_state()->init_flags & UsrIF_NewMPMessage) &&
+        !(game.mode_flags & MFlg_IsDemoMode) && !replay.load_enable)
+    {
+        struct Thing *creature = thing_get(get_local_user_state()->controlled_thing_idx);
+        if (get_local_view_type() == PVT_CreatureContrl && thing_exists(creature))
+            set_players_packet_position(get_local_packet(), creature->move_angle_xy, creature->move_angle_z, 0);
+        get_players_message_inputs();
+        /* Multiple keydowns can arrive in a single frame. The text reader
+         * consumes only the last one. Do not leave earlier letters held for
+         * a gameplay shortcut when Enter or Escape closes the line. */
+        for (int key=1; key<KC_MOUSE9; ++key) {
+            if (lbKeyOn[key] && key!=KC_LCONTROL && key!=KC_RCONTROL && key!=KC_LSHIFT &&
+                key!=KC_RSHIFT && key!=KC_LALT && key!=KC_RALT)
+                clear_key_pressed(key);
+        }
+        left_button_clicked = left_button_released = right_button_clicked = right_button_released = 0;
+        memset(lbKeyPressed, 0, sizeof(lbKeyPressed));
+        return;
+    }
     update_gui_layer();
+    update_possession_cursor();
 
     if ((game_is_busy_doing_gui_string_input()) && (lbInkey>0))
     {
@@ -3810,6 +3898,14 @@ short get_gui_inputs(short gameplay_on)
   gui_button_tooltip_update(gmbtn_idx);
   if (gui_slider_button_inputs(over_slider_button))
       return true;
+  /* Disabled spells and Imp rows never generate an action packet.
+     Report a role denial on the click, never while hovering. */
+  if (gameplay_on && left_button_clicked && gmbtn_idx >= 0 &&
+      !(active_buttons[gmbtn_idx].flags & LbBtnF_Enabled)) {
+      const int role = gui_hellhound_role(&active_buttons[gmbtn_idx]);
+      if (role)
+          hh_ui_role_error(role);
+  }
   result |= gui_button_click_inputs(gmbtn_idx);
   gui_clear_buttons_not_over_mouse(gmbtn_idx);
   result |= gui_button_release_inputs(gmbtn_idx);

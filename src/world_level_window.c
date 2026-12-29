@@ -106,6 +106,7 @@
 #include "room_entrance.h"
 #include "config.h"
 #include "ui_front.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 /* The window in design units (2026-11-25, the user: "Please do the same to the Library panel": the Keeper panel's
@@ -492,7 +493,7 @@ static void lw_paint(TbBool base)
         lw_rect(LW_SWITCH, r);
         const TbBool on = world_leveling_on(my_player_number, lw_mode), hot = lw_hot(LW_SWITCH);
         const float sx0 = X(r[0]), sy0 = Y(r[1]), sx1 = sx0 + S(56.0f), sy1 = Y(r[1] + r[3]), rr = (sy1 - sy0) * 0.5f;
-        if (on)
+        if (on && hh_local_allows(HH_Overseer))
             ui_fill_rrect(c, sx0, sy0, sx1, sy1, st->flat ? 0.0f : rr, UIC(255, 150, 70, 255), UIC(200, 80, 30, 255), false);
         else
             ui_fill_rrect(c, sx0, sy0, sx1, sy1, st->flat ? 0.0f : rr, UIC(60, 44, 36, 255), UIC(40, 30, 24, 255), false);
@@ -503,7 +504,7 @@ static void lw_paint(TbBool base)
         ui_fill_rrect(c, kx - kr, sy0 + rr - kr, kx + kr, sy0 + rr + kr, st->flat ? 0.0f : kr, UIC(255, 244, 222, 255),
             UIC(214, 196, 168, 255), false);
         const char *label = on ? world_text("Upgrading: On") : world_text("Upgrading: Off");
-        ui_text_box(c, UiF_Body, S(17.0f), sx1 + S(14.0f), sy0, S(r[2] - 70.0f), sy1 - sy0, 0, on ? UM_TEXT : UM_DIM, 0.0f, !st->flat, label);
+        ui_text_box(c, UiF_Body, S(17.0f), sx1 + S(14.0f), sy0, S(r[2] - 70.0f), sy1 - sy0, 0, on && hh_local_allows(HH_Overseer) ? UM_TEXT : UM_DIM, 0.0f, !st->flat, label);
         /* what it costs, at the row's right (the fee, 2026-12-05) */
         const char *note = on ? world_text("Upgrading costs the Training Room's fee") : world_text("Workers only research and manufacture");
         const float nx0 = X(r[0] + r[2] + 10.0f), nx1 = X(LW_W - LW_E);
@@ -530,7 +531,7 @@ static void lw_paint(TbBool base)
         {
             /* the icon as the side panel draws it in its cell (the same size on the screen, 2026-12-05); the chosen one
                flashes as the panel's chosen icon: its own pixels brighter */
-            um_icon_draw(c, lw_icon_sprite(&e), x0, y0, x1, y1, 0.74f, (e.focus && blink) ? 1.45f : 1.0f);
+            um_icon_draw(c, lw_icon_sprite(&e), x0, y0, x1, y1, 0.74f, !hh_local_allows(HH_Overseer) ? .42f : (e.focus && blink) ? 1.45f : 1.0f);
         } else
             ui_text_box(c, UiF_Head, S(LW_ICON * 0.46f), x0, y0, x1 - x0, y1 - y0, 1, UIC(160, 146, 122, 110), 0.0f, false, "?");
         um_frame(c, st, x0, y0, x1, y1, rad, hot || e.focus);
@@ -768,6 +769,7 @@ static void lw_close_click(struct GuiButton *gbtn)
 static void lw_switch_click(struct GuiButton *gbtn)
 {
     if (lw_mode == LB_GRAVE) return;
+    if (!hh_try_local(HH_Overseer)) return;
     (void)gbtn;
     const TbBool on = world_leveling_on(my_player_number, lw_mode);
     set_players_packet_action(get_my_player(), PckA_WorldLevelFocus, (long)(WRL_LEVEL_SWITCH + lw_mode * 2 + (on ? 0 : 1)), 0, 0, 0);
@@ -777,6 +779,7 @@ static void lw_switch_click(struct GuiButton *gbtn)
 static void lw_cell_click(struct GuiButton *gbtn)
 {
     if (lw_mode == LB_GRAVE) return;
+    if (!hh_try_local(HH_Overseer)) return;
     struct WorldLevelEntry e = {0};
     if (!lw_entry_of(gbtn->content.lval, &e) || !e.owned)
         return;
@@ -1052,7 +1055,9 @@ static void lwc_cell_draw(struct GuiButton *gbtn)
         const TbBool blink = e.focus && ((get_gameturn() % (2 * gui_blink_rate)) >= gui_blink_rate);
         if (e.focus)
             draw_gui_panel_sprite_left(x, y, ps, GPS_rpanel_frame_portrt_light);
-        if (blink)
+        if (!hh_local_allows(HH_Overseer))
+            draw_gui_panel_sprite_rmleft(x, y, ps, spr, 12);
+        else if (blink)
             draw_gui_panel_sprite_rmleft(x, y, ps, spr, 44); /* (flashing as the panel's chosen icon) */
         else
             draw_gui_panel_sprite_left(x, y, ps, spr);

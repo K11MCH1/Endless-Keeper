@@ -220,6 +220,8 @@ enum TbPacketAction {
         PckA_WorldKeepsake,       /* endless world: the Inventory's Keepsakes (world_keepsake.c: a slot mask in par1 and par2's low byte, what in its top byte) */
         PckA_WorldDebug,          /* the debug menu (world_debug_menu.c); refused without cheats */
         PckA_UndoDigTag,          /* CTRL+Z: undo the last digging highlight mouse action */
+        PckA_Hellhound,          /* Social invitations and role lobby */
+        PckA_WorldSetTendency,    /* Options: par1 selects Imprison or Flee, par2 is the new boolean value */
 };
 
 /** Packet flags for non-action player operation. **/
@@ -334,6 +336,7 @@ struct PacketEx
 /******************************************************************************/
 struct Packet *get_local_packet(void);
 NetUserId get_local_user(void);
+void process_user_packet(NetUserId user);
 struct Packet *get_packet(NetUserId user);
 void set_packet_action(struct Packet *pckt, unsigned char pcktype, long par1, long par2, unsigned short par3, unsigned short par4);
 TbBool is_packet_empty(const struct Packet *pckt);

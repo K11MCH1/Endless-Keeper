@@ -145,6 +145,8 @@ void gui_go_to_next_trap(struct GuiButton *gbtn);
 void gui_go_to_next_door(struct GuiButton *gbtn);
 void gui_go_to_next_spell(struct GuiButton *gbtn);
 
+void gui_set_tend_to(struct GuiButton *gbtn);
+int gui_hellhound_role(const struct GuiButton *gbtn);
 void maintain_spell_next_page_button(struct GuiButton *gbtn);
 void maintain_room_next_page_button(struct GuiButton *gbtn);
 void maintain_trap_next_page_button(struct GuiButton *gbtn);

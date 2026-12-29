@@ -1194,6 +1194,21 @@ namespace
                 packet->userData = queued;
                 packet->freeCallback = release_spectator_packet;
             }
+            if (!client_peer && size && buffer[0] == NETMSG_STATE_TURN && destination < MAX_NET_USERS
+                && !(builtin_server_child() && destination == builtin_server_owner_user()))
+            {
+                /* ENet scales even the reliable in-flight window by the unreliable
+                   throttle. After a route change the five-second RTT comparison
+                   can drive that window to one datagram. Relearn the path sooner.
+                   Bound the floor by the negotiated limit and stop providing it
+                   when incoming traffic stops. Never enlarge the peer window. */
+                peer->packetThrottleInterval = 1000;
+                if (ENET_TIME_DIFFERENCE(enet_time_get(), peer->lastReceiveTime) < 500)
+                {
+                    const enet_uint32 floor = min(peer->packetThrottleLimit, ENET_PEER_PACKET_THROTTLE_SCALE/4U);
+                    peer->packetThrottle = max(peer->packetThrottle, floor);
+                }
+            }
             if (enet_peer_send(peer, ENET_CHANNEL_RELIABLE, packet) < 0) {
                 ERRORLOG("Failed to queue reliable network packet for user %d", destination);
                 break;
@@ -1636,6 +1651,52 @@ int enet_user_link(int user, int *rtt_ms, int *loss_permille)
         return 0;
     }
     return -1;
+}
+
+int enet_protect_turn(int user, size_t bytes, uint32_t *retries)
+{
+    struct Protection {
+        uint32_t connection, epoch, lost, retries, loss_time, refill, credit;
+    };
+    static Protection links[MAX_NET_CONNECTIONS];
+    *retries = 0;
+    if (!host || client_peer || user <= SERVER_ID || user >= MAX_NET_CONNECTIONS)
+        return 0;
+    for (size_t i = 0; i < host->peerCount; ++i) {
+        ENetPeer *peer = &host->peers[i];
+        if (peer->state != ENET_PEER_STATE_CONNECTED || (int)reinterpret_cast<ptrdiff_t>(peer->data) != user)
+            continue;
+        Protection &p = links[user];
+        const uint32_t now = enet_time_get();
+        if (p.connection != peer->connectID)
+            p = {peer->connectID, peer->packetLossEpoch, peer->packetsLost, 0, 0, now, 8192};
+        // packetsLost resets each loss epoch. Respond on the first timeout
+        // instead of waiting for the smoothed loss percentage to round up.
+        if (p.epoch != peer->packetLossEpoch) {
+            p.epoch = peer->packetLossEpoch;
+            p.lost = 0;
+        }
+        if (peer->packetsLost > p.lost) {
+            p.loss_time = now;
+            p.retries += peer->packetsLost - p.lost;
+        }
+        *retries = p.retries;
+        p.lost = peer->packetsLost;
+        const uint32_t elapsed = min(now - p.refill, 1000U);
+        p.credit = min(8192U, p.credit + 40U*elapsed);
+        p.refill = now;
+        // Do not put optional traffic ahead of mandatory queued fragments.
+        if (bytes > p.credit || bytes > 4U*(peer->mtu - 32U) ||
+            !enet_list_empty(&peer->outgoingSendReliableCommands))
+            return 0;
+        const bool recent = p.retries && now-p.loss_time < 8000;
+        const bool variable = peer->roundTripTime >= 80 && peer->roundTripTimeVariance >= 10;
+        if (!recent && !variable)
+            return 0;
+        p.credit -= (uint32_t)bytes;
+        return 1;
+    }
+    return 0;
 }
 
 int enet_user_address(int user, char *buf, size_t len)
