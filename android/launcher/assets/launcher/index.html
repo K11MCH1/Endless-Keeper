@@ -47,6 +47,19 @@
 
     <div class="card" id="versionCard">
       <h2>Game version</h2>
+      <div class="field branch-row">
+        <label for="ekBranch">Branch</label>
+        <select id="ekBranch"><option>Beta</option><option>Alpha</option></select>
+      </div>
+      <div class="field branch-row">
+        <label for="ekBuild">Build</label>
+        <select id="ekBuild"></select>
+      </div>
+      <div class="row-buttons">
+        <button class="btn" id="branchRefresh">Check builds</button>
+        <button class="btn primary" id="branchSwitch" disabled>Switch build</button>
+      </div>
+      <p id="branchStatus" aria-live="polite">Use the same build as the world host.</p>
       <dl class="facts" id="versionFacts"></dl>
       <p class="warnbox hidden" id="versionWarn"></p>
       <div class="row-buttons">

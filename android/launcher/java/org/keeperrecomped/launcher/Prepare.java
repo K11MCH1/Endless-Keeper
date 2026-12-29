@@ -295,7 +295,7 @@ final class Prepare {
 
         // "Build": the engine for exactly this KeeperFX version, compiled on the phone.
         // The game data is ready either way; a failed build leaves the previous engine.
-        if (Toolchain.available(ctx) && !engineMatches(ctx, State.load(ctx))) {
+        if (!state.has("branch_engine") && Toolchain.available(ctx) && !engineMatches(ctx, state)) {
             try {
                 buildEngineStep(76, 100);
             } catch (Cancelled e) {
@@ -322,10 +322,9 @@ final class Prepare {
 
     /** The engine the game will load: phone-built for a KeeperFX version, or the one inside the app. */
     static JSONObject activeEngine(JSONObject state) {
-        JSONObject engine = state.optJSONObject("engine");
-        if (engine != null && new File(engine.optString("lib")).isFile())
-            return engine;
-        return null;
+        if (state.optBoolean("use_bundled")) return null;
+        if (state.has("endless_build")) return state.optJSONObject("branch_engine");
+        return EndlessBranches.local(state);
     }
 
     static boolean engineMatches(Context c, JSONObject state) {
@@ -340,8 +339,9 @@ final class Prepare {
 
     /** The phone-built engine predates this app's Android engine code (an app update): rebuild it. */
     static boolean kitChanged(Context c, JSONObject engine) {
+        if (engine == null || "branch".equals(engine.optString("source"))) return false;
         String kit = Toolchain.kitId(c);
-        return engine != null && !kit.isEmpty() && !kit.equals(engine.optString("kit_id"));
+        return !kit.isEmpty() && !kit.equals(engine.optString("kit_id"));
     }
 
     /** Build task ("Rebuild game"): compile the engine for the installed KeeperFX data. */
@@ -706,18 +706,22 @@ final class Prepare {
      * endless-keeper-1_4_0-11.2-Alpha-patch.zip (the .7z until 1.4.0-15). Null for a build that is no release (a dev build).
      */
     static String[] endlessPatch(Context c) {
+        JSONObject state = State.load(c);
+        String version = EndlessBranches.selected(c, state);
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("^(\\d+)\\.(\\d+)\\.(\\d+)-(\\d+(?:\\.\\d+)?) ([A-Za-z]+)$").matcher(appVersion(c));
+                .compile("^(\\d+)\\.(\\d+)\\.(\\d+)-(\\d+(?:\\.\\d+)?) ([A-Za-z]+)$").matcher(version);
         if (!m.matches())
             return null;
         String base = m.group(1) + "." + m.group(2) + "." + m.group(3);
-        return new String[]{"v" + base + "-" + m.group(4) + "-" + m.group(5).toLowerCase(Locale.ROOT),
+        String tag = "v" + base + "-" + m.group(4) + "-" + m.group(5).toLowerCase(Locale.ROOT);
+        if (m.group(5).equals("Alpha") && m.group(4).startsWith("41.")) tag = "alpha-builds";
+        return new String[]{state.optString("branch_tag", tag),
                 "endless-keeper-" + base.replace('.', '_') + "-" + m.group(4) + "-" + m.group(5) + "-patch.zip"};
     }
 
     /** What the installed Endless Keeper files were put in for: this app's version over this KeeperFX data. */
     static String endlessSignature(Context c, JSONObject state) {
-        return appVersion(c) + "|" + state.optString("kfx_version") + "|" + state.optString("alpha_version");
+        return EndlessBranches.selected(c, state) + "|" + state.optString("kfx_version") + "|" + state.optString("alpha_version");
     }
 
     /** True when the game folder has this app version's Endless Keeper files (or the app is a dev build). */
@@ -726,7 +730,7 @@ final class Prepare {
             return true;
         File kfx = Paths.kfx(c);
         JSONObject state = State.load(c);
-        return endlessSignature(c, state).equals(state.optString("endless_files"))
+        return !state.optBoolean("branch_incomplete") && endlessSignature(c, state).equals(state.optString("endless_files"))
                 && new File(kfx, "levels/endless.cfg").isFile() && new File(kfx, "levels/endless/map00001.lif").isFile();
     }
 
@@ -744,7 +748,7 @@ final class Prepare {
         boolean have = new File(kfx, "levels/endless.cfg").isFile();
         File archive = new File(Paths.downloads(ctx), patch[1]);
         int mid = from + (to - from) * 2 / 3;
-        step(from, mid, "Downloading Endless Keeper " + appVersion(ctx) + " files");
+        step(from, mid, "Downloading Endless Keeper " + EndlessBranches.selected(ctx, State.load(ctx)) + " files");
         try {
             Net.download(ENDLESS_RELEASES + patch[0] + "/" + patch[1], archive, -1, (done, total) -> {
                 emit(total > 0 ? (double) done / total : 0, mb(done) + " / " + (total > 0 ? mb(total) : "?"));
@@ -759,10 +763,11 @@ final class Prepare {
             throw new IOException("Cannot download Endless Keeper's files (" + patch[1] + "): " + e.getMessage()
                     + ". Endless Mode needs them: check the connection and tap Update.");
         }
-        step(mid, to, "Installing Endless Keeper " + appVersion(ctx) + " files");
+        step(mid, to, "Installing Endless Keeper " + EndlessBranches.selected(ctx, State.load(ctx)) + " files");
         dropAlpha();
         extractZip(archive, kfx);
         State.put(ctx, "endless_files", endlessSignature(ctx, State.load(ctx)));
+        State.put(ctx, "branch_incomplete", false);
         AppLog.i("Endless Keeper files installed: " + patch[1]);
         discard(archive);
     }
@@ -780,6 +785,64 @@ final class Prepare {
         syncClassic(ctx);
         base = 100; span = 0; label = "Ready";
         emit(1, null);
+    }
+
+    private File branchFile(JSONObject build, String kind, int from, int to) throws Exception {
+        String name = build.getString(kind);
+        File f = new File(Paths.downloads(ctx), name);
+        step(from, to, "Downloading " + name);
+        String expected = build.getString(kind + "Hash");
+        if (!f.isFile() || !expected.equals("sha256:" + sha256(f))) {
+            if (f.exists() && !f.delete()) throw new IOException("Cannot replace " + name);
+            Net.download(ENDLESS_RELEASES + build.getString("tag") + "/" + name, f, -1, (done, total) -> {
+                emit(total > 0 ? (double)done/total : 0, mb(done));
+                return !cancelled;
+            });
+        }
+        check();
+        if (!expected.equals("sha256:" + sha256(f))) throw new IOException("Download did not verify. Retry " + name);
+        return f;
+    }
+
+    void switchBranch(String choice) throws Exception {
+        task = "branch";
+        JSONObject state = State.load(ctx);
+        String bundled = appVersion(ctx);
+        boolean local = "local".equals(choice), builtin = "builtin".equals(choice);
+        String version = (local || builtin) ? bundled : choice;
+        JSONObject engine = null, build = null;
+        if (local && EndlessBranches.local(state) == null) throw new IOException("Local engine missing.");
+        if ((!local && !builtin) || !version.equals(EndlessBranches.selected(ctx, state)) || !endlessCurrent(ctx)) {
+            step(0,5,"Checking Android builds");
+            build = EndlessBranches.lookup(version);
+            if (!local && !builtin) {
+                File apk = branchFile(build, "apk", 5, 43);
+                File lib = EndlessBranches.engine(ctx, apk, version);
+                discard(apk);
+                engine = new JSONObject().put("lib",lib.getAbsolutePath()).put("label",build.getString("label"))
+                        .put("source","branch").put("for",dataVersion(state));
+            }
+            File patch = branchFile(build, "patch", 43, 79);
+            step(79,98,"Installing " + version);
+            // Mark data incomplete first. A cancelled extraction must be repaired before Play.
+            State.put(ctx,"branch_incomplete",true);
+            extractZip(patch, Paths.kfx(ctx));
+            fromTemplates(Paths.kfx(ctx));
+            ConfigWriter.write(Paths.kfx(ctx), settings);
+            syncClassic(ctx);
+            discard(patch);
+        }
+        state = State.load(ctx);
+        state.remove("branch_incomplete");
+        state.remove("branch_engine");
+        state.remove("endless_build");
+        state.remove("branch_tag");
+        state.put("use_bundled", builtin);
+        if (engine != null) state.put("endless_build",version).put("branch_engine",engine).put("branch_tag",build.getString("tag"));
+        state.put("endless_files",endlessSignature(ctx,state));
+        State.save(ctx,state);
+        base = 100; span = 0; label = "Ready";
+        emit(1,null);
     }
 
     // ---- the creator's set pieces (2026-11-25) ----

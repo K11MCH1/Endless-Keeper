@@ -92,6 +92,8 @@ public final class PrepareService extends Service {
         try {
             if ("update".equals(kind)) {
                 prepare.update();
+            } else if ("branch".equals(kind)) {
+                prepare.switchBranch(task.getStringExtra(EXTRA_VERSION));
             } else if ("endless".equals(kind)) {
                 prepare.endless();
             } else if ("setpieces".equals(kind)) {

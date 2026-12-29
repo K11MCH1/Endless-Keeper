@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'The release whose APK is replaced (e.g. v1.4.0-15-alpha)'
+        description: 'Release tag, or alpha-builds on the same commit as its PC build'
         type: string
         required: true
 
@@ -29,6 +29,23 @@ jobs:
         id: version
         run: |
           set -euo pipefail
+          if [[ "$TAG" == alpha-builds ]]; then
+            # Only pair a signed mobile engine with a PC build of this exact commit.
+            label=$(gh release view alpha-builds --json assets --jq \
+              ".assets[] | select((.name | endswith(\"-Alpha-patch.zip\")) and ((.label // \"\") | endswith(\"($GITHUB_SHA)\"))) | .name" | tail -1)
+            [[ "$label" =~ ^endless-keeper-([0-9]+)_([0-9]+)_([0-9]+)-(41\.[0-9]+)-Alpha-patch\.zip$ ]] ||
+              { echo 'No PC Alpha patch published for this commit'; exit 1; }
+            base="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+            number=${BASH_REMATCH[4]}
+            {
+              echo "release=$number"
+              echo "stage=Alpha"
+              echo "name=$base-$number Alpha"
+              echo "code=$(( $(date +%s) / 60 ))"
+              echo "file=EndlessKeeper-${base//./_}-$number-Alpha.apk"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)(\.([0-9]))?-([a-z]+)$ ]] || { echo "not a release tag: $TAG"; exit 1; }
           gh release view "$TAG" --json tagName > /dev/null
           major=${BASH_REMATCH[1]}; minor=${BASH_REMATCH[2]}; rel=${BASH_REMATCH[3]}; n=${BASH_REMATCH[4]}
@@ -53,4 +70,9 @@ jobs:
           keystore-password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           require-key: 'true'
       - name: Replace the release's APK
-        run: gh release upload "$TAG" "apk/${{ steps.version.outputs.file }}" --clobber
+        run: |
+          if [[ "$TAG" == alpha-builds ]]; then
+            gh release upload "$TAG" "apk/${{ steps.version.outputs.file }}#${{ steps.version.outputs.file }} ($GITHUB_SHA)"
+          else
+            gh release upload "$TAG" "apk/${{ steps.version.outputs.file }}" --clobber
+          fi
