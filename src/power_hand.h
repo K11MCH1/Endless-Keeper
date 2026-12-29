@@ -58,6 +58,7 @@ TbBool power_hand_is_empty(const struct PlayerInfo *player);
 TbBool power_hand_is_hovering(NetUserId user);
 TbBool power_hand_is_full(const struct PlayerInfo *player);
 struct Thing *get_first_thing_in_power_hand(const struct PlayerInfo *player);
+void draw_hellhound_hands(void);
 void draw_power_hand(void);
 void clear_things_in_hand(struct PlayerInfo *player);
 TbResult use_power_hand(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y, unsigned short tng_idx);

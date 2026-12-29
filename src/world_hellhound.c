@@ -54,11 +54,11 @@ static TbBool valid_user(NetUserId u)
     return u > SERVER_ID && u < MAX_NET_USERS;
 }
 
-/* Keep the chosen roles intact. A vacant job follows its partner first.
+/* Keep the chosen roles intact. A vacant role follows its partner first.
  * When both roles of a pair are vacant, split them between the other pair. */
 TbBool hh_has_role(NetUserId u, enum HhRole role)
 {
-    if (!valid_user(u) || MEMBERS[u].state != HH_Playing)
+    if (role == HH_Any || !valid_user(u) || MEMBERS[u].state != HH_Playing)
         return true;
     const struct HellhoundMember *me = &MEMBERS[u];
     if (me->role == HH_KEEPER || me->role == role)
@@ -146,9 +146,50 @@ int hh_members(NetUserId leader, NetUserId *out)
     int n = 0;
     out[n++] = leader;
     for (NetUserId u = 1; u < MAX_NET_USERS && n < HH_TEAM; ++u)
-        if (u != leader && MEMBERS[u].leader == leader)
+        if (u != leader && MEMBERS[u].leader == leader && !MEMBERS[u].late)
             out[n++] = u;
     return n;
+}
+
+/* Votes, duties and chat count only seated players. The management list also
+ * includes saved offline seats and pending invitations. Never use display names as IDs. */
+TbBool hh_is_owner(NetUserId u)
+{
+    return valid_user(u) && MEMBERS[u].state == HH_Playing && MEMBERS[u].leader == u &&
+        !hh_guest(u) && get_net_user_player_number(u) == MEMBERS[u].home;
+}
+
+int hh_roster(NetUserId leader, struct HhSeat *seats)
+{
+    if (!valid_user(leader) || MEMBERS[leader].state != HH_Playing || MEMBERS[leader].leader != leader)
+        return 0;
+    const PlayerNumber dungeon = get_net_user_player_number(leader);
+    if (dungeon < 0 || dungeon >= PLAYERS_COUNT)
+        return 0;
+    int n = 0;
+    /* Owner first, then stable home order even when someone reconnects. */
+    for (int i = -1; i < PLAYERS_COUNT && n < HH_TEAM; ++i) {
+        if (i == dungeon) continue;
+        const PlayerNumber home = i < 0 ? dungeon : i;
+        if (game.hh_dungeon[home] != dungeon + 1) continue;
+        const NetUserId u = hh_home_user(home);
+        if (valid_user(u) && MEMBERS[u].leader == leader && MEMBERS[u].state == HH_Playing)
+            seats[n++] = (struct HhSeat){home, u, MEMBERS[u].chosen, HH_Playing};
+        else
+            seats[n++] = (struct HhSeat){home, 0, game.hh_role[home], HH_None};
+    }
+    for (NetUserId u = 1; u < MAX_NET_USERS && n < HH_TEAM; ++u)
+        if (MEMBERS[u].leader == leader && MEMBERS[u].late)
+            seats[n++] = (struct HhSeat){MEMBERS[u].home, u, MEMBERS[u].role, MEMBERS[u].state};
+    return n;
+}
+
+int hh_open_slots(NetUserId owner)
+{
+    if (!hh_is_owner(owner) || MEMBERS[owner].request)
+        return 0;
+    struct HhSeat seats[HH_TEAM];
+    return HH_TEAM - hh_roster(owner, seats);
 }
 
 TbBool hh_lobby_open(NetUserId user)
@@ -166,14 +207,14 @@ TbBool hh_lobby_open(NetUserId user)
 
 TbBool hh_in_team(NetUserId user)
 {
-    return valid_user(user) && (MEMBERS[user].state == HH_Playing || hh_lobby_open(user));
+    return valid_user(user) && !MEMBERS[user].late && (MEMBERS[user].state == HH_Playing || hh_lobby_open(user));
 }
 
 TbBool hh_can_start(NetUserId leader)
 {
     NetUserId group[HH_TEAM];
     const int n = hh_members(leader, group);
-    if (n < 2)
+    if (n < 2 || MEMBERS[leader].late)
         return false;
     unsigned roles = 0;
     for (int i = 0; i < n; ++i) {
@@ -193,6 +234,10 @@ static void switch_dungeon(NetUserId u, PlayerNumber p, NetUserId leader)
     struct UserState *s = get_user_state(u);
     delete_power_hand(u);
     const int light = s->cursor_light_idx;
+    const unsigned jumps = s->camera_jumps;
+    /* The host can change this user's seat before their already loaded
+       input runs later in this same turn. Its wrapped position is stale. */
+    game.packets[u] = (struct Packet){.turn = game.play_gameturn};
     UserPreferences prefs;
     memcpy(prefs, s->prefs, sizeof(prefs));
     const struct DungeonCamera camera = s->dungeon_camera;
@@ -200,6 +245,7 @@ static void switch_dungeon(NetUserId u, PlayerNumber p, NetUserId leader)
     s->player_id = p;
     s->reconnect_player_id = MEMBERS[u].home;
     s->cursor_light_idx = light;
+    s->camera_jumps = jumps;
     s->teleport_destination = 19;
     s->battleid = 1;
     memcpy(s->prefs, prefs, sizeof(prefs));
@@ -316,15 +362,40 @@ static void update_team(PlayerNumber p, uint32_t session)
         SYNCLOG("Hellhound: last online user %d is Keeper of dungeon %d", primary, (int)p);
 }
 
+static void cancel_candidates(NetUserId owner)
+{
+    for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+        if (MEMBERS[u].leader == owner && MEMBERS[u].late)
+            detach(u);
+}
+
+/* Use the camera jump channel, never the interpolated travel action. */
+static void home_jump(NetUserId user, PlayerNumber p)
+{
+    if (p < 0 || p >= PLAYERS_COUNT || get_net_user_player_number(user) != p) return;
+    game.packets[user] = (struct Packet){.turn = game.play_gameturn};
+    struct Thing *heart = find_players_dungeon_heart(p);
+    if (thing_exists(heart)) {
+        struct UserState *s = get_user_state(user);
+        s->dungeon_camera.x = heart->mappos.x.val;
+        s->dungeon_camera.y = heart->mappos.y.val;
+        user_camera_jump(user, CJmp_KeepZoom);
+    }
+}
+
 static void leave_play(NetUserId u, TbBool disconnected)
 {
     const struct HellhoundMember m = MEMBERS[u];
     const PlayerNumber p = get_net_user_player_number(u);
+    if (m.leader == u)
+        cancel_candidates(u);
     if (disconnected)
         remember_role(u);
     else
         hh_forget_home(m.home);
     detach(u);
+    if (!disconnected)
+        home_jump(u, m.home);
     if (p < 0 || p >= PLAYERS_COUNT)
         return;
     update_team(p, m.session);
@@ -368,7 +439,7 @@ void hh_rejoin(NetUserId u, PlayerNumber home)
     }
     const uint32_t session = leader ? MEMBERS[leader].session : next_session();
     MEMBERS[u] = (struct HellhoundMember){.session=session, .home=home, .state=HH_Playing,
-        .chosen=role, .role=role, .leader=leader ? leader : u, .ready=1};
+        .chosen=role, .role=role, .leader=leader ? leader : u, .ready=1, .syncing=1};
     if (home != p) {
         world_camera_remember_user(u);
         game.hh_keeper[u] = p + 1;
@@ -383,6 +454,10 @@ void hh_leave(NetUserId u)
 {
     if (!valid_user(u) || !MEMBERS[u].leader || netstate_is_client()) /* mp: server */
         return;
+    if (MEMBERS[u].late) {
+        detach(u);
+        return;
+    }
     if (MEMBERS[u].state == HH_Playing && hh_guest(u)) {
         leave_play(u, false);
         return;
@@ -391,11 +466,19 @@ void hh_leave(NetUserId u)
     NetUserId group[HH_TEAM];
     const int n = hh_members(leader, group);
     if (u == leader || n <= 2) {
-        if (MEMBERS[leader].state == HH_Playing)
+        const TbBool playing = MEMBERS[leader].state == HH_Playing;
+        if (playing) {
+            cancel_candidates(leader);
             hh_forget_home(MEMBERS[leader].home);
+            world_user_leaves_creature(leader);
+        }
         /* Guests return before the owner's primary connection is released. */
-        for (int i = n - 1; i >= 0; --i)
+        for (int i = n - 1; i >= 0; --i) {
+            const PlayerNumber home = MEMBERS[group[i]].home;
             detach(group[i]);
+            if (playing)
+                home_jump(group[i], home);
+        }
     } else {
         detach(u);
     }
@@ -414,12 +497,14 @@ static TbBool eligible(NetUserId u)
 
 static void invite(NetUserId leader, uint32_t targets)
 {
-    if (!eligible(leader))
+    const TbBool late = hh_is_owner(leader);
+    const int free_slots = late ? hh_open_slots(leader) : HH_GUESTS;
+    if (!free_slots || (!late && !eligible(leader)))
         return;
-    const uint32_t serial = next_session();
+    const uint32_t serial = late ? MEMBERS[leader].session : next_session();
     const uint32_t expires = game.play_gameturn + 60 * turns_per_second;
     int count = 0;
-    for (int i = 0; i < HH_GUESTS; ++i, targets >>= 8) {
+    for (int i = 0; i < HH_GUESTS && count < free_slots; ++i, targets >>= 8) {
         /* Each byte is a Social seat + 1. Resolve to a connection here,
          * never a name or an ID asserted by the sending client. */
         const int p = (int)(targets & 255u) - 1;
@@ -429,10 +514,10 @@ static void invite(NetUserId leader, uint32_t targets)
         if (u == leader || !eligible(u))
             continue;
         MEMBERS[u] = (struct HellhoundMember){.leader=leader, .session=serial, .home=p,
-            .state=HH_Invited, .expires=expires};
+            .state=HH_Invited, .expires=expires, .late=late};
         ++count;
     }
-    if (count) {
+    if (count && !late) {
         MEMBERS[leader] = (struct HellhoundMember){.leader=leader, .session=serial,
             .home=get_net_user_player_number(leader), .state=HH_Lobby};
         SYNCLOG("Hellhound: group %d invited %d", leader, count);
@@ -582,13 +667,65 @@ static void resolve_request(NetUserId leader)
         world_seat_respawn(p);
 }
 
+static TbBool late_role_free(NetUserId u, unsigned role)
+{
+    const NetUserId leader = MEMBERS[u].leader;
+    if (!hh_is_owner(leader) || MEMBERS[u].session != MEMBERS[leader].session || !role || role >= HH_KEEPER)
+        return false;
+    struct HhSeat seats[HH_TEAM];
+    const int n = hh_roster(leader, seats);
+    TbBool found = false;
+    for (int i = 0; i < n; ++i) {
+        if (seats[i].user == u) found = true;
+        else if (seats[i].role == role) return false;
+    }
+    return found;
+}
+
+static void seat_late_member(NetUserId u)
+{
+    struct HellhoundMember *m = &MEMBERS[u];
+    if (!late_role_free(u, m->role) || m->home != get_net_user_player_number(u) ||
+        game.hh_dungeon[m->home] || get_user_view_type(u) != PVT_DungeonTop ||
+        get_user_player(u)->victory_state != VicS_Undecided || get_user_player(m->leader)->victory_state != VicS_Undecided)
+        return;
+    const PlayerNumber dungeon = MEMBERS[m->leader].home;
+    world_camera_remember_user(u);
+    m->late = 0;
+    m->expires = 0;
+    m->state = HH_Playing;
+    m->chosen = m->role;
+    m->ready = 1;
+    game.hh_keeper[u] = dungeon + 1;
+    switch_dungeon(u, dungeon, m->leader);
+    remember_role(u);
+    update_team(dungeon, m->session);
+    SYNCLOG("Hellhound: late user %d joined Keeper %d with role %d", u, (int)dungeon, m->role);
+}
+
+static void remove_member(NetUserId u, uint32_t key)
+{
+    if (!hh_is_owner(u)) return;
+    struct HhSeat seats[HH_TEAM];
+    const int n = hh_roster(u, seats);
+    for (int i = 0; i < n; ++i) {
+        const struct HhSeat s = seats[i];
+        if (s.home == MEMBERS[u].home || key != ((uint32_t)(s.home+1) | ((uint32_t)s.user << 8))) continue;
+        if (s.user) hh_leave(s.user);
+        else hh_forget_home(s.home);
+        return;
+    }
+}
+
 void hh_packet(NetUserId u, uint32_t command, uint32_t value)
 {
     if (!valid_user(u))
         return;
     const unsigned action = command & 255u;
     if (action == HH_Invite) {
-        invite(u, value);
+        if (MEMBERS[u].state == HH_None ? !(command >> 8) :
+            (hh_is_owner(u) && (command >> 8) == MEMBERS[u].session))
+            invite(u, value);
         return;
     }
     struct HellhoundMember *m = &MEMBERS[u];
@@ -599,8 +736,8 @@ void hh_packet(NetUserId u, uint32_t command, uint32_t value)
         return;
     }
     if (m->state == HH_Playing) {
-        if (action >= HH_Ask)
-            hh_order_packet(u, action, value);
+        if (action == HH_Remove)
+            remove_member(u, value);
         else
             answer_request(u, action, value);
         return;
@@ -608,12 +745,19 @@ void hh_packet(NetUserId u, uint32_t command, uint32_t value)
     if (m->state == HH_Invited && action == HH_Accept && get_user_view_type(u) == PVT_DungeonTop &&
         (int32_t)(game.play_gameturn - m->expires) < 0) {
         m->state = HH_Lobby;
-        m->expires = 0;
+        m->expires = m->late ? game.play_gameturn + 60 * turns_per_second : 0;
         SYNCLOG("Hellhound: user %d accepted group %d", u, m->leader);
         return;
     }
     if (!hh_lobby_open(u))
         return;
+    if (m->late) {
+        if ((int32_t)(game.play_gameturn - m->expires) >= 0) return;
+        if (action == HH_Select && late_role_free(u, value)) m->role = value;
+        if (action == HH_Clear) m->role = 0;
+        if (action == HH_Ready) seat_late_member(u);
+        return;
+    }
     switch (action) {
     case HH_Select:
         if (m->ready || value == 0 || value >= HH_KEEPER)
@@ -646,8 +790,10 @@ void hh_turn(void)
         const struct HellhoundMember *m = &MEMBERS[u];
         if (!m->leader)
             continue;
-        if (m->state == HH_Playing)
-            hh_update_orders(u);
+        if (m->denied_role && (int32_t)(m->denied_until - game.play_gameturn) <= 0)
+            MEMBERS[u].denied_role = HH_Any;
+        if (m->alert.kind && (int32_t)(m->alert.until - game.play_gameturn) <= 0)
+            MEMBERS[u].alert = (struct HhSignal){0};
         if (m->carrier) {
             /* Death, a scripted removal or a cancelled transition can bypass
                both normal releases. Do not attach a future creature by index. */
@@ -660,7 +806,7 @@ void hh_turn(void)
         }
         if (!user_present(u))
             hh_disconnect(u);
-        else if ((m->state == HH_Invited && (int32_t)(game.play_gameturn - m->expires) >= 0) ||
+        else if (((m->state == HH_Invited || m->late) && (int32_t)(game.play_gameturn - m->expires) >= 0) ||
             (get_user_player(u)->victory_state != VicS_Undecided &&
              !(m->state == HH_Playing && get_user_player(u)->victory_state == VicS_LostLevel)))
             hh_leave(u);

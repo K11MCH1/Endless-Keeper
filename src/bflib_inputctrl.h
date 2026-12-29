@@ -52,6 +52,7 @@ extern unsigned char last_used_input_device;
 /******************************************************************************/
 TbBool LbPollInputs(void);
 TbBool LbIsActive(void);
+TbBool LbTakeLeftAltTap(TbBool enabled);
 TbBool LbIsMouseActive(void);
 TbBool LbIsTextInputActive(void);
 void LbStartTextInput(void);

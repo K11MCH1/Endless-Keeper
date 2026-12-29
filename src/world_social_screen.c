@@ -75,6 +75,7 @@
 #include "bflib_guibtns.h"
 #include "bflib_sound.h"
 #include "config_sounds.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 #define SS_ROWS_MAX (PLAYERS_MAX + WORLD_SOCIAL_SEEN + 64)
@@ -124,6 +125,7 @@ static struct {
     TbBool inviting;
     PlayerNumber targets[HH_GUESTS];
     int ntargets;
+    uint32_t invite_session;
     /* the list */
     struct SsRow rows[SS_ROWS_MAX];
     int nrows;
@@ -352,6 +354,16 @@ void world_social_screen_show(void)
     }
 }
 
+void world_social_screen_invite(void)
+{
+    if (!hh_open_slots(get_local_user())) return;
+    world_social_screen_show();
+    ss.inviting = true;
+    ss.invite_session = game.hh_members[get_local_user()].session;
+    ss.ntargets = 0;
+    ss.selected = -1;
+}
+
 void world_social_screen_close(void)
 {
     if (!ss.open)
@@ -508,8 +520,14 @@ static const struct HellhoundMember *ss_group(void)
     return me > 0 && me < MAX_NET_USERS && game.hh_members[me].leader ? &game.hh_members[me] : NULL;
 }
 
+static int ss_invite_limit(void)
+{
+    return ss.invite_session ? hh_open_slots(get_local_user()) : HH_GUESTS;
+}
+
 static const char *ss_invite_label(void)
 {
+    if (ss.inviting && ss.invite_session) return world_text("Cancel");
     const struct HellhoundMember *group = ss_group();
     if (group)
         return world_text(group->state == HH_Playing ? "Hellhound Mode" : "Cancel invitations");
@@ -541,6 +559,13 @@ static TbBool ss_selected(const struct SsRow *row)
 
 static void ss_layout(void)
 {
+    if (ss.inviting && ss.invite_session) {
+        if (!ss_group() || ss_group()->session != ss.invite_session || !hh_is_owner(get_local_user())) {
+            ss.inviting = false;
+            ss.ntargets = 0;
+        }
+        ss.ntargets = min(ss.ntargets, ss_invite_limit());
+    }
     for (int i = ss.ntargets - 1; i >= 0; --i)
         if (!ss_can_invite(ss.targets[i]))
             ss.targets[i] = ss.targets[--ss.ntargets];
@@ -864,6 +889,7 @@ static void ss_menu_click(int item)
     }
     if (item == SsI_Trade)
     {
+        if (!hh_try_local(HH_Overseer)) return;
         if (r->self || r->fake || (r->online <= 0))
         {
             ss_snd(false);
@@ -1200,7 +1226,7 @@ static void ss_paint_live(struct UiCanvas *c, const struct UmStyle *st, int mx, 
         (!modal && ss_in(ss.invite, mx, my) ? UmS_Hot : UmS_Normal), 18.0f * u, ss_invite_label());
     if (ss.ntargets) {
         char label[64];
-        snprintf(label, sizeof(label), "%s (%d/%d)", world_text("Confirm"), ss.ntargets, HH_GUESTS);
+        snprintf(label, sizeof(label), "%s (%d/%d)", world_text("Confirm"), ss.ntargets, ss_invite_limit());
         um_button(c, st, ss.confirm[0], ss.confirm[1], ss.confirm[2], ss.confirm[3], UmB_Primary,
             !modal && ss_in(ss.confirm, mx, my) ? UmS_Hot : UmS_Normal, 17.0f * u, label);
     }
@@ -1280,7 +1306,7 @@ static void ss_paint_menu(struct UiCanvas *c, const struct UmStyle *st, float ox
     TbBool fr_on = false;
     const char *fr = world_text(ss_friend_label(&fr_on));
     const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Trade"), world_text("Profile")};
-    const TbBool trade_on = human && !self && (r != NULL) && (r->online > 0);
+    const TbBool trade_on = hh_local_allows(HH_Overseer) && human && !self && (r != NULL) && (r->online > 0);
     const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, trade_on || fake, human};
     for (int i = 0; i < SS_MENU_ITEMS; i++)
     {
@@ -1771,7 +1797,7 @@ static void ssc_draw_menu(int mx, int my, unsigned long now)
     TbBool fr_on = false;
     const char *fr = world_text(ss_friend_label(&fr_on));
     const char *labels[SS_MENU_ITEMS] = {world_text("Send Message"), fr, world_text("Trade"), world_text("Profile")};
-    const TbBool trade_on = human && !self && (r != NULL) && (r->online > 0);
+    const TbBool trade_on = hh_local_allows(HH_Overseer) && human && !self && (r != NULL) && (r->online > 0);
     const TbBool on[SS_MENU_ITEMS] = {(human && !self) || fake, (human && !self && fr_on) || fake, trade_on || fake, human};
     const int cap = ssc_plain(15.0f);
     for (int i = 0; i < SS_MENU_ITEMS; i++)
@@ -2179,6 +2205,13 @@ static void ss_toggle_click(void)
 
 static void ss_invite_click(void)
 {
+    if (ss.inviting && ss.invite_session) {
+        ss.inviting = false;
+        ss.ntargets = 0;
+        hh_ui_team();
+        return;
+    }
+    ss.invite_session = 0;
     const struct HellhoundMember *group = ss_group();
     if (group && group->state == HH_Playing) {
         hh_ui_team();
@@ -2202,7 +2235,7 @@ static void ss_invite_toggle(const struct SsRow *r)
     const int i = ss_target(r->seat);
     if (i >= 0)
         ss.targets[i] = ss.targets[--ss.ntargets];
-    else if (ss.ntargets < HH_GUESTS)
+    else if (ss.ntargets < ss_invite_limit())
         ss.targets[ss.ntargets++] = r->seat;
     else {
         ss_snd(false);
@@ -2218,7 +2251,8 @@ static void ss_confirm(void)
         uint32_t targets = 0;
         for (int i = 0; i < ss.ntargets; ++i)
             targets |= (uint32_t)(ss.targets[i] + 1) << (i * 8);
-        set_packet_action(get_local_packet(), PckA_Hellhound, HH_Invite, targets, 0, 0);
+        set_packet_action(get_local_packet(), PckA_Hellhound, HH_Invite | (ss.invite_session << 8), targets, 0, 0);
+        if (ss.invite_session) hh_ui_team();
     }
     ss.inviting = false;
     ss.ntargets = 0;
@@ -2592,7 +2626,19 @@ void world_social_screen_turn(void)
     if (test && test[0] && test[1] == 's' && test[2] >= '1' && test[2] <= '0' + HH_GUESTS) {
         static long picked = -1;
         const int want = test[2] - '0';
-        if (picked < 0 && t > 80 && get_local_view_type() == PVT_DungeonTop) {
+        if (picked == 0 && strchr(test+3, 'l') && hh_open_slots(get_local_user()) && !ss.inviting) {
+            ss_build_rows();
+            for (int i = 0; i < ss.nrows; ++i)
+                if (ss.rows[i].human && ss_can_invite(ss.rows[i].seat)) {
+                    world_social_screen_invite();
+                    ss_invite_toggle(&ss.rows[i]);
+                    ss_confirm();
+                    SYNCLOG("Hellhound test: owner sent a late invitation");
+                    picked = -2;
+                    break;
+                }
+        }
+        if (picked == -1 && t > 80 && get_local_view_type() == PVT_DungeonTop) {
             ss_build_rows();
             int n = 0;
             for (int i = 0; i < ss.nrows; ++i)

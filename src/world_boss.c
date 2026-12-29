@@ -168,6 +168,7 @@
 #include "replay.h"
 #include "world_rules.h"
 #include "world_game_rules.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 #define WB_EVERY_DEFAULT (24L * 60 * 60 * 20)  /* turns between two fights: 24 hours of game time */
@@ -4475,7 +4476,7 @@ static TbBool wb_can_select(int kind)
 {
     if (kind == WB_ABYSS && !wb_keep_installed())
         return false;
-    return wb_strip_clickable() && kind >= 0 && kind < min(WORLD_BOSS_COUNT,world_circles_local_breached()) && !game.world_boss_cooldown[kind] &&
+    return hh_local_allows(HH_Warlord) && wb_strip_clickable() && kind >= 0 && kind < min(WORLD_BOSS_COUNT,world_circles_local_breached()) && !game.world_boss_cooldown[kind] &&
         (!wb_list_count() || game.world_boss_kind == kind);
 }
 
@@ -4851,7 +4852,7 @@ static void wb_flat_button(struct GuiButton *gbtn)
         const TbBool ready = wb_i_am_ready();
         /* Ready is greyed out, and does nothing, while nothing is ticked; a keeper who is ready has its team (the
            list is not changed until it is not ready any more) */
-        const TbBool dull = ((row == 100) && !ready && ((ticked == 0) || wb_leaving)) ||
+        const TbBool dull = ((row == 100 || row == 105) && !hh_local_allows(HH_Warlord)) || ((row == 100) && !ready && ((ticked == 0) || wb_leaving)) ||
             ((row == 105) && ((wb_list_n == 0) || ready || wb_leaving));
         const char *text = (row == 100) ? (ready ? world_text("Unready") : world_text("Ready")) :
             (row == 101) ? (ready ? world_text("Close") : world_text("Cancel")) :
@@ -5299,6 +5300,7 @@ static void wb_tip_draw(struct GuiButton *gbtn)
 
 static void wb_row_click(struct GuiButton *gbtn)
 {
+    if (!hh_try_local(HH_Warlord)) return;
     if (wb_role_take_click())
         return;
     const int e = wb_row_entry((int)gbtn->content.lval);
@@ -5333,6 +5335,7 @@ static void wb_row_maintain(struct GuiButton *gbtn)
  *  five ticked it reads "Select none" and unticks them all. In single player it is "Select all". */
 static void wb_all_click(struct GuiButton *gbtn)
 {
+    if (!hh_try_local(HH_Warlord)) return;
     (void)gbtn;
     if (wb_role_take_click())
         return;
@@ -5456,6 +5459,7 @@ static void wb_pump_join(void)
  *  last keeper the event counts on is ready (or three minutes after the first was). */
 static void wb_fight_click(struct GuiButton *gbtn)
 {
+    if (!hh_try_local(HH_Warlord)) return;
     (void)gbtn;
     if (wb_role_take_click())
         return; /* (the list lay over the button, or the click closed it) */
@@ -5871,8 +5875,8 @@ static void wbm_paint(struct GuiMenu *gmnu)
     #define WS(v) ((v) * u)
     const int ticked = wb_ticked(), limit = wb_team_limit(), need = wb_need();
     const TbBool ready = wb_i_am_ready();
-    const TbBool dull_ready = !ready && ((ticked < need) || wb_leaving);
-    const TbBool dull_select = (wb_list_n == 0) || ready || wb_leaving;
+    const TbBool dull_ready = !hh_local_allows(HH_Warlord) || (!ready && ((ticked < need) || wb_leaving));
+    const TbBool dull_select = !hh_local_allows(HH_Warlord) || (wb_list_n == 0) || ready || wb_leaving;
     char count[112], ready_text[160];
     if (wb_list_n == 0)
         snprintf(count, sizeof(count), "%s", world_text("No creatures to send"));

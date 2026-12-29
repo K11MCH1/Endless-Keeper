@@ -4269,6 +4269,15 @@ TbBool netstate_server_input_seen(NetUserId user)
     return (user > SERVER_ID) && (user < MAX_NET_USERS) && (next_input_seq[user] > 0);
 }
 
+/* Thin inputs do not run lockstep checksums. Echo the live team session in
+ * that field to discard old cursor, camera and action packets across a seat
+ * change. This is a freshness check, never used to grant permissions. */
+static TbBigChecksum input_team_session(NetUserId u)
+{
+    const struct HellhoundMember *m = &game.hh_members[u];
+    return m->state == HH_Playing ? m->session : 0;
+}
+
 void netstate_server_take_input(NetUserId user, struct Packet *out)
 {
     const GameTurn turn = game.play_gameturn;
@@ -4319,6 +4328,10 @@ void netstate_server_take_input(NetUserId user, struct Packet *out)
             break;
         }
         next_input_seq[user] = best->turn + 1;
+        if (best->checksum != input_team_session(user))
+            continue;
+        /* The returning client has actually seen its new seat. */
+        game.hh_members[user].syncing = 0;
         if (later && !packet_has_event(best))
         {
             if (builtin_server_child() && builtin_server_direct_log_on())
@@ -4337,6 +4350,11 @@ void netstate_server_take_input(NetUserId user, struct Packet *out)
         return;
     }
     /* nothing new: the user keeps still (movement goes on for half a second, to ride out jitter) */
+    if (last_input[user].checksum != input_team_session(user)) {
+        memset(out, 0, sizeof(*out));
+        out->turn = turn;
+        return;
+    }
     const TbBool had_camera = packet_action_has_camera_position((enum TbPacketAction)last_input[user].action);
     *out = last_input[user];
     out->action = PckA_None;
@@ -5693,6 +5711,7 @@ void netstate_client_send_input(void)
     struct Packet *pckt = get_local_packet();
     world_hand_predict_input(pckt); /* the Hand picks up and drops at once on this screen (world_hand_predict.c) */
     pckt->turn = ++input_seq;
+    pckt->checksum = input_team_session(netstate.my_id);
     store_packet_history(netstate.my_id, pckt);
     client_last_input = *pckt;
     client_last_input_valid = true;

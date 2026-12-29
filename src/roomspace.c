@@ -1170,7 +1170,7 @@ void keeper_start_roomspace(NetUserId user, const struct RoomSpace *roomspace, R
 {
     struct PlayerInfo *player = get_user_player(user);
     struct RoomSpace *job = user_build_queue(user);
-    if (!hh_require_job(user, Hj_Build, NULL) || job->is_active) {
+    if (!hh_require_role(user, HH_Architect) || job->is_active) {
         return;
     }
     *job = *roomspace;

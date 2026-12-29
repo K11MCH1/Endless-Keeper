@@ -70,6 +70,7 @@
 #include "local_camera.h"
 #include "observer.h"
 #include "world_colours.h"
+#include "light_data.h"
 #include "world_stream.h"
 #include "world_misdeeds.h"
 #include "world_attract.h"
@@ -78,6 +79,7 @@
 #include "world_seek.h"
 #include "world_keepsake.h"
 #include "world_hand.h"
+#include "world_hellhound.h"
 #include "world_migrate.h"
 #include "world_rivals.h"
 #include "world_reaper.h"
@@ -810,6 +812,38 @@ static TbBool draw_power_hand_predicted(const struct PlayerInfo *player, const s
             hand.anim_sprite, 0, hand.current_frame, size, RendererGetDrawFlags());
     draw_mini_things_in_hand(cursor_x+scale_ui_value(60*global_hand_scale), cursor_y);
     return true;
+}
+
+/* Each seat has its own verified cursor light even on one shared Keeper. */
+void draw_hellhound_hands(void)
+{
+    const NetUserId self = get_local_user();
+    if (!hh_in_team(self) || game.hh_members[self].state != HH_Playing ||
+        get_local_view_type() != PVT_DungeonTop || game.small_map_state == 2 || hh_ui_open()) return;
+    const struct PlayerInfo *p = get_player(my_player_number);
+    if (p->hand_idx >= NUM_VARIANTS) return;
+    const struct PowerHandConfigStats *skin = &game.conf.power_hand_conf.pwrhnd_cfg_stats[p->hand_idx];
+    for (NetUserId user=1; user<MAX_NET_USERS; ++user) {
+        const struct UserState *u = get_user_state(user);
+        const struct HellhoundMember *m = &game.hh_members[user];
+        if (user == self || m->state != HH_Playing || m->session != game.hh_members[self].session ||
+            u->player_id != my_player_number || u->view_type != PVT_DungeonTop || !u->mouse_on_map ||
+            !light_is_light_allocated(u->cursor_light_idx)) continue;
+        const struct Light *light = &game.lish.lights[u->cursor_light_idx];
+        if (!(light->flags & LgtF_CanTurnOff) || !(light->flags & LgtF_NeverCached)) continue;
+        struct Coord3d pos = light->mappos;
+        int32_t x,y;
+        if (!map_to_screen(&pos,&x,&y)) continue;
+        const int pose = u->hand_animationId >= 0 && u->hand_animationId < NUM_ANIMS_PER_VARIANT ?
+            u->hand_animationId : HndA_Hover;
+        const int anim = skin->anim_idx[pose], frames = keepersprite_frames(anim);
+        if (!frames) continue;
+        const int size = scale_ui_value(40);
+        const int frame = pose==HndA_Hold ? frames-1 : (get_gameturn()/4)%frames;
+        const int sx = x+size, sy = y+(pose==HndA_Hold ? size/10 : size*5/8);
+        RendererSubmitKeeperHandSprite(sx,sy,anim,0,frame,size,0);
+        hh_hand_label(user,sx,sy,size,anim,frame);
+    }
 }
 
 void draw_power_hand(void)
@@ -1937,6 +1971,9 @@ TbResult use_power_hand(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoor
     if (!thing_exists(thing)) {
         return Lb_FAIL;
     }
+    /* Map clicks resolve the Hand target here, without a pick-up packet. */
+    if (hh_shared(plyr_idx) && !hh_require_role(get_acting_user(player), hh_power_role(PwrK_HAND, thing)))
+        return Lb_FAIL;
     if (!can_thing_be_picked_up_by_player(thing, plyr_idx))
     {
         return Lb_FAIL;

@@ -98,6 +98,7 @@
 #include "creature_control.h"
 #include "thing_creature.h"
 #include "world_inventory.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 
 /* The window in design units. Two layouts: wide (the profile card beside the record) and stacked (the record under
@@ -253,6 +254,7 @@ static void kp_ch_gather(void)
  *  debuff") */
 static int kp_ch_blocked(void)
 {
+    if (!hh_local_allows(HH_Overseer)) return 1;
     const PlayerNumber me = my_player_number;
     if ((me < 0) || (me >= PLAYERS_MAX))
         return 1;
@@ -1391,7 +1393,7 @@ foot:
     {
         const int mig = world_migrate_state(me);
         const struct KpRect r = kp_rect(KpB_Migrate);
-        um_button(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), UmB_Primary, (mig == WMig_Returning) ? UmS_Off : kp_state(KpB_Migrate),
+        um_button(c, st, X(r.x), Y(r.y), X(r.x + r.w), Y(r.y + r.h), UmB_Primary, (mig == WMig_Returning || !hh_local_allows(HH_Architect)) ? UmS_Off : kp_state(KpB_Migrate),
             S(19.0f), (mig == WMig_None) ? world_text("Migrate Dungeon") : ((mig == WMig_Going) ? world_text("Cancel Migration") : world_text("Returning Home")));
         /* the "?": the Objective notification's sign on its round button, lit while hovered */
         const struct KpRect q = kp_rect(KpB_MigHelp);
@@ -2190,7 +2192,7 @@ static void kpc_migrate_draw(struct GuiButton *gbtn)
     if ((kp_tab != KpT_Profile) || (kp_view != PLAYER_NONE))
         return;
     const int st = world_migrate_state(my_player_number);
-    kpc_bar(gbtn, ((gbtn->flags & LbBtnF_MouseOver) != 0) && (st != WMig_Returning),
+    kpc_bar(gbtn, ((gbtn->flags & LbBtnF_MouseOver) != 0) && (st != WMig_Returning) && hh_local_allows(HH_Architect),
         (st == WMig_None) ? world_text("Migrate Dungeon") : world_text("Cancel Migration"));
 }
 
@@ -2377,6 +2379,7 @@ static void kp_pick_click(struct GuiButton *gbtn)
 
 static void kp_migrate_click(struct GuiButton *gbtn)
 {
+    if (!hh_try_local(HH_Architect)) return;
     (void)gbtn;
     if (kp_click_was_drag())
         return;
