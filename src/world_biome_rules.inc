@@ -16,7 +16,7 @@ static int rt_ground_gems(TbBool stranded)
 
 static void rt_pack_loot(MapSlabCoord x, MapSlabCoord y)
 {
-    int early=0, drops=0, pairs=0, stranded=rt_ground_gems(true);
+    int early=0, drops=0, owned=0, pairs=0, stranded=rt_ground_gems(true);
     for (int i=0; i<16; ++i)
     {
         uint32_t pack=0;
@@ -28,9 +28,16 @@ static void rt_pack_loot(MapSlabCoord x, MapSlabCoord y)
         int mid=rt_ground_gems(false);
         early+=mid-before;
         kill_creature(b,INVALID_THING,-1,CrDed_NoEffects|CrDed_NoUnconscious);
-        drops+=rt_ground_gems(false)-mid;
+        const int added=rt_ground_gems(false)-mid;
+        drops+=added;
+        if (added>0) {
+            struct Thing *gem=thing_get(get_list_for_thing_class(TCls_Object)->index);
+            if (thing_exists(gem) && gem->owner==PLAYER0 && world_reward_owner(gem)==PLAYER0)
+                owned+=added;
+        }
         ++pairs;
     }
+    rt_check("pack_owner",owned==drops && drops>0,"%d/%d gems assigned to the pack target",owned,drops);
     rt_check("pack_loot",pairs==16 && !early && drops>0 && drops<16 && rt_ground_gems(true)==stranded,
         "%d pairs, %d early gems, %d final gems",pairs,early,drops);
 }

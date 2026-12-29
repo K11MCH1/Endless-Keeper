@@ -1159,8 +1159,21 @@ TbBool process_user_global_packet_action(NetUserId user)
       game.timestamp_tz = ((tz_minutes >= 1024) ? tz_minutes - 2048 : tz_minutes) * 60;
       game.timestamp_turn = ((GameTurn)(uint16_t)pckt->actn_par4 << 16) | (uint16_t)pckt->actn_par3;
       return 0;
+  case PckA_WorldSetTendency:
   case PckA_ToggleTendency:
-      toggle_creature_tendencies(player, pckt->actn_par1);
+      /* mp: server */
+      if (netstate_is_client())
+          return 0;
+      if (pckt->action == PckA_WorldSetTendency)
+      {
+          if (!world_mode_active() || (pckt->actn_par1 != CrTend_Imprison && pckt->actn_par1 != CrTend_Flee) ||
+              (pckt->actn_par2 != 0 && pckt->actn_par2 != 1))
+              return 0;
+          if (!set_creature_tendencies(player, pckt->actn_par1, pckt->actn_par2))
+              return 0;
+      }
+      else if (!toggle_creature_tendencies(player, pckt->actn_par1))
+          return 0;
       dungeon = get_players_dungeon(player);
       if (world_mode_active() && !dungeon_invalid(dungeon))
           dungeon->creature_tendencies |= CrTend_Chosen; /* (seat_network_user leaves it as its player set it) */

@@ -1138,7 +1138,10 @@ void redraw_display(void)
         if (hh_ui_open())
             hh_ui_draw();
         else
+        {
             world_trade_ui_draw();
+            if (world_trade_ui_open()) chat_box_trade_draw();
+        }
     }
     /* The software renderer paints immediately, so tooltips must already be down. */
     if (pointer_shown && map_fade == PVT_None && view_type != PVT_MapScreen &&

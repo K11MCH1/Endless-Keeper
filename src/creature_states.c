@@ -125,7 +125,6 @@ short arrive_at_alarm(struct Thing *creatng);
 short arrive_at_call_to_arms(struct Thing *creatng);
 short cleanup_hold_audience(struct Thing *creatng);
 short creature_being_dropped(struct Thing *creatng);
-short creature_cannot_find_anything_to_do(struct Thing *creatng);
 short creature_casting_preparation(struct Thing *creatng);
 short creature_change_from_chicken(struct Thing *creatng);
 short creature_change_to_chicken(struct Thing *creatng);
@@ -1727,7 +1726,10 @@ short creature_cannot_find_anything_to_do(struct Thing *creatng)
 {
     TRACE_THING(creatng);
     struct CreatureControl* cctrl = creature_control_get_from_thing(creatng);
-    if ((get_gameturn() - cctrl->countdown) >= 128)
+    /* Endless worlds outlive the signed 16-bit turn stored in countdown.
+     * Compare its low bits modulo 65536 for this short wander interval. */
+    const GameTurn elapsed = get_gameturn() - cctrl->countdown;
+    if ((world_mode_active() ? (uint16_t)elapsed : elapsed) >= 128)
     {
         set_start_state(creatng);
         return 0;

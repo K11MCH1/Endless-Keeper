@@ -933,7 +933,7 @@ static struct Thing *make_book(ThingModel model, const struct Coord3d *pos, Play
     return thing;
 }
 
-static void drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int circle, int biome, int count, int forced_grade)
+static void drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int circle, int biome, int count, int forced_grade, PlayerNumber target)
 {
     if (!world_progress_active())
         return;
@@ -952,6 +952,7 @@ static void drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int circle, int
         if (thing_is_invalid(book))
             continue;
         book->custom_box.box_circle = (uint8_t)circle;
+        world_reward_assign(book, target);
         SYNCLOG("World progress: a grade %d research book (%s) at subtile (%d,%d)", grade, wg_biome_name(biome),
             (int)(stl_x + dx[i % 5]), (int)(stl_y + dy[i % 5]));
     }
@@ -959,7 +960,7 @@ static void drop_books(MapSubtlCoord stl_x, MapSubtlCoord stl_y, int circle, int
 
 void world_progress_drop_books(MapSubtlCoord x, MapSubtlCoord y, int circle, int biome, int count)
 {
-    drop_books(x, y, max(1, min(9, circle)), biome, count, 0);
+    drop_books(x, y, max(1, min(9, circle)), biome, count, 0, PLAYER_NONE);
 }
 
 void world_progress_raid(PlayerNumber plyr_idx, long day, int raid_idx, int circle)
@@ -994,9 +995,9 @@ void world_progress_creature_died(struct Thing *creatng)
         return;
     wpr_players[target].raid_pending--;
     const int circle = wpr_players[target].raid_circle;
-    world_progress_drop_books(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num,
+    drop_books(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num,
         circle ? circle : world_circles_breached(target),
-        world_biome_at_subtile(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num), 1);
+        world_biome_at_subtile(creatng->mappos.x.stl.num, creatng->mappos.y.stl.num), 1, 0, target);
 }
 
 /******************************************************************************/
@@ -2702,6 +2703,9 @@ TbBool world_progress_activate(struct Thing *thing, struct PlayerInfo *player)
     const PlayerNumber plyr_idx = player->id_number;
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx == PLAYER_GOOD) || (plyr_idx == game.neutral_player_num))
         return true;
+    const PlayerNumber reward = world_reward_owner(thing);
+    if (reward != PLAYER_NONE && reward != plyr_idx)
+        return true; /* handled, but someone else's book */
     /* computer keepers read books too since 2026-12-02 (the user: "if they get Spellbooks from raiders, outposts and
        fortresses or any other way, they're game to unlock more"): no lore offer, the first option is taken */
     const TbBool computer = !world_player_is_human(plyr_idx);
@@ -2842,7 +2846,7 @@ static void test_books(void)
         {
             /* (grade 0: grades 1 to 5 in turn, to see their colours side by side) */
             drop_books(heart->mappos.x.stl.num + 3 + (i % 5), heart->mappos.y.stl.num + 3 + (i / 5),
-                circle_of_pos(&heart->mappos), i % WgB_COUNT, 1, (grade > 0) ? grade : 1 + (i % 5));
+                circle_of_pos(&heart->mappos), i % WgB_COUNT, 1, (grade > 0) ? grade : 1 + (i % 5), PLAYER_NONE);
         }
     }
 }
@@ -2881,7 +2885,7 @@ static void test_keeper_books(void)
             continue;
         for (int i = 0; i < want; i++)
             drop_books(heart->mappos.x.stl.num + 3 + (i % 3), heart->mappos.y.stl.num + 3 + (i / 3), circle_of_pos(&heart->mappos),
-                i % WgB_COUNT, 1, grade);
+                i % WgB_COUNT, 1, grade, PLAYER_NONE);
         SYNCLOG("World progress: test switch KFX_WORLD_KEEPERBOOKS: %d grade %d books beside computer keeper %d's heart", want,
             grade, (int)p);
     }

@@ -116,7 +116,8 @@ TbBool hh_allow_packet(NetUserId u, const struct Packet *pkt)
         if (((uint32_t)pkt->actn_par2 >> 24) != WksPk_Seen)
             role = HH_Overseer;
         break;
-    case PckA_WorldMisdeedName: case PckA_WorldMisdeedPick: case PckA_ToggleTendency:
+    case PckA_WorldMisdeedName: case PckA_WorldMisdeedPick:
+    case PckA_ToggleTendency: case PckA_WorldSetTendency:
     case PckA_HoldAudience: case PckA_UsePwrObey: case PckA_ResurrectCrtr:
     case PckA_TransferCreatr: role = HH_Overseer; break;
     case PckA_WorldKeeperPanel:

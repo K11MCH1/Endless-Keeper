@@ -1171,6 +1171,7 @@ enum WorldThingFlags {
     WTF_RitualHealth = 0x20, /* creature only: saved HP already uses the ritual profile */
     WTF_WaterAmbush = 0x40, /* an authored Sahuagin still waiting when the chunk froze */
     WTF_SetpieceBoss = 0x01, /* creature only: SPS1 restores its army-scaled cap */
+    WTF_Reward = 0x01, /* object only: encounter reward for its saved owner */
     WTF_Locked = 0x01,
     WTF_Lair = 0x02,       /* creature: z holds its lair's subtile relative to the chunk (x low 16 bits, y high) */
     WTF_LaidToRest = 0x04, /* a dead body in a graveyard */
@@ -3411,6 +3412,12 @@ static void freeze_thing(const struct Thing *thing, MapSubtlCoord stl_x0, MapSub
         else if (world_keepsake_tag(thing)) th->extra = world_keepsake_tag(thing);
         else if (thing_is_special_box(thing)) /* custom boxes' kind; Library-fused boxes' upgrades; a book's circle */
             th->extra = (uint16_t)(thing->custom_box.box_kind | ((uint16_t)thing->custom_box.box_circle << 8));
+        const PlayerNumber recipient = world_reward_owner(thing);
+        if (recipient != PLAYER_NONE)
+        {
+            th->flags |= WTF_Reward;
+            th->owner = owner_to_world(recipient);
+        }
         break;
     case TCls_Door:
         if (thing->door.is_locked)
@@ -4066,6 +4073,7 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             thing->custom_box.box_circle = (unsigned char)(th->extra >> 8);
             world_progress_book_thawed(thing);
         }
+        if (th->flags & WTF_Reward) world_reward_assign(thing,owner);
         if ((th->gold > 0) && object_is_gold_pile(thing))
         {
             thing->valuable.gold_stored = 0;

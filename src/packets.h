@@ -221,6 +221,7 @@ enum TbPacketAction {
         PckA_WorldDebug,          /* the debug menu (world_debug_menu.c); refused without cheats */
         PckA_UndoDigTag,          /* CTRL+Z: undo the last digging highlight mouse action */
         PckA_Hellhound,          /* Social invitations and role lobby */
+        PckA_WorldSetTendency,    /* Options: par1 selects Imprison or Flee, par2 is the new boolean value */
 };
 
 /** Packet flags for non-action player operation. **/

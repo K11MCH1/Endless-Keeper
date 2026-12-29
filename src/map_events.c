@@ -414,8 +414,12 @@ void activate_event_box(EventIndex evidx)
     struct Dungeon* dungeon = get_my_dungeon();
     struct Event* event = &game.event[evidx];
     SYNCDBG(6,"Starting for event kind %d",event->kind);
-    my_visible_event_idx = evidx;
     my_event_button_state[evidx] |= EvBtnS_Read;
+    /* An invitation has its own dialog. Never make it the current
+     * information event, or the HUD can reopen it behind the trade. */
+    if (world_trade_event_click(event))
+        return;
+    my_visible_event_idx = evidx;
     i = event_button_info[event->kind].msg_stridx;
     strcpy(game.evntbox_scroll_window.text, get_string(i));
     if ((event->kind == EvKind_FriendlyFight) || (event->kind == EvKind_EnemyFight)) {
@@ -571,8 +575,6 @@ void activate_event_box(EventIndex evidx)
             turn_on_menu(GMnu_TEXT_INFO);
             break;
         case EvKind_Information:
-            if (world_trade_event_click(event))
-                return;
             /* (endless: the Social list's notices carry their own words, world_social.c) */
             if (world_trade_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||
                 world_social_event_text(event, game.evntbox_text_buffer, sizeof(game.evntbox_text_buffer)) ||

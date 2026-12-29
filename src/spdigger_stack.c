@@ -2031,6 +2031,9 @@ TbBool thing_can_be_picked_to_place_in_player_room_of_role(const struct Thing* t
 {
     if (thing_is_object(thing))
     {
+        const PlayerNumber reward = world_reward_owner(thing);
+        if (reward != PLAYER_NONE && reward != plyr_idx)
+            return false;
         if (world_keepsake_gem_grade(thing) > 0)
         {
             /* endless: a Keepsakes gem goes to a Treasury, while the keeper's Inventory has room (world_keepsake.c) */

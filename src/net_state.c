@@ -47,7 +47,8 @@
 #include "map_data.h"
 #include "local_camera.h"
 #include "player_instances.h"
-#include "power_hand.h"
+#include "dungeon_data.h"
+#include "world_hellhound.h"
 #include "frontmenu_ingame_map.h"
 #include "creature_control.h"
 #include "sounds.h"
@@ -2322,10 +2323,32 @@ struct NsInterest {
     PlayerBitFlags vision;      /* the players whose revealed ground counts for it */
     TbBool view, heart;
     int32_t vcx, vcy, hcx, hcy; /* chunks */
+    uint8_t in_hand[(THINGS_COUNT+7)/8]; /* this keeper and visible allied creatures */
 };
 
 static TbBool fog_filter_on(void);
 static void fog_forget_user(NetUserId c);
+
+/* Held things still have coordinates at the pickup site. Index the
+ * visible hands once per viewer, not once for every thing in limbo. */
+static void include_hand(struct NsInterest *in, PlayerNumber holder, NetUserId user)
+{
+    const struct Dungeon *d = get_players_num_dungeon(holder);
+    if (dungeon_invalid(d)) return;
+    const TbBool guest = hh_guest(user);
+    const ThingIndex *items = guest ? game.hh_items[user] : d->things_in_hand;
+    const int count = guest ? game.hh_count[user] : d->num_things_in_hand;
+    for (int j=0; j<min(count,MAX_THINGS_IN_HAND); ++j) {
+        const unsigned i=items[j];
+        if (i>0 && i<THINGS_COUNT && (holder==in->plyr || game.things_data[i].class_id==TCls_Creature))
+            in->in_hand[i>>3] |= (uint8_t)(1u << (i&7));
+    }
+}
+
+static TbBool in_visible_hand(const struct NsInterest *in, ThingIndex i)
+{
+    return (in->in_hand[i>>3] & (1u << (i&7))) != 0;
+}
 
 static void interest_of(NetUserId c, struct NsInterest *in)
 {
@@ -2362,6 +2385,21 @@ static void interest_of(NetUserId c, struct NsInterest *in)
     {
         in->all = !fog_filter_on(); /* (a seat being handed over: nothing meanwhile) */
         return;
+    }
+    include_hand(in,in->plyr,get_player_primary_user(get_player(in->plyr)));
+    if (hh_shared(in->plyr)) {
+        for (NetUserId user=0; user<MAX_NET_USERS; ++user)
+            if (game.user_states[user].player_id==in->plyr && hh_guest(user))
+                include_hand(in,in->plyr,user);
+    }
+    if (world_mode_active() && get_user_view_type(c)==PVT_DungeonTop) {
+        for (NetUserId user=0; user<MAX_NET_USERS; ++user) {
+            const struct UserState *u=&game.user_states[user];
+            const PlayerNumber p=u->player_id;
+            if (p>=0 && p<PLAYERS_COUNT && p!=in->plyr && u->mouse_on_map && u->view_type==PVT_DungeonTop &&
+                players_are_mutual_allies(in->plyr,p))
+                include_hand(in,p,user);
+        }
     }
     if (get_user_view_type(c) == PVT_MapScreen)
     {
@@ -2555,7 +2593,7 @@ static TbBool thing_relevant(const struct NsInterest *in, const struct Thing *t)
         return true;
     if ((in->all || thing_in_interest(in, t)) && fog_thing_ok(in, t))
         return true;
-    return (in->plyr >= 0) && ((t->alloc_flags & TAlF_IsInLimbo) != 0) && thing_is_in_power_hand_list(t, in->plyr);
+    return (in->plyr >= 0) && ((t->alloc_flags & TAlF_IsInLimbo) != 0) && in_visible_hand(in,t->index);
 }
 
 static void crec_put(const void *p, size_t n)
@@ -3088,7 +3126,7 @@ static void diff_client_things(struct NsWriter *w, NetUserId c, const struct NsI
         if (rel && in->fog && (li->owner != in->plyr) && !fog_thing_ok(in, &game.things_data[i]))
             rel = false; /* on ground its keeper has not revealed */
         if (!rel && li->limbo && (in->plyr >= 0))
-            rel = thing_is_in_power_hand_list(&game.things_data[i], in->plyr);
+            rel = in_visible_hand(in,i);
         if (!rel && (li->owner == PLAYER_GOOD))
             rel = raider_for_client(in, &game.things_data[i]); /* its keeper's raiders, wherever they are */
         if (!rel && (in->plyr >= 0) && (li->owner != in->plyr))
