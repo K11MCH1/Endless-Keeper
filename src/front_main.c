@@ -1746,7 +1746,7 @@ static void fm_paint(const struct FmPage *p)
         h = fm_hash_add(h, &state, sizeof(state));
         h = fm_hash_add(h, &caret, sizeof(caret));
         if (e->kind == FmK_DmMap)
-            h = fm_hash_add(h, dm.colours, sizeof(dm.colours));
+            h = fm_hash_add(h, dm.setup.colours, sizeof(dm.setup.colours));
         h = fm_hash_str(h, e->text);
         h = fm_hash_str(h, e->text2);
     }
