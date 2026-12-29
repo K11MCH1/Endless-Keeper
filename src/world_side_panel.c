@@ -6156,7 +6156,7 @@ unsigned char *world_png_rgba_read(const char *path, int *w, int *h)
     return sp_png_read(path, w, h);
 }
 
-static unsigned char *sp_png_read(const char *path, int *w, int *h)
+unsigned char *world_png_canvas_read(const char *path, int *w, int *h)
 {
     FILE *f = fopen(path, "rb");
     if (f == NULL)
@@ -6195,6 +6195,12 @@ static unsigned char *sp_png_read(const char *path, int *w, int *h)
     if (ctx != NULL)
         spng_ctx_free(ctx);
     free(data);
+    return out;
+}
+
+static unsigned char *sp_png_read(const char *path, int *w, int *h)
+{
+    unsigned char *out = world_png_canvas_read(path,w,h);
     if (out == NULL)
         return NULL;
     /* cropped to what is drawn (so it stands in the middle as the cut ones do) */

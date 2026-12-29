@@ -99,6 +99,7 @@
 #include "world_splash.h"
 #include "creature_cube.h"
 #include "world_vault.h"
+#include "world_ping.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1012,6 +1013,7 @@ void draw_allied_hands(void)
 
 void draw_power_hand(void)
 {
+    if (world_ping_open()) return;
     if (world_attract_active())
         return; /* the launcher's background: no keeper's hand over the picture */
     SYNCDBG(17,"Starting");
