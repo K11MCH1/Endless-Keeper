@@ -5,8 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-enum UiEditFlags { EditText=0, EditNumber=1, EditSecret=2, EditButton=4 };
+enum UiEditFlags { EditText=0, EditNumber=1, EditSecret=2, EditButton=4, EditChat=8 };
 TbBool ui_edit_test(void);
+TbBool ui_chat_edit_test(void);
 void ui_edit_end(void);
 TbBool ui_edit_all_selected(void);
 void ui_edit_draw(void);

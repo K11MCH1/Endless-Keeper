@@ -236,7 +236,7 @@ static void fh_strip_click(struct GuiButton *gbtn)
     MapCoord hx = 0, hy = 0;
     if (!fh_heart_pos(fh_friends[row], &hx, &hy))
         return;
-    move_local_camera_to_position(hx, hy);
+    jump_local_camera_to_position(hx, hy);
     fh_drawer = false;
     fh_slide_time = LbTimerClock();
 }

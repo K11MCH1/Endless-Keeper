@@ -99,6 +99,9 @@
 #include "kfx/renderer/RendererManager.h"
 #include "kfx/renderer/RendererCosts.h"
 #include "ui_edit.h"
+#include "ui_safe_area.h"
+#include "world_touch.h"
+#include "config_keeperfx.h"
 #include "front_input.h"
 #include "roomspace.h"
 #include "roomspace_input.h"
@@ -11990,12 +11993,55 @@ static void rt_idlewrap(void)
     rt_done();
 }
 
+/* A distant friend has coordinates in the social list but no local Thing. */
+static void rt_hudheart_server(void)
+{
+    const PlayerNumber p=rt_human(), other=PLAYERS_COUNT-1;
+    if (p<0 || p==other) return;
+    const struct Thing *heart=get_player_soul_container(p);
+    if (!thing_exists(heart)) return;
+    pmask_add(&game.world_social.seats[p].friends,other);
+    game.world_social.heart_x[other]=heart->mappos.x.val+32*COORD_PER_SLB;
+    game.world_social.heart_y[other]=heart->mappos.y.val+16*COORD_PER_SLB;
+}
+
+static void rt_hudheart_client(void)
+{
+    static GameTurn start;
+    if (get_local_view_type()!=PVT_DungeonTop || !thing_exists(get_player_soul_container(my_player_number))) return;
+    if (!start) start=game.play_gameturn;
+    const GameTurn t=game.play_gameturn-start;
+    static struct TbPoint none;
+    static MapCoord x,y;
+    if (t==110 || t==145) {
+        const MenuNumber menu=menu_id_to_number(GMnu_FRIEND_HEARTS_BAR);
+        const struct GuiMenu *bar=menu>=0 ? get_active_menu(menu) : NULL;
+        rt_check(t==110 ? "icon":"drawer",bar && menu_is_shown(bar) &&
+            (t==110 || bar->width>bar->height*2),"HUD bar width %ld",(long)(bar ? bar->width : 0));
+        if (!bar) {rt_done(); return;}
+        const int sx=bar->pos_x+bar->width/2, sy=bar->pos_y+bar->height/2;
+        LbMouseSetPositionInitial(sx/max(1,pixel_size),sy/max(1,pixel_size));
+        mouseControl(MActn_LBUTTONDOWN,&none);
+        x=game.world_social.heart_x[PLAYERS_COUNT-1];
+        y=game.world_social.heart_y[PLAYERS_COUNT-1];
+    }
+    if (t==111 || t==146) mouseControl(MActn_LBUTTONUP,&none);
+    if (t==147 || t==170) {
+        const struct Camera *cam=get_local_active_camera();
+        rt_check(t==147 ? "jump":"settled",cam && x && y && cam->mappos.x.val==x && cam->mappos.y.val==y &&
+            !local_state.camera.move_cam,"view %d,%d expected %d,%d",cam ? cam->mappos.x.val:0,cam ? cam->mappos.y.val:0,x,y);
+        if (t==170) rt_done();
+    }
+}
+
 static void rt_editboxes(void)
 {
-    if (game.play_gameturn<100) return;
+    if (game.play_gameturn<100 || get_local_view_type()!=PVT_DungeonTop) return;
     const ThingIndex first=get_list_for_thing_class(TCls_Creature)->index;
     const ThingIndex next=first ? thing_get(first)->next_of_class : 0;
+    if (!next && game.play_gameturn<400) return; /* initial snapshot still arriving */
     rt_check("possession",input_test_possession_target(first,next),"press %d release over %d",first,next);
+    rt_check("chat",ui_chat_edit_test(),"active chat clipboard, undo, right-click, M and focus release");
     rt_check("edit",ui_edit_test(),"dummy clipboard, keyboard, context selection and numeric filtering");
     rt_done();
 }
@@ -16900,6 +16946,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"gatehunt",rt_gatehunt,NULL,NULL},
     {"keepercolours",NULL,rt_keepercolours,NULL},
     {"allyscale",NULL,rt_allyscale,NULL},
+    {"hudheart",rt_hudheart_server,rt_hudheart_client,NULL},
     {"idlewrap",rt_idlewrap,NULL,NULL},
     {"editboxes",NULL,rt_editboxes,NULL},
     {"digpace",rt_digpace,NULL,NULL},

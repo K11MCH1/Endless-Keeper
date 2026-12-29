@@ -41822,6 +41822,26 @@
 }, false },
 
 { {
+    /* ENG */ "Undo",
+    /* CHI */ "撤销",
+    /* CHT */ "復原",
+    /* CZE */ "Zpět",
+    /* DUT */ "Ongedaan maken",
+    /* FRE */ "Annuler",
+    /* GER */ "Rückgängig",
+    /* ITA */ "Annulla",
+    /* JPN */ "元に戻す",
+    /* KOR */ "실행 취소",
+    /* LAT */ "Revoca",
+    /* POL */ "Cofnij",
+    /* POR */ "Desfazer",
+    /* RUS */ "Отменить",
+    /* SPA */ "Deshacer",
+    /* SWE */ "Ångra",
+    /* UKR */ "Скасувати",
+}, false },
+
+{ {
     /* ENG */ "Unhappy",
     /* CHI */ "不满",
     /* CHT */ "不滿",

@@ -44,6 +44,7 @@
 #include "config_strings.h"
 #include "custom_sprites.h"
 #include "front_input.h"
+#include "ui_edit.h"
 #include "frontend.h"
 #include "frontmenu_ingame_evnt.h"
 #include "front_simple.h"
@@ -622,13 +623,13 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
         ux1 = max(ux1, ix + iw);
         uy1 = max(uy1, iy + ih);
     }
-    const TbBool caret = ((now / 500) % 2 == 0);
+    const TbBool caret = !ui_edit_all_selected() && ((now / 500) % 2 == 0);
     /* all that the canvas shows, for its key */
     uint32_t hsh = um_hash("%d %d %d %d", nrows, (int)typing, cb_back, cb_count);
     for (int r = 0; r < nrows; r++)
         hsh = hsh * 31u + um_hash("%d %d %d %d %d", row[r].line, row[r].start, row[r].len, step_of[r], (int)cb_line(row[r].line)->at);
     if (typing)
-        hsh = hsh * 31u + um_hash("%s %d %ld %ld %ld %ld", local_state.mp_message_text, (int)caret, ix, iy, iw, ih);
+        hsh = hsh * 31u + um_hash("%s %d %d %ld %ld %ld %ld", local_state.mp_message_text, (int)caret, (int)ui_edit_all_selected(), ix, iy, iw, ih);
     const struct GuiButton *pics[2] = {eye, talk};
     int pic_state[2] = {0, 0};
     for (int k = 0; k < 2; k++)
@@ -756,6 +757,12 @@ static void cb_molten(long x, long y, long w, long h, TbBool box, TbBool faded, 
                     const int slen = min((int)lens[lr], (int)sizeof(seg) - 1);
                     memcpy(seg, text + starts[lr], slen);
                     seg[slen] = '\0';
+                    if (ui_edit_all_selected())
+                    {
+                        const float top = ty_start + (float)lr * row_h;
+                        ui_fill_rrect(c, lx0, top, lx0 + ui_text_width(UiF_Body,px,0,seg), top + row_h,
+                            0, UIC(126,66,23,255), UIC(100,47,12,255), false);
+                    }
                     ui_text_box(c, UiF_Body, px, lx0, ty_start + (float)lr * row_h, lw, row_h, 0, UM_BRIGHT, 0.0f, true, seg);
                 }
             }
@@ -1137,7 +1144,7 @@ static void cb_draw_input_classic(void)
     char text[PLAYER_MP_MESSAGE_LEN + 4];
     short starts[CB_IN_MAX_LINES];
     short lens[CB_IN_MAX_LINES];
-    const TbBool caret = ((LbTimerClock() / 500) % 2 == 0);
+    const TbBool caret = !ui_edit_all_selected() && ((LbTimerClock() / 500) % 2 == 0);
     const int nlines = cb_wrap_typed(local_state.mp_message_text, caret, text, sizeof(text),
         (int)max(1L, w - 2 * pad), units, 0.0f, starts, lens, CB_IN_MAX_LINES);
     LbTextSetWindow(x + pad, y, max(1L, w - 2 * pad), h);
@@ -1149,6 +1156,8 @@ static void cb_draw_input_classic(void)
         const int slen = min((int)lens[r], (int)sizeof(seg) - 1);
         memcpy(seg, text + starts[r], slen);
         seg[slen] = '\0';
+        if (ui_edit_all_selected())
+            LbDrawBox(x + pad, y + y0 + r * row_h, (long)cb_width(seg, units, 0), row_h, 148);
         LbTextDrawResized(0, y0 + r * row_h, units, seg);
     }
     LbTextSetWindow(0, 0, MyScreenWidth, MyScreenHeight);

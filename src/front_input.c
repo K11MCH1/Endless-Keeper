@@ -498,6 +498,8 @@ static short get_players_message_inputs(void)
     struct UserState* ustate = get_local_user_state();
     short result = true;
 
+    if (world_mode_active() && ui_edit_input(local_state.mp_message_text, PLAYER_MP_MESSAGE_LEN, EditChat))
+        return true;
     if (is_key_pressed(KC_RETURN, KMod_NONE) || (world_mode_active() && is_key_pressed(KC_NUMPADENTER,KMod_NONE))) {
         char text[PLAYER_MP_MESSAGE_LEN];
         memcpy(text, local_state.mp_message_text, PLAYER_MP_MESSAGE_LEN);
