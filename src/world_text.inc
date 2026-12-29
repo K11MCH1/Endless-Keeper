@@ -20662,6 +20662,26 @@
 }, false },
 
 { {
+    /* ENG */ "IPv6 unreachable. Try the host's IPv4 address.",
+    /* CHI */ "无法通过 IPv6 连接。请尝试主机的 IPv4 地址。",
+    /* CHT */ "無法透過 IPv6 連線。請嘗試主機的 IPv4 位址。",
+    /* CZE */ "IPv6 je nedostupné. Zkus IPv4 adresu hostitele.",
+    /* DUT */ "IPv6 onbereikbaar. Probeer het IPv4-adres van de host.",
+    /* FRE */ "IPv6 inaccessible. Essayez l'adresse IPv4 de l'hôte.",
+    /* GER */ "IPv6 nicht erreichbar. Versuche die IPv4-Adresse des Hosts.",
+    /* ITA */ "IPv6 non raggiungibile. Prova l'indirizzo IPv4 dell'host.",
+    /* JPN */ "IPv6 で接続できません。ホストの IPv4 アドレスをお試しください。",
+    /* KOR */ "IPv6로 연결할 수 없습니다. 호스트의 IPv4 주소를 사용해 보세요.",
+    /* LAT */ "Per IPv6 coniungi non potest. Utere inscriptione IPv4 hospitis.",
+    /* POL */ "IPv6 jest niedostępny. Spróbuj użyć adresu IPv4 hosta.",
+    /* POR */ "IPv6 inacessível. Tente o endereço IPv4 do anfitrião.",
+    /* RUS */ "Нет связи по IPv6. Попробуйте IPv4-адрес хоста.",
+    /* SPA */ "IPv6 no disponible. Prueba la dirección IPv4 del anfitrión.",
+    /* SWE */ "IPv6 kan inte nås. Prova värdens IPv4-adress.",
+    /* UKR */ "Немає зв’язку через IPv6. Спробуйте IPv4-адресу хоста.",
+}, false },
+
+{ {
     /* ENG */ "Ice",
     /* CHI */ "冰",
     /* CHT */ "冰",

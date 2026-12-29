@@ -10,6 +10,7 @@
 #include "player_data.h"
 #include "local_camera.h"
 #include "observer.h"
+#include "replay.h"
 #include "frontend.h"
 #include "gui_parchment.h"
 #include "vidmode.h"
@@ -17,6 +18,7 @@
 #include <string.h>
 #include "config.h"
 #include "config_keeperfx.h"
+#include "config_strings.h"
 #include "config_objects.h"
 #include "engine_render.h"
 #include "front_simple.h"
@@ -47,6 +49,7 @@ TbBool world_touch_enabled(void)
 enum TouchAction { Touch_Slap, Touch_Heart, Touch_Champion, Touch_Count };
 static TbBool armed;
 static int cx, radius, cy[Touch_Count];
+static int finish_x, finish_y, finish_w, finish_h;
 
 static int touch_radius(void)
 {
@@ -96,9 +99,36 @@ static int touch_action(long x, long y)
     return -1;
 }
 
+/* A campaign can end while building or casting. Finish is independent of the
+   Endless shortcuts, the current hand mode and the objective being dismissed. */
+static TbBool can_finish(void)
+{
+    if (game.game_kind != GKind_LocalGame || replay.load_enable || world_mode_active() || observer_is_active() ||
+        world_attract_active() || get_local_view_type() != PVT_DungeonTop || get_local_map_fade() != PVT_None ||
+        a_menu_window_is_active() || (game.operation_flags & GOF_Paused))
+        return false;
+    const struct PlayerInfo *player = get_my_player();
+    return player->victory_state == VicS_WonLevel || player->victory_state == VicS_LostLevel;
+}
+
+static TbBool over_finish(long x, long y)
+{
+    return finish_w && x >= finish_x && x < finish_x + finish_w &&
+        y >= finish_y && y < finish_y + finish_h && can_finish();
+}
+
 TbBool world_touch_over(long x, long y)
 {
-    return touch_action(x, y) >= 0;
+    return over_finish(x, y) || touch_action(x, y) >= 0;
+}
+
+TbBool world_touch_finish_pressed(void)
+{
+    if (!over_finish(GetMouseX(), GetMouseY()))
+        return false;
+    const TbBool pressed = left_button_clicked;
+    left_button_clicked = left_button_held = left_button_released = 0;
+    return pressed;
 }
 
 TbBool world_touch_inputs(void)
@@ -164,6 +194,30 @@ static void touch_icon(struct UiCanvas *c, int action, int slap, int x, int y)
     ui_image_gain(c, x - dw / 2, y - dh / 2, dw, dh, pixels[action], w, h, 1.1f);
 }
 
+static void draw_finish(struct UmHost *host)
+{
+    const int height = ui_safe_bottom_edge() - ui_safe_top;
+    const int width = ui_safe_right_edge() - ui_safe_left;
+    if (height < 12 || width < 12)
+        return;
+    const int r = touch_radius();
+    finish_h = clamp(r * 2 * ui_scale_percent / 100, height / 12, height / 7);
+    finish_w = min(4 * finish_h, width / 2);
+    finish_x = ui_safe_right_edge() - r / 2 - finish_w;
+    finish_y = ui_safe_top + r;
+    const char *label = get_string(GUIStr_FinishLevel);
+    if (um_host_begin(host, finish_w, finish_h, label))
+    {
+        const unsigned long start = LbTimerClock();
+        const struct UmStyle style = {finish_h / 48.0f, um_host_flat()};
+        const float pad = 2 * style.u;
+        um_button(&host->canvas, &style, pad, pad, finish_w - pad, finish_h - pad,
+            UmB_Primary, UmS_Normal, 22 * style.u, label);
+        um_host_painted(host, start);
+    }
+    um_host_show(host, finish_x, finish_y);
+}
+
 void world_touch_draw(TbBool unobstructed)
 {
     /* A single canvas keeps the entire column in the existing Slap texture slot. */
@@ -172,11 +226,17 @@ void world_touch_draw(TbBool unobstructed)
     if (!world_touch_enabled())
         return;
     radius = 0;
+    finish_w = 0;
     memset(cy, 0, sizeof(cy));
     const TbBool playing = world_mode_active() && !world_attract_active() && !observer_is_active();
     if (!playing || get_gameturn() < last_turn || !show_slap_button)
         armed = false;
     last_turn = get_gameturn();
+    if (unobstructed && can_finish())
+    {
+        draw_finish(&host);
+        return;
+    }
     if (!playing || !unobstructed || !local_state.show_gui ||
         get_local_view_type() != PVT_DungeonTop || get_local_map_fade() != PVT_None ||
         a_menu_window_is_active() || world_game_menu_open() || get_local_user_state_prediction()->work_state != PSt_CtrlDungeon)

@@ -30,6 +30,7 @@
 
 #include "world_net.h"
 #include "bflib_basics.h"
+#include "bflib_enet.h"
 #include "bflib_netsession.h"
 #include "ver_defs.h"
 #include "net_portforward.h"
@@ -148,6 +149,7 @@ struct WsClient {
     Uint32 retry_at;
     Uint32 last_ping;
     TbBool hello_sent;
+    TbBool ipv4_only;
     char error[96];
     unsigned int fails; /* tries in a row that failed (for the log) */
 };
@@ -168,7 +170,11 @@ static int ws_connect_thread(void *data)
 #endif
     curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, (long)WS_CONNECT_MS);
-    const CURLcode res = curl_easy_perform(curl);
+    CURLcode res = CURLE_OK;
+    if (c->ipv4_only)
+        res = curl_easy_setopt(curl, CURLOPT_IPRESOLVE, (long)CURL_IPRESOLVE_V4);
+    if (res == CURLE_OK)
+        res = curl_easy_perform(curl);
     if (res != CURLE_OK)
     {
         snprintf(c->error, sizeof(c->error), "%s", curl_easy_strerror(res));
@@ -1393,6 +1399,9 @@ static void reg_add(const char *url)
             continue;
         memset(&WS.reg[i], 0, sizeof(WS.reg[i]));
         WS.reg[i].used = true;
+        /* The hub lists the address it sees on this WebSocket. An IPv4 game socket
+           cannot accept joins at the machine's IPv6 address. */
+        WS.reg[i].ws.ipv4_only = (enet_get_bound_ipv6_port() == 0);
         snprintf(WS.reg[i].url, sizeof(WS.reg[i].url), "%s", url);
         SDL_SetAtomicInt(&WS.reg[i].ws.state, WsS_Idle);
         return;

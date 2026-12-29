@@ -1043,6 +1043,11 @@ static TbBool get_paused_message_inputs(void)
     return true;
 }
 
+static TbBool finish_level_pressed(void)
+{
+    return world_touch_finish_pressed() || is_game_key_pressed(Gkey_FinishLevel, true, false);
+}
+
 static short get_global_inputs(void)
 {
   if (game_is_busy_doing_gui_string_input())
@@ -1153,7 +1158,7 @@ static short get_global_inputs(void)
       return true;
   if (get_screen_capture_inputs())
       return true;
-  if (player->victory_state != VicS_Undecided && is_game_key_pressed(Gkey_FinishLevel, true, false))
+  if (player->victory_state != VicS_Undecided && finish_level_pressed())
       {
         if (world_mode_active() && !world_rule_finish_level())
         {
@@ -1222,7 +1227,7 @@ static TbBool get_level_lost_inputs(void)
         return true;
     if (get_screen_capture_inputs())
         return true;
-    if (is_game_key_pressed(Gkey_FinishLevel, true, false) && !(world_mode_active() && !world_rule_finish_level())
+    if (finish_level_pressed() && !(world_mode_active() && !world_rule_finish_level())
      && !network_spectator_request_conversion()) {
         if (world_mode_active() && netstate_is_client()) /* mp: D57 */
             gui_quit_game(NULL); /* (as the dungeon view's: one player's world on its server) */

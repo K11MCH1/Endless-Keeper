@@ -57,6 +57,7 @@ enum NetJoinRejection {
     NetJoin_Password = 16,   /* the world needs a password and the login's was missing or wrong (Endless Keeper,
                                 2026-12-12): the World List asks for it */
     NetJoin_Count,
+    NetJoin_IPv6Unreachable, /* local error only, outside the range accepted from peers */
 };
 
 extern enum NetJoinRejection net_join_rejection;

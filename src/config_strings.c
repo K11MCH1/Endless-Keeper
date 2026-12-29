@@ -84,7 +84,7 @@ TbBool fill_strings_list(char **strings,char *strings_data,char *strings_data_en
   return (text_idx < max);
 }
 
-static TbBool load_gui_strings_data_from_file(const char *fname, unsigned short flags)
+static TbBool load_gui_strings_data_from_file(const char *fname, unsigned short flags, uint8_t lang_id)
 {
   if (gui_strings_data_count >= sizeof(gui_strings_data_list)/sizeof(gui_strings_data_list[0]))
     return false;
@@ -133,7 +133,7 @@ static TbBool load_gui_strings_data_from_file(const char *fname, unsigned short 
     return false;
   }
 
-  size_t utf8_size = convert_codepage_to_utf8_buffer(raw_data, (size_t)loaded_size, gui_strings_data, out_buf_size, install_info.lang_id);
+  size_t utf8_size = convert_codepage_to_utf8_buffer(raw_data, (size_t)loaded_size, gui_strings_data, out_buf_size, lang_id);
   free(raw_data);
   if (utf8_size == 0)
   {
@@ -166,13 +166,13 @@ static void load_gui_strings_data_for_mod(const struct ModConfigItem *mod_item)
   if (mod_state->fx_data)
   {
     char *fname = get_mod_file_path_fmt(mod_dir, FGrp_FxData, "gtext_%s.dat", get_language_lwrstr(install_info.lang_id));
-    if (!fname || !load_gui_strings_data_from_file(fname, CnfLd_IgnoreErrors))
+    if (!fname || !load_gui_strings_data_from_file(fname, CnfLd_IgnoreErrors, install_info.lang_id))
     {
       // if the current language of mod is not translated, then try eng for mod.
       if (install_info.lang_id != Lang_English)
       {
         fname = get_mod_file_path_fmt(mod_dir, FGrp_FxData, "gtext_%s.dat", get_language_lwrstr(Lang_English));
-        if (fname) load_gui_strings_data_from_file(fname, CnfLd_IgnoreErrors);
+        if (fname) load_gui_strings_data_from_file(fname, CnfLd_IgnoreErrors, Lang_English);
       }
     }
   }
@@ -201,8 +201,15 @@ TbBool setup_gui_strings_data(void)
   reset_strings(gui_strings, GUI_STRINGS_COUNT-1);
 
   char* fname = get_game_file_path_fmt(FGrp_FxData, "gtext_%s.dat", get_language_lwrstr(install_info.lang_id));
-  if (!fname || !load_gui_strings_data_from_file(fname, 0))
-    return false;
+  if (!fname || !load_gui_strings_data_from_file(fname, 0, install_info.lang_id))
+  {
+    if (install_info.lang_id == Lang_English)
+      return false;
+    WARNLOG("Cannot load %s interface text, trying English", get_language_lwrstr(install_info.lang_id));
+    fname = get_game_file_path_fmt(FGrp_FxData, "gtext_%s.dat", get_language_lwrstr(Lang_English));
+    if (!fname || !load_gui_strings_data_from_file(fname, 0, Lang_English))
+      return false;
+  }
 
   // Default only one dat file as base and must exist.
   // So for mods, ignore mod section stage, keep only the mod order.

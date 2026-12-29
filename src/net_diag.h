@@ -18,6 +18,8 @@ extern "C" {
 int net_socket_error(void);
 /** True when the error only means "nothing to read or send yet". */
 TbBool net_socket_would_block(int err);
+/** The destination or its address family is unreachable from this machine. */
+TbBool net_socket_unreachable(int err);
 /** What a socket error means, with its number: "the other side reset the connection (error 10054)". */
 const char *net_socket_error_text(int err);
 /** Why a join was turned away or a peer was dropped (a NetJoinRejection value), in plain words. */

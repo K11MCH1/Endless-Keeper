@@ -20,6 +20,9 @@
 
 #if defined(_WIN32) || defined(__CYGWIN__)
 #include <windows.h>
+#elif defined(KFX_ANDROID)
+#include <jni.h>
+#include <SDL3/SDL_system.h>
 #else
 #include <iconv.h>
 #endif
@@ -116,6 +119,8 @@ size_t encode_utf8_codepoint(uint32_t codepoint, char *dst, size_t dst_size)
     return 0;
 }
 
+static size_t convert_asian_text(const char *src, size_t src_size, char *dst, size_t dst_size, uint8_t lang_id);
+
 size_t convert_codepage_to_utf8_buffer(const char *src, size_t src_size, char *dst, size_t dst_size, uint8_t lang_id)
 {
     if ((src == NULL) || (dst == NULL) || (src_size == 0) || (dst_size == 0))
@@ -143,6 +148,34 @@ size_t convert_codepage_to_utf8_buffer(const char *src, size_t src_size, char *d
         return out_pos;
     }
 
+    if (lang_id != Lang_Korean)
+        return convert_asian_text(src, src_size, dst, dst_size, lang_id);
+
+    /* po2ngdat's char_encoding_tbl_kr.txt moves the first Hangul syllable
+       of rows B1..C8 from xx A1 to CA 44..5B. Restore standard EUC-KR before
+       decoding, without modifying the caller's data or crossing a separator. */
+    unsigned char *kr = malloc(src_size);
+    if (!kr)
+        return 0;
+    memcpy(kr, src, src_size);
+    for (size_t i = 0; i + 1 < src_size; ++i)
+    {
+        if (kr[i] < 0x80 || kr[i + 1] == 0)
+            continue;
+        if (kr[i] == 0xCA && kr[i + 1] >= 0x44 && kr[i + 1] <= 0x5B)
+        {
+            kr[i] = 0xB1 + (kr[i + 1] - 0x44);
+            kr[i + 1] = 0xA1;
+        }
+        ++i;
+    }
+    size_t written = convert_asian_text((const char *)kr, src_size, dst, dst_size, lang_id);
+    free(kr);
+    return written;
+}
+
+static size_t convert_asian_text(const char *src, size_t src_size, char *dst, size_t dst_size, uint8_t lang_id)
+{
 #if defined(_WIN32) || defined(__CYGWIN__)
     UINT codepage = 0;
     if (lang_id == Lang_Japanese)
@@ -184,8 +217,53 @@ size_t convert_codepage_to_utf8_buffer(const char *src, size_t src_size, char *d
     }
     dst[utf8_len] = '\0';
     return (size_t)utf8_len;
+#elif defined(KFX_ANDROID)
+    /* Bionic iconv lacks the game's legacy Asian encodings. Use Android's charset
+       decoder in the app. The separate, windowless host has no Java VM. */
+    if (getenv("KFX_ANDROID_HOST") || src_size > INT32_MAX)
+        return 0;
+    JNIEnv *env = SDL_GetAndroidJNIEnv();
+    if (!env)
+        return 0;
+    if ((*env)->PushLocalFrame(env, 8) < 0)
+    {
+        (*env)->ExceptionClear(env);
+        return 0;
+    }
+    size_t written = 0;
+    const char *encoding = lang_id == Lang_Korean ? "EUC-KR" : lang_id == Lang_Japanese ? "Shift_JIS" : "GBK";
+    jclass cls = (*env)->FindClass(env, "java/lang/String");
+    if (!cls) goto done;
+    jmethodID decode = (*env)->GetMethodID(env, cls, "<init>", "([BLjava/lang/String;)V");
+    if (!decode) goto done;
+    jmethodID encode = (*env)->GetMethodID(env, cls, "getBytes", "(Ljava/lang/String;)[B");
+    if (!encode) goto done;
+    jstring charset = (*env)->NewStringUTF(env, encoding);
+    if (!charset) goto done;
+    jstring utf8 = (*env)->NewStringUTF(env, "UTF-8");
+    if (!utf8) goto done;
+    /* DAT files are lists of NUL-separated strings. JNI's modified UTF-8 would
+       turn every separator into two nonzero bytes. Keep both ends byte arrays. */
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)src_size);
+    if (!bytes) goto done;
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)src_size, (const jbyte *)src);
+    if ((*env)->ExceptionCheck(env)) goto done;
+    jstring text = (*env)->NewObject(env, cls, decode, bytes, charset);
+    if ((*env)->ExceptionCheck(env) || !text) goto done;
+    jbyteArray result = (*env)->CallObjectMethod(env, text, encode, utf8);
+    if ((*env)->ExceptionCheck(env) || !result) goto done;
+    jsize len = (*env)->GetArrayLength(env, result);
+    if ((size_t)len >= dst_size) goto done;
+    (*env)->GetByteArrayRegion(env, result, 0, len, (jbyte *)dst);
+    if (!(*env)->ExceptionCheck(env))
+        written = (size_t)len;
+done:
+    if ((*env)->ExceptionCheck(env))
+        (*env)->ExceptionClear(env);
+    (*env)->PopLocalFrame(env, NULL);
+    dst[written] = '\0';
+    return written;
 #else
-
     iconv_t cd;
     if (lang_id == Lang_Japanese)
         cd = iconv_open("UTF-8", "CP932");
@@ -196,6 +274,8 @@ size_t convert_codepage_to_utf8_buffer(const char *src, size_t src_size, char *d
     else
         return 0;
 
+    if (cd == (iconv_t)-1)
+        return 0;
     char *inbuf = (char *)src;
     size_t inbytes = src_size;
     char *outbuf = dst;

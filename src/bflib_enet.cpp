@@ -702,8 +702,11 @@ namespace
             if (service_result > 0) {
                 LbNetLog("Join: unexpected event type=%d\n", (int)enet_event.type);
             } else if (service_result < 0) {
-                LbNetLog("Join: enet_host_service error %d\n", service_result);
-                ERRORLOG("Unable to connect: %d", service_result);
+                const int err = net_socket_error();
+                if (connect_address->type == ENET_ADDRESS_TYPE_IPV6 && net_socket_unreachable(err))
+                    net_join_rejection = NetJoin_IPv6Unreachable;
+                LbNetLog("Join: enet_host_service error %d: %s\n", service_result, net_socket_error_text(err));
+                ERRORLOG("Unable to connect: %s", net_socket_error_text(err));
                 break;
             }
             TbClockMSec time_remaining = connection_deadline - LbTimerClock();
@@ -774,6 +777,8 @@ namespace
         }
         if (!has_ipv4)
             return Lb_FAIL;
+        if (net_join_rejection == NetJoin_IPv6Unreachable)
+            net_join_rejection = NetJoin_Accepted;
         snprintf(session, sizeof(session), "%s:%d", punch_addresses->ipv4, ipv4_port);
         return join_direct_session(session, display_deadline, TIMEOUT_CONNECT_DIRECT_IPV4, "direct connect fallback");
     }

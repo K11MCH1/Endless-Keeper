@@ -52,6 +52,15 @@ TbBool net_socket_would_block(int err)
 #endif
 }
 
+TbBool net_socket_unreachable(int err)
+{
+#ifdef _WIN32
+    return (err == WSAENETUNREACH) || (err == WSAEHOSTUNREACH) || (err == WSAEAFNOSUPPORT) || (err == WSAEADDRNOTAVAIL);
+#else
+    return (err == ENETUNREACH) || (err == EHOSTUNREACH) || (err == EAFNOSUPPORT) || (err == EADDRNOTAVAIL);
+#endif
+}
+
 const char *net_socket_error_text(int err)
 {
     static char ring[4][160];
@@ -124,6 +133,7 @@ const char *net_join_reason_text(int reason)
     case NetJoin_BannedJoin:            return "banned (tried to join again)";
     case NetJoin_WorldOffline:          return "the world went offline";
     case NetJoin_Password:              return "a missing or wrong password";
+    case NetJoin_IPv6Unreachable:       return "unreachable over IPv6";
     default:                            return "an unknown reason";
     }
 }
