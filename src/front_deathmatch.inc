@@ -1,8 +1,8 @@
 #include "world_deathmatch.h"
 
-enum { FmI_DM = 109, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmColours };
+enum { FmI_DM = 109, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmColours, FmI_DmStart };
 /* The lobby owns its setup independently of the Create World draft. */
-enum { DmGrid = 48 };
+enum { DmGrid = DmArenaSide };
 static struct {
     int open;
     struct DmSetup setup;
@@ -25,6 +25,11 @@ static int dm_span(void)
 /* Shuffle once, outside painting. Adding a seat keeps the existing assignments. */
 static void dm_shuffle_colours(void)
 {
+    if (dm.setup.opponents == 1) {
+        world_preview_colour_rgb(0, dm.setup.colours[0]);
+        world_preview_colour_rgb(1, dm.setup.colours[1]);
+        return;
+    }
     uint8_t order[DmMaxAI];
     for (int i = 0; i < DmMaxAI; ++i)
         order[i] = i + 1;
@@ -60,18 +65,34 @@ static void dm_action(int id)
     }
 }
 
-/* Sample the current generator's base terrain once per seed and extent.
- * Positions are a lobby diagram, not actual structures or revealed fog. */
+/* The built-in server serializes the draft synchronously during creation. */
+static void dm_start_duel(void)
+{
+    if (!dm.open || builtin_server_starting() || dm.setup.opponents != 1 || dm.setup.size != DmZ_Compact)
+        return;
+    struct WorldGameRules *draft = world_game_rules_draft();
+    const struct WorldGameRules saved = *draft;
+    *draft = dm.setup.rules.world;
+    draft->reserved = DmDuelTag + dm.setup.style;
+    char seed[16];
+    snprintf(seed, sizeof(seed), "%u", dm.setup.seed);
+    const TbBool started = world_menu_create_world("DM 1v1", seed);
+    *draft = saved;
+    if (!started)
+        create_frontend_error_box(world_text("The world could not start: see keeperfx.log"));
+}
+
 static int dm_sample(void)
 {
     if (dm.cached_seed == dm.setup.seed && dm.cached_size == dm.setup.size)
         return 1;
     struct WgWorld *world = wg_world_custom(dm.setup.seed, WG_GENERATOR_LATEST, &dm.setup.rules.world.generation);
     if (!world) return 0;
+    wg_enable_duel(world);
     const int step = dm_span() / DmGrid;
     for (int y = 0; y < DmGrid; ++y)
         for (int x = 0; x < DmGrid; ++x) {
-            const int tile = wg_terrain_at(world, 8 + (x - DmGrid/2)*step, 8 + (y - DmGrid/2)*step);
+            const int tile = wg_terrain_at(world, 8 + (x - DmGrid/2)*step, 8 + DmEnemyChunk * WG_CHUNK / 2 + (y - DmGrid/2)*step);
             int index = 0;
             switch (tile) {
             case WgS_Rock: index = 1; break;
@@ -112,7 +133,7 @@ static void dm_layout(struct FmPage *p, float b)
     const char *sizes[] = {dm_text("Compact","Compacto"), dm_text("Medium","Mediano"), dm_text("Large","Grande")};
     snprintf(dm.roster,sizeof(dm.roster),dm_text("1 player  +  %d AI","1 jugador  +  %d IA"),dm.setup.opponents);
     snprintf(dm.seed_label,sizeof(dm.seed_label),dm_text("Seed  %u","Semilla  %u"),dm.setup.seed);
-    snprintf(dm.scale,sizeof(dm.scale),"%s   %d x %d   >",sizes[dm.setup.size],dm_span(),dm_span());
+    snprintf(dm.scale,sizeof(dm.scale),"%s   %d x %d",sizes[dm.setup.size],dm_span(),dm_span());
 #define DM_EL(kind,id,l,t,w,h,font,txt) fm_add(p,kind,id,x+(l)*u,y+(t)*u,x+((l)+(w))*u,y+((t)+(h))*u,(font)*u,txt)
     DM_EL(FmK_Heading,0,0,0,540,33,24,"Deathmatch");
     DM_EL(FmK_Note,0,0,33,540,20,13,dm_text("Offline   /   Free for all   /   Fog of war","Individual   /   Todos contra todos   /   Niebla de guerra"));
@@ -121,22 +142,22 @@ static void dm_layout(struct FmPage *p, float b)
     if (less) less->off = dm.setup.opponents == 1;
     DM_EL(FmK_Label,0,40,85,172,30,16,dm.roster);
     struct FmEl *more = DM_EL(FmK_Button,FmI_DmMore,212,85,40,30,18,"+");
-    if (more) more->off = dm.setup.opponents == DmMaxAI;
+    if (more) more->off = 1;
     DM_EL(FmK_Label,0,0,122,252,18,13,dm_text("AI style","Estilo de IA"));
     DM_EL(FmK_Button,FmI_DmRole,0,142,252,30,15,roles[dm.setup.style]);
     DM_EL(FmK_Label,0,0,179,252,18,13,dm_text("Map size","Tamaño del mapa"));
-    DM_EL(FmK_Button,FmI_DmSize,0,199,252,30,15,dm.scale);
+    DM_EL(FmK_Label,0,0,199,252,30,15,dm.scale);
     DM_EL(FmK_Label,0,0,236,252,18,13,dm.seed_label);
-    DM_EL(FmK_Button,FmI_DmRoll,0,256,252,30,14,dm_text("Roll new map","Generar otro mapa"));
+    DM_EL(FmK_Button,FmI_DmRoll,0,256,252,30,14,dm_text("New seed","Otra semilla"));
     if (dm_sample())
         DM_EL(FmK_DmMap,0,302,60,222,222,0,NULL);
     else
         DM_EL(FmK_Note,0,300,150,226,40,14,dm_text("Preview unavailable","Vista no disponible"));
     DM_EL(FmK_Note,0,276,286,100,22,12,dm_text("You in red","Tú en rojo"));
-    DM_EL(FmK_Button,FmI_DmColours,378,286,162,23,12,dm_text("Shuffle AI colours","Sortear colores IA"));
+    DM_EL(FmK_Note,0,378,286,162,23,12,dm_text("AI in blue","IA en azul"));
     DM_EL(FmK_Button,FmI_DmBack,0,313,252,30,15,dm_text("Back","Volver"));
-    struct FmEl *start = DM_EL(FmK_Button,0,278,313,262,30,14,dm_text("Start game (coming soon)","Iniciar partida (próximamente)"));
-    if (start) start->off = 1;
+    struct FmEl *start = DM_EL(FmK_Button,FmI_DmStart,278,313,262,30,14,dm_text("Start 1v1","Iniciar partida (próximamente)"));
+    if (start) start->off = builtin_server_starting();
 #undef DM_EL
 }
 
@@ -154,7 +175,7 @@ static void dm_paint(struct UiCanvas *c, float x, float y, float side)
     for (int i = 0; i <= dm.setup.opponents; ++i) {
         const float angle = 6.2831853f*i/(dm.setup.opponents+1);
         const float cx = x+side*(0.5f+0.37f*sinf(angle));
-        const float cy = y+side*(0.5f+0.37f*cosf(angle));
+        const float cy = y+side*(0.5f+0.25f*cosf(angle));
         const float r = side*0.031f;
         dm_rect(c,cx-r*1.35f,cy-r*1.35f,cx+r*1.35f,cy+r*1.35f,6);
         dm_rect(c,cx-r,cy-r,cx+r,cy+r,DmSeatBase + i);

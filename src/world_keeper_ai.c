@@ -113,6 +113,7 @@
 #include "keeperfx.hpp"
 #include "world_undead.h"
 #include "world_game_rules.h"
+#include "world_dm_arena.h"
 #include "world_crowns.h"
 #include "post_inc.h"
 
@@ -2768,6 +2769,8 @@ static void kai_init(PlayerNumber p, uint32_t id_hash)
     ks->used = 1;
     ks->target = -1;
     ks->personality = (uint8_t)kai_personality_of(id_hash);
+    if (dm_live_profile() == DmDuelTag + 1) ks->personality = KaiP_Warlord;
+    if (dm_live_profile() == DmDuelTag + 2) ks->personality = KaiP_Turtle;
     memset(kai_set_side[p], 0, sizeof(kai_set_side[p]));
     SYNCLOG("Keeper AI: player %d is %s", (int)p, kai_traits[ks->personality].name);
 }

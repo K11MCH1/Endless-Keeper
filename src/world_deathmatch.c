@@ -3,6 +3,7 @@
  */
 #include "pre_inc.h"
 #include "world_deathmatch.h"
+#include "world_dm_arena.h"
 #include "post_inc.h"
 
 static void dm_keeper_world(struct WorldGameRules *rules)
@@ -36,8 +37,8 @@ static void dm_fast_start(struct WorldGameRules *rules)
     world_game_rules_set_choice(rules, WgrR_Gold, world_game_rules_info(WgrR_Gold)->nch - 1);
     world_game_rules_set_choice(rules, WgrR_PlayerXp, world_game_rules_info(WgrR_PlayerXp)->nch - 1);
     world_game_rules_set_choice(rules, WgrR_CreatureXp, world_game_rules_info(WgrR_CreatureXp)->nch - 1);
-    world_game_rules_set_number(rules, WgrN_CreatureCap, 100);
-    world_game_rules_set_number(rules, WgrN_PerPortal, 10);
+    world_game_rules_set_number(rules, WgrN_CreatureCap, 30);
+    world_game_rules_set_number(rules, WgrN_PerPortal, 0);
     wg_set(&rules->generation, WoMoney, 40000);
     wg_set(&rules->generation, WoImps, 13);
     wg_set(&rules->generation, WoFirst, 1);
@@ -47,7 +48,7 @@ void dm_setup_defaults(struct DmSetup *setup)
 {
     *setup = (struct DmSetup){
         .seed = 73041926,
-        .opponents = DmMaxAI,
+        .opponents = 1,
         .style = DmS_Mixed,
         .size = DmZ_Compact,
         .rules = {
@@ -63,7 +64,7 @@ void dm_setup_defaults(struct DmSetup *setup)
 
 int dm_map_span(const struct DmSetup *setup)
 {
-    static const int spans[DmZ_Count] = {144, 192, 240};
+    static const int spans[DmZ_Count] = {DmArenaSide, 192, 240};
     return (unsigned)setup->size < DmZ_Count ? spans[setup->size] : 0;
 }
 

@@ -23,6 +23,7 @@
  */
 /******************************************************************************/
 #include "world_gen.h"
+#include "world_dm_arena.h"
 #include "world_vault_plan.h"
 
 #include <math.h>
@@ -406,6 +407,7 @@ int wg_gems_allowed(const struct WgOptions *o, int circle)
 }
 
 struct WgWorld {
+    int duel;
     struct WgOptions options;
     int defer_gem_end;
     struct Spec custom[WgT_COUNT];
@@ -4469,8 +4471,11 @@ static int frozen_ground(int slab, int biome)
     return (slab == WgS_Water && biome == WgB_Frozen) ? WgS_Ice : slab;
 }
 
+#include "world_dm_arena.inc"
+
 int wg_generate_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *out)
 {
+    if (w->duel) return duel_chunk(w, cx, cy, out);
     struct Cand found[MAX_FOUND];
     char ids[MAX_FOUND][40];
     int order[MAX_FOUND];
@@ -4729,6 +4734,14 @@ int wg_structures_in(struct WgWorld *w, int64_t x1, int64_t y1, int64_t x2, int6
     struct Cand *buf = NULL;
     unsigned mask;
     int n, i, o = 0, pairs = 0;
+    if (w->duel) {
+        const struct WgStructRef ref = duel_ref(1);
+        if (!(type_mask & (1u << WgT_Keeper)) ||
+            !overlap(x1,y1,x2,y2,ref.bbox_x1,ref.bbox_y1,ref.bbox_x2,ref.bbox_y2))
+            return 0;
+        if (out && max > 0) *out = ref;
+        return 1;
+    }
     maintain_caches(w);
     x1 = max64(-BOX_LIMIT, min64(BOX_LIMIT, x1));
     y1 = max64(-BOX_LIMIT, min64(BOX_LIMIT, y1));
@@ -4814,6 +4827,7 @@ unsigned wg_structure_memory_epoch(const struct WgWorld *w)
 
 int wg_terrain_at(struct WgWorld *w, int64_t x, int64_t y)
 {
+    if (w->duel) return duel_tile(x, y);
     maintain_caches(w);
     if (w->version >= 7) {
         struct Clim7 c7;
@@ -4839,7 +4853,7 @@ int wg_terrain_at(struct WgWorld *w, int64_t x, int64_t y)
 
 void wg_start_ref(struct WgWorld *w, struct WgStructRef *out)
 {
-    *out = w->start_layout->ref;
+    *out = w->duel ? duel_ref(0) : w->start_layout->ref;
 }
 
 const char *wg_slab_name(int slab)
@@ -4870,7 +4884,7 @@ const char *wg_struct_type_name(int type)
 
 int wg_biome_at(const struct WgWorld *w, int64_t x, int64_t y)
 {
-    return biome_at_v(w, x, y);
+    return w->duel ? WgB_Earthen : biome_at_v(w, x, y);
 }
 
 const char *wg_biome_name(int biome)

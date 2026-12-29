@@ -24,6 +24,7 @@
 #include "pre_inc.h"
 #include <stddef.h>
 #include "world_game_rules.h"
+#include "world_dm_arena.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -560,6 +561,11 @@ static const struct WorldGameRules *wgr(void)
     return &wgr_live;
 }
 
+unsigned dm_live_profile(void)
+{
+    return wgr()->reserved;
+}
+
 const struct WgOptions *world_generation_options(void)
 {
     return &wgr()->generation;
@@ -751,12 +757,14 @@ int world_rules_creatures_per_portal(void)
 
 int world_rules_creature_start(void)
 {
+    if (dm_is_duel(dm_live_profile())) return world_rules_creature_cap();
     return min(WGR_CAP_START, world_rules_creature_cap());
 }
 
 int world_rules_creature_cap_with_in(const struct WorldGameRules *r, int portals)
 {
     const long cap = world_game_rules_number_in(r, WgrN_CreatureCap);
+    if (r && dm_is_duel(r->reserved)) return (int)cap;
     const long n = (long)WGR_CAP_START + (long)world_game_rules_number_in(r, WgrN_PerPortal) * (long)max(portals - 1, 0);
     return (int)min(n, cap);
 }

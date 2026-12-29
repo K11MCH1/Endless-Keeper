@@ -64,6 +64,7 @@
 #include "kfx/renderer/RendererManager.h"
 #include "world_game_menu.h"
 #include "world_game_rules.h"
+#include "world_dm_arena.h"
 #include "world_rules_screen.h"
 #ifdef KFX_ANDROID
 #include "kfx/save/SaveManager.h" /* (the main menu's Load Game row) */
@@ -968,6 +969,9 @@ static void fm_click(struct GuiButton *gbtn)
     fm_changed();
     switch (id)
     {
+    case FmI_DmStart:
+        dm_start_duel();
+        break;
     case FmI_DM: case FmI_DmBack: case FmI_DmLess: case FmI_DmMore:
     case FmI_DmRole: case FmI_DmSize: case FmI_DmRoll: case FmI_DmColours:
         if (fm_input_is_mine()) {
@@ -2278,6 +2282,7 @@ static struct GuiButtonInit fm_create_buttons[] = {
   FM_BTN(fm_click, 0, FmI_DmRoll, fm_place),
   FM_BTN(fm_click, 0, FmI_DmColours, fm_place),
   FM_BTN(fm_click, 0, FmI_DmBack, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmStart, fm_place),
   FM_END,
 };
 

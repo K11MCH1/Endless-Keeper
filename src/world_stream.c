@@ -145,6 +145,7 @@
 #include "world_risen.h"
 #include "world_truce.h"
 #include "world_game_rules.h"
+#include "world_dm_arena.h"
 #include "world_defectors.h"
 #include "world_crusade.h"
 #include "world_alarm.h"
@@ -2722,6 +2723,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
             (int)cx, (int)cy, heroes_regraded, heroes_dropped);
     /* no heart objects: placing the heart pedestal makes the heart (a slab object) */
     gt[2] = world_prof_now();
+    if (dm_is_duel(dm_live_profile())) return true; /* No additional structures in the arena. */
     place_books(&ch, cx, cy, cd);
     gt[3] = world_prof_now();
     decorate_rewards(&ch, cx, cy, cd);
@@ -5012,7 +5014,7 @@ static void update_keepers(void)
         static int wake_all = -1;
         if (wake_all < 0)
             wake_all = (getenv("KFX_WORLD_WAKE") != NULL) ? 1 : 0;
-        if ((wk->state == WKSt_Passive) && wk->set_up && !wk->heart_frozen && (wake_all || (world_crown_colour(wk->slot) ? world_crown_awake(wk->slot) : player_near_keeper(wk))))
+        if ((wk->state == WKSt_Passive) && wk->set_up && !wk->heart_frozen && (wake_all || dm_is_duel(dm_live_profile()) || (world_crown_colour(wk->slot) ? world_crown_awake(wk->slot) : player_near_keeper(wk))))
         {
             const long days_alone = (keeper_alone_since[k] > 0) ? max(0L, world_day_number() - keeper_alone_since[k]) : 0;
             wk->state = WKSt_Active;
@@ -5021,7 +5023,7 @@ static void update_keepers(void)
             if (!undead_keeper(wk->slot))
                 world_keeper_ai_woke(wk->slot, days_alone); /* its life while it slept (world_keeper_ai.c) */
         } else
-        if ((wk->state == WKSt_Active) && world_paged && !wake_all)
+        if ((wk->state == WKSt_Active) && world_paged && !wake_all && !dm_is_duel(dm_live_profile()))
         {
             /* no human near for a long time: back to sleep, so its ground can freeze and its slot be reused */
             if ((W.keeper_last_near[k] == 0) || world_crown_awake(wk->slot) || player_near_keeper(wk))
@@ -6043,7 +6045,7 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
         const struct WorldKeeper *wk = &W.keepers[k];
         if (wk->state == WKSt_Destroyed)
             continue;
-        if ((wk->state != WKSt_Active) && !player_creature_near_keeper(wk, humans))
+        if ((wk->state != WKSt_Active) && !dm_is_duel(dm_live_profile()) && !player_creature_near_keeper(wk, humans))
         {
             /* a rival pair's keeper whose rival is awake: its ground loads, so that it is set up and wakes as well */
             const int j = keeper_rival_index(k);
@@ -7792,6 +7794,7 @@ static TbBool world_init_state(void)
             }
     }
     W.gen = wg_world_custom(W.seed, W.gen_version, &gen_opts);
+    if (W.gen && dm_is_duel(dm_live_profile())) wg_enable_duel(W.gen);
     wg_defer_gem_end(W.gen);
     if ((W.gen != NULL) && (getenv("KFX_WORLD_RIVALNEAR") != NULL) && (atoi(getenv("KFX_WORLD_RIVALNEAR")) > 0))
     {
@@ -7803,7 +7806,7 @@ static TbBool world_init_state(void)
        and its own generator is the level script's stub world. The worker took ~35 MB and generated chunks nobody used
        (2026-12-09, audit 06-2). */
     const TbBool joined = network_is_active() && !network_is_host() && !replay.load_enable;
-    if ((W.gen != NULL) && !joined)
+    if ((W.gen != NULL) && !joined && !dm_is_duel(dm_live_profile()))
         wga_start(W.seed, W.gen_version, (getenv("KFX_WORLD_RIVALNEAR") != NULL) ? atoi(getenv("KFX_WORLD_RIVALNEAR")) : 0, wg_options(W.gen));
     stamp_src_n = stamp_src_next = 0; /* (a new generator: the start's chunks kept for the stamps were another's, */
     book_starts_forget();             /* and so were the starts' nearest reward caves) */
