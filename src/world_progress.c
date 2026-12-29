@@ -3840,6 +3840,7 @@ void world_progress_turn(void)
     world_dark_turn();
     world_record_turn(); /* the Keeper panel's Time Played */
     world_social_turn(); /* the Social list's numbers and meetings */
+    hh_turn();
     world_trade_turn();  /* player-to-player Trading System cleanup */
     world_migrate_turn(); /* Move The Heart */
     world_fill_turn(); /* the Fill room */

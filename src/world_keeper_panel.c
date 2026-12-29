@@ -114,7 +114,6 @@
 #define KP_PICKS (KP_PICK_COLS * KP_PICK_ROWS)
 
 enum KpTab { KpT_Profile = 0, KpT_Upgrades, KpT_Social, KpT_Champion /* (2026-12-12: the Keeper's Champion) */ };
-enum KpWhat { KpW_Migrate = 1, KpW_Cancel = 2, KpW_OldReset = 3 /* Reset Dungeon, taken out: ignored */, KpW_Portrait = 4 };
 /* the buttons, in the order of world_keeper_panel_buttons[] */
 #define KP_CH_ROWS 8 /* (the Champion's choice: creatures shown at once) */
 enum KpButton { KpB_Ground = 0, KpB_Tab0, KpB_Tab1, KpB_Tab2, KpB_Close, KpB_Portrait, KpB_Migrate, KpB_Pick0,
@@ -2680,6 +2679,7 @@ void world_keeper_panel_turn(void)
     world_migrate_local_turn();
     world_social_screen_turn();
     world_trade_ui_turn();
+    hh_ui_turn();
     {
         /* KFX_WORLD_CHAMPTEST=T (2026-12-12, screenshots; with the rule test "champion" on the world's machine): at T the
            panel opens on the Champion page, +10 its choice opens, +28 it closes, +90 the panel closes and the view goes to

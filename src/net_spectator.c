@@ -543,7 +543,7 @@ static NetUserId thin_token_holder(uint64_t token)
         if (world_seat_token(p) != token) {
             continue;
         }
-        const NetUserId u = get_player_primary_user(get_player(p));
+        const NetUserId u = hh_home_user(p);
         if ((u >= 0) && (u < MAX_NET_USERS) && IsUserActive(u)) {
             return u;
         }
@@ -649,6 +649,12 @@ static PlayerNumber thin_own_seat(uint64_t token, const char *name, TbBool coop,
             || (!coop && (world_seat_token(p) == 0) && (strcmp(player->player_name, name) == 0));
         if (!mine) {
             continue;
+        }
+        /* The inviter's real token can come back while the team is still
+           playing. A guest's connection never claims the inviter's token. */
+        if (token && hh_shared(p) && hh_home_user(p) == INVALID_USER_ID) {
+            *returning = true;
+            return p;
         }
         /* a defeated seat too (2026-11-08): its player comes back to it, and can start again from there */
         if (player_exists(player) && player_is_placeholder(player)
@@ -952,10 +958,12 @@ static void thin_seat_joiners(void)
         }
         world_set_seat_token(seat, token);
         seat_spectator(spectator_id, user);
+        if (returning)
+            hh_rejoin(user, seat);
         builtin_server_child_user_joined(user); /* (the first: the built-in server's owner) */
         if (!renamed_here)
             world_seats_rename(token, netstate.users[user].name); /* its other seat takes the name it plays under now */
-        if (returning && (get_player(seat)->victory_state == VicS_LostLevel) && !world_seat_is_coop(seat)
+        if (returning && !hh_shared(seat) && (get_player(seat)->victory_state == VicS_LostLevel) && !world_seat_is_coop(seat)
          && world_seat_can_respawn(seat)) {
             /* its dungeon fell while it was away: it starts again at once ("people spawn dead", the user 2026-11-15) */
             SYNCLOG("Server: %s's dungeon fell while it was away: it starts again", netstate.users[user].name);

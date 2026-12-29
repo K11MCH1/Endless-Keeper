@@ -2717,7 +2717,7 @@ static void sp_paint_creatures(struct UiCanvas *c, const struct UmStyle *st, con
             char t[16];
             snprintf(t, sizeof(t), "%ld", rows[r].count[j]);
             ui_text_box(c, UiF_Num, S(14.0f), x0, y0, x1 - x0, y1 - y0, 1, /* (on the middle: the user, 2026-11-26) */
-                (rows[r].count[j] > 0) ? (rows[r].bright[j] ? UM_BRIGHT : UM_SOFT) : UIC(110, 100, 88, 255), 0.0f, !st->flat, t);
+                (rows[r].has && rows[r].count[j] > 0) ? (rows[r].bright[j] ? UM_BRIGHT : UM_SOFT) : UIC(110, 100, 88, 255), 0.0f, !st->flat, t);
             /* how many of them are angry: a red bar along the foot */
             if (rows[r].angry[j] > 0)
             {

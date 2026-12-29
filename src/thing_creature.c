@@ -1804,6 +1804,11 @@ void process_thing_spell_teleport_effects(struct Thing *thing, struct CastedSpel
     {
         PlayerNumber plyr_idx = get_appropriate_player_for_creature(thing);
         struct UserState* ustate = get_player_primary_user_state(get_player(plyr_idx));
+        if (hh_shared(plyr_idx)) {
+            const NetUserId controller = get_user_controlling_thing(thing, UCT_Direct);
+            if (hh_guest(controller))
+                ustate = get_user_state(controller);
+        }
         TbBool has_user = !user_state_invalid(ustate);
         unsigned char destination = has_user ? ustate->teleport_destination : 19;
         struct Coord3d pos;
@@ -8528,10 +8533,9 @@ struct Thing *grow_up_creature(struct Thing *thing, ThingModel grow_up_model, Cr
     // Handles picked up by player case.
     if (thing_is_picked_up_by_player(thing, thing->owner))
     {
-        struct Dungeon *dungeon = get_dungeon(thing->owner);
-        if (get_thing_in_hand_id(thing, thing->owner) >= 0)
+        if (thing_is_in_power_hand_list(thing, thing->owner))
         {
-            dungeon->things_in_hand[get_thing_in_hand_id(thing, thing->owner)] = newtng->index;
+            replace_held_thing(thing, newtng->index, thing->owner);
             remove_thing_from_limbo(thing);
             place_thing_in_limbo(newtng);
         }

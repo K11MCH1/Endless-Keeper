@@ -110,7 +110,7 @@ struct Thing *create_gold_for_hand_grab(struct Thing *thing, long owner)
     struct Dungeon *dungeon;
     dungeon = get_players_num_dungeon(owner);
     struct PlayerInfo* player = get_player(dungeon->owner);
-    struct UserState* ustate = get_player_primary_user_state(player);
+    struct UserState* ustate = get_acting_user_state(player);
     TbBool pickup_all = !user_state_invalid(ustate) && ustate->pickup_all_gold;
     if (dungeon->gold_hoard_for_pickup != thing->index)
     {
@@ -387,12 +387,12 @@ void world_far_tick(void)
     const TbBool same = !thing_is_invalid(thing) && thing_exists(thing) && ((wfar.born == 0) || (thing->creation_turn == wfar.born));
     TbBool done = false;
     if (wfar.kind == 1)
-        done = same && thing_is_in_power_hand_list(thing, me);
+        done = same && power_hand_contains(thing, me);
     else
     {
         const struct PlayerInfo *player = get_my_player();
         done = (get_local_view_type() == PVT_CreatureContrl) ||
-            ((player != NULL) && (get_player_primary_user_state((struct PlayerInfo *)player)->controlled_thing_idx == wfar.idx));
+            ((player != NULL) && (get_acting_user_state(player)->controlled_thing_idx == wfar.idx));
     }
     if (done)
     {
@@ -548,11 +548,49 @@ void set_power_hand_graphic(NetUserId user, long HandAnimationID)
     }
 }
 
+/* The original Hand stays in Dungeon, including its save fields. Only a shared
+ * Keeper has a second one. Commands and drawing use one Hand. Creature lifetime
+ * (death, a change of model, Armageddon) must look in both. */
+struct HandSlots {
+    ThingIndex *items;
+    unsigned char *count;
+};
+
+static struct HandSlots keeper_hand(PlayerNumber p)
+{
+    struct Dungeon *dungeon = get_dungeon(p);
+    return (struct HandSlots){dungeon->things_in_hand, &dungeon->num_things_in_hand};
+}
+
+static struct HandSlots partner_hand(NetUserId user)
+{
+    return (struct HandSlots){game.hh_items[user], &game.hh_count[user]};
+}
+
+static struct HandSlots active_hand(PlayerNumber p)
+{
+    if (hh_shared(p)) {
+        const NetUserId user = get_acting_user(get_player(p));
+        if (hh_guest(user))
+            return partner_hand(user);
+    }
+    return keeper_hand(p);
+}
+
+int power_hand_count(PlayerNumber plyr_idx)
+{
+    return *active_hand(plyr_idx).count;
+}
+
+ThingIndex power_hand_item(PlayerNumber plyr_idx, int slot)
+{
+    const struct HandSlots hand = active_hand(plyr_idx);
+    return (slot >= 0 && slot < *hand.count && slot < MAX_THINGS_IN_HAND) ? hand.items[slot] : 0;
+}
+
 TbBool power_hand_is_empty(const struct PlayerInfo *player)
 {
-    const struct Dungeon *dungeon;
-    dungeon = get_dungeon(player->id_number);
-    return (dungeon->num_things_in_hand <= 0);
+    return power_hand_count(player->id_number) == 0;
 }
 
 TbBool power_hand_is_hovering(NetUserId user)
@@ -575,77 +613,52 @@ static int hand_list_limit(PlayerNumber plyr_idx)
 
 TbBool power_hand_is_full(const struct PlayerInfo *player)
 {
-    const struct Dungeon *dungeon;
-  dungeon = get_dungeon(player->id_number);
-  return (dungeon->num_things_in_hand >= hand_capacity(player->id_number));
+    return power_hand_count(player->id_number) >= hand_capacity(player->id_number);
 }
 
 struct Thing *get_first_thing_in_power_hand(const struct PlayerInfo *player)
 {
-    struct Dungeon *dungeon;
-    dungeon = get_dungeon(player->id_number);
-    return thing_get(dungeon->things_in_hand[0]);
+    return thing_get(power_hand_item(player->id_number, 0));
 }
 
-/** Removes a thing from player's power hand list without any further processing.
- *
- * @param thing
- * @param plyr_idx
- * @return
- */
+static int hand_index(struct HandSlots hand, ThingIndex idx)
+{
+    for (int i = 0; i < *hand.count && i < MAX_THINGS_IN_HAND; ++i)
+        if (hand.items[i] == idx)
+            return i;
+    return -1;
+}
+
+static TbBool remove_hand_slot(struct HandSlots hand, PlayerNumber p, int slot)
+{
+    int n = min(*hand.count, hand_list_limit(p));
+    if (slot < 0 || slot >= n)
+        return false;
+    for (int i = slot; i < n - 1; ++i)
+        hand.items[i] = hand.items[i + 1];
+    hand.items[n - 1] = 0;
+    *hand.count = n - 1;
+    return true;
+}
+
 TbBool remove_first_thing_from_power_hand_list(PlayerNumber plyr_idx)
 {
-  struct Dungeon *dungeon;
-  long i;
-  long num_in_hand;
-  dungeon = get_dungeon(plyr_idx);
-  num_in_hand = dungeon->num_things_in_hand;
-  if (num_in_hand > hand_list_limit(plyr_idx))
-      num_in_hand = hand_list_limit(plyr_idx);
-  if (num_in_hand > 0)
-  {
-      for (i = 0; i < num_in_hand-1; i++)
-      {
-        dungeon->things_in_hand[i] = dungeon->things_in_hand[i+1];
-      }
-      num_in_hand--;
-      dungeon->num_things_in_hand = num_in_hand;
-      dungeon->things_in_hand[num_in_hand] = 0;
-      return true;
-  }
-  return false;
+    return remove_hand_slot(active_hand(plyr_idx), plyr_idx, 0);
 }
 
-/** Removes a thing from player's power hand list without any further processing.
- *
- * @param thing
- * @param plyr_idx
- * @return
- */
+static struct HandSlots holding_hand(PlayerNumber p, ThingIndex idx)
+{
+    if (hh_shared(p))
+        for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+            if (game.hh_keeper[u] == p + 1 && hand_index(partner_hand(u), idx) >= 0)
+                return partner_hand(u);
+    return keeper_hand(p);
+}
+
 TbBool remove_thing_from_power_hand_list(struct Thing *thing, PlayerNumber plyr_idx)
 {
-    struct Dungeon *dungeon;
-    long i;
-    long num_in_hand;
-    dungeon = get_dungeon(plyr_idx);
-    num_in_hand = dungeon->num_things_in_hand;
-    if (num_in_hand > hand_list_limit(plyr_idx))
-        num_in_hand = hand_list_limit(plyr_idx);
-    for (i = 0; i < num_in_hand; i++)
-    {
-        if (dungeon->things_in_hand[i] == thing->index)
-        {
-            for ( ; i < num_in_hand-1; i++)
-            {
-                dungeon->things_in_hand[i] = dungeon->things_in_hand[i+1];
-            }
-            num_in_hand--;
-            dungeon->num_things_in_hand = num_in_hand;
-            dungeon->things_in_hand[num_in_hand] = 0;
-            return true;
-        }
-    }
-    return false;
+    const struct HandSlots hand = holding_hand(plyr_idx, thing->index);
+    return remove_hand_slot(hand, plyr_idx, hand_index(hand, thing->index));
 }
 
 /** Puts a thing into player's power hand list without any further processing.
@@ -656,19 +669,18 @@ TbBool remove_thing_from_power_hand_list(struct Thing *thing, PlayerNumber plyr_
  */
 TbBool insert_thing_into_power_hand_list(struct Thing *thing, PlayerNumber plyr_idx)
 {
-    struct Dungeon *dungeon;
+    const struct HandSlots hand = active_hand(plyr_idx);
     long i;
     struct PowerConfigStats *powerst;
-    dungeon = get_dungeon(plyr_idx);
-    if (dungeon->num_things_in_hand >= hand_capacity(plyr_idx))
+    if (*hand.count >= hand_capacity(plyr_idx) || (hh_shared(plyr_idx) && thing_is_in_power_hand_list(thing, plyr_idx)))
       return false;
     // Move all things in list up, to free position 0
     for (i = hand_capacity(plyr_idx)-1; i > 0; i--)
     {
-      dungeon->things_in_hand[i] = dungeon->things_in_hand[i-1];
+      hand.items[i] = hand.items[i-1];
     }
-    dungeon->num_things_in_hand++;
-    dungeon->things_in_hand[0] = thing->index;
+    (*hand.count)++;
+    hand.items[0] = thing->index;
     powerst = get_power_model_stats(PwrK_HAND);
     thing_play_sample(thing, powerst->select_sound_idx, NORMAL_PITCH, 0, 3, 0, 2, FULL_LOUDNESS);
     if (thing->class_id == TCls_Creature) {
@@ -684,40 +696,22 @@ TbBool insert_thing_into_power_hand_list(struct Thing *thing, PlayerNumber plyr_
     return true;
 }
 
-/** Checks if given thing is placed in power hand of given player.
- *
- * @param thing
- * @param plyr_idx
- * @return
- */
-TbBool thing_is_in_power_hand_list(const struct Thing *thing, PlayerNumber plyr_idx)
+TbBool power_hand_contains(const struct Thing *thing, PlayerNumber plyr_idx)
 {
-    struct Dungeon *dungeon;
-    long i;
-    dungeon = get_dungeon(plyr_idx);
-    for (i = 0; i < dungeon->num_things_in_hand; i++)
-    {
-        if (dungeon->things_in_hand[i] == thing->index)
-        {
-            return true;
-        }
-    }
-    return false;
+    return hand_index(active_hand(plyr_idx), thing->index) >= 0;
 }
 
-long get_thing_in_hand_id(const struct Thing* thing, PlayerNumber plyr_idx)
+TbBool thing_is_in_power_hand_list(const struct Thing *thing, PlayerNumber plyr_idx)
 {
-    struct Dungeon* dungeon;
-    long i;
-    dungeon = get_dungeon(plyr_idx);
-    for (i = 0; i < dungeon->num_things_in_hand; i++)
-    {
-        if (dungeon->things_in_hand[i] == thing->index)
-        {
-            return i;
-        }
-    }
-    return -1;
+    return hand_index(holding_hand(plyr_idx, thing->index), thing->index) >= 0;
+}
+
+void replace_held_thing(const struct Thing *old, ThingIndex replacement, PlayerNumber plyr_idx)
+{
+    const struct HandSlots hand = holding_hand(plyr_idx, old->index);
+    const int slot = hand_index(hand, old->index);
+    if (slot >= 0)
+        hand.items[slot] = replacement;
 }
 
 void place_thing_in_limbo(struct Thing *thing)
@@ -1204,7 +1198,7 @@ void drop_gold_coins(const struct Coord3d *pos, long value, long plyr_idx)
     struct PlayerInfo *player;
     player = get_player(plyr_idx);
     if (player_exists(player)) {
-        const NetUserId user = get_player_primary_user(player);
+        const NetUserId user = get_acting_user(player);
         set_power_hand_graphic(user, HndA_Hover);
         struct UserState *ustate = get_user_state(user);
         if (!user_state_invalid(ustate))
@@ -1323,6 +1317,16 @@ void drop_held_thing_on_ground(struct Dungeon *dungeon, struct Thing *droptng, c
         {
             illuminate_creature(droptng);
         }
+        if ((droptng->alloc_flags & TAlF_IsControlled) && hh_shared(droptng->owner)) {
+            const NetUserId rider = get_user_controlling_thing(droptng, UCT_Direct);
+            if (rider > SERVER_ID && rider < MAX_NET_USERS) {
+                game.hh_members[rider].carrier = 0;
+                droptng->rendering_flags |= TRF_Invisible;
+                if (!droptng->light_id && !crconf->illuminated && !creature_under_spell_effect(droptng, CSAfF_Light))
+                    create_light_for_possession(droptng);
+                SYNCLOG("Hellhound: released user %d in creature %d", rider, droptng->index);
+            }
+        }
     } else
     if (thing_is_object(droptng))
     {
@@ -1344,14 +1348,15 @@ void drop_held_thing_on_ground(struct Dungeon *dungeon, struct Thing *droptng, c
 short dump_first_held_thing_on_map(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoord stl_y, TbBool update_hand)
 {
     struct PlayerInfo *player = get_player(plyr_idx);
-    struct UserState* ustate = get_player_primary_user_state(player);
+    struct UserState* ustate = get_acting_user_state(player);
     struct Dungeon *dungeon = get_players_dungeon(player);
+    const struct HandSlots hand = active_hand(plyr_idx);
     // If nothing in hand - nothing to do
-    if (dungeon->num_things_in_hand < 1) {
+    if (*hand.count < 1) {
         return 0;
     }
     // Check if drop position is allowed
-    struct Thing *droptng = thing_get(dungeon->things_in_hand[0]);
+    struct Thing *droptng = thing_get(hand.items[0]);
     /* endless: Strays (a chicken for a wild creature or a stray, where a keeper may not drop otherwise) */
     const int stray_fed = world_misdeeds_stray_feed(plyr_idx, droptng, thing_get(ustate->thing_under_hand));
     if (stray_fed < 0)
@@ -1362,8 +1367,8 @@ short dump_first_held_thing_on_map(PlayerNumber plyr_idx, MapSubtlCoord stl_x, M
     }
     if (stray_fed > 0)
     {
-        if (dungeon->num_things_in_hand == 1) {
-            set_user_instance(get_player_primary_user(player), PI_Drop, 0);
+        if (*hand.count == 1) {
+            set_user_instance(get_acting_user(player), PI_Drop, 0);
         }
         remove_first_thing_from_power_hand_list(plyr_idx);
         return 1;
@@ -1407,8 +1412,8 @@ short dump_first_held_thing_on_map(PlayerNumber plyr_idx, MapSubtlCoord stl_x, M
     {
         drop_held_thing_on_ground(dungeon, droptng, &pos);
     }
-    if (dungeon->num_things_in_hand == 1) {
-        set_user_instance(get_player_primary_user(player), PI_Drop, 0);
+    if (*hand.count == 1) {
+        set_user_instance(get_acting_user(player), PI_Drop, 0);
     }
     remove_first_thing_from_power_hand_list(plyr_idx);
     return 1;
@@ -1475,6 +1480,48 @@ int dump_all_held_things_on_map(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapS
     return k;
 }
 
+/* On departure or load, put back
+ * everything still in limbo without paying, feeding or casting at a cursor. */
+static void return_shared_hand(PlayerNumber plyr_idx, const struct HandSlots hand)
+{
+    if (plyr_idx < 0 || plyr_idx >= PLAYERS_COUNT || !world_mode_active() || netstate_is_client()) /* mp: server */
+        return;
+    struct Dungeon *dungeon = get_dungeon(plyr_idx);
+    if (dungeon_invalid(dungeon))
+        return;
+    while (*hand.count > 0)
+    {
+        struct Thing *thing = thing_get(hand.items[0]);
+        if (!remove_hand_slot(hand, plyr_idx, 0))
+            break;
+        if (thing_exists(thing) && thing_is_picked_up(thing) && thing->holding_player == plyr_idx)
+        {
+            SYNCLOG("Hellhound: returning thing %d to Keeper %d", (int)thing->index, (int)plyr_idx);
+            drop_held_thing_on_ground(dungeon, thing, &dungeon->essential_pos);
+        }
+    }
+}
+
+void release_partner_hand(NetUserId user)
+{
+    if (hh_guest(user))
+        return_shared_hand(game.hh_keeper[user] - 1, partner_hand(user));
+}
+
+void release_hellhound_guest_hands(PlayerNumber player)
+{
+    if (!hh_shared(player))
+        return;
+    for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+        if (game.hh_keeper[u] == player + 1)
+            release_partner_hand(u);
+}
+
+void release_hellhound_owner_hand(PlayerNumber player)
+{
+    return_shared_hand(player, keeper_hand(player));
+}
+
 void clear_things_in_hand(struct PlayerInfo *player)
 {
   struct Dungeon *dungeon;
@@ -1516,30 +1563,29 @@ TbBool process_creature_in_dungeon_hand(struct Dungeon *dungeon, struct Thing *t
     return true;
 }
 
+static void process_held_creatures(struct Dungeon *dungeon, struct HandSlots hand)
+{
+    for (int i = 0; i < *hand.count && i < MAX_THINGS_IN_HAND; ++i)
+    {
+        struct Thing *thing = thing_get(hand.items[i]);
+        if (thing_is_creature(thing) && !process_creature_in_dungeon_hand(dungeon, thing))
+            --i; /* removed, so process this slot again */
+    }
+}
+
 void process_things_in_dungeon_hand(void)
 {
-    PlayerNumber plyr_idx;
-    for (plyr_idx=0; plyr_idx < PLAYERS_COUNT; plyr_idx++)
+    for (PlayerNumber p = 0; p < PLAYERS_COUNT; ++p)
     {
-        struct PlayerInfo *player;
-        player = get_player(plyr_idx);
-        struct Dungeon *dungeon;
-        dungeon = get_players_dungeon(player);
+        struct PlayerInfo *player = get_player(p);
+        struct Dungeon *dungeon = get_players_dungeon(player);
         if (is_active_keeper(player) && !dungeon_invalid(dungeon))
         {
-            int i;
-            for (i = 0; i < dungeon->num_things_in_hand; i++)
-            {
-                struct Thing *thing;
-                thing = thing_get(dungeon->things_in_hand[i]);
-                if (thing_is_creature(thing))
-                {
-                    if (!process_creature_in_dungeon_hand(dungeon, thing)) {
-                        // If thing was removed from hand, process the index in hand again
-                        i--;
-                    }
-                }
-            }
+            process_held_creatures(dungeon, keeper_hand(p));
+            if (hh_shared(p))
+                for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+                    if (game.hh_keeper[u] == p + 1)
+                        process_held_creatures(dungeon, partner_hand(u));
         }
     }
 }
@@ -1547,7 +1593,7 @@ void process_things_in_dungeon_hand(void)
 void draw_mini_things_in_hand(long x, long y)
 {
     SYNCDBG(7,"Starting");
-    struct Dungeon *dungeon = get_my_dungeon();
+    const struct HandSlots hand = active_hand(my_player_number);
     int i;
     int expshift_x;
     int flash_color;
@@ -1565,7 +1611,7 @@ void draw_mini_things_in_hand(long x, long y)
     long scrbase_x = x;
     long scrbase_y = y - scale_ui_value(58);
     expshift_x = (slot_w - (get_button_sprite(GBS_creature_flower_level_01)->SWidth * ps_units_per_px + 8) / 16) / 2;
-    for (i = dungeon->num_things_in_hand-1; i >= 0; i--)
+    for (i = *hand.count-1; i >= 0; i--)
     {
         unsigned char ratio = (hand_capacity(my_player_number) / 2);
         if (hand_capacity(my_player_number) % 2)
@@ -1574,7 +1620,7 @@ void draw_mini_things_in_hand(long x, long y)
         }
         int icol = i % ratio;
         int irow = i / ratio;
-        struct Thing *thing = thing_get(dungeon->things_in_hand[i]);
+        struct Thing *thing = thing_get(hand.items[i]);
         if (!thing_exists(thing)) {
             continue;
         }
@@ -1750,15 +1796,13 @@ void delete_power_hand(NetUserId user)
 long prepare_thing_for_power_hand(unsigned short tng_idx, PlayerNumber plyr_idx)
 {
     struct PlayerInfo *player;
-    struct Dungeon *dungeon;
     player = get_player(plyr_idx);
-    dungeon = get_dungeon(player->id_number);
-    NetUserId user = get_player_primary_user(player);
+    NetUserId user = get_acting_user(player);
     struct UserState *ustate = get_user_state(user);
     if (!user_state_invalid(ustate) && (ustate->hand_thing_idx == 0)) {
         create_power_hand(user);
     }
-    if (dungeon->num_things_in_hand >= hand_capacity(plyr_idx)) {
+    if (power_hand_is_full(player)) {
       return 0;
     }
     struct Thing *thing;
@@ -1837,7 +1881,18 @@ TbBool place_thing_in_power_hand(struct Thing *thing, PlayerNumber plyr_idx)
             i = objst->sprite_anim_idx;
         set_thing_draw(thing, i, objst->anim_speed, -1, -1, 0, ODC_Default);
     }
-    insert_thing_into_power_hand_list(thing, plyr_idx);
+    if (!insert_thing_into_power_hand_list(thing, plyr_idx))
+        return false;
+    if (hh_shared(plyr_idx) && thing_is_creature(thing) && (thing->alloc_flags & TAlF_IsControlled)) {
+        const NetUserId rider = get_user_controlling_thing(thing, UCT_Direct);
+        if (rider > SERVER_ID && rider < MAX_NET_USERS) {
+            struct HellhoundMember *m = &game.hh_members[rider];
+            m->carrier = get_acting_user(player);
+            m->hand_x = thing->mappos.x.val;
+            m->hand_y = thing->mappos.y.val;
+            SYNCLOG("Hellhound: user %d carries user %d in creature %d", m->carrier, rider, thing->index);
+        }
+    }
     clear_thing_velocity(thing);
     place_thing_in_limbo(thing);
     return true;
@@ -1875,7 +1930,7 @@ TbResult use_power_hand(PlayerNumber plyr_idx, MapSubtlCoord stl_x, MapSubtlCoor
     }
     if (thing_is_invalid(thing))
     {
-        const short under_hand = get_player_primary_user_state(player)->thing_under_hand;
+        const short under_hand = get_acting_user_state(player)->thing_under_hand;
         if (under_hand > 0)
             thing = thing_get(under_hand);
     }

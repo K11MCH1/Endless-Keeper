@@ -244,6 +244,15 @@ SAVE_STRUCT(Game, struct Game,
     SAVE_SUB_ARRAY(struct Game, wind_nodes, WindNode),  /* missing in older saves: empty */
     SAVE_FIELD(struct Game, wind_nodes_used, SV_U16),
     SAVE_FIELD(struct Game, wind_free_head, SV_U16),
+    /* Only needed to return held objects after loading. Joining is session-only. */
+    SAVE_ARRAY(struct Game, hh_dungeon, SV_U8),
+    SAVE_ARRAY(struct Game, hh_role, SV_U8),
+    SAVE_RUNTIME(struct Game, hh_members),
+    SAVE_RUNTIME(struct Game, hh_owner),
+    SAVE_ARRAY(struct Game, hh_keeper, SV_U8),
+    SAVE_ARRAY2(struct Game, hh_items, SV_U16),
+    SAVE_ARRAY(struct Game, hh_count, SV_U8),
+    SAVE_RUNTIME(struct Game, hh_build),
     SAVE_SUB_EX(struct Game, host_checksums, DesyncChecksums, .flags = SVF_SYNC),
     SAVE_SUB_EX(struct Game, log_snapshot, LogDetailedSnapshot, .flags = SVF_SYNC),
 );

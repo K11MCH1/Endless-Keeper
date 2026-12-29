@@ -22,6 +22,8 @@
 extern "C" {
 #endif
 
+enum KpWhat { KpW_Migrate = 1, KpW_Cancel = 2, KpW_OldReset = 3 /* Reset Dungeon, taken out: ignored */, KpW_Portrait = 4 };
+
 struct Thing;
 struct UiCanvas;
 struct GuiButton;

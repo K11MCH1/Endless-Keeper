@@ -301,7 +301,7 @@ static TbBool ws_online(PlayerNumber p, const struct PlayerInfo *player)
         return false;
     if (network_is_active())
     {
-        const NetUserId u = get_player_primary_user(player);
+        const NetUserId u = hh_home_user(p);
         return (u >= 0) && (u < MAX_NET_USERS) && !(netstate_dedicated() && (u == SERVER_ID));
     }
     return (p == my_player_number);
@@ -313,7 +313,7 @@ static uint8_t ws_ping(const struct PlayerInfo *player)
 {
     if (!network_is_active())
         return 0;
-    const NetUserId u = get_player_primary_user(player);
+    const NetUserId u = hh_home_user(player->id_number);
     int rtt = -1, loss = 0;
     if (u == SERVER_ID)
         rtt = 0; /* (the hosting machine's own keeper) */

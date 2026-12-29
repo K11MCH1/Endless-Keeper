@@ -471,6 +471,11 @@ unsigned char get_user_active_camera_index(NetUserId user);
 int32_t get_user_dungeon_yaw(NetUserId user);
 enum LocalViewMode get_dungeon_view_mode(const struct UserState *ustate);
 void rotate_mode_to_dungeon_view(unsigned char mode, TbBool *front_view, TbBool *wibble);
+/* A Keeper may have two hands. Only input and instance callbacks select a different user.
+ * Ownership, administration and reconnects always use the primary user. */
+NetUserId set_acting_user(NetUserId user);
+NetUserId get_acting_user(const struct PlayerInfo *player);
+struct UserState *get_acting_user_state(const struct PlayerInfo *player);
 NetUserId get_player_primary_user(const struct PlayerInfo *player);
 struct PlayerInfo *get_user_player(NetUserId user);
 

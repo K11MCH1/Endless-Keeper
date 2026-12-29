@@ -276,6 +276,8 @@ void event_initialise_event(struct Event *event, MapCoord map_x, MapCoord map_y,
     event->kind = evkind;
     event->owner = dngn_id;
     event->lifespan_turns = event_button_info[evkind].lifespan_turns;
+    if (hh_shared(dngn_id))
+        hh_dungeon_event(dngn_id, evkind, map_x, map_y);
     event->target = target;
     event->icon_idx = -1;
     event->flags |= EvF_BtnFirstFall;

@@ -3455,6 +3455,15 @@ static short get_inputs(void)
         return true;
     if (world_game_menu_inputs()) /* endless (2026-12-08): the Game Menu takes the mouse and the keys while it shows */
         return true;
+    if (!hh_ui_open() && !game_is_busy_doing_gui_string_input() && is_key_pressed(KC_RETURN, KMod_SHIFT)) {
+        hh_ui_team();
+        if (hh_ui_open())
+            clear_key_pressed(KC_RETURN);
+    }
+    if (hh_ui_open()) {
+        get_screen_capture_inputs();
+        return hh_ui_inputs();
+    }
     gui_process_inputs();
     get_interface_inputs();
     if (observer_is_active()) {

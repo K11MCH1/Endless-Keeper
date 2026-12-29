@@ -161,6 +161,7 @@ TbBool update_dungeon_sell_roomspace_preview(NetUserId user, MapSubtlCoord stl_x
 void apply_roomspace_packet_action(NetUserId user, const struct Packet *pckt);
 
 int apply_roomspace_dig_tag_selection(PlayerNumber plyr_idx, struct RoomSpace *roomspace, MapSlabCoord previous_slb_x, MapSlabCoord previous_slb_y, unsigned char highlight_mode, struct DigTagPrediction *prediction);
+struct RoomSpace *user_build_queue(NetUserId user);
 void keeper_start_roomspace(NetUserId user, const struct RoomSpace *roomspace, RoomKind rkind);
 
 void update_roomspaces();

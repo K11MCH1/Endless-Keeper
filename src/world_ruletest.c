@@ -59,6 +59,7 @@
 #include "power_hand.h"
 #include "power_process.h"
 #include "map_events.h"
+#include "net_game.h"
 #include "net_state.h"
 #include "packets.h"
 #include "player_data.h"
@@ -15275,7 +15276,449 @@ static void rt_migratepool_server(void)
     }
 }
 
+/* A second user sharing the built-in owner's Keeper. Exercise the packet dispatch and
+ * delayed grab callbacks, then disconnect with a full Hand and a possessed creature. */
+static void rt_hellhound_action(NetUserId user, unsigned char action, int arg1, int arg2)
+{
+    struct Packet *pkt = get_packet(user);
+    const struct Packet saved = *pkt;
+    memset(pkt, 0, sizeof(*pkt));
+    set_packet_action(pkt, action, arg1, arg2, 0, 0);
+    process_user_packet(user);
+    *pkt = saved;
+}
+
+/* Synthetic connections exercise the packet boundary, including a leader
+ * whose user number is higher than every one of their guests. */
+static void rt_hhlobby_server(void)
+{
+    const NetUserId leader = MAX_NET_USERS - 1;
+    const PlayerNumber h = rt_human();
+    if (h < 0 || game.play_gameturn < 120)
+        return;
+    struct UserState users[HH_TEAM];
+    struct PlayerInfo players[HH_TEAM];
+    struct WorldSocialSeat seats[HH_TEAM];
+    uint32_t targets = 0;
+    for (int i = 0; i < HH_TEAM; ++i) {
+        const NetUserId u = leader - i;
+        const PlayerNumber p = PLAYERS_COUNT - 1 - i;
+        struct PlayerInfo *player = get_player(p);
+        users[i] = *get_user_state(u);
+        players[i] = *player;
+        seats[i] = game.world_social.seats[p];
+        player->id_number = p;
+        player->allocflags = PlaF_Allocated | PlaF_Seat;
+        player->victory_state = VicS_Undecided;
+        game.world_social.seats[p].online = 1;
+        game.world_social.seats[p].kind = WSoK_Human;
+        get_user_state(u)->player_id = p;
+        get_user_state(u)->view_type = PVT_DungeonTop;
+        if (i)
+            targets |= (uint32_t)(p + 1) << ((i - 1) * 8);
+    }
+    const NetUserId g = leader - 1;
+    struct HellhoundMember *m = game.hh_members;
+    rt_hellhound_action(leader, PckA_Hellhound, HH_Invite, targets);
+    const uint32_t key = m[leader].session << 8;
+    NetUserId group[HH_TEAM];
+    rt_check("invite", hh_members(leader, group) == 4 && m[g].state == HH_Invited && !hh_lobby_open(leader),
+        "three invitations, waiting for the first answer");
+    rt_hellhound_action(g, PckA_Hellhound, (key + 256) | HH_Accept, 0);
+    rt_check("stale", m[g].state == HH_Invited, "stale confirmation ignored");
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Accept, 0);
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Ready, 0);
+    rt_check("accept", hh_lobby_open(leader) && hh_lobby_open(g) && !m[g].ready && !hh_can_start(leader),
+        "both panels open, no Ready without a role");
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Select, HH_KEEPER);
+    rt_check("reserved", m[g].role == 0, "Keeper is not a selectable role");
+    rt_hellhound_action(leader, PckA_Hellhound, key | HH_Select, 1);
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Select, 1);
+    rt_check("unique", m[leader].role == 1 && !m[g].role, "first request wins the role");
+    for (int i = 0; i < HH_TEAM; ++i) {
+        const NetUserId u = leader - i;
+        rt_hellhound_action(u, PckA_Hellhound, key | HH_Accept, 0);
+        rt_hellhound_action(u, PckA_Hellhound, key | HH_Select, i + 1);
+        rt_hellhound_action(u, PckA_Hellhound, key | HH_Ready, 0);
+    }
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Clear, 0);
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Start, 0);
+    rt_check("gate", hh_can_start(leader) && !hh_can_start(g) && m[g].role == 2 && m[g].state == HH_Lobby,
+        "four ready, guest cannot change role or start");
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Unready, 0);
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Clear, 0);
+    rt_hellhound_action(leader, PckA_Hellhound, key | HH_Start, 0);
+    rt_check("unready", !m[g].ready && !m[g].role && m[leader].state == HH_Lobby, "cleared and blocked start");
+    rt_hellhound_action(g, PckA_Hellhound, key | HH_Leave, 0);
+    rt_check("cancel", !m[g].leader && hh_members(leader, group) == 3 && hh_can_start(leader), "cancel freed the seat");
+    rt_hellhound_action(leader, PckA_Hellhound, key | HH_Leave, 0);
+    rt_check("close", !m[leader].leader && !m[leader-3].role, "leader closes the group");
+    /* Repeat on one Keeper, disconnect the owner first, then both other
+       guests. Simulate the same token returning via normal seat recovery. */
+    const PlayerNumber p0 = PLAYERS_COUNT - 1;
+    const uint64_t owner_token = world_seat_token(p0);
+    const uint64_t guest_token = world_seat_token(p0-1);
+    world_set_seat_token(p0, 123456);
+    world_set_seat_token(p0-1, 456789);
+    for (int i = 0; i < HH_TEAM; ++i) {
+        const NetUserId u = leader-i;
+        m[u] = (struct HellhoundMember){.home=p0-i, .leader=leader, .state=HH_Playing,
+            .session=73, .role=i+1, .chosen=i+1};
+        get_user_state(u)->player_id = p0;
+        if (i)
+            game.hh_keeper[u] = p0+1;
+    }
+    game.hh_owner[p0] = leader;
+    const uint32_t active = 73u << 8;
+    const NetUserId scout = leader-3, war = leader-2;
+    get_user_state(scout)->dungeon_camera.x = 17 * COORD_PER_SLB;
+    get_user_state(scout)->dungeon_camera.y = 21 * COORD_PER_SLB;
+    rt_hellhound_action(scout, PckA_WorldPentagramReset, 0, 0);
+    const TbBool tree = m[scout].hint.kind == Hj_Tree;
+    rt_hellhound_action(scout, PckA_WorldLevelFocus, 1, 0);
+    const TbBool study = m[scout].hint.kind == Hj_Research;
+    rt_hellhound_action(scout, PckA_WorldKeeperPanel, 1 << 28, 0);
+    const TbBool move = m[scout].hint.kind == Hj_Move;
+    rt_hellhound_action(scout, PckA_WorldBossJoin, 0, 0);
+    const TbBool boss = m[scout].hint.kind == Hj_Boss;
+    rt_hellhound_action(scout, PckA_ApplyRoomspaceDigTag, 0, 0);
+    rt_check("context", tree && study && move && boss && m[scout].hint.kind == Hj_Dig &&
+        !m[scout].order.id, "blocked actions offer the right task without sending it");
+    rt_hellhound_action(scout, PckA_Hellhound, active | HH_Ask, Hj_Scout);
+    rt_hellhound_action(scout, PckA_Hellhound, (active+256) | HH_Ask, Hj_Trade);
+    const TbBool rejected = !m[scout].order.id;
+    rt_hellhound_action(scout, PckA_Hellhound, active | HH_Ask, Hj_Dig);
+    const uint32_t initial_order = m[scout].order.id;
+    rt_hellhound_action(scout, PckA_Hellhound, active | HH_Ask, Hj_Boss);
+    rt_hellhound_action(war, PckA_Hellhound, active | HH_Take, initial_order);
+    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Done, initial_order);
+    rt_check("ask", rejected && initial_order && m[scout].order.id == initial_order && m[scout].order.job == Hj_Dig &&
+        m[scout].order.assignee == leader && m[scout].order.point.x == 17 && m[scout].order.point.y == 21 &&
+        m[scout].order.progress == Hh_Waiting, "one request at the correct slab, only its recipient can accept");
+    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Take, initial_order);
+    const TbBool accepted = m[scout].order.progress == Hh_Taken;
+    struct Event event = {0};
+    event_initialise_event(&event, COORD_PER_SLB * 10, COORD_PER_SLB * 11, EvKind_CreatrHungry, p0, 0);
+    const uint32_t hunger = m[g].alert.id;
+    const TbBool private_notice = hunger && !m[leader].alert.kind && !m[war].alert.kind && !m[scout].alert.kind;
+    event_initialise_event(&event, COORD_PER_SLB * 10, COORD_PER_SLB * 11, EvKind_CreatrHungry, p0, 0);
+    event_initialise_event(&event, 1, 1, EvKind_Breach, p0, 0);
+    event_initialise_event(&event, 1, 1, EvKind_TreasureRoomFull, p0, 0);
+    event_initialise_event(&event, 1, 1, EvKind_SecretDoorSpotted, p0, 0);
+    rt_check("notices", private_notice && hunger == m[g].alert.id && m[g].alert.point.x == 10 &&
+        m[leader].alert.kind == EvKind_TreasureRoomFull && m[war].alert.kind == EvKind_Breach &&
+        m[scout].alert.kind == EvKind_SecretDoorSpotted, "route four event types to their specialists and group duplicates");
+    event_initialise_event(&event, 1, 1, EvKind_HeartAttacked, p0, 0);
+    event_initialise_event(&event, 1, 1, EvKind_NewDoor, p0, 0);
+    rt_check("heart", m[leader].alert.kind == EvKind_HeartAttacked && m[g].alert.kind == EvKind_HeartAttacked &&
+        m[scout].alert.kind == EvKind_HeartAttacked && m[war].alert.kind == EvKind_HeartAttacked,
+        "an attack on the Heart overrides routine notices for everyone");
+    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Swap, HH_Overseer);
+    const uint32_t swap = m[leader].request_id;
+    rt_hellhound_action(leader-3, PckA_Hellhound, active | HH_Yes, swap);
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, swap+1);
+    const TbBool held = swap && m[leader].role == HH_Architect && m[leader].target == g;
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, swap);
+    rt_check("swap", held && !m[leader].request && m[g].chosen == HH_Architect && m[leader].role == HH_Overseer,
+        "only the requested teammate may agree to exchange the two roles");
+    const uint32_t moved = m[scout].order.id;
+    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Done, initial_order);
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Take, initial_order);
+    rt_check("reroute", accepted && moved != initial_order && m[scout].order.assignee == g &&
+        m[scout].order.progress == Hh_Waiting, "the new Architect gets a fresh request and stale replies are ignored");
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Take, moved);
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Done, moved);
+    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Ask, Hj_Defend);
+    rt_hellhound_action(war, PckA_Hellhound, active | HH_Dismiss, m[leader].order.id);
+    rt_check("answer", m[scout].order.progress == Hh_Finished && m[leader].order.progress == Hh_Declined,
+        "completion and dismissal reach the original requester");
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Swap, HH_Overseer);
+    rt_hellhound_action(leader, PckA_Hellhound, active | HH_Yes, m[leader].request_id);
+    rt_hellhound_action(g, PckA_WorldDelete, 0, 0);
+    const TbBool guest_blocked = !m[leader].request;
+    rt_hellhound_action(leader, PckA_WorldDelete, 0, 0);
+    const uint32_t vote = m[leader].request_id;
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, swap);
+    const TbBool guarded = guest_blocked && vote && m[leader].request == HH_Delete &&
+        m[leader].answer == HH_Yes && !m[g].answer;
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Yes, vote);
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_No, vote);
+    rt_check("vote", guarded && m[g].answer == HH_Yes && !m[leader-2].answer &&
+        !m[leader-3].answer, "owner starts a vote, stale replies and second votes do not count");
+    rt_hellhound_action(war, PckA_Hellhound, active | HH_Ask, Hj_Imps);
+    const uint32_t before_leave = m[war].order.id;
+    get_player(p0)->roomspace.is_active = true;
+    hh_disconnect(leader);
+    get_user_state(leader)->player_id = PLAYER_NONE;
+    rt_check("backup", !get_player(p0)->roomspace.is_active && before_leave && m[war].order.id != before_leave && m[war].order.assignee == g,
+        "the player covering a disconnected role gets the request");
+    m[war].order.expires = game.play_gameturn;
+    rt_hellhound_action(g, PckA_Hellhound, active | HH_Take, m[war].order.id);
+    hh_update_orders(war);
+    rt_check("expiry", m[war].order.progress == Hh_Expired, "an expired request rejects late input");
+    rt_check("owneraway", !m[g].request && !m[g].answer && m[g].state == HH_Playing && m[g].role == 2 && hh_shared(p0),
+        "three stay in the dungeon with their roles");
+    rt_check("cover", hh_has_role(g, HH_Architect) && !hh_has_role(leader-2, HH_Architect) &&
+        !hh_has_role(leader-3, HH_Architect) && hh_has_role(g, HH_Overseer), "Overseer covers the absent Architect");
+    hh_disconnect(leader-2);
+    hh_disconnect(leader-3);
+    rt_check("sole", hh_request_dungeon(g, HH_Delete) && !m[g].request && m[g].role == HH_KEEPER && hh_has_role(g, HH_Architect) && hh_has_role(g, HH_Champion) &&
+        get_player_primary_user(get_player(p0)) == g &&
+        get_net_user_player_number(g) == p0, "sole guest has full control of original dungeon");
+    get_user_state(leader)->player_id = p0;
+    hh_rejoin(leader, p0);
+    rt_check("restore", m[g].role == 2 && m[leader].role == 1 && game.hh_owner[p0] == leader &&
+        hh_has_role(leader, HH_Warlord) && hh_has_role(g, HH_Champion) && !hh_has_role(g, HH_Architect),
+        "original player returns and restores the team roles");
+    hh_disconnect(leader);
+    get_user_state(leader)->player_id = PLAYER_NONE;
+    hh_disconnect(g);
+    get_user_state(g)->player_id = PLAYER_NONE;
+    const TbBool asleep = !game.hh_owner[p0] && game.hh_dungeon[p0-1] == p0+1 &&
+        game.hh_role[p0-1] == HH_Overseer && game.hh_role[p0] == HH_Architect;
+    hh_after_load();
+    get_user_state(g)->player_id = p0-1;
+    hh_rejoin(g, p0-1);
+    const TbBool first = m[g].role == HH_KEEPER && get_user_state(g)->player_id == p0 && hh_guest(g);
+    get_user_state(leader)->player_id = p0;
+    hh_rejoin(leader, p0);
+    rt_check("roster", asleep && first && m[g].role == HH_Overseer && m[leader].role == HH_Architect &&
+        game.hh_owner[p0] == leader, "guest recovers as Keeper after a full team disconnect and clear of transient state");
+    hh_leave(leader);
+    rt_check("forget", !game.hh_dungeon[p0-1] && !game.hh_dungeon[p0] && !game.hh_role[p0-1],
+        "ending shared play removes the saved team");
+    world_set_seat_token(p0-1, guest_token);
+    world_set_seat_token(p0, owner_token);
+    for (int i = 0; i < HH_TEAM; ++i) {
+        const PlayerNumber p = PLAYERS_COUNT - 1 - i;
+        *get_user_state(leader-i) = users[i];
+        *get_player(p) = players[i];
+        game.world_social.seats[p] = seats[i];
+    }
+    rt_done();
+}
+
+static void rt_hellhound_server(void)
+{
+    const PlayerNumber p = rt_human();
+    const NetUserId host = builtin_server_owner_user(), guest = MAX_NET_USERS - 1;
+    if (p < 0 || host <= 0 || game.play_gameturn < 120)
+        return;
+    struct PlayerInfo *player = get_player(p);
+    struct UserState *owner = get_user_state(host);
+    struct UserState *partner = get_user_state(guest);
+    /* The first two Heart animations block the owner's Hand. The client
+       may join less than 32 turns before the server reaches turn 120. */
+    if (owner->instance_num == PI_HeartZoom || owner->instance_num == PI_HeartZoomOut)
+        return;
+    if (partner->player_id != PLAYER_NONE)
+        return;
+    UserPreferences prefs = {0};
+    const uint64_t token = world_seat_token(p);
+    char name[sizeof(player->player_name)];
+    memcpy(name, player->player_name, sizeof(name));
+    owner->dungeon_camera.x += COORD_PER_STL;
+    const int x = owner->dungeon_camera.x;
+    game.hh_owner[p] = host;
+    game.hh_keeper[guest] = p + 1;
+    game.hh_members[host] = (struct HellhoundMember){.leader=host, .home=p, .state=HH_Playing};
+    game.hh_members[guest] = (struct HellhoundMember){.leader=host, .home=PLAYER_NONE, .state=HH_Playing};
+    seat_network_user(guest, p, prefs);
+    partner->dungeon_camera.x += 2 * COORD_PER_STL;
+    rt_check("share", get_user_player(guest) == player && get_user_player(host) == player &&
+        get_player_primary_user(player) == host && world_seat_token(p) == token && strcmp(player->player_name, name) == 0 &&
+        owner->dungeon_camera.x == x && partner->dungeon_camera.x != x, "two users, one seat, owner and camera preserved");
+    rt_give(p, "FLY", 1, 1);
+    rt_give(p, "TROLL", 1, 1);
+    struct Thing *a = rt_find_creature(p, "FLY", 1);
+    struct Thing *b = rt_find_creature(p, "TROLL", 1);
+    if (!a || !b)
+    {
+        rt_check("hands", false, "could not make test creatures");
+        rt_done();
+        return;
+    }
+    game.hh_members[host].role = HH_Architect;
+    game.hh_members[guest].role = HH_Champion;
+    rt_hellhound_action(guest, PckA_SetPlyrState, PSt_BuildRoom, RoK_TREASURE);
+    rt_hellhound_action(host, PckA_SetPlyrState, PSt_CtrlDirect, PwrK_POSSESS);
+    rt_check("specialists", partner->work_state != PSt_BuildRoom && owner->work_state != PSt_CtrlDirect,
+        "only the Architect can enter build mode and only the Champion can possess");
+    rt_hellhound_action(guest, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
+    rt_hellhound_action(host, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
+    rt_hellhound_action(host, PckA_SetPlyrState, PSt_CallToArms, PwrK_CALL2ARMS);
+    rt_hellhound_action(guest, PckA_SetPlyrState, PSt_CastPowerOnSubtile, PwrK_MKDIGGER);
+    rt_check("casts", owner->work_state != PSt_CallToArms && partner->work_state != PSt_CastPowerOnSubtile,
+        "combat powers and worker spells both check the caster");
+    rt_hellhound_action(guest, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
+    rt_hellhound_action(host, PckA_SetPlyrState, PSt_CtrlDungeon, 0);
+    const NetUserId acting = set_acting_user(guest);
+    rt_check("creatures", !can_thing_be_picked_up_by_player(b, p), "Champion cannot pick up an ordinary creature");
+    set_acting_user(acting);
+    /* Use a walking worker. The two newly created creatures are still spawning. */
+    struct Thing *walking = thing_get(get_dungeon(p)->digger_list_start);
+    rt_hellhound_action(guest, PckA_UsePwrOnThing, PwrK_POSSESS, walking->index);
+    const TbBool entering = partner->instance_num == PI_DirctCtrl;
+    game.hh_members[host].role = HH_Champion;
+    game.hh_members[guest].role = HH_Architect;
+    hh_change_duties(guest);
+    rt_check("handoff", entering && partner->instance_num != PI_DirctCtrl && !partner->influenced_thing_idx &&
+        !(partner->init_flags & UsrIF_KeyboardInputDisabled) && walking->active_state != CrSt_ManualControl,
+        "Champion swap during entry %d, instance %d, target %d, input flags %u, state %d", entering,
+        partner->instance_num, partner->influenced_thing_idx, (unsigned)partner->init_flags, walking->active_state);
+    /* Exercise conflict resolution with two authorized inputs. The lobby
+       still prevents selecting the same specialist twice. */
+    game.hh_members[host].role = game.hh_members[guest].role = HH_Overseer;
+    rt_hellhound_action(host, PckA_UsePwrHandPick, a->index, 0);
+    rt_hellhound_action(guest, PckA_UsePwrHandPick, b->index, 0);
+    for (int i = 0; i < 12; ++i)
+    {
+        process_user_instance(host);
+        process_user_instance(guest);
+    }
+    rt_check("hands", get_first_thing_in_power_hand(player) == a && game.hh_count[guest] == 1 &&
+        game.hh_items[guest][0] == b->index && thing_is_in_power_hand_list(b, p) &&
+        thing_is_picked_up(a) && thing_is_picked_up(b), "owner holds %d/%d, partner holds %d/%d",
+        power_hand_item(p, 0), a->index, game.hh_items[guest][0], b->index);
+    struct Dungeon *dungeon = get_dungeon(p);
+    const struct Thing *heart = get_player_soul_container(p);
+    game.hh_members[host].role = game.hh_members[guest].role = HH_Architect;
+    const MapSlabCoord x0 = subtile_slab(heart->mappos.x.stl.num) + 6;
+    const MapSlabCoord y0 = subtile_slab(heart->mappos.y.stl.num);
+    struct RoomSpace queue = {0};
+    queue.is_roomspace_a_box = true;
+    queue.width = 2;
+    queue.height = 1;
+    queue.left = x0;
+    queue.right = x0 + 1;
+    for (int k = 0; k < 2; ++k)
+    {
+        queue.top = queue.bottom = y0 + k * 3;
+        rt_slab(p, x0, queue.top, SlbT_CLAIMED);
+        rt_slab(p, x0 + 1, queue.top, SlbT_CLAIMED);
+        keeper_start_roomspace(k ? guest : host, &queue, RoK_TREASURE);
+    }
+    const long before = dungeon->total_money_owned;
+    update_roomspaces();
+    const struct Room *one = slab_room_get(x0, y0);
+    const struct Room *two = slab_room_get(x0, y0 + 3);
+    rt_check("building", !room_is_invalid(one) && !room_is_invalid(two) && one->kind == RoK_TREASURE &&
+        two->kind == RoK_TREASURE && one->owner == p && two->owner == p &&
+        player->roomspace.is_active && game.hh_build[guest].is_active &&
+        before - dungeon->total_money_owned == 2 * get_room_kind_stats(RoK_TREASURE)->cost,
+        "two Treasury slabs in one turn, shared gold %ld to %ld", before, (long)dungeon->total_money_owned);
+    game.hh_members[host].role = game.hh_members[guest].role = HH_Champion;
+    /* Two workers already walking in this dungeon, just like the possession shortcut. */
+    struct Thing *c = thing_get(dungeon->digger_list_start);
+    struct Thing *d = NULL;
+    for (ThingIndex i = get_list_for_thing_class(TCls_Creature)->index, n = 0; i && n < THINGS_COUNT; ++n)
+    {
+        struct Thing *worker = thing_get(i);
+        if (!thing_exists(worker))
+            break;
+        if (worker != c && worker->owner == p && creature_is_for_dungeon_diggers_list(worker) &&
+            can_cast_spell(p, PwrK_POSSESS, worker->mappos.x.stl.num, worker->mappos.y.stl.num, worker, CastChk_Default))
+        {
+            d = worker;
+            break;
+        }
+        i = worker->next_of_class;
+    }
+    if (thing_exists(c) && d)
+    {
+        rt_hellhound_action(host, PckA_UsePwrOnThing, PwrK_POSSESS, c->index);
+        rt_hellhound_action(guest, PckA_UsePwrOnThing, PwrK_POSSESS, c->index);
+        rt_check("conflict", owner->instance_num == PI_DirctCtrl && partner->instance_num != PI_DirctCtrl &&
+            !can_thing_be_picked_up_by_player(c, p), "first possession wins during zoom, instances %d %d",
+            owner->instance_num, partner->instance_num);
+        rt_hellhound_action(guest, PckA_UsePwrOnThing, PwrK_POSSESS, d->index);
+        for (int i = 0; i < 20; ++i)
+        {
+            process_user_instance(host);
+            process_user_instance(guest);
+        }
+    }
+    else
+        rt_check("conflict", false, "no worker pair for possession, power available %d", is_power_available(p, PwrK_POSSESS));
+    rt_check("possession", thing_exists(c) && d && owner->controlled_thing_idx == c->index && partner->controlled_thing_idx == d->index &&
+        !can_thing_be_picked_up_by_player(d, p), "controllers %d %d", owner->controlled_thing_idx, partner->controlled_thing_idx);
+    rt_hellhound_action(guest, PckA_WorldDelete, 0, 0);
+    rt_check("owner", get_player_soul_container(p) == heart && player_exists(player) && !world_seat_deleted(p),
+        "partner cannot delete the shared dungeon");
+    rt_hellhound_action(guest, PckA_QuitToMainMenu, 0, 0);
+    rt_check("leave", partner->player_id == PLAYER_NONE && owner->player_id == p && player->roomspace.is_active &&
+        !hh_guest(guest) && !game.hh_build[guest].is_active && !thing_is_picked_up(b) &&
+        !(player->display_flags & PlaF6_PlyrHasQuit) &&
+        get_first_thing_in_power_hand(player) == a && c && d && owner->controlled_thing_idx == c->index &&
+        !flag_is_set(d->alloc_flags, TAlF_IsControlled), "guest %d, partner held %d, owner held %d, controller %d",
+        (int)partner->player_id, (int)thing_is_picked_up(b), (int)power_hand_item(p, 0), (int)owner->controlled_thing_idx);
+    update_roomspaces();
+    rt_check("finish", !room_is_invalid(slab_room_get(x0 + 1, y0)) && room_is_invalid(slab_room_get(x0 + 1, y0 + 3)),
+        "only the owner's second slab was built");
+    game.hh_owner[p] = host;
+    game.hh_keeper[guest] = p + 1;
+    game.hh_members[host] = (struct HellhoundMember){.leader=host, .home=p, .state=HH_Playing};
+    game.hh_members[guest] = (struct HellhoundMember){.leader=host, .home=PLAYER_NONE, .state=HH_Playing};
+    seat_network_user(guest, p, prefs);
+    const NetUserId previous = set_acting_user(guest);
+    const TbBool empty = power_hand_is_empty(player);
+    set_acting_user(previous);
+    rt_check("rejoin", empty && !partner->controlled_thing_idx && !user_build_queue(guest)->is_active &&
+        world_seat_token(p) == token && get_first_thing_in_power_hand(player) == a && c && owner->controlled_thing_idx == c->index,
+        "partner rejoined with fresh controls, same Keeper and owner");
+    /* The player's own Hand remains separate while the teammate carries them. */
+    game.hh_members[guest].role = game.hh_members[guest].chosen = HH_Champion;
+    game.hh_members[host].role = game.hh_members[host].chosen = HH_Architect;
+    set_acting_user(guest);
+    const TbBool summon_denied = !can_cast_spell(p, PwrK_MKDIGGER, heart->mappos.x.stl.num, heart->mappos.y.stl.num,
+        INVALID_THING, CastChk_SkipAvailiabilty);
+    set_acting_user(previous);
+    rt_hellhound_action(guest, PckA_UsePwrHandPick, c->index, 0);
+    for (int i = 0; i < 12; ++i)
+        process_user_instance(guest);
+    rt_check("imps", summon_denied && !thing_is_picked_up(c) && !game.hh_count[guest] &&
+        owner->controlled_thing_idx == c->index, "only the Architect can summon or pick up an Imp");
+    game.hh_members[guest].role = game.hh_members[guest].chosen = HH_Architect;
+    game.hh_members[host].role = game.hh_members[host].chosen = HH_Champion;
+    if (thing_exists(c)) {
+        rt_hellhound_action(guest, PckA_UsePwrHandPick, c->index, 0);
+        for (int i = 0; i < 12; ++i)
+            process_user_instance(guest);
+    }
+    rt_check("held", game.hh_members[host].carrier == guest && thing_exists(c) && thing_is_picked_up(c) && game.hh_count[guest] == 1 &&
+        game.hh_items[guest][0] == c->index && owner->controlled_thing_idx == c->index &&
+        get_user_view_type(host) == PVT_CreatureContrl && get_first_thing_in_power_hand(player) == a,
+        "the teammate carries the possessed creature without ejecting the player");
+    process_user_leave_game_packet(guest);
+    rt_check("release", !game.hh_members[host].carrier && thing_exists(c) && !thing_is_picked_up(c) && !game.hh_count[guest] &&
+        owner->controlled_thing_idx == c->index && (c->alloc_flags & TAlF_IsControlled),
+        "carrier disconnect returns the creature under its original control");
+    rt_check("solodelete", !hh_request_dungeon(host, HH_Delete), "sole owner needs no team vote");
+    game.hh_keeper[guest] = p + 1;
+    game.hh_members[guest] = (struct HellhoundMember){.leader=host, .home=PLAYER_NONE, .state=HH_Playing,
+        .chosen=HH_Architect, .role=HH_Architect};
+    game.hh_members[host].role = HH_Champion;
+    seat_network_user(guest, p, prefs);
+    rt_hellhound_action(guest, PckA_UsePwrHandPick, c->index, 0);
+    for (int i = 0; i < 12; ++i)
+        process_user_instance(guest);
+    const TbBool carried = game.hh_members[host].carrier == guest;
+    world_user_leaves_creature(host);
+    rt_check("exit", carried && !game.hh_members[host].carrier && !owner->controlled_thing_idx &&
+        thing_is_picked_up(c) && game.hh_items[guest][0] == c->index && !(c->alloc_flags & TAlF_IsControlled),
+        "rider can leave while held, and the creature remains in the teammate's Hand");
+    release_hellhound_guest_hands(p == 0 ? 1 : 0);
+    const TbBool still_held = game.hh_count[guest] == 1 && thing_is_picked_up(c);
+    release_hellhound_guest_hands(p);
+    rt_check("defeat", still_held && !game.hh_count[guest] && !thing_is_picked_up(c) &&
+        get_first_thing_in_power_hand(player) == a, "defeat returns guest Hands only for the affected dungeon");
+    process_user_leave_game_packet(guest);
+    rt_done();
+}
+
 static const struct RtScenario rt_scenarios[] = {
+    {"hhlobby",rt_hhlobby_server,NULL,NULL},
+    {"hellhound",rt_hellhound_server,NULL,NULL},
     {"migratepool",rt_migratepool_server,NULL,NULL},
     {"migrateforest",rt_migrateforest_server,NULL,NULL},
     {"forestroads",rt_forestroads_server,rt_forestroads_client,NULL},

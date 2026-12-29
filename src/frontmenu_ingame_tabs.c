@@ -93,6 +93,7 @@
 #include "world_creature_window.h"
 #include "world_workshop.h"
 #include "world_game_rules.h"
+#include "world_hellhound.h"
 #include "post_inc.h"
 #include "room_workshop.h"
 #include "world_pentagram_hooks.h"
@@ -1407,7 +1408,10 @@ void maintain_spell(struct GuiButton *gbtn)
         gbtn->flags &= ~LbBtnF_Enabled;
     } else {
         gbtn->btype_value &= LbBFeF_IntValueMask;
-        gbtn->flags |= LbBtnF_Enabled;
+        if (hh_shared(my_player_number) && !hh_job_allowed(get_my_user(), hh_power_job(i, NULL)))
+            gbtn->flags &= ~LbBtnF_Enabled;
+        else
+            gbtn->flags |= LbBtnF_Enabled;
     }
 }
 
@@ -2343,11 +2347,9 @@ void maintain_activity_pic(struct GuiButton *gbtn)
         crmodel = get_players_special_digger_model(my_player_number);
     }
     struct Dungeon* dungeon = get_my_dungeon();
-    /*if (crmodel == get_players_special_digger_model(my_player_number))
-      amount = dungeon->num_active_diggers;
-    else*/
-    int amount = dungeon->owned_creatures_of_model[crmodel];
-    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * (amount > 0)) & LbBtnF_Enabled;
+    const TbBool enabled = dungeon->owned_creatures_of_model[crmodel] > 0 &&
+        (i != 0 || hh_has_role(get_my_user(), HH_Architect));
+    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * enabled) & LbBtnF_Enabled;
     gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * ((no_of_breeds_owned > i) && (i < creature_tab_rows))) & LbBtnF_Visible;
     gbtn->sprite_idx = get_creature_model_graphics(crmodel, CGI_HandSymbol);
 }
@@ -2362,12 +2364,28 @@ void maintain_activity_row(struct GuiButton *gbtn)
         crmodel = get_players_special_digger_model(my_player_number);
     }
     struct Dungeon* dungeon = get_my_dungeon();
-    /*if (crmodel == get_players_special_digger_model(my_player_number))
-      amount = dungeon->num_active_diggers;
-    else*/
-    int amount = dungeon->owned_creatures_of_model[crmodel];
-    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * (amount > 0)) & LbBtnF_Enabled;
+    const TbBool enabled = dungeon->owned_creatures_of_model[crmodel] > 0 &&
+        (i != 0 || hh_has_role(get_my_user(), HH_Architect));
+    gbtn->flags ^= (gbtn->flags ^ LbBtnF_Enabled * enabled) & LbBtnF_Enabled;
     gbtn->flags ^= (gbtn->flags ^ LbBtnF_Visible * ((no_of_breeds_owned > i) && (i < creature_tab_rows))) & LbBtnF_Visible;
+}
+
+/* Leave the right-click inspection shortcuts available even when the
+   left-click action belongs to another player. */
+int gui_hellhound_job(const struct GuiButton *gbtn)
+{
+    if (!hh_shared(my_player_number))
+        return Hj_None;
+    int job = Hj_None;
+    if (gbtn->maintain_call == maintain_spell || gbtn->maintain_call == maintain_big_spell)
+        job = hh_power_job(gbtn->content.lval, NULL);
+    else if (gbtn->maintain_call == maintain_room || gbtn->maintain_call == maintain_big_room ||
+             gbtn->maintain_call == maintain_trap || gbtn->maintain_call == maintain_door ||
+             gbtn->maintain_call == maintain_big_trap)
+        job = Hj_Build;
+    else if (gbtn->maintain_call == maintain_activity_pic || gbtn->maintain_call == maintain_activity_row)
+        job = (gbtn->btype_value & LbBFeF_IntValueMask) ? Hj_Care : Hj_Imps;
+    return hh_job_allowed(get_my_user(), job) ? Hj_None : job;
 }
 
 void gui_scroll_activity_up(struct GuiButton *gbtn)

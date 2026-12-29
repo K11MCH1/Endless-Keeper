@@ -263,7 +263,7 @@ void process_gameplay_chat_message(NetUserId user, const char *message, MapCoord
                     snprintf(named, sizeof(named), "%s: %s", netstate.users[user].name, text);
                     chat_box_add(-1, named);
                 } else
-                chat_box_add(plyr_idx, text); /* an endless server's chat box, not the top of the screen */
+                chat_box_add(hh_guest(user) ? game.hh_members[user].home : plyr_idx, text); /* an endless server's chat box, not the top of the screen */
             } else {
                 message_add(message_type, plyr_idx, text);
                 if ((message_type == MsgType_Player) && (text[0] != cmd_char))

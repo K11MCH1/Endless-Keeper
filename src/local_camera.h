@@ -57,6 +57,7 @@ void record_local_possession_start(NetUserId user);
  *  part of its player instances (the possession zoom in, the eye's start, the zoom out, the heart, a zoom to a place). */
 void local_screen_turns(NetUserId user, int turns);
 enum PossessionView { PossV_FirstPerson = 0, PossV_Behind, PossV_FarBehind, PossV_FarthestBehind, PossV_Count };
+TbBool local_carried_view(void);
 TbBool local_possession_third_person(void);
 unsigned char local_possession_view(void);
 void toggle_local_possession_view(void);

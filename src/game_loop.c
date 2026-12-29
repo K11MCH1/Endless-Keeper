@@ -27,6 +27,7 @@
 #include "map_columns.h"
 #include "creature_states.h"
 #include "magic_powers.h"
+#include "power_hand.h"
 #include "game_merge.h"
 #include "sounds.h"
 #include "game_legacy.h"
@@ -288,6 +289,9 @@ void process_dungeon_destroy(struct Thing* heartng)
         }
         break;
     case 3:
+        if (no_backup && player_needs_heart(plyr_idx) &&
+            !(game.conf.rules[plyr_idx].gameplay.classic_bugs_flags & ClscBug_NoHandPurgeOnDefeat))
+            release_hellhound_guest_hands(plyr_idx);
         // Drop all held things, by keeper
         if ((dungeon->num_things_in_hand > 0) && ((game.conf.rules[plyr_idx].gameplay.classic_bugs_flags & ClscBug_NoHandPurgeOnDefeat) == 0))
         {

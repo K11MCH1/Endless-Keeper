@@ -2178,6 +2178,10 @@ static void do_perspective_rotation(long x, long y, long z)
     high_offset[2] = epos.z;
 }
 
+/* The elevated carried view looks down into corridors. Use the circular
+ * terrain bounds instead of clipping the view at the first wall. */
+static TbBool hand_overhead;
+
 static void find_gamut(void)
 {
     SYNCDBG(19,"Starting");
@@ -2202,7 +2206,7 @@ static void find_gamut(void)
             mml--;
         }
     }
-    if (lens_mode == 0) {
+    if (lens_mode == 0 || hand_overhead) {
         return;
     }
 
@@ -2854,6 +2858,8 @@ static void fiddle_gamut(long pos_x, long pos_y)
     const unsigned char view_type = get_local_view_type();
     if ((view_type == PVT_CreatureContrl) || (view_type == PVT_CreaturePasngr))
     {
+        if (hand_overhead)
+            return;
         fiddle_half_gamut(pos_x, pos_y, 1, cells_away);
         fiddle_half_gamut(pos_x, pos_y, -1, cells_away + 2);
         return;
@@ -3358,12 +3364,11 @@ static void process_isometric_map_volume_box(long x, long y, long z, PlayerNumbe
 {
     unsigned char default_color = map_volume_box.color;
     unsigned char line_color = default_color;
-    struct PlayerInfo* current_player = get_player(plyr_idx);
     const struct UserState *ustate = get_user_state_prediction(get_displayed_user());
     const struct RoomSpace *render_roomspace = &ustate->render_roomspace;
     // Check if a roomspace is currently being built
     // and if so feed this back to the user
-    if ((current_player->roomspace.is_active) && ((ustate->work_state == PSt_Sell) || (ustate->work_state == PSt_BuildRoom)))
+    if ((user_build_queue(get_displayed_user())->is_active) && ((ustate->work_state == PSt_Sell) || (ustate->work_state == PSt_BuildRoom)))
     {
         line_color = SLC_REDYELLOW; // change the cursor color to indicate to the user that nothing else can be built or sold at the moment
     }
@@ -5007,7 +5012,7 @@ static void do_a_plane_of_engine_columns_perspective(long stl_x, long stl_y, lon
         }
         // Draw the universal ceiling on top of the columns
         TbBool edge_abyss = abyss && ((center_x == 1) || (center_x == game.map_subtiles_x - 1) || (stl_y == 1) || (stl_y == game.map_subtiles_y - 1));
-        if (!edge_abyss) {
+        if (!edge_abyss && !hand_overhead) {
             ecpos = ENGINE_COL_CEILING_CORNER;
             textr_idx = floor_to_ceiling_map[colmn->floor_texture * !abyss];
             textr_idx = engine_remap_texture_blocks(center_x, stl_y, textr_idx);
@@ -9088,9 +9093,10 @@ void draw_view(struct Camera *cam, unsigned char a2)
 
     frame_wibble_generate();
     view_alt = z;
+    hand_overhead = lens_mode != 0 && local_carried_view();
     if (lens_mode != 0)
     { // 1st person
-        cells_away = max_i_can_see;
+        cells_away = hand_overhead ? min(max_i_can_see, 48) : max_i_can_see;
         update_fade_limits(cells_away);
         fade_range = (fade_max - fade_min) >> 8;
         setup_rotate_stuff(x, y, z, fade_max, fade_min, lens, cam_map_angle, map_roll);
@@ -12403,12 +12409,11 @@ static void process_frontview_map_volume_box(struct Camera *cam, unsigned char s
 {
     unsigned char default_color = map_volume_box.color;
     unsigned char line_color = default_color;
-    struct PlayerInfo* current_player = get_player(plyr_idx);
     const struct UserState *ustate = get_user_state_prediction(get_displayed_user());
     const struct RoomSpace *render_roomspace = &ustate->render_roomspace;
     // Check if a roomspace is currently being built
     // and if so feed this back to the user
-    if ((current_player->roomspace.is_active) && ((ustate->work_state == PSt_Sell) || (ustate->work_state == PSt_BuildRoom)))
+    if ((user_build_queue(get_displayed_user())->is_active) && ((ustate->work_state == PSt_Sell) || (ustate->work_state == PSt_BuildRoom)))
     {
         line_color = SLC_REDYELLOW; // change the cursor color to indicate to the user that nothing else can be built or sold at the moment
     }

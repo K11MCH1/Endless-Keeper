@@ -1159,24 +1159,32 @@ int apply_roomspace_dig_tag_selection(PlayerNumber plyr_idx, struct RoomSpace *r
     return dig_change_count;
 }
 
+struct RoomSpace *user_build_queue(NetUserId user)
+{
+    if (hh_guest(user))
+        return &game.hh_build[user];
+    return &get_user_player(user)->roomspace;
+}
+
 void keeper_start_roomspace(NetUserId user, const struct RoomSpace *roomspace, RoomKind rkind)
 {
     struct PlayerInfo *player = get_user_player(user);
-    if (player->roomspace.is_active) {
+    struct RoomSpace *job = user_build_queue(user);
+    if (!hh_require_job(user, Hj_Build, NULL) || job->is_active) {
         return;
     }
-    player->roomspace = *roomspace;
-    player->roomspace.user = user;
-    player->roomspace.plyr_idx = player->id_number;
-    player->roomspace.rkind = rkind;
-    player->roomspace.is_active = true;
-    player->roomspace.buildx = roomspace->left;
-    player->roomspace.buildy = roomspace->top;
+    *job = *roomspace;
+    job->user = user;
+    job->plyr_idx = player->id_number;
+    job->rkind = rkind;
+    job->is_active = true;
+    job->buildx = roomspace->left;
+    job->buildy = roomspace->top;
     if (roomspace->drag_mode) {
-        player->roomspace.buildx = roomspace->drag_start_x;
-        player->roomspace.buildy = roomspace->drag_start_y;
+        job->buildx = roomspace->drag_start_x;
+        job->buildy = roomspace->drag_start_y;
     }
-    find_next_point(&player->roomspace, false);
+    find_next_point(job, false);
 }
 
 static void keeper_update_roomspace(struct RoomSpace *roomspace)
@@ -1209,6 +1217,9 @@ void update_roomspaces()
             keeper_update_roomspace(&get_player(plyr_idx)->roomspace);
         }
     }
+    for (NetUserId u = 1; u < MAX_NET_USERS; ++u)
+        if (hh_guest(u) && is_active_keeper(get_player(game.hh_keeper[u] - 1)))
+            keeper_update_roomspace(&game.hh_build[u]);
 }
 
 static int get_roomspace_size_input(int limit)

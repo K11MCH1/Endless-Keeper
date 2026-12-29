@@ -88,6 +88,8 @@
 #include "world_social_screen.h"
 #include "world_keeper_panel.h"
 #include "world_inventory.h"
+#include "world_hellhound.h"
+#include "gui_topmsg.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -2575,7 +2577,7 @@ static void wd_yes_click(struct GuiButton *gbtn)
     wd_asked_at = SDL_GetTicks();
     turn_off_menu(GMnu_WORLD_DELETE);
     set_players_packet_action(get_my_player(), PckA_WorldDelete, 0, 0, 0, 0);
-    if (chat_box_active())
+    if (chat_box_active() && !hh_shared(my_player_number))
         chat_box_add(-1, world_text("Deleting your dungeon..."));
 }
 
@@ -2614,6 +2616,10 @@ TbBool world_delete_command(const char *text)
         s++;
     if (*s != '\0')
         return false;
+    if (hh_guest(get_local_user())) {
+        show_onscreen_msg(4 * turns_per_second, "%s", world_text("Hellhound active. You share one dungeon."));
+        return true;
+    }
     if (!world_rule_seats()) /* (D6, a rule) */
     {
         const char *say = world_text("!delete dungeon works when you play in someone's world (a server), not in your own.");
