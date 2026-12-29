@@ -2517,6 +2517,14 @@ static short get_map_action_inputs(void)
             parchment_drag(PDrag_Press, mouse_x / pixel_size, mouse_y / pixel_size);
         if (left_button_released && parchment_drag(PDrag_Release, mouse_x / pixel_size, mouse_y / pixel_size))
             left_button_released = 0; /* the end of a drag, not a click */
+#ifdef KFX_ANDROID
+        /* A tap on the tool selects it. Never use the same tap as a destination. */
+        if (left_button_released && world_parchment_expedition_tap(mouse_x, mouse_y))
+        {
+            left_button_clicked = left_button_released = 0;
+            return true;
+        }
+#endif
         get_world_map_view_inputs(mouse_x / pixel_size, mouse_y / pixel_size);
     }
     MapSubtlCoord world_stl_x = 0;

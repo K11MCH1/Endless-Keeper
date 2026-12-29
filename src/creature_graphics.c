@@ -45,6 +45,7 @@
 #include "player_instances.h"
 #include "world_seek.h"
 #include "world_colours.h"
+#include "world_stream.h"
 #include "world_setpiece.h"
 #include "custom_sprites.h"
 #include "world_stream.h"

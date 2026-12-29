@@ -177,6 +177,7 @@
 #include "world_workshop.h"
 #include "creature_graphics.h"
 #include "world_rules.h"
+#include "world_threat.h"
 #include "builtin_server.h"
 #include "world_online.h"
 #include "creature_weapon.h"
@@ -1840,6 +1841,31 @@ static const struct WgChunk *stamp_source_chunk(int32_t scx, int32_t scy)
     return s->ok ? &s->ch : NULL;
 }
 
+/** Only fresh cave recruits follow the local army. Read it here on the simulation thread, never in the
+ *  generator worker or when restoring a creature. A copied start supplies its offset in world slabs. */
+uint8_t world_generated_thing_level(const struct WgThing *wt, int64_t dx, int64_t dy)
+{
+    if (!wt->is_creature)
+        return 0;
+    if (wt->owner != WgO_Neutral || world_attract_active())
+        return wt->level;
+
+    const int64_t wx = (int64_t)floor(wt->x / STL_PER_SLB) + dx;
+    const int64_t wy = (int64_t)floor(wt->y / STL_PER_SLB) + dy;
+    const PlayerNumber p = world_nearest_start_player(wx, wy);
+    int top = 3;
+    if (p >= 0 && p < PLAYERS_COUNT)
+    {
+        struct WorldArmy army;
+        world_threat_army(p, &army);
+        const int cap = world_creature_level_cap(p);
+        top = min(cap, max(3, army.median));
+    }
+    /* Stable per slab. Above the starting range, even repeated recruits cannot raise the next ceiling. */
+    const int low = max(1, top - 2);
+    return (uint8_t)(low + (int)(stamp_hash(W.seed, wx, wy) % (uint64_t)(top - low + 1)));
+}
+
 /** Copies the start structure into a freshly generated chunk wherever a stamp covers it: the dungeon's slabs, walls,
  *  doors and things (the player's become the seat's) and its portal. The ground round them stays the chunk's own,
  *  cleared as round the first start. */
@@ -1915,7 +1941,7 @@ static void apply_stamps(int32_t cx, int32_t cy, struct WorldChunkData *cd)
                     th->oclass = wt->is_creature ? TCls_Creature : TCls_Object;
                     th->model = (uint16_t)model;
                     th->owner = (wt->owner == WgO_Player) ? wown : WOwn_Neutral;
-                    th->level = wt->is_creature ? wt->level : 0;
+                    th->level = world_generated_thing_level(wt, st->dx, st->dy);
                     th->x = (int32_t)llround((tx - (double)cx1 * STL_PER_SLB) * COORD_PER_STL);
                     th->y = (int32_t)llround((ty - (double)cy1 * STL_PER_SLB) * COORD_PER_STL);
                     th->z = -1;
@@ -2668,7 +2694,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
             continue;
         }
         th->owner = wg_owner_to_world(wt->owner, &wt->keeper);
-        th->level = wt->is_creature ? wt->level : 0;
+        th->level = world_generated_thing_level(wt, 0, 0);
         if (wt->is_creature && (th->owner == WOwn_Heroes) && (W.stamp_count > 0))
         {
             /* fortress guards follow the nearest player start */

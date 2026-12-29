@@ -20,6 +20,7 @@
 #include "bflib_guibtns.h"
 #include "gui_frontmenu.h"
 #include "packets.h"
+#include "net_state.h"
 #include "roomspace.h"
 #include "thing_creature.h"
 #include "globals.h"
@@ -39,6 +40,7 @@
 #include "gui_parchment.h"
 #include "gui_boxmenu.h"
 #include "world_side_panel.h"
+#include "ui_safe_area.h"
 #include "world_game_menu.h"
 #include "world_rules_screen.h"
 #include "world_social_screen.h"
@@ -163,6 +165,8 @@ static void button(unsigned action) { TbPoint delta{0,0}; mouseControl(action, &
 static uint64_t clickReleaseAt = 0;
 static GameTurn clickTurn = 0;
 static bool clickQuick = false;
+static bool pinRoomRelease = false;
+static SDL_FPoint roomReleaseAt{};
 static uint64_t clickFrame = 0;
 static uint64_t frameCount = 0;
 static uint64_t clickStartMs = 0;
@@ -176,6 +180,10 @@ static bool moltenOpen() {
 static void releaseClick() {
     if (!clickReleaseAt) return;
     clickReleaseAt = 0;
+    if (pinRoomRelease) {
+        position(roomReleaseAt.x, roomReleaseAt.y);
+        pinRoomRelease = false;
+    }
     button(MActn_LBUTTONUP);
 }
 static void click(bool quick = false) {
@@ -229,6 +237,7 @@ static bool pointerOnGui() {
 // Tap and hold on a creature-panel count keeps picking creatures up, one per game
 // turn at most (each pickup is a packet action).
 static bool leftHeld = false;
+static bool digStroke = false; // only a wall hold that slid past the tap threshold
 // A finger on a slider's knob or a scroll bar presses at once and drags it until it lifts (2026-12-10, the user: "The
 // knob on sliders in options should be able to be draggable by touch hold / And scrolling bars on any menu").
 static bool barDrag = false;
@@ -485,7 +494,14 @@ static void stepHand(uint64_t now) {
             const bool heldBack = handFinger.movedFar;
             const SDL_FingerID id = handFinger.id; const float x = handFinger.x, y = handFinger.y;
             endHandStroke();
-            if (heldBack) { gestures.move(static_cast<int64_t>(id), x, y, now); drain(); } // the move it was not given
+            if (heldBack) {
+                // Both the recogniser and continuous edge scrolling need the move
+                // withheld while the hand was deciding what this stroke meant.
+                auto it = gestFingers.find(id);
+                if (it != gestFingers.end()) { it->second.x = x; it->second.y = y; }
+                gestures.move(static_cast<int64_t>(id), x, y, now);
+                drain();
+            }
         }
         return;
     }
@@ -500,12 +516,25 @@ static void stepHand(uint64_t now) {
 }
 
 // Double tap and hold drags a dig rectangle: the second touch presses the left button
-// in KeeperFX's drag-placement highlight mode and lifting tags the box. In dig context
-// a lone tap waits for the double-tap window, so the first tap of a double tap never
-// tags its tile (the tile under the press decides tag versus untag).
+// in KeeperFX's drag-placement highlight mode and lifting tags the box.
 constexpr uint64_t doubleTapMs = 260;
-struct PendingTap { bool active = false; float x = 0, y = 0; uint64_t at = 0; bool room = false; bool sent = false; };
-static PendingTap pendingTap;
+static uint64_t firstDownMs = 0;
+struct PendingTap {
+    bool active = false;
+    float x = 0, y = 0;
+    uint64_t at = 0;
+    bool room = false, sent = false;
+    uint64_t waitMs = doubleTapMs;
+    bool remoteRoom = false;
+    int roomKind = 0;
+};
+static PendingTap pendingTap, readyRoomTap;
+
+// A remote room tap also pays for a round trip. Count up to 100 ms of contact
+// toward the double tap, leaving at least 160 ms after lift to start a fill.
+static constexpr uint64_t roomTapWait(uint64_t down, uint64_t up) {
+    return doubleTapMs - (down && up >= down ? std::min<uint64_t>(100, up - down) : 0);
+}
 enum class DigDrag { None, Arming, Pressed };
 static DigDrag digDrag = DigDrag::None;
 static SDL_FPoint digStart{}, digLatest{};
@@ -536,6 +565,12 @@ static void startDigDrag(float x, float y) {
         set_players_packet_action(player, PckA_SetRoomspaceHighlight, drag_placement_mode, 1, 0, 0);
 }
 static void stepDigDrag() {
+    // A finger can reach the edge in a single event and then stay still. Once
+    // the first wall has had its press, track the actual finger every tick.
+    if (digStroke && leftHeld && gestFingers.size() == 1 && get_gameturn() > holdPinTurn) {
+        const auto& f = gestFingers.begin()->second;
+        position(f.x, f.y);
+    }
     auto* player = get_my_player();
     if (!player) return;
     const auto* ustate = get_local_user_state_prediction();
@@ -791,16 +826,27 @@ static void drain() {
             // A dig tap goes at once (it waited the double-tap window before 2026-11-24); should it be the first of a
             // double tap, it is taken back when the second one comes (finger down, below), before the dig box starts.
             if (digContext(a.x,a.y)) { tap(); pendingTap = {true, a.x, a.y, SDL_GetTicks(), false, true}; break; }
-            if (roomContext(a.x,a.y)) { pendingTap = {true, a.x, a.y, SDL_GetTicks(), true}; break; }
+            if (roomContext(a.x,a.y)) {
+                const uint64_t now = SDL_GetTicks();
+                pendingTap = {true, a.x, a.y, now, true};
+                if (netstate_remote_play()) {
+                    pendingTap.remoteRoom = true;
+                    pendingTap.roomKind = get_local_user_state_prediction()->chosen_room_kind;
+                    pendingTap.waitMs = roomTapWait(firstDownMs, now);
+                }
+                break;
+            }
             textKeyboard(a.x,a.y);
             tap(); break;
         case Kind::RightClick:
             if (handHoldsThings() || handOverThing()) break; // no drop, no slap
             releaseClick(); button(MActn_RBUTTONDOWN); button(MActn_RBUTTONUP); break;
         case Kind::LeftDown:
+            digStroke = false;
             if (digContext(a.x,a.y)) { holdDeferred = true; break; }
             releaseClick(); button(MActn_LBUTTONDOWN); leftHeld = true; nextPickupAt = 0; break;
         case Kind::LeftUp:
+            digStroke = false;
             if (holdDeferred) { holdDeferred = false; tap(); break; } // lifted in place: a click
             button(MActn_LBUTTONUP); leftHeld = false; break;
         case Kind::Hover:
@@ -808,6 +854,7 @@ static void drain() {
                 holdDeferred = false;
                 position(holdAt.x, holdAt.y);
                 releaseClick(); button(MActn_LBUTTONDOWN); leftHeld = true; nextPickupAt = 0;
+                digStroke = true;
                 holdPinTurn = get_gameturn();
             }
             break;
@@ -1014,7 +1061,7 @@ static void updatePossession() {
     possessing = active;
     if (active) {
         gestures.cancel(); drain(); panX=panY=zoomDelta=rotationDelta=0;
-        pendingTap.active = false; holdDeferred = false; endHandStroke(); gestFingers.clear();
+        pendingTap.active = readyRoomTap.active = false; holdDeferred = false; endHandStroke(); gestFingers.clear();
         centreCursor();
     } else endPossessionInput();
 }
@@ -1377,7 +1424,7 @@ extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
     }
     if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST || e->type == SDL_EVENT_WILL_ENTER_BACKGROUND || e->type == SDL_EVENT_FINGER_CANCELED) {
         gestures.cancel(); drain(); panX=panY=zoomDelta=rotationDelta=0;
-        pendingTap.active = false; releaseClick(); endSquare(false); releaseSquareHold(nullptr); stopRoomClick();
+        pendingTap.active = readyRoomTap.active = false; releaseClick(); endSquare(false); releaseSquareHold(nullptr); stopRoomClick();
         spentFingers.clear(); endPossessionInput(); // cancelled fingers send no lift; their ids come back
         holdDeferred = rightIgnored = false; endHandStroke(); gestFingers.clear(); endGrip(); endMagnifier();
         swipe = {};
@@ -1419,6 +1466,9 @@ extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
         if (moltenOpen() || front_scenery_on()) world = false; // (the Game Menu, the Game Rules, the main menu: 2026-12-10)
         if (KfxAndroidInputDiagnostics()) LbSyncLog("AndroidFinger down world=%d engine=%d panel=%d molten=%d\n", static_cast<int>(world),
             static_cast<int>(inEngineWindow(gamePosition(x,y))), static_cast<int>(world_side_panel_over(static_cast<long>(gamePosition(x,y).x), static_cast<long>(gamePosition(x,y).y))), static_cast<int>(moltenOpen()));
+        if (pendingTap.active && pendingTap.remoteRoom && (!world || !gestFingers.empty() || !netstate_remote_play()
+            || !roomContext(x,y) || get_local_user_state_prediction()->chosen_room_kind != pendingTap.roomKind))
+            pendingTap.active = false; // never turn a tap on another tool or panel into a room fill
         if (gestFingers.empty() && !swipe.armed) armSwipe(e->tfinger.fingerID, x, y);
         else if (!swipe.active) swipe.armed = false; // a second finger: a pinch, not a swipe
         gestures.setPanEnabled(world && inEngineWindow(gamePosition(x,y)));
@@ -1433,8 +1483,17 @@ extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
             if (KfxAndroidInputDiagnostics()) LbSyncLog("AndroidBar grab at=%d,%d\n", cursor.x, cursor.y);
             return 1;
         }
-        if (pendingTap.active && SDL_GetTicks()-pendingTap.at < doubleTapMs
-         && std::hypot(x-pendingTap.x, y-pendingTap.y) <= std::max(48.0f, gestures.slop()*3) && gestures.captureAsDrag()) {
+        const uint64_t now = SDL_GetTicks();
+        if (gestFingers.size() == 1) firstDownMs = now;
+        const bool sameTap = pendingTap.active && now-pendingTap.at < pendingTap.waitMs
+            && std::hypot(x-pendingTap.x, y-pendingTap.y) <= std::max(48.0f, gestures.slop()*3);
+        if (pendingTap.active && pendingTap.remoteRoom && !sameTap && !readyRoomTap.active) {
+            // A separate tap cannot be a fill. Preserve the first position even
+            // if both fingers lift before the next input poll.
+            readyRoomTap = pendingTap;
+            pendingTap.active = false;
+        }
+        if (sameTap && gestures.captureAsDrag()) {
             pendingTap.active = false;
             if (pendingTap.room) startRoomClick(Gkey_BestRoomSpace,false,x,y);
             else {
@@ -1458,9 +1517,20 @@ extern "C" void KfxAndroidTouchTick(void) {
     gestures.tick(SDL_GetTicks());drain();
     uint64_t now = SDL_GetTicks();
     updatePossession();
-    if (pendingTap.active && now-pendingTap.at >= doubleTapMs) {
-        pendingTap.active = false;
-        if (!pendingTap.sent) { position(pendingTap.x, pendingTap.y); tap(); }
+    if (readyRoomTap.active || (pendingTap.active && now-pendingTap.at >= pendingTap.waitMs)) {
+        auto& due = readyRoomTap.active ? readyRoomTap : pendingTap;
+        due.active = false;
+        if (due.remoteRoom) {
+            // Never replay a deferred build into a menu or a different tool.
+            if (netstate_remote_play() && !moltenOpen() && roomContext(due.x,due.y)
+                && get_local_user_state_prediction()->chosen_room_kind == due.roomKind) {
+                releaseClick();
+                position(due.x, due.y);
+                click(true); // release on the next poll, even if no server turn has arrived
+                roomReleaseAt = {due.x, due.y};
+                pinRoomRelease = true; // a second finger movement must not stretch this tap into a drag
+            }
+        } else if (!due.sent) { position(due.x, due.y); tap(); }
     }
     frameCount++;
     stepHand(now);
@@ -1511,6 +1581,41 @@ extern "C" void KfxAndroidTouchTick(void) {
         }
     }
 }
+// Feed the local camera on every step, including remote play between server
+// updates. Keep the pointer on the finger as new slabs move underneath it.
+static float digEdgeSpeed(float point, float lo, float hi, float band) {
+    float edge = std::clamp((point - hi + band) / band, 0.f, 1.f)
+               - std::clamp((lo + band - point) / band, 0.f, 1.f);
+    return edge * std::abs(edge);
+}
+static void digEdgePan(float* x, float* y) {
+    const bool stroke = digStroke && leftHeld && get_gameturn() > holdPinTurn;
+    const bool box = digDrag == DigDrag::Pressed && !digReleased && get_gameturn() > digTurn
+        && std::hypot(digLatest.x - digStart.x, digLatest.y - digStart.y) > gestures.slop();
+    if ((!stroke && !box) || gestFingers.size() != 1 || squareActive || possessing ||
+        !local_state.camera.ready || local_state.camera.move_cam || get_local_view_type() != PVT_DungeonTop ||
+        get_local_map_fade() != PVT_None || moltenOpen() || pentagramOpen() || (game.operation_flags & GOF_Paused)) return;
+    const auto* state = get_local_user_state_prediction();
+    if (user_state_invalid(state) || state->work_state != PSt_CtrlDungeon ||
+        player_instance_controls_camera(state->instance_num) ||
+        (state->init_flags & (UsrIF_KeyboardInputDisabled | UsrIF_MouseInputDisabled))) return;
+    const auto& f = gestFingers.begin()->second;
+    const auto p = gamePosition(f.x, f.y);
+    if (!inEngineWindow(p) || buttonAt(static_cast<int>(p.x), static_cast<int>(p.y))) return;
+
+    const int left = std::max<int>(local_state.engine_window_x, std::max(ui_safe_left, world_side_panel_visible_right()));
+    const int top = std::max<int>(local_state.engine_window_y, ui_safe_top);
+    const int right = std::min<int>(local_state.engine_window_x + local_state.engine_window_width, ui_safe_right_edge());
+    const int bottom = std::min<int>(local_state.engine_window_y + local_state.engine_window_height, ui_safe_bottom_edge());
+    const float band = .18f * std::min(right - left, bottom - top);
+    if (band < 1.f) return;
+    float dx = digEdgeSpeed(p.x, left, right, band);
+    float dy = digEdgeSpeed(p.y, top, bottom, band);
+    const float speed = panSensitivity / std::max(1.f, std::hypot(dx, dy));
+    *x = dx * speed;
+    *y = dy * speed;
+}
+
 extern "C" void KfxAndroidCameraInputs(float* x, float* y, float* z, float* r) {
     uint64_t now=SDL_GetTicks();
     float dt=lastDrain ? std::clamp((now-lastDrain)/1000.0f,.001f,.1f) : 1.f/60.f;
@@ -1520,6 +1625,7 @@ extern "C" void KfxAndroidCameraInputs(float* x, float* y, float* z, float* r) {
     int w=0,h=0; GetSDLWindowSystem()->GetWindowSize(&w,&h);
     float unit=std::max(320,std::min(w,h)), s=panSensitivity;
     *x=std::clamp(s*panX/(unit*dt),-s,s); *y=std::clamp(s*panY/(unit*dt),-s,s);
+    digEdgePan(x, y);
     *z=zoomDelta; *r=rotationDelta;
     panX=panY=zoomDelta=rotationDelta=0;
 }
