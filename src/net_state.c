@@ -2372,8 +2372,9 @@ static void interest_of(NetUserId c, struct NsInterest *in)
     const struct Thing *ctrl = thing_get(ustate->controlled_thing_idx);
     if ((ustate->controlled_thing_idx > 0) && thing_exists(ctrl))
     {
-        vx = ctrl->mappos.x.stl.num;
-        vy = ctrl->mappos.y.stl.num;
+        const struct HellhoundMember *m = (c > SERVER_ID && c < MAX_NET_USERS) ? &game.hh_members[c] : NULL;
+        vx = m && m->carrier ? coord_subtile(m->hand_x) : ctrl->mappos.x.stl.num;
+        vy = m && m->carrier ? coord_subtile(m->hand_y) : ctrl->mappos.y.stl.num;
     }
     in->view = true;
     in->vcx = vx / WP_CHUNK_STL;
@@ -5624,6 +5625,18 @@ static void client_apply(const uint8_t *data, size_t len)
                 send_network_chat_message((NetUserId)atoi(tc), colon + 1);
             }
         }
+    }
+    /* A live Hellhound handoff changes the local Keeper without changing
+       the network user. Follow the authoritative mapping in this frame. */
+    const NetUserId self = get_local_user();
+    const PlayerNumber seat = get_net_user_player_number(self);
+    if (self > SERVER_ID && self < MAX_NET_USERS && seat >= 0 && seat < PLAYERS_COUNT &&
+        !network_user_is_spectator(self) && my_player_number != seat)
+    {
+        SYNCLOG("Hellhound: local user %d moved from Keeper %d to %d", self, (int)my_player_number, (int)seat);
+        my_player_number = seat;
+        client_view_resync = true;
+        touched_overflow = true;
     }
     client_rebuild_local();
     client_test_say(); /* test hook KFX_NET_TESTSAY */

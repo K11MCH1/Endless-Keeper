@@ -18,10 +18,10 @@ bool http_get(const std::string &url, std::string &out, std::string &why)
     return true;
 }
 
-static std::string asset(const std::string &tag, const std::string &number, bool valid = true)
+static std::string asset(const std::string &tag, const std::string &number, bool valid = true, const std::string &label = {})
 {
     const auto file = "endless-keeper-1_4_0-" + number + "-Alpha-linux_x86_64.tar.gz";
-    return "{\"name\":\"" + file + "\",\"browser_download_url\":\"https://github.com/" + repo +
+    return "{\"label\":\"" + label + "\",\"name\":\"" + file + "\",\"browser_download_url\":\"https://github.com/" + repo +
         "/releases/download/" + tag + "/" + file + "\",\"size\":50,\"digest\":\"sha256:" +
         std::string(valid ? 64 : 24, 'a') + "\"}";
 }
@@ -51,10 +51,12 @@ int main(int argc, char **argv)
         "{\"tag_name\":\"" + tag + "\",\"assets\":[" + asset(tag, "39") + "]},"
         "{\"tag_name\":\"v1.4.0-40-alpha\",\"assets\":[" + asset(tag, "40") + "]}]";
     responses[assets + "1"] = builds;
-    responses[assets + "2"] = "[" + asset("alpha-builds", "41.101") + "," + asset("alpha-builds", "41.7")
+    responses[assets + "2"] = "[" + asset("alpha-builds", "41.101", true, "Hellhound - example") + "," + asset("alpha-builds", "41.7")
         + "," + asset("alpha-builds", "41.102", false) + "]";
     assert(fetch_releases(repo, list, why) && list.size() == 102);
     assert(list.front().alpha && list.front().tag == "alpha-1.4.0-41.101");
+    assert(list.front().title == "Endless Keeper 1.4.0-41.101 Alpha - Hellhound");
+    assert(list[1].title == "Endless Keeper 1.4.0-41.100 Alpha");
     assert(!list.back().alpha && list.back().tag == tag);
     assert(list[91].tag == "alpha-1.4.0-41.10");
     responses[assets + "2"] = builds;

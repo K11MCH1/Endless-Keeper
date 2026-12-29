@@ -500,6 +500,21 @@ static int cb_wrap_typed(const char *src, TbBool caret, char *buf, size_t buf_si
     return max(n, 1);
 }
 
+int chat_box_wrap_private(const char *text, char rows[][CHAT_LOBBY_COLS], int cap, int *scroll, float width, float px)
+{
+    short starts[CB_WRAP_ROWS], lengths[CB_WRAP_ROWS];
+    const int n = cb_wrap(text, (int)width, (int)width, 16, starts, lengths, CB_WRAP_ROWS, px);
+    int count = 0;
+    for (int j = n - 1; j >= 0 && count < cap; --j) {
+        if (*scroll > 0) {
+            --*scroll;
+            continue;
+        }
+        snprintf(rows[count++], CHAT_LOBBY_COLS, "%.*s", (int)lengths[j], text + starts[j]);
+    }
+    return count;
+}
+
 /** How many lines (1..CB_IN_MAX_LINES) the current typed message occupies for input box width `iw`. */
 static int cb_input_line_count(long iw, int units)
 {
@@ -980,7 +995,8 @@ void chat_box_turn(void)
     const TbBool dialog_up = chat_box_active() && cb_dialog_up();
     if (dialog_up && !dialog_was_up && (cb_mode == CBM_Open))
         cb_set_mode(CBM_Closed);
-    const TbBool want = chat_box_active() && cb_box_wanted();
+    /* Keep public lines in their own buffer but don't put that window behind Team chat. */
+    const TbBool want = chat_box_active() && !hh_ui_open() && cb_box_wanted();
     if (want && !box_was_wanted && dialog_up && dialog_was_up)
     {
         SYNCLOG("Chat box: opened over a message dialog, which closes");
@@ -1122,7 +1138,7 @@ static void cb_draw_input_classic(void)
 
 void chat_box_draw_faded(void)
 {
-    if (!chat_box_active() || cb_box_on_screen())
+    if (!chat_box_active() || hh_ui_open() || cb_box_on_screen())
         return;
     if (cb_dialog_up() && !cb_typing()) /* the lines alone would lie over the dialog at the bottom */
         return;

@@ -976,6 +976,12 @@ TbBool process_user_global_packet_action(NetUserId user)
   if (pckt->action == PckA_ZoomFromMap)
       world_after_zoom_from_map(user);
 
+  if (hh_shared(plyr_idx) && !hh_allow_packet(user, pckt))
+      return true;
+  if ((pckt->action == PckA_WorldDelete && hh_request_dungeon(user, HH_Delete)) ||
+      (pckt->action == PckA_WorldRespawn && hh_request_dungeon(user, HH_Restart)))
+      return true;
+
   switch (pckt->action) {
   case PckA_WorldRespawn:
       /* "Start again": game state, so the thin-client server (or every machine of a lockstep game) does it */
@@ -1027,6 +1033,10 @@ TbBool process_user_global_packet_action(NetUserId user)
           world_debug_menu_packet(user, plyr_idx, (unsigned long)(uint32_t)pckt->actn_par1,
               (unsigned long)(uint32_t)pckt->actn_par2, (unsigned short)pckt->actn_par3, (unsigned short)pckt->actn_par4);
       return 1;
+  case PckA_Hellhound:
+      if (netstate_is_server() && world_mode_active())
+          hh_packet(user, (uint32_t)pckt->actn_par1, (uint32_t)pckt->actn_par2);
+      return 1;
   case PckA_UndoDigTag:
       if (!netstate_thin_mode() || network_is_host())
           roomspace_dig_undo_apply(plyr_idx);
@@ -1045,7 +1055,8 @@ TbBool process_user_global_packet_action(NetUserId user)
       {
         local_user_game_ends("quit", false);
       }
-      player->display_flags |= PlaF6_PlyrHasQuit;
+      if (!hh_shared(plyr_idx))
+          player->display_flags |= PlaF6_PlyrHasQuit;
       process_user_leave_game_packet(user);
       return 1;
   case PckA_ForceApplicationClose:
@@ -1056,7 +1067,8 @@ TbBool process_user_global_packet_action(NetUserId user)
         }
         else
         {
-          player->display_flags |= PlaF6_PlyrHasQuit;
+          if (!hh_shared(plyr_idx))
+              player->display_flags |= PlaF6_PlyrHasQuit;
           process_user_leave_game_packet(user);
         }
         return 1;
@@ -1438,12 +1450,15 @@ void process_user_packet(NetUserId user)
         MULTIPLAYER_LOG("process_user_packet: Skipping empty packet for user %d", user);
         return;
     }
+    const NetUserId previous = set_acting_user(user);
     SYNCDBG(6, "Processing user %d packet of type %d.", user, (int)pckt->action);
     if (flag_is_set(game.operation_flags, GOF_Paused))
         replay_record_paused_action(user, pckt);
     struct UserState* ustate = get_user_state(user);
     apply_creature_input_packet_values(ustate, pckt);
 
+    if (hh_shared(ustate->player_id))
+        hh_track_hand(user, pckt);
   if (!process_user_global_packet_action(user) && !network_user_is_spectator(user)) {
       // Different changes to the game are possible for different views.
       // For each there can be a control change (which is view change or mouse event not translated to action),
@@ -1470,6 +1485,7 @@ void process_user_packet(NetUserId user)
             break;
       }
   }
+  set_acting_user(previous);
   SYNCDBG(8,"Finished");
 }
 
@@ -1711,6 +1727,10 @@ void process_user_creature_control_packet_control(NetUserId user)
     if (!thing_is_creature(cctng) || creature_control_invalid(ccctrl)) {
         return;
     }
+    if (user > SERVER_ID && user < MAX_NET_USERS && game.hh_members[user].carrier) {
+        apply_first_person_look(cctng, ccctrl, pckt);
+        return;
+    }
     apply_creature_movement_controls(cctng, ccctrl, pckt);
     const CrInstance inst_id = get_packet_triggered_instance(cctng, ccctrl, pckt);
     if (possession_instance_can_start(cctng, ccctrl, inst_id, get_gameturn(), pckt, true)) {
@@ -1728,6 +1748,8 @@ void process_user_creature_control_packet_action(NetUserId user)
   struct UserState* ustate = get_user_state(user);
   pckt = get_packet(user);
   SYNCDBG(6,"Processing player %d action %d",(int)plyr_idx,(int)pckt->action);
+  if (user > SERVER_ID && user < MAX_NET_USERS && game.hh_members[user].carrier && pckt->action != PckA_DirectCtrlExit)
+      return;
   switch (pckt->action)
   {
   case PckA_DirectCtrlExit:

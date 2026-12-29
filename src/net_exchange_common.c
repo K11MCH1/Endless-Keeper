@@ -336,6 +336,56 @@ void copy_chat_message(char *dst, const char *src)
     dst[len] = '\0';
 }
 
+/* This channel never enters broadcast chat, command handling, the public
+ * history, or the game-state stream. Only the server supplies a sender ID. */
+void send_hellhound_chat(uint32_t session, const char *text)
+{
+    if (!netstate_is_client() || !session || !text || !text[0]) /* mp: net */
+        return;
+    char *out = begin_net_message(NETMSG_HELLHOUND_CHAT);
+    memcpy(out, &session, sizeof(session));
+    out += sizeof(session);
+    *out++ = 0;
+    copy_chat_message(out, text);
+    send_message_buffer(SERVER_ID, out + strlen(out) + 1);
+}
+
+static TbError handle_hellhound_chat(NetUserId source, char *payload, size_t len)
+{
+    const size_t head = sizeof(uint32_t) + 1;
+    if (!world_mode_active() || netstate.phase != NetPhase_InGame || len < head + 2 ||
+        len > head + PLAYER_MP_MESSAGE_LEN || memchr(payload + head, 0, len - head) != payload + len - 1)
+        return Lb_OK;
+    const char *text = payload + head;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p)
+        if (*p < 32)
+            return Lb_OK;
+    uint32_t session;
+    memcpy(&session, payload, sizeof(session));
+    if (netstate_is_server()) {
+        if (source <= SERVER_ID || source >= MAX_NET_USERS || !hh_in_team(source) ||
+            !session || game.hh_members[source].session != session || !anticheat_chat_allowed(source) ||
+            (netstate_dedicated() && world_rule_roles() && !server_roles_user_can(source, RolP_Chat)))
+            return Lb_OK;
+        /* The inbound message is still in msg_buffer. Echo privately to the
+           author too, so a rejected send is never displayed as delivered. */
+        payload[sizeof(session)] = (char)source;
+        NetUserId team[HH_TEAM];
+        const int n = hh_members(game.hh_members[source].leader, team);
+        for (int i = 0; i < n; ++i) {
+            const NetUserId dest = team[i];
+            if (IsUserActive(dest) && game.hh_members[dest].state == game.hh_members[source].state &&
+                game.hh_members[dest].session == session)
+                send_message_buffer(dest, payload + len);
+        }
+    } else if (netstate_is_client() && source == SERVER_ID) { /* mp: net */
+        if (getenv("KFX_HH_TEST"))
+            SYNCLOG("Hellhound test: private packet delivered from user %d", (unsigned char)payload[sizeof(session)]);
+        hh_team_receive((unsigned char)payload[sizeof(session)], session, text);
+    }
+    return Lb_OK;
+}
+
 void send_network_chat_message(NetUserId sender, const char *message)
 {
     send_network_chat_message_at(sender, message, -1, -1);
@@ -509,6 +559,8 @@ TbError process_network_message(NetUserId source, void *server_buf, size_t frame
         return handle_exchange_message(source, server_buf, frame_size, message_type, expected_frame_type, frame_peer_id, read_pos, message_size);
     case NETMSG_UNPAUSE:
         return process_network_unpause_message(source, payload_size);
+    case NETMSG_HELLHOUND_CHAT:
+        return handle_hellhound_chat(source, read_pos, payload_size);
     case NETMSG_CHATMESSAGE:
         if (network_user_is_spectator(netstate.my_id)
          && !((source == SERVER_ID) && (message_size > 1)

@@ -47,6 +47,13 @@ TbBool object_is_pickable_by_hand_to_hold(const struct Thing* thing);
 TbBool thing_is_pickable_by_hand(struct PlayerInfo *player, const struct Thing *thing);
 struct Thing *process_object_being_picked_up(struct Thing *thing, PlayerNumber plyr_idx);
 void set_power_hand_graphic(NetUserId user, long HandAnimationID);
+int power_hand_count(PlayerNumber plyr_idx);
+ThingIndex power_hand_item(PlayerNumber plyr_idx, int slot);
+TbBool power_hand_contains(const struct Thing *thing, PlayerNumber plyr_idx);
+void release_partner_hand(NetUserId user);
+void release_hellhound_guest_hands(PlayerNumber player);
+void release_hellhound_owner_hand(PlayerNumber player);
+void replace_held_thing(const struct Thing *old, ThingIndex replacement, PlayerNumber plyr_idx);
 TbBool power_hand_is_empty(const struct PlayerInfo *player);
 TbBool power_hand_is_hovering(NetUserId user);
 TbBool power_hand_is_full(const struct PlayerInfo *player);
@@ -74,7 +81,6 @@ TbBool can_thing_be_picked_up2_by_player(const struct Thing *thing, PlayerNumber
 TbBool thing_is_picked_up(const struct Thing *thing);
 TbBool thing_is_picked_up_by_enemy(const struct Thing *thing);
 TbBool thing_is_picked_up_by_player(const struct Thing *thing, PlayerNumber plyr_idx);
-long get_thing_in_hand_id(const struct Thing* thing, PlayerNumber plyr_idx);
 
 TbBool slap_object(struct Thing *thing);
 TbBool object_is_slappable_by_player(const struct Thing *thing, PlayerNumber plyr_idx);

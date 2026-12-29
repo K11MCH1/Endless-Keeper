@@ -118,7 +118,7 @@ static void hp_update(void)
         struct Thing *thing = thing_get(hp_pick[i].idx);
         const TbBool same = thing_exists(thing) && (thing->creation_turn == hp_pick[i].created);
         const long age = (long)(now - hp_pick[i].at);
-        if (same && thing_is_in_power_hand_list(thing, my_player_number))
+        if (same && power_hand_contains(thing, my_player_number))
         {
             if (!hp_pick[i].confirmed)
             {
@@ -156,7 +156,7 @@ static void hp_update(void)
         struct Thing *thing = thing_get(hp_drop[i].idx);
         const TbBool same = thing_exists(thing) && (thing->creation_turn == hp_drop[i].created);
         const long age = (long)(now - hp_drop[i].at);
-        if (same && !thing_is_in_power_hand_list(thing, my_player_number))
+        if (same && !power_hand_contains(thing, my_player_number))
         {
             SYNCLOG("Hand prediction: the server confirmed the drop of %s %d after %ld ms (shown at once here)",
                 thing_model_name(thing), (int)thing->index, age);
@@ -205,8 +205,7 @@ static void hp_predict_pick(const struct Packet *pckt)
     if (world_seek_item(thing)) return;
     if (!can_thing_be_picked_up_by_player(thing, my_player_number) || (hp_find(hp_pick, hp_npick, thing) >= 0))
         return;
-    const struct Dungeon *dungeon = get_dungeon(my_player_number);
-    if (dungeon->num_things_in_hand + hp_unconfirmed_picks() - hp_ndrop
+    if (power_hand_count(my_player_number) + hp_unconfirmed_picks() - hp_ndrop
         >= world_hand_capacity(my_player_number, game.conf.rules[my_player_number].gameplay.max_things_in_hand))
         return;
     if (hp_npick >= WORLD_HAND_PREDICT_MAX)
@@ -233,10 +232,9 @@ static void hp_predict_drop(const struct Packet *pckt)
     const struct UserState *ustate = get_local_user_state_prediction();
     if ((ustate->work_state != PSt_CtrlDungeon) || ustate->one_click_lock_cursor || ustate->ignore_next_PCtr_RBtnRelease)
         return;
-    const struct Dungeon *dungeon = get_dungeon(my_player_number);
-    if (hp_ndrop >= dungeon->num_things_in_hand)
+    if (hp_ndrop >= power_hand_count(my_player_number))
         return;
-    struct Thing *thing = thing_get(dungeon->things_in_hand[hp_ndrop]); /* the server drops the first; each drop shifts */
+    struct Thing *thing = thing_get(power_hand_item(my_player_number, hp_ndrop)); /* the server drops the first; each drop shifts */
     if (!thing_exists(thing))
         return;
     const MapSubtlCoord stl_x = coord_subtile(pckt->pos_x), stl_y = coord_subtile(pckt->pos_y);
@@ -284,7 +282,7 @@ static void hp_test_look(const char *what, GameTurn since)
         (int)ustate->instance_num, (int)ustate->hand_animationId, (long)ustate->hand_animation_until_turn, (long)get_gameturn(),
         (int)power_hand_is_hovering(get_my_user()), thing_exists(held) ? (int)held->index : 0,
         thing_exists(held) ? (unsigned)held->rendering_flags : 0u, thing_exists(held) ? (int)held->anim_sprite : -1,
-        (int)get_dungeon(player->id_number)->num_things_in_hand, hp_npick, hp_ndrop);
+        (int)power_hand_count(player->id_number), hp_npick, hp_ndrop);
     char fname[64];
     snprintf(fname, sizeof(fname), "scrshots/hp_%s_%d.png", what, (int)since);
     take_screenshot(fname);
@@ -345,7 +343,7 @@ static void hp_test(struct Packet *pckt)
         break;
     }
     case 1:
-        if (thing_is_in_power_hand_list(thing_get(tidx), my_player_number))
+        if (power_hand_contains(thing_get(tidx), my_player_number))
         {
             mark = get_gameturn();
             phase = 2;
@@ -437,9 +435,8 @@ TbBool world_hand_predict_hand(struct Thing **held, long *anim_sprite, long *fra
     if (hp_ndrop > 0)
     {
         /* the next thing held, as it is (or an empty Hand) */
-        const struct Dungeon *dungeon = get_dungeon(my_player_number);
-        if (hp_ndrop < dungeon->num_things_in_hand)
-            thing = thing_get(dungeon->things_in_hand[hp_ndrop]);
+        if (hp_ndrop < power_hand_count(my_player_number))
+            thing = thing_get(power_hand_item(my_player_number, hp_ndrop));
         if (thing_exists(thing))
         {
             *held = thing;
@@ -732,7 +729,7 @@ void world_hand_predict_mouse_test(void)
     const TbClockMSec now = LbTimerClock();
     struct Thing *thing = thing_get(mt.idx);
     const TbBool same = (mt.idx != 0) && thing_exists(thing) && (thing->creation_turn == mt.created);
-    const TbBool in_hand = same && thing_is_in_power_hand_list(thing, my_player_number);
+    const TbBool in_hand = same && power_hand_contains(thing, my_player_number);
     if ((mt.cycle == 3) && ((mt.phase == 3) || (mt.phase == 4) || (mt.phase == 6)) && (now - mt.t_rel <= 900) && (mt.shots < 60))
     {
         /* the fourth cycle (held 1.5 s): every frame's picture for 0.6 s after each button came up (scrshots/hm_<pick|drop>_<ms>.png) */

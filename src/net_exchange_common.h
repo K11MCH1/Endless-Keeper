@@ -34,6 +34,7 @@ enum NetworkPeerSendMode {
 TbBool read_network_message_text(char **read_pos, const char **text, size_t max_len);
 void copy_chat_message(char *dst, const char *src);
 void send_network_chat_message(NetUserId sender, const char *message);
+void send_hellhound_chat(uint32_t session, const char *text);
 void send_network_chat_message_at(NetUserId sender, const char *message, int32_t cursor_x, int32_t cursor_y);
 TbBool can_send_to_peer(NetUserId peer_id);
 void send_to_active_peers(int send_count, enum NetworkPeerSendMode send_mode, const char *buffer, size_t msg_size, NetUserMask user_mask);

@@ -237,6 +237,7 @@ void set_player_as_lost_level(struct PlayerInfo *player)
         clear_transfered_creatures();
     }
     if ((game.conf.rules[player->id_number].gameplay.classic_bugs_flags & ClscBug_NoHandPurgeOnDefeat) == 0) {
+        release_hellhound_guest_hands(player->id_number);
         clear_things_in_hand(player);
         dungeon->num_things_in_hand = 0;
     }

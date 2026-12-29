@@ -111,6 +111,7 @@
 #include "creature_states_lair.h"
 #include "world_social.h"
 #include "world_social_screen.h"
+#include "world_keeper_panel.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -1891,7 +1892,7 @@ TbBool world_migrate_armed(void)
 
 void world_migrate_request_cancel(void)
 {
-    set_players_packet_action(get_my_player(), PckA_WorldKeeperPanel, (2UL << 28), 0, 0, 0);
+    set_players_packet_action(get_my_player(), PckA_WorldKeeperPanel, ((uint32_t)KpW_Cancel << 28), 0, 0, 0);
 }
 
 /** The slab under the pointer (the new home's middle), false off the map. */
@@ -2034,7 +2035,7 @@ TbBool world_migrate_inputs(void)
                     play_non_3d_sample(snd_larg_tile_up);
                     wm_armed = false;
                     set_players_packet_action(get_my_player(), PckA_WorldKeeperPanel,
-                        (1UL << 28) | (unsigned long)slab_subtile_center(x), (unsigned long)slab_subtile_center(y), 0, 0);
+                        ((uint32_t)KpW_Migrate << 28) | (unsigned long)slab_subtile_center(x), (unsigned long)slab_subtile_center(y), 0, 0);
                     SYNCLOG("World: migration: the new home is to be at slab (%d,%d)", (int)x, (int)y);
                 } else
                 {

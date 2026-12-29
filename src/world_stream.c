@@ -400,8 +400,11 @@ uint64_t world_seat_token(PlayerNumber plyr_idx)
 
 void world_set_seat_token(PlayerNumber plyr_idx, uint64_t token)
 {
-    if ((plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX))
+    if ((plyr_idx >= 0) && (plyr_idx < PLAYERS_MAX)) {
+        if (token != seat_tokens[plyr_idx] && game.hh_dungeon[plyr_idx])
+            hh_forget_home(plyr_idx);
         seat_tokens[plyr_idx] = token;
+    }
 }
 
 /******************************************************************************/
@@ -5617,8 +5620,9 @@ static TbBool user_view_slab(NetUserId user, MapSlabCoord *slb_x, MapSlabCoord *
         struct Thing *thing = thing_get(ustate->controlled_thing_idx);
         if (thing_exists(thing))
         {
-            *slb_x = subtile_slab(thing->mappos.x.stl.num);
-            *slb_y = subtile_slab(thing->mappos.y.stl.num);
+            const struct HellhoundMember *m = (user > SERVER_ID && user < MAX_NET_USERS) ? &game.hh_members[user] : NULL;
+            *slb_x = m && m->carrier ? coord_slab(m->hand_x) : subtile_slab(thing->mappos.x.stl.num);
+            *slb_y = m && m->carrier ? coord_slab(m->hand_y) : subtile_slab(thing->mappos.y.stl.num);
             return true;
         }
     }
@@ -9815,6 +9819,8 @@ static TbBool seat_reset_ex(PlayerNumber p, char *why, size_t why_len, TbBool re
         origin_home = true;
     }
     /* 1. out of any creature, the hand emptied at the heart */
+    if (hh_shared(p))
+        hh_leave(game.hh_owner[p]);
     seat_users_to_dungeon(p);
     {
         struct Thing *heartng = find_players_dungeon_heart(p);
@@ -10068,6 +10074,7 @@ static TbBool seat_delete(PlayerNumber p, const char *farewell, const char *how,
     snprintf(name, sizeof(name), "%s", server_admin_player_name(p));
     if (!seat_reset_ex(p, why, why_len, false))
         return false;
+    hh_forget_home(p);
     world_seek_release(p);
     seat_tokens[p] = 0;
     seat_partner_tokens[p] = 0;
@@ -16065,7 +16072,7 @@ static void residence_clear_camera(PlayerNumber p)
 
 void world_camera_remember_user(int user)
 {
-    if (!world_mode_active())
+    if (!world_mode_active() || hh_guest(user))
         return;
     const struct UserState *ustate = get_user_state(user);
     if (user_state_invalid(ustate) || (ustate->player_id < 0) || (ustate->player_id >= PLAYERS_MAX))

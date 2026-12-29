@@ -812,9 +812,28 @@ static TbBool third_person_point_blocked(MapCoord x, MapCoord y, MapCoord z)
     return false;
 }
 
+/* A carried creature has no solid body to chase. Keep the player's chosen
+ * view mode intact while borrowing a first-person camera above the walls. */
+static struct {
+    ThingIndex thing;
+    GameTurn created, start, last;
+    TbBool dropping;
+    MapCoord z;
+    int pitch;
+} held_view;
+
+TbBool local_carried_view(void)
+{
+    const NetUserId u = get_local_user();
+    return held_view.thing && u > SERVER_ID && u < MAX_NET_USERS &&
+        get_local_view_type() == PVT_CreatureContrl &&
+        get_local_user_state()->controlled_thing_idx == held_view.thing &&
+        game.hh_members[u].state == HH_Playing && !is_observer_camera_active();
+}
+
 TbBool local_possession_third_person(void)
 {
-    if (!local_state.camera.ready || (local_state.camera.third_person == PossV_FirstPerson) || is_observer_camera_active()
+    if (local_carried_view() || !local_state.camera.ready || (local_state.camera.third_person == PossV_FirstPerson) || is_observer_camera_active()
      || (get_my_player() == &local_observer_player) || (get_local_active_camera_index() != CamIV_FirstPerson)) {
         return false;
     }
@@ -832,6 +851,8 @@ unsigned char local_possession_view(void)
    farthest behind (2026-12-03) */
 void toggle_local_possession_view(void)
 {
+    if (local_carried_view())
+        return;
     static const char *names[PossV_Count] = {"first person", "behind", "farther behind", "farthest behind"};
     local_state.camera.third_person = (local_state.camera.third_person + 1) % PossV_Count;
     local_state.camera.third_person_chosen = true;
@@ -894,6 +915,76 @@ static void place_third_person_camera(struct Camera *cam, const struct Thing *vi
 /* a thin client: farther than this between two of its turns (a teleport, the world moved) the eye doesn't glide */
 #define FIRST_PERSON_GLIDE_MAX (16 * COORD_PER_STL)
 
+static float carry_ease(int age, int length)
+{
+    const float f = clamp(age, 0, length) / (float)length;
+    return f * f * (3 - 2 * f);
+}
+
+static TbBool carried_eye(struct Camera *cam, const struct Thing *t)
+{
+    const NetUserId u = get_local_user();
+    if (u <= SERVER_ID || u >= MAX_NET_USERS || game.hh_members[u].state != HH_Playing ||
+        get_local_view_type() != PVT_CreatureContrl || !thing_is_creature(t)) {
+        held_view.thing = 0;
+        return false;
+    }
+    const struct HellhoundMember *m = &game.hh_members[u];
+    const GameTurn now = get_gameturn();
+    struct Camera *prev = &local_state.camera.previous[CamIV_FirstPerson];
+    if (held_view.thing != t->index || held_view.created != t->creation_turn ||
+        (GameTurnDelta)(now - held_view.last) > 20 || (GameTurnDelta)(now - held_view.last) < 0)
+        held_view.thing = 0;
+    if (!m->carrier && !held_view.thing)
+        return false;
+    const TbBool dropping = !m->carrier;
+    if (!held_view.thing || dropping != held_view.dropping) {
+        held_view.thing = t->index;
+        held_view.created = t->creation_turn;
+        held_view.dropping = dropping;
+        held_view.start = now;
+        held_view.z = prev->mappos.z.val;
+        held_view.pitch = get_angle_signed_difference(0, prev->rotation_angle_y);
+    }
+    const int age = (GameTurnDelta)(now - held_view.start);
+    if (dropping && age >= 10) {
+        held_view.thing = 0;
+        return false;
+    }
+    const int steps = clamp((GameTurnDelta)(now - held_view.last), 1, 5);
+    held_view.last = now;
+    const int target_x = dropping ? cam->mappos.x.val : m->hand_x;
+    const int target_y = dropping ? cam->mappos.y.val : m->hand_y;
+    const int dx = target_x - prev->mappos.x.val, dy = target_y - prev->mappos.y.val;
+    const float f = carry_ease(age + 1, dropping ? 10 : 15);
+    /* Don't pan through undiscovered terrain on a jump between distant pages. */
+    if (abs(dx) > FIRST_PERSON_GLIDE_MAX || abs(dy) > FIRST_PERSON_GLIDE_MAX) {
+        prev->mappos.x.val = target_x;
+        prev->mappos.y.val = target_y;
+        view_set_camera_position(cam, target_x, target_y);
+    } else {
+        const float follow = dropping ? f : f * (1.0f - powf(0.61f, steps));
+        view_set_camera_position(cam, prev->mappos.x.val + lroundf(dx * follow),
+            prev->mappos.y.val + lroundf(dy * follow));
+    }
+    int pitch;
+    if (dropping) {
+        cam->mappos.z.val = held_view.z + lroundf((cam->mappos.z.val - held_view.z) * f);
+        pitch = lroundf(held_view.pitch * (1 - f));
+    } else {
+        const float swing = 6.2831853f * (age % 65) / 65.0f;
+        const int height = FILLED_COLUMN_HEIGHT * 3 / 2 + lroundf(56 * sinf(swing));
+        const int look = get_angle_signed_difference(0, cam->rotation_angle_y);
+        cam->mappos.z.val = held_view.z + lroundf((height - held_view.z) * f);
+        pitch = age < 9 ? held_view.pitch + lroundf((-200 - held_view.pitch) * carry_ease(age + 1, 9))
+            : clamp(look, -227, -96);
+    }
+    local_state.camera.first_person_look_pitch = cam->rotation_angle_y = pitch & ANGLE_MASK;
+    cam->rotation_angle_z = 0;
+    local_state.camera.third_person_reach = 0;
+    return true;
+}
+
 static void update_local_first_person_camera(struct Thing *ctrltng)
 {
     struct Camera* cam = &local_state.camera.destination[CamIV_FirstPerson];
@@ -907,6 +998,8 @@ static void update_local_first_person_camera(struct Thing *ctrltng)
     update_local_first_person_eye(ctrltng);
     local_state.camera.third_person_eye = cam->mappos;
     local_state.camera.third_person_eye_thing = ctrltng->index;
+    if (carried_eye(cam, ctrltng))
+        return;
     if (local_possession_third_person()) {
         place_third_person_camera(cam, viewtng, get_creature_eye_height(ctrltng));
     } else {

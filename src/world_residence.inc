@@ -502,10 +502,10 @@ static TbBool residence_move(PlayerNumber p, MapSlabCoord x, MapSlabCoord y, int
 
 static TbBool residence_online(PlayerNumber p)
 {
-    return p >= 0 && p < PLAYERS_COUNT && world_player_is_human(p) &&
-        !world_seat_is_coop(p) && !world_dormant(p) && !homes[p].waking &&
-        get_player(p)->victory_state == VicS_Undecided &&
-        seat_online_user(p) != INVALID_USER_ID && thing_exists(get_player_soul_container(p));
+    const NetUserId user = seat_online_user(p);
+    return user != INVALID_USER_ID && !game.hh_members[user].leader && !game.hh_dungeon[p] &&
+        world_player_is_human(p) && !world_seat_is_coop(p) && !world_dormant(p) && !homes[p].waking &&
+        get_player(p)->victory_state == VicS_Undecided && thing_exists(get_player_soul_container(p));
 }
 
 #define INVITE_TURNS (20*120)
