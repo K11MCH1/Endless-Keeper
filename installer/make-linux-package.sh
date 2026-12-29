@@ -49,7 +49,7 @@ rm -rf pkg/mods/zombie/data
 echo "== Dark Forest terrain and footsteps, stronghold objectives and Undead wards"
 mkdir -p pkg/fxdata pkg/levels/endless_cfgs
 cp config/data/tmap[ab]014.dat config/data/tmapb015.dat pkg/data/
-cp config/fxdata/forest_*.wav pkg/fxdata/
+cp config/fxdata/*.wav pkg/fxdata/
 cp levels/endless_cfgs/strongholds.zip levels/endless_cfgs/undead_eyes.zip levels/endless_cfgs/vaults.zip levels/endless_cfgs/abyss.zip levels/endless_cfgs/quakemaster.zip pkg/levels/endless_cfgs/
 
 echo "== Unicode fonts"
