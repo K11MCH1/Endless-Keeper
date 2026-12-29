@@ -128,6 +128,7 @@ void KfxAndroidNotePacket(const struct Packet *pckt); /* android/native/TouchBri
 #include "world_rules.h"
 #include "world_attract.h"
 #include "world_game_menu.h"
+#include "world_ping.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -3647,6 +3648,10 @@ void input(void)
 
     update_mouse();
     update_key_modifiers();
+    if (world_ping_input()) {
+        memset(lbKeyPressed, 0, sizeof(lbKeyPressed));
+        return;
+    }
     /* While composing, the chat line owns this frame, including Enter/Escape.
      * Pausable map actions, overlays and camera hotkeys otherwise also see it. */
     if (world_mode_active() && (get_local_user_state()->init_flags & UsrIF_NewMPMessage) &&

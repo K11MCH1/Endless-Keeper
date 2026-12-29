@@ -15,6 +15,8 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "world_ruletest.h"
+#include "world_ping.h"
+#include "bflib_datetm.h"
 #include "thing_stats.h"
 #include "thing_effects.h"
 #include "thing_shots.h"
@@ -15734,6 +15736,120 @@ static void rt_tradechat_client(void)
     }
 }
 
+/* Two loopback clients, a real alliance and private network messages. */
+static void rt_ping_server(void)
+{
+    static GameTurn start;
+    if (!game.world_social.seats[0].online || !game.world_social.seats[1].online) return;
+    if (!start) start = game.play_gameturn;
+    const GameTurn t = game.play_gameturn-start;
+    if (t == 480 || t == 695) {
+        set_player_ally_locked(0,1,t == 480);
+        set_player_ally_locked(1,0,t == 480);
+        world_coop_refresh();
+    }
+    if (t == 135 || t == 695) {
+        set_ally_with_player(0,1,t == 135);
+        set_ally_with_player(1,0,t == 135);
+    }
+}
+
+static int rt_pings_seen(int kind)
+{
+    int count;
+    const struct PingMark *marks = world_ping_marks(LbTimerClock(),&count);
+    int n = 0;
+    for (int i = 0; i < count; ++i)
+        if (kind < 0 || marks[i].ping.kind == kind)
+            ++n;
+    return n;
+}
+
+static void rt_ping_layout(void)
+{
+    static const int dx[] = {0,1,1,1,0,-1,-1,-1};
+    static const int dy[] = {-1,-1,0,1,1,1,0,-1};
+    static const int alt[] = {Ping_Danger,Ping_Dig,Ping_Attack,Ping_Buff,Ping_Fortify,Ping_Heal,Ping_Assist,Ping_Scout};
+    TbBool layout = world_ping_kind(world_ping_slice(1,1,8),false)==Ping_Here;
+    for (int k=0;k<8;k++) {
+        const int slice = world_ping_slice(80*dx[k],80*dy[k],8);
+        if (slice!=k || world_ping_kind(slice,false)!=k+1 || world_ping_kind(slice,true)!=alt[k]) layout = false;
+    }
+    rt_check("ping_layout",layout && world_ping_kind(-1,true)==Ping_Here,"eight directions and centre in both views");
+}
+
+static void rt_ping_client(void)
+{
+    const struct WorldSocial *ws = world_social_state();
+    if (!ws->seats[0].online || !ws->seats[1].online || !ws->heart_x[0] || my_player_number>1) return;
+    static GameTurn start, allied;
+    if (!start) start = game.play_gameturn;
+    const GameTurn t = game.play_gameturn-start;
+    if (t == 50) jump_local_camera_to_position(ws->heart_x[0],ws->heart_y[0]);
+    if (t == 60) lbKeyOn[KC_SPACE] = 1;
+    if (t == 70) {
+        rt_ping_layout();
+        rt_check("solo",!world_ping_open() && !world_ping_available(get_local_user()),"unallied");
+        lbKeyOn[KC_SPACE] = 0;
+    }
+    if (!allied && players_are_mutual_allies(0,1)) allied = t;
+    if (!allied) return;
+    const int n = t-allied;
+    if (n == 5) {
+        const int x = local_state.engine_window_x+local_state.engine_window_width/2;
+        const int y = local_state.engine_window_y+local_state.engine_window_height/2;
+        LbMouseSetPositionInitial(x/max(1,pixel_size),y/max(1,pixel_size));
+    }
+    if (n==15 || n==62 || n==134) lbKeyOn[KC_SPACE] = 1;
+    if (n==28) {
+        rt_check("open",world_ping_open(),"Space opens the wheel for allies");
+        take_screenshot("scrshots/ping-wheel.png");
+    }
+    if (n==32) world_ping_motion(0,-160);
+    if (n==43) take_screenshot("scrshots/ping-danger.png");
+    if (n==50 || n==110 || n==160) lbKeyOn[KC_SPACE] = 0;
+    if (n==58) rt_check("cancel",!world_ping_open() && !rt_pings_seen(-1),"release cancels");
+    if (n==72) world_ping_motion(my_player_number ? -180 : 180,-180);
+    if (n==88) lbDisplay.LeftButton = 1;
+    if (n==96) LbMouseSetPositionInitial(MyScreenWidth*4/(5*pixel_size),MyScreenHeight/(3*pixel_size));
+    if (n==102) rt_check("once",!world_ping_open(),"a click closes even while still holding Space");
+    if (n==118) {
+        rt_check("share",rt_pings_seen(Ping_Dig)==1 && rt_pings_seen(Ping_Scout)==1 && rt_pings_seen(-1)==2,
+            "%d signals, both clients",rt_pings_seen(-1));
+        take_screenshot("scrshots/ping-mark.png");
+    }
+    if (n==145 && !my_player_number) lbDisplay.LeftButton=1;
+    if (n==180) rt_check("neutral",rt_pings_seen(Ping_Here)==1,"centre click");
+    if (n==390) {
+        rt_check("expire",!rt_pings_seen(-1),"markers ended after ten seconds");
+        rt_check("coop",world_coop_allies(0,1) && world_ping_available(get_local_user()),"locked co-op alliance");
+        struct Thing *imp = thing_get(get_dungeon(my_player_number)->digger_list_start);
+        if (thing_exists(imp))
+            set_players_packet_action(get_my_player(),PckA_UsePwrOnThing,PwrK_POSSESS,imp->index,0,0);
+    }
+    if (n==447) lbKeyOn[KC_SPACE] = 1;
+    if (n==459) {
+        rt_check("possess",get_local_view_type()==PVT_CreatureContrl && world_ping_open(),
+            "view %d, wheel %d",get_local_view_type(),world_ping_open());
+        world_ping_motion(my_player_number ? 130 : -130,130);
+    }
+    if (n==469) take_screenshot("scrshots/ping-possession.png");
+    if (n==476) lbDisplay.LeftButton=1;
+    if (n==490) lbKeyOn[KC_SPACE] = 0;
+    if (n==505) {
+        rt_check("support",rt_pings_seen(Ping_Heal)==1 && rt_pings_seen(Ping_Buff)==1,
+            "heal %d, buff %d",rt_pings_seen(Ping_Heal),rt_pings_seen(Ping_Buff));
+        take_screenshot("scrshots/ping-rider.png");
+    }
+    if (n==575) lbKeyOn[KC_SPACE] = 1;
+    if (n==595) {
+        lbKeyOn[KC_SPACE] = 0;
+        rt_check("unlink",!world_ping_open() && !world_ping_available(get_local_user()) && !rt_pings_seen(-1),
+            "breaking the alliance clears current markers");
+        rt_done();
+    }
+}
+
 static void rt_allyhand_server(void)
 {
     static GameTurn start;
@@ -16532,6 +16648,26 @@ static void rt_hellhound_server(void)
         rt_check("conflict", false, "no worker pair for possession, power available %d", is_power_available(p, PwrK_POSSESS));
     rt_check("possession", thing_exists(c) && d && owner->controlled_thing_idx == c->index && partner->controlled_thing_idx == d->index &&
         !can_thing_be_picked_up_by_player(d, p), "controllers %d %d", owner->controlled_thing_idx, partner->controlled_thing_idx);
+    /* The two riders must not be able to ping as each other, even
+     * though they share the same Keeper. Use mismatched input coordinates. */
+    rt_ping_layout();
+    game.hh_members[guest].session = game.hh_members[host].session = 17;
+    struct WorldPing signal = {.keeper=p, .session=17, .kind=Ping_Heal, .possessed=1};
+    const TbBool heal = d && world_ping_link(guest,host) && world_ping_resolve(guest,&signal) &&
+        signal.sender == guest && signal.x == d->mappos.x.val && signal.y == d->mappos.y.val;
+    signal.kind = Ping_Buff;
+    const TbBool buff = c && world_ping_resolve(host,&signal) && signal.sender == host &&
+        signal.x == c->mappos.x.val && signal.y == c->mappos.y.val;
+    signal.kind = Ping_Missing;
+    const TbBool restricted = !world_ping_resolve(host,&signal);
+    signal.kind = Ping_Way;
+    rt_check("ping_rider",heal && buff && restricted && !world_ping_resolve(guest,&signal),
+        "shared dungeon, distinct creature positions, heal %d buff %d",heal,buff);
+    signal.kind = Ping_Heal;
+    game.hh_members[guest].session = 18;
+    rt_check("ping_privacy",!world_ping_link(guest,host) && !world_ping_resolve(guest,&signal),
+        "different team sessions cannot exchange pings or reuse stale requests");
+    game.hh_members[guest].session = game.hh_members[host].session = 0;
     rt_hellhound_action(guest, PckA_WorldDelete, 0, 0);
     rt_check("owner", get_player_soul_container(p) == heart && player_exists(player) && !world_seat_deleted(p),
         "partner cannot delete the shared dungeon");
@@ -16756,6 +16892,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"ghostcircle", rt_ghost_circle, NULL, NULL},
     {"digresize", rt_digresize_server, rt_digresize_client, NULL},
     {"tradechat", rt_tradechat_server, rt_tradechat_client, NULL},
+    {"pingwheel", rt_ping_server, rt_ping_client, NULL},
     {"allyhand", rt_allyhand_server, rt_allyhand_client, NULL},
     {"hearthome", NULL, rt_hearthome_client, NULL},
     {"shiftmark", rt_shiftmark_server, rt_shiftmark_client, NULL},

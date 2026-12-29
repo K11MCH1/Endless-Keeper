@@ -105,6 +105,7 @@
 #include "world_text.h"
 #include <math.h>
 #include "world_migrate.h"
+#include "world_ping.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -588,6 +589,7 @@ void draw_overlay_compass(long base_x, long base_y)
 static void draw_game_ui(struct PlayerInfo *player)
 {
     const int64_t start = get_time_tick_ns();
+    world_ping_draw_marks();
     GameUI_DrawFrame(player);
     if (world_mode_active()) world_info_ui(get_time_tick_ns() - start);
 }
@@ -602,7 +604,7 @@ void redraw_creature_view(void)
     if (thing_exists(thing))
     {
       draw_creature_view(thing);
-      if (!possession_cursor_active() && !hh_ui_open())
+      if (!possession_cursor_active() && !hh_ui_open() && !world_ping_open())
           draw_possession_crosshair();
     }
     remove_explored_flags_for_viewed_power_sights(player);
@@ -958,7 +960,7 @@ void redraw_display(void)
     if (game.game_kind == GKind_NonInteractiveState)
       return;
     /* the launcher's background (attract mode) has no pointer at all (launcher change 2026-11-27) */
-    if ((game.small_map_state == 2) || world_attract_active())
+    if ((game.small_map_state == 2) || world_attract_active() || world_ping_open())
       set_pointer_graphic_none();
     else
       process_pointer_graphic();
@@ -1118,7 +1120,7 @@ void redraw_display(void)
     }
     /* the launcher's background (attract mode): no hover name, tooltip or pointer of any kind over the picture - the
        hidden game's mouse sat wherever the real pointer was over its unseen window (launcher change 2026-11-27) */
-    const TbBool pointer_shown = !world_attract_active();
+    const TbBool pointer_shown = !world_attract_active() && !world_ping_open();
     if (pointer_shown && map_fade == PVT_None)
         hh_party_draw();
     if (pointer_shown)
@@ -1148,6 +1150,7 @@ void redraw_display(void)
         !hh_ui_open() && !(get_local_user_state()->init_flags & UsrIF_NewMPMessage))
         world_info_shade_draw();
     ui_edit_draw();
+    if (map_fade == PVT_None) world_ping_draw();
     if (pointer_shown)
         observer_draw_faded_cursor();
   //show_onscreen_msg(8, "Physical(%d,%d) Graphics(%d,%d) Lens(%d,%d)", (int)RendererPhysicalWidth(), (int)lbDisplay.PhysicalScreenHeight, (int)RendererScreenHeight(), (int)RendererScreenWidth(), (int)eye_lens_width, (int)eye_lens_height);

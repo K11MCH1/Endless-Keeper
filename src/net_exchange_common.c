@@ -54,6 +54,7 @@
 #include "world_pentagram.h"
 #include "builtin_server.h"
 #include "world_rules.h"
+#include "world_ping.h"
 #include "post_inc.h"
 /******************************************************************************/
 
@@ -559,6 +560,10 @@ TbError process_network_message(NetUserId source, void *server_buf, size_t frame
         return handle_exchange_message(source, server_buf, frame_size, message_type, expected_frame_type, frame_peer_id, read_pos, message_size);
     case NETMSG_UNPAUSE:
         return process_network_unpause_message(source, payload_size);
+    case NETMSG_WORLD_PING:
+        if (netstate.phase == NetPhase_InGame)
+            world_ping_message(source,read_pos,payload_size);
+        return Lb_OK;
     case NETMSG_HELLHOUND_CHAT:
         return handle_hellhound_chat(source, read_pos, payload_size);
     case NETMSG_CHATMESSAGE:

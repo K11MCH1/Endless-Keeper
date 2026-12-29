@@ -42,6 +42,7 @@
 #include "kfx/renderer/RendererManager.h" // RendererPhysicalWidth
 #include "builtin_server.h"
 #include "ui_safe_area.h"
+#include "world_ping.h"
 #include "post_inc.h"
 
 using namespace std;
@@ -425,7 +426,8 @@ static void process_event(const SDL_Event *ev)
                 frac_y = 0;
             }
         }
-        mouseControl(MActn_MOUSEMOVE, &mouseDelta);
+        if (!world_ping_motion(mouseDelta.x, mouseDelta.y))
+            mouseControl(MActn_MOUSEMOVE, &mouseDelta);
         break;
 
     case SDL_EVENT_MOUSE_BUTTON_DOWN:

@@ -65,6 +65,7 @@
 #include "world_social_screen.h"
 #include "gui_topmsg.h"
 #include "server_admin.h"
+#include "world_ping.h"
 #include "post_inc.h"
 
 #define WS (game.world_social)
@@ -736,6 +737,7 @@ void world_social_reset(void)
     memset(&WS, 0, sizeof(WS));
     memset(team_order, 0, sizeof(team_order));
     world_trade_reset();
+    world_ping_reset();
 }
 
 size_t world_social_save_size(void)
