@@ -288,6 +288,8 @@ void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabl
 void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
 {
     *rules = setup->rules.world;
+    /* Old lobby preferences may still request unlimited seams and 10x yields. */
+    world_game_rules_set_choice(rules, WgrR_Gold, wgr_info[WgrR_Gold].def);
     rules->reserved = DmDuelTag + (setup->opponents - 1) * DmProfiles + setup->style;
     rules->v[DmOutIndex] = rules->v[DmOutHighIndex] = 0;
 }
@@ -858,7 +860,7 @@ static long wgr_scaled(int rule, long value)
 
 long world_rules_gold(PlayerNumber plyr_idx, long gold)
 {
-    if (!world_uses_endless_rules() || (gold <= 0) || !world_player_is_human(plyr_idx))
+    if (dm_match_active() || !world_uses_endless_rules() || (gold <= 0) || !world_player_is_human(plyr_idx))
         return gold;
     if (world_rules_gold_unlimited(plyr_idx))
         return gold * 10;
@@ -867,7 +869,7 @@ long world_rules_gold(PlayerNumber plyr_idx, long gold)
 
 TbBool world_rules_gold_unlimited(PlayerNumber plyr_idx)
 {
-    return world_uses_endless_rules() && world_player_is_human(plyr_idx) &&
+    return !dm_match_active() && world_uses_endless_rules() && world_player_is_human(plyr_idx) &&
         (world_game_rule(WgrR_Gold) == wgr_info[WgrR_Gold].nch - 1);
 }
 

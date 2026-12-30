@@ -19,6 +19,9 @@ static TbBool dm_map_ready(void);
 static struct {
     int open, home, tab_chat, dropdown, map_count, offset, scroll;
     int free, ai, empty, chat_rows;
+    int native_count;
+    enum DmMapCategory category;
+    char map_rows[DmMaxRealms+1][160], capacity[12];
     struct DmList list;
     TbBool dragging;
     float grip;
@@ -120,7 +123,7 @@ static const uint8_t *dm_colour(int index)
     return index < DmSeatBase ? dm_colors[index] : dm.swatches[index - DmSeatBase];
 }
 
-enum DmDrop { DropSlot = 1, DropColour, DropFaction, DropTeam, DropType, DropBiome, DropMaps, DropAI, DropBulk, DropOpenCount, DropAICount, DropEmptyCount, DropRuleset };
+enum DmDrop { DropSlot = 1, DropColour, DropFaction, DropTeam, DropType, DropBiome, DropMaps, DropAI, DropBulk, DropOpenCount, DropAICount, DropEmptyCount, DropRuleset, DropResources };
 
 enum DmCellStyle { DmCell_Frame, DmCell_Line, DmCell_Row, DmCell_Own, DmCell_Header, DmCell_Choice, DmCell_Popup,
     DmCell_Track, DmCell_Thumb, DmCell_Swatch = 16 };

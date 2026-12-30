@@ -151,7 +151,7 @@ static void test_bounded_boards(void)
     for (int side = DmMinSide; side <= DmMaxSide; ++side) {
         const unsigned seed = 1000000u + side;
         struct DmBoard b = {.side = side, .biome = side % (WgB_COUNT+1)};
-        wg_dm_generate(&b,seed);
+        wg_dm_generate(&b,seed,DmMixed);
         assert(b.count == DmSeatLimit);
         int shallow = 0, deep = 0;
         for (int i = 0; i < side; ++i) {
@@ -172,10 +172,20 @@ static void test_bounded_boards(void)
         }
         if (side == DmDefaultSide) {
             struct DmBoard repeat = {.side = side, .biome = b.biome};
-            wg_dm_generate(&repeat,seed);
+            wg_dm_generate(&repeat,seed,DmMixed);
             assert(!memcmp(&b,&repeat,sizeof(b)));
-            wg_dm_generate(&repeat,seed+1);
+            wg_dm_generate(&repeat,seed+1,DmMixed);
             assert(memcmp(b.ground,repeat.ground,side*side));
+            for (int mode = DmMixed; mode < DmResourcesCount; ++mode) {
+                wg_dm_generate(&repeat,seed,mode);
+                int gold = 0, gems = 0;
+                for (int t = 0; t < side*side; ++t) {
+                    gold += repeat.ground[t] == WgS_Gold || repeat.ground[t] == WgS_DenseGold;
+                    gems += repeat.ground[t] == WgS_Gems;
+                }
+                assert((gold > 0) == (mode != DmGemsOnly));
+                assert((gems > 0) == (mode != DmGoldOnly));
+            }
         }
     }
     /* Authored terrain is left intact beyond the irregular rim. */
@@ -190,13 +200,14 @@ static void test_bounded_boards(void)
        leaving a negative chunk offset for the other start. */
     custom.ground[32*64+32] = WgS_Portal;
     custom.ground[31*64+32] = WgS_Gems;
+    custom.ground[56*64+19] = WgS_DenseGold;
     const struct DmArena launch = {.side = 64, .left = -56, .top = -8, .seats = {{0,0},{-2,3}}};
     unsigned char preview[64*64];
     wg_dm_preview(&custom,&launch,2,preview);
     assert(preview[32*64+32] == WgS_Portal && preview[31*64+32] == WgS_Gems);
     assert(preview[8*64+56] == WgS_Heart && preview[56*64+24] == WgS_Heart);
     assert(preview[8*64+50] == WgS_Portal && preview[56*64+30] == WgS_Portal);
-    assert(preview[8*64+61] == WgS_Gems && preview[56*64+19] == WgS_Gems);
+    assert(preview[8*64+61] == WgS_Earth && preview[56*64+19] == WgS_DenseGold);
     assert(preview[8*64+8] == WgS_Path && custom.ground[8*64+56] == WgS_Path);
 }
 
@@ -420,7 +431,7 @@ int main(void)
                     ++earth;
                 else
                     assert(slab == WgS_Heart || slab == WgS_Claimed || slab == WgS_Portal ||
-                        slab == WgS_Gems);
+                        slab == WgS_Gold);
             }
         }
     assert(earth == DmArenaSide * DmArenaSide - 2 * (25 + 9 + 4));
@@ -443,7 +454,7 @@ int main(void)
             if (slab == WgS_Portal)
                 assert(chunk.owners[i] == WgO_Neutral);
         }
-        assert(gold == 0 && gems == 4 && hearts == 9 && portals == 9);
+        assert(gold == 4 && gems == 0 && hearts == 9 && portals == 9);
     }
     wg_world_destroy(world);
     /* Exercise the lobby snapshot and each seat, including the two DM-only high presets. */
@@ -464,7 +475,7 @@ int main(void)
         assert(dm_realm_count(decoded.reserved) == DmMaxRealms);
         const int sides[] = {DmMinSide, DmDefaultSide, DmMaxSide};
         struct DmBoard board = { .side = sides[k%3] };
-        wg_dm_generate(&board,42);
+        wg_dm_generate(&board,42,k%3);
         assert(board.count == DmMaxRealms);
         const int last = (board.side-8) / WG_CHUNK - 1;
         struct DmArena arena = { .side = board.side, .left = -8-board.inset, .top = -8-board.inset };
@@ -516,11 +527,11 @@ int main(void)
                 assert(chunk.slabs[pos] == WgS_Earth);
                 assert(chunk.owners[pos] == WgO_Neutral);
             }
-            for (int row = -2; row <= 1; ++row)
-            {
-                const int gem = center + dir * (row * WG_CHUNK - 5);
-                assert(chunk.slabs[gem] == WgS_Gems && chunk.owners[gem] == WgO_Neutral);
-                assert(chunk.slabs[gem + dir] == WgS_Earth);
+            const int dy = board.inset + at.cy*WG_CHUNK + hy < board.side/2 ? 1 : -1;
+            for (int col = -1; col <= 2; ++col) {
+                const int ore = center + 6*dy*WG_CHUNK + col;
+                assert(chunk.slabs[ore] == (k%3 == DmGemsOnly ? WgS_Gems : WgS_Gold));
+                assert(chunk.owners[ore] == WgO_Neutral);
             }
             assert(chunk.slabs[center + 6 * dir] == WgS_Portal);
             assert(chunk.owners[center + 6 * dir] == WgO_Neutral);

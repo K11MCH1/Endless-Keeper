@@ -37,6 +37,7 @@ void netsec_random(void *data, size_t n)
 }
 int dm_list_maps(void) { return 0; }
 const char *dm_map_name(int i) { return ""; }
+const char *dm_map_key(int i) { return ""; }
 TbBool dm_select_map(int i) { return false; }
 TbBool dm_default_board(void) { return false; }
 TbBool dm_generate_board(int side, int biome, uint32_t seed)
@@ -137,6 +138,20 @@ int main(void)
     assert(SDL_SaveFile(path,"bad",3));
     assert(dm_host("Host",false));
     assert(roster->count == 1 && !roster->closed && !dm_room.rules.item[0]);
+    /* Shrink with a bot in a high slot and no open slots in the new range. */
+    apply(0,DmcSlot,12,1);
+    dm_room.board.count = 4;
+    roster->closed = 0x0e;
+    fit_slots_to_board();
+    assert(dm_slot(12) < 0 && roster->member[1].slot < 4 && open_slot() < 0);
+    apply(0,DmcSlot,4,1);
+    assert(roster->count == 2);
+    dm_set_slots(3,0);
+    assert(roster->count == 4 && open_slot() < 0);
+    dm_set_slots(0,3);
+    assert(roster->count == 1 && open_slot() < 0);
+    dm_room.board.count = DmMaxRealms;
+    assert(open_slot() == 4);
     dm_set_slots(DmMaxAI,0);
     assert(dm_room.roster.count == DmMaxRealms && open_slot() < 0);
     assert(DmMaxRealms == 16 && DmFamilies == 8);

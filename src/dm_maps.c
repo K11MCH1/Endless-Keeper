@@ -7,6 +7,7 @@
 #include "slab_data.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "post_inc.h"
 
@@ -28,14 +29,19 @@ TbBool dm_generate_board(int side, int biome, uint32_t seed)
     if (!dm_room.host || dm_room.loading || side < DmMinSide || side > DmMaxSide ||
         biome < 0 || biome > WgB_COUNT) return false;
     struct DmBoard b = { .side = side, .biome = biome };
-    wg_dm_generate(&b,seed);
+    wg_dm_generate(&b,seed,dm_resources(&dm_room.rules.generation));
+    dm_room.map_key[0] = 0;
     install_board(&b, NULL, seed);
     return true;
 }
 
 /* Community maps supply terrain and starting locations, never scripts or executable content.
  * Read unpacked square KeeperFX .slb files and compact chunk grids in multiplayer packs. */
-static char paths[256][512], names[256][64];
+struct MapFile {
+    struct DmMapInfo info;
+    char path[512], stem[64], key[64];
+};
+static struct MapFile catalog[256];
 static int maps;
 static TbBool read_map(const char *path, struct DmBoard *b)
 {
@@ -111,6 +117,39 @@ bad:
     return false;
 }
 
+/* KeeperFX overview text is optional. Never trust PLAYERS over real starts. */
+static void classic_title(struct MapFile *entry)
+{
+    char path[512], line[512];
+    SDL_strlcpy(path,entry->path,sizeof(path));
+    memcpy(path+strlen(path)-4,".lof",5);
+    FILE *f = fopen(path,"rb");
+    if (!f) return;
+    while (fgets(line,sizeof(line),f)) {
+        char *key = line+strspn(line," \t");
+        if (SDL_strncasecmp(key,"NAME_TEXT",9)) continue;
+        char *value = key+9;
+        value += strspn(value," \t");
+        if (*value != '=') continue;
+        ++value;
+        value += strspn(value," \t");
+        size_t len = strcspn(value,"\r\n");
+        while (len && (value[len-1]==' ' || value[len-1]=='\t')) --len;
+        value[len] = 0;
+        if (len) SDL_utf8strlcpy(entry->info.title,value,sizeof(entry->info.title));
+        break;
+    }
+    fclose(f);
+}
+
+static int compare_maps(const void *left, const void *right)
+{
+    const struct MapFile *a = left, *b = right;
+    if (a->info.category != b->info.category) return a->info.category - b->info.category;
+    int order = SDL_strcasecmp(a->info.title,b->info.title);
+    return order ? order : strcmp(a->path,b->path);
+}
+
 static SDL_EnumerationResult scan_maps(void *depth, const char *dir, const char *file)
 {
     char path[512];
@@ -124,9 +163,20 @@ static SDL_EnumerationResult scan_maps(void *depth, const char *dir, const char 
     else if (info.type == SDL_PATHTYPE_FILE && ext && (!SDL_strcasecmp(ext,".dmap") || !SDL_strcasecmp(ext,".slb"))) {
         struct DmBoard board;
         if (read_map(path,&board)) {
-            SDL_strlcpy(paths[maps],path,sizeof(paths[0]));
-            snprintf(names[maps],sizeof(names[0]),"%.*s",(int)min(63,ext-file),file);
-            ++maps;
+            struct MapFile *entry = &catalog[maps++];
+            SDL_strlcpy(entry->path,path,sizeof(entry->path));
+            SDL_utf8strlcpy(entry->stem,file,min(sizeof(entry->stem),(size_t)(ext-file)+1));
+            SDL_strlcpy(entry->info.title,entry->stem,sizeof(entry->info.title));
+            entry->info.side = board.side;
+            entry->info.players = board.count;
+            /* Handcrafted DM arenas may use .slb for single-slab precision. */
+            entry->info.category = !SDL_strcasecmp(ext,".dmap") || !SDL_strcasecmp(dir,"multiplayer/deathmatch/") ||
+                !SDL_strcasecmp(dir,"multiplayer\\deathmatch\\")
+                ? DmCatalogDeathmatch : DmCatalogClassic;
+            if (entry->info.category == DmCatalogClassic) classic_title(entry);
+            const char *relative = path+strlen("multiplayer/");
+            if (SDL_strlcpy(entry->key,relative,sizeof(entry->key)) >= sizeof(entry->key))
+                snprintf(entry->key,sizeof(entry->key),"map-%08x",SDL_crc32(0,relative,strlen(relative)));
         }
     }
     return SDL_ENUM_CONTINUE;
@@ -136,21 +186,46 @@ int dm_list_maps(void)
 {
     maps = 0;
     SDL_EnumerateDirectory("multiplayer",scan_maps,NULL);
+    qsort(catalog,maps,sizeof(catalog[0]),compare_maps);
+    /* Only repeated titles need the source pack in the visible name. */
+    for (int i = 0; i < maps;) {
+        int end = i+1;
+        while (end < maps && !SDL_strcasecmp(catalog[i].info.title,catalog[end].info.title)) ++end;
+        if (end > i+1) {
+            for (int j = i; j < end; ++j) {
+                char label[160];
+                snprintf(label,sizeof(label),"%s (%s)",catalog[j].info.title,catalog[j].key);
+                SDL_utf8strlcpy(catalog[j].info.title,label,sizeof(catalog[j].info.title));
+            }
+        }
+        i = end;
+    }
     return maps;
 }
 
 const char *dm_map_name(int i)
 {
-    return i >= 0 && i < maps ? names[i] : "";
+    return i >= 0 && i < maps ? catalog[i].stem : "";
+}
+
+const char *dm_map_key(int i)
+{
+    return i >= 0 && i < maps ? catalog[i].key : "";
+}
+
+const struct DmMapInfo *dm_map_info(int i)
+{
+    return i >= 0 && i < maps ? &catalog[i].info : NULL;
 }
 
 TbBool dm_select_map(int i)
 {
     struct DmBoard board;
-    if (!dm_room.host || dm_room.loading || i < 0 || i >= maps || !read_map(paths[i],&board) ||
+    if (!dm_room.host || dm_room.loading || i < 0 || i >= maps || !read_map(catalog[i].path,&board) ||
         board.count < dm_room.roster.count) return false;
     wg_dm_border(&board, SDL_crc32(0,board.ground,board.side*board.side));
-    install_board(&board,names[i],dm_room.roster.seed);
+    SDL_strlcpy(dm_room.map_key,catalog[i].key,sizeof(dm_room.map_key));
+    install_board(&board,catalog[i].info.title,dm_room.roster.seed);
     return true;
 }
 
@@ -159,7 +234,7 @@ TbBool dm_default_board(void)
     /* Prefer the bundled sixteen-start arena over filesystem enumeration order. */
     const int count = dm_list_maps();
     for (int i = 0; i < count; ++i)
-        if (!SDL_strcasecmp(names[i],"The Crucible") && dm_select_map(i)) return true;
+        if (catalog[i].info.category == DmCatalogDeathmatch && !SDL_strcasecmp(catalog[i].stem,"The Crucible") && dm_select_map(i)) return true;
     for (int i = 0; i < count; ++i)
         if (dm_select_map(i)) return true;
     return false;

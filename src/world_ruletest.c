@@ -874,7 +874,7 @@ static void rt_deathmatch_server(void)
         "classic %d, training cap %d",classic,world_creature_level_cap(host));
     rt_check("ruleset",classic == dm_classic_active() && classic != world_leveling_on(host,0) &&
         classic != world_leveling_on(host,1) && classic != world_workshop_room_rules(host) &&
-        (netstate_dedicated() || classic != world_creature_window_used()) && classic != world_rules_gold_unlimited(host),
+        (netstate_dedicated() || classic != world_creature_window_used()) && !world_rules_gold_unlimited(host) && world_rules_gold(host,100) == 100,
         "classic %d, library %d, workshop %d, creature window %d, unlimited gold %d",classic,
         world_leveling_on(host,0),world_workshop_room_rules(host),world_creature_window_used(),world_rules_gold_unlimited(host));
     rt_check("friendly_fire",world_friendly_fire() == fire && !damage_errors,

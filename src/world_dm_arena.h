@@ -39,7 +39,9 @@ struct DmBoard {
     unsigned char ground[DmMaxSide * DmMaxSide];
 };
 void wg_dm_preview(const struct DmBoard *board, const struct DmArena *arena, int realms, unsigned char *tiles);
-void wg_dm_generate(struct DmBoard *board, unsigned seed);
+enum DmResources { DmMixed, DmGoldOnly, DmGemsOnly, DmResourcesCount };
+enum DmResources dm_resources(const struct WgOptions *options);
+void wg_dm_generate(struct DmBoard *board, unsigned seed, enum DmResources resources);
 void wg_dm_border(struct DmBoard *board, unsigned seed);
 void wg_dm_board(struct WgWorld *world, const struct DmBoard *board, const struct DmArena *arena, unsigned humans);
 void wg_enable_dm(struct WgWorld *world, int realms);

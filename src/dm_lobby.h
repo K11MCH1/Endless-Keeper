@@ -25,6 +25,7 @@ struct DmRoster {
 };
 struct DmRoom {
     struct DmRoster roster;
+    char map_key[64]; /* Host preference only, never sent to other players. */
     struct WorldGameRules rules;
     struct DmBoard board;
     struct DmArena arena;
@@ -68,7 +69,15 @@ int dm_slot(int slot);
 uint8_t dm_seat_palette(int seat, TbBool path);
 void dm_colour_rgb(int family, int shade, uint8_t rgb[3]);
 TbBool dm_generate_board(int side, int biome, uint32_t seed);
+enum DmMapCategory { DmCatalogDeathmatch, DmCatalogClassic };
+struct DmMapInfo {
+    char title[64];
+    int side, players;
+    enum DmMapCategory category;
+};
 int dm_list_maps(void);
+const struct DmMapInfo *dm_map_info(int index);
+const char *dm_map_key(int index);
 const char *dm_map_name(int i);
 TbBool dm_select_map(int i);
 TbBool dm_default_board(void);

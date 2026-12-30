@@ -100,7 +100,6 @@ void wg_dm_border(struct DmBoard *board, unsigned seed)
 static int dm_ground(int biome, double rock, double basin, double ore)
 {
     if (rock > (biome == WgB_Rocky ? 0.15 : biome == WgB_Sandstone ? 0.39 : 0.28)) return WgS_Rock;
-    if (ore > 0.42 || (biome == WgB_Crystal && ore > 0.33)) return WgS_Gems;
     if (ore > 0.31) return WgS_DenseGold;
     if (ore > (biome == WgB_Sandstone ? 0.18 : 0.23)) return WgS_Gold;
     switch (biome) {
@@ -118,7 +117,40 @@ static int dm_ground(int biome, double rock, double basin, double ore)
     }
 }
 
-void wg_dm_generate(struct DmBoard *board, unsigned seed)
+/* These two generation options already travel with lobby rules and preferences. */
+enum DmResources dm_resources(const struct WgOptions *options)
+{
+    if (!wg_value(options,WoGold)) return DmGemsOnly;
+    return wg_value(options,WoGems) ? DmMixed : DmGoldOnly;
+}
+
+static void dm_deposits(struct DmBoard *b, enum DmResources resources)
+{
+    const int n = b->side;
+    /* Give every potential start the same diggable approach and deposit,
+     * independent of seat assignment, portal direction and biome. */
+    for (int i = 0; i < b->count; ++i) {
+        const int x = b->inset + WG_CHUNK*b->x[i] + DmHome;
+        const int y = b->inset + WG_CHUNK*b->y[i] + DmHome;
+        const int dy = y < n/2 ? 1 : -1;
+        for (int v = 3; v <= 7; ++v)
+            for (int u = -3; u <= 3; ++u) {
+                int tile = WgS_Earth;
+                if (v == 6 && u >= -1 && u <= 2)
+                    tile = resources == DmGemsOnly ? WgS_Gems : WgS_Gold;
+                b->ground[(y+dy*v)*n+x+u] = tile;
+            }
+    }
+    /* Mixed games put permanent mines in contested ground, away from bases. */
+    if (resources == DmMixed) {
+        for (int y = -6; y <= 6; ++y)
+            for (int x = -6; x <= 6; ++x)
+                b->ground[(n/2+y)*n+n/2+x] =
+                    abs(x) == 4 && abs(y) == 4 ? WgS_Gems : WgS_Earth;
+    }
+}
+
+void wg_dm_generate(struct DmBoard *board, unsigned seed, enum DmResources resources)
 {
     wg_dm_starts(board);
     const int n = board->side, biome = dm_biome(board, seed);
@@ -134,7 +166,7 @@ void wg_dm_generate(struct DmBoard *board, unsigned seed)
     for (int y = 0; y < n; ++y) {
         for (int x = 0; x < n; ++x) {
             int tile = dm_ground(biome, fbm(stone,x/16.0,y/16.0,4),
-                fbm(water,x/34.0,y/34.0,3), fbm(gold,x/9.0,y/9.0,3));
+                fbm(water,x/34.0,y/34.0,3), resources == DmGemsOnly ? 0 : fbm(gold,x/9.0,y/9.0,3));
             const int u = x + bend[0][y], v = y + bend[1][x];
             if (tile != WgS_Gold && tile != WgS_DenseGold &&
                 (abs(u-first)<=2 || abs(u-last)<=2 || abs(u-n/2)<=2 ||
@@ -143,6 +175,7 @@ void wg_dm_generate(struct DmBoard *board, unsigned seed)
             board->ground[y*n+x] = tile;
         }
     }
+    dm_deposits(board, resources);
     wg_dm_border(board, seed);
 }
 
@@ -234,8 +267,12 @@ static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
     const int v = ((int)y - START_Y - cy * WG_CHUNK) * -dm_portal_direction(w, seat);
     if (abs(u) <= 1 && abs(v) <= 1) return WgS_Heart;
     if (abs(u + 6) <= 1 && abs(v) <= 1) return WgS_Portal;
-    if (u == 5 && v >= -1 && v <= 2) return WgS_Gems;
+    /* Legacy duels lack a board. Authored maps never receive extra ore. */
+    if (!w->dm_board && u == 5 && v >= -1 && v <= 2) return WgS_Gold;
     if (abs(u) <= 2 && abs(v) <= 2) return WgS_Claimed;
+    if (w->dm_board && !w->dm_board->inset &&
+        (ground == WgS_Gold || ground == WgS_DenseGold || ground == WgS_Gems))
+        return ground;
     return abs(u) <= 7 && abs(v) <= 4 ? WgS_Earth : ground;
 }
 

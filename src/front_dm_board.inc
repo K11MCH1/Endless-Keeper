@@ -9,6 +9,11 @@ static const char *dm_biome_label(int i)
     return world_text(keys[i >= 0 && i <= WgB_COUNT ? i : 0]);
 }
 
+static const char *dm_resource_label(int i)
+{
+    return world_text(i == DmGoldOnly ? "Gold" : i == DmGemsOnly ? "Gems" : "Mixed");
+}
+
 static const char *dm_role(int i)
 {
     return i == DmS_Aggressive ? world_text("Aggressive") : i == DmS_Defensive ? world_text("Defensive") : world_text("Mixed");
@@ -75,10 +80,12 @@ static void dm_choose(int i)
         dm.map_type = i;
         if (i == r->map_type) break;
         if (i == DmMapCustom) {
-            dm.map_count = dm_list_maps();
-            for (int k = 0; k < dm.map_count; ++k)
-                if (dm_select_map(k)) return;
-            dm_error(dm.map_count ? "Not enough starting points" : "No compatible maps");
+            if (dm_default_board()) {
+                dm.category = DmCatalogDeathmatch;
+                return;
+            }
+            dm.map_type = r->map_type;
+            dm_error(dm_list_maps() ? "Not enough starting points" : "No compatible maps");
         } else {
             /* Seed locks the current generator settings. A custom board has
              * no generator settings, so return to the lobby defaults first. */
@@ -92,11 +99,32 @@ static void dm_choose(int i)
             dm_changed(false);
         }
         break;
+    case DropResources: {
+        if (!dm_room.host || r->map_type != DmMapProcedural || (unsigned)i >= DmResourcesCount) break;
+        struct WgOptions *opts = &dm_room.rules.generation;
+        if ((int)dm_resources(opts) == i) break;
+        const struct WgOptions previous = *opts;
+        wg_set(opts,WoGold,i == DmGemsOnly ? 0 : 100);
+        wg_set(opts,WoGems,i == DmGoldOnly ? 0 : 100);
+        if (!dm_generate_board(b->side,b->biome,r->seed)) {
+            *opts = previous;
+            dm_error("Lobby unavailable");
+        }
+        break;
+    }
     case DropBiome: dm_generate_board(b->side,i,r->seed); break;
     case DropAI: r->style = i; dm_changed(false); break;
-    case DropMaps:
-        if (!dm_select_map(i)) dm_error("Not enough starting points");
+    case DropMaps: {
+        const int index = i + (dm.category == DmCatalogClassic ? dm.native_count : 0);
+        const struct DmMapInfo *info = dm_map_info(index);
+        if (!info || info->category != dm.category || info->players < r->count) {
+            dm_error("Not enough starting points");
+            dm.dropdown = DropMaps;
+        } else if (!dm_select_map(index)) {
+            dm_error("No compatible maps");
+        }
         break;
+    }
     }
 }
 
@@ -116,6 +144,10 @@ static void dm_action(int id)
         return;
     }
     dm.offset = 0;
+    if (id == FmI_DmNative || id == FmI_DmClassic) {
+        if (dm.dropdown == DropMaps) dm.category = id == FmI_DmNative ? DmCatalogDeathmatch : DmCatalogClassic;
+        return;
+    }
     if (id == FmI_DmBulk) { dm.dropdown = DropBulk; return; }
     if (id >= FmI_Pin && id < FmI_Pin+DmMaxRealms) {
         dm_command(DmcHeart,dm_spot_target(id-FmI_Pin+1),id-FmI_Pin+1);
@@ -128,10 +160,16 @@ static void dm_action(int id)
     }
     switch (id) {
     case FmI_DmRole: dm.dropdown = DropAI; break;
+    case FmI_DmResources: dm.dropdown = DropResources; break;
     case FmI_Biome: dm.dropdown = DropBiome; break;
     case FmI_MapType: dm.dropdown = DropType; break;
     case FmI_SelectMap:
         dm.map_count = dm_list_maps();
+        dm.native_count = 0;
+        while (dm.native_count < dm.map_count && dm_map_info(dm.native_count)->category == DmCatalogDeathmatch)
+            ++dm.native_count;
+        if (!dm.native_count) dm.category = DmCatalogClassic;
+        else if (dm.native_count == dm.map_count) dm.category = DmCatalogDeathmatch;
         if (dm.map_count) dm.dropdown = DropMaps;
         else dm_error("No compatible maps");
         break;
@@ -504,7 +542,7 @@ static void dm_cell(struct UiCanvas *c, const struct FmEl *e, float x, float y, 
         return;
     }
     if (e->kind == FmK_DmPin) {
-        /* Keep the original hit box, but leave the gems five slabs away visible. */
+        /* Keep the original hit box, but leave nearby terrain visible. */
         const float r = e->px*.98f;
         dm_disc(c,x+w/2,y+h/2,r,6);
         dm_disc(c,x+w/2,y+h/2,r*.87f,hot ? 8 : e->style);
@@ -699,13 +737,13 @@ static void dm_layout(struct FmPage *p)
     const TbBool host = dm_room.host;
     int ready = 0;
     dm.ai = dm.empty = 0;
-    for (int i = 0; i < DmMaxRealms; ++i) dm.empty += !!(r->closed & (1u<<i));
+    for (int i = 0; i < board->count; ++i) dm.empty += !!(r->closed & (1u<<i));
     for (int i = 0; i < r->count; ++i) {
         if (r->member[i].ready) ++ready;
         dm.ai += r->member[i].bot;
         dm_colour_rgb(r->member[i].colour,dm_shade(i),dm.swatches[i]);
     }
-    dm.free = DmMaxRealms-r->count+dm.ai;
+    dm.free = board->count-r->count+dm.ai;
     snprintf(dm.title,sizeof(dm.title),world_text("Players ready: %d of %d"),ready,(int)r->count);
     CELL(0,0,0,width,header,0,NULL,DmCell_Frame);
     ADD(FmK_Heading,0,width*.30f,0,width*.40f,header,21,world_text("Deathmatch"));
@@ -722,7 +760,7 @@ static void dm_layout(struct FmPage *p)
         struct FmEl *head = ADD(FmK_DmCell,!j ? FmI_DmBulk : 0,left[j],inner,left[j+1]-left[j]-space,bar,12,cols[j]);
         head->style = DmCell_Header;
         head->align = j == 1;
-        head->off = !j && !host;
+        head->off = !j && (!host || !dm.free);
     }
     const float first = inner+bar+space, row_gap = 3;
     const float pitch = (actions-space-first+row_gap)/DmMaxRealms, row_h = pitch-row_gap;
@@ -730,10 +768,10 @@ static void dm_layout(struct FmPage *p)
     for (int team = 1; team <= DmMaxRealms; ++team)
         for (int i = 0; i < r->count; ++i)
             if (r->member[i].team == team) dm.slot_order[row++] = r->member[i].slot;
-    for (int i = 0; i < DmMaxRealms; ++i)
+    for (int i = 0; i < board->count && row < board->count; ++i)
         if (dm_slot(i) < 0) dm.slot_order[row++] = i;
     int previous = -1;
-    for (row = 0; row < DmMaxRealms; ++row) {
+    for (row = 0; row < board->count; ++row) {
         const int slot = dm.slot_order[row], idx = dm_slot(slot);
         const struct DmMember *m = idx < 0 ? NULL : &r->member[idx];
         const int team = m ? m->team : 0;
@@ -769,7 +807,8 @@ static void dm_layout(struct FmPage *p)
     CELL(0,mapx,panel_top,mapw,panel_end-panel_top,0,NULL,DmCell_Frame);
     const float border = ceilf(dm_corner()*.4f)/u, controls = mapw-2*pad;
     const TbBool custom = dm.map_type == DmMapCustom, seeded = dm.map_type == DmMapSeed;
-    const float caption = 23, preview = min(controls,actions-inner-3*bar-4*space-caption);
+    const int fields = custom ? 3 : 4;
+    const float caption = 23, preview = min(controls,actions-inner-fields*bar-(fields+1)*space-caption);
     const float side = preview-2*border, mx = mapx+(mapw-side)/2, my = inner+border;
     ADD(FmK_DmMap,0,mx,my,side,side,0,NULL);
     const float pin_size = min(22.f,side*15/max(1,board->side));
@@ -787,20 +826,27 @@ static void dm_layout(struct FmPage *p)
     const char *caption_text = custom ? r->map : dm.size;
     if (seeded && host && *dm.seed && !dm_seed_value()) caption_text = world_text("Enter a number from 1 to 99999999");
     ADD(FmK_Note,0,mapx+pad,inner+preview,controls,caption,12,caption_text);
-    const float field_h = min(bar*1.35f,(actions-settings-4*space)/3);
-    const float step = (actions-settings+field_h)/4;
+    const float field_h = min(bar*1.35f,(actions-settings-(fields+1)*space)/fields);
+    const float step = (actions-settings+field_h)/(fields+1);
     const float labelw = controls*.36f, fieldx = mapx+pad+labelw+space;
-    const char *map_labels[] = {world_text("Map Type"),world_text("Map size"),world_text("Biome")};
-    snprintf(dm.side_label,sizeof(dm.side_label),world_text("%lu slabs"),
+    const char *map_labels[] = {world_text("Map Type"),world_text("Map size"),world_text(custom ? "Players" : "Biome"),world_text("Resources")};
+    if (custom) {
+        snprintf(dm.side_label,sizeof(dm.side_label),"%d x %d",board->side,board->side);
+        snprintf(dm.capacity,sizeof(dm.capacity),"%d / %d",r->count,board->count);
+    } else snprintf(dm.side_label,sizeof(dm.side_label),world_text("%lu slabs"),
         (unsigned long)(dm.slider_side ? dm.slider_side : board->side));
     const char *values[] = {custom ? world_text("Custom") : seeded ? world_text("Seed") : world_text("Procedural"),
-        dm.side_label,dm_biome_label(board->biome)};
-    const int ids[] = {FmI_MapType,FmI_DmSize,FmI_Biome};
-    for (int i = 0; i < 3; ++i) {
+        dm.side_label,custom ? dm.capacity : dm_biome_label(board->biome),dm_resource_label(dm_resources(&dm_room.rules.generation))};
+    const int ids[] = {FmI_MapType,FmI_DmSize,FmI_Biome,FmI_DmResources};
+    for (int i = 0; i < fields; ++i) {
         const float fieldy = settings+(i+1)*step-field_h;
         struct FmEl *label = ADD(FmK_Label,0,mapx+pad+space,fieldy,labelw-space,field_h,12,map_labels[i]);
         label->align = 0;
-        label->off = (custom || seeded) && i != 0;
+        if (custom && i) {
+            ADD(FmK_Label,0,fieldx,fieldy,controls-labelw-space,field_h,12,values[i])->align = 0;
+            continue;
+        }
+        label->off = seeded && i != 0;
         struct FmEl *field = ADD(FmK_DmCell,ids[i],fieldx,fieldy,controls-labelw-space,field_h,12,values[i]);
         field->style = DmCell_Choice;
         field->align = 0;
@@ -892,8 +938,7 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
         break;
     }
     case DropAICount: case DropOpenCount: case DropEmptyCount: {
-        const int cap = dm.dropdown == DropAICount ? board->count-r->count+dm.ai : dm.free;
-        for (int i = 0; i <= cap; ++i) {
+        for (int i = 0; i <= dm.free; ++i) {
             snprintf(digits[i],sizeof(digits[i]),"%d",i);
             items[count++] = digits[i];
         }
@@ -913,12 +958,48 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
         }
         break;
     case DropType: items[count++] = world_text("Procedural"); items[count++] = world_text("Custom"); items[count++] = world_text("Seed"); break;
+    case DropResources:
+        anchor = FmI_DmResources;
+        for (int i = 0; i < DmResourcesCount; ++i) items[count++] = dm_resource_label(i);
+        break;
     case DropBiome: for (int i = 0; i <= WgB_COUNT; ++i) items[count++] = dm_biome_label(i); anchor = FmI_Biome; break;
     case DropAI: for (int i = 0; i < 3; ++i) items[count++] = dm_role(i); anchor = FmI_DmRole; break;
-    case DropMaps:
-        anchor = FmI_SelectMap;
-        count = dm.map_count;
-        break;
+    case DropMaps: {
+        /* Keep the preview visible and use the height above the bottom buttons. */
+        const struct FmEl *button = fm_find(p,FmI_SelectMap);
+        if (!button) { dm.dropdown = 0; return; }
+        const int start = dm.category == DmCatalogClassic ? dm.native_count : 0;
+        count = dm.category == DmCatalogClassic ? dm.map_count-start : dm.native_count;
+        const int visible = min(count,12);
+        dm.offset = max(0,min(dm.offset,count-visible));
+        const float w = 362, row = 30, gap = 3, tab = 31;
+        const float h = 2*pad+tab+visible*(row+gap);
+        const float l = max(0.f,(button->r.x0-x)/u-w-2*pad);
+        const float t = (button->r.y1-y)/u-h;
+        p->first_input = p->n;
+        CELL(0,l,t,w,h,0,NULL,DmCell_Popup);
+        const float half = (w-2*pad-space)/2;
+        struct FmEl *native = BTN(FmI_DmNative,l+pad,t+pad,half,tab,world_text("Deathmatch"));
+        struct FmEl *classic = BTN(FmI_DmClassic,l+pad+half+space,t+pad,half,tab,world_text("Classic"));
+        native->off = !dm.native_count;
+        classic->off = dm.map_count == dm.native_count;
+        (dm.category == DmCatalogClassic ? classic : native)->style = UmB_Primary;
+        const float top = t+pad+tab+gap;
+        const struct FmBox area = {x+(l+pad)*u,y+top*u,x+(l+w-pad)*u,y+(t+h-pad)*u};
+        dm_scrollbar(p,area,14*u,(row+gap)*u,count,visible,dm.offset);
+        for (int i = 0; i < visible; ++i) {
+            const int index = start+dm.offset+i;
+            const struct DmMapInfo *info = dm_map_info(index);
+            snprintf(dm.map_rows[i],sizeof(dm.map_rows[i]),"%s    %d x %d    %s %d",
+                info->title,info->side,info->side,world_text("Players"),info->players);
+            struct FmEl *option = ADD(FmK_DmCell,FmI_Choice+i,l+pad,top+i*(row+gap),
+                w-2*pad-(count > visible ? 18 : 0),row,12,dm.map_rows[i]);
+            option->off = info->players < r->count;
+            option->style = !option->off && !strcmp(dm_room.map_key,dm_map_key(index)) ? DmCell_Own : DmCell_Choice;
+            option->align = 0;
+        }
+        return;
+    }
     }
     const struct FmEl *trigger = fm_find(p,anchor);
     if (!trigger || count <= 0) { dm.dropdown = 0; return; }
@@ -937,7 +1018,7 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
     const float list_h = visible*stride-sep;
     const float popup_h = 2*inset+list_h;
     const float gutter_w = visible < count ? 20*scale : 0;
-    const float pw = (dm.dropdown == DropMaps ? 335 : max(124.f,(trigger->r.x1-trigger->r.x0)/u-2*pad))*scale;
+    const float pw = max(124.f,(trigger->r.x1-trigger->r.x0)/u-2*pad)*scale;
     const float full_w = pw+2*inset+gutter_w;
     const float px = min((trigger->r.x0-x)/u,width-full_w)+inset, py = top_y+inset;
     CELL(0,px-inset,top_y,full_w,popup_h,0,NULL,DmCell_Popup);
@@ -945,7 +1026,7 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
     dm_scrollbar(p,list,16*scale*u,stride*u,count,visible,dm.offset);
     for (int i = 0; i < visible; ++i) {
         const int index = dm.offset+i;
-        const char *label = dm.dropdown == DropMaps ? dm_map_name(index) : items[index];
+        const char *label = items[index];
         struct FmEl *option = ADD(FmK_DmCell,FmI_Choice+i,px,py+i*stride,pw,item_h,14*scale,label);
         option->style = dm.dropdown == DropColour ? DmCell_Swatch+DmMaxRealms+index : DmCell_Choice;
         option->align = dm.dropdown == DropTeam || dm.dropdown >= DropOpenCount;

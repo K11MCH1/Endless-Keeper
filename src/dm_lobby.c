@@ -143,7 +143,7 @@ static void save_preferences(void)
     pref.side = dm_room.board.side;
     pref.biome = dm_room.board.biome;
     pref.rules = dm_room.rules;
-    SDL_strlcpy(pref.map,roster->map,sizeof(pref.map));
+    SDL_strlcpy(pref.map,dm_room.map_key,sizeof(pref.map));
     for (int i = 0; i < roster->count; ++i) {
         const struct DmMember *m = &roster->member[i];
         if (i && !m->bot) continue;
@@ -162,9 +162,30 @@ static void save_preferences(void)
         WARNLOG("Could not save Deathmatch settings: %s",SDL_GetError());
 }
 
+/* A smaller board can fit the roster even when a player occupied a high
+ * slot. Move only those slots, keeping member indices and connections intact. */
+static void fit_slots_to_board(void)
+{
+    const int limit = dm_room.board.count;
+    roster->closed &= (1u << limit) - 1;
+    for (int i = 0; i < roster->count; ++i) {
+        if (roster->member[i].slot < limit) continue;
+        int available = -1;
+        for (int slot = 1; slot < limit; ++slot) {
+            if (dm_slot(slot) >= 0) continue;
+            available = slot;
+            if (!(roster->closed & (1u << slot))) break;
+        }
+        if (available < 0) return; /* Map selection requires room for every member. */
+        roster->closed &= ~(1u << available);
+        roster->member[i].slot = available;
+    }
+}
+
 void dm_changed(TbBool board)
 {
     if (!dm_room.host || dm_room.active || link_dm.batching) return;
+    if (board) fit_slots_to_board();
     if (link_dm.remember) save_preferences();
     ++roster->revision;
     for (int i = 0; i < roster->count; ++i)
@@ -244,7 +265,7 @@ int dm_slot(int slot)
 
 static int open_slot(void)
 {
-    for (int i = 0; i < DmMaxRealms; ++i)
+    for (int i = 0; i < dm_room.board.count; ++i)
         if (!(roster->closed & (1u << i)) && dm_slot(i) < 0) return i;
     return -1;
 }
@@ -295,15 +316,16 @@ void dm_set_slots(int ai, int empty)
     if (!dm_room.host || dm_room.active || ai < 0 || empty < 0) return;
     int humans = 0;
     for (int i = 0; i < roster->count; ++i) humans += !roster->member[i].bot;
-    if (ai+humans > dm_room.board.count || ai+humans+empty > DmMaxRealms) return;
+    const int limit = dm_room.board.count;
+    if (ai > limit-humans || empty > limit-humans-ai) return;
     link_dm.batching = true;
-    for (int slot = DmMaxRealms-1; slot > 0 && roster->count > humans+ai; --slot) {
+    for (int slot = limit-1; slot > 0 && roster->count > humans+ai; --slot) {
         int i = dm_slot(slot);
         if (i >= 0 && roster->member[i].bot) remove_member(i);
     }
     roster->closed = 0;
     while (roster->count < humans+ai) add_member("",NULL,true,open_slot());
-    for (int slot = DmMaxRealms-1; slot > 0 && empty; --slot)
+    for (int slot = limit-1; slot > 0 && empty; --slot)
         if (dm_slot(slot) < 0) { roster->closed |= 1u << slot; --empty; }
     link_dm.batching = false;
     dm_changed(false);
@@ -312,7 +334,7 @@ void dm_set_slots(int ai, int empty)
 static void apply(int who, int cmd, int seat, int value)
 {
     if (dm_room.active || who < 0 || who >= roster->count) return;
-    if (cmd == DmcSlot && !who && seat > 0 && seat < DmMaxRealms && value >= 0 && value <= 2) {
+    if (cmd == DmcSlot && !who && seat > 0 && seat < dm_room.board.count && value >= 0 && value <= 2) {
         const int idx = dm_slot(seat);
         if (idx >= 0) {
             if (value == 1 && roster->member[idx].bot) return;
@@ -681,7 +703,7 @@ void dm_advertise(void)
             for (int i = 0; i < roster->count; ++i)
                 if (!roster->member[i].bot && get_player_primary_user(get_player(dm_player(i))) < 0) ++absent;
     } else {
-        for (int i = 0; i < DmMaxRealms; ++i)
+        for (int i = 0; i < dm_room.board.count; ++i)
             if (dm_slot(i) < 0 && !(roster->closed & (1u<<i))) ++capacity;
     }
     wnet_server_set_absent(absent);
@@ -724,7 +746,8 @@ static void load_preferences(void)
     if (pref.type == DmMapCustom) {
         const int count = dm_list_maps();
         for (int i = 0; i < count; ++i)
-            if (!strcmp(pref.map,dm_map_name(i)) && dm_select_map(i)) break;
+            if ((!strcmp(pref.map,dm_map_key(i)) || !strcmp(pref.map,dm_map_name(i))) &&
+                dm_select_map(i)) break; /* Older preferences used only the file stem. */
     } else {
         dm_generate_board(pref.side,pref.biome,pref.seed);
     }
@@ -941,7 +964,7 @@ static void on_host(int type, const uint8_t *p, size_t n)
             struct DmMember *m = &r.member[i];
             if (m->bot > 1 || m->ready > 1 || m->name[sizeof(m->name)-1] ||
                 (!m->bot && !safe_text(m->name,sizeof(m->name))) || !m->team || m->team > DmMaxRealms ||
-                m->slot >= DmMaxRealms || m->colour >= DmFamilies || m->faction > WgrF_Undead || (r.starting && !m->spot) ||
+                m->slot >= dm_room.board.count || m->colour >= DmFamilies || m->faction > WgrF_Undead || (r.starting && !m->spot) ||
                 m->spot > dm_room.board.count || m->order > DmMaxRealms || m->progress > 100) return;
             for (int j = 0; j < i; ++j) {
                 const struct DmMember *prev = &r.member[j];

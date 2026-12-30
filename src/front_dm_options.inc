@@ -153,6 +153,9 @@ static void dm_option_action(int id)
         struct DmSetup defaults;
         dm_setup_defaults(&defaults);
         dm.draft = defaults.rules.world;
+        /* Reset match rules without changing the already generated board. */
+        wg_set(&dm.draft.generation,WoGold,wg_value(&dm_room.rules.generation,WoGold));
+        wg_set(&dm.draft.generation,WoGems,wg_value(&dm_room.rules.generation,WoGems));
     }
     else if (id >= FmI_DmTab && id < FmI_DmRow)
     {
