@@ -88,6 +88,7 @@
 #include "world_loading.h"
 #include "world_curtain.h"
 #include "world_faction_pick.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -852,7 +853,7 @@ static void gameplay_loop_logic()
         do_draw = true;
         return;
     }
-    if (!game.lion_scene && !input_held)
+    if (!dm_room.loading && !game.lion_scene && !input_held)
     {
         input_eastegg();
         input();
@@ -863,9 +864,13 @@ static void gameplay_loop_logic()
     if (netstate_is_client()) { /* mp: net */
         /* thin client: inputs go to the server once a turn's time; a turn is played when the server's has come */
         network_update(game.packets, sizeof(struct Packet));
+        if (dm_room.active && !dm_room.loading) dm_game_tick();
         if (network_thin_client_server_gone())
             return;
-        if (!game.lion_scene && !input_held)
+        /* The server holds the turn until everyone has the first keyframe.
+           The lobby must still tick while there are no more turns queued. */
+        if (dm_room.loading) dm_loading_turn();
+        if (!dm_room.loading && !game.lion_scene && !input_held)
             world_client_test_input(); /* test hook KFX_WORLD_CLIENTTEST: a dig drag's mouse */
         {
             static int logged = 0;
@@ -1343,6 +1348,7 @@ static TbBool wait_at_frontend(void)
     // Begin the frontend loop
     long fe_last_loop_time = LbTimerClock();
     int64_t fe_frame_t0 = 0; /* (the menu lag line: lag_watch_menu_frame) */
+    if (dm_room.active) dm_leave();
     world_loading_stop("back in the menus"); /* (endless: a world's loading screen never outlives its start) */
     do
     {
@@ -1562,7 +1568,7 @@ void game_loop(void)
                                Single player's built-in server is a dedicated server. Only the zoom is skipped here;
                                user_has_heart_zoom stays as it was for the server's own status menu and timer. */
               struct PlayerInfo *player = get_user_player(user);
-              if (player_exists(player) && ((player->allocflags & PlaF_CompCtrl) == 0) && user_has_heart_zoom(user)) {
+              if (!dm_room.loading && player_exists(player) && ((player->allocflags & PlaF_CompCtrl) == 0) && user_has_heart_zoom(user)) {
                   set_user_instance(user, PI_HeartZoom, 0);
               }
           }

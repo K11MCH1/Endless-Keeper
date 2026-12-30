@@ -141,6 +141,7 @@
 #include "world_consecrate.h"
 #include "config_strings.h"
 #include "world_game_rules.h"
+#include "dm_lobby.h"
 #include "world_keeper_panel.h"
 #include "world_trade.h"
 #include "world_circles.h"
@@ -692,6 +693,40 @@ static void rt_archipelago_server(void)
     }
     rt_check("coasts", crossings >= 250 && water * 2 > samples && water * 4 < samples * 3,
         "%d coast crossings, %d of %d samples are water", crossings, water, samples);
+    rt_done();
+}
+
+/* Inspect the running game after the loading barrier and Heart animation. */
+static void rt_deathmatch_server(void)
+{
+    if (game.play_gameturn != 100) return;
+    const struct DmRoster *r = &dm_room.roster;
+    int hearts = 0, factions = 0, errors = 0, seated = 0, workers = 0;
+    for (int i = 0; i < r->count; ++i) {
+        const PlayerNumber p = dm_player(i);
+        const struct Thing *heart = find_players_dungeon_heart(p);
+        if (thing_exists(heart)) {
+            int64_t x, y;
+            world_slab_to_world(subtile_slab(heart->mappos.x.stl.num),subtile_slab(heart->mappos.y.stl.num),&x,&y);
+            if (x == 8 + WG_CHUNK * dm_room.arena.seats[i].cx &&
+                y == 8 + WG_CHUNK * dm_room.arena.seats[i].cy && heart->owner == p) ++hearts;
+        }
+        const struct Dungeon *d = get_dungeon(p);
+        const ThingModel worker = get_players_special_digger_model(p);
+        if (worker > 0 && d->num_active_diggers && d->owned_creatures_of_model[worker]) ++workers;
+        else SYNCLOG("Deathmatch test: seat %d, player %d missing worker %d",i,(int)p,(int)worker);
+        if (!!world_undead_player(p) == (r->member[i].faction == WgrF_Undead)) ++factions;
+        if (r->member[i].progress == 100 &&
+            (get_player_primary_user(get_player(p)) >= 0) == !r->member[i].bot) ++seated;
+        for (int j = 0; j < i; ++j)
+            if (!!players_are_mutual_allies(p,dm_player(j)) != (r->member[i].team == r->member[j].team)) ++errors;
+    }
+    rt_check("roster",dm_room.active && r->count >= 2 && r->count == dm_live_realms() &&
+        !dm_room.loading && seated == r->count,"%d of %d players loaded in assigned roles",seated,r->count);
+    rt_check("workers",workers == r->count,"%d of %d dungeons with active diggers",workers,r->count);
+    rt_check("starts",hearts == r->count,"%d of %d Hearts in chosen dungeons",hearts,r->count);
+    rt_check("factions",factions == r->count,"%d of %d factions",factions,r->count);
+    rt_check("teams",errors == 0,"%d incorrect alliances",errors);
     rt_done();
 }
 
@@ -17035,6 +17070,7 @@ static const struct RtScenario rt_scenarios[] = {
     {"siegeroles", rt_siegeroles_server, NULL, NULL},
     {"wild", rt_wild_server, NULL, rt_wild_spawned},
     {"archipelago", rt_archipelago_server, NULL, NULL},
+    {"deathmatch", rt_deathmatch_server, NULL, NULL},
     {"customworld", rt_customworld_server, NULL, NULL},
     {"gemcircles", rt_gemcircles_server, NULL, NULL},
     {"biome", rt_biome_server, rt_biome_client, NULL},

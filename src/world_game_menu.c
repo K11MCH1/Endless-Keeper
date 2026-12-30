@@ -107,6 +107,7 @@
 #include "kfx/save/SaveManager.h"
 #include "bflib_inputctrl.h"
 #include "gui_soundmsgs.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -4817,7 +4818,12 @@ void dm_result_draw(void)
 {
     if (!dm_result_visible())
         return;
-    const enum DmOutcome result = dm_match_result();
+    enum DmOutcome result = dm_match_result();
+    if (dm_room.active && result != DmO_Draw) {
+        struct DmSetup board = { .opponents = dm_room.roster.count-1 };
+        for (int i = 0; i < dm_room.roster.count; ++i) board.teams[i] = dm_room.roster.member[i].team;
+        result = dm_outcome(&board,dm_room.self,dm_eliminated());
+    }
     const TbBool spanish = install_info.lang_id == Lang_Spanish;
     const char *title = result == DmO_Won ? (spanish ? "Victoria" : "Victory") :
         result == DmO_Lost ? (spanish ? "Derrota" : "Defeat") : (spanish ? "Empate" : "Draw");

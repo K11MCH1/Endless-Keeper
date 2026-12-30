@@ -46,6 +46,7 @@
 #include "config_creature.h"
 #include "thing_creature.h"
 #include "engine_camera.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 #define THIN_JOIN_LOAD_MS 120000
@@ -789,7 +790,11 @@ static void thin_seat_joiners(void)
         PlayerNumber pair_seat = PLAYER_NONE; /* co-op: a second new seat, beside this one, for the partner who waits */
         NetUserId pair_conn = INVALID_USER_ID;
         const char *party_note = NULL;
-        if (party_key != 0) {
+        if (dm_room.active) {
+            seat = dm_ticket_player(party_key);
+            returning = !dm_room.loading;
+            if (seat == PLAYER_NONE || (player_exists(get_player(seat)) && get_player_primary_user(get_player(seat)) >= 0)) continue;
+        } else if (party_key != 0) {
             const NetUserId puser = party_seated_user(party_key);
             const NetUserId pconn = party_joiner(party_key, spectator_id);
             const uint64_t partner_base = (puser != INVALID_USER_ID) ? netstate.users[puser].reconnect_token
@@ -903,13 +908,13 @@ static void thin_seat_joiners(void)
         }
         numask_del(&thin_watching, spectator_id);
         party_wait_from[spectator_id] = 0;
-        int chosen_faction = -1;
+        int chosen_faction = dm_room.active ? dm_room.roster.member[dm_seat(seat)].faction : -1;
         /* Faction choice is multiplayer-only: single player (built-in server offline, or its owner on initial join)
            already picked their faction on the Create World screen. */
         const TbBool multiplayer_join = (!builtin_server_child()) ||
             (builtin_server_online() && (builtin_server_owner_user() >= 0));
         if (!returning && !held && world_mode_active() && netstate_thin_mode() &&
-            multiplayer_join && !world_faction_pick_bypass()) {
+            !dm_room.active && multiplayer_join && !world_faction_pick_bypass()) {
             chosen_faction = world_faction_pick_server_choice(spectator_id);
             if (chosen_faction < 0) {
                 world_faction_pick_server_ask(spectator_id);
@@ -963,7 +968,7 @@ static void thin_seat_joiners(void)
         builtin_server_child_user_joined(user); /* (the first: the built-in server's owner) */
         if (!renamed_here)
             world_seats_rename(token, netstate.users[user].name); /* its other seat takes the name it plays under now */
-        if (returning && !hh_shared(seat) && (get_player(seat)->victory_state == VicS_LostLevel) && !world_seat_is_coop(seat)
+        if (!dm_room.active && returning && !hh_shared(seat) && (get_player(seat)->victory_state == VicS_LostLevel) && !world_seat_is_coop(seat)
          && world_seat_can_respawn(seat)) {
             /* its dungeon fell while it was away: it starts again at once ("people spawn dead", the user 2026-11-15) */
             SYNCLOG("Server: %s's dungeon fell while it was away: it starts again", netstate.users[user].name);

@@ -35,6 +35,7 @@
 #include "world_stream.h"
 #include "world_torture.h"
 #include "world_game_rules.h"
+#include "world_deathmatch.h"
 #include "post_inc.h"
 
 #define WRIS_CAP 4      /* of each kind a keeper may have */
@@ -70,7 +71,10 @@ TbBool world_risen_counts(PlayerNumber p, int kind, int base_needed, ThingModel 
 {
     if ((p < 0) || (p >= PLAYERS_MAX) || (kind < 0) || (kind >= WRis_Count))
         return false;
-    if (world_undead_player(p) && kind == WRis_Skeleton && !world_rules_item_on(world_undead_rule(Ur_Skeleton)))
+    if (dm_match_active() && !world_recruit_on(kind == WRis_Skeleton ? Ur_Skeleton :
+        kind == WRis_Ghost ? DmGhost : Ur_Vampire))
+        return false;
+    if (world_undead_player(p) && kind == WRis_Skeleton && !world_recruit_on(Ur_Skeleton))
         return false;
     wris_expire(p, kind);
     if (wris_n[p][kind] >= WRIS_KEEP)

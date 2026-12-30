@@ -172,13 +172,25 @@ static void dm_keeper_world(struct WorldGameRules *rules)
     wg_set(map, WoReward, 0);
 }
 
+TbBool dm_default_off(const struct WgrItemInfo *it)
+{
+    static const char *const names[] = {
+        "POWER_TUNNELLER", "POWER_SLOW", "POWER_FLIGHT", "POWER_FREEZE",
+        "MIDAS", "SECRET", "BALLISTA", "SENTRY", "TNT"
+    };
+    if (it->kind != WgrI_Spell && it->kind != WgrI_Door && it->kind != WgrI_Trap) return false;
+    for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); ++i)
+        if (!strcmp(it->name,names[i])) return true;
+    return false;
+}
+
 static void dm_fast_start(struct WorldGameRules *rules)
 {
     rules->faction = WgrF_Keeper;
     for (int i = 0; i < world_game_rules_item_count(); ++i)
     {
         const struct WgrItemInfo *it = world_game_rules_item_info(i);
-        if (dm_item_disabled(i))
+        if (dm_item_disabled(i) || dm_default_off(it))
             rules->item[i] = WgrA_Off;
         else if (dm_item_fixed(i) || it->kind == WgrI_Creature ||
                  (it->kind == WgrI_Spell && (strcmp(it->name, "POWER_IMP") == 0 || strcmp(it->name, "POWER_POSSESS") == 0)))
@@ -229,7 +241,8 @@ static TbBool dm_has_seat(const struct DmSetup *setup, int seat)
 
 TbBool dm_realms_hostile(const struct DmSetup *setup, int first, int second)
 {
-    return first != second && dm_has_seat(setup, first) && dm_has_seat(setup, second);
+    return first != second && dm_has_seat(setup, first) && dm_has_seat(setup, second) &&
+        (!setup->teams[first] || setup->teams[first] != setup->teams[second]);
 }
 
 /* Object damage records turn + 1. Use simulation turns, independent of client speed. */
@@ -243,7 +256,7 @@ HitPoints dm_heart_regen(HitPoints hp, HitPoints top, GameTurn now, GameTurn dam
     return top - hp <= step ? top : hp + step;
 }
 
-enum DmOutcome dm_outcome(const struct DmSetup *setup, int seat, uint8_t destroyed_hearts)
+enum DmOutcome dm_outcome(const struct DmSetup *setup, int seat, unsigned destroyed_hearts)
 {
     if (!dm_has_seat(setup, seat))
         return DmO_Invalid;
@@ -251,7 +264,10 @@ enum DmOutcome dm_outcome(const struct DmSetup *setup, int seat, uint8_t destroy
     const unsigned survivors = roster & ~destroyed_hearts;
     if (!survivors)
         return DmO_Draw;
-    if (!(survivors & (1u << seat)))
-        return DmO_Lost;
-    return survivors == (1u << seat) ? DmO_Won : DmO_Playing;
+    unsigned friendly = 0;
+    for (int i = 0; i <= setup->opponents; ++i)
+        if (!dm_realms_hostile(setup, i, seat))
+            friendly |= 1u << i;
+    if (!(survivors & friendly)) return DmO_Lost;
+    return (survivors & ~friendly) ? DmO_Playing : DmO_Won;
 }

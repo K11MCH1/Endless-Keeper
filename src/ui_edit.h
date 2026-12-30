@@ -9,6 +9,8 @@ enum UiEditFlags { EditText=0, EditNumber=1, EditSecret=2, EditButton=4, EditCha
 TbBool ui_edit_test(void);
 TbBool ui_chat_edit_test(void);
 void ui_edit_end(void);
+TbBool ui_edit_menu_open(void);
+void ui_edit_context_at(int x, int y, int bottom);
 TbBool ui_edit_all_selected(void);
 void ui_edit_draw(void);
 TbBool ui_edit_input(char *buf, size_t capacity, int flags);

@@ -91,6 +91,7 @@
 #include "world_inventory.h"
 #include "world_hellhound.h"
 #include "gui_topmsg.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -521,6 +522,16 @@ static void wm_draw_title(struct GuiButton *gbtn)
     wm_draw_caption(gbtn, builtin_server_starting() ? world_text("Starting the world...") : world_text("Endless Mode"));
 }
 
+void world_menu_dm_join(const char *address, uint64_t ticket)
+{
+    wl_join_plain = false;
+    net_party_key = ticket;
+    wl_join(address);
+    net_party_key = 0;
+    wl_join_plain = true;
+    if (!world_loading_on()) dm_leave(); /* Failed before reaching the game loop. */
+}
+
 /** Single player's built-in server is ready (Option B): this game joins it like any world. */
 void world_menu_builtin_join(unsigned short port)
 {
@@ -728,7 +739,7 @@ static void wm_new_run(struct GuiButton *gbtn)
     }
     world_set_next_seed(seed);
     world_menu_mp_host = false;
-    if (builtin_server_wanted() && !wm_hosting)
+    if (!dm_room.active && builtin_server_wanted() && !wm_hosting)
     {
         /* single player's built-in server (Option B): it makes the world; the Endless menu waits for it */
         world_set_next_seed(NULL);
@@ -1098,6 +1109,12 @@ void world_menu_play_world(int i)
 TbBool world_menu_create_world(const char *name, const char *seed)
 {
     char s[16];
+    if (dm_room.active) {
+        wm_copy(wm_seed_given, sizeof(wm_seed_given), seed);
+        wm_new_run(NULL);
+        wm_seed_given[0] = 0;
+        return wm_run_started;
+    }
     if ((seed != NULL) && (seed[0] != '\0'))
     {
         /* a seed the list has a world of already (2026-12-09, the user: "This should be allowed. Minecraft does."): the
@@ -1214,7 +1231,8 @@ static void wl_text_in(const struct GuiButton *gbtn, int x1000, int w1000, int y
 {
     LbTextSetFont(frontend_font[font_idx]);
     RendererSetDrawFlags(align);
-    const int units = (h * 13 / 11) * 16 / LbTextLineHeight();
+    const int units = min((h * 13 / 11) * 16 / LbTextLineHeight(),
+        max(1,(gbtn->width*w1000/1000-3)*16/max(1,LbTextStringWidthM(text,16))));
     LbTextSetWindow(gbtn->scr_pos_x + gbtn->width * x1000 / 1000, y, gbtn->width * w1000 / 1000, LbTextLineHeight() * units / 16);
     LbTextDrawResized(0, 0, units, text);
 }
@@ -1247,6 +1265,8 @@ static void wl_title_maintain(struct GuiButton *gbtn)
     }
     if (!wl_test_offline)
         wnet_menu_poll();
+    for (int i = 0; i < wnet_menu_server_count(); ++i)
+        if (dm_follow_world(wnet_menu_server(i)->title)) { wl_join_server(i); return; }
     /* an invite: "Join <name> to party?" over the list until it is answered (or ends) */
     const char *from = wnet_menu_invite_from();
     if (!WL_COOP_ENABLED && (from[0] != '\0'))
@@ -1399,12 +1419,14 @@ static void wl_draw_server_label(struct GuiButton *gbtn)
 
 /* the columns, in thousandths of a row: the world's name, players in the middle, and the ping on the right (the
    user, 2026-11-10: the address column went, the ping took its place) */
-#define WL_COL_PLAYERS 400
-#define WL_COL_PING    600
+#define WL_COL_TYPE    342
+#define WL_COL_PLAYERS 600
+#define WL_COL_PING    830
 
 static void wl_draw_header(struct GuiButton *gbtn)
 {
-    wl_text_in(gbtn, 0, WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_LEFT, world_text("World"));
+    wl_text_in(gbtn, WL_COL_TYPE, WL_COL_PLAYERS - WL_COL_TYPE, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_CENTER, world_text("Type"));
+    wl_text_in(gbtn, 0, WL_COL_TYPE, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_LEFT, world_text("World"));
     wl_text_in(gbtn, WL_COL_PLAYERS, WL_COL_PING - WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_CENTER, world_text("Players"));
     wl_text_in(gbtn, WL_COL_PING, 1000 - WL_COL_PING, gbtn->scr_pos_y, gbtn->height, 3, Lb_TEXT_HALIGN_RIGHT, world_text("Ping"));
 }
@@ -1485,7 +1507,7 @@ static void wl_draw_padlock(const struct GuiButton *gbtn, const char *title, int
     const int lh = max(7, h * 62 / 100);          /* the padlock's height */
     const int lw = max(6, lh * 78 / 100);         /* its width */
     const int t = max(1, lw / 6);                 /* the shackle's thickness */
-    const int col_end = gbtn->scr_pos_x + gbtn->width * WL_COL_PLAYERS / 1000;
+    const int col_end = gbtn->scr_pos_x + gbtn->width * WL_COL_TYPE / 1000;
     int x = gbtn->scr_pos_x + text_w + max(4, h / 3);
     if (x + lw > col_end - 2)
         x = col_end - 2 - lw; /* (a long name: at the column's end) */
@@ -1517,7 +1539,8 @@ static void wl_row_draw(struct GuiButton *gbtn)
         font_idx = 3; /* a world added by hand that doesn't answer: greyed, still chosen with a click */
     if (i == wl_selected)
         font_idx = 2;
-    char players[16], ping[64];
+    const char *title = dm_world_title(sv->title);
+    char players[80], ping[64];
     if (sv->offline || ((sv->fav > 0) && (sv->max <= 0)))
         snprintf(players, sizeof(players), "-"); /* (a world added by hand before its first answer: not known yet) */
     else
@@ -1528,9 +1551,13 @@ static void wl_row_draw(struct GuiButton *gbtn)
         snprintf(ping, sizeof(ping), "%d ms", sv->ping_ms);
     else
         snprintf(ping, sizeof(ping), "-");
-    wl_text_in(gbtn, 0, WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, font_idx, Lb_TEXT_HALIGN_LEFT, sv->title);
+    if (title && sv->absent)
+        snprintf(players,sizeof(players),world_text("%d/%d (%d away)"),sv->players,sv->max,sv->absent);
+    wl_text_in(gbtn, 0, WL_COL_TYPE - (sv->locked ? 35 : 0), gbtn->scr_pos_y, gbtn->height, font_idx, Lb_TEXT_HALIGN_LEFT, title ? title : sv->title);
+    wl_text_in(gbtn, WL_COL_TYPE, WL_COL_PLAYERS-WL_COL_TYPE, gbtn->scr_pos_y,gbtn->height,font_idx,Lb_TEXT_HALIGN_CENTER,
+        title ? world_text("Deathmatch") : world_text("Endless"));
     if (sv->locked && !sv->offline)
-        wl_draw_padlock(gbtn, sv->title, font_idx);
+        wl_draw_padlock(gbtn, title ? title : sv->title, font_idx);
     wl_text_in(gbtn, WL_COL_PLAYERS, WL_COL_PING - WL_COL_PLAYERS, gbtn->scr_pos_y, gbtn->height, font_idx, Lb_TEXT_HALIGN_CENTER, players);
     wl_text_in(gbtn, WL_COL_PING, 1000 - WL_COL_PING, gbtn->scr_pos_y, gbtn->height, font_idx, Lb_TEXT_HALIGN_RIGHT, ping);
 }
@@ -1677,6 +1704,13 @@ static void wl_join_server(int i)
            popup saying "World offline" with an 'ok' button") */
         SYNCLOG("World list: \"%s\" (%s:%d) is offline: not joined", sv->title, sv->host, sv->port);
         create_frontend_error_box(world_text("World offline"));
+        return;
+    }
+    if (dm_world_title(sv->title)) {
+        char host[WNET_HOST_MAX];
+        snprintf(host,sizeof(host),"%s",*sv->lan_host ? sv->lan_host : sv->host);
+        wl_follow_key = net_party_key = 0;
+        front_dm_join(wl_name,host);
         return;
     }
     /* co-op: in a party, the partner follows into the same world, and both logins carry the party's key */
@@ -2218,6 +2252,7 @@ void world_list_menu_setup(void)
 
 void world_list_menu_close(void)
 {
+    dm_follow_world(NULL);
     wl_test_offline = false;
     if (menu_id_to_number(GMnu_FEPARTY_INVITE) >= 0)
         turn_off_menu(GMnu_FEPARTY_INVITE);

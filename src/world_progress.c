@@ -926,8 +926,8 @@ static void update_portal_creatures(PlayerNumber p, TbBool init)
             /* Green books first drop in Circle 1, red in Circle 3. */
             const int gate = world_undead_gate(i);
             if (model > 0 && model < game.conf.crtr_conf.model_count)
-                d->creature_allowed[model] = world_rules_item_on(rule) &&
-                    (circle >= gate || world_rules_item_how(rule) == WgrH_Unlocked);
+                d->creature_allowed[model] = world_recruit_on(i) &&
+                    (dm_match_active() || circle >= gate || world_rules_item_how(rule) == WgrH_Unlocked);
         }
         return;
     }

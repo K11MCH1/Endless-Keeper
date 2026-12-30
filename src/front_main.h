@@ -24,6 +24,8 @@ extern "C" {
 /** The new look is on: not WINDOW_STYLE=CLASSIC, not a dedicated server. */
 TbBool front_main_modern(void);
 struct TbSprite;
+TbBool front_dm_touch(int phase, int x, int y);
+void front_dm_join(const char *name, const char *address);
 /** The menus' pointer sprite was set (vidmode.c): OpenGL and Vulkan draw the user's high-resolution picture in its
  *  place (not with WINDOW_STYLE=CLASSIC). */
 void front_main_pointer_picture(const struct TbSprite *spr);

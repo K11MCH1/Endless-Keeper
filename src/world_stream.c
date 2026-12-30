@@ -191,6 +191,8 @@
 #include "world_crowns.h"
 #include "world_seek.h"
 #include "world_archive.h"
+#include "dm_lobby.h"
+#include "world_undead.h"
 #include "post_inc.h"
 
 /******************************************************************************/
@@ -1014,6 +1016,13 @@ static PlayerNumber keeper_take_slot(int k)
         return wk->slot;
     if (wk->state == WKSt_Destroyed)
         return game.neutral_player_num;
+    if (dm_room.active) {
+        const int seat = dm_at(wk->id.start_cx,wk->id.start_cy);
+        if (seat < 1 || !dm_room.roster.member[seat].bot) return game.neutral_player_num;
+        wk->slot = dm_player(seat);
+        wk->state = WKSt_Passive;
+        return wk->slot;
+    }
     const PlayerNumber *slots = keeper_slots_9;
     size_t nslots = sizeof(keeper_slots_9) / sizeof(keeper_slots_9[0]);
     if (game.players_extended)
@@ -1041,6 +1050,10 @@ static PlayerNumber keeper_take_slot(int k)
 
 static int keeper_register(const struct WgStructRef *ref)
 {
+    if (dm_room.active) {
+        const int seat = dm_at(ref->id.start_cx,ref->id.start_cy);
+        if (seat < 1 || !dm_room.roster.member[seat].bot) return -1;
+    }
     int k = keeper_index(&ref->id);
     if (k >= 0)
         return k;
@@ -1264,6 +1277,11 @@ static uint8_t wg_owner_to_world(uint8_t wgown, const struct WgStructId *keeper)
     case WgO_Heroes: return WOwn_Heroes;
     case WgO_Keeper:
     {
+        if (dm_room.active) {
+            int seat = dm_at(keeper->start_cx,keeper->start_cy);
+            if (seat > 0 && (dm_room.humans & (1u << seat)))
+                return (uint8_t)(WOwn_HumanBase + dm_player(seat));
+        }
         int k = keeper_index(keeper);
         return ((k >= 0) && (k < WORLD_KEEPER_CODES)) ? (uint8_t)(WOwn_Keeper0 + k) : WOwn_Neutral;
     }
@@ -2689,8 +2707,14 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
         struct WorldThing *th = &cd->things[cd->thing_count];
         memset(th, 0, sizeof(*th));
         th->oclass = wt->is_creature ? TCls_Creature : TCls_Object;
-        long model = get_id(wt->is_creature ? creature_desc : object_desc,
-                        (wt->is_creature && wt->owner == WgO_Player && world_undead_player(PLAYER0) && !strcmp(wt->name, "IMP")) ? "CRAWLING_HAND" : wt->name);
+        long model = get_id(wt->is_creature ? creature_desc : object_desc,wt->name);
+        if (wt->is_creature && !strcmp(wt->name,"IMP")) {
+            /* Respect the owner's faction and the normal Imp fallback when
+               the Crawling Hand mod is absent. */
+            const int seat = dm_at(cx,cy);
+            if (seat >= 0) model = undead_digger(dm_player(seat),model);
+            else if (wt->owner == WgO_Player) model = undead_digger(PLAYER0,model);
+        }
         if (model <= 0)
         {
             WARNLOG("World: unknown %s %s", wt->is_creature ? "creature" : "object", wt->name);
@@ -4997,7 +5021,7 @@ static void keeper_release_slot(int k)
 static void dm_register_keepers(void)
 {
     struct WgStructRef refs[DmMaxAI];
-    const struct DmArena *arena = dm_arena(dm_live_realms());
+    const struct DmArena *arena = (dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms()));
     const int n = wg_structures_in(W.gen, W.home_x + arena->left, W.home_y + arena->top,
         W.home_x + arena->left + arena->side - 1, W.home_y + arena->top + arena->side - 1,
         1u << WgT_Keeper, refs, DmMaxAI);
@@ -5010,11 +5034,29 @@ static void dm_register_keepers(void)
 static void dm_check_hearts(void)
 {
     const struct PlayerInfo *player = get_player(PLAYER0);
-    if (!player_exists(player))
+    if (!dm_room.active && !player_exists(player))
         return;
     const int opponents = dm_live_realms() - 1;
     const unsigned previous = dm_eliminated();
     unsigned destroyed = previous;
+    if (dm_room.active) {
+        unsigned teams = 0;
+        for (int k = 0; k < W.keeper_count; ++k) {
+            const struct WorldKeeper *wk = &W.keepers[k];
+            if (wk->state != WKSt_Destroyed) continue;
+            int seat = dm_at(wk->id.start_cx,wk->id.start_cy);
+            if (seat >= 0) destroyed |= 1u << seat;
+        }
+        for (int i = 0; i <= opponents; ++i) {
+            const struct PlayerInfo *p = get_player(dm_player(i));
+            if (player_exists(p) && p->victory_state == VicS_LostLevel) destroyed |= 1u << i;
+            if (!(destroyed & (1u << i))) teams |= 1u << dm_room.roster.member[i].team;
+        }
+        if (destroyed != previous) dm_record_eliminations(destroyed);
+        if (!teams) dm_match_finish(DmO_Draw);
+        else if (!(teams & (teams-1))) dm_match_finish((teams & (1u << dm_room.roster.member[0].team)) ? DmO_Won : DmO_Lost);
+        return;
+    }
     if (player->victory_state == VicS_LostLevel)
         destroyed |= 1;
     for (int k = 0; k < opponents && k < W.keeper_count; ++k)
@@ -5158,9 +5200,10 @@ int world_biome_at_engine_slab(MapSlabCoord slb_x, MapSlabCoord slb_y)
 /* Public start positions only. No page, creature or exploration data is read. */
 TbBool dm_capital_pin(int seat, MapSlabCoord *x, MapSlabCoord *y)
 {
-    if (!dm_match_active() || seat < 1 || seat >= dm_live_realms() || (dm_eliminated() & (1u << seat)))
+    if (dm_room.active && seat == dm_room.self) return false;
+    if (!dm_match_active() || seat < 0 || seat >= dm_live_realms() || (dm_eliminated() & (1u << seat)))
         return false;
-    const struct DmSpot spot = dm_arena(dm_live_realms())->seats[seat];
+    const struct DmSpot spot = (dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms()))->seats[seat];
     *x = engine_slab_x(spot.cx * WG_CHUNK + WG_CHUNK / 2);
     *y = engine_slab_y(spot.cy * WG_CHUNK + WG_CHUNK / 2);
     return true;
@@ -6010,7 +6053,7 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
      * cm_want loads pages only. Visibility remains with each player's cm_view. */
     if (dm_match_active())
     {
-        const struct DmArena *arena = dm_arena(dm_live_realms());
+        const struct DmArena *arena = (dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms()));
         const int64_t x = W.home_x + arena->left, y = W.home_y + arena->top;
         for (int64_t cy = floor_div(y, WG_CHUNK); cy <= floor_div(y + arena->side - 1, WG_CHUNK); ++cy)
             for (int64_t cx = floor_div(x, WG_CHUNK); cx <= floor_div(x + arena->side - 1, WG_CHUNK); ++cx)
@@ -7861,7 +7904,14 @@ static TbBool world_init_state(void)
             }
     }
     W.gen = wg_world_custom(W.seed, W.gen_version, &gen_opts);
-    if (W.gen && dm_live_realms()) wg_enable_dm(W.gen, dm_live_realms());
+    if (W.gen && dm_live_realms()) {
+        wg_enable_dm(W.gen, dm_live_realms());
+        if (dm_room.active) {
+            wg_dm_board(W.gen,&dm_room.board,&dm_room.arena,dm_room.humans);
+            for (int i = 0; i < dm_room.roster.count; ++i)
+                world_set_player_faction(dm_player(i), dm_room.roster.member[i].faction);
+        }
+    }
     wg_defer_gem_end(W.gen);
     if ((W.gen != NULL) && (getenv("KFX_WORLD_RIVALNEAR") != NULL) && (atoi(getenv("KFX_WORLD_RIVALNEAR")) > 0))
     {
@@ -7902,6 +7952,17 @@ void world_level_start(void)
         return;
     W.pending = false;
     netstate_level_start();
+    if (dm_room.active && !dm_room.host) {
+        /* The joined client's temporary world needs the same footprint as the
+           first keyframe. Keep the placeholder rules local until it arrives. */
+        struct DmSetup setup;
+        struct WorldGameRules rules;
+        dm_setup_defaults(&setup);
+        setup.opponents = dm_room.roster.count-1;
+        setup.style = dm_room.roster.style;
+        dm_match_rules(&setup,&rules);
+        world_game_rules_set_next(&rules);
+    }
     world_game_rules_new_world(); /* (a new world's own Game Rules, from Create World; a load's come with its save) */
     world_progress_level_start();
     if ((game.map_tiles_x != WORLD_WINDOW_SLABS) || (game.map_tiles_y != WORLD_WINDOW_SLABS))
@@ -7955,7 +8016,7 @@ void world_level_start(void)
                 for (int x = -CM_HEART_RADIUS; x <= CM_HEART_RADIUS; x++)
                     if (x != -CM_HEART_RADIUS || y != -CM_HEART_RADIUS)
                         wga_request((int32_t)hcx + x, (int32_t)hcy + y, true);
-        const struct DmArena *arena = dm_arena(dm_live_realms());
+        const struct DmArena *arena = (dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms()));
         const int64_t left = arena ? floor_div(W.home_x + arena->left, WG_CHUNK) : hcx - CM_HEART_RADIUS;
         const int64_t top = arena ? floor_div(W.home_y + arena->top, WG_CHUNK) : hcy - CM_HEART_RADIUS;
         const int64_t right = arena ? floor_div(W.home_x + arena->left + arena->side - 1, WG_CHUNK) : hcx + CM_HEART_RADIUS;
@@ -8531,6 +8592,7 @@ static PlayerBitFlags make_seat_starts(TbBool staged)
 {
     PlayerBitFlags made = pmask_none();
     start_ns_place = 0;
+    if (dm_room.active) return made; /* Every dungeon is on the board before anyone joins. */
     if (!world_paged || (W.gen == NULL))
         return made;
     const int64_t place_t0 = world_prof_now();
@@ -8983,14 +9045,14 @@ static void seats_joined(PlayerNumber first, PlayerNumber second)
         if (plyr_idx == PLAYER_NONE)
             continue;
         struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
-        if (pmask_has(made, plyr_idx) && !dungeon_invalid(dungeon) && (dungeon->total_money_owned == 0))
+        if ((dm_room.active || pmask_has(made, plyr_idx)) && !dungeon_invalid(dungeon) && (dungeon->total_money_owned == 0))
         {
             dungeon->offmap_money_owned = W.start_money;
             dungeon->total_money_owned = W.start_money;
         }
         /* the keeper's start (exploration, cameras, allies) now that it has a heart */
         init_player(get_player(plyr_idx), 0);
-        if (pmask_has(made, plyr_idx))
+        if (dm_room.active || pmask_has(made, plyr_idx))
         {
             world_pools_seat_started(plyr_idx);   /* a fresh pool of its own, */
             world_daynight_seat_started(plyr_idx); /* and its days count from today */
@@ -8998,7 +9060,12 @@ static void seats_joined(PlayerNumber first, PlayerNumber second)
         world_progress_new_player(plyr_idx);
         world_perks_seat_started(plyr_idx); /* what the player keeps from earlier starts (by player, not seat) */
         cameras_to_hearts(plyr_idx);
-        if (respawn_seat != plyr_idx)
+        if (dm_room.active) {
+            for (int i = 0; i < dm_room.roster.count; ++i)
+                if (dm_player(i) != plyr_idx && dm_room.roster.member[i].team ==
+                    dm_room.roster.member[dm_seat(plyr_idx)].team) coop_apply(plyr_idx,dm_player(i));
+        }
+        if (!dm_room.active && respawn_seat != plyr_idx)
             heart_zoom_for_joiner(plyr_idx); /* (as single player's level opens) */
         if (respawn_seat != plyr_idx)
             give_first_objective(plyr_idx); /* (not again on a respawn) */
@@ -15273,6 +15340,12 @@ void world_process_turn(void)
     world_spread_abilities();
     if (game.play_gameturn <= 1)
         world_first_turn();
+    if (dm_room.active && dm_room.loading) {
+        for (int i = 0; i < dm_room.roster.count; ++i)
+            for (int j = 0; j < i; ++j)
+                if (dm_room.roster.member[i].team == dm_room.roster.member[j].team)
+                    coop_apply(dm_player(i),dm_player(j));
+    }
     world_vfog_look();
     world_grade_server_turn(); /* (the biome under each keeper's view, for joined games: they lack the seed) */
     slot_identity_server_turn(); /* (and each slot's keeper: they lack the keeper list) */

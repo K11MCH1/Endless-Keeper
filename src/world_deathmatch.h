@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-enum { DmMaxRealms = 8, DmMaxAI = DmMaxRealms - 1 };
+enum { DmMaxRealms = 14, DmMaxAI = DmMaxRealms - 1 };
 enum DmStyle { DmS_Mixed, DmS_Aggressive, DmS_Defensive, DmS_Count };
 enum DmSize { DmZ_Compact, DmZ_Medium, DmZ_Large, DmZ_Count };
 enum DmOutcome { DmO_Invalid, DmO_Playing, DmO_Won, DmO_Lost, DmO_Draw };
@@ -29,8 +29,7 @@ struct DmSetup {
     int opponents;
     enum DmStyle style;
     enum DmSize size;
-    uint8_t colour_seed;
-    uint8_t colours[DmMaxRealms][3];
+    uint8_t teams[DmMaxRealms]; /* zero means free for all */
 };
 
 /* Basic Library research in Deathmatch: the approved order, level 1 to 5. */
@@ -52,6 +51,7 @@ TbBool dm_event_on(const struct WorldGameRules *rules, enum DmEvent event);
 void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabled);
 TbBool dm_event_disabled(enum DmEvent event);
 TbBool dm_event_vetoed(enum DmEvent event);
+TbBool dm_default_off(const struct WgrItemInfo *it);
 TbBool dm_item_fixed(int key);
 TbBool dm_item_disabled(int key);
 TbBool dm_workshop_on(const struct WorldGameRules *rules);
@@ -60,7 +60,6 @@ void dm_enforce_workshop(struct WorldGameRules *rules);
 void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules);
 int dm_live_realms(void);
 TbBool dm_capital_pin(int seat, MapSlabCoord *x, MapSlabCoord *y);
-int dm_live_colour_seed(void);
 unsigned dm_eliminated(void);
 void dm_record_eliminations(unsigned mask);
 
@@ -74,7 +73,7 @@ void dm_setup_defaults(struct DmSetup *setup);
 int dm_map_span(const struct DmSetup *setup);
 TbBool dm_realms_hostile(const struct DmSetup *setup, int first, int second);
 /* One bit per lobby seat. Only confirmed Heart destruction counts, never unloaded terrain. */
-enum DmOutcome dm_outcome(const struct DmSetup *setup, int seat, uint8_t destroyed_hearts);
+enum DmOutcome dm_outcome(const struct DmSetup *setup, int seat, unsigned destroyed_hearts);
 
 #ifdef __cplusplus
 }

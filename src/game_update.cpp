@@ -85,6 +85,7 @@
 #include "world_online.h"
 #include "world_rules.h"
 #include "world_undead.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -563,6 +564,7 @@ void update(void)
     const GameTurn turn_before = game.play_gameturn;
     world_rules_turn(); /* (the world's rule set, streamed with the game's state: world_rules.c) */
     WORLD_PROF(WPS_Packets, process_packets());
+    if (dm_room.active && dm_loading_turn()) return;
     update_local_cameras();
     api_update_server();
 

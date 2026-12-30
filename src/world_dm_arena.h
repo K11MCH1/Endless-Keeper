@@ -8,7 +8,7 @@ enum { DmStartChoices = 6 };
 int dm_start_choice(int setting, int index);
 void dm_set_start_choice(struct WgOptions *options, int setting, int index);
 int dm_start_resource(const struct WgOptions *options, int setting, int computer);
-enum { DmArenaSide = 64, DmDuelTag = 0xd1, DmProfiles = 3, DmSeatLimit = 8 };
+enum { DmArenaSide = 64, DmDuelTag = 0xd1, DmProfiles = 3, DmSeatLimit = 14, DmMaxSide = 160 };
 struct DmSpot { int cx, cy; };
 struct DmArena {
     int side, left, top; /* slab coordinates relative to the player's Heart */
@@ -29,5 +29,11 @@ static inline int dm_is_match(unsigned tag)
 
 unsigned dm_live_profile(void);
 const struct DmArena *dm_arena(int realms);
+struct DmBoard {
+    unsigned char side, count, biome;
+    unsigned char x[DmSeatLimit], y[DmSeatLimit]; /* chunk centres, map relative */
+    unsigned char ground[DmMaxSide * DmMaxSide];
+};
+void wg_dm_board(struct WgWorld *world, const struct DmBoard *board, const struct DmArena *arena, unsigned humans);
 void wg_enable_dm(struct WgWorld *world, int realms);
 #endif

@@ -29,6 +29,7 @@
 #include <stdarg.h>
 
 #include "world_net.h"
+#include "dm_lobby.h"
 #include "bflib_basics.h"
 #include "bflib_enet.h"
 #include "bflib_netsession.h"
@@ -433,6 +434,7 @@ static struct {
         Uint32 seen;               /* the last answer (0: none since the list opened) */
         TbBool told_online;        /* (the log says when it comes online and goes) */
         TbBool locked;             /* its answer says joining needs a password */
+        unsigned char absent;
         int players, max, ping_ms;
     } w[FAV_MAX];
 } FAV;
@@ -566,6 +568,7 @@ static void fav_row(int k, struct WnetServer *sv)
     sv->players = online ? FAV.w[k].players : 0;
     sv->max = online ? FAV.w[k].max : 0;
     sv->ping_ms = online ? FAV.w[k].ping_ms : -1;
+    sv->absent = online ? FAV.w[k].absent : 0;
     sv->locked = online && FAV.w[k].locked;
 }
 
@@ -627,6 +630,7 @@ static void menu_rebuild(void)
             hub_used[h] = true;
             WM.servers[n] = WM.hub[h];
             WM.servers[n].lan_host[0] = '\0';
+            WM.servers[n].absent = l->absent;
             WM.servers[n].locked = WM.hub[h].locked || l->locked;
             if (strcmp(WM.hub[h].host, l->host) != 0)
                 snprintf(WM.servers[n].lan_host, sizeof(WM.servers[n].lan_host), "%s", l->host);
@@ -657,7 +661,7 @@ static void menu_rebuild(void)
 
 /** A ping's answer at host:port (ms -1: none came; players, max < 0: as they were), in the list and in the rows it is
  *  made from. */
-static void menu_ping_result(const char *host, int port, int ms, int players, int max, int locked)
+static void menu_ping_result(const char *host, int port, int ms, int players, int max, int flags)
 {
     struct WnetServer *sets[2] = {WM.servers, WM.hub};
     const int counts[2] = {WM.server_count, WM.hub_count};
@@ -673,21 +677,25 @@ static void menu_ping_result(const char *host, int port, int ms, int players, in
                 sv->players = players; /* fresher than the hub's */
             if (max >= 0)
                 sv->max = max;
-            if (locked >= 0)
-                sv->locked = (locked != 0);
+            if (flags >= 0) {
+                sv->locked = !!(flags & WNET_FLAG_LOCKED);
+                sv->absent = flags >> 4;
+            }
         }
     }
     for (int k = 0; k < WM.lan_count; k++)
         if ((WM.lan[k].sv.port == port) && (strcmp(WM.lan[k].sv.host, host) == 0))
         {
             WM.lan[k].sv.ping_ms = ms;
-            if (locked >= 0)
-                WM.lan[k].sv.locked = (locked != 0);
+            if (flags >= 0) {
+                WM.lan[k].sv.locked = !!(flags & WNET_FLAG_LOCKED);
+                WM.lan[k].sv.absent = flags >> 4;
+            }
         }
 }
 
 /** An added world's answer to its own ask (seq: FAV_SEQ_BIT, its place, the round): its name, players and seats. */
-static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned char *buf, TbBool locked)
+static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned char *buf, int flags)
 {
     const int k = (int)((seq >> 20) & 0x7FF);
     if ((k >= FAV.count) || (FAV.w[k].resolved <= 0) || (from->port != FAV.w[k].addr.port) ||
@@ -697,7 +705,8 @@ static void fav_answer(uint32_t seq, const ENetAddress *from, const unsigned cha
     snprintf(title, sizeof(title), "%s", (const char *)buf + 16);
     FAV.w[k].players = buf[12];
     FAV.w[k].max = buf[13];
-    FAV.w[k].locked = locked;
+    FAV.w[k].locked = !!(flags & WNET_FLAG_LOCKED);
+    FAV.w[k].absent = flags >> 4;
     FAV.w[k].ping_ms = (FAV.w[k].sent != 0) ? (int)(now_ms() - FAV.w[k].sent) : -1;
     FAV.w[k].seen = now_ms();
     if (FAV.w[k].seen == 0)
@@ -995,10 +1004,10 @@ static void menu_pings(void)
             buf[sizeof(buf) - 1] = 0;
             /* the flags byte after the title's end (none from older servers) */
             const size_t ftl = strnlen((const char *)buf + 16, (size_t)n - 16);
-            const TbBool flocked = ((size_t)n > 16 + ftl + 1) && ((buf[16 + ftl + 1] & WNET_FLAG_LOCKED) != 0);
+            const int flags = ((size_t)n > 16 + ftl + 1) ? buf[16 + ftl + 1] : 0;
             if ((found_seq & FAV_SEQ_BIT) != 0)
             {
-                fav_answer(found_seq, &from, buf, flocked); /* (a world added by hand, asked by itself) */
+                fav_answer(found_seq, &from, buf, flags); /* (a world added by hand, asked by itself) */
                 continue;
             }
             struct WnetServer found;
@@ -1028,7 +1037,8 @@ static void menu_pings(void)
             buf[sizeof(buf) - 1] = 0;
             snprintf(found.title, sizeof(found.title), "%s", (const char *)buf + 16);
             found.ping_ms = (WM.find_sent != 0) ? (int)(now_ms() - WM.find_sent) : -1;
-            found.locked = flocked;
+            found.locked = !!(flags & WNET_FLAG_LOCKED);
+            found.absent = flags >> 4;
             int k = 0;
             while ((k < WM.lan_count) && !((WM.lan[k].sv.port == found.port) && (strcmp(WM.lan[k].sv.host, found.host) == 0)))
                 k++;
@@ -1054,7 +1064,7 @@ static void menu_pings(void)
                 continue;
             const int ms = (int)(now_ms() - WM.pinged[i].sent);
             WM.pinged[i].sent = 0;
-            menu_ping_result(WM.pinged[i].host, WM.pinged[i].port, ms, buf[12], buf[13], (buf[14] & WNET_FLAG_LOCKED) ? 1 : 0);
+            menu_ping_result(WM.pinged[i].host, WM.pinged[i].port, ms, buf[12], buf[13], buf[14]);
         }
     }
     /* requests, every 2 s */
@@ -1101,9 +1111,9 @@ static void menu_pings(void)
             ENetAddress all;
             if (enet_address_set_host_ip(&all, bcasts[a]) != 0)
                 continue;
-            for (int k = 0; k < LAN_GAME_PORTS; k++)
+            for (int k = 0; k <= LAN_GAME_PORTS; k++)
             {
-                all.port = (enet_uint16)(first_port + k);
+                all.port = k == LAN_GAME_PORTS ? DmPort : (enet_uint16)(first_port + k);
                 ENetBuffer b = {.data = req, .dataLength = sizeof(req)};
                 enet_socket_send(WM.udp, &all, &b, 1);
             }
@@ -2492,6 +2502,11 @@ void wnet_hub_poll(void)
    ping's in its spare byte 14 (0 from older servers), the find's after its title's end (older ones send none). The
    hub only lists worlds: each row's own ping says whether it is locked. */
 static TbBool server_locked = false;
+static unsigned char server_absent;
+void wnet_server_set_absent(int count)
+{
+    server_absent = (unsigned char)((count & 15) << 4);
+}
 
 void wnet_server_set_locked(TbBool locked)
 {
@@ -2518,7 +2533,7 @@ int wnet_game_port_intercept(void *enet_host)
         const size_t tl = strnlen(WS.title, WNET_TITLE_MAX - 1);
         memcpy(reply + 16, WS.title, tl);
         reply[16 + tl] = 0;
-        reply[16 + tl + 1] = server_locked ? WNET_FLAG_LOCKED : 0;
+        reply[16 + tl + 1] = server_absent | (server_locked ? WNET_FLAG_LOCKED : 0);
         ENetBuffer b = {.data = reply, .dataLength = 16 + tl + 2};
         enet_socket_send(host->socket, &host->receivedAddress, &b, 1);
         return 1;
@@ -2532,7 +2547,7 @@ int wnet_game_port_intercept(void *enet_host)
     memcpy(reply + 8, host->receivedData + 8, 4);
     reply[12] = (unsigned char)((status_players < 0) ? 0 : (status_players > 255) ? 255 : status_players);
     reply[13] = (unsigned char)((status_max < 0) ? 0 : (status_max > 255) ? 255 : status_max);
-    reply[14] = server_locked ? WNET_FLAG_LOCKED : 0;
+    reply[14] = server_absent | (server_locked ? WNET_FLAG_LOCKED : 0);
     reply[15] = 0;
     ENetBuffer b = {.data = reply, .dataLength = sizeof(reply)};
     enet_socket_send(host->socket, &host->receivedAddress, &b, 1);

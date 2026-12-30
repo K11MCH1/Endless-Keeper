@@ -89,6 +89,7 @@ TbBool world_menu_load_endless_save(int slot);
 /** Autosave of an endless run, in its own slot: at dawn and when the player quits to the menu. */
 void world_autosave(const char *why);
 /** Single player's built-in server (Option B, builtin_server.c): ready, join it; or it failed. */
+void world_menu_dm_join(const char *address, uint64_t ticket);
 void world_menu_builtin_join(unsigned short port);
 void world_menu_builtin_failed(const char *why);
 /** The dawn autosave is written on its own thread: every world turn, says how it went once it is written. */

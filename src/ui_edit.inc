@@ -5,12 +5,20 @@ static struct {
     /* Only the active chat draft has history, cleared by LbStopTextInput. */
     char history[16][PLAYER_MP_MESSAGE_LEN], draft[PLAYER_MP_MESSAGE_LEN];
     unsigned undo, next;
-    TbBool chat;
+    TbBool chat, touch_menu;
     TbBool all, menu, secret, wait_release, holding;
     int x, y, w, row, tx, ty;
     uint32_t since;
 } edit;
 static struct UmHost edit_menu;
+static int context_x, context_y, context_bottom;
+TbBool ui_edit_menu_open(void) { return edit.menu; }
+void ui_edit_context_at(int x, int y, int bottom)
+{
+    context_x = x;
+    context_y = y;
+    context_bottom = bottom;
+}
 
 TbBool ui_edit_all_selected(void) { return edit.all; }
 
@@ -30,6 +38,12 @@ static int edit_hover(void)
 void ui_edit_draw(void)
 {
     if (!edit.menu || !LbIsTextInputActive()) return;
+    /* The Android keyboard can finish sliding in after the long press. */
+    if (edit.chat || edit.touch_menu) {
+        const int bottom = max(1,MyScreenHeight-chat_keyboard_height(true));
+        edit.row = min(edit.row,max(1,bottom/edit_rows()));
+        edit.y = max(0,min(edit.y,bottom-edit_rows()*edit.row));
+    }
     int hover=edit_hover();
     char key[32];
     snprintf(key,sizeof(key),"%d/%d/%d/%d/%d/%d",hover,edit.secret,edit.all,edit.chat,edit.undo,(int)install_info.lang_id);
@@ -129,7 +143,7 @@ TbBool ui_edit_input(char *buf,size_t cap,int flags)
         snprintf(edit.draft,sizeof(edit.draft),"%s",buf);
     }
     edit.secret=(flags&EditSecret)!=0;
-    TbBool show=right_button_clicked;
+    TbBool show=right_button_clicked || context_bottom;
 #ifdef KFX_ANDROID
     if (!lbDisplay.MLeftButton) edit.holding=false;
     else if (left_button_clicked && !edit.menu)
@@ -149,10 +163,14 @@ TbBool ui_edit_input(char *buf,size_t cap,int flags)
     {
         right_button_clicked=right_button_released=0;
         edit.menu=true;
+        edit.touch_menu = context_bottom > 0;
         edit.row=max(26,min(66,MyScreenHeight/19));
         edit.w=min(MyScreenWidth,edit.row*5);
-        edit.x=max(0,min(GetMouseX(),MyScreenWidth-edit.w));
-        edit.y=max(0,min(GetMouseY(),MyScreenHeight-edit_rows()*edit.row));
+        const int bottom = context_bottom ? context_bottom : MyScreenHeight;
+        edit.row = min(edit.row,max(1,bottom/edit_rows()));
+        edit.x=max(0,min(context_bottom ? context_x : GetMouseX(),MyScreenWidth-edit.w));
+        edit.y=max(0,min(context_bottom ? context_y : GetMouseY(),bottom-edit_rows()*edit.row));
+        context_bottom=0;
         return true;
     }
     int action=-1;

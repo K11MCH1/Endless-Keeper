@@ -3,18 +3,27 @@ enum { DmEconomy = DmTabs - 1 };
 static const int dm_groups[DmTabs] = {WgrI_Creature, WgrI_Room, WgrI_Spell, WgrI_Door, WgrI_Trap, WgrI_Count};
 
 static const struct {
-    const char *en, *es;
+    const char *label;
     int icon;
 } dm_events[DmE_Count] = {
-    {"Day and night", "Día y noche", GPS_keepower_sight_std_l},
-    {"Earthquake camera shake", "Terremotos de cámara", GPS_keepower_cavein_std_l},
-    {"Seasons", "Estaciones", GPS_keepower_lightng_std_l},
-    {"Hero raids", "Incursiones de héroes", GPS_message_rpanel_msg_battle_std},
-    {"Avatar sieges", "Asedios del Avatar", GPS_keepower_dstwall_std_l},
-    {"Lord of the Land and bosses", "Señor de la Tierra y jefes", GPS_keepower_armagedn_std_l},
-    {"Wild packs and tunnels", "Manadas y túneles", GPS_rpanel_tab_crtr_fight_std},
-    {"Alarm bells", "Campanas de alarma", GPS_trapdoor_trap_alarm_std_l},
+    {"Day and night", GPS_keepower_sight_std_l},
+    {"Earthquake camera shake", GPS_keepower_cavein_std_l},
+    {"Seasons", GPS_keepower_lightng_std_l},
+    {"Hero raids", GPS_message_rpanel_msg_battle_std},
+    {"Avatar sieges", GPS_keepower_dstwall_std_l},
+    {"Lord of the Land and bosses", GPS_keepower_armagedn_std_l},
+    {"Wild packs and tunnels", GPS_rpanel_tab_crtr_fight_std},
+    {"Alarm bells", GPS_trapdoor_trap_alarm_std_l},
 };
+
+static const struct WgrItemInfo *dm_entry(int key)
+{
+    static const struct WgrItemInfo ghost = {WgrI_Creature,0,0,"GHOST","Ghost"};
+    if (key < WGR_ITEMS) return world_game_rules_item_info(key);
+    static const struct WgrItemInfo reaper = {WgrI_Creature,0,0,"HORNY","Horned Reaper"};
+    if (key == WGR_ITEMS+DmReaper) return &reaper;
+    return key == WGR_ITEMS+DmGhost ? &ghost : world_faction_item(true,world_undead_rule(key-WGR_ITEMS));
+}
 
 static int dm_entries(int *keys)
 {
@@ -32,6 +41,9 @@ static int dm_entries(int *keys)
         if (it->kind == dm_groups[dm.tab] && strcmp(it->name, "POWER_EXPEDITION") != 0)
             keys[n++] = i;
     }
+    if (dm_groups[dm.tab] == WgrI_Creature)
+        for (int i = 0; i <= DmReaper; ++i)
+            if (i != Ur_Vampire) keys[n++] = WGR_ITEMS+i; /* Vampire belongs to both factions. */
     return n;
 }
 
@@ -45,6 +57,8 @@ static int dm_row_state(int key)
             return DmOpt_Off;
         return dm_event_on(&dm.draft, key) ? DmOpt_Unlocked : DmOpt_Off;
     }
+    if (key >= WGR_ITEMS)
+        return (dm.draft.item[world_undead_rule(key-WGR_ITEMS)] & DmRecruitOff) ? DmOpt_Off : DmOpt_Unlocked;
     const struct WgrItemInfo *it = world_game_rules_item_info(key);
     if (dm_item_disabled(key))
         return DmOpt_Off;
@@ -63,6 +77,7 @@ static TbBool dm_row_locked(int key)
 {
     if (dm_groups[dm.tab] == WgrI_Count)
         return dm_event_vetoed(key);
+    if (key >= WGR_ITEMS) return false;
     if (dm_item_disabled(key) || dm_item_fixed(key))
         return true;
     const struct WgrItemInfo *it = world_game_rules_item_info(key);
@@ -78,15 +93,22 @@ static void dm_set_row_state(int key, int state)
         dm_set_event(&dm.draft, key, state != DmOpt_Off);
         return;
     }
+    if (key >= WGR_ITEMS) {
+        uint8_t *item = &dm.draft.item[world_undead_rule(key-WGR_ITEMS)];
+        if (state == DmOpt_Off) *item |= DmRecruitOff;
+        else *item &= ~DmRecruitOff;
+        return;
+    }
     const struct WgrItemInfo *it = world_game_rules_item_info(key);
+    const unsigned recruit = dm.draft.item[key] & DmRecruitOff;
     if (state == DmOpt_Off)
     {
-        dm.draft.item[key] = WgrA_Off;
+        dm.draft.item[key] = recruit | WgrA_Off;
         if (it && it->kind == WgrI_Room && strcmp(it->name, "WORKSHOP") == 0)
             dm_enforce_workshop(&dm.draft);
     }
     else if (it && it->kind == WgrI_Creature)
-        dm.draft.item[key] = WgrA_On | (WgrH_Unlocked << 2);
+        dm.draft.item[key] = recruit | WgrA_On | (WgrH_Unlocked << 2);
     else if (state == DmOpt_Unlocked)
         dm.draft.item[key] = WgrA_On | (WgrH_Unlocked << 2);
     else
@@ -110,7 +132,7 @@ static void dm_option_action(int id)
     {
         dm.editing = true;
         dm.tab = dm.page = 0;
-        dm.draft = dm.setup.rules.world;
+        dm.draft = dm_room.rules;
         return;
     }
     if (!dm.editing) return;
@@ -162,7 +184,8 @@ static int dm_item_icon(const struct WgrItemInfo *it)
 {
     const struct NamedCommand *descs[] = {room_desc, power_desc, door_desc, trap_desc, creature_desc};
     const long k = get_id(descs[it->kind], it->name);
-    if (k <= 0) return 0;
+    /* Custom Undead sprites may only be registered at level start. */
+    if (k <= 0) return it->kind == WgrI_Creature ? GPS_room_graveyard_std_l : 0;
     switch (it->kind)
     {
     case WgrI_Creature: return get_creature_model_graphics(k, CGI_HandSymbol);
@@ -175,8 +198,8 @@ static int dm_item_icon(const struct WgrItemInfo *it)
 
 static void dm_options_layout(struct FmPage *p, float x, float y, float u)
 {
-    const char *tabs[] = {dm_text("Creatures","Criaturas"),dm_text("Rooms","Salas"),dm_text("Spells","Hechizos"),
-        dm_text("Doors","Puertas"),dm_text("Traps","Trampas"),dm_text("Events","Eventos"),dm_text("Economy","Economía")};
+    const char *tabs[] = {world_text("Creatures"),world_text("Rooms"),world_text("Spells"),
+        world_text("Doors"),world_text("Traps"),world_text("Events"),world_text("Economy")};
     int keys[WGR_ITEMS], selected = 0;
     const int n = dm_entries(keys);
     const int pages = (n + DmRows - 1) / DmRows;
@@ -185,7 +208,7 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
     const TbBool workshop_off = !dm_workshop_on(&dm.draft);
     const TbBool workshop_tab = dm_groups[dm.tab] == WgrI_Door || dm_groups[dm.tab] == WgrI_Trap;
 #define DM_ADD(k,id,l,t,w,h,px,txt) fm_add(p,k,id,x+(l)*u,y+(t)*u,x+((l)+(w))*u,y+((t)+(h))*u,(px)*u,txt)
-    DM_ADD(FmK_Heading,0,0,0,540,26,20,dm_text("Deathmatch rules","Reglas de Deathmatch"));
+    DM_ADD(FmK_Heading,0,0,0,540,26,20,world_text("Deathmatch rules"));
     for (int i = 0; i < DmTabs; ++i)
     {
         struct FmEl *tab = DM_ADD(FmK_Button,FmI_DmTab+i,77*i,28,75,24,12,tabs[i]);
@@ -193,15 +216,15 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
     }
     if (dm.tab == DmEconomy)
     {
-        DM_ADD(FmK_Heading,0,0,62,540,24,17,dm_text("Economy and resources","Economía y recursos"));
+        DM_ADD(FmK_Heading,0,0,62,540,24,17,world_text("Economy and resources"));
         for (int row = 0; row < 2; ++row)
         {
             const int setting = row ? WoImps : WoMoney;
             const int current = dm_start_resource(&dm.draft.generation, setting, 0);
             const int top = 95 + row * 96;
-            const char *label = row ? dm_text("Starting imps","Diablillos iniciales") : dm_text("Starting gold","Oro inicial");
+            const char *label = row ? world_text("Starting imps") : world_text("Starting gold");
             DM_ADD(FmK_Label,0,0,top,260,25,16,label);
-            snprintf(dm.computer[row], sizeof(dm.computer[row]), dm_text("Each AI   %d","Cada IA   %d"),
+            snprintf(dm.computer[row], sizeof(dm.computer[row]), world_text("Each AI   %d"),
                 dm_start_resource(&dm.draft.generation, setting, 1));
             DM_ADD(FmK_Label,0,305,top,235,25,15,dm.computer[row]);
             for (int i = 0; i < DmStartChoices; ++i)
@@ -212,14 +235,13 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
                 if (choice && value == current) choice->style = UmB_Primary;
             }
         }
-        DM_ADD(FmK_Note,0,0,274,540,24,12,dm_text("Each AI starts with twice your gold and imps.",
-            "Cada IA comienza con el doble de oro y diablillos que tú."));
+        DM_ADD(FmK_Note,0,0,274,540,24,12,world_text("Each AI starts with twice your gold and imps."));
     }
     else
     {
         DM_ADD(FmK_Label,0,0,55,152,24,14,dm.summary);
-        struct FmEl *all_btn = DM_ADD(FmK_Button,FmI_DmAll,156,55,144,24,12,dm_text("Select all","Seleccionar todo"));
-        struct FmEl *none_btn = DM_ADD(FmK_Button,FmI_DmNone,304,55,126,24,12,dm_text("Clear all","Quitar todo"));
+        struct FmEl *all_btn = DM_ADD(FmK_Button,FmI_DmAll,156,55,144,24,12,world_text("Select all"));
+        struct FmEl *none_btn = DM_ADD(FmK_Button,FmI_DmNone,304,55,126,24,12,world_text("Clear all"));
         if (workshop_off && workshop_tab)
         {
             if (all_btn) all_btn->off = 1;
@@ -236,8 +258,8 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
         {
             const int key = keys[dm.page * DmRows + i];
             const TbBool event = dm_groups[dm.tab] == WgrI_Count;
-            const struct WgrItemInfo *it = event ? NULL : world_game_rules_item_info(key);
-            const char *label = event ? dm_text(dm_events[key].en, dm_events[key].es) : world_text(it->label);
+            const struct WgrItemInfo *it = event ? NULL : dm_entry(key);
+            const char *label = event ? world_text(dm_events[key].label) : world_text(it->label);
             dm.icons[i] = event ? dm_events[key].icon : dm_item_icon(it);
             struct FmEl *row = DM_ADD(FmK_DmOption,FmI_DmRow+i,(i%2)*273,83+(i/2)*29,267,27,13,label);
             if (row)
@@ -247,13 +269,13 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
             }
         }
         if (workshop_off)
-            DM_ADD(FmK_DmWarn,0,0,287,540,22,12,dm_text("Workshop off: Traps and Doors are disabled","Taller apagado: trampas y puertas desactivadas"));
+            DM_ADD(FmK_DmWarn,0,0,287,540,22,12,world_text("Workshop off: Traps and Doors are disabled"));
         else if (dm_groups[dm.tab] != WgrI_Creature && dm_groups[dm.tab] != WgrI_Count)
-            DM_ADD(FmK_Note,0,0,287,540,22,11,dm_text("? = Library research   /   Check = Unlocked at start","? = Por investigar   /   Marca = Investigado desde el inicio"));
+            DM_ADD(FmK_Note,0,0,287,540,22,11,world_text("? = Library research   /   Check = Unlocked at start"));
     }
-    DM_ADD(FmK_Button,FmI_DmCancel,0,313,148,29,14,dm_text("Cancel","Cancelar"));
-    DM_ADD(FmK_Button,FmI_DmReset,152,313,212,29,14,dm_text("Restore defaults","Restaurar valores"));
-    DM_ADD(FmK_Button,FmI_DmApply,368,313,172,29,14,dm_text("Apply","Aplicar"));
+    DM_ADD(FmK_Button,FmI_DmCancel,0,313,148,29,14,world_text("Cancel"));
+    DM_ADD(FmK_Button,FmI_DmReset,152,313,212,29,14,world_text("Restore defaults"));
+    DM_ADD(FmK_Button,FmI_DmApply,368,313,172,29,14,world_text("Apply"));
 #undef DM_ADD
 }
 
@@ -276,10 +298,11 @@ static void dm_paint_option(struct UiCanvas *c, const struct FmEl *e, float x, f
     const TbBool fixed = e->style == DmOpt_Fixed;
     const int icon = dm.icons[e->id - FmI_DmRow];
     const float lw = w - (fixed ? 86*u : 68*u);
-    dm_rect(c,x,y,x+w,y+h,hot ? 5 : 6);
-    dm_rect(c,x+u,y+u,x+w-u,y+h-u,hot ? 0 : (e->off && !fixed ? 6 : 1));
     if (c)
     {
+        const struct UmStyle st = {u,um_host_flat()};
+        if (e->off) um_well(c,&st,x,y,x+w,y+h,4*u);
+        else um_button(c,&st,x,y,x+w,y+h,UmB_Normal,state,0,"");
         const float alpha = active ? 1.0f : (e->off ? 0.35f : 0.5f);
         if (icon > 0) um_icon_draw(c,icon,x+2*u,y,x+32*u,y+h,0.92f,alpha);
         ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,e->px,0,lw,e->text),x+36*u,y,lw,h,0,
@@ -287,6 +310,8 @@ static void dm_paint_option(struct UiCanvas *c, const struct FmEl *e, float x, f
     }
     else
     {
+        dm_rect(NULL,x,y,x+w,y+h,hot ? 5 : 6);
+        dm_rect(NULL,x+u,y+u,x+w-u,y+h-u,hot ? 0 : (e->off && !fixed ? 6 : 1));
         const struct TbSprite *spr = icon > 0 ? get_panel_sprite(icon) : NULL;
         if (spr && spr->Data && spr->SWidth && spr->SHeight)
         {
@@ -301,7 +326,7 @@ static void dm_paint_option(struct UiCanvas *c, const struct FmEl *e, float x, f
         const float bx = x+w-45*u, by = y+4*u, bw = 39*u, bh = h-8*u;
         dm_rect(c,bx,by,bx+bw,by+bh,4);
         dm_rect(c,bx+u,by+u,bx+bw-u,by+bh-u,6);
-        const char *tag = dm_text("Fixed","Fijo");
+        const char *tag = world_text("Fixed");
         if (c)
             ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,10.5f*u,0,bw-4*u,tag),bx+2*u,by,bw-4*u,bh,1,UM_GOLD,0,false,tag);
         else
@@ -314,6 +339,10 @@ static void dm_paint_option(struct UiCanvas *c, const struct FmEl *e, float x, f
     dm_rect(c,bx+u,by+u,bx+15*u,by+15*u,6);
     if (e->style == DmOpt_Unlocked)
     {
+        if (c) {
+            um_tick(c,bx+8*u,by+8*u,13*u,hot,state == UmS_Down);
+            return;
+        }
         for (int i = 0; i < 10; ++i)
         {
             const float t = by + (i < 3 ? 7+i : 13-i)*u;

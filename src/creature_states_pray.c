@@ -44,6 +44,9 @@
 #include "game_legacy.h"
 #include "world_misdeeds.h"
 #include "world_champion.h"
+#include <string.h>
+#include "world_game_rules.h"
+#include "world_deathmatch.h"
 #include "post_inc.h"
 
 #ifdef __cplusplus
@@ -620,6 +623,16 @@ long process_sacrifice_award(struct Coord3d *pos, ThingModel model, PlayerNumber
         switch (sac->action)
         {
         case SacA_MkCreature:
+            /* Temple rewards must respect the same switches as portals. */
+            if (dm_match_active()) {
+                const char *name = creature_code_name(sac->param);
+                const int key = world_game_rules_item_find(WgrI_Creature,name);
+                if ((key >= 0 && !world_rules_item_on(key)) ||
+                    (!strcmp(name,"HORNY") && !world_recruit_on(DmReaper))) {
+                    ret = SacR_DontCare;
+                    break;
+                }
+            }
             if (exp_level >= CREATURE_MAX_LEVEL_LIMIT) exp_level = CREATURE_MAX_LEVEL_LIMIT-1;
             if ( summon_creature(sac->param, pos, plyr_idx, exp_level) )
             {

@@ -67,6 +67,7 @@
 #include "roomspace_input.h"
 #include "world_alarm.h"
 #include "world_side_panel.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 // Local constants
@@ -618,7 +619,7 @@ void panel_map_draw_overlay_things(int32_t units_per_px, int32_t scaled_zoom, in
     if (dm_match_active())
     {
         const int r = max(3, units_per_px / 4);
-        for (int seat = 1; seat < dm_live_realms(); ++seat)
+        for (int seat = dm_room.active ? 0 : 1; seat < dm_live_realms(); ++seat)
         {
             MapSlabCoord sx, sy;
             if (!dm_capital_pin(seat, &sx, &sy))
@@ -628,7 +629,7 @@ void panel_map_draw_overlay_things(int32_t units_per_px, int32_t scaled_zoom, in
             map_to_minimap(&x, &y, ov.cam, ov.zoom);
             if (x < -ov.basepos || y < -ov.basepos || x >= ov.basepos || y >= ov.basepos)
                 continue;
-            const TbPixel col = world_display_remembered_colour(seat, false);
+            const TbPixel col = dm_room.active ? world_display_palette_colour(dm_player(seat)) : world_display_remembered_colour(seat, false);
             panel_map_draw_ring(x + ov.basepos, y + ov.basepos, r, col, units_per_px);
             panel_map_draw_ring(x + ov.basepos, y + ov.basepos, r - 1, col, units_per_px);
         }

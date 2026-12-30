@@ -229,9 +229,8 @@ static struct WorldGameRules wgr_other;
 static struct WorldGameRules wgr_draft;  /* Create World's */
 static struct WorldGameRules wgr_next;   /* the next new world's */
 static TbBool wgr_next_set;
-/* The final three unused choices travel with GRL1. A bit per AI fits in
- * seven bits, even for the last seat. Earlier duels used only the result. */
-enum { DmOutIndex = WGR_RULES - 3, DmColourIndex, DmResultIndex };
+/* The live board supplies colours. Two seven-bit fields carry all fourteen eliminations. */
+enum { DmOutIndex = WGR_RULES - 3, DmOutHighIndex, DmResultIndex };
 _Static_assert((int)WgrR_Count <= (int)DmOutIndex, "DM overlaps a world rule");
 _Static_assert((int)DmMaxRealms == (int)DmSeatLimit && (int)DmS_Count == (int)DmProfiles, "DM profile layout");
 
@@ -274,7 +273,7 @@ void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
 {
     *rules = setup->rules.world;
     rules->reserved = DmDuelTag + (setup->opponents - 1) * DmProfiles + setup->style;
-    rules->v[DmColourIndex] = setup->colour_seed;
+    rules->v[DmOutHighIndex] = 0;
 }
 
 static struct WorldGameRules wgr_live;   /* the world's (on the machine that runs it) */
@@ -538,7 +537,7 @@ void world_game_rules_new_world(void)
     wgr_live = wgr_next;
     if (dm_is_match(wgr_live.reserved))
     {
-        wgr_live.v[DmOutIndex] = 0;
+        wgr_live.v[DmOutIndex] = wgr_live.v[DmOutHighIndex] = 0;
         wgr_live.v[DmResultIndex] &= ~DmOutcomeMask;
     }
     wgr_next_set = false;
@@ -630,21 +629,19 @@ int dm_live_realms(void)
     return dm_realm_count(dm_live_profile());
 }
 
-int dm_live_colour_seed(void)
-{
-    return wgr()->v[DmColourIndex];
-}
-
 unsigned dm_eliminated(void)
 {
-    return (unsigned)wgr()->v[DmOutIndex] << 1;
+    return (unsigned)wgr()->v[DmOutIndex] | ((unsigned)wgr()->v[DmOutHighIndex] << 7);
 }
 
 void dm_record_eliminations(unsigned mask)
 {
+    /* mp: server */
     if (!dm_match_active() || netstate_is_client())
         return;
-    wgr_live.v[DmOutIndex] |= (mask >> 1) & 0x7f;
+    wgr_live.v[DmOutIndex] |= mask & 0x7f;
+    wgr_live.v[DmOutHighIndex] |= (mask >> 7) & 0x7f;
+    game.world_game_rules = wgr_live;
 }
 
 TbBool dm_match_active(void)
@@ -662,6 +659,7 @@ enum DmOutcome dm_match_result(void)
 
 void dm_match_finish(enum DmOutcome outcome)
 {
+    /* mp: server */
     if (outcome < DmO_Won || outcome > DmO_Draw || dm_match_result() != DmO_Playing || netstate_is_client())
         return;
     wgr_live.v[DmResultIndex] = (wgr_live.v[DmResultIndex] & ~DmOutcomeMask) | outcome;
@@ -693,7 +691,7 @@ TbBool world_undead_faction(void)
 
 TbBool world_undead_player(PlayerNumber p)
 {
-    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p))
+    if (!world_mode_active() || (p < 0) || (p >= PLAYERS_MAX) || (!dm_match_active() && !world_player_is_human(p)))
         return false;
     if (game.world_player_faction[p] != 0)
         return (game.world_player_faction[p] == (uint8_t)(WgrF_Undead + 1));
@@ -875,6 +873,16 @@ int world_rules_creature_cap_with_in(const struct WorldGameRules *r, int portals
 int world_rules_creature_cap_with(int portals)
 {
     return world_rules_creature_cap_with_in(wgr(), portals);
+}
+
+TbBool world_recruit_on(int recruit)
+{
+    if (recruit < 0 || recruit > DmReaper) return false;
+    if (!dm_match_active())
+        return recruit >= Ur_Count || world_rules_item_on(world_undead_rule(recruit));
+    if (recruit == Ur_Vampire)
+        return world_rules_item_on(world_game_rules_item_find(WgrI_Creature,"VAMPIRE"));
+    return !(wgr()->item[world_undead_rule(recruit)] & DmRecruitOff);
 }
 
 TbBool world_rules_item_on(int k)

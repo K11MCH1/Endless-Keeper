@@ -408,6 +408,9 @@ int wg_gems_allowed(const struct WgOptions *o, int circle)
 
 struct WgWorld {
     int dm_realms;
+    unsigned dm_humans;
+    const struct DmBoard *dm_board;
+    const struct DmArena *dm_arena;
     struct WgOptions options;
     int defer_gem_end;
     struct Spec custom[WgT_COUNT];
@@ -4888,7 +4891,7 @@ const char *wg_struct_type_name(int type)
 
 int wg_biome_at(const struct WgWorld *w, int64_t x, int64_t y)
 {
-    return w->dm_realms ? WgB_Earthen : biome_at_v(w, x, y);
+    return w->dm_realms ? dm_biome(w, x, y) : biome_at_v(w, x, y);
 }
 
 const char *wg_biome_name(int biome)

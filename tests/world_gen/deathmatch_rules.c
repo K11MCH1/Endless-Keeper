@@ -47,6 +47,25 @@ static void test_match_result(const struct WorldGameRules *rules)
         active = true;
         client = false;
     }
+    for (int i = 0; i <= DmReaper; ++i) {
+        struct WorldGameRules off = *rules;
+        int index = world_undead_rule(i);
+        assert(world_game_rules_item_info(index)->kind == WgrI_Creature);
+        if (i == Ur_Vampire)
+            off.item[world_game_rules_item_find(WgrI_Creature,"VAMPIRE")] = WgrA_Off;
+        else
+            off.item[index] |= DmRecruitOff;
+        world_game_rules_set_next(&off);
+        world_game_rules_new_world();
+        world_game_rules_turn();
+        for (int view = 0; view < 2; ++view) {
+            client = view;
+            assert(!world_recruit_on(i) && world_rules_item_on(index));
+            for (int j = 0; j <= DmReaper; ++j)
+                if (j != i) assert(world_recruit_on(j));
+        }
+        client = false;
+    }
     const struct WorldGameRules ordinary = {0};
     world_game_rules_set_next(&ordinary);
     world_game_rules_new_world();
@@ -120,7 +139,7 @@ int main(void)
     for (int k = 0; k < world_game_rules_item_count(); ++k)
     {
         const struct WgrItemInfo *it = world_game_rules_item_info(k);
-        if (dm_item_disabled(k))
+        if (dm_item_disabled(k) || dm_default_off(it))
         {
             assert(!world_game_rules_item_on_in(r, k));
             continue;
@@ -131,6 +150,13 @@ int main(void)
             ? WgrH_Unlocked : WgrH_Researched;
         assert(world_game_rules_item_how_in(r, k) == expected_how);
     }
+    int default_off = 0;
+    for (int k = 0; k < world_game_rules_item_count(); ++k)
+        if (dm_default_off(world_game_rules_item_info(k))) {
+            assert(!dm_item_disabled(k));
+            ++default_off;
+        }
+    assert(default_off == 9);
     assert(dm_workshop_on(r));
     struct WorldGameRules no_ws = *r;
     const int ws = world_game_rules_item_find(WgrI_Room, "WORKSHOP");
@@ -161,7 +187,7 @@ int main(void)
         {
             for (int j = 0; j < n; ++j)
                 assert(dm_realms_hostile(&setup, i, j) == (i != j));
-            for (unsigned destroyed = 0; destroyed < 256; ++destroyed)
+            for (unsigned destroyed = 0; destroyed < (1u << n); ++destroyed)
             {
                 int alive = 0;
                 for (int j = 0; j < n; ++j)
@@ -173,6 +199,12 @@ int main(void)
             }
         }
     }
+    setup.teams[0] = setup.teams[13] = 1;
+    assert(!dm_realms_hostile(&setup,0,13));
+    assert(dm_outcome(&setup,0,0x1fff) == DmO_Won);
+    assert(dm_outcome(&setup,1,0x1fff) == DmO_Lost);
+    assert(dm_outcome(&setup,0,0x3fff) == DmO_Draw);
+    setup.teams[0] = setup.teams[13] = 0;
     struct WorldGameRules duel = *r;
     duel.reserved = DmDuelTag;
     char text[2 * sizeof(duel) + 8];
@@ -208,8 +240,8 @@ int main(void)
         assert(key >= 0 && !dm_item_disabled(key));
         const struct WgrItemInfo *item = world_game_rules_item_info(key);
         assert(item && item->label && *item->label && strcmp(item->label, ri->name) != 0);
-        assert(world_game_rules_item_on_in(r, key));
-        assert(world_game_rules_item_how_in(r, key) == WgrH_Researched);
+        assert(world_game_rules_item_on_in(r, key) == !dm_default_off(item));
+        if (!dm_default_off(item)) assert(world_game_rules_item_how_in(r, key) == WgrH_Researched);
         for (int j = 0; j < i; ++j)
         {
             const struct DmResearchInfo *prev = dm_research_at(j);
@@ -300,7 +332,7 @@ int main(void)
     for (int k = 0; k < DmStartChoices; ++k)
     {
         struct DmSetup custom = setup;
-        custom.opponents = 7;
+        custom.opponents = DmMaxAI;
         dm_set_start_choice(&custom.rules.world.generation, WoMoney, k);
         dm_set_start_choice(&custom.rules.world.generation, WoImps, k);
         struct WorldGameRules opts;
@@ -309,11 +341,17 @@ int main(void)
         assert(world_game_rules_from_text(text, &decoded));
         world = wg_world_custom(42, WG_GENERATOR_LATEST, &decoded.generation);
         assert(world);
-        wg_enable_dm(world, 8);
-        for (int seat = 0; seat < 8; ++seat)
+        assert(dm_realm_count(decoded.reserved) == DmMaxRealms);
+        wg_enable_dm(world, DmMaxRealms);
+        const struct DmArena *layout = dm_arena(DmMaxRealms);
+        struct DmBoard board = { .side = DmMaxSide, .count = DmMaxRealms };
+        memset(board.ground,WgS_Earth,sizeof(board.ground));
+        const unsigned humans = k%3 == 0 ? 1u : k%3 == 1 ? 0x1555u : 0x3fffu;
+        wg_dm_board(world,&board,layout,humans);
+        for (int seat = 0; seat < DmMaxRealms; ++seat)
         {
             struct WgChunk chunk;
-            const struct DmSpot at = dm_arena(8)->seats[seat];
+            const struct DmSpot at = layout->seats[seat];
             assert(wg_generate_chunk(world, at.cx, at.cy, &chunk) == 0);
             const int hx = chunk.structs[0].heart_x - at.cx * WG_CHUNK;
             const int hy = chunk.structs[0].heart_y - at.cy * WG_CHUNK;
@@ -333,7 +371,7 @@ int main(void)
                 assert(chunk.slabs[gem + dir] == WgS_Earth);
             }
             assert(chunk.owners[center + 6 * dir] == WgO_Neutral);
-            const int multiplier = seat ? 2 : 1;
+            const int multiplier = (humans & (1u << seat)) ? 1 : 2;
             assert(chunk.struct_count == 1 && chunk.structs[0].money == gold_choices[k] * multiplier);
             assert(chunk.thing_count == imp_choices[k] * multiplier);
             for (int i = 0; i < chunk.thing_count; ++i)

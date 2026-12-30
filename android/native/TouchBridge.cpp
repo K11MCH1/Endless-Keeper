@@ -45,6 +45,7 @@
 #include "world_rules_screen.h"
 #include "world_social_screen.h"
 #include "front_scenery.h"
+#include "front_main.h"
 #include "world_boss.h"
 #include "world_keeper_panel.h"
 #include <cstring>
@@ -889,6 +890,7 @@ static SwipeKind swipeAt(float x, float y) {
     const long gx = static_cast<long>(p.x), gy = static_cast<long>(p.y);
     if (world_game_menu_open() || world_game_menu_front_open()) return world_game_menu_swipe_at(gx, gy) ? SwipeKind::Wheel : SwipeKind::None;
     if (world_rules_screen_is_open()) return world_rules_screen_swipe_at(gx, gy) ? SwipeKind::Wheel : SwipeKind::None;
+    if (frontend_menu_state == FeSt_WORLD_LIST || frontend_menu_state == FeSt_SP_WORLDS) return SwipeKind::Wheel;
     if (world_social_screen_open()) return SwipeKind::Wheel;
     if (world_keeper_panel_swipe_at(gx, gy)) return SwipeKind::Wheel; // the Champion's list (2026-12-12)
     if (world_side_panel_list_at(gx, gy)) return SwipeKind::PanelList;
@@ -1418,6 +1420,8 @@ static bool magnifierEvent(const SDL_Event* e, float x, float y) {
 }
 
 extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
+    static bool lobbyPress = false;
+    static SDL_FingerID lobbyFinger;
     if (e->type==SDL_EVENT_RENDER_DEVICE_RESET || e->type==SDL_EVENT_RENDER_TARGETS_RESET || e->type==SDL_EVENT_RENDER_DEVICE_LOST) {
         presentationGeneration++;
         return 0;
@@ -1428,6 +1432,8 @@ extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
         spentFingers.clear(); endPossessionInput(); // cancelled fingers send no lift; their ids come back
         holdDeferred = rightIgnored = false; endHandStroke(); gestFingers.clear(); endGrip(); endMagnifier();
         swipe = {};
+        lobbyPress = false;
+        front_dm_touch(-1,0,0);
         return 0;
     }
     if ((e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) && KfxAndroidInputDiagnostics())
@@ -1436,6 +1442,21 @@ extern "C" int KfxAndroidTouchEvent(const SDL_Event* e) {
     if (e->type != SDL_EVENT_FINGER_DOWN && e->type != SDL_EVENT_FINGER_UP && e->type != SDL_EVENT_FINGER_MOTION) return 0;
     int w=0,h=0; GetSDLWindowSystem()->GetWindowSize(&w,&h);
     float x=e->tfinger.x*w, y=e->tfinger.y*h;
+    if (lobbyPress || e->type == SDL_EVENT_FINGER_DOWN) {
+        const auto pt = gamePosition(x,y);
+        if (lobbyPress) {
+            if (e->tfinger.fingerID == lobbyFinger) {
+                front_dm_touch(e->type == SDL_EVENT_FINGER_UP ? 2 : 1,pt.x,pt.y);
+                if (e->type == SDL_EVENT_FINGER_UP) lobbyPress = false;
+            }
+            return 1;
+        }
+        if (front_dm_touch(0,pt.x,pt.y)) {
+            lobbyPress = true;
+            lobbyFinger = e->tfinger.fingerID;
+            return 1;
+        }
+    }
     auto possessed = possessFingers.find(e->tfinger.fingerID);
     if (possessed != possessFingers.end()) {
         if (e->type == SDL_EVENT_FINGER_UP) possessionUp(e->tfinger.fingerID,x,y);

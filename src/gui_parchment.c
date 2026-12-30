@@ -85,6 +85,7 @@
 #include "world_progress.h"
 #include "world_alarm.h"
 #include "front_simple.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 /** The full-screen map's view in slabs: the map, or in paged mode (chunked endless world, no fixed map size) a
@@ -1645,7 +1646,7 @@ int draw_overhead_spells(const struct TbRect *map_area, long block_size, PlayerN
 static void dm_draw_capitals(const struct TbRect *area, long block)
 {
     const long r = max(4L, min(12L, block));
-    for (int seat = 1; seat < dm_live_realms(); ++seat)
+    for (int seat = dm_room.active ? 0 : 1; seat < dm_live_realms(); ++seat)
     {
         MapSlabCoord sx, sy;
         if (!dm_capital_pin(seat, &sx, &sy))
@@ -1654,7 +1655,7 @@ static void dm_draw_capitals(const struct TbRect *area, long block)
         const long y = area->top + sy * block + block / 2;
         if (parchment_point_hidden(x, y))
             continue;
-        const TbPixel colour = world_display_remembered_colour(seat, false);
+        const TbPixel colour = dm_room.active ? world_display_palette_colour(dm_player(seat)) : world_display_remembered_colour(seat, false);
         UIRenderer_SubmitCircleOutline(x, y, r + 1, 0);
         UIRenderer_SubmitCircleOutline(x, y, r, colour);
         UIRenderer_SubmitCircleOutline(x, y, r - 1, colour);

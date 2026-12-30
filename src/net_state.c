@@ -22,6 +22,7 @@
 /******************************************************************************/
 #include "pre_inc.h"
 #include "net_state.h"
+#include "dm_lobby.h"
 #include "net_playout.h"
 
 #include <string.h>
@@ -3956,7 +3957,8 @@ void netstate_server_after_turn(void)
             if (user_present(u))
                 seated++;
         const PlayerNumber *seats = NULL;
-        wnet_server_tick(seated, world_seat_players(&seats));
+        if (dm_room.active) dm_advertise();
+        else wnet_server_tick(seated, world_seat_players(&seats));
         wnet_hub_poll();
     }
     const int64_t t0 = get_time_tick_ns();
@@ -4052,9 +4054,11 @@ void netstate_server_after_turn(void)
         {
             if (numask_count(keyframe_wanted) == 0)
                 return;
-            if (game.lion_scene) {
-                /* No new turn until the fade ends. Only service the joiners:
-                   making a fresh keyframe for all viewers would reset the shot. */
+            if (game.lion_scene || dm_room.loading) {
+                /* With the simulation held, service only the joiners. A second
+                   keyframe for every seated player would reset the shot and
+                   prevent a large lobby draining its queue of first keyframes.
+                 */
                 for (NetUserId u=0;u<MAX_NET_CONNECTIONS;u++)
                     if (numask_has(keyframe_wanted,u)) kf_caps_wait[u]=game.play_gameturn;
             } else keyframe_wanted = clients;
@@ -6298,7 +6302,7 @@ void netstate_level_end(void)
     order_known = false;
     order_next = 0;
     kf_stop_all();
-    wnet_server_end();
+    if (!dm_room.host) wnet_server_end();
     wnet_hub_stop();
     free(excl_save);
     excl_save = NULL;

@@ -2,6 +2,10 @@
 
 Los cambios de esta rama se activan únicamente en partidas DM. Se conservan las reglas, la generación, los menús y las partidas guardadas de los demás modos. El menú de DM usa una configuración propia.
 
+## Sala multijugador
+
+La entrada actual es **Multijugador → Combate a muerte**. El anfitrión entra directamente en la sala. Los invitados se conectan desde la lista de mundos, que muestra el tipo de partida y las ausencias. La sala admite hasta 14 participantes, con cualquier combinación de jugadores y rivales de IA. La [guía de Deathmatch](../docs/deathmatch.md) describe los equipos, las plazas, el chat, los mapas y la carga sincronizada. Las fases siguientes conservan el historial del prototipo.
+
 ## Principio de arquitectura (primer punto a resolver)
 
 DM es un modo independiente dentro del juego, una especie de mod sobre el motor compartido, no «Endless con otras reglas». A nivel de código la separación ya existe (archivos propios de DM, botón propio y menú de configuración propio) y debe mantenerse así. No se duplica el motor ni se crea otro ejecutable; solo se separan las reglas y sistemas que no corresponden a DM.

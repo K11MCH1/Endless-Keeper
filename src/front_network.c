@@ -61,6 +61,7 @@
 #include "world_menu.h"
 #include "ui_front.h"
 #include "scrcapt.h"
+#include "dm_lobby.h"
 #include "post_inc.h"
 
 #include <string.h>
@@ -974,7 +975,8 @@ void frontnet_session_setup(void)
         snprintf(net_player_name, sizeof(net_player_name), "%s", net_config_info.net_player_name);
         strcpy(tmp_net_player_name, net_config_info.net_player_name);
     }
-    set_default_mp_mappack();
+    /* A Deathmatch joins the already prepared Endless world. */
+    if (!dm_room.active) set_default_mp_mappack();
     net_session_index_active = -1;
     fe_computer_players = 2;
     lbInkey = 0;
