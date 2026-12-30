@@ -50,11 +50,29 @@ static int dm_entries(int *keys)
 
 enum DmOptState { DmOpt_Off = 0, DmOpt_Researched, DmOpt_Unlocked, DmOpt_Fixed };
 
+static TbBool dm_event_map_locked(int key)
+{
+    return dm_groups[dm.tab] == WgrI_Count && (unsigned)key < DmE_Count &&
+        (dm_room.map_locks & (1u << key)) != 0;
+}
+
+static TbBool dm_general_map_locked(int option)
+{
+    return (dm_room.map_locks & (option == DmFriendlyFire ? DmLockFire : DmLockAssist)) != 0;
+}
+
+static void dm_lock_option(struct FmEl *row)
+{
+    row->style = DmOpt_Off;
+    row->off = true;
+    row->text2 = world_text("Disabled by map settings");
+}
+
 static int dm_row_state(int key)
 {
     if (dm_groups[dm.tab] == WgrI_Count)
     {
-        if (dm_event_vetoed(key))
+        if (dm_event_map_locked(key) || dm_event_vetoed(key))
             return DmOpt_Off;
         return dm_event_on(&dm.draft, key) ? DmOpt_Unlocked : DmOpt_Off;
     }
@@ -77,7 +95,7 @@ static int dm_row_state(int key)
 static TbBool dm_row_locked(int key)
 {
     if (dm_groups[dm.tab] == WgrI_Count)
-        return dm_rules_classic(&dm.draft) || dm_event_vetoed(key);
+        return dm_event_map_locked(key) || dm_rules_classic(&dm.draft) || dm_event_vetoed(key);
     if (key >= WGR_ITEMS) return false;
     if (dm_item_disabled(key) || dm_item_fixed(key))
         return true;
@@ -164,14 +182,16 @@ static void dm_option_action(int id)
     }
     else if (id == FmI_DmRuleset)
         dm.dropdown = DropRuleset;
-    else if (id == FmI_DmReveal)
-        dm_set_resources_shown(&dm.draft,!dm_resources_shown(&dm.draft));
+    else if (id == FmI_DmReveal) {
+        if (!(dm_room.map_locks & DmLockReveal))
+            dm_set_resources_shown(&dm.draft,!dm_resources_shown(&dm.draft));
+    }
     else if (dm.tab == DmGeneral)
     {
         const int slot = id - FmI_DmRow;
         if (slot >= DmToggle && slot < DmToggle + DmGeneralCount) {
             const enum DmGeneralRule option = slot - DmToggle;
-            dm_set_general(&dm.draft,option,!dm_general_on(&dm.draft,option));
+            if (!dm_general_map_locked(option)) dm_set_general(&dm.draft,option,!dm_general_on(&dm.draft,option));
         } else if (slot >= 0 && slot < DmToggle)
             dm_set_start_choice(&dm.draft.generation, slot < DmStartChoices ? WoMoney : WoImps, slot % DmStartChoices);
     }
@@ -232,12 +252,14 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
             dm_rules_classic(&dm.draft) ? world_text("Classic") : world_text("Endless"));
         if (field) field->style = DmCell_Choice;
         struct FmEl *reveal = DM_ADD(FmK_DmOption,FmI_DmReveal,294,64,286,28,13,world_text("Show Resources and Portals"));
-        if (reveal) reveal->style = dm_resources_shown(&dm.draft) ? DmOpt_Unlocked : DmOpt_Off;
+        if (reveal && (dm_room.map_locks & DmLockReveal)) dm_lock_option(reveal);
+        else if (reveal) reveal->style = dm_resources_shown(&dm.draft) ? DmOpt_Unlocked : DmOpt_Off;
         const char *labels[] = {world_text("Friendly Fire"),world_text("Allow Computer Assist")};
         for (int i = 0; i < DmGeneralCount; ++i) {
             dm.icons[DmToggle+i] = 0;
             struct FmEl *toggle = DM_ADD(FmK_DmOption,FmI_DmRow+DmToggle+i,i*294,99,286,28,13,labels[i]);
-            if (toggle) toggle->style = dm_general_on(&dm.draft,i) ? DmOpt_Unlocked : DmOpt_Off;
+            if (toggle && dm_general_map_locked(i)) dm_lock_option(toggle);
+            else if (toggle) toggle->style = dm_general_on(&dm.draft,i) ? DmOpt_Unlocked : DmOpt_Off;
         }
         DM_ADD(FmK_Heading,0,0,132,580,22,15,world_text("Economy and resources"));
         for (int row = 0; row < 2; ++row)
@@ -286,6 +308,7 @@ static void dm_options_layout(struct FmPage *p, float x, float y, float u)
             {
                 row->style = (unsigned char)dm_row_state(key);
                 row->off = dm_row_locked(key) ? 1 : 0;
+                if (dm_event_map_locked(key)) dm_lock_option(row);
             }
         }
         if (workshop_off)
@@ -319,6 +342,7 @@ static void dm_paint_option(struct UiCanvas *c, const struct FmEl *e, float x, f
     const int icon = e->id == FmI_DmReveal ? 0 : dm.icons[e->id - FmI_DmRow];
     const float inset = (icon > 0 ? 36 : 10)*u;
     const float lw = w - inset - (fixed ? 50*u : 32*u);
+    const float title_h = e->text2 ? h*.54f : h;
     if (c)
     {
         const struct UmStyle st = {u,um_host_flat()};
@@ -326,7 +350,7 @@ static void dm_paint_option(struct UiCanvas *c, const struct FmEl *e, float x, f
         else um_button_radius(c,&st,x,y,x+w,y+h,UmB_Normal,state,0,"",dm_corner());
         const float alpha = active ? 1.0f : (e->off ? 0.35f : 0.5f);
         if (icon > 0) um_icon_draw(c,icon,x+2*u,y,x+32*u,y+h,0.92f,alpha);
-        ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,e->px,0,lw,e->text),x+inset,y,lw,h,0,
+        ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,e->px,0,lw,e->text),x+inset,y,lw,title_h,0,
             active ? UM_BRIGHT : UM_DIM,0,false,e->text);
     }
     else
@@ -340,7 +364,12 @@ static void dm_paint_option(struct UiCanvas *c, const struct FmEl *e, float x, f
             const int sw = spr->SWidth*scale, sh = spr->SHeight*scale;
             LbSpriteDrawScaled(x+17*u-sw/2,y+(h-sh)/2,spr,sw,sh);
         }
-        cgf_text(active ? (fixed ? 2 : 1) : 3,x+inset,y,lw,h,0,e->px*1.22f,e->text);
+        cgf_text(active ? (fixed ? 2 : 1) : 3,x+inset,y,lw,title_h,0,e->px*1.22f,e->text);
+    }
+    if (e->text2) {
+        if (c) ui_text_box(c,UiF_Body,ui_text_fit(UiF_Body,10*u,0,lw,e->text2),
+            x+inset,y+title_h,lw,h-title_h,0,UM_GOLD,0,false,e->text2);
+        else cgf_text(2,x+inset,y+title_h,lw,h-title_h,0,11*u,e->text2);
     }
     if (fixed)
     {

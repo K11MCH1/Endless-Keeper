@@ -952,7 +952,7 @@ void parchment_dm_preview(const struct DmArena *arena, unsigned char *pixels)
 {
     const struct DmBoard *b = &dm_room.board;
     const int count = dm_room.roster.count;
-    const TbBool reveal = dm_resources_shown(&dm_room.rules);
+    const TbBool reveal = !(dm_room.map_locks & DmLockReveal) && dm_resources_shown(&dm_room.rules);
     const int styles[WgS_COUNT] = {
         [WgS_Rock] = 0, [WgS_Earth] = OMapSt_Wall, [WgS_Wall] = OMapSt_Wall,
         [WgS_Gold] = reveal ? OMapSt_Gold : OMapSt_Wall,

@@ -58,7 +58,7 @@ static struct {
 } link_dm;
 static struct DmRoster *const roster = &dm_room.roster;
 
-enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail };
+enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail, MapCredits, MapLocks };
 #define DM_PROTOCOL 0x444d0006
 /* Wire types contain only fixed-width fields. All supported game targets are little endian. */
 struct DmRequest { uint32_t revision; uint8_t cmd, seat, value, pad; };
@@ -112,13 +112,20 @@ static void send_preview(ENetPeer *peer)
     memcpy(p.header,b,sizeof(p.header));
     for (int y = 0; y < 40; ++y)
         for (int x = 0; x < 40; ++x)
-            p.tiles[y*40+x] = b->ground[(y*b->side/40)*b->side+x*b->side/40];
+        {
+            const int tile = b->ground[(y*b->side/40)*b->side+x*b->side/40];
+            p.tiles[y*40+x] = dm_marker(tile) ? WgS_Path : tile;
+        }
     send_to(peer,Board,&p,sizeof(p));
+    if (dm_room.map_locks)
+        send_to(peer,MapLocks,&dm_room.map_locks,sizeof(dm_room.map_locks));
     size_t size = kfx_zlib_bound(sizeof(b->ground));
     uint8_t *data = malloc(size);
     if (data && kfx_zlib_compress(data,&size,b->ground,sizeof(b->ground),1))
         send_to(peer,BoardDetail,data,size);
     free(data);
+    if (dm_has_credits(&dm_room.credits))
+        send_to(peer,MapCredits,&dm_room.credits,sizeof(dm_room.credits));
 }
 
 /* Local host preferences are separate from the network snapshot and
@@ -884,7 +891,12 @@ static TbBool valid_board(const struct DmBoard *b)
         for (int j = 0; j < i; ++j)
             if (b->x[i] == b->x[j] && b->y[i] == b->y[j]) return false;
     }
+    int markers = 0;
     for (int i = 0; i < b->side*b->side; ++i) {
+        if (dm_marker(b->ground[i])) {
+            if (b->inset || ++markers > DmMarkerLimit) return false;
+            continue;
+        }
         if (b->ground[i] > WgS_Water && b->ground[i] != WgS_Ice && b->ground[i] != WgS_Portal) return false;
         if (b->ground[i] == WgS_Claimed) return false;
     }
@@ -917,6 +929,22 @@ static void on_host(int type, const uint8_t *p, size_t n)
         link_dm.map_id = info.checksum;
         dm_room.detailed = false;
         dm_room.board = b;
+        dm_room.map_locks = 0;
+        memset(&dm_room.credits,0,sizeof(dm_room.credits));
+    } else if (type == MapLocks && !dm_room.active && n == sizeof(dm_room.map_locks)) {
+        memcpy(&dm_room.map_locks,p,n);
+    } else if (type == MapCredits && !dm_room.active &&
+               (n == sizeof(struct DmMapCredits) || n == offsetof(struct DmMapCredits,description))) {
+        struct DmMapCredits c = {0};
+        memcpy(&c,p,n);
+        if ((!c.author[0] || safe_text(c.author,sizeof(c.author))) &&
+            (!c.version[0] || safe_text(c.version,sizeof(c.version))) &&
+            (!c.created[0] || safe_text(c.created,sizeof(c.created))) &&
+            (!c.updated[0] || safe_text(c.updated,sizeof(c.updated))) &&
+            (!c.date[0] || safe_text(c.date,sizeof(c.date))) &&
+            (!c.description[0] || safe_text(c.description,sizeof(c.description))) &&
+            (!c.description_es[0] || safe_text(c.description_es,sizeof(c.description_es))))
+            dm_room.credits = c;
     } else if (type == BoardDetail && !dm_room.active && dm_room.board.side) {
         struct DmBoard b = dm_room.board;
         size_t size = 0;

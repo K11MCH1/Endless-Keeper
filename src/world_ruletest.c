@@ -755,7 +755,14 @@ static void rt_dm_cheats(void)
         lbKeyOn[KC_F9] = 1;
         world_debug_menu_inputs();
         lbKeyOn[KC_F9] = 0;
-        rt_check("fogkey",!world_debug_fog_off,"F9 leaves fog enabled");
+        const TbBool solo = dm_room.host && dm_room.humans == 1u && dm_room.roster.count > 1;
+        const TbBool revealed = world_debug_fog_off;
+        if (revealed) {
+            lbKeyOn[KC_F9] = 1;
+            world_debug_menu_inputs();
+            lbKeyOn[KC_F9] = 0;
+        }
+        rt_check("fogkey",revealed == solo && !world_debug_fog_off,"F9 toggles only against AI");
     }
 }
 

@@ -2698,6 +2698,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
             cd->owner[i] = WOwn_Neutral;
     }
     const int64_t ox = (int64_t)cx * WG_CHUNK * STL_PER_SLB, oy = (int64_t)cy * WG_CHUNK * STL_PER_SLB;
+    const TbBool deathmatch = dm_is_match(dm_live_profile());
     int heroes_regraded = 0, heroes_dropped = 0;
     for (int t = 0; (t < ch.thing_count) && (cd->thing_count < WORLD_MAX_THINGS_PER_CHUNK); t++)
     {
@@ -2722,7 +2723,9 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
         }
         th->owner = wg_owner_to_world(wt->owner, &wt->keeper);
         th->level = world_generated_thing_level(wt, 0, 0);
-        if (wt->is_creature && (th->owner == WOwn_Heroes) && (W.stamp_count > 0))
+        if (deathmatch && wt->is_creature && th->owner == WOwn_Heroes)
+            th->extra = CHeroTsk_DefendSpawn;
+        else if (wt->is_creature && (th->owner == WOwn_Heroes) && (W.stamp_count > 0))
         {
             /* fortress guards follow the nearest player start */
             const long was_model = model;
@@ -2749,7 +2752,7 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
             (int)cx, (int)cy, heroes_regraded, heroes_dropped);
     /* no heart objects: placing the heart pedestal makes the heart (a slab object) */
     gt[2] = world_prof_now();
-    if (dm_is_match(dm_live_profile())) return true; /* No additional structures in the arena. */
+    if (deathmatch) return true; /* No additional structures in the arena. */
     place_books(&ch, cx, cy, cd);
     gt[3] = world_prof_now();
     decorate_rewards(&ch, cx, cy, cd);
@@ -4015,7 +4018,7 @@ static void place_world_thing(const struct WorldThing *th, const struct WorldCre
             undead_post_set(thing, th->extra);
         init_creature_level(thing, (th->level > 0) ? th->level - 1 : 0);
         /* Fresh garrison only. A frozen creature keeps its own set, including empty slots. */
-        if (ext == NULL && th->health < 0 && th->level > 0 &&
+        if (ext == NULL && th->health < 0 && th->level > 0 && !dm_match_active() &&
             (th->owner == WOwn_Heroes || (th->owner >= WOwn_Keeper0 && th->owner < WOwn_HumanBase)))
             world_keepsake_equip_enemy(thing, 0);
         struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
@@ -5201,6 +5204,16 @@ const struct DmArena *dm_current_arena(void)
 {
     if (!dm_match_active()) return NULL;
     return dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms());
+}
+
+TbBool world_dm_guard_post(const struct Thing *guard, MapSlabCoord *x, MapSlabCoord *y)
+{
+    int64_t wx, wy;
+    int tx, ty;
+    world_slab_to_world(*x,*y,&wx,&wy);
+    if (!wg_dm_guard_post(W.gen,creature_code_name(guard->model),(int)wx,(int)wy,&tx,&ty))
+        return false;
+    return world_engine_slab(tx,ty,x,y);
 }
 
 void world_slab_to_world(MapSlabCoord slb_x, MapSlabCoord slb_y, int64_t *wx, int64_t *wy)
@@ -7954,6 +7967,7 @@ void world_level_start(void)
         struct WorldGameRules rules;
         dm_setup_defaults(&setup);
         setup.opponents = dm_room.roster.count-1;
+        setup.map_locks = dm_room.map_locks;
         setup.style = dm_room.roster.style;
         dm_match_rules(&setup,&rules);
         world_game_rules_set_next(&rules);

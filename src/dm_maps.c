@@ -31,6 +31,8 @@ TbBool dm_generate_board(int side, int biome, uint32_t seed)
     struct DmBoard b = { .side = side, .biome = biome };
     wg_dm_generate(&b,seed,dm_resources(&dm_room.rules.generation));
     dm_room.map_key[0] = 0;
+    dm_room.map_locks = 0;
+    memset(&dm_room.credits,0,sizeof(dm_room.credits));
     install_board(&b, NULL, seed);
     return true;
 }
@@ -39,10 +41,18 @@ TbBool dm_generate_board(int side, int biome, uint32_t seed)
  * Read unpacked square KeeperFX .slb files and compact chunk grids in multiplayer packs. */
 struct MapFile {
     struct DmMapInfo info;
+    struct DmMapCredits credits;
+    uint16_t locks;
     char path[512], stem[64], key[64];
 };
 static struct MapFile catalog[256];
 static int maps;
+static TbBool dm_pack(const char *path)
+{
+    return !SDL_strncasecmp(path,"multiplayer/deathmatch/",23) ||
+           !SDL_strncasecmp(path,"multiplayer\\deathmatch\\",23);
+}
+
 static TbBool read_map(const char *path, struct DmBoard *b)
 {
     FILE *f = fopen(path, "rb");
@@ -81,6 +91,8 @@ static TbBool read_map(const char *path, struct DmBoard *b)
         if (side > DmMaxSide || (size_t)side*side*2 != len) goto bad;
         b->side = ((side+15)/16)*16;
         const int pad = (b->side-side)/2;
+        const TbBool authored = dm_pack(path);
+        int markers = 0;
         for (int y = 0; y < side; ++y)
             for (int x = 0; x < side; ++x) {
                 const int i = 2*(y*side+x);
@@ -95,6 +107,17 @@ static TbBool read_map(const char *path, struct DmBoard *b)
                 case SlbT_WATER: tile = WgS_Water; break;
                 case SlbT_LAVA: tile = WgS_Lava; break;
                 case SlbT_PATH: case SlbT_CLAIMED: tile = WgS_Path; break;
+                /* Only DM packs opt into these placement symbols. Imported
+                 * Classic rooms retain their existing terrain-only behaviour. */
+                case SlbT_GUARDPOST: if (authored) tile = DmArcher; break;
+                case SlbT_BARRACKS: if (authored) tile = DmBarbarian; break;
+                case SlbT_LIBRARY: if (authored) tile = DmWizard; break;
+                case SlbT_TRAINING: if (authored) tile = DmKnight; break;
+                case SlbT_TEMPLE: if (authored) tile = DmChampion; break;
+                case SlbT_TREASURE: if (authored) tile = DmChest; break;
+                case SlbT_TORCHDIRT: if (authored) tile = DmTorch; break;
+                case SlbT_TEMPLE_WALL: if (authored) tile = DmStatue; break;
+                case SlbT_WALLDRAPE: if (authored) tile = DmPillar; break;
                 case SlbT_DUNGHEART:
                     if (x && y && x+1 < side && y+1 < side &&
                         data[i-2] == kind && data[i+2] == kind && data[i-2*side] == kind && data[i+2*side] == kind) {
@@ -107,6 +130,7 @@ static TbBool read_map(const char *path, struct DmBoard *b)
                     }
                     break;
                 }
+                if (dm_marker(tile) && ++markers > DmMarkerLimit) goto bad;
                 b->ground[(y+pad)*b->side+x+pad] = tile;
             }
     }
@@ -118,28 +142,70 @@ bad:
 }
 
 /* KeeperFX overview text is optional. Never trust PLAYERS over real starts. */
-static void classic_title(struct MapFile *entry)
+static uint16_t map_locks_from_text(const char *list)
+{
+    static const struct { const char *name; uint16_t mask; } options[] = {
+        {"DAY_NIGHT",1u << DmE_DayNight}, {"QUAKES",1u << DmE_Quakes},
+        {"SEASONS",1u << DmE_Seasons}, {"SHOW_RESOURCES",DmLockReveal},
+        {"FRIENDLY_FIRE",DmLockFire}, {"COMPUTER_ASSIST",DmLockAssist}
+    };
+    uint16_t mask = 0;
+    const char *sep = ", \t";
+    while (*list) {
+        list += strspn(list,sep);
+        const size_t n = strcspn(list,sep);
+        if (!n) break;
+        for (size_t i = 0; i < SDL_arraysize(options); ++i)
+            if (strlen(options[i].name) == n && !SDL_strncasecmp(list,options[i].name,n))
+                mask |= options[i].mask;
+        list += n;
+    }
+    return mask;
+}
+
+static void read_overview(struct MapFile *entry)
 {
     char path[512], line[512];
+    struct DmMapCredits *c = &entry->credits;
+    memset(c,0,sizeof(*c));
+    entry->locks = 0;
     SDL_strlcpy(path,entry->path,sizeof(path));
-    memcpy(path+strlen(path)-4,".lof",5);
+    strcpy(strrchr(path,'.'),".lof"); /* Both supported extensions are at least four bytes. */
     FILE *f = fopen(path,"rb");
     if (!f) return;
-    while (fgets(line,sizeof(line),f)) {
-        char *key = line+strspn(line," \t");
-        if (SDL_strncasecmp(key,"NAME_TEXT",9)) continue;
-        char *value = key+9;
-        value += strspn(value," \t");
-        if (*value != '=') continue;
-        ++value;
+    const struct { const char *key; char *dest; size_t size; } fields[] = {
+        {"NAME_TEXT",entry->info.title,sizeof(entry->info.title)},
+        {"AUTHOR",c->author,sizeof(c->author)}, {"VERSION",c->version,sizeof(c->version)},
+        {"CREATED",c->created,sizeof(c->created)}, {"UPDATED",c->updated,sizeof(c->updated)},
+        {"DATE",c->date,sizeof(c->date)},
+        {"DESCRIPTION",c->description,sizeof(c->description)},
+        {"DESCRIPTION_ES",c->description_es,sizeof(c->description_es)}
+    };
+    for (int row = 0; row < 128 && fgets(line,sizeof(line),f); ++row) {
+        char *key = line;
+        if (row == 0 && !strncmp(key,"\xef\xbb\xbf",3)) key += 3;
+        key += strspn(key," \t");
+        char *eq = strchr(key,'=');
+        if (!eq || key == eq) continue;
+        char *value = eq+1;
+        while (eq > key && (eq[-1]==' ' || eq[-1]=='\t')) --eq;
+        *eq = 0;
         value += strspn(value," \t");
         size_t len = strcspn(value,"\r\n");
         while (len && (value[len-1]==' ' || value[len-1]=='\t')) --len;
         value[len] = 0;
-        if (len) SDL_utf8strlcpy(entry->info.title,value,sizeof(entry->info.title));
-        break;
+        if (!SDL_strcasecmp(key,"DM_DISABLE")) {
+            entry->locks |= map_locks_from_text(value);
+            continue;
+        }
+        if (!len || strpbrk(value,"\t")) continue;
+        for (size_t i = 0; i < SDL_arraysize(fields); ++i)
+            if (!SDL_strcasecmp(key,fields[i].key))
+                SDL_utf8strlcpy(fields[i].dest,value,fields[i].size);
     }
     fclose(f);
+    /* Legacy DATE has no creation/update semantics. */
+    if (c->created[0] || c->updated[0]) c->date[0] = 0;
 }
 
 static int compare_maps(const void *left, const void *right)
@@ -170,10 +236,9 @@ static SDL_EnumerationResult scan_maps(void *depth, const char *dir, const char 
             entry->info.side = board.side;
             entry->info.players = board.count;
             /* Handcrafted DM arenas may use .slb for single-slab precision. */
-            entry->info.category = !SDL_strcasecmp(ext,".dmap") || !SDL_strcasecmp(dir,"multiplayer/deathmatch/") ||
-                !SDL_strcasecmp(dir,"multiplayer\\deathmatch\\")
+            entry->info.category = !SDL_strcasecmp(ext,".dmap") || dm_pack(path)
                 ? DmCatalogDeathmatch : DmCatalogClassic;
-            if (entry->info.category == DmCatalogClassic) classic_title(entry);
+            read_overview(entry);
             const char *relative = path+strlen("multiplayer/");
             if (SDL_strlcpy(entry->key,relative,sizeof(entry->key)) >= sizeof(entry->key))
                 snprintf(entry->key,sizeof(entry->key),"map-%08x",SDL_crc32(0,relative,strlen(relative)));
@@ -225,6 +290,8 @@ TbBool dm_select_map(int i)
         board.count < dm_room.roster.count) return false;
     wg_dm_border(&board, SDL_crc32(0,board.ground,board.side*board.side));
     SDL_strlcpy(dm_room.map_key,catalog[i].key,sizeof(dm_room.map_key));
+    dm_room.credits = catalog[i].credits;
+    dm_room.map_locks = catalog[i].locks;
     install_board(&board,catalog[i].info.title,dm_room.roster.seed);
     return true;
 }

@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "world_debug_menu.h"
+#include "dm_lobby.h"
 #include "ui_edit.h"
 #include "world_attract.h"
 
@@ -96,6 +97,16 @@ enum WdbWhat { WDbg_BossNow = 1, WDbg_Gold = 2, WDbg_Spawn = 3, WDbg_Fog = 4 };
 static TbBool wdb_sees_all[PLAYERS_MAX];
 
 static TbBool wdb_fog_told;
+static TbBool dm_solo_reveal;
+
+/* Use the frozen launch seats. A disconnect must never unlock F9. */
+static TbBool dm_can_reveal(void)
+{
+    return dm_room.active && dm_room.host && !dm_room.loading && !dm_room.failed &&
+        dm_room.humans == 1u && dm_room.roster.count > 1 && dm_room.self == 0 &&
+        my_player_number == dm_player(0) && !netstate_is_client() && !netstate_dedicated() &&
+        dm_match_active();
+}
 
 /* A previous game may have left the local map or the server's per-seat
  * visibility unfiltered. Deathmatch always starts with normal vision. */
@@ -103,6 +114,7 @@ void dm_debug_fog_reset(void)
 {
     world_debug_fog_off = false;
     wdb_fog_told = false;
+    dm_solo_reveal = false;
     memset(wdb_sees_all, 0, sizeof(wdb_sees_all));
 }
 
@@ -175,8 +187,9 @@ static TbBool wdb_allowed(void)
         if (wdb_focus!=WC_None) LbStopTextInput();
         wdb_focus = WC_None;
     }
-    if (world_debug_fog_off && (wdb_fog_locked() || !allowed))
+    if (world_debug_fog_off && (dm_solo_reveal ? !dm_can_reveal() : (wdb_fog_locked() || !allowed)))
     {
+        dm_solo_reveal = false;
         world_debug_fog_off = false;
         wdb_fog_redraw();
     }
@@ -1093,7 +1106,15 @@ TbBool world_debug_menu_inputs(void)
     if (netstate_dedicated())
         return false;
     if (!wdb_allowed())
-        return false;
+    {
+        if (!is_key_pressed(KC_F9, KMod_NONE) || !dm_can_reveal())
+            return false;
+        clear_key_pressed(KC_F9);
+        dm_solo_reveal = !dm_solo_reveal;
+        world_debug_fog_off = dm_solo_reveal;
+        wdb_fog_redraw();
+        return true;
+    }
     wdb_test_turn();
     wdb_fog_test();
     wdb_fog_tell_server();

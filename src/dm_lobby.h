@@ -23,7 +23,19 @@ struct DmRoster {
     char map[64];
     struct DmMember member[DmMaxRealms];
 };
+/* Optional display text. Independent of terrain, match rules and cache keys. */
+struct DmMapCredits {
+    char author[80], version[24], created[24], updated[24], date[24];
+    char description[384], description_es[384];
+};
+static inline int dm_has_credits(const struct DmMapCredits *c)
+{
+    return c->author[0] || c->version[0] || c->created[0] || c->updated[0] || c->date[0] ||
+           c->description[0] || c->description_es[0];
+}
 struct DmRoom {
+    struct DmMapCredits credits;
+    uint16_t map_locks;
     struct DmRoster roster;
     char map_key[64]; /* Host preference only, never sent to other players. */
     struct WorldGameRules rules;

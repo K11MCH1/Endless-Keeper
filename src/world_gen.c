@@ -410,6 +410,8 @@ struct WgWorld {
     int dm_realms;
     unsigned dm_humans;
     const struct DmBoard *dm_board;
+    int dm_marker_count;
+    struct { int x,y,kind; } dm_markers[DmMarkerLimit];
     const struct DmArena *dm_arena;
     struct WgOptions options;
     int defer_gem_end;

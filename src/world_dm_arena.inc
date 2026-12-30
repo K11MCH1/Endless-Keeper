@@ -54,6 +54,16 @@ void wg_dm_board(struct WgWorld *world, const struct DmBoard *board, const struc
     world->dm_board = board;
     world->dm_arena = arena;
     world->dm_humans = humans;
+    world->dm_marker_count = 0;
+    if (!board || !arena || board->inset) return;
+    for (int i = 0; i < board->side*board->side; ++i) {
+        if (!dm_marker(board->ground[i])) continue;
+        if (world->dm_marker_count == DmMarkerLimit) break;
+        const int j = world->dm_marker_count++;
+        world->dm_markers[j].x = START_X + arena->left + i%board->side;
+        world->dm_markers[j].y = START_Y + arena->top + i/board->side;
+        world->dm_markers[j].kind = board->ground[i];
+    }
 }
 
 /* A match has no Endless start layout, keeper candidates, seams or expanding regions. */
@@ -181,10 +191,26 @@ void wg_dm_generate(struct DmBoard *board, unsigned seed, enum DmResources resou
 
 /* Keep the whole 3x3 portal inside the rock rim on custom edge starts. */
 _Static_assert(START_X == DmHome && START_Y == DmHome, "Deathmatch origin must match the host Heart");
-static int dm_portal_direction(const struct WgWorld *w, int seat)
+static struct DmSpot dm_portal_offset(const struct WgWorld *w, int seat)
 {
     const struct DmArena *a = w->dm_arena;
-    return seat && (!w->dm_board || a->seats[seat].cx * WG_CHUNK + 8 < a->left + a->side) ? 1 : -1;
+    const struct DmBoard *b = w->dm_board;
+    const int x = a->seats[seat].cx * WG_CHUNK - a->left;
+    const int y = a->seats[seat].cy * WG_CHUNK - a->top;
+    /* Respect an authored 3x3 starting portal exactly six slabs from the Heart. */
+    if (b && !b->inset && x >= 7 && y >= 7 && x+7 < b->side && y+7 < b->side) {
+        static const struct DmSpot dirs[] = {{1,0},{0,1},{-1,0},{0,-1}};
+        for (int i = 0; i < 4; ++i) {
+            const int at = (y+6*dirs[i].cy)*b->side+x+6*dirs[i].cx;
+            if (b->ground[at] != WgS_Portal) continue;
+            int tiles = 0;
+            for (int v = -1; v <= 1; ++v)
+                for (int u = -1; u <= 1; ++u)
+                    tiles += b->ground[at+v*b->side+u] == WgS_Portal;
+            if (tiles == 9) return dirs[i];
+        }
+    }
+    return (struct DmSpot){seat && (!b || x+8 < a->side) ? 1 : -1,0};
 }
 
 /* The highest DM presets exceed the Endless sliders. Their unused INT16_MAX
@@ -238,10 +264,11 @@ static struct WgStructRef dm_base_ref(const struct WgWorld *w, int seat)
     ref.bbox_x2 = ref.heart_x + 6;
     ref.bbox_y1 = ref.heart_y - 6;
     ref.bbox_y2 = ref.heart_y + 6;
-    ref.portal_x = ref.heart_x + 6 * dm_portal_direction(w, seat);
-    ref.portal_y = ref.heart_y;
-    ref.gold_x = ref.heart_x - 5 * dm_portal_direction(w, seat);
-    ref.gold_y = ref.heart_y;
+    const struct DmSpot dir = dm_portal_offset(w,seat);
+    ref.portal_x = ref.heart_x + 6 * dir.cx;
+    ref.portal_y = ref.heart_y + 6 * dir.cy;
+    ref.gold_x = ref.heart_x - 5 * dir.cx;
+    ref.gold_y = ref.heart_y - 5 * dir.cy;
     ref.money = dm_start_resource(&w->options, WoMoney, enemy && !(w->dm_humans & (1u << seat)));
     ref.threat_radius = 48;
     ref.distance = enemy ? 2 * WG_CHUNK : 0; /* equal progression for every AI */
@@ -260,11 +287,15 @@ static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
     const int cx = (int)fdiv(x, WG_CHUNK);
     const int cy = (int)fdiv(y, WG_CHUNK);
     const int seat = dm_chunk_seat(w, cx, cy);
-    const int ground = w->dm_board ? w->dm_board->ground[(y - START_Y - arena->top) * arena->side +
+    int ground = w->dm_board ? w->dm_board->ground[(y - START_Y - arena->top) * arena->side +
         (x - START_X - arena->left)] : WgS_Earth;
+    if (dm_marker(ground)) ground = WgS_Path;
     if (seat < 0) return ground;
-    const int u = ((int)x - START_X - cx * WG_CHUNK) * -dm_portal_direction(w, seat);
-    const int v = ((int)y - START_Y - cy * WG_CHUNK) * -dm_portal_direction(w, seat);
+    const struct DmSpot dir = dm_portal_offset(w,seat);
+    const int dx = (int)x - START_X - cx * WG_CHUNK;
+    const int dy = (int)y - START_Y - cy * WG_CHUNK;
+    const int u = -dx*dir.cx - dy*dir.cy;
+    const int v = dx*dir.cy - dy*dir.cx;
     if (abs(u) <= 1 && abs(v) <= 1) return WgS_Heart;
     if (abs(u + 6) <= 1 && abs(v) <= 1) return WgS_Portal;
     /* Legacy duels lack a board. Authored maps never receive extra ore. */
@@ -286,6 +317,34 @@ void wg_dm_preview(const struct DmBoard *board, const struct DmArena *arena, int
             tiles[y*board->side+x] = dm_tile(&w,START_X+arena->left+x,START_Y+arena->top+y);
 }
 
+static const struct { char model[WG_NAME_LEN]; int level; } dm_post_types[] = {
+    [DmArcher-DmArcher] = {"ARCHER",2}, [DmBarbarian-DmArcher] = {"BARBARIAN",3},
+    [DmWizard-DmArcher] = {"WIZARD",4}, [DmKnight-DmArcher] = {"KNIGHT",4},
+    [DmChampion-DmArcher] = {"KNIGHT",7}, [DmChest-DmArcher] = {"GOLD_CHEST",0},
+    [DmTorch-DmArcher] = {"TORCH",0}, [DmStatue-DmArcher] = {"TEMPLE_STATUE",0},
+    [DmPillar-DmArcher] = {"ROCK_PILLAR",0}
+};
+
+/* After combat return to the nearest post of the same kind, independent
+ * of the current page window. No hero gates or respawn timers. */
+int wg_dm_guard_post(const struct WgWorld *w, const char *model, int x, int y, int *tx, int *ty)
+{
+    int best = 0;
+    if (!w || !model) return 0;
+    for (int i = 0; i < w->dm_marker_count; ++i) {
+        const int kind = w->dm_markers[i].kind;
+        if (!dm_post_types[kind-DmArcher].level || strcmp(model,dm_post_types[kind-DmArcher].model)) continue;
+        const int dx = w->dm_markers[i].x-x, dy = w->dm_markers[i].y-y;
+        const int d = dx*dx+dy*dy+1;
+        if (!best || d < best) {
+            best = d;
+            *tx = w->dm_markers[i].x;
+            *ty = w->dm_markers[i].y;
+        }
+    }
+    return best != 0;
+}
+
 static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *out)
 {
     static const int8_t spots[][2] = {
@@ -305,6 +364,20 @@ static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *o
         out->owners[i] = (slab != WgS_Portal && keeps_owner(slab)) ? owner : WgO_Neutral;
         out->biomes[i] = dm_biome(w->dm_board, w->seed);
     }
+    _Static_assert(DmMarkerLimit <= WG_MAX_CHUNK_THINGS, "Map markers must fit in a chunk");
+    for (int i = 0; i < w->dm_marker_count; ++i) {
+        const int x = w->dm_markers[i].x, y = w->dm_markers[i].y;
+        if (fdiv(x,WG_CHUNK) != cx || fdiv(y,WG_CHUNK) != cy) continue;
+        if (dm_tile(w,x,y) != WgS_Path) continue;
+        const int k = w->dm_markers[i].kind-DmArcher;
+        struct WgThing *t = &out->things[out->thing_count++];
+        t->is_creature = dm_post_types[k].level != 0;
+        t->owner = t->is_creature ? WgO_Heroes : WgO_Neutral;
+        t->level = dm_post_types[k].level;
+        memcpy(t->name,dm_post_types[k].model,sizeof(t->name));
+        t->x = x*3+1.5;
+        t->y = y*3+1.5;
+    }
     if (seat < 0) return 0;
     const struct WgStructRef ref = dm_base_ref(w, seat);
     out->structs[out->struct_count++] = ref;
@@ -315,7 +388,7 @@ static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *o
     const int count = dm_start_resource(&w->options, WoImps, enemy && !(w->dm_humans & (1u << seat)));
     const int ring = sizeof(spots) / sizeof(spots[0]);
     /* Spread additional workers over distinct subtiles of the same claimed ring. */
-    if (count > WG_MAX_CHUNK_THINGS || count > 3 * ring) return -1;
+    if (out->thing_count + count > WG_MAX_CHUNK_THINGS || count > 3 * ring) return -1;
     for (int i = 0; i < count; ++i) {
         const int tile = i % ring;
         const int offset = i < ring ? 0 : i < 2 * ring ? -1 : 1;

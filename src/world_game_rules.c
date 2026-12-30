@@ -288,6 +288,12 @@ void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabl
 void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
 {
     *rules = setup->rules.world;
+    /* Preserve the host's draft and saved defaults when switching maps. */
+    for (int event = 0; event < DmE_Count; ++event)
+        if (setup->map_locks & (1u << event)) dm_set_event(rules,event,false);
+    if (setup->map_locks & DmLockReveal) dm_set_resources_shown(rules,false);
+    if (setup->map_locks & DmLockFire) dm_set_general(rules,DmFriendlyFire,false);
+    if (setup->map_locks & DmLockAssist) dm_set_general(rules,DmAllowAssist,false);
     /* Old lobby preferences may still request unlimited seams and 10x yields. */
     world_game_rules_set_choice(rules, WgrR_Gold, wgr_info[WgrR_Gold].def);
     rules->reserved = DmDuelTag + (setup->opponents - 1) * DmProfiles + setup->style;

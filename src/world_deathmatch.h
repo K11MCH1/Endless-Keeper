@@ -25,6 +25,7 @@ struct DmRules {
 struct DmSetup {
     struct DmRules rules;
     unsigned seed;
+    uint16_t map_locks; /* Applied to the launch copy only. */
     int opponents;
     enum DmStyle style;
     uint8_t teams[DmMaxRealms]; /* zero means free for all */
@@ -46,6 +47,12 @@ const struct DmResearchInfo *dm_research_for(int kind, const char *name);
 
 enum DmEvent { DmE_DayNight, DmE_Quakes, DmE_Seasons, DmE_Raids, DmE_Sieges, DmE_Bosses, DmE_Wild, DmE_Alarms, DmE_Count };
 enum DmGeneralRule { DmFriendlyFire, DmAllowAssist, DmGeneralCount };
+/* The low bits use DmEvent indices. Maps may restrict, never enable, a rule. */
+enum DmMapLock {
+    DmLockReveal = 1 << DmE_Count,
+    DmLockFire = 1 << (DmE_Count+1),
+    DmLockAssist = 1 << (DmE_Count+2)
+};
 /* NULL selects the live, replicated rules. */
 TbBool dm_general_on(const struct WorldGameRules *rules, enum DmGeneralRule option);
 void dm_set_general(struct WorldGameRules *rules, enum DmGeneralRule option, TbBool enabled);

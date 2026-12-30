@@ -18,7 +18,7 @@ New participants start on separate teams. Choose the same team number to play to
 
 The Query panel uses the lobby colour and shade for each keeper's room and face icons, including repeated colours.
 
-Cheats are disabled in all Deathmatches, including private games against AI. Neither a host preference nor a server role can enable them. F9 cannot reveal the map. Show Resources and Portals still controls those tiles for all players.
+Press F9 to toggle full map visibility when playing alone against AI. If another human started the match, F9 stays locked even after they disconnect. All other cheats remain disabled regardless of host preferences or server roles. Show Resources and Portals still controls those tiles for all players.
 
 The preview uses the Full Map terrain colours and shows the opening layout before fog and moving units. Neutral portals stay on one colour of their usual cycle. Turning off **Show Resources and Portals** hides those features in the preview too. Changing a start or adding a keeper redraws the projected bases without reserving any unclaimed rings.
 
@@ -73,6 +73,34 @@ For a custom arena, place a file in the game's `multiplayer` directory or one di
 
 * A `.dmap` file is a square text grid, 4 to 13 characters per side. Each character represents a 16 × 16 slab chunk. Include between 2 and 16 Hearts. The examples include four starts on [The Crossing](../multiplayer/deathmatch/The%20Crossing.dmap) and 16 on [The Crucible](../multiplayer/deathmatch/The%20Crucible.dmap).
 * An unpacked KeeperFX `.slb` can supply a square terrain grid from 32 to 208 slabs per side. Store each slab as a little-endian 16-bit value. Deathmatch centres the map on a chunk grid and snaps the 3 × 3 Heart rooms to chunk centres. Two starts cannot share a chunk. Terrain includes rock, gold, dense gold, gems, path, earth, water, lava and portal slabs. Deathmatch supplies the dungeons, workers and economy. Custom scripts, units and room layouts are not imported.
+
+### Optional map details
+
+Place a UTF-8 `.lof` file beside a `.slb` or `.dmap` with the same base name. See [The Forgotten Temple.lof](../multiplayer/deathmatch/The%20Forgotten%20Temple.lof). The lobby reads `NAME_TEXT`, `AUTHOR`, `VERSION`, `CREATED` and `UPDATED`. Dates use YYYY-MM-DD. Add a one-line UTF-8 summary in `DESCRIPTION` and an optional Spanish translation in `DESCRIPTION_ES` (up to 383 bytes each). The card wraps the summary and falls back to the available language. A legacy `DATE` appears when neither specific date is available. The information button beside the title opens a card with only the supplied fields. Click outside to dismiss it. The host shares these details with guests automatically.
+
+### Optional map restrictions
+
+In a custom map's `.lof` file, use `DM_DISABLE = SEASONS, DAY_NIGHT` to turn off specific options. Supported names are `SEASONS`, `DAY_NIGHT`, `QUAKES`, `SHOW_RESOURCES`, `FRIENDLY_FIRE` and `COMPUTER_ASSIST`. Omit the line for normal lobby behaviour. A map can only disable options. The lobby shows a reason on each locked row and retains the host's preferences for the next map.
+
+### The Forgotten Temple
+
+[The Forgotten Temple](../multiplayer/deathmatch/The%20Forgotten%20Temple.slb) is a 208 × 208 arena with four rotationally symmetric starts. Each approach to the central temple has a fortified neutral portal, two archers, two barbarians and two gold chests. Each outer sector hides a two-chest vault. Seasons are disabled to keep portal conditions stable. The central sanctuary holds four more chests and permanent mines guarded by four knights, four wizards and a level seven champion. Guards patrol clear paths up to three slabs from their posts and return between rounds. They receive no reinforcements. Defeating them is optional. Heart and team victory rules still apply.
+
+For detailed `.slb` arenas in `multiplayer/deathmatch/`, a 3 × 3 portal centred six slabs north, east, south or west of a Heart sets the home portal position. The following individual slabs in that folder act as placement markers on walkable ground. Use at most 80 markers per map and keep them outside starting footprints. Players need a build that understands these markers.
+
+| Slab | Spawn |
+| --- | --- |
+| Guard post (53) | Archer, level 2 |
+| Barracks (40) | Barbarian, level 3 |
+| Library (18) | Wizard, level 4 |
+| Training (24) | Knight, level 4 |
+| Temple (32) | Knight, level 7 |
+| Treasury (16) | Unowned gold chest |
+| Torch dirt (3) | Lit torch |
+| Temple wall (33) | Temple statue |
+| Draped wall (4) | Stone pillar |
+
+### Compact map symbols
 
 | Character | Terrain |
 | --- | --- |

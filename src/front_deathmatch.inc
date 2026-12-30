@@ -26,6 +26,7 @@ static struct {
     TbBool dragging;
     float grip;
     char chat_rows_text[32][DmChatLen+24];
+    char description_rows[12][sizeof(dm_room.credits.description)];
     int slot_order[DmMaxRealms], popup_slot;
     enum DmMapType map_type;
     char seed[33];
@@ -89,6 +90,7 @@ static void dm_start_match(void)
 {
     if (!dm_can_start() || !dm_map_ready()) return;
     dm.setup.seed = dm_room.roster.seed;
+    dm.setup.map_locks = dm_room.map_locks;
     dm.setup.opponents = dm_room.roster.count-1;
     dm.setup.style = dm_room.roster.style;
     dm.setup.rules.world = dm_room.rules;
@@ -123,10 +125,10 @@ static const uint8_t *dm_colour(int index)
     return index < DmSeatBase ? dm_colors[index] : dm.swatches[index - DmSeatBase];
 }
 
-enum DmDrop { DropSlot = 1, DropColour, DropFaction, DropTeam, DropType, DropBiome, DropMaps, DropAI, DropBulk, DropOpenCount, DropAICount, DropEmptyCount, DropRuleset, DropResources };
+enum DmDrop { DropSlot = 1, DropColour, DropFaction, DropTeam, DropType, DropBiome, DropMaps, DropAI, DropBulk, DropOpenCount, DropAICount, DropEmptyCount, DropRuleset, DropResources, DropMapInfo };
 
 enum DmCellStyle { DmCell_Frame, DmCell_Line, DmCell_Row, DmCell_Own, DmCell_Header, DmCell_Choice, DmCell_Popup,
-    DmCell_Track, DmCell_Thumb, DmCell_Swatch = 16 };
+    DmCell_Track, DmCell_Thumb, DmCell_NewMap, DmCell_Info, DmCell_Swatch = 16 };
 
 #include "front_dm_options.inc"
 

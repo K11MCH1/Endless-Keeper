@@ -33,11 +33,20 @@ static inline int dm_is_match(unsigned tag)
 
 unsigned dm_live_profile(void);
 const struct DmArena *dm_arena(int realms);
+/* Explicit DM map markers travel in the immutable terrain snapshot.
+ * They resolve to ordinary path slabs before reaching the renderer. */
+enum DmMarker {
+    DmArcher = 64, DmBarbarian, DmWizard, DmKnight, DmChampion, DmChest,
+    DmTorch, DmStatue, DmPillar,
+    DmMarkerLimit = 80
+};
+static inline int dm_marker(int tile) { return tile >= DmArcher && tile <= DmPillar; }
 struct DmBoard {
     unsigned char side, count, biome, inset; /* first chunk offset inside the arena */
     unsigned char x[DmSeatLimit], y[DmSeatLimit]; /* chunk centres, map relative */
     unsigned char ground[DmMaxSide * DmMaxSide];
 };
+int wg_dm_guard_post(const struct WgWorld *world, const char *model, int x, int y, int *tx, int *ty);
 void wg_dm_preview(const struct DmBoard *board, const struct DmArena *arena, int realms, unsigned char *tiles);
 enum DmResources { DmMixed, DmGoldOnly, DmGemsOnly, DmResourcesCount };
 enum DmResources dm_resources(const struct WgOptions *options);

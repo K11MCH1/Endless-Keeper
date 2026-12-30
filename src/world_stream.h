@@ -233,6 +233,8 @@ int world_seat_players(const PlayerNumber **seats);
 TbBool world_view_slab(MapSlabCoord *slb_x, MapSlabCoord *slb_y);
 /** Where a user is looking (possessed creature or dungeon camera): game state, the same on every machine. */
 TbBool world_user_view_slab(int user, MapSlabCoord *slb_x, MapSlabCoord *slb_y);
+/* Replace an engine slab with the closest loaded matching guard post. */
+TbBool world_dm_guard_post(const struct Thing *guard, MapSlabCoord *x, MapSlabCoord *y);
 void world_slab_to_world(MapSlabCoord slb_x, MapSlabCoord slb_y, int64_t *wx, int64_t *wy);
 /** This machine's camera goes to a map position (the camera is local: nothing is loaded for it). */
 TbBool world_local_camera_to(MapCoord x, MapCoord y);

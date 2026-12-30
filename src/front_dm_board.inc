@@ -163,6 +163,9 @@ static void dm_action(int id)
     case FmI_DmResources: dm.dropdown = DropResources; break;
     case FmI_Biome: dm.dropdown = DropBiome; break;
     case FmI_MapType: dm.dropdown = DropType; break;
+    case FmI_DmInfo:
+        if (dm_has_credits(&dm_room.credits)) dm.dropdown = DropMapInfo;
+        break;
     case FmI_SelectMap:
         dm.map_count = dm_list_maps();
         dm.native_count = 0;
@@ -518,12 +521,39 @@ static void dm_cell_text(struct UiCanvas *c, float x, float y, float w, float h,
     } else cgf_text(ink == DmDisabled ? 3 : ink == 7 ? 2 : 1,x,y,w,h,align,px*1.24f,text);
 }
 
+static void dm_new_badge(struct UiCanvas *c, float x, float y, float w, float h, float px)
+{
+    /* Only the dot pulses. Keep the label steady and readable. */
+    const float pulse = .5f + .5f*cosf((SDL_GetTicks()%1600)*.003926991f);
+    const float radius = h*(.105f+.05f*pulse);
+    if (c) {
+        ui_fill_rrect(c,x,y,x+w,y+h,h*.45f,UIC(21,40,27,255),UIC(10,23,16,255),false);
+        const UiColour green = UIC(118,245,140,(int)(75+180*pulse));
+        ui_fill_rrect(c,x+h*.5f-radius,y+h*.5f-radius,x+h*.5f+radius,y+h*.5f+radius,radius,green,green,false);
+    } else {
+        dm_rect(NULL,x,y,x+w,y+h,6);
+        dm_disc(NULL,x+h*.5f,y+h*.5f,radius,pulse > .35f ? 12 : 6);
+    }
+    dm_cell_text(c,x+h*.85f,y,w-h*1.15f,h,px,1,7,world_text("New map"));
+}
+
 static void dm_cell(struct UiCanvas *c, const struct FmEl *e, float x, float y, int state)
 {
     float w = e->r.x1-e->r.x0, h = e->r.y1-e->r.y0;
     TbBool hot = state == UmS_Hot || state == UmS_Down;
     int ink = 8;
     const struct UmStyle st = {max(.4f,h/26),um_host_flat()};
+    if (e->style == DmCell_Info && e->kind == FmK_DmCell) {
+        const float r = min(w,h)*.44f;
+        dm_disc(c,x+w/2,y+h/2,r,hot ? 8 : 7);
+        dm_disc(c,x+w/2,y+h/2,r*.84f,6);
+        dm_cell_text(c,x,y,w,h,e->px,1,hot ? 8 : 7,"i");
+        return;
+    }
+    if (e->style == DmCell_NewMap && e->kind == FmK_DmCell) {
+        dm_new_badge(c,x,y,w,h,e->px);
+        return;
+    }
     if (e->id == FmI_Ready) {
         /* Both lines belong to a single button, including its press offset. */
         const struct UmStyle button = {e->px/21,st.flat};
@@ -631,7 +661,11 @@ static void dm_cell(struct UiCanvas *c, const struct FmEl *e, float x, float y, 
         if ((e->style == DmCell_Header && !e->id) || e->style == DmCell_Own) ink = 7;
         if (e->off && e->style == DmCell_Choice) ink = DmDisabled;
     }
-    if (e->text2) {
+    if (e->text2 && dm.dropdown == DropMaps && e->id >= FmI_Choice && e->id < FmI_ChoiceEnd) {
+        const float badge = 6*e->px;
+        dm_new_badge(c,x+w-badge,y+h*.175f,badge,h*.65f,e->px*.82f);
+        w -= badge+e->px*.5f;
+    } else if (e->text2) {
         /* Keep the counts in a separate column, including when a translated label has to shrink. */
         const float digits = roundf(e->px*1.55f);
         dm_cell_text(c,x+w-digits,y,digits,h,e->px,2,7,e->text2);
@@ -640,40 +674,46 @@ static void dm_cell(struct UiCanvas *c, const struct FmEl *e, float x, float y, 
     dm_cell_text(c,x,y,w,h,e->px,e->align,ink,e->text);
 }
 
-/* Wrap before laying out the history. Never split an encoded character or
- * shrink an entire message to fit a single line on a narrow phone. */
+/* Both callers supply a row large enough for the whole message. Keep
+ * complete UTF-8 characters together and prefer breaks between words. */
+static const char *dm_wrap_line(const char *s, char *row, size_t size, float width, float px)
+{
+    SDL_strlcpy(row,s,size);
+    const size_t len = strlen(row);
+    size_t end = len;
+    if (ui_text_width(UiF_Body,px,0,row) > width) {
+        size_t lo = 0, hi = len;
+        while (lo+1 < hi) {
+            size_t mid = (lo+hi)/2;
+            while (mid > lo && (s[mid]&0xc0) == 0x80) --mid;
+            if (mid == lo) break;
+            char c = row[mid]; row[mid] = 0;
+            if (ui_text_width(UiF_Body,px,0,row) <= width) lo = mid;
+            else hi = mid;
+            row[mid] = c;
+        }
+        end = max(1,lo);
+        while (end < len && (s[end]&0xc0) == 0x80) ++end;
+        for (size_t j = end; j > end/2; --j)
+            if (s[j] == ' ') { end = j; break; }
+        row[end] = 0;
+    }
+    s += end;
+    while (*s == ' ') ++s;
+    return s;
+}
+
 static int dm_wrap(int n, float width, float px)
 {
     int lines = 0;
     for (int i = max(0,n-DmLines); i < n; ++i) {
         const char *s = dm_room.chat[dm.tab_chat][i%DmLines];
-        while (*s) {
-            char *row = dm.chat_rows_text[lines++%32];
-            size_t len = strlen(s), end = len;
-            SDL_strlcpy(row,s,sizeof(dm.chat_rows_text[0]));
-            if (ui_text_width(UiF_Body,px,0,row) > width) {
-                size_t lo = 0, hi = len;
-                while (lo+1 < hi) {
-                    size_t mid = (lo+hi)/2;
-                    char c = row[mid]; row[mid] = 0;
-                    if (ui_text_width(UiF_Body,px,0,row) <= width) lo = mid;
-                    else hi = mid;
-                    row[mid] = c;
-                }
-                end = max(1,lo);
-                while (end > 1 && (s[end]&0xc0) == 0x80) --end;
-                for (size_t j = end; j > end/2; --j)
-                    if (s[j] == ' ') { end = j; break; }
-                row[end] = 0;
-            }
-            s += end;
-            while (*s == ' ') ++s;
-        }
+        while (*s)
+            s = dm_wrap_line(s,dm.chat_rows_text[lines++%32],sizeof(dm.chat_rows_text[0]),width,px);
     }
     return lines;
 }
 
-/* The keyboard overlay and the map column use the same pair of controls. */
 static void dm_seed_controls(struct FmPage *p, float x, float y, float width, float height, float u)
 {
     const float split = x + width*.6f;
@@ -825,7 +865,11 @@ static void dm_layout(struct FmPage *p)
     const float settings = inner+preview+caption;
     const char *caption_text = custom ? r->map : dm.size;
     if (seeded && host && *dm.seed && !dm_seed_value()) caption_text = world_text("Enter a number from 1 to 99999999");
-    ADD(FmK_Note,0,mapx+pad,inner+preview,controls,caption,12,caption_text);
+    const float badge = custom && !strcmp(r->map,"The Forgotten Temple") ? 73 : 0;
+    const float info_w = custom && dm_has_credits(&dm_room.credits) ? caption : 0;
+    ADD(FmK_Note,0,mapx+pad,inner+preview,controls-badge-info_w,caption,12,caption_text);
+    if (info_w) CELL(FmI_DmInfo,mapx+pad+controls-badge-info_w,inner+preview,info_w,caption,13,"i",DmCell_Info);
+    if (badge) CELL(0,mapx+pad+controls-badge,inner+preview+3,badge,caption-6,10,world_text("New map"),DmCell_NewMap);
     const float field_h = min(bar*1.35f,(actions-settings-(fields+1)*space)/fields);
     const float step = (actions-settings+field_h)/(fields+1);
     const float labelw = controls*.36f, fieldx = mapx+pad+labelw+space;
@@ -964,6 +1008,48 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
         break;
     case DropBiome: for (int i = 0; i <= WgB_COUNT; ++i) items[count++] = dm_biome_label(i); anchor = FmI_Biome; break;
     case DropAI: for (int i = 0; i < 3; ++i) items[count++] = dm_role(i); anchor = FmI_DmRole; break;
+    case DropMapInfo: {
+        const struct FmEl *button = fm_find(p,FmI_DmInfo);
+        if (!button) { dm.dropdown = 0; return; }
+        const struct DmMapCredits *c = &dm_room.credits;
+        const char *labels[] = {"Author","Version","Created","Updated","Date"};
+        const char *values[] = {c->author,c->version,c->created,c->updated,c->date};
+        for (size_t i = 0; i < SDL_arraysize(values); ++i) count += values[i][0] != 0;
+        const char *description = install_info.lang_id == Lang_Spanish && c->description_es[0] ?
+            c->description_es : c->description;
+        if (!*description) description = c->description_es;
+        const float w = *description ? 316 : 254, line = 23, leading = 16;
+        int rows = 0;
+        while (*description && rows < (int)SDL_arraysize(dm.description_rows)) {
+            char *row = dm.description_rows[rows++];
+            if (rows == (int)SDL_arraysize(dm.description_rows)) {
+                SDL_strlcpy(row,description,sizeof(dm.description_rows[0]));
+                break;
+            }
+            description = dm_wrap_line(description,row,sizeof(dm.description_rows[0]),(w-2*pad-6)*u,11*u);
+        }
+        const float h = 2*pad+line*(count+1)+space+(rows ? rows*leading+2*space : 0);
+        const float l = width-w-pad, t = max(0.f,(button->r.y0-y)/u-h-space);
+        p->first_input = p->n;
+        dm.list = (struct DmList){0};
+        CELL(0,l,t,w,h,0,NULL,DmCell_Popup);
+        ADD(FmK_Heading,0,l+pad,t+pad,w-2*pad,line,14,r->map);
+        CELL(0,l+pad,t+pad+line,w-2*pad,1,0,NULL,DmCell_Line);
+        float top = t+pad+line+space;
+        for (size_t i = 0; i < SDL_arraysize(values); ++i) {
+            if (!values[i][0]) continue;
+            ADD(FmK_Note,0,l+pad,top,86,line,11,world_text(labels[i]))->align = 0;
+            ADD(FmK_Label,0,l+pad+90,top,w-2*pad-90,line,12,values[i])->align = 2;
+            top += line;
+        }
+        if (rows) {
+            if (count) CELL(0,l+pad,top+space,w-2*pad,1,0,NULL,DmCell_Line);
+            top += 2*space;
+            for (int i = 0; i < rows; ++i)
+                ADD(FmK_Label,0,l+pad+3,top+i*leading,w-2*pad-6,leading,11,dm.description_rows[i])->align = 0;
+        }
+        return;
+    }
     case DropMaps: {
         /* Keep the preview visible and use the height above the bottom buttons. */
         const struct FmEl *button = fm_find(p,FmI_SelectMap);
@@ -992,8 +1078,13 @@ static void dm_dropdown_layout(struct FmPage *p, struct FmBox box)
             const struct DmMapInfo *info = dm_map_info(index);
             snprintf(dm.map_rows[i],sizeof(dm.map_rows[i]),"%s    %d x %d    %s %d",
                 info->title,info->side,info->side,world_text("Players"),info->players);
-            struct FmEl *option = ADD(FmK_DmCell,FmI_Choice+i,l+pad,top+i*(row+gap),
-                w-2*pad-(count > visible ? 18 : 0),row,12,dm.map_rows[i]);
+            const float row_width = w-2*pad-(count > visible ? 18 : 0);
+            const float row_y = top+i*(row+gap);
+            const TbBool featured = info->category == DmCatalogDeathmatch && !strcmp(info->title,"The Forgotten Temple");
+            struct FmEl *option = ADD(FmK_DmCell,FmI_Choice+i,l+pad,row_y,row_width,row,12,dm.map_rows[i]);
+            if (featured && info->players >= r->count) {
+                option->text2 = world_text("New map");
+            }
             option->off = info->players < r->count;
             option->style = !option->off && !strcmp(dm_room.map_key,dm_map_key(index)) ? DmCell_Own : DmCell_Choice;
             option->align = 0;

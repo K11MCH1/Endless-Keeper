@@ -209,6 +209,28 @@ static void test_bounded_boards(void)
     assert(preview[8*64+50] == WgS_Portal && preview[56*64+30] == WgS_Portal);
     assert(preview[8*64+61] == WgS_Earth && preview[56*64+19] == WgS_DenseGold);
     assert(preview[8*64+8] == WgS_Path && custom.ground[8*64+56] == WgS_Path);
+
+    /* A vertical home portal replaces the fallback. Posts stay on ordinary
+       floor in the preview and spawn only in their own world chunk. */
+    for (int y = 13; y <= 15; ++y)
+        for (int x = 55; x <= 57; ++x)
+            custom.ground[y*64+x] = WgS_Portal;
+    custom.ground[34*64+32] = DmChampion;
+    custom.ground[34*64+33] = DmChest;
+    wg_dm_preview(&custom,&launch,2,preview);
+    assert(preview[14*64+56] == WgS_Portal && preview[8*64+50] != WgS_Portal);
+    assert(preview[34*64+32] == WgS_Path && preview[34*64+33] == WgS_Path);
+    struct WgWorld *w = wg_dm_world(42,WG_GENERATOR_LATEST,NULL,2);
+    assert(w);
+    wg_dm_board(w,&custom,&launch,1);
+    struct WgChunk ch;
+    assert(wg_generate_chunk(w,-1,2,&ch) == 0 && ch.thing_count == 2);
+    assert(ch.things[0].owner == WgO_Heroes && ch.things[0].level == 7);
+    assert(!strcmp(ch.things[0].name,"KNIGHT") && !strcmp(ch.things[1].name,"GOLD_CHEST"));
+    assert(ch.things[1].owner == WgO_Neutral && !ch.things[1].is_creature);
+    int tx, ty;
+    assert(wg_dm_guard_post(w,"KNIGHT",-13,33,&tx,&ty) && tx == -16 && ty == 34);
+    wg_world_destroy(w);
 }
 
 int main(void)
@@ -286,6 +308,23 @@ int main(void)
         const struct WgrItemInfo *it = world_game_rules_item_info(k);
         if (it->kind == WgrI_Door || it->kind == WgrI_Trap)
             assert(!world_game_rules_item_on_in(&no_ws, k));
+    }
+    /* Map restrictions apply to the launch copy, never to saved preferences. */
+    {
+        struct DmSetup lobby = setup;
+        struct WorldGameRules match;
+        dm_set_classic(&lobby.rules.world,false);
+        dm_set_event(&lobby.rules.world,DmE_Seasons,true);
+        dm_set_general(&lobby.rules.world,DmFriendlyFire,true);
+        dm_set_resources_shown(&lobby.rules.world,true);
+        lobby.map_locks = (1u << DmE_Seasons) | DmLockReveal | DmLockFire;
+        dm_match_rules(&lobby,&match);
+        assert(!dm_event_on(&match,DmE_Seasons) && !dm_resources_shown(&match));
+        assert(!dm_general_on(&match,DmFriendlyFire));
+        lobby.map_locks = 0;
+        dm_match_rules(&lobby,&match);
+        assert(dm_event_on(&match,DmE_Seasons) && dm_resources_shown(&match));
+        assert(dm_general_on(&match,DmFriendlyFire));
     }
     for (int ev = 0; ev < DmE_Count; ++ev)
     {

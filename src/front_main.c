@@ -118,12 +118,12 @@ enum FmId {
     FmI_Deathmatch = 157, FmI_DmSeed, FmI_DmGenerate, /* Multiplayer */
     FmI_Slot = 161, FmI_Pin = FmI_Slot+4*DmMaxRealms,
     FmI_Choice = 20, /* The popup needs its own range below FmI_Row0. */
-    FmI_Chat = 119, FmI_ChoiceEnd = FmI_Choice+DmMaxRealms+1, FmI_DmNative = 245, FmI_DmClassic, FmI_DmResources, FmI_DmBulk,
+    FmI_Chat = 119, FmI_ChoiceEnd = FmI_Choice+DmMaxRealms+1, FmI_DmInfo = 244, FmI_DmNative, FmI_DmClassic, FmI_DmResources, FmI_DmBulk,
     FmI_General, FmI_TeamChat, FmI_Send, FmI_Ready, FmI_MapType, FmI_SelectMap, FmI_Biome,
 };
 #define FM_ROWS 8
 #define FM_IDS 256
-_Static_assert(FmI_ChoiceEnd <= FmI_Row0 && FmI_Pin+DmMaxRealms <= FmI_DmNative && FmI_Biome < FM_IDS,
+_Static_assert(FmI_ChoiceEnd <= FmI_Row0 && FmI_Pin+DmMaxRealms <= FmI_DmInfo && FmI_Biome < FM_IDS,
     "Deathmatch button ranges overlap");
 
 enum FmPageKind { FmP_None = 0, FmP_Main, FmP_Worlds, FmP_Create, FmP_Multi };
@@ -2438,7 +2438,7 @@ static struct GuiButtonInit fm_create_buttons[] = {
 #define DM_ROW(n) DM_FOUR(FmI_Slot+4*(n)), DM_CONTROL(FmI_Pin+(n)), DM_CONTROL(FmI_Choice+(n))
   DM_ROW(0), DM_ROW(1), DM_ROW(2), DM_ROW(3), DM_ROW(4), DM_ROW(5), DM_ROW(6),
   DM_ROW(7), DM_ROW(8), DM_ROW(9), DM_ROW(10), DM_ROW(11), DM_ROW(12), DM_ROW(13), DM_ROW(14), DM_ROW(15),
-  DM_CONTROL(FmI_DmNative), DM_CONTROL(FmI_DmClassic),
+  DM_CONTROL(FmI_DmInfo), DM_CONTROL(FmI_DmNative), DM_CONTROL(FmI_DmClassic),
   DM_CONTROL(FmI_Choice+DmMaxRealms), DM_CONTROL(FmI_DmBulk), DM_CONTROL(FmI_General), DM_CONTROL(FmI_TeamChat), DM_CONTROL(FmI_Send),
   DM_CONTROL(FmI_Ready), DM_CONTROL(FmI_MapType), DM_CONTROL(FmI_SelectMap), DM_CONTROL(FmI_Biome), DM_CONTROL(FmI_DmResources),
 #define DM_ENTRY(id, field) { LbBtnT_EditBox, -3, 0, 0, fm_input_done, NULL, frontend_over_button, id, 999, 100, 999, 100, 300, 28, fm_draw, 0, GUIStr_Empty, 0, {.str = field}, sizeof(field) - 1, fm_place }

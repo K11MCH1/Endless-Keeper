@@ -55,7 +55,8 @@
 #include "world_stream.h"
 #include "world_undead.h"
 #include "world_wild.h"
-#include "world_stream.h"
+#include "world_deathmatch.h"
+#include "player_instances.h"
 #include "world_crowns.h"
 #include "post_inc.h"
 
@@ -943,6 +944,45 @@ TbBool good_creature_setup_task_in_dungeon(struct Thing *creatng, PlayerNumber t
     }
 }
 
+/* Keep each walk tied to the original post. A free-running patrol_here()
+ * would choose its next centre from the end of the previous patrol. */
+static void dm_patrol_post(struct Thing *guard, struct CreatureControl *cc)
+{
+    if (cc->wait_to_turn > get_gameturn()) return;
+    cc->wait_to_turn = get_gameturn()+6+THING_RANDOM(guard,7);
+    const int x = subtile_slab(guard->mappos.x.stl.num);
+    const int y = subtile_slab(guard->mappos.y.stl.num);
+    MapSlabCoord sx = x, sy = y;
+    if (!world_dm_guard_post(guard,&sx,&sy)) return;
+    if (sx != x || sy != y) {
+        if (setup_person_move_to_position(guard,slab_subtile_center(sx),slab_subtile_center(sy),NavRtF_Default))
+            guard->continue_state = CrSt_GoodDoingNothing;
+        return;
+    }
+
+    /* Walk one clear lane, then come home. Reject a lane as soon as it
+     * crosses another sentry's territory, a wall, liquid or claimed ground. */
+    static const int dirs[4][2] = {{1,0},{0,1},{-1,0},{0,-1}};
+    const int first = THING_RANDOM(guard,4);
+    const int reach = 2+THING_RANDOM(guard,2);
+    for (int i = 0; i < 4; ++i) {
+        const int *dir = dirs[(first+i)%4];
+        int steps = 0;
+        for (int d = 1; d <= reach; ++d) {
+            MapSlabCoord tx = x+d*dir[0], ty = y+d*dir[1];
+            if (tx < 1 || ty < 1 || tx >= game.map_tiles_x-1 || ty >= game.map_tiles_y-1 ||
+                !world_slab_loaded(tx,ty) || get_slabmap_block(tx,ty)->kind != SlbT_PATH ||
+                !world_dm_guard_post(guard,&tx,&ty) || tx != x || ty != y) break;
+            steps = d;
+        }
+        if (steps && setup_person_move_to_position(guard,slab_subtile_center(x+steps*dir[0]),
+                slab_subtile_center(y+steps*dir[1]),NavRtF_Default)) {
+            guard->continue_state = CrSt_GoodDoingNothing;
+            return;
+        }
+    }
+}
+
 short good_doing_nothing(struct Thing *creatng)
 {
     SYNCDBG(18,"Starting");
@@ -964,6 +1004,13 @@ short good_doing_nothing(struct Thing *creatng)
     // Respect the idle time - just wander around some time
     int32_t nturns = get_gameturn() - cctrl->idle.start_gameturn;
     if (nturns <= 1) {
+        return 1;
+    }
+    /* DM sentries use ordinary sight/combat, but never choose a dungeon to raid. */
+    if (creatng->owner == PLAYER_GOOD && cctrl->party.original_objective == CHeroTsk_DefendSpawn && dm_match_active()) {
+        cctrl->party.target_plyr_idx = -1;
+        cctrl->party.objective = CHeroTsk_DefendSpawn;
+        dm_patrol_post(creatng,cctrl);
         return 1;
     }
     // Do some wandering also if can't find any task to do
