@@ -180,7 +180,7 @@ static int fh_friend_count;
 static int fh_collect_friends(PlayerNumber *out, int cap)
 {
     const PlayerNumber me = my_player_number;
-    if (!world_mode_active() || (me < 0) || (me >= PLAYERS_MAX))
+    if (!world_endless_active() || (me < 0) || (me >= PLAYERS_MAX))
         return 0;
     int n = 0;
     for (PlayerNumber p = 0; (p < PLAYERS_MAX) && (n < cap); p++)
@@ -301,7 +301,7 @@ void world_friend_hearts_local_turn(void)
 void world_friend_hearts_draw(TbBool hidden)
 {
     fh_strip_box[2] = 0;
-    if (hidden || !world_mode_active())
+    if (hidden || !world_endless_active())
         return;
     fh_friend_count = fh_collect_friends(fh_friends, PLAYERS_MAX);
     if (fh_friend_count <= 0)
@@ -343,12 +343,12 @@ void world_friend_hearts_reset(void)
 
 TbBool world_social_screen_open(void)
 {
-    return ss.open && world_mode_active() && !netstate_dedicated();
+    return ss.open && world_endless_active() && !netstate_dedicated();
 }
 
 void world_social_screen_show(void)
 {
-    if (!world_mode_active() || netstate_dedicated())
+    if (!world_endless_active() || netstate_dedicated())
         return;
     if (world_keeper_panel_open())
         world_keeper_panel_close();
@@ -2114,7 +2114,7 @@ static PlayerNumber ss_coop_host(void)
 {
     if (ss.coop_preview) return 0;
     const PlayerNumber me = my_player_number;
-    if (!world_mode_active() || netstate_dedicated() || me < 0 || me >= PLAYERS_COUNT ||
+    if (!world_endless_active() || netstate_dedicated() || me < 0 || me >= PLAYERS_COUNT ||
         get_local_view_type() != PVT_DungeonTop || world_trade_ui_open() || world_keeper_panel_open())
         return PLAYER_NONE;
     const struct WorldSocial *ws = world_social_state();

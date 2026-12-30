@@ -65,6 +65,7 @@
 #include "world_misdeeds.h"
 #include "world_boss.h"
 #include "world_pentagram_hooks.h"
+#include "world_deathmatch.h"
 #include "world_undead.h"
 #include "world_vault.h"
 #include "post_inc.h"
@@ -1241,9 +1242,16 @@ static TngUpdateRet object_update_dungeon_heart(struct Thing *heartng)
         dungeon = get_players_num_dungeon(heartng->owner);
     }
 
-    if ((heartng->health > 0) && (game.conf.rules[heartng->owner].gameplay.dungeon_heart_heal_time != 0))
+    const TbBool dm_heart = dm_match_active() && !dungeon_invalid(dungeon);
+    if (heartng->health > 0 && (dm_heart || game.conf.rules[heartng->owner].gameplay.dungeon_heart_heal_time != 0))
     {
-        if ((get_gameturn() % game.conf.rules[heartng->owner].gameplay.dungeon_heart_heal_time) == 0)
+        if (dm_heart)
+        {
+            if (heartng->active_state != ObSt_BeingDestroyed && dungeon->heart_destroy_state == 0)
+                heartng->health = dm_heart_regen(heartng->health, get_thing_max_health(heartng),
+                    get_gameturn(), heartng->last_turn_damaged);
+        }
+        else if ((get_gameturn() % game.conf.rules[heartng->owner].gameplay.dungeon_heart_heal_time) == 0)
         {
             heartng->health += game.conf.rules[heartng->owner].gameplay.dungeon_heart_heal_health;
             if (heartng->health < 0)

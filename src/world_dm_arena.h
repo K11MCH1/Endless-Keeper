@@ -3,6 +3,11 @@
 #define WORLD_DM_ARENA_H
 
 struct WgWorld;
+struct WgOptions;
+enum { DmStartChoices = 6 };
+int dm_start_choice(int setting, int index);
+void dm_set_start_choice(struct WgOptions *options, int setting, int index);
+int dm_start_resource(const struct WgOptions *options, int setting, int computer);
 enum { DmArenaSide = 64, DmDuelTag = 0xd1, DmProfiles = 3, DmSeatLimit = 8 };
 struct DmSpot { int cx, cy; };
 struct DmArena {

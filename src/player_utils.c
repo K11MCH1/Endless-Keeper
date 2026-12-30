@@ -62,6 +62,7 @@
 #include "packets.h"
 #include "net_game.h"
 #include "world_pages.h"
+#include "world_deathmatch.h"
 #include "net_state.h"
 #include "world_workshop.h"
 #include "world_keeper_ai.h"
@@ -648,6 +649,9 @@ TbBool map_position_initially_explored_for_player(PlayerNumber plyr_idx, MapSlab
     // All Rocks are visible
     if (slb->kind == SlbT_ROCK) {
         return true;
+    }
+    if (dm_match_active()) {
+        return false;
     }
     // Neutral entrances are visible
     struct Room* room = room_get(slb->room_index);

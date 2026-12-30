@@ -1,14 +1,15 @@
 #include "world_deathmatch.h"
 
-enum { FmI_DM = 109, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmColours, FmI_DmStart,
+enum { FmI_DM = 119, FmI_DmLess, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmColours, FmI_DmStart,
     FmI_DmOptions, FmI_DmApply, FmI_DmCancel, FmI_DmAll, FmI_DmNone, FmI_DmReset, FmI_DmPrev, FmI_DmNext,
-    FmI_DmTab, FmI_DmRow = FmI_DmTab + 6, FmI_DmEnd = FmI_DmRow + 14 };
+    FmI_DmTab, FmI_DmRow = FmI_DmTab + 7, FmI_DmEnd = FmI_DmRow + 14 };
 enum { DmRows = FmI_DmEnd - FmI_DmRow, DmTabs = FmI_DmRow - FmI_DmTab };
-_Static_assert(FmI_DmEnd <= FM_IDS, "DM controls exceed frontend ID table");
+_Static_assert((int)FmI_DmEnd <= (int)FmI_DmMod && (int)FmI_DmHomeBack < (int)FM_IDS, "DM controls overlap the home IDs");
 /* The lobby owns its setup independently of the Create World draft. */
 enum { DmGrid = DmArenaSide };
 static struct {
     int open;
+    int home;
     struct DmSetup setup;
     char roster[80], seed_label[64], scale[48];
     unsigned char terrain[DmGrid][DmGrid];
@@ -18,6 +19,7 @@ static struct {
     int tab, page;
     struct WorldGameRules draft;
     char summary[64];
+    char amounts[2][DmStartChoices][12], computer[2][64];
     int icons[DmRows];
 } dm;
 
@@ -39,10 +41,28 @@ static void dm_shuffle_colours(void)
         dm_preview_colour(i, dm.setup.colour_seed, dm.setup.colours[i]);
 }
 
+static void dm_open_home(void)
+{
+    dm.home = 1;
+    dm.open = 0;
+    dm.editing = 0;
+    fm_create_back = FeSt_MAIN_MENU;
+    frontend_set_state(FeSt_SP_CREATE);
+}
+
+static void dm_close_home(void)
+{
+    dm.home = 0;
+    dm.open = 0;
+    dm.editing = 0;
+    frontend_set_state(FeSt_MAIN_MENU);
+}
+
 static void dm_action(int id)
 {
     switch (id) {
     case FmI_DM:
+    case FmI_DmSingle:
         dm.editing = false;
         if (!dm.setup.seed)
             dm_setup_defaults(&dm.setup);
@@ -52,7 +72,7 @@ static void dm_action(int id)
     case FmI_DmColours:
         dm_shuffle_colours();
         break;
-    case FmI_DmBack: dm.open = 0; break;
+    case FmI_DmBack: dm.open = 0; dm.editing = 0; break;
     case FmI_DmLess: if (dm.setup.opponents > 1) --dm.setup.opponents; break;
     case FmI_DmMore: if (dm.setup.opponents < DmMaxAI) ++dm.setup.opponents; break;
     case FmI_DmRole: dm.setup.style = (dm.setup.style + 1) % DmS_Count; break;
@@ -123,6 +143,28 @@ static const uint8_t *dm_colour(int index)
 }
 
 #include "front_dm_options.inc"
+
+/* Main menu's DeathMatch MOD: Singleplayer opens the existing lobby; Multiplayer waits. */
+static void dm_home_layout(struct FmPage *p, float b)
+{
+    const float head = 34.0f, bh = 30.0f;
+    const float ch = head + 10.0f + bh + 8.0f + bh + 18.0f + bh;
+    struct FmBox c;
+    const float u = fm_column(&c, b, 300.0f, ch);
+    p->u = u * (2.0f / 3.0f);
+    float y = c.y0;
+    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, "DeathMatch MOD");
+    y += (head + 10.0f) * u;
+    struct FmEl *e = fm_add(p, FmK_Button, FmI_DmSingle, c.x0, y, c.x1, y + bh * u, 14.0f * u, dm_text("Singleplayer", "Un jugador"));
+    if (e != NULL)
+        e->off = builtin_server_starting();
+    y += (bh + 8.0f) * u;
+    e = fm_add(p, FmK_Button, FmI_DmMulti, c.x0, y, c.x1, y + bh * u, 14.0f * u, dm_text("Multiplayer", "Multijugador"));
+    if (e != NULL)
+        e->off = true;
+    y += (bh + 18.0f) * u;
+    fm_add(p, FmK_Button, FmI_DmHomeBack, c.x0, y, c.x1, y + bh * u, 14.0f * u, dm_text("Back", "Volver"));
+}
 
 /* The same layout feeds the classic and modern frontends. */
 static void dm_layout(struct FmPage *p, float b)

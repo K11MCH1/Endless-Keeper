@@ -423,7 +423,7 @@ int world_social_ping_ms(const struct WorldSocialSeat *s)
 
 void world_social_turn(void)
 {
-    if (!world_mode_active() || netstate_is_client() || ((game.play_gameturn % 20) != 7)) /* mp: server */
+    if (!world_endless_active() || netstate_is_client() || ((game.play_gameturn % 20) != 7)) /* mp: server */
         return;
     WS.now = (uint32_t)time(NULL);
     PlayerNumber keepers[PLAYERS_MAX];
@@ -600,7 +600,7 @@ static void ws_unfriend(PlayerNumber a, PlayerNumber b)
 
 void world_social_packet(PlayerNumber p, int what, long target)
 {
-    if (!world_mode_active() || netstate_is_client()) /* mp: server */
+    if (!world_endless_active() || netstate_is_client()) /* mp: server */
         return;
     struct WorldSocialSeat *s = ws_seat(p);
     if ((s == NULL) || (p >= PLAYERS_COUNT) || (s->kind != WSoK_Human))
@@ -697,7 +697,7 @@ void world_social_seat_freed(PlayerNumber p)
 
 TbBool world_social_is_event(const struct Event *event)
 {
-    return (event != NULL) && (event->kind == EvKind_Information) && world_mode_active() &&
+    return (event != NULL) && (event->kind == EvKind_Information) && world_endless_active() &&
         (((uint32_t)event->target & WS_EVENT_MASK) == WS_EVENT_BASE);
 }
 

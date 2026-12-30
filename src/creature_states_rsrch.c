@@ -40,6 +40,7 @@
 #include "gui_soundmsgs.h"
 #include "game_legacy.h"
 #include "world_progress.h"
+#include "world_deathmatch.h"
 #include "world_caretaker.h"
 #include "world_misdeeds.h"
 #include "world_workshop.h"
@@ -104,6 +105,9 @@ int get_next_research_item(const struct Dungeon *dungeon)
 {
     if (dungeon->research_num == 0)
         return -1;
+    if (dungeon->dm_research_priority > 0 && dungeon->dm_research_priority <= dungeon->research_num &&
+        dm_match_active() && research_needed(&dungeon->research[dungeon->dm_research_priority - 1], dungeon))
+        return dungeon->dm_research_priority - 1;
     for (long resnum = 0; resnum < dungeon->research_num; resnum++)
     {
         const struct ResearchVal* rsrchval = &dungeon->research[resnum];
@@ -134,6 +138,20 @@ int get_next_research_item(const struct Dungeon *dungeon)
             break;
         case RsCat_Creature:
             if (dungeon->creature_allowed[rsrchval->rkind] == 0)
+            {
+                return resnum;
+            }
+            break;
+        case RsCat_Trap:
+            if (dm_match_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
+                ((dungeon->mnfct_info.trap_build_flags[rsrchval->rkind] & MnfBldF_Manufacturable) == 0))
+            {
+                return resnum;
+            }
+            break;
+        case RsCat_Door:
+            if (dm_match_active() && (rsrchval->rkind > 0) && (rsrchval->rkind < TRAPDOOR_TYPES_MAX) &&
+                ((dungeon->mnfct_info.door_build_flags[rsrchval->rkind] & MnfBldF_Manufacturable) == 0))
             {
                 return resnum;
             }
@@ -173,7 +191,8 @@ TbBool has_new_rooms_to_research(const struct Dungeon *dungeon)
 struct ResearchVal *get_players_current_research_val(PlayerNumber plyr_idx)
 {
     struct Dungeon* dungeon = get_dungeon(plyr_idx);
-    if ((dungeon->current_research_idx < 0) || (dungeon->current_research_idx >= DUNGEON_RESEARCH_COUNT))
+    if ((dungeon->current_research_idx < 0) || (dungeon->current_research_idx >= DUNGEON_RESEARCH_COUNT) ||
+        (dm_match_active() && dungeon->current_research_idx >= dungeon->research_num))
         return NULL;
     return &dungeon->research[dungeon->current_research_idx];
 }
@@ -233,6 +252,8 @@ CrCheckRet process_research_function(struct Thing *creatng)
     SYNCDBG(19,"The %s index %d produced %d research points",thing_model_name(creatng),(int)creatng->index,(int)work_value);
     if (world_caretaker_active(creatng->owner))
         return CrCkRet_Available; /* endless worlds: the Library is paused while the caretaker keeps the dungeon */
+    if (dm_match_active() && !world_dm_research_is_paid(creatng->owner))
+        return CrCkRet_Available; /* Deathmatch: no progress until the research's gold is paid */
     dungeon->total_research_points += work_value;
     dungeon->research_progress += work_value;
     return CrCkRet_Available;

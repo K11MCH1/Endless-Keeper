@@ -2400,7 +2400,7 @@ static TbBool book_start_step(struct BookStart *b)
 /** Is a start's answer known (or never needed: no research books in this world)? */
 static TbBool book_start_ready(int64_t xs, int64_t ys)
 {
-    if (!world_progress_active() || (world_progress_book_model() <= 0))
+    if (!world_progress_books_active() || (world_progress_book_model() <= 0))
         return true;
     for (int i = book_start_n - 1; i >= 0; i--)
         if ((book_starts[i].xs == xs) && (book_starts[i].ys == ys))
@@ -2454,7 +2454,7 @@ static TbBool book_floor(SlabKind kind)
 static void place_books(const struct WgChunk *ch, int32_t cx, int32_t cy, struct WorldChunkData *cd)
 {
     const ThingModel model = world_progress_book_model();
-    if (!world_progress_active() || (model <= 0))
+    if (!world_progress_books_active() || (model <= 0))
         return;
     for (int s = 0; s < ch->struct_count; s++)
     {
@@ -4785,6 +4785,29 @@ static void bind_hearts(void)
     }
 }
 
+/* Only reveal this computer's own starting page. Its mined resource remains neutral. */
+static void dm_explore_keeper_start(PlayerNumber p, const struct Thing *heart)
+{
+    const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num);
+    const MapSlabCoord hy = subtile_slab(heart->mappos.y.stl.num);
+    int gems = 0, portal = 0;
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -5; dx <= 7; ++dx)
+        {
+            const MapSlabCoord x = hx + dx, y = hy + dy;
+            const struct SlabMap *slb = get_slabmap_block(x, y);
+            if (slabmap_block_invalid(slb)) continue;
+            if (slb->kind == SlbT_GEMS)
+                ++gems;
+            else if (slabmap_owner(slb) != p)
+                continue;
+            else if (slb->kind == SlbT_ENTRANCE)
+                ++portal;
+            set_slab_explored(p, x, y);
+        }
+    SYNCLOG("Deathmatch: computer %d starts with %d portal slabs and %d exposed gems", (int)p, portal, gems);
+}
+
 static void setup_keepers(void)
 {
     for (int k = 0; k < W.keeper_count; k++)
@@ -4816,6 +4839,7 @@ static void setup_keepers(void)
         }
         game.conf.rules[p].gameplay.heart_required = 1;
         wk->set_up = 1;
+        if (dm_match_active()) dm_explore_keeper_start(p, heartng);
         world_crown_bind(p, wk->heart_x, wk->heart_y);
         world_keeper_ai_slot_taken(p, k); /* its Pentagram XP and web (2026-12-01) */
         if (undead_keeper(p))
@@ -6916,7 +6940,7 @@ static void cm_do_queued(uint32_t now, int *loaded, int *ngone)
 static void world_books_ahead(void)
 {
     static int cursor, cursor_stamps = -1;
-    if ((W.gen == NULL) || !world_progress_active() || (world_progress_book_model() <= 0))
+    if ((W.gen == NULL) || !world_progress_books_active() || (world_progress_book_model() <= 0))
         return;
     for (int i = 0; i < start_coming_n; i++)
     {
@@ -7433,6 +7457,11 @@ TbBool world_read_slab_box_known(MapSlabCoord x1, MapSlabCoord y1, MapSlabCoord 
 TbBool world_mode_active(void)
 {
     return W.active;
+}
+
+TbBool world_endless_active(void)
+{
+    return world_mode_active() && !dm_match_active();
 }
 
 /******************************************************************************/
@@ -8832,7 +8861,9 @@ static void world_first_turn(void)
     world_progress_first_turn();
     /* a new seat starts with the gold the level gives PLAYER0 (the script's START_MONEY names PLAYER0 only) */
     struct Dungeon *first = get_players_num_dungeon(PLAYER0);
-    if (!dungeon_invalid(first) && wg_options(W.gen)->delta[WoMoney])
+    if (!dungeon_invalid(first) && dm_match_active())
+        first->total_money_owned = first->offmap_money_owned = dm_start_resource(wg_options(W.gen), WoMoney, 0);
+    else if (!dungeon_invalid(first) && wg_options(W.gen)->delta[WoMoney])
         first->total_money_owned = first->offmap_money_owned = wg_value(wg_options(W.gen),WoMoney);
     if (!dungeon_invalid(first))
         W.start_money = first->total_money_owned;

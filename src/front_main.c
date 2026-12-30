@@ -109,12 +109,13 @@ enum FmId {
     FmI_Faction = 61, FmI_Keeper = 62, FmI_Undead = 63,
     FmI_Type = 107, FmI_Customize = 108,
     FmI_Rules = 105, /* Create World's Game Rules (2026-12-10: world_rules_screen.c) */
+    FmI_DmMod = 157, FmI_DmSingle, FmI_DmMulti, FmI_DmHomeBack, /* Main menu's DeathMatch MOD page and lobby */
 };
 #define FM_ROWS 8
-#define FM_IDS 152
+#define FM_IDS 161
 
 enum FmPageKind { FmP_None = 0, FmP_Main, FmP_Worlds, FmP_Create, FmP_Multi };
-enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty, FmK_DmMap, FmK_DmOption };
+enum FmKind { FmK_Button = 0, FmK_Input, FmK_Label, FmK_Heading, FmK_Note, FmK_List, FmK_Row, FmK_Arrow, FmK_Icon, FmK_Difficulty, FmK_DmMap, FmK_DmOption, FmK_DmWarn };
 
 struct FmBox {
     float x0, y0, x1, y1;
@@ -278,6 +279,10 @@ static const char *fm_label(int id)
     switch (id)
     {
     case FmI_Single: return world_text("Singleplayer");
+    case FmI_DmMod: return "DeathMatch MOD";
+    case FmI_DmSingle: return world_text("Singleplayer");
+    case FmI_DmMulti: return world_text("Multiplayer");
+    case FmI_DmHomeBack: return world_text("Back");
     case FmI_Multi: return world_text("Multiplayer");
     case FmI_Options: return world_text("Options");
     case FmI_Quit: return world_text("Quit Game");
@@ -350,7 +355,7 @@ static const int fm_main_ids[] = {FmI_Single, FmI_Campaign, FmI_Continue, FmI_Ma
 /* Continue Game back on the PC (the user, 2026-12-10: "Re-add Continue to the PC version as well, make it work for
    Endless"): the newest Endless save, opened in single player's built-in server as the worlds list's Play does; shown
    only while there is one */
-static const int fm_main_ids[] = {FmI_Single, FmI_Continue, FmI_Multi, FmI_Options, FmI_Quit};
+static const int fm_main_ids[] = {FmI_Single, FmI_DmMod, FmI_Continue, FmI_Multi, FmI_Options, FmI_Quit};
 #endif
 #define FM_MAIN_MAX ((int)(sizeof(fm_main_ids) / sizeof(fm_main_ids[0])))
 
@@ -616,12 +621,15 @@ static void dm_rect(struct UiCanvas *c, float x0, float y0, float x1, float y1, 
 static TbBool fm_faction_open;
 static void fm_layout_create(struct FmPage *p, float b)
 {
-    if (world_rules_screen_is_open())
-        return; /* (the Game Rules screen is over it: no page, its buttons put away) */
-    if (dm.open) {
-        dm_layout(p,b);
+    if (dm.home) {
+        if (dm.open)
+            dm_layout(p, b);
+        else
+            dm_home_layout(p, b);
         return;
     }
+    if (world_rules_screen_is_open())
+        return; /* (the Game Rules screen is over it: no page, its buttons put away) */
     const float head = 34.0f, lab = 17.0f, inh = 28.0f, bh = 28.0f, cbh = 30.0f, note = 20.0f;
     const float ch = head + 12.0f + lab + inh + 10.0f + bh + 8.0f + bh + 12.0f + lab + bh + 8.0f + lab + inh + 10.0f + bh + 8.0f + bh + 16.0f + cbh + note;
     struct FmBox c;
@@ -630,9 +638,7 @@ static void fm_layout_create(struct FmPage *p, float b)
     const TbBool starting = builtin_server_starting();
     float y = c.y0;
     struct FmEl *e;
-    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1 - 122*u, y + head * u, 24.0f * u, world_text("Create World"));
-    e = fm_add(p, FmK_Button, FmI_DM, c.x1 - 116*u, y + 2*u, c.x1, y + 32*u, 14*u, "Deathmatch");
-    if (e) e->off = starting;
+    fm_add(p, FmK_Heading, 0, c.x0, y, c.x1, y + head * u, 24.0f * u, world_text("Create World"));
     y += (head + 12.0f) * u;
     fm_add(p, FmK_Label, 0, c.x0, y, c.x1, y + lab * u, 13.0f * u, world_text("World Name"));
     y += lab * u;
@@ -792,6 +798,7 @@ static void fm_open_create(int back)
     world_rules_screen_close();
     world_game_rules_draft_reset();
     fm_faction_open = false;
+    dm.home = 0;
     dm.open = 0;
     fm_create_back = back;
     snprintf(fm_name, sizeof(fm_name), "%s", world_text("New World"));
@@ -983,7 +990,13 @@ static void fm_click(struct GuiButton *gbtn)
     case FmI_DmStart:
         dm_start_match();
         break;
-    case FmI_DM: case FmI_DmBack: case FmI_DmLess: case FmI_DmMore:
+    case FmI_DmMod:
+        dm_open_home();
+        break;
+    case FmI_DmHomeBack:
+        dm_close_home();
+        break;
+    case FmI_DM: case FmI_DmSingle: case FmI_DmBack: case FmI_DmLess: case FmI_DmMore:
     case FmI_DmRole: case FmI_DmSize: case FmI_DmRoll: case FmI_DmColours:
         if (fm_input_is_mine()) {
             input_button = NULL;
@@ -1104,7 +1117,7 @@ static void fm_input_done(struct GuiButton *gbtn)
         lbKeyOn[KC_NUMPADENTER] = 0;
         fm_rename_apply();
     }
-    if ((frontend_menu_state == FeSt_SP_CREATE) && (lbKeyOn[KC_RETURN] || lbKeyOn[KC_NUMPADENTER]))
+    if ((frontend_menu_state == FeSt_SP_CREATE) && !dm.home && (lbKeyOn[KC_RETURN] || lbKeyOn[KC_NUMPADENTER]))
     {
         lbKeyOn[KC_RETURN] = 0;
         lbKeyOn[KC_NUMPADENTER] = 0;
@@ -1199,6 +1212,15 @@ static void fm_tick(void)
     } else
     if (page == FmP_Create)
     {
+        if (dm.home && !dm.open) {
+            lbKeyOn[KC_RETURN] = lbKeyOn[KC_NUMPADENTER] = 0;
+            if (lbKeyOn[KC_ESCAPE] || right_button_clicked) {
+                lbKeyOn[KC_ESCAPE] = right_button_clicked = 0;
+                dm_close_home();
+                fm_changed();
+            }
+            return;
+        }
         if (dm.open) {
             lbKeyOn[KC_RETURN] = lbKeyOn[KC_NUMPADENTER] = 0;
             if (lbKeyOn[KC_ESCAPE] || right_button_clicked) {
@@ -1527,6 +1549,7 @@ static void fm_paint_classic(const struct FmPage *p)
         {
         case FmK_DmMap: dm_paint(NULL,x,y,w); break;
         case FmK_DmOption: dm_paint_option(NULL,e,x,y,state); break;
+        case FmK_DmWarn: dm_paint_warn(NULL,e,x,y); break;
         case FmK_Difficulty: world_difficulty_bar(NULL,NULL,x,y,w,h); break;
         case FmK_Heading:
         {
@@ -1588,6 +1611,7 @@ static void fm_paint_el(struct UiCanvas *c, const struct UmStyle *st, const stru
     {
     case FmK_DmMap: dm_paint(c,x0,y0,x1-x0); break;
     case FmK_DmOption: dm_paint_option(c,e,x0,y0,state); break;
+    case FmK_DmWarn: dm_paint_warn(c,e,x0,y0); break;
     case FmK_Difficulty: world_difficulty_bar(c,st,x0,y0,x1-x0,y1-y0); break;
     case FmK_Heading:
         ui_text_box(c, UiF_Head, ui_text_fit(UiF_Head, e->px, 0.6f * u, x1 - x0, e->text), x0, y0, x1 - x0, y1 - y0, 1,
@@ -2124,7 +2148,8 @@ void front_main_setup(int state)
     case FeSt_SP_CREATE:
         turn_on_menu(GMnu_FESP_CREATE);
 #ifndef KFX_ANDROID
-        fm_focus(FmI_Name); /* (typing goes into the name at once; on a phone a tap opens the keyboard) */
+        if (!dm.home)
+            fm_focus(FmI_Name); /* (typing goes into the name at once; on a phone a tap opens the keyboard) */
 #endif
         break;
     case FeSt_MP_MENU:
@@ -2235,6 +2260,7 @@ TbBool front_main_test_step(char cmd, int arg)
 
 struct GuiButtonInit front_main_buttons[] = {
   FM_BTN(fm_click, 0, FmI_Single, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmMod, fm_place),
 #ifdef KFX_ANDROID
   FM_BTN(frontend_start_new_game, 3, FmI_Campaign, fm_place),
   FM_BTN(frontend_load_continue_game, 0, FmI_Continue, fm_place),
@@ -2290,7 +2316,9 @@ static struct GuiButtonInit fm_create_buttons[] = {
   FM_BTN(fm_click, 0, FmI_Undead, fm_place),
   FM_BTN(fm_click, 0, FmI_Type, fm_place),
   FM_BTN(fm_click, 0, FmI_Customize, fm_place),
-  FM_BTN(fm_click, 0, FmI_DM, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmSingle, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmMulti, fm_place),
+  FM_BTN(fm_click, 0, FmI_DmHomeBack, fm_place),
   FM_BTN(fm_click, 0, FmI_DmLess, fm_place),
   FM_BTN(fm_click, 0, FmI_DmMore, fm_place),
   FM_BTN(fm_click, 0, FmI_DmRole, fm_place),
@@ -2305,6 +2333,7 @@ static struct GuiButtonInit fm_create_buttons[] = {
   DM_CONTROL(FmI_DmPrev), DM_CONTROL(FmI_DmNext),
   DM_CONTROL(FmI_DmTab + 0), DM_CONTROL(FmI_DmTab + 1), DM_CONTROL(FmI_DmTab + 2),
   DM_CONTROL(FmI_DmTab + 3), DM_CONTROL(FmI_DmTab + 4), DM_CONTROL(FmI_DmTab + 5),
+  DM_CONTROL(FmI_DmTab + 6),
   DM_CONTROL(FmI_DmRow + 0), DM_CONTROL(FmI_DmRow + 1), DM_CONTROL(FmI_DmRow + 2),
   DM_CONTROL(FmI_DmRow + 3), DM_CONTROL(FmI_DmRow + 4), DM_CONTROL(FmI_DmRow + 5),
   DM_CONTROL(FmI_DmRow + 6), DM_CONTROL(FmI_DmRow + 7), DM_CONTROL(FmI_DmRow + 8),

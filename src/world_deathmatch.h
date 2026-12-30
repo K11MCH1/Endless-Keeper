@@ -33,10 +33,29 @@ struct DmSetup {
     uint8_t colours[DmMaxRealms][3];
 };
 
+/* Basic Library research in Deathmatch: the approved order, level 1 to 5. */
+struct DmResearchInfo {
+    uint8_t kind;        /* enum WgrItemKind */
+    uint8_t level;       /* 1 to 5 */
+    uint16_t points;     /* research points needed */
+    uint16_t gold;       /* gold paid when the research starts */
+    const char *name;    /* config code name */
+};
+struct Dungeon;
+void dm_prioritize_research(struct Dungeon *d, int index);
+int dm_research_count(void);
+const struct DmResearchInfo *dm_research_at(int index);
+const struct DmResearchInfo *dm_research_for(int kind, const char *name);
+
 enum DmEvent { DmE_DayNight, DmE_Quakes, DmE_Seasons, DmE_Raids, DmE_Sieges, DmE_Bosses, DmE_Wild, DmE_Alarms, DmE_Count };
 TbBool dm_event_on(const struct WorldGameRules *rules, enum DmEvent event);
 void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabled);
 TbBool dm_event_disabled(enum DmEvent event);
+TbBool dm_event_vetoed(enum DmEvent event);
+TbBool dm_item_fixed(int key);
+TbBool dm_item_disabled(int key);
+TbBool dm_workshop_on(const struct WorldGameRules *rules);
+void dm_enforce_workshop(struct WorldGameRules *rules);
 
 void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules);
 int dm_live_realms(void);
@@ -47,6 +66,7 @@ void dm_record_eliminations(unsigned mask);
 
 /* Live match state is carried by the world's existing rules snapshot. */
 TbBool dm_match_active(void);
+HitPoints dm_heart_regen(HitPoints hp, HitPoints top, GameTurn now, GameTurn damage_stamp);
 enum DmOutcome dm_match_result(void);
 void dm_match_finish(enum DmOutcome outcome);
 

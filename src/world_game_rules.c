@@ -259,6 +259,8 @@ void dm_set_event(struct WorldGameRules *rules, enum DmEvent event, TbBool enabl
 {
     if ((unsigned)event >= DmE_Count)
         return;
+    if (dm_event_vetoed(event))
+        enabled = false;
     const int rule = dm_event_rule[event];
     if (rule >= 0)
         world_game_rules_set_choice(rules, rule, enabled ? max(1, wgr_info[rule].def) : 0);

@@ -200,7 +200,7 @@ void undead_bind(int k, PlayerNumber p)
 }
 TbBool undead_keeper(PlayerNumber p)
 {
-    return p >= 0 && p < PLAYERS_MAX && black[p] && world_mode_active();
+    return p >= 0 && p < PLAYERS_MAX && black[p] && world_endless_active();
 }
 
 /* A living captive can still use the Lair after conversion. Castle
@@ -230,7 +230,7 @@ ThingModel undead_digger(PlayerNumber p, ThingModel configured)
  * inside the winning 5x5, so movement needs only the local slab lookup. */
 static const struct Room *fountain_near(MapSubtlCoord x, MapSubtlCoord y)
 {
-    if (!world_mode_active()) return NULL;
+    if (!world_endless_active()) return NULL;
     const struct SlabMap *slb = get_slabmap_for_subtile(x,y);
     if (slabmap_block_invalid(slb) || slb->kind != SlbT_BLOODY_POOL) return NULL;
     const struct Room *room = room_get(slb->room_index);
@@ -282,7 +282,7 @@ void bloody_fountain_clip_move(const struct Thing *thing, struct Coord3d *pos)
 
 TbBool bloody_pool_at(MapSubtlCoord x, MapSubtlCoord y)
 {
-    if (!world_mode_active()) return false;
+    if (!world_endless_active()) return false;
     struct SlabMap *slb = get_slabmap_for_subtile(x,y);
     if (slabmap_block_invalid(slb)) return false;
     if (slb->kind == SlbT_BLOODY_POOL) return true;
@@ -330,7 +330,7 @@ TbBool water_splash_model(ThingModel model)
  * ownership or keeper bonuses. Only creatures actually in the water qualify. */
 void bloody_pool_tick(struct Thing *t)
 {
-    if (!world_mode_active() || (get_gameturn() % (2 * max(1, turns_per_second))) != 0) return;
+    if (!world_endless_active() || (get_gameturn() % (2 * max(1, turns_per_second))) != 0) return;
     t->flags &= ~TAF_BloodyHeal;
     /* A built pool is a sanctuary, distinct from Blackglass water
      * and the Temple. Hovering Wisps can bathe, too. */

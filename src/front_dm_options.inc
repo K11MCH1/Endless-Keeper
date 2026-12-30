@@ -1,4 +1,5 @@
 /* DM edits a private draft. Applying it never changes Create World's rules. */
+enum { DmEconomy = DmTabs - 1 };
 static const int dm_groups[DmTabs] = {WgrI_Creature, WgrI_Room, WgrI_Spell, WgrI_Door, WgrI_Trap, WgrI_Count};
 
 static const struct {
@@ -17,6 +18,7 @@ static const struct {
 
 static int dm_entries(int *keys)
 {
+    if (dm.tab == DmEconomy) return 0;
     int n = 0;
     if (dm_groups[dm.tab] == WgrI_Count)
     {
@@ -33,17 +35,73 @@ static int dm_entries(int *keys)
     return n;
 }
 
-static TbBool dm_checked(int key)
-{
-    return dm_groups[dm.tab] == WgrI_Count ? dm_event_on(&dm.draft, key) : world_game_rules_item_on_in(&dm.draft, key);
-}
+enum DmOptState { DmOpt_Off = 0, DmOpt_Researched, DmOpt_Unlocked, DmOpt_Fixed };
 
-static void dm_check(int key, TbBool on)
+static int dm_row_state(int key)
 {
     if (dm_groups[dm.tab] == WgrI_Count)
-        dm_set_event(&dm.draft, key, on);
+    {
+        if (dm_event_vetoed(key))
+            return DmOpt_Off;
+        return dm_event_on(&dm.draft, key) ? DmOpt_Unlocked : DmOpt_Off;
+    }
+    const struct WgrItemInfo *it = world_game_rules_item_info(key);
+    if (dm_item_disabled(key))
+        return DmOpt_Off;
+    if (dm_item_fixed(key))
+        return DmOpt_Fixed;
+    if (!dm_workshop_on(&dm.draft) && it && (it->kind == WgrI_Trap || it->kind == WgrI_Door))
+        return DmOpt_Off;
+    if (!world_game_rules_item_on_in(&dm.draft, key))
+        return DmOpt_Off;
+    if (it && it->kind == WgrI_Creature)
+        return DmOpt_Unlocked;
+    return world_game_rules_item_how_in(&dm.draft, key) == WgrH_Unlocked ? DmOpt_Unlocked : DmOpt_Researched;
+}
+
+static TbBool dm_row_locked(int key)
+{
+    if (dm_groups[dm.tab] == WgrI_Count)
+        return dm_event_vetoed(key);
+    if (dm_item_disabled(key) || dm_item_fixed(key))
+        return true;
+    const struct WgrItemInfo *it = world_game_rules_item_info(key);
+    return !dm_workshop_on(&dm.draft) && it && (it->kind == WgrI_Trap || it->kind == WgrI_Door);
+}
+
+static void dm_set_row_state(int key, int state)
+{
+    if (dm_row_locked(key))
+        return;
+    if (dm_groups[dm.tab] == WgrI_Count)
+    {
+        dm_set_event(&dm.draft, key, state != DmOpt_Off);
+        return;
+    }
+    const struct WgrItemInfo *it = world_game_rules_item_info(key);
+    if (state == DmOpt_Off)
+    {
+        dm.draft.item[key] = WgrA_Off;
+        if (it && it->kind == WgrI_Room && strcmp(it->name, "WORKSHOP") == 0)
+            dm_enforce_workshop(&dm.draft);
+    }
+    else if (it && it->kind == WgrI_Creature)
+        dm.draft.item[key] = WgrA_On | (WgrH_Unlocked << 2);
+    else if (state == DmOpt_Unlocked)
+        dm.draft.item[key] = WgrA_On | (WgrH_Unlocked << 2);
     else
-        dm.draft.item[key] = on ? WgrA_On | (WgrH_Unlocked << 2) : WgrA_Off;
+        dm.draft.item[key] = WgrA_On | (WgrH_Researched << 2);
+}
+
+static void dm_cycle_row(int key)
+{
+    if (dm_row_locked(key))
+        return;
+    const int cur = dm_row_state(key);
+    if (dm_groups[dm.tab] == WgrI_Count || dm_groups[dm.tab] == WgrI_Creature)
+        dm_set_row_state(key, cur == DmOpt_Off ? DmOpt_Unlocked : DmOpt_Off);
+    else
+        dm_set_row_state(key, (cur + 1) % 3);
 }
 
 static void dm_option_action(int id)
@@ -60,7 +118,11 @@ static void dm_option_action(int id)
     const int n = dm_entries(keys);
     if (id == FmI_DmApply || id == FmI_DmCancel)
     {
-        if (id == FmI_DmApply) dm.setup.rules.world = dm.draft;
+        if (id == FmI_DmApply)
+        {
+            dm_enforce_workshop(&dm.draft);
+            dm.setup.rules.world = dm.draft;
+        }
         dm.editing = false;
     }
     else if (id == FmI_DmReset)
@@ -74,17 +136,25 @@ static void dm_option_action(int id)
         dm.tab = id - FmI_DmTab;
         dm.page = 0;
     }
+    else if (dm.tab == DmEconomy)
+    {
+        const int slot = id - FmI_DmRow;
+        if (slot >= 0 && slot < 2 * DmStartChoices)
+            dm_set_start_choice(&dm.draft.generation, slot < DmStartChoices ? WoMoney : WoImps, slot % DmStartChoices);
+    }
     else if (id == FmI_DmAll || id == FmI_DmNone)
     {
+        const int target = (id == FmI_DmNone) ? DmOpt_Off :
+            ((dm_groups[dm.tab] == WgrI_Count || dm_groups[dm.tab] == WgrI_Creature) ? DmOpt_Unlocked : DmOpt_Researched);
         for (int i = 0; i < n; ++i)
-            dm_check(keys[i], id == FmI_DmAll);
+            dm_set_row_state(keys[i], target);
     }
     else if (id == FmI_DmPrev && dm.page > 0) --dm.page;
     else if (id == FmI_DmNext && (dm.page + 1) * DmRows < n) ++dm.page;
     else if (id >= FmI_DmRow)
     {
         const int row = dm.page * DmRows + id - FmI_DmRow;
-        if (row < n) dm_check(keys[row], !dm_checked(keys[row]));
+        if (row < n) dm_cycle_row(keys[row]);
     }
 }
 
@@ -106,76 +176,157 @@ static int dm_item_icon(const struct WgrItemInfo *it)
 static void dm_options_layout(struct FmPage *p, float x, float y, float u)
 {
     const char *tabs[] = {dm_text("Creatures","Criaturas"),dm_text("Rooms","Salas"),dm_text("Spells","Hechizos"),
-        dm_text("Doors","Puertas"),dm_text("Traps","Trampas"),dm_text("Events","Eventos")};
+        dm_text("Doors","Puertas"),dm_text("Traps","Trampas"),dm_text("Events","Eventos"),dm_text("Economy","Economía")};
     int keys[WGR_ITEMS], selected = 0;
     const int n = dm_entries(keys);
     const int pages = (n + DmRows - 1) / DmRows;
-    for (int i = 0; i < n; ++i) selected += !!dm_checked(keys[i]);
+    for (int i = 0; i < n; ++i) selected += dm_row_state(keys[i]) != DmOpt_Off;
     snprintf(dm.summary, sizeof(dm.summary), "%s   %d/%d", tabs[dm.tab], selected, n);
+    const TbBool workshop_off = !dm_workshop_on(&dm.draft);
+    const TbBool workshop_tab = dm_groups[dm.tab] == WgrI_Door || dm_groups[dm.tab] == WgrI_Trap;
 #define DM_ADD(k,id,l,t,w,h,px,txt) fm_add(p,k,id,x+(l)*u,y+(t)*u,x+((l)+(w))*u,y+((t)+(h))*u,(px)*u,txt)
-    DM_ADD(FmK_Heading,0,0,0,540,30,20,dm_text("Deathmatch rules","Reglas de Deathmatch"));
+    DM_ADD(FmK_Heading,0,0,0,540,26,20,dm_text("Deathmatch rules","Reglas de Deathmatch"));
     for (int i = 0; i < DmTabs; ++i)
     {
-        struct FmEl *tab = DM_ADD(FmK_Button,FmI_DmTab+i,90*i,34,88,25,12,tabs[i]);
+        struct FmEl *tab = DM_ADD(FmK_Button,FmI_DmTab+i,77*i,28,75,24,12,tabs[i]);
         if (tab && i == dm.tab) tab->style = UmB_Primary;
     }
-    DM_ADD(FmK_Label,0,0,62,152,25,14,dm.summary);
-    DM_ADD(FmK_Button,FmI_DmAll,156,62,144,25,12,dm_text("Select all","Seleccionar todo"));
-    DM_ADD(FmK_Button,FmI_DmNone,304,62,126,25,12,dm_text("Clear all","Quitar todo"));
-    if (pages > 1)
+    if (dm.tab == DmEconomy)
     {
-        struct FmEl *prev = DM_ADD(FmK_Button,FmI_DmPrev,436,62,50,25,14,"<");
-        struct FmEl *next = DM_ADD(FmK_Button,FmI_DmNext,490,62,50,25,14,">");
-        if (prev) prev->off = dm.page == 0;
-        if (next) next->off = dm.page + 1 >= pages;
+        DM_ADD(FmK_Heading,0,0,62,540,24,17,dm_text("Economy and resources","Economía y recursos"));
+        for (int row = 0; row < 2; ++row)
+        {
+            const int setting = row ? WoImps : WoMoney;
+            const int current = dm_start_resource(&dm.draft.generation, setting, 0);
+            const int top = 95 + row * 96;
+            const char *label = row ? dm_text("Starting imps","Diablillos iniciales") : dm_text("Starting gold","Oro inicial");
+            DM_ADD(FmK_Label,0,0,top,260,25,16,label);
+            snprintf(dm.computer[row], sizeof(dm.computer[row]), dm_text("Each AI   %d","Cada IA   %d"),
+                dm_start_resource(&dm.draft.generation, setting, 1));
+            DM_ADD(FmK_Label,0,305,top,235,25,15,dm.computer[row]);
+            for (int i = 0; i < DmStartChoices; ++i)
+            {
+                const int value = dm_start_choice(setting, i);
+                snprintf(dm.amounts[row][i], sizeof(dm.amounts[row][i]), "%d", value);
+                struct FmEl *choice = DM_ADD(FmK_Button,FmI_DmRow+row*DmStartChoices+i,90*i,top+30,86,34,16,dm.amounts[row][i]);
+                if (choice && value == current) choice->style = UmB_Primary;
+            }
+        }
+        DM_ADD(FmK_Note,0,0,274,540,24,12,dm_text("Each AI starts with twice your gold and imps.",
+            "Cada IA comienza con el doble de oro y diablillos que tú."));
     }
-    for (int i = 0; i < DmRows && dm.page * DmRows + i < n; ++i)
+    else
     {
-        const int key = keys[dm.page * DmRows + i];
-        const TbBool event = dm_groups[dm.tab] == WgrI_Count;
-        const struct WgrItemInfo *it = event ? NULL : world_game_rules_item_info(key);
-        const char *label = event ? dm_text(dm_events[key].en, dm_events[key].es) : world_text(it->label);
-        dm.icons[i] = event ? dm_events[key].icon : dm_item_icon(it);
-        struct FmEl *row = DM_ADD(FmK_DmOption,FmI_DmRow+i,(i%2)*273,93+(i/2)*30,267,28,13,label);
-        if (row) row->style = dm_checked(key);
+        DM_ADD(FmK_Label,0,0,55,152,24,14,dm.summary);
+        struct FmEl *all_btn = DM_ADD(FmK_Button,FmI_DmAll,156,55,144,24,12,dm_text("Select all","Seleccionar todo"));
+        struct FmEl *none_btn = DM_ADD(FmK_Button,FmI_DmNone,304,55,126,24,12,dm_text("Clear all","Quitar todo"));
+        if (workshop_off && workshop_tab)
+        {
+            if (all_btn) all_btn->off = 1;
+            if (none_btn) none_btn->off = 1;
+        }
+        if (pages > 1)
+        {
+            struct FmEl *prev = DM_ADD(FmK_Button,FmI_DmPrev,436,55,50,24,14,"<");
+            struct FmEl *next = DM_ADD(FmK_Button,FmI_DmNext,490,55,50,24,14,">");
+            if (prev) prev->off = dm.page == 0;
+            if (next) next->off = dm.page + 1 >= pages;
+        }
+        for (int i = 0; i < DmRows && dm.page * DmRows + i < n; ++i)
+        {
+            const int key = keys[dm.page * DmRows + i];
+            const TbBool event = dm_groups[dm.tab] == WgrI_Count;
+            const struct WgrItemInfo *it = event ? NULL : world_game_rules_item_info(key);
+            const char *label = event ? dm_text(dm_events[key].en, dm_events[key].es) : world_text(it->label);
+            dm.icons[i] = event ? dm_events[key].icon : dm_item_icon(it);
+            struct FmEl *row = DM_ADD(FmK_DmOption,FmI_DmRow+i,(i%2)*273,83+(i/2)*29,267,27,13,label);
+            if (row)
+            {
+                row->style = (unsigned char)dm_row_state(key);
+                row->off = dm_row_locked(key) ? 1 : 0;
+            }
+        }
+        if (workshop_off)
+            DM_ADD(FmK_DmWarn,0,0,287,540,22,12,dm_text("Workshop off: Traps and Doors are disabled","Taller apagado: trampas y puertas desactivadas"));
+        else if (dm_groups[dm.tab] != WgrI_Creature && dm_groups[dm.tab] != WgrI_Count)
+            DM_ADD(FmK_Note,0,0,287,540,22,11,dm_text("? = Library research   /   Check = Unlocked at start","? = Por investigar   /   Marca = Investigado desde el inicio"));
     }
-    DM_ADD(FmK_Button,FmI_DmCancel,0,312,148,30,14,dm_text("Cancel","Cancelar"));
-    DM_ADD(FmK_Button,FmI_DmReset,152,312,212,30,14,dm_text("Restore defaults","Restaurar valores"));
-    DM_ADD(FmK_Button,FmI_DmApply,368,312,172,30,14,dm_text("Apply","Aplicar"));
+    DM_ADD(FmK_Button,FmI_DmCancel,0,313,148,29,14,dm_text("Cancel","Cancelar"));
+    DM_ADD(FmK_Button,FmI_DmReset,152,313,212,29,14,dm_text("Restore defaults","Restaurar valores"));
+    DM_ADD(FmK_Button,FmI_DmApply,368,313,172,29,14,dm_text("Apply","Aplicar"));
 #undef DM_ADD
+}
+
+static void dm_paint_warn(struct UiCanvas *c, const struct FmEl *e, float x, float y)
+{
+    const float w = e->r.x1-e->r.x0, h = e->r.y1-e->r.y0, u = h/22.0f;
+    dm_rect(c,x,y,x+w,y+h,3);
+    dm_rect(c,x+u,y+u,x+w-u,y+h-u,6);
+    if (c)
+        ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,e->px,0,w-16*u,e->text),x+8*u,y,w-16*u,h,1,UM_EMBER,0,false,e->text);
+    else
+        cgf_text(2,x+8*u,y,w-16*u,h,1,e->px*1.22f,e->text);
 }
 
 static void dm_paint_option(struct UiCanvas *c, const struct FmEl *e, float x, float y, int state)
 {
-    const float w = e->r.x1-e->r.x0, h = e->r.y1-e->r.y0, u = h/28.0f;
-    const TbBool hot = state == UmS_Hot || state == UmS_Down;
+    const float w = e->r.x1-e->r.x0, h = e->r.y1-e->r.y0, u = h/27.0f;
+    const TbBool hot = !e->off && (state == UmS_Hot || state == UmS_Down);
+    const TbBool active = e->style != DmOpt_Off;
+    const TbBool fixed = e->style == DmOpt_Fixed;
     const int icon = dm.icons[e->id - FmI_DmRow];
+    const float lw = w - (fixed ? 86*u : 68*u);
     dm_rect(c,x,y,x+w,y+h,hot ? 5 : 6);
-    dm_rect(c,x+u,y+u,x+w-u,y+h-u,hot ? 0 : 1);
+    dm_rect(c,x+u,y+u,x+w-u,y+h-u,hot ? 0 : (e->off && !fixed ? 6 : 1));
     if (c)
     {
-        if (icon > 0) um_icon_draw(c,icon,x+2*u,y,x+32*u,y+h,0.92f,e->style ? 1.0f : 0.5f);
-        ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,e->px,0,w-68*u,e->text),x+36*u,y,w-68*u,h,0,
-            e->style ? UM_BRIGHT : UM_DIM,0,false,e->text);
+        const float alpha = active ? 1.0f : (e->off ? 0.35f : 0.5f);
+        if (icon > 0) um_icon_draw(c,icon,x+2*u,y,x+32*u,y+h,0.92f,alpha);
+        ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,e->px,0,lw,e->text),x+36*u,y,lw,h,0,
+            active ? UM_BRIGHT : UM_DIM,0,false,e->text);
     }
     else
     {
         const struct TbSprite *spr = icon > 0 ? get_panel_sprite(icon) : NULL;
         if (spr && spr->Data && spr->SWidth && spr->SHeight)
         {
-            const float scale = 24*u / max(spr->SWidth,spr->SHeight);
+            const float scale = 23*u / max(spr->SWidth,spr->SHeight);
             const int sw = spr->SWidth*scale, sh = spr->SHeight*scale;
             LbSpriteDrawScaled(x+17*u-sw/2,y+(h-sh)/2,spr,sw,sh);
         }
-        cgf_text(e->style ? 1 : 3,x+36*u,y,w-68*u,h,0,e->px*1.22f,e->text);
+        cgf_text(active ? (fixed ? 2 : 1) : 3,x+36*u,y,lw,h,0,e->px*1.22f,e->text);
     }
-    const float bx = x+w-23*u, by = y+6*u;
-    dm_rect(c,bx,by,bx+16*u,by+16*u,e->style || hot ? 7 : 5);
+    if (fixed)
+    {
+        const float bx = x+w-45*u, by = y+4*u, bw = 39*u, bh = h-8*u;
+        dm_rect(c,bx,by,bx+bw,by+bh,4);
+        dm_rect(c,bx+u,by+u,bx+bw-u,by+bh-u,6);
+        const char *tag = dm_text("Fixed","Fijo");
+        if (c)
+            ui_text_box(c,UiF_Head,ui_text_fit(UiF_Head,10.5f*u,0,bw-4*u,tag),bx+2*u,by,bw-4*u,bh,1,UM_GOLD,0,false,tag);
+        else
+            cgf_text(2,bx+2*u,by,bw-4*u,bh,1,11.0f*u,tag);
+        return;
+    }
+    const float bx = x+w-23*u, by = y+(h-16*u)*0.5f;
+    const int border = e->style == DmOpt_Unlocked || hot ? 7 : (e->style == DmOpt_Researched ? 4 : (e->off ? 6 : 5));
+    dm_rect(c,bx,by,bx+16*u,by+16*u,border);
     dm_rect(c,bx+u,by+u,bx+15*u,by+15*u,6);
-    if (e->style)
+    if (e->style == DmOpt_Unlocked)
+    {
         for (int i = 0; i < 10; ++i)
         {
             const float t = by + (i < 3 ? 7+i : 13-i)*u;
             dm_rect(c,bx+(2+i)*u,t,bx+(4+i)*u,t+3*u,7);
         }
+    }
+    else if (e->style == DmOpt_Researched)
+    {
+        if (c)
+            ui_text_box(c,UiF_Head,12.0f*u,bx,by,16*u,16*u,1,UM_GOLD_HI,0,false,"?");
+        else
+            cgf_text(2,bx,by,16*u,16*u,1,13.0f*u,"?");
+    }
+    else if (e->off)
+        dm_rect(c,bx+4*u,by+7*u,bx+12*u,by+9*u,5);
 }

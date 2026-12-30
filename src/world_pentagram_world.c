@@ -52,7 +52,7 @@ extern "C" {
 
 static TbBool wpw_keeper(PlayerNumber p)
 {
-    return world_mode_active() && (p >= 0) && (p < PLAYERS_MAX) && (p != PLAYER_GOOD) && (p != game.neutral_player_num);
+    return world_endless_active() && (p >= 0) && (p < PLAYERS_MAX) && (p != PLAYER_GOOD) && (p != game.neutral_player_num);
 }
 
 static TbBool wpw_under_cta(const struct Thing *thing)
@@ -112,7 +112,7 @@ long world_pentagram_training_xp(const struct Thing *thing, long value)
 
 void world_pentagram_on_kill(struct Thing *victim, struct Thing *killer, PlayerNumber killer_plyr)
 {
-    if (!world_mode_active() || !thing_exists(victim))
+    if (!world_endless_active() || !thing_exists(victim))
         return;
     /* Soul Harvest: a creature dying in a keeper's Prison or Torture Room banks gold for that keeper's next spell */
     {
@@ -285,7 +285,7 @@ GameTurnDelta world_pentagram_slap_hurry(PlayerNumber plyr_idx, GameTurnDelta tu
 /** Fear: -1 as the game has it, 0 never scared (No Retreat, Blood Banner), 1 scared (Dread Lord). */
 int world_pentagram_scared(const struct Thing *creatng)
 {
-    if (!world_mode_active() || !thing_exists(creatng))
+    if (!world_endless_active() || !thing_exists(creatng))
         return -1;
     if (world_reaper_is(creatng))
         return 0; /* the Reaper fears nothing */
@@ -525,7 +525,7 @@ static TbBool wpg_in_guard_post(const struct Thing *creatng)
 
 long world_pentagram_sight_bonus(const struct Thing *creatng)
 {
-    if (!world_mode_active() || thing_is_invalid(creatng) || (creatng->owner >= PLAYERS_MAX) || world_is_day())
+    if (!world_endless_active() || thing_is_invalid(creatng) || (creatng->owner >= PLAYERS_MAX) || world_is_day())
         return 0;
     long slabs = world_pentagram_fx(creatng->owner, WFX_SIGHT_NIGHT);
     if ((world_pentagram_fx(creatng->owner, WFX_NIGHT_SENTINELS) > 0) && wpg_in_guard_post(creatng))
@@ -535,7 +535,7 @@ long world_pentagram_sight_bonus(const struct Thing *creatng)
 
 void world_pentagram_dug(const struct Thing *creatng, MapSlabCoord slb_x, MapSlabCoord slb_y)
 {
-    if (!world_mode_active() || thing_is_invalid(creatng) || (creatng->owner >= PLAYERS_MAX))
+    if (!world_endless_active() || thing_is_invalid(creatng) || (creatng->owner >= PLAYERS_MAX))
         return;
     const long more = world_pentagram_fx(creatng->owner, WFX_LANTERN);
     if (more <= 0)
@@ -669,7 +669,7 @@ static void wpg_siege(PlayerNumber p, struct WorldPentagram *s)
 
 void world_pentagram_marks_turn(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
     {
@@ -701,7 +701,7 @@ GoldAmount world_pentagram_gold_more(PlayerNumber plyr_idx, GoldAmount gold)
 
 void world_pentagram_room_taken(struct Room *room, const struct Thing *claimer)
 {
-    if (!world_mode_active() || room_is_invalid(room) || thing_is_invalid(claimer) || !wpw_keeper(claimer->owner) ||
+    if (!world_endless_active() || room_is_invalid(room) || thing_is_invalid(claimer) || !wpw_keeper(claimer->owner) ||
         (room->owner == claimer->owner) || !room_role_matches(room->kind, RoRoF_GoldStorage))
         return;
     const long pct = FX(claimer->owner, WFX_PLUNDER_PCT);

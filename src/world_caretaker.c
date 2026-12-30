@@ -131,14 +131,14 @@ TbBool world_caretaker_active(PlayerNumber plyr_idx)
 
 TbBool world_creature_growth_frozen(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_exists(thing))
+    if (!world_endless_active() || !thing_exists(thing))
         return false;
     return world_dormant(thing->owner) || world_caretaker_active(thing->owner);
 }
 
 TbBool world_caretaker_start(PlayerNumber plyr_idx)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_endless_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return false;
     struct PlayerInfo *player = get_player(plyr_idx);
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
@@ -206,7 +206,7 @@ void world_caretaker_hold(PlayerNumber plyr_idx, TbBool on)
 
 void world_caretaker_player_left(PlayerNumber plyr_idx)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_endless_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return;
     if (world_dormant(plyr_idx) || world_seat_is_coop(plyr_idx))
         return; /* (a co-op dungeon has no caretaker: world_caretaker_start) */
@@ -371,7 +371,7 @@ static void caretaker_test(void)
 
 void world_caretaker_turn(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     caretaker_test();
     for (PlayerNumber p = 0; (p < PLAYERS_COUNT) && (p < PLAYERS_MAX); p++)
@@ -424,7 +424,7 @@ void world_caretaker_reset(void)
  *  to no player, the player doesn't exist, or it is computer-controlled; Quit and Alt+F4 then quit directly. */
 TbBool world_local_input_lost(void)
 {
-    if (!world_mode_active() || network_is_active())
+    if (!world_endless_active() || network_is_active())
         return false;
     const PlayerNumber plyr = get_net_user_player_number(get_local_user());
     if (plyr < 0)

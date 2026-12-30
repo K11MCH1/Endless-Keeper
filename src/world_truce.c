@@ -65,7 +65,7 @@ static TbBool truce_test_value(uint8_t *value)
 
 TbBool world_friendly_fire(void)
 {
-    return !world_mode_active() || (truce_friendly_fire != 0);
+    return !world_endless_active() || (truce_friendly_fire != 0);
 }
 
 void world_set_friendly_fire(TbBool on)
@@ -86,7 +86,7 @@ TbBool world_truce_allied(PlayerNumber a, PlayerNumber b)
 static TbBool truce_covers(const struct Thing *victim, PlayerNumber from, TbBool *allied)
 {
     *allied = false;
-    if (!world_mode_active() || (victim == NULL) || (from < 0) || (from >= PLAYERS_COUNT) || (victim->owner == from))
+    if (!world_endless_active() || (victim == NULL) || (from < 0) || (from >= PLAYERS_COUNT) || (victim->owner == from))
         return false;
     const TbBool creature = victim->class_id == TCls_Creature;
     if (!creature && !thing_is_dungeon_heart(victim))
@@ -198,7 +198,7 @@ void world_truce_turn(void)
         const char *v = getenv("KFX_WORLD_TRUCETEST");
         at = (v != NULL) ? atol(v) : -1;
     }
-    if ((at < 0) || ((long)game.play_gameturn != at) || !world_mode_active())
+    if ((at < 0) || ((long)game.play_gameturn != at) || !world_endless_active())
         return;
     const struct Thing *heart = find_players_dungeon_heart(PLAYER0);
     PlayerNumber k = PLAYER_NONE;

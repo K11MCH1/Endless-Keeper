@@ -58,6 +58,7 @@
 #include "room_data.h"
 #include "replay_rewind.h"
 #include "world_stream.h"
+#include "world_game_menu.h"
 #include "world_pages.h"
 #include "world_net.h"
 #include "keeperfx.hpp"
@@ -5846,7 +5847,7 @@ void netstate_client_note_stall(void)
         paused_at = now; /* (a paused server sends no turns: B2; nor is it late just after its pause) */
     if (!client_has_keyframe || (client_last_turn_ms == 0) || flag_is_set(game.operation_flags, GOF_Paused))
         return;
-    if ((now - client_last_turn_ms < 3000) || (now - paused_at < 3000) || (now - shown < 2000))
+    if (dm_result_visible() || (now - client_last_turn_ms < 3000) || (now - paused_at < 3000) || (now - shown < 2000))
         return;
     shown = now;
     show_onscreen_msg(2 * turns_per_second, "Waiting for the server...");

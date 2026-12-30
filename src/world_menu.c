@@ -2434,6 +2434,8 @@ void world_autosave(const char *why)
 {
     const int64_t began = get_time_tick_ns();
     world_autosave_finish(); /* (the last one, if it is still being written: this one comes after it) */
+    if (dm_match_active())
+        return; /* DM: no autosave in the first version; never mixed into the Endless world list */
     if (!world_mode_active() || !world_menu_endless_campaign_loaded() || replay.load_enable)
         return;
     if (dm_match_result() >= DmO_Won)

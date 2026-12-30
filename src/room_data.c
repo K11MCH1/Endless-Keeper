@@ -60,6 +60,7 @@
 #include "lua_triggers.h"
 #include "lua_cfg_funcs.h"
 #include "world_progress.h"
+#include "world_deathmatch.h"
 #include "world_migrate.h"
 #include "world_stream.h"
 #include "world_keepsake.h"
@@ -3637,6 +3638,8 @@ static void change_ownership_or_delete_object_thing_in_room(struct Room *room, s
 
         oldowner = thing->owner;
         thing->owner = newowner;
+        if (dm_match_active())
+            return; /* Deathmatch: captured Libraries do not take or lose spells */
         if ((oldowner != game.neutral_player_num) && !world_progress_keeps_captured_spell(oldowner, book_thing_to_power_kind(thing))) {
             remove_power_from_player(book_thing_to_power_kind(thing), oldowner);
         }

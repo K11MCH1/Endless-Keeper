@@ -58,7 +58,7 @@ bool GameUI::IsActiveForCurrentView(const struct PlayerInfo* player) const
 void GameUI::DrawFrame(struct PlayerInfo* player)
 {
     observer_update_cursor();
-    if (!IsActiveForCurrentView(player)) {
+    if (dm_result_visible() || !IsActiveForCurrentView(player)) {
         return;
     }
 

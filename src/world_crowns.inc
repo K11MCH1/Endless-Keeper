@@ -13,7 +13,7 @@ static int crown_role(int colour)
 
 int world_crown_colour(PlayerNumber p)
 {
-    return p >= 0 && p < PLAYERS_MAX ? crown_colour[p] : 0;
+    return (p >= 0) && (p < PLAYERS_MAX) && world_endless_active() ? crown_colour[p] : 0;
 }
 
 static void crown_end_alliances(PlayerNumber p)

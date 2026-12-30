@@ -20,6 +20,34 @@ void wg_enable_dm(struct WgWorld *world, int realms)
         world->dm_realms = realms;
 }
 
+/* The highest DM presets exceed the Endless sliders. Their unused INT16_MAX
+ * delta is a DM-only extension, retained by the existing rules snapshot. */
+int dm_start_choice(int setting, int index)
+{
+    static const int gold[DmStartChoices] = {0, 2000, 4000, 10000, 25000, 50000};
+    static const int imps[DmStartChoices] = {2, 4, 8, 12, 13, 20};
+    if (index < 0 || index >= DmStartChoices) return -1;
+    return setting == WoMoney ? gold[index] : setting == WoImps ? imps[index] : -1;
+}
+
+void dm_set_start_choice(struct WgOptions *options, int setting, int index)
+{
+    const int value = dm_start_choice(setting, index);
+    if (value < 0) return;
+    if (value > wg_range(setting).high)
+        options->delta[setting] = INT16_MAX;
+    else
+        wg_set(options, setting, value);
+}
+
+int dm_start_resource(const struct WgOptions *options, int setting, int computer)
+{
+    if (setting != WoMoney && setting != WoImps) return 0;
+    const int value = options->delta[setting] == INT16_MAX ?
+        dm_start_choice(setting, DmStartChoices - 1) : wg_value(options, setting);
+    return computer ? 2 * value : value;
+}
+
 static int dm_chunk_seat(const struct WgWorld *w, int32_t cx, int32_t cy)
 {
     const struct DmArena *arena = dm_arena(w->dm_realms);
@@ -43,11 +71,11 @@ static struct WgStructRef dm_base_ref(const struct WgWorld *w, int seat)
     ref.bbox_x2 = ref.heart_x + 6;
     ref.bbox_y1 = ref.heart_y - 6;
     ref.bbox_y2 = ref.heart_y + 6;
-    ref.portal_x = ref.heart_x + (enemy ? 5 : -5);
+    ref.portal_x = ref.heart_x + (enemy ? 6 : -6);
     ref.portal_y = ref.heart_y;
     ref.gold_x = ref.heart_x + (enemy ? -5 : 5);
     ref.gold_y = ref.heart_y;
-    ref.money = 40000;
+    ref.money = dm_start_resource(&w->options, WoMoney, enemy);
     ref.threat_radius = 48;
     ref.distance = enemy ? 2 * WG_CHUNK : 0; /* equal progression for every AI */
     ref.biome = WgB_Earthen;
@@ -68,18 +96,22 @@ static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
     const int u = ((int)x - START_X - cx * WG_CHUNK) * (seat ? -1 : 1);
     const int v = ((int)y - START_Y - cy * WG_CHUNK) * (seat ? -1 : 1);
     if (abs(u) <= 1 && abs(v) <= 1) return WgS_Heart;
-    if (abs(u + 5) <= 1 && abs(v) <= 1) return WgS_Portal;
+    if (abs(u + 6) <= 1 && abs(v) <= 1) return WgS_Portal;
     if (u == 5 && v >= -1 && v <= 2) return WgS_Gems;
-    if (abs(u) <= 1 && abs(v - 5) <= 1) return WgS_Lair;
-    if (abs(u) <= 1 && abs(v + 5) <= 1) return WgS_Hatchery;
-    if (abs(u) <= 3 && abs(v) <= 3) return WgS_Claimed;
+    if (abs(u) <= 2 && abs(v) <= 2) return WgS_Claimed;
+    /* Computer seats own both approaches and a working face along all four gems. */
+    if (seat > 0 && ((v == 0 && (u == -4 || u == -3 || u == 3)) ||
+                     (u == 4 && v >= -1 && v <= 2)))
+        return WgS_Claimed;
     return WgS_Earth;
 }
 
 static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *out)
 {
-    static const int8_t spots[][2] = {{-2,-2},{2,-2},{-2,2},{2,2},{0,-3},{3,0},{0,3},
-        {-3,0},{0,-2},{-2,0},{2,0},{0,2},{1,2}};
+    static const int8_t spots[][2] = {
+        {-2,-2},{-1,-2},{0,-2},{1,-2},{2,-2},{-2,-1},{2,-1},
+        {-2,0},{2,0},{-2,1},{2,1},{-2,2},{2,2},{-1,2},{0,2},{1,2}
+    };
     const int seat = dm_chunk_seat(w, cx, cy);
     const int enemy = seat > 0;
     const int owner = enemy ? WgO_Keeper : WgO_Player;
@@ -90,7 +122,7 @@ static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *o
     for (int i = 0; i < WG_CHUNK_CELLS; ++i) {
         const int slab = dm_tile(w, (int64_t)cx * WG_CHUNK + i % WG_CHUNK, (int64_t)cy * WG_CHUNK + i / WG_CHUNK);
         out->slabs[i] = slab;
-        out->owners[i] = keeps_owner(slab) ? owner : WgO_Neutral;
+        out->owners[i] = ((enemy || slab != WgS_Portal) && keeps_owner(slab)) ? owner : WgO_Neutral;
         out->biomes[i] = WgB_Earthen;
     }
     if (seat < 0) return 0;
@@ -100,15 +132,21 @@ static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *o
         out->has_keeper = 1;
         out->keeper = ref.id;
     }
-    for (unsigned i = 0; i < sizeof(spots)/sizeof(spots[0]); ++i) {
+    const int count = dm_start_resource(&w->options, WoImps, enemy);
+    const int ring = sizeof(spots) / sizeof(spots[0]);
+    /* Spread additional workers over distinct subtiles of the same claimed ring. */
+    if (count > WG_MAX_CHUNK_THINGS || count > 3 * ring) return -1;
+    for (int i = 0; i < count; ++i) {
+        const int tile = i % ring;
+        const int offset = i < ring ? 0 : i < 2 * ring ? -1 : 1;
         struct WgThing *imp = &out->things[out->thing_count++];
         imp->is_creature = 1;
         imp->level = 1;
         imp->owner = owner;
         if (enemy) imp->keeper = ref.id;
         memcpy(imp->name, "IMP", 4);
-        imp->x = (ref.heart_x + spots[i][0]) * 3 + 1.5;
-        imp->y = (ref.heart_y + spots[i][1]) * 3 + 1.5;
+        imp->x = (ref.heart_x + spots[tile][0]) * 3 + 1.5 + offset;
+        imp->y = (ref.heart_y + spots[tile][1]) * 3 + 1.5;
     }
     return 0;
 }

@@ -31,8 +31,10 @@ struct Thing;
 /** ...by this many chunks. */
 #define WORLD_SHIFT_CHUNKS 3
 
-/** True while an endless-world level is being played (after ENDLESS_WORLD was seen). */
+/** True while an endless-world level is being played (after ENDLESS_WORLD was seen). Shared by Endless and DM. */
 TbBool world_mode_active(void);
+/** True only in Endless-mode worlds: false in Deathmatch and outside world mode. Endless-only systems gate on this. */
+TbBool world_endless_active(void);
 /** The next world_save_blob is a resync for other machines: no seats' owners, upgrades or the world's key in it. */
 void world_blob_for_network(TbBool on);
 /** ENDLESS_WORLD script command, at script load: remembers the seed for world_level_start. */

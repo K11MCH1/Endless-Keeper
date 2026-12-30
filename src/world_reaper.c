@@ -97,7 +97,7 @@ static struct Thing *wrp_thing(PlayerNumber p)
 
 TbBool world_reaper_is(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_exists(thing) || (thing->owner >= PLAYERS_MAX) || !thing_is_creature(thing))
+    if (!world_endless_active() || !thing_exists(thing) || (thing->owner >= PLAYERS_MAX) || !thing_is_creature(thing))
         return false;
     const struct WorldPentagram *s = world_pentagram_state(thing->owner);
     return (s != NULL) && (s->reaper_thing == thing->index) && (s->reaper_until != 0);
@@ -106,7 +106,7 @@ TbBool world_reaper_is(const struct Thing *thing)
 TbBool world_reaper_ready(PlayerNumber p)
 {
     struct WorldPentagram *s = world_pentagram_state(p);
-    if (!world_mode_active() || (s == NULL) || (world_pentagram_points(p, WPG_HEART_NODE) == 0))
+    if (!world_endless_active() || (s == NULL) || (world_pentagram_points(p, WPG_HEART_NODE) == 0))
         return false;
     if (s->reaper_until != 0)
         return false; /* he is out */
@@ -359,7 +359,7 @@ static void wrp_turn_for(PlayerNumber p)
 
 void world_reaper_turn(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     for (PlayerNumber p = 0; p < PLAYERS_COUNT; p++)
         wrp_turn_for(p);
@@ -410,7 +410,7 @@ void world_reaper_hud_draw(void)
     wrp_box[2] = 0;
     /* only once the Heart of the Pentagram is unlocked (the user, 2026-11-27); a seat not yet taken, or a web reset,
        shows nothing and leaves no placing click behind */
-    if (!world_mode_active() || netstate_dedicated() || (p < 0) || (p >= PLAYERS_MAX) ||
+    if (!world_endless_active() || netstate_dedicated() || (p < 0) || (p >= PLAYERS_MAX) ||
         (world_pentagram_points(p, WPG_HEART_NODE) == 0))
     {
         wrp_place_mode = false;
@@ -518,7 +518,7 @@ static TbBool wrp_in(const int *b, int qx, int qy)
 
 TbBool world_reaper_hud_mouse(void)
 {
-    if (!world_mode_active() || (get_local_view_type() != PVT_DungeonTop))
+    if (!world_endless_active() || (get_local_view_type() != PVT_DungeonTop))
         return false;
     const int qx = GetMouseX(), qy = GetMouseY();
     int strip[4];
@@ -578,7 +578,7 @@ TbBool world_reaper_place_click(MapSubtlCoord stl_x, MapSubtlCoord stl_y)
  *  green, the right click calls it off; the ground gets none of these clicks. True: taken. */
 TbBool world_reaper_inputs(void)
 {
-    if (!world_mode_active() || !wrp_place_mode)
+    if (!world_endless_active() || !wrp_place_mode)
         return false;
     if ((get_local_view_type() != PVT_DungeonTop) || !hh_local_allows(HH_Warlord) || !world_reaper_ready(my_player_number))
     {

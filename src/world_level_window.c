@@ -83,6 +83,8 @@
 #include "world_creature_window.h"
 #include "world_keeper_panel.h"
 #include "world_progress.h"
+#include "world_deathmatch.h"
+#include "room_library.h"
 #include "world_side_panel.h"
 #include "world_stream.h"
 #include "world_attract.h"
@@ -295,6 +297,13 @@ static void lw_place(struct GuiMenu *gmnu)
 
 static void lwc_place(struct GuiMenu *gmnu);
 
+static int lwc_upp = 16;
+static void lwc_bar(int x, int y, int w, int h, long have, long need);
+static void lwc_box(int x, int y, int w, int h, TbPixel ground, TbPixel rule);
+static TbBool lw_hot(int n);
+static long lw_icon_sprite(const struct WorldLevelEntry *e);
+#include "world_dm_library.inc"
+
 static void lw_open(int mode);
 
 void world_level_window_show(void)
@@ -312,6 +321,8 @@ static void lw_open(int mode)
     if (!world_mode_active() || netstate_dedicated())
         return;
     lw_mode = mode;
+    dml_page = 0;
+    dml_upgrades = mode == 1;
     if (menu_is_active(GMnu_CREATURE_WINDOW))
         turn_off_menu(GMnu_CREATURE_WINDOW); /* one window in the middle of the view at a time */
     if (world_keeper_panel_open())
@@ -323,7 +334,7 @@ static void lw_open(int mode)
         const MenuNumber num = menu_id_to_number(GMnu_LEVEL_WINDOW);
         if (num >= 0)
         {
-            if (window_style == WinStyle_Classic && lw_mode != LB_GRAVE)
+            if (dml_active() || (window_style == WinStyle_Classic && lw_mode != LB_GRAVE))
                 lwc_place(get_active_menu(num));
             else
                 lw_place(get_active_menu(num));
@@ -701,6 +712,11 @@ static void lw_background(struct GuiMenu *gmnu)
         grave_panel(gmnu);
         return;
     }
+    if (dml_active())
+    {
+        dml_draw(gmnu);
+        return;
+    }
     if (window_style == WinStyle_Classic)
     {
         lwc_background(gmnu);
@@ -778,6 +794,7 @@ static void lw_switch_click(struct GuiButton *gbtn)
 
 static void lw_cell_click(struct GuiButton *gbtn)
 {
+    if (dml_active()) { dml_click(gbtn); return; }
     if (lw_mode == LB_GRAVE) return;
     if (!hh_try_local(HH_Overseer)) return;
     struct WorldLevelEntry e = {0};
@@ -883,7 +900,7 @@ static void lw_tooltip(void)
 #define LWC_SPELLS 7
 #define LWC_SPELL_BASE 100            /* a cell's lval: rooms 0-9, spells 100-106 */
 
-static int lwc_upp = 16;
+
 
 /** Where button n stood in the classic layout, in its units (x, y, w, h). */
 static void lwc_rect(int n, int *r)
@@ -926,12 +943,14 @@ static void lwc_rect(int n, int *r)
 static void lwc_place(struct GuiMenu *gmnu)
 {
     const int sw = MyScreenWidth, sh = MyScreenHeight;
-    int upp = sw * 16 * 88 / 100 / (LWC_W + 2 * (LWC_ORN_SIDE + LWC_AIR));
-    upp = min(upp, sh * 16 * 86 / 100 / (LWC_H + LWC_ORN_TOP + LWC_ORN_BOTTOM + 2 * LWC_AIR));
+    const TbBool dm = dml_active();
+    const int width = dm ? DmlWidth : LWC_W, height = dm ? DmlHeight : LWC_H;
+    int upp = sw * 16 * 88 / 100 / (width + 2 * (LWC_ORN_SIDE + LWC_AIR));
+    upp = min(upp, sh * 16 * 86 / 100 / (height + LWC_ORN_TOP + LWC_ORN_BOTTOM + 2 * LWC_AIR));
     upp = max(upp, 4);
     lwc_upp = upp;
-    gmnu->width = LWC_W * upp / 16;
-    gmnu->height = LWC_H * upp / 16;
+    gmnu->width = width * upp / 16;
+    gmnu->height = height * upp / 16;
     const int orn_top = LWC_ORN_TOP * upp / 16, orn_bottom = LWC_ORN_BOTTOM * upp / 16;
     gmnu->pos_x = (sw - gmnu->width) / 2;
     gmnu->pos_y = (sh - gmnu->height - orn_top - orn_bottom) / 2 + orn_top;
@@ -945,7 +964,8 @@ static void lwc_place(struct GuiMenu *gmnu)
         if (gmnu->buttons[n].gbtype == -1)
             break;
         int r[4];
-        lwc_rect(n, r);
+        if (dm) dml_rect(n, r);
+        else lwc_rect(n, r);
         lw_btn[n] = gbtn;
         n++;
         gbtn->scr_pos_x = gmnu->pos_x + r[0] * upp / 16;
@@ -1141,7 +1161,7 @@ static void lwc_tooltip(void)
 /** A button's drawing: the classic look draws each; the modern one paints them all with the window. */
 static void lw_button_draw(struct GuiButton *gbtn)
 {
-    if (lw_mode == LB_GRAVE) return;
+    if (lw_mode == LB_GRAVE || dml_active()) return;
     if (window_style != WinStyle_Classic)
         return;
     if (((lw_btn[1] == gbtn) || (lw_btn[LW_SWITCH] == gbtn)) && (gbtn->content.lval == 0))
@@ -1192,7 +1212,7 @@ void world_level_window_draw_last(void)
         gmnu->draw_cb(gmnu);
     if (gmnu->visual_state == 2)
         draw_menu_buttons(gmnu);
-    if (lw_mode != LB_GRAVE)
+    if (lw_mode != LB_GRAVE && !dml_active())
     {
         if (window_style == WinStyle_Classic)
             lwc_tooltip();
@@ -1797,6 +1817,19 @@ void world_level_window_turn(void)
     if ((lw_test_at < 0) || netstate_dedicated())
         return;
     const long t = (long)game.play_gameturn;
+    if (dm_match_active())
+    {
+        /* Exercise the live client UI without spawning rooms or workers in a streamed match. */
+        const long elapsed = t - lw_test_at;
+        if (elapsed == 0) world_level_window_show();
+        if (elapsed == 30) lw_test_hover = 1;
+        if (elapsed == 55) { lw_test_hover = -1; dml_click(lw_btn[3]); }
+        if (elapsed == 80) dml_click(lw_btn[DmlNext]);
+        if (elapsed == 105) dml_click(lw_btn[DmlTab]);
+        if (elapsed == 130) world_workshop_window_show();
+        if (elapsed == 155) world_level_window_close();
+        return;
+    }
     if (t == lw_test_at)
     {
         const struct Thing *heart = get_player_soul_container(my_player_number);

@@ -119,7 +119,7 @@ extern "C" {
 /** The mark's slab in the engine window; false when that ground is not loaded. */
 static TbBool wf_engine(const struct WorldFillMark *m, MapSlabCoord *ex, MapSlabCoord *ey)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
     {
         *ex = m->x;
         *ey = m->y;
@@ -130,7 +130,7 @@ static TbBool wf_engine(const struct WorldFillMark *m, MapSlabCoord *ex, MapSlab
 
 static void wf_world(MapSlabCoord x, MapSlabCoord y, int32_t *wx, int32_t *wy)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
     {
         *wx = x;
         *wy = y;
@@ -1378,7 +1378,7 @@ static void wf_walkers_turn(void)
 
 void world_fill_turn(void)
 {
-    if (netstate_is_client() || !world_mode_active()) /* mp: server */
+    if (netstate_is_client() || !world_endless_active()) /* mp: server */
         return;
     wf_test_turn();
     const int rk = world_fill_room_kind();

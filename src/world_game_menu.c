@@ -4808,11 +4808,16 @@ static float dm_result_scale(void)
     return fminf(MyScreenWidth / 640.0f, MyScreenHeight / 480.0f);
 }
 
+TbBool dm_result_visible(void)
+{
+    return !replay.load_enable && dm_match_result() >= DmO_Won;
+}
+
 void dm_result_draw(void)
 {
-    const enum DmOutcome result = dm_match_result();
-    if (result < DmO_Won || replay.load_enable)
+    if (!dm_result_visible())
         return;
+    const enum DmOutcome result = dm_match_result();
     const TbBool spanish = install_info.lang_id == Lang_Spanish;
     const char *title = result == DmO_Won ? (spanish ? "Victoria" : "Victory") :
         result == DmO_Lost ? (spanish ? "Derrota" : "Defeat") : (spanish ? "Empate" : "Draw");
@@ -4834,7 +4839,7 @@ void dm_result_draw(void)
 
 TbBool dm_result_inputs(void)
 {
-    if (dm_match_result() < DmO_Won || replay.load_enable)
+    if (!dm_result_visible())
         return false;
     const struct GmR button = dm_return_button(dm_result_scale());
     const TbBool clicked = left_button_clicked && gm_in(&button, GetMouseX(), GetMouseY());

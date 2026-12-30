@@ -4658,6 +4658,12 @@ static void create_shadows(struct Thing *thing, struct EngineCoord *ecor, struct
 }
 
 // Creature status flower above head in isometric view
+static TbBool dm_heart_bar(const struct Thing *t)
+{
+    return t->class_id == TCls_Object && t->health > 0 && thing_is_dungeon_heart(t)
+        && t->owner != game.neutral_player_num && dm_match_active();
+}
+
 static TbBool objective_flower(const struct Thing *t)
 {
     return (t->flags & TAF_ShObjective) && t->class_id == TCls_Object && t->health > 0 &&
@@ -4676,7 +4682,7 @@ static void add_draw_status_box(struct Thing *thing, struct EngineCoord *ecor)
         offset += (offset * game.conf.crtr_conf.exp.size_increase_on_exp * creature_size_exp_level(cctrl->exp_level)) / 100;
         coord.y += offset;
     }
-    else if (objective_flower(thing))
+    else if (objective_flower(thing) || dm_heart_bar(thing))
         coord.y += thing->clipbox_size_z + 256;
     else if (undead_eye(thing))
         coord.y += 1024; /* the flower clears the crown of the tall eye sprite */
@@ -7079,6 +7085,40 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         draw_seal(thing);
         return;
     }
+    if (dm_heart_bar(thing))
+    {
+        const HitPoints top = get_thing_max_health(thing);
+        if (top <= 0 || !local_state.show_gui)
+            return;
+        if (cam->view_mode == PVM_FrontView)
+            scrpos_y -= (int)(96.0 * camera_zoom / FRONTVIEW_CAMERA_ZOOM_MAX);
+        const int width = max(54, (54 * units_per_pixel_ui_base + 8) / 16);
+        const int height = max(3, width / 18);
+        const int unit = max(1, width / 90);
+        const int x = scrpos_x - width / 2, y = scrpos_y - height;
+        const int filled = max(1, (int)((int64_t)width * min(thing->health, top) / top));
+        const int color = filled <= width / 4 ? colours[15][2][1] :
+            filled <= width / 2 ? colours[15][11][1] : colours[3][14][4];
+        const unsigned short flags = RendererGetDrawFlags();
+        RendererSetDrawFlags(0);
+        LbDrawBox(x - unit, y - unit, width + 2 * unit, height + 2 * unit, colours[0][0][0]);
+        LbDrawBox(x, y, width, height, colours[3][3][3]);
+        LbDrawBox(x, y, filled, height, color);
+        for (int i = 1; i < 10; ++i)
+            LbDrawBox(x + width * i / 10 - unit, y, unit, height, colours[0][0][0]);
+        char label[32];
+        snprintf(label, sizeof(label), "%ld/%ld", (long)thing->health, (long)top);
+        const int cap = max(8, width / 9);
+        const int ty = y - cap - 4 * unit;
+        const int tw = min(width, world_window_plain_width(label, cap));
+        if (ty >= 0 && x >= 0 && x + width <= MyScreenWidth && y < MyScreenHeight)
+        {
+            LbDrawBox(scrpos_x - tw / 2 - 2 * unit, ty - unit, tw + 4 * unit, cap + 3 * unit, colours[0][0][0]);
+            world_window_plain(x, ty, width, cap, 1, world_window_ink(WwI_Bright), label);
+        }
+        RendererSetDrawFlags(flags);
+        return;
+    }
     if (undead_eye(thing) || objective_flower(thing))
     {
         const int full = thing->valuable.gold_stored;
@@ -7416,7 +7456,7 @@ static void dm_room_numbers(int x, int y, int scale, const struct Room *room)
     const TbBool research = room_role_matches(room->kind, RoRoF_Research);
     const TbBool workshop = room_role_matches(room->kind, RoRoF_CratesManufctr);
     const TbBool es = install_info.lang_id == Lang_Spanish;
-    char rows[6][40];
+    char rows[6][64];
     int count = 0;
     const long health = compute_room_max_health(room->slabs_count, room->efficiency);
     if (health > 0)
@@ -7440,12 +7480,15 @@ static void dm_room_numbers(int x, int y, int scale, const struct Room *room)
         if (!dungeon_invalid(d))
         {
             long need = 0, done = 0;
+            char rname[64] = "";
             if (research)
             {
                 const struct ResearchVal *value = get_players_current_research_val(room->owner);
                 if (value)
                     need = value->req_amount;
                 done = d->research_progress >> 8;
+                world_dm_research_name(room->owner, rname, sizeof(rname));
+                if (!rname[0]) need = 0;
             }
             else if (d->manufacture_class != TCls_Empty)
             {
@@ -7453,8 +7496,14 @@ static void dm_room_numbers(int x, int y, int scale, const struct Room *room)
                 done = d->manufacture_progress >> 8;
             }
             if (need > 0)
-                snprintf(rows[count++], sizeof(rows[0]), "%s %d%%", research ? (es ? "Inv." : "Res.") : (es ? "Fab." : "Prod."),
-                    (int)(100LL * min(done, need) / need));
+            {
+                if (research && (rname[0] != '\0'))
+                    snprintf(rows[count++], sizeof(rows[0]), "%s %s %d%%", es ? "Inv." : "Res.", rname,
+                        (int)(100LL * min(done, need) / need));
+                else
+                    snprintf(rows[count++], sizeof(rows[0]), "%s %d%%", research ? (es ? "Inv." : "Res.") : (es ? "Fab." : "Prod."),
+                        (int)(100LL * min(done, need) / need));
+            }
             const int progress = dm_upgrade_percent(room->owner, workshop);
             if (progress >= 0)
                 snprintf(rows[count++], sizeof(rows[0]), "%s %d%%", es ? "Mej." : "Upg.", progress);
@@ -12861,7 +12910,7 @@ static void do_map_who_for_thing(struct Thing *thing)
 
         if ((thing->flags & TAF_BloodyHeal) && thing_is_creature(thing) && RendererIsGPUBackend())
             blood_heal_streaks(thing,&interp.mappos,true);
-        if (objective_flower(thing) || (undead_eye(thing) && thing->health > 0))
+        if (dm_heart_bar(thing) || objective_flower(thing) || (undead_eye(thing) && thing->health > 0))
             add_draw_status_box(thing, &ecor);
         if ((thing->class_id == TCls_Creature) && (thing->index != third_person_shown_thing))
         {
@@ -13164,7 +13213,7 @@ static void draw_frontview_thing_on_element(struct Thing *thing, struct Map *map
         {
             int size_on_screen = thing->sprite_size * (int)((((int64_t)camera_zoom << 13) / 0x10000) / pixel_size) / 0x10000;
             add_thing_sprite_to_polypool(thing, cx, cy, cy, cz - 3 - (size_on_screen >> 1));
-            if ((thing_is_creature(thing) || objective_flower(thing) || (undead_eye(thing) && thing->health > 0)) && is_free_space_in_poly_pool(1))
+            if ((thing_is_creature(thing) || dm_heart_bar(thing) || objective_flower(thing) || (undead_eye(thing) && thing->health > 0)) && is_free_space_in_poly_pool(1))
             {
                 create_status_box_element(thing, cx, cy, cy, 1);
             }

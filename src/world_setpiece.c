@@ -701,7 +701,7 @@ static ThingModel sp_object_rule(ThingModel model, int *dropped_box, int *droppe
             (*dropped_book)++;
             return 0;
         }
-        if (world_progress_active() && (book > 0))
+        if (world_progress_books_active() && (book > 0))
         {
             (*turned_book)++;
             return book;

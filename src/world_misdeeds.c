@@ -413,7 +413,7 @@ static TbBool md_view_waiting(const struct Thing *thing)
 
 int world_misdeeds_vices_of(const struct Thing *thing, const char **names, const char **does, int max)
 {
-    if (!world_mode_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature))
+    if (!world_endless_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature))
         return 0;
     const struct MdRec *rec = md_peek(thing);
     if (rec == NULL)
@@ -1269,7 +1269,7 @@ static int md_rank_pct(const struct MdRec *rec, int slot)
 
 long world_misdeeds_regimen_stat(const struct Thing *thing, int stat, long value)
 {
-    if ((md_top == 0) || !world_mode_active() || (stat <= MdR_None) || (stat >= MdR_COUNT))
+    if ((md_top == 0) || !world_endless_active() || (stat <= MdR_None) || (stat >= MdR_COUNT))
         return value;
     const struct MdRec *rec = md_peek(thing);
     if ((rec == NULL) || ((rec->reg_levels[0] | rec->reg_levels[1] | rec->reg_levels[2] | rec->reg_levels[3]) == 0))
@@ -1284,7 +1284,7 @@ long world_misdeeds_regimen_stat(const struct Thing *thing, int stat, long value
  *  real room; audit 2026-11-13: it was only drawn bigger, so the contract cost double food and nothing else). */
 int world_misdeeds_lair_places(const struct Thing *creatng, int places)
 {
-    if ((md_top == 0) || (places <= 0) || !world_mode_active() || !thing_exists(creatng) || (creatng->class_id != TCls_Creature))
+    if ((md_top == 0) || (places <= 0) || !world_endless_active() || !thing_exists(creatng) || (creatng->class_id != TCls_Creature))
         return places;
     const struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
     const struct MdRec *rec = (creature_control_invalid(cctrl) || (cctrl->misdeed_id == 0)) ? NULL : md_rec(cctrl->misdeed_id);
@@ -1303,7 +1303,7 @@ static void md_contract_set(struct Thing *thing, struct MdRec *rec, int contract
 /** Contracts: Bed and Board: the size its lair totem is drawn at (half again as big). */
 int world_misdeeds_lair_size(const struct Thing *creatng, int size)
 {
-    if ((md_top == 0) || !world_mode_active() || !thing_exists(creatng) || (creatng->class_id != TCls_Creature))
+    if ((md_top == 0) || !world_endless_active() || !thing_exists(creatng) || (creatng->class_id != TCls_Creature))
         return size;
     const struct MdRec *rec = md_peek(creatng);
     return ((rec != NULL) && (rec->contract == MdK_Board)) ? size * 3 / 2 : size;
@@ -1318,7 +1318,7 @@ TbBool world_misdeeds_no_wage(const struct Thing *thing)
      * turns back a guard already heading for a Treasury on a restored map. */
     if (undead_keeper(thing->owner))
         return true;
-    if ((md_top == 0) || !world_mode_active())
+    if ((md_top == 0) || !world_endless_active())
         return false;
     const struct MdRec *rec = md_peek(thing);
     return (rec != NULL) && (rec->contract != MdK_Gold) && (rec->contract < MdK_COUNT);
@@ -1331,21 +1331,21 @@ GoldAmount world_misdeeds_pay(const struct Thing *thing, GoldAmount pay)
 
 long world_misdeeds_range(const struct Thing *thing, long range)
 {
-    if ((md_top == 0) || !world_mode_active() || (thing->class_id != TCls_Creature) || (range <= 0) || (range >= LONG_MAX / 200))
+    if ((md_top == 0) || !world_endless_active() || (thing->class_id != TCls_Creature) || (range <= 0) || (range >= LONG_MAX / 200))
         return range; /* (an unlimited range, INT_MAX for most shots, stays so: scaling it would overflow) */
     return (md_post_now(thing, md_peek(thing)) == MdP_Rear) ? range * (100 + MD_REAR_REACH) / 100 : range;
 }
 
 long world_misdeeds_dig_damage(const struct Thing *digger, long damage)
 {
-    if ((md_top == 0) || !world_mode_active() || !md_driven_by(digger) || (digger->model != md_kind("IMP")))
+    if ((md_top == 0) || !world_endless_active() || !md_driven_by(digger) || (digger->model != md_kind("IMP")))
         return damage;
     return damage * MD_EYES_DIG;
 }
 
 long world_misdeeds_hunger(const struct Thing *thing, long hunger)
 {
-    if ((md_top == 0) || !world_mode_active())
+    if ((md_top == 0) || !world_endless_active())
         return hunger;
     const struct MdRec *rec = md_peek(thing);
     return ((rec != NULL) && (rec->contract == MdK_Board)) ? hunger * 2 : hunger;
@@ -1444,7 +1444,7 @@ static int md_learn_level(const struct MdRec *rec, int slot, int natural)
 
 long world_misdeeds_inst_range(const struct Thing *thing, CrInstance inst, long range)
 {
-    if ((md_top == 0) || !world_mode_active() || (thing->class_id != TCls_Creature) || (range <= 0) || (range >= LONG_MAX / 200))
+    if ((md_top == 0) || !world_endless_active() || (thing->class_id != TCls_Creature) || (range <= 0) || (range >= LONG_MAX / 200))
         return range; /* (an unlimited range, INT_MAX for most shots, stays so: scaling it would overflow) */
     const struct MdRec *rec = md_peek(thing);
     if (rec == NULL)
@@ -1461,7 +1461,7 @@ long world_misdeeds_inst_range(const struct Thing *thing, CrInstance inst, long 
 
 int world_misdeeds_learn_level(const struct Thing *thing, int slot, int natural)
 {
-    if ((md_top == 0) || !world_mode_active() || (slot < 0) || (slot >= LEARNED_INSTANCES_COUNT))
+    if ((md_top == 0) || !world_endless_active() || (slot < 0) || (slot >= LEARNED_INSTANCES_COUNT))
         return natural;
     return md_learn_level(md_peek(thing), slot, natural);
 }
@@ -1541,7 +1541,7 @@ static void md_lesson_decide(struct MdRec *rec, struct Thing *thing, int master)
 
 TbBool world_misdeeds_reset_time(const struct Thing *thing, CrInstance inst, int32_t *ritime)
 {
-    if ((md_top == 0) || !world_mode_active())
+    if ((md_top == 0) || !world_endless_active())
         return false;
     const struct MdRec *rec = md_peek(thing);
     if (rec == NULL)
@@ -1605,7 +1605,7 @@ static TbBool md_shot_is_fire(ThingModel model, const struct ShotConfigStats *sh
 HitPoints world_misdeeds_shot_damage(const struct Thing *shotng, const struct Thing *shooter, const struct Thing *target,
     HitPoints dmg)
 {
-    if ((md_top != 0) && (dmg > 0) && world_mode_active() && thing_exists(target) && (target->class_id == TCls_Creature))
+    if ((md_top != 0) && (dmg > 0) && world_endless_active() && thing_exists(target) && (target->class_id == TCls_Creature))
     {
         /* Breeds: a Volcanic Beetle barely feels fire */
         const struct MdRec *trec = md_peek(target);
@@ -1613,7 +1613,7 @@ HitPoints world_misdeeds_shot_damage(const struct Thing *shotng, const struct Th
         if ((trec != NULL) && (trec->breed == MdB_FireBeetle) && md_shot_is_fire(shotng->model, shotst))
             dmg = max(dmg * MD_BEETLE_FIRE / 100, (HitPoints)1);
     }
-    if ((md_top == 0) || (dmg <= 0) || !world_mode_active() || !thing_exists(shooter) || (shooter->class_id != TCls_Creature))
+    if ((md_top == 0) || (dmg <= 0) || !world_endless_active() || !thing_exists(shooter) || (shooter->class_id != TCls_Creature))
         return dmg;
     const struct MdRec *rec = md_peek(shooter);
     if (rec == NULL)
@@ -1695,7 +1695,7 @@ void world_misdeeds_creature_tick(struct Thing *thing)
 {
     if (((game.play_gameturn + thing->index) & (MD_SAMPLE - 1)) != 0)
         return;
-    if (!world_mode_active() || !world_player_is_human(thing->owner))
+    if (!world_endless_active() || !world_player_is_human(thing->owner))
         return;
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     if (creature_control_invalid(cctrl) || (thing->health < 0))
@@ -2096,7 +2096,7 @@ static TbBool md_resting(const struct MdRec *rec)
 
 TbBool world_misdeeds_resting(const struct Thing *thing)
 {
-    if ((md_top == 0) || !world_mode_active())
+    if ((md_top == 0) || !world_endless_active())
         return false;
     const struct MdRec *rec = md_peek(thing);
     return (rec != NULL) && md_resting(rec);
@@ -2104,7 +2104,7 @@ TbBool world_misdeeds_resting(const struct Thing *thing)
 
 int world_misdeeds_train_bonus(const struct Thing *thing)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return 0;
     const struct MdRec *rec = md_peek(thing);
     if (rec == NULL)
@@ -2121,7 +2121,7 @@ int world_misdeeds_train_bonus(const struct Thing *thing)
 
 int world_misdeeds_work_percent(const struct Thing *thing)
 {
-    if ((md_top == 0) || !world_mode_active())
+    if ((md_top == 0) || !world_endless_active())
         return 100;
     const struct MdRec *rec = md_peek(thing);
     if (rec == NULL)
@@ -2134,7 +2134,7 @@ int world_misdeeds_work_percent(const struct Thing *thing)
 
 long world_misdeeds_fear(const struct Thing *thing, long fear)
 {
-    if ((md_top == 0) || !world_mode_active())
+    if ((md_top == 0) || !world_endless_active())
         return fear;
     const struct MdRec *rec = md_peek(thing);
     /* (a creature that fights to the death, fear 0, stays so: audit 2026-11-13) */
@@ -2143,7 +2143,7 @@ long world_misdeeds_fear(const struct Thing *thing, long fear)
 
 void world_misdeeds_knocked_out(struct Thing *victim, struct Thing *killertng)
 {
-    if ((md_top == 0) || !world_mode_active() || !thing_exists(killertng) || (killertng->class_id != TCls_Creature) ||
+    if ((md_top == 0) || !world_endless_active() || !thing_exists(killertng) || (killertng->class_id != TCls_Creature) ||
         (killertng->owner == victim->owner) || !world_player_is_human(killertng->owner))
         return;
     struct CreatureControl *kctrl = creature_control_get_from_thing(killertng);
@@ -2154,7 +2154,7 @@ void world_misdeeds_knocked_out(struct Thing *victim, struct Thing *killertng)
 
 void world_misdeeds_power_on(PlayerNumber plyr_idx, PowerKind pwkind, struct Thing *thing)
 {
-    if ((md_top == 0) || !world_mode_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) ||
+    if ((md_top == 0) || !world_endless_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) ||
         (thing->owner != plyr_idx))
         return;
     /* a spell cures (the page): not the Hand, a slap or a pick-up, which go through the same function; and only the
@@ -2186,7 +2186,7 @@ static struct { ThingIndex victim, killer; GameTurn turn; } md_kill_pending;
 
 void world_misdeeds_on_kill(struct Thing *victim, struct Thing *killertng)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     md_kill_pending.victim = victim->index;
     md_kill_pending.killer = thing_exists(killertng) ? killertng->index : 0;
@@ -2302,7 +2302,7 @@ void world_misdeeds_on_damage(struct Thing *victim, HitPoints dmg, PlayerNumber 
 
 void world_misdeeds_heart_destroyed(const struct Thing *heartng)
 {
-    if (!world_mode_active() || !thing_exists(heartng))
+    if (!world_endless_active() || !thing_exists(heartng))
         return;
     const int what = (heartng->owner == PLAYER_GOOD) ? MdC_Outposts : MdC_Hearts;
     int n = 0;
@@ -2331,7 +2331,7 @@ void world_misdeeds_heart_destroyed(const struct Thing *heartng)
 
 HitPoints world_misdeeds_adjust_damage(struct Thing *victim, struct Thing *attacker, HitPoints dmg)
 {
-    if ((dmg <= 0) || (md_top == 0) || !world_mode_active() || (victim->class_id != TCls_Creature))
+    if ((dmg <= 0) || (md_top == 0) || !world_endless_active() || (victim->class_id != TCls_Creature))
         return dmg;
     const TbBool has_attacker = thing_exists(attacker) && (attacker->class_id == TCls_Creature);
     if (has_attacker && (victim->owner == PLAYER_GOOD) && !world_wild_creature(victim))
@@ -2527,7 +2527,7 @@ HitPoints world_misdeeds_adjust_damage(struct Thing *victim, struct Thing *attac
 
 TbBool world_misdeeds_fearless_in_dark(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_exists(thing))
+    if (!world_endless_active() || !thing_exists(thing))
         return false;
     const struct MdRec *rec = md_peek(thing);
     return (rec != NULL) && md_has(rec, MdV_Night);
@@ -2538,7 +2538,7 @@ long world_misdeeds_speed(const struct Thing *thing, long speed)
     if (md_top == 0)
         return speed;
     const struct MdRec *rec = md_peek(thing);
-    if ((rec == NULL) || !world_mode_active())
+    if ((rec == NULL) || !world_endless_active())
         return speed;
     {
         /* Webbed Toes */
@@ -2568,7 +2568,7 @@ TbBool world_misdeeds_lava_proof(const struct Thing *thing)
     if (md_top == 0)
         return false;
     const struct MdRec *rec = md_peek(thing);
-    return (rec != NULL) && (md_has(rec, MdV_Asbestos) || md_sin_lava_proof(rec->sin)) && world_mode_active();
+    return (rec != NULL) && (md_has(rec, MdV_Asbestos) || md_sin_lava_proof(rec->sin)) && world_endless_active();
 }
 
 /******************************************************************************/
@@ -2631,7 +2631,7 @@ void world_misdeeds_move(struct Thing *from, struct Thing *to)
        title; the user's rule: what makes a creature again carries its record. As world_defectors.c does.) */
     struct CreatureControl *fctrl = creature_control_get_from_thing(from);
     struct CreatureControl *tctrl = creature_control_get_from_thing(to);
-    if (!world_mode_active() || creature_control_invalid(fctrl) || creature_control_invalid(tctrl) || (fctrl->misdeed_id == 0))
+    if (!world_endless_active() || creature_control_invalid(fctrl) || creature_control_invalid(tctrl) || (fctrl->misdeed_id == 0))
         return;
     if (md_rec(fctrl->misdeed_id) == NULL)
         return;
@@ -2881,7 +2881,7 @@ static void md_notice(PlayerNumber plyr_idx, MapCoord x, MapCoord y, const char 
 
 TbBool world_misdeeds_note_event_text(const struct Event *event, char *out, size_t len)
 {
-    if ((event == NULL) || (event->kind != EvKind_Information) || !world_mode_active() ||
+    if ((event == NULL) || (event->kind != EvKind_Information) || !world_endless_active() ||
         (((uint32_t)event->target & MD_NOTE_EVENT_MASK) != MD_NOTE_EVENT_BASE))
         return false;
     const uint32_t serial = (uint32_t)event->target & 0xFFFFFFu;
@@ -3019,10 +3019,10 @@ static const char *md_called(const struct Thing *thing, char *buf, size_t size)
 
 void world_misdeeds_dying(struct Thing *thing)
 {
-    if (world_mode_active())
+    if (world_endless_active())
         md_book_kill(thing);
     md_dying.rec = 0;
-    if ((md_top == 0) || !world_mode_active() || !world_player_is_human(thing->owner))
+    if ((md_top == 0) || !world_endless_active() || !world_player_is_human(thing->owner))
         return;
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
     struct MdRec *rec = creature_control_invalid(cctrl) ? NULL : md_rec(cctrl->misdeed_id);
@@ -3298,7 +3298,7 @@ void world_misdeeds_sacrificed(struct Thing *thing, PlayerNumber temple_owner)
 {
     /* (2026-12-12: Past Lives' panel decides now - Reincarnate there, or a plain sacrifice; no soul waits for the
        portal any more. A soul left waiting in an older save still returns, md_soul_returns.) */
-    if ((md_top == 0) || !world_mode_active() || (thing->owner != temple_owner) || !world_player_is_human(thing->owner) ||
+    if ((md_top == 0) || !world_endless_active() || (thing->owner != temple_owner) || !world_player_is_human(thing->owner) ||
         !md_soul_owner_ok(thing->owner) || true)
         return;
     struct CreatureControl *cctrl = creature_control_get_from_thing(thing);
@@ -3428,7 +3428,7 @@ void world_misdeeds_portal_level(PlayerNumber plyr_idx, int *level, int *have, i
 
 long world_misdeeds_entrance_wait(PlayerNumber plyr_idx, long wait)
 {
-    if ((wait <= 0) || !world_mode_active() || !md_soul_owner_ok(plyr_idx) || (md_renown[plyr_idx] <= 0))
+    if ((wait <= 0) || !world_endless_active() || !md_soul_owner_ok(plyr_idx) || (md_renown[plyr_idx] <= 0))
         return wait;
     return wait * 100 / (100 + min(md_renown[plyr_idx], MD_RENOWN_WAIT_MAX));
 }
@@ -3436,7 +3436,7 @@ long world_misdeeds_entrance_wait(PlayerNumber plyr_idx, long wait)
 void world_misdeeds_attracted(struct Thing *thing)
 {
     const TbBool crown = world_crown_colour(thing->owner) != 0;
-    if (!world_mode_active() || (!crown && !world_player_is_human(thing->owner)))
+    if (!world_endless_active() || (!crown && !world_player_is_human(thing->owner)))
         return;
     {
         /* Alumni: a creature its keeper's portal brought, and the level renown gives it */
@@ -3633,7 +3633,7 @@ static const char *md_rename_refusal(PlayerNumber plyr_idx, const struct Thing *
 
 void world_misdeeds_packet_rename(PlayerNumber plyr_idx, uint32_t p1, uint32_t p2)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     char name[WORLD_MISDEED_NAME_MAX + 1];
     const ThingIndex idx = md_unpack_name(p1, p2, name);
@@ -3678,7 +3678,7 @@ static TbBool md_pl_held_state(const struct Thing *thing);
 
 TbBool world_reincarnation_marked(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_is_creature(thing))
+    if (!world_endless_active() || !thing_is_creature(thing))
         return false;
     const struct CreatureControl *cc = creature_control_get_from_thing(thing);
     return !creature_control_invalid(cc) && ((cc->creature_control_flags & CCFlg_Reincarnate) != 0);
@@ -3686,7 +3686,7 @@ TbBool world_reincarnation_marked(const struct Thing *thing)
 
 TbBool world_reincarnation_enabled(PlayerNumber p, const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_is_creature(thing) || (thing->owner != p) || md_pl_held_state(thing))
+    if (!world_endless_active() || !thing_is_creature(thing) || (thing->owner != p) || md_pl_held_state(thing))
         return false;
     const struct CreatureControl *cc = creature_control_get_from_thing(thing);
     /* A fallen Champion may lose a level. Its existing mark can still be cancelled. */
@@ -3696,7 +3696,7 @@ TbBool world_reincarnation_enabled(PlayerNumber p, const struct Thing *thing)
 
 void world_misdeeds_packet_pick(PlayerNumber plyr_idx, ThingIndex idx, int choice)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     if ((choice == MdPick_Reincarnate) || (choice == MdPick_CancelReincarnation))
     {
@@ -3913,7 +3913,7 @@ static void md_lesson_text(const struct MdRec *rec, const struct CreatureModelCo
 
 TbBool world_misdeeds_rap_page_shown(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return false;
     const unsigned char view = get_user_view_type(get_my_user());
     return (view != PVT_CreatureContrl) && (view != PVT_CreaturePasngr);
@@ -3927,7 +3927,7 @@ void world_misdeeds_rap_background(struct GuiMenu *gmnu)
     md_pick_box[1][2] = 0;
     for (int i = 0; i < MD_VICE_SLOTS; i++)
         md_mark_box[i][2] = 0;
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     const struct Thing *thing = md_panel_thing();
     if (thing_is_invalid(thing))
@@ -4772,7 +4772,7 @@ void world_misdeeds_window_hide(int upp)
 void world_misdeeds_window_draw(int x, int y, int w, int h, int upp)
 {
     md_window_clear(upp);
-    if (!world_mode_active())
+    if (!world_endless_active())
         return;
     const struct Thing *thing = md_panel_thing();
     if (thing_is_invalid(thing))
@@ -5110,7 +5110,7 @@ void world_misdeeds_regimen_click(struct GuiButton *gbtn)
    this does and what each choice does. 'Contracts' also needs a tooltip.") */
 TbBool world_misdeeds_button_tooltip(const struct GuiButton *gbtn, char *out, size_t len)
 {
-    if ((gbtn == NULL) || (gbtn->click_event != world_misdeeds_regimen_click) || !world_mode_active())
+    if ((gbtn == NULL) || (gbtn->click_event != world_misdeeds_regimen_click) || !world_endless_active())
         return false;
     if (gbtn->content.lval == 1)
         snprintf(out, len, world_text("Contract: how this creature is paid. Every %d levels it renegotiates, and until its next level "
@@ -5206,7 +5206,7 @@ void world_misdeeds_pencil_maintain(struct GuiButton *gbtn)
     const struct Thing *thing = md_panel_thing();
     gbtn->content.str = md_name_buf;
     gbtn->maxval = WORLD_MISDEED_NAME_MAX;
-    if (world_mode_active() && !thing_is_invalid(thing) && is_my_player_number(thing->owner) &&
+    if (world_endless_active() && !thing_is_invalid(thing) && is_my_player_number(thing->owner) &&
         (md_rename_refusal(thing->owner, thing) == NULL))
     {
         gbtn->flags |= LbBtnF_Visible | LbBtnF_Enabled;
@@ -5277,7 +5277,7 @@ void world_misdeeds_test_rename(const struct Thing *thing, const char *name)
 
 void world_misdeeds_draw_label(const struct Thing *thing, long scr_x, long top_y, int flower_h, TbBool under_hand)
 {
-    if (!world_mode_active() || (!under_hand && (thing->index != md_test_label_idx)))
+    if (!world_endless_active() || (!under_hand && (thing->index != md_test_label_idx)))
         return;
     const char *name = world_misdeeds_shown_name(thing); /* (only a creature its keeper renamed shows a name) */
     if ((name == NULL) || (name[0] == 0))
@@ -6974,7 +6974,7 @@ TbBool world_misdeeds_stray_kept(const struct Thing *thing)
 {
     if (thing != NULL) /* Strays (removed 2026-12-12, the user: "Milestones to remove completely") */
         return false;
-    if ((md_top == 0) || !world_mode_active() || !is_neutral_thing(thing))
+    if ((md_top == 0) || !world_endless_active() || !is_neutral_thing(thing))
         return false;
     const struct MdRec *rec = md_peek(thing);
     return (rec != NULL) && (rec->stray_by != 0);
@@ -7015,7 +7015,7 @@ int world_misdeeds_stray_feed(PlayerNumber plyr_idx, struct Thing *food, struct 
 {
     if (food != NULL) /* (Strays removed 2026-12-12) */
         return 0;
-    if (!world_mode_active() || !md_soul_owner_ok(plyr_idx) || !world_player_is_human(plyr_idx) || !thing_exists(food) ||
+    if (!world_endless_active() || !md_soul_owner_ok(plyr_idx) || !world_player_is_human(plyr_idx) || !thing_exists(food) ||
         !thing_is_object(food) || !object_is_mature_food(food) || !thing_exists(creatng) || !thing_is_creature(creatng) ||
         creature_is_dying(creatng) || !md_stray_kind_ok(creatng->model))
         return 0;
@@ -8289,7 +8289,7 @@ void world_misdeeds_setting_turn(void)
 
 TbBool world_misdeeds_is_virtue_event(const struct Event *event)
 {
-    return (event != NULL) && (event->kind == EvKind_Information) && world_mode_active() &&
+    return (event != NULL) && (event->kind == EvKind_Information) && world_endless_active() &&
         (((uint32_t)event->target & MD_VIRTUE_EVENT_MASK) == MD_VIRTUE_EVENT_BASE);
 }
 
@@ -8457,7 +8457,7 @@ static void md_pl_turn(void);
 
 void world_misdeeds_turn(void)
 {
-    if (world_mode_active() && !netstate_is_client()) /* mp: server */
+    if (world_endless_active() && !netstate_is_client()) /* mp: server */
     {
         /* (the Portal Level as the players' games show it: struct Game, whatever their platform) */
         for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
@@ -8527,7 +8527,7 @@ const char *world_misdeeds_kind_name(int model)
 
 int world_misdeeds_petal_lives(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) || (thing->index == 0))
+    if (!world_endless_active() || !thing_exists(thing) || (thing->class_id != TCls_Creature) || (thing->index == 0))
         return 0;
     for (int i = 0; i < 128; i++)
         if (game.world_pl_petal_thing[i] == thing->index)
@@ -8607,7 +8607,7 @@ static TbBool md_plo_of(PlayerNumber p, struct MdPlo *o)
 
 size_t world_pastlives_save_size(void)
 {
-    if (!world_mode_active())
+    if (!world_endless_active())
         return 0;
     int n = 0;
     struct MdPlo o;
@@ -8704,7 +8704,7 @@ static TbBool md_pl_held_state(const struct Thing *thing)
 
 TbBool world_misdeeds_temple_hold(struct Thing *thing)
 {
-    if (!world_mode_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
+    if (!world_endless_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
         return false;
     const PlayerNumber p = thing->owner;
     if ((p < 0) || (p >= PLAYERS_MAX) || !world_player_is_human(p))
@@ -8855,7 +8855,7 @@ static void md_pl_packet(PlayerNumber p, ThingIndex idx, int choice)
 
 int world_misdeeds_temple_done(struct Thing *thing, PlayerNumber temple_owner)
 {
-    if ((md_top == 0) || !world_mode_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
+    if ((md_top == 0) || !world_endless_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
         return 0;
     const PlayerNumber p = thing->owner;
     if ((p < 0) || (p >= PLAYERS_MAX) || (p != temple_owner) || (game.world_pl_thing[p] != thing->index))
@@ -8972,7 +8972,7 @@ int world_misdeeds_temple_done(struct Thing *thing, PlayerNumber temple_owner)
  *  dropped; every 16 turns the list of creatures with past lives, for their petals. */
 static void md_pl_turn(void)
 {
-    if (!world_mode_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
+    if (!world_endless_active() || (netstate_is_client() && netstate_thin_mode())) /* mp: server */
         return;
     for (PlayerNumber p = 0; p < PLAYERS_MAX; p++)
         if (game.world_pl_thing[p] != 0)
