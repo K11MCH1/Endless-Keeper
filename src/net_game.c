@@ -264,8 +264,17 @@ void apply_user_start_tendencies(NetUserId user)
     }
 }
 
+/* Lock the entire match, including the interval before a joining player
+ * has the live rules. Do not rewrite preferences for the next game. */
+TbBool game_cheats_locked(void)
+{
+    return dm_room.active || dm_match_active();
+}
+
 TbBool user_cheats_allowed(NetUserId user)
 {
+    if (game_cheats_locked())
+        return false;
     if (get_user_state(SERVER_ID)->prefs[UPref_Cheats] == 0)
         return false;
     if ((game.game_kind == GKind_MultiGame) || !user_present(user))
@@ -278,6 +287,7 @@ TbBool computer_assistant_allowed(void)
     /* Endless Keeper: off in endless worlds from 2026-11-15 (the user: "Disable the assist toggle"; it stalled there and a
        dungeon made while the world ran had no computer keeper behind it), allowed again since its overhaul 2026-12-01
        (world_keeper_ai.c kai_assist_think; packets.c sets a computer keeper up for a seat that has none) */
+    if (dm_match_active()) return dm_general_on(NULL,DmAllowAssist);
     return get_user_state(SERVER_ID)->prefs[UPref_ComputerAssistantDisabled] == 0;
 }
 
@@ -1073,7 +1083,7 @@ void process_disconnected_network_players(void)
 /* Restore the last complete Deathmatch checkpoint as the new local simulation. */
 TbBool network_dm_promote(int player, const char *data, size_t len)
 {
-    if (player != my_player_number || !netstate_is_client()) return false;
+    if (player != my_player_number || !netstate_is_client()) return false; /* mp: net */
     if (world_paged) nav_client_leaving();
     stop_network_game_state();
     if (!apply_recorded_resync(data,len)) return false;

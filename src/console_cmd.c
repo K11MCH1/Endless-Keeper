@@ -161,6 +161,9 @@ static NetUserId console_cmd_user(PlayerNumber plyr_idx)
 
 static TbBool console_cmd_cheats_allowed(PlayerNumber plyr_idx)
 {
+    /* Neither an offline observer nor a server role may override a match lock. */
+    if (game_cheats_locked())
+        return false;
     if (console_cmd_player(plyr_idx) == &local_observer_player) {
         return !network_is_active() || user_cheats_allowed(SERVER_ID);
     }

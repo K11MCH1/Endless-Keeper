@@ -234,6 +234,7 @@ struct WgWorld *wg_world_create(uint64_t seed);
 /** A world of a given generator version (6 or 7; wg_world_create is version WG_GENERATOR_VERSION). */
 struct WgWorld *wg_world_create_version(uint64_t seed, int version);
 int wg_world_version(const struct WgWorld *world);
+struct WgWorld *wg_dm_world(uint64_t seed, int version, const struct WgOptions *options, int realms);
 struct WgWorld *wg_world_custom(uint64_t seed, int version, const struct WgOptions *options);
 /* Streamed worlds apply the upper bound once all player starts are known. */
 void wg_defer_gem_end(struct WgWorld *world);

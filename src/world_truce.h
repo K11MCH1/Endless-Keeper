@@ -27,8 +27,8 @@ extern "C" {
 
 struct Thing;
 
-/** Friendly fire applies to allied Hearts and to allied or truced creatures. Off in a new world. Saved with
- *  the world. Outside endless worlds the game's own rules hold (this answers true there). */
+/** Friendly fire applies to allied Hearts and to allied or truced creatures. Deathmatch uses its
+ *  lobby rules and Endless uses its saved setting. Other game modes keep their own behaviour. */
 TbBool world_friendly_fire(void);
 void world_set_friendly_fire(TbBool on);
 

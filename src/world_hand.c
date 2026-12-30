@@ -78,7 +78,7 @@ static int grip_at_level(int level, int stock)
 
 int world_hand_capacity(PlayerNumber plyr_idx, int stock)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return stock;
     return world_pentagram_hand_cap(plyr_idx, grip_at_level(hand_level(plyr_idx), stock)); /* (Iron Grip) */
 }
@@ -93,7 +93,7 @@ int world_hand_level_for_grip(int grip)
 
 TbBool world_hand_wide_slap(PlayerNumber plyr_idx)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return false;
     return (hand_level(plyr_idx) >= WORLD_HAND_SLAP_LEVEL);
 }

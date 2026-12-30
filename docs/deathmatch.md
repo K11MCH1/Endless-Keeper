@@ -2,7 +2,7 @@
 
 Open **Multiplayer → Deathmatch** to host a lobby. To join, go to **Multiplayer → World List** and choose a row marked **Deathmatch** in the Type column. Other worlds are marked **Endless**. Use the same build and game data on each device. The lobby uses UDP 5568 and the game normally uses UDP 5556, with fallbacks through 5559. The lobby can still be used offline against AI if the lobby port is busy.
 
-The host occupies the first slot. Tap the arrow by **Player name** to pick **Open**, **AI** or **Empty**, then select the desired total. This keeps the humans in their seats. To adjust one slot, open the dropdown beside its name.
+The host occupies the first slot. Tap **Edit Slots** to pick **Open**, **AI** or **Empty**, then select the desired total. This keeps the humans in their seats. To adjust one slot, open the dropdown beside its name.
 
 | Slot | Effect |
 | --- | --- |
@@ -10,21 +10,42 @@ The host occupies the first slot. Tap the arrow by **Player name** to pick **Ope
 | AI | A computer player occupies the slot and is automatically ready. |
 | Empty | Nobody occupies this slot and new players cannot take it. |
 
-Changing a human's slot removes that player. The board can hold 14 participants, including the host. A map can limit the number of participants to the number of starting points it supplies. Choose **Player name → AI → 13** for a full solo match on a 14-start map.
+Changing a human's slot removes that player. A match can include **16 players total**, including the host. All 16 can be human, or the host can fill up to 15 slots with AI. Choose **Edit Slots → AI → 15** for a full solo match. Custom maps need a Heart for each participant.
 
 ## Teams and starting points
 
-New participants start on separate teams. Choose the same team number to play together. The board groups teammates between gold lines. Each human selects their own colour, faction and team. The host also controls AI selections. Repeated colours use different shades.
+New participants start on separate teams. Choose the same team number to play together. The board groups teammates between gold lines. Each human selects their own colour, faction and team. The host also controls AI selections. The eight colours are red, blue, green, yellow, orange, purple, white and black. Repeated colours use different shades. For 8v8, assign eight players to Team 1 and eight to Team 2.
 
-Click a ring on the preview to claim that Dungeon Heart. The number beside your name matches the ring and indicates claim order. Click it again to release it. After claiming their own Heart, the host can tap free rings to assign AI starts in displayed list order. A host can also release an AI claim by clicking its ring. Unclaimed starts are assigned at launch, favouring positions far from other occupied Hearts.
+The Query panel uses the lobby colour and shade for each keeper's room and face icons, including repeated colours.
+
+Cheats are disabled in all Deathmatches, including private games against AI. Neither a host preference nor a server role can enable them. F9 cannot reveal the map. Show Resources and Portals still controls those tiles for all players.
+
+The preview uses the Full Map terrain colours and shows the opening layout before fog and moving units. Neutral portals stay on one colour of their usual cycle. Turning off **Show Resources and Portals** hides those features in the preview too. Changing a start or adding a keeper redraws the projected bases without reserving any unclaimed rings.
+
+Click a ring on the preview to claim that Dungeon Heart. The number inside the ring indicates claim order. Click it again to release it. After claiming their own Heart, the host can tap free rings to assign AI starts in displayed list order. A host can also release an AI claim by clicking its ring. Unclaimed starts are assigned at launch, favouring positions far from other occupied Hearts.
 
 **Game Rules** opens the Deathmatch rules. Everyone can inspect them. Only the host can apply changes. The host also chooses the map and the AI style. Changing the map releases start claims. Roster, rules and selection changes clear human readiness.
 
+Click or tap outside a dropdown to dismiss it. **Cancel** at the bottom of Game Rules discards the draft. **Apply** updates the match and saves the host's choices locally.
+
+The host's next lobby restores the applied rules, map, generated seed, size and biome, AI style, open and empty slots, and the host and AI teams, colours and factions. If a saved custom map is unavailable or no longer fits the roster, the lobby chooses a compatible board. Guests return to open slots. Spawn claims, chat, readiness and reconnect tickets belong to the individual match. Joining another host leaves local preferences alone.
+
+The first tab, **General**, sets starting gold and imps. **Friendly Fire** starts off, protecting allies from damage. **Allow Computer Assist** starts on. Turning it off prevents human players from using the assistant and leaves AI opponents in play.
+
+**Ruleset** has two choices.
+
+* **Endless** preserves Deathmatch's accelerated economy, mining XP, room and trap upgrades, interactive room and Heart panels, creature window and optional day, season and quake events.
+* **Classic** uses finite gold, ordinary training and creature level curves up to level 10, automatic research without gold fees, and Workshop crates. It disables mining XP, automatic imp healing at the Heart, the room and Heart menus and their floating icons, the Rap Sheet, and the Endless events. Switching back restores the host's event choices.
+
+Both rulesets use the selected roster, factions, teams, technology restrictions, starting resources, bounded arena and Heart victory conditions. Deathmatch never starts Endless campaigns, Circles, progression books, raids or bosses.
+
+**Show Resources and Portals** starts on and works with either ruleset. Every keeper sees neutral portal rooms, gold, dense gold and gems from the start using the normal map and minimap colours. Turn this off to discover them through exploration instead.
+
 The Creatures tab includes the functional Keeper and Undead recruits, Ghost and the Horned Reaper. Vampire is shared across both factions. Create Tunneller, Slow, Flight, Freeze, Midas Door, Secret Door, Ballista Trap, Sentry Trap and TNT start switched off. The host can enable them.
 
-Use **General** to address the whole lobby or **Team** to address current teammates. Press Enter to focus chat, then Enter again to send. Page Up and Page Down scroll the selected channel. On touchscreens, swipe the chat history, the map picker or the rule pages. Hold the chat input for selection and clipboard actions. The conversation expands above the keyboard.
+Use **General** to address the whole lobby or **Team** to address current teammates. Press Enter to focus chat, then Enter again to send. Page Up and Page Down scroll the selected channel. Use the mouse wheel, swipe or drag the scrollbar to scroll chat history, rules and long dropdowns. Hold the chat input for selection and clipboard actions. The conversation expands above the keyboard.
 
-Choose **Ready** when finished. **Unready** withdraws your confirmation. The host can start with at least two opposing teams once every human is ready. All players wait on the loading screen until each human has received their own dungeon. AI loading follows the host. The last surviving team wins.
+Choose **Ready** when finished. The button shows how many players are ready. **Unready** withdraws your confirmation. The host can start with at least two opposing teams once every human is ready. All players wait on the loading screen until each human has received their own dungeon. AI loading follows the host. The last surviving team wins.
 
 ## Returning to a match
 
@@ -34,12 +55,18 @@ The host sends one other player a checkpoint before play and refreshes it roughl
 
 ## Maps
 
-Procedural maps sample the Endless generator. Pick a side length of 96, 128 or 160 slabs, a biome and a seed. The board preserves diggable approaches along the perimeter and across the centre.
+**Custom** is the default. The lobby opens on **The Crucible** when installed, otherwise the first compatible custom map. If there are no usable maps, the host can still play on a procedural board.
 
-For a custom arena, place a file in the game's `multiplayer` directory or one directory below it. Choose **Custom → Select map**. Only the host needs the file. The lobby sends a small preview. During loading, each client downloads and verifies the actual arena when it is missing from its local cache. The cache contains terrain and Heart positions and holds up to sixteen arenas.
+Every arena has fixed boundaries. A solid, irregular rock rim seals all four sides. Deathmatch has no Circles of Hell progression or circle lines. Undiscovered enemy Hearts have no location markers.
 
-* A `.dmap` file is a square text grid, 4 to 10 characters per side. Each character represents a 16 × 16 slab chunk. Include between 2 and 14 Hearts. See [The Crossing](../multiplayer/deathmatch/The%20Crossing.dmap) and [The Crucible](../multiplayer/deathmatch/The%20Crucible.dmap).
-* An unpacked KeeperFX `.slb` can supply a square terrain grid from 32 to 160 slabs per side. Store each slab as a little-endian 16-bit value. Deathmatch centres the map on a chunk grid and snaps the 3 × 3 Heart rooms to chunk centres. Two starts cannot share a chunk. Terrain includes rock, gold, gems, path, earth, water and lava. Deathmatch supplies the dungeons, workers and economy. Custom scripts, units and room layouts are not imported.
+Choose **Procedural** to adjust the **Map size** slider and **Biome**. The slider starts at **170 slabs** and moves in single slabs from 152 to 208. The host generates the entire board on release. Each size offers 16 starting points in opposite pairs, with adjacent Hearts at least 32 slabs apart. Use **New seed** to roll a new map. Diggable approaches link the perimeter and cross the centre.
+
+To reuse a seed, first choose the map size and biome in **Procedural**. Switch **Map Type** to **Seed** to lock those settings. Enter a number from 1 to 99999999 and select **Generate** or press Enter. Everyone sees the new map with its seed underneath. Switching directly from **Custom** to **Seed** uses 170 slabs and a random biome.
+
+For a custom arena, place a file in the game's `multiplayer` directory or one directory below it. Choose **Custom → Select map**. Only the host needs the file. The lobby sends a compressed, full-resolution copy of the terrain. Joining players verify it against the host's map checksum and reuse it at launch. When only the older reduced preview arrives, the loading screen still downloads and verifies any missing arena. The cache contains terrain and Heart positions and holds up to sixteen arenas.
+
+* A `.dmap` file is a square text grid, 4 to 13 characters per side. Each character represents a 16 × 16 slab chunk. Include between 2 and 16 Hearts. The examples include four starts on [The Crossing](../multiplayer/deathmatch/The%20Crossing.dmap) and 16 on [The Crucible](../multiplayer/deathmatch/The%20Crucible.dmap).
+* An unpacked KeeperFX `.slb` can supply a square terrain grid from 32 to 208 slabs per side. Store each slab as a little-endian 16-bit value. Deathmatch centres the map on a chunk grid and snaps the 3 × 3 Heart rooms to chunk centres. Two starts cannot share a chunk. Terrain includes rock, gold, dense gold, gems, path, earth, water, lava and portal slabs. Deathmatch supplies the dungeons, workers and economy. Custom scripts, units and room layouts are not imported.
 
 | Character | Terrain |
 | --- | --- |

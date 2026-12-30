@@ -35,6 +35,9 @@ struct Thing;
 TbBool world_mode_active(void);
 /** True only in Endless-mode worlds: false in Deathmatch and outside world mode. Endless-only systems gate on this. */
 TbBool world_endless_active(void);
+/** Gameplay shared by Endless worlds and the Deathmatch Endless ruleset.
+ * Map paging, networking and the Deathmatch roster still use world_mode_active. */
+TbBool world_uses_endless_rules(void);
 /** The next world_save_blob is a resync for other machines: no seats' owners, upgrades or the world's key in it. */
 void world_blob_for_network(TbBool on);
 /** ENDLESS_WORLD script command, at script load: remembers the seed for world_level_start. */

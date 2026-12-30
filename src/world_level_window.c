@@ -174,7 +174,7 @@ static int lw_test_room_kept = 0;
 /******************************************************************************/
 TbBool world_level_window_open(void)
 {
-    return world_mode_active() && !netstate_dedicated() && menu_is_active(GMnu_LEVEL_WINDOW);
+    return world_uses_endless_rules() && !netstate_dedicated() && menu_is_active(GMnu_LEVEL_WINDOW);
 }
 
 /** A button's lval (the ground and Close: -1). */
@@ -318,7 +318,7 @@ void world_workshop_window_show(void)
 
 static void lw_open(int mode)
 {
-    if (!world_mode_active() || netstate_dedicated())
+    if (!world_uses_endless_rules() || netstate_dedicated())
         return;
     lw_mode = mode;
     dml_page = 0;
@@ -1269,7 +1269,7 @@ static struct Room *lb_hovered_library(void)
 
 static TbBool lb_may_show(void)
 {
-    if (!world_mode_active() || netstate_dedicated() || (get_local_view_type() != PVT_DungeonTop))
+    if (!world_uses_endless_rules() || netstate_dedicated() || (get_local_view_type() != PVT_DungeonTop))
         return false;
     if (world_attract_active())
         return false; /* the main menu's scenery: its unseen pointer brings up no book (2026-12-07, the user:
@@ -1303,7 +1303,7 @@ static TbBool lg_on;
 
 TbBool world_level_float_gem(struct Coord3d *pos, int *colour, double *size, double *light)
 {
-    if (!lg_on || !lb_shown || (lb_mode != 2))
+    if (dm_classic_active() || !lg_on || !lb_shown || (lb_mode != 2))
         return false;
     *pos = lg_pos;
     *colour = lg_colour;
@@ -1555,7 +1555,7 @@ void world_level_book_draw(void)
 
 TbBool world_level_book_hovered(void)
 {
-    if (!world_mode_active() || !lb_shown || (lb_room <= 0))
+    if (!world_uses_endless_rules() || !lb_shown || (lb_room <= 0))
         return false;
     const int pmx = GetMouseX(), pmy = GetMouseY();
     return (pmx >= lb_x1) && (pmx < lb_x2) && (pmy >= lb_y1) && (pmy < lb_y2);
@@ -1563,7 +1563,7 @@ TbBool world_level_book_hovered(void)
 
 TbBool world_level_window_inputs(void)
 {
-    if (!world_mode_active() || !lb_shown || (lb_room <= 0))
+    if (!world_uses_endless_rules() || !lb_shown || (lb_room <= 0))
     {
         lb_pressed = false;
         return false;
@@ -1800,6 +1800,18 @@ static void grave_test_turn(void)
         lw_close_click(lw_btn[1]);
         SYNCLOG("Graveyard test: closed %d",(int)!world_level_window_open());
     }
+}
+
+/* Exercise the same actions as a click on a room, on the local screen.
+ * Keep window commands out of the server rule assertions. */
+TbBool world_test_classic_windows_closed(void)
+{
+    world_level_window_show();
+    world_workshop_window_show();
+    world_keeper_panel_show();
+    world_inventory_show();
+    return !menu_is_active(GMnu_LEVEL_WINDOW) && !menu_is_active(GMnu_KEEPER_PANEL) &&
+        !world_inventory_open() && !world_level_book_hovered();
 }
 
 void world_level_window_turn(void)

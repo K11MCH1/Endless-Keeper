@@ -164,14 +164,10 @@ TbBool world_leveling_on(PlayerNumber plyr_idx, int where);
 /** The trap or door the Workshop's work levels now (the keeper's choice in the Workshop's window, else the one it
  *  makes); -1 none. */
 int world_workshop_focus(PlayerNumber plyr_idx);
-/** Active upgrade shared by the keeper's libraries or workshops. -1 when idle. */
-int dm_upgrade_percent(PlayerNumber player, TbBool workshop);
 /** Deathmatch: has the current Library research's gold cost been paid? */
 TbBool world_dm_research_is_paid(PlayerNumber plyr_idx);
 /** Deathmatch: charge the current Library research's gold cost once; false if it cannot be paid. */
 TbBool world_dm_research_pay(PlayerNumber plyr_idx);
-/** Deathmatch: localized name of the object the Library researches now (empty when none). */
-const char *world_dm_research_name(PlayerNumber plyr_idx, char *buf, size_t size);
 /** A trap's or door's Workshop level for its keeper (1 when it has no levels or outside endless worlds). */
 int world_trapdoor_level(PlayerNumber plyr_idx, ThingClass cls, ThingModel model);
 /** A door's health at its keeper's level of that door (the Workshop's levels, 2026-12-01). */

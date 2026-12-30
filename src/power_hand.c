@@ -78,6 +78,7 @@
 #include "sprite_recolour.h"
 #include "player_utils.h"
 #include "world_stream.h"
+#include "world_deathmatch.h"
 #include "world_misdeeds.h"
 #include "world_attract.h"
 #include "world_boss.h"
@@ -1267,6 +1268,8 @@ TbBool object_is_clickable_by_player(const struct Thing *thing, PlayerNumber ply
     if ((thing->class_id != TCls_Object) || (thing->owner != plyr_idx))
         return false;
     const struct ObjectConfigStats *objst = get_object_model_stats(thing->model);
+    if (dm_classic_active() && thing_is_dungeon_heart(thing))
+        return false;
     if ((objst->model_flags & OMF_Clickable) == 0)
         return false;
     return power_hand_is_empty(get_player(plyr_idx));

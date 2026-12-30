@@ -39,6 +39,8 @@ extern unsigned char *hires_parchment;
 
 #pragma pack()
 /******************************************************************************/
+struct DmArena;
+void parchment_dm_preview(const struct DmArena *arena, unsigned char *pixels);
 void draw_map_parchment(void);
 TbBool parchment_copy_background_at(const struct TbRect *bkgnd_area, int m);
 

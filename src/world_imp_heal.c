@@ -36,7 +36,7 @@
 
 TbBool world_imp_heal_applies(const struct Thing *thing)
 {
-    if (!world_mode_active() || !thing_is_creature_digger(thing))
+    if (!world_uses_endless_rules() || !thing_is_creature_digger(thing))
         return false;
     if (is_hero_thing(thing) || is_neutral_thing(thing) || !player_is_keeper(thing->owner))
         return false;

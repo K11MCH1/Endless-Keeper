@@ -393,7 +393,7 @@ void convert_tortured_creature_owner(struct Thing *creatng, PlayerNumber new_own
     if ((creatng->owner != new_owner) && (creatng->owner != game.neutral_player_num)) {
         output_player_message(creatng->owner, SMsg_CreatureJoinedEnemy, 0);
     }
-    if (world_mode_active())
+    if (world_uses_endless_rules())
         SYNCLOG("World: torture converts %s index %d (level %d) of player %d to player %d", thing_model_name(creatng),
             (int)creatng->index, (int)creature_control_get_from_thing(creatng)->exp_level + 1, (int)creatng->owner, (int)new_owner);
     change_creature_owner(creatng, new_owner);
@@ -668,7 +668,7 @@ CrCheckRet process_torture_function(struct Thing *creatng)
     }
     struct CreatureModelConfig *crconf = creature_stats_get_from_thing(creatng);
     struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
-    if (world_mode_active() && room->owner != creatng->owner)
+    if (world_uses_endless_rules() && room->owner != creatng->owner)
     {
         /* Keep the job and device. No new damage, death roll or conversion roll while waiting. */
         if (cctrl->creature_control_flags & CCFlg_AwaitingConversion)
@@ -724,7 +724,7 @@ CrCheckRet process_torture_function(struct Thing *creatng)
         if (THING_RANDOM(creatng, 100) >= (int)game.conf.rules[room->owner].rooms.torture_death_chance)
         {
             SYNCDBG(4, "The %s has been broken", thing_model_name(creatng));
-            if (world_mode_active())
+            if (world_uses_endless_rules())
             {
                 /* endless worlds (the user, 2026-12-15): the torturer's level decides (world_torture.c): 100% at its
                    level or below, 10% less for each level over it; a victim that does not convert goes free and wrecks

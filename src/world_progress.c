@@ -1699,6 +1699,7 @@ TbBool world_gold_capped(PlayerNumber p)
 
 TbBool world_leveling_on(PlayerNumber p, int where)
 {
+    if (dm_classic_active()) return false;
     if ((p < 0) || (p >= PLAYERS_MAX) || (where < 0) || (where > 1))
         return true;
     return (game.world_level_off[p] & (1u << where)) == 0;
@@ -1750,6 +1751,7 @@ static void wrl_time_turn(void)
 /** Whose rooms and spells level by time: human keepers and computer keepers alike (the same rules, 2026-11-23). */
 static TbBool wrl_levels_for(PlayerNumber p)
 {
+    if (dm_classic_active()) return false;
     if ((p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX) || (p == PLAYER_GOOD) || (p == game.neutral_player_num))
         return false;
     return world_player_is_human(p) || player_is_keeper(p);
@@ -1870,6 +1872,7 @@ int world_trapdoor_level(PlayerNumber p, ThingClass cls, ThingModel model)
 
 void world_level_focus_packet(PlayerNumber p, int r)
 {
+    if (dm_classic_active()) return;
     if (r >= WRL_DM_RESEARCH)
     {
         if (!dm_match_active() || !wrl_levels_for(p))
@@ -1918,21 +1921,9 @@ static const int wrl_window_spells[] = {4, 5, 6, 7, 8, 9, 10};
 static const int wrl_window_traps[] = {17, 18, 21, 19};
 static const int wrl_window_doors[] = {22, 23, 24, 25, 26};
 
-int dm_upgrade_percent(PlayerNumber player, TbBool workshop)
-{
-    const int entry = workshop ? world_workshop_focus(player) : world_level_focus(player);
-    if (entry < 0)
-        return -1;
-    const int level = wrl_level(player, entry);
-    if (level >= wrl_top_of(entry))
-        return -1;
-    const long need = wrl_need_of(player, entry, level + 1);
-    return need > 0 ? (int)(100LL * min(need, wrl_bar(player, entry)) / need) : -1;
-}
-
 TbBool world_dm_research_is_paid(PlayerNumber plyr_idx)
 {
-    if (!dm_match_active())
+    if (!dm_match_active() || dm_classic_active())
         return true;
     const struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon) || (dungeon->current_research_idx < 0))
@@ -1957,7 +1948,7 @@ const struct DmResearchInfo *world_dm_research_info(const struct ResearchVal *rv
 
 TbBool world_dm_research_pay(PlayerNumber plyr_idx)
 {
-    if (!dm_match_active())
+    if (!dm_match_active() || dm_classic_active())
         return true;
     struct Dungeon *dungeon = get_players_num_dungeon(plyr_idx);
     if (dungeon_invalid(dungeon) || (dungeon->current_research_idx < 0))
@@ -1987,51 +1978,6 @@ TbBool world_dm_research_pay(PlayerNumber plyr_idx)
     }
     dungeon->dm_research_paid = dungeon->current_research_idx + 1;
     return true;
-}
-
-const char *world_dm_research_name(PlayerNumber plyr_idx, char *buf, size_t size)
-{
-    if ((buf != NULL) && (size > 0))
-        buf[0] = '\0';
-    if (!dm_match_active() || (buf == NULL) || (size == 0))
-        return (buf != NULL) ? buf : "";
-    const struct ResearchVal *rv = get_players_current_research_val(plyr_idx);
-    if (rv == NULL || !research_needed(rv, get_players_num_dungeon(plyr_idx)))
-        return buf;
-    const char *name = NULL;
-    const char *fallback = NULL;
-    TextStringId stridx = 0;
-    switch (rv->rtyp)
-    {
-    case RsCat_Room:
-        fallback = room_code_name((RoomKind)rv->rkind);
-        if (rv->rkind < game.conf.slab_conf.room_types_count)
-            stridx = get_room_kind_stats((RoomKind)rv->rkind)->name_stridx;
-        break;
-    case RsCat_Power:
-        fallback = power_code_name((PowerKind)rv->rkind);
-        if (rv->rkind < game.conf.magic_conf.power_types_count)
-            stridx = get_power_name_strindex((PowerKind)rv->rkind);
-        break;
-    case RsCat_Trap:
-        fallback = trap_code_name((ThingModel)rv->rkind);
-        if ((rv->rkind > 0) && (rv->rkind < game.conf.trapdoor_conf.trap_types_count))
-            stridx = get_trap_model_stats(rv->rkind)->name_stridx;
-        break;
-    case RsCat_Door:
-        fallback = door_code_name((ThingModel)rv->rkind);
-        if ((rv->rkind > 0) && (rv->rkind < game.conf.trapdoor_conf.door_types_count))
-            stridx = get_door_model_stats(rv->rkind)->name_stridx;
-        break;
-    default:
-        return buf;
-    }
-    if (stridx > 0)
-        name = get_string(stridx);
-    if ((name == NULL) || (name[0] == '\0'))
-        name = (fallback != NULL) ? fallback : "";
-    snprintf(buf, size, "%s", name);
-    return buf;
 }
 
 int world_level_entries(PlayerNumber p, int which, struct WorldLevelEntry *out, int max_entries)
@@ -2185,6 +2131,8 @@ int world_level_entry_lines(PlayerNumber p, int r, char (*lines)[WORLD_LEVEL_LIN
 
 int world_creature_level_cap(PlayerNumber p)
 {
+    /* Classic has no Training Room upgrades. Use the stock ten levels. */
+    if (dm_classic_active()) return CREATURE_MAX_LEVEL;
     if (!world_mode_active() || (p < 0) || (p >= PLAYERS_COUNT) || (p >= PLAYERS_MAX))
         return CREATURE_MAX_LEVEL_LIMIT;
     return world_pentagram_level_cap(p, min(CREATURE_MAX_LEVEL_LIMIT, 5 * max(1, wrl_level(p, WRL_TRAINING_ENTRY)))); /* (Legion) */
@@ -2193,7 +2141,7 @@ int world_creature_level_cap(PlayerNumber p)
 int world_room_bonus(PlayerNumber plyr_idx, enum WorldRoomBonus what)
 {
     static const int room_of[WRB_COUNT] = {0, 1, 1, 3, 2, 11, 12, 13, 14, 16, 15};
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) ||
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) ||
         ((int)what < 0) || ((int)what >= WRB_COUNT))
         return 0;
     if (what == WRB_TrainingXp)
@@ -2203,7 +2151,7 @@ int world_room_bonus(PlayerNumber plyr_idx, enum WorldRoomBonus what)
 
 int world_trap_level(PlayerNumber plyr_idx, int trap_kind)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return 1;
     const int r = wrl_of_trap(trap_kind);
     return (r >= 0) ? wrl_level(plyr_idx, r) : 1;
@@ -2225,7 +2173,7 @@ int world_trap_bonus(PlayerNumber plyr_idx, int trap_kind, enum WorldTrapBonus w
 
 HitPoints world_door_level_health(PlayerNumber plyr_idx, int door_kind, HitPoints base)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return base;
     const int r = wrl_of_door(door_kind);
     if (r < 0)
@@ -2247,7 +2195,7 @@ int world_alarm_reach_at(int level)
 
 int world_alarm_reach_percent(PlayerNumber plyr_idx)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return 0;
     return world_alarm_reach_at(wrl_level(plyr_idx, WRL_ALARM_ENTRY));
 }
@@ -2257,7 +2205,7 @@ static struct { ThingIndex idx; GameTurn made, until; PlayerNumber owner; } wta_
 
 void world_trap_alarm_caught(const struct Thing *traptng, struct Thing *creatng)
 {
-    if (!world_mode_active() || netstate_is_client() || !thing_exists(traptng) || !thing_is_creature(creatng) || /* mp: server */
+    if (!world_uses_endless_rules() || netstate_is_client() || !thing_exists(traptng) || !thing_is_creature(creatng) || /* mp: server */
         (wrl_ids[WRL_ALARM_ENTRY] <= 0) || (traptng->model != wrl_ids[WRL_ALARM_ENTRY]))
         return;
     const PlayerNumber p = traptng->owner;
@@ -2325,7 +2273,7 @@ static void wta_turn(void)
 /** The keeper's bar for a room, spell or trap (for the panel): false when it has no levels or is at its top. */
 TbBool world_amenity_bar(PlayerNumber plyr_idx, int kind_class, int kind, int *xp, int *need)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return false;
     const int r = (kind_class == 0) ? wrl_of_kind(kind) : (kind_class == 1) ? wrl_of_power(kind) : wrl_of_trap(kind);
     if ((r < 0) || !wrl_owned(plyr_idx, r) || (wrl_level(plyr_idx, r) >= wrl_top_of(r)))
@@ -2478,7 +2426,7 @@ TbBool world_trap_level_manufacture(PlayerNumber p)
 
 static TbBool level_badge(PlayerNumber plyr_idx, int r, int *number, TbBool *reached)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) || (r < 0))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) || (r < 0))
         return false;
     const int level = wrl_level(plyr_idx, r);
     if (level >= 2)
@@ -2508,7 +2456,7 @@ TbBool world_trap_level_badge(PlayerNumber plyr_idx, int trkind, int *number, Tb
 int world_power_bonus(PlayerNumber plyr_idx, enum WorldPowerBonus what)
 {
     static const int entry_of[WPB_COUNT] = {4, 5, 6, 7, 8, 9, 10, 10};
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) ||
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX) ||
         ((int)what < 0) || ((int)what >= WPB_COUNT))
         return 0;
     return world_pentagram_power_bonus(plyr_idx, (int)what,
@@ -2517,7 +2465,7 @@ int world_power_bonus(PlayerNumber plyr_idx, enum WorldPowerBonus what)
 
 long world_lightning_level_permille(PlayerNumber plyr_idx)
 {
-    if (!world_mode_active() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
+    if (!world_uses_endless_rules() || (plyr_idx < 0) || (plyr_idx >= PLAYERS_COUNT) || (plyr_idx >= PLAYERS_MAX))
         return 1000;
     return wpl_mult(wrl_level(plyr_idx, 9)); /* (entry 9: Lightning Strike, as world_power_bonus's) */
 }

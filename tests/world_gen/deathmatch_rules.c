@@ -27,6 +27,57 @@ int LbSyncLog(const char *format, ...) { (void)format; return 0; }
 static void test_match_result(const struct WorldGameRules *rules)
 {
     active = true;
+    assert(!dm_general_on(rules,DmFriendlyFire) && dm_general_on(rules,DmAllowAssist));
+    /* The new options share a byte with the result and the two event flags.
+     * Exercise each combination through the saved and replicated rule paths. */
+    assert(!dm_rules_classic(rules));
+    assert(dm_resources_shown(rules));
+    for (unsigned bits = 0; bits < 64; ++bits) {
+        struct WorldGameRules draft = *rules, restored;
+        dm_set_general(&draft,DmFriendlyFire,!!(bits & 1));
+        dm_set_general(&draft,DmAllowAssist,!!(bits & 2));
+        dm_set_event(&draft,DmE_DayNight,!!(bits & 4));
+        dm_set_event(&draft,DmE_Quakes,!!(bits & 8));
+        dm_set_classic(&draft,!!(bits & 16));
+        dm_set_resources_shown(&draft,!!(bits & 32));
+        assert(world_game_rules_item_on_in(&draft,0));
+        char text[2 * sizeof(draft) + 8];
+        world_game_rules_to_text(&draft,text,sizeof(text));
+        assert(world_game_rules_from_text(text,&restored));
+        world_game_rules_set_next(&restored);
+        world_game_rules_new_world();
+        assert(dm_match_result() == DmO_Playing);
+        dm_match_finish(DmO_Won);
+        world_game_rules_turn();
+        for (int view = 0; view < 2; ++view) {
+            client = view;
+            assert(dm_general_on(NULL,DmFriendlyFire) == !!(bits & 1));
+            assert(dm_general_on(NULL,DmAllowAssist) == !!(bits & 2));
+            assert(dm_classic_active() == !!(bits & 16));
+            assert(world_uses_endless_rules() == !(bits & 16));
+            assert(dm_resources_shown(NULL) == !!(bits & 32));
+            assert(dm_event_disabled(DmE_DayNight) == (!!(bits & 16) || !(bits & 4)));
+            assert(dm_event_disabled(DmE_Quakes) == (!!(bits & 16) || !(bits & 8)));
+            assert(dm_match_result() == DmO_Won);
+        }
+        client = false;
+    }
+    /* Every seat, including both high bits, survives the host/client copy.
+     * Recording a second loss must not resurrect the first. */
+    for (int i = 0; i < DmMaxRealms; ++i) {
+        struct WorldGameRules full = *rules;
+        full.reserved = DmDuelTag + (DmMaxAI-1)*DmProfiles + DmS_Defensive;
+        world_game_rules_set_next(&full);
+        world_game_rules_new_world();
+        assert(dm_live_realms() == DmMaxRealms && dm_eliminated() == 0);
+        dm_record_eliminations(1u << i);
+        assert(dm_eliminated() == (1u << i));
+        dm_record_eliminations(1);
+        world_game_rules_turn();
+        client = true;
+        assert(dm_eliminated() == ((1u << i) | 1u));
+        client = false;
+    }
     for (int result = DmO_Won; result <= DmO_Draw; ++result)
     {
         world_game_rules_set_next(rules);
@@ -95,8 +146,63 @@ static void test_research_priority(void)
     assert(d.current_research_idx == 39 && d.dm_research_paid == 40 && d.research_progress == (600 << 8));
 }
 
+static void test_bounded_boards(void)
+{
+    for (int side = DmMinSide; side <= DmMaxSide; ++side) {
+        const unsigned seed = 1000000u + side;
+        struct DmBoard b = {.side = side, .biome = side % (WgB_COUNT+1)};
+        wg_dm_generate(&b,seed);
+        assert(b.count == DmSeatLimit);
+        int shallow = 0, deep = 0;
+        for (int i = 0; i < side; ++i) {
+            assert(b.ground[i] == WgS_Rock && b.ground[(side-1)*side+i] == WgS_Rock);
+            assert(b.ground[i*side] == WgS_Rock && b.ground[i*side+side-1] == WgS_Rock);
+            if (b.ground[i*side+3] == WgS_Rock) ++deep;
+            else ++shallow;
+        }
+        assert(shallow && deep);
+        for (int i = 0; i < b.count; ++i) {
+            const int x = b.inset + WG_CHUNK*b.x[i] + DmHome;
+            const int y = b.inset + WG_CHUNK*b.y[i] + DmHome;
+            assert(x > 7 && x+8 < side && y > 7 && y+8 < side);
+            for (int j = 0; j < i; ++j) {
+                int dx = b.x[i]-b.x[j], dy = b.y[i]-b.y[j];
+                assert(dx*dx+dy*dy >= 4);
+            }
+        }
+        if (side == DmDefaultSide) {
+            struct DmBoard repeat = {.side = side, .biome = b.biome};
+            wg_dm_generate(&repeat,seed);
+            assert(!memcmp(&b,&repeat,sizeof(b)));
+            wg_dm_generate(&repeat,seed+1);
+            assert(memcmp(b.ground,repeat.ground,side*side));
+        }
+    }
+    /* Authored terrain is left intact beyond the irregular rim. */
+    struct DmBoard custom = {.side = 64};
+    memset(custom.ground,WgS_Path,sizeof(custom.ground));
+    wg_dm_border(&custom,42);
+    for (int y = 3; y < 61; ++y)
+        for (int x = 3; x < 61; ++x)
+            assert(custom.ground[y*64+x] == WgS_Path);
+
+    /* A custom board without an inset. The host picked the top right,
+       leaving a negative chunk offset for the other start. */
+    custom.ground[32*64+32] = WgS_Portal;
+    custom.ground[31*64+32] = WgS_Gems;
+    const struct DmArena launch = {.side = 64, .left = -56, .top = -8, .seats = {{0,0},{-2,3}}};
+    unsigned char preview[64*64];
+    wg_dm_preview(&custom,&launch,2,preview);
+    assert(preview[32*64+32] == WgS_Portal && preview[31*64+32] == WgS_Gems);
+    assert(preview[8*64+56] == WgS_Heart && preview[56*64+24] == WgS_Heart);
+    assert(preview[8*64+50] == WgS_Portal && preview[56*64+30] == WgS_Portal);
+    assert(preview[8*64+61] == WgS_Gems && preview[56*64+19] == WgS_Gems);
+    assert(preview[8*64+8] == WgS_Path && custom.ground[8*64+56] == WgS_Path);
+}
+
 int main(void)
 {
+    test_bounded_boards();
     test_research_priority();
     assert(dm_heart_regen(500, 1000, 299, 101) == 500);
     assert(dm_heart_regen(500, 1000, 300, 101) == 510);
@@ -112,7 +218,7 @@ int main(void)
     struct DmSetup setup;
     dm_setup_defaults(&setup);
     const struct WorldGameRules *r = &setup.rules.world;
-    assert(setup.opponents == 1 && setup.rules.fog_of_war && setup.rules.show_capitals);
+    assert(setup.opponents == 1 && setup.rules.fog_of_war);
     assert(!setup.rules.allow_alliances && !setup.rules.allow_respawn);
     assert(dm_map_span(&setup) == 64);
     assert(world_game_rules_choice_of(r, WgrR_Raids) == 0);
@@ -182,6 +288,12 @@ int main(void)
     for (int n = 2; n <= DmMaxRealms; ++n)
     {
         setup.opponents = n - 1;
+        const struct DmArena *fallback = dm_arena(n);
+        assert(fallback);
+        for (int i = 1; i < n; ++i)
+            for (int j = 0; j < i; ++j)
+                assert(fallback->seats[i].cx != fallback->seats[j].cx ||
+                       fallback->seats[i].cy != fallback->seats[j].cy);
         assert(dm_outcome(&setup, n, 0) == DmO_Invalid);
         for (int i = 0; i < n; ++i)
         {
@@ -199,12 +311,20 @@ int main(void)
             }
         }
     }
-    setup.teams[0] = setup.teams[13] = 1;
-    assert(!dm_realms_hostile(&setup,0,13));
-    assert(dm_outcome(&setup,0,0x1fff) == DmO_Won);
-    assert(dm_outcome(&setup,1,0x1fff) == DmO_Lost);
-    assert(dm_outcome(&setup,0,0x3fff) == DmO_Draw);
-    setup.teams[0] = setup.teams[13] = 0;
+    setup.teams[0] = setup.teams[DmMaxAI] = 1;
+    assert(!dm_realms_hostile(&setup,0,DmMaxAI));
+    assert(dm_outcome(&setup,0,0x7fff) == DmO_Won);
+    assert(dm_outcome(&setup,1,0x7fff) == DmO_Lost);
+    assert(dm_outcome(&setup,0,0xffff) == DmO_Draw);
+    /* A team still wins when its last surviving Heart belongs to seat 16. */
+    for (int i = 0; i < DmMaxRealms; ++i)
+        setup.teams[i] = i < 8 ? 1 : 2;
+    for (int i = 0; i < DmMaxRealms; ++i) {
+        assert(dm_outcome(&setup,i,0x7ffe) == DmO_Playing);
+        assert(dm_outcome(&setup,i,0x7fff) == (i < 8 ? DmO_Lost : DmO_Won));
+        assert(dm_outcome(&setup,i,0xff00) == (i < 8 ? DmO_Won : DmO_Lost));
+    }
+    memset(setup.teams,0,sizeof(setup.teams));
     struct WorldGameRules duel = *r;
     duel.reserved = DmDuelTag;
     char text[2 * sizeof(duel) + 8];
@@ -339,20 +459,52 @@ int main(void)
         dm_match_rules(&custom, &opts);
         world_game_rules_to_text(&opts, text, sizeof(text));
         assert(world_game_rules_from_text(text, &decoded));
-        world = wg_world_custom(42, WG_GENERATOR_LATEST, &decoded.generation);
+        world = wg_dm_world(42, WG_GENERATOR_LATEST, &decoded.generation, DmMaxRealms);
         assert(world);
         assert(dm_realm_count(decoded.reserved) == DmMaxRealms);
-        wg_enable_dm(world, DmMaxRealms);
-        const struct DmArena *layout = dm_arena(DmMaxRealms);
-        struct DmBoard board = { .side = DmMaxSide, .count = DmMaxRealms };
-        memset(board.ground,WgS_Earth,sizeof(board.ground));
-        const unsigned humans = k%3 == 0 ? 1u : k%3 == 1 ? 0x1555u : 0x3fffu;
+        const int sides[] = {DmMinSide, DmDefaultSide, DmMaxSide};
+        struct DmBoard board = { .side = sides[k%3] };
+        wg_dm_generate(&board,42);
+        assert(board.count == DmMaxRealms);
+        const int last = (board.side-8) / WG_CHUNK - 1;
+        struct DmArena arena = { .side = board.side, .left = -8-board.inset, .top = -8-board.inset };
+        for (int i = 0; i < DmMaxRealms; ++i) {
+            arena.seats[i] = (struct DmSpot){board.x[i],board.y[i]};
+            assert(board.x[i] <= last && board.y[i] <= last);
+            assert(!board.x[i] || !board.y[i] || board.x[i] == last || board.y[i] == last);
+            for (int j = 0; j < i; ++j) {
+                int dx = board.x[i]-board.x[j], dy = board.y[i]-board.y[j];
+                assert(dx*dx + dy*dy >= 4);
+            }
+            if (i >= DmMaxRealms/2) {
+                assert(board.x[i] + board.x[i-DmMaxRealms/2] == last);
+                assert(board.y[i] + board.y[i-DmMaxRealms/2] == last);
+            }
+        }
+        const struct DmArena *layout = &arena;
+        const unsigned humans = k%3 == 0 ? 1u : k%3 == 1 ? 0x5555u : 0xffffu;
         wg_dm_board(world,&board,layout,humans);
+        unsigned char preview[DmMaxSide*DmMaxSide];
+        wg_dm_preview(&board,layout,DmMaxRealms,preview);
+        for (int y = 0; y < board.side; ++y)
+            for (int x = 0; x < board.side; ++x)
+                assert(preview[y*board.side+x] == wg_terrain_at(world,x-board.inset,y-board.inset));
+        for (int j = 0; j < board.side; ++j) {
+            const int lo = -board.inset, hi = board.side-1-board.inset;
+            assert(wg_terrain_at(world,lo,lo+j) == WgS_Rock && wg_terrain_at(world,hi,lo+j) == WgS_Rock);
+            assert(wg_terrain_at(world,lo+j,lo) == WgS_Rock && wg_terrain_at(world,lo+j,hi) == WgS_Rock);
+        }
         for (int seat = 0; seat < DmMaxRealms; ++seat)
         {
             struct WgChunk chunk;
             const struct DmSpot at = layout->seats[seat];
             assert(wg_generate_chunk(world, at.cx, at.cy, &chunk) == 0);
+            for (int y = 0; y < WG_CHUNK; ++y)
+                for (int x = 0; x < WG_CHUNK; ++x) {
+                    int row = board.inset + at.cy * WG_CHUNK + y;
+                    int col = board.inset + at.cx * WG_CHUNK + x;
+                    assert(chunk.slabs[y*WG_CHUNK+x] == preview[row*board.side+col]);
+                }
             const int hx = chunk.structs[0].heart_x - at.cx * WG_CHUNK;
             const int hy = chunk.structs[0].heart_y - at.cy * WG_CHUNK;
             const int center = hy * WG_CHUNK + hx;
@@ -370,6 +522,7 @@ int main(void)
                 assert(chunk.slabs[gem] == WgS_Gems && chunk.owners[gem] == WgO_Neutral);
                 assert(chunk.slabs[gem + dir] == WgS_Earth);
             }
+            assert(chunk.slabs[center + 6 * dir] == WgS_Portal);
             assert(chunk.owners[center + 6 * dir] == WgO_Neutral);
             const int multiplier = (humans & (1u << seat)) ? 1 : 2;
             assert(chunk.struct_count == 1 && chunk.structs[0].money == gold_choices[k] * multiplier);

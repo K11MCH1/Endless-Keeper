@@ -215,18 +215,18 @@ static TbBool dm_loading_draw(void)
     const struct DmRoster *r = &dm_room.roster;
     if (!r->count || sw <= 0 || sh <= 0) return false;
     const int columns = r->count > 7 ? 2 : 1, rows = (r->count+columns-1)/columns;
-    const float u = fminf(fminf(sw/640.f,sh/460.f),sh/480.f*max(50,ui_scale_percent)/100.f);
+    const float u = fminf(fminf(sw/640.f,sh/fmaxf(460.f,rows*54.f+78.f)),sh/480.f*max(50,ui_scale_percent)/100.f);
     const TbBool classic = window_style == WinStyle_Classic;
     const struct UmStyle st = {u,classic || um_host_flat()};
     int faces[DmMaxRealms] = {0};
-    static const char *const portraits[2][7] = {
-        {"WARLOCK","TROLL","ORC","DRAGON","BILE_DEMON","DARK_MISTRESS","DEMONSPAWN"},
-        {"SKELETON","GHOST","VAMPIRE","ZOMBIE","LICH","WIGHT","SHADOW"}
+    static const char *const portraits[2][8] = {
+        {"WARLOCK","TROLL","ORC","DRAGON","BILE_DEMON","DARK_MISTRESS","DEMONSPAWN","FLY"},
+        {"SKELETON","GHOST","VAMPIRE","ZOMBIE","LICH","WIGHT","SHADOW","VAMPIRE_LORD"}
     };
     uint32_t key = 0;
     for (int i = 0; i < r->count; ++i) {
         const struct DmMember *m = &r->member[i];
-        faces[i] = get_id(creature_desc,portraits[m->faction][i%7]);
+        faces[i] = get_id(creature_desc,portraits[m->faction][i%8]);
         if (faces[i] <= 0) faces[i] = get_id(creature_desc,"IMP");
         key = key*257u + m->progress + faces[i]*101;
     }

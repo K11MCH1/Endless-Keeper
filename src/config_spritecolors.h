@@ -28,6 +28,7 @@ extern "C" {
 /******************************************************************************/
 extern const struct ConfigFileData keeper_spritecolors_file_data;
 
+short get_colour_icon_idx(short base_icon_idx, unsigned char colour);
 short get_player_colored_icon_idx(short base_icon_idx,PlayerNumber plyr_idx);
 short get_player_colored_pointer_icon_idx(short base_icon_idx,PlayerNumber plyr_idx);
 short get_player_colored_button_sprite_idx(short base_icon_idx,PlayerNumber plyr_idx);

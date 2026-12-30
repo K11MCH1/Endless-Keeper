@@ -229,14 +229,30 @@ static struct WorldGameRules wgr_other;
 static struct WorldGameRules wgr_draft;  /* Create World's */
 static struct WorldGameRules wgr_next;   /* the next new world's */
 static TbBool wgr_next_set;
-/* The live board supplies colours. Two seven-bit fields carry all fourteen eliminations. */
+/* Preserve the original two groups of seven elimination bits in GRL1.
+ * The spare high bits of those bytes hold seats 14 and 15 respectively. */
+_Static_assert(DmMaxRealms <= 16 && DmDuelTag + (DmMaxRealms-1)*DmProfiles <= 256, "DM profile overflow");
 enum { DmOutIndex = WGR_RULES - 3, DmOutHighIndex, DmResultIndex };
 _Static_assert((int)WgrR_Count <= (int)DmOutIndex, "DM overlaps a world rule");
 _Static_assert((int)DmMaxRealms == (int)DmSeatLimit && (int)DmS_Count == (int)DmProfiles, "DM profile layout");
 
-/* Keep the outcome in the low nibble. Two opt-out flags in the high
- * nibble preserve the day cycle and camera behaviour of older DM saves. */
-enum { DmOutcomeMask = 15 };
+/* The existing result byte is shared by lobby snapshots and the live game.
+ * Bits 0-2 are the outcome, 3 selects Classic, 4 and 5 disable day/night
+ * and quakes. Older boards have bit 3 clear and keep their Endless rules. */
+enum { DmOutcomeMask = 7, DmClassic = 8, DmFireOn = 64, DmAssistOff = 128 };
+_Static_assert((int)DmO_Draw <= (int)DmOutcomeMask, "Deathmatch result overlaps ruleset");
+
+TbBool dm_rules_classic(const struct WorldGameRules *rules)
+{
+    return (rules->v[DmResultIndex] & DmClassic) != 0;
+}
+
+void dm_set_classic(struct WorldGameRules *rules, TbBool classic)
+{
+    if (classic) rules->v[DmResultIndex] |= DmClassic;
+    else rules->v[DmResultIndex] &= ~DmClassic;
+}
+
 static const int dm_event_rule[DmE_Count] = {
     [DmE_DayNight] = -1, [DmE_Quakes] = -1,
     [DmE_Seasons] = WgrR_Seasons, [DmE_Raids] = WgrR_Raids,
@@ -246,7 +262,7 @@ static const int dm_event_rule[DmE_Count] = {
 
 TbBool dm_event_on(const struct WorldGameRules *rules, enum DmEvent event)
 {
-    if ((unsigned)event >= DmE_Count)
+    if ((unsigned)event >= DmE_Count || dm_rules_classic(rules))
         return false;
     const int rule = dm_event_rule[event];
     if (rule >= 0)
@@ -273,7 +289,7 @@ void dm_match_rules(const struct DmSetup *setup, struct WorldGameRules *rules)
 {
     *rules = setup->rules.world;
     rules->reserved = DmDuelTag + (setup->opponents - 1) * DmProfiles + setup->style;
-    rules->v[DmOutHighIndex] = 0;
+    rules->v[DmOutIndex] = rules->v[DmOutHighIndex] = 0;
 }
 
 static struct WorldGameRules wgr_live;   /* the world's (on the machine that runs it) */
@@ -614,6 +630,21 @@ static const struct WorldGameRules *wgr(void)
     return &wgr_live;
 }
 
+TbBool dm_general_on(const struct WorldGameRules *rules, enum DmGeneralRule option)
+{
+    const uint8_t flags = (rules ? rules : wgr())->v[DmResultIndex];
+    return option == DmFriendlyFire ? (flags & DmFireOn) != 0 : (flags & DmAssistOff) == 0;
+}
+
+void dm_set_general(struct WorldGameRules *rules, enum DmGeneralRule option, TbBool enabled)
+{
+    const uint8_t mask = option == DmFriendlyFire ? DmFireOn : DmAssistOff;
+    uint8_t flags = rules->v[DmResultIndex];
+    if (option == DmFriendlyFire ? enabled : !enabled) flags |= mask;
+    else flags &= ~mask;
+    rules->v[DmResultIndex] = (int8_t)flags;
+}
+
 unsigned dm_live_profile(void)
 {
     return wgr()->reserved;
@@ -631,7 +662,8 @@ int dm_live_realms(void)
 
 unsigned dm_eliminated(void)
 {
-    return (unsigned)wgr()->v[DmOutIndex] | ((unsigned)wgr()->v[DmOutHighIndex] << 7);
+    const uint8_t lo = wgr()->v[DmOutIndex], hi = wgr()->v[DmOutHighIndex];
+    return (lo & 0x7fu) | ((hi & 0x7fu) << 7) | ((lo & 0x80u) << 7) | ((hi & 0x80u) << 8);
 }
 
 void dm_record_eliminations(unsigned mask)
@@ -639,14 +671,40 @@ void dm_record_eliminations(unsigned mask)
     /* mp: server */
     if (!dm_match_active() || netstate_is_client())
         return;
-    wgr_live.v[DmOutIndex] |= mask & 0x7f;
-    wgr_live.v[DmOutHighIndex] |= (mask >> 7) & 0x7f;
+    mask |= dm_eliminated();
+    wgr_live.v[DmOutIndex] = (int8_t)((mask & 0x7fu) | ((mask >> 7) & 0x80u));
+    wgr_live.v[DmOutHighIndex] = (int8_t)(((mask >> 7) & 0x7fu) | ((mask >> 8) & 0x80u));
     game.world_game_rules = wgr_live;
 }
 
 TbBool dm_match_active(void)
 {
     return world_mode_active() && dm_is_match(dm_live_profile());
+}
+
+/* The fixed Treasury entry uses only its low nibble. Keep the GRL1
+ * layout and use an opt-out bit so older setups show resources. */
+enum { DmTreasury = 0, DmHideResources = 0x40 };
+
+TbBool dm_resources_shown(const struct WorldGameRules *rules)
+{
+    return !((rules ? rules : wgr())->item[DmTreasury] & DmHideResources);
+}
+
+void dm_set_resources_shown(struct WorldGameRules *rules, TbBool shown)
+{
+    if (shown) rules->item[DmTreasury] &= ~DmHideResources;
+    else rules->item[DmTreasury] |= DmHideResources;
+}
+
+TbBool world_uses_endless_rules(void)
+{
+    return world_mode_active() && !dm_classic_active();
+}
+
+TbBool dm_classic_active(void)
+{
+    return dm_match_active() && dm_rules_classic(wgr());
 }
 
 enum DmOutcome dm_match_result(void)
@@ -712,6 +770,7 @@ TbBool world_any_undead_player(void)
 
 int world_game_rule(int rule)
 {
+    if (dm_classic_active() && (rule == WgrR_Seasons || rule == WgrR_WallBreak)) return 0;
     return world_game_rules_choice_of(wgr(), rule);
 }
 
@@ -799,7 +858,7 @@ static long wgr_scaled(int rule, long value)
 
 long world_rules_gold(PlayerNumber plyr_idx, long gold)
 {
-    if (!world_mode_active() || (gold <= 0) || !world_player_is_human(plyr_idx))
+    if (!world_uses_endless_rules() || (gold <= 0) || !world_player_is_human(plyr_idx))
         return gold;
     if (world_rules_gold_unlimited(plyr_idx))
         return gold * 10;
@@ -808,13 +867,13 @@ long world_rules_gold(PlayerNumber plyr_idx, long gold)
 
 TbBool world_rules_gold_unlimited(PlayerNumber plyr_idx)
 {
-    return world_mode_active() && world_player_is_human(plyr_idx) &&
+    return world_uses_endless_rules() && world_player_is_human(plyr_idx) &&
         (world_game_rule(WgrR_Gold) == wgr_info[WgrR_Gold].nch - 1);
 }
 
 int world_rules_hunger_step(const struct Thing *creatng)
 {
-    if (!world_mode_active() || !world_player_is_human(creatng->owner))
+    if (!world_uses_endless_rules() || !world_player_is_human(creatng->owner))
         return 1;
     switch (world_game_rule(WgrR_Hunger))
     {
@@ -829,14 +888,14 @@ int world_rules_hunger_step(const struct Thing *creatng)
 
 long world_rules_player_xp(PlayerNumber plyr_idx, long xp)
 {
-    if (!world_mode_active() || !world_player_is_human(plyr_idx))
+    if (!world_uses_endless_rules() || !world_player_is_human(plyr_idx))
         return xp;
     return wgr_scaled(WgrR_PlayerXp, xp);
 }
 
 long world_rules_train_xp(PlayerNumber plyr_idx, long xp)
 {
-    if (!world_mode_active() || !world_player_is_human(plyr_idx))
+    if (!world_uses_endless_rules() || !world_player_is_human(plyr_idx))
         return xp;
     return wgr_scaled(WgrR_CreatureXp, xp);
 }

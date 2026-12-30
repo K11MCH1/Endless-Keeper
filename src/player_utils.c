@@ -650,9 +650,8 @@ TbBool map_position_initially_explored_for_player(PlayerNumber plyr_idx, MapSlab
     if (slb->kind == SlbT_ROCK) {
         return true;
     }
-    if (dm_match_active()) {
+    if (dm_match_active() && !dm_resources_shown(NULL))
         return false;
-    }
     // Neutral entrances are visible
     struct Room* room = room_get(slb->room_index);
     if (((mapblk->flags & SlbAtFlg_IsRoom) != 0) && (room->kind == RoK_ENTRANCE) && (slabmap_owner(slb) == game.neutral_player_num)) {

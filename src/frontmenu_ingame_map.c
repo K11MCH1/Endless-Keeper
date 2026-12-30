@@ -616,24 +616,6 @@ void panel_map_draw_overlay_things(int32_t units_per_px, int32_t scaled_zoom, in
     draw_overlay_things_of_class(TCls_Object, draw_overlay_spell_or_box, &ov);
     draw_overlay_expeditions(&ov, units_per_px); /* endless worlds: the Expedition spell */
     draw_line_to_heart(&ov);
-    if (dm_match_active())
-    {
-        const int r = max(3, units_per_px / 4);
-        for (int seat = dm_room.active ? 0 : 1; seat < dm_live_realms(); ++seat)
-        {
-            MapSlabCoord sx, sy;
-            if (!dm_capital_pin(seat, &sx, &sy))
-                continue;
-            MapCoord x = subtile_coord_center(slab_subtile_center(sx));
-            MapCoord y = subtile_coord_center(slab_subtile_center(sy));
-            map_to_minimap(&x, &y, ov.cam, ov.zoom);
-            if (x < -ov.basepos || y < -ov.basepos || x >= ov.basepos || y >= ov.basepos)
-                continue;
-            const TbPixel col = dm_room.active ? world_display_palette_colour(dm_player(seat)) : world_display_remembered_colour(seat, false);
-            panel_map_draw_ring(x + ov.basepos, y + ov.basepos, r, col, units_per_px);
-            panel_map_draw_ring(x + ov.basepos, y + ov.basepos, r - 1, col, units_per_px);
-        }
-    }
 }
 
 int panel_code_class(unsigned short code, PlayerNumber *owner)
@@ -1322,30 +1304,9 @@ void panel_map_draw_slabs(long x, long y, long units_per_px, long zoom)
  * writing into the renderer-owned pixel buffer, submit the minimap data to
  * the renderer so it appears in the frame.
  */
-static void dm_draw_population(void)
-{
-    const struct Dungeon *d = get_my_dungeon();
-    if (dungeon_invalid(d) || MapDiagonalLength < 1)
-        return;
-    char label[40];
-    snprintf(label, sizeof(label), "%s %d/%d", install_info.lang_id == Lang_Spanish ? "Pob." : "Pop.",
-        (int)d->num_active_creatrs, (int)d->max_creatures_attracted);
-    const int cap = max(8, MapDiagonalLength / 16);
-    const int pad = max(3, cap / 2);
-    const int w = min(MapDiagonalLength - 2 * pad, world_window_plain_width(label, cap));
-    const int x = PanelMapX + (MapDiagonalLength - w) / 2, y = PanelMapY + MapDiagonalLength - cap;
-    const unsigned short flags = RendererGetDrawFlags();
-    RendererSetDrawFlags(0);
-    LbDrawBox(x - pad, y - pad, w + 2 * pad, cap + 2 * pad, colours[0][0][0]);
-    world_window_plain(x, y, w, cap, 1, world_window_ink(WwI_Gold), label);
-    RendererSetDrawFlags(flags);
-}
-
 void panel_map_submit_to_renderer(void)
 {
     UIRenderer_SubmitMinimap(PanelMapX, PanelMapY, MapDiagonalLength, MapShapeStart, MapShapeEnd);
-    if (dm_match_active())
-        dm_draw_population();
     s_minimap_pixels = NULL;
 }
 /******************************************************************************/

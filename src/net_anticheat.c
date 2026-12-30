@@ -295,7 +295,7 @@ void anticheat_check_packet(NetUserId user, struct Packet *pckt)
     }
     case PckA_WorldDebug:
         /* the debug menu is the cheats' (world_debug_menu.c; shipped in every build since 2026-12-17) */
-        if (!user_cheats_allowed(user) && world_debug_packet_needs_cheats(user, (unsigned long)(uint32_t)par1, (unsigned long)(uint32_t)par2))
+        if (!user_cheats_allowed(user) && world_debug_packet_needs_cheats((unsigned long)(uint32_t)par1, (unsigned long)(uint32_t)par2))
         {
             anticheat_report(user, ACk_Impossible, "debug menu without cheats (request %lu)", (unsigned long)(uint32_t)par1 >> 28);
             drop_action(pckt);

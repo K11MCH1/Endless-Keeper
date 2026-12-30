@@ -2318,7 +2318,7 @@ static void kai_gem_seed(PlayerNumber p, const struct Coord3d *heart, uint32_t i
     const MapSlabCoord hx = subtile_slab(heart->x.stl.num), hy = subtile_slab(heart->y.stl.num);
     const int r = KAI_GEM_SEED_R;
     const struct WgOptions *options = world_generation_options();
-    const TbBool check_circle = world_gen_version() >= WG_GEM_CIRCLES_VERSION;
+    const TbBool check_circle = world_endless_active() && world_gen_version() >= WG_GEM_CIRCLES_VERSION;
     if (check_circle)
     {
         int64_t wx, wy;
@@ -3395,6 +3395,7 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
         return;
     int64_t hwx, hwy;
     world_slab_to_world(subtile_slab(heart->x.stl.num), subtile_slab(heart->y.stl.num), &hwx, &hwy);
+    const struct DmArena *arena = dm_current_arena();
     /* away from the nearest human keeper while one is within 300 slabs */
     double ux = 0.0, uy = 0.0;
     TbBool away = false;
@@ -3433,6 +3434,7 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
             extra = (kind == WgT_Portal) ? -20.0 : (kind == WgT_Fortress) ? 60.0 : 0.0;
         } else
         {
+            if (arena) break; /* No Endless outposts on the frozen board. */
             /* the hero outpost nearest it (outposts are decided by regions, not the generator's list) */
             int64_t x0, y0, hxw, hyw, gx, gy;
             int odx, ody;
@@ -3482,7 +3484,17 @@ static void kai_world_explore(PlayerNumber p, struct Computer2 *comp, const stru
         const double dist = 60.0 + 5.0 * kai_wx_ring[p];
         tx = hwx + (int64_t)lround(dist * dirs[k][0]);
         ty = hwy + (int64_t)lround(dist * dirs[k][1]);
-        what = "the world beyond its ground";
+        if (arena) {
+            /* A perimeter start often points away from its rival and straight
+             * into the rim. Explore inward instead of digging off the board. */
+            const int left = DmHome+arena->left, top = DmHome+arena->top;
+            const int inset = DmRimDepth+1;
+            if (tx < left+inset || tx >= left+arena->side-inset)
+                tx = left+arena->side/2;
+            if (ty < top+inset || ty >= top+arena->side-inset)
+                ty = top+arena->side/2;
+        }
+        what = arena ? "the arena interior" : "the world beyond its ground";
         way_out = true;
     }
     MapSlabCoord ex, ey;

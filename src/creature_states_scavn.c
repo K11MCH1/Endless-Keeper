@@ -61,7 +61,7 @@ TbBool creature_can_do_scavenging(const struct Thing *creatng)
     if (is_neutral_thing(creatng)) {
         return false;
     }
-    if (world_mode_active())
+    if (world_uses_endless_rules())
         return world_seek_worker(creatng);
     struct CreatureModelConfig* crconf = creature_stats_get_from_thing(creatng);
     return (crconf->scavenge_value > 0);
@@ -79,12 +79,12 @@ short at_scavenger_room(struct Thing *thing)
     struct CreatureControl* cctrl = creature_control_get_from_thing(thing);
     GoldAmount scavenger_cost = calculate_correct_creature_scavenging_cost(thing);
     struct Dungeon* dungeon = get_dungeon(thing->owner);
-    if (world_mode_active() && (!world_seek_worker(thing) || !world_seek_available(room)))
+    if (world_uses_endless_rules() && (!world_seek_worker(thing) || !world_seek_available(room)))
     {
         set_start_state(thing);
         return 0;
     }
-    if (!world_mode_active() && scavenger_cost >= dungeon->total_money_owned)
+    if (!world_uses_endless_rules() && scavenger_cost >= dungeon->total_money_owned)
     {
         output_player_message(thing->owner, SMsg_NoGoldToScavenge, MESSAGE_DURATION_TREASURY);
         set_start_state(thing);
@@ -231,7 +231,7 @@ short creature_scavenged_reappear(struct Thing *thing)
 TbBool player_can_afford_to_scavenge_creature(const struct Thing *creatng)
 {
     struct Dungeon* dungeon = get_dungeon(creatng->owner);
-    if (world_mode_active()) return world_seek_worker(creatng);
+    if (world_uses_endless_rules()) return world_seek_worker(creatng);
     GoldAmount scavenger_cost = calculate_correct_creature_scavenging_cost(creatng);
     return (scavenger_cost < dungeon->total_money_owned);
 }
@@ -526,7 +526,7 @@ CrCheckRet process_scavenge_function(struct Thing *calltng)
         set_start_state(calltng);
         return CrCkRet_Continue;
     }
-    if (world_mode_active())
+    if (world_uses_endless_rules())
     {
         if (!world_seek_work(room, calltng))
         {

@@ -234,6 +234,14 @@ const unsigned char *um_icon(long spr_idx, int *w, int *h)
 
 void um_icon_draw(struct UiCanvas *c, long spr_idx, float x0, float y0, float x1, float y1, float fill, float gain)
 {
+    um_icon_draw_tinted(c,spr_idx,x0,y0,x1,y1,fill,gain,NULL);
+}
+
+/* Recolour the red ramp only. Preserve the source's shading, alpha and
+ * highlights without altering the shared icon or another keeper's row. */
+void um_icon_draw_tinted(struct UiCanvas *c, long spr_idx, float x0, float y0, float x1, float y1, float fill, float gain,
+    const unsigned char *rgb)
+{
     int iw = 0, ih = 0;
     const unsigned char *icon = um_icon(spr_idx, &iw, &ih);
     if ((icon == NULL) || (iw <= 0) || (ih <= 0))
@@ -244,6 +252,20 @@ void um_icon_draw(struct UiCanvas *c, long spr_idx, float x0, float y0, float x1
     const float fit = ((k >= 1) && ((float)k >= fit_f * 0.75f)) ? (float)k : fit_f; /* (a whole number of its pixels when near) */
     const int dw = max(1, (int)((float)iw * fit)), dh = max(1, (int)((float)ih * fit));
     const int dx = (int)floorf((x0 + x1 - (float)dw) * 0.5f + 0.5f), dy = (int)floorf((y0 + y1 - (float)dh) * 0.5f + 0.5f);
+    static struct UiCanvas tinted;
+    if (rgb && ui_canvas_size_raw(&tinted,max(iw,tinted.w),max(ih,tinted.h))) {
+        for (int i = 0; i < iw*ih; ++i) {
+            const unsigned char *s = icon+4*i;
+            unsigned char *d = tinted.px+4*i;
+            const int base = min(s[1],s[2]);
+            if (s[0] > max(s[1],s[2])) {
+                for (int channel = 0; channel < 3; ++channel)
+                    d[channel] = base + ((s[0]-base)*rgb[channel]+127)/255;
+                d[3] = s[3];
+            } else memcpy(d,s,4);
+        }
+        icon = tinted.px;
+    }
     ui_image_gain(c, dx, dy, dw, dh, icon, iw, ih, gain);
 }
 
@@ -337,6 +359,13 @@ static void label(struct UiCanvas *c, const struct UmStyle *st, float x0, float 
 void um_button(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0, float x1, float y1, int kind, int state,
     float px, const char *text)
 {
+    const float radius = st->flat ? 0.0f : min((y1 - y0) * 0.5f, U(kind == UmB_Primary ? 16.0f : 11.0f));
+    um_button_radius(c, st, x0, y0, x1, y1, kind, state, px, text, radius);
+}
+
+void um_button_radius(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0, float x1, float y1, int kind,
+    int state, float px, const char *text, float r)
+{
     const TbBool hot = (state == UmS_Hot) || (state == UmS_Down) || (state == UmS_Armed);
     const TbBool down = (state == UmS_Down);
     if (st->flat)
@@ -359,8 +388,8 @@ void um_button(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0,
             edge = UIC(64, 46, 26, 255);
             word = UM_DIM;
         }
-        ui_fill_rrect(c, x0, y0, x1, y1, 0.0f, fill, fill, false);
-        ui_stroke_rrect(c, x0, y0, x1, y1, 0.0f, 1.0f, edge);
+        ui_fill_rrect(c, x0, y0, x1, y1, r, fill, fill, false);
+        ui_stroke_rrect(c, x0, y0, x1, y1, r, 1.0f, edge);
         label(c, st, x0, y0, x1, y1, px, word, 0.0f, text);
         return;
     }
@@ -370,7 +399,6 @@ void um_button(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0,
     y1 += dy;
     if (kind == UmB_Primary)
     {
-        const float r = min(h * 0.5f, U(16.0f));
         ui_shadow_rrect(c, x0, y0, x1, y1, r, U(16.0f), U(4.0f), UIC(0, 0, 0, 130));
         ui_glow_rrect(c, x0, y0, x1, y1, r, U(hot ? 34.0f : 26.0f), UIC(255, 80, 24, hot ? 120 : 80));
         ui_fill_rrect(c, x0, y0, x1, y1, r, hot ? UIC(228, 66, 26, 255) : UIC(190, 40, 18, 255),
@@ -382,7 +410,6 @@ void um_button(struct UiCanvas *c, const struct UmStyle *st, float x0, float y0,
         label(c, st, x0, y0, x1, y1, px, hot ? UIC(255, 250, 236, 255) : UIC(255, 236, 200, 255), 0.0f, text);
         return;
     }
-    const float r = min(h * 0.5f, U(11.0f));
     ui_shadow_rrect(c, x0, y0, x1, y1, r, U(14.0f), U(4.0f), UIC(0, 0, 0, 115));
     if (state == UmS_Off)
     {

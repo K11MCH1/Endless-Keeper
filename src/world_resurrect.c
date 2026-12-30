@@ -108,7 +108,7 @@ static int wres_casts, wres_last_monk, wres_last_target;
 
 static TbBool wres_on(void)
 {
-    return world_mode_active();
+    return world_uses_endless_rules();
 }
 
 static TbBool wres_runs_world(void)

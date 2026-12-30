@@ -120,7 +120,7 @@ int world_consecrate_casts(int *last_caster, GameTurn *last_turn)
 
 static TbBool wcg_on(void)
 {
-    return world_mode_active() || wcg_test_anywhere;
+    return world_uses_endless_rules() || wcg_test_anywhere;
 }
 
 static int wcg_kind(const struct Thing *thing)

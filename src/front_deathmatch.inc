@@ -1,26 +1,41 @@
 #include "world_deathmatch.h"
 
-enum { FmI_DmLess = 120, FmI_DmMore, FmI_DmRole, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmStart = 127,
-    FmI_DmOptions, FmI_DmApply, FmI_DmCancel, FmI_DmAll, FmI_DmNone, FmI_DmReset, FmI_DmPrev, FmI_DmNext,
-    FmI_DmTab, FmI_DmRow = FmI_DmTab + 7, FmI_DmEnd = FmI_DmRow + 14 };
+enum { FmI_DmRole = 122, FmI_DmSize, FmI_DmRoll, FmI_DmBack, FmI_DmStart = 127,
+    FmI_DmOptions, FmI_DmApply, FmI_DmCancel, FmI_DmAll, FmI_DmNone, FmI_DmReset, FmI_DmRuleset, FmI_DmReveal,
+    FmI_DmTab = 136, FmI_DmRow = FmI_DmTab + 7, FmI_DmEnd = FmI_DmRow + 14 };
 enum { DmRows = FmI_DmEnd - FmI_DmRow, DmTabs = FmI_DmRow - FmI_DmTab };
-_Static_assert((int)FmI_DmEnd <= (int)FmI_Deathmatch && (int)FmI_DmHomeBack < (int)FM_IDS, "DM controls overlap the home IDs");
+_Static_assert((int)FmI_DmEnd <= (int)FmI_Deathmatch && (int)FmI_DmGenerate < (int)FmI_Slot, "DM controls overlap the home IDs");
+/* Only the foremost list receives wheel, drag and swipe input. */
+struct DmList {
+    struct FmBox area, track;
+    float row, thumb, travel;
+    int first, limit;
+};
+static void dm_scrollbar(struct FmPage *p, struct FmBox area, float width, float row, int total, int visible, int first);
+static float dm_corner(void);
+static TbBool dm_map_ready(void);
+
 /* The lobby owns its setup independently of the Create World draft. */
 static struct {
     int open, home, tab_chat, dropdown, map_count, offset, scroll;
     int free, ai, empty, chat_rows;
-    struct FmBox chat_area;
-    char chat_rows_text[32][DmChatLen+24], bulk[3][64];
+    struct DmList list;
+    TbBool dragging;
+    float grip;
+    char chat_rows_text[32][DmChatLen+24];
     int slot_order[DmMaxRealms], popup_slot;
-    TbBool custom;
+    enum DmMapType map_type;
+    char seed[33];
     struct DmSetup setup;
     char name[20], address[64], line[DmChatLen], title[96], size[64], info[112];
     char names[DmMaxRealms][64], team[DmMaxRealms][8], order[DmMaxRealms][8];
-    char amounts_label[3][48];
+    char side_label[48];
+    int slider_side;
+    TbBool sizing;
     uint8_t swatches[DmMaxRealms+DmFamilies][3];
     uint32_t revision;
     TbBool editing;
-    int tab, page;
+    int tab;
     struct WorldGameRules draft;
     char summary[64];
     char amounts[2][DmStartChoices][12], computer[2][64];
@@ -48,6 +63,9 @@ static void dm_open_lobby(const char *name, const char *address)
         }
     }
     if (!dm.open) { create_frontend_error_box(world_text("Lobby unavailable")); return; }
+    dm.map_type = dm_room.roster.map_type;
+    if (dm.map_type == DmMapSeed)
+        snprintf(dm.seed,sizeof(dm.seed),"%u",(unsigned)dm_room.roster.seed);
     dm.home = 1;
     frontend_set_state(FeSt_SP_CREATE);
 }
@@ -66,7 +84,7 @@ static void dm_close_home(void)
 
 static void dm_start_match(void)
 {
-    if (!dm_can_start() || dm.custom != dm_room.roster.custom) return;
+    if (!dm_can_start() || !dm_map_ready()) return;
     dm.setup.seed = dm_room.roster.seed;
     dm.setup.opponents = dm_room.roster.count-1;
     dm.setup.style = dm_room.roster.style;
@@ -92,15 +110,20 @@ static void dm_start_match(void)
 static const unsigned char dm_colors[][3] = {
     {101,71,48}, {39,33,39}, {31,92,127}, {188,60,23}, {216,162,62}, {142,105,70},
     {21,15,19}, {248,202,109}, {255,245,215}, {38,26,26}, {53,37,34}, {96,61,39},
-    {115,211,118}, {143,203,223}, {221,189,145}, {30,21,22}
+    {115,211,118}, {143,203,223}, {221,189,145}, {30,21,22}, {147,140,135}
 };
 
-enum { DmSeatBase = sizeof(dm_colors) / sizeof(dm_colors[0]) };
+enum { DmDisabled = 16, DmSeatBase = sizeof(dm_colors) / sizeof(dm_colors[0]) };
 
 static const uint8_t *dm_colour(int index)
 {
     return index < DmSeatBase ? dm_colors[index] : dm.swatches[index - DmSeatBase];
 }
+
+enum DmDrop { DropSlot = 1, DropColour, DropFaction, DropTeam, DropType, DropBiome, DropMaps, DropAI, DropBulk, DropOpenCount, DropAICount, DropEmptyCount, DropRuleset };
+
+enum DmCellStyle { DmCell_Frame, DmCell_Line, DmCell_Row, DmCell_Own, DmCell_Header, DmCell_Choice, DmCell_Popup,
+    DmCell_Track, DmCell_Thumb, DmCell_Swatch = 16 };
 
 #include "front_dm_options.inc"
 

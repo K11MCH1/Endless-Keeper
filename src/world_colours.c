@@ -114,7 +114,7 @@ static struct KeeperColour cycle_colour(int order)
 static struct KeeperColour dm_colour_for(int colour, int shade)
 {
     static const uint8_t family[DmFamilies] = {COLOUR_RED, COLOUR_BLUE, COLOUR_GREEN,
-        COLOUR_YELLOW, COLOUR_ORANGE, COLOUR_PURPLE, COLOUR_WHITE};
+        COLOUR_YELLOW, COLOUR_ORANGE, COLOUR_PURPLE, COLOUR_WHITE, COLOUR_BLACK};
     int base = family[colour % DmFamilies];
     struct KeeperColour c = make_colour(base,shade);
     /* White has no brighter tint. Spread its repeats down the grey ramp. */
@@ -124,6 +124,12 @@ static struct KeeperColour dm_colour_for(int colour, int shade)
         c.room = 31 - shade;
     }
     return c;
+}
+
+uint8_t dm_seat_palette(int seat, TbBool path)
+{
+    const struct KeeperColour c = dm_colour_for(dm_room.roster.member[seat].colour,dm_shade(seat));
+    return path ? c.path : c.room;
 }
 
 void dm_colour_rgb(int family, int shade, uint8_t rgb[3])

@@ -4679,6 +4679,7 @@ int wg_generate_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk 
 int wg_rank_keepers(struct WgWorld *w, struct WgStructRef *out, int cap, int want)
 {
     if (!out || cap <= 0 || cap > 256 || want <= 0) return -1;
+    if (w->dm_realms) return 0;
     maintain_caches(w);
     struct Cand *buf = (struct Cand *)malloc(sizeof(*buf) * (size_t)cap);
     if (!buf) return -1;
@@ -4891,7 +4892,7 @@ const char *wg_struct_type_name(int type)
 
 int wg_biome_at(const struct WgWorld *w, int64_t x, int64_t y)
 {
-    return w->dm_realms ? dm_biome(w, x, y) : biome_at_v(w, x, y);
+    return w->dm_realms ? dm_biome(w->dm_board, w->seed) : biome_at_v(w, x, y);
 }
 
 const char *wg_biome_name(int biome)

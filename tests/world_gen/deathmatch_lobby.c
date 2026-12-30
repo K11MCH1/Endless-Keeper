@@ -1,10 +1,13 @@
 /* Standalone ENet loopback test. Run in an isolated network namespace.
- * Use the actual wire messages with thirteen independent client sockets.
+ * Use the actual wire messages with fifteen independent client sockets.
  * The game renderer, map generation and game networking stay out of this test. */
 #include "../../src/dm_lobby.c"
 #include <assert.h>
 
-/* No external discovery, disk storage or simulation in this fixture. */
+#include <unistd.h>
+
+/* No external discovery or simulation. Isolate the preferences file. */
+static char test_dir[] = "/tmp/dm-test-XXXXXX";
 static int listed, capacity, away;
 void wnet_server_end(void) {}
 void wnet_server_set_locked(TbBool locked) { assert(!locked); }
@@ -18,7 +21,11 @@ int LbWarnLog(const char *format, ...) { return 0; }
 int LbSyncLog(const char *format, ...) { return 0; }
 struct PlayerInfo *get_player_f(PlayerNumber idx,const char *name) { return NULL; }
 NetUserId get_player_primary_user(const struct PlayerInfo *player) { return -1; }
-const char *save_folder_file(const char *name, char *buf, size_t size) { SDL_strlcpy(buf,"/dev/null",size); return buf; }
+const char *save_folder_file(const char *name, char *buf, size_t size) {
+    if (!strncmp(name,"deathmatch-settings.",20)) snprintf(buf,size,"%s/%s",test_dir,name);
+    else SDL_strlcpy(buf,"/dev/null",size);
+    return buf;
+}
 uint64_t netsec_derive(uint64_t ticket, const uint8_t nonce[NETSEC_KEY_LEN]) { return ticket; }
 
 void dm_setup_defaults(struct DmSetup *s) { memset(s,0,sizeof(*s)); }
@@ -28,14 +35,22 @@ void netsec_random(void *data, size_t n)
     static uint8_t sequence;
     memset(data,++sequence,n); /* distinct deterministic test tickets */
 }
+int dm_list_maps(void) { return 0; }
+const char *dm_map_name(int i) { return ""; }
+TbBool dm_select_map(int i) { return false; }
+TbBool dm_default_board(void) { return false; }
 TbBool dm_generate_board(int side, int biome, uint32_t seed)
 {
     dm_room.board.side = side;
+    dm_room.board.inset = 4 + (side-8)%WG_CHUNK/2;
     dm_room.board.biome = biome;
+    /* These adjacent slabs disappear in the old 40x40 sample. */
+    dm_room.board.ground[side+1] = WgS_Gems;
+    dm_room.board.ground[side+2] = WgS_Portal;
     dm_room.board.count = DmMaxRealms;
     for (int i = 0; i < DmMaxRealms; ++i) {
-        dm_room.board.x[i] = i%7;
-        dm_room.board.y[i] = i/7;
+        dm_room.board.x[i] = i%DmFamilies;
+        dm_room.board.y[i] = i/DmFamilies;
     }
     dm_room.roster.seed = seed;
     dm_changed(true);
@@ -45,7 +60,7 @@ TbBool dm_generate_board(int side, int biome, uint32_t seed)
 static struct Client {
     ENetHost *socket;
     ENetPeer *host;
-    int seat, general, team, count, denied, resumed;
+    int seat, general, team, count, denied, resumed, detail;
     uint64_t ticket;
 } clients[DmMaxAI];
 
@@ -67,6 +82,12 @@ static void pump(void)
                     memcpy(&r,p+2,sizeof(r));
                     c->seat = p[1];
                     c->count = r.count;
+                } else if (*p == BoardDetail) {
+                    uint8_t ground[sizeof(dm_room.board.ground)];
+                    size_t len;
+                    assert(kfx_zlib_uncompress(ground,sizeof(ground),p+1,e.packet->dataLength-1,&len));
+                    assert(len == sizeof(ground) && !memcmp(ground,dm_room.board.ground,len));
+                    ++c->detail;
                 } else if (*p == Talk) {
                     if (p[1] == 0) ++c->general;
                     else ++c->team;
@@ -89,10 +110,57 @@ static void submit(struct Client *c, int cmd, int seat, int value)
 
 int main(void)
 {
+    assert(mkdtemp(test_dir));
+    assert(dm_host("Host",true));
+    dm_command(DmcSlot,5,1);
+    dm_command(DmcSlot,3,2);
+    dm_command(DmcColour,0,7);
+    dm_command(DmcTeam,1,8);
+    dm_command(DmcFaction,1,WgrF_Undead);
+    dm_room.rules.item[0] = 65;
+    dm_room.roster.style = DmS_Defensive;
+    dm_room.roster.map_type = DmMapSeed;
+    dm_generate_board(180,2,12345678);
+    add_member("Guest",NULL,false,1);
+    dm_command(DmcHeart,0,1);
+    dm_command(DmcReady,0,1);
+    dm_leave();
+    assert(dm_host("Renamed",true));
+    assert(roster->count == 2 && roster->closed == (1u << 3) && open_slot() == 1 && dm_slot(5) == 1);
+    assert(!strcmp(roster->member[0].name,"Renamed") && !roster->member[0].ready && !roster->member[0].spot);
+    assert(roster->member[0].colour == 7 && roster->member[1].team == 8 && roster->member[1].faction == WgrF_Undead);
+    assert(dm_room.rules.item[0] == 65 && roster->style == DmS_Defensive);
+    assert(roster->map_type == DmMapSeed && roster->seed == 12345678 && dm_room.board.side == 180 && dm_room.board.biome == 2);
+    dm_leave();
+    char path[256];
+    save_folder_file("deathmatch-settings.bin",path,sizeof(path));
+    assert(SDL_SaveFile(path,"bad",3));
     assert(dm_host("Host",false));
-    dm_set_slots(13,0);
-    assert(dm_room.roster.count == 14 && open_slot() < 0);
-    dm_set_slots(2,10);
+    assert(roster->count == 1 && !roster->closed && !dm_room.rules.item[0]);
+    dm_set_slots(DmMaxAI,0);
+    assert(dm_room.roster.count == DmMaxRealms && open_slot() < 0);
+    assert(DmMaxRealms == 16 && DmFamilies == 8);
+    for (int i = 0; i < DmMaxRealms; ++i) {
+        assert(dm_seat(dm_player(i)) == i);
+        assert(dm_room.roster.member[i].team == i+1);
+        assert(dm_room.roster.member[i].colour == i%DmFamilies);
+        assert(dm_shade(i) == i/DmFamilies);
+    }
+    /* Moving the host to the far corner changes the origin. The lobby
+       projects free starts exactly as launch will, without claiming them. */
+    dm_command(DmcHeart,0,DmMaxRealms);
+    const struct DmRoster untouched = *roster;
+    struct DmRoster started = *roster;
+    struct DmArena predicted, launched;
+    assert(dm_preview_layout(&predicted));
+    assert(!memcmp(roster,&untouched,sizeof(untouched)));
+    assert(assign_spots(&started,&dm_room.board));
+    seat_layout(&started,&dm_room.board,&launched);
+    assert(!memcmp(&predicted,&launched,sizeof(launched)));
+    assert(predicted.seats[0].cx == 0 && predicted.seats[0].cy == 0);
+    assert(predicted.seats[1].cx < 0 && predicted.seats[1].cy < 0);
+    dm_command(DmcHeart,0,DmMaxRealms);
+    dm_set_slots(2,DmMaxRealms-4);
     dm_advertise();
     assert(listed == 3 && capacity == 4 && !away);
     dm_command(DmcTeam,1,4);
@@ -122,14 +190,15 @@ int main(void)
     }
     for (int j = 0; j < 500; ++j) pump();
     assert(dm_room.roster.count == DmMaxRealms && open_slot() < 0);
+    for (int i = 0; i < DmMaxAI; ++i) assert(clients[i].detail);
     dm_set_slots(1,0);
     assert(dm_room.roster.count == DmMaxRealms);
-    dm_command(DmcHeart,0,14);
+    dm_command(DmcHeart,0,DmMaxRealms);
     for (int i = 0; i < DmMaxAI; ++i) {
         struct Client *c = &clients[i];
         assert(c->count == DmMaxRealms && c->seat > 0);
         submit(c,DmcTeam,0,5); /* no peer can edit another player's seat */
-        submit(c,DmcHeart,c->seat,14);
+        submit(c,DmcHeart,c->seat,DmMaxRealms);
         submit(c,DmcHeart,c->seat,c->seat);
         submit(c,DmcTeam,c->seat,1+c->seat%2);
         submit(c,DmcColour,c->seat,0);
@@ -149,7 +218,7 @@ int main(void)
     assert(dm_can_start());
     dm_launch();
     for (int j = 0; j < 200; ++j) pump();
-    assert(dm_room.humans == 0x3fff);
+    assert(dm_room.humans == 0xffff);
     for (int i = 0; i < DmMaxAI; ++i) {
         struct Client *c = &clients[i];
         assert(c->general == 1 && c->team == !(c->seat%2));
@@ -176,6 +245,7 @@ int main(void)
     dm_advertise();
     assert(away == DmMaxRealms && !listed && capacity == DmMaxRealms);
     dm_leave();
-    puts("14 human seats, chat, permissions, Heart claims, readiness and reserved seat recovery passed");
+    assert(!remove(path) && !rmdir(test_dir));
+    puts("Host preferences, 16 human seats, chat, permissions, Heart claims, readiness and reserved seat recovery passed");
     return 0;
 }

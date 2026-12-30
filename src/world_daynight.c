@@ -486,6 +486,10 @@ void world_daynight_draw(void)
         world_boss_support_draw(); /* (at a World Boss fight: the aimed ally's health bar, the "F" note; 2026-11-30) */
         return;
     }
+    if (dm_classic_active()) {
+        world_friend_hearts_draw(false);
+        return;
+    }
     dn_read_lengths();
     dn_prepare_art();
     if (dn_rim_data == NULL)

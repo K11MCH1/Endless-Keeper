@@ -9,16 +9,17 @@
 extern "C" {
 #endif
 
-enum { DmFamilies = 7, DmChatLen = 96, DmLines = 32, DmPort = 5568 };
+enum { DmFamilies = 8, DmChatLen = 96, DmLines = 32, DmPort = 5568 };
 enum DmCommand { DmcReady, DmcColour, DmcFaction, DmcTeam, DmcHeart, DmcRemove, DmcAdd, DmcSlot };
 struct DmMember {
     char name[20];
     uint8_t slot, bot, team, colour, faction, ready, spot, order, progress;
 };
+enum DmMapType { DmMapProcedural, DmMapCustom, DmMapSeed };
 struct DmRoster {
     uint32_t revision, seed, closed, session;
     uint8_t owner, epoch;
-    uint8_t count, style, custom, starting;
+    uint8_t count, style, map_type, starting;
     char map[64];
     struct DmMember member[DmMaxRealms];
 };
@@ -29,7 +30,7 @@ struct DmRoom {
     struct DmArena arena;
     unsigned humans;
     int self;
-    TbBool active, host, loading, failed, full, rejoining;
+    TbBool active, host, loading, failed, full, rejoining, detailed;
     int download; /* 0..100 while receiving a missing arena, -1 for a cache hit. */
     char chat[2][DmLines][DmChatLen+24];
     int lines[2];
@@ -50,6 +51,7 @@ void dm_set_slots(int ai, int empty);
 void dm_command(int cmd, int seat, int value);
 void dm_chat(int team, const char *text);
 TbBool dm_can_start(void);
+TbBool dm_preview_layout(struct DmArena *arena);
 void dm_launch(void);
 TbBool dm_join_pending(void);
 void dm_join_game(void);
@@ -63,11 +65,13 @@ int dm_at(int cx, int cy);
 int dm_shade(int seat);
 int dm_occupant(int spot);
 int dm_slot(int slot);
+uint8_t dm_seat_palette(int seat, TbBool path);
 void dm_colour_rgb(int family, int shade, uint8_t rgb[3]);
 TbBool dm_generate_board(int side, int biome, uint32_t seed);
 int dm_list_maps(void);
 const char *dm_map_name(int i);
 TbBool dm_select_map(int i);
+TbBool dm_default_board(void);
 #ifdef __cplusplus
 }
 #endif

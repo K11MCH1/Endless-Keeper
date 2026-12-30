@@ -95,8 +95,6 @@
 #include "world_stream.h"
 #include "world_deathmatch.h"
 #include "world_creature_window.h"
-#include "creature_states_rsrch.h"
-#include "room_workshop.h"
 #include "kfx/LocalPerformance.h"
 #include "forest_elf_trap.h"
 #include "world_grade.h"
@@ -4658,12 +4656,6 @@ static void create_shadows(struct Thing *thing, struct EngineCoord *ecor, struct
 }
 
 // Creature status flower above head in isometric view
-static TbBool dm_heart_bar(const struct Thing *t)
-{
-    return t->class_id == TCls_Object && t->health > 0 && thing_is_dungeon_heart(t)
-        && t->owner != game.neutral_player_num && dm_match_active();
-}
-
 static TbBool objective_flower(const struct Thing *t)
 {
     return (t->flags & TAF_ShObjective) && t->class_id == TCls_Object && t->health > 0 &&
@@ -4682,7 +4674,7 @@ static void add_draw_status_box(struct Thing *thing, struct EngineCoord *ecor)
         offset += (offset * game.conf.crtr_conf.exp.size_increase_on_exp * creature_size_exp_level(cctrl->exp_level)) / 100;
         coord.y += offset;
     }
-    else if (objective_flower(thing) || dm_heart_bar(thing))
+    else if (objective_flower(thing))
         coord.y += thing->clipbox_size_z + 256;
     else if (undead_eye(thing))
         coord.y += 1024; /* the flower clears the crown of the tall eye sprite */
@@ -7085,38 +7077,6 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         draw_seal(thing);
         return;
     }
-    if (dm_heart_bar(thing))
-    {
-        const HitPoints top = get_thing_max_health(thing);
-        if (top <= 0 || !local_state.show_gui)
-            return;
-        if (cam->view_mode == PVM_FrontView)
-            scrpos_y -= (int)(96.0 * camera_zoom / FRONTVIEW_CAMERA_ZOOM_MAX);
-        const int width = max(54, (54 * units_per_pixel_ui_base + 8) / 16);
-        const int height = max(2, width / 36);
-        const int unit = max(1, width / 90);
-        const int x = scrpos_x - width / 2, y = scrpos_y - height;
-        const int filled = max(1, (int)((int64_t)width * min(thing->health, top) / top));
-        const int color = filled <= width / 4 ? colours[15][2][1] :
-            filled <= width / 2 ? colours[15][11][1] : colours[3][14][4];
-        const unsigned short flags = RendererGetDrawFlags();
-        RendererSetDrawFlags(0);
-        LbDrawBox(x - unit, y - unit, width + 2 * unit, height + 2 * unit, colours[0][0][0]);
-        LbDrawBox(x, y, width, height, colours[3][3][3]);
-        LbDrawBox(x, y, filled, height, color);
-        char label[32];
-        snprintf(label, sizeof(label), "%ld/%ld", (long)thing->health, (long)top);
-        const int cap = max(8, width / 9);
-        const int ty = y - cap - 4 * unit;
-        const int tw = min(width, world_window_plain_width(label, cap));
-        if (ty >= 0 && x >= 0 && x + width <= MyScreenWidth && y < MyScreenHeight)
-        {
-            LbDrawBox(scrpos_x - tw / 2 - 2 * unit, ty - unit, tw + 4 * unit, cap + 3 * unit, colours[0][0][0]);
-            world_window_plain(x, ty, width, cap, 1, world_window_ink(WwI_Bright), label);
-        }
-        RendererSetDrawFlags(flags);
-        return;
-    }
     if (undead_eye(thing) || objective_flower(thing))
     {
         const int full = thing->valuable.gold_stored;
@@ -7444,84 +7404,6 @@ void draw_iso_only_fastview_mapwho(struct Camera *cam, struct BucketKindJontySpr
       draw_fastview_mapwho(cam, spr);
 }
 
-/* Flag bars are health, occupied space and efficiency. A library holds books
- * and a workshop holds crates, so show their workers separately. */
-static void dm_room_numbers(int x, int y, int scale, const struct Room *room)
-{
-    const int cap = max(7, (7 * scale + 8) / 16);
-    const int line = cap + max(3, cap / 3);
-    const int pad = max(2, cap / 3);
-    const TbBool research = room_role_matches(room->kind, RoRoF_Research);
-    const TbBool workshop = room_role_matches(room->kind, RoRoF_CratesManufctr);
-    const TbBool es = install_info.lang_id == Lang_Spanish;
-    char rows[6][64];
-    int count = 0;
-    const long health = compute_room_max_health(room->slabs_count, room->efficiency);
-    if (health > 0)
-        snprintf(rows[count++], sizeof(rows[0]), "%ld%%", (long)min(100LL, 100LL * room->health / health));
-    if (room->total_capacity > 0)
-        snprintf(rows[count++], sizeof(rows[0]), "%d/%d", (int)room->used_capacity, (int)room->total_capacity);
-    snprintf(rows[count++], sizeof(rows[0]), "%d%%", (int)(100L * room->efficiency / ROOM_EFFICIENCY_MAX));
-    if (research || workshop)
-    {
-        int workers = 0;
-        for (ThingIndex i = room->creatures_list; i && workers < THINGS_COUNT; )
-        {
-            const struct CreatureControl *ctrl = creature_control_get_from_thing(thing_get(i));
-            if (!creature_control_exists(ctrl))
-                break;
-            ++workers;
-            i = ctrl->next_in_room;
-        }
-        snprintf(rows[count++], sizeof(rows[0]), "%s %d", es ? "Trab." : "Staff", workers);
-        const struct Dungeon *d = get_players_num_dungeon(room->owner);
-        if (!dungeon_invalid(d))
-        {
-            long need = 0, done = 0;
-            char rname[64] = "";
-            if (research)
-            {
-                const struct ResearchVal *value = get_players_current_research_val(room->owner);
-                if (value)
-                    need = value->req_amount;
-                done = d->research_progress >> 8;
-                world_dm_research_name(room->owner, rname, sizeof(rname));
-                if (!rname[0]) need = 0;
-            }
-            else if (d->manufacture_class != TCls_Empty)
-            {
-                need = manufacture_points_required(d->manufacture_class, d->manufacture_kind);
-                done = d->manufacture_progress >> 8;
-            }
-            if (need > 0)
-            {
-                if (research && (rname[0] != '\0'))
-                    snprintf(rows[count++], sizeof(rows[0]), "%s %s %d%%", es ? "Inv." : "Res.", rname,
-                        (int)(100LL * min(done, need) / need));
-                else
-                    snprintf(rows[count++], sizeof(rows[0]), "%s %d%%", research ? (es ? "Inv." : "Res.") : (es ? "Fab." : "Prod."),
-                        (int)(100LL * min(done, need) / need));
-            }
-            const int progress = dm_upgrade_percent(room->owner, workshop);
-            if (progress >= 0)
-                snprintf(rows[count++], sizeof(rows[0]), "%s %d%%", es ? "Mej." : "Upg.", progress);
-        }
-    }
-    int width = 0;
-    for (int i = 0; i < count; ++i)
-        width = max(width, world_window_plain_width(rows[i], cap));
-    const int height = count * line + pad;
-    if (x + width + pad * 2 > MyScreenWidth || y + height < 0 || y >= MyScreenHeight || x < 0)
-        return;
-    RendererSetDrawFlags(0);
-    LbDrawBox(x, y, width + 2 * pad, height, colours[0][0][0]);
-    for (int i = 0; i < count; ++i)
-    {
-        const int ink = i == 0 ? WwI_Green : i == 1 ? WwI_Gold : WwI_Bright;
-        world_window_plain(x + pad, y + pad + i * line, width, cap, 1, world_window_ink(ink), rows[i]);
-    }
-}
-
 #define ROOM_FLAG_PROGRESS_BAR_WIDTH 10
 static void draw_room_flag_top(long x, long y, int units_per_px, const struct Room *room)
 {
@@ -7568,8 +7450,6 @@ static void draw_room_flag_top(long x, long y, int units_per_px, const struct Ro
     }
     bar_width = (2 * bar_empty * units_per_px + 8) / 16;
     LbDrawBox(barpos_x - bar_width, y + (24 * units_per_px + 8) / 16, bar_width, bar_height, colours[0][0][0]);
-    if (room->owner == my_player_number && dm_match_active())
-        dm_room_numbers(barpos_x + (8 * units_per_px + 8) / 16, y, units_per_px, room);
     RendererSetDrawFlags(flg_mem);
 }
 #undef ROOM_FLAG_PROGRESS_BAR_WIDTH
@@ -12908,7 +12788,7 @@ static void do_map_who_for_thing(struct Thing *thing)
 
         if ((thing->flags & TAF_BloodyHeal) && thing_is_creature(thing) && RendererIsGPUBackend())
             blood_heal_streaks(thing,&interp.mappos,true);
-        if (dm_heart_bar(thing) || objective_flower(thing) || (undead_eye(thing) && thing->health > 0))
+        if (objective_flower(thing) || (undead_eye(thing) && thing->health > 0))
             add_draw_status_box(thing, &ecor);
         if ((thing->class_id == TCls_Creature) && (thing->index != third_person_shown_thing))
         {
@@ -13211,7 +13091,7 @@ static void draw_frontview_thing_on_element(struct Thing *thing, struct Map *map
         {
             int size_on_screen = thing->sprite_size * (int)((((int64_t)camera_zoom << 13) / 0x10000) / pixel_size) / 0x10000;
             add_thing_sprite_to_polypool(thing, cx, cy, cy, cz - 3 - (size_on_screen >> 1));
-            if ((thing_is_creature(thing) || dm_heart_bar(thing) || objective_flower(thing) || (undead_eye(thing) && thing->health > 0)) && is_free_space_in_poly_pool(1))
+            if ((thing_is_creature(thing) || objective_flower(thing) || (undead_eye(thing) && thing->health > 0)) && is_free_space_in_poly_pool(1))
             {
                 create_status_box_element(thing, cx, cy, cy, 1);
             }

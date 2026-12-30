@@ -529,7 +529,7 @@ static struct Thing *cw_thing(void)
 
 TbBool world_creature_window_used(void)
 {
-    return world_mode_active() && !netstate_dedicated();
+    return world_uses_endless_rules() && !netstate_dedicated();
 }
 
 TbBool world_creature_window_open(void)

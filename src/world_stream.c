@@ -2627,7 +2627,7 @@ static void cm_soon_mats(int32_t cx, int32_t cy, struct WorldChunkData *cd);
  * while a worker is generating, and strongholds can relocate a deposit. */
 static void limit_generated_gems(int64_t cx, int64_t cy, uint8_t *kinds)
 {
-    if (W.gen_version < WG_GEM_CIRCLES_VERSION)
+    if (W.gen_version < WG_GEM_CIRCLES_VERSION || dm_match_active())
         return;
     for (int i = 0; i < WG_CHUNK_CELLS; i++)
         if (kinds[i] == SlbT_GEMS &&
@@ -5197,16 +5197,10 @@ int world_biome_at_engine_slab(MapSlabCoord slb_x, MapSlabCoord slb_y)
     return wg_biome_at(W.gen, world_slab_x_of(slb_x), world_slab_y_of(slb_y));
 }
 
-/* Public start positions only. No page, creature or exploration data is read. */
-TbBool dm_capital_pin(int seat, MapSlabCoord *x, MapSlabCoord *y)
+const struct DmArena *dm_current_arena(void)
 {
-    if (dm_room.active && seat == dm_room.self) return false;
-    if (!dm_match_active() || seat < 0 || seat >= dm_live_realms() || (dm_eliminated() & (1u << seat)))
-        return false;
-    const struct DmSpot spot = (dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms()))->seats[seat];
-    *x = engine_slab_x(spot.cx * WG_CHUNK + WG_CHUNK / 2);
-    *y = engine_slab_y(spot.cy * WG_CHUNK + WG_CHUNK / 2);
-    return true;
+    if (!dm_match_active()) return NULL;
+    return dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms());
 }
 
 void world_slab_to_world(MapSlabCoord slb_x, MapSlabCoord slb_y, int64_t *wx, int64_t *wy)
@@ -6047,18 +6041,20 @@ static void cm_collect_wanted(int64_t *home_cx, int64_t *home_cy)
     table_clear(&cm_wanted);
     *home_cx = floor_div(W.home_x, WORLD_CHUNK_SLABS);
     *home_cy = floor_div(W.home_y, WORLD_CHUNK_SLABS);
-    if (!world_dormant(PLAYER0) && !game.world_migration[PLAYER0].moved && !residence_waking(PLAYER0))
-        cm_want(*home_cx, *home_cy, CM_HEART_RADIUS);
     /* The arena stays simulated even when no human has explored a remote base.
      * cm_want loads pages only. Visibility remains with each player's cm_view. */
-    if (dm_match_active())
+    const struct DmArena *arena = dm_current_arena();
+    if (arena)
     {
-        const struct DmArena *arena = (dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms()));
         const int64_t x = W.home_x + arena->left, y = W.home_y + arena->top;
         for (int64_t cy = floor_div(y, WG_CHUNK); cy <= floor_div(y + arena->side - 1, WG_CHUNK); ++cy)
             for (int64_t cx = floor_div(x, WG_CHUNK); cx <= floor_div(x + arena->side - 1, WG_CHUNK); ++cx)
                 cm_want(cx, cy, 0);
+        /* The finite board is the complete simulation. No roaming loads. */
+        return;
     }
+    if (!world_dormant(PLAYER0) && !game.world_migration[PLAYER0].moved && !residence_waking(PLAYER0))
+        cm_want(*home_cx, *home_cy, CM_HEART_RADIUS);
     residence_want();
     cm_soon_collect();
     PlayerBitFlags humans = world_human_mask();
@@ -7903,14 +7899,13 @@ static TbBool world_init_state(void)
                 break;
             }
     }
-    W.gen = wg_world_custom(W.seed, W.gen_version, &gen_opts);
-    if (W.gen && dm_live_realms()) {
-        wg_enable_dm(W.gen, dm_live_realms());
-        if (dm_room.active) {
-            wg_dm_board(W.gen,&dm_room.board,&dm_room.arena,dm_room.humans);
-            for (int i = 0; i < dm_room.roster.count; ++i)
-                world_set_player_faction(dm_player(i), dm_room.roster.member[i].faction);
-        }
+    const int realms = dm_live_realms();
+    W.gen = realms ? wg_dm_world(W.seed, W.gen_version, &gen_opts, realms) :
+        wg_world_custom(W.seed, W.gen_version, &gen_opts);
+    if (W.gen && realms && dm_room.active) {
+        wg_dm_board(W.gen,&dm_room.board,&dm_room.arena,dm_room.humans);
+        for (int i = 0; i < dm_room.roster.count; ++i)
+            world_set_player_faction(dm_player(i), dm_room.roster.member[i].faction);
     }
     wg_defer_gem_end(W.gen);
     if ((W.gen != NULL) && (getenv("KFX_WORLD_RIVALNEAR") != NULL) && (atoi(getenv("KFX_WORLD_RIVALNEAR")) > 0))
@@ -7973,6 +7968,8 @@ void world_level_start(void)
     }
     if (!world_init_state())
         return;
+    if (dm_room.active || dm_match_active())
+        dm_debug_fog_reset();
     if (dm_match_active())
         dm_register_keepers();
     netstate_take_all_users();
@@ -8003,7 +8000,11 @@ void world_level_start(void)
         get_player(p)->id_number = p;
     }
     clear_band(0, 0, game.map_tiles_x - 1, game.map_tiles_y - 1);
-    struct FillChunk list[WORLD_WINDOW_CHUNKS * WORLD_WINDOW_CHUNKS];
+    /* Paged Deathmatch loads the entire arena before the first turn. The
+     * initial batch can be larger than the ordinary sliding window. */
+    enum { ArenaChunks = (DmMaxSide+2*WG_CHUNK-2)/WG_CHUNK, /* both edges can be partial */
+           StartChunks = ArenaChunks > WORLD_WINDOW_CHUNKS ? ArenaChunks : WORLD_WINDOW_CHUNKS };
+    struct FillChunk list[StartChunks * StartChunks];
     int count = 0;
     if (world_paged_requested())
     {
@@ -8016,7 +8017,7 @@ void world_level_start(void)
                 for (int x = -CM_HEART_RADIUS; x <= CM_HEART_RADIUS; x++)
                     if (x != -CM_HEART_RADIUS || y != -CM_HEART_RADIUS)
                         wga_request((int32_t)hcx + x, (int32_t)hcy + y, true);
-        const struct DmArena *arena = (dm_room.active ? &dm_room.arena : dm_arena(dm_live_realms()));
+        const struct DmArena *arena = dm_current_arena();
         const int64_t left = arena ? floor_div(W.home_x + arena->left, WG_CHUNK) : hcx - CM_HEART_RADIUS;
         const int64_t top = arena ? floor_div(W.home_y + arena->top, WG_CHUNK) : hcy - CM_HEART_RADIUS;
         const int64_t right = arena ? floor_div(W.home_x + arena->left + arena->side - 1, WG_CHUNK) : hcx + CM_HEART_RADIUS;
@@ -8863,7 +8864,7 @@ void world_imp_mined_gold_swing(struct Thing *creatng)
 
 void world_imp_mined_gold_for(struct Thing *creatng, int turns)
 {
-    if (!world_mode_active() || !thing_is_creature(creatng) || (turns < 1))
+    if (!world_uses_endless_rules() || !thing_is_creature(creatng) || (turns < 1))
         return;
     struct CreatureControl *cctrl = creature_control_get_from_thing(creatng);
     if (creature_control_invalid(cctrl) || cctrl->exp_level_up)
@@ -15524,7 +15525,6 @@ void world_process_turn(void)
 
 void world_level_end(void)
 {
-    dm_debug_fog_reset();
     world_autosave_finish(); /* (an autosave still being written on its own thread is this world's) */
     memset(first_objective_box_at, 0, sizeof(first_objective_box_at)); /* (this world's: 2026-12-09, audit 07-1) */
     SaveManager_DropSnapshot();
@@ -15854,12 +15854,31 @@ static void pview_check(void)
     pview_last_used = now;
 }
 
+static int64_t dm_limit_view(int64_t centre, int start, int side, long pixels, long block)
+{
+    const int64_t half = (int64_t)pixels * PVIEW_FINE / (2 * block);
+    const int64_t lo = (int64_t)start * PVIEW_FINE + half;
+    const int64_t hi = (int64_t)(start+side) * PVIEW_FINE - half;
+    return max(lo, min(hi, centre));
+}
+
 void world_parchment_view(long width, long height, long block, MapSlabCoord *slb_x, MapSlabCoord *slb_y,
     long *off_x, long *off_y)
 {
     pview_check();
     if (block < 1)
         block = 1;
+    const struct DmArena *a = dm_current_arena();
+    if (a) {
+        /* Arena offsets are relative to the original host Heart, even on clients. */
+        const int left = DmHome + a->left, top = DmHome + a->top;
+        pview_x = dm_limit_view(pview_x,left,a->side,width,block);
+        pview_y = dm_limit_view(pview_y,top,a->side,height,block);
+        if (pview_gliding) {
+            pview_to_x = dm_limit_view(pview_to_x,left,a->side,width,block);
+            pview_to_y = dm_limit_view(pview_to_y,top,a->side,height,block);
+        }
+    }
     /* the top left corner, width/2 and height/2 pixels from the centre */
     const int64_t tl_x = pview_x - (int64_t)width * PVIEW_FINE / (2 * block);
     const int64_t tl_y = pview_y - (int64_t)height * PVIEW_FINE / (2 * block);

@@ -4,6 +4,7 @@
  */
 #include "pre_inc.h"
 #include "dm_lobby.h"
+#include "kfx_deflate.h"
 #include "world_gen.h"
 #include "world_net.h"
 #include "config.h"
@@ -46,7 +47,8 @@ static struct {
     char address[64], name[20];
     uint64_t since, release;
     unsigned port;
-    TbBool joined, go, batching, listed;
+    TbBool joined, go, batching, listed, remember;
+    uint32_t settings_crc;
     int received, standby;
     uint8_t previous_header[offsetof(struct DmBoard,ground)];
     uint64_t checkpoint_at;
@@ -56,8 +58,8 @@ static struct {
 } link_dm;
 static struct DmRoster *const roster = &dm_room.roster;
 
-enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim };
-#define DM_PROTOCOL 0x444d0002
+enum { Hello = 1, Board, Snapshot, Claim, Talk, Launch, Progress, Play, Abort, Rules, Fetch, Terrain, Resume, Refused, Backup, Stored, Deputy, Challenge, Reclaim, BoardDetail };
+#define DM_PROTOCOL 0x444d0006
 /* Wire types contain only fixed-width fields. All supported game targets are little endian. */
 struct DmRequest { uint32_t revision; uint8_t cmd, seat, value, pad; };
 struct DmMessage { uint8_t channel; char line[DmChatLen+24]; };
@@ -96,7 +98,8 @@ static void sync_roster(void)
         if (link_dm.peer[i]) snapshot(i);
 }
 
-/* Only a reduced preview goes to the lobby. Transfer the frozen slab data at load. */
+/* Keep the small v6 Board packet for compatibility. New clients also take
+ * a lossless slab layer on the same ordered channel before the snapshot. */
 struct Preview {
     uint32_t checksum;
     uint8_t header[offsetof(struct DmBoard,ground)], tiles[40*40];
@@ -111,11 +114,58 @@ static void send_preview(ENetPeer *peer)
         for (int x = 0; x < 40; ++x)
             p.tiles[y*40+x] = b->ground[(y*b->side/40)*b->side+x*b->side/40];
     send_to(peer,Board,&p,sizeof(p));
+    size_t size = kfx_zlib_bound(sizeof(b->ground));
+    uint8_t *data = malloc(size);
+    if (data && kfx_zlib_compress(data,&size,b->ground,sizeof(b->ground),1))
+        send_to(peer,BoardDetail,data,size);
+    free(data);
+}
+
+/* Local host preferences are separate from the network snapshot and
+ * reconnect tickets. A guest always leaves an open slot in the template. */
+struct DmPreferences {
+    uint32_t version, seed, closed;
+    uint8_t style, type, side, biome;
+    char map[sizeof(roster->map)];
+    struct WorldGameRules rules;
+    struct { uint8_t team, colour, faction; } seats[DmMaxRealms];
+    uint32_t checksum;
+};
+
+static void save_preferences(void)
+{
+    struct DmPreferences pref = {0};
+    pref.version = 1;
+    pref.seed = roster->seed;
+    pref.closed = roster->closed;
+    pref.style = roster->style;
+    pref.type = roster->map_type;
+    pref.side = dm_room.board.side;
+    pref.biome = dm_room.board.biome;
+    pref.rules = dm_room.rules;
+    SDL_strlcpy(pref.map,roster->map,sizeof(pref.map));
+    for (int i = 0; i < roster->count; ++i) {
+        const struct DmMember *m = &roster->member[i];
+        if (i && !m->bot) continue;
+        pref.seats[m->slot].team = m->team;
+        pref.seats[m->slot].colour = m->colour;
+        pref.seats[m->slot].faction = m->faction;
+    }
+    pref.checksum = SDL_crc32(0,&pref,offsetof(struct DmPreferences,checksum));
+    if (pref.checksum == link_dm.settings_crc) return;
+    char path[DISKPATH_SIZE], temp[DISKPATH_SIZE];
+    save_folder_file("deathmatch-settings.bin",path,sizeof(path));
+    save_folder_file("deathmatch-settings.tmp",temp,sizeof(temp));
+    if (SDL_SaveFile(temp,&pref,sizeof(pref)) && SDL_RenamePath(temp,path))
+        link_dm.settings_crc = pref.checksum;
+    else
+        WARNLOG("Could not save Deathmatch settings: %s",SDL_GetError());
 }
 
 void dm_changed(TbBool board)
 {
     if (!dm_room.host || dm_room.active || link_dm.batching) return;
+    if (link_dm.remember) save_preferences();
     ++roster->revision;
     for (int i = 0; i < roster->count; ++i)
         roster->member[i].ready = roster->member[i].bot;
@@ -128,7 +178,8 @@ void dm_changed(TbBool board)
 
 int dm_player(int seat)
 {
-    static const int seats[] = {0,1,2,3,6,7,10,11,12,13,14,15,16,17};
+    static const int seats[] = {0,1,2,3,6,7,10,11,12,13,14,15,16,17,18,19};
+    _Static_assert(sizeof(seats)/sizeof(seats[0]) == DmMaxRealms, "Missing Deathmatch player IDs");
     return seat >= 0 && seat < roster->count ? seats[seat] : PLAYER_NONE;
 }
 
@@ -431,24 +482,73 @@ static TbBool cached_map(TbBool store)
     return ok;
 }
 
+/* Both the lobby and launch resolve unclaimed Hearts by greatest distance
+ * to the nearest occupied start. Previewing must not claim or number a spot. */
+static TbBool assign_spots(struct DmRoster *r, const struct DmBoard *b)
+{
+    if (!r->count || r->count > b->count) return false;
+    unsigned taken = 0;
+    for (int i = 0; i < r->count; ++i) {
+        int spot = r->member[i].spot;
+        if (spot > b->count || (spot && (taken & (1u << spot)))) return false;
+        if (spot) taken |= 1u << spot;
+    }
+    for (int i = 0; i < r->count; ++i) {
+        struct DmMember *m = &r->member[i];
+        if (m->spot) continue;
+        int best = -1;
+        for (int j = 0; j < b->count; ++j) {
+            if (taken & (1u << (j+1))) continue;
+            int d = 1000;
+            for (int k = 0; k < r->count; ++k) {
+                int t = r->member[k].spot-1;
+                if (t < 0 || k == i) continue;
+                int x = b->x[t]-b->x[j], y = b->y[t]-b->y[j];
+                d = min(d,x*x+y*y);
+            }
+            if (d > best) { best = d; m->spot = j+1; }
+        }
+        taken |= 1u << m->spot;
+    }
+    return true;
+}
+
+static void seat_layout(const struct DmRoster *r, const struct DmBoard *b, struct DmArena *arena)
+{
+    const int origin = r->member[0].spot-1;
+    *arena = (struct DmArena){ .side = b->side,
+        .left = -DmHome - b->inset - WG_CHUNK*b->x[origin],
+        .top = -DmHome - b->inset - WG_CHUNK*b->y[origin] };
+    for (int i = 0; i < r->count; ++i) {
+        int j = r->member[i].spot-1;
+        arena->seats[i].cx = b->x[j]-b->x[origin];
+        arena->seats[i].cy = b->y[j]-b->y[origin];
+    }
+}
+
+TbBool dm_preview_layout(struct DmArena *arena)
+{
+    struct DmRoster projected = *roster;
+    if (!assign_spots(&projected,&dm_room.board)) return false;
+    seat_layout(&projected,&dm_room.board,arena);
+    return true;
+}
+
 static void freeze_layout(void)
 {
-    const struct DmBoard *b = &dm_room.board;
-    const int origin = roster->member[0].spot-1;
-    dm_room.arena.side = b->side;
-    dm_room.arena.left = -8 - WG_CHUNK*b->x[origin];
-    dm_room.arena.top = -8 - WG_CHUNK*b->y[origin];
+    seat_layout(roster,&dm_room.board,&dm_room.arena);
     dm_room.humans = 0;
-    for (int i = 0; i < roster->count; ++i) {
-        int j = roster->member[i].spot-1;
-        dm_room.arena.seats[i].cx = b->x[j]-b->x[origin];
-        dm_room.arena.seats[i].cy = b->y[j]-b->y[origin];
+    for (int i = 0; i < roster->count; ++i)
         if (!roster->member[i].bot) dm_room.humans |= 1u << i;
-    }
     dm_room.active = dm_room.loading = true;
     link_dm.since = SDL_GetTicks();
     dm_room.download = -1;
-    if (!dm_room.host && !cached_map(false)) {
+    if (!dm_room.host && matches_preview(&dm_room.board)) {
+        /* The preview already supplied the verified map. Older hosts
+           and incomplete previews still use the normal loading transfer. */
+        if (!cached_map(false)) cached_map(true);
+        SYNCLOG("Deathmatch: verified lobby terrain for launch (%d slabs)",dm_room.board.side);
+    } else if (!dm_room.host && !cached_map(false)) {
         dm_room.download = 0;
         link_dm.received = 0;
         send_to(link_dm.peer[0],Fetch,NULL,0);
@@ -458,25 +558,7 @@ static void freeze_layout(void)
 
 void dm_launch(void)
 {
-    if (!dm_can_start()) return;
-    /* Fill unclaimed spots in decreasing distance from the nearest claimed Heart. */
-    for (int i = 0; i < roster->count; ++i) {
-        struct DmMember *m = &roster->member[i];
-        if (m->spot) continue;
-        const struct DmBoard *b = &dm_room.board;
-        int best = -1;
-        for (int j = 0; j < b->count; ++j) {
-            if (dm_occupant(j+1) >= 0) continue;
-            int d = 1000;
-            for (int k = 0; k < roster->count; ++k) {
-                int t = roster->member[k].spot-1;
-                if (t < 0 || k == i) continue;
-                int x = b->x[t]-b->x[j], y = b->y[t]-b->y[j];
-                d = min(d,x*x+y*y);
-            }
-            if (d > best) { best = d; m->spot = j+1; }
-        }
-    }
+    if (!dm_can_start() || !assign_spots(roster,&dm_room.board)) return;
     roster->starting = true;
     netsec_random(&link_dm.tickets[0],sizeof(uint64_t));
     if (link_dm.net) saved_seat(link_dm.tickets[0]);
@@ -606,6 +688,48 @@ void dm_advertise(void)
     wnet_server_tick(roster->count-absent,min(capacity,dm_room.board.count));
 }
 
+/* Rebuild from the current map catalogue. Never open a path supplied
+ * by the preferences file or restore active players, chat or readiness. */
+static void load_preferences(void)
+{
+    char path[DISKPATH_SIZE];
+    struct DmPreferences pref;
+    FILE *fp = fopen(save_folder_file("deathmatch-settings.bin",path,sizeof(path)),"rb");
+    if (!fp) return;
+    const TbBool read_ok = fread(&pref,sizeof(pref),1,fp) == 1 && fgetc(fp) == EOF;
+    fclose(fp);
+    if (!read_ok || pref.version != 1 || SDL_crc32(0,&pref,offsetof(struct DmPreferences,checksum)) != pref.checksum ||
+        !pref.seed || pref.seed > 99999999 || pref.style >= DmS_Count || pref.type > DmMapSeed ||
+        pref.map[sizeof(pref.map)-1] || !pref.seats[0].team || (pref.closed >> DmMaxRealms) ||
+        (pref.type != DmMapCustom && (pref.side < DmMinSide || pref.side > DmMaxSide || pref.biome > WgB_COUNT)))
+        return;
+    for (int slot = 0; slot < DmMaxRealms; ++slot)
+        if (pref.seats[slot].team > DmMaxRealms || pref.seats[slot].colour >= DmFamilies ||
+            pref.seats[slot].faction > WgrF_Undead || (pref.seats[slot].team && (pref.closed & (1u<<slot))))
+            return;
+    link_dm.settings_crc = pref.checksum;
+    dm_room.rules = pref.rules;
+    roster->seed = pref.seed;
+    roster->style = pref.style;
+    roster->closed = pref.closed;
+    for (int slot = 0; slot < DmMaxRealms; ++slot) {
+        if (!pref.seats[slot].team) continue;
+        if (slot) add_member("",NULL,true,slot);
+        struct DmMember *m = &roster->member[roster->count-1];
+        m->team = pref.seats[slot].team;
+        m->colour = pref.seats[slot].colour;
+        m->faction = pref.seats[slot].faction;
+    }
+    roster->map_type = pref.type;
+    if (pref.type == DmMapCustom) {
+        const int count = dm_list_maps();
+        for (int i = 0; i < count; ++i)
+            if (!strcmp(pref.map,dm_map_name(i)) && dm_select_map(i)) break;
+    } else {
+        dm_generate_board(pref.side,pref.biome,pref.seed);
+    }
+}
+
 TbBool dm_host(const char *name, TbBool offline)
 {
     dm_leave();
@@ -616,8 +740,19 @@ TbBool dm_host(const char *name, TbBool offline)
     struct DmSetup defaults;
     dm_setup_defaults(&defaults);
     dm_room.rules = defaults.rules.world;
+    link_dm.batching = true;
     add_member(name,NULL,false,0);
-    if (!dm_generate_board(128,0,73041926)) { dm_leave(); return false; }
+    roster->seed = 73041926;
+    /* Menu automation normally starts from clean defaults. */
+    const TbBool remember = !getenv("KFX_WORLD_MENU") || getenv("KFX_DM_TEST_SETTINGS");
+    if (remember) load_preferences();
+    if (!dm_room.board.count && !dm_default_board() && !dm_generate_board(DmDefaultSide,0,roster->seed)) {
+        dm_leave();
+        return false;
+    }
+    link_dm.batching = false;
+    dm_changed(true);
+    link_dm.remember = remember;
     if (!offline) dm_advertise();
     return true;
 }
@@ -714,15 +849,20 @@ static void on_request(ENetPeer *peer, int type, const uint8_t *p, size_t n)
 
 static TbBool valid_board(const struct DmBoard *b)
 {
-    if (b->side < 32 || b->side > DmMaxSide || b->side%WG_CHUNK || b->count < 2 ||
+    if (b->side < 32 || b->side > DmMaxSide || b->count < 2 ||
         b->count > DmSeatLimit || b->biome > WgB_COUNT) return false;
+    if (b->inset) {
+        if (b->side < DmMinSide || b->count != DmSeatLimit || b->inset != 4 + (b->side-8)%WG_CHUNK/2)
+            return false;
+    } else if (b->side%WG_CHUNK) return false;
+    const int chunks = (b->side-2*b->inset)/WG_CHUNK;
     for (int i = 0; i < b->count; ++i) {
-        if (b->x[i] >= b->side/WG_CHUNK || b->y[i] >= b->side/WG_CHUNK) return false;
+        if (b->x[i] >= chunks || b->y[i] >= chunks) return false;
         for (int j = 0; j < i; ++j)
             if (b->x[i] == b->x[j] && b->y[i] == b->y[j]) return false;
     }
     for (int i = 0; i < b->side*b->side; ++i) {
-        if (b->ground[i] > WgS_Water && b->ground[i] != WgS_Ice) return false;
+        if (b->ground[i] > WgS_Water && b->ground[i] != WgS_Ice && b->ground[i] != WgS_Portal) return false;
         if (b->ground[i] == WgS_Claimed) return false;
     }
     return true;
@@ -752,7 +892,17 @@ static void on_host(int type, const uint8_t *p, size_t n)
         if (!valid_board(&b)) { dm_room.failed = true; return; }
         memcpy(link_dm.previous_header,info.header,sizeof(info.header));
         link_dm.map_id = info.checksum;
+        dm_room.detailed = false;
         dm_room.board = b;
+    } else if (type == BoardDetail && !dm_room.active && dm_room.board.side) {
+        struct DmBoard b = dm_room.board;
+        size_t size = 0;
+        if (n <= kfx_zlib_bound(sizeof(b.ground)) &&
+            kfx_zlib_uncompress(b.ground,sizeof(b.ground),p,n,&size) &&
+            size == sizeof(b.ground) && matches_preview(&b)) {
+            dm_room.board = b;
+            dm_room.detailed = true;
+        }
     } else if (type == Terrain && dm_room.loading && dm_room.download >= 0 && dm_room.download < 100) {
         const size_t remain = sizeof(dm_room.board)-link_dm.received;
         if (!n || n > remain) { dm_room.failed = true; return; }
@@ -786,7 +936,7 @@ static void on_host(int type, const uint8_t *p, size_t n)
         } else self = p[0];
         if (r.count < 1 || r.count > dm_room.board.count || self < 0 || self >= r.count || r.owner >= r.count ||
             self == r.owner || r.style >= DmS_Count || r.map[sizeof(r.map)-1] || r.member[self].bot ||
-            r.member[0].bot || r.member[0].slot != 0 || r.starting > 1 || r.custom > 1) return;
+            r.member[0].bot || r.member[0].slot != 0 || r.starting > 1 || r.map_type > DmMapSeed) return;
         for (int i = 0; i < r.count; ++i) {
             struct DmMember *m = &r.member[i];
             if (m->bot > 1 || m->ready > 1 || m->name[sizeof(m->name)-1] ||

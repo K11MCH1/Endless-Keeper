@@ -216,10 +216,8 @@ void dm_setup_defaults(struct DmSetup *setup)
         .seed = 73041926,
         .opponents = 1,
         .style = DmS_Mixed,
-        .size = DmZ_Compact,
         .rules = {
             .fog_of_war = true,
-            .show_capitals = true,
             .allow_alliances = false,
             .allow_respawn = false,
         },

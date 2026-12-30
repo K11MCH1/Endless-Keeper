@@ -2565,6 +2565,8 @@ static void sp_bar_card(struct UiCanvas *c, const struct UmStyle *st, int role, 
 
 struct SpQuery {
     PlayerNumber plyr[SP_Q_ROWS_MAX];
+    uint8_t rgb[SP_Q_ROWS_MAX][3];
+    TbBool tint[SP_Q_ROWS_MAX];
     int rooms[SP_Q_ROWS_MAX], crtrs[SP_Q_ROWS_MAX], crtrs_max[SP_Q_ROWS_MAX];
     TbBool alive[SP_Q_ROWS_MAX], ally_on[SP_Q_ROWS_MAX], ally_ok[SP_Q_ROWS_MAX], show_max, face_dark[SP_Q_ROWS_MAX];
     long ally_spr[SP_Q_ROWS_MAX], tend_spr[2];
@@ -2611,6 +2613,10 @@ static void sp_query_of(struct SpQuery *q)
             q->plyr[k] = -1;
             continue;
         }
+        /* The packaged non-red keeper signs can all be white. Use one
+           shaded master and the same RGB (including repeats) as the lobby. */
+        uint8_t *rgb = q->rgb[k];
+        q->tint[k] = dm_match_active() && world_display_colour_rgb(p,rgb,rgb+1,rgb+2);
         q->rooms[k] = (int)d->total_rooms;
         q->crtrs[k] = (int)d->num_active_creatrs;
         q->crtrs_max[k] = (int)d->max_creatures_attracted;
@@ -2622,7 +2628,8 @@ static void sp_query_of(struct SpQuery *q)
         /* the ally sign as gui_area_ally shows it: the keeper's colour in one half of the blink if allied that way */
         q->ally_spr[k] = GPS_plyrsym_symbol_player_any_dis;
         if (sp_beat() ? player_allied_with(get_my_player(), p) : player_allied_with(player, my_player_number))
-            q->ally_spr[k] = get_player_colored_icon_idx(GPS_plyrsym_symbol_player_red_std_b, p);
+            q->ally_spr[k] = q->tint[k] ? GPS_plyrsym_symbol_player_red_std_b :
+                get_player_colored_icon_idx(GPS_plyrsym_symbol_player_red_std_b, p);
         q->face_dark[k] = !(((d->num_active_creatrs < d->max_creatures_attracted) && (!game.pool.is_empty)) || sp_beat());
     }
     /* the buttons blink from game.creatures_tend_*, this machine's: in a world they follow the keeper's own (a joined
@@ -2657,8 +2664,10 @@ static uint32_t sp_query_hash(int n, const struct SpQuery *q)
     int k, part;
     if (sp_q_row_of(n, &k, &part))
     {
-        return um_hash("q%d %d %d %d %d %d %d %d %d %d %ld %d", n, q->plyr[k], q->rooms[k], q->crtrs[k], q->crtrs_max[k], (int)q->alive[k],
-            (int)q->ally_on[k], (int)q->ally_ok[k], (int)hot, (int)q->show_max, q->ally_spr[k], (int)q->face_dark[k]);
+        const uint8_t *rgb = q->rgb[k];
+        const int colour = q->tint[k] ? (rgb[0]<<16 | rgb[1]<<8 | rgb[2]) : -1;
+        return um_hash("q%d %d %d %d %d %d %d %d %d %d %ld %d %d", n, q->plyr[k], q->rooms[k], q->crtrs[k], q->crtrs_max[k], (int)q->alive[k],
+            (int)q->ally_on[k], (int)q->ally_ok[k], (int)hot, (int)q->show_max, q->ally_spr[k], (int)q->face_dark[k], colour);
     }
     return um_hash("q%d %d %d %d %d %d %ld %d %d %d %ld %ld %d", n, (int)hot, (int)down, (int)q->imprison, (int)q->flee, (int)q->prison_ok, q->pay,
         (int)(q->pay_frac * 400.0f), (int)(q->rsch_frac * 400.0f), (int)(q->mnfct_frac * 400.0f), q->tend_spr[0], q->tend_spr[1],
@@ -2696,15 +2705,17 @@ static void sp_paint_query(struct UiCanvas *c, const struct UmStyle *st, const s
             continue;
         sp_rect_px(sp_q_role(k, 1), &x0, &y0, &x1, &y1);
         um_card(c, st, x0, y0, x1, y1);
-        um_icon_draw(c, get_player_colored_icon_idx(GPS_plyrsym_symbol_room_red_std_a, p), x0 + S(2.0f), y0 + S(2.0f), x0 + S(26.0f),
-            y1 - S(2.0f), 0.9f, 1.0f);
+        const uint8_t *rgb = q->tint[k] ? q->rgb[k] : NULL;
+        const int room = GPS_plyrsym_symbol_room_red_std_a;
+        um_icon_draw_tinted(c, rgb ? room : get_player_colored_icon_idx(room,p), x0 + S(2.0f), y0 + S(2.0f),
+            x0 + S(26.0f), y1 - S(2.0f), 0.9f, 1.0f, rgb);
         snprintf(t, sizeof(t), "%d", q->rooms[k]);
         ui_text_box(c, UiF_Num, S(13.0f), x0 + S(28.0f), y0, x1 - x0 - S(34.0f), y1 - y0, 2, UM_BRIGHT, 0.0f, !st->flat, t);
         sp_rect_px(sp_q_role(k, 0), &x0, &y0, &x1, &y1);
         um_card(c, st, x0, y0, x1, y1);
         const int face = q->alive[k] ? GPS_plyrsym_symbol_player_red_std_a : GPS_plyrsym_symbol_player_red_dead;
-        um_icon_draw(c, get_player_colored_icon_idx(face, p), x0 + S(2.0f), y0 + S(2.0f), x0 + S(26.0f), y1 - S(2.0f), 0.9f,
-            q->face_dark[k] ? 0.55f : 1.0f); /* (darkened in the blink's other half while its portal is full, as the game) */
+        um_icon_draw_tinted(c, rgb ? face : get_player_colored_icon_idx(face,p), x0 + S(2.0f), y0 + S(2.0f), x0 + S(26.0f), y1 - S(2.0f), 0.9f,
+            q->face_dark[k] ? 0.55f : 1.0f, rgb); /* (darkened in the blink's other half while its portal is full, as the game) */
         if (q->show_max || (p == my_player_number && dm_match_active()))
             snprintf(t, sizeof(t), "%d/%d", q->crtrs[k], q->crtrs_max[k]);
         else
@@ -2713,7 +2724,8 @@ static void sp_paint_query(struct UiCanvas *c, const struct UmStyle *st, const s
         if (q->ally_ok[k])
         {
             sp_rect_px(sp_q_role(k, 2), &x0, &y0, &x1, &y1);
-            um_icon_draw(c, q->ally_spr[k], x0, y0, x1, y1, 1.0f, sp_hot(sp_q_role(k, 2)) ? 1.15f : 1.0f);
+            um_icon_draw_tinted(c, q->ally_spr[k], x0, y0, x1, y1, 1.0f, sp_hot(sp_q_role(k, 2)) ? 1.15f : 1.0f,
+                q->ally_spr[k] == GPS_plyrsym_symbol_player_any_dis ? NULL : rgb);
         }
     }
     for (int k = 0; k <= 1; k++)
@@ -6104,17 +6116,18 @@ static void sp_icon_dump(void)
         snprintf(name, sizeof(name), "Creatures__%s", creature_code_name(m));
         sp_dump_icon(folder, name, get_creature_model_graphics(m, CGI_HandSymbol), 0);
     }
-    /* the Information tab's keeper signs, in each keeper colour */
+    /* Keeper sign files are indexed by colour family. A slot can have
+       any family in Deathmatch, including before this cache is built. */
     for (int p = 0; p < 9; p++)
     {
         snprintf(name, sizeof(name), "Keeper signs__player %d rooms", p);
-        sp_dump_icon(folder, name, get_player_colored_icon_idx(GPS_plyrsym_symbol_room_red_std_a, p), 0);
+        sp_dump_icon(folder, name, get_colour_icon_idx(GPS_plyrsym_symbol_room_red_std_a, p), 0);
         snprintf(name, sizeof(name), "Keeper signs__player %d face", p);
-        sp_dump_icon(folder, name, get_player_colored_icon_idx(GPS_plyrsym_symbol_player_red_std_a, p), 0);
+        sp_dump_icon(folder, name, get_colour_icon_idx(GPS_plyrsym_symbol_player_red_std_a, p), 0);
         snprintf(name, sizeof(name), "Keeper signs__player %d defeated", p);
-        sp_dump_icon(folder, name, get_player_colored_icon_idx(GPS_plyrsym_symbol_player_red_dead, p), 0);
+        sp_dump_icon(folder, name, get_colour_icon_idx(GPS_plyrsym_symbol_player_red_dead, p), 0);
         snprintf(name, sizeof(name), "Keeper signs__player %d allied", p);
-        sp_dump_icon(folder, name, get_player_colored_icon_idx(GPS_plyrsym_symbol_player_red_std_b, p), 0);
+        sp_dump_icon(folder, name, get_colour_icon_idx(GPS_plyrsym_symbol_player_red_std_b, p), 0);
     }
     sp_dump_icon(folder, "Keeper signs__not allied", GPS_plyrsym_symbol_player_any_dis, 0);
     /* the menus' icons */

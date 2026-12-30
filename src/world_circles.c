@@ -153,7 +153,7 @@ static void wc_test_read(void)
 
 int world_circle_of_distance(double distance)
 {
-    return wg_circle(world_generation_options(), distance);
+    return world_endless_active() ? wg_circle(world_generation_options(), distance) : 1;
 }
 
 static double wc_distance(int64_t wx, int64_t wy)
@@ -289,6 +289,7 @@ static long wc_banner_from_turn;
 
 int world_circles_breached(PlayerNumber plyr_idx)
 {
+    if (!world_endless_active()) return 1;
     if ((plyr_idx < 0) || (plyr_idx >= PLAYERS_MAX))
         return 1;
     return max(1, min((int)wc_breached[plyr_idx], WC_CIRCLES));
@@ -805,6 +806,7 @@ void world_circles_turn(void)
 /** The circles the keeper at this machine has breached. */
 int world_circles_local_breached(void)
 {
+    if (!world_endless_active()) return 1;
     if (netstate_is_client()) /* mp: server */
         return max(1, wc_client_breached);
     return world_circles_breached(my_player_number);

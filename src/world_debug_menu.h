@@ -37,8 +37,8 @@ TbBool world_debug_player_sees_all(PlayerNumber plyr_idx);
 /** packets.c: PckA_WorldDebug on the machine that runs the game (refused when the user may not cheat). */
 void world_debug_menu_packet(NetUserId user, PlayerNumber plyr_idx, unsigned long par1, unsigned long par2,
     unsigned short par3, unsigned short par4);
-/** net_anticheat.c: only the offline DM owner can also toggle fog without cheats. */
-TbBool world_debug_packet_needs_cheats(NetUserId user, unsigned long par1, unsigned long par2);
+/** Only restoring fog is safe after cheat permission has been revoked. */
+TbBool world_debug_packet_needs_cheats(unsigned long par1, unsigned long par2);
 void dm_debug_fog_reset(void);
 /** net_anticheat.c's test hook ("#cheat debug"): the menu's gold sent as a changed game would, past the menu's check. */
 void world_debug_menu_test_gold(void);
