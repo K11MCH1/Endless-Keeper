@@ -1,8 +1,8 @@
 NAME_TEXT = The Forgotten Temple
 AUTHOR = sewandev
-VERSION = 2.1
+VERSION = 1.0
 DM_DISABLE = SEASONS
 CREATED = 2026-12-30
 UPDATED = 2026-12-30
-DESCRIPTION = Four dungeons surround a ruined temple. Seize the guarded portals and loot the outposts before your gold runs out. Look for hidden vaults among the outer ruins. Across the lava, a champion, knights and wizards defend the central gem mines.
-DESCRIPTION_ES = Cuatro mazmorras rodean un templo en ruinas. Conquista los portales vigilados y saquea los puestos antes de agotar tu oro. Busca las cámaras ocultas entre las ruinas exteriores. Al otro lado de la lava, un campeón, caballeros y magos protegen las minas de gemas del centro.
+DESCRIPTION = Rivers of lava divide four dungeons. Raid outposts, seize neutral portals and seek a stranded dwarf in the outer ruins. Build bridges or break through the temple gates to reach your rivals. A champion, knights and wizards guard the endless gem mines.
+DESCRIPTION_ES = Ríos de lava separan cuatro mazmorras. Saquea los puestos, conquista portales neutrales y busca a un enano perdido en las ruinas exteriores. Construye puentes o derriba las puertas del templo para llegar a tus rivales. Un campeón, caballeros y magos custodian las minas de gemas infinitas.

@@ -892,9 +892,14 @@ static TbBool valid_board(const struct DmBoard *b)
             if (b->x[i] == b->x[j] && b->y[i] == b->y[j]) return false;
     }
     int markers = 0;
+    uint8_t density[DmMaxSide/WG_CHUNK][DmMaxSide/WG_CHUNK] = {0};
     for (int i = 0; i < b->side*b->side; ++i) {
+        if (!b->inset && (b->ground[i] == WgS_Wall || b->ground[i] == WgS_DoorWood ||
+                          b->ground[i] == WgS_DoorBrace || b->ground[i] == WgS_Training ||
+                          b->ground[i] == WgS_Library || b->ground[i] == DmHall)) continue;
         if (dm_marker(b->ground[i])) {
-            if (b->inset || ++markers > DmMarkerLimit) return false;
+            if (b->inset || ++markers > DmMarkerLimit ||
+                ++density[i/b->side/WG_CHUNK][i%b->side/WG_CHUNK] > DmChunkMarkerLimit) return false;
             continue;
         }
         if (b->ground[i] > WgS_Water && b->ground[i] != WgS_Ice && b->ground[i] != WgS_Portal) return false;

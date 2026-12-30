@@ -93,6 +93,7 @@ static TbBool read_map(const char *path, struct DmBoard *b)
         const int pad = (b->side-side)/2;
         const TbBool authored = dm_pack(path);
         int markers = 0;
+        uint8_t density[DmMaxSide/WG_CHUNK][DmMaxSide/WG_CHUNK] = {0};
         for (int y = 0; y < side; ++y)
             for (int x = 0; x < side; ++x) {
                 const int i = 2*(y*side+x);
@@ -106,9 +107,25 @@ static TbBool read_map(const char *path, struct DmBoard *b)
                 case SlbT_GEMS: tile = WgS_Gems; break;
                 case SlbT_WATER: tile = WgS_Water; break;
                 case SlbT_LAVA: tile = WgS_Lava; break;
-                case SlbT_PATH: case SlbT_CLAIMED: tile = WgS_Path; break;
+                case SlbT_PATH: tile = WgS_Path; break;
+                case SlbT_CLAIMED: tile = authored ? DmHall : WgS_Path; break;
+                case SlbT_BARRACKS_WALL: if (authored) tile = DmBanner; break;
+                case SlbT_ENTRANCE_WALL: if (authored) tile = DmLantern; break;
+                case SlbT_PRISON_WALL: if (authored) tile = DmFlag; break;
+                case SlbT_WORKSHOP_WALL: if (authored) tile = DmBarrel; break;
+                case SlbT_GRAVEYARD_WALL: if (authored) tile = DmGuardian; break;
+                case SlbT_LAIR_WALL: if (authored) tile = DmCandle; break;
                 /* Only DM packs opt into these placement symbols. Imported
                  * Classic rooms retain their existing terrain-only behaviour. */
+                case SlbT_WALLTORCH: if (authored) tile = WgS_Wall; break;
+                case SlbT_DOORWOOD1: case SlbT_DOORWOOD2:
+                    if (authored) tile = WgS_DoorWood;
+                    break;
+                case SlbT_DOORBRACE1: case SlbT_DOORBRACE2:
+                    if (authored) tile = WgS_DoorBrace;
+                    break;
+                case SlbT_LIBRARY_WALL: if (authored) tile = WgS_Library; break;
+                case SlbT_TRAINING_WALL: if (authored) tile = WgS_Training; break;
                 case SlbT_GUARDPOST: if (authored) tile = DmArcher; break;
                 case SlbT_BARRACKS: if (authored) tile = DmBarbarian; break;
                 case SlbT_LIBRARY: if (authored) tile = DmWizard; break;
@@ -118,6 +135,7 @@ static TbBool read_map(const char *path, struct DmBoard *b)
                 case SlbT_TORCHDIRT: if (authored) tile = DmTorch; break;
                 case SlbT_TEMPLE_WALL: if (authored) tile = DmStatue; break;
                 case SlbT_WALLDRAPE: if (authored) tile = DmPillar; break;
+                case SlbT_PRISON: if (authored) tile = DmDwarfRecruit; break;
                 case SlbT_DUNGHEART:
                     if (x && y && x+1 < side && y+1 < side &&
                         data[i-2] == kind && data[i+2] == kind && data[i-2*side] == kind && data[i+2*side] == kind) {
@@ -130,7 +148,8 @@ static TbBool read_map(const char *path, struct DmBoard *b)
                     }
                     break;
                 }
-                if (dm_marker(tile) && ++markers > DmMarkerLimit) goto bad;
+                if (dm_marker(tile) && (++markers > DmMarkerLimit ||
+                    ++density[(y+pad)/WG_CHUNK][(x+pad)/WG_CHUNK] > DmChunkMarkerLimit)) goto bad;
                 b->ground[(y+pad)*b->side+x+pad] = tile;
             }
     }

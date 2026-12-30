@@ -34,13 +34,15 @@ static inline int dm_is_match(unsigned tag)
 unsigned dm_live_profile(void);
 const struct DmArena *dm_arena(int realms);
 /* Explicit DM map markers travel in the immutable terrain snapshot.
- * They resolve to ordinary path slabs before reaching the renderer. */
+ * They resolve to path or hero floor before reaching the renderer. */
 enum DmMarker {
     DmArcher = 64, DmBarbarian, DmWizard, DmKnight, DmChampion, DmChest,
-    DmTorch, DmStatue, DmPillar,
-    DmMarkerLimit = 80
+    DmTorch, DmStatue, DmPillar, DmDwarfRecruit,
+    DmBanner, DmLantern, DmFlag, DmBarrel, DmGuardian, DmCandle,
+    DmHall, /* Terrain, not a spawned object. */
+    DmMarkerLimit = 256, DmChunkMarkerLimit = 48
 };
-static inline int dm_marker(int tile) { return tile >= DmArcher && tile <= DmPillar; }
+static inline int dm_marker(int tile) { return tile >= DmArcher && tile <= DmCandle; }
 struct DmBoard {
     unsigned char side, count, biome, inset; /* first chunk offset inside the arena */
     unsigned char x[DmSeatLimit], y[DmSeatLimit]; /* chunk centres, map relative */

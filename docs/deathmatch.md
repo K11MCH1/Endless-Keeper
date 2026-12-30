@@ -84,9 +84,9 @@ In a custom map's `.lof` file, use `DM_DISABLE = SEASONS, DAY_NIGHT` to turn off
 
 ### The Forgotten Temple
 
-[The Forgotten Temple](../multiplayer/deathmatch/The%20Forgotten%20Temple.slb) is a 208 × 208 arena with four rotationally symmetric starts. Each approach to the central temple has a fortified neutral portal, two archers, two barbarians and two gold chests. Each outer sector hides a two-chest vault. Seasons are disabled to keep portal conditions stable. The central sanctuary holds four more chests and permanent mines guarded by four knights, four wizards and a level seven champion. Guards patrol clear paths up to three slabs from their posts and return between rounds. They receive no reinforcements. Defeating them is optional. Heart and team victory rules still apply.
+[The Forgotten Temple](../multiplayer/deathmatch/The%20Forgotten%20Temple.slb) is a 208 × 208 arena with four rotationally symmetric starts. Each approach to the central temple has a fortified neutral portal, two archers, two barbarians and two gold chests. An abandoned ruin near each outer corner shelters one recruitable level 1 dwarf. Each outer sector hides a walled human outpost with two wooden doors, a training room, an archer, a barbarian and two chests. Seasons are disabled to keep portal conditions stable. Each quadrant has 116 finite gold slabs in four seams of 32, 40, 24 and 20. Narrow lava rivers wind from the outer rim into the citadel. Each splits briefly around an island. The only dry ground route between quadrants passes through its four braced gates. Four libraries and four training rooms surround the inner shrine. The central sanctuary holds four more chests and permanent mines guarded by four knights, four wizards and a level seven champion. Guards patrol clear paths up to three slabs from their posts and return between rounds. They receive no reinforcements. Defeating them is optional. Heart and team victory rules still apply.
 
-For detailed `.slb` arenas in `multiplayer/deathmatch/`, a 3 × 3 portal centred six slabs north, east, south or west of a Heart sets the home portal position. The following individual slabs in that folder act as placement markers on walkable ground. Use at most 80 markers per map and keep them outside starting footprints. Players need a build that understands these markers.
+For detailed `.slb` arenas in `multiplayer/deathmatch/`, a 3 × 3 portal centred six slabs north, east, south or west of a Heart sets the home portal position. The following individual slabs in that folder act as placement markers on walkable ground. Use at most 256 markers per map and 48 per aligned 16 x 16 chunk and keep them outside starting footprints. Players need a build that understands these markers.
 
 | Slab | Spawn |
 | --- | --- |
@@ -99,6 +99,15 @@ For detailed `.slb` arenas in `multiplayer/deathmatch/`, a 3 × 3 portal centred
 | Torch dirt (3) | Lit torch |
 | Temple wall (33) | Temple statue |
 | Draped wall (4) | Stone pillar |
+| Entrance wall (15) | Lantern post |
+| Prison wall (21) | White guard flag |
+| Workshop wall (29) | Barrel |
+| Graveyard wall (35) | Guardian statue |
+| Lair wall (39) | Candlestick |
+| Barracks wall (41) | Banner |
+| Prison (20) | Neutral level 1 dwarf, recruitable on sight if capacity allows |
+
+Claimed ground (11) and the six decorations from lantern post through banner use hero-owned floor for courtyards and patrol routes. In this folder, torch wall (5), wooden door (42 or 43), braced door (44 or 45), library wall (19) and training wall (25) create hero-owned reinforced walls, wooden doors, braced doors, libraries and training rooms. These structural tiles do not count towards the marker limit.
 
 ### Compact map symbols
 

@@ -217,6 +217,9 @@ static void test_bounded_boards(void)
             custom.ground[y*64+x] = WgS_Portal;
     custom.ground[34*64+32] = DmChampion;
     custom.ground[34*64+33] = DmChest;
+    custom.ground[34*64+34] = DmDwarfRecruit;
+    custom.ground[34*64+35] = DmLantern;
+    custom.ground[34*64+36] = DmHall;
     wg_dm_preview(&custom,&launch,2,preview);
     assert(preview[14*64+56] == WgS_Portal && preview[8*64+50] != WgS_Portal);
     assert(preview[34*64+32] == WgS_Path && preview[34*64+33] == WgS_Path);
@@ -224,12 +227,20 @@ static void test_bounded_boards(void)
     assert(w);
     wg_dm_board(w,&custom,&launch,1);
     struct WgChunk ch;
-    assert(wg_generate_chunk(w,-1,2,&ch) == 0 && ch.thing_count == 2);
+    assert(wg_generate_chunk(w,-1,2,&ch) == 0 && ch.thing_count == 4);
     assert(ch.things[0].owner == WgO_Heroes && ch.things[0].level == 7);
     assert(!strcmp(ch.things[0].name,"KNIGHT") && !strcmp(ch.things[1].name,"GOLD_CHEST"));
     assert(ch.things[1].owner == WgO_Neutral && !ch.things[1].is_creature);
     int tx, ty;
     assert(wg_dm_guard_post(w,"KNIGHT",-13,33,&tx,&ty) && tx == -16 && ty == 34);
+    assert(ch.things[2].is_creature && ch.things[2].owner == WgO_Neutral);
+    assert(ch.things[2].level == 1 && !strcmp(ch.things[2].name,"DWARFA"));
+    assert(!wg_dm_guard_post(w,"DWARFA",-14,34,&tx,&ty));
+    assert(!strcmp(ch.things[3].name,"LANTERN_PST") && !ch.things[3].is_creature);
+    for (int x = 3; x <= 4; ++x) {
+        assert(ch.slabs[2*WG_CHUNK+x] == WgS_Claimed && ch.owners[2*WG_CHUNK+x] == WgO_Heroes);
+        assert(preview[34*64+32+x] == WgS_Path);
+    }
     wg_world_destroy(w);
 }
 

@@ -276,7 +276,7 @@ static struct WgStructRef dm_base_ref(const struct WgWorld *w, int seat)
     return ref;
 }
 
-static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
+static int dm_layout_tile(const struct WgWorld *w, int64_t x, int64_t y)
 {
     const struct DmArena *arena = w->dm_arena;
     if (x < START_X + arena->left || x >= START_X + arena->left + arena->side ||
@@ -289,7 +289,7 @@ static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
     const int seat = dm_chunk_seat(w, cx, cy);
     int ground = w->dm_board ? w->dm_board->ground[(y - START_Y - arena->top) * arena->side +
         (x - START_X - arena->left)] : WgS_Earth;
-    if (dm_marker(ground)) ground = WgS_Path;
+    if (dm_marker(ground)) ground = ground >= DmBanner ? DmHall : WgS_Path;
     if (seat < 0) return ground;
     const struct DmSpot dir = dm_portal_offset(w,seat);
     const int dx = (int)x - START_X - cx * WG_CHUNK;
@@ -307,14 +307,22 @@ static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
     return abs(u) <= 7 && abs(v) <= 4 ? WgS_Earth : ground;
 }
 
+static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
+{
+    const int tile = dm_layout_tile(w,x,y);
+    return tile == DmHall ? WgS_Claimed : tile;
+}
+
 /* Use the launch sampler, including the rock rim and mirrored host base,
  * without opening a world or spawning anything. */
 void wg_dm_preview(const struct DmBoard *board, const struct DmArena *arena, int realms, unsigned char *tiles)
 {
     const struct WgWorld w = { .dm_board = board, .dm_arena = arena, .dm_realms = realms };
     for (int y = 0; y < board->side; ++y)
-        for (int x = 0; x < board->side; ++x)
-            tiles[y*board->side+x] = dm_tile(&w,START_X+arena->left+x,START_Y+arena->top+y);
+        for (int x = 0; x < board->side; ++x) {
+            const int tile = dm_layout_tile(&w,START_X+arena->left+x,START_Y+arena->top+y);
+            tiles[y*board->side+x] = tile == DmHall ? WgS_Path : tile;
+        }
 }
 
 static const struct { char model[WG_NAME_LEN]; int level; } dm_post_types[] = {
@@ -322,7 +330,11 @@ static const struct { char model[WG_NAME_LEN]; int level; } dm_post_types[] = {
     [DmWizard-DmArcher] = {"WIZARD",4}, [DmKnight-DmArcher] = {"KNIGHT",4},
     [DmChampion-DmArcher] = {"KNIGHT",7}, [DmChest-DmArcher] = {"GOLD_CHEST",0},
     [DmTorch-DmArcher] = {"TORCH",0}, [DmStatue-DmArcher] = {"TEMPLE_STATUE",0},
-    [DmPillar-DmArcher] = {"ROCK_PILLAR",0}
+    [DmPillar-DmArcher] = {"ROCK_PILLAR",0},
+    [DmDwarfRecruit-DmArcher] = {"DWARFA",1},
+    [DmBanner-DmArcher] = {"BANNER",0}, [DmLantern-DmArcher] = {"LANTERN_PST",0},
+    [DmFlag-DmArcher] = {"GUARDFLAG_WHITE",0}, [DmBarrel-DmArcher] = {"BARREL",0},
+    [DmGuardian-DmArcher] = {"STATUE5",0}, [DmCandle-DmArcher] = {"CANDLESTCK",0}
 };
 
 /* After combat return to the nearest post of the same kind, independent
@@ -333,7 +345,7 @@ int wg_dm_guard_post(const struct WgWorld *w, const char *model, int x, int y, i
     if (!w || !model) return 0;
     for (int i = 0; i < w->dm_marker_count; ++i) {
         const int kind = w->dm_markers[i].kind;
-        if (!dm_post_types[kind-DmArcher].level || strcmp(model,dm_post_types[kind-DmArcher].model)) continue;
+        if (kind > DmChampion || strcmp(model,dm_post_types[kind-DmArcher].model)) continue;
         const int dx = w->dm_markers[i].x-x, dy = w->dm_markers[i].y-y;
         const int d = dx*dx+dy*dy+1;
         if (!best || d < best) {
@@ -359,20 +371,27 @@ static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *o
     out->cy = cy;
     out->seed = w->seed;
     for (int i = 0; i < WG_CHUNK_CELLS; ++i) {
-        const int slab = dm_tile(w, (int64_t)cx * WG_CHUNK + i % WG_CHUNK, (int64_t)cy * WG_CHUNK + i / WG_CHUNK);
-        out->slabs[i] = slab;
-        out->owners[i] = (slab != WgS_Portal && keeps_owner(slab)) ? owner : WgO_Neutral;
+        const int slab = dm_layout_tile(w, (int64_t)cx * WG_CHUNK + i % WG_CHUNK, (int64_t)cy * WG_CHUNK + i / WG_CHUNK);
+        out->slabs[i] = slab == DmHall ? WgS_Claimed : slab;
+        /* Outposts belong to the heroes even in a chunk containing a Keeper start. */
+        if (slab == DmHall || slab == WgS_Wall || slab == WgS_DoorWood || slab == WgS_DoorBrace ||
+            slab == WgS_Training || slab == WgS_Library)
+            out->owners[i] = WgO_Heroes;
+        else
+            out->owners[i] = (slab != WgS_Portal && keeps_owner(slab)) ? owner : WgO_Neutral;
         out->biomes[i] = dm_biome(w->dm_board, w->seed);
     }
-    _Static_assert(DmMarkerLimit <= WG_MAX_CHUNK_THINGS, "Map markers must fit in a chunk");
+    _Static_assert(DmChunkMarkerLimit + 48 <= WG_MAX_CHUNK_THINGS, "Reserve space for starting imps");
     for (int i = 0; i < w->dm_marker_count; ++i) {
         const int x = w->dm_markers[i].x, y = w->dm_markers[i].y;
         if (fdiv(x,WG_CHUNK) != cx || fdiv(y,WG_CHUNK) != cy) continue;
-        if (dm_tile(w,x,y) != WgS_Path) continue;
+        const int floor_tile = w->dm_markers[i].kind >= DmBanner ? DmHall : WgS_Path;
+        if (dm_layout_tile(w,x,y) != floor_tile) continue;
+        if (out->thing_count >= DmChunkMarkerLimit) return -1;
         const int k = w->dm_markers[i].kind-DmArcher;
         struct WgThing *t = &out->things[out->thing_count++];
         t->is_creature = dm_post_types[k].level != 0;
-        t->owner = t->is_creature ? WgO_Heroes : WgO_Neutral;
+        t->owner = w->dm_markers[i].kind <= DmChampion ? WgO_Heroes : WgO_Neutral;
         t->level = dm_post_types[k].level;
         memcpy(t->name,dm_post_types[k].model,sizeof(t->name));
         t->x = x*3+1.5;

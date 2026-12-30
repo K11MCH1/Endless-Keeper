@@ -2722,7 +2722,8 @@ static TbBool generate_chunk_data(int32_t cx, int32_t cy, struct WorldChunkData 
             continue;
         }
         th->owner = wg_owner_to_world(wt->owner, &wt->keeper);
-        th->level = world_generated_thing_level(wt, 0, 0);
+        /* Authored DM recruits have identical levels regardless of nearby armies. */
+        th->level = deathmatch ? wt->level : world_generated_thing_level(wt, 0, 0);
         if (deathmatch && wt->is_creature && th->owner == WOwn_Heroes)
             th->extra = CHeroTsk_DefendSpawn;
         else if (wt->is_creature && (th->owner == WOwn_Heroes) && (W.stamp_count > 0))

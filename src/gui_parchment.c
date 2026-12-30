@@ -960,6 +960,10 @@ void parchment_dm_preview(const struct DmArena *arena, unsigned char *pixels)
         [WgS_Gems] = reveal ? OMapSt_Gems : OMapSt_Wall,
         [WgS_Portal] = reveal ? player_room_colours[2] : OMapSt_Wall,
         [WgS_Path] = player_path_colours[PLAYER_NEUTRAL],
+        [WgS_DoorWood] = player_path_colours[PLAYER_GOOD],
+        [WgS_DoorBrace] = player_path_colours[PLAYER_GOOD],
+        [WgS_Library] = player_room_colours[PLAYER_GOOD],
+        [WgS_Training] = player_room_colours[PLAYER_GOOD],
         [WgS_Ice] = player_path_colours[PLAYER_NEUTRAL],
         [WgS_Lava] = OMapSt_Lava, [WgS_Water] = OMapSt_Water,
     };

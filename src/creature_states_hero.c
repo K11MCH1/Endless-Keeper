@@ -961,7 +961,7 @@ static void dm_patrol_post(struct Thing *guard, struct CreatureControl *cc)
     }
 
     /* Walk one clear lane, then come home. Reject a lane as soon as it
-     * crosses another sentry's territory, a wall, liquid or claimed ground. */
+     * crosses another sentry's territory, a wall, liquid or enemy ground. */
     static const int dirs[4][2] = {{1,0},{0,1},{-1,0},{0,-1}};
     const int first = THING_RANDOM(guard,4);
     const int reach = 2+THING_RANDOM(guard,2);
@@ -971,8 +971,10 @@ static void dm_patrol_post(struct Thing *guard, struct CreatureControl *cc)
         for (int d = 1; d <= reach; ++d) {
             MapSlabCoord tx = x+d*dir[0], ty = y+d*dir[1];
             if (tx < 1 || ty < 1 || tx >= game.map_tiles_x-1 || ty >= game.map_tiles_y-1 ||
-                !world_slab_loaded(tx,ty) || get_slabmap_block(tx,ty)->kind != SlbT_PATH ||
-                !world_dm_guard_post(guard,&tx,&ty) || tx != x || ty != y) break;
+                !world_slab_loaded(tx,ty)) break;
+            const struct SlabMap *lane = get_slabmap_block(tx,ty);
+            if (lane->kind != SlbT_PATH && !(lane->kind == SlbT_CLAIMED && slabmap_owner(lane) == guard->owner)) break;
+            if (!world_dm_guard_post(guard,&tx,&ty) || tx != x || ty != y) break;
             steps = d;
         }
         if (steps && setup_person_move_to_position(guard,slab_subtile_center(x+steps*dir[0]),
