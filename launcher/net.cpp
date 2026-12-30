@@ -414,7 +414,9 @@ bool fetch_releases(const std::string &repo, std::vector<Release> &out, std::str
         rel.title = "Endless Keeper " + version + " Alpha";
         // The Alpha archive stays append-only. Match only the known edition
         // prefix on this platform's asset, never arbitrary release markup.
-        if (a.str("label").rfind("Hellhound - ", 0) == 0)
+        if (a.str("label").rfind("Deathmatch - ", 0) == 0)
+            rel.title += " - Deathmatch";
+        else if (a.str("label").rfind("Hellhound - ", 0) == 0)
             rel.title += " - Hellhound";
         rel.url = "https://github.com/" + repo + "/releases/tag/alpha-builds";
         rel.date = a.str("created_at").substr(0, 10);

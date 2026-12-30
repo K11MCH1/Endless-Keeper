@@ -52,15 +52,16 @@ int main(int argc, char **argv)
         "{\"tag_name\":\"v1.4.0-40-alpha\",\"assets\":[" + asset(tag, "40") + "]}]";
     responses[assets + "1"] = builds;
     responses[assets + "2"] = "[" + asset("alpha-builds", "41.101", true, "Hellhound - example") + "," + asset("alpha-builds", "41.7")
-        + "," + asset("alpha-builds", "41.102", false) + "]";
-    assert(fetch_releases(repo, list, why) && list.size() == 102);
-    assert(list.front().alpha && list.front().tag == "alpha-1.4.0-41.101");
-    assert(list.front().title == "Endless Keeper 1.4.0-41.101 Alpha - Hellhound");
-    assert(list[1].title == "Endless Keeper 1.4.0-41.100 Alpha");
+        + "," + asset("alpha-builds", "41.102", false) + "," + asset("alpha-builds", "41.103", true, "Deathmatch - example") + "]";
+    assert(fetch_releases(repo, list, why) && list.size() == 103);
+    assert(list.front().alpha && list.front().tag == "alpha-1.4.0-41.103");
+    assert(list.front().title == "Endless Keeper 1.4.0-41.103 Alpha - Deathmatch");
+    assert(list[1].title == "Endless Keeper 1.4.0-41.101 Alpha - Hellhound");
+    assert(list[2].title == "Endless Keeper 1.4.0-41.100 Alpha");
     assert(!list.back().alpha && list.back().tag == tag);
-    assert(list[91].tag == "alpha-1.4.0-41.10");
+    assert(list[92].tag == "alpha-1.4.0-41.10");
     responses[assets + "2"] = builds;
-    assert(!fetch_releases(repo, list, why) && list.size() == 102);
+    assert(!fetch_releases(repo, list, why) && list.size() == 103);
     responses[api + page + "2"] = "{}";
     assert(!fetch_releases(repo, list, why));
     assert(version_numbers("1.4.0-99999999999999999999999").empty());

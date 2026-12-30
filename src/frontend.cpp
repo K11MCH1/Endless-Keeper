@@ -4600,7 +4600,7 @@ void frontend_draw_product_version(struct GuiButton *gbtn)
        release has it (the user, 2026-11-10): "Endless Keeper 1.4.0-6 Alpha" = KeeperFX base - release, stage */
     LbTextSetWindow(ui_safe_left, gbtn->scr_pos_y - h, gbtn->width, 2 * h); /* (inside a rounded corner's reach) */
     char text[128];
-    snprintf(text, sizeof(text), "Endless Keeper %d.%d.%d-%s %s", VER_MAJOR, VER_MINOR, VER_RELEASE,
+    snprintf(text, sizeof(text), "Endless Keeper %d.%d.%d-%s %s" ENDLESS_EDITION_SUFFIX, VER_MAJOR, VER_MINOR, VER_RELEASE,
         (ENDLESS_RELEASE[0] != '\0') ? ENDLESS_RELEASE : "dev", (ENDLESS_STAGE[0] != '\0') ? ENDLESS_STAGE : "Alpha");
     /* Endless Keeper's own line only, no "KeeperFX x.y" line under it any more (the user, 2026-12-08: "remove the
        "KeeperFX" versioning. We won't advertise this moving on") */

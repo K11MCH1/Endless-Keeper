@@ -37,6 +37,12 @@ jobs:
               { echo 'No PC Alpha patch published for this commit'; exit 1; }
             base="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
             number=${BASH_REMATCH[4]}
+            title=$(gh release view alpha-builds --json assets --jq \
+              ".assets[] | select(.name == \"$label\") | .label")
+            case "$title" in
+              "Deathmatch - "*) echo "ALPHA_EDITION=Deathmatch" >> "$GITHUB_ENV" ;;
+              "Hellhound - "*) echo "ALPHA_EDITION=Hellhound" >> "$GITHUB_ENV" ;;
+            esac
             {
               echo "release=$number"
               echo "stage=Alpha"
@@ -72,7 +78,8 @@ jobs:
       - name: Replace the release's APK
         run: |
           if [[ "$TAG" == alpha-builds ]]; then
-            gh release upload "$TAG" "apk/${{ steps.version.outputs.file }}#${{ steps.version.outputs.file }} ($GITHUB_SHA)"
+            file="${{ steps.version.outputs.file }}"
+            gh release upload "$TAG" "apk/$file#${ALPHA_EDITION:+$ALPHA_EDITION - }$file ($GITHUB_SHA)"
           else
             gh release upload "$TAG" "apk/${{ steps.version.outputs.file }}" --clobber
           fi

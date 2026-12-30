@@ -9,6 +9,10 @@ permissions:
 
 # Run only in the distribution repo. The normal release workflow and its
 # version tags remain independent of this single, append-only prerelease.
+env:
+  # Keep the version and filenames parseable by older launchers.
+  ALPHA_EDITION: ${{ contains(github.event.head_commit.message, 'Deathmatch') && 'Deathmatch' || contains(github.event.head_commit.message, 'Hellhound') && 'Hellhound' || '' }}
+
 jobs:
   build:
     if: github.repository == 'K11MCH1/Endless-Keeper' && github.ref == 'refs/heads/alpha'
@@ -46,6 +50,7 @@ jobs:
           set -euo pipefail
           mkdir -p stage artifacts
           7z x rel/both.7z -ostage >/dev/null
+          for map in multiplayer/deathmatch/*.dmap; do cmp "$map" "stage/$map"; done
           cd stage
           for f in ek-launcher.exe EndlessKeeper.exe x64/EndlessKeeper.exe SDL3.dll x64/SDL3.dll; do test -s "$f"; done
           7z a -tzip -mx=7 "../artifacts/$FILE-patch.zip" . >/dev/null
@@ -55,6 +60,14 @@ jobs:
           stage: Alpha
           release: ${{ steps.version.outputs.number }}
           output: artifacts/${{ steps.version.outputs.file }}-linux_x86_64.tar.gz
+      - name: Check the Linux Deathmatch maps
+        if: matrix.platform == 'linux'
+        run: |
+          mkdir -p verify
+          tar -xzf artifacts/*-linux_x86_64.tar.gz -C verify
+          for map in multiplayer/deathmatch/*.dmap; do
+            cmp "$map" "$(find verify -type f -path "*/$map" -print -quit)"
+          done
       - uses: actions/upload-artifact@v6
         with:
           name: alpha-${{ matrix.platform }}
@@ -77,7 +90,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          HELLHOUND: ${{ contains(github.event.head_commit.message, 'Hellhound') }}
         run: |
           set -euo pipefail
           if ! gh release view alpha-builds >/dev/null 2>&1; then
@@ -98,8 +110,8 @@ jobs:
               test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
             else
               label="$name ($GITHUB_SHA)"
-              if [[ "$HELLHOUND" == true ]]; then
-                label="Hellhound - $label"
+              if [[ -n "$ALPHA_EDITION" ]]; then
+                label="$ALPHA_EDITION - $label"
               fi
               gh release upload alpha-builds "$file#$label"
             fi

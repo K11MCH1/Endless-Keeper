@@ -50,7 +50,7 @@
 #define STR2(x) #x
 #define STR(x) STR2(x)
 #define GAME_VERSION STR(VER_MAJOR) "." STR(VER_MINOR) "." STR(VER_RELEASE) "-" ENDLESS_RELEASE
-#define GAME_TITLE "Endless Keeper " GAME_VERSION " " ENDLESS_STAGE
+#define GAME_TITLE "Endless Keeper " GAME_VERSION " " ENDLESS_STAGE ENDLESS_EDITION_SUFFIX
 #define REPO "K11MCH1/Endless-Keeper"
 #define REPO_URL "https://github.com/" REPO
 #define DISCORD_URL "https://discord.gg/y8T9DCNnxQ" /* Endless Keeper's own Discord (the user, 2026-12-08) */

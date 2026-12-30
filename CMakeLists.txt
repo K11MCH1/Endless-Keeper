@@ -49,6 +49,11 @@ set(PACKAGE_SUFFIX ""  CACHE STRING "Distribution suffix (e.g. Alpha, Release)")
 # workflow sets them, the build workflow the newest release's; a build without them says "1.4.0-dev")
 set(ENDLESS_RELEASE "dev" CACHE STRING "Endless Keeper release number")
 set(ENDLESS_STAGE "Alpha" CACHE STRING "Endless Keeper stage (Alpha, Beta, Stable)")
+# Keep the edition out of the network version and the updater channel.
+set(ENDLESS_EDITION_SUFFIX "")
+if(ENDLESS_STAGE STREQUAL "Alpha" AND "$ENV{ALPHA_EDITION}" MATCHES "^(Deathmatch|Hellhound)$")
+    set(ENDLESS_EDITION_SUFFIX " - $ENV{ALPHA_EDITION}")
+endif()
 set(VER_STRING     "${VER_MAJOR}.${VER_MINOR}.${VER_RELEASE}.${BUILD_NUMBER} ${PACKAGE_SUFFIX}")
 set(GIT_REVISION   "${COMMIT_ID}")
 

@@ -654,7 +654,7 @@ static void paint(struct UiCanvas *c, float u, int columns, float left, float wi
     ui_fill_rrect(c, 0, 0, w, top+46*u, 0, UIC(106, 49, 27, 106), UIC(29, 22, 27, 0), true);
     ui_fill_rrect(c, left, top+46*u, left+width, top+46*u+line, 0, HAIRLINE, HAIRLINE, false);
     char version[96];
-    snprintf(version, sizeof(version), "Endless Keeper  %d.%d.%d-%s %s", VER_MAJOR, VER_MINOR, VER_RELEASE, ENDLESS_RELEASE, ENDLESS_STAGE);
+    snprintf(version, sizeof(version), "Endless Keeper  %d.%d.%d-%s %s" ENDLESS_EDITION_SUFFIX, VER_MAJOR, VER_MINOR, VER_RELEASE, ENDLESS_RELEASE, ENDLESS_STAGE);
     const TbBool remote = netstate_remote_play();
     ui_text_box(c, UiF_Head, 21*u, left, top, width-(remote ? 280 : 204)*u, 46*u, 0, UM_LIGHT, 0, false, version);
 
