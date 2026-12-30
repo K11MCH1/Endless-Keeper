@@ -39,6 +39,10 @@ The first tab, **General**, sets starting gold and imps. **Friendly Fire** start
 
 Both rulesets use the selected roster, factions, teams, technology restrictions, starting resources, bounded arena and Heart victory conditions. Deathmatch never starts Endless campaigns, Circles, progression books, raids or bosses.
 
+**Library research** has five tiers. Complete any three technologies in a tier to open the next. If the host leaves fewer than three to research, complete those remaining. Empty tiers are skipped. The Library shows locked items dimmed and explains the first unmet requirement. Select an available item to prioritize it after the paid task finishes. Classic keeps its automatic queue.
+
+All Libraries belonging to one keeper share diminishing returns. At 20 turns per second and eight effective research points per turn, the five tiers take approximately 23, 40, 60, 85 and 115 seconds per technology. These estimates exclude time waiting for gold and depend on staffing and efficiency.
+
 **Show Resources and Portals** starts on and works with either ruleset. Every keeper sees neutral portal rooms, gold, dense gold and gems from the start using the normal map and minimap colours. Turn this off to discover them through exploration instead.
 
 The Creatures tab includes the functional Keeper and Undead recruits, Ghost and the Horned Reaper. Vampire is shared across both factions. Create Tunneller, Slow, Flight, Freeze, Midas Door, Secret Door, Ballista Trap, Sentry Trap and TNT start switched off. The host can enable them.
@@ -84,7 +88,7 @@ In a custom map's `.lof` file, use `DM_DISABLE = SEASONS, DAY_NIGHT` to turn off
 
 ### The Forgotten Temple
 
-[The Forgotten Temple](../multiplayer/deathmatch/The%20Forgotten%20Temple.slb) is a 208 × 208 arena with four rotationally symmetric starts. Each approach to the central temple has a fortified neutral portal, two archers, two barbarians and two gold chests. An abandoned ruin near each outer corner shelters one recruitable level 1 dwarf. Each outer sector hides a walled human outpost with two wooden doors, a training room, an archer, a barbarian and two chests. Seasons are disabled to keep portal conditions stable. Each quadrant has 116 finite gold slabs in four seams of 32, 40, 24 and 20. Narrow lava rivers wind from the outer rim into the citadel. Each splits briefly around an island. The only dry ground route between quadrants passes through its four braced gates. Four libraries and four training rooms surround the inner shrine. The central sanctuary holds four more chests and permanent mines guarded by four knights, four wizards and a level seven champion. Guards patrol clear paths up to three slabs from their posts and return between rounds. They receive no reinforcements. Defeating them is optional. Heart and team victory rules still apply.
+[The Forgotten Temple](../multiplayer/deathmatch/The%20Forgotten%20Temple.slb) is a 208 × 208 arena with four rotationally symmetric starts. Each approach to the central temple has a fortified neutral portal, two archers, two barbarians and two gold chests. An abandoned ruin near each outer corner shelters one recruitable level 1 dwarf. Each outer sector hides a walled human outpost with two wooden doors, a training room, an archer, a barbarian and two chests. Seasons are disabled to keep portal conditions stable. Each quadrant has 180 finite gold slabs across seven seams, including three outer deposits of 24, 20 and 20. Narrow lava rivers wind from the outer rim into the citadel. Each splits briefly around an island. Four claimable neutral bridges, each two slabs wide, connect neighbouring quadrants outside the braced gates. Four libraries and four training rooms surround the inner shrine. The central sanctuary holds four more chests and permanent mines guarded by four knights, four wizards and a level seven champion. Guards patrol clear paths up to three slabs from their posts and return between rounds. They receive no reinforcements. Defeating them is optional. Heart and team victory rules still apply.
 
 For detailed `.slb` arenas in `multiplayer/deathmatch/`, a 3 × 3 portal centred six slabs north, east, south or west of a Heart sets the home portal position. The following individual slabs in that folder act as placement markers on walkable ground. Use at most 256 markers per map and 48 per aligned 16 x 16 chunk and keep them outside starting footprints. Players need a build that understands these markers.
 
@@ -107,7 +111,7 @@ For detailed `.slb` arenas in `multiplayer/deathmatch/`, a 3 × 3 portal centred
 | Barracks wall (41) | Banner |
 | Prison (20) | Neutral level 1 dwarf, recruitable on sight if capacity allows |
 
-Claimed ground (11) and the six decorations from lantern post through banner use hero-owned floor for courtyards and patrol routes. In this folder, torch wall (5), wooden door (42 or 43), braced door (44 or 45), library wall (19) and training wall (25) create hero-owned reinforced walls, wooden doors, braced doors, libraries and training rooms. These structural tiles do not count towards the marker limit.
+Bridge (51) creates a neutral bridge over lava in authored Deathmatch packs. Claimed ground (11) and the six decorations from lantern post through banner use hero-owned floor for courtyards and patrol routes. In this folder, torch wall (5), wooden door (42 or 43), braced door (44 or 45), library wall (19) and training wall (25) create hero-owned reinforced walls, wooden doors, braced doors, libraries and training rooms. These structural tiles do not count towards the marker limit.
 
 ### Compact map symbols
 

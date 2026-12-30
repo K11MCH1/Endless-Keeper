@@ -11,51 +11,72 @@
 /* Costs and points grow with the level. The list is the approved order (Decisiones, punto 5). */
 static const struct DmResearchInfo dm_research[] = {
     /* level 1 */
-    {WgrI_Room, 1, 1200, 250, "TRAINING"},
-    {WgrI_Room, 1, 1200, 250, "WORKSHOP"},
-    {WgrI_Spell, 1, 1200, 250, "POWER_SIGHT"},
-    {WgrI_Spell, 1, 1200, 250, "POWER_CALL_TO_ARMS"},
-    {WgrI_Trap, 1, 1200, 250, "ALARM"},
-    {WgrI_Door, 1, 1200, 250, "WOOD"},
+    {WgrI_Room, 1, 3600, 250, "TRAINING"},
+    {WgrI_Room, 1, 3600, 250, "WORKSHOP"},
+    {WgrI_Spell, 1, 3600, 250, "POWER_SIGHT"},
+    {WgrI_Spell, 1, 3600, 250, "POWER_CALL_TO_ARMS"},
+    {WgrI_Trap, 1, 3600, 250, "ALARM"},
+    {WgrI_Door, 1, 3600, 250, "WOOD"},
     /* level 2 */
-    {WgrI_Room, 2, 2200, 500, "BRIDGE"},
-    {WgrI_Room, 2, 2200, 500, "GUARD_POST"},
-    {WgrI_Spell, 2, 2200, 500, "POWER_SPEED"},
-    {WgrI_Spell, 2, 2200, 500, "POWER_HEAL_CREATURE"},
-    {WgrI_Trap, 2, 2200, 500, "POISON_GAS"},
-    {WgrI_Door, 2, 2200, 500, "BRACED"},
+    {WgrI_Room, 2, 6400, 500, "BRIDGE"},
+    {WgrI_Room, 2, 6400, 500, "GUARD_POST"},
+    {WgrI_Spell, 2, 6400, 500, "POWER_SPEED"},
+    {WgrI_Spell, 2, 6400, 500, "POWER_HEAL_CREATURE"},
+    {WgrI_Trap, 2, 6400, 500, "POISON_GAS"},
+    {WgrI_Door, 2, 6400, 500, "BRACED"},
     /* level 3 */
-    {WgrI_Room, 3, 3500, 850, "BARRACKS"},
-    {WgrI_Room, 3, 3500, 850, "PRISON"},
-    {WgrI_Spell, 3, 3500, 850, "POWER_OBEY"},
-    {WgrI_Spell, 3, 3500, 850, "POWER_PROTECT"},
-    {WgrI_Spell, 3, 3500, 850, "POWER_LIGHTNING"},
-    {WgrI_Trap, 3, 3500, 850, "LIGHTNING"},
-    {WgrI_Trap, 3, 3500, 850, "BOULDER"},
-    {WgrI_Door, 3, 3500, 850, "STEEL"},
+    {WgrI_Room, 3, 9600, 850, "BARRACKS"},
+    {WgrI_Room, 3, 9600, 850, "PRISON"},
+    {WgrI_Spell, 3, 9600, 850, "POWER_OBEY"},
+    {WgrI_Spell, 3, 9600, 850, "POWER_PROTECT"},
+    {WgrI_Spell, 3, 9600, 850, "POWER_LIGHTNING"},
+    {WgrI_Trap, 3, 9600, 850, "LIGHTNING"},
+    {WgrI_Trap, 3, 9600, 850, "BOULDER"},
+    {WgrI_Door, 3, 9600, 850, "STEEL"},
     /* level 4 */
-    {WgrI_Room, 4, 5200, 1300, "TORTURE"},
-    {WgrI_Spell, 4, 5200, 1300, "POWER_CONCEAL"},
-    {WgrI_Spell, 4, 5200, 1300, "POWER_HOLD_AUDIENCE"},
-    {WgrI_Spell, 4, 5200, 1300, "POWER_REBOUND"},
-    {WgrI_Spell, 4, 5200, 1300, "POWER_CAVE_IN"},
-    {WgrI_Spell, 4, 5200, 1300, "POWER_TUNNELLER"},
-    {WgrI_Trap, 4, 5200, 1300, "LAVA"},
-    {WgrI_Trap, 4, 5200, 1300, "WORD_OF_POWER"},
-    {WgrI_Door, 4, 5200, 1300, "MAGIC"},
+    {WgrI_Room, 4, 13600, 1300, "TORTURE"},
+    {WgrI_Spell, 4, 13600, 1300, "POWER_CONCEAL"},
+    {WgrI_Spell, 4, 13600, 1300, "POWER_HOLD_AUDIENCE"},
+    {WgrI_Spell, 4, 13600, 1300, "POWER_REBOUND"},
+    {WgrI_Spell, 4, 13600, 1300, "POWER_CAVE_IN"},
+    {WgrI_Spell, 4, 13600, 1300, "POWER_TUNNELLER"},
+    {WgrI_Trap, 4, 13600, 1300, "LAVA"},
+    {WgrI_Trap, 4, 13600, 1300, "WORD_OF_POWER"},
+    {WgrI_Door, 4, 13600, 1300, "MAGIC"},
     /* level 5 */
-    {WgrI_Room, 5, 7500, 1900, "TEMPLE"},
-    {WgrI_Room, 5, 7500, 1900, "GRAVEYARD"},
-    {WgrI_Spell, 5, 7500, 1900, "POWER_SLOW"},
-    {WgrI_Spell, 5, 7500, 1900, "POWER_FLIGHT"},
-    {WgrI_Spell, 5, 7500, 1900, "POWER_FREEZE"},
-    {WgrI_Spell, 5, 7500, 1900, "POWER_CHICKEN"},
-    {WgrI_Trap, 5, 7500, 1900, "SENTRY"},
-    {WgrI_Trap, 5, 7500, 1900, "TNT"},
-    {WgrI_Trap, 5, 7500, 1900, "BALLISTA"},
-    {WgrI_Door, 5, 7500, 1900, "SECRET"},
-    {WgrI_Door, 5, 7500, 1900, "MIDAS"},
+    {WgrI_Room, 5, 18400, 1900, "TEMPLE"},
+    {WgrI_Room, 5, 18400, 1900, "GRAVEYARD"},
+    {WgrI_Spell, 5, 18400, 1900, "POWER_SLOW"},
+    {WgrI_Spell, 5, 18400, 1900, "POWER_FLIGHT"},
+    {WgrI_Spell, 5, 18400, 1900, "POWER_FREEZE"},
+    {WgrI_Spell, 5, 18400, 1900, "POWER_CHICKEN"},
+    {WgrI_Trap, 5, 18400, 1900, "SENTRY"},
+    {WgrI_Trap, 5, 18400, 1900, "TNT"},
+    {WgrI_Trap, 5, 18400, 1900, "BALLISTA"},
+    {WgrI_Door, 5, 18400, 1900, "SECRET"},
+    {WgrI_Door, 5, 18400, 1900, "MIDAS"},
 };
+
+/* The lobby may remove or pre-unlock part or all of a tier. */
+int dm_tier_quota(const struct DmTiers *tiers, int level)
+{
+    return tiers->total[level] < DmTierQuota ? tiers->total[level] : DmTierQuota;
+}
+
+int dm_tier_blocker(const struct DmTiers *tiers, int level)
+{
+    for (int i = 1; i < level && i <= DmTierCount; ++i)
+        if (tiers->done[i] < dm_tier_quota(tiers,i)) return i;
+    return 0;
+}
+
+/* Combined Library output per turn, in 8-bit fixed point. Keep small
+ * teams at full speed and approach nine points/turn with larger teams. */
+long dm_research_work(long raw)
+{
+    const long knee = 9L << 7;
+    return raw <= knee ? raw : 2 * knee - 1 - (knee * knee - 1) / raw;
+}
 
 /* The host has already checked that the requested item is still researchable. */
 void dm_prioritize_research(struct Dungeon *d, int index)

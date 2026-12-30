@@ -1267,6 +1267,7 @@ static const SlabKind wg_kinds[WgS_COUNT] = {
     [WgS_Heart] = SlbT_DUNGHEART, [WgS_Treasury] = SlbT_TREASURE, [WgS_Lair] = SlbT_LAIR,
     [WgS_Hatchery] = SlbT_GARDEN, [WgS_Training] = SlbT_TRAINING, [WgS_Library] = SlbT_LIBRARY,
     [WgS_DoorWood] = SlbT_CLAIMED, [WgS_DoorBrace] = SlbT_CLAIMED, [WgS_Ice] = SlbT_ICE,
+    [WgS_LavaBridge] = SlbT_BRIDGE,
 };
 
 static uint8_t wg_owner_to_world(uint8_t wgown, const struct WgStructId *keeper)
@@ -4560,7 +4561,17 @@ static void fill_chunks(struct FillChunk *list, int count)
                 continue;
             TbBool in_band = (x >= bx1) && (x <= bx2) && (y >= by1) && (y <= by2);
             HitPoints health = slb->health;
-            place_single_slab_type_on_map(slb->kind, x, y, slabmap_owner(slb));
+            if (slb->kind == SlbT_BRIDGE && W.gen && dm_match_active() &&
+                wg_terrain_at(W.gen,world_slab_x_of(x),world_slab_y_of(y)) == WgS_LavaBridge)
+            {
+                /* Authored bridges have no previous liquid slab to inherit. Use
+                 * the lava frame and preserve the liquid when the bridge is sold. */
+                slabmap_set_wlb(slb,WlbT_Lava);
+                place_animating_slab_type_on_map(SlbT_BRIDGE,1,slab_subtile_center(x),
+                    slab_subtile_center(y),slabmap_owner(slb));
+            }
+            else
+                place_single_slab_type_on_map(slb->kind, x, y, slabmap_owner(slb));
             if (!in_band)
                 slb->health = health;
         }

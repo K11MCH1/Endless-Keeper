@@ -4,5 +4,5 @@ VERSION = 1.0
 DM_DISABLE = SEASONS
 CREATED = 2026-12-30
 UPDATED = 2026-12-30
-DESCRIPTION = Rivers of lava divide four dungeons. Raid outposts, seize neutral portals and seek a stranded dwarf in the outer ruins. Build bridges or break through the temple gates to reach your rivals. A champion, knights and wizards guard the endless gem mines.
-DESCRIPTION_ES = Ríos de lava separan cuatro mazmorras. Saquea los puestos, conquista portales neutrales y busca a un enano perdido en las ruinas exteriores. Construye puentes o derriba las puertas del templo para llegar a tus rivales. Un campeón, caballeros y magos custodian las minas de gemas infinitas.
+DESCRIPTION = Rivers of lava divide four dungeons. Raid outposts, seize neutral portals and seek a stranded dwarf in the outer ruins. Mine the outer gold seams and claim the four bridges near the temple. A champion, knights and wizards guard the endless gem mines.
+DESCRIPTION_ES = Ríos de lava separan cuatro mazmorras. Saquea los puestos, conquista portales neutrales y busca a un enano perdido en las ruinas exteriores. Explota las vetas de oro exteriores y conquista los cuatro puentes junto al templo. Un campeón, caballeros y magos custodian las minas de gemas infinitas.

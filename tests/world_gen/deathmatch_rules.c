@@ -125,6 +125,25 @@ static void test_match_result(const struct WorldGameRules *rules)
     assert(!memcmp(&game.world_game_rules, &ordinary, sizeof(ordinary)));
 }
 
+static void test_research_tiers(void)
+{
+    struct DmTiers tiers = {.total = {0,6,2,0,7,11}};
+    assert(!dm_tier_blocker(&tiers,1));
+    assert(dm_tier_blocker(&tiers,5) == 1);
+    tiers.done[1] = 3;
+    assert(!dm_tier_blocker(&tiers,2));
+    assert(dm_tier_blocker(&tiers,4) == 2);
+    tiers.done[2] = 2;
+    assert(!dm_tier_blocker(&tiers,4));
+    assert(dm_tier_blocker(&tiers,5) == 4);
+    tiers.done[4] = 3;
+    assert(!dm_tier_blocker(&tiers,5));
+    assert(dm_research_work(4 << 8) == (4 << 8));
+    assert(dm_research_work(16 << 8) > dm_research_work(8 << 8));
+    assert(dm_research_work(16 << 8) < 2 * dm_research_work(8 << 8));
+    assert(dm_research_work(100 << 8) < (9 << 8));
+}
+
 static void test_research_priority(void)
 {
     static struct Dungeon d;
@@ -220,6 +239,7 @@ static void test_bounded_boards(void)
     custom.ground[34*64+34] = DmDwarfRecruit;
     custom.ground[34*64+35] = DmLantern;
     custom.ground[34*64+36] = DmHall;
+    custom.ground[34*64+37] = WgS_LavaBridge;
     wg_dm_preview(&custom,&launch,2,preview);
     assert(preview[14*64+56] == WgS_Portal && preview[8*64+50] != WgS_Portal);
     assert(preview[34*64+32] == WgS_Path && preview[34*64+33] == WgS_Path);
@@ -237,6 +257,8 @@ static void test_bounded_boards(void)
     assert(ch.things[2].level == 1 && !strcmp(ch.things[2].name,"DWARFA"));
     assert(!wg_dm_guard_post(w,"DWARFA",-14,34,&tx,&ty));
     assert(!strcmp(ch.things[3].name,"LANTERN_PST") && !ch.things[3].is_creature);
+    assert(preview[34*64+37] == WgS_LavaBridge);
+    assert(ch.slabs[2*WG_CHUNK+5] == WgS_LavaBridge && ch.owners[2*WG_CHUNK+5] == WgO_Neutral);
     for (int x = 3; x <= 4; ++x) {
         assert(ch.slabs[2*WG_CHUNK+x] == WgS_Claimed && ch.owners[2*WG_CHUNK+x] == WgO_Heroes);
         assert(preview[34*64+32+x] == WgS_Path);
@@ -247,6 +269,7 @@ static void test_bounded_boards(void)
 int main(void)
 {
     test_bounded_boards();
+    test_research_tiers();
     test_research_priority();
     assert(dm_heart_regen(500, 1000, 299, 101) == 500);
     assert(dm_heart_regen(500, 1000, 300, 101) == 510);

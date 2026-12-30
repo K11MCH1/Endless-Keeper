@@ -1880,7 +1880,7 @@ void world_level_focus_packet(PlayerNumber p, int r)
         struct Dungeon *d = get_players_num_dungeon(p);
         const int index = r - WRL_DM_RESEARCH;
         if (dungeon_invalid(d) || index >= d->research_num || index >= DUNGEON_RESEARCH_COUNT ||
-            !research_needed(&d->research[index], d) || !world_dm_research_info(&d->research[index]))
+            !world_dm_can_research(d,index))
             return;
         dm_prioritize_research(d, index);
         return;
@@ -1944,6 +1944,28 @@ const struct DmResearchInfo *world_dm_research_info(const struct ResearchVal *rv
     default: return NULL;
     }
     return dm_research_for(kind, code);
+}
+
+void world_dm_research_tiers(const struct Dungeon *d, struct DmTiers *tiers)
+{
+    memset(tiers,0,sizeof(*tiers));
+    for (int i = 0; i < d->research_num; ++i)
+    {
+        const struct DmResearchInfo *info = world_dm_research_info(&d->research[i]);
+        if (!info) continue;
+        ++tiers->total[info->level];
+        if (!research_needed(&d->research[i],d)) ++tiers->done[info->level];
+    }
+}
+
+TbBool world_dm_can_research(const struct Dungeon *d, int index)
+{
+    if (index < 0 || index >= d->research_num || !research_needed(&d->research[index],d)) return false;
+    const struct DmResearchInfo *info = world_dm_research_info(&d->research[index]);
+    if (!info || info->level == 1) return info != NULL;
+    struct DmTiers tiers;
+    world_dm_research_tiers(d,&tiers);
+    return !dm_tier_blocker(&tiers,info->level);
 }
 
 TbBool world_dm_research_pay(PlayerNumber plyr_idx)

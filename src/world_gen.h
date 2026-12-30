@@ -88,6 +88,7 @@ enum WgSlab {
     WgS_DoorWood,   /* DOOR_WOODEN */
     WgS_DoorBrace,  /* DOOR_BRACE */
     WgS_Ice,        /* ICE: generator version 10 on, the Frozen biome's water (WG_ICE_FROM_VERSION) */
+    WgS_LavaBridge, /* Prebuilt neutral bridge on an authored DM map. */
     WgS_COUNT
 };
 

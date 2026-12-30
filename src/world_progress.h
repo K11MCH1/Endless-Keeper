@@ -151,6 +151,10 @@ void world_level_focus_packet(PlayerNumber plyr_idx, int entry);
 #define WRL_LEVEL_SWITCH 200
 #define WRL_DM_RESEARCH 300
 struct ResearchVal;
+struct Dungeon;
+struct DmTiers;
+void world_dm_research_tiers(const struct Dungeon *d, struct DmTiers *tiers);
+TbBool world_dm_can_research(const struct Dungeon *d, int index);
 const struct DmResearchInfo *world_dm_research_info(const struct ResearchVal *rv);
 /** The most gold a keeper holds in an endless world (the user, 2026-12-05). */
 #define WORLD_GOLD_CAP 999999

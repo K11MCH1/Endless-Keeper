@@ -120,7 +120,7 @@ static const int dir_y[4] = {-1, 0, 1, 0};
 static const char *const slab_names[WgS_COUNT] = {
     "HARD", "GOLD", "DENSE_GOLD", "GEMS", "DIRT", "PATH", "PRETTY_PATH", "LAVA", "WATER", "WALL",
     "ENTRANCE_ZONE", "HEART_PEDESTAL", "TREASURY_AREA", "LAIR_AREA", "HATCHERY", "TRAINING_AREA",
-    "BOOK_SHELVES", "DOOR_WOODEN", "DOOR_BRACE", "ICE"};
+    "BOOK_SHELVES", "DOOR_WOODEN", "DOOR_BRACE", "ICE", "LAVA_BRIDGE"};
 
 static const char *const type_names[WgT_COUNT] = {"start", "keeper", "fortress", "portal", "reward", "rival"};
 

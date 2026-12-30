@@ -321,8 +321,8 @@ static void lw_open(int mode)
     if (!world_uses_endless_rules() || netstate_dedicated())
         return;
     lw_mode = mode;
-    dml_page = 0;
     dml_upgrades = mode == 1;
+    dml_page = mode == 0 && dml_active() ? dml_current_page(get_my_dungeon()) : 0;
     if (menu_is_active(GMnu_CREATURE_WINDOW))
         turn_off_menu(GMnu_CREATURE_WINDOW); /* one window in the middle of the view at a time */
     if (world_keeper_panel_open())
@@ -944,6 +944,7 @@ static void lwc_place(struct GuiMenu *gmnu)
 {
     const int sw = MyScreenWidth, sh = MyScreenHeight;
     const TbBool dm = dml_active();
+    const int research_count = dm && !dml_upgrades ? dml_catalog(get_my_dungeon(),dml_page).count : 0;
     const int width = dm ? DmlWidth : LWC_W, height = dm ? DmlHeight : LWC_H;
     int upp = sw * 16 * 88 / 100 / (width + 2 * (LWC_ORN_SIDE + LWC_AIR));
     upp = min(upp, sh * 16 * 86 / 100 / (height + LWC_ORN_TOP + LWC_ORN_BOTTOM + 2 * LWC_AIR));
@@ -964,7 +965,7 @@ static void lwc_place(struct GuiMenu *gmnu)
         if (gmnu->buttons[n].gbtype == -1)
             break;
         int r[4];
-        if (dm) dml_rect(n, r);
+        if (dm) dml_rect(n, research_count, r);
         else lwc_rect(n, r);
         lw_btn[n] = gbtn;
         n++;

@@ -965,6 +965,7 @@ void parchment_dm_preview(const struct DmArena *arena, unsigned char *pixels)
         [WgS_Library] = player_room_colours[PLAYER_GOOD],
         [WgS_Training] = player_room_colours[PLAYER_GOOD],
         [WgS_Ice] = player_path_colours[PLAYER_NEUTRAL],
+        [WgS_LavaBridge] = player_path_colours[PLAYER_NEUTRAL],
         [WgS_Lava] = OMapSt_Lava, [WgS_Water] = OMapSt_Water,
     };
     unsigned char ink[WgS_COUNT];

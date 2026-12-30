@@ -39,6 +39,13 @@ struct DmResearchInfo {
     uint16_t gold;       /* gold paid when the research starts */
     const char *name;    /* config code name */
 };
+enum { DmTierCount = 5, DmTierQuota = 3 };
+struct DmTiers {
+    int total[DmTierCount + 1], done[DmTierCount + 1];
+};
+int dm_tier_blocker(const struct DmTiers *tiers, int level);
+int dm_tier_quota(const struct DmTiers *tiers, int level);
+long dm_research_work(long raw);
 struct Dungeon;
 void dm_prioritize_research(struct Dungeon *d, int index);
 int dm_research_count(void);

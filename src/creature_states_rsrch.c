@@ -105,9 +105,16 @@ int get_next_research_item(const struct Dungeon *dungeon)
 {
     if (dungeon->research_num == 0)
         return -1;
-    if (dungeon->dm_research_priority > 0 && dungeon->dm_research_priority <= dungeon->research_num &&
-        dm_match_active() && research_needed(&dungeon->research[dungeon->dm_research_priority - 1], dungeon))
-        return dungeon->dm_research_priority - 1;
+    if (dm_match_active())
+    {
+        const int priority = dungeon->dm_research_priority - 1;
+        if (world_dm_can_research(dungeon,priority)) return priority;
+        /* The DM list is built in ascending tier order. The first unfinished
+         * entry always qualifies, including in a sparse lobby configuration. */
+        for (int i = 0; i < dungeon->research_num; ++i)
+            if (research_needed(&dungeon->research[i],dungeon)) return i;
+        return -1;
+    }
     for (long resnum = 0; resnum < dungeon->research_num; resnum++)
     {
         const struct ResearchVal* rsrchval = &dungeon->research[resnum];
@@ -254,6 +261,22 @@ CrCheckRet process_research_function(struct Thing *creatng)
         return CrCkRet_Available; /* endless worlds: the Library is paused while the caretaker keeps the dungeon */
     if (dm_match_active() && !world_dm_research_is_paid(creatng->owner))
         return CrCkRet_Available; /* Deathmatch: no progress until the research's gold is paid */
+    if (dm_match_active() && work_value > 0)
+    {
+        /* Credit the difference so worker order and splitting a Library
+         * across several rooms cannot change the combined yield. */
+        static GameTurn turn[PLAYERS_MAX];
+        static long raw[PLAYERS_MAX];
+        const PlayerNumber p = creatng->owner;
+        if (turn[p] != get_gameturn() || dungeon->research_progress == 0)
+        {
+            turn[p] = get_gameturn();
+            raw[p] = 0;
+        }
+        const long before = dm_research_work(raw[p]);
+        raw[p] += work_value;
+        work_value = dm_research_work(raw[p]) - before;
+    }
     dungeon->total_research_points += work_value;
     dungeon->research_progress += work_value;
     return CrCkRet_Available;

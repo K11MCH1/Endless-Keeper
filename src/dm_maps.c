@@ -107,6 +107,7 @@ static TbBool read_map(const char *path, struct DmBoard *b)
                 case SlbT_GEMS: tile = WgS_Gems; break;
                 case SlbT_WATER: tile = WgS_Water; break;
                 case SlbT_LAVA: tile = WgS_Lava; break;
+                case SlbT_BRIDGE: if (authored) tile = WgS_LavaBridge; break;
                 case SlbT_PATH: tile = WgS_Path; break;
                 case SlbT_CLAIMED: tile = authored ? DmHall : WgS_Path; break;
                 case SlbT_BARRACKS_WALL: if (authored) tile = DmBanner; break;
