@@ -10,7 +10,7 @@ The host occupies the first slot. Tap **Edit Slots** to pick **Open**, **AI** or
 | AI | A computer player occupies the slot and is automatically ready. |
 | Empty | Nobody occupies this slot and new players cannot take it. |
 
-Changing a human's slot removes that player. A match can include **16 players total**, including the host. All 16 can be human, or the host can fill up to 15 slots with AI. Choose **Edit Slots → AI → 15** for a full solo match. Custom maps need a Heart for each participant.
+Changing a human's slot removes that player. A match can include **16 players total**, including the host. All 16 can be human, or the host can fill up to 15 slots with AI. Choose **Edit Slots → AI → 15** for a full solo match. Custom maps expose one slot per Heart, including the host. Switching to a smaller map keeps current participants if they all fit.
 
 ## Teams and starting points
 
@@ -55,7 +55,13 @@ The host sends one other player a checkpoint before play and refreshes it roughl
 
 ## Maps
 
-**Custom** is the default. The lobby opens on **The Crucible** when installed, otherwise the first compatible custom map. If there are no usable maps, the host can still play on a procedural board.
+Gold and dense gold run out at normal mining rates under both rulesets. Gems yield gold indefinitely. Custom maps supply their own deposits. Keep resources outside the rock rim, Heart and starting portal footprints.
+
+On procedural boards the host selects **Resources** before starting. **Gold** gives each start a finite deposit and scatters finite veins across the map. **Gems** gives each start a permanent mine without gold veins. **Mixed** (default) adds four contested gem tiles near the centre to the finite layout. Seed mode retains the selected resource setting.
+
+**Custom** is the default. A new lobby prefers **The Crucible** when installed, otherwise the first compatible custom map. Returning hosts resume their saved selection.
+
+**Select map** opens on **Deathmatch** for `.dmap` arenas and detailed `.slb` maps in `multiplayer/deathmatch/`. **Classic** lists other compatible KeeperFX `.slb` maps by their `.lof` title when available. Both lists show the playable grid size after import and the number of starting positions. Maps with fewer starts than current participants are disabled. Remove participants to enable smaller maps. Selecting a map refreshes the preview and resets starting claims. The map category is independent of the match ruleset. If there are no usable maps, the host can still play on a procedural board.
 
 Every arena has fixed boundaries. A solid, irregular rock rim seals all four sides. Deathmatch has no Circles of Hell progression or circle lines. Undiscovered enemy Hearts have no location markers.
 
