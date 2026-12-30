@@ -99,10 +99,6 @@ static int dm_tile(const struct WgWorld *w, int64_t x, int64_t y)
     if (abs(u + 6) <= 1 && abs(v) <= 1) return WgS_Portal;
     if (u == 5 && v >= -1 && v <= 2) return WgS_Gems;
     if (abs(u) <= 2 && abs(v) <= 2) return WgS_Claimed;
-    /* Computer seats own both approaches and a working face along all four gems. */
-    if (seat > 0 && ((v == 0 && (u == -4 || u == -3 || u == 3)) ||
-                     (u == 4 && v >= -1 && v <= 2)))
-        return WgS_Claimed;
     return WgS_Earth;
 }
 
@@ -122,7 +118,7 @@ static int dm_chunk(struct WgWorld *w, int32_t cx, int32_t cy, struct WgChunk *o
     for (int i = 0; i < WG_CHUNK_CELLS; ++i) {
         const int slab = dm_tile(w, (int64_t)cx * WG_CHUNK + i % WG_CHUNK, (int64_t)cy * WG_CHUNK + i / WG_CHUNK);
         out->slabs[i] = slab;
-        out->owners[i] = ((enemy || slab != WgS_Portal) && keeps_owner(slab)) ? owner : WgO_Neutral;
+        out->owners[i] = (slab != WgS_Portal && keeps_owner(slab)) ? owner : WgO_Neutral;
         out->biomes[i] = WgB_Earthen;
     }
     if (seat < 0) return 0;

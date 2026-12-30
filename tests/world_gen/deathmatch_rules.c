@@ -271,7 +271,7 @@ int main(void)
                         slab == WgS_Gems);
             }
         }
-    assert(earth == DmArenaSide * DmArenaSide - 2 * (25 + 9 + 4) - 7);
+    assert(earth == DmArenaSide * DmArenaSide - 2 * (25 + 9 + 4));
     for (int side = 0; side < 2; ++side)
     {
         struct WgChunk chunk;
@@ -289,7 +289,7 @@ int main(void)
             if (slab == WgS_Heart)
                 assert(chunk.owners[i] == (side ? WgO_Keeper : WgO_Player));
             if (slab == WgS_Portal)
-                assert(chunk.owners[i] == (side ? WgO_Keeper : WgO_Neutral));
+                assert(chunk.owners[i] == WgO_Neutral);
         }
         assert(gold == 0 && gems == 4 && hearts == 9 && portals == 9);
     }
@@ -323,16 +323,16 @@ int main(void)
             {
                 if (step > -3 && step < 3) continue;
                 const int pos = center + dir * step;
-                assert(chunk.slabs[pos] == (seat ? WgS_Claimed : WgS_Earth));
-                assert(chunk.owners[pos] == (seat ? WgO_Keeper : WgO_Neutral));
+                assert(chunk.slabs[pos] == WgS_Earth);
+                assert(chunk.owners[pos] == WgO_Neutral);
             }
             for (int row = -2; row <= 1; ++row)
             {
                 const int gem = center + dir * (row * WG_CHUNK - 5);
                 assert(chunk.slabs[gem] == WgS_Gems && chunk.owners[gem] == WgO_Neutral);
-                assert(chunk.slabs[gem + dir] == (seat ? WgS_Claimed : WgS_Earth));
+                assert(chunk.slabs[gem + dir] == WgS_Earth);
             }
-            assert(chunk.owners[center + 6 * dir] == (seat ? WgO_Keeper : WgO_Neutral));
+            assert(chunk.owners[center + 6 * dir] == WgO_Neutral);
             const int multiplier = seat ? 2 : 1;
             assert(chunk.struct_count == 1 && chunk.structs[0].money == gold_choices[k] * multiplier);
             assert(chunk.thing_count == imp_choices[k] * multiplier);

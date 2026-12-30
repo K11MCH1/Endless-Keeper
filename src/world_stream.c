@@ -4785,29 +4785,6 @@ static void bind_hearts(void)
     }
 }
 
-/* Only reveal this computer's own starting page. Its mined resource remains neutral. */
-static void dm_explore_keeper_start(PlayerNumber p, const struct Thing *heart)
-{
-    const MapSlabCoord hx = subtile_slab(heart->mappos.x.stl.num);
-    const MapSlabCoord hy = subtile_slab(heart->mappos.y.stl.num);
-    int gems = 0, portal = 0;
-    for (int dy = -2; dy <= 2; ++dy)
-        for (int dx = -5; dx <= 7; ++dx)
-        {
-            const MapSlabCoord x = hx + dx, y = hy + dy;
-            const struct SlabMap *slb = get_slabmap_block(x, y);
-            if (slabmap_block_invalid(slb)) continue;
-            if (slb->kind == SlbT_GEMS)
-                ++gems;
-            else if (slabmap_owner(slb) != p)
-                continue;
-            else if (slb->kind == SlbT_ENTRANCE)
-                ++portal;
-            set_slab_explored(p, x, y);
-        }
-    SYNCLOG("Deathmatch: computer %d starts with %d portal slabs and %d exposed gems", (int)p, portal, gems);
-}
-
 static void setup_keepers(void)
 {
     for (int k = 0; k < W.keeper_count; k++)
@@ -4839,7 +4816,6 @@ static void setup_keepers(void)
         }
         game.conf.rules[p].gameplay.heart_required = 1;
         wk->set_up = 1;
-        if (dm_match_active()) dm_explore_keeper_start(p, heartng);
         world_crown_bind(p, wk->heart_x, wk->heart_y);
         world_keeper_ai_slot_taken(p, k); /* its Pentagram XP and web (2026-12-01) */
         if (undead_keeper(p))

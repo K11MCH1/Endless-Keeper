@@ -88,7 +88,7 @@ Cierre: se navega desde el menú principal, se configuran reglas DM, se inicia e
 Categoría: reglas de mundo.
 
 - El jugador empieza con corazón y diablillos, sin habitaciones preconstruidas, pollos ni portal conquistado.
-- Oro y diablillos configurables en Economía. Cada IA comienza con el portal conectado y en su poder, y un acceso excavado a las cuatro losas de gemas. El jugador debe descubrir los recursos y conquistar su portal.
+- Oro y diablillos configurables en Economía. El jugador y las IA deben cavar hasta las gemas y conquistar su portal.
 - Solo Tesoro, Guarida, Granja y Biblioteca construibles desde el inicio, con coste normal. El resto queda como «?».
 
 Estado: **implementado y compilado** (2026-12-29). El ejecutable actualizado está desplegado en `C:\Games\EndlessKeeper-DM\x64\EndlessKeeper.exe`.
@@ -97,12 +97,12 @@ Qué se hizo:
 
 - La arena DM ya no coloca Guarida ni Granja preconstruidas en la base: cada reino empieza solo con el corazón, el área reclamada de 5x5 y los diablillos seleccionados para su bando.
 - Economía y recursos permite seleccionar oro inicial (0, 2000, 4000, 10000, 25000 o 50000) y diablillos (2, 4, 8, 12, 13 o 20). Cada IA recibe el doble de ambas cantidades. La distribución de gemas y portales se conserva.
-- En DM hay cuatro losas de gemas por reino y no hay vetas de oro amarillo. Cada IA tiene un corredor reclamado hasta su portal de 3×3 y otro hasta el frente de las cuatro gemas, que se revelan solo a su dueño inicial. Las gemas quedan intactas para su extracción. El portal del jugador sigue neutral y oculto, separado por dos losas de tierra.
+- Cada reino tiene cuatro losas de gemas y un portal neutral, ambos separados de su base por dos losas de tierra. No hay vetas de oro amarillo.
 - `world_progress_keeper_set_up` y `apply_rule_items` aplican el kit también a las IA en DM: Tesoro, Guarida, Granja (o Graveyard/Bloody Pool en no-muertos) y Biblioteca construibles; el resto de salas, hechizos, trampas y puertas queda como «?» investigable, a la espera de la Fase 5.
 - Las pruebas de generación comprueban los accesos, la propiedad de los portales y que se conservan las cuatro gemas en los ocho puestos de la arena.
-- Pendiente: comprobar en pantalla una partida DM nueva (jugador con 13 diablillos y 4000 de oro por defecto, cada IA con 26 y 8000; portal y gemas del jugador ocultos hasta cavar; sin oro amarillo en el mapa; solo las cuatro salas construibles y el resto en «?»).
+- Pendiente: comprobar en pantalla una partida DM nueva (jugador con 13 diablillos y 4000 de oro por defecto, cada IA con 26 y 8000; portal y gemas de cada reino ocultos hasta cavar; sin oro amarillo en el mapa; solo las cuatro salas construibles y el resto en «?»).
 
-Cierre de la fase 3. Comprobar que el jugador debe cavar y que cada IA tiene acceso al portal y a las gemas desde el inicio. Ambos deben construir sus salas.
+Cierre de la fase 3. Comprobar que todos los reinos deben excavar hasta las gemas, conquistar su portal y construir sus salas.
 
 ### Fase 4 · Criaturas y libros
 
@@ -252,13 +252,13 @@ Para más adelante quedan otros mapas, facciones humanas neutrales y portales ad
 ## Resultado y vida del corazón · 2026-12-29
 
 - En victoria, derrota o empate se oculta la interfaz de partida, incluida la mano, y se suprime el aviso de espera del servidor. El cursor del menú sigue activo.
-- Los corazones visibles del jugador y de las IA muestran una barra compacta de diez segmentos y los puntos de vida actuales y máximos del motor. El color pasa de verde a amarillo al 50 % y a rojo al 25 %.
+- Los corazones visibles del jugador y de las IA muestran una barra fina y continua y los puntos de vida actuales y máximos del motor. El color pasa de verde a amarillo al 50 % y a rojo al 25 %.
 - En DM cada golpe reinicia la espera de 200 turnos. Al cumplirse, el corazón recupera un 1 % de su vida máxima y repite cada 40 turnos (10 y 2 segundos a 20 turnos/s). No revive corazones destruidos.
 - Compilación y pruebas de reglas correctas. Pendiente validar en pantalla las barras y el cierre de partida, incluido esperar más de tres segundos antes de volver al menú.
 
 ## Ajustes reportados en pruebas
 
-1. **Inicio de partida DM.** Solo la IA recibe el portal ya conectado y conquistado y el frente de extracción de gemas descubierto. El jugador debe cavar hasta ambos. Ningún bando recibe salas económicas ya construidas.
+1. **Inicio de partida DM.** Tanto el jugador como las IA empiezan sin portal conquistado, sin acceso excavado a las gemas y sin salas económicas ya construidas.
 
 2. **Investigación en DM: la Biblioteca como puerta de entrada (prioridad alta).** Orden de trabajo:
    1. **Cerrar habilitado frente a investigado.** Hoy el menú DM marca todo lo elegido como `WgrH_Unlocked` (disponible de golpe). Debe separarse en tres estados por objeto: Ausente, Presente sin investigar ("?") y Presente e investigado desde el inicio. Por defecto, lo seleccionado queda como Presente sin investigar (`WgrA_On | WgrH_Researched`).
@@ -276,7 +276,7 @@ Para más adelante quedan otros mapas, facciones humanas neutrales y portales ad
 ## Decisiones para la primera versión jugable
 
 1. **Objetos fijos del menú DM.** La Biblioteca no es quitable. Tesoro, Guarida y Granja también quedan fijas como salas iniciales. Si se apaga el Taller, las trampas y puertas se apagan con él y el menú lo avisa de forma destacada.
-2. **Inicio de partida.** En Economía, el jugador elige su oro y sus diablillos iniciales. Cada IA empieza con el doble de ambos valores. Por defecto, el jugador recibe 4000 de oro y 13 diablillos y cada IA recibe 8000 y 26. Las salas iniciales mantienen su coste normal. La IA tiene acceso inicial a las gemas y es dueña de su portal. El jugador debe cavar para descubrir ambos.
+2. **Inicio de partida.** En Economía, el jugador elige su oro y sus diablillos iniciales. Cada IA empieza con el doble de ambos valores. Por defecto, el jugador recibe 4000 de oro y 13 diablillos y cada IA recibe 8000 y 26. Las salas iniciales mantienen su coste normal. Todos los reinos deben descubrir las gemas y conquistar su portal.
 3. **Coste y reparto de la investigación.** Investigar cuesta oro, se paga al iniciar cada investigación y el coste sube por nivel. Una sola tarea a la vez: primero los "?" y luego los niveles, como hoy. Idea futura: más bibliotecarios aceleran la investigación, y el tipo y nivel de la criatura que investiga también modifican la velocidad.
 4. **Trampas y puertas.** La Biblioteca abre su habilitado; el Taller las fabrica y las sube de nivel. Se reutiliza la ventana actual del Taller, modificada solo si es necesario.
 5. **Orden de investigación (lista aprobada).** Las salas fijas desde el inicio siguen siendo Tesoro, Guarida, Granja y Biblioteca.
@@ -288,7 +288,7 @@ Para más adelante quedan otros mapas, facciones humanas neutrales y portales ad
    - Hold Audience queda dentro, en nivel 4, por lo fuerte que es con varios rivales.
 6. **IA.** Debe investigar y dejar de copiar los desbloqueos del jugador. En esta primera versión no se define si comparte lista, coste y orden ni si tiene retraso por dificultad: se implementa lo básico y se observa cómo se comporta tras los cambios antes de complicarla.
 7. **Objetos vetados y toggles muertos.** Vision, Enfermedad, Bomba de Tiempo, Sala de Carroñeros, incursiones, asedios, jefes y demás eventos muertos quedan en el menú DM como entradas deshabilitadas, sin opción a elegirlos, para esta primera versión. Más adelante se estudiará si conviene activarlos igual que Armagedón.
-8. **Criaturas sin círculos.** En DM ningún círculo aplica. Toda criatura seleccionada en el menú puede salir del portal desde el inicio si cumple sus requisitos originales de salas y atracción y respeta el límite de población (30 actual). El jugador debe descubrir y conquistar el portal. Corregir `world_progress_growth_waits`, que hoy hace esperar al Dragón según el círculo alcanzado.
+8. **Criaturas sin círculos.** En DM ningún círculo aplica. Toda criatura seleccionada en el menú puede salir del portal desde el inicio si cumple sus requisitos originales de salas y atracción y respeta el límite de población (30 actual). Todos los reinos deben descubrir y conquistar el portal. Corregir `world_progress_growth_waits`, que hoy hace esperar al Dragón según el círculo alcanzado.
 9. **Libros.** Bloquear la caída de libros al destruir un guardián y los que traen las razzias. Nada de investigación por libros.
 10. **Prueba de aceptación.** Iniciar sin nada, cavar, obtener el primer oro, construir las cuatro salas, investigar, criar ejército, pelear y ganar o perder. Es el bucle básico de un RTS y la partida normal no debe cambiar.
 11. **Autoguardado.** En esta primera versión queda solo desactivado en DM. No se guarda en otra lista ni se mezcla con los mundos Endless.

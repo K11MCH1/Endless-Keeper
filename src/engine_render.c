@@ -7093,7 +7093,7 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         if (cam->view_mode == PVM_FrontView)
             scrpos_y -= (int)(96.0 * camera_zoom / FRONTVIEW_CAMERA_ZOOM_MAX);
         const int width = max(54, (54 * units_per_pixel_ui_base + 8) / 16);
-        const int height = max(3, width / 18);
+        const int height = max(2, width / 36);
         const int unit = max(1, width / 90);
         const int x = scrpos_x - width / 2, y = scrpos_y - height;
         const int filled = max(1, (int)((int64_t)width * min(thing->health, top) / top));
@@ -7104,8 +7104,6 @@ void draw_status_sprites(long scrpos_x, long scrpos_y, struct Thing *thing)
         LbDrawBox(x - unit, y - unit, width + 2 * unit, height + 2 * unit, colours[0][0][0]);
         LbDrawBox(x, y, width, height, colours[3][3][3]);
         LbDrawBox(x, y, filled, height, color);
-        for (int i = 1; i < 10; ++i)
-            LbDrawBox(x + width * i / 10 - unit, y, unit, height, colours[0][0][0]);
         char label[32];
         snprintf(label, sizeof(label), "%ld/%ld", (long)thing->health, (long)top);
         const int cap = max(8, width / 9);
